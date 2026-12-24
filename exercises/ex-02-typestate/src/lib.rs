@@ -1011,114 +1011,109 @@ mod tests {
 
     // --- اختبار تدريبات تشخيص أخطاء المترجم (drills/ كمكتبات + سائق خارجي مملوك للاختبار) ---
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
+        use ex_guard_kit::DrillContract;
 
         match file_name {
             "01_sealed_typestate_private_field.rs" => {
-                if !parsed.has_pub_sealed_unit_struct("Unauthenticated")
-                    || !parsed.has_pub_sealed_unit_struct("Authenticated")
-                    || !parsed.has_trait_with_supertrait("SessionState", "sealed::Sealed")
-                {
-                    return Err(
-                        "انتهاك ثابت الإغلاق في التدريب 01: يجب أن تبقى `pub struct Unauthenticated(());` و`pub struct Authenticated(());` و`pub trait SessionState: sealed::Sealed` سليمة."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_all_fields_private("Session", &["user", "_state"]) {
-                    return Err(
-                        "انتهاك التغليف في التدريب 01: يجب أن تبقى جميع حقول `Session` (بما فيها `user` و`_state`) خاصة تمامًا برؤية موروثة دون `pub` أو `pub(crate)` أو `pub(in ...)` داخل `mod auth`."
-                            .to_string(),
-                    );
-                }
-                let auth_fn = parsed.unique_fn_body(file_name, "authenticate")?;
-                if !auth_fn.sig_contains_ident("Authenticated") {
-                    return Err(
-                        "انتهاك توقيع التدريب 01: يجب أن تُعيد `authenticate` جلسة `Session<Authenticated>`."
-                            .to_string(),
-                    );
-                }
-                let login_fn = parsed.unique_fn_body(file_name, "login_alice")?;
-                if !login_fn.contains_call("new") || !login_fn.contains_call("authenticate") {
-                    return Err(
-                        "انتهاك المسار الشرعي في التدريب 01: يجب بناء الجلسة داخل `login_alice` عبر `Session::new` ثم `.authenticate(...)`."
-                            .to_string(),
-                    );
-                }
+                DrillContract::new("01_sealed_typestate_private_field.rs")
+                    .sealed_typestate(
+                        &["Unauthenticated", "Authenticated"],
+                        Some(("SessionState", "sealed::Sealed")),
+                        "Session",
+                        &["user", "_state"],
+                        true,
+                    )
+                    .require_fn_calls("login_alice", &["new", "authenticate"])
+                    .custom(|parsed, _raw| {
+                        let auth_fn = parsed.unique_fn_body(
+                            "01_sealed_typestate_private_field.rs",
+                            "authenticate",
+                        )?;
+                        if !auth_fn.sig_contains_ident("Authenticated") {
+                            return Err(
+                                "انتهاك توقيع التدريب 01: يجب أن تُعيد `authenticate` جلسة `Session<Authenticated>`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "02_dyn_compat_where_self_sized.rs" => {
-                let fmt_fn = parsed.unique_fn_body(file_name, "formatted_with")?;
-                if !fmt_fn.sig_contains_ident("Display")
-                    || !fmt_fn.sig_compact().contains("Self:Sized")
-                {
-                    return Err(
-                        "انتهاك توافق الكائنات في التدريب 02: يجب إبقاء `<T: Display>` وإضافة القيد `where Self: Sized` على `formatted_with`."
-                            .to_string(),
-                    );
-                }
-                let sum_fn = parsed.unique_fn_body(file_name, "sum_all")?;
-                if !sum_fn.sig_compact().contains("dynMetric") {
-                    return Err(
-                        "انتهاك توقيع التدريب 02: يجب أن تستقبل `sum_all` شريحة `&[&dyn Metric]`."
-                            .to_string(),
-                    );
-                }
+                DrillContract::new("02_dyn_compat_where_self_sized.rs").custom(|parsed, _raw| {
+                    let fmt_fn = parsed.unique_fn_body(
+                        "02_dyn_compat_where_self_sized.rs",
+                        "formatted_with",
+                    )?;
+                    if !fmt_fn.sig_contains_ident("Display") || !fmt_fn.has_where_self_sized() {
+                        return Err(
+                            "انتهاك توافق الكائنات في التدريب 02: يجب إبقاء `<T: Display>` وإضافة القيد `where Self: Sized` على `formatted_with`."
+                                .to_string(),
+                        );
+                    }
+                    let sum_fn =
+                        parsed.unique_fn_body("02_dyn_compat_where_self_sized.rs", "sum_all")?;
+                    if !sum_fn.sig_compact().contains("dynMetric") {
+                        return Err(
+                            "انتهاك توقيع التدريب 02: يجب أن تستقبل `sum_all` شريحة `&[&dyn Metric]`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                })
             }
-            "03_phantom_unused_and_send.rs" => {
-                if !parsed.struct_has_field_referencing_ident("LocalOnly", "Rc")
-                    || !parsed.struct_has_field_referencing_ident("Ticket", "PhantomData")
-                {
-                    return Err(
-                        "انتهاك بنية التدريب 03: يجب أن تحتوي البنية `LocalOnly` حقلًا يشير إلى `Rc` (مثل `LocalOnly(Rc<u8>)`) وأن تحتوي `Ticket<State>` حقل `PhantomData` فعليًا."
-                            .to_string(),
-                    );
-                }
-                if parsed.has_trait_impl_for("Send", "Ticket") {
-                    return Err(
-                        "انتهاك ثابت الأمان في التدريب 03: يُمنع كتابة `unsafe impl Send for Ticket`؛ استخدم `PhantomData<fn() -> State>`."
-                            .to_string(),
-                    );
-                }
-            }
-            "04_fnonce_vs_fnmut_capture.rs" => {
-                let apply_fn = parsed.unique_fn_body(file_name, "apply_twice")?;
-                if !apply_fn.sig_contains_ident("FnMut") || apply_fn.count_calls("f") < 2 {
-                    return Err(
-                        "انتهاك توقيع التدريب 04: يجب أن تشترط `apply_twice` القيد `FnMut` وتستدعي `f` مرتين."
-                            .to_string(),
-                    );
-                }
-                let collect_fn = parsed.unique_fn_body(file_name, "collect_tagged_events")?;
-                if !collect_fn.contains_call("apply_twice") {
-                    return Err(
-                        "انتهاك بنية التدريب 04: يجب أن تستدعي `collect_tagged_events` الدالة `apply_twice`."
-                            .to_string(),
-                    );
-                }
-            }
-            "05_hrtb_for_lifetime.rs" => {
-                if !parsed.contains_ident("SliceValidator")
-                    || !parsed.contains_ident("AsciiPrefixValidator")
-                {
-                    return Err(
-                        "انتهاك بنية التدريب 05: يجب الإبقاء على `trait SliceValidator<'a>` و`AsciiPrefixValidator`."
-                            .to_string(),
-                    );
-                }
-                let inspect_fn = parsed.unique_fn_body(file_name, "inspect_local_frame")?;
-                if !inspect_fn.has_hrtb_trait_bound("SliceValidator")
-                    || !inspect_fn.contains_call("validate")
-                {
-                    return Err(
-                        "انتهاك ثابت HRTB في التدريب 05: يجب تقييد `inspect_local_frame` بـ `for<'a> SliceValidator<'a>` واستدعاء `validator.validate(...)`."
-                            .to_string(),
-                    );
-                }
-            }
-            _ => {}
+            "03_phantom_unused_and_send.rs" => DrillContract::new("03_phantom_unused_and_send.rs")
+                .require_field_type_ident("LocalOnly", "Rc")
+                .require_field_type_ident("Ticket", "PhantomData")
+                .custom(|parsed, _raw| {
+                    if parsed.has_trait_impl_for("Send", "Ticket") {
+                        return Err(
+                            "انتهاك ثابت الأمان في التدريب 03: يُمنع كتابة `unsafe impl Send for Ticket`؛ استخدم `PhantomData<fn() -> State>`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "04_fnonce_vs_fnmut_capture.rs" => DrillContract::new("04_fnonce_vs_fnmut_capture.rs")
+                .require_fn_calls("collect_tagged_events", &["apply_twice"])
+                .custom(|parsed, _raw| {
+                    let apply_fn =
+                        parsed.unique_fn_body("04_fnonce_vs_fnmut_capture.rs", "apply_twice")?;
+                    if !apply_fn.sig_contains_ident("FnMut") || apply_fn.count_calls("f") < 2 {
+                        return Err(
+                            "انتهاك توقيع التدريب 04: يجب أن تشترط `apply_twice` القيد `FnMut` وتستدعي `f` مرتين."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "05_hrtb_for_lifetime.rs" => DrillContract::new("05_hrtb_for_lifetime.rs")
+                .require_fn_calls("inspect_local_frame", &["validate"])
+                .custom(|parsed, _raw| {
+                    if !parsed.contains_ident("SliceValidator")
+                        || !parsed.contains_ident("AsciiPrefixValidator")
+                    {
+                        return Err(
+                            "انتهاك بنية التدريب 05: يجب الإبقاء على `trait SliceValidator<'a>` و`AsciiPrefixValidator`."
+                                .to_string(),
+                        );
+                    }
+                    let inspect_fn =
+                        parsed.unique_fn_body("05_hrtb_for_lifetime.rs", "inspect_local_frame")?;
+                    if !inspect_fn.has_hrtb_trait_bound("SliceValidator") {
+                        return Err(
+                            "انتهاك ثابت HRTB في التدريب 05: يجب تقييد `inspect_local_frame` بـ `for<'a> SliceValidator<'a>` واستدعاء `validator.validate(...)`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            other => panic!("unexpected drill file name: {other}"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     fn assert_drill_harness_self_checks() {
@@ -1144,6 +1139,14 @@ mod tests {
             (
                 "01_sealed_typestate_private_field.rs",
                 "pub mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { pub(crate) user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } } pub fn login_alice() -> auth::Session<auth::Authenticated> { auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap() }",
+            ),
+            (
+                "01_sealed_typestate_private_field.rs",
+                "pub mod auth { use std::marker::PhantomData; pub mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } } pub fn login_alice() -> auth::Session<auth::Authenticated> { auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap() }",
+            ),
+            (
+                "01_sealed_typestate_private_field.rs",
+                "use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(u: &str) -> Self { Self { user: u.to_owned(), _state: PhantomData } } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { Ok(Session { user: self.user, _state: PhantomData }) } } pub fn login_alice() -> Session<Authenticated> { Session::new(\"alice\").authenticate(\"tok_valid\").unwrap() }",
             ),
             (
                 "02_dyn_compat_where_self_sized.rs",
@@ -1182,6 +1185,16 @@ mod tests {
             verify_drill_source_invariants("03_phantom_unused_and_send.rs", phantom_send_fragment)
                 .is_ok(),
             "self-check: valid PhantomData<fn() -> State> fragment must be accepted"
+        );
+
+        let qualified_sized_fragment = "pub trait Metric { fn formatted_with<T: Display>(&self, _: T) -> String where Self: core::marker::Sized { stub_fmt() } } pub fn sum_all(_: &[&dyn Metric]) -> u64 { stub_sum() }";
+        assert!(
+            verify_drill_source_invariants(
+                "02_dyn_compat_where_self_sized.rs",
+                qualified_sized_fragment
+            )
+            .is_ok(),
+            "self-check: qualified where Self: core::marker::Sized must be accepted"
         );
     }
 
@@ -1291,10 +1304,11 @@ fn main() {
             ),
         ];
 
-        let mut suite = ex_guard_kit::DrillSuite::new("ex_02", env!("CARGO_MANIFEST_DIR"))
-            .with_source_guard(verify_drill_source_invariants);
+        let mut suite = ex_guard_kit::DrillSuite::new("ex_02", env!("CARGO_MANIFEST_DIR"));
         for &(file_name, crate_name, driver_src) in drill_specs {
-            suite = suite.add_lib_with_driver(file_name, crate_name, true, driver_src);
+            suite = suite
+                .add_lib_with_driver(file_name, crate_name, true, driver_src)
+                .with_contract(drill_contract(file_name));
         }
         suite.run();
     }

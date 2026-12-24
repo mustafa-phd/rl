@@ -62,7 +62,7 @@ pub use pointers::{
 
 #[cfg(test)]
 mod tests {
-    use ex_guard_kit::{DrillSuite, ParsedSource, check_safety_comments_for_unsafe_blocks};
+    use ex_guard_kit::DrillSuite;
 
     fn strip_comments_for_field_scan(raw_src: &str) -> String {
         let bytes = raw_src.as_bytes();
@@ -154,224 +154,192 @@ mod tests {
         has_static_param && has_narrowed_ret
     }
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ParsedSource::parse(raw_src)?;
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
+        use ex_guard_kit::DrillContract;
 
         match file_name {
-            "01_unsafe_op_in_unsafe_fn.rs" => {
-                if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
-                    || parsed.contains_ident("unsafe_op_in_unsafe_fn")
-                {
-                    return Err(
-                        "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف عمليات المؤشر الخام داخل كتلة `unsafe { ... }` صريحة."
-                            .to_string(),
-                    );
-                }
-                let add_body = parsed.unique_fn_body(file_name, "add_and_read")?;
-                if !add_body.is_unsafe_fn() {
-                    return Err(
-                        "انتهاك توقيع الدالة: يجب الإبقاء على `unsafe fn add_and_read` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                if !add_body.has_unsafe_block() {
-                    return Err(
-                        "انتهاك `unsafe_op_in_unsafe_fn`: يجب تغليف عمليات المؤشر الخام داخل كتلة `unsafe { ... }` صريحة في `add_and_read`."
-                            .to_string(),
-                    );
-                }
-                if !add_body.contains_call("wrapping_add") {
-                    return Err(
-                        "انتهاك بنية التدريب: يجب الإبقاء على `wrapping_add` داخل `add_and_read`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("add_and_read")
-                    || !main_body.has_raw_ref_mut()
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `add_and_read(&raw mut ...)` مع تأكيدات `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-                check_safety_comments_for_unsafe_blocks(raw_src)?;
-            }
+            "01_unsafe_op_in_unsafe_fn.rs" => DrillContract::new("01_unsafe_op_in_unsafe_fn.rs")
+                .require_unsafe_fn("add_and_read")
+                .require_unsafe_in_fn("add_and_read")
+                .require_fn_calls("add_and_read", &["wrapping_add"])
+                .require_call_in_unsafe_block("main", "add_and_read")
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .require_unsafe_safety_comments()
+                .custom(|parsed, _raw| {
+                    if parsed.has_allow_lint("unsafe_op_in_unsafe_fn")
+                        || parsed.contains_ident("unsafe_op_in_unsafe_fn")
+                    {
+                        return Err(
+                            "انتهاك قاعدة Rust 2024: يُمنع تعطيل تحذير `unsafe_op_in_unsafe_fn`؛ غلّف عمليات المؤشر الخام داخل كتلة `unsafe { ... }` صريحة."
+                                .to_string(),
+                        );
+                    }
+                    let main_body =
+                        parsed.unique_fn_body("01_unsafe_op_in_unsafe_fn.rs", "main")?;
+                    if !main_body.has_raw_ref_mut() {
+                        return Err(
+                            "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `add_and_read(&raw mut ...)` مع تأكيدات `assert_eq!`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
             "02_rust2024_extern_and_no_mangle.rs" => {
-                if !parsed.has_unsafe_attr("no_mangle", None) {
-                    return Err(
-                        "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(no_mangle)]` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_extern_fn("C", "rl_drill02_triple_wrapping", true) {
-                    return Err(
-                        "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn rl_drill02_triple_wrapping` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                if !parsed.has_unsafe_extern_safe_fn("C", "rl_drill02_triple_wrapping") {
-                    return Err(
-                        "انتهاك كتلة FFI في Rust 2024: يجب الإبقاء على كتلة `unsafe extern \"C\"` تتضمّن إعلان `safe fn rl_drill02_triple_wrapping(...);` في التدريب 02."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.has_unsafe_block() {
-                    return Err(
-                        "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` من `main` دون كتلة `unsafe`."
-                            .to_string(),
-                    );
-                }
-                if !main_body.contains_call("rl_drill02_triple_wrapping")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدالة `rl_drill02_triple_wrapping` مع تأكيدات `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                DrillContract::new("02_rust2024_extern_and_no_mangle.rs")
+                    .require_fn_calls("main", &["rl_drill02_triple_wrapping"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        if !parsed.has_unsafe_attr("no_mangle", None) {
+                            return Err(
+                                "انتهاك سمة Rust 2024: يجب استخدام `#[unsafe(no_mangle)]` في التدريب 02."
+                                    .to_string(),
+                            );
+                        }
+                        if !parsed.has_extern_fn("C", "rl_drill02_triple_wrapping", true) {
+                            return Err(
+                                "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn rl_drill02_triple_wrapping` في التدريب 02."
+                                    .to_string(),
+                            );
+                        }
+                        if !parsed.has_unsafe_extern_safe_fn("C", "rl_drill02_triple_wrapping") {
+                            return Err(
+                                "انتهاك كتلة FFI في Rust 2024: يجب الإبقاء على كتلة `unsafe extern \"C\"` تتضمّن إعلان `safe fn rl_drill02_triple_wrapping(...);` في التدريب 02."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body = parsed.unique_fn_body(
+                            "02_rust2024_extern_and_no_mangle.rs",
+                            "main",
+                        )?;
+                        if main_body.has_unsafe_block() {
+                            return Err(
+                                "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` من `main` دون كتلة `unsafe`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
-            "03_pin_unpin_bound.rs" => {
-                if !parsed.struct_has_field_referencing_ident("PinnedRecord", "PhantomPinned") {
-                    return Err(
-                        "انتهاك التثبيت: يجب أن تحتوي جميع تعريفات `PinnedRecord` حقلًا من النوع `PhantomPinned` في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                if parsed.contains_call("get_mut") || parsed.contains_call("get_unchecked_mut") {
-                    return Err(
-                        "انتهاك قيد `Pin`: يُمنع استخدام `get_mut()` أو `get_unchecked_mut()` لفك التثبيت في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                let read_body = parsed.unique_fn_body(file_name, "read_id")?;
-                if !read_body.sig_contains_ident("Pin")
-                    || !read_body.sig_contains_ident("PinnedRecord")
-                    || read_body.has_unsafe_block()
-                {
-                    return Err(
-                        "انتهاك توقيع `read_id`: يجب الإبقاء على `Pin<&mut PinnedRecord>` دون استخدام `unsafe` في التدريب 03."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_macro_call("pin")
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !main_body.contains_method_or_path_call("read_id")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستخدم `main` الماكرو `pin!` ويستدعي `read_id` مع تأكيدات `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-            }
+            "03_pin_unpin_bound.rs" => DrillContract::new("03_pin_unpin_bound.rs")
+                .require_field_type_ident("PinnedRecord", "PhantomPinned")
+                .forbid_call("get_mut")
+                .forbid_call("get_unchecked_mut")
+                .require_fn_macro_calls("main", &["pin", "assert_eq"])
+                .custom(|parsed, _raw| {
+                    let read_body = parsed.unique_fn_body("03_pin_unpin_bound.rs", "read_id")?;
+                    if !read_body.sig_contains_ident("Pin")
+                        || !read_body.sig_contains_ident("PinnedRecord")
+                        || read_body.has_unsafe_block()
+                    {
+                        return Err(
+                            "انتهاك توقيع `read_id`: يجب الإبقاء على `Pin<&mut PinnedRecord>` دون استخدام `unsafe` في التدريب 03."
+                                .to_string(),
+                        );
+                    }
+                    let main_body = parsed.unique_fn_body("03_pin_unpin_bound.rs", "main")?;
+                    if !main_body.contains_method_or_path_call("read_id") {
+                        return Err(
+                            "انتهاك بنية الاختبار: يجب أن يستخدم `main` الماكرو `pin!` ويستدعي `read_id` مع تأكيدات `assert_eq!`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
             "04_phantom_variance_lifetime.rs" => {
-                if !parsed.contains_ident("ReadOnlySlot")
-                    || !parsed.contains_ident("NonNull")
-                    || !parsed.contains_ident("PhantomData")
-                {
-                    return Err(
-                        "انتهاك بنية التدريب: يجب الإبقاء على `ReadOnlySlot` و`NonNull` و`PhantomData` في التدريب 04."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_field_type_contains_any_ident(
-                    "ReadOnlySlot",
-                    "_marker",
-                    &["PhantomData"],
-                ) || read_only_slot_marker_has_mut_ptr(raw_src)
-                {
-                    return Err(
-                        "انتهاك التغاير في التدريب 04: يجب أن يستخدم حقل `_marker` في `ReadOnlySlot` علامة متغايرة (`PhantomData<*const T>` أو `PhantomData<T>`) خالية من `*mut`."
-                            .to_string(),
-                    );
-                }
-                let Some(get_body) = parsed.method_body("ReadOnlySlot", "get") else {
-                    return Err(
-                        "انتهاك بنية التدريب: يجب الإبقاء على الأسلوب `unsafe fn get` داخل `impl ReadOnlySlot`."
-                            .to_string(),
-                    );
-                };
-                if !get_body.is_unsafe_fn() {
-                    return Err(
-                        "انتهاك توقيع الأسلوب: يجب أن يبقى `ReadOnlySlot::get` معرّفًا بـ `unsafe fn`."
-                            .to_string(),
-                    );
-                }
-                let shrink_body = parsed.unique_fn_body(file_name, "shrink_slot")?;
-                if !shrink_body.sig_contains_ident("ReadOnlySlot")
-                    || !shrink_body.contains_ident("slot")
-                    || !shrink_slot_narrows_static_to_generic_lifetime(&shrink_body.sig_compact())
-                {
-                    return Err(
-                        "انتهاك اختبار التغاير: يجب الإبقاء على `fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str>` لتقليص العمر من `'static` إلى عمر عام `'a`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("from_ref")
-                    || !main_body.contains_call("shrink_slot")
-                    || !main_body.contains_call("get")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بنية الاختبار: يجب أن يستدعي `main` الدوال `from_ref` و`shrink_slot` و`get` مع `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-                check_safety_comments_for_unsafe_blocks(raw_src)?;
+                DrillContract::new("04_phantom_variance_lifetime.rs")
+                    .require_field_type_ident("ReadOnlySlot", "NonNull")
+                    .require_field_type_ident("ReadOnlySlot", "PhantomData")
+                    .require_fn_calls("main", &["from_ref", "shrink_slot", "get"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .require_unsafe_safety_comments()
+                    .custom(|parsed, raw_src| {
+                        if !parsed.struct_field_type_contains_any_ident(
+                            "ReadOnlySlot",
+                            "_marker",
+                            &["PhantomData"],
+                        ) || read_only_slot_marker_has_mut_ptr(raw_src)
+                        {
+                            return Err(
+                                "انتهاك التغاير في التدريب 04: يجب أن يستخدم حقل `_marker` في `ReadOnlySlot` علامة متغايرة (`PhantomData<*const T>` أو `PhantomData<T>`) خالية من `*mut`."
+                                    .to_string(),
+                            );
+                        }
+                        let Some(get_body) = parsed.method_body("ReadOnlySlot", "get") else {
+                            return Err(
+                                "انتهاك بنية التدريب: يجب الإبقاء على الأسلوب `unsafe fn get` داخل `impl ReadOnlySlot`."
+                                    .to_string(),
+                            );
+                        };
+                        if !get_body.is_unsafe_fn() {
+                            return Err(
+                                "انتهاك توقيع الأسلوب: يجب أن يبقى `ReadOnlySlot::get` معرّفًا بـ `unsafe fn`."
+                                    .to_string(),
+                            );
+                        }
+                        let shrink_body = parsed.unique_fn_body(
+                            "04_phantom_variance_lifetime.rs",
+                            "shrink_slot",
+                        )?;
+                        if !shrink_body.sig_contains_ident("ReadOnlySlot")
+                            || !shrink_body.contains_ident("slot")
+                            || !shrink_slot_narrows_static_to_generic_lifetime(
+                                &shrink_body.sig_compact(),
+                            )
+                        {
+                            return Err(
+                                "انتهاك اختبار التغاير: يجب الإبقاء على `fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str>` لتقليص العمر من `'static` إلى عمر عام `'a`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
-            "05_sealed_opaque_handle.rs" => {
-                if !parsed.contains_ident("OpaqueHandle")
-                    || !parsed.contains_ident("RawCtx")
-                    || parsed.drop_impl_body("OpaqueHandle").is_none()
-                {
-                    return Err(
-                        "انتهاك حدود السلامة: يجب الإبقاء على `OpaqueHandle` و`RawCtx` وتطبيق `Drop for OpaqueHandle` في التدريب 05."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_field_is_private("OpaqueHandle", "ptr")
-                    || !parsed.struct_is_encapsulated_in_mod("OpaqueHandle")
-                {
-                    return Err(
-                        "انتهاك التغليف: يجب أن يظل الحقل `OpaqueHandle::ptr` خاصًا ومعزولًا داخل وحدة متداخلة (`mod ffi_boundary`) بعيدًا عن `main` لمنع بناء مقبض غير مفحوص."
-                            .to_string(),
-                    );
-                }
-                let Some(from_raw_body) = parsed.method_body("OpaqueHandle", "from_raw") else {
-                    return Err(
-                        "انتهاك الباني المفحوص: يجب الإبقاء على `OpaqueHandle::from_raw` في التدريب 05."
-                            .to_string(),
-                    );
-                };
-                if !from_raw_body.is_unsafe_fn() {
-                    return Err(
-                        "انتهاك عقد السلامة: يجب أن يبقى `OpaqueHandle::from_raw` معرّفًا بـ `unsafe fn`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("create_raw")
-                    || !main_body.contains_call("from_raw")
-                    || !main_body.has_unsafe_block()
-                    || !main_body.contains_method_or_path_call("as_raw")
-                    || !main_body.contains_method_or_path_call("drop_count")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك حدود السلامة في `main`: يجب بناء المقبض عبر `unsafe { OpaqueHandle::from_raw(...) }` والتحقق من `as_raw()` و`drop_count()`."
-                            .to_string(),
-                    );
-                }
-                check_safety_comments_for_unsafe_blocks(raw_src)?;
-            }
-            _ => {}
+            "05_sealed_opaque_handle.rs" => DrillContract::new("05_sealed_opaque_handle.rs")
+                .require_all_fields_private("OpaqueHandle", &["ptr"])
+                .require_encapsulated_in_mod("OpaqueHandle")
+                .require_fn_calls("main", &["create_raw"])
+                .require_call_in_unsafe_block("main", "from_raw")
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .require_unsafe_safety_comments()
+                .custom(|parsed, _raw| {
+                    if !parsed.contains_ident("RawCtx")
+                        || parsed.drop_impl_body("OpaqueHandle").is_none()
+                    {
+                        return Err(
+                            "انتهاك حدود السلامة: يجب الإبقاء على `OpaqueHandle` و`RawCtx` وتطبيق `Drop for OpaqueHandle` في التدريب 05."
+                                .to_string(),
+                        );
+                    }
+                    let Some(from_raw_body) = parsed.method_body("OpaqueHandle", "from_raw") else {
+                        return Err(
+                            "انتهاك الباني المفحوص: يجب الإبقاء على `OpaqueHandle::from_raw` في التدريب 05."
+                                .to_string(),
+                        );
+                    };
+                    if !from_raw_body.is_unsafe_fn() {
+                        return Err(
+                            "انتهاك عقد السلامة: يجب أن يبقى `OpaqueHandle::from_raw` معرّفًا بـ `unsafe fn`."
+                                .to_string(),
+                        );
+                    }
+                    let main_body =
+                        parsed.unique_fn_body("05_sealed_opaque_handle.rs", "main")?;
+                    if !main_body.contains_method_or_path_call("as_raw")
+                        || !main_body.contains_method_or_path_call("drop_count")
+                    {
+                        return Err(
+                            "انتهاك حدود السلامة في `main`: يجب بناء المقبض عبر `unsafe { OpaqueHandle::from_raw(...) }` والتحقق من `as_raw()` و`drop_count()`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            other => panic!("unexpected drill file name: {other}"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     fn assert_drill_guard_self_tests() {
@@ -656,57 +624,78 @@ mod tests {
 
     #[test]
     fn drill04_guard_accepts_covariant_phantom_markers() {
-        let covariant_const_ptr = concat!(
-            "use std::marker::PhantomData;\n",
-            "use std::ptr::NonNull;\n",
+        let covariant_const_ptr_fragment = concat!(
             "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<*const T> }\n",
             "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { Self { ptr: NonNull::from(v), _marker: PhantomData } }\n",
+            "    fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
             "    unsafe fn get(&self) -> &T {\n",
-            "        // SAFETY: test\n",
-            "        unsafe { self.ptr.as_ref() }\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
             "    }\n",
             "}\n",
-            "fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { slot }\n",
+            "fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
             "fn main() {\n",
-            "    let s: &'static str = \"x\";\n",
+            "    let s = stub_str();\n",
             "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: test\n",
-            "    assert_eq!(unsafe { *n.get() }, \"x\");\n",
-            "}\n",
-        );
-        assert_eq!(
-            verify_drill_source_invariants("04_phantom_variance_lifetime.rs", covariant_const_ptr),
-            Ok(()),
-            "يجب قبول العلامة المتغايرة `PhantomData<*const T>` في التدريب 04"
-        );
-
-        let covariant_t_custom_lt = concat!(
-            "use std::marker::PhantomData;\n",
-            "use std::ptr::NonNull;\n",
-            "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }\n",
-            "impl<T> ReadOnlySlot<T> {\n",
-            "    fn from_ref(v: &T) -> Self { Self { ptr: NonNull::from(v), _marker: PhantomData } }\n",
-            "    unsafe fn get(&self) -> &T {\n",
-            "        // SAFETY: test\n",
-            "        unsafe { self.ptr.as_ref() }\n",
-            "    }\n",
-            "}\n",
-            "fn shrink_slot<'lt>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { slot }\n",
-            "fn main() {\n",
-            "    let s: &'static str = \"x\";\n",
-            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
-            "    // SAFETY: test\n",
-            "    assert_eq!(unsafe { *n.get() }, \"x\");\n",
+            "    // SAFETY: stub\n",
+            "    assert_eq!(unsafe { *n.get() }, stub_str());\n",
             "}\n",
         );
         assert_eq!(
             verify_drill_source_invariants(
                 "04_phantom_variance_lifetime.rs",
-                covariant_t_custom_lt
+                covariant_const_ptr_fragment
+            ),
+            Ok(()),
+            "يجب قبول العلامة المتغايرة `PhantomData<*const T>` في التدريب 04"
+        );
+
+        let covariant_t_custom_lt_fragment = concat!(
+            "struct ReadOnlySlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    unsafe fn get(&self) -> &T {\n",
+            "        // SAFETY: stub\n",
+            "        unsafe { stub_deref(self.ptr) }\n",
+            "    }\n",
+            "}\n",
+            "fn shrink_slot<'lt>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { stub_shrink(slot) }\n",
+            "fn main() {\n",
+            "    let s = stub_str();\n",
+            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
+            "    // SAFETY: stub\n",
+            "    assert_eq!(unsafe { *n.get() }, stub_str());\n",
+            "}\n",
+        );
+        assert_eq!(
+            verify_drill_source_invariants(
+                "04_phantom_variance_lifetime.rs",
+                covariant_t_custom_lt_fragment
             ),
             Ok(()),
             "يجب قبول العلامة المتغايرة `PhantomData<T>` مع أي اسم عمر عام مثل `'lt` في التدريب 04"
+        );
+
+        // رفض وضع NonNull كمعرّف تمويهي خارج حقول ReadOnlySlot
+        let decoy_nonnull_bypass = concat!(
+            "struct ReadOnlySlot<T> { ptr: *const T, _marker: PhantomData<*const T> }\n",
+            "fn _decoy() { let _ = NonNull::<u8>::dangling(); }\n",
+            "impl<T> ReadOnlySlot<T> {\n",
+            "    fn from_ref(v: &T) -> Self { stub_from_ref(v) }\n",
+            "    unsafe fn get(&self) -> &T { // SAFETY: stub\n unsafe { stub_deref(self.ptr) } }\n",
+            "}\n",
+            "fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { stub_shrink(slot) }\n",
+            "fn main() {\n",
+            "    let s = stub_str();\n",
+            "    let n = shrink_slot(ReadOnlySlot::from_ref(&s));\n",
+            "    // SAFETY: stub\n",
+            "    assert_eq!(unsafe { *n.get() }, stub_str());\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("04_phantom_variance_lifetime.rs", decoy_nonnull_bypass)
+                .is_err(),
+            "يجب رفض غياب NonNull من حقول ReadOnlySlot حتى عند ذكره في دالة تمويهية"
         );
     }
 
@@ -716,14 +705,12 @@ mod tests {
         assert_drill_guard_self_tests();
 
         DrillSuite::new("ex_07", env!("CARGO_MANIFEST_DIR"))
-            .binary_drills(&[
-                "01_unsafe_op_in_unsafe_fn.rs",
-                "02_rust2024_extern_and_no_mangle.rs",
-                "03_pin_unpin_bound.rs",
-                "04_phantom_variance_lifetime.rs",
-                "05_sealed_opaque_handle.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
+            .add_binary_contract(drill_contract("01_unsafe_op_in_unsafe_fn.rs"))
+            .add_binary_contract(drill_contract("02_rust2024_extern_and_no_mangle.rs"))
+            .add_binary_contract(drill_contract("03_pin_unpin_bound.rs"))
+            .add_binary_contract(drill_contract("04_phantom_variance_lifetime.rs"))
+            .add_binary_contract(drill_contract("05_sealed_opaque_handle.rs"))
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }
 }

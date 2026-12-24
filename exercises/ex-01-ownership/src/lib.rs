@@ -852,188 +852,188 @@ mod tests {
         assert_eq!(dangling_next.collect_chain(start), vec!["ok"]);
     }
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-        let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
+        use ex_guard_kit::DrillContract;
 
         match file_name {
-            "01_move_and_borrow.rs" => {
-                let count_fn = parsed.unique_fn_body(file_name, "count_bytes")?;
-                if !count_fn.sig_compact().contains('&') {
-                    return Err(
-                        "انتهاك الاستعارة في التدريب 01: يجب أن تستقبل `count_bytes` مرجعًا (`&str` أو `&String`) بدل امتلاك القيمة."
-                            .to_string(),
-                    );
-                }
-                if parsed.contains_call("clone") || parsed.contains_call("to_owned") {
-                    return Err(
-                        "انتهاك ثابت التدريب 01: يُمنع استخدام `.clone()` أو `.to_owned()` للتحايل على خطأ النقل `E0382`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("count_bytes")
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !parsed.has_string_literal("AUDIT|auth|ok")
-                    || !main_body.has_int_literal(13)
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 01: يجب استدعاء `count_bytes` والإبقاء على تأكيدات `assert_eq!` للنص \"AUDIT|auth|ok\" والطول `13`."
-                            .to_string(),
-                    );
-                }
-            }
-            "02_split_borrow.rs" => {
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.has_unsafe_block() {
-                    return Err(
-                        "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` لتقسيم الاستعارة المتغيرة."
-                            .to_string(),
-                    );
-                }
-                let uses_safe_split_api = main_body.contains_call("split_at_mut")
-                    || main_body.contains_call("split_at_mut_checked")
-                    || main_body.contains_call("get_disjoint_mut")
-                    || main_body.contains_call("chunks_mut")
-                    || main_body.contains_call("chunks_exact_mut")
-                    || main_body.contains_call("split_first_mut")
-                    || main_body.contains_call("split_last_mut")
-                    || main_body.contains_call("rchunks_mut")
-                    || main_body.contains_call("rchunks_exact_mut")
-                    || main_body.has_disjoint_mut_slice_pattern("scores", 2);
-                if !uses_safe_split_api {
-                    return Err(
-                        "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الاستعارة المتغيرة بواجهة آمنة (`split_at_mut` أو `get_disjoint_mut` أو `chunks_mut`) أو تفكيك نمط شريحة متغيرة مثل `let [a, b, c, d] = &mut scores;`."
-                            .to_string(),
-                    );
-                }
-                if !main_body.contains_ident("scores")
-                    || !main_body.has_int_array_literal(&[10, 20, 30, 40])
-                    || !main_body.contains_macro_call("assert_eq")
-                    || !main_body.has_int_array_literal(&[15, 25, 28, 38])
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 02: يجب الإبقاء على المصفوفة الأولية `[10, 20, 30, 40]` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
-                            .to_string(),
-                    );
-                }
-            }
-            "03_write_lifetimes.rs" => {
-                if !parsed.struct_has_borrowed_fields_with_lifetime(
-                    "HeaderView",
-                    &["key", "value"],
-                    "str",
-                ) {
-                    return Err(
-                        "انتهاك مدد الصلاحية في التدريب 03: يجب أن تعلن البنية `HeaderView` معامل مدة صلاحية صريحًا (مثل `<'a>`) وأن يكون الحقلان `key` و`value` مرجعين مستعارين (`&'a str`) دون استخدام `String` أو `'static`."
-                            .to_string(),
-                    );
-                }
-                let pick_fn = parsed.unique_fn_body(file_name, "pick_longer")?;
-                let pick_sig = pick_fn.sig_compact();
-                if !pick_sig.contains('\'')
-                    || !pick_sig.contains("->&'")
-                    || pick_fn.sig_contains_ident("String")
-                {
-                    return Err(
-                        "انتهاك مدد الصلاحية في التدريب 03: يجب كتابة مدة صلاحية صريحة في `pick_longer` تُعيد مرجعًا (`&'a str`) دون تخصيص `String`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_ident("HeaderView")
-                    || !main_body.contains_call("pick_longer")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 03: يجب إنشاء `HeaderView` واستدعاء `pick_longer` مع الإبقاء على `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-                for required in ["authorization=bearer_xyz", "authorization", "bearer_xyz"] {
-                    if !parsed.has_string_literal(required) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب 03: يجب الإبقاء على التحقق من \"{required}\"."
-                        ));
+            "01_move_and_borrow.rs" => DrillContract::new("01_move_and_borrow.rs")
+                .forbid_call("clone")
+                .forbid_call("to_owned")
+                .require_fn_calls("main", &["count_bytes"])
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    let count_fn = parsed.unique_fn_body("01_move_and_borrow.rs", "count_bytes")?;
+                    if !count_fn.sig_compact().contains('&') {
+                        return Err(
+                            "انتهاك الاستعارة في التدريب 01: يجب أن تستقبل `count_bytes` مرجعًا (`&str` أو `&String`) بدل امتلاك القيمة."
+                                .to_string(),
+                        );
                     }
-                }
-            }
-            "04_reborrow_and_nll.rs" => {
-                let apply_fn = parsed.unique_fn_body(file_name, "apply_generic")?;
-                if !apply_fn.sig_contains_ident("FnOnce") || apply_fn.sig_contains_ident("String") {
-                    return Err(
-                        "انتهاك توقيع التدريب 04: يجب أن تبقى `apply_generic<T, F: FnOnce(T)>` عامة دون تخصيصها لـ `String`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("apply_generic") || !main_body.has_mut_reborrow("r") {
-                    return Err(
-                        "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير `&mut *r` صراحةً إلى `apply_generic` بدل استهلاك `r`."
-                            .to_string(),
-                    );
-                }
-                if !main_body.has_shared_slice_borrow_in_assert_eq(&["r", "log"])
-                    || !parsed.has_string_literal("auth")
-                {
-                    return Err(
-                        "انتهاك ثابت NLL في التدريب 04: يجب الإبقاء على الاستعارة المشتركة لشريحة من `r` أو `log` (مثل `let prefix = &r[..4];`) وتأكيد `assert_eq!(prefix, \"auth\")` دون حذف كتلة NLL."
-                            .to_string(),
-                    );
-                }
-                if !main_body.contains_call("push_str")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 04: يجب الإبقاء على `push_str` وتأكيدات `assert_eq!` داخل `main`."
-                            .to_string(),
-                    );
-                }
-                for required in [":ok", ":done", "auth:ok:done"] {
-                    if !parsed.has_string_literal(required) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب 04: يجب الإبقاء على التحقق من \"{required}\"."
-                        ));
+                    let main_body = parsed.unique_fn_body("01_move_and_borrow.rs", "main")?;
+                    if !parsed.has_string_literal("AUDIT|auth|ok")
+                        || !main_body.has_int_literal(13)
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 01: يجب استدعاء `count_bytes` والإبقاء على تأكيدات `assert_eq!` للنص \"AUDIT|auth|ok\" والطول `13`."
+                                .to_string(),
+                        );
                     }
-                }
-            }
-            "05_variance_and_hrtb.rs" => {
-                let measure_fn = parsed.unique_fn_body(file_name, "measure_local")?;
-                if !measure_fn.has_hrtb_trait_bound("Fn") || !measure_fn.contains_call("transform")
-                {
-                    return Err(
-                        "انتهاك HRTB في التدريب 05: يجب تقييد `measure_local` بـ `for<'a> Fn(&'a str) -> &'a str` واستدعاء `transform`."
-                            .to_string(),
-                    );
-                }
-                let replace_fn = parsed.unique_fn_body(file_name, "replace_if_nonempty")?;
-                if !replace_fn.sig_compact().contains("&mut&'") {
-                    return Err(
-                        "انتهاك توقيع التدريب 05: يجب الإبقاء على المعامل الثابت `&mut &'a str` في `replace_if_nonempty`."
-                            .to_string(),
-                    );
-                }
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if !main_body.contains_call("measure_local")
-                    || !main_body.contains_call("replace_if_nonempty")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك تأكيدات التدريب 05: يجب استدعاء `measure_local` و`replace_if_nonempty` مع الإبقاء على `assert_eq!`."
-                            .to_string(),
-                    );
-                }
-                for required in ["srv:ready", "v2"] {
-                    if !parsed.has_string_literal(required) {
-                        return Err(format!(
-                            "انتهاك تأكيدات التدريب 05: يجب الإبقاء على التحقق من \"{required}\"."
-                        ));
+                    Ok(())
+                }),
+            "02_split_borrow.rs" => DrillContract::new("02_split_borrow.rs")
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    let main_body = parsed.unique_fn_body("02_split_borrow.rs", "main")?;
+                    if main_body.has_unsafe_block() {
+                        return Err(
+                            "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` لتقسيم الاستعارة المتغيرة."
+                                .to_string(),
+                        );
                     }
-                }
-            }
-            _ => {}
+                    let uses_safe_split_api = main_body.has_non_wildcard_slice_split(&[
+                        "split_at_mut",
+                        "split_at_mut_checked",
+                        "get_disjoint_mut",
+                        "chunks_mut",
+                        "chunks_exact_mut",
+                        "split_first_mut",
+                        "split_last_mut",
+                        "rchunks_mut",
+                        "rchunks_exact_mut",
+                    ]) || main_body.has_disjoint_mut_slice_pattern("scores", 2);
+                    if !uses_safe_split_api {
+                        return Err(
+                            "انتهاك ثابت التقسيم في التدريب 02: يجب تقسيم الاستعارة المتغيرة بواجهة آمنة (`split_at_mut` أو `get_disjoint_mut` أو `chunks_mut`) دون تجاهل الناتج، أو تفكيك نمط شريحة متغيرة مثل `let [a, b, c, d] = &mut scores;`."
+                                .to_string(),
+                        );
+                    }
+                    if !main_body.contains_ident("scores")
+                        || !main_body.has_int_array_literal(&[10, 20, 30, 40])
+                        || !main_body.has_int_array_literal(&[15, 25, 28, 38])
+                    {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 02: يجب الإبقاء على المصفوفة الأولية `[10, 20, 30, 40]` وتأكيد `assert_eq!(scores, [15, 25, 28, 38])`."
+                                .to_string(),
+                        );
+                    }
+                    Ok(())
+                }),
+            "03_write_lifetimes.rs" => DrillContract::new("03_write_lifetimes.rs")
+                .require_fn_calls("main", &["pick_longer"])
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    if !parsed.struct_has_borrowed_fields_with_lifetime(
+                        "HeaderView",
+                        &["key", "value"],
+                        "str",
+                    ) {
+                        return Err(
+                            "انتهاك مدد الصلاحية في التدريب 03: يجب أن تعلن البنية `HeaderView` معامل مدة صلاحية صريحًا (مثل `<'a>`) وأن يكون الحقلان `key` و`value` مرجعين مستعارين (`&'a str`) دون استخدام `String` أو `'static`."
+                                .to_string(),
+                        );
+                    }
+                    let pick_fn = parsed.unique_fn_body("03_write_lifetimes.rs", "pick_longer")?;
+                    let pick_sig = pick_fn.sig_compact();
+                    if !pick_sig.contains('\'')
+                        || !pick_sig.contains("->&'")
+                        || pick_fn.sig_contains_ident("String")
+                    {
+                        return Err(
+                            "انتهاك مدد الصلاحية في التدريب 03: يجب كتابة مدة صلاحية صريحة في `pick_longer` تُعيد مرجعًا (`&'a str`) دون تخصيص `String`."
+                                .to_string(),
+                        );
+                    }
+                    let main_body = parsed.unique_fn_body("03_write_lifetimes.rs", "main")?;
+                    if !main_body.contains_ident("HeaderView") {
+                        return Err(
+                            "انتهاك تأكيدات التدريب 03: يجب إنشاء `HeaderView` واستدعاء `pick_longer` مع الإبقاء على `assert_eq!`."
+                                .to_string(),
+                        );
+                    }
+                    for required in ["authorization=bearer_xyz", "authorization", "bearer_xyz"] {
+                        if !parsed.has_string_literal(required) {
+                            return Err(format!(
+                                "انتهاك تأكيدات التدريب 03: يجب الإبقاء على التحقق من \"{required}\"."
+                            ));
+                        }
+                    }
+                    Ok(())
+                }),
+            "04_reborrow_and_nll.rs" => DrillContract::new("04_reborrow_and_nll.rs")
+                .require_fn_calls("main", &["apply_generic", "push_str"])
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    let apply_fn =
+                        parsed.unique_fn_body("04_reborrow_and_nll.rs", "apply_generic")?;
+                    if !apply_fn.sig_contains_ident("FnOnce")
+                        || apply_fn.sig_contains_ident("String")
+                    {
+                        return Err(
+                            "انتهاك توقيع التدريب 04: يجب أن تبقى `apply_generic<T, F: FnOnce(T)>` عامة دون تخصيصها لـ `String`."
+                                .to_string(),
+                        );
+                    }
+                    let main_body = parsed.unique_fn_body("04_reborrow_and_nll.rs", "main")?;
+                    if !main_body.has_any_mut_reborrow() {
+                        return Err(
+                            "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير إعادة استعارة متغيرة صريحة (`&mut *r` أو ما يعادلها) إلى `apply_generic` بدل استهلاك المرجع."
+                                .to_string(),
+                        );
+                    }
+                    if !main_body.has_shared_slice_borrow_in_assert_eq(&["r", "log"])
+                        || !parsed.has_string_literal("auth")
+                    {
+                        return Err(
+                            "انتهاك ثابت NLL في التدريب 04: يجب الإبقاء على الاستعارة المشتركة لشريحة من `r` أو `log` (مثل `let prefix = &r[..4];`) وتأكيد `assert_eq!(prefix, \"auth\")` دون حذف كتلة NLL."
+                                .to_string(),
+                        );
+                    }
+                    for required in [":ok", ":done", "auth:ok:done"] {
+                        if !parsed.has_string_literal(required) {
+                            return Err(format!(
+                                "انتهاك تأكيدات التدريب 04: يجب الإبقاء على التحقق من \"{required}\"."
+                            ));
+                        }
+                    }
+                    Ok(())
+                }),
+            "05_variance_and_hrtb.rs" => DrillContract::new("05_variance_and_hrtb.rs")
+                .require_fn_calls("main", &["measure_local", "replace_if_nonempty"])
+                .require_fn_macro_calls("main", &["assert_eq"])
+                .custom(|parsed, _raw| {
+                    let measure_fn =
+                        parsed.unique_fn_body("05_variance_and_hrtb.rs", "measure_local")?;
+                    if !measure_fn.has_hrtb_trait_bound("Fn")
+                        || !measure_fn.contains_call("transform")
+                    {
+                        return Err(
+                            "انتهاك HRTB في التدريب 05: يجب تقييد `measure_local` بـ `for<'a> Fn(&'a str) -> &'a str` واستدعاء `transform`."
+                                .to_string(),
+                        );
+                    }
+                    let replace_fn =
+                        parsed.unique_fn_body("05_variance_and_hrtb.rs", "replace_if_nonempty")?;
+                    if !replace_fn.sig_compact().contains("&mut&'") {
+                        return Err(
+                            "انتهاك توقيع التدريب 05: يجب الإبقاء على المعامل الثابت `&mut &'a str` في `replace_if_nonempty`."
+                                .to_string(),
+                        );
+                    }
+                    for required in ["srv:ready", "v2"] {
+                        if !parsed.has_string_literal(required) {
+                            return Err(format!(
+                                "انتهاك تأكيدات التدريب 05: يجب الإبقاء على التحقق من \"{required}\"."
+                            ));
+                        }
+                    }
+                    Ok(())
+                }),
+            other => panic!("unexpected drill file name: {other}"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     fn assert_drill_harness_self_checks() {
@@ -1089,6 +1089,10 @@ mod tests {
                 "fn main() { let mut scores = [10, 20, 30, 40]; let [_, _, _, _] = &mut scores; assert_eq!(scores, [15, 25, 28, 38]); }",
             ),
             (
+                "02_split_borrow.rs",
+                "fn main() { let mut scores = [10, 20, 30, 40]; let _ = scores.split_at_mut(0); assert_eq!(scores, [15, 25, 28, 38]); }",
+            ),
+            (
                 "03_write_lifetimes.rs",
                 "struct HeaderView { key: String, value: String } fn pick_longer<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } } fn main() { let raw = String::from(\"authorization=bearer_xyz\"); let (k, v) = raw.split_once('=').unwrap(); let view = HeaderView { key: k.to_owned(), value: v.to_owned() }; assert_eq!(view.key, \"authorization\"); assert_eq!(view.value, \"bearer_xyz\"); assert_eq!(pick_longer(&view.key, &view.value), \"authorization\"); }",
             ),
@@ -1125,7 +1129,7 @@ mod tests {
 
         for reborrow_fragment in [
             "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = stub_log(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = &r[..4]; assert_eq!(prefix, \"auth\"); r.push_str(\":done\"); assert_eq!(log, \"auth:ok:done\"); }",
-            "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = stub_log(\"auth\"); let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); { let p = &log[0..4]; assert_eq!(p, \"auth\"); } assert_eq!(log, \"auth:ok:done\"); }",
+            "fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); } fn main() { let mut log = stub_log(\"auth\"); let log_ref: &mut String = &mut log; apply_generic(&mut *log_ref, |s| s.push_str(\":ok\")); log_ref.push_str(\":done\"); { let p = &log[0..4]; assert_eq!(p, \"auth\"); } assert_eq!(log, \"auth:ok:done\"); }",
         ] {
             assert!(
                 verify_drill_source_invariants("04_reborrow_and_nll.rs", reborrow_fragment).is_ok(),
@@ -1136,6 +1140,7 @@ mod tests {
         // التحقق من قبول جميع أنماط Rust 2024 الآمنة الصالحة للتدريب 02 (بما فيها تفكيك نمط الشريحة `&mut scores`)
         let split_borrow_fragments = [
             "fn main() { let mut scores = [10, 20, 30, 40]; let [a, b, c, d] = &mut scores; stub_adjust(a, b, c, d); assert_eq!(scores, [15, 25, 28, 38]); }",
+            "fn main() { let mut scores = [10, 20, 30, 40]; let [ref mut a, ref mut b, ..] = scores; stub_adjust(a, b); assert_eq!(scores, [15, 25, 28, 38]); }",
             "fn main() { let mut scores = [10, 20, 30, 40]; if let [a, b, rest @ ..] = &mut scores[..] { stub_adjust(a, b, rest); } assert_eq!(scores, [15, 25, 28, 38]); }",
             "fn main() { let mut scores = [10, 20, 30, 40]; match &mut scores { [a, b, c, d] => stub_adjust(a, b, c, d) } assert_eq!(scores, [15, 25, 28, 38]); }",
             "fn main() { let mut scores = [10, 20, 30, 40]; let (left, right) = scores.split_at_mut(2); stub_adjust(left, right); assert_eq!(scores, [15, 25, 28, 38]); }",
@@ -1187,14 +1192,12 @@ mod tests {
         assert_drill_harness_self_checks();
 
         ex_guard_kit::DrillSuite::new("ex_01", env!("CARGO_MANIFEST_DIR"))
-            .binary_drills(&[
-                "01_move_and_borrow.rs",
-                "02_split_borrow.rs",
-                "03_write_lifetimes.rs",
-                "04_reborrow_and_nll.rs",
-                "05_variance_and_hrtb.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
+            .add_binary_contract(drill_contract("01_move_and_borrow.rs"))
+            .add_binary_contract(drill_contract("02_split_borrow.rs"))
+            .add_binary_contract(drill_contract("03_write_lifetimes.rs"))
+            .add_binary_contract(drill_contract("04_reborrow_and_nll.rs"))
+            .add_binary_contract(drill_contract("05_variance_and_hrtb.rs"))
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .run();
     }
 }

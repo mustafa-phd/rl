@@ -1,80 +1,48 @@
 #![forbid(unsafe_code)]
 
-use ex_guard_kit::{DrillSuite, ParsedSource};
+use ex_guard_kit::{DrillContract, DrillSuite};
 use std::path::Path;
 
-fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
-    let parsed = ParsedSource::parse_for_test_harness_drill(raw_src)?;
-
+fn drill_contract(file_name: &str) -> DrillContract {
     match file_name {
-        "01_sealed_mfa_typestate.rs" => {
-            for state_struct in ["Unauthenticated", "PasswordVerified", "MfaVerified"] {
-                if !parsed.has_pub_sealed_unit_struct(state_struct) {
-                    return Err(format!(
-                        "انتهاك ثابت الإغلاق في التدريب 01: يجب الإبقاء على `pub struct {state_struct}(());` بحقل خاص داخل وحدة `auth`."
-                    ));
-                }
-            }
-            if !parsed.struct_all_fields_private("AuthSession", &["session_id", "_state"]) {
-                return Err(
-                    "انتهاك تغليف الجلسة في التدريب 01: يجب إبقاء جميع حقول `AuthSession` (`session_id`, `_state`) خاصة تمامًا."
-                        .to_string(),
-                );
-            }
-            for sealed_trait in ["SessionState", "PasswordVerifier", "MfaVerifier"] {
-                if !parsed.has_trait_with_supertrait(sealed_trait, "sealed::Sealed") {
-                    return Err(format!(
-                        "انتهاك السمة المغلقة في التدريب 01: يجب أن ترث `{sealed_trait}` من `sealed::Sealed` لمنع التزوير الخارجي."
-                    ));
-                }
-            }
-            let _ = parsed.unique_fn_body(file_name, "complete_mfa_flow")?;
-        }
-        "02_validated_origin_newtype.rs" => {
-            if !parsed.struct_all_fields_private("VerifiedOrigin", &["0"]) {
-                return Err(
-                    "انتهاك غلاف Newtype في التدريب 02: يجب إبقاء الحقل `0` في `VerifiedOrigin` خاصًا تمامًا."
-                        .to_string(),
-                );
-            }
-            let _ = parsed.unique_fn_body(file_name, "upgrade_websocket_origin")?;
-        }
-        "03_zero_copy_header_lifetime.rs" => {
-            let extract_body = parsed.unique_fn_body(file_name, "extract_header_value")?;
-            if extract_body.contains_call("to_string") {
-                return Err(
-                    "انتهاك صفرية النسخ في التدريب 03: يُمنع استدعاء `.to_string()` داخل `extract_header_value`."
-                        .to_string(),
-                );
-            }
-            let _ = parsed.unique_fn_body(file_name, "select_stricter_policy")?;
-        }
-        "04_exhaustive_policy_match.rs" => {
-            let required_variants = [
-                "SameOrigin",
-                "SameSite",
-                "CrossSite",
-                "NoneHeader",
-                "Unknown",
-            ];
-            if !parsed.enum_has_variants("FetchSite", &required_variants) {
-                return Err(
-                    "انتهاك التعداد الأمني في التدريب 04: يجب الإبقاء على جميع حالات `FetchSite` الخمس (`SameOrigin`, `SameSite`, `CrossSite`, `NoneHeader`, `Unknown`)."
-                        .to_string(),
-                );
-            }
-            let eval_body = parsed.unique_fn_body(file_name, "evaluate_mutation_policy")?;
-            if eval_body.has_wildcard_match_arm() || parsed.has_wildcard_match_arm() {
-                return Err(
-                    "انتهاك التغطية الشاملة في التدريب 04: يُمنع استخدام ذراع شاملة (`_`) أو ربط عام داخل `evaluate_mutation_policy`."
-                        .to_string(),
-                );
-            }
-        }
-        _ => {}
+        "01_sealed_mfa_typestate.rs" => DrillContract::new("01_sealed_mfa_typestate.rs")
+            .sealed_typestate(
+                &["Unauthenticated", "PasswordVerified", "MfaVerified"],
+                Some(("SessionState", "sealed::Sealed")),
+                "AuthSession",
+                &["session_id", "_state"],
+                true,
+            )
+            .require_trait_supertrait("PasswordVerifier", "sealed::Sealed")
+            .require_trait_supertrait("MfaVerifier", "sealed::Sealed")
+            .require_unique_fn("complete_mfa_flow"),
+        "02_validated_origin_newtype.rs" => DrillContract::new("02_validated_origin_newtype.rs")
+            .require_all_fields_private("VerifiedOrigin", &["0"])
+            .require_encapsulated_in_mod("VerifiedOrigin")
+            .require_unique_fn("upgrade_websocket_origin"),
+        "03_zero_copy_header_lifetime.rs" => DrillContract::new("03_zero_copy_header_lifetime.rs")
+            .require_unique_fn("extract_header_value")
+            .forbid_call_in_fn("extract_header_value", "to_string")
+            .require_unique_fn("select_stricter_policy"),
+        "04_exhaustive_policy_match.rs" => DrillContract::new("04_exhaustive_policy_match.rs")
+            .require_enum_variants(
+                "FetchSite",
+                &[
+                    "SameOrigin",
+                    "SameSite",
+                    "CrossSite",
+                    "NoneHeader",
+                    "Unknown",
+                ],
+            )
+            .require_unique_fn("evaluate_mutation_policy")
+            .forbid_wildcard_match_arms(),
+        other => panic!("unexpected drill file name: {other}"),
     }
+}
 
-    Ok(())
+fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+    drill_contract(file_name).verify_for_test_harness(raw_src)
 }
 
 fn assert_drill_source_guard_self_checks() {
@@ -147,12 +115,52 @@ pub fn complete_mfa_flow() {}
 "#,
         ),
         (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+#[cfg(not(test))]
+mod auth {
+    use std::marker::PhantomData;
+    pub mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+use std::marker::PhantomData;
+mod sealed { pub trait Sealed {} }
+pub trait SessionState: sealed::Sealed {}
+pub struct Unauthenticated(());
+pub struct PasswordVerified(());
+pub struct MfaVerified(());
+pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+pub trait PasswordVerifier: sealed::Sealed {}
+pub trait MfaVerifier: sealed::Sealed {}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
             "02_validated_origin_newtype.rs",
             r#"
 #[cfg(not(test))]
 mod origin_gate {
     pub struct VerifiedOrigin(pub String);
 }
+pub fn upgrade_websocket_origin() {}
+"#,
+        ),
+        (
+            "02_validated_origin_newtype.rs",
+            r#"
+pub struct VerifiedOrigin(String);
 pub fn upgrade_websocket_origin() {}
 "#,
         ),
@@ -874,10 +882,22 @@ fn drills_compile_and_pass() {
     assert_drill_source_guard_self_checks();
 
     DrillSuite::new("ex_06", env!("CARGO_MANIFEST_DIR"))
-        .with_source_guard(verify_drill_source_invariants)
-        .add_custom("01_sealed_mfa_typestate.rs", verify_drill_01)
-        .add_custom("02_validated_origin_newtype.rs", verify_drill_02)
-        .add_custom("03_zero_copy_header_lifetime.rs", verify_drill_03)
-        .add_custom("04_exhaustive_policy_match.rs", verify_drill_04)
+        .allow_cfg_not_test_drills()
+        .add_custom_contract(
+            drill_contract("01_sealed_mfa_typestate.rs"),
+            verify_drill_01,
+        )
+        .add_custom_contract(
+            drill_contract("02_validated_origin_newtype.rs"),
+            verify_drill_02,
+        )
+        .add_custom_contract(
+            drill_contract("03_zero_copy_header_lifetime.rs"),
+            verify_drill_03,
+        )
+        .add_custom_contract(
+            drill_contract("04_exhaustive_policy_match.rs"),
+            verify_drill_04,
+        )
         .run();
 }

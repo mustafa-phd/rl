@@ -13,9 +13,9 @@ use syn::{
 };
 
 use super::macros::{
-    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, parse_macro_rules_arms,
-    try_parse_fallback_as_cast, unsafe_block_start_ident, walk_macro_tokens,
-    walk_macro_tokens_from_depth,
+    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, is_non_executing_builtin_macro,
+    parse_macro_rules_arms, try_parse_fallback_as_cast, unsafe_block_start_ident,
+    walk_macro_tokens, walk_macro_tokens_from_depth,
 };
 use super::{FnBody, ImplQuery, type_root_ident};
 
@@ -858,6 +858,9 @@ impl<'ast> Visit<'ast> for CallCounter<'_> {
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
+        if is_non_executing_builtin_macro(&node.path) {
+            return;
+        }
         let _ = walk_macro_tokens(
             &node.tokens,
             MacroWalkOptions::EXPRS_STMTS_AND_TREES,
@@ -956,7 +959,7 @@ impl<'ast> Visit<'ast> for UnsafeBlockCallFinder<'_> {
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
-        if self.found {
+        if self.found || is_non_executing_builtin_macro(&node.path) {
             return;
         }
         let _ = walk_macro_tokens(

@@ -34,8 +34,8 @@ pub mod verifier_audit;
 
 pub use ast::{FnBody, ImplQuery, ParsedBlock, ParsedSource};
 pub use contract::{DrillContract, assert_guard_rejects_bypasses};
-pub use drills::{DrillSpec, DrillSuite};
-pub use safety::check_safety_comments_for_unsafe_blocks;
+pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
+pub use safety::{check_safety_comments_for_parsed, check_safety_comments_for_unsafe_blocks};
 pub use verifier_audit::{
     VerifierAuditFinding, VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing,
     check_verifier_sealing,

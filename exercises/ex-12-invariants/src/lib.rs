@@ -1070,47 +1070,39 @@ mod tests {
         assert_eq!(committed.receipt(), (7, 500));
     }
 
-    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+    fn drill_contract(file_name: &str) -> ex_guard_kit::DrillContract {
         match file_name {
             "01_private_witness_constructor.rs" => {
-                let parsed = ex_guard_kit::ParsedSource::parse(raw_src)?;
-                if !parsed.contains_ident("NonZeroRate") {
-                    return Err(
-                        "انتهاك بنية التدريب: يجب الإبقاء على `NonZeroRate` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                if !parsed.struct_all_fields_private("NonZeroRate", &["0"])
-                    || !parsed.struct_is_encapsulated_in_mod("NonZeroRate")
-                {
-                    return Err(
-                        "انتهاك الشاهد الخاص: يجب أن يظل الحقل الداخلي لـ `NonZeroRate(u32)` خاصًا تمامًا (بلا `pub` أو `pub(crate)`) ومعزولًا داخل وحدة متداخلة بعيدًا عن `main` في التدريب 01."
-                            .to_string(),
-                    );
-                }
-                let Some(new_body) = parsed.method_body("NonZeroRate", "new") else {
-                    return Err(
-                        "انتهاك بوابة الإنشاء: يجب الإبقاء على `NonZeroRate::new` في التدريب 01."
-                            .to_string(),
-                    );
-                };
-                if !new_body.sig_contains_ident("Option") {
-                    return Err(
-                        "انتهاك توقيع الباني: يجب أن يعيد `NonZeroRate::new` القيمة `Option<Self>`."
-                            .to_string(),
-                    );
-                }
-                let _ = parsed.unique_fn_body(file_name, "burst_budget")?;
-                let main_body = parsed.unique_fn_body(file_name, "main")?;
-                if main_body.count_calls("new") < 2
-                    || !main_body.contains_method_or_path_call("burst_budget")
-                    || !main_body.contains_macro_call("assert_eq")
-                {
-                    return Err(
-                        "انتهاك بوابة الشاهد الخاص في `main`: يجب استخدام `NonZeroRate::new(...)` للتحقق من `0` و`5` واستدعاء `burst_budget` مع `assert_eq!`."
-                            .to_string(),
-                    );
-                }
+                ex_guard_kit::DrillContract::new("01_private_witness_constructor.rs")
+                    .require_all_fields_private("NonZeroRate", &["0"])
+                    .require_encapsulated_in_mod("NonZeroRate")
+                    .require_unique_fn("burst_budget")
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
+                        let Some(new_body) = parsed.method_body("NonZeroRate", "new") else {
+                            return Err(
+                                "انتهاك بوابة الإنشاء: يجب الإبقاء على `NonZeroRate::new` في التدريب 01."
+                                    .to_string(),
+                            );
+                        };
+                        if !new_body.sig_contains_ident("Option") {
+                            return Err(
+                                "انتهاك توقيع الباني: يجب أن يعيد `NonZeroRate::new` القيمة `Option<Self>`."
+                                    .to_string(),
+                            );
+                        }
+                        let main_body =
+                            parsed.unique_fn_body("01_private_witness_constructor.rs", "main")?;
+                        if main_body.count_calls("new") < 2
+                            || !main_body.contains_method_or_path_call("burst_budget")
+                        {
+                            return Err(
+                                "انتهاك بوابة الشاهد الخاص في `main`: يجب استخدام `NonZeroRate::new(...)` للتحقق من `0` و`5` واستدعاء `burst_budget` مع `assert_eq!`."
+                                    .to_string(),
+                            );
+                        }
+                        Ok(())
+                    })
             }
             "02_sealed_typestate_transition.rs" => {
                 ex_guard_kit::DrillContract::new("02_sealed_typestate_transition.rs")
@@ -1121,21 +1113,13 @@ mod tests {
                         &["service", "version", "_stage"],
                         true,
                     )
-                    .custom(|parsed, _| {
-                        if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
-                            return Err(
-                                "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 02."
-                                    .to_string(),
-                            );
-                        }
+                    .require_inner_attr("#![forbid(unsafe_code)]")
+                    .require_fn_calls("main", &["stage", "approve", "promote"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
                         let main_body =
                             parsed.unique_fn_body("02_sealed_typestate_transition.rs", "main")?;
-                        if !main_body.contains_call("stage")
-                            || !main_body.contains_call("approve")
-                            || !main_body.contains_call("promote")
-                            || !main_body.contains_method_or_path_call("summary")
-                            || !main_body.contains_macro_call("assert_eq")
-                        {
+                        if !main_body.contains_method_or_path_call("summary") {
                             return Err(
                                 "انتهاك الانتقال الخطّي في `main`: يجب تنفيذ التسلسل `stage -> approve -> promote` والتحقق من `summary()` بـ `assert_eq!`."
                                     .to_string(),
@@ -1143,19 +1127,15 @@ mod tests {
                         }
                         Ok(())
                     })
-                    .verify(raw_src)?;
             }
             "03_const_generic_bounds_token.rs" => {
                 ex_guard_kit::DrillContract::new("03_const_generic_bounds_token.rs")
                     .require_all_fields_private("FrameCursor", &["offset"])
                     .require_encapsulated_in_mod("FrameCursor")
-                    .custom(|parsed, _| {
-                        if !parsed.has_inner_attr("#![forbid(unsafe_code)]") {
-                            return Err(
-                                "انتهاك الأمان: يجب الإبقاء على `#![forbid(unsafe_code)]` في التدريب 03."
-                                    .to_string(),
-                            );
-                        }
+                    .require_inner_attr("#![forbid(unsafe_code)]")
+                    .require_fn_calls("main", &["write_lane"])
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
                         let write_body = parsed
                             .unique_fn_body("03_const_generic_bounds_token.rs", "write_lane")?;
                         if !write_body.sig_contains_ident("FrameCursor")
@@ -1168,10 +1148,7 @@ mod tests {
                         }
                         let main_body =
                             parsed.unique_fn_body("03_const_generic_bounds_token.rs", "main")?;
-                        if !main_body.contains_call("write_lane")
-                            || main_body.count_calls("at") < 2
-                            || !main_body.contains_macro_call("assert_eq")
-                        {
+                        if main_body.count_calls("at") < 2 {
                             return Err(
                                 "انتهاك حراسة الحدود في `main`: يجب إنشاء مؤشر عبر `FrameCursor::at` والتحقق من رفض الإزاحة الخارجة واستدعاء `write_lane` مع `assert_eq!`."
                                     .to_string(),
@@ -1179,14 +1156,14 @@ mod tests {
                         }
                         Ok(())
                     })
-                    .verify(raw_src)?;
             }
             "04_zero_sized_proof_token_linear.rs" => {
                 ex_guard_kit::DrillContract::new("04_zero_sized_proof_token_linear.rs")
                     .require_encapsulated_in_mod("WritePermit")
                     .forbid_trait_on_type("WritePermit", "Copy")
                     .forbid_trait_on_type("WritePermit", "Clone")
-                    .custom(|parsed, _| {
+                    .require_fn_macro_calls("main", &["assert_eq"])
+                    .custom(|parsed, _raw| {
                         if !parsed.has_pub_sealed_unit_struct("WritePermit") {
                             return Err(
                                 "انتهاك رمز القدرة المختوم: يجب الإبقاء على `pub struct WritePermit(());` في التدريب 04."
@@ -1213,7 +1190,6 @@ mod tests {
                         if main_body.count_calls("issue_permit") < 2
                             || main_body.count_calls("append_entry") < 2
                             || !main_body.contains_method_or_path_call("size_of")
-                            || !main_body.contains_macro_call("assert_eq")
                         {
                             return Err(
                                 "انتهاك أحادية الاستخدام في `main`: يجب استصدار إذن مستقل عبر `issue_permit` لكل استدعاء `append_entry` مع التحقق من `size_of` و`assert_eq!`."
@@ -1222,14 +1198,13 @@ mod tests {
                         }
                         Ok(())
                     })
-                    .verify(raw_src)?;
             }
-            _ => {
-                let _ = ex_guard_kit::ParsedSource::parse(raw_src)?;
-            }
+            _ => ex_guard_kit::DrillContract::new("unknown_drill.rs"),
         }
+    }
 
-        Ok(())
+    fn verify_drill_source_invariants(file_name: &str, raw_src: &str) -> Result<(), String> {
+        drill_contract(file_name).verify(raw_src)
     }
 
     fn assert_drill_guard_self_tests() {
@@ -1340,11 +1315,17 @@ mod tests {
             "    assert_eq!(1, 1);\n",
             "}\n",
         );
+        let drill02_pub_sealed_bypass =
+            drill02_pipeline_fragment.replace("mod sealed {", "pub mod sealed {");
         ex_guard_kit::assert_guard_rejects_bypasses(
             "02_sealed_typestate_transition.rs",
             verify_drill_source_invariants,
             &[
                 ("إزالة الختم من هياكل الحالة", drill02_unsealed_bypass),
+                (
+                    "كشف وحدة `mod sealed` برؤية `pub mod sealed`",
+                    &drill02_pub_sealed_bypass,
+                ),
                 (
                     "جعل حقل `ReleasePipeline::version` عامًا",
                     &drill02_pub_field_bypass,
@@ -1745,13 +1726,11 @@ mod tests {
         assert_drill_guard_self_tests();
 
         ex_guard_kit::DrillSuite::new("ex_12", env!("CARGO_MANIFEST_DIR"))
-            .binary_drills(&[
-                "01_private_witness_constructor.rs",
-                "02_sealed_typestate_transition.rs",
-                "03_const_generic_bounds_token.rs",
-                "04_zero_sized_proof_token_linear.rs",
-            ])
-            .with_source_guard(verify_drill_source_invariants)
+            .add_binary_contract(drill_contract("01_private_witness_constructor.rs"))
+            .add_binary_contract(drill_contract("02_sealed_typestate_transition.rs"))
+            .add_binary_contract(drill_contract("03_const_generic_bounds_token.rs"))
+            .add_binary_contract(drill_contract("04_zero_sized_proof_token_linear.rs"))
+            .with_source_guard(ex_guard_kit::contract_backed_source_guard)
             .forbid_trait_compile_fail(
                 "04_zero_sized_proof_token_linear.rs",
                 "audit::WritePermit",
