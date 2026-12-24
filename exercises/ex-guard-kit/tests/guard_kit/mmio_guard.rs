@@ -217,6 +217,96 @@ fn test_mmio_source_guards_reject_bypasses() {
                 }
                 "#,
             ),
+            (
+                "uninvoked closure decoy hiding read_volatile in read",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        let _decoy = || unsafe { core::ptr::read_volatile(self.inner.get()) };
+                        unsafe { *self.inner.get() }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "uninvoked closure decoy hiding write_volatile in write",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        let _decoy = || unsafe { core::ptr::write_volatile(self.inner.get(), val) };
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile core::ptr::read inside unsafe in read",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        let v = unsafe { core::ptr::read(self.inner.get()) };
+                        let _ = unsafe { core::ptr::read_volatile(self.inner.get()) };
+                        v
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile pointer .write() method inside unsafe in write",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe {
+                            self.inner.get().write(val);
+                            core::ptr::write_volatile(self.inner.get(), val);
+                        }
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile core::ptr::copy_nonoverlapping inside unsafe in write",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(&val, self.inner.get(), 1);
+                            core::ptr::write_volatile(self.inner.get(), val);
+                        }
+                    }
+                }
+                "#,
+            ),
+            (
+                "macro hiding raw deref inside unsafe in read",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        let p = self.inner.get();
+                        let v = unsafe { std::dbg!(*p) };
+                        let _ = unsafe { core::ptr::read_volatile(p) };
+                        v
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
         ],
     );
 
@@ -361,6 +451,83 @@ fn test_mmio_source_guards_reject_bypasses() {
                 }
                 "#,
             ),
+            (
+                "uninvoked closure decoy hiding spin_loop inside loop",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            let _f = || core::hint::spin_loop();
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "spin_loop inside if 0 == 1 dead branch",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            if 0 == 1 {
+                                core::hint::spin_loop();
+                            }
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "spin_loop inside for _ in [] empty array loop",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                        }
+                        for _ in [] {
+                            core::hint::spin_loop();
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "spin_loop inside for _ in core::iter::empty() loop",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                        }
+                        for _ in core::iter::empty::<usize>() {
+                            core::hint::spin_loop();
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
+            (
+                "spin_loop after if true { break; }",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            if true { break; }
+                            core::hint::spin_loop();
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
         ],
     );
 }
@@ -410,6 +577,38 @@ fn test_reachable_call_rejects_dead_branches() {
             "after unconditional return",
             "fn f(sc: u32) { return; eval_seccomp_filter(sc); }",
         ),
+        (
+            "uninvoked closure decoy",
+            "fn f(sc: u32) { let _g = || eval_seccomp_filter(sc); }",
+        ),
+        (
+            "if 0 == 1 dead branch",
+            "fn f(sc: u32) { if 0 == 1 { eval_seccomp_filter(sc); } }",
+        ),
+        (
+            "for _ in [] empty array",
+            "fn f(sc: u32) { for _ in [] { eval_seccomp_filter(sc); } }",
+        ),
+        (
+            "for _ in [0; 0] empty repeat",
+            "fn f(sc: u32) { for _ in [0; 0] { eval_seccomp_filter(sc); } }",
+        ),
+        (
+            "for _ in core::iter::empty()",
+            "fn f(sc: u32) { for _ in core::iter::empty::<u8>() { eval_seccomp_filter(sc); } }",
+        ),
+        (
+            "after block containing return",
+            "fn f(sc: u32) { { return; } eval_seccomp_filter(sc); }",
+        ),
+        (
+            "after if true { return; }",
+            "fn f(sc: u32) { if true { return; } eval_seccomp_filter(sc); }",
+        ),
+        (
+            "empty for_each closure",
+            "fn f(sc: u32) { (0..0).for_each(|_| { eval_seccomp_filter(sc); }); }",
+        ),
     ];
     for (desc, src) in dead_cases {
         let parsed = ParsedSource::parse_or_panic(src);
@@ -417,6 +616,30 @@ fn test_reachable_call_rejects_dead_branches() {
         assert!(
             !body.contains_reachable_call("eval_seccomp_filter"),
             "contains_reachable_call must reject dead call ({desc})"
+        );
+    }
+
+    // إيجابي: الاستدعاءات داخل إغلاقات مُستدعاة فعليًا تبقى مقبولة
+    let invoked_cases = [
+        (
+            "immediately invoked closure",
+            "fn f(sc: u32) { (|| eval_seccomp_filter(sc))(); }",
+        ),
+        (
+            "Option::and_then closure",
+            "fn f(sc: Option<u32>) { let _ = sc.and_then(|v| Some(eval_seccomp_filter(v))); }",
+        ),
+        (
+            "non-empty for_each closure",
+            "fn f(sc: u32) { (0..1).for_each(|_| { eval_seccomp_filter(sc); }); }",
+        ),
+    ];
+    for (desc, src) in invoked_cases {
+        let parsed = ParsedSource::parse_or_panic(src);
+        let body = parsed.fn_body("f").unwrap();
+        assert!(
+            body.contains_reachable_call("eval_seccomp_filter"),
+            "contains_reachable_call must accept genuinely invoked closure ({desc})"
         );
     }
 }

@@ -460,6 +460,10 @@ mod tests {
             gate.authorize_artifact_path(ALLOWED_READ, "pub/a\0b"),
             Err(GateError::InvalidPath(PathError::NulByte))
         );
+        assert_eq!(
+            gate.authorize_artifact_path(ALLOWED_READ, "a\nxdp=pass\npath=ok:forged"),
+            Err(GateError::InvalidPath(PathError::ControlChar))
+        );
 
         assert_eq!(
             gate.audit_log(),

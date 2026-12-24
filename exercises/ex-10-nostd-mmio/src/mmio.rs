@@ -437,7 +437,8 @@ mod tests {
             "انتهاك MMIO RMW: يُمنع استخدام كتلة `unsafe` مباشرة داخل `VolatileReg::modify`؛ فوّض إلى `read` و`write`."
         );
         assert!(
-            modify_body.contains_call("read") && modify_body.contains_call("write"),
+            modify_body.contains_reachable_call("read")
+                && modify_body.contains_reachable_call("write"),
             "انتهاك MMIO RMW: يجب أن تستدعي `VolatileReg::modify` كلًا من `read` و`write`."
         );
 
@@ -450,8 +451,9 @@ mod tests {
                 "انتهاك MMIO RMW: يُمنع استخدام كتلة `unsafe` مباشرة داخل `VolatileReg::{rmw_fn}`؛ فوّض إلى `modify` أو `read`/`write`."
             );
             assert!(
-                body.contains_call("modify")
-                    || (body.contains_call("read") && body.contains_call("write")),
+                body.contains_reachable_call("modify")
+                    || (body.contains_reachable_call("read")
+                        && body.contains_reachable_call("write")),
                 "انتهاك MMIO RMW: يجب أن تفوّض `VolatileReg::{rmw_fn}` إلى `modify` أو إلى `read` و`write`."
             );
         }

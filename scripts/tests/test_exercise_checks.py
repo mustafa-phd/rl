@@ -4896,11 +4896,25 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
 
             # Positive synthetic ex-10-nostd-mmio
             (ex10_src / "sandbox.rs").write_text(
-                "#[non_exhaustive]\n#[derive(Debug)]\npub enum PathError { Empty }\n",
+                "#[non_exhaustive]\n#[derive(Debug)]\npub enum PathError { Empty, ControlChar }\n"
+                "#[cfg(test)]\nmod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
                 encoding="utf-8",
             )
             (ex10_src / "milestone.rs").write_text(
-                "#[non_exhaustive]\n#[derive(Debug)]\npub enum GateError { Denied }\n",
+                "#[non_exhaustive]\n#[derive(Debug)]\npub enum GateError { Denied }\n"
+                "#[cfg(test)]\nmod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "xdp.rs").write_text(
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test] fn t() {\n"
+                "        let _ = ARP_MIN_HLEN - 1;\n"
+                "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
+                "        let _ = (IPPROTO_ROUTING, rh0);\n"
+                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
+                "    }\n"
+                "}\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
@@ -4925,9 +4939,15 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             verify_course.verify_ex10_nostd_mmio_parity(root, errors)
             self.assertEqual(errors, [])
 
-            # Negative: drop #[non_exhaustive] on PathError and remove clear_zeroize from FixedStr
+            # Negative: drop #[non_exhaustive] & ControlChar on PathError, drop clear_zeroize from FixedStr,
+            # and drop ARP_MIN_HLEN / RH0 / Hop-by-Hop coverage from xdp.rs
             (ex10_src / "sandbox.rs").write_text(
-                "#[derive(Debug)]\npub enum PathError { Empty }\n",
+                "#[derive(Debug)]\npub enum PathError { Empty }\n"
+                "#[cfg(test)]\nmod tests { #[test] fn t() {} }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "xdp.rs").write_text(
+                "#[cfg(test)]\nmod tests { #[test] fn t() {} }\n",
                 encoding="utf-8",
             )
             (ex10_src / "fixed_buf.rs").write_text(
@@ -4940,6 +4960,22 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             verify_course.verify_ex10_nostd_mmio_parity(root, errors)
             self.assertTrue(
                 any("PathError" in e and "#[non_exhaustive]" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("sandbox.rs" in e and "ControlChar" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("xdp.rs" in e and "ARP_MIN_HLEN" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("xdp.rs" in e and "RFC 5095" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("xdp.rs" in e and "RFC 8200" in e for e in errors),
                 errors,
             )
             self.assertTrue(
@@ -4956,7 +4992,7 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             ex_lib.parent.mkdir(parents=True)
 
             (ex10_src / "sandbox.rs").write_text(
-                "#[non_exhaustive]\npub enum PathError { Empty }\n",
+                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
@@ -4974,6 +5010,7 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             (ex10_src / "milestone.rs").write_text(
                 "#[non_exhaustive]\npub enum GateError { Denied }\n"
                 "#[cfg(test)] mod tests {\n"
+                "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
                 "    fn build_vlan_ipv4_tcp() -> [u8; 42] {\n"
                 "        let mut pkt = [0u8; 42];\n"
                 "        pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"

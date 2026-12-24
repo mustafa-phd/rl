@@ -9,7 +9,7 @@
 - **نطاق هذا الدرس (`10.3`):** واجهة استدعاءات النظام (`x86_64`/`ARM64` و`vDSO` و`rustix`)، أمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، تقييد العملية بـ **`seccomp-bpf`** (`AUDIT_ARCH` و`PR_SET_NO_NEW_PRIVS`) و**Landlock LSM** و`openat2`/`cap-std` وفصل الامتيازات.
 - **عزل الحاويات و`io_uring`:** مرجع **الـ 8 `Namespaces`** و`pivot_root` و **`Cgroups v2`** و`Capabilities` و **`io_uring`** (`tokio-uring`) في [11.4 داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
 
-**خريطة الدرس:** نبدأ بآلية استدعاءات النظام تحت الغطاء (`Ring 3` إلى `Ring 0` و`vDSO` و`rustix`)، ثم نشرح ضمانات Rust لأمان I/O والسياسات الثابتة (`&'static [T]`، `OwnedFd`/`BorrowedFd`/`impl AsFd`، و`Box<dyn Error>`) قبل تطبيقها في مثال العزل و`rustix`/`seccompiler`، ثم نتعمّق في `seccomp-bpf` و`Landlock LSM` و`openat2` (`RESOLVE_BENEATH`)، ونختم بطبقات العزل الإنتاجية.
+**خريطة الدرس:** نبدأ بآلية استدعاءات النظام تحت الغطاء (`Ring 3` إلى `Ring 0` و `vDSO` و `rustix`)، ثم نشرح ضمانات Rust لأمان الإدخال/الإخراج (`OwnedFd`/`BorrowedFd`/`impl AsFd`) وقواعد **`seccomp-bpf`** (`PR_SET_NO_NEW_PRIVS` و `AUDIT_ARCH` وإجراءات العودة) **قبل** كتابة شيفرة `rustix`/`seccompiler` الفعلية، ثم ننتقل إلى عزل نظام الملفات (`Landlock LSM` و `openat2` + `RESOLVE_BENEATH`) ونختم بفصل الامتيازات.
 
 ## آلية استدعاءات النظام تحت الغطاء (Ring 3 إلى Ring 0)
 
@@ -93,66 +93,6 @@ fn main() {
 }
 ```
 
-### استدعاء نظام Linux مباشر (عبر `rustix` و `seccompiler`)
-
-```rust
-// [خارجي: يتطلب هدف Linux + حزمتَي `rustix` و `seccompiler`]
-use std::collections::BTreeMap;
-use std::os::fd::AsFd;
-use rustix::io::{retry_on_intr, write, Errno};
-use rustix::stdio::stdout;
-use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
-
-fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
-    while !buf.is_empty() {
-        // retry_on_intr يعيد المحاولة تلقائيًا عند مقاطعة الإشارة (EINTR)
-        match retry_on_intr(|| write(fd.as_fd(), buf))? {
-            0 => return Err(Errno::IO), // منع حلقة لا نهائية عند كتابة 0 بايت أو إغلاق الأنبوب
-            n => buf = &buf[n..],       // التقدّم في الشريحة لمعالجة الكتابة الجزئية (Short Write)
-        }
-    }
-    Ok(())
-}
-
-fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
-    // قائمة بيضاء لاستدعاءات النظام على x86_64: read(0), write(1), exit_group(231) فقط
-    let rules = BTreeMap::from([(0, vec![]), (1, vec![]), (231, vec![])]);
-    let filter: BpfProgram = SeccompFilter::new(
-        rules,
-        SeccompAction::KillProcess, // الافتراضي: قتل العملية فورًا عند أي Syscall غير مسموح
-        SeccompAction::Allow,
-        TargetArch::x86_64,
-    )?
-    .try_into()?;
-
-    // يقيّد الخيط الحالي فقط؛ في البيئات متعددة الخيوط (مثل Tokio) استخدم:
-    // seccompiler::apply_filter_all_threads(&filter)?; // يفعّل SECCOMP_FILTER_FLAG_TSYNC
-    seccompiler::apply_filter(&filter)?;
-    // بعد هذا السطر: أي محاولة لاستدعاء `execve` أو `socket` تقتل العملية فورًا من النواة!
-    // وتوفّر `rustix` استدعاءات نظام آمنة النوع (عبر AsFd / BorrowedFd) بلا غلاف C ABI غير ضروري:
-    write_all(stdout(), b"sandboxed worker active\n")?;
-    Ok(())
-}
-```
-
-- **مزامنة الخيوط في `seccompiler` (`apply_filter` مقابل `apply_filter_all_threads`):** تطبّق `seccompiler::apply_filter(&filter)` المرشّح على **الخيط المستدعي فقط** (وخيوطه الأبناء اللاحقة)؛ لذا في بيئات مثل **Tokio** استخدم **`seccompiler::apply_filter_all_threads(&filter)`** لتمرير **`SECCOMP_FILTER_FLAG_TSYNC`** ومزامنة المرشّح ذريًا عبر جميع الخيوط. كما تضمن حلقة `write_all` مع `rustix::io::retry_on_intr` معالجة الكتابة الجزئية و`EINTR` وإنهاءها بـ `Errno::IO` عند `Ok(0)`.
-- **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ تحتاج الثنائيات الحقيقية استدعاءات إضافية (`brk`/`mmap`/`munmap`، `futex`، `rt_sigreturn`). استخرج القائمة بـ **`strace -f`** واختبرها بوضع **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`**.
-
-### خطأ قريب (Near-Miss)
-
-```rust
-// ❌ محاولة تمرير قيمة قد تخرج من نطاق النواة كـ RawFd مزدوج الإغلاق:
-// في Rust الحديثة، `OwnedFd` يملك واصف الملف ويمنع Double-Close لأنه لا يطبّق Copy!
-use std::os::fd::OwnedFd;
-
-fn close_twice(fd: OwnedFd) {
-    drop(fd);
-    drop(fd); // خطأ ترجمة E0382: use of moved value `fd` (يمنع ثغرة إغلاق واصف ملف مرتين!)
-}
-```
-
-**لماذا يفشل (ميزة I/O Safety في Rust!)؟** تمرير أرقام `RawFd` الخام (`i32`) كالعادة في C يسمح بإغلاق نفس الواصف مرتين (مما يغلق ملفًا أو مقبسًا جديدًا أعادت النواة تخصيص نفس الرقم له في خيط آخر!). نوعا **`OwnedFd`** و **`BorrowedFd`** في Rust يفرضان أمان الملكية على واصفات نظام التشغيل وقت الترجمة.
-
 ## التعمّق في `seccomp-bpf` وتفادي ثغرات تجاوز العزل
 
 ```text
@@ -199,6 +139,68 @@ fn close_twice(fd: OwnedFd) {
 وحتى لو استخدمت `SECCOMP_RET_USER_NOTIF` لقراءة المسار من عملية مراقِبة خارجية ثم السماح للنداء بالمتابعة، تقع في ثغرة **TOCTOU**: يمكن لخيط ثانٍ داخل العملية المخترَقة تبديل النص في الذاكرة من `"/srv/pub/ok.txt"` إلى `"/etc/shadow"` بين فحص المراقب ونسخ النواة للمسار عبر `copy_from_user`!
 
 **القاعدة الذهبية:** استخدم `seccomp-bpf` لتقييد *نوع الـ Syscall* والوسائط العددية، و **Landlock LSM** أو **`openat2`** لتقييد *مسارات الملفات* داخل النواة بعد نسخها.
+
+### استدعاء نظام Linux مباشر (عبر `rustix` و `seccompiler`)
+
+الآن بعد أن فهمت إجراءات العودة (`SeccompAction::KillProcess` مقابل `Allow`) وفحص المعمارية (`TargetArch::x86_64`)، انظر كيف تجمع الشيفرة التالية بين تحميل مرشّح `seccomp-bpf` عبر **`seccompiler`** وبين الكتابة الآمنة بالواصفات (`AsFd` + `retry_on_intr`) عبر **`rustix`**:
+
+```rust
+// [خارجي: يتطلب هدف Linux + حزمتَي `rustix` و `seccompiler`]
+use std::collections::BTreeMap;
+use std::os::fd::AsFd;
+use rustix::io::{retry_on_intr, write, Errno};
+use rustix::stdio::stdout;
+use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
+
+fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
+    while !buf.is_empty() {
+        // retry_on_intr يعيد المحاولة تلقائيًا عند مقاطعة الإشارة (EINTR)
+        match retry_on_intr(|| write(fd.as_fd(), buf))? {
+            0 => return Err(Errno::IO), // منع حلقة لا نهائية عند كتابة 0 بايت أو إغلاق الأنبوب
+            n => buf = &buf[n..],       // التقدّم في الشريحة لمعالجة الكتابة الجزئية (Short Write)
+        }
+    }
+    Ok(())
+}
+
+fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
+    // قائمة بيضاء لاستدعاءات النظام على x86_64: read(0), write(1), exit_group(231) فقط
+    let rules = BTreeMap::from([(0, vec![]), (1, vec![]), (231, vec![])]);
+    let filter: BpfProgram = SeccompFilter::new(
+        rules,
+        SeccompAction::KillProcess, // الافتراضي: قتل العملية فورًا عند أي Syscall غير مسموح
+        SeccompAction::Allow,
+        TargetArch::x86_64,
+    )?
+    .try_into()?;
+
+    // يقيّد الخيط الحالي فقط؛ في البيئات متعددة الخيوط (مثل Tokio) استخدم:
+    // seccompiler::apply_filter_all_threads(&filter)?; // يفعّل SECCOMP_FILTER_FLAG_TSYNC
+    seccompiler::apply_filter(&filter)?;
+    // بعد هذا السطر: أي محاولة لاستدعاء `execve` أو `socket` تقتل العملية فورًا من النواة!
+    // وتوفّر `rustix` استدعاءات نظام آمنة النوع (عبر AsFd / BorrowedFd) بلا غلاف C ABI غير ضروري:
+    write_all(stdout(), b"sandboxed worker active\n")?;
+    Ok(())
+}
+```
+
+- **مزامنة الخيوط في `seccompiler` (`apply_filter` مقابل `apply_filter_all_threads`):** تطبّق `seccompiler::apply_filter(&filter)` المرشّح على **الخيط المستدعي فقط** (وخيوطه الأبناء اللاحقة)؛ لذا في بيئات مثل **Tokio** استخدم **`seccompiler::apply_filter_all_threads(&filter)`** لتمرير **`SECCOMP_FILTER_FLAG_TSYNC`** ومزامنة المرشّح ذريًا عبر جميع الخيوط. كما تضمن حلقة `write_all` مع `rustix::io::retry_on_intr` معالجة الكتابة الجزئية و `EINTR` وإنهاءها بـ `Errno::IO` عند `Ok(0)`.
+- **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ تحتاج الثنائيات الحقيقية استدعاءات إضافية (`brk`/`mmap`/`munmap`، `futex`، `rt_sigreturn`). استخرج القائمة بـ **`strace -f`** واختبرها بوضع **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`**.
+
+### خطأ قريب (Near-Miss)
+
+```rust
+// ❌ محاولة تمرير قيمة قد تخرج من نطاق النواة كـ RawFd مزدوج الإغلاق:
+// في Rust الحديثة، `OwnedFd` يملك واصف الملف ويمنع Double-Close لأنه لا يطبّق Copy!
+use std::os::fd::OwnedFd;
+
+fn close_twice(fd: OwnedFd) {
+    drop(fd);
+    drop(fd); // خطأ ترجمة E0382: use of moved value `fd` (يمنع ثغرة إغلاق واصف ملف مرتين!)
+}
+```
+
+**لماذا يفشل (ميزة I/O Safety في Rust!)؟** تمرير أرقام `RawFd` الخام (`i32`) كالعادة في C يسمح بإغلاق نفس الواصف مرتين (مما يغلق ملفًا أو مقبسًا جديدًا أعادت النواة تخصيص نفس الرقم له في خيط آخر!). نوعا **`OwnedFd`** و **`BorrowedFd`** في Rust يفرضان أمان الملكية على واصفات نظام التشغيل وقت الترجمة.
 
 ### مثال عملي: محاكاة مرشّح `seccomp-bpf` يتحقق من `AUDIT_ARCH` أولًا
 

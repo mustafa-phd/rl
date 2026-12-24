@@ -62,34 +62,40 @@ assert!(p.set_high().is_ok() && p.0);
 
 ## مثال عملي: مشغّل محمول عام على `OutputPin` و `SpiDevice` مع اختبار Mock
 
+نبني المشغّل على خطوتين واضحتين: أولًا نعزل عقد السمات ومنطق المشغّل المستقل تمامًا عن العتاد، ثم نبني محاكيَي الاختبار (`MockSpi` و `MockValve`) للتحقق من المسار السليم وحقن الأعطال حتميًا.
+
+### الجزء 1: عقد السمات وتعريف المشغّل المحمول (`PressureGauge` و `GaugeError`)
+
+يعتمد المشغّل على السمتين `OutputPin` و `SpiDevice` فقط، ويحفظ خطأ كل طرفية داخل `GaugeError<S, P>` دون محو نوع العطل:
+
 ```rust
-// نمذجة مبسطة لسمتَي embedded-hal 1.0 (OutputPin و SpiDevice) قابلة للتشغيل بـ std
-trait OutputPin {
+// [no_std: الجزء 1 — مشغّل مستشعر ضغط محمول بصفر اعتماد على العتاد الفيزيائي]
+#![no_std]
+
+pub trait OutputPin {
     type Error;
     fn set_high(&mut self) -> Result<(), Self::Error>;
     fn set_low(&mut self) -> Result<(), Self::Error>;
 }
 
-trait SpiDevice {
+pub trait SpiDevice {
     type Error;
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
 }
 
-// خطأ مشغّل عام يحفظ أخطاء الطرفيات الملموسة دون محوها إلى نص ثابت
 #[derive(Debug, PartialEq, Eq)]
-enum GaugeError<S, P> {
+pub enum GaugeError<S, P> {
     Spi(S),
     Pin(P),
 }
 
-// مشغّل مستشعر ضغط محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
-struct PressureGauge<SPI, PIN> {
-    spi: SPI,
-    valve_pin: PIN,
+pub struct PressureGauge<SPI, PIN> {
+    pub spi: SPI,
+    pub valve_pin: PIN,
 }
 
 impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
-    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
+    pub fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
         let mut rx = [0u8; 2];
         self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
         if rx[1] > max_kpa {
@@ -100,10 +106,42 @@ impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
         Ok(rx[1])
     }
 }
+```
+
+### الجزء 2: محاكاة الطرفيات (`MockSpi` / `MockValve`) وحقن الأعطال على المضيف
+
+لأن `PressureGauge<SPI, PIN>` لا يعتمد إلا على سمتَين مجرّدتَين، يمكننا اختبار كل مساراته على جهاز التطوير في ثلاث خطوات سريعة بلا شريحة عتاد:
+
+- **المسار السليم:** نُمرّر `MockSpi(Ok(120))` مع `MockValve` فنتحقّق من قراءة `120kPa` وفتح الصمّام (`open == true`).
+- **حقن عطل الناقل (`BusFault`):** نُعيد `Err(BusFault)` من `MockSpi` فنتحقّق من تغليفه داخل `GaugeError::Spi(BusFault)` دون لمس الصمّام.
+- **حقن عطل الطرفية (`PinFault`):** نُفعّل `fail: true` في `MockValve` فنتحقّق من وصول `GaugeError::Pin(PinFault)` بوضوح للمستدعي.
+
+```rust
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
+    fn set_low(&mut self) -> Result<(), Self::Error>;
+}
+trait SpiDevice {
+    type Error;
+    fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
+}
+#[derive(Debug, PartialEq, Eq)]
+enum GaugeError<S, P> { Spi(S), Pin(P) }
+
+struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
+impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
+    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
+        let mut rx = [0u8; 2];
+        self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
+        if rx[1] > max_kpa { self.valve_pin.set_high().map_err(GaugeError::Pin)?; }
+        else { self.valve_pin.set_low().map_err(GaugeError::Pin)?; }
+        Ok(rx[1])
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BusFault;
-
 #[derive(Debug, PartialEq, Eq)]
 struct PinFault;
 
@@ -116,23 +154,16 @@ impl SpiDevice for MockSpi {
     }
 }
 
-struct MockValve {
-    open: bool,
-    fail: bool,
-}
+struct MockValve { open: bool, fail: bool }
 impl OutputPin for MockValve {
     type Error = PinFault;
     fn set_high(&mut self) -> Result<(), PinFault> {
-        if self.fail {
-            return Err(PinFault);
-        }
+        if self.fail { return Err(PinFault); }
         self.open = true;
         Ok(())
     }
     fn set_low(&mut self) -> Result<(), PinFault> {
-        if self.fail {
-            return Err(PinFault);
-        }
+        if self.fail { return Err(PinFault); }
         self.open = false;
         Ok(())
     }

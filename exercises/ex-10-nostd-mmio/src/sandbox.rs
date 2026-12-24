@@ -57,6 +57,8 @@ pub enum PathError {
     Empty,
     /// المسار يحتوي على بايت صفري `NUL` (`\0`).
     NulByte,
+    /// المسار يحتوي على محرف تحكّم ASCII (`b < 0x20 || b == 0x7f`) مثل `\n` أو `\r` يمكّن حقن السجلات.
+    ControlChar,
     /// المسار مطلق (يبدأ بـ `/` أو `\`).
     AbsolutePath,
     /// المسار يحتوي على مكوّن صعود `..` لمحاولة الخروج من المجلد الأساسي.
@@ -112,8 +114,9 @@ impl core::fmt::Display for LandlockRelPath<'_> {
 /// أولوية الرفض المطلوبة:
 /// 1. المسار الفارغ → `Err(PathError::Empty)`.
 /// 2. احتواء أي بايت صفري `NUL` (`\0`) → `Err(PathError::NulByte)`.
-/// 3. المسارات المطلقة البادئة بـ `/` أو `\` → `Err(PathError::AbsolutePath)`.
-/// 4. أي مكوّن مسار كامل يساوي `".."` عبر فواصل `/` أو `\` → `Err(PathError::ParentTraversal)`،
+/// 3. احتواء أي محرف تحكّم ASCII (`b < 0x20 || b == 0x7f` مثل `\n` أو `\r` أو `\t` أو `\x7f`) → `Err(PathError::ControlChar)`.
+/// 4. المسارات المطلقة البادئة بـ `/` أو `\` → `Err(PathError::AbsolutePath)`.
+/// 5. أي مكوّن مسار كامل يساوي `".."` عبر فواصل `/` أو `\` → `Err(PathError::ParentTraversal)`،
 ///    مع قبول أسماء الملفات الصالحة التي تضم نقطتين ضمن اسمها (مثل `"report..v1.txt"` و`"..hidden"` و`"notes.."`)
 ///    وقبول مكوّن المجلد الحالي `"."`.
 ///
@@ -280,5 +283,26 @@ mod tests {
             Err(PathError::NulByte)
         );
         assert_eq!(validate_landlock_rel_path("../\0"), Err(PathError::NulByte));
+        // أولوية NulByte على ControlChar، ورفض محارف التحكّم ASCII (< 0x20 أو 0x7f) لمنع حقن السجلات
+        assert_eq!(
+            validate_landlock_rel_path("a\n\0b"),
+            Err(PathError::NulByte)
+        );
+        for forged in [
+            "a\nxdp=pass\npath=ok:forged",
+            "pub/file\rname.txt",
+            "pub/tab\tfile.txt",
+            "pub/esc\x1b[31m.txt",
+            "pub/unit\x1fsep.txt",
+            "pub/del\x7f.txt",
+            "/etc/\npasswd",
+            "../\nsecret",
+        ] {
+            assert_eq!(
+                validate_landlock_rel_path(forged),
+                Err(PathError::ControlChar),
+                "يجب رفض محرف التحكّم في المسار: {forged:?}"
+            );
+        }
     }
 }

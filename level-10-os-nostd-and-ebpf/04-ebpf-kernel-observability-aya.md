@@ -4,7 +4,7 @@
 
 تُستخدم هذه البرامج لفحص حزم الشبكة وإسقاط هجمات DDoS قبل تخصيص بنى النواة (**XDP/TC**)، وتتبع استدعاءات النظام (**Tracepoints/Kprobes**)، وفرض سياسات أمنية نشطة (**`BPF_LSM`**)؛ وتمنحك مكتبة **`aya`** كتابة كود النواة وفضاء المستخدم معًا بـ **Rust النقية** دون حاجة لمترجم C أو `libbpf`.
 
-**خريطة الدرس:** نبدأ بالنموذج الذهني لمدقّق **eBPF**، ثم نبني مرشّح `XDP` متدرّجًا (`VLAN` ثم `IPv4`/`IPv6` والمنافذ) وبرنامج `aya-ebpf` حقيقي مع `ptr_at`، ثم نفصّل خرائط `Maps` و`Tracepoints`/`BPF_LSM` ونختم بتحدٍ عملي.
+**خريطة الدرس:** نبدأ بالنموذج الذهني لمدقّق **eBPF** ونبني مرشّح `XDP` متدرّجًا (`VLAN` ثم `IPv4`/`IPv6` والمنافذ)، ثم ننتقل لبنية الآلة الافتراضية للمدقّق وأوضاع `XDP` وخرائط `Maps` و`BTF/CO-RE` قبل كتابة برنامج `aya-ebpf` في النواة ومحمّل `aya`، ونختم بـ `Tracepoints`/`BPF_LSM` وتحدٍ عملي.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -59,6 +59,7 @@ const MAX_VLAN_TAGS: usize = 2;
 const ETH_P_IPV4: u16 = 0x0800;
 const ETH_P_8021Q: u16 = 0x8100;
 const ETH_P_8021AD: u16 = 0x88A8; // QinQ (802.1ad S-TAG)
+const ETH_P_QINQ1: u16 = 0x9100;  // Legacy QinQ
 const ETH_P_IPV6: u16 = 0x86DD;
 
 #[inline]
@@ -67,18 +68,23 @@ fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
 
+#[inline]
+fn is_vlan_tpid(et: u16) -> bool {
+    matches!(et, ETH_P_8021Q | ETH_P_8021AD | ETH_P_QINQ1)
+}
+
 // تقشير محدود (حد أقصى 2 وسم — يقبله مدقّق eBPF ساكنًا) مع Fail-Closed عند البتر أو > 2 وسم
 fn peel_vlan_headers(pkt: &[u8]) -> Option<(u16, usize)> {
     if pkt.len() < ETH_HLEN { return None; }
     let mut ethertype = read_be_u16(pkt, 12)?;
     let mut offset = ETH_HLEN;
     for _ in 0..MAX_VLAN_TAGS {
-        if ethertype != ETH_P_8021Q && ethertype != ETH_P_8021AD { break; }
+        if !is_vlan_tpid(ethertype) { break; }
         let next = offset.checked_add(VLAN_TAG_LEN).filter(|&n| n <= pkt.len())?;
         ethertype = read_be_u16(pkt, offset.checked_add(2)?)?;
         offset = next;
     }
-    if ethertype == ETH_P_8021Q || ethertype == ETH_P_8021AD { return None; }
+    if is_vlan_tpid(ethertype) { return None; }
     Some((ethertype, offset))
 }
 
@@ -109,7 +115,7 @@ fn main() {
 **ثلاث ثوابت تحمي المسار السريع قبل فحص أي منفذ:**
 
 - **تقييد الشريحة بطول `L3` المعلن:** في `IPv4` نتحقّق أن `total_length >= IHL * 4` وأن `offset + total_length <= pkt.len()`، وفي `IPv6` أن `offset + 40 + payload_length <= pkt.len()`، ثم نقصّ شريحة الحزمة على تلك الحدود حصريًا.
-- **قائمة بيضاء مغلقة لغير `TCP`/`UDP` (`Fail-Closed`):** السماح الافتراضي بكل بروتوكول غير `UDP`/`TCP` يفتح ثغرة تهريب عبر الأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وامتدادات `RFC 7045` غير المعروفة (`135`/`139`/`140`)؛ لذا نمرّر `ICMP = 1` فوق `IPv4` و `ICMPv6 = 58` فوق `IPv6` فقط، ونُسقِط ما سواهما مع `ESP`/`AH` والشظايا غير الأولية (`& 0x1FFF` و `& 0xFFF8`).
+- **قائمة بيضاء مغلقة لـ `EtherType` وبروتوكولات `L4` (`Fail-Closed`):** نقبل فقط `IPv4` و `IPv6` و `ARP` (`0x0806` بشرط اكتمال `ARP_MIN_HLEN = 28` بايت) ونُسقِط أي `EtherType` مجهول (`0x8847` MPLS أو `0x8864` PPPoE). وداخل `IP` نمرّر `ICMP = 1` فوق `IPv4` و `ICMPv6 = 58` فوق `IPv6` (بشرط `ICMP_MIN_HLEN = 4` بايت) فقط لغير `TCP`/`UDP`، ونُسقِط الأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`) و `ESP`/`AH` والشظايا غير الأولية (`& 0x1FFF` و `& 0xFFF8`).
 - **اكتمال ترويسة `L4` (الإنتاج مقابل مختبر البداية):** في مرشّح الإنتاج هنا (`xdp_guard_udp_amp` وبرنامج `aya-ebpf`) نثبت وجود `8` بايت كاملة لترويسة `UDP` (`UDP_HDR_LEN = 8`) و `20` بايت كاملة لترويسة `TCP` (`TCP_MIN_HDR_LEN = 20`) داخل شريحة `L3` المقيّدة؛ بينما يكتفي عقد **مختبر البداية** (`ex-10-nostd-mmio/src/xdp.rs`) والمرجع المرافق (`level-10-nostd/src/xdp.rs`) بالتحقق من اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) داخل حدود `L3` المعلنة.
 
 #### 2أ) تقييد شريحة `IPv4` بطول `L3` المعلن (`total_length`) لمنع قراءة حشو Ethernet
@@ -128,7 +134,9 @@ assert_eq!(l4_slice, Some(&[][..]));
 
 #### 2ب) السير المحدود عبر ترويسات امتداد `IPv6` (`walk_ipv6_exts` بسقف `4` ترويسات)
 
-في `IPv6` قد تسبق ترويسة `UDP`/`TCP` سلسلةُ ترويسات امتداد (`Hop-by-Hop = 0`، `Routing = 43`، `DestOpts = 60`، `Fragment = 44`). وحتى يثبت مدقّق eBPF التوقّف ساكنًا دون ثغرات تهريب، نضع سقفًا ثابتًا (`MAX_IPV6_EXT_HEADERS = 4`)، ونُسقِط الشظايا غير الأولية (`& 0xFFF8 != 0`) وترويسات `ESP`/`AH` (`50`/`51`) بسياسة **Fail-Closed**.
+في `IPv6` قد تسبق ترويسة `UDP`/`TCP` سلسلةُ ترويسات امتداد (`Hop-by-Hop = 0`، `Routing = 43`، `DestOpts = 60`، `Fragment = 44`).
+
+حتى يثبت مدقّق eBPF التوقّف ساكنًا بلا ثغرات تهريب، نضع سقفًا ثابتًا (`MAX_IPV6_EXT_HEADERS = 4`)، ونفرض **RFC 8200 §4.1** (`Hop-by-Hop` عند `ext_idx == 0` فقط) وحظر **RFC 5095 RH0** (`routing_type == 0 && segments_left > 0`) مع إسقاط الشظايا غير الأولية و`ESP`/`AH`.
 
 تُظهر الدالة التالية هذا السير المحدود على شريحة `IPv6` المقيّدة مسبقًا بـ `payload_length`:
 
@@ -144,9 +152,17 @@ const IPPROTO_AH: u8 = 51;
 const IPPROTO_DSTOPTS: u8 = 60;
 
 fn walk_ipv6_exts(ip_pkt: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usize)> {
-    for _ in 0..MAX_IPV6_EXT_HEADERS {
+    for ext_idx in 0..MAX_IPV6_EXT_HEADERS {
         match nh {
-            IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_DSTOPTS => {
+            IPPROTO_HOPOPTS if ext_idx != 0 => return None, // RFC 8200 §4.1
+            IPPROTO_ROUTING => {
+                let p = ip_pkt.get(cur..cur.checked_add(4)?)?;
+                if p[2] == 0 && p[3] > 0 { return None; }   // RFC 5095 RH0
+                let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
+                cur = cur.checked_add(len).filter(|&n| n <= ip_pkt.len())?;
+                nh = p[0];
+            }
+            IPPROTO_HOPOPTS | IPPROTO_DSTOPTS => {
                 let p = ip_pkt.get(cur..cur.checked_add(2)?)?;
                 let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
                 cur = cur.checked_add(len).filter(|&n| n <= ip_pkt.len())?;
@@ -154,11 +170,8 @@ fn walk_ipv6_exts(ip_pkt: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usiz
             }
             IPPROTO_FRAGMENT => {
                 let f = ip_pkt.get(cur..cur.checked_add(IPV6_FRAG_HLEN)?)?;
-                if (u16::from_be_bytes([f[2], f[3]]) & 0xFFF8) != 0 {
-                    return None;
-                }
-                nh = f[0];
-                cur = cur.checked_add(IPV6_FRAG_HLEN)?;
+                if (u16::from_be_bytes([f[2], f[3]]) & 0xFFF8) != 0 { return None; }
+                (nh, cur) = (f[0], cur.checked_add(IPV6_FRAG_HLEN)?);
             }
             IPPROTO_ESP | IPPROTO_AH => return None,
             _ => return Some((nh, cur)),
@@ -172,68 +185,29 @@ fn walk_ipv6_exts(ip_pkt: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usiz
 }
 
 fn main() {
-    // ترويسة Hop-by-Hop (8B) تليها UDP -> تُعاد (17, 48)
     let mut v6 = [0u8; 56];
     v6[40] = IPPROTO_UDP;
     assert_eq!(walk_ipv6_exts(&v6, 40, IPPROTO_HOPOPTS), Some((IPPROTO_UDP, 48)));
-    // شظية غير أولية (Fragment Offset != 0) و ESP -> تُرفض بـ None (Fail-Closed)
-    let mut frag = [0u8; 56];
-    frag[42..44].copy_from_slice(&0x0008u16.to_be_bytes());
-    assert_eq!(walk_ipv6_exts(&frag, 40, IPPROTO_FRAGMENT), None);
-    assert_eq!(walk_ipv6_exts(&v6, 40, IPPROTO_ESP), None);
+    // RFC 5095 RH0 (routing_type=0, segments_left=1) -> مرفوض
+    let mut rh0 = [0u8; 56];
+    (rh0[40], rh0[42], rh0[43]) = (IPPROTO_UDP, 0, 1);
+    assert_eq!(walk_ipv6_exts(&rh0, 40, IPPROTO_ROUTING), None);
+    // RFC 8200 §4.1: Hop-by-Hop بعد DestOpts (ext_idx > 0) -> مرفوض
+    let mut ooo = [0u8; 64];
+    (ooo[40], ooo[48]) = (IPPROTO_HOPOPTS, IPPROTO_UDP);
+    assert_eq!(walk_ipv6_exts(&ooo, 40, IPPROTO_DSTOPTS), None);
 }
 ```
 
-#### 2ج) المرشّح المتكامل `xdp_guard_udp_amp` (تفكيك واضح إلى `parse_ipv4` و `parse_ipv6` و `check_l4`)
+#### 2ج) تفكيك الطبقة الثالثة (`parse_ipv4` و `parse_ipv6`)
 
-بدل حشر تحليل الطبقات الثلاث في دالة واحدة طويلة، نفصل المرشّح إلى ثلاث دوال صغيرة مترابطة يسهل على المتعلّم وعلى مدقّق eBPF تتبّع حدودها:
+بدل حشر تحليل الطبقات الثلاث في دالة واحدة طويلة، نفصل أولًا محلّلي الطبقة الثالثة لإغلاق ثلاث ثغرات شائعة قبل الوصول إلى `L4`:
 
-- **`parse_ipv4`:** يتحقّق من `version == 4` و`ihl >= 5` وغياب التجزئة (`& 0x1FFF == 0`)، ثم يقصّ الشريحة على `off..off + total_length` لإسقاط حشو Ethernet الصفري.
-- **`parse_ipv6`:** يتحقّق من `version == 6` ويقصّ الشريحة على `off..off + 40 + payload_length`، ثم يستدعي **`walk_ipv6_exts`** لتعقّب حتى `4` ترويسات امتداد وإسقاط الشظايا غير الأولية و`ESP`/`AH`.
-- **`check_l4`:** يطبّق القائمة البيضاء المغلقة (`UDP` بـ `8B` كاملة مع حظر منافذ التضخيم `[19, 11211]`، و`TCP` بـ `20B` كاملة، و`ICMP`/`ICMPv6` فقط لغيرهما، مع إسقاط الأنفاق `4`/`41`/`47` وامتدادات `RFC 7045` مثل `135`/`139`/`140`):
+- **إسقاط حشو Ethernet الصفري:** تقصّ `parse_ipv4` الشريحة على `off..off + total_length`، وتقصّ `parse_ipv6` الشريحة على `off..off + 40 + payload_length`.
+- **إغلاق التجزئة غير الأولية:** ترفض `parse_ipv4` أي حزمة فيها `(& 0x1FFF) != 0`، وترفض `parse_ipv6` أي شظية `Fragment` فيها `(& 0xFFF8) != 0`.
+- **تطبيق قيود امتدادات `IPv6`:** ترفض `parse_ipv6` ترويسات `ESP`/`AH` و`RFC 5095 RH0` و`Hop-by-Hop` في غير الموضع الأول (`ext_idx != 0`).
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XdpVerdict { Pass, Drop }
-const UDP_HDR_LEN: usize = 8;
-const TCP_MIN_HDR_LEN: usize = 20;
-const BLOCKED_UDP_AMP_PORTS: [u16; 2] = [19, 11211];
-
-fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
-    let b = pkt.get(off..off.checked_add(2)?)?;
-    Some(u16::from_be_bytes([b[0], b[1]]))
-}
-fn strip_vlan_tags(pkt: &[u8]) -> Option<(u16, usize)> {
-    let mut et = read_be_u16(pkt, 12)?;
-    let mut off: usize = 14;
-    for _ in 0..2 {
-        if et != 0x8100 && et != 0x88A8 { break; }
-        let next = off.checked_add(4).filter(|&n| n <= pkt.len())?;
-        et = read_be_u16(pkt, off.checked_add(2)?)?;
-        off = next;
-    }
-    (et != 0x8100 && et != 0x88A8).then_some((et, off))
-}
-fn walk_ipv6_exts(ip: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usize)> {
-    for _ in 0..4 {
-        match nh {
-            0 | 43 | 60 => {
-                let p = ip.get(cur..cur.checked_add(2)?)?;
-                let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
-                cur = cur.checked_add(len).filter(|&n| n <= ip.len())?;
-                nh = p[0];
-            }
-            44 => {
-                let f = ip.get(cur..cur.checked_add(8)?)?;
-                if (u16::from_be_bytes([f[2], f[3]]) & 0xFFF8) != 0 { return None; }
-                (nh, cur) = (f[0], cur.checked_add(8)?);
-            }
-            50 | 51 => return None,
-            _ => return Some((nh, cur)),
-        }
-    }
-    (!matches!(nh, 0 | 43 | 44 | 50 | 51 | 60)).then_some((nh, cur))
-}
 fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     let h = pkt.get(off..off.checked_add(20)?)?;
     let (ver, ihl) = (h[0] >> 4, (h[0] & 0x0F) as usize);
@@ -245,50 +219,118 @@ fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     let end = (tot >= hlen).then(|| off.checked_add(tot)).flatten()?;
     Some((pkt.get(off..end)?, h[9], hlen))
 }
+
 fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     let h = pkt.get(off..off.checked_add(40)?)?;
     if (h[0] >> 4) != 6 { return None; }
     let plen = usize::from(u16::from_be_bytes([h[4], h[5]]));
     let ip = pkt.get(off..off.checked_add(40)?.checked_add(plen)?)?;
-    let (proto, l4_off) = walk_ipv6_exts(ip, 40, h[6])?;
-    Some((ip, proto, l4_off))
+    let (mut cur, mut nh) = (40usize, h[6]);
+    for idx in 0..4 {
+        match nh {
+            0 if idx != 0 => return None,
+            43 => {
+                let p = ip.get(cur..cur.checked_add(4)?)?;
+                if p[2] == 0 && p[3] > 0 { return None; }
+                let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
+                (cur, nh) = (cur.checked_add(len).filter(|&n| n <= ip.len())?, p[0]);
+            }
+            0 | 60 => {
+                let p = ip.get(cur..cur.checked_add(2)?)?;
+                let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
+                (cur, nh) = (cur.checked_add(len).filter(|&n| n <= ip.len())?, p[0]);
+            }
+            44 => {
+                let f = ip.get(cur..cur.checked_add(8)?)?;
+                if (u16::from_be_bytes([f[2], f[3]]) & 0xFFF8) != 0 { return None; }
+                (nh, cur) = (f[0], cur.checked_add(8)?);
+            }
+            50 | 51 => return None,
+            _ => return Some((ip, nh, cur)),
+        }
+    }
+    (!matches!(nh, 0 | 43 | 44 | 50 | 51 | 60)).then_some((ip, nh, cur))
+}
+
+fn main() {
+    let mut v4 = [0u8; 42];
+    (v4[14], v4[17], v4[23]) = (0x45, 28, 17);
+    assert_eq!(parse_ipv4(&v4, 14).map(|(s, p, l4)| (s.len(), p, l4)), Some((28, 17, 20)));
+    let mut v6 = [0u8; 62];
+    (v6[14], v6[19], v6[20]) = (6 << 4, 8, 17);
+    assert_eq!(parse_ipv6(&v6, 14).map(|(s, p, l4)| (s.len(), p, l4)), Some((48, 17, 40)));
+}
+```
+
+#### 2د) قرار `check_l4` ومرشّح `xdp_guard_udp_amp` بقائمة `EtherType` مغلقة (`ARP_MIN_HLEN = 28`)
+
+الآن نركّب قرار الطبقة الرابعة (`check_l4`) مع قائمة `EtherType` مغلقة تمامًا في دالة `xdp_guard_udp_amp`:
+
+- **تقشير `VLAN`/`QinQ` حتى وسمَين:** يدعم `strip_vlan_tags` معرّفات `0x8100` و `0x88A8` و `0x9100` ويُسقِط التكديس الزائد (`> 2`).
+- **قائمة `EtherType` مغلقة (`Fail-Closed`):** نمرّر `ETH_P_ARP = 0x0806` فقط عند اكتمال `ARP_MIN_HLEN = 28` بايت، ونُسقِط أي `EtherType` مجهول (`0x8847` MPLS أو `0x8864` PPPoE).
+- **اكتمال ترويسات `L4`:** نُلزم `UDP` بـ `8` بايت مع حظر منافذ التضخيم `[19, 11211]`، و`TCP` بـ `20` بايت، و`ICMP`/`ICMPv6` بـ `ICMP_MIN_HLEN = 4` بايت.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XdpVerdict { Pass, Drop }
+const ETH_P_ARP: u16 = 0x0806;
+const ARP_MIN_HLEN: usize = 28;
+const ICMP_MIN_HLEN: usize = 4;
+const UDP_HDR_LEN: usize = 8;
+const TCP_MIN_HDR_LEN: usize = 20;
+const BLOCKED_UDP_AMP_PORTS: [u16; 2] = [19, 11211];
+
+fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
+    let b = pkt.get(off..off.checked_add(2)?)?;
+    Some(u16::from_be_bytes([b[0], b[1]]))
+}
+fn strip_vlan_tags(pkt: &[u8]) -> Option<(u16, usize)> {
+    let (mut et, mut off) = (read_be_u16(pkt, 12)?, 14usize);
+    for _ in 0..2 {
+        if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+        let next = off.checked_add(4).filter(|&n| n <= pkt.len())?;
+        (et, off) = (read_be_u16(pkt, off.checked_add(2)?)?, next);
+    }
+    (!matches!(et, 0x8100 | 0x88A8 | 0x9100)).then_some((et, off))
 }
 fn check_l4(ip: &[u8], proto: u8, l4_off: usize, allowed_icmp: u8) -> XdpVerdict {
     match proto {
         17 => {
             let ok = l4_off.checked_add(UDP_HDR_LEN).is_some_and(|e| e <= ip.len());
             let dst = ok.then(|| l4_off.checked_add(2).and_then(|o| read_be_u16(ip, o))).flatten();
-            let allowed = dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p));
-            if allowed { XdpVerdict::Pass } else { XdpVerdict::Drop }
+            if dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p)) { XdpVerdict::Pass } else { XdpVerdict::Drop }
         }
         6 if l4_off.checked_add(TCP_MIN_HDR_LEN).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
-        p if p == allowed_icmp => XdpVerdict::Pass,
+        p if p == allowed_icmp
+            && l4_off.checked_add(ICMP_MIN_HLEN).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
         _ => XdpVerdict::Drop,
     }
 }
 fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
     let Some((et, off)) = strip_vlan_tags(pkt) else { return XdpVerdict::Drop; };
-    let parsed = match et {
-        0x0800 => parse_ipv4(pkt, off).map(|(ip, p, l4)| (ip, p, l4, 1)),
-        0x86DD => parse_ipv6(pkt, off).map(|(ip, p, l4)| (ip, p, l4, 58)),
-        _ => return XdpVerdict::Pass,
-    };
-    match parsed {
-        Some((ip, p, l4, icmp)) => check_l4(ip, p, l4, icmp),
-        None => XdpVerdict::Drop,
+    match et {
+        ETH_P_ARP if off.checked_add(ARP_MIN_HLEN).is_some_and(|e| e <= pkt.len()) => XdpVerdict::Pass,
+        0x0800 => {
+            let Some(h) = pkt.get(off..off.saturating_add(20)) else { return XdpVerdict::Drop; };
+            let ihl = ((h[0] & 0x0F) as usize) * 4;
+            let tot = usize::from(u16::from_be_bytes([h[2], h[3]]));
+            let ok = (h[0] >> 4) == 4 && ihl >= 20 && tot >= ihl
+                && (u16::from_be_bytes([h[6], h[7]]) & 0x1FFF) == 0;
+            let Some(ip) = ok.then(|| off.checked_add(tot).and_then(|e| pkt.get(off..e))).flatten()
+            else { return XdpVerdict::Drop; };
+            check_l4(ip, h[9], ihl, 1)
+        }
+        _ => XdpVerdict::Drop, // Fail-Closed: رفض MPLS (0x8847) وPPPoE (0x8864) وأي ARP مبتور
     }
 }
 fn main() {
-    let mut v4 = [0u8; 46];
-    v4[12..14].copy_from_slice(&0x8100u16.to_be_bytes());
-    v4[16..18].copy_from_slice(&0x0800u16.to_be_bytes());
-    (v4[18], v4[21], v4[27]) = (0x45, 28, 17);
-    v4[40..42].copy_from_slice(&11211u16.to_be_bytes());
-    let mut v6_ext = [0u8; 70];
-    v6_ext[12..14].copy_from_slice(&0x86DDu16.to_be_bytes());
-    (v6_ext[14], v6_ext[19], v6_ext[20], v6_ext[54]) = (6 << 4, 16, 0, 17);
-    v6_ext[64..66].copy_from_slice(&11211u16.to_be_bytes());
-    assert_eq!((xdp_guard_udp_amp(&v4), xdp_guard_udp_amp(&v6_ext)), (XdpVerdict::Drop, XdpVerdict::Drop));
+    let mut arp_ok = [0u8; 42];
+    arp_ok[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    let mut mpls = [0u8; 42];
+    mpls[12..14].copy_from_slice(&0x8847u16.to_be_bytes());
+    assert_eq!(xdp_guard_udp_amp(&arp_ok), XdpVerdict::Pass);
+    assert_eq!(xdp_guard_udp_amp(&arp_ok[..41]), XdpVerdict::Drop); // ARP مبتور (< 28B)
+    assert_eq!(xdp_guard_udp_amp(&mpls), XdpVerdict::Drop);         // EtherType مجهول
     println!("hardened XDP guard verified");
     // hardened XDP guard verified
 }
@@ -296,10 +338,80 @@ fn main() {
 
 **ملخّص السياسة الإنتاجية والفرق عن عقد مختبر البداية:**
 
-- **إغلاق ثغرات التهريب الثلاث:** تقييد الشريحة بـ `total_length`/`payload_length` يُسقِط إطارات الحشو الصفري، والقائمة البيضاء (`ICMP = 1` لـ IPv4 و `ICMPv6 = 58` لـ IPv6) تُسقِط الأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`) و `ESP`/`AH` والشظايا غير الأولية، بينما يتتبّع `parse_ipv6` عبر `walk_ipv6_exts` حتى `4` ترويسات امتداد بأمان.
+- **إغلاق ثغرات التهريب الأربع:** تقييد الشريحة بـ `total_length`/`payload_length` يُسقِط إطارات الحشو الصفري، وقائمة `EtherType` المغلقة (`ARP_MIN_HLEN = 28`، `0x8100`/`0x88A8`/`0x9100`) تُسقِط `MPLS`/`PPPoE` و`ARP` المبتور، وقائمة `L4` (`ICMP_MIN_HLEN = 4`) تُسقِط الأنفاق (`4`/`41`/`47`) و`RFC 7045` (`135`/`139`/`140`) و`ESP`/`AH`، بينما يُغلق `parse_ipv6` كلًا من `RFC 5095 RH0` و`Hop-by-Hop` في غير الموضع الأول (`RFC 8200`).
 - **طول ترويسة `L4` بين الإنتاج ومختبر البداية:** يتحقّق مرشّح الإنتاج (`xdp_guard_udp_amp` وبرنامج `aya-ebpf`) من كامل طول الترويسة (`8` بايت لـ UDP و `20` بايت لـ TCP)، بينما يفرض عقد مختبر البداية والمرجع المرافق **`L4_PORTS_LEN = 4`** (بايتَي منفذ المصدر ومنفذ الوجهة فقط داخل حدود L3 المعلنة).
-- **النسخة المرجعية في `#![no_std]`:** افحص `parse_xdp_packet` و `xdp_filter_packet` مع `L4_PORTS_LEN` و `MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-- **مختبر البداية (`Starter Lab`):** طبّق `xdp_filter_packet` وفق عقد `L4_PORTS_LEN` دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+- **النسخة المرجعية في `#![no_std]`:** افحص `parse_xdp_packet` و `xdp_filter_packet` مع `ARP_MIN_HLEN` و `L4_PORTS_LEN` و `MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+- **مختبر البداية (`Starter Lab`):** طبّق `xdp_filter_packet` وفق عقد `L4_PORTS_LEN` و`ARP_MIN_HLEN` دون `panic!` في [`ex-10-nostd-mmio` (`xdp.rs`)](../exercises/ex-10-nostd-mmio/src/xdp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+
+## بنية الآلة الافتراضية لـ eBPF وأسرار المدقّق (`Verifier Internals`)
+
+> **تشبيه وحدوده:** مدقّق eBPF (Verifier) كمراجع طيران يفحص خطة الرحلة رياضيًا قبل الإقلاع: إن لم يثبت عدم نفاد الوقود والبقاء ضمن المسار في *أي* سيناريو، منع الإقلاع. **أين ينكسر التشبيه؟** يعمل المدقّق بالتفسير المجرّد (Abstract Interpretation) على تعليمات الآلة، لذا قد يرفض كودًا *سليمًا منطقيًا* إذا أعاد LLVM ترتيبه فأضاع إثبات الحدود!
+
+### 1. السجلات والمكدس والترجمة الفورية (VM Architecture)
+
+- **11 سجلًا بعرض 64-بت (`r0`–`r10`):**
+  - **`r0`**: قيمة العودة من برنامج eBPF ومن استدعاءات النواة المساعدة (BPF Helpers).
+  - **`r1`–`r5`**: وسائط الدوال والـ Helpers (تُحفظ من جهة المستدعي — Caller-saved)؛ عند دخول البرنامج يحمل **`r1`** مؤشّر السياق (مثل `xdp_md`).
+  - **`r6`–`r9`**: سجلات عامة محفوظة من جهة المستدعى (Callee-saved) للاحتفاظ بالقيم عبر استدعاءات Helpers.
+  - **`r10`**: **مؤشّر إطار المكدس للقراءة فقط (Read-Only Frame Pointer)**؛ أي محاولة للكتابة في `r10` ترفضها النواة فورًا.
+- **سقف المكدس الصارم (`512` بايت فقط):** مكدس النواة محدود جدًا لمنع فيضان مكدس الخيط في Ring 0. لا تضع هياكل أو مصفوفات كبيرة على المكدس؛ استخدم خريطة **`PerCpuArray`** كمساحة عمل مؤقتة (Scratch Buffer) خالية من الأقفال.
+- **إثبات التوقف الساكن (DAG / Bounded Loops) و JIT:** يبني المدقّق مخطط تدفق (CFG) ويتحقق من عدم وجود حلقات لا نهائية أو استدعاء ذاتي غير مقيد عبر تحليل جميع المسارات (بسقف يصل إلى مليون تعليمة مُفحصة). بعد النجاح، يترجم محرك **JIT** الشفرة مباشرةً إلى تعليمات `x86_64` أو `ARM64` أصلية.
+
+### 2. تتبّع أصل المؤشرات ونطاق القيم (`Pointer Provenance` & `Scalar Range Tracking`)
+
+يتتبع المدقّق لكل سجل ليس فقط *قيمته*، بل **نوعه وأصله** (`PTR_TO_PACKET`, `PTR_TO_PACKET_END`, `PTR_TO_MAP_VALUE`, `SCALAR_VALUE`) وحدوده الحسابية الدقيقة (`umin`/`umax`/`smin`/`smax` وتمثيل البتّات المعلومة **`tnum`**):
+
+1. عند قراءة `start = ctx.data()` و `end = ctx.data_end()`، يُوسَم `start` كـ `PTR_TO_PACKET` (بمدى آمن `r = 0`) و `end` كـ `PTR_TO_PACKET_END`.
+2. بمجرد مقارنة `start + 14 > end` والخروج في فرع الإخفاق، يحدّث المدقّق في الفرع الناجح المدى الآمن للمؤشر إلى `r = 14`، فيسمح بقراءة البايتات `[0..14)`.
+3. **لماذا تكسر تحسينات LLVM إثبات المدقّق أحيانًا؟** قد يقوم LLVM بتفريغ مؤشر مُتحقَّق منه إلى المكدس ثم إعادة تحميله (Register Spilling)، أو إعادة ترتيب حسابات الإزاحة (`offset`) بحيث يفقد المدقّق الرابط بين السجل الذي فُحص والسجل الذي يُقرأ منه، فيرفض البرنامج بخطأ `R1 offset is outside of the packet` رغم صحة الكود! الحلول العملية: فحص الحدود مباشرة قبل القراءة في دالة `#[inline(always)]`، أو تثبيت القيمة بـ `core::hint::black_box` / حاجز محسّن عند الضرورة.
+
+### 3. تجاوز قيود التعقيد عبر `bpf_loop` والاستدعاء الذيلّي (`Tail Calls`)
+
+- **`bpf_loop` (Linux `>= 5.17`):** دالة مساعدة تستدعي Callback بعدد تكرارات محدد ديناميكيًا (حتى 8 ملايين) فيتحقق المدقّق من جسم الدالة *مرة واحدة* بدل فك الحلقة بالكامل وتضخيم عدد التعليمات.
+- **الاستدعاءات الذيلّية (`Tail Calls` عبر `ProgramArray`):** تسمح لبرنامج eBPF بالقفز إلى برنامج eBPF آخر (حتى **33 قفزة متسلسلة**) مع **إعادة استخدام نفس إطار المكدس** دون عودة، ما يتيح بناء جدران حماية متعددة المراحل (تحليل L3 ثم L4 ثم L7) دون تجاوز سقف المكدس أو تعقيد المدقّق.
+
+## مسار البيانات السريع `XDP`: الإجراءات وأنماط التشغيل
+
+### إجراءات `XDP` الأربعة (ومتى تختار كلًا منها)
+
+| الإجراء | ماذا تفعل النواة بالحزمة؟ | حالة الاستخدام النموذجية |
+| --- | --- | --- |
+| **`XDP_DROP`** | يُسقط الإطار فورًا داخل حلقة استقبال بطاقة الشبكة (**قبل تخصيص `sk_buff`**) | صدّ هجمات DDoS وحظر المنافذ/العناوين بعشرات ملايين الحزم/ثانية لكل نواة |
+| **`XDP_PASS`** | يمرّر الحزمة للمكدس الشبكي المعتاد في Linux (يُخصّص `sk_buff` لاحقًا) | حركة المرور الشرعية التي تحتاج معالجة TCP/UDP أو التطبيق |
+| **`XDP_TX`** | يعيد إرسال الحزمة فورًا من **نفس بطاقة الشبكة** (Hairpin) بعد تعديل الترويسات | موازنات الحمل L4 (مثل Katran) وتوليد SYN-Cookies بسرعة سلكية |
+| **`XDP_REDIRECT`** | يوجّه الحزمة لبطاقة شبكة أخرى (`DEVMAP`) أو نواة أخرى (`CPUMAP`) أو مقبس مستخدم صفري النسخ (**`AF_XDP` / `XSKMAP`**) | موجّهات البرمجيات (Routers)، جدران الحماية عالية الأداء، والتقاط الحزم بسرعة خطية |
+
+*(يوجد أيضًا `XDP_ABORTED` الذي يُسقط الحزمة مع إطلاق أثر تشخيصي `xdp_exception` عند الأخطاء الفادحة).*
+
+### مقارنة أنماط تشغيل `XDP`
+
+| النمط | أين يعمل برنامج eBPF؟ | الأداء | المتطلبات والاستخدام |
+| --- | --- | --- | --- |
+| **Native / Driver XDP** | داخل مشغّل بطاقة الشبكة (NIC Driver) **قبل `sk_buff`** | **عالي جدًا** (عشرات Mpps) | الخيار الإنتاجي القياسي؛ يتطلب دعم المشغّل (`ixgbe`, `mlx5`, `virtio_net`, `veth`) |
+| **Generic / SKB XDP** | في طبقة الشبكة العامة **بعد** تخصيص `sk_buff` | متوسط (مشابه لـ `TC`) | التطوير والاختبار على بطاقات لا تدعم Native XDP |
+| **Hardware Offload XDP** | مباشرةً على معالج بطاقة الشبكة الذكية (**SmartNIC**) | **الأقصى** (صفر استهلاك CPU) | عتاد متخصص يدعم eBPF Offload مع مجموعة فرعية مقيدة من الخرائط والـ Helpers |
+
+## خرائط eBPF (Maps) ومعمارية **BTF / CO-RE**
+
+الخرائط هي الجسر المشترك لحفظ الحالة ونقل البيانات بين برامج النواة وتطبيقات فضاء المستخدم في `aya`:
+
+| نوع الخريطة (`BPF_MAP_TYPE_*`) | البنية والتزامن | الاستخدام الأمثل |
+| --- | --- | --- |
+| **`RingBuf`** (Linux `>= 5.8`) | مخزن حلقي واحد مشترك عبر جميع الأنوية بترتيب صارم ودون نسخ مزدوج؛ **يشترط `with_byte_size` قوة للعدد 2 ومضاعفًا لحجم صفحة النظام** (`4096` على x86؛ حتى `16384` أو `65536` على ARM64 (16KiB / 64KiB)) | **الخيار الأول** لتدفق أحداث EDR/IDS وسجلات الشبكة إلى فضاء المستخدم |
+| **`PerfEventArray`** | مخزن منفصل لكل نواة (أقدم؛ قد تصل الأحداث بترتيب مختلف بين الأنوية) | الأنظمة ذات الأنوية القديمة (`< 5.8`) فقط |
+| **`PerCpuArray`** | نسخة مستقلة لكل نواة — **بلا أقفال وبلا تنازع خطوط الكاش (No False Sharing)** | عدّادات الحزم (DDoS Metrics) ومخازن العمل المؤقتة لتجاوز حدّ 512B للمكدس |
+| **`HashMap`** | جدول تجزئة ديناميكي (مفتاح ← قيمة) | تتبع الاتصالات، قيود المعدل (Rate Limiting)، وسياسات لكل PID |
+| **`LpmTrie`** | شجرة مطابقة أطول بادئة (**Longest Prefix Match**) | قوائم حظر/سماح شبكات **CIDR** (مثل `192.0.2.0/24` أو `2001:db8::/32`) |
+
+### كيف تحلّ **BTF** و **CO-RE** معضلة اختلاف إصدارات النواة؟
+
+تتغيّر إزاحات الحقول داخل هياكل النواة الداخلية (مثل `task_struct` أو `sk_buff`) من إصدار Linux إلى آخر، وربما بين توزيعتين على نفس الإصدار بسبب خيارات بناء مختلفة. قديمًا كان لا بد من شحن مترجم `clang` وترويسات النواة (`kernel-headers`) على كل خادم إنتاجي لإعادة الترجمة محليًا!
+- **BTF (BPF Type Format):** صيغة مضغوطة لبيانات الأنواع تدمجها النواة الحديثة في `/sys/kernel/btf/vmlinux` تصف بدقة تخطيط كل `struct` وإزاحة كل حقل.
+- **CO-RE (Compile Once – Run Everywhere):** عند تحميل برنامج eBPF المترجَم مسبقًا، تقارن مكتبة التحميل (`aya` في فضاء المستخدم) الإزاحات المسجّلة وقت البناء ببيانات BTF الحية للنواة المستهدفة، ثم **تُعيد ترقيع إزاحات الحقول تلقائيًا** في تعليمات البايت كود قبل تسليمها للمدقّق — فتعمل نفس الثنائية المحمولة عبر إصدارات Linux المختلفة بصفر تبعيات بناء على الخادم الإنتاجي!
+
+## التطبيق الإنتاجي بـ `aya`: برنامج النواة ومحمّل فضاء المستخدم
+
+الآن وقد اتضحت قواعد تتبّع `PTR_TO_PACKET` وأوضاع `XDP` وخرائط `HashMap`/`RingBuf` وترقيع **CO-RE**، ننتقل لكتابة برنامج النواة الحقيقي بـ **`aya-ebpf`** ومحمّل فضاء المستخدم بـ **`aya`**.
 
 ### برنامج **XDP** حقيقي في النواة باستخدام **`aya-ebpf`** مع `#[panic_handler]`
 
@@ -308,7 +420,7 @@ fn main() {
 **كيف نطبّق نفس التحصين داخل النواة مع إرضاء مدقّق eBPF؟**
 
 - **إثبات حدود الحزمة على سجل واحد (`ptr_at`):** نضبط `panic = "abort"` ونحرس `offset` و `len` ضمن `<= 0xFFFF`، ثم نشتق المؤشّر مرة واحدة (`let ptr = start + offset;`) ونفحص `ptr + len > end` على **نفس** سجل `PTR_TO_PACKET` حتى لا يفقد المدقّق تتبّع السجل.
-- **حدود `L3` وكامل ترويسة `L4` في النواة:** نتحقّق أن `total_len >= ipv4_hlen` ونثبت وجود `ip_end = 14 + total_len` داخل الحزمة عبر `ptr_at::<[u8; 0]>(&ctx, ip_end)?`، ثم نلزم `TCP` بـ `20` بايت كاملة (`ptr_at::<[u8; 20]>`) و `UDP` بـ `8` بايت كاملة (`ptr_at::<[u8; 8]>`) داخل `ip_end`، ونُسقِط كل بروتوكول خارج القائمة البيضاء (`ICMP`/`TCP`/`UDP`) بسياسة `Fail-Closed`.
+- **قائمة `EtherType` مغلقة وحدود `L3`/`L4` في النواة:** نسمح بـ `ARP` (`0x0806`) فقط عند إثبات `28` بايت كاملة عبر `ptr_at::<[u8; 28]>(&ctx, 14)?`، ونثبت في `IPv4` وجود `ip_end = 14 + total_len` داخل الحزمة، ثم نلزم `ICMP` بـ `4` بايت (`ptr_at::<[u8; 4]>`) و`TCP` بـ `20` بايت (`ptr_at::<[u8; 20]>`) و`UDP` بـ `8` بايت (`ptr_at::<[u8; 8]>`) داخل `ip_end`، ونُسقِط كل ما سواها بسياسة `Fail-Closed`.
 - **حذف مسار `panic` وسمات `aya-ebpf`:** بغياب الفهرسة غير المفحوصة و `unwrap()`، يحذف محسّن LLVM معالج الـ `panic` بالكامل (DCE)، وتضع **`#[map]`** الخرائط (`HashMap`/`RingBuf`) في مقطع `.maps` وتولّد **`#[xdp]`** نقطة الدخول في مقطع `"xdp"` بينما يثبّت **`#[repr(C)]`** تخطيط `DropEvent`.
 
 ```rust,ignore
@@ -344,10 +456,17 @@ fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 
 #[inline(always)]
 fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
-    // 1) ترويسة Ethernet (14B): قراءة EtherType عند الإزاحة 12..14 كـ `[u8; 2]` (محاذاة 1 بلا UB)
+    // 1) ترويسة Ethernet (14B): قائمة بيضاء صريحة (ARP بـ 28B أو IPv4)، وإسقاط أي EtherType مجهول
     // SAFETY: أثبتت `ptr_at` أن `[12..14]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
     let eth_type = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, 12)? });
-    if eth_type != 0x0800 { return Ok(xdp_action::XDP_PASS); }
+    match eth_type {
+        0x0806 => {
+            ptr_at::<[u8; 28]>(&ctx, 14)?; // ARP_MIN_HLEN = 28
+            return Ok(xdp_action::XDP_PASS);
+        }
+        0x0800 => {}
+        _ => return Err(()), // Fail-Closed: رفض MPLS/PPPoE وأي EtherType غير مدعوم
+    }
 
     // 2) ترويسة IPv4 الثابتة (20B) والتحقق من الإصدار و IHL والشظايا غير الأولية
     // SAFETY: أثبتت `ptr_at` أن `[14..34]` داخل الحزمة ومحاذاة `[u8; 20]` تساوي 1.
@@ -364,10 +483,14 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     let l4_off = 14usize.checked_add(ipv4_hlen).ok_or(())?;
     ptr_at::<[u8; 0]>(&ctx, ip_end)?;
 
-    // 4) قائمة بيضاء صريحة (ICMP=1، TCP=6 بـ 20B، UDP=17 بـ 8B) وإسقاط الأنفاق وESP/AH
+    // 4) قائمة بيضاء صريحة (ICMP=1 بـ 4B، TCP=6 بـ 20B، UDP=17 بـ 8B) وإسقاط الأنفاق وESP/AH
     let proto = ipv4[9];
     let dst_port = match proto {
-        1 => return Ok(xdp_action::XDP_PASS),
+        1 => {
+            if l4_off.checked_add(4).ok_or(())? > ip_end { return Err(()); }
+            ptr_at::<[u8; 4]>(&ctx, l4_off)?;
+            return Ok(xdp_action::XDP_PASS);
+        }
         6 => {
             if l4_off.checked_add(20).ok_or(())? > ip_end { return Err(()); }
             // SAFETY: أثبتت `ptr_at` أن كامل ترويسة TCP (20B) داخل الحزمة ومحاذاة `[u8; 20]` تساوي 1.
@@ -478,85 +601,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - **أقل صلاحية (`Least Privilege`) لمحمّل `aya`:** لا تشغّل المحمّل كمستخدم `root` كامل؛ امنح الوحدة الخدمية (مثل `systemd`) القدرتَين **`CAP_BPF`** (لتحميل برامج وخرائط eBPF) و **`CAP_NET_ADMIN`** (لربط `XDP`/`TC` بواجهة الشبكة) فقط عبر `AmbientCapabilities=CAP_BPF CAP_NET_ADMIN`، أو افصل عملية التحميل التي تثبّت الخرائط في `/sys/fs/bpf` وتنهي عملها عن عملية المستهلِك غير المميزة التي تقرأ `RingBuf` فقط!
 - **فكّ الربط الحتمي بـ `RAII`:** عند وصول `Ctrl+C` وخروج الحلقة، يُسقِط `Drop` كائن `Ebpf` فيفكّ ربط برنامج `XDP` من بطاقة الشبكة تلقائيًا دون ترك مرشّح يتيم في النواة.
-- **توقّع الخطأ القريب (`&[u8]` مقابل `&'static [u8]`):** في `fn xdp_guard(pkt: &[u8])` يعني حذف العمر (Lifetime Elision) استعارة صالحة لمدة الاستدعاء فقط، بينما تعد **`&'static [u8]`** بأن البايتات تعيش طوال عمر البرنامج (كثابت في `.rodata`). كيف يوقف المترجم محاولة إرجاع `&'static [u8]` إلى مصفوفة محلية على المكدّس؟
+- **توقّع الخطأ القريب في مدقّق `eBPF`:** ماذا يحدث لو استبدلت مقارنة `ptr + len > end` على سجل `PTR_TO_PACKET` نفسه بفحص `offset + len > end - start` (طرح مؤشّرَين إلى عدد قياسي) ثم قرأت من `start + offset`؟
 
 ### خطأ قريب (Near-Miss)
 
-```rust
-// ❌ محاولة إرجاع مرجع إلى مخزن محلي على المكدس (تمامًا كما يرفض مدقّق eBPF المؤشرات المعلّقة!)
-fn bad_header_ref() -> &'static [u8] {
-    let local_hdr = [0x45u8, 0x00, 0x00, 0x14];
-    &local_hdr // خطأ ترجمة E0515: cannot return reference to local variable `local_hdr`
+```rust,ignore
+// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
+// ❌ يترجم بنجاح على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
+#[inline(always)]
+fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
+    let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
+    let pkt_len = end.saturating_sub(start); // يتحوّل إلى SCALAR_VALUE منفصل عن `start`!
+    if offset + len > pkt_len { return Err(()); }
+    Ok((start + offset) as *const T) // لم يُقارَن `start + offset + len` مباشرة بـ `PTR_TO_PACKET_END`
 }
 ```
 
-**لماذا يفشل؟** كل من مدقّق Rust (Borrow Checker) و**مدقّق نواة Linux (eBPF Verifier)** يرفضان تسريب مؤشرات المكدس أو الوصول غير المثبَت الحدود؛ في eBPF يُرفض تحميل البرنامج أصلًا قبل تشغيله داخل النواة!
-
-## بنية الآلة الافتراضية لـ eBPF وأسرار المدقّق (`Verifier Internals`)
-
-> **تشبيه وحدوده:** مدقّق eBPF (Verifier) كمراجع طيران يفحص خطة الرحلة رياضيًا قبل الإقلاع: إن لم يثبت عدم نفاد الوقود والبقاء ضمن المسار في *أي* سيناريو، منع الإقلاع. **أين ينكسر التشبيه؟** يعمل المدقّق بالتفسير المجرّد (Abstract Interpretation) على تعليمات الآلة، لذا قد يرفض كودًا *سليمًا منطقيًا* إذا أعاد LLVM ترتيبه فأضاع إثبات الحدود!
-
-### 1. السجلات والمكدس والترجمة الفورية (VM Architecture)
-
-- **11 سجلًا بعرض 64-بت (`r0`–`r10`):**
-  - **`r0`**: قيمة العودة من برنامج eBPF ومن استدعاءات النواة المساعدة (BPF Helpers).
-  - **`r1`–`r5`**: وسائط الدوال والـ Helpers (تُحفظ من جهة المستدعي — Caller-saved)؛ عند دخول البرنامج يحمل **`r1`** مؤشّر السياق (مثل `xdp_md`).
-  - **`r6`–`r9`**: سجلات عامة محفوظة من جهة المستدعى (Callee-saved) للاحتفاظ بالقيم عبر استدعاءات Helpers.
-  - **`r10`**: **مؤشّر إطار المكدس للقراءة فقط (Read-Only Frame Pointer)**؛ أي محاولة للكتابة في `r10` ترفضها النواة فورًا.
-- **سقف المكدس الصارم (`512` بايت فقط):** مكدس النواة محدود جدًا لمنع فيضان مكدس الخيط في Ring 0. لا تضع هياكل أو مصفوفات كبيرة على المكدس؛ استخدم خريطة **`PerCpuArray`** كمساحة عمل مؤقتة (Scratch Buffer) خالية من الأقفال.
-- **إثبات التوقف الساكن (DAG / Bounded Loops) و JIT:** يبني المدقّق مخطط تدفق (CFG) ويتحقق من عدم وجود حلقات لا نهائية أو استدعاء ذاتي غير مقيد عبر تحليل جميع المسارات (بسقف يصل إلى مليون تعليمة مُفحصة). بعد النجاح، يترجم محرك **JIT** الشفرة مباشرةً إلى تعليمات `x86_64` أو `ARM64` أصلية.
-
-### 2. تتبّع أصل المؤشرات ونطاق القيم (`Pointer Provenance` & `Scalar Range Tracking`)
-
-يتتبع المدقّق لكل سجل ليس فقط *قيمته*، بل **نوعه وأصله** (`PTR_TO_PACKET`, `PTR_TO_PACKET_END`, `PTR_TO_MAP_VALUE`, `SCALAR_VALUE`) وحدوده الحسابية الدقيقة (`umin`/`umax`/`smin`/`smax` وتمثيل البتّات المعلومة **`tnum`**):
-
-1. عند قراءة `start = ctx.data()` و `end = ctx.data_end()`، يُوسَم `start` كـ `PTR_TO_PACKET` (بمدى آمن `r = 0`) و `end` كـ `PTR_TO_PACKET_END`.
-2. بمجرد مقارنة `start + 14 > end` والخروج في فرع الإخفاق، يحدّث المدقّق في الفرع الناجح المدى الآمن للمؤشر إلى `r = 14`، فيسمح بقراءة البايتات `[0..14)`.
-3. **لماذا تكسر تحسينات LLVM إثبات المدقّق أحيانًا؟** قد يقوم LLVM بتفريغ مؤشر مُتحقَّق منه إلى المكدس ثم إعادة تحميله (Register Spilling)، أو إعادة ترتيب حسابات الإزاحة (`offset`) بحيث يفقد المدقّق الرابط بين السجل الذي فُحص والسجل الذي يُقرأ منه، فيرفض البرنامج بخطأ `R1 offset is outside of the packet` رغم صحة الكود! الحلول العملية: فحص الحدود مباشرة قبل القراءة في دالة `#[inline(always)]`، أو تثبيت القيمة بـ `core::hint::black_box` / حاجز محسّن عند الضرورة.
-
-### 3. تجاوز قيود التعقيد عبر `bpf_loop` والاستدعاء الذيلّي (`Tail Calls`)
-
-- **`bpf_loop` (Linux `>= 5.17`):** دالة مساعدة تستدعي Callback بعدد تكرارات محدد ديناميكيًا (حتى 8 ملايين) فيتحقق المدقّق من جسم الدالة *مرة واحدة* بدل فك الحلقة بالكامل وتضخيم عدد التعليمات.
-- **الاستدعاءات الذيلّية (`Tail Calls` عبر `ProgramArray`):** تسمح لبرنامج eBPF بالقفز إلى برنامج eBPF آخر (حتى **33 قفزة متسلسلة**) مع **إعادة استخدام نفس إطار المكدس** دون عودة، ما يتيح بناء جدران حماية متعددة المراحل (تحليل L3 ثم L4 ثم L7) دون تجاوز سقف المكدس أو تعقيد المدقّق.
-
-## مسار البيانات السريع `XDP`: الإجراءات وأنماط التشغيل
-
-### إجراءات `XDP` الأربعة (ومتى تختار كلًا منها)
-
-| الإجراء | ماذا تفعل النواة بالحزمة؟ | حالة الاستخدام النموذجية |
-| --- | --- | --- |
-| **`XDP_DROP`** | يُسقط الإطار فورًا داخل حلقة استقبال بطاقة الشبكة (**قبل تخصيص `sk_buff`**) | صدّ هجمات DDoS وحظر المنافذ/العناوين بعشرات ملايين الحزم/ثانية لكل نواة |
-| **`XDP_PASS`** | يمرّر الحزمة للمكدس الشبكي المعتاد في Linux (يُخصّص `sk_buff` لاحقًا) | حركة المرور الشرعية التي تحتاج معالجة TCP/UDP أو التطبيق |
-| **`XDP_TX`** | يعيد إرسال الحزمة فورًا من **نفس بطاقة الشبكة** (Hairpin) بعد تعديل الترويسات | موازنات الحمل L4 (مثل Katran) وتوليد SYN-Cookies بسرعة سلكية |
-| **`XDP_REDIRECT`** | يوجّه الحزمة لبطاقة شبكة أخرى (`DEVMAP`) أو نواة أخرى (`CPUMAP`) أو مقبس مستخدم صفري النسخ (**`AF_XDP` / `XSKMAP`**) | موجّهات البرمجيات (Routers)، جدران الحماية عالية الأداء، والتقاط الحزم بسرعة خطية |
-
-*(يوجد أيضًا `XDP_ABORTED` الذي يُسقط الحزمة مع إطلاق أثر تشخيصي `xdp_exception` عند الأخطاء الفادحة).*
-
-### مقارنة أنماط تشغيل `XDP`
-
-| النمط | أين يعمل برنامج eBPF؟ | الأداء | المتطلبات والاستخدام |
-| --- | --- | --- | --- |
-| **Native / Driver XDP** | داخل مشغّل بطاقة الشبكة (NIC Driver) **قبل `sk_buff`** | **عالي جدًا** (عشرات Mpps) | الخيار الإنتاجي القياسي؛ يتطلب دعم المشغّل (`ixgbe`, `mlx5`, `virtio_net`, `veth`) |
-| **Generic / SKB XDP** | في طبقة الشبكة العامة **بعد** تخصيص `sk_buff` | متوسط (مشابه لـ `TC`) | التطوير والاختبار على بطاقات لا تدعم Native XDP |
-| **Hardware Offload XDP** | مباشرةً على معالج بطاقة الشبكة الذكية (**SmartNIC**) | **الأقصى** (صفر استهلاك CPU) | عتاد متخصص يدعم eBPF Offload مع مجموعة فرعية مقيدة من الخرائط والـ Helpers |
-
-## خرائط eBPF (Maps) ومعمارية **BTF / CO-RE**
-
-الخرائط هي الجسر المشترك لحفظ الحالة ونقل البيانات بين برامج النواة وتطبيقات فضاء المستخدم في `aya`:
-
-| نوع الخريطة (`BPF_MAP_TYPE_*`) | البنية والتزامن | الاستخدام الأمثل |
-| --- | --- | --- |
-| **`RingBuf`** (Linux `>= 5.8`) | مخزن حلقي واحد مشترك عبر جميع الأنوية بترتيب صارم ودون نسخ مزدوج؛ **يشترط `with_byte_size` قوة للعدد 2 ومضاعفًا لحجم صفحة النظام** (`4096` على x86؛ حتى `16384` أو `65536` على ARM64/Apple Silicon/Linux) | **الخيار الأول** لتدفق أحداث EDR/IDS وسجلات الشبكة إلى فضاء المستخدم |
-| **`PerfEventArray`** | مخزن منفصل لكل نواة (أقدم؛ قد تصل الأحداث بترتيب مختلف بين الأنوية) | الأنظمة ذات الأنوية القديمة (`< 5.8`) فقط |
-| **`PerCpuArray`** | نسخة مستقلة لكل نواة — **بلا أقفال وبلا تنازع خطوط الكاش (No False Sharing)** | عدّادات الحزم (DDoS Metrics) ومخازن العمل المؤقتة لتجاوز حدّ 512B للمكدس |
-| **`HashMap`** | جدول تجزئة ديناميكي (مفتاح ← قيمة) | تتبع الاتصالات، قيود المعدل (Rate Limiting)، وسياسات لكل PID |
-| **`LpmTrie`** | شجرة مطابقة أطول بادئة (**Longest Prefix Match**) | قوائم حظر/سماح شبكات **CIDR** (مثل `192.0.2.0/24` أو `2001:db8::/32`) |
-
-### كيف تحلّ **BTF** و **CO-RE** معضلة اختلاف إصدارات النواة؟
-
-تتغيّر إزاحات الحقول داخل هياكل النواة الداخلية (مثل `task_struct` أو `sk_buff`) من إصدار Linux إلى آخر، وربما بين توزيعتين على نفس الإصدار بسبب خيارات بناء مختلفة. قديمًا كان لا بد من شحن مترجم `clang` وترويسات النواة (`kernel-headers`) على كل خادم إنتاجي لإعادة الترجمة محليًا!
-- **BTF (BPF Type Format):** صيغة مضغوطة لبيانات الأنواع تدمجها النواة الحديثة في `/sys/kernel/btf/vmlinux` تصف بدقة تخطيط كل `struct` وإزاحة كل حقل.
-- **CO-RE (Compile Once – Run Everywhere):** عند تحميل برنامج eBPF المترجَم مسبقًا، تقارن مكتبة التحميل (`aya` في فضاء المستخدم) الإزاحات المسجّلة وقت البناء ببيانات BTF الحية للنواة المستهدفة، ثم **تُعيد ترقيع إزاحات الحقول تلقائيًا** في تعليمات البايت كود قبل تسليمها للمدقّق — فتعمل نفس الثنائية المحمولة عبر إصدارات Linux المختلفة بصفر تبعيات بناء على الخادم الإنتاجي!
+**لماذا يفشل في النواة رغم نجاح الترجمة؟** لأن طرح `end - start` يُنتج سجلًا قياسيًا (`SCALAR_VALUE`) لا يربطه مدقّق eBPF بنطاق `PTR_TO_PACKET`؛ فيظل المدى الآمن لـ `start` يساوي `0` عند القراءة، ويرفض المدقّق تحميل البرنامج فورًا. الإصلاح هو فحص `let ptr = start + offset; if ptr + len > end` على **نفس السجل** كما في `ptr_at` أعلاه!
 
 ## مقارنة خطّافات (Hooks) eBPF الأمنية والشبكية
 
