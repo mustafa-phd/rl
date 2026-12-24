@@ -86,6 +86,8 @@ fn log_field(label: &str, value: impl fmt::Display) {
 fn main() {
     log_field("range", "1..3");
     log_field("req_id", 9042u64);
+    // range=1..3
+    // req_id=9042
 }
 ```
 
@@ -122,6 +124,7 @@ fn main() {
         Some(end) => span.event("INFO", "extent verified", format!("range=1..{end}")),
         None => span.event("ERROR", "out of bounds rejected", "offset=1 len=2"),
     }
+    // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
 }
 ```
 
@@ -185,13 +188,11 @@ use std::sync::Arc;
 use std::thread;
 
 // ❌ مشاركة RefCell (ليس Sync) بين خيطين: Rust تمنع سباق البيانات وقت الترجمة قبل الحاجة لـ TSan
-fn main() {
-    let shared = Arc::new(RefCell::new(0u32));
-    let clone = Arc::clone(&shared);
-    thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` cannot be shared between threads safely
-        *clone.borrow_mut() += 1;
-    });
-}
+let shared = Arc::new(RefCell::new(0u32));
+let clone = Arc::clone(&shared);
+thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` cannot be shared between threads safely
+    *clone.borrow_mut() += 1;
+});
 ```
 
 **لماذا يفشل؟** في Safe Rust يمنع المترجم سباقات البيانات بسمتَي `Send`/`Sync`؛ لكن بمجرد دخول **`unsafe`** أو مكتبات **C عبر FFI** تختفي هذه الحماية — وهنا يصبح **TSan** ضروريًا لاكتشاف سباقات البيانات الحقيقية وقت التشغيل.
@@ -217,12 +218,10 @@ fn main() {
 ماذا يحدث عند فحص `offset = usize::MAX` و `len = 1` أمام سعة `cap = 4` باستخدام `wrapping_add` مقابل `checked_add`؟
 
 ```rust
-fn main() {
-    let (cap, offset, len) = (4usize, usize::MAX, 1usize);
-    let wrapped_ok = offset.wrapping_add(len) <= cap;
-    let checked_ok = offset.checked_add(len).is_some_and(|end| end <= cap);
-    println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
-}
+let (cap, offset, len) = (4usize, usize::MAX, 1usize);
+let wrapped_ok = offset.wrapping_add(len) <= cap;
+let checked_ok = offset.checked_add(len).is_some_and(|end| end <= cap);
+println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 ```
 
 <details>
@@ -262,6 +261,8 @@ fn main() {
     assert!(ok_log.contains("\"ok\":true"));
     assert!(err_log.contains("\"ok\":false"));
     println!("{ok_log}\n{err_log}");
+    // {"op":"verify_sig","id":77,"ok":true,"detail":"valid"}
+    // {"op":"verify_sig","id":77,"ok":false,"detail":"bad_mac"}
 }
 ```
 

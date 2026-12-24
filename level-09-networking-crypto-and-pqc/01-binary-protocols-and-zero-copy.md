@@ -33,21 +33,17 @@ Receive Buffer (&'a [u8]):
 
 ```rust
 // ✅ قراءة طول ترويسة الشبكة بترتيب Big-Endian الصريح (ثابت على كل المعالجات)
-fn main() {
-    let wire_len = [0x01u8, 0x00u8]; // 256 في Big-Endian
-    assert_eq!(u16::from_be_bytes(wire_len), 256);
-}
+let wire_len = [0x01u8, 0x00u8]; // 256 في Big-Endian
+assert_eq!(u16::from_be_bytes(wire_len), 256);
 ```
 
 بالمقابل، يكشف المثال القريب التالي كيف تعكس `from_ne_bytes` القيمة صمتًا على معالجات `Little-Endian`:
 
 ```rust
 // ❌ [runtime] استخدام from_ne_bytes (Native Endian) يقرأ الطول خطأً على معالجات Little-Endian (x86/ARM)
-fn main() {
-    let wire_len = [0x01u8, 0x00u8]; // 256 على السلك (Big-Endian)
-    let wrong = u16::from_ne_bytes(wire_len); // يقرأ 1 بدل 256 على x86_64/ARM64!
-    assert_eq!(wrong, 256, "from_ne_bytes قرأ {wrong} بدل 256 بسبب اختلاف Endianness!");
-}
+let wire_len = [0x01u8, 0x00u8]; // 256 على السلك (Big-Endian)
+let wrong = u16::from_ne_bytes(wire_len); // يقرأ 1 بدل 256 على x86_64/ARM64!
+assert_eq!(wrong, 256, "from_ne_bytes قرأ {wrong} بدل 256 بسبب اختلاف Endianness!");
 ```
 
 ## بناء التحليل الصفري النسخ من المبادئ الأولى
@@ -93,10 +89,8 @@ fn check_flags(flags: u8) -> bool {
     (flags & !ALLOWED_FLAGS_MASK) == 0
 }
 
-fn main() {
-    assert!(check_flags(0x05));   // بتّات ضمن النطاق المسموح 0x0F
-    assert!(!check_flags(0x80));  // بتّ محجوز مرفوع -> مرفوض
-}
+assert!(check_flags(0x05));   // بتّات ضمن النطاق المسموح 0x0F
+assert!(!check_flags(0x80));  // بتّ محجوز مرفوع -> مرفوض
 ```
 
 الآن اكتملت اللبنات الثلاث للتحليل الصفري النسخ: قراءة `Big-Endian` بـ `from_be_bytes`، وتقسيم الشريحة بـ `Cursor<'a>` دون `panic!`، ورفض البتّات المحجوزة بقناع بتّي صريح.
@@ -183,6 +177,7 @@ fn main() {
     assert_eq!(parse_frame(&[0x01, 0x00]), Err(ParseError::Truncated));
     assert_eq!(parse_frame(&[0x01, 0x80, 0x00, 0x00]), Err(ParseError::InvalidFlags(0x80)));
     println!("frame={frame:?}, remaining={remaining:X?}");
+    // frame=Frame { version: 1, flags: 4, payload: [111, 107, 33] }, remaining=[FF]
 }
 ```
 
@@ -201,9 +196,7 @@ fn parse_handshake_nonce<'a>() -> HandshakeSlice<'a> {
     HandshakeSlice { nonce: &scratch[4..12] } // خطأ ترجمة E0515: cannot return value referencing local variable `scratch`
 }
 
-fn main() {
-    let _ = parse_handshake_nonce();
-}
+let _ = parse_handshake_nonce();
 ```
 
 **لماذا يفشل؟** التحليل الصفري النسخ يشترط أن يعيش المخزن المالك للبايتات (`scratch`) أطول من `HandshakeSlice<'a>` المشتق منه؛ وبما أن المصفوفة `[u8; 16]` تعيش على إطار مكدس الدالة وتُزال فور العودة، يجب أن يملك المستدعي المخزن ويمرّر `&'a [u8]` إلى المحلّل.
@@ -253,7 +246,7 @@ fn main() {
     assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Some((15_293, &[][..])));
     assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز ببايتين -> مرفوض!
     assert_eq!(decode_quic_varint(&[0x40, 0x3F]), None); // 63 مرمَّز ببايتين -> مرفوض!
-    println!("canonical QUIC varint ok");
+    println!("canonical QUIC varint ok"); // canonical QUIC varint ok
 }
 ```
 
@@ -391,7 +384,7 @@ fn main() -> io::Result<()> {
     drop(c2);
 
     server.join().expect("server thread panicked")?;
-    println!("tcp telemetry framing ok");
+    println!("tcp telemetry framing ok"); // tcp telemetry framing ok
     Ok(())
 }
 ```
@@ -506,7 +499,7 @@ fn main() {
     assert!(bad.is_poisoned() && !bad.is_idle());
     assert_eq!(bad.push(&[0x01]), Err(DecodeError::Poisoned));
     assert_eq!(bad.finish(), Err(DecodeError::Poisoned));
-    println!("zero-copy poisoned FrameDecoder ok");
+    println!("zero-copy poisoned FrameDecoder ok"); // zero-copy poisoned FrameDecoder ok
 }
 ```
 
@@ -620,7 +613,7 @@ fn main() {
     let past = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
     assert!(past.checked_duration_since(Instant::now()).is_none());
     let _fn_ptr: fn(&mut TcpStream, &mut [u8], Instant) -> io::Result<()> = read_exact_with_deadline;
-    println!("slowloris deadline helper verified");
+    println!("slowloris deadline helper verified"); // slowloris deadline helper verified
 }
 ```
 
@@ -682,9 +675,7 @@ fn main() {
 ما القيمة العشرية لـ `u16::from_be_bytes([0x01, 0x02])` مقارنة بـ `u16::from_le_bytes([0x01, 0x02])`؟
 
 ```rust
-fn main() {
-    println!("BE={} | LE={}", u16::from_be_bytes([0x01, 0x02]), u16::from_le_bytes([0x01, 0x02]));
-}
+println!("BE={} | LE={}", u16::from_be_bytes([0x01, 0x02]), u16::from_le_bytes([0x01, 0x02]));
 ```
 
 <details>
@@ -754,7 +745,7 @@ fn main() -> io::Result<()> {
     assert_eq!(buf.capacity(), 0); // لم يُخصَّص أي بايت على الكومة!
 
     client.join().expect("client panicked")?;
-    println!("tlv + bounded tcp ok");
+    println!("tlv + bounded tcp ok"); // tlv + bounded tcp ok
     Ok(())
 }
 ```

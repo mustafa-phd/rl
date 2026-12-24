@@ -29,11 +29,9 @@
 تُحوّل `to_be_bytes` العدد `u32` إلى مصفوفة ثابتة `[u8; 4]` بترتيب Big-Endian وتعيده `from_be_bytes` بلا أي `unsafe` ولا تخصيص كومة. وبذلك تصبح خاصية الرحلة الكاملة (`Roundtrip`) علاقة رياضية بسيطة: `decode(encode(x)) == x`:
 
 ```rust
-fn main() {
-    let original: u32 = 0xDEAD_BEEF;
-    let bytes: [u8; 4] = original.to_be_bytes();
-    assert_eq!(u32::from_be_bytes(bytes), original);
-}
+let original: u32 = 0xDEAD_BEEF;
+let bytes: [u8; 4] = original.to_be_bytes();
+assert_eq!(u32::from_be_bytes(bytes), original);
 ```
 
 ### اللبنة 2: عامل Turbofish (`::<Vec<_>>`) وخاصية التكرار المتكافئ (`Idempotence`)
@@ -43,12 +41,10 @@ fn main() {
 أما خاصية **`Idempotence`** فتعني أن تطبيق التطبيع مرتين يطابق تطبيقه مرة واحدة (`f(f(x)) == f(x)`):
 
 ```rust
-fn main() {
-    let parts = "Rust  2024".split_whitespace().collect::<Vec<_>>();
-    let joined = parts.join("-").to_ascii_lowercase();
-    assert_eq!(joined, "rust-2024");
-    assert_eq!(joined.to_ascii_lowercase(), joined); // Idempotence
-}
+let parts = "Rust  2024".split_whitespace().collect::<Vec<_>>();
+let joined = parts.join("-").to_ascii_lowercase();
+assert_eq!(joined, "rust-2024");
+assert_eq!(joined.to_ascii_lowercase(), joined); // Idempotence
 ```
 
 الآن نجمع الخاصيتين في مثال عملي يتحقق من `Roundtrip` و `Idempotence` على قيم حدية ونصوص مشوّهة:
@@ -81,7 +77,7 @@ fn main() {
         let twice = canonicalize_slug(&once);
         assert_eq!(once, twice);
     }
-    println!("roundtrip & idempotence properties verified");
+    println!("roundtrip & idempotence properties verified"); // roundtrip & idempotence properties verified
 }
 ```
 
@@ -160,10 +156,8 @@ proptest! {
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
 fn decode_u32_buggy(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) } // خطأ: Little-Endian بدل Big-Endian!
 
-fn main() {
-    assert_eq!(decode_u32_buggy(encode_u32(0)), 0); // مثال ساذج ينجح لأن [0, 0, 0, 0] متماثل!
-    assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغيل: يعيد 16_777_216 بدل 1
-}
+assert_eq!(decode_u32_buggy(encode_u32(0)), 0); // مثال ساذج ينجح لأن [0, 0, 0, 0] متماثل!
+assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغيل: يعيد 16_777_216 بدل 1
 ```
 
 **لماذا يفشل؟** المزج بين `to_be_bytes` و `from_le_bytes` يكسر خاصية الرحلة الكاملة (`decode(encode(x)) == x`). الاختبار الساذج عند `0` ينجح لأن بايتاته متماثلة، لكن `proptest` يكتشف الكسر فورًا ويُقلّص أي مدخل فاشل إلى أصغر مثال مضاد **`1`** (الذي يُفك ترميزه إلى `0x0100_0000`).
@@ -318,7 +312,7 @@ fn main() {
         Op::Pop, Op::Push(50), Op::Pop, Op::Pop, Op::Pop, Op::Pop,
     ];
     verify_trace::<3>(&trace);
-    println!("stateful model-based trace verified");
+    println!("stateful model-based trace verified"); // stateful model-based trace verified
 }
 ```
 
@@ -376,12 +370,10 @@ fn check_sort_properties(orig: &[i32], sorted: &[i32]) -> bool {
     same_len && ordered
 }
 
-fn main() {
-    let orig = [3, 1, 2];
-    let mut s = orig;
-    s.sort();
-    println!("valid={}", check_sort_properties(&orig, &s));
-}
+let orig = [3, 1, 2];
+let mut s = orig;
+s.sort();
+println!("valid={}", check_sort_properties(&orig, &s));
 ```
 
 <details>
@@ -432,7 +424,7 @@ fn main() {
         assert_eq!(enc.len(), sample.len());
         assert_eq!(delta_decode(&enc), sample);
     }
-    println!("delta roundtrip & length invariants ok");
+    println!("delta roundtrip & length invariants ok"); // delta roundtrip & length invariants ok
 }
 ```
 

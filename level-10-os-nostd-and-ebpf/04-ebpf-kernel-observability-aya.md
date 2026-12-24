@@ -43,11 +43,9 @@ fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
 
-fn main() {
-    let eth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
-    assert_eq!(read_be_u16(&eth, 12), Some(0x0800)); // IPv4
-    assert_eq!(read_be_u16(&eth, 13), None);         // مبتور -> Fail-Closed
-}
+let eth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
+assert_eq!(read_be_u16(&eth, 12), Some(0x0800)); // IPv4
+assert_eq!(read_be_u16(&eth, 13), None);         // مبتور -> Fail-Closed
 ```
 
 ### 1ب) تقشير طبقة `Ethernet` ووسوم `802.1Q` / `QinQ` بحلقة محدودة السقف
@@ -99,7 +97,7 @@ fn main() {
     triple[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
     triple[24..26].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
     assert_eq!(peel_vlan_headers(&triple), None);
-    println!("bounded VLAN/QinQ peeling verified");
+    println!("bounded VLAN/QinQ peeling verified"); // bounded VLAN/QinQ peeling verified
 }
 ```
 
@@ -206,7 +204,7 @@ fn main() {
     assert_eq!(xdp_guard_udp_amp(&v4), XdpVerdict::Drop);
     assert_eq!(xdp_guard_udp_amp(&v6_ext), XdpVerdict::Drop);
     assert_eq!(xdp_guard_udp_amp(&v6_esp), XdpVerdict::Drop);
-    println!("802.1Q+IPv4=Drop | QinQ+IPv6+HopOpts(19)=Drop | IPv6+ESP=Drop");
+    println!("802.1Q+IPv4=Drop | QinQ+IPv6+HopOpts(19)=Drop | IPv6+ESP=Drop"); // 802.1Q+IPv4=Drop | QinQ+IPv6+HopOpts(19)=Drop | IPv6+ESP=Drop
 }
 ```
 
@@ -393,8 +391,6 @@ fn bad_header_ref() -> &'static [u8] {
     let local_hdr = [0x45u8, 0x00, 0x00, 0x14];
     &local_hdr // خطأ ترجمة E0515: cannot return reference to local variable `local_hdr`
 }
-
-fn main() {}
 ```
 
 **لماذا يفشل؟** كل من مدقّق Rust (Borrow Checker) و**مدقّق نواة Linux (eBPF Verifier)** يرفضان تسريب مؤشرات المكدس أو الوصول غير المثبَت الحدود؛ في eBPF يُرفض تحميل البرنامج أصلًا قبل تشغيله داخل النواة!
@@ -599,11 +595,9 @@ fn try_push_event(buf: &mut Vec<u32>, cap: usize, pid: u32, dropped: &mut u32) {
     if buf.len() < cap { buf.push(pid); } else { *dropped += 1; }
 }
 
-fn main() {
-    let (mut buf, mut dropped) = (Vec::new(), 0);
-    for pid in 100..104 { try_push_event(&mut buf, 2, pid, &mut dropped); }
-    println!("buffered={buf:?} | dropped={dropped}");
-}
+let (mut buf, mut dropped) = (Vec::new(), 0);
+for pid in 100..104 { try_push_event(&mut buf, 2, pid, &mut dropped); }
+println!("buffered={buf:?} | dropped={dropped}");
 ```
 
 <details>
@@ -661,7 +655,7 @@ fn main() {
     // 4) إطار يتجاوز max_len -> Drop، وإطار قياسي صالح -> Pass
     assert_eq!(xdp_allow_or_drop(&[0x00; 2000], 1500), XdpAction::Drop);
     assert_eq!(xdp_allow_or_drop(&[0x00; 64], 1500), XdpAction::Pass);
-    println!("xdp_allow_or_drop verified");
+    println!("xdp_allow_or_drop verified"); // xdp_allow_or_drop verified
 }
 ```
 

@@ -57,7 +57,7 @@ fn main() {
     let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
     let sig = vault.attest_digest(&key_ref, &[0x42u8; 32]).unwrap();
     assert_eq!(sig.len(), 8);
-    println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
+    println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig); // Vault signed via slot 1: [13, 37, 00, 02, CA, FE, BA, BC]
 }
 ```
 
@@ -101,7 +101,7 @@ impl SigningKey for Pkcs11Key {
 struct VaultKeyRef { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)
 // ❌ محاولة استنساخ مقبض المفتاح العتادي أو نقله مرتين
 fn duplicate_key(h: VaultKeyRef) -> (VaultKeyRef, VaultKeyRef) { (h, h) } // E0382: use of moved value
-fn main() { let _ = duplicate_key(VaultKeyRef { slot_id: 1 }); }
+let _ = duplicate_key(VaultKeyRef { slot_id: 1 });
 ```
 
 **لماذا يفشل؟** عدم اشتقاق `Copy`/`Clone` يفرض الملكية الحصرية على مسار التوقيع (فيُطلق المترجم **`E0382`** عند ثاني استخدام لـ `h`)، وغياب أي حقل يحمل بايتات المفتاح يمنع استخراجه إلى RAM أو طباعته في السجلات.
@@ -220,7 +220,7 @@ fn main() { let _ = duplicate_key(VaultKeyRef { slot_id: 1 }); }
 fn verify_pinned_key(expected: &[u8; 4], received: &[u8; 4]) -> bool {
     expected.iter().zip(received).fold(0u8, |acc, (&a, &b)| acc | (a ^ b)) == 0
 }
-fn main() { println!("{} | {}", verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 4]), verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 9])); }
+println!("{} | {}", verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 4]), verify_pinned_key(&[1, 2, 3, 4], &[1, 2, 3, 9]));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -252,7 +252,7 @@ fn main() {
     let sig0 = hsm.sign(0).unwrap();
     assert!(sig0 != 0 && sig0 != hsm.secret && hsm.sign(2).is_ok());
     assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
-    println!("rate-limited HSM verified");
+    println!("rate-limited HSM verified"); // rate-limited HSM verified
 }
 ```
 </details>

@@ -35,15 +35,13 @@ fn main() {
 في المرحلة الثانية لا نفحص كل بايت على حدة؛ بل نقفز مباشرةً إلى أدنى بت مضاء عبر **`mask.trailing_zeros()`** (تعليمة `tzcnt`/`ctz` بدورة واحدة)، ثم نمسحه بلا تفرّع عبر **`mask &= mask - 1`** (تعليمة `blsr`):
 
 ```rust
-fn main() {
-    let mut mask: u8 = 0b0010_0100; // البتان 2 و 5
-    let mut positions = Vec::new();
-    while mask != 0 {
-        positions.push(mask.trailing_zeros());
-        mask &= mask - 1;
-    }
-    assert_eq!(positions, vec![2, 5]);
+let mut mask: u8 = 0b0010_0100; // البتان 2 و 5
+let mut positions = Vec::new();
+while mask != 0 {
+    positions.push(mask.trailing_zeros());
+    mask &= mask - 1;
 }
+assert_eq!(positions, vec![2, 5]);
 ```
 
 ### الخطوة 3: ترحيل الحدود عبر 8 بايت والشرائح الصفرية النسخ (`Vec<&[u8]>` و `Token<'a>`)
@@ -91,7 +89,7 @@ fn main() {
     let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
     let lines = scan_http_lines(hdrs);
     assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
-    println!("http_lines={}", lines.len());
+    println!("http_lines={}", lines.len()); // http_lines=2
 }
 ```
 
@@ -284,7 +282,7 @@ fn main() {
     let mask = classify_struct_64(&block);
     assert_eq!(mask, classify_struct_64_portable(&block));
     assert_eq!(mask.count_ones(), 6);
-    println!("struct_mask={mask:#018x}");
+    println!("struct_mask={mask:#018x}"); // struct_mask=0xc000000180008001
 }
 ```
 
@@ -342,7 +340,7 @@ fn main() {
     let next_esc = compute_escaped_mask_u64(1u64 << 0, &mut carry);
     assert_eq!(next_esc, 1u64 << 0);
     assert_eq!(carry, 0);
-    println!("boundary_escape_ok");
+    println!("boundary_escape_ok"); // boundary_escape_ok
 }
 ```
 
@@ -436,6 +434,7 @@ fn main() {
     assert_eq!(hw_or_portable, prefix_xor_u64(quotes));
     assert_eq!(prev, u64::MAX); // الكتلة التالية تبدأ داخل النص!
     println!("string_mask={hw_or_portable:#018x}, carry={prev:#x}");
+    // string_mask=0xf00000000000003c, carry=0xffffffffffffffff
 }
 ```
 
@@ -510,7 +509,7 @@ fn main() {
     let text = "مرحبا 2026!".as_bytes();
     let toks = pretokenize_64(text);
     assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]); // لم تنقسم أي نقطة UTF-8 عربية
-    println!("gigatoken_slices={}", toks.len());
+    println!("gigatoken_slices={}", toks.len()); // gigatoken_slices=2
 }
 ```
 
@@ -582,7 +581,7 @@ fn main() {
     assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]));       // UTF-16 Surrogate
     assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80])); // > U+10FFFF
     assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));       // مبتور عند النهاية
-    println!("keiser_lemire_3lut_utf8_ok");
+    println!("keiser_lemire_3lut_utf8_ok"); // keiser_lemire_3lut_utf8_ok
 }
 ```
 
@@ -636,7 +635,7 @@ fn main() {
     let end_pos = 64 + end_mask.trailing_zeros() as usize; // الموضع 64 (`>`)
     let cdata_slice = &input[9..end_pos - 2]; // شريحة صفرية النسخ دون تخصيص String
     assert!(cdata_slice.windows(6).any(|w| w == b"<fake>"));
-    println!("cdata_len={}", cdata_slice.len());
+    println!("cdata_len={}", cdata_slice.len()); // cdata_len=53
 }
 ```
 
@@ -727,7 +726,7 @@ fn main() {
         assert_eq!(tape[0].slice(&frame), &frame[..]);
     }
     assert_eq!(tape.capacity(), cap); // نفس السعة بلا أي تخصيص جديد
-    println!("reused_cap={cap}");
+    println!("reused_cap={cap}"); // reused_cap=8
 }
 ```
 
@@ -753,12 +752,10 @@ fn main() {
 ما القيمتان اللتان سيطبعهما البرنامج بعد `trailing_zeros()` و `m &= m - 1`؟
 
 ```rust
-fn main() {
-    let mut m: u8 = 0b0010_1000; // البتان 3 و 5 مضاءان
-    let first = m.trailing_zeros();
-    m &= m - 1;
-    println!("first={first}, next={}", m.trailing_zeros());
-}
+let mut m: u8 = 0b0010_1000; // البتان 3 و 5 مضاءان
+let first = m.trailing_zeros();
+m &= m - 1;
+println!("first={first}, next={}", m.trailing_zeros());
 ```
 <details><summary>تحقق من توقعك</summary>
 
@@ -792,7 +789,7 @@ fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
 fn main() {
     assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
     assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
-    println!("http_colon_ok");
+    println!("http_colon_ok"); // http_colon_ok
 }
 ```
 </details>

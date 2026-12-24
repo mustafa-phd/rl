@@ -122,10 +122,8 @@ fn read_le_u16(raw: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes))
 }
 
-fn main() {
-    assert_eq!(read_le_u16(&[0x34, 0x12], 0), Some(0x1234));
-    assert_eq!(read_le_u16(&[0x34], 0), None);
-}
+assert_eq!(read_le_u16(&[0x34, 0x12], 0), Some(0x1234));
+assert_eq!(read_le_u16(&[0x34], 0), None);
 ```
 
 #### 2. فحص حدود جدول المقاطع بـ `checked_mul` + `checked_add` + `usize::try_from`
@@ -139,11 +137,9 @@ fn check_table_bounds(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Optio
     raw.get(usize::try_from(off).ok()?..usize::try_from(end).ok()?)
 }
 
-fn main() {
-    let img = [0u8; 80];
-    assert_eq!(check_table_bounds(&img, 32, 24, 2).map(<[u8]>::len), Some(48));
-    assert_eq!(check_table_bounds(&img, u64::MAX, 24, 2), None);
-}
+let img = [0u8; 80];
+assert_eq!(check_table_bounds(&img, 32, 24, 2).map(<[u8]>::len), Some(48));
+assert_eq!(check_table_bounds(&img, u64::MAX, 24, 2), None);
 ```
 
 ### الخطوة 1: محلّل بيان ثنائي صفري النسخ (`FirmwareHeader` + حدود جدول المقاطع)
@@ -237,6 +233,7 @@ fn main() {
     overflow[16..24].copy_from_slice(&u64::MAX.to_le_bytes()); // فيضان عند checked_add
     assert_eq!(parse_firmware_manifest(&overflow), Err(ManifestError::InvalidSegmentTable));
     println!("Firmware manifest verified: {parsed:?}");
+    // Firmware manifest verified: FirmwareHeader { order: Little, flags: 3, board_id: 1185, crc32: 2654435769, seg_table_off: 32, seg_desc_size: 24, seg_count: 2, load_base: 134217728 }
 }
 ```
 
@@ -329,7 +326,7 @@ fn main() {
     // سدّ ما قبل الوقود: رفض أي برنامج يتجاوز MAX_CODE_LEN فورًا وبصفر تخصيصات
     assert!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN]).is_ok());
     assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmError::CodeTooLarge));
-    println!("VerifiedProgram bitset verifier passed");
+    println!("VerifiedProgram bitset verifier passed"); // VerifiedProgram bitset verifier passed
 }
 ```
 
@@ -436,7 +433,7 @@ fn main() {
     assert_eq!((run_vm(&loop_sum, 200, 0), run_vm(&[OP_PUSH_U8, 0, OP_JMP, 1, OP_HALT], 10, 0)), (Ok((15, VmOutput::new())), Err(VmError::InvalidJumpTarget)));
     assert_eq!((run_vm(&[], 10, 0), run_vm(&vec![OP_HALT; MAX_CODE_LEN + 1], 0, 0), run_vm(&[OP_JMP, 0], 50, 0)), (Err(VmError::MissingHalt), Err(VmError::CodeTooLarge), Err(VmError::OutOfFuel)));
     assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
-    println!("VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15");
+    println!("VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15"); // VerifiedProgram + inline buffers passed: Ok(42), loop_sum=15
 }
 ```
 
@@ -491,9 +488,7 @@ fn check_fuel(steps_needed: u32, fuel: u32) -> Result<u32, &'static str> {
     fuel.checked_sub(steps_needed).ok_or("OutOfFuel")
 }
 
-fn main() {
-    println!("fuel=2 -> {:?} | fuel=4 -> {:?}", check_fuel(4, 2), check_fuel(4, 4));
-}
+println!("fuel=2 -> {:?} | fuel=4 -> {:?}", check_fuel(4, 2), check_fuel(4, 4));
 ```
 
 <details>
@@ -546,7 +541,7 @@ fn main() {
     assert_eq!(parse_pe_coff_summary(&pe), Some((80, 0x8664, 5)));
     assert_eq!(parse_pe_coff_summary(&pe[..64]), None); // إزاحة خارج الملف -> None بلا panic
     assert_eq!(parse_pe_coff_summary(&pe[..90]), None); // ترويسة COFF مقطوعة -> None بلا panic
-    println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe));
+    println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe)); // PE/COFF summary verified: Some((80, 34404, 5))
 }
 ```
 

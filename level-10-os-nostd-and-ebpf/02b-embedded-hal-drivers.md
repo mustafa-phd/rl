@@ -98,7 +98,7 @@ fn main() {
     let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve(false) };
     assert_eq!((g.sample_and_flag(100), g.valve_pin.0), (Ok(120), true));
     let _ = (GaugeError::<BusFault, PinFault>::Spi(BusFault), GaugeError::<BusFault, PinFault>::Pin(PinFault));
-    println!("pressure=120kPa | valve_open={}", g.valve_pin.0);
+    println!("pressure=120kPa | valve_open={}", g.valve_pin.0); // pressure=120kPa | valve_open=true
 }
 ```
 
@@ -130,7 +130,6 @@ pub fn read_id<P: OutputPin, S: SpiDevice>(led: &mut P, spi: &mut S) -> Result<u
 trait OutputPin { fn set_high(&mut self); }
 // ❌ نسيان قيد السمة OutputPin على النوع العام P عند استدعاء set_high
 fn activate<P>(pin: &mut P) { pin.set_high(); } // E0599: no method named `set_high` found
-fn main() {}
 ```
 
 **لماذا يفشل؟** بدون قيد السمة `P: OutputPin` لا يعلم المترجم أن `P` يدعم `set_high()`. التعميم المقيّد بالسمات يحقق تجريدًا صفري التكلفة (Monomorphization) بلا `dyn` أو Heap.
@@ -219,7 +218,7 @@ fn main() {
     assert_eq!(dev.last_tx, vec![0x0F]);
     assert_eq!(dev.total_delay_ns, 500);
     assert_eq!(dev.events, vec!["cs_low", "write", "delay", "read", "cs_high"]);
-    println!("spi transaction ok: {:?}", dev.events);
+    println!("spi transaction ok: {:?}", dev.events); // spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
 }
 ```
 
@@ -282,7 +281,9 @@ trait OutputPin { fn set_high(&mut self); fn set_low(&mut self); }
 struct Led(bool);
 impl OutputPin for Led { fn set_high(&mut self) { self.0 = true; } fn set_low(&mut self) { self.0 = false; } }
 fn check<P: OutputPin>(temp: u8, led: &mut P) { if temp >= 80 { led.set_high(); } else { led.set_low(); } }
-fn main() { let mut led = Led(true); check(60, &mut led); println!("led_on={}", led.0); }
+let mut led = Led(true);
+check(60, &mut led);
+println!("led_on={}", led.0);
 ```
 
 <details>
@@ -316,7 +317,7 @@ fn main() {
     let mut pin = MockPin(Vec::new());
     strobe_latch(&mut pin).unwrap();
     assert_eq!(pin.0, vec![true, false, true]);
-    println!("strobe={:?}", pin.0);
+    println!("strobe={:?}", pin.0); // strobe=[true, false, true]
 }
 ```
 

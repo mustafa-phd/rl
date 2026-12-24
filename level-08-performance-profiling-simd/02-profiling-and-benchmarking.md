@@ -47,11 +47,9 @@
 ```rust
 use std::hint::black_box;
 
-fn main() {
-    let x = black_box(1_000_000u64);
-    let sq = black_box(x.wrapping_mul(x));
-    assert!(sq > 0);
-}
+let x = black_box(1_000_000u64);
+let sq = black_box(x.wrapping_mul(x));
+assert!(sq > 0);
 ```
 
 بذلك يظل الحساب حيًا في كود الآلة المولّد عند كل تشغيل دون أن يحذفه المحسّن.
@@ -102,6 +100,7 @@ fn main() {
 
     assert!(result > 0);
     println!("result={result}, elapsed={elapsed:?}");
+    // result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
 }
 ```
 
@@ -170,13 +169,11 @@ valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 
 ```rust
 // ❌ الإغلاق يلتقط مرجعًا متغيّرًا `&mut latencies`؛ قراءة المتجه قبل انتهاء استخدام الإغلاق مرفوضة (E0502)
-fn main() {
-    let mut latencies = Vec::with_capacity(8);
-    let mut record = |ns: u64| latencies.push(ns);
-    record(120);
-    println!("count={}", latencies.len()); // خطأ ترجمة E0502: cannot borrow `latencies` as immutable because it is also borrowed as mutable
-    record(145);
-}
+let mut latencies = Vec::with_capacity(8);
+let mut record = |ns: u64| latencies.push(ns);
+record(120);
+println!("count={}", latencies.len()); // خطأ ترجمة E0502: cannot borrow `latencies` as immutable because it is also borrowed as mutable
+record(145);
 ```
 
 **لماذا يفشل؟** إغلاق `FnMut` الذي يعدّل `latencies` يحتجز استعارةً حصريةً `&mut latencies` طوال فترة حياته (حتى آخر استدعاء لـ `record`)؛ لذا تمنع قواعد الاستعارة قراءة `latencies.len()` بين استدعاءَين (`E0502`).
@@ -226,6 +223,7 @@ fn main() {
     });
     assert!(med < 10_000_000); // أقل من 10ms حتى في وضع debug
     println!("median = {med} ns");
+    // median = ... ns (تعتمد على العتاد ووضع البناء)
 }
 ```
 
@@ -407,6 +405,7 @@ fn main() {
     assert_eq!(p99, 500_000);
     assert!(mean < 20_000);
     println!("mean={mean} ns, p99={p99} ns");
+    // mean=11980 ns, p99=500000 ns
 }
 ```
 

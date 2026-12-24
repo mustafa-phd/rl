@@ -25,13 +25,11 @@
 ```rust
 use std::cell::UnsafeCell;
 
-fn main() {
-    let cell = UnsafeCell::new(10i32);
-    let ptr: *mut i32 = cell.get(); // مؤشّر خام مسموح بالكتابة من `&cell`
-    // SAFETY: وصول وحيد الخيط ولا يوجد مرجع `&i32` أو `&mut i32` متداخل.
-    unsafe { *ptr += 5; }
-    assert_eq!(cell.into_inner(), 15);
-}
+let cell = UnsafeCell::new(10i32);
+let ptr: *mut i32 = cell.get(); // مؤشّر خام مسموح بالكتابة من `&cell`
+// SAFETY: وصول وحيد الخيط ولا يوجد مرجع `&i32` أو `&mut i32` متداخل.
+unsafe { *ptr += 5; }
+assert_eq!(cell.into_inner(), 15);
 ```
 
 بهذا السطر الواحد نرى دور `UnsafeCell`: هو لا يوفّر مزامنة تلقائية، بل يرفع فقط افتراض ثبات `&T` ويجعل نوعك `!Sync` افتراضيًا.
@@ -41,13 +39,11 @@ fn main() {
 في Rust لا يحمل المؤشّر عنوانًا عدديًا فقط، بل يحمل **نطاق صلاحية (`Provenance`)**. إذا اشتققت مؤشّرًا من عنصر واحد (`&mut arr[0] as *mut i32`) انحصرت صلاحيته في العنصر `0` وحده، فتصبح قراءة `arr[1]` عبره UB تحت Miri. أما **`arr.as_mut_ptr()`** فيشتق مؤشّرًا يحمل صلاحية **كامل المصفوفة**:
 
 ```rust
-fn main() {
-    let mut arr = [10, 20];
-    let base: *mut i32 = arr.as_mut_ptr(); // Provenance لكامل [i32; 2]
-    // SAFETY: الإزاحة `1` ضمن حدود المصفوفة ولا يوجد مرجع متداخل نشط.
-    unsafe { *base.add(1) += 2; }
-    assert_eq!(arr, [10, 22]);
-}
+let mut arr = [10, 20];
+let base: *mut i32 = arr.as_mut_ptr(); // Provenance لكامل [i32; 2]
+// SAFETY: الإزاحة `1` ضمن حدود المصفوفة ولا يوجد مرجع متداخل نشط.
+unsafe { *base.add(1) += 2; }
+assert_eq!(arr, [10, 22]);
 ```
 
 الآن نجمع اللبنتين في مثال عملي واحد يغلّف `UnsafeCell<T>` داخل هيكل آمن وحيد الخيط ويطبّق الاشتقاق الموحّد على مصفوفة.
@@ -91,6 +87,9 @@ fn main() {
         *base.add(1) += 2;
     }
     println!("arr={arr:?}");
+    // 1) 15
+    // 2) 12
+    // arr=[11, 22]
 }
 ```
 
@@ -104,15 +103,13 @@ fn main() {
 use std::cell::UnsafeCell;
 use std::thread;
 
-fn main() {
-    let cell = UnsafeCell::new(0);
-    let r = &cell;
-    thread::scope(|s| {
-        s.spawn(|| {
-            let _p = r.get(); // خطأ ترجمة E0277: `UnsafeCell<i32>` cannot be shared between threads safely
-        });
+let cell = UnsafeCell::new(0);
+let r = &cell;
+thread::scope(|s| {
+    s.spawn(|| {
+        let _p = r.get(); // خطأ ترجمة E0277: `UnsafeCell<i32>` cannot be shared between threads safely
     });
-}
+});
 ```
 
 **لماذا يفشل؟** `UnsafeCell<T>` هو الأساس الذي بُني عليه `Cell` و `RefCell` و `Mutex` و `Atomic*`؛ ولأنه يفتح باب التعديل عبر `&T`، يسلب المترجم منه سمة `Sync` تلقائيًا حتى تضع أنت قفلًا أو ذرّية وتطبّق `unsafe impl Sync` بمسؤوليتك.
@@ -154,6 +151,7 @@ fn main() {
     // SAFETY: `untagged` يستعيد العنوان المحاذى والـ Provenance الأصلي لـ `node` الحيّ دون تداخل `&mut`.
     let val = unsafe { (*untagged).value };
     println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
+    // tag=0b101, value=0xCAFE
 }
 ```
 
@@ -174,14 +172,12 @@ fn main() {
 
 ```rust
 // [أداة: مثال UB تعليمي للتحقق بـ `cargo +nightly miri run` — لا يصحّ تشغيله ككود سليم]
-fn main() {
-    let mut x: i32 = 10;          // (1) تخصيص x بوسم <2840>
-    let r1: &mut i32 = &mut x;    // (2) إعادة وسم (Retag) -> <2841>
-    let p: *mut i32 = r1;         // (3) اشتقاق مؤشّر خام -> <2842>
-    let _v = x;                   // (4) قراءة مباشرة عبر المالك <2840> -> طرد (Pop) كل ما فوقه!
-    unsafe {
-        *p = 20;                  // (5) ❌ UB فوري: الوسم <2842> لم يعد في المكدّس!
-    }
+let mut x: i32 = 10;          // (1) تخصيص x بوسم <2840>
+let r1: &mut i32 = &mut x;    // (2) إعادة وسم (Retag) -> <2841>
+let p: *mut i32 = r1;         // (3) اشتقاق مؤشّر خام -> <2842>
+let _v = x;                   // (4) قراءة مباشرة عبر المالك <2840> -> طرد (Pop) كل ما فوقه!
+unsafe {
+    *p = 20;                  // (5) ❌ UB فوري: الوسم <2842> لم يعد في المكدّس!
 }
 ```
 
@@ -342,6 +338,7 @@ fn main() {
     let cloned = frame.clone();
     assert_eq!(cloned.as_ref().peak(), 47);
     println!("peak_sample={}", cloned.as_ref().peak());
+    // peak_sample=47
 }
 ```
 
@@ -506,6 +503,7 @@ fn main() {
     p.swap_fields();
     assert_eq!((p.a, p.b), (9, 1));
     println!("a={}, b={}", p.a, p.b);
+    // a=9, b=1
 }
 ```
 

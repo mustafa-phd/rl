@@ -331,7 +331,7 @@ fn main() {
     assert!(key_v1 != classical && key_v1 != pqc && key_v1 != key_v2 && key_v1 != key_other_ct);
     assert!(MlKem768Ciphertext::try_from_bytes(&raw_a[..1087]).is_err());
     assert!(combine_hybrid_secrets(KemSuite::X25519MlKem768, &classical, &pqc, ct_a, b"").is_err());
-    println!("hybrid SHA-256 key derived ({} bytes) for {:?}", key_v1.len(), KemSuite::X25519MlKem768);
+    println!("hybrid SHA-256 key derived ({} bytes) for {:?}", key_v1.len(), KemSuite::X25519MlKem768); // hybrid SHA-256 key derived (32 bytes) for X25519MlKem768
 }
 ```
 
@@ -462,10 +462,8 @@ fn sign_and_verify_ml_dsa_65() {
 // ❌ تمرير سر بطول خاطئ إلى دالة تشترط طولًا ثابتًا (32 بايت) للمفتاح المشترك
 fn derive_session(secret: &[u8; 32]) -> u8 { secret[0] }
 
-fn main() {
-    let truncated_key = [0u8; 16]; // 128-bit فقط (غير كافٍ ضد خوارزمية غروفر!)
-    let _ = derive_session(&truncated_key); // خطأ ترجمة E0308: expected `[u8; 32]`, found `[u8; 16]`
-}
+let truncated_key = [0u8; 16]; // 128-bit فقط (غير كافٍ ضد خوارزمية غروفر!)
+let _ = derive_session(&truncated_key); // خطأ ترجمة E0308: expected `[u8; 32]`, found `[u8; 16]`
 ```
 
 **لماذا يفشل؟** نظام الأنواع الثابت (`[u8; 32]`) يمنع تمرير مفتاح مقصوص (128-bit) مكان مفتاح 256-bit؛ وهذه القاعدة أساسية ضد **غروفر** الذي يُخفض أمان 128-bit إلى 64-bit فقط!
@@ -490,11 +488,11 @@ fn post_quantum_symmetric_bits(classical_bits: u32) -> u32 {
     classical_bits / 2 // خوارزمية غروفر تخفض البحث من 2^n إلى 2^(n/2)
 }
 
-fn main() {
-    println!("AES-128 -> {}-bit, AES-256 -> {}-bit",
-        post_quantum_symmetric_bits(128),
-        post_quantum_symmetric_bits(256));
-}
+println!(
+    "AES-128 -> {}-bit, AES-256 -> {}-bit",
+    post_quantum_symmetric_bits(128),
+    post_quantum_symmetric_bits(256),
+);
 ```
 
 <details>
@@ -553,7 +551,7 @@ fn main() {
     assert!(pqc_only.is_quantum_safe());
     assert_eq!(pqc_only.accept(), Err("incomplete hybrid handshake"));
     assert_eq!(hybrid.accept(), Ok(()));
-    println!("hybrid downgrade-resistant policy verified");
+    println!("hybrid downgrade-resistant policy verified"); // hybrid downgrade-resistant policy verified
 }
 ```
 

@@ -114,11 +114,9 @@ fn simulate_read_at(mut buf: Vec<u8>, payload: &[u8]) -> (usize, Vec<u8>) {
     (n, buf) // إعادة ملكية المخزن نفسه للمستدعي بعد إتمام العملية
 }
 
-fn main() {
-    let buf = vec![0u8; 8];
-    let (n, buf) = simulate_read_at(buf, b"uring");
-    assert_eq!(&buf[..n], b"uring");
-}
+let buf = vec![0u8; 8];
+let (n, buf) = simulate_read_at(buf, b"uring");
+assert_eq!(&buf[..n], b"uring");
 ```
 
 ### اللبنة 2: سلسلة التركيب الآمن والتراجع الذرّي (`checked_add` -> `filter` -> `ok_or`)
@@ -136,10 +134,8 @@ fn check_quota(used: u64, delta: u64, limit: u64) -> Result<u64, &'static str> {
         .ok_or("ENOMEM (memory.max)")
 }
 
-fn main() {
-    assert_eq!(check_quota(8192, 1024, 65_536), Ok(9216));
-    assert_eq!(check_quota(8192, u64::MAX, 65_536), Err("ENOMEM (memory.max)"));
-}
+assert_eq!(check_quota(8192, 1024, 65_536), Ok(9216));
+assert_eq!(check_quota(8192, u64::MAX, 65_536), Err("ENOMEM (memory.max)"));
 ```
 
 الآن نجمع محاكاة حلقتَي `SQ`/`CQ` مع حجز الحصص الذرّي (`ContainerQuota`) في المثال العملي الكامل:
@@ -176,7 +172,7 @@ fn main() {
     assert!(quota.reserve_budget(8192, 1).is_ok() && quota.reserve_budget(70_000, 1).is_err());
     assert!(quota.reserve_budget(u64::MAX, 0).is_err() && quota.reserve_budget(u64::MAX - 8191, 0).is_err());
     assert!(quota.reserve_budget(1024, u32::MAX).is_err() && quota.mem_used_kb == 8192);
-    println!("io_uring batch + container quota limits verified");
+    println!("io_uring batch + container quota limits verified"); // io_uring batch + container quota limits verified
 }
 ```
 
@@ -224,12 +220,10 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 ```rust
 // ❌ تحرير مخزن ما زالت نواة Linux تكتب فيه عبر io_uring
 fn submit_read(buf: &mut [u8]) -> &[u8] { buf }
-fn main() {
-    let mut buf = vec![0u8; 64];
-    let in_flight = submit_read(&mut buf);
-    drop(buf); // خطأ ترجمة E0505: cannot move out of `buf` because it is borrowed
-    println!("{}", in_flight.len());
-}
+let mut buf = vec![0u8; 64];
+let in_flight = submit_read(&mut buf);
+drop(buf); // خطأ ترجمة E0505: cannot move out of `buf` because it is borrowed
+println!("{}", in_flight.len());
 ```
 
 **لماذا يفشل؟** يمنع مترجم Rust تحريك أو تحرير `buf` طالما المرجع `in_flight` حيّ (`E0505`). في `io_uring` الحقيقي لا يرى المترجم مؤشر النواة بالخلفية عند إلغاء `Future`؛ فلو حُرّر المخزن قبل وصول حدث `CQ` لحدث **Use-After-Free**، ولذلك تفرض **`tokio-uring`** تمرير ملكية `Vec<u8>` واستعادته مع النتيجة.
@@ -261,11 +255,9 @@ fn main() {
 لو أرسلت 4 عمليات بدفعة واحدة (`submit_batch`) ثم سحبت أول نتيجتين من `cq`، كم استدعاء نظام احتجنا وكم عنصرًا يبقى؟
 
 ```rust
-fn main() {
-    let mut cq = vec![10, 20, 30, 40];
-    let taken: Vec<_> = cq.drain(..2).collect();
-    println!("consumed={} | remaining={}", taken.len(), cq.len());
-}
+let mut cq = vec![10, 20, 30, 40];
+let taken: Vec<_> = cq.drain(..2).collect();
+println!("consumed={} | remaining={}", taken.len(), cq.len());
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -291,7 +283,7 @@ impl CgroupV2 {
 fn main() {
     let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
     assert!(cg.try_alloc(30).is_err()); cg.release(50); assert!(cg.try_alloc(30).is_ok());
-    println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
+    println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb); // cgroup v2 release verified: used=60KB
 }
 ```
 </details>

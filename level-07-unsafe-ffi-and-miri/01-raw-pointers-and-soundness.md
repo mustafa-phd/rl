@@ -27,17 +27,15 @@
 
 ### الخطوة 1: المؤشّر الخام (`*const T` / `*mut T`) وتعليق `// SAFETY:`
 
-المؤشّر الخام هو مجرد **عنوان عددي في الذاكرة** لا يضمن المترجم أنه غير صفري أو محاذٍ أو حيّ. لذلك يسمح لك المترجم **بإنشائه في كود آمن تمامًا** (مثل `&x as *const i32` أو `slice.as_mut_ptr()`)، لكنه يمنعك من **تفكيكه (`*ptr`)** إلا داخل كتلة `unsafe { ... }` مسبوقة بتعليق هندسي `// SAFETY:` يثبت لماذا القراءة أو الكتابة صالحة:
+المؤشّر الخام هو مجرد **عنوان عددي في الذاكرة** لا يضمن المترجم أنه غير صفري أو محاذٍ أو حيّ. لذلك يسمح لك المترجم **بإنشائه في كود آمن تمامًا** (مثل `&x as *const i32` أو `slice.as_mut_ptr()` أو عامل اشتقاق المؤشّر المباشر `&raw mut value` في Rust 2024)، لكنه يمنعك من **تفكيكه (`*ptr`)** إلا داخل كتلة `unsafe { ... }` مسبوقة بتعليق هندسي `// SAFETY:` يثبت لماذا القراءة أو الكتابة صالحة:
 
 ```rust
-fn main() {
-    let mut value = 42;
-    let ptr: *mut i32 = &raw mut value; // إنشاء المؤشّر الخام آمن تمامًا
+let mut value = 42;
+let ptr: *mut i32 = &raw mut value; // إنشاء المؤشّر الخام آمن تمامًا
 
-    // SAFETY: `value` حيّ على المكدس والمؤشّر محاذٍ ولا يوجد مرجع متداخل نشط.
-    unsafe { *ptr += 8; }
-    assert_eq!(value, 50);
-}
+// SAFETY: `value` حيّ على المكدس والمؤشّر محاذٍ ولا يوجد مرجع متداخل نشط.
+unsafe { *ptr += 8; }
+assert_eq!(value, 50);
 ```
 
 لاحظ أننا أبقينا كتلة `unsafe` أصغر ما يمكن: سطر واحد فقط يُفكّ فيه المؤشّر بعد إثبات الصلاحية.
@@ -51,14 +49,12 @@ fn main() {
 أما **`ptr.wrapping_add(count)`** فدالة آمنة لا تُحدث UB عند الخروج عن حدود التخصيص وتلتفّ حسابيًا، لكن تفكيك مؤشّر خارج الحدود يظل UB فوريًا:
 
 ```rust
-fn main() {
-    let arr = [10i32, 20, 30];
-    let base: *const i32 = arr.as_ptr();
+let arr = [10i32, 20, 30];
+let base: *const i32 = arr.as_ptr();
 
-    // SAFETY: الإزاحة `2` تقع داخل نفس التخصيص `[i32; 3]` والعنصر مهيّأ ومحاذٍ.
-    let third = unsafe { *base.add(2) };
-    assert_eq!(third, 30);
-}
+// SAFETY: الإزاحة `2` تقع داخل نفس التخصيص `[i32; 3]` والعنصر مهيّأ ومحاذٍ.
+let third = unsafe { *base.add(2) };
+assert_eq!(third, 30);
 ```
 
 هنا تحرّكنا خطوتين للأمام بعناصر `i32` (`2 * 4 = 8` بايتات تلقائيًا) دون الحاجة لضرب يدوي في حجم العنصر.
@@ -112,6 +108,7 @@ fn main() {
     left[0] = 10;
     right[0] = 30;
     println!("{data:?}");
+    // [10, 2, 30, 4, 5]
 }
 ```
 
@@ -122,11 +119,9 @@ fn main() {
 
 ```rust
 // ❌ تفكيك مؤشر خام (*const i32) خارج كتلة unsafe
-fn main() {
-    let x = 42;
-    let p: *const i32 = &x; // إنشاء المؤشر آمن
-    println!("{}", *p);     // خطأ ترجمة E0133: dereference of raw pointer is unsafe
-}
+let x = 42;
+let p: *const i32 = &x; // إنشاء المؤشر آمن
+println!("{}", *p);     // خطأ ترجمة E0133: dereference of raw pointer is unsafe
 ```
 
 **لماذا يفشل؟** المؤشر الخام قد يكون `null` أو معلقًا أو غير محاذى أو مشيرًا لبيانات غير مهيأة؛ لذلك يجبرك المترجم على حصر التفكيك داخل `unsafe { ... }` وتوثيق تعليق `// SAFETY:` يثبت صلاحيته.
@@ -198,6 +193,7 @@ fn main() {
     // SAFETY: `()` نوع صفري الحجم (ZST) و `dangling()` محاذٍ وغير صفري، فالقراءة الصفرية صالحة.
     let () = unsafe { zst_ptr.as_ptr().read() };
     println!("nonnull verified: num={num}, empty_len={}", empty_slice.len());
+    // nonnull verified: num=50, empty_len=0
 }
 ```
 
@@ -271,6 +267,7 @@ fn main() {
     let initialized: &[u8] = fill_prefix(&mut stack_buf, b"rust-uninit");
     assert_eq!(initialized, b"rust-uninit");
     println!("prefix={}", std::str::from_utf8(initialized).unwrap());
+    // prefix=rust-uninit
 }
 ```
 
@@ -337,16 +334,14 @@ fn main() {
 use std::mem::size_of;
 use std::ptr::{self, NonNull};
 
-fn main() {
-    let p: *const i32 = ptr::null();
-    let opt: Option<NonNull<i32>> = NonNull::new(ptr::null_mut());
-    println!(
-        "is_null={} | opt_is_none={} | same_size={}",
-        p.is_null(),
-        opt.is_none(),
-        size_of::<Option<NonNull<i32>>>() == size_of::<*mut i32>()
-    );
-}
+let p: *const i32 = ptr::null();
+let opt: Option<NonNull<i32>> = NonNull::new(ptr::null_mut());
+println!(
+    "is_null={} | opt_is_none={} | same_size={}",
+    p.is_null(),
+    opt.is_none(),
+    size_of::<Option<NonNull<i32>>>() == size_of::<*mut i32>()
+);
 ```
 
 <details>
@@ -386,6 +381,7 @@ fn main() {
     out[0] = b'H';
     assert_eq!(out, b"Hello");
     println!("verified: {}", std::str::from_utf8(out).unwrap());
+    // verified: Hello
 }
 ```
 

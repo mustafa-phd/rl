@@ -93,7 +93,7 @@ fn main() {
     assert_eq!(size_of::<&dyn Verifier>(), 2 * size_of::<usize>());
     assert!(obj.check(0xDEAD_BEEF));
     assert_eq!(fast_xor(0xAA, 0xFF), 0x55);
-    println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>());
+    println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>()); // type=<crate>::Gate | dyn_size=16B
 }
 ```
 
@@ -124,8 +124,6 @@ trait RawInspect {
 
 // ❌ خطأ ترجمة E0038: محاولة بناء مؤشر &dyn (يحتاج Vtable) لسمة غير متوافقة مع Dyn (Not Dyn-Compatible)
 fn inspect(v: &dyn RawInspect) { let _ = v; }
-
-fn main() {}
 ```
 
 **لماذا يفشل؟** جدول `vtable` في الثنائي مصفوفة عناوين دوال **ثابتة الحجم وقت الترجمة**؛ الدالة العامة `fn decode<T>` يمكن استدعاؤها بعدد غير محصور من الأنواع `T` عبر Monomorphization (كل نوع ينتج عنوان دالة مختلف)، فلا يمكن حجز خانة واحدة لها داخل الـ Vtable، فيرفض المترجم بناء `dyn RawInspect` بالخطأ **`E0038`** (*trait `RawInspect` is not dyn compatible*).
@@ -163,12 +161,10 @@ fn main() {}
 use std::mem::size_of;
 use std::num::NonZeroU64;
 
-fn main() {
-    assert_eq!(size_of::<Option<&u64>>(), 8);       // القيمة 0x0 (Null) مضمونة لـ None (Null Pointer Optimization)
-    assert_eq!(size_of::<Option<NonZeroU64>>(), 8); // القيمة 0 مضمونة لـ None (Null Pointer Optimization)
-    assert_eq!(size_of::<Option<bool>>(), 1);       // يستخدم rustc إحدى الفجوات (2..=255) لـ None وقيمتها الدقيقة غير مضمونة
-    println!("niche sizes verified: 8B, 8B, 1B");
-}
+assert_eq!(size_of::<Option<&u64>>(), 8);       // القيمة 0x0 (Null) مضمونة لـ None (Null Pointer Optimization)
+assert_eq!(size_of::<Option<NonZeroU64>>(), 8); // القيمة 0 مضمونة لـ None (Null Pointer Optimization)
+assert_eq!(size_of::<Option<bool>>(), 1);       // يستخدم rustc إحدى الفجوات (2..=255) لـ None وقيمتها الدقيقة غير مضمونة
+println!("niche sizes verified: 8B, 8B, 1B");   // niche sizes verified: 8B, 8B, 1B
 ```
 
 في التجميع، يظهر فحص `if let Some(p) = opt_ref` كتعليمة `test rdi, rdi; je ...` فقط — تمامًا مثل فحص `NULL` في C، دون أي بايت وسم إضافي! بينما في `Option<bool>` (أو `Option<Option<bool>>`) يختار المترجم إحدى القيم غير المستخدَمة في النطاق `2..=255` لتمثيل `None` دون ضمان قيمة رقمية ثابتة للوسم في مواصفة تخطيط Rust.
@@ -216,9 +212,7 @@ fn main() {
 
 ```rust
 use std::mem::size_of;
-fn main() {
-    println!("&u8={}B | &[u8]={}B", size_of::<&u8>(), size_of::<&[u8]>());
-}
+println!("&u8={}B | &[u8]={}B", size_of::<&u8>(), size_of::<&[u8]>());
 ```
 
 <details>
@@ -245,7 +239,7 @@ pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64 {
 fn main() {
     assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 0), 0x0807_0605_0403_0201);
     assert_eq!(bswap_and_rotr64(0x0102_0304_0506_0708, 8), 0x0108_0706_0504_0302);
-    println!("bswap_and_rotr64 ABI verified");
+    println!("bswap_and_rotr64 ABI verified"); // bswap_and_rotr64 ABI verified
 }
 ```
 

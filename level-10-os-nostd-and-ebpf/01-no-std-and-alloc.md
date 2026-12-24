@@ -97,7 +97,7 @@ impl<const N: usize> Write for StackLog<N> {
 fn main() {
     let mut log = StackLog::<32>::new();
     write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
-    println!("{}", log.try_as_str().unwrap());
+    println!("{}", log.try_as_str().unwrap()); // boot: cpu=0 ok
 }
 ```
 
@@ -180,7 +180,7 @@ pub extern "C" fn _start() -> ! {
 // ❌ خطأ ترجمة عند استخدام `core` بميزة غير موجودة فيه (لا يوجد `core::fs` أو `core::thread`!)
 use core::thread; // خطأ ترجمة E0432: unresolved import `core::thread`
 
-fn main() { let _ = thread::current(); }
+let _ = thread::current();
 ```
 
 **لماذا يفشل؟** `core` مستقلة تمامًا عن نظام التشغيل؛ كل ما يحتاج نواة OS (`thread`, `fs`, `net`, `Instant`, `println!`) موجود في `std` فقط، وليس في `core`.
@@ -468,7 +468,7 @@ fn main() {
     assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);
     assert_eq!(size_of::<Verified>(), 0);
     assert_send_sync::<SecureFrame<'_, Verified>>();
-    println!("sealed typestate ok");
+    println!("sealed typestate ok"); // sealed typestate ok
 }
 ```
 
@@ -507,11 +507,9 @@ fn halt_forever() -> ! {
     loop {}
 }
 
-fn main() {
-    let flag = false;
-    let x: u32 = if flag { halt_forever() } else { 7 }; // `!` يتوافق مع أي نوع u32!
-    println!("x={x}");
-}
+let flag = false;
+let x: u32 = if flag { halt_forever() } else { 7 }; // `!` يتوافق مع أي نوع u32!
+println!("x={x}");
 ```
 
 <details>
@@ -563,7 +561,7 @@ fn main() {
     assert_eq!(log.as_bytes(), &[]);
     assert!(log.append_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
     assert_eq!(log.as_bytes(), &[0xAA, 0xBB, 0xCC, 0xDD]);
-    println!("stack log slice/reset ok");
+    println!("stack log slice/reset ok"); // stack log slice/reset ok
 }
 ```
 

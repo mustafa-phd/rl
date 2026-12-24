@@ -141,7 +141,7 @@ fn main() {
     assert_eq!((pub_key.expected_alg(), hmac_key.key_bytes().len()), (PinnedAlg::EdDsa, 32));
     assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
     assert!(format!("{pub_key:?}").starts_with("Ed25519Public("));
-    println!("key material redaction & zeroize-on-drop verified");
+    println!("key material redaction & zeroize-on-drop verified"); // key material redaction & zeroize-on-drop verified
 }
 ```
 
@@ -207,7 +207,7 @@ fn main() {
     assert_eq!((key.expected_alg(), key.len()), (PinnedAlg::EdDsa, 32));
     assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "none", kid: "ed-2026-01" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::AlgorithmMismatch);
     assert_eq!(resolve_pinned_key(&JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" }, PinnedAlg::EdDsa, &store).unwrap_err(), KeyError::KeyAlgorithmConflict);
-    println!("key pinning resolver verified");
+    println!("key pinning resolver verified"); // key pinning resolver verified
 }
 ```
 
@@ -277,7 +277,7 @@ fn main() {
     assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid }, &policy), Err(LeaseError::InvertedWindow));
     assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
     assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_001_001, ..valid }, &policy), Err(LeaseError::TtlCapExceeded));
-    println!("mTLS capability lease validation passed");
+    println!("mTLS capability lease validation passed"); // mTLS capability lease validation passed
 }
 ```
 
@@ -298,7 +298,7 @@ fn ct_nonce16_diff(expected: &[u8; 16], actual: &[u8; 16]) -> u8 {
 fn main() {
     assert_eq!(ct_nonce16_diff(&[0x5A; 16], &[0x5A; 16]), 0);
     assert_ne!(ct_nonce16_diff(&[0x5A; 16], &[0x5B; 16]), 0);
-    println!("128-bit digest constant-time check passed");
+    println!("128-bit digest constant-time check passed"); // 128-bit digest constant-time check passed
 }
 ```
 
@@ -317,10 +317,8 @@ fn verify_hs256(_key: &HmacSecretKey, _msg: &[u8], _mac: &[u8; 32]) -> bool {
     true
 }
 
-fn main() {
-    let rsa_pub = RsaPublicKey([0xAA; 32]);
-    let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]); // خطأ ترجمة E0308: expected &HmacSecretKey, found &RsaPublicKey
-}
+let rsa_pub = RsaPublicKey([0xAA; 32]);
+let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]); // خطأ ترجمة E0308: expected &HmacSecretKey, found &RsaPublicKey
 ```
 
 **لماذا يفشل (وهي ميزة معمارية)?** في المكتبات التي تقبل `&[u8]` عامًا لكل الخوارزميات، يستطيع مهاجم تغيير `"alg": "RS256"` إلى `"alg": "HS256"` في الترويسة وتوقيع الرمز باستخدام المفتاح العام للخادم كمفتاح HMAC سري! فصل أنواع المفاتيح بـ `Newtype` يجعل هذا الخلط **مستحيلًا وقت الترجمة**.
@@ -391,7 +389,7 @@ fn main() {
     assert_eq!(right, [0x00, 0x01, b'a', 0x00, 0x02, b'b', b'c']);
     assert_ne!(left, right);
     assert_ne!(encode_kv_transcript(&[(b"v4.public.", b"admin")]), encode_kv_transcript(&[(b"v4.public.a", b"dmin")]));
-    println!("Injective length-prefixed framing verified");
+    println!("Injective length-prefixed framing verified"); // Injective length-prefixed framing verified
 }
 ```
 
@@ -406,12 +404,11 @@ fn naive_concat(pieces: &[&[u8]]) -> Vec<u8> {
     for p in pieces { out.extend_from_slice(p); }
     out
 }
-fn main() {
-    // حقل header="v4.public." و payload="admin" مقابل header="v4.public.a" و payload="dmin"
-    let msg_a = naive_concat(&[b"v4.public.", b"admin"]);
-    let msg_b = naive_concat(&[b"v4.public.a", b"dmin"]);
-    assert_ne!(msg_a, msg_b, "فشل العزل: اللصق الساذج أنتج نفس البايتات ({msg_a:?}) لمدخلين مختلفين!");
-}
+
+// حقل header="v4.public." و payload="admin" مقابل header="v4.public.a" و payload="dmin"
+let msg_a = naive_concat(&[b"v4.public.", b"admin"]);
+let msg_b = naive_concat(&[b"v4.public.a", b"dmin"]);
+assert_ne!(msg_a, msg_b, "فشل العزل: اللصق الساذج أنتج نفس البايتات ({msg_a:?}) لمدخلين مختلفين!");
 ```
 
 **لماذا يفشل؟** لأن اللصق المباشر لا يشفّر حدود القطع؛ إذا وقّع الخادم على `naive_concat(&[header, payload, footer])` فبإمكان المهاجم إزاحة البايتات بين `payload` و`footer` مع بقاء التوقيع صالحًا رياضيًا! أما `PAE` فيُدرج طول كل قطعة بـ `u64::to_le_bytes()`.
@@ -491,9 +488,7 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 
 ```rust
 fn is_expired(now: u64, exp: u64, leeway: u64) -> bool { now >= exp.saturating_add(leeway) }
-fn main() {
-    println!("{} {} {}", is_expired(1_050, 1_000, 30), is_expired(1_030, 1_000, 30), is_expired(1_000, u64::MAX, 30));
-}
+println!("{} {} {}", is_expired(1_050, 1_000, 30), is_expired(1_030, 1_000, 30), is_expired(1_000, u64::MAX, 30));
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -533,7 +528,7 @@ fn main() {
     assert_eq!(&m1[..2], &4u16.to_be_bytes());
     assert_ne!(m1, m2, "Length-prefixed AAD must prevent field boundary ambiguity");
     assert_ne!(m1, m3, "Context bytes must bind envelope to tenant");
-    println!("frame_aad_envelope len = {}", m1.len());
+    println!("frame_aad_envelope len = {}", m1.len()); // frame_aad_envelope len = 25
 }
 ```
 

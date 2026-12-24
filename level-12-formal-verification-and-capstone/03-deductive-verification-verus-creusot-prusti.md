@@ -42,7 +42,7 @@ fn main() {
     let xs = [2, 5, 9, 14, 21];
     assert_eq!(binary_search(&xs, 14), Some(3));
     assert_eq!(binary_search(&xs, 7), None);
-    println!("binary search contract verified");
+    println!("binary search contract verified"); // binary search contract verified
 }
 ```
 
@@ -545,16 +545,14 @@ EOF
 ما الشرط الذي يضمن **توقف (`Termination`)** حلقة `while lo < hi` في البحث الثنائي أعلاه؟
 
 ```rust
-fn main() {
-    let (lo, mut hi) = (0usize, 10usize);
-    let mut steps = 0;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        hi = mid; // أصعب حالة: النطاق ينكمش دائمًا لأن mid < hi ما دام lo < hi
-        steps += 1;
-    }
-    println!("terminated in {steps} steps");
+let (lo, mut hi) = (0usize, 10usize);
+let mut steps = 0;
+while lo < hi {
+    let mid = lo + (hi - lo) / 2;
+    hi = mid; // أصعب حالة: النطاق ينكمش دائمًا لأن mid < hi ما دام lo < hi
+    steps += 1;
 }
+println!("terminated in {steps} steps");
 ```
 
 <details>
@@ -589,7 +587,7 @@ fn main() {
     let data = [4, 99, 12, 99, 3];
     let m = linear_max(&data).unwrap();
     assert!(data.contains(&m) && data.iter().all(|&x| m >= x));
-    println!("max={m} contract verified");
+    println!("max={m} contract verified"); // max=99 contract verified
 }
 ```
 

@@ -78,6 +78,7 @@ fn main() {
     assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل شِل (RCE -> Blocked!)
     assert!(policy.check(Syscall::Socket).is_err());
     println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
+    // Read=Ok(()) | Execve=Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
 }
 ```
 
@@ -137,8 +138,6 @@ fn close_twice(fd: OwnedFd) {
     drop(fd);
     drop(fd); // خطأ ترجمة E0382: use of moved value `fd` (يمنع ثغرة إغلاق واصف ملف مرتين!)
 }
-
-fn main() {}
 ```
 
 **لماذا يفشل (ميزة I/O Safety في Rust!)؟** تمرير أرقام `RawFd` الخام (`i32`) كالعادة في C يسمح بإغلاق نفس الواصف مرتين (مما يغلق ملفًا أو مقبسًا جديدًا أعادت النواة تخصيص نفس الرقم له في خيط آخر!). نوعا **`OwnedFd`** و **`BorrowedFd`** في Rust يفرضان أمان الملكية على واصفات نظام التشغيل وقت الترجمة.
@@ -227,7 +226,7 @@ fn main() {
     assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::Arm32Compat, nr: 64 }), FilterAction::KillProcess);
     // محاولة استدعاء execve(221) على AArch64 تُقتل فورًا:
     assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 221 }), FilterAction::KillProcess);
-    println!("aarch64 seccomp arch+allowlist guard verified");
+    println!("aarch64 seccomp arch+allowlist guard verified"); // aarch64 seccomp arch+allowlist guard verified
 }
 ```
 
@@ -351,9 +350,7 @@ fn safe_relative_join(base: &str, user_path: &str) -> Option<String> {
     Some(format!("{base}/{user_path}"))
 }
 
-fn main() {
-    println!("{:?} | {:?}", safe_relative_join("/srv/pub", "a.txt"), safe_relative_join("/srv/pub", "../etc/passwd"));
-}
+println!("{:?} | {:?}", safe_relative_join("/srv/pub", "a.txt"), safe_relative_join("/srv/pub", "../etc/passwd"));
 ```
 
 <details>
@@ -417,7 +414,7 @@ fn main() {
     let worker = bootstrap.drop_privileges(); // انتقال Typestate أحادي الاتجاه
     // تمرير `bootstrap` إلى `run_worker` مستحيل: استُهلك (E0382) ونوعه مختلف (E0308)
     run_worker(&worker);
-    println!("privileges dropped");
+    println!("privileges dropped"); // privileges dropped
 }
 ```
 

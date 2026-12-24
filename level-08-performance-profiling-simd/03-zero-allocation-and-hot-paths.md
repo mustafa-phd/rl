@@ -38,15 +38,13 @@ fn main() {
 ```rust
 use std::fmt::Write;
 
-fn main() {
-    let mut scratch = String::with_capacity(32);
-    let cap_before = scratch.capacity();
-    for id in 0..3u32 {
-        scratch.clear(); // يُصفّر len ويحفظ capacity
-        let _ = write!(&mut scratch, "req={id}");
-    }
-    assert_eq!(scratch.capacity(), cap_before);
+let mut scratch = String::with_capacity(32);
+let cap_before = scratch.capacity();
+for id in 0..3u32 {
+    scratch.clear(); // يُصفّر len ويحفظ capacity
+    let _ = write!(&mut scratch, "req={id}");
 }
+assert_eq!(scratch.capacity(), cap_before);
 ```
 
 الآن نجمع `Cow<'_, str>` وإعادة استخدام `String` في المثال العملي الكامل.
@@ -93,6 +91,7 @@ fn main() {
     assert_eq!(normalized.as_ref(), "/api/v1/health");
     assert_eq!(format_batch(&[1, 22, 333]), 15);
     println!("zero-alloc hot path verified");
+    // zero-alloc hot path verified
 }
 ```
 
@@ -215,6 +214,7 @@ fn main() {
     arena.reset(); // تحرير O(1) لكل ما خُصّص في الطلب!
     assert!(used_before >= 6 && arena.cursor == 0);
     println!("stack_key={}, arena_reset_from={}B", key.as_str(), used_before);
+    // stack_key=req:42:ok, arena_reset_from=6B
 }
 ```
 
@@ -256,6 +256,7 @@ fn main() {
     secure_zeroize(&mut secret_buf);
     assert!(secret_buf.iter().all(|&b| b == 0));
     println!("zeroized {} bytes safely", secret_buf.len());
+    // zeroized 24 bytes safely
 }
 ```
 
@@ -320,6 +321,7 @@ fn main() {
     let data: Vec<u64> = (1..=100).collect();
     assert_eq!(sum_u64_ilp4(&data), 5050);
     println!("ilp4_sum={}", sum_u64_ilp4(&data));
+    // ilp4_sum=5050
 }
 ```
 
@@ -356,12 +358,10 @@ fn main() {
 هل تنخفض قيمة `v.capacity()` بعد استدعاء `v.clear()`؟
 
 ```rust
-fn main() {
-    let mut v = Vec::with_capacity(100);
-    v.extend(0..50);
-    v.clear();
-    println!("len={}, cap={}", v.len(), v.capacity());
-}
+let mut v = Vec::with_capacity(100);
+v.extend(0..50);
+v.clear();
+println!("len={}, cap={}", v.len(), v.capacity());
 ```
 
 <details>
@@ -398,6 +398,7 @@ fn main() {
     assert_eq!(buf, "1,2");
     assert_eq!(buf.capacity(), initial_cap); // صفر إعادة تخصيص!
     println!("cap preserved = {initial_cap}");
+    // cap preserved = 64
 }
 ```
 

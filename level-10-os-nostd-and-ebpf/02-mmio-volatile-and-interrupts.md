@@ -50,11 +50,9 @@ fn main() {
 const TX_READY: u32 = 1 << 0;   // البت 0 = 0b01
 const ENABLE_IRQ: u32 = 1 << 1; // البت 1 = 0b10
 
-fn main() {
-    let ctrl = TX_READY | ENABLE_IRQ;
-    assert_ne!(ctrl & TX_READY, 0);
-    assert_eq!(ctrl, 0b11);
-}
+let ctrl = TX_READY | ENABLE_IRQ;
+assert_ne!(ctrl & TX_READY, 0);
+assert_eq!(ctrl, 0b11);
 ```
 
 ### الخطوة 3: قفل أوضاع الوصول وقت الترجمة بـ `Sealed Typestate` و `PhantomData<fn() -> M>`
@@ -122,7 +120,7 @@ fn main() {
     let mut ctrl = HwCell::new(status.load());
     assert_ne!(ctrl.load() & TX_READY, 0);
     ctrl.store(ctrl.load() | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
-    println!("UART CTRL = {:#06b}", ctrl.load());
+    println!("UART CTRL = {:#06b}", ctrl.load()); // UART CTRL = 0b0011
 }
 ```
 
@@ -208,7 +206,8 @@ fn write_reg(reg: &u32, val: u32) {
     }
 }
 
-fn main() { let x = 0u32; write_reg(&x, 1); }
+let x = 0u32;
+write_reg(&x, 1);
 ```
 
 **لماذا يفشل؟** الكتابة عبر مرجع قراءة `&u32` (دون `UnsafeCell`) تخرق قواعد الترادف؛ لسجل MMIO قابل للتعديل يجب استخدام `&mut` أو `UnsafeCell<T>` أو عنوان خام `*mut T` من مخطط العتاد.
@@ -393,7 +392,7 @@ fn main() {
     }
     assert_eq!(&out, b"UART");
     assert_eq!(RX_QUEUE.pop_in_main(), None);
-    println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
+    println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap()); // spsc isr->main ok: UART
 }
 ```
 
@@ -459,15 +458,13 @@ fn main() {
 لو أرسلنا البايت `'A'` ثم البايت `'A'` إلى نفس عنوان سجل UART بكتابة عادية (`*reg = b'A'; *reg = b'A';`) بدل `write_volatile`، ماذا سيفعل محسّن LLVM؟
 
 ```rust
-fn main() {
-    let mut reg = 0u8;
-    let p: *mut u8 = &mut reg;
-    // SAFETY: `p` مشتق من `&mut reg` الحيّ والمحاذى والحصري داخل الدالة دون أي ترادف متزامن.
-    unsafe {
-        core::ptr::write_volatile(p, b'A');
-        core::ptr::write_volatile(p, b'A');
-        println!("final byte = {}", core::ptr::read_volatile(p) as char);
-    }
+let mut reg = 0u8;
+let p: *mut u8 = &mut reg;
+// SAFETY: `p` مشتق من `&mut reg` الحيّ والمحاذى والحصري داخل النطاق دون أي ترادف متزامن.
+unsafe {
+    core::ptr::write_volatile(p, b'A');
+    core::ptr::write_volatile(p, b'A');
+    println!("final byte = {}", core::ptr::read_volatile(p) as char);
 }
 ```
 
@@ -560,7 +557,7 @@ fn main() {
     assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
     ctrl.disable_mask(ENABLE_IRQ);
     assert_eq!(ctrl.load(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
-    println!("mmio bits = {:#06b}", ctrl.load());
+    println!("mmio bits = {:#06b}", ctrl.load()); // mmio bits = 0b0101
 }
 ```
 
