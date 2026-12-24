@@ -37,7 +37,7 @@
                         └──────────────┬───────────────────────┘
                                        ▼
               ReleaseBundle<DraftBundle>::attest(&policy, issuer)
-              [في policy.rs: Ed25519 DSSE/PAE أمام TrustedRootPolicy + الباني + الاسم + SBOM + SHA-256]
+              [policy/provenance.rs: سقف 64 KiB قبل التوقيع + Ed25519 DSSE/PAE + مطابقة متدفّقة + الباني + الاسم + SBOM + SHA-256]
                                        │
                                        ▼
                      ReleaseBundle<SignedBundle> ──▶ promote()
@@ -77,7 +77,7 @@
 | **Tail Sampling** | في **OpenTelemetry Collector** بعد اكتمال جميع مقاطع الرحلة | يحتفظ بـ **100% من الرحلات الفاشلة والبطيئة** ويأخذ عينة من السليمة؛ لكنه يتطلب ذاكرة Collector وتوجيهًا واعيًا بـ `trace_id` |
 | **`BatchSpanProcessor`** | داخل عملية Rust في خيط/مهمة خلفية خارج المسار الساخن | يجمع المقاطع في طابور محدود (**Bounded Queue**) ويرسلها بدفعات `OTLP` (gRPC/HTTP)؛ وعند الاختناق **يُسقط المقاطع الزائدة** بدل حجب الخيط الحرج أو التسبب بـ OOM |
 
-- **حجب الأسرار وبيانات PII:** لا تعتمد على التنظيف اللاحق؛ احجب الحقول الحساسة من المنبع عبر `#[instrument(skip(secret))]` (أو `skip_all` مع التصريح الصريح بالحقول الآمنة فقط في `fields(...)`)، وطبّق حجب `Debug` على الأنواع السرية (`WipedSliceGuard` في درس 11.2، أو `SecretBuf`/`SecretMaterial` في مختبر `exercises/ex-11-hardening` و`examples/level-11-security`).
+- **حجب الأسرار وبيانات PII:** لا تعتمد على التنظيف اللاحق؛ احجب الحقول الحساسة من المنبع عبر `#[instrument(skip(secret))]` (أو `skip_all` مع التصريح الصريح بالحقول الآمنة فقط في `fields(...)`)، وطبّق حجب `Debug` مع التصفير المتطاير على الأنواع السرية (`SecretBuf` في درس 11.2 ومختبر `exercises/ex-11-hardening`، و `SecretMaterial` في `examples/level-11-security`).
 
 ---
 
@@ -210,7 +210,7 @@ fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
 fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SLSA verified; deploying"); }
 ```
 
-- **حزمة عملية:** جرّب التحقق من توقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و`SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و`deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs) ومحلّل `traceparent` (`parse_traceparent` و`child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
+- **حزمة عملية:** جرّب سقف `MAX_PROVENANCE_PAYLOAD_BYTES` (64 KiB) وتوقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و `SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و `deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs)، ومحلّل `traceparent` (`parse_traceparent` و `child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 بعد ربط النشر بـ `OpenTelemetry`، انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة قبل وصول أي ثنائي غير موثّق إلى مرحلة النشر:
@@ -278,10 +278,16 @@ publish(&ReleaseBundle::new()); // E0308: mismatched types
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نفصل `TrustedRootPolicy` (بلا `Deserialize`) عن `SignedSlsaProvenance`؟** لو حمل الإثبات المُرْسَل حقل الباني الموثوق (`trusted_builder`) لاستطاع المهاجم تزويره ليطابق نفسه؛ تثبيت `expected_builder_id` والمفتاح العام `Ed25519` على الخادم والتحقق من توقيع `DSSE`/`PAE` أولًا قبل مطابقة `builder_id` و`artifact_name` و`SBOM` و`SHA-256` يمنع الإثبات الذاتي واستبدال الإثبات (`Provenance Substitution`).
+### لماذا يعمل التحقق من المصدر هكذا؟
+
+- **لماذا نفرض سقف 64 KiB قبل التوقيع ونطابق الحمولة تدفّقيًا؟** السماح ببناء مخازن `Vec` غير مقيَّدة قبل `Ed25519::verify_strict` يفتح ثغرة استنزاف ذاكرة (`OOM DoS`) عبر حمولة غير موقَّعة؛ لذلك يُرفَض أي إثبات يتجاوز `MAX_PROVENANCE_PAYLOAD_BYTES` فورًا بصفر تخصيص، ثم تُطابَق البايتات القانونية تدفّقيًا عبر `SliceMatchSink` بلا مخزن مكدّس ثانٍ، وتُعاد أخطاء الباني واسم الأثر كـ `Cow<'a, str>` مستعارة بصفر نسخ.
+- **لماذا نفصل `TrustedRootPolicy` (بلا `Deserialize`) عن `SignedSlsaProvenance`؟** لو حمل الإثبات المُرْسَل حقل الباني الموثوق (`trusted_builder`) لاستطاع المهاجم تزويره ليطابق نفسه؛ تثبيت `expected_builder_id` والمفتاح العام `Ed25519` على الخادم والتحقق من توقيع DSSE/PAE أولًا قبل مطابقة `builder_id` و`artifact_name` و`SBOM` و`SHA-256` يمنع الإثبات الذاتي واستبدال الإثبات (`Provenance Substitution`).
+- **إعادة استخدام بدائيات `stack-buf-primitives` دون تكرار:** تعتمد وحدات `telemetry.rs` و `policy/provenance.rs` و `policy/artifact.rs` على `FixedBuf` و `FixedAscii` من حزمة `stack-buf-primitives` لترميز DSSE/PAE على المكدّس وتنسيق بصمات `SHA-256` السداسية عشرية بزمن $O(1)$ وبلا مسارات `panic!` أو تكرار مخازن مكدّس محلية، مع بقاء `#![forbid(unsafe_code)]` صارمًا.
+
+### حدود الضمان وتوازن المراقبة
+
 - **لماذا `cargo-auditable` مهم بعد النشر — وما حدوده؟** عند ظهور ثغرة CVE جديدة لاحقًا، تفحص الثنائيات المنشورة في الإنتاج مباشرةً (`cargo audit bin`) بقراءة القسم `.dep-v0` (الذي **لا يُزال مع `strip = true`**، وتثبت بقاءه بـ `readelf -S`) دون الوصول لمجلد البناء أو `Cargo.lock`؛ لكنه يغطي حزم Rust فقط، فتظل أدوات مستوى الحاوية مثل **`Trivy`** و **`Syft`** لازمة لرصد مكتبات C الديناميكية (`libssl`/`glibc`).
 - **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع SLSA يثبت أن الثنائي بُني بأمان من Commit محدَّد في CI معزول، لكنه **لا يضمن خلو الكود المصدري نفسه من ثغرات أو تبعيات خبيثة** — لذا يتكامل مع مراجعة التبعيات (`cargo-vet`/`cargo-deny`) والاختبار العشوائي ([درس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
-- **عزل حدود `unsafe` عبر `stack-buf-primitives`:** تعتمد ترويسات `traceparent` في `telemetry.rs` وتسلسل التوقيع في `policy/provenance.rs` (حزمة `level-11-security`) على `FixedAscii` من حزمة `stack-buf-primitives` لقراءة `&str` بزمن $O(1)$ وبصفر تخصيص وبلا مسارات `panic!`، دون إضعاف `#![forbid(unsafe_code)]` على مستوى الحزمة.
 - **توازن كلفة المراقبة (Sampling & Batching):** تصدير 100% من مقاطع `OTLP` بشكل متزامن في مسار ساخن يرهق الشبكة ويزيد الكمون؛ استخدم **Head/Tail Sampling** و **`BatchSpanProcessor`** بطابور محدود خارج الخيط الحرج.
 
 ## خطأ شائع

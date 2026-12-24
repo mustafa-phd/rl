@@ -5645,6 +5645,60 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
             self.assertEqual(errors, [])
 
+    def test_stack_buf_guardrails_reject_duplicate_struct_stack_buf_outside_primitives(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sec_src = root / "examples" / "level-11-security" / "src"
+            sec_src.mkdir(parents=True)
+            ex_src = root / "exercises" / "ex-11-hardening" / "src"
+            ex_src.mkdir(parents=True)
+            prim_src = root / "examples" / "stack-buf-primitives" / "src"
+            prim_src.mkdir(parents=True)
+
+            # Negative: duplicate `struct StackBuf` in examples/ and exercises/
+            (sec_src / "provenance.rs").write_text(
+                "struct StackBuf<const N: usize> { buf: [u8; N], len: usize }\n",
+                encoding="utf-8",
+            )
+            (ex_src / "helper.rs").write_text(
+                "pub struct StackBuf { data: [u8; 64] }\n",
+                encoding="utf-8",
+            )
+            # Allowed: inside stack-buf-primitives itself
+            (prim_src / "lib.rs").write_text(
+                "pub struct StackBuf<const N: usize> { buf: [u8; N] }\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("stack-buf-duplication lint" in e and "level-11-security" in e for e in errors)
+            )
+            self.assertTrue(
+                any("stack-buf-duplication lint" in e and "ex-11-hardening" in e for e in errors)
+            )
+
+            # Positive: reusing stack_buf_primitives::FixedBuf (and #[cfg(test)] mentions) passes
+            (sec_src / "provenance.rs").write_text(
+                "use stack_buf_primitives::FixedBuf;\n"
+                "pub fn build() -> FixedBuf<64> { FixedBuf::new() }\n"
+                "#[cfg(test)]\n"
+                "mod tests { struct StackBuf { _x: u8 } }\n",
+                encoding="utf-8",
+            )
+            (ex_src / "helper.rs").write_text(
+                "use stack_buf_primitives::volatile_zeroize;\n"
+                "pub fn wipe(b: &mut [u8]) { volatile_zeroize(b); }\n",
+                encoding="utf-8",
+            )
+            errors = []
+            verify_course.verify_stack_buf_and_zeroization_guardrails(root, errors)
+            self.assertEqual(errors, [])
+
     def test_from_request_parts_rejects_raw_identity_headers_and_permits_negative_tests(
         self,
     ) -> None:

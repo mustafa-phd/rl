@@ -42,7 +42,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع مقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بحل مختبر البداية `ex-11-hardening` وتدريبات `drills/` ومشروع المرحلة `src/milestone.rs` بنفسك قبل مراجعتها.
 
-- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع توقيع `Ed25519` عبر `SignedSlsaProvenance` و`compile_fail`، ومحلّل `W3C traceparent`؛ وتعتمد على [`secret-primitives`](../examples/secret-primitives/) لنظافة الأسرار — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
+- حزمة التحصين الشاملة (`abi`، التحصين ضد `Spectre`، مصافحة `Noise_XX` عبر `snow`، `CgroupV2`، بوابة `SLSA`/`SBOM` المختومة بـ `Typestate` مع سقف `MAX_PROVENANCE_PAYLOAD_BYTES` وتوقيع `Ed25519` عبر `SignedSlsaProvenance` و `compile_fail`، ومحلّل `W3C traceparent`؛ وتعتمد على [`secret-primitives`](../examples/secret-primitives/) و [`stack-buf-primitives`](../examples/stack-buf-primitives/) — مرجع مقارنة): [`../examples/level-11-security/`](../examples/level-11-security/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-11-security
@@ -50,11 +50,11 @@ cargo test --manifest-path examples/Cargo.toml -p level-11-security
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 22 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **22 اختبارًا فاشلًا عمدًا** (16 وحدة و6 تكامل) بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
+- الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **22 اختبارًا فاشلًا عمدًا** (16 وحدة و6 تكامل) بصفر تبعيات خارجية من `crates.io` وقت التشغيل (تفوّض التصفير المتطاير إلى الحزمة المحلية `stack-buf-primitives`، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
   - **11 تمرينًا أساسيًا** في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
   - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها `drills_compile_and_pass` عبر `rustc --edition 2024 -D warnings`).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
-  - **6 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض ثوابت الزمن الثابت والقناع الخالي من الفروع وحواجز `DSE` وتصفير `SecretBuf` أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
+  - **6 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض ثوابت الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` وتصفير الذاكرة أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening

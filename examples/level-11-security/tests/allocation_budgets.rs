@@ -2,9 +2,11 @@ use std::borrow::Cow;
 
 use ed25519_dalek::SigningKey;
 use level_11_security::noise_transport::establish_xx_session_pair;
+use level_11_security::policy::provenance::verify_artifact_provenance_digest;
 use level_11_security::policy::{
-    Artifact, IsolationPolicy, PolicyViolation, SbomComponent, SignedSlsaProvenance,
-    SlsaProvenance, TrustedRootPolicy, compute_sha256_hex, verify_artifact_provenance,
+    Artifact, IsolationPolicy, MAX_PROVENANCE_PAYLOAD_BYTES, PolicyViolation, SbomComponent,
+    SignedSlsaProvenance, SlsaProvenance, TrustedRootPolicy, compute_sha256_hex,
+    verify_artifact_provenance,
 };
 use level_11_security::telemetry::parse_traceparent;
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -135,7 +137,7 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(invalid SBOM name) must perform zero heap allocations: {bad_name_delta:?}"
     );
 
-    let mut bad_sbom_sha_prov = prov;
+    let mut bad_sbom_sha_prov = prov.clone();
     bad_sbom_sha_prov.sbom[0].sha256_hex = "not-a-valid-sha256-digest".into();
     let bad_sbom_sha_signed = SignedSlsaProvenance::sign(bad_sbom_sha_prov, &signing_key);
     let (bad_sha_res, bad_sha_delta) = ALLOC
@@ -148,6 +150,61 @@ fn assert_policy_zero_allocs() {
         bad_sha_delta,
         AllocDelta::ZERO,
         "verify_artifact_provenance(invalid SBOM sha256_hex) must perform zero heap allocations: {bad_sha_delta:?}"
+    );
+
+    // Pre-signature OOM rejection: oversized unsigned payload must fail before any allocation or Ed25519 math
+    let mut oversized_unsigned = signed.clone();
+    oversized_unsigned.payload_bytes = vec![0xAA; MAX_PROVENANCE_PAYLOAD_BYTES + 1];
+    oversized_unsigned.signature[0] ^= 0xFF;
+    let (too_large_res, too_large_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &oversized_unsigned, &root_policy));
+    assert_eq!(
+        too_large_res,
+        Err(PolicyViolation::ProvenanceTooLarge {
+            actual: MAX_PROVENANCE_PAYLOAD_BYTES + 1,
+            max: MAX_PROVENANCE_PAYLOAD_BYTES,
+        })
+    );
+    assert_eq!(
+        too_large_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(oversized payload) must reject with zero heap allocations: {too_large_delta:?}"
+    );
+
+    // Zero heap allocations on UntrustedBuilder error path (borrowed Cow<'a, str>)
+    let mut untrusted_prov = prov;
+    untrusted_prov.builder_id = "https://evil.example/ci".into();
+    let untrusted_signed = SignedSlsaProvenance::sign(untrusted_prov, &signing_key);
+    let (untrusted_res, untrusted_delta) =
+        ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &untrusted_signed, &root_policy));
+    assert_eq!(
+        untrusted_res,
+        Err(PolicyViolation::UntrustedBuilder {
+            expected: Cow::Borrowed("https://github.com/actions/runner"),
+            actual: Cow::Borrowed("https://evil.example/ci"),
+        })
+    );
+    assert_eq!(
+        untrusted_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(UntrustedBuilder) must perform zero heap allocations: {untrusted_delta:?}"
+    );
+
+    // Zero heap allocations on ArtifactNameMismatch error path (borrowed Cow<'a, str>)
+    let (name_mismatch_res, name_mismatch_delta) = ALLOC.measure_allocs(|| {
+        verify_artifact_provenance_digest(binary, Some("other-service"), &signed, &root_policy)
+    });
+    assert_eq!(
+        name_mismatch_res,
+        Err(PolicyViolation::ArtifactNameMismatch {
+            expected: Cow::Borrowed("other-service"),
+            actual: Cow::Borrowed("edge-gateway"),
+        })
+    );
+    assert_eq!(
+        name_mismatch_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance_digest(ArtifactNameMismatch) must perform zero heap allocations: {name_mismatch_delta:?}"
     );
 
     let verified = Artifact::new("edge-gateway", binary.to_vec())
