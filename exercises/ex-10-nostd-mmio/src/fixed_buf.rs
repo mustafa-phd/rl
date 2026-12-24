@@ -336,17 +336,22 @@ mod tests {
 
         write!(&mut text, "cpu={} ", 0).unwrap();
         assert_eq!(text.push_char('✓'), Ok(()));
-        assert_eq!(text.as_str(), "cpu=0 ✓");
-        assert_eq!(text.as_ref(), "cpu=0 ✓");
+        assert_eq!(text.push_char('🦀'), Ok(())); // '🦀' = 4 بايت UTF-8
+        assert_eq!(text.as_str(), "cpu=0 ✓🦀");
+        assert_eq!(text.as_ref(), "cpu=0 ✓🦀");
 
         let mut err_msg = FixedStr::<64>::new();
         write!(&mut err_msg, "{BufFull}").unwrap();
         assert_eq!(err_msg.as_str(), "المخزن الثابت ممتلئ");
 
-        // حرف متعدد البايتات لا يُكتب جزئيًا عند عدم كفاية المساحة
+        // حرف متعدد البايتات لا يُكتب جزئيًا عند عدم كفاية المساحة (3 بايت و4 بايت UTF-8)
         let mut small = FixedStr::<2>::default();
         assert_eq!(small.push_char('✓'), Err(BufFull));
         assert!(small.is_empty());
+        let mut small3 = FixedStr::<3>::new();
+        assert_eq!(small3.push_char('🦀'), Err(BufFull)); // '🦀' = 4 بايت
+        assert!(small3.is_empty());
+        assert_eq!(small3.as_str(), "");
         assert_eq!(small.push_str("ok"), Ok(()));
         assert_eq!(small.as_str(), "ok");
         assert_eq!(small.push_str("!"), Err(BufFull));

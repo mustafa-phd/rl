@@ -63,9 +63,15 @@ impl<const N: usize> FixedBuf<N> {
         self.len = 0;
     }
 
-    /// يفرّغ المخزن مع تصفير البايتات النشطة قبل إعادة ضبط الطول إلى الصفر.
+    /// يفرّغ المخزن مع تصفير كامل مصفوفة التخزين الخلفية `[u8; N]` (بما في ذلك أي ذيل قديم بعد [`clear`](Self::clear))
+    /// قبل إعادة ضبط الطول إلى الصفر.
+    ///
+    /// **تنبيه أمني (DSE):** لأن وحدة `fixed_buf` تُترجم تحت `#[forbid(unsafe_code)]`، فإن `self.data.fill(0)`
+    /// عملية كتابة غير متطايرة (`non-volatile`) ولا تضمن منع **حذف المخازن الميتة (`Dead Store Elimination`)**
+    /// من قِبل محسّن LLVM (مثلًا قبل إسقاط القيمة مباشرةً). لمسح الأسرار التشفيرية في الإنتاج استخدم حزمة
+    /// `zeroize` أو `core::ptr::write_volatile` مع `core::sync::atomic::compiler_fence`.
     pub fn clear_zeroize(&mut self) {
-        self.data[..self.len].fill(0);
+        self.data.fill(0);
         self.len = 0;
     }
 
@@ -177,7 +183,12 @@ impl<const N: usize> FixedStr<N> {
         self.buf.clear();
     }
 
-    /// يفرّغ المخزن مع تصفير البايتات النشطة قبل إعادة ضبط الطول إلى الصفر.
+    /// يفرّغ المخزن مع تصفير كامل مصفوفة التخزين الخلفية `[u8; N]` (بما في ذلك أي ذيل قديم بعد [`clear`](Self::clear))
+    /// قبل إعادة ضبط الطول إلى الصفر.
+    ///
+    /// **تنبيه أمني (DSE):** لأن وحدة `fixed_buf` تُترجم تحت `#[forbid(unsafe_code)]`، فإن التفويض إلى
+    /// [`FixedBuf::clear_zeroize`] يستخدم كتابة غير متطايرة (`.fill(0)`) وليست محصّنة ضد **حذف المخازن الميتة
+    /// (`Dead Store Elimination`)** من قِبل LLVM دون `zeroize` أو `core::ptr::write_volatile` مع `compiler_fence`.
     pub fn clear_zeroize(&mut self) {
         self.buf.clear_zeroize();
     }
@@ -328,13 +339,18 @@ mod tests {
 
         write!(&mut text, "cpu={} ", 0).unwrap();
         assert_eq!(text.push_char('✓'), Ok(()));
-        assert_eq!(text.as_str(), "cpu=0 ✓");
-        assert_eq!(text.as_ref(), "cpu=0 ✓");
+        assert_eq!(text.push_char('🦀'), Ok(())); // '🦀' = 4 بايت UTF-8
+        assert_eq!(text.as_str(), "cpu=0 ✓🦀");
+        assert_eq!(text.as_ref(), "cpu=0 ✓🦀");
 
-        // حرف متعدد البايتات لا يُكتب جزئيًا عند عدم كفاية المساحة
+        // حرف متعدد البايتات لا يُكتب جزئيًا عند عدم كفاية المساحة (3 بايت و4 بايت UTF-8)
         let mut small = FixedStr::<2>::default();
         assert_eq!(small.push_char('✓'), Err(BufFull)); // '✓' = 3 بايت
         assert!(small.is_empty());
+        let mut small3 = FixedStr::<3>::new();
+        assert_eq!(small3.push_char('🦀'), Err(BufFull)); // '🦀' = 4 بايت
+        assert!(small3.is_empty());
+        assert_eq!(small3.as_str(), "");
         assert_eq!(small.push_str("ok"), Ok(()));
         assert_eq!(small.as_str(), "ok");
         assert_eq!(small.push_str("!"), Err(BufFull));
@@ -405,9 +421,11 @@ mod tests {
         assert!(!ok_dbg.contains(&b'C'.to_string()));
         assert!(!ok_dbg.contains(&b'9'.to_string()));
 
-        // clear_zeroize يصفّر البايتات النشطة قبل إعادة ضبط الطول إلى الصفر
+        // clear_zeroize يصفّر كامل مصفوفة التخزين [u8; N] بما في ذلك الذيل القديم بعد clear() وكتابة أقصر
         let mut zeroized = FixedBuf::<8>::new();
-        zeroized.push_slice(b"key!").unwrap();
+        zeroized.push_slice(b"SECRET99").unwrap();
+        zeroized.clear();
+        zeroized.push_slice(b"ok").unwrap();
         zeroized.clear_zeroize();
         assert!(zeroized.is_empty());
         assert_eq!(zeroized, fresh);
@@ -441,9 +459,11 @@ mod tests {
         assert_eq!(ok_dbg, "FixedStr(\"ok\")");
         assert!(!ok_dbg.contains("CRET"));
 
-        // clear_zeroize يصفّر البايتات النشطة قبل إعادة ضبط الطول إلى الصفر
+        // clear_zeroize يصفّر كامل مصفوفة التخزين [u8; N] بما في ذلك الذيل القديم بعد clear() وكتابة أقصر
         let mut zeroized = FixedStr::<8>::new();
-        zeroized.push_str("tok!").unwrap();
+        zeroized.push_str("SECRET99").unwrap();
+        zeroized.clear();
+        zeroized.push_str("ok").unwrap();
         zeroized.clear_zeroize();
         assert!(zeroized.is_empty());
         assert_eq!(zeroized, fresh);

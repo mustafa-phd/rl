@@ -1273,7 +1273,10 @@ pub struct JwtClaimsView {
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1638,7 +1641,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1703,7 +1709,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1814,7 +1823,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1879,7 +1891,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
 
@@ -1955,7 +1970,10 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
@@ -1966,6 +1984,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
             bad_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, bad_errors)
             self.assertEqual(len(bad_errors), 1)
+            for pinned in ("IPPROTO_AH", "ETH_P_8021AD", "'🦀'", "FixedStr::<3>"):
+                self.assertIn(pinned, verify_course.EX10_NOSTD_PARITY_VECTORS)
             for vec in verify_course.EX10_NOSTD_PARITY_VECTORS:
                 self.assertIn(vec, bad_errors[0])
 
@@ -3247,7 +3267,10 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 "pub struct LandlockRelPath<'a>(&'a str);\n"
                 "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
                 "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
-                "pub const IPPROTO_ESP: u8 = 50;\n",
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
 

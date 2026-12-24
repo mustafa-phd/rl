@@ -156,9 +156,9 @@ fn main() { let x = 0u32; write_reg(&x, 1); }
 
 #### حدّ المحاكاة: سجل RAM محاكى (`UnsafeCell<T>`) مقابل MMIO حقيقي على العتاد (`*mut T` / `VolatilePtr`)
 
-تغليف `HwCell<T>(UnsafeCell<T>)` مخصّص **لمحاكاة السجلات في الذاكرة (RAM)** والاختبارات؛ أما على العتاد الحقيقي (Bare-Metal) فيُفضَّل الاحتفاظ بعنوان خام `*mut T` أو غلاف `VolatilePtr` دون بناء مراجع Rust (`&T` / `&mut T`) مباشرةً على عنوان عتاد.
+تغليف `HwCell<T, M>` (المبني حول `UnsafeCell<T>` و`PhantomData<fn() -> M>`) مخصّص **لمحاكاة السجلات في الذاكرة (RAM)** والاختبارات؛ أما على العتاد الحقيقي (Bare-Metal) فيُفضَّل الاحتفاظ بعنوان خام `*mut T` أو غلاف `VolatilePtr` دون بناء مراجع Rust (`&T` / `&mut T`) مباشرةً على عنوان عتاد.
 
-| البُعد | سجل RAM محاكى (`HwCell<T>(UnsafeCell<T>)`) | عتاد MMIO حقيقي (`*mut T` / `VolatilePtr`) |
+| البُعد | سجل RAM محاكى (`HwCell<T, M>` فوق `UnsafeCell<T>` + `PhantomData<fn() -> M>`) | عتاد MMIO حقيقي (`*mut T` / `VolatilePtr`) |
 | --- | --- | --- |
 | **لماذا يعمل؟** | `UnsafeCell<T>` يعطّل افتراض ثبات القيمة خلف `&self` ويجعل النوع `!Sync` تلقائيًا لمنع المشاركة غير المتزامنة مع الخيوط أو المقاطعات | يتجنّب إنشاء `&T`/`&mut T` على عنوان عتاد، فلا يفترض LLVM إمكانية القراءة التخمينية أو غياب الآثار الجانبية للعتاد |
 | **متى تستخدمه؟** | اختبارات الوحدة ومحاكاة السجلات في ذاكرة RAM عادية | برامج تشغيل العتاد الفعلية عند عناوين فيزيائية ثابتة (مثل `0x4000_0000 as *mut u32`) |
@@ -220,7 +220,7 @@ impl<T: MmioWord> MmioReg<T> {
 
 - **لماذا نقيّد `MmioReg<T>` بسمة مختومة (`MmioWord`) بدل `T: Copy`؟** السمة المختومة (`sealed::Sealed`) تحصر `T` في كلمات صحيحة غير موقّعة (`u8`/`u16`/`u32`/`u64`) يكون كل نمط بتّات فيها صالحًا؛ فلو قُبلت أنواع ذات **فجوات قيم (`Niches`)** مثل `bool` أو `char` أو `NonZeroU32` أو `enum` وقرأ `read_volatile` بتّات عتادية غير صالحة لوقع **سلوك غير معرّف (`UB`) فوريًا** — وبذلك ينتقل الضمان من «انضباط المستدعي» إلى **رفض وقت الترجمة**.
 
-- **أغلفة الصلاحيات المقيّدة بالأنواع (`RoCell` / `WoCell` / `RwCell`):** بدل تعريض `.read()` و`.write()` على كل سجل في `MmioReg<T>`، توفّر حزم مثل **`tock-registers`** و **`volatile`** أغلفة قراءة-فقط وكتابة-فقط وقراءة-وكتابة تمنع **وقت الترجمة** الكتابة في سجل قراءة-فقط، أو قراءة سجل كتابة-فقط أو سجل **Clear-on-Read** / **`W1C`** حيث تمسح القراءة العرضية أو `modify()` الساذجة رايات المقاطعات صامتًا.
+- **أغلفة الصلاحيات المقيّدة بالأنواع (`ReadOnly` / `WriteOnly` / `ReadWrite`):** بدل تعريض `.read()` و`.write()` في `MmioReg<T>`، توفّر حزم **tock-registers** و **volatile** (ومثال [`mmio.rs`](../examples/level-10-nostd/src/mmio.rs)) أوضاع `ReadOnly`/`WriteOnly`/`ReadWrite` (المقابلة لـ `RoCell`/`WoCell`/`RwCell` في `HwCell<T, M>`) لمنع الكتابة في سجل قراءة-فقط أو قراءة سجل كتابة-فقط أو **Clear-on-Read** / **W1C** وقت الترجمة.
 
 ## طبقة وصول المحيطيات المولَّدة (`PAC` عبر `svd2rust`) مقابل المؤشرات الخام
 
@@ -373,7 +373,7 @@ fn main() {
 
 | التركيب | ماذا يفعل بدقة؟ | لماذا لا يمكن الاستغناء عنه في غلاف MMIO؟ |
 | --- | --- | --- |
-| **`#[repr(transparent)]`** | يضمن أن للهيكل المغلِّف (`HwCell<T>`) **نفس الحجم والمحاذاة وABI** للحقل الداخلي الوحيد `T` دون أي بايت إضافي أو حشو | يسمح بتمثيل كتل سجلات متجاورة بالبايت تمامًا كما في ورقة بيانات الشريحة (Datasheet) بصفر كلفة ذاكرة |
+| **`#[repr(transparent)]`** | يضمن أن للهيكل المغلِّف (`HwCell<T, M>`) **نفس الحجم والمحاذاة وABI** للحقل الداخلي غير الصفري الوحيد `UnsafeCell<T>` (`T`) لأن `PhantomData<fn() -> M>` صفري الحجم (`ZST`) دون أي بايت إضافي أو حشو | يسمح بتمثيل كتل سجلات متجاورة بالبايت تمامًا كما في ورقة بيانات الشريحة (Datasheet) بصفر كلفة ذاكرة |
 | **`UnsafeCell<T>`** | **البدائية الوحيدة السليمة** للتعديل الداخلي في Rust؛ تعطّل افتراض LLVM بأن الذاكرة خلف `&self` ثابتة (`noalias` immutability)، وتجعل النوع **`!Sync`** تلقائيًا | بدونه، يفترض المترجم أن القيمة خلف `&self` لن تتغير أبدًا ويخزّنها في سجل معالج أو يحذف القراءات اللاحقة؛ كما أن `!Sync` يمنع مشاركة السجل عشوائيًا عبر الخيوط/المقاطعات دون حماية |
 | **`impl<T: Copy>`** | يقيّد التنفيذ بأنواع قابلة للنسخ البتّي البسيط (`u8`, `u16`, `u32`, `u64`) دون دالة `Drop` | لأن `ptr::read_volatile` ينسخ البتات خامًا من السجل في كل قراءة دون نقل ملكية؛ تطبيقها على نوع يملك ذاكرة Heap سيسبّب Double-Free |
 | **`F: FnOnce(T) -> T`** | قيد سمة يقبل أي دالة مغلقة (Closure) أو دالة عادية تُستدعى **مرة واحدة**، تأخذ القيمة القديمة `T` وتعيد الجديدة `T` | يتيح واجهة `reg.modify(\|v\| v \| MASK)` مرنة تلتقط المتغيرات المحيطة وتُدمج (Inlined) وقت الترجمة إلى تعليمات بتّية مباشرة بصفر كلفة |
@@ -420,48 +420,74 @@ fn main() {
 
 ## تحدي
 
-باستخدام دالة `HwCell::update`، أضف كتلة `impl HwCell<u32>` بدالتين آمنتين لتعديل بتات سجل التحكم: `fn enable_mask(&mut self, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
+باستخدام دالة `HwCell::update` المقيّدة بـ `CanRead + CanWrite`، أضف كتلة `impl<M: CanRead + CanWrite> HwCell<u32, M>` بدالتين آمنتين لتعديل بتات سجل التحكم: `fn enable_mask(&mut self, mask: u32)` لتفعيل البتات المحددة بـ `|`، و `fn disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس بالبتات الأخرى، ثم اختبرهما في `main`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use core::cell::UnsafeCell;
-use core::ptr;
+mod hw {
+    use core::cell::UnsafeCell;
+    use core::marker::PhantomData;
+    use core::ptr;
 
-#[repr(transparent)]
-struct HwCell<T>(UnsafeCell<T>);
+    mod sealed { pub trait Sealed {} }
+    pub trait CellMode: sealed::Sealed {}
+    pub trait CanRead: CellMode {}
+    pub trait CanWrite: CellMode {}
+    pub struct RwCell(());
+    impl sealed::Sealed for RwCell {}
+    impl CellMode for RwCell {}
+    impl CanRead for RwCell {}
+    impl CanWrite for RwCell {}
 
-impl<T: Copy> HwCell<T> {
-    const fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
-
-    fn load(&self) -> T {
-        let addr: *const T = self.0.get();
-        // SAFETY: `self.0.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
-        unsafe { ptr::read_volatile(addr) }
+    #[repr(transparent)]
+    pub struct HwCell<T, M: CellMode = RwCell> {
+        inner: UnsafeCell<T>,
+        _mode: PhantomData<fn() -> M>,
     }
 
-    fn store(&mut self, val: T) {
-        let addr: *mut T = self.0.get();
-        // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.0.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
-        unsafe { ptr::write_volatile(addr, val); }
+    impl<T: Copy> HwCell<T, RwCell> {
+        pub const fn new(init: T) -> Self {
+            Self { inner: UnsafeCell::new(init), _mode: PhantomData }
+        }
     }
 
-    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
-        let next = f(self.load());
-        self.store(next);
+    impl<T: Copy, M: CanRead> HwCell<T, M> {
+        pub fn load(&self) -> T {
+            let addr: *const T = self.inner.get();
+            // SAFETY: `self.inner.get()` يعيد مؤشرًا محاذى وصالحًا داخل `UnsafeCell<T>` طوال مدة `&self`.
+            unsafe { ptr::read_volatile(addr) }
+        }
+    }
+
+    impl<T: Copy, M: CanWrite> HwCell<T, M> {
+        pub fn store(&mut self, val: T) {
+            let addr: *mut T = self.inner.get();
+            // SAFETY: `&mut self` يضمن وصولًا حصريًا، و`self.inner.get()` يعيد مؤشر `*mut T` محاذى وصالحًا.
+            unsafe { ptr::write_volatile(addr, val); }
+        }
+    }
+
+    impl<T: Copy, M: CanRead + CanWrite> HwCell<T, M> {
+        pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+            let next = f(self.load());
+            self.store(next);
+        }
+    }
+
+    impl<M: CanRead + CanWrite> HwCell<u32, M> {
+        pub fn enable_mask(&mut self, mask: u32) {
+            self.update(|val| val | mask);
+        }
+
+        pub fn disable_mask(&mut self, mask: u32) {
+            self.update(|val| val & !mask);
+        }
     }
 }
 
-impl HwCell<u32> {
-    fn enable_mask(&mut self, mask: u32) {
-        self.update(|val| val | mask);
-    }
-
-    fn disable_mask(&mut self, mask: u32) {
-        self.update(|val| val & !mask);
-    }
-}
+use hw::HwCell;
 
 fn main() {
     const TX_READY: u32 = 1 << 0;
