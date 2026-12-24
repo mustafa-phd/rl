@@ -1072,7 +1072,7 @@ fn lesson_6_3_csrf_guard_mac_binding_and_cors_delegation_parity() {
 
 #[test]
 fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
-    use level_06_web_security::protocol::is_safe_ssrf_ip;
+    use level_06_web_security::protocol::{is_safe_ssrf_ip, validate_h2_downgrade_headers};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::path::Path;
 
@@ -1151,50 +1151,6 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
         b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
     }
 
-    fn is_valid_http_port(p: &str) -> bool {
-        !p.is_empty()
-            && !p.starts_with('0')
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && matches!(p.parse::<u16>(), Ok(n) if n > 0)
-    }
-
-    fn is_valid_http_host_header(val: &str) -> bool {
-        if val.is_empty()
-            || !val.is_ascii()
-            || val.bytes().any(|b| {
-                b.is_ascii_control()
-                    || b.is_ascii_whitespace()
-                    || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
-            })
-        {
-            return false;
-        }
-        if let Some(rest_v6) = val.strip_prefix('[') {
-            let Some((ip, rest)) = rest_v6.split_once(']') else {
-                return false;
-            };
-            return ip.parse::<Ipv6Addr>().is_ok()
-                && (rest.is_empty() || rest.strip_prefix(':').is_some_and(is_valid_http_port));
-        }
-        let host = match val.split_once(':') {
-            Some((h, p)) if is_valid_http_port(p) => h,
-            Some(_) => return false,
-            None => val,
-        };
-        !host.is_empty()
-            && host.len() <= 253
-            && !host.starts_with('.')
-            && !host.ends_with('.')
-            && !host.contains("..")
-            && host.split('.').all(|l| {
-                !l.is_empty()
-                    && l.len() <= 63
-                    && !l.starts_with('-')
-                    && !l.ends_with('-')
-                    && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-    }
-
     fn validate_framing_headers(lines: &[&str]) -> Result<&'static str, &'static str> {
         let (mut has_cl, mut has_te) = (false, false);
         for &line in lines {
@@ -1236,77 +1192,72 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
         }
     }
 
-    fn validate_h2_downgrade(
-        headers: &[(&str, &str)],
-        actual_body_len: usize,
-    ) -> Result<(), &'static str> {
-        let (mut cl, mut auth, mut host) = (None, None, None);
-        for &(name, val) in headers {
-            let ok_name = name == ":authority"
-                || (!name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| !b.is_ascii_uppercase() && is_http_token(b)));
-            if !ok_name
-                || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
-                || val.starts_with([' ', '\t'])
-                || val.ends_with([' ', '\t'])
-            {
-                return Err("H2 malformed header or CRLF smuggling");
-            }
-            match name {
-                "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection"
-                | "upgrade" => return Err("H2.TE hop-by-hop"),
-                "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
-                ":authority" => {
-                    if !is_valid_http_host_header(val) || auth.replace(val).is_some() {
-                        return Err("bad or dup :authority");
-                    }
-                }
-                "host" => {
-                    if !is_valid_http_host_header(val) || host.replace(val).is_some() {
-                        return Err("bad or dup host");
-                    }
-                }
-                "content-length" => {
-                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err("bad CL");
-                    }
-                    let parsed = val.parse::<usize>().map_err(|_| "bad CL")?;
-                    if cl.replace(parsed).is_some() {
-                        return Err("dup CL");
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let (Some(a), Some(h)) = (auth, host)
-            && !a.eq_ignore_ascii_case(h)
-        {
-            return Err("H2 :authority vs Host mismatch");
-        }
-        match cl {
-            Some(n) if n != actual_body_len => Err("H2.CL mismatch"),
-            None if actual_body_len > 0 => Err("H2.CL missing content-length"),
-            _ => Ok(()),
-        }
-    }
-
     assert_eq!(
         validate_framing_headers(&["X_Custom: ok", "Content-Length: 4"]),
         Ok("content-length")
     );
     assert!(validate_framing_headers(&["X-Val: bad\x00byte"]).is_err());
+
+    // Lesson 6.5 Section 6 parity assertions routed directly to the public crate validator
     assert!(
-        validate_h2_downgrade(
+        validate_h2_downgrade_headers(
             &[(":authority", "api.example.com"), ("content-length", "+5")],
             5
         )
         .is_err()
     );
-    assert!(validate_h2_downgrade(&[(":authority", "api.example.com")], 5).is_err());
-    assert!(validate_h2_downgrade(&[(":authority", "evil@api.example.com")], 0).is_err());
-    assert!(validate_h2_downgrade(&[("host", "api.example.com:0443")], 0).is_err());
+    assert!(validate_h2_downgrade_headers(&[(":authority", "api.example.com")], 5).is_err());
+    assert!(validate_h2_downgrade_headers(&[(":authority", "evil@api.example.com")], 0).is_err());
+    assert!(validate_h2_downgrade_headers(&[("host", "api.example.com:0443")], 0).is_err());
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                ("host", "api.example.com"),
+                (":authority", "api.example.com")
+            ],
+            0
+        )
+        .is_err()
+    );
+    assert!(
+        validate_h2_downgrade_headers(&[(":status", "200"), (":authority", "api.example.com")], 0)
+            .is_err()
+    );
+    assert!(validate_h2_downgrade_headers(&[("content-length", "0")], 0).is_err());
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":authority", "api.example.com"),
+                ("host", "evil.example.com"),
+            ],
+            0
+        )
+        .is_err()
+    );
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":method", "POST"),
+                (":scheme", "https"),
+                (":authority", "API.Example.com:443"),
+                (":path", "/pay"),
+                ("host", "api.example.com:443"),
+                ("content-length", "5"),
+            ],
+            5
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":authority", "[2001:0db8::0001]:443"),
+                ("host", "[2001:db8::1]:443"),
+            ],
+            0
+        )
+        .is_ok()
+    );
 
     let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
@@ -1314,9 +1265,9 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
     let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.5 must exist");
     assert!(
         lesson_src.contains("is_public_ipv4(mapped)")
-            && lesson_src.contains("is_valid_http_host_header(val)")
+            && lesson_src.contains("regular_seen")
             && lesson_src.contains("None if actual_body_len > 0"),
-        "Lesson 6.5 must delegate mapped IPv4 and enforce H2.CL & host syntax"
+        "Lesson 6.5 must delegate mapped IPv4 and enforce RFC 9113 pseudo-header ordering & H2.CL"
     );
 }
 
