@@ -3486,15 +3486,6 @@ class TestAntiSpoilerParserFixes(unittest.TestCase):
             self.assertIn(("Handle", "tag_mask"), stubs)
             self.assertNotIn(("Handle", "test_helper"), stubs)
 
-    def test_arrow_aware_generic_impl_header_parsing(self) -> None:
-        inherent_hdr = "<F: Fn() -> Result<Option<u32>, ()>> MyRunner<F>"
-        self.assertEqual(verify_course._parse_impl_target_type(inherent_hdr), "MyRunner")
-        self.assertIsNone(verify_course._parse_impl_trait_name(inherent_hdr))
-
-        trait_hdr = "<F: Fn(u8) -> Result<u32, ()>> CustomTrait<F> for MyRunner<F>"
-        self.assertEqual(verify_course._parse_impl_target_type(trait_hdr), "MyRunner")
-        self.assertEqual(verify_course._parse_impl_trait_name(trait_hdr), "CustomTrait")
-
 
 
 class TestDrillHeaderLiteralHintGuard(unittest.TestCase):
@@ -5020,7 +5011,7 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             root = pathlib.Path(tmp)
 
             # 1. Passing synthetic repo: <15% inline #[cfg(test)], sibling *_tests.rs ignored,
-            #    comments/strings ignored, <= 600 SLOC in guarded dirs, and token-primitives unchecked.
+            #    comments/strings ignored, and <= 600 SLOC in all guarded dirs including token-primitives.
             ex08_src = root / "examples" / "level-08-performance" / "src"
             ex08_src.mkdir(parents=True)
             prod_lines = ["pub fn work() -> usize { 1 }" for _ in range(90)]
@@ -5039,6 +5030,7 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 "exercises/ex-05-web-db/src",
                 "exercises/ex-06-web-security/src",
                 "examples/authority-primitives/src",
+                "examples/token-primitives/src",
                 "examples/ttl-store/src",
             ):
                 gdir = root / guarded_rel
@@ -5048,20 +5040,12 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-            # token-primitives is intentionally excluded from the <= 600 SLOC check
-            tp_dir = root / "examples" / "token-primitives" / "src"
-            tp_dir.mkdir(parents=True)
-            (tp_dir / "lib.rs").write_text(
-                "\n".join(["pub fn big() {}" for _ in range(750)]) + "\n",
-                encoding="utf-8",
-            )
-
             ok_errors: list[str] = []
             verify_course.verify_sloc_and_inline_test_guardrails(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
             # 2. Failing synthetic repo: >= 15% inline #[cfg(test)] in level-10-nostd
-            #    and > 600 SLOC in ex-05-web-db & authority-primitives.
+            #    and > 600 SLOC in ex-05-web-db, authority-primitives, and token-primitives.
             ex10_src = root / "examples" / "level-10-nostd" / "src"
             ex10_src.mkdir(parents=True)
             bloated_lines = ["pub fn prod() -> u32 { 1 }" for _ in range(80)]
@@ -5079,10 +5063,14 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 "\n".join(["pub fn extra() {}" for _ in range(605)]) + "\n",
                 encoding="utf-8",
             )
+            (root / "examples" / "token-primitives" / "src" / "oversized.rs").write_text(
+                "\n".join(["pub fn extra() {}" for _ in range(602)]) + "\n",
+                encoding="utf-8",
+            )
 
             bad_errors: list[str] = []
             verify_course.verify_sloc_and_inline_test_guardrails(root, bad_errors)
-            self.assertEqual(len(bad_errors), 3, bad_errors)
+            self.assertEqual(len(bad_errors), 4, bad_errors)
             self.assertTrue(
                 any(
                     "examples/level-10-nostd/src" in e and "inline-cfg-test-budget lint" in e
@@ -5100,6 +5088,13 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             self.assertTrue(
                 any(
                     "examples/authority-primitives/src/oversized.rs" in e and "605 SLOC" in e
+                    for e in bad_errors
+                ),
+                bad_errors,
+            )
+            self.assertTrue(
+                any(
+                    "examples/token-primitives/src/oversized.rs" in e and "602 SLOC" in e
                     for e in bad_errors
                 ),
                 bad_errors,

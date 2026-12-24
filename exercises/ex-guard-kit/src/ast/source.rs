@@ -208,6 +208,17 @@ impl ParsedSource {
         })
     }
 
+    /// يشتق نسخة مجرّدة من عناصر `#[cfg(test)]` من مصدر مُحلَّل مسبقًا دون إعادة استدعاء
+    /// `syn::parse_file`، مع تطبيق سياسة رفض `#[cfg(not(test))]` ومنع تظليل الرموز الإنتاجية.
+    pub fn strip_cfg_tests(&self) -> Result<Self, String> {
+        let mut file = self.inner.file.clone();
+        normalize_file_cfg(&mut file, false)?;
+        let use_aliases = collect_use_aliases(&file);
+        Ok(Self {
+            inner: Rc::new(ParsedSourceInner { file, use_aliases }),
+        })
+    }
+
     fn parse_with_cfg_policy(raw_src: &str, allow_cfg_not_test: bool) -> Result<Self, String> {
         PARSE_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut file = syn::parse_file(raw_src)

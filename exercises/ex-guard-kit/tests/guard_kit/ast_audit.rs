@@ -62,25 +62,34 @@ fn test_pass_attribution_and_independent_parse_errors() {
     // 3. Missing file: emits io_error with audit="io".
     let missing_file = tmp_dir.join("does_not_exist.rs");
 
-    let (code, stdout, stderr) = run_cli(
-        &[
-            "--mode",
-            "all",
-            "--root",
-            tmp_dir.to_str().unwrap(),
-            cfg_file.to_str().unwrap(),
-            broken_file.to_str().unwrap(),
-            missing_file.to_str().unwrap(),
-        ],
-        None,
-    );
+    let mut manifest = String::from("{\"requests\":[");
+    for (idx, (id, path)) in [
+        ("cfg_test_file.rs", &cfg_file),
+        ("broken.rs", &broken_file),
+        ("does_not_exist.rs", &missing_file),
+    ]
+    .iter()
+    .enumerate()
+    {
+        if idx > 0 {
+            manifest.push(',');
+        }
+        manifest.push_str("{\"id\":");
+        ex_guard_kit::json_mini::push_json_str(&mut manifest, id);
+        manifest.push_str(",\"path\":");
+        ex_guard_kit::json_mini::push_json_str(&mut manifest, path.to_str().unwrap());
+        manifest.push_str(",\"checks\":[\"safety\",\"verifier\"]}");
+    }
+    manifest.push_str("]}");
+
+    let (code, stdout, stderr) = run_cli(&["--batch-stdin"], Some(&manifest));
     assert_eq!(
-        code, 1,
-        "expected exit code 1 with findings; stderr={stderr}"
+        code, 0,
+        "expected exit code 0 in batch mode; stderr={stderr}"
     );
 
     // Verify `"audit"` appears after `"detail"` and `"schema_version":1` is preserved.
-    assert!(stdout.starts_with("{\"schema_version\":1,\"files_audited\":3,\"findings\":["));
+    assert!(stdout.starts_with("{\"schema_version\":1,\"parse_calls\":"));
     let detail_idx = stdout.find("\"detail\":").expect("detail field");
     let audit_idx = stdout.find("\"audit\":").expect("audit field");
     assert!(
@@ -89,16 +98,17 @@ fn test_pass_attribution_and_independent_parse_errors() {
     );
 
     let parsed = parse_json(&stdout).expect("valid JSON output");
-    let findings = parsed
-        .get("findings")
+    let results = parsed
+        .get("results")
         .and_then(JsonValue::as_array)
-        .expect("findings array");
+        .expect("results array");
+    assert_eq!(results.len(), 3);
 
     // cfg_test_file.rs: ONLY audit="verifier", ZERO audit="safety"
-    let cfg_findings: Vec<&JsonValue> = findings
-        .iter()
-        .filter(|f| f.get("file").and_then(JsonValue::as_str) == Some("cfg_test_file.rs"))
-        .collect();
+    let cfg_findings = results[0]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("cfg findings");
     assert_eq!(
         cfg_findings.len(),
         1,
@@ -114,9 +124,12 @@ fn test_pass_attribution_and_independent_parse_errors() {
     );
 
     // broken.rs: BOTH audit="safety" AND audit="verifier" (independent per-pass error handling)
-    let broken_audits: Vec<&str> = findings
+    let broken_findings = results[1]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("broken findings");
+    let broken_audits: Vec<&str> = broken_findings
         .iter()
-        .filter(|f| f.get("file").and_then(JsonValue::as_str) == Some("broken.rs"))
         .filter_map(|f| f.get("audit").and_then(JsonValue::as_str))
         .collect();
     assert_eq!(
@@ -126,10 +139,10 @@ fn test_pass_attribution_and_independent_parse_errors() {
     );
 
     // does_not_exist.rs: audit="io"
-    let io_findings: Vec<&JsonValue> = findings
-        .iter()
-        .filter(|f| f.get("file").and_then(JsonValue::as_str) == Some("does_not_exist.rs"))
-        .collect();
+    let io_findings = results[2]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("io findings");
     assert_eq!(io_findings.len(), 1);
     assert_eq!(
         io_findings[0].get("kind").and_then(JsonValue::as_str),
@@ -140,16 +153,11 @@ fn test_pass_attribution_and_independent_parse_errors() {
         Some("io")
     );
 
-    // --stdin-verifier emits audit="verifier"
-    let (vcode, vout, _) = run_cli(
-        &["--stdin-verifier"],
-        Some("pub trait OpenAuthVerifier { fn ok(&self) -> bool; }\n"),
-    );
-    assert_eq!(vcode, 1);
-    assert!(
-        vout.contains("\"kind\":\"unsealed_verifier_trait\"")
-            && vout.contains("\"audit\":\"verifier\""),
-        "--stdin-verifier output: {vout}"
+    // Legacy flags must be rejected cleanly
+    let (legacy_code, _, legacy_err) = run_cli(&["--mode", "all"], None);
+    assert_eq!(
+        legacy_code, 2,
+        "legacy --mode flag must exit 2: {legacy_err}"
     );
 
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -544,6 +552,163 @@ fn test_unwrapped_snippet_typestate_and_batch_verifier_audits() {
     );
 }
 
+fn test_migrated_four_security_ast_checks_and_single_parse() {
+    use ex_guard_kit::{
+        ParsedSource, audit_blocking_in_async, audit_invariant_zeroize_guard,
+        audit_token_issuer_secret, audit_typestate_builder_option,
+    };
+
+    // 1. blocking_in_async: catches direct + imported blocking calls, allows spawn_blocking & tokio::fs
+    let bad_async = r#"
+use std::fs;
+use std::thread;
+
+pub async fn bad_handler() {
+    let _ = std::fs::read_to_string("a");
+    let _ = std::net::TcpStream::connect("127.0.0.1:80");
+    thread::sleep(std::time::Duration::from_millis(1));
+}
+
+pub async fn good_handler() {
+    let _ = tokio::task::spawn_blocking(|| {
+        let _ = std::fs::read_to_string("a");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    async fn test_blocking() {
+        let _ = fs::read_to_string("b");
+    }
+}
+"#;
+    let parsed_async = ParsedSource::parse_preserving_tests(bad_async).expect("parse async");
+    let prod_only = audit_blocking_in_async(&parsed_async, true);
+    assert_eq!(
+        prod_only.len(),
+        3,
+        "expected 3 prod findings: {prod_only:?}"
+    );
+    assert!(prod_only.iter().all(|f| f.item_name == "bad_handler"));
+    let with_tests = audit_blocking_in_async(&parsed_async, false);
+    assert_eq!(
+        with_tests.len(),
+        4,
+        "expected 4 findings with cfg(test): {with_tests:?}"
+    );
+
+    // 2. typestate_builder_option: catches Option + unwrap_or_default in fn build, allows direct state values
+    let bad_builder = r#"
+pub struct ReqBuilder<S> {
+    url: Option<String>,
+    _state: std::marker::PhantomData<S>,
+}
+impl ReqBuilder<Ready> {
+    pub fn build(self) -> String {
+        self.url.unwrap_or_default()
+    }
+}
+"#;
+    let good_builder = r#"
+pub struct ReqBuilder<U> {
+    url: U,
+}
+impl ReqBuilder<String> {
+    pub fn build(self) -> String {
+        self.url
+    }
+}
+"#;
+    let bad_b_findings =
+        audit_typestate_builder_option(&ParsedSource::parse_preserving_tests(bad_builder).unwrap());
+    assert_eq!(bad_b_findings.len(), 1, "{bad_b_findings:?}");
+    assert_eq!(bad_b_findings[0].kind, "typestate_builder_option");
+    assert_eq!(bad_b_findings[0].item_name, "ReqBuilder");
+    assert!(
+        audit_typestate_builder_option(
+            &ParsedSource::parse_preserving_tests(good_builder).unwrap()
+        )
+        .is_empty()
+    );
+
+    // 3. token_issuer_secret: catches raw String and Result<String, Err>, allows SecretString
+    let issuer_src = r#"
+pub fn issue_session_token() -> Result<String, ()> {
+    Ok(String::new())
+}
+pub fn issue_safe_token() -> Result<SecretString, ()> {
+    unimplemented!()
+}
+pub struct CookieIssuer;
+impl CookieIssuer {
+    pub fn mint(&self) -> String { String::new() }
+    fn private_mint(&self) -> String { String::new() }
+}
+#[cfg(test)]
+mod tests {
+    pub fn issue_test_token() -> String { String::new() }
+}
+"#;
+    let issuer_findings =
+        audit_token_issuer_secret(&ParsedSource::parse_preserving_tests(issuer_src).unwrap());
+    assert_eq!(issuer_findings.len(), 2, "{issuer_findings:?}");
+    assert!(
+        issuer_findings
+            .iter()
+            .any(|f| f.item_name == "issue_session_token")
+    );
+    assert!(
+        issuer_findings
+            .iter()
+            .any(|f| f.item_name == "CookieIssuer::mint")
+    );
+
+    // 4. invariant_zeroize_guard: catches impl Zeroize and #[derive(Zeroize)] on protected types
+    let zeroize_src = r#"
+#[derive(Zeroize)]
+pub struct MinLenSecret(Vec<u8>);
+
+pub struct OutboundNonce([u8; 12]);
+impl zeroize::Zeroize for OutboundNonce {
+    fn zeroize(&mut self) {}
+}
+
+#[derive(ZeroizeOnDrop)]
+pub struct KeyBlinder([u8; 32]);
+"#;
+    let z_findings = audit_invariant_zeroize_guard(
+        &ParsedSource::parse_preserving_tests(zeroize_src).unwrap(),
+        true,
+    );
+    assert_eq!(z_findings.len(), 2, "{z_findings:?}");
+    assert!(
+        z_findings
+            .iter()
+            .any(|f| f.kind == "invariant_zeroize_derive" && f.item_name == "MinLenSecret")
+    );
+    assert!(
+        z_findings
+            .iter()
+            .any(|f| f.kind == "invariant_zeroize_impl" && f.item_name == "OutboundNonce")
+    );
+
+    // 5. Batch CLI single-parse invariant: all checks combined parse a valid file exactly ONCE
+    let mut manifest = String::from("{\"requests\":[{\"id\":\"combo.rs\",\"source\":");
+    ex_guard_kit::json_mini::push_json_str(&mut manifest, zeroize_src);
+    manifest.push_str(
+        ",\"checks\":[\"lex\",\"exercise_inspect\",\"safety\",\"verifier\",\"typestate\",\"jwt\",\"ct_helpers\",\"auth_extractor\",\"session_auth\",\"provenance\",\"from_request_parts\",\"blocking_in_async\",\"typestate_builder_option\",\"token_issuer_secret\",\"invariant_zeroize_guard\"],\"options\":{\"skip_cfg_test\":true}}]}",
+    );
+    let (code, stdout, stderr) = run_cli(&["--batch-stdin"], Some(&manifest));
+    assert_eq!(code, 0, "combo batch failed: {stderr}");
+    let val = parse_json(&stdout).expect("parse combo json");
+    assert_eq!(
+        val.get("parse_calls"),
+        Some(&JsonValue::Number(1)),
+        "expected exactly 1 syn::parse_file call across all checks: {stdout}"
+    );
+}
+
 pub fn run() {
     test_pass_attribution_and_independent_parse_errors();
     test_aliased_phantom_data_typestate_bypasses();
@@ -551,4 +716,5 @@ pub fn run() {
     test_security_audit_rules();
     test_exercise_ast_inspection_and_batch_mode();
     test_unwrapped_snippet_typestate_and_batch_verifier_audits();
+    test_migrated_four_security_ast_checks_and_single_parse();
 }

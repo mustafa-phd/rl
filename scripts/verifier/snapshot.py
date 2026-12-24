@@ -32,12 +32,6 @@ def _is_cached_file(name: str) -> bool:
     return name[dot:].lower() in _CACHED_SUFFIXES
 
 
-def _matches_under(rel_posix: str, prefix_posix: str) -> bool:
-    if not prefix_posix or prefix_posix == ".":
-        return True
-    return rel_posix == prefix_posix or rel_posix.startswith(prefix_posix + "/")
-
-
 def _filter_entries_under(
     entries: Tuple[Tuple[str, pathlib.Path], ...],
     all_paths: Tuple[pathlib.Path, ...],

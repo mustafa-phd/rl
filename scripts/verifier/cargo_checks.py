@@ -2605,22 +2605,6 @@ def verify_ci_shared_crate_parity(
 
 
 
-def _strip_yaml_comment(raw: str) -> str:
-    """Strip an unquoted trailing `# ...` YAML comment from a scalar line."""
-    in_single = False
-    in_double = False
-    for idx, ch in enumerate(raw):
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            if idx == 0 or raw[idx - 1].isspace():
-                return raw[:idx].rstrip()
-    return raw.rstrip()
-
-
-
 def _extract_yaml_on_triggers(workflow_text: str) -> Set[str]:
     """Structurally extract trigger event names from a GitHub Actions workflow `on:` section."""
     doc = parse_yaml_workflow(workflow_text)

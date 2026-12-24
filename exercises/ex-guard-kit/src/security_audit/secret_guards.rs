@@ -1,0 +1,359 @@
+//! مدقّقات أمان الأسرار والرموز عبر `syn` 2 AST (بصفر تطبيقات `syn::visit::Visit` إضافية):
+//! - حظر إرجاع `String` خام من دوال إصدار الرموز/ملفات الارتباط/CSRF العامة (`SecretString` بدلًا منه).
+//! - حظر `impl Zeroize` أو `#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء (`Drop` + `ZeroizeOnDrop` بدلًا منه).
+
+use std::collections::HashMap;
+
+use quote::ToTokens;
+use syn::{
+    GenericArgument, ImplItem, Item, ItemStruct, PathArguments, ReturnType, Stmt, Type, Visibility,
+};
+
+use super::async_blocking::{attrs_have_cfg_test, item_has_cfg_test};
+use super::{SecurityAuditFinding, last_type_ident};
+use crate::ast::{ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases};
+
+// ---------------------------------------------------------------------------
+// 9. Public token/cookie/CSRF issuers returning raw `String` (`token_issuer_secret`)
+// ---------------------------------------------------------------------------
+
+const SIGN_ISSUER_TARGETS: &[&str] =
+    &["jws", "jwt", "paseto", "token", "cookie", "csrf", "session"];
+const SEAL_ISSUER_TARGETS: &[&str] = &["paseto", "token", "cookie", "session"];
+const ISSUE_VERB_PREFIXES: &[&str] = &[
+    "issue_",
+    "mint_",
+    "create_",
+    "generate_",
+    "rotate_",
+    "verify_and_rotate_",
+];
+const ISSUE_OBJECT_SUBSTRINGS: &[&str] = &[
+    "token",
+    "jwt",
+    "jws",
+    "paseto",
+    "cookie",
+    "csrf",
+    "api_key",
+    "remember_me",
+    "session_id",
+    "recovery",
+    "bearer",
+];
+const ISSUER_IMPL_TYPE_KEYWORDS: &[&str] = &[
+    "token",
+    "cookie",
+    "csrf",
+    "rememberme",
+    "apikey",
+    "session",
+    "recovery",
+    "jwt",
+    "jws",
+    "paseto",
+];
+const ISSUER_METHOD_EXACT_OR_PREFIX: &[&str] = &[
+    "issue",
+    "mint",
+    "generate",
+    "rotate",
+    "verify_and_rotate",
+    "sign",
+    "seal",
+];
+
+fn is_token_issuer_fn_name(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("sign_") {
+        return SIGN_ISSUER_TARGETS
+            .iter()
+            .any(|t| rest == *t || rest.starts_with(&format!("{t}_")));
+    }
+    if let Some(rest) = name.strip_prefix("seal_") {
+        return SEAL_ISSUER_TARGETS
+            .iter()
+            .any(|t| rest == *t || rest.starts_with(&format!("{t}_")));
+    }
+    if let Some(rest) = ISSUE_VERB_PREFIXES
+        .iter()
+        .find_map(|p| name.strip_prefix(p))
+    {
+        return ISSUE_OBJECT_SUBSTRINGS.iter().any(|kw| rest.contains(kw));
+    }
+    false
+}
+
+fn is_token_issuer_impl_type(type_name: &str) -> bool {
+    let lower = type_name.to_ascii_lowercase();
+    ISSUER_IMPL_TYPE_KEYWORDS
+        .iter()
+        .any(|kw| lower.contains(kw))
+}
+
+fn is_token_issuer_method_name(name: &str) -> bool {
+    ISSUER_METHOD_EXACT_OR_PREFIX
+        .iter()
+        .any(|p| name == *p || name.starts_with(&format!("{p}_")))
+}
+
+fn unwrap_result_ok_type(ty: &Type) -> &Type {
+    match ty {
+        Type::Group(g) => unwrap_result_ok_type(&g.elem),
+        Type::Paren(p) => unwrap_result_ok_type(&p.elem),
+        Type::Path(tp) => {
+            if let Some(last) = tp.path.segments.last()
+                && last.ident == "Result"
+                && let PathArguments::AngleBracketed(ab) = &last.arguments
+                && let Some(GenericArgument::Type(ok_ty)) = ab.args.first()
+            {
+                return unwrap_result_ok_type(ok_ty);
+            }
+            ty
+        }
+        _ => ty,
+    }
+}
+
+fn type_contains_raw_string(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
+    match ty {
+        Type::Group(g) => type_contains_raw_string(&g.elem, aliases),
+        Type::Paren(p) => type_contains_raw_string(&p.elem, aliases),
+        Type::Reference(r) => type_contains_raw_string(&r.elem, aliases),
+        Type::Slice(s) => type_contains_raw_string(&s.elem, aliases),
+        Type::Array(a) => type_contains_raw_string(&a.elem, aliases),
+        Type::Tuple(t) => t.elems.iter().any(|e| type_contains_raw_string(e, aliases)),
+        Type::Path(tp) => {
+            if let Some(last) = tp.path.segments.last() {
+                let name = last.ident.to_string();
+                if name == "String"
+                    || (tp.path.segments.len() == 1 && alias_resolves_to(&name, "String", aliases))
+                {
+                    return true;
+                }
+                if let PathArguments::AngleBracketed(ab) = &last.arguments {
+                    return ab.args.iter().any(|arg| {
+                        matches!(arg, GenericArgument::Type(inner) if type_contains_raw_string(inner, aliases))
+                    });
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn compact_type_display(ty: &Type) -> String {
+    let raw = ty.to_token_stream().to_string();
+    raw.replace(" < ", "<")
+        .replace(" >", ">")
+        .replace(" , ", ", ")
+        .replace(" :: ", "::")
+        .replace("( ", "(")
+        .replace(" )", ")")
+}
+
+fn check_issuer_fn(
+    vis: &Visibility,
+    sig: &syn::Signature,
+    enclosing_impl: Option<&str>,
+    aliases: &HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    if matches!(vis, Visibility::Inherited) {
+        return;
+    }
+    let fn_name = sig.ident.to_string();
+    let is_issuer = is_token_issuer_fn_name(&fn_name)
+        || enclosing_impl.is_some_and(|ty| {
+            is_token_issuer_impl_type(ty) && is_token_issuer_method_name(&fn_name)
+        });
+    if !is_issuer {
+        return;
+    }
+    let ReturnType::Type(_, ret_ty) = &sig.output else {
+        return;
+    };
+    let ok_ty = unwrap_result_ok_type(ret_ty);
+    if type_contains_raw_string(ok_ty, aliases) {
+        let qual_name = match enclosing_impl {
+            Some(ty) => format!("{ty}::{fn_name}"),
+            None => fn_name,
+        };
+        let ret_compact = compact_type_display(ret_ty);
+        findings.push(SecurityAuditFinding {
+            audit: "security",
+            kind: "token_issuer_secret",
+            line: sig.ident.span().start().line,
+            item_name: qual_name.clone(),
+            detail: format!(
+                "token-issuer-secret-string lint: public issuer `{qual_name}` returns raw `String` (`{ret_compact}`); wrap issued credentials in `SecretString` (or an explicit `SecretString` newtype such as `IssuedApiKey`)"
+            ),
+        });
+    }
+}
+
+fn scan_token_issuers_in_items(
+    items: &[Item],
+    aliases: &HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    for item in items {
+        if item_has_cfg_test(item) {
+            continue;
+        }
+        match item {
+            Item::Fn(f) => {
+                check_issuer_fn(&f.vis, &f.sig, None, aliases, findings);
+                for stmt in &f.block.stmts {
+                    if let Stmt::Item(it) = stmt {
+                        scan_token_issuers_in_items(std::slice::from_ref(it), aliases, findings);
+                    }
+                }
+            }
+            Item::Impl(imp) => {
+                let impl_ty = last_type_ident(&imp.self_ty);
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii {
+                        if attrs_have_cfg_test(&m.attrs) {
+                            continue;
+                        }
+                        check_issuer_fn(&m.vis, &m.sig, impl_ty.as_deref(), aliases, findings);
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    scan_token_issuers_in_items(inner, aliases, findings);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// يرصد دوال إصدار الرموز وملفات الارتباط وCSRF العامة التي تُرجع `String` خامًا بدل `SecretString`.
+#[must_use]
+pub fn audit_token_issuer_secret(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    scan_token_issuers_in_items(&parsed.file().items, parsed.use_aliases(), &mut findings);
+    findings
+}
+
+// ---------------------------------------------------------------------------
+// 10. Invariant-bearing secret types must not implement or derive `Zeroize`
+// ---------------------------------------------------------------------------
+
+const PROTECTED_INVARIANT_SECRET_TYPES: &[&str] = &[
+    "OutboundNonce",
+    "MinLenSecret",
+    "AesGcmNonceCounter",
+    "KeyBlinder",
+    "ScopedToken",
+    "ConstantTimePasswordVerifier",
+    "ConstantTimeOtpVerifier",
+];
+
+fn scan_invariant_zeroize_in_items(
+    items: &[Item],
+    skip_cfg_test: bool,
+    aliases: &HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    for item in items {
+        if skip_cfg_test && item_has_cfg_test(item) {
+            continue;
+        }
+        match item {
+            Item::Impl(imp) => {
+                if let Some((None, trait_path, _)) = &imp.trait_
+                    && let Some(last) = trait_path.segments.last()
+                {
+                    let tr_name = last.ident.to_string();
+                    let is_zeroize = tr_name == "Zeroize"
+                        || (trait_path.segments.len() == 1
+                            && alias_resolves_to(&tr_name, "Zeroize", aliases));
+                    if is_zeroize
+                        && let Some(type_name) = last_type_ident(&imp.self_ty)
+                        && PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
+                    {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security",
+                            kind: "invariant_zeroize_impl",
+                            line: imp.impl_token.span.start().line,
+                            item_name: type_name.clone(),
+                            detail: format!(
+                                "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
+                            ),
+                        });
+                    }
+                }
+            }
+            Item::Struct(ItemStruct { attrs, ident, .. }) => {
+                let type_name = ident.to_string();
+                if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
+                    && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases)
+                {
+                    findings.push(SecurityAuditFinding {
+                        audit: "security",
+                        kind: "invariant_zeroize_derive",
+                        line: ident.span().start().line,
+                        item_name: type_name.clone(),
+                        detail: format!(
+                            "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
+                        ),
+                    });
+                }
+            }
+            Item::Enum(en) => {
+                let type_name = en.ident.to_string();
+                if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
+                    && attrs_may_have_derive_with_aliases(&en.attrs, "Zeroize", aliases)
+                {
+                    findings.push(SecurityAuditFinding {
+                        audit: "security",
+                        kind: "invariant_zeroize_derive",
+                        line: en.ident.span().start().line,
+                        item_name: type_name.clone(),
+                        detail: format!(
+                            "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
+                        ),
+                    });
+                }
+            }
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    scan_invariant_zeroize_in_items(inner, skip_cfg_test, aliases, findings);
+                }
+            }
+            Item::Fn(f) => {
+                for stmt in &f.block.stmts {
+                    if let Stmt::Item(it) = stmt {
+                        scan_invariant_zeroize_in_items(
+                            std::slice::from_ref(it),
+                            skip_cfg_test,
+                            aliases,
+                            findings,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// يرفض `impl Zeroize` و`#[derive(Zeroize)]` على الأنواع الحاملة لثوابت البناء الحرجة.
+#[must_use]
+pub fn audit_invariant_zeroize_guard(
+    parsed: &ParsedSource,
+    skip_cfg_test: bool,
+) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    scan_invariant_zeroize_in_items(
+        &parsed.file().items,
+        skip_cfg_test,
+        parsed.use_aliases(),
+        &mut findings,
+    );
+    findings
+}

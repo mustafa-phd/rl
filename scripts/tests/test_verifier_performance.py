@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,7 +18,7 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from verifier import cargo_checks, security_checks  # noqa: E402
+from verifier import cargo_checks, core, markdown_checks, rust_audit, security_checks  # noqa: E402
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
     snapshot_resolved_root,
@@ -221,9 +223,9 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
 
                     with use_snapshot(snap):
                         with mock.patch.object(
-                            security_checks,
-                            "run_ex_guard_audit",
-                            wraps=security_checks.run_ex_guard_audit,
+                            rust_audit,
+                            "run_ex_guard_audit_batch",
+                            wraps=rust_audit.run_ex_guard_audit_batch,
                         ) as audit_spy:
                             if call_order == "safety_first":
                                 security_checks.verify_unsafe_code_governance(root, safety_errors)
@@ -239,10 +241,8 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
                             self.assertEqual(
                                 audit_spy.call_count,
                                 1,
-                                f"Expected exactly 1 ex-guard-audit invocation, got {audit_spy.call_count}",
+                                f"Expected exactly 1 ex-guard-audit batch invocation, got {audit_spy.call_count}",
                             )
-                            _, kwargs = audit_spy.call_args
-                            self.assertEqual(kwargs.get("mode"), "all")
 
                     # Safety check catches both src/lib.rs and tests/int_test.rs, excludes drills/
                     self.assertTrue(
@@ -298,7 +298,7 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": str(fake_bin)}):
                 with mock.patch.object(
-                    security_checks.subprocess,
+                    rust_audit.subprocess,
                     "run",
                     side_effect=AssertionError("cargo build must not run for fresh RL_EX_GUARD_AUDIT_BIN"),
                 ):
@@ -346,17 +346,15 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
             snap_verifier: list[str] = []
             with use_snapshot(snap1):
                 with mock.patch.object(
-                    security_checks,
-                    "run_ex_guard_audit",
-                    wraps=security_checks.run_ex_guard_audit,
+                    rust_audit,
+                    "run_ex_guard_audit_batch",
+                    wraps=rust_audit.run_ex_guard_audit_batch,
                 ) as audit_spy:
                     security_checks.verify_unsafe_code_governance(root, snap_safety)
                     security_checks.verify_verifier_sealing_and_secret_derives(
                         root, snap_verifier
                     )
                     self.assertEqual(audit_spy.call_count, 1)
-                    _, kwargs = audit_spy.call_args
-                    self.assertEqual(kwargs.get("mode"), "all")
             self.assertEqual(snap_safety, [], snap_safety)
             self.assertEqual(snap_verifier, [], snap_verifier)
 
@@ -389,17 +387,15 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
             snap_verifier2: list[str] = []
             with use_snapshot(snap2):
                 with mock.patch.object(
-                    security_checks,
-                    "run_ex_guard_audit",
-                    wraps=security_checks.run_ex_guard_audit,
+                    rust_audit,
+                    "run_ex_guard_audit_batch",
+                    wraps=rust_audit.run_ex_guard_audit_batch,
                 ) as audit_spy:
                     security_checks.verify_unsafe_code_governance(root, snap_safety2)
                     security_checks.verify_verifier_sealing_and_secret_derives(
                         root, snap_verifier2
                     )
                     self.assertEqual(audit_spy.call_count, 1)
-                    _, kwargs = audit_spy.call_args
-                    self.assertEqual(kwargs.get("mode"), "all")
 
             for mode_name, s_errs, v_errs in (
                 ("standalone", standalone_safety2, standalone_verifier2),
@@ -428,6 +424,138 @@ class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
                         any("tests/" in e for e in v_errs),
                         v_errs,
                     )
+
+    def test_full_snapshot_run_spawns_only_via_rust_audit_batch_and_parses_each_rs_once(
+        self,
+    ) -> None:
+        """Full RepoSnapshot run must spawn ex-guard-audit exclusively through
+        rust_audit.run_ex_guard_audit_batch (--batch-stdin) and parse each .rs file at most once."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            src_dir = root / "examples" / "unified-crate" / "src"
+            src_dir.mkdir(parents=True)
+            (root / "examples" / "unified-crate" / "Cargo.toml").write_text(
+                '[package]\nname = "unified-crate"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (src_dir / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\n"
+                "pub async fn bad_io() { let _ = std::fs::read_to_string(\"a\"); }\n"
+                "pub fn issue_session_token() -> String { String::new() }\n"
+                "#[derive(Zeroize)]\n"
+                "pub struct OutboundNonce([u8; 12]);\n"
+                "pub struct ReqBuilder<S> { host: Option<String>, _m: core::marker::PhantomData<fn() -> S> }\n"
+                "impl<S> ReqBuilder<S> { pub fn build(self) -> String { self.host.unwrap_or_default() } }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "unsafe_mod.rs").write_text(
+                "pub fn read_ptr(p: *const u8) -> u8 {\n"
+                "    unsafe { *p }\n"
+                "}\n"
+                "pub trait OpenAuthVerifier { fn ok(&self) -> bool; }\n",
+                encoding="utf-8",
+            )
+
+            lesson_dir = root / "level-01-foundations"
+            lesson_dir.mkdir(parents=True)
+            lesson_md = lesson_dir / "01-demo.md"
+            lesson_md.write_text(
+                "# Demo\n\n"
+                "```rust,no_run\n"
+                "fn demo(p: *const u8) -> u8 {\n"
+                "    unsafe { *p }\n"
+                "}\n"
+                "```\n",
+                encoding="utf-8",
+            )
+
+            # Ensure release binary is already built before spying on subprocess.run.
+            rust_audit.resolve_ex_guard_audit_bin(root)
+
+            snap = RepoSnapshot.build(root)
+            lesson_text = snap.read_text(lesson_md)
+            lesson_blocks = core.extract_fenced_blocks(lesson_md, lesson_text)
+
+            real_subprocess_run = subprocess.run
+            audit_invocations: list[tuple[list[str], dict[str, object]]] = []
+
+            def _spying_run(cmd, *args, **kwargs):  # type: ignore[no-untyped-def]
+                proc = real_subprocess_run(cmd, *args, **kwargs)
+                if isinstance(cmd, (list, tuple)) and cmd and "ex-guard-audit" in str(cmd[0]):
+                    payload = json.loads(proc.stdout)
+                    audit_invocations.append((list(map(str, cmd)), payload))
+                return proc
+
+            with use_snapshot(snap):
+                with mock.patch.object(
+                    rust_audit,
+                    "run_ex_guard_audit_batch",
+                    wraps=rust_audit.run_ex_guard_audit_batch,
+                ) as batch_spy, mock.patch.object(
+                    subprocess, "run", side_effect=_spying_run
+                ):
+                    rust_audit.prewarm_snapshot_snippets(
+                        snap, [b.body for b in lesson_blocks]
+                    )
+
+                    safety_errors: list[str] = []
+                    verifier_errors: list[str] = []
+                    async_errors: list[str] = []
+                    builder_errors: list[str] = []
+                    issuer_errors: list[str] = []
+                    zeroize_errors: list[str] = []
+                    md_errors: list[str] = []
+
+                    security_checks.verify_unsafe_code_governance(root, safety_errors)
+                    security_checks.verify_verifier_sealing_and_secret_derives(
+                        root, verifier_errors
+                    )
+                    for rs_file in snap.rs_files:
+                        security_checks.verify_blocking_in_async_guardrails(
+                            snap.read_text(rs_file),
+                            rs_file.relative_to(root).as_posix(),
+                            async_errors,
+                            skip_cfg_test=True,
+                        )
+                    security_checks.verify_no_option_unwrap_or_default_in_typestate_builders(
+                        root, builder_errors, lesson_files=[lesson_md]
+                    )
+                    security_checks.verify_token_issuer_secret_string_returns(
+                        root, issuer_errors
+                    )
+                    security_checks.verify_invariant_secret_zeroize_guard(
+                        root, zeroize_errors
+                    )
+                    markdown_checks.verify_lesson_code_block_governance(
+                        lesson_md, lesson_text, lesson_blocks, root, md_errors
+                    )
+
+                    # Every ex-guard-audit spawn went through run_ex_guard_audit_batch (--batch-stdin).
+                    self.assertEqual(len(audit_invocations), batch_spy.call_count)
+                    self.assertEqual(
+                        batch_spy.call_count,
+                        2,
+                        f"Expected 1 batch for .rs files + 1 batch for prewarmed snippets, got {batch_spy.call_count}",
+                    )
+                    for cmd, payload in audit_invocations:
+                        self.assertEqual(cmd[1:], ["--batch-stdin"])
+                        results = payload.get("results", [])
+                        parse_calls = payload.get("parse_calls")
+                        self.assertIsInstance(parse_calls, int)
+                        self.assertLessEqual(
+                            parse_calls,
+                            len(results),
+                            f"Each source must be parsed at most once: parse_calls={parse_calls}, files={len(results)}",
+                        )
+
+            # Confirm all 7 audit passes produced their expected findings from the unified batch.
+            self.assertTrue(any("unsafe_mod.rs:2" in e for e in safety_errors), safety_errors)
+            self.assertTrue(any("OpenAuthVerifier" in e for e in verifier_errors), verifier_errors)
+            self.assertTrue(any("bad_io" in e for e in async_errors), async_errors)
+            self.assertTrue(any("ReqBuilder" in e for e in builder_errors), builder_errors)
+            self.assertTrue(any("issue_session_token" in e for e in issuer_errors), issuer_errors)
+            self.assertTrue(any("OutboundNonce" in e for e in zeroize_errors), zeroize_errors)
+            self.assertTrue(any("missing" in e or "// SAFETY:" in e for e in md_errors), md_errors)
 
 
 if __name__ == "__main__":
