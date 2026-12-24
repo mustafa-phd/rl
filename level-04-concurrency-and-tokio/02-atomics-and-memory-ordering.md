@@ -95,68 +95,69 @@ READY.store(true, Release) ═══ Synchronizes-With ════════�
 
 ## حلقات المقارنة والاستبدال (`compare_exchange` و `compare_exchange_weak`)
 
-دوال `fetch_add` تكفي للزيادة غير المشروطة، لكن أي تحديث مشروط (مثل «زد العدّاد فقط إن كان أصغر من السقف `cap`») يتطلب حلقة **CAS (Compare-And-Swap)**: تقرأ القيمة الحالية، تحسب القيمة الجديدة، ثم تطلب من المعالج استبدالها ذرّيًا فقط إذا لم يغيّرها خيط آخر في الأثناء.
+دوال `fetch_add` و `fetch_sub` تكفي للتحديث غير المشروط، لكن أي تحديث مشروط (مثل «اخصم تكلفة `cost` من الميزانية المتبقية فقط إن كان الرصيد كافيًا دون التفاف سالب») يتطلب حلقة **CAS (Compare-And-Swap)**: تقرأ القيمة الحالية، تتحقق من الشرط وتحسب القيمة الجديدة، ثم تطلب من المعالج استبدالها ذرّيًا فقط إذا لم يغيّرها خيط آخر في الأثناء.
 
 ```rust
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 
-fn try_increment_capped(counter: &AtomicUsize, cap: usize) -> Option<usize> {
-    let mut current = counter.load(Ordering::Acquire);
+fn try_reserve_budget(remaining: &AtomicU64, cost: u64) -> Option<u64> {
+    let mut current = remaining.load(Ordering::Acquire);
     loop {
-        if current >= cap {
-            return None;
-        }
+        let next = current.checked_sub(cost)?;
         // compare_exchange_weak أسرع داخل الحلقات على معماريات LL/SC مثل ARM64
-        match counter.compare_exchange_weak(
+        match remaining.compare_exchange_weak(
             current,
-            current + 1,
+            next,
             Ordering::AcqRel,  // ترتيب النجاح (قراءة + كتابة)
             Ordering::Acquire, // ترتيب الفشل (قراءة فقط للقيمة المُلاحظة)
         ) {
-            Ok(_) => return Some(current + 1),
+            Ok(_) => return Some(next),
             Err(observed) => current = observed,
         }
     }
 }
 
 fn main() {
-    // 1) حلقة compare_exchange_weak لعدّاد بسقف محدد تحت التزاحم
-    let counter = Arc::new(AtomicUsize::new(0));
+    // 1) حلقة compare_exchange_weak لحجز ميزانية ذرّيًا تحت التزاحم
+    let budget = Arc::new(AtomicU64::new(100));
     let claimed_once = Arc::new(AtomicBool::new(false));
     let mut handles = Vec::new();
 
     for _ in 0..4 {
-        let c = Arc::clone(&counter);
+        let b = Arc::clone(&budget);
         let flag = Arc::clone(&claimed_once);
         handles.push(thread::spawn(move || {
             // 2) محاولة وحيدة بدون حلقة: نستخدم compare_exchange القوي لتفادي الفشل الزائف
             let won_init = flag
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok();
-            let mut local_wins = 0usize;
-            while try_increment_capped(&c, 40).is_some() {
-                local_wins += 1;
+            let mut local_reservations = 0usize;
+            while try_reserve_budget(&b, 15).is_some() {
+                local_reservations += 1;
             }
-            (won_init, local_wins)
+            (won_init, local_reservations)
         }));
     }
 
     let mut init_winners = 0usize;
-    let mut total_increments = 0usize;
+    let mut total_reservations = 0usize;
     for h in handles {
-        let (won, inc) = h.join().unwrap();
+        let (won, reserved) = h.join().unwrap();
         if won {
             init_winners += 1;
         }
-        total_increments += inc;
+        total_reservations += reserved;
     }
 
     assert_eq!(init_winners, 1);
-    assert_eq!(total_increments, 40);
-    assert_eq!(counter.load(Ordering::Acquire), 40);
-    println!("init_winners={init_winners}, total_increments={total_increments}");
+    assert_eq!(total_reservations, 6);
+    assert_eq!(budget.load(Ordering::Acquire), 10);
+    println!(
+        "init_winners={init_winners}, total_reservations={total_reservations}, remaining={}",
+        budget.load(Ordering::Acquire)
+    );
 }
 ```
 
