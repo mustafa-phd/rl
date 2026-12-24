@@ -267,24 +267,36 @@ println!("consumed={} | remaining={}", taken.len(), cq.len());
 
 ## تحدي
 
-أضف إلى `CgroupV2` دالة `release(&mut self, kb: u64)` باستخدام `saturating_sub` لتحرير الذاكرة دون Underflow، وتحقق في `main` أن التحرير يسمح بقبول طلب كان مرفوضًا.
+أضف إلى `CgroupV2` دالة `release(&mut self, kb: u64)` باستخدام `saturating_sub` لتحرير الذاكرة دون Underflow، وتحقّق أن التحرير يسمح بقبول طلب كان مرفوضًا.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct CgroupV2 { mem_max_kb: u64, mem_used_kb: u64 }
+struct CgroupV2 {
+    mem_max_kb: u64,
+    mem_used_kb: u64,
+}
+
 impl CgroupV2 {
     fn try_alloc(&mut self, kb: u64) -> Result<(), &'static str> {
-        if self.mem_used_kb.checked_add(kb).map_or(true, |t| t > self.mem_max_kb) { return Err("ENOMEM"); }
-        self.mem_used_kb += kb; Ok(())
+        if self.mem_used_kb.checked_add(kb).is_none_or(|t| t > self.mem_max_kb) {
+            return Err("ENOMEM");
+        }
+        self.mem_used_kb += kb;
+        Ok(())
     }
-    fn release(&mut self, kb: u64) { self.mem_used_kb = self.mem_used_kb.saturating_sub(kb); }
+
+    fn release(&mut self, kb: u64) {
+        self.mem_used_kb = self.mem_used_kb.saturating_sub(kb);
+    }
 }
-fn main() {
-    let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
-    assert!(cg.try_alloc(30).is_err()); cg.release(50); assert!(cg.try_alloc(30).is_ok());
-    println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb); // cgroup v2 release verified: used=60KB
-}
+
+let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
+assert!(cg.try_alloc(30).is_err());
+cg.release(50);
+assert!(cg.try_alloc(30).is_ok());
+println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
+// cgroup v2 release verified: used=60KB
 ```
 </details>
 

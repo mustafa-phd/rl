@@ -13,9 +13,26 @@
 - **`BufReader::new(&input[..])`:** `input` نوعه `&[u8; N]` (مرجع مصفوفة ثابتة لا يطبّق `Read` مباشرةً)، بينما الشريحة **`&[u8]`** تطبّق `Read`؛ اللاحقة `[..]` تحوّله إلى شريحة `&[u8]` جاهزة للاختبار في الذاكرة.
 - **`let line = line?;` و `writeln!(writer, "{line}")?;`:** المكرّر `reader.lines()` يُنتج `io::Result<String>` لكل سطر (لأن قراءة I/O قد تفشل بأي لحظة)؛ يُفكّ `?` القيمة أو يُعيد الخطأ، وتعمل `writeln!` مع أي نوع يطبّق `std::io::Write`.
 
-## مثال عملي (1): معالجة تدفق عبر `BufRead` و `Write`
+## مثال عملي (1): تصفية تدفق عبر `BufRead` و `Write`
 
-تعمل الدالة نفسها مع ملف حقيقي أو `stdin` أو شريحة بايتات في الذاكرة (`&input[..]`) دون تعديل سطر واحد:
+نبدأ أولًا بخطوة مركّزة تقرأ شريحة بايتات في الذاكرة (`&input[..]`) سطرًا بسطر عبر `BufReader` دون فتح أي ملف حقيقي، لنرى كيف يحوّل `BufRead` أي مصدر بايتات إلى تدفق أسطر قابل للاختبار:
+
+```rust
+use std::io::{BufRead, BufReader};
+
+let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
+let reader = BufReader::new(&input[..]);
+let mut matched = 0usize;
+for line in reader.lines() {
+    if line.expect("سطر UTF-8 صالح").contains("ERROR") {
+        matched += 1;
+    }
+}
+assert_eq!(matched, 2);
+println!("matched={matched}"); // matched=2
+```
+
+الآن نُعمّم الفكرة نفسها داخل دالة عامة `filter_lines<R: BufRead, W: Write>` تستخدم `io::Result<usize>` و `?` وتفرّغ الكاتب بـ `writer.flush()?`، فتعمل الشيفرة نفسها مع ملف حقيقي أو `stdin` أو `Vec<u8>` في الذاكرة دون تعديل سطر واحد:
 
 ```rust
 use std::io::{self, BufRead, BufReader, BufWriter, Write};

@@ -736,11 +736,11 @@ def classify_block(block: CodeBlock) -> Tuple[str, str]:
       - compile_mode: 'bin' | 'test' | 'nostd_lib'
     """
     tokens = block.info_tokens
-    code_no_comments = strip_line_comments(block.body)
+    masked_code = _mask_rust_strings_and_comments(block.body)
 
-    has_main = bool(re.search(r"\bfn\s+main\s*\(", code_no_comments))
-    has_test = bool(re.search(r"#\[\s*test\s*\]", code_no_comments))
-    is_nostd = bool(ACTIVE_NO_STD_RE.search(code_no_comments))
+    has_main = bool(re.search(r"\bfn\s+main\s*\(", masked_code))
+    has_test = bool(re.search(r"#\[\s*test\s*\]", masked_code))
+    is_nostd = bool(ACTIVE_NO_STD_RE.search(masked_code))
 
     if has_test and not has_main:
         compile_mode = "test"

@@ -314,7 +314,7 @@ println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99));
 
 ## تحدي
 
-اكتب `ct_swap(cond: bool, a: &mut u64, b: &mut u64)` تُبدّل `a` و `b` عند `true` وتتركهما عند `false` **بلا `if`** عبر القناع البتّي و `XOR`، واختبر الحالتين في `main`.
+اكتب `ct_swap(cond: bool, a: &mut u64, b: &mut u64)` تُبدّل `a` و `b` عند `true` وتتركهما عند `false` **بلا `if`** عبر القناع البتّي و `XOR`، واختبر الحالتين.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -322,14 +322,16 @@ println!("{} | {}", ct_select(true, 10, 99), ct_select(false, 10, 99));
 ```rust
 fn ct_swap(cond: bool, a: &mut u64, b: &mut u64) {
     let diff = (*a ^ *b) & 0u64.wrapping_sub(std::hint::black_box(cond as u64));
-    *a ^= diff; *b ^= diff;
+    *a ^= diff;
+    *b ^= diff;
 }
-fn main() {
-    let (mut x, mut y) = (11, 22);
-    ct_swap(false, &mut x, &mut y); assert_eq!((x, y), (11, 22));
-    ct_swap(true, &mut x, &mut y);  assert_eq!((x, y), (22, 11));
-    println!("ct_swap verified"); // ct_swap verified
-}
+
+let (mut x, mut y) = (11, 22);
+ct_swap(false, &mut x, &mut y);
+assert_eq!((x, y), (11, 22));
+ct_swap(true, &mut x, &mut y);
+assert_eq!((x, y), (22, 11));
+println!("ct_swap verified"); // ct_swap verified
 ```
 
 > **تنبيه إنتاجي (`ct_swap`):** القناع اليدوي مع `std::hint::black_box` تعليمي فقط لأن LLVM قد يُعيد توليد فروع شرطية؛ راجع [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md)، وفي الإنتاج اعتمد `subtle::Choice` و`ConditionallySelectable::conditional_swap` ([`hardening.rs`](../examples/level-11-security/src/hardening.rs)).

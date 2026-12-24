@@ -3555,24 +3555,112 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # With default ratchet (rel_path has baseline 1), CLI passes.
-            rc_ratcheted = verify_course.main(
-                ["--root", str(root), "--skip-compile", "--no-check-starter-fail"]
-            )
-            self.assertEqual(rc_ratcheted, 0)
+            # With a simulated ratchet entry (rel_path baseline 1), CLI passes.
+            with mock.patch.dict(
+                verify_course.CURRICULUM_PEDAGOGY_RATCHET, {rel_path: 1}, clear=True
+            ):
+                rc_ratcheted = verify_course.main(
+                    ["--root", str(root), "--skip-compile", "--no-check-starter-fail"]
+                )
+                self.assertEqual(rc_ratcheted, 0)
 
-            # With --strict-pedagogy-all, CLI fails on the ratcheted violation and leaves file intact.
-            rc_strict = verify_course.main(
-                [
-                    "--root",
-                    str(root),
-                    "--skip-compile",
-                    "--no-check-starter-fail",
-                    "--strict-pedagogy-all",
-                ]
+                # With --strict-pedagogy-all, CLI fails on the ratcheted violation and leaves file intact.
+                rc_strict = verify_course.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--skip-compile",
+                        "--no-check-starter-fail",
+                        "--strict-pedagogy-all",
+                    ]
+                )
+                self.assertEqual(rc_strict, 1)
+                self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
+
+    def test_curriculum_pedagogy_ratchet_is_empty_and_all_77_lessons_pass_strict(self) -> None:
+        self.assertEqual(verify_course.CURRICULUM_PEDAGOGY_RATCHET, {})
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        lessons = sorted(
+            p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"
+        )
+        self.assertEqual(len(lessons), 77)
+        errors: list[str] = []
+        for lesson in lessons:
+            text = lesson.read_text(encoding="utf-8")
+            verify_course.verify_curriculum_pedagogy(
+                lesson, text, repo_root, errors, strict_all=True
             )
-            self.assertEqual(rc_strict, 1)
-            self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
+        self.assertEqual(errors, [])
+
+    def test_classify_block_ignores_markers_in_block_comments_and_strings(self) -> None:
+        dummy_path = pathlib.Path("level-07-unsafe-ffi-and-miri/03-c-ffi-and-abi.md")
+
+        def make_block(body: str, info: str = "rust") -> verify_course.CodeBlock:
+            return verify_course.CodeBlock(
+                file_path=dummy_path,
+                line_no=1,
+                info=info,
+                info_tokens=tuple(verify_course.parse_fence_info_tokens(info)),
+                body=body,
+            )
+
+        # `fn main(` inside block comments or strings must NOT suppress test / nostd_lib modes.
+        self.assertEqual(
+            verify_course.classify_block(
+                make_block("/* fn main() {} */\n#[test]\nfn ok() {}\n")
+            ),
+            ("positive", "test"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(
+                make_block('#[test]\nfn ok() { let _s = "fn main() {}"; }\n')
+            ),
+            ("positive", "test"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(
+                make_block("/* fn main() {} */\n#![no_std]\npub fn ok() {}\n")
+            ),
+            ("positive_norun", "nostd_lib"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(
+                make_block('#![no_std]\npub fn ok() -> &\'static str { r#"fn main() {}"# }\n')
+            ),
+            ("positive_norun", "nostd_lib"),
+        )
+
+        # `#[test]` and `#![no_std]` inside block comments or strings must be ignored.
+        self.assertEqual(
+            verify_course.classify_block(make_block("/* #[test] */\nlet x = 1;\n")),
+            ("positive", "bin"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(make_block('let s = "#[test]";\nassert!(!s.is_empty());\n')),
+            ("positive", "bin"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(make_block("/*\n#![no_std]\n*/\nlet x = 1;\n")),
+            ("positive", "bin"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(make_block('let s = "\n#![no_std]\n";\nassert!(!s.is_empty());\n')),
+            ("positive", "bin"),
+        )
+
+        # Genuine `fn main()`, `#[test]`, and `#![no_std]` blocks are classified accurately.
+        self.assertEqual(
+            verify_course.classify_block(make_block("fn main() { let _ = 1; }\n")),
+            ("positive", "bin"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(make_block("#[test]\nfn real_test() { assert_eq!(1, 1); }\n")),
+            ("positive", "test"),
+        )
+        self.assertEqual(
+            verify_course.classify_block(make_block("#![no_std]\npub fn real_nostd() {}\n")),
+            ("positive_norun", "nostd_lib"),
+        )
 
     def test_l10_l12_bans_typestate_lint_allow_pragma_in_rust_blocks_only(self) -> None:
         for rel_path in (

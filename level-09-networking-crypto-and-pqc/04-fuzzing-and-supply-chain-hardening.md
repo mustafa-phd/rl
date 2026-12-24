@@ -284,16 +284,14 @@ sha256sum target/x86_64-unknown-linux-gnu/release/my_app
 
 #### هدف `cargo-afl` بالوضع المستمر (`Persistent Mode`) ومتى تختار `cargo-fuzz` مقابل `cargo-afl`؟
 
-يلفّ الماكرو **`afl::fuzz!`** حلقة `__AFL_LOOP` تلقائيًا في الوضع المستمر (**Persistent Mode**)، فيختبر آلاف المدخلات داخل العملية نفسها دون كلفة `fork()` متكررة، ويعمل على **Rust المستقر (`rustc 1.100.1+`)**:
+يلفّ الماكرو **`afl::fuzz!`** حلقة `__AFL_LOOP` تلقائيًا في الوضع المستمر (**Persistent Mode**)، فيضخّ AFL++ آلاف المدخلات عبر ذاكرة مشتركة داخل العملية نفسها دون كلفة `fork()` متكررة، ويعمل مباشرةً على **Rust المستقر (`rustc 1.100.1+`)**:
 
 ```rust
 // [أداة: يتطلب cargo-afl وحزمة afl — هدف وضع مستمر (Persistent Mode) على Rust المستقر]
-fn main() {
-    // يضخ AFL++ المدخلات عبر ذاكرة مشتركة داخل __AFL_LOOP دون تشغيل عملية جديدة لكل عينة
-    afl::fuzz!(|data: &[u8]| {
-        let _ = my_crate::parse_tlv_fast(data);
-    });
-}
+// يضخ AFL++ المدخلات عبر ذاكرة مشتركة داخل __AFL_LOOP دون تشغيل عملية جديدة لكل عينة
+afl::fuzz!(|data: &[u8]| {
+    let _ = my_crate::parse_tlv_fast(data);
+});
 ```
 
 | المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
