@@ -21,7 +21,8 @@ use level_05_web_db::grpc_web::{
 };
 use level_05_web_db::rest_patterns::{
     CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, IdempotencyStore, KeysetCursor,
-    MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, enforce_if_match, is_not_modified,
+    MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, TimelineEvent, enforce_if_match,
+    is_not_modified, paginate_keyset,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::JwtError;
@@ -422,14 +423,14 @@ fn assert_request_batch_loader_hit_first_zero_clone_budget() {
     });
 
     // Warm up the request cache with both present and absent (negative-cached) keys.
-    let initial = loader.load_many_refs(&[1, 2, 3, 4, 99]);
+    let initial = loader.load_many_refs(&[1, 2, 3, 4, 99]).unwrap();
     assert_eq!(initial.len(), 5);
     assert_eq!(loader.batch_calls(), 1);
 
     // 100%-hit lookup on non-Clone values: zero miss-tracking allocations, zero value clones,
     // only 1 allocation for the returned Vec<Option<&NonCloneEntity>>.
     let hit_keys = [1, 2, 1, 3, 99, 4, 2, 1];
-    let (hits, hit_delta) = measure_allocs(|| loader.load_many_refs(&hit_keys));
+    let (hits, hit_delta) = measure_allocs(|| loader.load_many_refs(&hit_keys).unwrap());
     assert_eq!(hits.len(), hit_keys.len());
     assert_eq!(hits[0].map(|e| e.label.as_str()), Some("Alice"));
     assert_eq!(hits[4], None);
@@ -445,7 +446,7 @@ fn assert_request_batch_loader_hit_first_zero_clone_budget() {
     );
 
     // Empty slice lookup performs zero allocations.
-    let (empty, empty_delta) = measure_allocs(|| loader.load_many_refs(&[]));
+    let (empty, empty_delta) = measure_allocs(|| loader.load_many_refs(&[]).unwrap());
     assert!(empty.is_empty());
     assert_eq!(empty_delta, AllocDelta::ZERO);
 }
@@ -632,6 +633,26 @@ fn assert_etag_cursor_and_api_key_zero_allocs() {
         oversized_delta,
         AllocDelta::ZERO,
         "oversized KeysetCursor::decode must reject with zero heap allocations: {oversized_delta:?}"
+    );
+
+    // Zero-clone paginate_keyset: returning borrowed &TimelineEvent allocates only the page Vec
+    // (1 allocation when no next_cursor is needed) with zero TimelineEvent.title String clones.
+    let events: Vec<TimelineEvent> = (0..5u64)
+        .rev()
+        .map(|i| TimelineEvent {
+            id: i + 1,
+            created_at_unix: 1_750_000_000 + i,
+            title: format!("event-title-payload-{i}"),
+        })
+        .collect();
+    let (page, page_delta) = measure_allocs(|| paginate_keyset(&events, None, 5));
+    let page = page.expect("valid keyset page");
+    assert_eq!(page.items.len(), 5);
+    assert!(page.next_cursor.is_none());
+    assert!(std::ptr::eq(page.items[0], &events[0]));
+    assert_eq!(
+        page_delta.allocs, 1,
+        "paginate_keyset on final page must allocate only the Vec<&TimelineEvent> without cloning titles: {page_delta:?}"
     );
 
     let raw_key = "sk_live_k01_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

@@ -28,27 +28,41 @@ println!("sort direction => {}", parse_sort_dir("desc").unwrap());
 
 نطبّق مبدأ الفصل بالأنواع على أربعة سطوح هجوم متتالية: معرّفات `SQL` في `ORDER BY`، احتواء مسارات الأرشيف ضد `Zip Slip`، فحص `Magic Bytes`، والترميز السياقي داخل `<script>`.
 
-### 1) قائمة بيضاء `enum` لمعرّفات `ORDER BY` ضد `SQLi`
+### 1) قائمة بيضاء `enum` لمعرّفات `ORDER BY` ضد `SQLi` بصفر تخصيص (`const fn`)
 
-لأن معاملات الاستعلام المربوطة (`$1`) في `SQL` تصلح للقيم فقط ولا تصلح لأسماء الأعمدة والجداول، نُحوّل مدخل المستخدم إلى `enum` مغلق (`SortColumn`) يُعيد أسماء أعمدة ثابتة حصرًا:
+لأن معاملات الاستعلام المربوطة (`$1`) في `SQL` تصلح للقيم فقط ولا تصلح لأسماء الأعمدة والاتجاه، نُحوّل مدخل المستخدم إلى نوعين مغلقين (`SortField` و **`SortDir`**) ونطابق أزواجهما داخل **`const fn`** تُعيد نصًا ثابتًا `&'static str` وقت الترجمة دون أي تخصيص على الكومة (`format!`) — وهو النمط المطبّق في `OrderByClause::to_sql` ضمن [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs):
 
 ```rust
 #[derive(Clone, Copy)]
-enum SortColumn { CreatedAt, Price }
+enum SortField { CreatedAt, Price }
 
-impl SortColumn {
-    fn from_user(raw: &str) -> Result<Self, &'static str> {
-        match raw { "created_at" => Ok(Self::CreatedAt), "price" => Ok(Self::Price), _ => Err("invalid col") }
+#[derive(Clone, Copy)]
+enum SortDir { Asc, Desc }
+
+#[derive(Clone, Copy)]
+struct SortSpec { field: SortField, dir: SortDir }
+
+impl SortSpec {
+    fn from_user(field: &str, dir: &str) -> Result<Self, &'static str> {
+        let field = match field { "created_at" => SortField::CreatedAt, "price" => SortField::Price, _ => return Err("invalid col") };
+        let dir = match dir { "asc" => SortDir::Asc, "desc" => SortDir::Desc, _ => return Err("invalid dir") };
+        Ok(Self { field, dir })
     }
-    fn as_sql_ident(self) -> &'static str {
-        match self { Self::CreatedAt => "created_at", Self::Price => "price" }
+    const fn as_sql_clause(self) -> &'static str {
+        match (self.field, self.dir) {
+            (SortField::CreatedAt, SortDir::Asc) => "ORDER BY created_at ASC",
+            (SortField::CreatedAt, SortDir::Desc) => "ORDER BY created_at DESC",
+            (SortField::Price, SortDir::Asc) => "ORDER BY price ASC",
+            (SortField::Price, SortDir::Desc) => "ORDER BY price DESC",
+        }
     }
 }
 
-assert_eq!(SortColumn::from_user("price").unwrap().as_sql_ident(), "price");
-assert!(SortColumn::from_user("price; DROP TABLE users--").is_err());
-println!("SQL enum ident => {}", SortColumn::from_user("price").unwrap().as_sql_ident());
-// SQL enum ident => price
+const DEFAULT_SORT: &str = SortSpec { field: SortField::Price, dir: SortDir::Desc }.as_sql_clause();
+assert_eq!(SortSpec::from_user("price", "desc").unwrap().as_sql_clause(), DEFAULT_SORT);
+assert!(SortSpec::from_user("price; DROP TABLE users--", "asc").is_err());
+println!("SQL enum clause => {DEFAULT_SORT}");
+// SQL enum clause => ORDER BY price DESC
 ```
 
 ### 2) احتواء المسارات ضد `Path Traversal` و`Zip Slip`

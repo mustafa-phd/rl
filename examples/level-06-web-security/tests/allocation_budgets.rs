@@ -11,7 +11,8 @@ use level_06_web_security::csrf::{
     validate_origin_or_referer, verify_fetch_metadata_or_origin,
 };
 use level_06_web_security::injection::{
-    ImageFormat, InjectionError, escape_html, validate_image_upload,
+    ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection, escape_html,
+    validate_image_upload,
 };
 use level_06_web_security::modern_auth::{
     AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, RememberMeStore, StoredPasskey,
@@ -617,6 +618,24 @@ fn assert_remember_me_store_zero_alloc_hot_paths() {
 }
 
 fn assert_injection_and_csv_zero_allocs() {
+    const CONST_ORDER: &str = OrderByClause {
+        column: SortColumn::CreatedAt,
+        direction: SortDirection::Desc,
+    }
+    .to_sql();
+    assert_eq!(CONST_ORDER, "ORDER BY created_at DESC");
+
+    let (parsed_order, order_delta) = measure_allocs(|| {
+        let clause = OrderByClause::parse("invoice_total", "asc").unwrap();
+        clause.to_sql()
+    });
+    assert_eq!(parsed_order, "ORDER BY invoice_total ASC");
+    assert_eq!(
+        order_delta,
+        AllocDelta::ZERO,
+        "OrderByClause::parse + const fn to_sql must perform zero heap allocations: {order_delta:?}"
+    );
+
     let clean_html = "Hello, Rust 2024 security readers! 12345";
     let (html_out, html_delta) = measure_allocs(|| escape_html(clean_html));
     assert!(matches!(html_out, Cow::Borrowed(s) if s == clean_html));

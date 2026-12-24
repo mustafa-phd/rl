@@ -16,6 +16,7 @@ use tower::ServiceExt as _;
 
 #[tokio::test]
 async fn public_app_state_new_uses_system_clock_with_health_and_me() {
+    let signing_key = Hs256Key::new([0x3C; 32]);
     let state = Arc::new(AppState::new(
         LibsqlStore::open_in_memory().await.unwrap(),
         Hs256Key::new([0x3C; 32]),
@@ -54,14 +55,14 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
     // رمز JWT صالح نسبةً لساعة النظام الحقيقية -> 200 OK.
     let valid_claims = JwtClaims {
         sub: "external-user-1".to_string(),
-        iss: state.auth_issuer.clone(),
-        aud: Audience::Single(state.auth_audience.clone()),
+        iss: state.auth_issuer().to_string(),
+        aud: Audience::Single(state.auth_audience().to_string()),
         jti: Some("jti-public-valid".to_string()),
         iat: Some(observed_now.saturating_sub(30)),
         exp: observed_now.saturating_add(300),
         nbf: Some(observed_now.saturating_sub(30)),
     };
-    let valid_token = sign_jwt_hs256(&state.auth_key, &valid_claims).unwrap();
+    let valid_token = sign_jwt_hs256(&signing_key, &valid_claims).unwrap();
 
     let me_ok = app
         .clone()
@@ -98,7 +99,7 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
         nbf: Some(observed_now.saturating_sub(600)),
         ..valid_claims
     };
-    let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
+    let expired_token = sign_jwt_hs256(&signing_key, &expired_claims).unwrap();
 
     let me_expired = app
         .oneshot(
@@ -118,6 +119,7 @@ async fn public_app_state_new_uses_system_clock_with_health_and_me() {
 
 #[tokio::test]
 async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
+    let signing_key = Hs256Key::new([0x4D; 32]);
     let state = Arc::new(AppState::with_fixed_clock(
         LibsqlStore::open_in_memory().await.unwrap(),
         Hs256Key::new([0x4D; 32]),
@@ -143,14 +145,14 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
 
     let claims = JwtClaims {
         sub: "fixed-user-7".to_string(),
-        iss: state.auth_issuer.clone(),
-        aud: Audience::Single(state.auth_audience.clone()),
+        iss: state.auth_issuer().to_string(),
+        aud: Audience::Single(state.auth_audience().to_string()),
         jti: Some("jti-fixed-1".to_string()),
         iat: Some(DEFAULT_AUTH_NOW_UNIX - 20),
         exp: DEFAULT_AUTH_NOW_UNIX + 120,
         nbf: Some(DEFAULT_AUTH_NOW_UNIX - 20),
     };
-    let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+    let token = sign_jwt_hs256(&signing_key, &claims).unwrap();
 
     // مقبول قبل انتهاء الصلاحية -> 200 OK.
     let valid_resp = app
@@ -196,6 +198,7 @@ async fn public_app_state_with_fixed_clock_enforces_deterministic_jwt_expiry() {
 
 #[tokio::test]
 async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_parts() {
+    let signing_key = Hs256Key::new([0x6E; 32]);
     let state = Arc::new(AppState::with_fixed_clock(
         LibsqlStore::open_in_memory().await.unwrap(),
         Hs256Key::new([0x6E; 32]),
@@ -207,14 +210,14 @@ async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_pa
 
     let expected_claims = JwtClaims {
         sub: "extractor-user-42".to_string(),
-        iss: state.auth_issuer.clone(),
-        aud: Audience::Single(state.auth_audience.clone()),
+        iss: state.auth_issuer().to_string(),
+        aud: Audience::Single(state.auth_audience().to_string()),
         jti: Some("jti-extractor-42".to_string()),
         iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
         exp: DEFAULT_AUTH_NOW_UNIX + 300,
         nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
     };
-    let token = sign_jwt_hs256(&state.auth_key, &expected_claims).unwrap();
+    let token = sign_jwt_hs256(&signing_key, &expected_claims).unwrap();
 
     let (mut parts, _body) = Request::builder()
         .uri("/me")
@@ -233,6 +236,7 @@ async fn authenticated_user_exposes_claims_and_into_claims_after_from_request_pa
 
 #[tokio::test]
 async fn public_post_items_enforces_bearer_auth_and_persists_verified_subject() {
+    let signing_key = Hs256Key::new([0x7F; 32]);
     let state = Arc::new(AppState::with_fixed_clock(
         LibsqlStore::open_in_memory().await.unwrap(),
         Hs256Key::new([0x7F; 32]),
@@ -276,14 +280,14 @@ async fn public_post_items_enforces_bearer_auth_and_persists_verified_subject() 
 
     let claims = JwtClaims {
         sub: "verified-principal-9".to_string(),
-        iss: state.auth_issuer.clone(),
-        aud: Audience::Single(state.auth_audience.clone()),
+        iss: state.auth_issuer().to_string(),
+        aud: Audience::Single(state.auth_audience().to_string()),
         jti: Some("jti-items-public-1".to_string()),
         iat: Some(DEFAULT_AUTH_NOW_UNIX - 10),
         exp: DEFAULT_AUTH_NOW_UNIX + 300,
         nbf: Some(DEFAULT_AUTH_NOW_UNIX - 10),
     };
-    let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+    let token = sign_jwt_hs256(&signing_key, &claims).unwrap();
 
     // 3. محاولة تمرير حقل role من العميل -> 422 Unprocessable Entity
     let forged_role = app
@@ -320,4 +324,10 @@ async fn public_post_items_enforces_bearer_auth_and_persists_verified_subject() 
         serde_json::from_slice(&created_bytes).unwrap();
     assert_eq!(created.name, "doc-1");
     assert_eq!(created.role, "verified-principal-9");
+    assert_eq!(state.db().count_items().await.unwrap(), 1);
+    assert!(
+        !state
+            .revocations()
+            .is_revoked_at("jti-items-public-1", DEFAULT_AUTH_NOW_UNIX)
+    );
 }

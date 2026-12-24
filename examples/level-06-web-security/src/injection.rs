@@ -54,7 +54,7 @@ impl SortColumn {
     }
 
     /// المعرّف الثابت الآمن للدمج في عبارة `ORDER BY`.
-    pub fn as_sql_identifier(self) -> &'static str {
+    pub const fn as_sql_identifier(self) -> &'static str {
         match self {
             Self::CreatedAt => "created_at",
             Self::UpdatedAt => "updated_at",
@@ -82,7 +82,7 @@ impl SortDirection {
         }
     }
 
-    pub fn as_sql(self) -> &'static str {
+    pub const fn as_sql(self) -> &'static str {
         match self {
             Self::Asc => "ASC",
             Self::Desc => "DESC",
@@ -105,13 +105,19 @@ impl OrderByClause {
         })
     }
 
-    /// يعيد جملة `ORDER BY <col> <dir>` آمنة تمامًا من حقن SQL.
-    pub fn to_sql(self) -> String {
-        format!(
-            "ORDER BY {} {}",
-            self.column.as_sql_identifier(),
-            self.direction.as_sql()
-        )
+    /// يعيد جملة `ORDER BY <col> <dir>` كمرجع ثابت (`&'static str`) بصفر تخصيص كومة
+    /// وقابلة للتقييم وقت الترجمة (`const fn`) وآمنة تمامًا من حقن SQL.
+    pub const fn to_sql(self) -> &'static str {
+        match (self.column, self.direction) {
+            (SortColumn::CreatedAt, SortDirection::Asc) => "ORDER BY created_at ASC",
+            (SortColumn::CreatedAt, SortDirection::Desc) => "ORDER BY created_at DESC",
+            (SortColumn::UpdatedAt, SortDirection::Asc) => "ORDER BY updated_at ASC",
+            (SortColumn::UpdatedAt, SortDirection::Desc) => "ORDER BY updated_at DESC",
+            (SortColumn::Email, SortDirection::Asc) => "ORDER BY email ASC",
+            (SortColumn::Email, SortDirection::Desc) => "ORDER BY email DESC",
+            (SortColumn::InvoiceTotal, SortDirection::Asc) => "ORDER BY invoice_total ASC",
+            (SortColumn::InvoiceTotal, SortDirection::Desc) => "ORDER BY invoice_total DESC",
+        }
     }
 }
 
@@ -628,8 +634,59 @@ mod tests {
 
     #[test]
     fn order_by_allowlist_blocks_sql_injection() {
+        const CONST_DEFAULT_ORDER: &str = OrderByClause {
+            column: SortColumn::CreatedAt,
+            direction: SortDirection::Desc,
+        }
+        .to_sql();
+        assert_eq!(CONST_DEFAULT_ORDER, "ORDER BY created_at DESC");
+
         let ok = OrderByClause::parse("created_at", "desc").unwrap();
-        assert_eq!(ok.to_sql(), "ORDER BY created_at DESC");
+        let sql: &'static str = ok.to_sql();
+        assert_eq!(sql, "ORDER BY created_at DESC");
+
+        let all_pairs = [
+            (
+                SortColumn::CreatedAt,
+                SortDirection::Asc,
+                "ORDER BY created_at ASC",
+            ),
+            (
+                SortColumn::CreatedAt,
+                SortDirection::Desc,
+                "ORDER BY created_at DESC",
+            ),
+            (
+                SortColumn::UpdatedAt,
+                SortDirection::Asc,
+                "ORDER BY updated_at ASC",
+            ),
+            (
+                SortColumn::UpdatedAt,
+                SortDirection::Desc,
+                "ORDER BY updated_at DESC",
+            ),
+            (SortColumn::Email, SortDirection::Asc, "ORDER BY email ASC"),
+            (
+                SortColumn::Email,
+                SortDirection::Desc,
+                "ORDER BY email DESC",
+            ),
+            (
+                SortColumn::InvoiceTotal,
+                SortDirection::Asc,
+                "ORDER BY invoice_total ASC",
+            ),
+            (
+                SortColumn::InvoiceTotal,
+                SortDirection::Desc,
+                "ORDER BY invoice_total DESC",
+            ),
+        ];
+        for (column, direction, expected) in all_pairs {
+            let clause = OrderByClause { column, direction };
+            assert_eq!(clause.to_sql(), expected);
+        }
 
         assert_eq!(
             OrderByClause::parse("created_at; DROP TABLE users--", "asc"),

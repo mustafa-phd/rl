@@ -137,6 +137,8 @@ enum StoreBackend {
 /// في وضع الملفات أو تحت `tokio::sync::Mutex` على اتصال `:memory:` الوحيد في وضع الذاكرة.
 pub struct LibsqlStore {
     backend: StoreBackend,
+    #[cfg(test)]
+    query_count: AtomicUsize,
 }
 
 impl LibsqlStore {
@@ -165,6 +167,8 @@ impl LibsqlStore {
     where
         F: AsyncFnOnce(&Connection) -> Result<T, LibsqlError>,
     {
+        #[cfg(test)]
+        self.query_count.fetch_add(1, Ordering::Relaxed);
         match &self.backend {
             StoreBackend::File(pool) => pool.with_conn(op).await,
             StoreBackend::InMemory(mutex) => {
@@ -172,6 +176,11 @@ impl LibsqlStore {
                 op(&conn).await
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn query_count(&self) -> usize {
+        self.query_count.load(Ordering::Relaxed)
     }
 
     async fn execute_batch_in_tx(
@@ -207,6 +216,8 @@ impl LibsqlStore {
         Self::init_schema(&conn).await?;
         Ok(Self {
             backend: StoreBackend::InMemory(Mutex::new(conn)),
+            #[cfg(test)]
+            query_count: AtomicUsize::new(0),
         })
     }
 
@@ -224,6 +235,8 @@ impl LibsqlStore {
         Self::init_schema(&conn).await?;
         Ok(Self {
             backend: StoreBackend::File(FilePool::new(db, DEFAULT_FILE_POOL_SIZE, conn)),
+            #[cfg(test)]
+            query_count: AtomicUsize::new(0),
         })
     }
 
@@ -289,6 +302,29 @@ impl LibsqlStore {
                 .await?
                 .ok_or(libsql::Error::QueryReturnedNoRows)?;
             Ok(row.get(0)?)
+        })
+        .await
+    }
+
+    /// إدراج عنصر جديد وإعادة السجل الكامل ([`Item`]) في استعلام ذرّي واحد عبر
+    /// `INSERT ... RETURNING id, name, role` دون رحلة قراءة ثانية (`get_by_id`).
+    pub async fn insert_item_returning(&self, name: &str, role: &str) -> Result<Item, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id, name, role",
+                    params![name, role],
+                )
+                .await?;
+            let row = rows
+                .next()
+                .await?
+                .ok_or(libsql::Error::QueryReturnedNoRows)?;
+            Ok(Item {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                role: row.get(2)?,
+            })
         })
         .await
     }
@@ -373,6 +409,30 @@ impl LibsqlStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn insert_item_returning_fetches_full_row_in_single_query() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        assert_eq!(store.query_count(), 0);
+
+        let inserted = store
+            .insert_item_returning("nour", "staff-engineer")
+            .await
+            .unwrap();
+        assert_eq!(store.query_count(), 1);
+        assert!(inserted.id > 0);
+        assert_eq!(inserted.name, "nour");
+        assert_eq!(inserted.role, "staff-engineer");
+
+        // خرق قيد UNIQUE يُرفض صراحةً دون إدراج صف مكرر
+        assert!(
+            store
+                .insert_item_returning("nour", "duplicate")
+                .await
+                .is_err()
+        );
+        assert_eq!(store.get_by_id(inserted.id).await.unwrap(), Some(inserted));
+    }
 
     #[tokio::test]
     async fn crud_operations_work_in_memory() {

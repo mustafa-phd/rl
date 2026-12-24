@@ -570,12 +570,13 @@ pub struct CursorPage<T> {
     pub next_cursor: Option<String>,
 }
 
-/// ينفّذ ترقيم صفحات بالمؤشر (`Keyset Pagination`) فوق قائمة مرتّبة تنازليًا بـ `(created_at_unix, id)`.
-pub fn paginate_keyset(
-    sorted_desc: &[TimelineEvent],
+/// ينفّذ ترقيم صفحات بالمؤشر (`Keyset Pagination`) فوق قائمة مرتّبة تنازليًا بـ `(created_at_unix, id)`
+/// مع إرجاع مراجع مستعارة (`&'a TimelineEvent`) بصفر استنساخ لعناصر السجل.
+pub fn paginate_keyset<'a>(
+    sorted_desc: &'a [TimelineEvent],
     after_cursor: Option<&str>,
     limit: usize,
-) -> Result<CursorPage<TimelineEvent>, RestPatternError> {
+) -> Result<CursorPage<&'a TimelineEvent>, RestPatternError> {
     let page_size = limit.clamp(1, 100);
     let after = match after_cursor {
         Some(tok) => Some(KeysetCursor::decode(tok)?),
@@ -589,7 +590,6 @@ pub fn paginate_keyset(
             Some(c) => (ev.created_at_unix, ev.id) < (c.created_at_unix, c.id),
         })
         .take(page_size + 1)
-        .cloned()
         .collect::<Vec<_>>();
 
     let has_more = filtered.len() > page_size;
@@ -1133,10 +1133,12 @@ mod tests {
             },
         ];
 
-        // الصفحة الأولى (عنصران): e5, e4
+        // الصفحة الأولى (عنصران): e5, e4 — مراجع مستعارة مباشرة دون استنساخ
         let page1 = paginate_keyset(&events, None, 2).unwrap();
         assert_eq!(page1.items.iter().map(|e| e.id).collect::<Vec<_>>(), [5, 4]);
-        let cursor = page1.next_cursor.as_deref().unwrap();
+        assert!(std::ptr::eq(page1.items[0], &events[0]));
+        assert!(std::ptr::eq(page1.items[1], &events[1]));
+        let cursor = page1.next_cursor.unwrap();
 
         // إدراج عنصر جديد في المقدمة أثناء تصفح العميل (كان سيكرّر e4 في OFFSET!)
         events.insert(
@@ -1148,9 +1150,11 @@ mod tests {
             },
         );
 
-        // الصفحة الثانية بالمؤشر المعتم تعيد e3, e2 بلا أي تكرار أو تخطّي
-        let page2 = paginate_keyset(&events, Some(cursor), 2).unwrap();
+        // الصفحة الثانية بالمؤشر المعتم تعيد e3, e2 بلا أي تكرار أو تخطّي وبصفر استنساخ
+        let page2 = paginate_keyset(&events, Some(&cursor), 2).unwrap();
         assert_eq!(page2.items.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2]);
+        assert!(std::ptr::eq(page2.items[0], &events[3]));
+        assert!(std::ptr::eq(page2.items[1], &events[4]));
         assert!(page2.next_cursor.is_none());
 
         // رفض المؤشر الفاسد

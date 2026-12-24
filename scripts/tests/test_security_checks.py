@@ -6154,6 +6154,91 @@ class TestWave3BlockingInAsyncExamplesGuardrail(unittest.TestCase):
             [e for e in real_sb_errors if "stack-buf-primitives" in e], []
         )
 
+    def test_app_state_pub_auth_key_and_order_by_format_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            web_rs = root / "examples" / "level-05-web-db" / "src" / "web.rs"
+            web_rs.parent.mkdir(parents=True, exist_ok=True)
+
+            # 1) `pub auth_key` and `pub(crate) auth_key` on `struct AppState` must fail.
+            for visibility in ("pub", "pub(crate)"):
+                bad_state = (
+                    "pub struct AppState {\n"
+                    "    db: LibsqlStore,\n"
+                    f"    {visibility} auth_key: Hs256Key,\n"
+                    "}\n"
+                )
+                errs: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    web_rs, bad_state, root, errs
+                )
+                self.assertTrue(
+                    any("pub auth_key" in e and "struct AppState" in e for e in errs),
+                    f"expected pub auth_key failure for `{visibility}`, got {errs}",
+                )
+
+            # 2) Private `auth_key` on `struct AppState` passes.
+            good_state = (
+                "pub struct AppState {\n"
+                "    db: LibsqlStore,\n"
+                "    auth_key: Hs256Key,\n"
+                "}\n"
+            )
+            ok_errs: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                web_rs, good_state, root, ok_errs
+            )
+            self.assertEqual(ok_errs, [])
+
+            # 3) `format!("ORDER BY ..."` (single-line and multiline) in security modules must fail.
+            inj_rs = root / "examples" / "level-06-web-security" / "src" / "injection.rs"
+            inj_rs.parent.mkdir(parents=True, exist_ok=True)
+            for bad_order in (
+                'pub fn to_sql(col: &str) -> String { format!("ORDER BY {} ASC", col) }\n',
+                'pub fn to_sql(col: &str) -> String {\n    format!(\n        "ORDER BY {} DESC",\n        col\n    )\n}\n',
+            ):
+                fmt_errs: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    inj_rs, bad_order, root, fmt_errs
+                )
+                self.assertTrue(
+                    any('format!("ORDER BY ..."' in e for e in fmt_errs),
+                    f"expected ORDER BY format! failure, got {fmt_errs}",
+                )
+
+            # 4) Zero-allocation `const fn to_sql -> &'static str` passes, and `#[cfg(test)]` / comments are exempt.
+            good_order = (
+                "// Do not use format!(\"ORDER BY {}\") here\n"
+                "pub const fn to_sql(desc: bool) -> &'static str {\n"
+                '    if desc { "ORDER BY id DESC" } else { "ORDER BY id ASC" }\n'
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn test_helper() {\n"
+                '        let _ = format!("ORDER BY {} ASC", "id");\n'
+                "    }\n"
+                "}\n"
+            )
+            good_order_errs: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                inj_rs, good_order, root, good_order_errs
+            )
+            self.assertEqual(good_order_errs, [])
+
+        # 5) Verify real workspace files pass the new guardrails.
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        for rel in (
+            "examples/level-05-web-db/src/web.rs",
+            "examples/level-06-web-security/src/injection.rs",
+        ):
+            target = repo_root / rel
+            real_errs: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                target, target.read_text(encoding="utf-8"), repo_root, real_errs
+            )
+            self.assertEqual(real_errs, [], f"unexpected errors on {rel}: {real_errs}")
+
 
 if __name__ == "__main__":
     unittest.main()

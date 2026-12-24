@@ -893,6 +893,58 @@ def verify_no_self_attesting_provenance_structs(
             errors.append(f"{loc}: {detail}")
 
 
+_APP_STATE_STRUCT_RE = re.compile(r"\bstruct\s+AppState\b")
+_PUB_AUTH_KEY_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+auth_key\s*:")
+_FORMAT_ORDER_BY_RE = re.compile(
+    r'\bformat!\s*\(\s*(?:r#*)?"\s*ORDER\s+BY\b',
+    re.IGNORECASE,
+)
+
+
+def verify_app_state_and_order_by_guardrails(
+    filtered_raw: str,
+    masked_code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `pub auth_key` fields on `AppState` structs and `format!(\"ORDER BY ...\")`
+    allocations in security modules outside `#[cfg(test)]`."""
+    masked_no_test = _strip_cfg_test_items(masked_code)
+
+    for struct_match in _APP_STATE_STRUCT_RE.finditer(masked_no_test):
+        open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
+        if open_brace is None:
+            continue
+        body = _extract_brace_body(masked_no_test, open_brace)
+        if body is None:
+            continue
+        if _PUB_AUTH_KEY_FIELD_RE.search(body):
+            errors.append(
+                f"{loc}: security-drift lint: `struct AppState` exposes `pub auth_key` directly; "
+                "keep signing keys private on `AppState` and expose only non-secret read-only accessors"
+            )
+
+    is_security_module = (
+        loc.startswith(
+            (
+                "examples/level-06-web-security/src/",
+                "exercises/ex-06-web-security/src/",
+            )
+        )
+        or "injection" in loc
+        or "OrderByClause" in masked_no_test
+    )
+    if is_security_module:
+        for fmt_match in _FORMAT_ORDER_BY_RE.finditer(filtered_raw):
+            start = fmt_match.start()
+            if masked_no_test[start : start + 7] == "format!":
+                errors.append(
+                    f"{loc}: security-drift lint: avoid heap-allocating `format!(\"ORDER BY ...\")` "
+                    "in security modules; return `&'static str` from a `const fn` allowlist match instead"
+                )
+                break
+
+
 def verify_rust_file_security_drift_guardrails(
     rs_file: pathlib.Path,
     text: str,
@@ -918,6 +970,7 @@ def verify_rust_file_security_drift_guardrails(
     verify_constant_time_helper_guardrails(filtered_raw, rel.as_posix(), errors)
     verify_auth_extractor_encapsulation_guardrails(filtered_raw, rel.as_posix(), errors)
     verify_session_auth_security_drift_guardrails(filtered_raw, rel.as_posix(), errors)
+    verify_app_state_and_order_by_guardrails(filtered_raw, code, rel.as_posix(), errors)
     if rel.parts and rel.parts[0] == "examples":
         verify_from_request_parts_raw_header_guardrails(
             filtered_raw, code, rel.as_posix(), errors
