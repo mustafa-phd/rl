@@ -11,11 +11,75 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::io::{self, BufRead};
 use std::path::{Component, Path, PathBuf};
 
 pub use redact_primitives::{LogLevel, redact_secrets, safe_utf8_prefix as safe_prefix};
+
+/// معاينة سطر سجل مضمونة الحجب ومقتطعة على حدّ حرف `UTF-8` صالح.
+///
+/// يمنع هذا النوع الجديد (Newtype) تمرير `&str` خام غير محجوب إلى دوال تنسيق المعاينة وقت الترجمة؛
+/// فالبناء يمرّ حتمًا عبر [`RedactedPreview::from_raw`] أو [`RedactedPreview::from_redacted`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedactedPreview<'a>(Cow<'a, str>);
+
+impl<'a> RedactedPreview<'a> {
+    /// يحجب الأسرار في `line` أولًا ثم يقتطع بادئة `UTF-8` آمنة بطول أقصاه `max_bytes`.
+    ///
+    /// يحافظ على المسار الصفري النسخ (`Cow::Borrowed`) عندما لا يحتوي السطر على أي سر.
+    pub fn from_raw(line: &'a str, max_bytes: usize) -> Self {
+        Self::from_redacted(redact_secrets(line), max_bytes)
+    }
+
+    /// يغلّف رسالة محجوبة مسبقًا (مثل `LogRecord::message`) ويقتطعها بحدّ `UTF-8` آمن.
+    pub fn from_redacted(redacted: Cow<'a, str>, max_bytes: usize) -> Self {
+        match redacted {
+            Cow::Borrowed(text) => Self(Cow::Borrowed(safe_prefix(text, max_bytes))),
+            Cow::Owned(mut owned) => {
+                let prefix_len = safe_prefix(&owned, max_bytes).len();
+                owned.truncate(prefix_len);
+                Self(Cow::Owned(owned))
+            }
+        }
+    }
+
+    /// يعيد شريحة النص المحجوبة والمقتطعة.
+    pub fn as_str(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
+impl fmt::Display for RedactedPreview<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn format_valid_line(
+    idx: usize,
+    record: &LogRecord<'_>,
+    bytes: usize,
+    chars: usize,
+    preview: &RedactedPreview<'_>,
+) -> String {
+    format!(
+        "line[{idx}] level={} service={} redacted={} bytes={bytes} chars={chars} preview=\"{preview}\"",
+        record.level.as_str(),
+        record.service,
+        record.is_redacted(),
+    )
+}
+
+fn format_malformed_line(
+    idx: usize,
+    bytes: usize,
+    chars: usize,
+    preview: &RedactedPreview<'_>,
+) -> String {
+    format!("line[{idx}] malformed bytes={bytes} chars={chars} preview=\"{preview}\"")
+}
 
 /// سجل محلَّل صفري النسخ بصيغة `LEVEL|SERVICE|MESSAGE` مع حجب الأسرار عبر `Cow<'a, str>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,24 +157,33 @@ impl ScanSummary {
         }
     }
 
-    /// يحدّث الإحصاءات لسطر واحد ويطبع معاينته الآمنة.
-    pub fn record_line(&mut self, idx: usize, line: &str, max_preview_bytes: usize) {
+    /// يحدّث الإحصاءات لسطر واحد ويكوّن سطر التقرير المنسّق بمعاينة محجوبة (`RedactedPreview`).
+    pub fn format_line_report(
+        &mut self,
+        idx: usize,
+        line: &str,
+        max_preview_bytes: usize,
+    ) -> String {
         let (bytes, chars) = text_stats(line);
         match self.record_line_silent(line) {
             Some(record) => {
-                let preview = safe_prefix(record.message.as_ref(), max_preview_bytes);
-                println!(
-                    "line[{idx}] level={} service={} redacted={} bytes={bytes} chars={chars} preview=\"{preview}\"",
-                    record.level.as_str(),
-                    record.service,
-                    record.is_redacted()
+                let preview = RedactedPreview::from_redacted(
+                    Cow::Borrowed(record.message.as_ref()),
+                    max_preview_bytes,
                 );
+                format_valid_line(idx, &record, bytes, chars, &preview)
             }
             None => {
-                let preview = safe_prefix(line, max_preview_bytes);
-                println!("line[{idx}] malformed bytes={bytes} chars={chars} preview=\"{preview}\"");
+                let preview = RedactedPreview::from_raw(line, max_preview_bytes);
+                format_malformed_line(idx, bytes, chars, &preview)
             }
         }
+    }
+
+    /// يحدّث الإحصاءات لسطر واحد ويطبع معاينته الآمنة.
+    pub fn record_line(&mut self, idx: usize, line: &str, max_preview_bytes: usize) {
+        let report = self.format_line_report(idx, line, max_preview_bytes);
+        println!("{report}");
     }
 }
 
@@ -184,4 +257,103 @@ pub fn scan_reader<R: BufRead>(mut reader: R, max_preview_bytes: usize) -> io::R
 pub fn scan_file(path: &Path, max_preview_bytes: usize) -> Result<ScanSummary, io::Error> {
     let file = fs::File::open(path)?;
     scan_reader(io::BufReader::new(file), max_preview_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacted_preview_from_raw_redacts_secrets_in_malformed_lines() {
+        let cases = [
+            (
+                "Authorization: Bearer eyJhbGci.super_secret_jwt.999",
+                "eyJhbGci.super_secret_jwt.999",
+            ),
+            (
+                "malformed api_key=sk_live_9876543210 ok=1",
+                "sk_live_9876543210",
+            ),
+            (
+                "corrupted password=hunter2_secret_pass",
+                "hunter2_secret_pass",
+            ),
+            (
+                r#"{"secret":"json_malformed_secret_42","x":1"#,
+                "json_malformed_secret_42",
+            ),
+        ];
+
+        for (raw, secret) in cases {
+            let preview = RedactedPreview::from_raw(raw, 128);
+            assert!(
+                !preview.as_str().contains(secret),
+                "raw secret `{secret}` leaked in preview: {}",
+                preview.as_str()
+            );
+            assert!(
+                preview.as_str().contains("[REDACTED]"),
+                "expected [REDACTED] marker in preview: {}",
+                preview.as_str()
+            );
+            assert_eq!(preview.to_string(), preview.as_str());
+        }
+    }
+
+    #[test]
+    fn redacted_preview_respects_multibyte_utf8_boundaries_without_panicking() {
+        let malformed_utf8 = "ع🦀 secret=top_secret_value سلام";
+        for max_bytes in 0..=malformed_utf8.len() + 4 {
+            let preview = RedactedPreview::from_raw(malformed_utf8, max_bytes);
+            assert!(preview.as_str().len() <= max_bytes);
+            assert!(!preview.as_str().contains("top_secret_value"));
+        }
+
+        let clean_utf8 = "ع🦀!";
+        assert_eq!(RedactedPreview::from_raw(clean_utf8, 0).as_str(), "");
+        assert_eq!(RedactedPreview::from_raw(clean_utf8, 1).as_str(), "");
+        assert_eq!(RedactedPreview::from_raw(clean_utf8, 2).as_str(), "ع");
+        assert_eq!(RedactedPreview::from_raw(clean_utf8, 5).as_str(), "ع");
+        assert_eq!(RedactedPreview::from_raw(clean_utf8, 6).as_str(), "ع🦀");
+        assert_eq!(RedactedPreview::from_raw(clean_utf8, 7).as_str(), "ع🦀!");
+    }
+
+    #[test]
+    fn redacted_preview_from_redacted_truncates_borrowed_and_owned() {
+        let borrowed = RedactedPreview::from_redacted(Cow::Borrowed("سلام 🦀"), 5);
+        assert_eq!(borrowed.as_str(), "سل");
+
+        let owned =
+            RedactedPreview::from_redacted(Cow::Owned(String::from("token=[REDACTED] سلام")), 16);
+        assert_eq!(owned.as_str(), "token=[REDACTED]");
+    }
+
+    #[test]
+    fn format_line_report_never_leaks_secrets_in_malformed_or_valid_branches() {
+        let mut summary = ScanSummary::default();
+
+        let malformed_bearer = "NOT_A_PIPE_LINE Authorization: Bearer tok_secret_abc123";
+        let malformed_report = summary.format_line_report(0, malformed_bearer, 96);
+        assert!(malformed_report.contains("line[0] malformed"));
+        assert!(!malformed_report.contains("tok_secret_abc123"));
+        assert!(malformed_report.contains("[REDACTED]"));
+
+        let malformed_bad_level = "BOGUS|auth-svc|api_key=k_secret_999 password=pw_secret_888";
+        let bad_level_report = summary.format_line_report(1, malformed_bad_level, 96);
+        assert!(bad_level_report.contains("line[1] malformed"));
+        assert!(!bad_level_report.contains("k_secret_999"));
+        assert!(!bad_level_report.contains("pw_secret_888"));
+        assert!(bad_level_report.contains("[REDACTED]"));
+
+        let valid_secret = "AUDIT|auth-svc|password=valid_secret_777";
+        let valid_report = summary.format_line_report(2, valid_secret, 96);
+        assert!(valid_report.contains("line[2] level=AUDIT service=auth-svc redacted=true"));
+        assert!(!valid_report.contains("valid_secret_777"));
+        assert!(valid_report.contains("[REDACTED]"));
+
+        assert_eq!(summary.line_count, 3);
+        assert_eq!(summary.valid_lines, 1);
+        assert_eq!(summary.malformed_lines, 2);
+        assert_eq!(summary.redacted_lines, 1);
+    }
 }

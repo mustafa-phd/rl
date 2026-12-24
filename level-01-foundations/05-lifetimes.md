@@ -259,25 +259,31 @@ fn main() {
 
 ## نظرة مركّزة على القيود عالية الرتبة (`HRTBs`: `for<'a>`)
 
-تخيّل دالة تنشئ `String` محليًا بداخلها وتريد تمرير مرجع له إلى دالة تحويل `transform` تُمرَّر كمعامل:
-- لو رُبطت `'a` برأس الدالة (`fn apply<'a>(...)`) فالمستدعي هو من يختار `'a` قبل دخول الدالة، فلا يمكن لـ `'a` أن تساوي عمر متغير محلي يُنشأ داخلها.
-- الحل هو التكميم الكلي على الأعمار **`for<'a>`** (تُقرأ «لكل مدة صلاحية `'a` تختارها الدالة المناداة بنفسها»)، ونكتفي هنا بالنموذج الذهني البسيط عبر **مؤشّر دالة** `for<'a> fn(&'a str) -> &'a str`:
+تخيّل دالة تنشئ `String` محليًا بداخلها وتريد تمرير مرجع له إلى إغلاق تحويل `transform` يُمرَّر كمعامل:
+- لو رُبطت `'a` برأس الدالة (`fn run_on_local<'a, F: Fn(&'a str) -> &'a str>(...)`) فالمستدعي هو من يختار `'a` قبل دخول الدالة، فلا يمكن لـ `'a` أن تساوي عمر متغير محلي يُنشأ داخلها.
+- الحل هو التكميم الكلي على الأعمار **`where F: for<'a> Fn(&'a str) -> &'a str`** (تُقرأ «لكل مدة صلاحية `'a` تختارها الدالة المناداة بنفسها»)، ما يسمح بتمرير أي إغلاق يعمل على شرائح محلية:
 
 ```rust
-// for<'a> تعني: transform تعمل مع أي مدة صلاحية 'a تختارها apply_to_local داخليًا
-fn apply_to_local(transform: for<'a> fn(&'a str) -> &'a str) -> usize {
-    let local = String::from("  principal-rust  ");
-    transform(&local).len()
+// for<'a> تعني: الإغلاق transform يعمل مع أي مدة صلاحية 'a تختارها run_on_local داخليًا
+fn run_on_local<F>(transform: F) -> usize
+where
+    F: for<'a> Fn(&'a str) -> &'a str,
+{
+    let buffer = String::from("  principal-rust  ");
+    transform(&buffer).len()
 }
 
 fn main() {
-    let trimmed_len = apply_to_local(str::trim);
+    let trimmed_len = run_on_local(|s| s.trim());
+    let prefix = "  principal-";
+    let suffix_len = run_on_local(|s| s.strip_prefix(prefix).unwrap_or(s).trim());
     assert_eq!(trimmed_len, 14);
-    println!("trimmed_len={trimmed_len}");
+    assert_eq!(suffix_len, 4);
+    println!("trimmed_len={trimmed_len}, suffix_len={suffix_len}");
 }
 ```
 
-- ملاحظة: `fn(&str) -> &str` تُختصَر تلقائيًا (Elision) إلى `for<'a> fn(&'a str) -> &'a str`؛ وللمثال القياسي الكامل مع الإغلاقات المعمّمة (`where F: for<'a> Fn(&'a str) -> &'a str`) والخطأ القريب `E0597` راجع [الدرس 2.4: المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md)، كما تبرز الصيغة الصريحة مع السمات المخصّصة مثل `for<'de> Deserialize<'de>`.
+- ملاحظة: الصيغة المختصرة `Fn(&str) -> &str` تُفكَّك تلقائيًا (Elision) إلى `for<'a> Fn(&'a str) -> &'a str`، وتبرز الصيغة الصريحة عند كتابة قيود السمات المخصّصة مثل `for<'de> Deserialize<'de>`؛ كما يتوسّع [الدرس 2.4: المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md) في الخطأ القريب `E0597` عند رفع `'a` إلى رأس الدالة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
