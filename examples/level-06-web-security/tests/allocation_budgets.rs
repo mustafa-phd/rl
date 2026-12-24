@@ -5,6 +5,7 @@ use level_06_web_security::csrf::{
     CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
     validate_origin_or_referer,
 };
+use level_06_web_security::modern_auth::OAuthMixUpGuard;
 use level_06_web_security::protocol::{
     CacheKeyPolicy, CacheKeyRequest, GraphQlPolicy, IdempotentReservationGuard, ReservationOutcome,
     WebhookError, WebhookVerifier, canonicalize_cache_key, sanitize_graphql_error,
@@ -449,6 +450,34 @@ fn assert_csrf_and_security_headers_allocation_budgets() {
     );
 }
 
+fn assert_oauth_mixup_verify_callback_zero_allocs() {
+    let mut guard = OAuthMixUpGuard::try_with_capacity(16).unwrap();
+    guard
+        .start_flow_at(
+            "state-zero-alloc",
+            "sess-zero-alloc",
+            "https://idp.example.com",
+            1_000,
+            600,
+        )
+        .unwrap();
+
+    let (res, delta) = measure_allocs(|| {
+        guard.verify_callback_at(
+            "state-zero-alloc",
+            "sess-zero-alloc",
+            Some("https://idp.example.com"),
+            1_005,
+        )
+    });
+    assert_eq!(res.as_deref(), Ok("https://idp.example.com"));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "OAuthMixUpGuard::verify_callback_at must perform zero heap allocations on success: {delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -462,4 +491,5 @@ fn protocol_allocation_budgets() {
     assert_reservation_guard_zero_key_allocs();
     assert_login_rate_limiter_zero_key_allocs();
     assert_csrf_and_security_headers_allocation_budgets();
+    assert_oauth_mixup_verify_callback_zero_allocs();
 }

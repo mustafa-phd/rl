@@ -182,7 +182,7 @@ impl OAuthMixUpGuard {
         received_iss: Option<&str>,
         now_unix: u64,
     ) -> Result<String, OAuthMixUpError> {
-        let pending = self
+        let mut pending = self
             .pending_states
             .remove_live(state, now_unix)
             .ok_or(OAuthMixUpError::UnknownState)?;
@@ -190,7 +190,7 @@ impl OAuthMixUpGuard {
             return Err(OAuthMixUpError::SessionMismatch);
         }
         Self::verify_issuer(&pending.expected_issuer, received_iss)?;
-        Ok(pending.expected_issuer.clone())
+        Ok(std::mem::take(&mut pending.expected_issuer))
     }
 
     /// يقلّم حالات `OAuth` المنتهية صلاحيتها عند اللحظة `now_unix` ويعيد عدد السجلات المُزالة.
