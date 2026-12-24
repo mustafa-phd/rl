@@ -2,7 +2,6 @@
 //! أو على القرص بوضع `WAL` و`BEGIN IMMEDIATE` باستعلامات معلَّمة (`params![]`)
 //! ومعاملات ذرّية تمنع حقن SQL (`SQL Injection`).
 
-use std::ops::Deref;
 use std::path::Path;
 use std::sync::Mutex as StdMutex;
 #[cfg(test)]
@@ -11,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use libsql::{Builder, Connection, Database, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::{Mutex, MutexGuard, Semaphore, SemaphorePermit};
+use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
 
 /// السعة القصوى الافتراضية لمجمع اتصالات الملفات (`FilePool`).
 const DEFAULT_FILE_POOL_SIZE: usize = 8;
@@ -33,10 +32,13 @@ pub enum LibsqlError {
         "cannot open an additional connection on an in-memory (:memory:) store; each :memory: connect() creates a separate empty database"
     )]
     InMemoryAdditionalConnectionUnsupported,
+    #[error("file connection pool has been closed")]
+    PoolClosed,
 }
 
 /// مجمّع اتصالات محدود لوضع الملفات يطبّق إعدادات `PRAGMA` مرة واحدة عند إنشاء كل اتصال
-/// ويعيد الاتصالات السليمة عبر حارس RAII (`PooledConnection`) مع التخلص من الاتصالات الملوّثة.
+/// ويدير الاتصالات بنطاق RAII خالٍ من الهلع (`FilePool::with_conn`) بحيث يعود الاتصال السليم
+/// للمجمّع ويُسقَط أي اتصال ملوّث أو مُلغى قبل تحرير `SemaphorePermit`.
 struct FilePool {
     db: Database,
     semaphore: Semaphore,
@@ -59,12 +61,15 @@ impl FilePool {
         }
     }
 
-    async fn acquire(&self) -> Result<PooledConnection<'_>, LibsqlError> {
-        let permit = self
+    async fn with_conn<T, F>(&self, op: F) -> Result<T, LibsqlError>
+    where
+        F: AsyncFnOnce(&Connection) -> Result<T, LibsqlError>,
+    {
+        let _permit: SemaphorePermit<'_> = self
             .semaphore
             .acquire()
             .await
-            .expect("FilePool semaphore is never closed while borrowed");
+            .map_err(|_| LibsqlError::PoolClosed)?;
 
         let reused = self
             .idle
@@ -83,12 +88,13 @@ impl FilePool {
             }
         };
 
-        Ok(PooledConnection {
-            pool: self,
-            conn: Some(conn),
-            dirty: false,
-            _permit: permit,
-        })
+        let result = op(&conn).await;
+        if result.is_ok() && conn.is_autocommit() {
+            self.return_connection(conn);
+        }
+        // عند الفشل أو بقاء معاملة مفتوحة أو الهلع أو إلغاء المهمة:
+        // يُسقَط `conn` قبل `_permit` (بترتيب الإعلان العكسي) قبل تحرير خانة السيمافور.
+        result
     }
 
     async fn open_unpooled_connection(&self) -> Result<Connection, LibsqlError> {
@@ -118,37 +124,6 @@ impl FilePool {
     }
 }
 
-/// حارس RAII يعيد الاتصال السليم إلى `FilePool` عند الإسقاط، ويتخلص من أي اتصال فشل أو أُسقط
-/// أثناء معاملة مفتوحة حتى لا يعود للمجمّع بحالة ملوّثة.
-struct PooledConnection<'a> {
-    pool: &'a FilePool,
-    conn: Option<Connection>,
-    dirty: bool,
-    _permit: SemaphorePermit<'a>,
-}
-
-impl Deref for PooledConnection<'_> {
-    type Target = Connection;
-
-    fn deref(&self) -> &Self::Target {
-        self.conn
-            .as_ref()
-            .expect("PooledConnection holds a live connection until Drop")
-    }
-}
-
-impl Drop for PooledConnection<'_> {
-    fn drop(&mut self) {
-        if !self.dirty
-            && let Some(conn) = self.conn.take()
-            && conn.is_autocommit()
-        {
-            self.pool.return_connection(conn);
-        }
-        // تُسقَط أي وصلة ملوّثة أو ذات معاملة مفتوحة هنا قبل تحرير `_permit`.
-    }
-}
-
 /// الواجهة الخلفية الداخلية للمخزن لفصل مجمّع اتصالات الملفات عن اتصال الذاكرة المتسلسل.
 enum StoreBackend {
     /// قاعدة على القرص: مجمّع محدود من الاتصالات المهيأة مسبقًا (`PRAGMA` تُطبَّق مرة واحدة لكل اتصال).
@@ -156,37 +131,6 @@ enum StoreBackend {
     /// قاعدة `:memory:` في الذاكرة: اتصال وحيد مهيأ مسبقًا ومُسلسَل عبر `tokio::sync::Mutex`
     /// لأن كل استدعاء جديد لـ `db.connect()` على `:memory:` ينشئ قاعدة بيانات فارغة منفصلة تمامًا.
     InMemory(Mutex<Connection>),
-}
-
-/// حارس داخلي يعيد إما اتصالًا مستعارًا من `FilePool` أو قفلًا حيًا على اتصال الذاكرة الوحيد (`InMemory`).
-enum ConnectionGuard<'a> {
-    Pooled(PooledConnection<'a>),
-    Locked(MutexGuard<'a, Connection>),
-}
-
-impl ConnectionGuard<'_> {
-    fn mark_dirty(&mut self) {
-        if let Self::Pooled(pooled) = self {
-            pooled.dirty = true;
-        }
-    }
-
-    fn mark_clean(&mut self) {
-        if let Self::Pooled(pooled) = self {
-            pooled.dirty = false;
-        }
-    }
-}
-
-impl Deref for ConnectionGuard<'_> {
-    type Target = Connection;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Pooled(pooled) => pooled,
-            Self::Locked(guard) => guard,
-        }
-    }
 }
 
 /// مخزن `libsql` محلي غير متزامن يفرض المعاملات المربوطة ويعزل كل عملية على اتصال مجمَّع مهيأ مسبقًا
@@ -217,10 +161,16 @@ impl LibsqlStore {
         Ok(())
     }
 
-    async fn acquire_connection(&self) -> Result<ConnectionGuard<'_>, LibsqlError> {
+    async fn with_connection<T, F>(&self, op: F) -> Result<T, LibsqlError>
+    where
+        F: AsyncFnOnce(&Connection) -> Result<T, LibsqlError>,
+    {
         match &self.backend {
-            StoreBackend::File(pool) => Ok(ConnectionGuard::Pooled(pool.acquire().await?)),
-            StoreBackend::InMemory(mutex) => Ok(ConnectionGuard::Locked(mutex.lock().await)),
+            StoreBackend::File(pool) => pool.with_conn(op).await,
+            StoreBackend::InMemory(mutex) => {
+                let conn = mutex.lock().await;
+                op(&conn).await
+            }
         }
     }
 
@@ -290,121 +240,133 @@ impl LibsqlStore {
 
     /// يعيد `true` إذا كان فرض المفاتيح الأجنبية (`PRAGMA foreign_keys`) مفعّلًا (`1`) على الاتصال.
     pub async fn foreign_keys_enabled(&self) -> Result<bool, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn.query("PRAGMA foreign_keys", ()).await?;
-        match rows.next().await? {
-            Some(row) => Ok(row.get::<i64>(0)? == 1),
-            None => Ok(false),
-        }
+        self.with_connection(async |conn| {
+            let mut rows = conn.query("PRAGMA foreign_keys", ()).await?;
+            match rows.next().await? {
+                Some(row) => Ok(row.get::<i64>(0)? == 1),
+                None => Ok(false),
+            }
+        })
+        .await
     }
 
     /// يعيد نمط اليومية النشط (`journal_mode`) مثل `"wal"` أو `"memory"`.
     pub async fn journal_mode(&self) -> Result<String, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn.query("PRAGMA journal_mode", ()).await?;
-        match rows.next().await? {
-            Some(row) => Ok(row.get(0)?),
-            None => Ok(String::new()),
-        }
+        self.with_connection(async |conn| {
+            let mut rows = conn.query("PRAGMA journal_mode", ()).await?;
+            match rows.next().await? {
+                Some(row) => Ok(row.get(0)?),
+                None => Ok(String::new()),
+            }
+        })
+        .await
     }
 
     /// يعيد مهلة الانتظار عند تزاحم الأقفال (`busy_timeout`) بالمللي ثانية.
     pub async fn busy_timeout_ms(&self) -> Result<i64, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn.query("PRAGMA busy_timeout", ()).await?;
-        match rows.next().await? {
-            Some(row) => Ok(row.get(0)?),
-            None => Ok(0),
-        }
+        self.with_connection(async |conn| {
+            let mut rows = conn.query("PRAGMA busy_timeout", ()).await?;
+            match rows.next().await? {
+                Some(row) => Ok(row.get(0)?),
+                None => Ok(0),
+            }
+        })
+        .await
     }
 
     /// إدراج عنصر جديد ذرّيًا باستخدام `INSERT ... RETURNING id` ومعاملات مربوطة (`?1`, `?2`)
     /// على اتصال معزول لكل عملية.
     pub async fn insert_item(&self, name: &str, role: &str) -> Result<i64, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn
-            .query(
-                "INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id",
-                params![name, role],
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or(libsql::Error::QueryReturnedNoRows)?;
-        Ok(row.get(0)?)
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id",
+                    params![name, role],
+                )
+                .await?;
+            let row = rows
+                .next()
+                .await?
+                .ok_or(libsql::Error::QueryReturnedNoRows)?;
+            Ok(row.get(0)?)
+        })
+        .await
     }
 
     /// إدراج دفعة عناصر داخل معاملة ذرّية واحدة معزولة (تتراجع بالكامل عند أي خرق للقيد).
     pub async fn insert_batch_atomic(&self, items: &[(&str, &str)]) -> Result<(), LibsqlError> {
-        let mut conn = self.acquire_connection().await?;
-        conn.mark_dirty();
-        let tx = conn.transaction().await?;
-        Self::execute_batch_in_tx(tx, items).await?;
-        conn.mark_clean();
-        Ok(())
+        self.with_connection(async |conn| {
+            let tx = conn.transaction().await?;
+            Self::execute_batch_in_tx(tx, items).await
+        })
+        .await
     }
 
     /// إدراج دفعة عناصر داخل معاملة كتابة فورية (`BEGIN IMMEDIATE`) معزولة تحجز قفل الكتابة
     /// منذ البداية لمنع اختناق الترقية (`Write-Upgrade Deadlock`) وتتراجع ذرّيًا عند أي خطأ.
     pub async fn insert_batch_immediate(&self, items: &[(&str, &str)]) -> Result<(), LibsqlError> {
-        let mut conn = self.acquire_connection().await?;
-        conn.mark_dirty();
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
-        Self::execute_batch_in_tx(tx, items).await?;
-        conn.mark_clean();
-        Ok(())
+        self.with_connection(async |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            Self::execute_batch_in_tx(tx, items).await
+        })
+        .await
     }
 
     /// جلب عنصر بالمعرّف باستخدام استعلام معلَّم.
     pub async fn get_by_id(&self, id: i64) -> Result<Option<Item>, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn
-            .query(
-                "SELECT id, name, role FROM items WHERE id = ?1",
-                params![id],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => Ok(Some(Item {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                role: row.get(2)?,
-            })),
-            None => Ok(None),
-        }
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, name, role FROM items WHERE id = ?1",
+                    params![id],
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => Ok(Some(Item {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                })),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     /// البحث بالاسم باستخدام استعلام معلَّم آمن ضد حقن SQL.
     pub async fn find_by_name(&self, name: &str) -> Result<Option<Item>, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn
-            .query(
-                "SELECT id, name, role FROM items WHERE name = ?1",
-                params![name],
-            )
-            .await?;
-        match rows.next().await? {
-            Some(row) => Ok(Some(Item {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                role: row.get(2)?,
-            })),
-            None => Ok(None),
-        }
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, name, role FROM items WHERE name = ?1",
+                    params![name],
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => Ok(Some(Item {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                })),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     /// عدد الصفوف الحالية في جدول `items`.
     pub async fn count_items(&self) -> Result<i64, LibsqlError> {
-        let conn = self.acquire_connection().await?;
-        let mut rows = conn.query("SELECT COUNT(*) FROM items", ()).await?;
-        let row = rows.next().await?;
-        match row {
-            Some(r) => Ok(r.get(0)?),
-            None => Ok(0),
-        }
+        self.with_connection(async |conn| {
+            let mut rows = conn.query("SELECT COUNT(*) FROM items", ()).await?;
+            let row = rows.next().await?;
+            match row {
+                Some(r) => Ok(r.get(0)?),
+                None => Ok(0),
+            }
+        })
+        .await
     }
 }
 
@@ -933,5 +895,32 @@ mod tests {
         assert_eq!(pool.idle_len(), 1);
         assert!(store.foreign_keys_enabled().await.unwrap());
         assert_eq!(pool.pragma_setup_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn file_pool_returns_pool_closed_error_when_semaphore_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("level05_pool_closed.db");
+
+        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let pool = match &store.backend {
+            StoreBackend::File(pool) => pool,
+            StoreBackend::InMemory(_) => unreachable!(),
+        };
+
+        pool.semaphore.close();
+
+        let direct_err = pool.with_conn(async |_conn| Ok(())).await.unwrap_err();
+        assert!(
+            matches!(direct_err, LibsqlError::PoolClosed),
+            "expected LibsqlError::PoolClosed from FilePool::with_conn, got: {direct_err:?}"
+        );
+        assert!(direct_err.to_string().contains("closed"));
+
+        let store_err = store.count_items().await.unwrap_err();
+        assert!(
+            matches!(store_err, LibsqlError::PoolClosed),
+            "expected LibsqlError::PoolClosed from LibsqlStore::count_items, got: {store_err:?}"
+        );
     }
 }
