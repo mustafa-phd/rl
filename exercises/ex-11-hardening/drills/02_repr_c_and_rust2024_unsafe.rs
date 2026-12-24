@@ -34,7 +34,9 @@ fn main() {
         align: 8,
     };
     assert_eq!((hdr.version, hdr.drop_ptr), (1, 0x1000));
+    // SAFETY: `&raw const hdr` يشير إلى قيمة محلية صالحة ومُهيّأة ومُحاذاة لـ `AbiVtableHeader`.
     let align = unsafe { read_vtable_align(&raw const hdr) };
     assert_eq!(align, Some(8));
+    // SAFETY: الدالة `read_vtable_align` تفحص `ptr.is_null()` وتُرجع `None` بأمان للمؤشر الصفري.
     assert_eq!(unsafe { read_vtable_align(std::ptr::null()) }, None);
 }

@@ -1,12 +1,75 @@
 //! فحص توثيق كتل `unsafe { ... }` بتعليقات `// SAFETY:` عبر شجرة `syn` 2 ومواقع `proc-macro2`
 //! مع محلّل معجمي خفيف لإصدار Rust 2024 يميّز التعليقات الحقيقية عن السلاسل النصية الحرفية.
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
+use syn::{Block, Expr, File, Token};
 
 use crate::ast::ParsedSource;
+use crate::ast::macros::MAX_MACRO_RECURSION_DEPTH;
 
 struct UnsafeBlockCollector {
     starts: Vec<(usize, usize)>,
+    macro_depth: usize,
+}
+
+impl UnsafeBlockCollector {
+    fn scan_macro_tokens(&mut self, tokens: &TokenStream) {
+        if tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+            return;
+        }
+        self.macro_depth += 1;
+
+        if let Ok(expr) = syn::parse2::<Expr>(tokens.clone()) {
+            self.visit_expr(&expr);
+        } else if let Ok(block) = syn::parse2::<Block>(tokens.clone()) {
+            self.visit_block(&block);
+        } else if let Ok(exprs) =
+            Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone())
+        {
+            for expr in &exprs {
+                self.visit_expr(expr);
+            }
+        } else if let Ok(stmts) = Block::parse_within.parse2(tokens.clone()) {
+            for stmt in &stmts {
+                self.visit_stmt(stmt);
+            }
+        } else if let Ok(file) = syn::parse2::<File>(tokens.clone()) {
+            self.visit_file(&file);
+        } else {
+            self.scan_token_trees_fallback(tokens);
+        }
+
+        self.macro_depth -= 1;
+    }
+
+    fn scan_token_trees_fallback(&mut self, tokens: &TokenStream) {
+        if tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
+            return;
+        }
+        let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
+        for (idx, tt) in trees.iter().enumerate() {
+            match tt {
+                TokenTree::Ident(id) if id == "unsafe" => {
+                    if matches!(
+                        trees.get(idx + 1),
+                        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
+                    ) {
+                        let start = id.span().start();
+                        self.starts.push((start.line, start.column));
+                    }
+                }
+                TokenTree::Group(group) => {
+                    self.macro_depth += 1;
+                    self.scan_macro_tokens(&group.stream());
+                    self.macro_depth -= 1;
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for UnsafeBlockCollector {
@@ -14,6 +77,13 @@ impl<'ast> Visit<'ast> for UnsafeBlockCollector {
         let start = node.unsafe_token.span.start();
         self.starts.push((start.line, start.column));
         visit::visit_expr_unsafe(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if !node.path.is_ident("macro_rules") {
+            self.scan_macro_tokens(&node.tokens);
+        }
+        visit::visit_macro(self, node);
     }
 }
 
@@ -60,7 +130,10 @@ struct LexSpan {
 /// ```
 pub fn check_safety_comments_for_unsafe_blocks(raw_src: &str) -> Result<(), String> {
     let parsed = ParsedSource::parse(raw_src)?;
-    let mut collector = UnsafeBlockCollector { starts: Vec::new() };
+    let mut collector = UnsafeBlockCollector {
+        starts: Vec::new(),
+        macro_depth: 0,
+    };
     collector.visit_file(parsed.file());
 
     if collector.starts.is_empty() {

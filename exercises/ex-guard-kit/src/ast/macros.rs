@@ -8,6 +8,9 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::{Block, Expr, Stmt, Token};
 
+/// الحد الأقصى الثابت لعمق النزول العودي داخل رموز الماكرو لمنع تجاوز المكدس في الماكروات المخصّصة.
+pub(crate) const MAX_MACRO_RECURSION_DEPTH: usize = 16;
+
 /// عنصر مستخرج أثناء اجتياز جسم ماكرو عبر [`walk_macro_tokens`].
 pub(super) enum MacroTokenItem<'a> {
     /// تعبير مفرد محلَّل ضمن قائمة تعابير مفصولة بفواصل.
@@ -28,7 +31,8 @@ pub(super) struct MacroWalkOptions {
 }
 
 /// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة ويوزّع التعابير أو الجمل
-/// أو المقاطع أو شرائح `TokenTree` على المستدعي مع دعم الإيقاف المبكر عبر [`ControlFlow`].
+/// أو المقاطع أو شرائح `TokenTree` على المستدعي مع دعم الإيقاف المبكر عبر [`ControlFlow`]
+/// وتحديد عمق العودة بحد ثابت [`MAX_MACRO_RECURSION_DEPTH`].
 pub(super) fn walk_macro_tokens<F>(
     tokens: &TokenStream,
     options: MacroWalkOptions,
@@ -37,7 +41,19 @@ pub(super) fn walk_macro_tokens<F>(
 where
     F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
 {
-    if tokens.is_empty() {
+    walk_macro_tokens_bounded(tokens, options, 0, visitor)
+}
+
+fn walk_macro_tokens_bounded<F>(
+    tokens: &TokenStream,
+    options: MacroWalkOptions,
+    depth: usize,
+    visitor: &mut F,
+) -> ControlFlow<()>
+where
+    F: FnMut(MacroTokenItem<'_>) -> ControlFlow<()>,
+{
+    if tokens.is_empty() || depth >= MAX_MACRO_RECURSION_DEPTH {
         return ControlFlow::Continue(());
     }
 
@@ -69,7 +85,7 @@ where
         let chunks = split_token_trees_on_separators(&trees);
         if chunks.len() > 1 {
             for chunk in &chunks {
-                walk_macro_tokens(chunk, options, visitor)?;
+                walk_macro_tokens_bounded(chunk, options, depth + 1, visitor)?;
             }
             return ControlFlow::Continue(());
         }
@@ -79,11 +95,45 @@ where
     for tt in &trees {
         if let TokenTree::Group(group) = tt {
             let inner = group.stream();
-            walk_macro_tokens(&inner, options, visitor)?;
+            walk_macro_tokens_bounded(&inner, options, depth + 1, visitor)?;
         }
     }
 
     ControlFlow::Continue(())
+}
+
+/// يحاول تحليل تحويل `as <Type>` ابتداءً من موضع الكلمة المفتاحية `as` داخل شريحة `TokenTree` خام.
+pub(super) fn try_parse_fallback_as_cast(
+    trees: &[TokenTree],
+    as_idx: usize,
+) -> Option<syn::ExprCast> {
+    let TokenTree::Ident(as_ident) = trees.get(as_idx)? else {
+        return None;
+    };
+    if as_ident != "as" {
+        return None;
+    }
+    let rest = &trees[as_idx + 1..];
+    if rest.is_empty() {
+        return None;
+    }
+    let end = rest
+        .iter()
+        .position(|tt| matches!(tt, TokenTree::Punct(p) if matches!(p.as_char(), ',' | ';')))
+        .unwrap_or(rest.len());
+    let max_len = end.min(8);
+    for len in (1..=max_len).rev() {
+        let mut ts = TokenStream::new();
+        ts.extend([
+            TokenTree::Ident(proc_macro2::Ident::new("_", as_ident.span())),
+            trees[as_idx].clone(),
+        ]);
+        ts.extend(rest[..len].iter().cloned());
+        if let Ok(cast) = syn::parse2::<syn::ExprCast>(ts) {
+            return Some(cast);
+        }
+    }
+    None
 }
 
 fn token_tree_matches_str(tt: &TokenTree, expected: &str) -> bool {

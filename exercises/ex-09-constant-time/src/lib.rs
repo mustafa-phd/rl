@@ -311,6 +311,16 @@ mod tests {
                             .to_string(),
                     );
                 }
+                if !parsed.struct_all_fields_private(
+                    "KeyEnvelope",
+                    &["key_bytes", "binding_tag", "_state"],
+                ) || !parsed.struct_is_encapsulated_in_mod("KeyEnvelope")
+                {
+                    return Err(
+                        "انتهاك التغليف في التدريب 02: يجب أن تبقى جميع حقول `KeyEnvelope` (`key_bytes`, `binding_tag`, `_state`) خاصة تمامًا ومعزولة داخل وحدة متداخلة بعيدًا عن `main`."
+                            .to_string(),
+                    );
+                }
                 let Some(verify_body) = parsed.method_body("KeyEnvelope", "verify_binding") else {
                     return Err(
                         "انتهاك بوابة التحقق: يجب الإبقاء على `KeyEnvelope::verify_binding` في التدريب 02."
@@ -544,16 +554,26 @@ mod tests {
         );
 
         let drill02_must_use_msg_ok = concat!(
-            "pub struct Unverified(());\n",
-            "pub struct Verified(());\n",
-            "struct KeyEnvelope<S>(core::marker::PhantomData<S>);\n",
-            "impl KeyEnvelope<Unverified> {\n",
-            "    #[must_use = \"يجب فحص نتيجة التحقق\"]\n",
-            "    fn verify_binding(self, _: u8) -> Result<KeyEnvelope<Verified>, &'static str> { Ok(KeyEnvelope(core::marker::PhantomData)) }\n",
+            "mod key_gate {\n",
+            "    pub struct Unverified(());\n",
+            "    pub struct Verified(());\n",
+            "    pub struct KeyEnvelope<S> {\n",
+            "        key_bytes: [u8; 32],\n",
+            "        binding_tag: u8,\n",
+            "        _state: core::marker::PhantomData<fn() -> S>,\n",
+            "    }\n",
+            "    impl KeyEnvelope<Unverified> {\n",
+            "        pub fn new() -> Self { Self { key_bytes: [0; 32], binding_tag: 1, _state: core::marker::PhantomData } }\n",
+            "        #[must_use = \"يجب فحص نتيجة التحقق\"]\n",
+            "        pub fn verify_binding(self, _: u8) -> Result<KeyEnvelope<Verified>, &'static str> {\n",
+            "            Ok(KeyEnvelope { key_bytes: self.key_bytes, binding_tag: self.binding_tag, _state: core::marker::PhantomData })\n",
+            "        }\n",
+            "    }\n",
             "}\n",
+            "use key_gate::{KeyEnvelope, Verified};\n",
             "fn decrypt_with_verified(_: &KeyEnvelope<Verified>, _: &[u8]) -> Vec<u8> { Vec::new() }\n",
             "fn main() {\n",
-            "    let e = KeyEnvelope::<Unverified>(core::marker::PhantomData);\n",
+            "    let e = KeyEnvelope::new();\n",
             "    let v = e.verify_binding(1).unwrap();\n",
             "    assert_eq!(decrypt_with_verified(&v, b\"x\"), Vec::<u8>::new());\n",
             "}\n",
@@ -562,6 +582,41 @@ mod tests {
             verify_drill_source_invariants("02_sealed_key_typestate.rs", drill02_must_use_msg_ok)
                 .is_ok(),
             "يجب قبول #[must_use = \"...\"] في التدريب 02"
+        );
+
+        let drill02_root_level_bypass = concat!(
+            "pub struct Unverified(());\n",
+            "pub struct Verified(());\n",
+            "struct KeyEnvelope<S> {\n",
+            "    key_bytes: [u8; 32],\n",
+            "    binding_tag: u8,\n",
+            "    _state: core::marker::PhantomData<fn() -> S>,\n",
+            "}\n",
+            "impl KeyEnvelope<Unverified> {\n",
+            "    #[must_use]\n",
+            "    fn verify_binding(self, _: u8) -> Result<KeyEnvelope<Verified>, &'static str> {\n",
+            "        Ok(KeyEnvelope { key_bytes: self.key_bytes, binding_tag: self.binding_tag, _state: core::marker::PhantomData })\n",
+            "    }\n",
+            "}\n",
+            "fn decrypt_with_verified(_: &KeyEnvelope<Verified>, _: &[u8]) -> Vec<u8> { Vec::new() }\n",
+            "fn main() {\n",
+            "    let e = KeyEnvelope::<Unverified> { key_bytes: [0; 32], binding_tag: 1, _state: core::marker::PhantomData };\n",
+            "    let v = e.verify_binding(1).unwrap();\n",
+            "    assert_eq!(decrypt_with_verified(&v, b\"x\"), Vec::<u8>::new());\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("02_sealed_key_typestate.rs", drill02_root_level_bypass)
+                .is_err(),
+            "يجب رفض تعريف `KeyEnvelope` في جذر الحزمة بجوار `main` في التدريب 02"
+        );
+
+        let drill02_pub_field_bypass =
+            drill02_must_use_msg_ok.replace("key_bytes: [u8; 32],", "pub key_bytes: [u8; 32],");
+        assert!(
+            verify_drill_source_invariants("02_sealed_key_typestate.rs", &drill02_pub_field_bypass)
+                .is_err(),
+            "يجب رفض جعل حقل `KeyEnvelope::key_bytes` عامًا في التدريب 02"
         );
 
         let drill04_helper_derive_ok = concat!(

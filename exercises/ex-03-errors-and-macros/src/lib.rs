@@ -1046,6 +1046,14 @@ mod tests {
                 "#![deny(private_interfaces)] mod vault { struct RawKey(u64); #[expect(private_interfaces)] pub fn issue_key(s: u64) -> RawKey { RawKey(s) } #[expect(private_interfaces)] pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
             ),
             (
+                "05_visibility_and_cfg_hygiene.rs",
+                "#![deny(private_interfaces)] mod decoy { pub struct RawKey(u64); } mod vault { pub struct RawKey(pub u64); pub fn issue_key(s: u64) -> RawKey { RawKey(s) } pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
+            ),
+            (
+                "05_visibility_and_cfg_hygiene.rs",
+                "#![deny(private_interfaces)] mod vault { struct RawKey(u64); #[cfg_attr(all(), allow(private_interfaces))] pub fn issue_key(s: u64) -> RawKey { RawKey(s) } #[cfg_attr(all(), allow(private_interfaces))] pub fn fingerprint(k: &RawKey) -> u64 { k.0 } } fn main() { let k = vault::issue_key(1); assert_eq!(vault::fingerprint(&k), 1); }",
+            ),
+            (
                 "01_macro_path_hygiene.rs",
                 "pub fn render_metric(n: &str, v: u64) -> String { format!(\"{n}={v}\") } macro_rules! format_metric { ($n:expr, $v:expr) => { let _ = \"$crate::render_metric\"; \"rps=42\".to_string() }; } mod caller { pub fn run() -> String { assert_eq!(\"caller_local\", \"caller_local\"); format_metric!(\"rps\", 42) } } fn main() { assert_eq!(caller::run(), \"rps=42\"); }",
             ),

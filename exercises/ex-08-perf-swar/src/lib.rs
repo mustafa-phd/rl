@@ -57,12 +57,11 @@ mod tests {
 
         match file_name {
             "01_cache_line_alignment.rs" => {
-                if !parsed.contains_ident("ShardCounter")
-                    || !parsed.contains_ident("AtomicU64")
-                    || !parsed.contains_ident("repr")
+                if !parsed.struct_has_repr("ShardCounter", "align(64)")
+                    || !parsed.struct_has_field_referencing_ident("ShardCounter", "AtomicU64")
                 {
                     return Err(
-                        "انتهاك بنية المحاذاة: يجب الإبقاء على `#[repr(align(64))]` و`ShardCounter` و`AtomicU64` في التدريب 01."
+                        "انتهاك بنية المحاذاة: يجب الإبقاء على `#[repr(align(64))]` فوق `ShardCounter` مع حقل `AtomicU64` في التدريب 01."
                             .to_string(),
                     );
                 }
@@ -166,21 +165,22 @@ mod tests {
                 }
             }
             "05_repr_packed_unaligned_read.rs" => {
-                if !parsed.contains_ident("WireFrameHeader")
-                    || !parsed.contains_ident("PackedPayloadLen")
-                    || !parsed.contains_ident("repr")
+                if !parsed.struct_has_repr("WireFrameHeader", "C")
+                    || !parsed.struct_has_repr("WireFrameHeader", "packed")
+                    || !parsed.struct_has_repr("PackedPayloadLen", "transparent")
                 {
                     return Err(
-                        "انتهاك التخطيط المضغوط: يجب الإبقاء على `WireFrameHeader` و`PackedPayloadLen` وسمات `#[repr(...)]` في التدريب 05."
+                        "انتهاك التخطيط المضغوط: يجب الإبقاء على `#[repr(C, packed)]` فوق `WireFrameHeader` و`#[repr(transparent)]` فوق `PackedPayloadLen` في التدريب 05."
                             .to_string(),
                     );
                 }
-                if parsed.contains_ident("derive")
-                    || parsed.contains_ident("Copy")
-                    || parsed.contains_ident("Clone")
+                if parsed.type_implements_or_derives("WireFrameHeader", "Copy")
+                    || parsed.type_implements_or_derives("WireFrameHeader", "Clone")
+                    || parsed.type_implements_or_derives("PackedPayloadLen", "Copy")
+                    || parsed.type_implements_or_derives("PackedPayloadLen", "Clone")
                 {
                     return Err(
-                        "انتهاك قيد `!Copy`: يُمنع إضافة `#[derive(...)]` أو `Copy`/`Clone` للتحايل على `E0793` في التدريب 05."
+                        "انتهاك قيد `!Copy`: يُمنع اشتقاق أو تطبيق `Copy`/`Clone` على `WireFrameHeader` أو `PackedPayloadLen` للتحايل على `E0793` في التدريب 05."
                             .to_string(),
                     );
                 }
@@ -250,6 +250,7 @@ mod tests {
         let drill05_missing_safety = concat!(
             "#[repr(C, packed)]\n",
             "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "#[repr(transparent)]\n",
             "struct PackedPayloadLen(u32);\n",
             "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
             "    let ptr = &raw const hdr.payload_len;\n",
@@ -268,6 +269,79 @@ mod tests {
             )
             .is_err(),
             "يجب رفض غياب تعليق `// SAFETY:` فوق كتلة `unsafe` في التدريب 05"
+        );
+
+        let drill01_wrong_repr_bypass = concat!(
+            "use std::mem::{align_of, size_of};\n",
+            "use std::sync::atomic::AtomicU64;\n",
+            "#[repr(C)]\n",
+            "struct ShardCounter { hits: AtomicU64 }\n",
+            "fn main() {\n",
+            "    let s = ShardCounter { hits: AtomicU64::new(0) };\n",
+            "    let _p = &raw const s;\n",
+            "    assert_eq!(align_of::<ShardCounter>(), 64);\n",
+            "    assert_eq!(size_of::<ShardCounter>(), 64);\n",
+            "    assert!(true);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("01_cache_line_alignment.rs", drill01_wrong_repr_bypass)
+                .is_err(),
+            "يجب رفض غياب `#[repr(align(64))]` عن `ShardCounter` في التدريب 01"
+        );
+
+        let drill05_cfg_attr_copy_bypass = concat!(
+            "#[repr(C, packed)]\n",
+            "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "#[repr(transparent)]\n",
+            "#[cfg_attr(all(), derive(Copy, Clone))]\n",
+            "struct PackedPayloadLen(u32);\n",
+            "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
+            "    let ptr = &raw const hdr.payload_len;\n",
+            "    // SAFETY: مؤشر صالح لقراءة غير محاذاة\n",
+            "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let hdr = WireFrameHeader { version: 2, payload_len: PackedPayloadLen(1) };\n",
+            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), 5);\n",
+            "    assert_eq!(read_payload_len(&hdr), 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "05_repr_packed_unaligned_read.rs",
+                drill05_cfg_attr_copy_bypass
+            )
+            .is_err(),
+            "يجب رفض `#[cfg_attr(all(), derive(Copy, Clone))]` على `PackedPayloadLen` في التدريب 05"
+        );
+
+        let drill05_helper_derive_debug_ok = concat!(
+            "#[derive(Debug)]\n",
+            "struct HelperMeta(u8);\n",
+            "#[repr(C, packed)]\n",
+            "struct WireFrameHeader { version: u8, payload_len: PackedPayloadLen }\n",
+            "#[repr(transparent)]\n",
+            "struct PackedPayloadLen(u32);\n",
+            "fn read_payload_len(hdr: &WireFrameHeader) -> u32 {\n",
+            "    let _h = HelperMeta(hdr.version);\n",
+            "    let ptr = &raw const hdr.payload_len;\n",
+            "    // SAFETY: مؤشر صالح لقراءة غير محاذاة\n",
+            "    unsafe { std::ptr::read_unaligned(ptr).0 }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let hdr = WireFrameHeader { version: 2, payload_len: PackedPayloadLen(1) };\n",
+            "    assert_eq!(std::mem::size_of::<WireFrameHeader>(), 5);\n",
+            "    assert_eq!(read_payload_len(&hdr), 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "05_repr_packed_unaligned_read.rs",
+                drill05_helper_derive_debug_ok
+            )
+            .is_ok(),
+            "يجب قبول `#[derive(Debug)]` على بنية مساعدة في التدريب 05"
         );
     }
 

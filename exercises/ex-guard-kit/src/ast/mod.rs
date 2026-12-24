@@ -2,7 +2,7 @@
 //! بعروض مستعارة خالية من النسخ (`FnBody<'a>`, `ImplQuery<'a>`) ومشّاء موحّد قصير الدائرة (`AstWalker`).
 
 mod generics;
-mod macros;
+pub(crate) mod macros;
 mod taint;
 mod walker;
 
@@ -238,50 +238,163 @@ impl ParsedSource {
         found_any && !failed
     }
 
-    /// يتحقق من وجود `#[derive(...)]` يحتوي السمة `trait_name` على البنية `struct_name` تحديدًا.
+    /// يتحقق بشكل كليّ من أن جميع تعريفات البنية `struct <struct_name>` الإنتاجية
+    /// (بما في ذلك الوحدات المتداخلة) تحمل `#[derive(...)]` (أو عبر `#[cfg_attr(..., derive(...))]`)
+    /// يتضمّن السمة `trait_name`، ويرفض إضافة بنية تمويهية أو بنية تفتقد الاشتقاق.
     pub fn struct_has_derive(&self, struct_name: &str, trait_name: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
             if node.ident != struct_name {
                 return false;
             }
-            node.attrs.iter().any(|attr| {
-                if !attr.path().is_ident("derive") {
-                    return false;
-                }
-                let Meta::List(list) = &attr.meta else {
-                    return false;
-                };
-                let mut matched = false;
-                let _ = list.parse_nested_meta(|nested| {
-                    if nested
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|seg| seg.ident == trait_name)
-                    {
-                        matched = true;
-                    }
-                    Ok(())
-                });
-                matched
-            })
-        })
+            found_any = true;
+            !attrs_have_derive(&node.attrs, trait_name)
+        });
+        found_any && !failed
     }
 
-    /// يتحقق من أن الحقل المسمّى أو الفهرسي (مثل `"0"`) داخل `struct <struct_name>` خاص تمامًا
-    /// (`Visibility::Inherited`، أي ليس `pub` ولا `pub(crate)` ولا `pub(super)`).
-    pub fn struct_field_is_private(&self, struct_name: &str, field_name_or_index: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+    /// يتحقق بشكل كليّ من أن جميع تعريفات البنية `struct <struct_name>` الإنتاجية
+    /// تحمل سمة `#[repr(...)]` (مباشرةً أو عبر `#[cfg_attr(..., repr(...))]`) تتضمّن
+    /// التوجيه `expected_repr` (مثل `"C"` أو `"transparent"` أو `"packed"` أو `"align(64)"`).
+    pub fn struct_has_repr(&self, struct_name: &str, expected_repr: &str) -> bool {
+        let expected = strip_ws(expected_repr);
+        if expected.is_empty() {
+            return false;
+        }
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
             if node.ident != struct_name {
                 return false;
             }
-            match &node.fields {
+            found_any = true;
+            !attrs_have_repr(&node.attrs, &expected)
+        });
+        found_any && !failed
+    }
+
+    /// يتحقق بشكل كليّ من أن جميع تعريفات البنية `struct <struct_name>` الإنتاجية
+    /// معرّفة داخل وحدة متداخلة (`mod ... { ... }`) وليست في جذر الحزمة بجوار `main`.
+    pub fn struct_is_encapsulated_in_mod(&self, struct_name: &str) -> bool {
+        struct ModEncapsulationChecker<'a> {
+            target: &'a str,
+            mod_depth: usize,
+            found_any: bool,
+            failed: bool,
+        }
+
+        impl<'ast> Visit<'ast> for ModEncapsulationChecker<'_> {
+            fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+                if self.failed {
+                    return;
+                }
+                self.mod_depth += 1;
+                syn::visit::visit_item_mod(self, node);
+                self.mod_depth -= 1;
+            }
+
+            fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
+                if self.failed {
+                    return;
+                }
+                if node.ident == self.target {
+                    self.found_any = true;
+                    if self.mod_depth == 0 {
+                        self.failed = true;
+                        return;
+                    }
+                }
+                syn::visit::visit_item_struct(self, node);
+            }
+        }
+
+        let mut checker = ModEncapsulationChecker {
+            target: struct_name,
+            mod_depth: 0,
+            found_any: false,
+            failed: false,
+        };
+        checker.visit_file(&self.file);
+        checker.found_any && !checker.failed
+    }
+
+    /// يتحقق مما إذا كان أي تعريف للنوع `type_name` (`struct` أو `enum` أو `union`) يشتق السمة
+    /// `trait_name` عبر `#[derive(...)]` أو `#[cfg_attr(..., derive(...))]` أو يطبّقها يدويًا
+    /// عبر `impl <trait_name> for <type_name>`.
+    pub fn type_implements_or_derives(&self, type_name: &str, trait_name: &str) -> bool {
+        if self.has_trait_impl_for(trait_name, type_name) {
+            return true;
+        }
+
+        struct TypeDeriveFinder<'a> {
+            type_name: &'a str,
+            trait_name: &'a str,
+            found: bool,
+        }
+
+        impl<'ast> Visit<'ast> for TypeDeriveFinder<'_> {
+            fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
+                if self.found {
+                    return;
+                }
+                if node.ident == self.type_name && attrs_have_derive(&node.attrs, self.trait_name) {
+                    self.found = true;
+                    return;
+                }
+                syn::visit::visit_item_struct(self, node);
+            }
+
+            fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
+                if self.found {
+                    return;
+                }
+                if node.ident == self.type_name && attrs_have_derive(&node.attrs, self.trait_name) {
+                    self.found = true;
+                    return;
+                }
+                syn::visit::visit_item_enum(self, node);
+            }
+
+            fn visit_item_union(&mut self, node: &'ast syn::ItemUnion) {
+                if self.found {
+                    return;
+                }
+                if node.ident == self.type_name && attrs_have_derive(&node.attrs, self.trait_name) {
+                    self.found = true;
+                    return;
+                }
+                syn::visit::visit_item_union(self, node);
+            }
+        }
+
+        let mut finder = TypeDeriveFinder {
+            type_name,
+            trait_name,
+            found: false,
+        };
+        finder.visit_file(&self.file);
+        finder.found
+    }
+
+    /// يتحقق بشكل كليّ من أن الحقل المسمّى أو الفهرسي (مثل `"0"`) داخل جميع تعريفات
+    /// `struct <struct_name>` الإنتاجية خاص تمامًا (`Visibility::Inherited`، أي ليس `pub`
+    /// ولا `pub(crate)` ولا `pub(super)`).
+    pub fn struct_field_is_private(&self, struct_name: &str, field_name_or_index: &str) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
+            let AstEvent::ItemStruct(node) = ev else {
+                return false;
+            };
+            if node.ident != struct_name {
+                return false;
+            }
+            found_any = true;
+            let is_private = match &node.fields {
                 syn::Fields::Named(fields) => fields.named.iter().any(|f| {
                     f.ident.as_ref().is_some_and(|id| id == field_name_or_index)
                         && matches!(f.vis, Visibility::Inherited)
@@ -292,8 +405,10 @@ impl ParsedSource {
                     .and_then(|idx| fields.unnamed.get(idx))
                     .is_some_and(|f| matches!(f.vis, Visibility::Inherited)),
                 syn::Fields::Unit => false,
-            }
-        })
+            };
+            !is_private
+        });
+        found_any && !failed
     }
 
     /// يتحقق من أن جميع حقول البنية `struct <struct_name>` (بما في ذلك الوحدات المتداخلة مثل `mod auth`)
@@ -344,20 +459,23 @@ impl ParsedSource {
         found_any && !failed
     }
 
-    /// يتحقق من أن نوع الحقل `field_name` داخل `struct <struct_name>` يحتوي أيًا من المعرّفات `idents`.
+    /// يتحقق بشكل كليّ من أن نوع الحقل `field_name` داخل جميع تعريفات `struct <struct_name>`
+    /// الإنتاجية يحتوي أيًا من المعرّفات `idents`.
     pub fn struct_field_type_contains_any_ident(
         &self,
         struct_name: &str,
         field_name: &str,
         idents: &[&str],
     ) -> bool {
-        any_in_file(&self.file, |ev| {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
             let AstEvent::ItemStruct(node) = ev else {
                 return false;
             };
             if node.ident != struct_name {
                 return false;
             }
+            found_any = true;
             let target_field = match &node.fields {
                 syn::Fields::Named(fields) => fields
                     .named
@@ -370,13 +488,14 @@ impl ParsedSource {
                 syn::Fields::Unit => None,
             };
             let Some(field) = target_field else {
-                return false;
+                return true;
             };
-            any_in_type(
+            !any_in_type(
                 &field.ty,
                 |ty_ev| matches!(ty_ev, AstEvent::Ident(id) if idents.iter().any(|&want| id == want)),
             )
-        })
+        });
+        found_any && !failed
     }
 
     /// يتحقق من أن جميع تعريفات `struct <struct_name>` الإنتاجية (دون استثناء، بما في ذلك داخل
@@ -481,6 +600,11 @@ impl ParsedSource {
         found_any && !failed
     }
 
+    /// مرادف توافقي لـ [`Self::struct_has_field_referencing_ident`].
+    pub fn struct_has_field_type_ident(&self, struct_name: &str, ident: &str) -> bool {
+        self.struct_has_field_referencing_ident(struct_name, ident)
+    }
+
     /// يتحقق من وجود تسلسل الرموز `expected_tokens` داخل تعريف `macro_rules! <macro_name> { ... }`
     /// على مستوى `proc_macro2::TokenTree` (فلا ينخدع بالتعليقات أو السلاسل النصية).
     pub fn macro_rules_contains_tokens(&self, macro_name: &str, expected_tokens: &[&str]) -> bool {
@@ -527,19 +651,25 @@ impl ParsedSource {
         found_any && !failed
     }
 
-    /// يتحقق من وجود `trait <trait_name>` يرث من `supertrait_snippet` (مثل `sealed::Sealed` أو `Sized`).
+    /// يتحقق بشكل كليّ من أن جميع تعريفات `trait <trait_name>` الإنتاجية ترث من
+    /// `supertrait_snippet` (مثل `sealed::Sealed` أو `Sized`).
     pub fn has_trait_with_supertrait(&self, trait_name: &str, supertrait_snippet: &str) -> bool {
         let expected = strip_ws(supertrait_snippet);
-        any_in_file(&self.file, |ev| {
+        let mut found_any = false;
+        let failed = any_in_file(&self.file, |ev| {
             let AstEvent::ItemTrait(node) = ev else {
                 return false;
             };
-            node.ident == trait_name
-                && node
-                    .supertraits
-                    .iter()
-                    .any(|bound| strip_ws(&bound.to_token_stream().to_string()) == expected)
-        })
+            if node.ident != trait_name {
+                return false;
+            }
+            found_any = true;
+            !node
+                .supertraits
+                .iter()
+                .any(|bound| strip_ws(&bound.to_token_stream().to_string()) == expected)
+        });
+        found_any && !failed
     }
 
     /// يتحقق من وجود `impl <trait_name> for <type_name>`.
@@ -1039,6 +1169,44 @@ impl<'a> FnBody<'a> {
             self.block,
             |ev| matches!(ev, AstEvent::Path(path) if path_ends_with(path, segments)),
         )
+    }
+
+    /// يتحقق من وجود استدعاء دالة مرتبطة على النوع `type_name` باسم `method_name`،
+    /// سواء بالصيغة المباشرة `T::from_row(...)` أو بصيغة UFCS المؤهَّلة `<T as FromRow>::from_row(...)`.
+    pub fn contains_associated_call(&self, type_name: &str, method_name: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprCall(call) = ev else {
+                return false;
+            };
+            let Expr::Path(ep) = unwrap_transparent_expr(&call.func) else {
+                return false;
+            };
+            if let Some(qself) = &ep.qself {
+                type_root_ident(&qself.ty).as_deref() == Some(type_name)
+                    && ep
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| seg.ident == method_name)
+            } else {
+                path_ends_with(&ep.path, &[type_name, method_name])
+            }
+        })
+    }
+
+    /// يتحقق من وجود تحويل `as <target>` (`usize`, `isize`, `*const`, `*mut`) داخل جسم الدالة.
+    pub fn has_as_cast_to(&self, target: &str) -> bool {
+        any_in_block(self.block, |ev| {
+            let AstEvent::ExprCast(node) = ev else {
+                return false;
+            };
+            match (target, node.ty.as_ref()) {
+                ("*const", Type::Ptr(p)) => p.const_token.is_some(),
+                ("*mut", Type::Ptr(p)) => p.mutability.is_some(),
+                (name, Type::Path(tp)) => tp.path.is_ident(name),
+                _ => false,
+            }
+        })
     }
 
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي داخل جسم الدالة.
@@ -1581,12 +1749,24 @@ fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
         .all(|(seg, expected)| seg.ident == expected)
 }
 
-fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
-    let Meta::List(list) = meta else {
-        return false;
-    };
+const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 
-    if list.path.is_ident("cfg_attr") {
+/// يفحص سمة `syn::Meta` مع فكّ جميع طبقات `#[cfg_attr(..., inner...)]` المتداخلة بعمق محدود.
+pub(crate) fn any_effective_meta(meta: &Meta, predicate: &mut impl FnMut(&Meta) -> bool) -> bool {
+    any_effective_meta_bounded(meta, 0, predicate)
+}
+
+fn any_effective_meta_bounded(
+    meta: &Meta,
+    depth: usize,
+    predicate: &mut impl FnMut(&Meta) -> bool,
+) -> bool {
+    if depth >= MAX_ATTR_UNWRAP_DEPTH {
+        return false;
+    }
+    if let Meta::List(list) = meta
+        && list.path.is_ident("cfg_attr")
+    {
         let Ok(items) = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
         else {
             return false;
@@ -1594,41 +1774,96 @@ fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
         return items
             .iter()
             .skip(1)
-            .any(|nested| meta_allows_lint(nested, lint_name));
+            .any(|nested| any_effective_meta_bounded(nested, depth + 1, predicate));
     }
+    predicate(meta)
+}
 
-    let is_allow_or_expect = list
-        .path
-        .segments
-        .last()
-        .is_some_and(|seg| seg.ident == "allow" || seg.ident == "expect");
-    if !is_allow_or_expect {
-        return false;
-    }
+pub(crate) fn attrs_have_derive(attrs: &[Attribute], trait_name: &str) -> bool {
+    attrs.iter().any(|attr| {
+        any_effective_meta(&attr.meta, &mut |meta| {
+            let Meta::List(list) = meta else {
+                return false;
+            };
+            if !list.path.is_ident("derive") {
+                return false;
+            }
+            let mut matched = false;
+            let _ = list.parse_nested_meta(|nested| {
+                if nested
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == trait_name)
+                {
+                    matched = true;
+                }
+                Ok(())
+            });
+            matched
+        })
+    })
+}
 
-    let mut matched = false;
-    let _ = list.parse_nested_meta(|nested| {
-        if nested.input.peek(Token![=]) {
-            let _ = nested.value()?.parse::<Expr>()?;
-            return Ok(());
-        }
-        if nested.input.peek(syn::token::Paren) {
-            let content;
-            syn::parenthesized!(content in nested.input);
-            let _: TokenStream = content.parse()?;
-            return Ok(());
-        }
-        if nested
+fn attrs_have_repr(attrs: &[Attribute], expected_compact: &str) -> bool {
+    attrs.iter().any(|attr| {
+        any_effective_meta(&attr.meta, &mut |meta| {
+            let Meta::List(list) = meta else {
+                return false;
+            };
+            if !list.path.is_ident("repr") {
+                return false;
+            }
+            let Ok(items) =
+                Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
+            else {
+                return false;
+            };
+            items
+                .iter()
+                .any(|item| strip_ws(&item.to_token_stream().to_string()) == expected_compact)
+        })
+    })
+}
+
+fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
+    any_effective_meta(meta, &mut |effective| {
+        let Meta::List(list) = effective else {
+            return false;
+        };
+        let is_allow_or_expect = list
             .path
             .segments
             .last()
-            .is_some_and(|seg| seg.ident == lint_name)
-        {
-            matched = true;
+            .is_some_and(|seg| seg.ident == "allow" || seg.ident == "expect");
+        if !is_allow_or_expect {
+            return false;
         }
-        Ok(())
-    });
-    matched
+
+        let mut matched = false;
+        let _ = list.parse_nested_meta(|nested| {
+            if nested.input.peek(Token![=]) {
+                let _ = nested.value()?.parse::<Expr>()?;
+                return Ok(());
+            }
+            if nested.input.peek(syn::token::Paren) {
+                let content;
+                syn::parenthesized!(content in nested.input);
+                let _: TokenStream = content.parse()?;
+                return Ok(());
+            }
+            if nested
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == lint_name)
+            {
+                matched = true;
+            }
+            Ok(())
+        });
+        matched
+    })
 }
 
 fn attr_matches_unsafe(attr: &Attribute, attr_name: &str, expected_value: Option<&str>) -> bool {

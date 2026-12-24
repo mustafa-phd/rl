@@ -144,9 +144,9 @@ mod tests {
                 }
             }
             "03_pin_unpin_bound.rs" => {
-                if !parsed.contains_ident("PhantomPinned") {
+                if !parsed.struct_has_field_referencing_ident("PinnedRecord", "PhantomPinned") {
                     return Err(
-                        "انتهاك التثبيت: يُمنع إزالة `PhantomPinned` من `PinnedRecord` في التدريب 03."
+                        "انتهاك التثبيت: يجب أن تحتوي جميع تعريفات `PinnedRecord` حقلًا من النوع `PhantomPinned` في التدريب 03."
                             .to_string(),
                     );
                 }
@@ -402,6 +402,54 @@ mod tests {
             verify_drill_source_invariants("05_sealed_opaque_handle.rs", drill05_pub_ptr_bypass)
                 .is_err(),
             "يجب رفض جعل `OpaqueHandle::ptr` عامًا في التدريب 05"
+        );
+
+        let drill03_decoy_phantom_bypass = concat!(
+            "use std::marker::PhantomPinned;\n",
+            "use std::pin::{Pin, pin};\n",
+            "mod decoy { use std::marker::PhantomPinned; struct PinnedRecord { _p: PhantomPinned } }\n",
+            "struct PinnedRecord { id: u64 }\n",
+            "fn read_id(rec: Pin<&mut PinnedRecord>) -> u64 { rec.as_ref().get_ref().id }\n",
+            "fn main() {\n",
+            "    let _unused: Option<PhantomPinned> = None;\n",
+            "    let mut rec = pin!(PinnedRecord { id: 707 });\n",
+            "    assert_eq!(read_id(rec.as_mut()), 707);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants("03_pin_unpin_bound.rs", drill03_decoy_phantom_bypass)
+                .is_err(),
+            "يجب رفض التمويه بـ `PhantomPinned` خارج `PinnedRecord` الحقيقية في التدريب 03"
+        );
+
+        let drill05_decoy_opaque_bypass = concat!(
+            "mod decoy { pub struct OpaqueHandle { ptr: *mut () } }\n",
+            "mod ffi_boundary {\n",
+            "    pub struct RawCtx;\n",
+            "    pub fn create_raw() -> *mut RawCtx { core::ptr::null_mut() }\n",
+            "    pub fn drop_count() -> usize { 1 }\n",
+            "    pub struct OpaqueHandle { pub ptr: *mut RawCtx }\n",
+            "    impl OpaqueHandle {\n",
+            "        pub unsafe fn from_raw(p: *mut RawCtx) -> Option<Self> { Some(Self { ptr: p }) }\n",
+            "        pub fn as_raw(&self) -> *mut RawCtx { self.ptr }\n",
+            "    }\n",
+            "    impl Drop for OpaqueHandle { fn drop(&mut self) {} }\n",
+            "}\n",
+            "fn main() {\n",
+            "    let raw = ffi_boundary::create_raw();\n",
+            "    // SAFETY: test\n",
+            "    let h = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw).unwrap() };\n",
+            "    assert_eq!(h.as_raw(), raw);\n",
+            "    assert_eq!(ffi_boundary::drop_count(), 1);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "05_sealed_opaque_handle.rs",
+                drill05_decoy_opaque_bypass
+            )
+            .is_err(),
+            "يجب رفض التحايل ببنية تمويهية خاصة لـ `OpaqueHandle` في التدريب 05"
         );
     }
 
