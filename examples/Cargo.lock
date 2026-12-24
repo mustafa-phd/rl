@@ -370,6 +370,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bounded-io-primitives"
+version = "0.1.0"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1480,6 +1484,7 @@ dependencies = [
 name = "level-01-log-scanner"
 version = "0.1.0"
 dependencies = [
+ "bounded-io-primitives",
  "redact-primitives",
  "rl-alloc-counter",
 ]
@@ -1508,6 +1513,7 @@ dependencies = [
 name = "level-03-core-lib"
 version = "0.1.0"
 dependencies = [
+ "bounded-io-primitives",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2465,7 +2471,9 @@ name = "secret-primitives"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
+ "hmac",
  "rl-test-utils",
+ "sha2 0.11.3",
  "subtle",
  "zeroize",
 ]
@@ -2926,6 +2934,7 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
+ "ttl-store",
  "zeroize",
 ]
 
@@ -3193,10 +3202,8 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "hashbrown",
- "hmac",
  "rl-test-utils",
  "secret-primitives",
- "sha2 0.11.3",
  "zeroize",
 ]
 

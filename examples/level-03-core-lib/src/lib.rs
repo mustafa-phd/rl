@@ -5,8 +5,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::num::ParseIntError;
+
+pub use bounded_io_primitives::DEFAULT_MAX_LINE_BYTES;
 
 /// أخطاء تهيئة الخدمة المُنمَّطة للمكتبة (قابلة للمطابقة عبر `match`).
 #[derive(Debug, thiserror::Error)]
@@ -154,55 +156,23 @@ pub fn is_expired(expires_at: u64, clock: &dyn Clock) -> bool {
     clock.now_secs() >= expires_at
 }
 
-/// الحد الأقصى الافتراضي لطول السطر بالبايت (64 KiB) لمنع تضخّم الذاكرة على التدفقات غير الموثوقة.
-pub const DEFAULT_MAX_LINE_BYTES: usize = 64 * 1024;
-
 /// يصفّي الأسطر التي تحتوي `needle` من أي تدفق `BufRead` إلى أي `Write` بحدّ أقصى صارم لطول السطر
-/// (`read_until` + `take`) وتحويل `UTF-8` آمن عبر `String::from_utf8_lossy` دون فشل على البايتات الاعتباطية.
+/// (`bounded_io_primitives::for_each_bounded_line`) وتحويل `UTF-8` آمن عبر `String::from_utf8_lossy`.
 pub fn filter_lines_bounded<R: BufRead, W: Write>(
-    mut reader: R,
+    reader: R,
     mut writer: W,
     needle: &str,
     max_line_bytes: usize,
 ) -> io::Result<usize> {
-    if max_line_bytes == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "الحد الأقصى لطول السطر يجب أن يكون أكبر من صفر",
-        ));
-    }
-
-    let read_limit = u64::try_from(max_line_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(1);
     let mut count = 0;
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        let bytes = (&mut reader).take(read_limit).read_until(b'\n', &mut buf)?;
-        if bytes == 0 {
-            break;
-        }
-        let has_newline = buf.ends_with(b"\n");
-        let mut line_bytes = buf.as_slice();
-        if let Some(stripped) = line_bytes.strip_suffix(b"\n") {
-            line_bytes = stripped;
-            if let Some(stripped) = line_bytes.strip_suffix(b"\r") {
-                line_bytes = stripped;
-            }
-        }
-        if (!has_newline && bytes > max_line_bytes) || line_bytes.len() > max_line_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("تجاوز السطر الحد الأقصى المسموح به ({max_line_bytes} بايت)"),
-            ));
-        }
+    bounded_io_primitives::for_each_bounded_line(reader, max_line_bytes, |line_bytes| {
         let line = String::from_utf8_lossy(line_bytes);
         if line.contains(needle) {
             writeln!(writer, "{line}")?;
             count += 1;
         }
-    }
+        Ok(())
+    })?;
     writer.flush()?;
     Ok(count)
 }
@@ -346,6 +316,82 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err_zero.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn filter_lines_bounded_handles_exact_limit_crlf_lf_eof_bare_cr_and_over_limit() {
+        // Exact-limit LF (10 bytes payload + \n)
+        let mut out = Vec::new();
+        assert_eq!(
+            filter_lines_bounded(
+                BufReader::new(&b"ERROR 1234\n"[..]),
+                BufWriter::new(&mut out),
+                "ERROR",
+                10,
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(out, b"ERROR 1234\n");
+
+        // Exact-limit CRLF (10 bytes payload + \r\n)
+        out.clear();
+        assert_eq!(
+            filter_lines_bounded(
+                BufReader::new(&b"ERROR 1234\r\n"[..]),
+                BufWriter::new(&mut out),
+                "ERROR",
+                10,
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(out, b"ERROR 1234\n");
+
+        // Exact-limit EOF (10 bytes payload, no terminator)
+        out.clear();
+        assert_eq!(
+            filter_lines_bounded(
+                BufReader::new(&b"ERROR 1234"[..]),
+                BufWriter::new(&mut out),
+                "ERROR",
+                10,
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(out, b"ERROR 1234\n");
+
+        // Bare CR at EOF is preserved as part of payload (never stripped without \n)
+        out.clear();
+        assert_eq!(
+            filter_lines_bounded(
+                BufReader::new(&b"ERROR 123\r"[..]),
+                BufWriter::new(&mut out),
+                "ERROR",
+                10,
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(out, b"ERROR 123\r\n");
+
+        // max_line_bytes + 1 rejected for LF, CRLF, EOF, and bare CR at EOF
+        for oversized in [
+            b"ERROR 12345\n".as_slice(),
+            b"ERROR 12345\r\n".as_slice(),
+            b"ERROR 12345".as_slice(),
+            b"ERROR 1234\r".as_slice(),
+        ] {
+            let err = filter_lines_bounded(
+                BufReader::new(oversized),
+                BufWriter::new(Vec::new()),
+                "ERROR",
+                10,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

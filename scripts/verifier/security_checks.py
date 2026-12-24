@@ -918,6 +918,9 @@ def verify_rust_file_security_drift_guardrails(
             verify_level12_verification_no_production_expect(
                 filtered_raw, code, rel.as_posix(), errors
             )
+        verify_shared_primitive_deduplication(
+            filtered_raw, code, rel.as_posix(), errors
+        )
 
 
 def verify_jwt_claims_guardrails(
@@ -2631,6 +2634,47 @@ def verify_level12_verification_no_production_expect(
             "`examples/level-12-verification/src/` calls `.expect(...)` outside `#[cfg(test)]`; "
             "return a typed `Result` error instead of panicking"
         )
+
+
+_LEVEL03_CLI_DUP_FILTER_FN_RE = re.compile(
+    r"\bfn\s+filter_lines_bounded\b"
+)
+_TTL_STORE_DUP_HMAC_FN_RE = re.compile(
+    r"\bfn\s+(init_hmac_sha256|finalize_hmac_digest|compute_hs256_mac_length_prefixed|compute_hs256_mac_framed)\b"
+)
+
+
+def verify_shared_primitive_deduplication(
+    filtered_raw: str,
+    masked_code: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject local re-definitions of shared bounded-I/O and HMAC framing primitives:
+    1. `examples/level-03-cli/src/main.rs` must delegate to `level_03_core_lib::filter_lines_bounded`
+       rather than defining a local `fn filter_lines_bounded`.
+    2. `examples/ttl-store/src/**` must delegate to `secret_primitives::hmac_framing`
+       rather than duplicating `init_hmac_sha256`, `finalize_hmac_digest`,
+       `compute_hs256_mac_length_prefixed`, or `compute_hs256_mac_framed`.
+    """
+    prod_masked = _strip_cfg_test_items(masked_code)
+    if rel_posix == "examples/level-03-cli/src/main.rs":
+        for m in _LEVEL03_CLI_DUP_FILTER_FN_RE.finditer(prod_masked):
+            line_no = filtered_raw.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
+                "`examples/level-03-cli/src/main.rs` must not define a local "
+                "`fn filter_lines_bounded`; delegate to `level_03_core_lib::filter_lines_bounded`"
+            )
+    elif rel_posix.startswith("examples/ttl-store/src/"):
+        for m in _TTL_STORE_DUP_HMAC_FN_RE.finditer(prod_masked):
+            line_no = filtered_raw.count("\n", 0, m.start()) + 1
+            fn_name = m.group(1)
+            errors.append(
+                f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
+                f"`examples/ttl-store` must not duplicate `fn {fn_name}`; "
+                "delegate to `secret_primitives::hmac_framing` instead"
+            )
 
 
 def verify_canonical_encoder_no_panics(

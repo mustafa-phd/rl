@@ -57,6 +57,9 @@
 //! let _ = a == b;
 //! ```
 
+#[cfg(feature = "hmac-framing")]
+pub mod hmac_framing;
+
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;

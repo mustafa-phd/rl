@@ -10,18 +10,15 @@ publish.workspace = true
 default = []
 keyed = [
     "dep:getrandom",
-    "dep:hmac",
     "dep:secret-primitives",
-    "dep:sha2",
+    "secret-primitives/hmac-framing",
     "dep:zeroize",
 ]
 
 [dependencies]
 getrandom = { version = "0.4", optional = true }
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
-hmac = { workspace = true, optional = true }
 secret-primitives = { path = "../secret-primitives", optional = true }
-sha2 = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
