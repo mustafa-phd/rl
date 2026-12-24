@@ -4,14 +4,13 @@
 //! - `ML-DSA-65` (FIPS 204) للتوقيع الرقمي ما بعد الكمّي مع ربط السياق.
 
 use crate::aead::{SecretKey, constant_time_eq};
-use hmac::{Hmac, KeyInit, Mac, digest::FixedOutput};
+use crate::hkdf::Prk;
 pub use ml_dsa::{EncodedSignature, MlDsa65, Signature};
 use ml_dsa::{ExpandedSigningKey, Generate, SigningKey, VerifyingKey, common::getrandom::SysRng};
 use ml_kem::{
     MlKem768,
     kem::{Decapsulate, Encapsulate, Kem},
 };
-use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -68,32 +67,15 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
     Ok((shared, ct.as_slice().to_vec()))
 }
 
-/// ينفّذ خطوتي RFC 5869 HKDF-SHA256 (الاستخلاص والتوسعة لكتلة واحدة بطول 32 بايت) مباشرة فوق
-/// `Hmac<Sha256>` مع تصفير `PRK` والكتابة المباشرة في `okm` دون نسخ وسطية غير مصفَّرة على المكدس.
-fn hkdf_sha256_single_block(
-    salt: &[u8],
-    ikm: &[u8],
-    info_chunks: &[&[u8]],
-    okm: &mut [u8; 32],
-) -> Result<(), PqcError> {
-    let mut prk = Zeroizing::new([0u8; 32]);
-    let mut extract =
-        Hmac::<Sha256>::new_from_slice(salt).map_err(|_| PqcError::HkdfExpandFailed)?;
-    extract.update(ikm);
-    FixedOutput::finalize_into(extract, (&mut *prk).into());
-
-    let mut expand =
-        Hmac::<Sha256>::new_from_slice(prk.as_slice()).map_err(|_| PqcError::HkdfExpandFailed)?;
-    for chunk in info_chunks {
-        expand.update(chunk);
-    }
-    expand.update(&[0x01u8]);
-    FixedOutput::finalize_into(expand, okm.into());
-    Ok(())
-}
-
-/// معامِلات حقل ومنحنى `NIST P-256` (`secp256r1` — FIPS 186-4) بتمثيل 4 أطراف `u64` (Little-Endian).
+/// معامِلات وحسابات حقل ومنحنى `NIST P-256` (`secp256r1` — FIPS 186-4) بتمثيل 4 أطراف `u64`
+/// (Little-Endian) خالية من التفرّعات (`Branchless Constant-Time`):
+/// - ضرب 64-bit موسَّع عبر `u128` (16 عملية ضرب).
+/// - اختزال Solinas السريع للعدد الأولي `p = 2^256 - 2^224 + 2^192 + 2^96 - 1` (FIPS 186-4 §D.2.3).
+/// - اختزال واختيار معياري ثابت الزمن عبر `subtle::ConditionallySelectable`.
+/// - سلسلة جمع ثابتة (`Fixed Addition Chain`) للأس `(p + 1) / 4` بـ 253 تربيعًا و7 عمليات ضرب فقط.
 mod p256_field {
+    use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+
     /// العدد الأولي لحقل `NIST P-256`: `p = 2^256 - 2^224 + 2^192 + 2^96 - 1`.
     const P: [u64; 4] = [
         0xFFFF_FFFF_FFFF_FFFF,
@@ -110,114 +92,209 @@ mod p256_field {
         0x5AC6_35D8_AA3A_93E7,
     ];
 
-    /// الأس `(p + 1) / 4` لحساب الجذر التربيعي في `F_p` لأن `p ≡ 3 (mod 4)`.
-    const SQRT_EXP: [u64; 4] = [
-        0x0000_0000_0000_0000,
-        0x0000_0000_4000_0000,
-        0x4000_0000_0000_0000,
-        0x3FFF_FFFF_C000_0000,
-    ];
-
-    const ONE: [u64; 4] = [1, 0, 0, 0];
-
-    fn from_be_bytes(bytes: &[u8; 32]) -> Option<[u64; 4]> {
-        let mut limbs = [0u64; 4];
-        for (i, limb) in limbs.iter_mut().enumerate() {
-            let offset = (3 - i) * 8;
-            let chunk: [u8; 8] = bytes[offset..offset + 8].try_into().ok()?;
-            *limb = u64::from_be_bytes(chunk);
-        }
-        if lt(&limbs, &P) { Some(limbs) } else { None }
+    #[inline(always)]
+    const fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
+        let ret = (a as u128) + (b as u128) + (carry as u128);
+        (ret as u64, (ret >> 64) as u64)
     }
 
-    fn lt(a: &[u64; 4], b: &[u64; 4]) -> bool {
-        for i in (0..4).rev() {
-            if a[i] != b[i] {
-                return a[i] < b[i];
-            }
-        }
-        false
+    #[inline(always)]
+    const fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
+        let ret = (a as u128).wrapping_sub((b as u128) + (borrow as u128));
+        (ret as u64, (ret >> 127) as u64)
     }
 
+    #[inline(always)]
+    const fn mac(a: u64, b: u64, c: u64, carry: u64) -> (u64, u64) {
+        let ret = (a as u128) + (b as u128) * (c as u128) + (carry as u128);
+        (ret as u64, (ret >> 64) as u64)
+    }
+
+    #[inline(always)]
+    fn ct_select(a: &[u64; 4], b: &[u64; 4], choice: Choice) -> [u64; 4] {
+        [
+            u64::conditional_select(&a[0], &b[0], choice),
+            u64::conditional_select(&a[1], &b[1], choice),
+            u64::conditional_select(&a[2], &b[2], choice),
+            u64::conditional_select(&a[3], &b[3], choice),
+        ]
+    }
+
+    #[inline(always)]
+    fn sub_raw_borrow(a: &[u64; 4], b: &[u64; 4]) -> ([u64; 4], u64) {
+        let (d0, borrow) = sbb(a[0], b[0], 0);
+        let (d1, borrow) = sbb(a[1], b[1], borrow);
+        let (d2, borrow) = sbb(a[2], b[2], borrow);
+        let (d3, borrow) = sbb(a[3], b[3], borrow);
+        ([d0, d1, d2, d3], borrow)
+    }
+
+    /// يطرح `P` بزمن ثابت إذا كان `(carry, a) >= P`؛ يفترض `(carry, a) < 2*P`.
+    #[inline(always)]
+    fn sub_p_if_ge(a: &[u64; 4], carry: u64) -> [u64; 4] {
+        let (diff, borrow) = sub_raw_borrow(a, &P);
+        let (_, underflow) = sbb(carry, borrow, 0);
+        ct_select(&diff, a, Choice::from(underflow as u8))
+    }
+
+    /// يحوّل 32 بايت Big-Endian إلى 4 أطراف `u64` مع [`Choice`] يساوي `1` إذا وفقط إذا كان `x < p`.
+    fn from_be_bytes(bytes: &[u8; 32]) -> ([u64; 4], Choice) {
+        let limbs = [
+            u64::from_be_bytes([
+                bytes[24], bytes[25], bytes[26], bytes[27], bytes[28], bytes[29], bytes[30],
+                bytes[31],
+            ]),
+            u64::from_be_bytes([
+                bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22],
+                bytes[23],
+            ]),
+            u64::from_be_bytes([
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                bytes[15],
+            ]),
+            u64::from_be_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]),
+        ];
+        let (_, borrow) = sub_raw_borrow(&limbs, &P);
+        (limbs, Choice::from(borrow as u8))
+    }
+
+    #[inline(always)]
     fn add_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
-        let mut sum = [0u64; 4];
-        let mut carry = 0u128;
-        for i in 0..4 {
-            let tmp = u128::from(a[i]) + u128::from(b[i]) + carry;
-            sum[i] = tmp as u64;
-            carry = tmp >> 64;
-        }
-        if carry != 0 || !lt(&sum, &P) {
-            sub_raw(&sum, &P)
-        } else {
-            sum
-        }
+        let (s0, carry) = adc(a[0], b[0], 0);
+        let (s1, carry) = adc(a[1], b[1], carry);
+        let (s2, carry) = adc(a[2], b[2], carry);
+        let (s3, carry) = adc(a[3], b[3], carry);
+        sub_p_if_ge(&[s0, s1, s2, s3], carry)
     }
 
-    fn sub_raw(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
-        let mut diff = [0u64; 4];
-        let mut borrow = 0u128;
-        for i in 0..4 {
-            let ai = u128::from(a[i]);
-            let bi = u128::from(b[i]) + borrow;
-            if ai >= bi {
-                diff[i] = (ai - bi) as u64;
-                borrow = 0;
-            } else {
-                diff[i] = ((1u128 << 64) + ai - bi) as u64;
-                borrow = 1;
-            }
-        }
-        diff
-    }
-
+    #[inline(always)]
     fn sub_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
-        if lt(a, b) {
-            let mut sum = [0u64; 4];
-            let mut carry = 0u128;
-            for i in 0..4 {
-                let tmp = u128::from(a[i]) + u128::from(P[i]) + carry;
-                sum[i] = tmp as u64;
-                carry = tmp >> 64;
-            }
-            // carry can be 1 if a + P >= 2^256; subtracting b (< P) brings it back < 2^256
-            let _ = carry;
-            sub_raw(&sum, b)
-        } else {
-            sub_raw(a, b)
-        }
+        let (diff, borrow) = sub_raw_borrow(a, b);
+        let (p0, carry) = adc(diff[0], P[0], 0);
+        let (p1, carry) = adc(diff[1], P[1], carry);
+        let (p2, carry) = adc(diff[2], P[2], carry);
+        let (p3, _) = adc(diff[3], P[3], carry);
+        ct_select(&diff, &[p0, p1, p2, p3], Choice::from(borrow as u8))
     }
 
-    fn mul_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
-        let mut acc = [0u64; 4];
-        for limb_idx in (0..4).rev() {
-            let limb = b[limb_idx];
-            for bit in (0..64).rev() {
-                acc = add_mod(&acc, &acc);
-                if ((limb >> bit) & 1) == 1 {
-                    acc = add_mod(&acc, a);
-                }
-            }
-        }
+    /// ضرب 256×256-bit موسَّع بـ 16 عملية ضرب `u64 -> u128` بلا أي تفرّع.
+    fn mul_wide(a: &[u64; 4], b: &[u64; 4]) -> [u64; 8] {
+        let (r0, carry) = mac(0, a[0], b[0], 0);
+        let (r1, carry) = mac(0, a[0], b[1], carry);
+        let (r2, carry) = mac(0, a[0], b[2], carry);
+        let (r3, r4) = mac(0, a[0], b[3], carry);
+
+        let (r1, carry) = mac(r1, a[1], b[0], 0);
+        let (r2, carry) = mac(r2, a[1], b[1], carry);
+        let (r3, carry) = mac(r3, a[1], b[2], carry);
+        let (r4, r5) = mac(r4, a[1], b[3], carry);
+
+        let (r2, carry) = mac(r2, a[2], b[0], 0);
+        let (r3, carry) = mac(r3, a[2], b[1], carry);
+        let (r4, carry) = mac(r4, a[2], b[2], carry);
+        let (r5, r6) = mac(r5, a[2], b[3], carry);
+
+        let (r3, carry) = mac(r3, a[3], b[0], 0);
+        let (r4, carry) = mac(r4, a[3], b[1], carry);
+        let (r5, carry) = mac(r5, a[3], b[2], carry);
+        let (r6, r7) = mac(r6, a[3], b[3], carry);
+
+        [r0, r1, r2, r3, r4, r5, r6, r7]
+    }
+
+    #[inline(always)]
+    const fn pack(lo: u32, hi: u32) -> u64 {
+        (lo as u64) | ((hi as u64) << 32)
+    }
+
+    /// اختزال Solinas السريع وفق FIPS 186-4 §D.2.3 لناتج ضرب 512-bit معياريًا modulo `p`.
+    fn solinas_reduce(t: &[u64; 8]) -> [u64; 4] {
+        let c0 = t[0] as u32;
+        let c1 = (t[0] >> 32) as u32;
+        let c2 = t[1] as u32;
+        let c3 = (t[1] >> 32) as u32;
+        let c4 = t[2] as u32;
+        let c5 = (t[2] >> 32) as u32;
+        let c6 = t[3] as u32;
+        let c7 = (t[3] >> 32) as u32;
+        let c8 = t[4] as u32;
+        let c9 = (t[4] >> 32) as u32;
+        let c10 = t[5] as u32;
+        let c11 = (t[5] >> 32) as u32;
+        let c12 = t[6] as u32;
+        let c13 = (t[6] >> 32) as u32;
+        let c14 = t[7] as u32;
+        let c15 = (t[7] >> 32) as u32;
+
+        // كل حد أصغر من 2^256 < 2*p، لذا يكفي sub_p_if_ge(&term, 0) واحد لاختزاله إلى [0, p).
+        let s1 = sub_p_if_ge(&[pack(c0, c1), pack(c2, c3), pack(c4, c5), pack(c6, c7)], 0);
+        let s2 = sub_p_if_ge(&[0, pack(0, c11), pack(c12, c13), pack(c14, c15)], 0);
+        let s3 = sub_p_if_ge(&[0, pack(0, c12), pack(c13, c14), pack(c15, 0)], 0);
+        let s4 = sub_p_if_ge(&[pack(c8, c9), pack(c10, 0), 0, pack(c14, c15)], 0);
+        let s5 = sub_p_if_ge(
+            &[pack(c9, c10), pack(c11, c13), pack(c14, c15), pack(c13, c8)],
+            0,
+        );
+        let d1 = sub_p_if_ge(&[pack(c11, c12), pack(c13, 0), 0, pack(c8, c10)], 0);
+        let d2 = sub_p_if_ge(&[pack(c12, c13), pack(c14, c15), 0, pack(c9, c11)], 0);
+        let d3 = sub_p_if_ge(
+            &[pack(c13, c14), pack(c15, c8), pack(c9, c10), pack(0, c12)],
+            0,
+        );
+        let d4 = sub_p_if_ge(
+            &[pack(c14, c15), pack(0, c9), pack(c10, c11), pack(0, c13)],
+            0,
+        );
+
+        let mut acc = s1;
+        acc = add_mod(&acc, &s2);
+        acc = add_mod(&acc, &s2);
+        acc = add_mod(&acc, &s3);
+        acc = add_mod(&acc, &s3);
+        acc = add_mod(&acc, &s4);
+        acc = add_mod(&acc, &s5);
+        acc = sub_mod(&acc, &d1);
+        acc = sub_mod(&acc, &d2);
+        acc = sub_mod(&acc, &d3);
+        acc = sub_mod(&acc, &d4);
         acc
     }
 
-    fn pow_mod(base: &[u64; 4], exp: &[u64; 4]) -> [u64; 4] {
-        let mut result = ONE;
-        let mut cur = *base;
-        for &limb in exp {
-            for bit in 0..64 {
-                if ((limb >> bit) & 1) == 1 {
-                    result = mul_mod(&result, &cur);
-                }
-                cur = mul_mod(&cur, &cur);
-            }
+    pub(super) fn mul_mod(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
+        solinas_reduce(&mul_wide(a, b))
+    }
+
+    #[inline(always)]
+    fn sq_mod(a: &[u64; 4]) -> [u64; 4] {
+        mul_mod(a, a)
+    }
+
+    #[inline(always)]
+    fn sq_n(mut a: [u64; 4], n: usize) -> [u64; 4] {
+        for _ in 0..n {
+            a = sq_mod(&a);
         }
-        result
+        a
+    }
+
+    /// سلسلة جمع ثابتة (`Fixed Addition Chain`) تحسب `x^((p + 1) / 4) mod p` بـ 253 تربيعًا و7 ضربات فقط:
+    /// `(p + 1) / 4 = ((2^32 - 1) * 2^222) + 2^190 + 2^94`.
+    pub(super) fn pow_sqrt_exp(x: &[u64; 4]) -> [u64; 4] {
+        let t2 = mul_mod(&sq_mod(x), x); // x^(2^2 - 1)
+        let t4 = mul_mod(&sq_n(t2, 2), &t2); // x^(2^4 - 1)
+        let t8 = mul_mod(&sq_n(t4, 4), &t4); // x^(2^8 - 1)
+        let t16 = mul_mod(&sq_n(t8, 8), &t8); // x^(2^16 - 1)
+        let t32 = mul_mod(&sq_n(t16, 16), &t16); // x^(2^32 - 1)
+
+        let r = mul_mod(&sq_n(t32, 32), x); // x^((2^32 - 1) * 2^32 + 1)
+        let r = mul_mod(&sq_n(r, 96), x); // x^((2^32 - 1) * 2^128 + 2^96 + 1)
+        sq_n(r, 94) // x^((2^32 - 1) * 2^222 + 2^190 + 2^94)
     }
 
     fn curve_rhs(x: &[u64; 4]) -> [u64; 4] {
-        let x2 = mul_mod(x, x);
+        let x2 = sq_mod(x);
         let x3 = mul_mod(&x2, x);
         let two_x = add_mod(x, x);
         let three_x = add_mod(&two_x, x);
@@ -226,21 +303,19 @@ mod p256_field {
     }
 
     pub(super) fn is_valid_uncompressed(x_bytes: &[u8; 32], y_bytes: &[u8; 32]) -> bool {
-        let (Some(x), Some(y)) = (from_be_bytes(x_bytes), from_be_bytes(y_bytes)) else {
-            return false;
-        };
-        let lhs = mul_mod(&y, &y);
+        let (x, x_ok) = from_be_bytes(x_bytes);
+        let (y, y_ok) = from_be_bytes(y_bytes);
+        let lhs = sq_mod(&y);
         let rhs = curve_rhs(&x);
-        lhs == rhs
+        bool::from(x_ok & y_ok & lhs.ct_eq(&rhs))
     }
 
     pub(super) fn is_valid_compressed(x_bytes: &[u8; 32]) -> bool {
-        let Some(x) = from_be_bytes(x_bytes) else {
-            return false;
-        };
+        let (x, x_ok) = from_be_bytes(x_bytes);
         let rhs = curve_rhs(&x);
-        let y = pow_mod(&rhs, &SQRT_EXP);
-        mul_mod(&y, &y) == rhs
+        let y = pow_sqrt_exp(&rhs);
+        let y2 = sq_mod(&y);
+        bool::from(x_ok & y2.ct_eq(&rhs))
     }
 }
 
@@ -412,93 +487,85 @@ impl<'a> HybridKeyBinding<'a> {
     }
 }
 
-/// وسم فصل نطاق داخلي ثابت لتمييز مخرجات [`derive_hybrid_session_key_with_roles`]
-/// عن مخرجات [`derive_hybrid_session_key`] الخام.
+/// وسم فصل نطاق داخلي ثابت لربط مخرجات [`derive_hybrid_session_key_with_roles`]
+/// بترتيب الأدوار القياسي (`ct_X || pk_X`).
 const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
 
-/// مدخلات مشتقّ المفتاح الهجين بعد التحقق الموحّد من وسم النطاق وفحص RFC 7748 الصفري
-/// وطول النص المغلّف القياسي وتجميع `IKM` داخل [`Zeroizing`].
-struct ValidatedHybridKdfInputs<'a> {
-    ikm: Zeroizing<[u8; 64]>,
-    kem_ciphertext: MlKem768Ciphertext<'a>,
-}
-
-/// مدقّق داخلي مشترك لجميع نقاط اشتقاق ودمج المفاتيح الهجينة:
-/// 1) يرفض وسم فصل النطاق أو السياق الفارغ بـ [`PqcError::EmptyDomainLabel`]،
-/// 2) يرفض السرّ المشترك أو أي مفتاح عام صفري لـ `X25519` بزمن ثابت وفق RFC 7748 القسم 6.1
-///    بـ [`PqcError::AllZeroX25519Input`]،
-/// 3) يتحقق من طول النص المغلّف القياسي لـ `ML-KEM-768` (`1088` بايت بالضبط)،
-/// 4) يجمع `IKM = classical_shared || pqc_shared` داخل [`Zeroizing<[u8; 64]>`].
-fn validate_hybrid_kdf_inputs<'a>(
-    suite: SuiteId,
-    classical_shared: &[u8; 32],
-    pqc_shared: &[u8; 32],
-    kem_ciphertext: &'a [u8],
-    domain_label: &[u8],
-    extra_x25519_keys: &[&[u8; 32]],
-) -> Result<ValidatedHybridKdfInputs<'a>, PqcError> {
-    if domain_label.is_empty() {
-        return Err(PqcError::EmptyDomainLabel);
-    }
-    if suite == SuiteId::X25519MlKem768 {
-        let zero = [0u8; 32];
-        let mut any_zero = classical_shared.ct_eq(&zero);
-        for key in extra_x25519_keys {
-            any_zero |= key.ct_eq(&zero);
-        }
-        if bool::from(any_zero) {
-            return Err(PqcError::AllZeroX25519Input);
-        }
-    }
-    let kem_ciphertext = MlKem768Ciphertext::try_from_bytes(kem_ciphertext)?;
-
-    let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(classical_shared);
-    ikm[32..].copy_from_slice(pqc_shared);
-
-    Ok(ValidatedHybridKdfInputs {
-        ikm,
-        kem_ciphertext,
-    })
-}
-
-/// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بترتيب أدوار ثابت ومفروض بالنوع:
-/// يقرأ معرّف المجموعة مباشرةً من [`HybridKeyBinding::suite_id`]، ويربط المفتاح العام للمبادر
-/// (`ct_X`) قبل المفتاح العام للمستجيب (`pk_X`) مع `kem_ciphertext` و `transcript_context`
-/// ببادئات طول صريحة (`u64` Big-Endian)، مع تصفير `IKM` و `PRK` و `OKM` تلقائيًا عبر
-/// `Zeroizing` و [`SecretKey::try_from_writer`].
+/// نقطة الاشتقاق الوحيدة لمفتاح الجلسة الهجين (256-bit) عبر `HKDF-SHA256` بترتيب أدوار ثابت
+/// ومفروض بالنوع عبر [`HybridKeyBinding`]:
+/// - يقرأ معرّف المجموعة مباشرةً من [`HybridKeyBinding::suite_id`].
+/// - يفرض طول النص المغلّف لـ `ML-KEM-768` (`1088` بايت) عبر [`MlKem768Ciphertext`]،
+///   وعضوية نقاط `NIST P-256` عبر [`SecP256r1PublicKey`]، وفحص RFC 7748 الصفري ثابت الزمن
+///   لـ `X25519` على السرّ المشترك وكلا المفتاحين العامّين.
+/// - يربط المفتاح العام للمبادر (`ct_X`) قبل المفتاح العام للمستجيب (`pk_X`) مع `kem_ciphertext`
+///   و`transcript_context` ببادئات طول صريحة (`u64` Big-Endian)، مع تصفير `PRK` و`OKM` تلقائيًا
+///   عبر [`Prk`] (`ZeroizeOnDrop`) و[`SecretKey::try_from_writer`].
 ///
-/// استخدم هذه الدالة في أي مصافحة هجينة مستقلة خارج طبقة TLS لضمان تطابق المفتاح المشتق بين
-/// المبادر والمستجيب، ومنع هجمات الانعكاس واستبدال المفتاح العام، ومنع خلط المجموعات وقت الترجمة.
+/// # منع تمرير شريحة خام `&[u8]` بدلًا من `HybridKeyBinding` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use level_09_crypto_pqc::pqc::derive_hybrid_session_key_with_roles;
+///
+/// let classical = [0x11u8; 32];
+/// let pqc = [0x22u8; 32];
+/// let raw_ct: &[u8] = &[0x33u8; 1088];
+/// // ❌ خطأ ترجمة E0308: الدالة لا تقبل شرائح خام `&[u8]` بل تشترط `HybridKeyBinding`
+/// let _ = derive_hybrid_session_key_with_roles(&classical, &pqc, b"X25519-MLKEM768-v1", raw_ct);
+/// ```
+///
+/// # منع تمرير شريحة خام لـ `SecP256r1PublicKey` داخل `HybridKeyBinding` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use level_09_crypto_pqc::{
+///     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext,
+///     derive_hybrid_session_key_with_roles,
+/// };
+///
+/// let classical = [0x11u8; 32];
+/// let pqc = [0x22u8; 32];
+/// let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
+/// let raw_p256: &[u8] = &[0x04u8; 65];
+/// // ❌ خطأ ترجمة E0308: يجب التحقق من نقاط P-256 عبر `SecP256r1PublicKey::try_from_sec1_bytes`
+/// let _ = derive_hybrid_session_key_with_roles(
+///     &classical,
+///     &pqc,
+///     b"SecP256r1-MLKEM768-v1",
+///     HybridKeyBinding::SecP256r1MlKem768 {
+///         initiator_public: raw_p256,
+///         responder_public: raw_p256,
+///         kem_ciphertext: MlKem768Ciphertext::from_array(&kem_ct),
+///         transcript_context: b"ctx",
+///     },
+/// );
+/// ```
 pub fn derive_hybrid_session_key_with_roles(
     classical_shared: &[u8; 32],
     pqc_shared: &[u8; 32],
     domain_label: &[u8],
     binding: HybridKeyBinding<'_>,
 ) -> Result<SecretKey, PqcError> {
-    let (initiator_public, responder_public, kem_ciphertext, transcript_context) = binding.parts();
-    let extra_x25519_keys: [&[u8; 32]; 2];
-    let extra_slice: &[&[u8; 32]] = match binding {
-        HybridKeyBinding::X25519MlKem768 {
-            initiator_public,
-            responder_public,
-            ..
-        } => {
-            extra_x25519_keys = [initiator_public, responder_public];
-            &extra_x25519_keys
-        }
-        HybridKeyBinding::SecP256r1MlKem768 { .. } => &[],
-    };
+    if domain_label.is_empty() {
+        return Err(PqcError::EmptyDomainLabel);
+    }
 
-    let validated = validate_hybrid_kdf_inputs(
-        binding.suite_id(),
-        classical_shared,
-        pqc_shared,
-        kem_ciphertext,
-        domain_label,
-        extra_slice,
-    )?;
-    let kem_ct_bytes = validated.kem_ciphertext.as_bytes().as_slice();
+    if let HybridKeyBinding::X25519MlKem768 {
+        initiator_public,
+        responder_public,
+        ..
+    } = binding
+    {
+        let zero = [0u8; 32];
+        let any_zero = classical_shared.ct_eq(&zero)
+            | initiator_public.ct_eq(&zero)
+            | responder_public.ct_eq(&zero);
+        if bool::from(any_zero) {
+            return Err(PqcError::AllZeroX25519Input);
+        }
+    }
+
+    let (initiator_public, responder_public, kem_ct_bytes, transcript_context) = binding.parts();
+    let prk = Prk::extract(domain_label, &[classical_shared, pqc_shared])
+        .map_err(|_| PqcError::HkdfExpandFailed)?;
 
     let suite_be = (binding.suite_id() as u16).to_be_bytes();
     let ct_x_len_be = (initiator_public.len() as u64).to_be_bytes();
@@ -508,9 +575,7 @@ pub fn derive_hybrid_session_key_with_roles(
 
     // ترتيب الأدوار ثابت قياسيًا: ct_X (المبادر) أولًا ثم pk_X (المستجيب) ثانيًا.
     SecretKey::try_from_writer(|okm| {
-        hkdf_sha256_single_block(
-            domain_label,
-            &validated.ikm[..],
+        prk.expand_into(
             &[
                 ROLE_PINNED_EXPAND_TAG,
                 &suite_be,
@@ -525,92 +590,8 @@ pub fn derive_hybrid_session_key_with_roles(
             ],
             okm,
         )
+        .map_err(|_| PqcError::HkdfExpandFailed)
     })
-}
-
-/// يشتق مفتاح جلسة هجين (256-bit) عبر `HKDF-SHA256` بدمج السرّ الكلاسيكي وسرّ `ML-KEM-768`
-/// مع ربط معرّف المجموعة (`SuiteId`) والنص المغلّف (`kem_ciphertext`) ووسم فصل النطاق (`domain_label`)
-/// وسياق التوسعة (`info`)، مع تصفير `IKM` و `PRK` و `OKM` تلقائيًا عبر `Zeroizing` و `ZeroizeOnDrop`.
-///
-/// **مطلب أمني حرج (الترتيب القياسي `ct_X || pk_X` وفق `X-Wing`):**
-/// يجب على المستدعي خارج طبقة TLS تضمين المفتاحين العامّين لـ `X25519` بترتيب أدوار ثابت
-/// (`ct_X || pk_X` أي المفتاح العام للمبادر أولًا ثم المفتاح العام للمستجيب، وليس ترتيبًا نسبيًا
-/// مثل `peer || our`) أو بصمة سجل المصافحة الكامل (`transcript_hash`) داخل `info` لمنع فشل
-/// الاتفاق وهجمات الانعكاس واستبدال المفتاح العام. يُنصح للمستدعين خارج TLS باستخدام
-/// [`derive_hybrid_session_key_with_roles`] التي تفرض هذا الترتيب عبر [`HybridKeyBinding`].
-pub fn derive_hybrid_session_key(
-    suite: SuiteId,
-    classical_shared: &[u8; 32],
-    pqc_shared: &[u8; 32],
-    kem_ciphertext: &[u8],
-    domain_label: &[u8],
-    info: &[u8],
-) -> Result<SecretKey, PqcError> {
-    let validated = validate_hybrid_kdf_inputs(
-        suite,
-        classical_shared,
-        pqc_shared,
-        kem_ciphertext,
-        domain_label,
-        &[],
-    )?;
-    let kem_ct_bytes = validated.kem_ciphertext.as_bytes().as_slice();
-
-    let suite_be = (suite as u16).to_be_bytes();
-    let info_len_be = (info.len() as u64).to_be_bytes();
-    let ct_len_be = (kem_ct_bytes.len() as u64).to_be_bytes();
-
-    // كتابة مادة المفتاح المشتق مباشرة داخل `SecretKey` دون نسخة وسطية غير مصفَّرة على المكدس.
-    // للتوافق مع X-Wing يجب أن يتضمن `info` كلا المفتاحين العامّين لـ X25519 (pk_X/ct_X) أو transcript_hash.
-    SecretKey::try_from_writer(|okm| {
-        hkdf_sha256_single_block(
-            domain_label,
-            &validated.ikm[..],
-            &[&suite_be, &info_len_be, info, &ct_len_be, kem_ct_bytes],
-            okm,
-        )
-    })
-}
-
-/// مُجمِّع هجين حتمي بـ `SHA-256` (FIPS 180-4) مطابق لمثال الدرس 9.3: يربط معرّف المجموعة
-/// (`SuiteId`) والسياق (`context`) والنص المغلّف (`kem_ciphertext`) بالأطوال الصريحة
-/// ويصفّر المخزن الوسيط تلقائيًا عبر `Zeroizing`. عند استخدامه خارج طبقة TLS يجب تضمين
-/// المفتاحين العامّين لـ `X25519` بالترتيب القياسي المثبَّت بالدور (`ct_X || pk_X`) داخل `context`؛
-/// ويُفضَّل في الإنتاج استخدام `HKDF-SHA256` عبر [`derive_hybrid_session_key_with_roles`]
-/// (أو [`derive_hybrid_session_key`] مع `transcript_hash` كامل).
-pub fn combine_hybrid_sha256(
-    suite: SuiteId,
-    classical_shared: &[u8; 32],
-    pqc_shared: &[u8; 32],
-    kem_ciphertext: &[u8],
-    context: &[u8],
-) -> Result<SecretKey, PqcError> {
-    let validated = validate_hybrid_kdf_inputs(
-        suite,
-        classical_shared,
-        pqc_shared,
-        kem_ciphertext,
-        context,
-        &[],
-    )?;
-    let kem_ct_bytes = validated.kem_ciphertext.as_bytes().as_slice();
-
-    let mut hasher = Sha256::new();
-    hasher.update(b"hybrid-kdf-sha256-v1");
-    hasher.update((suite as u16).to_be_bytes());
-    hasher.update((context.len() as u64).to_be_bytes());
-    hasher.update(context);
-    hasher.update((kem_ct_bytes.len() as u64).to_be_bytes());
-    hasher.update(kem_ct_bytes);
-    hasher.update((classical_shared.len() as u64).to_be_bytes());
-    hasher.update(&validated.ikm[..32]);
-    hasher.update((pqc_shared.len() as u64).to_be_bytes());
-    hasher.update(&validated.ikm[32..]);
-
-    let digest = Zeroizing::new(hasher.finalize());
-    Ok(SecretKey::from_writer(|out| {
-        out.copy_from_slice(digest.as_slice());
-    }))
 }
 
 /// حزمة توقيع رقمي ما بعد كمّي بـ `ML-DSA-65` (FIPS 204) تُصفّر مفتاح التوقيع الموسَّع
@@ -726,112 +707,6 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_hkdf_enforces_domain_suite_and_ciphertext_binding() {
-        let classical = [0x11u8; 32];
-        let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
-        let mut altered_ct = kem_ct.clone();
-        altered_ct[0] ^= 0xFF;
-
-        let k1 = derive_hybrid_session_key(
-            SuiteId::X25519MlKem768,
-            &classical,
-            pqc_ss.as_bytes(),
-            &kem_ct,
-            b"X25519-MLKEM768-v1",
-            b"session-key",
-        )
-        .unwrap();
-        let k1_repeat = derive_hybrid_session_key(
-            SuiteId::X25519MlKem768,
-            &classical,
-            pqc_ss.as_bytes(),
-            &kem_ct,
-            b"X25519-MLKEM768-v1",
-            b"session-key",
-        )
-        .unwrap();
-        let k_other_suite = derive_hybrid_session_key(
-            SuiteId::SecP256r1MlKem768,
-            &classical,
-            pqc_ss.as_bytes(),
-            &kem_ct,
-            b"X25519-MLKEM768-v1",
-            b"session-key",
-        )
-        .unwrap();
-        let k_other_ct = derive_hybrid_session_key(
-            SuiteId::X25519MlKem768,
-            &classical,
-            pqc_ss.as_bytes(),
-            &altered_ct,
-            b"X25519-MLKEM768-v1",
-            b"session-key",
-        )
-        .unwrap();
-        let k_other_domain = derive_hybrid_session_key(
-            SuiteId::X25519MlKem768,
-            &classical,
-            pqc_ss.as_bytes(),
-            &kem_ct,
-            b"X25519-MLKEM768-v2",
-            b"session-key",
-        )
-        .unwrap();
-        let k_other_info = derive_hybrid_session_key(
-            SuiteId::X25519MlKem768,
-            &classical,
-            pqc_ss.as_bytes(),
-            &kem_ct,
-            b"X25519-MLKEM768-v1",
-            b"exporter-key",
-        )
-        .unwrap();
-
-        assert!(constant_time_eq(k1.as_bytes(), k1_repeat.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), k_other_suite.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), k_other_ct.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), k_other_domain.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), k_other_info.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), &classical));
-        assert!(!constant_time_eq(k1.as_bytes(), pqc_ss.as_bytes()));
-
-        assert_eq!(
-            derive_hybrid_session_key(
-                SuiteId::X25519MlKem768,
-                &classical,
-                pqc_ss.as_bytes(),
-                &kem_ct,
-                b"",
-                b"session-key"
-            )
-            .unwrap_err(),
-            PqcError::EmptyDomainLabel
-        );
-        for invalid_len in [
-            0usize,
-            ML_KEM_768_CIPHERTEXT_LEN - 1,
-            ML_KEM_768_CIPHERTEXT_LEN + 1,
-        ] {
-            let bad_ct = vec![0xAAu8; invalid_len];
-            assert_eq!(
-                derive_hybrid_session_key(
-                    SuiteId::X25519MlKem768,
-                    &classical,
-                    pqc_ss.as_bytes(),
-                    &bad_ct,
-                    b"X25519-MLKEM768-v1",
-                    b"session-key"
-                )
-                .unwrap_err(),
-                PqcError::InvalidCiphertextLength {
-                    expected: ML_KEM_768_CIPHERTEXT_LEN,
-                    actual: invalid_len,
-                }
-            );
-        }
-    }
-
-    #[test]
     fn ml_dsa_65_signs_and_verifies_with_context_isolation() {
         let signer = MlDsa65Signer::generate();
         let vk = signer.verifying_key();
@@ -862,73 +737,6 @@ mod tests {
                 .sign_deterministic_with_context(msg, &too_long_ctx)
                 .unwrap_err(),
             PqcError::InvalidContextLength
-        );
-    }
-
-    #[test]
-    fn hybrid_sha256_combiner_is_deterministic_and_binds_context_and_ciphertext() {
-        let classical = [0x11u8; 32];
-        let pqc = [0x22u8; 32];
-        let ct_a = [0xAAu8; ML_KEM_768_CIPHERTEXT_LEN];
-        let ct_b = [0xBBu8; ML_KEM_768_CIPHERTEXT_LEN];
-
-        let k1 = combine_hybrid_sha256(
-            SuiteId::X25519MlKem768,
-            &classical,
-            &pqc,
-            &ct_a,
-            b"tls13-hybrid-v1",
-        )
-        .unwrap();
-        let k1_repeat = combine_hybrid_sha256(
-            SuiteId::X25519MlKem768,
-            &classical,
-            &pqc,
-            &ct_a,
-            b"tls13-hybrid-v1",
-        )
-        .unwrap();
-        let k_other_ctx = combine_hybrid_sha256(
-            SuiteId::X25519MlKem768,
-            &classical,
-            &pqc,
-            &ct_a,
-            b"tls13-hybrid-v2",
-        )
-        .unwrap();
-        let k_other_ct = combine_hybrid_sha256(
-            SuiteId::X25519MlKem768,
-            &classical,
-            &pqc,
-            &ct_b,
-            b"tls13-hybrid-v1",
-        )
-        .unwrap();
-
-        assert!(constant_time_eq(k1.as_bytes(), k1_repeat.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), k_other_ctx.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), k_other_ct.as_bytes()));
-        assert!(!constant_time_eq(k1.as_bytes(), &classical));
-        assert!(!constant_time_eq(k1.as_bytes(), &pqc));
-        for invalid_len in [
-            0usize,
-            ML_KEM_768_CIPHERTEXT_LEN - 1,
-            ML_KEM_768_CIPHERTEXT_LEN + 1,
-        ] {
-            let bad_ct = vec![0xCCu8; invalid_len];
-            assert_eq!(
-                combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, &bad_ct, b"ctx")
-                    .unwrap_err(),
-                PqcError::InvalidCiphertextLength {
-                    expected: ML_KEM_768_CIPHERTEXT_LEN,
-                    actual: invalid_len,
-                }
-            );
-        }
-        assert_eq!(
-            combine_hybrid_sha256(SuiteId::X25519MlKem768, &classical, &pqc, &ct_a, b"")
-                .unwrap_err(),
-            PqcError::EmptyDomainLabel
         );
     }
 
@@ -971,30 +779,10 @@ mod tests {
             0xec, 0xc4, 0xc5, 0xbf,
         ];
 
+        let prk = Prk::extract(&rfc_salt, &[&rfc_ikm]).unwrap();
         let mut rfc_okm = Zeroizing::new([0u8; 32]);
-        hkdf_sha256_single_block(&rfc_salt, &rfc_ikm, &[&rfc_info[..]], &mut rfc_okm).unwrap();
+        prk.expand_into(&[&rfc_info[..]], &mut rfc_okm).unwrap();
         assert!(constant_time_eq(rfc_okm.as_slice(), &expected_rfc_okm));
-
-        // التحقق من تطابق derive_hybrid_session_key بايتًا ببايت مع RFC 5869 HKDF-SHA256
-        // لنص مغلّف قياسي بطول 1088 بايت (ML-KEM-768 / FIPS 203).
-        let classical = [0x11u8; 32];
-        let pqc = [0x22u8; 32];
-        let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
-        let derived = derive_hybrid_session_key(
-            SuiteId::X25519MlKem768,
-            &classical,
-            &pqc,
-            &kem_ct,
-            b"X25519-MLKEM768-v1",
-            b"session-key",
-        )
-        .unwrap();
-        let expected_hybrid_okm: [u8; 32] = [
-            0xee, 0xc6, 0xe9, 0x79, 0x86, 0xd1, 0x5b, 0x9b, 0x74, 0x7a, 0xa0, 0xc9, 0xfa, 0x5f,
-            0x18, 0x4c, 0x25, 0x15, 0x51, 0xb1, 0xfb, 0x91, 0x2f, 0x2b, 0xa1, 0x14, 0xff, 0xef,
-            0x6b, 0xa9, 0xf1, 0xc6,
-        ];
-        assert!(constant_time_eq(derived.as_bytes(), &expected_hybrid_okm));
     }
 
     // إحداثيات نقطة المولّد القياسية G لمنحنى NIST P-256 (FIPS 186-4) ونقطة 2G للاختبارات.
@@ -1062,12 +850,20 @@ mod tests {
         let mut y_ge_p = uncompressed_g;
         y_ge_p[33..].fill(0xFF);
         let zero_point = p256_uncompressed_point(&[0u8; 32], &[0u8; 32]);
+        // x = p (حدّ العدد الأولي بالضبط) مضغوطًا وغير مضغوط -> مرفوض
+        let p_bytes: [u8; 32] = [
+            0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF,
+        ];
+        let compressed_x_eq_p = p256_compressed_point(0x02, &p_bytes);
+        let uncompressed_x_eq_p = p256_uncompressed_point(&p_bytes, &P256_GY);
         // x = 1 ليس لـ (1^3 - 3 + b) جذر تربيعي في F_p
         let mut x_off_curve = [0u8; 32];
         x_off_curve[31] = 1;
         let compressed_off_curve = p256_compressed_point(0x02, &x_off_curve);
 
-        let invalid_cases: [&[u8]; 15] = [
+        let invalid_cases: [&[u8]; 17] = [
             b"",
             &[0x02u8; 32],
             &[0x04u8; 33],
@@ -1083,6 +879,8 @@ mod tests {
             &y_ge_p,
             &zero_point,
             &compressed_off_curve,
+            &compressed_x_eq_p,
+            &uncompressed_x_eq_p,
         ];
         for invalid in invalid_cases {
             assert_eq!(
@@ -1090,6 +888,16 @@ mod tests {
                 PqcError::InvalidSecP256r1PublicKey
             );
         }
+
+        // التحقق من Solinas reduction وسلسلة الجمع الثابتة عند (p - 1)^2 ≡ 1 (mod p)
+        let p_minus_1: [u64; 4] = [
+            0xFFFF_FFFF_FFFF_FFFE,
+            0x0000_0000_FFFF_FFFF,
+            0x0000_0000_0000_0000,
+            0xFFFF_FFFF_0000_0001,
+        ];
+        assert_eq!(p256_field::mul_mod(&p_minus_1, &p_minus_1), [1, 0, 0, 0]);
+        assert_eq!(p256_field::pow_sqrt_exp(&[1, 0, 0, 0]), [1, 0, 0, 0]);
     }
 
     #[test]
@@ -1102,21 +910,7 @@ mod tests {
         let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
         let kem_ct_typed = MlKem768Ciphertext::from_array(&kem_ct);
 
-        // 1) derive_hybrid_session_key يرفض السرّ المشترك الصفري لـ X25519
-        assert_eq!(
-            derive_hybrid_session_key(
-                SuiteId::X25519MlKem768,
-                &zero,
-                &pqc_ss,
-                &kem_ct,
-                b"X25519-MLKEM768-v1",
-                b"session-key",
-            )
-            .unwrap_err(),
-            PqcError::AllZeroX25519Input
-        );
-
-        // 2) derive_hybrid_session_key_with_roles يرفض السرّ المشترك الصفري أو أي مفتاح عام صفري لـ X25519
+        // derive_hybrid_session_key_with_roles يرفض السرّ المشترك الصفري أو أي مفتاح عام صفري لـ X25519
         for (ss, init, resp) in [
             (&zero, &init_pk, &resp_pk),
             (&nonzero_ss, &zero, &resp_pk),
@@ -1139,26 +933,22 @@ mod tests {
             );
         }
 
-        // 3) combine_hybrid_sha256 يرفض السرّ المشترك الصفري لـ X25519 (عبر المدقّق المشترك)
-        assert_eq!(
-            combine_hybrid_sha256(
-                SuiteId::X25519MlKem768,
-                &zero,
-                &pqc_ss,
-                &kem_ct,
-                b"X25519-MLKEM768-v1",
-            )
-            .unwrap_err(),
-            PqcError::AllZeroX25519Input
-        );
         // مع SecP256r1MlKem768 يبقى فحص RFC 7748 خاصًا بـ X25519 فقط
+        let p256_init_raw = p256_compressed_point(0x02, &P256_GX);
+        let p256_resp_raw = p256_compressed_point(0x03, &P256_2GX);
+        let p256_init = SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_raw).unwrap();
+        let p256_resp = SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_raw).unwrap();
         assert!(
-            combine_hybrid_sha256(
-                SuiteId::SecP256r1MlKem768,
+            derive_hybrid_session_key_with_roles(
                 &zero,
                 &pqc_ss,
-                &kem_ct,
                 b"SecP256r1-MLKEM768-v1",
+                HybridKeyBinding::SecP256r1MlKem768 {
+                    initiator_public: p256_init,
+                    responder_public: p256_resp,
+                    kem_ciphertext: kem_ct_typed,
+                    transcript_context: b"ctx",
+                },
             )
             .is_ok()
         );
@@ -1440,6 +1230,9 @@ mod tests {
 
     #[test]
     fn hybrid_role_pinned_hkdf_matches_lesson_9_3_expand_sequence() {
+        use hmac::{Hmac, KeyInit, Mac, digest::FixedOutput};
+        use sha2::Sha256;
+
         let classical_shared = [0x11u8; 32];
         let pqc_shared = [0x22u8; 32];
         let initiator_x25519_public = [0xA1u8; 32];
@@ -1495,11 +1288,15 @@ mod tests {
 
     #[test]
     fn hmac_and_sha256_zeroize_on_drop_components() {
-        use hmac::digest::{
-            CtOutput,
-            block_api::{Buffer, CoreProxy},
+        use hmac::{
+            Hmac,
+            digest::{
+                CtOutput,
+                block_api::{Buffer, CoreProxy},
+            },
         };
         use rl_test_utils::assert_zeroize_on_drop;
+        use sha2::Sha256;
 
         // `sha2/zeroize` enables `ZeroizeOnDrop` on `Sha256` (and its inner `Sha256VarCore`
         // used by `Hmac<Sha256>` for `digest` and `opad_digest`).

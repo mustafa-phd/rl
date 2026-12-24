@@ -184,8 +184,10 @@ pub(crate) mod tests {
         }
 
         // عينات AEAD صالحة ومشوَّهة لاختبار مسار النجاح والفشل في fuzz_aead_open
-        let mut aead_sealer =
-            aead::AeadSealer::new(aead::SecretKey::new([0x42u8; 32]), [0x01u8; 12]);
+        let mut aead_sealer = aead::AeadSealer::new(
+            aead::SecretKey::new([0x42u8; 32]),
+            aead::SecretKeyBytes::new([0x01u8; 12]),
+        );
         let (valid_aead, _) = aead_sealer.seal(b"", b"hello").unwrap();
         fuzz_aead_open(&valid_aead);
         let mut tampered_aead = valid_aead;

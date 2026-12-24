@@ -158,29 +158,17 @@ fn fuzz_secp256r1_boundary_mutator(u: &mut Unstructured<'_>) {
     }
 }
 
-/// دالة هدف Fuzzing لاشتقاق المفاتيح الهجينة ما بعد الكمّية ([`pqc::derive_hybrid_session_key`]
-/// و [`pqc::derive_hybrid_session_key_with_roles`] و [`pqc::combine_hybrid_sha256`]
+/// دالة هدف Fuzzing لاشتقاق المفاتيح الهجينة ما بعد الكمّية ([`pqc::derive_hybrid_session_key_with_roles`]
 /// و [`pqc::MlKem768Ciphertext::try_from_bytes`] و [`pqc::SecP256r1PublicKey::try_from_sec1_bytes`])
 /// عبر مدخلات `Unstructured` محدودة السقف.
 ///
 /// تتحقق من أخطاء `EmptyDomainLabel` و `InvalidCiphertextLength` و `InvalidSecP256r1PublicKey`
-/// الدقيقة، ومن الحتمية عبر `aead::constant_time_eq`، ومن فصل المجموعات (`SuiteId`) وربط الأدوار
-/// عند المدخلات الصالحة ذات النص المغلّف القياسي (`1088` بايت).
+/// و `AllZeroX25519Input` الدقيقة، ومن الحتمية عبر `aead::constant_time_eq`، ومن فصل المجموعات
+/// (`SuiteId`) وربط الأدوار عند المدخلات الصالحة ذات النص المغلّف القياسي (`1088` بايت).
 pub fn fuzz_pqc_kdf(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let Ok(suite_bit) = u.arbitrary::<bool>() else {
         return;
-    };
-    let (suite, other_suite) = if suite_bit {
-        (
-            pqc::SuiteId::X25519MlKem768,
-            pqc::SuiteId::SecP256r1MlKem768,
-        )
-    } else {
-        (
-            pqc::SuiteId::SecP256r1MlKem768,
-            pqc::SuiteId::X25519MlKem768,
-        )
     };
     let Ok(classical_shared) = u.arbitrary::<[u8; 32]>() else {
         return;
@@ -221,55 +209,7 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
     assert_sec1_invariant(raw_sec1_candidate);
     fuzz_secp256r1_boundary_mutator(&mut u);
 
-    // التحقق من رفض الطول غير القياسي أو التسمية الفارغة أو السرّ الصفري لـ X25519 في derive_hybrid_session_key.
     let zero_32 = [0u8; 32];
-    let raw_hkdf_res = pqc::derive_hybrid_session_key(
-        suite,
-        &classical_shared,
-        &pqc_shared,
-        kem_ciphertext,
-        domain_label,
-        info,
-    );
-    if domain_label.is_empty() {
-        assert_eq!(raw_hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
-    } else if suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
-        assert_eq!(raw_hkdf_res.unwrap_err(), pqc::PqcError::AllZeroX25519Input);
-    } else if kem_ciphertext.len() != pqc::ML_KEM_768_CIPHERTEXT_LEN {
-        assert_eq!(
-            raw_hkdf_res.unwrap_err(),
-            pqc::PqcError::InvalidCiphertextLength {
-                expected: pqc::ML_KEM_768_CIPHERTEXT_LEN,
-                actual: kem_ciphertext.len(),
-            }
-        );
-    } else {
-        assert!(raw_hkdf_res.is_ok());
-    }
-
-    // التحقق من رفض الطول غير القياسي أو السياق الفارغ أو السرّ الصفري لـ X25519 في combine_hybrid_sha256.
-    let raw_sha_res = pqc::combine_hybrid_sha256(
-        suite,
-        &classical_shared,
-        &pqc_shared,
-        kem_ciphertext,
-        domain_label,
-    );
-    if domain_label.is_empty() {
-        assert_eq!(raw_sha_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
-    } else if suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
-        assert_eq!(raw_sha_res.unwrap_err(), pqc::PqcError::AllZeroX25519Input);
-    } else if kem_ciphertext.len() != pqc::ML_KEM_768_CIPHERTEXT_LEN {
-        assert_eq!(
-            raw_sha_res.unwrap_err(),
-            pqc::PqcError::InvalidCiphertextLength {
-                expected: pqc::ML_KEM_768_CIPHERTEXT_LEN,
-                actual: kem_ciphertext.len(),
-            }
-        );
-    } else {
-        assert!(raw_sha_res.is_ok());
-    }
 
     // بناء نص مغلّف صالح بطول 1088 بايت لتمرين مسارات الاشتقاق الحقيقية دائمًا.
     let mut valid_kem_ct = [0u8; pqc::ML_KEM_768_CIPHERTEXT_LEN];
@@ -284,68 +224,6 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         }
     }
     let typed_kem_ct = pqc::MlKem768Ciphertext::from_array(&valid_kem_ct);
-
-    let hkdf_res = pqc::derive_hybrid_session_key(
-        suite,
-        &classical_shared,
-        &pqc_shared,
-        &valid_kem_ct,
-        domain_label,
-        info,
-    );
-    let raw_hkdf_pair = if domain_label.is_empty() {
-        assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
-        None
-    } else if suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
-        assert_eq!(hkdf_res.unwrap_err(), pqc::PqcError::AllZeroX25519Input);
-        None
-    } else {
-        let key1 = hkdf_res.expect("valid 1088-byte HKDF inputs must derive a hybrid session key");
-        let key2 = pqc::derive_hybrid_session_key(
-            suite,
-            &classical_shared,
-            &pqc_shared,
-            &valid_kem_ct,
-            domain_label,
-            info,
-        )
-        .expect("repeated HKDF derivation must succeed");
-        assert!(aead::constant_time_eq(key1.as_bytes(), key2.as_bytes()));
-        if other_suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
-            assert_eq!(
-                pqc::derive_hybrid_session_key(
-                    other_suite,
-                    &classical_shared,
-                    &pqc_shared,
-                    &valid_kem_ct,
-                    domain_label,
-                    info,
-                )
-                .unwrap_err(),
-                pqc::PqcError::AllZeroX25519Input
-            );
-            None
-        } else {
-            let key_other_suite = pqc::derive_hybrid_session_key(
-                other_suite,
-                &classical_shared,
-                &pqc_shared,
-                &valid_kem_ct,
-                domain_label,
-                info,
-            )
-            .expect("alternate SuiteId HKDF derivation must succeed");
-            assert!(!aead::constant_time_eq(
-                key1.as_bytes(),
-                key_other_suite.as_bytes()
-            ));
-            Some(if suite_bit {
-                (key1, key_other_suite)
-            } else {
-                (key_other_suite, key1)
-            })
-        }
-    };
 
     // تمرين derive_hybrid_session_key_with_roles لكلا المتغيرَين (X25519MlKem768 و SecP256r1MlKem768).
     let initiator_x25519 = u.arbitrary::<[u8; 32]>().unwrap_or(classical_shared);
@@ -408,9 +286,6 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
         )
         .expect("repeated SecP256r1 role-pinned derivation must succeed");
         assert!(aead::constant_time_eq(kp1.as_bytes(), kp2.as_bytes()));
-        if let Some((_, ref raw_p256)) = raw_hkdf_pair {
-            assert!(!aead::constant_time_eq(kp1.as_bytes(), raw_p256.as_bytes()));
-        }
 
         if any_zero_x25519 {
             assert_eq!(
@@ -428,12 +303,6 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             .expect("repeated X25519 role-pinned derivation must succeed");
             assert!(aead::constant_time_eq(kx1.as_bytes(), kx2.as_bytes()));
             assert!(!aead::constant_time_eq(kx1.as_bytes(), kp1.as_bytes()));
-            if let Some((ref raw_x25519, _)) = raw_hkdf_pair {
-                assert!(!aead::constant_time_eq(
-                    kx1.as_bytes(),
-                    raw_x25519.as_bytes()
-                ));
-            }
             if initiator_x25519 != responder_x25519 {
                 let kx_swapped = pqc::derive_hybrid_session_key_with_roles(
                     &classical_shared,
@@ -452,56 +321,6 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
                     kx_swapped.as_bytes()
                 ));
             }
-        }
-    }
-
-    let sha_res = pqc::combine_hybrid_sha256(
-        suite,
-        &classical_shared,
-        &pqc_shared,
-        &valid_kem_ct,
-        domain_label,
-    );
-    if domain_label.is_empty() {
-        assert_eq!(sha_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
-    } else if suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
-        assert_eq!(sha_res.unwrap_err(), pqc::PqcError::AllZeroX25519Input);
-    } else {
-        let sha1 = sha_res.expect("valid 1088-byte SHA-256 combiner inputs must derive a key");
-        let sha2 = pqc::combine_hybrid_sha256(
-            suite,
-            &classical_shared,
-            &pqc_shared,
-            &valid_kem_ct,
-            domain_label,
-        )
-        .expect("repeated SHA-256 hybrid derivation must succeed");
-        assert!(aead::constant_time_eq(sha1.as_bytes(), sha2.as_bytes()));
-        if other_suite == pqc::SuiteId::X25519MlKem768 && classical_shared == zero_32 {
-            assert_eq!(
-                pqc::combine_hybrid_sha256(
-                    other_suite,
-                    &classical_shared,
-                    &pqc_shared,
-                    &valid_kem_ct,
-                    domain_label,
-                )
-                .unwrap_err(),
-                pqc::PqcError::AllZeroX25519Input
-            );
-        } else {
-            let sha_other_suite = pqc::combine_hybrid_sha256(
-                other_suite,
-                &classical_shared,
-                &pqc_shared,
-                &valid_kem_ct,
-                domain_label,
-            )
-            .expect("alternate SuiteId SHA-256 derivation must succeed");
-            assert!(!aead::constant_time_eq(
-                sha1.as_bytes(),
-                sha_other_suite.as_bytes()
-            ));
         }
     }
 }
@@ -713,8 +532,8 @@ mod tests {
     }
 
     #[test]
-    fn fuzz_pqc_kdf_covers_all_zero_x25519_combine_sha256_and_all_p256_boundary_mutators() {
-        // 1) سرّ X25519 صفري في كلا SuiteId يختبر AllZeroX25519Input في combine_hybrid_sha256
+    fn fuzz_pqc_kdf_covers_all_zero_x25519_and_all_p256_boundary_mutators() {
+        // 1) سرّ X25519 صفري في كلا SuiteId يختبر AllZeroX25519Input في derive_hybrid_session_key_with_roles
         for suite_bit in [0u8, 1u8] {
             let mut zero_case = vec![suite_bit];
             zero_case.extend_from_slice(&[0u8; 32]); // all-zero classical_shared
