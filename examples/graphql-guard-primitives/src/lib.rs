@@ -15,9 +15,9 @@ pub mod document;
 pub mod tree;
 
 pub use document::{
-    FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlError, GraphQlLimits, GraphQlPolicy,
-    GraphQlStats, check_graphql_budget, sanitize_graphql_error, validate_graphql_batch,
-    validate_graphql_document, validate_graphql_document_with_variables,
+    ActorContext, ActorRole, FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlError,
+    GraphQlLimits, GraphQlPolicy, GraphQlStats, check_graphql_budget, sanitize_graphql_error,
+    validate_graphql_batch, validate_graphql_document, validate_graphql_document_with_variables,
 };
 pub use tree::{
     GraphqlGuardError, QueryGuardConfig, SelectionNode, detect_cyclic_fragments,

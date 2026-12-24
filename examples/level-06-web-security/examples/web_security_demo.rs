@@ -24,10 +24,10 @@ use level_06_web_security::modern_auth::{
     StoredPasskey, TotpReplayGuard, WebAuthnVerifier, compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
-    AtomicQuotaGuard, CacheKeyPolicy, CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule,
-    GraphQlLimits, GraphQlPolicy, IdempotentReservationGuard, canonicalize_cache_key,
-    check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
-    validate_graphql_document, validate_safe_redirect,
+    ActorContext, AtomicQuotaGuard, CacheKeyPolicy, CacheKeyRequest, FieldAuthzPolicy,
+    FieldAuthzRule, GraphQlLimits, GraphQlPolicy, IdempotentReservationGuard,
+    canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing,
+    validate_cache_response_headers, validate_graphql_document, validate_safe_redirect,
 };
 use std::net::IpAddr;
 use std::path::Path;
@@ -263,9 +263,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gql_doc = validate_graphql_document("query { viewer { id email } }", &gql_policy)?;
     let mut field_authz = FieldAuthzPolicy::new();
     field_authz.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
+    let viewer = ActorContext::member("user-viewer")?;
     assert!(
         field_authz
-            .authorize_field("User", "salary", false, false)
+            .authorize_field("User", "salary", &viewer, Some("user-owner"))
             .is_err()
     );
 
