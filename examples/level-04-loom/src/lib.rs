@@ -220,12 +220,14 @@ impl<T> Sender<T> {
             }
         });
         self.inner.state.store(STATE_READY, Ordering::Release);
-        // SAFETY: لم يُسقط `self.inner` من قبل، واستدعاء `std::mem::forget(self)` مباشرة بعد
-        // هذا السطر يمنع تنفيذ `Sender::drop` فلا يحدث إسقاط مزدوج ولا تسريب لـ `Arc`.
-        unsafe {
-            ManuallyDrop::drop(&mut self.inner);
-        }
+        // SAFETY: لم يُستخرج `self.inner` ولم يُسقط من قبل. ننقل ملكية الـ `Arc` عبر
+        // `ManuallyDrop::take` ثم نُبطل `Sender::drop` فورًا عبر `std::mem::forget(self)` قبل
+        // `drop(inner)`. هذا يضمن أمان التفريغ (unwind safety): حتى لو ذعر `T::drop` داخل
+        // `OneShotInner::drop` عند سقوط آخر مرجع `Arc`، لن يُنفَّذ `Sender::drop` أبدًا ولن يحدث
+        // استخدام بعد التحرير (UAF) أو إسقاط مزدوج (double-free) أو تسريب.
+        let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
         std::mem::forget(self);
+        drop(inner);
     }
 }
 
@@ -424,6 +426,35 @@ mod std_tests {
         let (tx, rx) = oneshot::<DropCounter>();
         drop(tx);
         assert!(rx.recv().is_err());
+    }
+
+    #[test]
+    fn oneshot_send_is_unwind_safe_when_payload_drop_panics_after_receiver_drop() {
+        struct PanicOnDrop(Arc<AtomicUsize>);
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::AcqRel);
+                panic!("intentional drop panic");
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let payload_drops = Arc::clone(&drops);
+        let (tx, rx) = oneshot::<PanicOnDrop>();
+        drop(rx);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            tx.send(PanicOnDrop(payload_drops));
+        }));
+
+        let err = result.expect_err("panic from T::drop must unwind cleanly");
+        let msg = err.downcast_ref::<&str>().copied().unwrap_or_default();
+        assert_eq!(msg, "intentional drop panic");
+        assert_eq!(
+            drops.load(Ordering::Acquire),
+            1,
+            "payload must be dropped exactly once without re-entering Sender::drop"
+        );
     }
 
     #[test]
