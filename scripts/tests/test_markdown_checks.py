@@ -3097,6 +3097,46 @@ class TestConceptFirstOpening(unittest.TestCase):
         self.assertTrue(any("cargo new" in e for e in errors), errors)
         self.assertTrue(any("casting pitfalls before teaching basic `as`" in e for e in errors), errors)
 
+    def test_level_06_enforces_concept_first_tafkik_and_fnv1a_ban(self) -> None:
+        bad_l6 = (
+            "# 6.7 مصفوفة OWASP\n\n"
+            "## مثال عملي\n\n"
+            "```rust\n"
+            "fn fnv1a_fingerprint(s: &str) -> u64 {\n"
+            "    let mut h: u64 = 0xcbf29ce484222325;\n"
+            "    for b in s.as_bytes() { h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3); }\n"
+            "    h\n"
+            "}\n"
+            "assert!(fnv1a_fingerprint(\"a\") != 0);\n"
+            "```\n\n"
+            "### تفكيك صياغة Rust الأمنية\n"
+        )
+        errors = self._run(
+            "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md",
+            bad_l6,
+        )
+        self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
+        self.assertTrue(any("post-code syntax breakdown" in e for e in errors), errors)
+        self.assertTrue(any("FNV-1a" in e for e in errors), errors)
+
+    def test_level_06_accepts_concept_first_and_prose_fnv1a_warning(self) -> None:
+        good_l6 = (
+            "# 6.5ج الـ Webhooks\n\n"
+            "## تشريح الهجوم\n\n"
+            "لا تستخدم `FNV-1a` لتوقيع الـ Webhooks لأنها غير تشفيرية.\n\n"
+            "```rust\n"
+            "let ok = 1u64 + 1;\n"
+            "assert_eq!(ok, 2);\n"
+            "```\n"
+        )
+        self.assertEqual(
+            self._run(
+                "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
+                good_l6,
+            ),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
