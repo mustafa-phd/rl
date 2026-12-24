@@ -53,7 +53,7 @@ pub enum PqcError {
 
 /// يُجري دورة تغليف وفك تغليف كاملة بـ `ML-KEM-768` (FIPS 203) ويتحقق بمقارنة ثابتة الزمن
 /// من تطابق السرّ المشترك بين المُرسِل والمستقبِل، ويعيد `(shared_secret, ciphertext_bytes)`.
-pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
+pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, [u8; ML_KEM_768_CIPHERTEXT_LEN]), PqcError> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
     let sender_ss = Zeroizing::new(sender_ss);
@@ -63,8 +63,15 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, Vec<u8>), PqcError> {
         return Err(PqcError::SharedSecretMismatch);
     }
 
+    let ct_bytes: [u8; ML_KEM_768_CIPHERTEXT_LEN] =
+        ct.as_slice()
+            .try_into()
+            .map_err(|_| PqcError::InvalidCiphertextLength {
+                expected: ML_KEM_768_CIPHERTEXT_LEN,
+                actual: ct.as_slice().len(),
+            })?;
     let shared = SecretKey::from_writer(|out| out.copy_from_slice(sender_ss.as_slice()));
-    Ok((shared, ct.as_slice().to_vec()))
+    Ok((shared, ct_bytes))
 }
 
 /// معامِلات وحسابات حقل ومنحنى `NIST P-256` (`secp256r1` — FIPS 186-4) بتمثيل 4 أطراف `u64`
@@ -1109,7 +1116,7 @@ mod tests {
         substituted_initiator[0] ^= 0x01;
         let mut substituted_responder = responder_x25519_pub;
         substituted_responder[31] ^= 0x80;
-        let mut altered_ct = kem_ct.clone();
+        let mut altered_ct = kem_ct;
         altered_ct[0] ^= 0x01;
 
         let p256_init_raw = p256_compressed_point(0x02, &P256_GX);

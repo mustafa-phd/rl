@@ -265,6 +265,23 @@ pub enum PeSectionError {
     },
 }
 
+impl From<PageIntervalError> for PeSectionError {
+    fn from(err: PageIntervalError) -> Self {
+        match err {
+            PageIntervalError::VirtualAddressOverflow { index } => {
+                Self::VirtualAddressOverflow { index }
+            }
+            PageIntervalError::Overlap {
+                first_index,
+                second_index,
+            } => Self::OverlappingSections {
+                first_index,
+                second_index,
+            },
+        }
+    }
+}
+
 /// يحلّل جميع مداخل `IMAGE_SECTION_HEADER` (40 بايت لكل مدخل) صفري النسخ دون `unsafe`،
 /// ويتحقق من:
 /// 1) صلاحية جدول المقاطع ضمن حدود الملف وسقف `PE_MAX_SECTIONS`،
@@ -324,20 +341,7 @@ pub fn parse_pe_section_headers(
 
         let extent = section.mapped_extent();
         if let Some(interval) =
-            page_interval_4k_u32(extent.virtual_address, extent.mapped_size, index).map_err(
-                |err| match err {
-                    PageIntervalError::VirtualAddressOverflow { index } => {
-                        PeSectionError::VirtualAddressOverflow { index }
-                    }
-                    PageIntervalError::Overlap {
-                        first_index,
-                        second_index,
-                    } => PeSectionError::OverlappingSections {
-                        first_index,
-                        second_index,
-                    },
-                },
-            )?
+            page_interval_4k_u32(extent.virtual_address, extent.mapped_size, index)?
         {
             if interval.page_start < u64::from(header_pages_end) {
                 return Err(PeSectionError::VirtualHeaderOverlap { index });
@@ -364,18 +368,7 @@ pub fn parse_pe_section_headers(
         out.push(section);
     }
 
-    validate_disjoint_page_intervals(&mut page_intervals).map_err(|err| match err {
-        PageIntervalError::VirtualAddressOverflow { index } => {
-            PeSectionError::VirtualAddressOverflow { index }
-        }
-        PageIntervalError::Overlap {
-            first_index,
-            second_index,
-        } => PeSectionError::OverlappingSections {
-            first_index,
-            second_index,
-        },
-    })?;
+    validate_disjoint_page_intervals(&mut page_intervals)?;
 
     Ok(out)
 }

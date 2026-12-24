@@ -801,6 +801,8 @@ pub enum EnvelopeError {
         wrapped_dek_len: usize,
         max_wrapped_dek_len: usize,
     },
+    #[error("envelope AAD total length overflows usize")]
+    AadLengthOverflow,
     #[error("envelope AES-256-GCM encryption failed")]
     EncryptionFailed,
     #[error("envelope AES-256-GCM authentication failed (tampered ciphertext, AAD, or wrong DEK)")]
@@ -919,9 +921,18 @@ fn write_envelope_aad(
     debug_assert_eq!(pos, dst.len());
 }
 
+fn envelope_aad_len(record_id_len: usize, wrapped_dek_len: usize) -> Result<usize, EnvelopeError> {
+    const FIXED_LEN: usize = ENVELOPE_AAD_DOMAIN_V2.len() + 4 + 4 + 32 + 8 + 8;
+    FIXED_LEN
+        .checked_add(record_id_len)
+        .and_then(|n| n.checked_add(wrapped_dek_len))
+        .ok_or(EnvelopeError::AadLengthOverflow)
+}
+
 /// يبني الـ `AAD` لربط بيانات المظروف (`Wrap-Before-Encrypt`) مع وسم الالتزام `key_commitment`
 /// على المكدّس داخل مخزن `[u8; 256]` دون أي تخصيص على الكومة للحالات المعتادة، ولا يلجأ إلى `Vec<u8>`
-/// إلا عندما يتجاوز الطول الفعلي للـ `AAD` سقف 256 بايت، مع الحفاظ على الصيغة السلكية الدقيقة بايتًا ببايت.
+/// إلا عندما يتجاوز الطول الفعلي للـ `AAD` سقف 256 بايت، مع تمرير كلا المسارين عبر [`write_envelope_aad`]
+/// والرفض الآمن (`Fail-Closed`) فور فيضان طول الـ `AAD` (`EnvelopeError::AadLengthOverflow`).
 fn with_envelope_aad<R>(
     slot_id: u32,
     key_version: u32,
@@ -929,35 +940,30 @@ fn with_envelope_aad<R>(
     record_id: &[u8],
     wrapped_dek: &[u8],
     f: impl FnOnce(&[u8]) -> R,
-) -> R {
-    let fixed_len = ENVELOPE_AAD_DOMAIN_V2.len() + 4 + 4 + 32 + 8 + 8;
-    let total_len = fixed_len
-        .checked_add(record_id.len())
-        .and_then(|n| n.checked_add(wrapped_dek.len()));
-    if let Some(len) = total_len
-        && len <= ENVELOPE_AAD_STACK_CAP
-    {
+) -> Result<R, EnvelopeError> {
+    let total_len = envelope_aad_len(record_id.len(), wrapped_dek.len())?;
+    if total_len <= ENVELOPE_AAD_STACK_CAP {
         let mut stack_buf = [0u8; ENVELOPE_AAD_STACK_CAP];
         write_envelope_aad(
-            &mut stack_buf[..len],
+            &mut stack_buf[..total_len],
             slot_id,
             key_version,
             key_commitment,
             record_id,
             wrapped_dek,
         );
-        f(&stack_buf[..len])
+        Ok(f(&stack_buf[..total_len]))
     } else {
-        let mut heap_buf = Vec::with_capacity(total_len.unwrap_or(0));
-        heap_buf.extend_from_slice(ENVELOPE_AAD_DOMAIN_V2);
-        heap_buf.extend_from_slice(&slot_id.to_be_bytes());
-        heap_buf.extend_from_slice(&key_version.to_be_bytes());
-        heap_buf.extend_from_slice(key_commitment);
-        heap_buf.extend_from_slice(&(record_id.len() as u64).to_be_bytes());
-        heap_buf.extend_from_slice(record_id);
-        heap_buf.extend_from_slice(&(wrapped_dek.len() as u64).to_be_bytes());
-        heap_buf.extend_from_slice(wrapped_dek);
-        f(&heap_buf)
+        let mut heap_buf = vec![0u8; total_len];
+        write_envelope_aad(
+            &mut heap_buf,
+            slot_id,
+            key_version,
+            key_commitment,
+            record_id,
+            wrapped_dek,
+        );
+        Ok(f(&heap_buf))
     }
 }
 
@@ -1014,7 +1020,7 @@ pub fn seal_record(
                     )
                     .map_err(|_| EnvelopeError::EncryptionFailed)
             },
-        )?;
+        )??;
 
         Ok(SealedEnvelope {
             slot_id: kek.slot_id,
@@ -1116,7 +1122,7 @@ pub fn open_record(
                 )
                 .map_err(|_| EnvelopeError::AuthenticationFailed)
         },
-    )?;
+    )??;
     Ok(SecretBuffer::new(plaintext))
 }
 
@@ -1872,7 +1878,8 @@ mod tests {
                 &record_id,
                 &env.wrapped_dek,
                 |aad| aad.to_vec(),
-            );
+            )
+            .unwrap();
             assert_eq!(actual_aad, expected_aad);
 
             let opened = open_record(&kms, &kek, &record_id, &env, plaintext.len()).unwrap();
@@ -2110,7 +2117,8 @@ mod tests {
                     )
                     .expect("raw Aes256Gcm must accept original record_id_1")
             },
-        );
+        )
+        .unwrap();
         let raw_pt_2 = with_envelope_aad(
             env.slot_id,
             env.key_version,
@@ -2128,7 +2136,8 @@ mod tests {
                     )
                     .expect("raw Aes256Gcm MUST collide and accept forged GF(2^128) record_id_2")
             },
-        );
+        )
+        .unwrap();
         assert_eq!(raw_pt_1.as_slice(), plaintext);
         assert_eq!(raw_pt_2.as_slice(), plaintext);
 
@@ -2147,6 +2156,29 @@ mod tests {
         assert_eq!(
             open_record(&kms, &kek, &record_id_2, &env, plaintext.len()).unwrap_err(),
             EnvelopeError::AuthenticationFailed
+        );
+    }
+
+    #[test]
+    fn envelope_aad_len_fails_closed_on_usize_overflow() {
+        const FIXED_LEN: usize = ENVELOPE_AAD_DOMAIN_V2.len() + 4 + 4 + 32 + 8 + 8;
+        assert_eq!(envelope_aad_len(0, 0), Ok(FIXED_LEN));
+        assert_eq!(envelope_aad_len(usize::MAX - FIXED_LEN, 0), Ok(usize::MAX));
+        assert_eq!(
+            envelope_aad_len(usize::MAX - FIXED_LEN + 1, 0),
+            Err(EnvelopeError::AadLengthOverflow)
+        );
+        assert_eq!(
+            envelope_aad_len(usize::MAX - FIXED_LEN, 1),
+            Err(EnvelopeError::AadLengthOverflow)
+        );
+        assert_eq!(
+            envelope_aad_len(usize::MAX, 0),
+            Err(EnvelopeError::AadLengthOverflow)
+        );
+        assert_eq!(
+            envelope_aad_len(0, usize::MAX),
+            Err(EnvelopeError::AadLengthOverflow)
         );
     }
 }

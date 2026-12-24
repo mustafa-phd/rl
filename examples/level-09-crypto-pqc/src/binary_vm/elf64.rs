@@ -305,6 +305,23 @@ pub enum PhdrError {
     },
 }
 
+impl From<PageIntervalError> for PhdrError {
+    fn from(err: PageIntervalError) -> Self {
+        match err {
+            PageIntervalError::VirtualAddressOverflow { index } => {
+                Self::VirtualAddressOverflow { index }
+            }
+            PageIntervalError::Overlap {
+                first_index,
+                second_index,
+            } => Self::OverlappingLoadSegments {
+                first_index,
+                second_index,
+            },
+        }
+    }
+}
+
 /// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من الثوابت الأمنية التالية:
 /// 1) `p_filesz <= p_memsz`،
 /// 2) عدم فيضان `p_vaddr.checked_add(p_memsz)`،
@@ -363,20 +380,7 @@ pub fn parse_elf64_program_headers(
                     p_align: phdr.p_align,
                 });
             }
-            if let Some(interval) =
-                page_interval_4k(phdr.p_vaddr, phdr.p_memsz, index).map_err(|err| match err {
-                    PageIntervalError::VirtualAddressOverflow { index } => {
-                        PhdrError::VirtualAddressOverflow { index }
-                    }
-                    PageIntervalError::Overlap {
-                        first_index,
-                        second_index,
-                    } => PhdrError::OverlappingLoadSegments {
-                        first_index,
-                        second_index,
-                    },
-                })?
-            {
+            if let Some(interval) = page_interval_4k(phdr.p_vaddr, phdr.p_memsz, index)? {
                 load_ranges.push(interval);
             }
         }
@@ -394,18 +398,7 @@ pub fn parse_elf64_program_headers(
         out.push(phdr);
     }
 
-    validate_disjoint_page_intervals(&mut load_ranges).map_err(|err| match err {
-        PageIntervalError::VirtualAddressOverflow { index } => {
-            PhdrError::VirtualAddressOverflow { index }
-        }
-        PageIntervalError::Overlap {
-            first_index,
-            second_index,
-        } => PhdrError::OverlappingLoadSegments {
-            first_index,
-            second_index,
-        },
-    })?;
+    validate_disjoint_page_intervals(&mut load_ranges)?;
 
     Ok(out)
 }

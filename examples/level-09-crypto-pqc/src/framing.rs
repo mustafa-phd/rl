@@ -44,9 +44,69 @@ pub enum ParseError {
     PayloadTooLarge(usize),
 }
 
+/// ترويسة إطار ثنائي مُتحقَّق منها (`[version: u8][flags: u8][len: u16 big-endian]`).
+///
+/// يضمن النوع وقت الإنشاء أن `version == PROTOCOL_VERSION`، وأن بتّات الأعلام لا تخرج عن
+/// [`ALLOWED_FLAGS_MASK`]، وأن `payload_len <= MAX_PAYLOAD`، بحيث تمر كل نقاط الدخول
+/// ([`parse_frame`]، [`encode_frame`]، [`read_bounded_frame`]، [`read_bounded_frame_with_deadline`]،
+/// و[`FrameDecoder::next_frame`]) عبر حدّ تحقق واحد قياسي.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameHeader {
+    version: u8,
+    flags: u8,
+    payload_len: u16,
+}
+
+impl FrameHeader {
+    /// ينشئ ترويسة إطار صالحة بعد التحقق من الإصدار وبتّات الأعلام وسقف طول الحمولة.
+    pub fn new(version: u8, flags: u8, payload_len: usize) -> Result<Self, ParseError> {
+        if version != PROTOCOL_VERSION {
+            return Err(ParseError::UnsupportedVersion(version));
+        }
+        if flags & !ALLOWED_FLAGS_MASK != 0 {
+            return Err(ParseError::InvalidFlags(flags));
+        }
+        if payload_len > usize::from(MAX_PAYLOAD) {
+            return Err(ParseError::PayloadTooLarge(payload_len));
+        }
+        Ok(Self {
+            version,
+            flags,
+            payload_len: payload_len as u16,
+        })
+    }
+
+    /// يحلّل ترويسة خام بطول [`HEADER_LEN`] ويتحقق من جميع ثوابتها السلكية.
+    pub fn parse(raw: [u8; HEADER_LEN]) -> Result<Self, ParseError> {
+        let len = usize::from(u16::from_be_bytes([raw[2], raw[3]]));
+        Self::new(raw[0], raw[1], len)
+    }
+
+    /// يعيد رقم إصدار البروتوكول المُتحقَّق منه.
+    pub const fn version(self) -> u8 {
+        self.version
+    }
+
+    /// يعيد بتّات الأعلام المُتحقَّق منها.
+    pub const fn flags(self) -> u8 {
+        self.flags
+    }
+
+    /// يعيد طول الحمولة المُتحقَّق منه بالبايتات (`<= MAX_PAYLOAD`).
+    pub const fn payload_len(self) -> u16 {
+        self.payload_len
+    }
+
+    /// يرمّز الترويسة إلى بايتاتها السلكية بترتيب Big-Endian.
+    pub const fn to_bytes(self) -> [u8; HEADER_LEN] {
+        let [len_hi, len_lo] = self.payload_len.to_be_bytes();
+        [self.version, self.flags, len_hi, len_lo]
+    }
+}
+
 /// يحلّل إطارًا ثنائيًا صفري النسخ من شريحة بايتات ويرجع `(Frame, remaining_bytes)`.
 ///
-/// يعتمد على `split_at_checked` و `u16::from_be_bytes` بحيث لا يسبّب `panic!` أبدًا
+/// يعتمد على `split_at_checked` و [`FrameHeader::parse`] بحيث لا يسبّب `panic!` أبدًا
 /// مهما كانت المدخلات مشوّهة أو مقطوعة، ويرفض أي بتّات محجوزة غير صفرية خارج [`ALLOWED_FLAGS_MASK`].
 ///
 /// **ملاحظة أمنية (فيضان الإطارات الفارغة — Empty Frame Flood):**
@@ -55,29 +115,19 @@ pub enum ParseError {
 /// تفرض آلة الحالة [`FrameDecoder`] سقفًا للإطارات الفارغة المتتالية ([`DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES`])،
 /// ويُكمَّل ذلك على طبقة الجلسة بسقف لمعدل الإطارات لكل اتصال (`MAX_FRAMES_PER_SEC`).
 pub fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
-    let (hdr, rest) = input
+    let (hdr_bytes, rest) = input
         .split_at_checked(HEADER_LEN)
         .ok_or(ParseError::Truncated)?;
-    let version = hdr[0];
-    if version != PROTOCOL_VERSION {
-        return Err(ParseError::UnsupportedVersion(version));
-    }
-    let flags = hdr[1];
-    if flags & !ALLOWED_FLAGS_MASK != 0 {
-        return Err(ParseError::InvalidFlags(flags));
-    }
-    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if len > MAX_PAYLOAD {
-        return Err(ParseError::PayloadTooLarge(usize::from(len)));
-    }
+    let raw_hdr: [u8; HEADER_LEN] = hdr_bytes.try_into().map_err(|_| ParseError::Truncated)?;
+    let hdr = FrameHeader::parse(raw_hdr)?;
     let (payload, tail) = rest
-        .split_at_checked(usize::from(len))
+        .split_at_checked(usize::from(hdr.payload_len()))
         .ok_or(ParseError::Truncated)?;
 
     Ok((
         Frame {
-            version,
-            flags,
+            version: hdr.version(),
+            flags: hdr.flags(),
             payload,
         },
         tail,
@@ -86,20 +136,9 @@ pub fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseEr
 
 /// يرمّز إطارًا ثنائيًا صالحًا بترتيب Big-Endian بعد التحقق من الإصدار وبتّات الأعلام وسقف الحمولة.
 pub fn encode_frame(version: u8, flags: u8, payload: &[u8]) -> Result<Vec<u8>, ParseError> {
-    if version != PROTOCOL_VERSION {
-        return Err(ParseError::UnsupportedVersion(version));
-    }
-    if flags & !ALLOWED_FLAGS_MASK != 0 {
-        return Err(ParseError::InvalidFlags(flags));
-    }
-    if payload.len() > usize::from(MAX_PAYLOAD) {
-        return Err(ParseError::PayloadTooLarge(payload.len()));
-    }
-    let len_be = (payload.len() as u16).to_be_bytes();
+    let hdr = FrameHeader::new(version, flags, payload.len())?;
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-    out.push(version);
-    out.push(flags);
-    out.extend_from_slice(&len_be);
+    out.extend_from_slice(&hdr.to_bytes());
     out.extend_from_slice(payload);
     Ok(out)
 }
@@ -238,6 +277,29 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
     Ok((value, rest))
 }
 
+fn read_bounded_frame_inner(
+    buf: &mut Vec<u8>,
+    mut read_exact: impl FnMut(&mut [u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    buf.clear();
+
+    let mut raw_hdr = [0u8; HEADER_LEN];
+    read_exact(&mut raw_hdr)?;
+
+    let hdr =
+        FrameHeader::parse(raw_hdr).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+
+    let frame_len = HEADER_LEN + usize::from(hdr.payload_len());
+    buf.reserve(frame_len);
+    buf.extend_from_slice(&raw_hdr);
+    buf.resize(frame_len, 0);
+    if let Err(err) = read_exact(&mut buf[HEADER_LEN..]) {
+        buf.clear();
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// يقرأ إطارًا مؤطَّرًا من تدفّق (مثل `TcpStream`) داخل مخزن قابل لإعادة الاستخدام.
 ///
 /// يفحص `version` و `len <= MAX_PAYLOAD` **قبل أي تخصيص ذاكرة** على `buf`
@@ -252,41 +314,7 @@ pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError>
 /// - **فيضان الإطارات الفارغة (`len == 0`):** قراءة إطار فارغ (4 بايتات) لا تخرق `MAX_PAYLOAD`؛
 ///   طبّق حدًّا لمعدل الإطارات (`MAX_FRAMES_PER_SEC`) على مستوى الاتصال لمنع Ping/Keepalive Flood.
 pub fn read_bounded_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<()> {
-    buf.clear();
-
-    let mut hdr = [0u8; HEADER_LEN];
-    reader.read_exact(&mut hdr)?;
-
-    if hdr[0] != PROTOCOL_VERSION {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("unsupported protocol version: {}", hdr[0]),
-        ));
-    }
-
-    if hdr[1] & !ALLOWED_FLAGS_MASK != 0 {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("invalid reserved flags: 0x{:02x}", hdr[1]),
-        ));
-    }
-
-    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if len > MAX_PAYLOAD {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "payload exceeds MAX_PAYLOAD",
-        ));
-    }
-
-    buf.reserve(HEADER_LEN + usize::from(len));
-    buf.extend_from_slice(&hdr);
-    buf.resize(HEADER_LEN + usize::from(len), 0);
-    if let Err(err) = reader.read_exact(&mut buf[HEADER_LEN..]) {
-        buf.clear();
-        return Err(err);
-    }
-    Ok(())
+    read_bounded_frame_inner(buf, |dst| reader.read_exact(dst))
 }
 
 /// يقرأ كامل الشريحة `dst` من `reader` مع التحقق من عدم تجاوز المهلة الإجمالية `deadline`
@@ -343,41 +371,7 @@ pub fn read_bounded_frame_with_deadline<R: Read>(
     buf: &mut Vec<u8>,
     deadline: Instant,
 ) -> io::Result<()> {
-    buf.clear();
-
-    let mut hdr = [0u8; HEADER_LEN];
-    read_exact_until_deadline(reader, &mut hdr, deadline)?;
-
-    if hdr[0] != PROTOCOL_VERSION {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("unsupported protocol version: {}", hdr[0]),
-        ));
-    }
-
-    if hdr[1] & !ALLOWED_FLAGS_MASK != 0 {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("invalid reserved flags: 0x{:02x}", hdr[1]),
-        ));
-    }
-
-    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if len > MAX_PAYLOAD {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "payload exceeds MAX_PAYLOAD",
-        ));
-    }
-
-    buf.reserve(HEADER_LEN + usize::from(len));
-    buf.extend_from_slice(&hdr);
-    buf.resize(HEADER_LEN + usize::from(len), 0);
-    if let Err(err) = read_exact_until_deadline(reader, &mut buf[HEADER_LEN..], deadline) {
-        buf.clear();
-        return Err(err);
-    }
-    Ok(())
+    read_bounded_frame_inner(buf, |dst| read_exact_until_deadline(reader, dst, deadline))
 }
 
 /// نسخة مملوكة اختيارية من [`Frame`] عندما يحتاج المستدعي للاحتفاظ بالحمولة خارج عمر مخزن [`FrameDecoder`].
@@ -565,30 +559,34 @@ impl FrameDecoder {
             match self.state {
                 DecoderState::Poisoned => return Err(DecodeError::Poisoned),
                 DecoderState::ReadingHeader => {
-                    if self.buffered_len() < HEADER_LEN {
+                    let Some(raw_hdr) = self
+                        .buf
+                        .get(self.read_pos..self.read_pos + HEADER_LEN)
+                        .and_then(|slice| <[u8; HEADER_LEN]>::try_from(slice).ok())
+                    else {
                         return Ok(None);
-                    }
-                    let hdr = &self.buf[self.read_pos..self.read_pos + HEADER_LEN];
-                    let version = hdr[0];
-                    if version != PROTOCOL_VERSION {
-                        self.poison();
-                        return Err(DecodeError::UnsupportedVersion(version));
-                    }
-                    let flags = hdr[1];
-                    if flags & !ALLOWED_FLAGS_MASK != 0 {
-                        self.poison();
-                        return Err(DecodeError::InvalidFlags(flags));
-                    }
-                    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-                    if len > MAX_PAYLOAD {
-                        self.poison();
-                        return Err(DecodeError::PayloadTooLarge(usize::from(len)));
-                    }
+                    };
+                    let hdr = match FrameHeader::parse(raw_hdr) {
+                        Ok(hdr) => hdr,
+                        Err(err) => {
+                            self.poison();
+                            return Err(match err {
+                                ParseError::UnsupportedVersion(version) => {
+                                    DecodeError::UnsupportedVersion(version)
+                                }
+                                ParseError::InvalidFlags(flags) => DecodeError::InvalidFlags(flags),
+                                ParseError::PayloadTooLarge(len) => {
+                                    DecodeError::PayloadTooLarge(len)
+                                }
+                                ParseError::Truncated => DecodeError::Truncated,
+                            });
+                        }
+                    };
                     self.read_pos += HEADER_LEN;
                     self.state = DecoderState::ReadingPayload {
-                        version,
-                        flags,
-                        len: usize::from(len),
+                        version: hdr.version(),
+                        flags: hdr.flags(),
+                        len: usize::from(hdr.payload_len()),
                     };
                 }
                 DecoderState::ReadingPayload {
@@ -1299,5 +1297,30 @@ mod tests {
         }
         assert_eq!(dec.buf.capacity(), initial_cap);
         assert_eq!(dec.finish(), Ok(()));
+    }
+
+    #[test]
+    fn frame_header_validates_and_roundtrips_wire_bytes() {
+        let hdr = FrameHeader::new(PROTOCOL_VERSION, 0x0A, usize::from(MAX_PAYLOAD)).unwrap();
+        assert_eq!(hdr.version(), PROTOCOL_VERSION);
+        assert_eq!(hdr.flags(), 0x0A);
+        assert_eq!(hdr.payload_len(), MAX_PAYLOAD);
+
+        let wire = hdr.to_bytes();
+        assert_eq!(wire, [PROTOCOL_VERSION, 0x0A, 0x04, 0x00]);
+        assert_eq!(FrameHeader::parse(wire), Ok(hdr));
+
+        assert_eq!(
+            FrameHeader::parse([0x02, 0x00, 0x00, 0x00]),
+            Err(ParseError::UnsupportedVersion(2))
+        );
+        assert_eq!(
+            FrameHeader::parse([PROTOCOL_VERSION, 0x10, 0x00, 0x00]),
+            Err(ParseError::InvalidFlags(0x10))
+        );
+        assert_eq!(
+            FrameHeader::new(PROTOCOL_VERSION, 0x00, usize::from(MAX_PAYLOAD) + 1),
+            Err(ParseError::PayloadTooLarge(usize::from(MAX_PAYLOAD) + 1))
+        );
     }
 }

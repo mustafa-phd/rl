@@ -400,8 +400,6 @@ pub fn verify_jump_targets(code: &[u8]) -> Result<(), VmError> {
 /// أوسع مثل `u16` (عنوان مطلق) أو `i32` (إزاحة نسبية).
 ///
 /// يعيد `(top_of_stack, emitted_values)` عند الوصول إلى `OP_HALT`.
-pub fn run_vm(code: &[u8], fuel: u32, caps: u32) -> Result<(i64, Vec<i64>), VmError> {
-    let program = VerifiedProgram::verify(code)?;
-    let (top, emitted) = program.execute(fuel, caps)?;
-    Ok((top, emitted.as_slice().to_vec()))
+pub fn run_vm(code: &[u8], fuel: u32, caps: u32) -> Result<(i64, VmOutput), VmError> {
+    VerifiedProgram::verify(code)?.execute(fuel, caps)
 }

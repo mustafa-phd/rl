@@ -602,7 +602,7 @@ pub struct JwtClaims {
 }
 
 /// سياسة التحقق الموحّدة المستعارة لرموز `JWT` دون أي تخصيصات كومة في المسار الساخن.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtValidationPolicy<'a> {
     pub expected_iss: &'a str,
     pub expected_aud: &'a str,
