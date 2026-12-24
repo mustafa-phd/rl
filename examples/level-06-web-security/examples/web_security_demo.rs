@@ -5,6 +5,7 @@
 //! يوضح الدمج العملي للوحدات الست (`auth`, `modern_auth`, `access`, `csrf`, `injection`, `protocol`)
 //! دون أي `unsafe` أو `panic!` على المدخلات غير الموثوقة.
 
+use ed25519_dalek::{Signer, SigningKey};
 use level_06_web_security::access::{Actor, PageRequest, Role, TenantScoped, sanitize_csv_cell};
 use level_06_web_security::auth::{
     AuthSession, CanonicalEmail, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier,
@@ -21,7 +22,7 @@ use level_06_web_security::injection::{
 };
 use level_06_web_security::modern_auth::{
     AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, RecoveryService, RememberMeStore,
-    StoredPasskey, TotpReplayGuard, WebAuthnVerifier, compute_rp_id_hash,
+    StoredPasskey, TotpReplayGuard, WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
     ActorContext, AtomicQuotaGuard, CacheKeyPolicy, CacheKeyRequest, FieldAuthzPolicy,
@@ -29,6 +30,7 @@ use level_06_web_security::protocol::{
     check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
     validate_graphql_document, validate_safe_redirect,
 };
+use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use std::path::Path;
 use std::str::FromStr;
@@ -84,16 +86,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let rp_hash = compute_rp_id_hash("auth.example.com");
     let mut webauthn = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash)?;
+    let passkey_signer = SigningKey::from_bytes(&[0x33u8; 32]);
     webauthn.register_credential(
         "cred-demo-hw",
         StoredPasskey {
             owner_user_id: 42,
+            public_key: passkey_signer.verifying_key().to_bytes(),
             last_sign_count: 10,
             is_synced_passkey: false,
             frozen: false,
         },
     )?;
     webauthn.issue_challenge("ch-demo-1", 42, true)?;
+    let auth_data = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);
+    let client_data_json =
+        br#"{"type":"webauthn.get","challenge":"ch-demo-1","origin":"https://auth.example.com"}"#;
+    let client_data_hash: [u8; 32] = Sha256::digest(client_data_json).into();
+    let mut signed_msg = Vec::with_capacity(auth_data.len() + 32);
+    signed_msg.extend_from_slice(&auth_data);
+    signed_msg.extend_from_slice(&client_data_hash);
+    let sig = passkey_signer.sign(&signed_msg).to_bytes();
     webauthn.verify_assertion(&AssertionInput {
         claimed_user_id: 42,
         credential_id: "cred-demo-hw",
@@ -102,6 +114,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         challenge: "ch-demo-1",
         flags: FLAG_UP | FLAG_UV,
         sign_count: 11,
+        authenticator_data: &auth_data,
+        client_data_json,
+        signature: &sig,
     })?;
 
     let mut totp_guard = TotpReplayGuard::try_new()?;

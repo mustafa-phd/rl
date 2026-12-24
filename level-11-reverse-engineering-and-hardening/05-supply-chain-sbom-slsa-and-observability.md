@@ -31,16 +31,16 @@
   Git Commit ──▶ Isolated CI (OIDC Token) ──▶ Fulcio CA (شهادة X.509 لـ 10 دقائق)
                         │                                      │
                         ▼                                      ▼
-               cargo auditable build                 cosign attest-blob (in-toto)
+               cargo auditable build                 cosign attest-blob (DSSE / in-toto)
              (ELF + قسم .dep-v0 SBOM)                 ──▶ Rekor Transparency Log
                         │                                      │
                         └──────────────┬───────────────────────┘
                                        ▼
-                     ReleaseBundle<PendingCheck>::attest(att, builder)
-                     [فحص الاسم + الباني + SHA-256 بزمن ثابت]
+              ReleaseBundle<DraftBundle>::attest(&policy, issuer)
+              [في policy.rs: Ed25519 DSSE/PAE أمام TrustedRootPolicy + الباني + الاسم + SBOM + SHA-256]
                                        │
                                        ▼
-                     ReleaseBundle<Attested> ──▶ publish()
+                     ReleaseBundle<SignedBundle> ──▶ promote()
 ```
 
 إدارة مفاتيح توقيع خاصة طويلة الأمد داخل خوادم CI مخاطرة كبرى (تسرّبها يتيح توقيع برمجيات خبيثة). يحلّ **`Sigstore`** ذلك بتوقيع قصير الأمد مبني على الهوية (**Keyless Signing**):
@@ -183,7 +183,7 @@ fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
 fn deploy_release(name: &str, secret: &str) { let _ = secret; tracing::info!("SLSA verified; deploying"); }
 ```
 
-- **حزمة عملية:** جرّب التحقق من بصمة `SHA-256` و`SLSA`/`SBOM` وآلة الحالة المختومة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و`deploy_verified` مع اختبارات `compile_fail`) وسياسات العزل في [`policy.rs`](../examples/level-11-security/src/policy.rs) ومحلّل W3C `traceparent` (`parse_traceparent` و`child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
+- **حزمة عملية:** جرّب التحقق من توقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و`SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و`deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs) ومحلّل `traceparent` (`parse_traceparent` و`child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ---
@@ -239,7 +239,7 @@ fn publish(_: &ReleaseBundle<Attested>) {}
 fn main() { publish(&ReleaseBundle::new()); } // E0308: mismatched types
 ```
 
-**لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` والمدعومة بـ `PhantomData<fn() -> S>` داخل وحدة خاصة تجعل تجاوز التحقق من توقيع `SLSA`/Sigstore أو اصطناع `ReleaseBundle<Attested>` مستحيلًا برمجيًا وقت الترجمة (`E0308: mismatched types`) دون أي كلفة فحص إضافية وقت التشغيل.
+**لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` و`PhantomData<fn() -> S>` تمنع وقت الترجمة (`E0308: mismatched types`) تجاوز التحقق أو اصطناع `ReleaseBundle<Attested>`؛ بينما يتكفّل مسار التشغيل في `policy.rs` بالتحقق التشفيري (`Ed25519` `DSSE`/`PAE`) أمام جذر ثقة مثبَّت على الخادم (`TrustedRootPolicy`) لا يُقرأ من ملف الإثبات.
 
 ---
 
@@ -266,7 +266,7 @@ fn main() { publish(&ReleaseBundle::new()); } // E0308: mismatched types
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نتحقق من `provenance.artifact_name == self.name` عند توثيق `ReleaseBundle`؟** فحص البصمة والباني وحدهما لا يكفي إذا أعيد استخدام إثبات مصدر صالح لثنائي آخر عبر **استبدال الإثبات (`Provenance Substitution`)**؛ ربط اسم الحزمة في `SlsaProvenance` بـ `self.name` يُحكم التطابق بين الهوية والبصمة.
+- **لماذا نفصل `TrustedRootPolicy` (بلا `Deserialize`) عن `SignedSlsaProvenance`؟** لو حمل الإثبات المُرْسَل حقل الباني الموثوق (`trusted_builder`) لاستطاع المهاجم تزويره ليطابق نفسه؛ تثبيت `expected_builder_id` والمفتاح العام `Ed25519` على الخادم والتحقق من توقيع `DSSE`/`PAE` أولًا قبل مطابقة `builder_id` و`artifact_name` و`SBOM` و`SHA-256` يمنع الإثبات الذاتي واستبدال الإثبات (`Provenance Substitution`).
 - **لماذا `cargo-auditable` مهم بعد النشر — وما حدوده؟** عند ظهور ثغرة CVE جديدة لاحقًا، تفحص الثنائيات المنشورة في الإنتاج مباشرةً (`cargo audit bin`) بقراءة القسم `.dep-v0` (الذي **لا يُزال مع `strip = true`**، وتثبت بقاءه بـ `readelf -S`) دون الوصول لمجلد البناء أو `Cargo.lock`؛ لكنه يغطي حزم Rust فقط، فتظل أدوات مستوى الحاوية مثل **`Trivy`** و **`Syft`** لازمة لرصد مكتبات C الديناميكية (`libssl`/`glibc`).
 - **متى يتوقف `SLSA` + `Sigstore` عن حمايتك؟** توقيع SLSA يثبت أن الثنائي بُني بأمان من Commit محدَّد في CI معزول، لكنه **لا يضمن خلو الكود المصدري نفسه من ثغرات أو تبعيات خبيثة** — لذا يتكامل مع مراجعة التبعيات (`cargo-vet`/`cargo-deny`) والاختبار العشوائي ([درس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)).
 - **توازن كلفة المراقبة (Sampling & Batching):** تصدير 100% من مقاطع `OTLP` بشكل متزامن في مسار ساخن يرهق الشبكة ويزيد الكمون؛ استخدم **Head/Tail Sampling** و **`BatchSpanProcessor`** بطابور محدود خارج الخيط الحرج.
@@ -347,7 +347,7 @@ fn main() {
 ---
 
 - ضمّن شجرة التبعيات داخل قسم `.dep-v0` بالثنائي بـ **`cargo-auditable`** لفحص ما بعد النشر (`cargo audit bin`)، وأرفق **SBOM** (`CycloneDX` للأمن/VEX أو `SPDX` للتراخيص والامتثال).
-- اعتمد **SLSA Level 3** (باني CI معزول ومؤقت يُصدر بيان `in-toto` غير قابل للتزوير) مع توقيع **`Sigstore`** بلا مفاتيح (`Fulcio` OIDC + `Rekor`) وافرض بوابة التحقق وقت الترجمة بـ **`mod sealed` و`PhantomData<fn() -> S>`** (Sealed Typestate).
+- اعتمد **SLSA Level 3** مع توقيع **`Sigstore`/`Ed25519` (`DSSE`/`PAE`)** أمام جذر ثقة خادمي (`TrustedRootPolicy` بلا `Deserialize`) وافرض بوابة التحقق وقت الترجمة بـ **`mod sealed` و`PhantomData<fn() -> S>`**.
 - اربط الخدمات الموزَّعة عبر **W3C `traceparent`/`tracestate`** بـ **`tracing` + `OpenTelemetry` (`OTLP`)** مع **Head/Tail Sampling** و **`BatchSpanProcessor`** وحجب الأسرار عبر `#[instrument(skip(secret))]`.
 
 **المصادر:** [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable)، [CycloneDX](https://cyclonedx.org/specification/overview/) & [SPDX Specs](https://spdx.dev/use/specifications/)، [SLSA (`slsa.dev`)](https://slsa.dev/) & [Sigstore](https://docs.sigstore.dev/) ([`cosign`](https://docs.sigstore.dev/cosign/overview/)، [Fulcio](https://docs.sigstore.dev/certificate_authority/overview/)، [Rekor](https://docs.sigstore.dev/logging/overview/))، [OpenTelemetry Rust (`tracing-opentelemetry`)](https://opentelemetry.io/docs/languages/rust/) & [W3C Trace Context](https://www.w3.org/TR/trace-context/) | **السابق:** [11.4 داخليات Linux المتقدمة](04-advanced-linux-internals-io-uring-and-isolation.md) | **التالي:** [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) | **الدليل:** [دليل المستوى](./README.md)

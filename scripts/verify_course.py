@@ -2503,6 +2503,44 @@ def verify_session_auth_security_drift_guardrails(
             )
 
 
+_ATTR_STRUCT_HEADER_RE = re.compile(
+    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)+)"
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:<[^{;]*>)?(?:\s*where\s+[^{;]+)?\s*\{"
+)
+_DERIVE_DESERIALIZE_RE = re.compile(r"\bderive\s*\([^)]*\bDeserialize\b")
+_TRUSTED_BUILDER_FIELD_RE = re.compile(
+    r"(?:^|[,\n\r{])\s*(?:(?:#\s*\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?trusted_builder\s*:"
+)
+
+
+def verify_no_self_attesting_provenance_structs(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `#[derive(..., Deserialize, ...)]` structs in `examples/` defining `trusted_builder`.
+
+    Embedding the expected trusted builder identity inside an attacker-deserializable
+    provenance struct allows self-attesting forgery; trusted roots must live on a
+    server-pinned, non-`Deserialize` policy type (e.g., `TrustedRootPolicy`).
+    """
+    for sm in _ATTR_STRUCT_HEADER_RE.finditer(code):
+        attrs = sm.group("attrs")
+        if not _DERIVE_DESERIALIZE_RE.search(attrs):
+            continue
+        body = _extract_brace_body(code, sm.end() - 1)
+        if body is None:
+            continue
+        if _TRUSTED_BUILDER_FIELD_RE.search(body):
+            struct_name = sm.group("name")
+            errors.append(
+                f"{loc}: security-drift lint: deserializable struct `{struct_name}` must not "
+                "define a self-attesting `trusted_builder` field; pin the trusted builder "
+                "identity and verifying key on a non-`Deserialize` server trust root"
+            )
+
+
 def verify_rust_file_security_drift_guardrails(
     rs_file: pathlib.Path,
     text: str,
@@ -2528,6 +2566,8 @@ def verify_rust_file_security_drift_guardrails(
     verify_constant_time_helper_guardrails(code, rel.as_posix(), errors)
     verify_auth_extractor_encapsulation_guardrails(code, rel.as_posix(), errors)
     verify_session_auth_security_drift_guardrails(code, rel.as_posix(), errors)
+    if rel.parts and rel.parts[0] == "examples":
+        verify_no_self_attesting_provenance_structs(code, rel.as_posix(), errors)
 
 
 def verify_jwt_claims_guardrails(

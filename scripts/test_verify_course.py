@@ -13779,6 +13779,78 @@ class TestVerifierRemediationBundleRegressions(unittest.TestCase):
             verify_course.verify_example_link_symbol_parity(lesson, good_text, root, good_errors)
             self.assertEqual(good_errors, [])
 
+    def test_self_attesting_provenance_struct_guardrail_in_examples(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            policy_rs = root / "examples" / "level-11-security" / "src" / "policy.rs"
+            policy_rs.parent.mkdir(parents=True)
+
+            bad_cases = [
+                (
+                    "direct_deserialize",
+                    "#[derive(Debug, Clone, Deserialize)]\n"
+                    "pub struct SlsaProvenance {\n"
+                    "    pub artifact_name: String,\n"
+                    "    pub trusted_builder: String,\n"
+                    "}\n",
+                ),
+                (
+                    "qualified_serde_deserialize_with_intermediate_attr",
+                    "#[derive(Debug)]\n"
+                    "#[derive(serde::Deserialize)]\n"
+                    "#[serde(deny_unknown_fields)]\n"
+                    "pub struct AttestationPayload {\n"
+                    "    #[serde(rename = \"builder\")]\n"
+                    "    pub trusted_builder: String,\n"
+                    "}\n",
+                ),
+            ]
+            for label, code in bad_cases:
+                with self.subTest(case=label):
+                    policy_rs.write_text(code, encoding="utf-8")
+                    errors: list[str] = []
+                    verify_course.verify_rust_file_security_drift_guardrails(
+                        policy_rs, code, root, errors
+                    )
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn("trusted_builder", errors[0])
+                    self.assertIn("security-drift lint", errors[0])
+
+            good_code = (
+                "#[derive(Debug, Clone, PartialEq, Eq)]\n"
+                "pub struct TrustedRootPolicy {\n"
+                "    pub trusted_builder: String,\n"
+                "}\n\n"
+                "#[derive(Debug, Clone, Serialize, Deserialize)]\n"
+                "pub struct SlsaProvenance {\n"
+                "    pub artifact_name: String,\n"
+                "    pub builder_id: String,\n"
+                "    // trusted_builder: String,\n"
+                "}\n"
+            )
+            policy_rs.write_text(good_code, encoding="utf-8")
+            good_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                policy_rs, good_code, root, good_errors
+            )
+            self.assertEqual(good_errors, [])
+
+            # Guardrail scopes to `examples/` (does not reject `exercises/`)
+            ex_rs = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex_rs.parent.mkdir(parents=True)
+            ex_code = (
+                "#[derive(Deserialize)]\n"
+                "pub struct SlsaProvenance {\n"
+                "    pub trusted_builder: String,\n"
+                "}\n"
+            )
+            ex_rs.write_text(ex_code, encoding="utf-8")
+            ex_errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                ex_rs, ex_code, root, ex_errors
+            )
+            self.assertEqual(ex_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

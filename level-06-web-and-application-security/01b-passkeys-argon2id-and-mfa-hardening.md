@@ -7,7 +7,7 @@
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **الحزمة المرجعية:** راجع `WebAuthnVerifier` في [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) ومخزن `KeyedTtlStore<D, V>` (`KeyDomain` و`CtDigest32` مع `ZeroizeOnDrop`) في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security modern_auth`.
+- **الحزمة المرجعية:** راجع `WebAuthnVerifier` (`StoredPasskey` مع `public_key` والتحقق من توقيع Ed25519 في `verify_assertion_at`) في [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) و`KeyedTtlStore<D, V>` في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
@@ -96,6 +96,7 @@ fn main() {
 
 - **تفكيك الصياغة (`pending.remove` أولًا + `PendingChallenge`):** حذف التحدّي ذرّيًا **قبل** فحص `origin` و`rpIdHash` (في الإنتاج عبر `GETDEL` في Redis أو `DELETE ... RETURNING` في قاعدة البيانات) يحرقه فور أول محاولة ويمنع سباقات إعادة الإرسال المتوازية (`Concurrent Replay`)، كما يُبقي `expected_user_id` وسياسة `require_uv` على الخادم بدل الثقة بمدخلات العميل.
 - **مقارنة `rpIdHash` بثبات الزمن (`ct_eq_32`):** تمنع تسريب بايتات مطابقة تجزئة النطاق عبر فروق التوقيت (وتُستبدل بـ `subtle::ConstantTimeEq` في الإنتاج).
+- **حدود المثال المدمج (`std` فقط) مقابل الحزمة المرجعية:** يعزل المقطع أعلاه بوابات التحدّي والأصل وتجزئة النطاق وأعلام `FLAG_UP`/`FLAG_UV` دون تبعيات خارجية؛ أما التحقق التشفيري الكامل من توقيع Ed25519 على `authenticator_data || SHA-256(client_data_json)` وتخزين `public_key` المُحقَّق في `StoredPasskey` فيعمل في [`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs).
 - **لماذا لا يكفي التحقق من التحدّي وحده؟** إذا استنسخ مهاجم مفتاحًا عتاديًا واستخدمه بتحدٍّ جديد شرعي، فلن يكشفه `ChallengeGate`؛ هنا يأتي دور تتبّع `signCount` في الخطوة التالية.
 
 ### 2) كشف استنساخ المفتاح عبر `signCount` وتجميده مع استثناء `Passkeys` المتزامنة
@@ -157,6 +158,7 @@ fn main() {
 ### 3) حارس منع إعادة استخدام `TOTP` وتقييد نافذة انحراف الساعة
 
 **نقطة فحص بين `WebAuthn` و`TOTP`:**
+- **التوقيع قبل تعديل `signCount` والتجميد:** في التنفيذ الإنتاجي (`webauthn.rs`) يتحقق الخادم من توقيع `Ed25519` على `authenticatorData || SHA-256(clientDataJSON)` **قبل** تحديث `last_sign_count` أو ضبط `frozen = true`؛ هكذا يُحرق التحدّي عند التوقيع المزوّر دون تمكين مهاجم من تجميد مفتاح الضحية.
 - **ثبات التجميد (`stored.frozen = true`):** بمجرد فشل تقدّم `signCount` لمفتاح عتادي، يبقى المفتاح مجمَّدًا نهائيًا حتى لو وصل تأكيد لاحق بعدّاد أعلى (`12`) إلى أن يتدخل المستخدم لإلغائه وإعادة التسجيل.
 - **استثناء `Passkeys` المتزامنة:** المفاتيح المتزامنة سحابيًا (iCloud/Google Password Manager) تُبقي `signCount == 0` دائمًا ولا تُجمَّد عند `0 -> 0`.
 - **ماذا عن عامل `TOTP` الاحتياطي؟** يحتاج كل جهاز تتبّع آخر خطوة زمنية مقبولة (`slot > prev` في `OtpWindowTracker::record_slot` عبر `high_water_slot`) لمنع إعادة استخدام رمز واحد خلال نافذة الـ 30 ثانية، مع تقييد `skew` لمنع تسميم الحالة.
@@ -296,6 +298,7 @@ fn main() {
 | ثغرة `WebAuthn` | آلية الاستغلال | الدفاع الصارم على الخادم |
 | --- | --- | --- |
 | **تجاوز `origin` و`rpIdHash`** | إغفال التحقق من `clientDataJSON.origin` أو تجزئة `SHA-256(rpId)` في `authenticatorData` يسمح بإعادة توجيه تأكيد موقع آخر | مقارنة حرفية لـ `origin` ضد قائمة بيضاء ثابتة + مقارنة `rpIdHash == SHA-256(expected_rp_id)` بزمن ثابت |
+| **إغفال التحقق من التوقيع التشفيري** | قبول تأكيد `WebAuthn` بناءً على مطابقة `challenge`/`origin`/`rpIdHash` دون فحص توقيع المفتاح العام يتيح لأي مهاجم تزوير الدخول بمجرد معرفة المعرّفات | التحقق الصارم من توقيع `Ed25519` (`verify_strict`) على `authenticatorData || SHA-256(clientDataJSON)` بمفتاح `StoredPasskey` المسجَّل (ورفض المفاتيح الضعيفة/غير القانونية عند التسجيل) قبل تعديل `signCount` |
 | **إعادة استخدام `challenge`** | عدم ربط التحدّي بجلسة وحذفه فور أول تحقق يتيح إعادة إرسال التأكيد (`Assertion Replay`) | توليد تحدّي `CSPRNG` (32 بايت)، TTL قصير (60–120 ثانية)، واستهلاك ذرّي لمرة واحدة (`GETDEL`) |
 | **خلط `UP` مقابل `UV`** | الاكتفاء بعلم `UP` (`0x01`: لمسة زر فقط) بدل `UV` (`0x04`: بصمة/FaceID/PIN) يحوّل الـ Passkey من مصادقة ثنائية (`MFA`) إلى عامل حيازة فقط | إلزام `UV=1` (`userVerification: "required"`) في العمليات الحساسة وتصنيف المصادقة الخالية من `UV` كعامل واحد فقط |
 | **كشف الاستنساخ بـ `signCount` ومفاتيح Passkeys المتزامنة** | تجاهل تراجع أو ثبات `signCount` يُخفي استنساخ مفتاح عتادي (`YubiKey`)؛ بالمقابل، اشتراط التزايد الصارم يكسر **مفاتيح Passkeys المتزامنة سحابيًا** (iCloud/Google Password Manager) التي تُرسل `signCount == 0` دائمًا | للمفاتيح غير المتزامنة (`last_sign_count > 0` أو `sign_count > 0`): افرض `new_count > stored_count` وجمّد المفتاح عند الفشل. لمفاتيح Passkeys المتزامنة (`stored == 0 && new == 0`): اسمح بها مع تتبّع علم `BE`/`BS` (Backup Eligibility/State) |
@@ -429,7 +432,7 @@ fn main() {
 
 ---
 
-- احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل (استهلاك `challenge` ذرّيًا **أولًا** قبل فحص `origin` و`rpIdHash`، تخزين `expected_user_id` و`require_uv` على الخادم، التمييز بين `UP`/`UV`، كشف استنساخ `signCount` وتجميد المفتاح مع استثناء Passkeys المتزامنة، وربط المفتاح بالمالك)، ولا تترك مسار `SMS` أو `Device Code` (`RFC 8628`) يُضعفها.
+- احمِ `WebAuthn`/`Passkeys` بتحقق خادمي شامل (استهلاك `challenge` ذرّيًا أولًا، مطابقة `origin`/`rpIdHash` و`UP`/`UV`، التحقق الصارم من توقيع `Ed25519` على `authenticatorData || SHA-256(clientDataJSON)` قبل تحديث/تجميد `signCount`، وربط المالك) بلا بدائل `SMS` أو `Device Code`.
 - خزّن كلمات المرور بـ `Argon2id + Pepper (KMS/HSM)` مع فحص `HIBP k-Anonymity` وتحييد توقيت الدخول بـ `Dummy Hash`، وكافح `Password Spraying` بإشارات متعددة الأبعاد بدل القفل على الحساب أو IP فقط.
 - قيّد `TOTP` بنافذة انحراف مشبَعة `now_slot ± skew` فوق `high_water_slot`، واستبدل أزرار موافقة Push البسيطة بـ `Number Matching`.
 
