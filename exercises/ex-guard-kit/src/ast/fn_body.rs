@@ -21,7 +21,8 @@ use super::source::ParsedSource;
 use super::taint::{
     block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
     block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
-    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
+    block_has_unsafe_call_with_all_tainted_args, has_short_circuit_on_secret_bindings,
+    has_short_circuit_on_tainted_bindings,
 };
 use super::walker::{
     AstEvent, any_in_block, any_in_signature, count_calls_in_block, expr_contains_ident,
@@ -708,6 +709,17 @@ impl<'a> FnBody<'a> {
         }
         let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
         self.has_call_with_tainted_arg(target_calls, &param_refs, &[], &[])
+    }
+
+    /// يتحقق من وجود استدعاء واحد (حرّ أو أسلوب مؤشر) لإحدى الدوال في `target_calls` داخل كتلة
+    /// `unsafe { ... }` فعلية بحيث يتلقّى وسائط متمايزة (بما فيها المُستقبِل في استدعاءات الأساليب)
+    /// ملوّثة من كل مجموعة بذور مطلوبة في `required_seed_groups`.
+    pub fn has_unsafe_call_with_all_tainted_args(
+        &self,
+        target_calls: &[&str],
+        required_seed_groups: &[&[&str]],
+    ) -> bool {
+        block_has_unsafe_call_with_all_tainted_args(self.block, target_calls, required_seed_groups)
     }
 
     /// يتحقق من وجود معامل بتّي ثنائي أو استدعاء دالة السمة المكافئة.

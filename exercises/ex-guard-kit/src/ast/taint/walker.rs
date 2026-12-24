@@ -62,6 +62,21 @@ pub(super) trait ScopedExprPolicy: Sized {
         walk_block_default(self, env, block)
     }
 
+    fn on_unsafe_block(&mut self, env: &mut WalkEnv<'_>, block: &Block) -> bool {
+        let mut inner_taint = env.taint.push_scope();
+        let mut inner_aux = env.aux.push_scope();
+        let mut inner_env = WalkEnv {
+            taint: &mut inner_taint,
+            aux: &mut inner_aux,
+            loop_depth: env.loop_depth,
+        };
+        self.walk_block(&mut inner_env, block)
+    }
+
+    fn on_closure_body(&mut self, env: &mut WalkEnv<'_>, body: &Expr) -> bool {
+        walk_expr(self, env, body)
+    }
+
     fn on_local_diverge(&self, _init: &LocalInit, _taint: &TaintScope) -> bool {
         false
     }
@@ -257,16 +272,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             };
             policy.walk_block(&mut inner_env, &eb.block)
         }
-        Expr::Unsafe(eu) => {
-            let mut inner_taint = env.taint.push_scope();
-            let mut inner_aux = env.aux.push_scope();
-            let mut inner_env = WalkEnv {
-                taint: &mut inner_taint,
-                aux: &mut inner_aux,
-                loop_depth: env.loop_depth,
-            };
-            policy.walk_block(&mut inner_env, &eu.block)
-        }
+        Expr::Unsafe(eu) => policy.on_unsafe_block(env, &eu.block),
         Expr::If(eif) => {
             {
                 let mut cond_taint = env.taint.push_scope();
@@ -423,7 +429,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
                 aux: &mut closure_aux,
                 loop_depth: env.loop_depth,
             };
-            walk_expr(policy, &mut closure_env, &ec.body)
+            policy.on_closure_body(&mut closure_env, &ec.body)
         }
         Expr::Assign(assign) => {
             if policy.on_assign_pre(assign, env.taint, env.loop_depth) {
