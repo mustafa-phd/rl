@@ -2214,24 +2214,29 @@ class TestWave2AntiRegressionGuardrails(unittest.TestCase):
 
 class TestVerifierRemediationBundleRegressions(unittest.TestCase):
     def test_parse_rust_type_param_bounds_strips_default_type_arguments(self) -> None:
-        self.assertEqual(
-            verify_course.parse_rust_type_param_bounds("S = Active"),
-            ({"S": None}, {"S"}),
-        )
-        self.assertEqual(
-            verify_course.parse_rust_type_param_bounds("S = crate::Active"),
-            ({"S": None}, {"S"}),
-        )
-        self.assertEqual(
-            verify_course.parse_rust_type_param_bounds("S: sealed::Sealed = Active"),
-            ({"S": "sealed::Sealed"}, {"S"}),
-        )
-        self.assertEqual(
-            verify_course.parse_rust_type_param_bounds(
-                "'a, const N: usize, S: Foo<Item = u8> + Copy = crate::Bar<u8>"
-            ),
-            ({"S": "Foo<Item = u8> + Copy"}, {"'a", "N", "S"}),
-        )
+        for param_decl, expect_unsealed in (
+            ("S = Active", True),
+            ("S = crate::Active", True),
+            ("S: sealed::Sealed = Active", False),
+            ("'a, const N: usize, S: sealed::Sealed + Copy = Active", False),
+        ):
+            code = (
+                "pub mod sealer {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    #[derive(Copy, Clone)]\n"
+                "    pub struct Active;\n"
+                "    impl sealed::Sealed for Active {}\n"
+                f"    pub struct AeadSealer<{param_decl}> {{\n"
+                "        _state: PhantomData<fn() -> S>,\n"
+                "    }\n"
+                "    impl AeadSealer<Active> {}\n"
+                "}\n"
+            )
+            errors: list[str] = []
+            verify_course._verify_typestate_code(code, "default_param.rs", errors)
+            has_unsealed = any("mod sealed" in e for e in errors)
+            self.assertEqual(has_unsealed, expect_unsealed, (param_decl, errors))
 
     def test_verify_typestate_code_rejects_default_param_and_decoy_copy_bound(self) -> None:
         # Unsealed typestate with default type argument `S = Active`
@@ -2927,12 +2932,23 @@ class TestBlockingInAsyncAndParallelRustc(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with unittest.mock.patch.object(verify_course.subprocess, "run") as mock_run:
+            real_run = verify_course.subprocess.run
+            invoked_bins: list[str] = []
+
+            def spy_run(cmd, *args, **kwargs):
+                if isinstance(cmd, (list, tuple)) and cmd:
+                    invoked_bins.append(pathlib.Path(str(cmd[0])).name)
+                return real_run(cmd, *args, **kwargs)
+
+            with unittest.mock.patch.object(
+                verify_course.subprocess, "run", side_effect=spy_run
+            ):
                 errors: list[str] = []
                 verify_course.verify_embedded_drill_solutions_and_l05_anti_spoilers(
                     root, errors, skip_compile=True
                 )
-                self.assertEqual(mock_run.call_count, 0)
+                rustc_calls = [b for b in invoked_bins if b in ("rustc", "cargo")]
+                self.assertEqual(rustc_calls, [], invoked_bins)
                 self.assertEqual(errors, [])
 
     def test_parallel_exercise_drills_preserve_deterministic_error_order(self) -> None:

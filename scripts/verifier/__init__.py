@@ -8,6 +8,8 @@ from verifier import (
     core,
     exercise_checks,
     markdown_checks,
+    parsers,
+    rust_audit,
     security_checks,
     snapshot,
 )
@@ -18,6 +20,8 @@ __all__ = [
     "core",
     "exercise_checks",
     "markdown_checks",
+    "parsers",
+    "rust_audit",
     "security_checks",
     "snapshot",
 ]

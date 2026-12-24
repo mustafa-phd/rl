@@ -1,0 +1,747 @@
+//! مدقّق تحصين نمط حالات الأنواع (Typestate Hardening) عبر `syn` 2 AST.
+//!
+//! يحلّ الأسماء المستعارة (`use std::marker::PhantomData as Pd;`) والمسارات المؤهَّلة
+//! (`core::marker::PhantomData`) عبر [`ParsedSource`] حتى لا تنفلت البنى غير المغلَّفة
+//! أو الحقول العامة أو `PhantomData<S>` المتغاير أو القيود غير المختومة من التدقيق.
+
+use std::collections::{HashMap, HashSet};
+
+use quote::ToTokens;
+use syn::spanned::Spanned;
+use syn::{
+    Fields, GenericArgument, GenericParam, Item, ItemImpl, ItemStruct, ItemTrait, Path,
+    PathArguments, ReturnType, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
+};
+
+mod paired_and_markers;
+
+use crate::ast::ParsedSource;
+use paired_and_markers::{check_paired_transitions, check_sealed_markers};
+
+/// نوع مخالفة تدقيق حالات الأنواع.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypestateAuditKind {
+    /// بنية typestate عامة غير مغلَّفة داخل `mod`.
+    UnencapsulatedStruct,
+    /// بنية typestate تعرض حقولًا عامة (`pub`).
+    PublicField,
+    /// استخدام `PhantomData<S>` بدل `PhantomData<fn() -> ...>`.
+    CovariantPhantomData,
+    /// غياب قيد سمة حالة مختومة داخل `mod sealed` / `mod private`.
+    UnsealedStateBound,
+    /// انتقال typestate غير عام (`Src::method(self) -> Dst`) خارج `mod`.
+    UnencapsulatedTransition,
+    /// بنية هدف في انتقال typestate تعرض حقولًا عامة.
+    TransitionTargetPublicField,
+    /// وسم حالة مختوم قابل للإنشاء العام بدل `pub struct Name(());`.
+    PubliclyConstructibleMarker,
+}
+
+impl TypestateAuditKind {
+    /// يعيد اسم النوع التسلسلي في JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnencapsulatedStruct => "typestate_unencapsulated_struct",
+            Self::PublicField => "typestate_public_field",
+            Self::CovariantPhantomData => "typestate_covariant_phantom",
+            Self::UnsealedStateBound => "typestate_unsealed_bound",
+            Self::UnencapsulatedTransition => "typestate_unencapsulated_transition",
+            Self::TransitionTargetPublicField => "typestate_transition_pub_field",
+            Self::PubliclyConstructibleMarker => "typestate_public_marker",
+        }
+    }
+}
+
+/// نتيجة تدقيق واحدة في مدقّق typestate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypestateAuditFinding {
+    pub kind: TypestateAuditKind,
+    pub line: usize,
+    pub item_name: String,
+    pub detail: String,
+}
+
+/// يدقّق شجرة [`ParsedSource`] بحثًا عن مخالفات تحصين typestate.
+#[must_use]
+pub fn audit_typestate(
+    parsed: &ParsedSource,
+    require_inline_mod: bool,
+    check_sealed_unit_markers: bool,
+) -> Vec<TypestateAuditFinding> {
+    let aliases = parsed.use_aliases();
+    let file_items = &parsed.file().items;
+    let zst_structs = collect_zst_structs(file_items);
+    let mut findings = Vec::new();
+    let mut has_generic_typestate = false;
+
+    check_scope_items(
+        file_items,
+        file_items,
+        false,
+        aliases,
+        &zst_structs,
+        require_inline_mod,
+        &mut has_generic_typestate,
+        &mut findings,
+    );
+
+    // 2. Non-generic paired typestate transitions (Src::fn(self) -> Dst)
+    check_paired_transitions(file_items, require_inline_mod, &mut findings);
+
+    // 3. Sealed typestate markers must use `pub struct Name(());`
+    if check_sealed_unit_markers && has_generic_typestate {
+        check_sealed_markers(file_items, &mut findings);
+    }
+
+    findings
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_scope_items(
+    scope_items: &[Item],
+    all_items: &[Item],
+    in_non_sealed_mod: bool,
+    aliases: &HashMap<String, Vec<String>>,
+    zst_structs: &HashSet<String>,
+    require_inline_mod: bool,
+    has_generic_typestate: &mut bool,
+    findings: &mut Vec<TypestateAuditFinding>,
+) {
+    for item in scope_items {
+        match item {
+            Item::Struct(st) => {
+                check_generic_typestate_struct(
+                    st,
+                    scope_items,
+                    all_items,
+                    in_non_sealed_mod,
+                    aliases,
+                    zst_structs,
+                    require_inline_mod,
+                    has_generic_typestate,
+                    findings,
+                );
+            }
+            Item::Mod(m) => {
+                if let Some((_, inner_items)) = &m.content {
+                    let mod_name = m.ident.to_string();
+                    let next_in_mod =
+                        in_non_sealed_mod || (mod_name != "sealed" && mod_name != "private");
+                    check_scope_items(
+                        inner_items,
+                        all_items,
+                        next_in_mod,
+                        aliases,
+                        zst_structs,
+                        require_inline_mod,
+                        has_generic_typestate,
+                        findings,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_generic_typestate_struct(
+    st: &ItemStruct,
+    scope_items: &[Item],
+    all_items: &[Item],
+    in_non_sealed_mod: bool,
+    aliases: &HashMap<String, Vec<String>>,
+    zst_structs: &HashSet<String>,
+    require_inline_mod: bool,
+    has_generic_typestate: &mut bool,
+    findings: &mut Vec<TypestateAuditFinding>,
+) {
+    let Fields::Named(named) = &st.fields else {
+        return;
+    };
+    if st.generics.params.is_empty() {
+        return;
+    }
+
+    let mut phantom_inners: Vec<&Type> = Vec::new();
+    for field in &named.named {
+        if let Some(inner) = extract_phantom_data_inner(&field.ty, aliases) {
+            phantom_inners.push(inner);
+        }
+    }
+    if phantom_inners.is_empty() {
+        return;
+    }
+
+    // Collect type parameters and their bounds (inline + where clause).
+    let mut type_params: Vec<(String, Vec<&TypeParamBound>)> = Vec::new();
+    let mut all_param_names: HashSet<String> = HashSet::new();
+    for param in &st.generics.params {
+        match param {
+            GenericParam::Type(tp) => {
+                let name = tp.ident.to_string();
+                all_param_names.insert(name.clone());
+                let bounds: Vec<&TypeParamBound> = tp.bounds.iter().collect();
+                type_params.push((name, bounds));
+            }
+            GenericParam::Const(cp) => {
+                all_param_names.insert(cp.ident.to_string());
+            }
+            GenericParam::Lifetime(_) => {}
+        }
+    }
+    if let Some(wc) = &st.generics.where_clause {
+        for pred in &wc.predicates {
+            if let WherePredicate::Type(pt) = pred
+                && let Some(ident) = simple_type_ident(&pt.bounded_ty)
+                && let Some((_, bounds)) = type_params.iter_mut().find(|(n, _)| n == &ident)
+            {
+                bounds.extend(pt.bounds.iter());
+            }
+        }
+    }
+    if type_params.is_empty() {
+        return;
+    }
+
+    let phantom_params: Vec<&str> = type_params
+        .iter()
+        .filter(|(p, _)| phantom_inners.iter().any(|ty| type_mentions_ident(ty, p)))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if phantom_params.is_empty() {
+        return;
+    }
+
+    let struct_name = st.ident.to_string();
+    let line = st.ident.span().start().line;
+
+    // Detect whether this generic struct is a typestate machine.
+    let has_concrete_state_impl =
+        items_have_concrete_state_impl(all_items, &struct_name, &all_param_names);
+    let has_trait_bound = phantom_params.iter().any(|&p| {
+        type_params
+            .iter()
+            .find(|(n, _)| n == p)
+            .is_some_and(|(_, b)| !b.is_empty())
+    });
+    let has_state_param_signal = phantom_params.iter().any(|&p| {
+        if p != "S" && p != "State" {
+            return false;
+        }
+        if phantom_inners
+            .iter()
+            .any(|ty| simple_type_ident(ty).as_deref() == Some(p))
+        {
+            return true;
+        }
+        items_instantiate_struct_with_zst(all_items, &struct_name, zst_structs)
+    });
+
+    if !(has_concrete_state_impl || has_trait_bound || has_state_param_signal) {
+        return;
+    }
+
+    *has_generic_typestate = true;
+
+    if require_inline_mod && !in_non_sealed_mod {
+        findings.push(TypestateAuditFinding {
+            kind: TypestateAuditKind::UnencapsulatedStruct,
+            line,
+            item_name: struct_name.clone(),
+            detail: format!(
+                "typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary (or tag intentional demos with `// typestate-lint: allow`)"
+            ),
+        });
+    }
+
+    if named
+        .named
+        .iter()
+        .any(|f| !matches!(f.vis, Visibility::Inherited))
+    {
+        findings.push(TypestateAuditFinding {
+            kind: TypestateAuditKind::PublicField,
+            line,
+            item_name: struct_name.clone(),
+            detail: format!(
+                "typestate struct '{struct_name}' must not expose `pub` fields (or tag intentional demos with `// typestate-lint: allow`)"
+            ),
+        });
+    }
+
+    for inner in &phantom_inners {
+        if phantom_params
+            .iter()
+            .any(|&p| type_mentions_ident(inner, p))
+            && !is_bare_fn_type(inner)
+        {
+            let inner_str = compact_type_display(inner);
+            findings.push(TypestateAuditFinding {
+                kind: TypestateAuditKind::CovariantPhantomData,
+                line: inner.span().start().line,
+                item_name: struct_name.clone(),
+                detail: format!(
+                    "typestate struct '{struct_name}' uses `PhantomData<{inner_str}>` instead of `PhantomData<fn() -> ...>` (or tag intentional demos with `// typestate-lint: allow`)"
+                ),
+            });
+        }
+    }
+
+    let has_resolved_sealed_bound = has_trait_bound
+        && has_sealed_trait_bound(scope_items, &type_params, &phantom_params, aliases);
+
+    if !has_resolved_sealed_bound {
+        findings.push(TypestateAuditFinding {
+            kind: TypestateAuditKind::UnsealedStateBound,
+            line,
+            item_name: struct_name,
+            detail: format!(
+                "typestate struct '{}' must bind its state parameter to a `mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)",
+                st.ident
+            ),
+        });
+    }
+}
+
+fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> bool {
+    let Some(last) = path.segments.last() else {
+        return false;
+    };
+    if last.ident == "PhantomData" {
+        return true;
+    }
+    if path.segments.len() == 1 {
+        return ident_resolves_to(&last.ident.to_string(), "PhantomData", aliases);
+    }
+    false
+}
+
+fn ident_resolves_to(name: &str, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
+    if name == target {
+        return true;
+    }
+    let mut visited = HashSet::new();
+    let mut stack = vec![name.to_owned()];
+    let mut steps = 0usize;
+    while let Some(cur) = stack.pop() {
+        if steps >= 32 {
+            break;
+        }
+        steps += 1;
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        if let Some(targets) = aliases.get(&cur) {
+            for next in targets {
+                if next == target {
+                    return true;
+                }
+                if !visited.contains(next) {
+                    stack.push(next.clone());
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_phantom_data_inner<'a>(
+    ty: &'a Type,
+    aliases: &HashMap<String, Vec<String>>,
+) -> Option<&'a Type> {
+    match ty {
+        Type::Group(g) => extract_phantom_data_inner(&g.elem, aliases),
+        Type::Paren(p) => extract_phantom_data_inner(&p.elem, aliases),
+        Type::Path(tp) if is_phantom_data_path(&tp.path, aliases) => {
+            let last = tp.path.segments.last()?;
+            if let PathArguments::AngleBracketed(ab) = &last.arguments {
+                ab.args.iter().find_map(|arg| match arg {
+                    GenericArgument::Type(inner) => Some(inner),
+                    _ => None,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_bare_fn_type(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => is_bare_fn_type(&g.elem),
+        Type::Paren(p) => is_bare_fn_type(&p.elem),
+        Type::BareFn(bf) => matches!(bf.output, ReturnType::Type(_, _)),
+        _ => false,
+    }
+}
+
+pub(super) fn simple_type_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Group(g) => simple_type_ident(&g.elem),
+        Type::Paren(p) => simple_type_ident(&p.elem),
+        Type::Path(tp) if tp.qself.is_none() && tp.path.segments.len() == 1 => {
+            let seg = tp.path.segments.first()?;
+            if matches!(seg.arguments, PathArguments::None) {
+                Some(seg.ident.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn type_mentions_ident(ty: &Type, ident: &str) -> bool {
+    match ty {
+        Type::Group(g) => type_mentions_ident(&g.elem, ident),
+        Type::Paren(p) => type_mentions_ident(&p.elem, ident),
+        Type::Reference(r) => type_mentions_ident(&r.elem, ident),
+        Type::Ptr(p) => type_mentions_ident(&p.elem, ident),
+        Type::Slice(s) => type_mentions_ident(&s.elem, ident),
+        Type::Array(a) => type_mentions_ident(&a.elem, ident),
+        Type::Tuple(t) => t.elems.iter().any(|e| type_mentions_ident(e, ident)),
+        Type::BareFn(bf) => {
+            bf.inputs
+                .iter()
+                .any(|inp| type_mentions_ident(&inp.ty, ident))
+                || matches!(&bf.output, ReturnType::Type(_, ret) if type_mentions_ident(ret, ident))
+        }
+        Type::Path(tp) => tp.path.segments.iter().any(|seg| {
+            seg.ident == ident
+                || match &seg.arguments {
+                    PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| match arg {
+                        GenericArgument::Type(inner) => type_mentions_ident(inner, ident),
+                        GenericArgument::AssocType(assoc) => type_mentions_ident(&assoc.ty, ident),
+                        _ => false,
+                    }),
+                    PathArguments::Parenthesized(p) => {
+                        p.inputs.iter().any(|i| type_mentions_ident(i, ident))
+                            || matches!(&p.output, ReturnType::Type(_, ret) if type_mentions_ident(ret, ident))
+                    }
+                    PathArguments::None => false,
+                }
+        }),
+        _ => false,
+    }
+}
+
+fn compact_type_display(ty: &Type) -> String {
+    let raw = ty.to_token_stream().to_string();
+    raw.replace(" < ", "<")
+        .replace(" >", ">")
+        .replace(" , ", ", ")
+        .replace(" :: ", "::")
+}
+
+fn collect_zst_structs(items: &[Item]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for item in items {
+        match item {
+            Item::Struct(st) => {
+                let is_zst = match &st.fields {
+                    Fields::Unit => true,
+                    Fields::Named(n) => n.named.is_empty(),
+                    Fields::Unnamed(u) => {
+                        u.unnamed.is_empty()
+                            || (u.unnamed.len() == 1
+                                && matches!(
+                                    &u.unnamed[0].ty,
+                                    Type::Tuple(t) if t.elems.is_empty()
+                                ))
+                    }
+                };
+                if is_zst {
+                    out.insert(st.ident.to_string());
+                }
+            }
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    out.extend(collect_zst_structs(inner));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn items_have_concrete_state_impl(
+    items: &[Item],
+    struct_name: &str,
+    all_param_names: &HashSet<String>,
+) -> bool {
+    for item in items {
+        match item {
+            Item::Impl(imp) => {
+                if impl_has_concrete_arg_for(imp, struct_name, all_param_names) {
+                    return true;
+                }
+            }
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content
+                    && items_have_concrete_state_impl(inner, struct_name, all_param_names)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn impl_has_concrete_arg_for(
+    imp: &ItemImpl,
+    struct_name: &str,
+    all_param_names: &HashSet<String>,
+) -> bool {
+    let Type::Path(tp) = imp.self_ty.as_ref() else {
+        return false;
+    };
+    let Some(last) = tp.path.segments.last() else {
+        return false;
+    };
+    if last.ident != struct_name {
+        return false;
+    }
+    let PathArguments::AngleBracketed(ab) = &last.arguments else {
+        return false;
+    };
+    let impl_params: HashSet<String> = imp
+        .generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            GenericParam::Type(t) => Some(t.ident.to_string()),
+            GenericParam::Const(c) => Some(c.ident.to_string()),
+            GenericParam::Lifetime(_) => None,
+        })
+        .collect();
+    for arg in &ab.args {
+        if let GenericArgument::Type(inner) = arg
+            && let Some(ident) = simple_type_ident(inner)
+            && ident.starts_with(|c: char| c.is_ascii_uppercase())
+            && !all_param_names.contains(&ident)
+            && !impl_params.contains(&ident)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn items_instantiate_struct_with_zst(
+    items: &[Item],
+    struct_name: &str,
+    zst_structs: &HashSet<String>,
+) -> bool {
+    if zst_structs.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    for item in items {
+        match item {
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content
+                    && items_instantiate_struct_with_zst(inner, struct_name, zst_structs)
+                {
+                    return true;
+                }
+            }
+            _ => {
+                let ts = item.to_token_stream().to_string();
+                if ts.contains(struct_name) {
+                    for z in zst_structs {
+                        if ts.contains(z.as_str()) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_sealed_trait_bound(
+    scope_items: &[Item],
+    type_params: &[(String, Vec<&TypeParamBound>)],
+    phantom_params: &[&str],
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    // Discover all (mod_name, trait_name) inside `mod sealed` / `mod private` in scope_items.
+    let mut sealed_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut outer_traits: HashMap<String, &ItemTrait> = HashMap::new();
+    let mut sealed_traits: HashSet<String> = HashSet::new();
+
+    for item in scope_items {
+        match item {
+            Item::Mod(m) => {
+                let mname = m.ident.to_string();
+                if (mname == "sealed" || mname == "private")
+                    && let Some((_, inner)) = &m.content
+                {
+                    for sub in inner {
+                        if let Item::Trait(tr) = sub {
+                            sealed_pairs.insert((mname.clone(), tr.ident.to_string()));
+                        }
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                outer_traits.insert(tr.ident.to_string(), tr);
+            }
+            _ => {}
+        }
+    }
+    if sealed_pairs.is_empty() {
+        return false;
+    }
+
+    // Direct `use sealed::Trait` or `use sealed::*` in scope_items.
+    for item in scope_items {
+        if let Item::Use(u) = item {
+            collect_imported_sealed_traits(&u.tree, None, &sealed_pairs, &mut sealed_traits);
+        }
+    }
+
+    let bound_is_direct_sealed = |path: &Path| -> bool {
+        let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        if segs.len() >= 2 {
+            let mod_seg = &segs[segs.len() - 2];
+            let tr_seg = &segs[segs.len() - 1];
+            return sealed_pairs.contains(&(mod_seg.clone(), tr_seg.clone()));
+        }
+        false
+    };
+
+    // Outer traits whose supertraits or where-clause reference a direct sealed trait.
+    for (tname, tr) in &outer_traits {
+        if trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases) {
+            sealed_traits.insert(tname.clone());
+        }
+    }
+
+    // Fixed-point propagation across outer traits.
+    let mut changed = true;
+    while changed && !sealed_traits.is_empty() {
+        changed = false;
+        for (tname, tr) in &outer_traits {
+            if !sealed_traits.contains(tname)
+                && trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases)
+            {
+                sealed_traits.insert(tname.clone());
+                changed = true;
+            }
+        }
+    }
+
+    for &p in phantom_params {
+        let Some((_, bounds)) = type_params.iter().find(|(n, _)| n == p) else {
+            continue;
+        };
+        for bound in bounds {
+            if let TypeParamBound::Trait(tb) = bound {
+                if bound_is_direct_sealed(&tb.path) {
+                    return true;
+                }
+                if let Some(last) = tb.path.segments.last() {
+                    let lname = last.ident.to_string();
+                    if sealed_traits.contains(&lname)
+                        || sealed_traits
+                            .iter()
+                            .any(|st| ident_resolves_to(&lname, st, aliases))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn collect_imported_sealed_traits(
+    tree: &UseTree,
+    parent_mod: Option<&str>,
+    sealed_pairs: &HashSet<(String, String)>,
+    out: &mut HashSet<String>,
+) {
+    match tree {
+        UseTree::Path(p) => {
+            let seg = p.ident.to_string();
+            collect_imported_sealed_traits(&p.tree, Some(&seg), sealed_pairs, out);
+        }
+        UseTree::Group(g) => {
+            for item in &g.items {
+                collect_imported_sealed_traits(item, parent_mod, sealed_pairs, out);
+            }
+        }
+        UseTree::Name(n) => {
+            if let Some(pm) = parent_mod
+                && sealed_pairs.contains(&(pm.to_owned(), n.ident.to_string()))
+            {
+                out.insert(n.ident.to_string());
+            }
+        }
+        UseTree::Rename(r) => {
+            if let Some(pm) = parent_mod
+                && sealed_pairs.contains(&(pm.to_owned(), r.ident.to_string()))
+                && r.rename != "_"
+            {
+                out.insert(r.rename.to_string());
+            }
+        }
+        UseTree::Glob(_) => {
+            if let Some(pm) = parent_mod {
+                for (m, t) in sealed_pairs {
+                    if m == pm {
+                        out.insert(t.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn trait_refs_any(
+    tr: &ItemTrait,
+    is_direct: &dyn Fn(&Path) -> bool,
+    sealed_traits: &HashSet<String>,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let check_bound = |b: &TypeParamBound| -> bool {
+        if let TypeParamBound::Trait(tb) = b {
+            if is_direct(&tb.path) {
+                return true;
+            }
+            if let Some(last) = tb.path.segments.last() {
+                let lname = last.ident.to_string();
+                if sealed_traits.contains(&lname)
+                    || sealed_traits
+                        .iter()
+                        .any(|st| ident_resolves_to(&lname, st, aliases))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    if tr.supertraits.iter().any(check_bound) {
+        return true;
+    }
+    tr.generics.where_clause.as_ref().is_some_and(|wc| {
+        wc.predicates.iter().any(|pred| match pred {
+            WherePredicate::Type(pt) => pt.bounds.iter().any(check_bound),
+            _ => false,
+        })
+    })
+}
