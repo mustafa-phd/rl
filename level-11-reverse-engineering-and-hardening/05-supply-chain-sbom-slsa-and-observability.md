@@ -94,20 +94,11 @@
 - في موضع التعبير (Expression Position)، قد يُقرأ الرمز `<` كمعامل مقارنة "أصغر من". لذا توفّر Rust صياغة **`::<...>` (Turbofish)** لفك الالتباس النحوي وتثبيت المعامِل العام `S = DraftBundle` صراحةً عند استدعاء الباني `ReleaseBundle::<DraftBundle>::new(...)`:
 
 ```rust
-// typestate-lint: allow — عرض مصغّر لصياغة PhantomData و Turbofish قبل التغليف الكامل بـ mod sealed أدناه
 use std::marker::PhantomData;
+use std::mem::size_of;
 
-struct Draft;
-struct Verified;
-struct Gate<S> { _state: PhantomData<fn() -> S> }
-
-impl Gate<Draft> {
-    fn new() -> Self { Self { _state: PhantomData } }
-    fn verify(self) -> Gate<Verified> { Gate { _state: PhantomData } }
-}
-
-let g = Gate::<Draft>::new().verify(); // انتقال استهلاكي بصفر بايت إضافي
-assert_eq!(std::mem::size_of_val(&g), 0);
+struct DraftBundle;
+assert_eq!(size_of::<PhantomData<fn() -> DraftBundle>>(), 0); // Turbofish يثبّت النوع بصفر بايت
 ```
 
 ### ماكرو `#[instrument(skip(secret), fields(artifact = %name))]`
@@ -257,7 +248,7 @@ use release_gate::{Attested, ReleaseBundle};
 
 fn publish(_: &ReleaseBundle<Attested>) {}
 // ❌ محاولة نشر حزمة إصدار لم تجتَز التحقق من إثبات مصدر SLSA بعد!
-fn main() { publish(&ReleaseBundle::new()); } // E0308: mismatched types
+publish(&ReleaseBundle::new()); // E0308: mismatched types
 ```
 
 **لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` و`PhantomData<fn() -> S>` تمنع وقت الترجمة (`E0308: mismatched types`) تجاوز التحقق أو اصطناع `ReleaseBundle<Attested>`؛ بينما يتكفّل مسار التشغيل في `policy.rs` بالتحقق التشفيري (`Ed25519` `DSSE`/`PAE`) أمام جذر ثقة مثبَّت على الخادم (`TrustedRootPolicy`) لا يُقرأ من ملف الإثبات.

@@ -39,7 +39,18 @@
 - **`&'static str`:** مرجع لسلسلة نصية تعيش طوال عمر البرنامج (مخزَّنة في `.rodata` بلا أي تخصيص Heap)، مثالي لتسميات المفاتيح الثابتة (`"tls-server-ed25519"`) ورسائل الأخطاء الثابتة في المسارات الحرجة.
 - **دلالات النقل (`Move Semantics` — `E0382`):** عدم اشتقاق `Copy` أو `Clone` على `VaultKeyRef` يجعل المقبض **موردًا فريدًا** يُنقل مرة واحدة فقط؛ أي محاولة لتكراره عبر مسارين متوازيين يوقفها المترجم فورًا بالخطأ `E0382`.
 
+لرؤية بنية المقبض المعتم الخالي من أي بايتات سرّية قبل بناء محاكاة `HSM` الكاملة:
+
+```rust
+struct VaultKeyRef { slot_id: u32, key_label: &'static str } // بلا Copy/Clone ولا بايتات سرّية
+
+let handle = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
+assert_eq!((handle.slot_id, handle.key_label), (1, "tls-server-ed25519"));
+```
+
 ## مثال عملي: مقبض مفتاح عتادي معتم (`HSM`/`PKCS#11`) يمنع خروج المفتاح إلى RAM
+
+يحاكي المثال التالي وحدة `MockVault` تحتفظ بالمفتاح داخلها دون أي دالة `export_key()`، ولا تسمح لبرنامج Rust إلا بطلب التوقيع عبر المقبض المعتم `VaultKeyRef`:
 
 ```rust
 struct VaultKeyRef { slot_id: u32, key_label: &'static str } // مقبض معتم — بلا بايتات سرية ولا Clone/Copy
