@@ -4,10 +4,27 @@
 
 والحل الجذري في Rust هو فصل البيانات عن البنية بواسطة **الأنواع الصارمة** — استعلامات معلَّمة (`sqlx::query!`)، قوالب مُترجَمة وقت البناء (`Askama`)، تمرير وسائط العمليات كمصفوفة (`Command::arg`)، ترميز سياقي (`ammonia`)، وتحقق صارم من البايتات السحرية (`Magic Bytes`) ومسارات الأرشيف.
 
-**خريطة الدرس:** نبدأ بدفاعات Rust المتدرّجة (`enum` لمعرّفات SQL، منع `Zip Slip`، فحص `Magic Bytes`، والترميز السياقي لـ `JavaScript` عبر `escape_js_script_string`)، ثم الحزم الإنتاجية (`sqlx`، `Askama`، `ammonia`، `regex`)، ثم نفصّل `SQLi` و`SSTI` و`Command Injection` و`XXE` و`XSS` ورفع الملفات و`ReDoS`.
+**خريطة الدرس:** نبدأ بالمبدأ الواحد لكل ثغرات الحقن (تحويل النص غير الموثوق إلى قائمة سماح مغلقة)، ثم نبني دفاعات Rust المتدرّجة (`enum` لمعرّفات SQL، منع `Zip Slip`، فحص `Magic Bytes`، والترميز السياقي لـ `JavaScript` عبر `escape_js_script_string`)، ثم الحزم الإنتاجية (`sqlx`، `Askama`، `ammonia`، `regex`)، ثم نفصّل `SQLi` و`SSTI` و`Command Injection` و`XXE` و`XSS` ورفع الملفات و`ReDoS`.
 
 - **التطبيق المرجعي المرافق:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميم `HTML` وفحص `Magic Bytes` وتجريد `EXIF` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، و`validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+
+## المبدأ الواحد لكل ثغرات الحقن: فصل البيانات عن البنية بالأنواع
+
+سواء كان الهدف `SQL` أو مسار ملف أو قالب `HTML`، فإن القاعدة الذهبية واحدة: **لا تُمرِّر سلسلة نصية خام من المستخدم إلى موضع بنيوي**. حوّلها عند الحدود إلى نوع مغلق (`enum`) أو ثابت مقيَّد، وارفض أي قيمة خارج قائمة السماح:
+
+```rust
+fn parse_sort_dir(raw: &str) -> Result<&'static str, &'static str> {
+    match raw { "asc" => Ok("ASC"), "desc" => Ok("DESC"), _ => Err("invalid direction") }
+}
+
+fn main() {
+    assert_eq!(parse_sort_dir("desc"), Ok("DESC"));
+    assert!(parse_sort_dir("asc; DROP TABLE users--").is_err());
+}
+```
+
+الآن نطبّق هذا المبدأ على معرّفات `SQL` ومسارات الأرشيف (`Zip Slip`) وفحص `Magic Bytes`:
 
 ## مثال عملي: قائمة بيضاء `enum` لـ SQL، منع `Zip Slip`، وفحص `Magic Bytes`
 

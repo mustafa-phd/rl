@@ -4,11 +4,27 @@
 
 لذلك لا يعتمد الدفاع الإنتاجي على حيلة واحدة بل على **مكدّس دفاع متعدد الطبقات**: رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + `SameSite` + التحقق من `Origin`/`Fetch Metadata` + `CORS` صارم + حظر التأطير (`Clickjacking`).
 
-**خريطة الدرس:** نبدأ بنموذج **HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin`، ثم نفكّك Middleware في Rust، ثم نفصّل أنماط هجوم `CSRF` السبعة و`CSWSH`، ونختم بمكدّس الدفاع (`SameSite`، `CORS`، و`Clickjacking`).
+**خريطة الدرس:** نبدأ بالمنطق الدفاعي الأول ضد `CSRF` (حارس `Sec-Fetch-Site` و`Origin`)، ثم نبني نموذج **HMAC-Signed Session-Bound Double-Submit Cookie**، ثم نفكّك Middleware في Rust، ثم نفصّل أنماط هجوم `CSRF` السبعة و`CSWSH`، ونختم بمكدّس الدفاع (`SameSite`، `CORS`، و`Clickjacking`).
 
 - **التطبيق المرجعي المرافق:** راجع رموز `Double-Submit` الموقّعة (بمفتاح `MinLenSecret<32>` وإرجاع الرمز داخل `SecretString` مع استهلاك `CsrfOutboundNonce` بالملكية `move` في `issue_token_with_nonce` لمنع إعادة استخدامه وقت الترجمة مقابل `CsrfInboundNonce` للتحقق الوارد) وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **تحقق الأصول الصفري النسخ:** تعتمد [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) على `HttpOrigin` و`ValidatedAuthority` و`CorsAllowOrigin` في [`authority-primitives`](../examples/authority-primitives/) لمطابقة ترويسات Origin وReferer وCORS دون تخصيص كومة.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+
+## لماذا لا يكفي `Cookie` وحده؟ (بوابة `Fetch Metadata` قبل الرموز الموقّعة)
+
+يرفق المتصفح ملفات `Cookie` تلقائيًا حتى عندما يصدر الطلب من موقع خبيث؛ لكن المتصفحات الحديثة ترسل أيضًا ترويسة محمية لا تستطيع `JavaScript` تزويرها هي **`Sec-Fetch-Site`**. رفض أي طلب مُعدِّل للحالة خارج `same-origin` و`none` يشكّل خط الدفاع الأول السريع قبل التحقق من `Origin` وتوقيع `Double-Submit`:
+
+```rust
+fn allow_fetch_site(sec_fetch_site: &str) -> bool {
+    matches!(sec_fetch_site, "same-origin" | "none")
+}
+
+fn main() {
+    assert!(allow_fetch_site("same-origin"));
+    assert!(!allow_fetch_site("cross-site"));
+    assert!(!allow_fetch_site("same-site")); // يمنع هجمات النطاقات الفرعية أيضًا
+}
+```
 
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
 

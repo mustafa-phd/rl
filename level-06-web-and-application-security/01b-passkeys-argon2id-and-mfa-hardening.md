@@ -2,13 +2,32 @@
 
 المصادقة المقاومة للتصيّد (`WebAuthn`/`Passkeys`) وتجزئة كلمات المرور المقاومة لـ GPU (`Argon2id` + `Pepper`) تفقدان قيمتهما الأمنية فورًا إذا أغفل الخادم استهلاك التحدّي ذرّيًا أو سمح بإعادة استخدام رموز `TOTP` أو كشف وجود الحساب عبر فروق التوقيت (`User Enumeration`) أو أبقى مسار `Fallback` ضعيفًا كـ `SMS` و`Device Code`.
 
-**خريطة الدرس:** نبدأ بمحقّق `WebAuthn` (الأصل، التحدّي، و`signCount`) وحارس منع إعادة استخدام `TOTP`، ثم نعرض `Argon2id + Pepper + Dummy Hash`، ثم نفصّل `Passkeys` وتخزين كلمات المرور و`HIBP` ورشّ الكلمات ومزالق `MFA`/`RFC 8628`.
+**خريطة الدرس:** نبدأ بقاعدة حرق التحدّي ذرّيًا (`Burn-First`) قبل فحص `origin` و`UP`/`UV`، ثم نبني محقّق `WebAuthn` (الأصل، التحدّي، و`signCount`) وحارس منع إعادة استخدام `TOTP`، ثم نعرض `Argon2id + Pepper + Dummy Hash`، ثم نفصّل `Passkeys` وتخزين كلمات المرور و`HIBP` ورشّ الكلمات ومزالق `MFA`/`RFC 8628`.
 
 > **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) بالتركيز على **`WebAuthn`/`Passkeys`، تجزئة كلمات المرور (`Argon2id` + `Pepper` + `HIBP`)، منع `User Enumeration` و`Password Spraying`، ومزالق `MFA` التشغيلية (`TOTP`/`Push`/`RFC 8628`)**.
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **الحزمة المرجعية:** راجع `WebAuthnVerifier` (`StoredPasskey` وتوقيع Ed25519 والأصل عبر `OwnedAuthority` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/)) داخل [`src/modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs) و`TotpReplayGuard` في [`src/modern_auth/totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs) و`KeyedTtlStore<D, V>` في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
+
+## لماذا يُحرق تحدّي `WebAuthn` ذرّيًا قبل فحص `origin` و`UP`/`UV`؟
+
+لو قرأ الخادم التحدّي ثم فحص `origin` ثم حذفه لاحقًا، لتمكّن طلبان متزامنان من تمرير التحدّي نفسه (`Concurrent Replay`)، ولتمكّن المهاجم من إعادة تجربة التحدّي بعد فشل الأصل. لذلك نستهلك التحدّي **أولًا** بعملية حذف ذرّية (`HashMap::remove` هنا، و`GETDEL` أو `DELETE ... RETURNING` في الإنتاج):
+
+```rust
+use std::collections::HashSet;
+
+fn burn_challenge(pending: &mut HashSet<&'static str>, ch: &str) -> Result<(), &'static str> {
+    if !pending.remove(ch) { return Err("unknown or replayed challenge"); }
+    Ok(())
+}
+
+fn main() {
+    let mut pending = HashSet::from(["ch-1"]);
+    assert_eq!(burn_challenge(&mut pending, "ch-1"), Ok(()));
+    assert!(burn_challenge(&mut pending, "ch-1").is_err()); // محترق فور أول استخدام
+}
+```
 
 ## مثال عملي: محقّق `WebAuthn`/`Passkeys` وحارس منع إعادة استخدام `TOTP`
 
