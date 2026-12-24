@@ -391,9 +391,7 @@ fn assert_anti_shortcut_invariants() {
     assert_pae_encode_anti_shortcut_invariants(&pae_body);
 
     // 5) verify_gateway_packet في src/milestone.rs: إلزام المقارنة ثابتة الزمن لوسم MAC وبصمة PKCE
-    let milestone_raw = fs::read_to_string(manifest_dir.join("src/milestone.rs"))
-        .expect("قراءة src/milestone.rs للفحص البنيوي");
-    let milestone_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&milestone_raw);
+    let milestone_parsed = parsed_milestone_source();
     let gateway_body = milestone_parsed
         .unique_fn_body("src/milestone.rs", "verify_gateway_packet")
         .expect("تعذّر العثور على تعريف وحيد للدالة verify_gateway_packet في src/milestone.rs");
@@ -421,14 +419,15 @@ fn gateway_anti_shortcut_guard_handles_field_access_and_declaration_scope() {
     assert_gateway_guard_self_tests();
 
     // تطبيق الحارس على جسم `verify_gateway_packet` الفعلي في `src/milestone.rs`.
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let milestone_raw = fs::read_to_string(manifest_dir.join("src/milestone.rs"))
-        .expect("قراءة src/milestone.rs للفحص البنيوي");
-    let milestone_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&milestone_raw);
+    let milestone_parsed = parsed_milestone_source();
     let gateway_body = milestone_parsed
         .fn_body("verify_gateway_packet")
         .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
     assert_gateway_anti_shortcut_invariants(&gateway_body);
+}
+
+fn parsed_milestone_source() -> ex_guard_kit::ParsedSource {
+    ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("../src/milestone.rs"))
 }
 
 fn assert_gateway_guard_self_tests() {

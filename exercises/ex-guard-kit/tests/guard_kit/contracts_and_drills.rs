@@ -1797,6 +1797,141 @@ pub mod tenant_registry {
     );
 }
 
+fn test_parsed_source_thread_local_cache_and_baseline_bypass_self_checks() {
+    // 1) اختبار ذاكرة التخبئة المحلية للخيط في ParsedSource:
+    //    استدعاء parse_cached / parse_cached_or_panic مرات متعددة لنفس المصدر يزيد العداد مرة واحدة فقط.
+    let unique_src = r#"
+pub struct CacheProbe {
+    value: u32,
+}
+pub fn cache_probe_fn(p: &CacheProbe) -> u32 {
+    p.value.wrapping_add(7)
+}
+"#;
+    let before = ParsedSource::__parse_call_count();
+    let p1 = ParsedSource::parse_cached(unique_src).expect("cached parse #1");
+    let after_first = ParsedSource::__parse_call_count();
+    assert_eq!(
+        after_first - before,
+        1,
+        "first parse_cached miss must increment __parse_call_count by exactly 1"
+    );
+
+    let p2 = ParsedSource::parse_cached(unique_src).expect("cached parse #2");
+    let p3 = ParsedSource::parse_cached_or_panic(unique_src);
+    let after_hits = ParsedSource::__parse_call_count();
+    assert_eq!(
+        after_hits, after_first,
+        "repeated parse_cached / parse_cached_or_panic hits on same thread must not re-parse"
+    );
+    assert!(std::ptr::eq(p1.file(), p2.file()));
+    assert!(std::ptr::eq(p1.file(), p3.file()));
+    assert!(p2.fn_body("cache_probe_fn").is_some());
+
+    // سياسة CFG مختلفة (parse_cached_for_test_harness) تفتح مفتاحًا منفصلًا وتُخزَّن بدورها
+    let harness_before = ParsedSource::__parse_call_count();
+    let h1 = ParsedSource::parse_cached_for_test_harness(unique_src)
+        .expect("cached test-harness parse #1");
+    let harness_after_first = ParsedSource::__parse_call_count();
+    assert_eq!(
+        harness_after_first - harness_before,
+        1,
+        "different CFG policy must miss standard cache once"
+    );
+    let h2 = ParsedSource::parse_cached_for_test_harness(unique_src)
+        .expect("cached test-harness parse #2");
+    assert_eq!(
+        ParsedSource::__parse_call_count(),
+        harness_after_first,
+        "second parse_cached_for_test_harness hit must not re-parse"
+    );
+    assert!(std::ptr::eq(h1.file(), h2.file()));
+
+    // مصدر مختلف يخطئ الذاكرة المخبأة مرة واحدة
+    let other_src = "pub fn other_cache_probe() -> u8 { 1 }\n";
+    let other_before = ParsedSource::__parse_call_count();
+    let _o1 = ParsedSource::parse_cached_or_panic(other_src);
+    let _o2 = ParsedSource::parse_cached_or_panic(other_src);
+    assert_eq!(
+        ParsedSource::__parse_call_count() - other_before,
+        1,
+        "distinct source must parse exactly once on same thread"
+    );
+
+    // 2) الاختبار الإيجابي والسلبي لـ DrillContract::assert_baseline_bypasses و assert_self_checks
+    let strong_contract = DrillContract::new("strong_drill.rs")
+        .require_unique_fn("compute")
+        .require_fn_calls("compute", &["wrapping_add"]);
+    strong_contract.assert_baseline_bypasses();
+    strong_contract.assert_self_checks(&[(
+        "missing wrapping_add call",
+        "pub fn compute(x: u32) -> u32 { x + 1 }",
+    )]);
+
+    // عقد ضعيف بلا قواعد موجبة يجب أن يفشل في assert_baseline_bypasses (يقبل fn main() {})
+    let weak_contract = DrillContract::new("weak_drill.rs").forbid_call("unwrap");
+    let weak_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        weak_contract.assert_baseline_bypasses();
+    }));
+    assert!(
+        weak_panic.is_err(),
+        "assert_baseline_bypasses must panic when a weak contract accepts empty/main stubs"
+    );
+
+    // 3) الاختبار الإيجابي والسلبي لـ DrillSuite::assert_contract_self_checks
+    let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_guard_kit_suite_self_checks");
+    let strong_suite = DrillSuite::new("strong_suite", scratch.path())
+        .add_lib_with_driver_contract(
+            DrillContract::new("01_sample.rs")
+                .require_unique_fn("compute")
+                .require_fn_calls("compute", &["wrapping_add"]),
+            "sample_01",
+            true,
+            "fn main() {}\n",
+        );
+    strong_suite.assert_contract_self_checks(&[(
+        "01_sample.rs",
+        "missing wrapping_add",
+        "pub fn compute(x: u32) -> u32 { x + 1 }",
+    )]);
+
+    // مجموعة فارغة بلا عقود يجب أن تذعر
+    let empty_suite = DrillSuite::new("empty_suite", scratch.path());
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            empty_suite.assert_contract_self_checks(&[]);
+        }))
+        .is_err(),
+        "assert_contract_self_checks must panic when DrillSuite has no registered contracts"
+    );
+
+    // اسم ملف غير مسجّل في extra_bypasses يجب أن يذعر
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            strong_suite.assert_contract_self_checks(&[(
+                "99_unknown.rs",
+                "unknown drill",
+                "fn main() {}",
+            )]);
+        }))
+        .is_err(),
+        "assert_contract_self_checks must panic on unregistered drill file name"
+    );
+
+    // طفرة لا يرفضها العقد يجب أن تذعر
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            strong_suite.assert_contract_self_checks(&[(
+                "01_sample.rs",
+                "valid source accidentally passed as bypass",
+                "pub fn compute(x: u32) -> u32 { x.wrapping_add(1) }",
+            )]);
+        }))
+        .is_err(),
+        "assert_contract_self_checks must panic when an extra bypass is not rejected"
+    );
+}
+
 pub fn run() {
     test_drill_suite_runner_and_raii_cleanup();
     test_drill_suite_rejects_empty_main_stub_with_guard_and_driver();
@@ -1808,4 +1943,5 @@ pub fn run() {
     test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening();
     test_ex_guard_audit_cli_json_and_inline_cfg_test_regression();
     test_non_exhaustive_newtype_privacy_and_streaming_budget_guards();
+    test_parsed_source_thread_local_cache_and_baseline_bypass_self_checks();
 }

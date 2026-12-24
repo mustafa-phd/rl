@@ -423,12 +423,7 @@ mod tests {
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
 
         // حارس منع الاختصارات على شيفرة الإنتاج في `src/mmio.rs` (بعد حجب التعليقات والنصوص وتجريد `#[cfg(test)]`)
-        let mmio_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("mmio.rs");
-        let raw_src =
-            std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من ثوابت MMIO");
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(&raw_src);
+        let parsed = parsed_mmio_source();
 
         if let Err(msg) = crate::verify_unique_fn_calls(
             &parsed,
@@ -481,9 +476,15 @@ mod tests {
             );
         }
 
-        if let Err(msg) = ex_guard_kit::check_safety_comments_for_unsafe_blocks(&raw_src) {
+        if let Err(msg) =
+            ex_guard_kit::check_safety_comments_for_parsed(include_str!("mmio.rs"), &parsed)
+        {
             panic!("src/mmio.rs: {msg}");
         }
+    }
+
+    fn parsed_mmio_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("mmio.rs"))
     }
 
     #[test]
@@ -527,12 +528,7 @@ mod tests {
         assert!(!shared.wait_ready(TX_READY, 0));
 
         // حارس منع الاختصارات: التحقق من استدعاء `spin_loop()` داخل `VolatileReg::wait_ready`
-        let mmio_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("mmio.rs");
-        let raw_src =
-            std::fs::read_to_string(&mmio_path).expect("قراءة src/mmio.rs للتحقق من spin_loop");
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(&raw_src);
+        let parsed = parsed_mmio_source();
 
         if let Err(msg) = crate::verify_unique_fn_calls(
             &parsed,

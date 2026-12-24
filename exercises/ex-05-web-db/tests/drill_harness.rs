@@ -10,8 +10,6 @@ mod drill_engine;
 
 #[test]
 fn drills_compile_and_pass() {
-    drill_engine::assert_drill_harness_self_checks();
-
     let drill_specs: &[(&str, &str, &str)] = &[
         (
             "01_sealed_auth_typestate.rs",
@@ -196,5 +194,6 @@ fn main() {
             .add_lib_with_driver(file_name, crate_name, true, driver_src)
             .with_contract(drill_engine::drill_contract(file_name));
     }
+    drill_engine::assert_drill_contract_self_checks(&suite);
     suite.run();
 }

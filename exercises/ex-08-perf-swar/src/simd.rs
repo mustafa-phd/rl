@@ -155,7 +155,7 @@ mod tests {
             "يجب أن تستخدم squared_l2_distance_auto_simd 8 مجمّعات عمودية مستقلة لكسر تبعية الجمع العشري"
         );
 
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("simd.rs"));
+        let parsed = parsed_simd_source();
         let l2_body = parsed
             .fn_body("squared_l2_distance_auto_simd")
             .expect("يجب أن تبقى الدالة squared_l2_distance_auto_simd معرّفة في simd.rs");
@@ -193,7 +193,7 @@ mod tests {
         // فحص ثوابت المصدر: السماح بتفويض الذيل القياسي مع اشتراط تعليمات التحميل/المقارنة/التخزين المتجهية ومنع تفويض الشريحة الكاملة
         verify_simd_source_guards();
 
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("simd.rs"));
+        let parsed = parsed_simd_source();
         let avx2_body = parsed
             .fn_body("max_slices_i32_avx2")
             .expect("يجب أن تبقى الدالة max_slices_i32_avx2 معرّفة في simd.rs");
@@ -219,6 +219,10 @@ mod tests {
             uses_neon_intrinsics(&neon_body),
             "يجب أن تستخدم max_slices_i32_neon تعليمات التحميل والحد الأقصى الموقَّع والتخزين المتجهية (vld1q_s32 و vmaxq_s32 و vst1q_s32)"
         );
+    }
+
+    fn parsed_simd_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("simd.rs"))
     }
 
     fn has_whole_slice_scalar_delegation(body: &ex_guard_kit::FnBody<'_>) -> bool {

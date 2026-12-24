@@ -213,10 +213,13 @@ mod tests {
     use super::*;
     use std::ffi::CString;
 
+    fn parsed_ffi_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("ffi.rs"))
+    }
+
     #[test]
     fn safe_slice_from_ffi_validates_boundaries() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("ffi.rs"))
-            .expect("ffi.rs must parse cleanly");
+        let ast = parsed_ffi_source();
         ast.assert_non_exhaustive("src/ffi.rs", &["FfiError"])
             .expect("حارس #[non_exhaustive] على FfiError");
         ast.assert_newtype_private("src/ffi.rs", "OpaqueHandle")
@@ -311,7 +314,7 @@ mod tests {
         );
 
         // فحص ثوابت المصدر قبل حقن الذعر لتفادي إجهاض العملية (`SIGABRT`) إذا أُغفل `catch_unwind`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("ffi.rs"));
+        let parsed = parsed_ffi_source();
         let inspect_body = parsed
             .fn_body("ffi_inspect_cstr")
             .expect("يجب أن تبقى الدالة ffi_inspect_cstr معرّفة في ffi.rs");
@@ -363,7 +366,7 @@ mod tests {
         assert_eq!(out, -7);
 
         // فحص ثوابت المصدر قبل حالات الذعر لمنع الالتفاف عبر `checked_div` وتفادي `SIGABRT` إذا أُغفل `catch_unwind`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("ffi.rs"));
+        let parsed = parsed_ffi_source();
         let div_body = parsed
             .fn_body("ffi_guarded_div")
             .expect("يجب أن تبقى الدالة ffi_guarded_div معرّفة في ffi.rs");

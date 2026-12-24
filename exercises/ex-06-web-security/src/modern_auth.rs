@@ -1094,8 +1094,7 @@ mod tests {
             Err(ModernAuthError::CredentialFrozen)
         );
 
-        let parsed = ex_guard_kit::ParsedSource::parse(include_str!("modern_auth.rs"))
-            .expect("modern_auth.rs must parse cleanly");
+        let parsed = parsed_modern_auth_source();
         assert_verify_assertion_constant_time(&parsed).expect(
             "WebAuthnVerifier::verify_assertion must use constant-time rp_id_hash comparison",
         );
@@ -1260,8 +1259,7 @@ mod tests {
         assert_eq!(store.active_sessions_for_user(42), 0);
         assert_eq!(store.active_sessions_for_user(99), 1);
 
-        let parsed = ex_guard_kit::ParsedSource::parse(include_str!("modern_auth.rs"))
-            .expect("modern_auth.rs must parse cleanly");
+        let parsed = parsed_modern_auth_source();
         assert_verify_and_rotate_constant_time(&parsed).expect(
             "RememberMeStore::verify_and_rotate must use constant-time validator_hash comparison",
         );
@@ -1377,11 +1375,14 @@ mod tests {
             Err(ModernAuthError::MissingIssuer)
         );
 
-        let parsed = ex_guard_kit::ParsedSource::parse(include_str!("modern_auth.rs"))
-            .expect("modern_auth.rs must parse cleanly");
+        let parsed = parsed_modern_auth_source();
         assert_verify_callback_constant_time(&parsed).expect(
             "OAuthMixUpGuard::verify_callback must use constant-time session_id comparison",
         );
+    }
+
+    fn parsed_modern_auth_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("modern_auth.rs"))
     }
 
     const CT_HELPERS: &[&str] = &["lab_ct_eq", "constant_time_eq"];

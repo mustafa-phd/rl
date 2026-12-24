@@ -136,10 +136,13 @@ mod tests {
     use super::*;
     use std::mem::{align_of, size_of};
 
+    fn parsed_milestone_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("milestone.rs"))
+    }
+
     #[test]
     fn shard_metrics_aligned_to_64_byte_cache_line() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
-            .expect("milestone.rs must parse cleanly");
+        let ast = parsed_milestone_source();
         ast.assert_non_exhaustive("src/milestone.rs", &["FrameError"])
             .expect("حارس #[non_exhaustive] على FrameError");
 
@@ -176,7 +179,7 @@ mod tests {
         assert_eq!(empty.sum_latencies_chunked(), 0);
 
         // فحص ثوابت المصدر: اشتراط تجميع مقطّع بكتل 8 عناصر ومسارات تجميع متعددة بدل حلقة قياسية مفردة
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let parsed = parsed_milestone_source();
         let sum_body = parsed
             .fn_body("sum_latencies_chunked")
             .expect("يجب أن تبقى الدالة sum_latencies_chunked معرّفة في milestone.rs");
@@ -208,7 +211,7 @@ mod tests {
         assert_eq!(empty.count_error_flags_swar(), 0);
 
         // فحص ثوابت المصدر: اشتراط مسح SWAR بكتل 8 بايت دون لمس الحقول الباردة
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let parsed = parsed_milestone_source();
         let swar_body = parsed
             .fn_body("count_error_flags_swar")
             .expect("يجب أن تبقى الدالة count_error_flags_swar معرّفة في milestone.rs");
@@ -258,7 +261,7 @@ mod tests {
         );
 
         // فحص ثوابت المصدر: اشتراط بدائيات 2-LUT و SWAR وتجميع checksum بـ 8 مسارات
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let parsed = parsed_milestone_source();
         for forbidden_helper in ["is_ascii_alphanumeric", "is_ascii_graphic"] {
             assert!(
                 !parsed.contains_call(forbidden_helper),

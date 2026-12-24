@@ -218,10 +218,13 @@ impl PinnedSelfRef {
 mod tests {
     use super::*;
 
+    fn parsed_pointers_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("pointers.rs"))
+    }
+
     #[test]
     fn split_at_mut_raw_splits_and_allows_disjoint_mutation() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("pointers.rs"))
-            .expect("pointers.rs must parse cleanly");
+        let ast = parsed_pointers_source();
         ast.assert_newtype_private("src/pointers.rs", "PackedU32")
             .expect("حارس خصوصية الحقل الداخلي في PackedU32");
 
@@ -304,7 +307,7 @@ mod tests {
         assert_eq!(read_packed_len(&hdr), u32::MAX);
 
         // فحص ثوابت المصدر: اشتراط استخدام `&raw mut` (أو `addr_of_mut!`) و`write_unaligned` داخل `write_packed_len`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("pointers.rs"));
+        let parsed = parsed_pointers_source();
         let write_body = parsed
             .fn_body("write_packed_len")
             .expect("يجب أن تبقى الدالة write_packed_len معرّفة في pointers.rs");
@@ -342,7 +345,7 @@ mod tests {
         assert_eq!(unsafe { retagged.as_ref() }.0, 0xCAFE_BABE);
 
         // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedPtr`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("pointers.rs"));
+        let parsed = parsed_pointers_source();
         parsed.assert_strict_provenance("TaggedPtr");
     }
 
@@ -403,7 +406,7 @@ mod tests {
         assert_eq!(truncated.as_ref().as_bytes(), &[b'X'; 32]);
 
         // فحص ثوابت المصدر: التحقق من بقاء `#[forbid(unsafe_code)]` وخلو جسم `PinnedSelfRef::new` من أي `unsafe`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("pointers.rs"));
+        let parsed = parsed_pointers_source();
         let impl_blocks = parsed.inherent_impls("PinnedSelfRef");
         assert!(
             !impl_blocks.is_empty(),

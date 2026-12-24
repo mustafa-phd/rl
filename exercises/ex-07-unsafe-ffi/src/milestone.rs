@@ -251,10 +251,13 @@ mod tests {
         h
     }
 
+    fn parsed_milestone_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("milestone.rs"))
+    }
+
     #[test]
     fn milestone_channel_handle_npo_and_raii_drop() {
-        let ast = ex_guard_kit::ParsedSource::parse(include_str!("milestone.rs"))
-            .expect("milestone.rs must parse cleanly");
+        let ast = parsed_milestone_source();
         ast.assert_newtype_private("src/milestone.rs", "ChannelHandle")
             .expect("حارس خصوصية الحقل الداخلي في ChannelHandle");
 
@@ -308,7 +311,7 @@ mod tests {
         assert_eq!(unsafe { updated.as_ref() }.stream_id, 7);
 
         // فحص ثوابت المصدر: إلزام Strict Provenance ومنع تحويلات `as usize`/`as *const`/`as *mut` داخل `TaggedMeta`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let parsed = parsed_milestone_source();
         parsed.assert_strict_provenance("TaggedMeta");
     }
 
@@ -375,7 +378,7 @@ mod tests {
         );
 
         // فحص ثوابت المصدر: اشتراط استخدام `MaybeUninit` وحارس `Drop` مخصص ومنع الاختصار بـ `from_fn`
-        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(include_str!("milestone.rs"));
+        let parsed = parsed_milestone_source();
         let batch_body = parsed
             .fn_body("build_frame_batch")
             .expect("يجب أن تبقى الدالة build_frame_batch معرّفة في milestone.rs");

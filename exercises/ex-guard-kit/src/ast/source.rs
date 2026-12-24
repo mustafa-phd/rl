@@ -1,7 +1,11 @@
 //! المحلّل الرئيسي (`ParsedSource`) وكتلة التحليل المستقلة (`ParsedBlock`)
 //! واستعلامات الدوال والسمات والـ `use` والماكرو والاستدعاءات وStrict Provenance.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use syn::{Block, File, ForeignItem, ImplItem, Item, Meta, Visibility};
@@ -32,10 +36,44 @@ use super::walker::{
 
 static PARSE_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum ParseCfgPolicy {
+    Standard,
+    TestHarnessDrill,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+struct SourceCacheKey {
+    policy: ParseCfgPolicy,
+    content_hash: u64,
+    len: usize,
+}
+
+struct SourceCacheEntry {
+    raw_src: Rc<str>,
+    parsed: ParsedSource,
+}
+
+thread_local! {
+    static PARSED_SOURCE_CACHE: RefCell<HashMap<SourceCacheKey, Vec<SourceCacheEntry>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn hash_source(raw_src: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    raw_src.hash(&mut hasher);
+    hasher.finish()
+}
+
+struct ParsedSourceInner {
+    file: File,
+    use_aliases: HashMap<String, Vec<String>>,
+}
+
+/// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` ومدعوم بـ `Rc` للاستنساخ الصفري.
+#[derive(Clone)]
 pub struct ParsedSource {
-    pub(super) file: File,
-    pub(super) use_aliases: HashMap<String, Vec<String>>,
+    inner: Rc<ParsedSourceInner>,
 }
 
 /// غلاف مالك لمقطع جمل أو كتلة `{ ... }` مستقلة (مفيد للاختبارات الذاتية للعيّنات الجزئية).
@@ -82,6 +120,24 @@ impl ParsedSource {
         Self::parse_with_cfg_policy(raw_src, true)
     }
 
+    /// يحلّل شيفرة Rust 2024 مع ذاكرة تخبئة محلية للخيط (`thread_local` + `Rc`) مفهرسة
+    /// بسياسة `#[cfg]` وبصمة المحتوى ومطابقة المصدر الحرفية، بحيث تعيد الضربات المتكررة
+    /// استنساخ `Rc` بزمن ثابت `O(1)` دون إعادة استدعاء `syn::parse_file`.
+    pub fn parse_cached(raw_src: &str) -> Result<Self, String> {
+        Self::parse_cached_with_policy(raw_src, ParseCfgPolicy::Standard)
+    }
+
+    /// نسخة مخبّأة محليًا للخيط من [`Self::parse_for_test_harness_drill`] لملفات التدريب
+    /// التي تُترجَم داخل سائق `--cfg test` وتتضمّن `#[cfg(not(test))]`.
+    pub fn parse_cached_for_test_harness(raw_src: &str) -> Result<Self, String> {
+        Self::parse_cached_with_policy(raw_src, ParseCfgPolicy::TestHarnessDrill)
+    }
+
+    /// يحلّل شيفرة Rust 2024 عبر الذاكرة المخبّأة للخيط أو يذعر برسالة واضحة عند فشل التحليل.
+    pub fn parse_cached_or_panic(raw_src: &str) -> Self {
+        Self::parse_cached(raw_src).unwrap_or_else(|err| panic!("{err}"))
+    }
+
     /// يحلّل شيفرة Rust 2024 كاملة مع الإبقاء على جميع العناصر بما فيها `#[cfg(test)]`
     /// و`#[cfg(...)]` دون تجريد (مخصّص لتدقيق سلامة `unsafe` الشامل بغضّ النظر عن شروط الترجمة).
     pub fn parse_preserving_tests(raw_src: &str) -> Result<Self, String> {
@@ -89,7 +145,45 @@ impl ParsedSource {
         let file = syn::parse_file(raw_src)
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
         let use_aliases = collect_use_aliases(&file);
-        Ok(Self { file, use_aliases })
+        Ok(Self {
+            inner: Rc::new(ParsedSourceInner { file, use_aliases }),
+        })
+    }
+
+    fn parse_cached_with_policy(raw_src: &str, policy: ParseCfgPolicy) -> Result<Self, String> {
+        let key = SourceCacheKey {
+            policy,
+            content_hash: hash_source(raw_src),
+            len: raw_src.len(),
+        };
+
+        if let Some(hit) = PARSED_SOURCE_CACHE.with(|cache| {
+            cache
+                .borrow()
+                .get(&key)
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|entry| entry.raw_src.as_ref() == raw_src)
+                })
+                .map(|entry| entry.parsed.clone())
+        }) {
+            return Ok(hit);
+        }
+
+        let allow_cfg_not_test = matches!(policy, ParseCfgPolicy::TestHarnessDrill);
+        let parsed = Self::parse_with_cfg_policy(raw_src, allow_cfg_not_test)?;
+        PARSED_SOURCE_CACHE.with(|cache| {
+            cache
+                .borrow_mut()
+                .entry(key)
+                .or_default()
+                .push(SourceCacheEntry {
+                    raw_src: Rc::from(raw_src),
+                    parsed: parsed.clone(),
+                });
+        });
+        Ok(parsed)
     }
 
     fn parse_with_cfg_policy(raw_src: &str, allow_cfg_not_test: bool) -> Result<Self, String> {
@@ -98,7 +192,9 @@ impl ParsedSource {
             .map_err(|err| format!("فشل تحليل شيفرة Rust عبر syn: {err}"))?;
         normalize_file_cfg(&mut file, allow_cfg_not_test)?;
         let use_aliases = collect_use_aliases(&file);
-        Ok(Self { file, use_aliases })
+        Ok(Self {
+            inner: Rc::new(ParsedSourceInner { file, use_aliases }),
+        })
     }
 
     /// يعيد عدد مرات استدعاء `syn::parse_file` التراكمي في هذه العملية (مخصص لاختبارات الانحدار).
@@ -114,16 +210,16 @@ impl ParsedSource {
 
     /// يعيد مرجعًا إلى عقدة `syn::File` المجرّدة من `#[cfg(test)]`.
     pub fn file(&self) -> &File {
-        &self.file
+        &self.inner.file
     }
 
     pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
-        &self.use_aliases
+        &self.inner.use_aliases
     }
 
     /// يستخرج جميع تعريفات `fn <name>` الإنتاجية (سواءً دوال حرة أو أساليب داخل `impl` أو `mod` أو `trait`).
     pub fn fn_bodies(&self, name: &str) -> Vec<FnBody<'_>> {
-        collect_fns_in_file(&self.file, name)
+        collect_fns_in_file(self.file(), name)
     }
 
     /// يستخرج أول تعريف إنتاجي للدالة `fn <name>`.
@@ -234,17 +330,17 @@ impl ParsedSource {
 
     /// يستخرج جميع كتل التطبيق الذاتي `impl<...> TypeName<...> { ... }` دون تطبيقات السمات.
     pub fn inherent_impls(&self, type_name: &str) -> Vec<ImplQuery<'_>> {
-        collect_inherent_impls_in_file(&self.file, type_name)
+        collect_inherent_impls_in_file(self.file(), type_name)
     }
 
     /// يستخرج جسم `Drop::drop` للنوع المحدد `type_name`.
     pub fn drop_impl_body(&self, type_name: &str) -> Option<FnBody<'_>> {
-        find_drop_impl_in_file(&self.file, type_name)
+        find_drop_impl_in_file(self.file(), type_name)
     }
 
     /// يتحقق من وجود تطبيق `impl Drop for <OtherType>` لأي نوع آخر غير `excluded_type`.
     pub fn has_custom_drop_excluding(&self, excluded_type: &str) -> bool {
-        has_other_drop_impl_in_file(&self.file, excluded_type)
+        has_other_drop_impl_in_file(self.file(), excluded_type)
     }
 
     /// يتحقق بنيويًا من وجود سمة داخلية على مستوى الحزمة (مثل `#![no_std]` أو `#![cfg_attr(not(test), no_std)]`).
@@ -256,7 +352,7 @@ impl ParsedSource {
             return false;
         };
         let expected_is_cfg_attr = expected.path().is_ident("cfg_attr");
-        self.file.attrs.iter().any(|attr| {
+        self.file().attrs.iter().any(|attr| {
             if attr_structurally_eq(attr, &expected) {
                 return true;
             }
@@ -276,7 +372,7 @@ impl ParsedSource {
         let Some(expected) = parse_expected_outer_attr(expected_attr) else {
             return false;
         };
-        self.file.items.iter().any(|item| {
+        self.file().items.iter().any(|item| {
             if let Item::Mod(m) = item
                 && m.ident == mod_name
             {
@@ -295,7 +391,7 @@ impl ParsedSource {
         if expected_tokens.is_empty() {
             return false;
         }
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemMacro(node) = ev else {
                 return false;
             };
@@ -316,7 +412,7 @@ impl ParsedSource {
         required_transcriber_tokens: &[&str],
     ) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(&self.file, |ev| {
+        let failed = any_in_file(self.file(), |ev| {
             let AstEvent::ItemMacro(node) = ev else {
                 return false;
             };
@@ -338,14 +434,14 @@ impl ParsedSource {
     /// يتحقق من وجود سمة Rust 2024 `#[unsafe(<name>)]` أو `#[unsafe(<name> = "<value>")]`.
     pub fn has_unsafe_attr(&self, attr_name: &str, expected_value: Option<&str>) -> bool {
         any_in_file(
-            &self.file,
+            self.file(),
             |ev| matches!(ev, AstEvent::Attribute(attr) if attr_matches_unsafe(attr, attr_name, expected_value)),
         )
     }
 
     /// يتحقق من وجود `extern "<abi>" fn <fn_name>` (مع خيار اشتراط `pub`).
     pub fn has_extern_fn(&self, abi: &str, fn_name: &str, require_pub: bool) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemFn(node) = ev else {
                 return false;
             };
@@ -364,7 +460,7 @@ impl ParsedSource {
     /// `safe fn <fn_name>(...);` (غير موسومة بـ `#[cfg(test)]`)، ويرفض `fn` العادية و`unsafe fn`
     /// وكتل `extern` غير الموسومة بـ `unsafe`.
     pub fn has_unsafe_extern_safe_fn(&self, abi: &str, fn_name: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemForeignMod(node) = ev else {
                 return false;
             };
@@ -386,7 +482,7 @@ impl ParsedSource {
     /// أو سمة Rust 2024 `#[expect(<lint_name>)]` أو `#![expect(<lint_name>)]`،
     /// بما في ذلك الصور المتداخلة داخل `#[cfg_attr(..., allow/expect(...))]` أو داخل `macro_rules!`.
     pub fn has_allow_lint(&self, lint_name: &str) -> bool {
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::Attribute(attr) = ev else {
                 return false;
             };
@@ -398,7 +494,7 @@ impl ParsedSource {
     /// (`include!`, `include_str!`, `include_bytes!`, أو سمة `#[path = ...]`).
     pub fn forbidden_file_inclusion_directive(&self) -> Option<&'static str> {
         let mut found: Option<&'static str> = None;
-        let _ = any_in_file(&self.file, |ev| match ev {
+        let _ = any_in_file(self.file(), |ev| match ev {
             AstEvent::Macro(mac) => {
                 if let Some(last) = mac.path.segments.last() {
                     if last.ident == "include" {
@@ -436,7 +532,7 @@ impl ParsedSource {
     /// يتحقق من وجود معرّف مستقل في شجرة الـ AST (دون التطابق مع التعليقات أو السلاسل النصية).
     pub fn contains_ident(&self, ident: &str) -> bool {
         any_in_file(
-            &self.file,
+            self.file(),
             |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
         )
     }
@@ -444,7 +540,7 @@ impl ParsedSource {
     /// يتحقق من وجود مسار يطابق المقاطع المعطاة متتاليةً (مثل `&["core", "fmt"]` أو `&["Box", "leak"]`).
     pub fn contains_path(&self, segments: &[&str]) -> bool {
         any_in_file(
-            &self.file,
+            self.file(),
             |ev| matches!(ev, AstEvent::Path(path) if path_ends_with(path, segments)),
         )
     }
@@ -454,7 +550,7 @@ impl ParsedSource {
         if segments.is_empty() {
             return false;
         }
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemUse(node) = ev else {
                 return false;
             };
@@ -469,7 +565,7 @@ impl ParsedSource {
         if prefix.is_empty() {
             return false;
         }
-        any_in_file(&self.file, |ev| match ev {
+        any_in_file(self.file(), |ev| match ev {
             AstEvent::Path(node) => path_starts_with(node, prefix),
             AstEvent::ItemUse(node) => {
                 let mut current = Vec::new();
@@ -483,7 +579,7 @@ impl ParsedSource {
     /// في شيفرة الإنتاج.
     pub fn has_extern_crate(&self, crate_name: &str) -> bool {
         any_in_file(
-            &self.file,
+            self.file(),
             |ev| matches!(ev, AstEvent::ItemExternCrate(node) if node.ident == crate_name),
         )
     }
@@ -493,7 +589,7 @@ impl ParsedSource {
         if prefix.is_empty() {
             return false;
         }
-        any_in_file(&self.file, |ev| {
+        any_in_file(self.file(), |ev| {
             let AstEvent::ItemUse(node) = ev else {
                 return false;
             };
@@ -510,7 +606,7 @@ impl ParsedSource {
             return Vec::new();
         }
         let mut aliases = Vec::new();
-        let _ = any_in_file(&self.file, |ev| {
+        let _ = any_in_file(self.file(), |ev| {
             if let AstEvent::ItemUse(node) = ev {
                 let mut current = Vec::new();
                 collect_use_tree_aliases_for_path(
@@ -532,13 +628,13 @@ impl ParsedSource {
 
     /// يحسب عدد استدعاءات الدالة أو الأسلوب `callee` في شيفرة الإنتاج.
     pub fn count_calls(&self, callee: &str) -> usize {
-        count_calls_in_file(&self.file, callee)
+        count_calls_in_file(self.file(), callee)
     }
 
     /// يتحقق من وجود تعبير `match` يحتوي ذراعًا شاملة (`_`) أو ربطًا عامًا.
     pub fn has_wildcard_match_arm(&self) -> bool {
         any_in_file(
-            &self.file,
+            self.file(),
             |ev| matches!(ev, AstEvent::ExprMatch(node) if node.arms.iter().any(|arm| pat_is_wildcard(&arm.pat))),
         )
     }
@@ -546,14 +642,14 @@ impl ParsedSource {
     /// يتحقق من وجود تعبير `match` يفحص المعرّف `ident`.
     pub fn has_match_on_ident(&self, ident: &str) -> bool {
         any_in_file(
-            &self.file,
+            self.file(),
             |ev| matches!(ev, AstEvent::ExprMatch(node) if expr_contains_ident(&node.expr, ident)),
         )
     }
 
     /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` بالضبط.
     pub fn has_string_literal(&self, expected: &str) -> bool {
-        any_in_file(&self.file, |ev| match ev {
+        any_in_file(self.file(), |ev| match ev {
             AstEvent::LitStr(node) => node.value() == expected,
             AstEvent::Macro(node) => tokens_contain_lit_str(&node.tokens, expected),
             _ => false,
@@ -562,7 +658,7 @@ impl ParsedSource {
 
     /// يتحقق من وجود عنصر `static` أو مدة صلاحية `'static`.
     pub fn has_static_or_static_lifetime(&self) -> bool {
-        any_in_file(&self.file, |ev| match ev {
+        any_in_file(self.file(), |ev| match ev {
             AstEvent::ItemStatic(_) => true,
             AstEvent::Lifetime(lt) => lt.ident == "static",
             _ => false,
