@@ -6,7 +6,45 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::ast::ParsedSource;
+
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// قائمة التحذيرات الشاملة أو الحرجة في Rust 2024 التي يُحظر كتمها بـ `allow`/`expect`
+/// (بما في ذلك عبر `cfg_attr`) في جميع ملفات التدريبات.
+const FORBIDDEN_BLANKET_LINTS: &[&str] = &[
+    "warnings",
+    "rust_2024_compatibility",
+    "future_incompatible",
+    "unsafe_op_in_unsafe_fn",
+];
+
+/// أعلام `rustc` الموحّدة لتدريبات Rust 2024: تبقي `-D warnings` للسماح بالسمات التعليمية
+/// الضيّقة مثل `#[expect(dead_code, ...)]` وتفرض `-F` على تحذيرات أمان Rust 2024 الحرجة.
+const DRILL_RUSTC_LINT_FLAGS: &[&str] = &[
+    "--edition",
+    "2024",
+    "-D",
+    "warnings",
+    "-F",
+    "unsafe_op_in_unsafe_fn",
+    "-F",
+    "rust_2024_compatibility",
+];
+
+fn check_forbidden_lint_suppressions(raw_src: &str) -> Result<(), String> {
+    let Ok(parsed) = ParsedSource::parse(raw_src) else {
+        return Ok(());
+    };
+    for &lint in FORBIDDEN_BLANKET_LINTS {
+        if parsed.has_allow_lint(lint) {
+            return Err(format!(
+                "انتهاك حارس التحذيرات الشامل: يُمنع تعطيل تحذير `{lint}` عبر `allow` أو `expect` (بما في ذلك `cfg_attr`) في ملفات التدريب؛ أصلح السبب الجذري بدل كتم تحذيرات Rust 2024."
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// حارس RAII ينشئ مجلدًا مؤقتًا ويحذفه حتميًا عند الخروج حتى في حالة الذعر (`panic!`).
 pub struct TempDirGuard {
@@ -168,8 +206,9 @@ impl DrillSuite {
         for spec in &self.specs {
             let file_name = spec.file_name;
             let src_path = self.drills_dir.join(file_name);
+            let check_blanket_lints = !matches!(spec.kind, DrillKind::Custom(_));
 
-            if let Some(guard) = &self.source_guard {
+            if check_blanket_lints || self.source_guard.is_some() {
                 let raw_src = match fs::read_to_string(&src_path) {
                     Ok(s) => s,
                     Err(err) => {
@@ -179,7 +218,16 @@ impl DrillSuite {
                         continue;
                     }
                 };
-                if let Err(msg) = guard(file_name, &raw_src) {
+
+                if check_blanket_lints && let Err(msg) = check_forbidden_lint_suppressions(&raw_src)
+                {
+                    failures.push(format!("[{file_name}] {msg}"));
+                    continue;
+                }
+
+                if let Some(guard) = &self.source_guard
+                    && let Err(msg) = guard(file_name, &raw_src)
+                {
                     failures.push(format!("[{file_name}] {msg}"));
                     continue;
                 }
@@ -301,7 +349,7 @@ fn run_binary_drill(src_path: &Path, file_name: &str, out_dir: &Path) -> Result<
     let bin_path = out_dir.join(bin_name);
 
     let compile = Command::new("rustc")
-        .args(["--edition", "2024", "-D", "warnings"])
+        .args(DRILL_RUSTC_LINT_FLAGS)
         .arg(src_path)
         .arg("-o")
         .arg(&bin_path)
@@ -329,7 +377,8 @@ fn run_nostd_lib_drill(src_path: &Path, file_name: &str, out_dir: &Path) -> Resu
     let out_path = out_dir.join(format!("lib{stem}.rlib"));
 
     let compile = Command::new("rustc")
-        .args(["--edition", "2024", "-D", "warnings", "--crate-type", "lib"])
+        .args(DRILL_RUSTC_LINT_FLAGS)
+        .args(["--crate-type", "lib"])
         .arg(src_path)
         .arg("-o")
         .arg(&out_path)
@@ -353,11 +402,12 @@ fn run_lib_with_driver_drill(
 ) -> Result<(), String> {
     let rlib_path = out_dir.join(format!("lib{crate_name}.rlib"));
     let mut cmd = Command::new("rustc");
-    cmd.args(["--crate-type", "lib", "--edition", "2024"]);
+    cmd.args(["--crate-type", "lib"])
+        .args(DRILL_RUSTC_LINT_FLAGS);
     if forbid_unsafe {
         cmd.args(["-F", "unsafe_code"]);
     }
-    cmd.args(["-D", "warnings", "--crate-name", crate_name])
+    cmd.args(["--crate-name", crate_name])
         .arg(src_path)
         .arg("-o")
         .arg(&rlib_path);

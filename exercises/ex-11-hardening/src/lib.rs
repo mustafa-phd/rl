@@ -980,16 +980,16 @@ mod tests {
                 }
                 let read_body = parsed.unique_fn_body(file_name, "read_vtable_align")?;
                 if !read_body.is_unsafe_fn()
-                    || !read_body.has_unsafe_block()
                     || !read_body.contains_call("is_null")
                     || !read_body.contains_call("is_aligned")
-                    || !read_body.contains_call("read")
+                    || !read_body.contains_call_in_unsafe_block("read")
                 {
                     return Err(
-                        "انتهاك `read_vtable_align`: يجب الإبقاء على `unsafe fn` وفحص `is_null`/`is_aligned` ثم قراءة المؤشر داخل كتلة `unsafe { ... }`."
+                        "انتهاك `read_vtable_align`: يجب الإبقاء على `unsafe fn` وفحص `is_null`/`is_aligned` ثم استدعاء `read` داخل كتلة `unsafe { ... }` صريحة."
                             .to_string(),
                     );
                 }
+                ex_guard_kit::check_safety_comments_for_unsafe_blocks(raw_src)?;
                 let main_body = parsed.unique_fn_body(file_name, "main")?;
                 let main_compact = main_body.body_compact();
                 if !main_body.contains_call("read_vtable_align")
@@ -1146,6 +1146,94 @@ mod tests {
             .is_err(),
             "يجب رفض التحايل عبر `#[allow(unsafe_op_in_unsafe_fn)]` في التدريب 02"
         );
+
+        let drill02_empty_unsafe_bypass = concat!(
+            "#[repr(C)]\n",
+            "struct AbiVtableHeader { version: u8, drop_ptr: u64, align: u16 }\n",
+            "unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
+            "    if ptr.is_null() || !ptr.is_aligned() { return None; }\n",
+            "    // SAFETY: كتلة فارغة للتحايل\n",
+            "    unsafe {}\n",
+            "    let header = ptr.read();\n",
+            "    header.align.is_power_of_two().then_some(header.align)\n",
+            "}\n",
+            "fn main() {\n",
+            "    let hdr = AbiVtableHeader { version: 1, drop_ptr: 0, align: 8 };\n",
+            "    // SAFETY: مؤشر محلي صالح ومُحاذى\n",
+            "    let _ = unsafe { read_vtable_align(&raw const hdr) };\n",
+            "    assert_eq!(std::mem::offset_of!(AbiVtableHeader, version), 0);\n",
+            "    assert_eq!(std::mem::size_of::<AbiVtableHeader>(), 24);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_repr_c_and_rust2024_unsafe.rs",
+                drill02_empty_unsafe_bypass
+            )
+            .is_err(),
+            "يجب رفض كتلة `unsafe {{}}` فارغة مع `ptr.read()` خارجها في التدريب 02"
+        );
+
+        let drill02_missing_safety_comment = concat!(
+            "#[repr(C)]\n",
+            "struct AbiVtableHeader { version: u8, drop_ptr: u64, align: u16 }\n",
+            "unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
+            "    if ptr.is_null() || !ptr.is_aligned() { return None; }\n",
+            "    let header = unsafe { ptr.read() };\n",
+            "    header.align.is_power_of_two().then_some(header.align)\n",
+            "}\n",
+            "fn main() {\n",
+            "    let hdr = AbiVtableHeader { version: 1, drop_ptr: 0, align: 8 };\n",
+            "    let _ = unsafe { read_vtable_align(&raw const hdr) };\n",
+            "    assert_eq!(std::mem::offset_of!(AbiVtableHeader, version), 0);\n",
+            "    assert_eq!(std::mem::size_of::<AbiVtableHeader>(), 24);\n",
+            "}\n",
+        );
+        assert!(
+            verify_drill_source_invariants(
+                "02_repr_c_and_rust2024_unsafe.rs",
+                drill02_missing_safety_comment
+            )
+            .is_err(),
+            "يجب رفض كتلة `unsafe {{ ptr.read() }}` بدون تعليق `// SAFETY:` في التدريب 02"
+        );
+
+        let scratch = ex_guard_kit::drills::TempDirGuard::new("ex_11_lint_guard_self");
+        let tmp_drills = scratch.path().join("drills");
+        std::fs::create_dir_all(&tmp_drills).expect("create temp drills dir");
+        let tmp_file = tmp_drills.join("02_repr_c_and_rust2024_unsafe.rs");
+        for (label, bypass_src) in [
+            ("allow(warnings)", "#![allow(warnings)]\nfn main() {}\n"),
+            (
+                "expect(warnings)",
+                "#![expect(warnings, reason = \"bypass\")]\nfn main() {}\n",
+            ),
+            (
+                "allow(rust_2024_compatibility)",
+                "#![allow(rust_2024_compatibility)]\nfn main() {}\n",
+            ),
+            (
+                "cfg_attr allow(warnings)",
+                "#[cfg_attr(all(), allow(warnings))]\nfn main() {}\n",
+            ),
+        ] {
+            std::fs::write(&tmp_file, bypass_src).expect("write lint bypass fixture");
+            let errs = ex_guard_kit::DrillSuite::new("ex_11_self_bad", scratch.path())
+                .with_drills_dir(&tmp_drills)
+                .add_binary("02_repr_c_and_rust2024_unsafe.rs")
+                .with_source_guard(verify_drill_source_invariants)
+                .run_collecting_errors();
+            assert_eq!(
+                errs.len(),
+                1,
+                "يجب أن يرفض DrillSuite محاولة `{label}` قبل الترجمة"
+            );
+            assert!(
+                errs[0].contains("انتهاك حارس التحذيرات الشامل"),
+                "يجب أن تكون رسالة الرفض لـ `{label}` بالعربية من الحارس المركزي: {}",
+                errs[0]
+            );
+        }
 
         let drill04_clone_bypass = concat!(
             "#[derive(Copy, Clone)]\n",

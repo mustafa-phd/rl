@@ -9,6 +9,7 @@ mod walker;
 use proc_macro2::TokenStream;
 use quote::ToTokens;
 use syn::parse::Parser;
+use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{
     Attribute, BinOp, Block, Expr, ExprLit, ExprPath, ExprReference, ExprUnary, File, FnArg,
@@ -27,8 +28,8 @@ use taint::{
 };
 use walker::{
     AstEvent, CallCounter, DropImplCollector, FnCollector, InherentImplCollector,
-    LoopEarlyExitFinder, any_in_block, any_in_file, any_in_impl, any_in_signature, any_in_type,
-    expr_contains_ident,
+    LoopEarlyExitFinder, UnsafeBlockCallFinder, any_in_block, any_in_file, any_in_impl,
+    any_in_signature, any_in_type, expr_contains_ident,
 };
 
 /// تمثيل مصدري مُحلَّل عبر `syn` 2 مع تجريد عناصر `#[cfg(test)]` والاحتفاظ بالأسطر الخام.
@@ -490,34 +491,14 @@ impl ParsedSource {
     }
 
     /// يتحقق من وجود `#[allow(<lint_name>)]` أو `#![allow(<lint_name>)]`
-    /// أو سمة Rust 2024 `#[expect(<lint_name>)]` أو `#![expect(<lint_name>)]`.
+    /// أو سمة Rust 2024 `#[expect(<lint_name>)]` أو `#![expect(<lint_name>)]`،
+    /// بما في ذلك الصور المتداخلة داخل `#[cfg_attr(..., allow/expect(...))]`.
     pub fn has_allow_lint(&self, lint_name: &str) -> bool {
         any_in_file(&self.file, |ev| {
             let AstEvent::Attribute(attr) = ev else {
                 return false;
             };
-            if !(attr.path().is_ident("allow") || attr.path().is_ident("expect")) {
-                return false;
-            }
-            let Meta::List(list) = &attr.meta else {
-                return false;
-            };
-            let mut matched = false;
-            let _ = list.parse_nested_meta(|nested| {
-                if nested
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| seg.ident == lint_name)
-                {
-                    matched = true;
-                }
-                if nested.input.peek(Token![=]) {
-                    let _ = nested.value()?.parse::<Expr>()?;
-                }
-                Ok(())
-            });
-            matched
+            meta_allows_lint(&attr.meta, lint_name)
         })
     }
 
@@ -936,6 +917,18 @@ impl<'a> FnBody<'a> {
         any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprUnsafe))
     }
 
+    /// يتحقق من وجود استدعاء للدالة أو الأسلوب `callee` داخل كتلة `unsafe { ... }` صريحة
+    /// ضمن جسم الدالة (يشمل التعابير والجمل وأجسام الماكرو المتداخلة داخل `syn::ExprUnsafe`).
+    pub fn contains_call_in_unsafe_block(&self, callee: &str) -> bool {
+        let mut finder = UnsafeBlockCallFinder {
+            callee,
+            unsafe_depth: 0,
+            found: false,
+        };
+        finder.visit_block(self.block);
+        finder.found
+    }
+
     /// يتحقق من وجود خروج مبكر (`return` أو `break`) داخل أي حلقة (`for`/`while`/`loop`).
     pub fn has_loop_early_exit(&self) -> bool {
         let mut finder = LoopEarlyExitFinder {
@@ -1333,6 +1326,56 @@ fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
         .iter()
         .zip(prefix.iter())
         .all(|(seg, expected)| seg.ident == expected)
+}
+
+fn meta_allows_lint(meta: &Meta, lint_name: &str) -> bool {
+    let Meta::List(list) = meta else {
+        return false;
+    };
+
+    if list.path.is_ident("cfg_attr") {
+        let Ok(items) = Punctuated::<Meta, Token![,]>::parse_terminated.parse2(list.tokens.clone())
+        else {
+            return false;
+        };
+        return items
+            .iter()
+            .skip(1)
+            .any(|nested| meta_allows_lint(nested, lint_name));
+    }
+
+    let is_allow_or_expect = list
+        .path
+        .segments
+        .last()
+        .is_some_and(|seg| seg.ident == "allow" || seg.ident == "expect");
+    if !is_allow_or_expect {
+        return false;
+    }
+
+    let mut matched = false;
+    let _ = list.parse_nested_meta(|nested| {
+        if nested.input.peek(Token![=]) {
+            let _ = nested.value()?.parse::<Expr>()?;
+            return Ok(());
+        }
+        if nested.input.peek(syn::token::Paren) {
+            let content;
+            syn::parenthesized!(content in nested.input);
+            let _: TokenStream = content.parse()?;
+            return Ok(());
+        }
+        if nested
+            .path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident == lint_name)
+        {
+            matched = true;
+        }
+        Ok(())
+    });
+    matched
 }
 
 fn attr_matches_unsafe(attr: &Attribute, attr_name: &str, expected_value: Option<&str>) -> bool {
