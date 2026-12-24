@@ -335,22 +335,32 @@ Stack (المكدّس — يتحرّك بأمان)           Heap (الكومة 
 
 بفضل عدم تطبيق `Rc<T>` لسمة `DerefMut` مع إسقاط `Unpin` عبر `PhantomPinned`، لا يظهر أي `&mut Self` بعد التخصيص ولا تنكسر صلاحيات `peak_ptr` تحت Miri.
 
-### خطأ قريب إضافي: محاولة أخذ `&mut T` عبر `Pin::get_mut` لنوع يحوي `PhantomPinned`
+### خطأ قريب إضافي: محاولة استدعاء `as_mut()` على `Pin<Rc<SensorFrame>>` (`E0599`)
 
 ```rust
-// ❌ PhantomPinned يُسقط Unpin، فيمنع المترجم Pin::get_mut لحماية الإشارة الذاتية من النقل
+// ❌ Rc<T> لا يطبّق DerefMut، فيرفض المترجم Pin<Rc<SensorFrame>>::as_mut() لمنع أي &mut Self مبطل للمؤشّر الذاتي
+use std::cell::{Cell, UnsafeCell};
 use std::marker::PhantomPinned;
-use std::pin::pin;
+use std::pin::Pin;
+use std::rc::Rc;
 
-struct PinnedOnly {
+struct SensorFrame {
+    _samples: UnsafeCell<[i32; 4]>,
+    _peak: Cell<Option<*const i32>>,
     _pin: PhantomPinned,
 }
 
 fn main() {
-    let mut p = pin!(PinnedOnly { _pin: PhantomPinned });
-    let _r: &mut PinnedOnly = p.as_mut().get_mut(); // خطأ ترجمة E0277: `PhantomPinned: Unpin` is not satisfied
+    let mut frame: Pin<Rc<SensorFrame>> = Rc::pin(SensorFrame {
+        _samples: UnsafeCell::new([1, 2, 3, 4]),
+        _peak: Cell::new(None),
+        _pin: PhantomPinned,
+    });
+    let _mut_pin = frame.as_mut(); // خطأ ترجمة E0599: `Rc<SensorFrame>: DerefMut` is not satisfied
 }
 ```
+
+**لماذا يفشل؟** الدالة `Pin::as_mut(&mut self)` مشروطة بقيد `P: DerefMut`، و`Rc<T>` لا يطبّق `DerefMut` عمدًا لأنه مؤشّر مشاركة؛ لذلك يرفض المترجم الاستدعاء بخطأ `E0599` ويحفظ `SensorFrame` من أي مرجع حصري `&mut Self` قد يعيد وسم الذاكرة ويُبطِل `peak_ptr` تحت **Stacked Borrows**.
 
 ### 2. الحلّ المؤقت عبر `!Unpin` مقابل الفصل النظيف في **`UnsafePinned<T>`** (RFC 3467)
 

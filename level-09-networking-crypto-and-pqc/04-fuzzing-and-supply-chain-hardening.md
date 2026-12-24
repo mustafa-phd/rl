@@ -222,7 +222,7 @@ pub struct BoundedFrameSpec<'a> {
 
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
     fn arbitrary(u: &mut Unstructured<'a>) -> ArbResult<Self> {
-        let flags = u.arbitrary::<u8>()?;
+        let flags = u.arbitrary::<u8>()? & framing::ALLOWED_FLAGS_MASK;
         let max_len = u.len().min(usize::from(MAX_PAYLOAD));
         let len = u.int_in_range(0..=max_len)?;
         let payload = u.bytes(len)?; // يستعير شريحة &'a [u8] مباشرة من مخزن libFuzzer بلا نسخ!
@@ -231,7 +231,8 @@ impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
 }
 ```
 
-- **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط الشريحة المستعارة `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`)؛ بذلك تتحقق حزمة `arbitrary` وقت الترجمة أن الهيكل الناتج لا يعيش أطول من عينة الاختبار الحالية، مع **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-fuzz/src/framing.rs`).
+- **تشريح عمر `'a`:** معامل العمر في `impl<'a> Arbitrary<'a>` يربط `payload: &'a [u8]` بعمر المخزن الخام داخل `Unstructured<'a>` (الذي تملكه حلقة `libFuzzer`) بـ **صفر نسخ وصفر تخصيص `Heap`**. (تجد تطبيقًا قابلًا للتشغيل والاختبار في `examples/level-09-fuzz/src/framing.rs`).
+- **قناع الأعلام المحجوزة (`ALLOWED_FLAGS_MASK`):** يصفّي `& framing::ALLOWED_FLAGS_MASK` البتّات المحجوزة في `flags` ليولّد الفاحص إطارات صالحة البنية تصل إلى جولة الترميز والتحليل العميقة بدل التوقّف عند رفض البتّات المحجوزة.
 - **لماذا نقيّد السقف بـ `u.len()`؟** تقييد الحد الأعلى بـ `u.len().min(usize::from(MAX_PAYLOAD))` يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة؛ دون هذا التقييد، يسحب `u.int_in_range(0..=1024)` أطوالًا تفوق حجم مدخلات `libFuzzer` الصغيرة فترفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد النطاق `0..=0` شريحةً فارغةً بنجاح).
 
 ```rust

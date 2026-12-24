@@ -139,20 +139,29 @@ fn main() {
 - **`struct SpinGuard<'a, T>` و `fn lock(&self) -> SpinGuard<'_, T>`:** العمر المجهول `'_` في ناتج `lock` يربط مدة حياة الحارس بعمر استعارة `&self` للقفل، بحيث يستحيل أن يعيش الحارس بعد إسقاط `SpinLock`.
 - **`impl<T> Deref for SpinGuard<'_, T>` و `type Target = T;`:** `Target` نوع مرتبط (`Associated Type`) يحدّد النوع الذي ينكشف عند فك المرجع `*guard`؛ و `unsafe { &mut *self.lock.value.get() }` يحوّل المؤشّر الخام `*mut T` العائد من `UnsafeCell::get()` إلى مرجع حصري `&mut T` محمي بعمر `&mut self`.
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب (Near-Miss): مشاركة `&SpinGuard<'_, Cell<u64>>` عبر الخيوط (`E0277`)
 
 ```rust
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::{Cell, UnsafeCell};
+use std::marker::PhantomData;
+use std::sync::atomic::AtomicBool;
 
-// ❌ تمرير Ordering::Release (أو AcqRel) كترتيب فشل (failure ordering) في compare_exchange_weak!
+struct SpinLock<T> { locked: AtomicBool, value: UnsafeCell<T> }
+unsafe impl<T: Send> Sync for SpinLock<T> {}
+struct SpinGuard<'a, T> { lock: &'a SpinLock<T>, _marker: PhantomData<&'a mut T> }
+
+fn require_sync<T: Sync>(_: &T) {}
+
+// ❌ تمرير &SpinGuard<'_, Cell<u64>> إلى دالة تتطلب Sync رغم أن Cell<u64> هو !Sync
 fn main() {
-    let x = AtomicU64::new(0);
-    // خطأ ترجمة (deny(invalid_atomic_ordering)): فشل CAS لا ينفّذ كتابة أصلًا
-    let _ = x.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::Release);
+    let lock = SpinLock { locked: AtomicBool::new(true), value: UnsafeCell::new(Cell::new(0u64)) };
+    let guard = SpinGuard { lock: &lock, _marker: PhantomData };
+    // خطأ ترجمة E0277: `Cell<u64>` cannot be shared between threads safely
+    require_sync(&guard);
 }
 ```
 
-**لماذا يفشل؟** تأخذ `compare_exchange` / `compare_exchange_weak` ترتيبَين منفصلين: `success` و `failure`. عند **الفشل** لا تُكتب أي قيمة جديدة بل تُنفّذ عملية **قراءة (`load`) فقط**؛ لذلك لا يجوز أبدًا تمرير `Release` أو `AcqRel` لترتيب الفشل، بل فقط `Relaxed` أو `Acquire` أو `SeqCst`.
+**لماذا يفشل؟** رغم أن `SpinLock<Cell<u64>>` يطبّق `Sync` (لأن `Cell<u64>: Send`)، فإن وجود `_marker: PhantomData<&'a mut T>` داخل `SpinGuard<'a, T>` يُسقط سمة `Sync` عن الحارس متى كان `T: !Sync`، فيرفض المترجم مشاركة `&guard` بين الخيوط بخطأ `E0277` (`Cell<u64>` cannot be shared between threads safely) ويمنع سباق البيانات عبر `Deref`.
 
 ## هرمية ضمانات التقدّم (`Progress Guarantees`)
 

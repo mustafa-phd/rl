@@ -384,29 +384,28 @@ fn main() {
 - لماذا **`Pin`**؟ لأن `Future` المولَّد من `async` هو آلة حالة ذاتية الإشارة (قد تحتوي مؤشرات داخلية نحو `parts` أو متغيرات محلية)، و`Pin<Box<...>>` يضمن عدم تحريكها في الذاكرة أثناء الـ `poll`.
 - لماذا **`+ Send`**؟ لأن منفّذ `Tokio` متعدد الخيوط قد ينقل مهمة HTTP بين الخيوط عبر نقاط `.await`.
 
-> **مرجع الأساس ضمن المستوى 5:** راجع [الدرس 5.1](01-web-apis-axum-hyper-reqwest.md) لتفصيل ملكية `FromRequestParts<S>` (`&mut Parts` مقابل استهلاك `Request`) وتحليل ترويسة `Bearer` غير الحساسة لحالة الأحرف وفق `RFC 9110`؛ وهنا نركّز على قيد `+ Send` داخل `BoxFuture` عبر نقاط `.await`.
+> **مرجع الأساس ضمن المستوى 5:** راجع [الدرس 5.1](01-web-apis-axum-hyper-reqwest.md) لتفصيل ملكية `FromRequestParts<S>` (`&mut Parts` مقابل استهلاك `Request`) وتحليل ترويسة `Bearer` غير الحساسة لحالة الأحرف وفق `RFC 9110`؛ وهنا نركّز على قيد `Send + Sync` المطلوب لمشاركة مخزن إلغاء الرموز `RevocationStore` عبر خيوط `Tokio`.
 
-#### خطأ قريب: إمساك نوع غير `Send` (`Rc`) عبر `.await` داخل مستخرج `BoxFuture`
+#### خطأ قريب: إسقاط قيد `+ Sync` من كائن سمة `Arc<dyn RevocationStore + Send>` (`E0277`)
 
 ```rust
-use std::{future::Future, pin::Pin, rc::Rc};
+use std::sync::Arc;
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-async fn check_remote() {}
-
-// ❌ Rc<String> ليس Send -> لا يمكن حفظه عبر نقطة .await داخل Future مشروط بـ + Send
-fn bad_extract<'a>() -> BoxFuture<'a, String> {
-    Box::pin(async move {
-        let token = Rc::new(String::from("tok"));
-        check_remote().await;
-        (*token).clone()
-    }) // error: future cannot be sent between threads safely (`Rc<String>` cannot be sent between threads safely)
+trait RevocationStore {
+    fn is_revoked(&self, jti: &str) -> bool;
 }
 
-fn main() { let _ = bad_extract(); }
+fn require_send_sync<T: Send + Sync>(_: T) {}
+
+// ❌ Arc<T> يتطلب T: Send + Sync ليكون Send؛ الاكتفاء بـ + Send وحده يمنع مشاركته بين خيوط Tokio
+fn share_auth_state(store: Arc<dyn RevocationStore + Send>) {
+    require_send_sync(store); // خطأ ترجمة E0277: `dyn RevocationStore + Send` cannot be shared between threads safely
+}
+
+fn main() { let _ = share_auth_state; }
 ```
 
-**لماذا يفشل؟** لأن `token` (`Rc<String>`) يعيش عبر نقطة `.await` فيصبح جزءًا من آلة حالة الـ `Future`، فيفقد الـ `Future` سمة `Send` ويرفضه المترجم برسالة غير مرقّمة `error: future cannot be sent between threads safely` (لأن `Rc<String>` لا يمكن إرساله بأمان بين الخيوط)؛ استخدم `Arc<String>` أو أَسقط `Rc` قبل `.await`.
+**لماذا يفشل؟** لأن `Arc<T>` يمنح عدة خيوط مراجع مشتركة `&T` في الوقت نفسه، لذا لا يطبّق `Send + Sync` إلا عندما يكون `T: Send + Sync`. إسقاط `+ Sync` من `dyn RevocationStore` يُطلق `E0277` (`Sync` is not implemented)؛ أضف `+ Sync` إلى `Arc<dyn RevocationStore + Send + Sync>` أو كسمة فائقة `trait RevocationStore: Send + Sync`.
 
 ### 2. تمهيد ذاتي: `mod sealed` و `pub struct State(());` و `PhantomData<fn() -> State>` وقيود `Send + Sync`
 
@@ -464,7 +463,7 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 
 - **قاعدة الاختيار السريعة (`JWT` مقابل `PASETO v4`):**
   - اختر **`JWT` (`RFC 7519` / `RFC 8725`)** حصرًا للتكامل الخارجي مع **OIDC** ومزوّدي الهوية (`IdPs`) مع تثبيت الخوارزمية على الخادم.
-  - اختر **`PASETO v4`** (`v4.local` بـ `PasetoLocalNonce` خطّي يُستهلك بالملكية في `src/auth/paseto.rs` لمنع إعادة استخدام الـ `nonce` وقت الترجمة، و `v4.public` بـ `Ed25519` مع `ImplicitAssertion`) للرموز الداخلية (`First-Party`) لإلغاء مرونة الخوارزمية جذريًا *(المقارنة الكاملة في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
+  - اختر **`PASETO v4`** (`v4.local` مع `PasetoLocalOutboundNonce` الخطّي الذي يُستهلك بالملكية في `seal_paseto_v4_local` لمنع إعادة استخدام الـ `nonce` وقت الترجمة و `PasetoLocalInboundNonce` للتحليل الوارد المعاد تصديرهما في `src/auth/paseto.rs`، و `v4.public` بـ `Ed25519` مع `ImplicitAssertion`) للرموز الداخلية (`First-Party`) لإلغاء مرونة الخوارزمية جذريًا *(المقارنة الكاملة في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
 
 #### أ) ملخّص عقد `RFC 8725` في `token-primitives`
 

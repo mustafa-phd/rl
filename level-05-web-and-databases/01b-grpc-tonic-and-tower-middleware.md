@@ -357,29 +357,35 @@ fn main() {
 }
 ```
 
-#### خطأ قريب 1: التقاط `Rc<T>` غير `Send` داخل `BoxFuture`
+#### خطأ قريب 1: التقاط `&mut self` داخل `BoxFuture` بعمر `'static` في `Service::call`
 
 **ما الذي أثبته النموذج السابق وما أكثر خطأين يقع فيهما مهندسو `Tower`/`Axum`؟**
 - **أثبت `HandleError` شرطين متكاملين:** طيّ نوع الخطأ إلى `Infallible` لقبوله على `Router`، واختصار `call` عبر `pending_err.take()` (`failing.inner.calls == 0`) عند فشل `poll_ready`.
-- **أخطاء الترجمة الشائعة:** يواجه مطورو الطبقات نوعين متكررين من رفض المترجم: إسقاط سمة `Send` داخل `BoxFuture`، أو تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`.
-- **توقّع الخطأ الأول:** انظر إلى التقاط `Rc<usize>` داخل `Box::pin(async move { ... })` — أي قيد سمة سينكسر وقت الترجمة؟
+- **أخطاء الترجمة الشائعة:** يواجه مطورو الطبقات نوعين متكررين من رفض المترجم: التقاط `&mut self` داخل `BoxFuture` يشترط `'static` في `Service::call`، أو تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`.
+- **توقّع الخطأ الأول:** انظر إلى التقاط `self` (الذي هو `&mut Self` بعمر استدعاء `call` فقط) داخل `Box::pin(async move { ... })` — أي قيد عمر سينكسر وقت الترجمة؟
 
 ```rust
-use std::{future::Future, pin::Pin, rc::Rc};
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+use std::{future::Future, pin::Pin};
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
-// ❌ التقاط Rc<T> غير Send داخل كتلة async تُرجع كـ BoxFuture (+ Send)
-fn bad_call() -> BoxFuture<usize> {
-    let local = Rc::new(42usize);
-    Box::pin(async move { *local }) // error: future cannot be sent between threads safely
+struct RateLimitSvc { remaining: usize }
+
+impl RateLimitSvc {
+    // ❌ التقاط &mut self داخل كتلة async تُرجع كـ BoxFuture (+ 'static) في Service::call
+    fn call(&mut self, req: &'static str) -> BoxFuture<usize> {
+        Box::pin(async move { // error: lifetime may not live long enough
+            self.remaining += req.len();
+            self.remaining
+        })
+    }
 }
-fn main() { let _ = bad_call(); }
+fn main() { let mut svc = RateLimitSvc { remaining: 0 }; let _ = svc.call("/grpc"); }
 ```
 
-**لماذا يفشل؟** `BoxFuture` يشترط `+ Send` كي يستطيع `tokio` نقل الـ `Future` بين خيوط العمل؛ التقاط `Rc` (أو إبقاء `MutexGuard` حيًا عبر `.await`) يُسقط `Send` ويرفضه المترجم برسالة `error: future cannot be sent between threads safely`.
+**لماذا يفشل؟** يشترط `BoxFuture<T>` عمر `'static` كي يعيش الـ `Future` مستقلًا بعد عودة `Service::call(&mut self, req)`؛ أمّا `async move` فتلتقط المرجع `&mut self` ذي العمر المؤقت `'1`، فيرفضه المترجم برسالة `error: lifetime may not live long enough` (`'1` must outlive `'static`).
 
-- **البديل الآمن:** استبدل `Rc<T>` بـ `Arc<T>`، وأسقط أي قفل `std::sync::MutexGuard` داخل نطاق `{ ... }` قبل نقطة `.await`.
-- **الخطأ القريب الثاني:** ماذا يحدث عندما تكون الخدمة `Send` بالفعل لكن `Service::Error` لا يساوي `Infallible` عند تركيبه على `Router`؟
+- **البديل الآمن:** استنسخ الخدمة الداخلية (`let mut inner = self.inner.clone();`) مع `mem::replace` قبل `Box::pin(async move { ... })` أو انقل الحالة المملوكة (`Arc`/عداد ذرّي) داخل الـ `Future` بدلًا من استعارة `&mut self`.
+- **الخطأ القريب الثاني:** ماذا يحدث عندما يعيش الـ `Future` بعمر `'static` بالفعل لكن `Service::Error` لا يساوي `Infallible` عند تركيبه على `Router`؟
 
 #### خطأ قريب 2: تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`
 
