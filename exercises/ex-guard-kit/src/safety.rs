@@ -115,12 +115,24 @@ pub fn check_safety_comments_for_unsafe_blocks(raw_src: &str) -> Result<(), Stri
     check_safety_comments_for_parsed(raw_src, &parsed)
 }
 
+/// نتيجة تدقيق واحدة لكتلة `unsafe { ... }` تفتقد تعليق `// SAFETY:` مباشرًا.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SafetyAuditFinding {
+    /// رقم السطر (1-based).
+    pub line: usize,
+    /// رقم العمود (0-based).
+    pub column: usize,
+    /// وصف تفصيلي للمخالفة.
+    pub detail: String,
+}
+
 /// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` اعتمادًا على شجرة [`ParsedSource`]
-/// المحلَّلة مسبقًا دون إعادة استدعاء `syn::parse_file`.
-pub fn check_safety_comments_for_parsed(
+/// المحلَّلة مسبقًا ويعيد جميع المخالفات بترتيب الأسطر والأعمدة.
+#[must_use]
+pub fn audit_safety_comments_for_parsed(
     raw_src: &str,
     parsed: &ParsedSource,
-) -> Result<(), String> {
+) -> Vec<SafetyAuditFinding> {
     let mut collector = UnsafeBlockCollector {
         starts: Vec::new(),
         macro_depth: 0,
@@ -128,20 +140,41 @@ pub fn check_safety_comments_for_parsed(
     collector.visit_file(parsed.file());
 
     if collector.starts.is_empty() {
-        return Ok(());
+        return Vec::new();
     }
+
+    collector.starts.sort_unstable();
+    collector.starts.dedup();
 
     let line_ranges = compute_line_ranges(raw_src);
     let spans = lex_rust2024(raw_src);
+    let mut findings = Vec::new();
 
     for (line_no, col_no) in collector.starts {
         if !has_preceding_safety_comment(raw_src, &line_ranges, &spans, line_no, col_no) {
-            return Err(format!(
-                "انتهاك توثيق الأمان (السطر {line_no}): كتلة `unsafe` تفتقد تعليق `// SAFETY:` مباشرًا يسبقها."
-            ));
+            findings.push(SafetyAuditFinding {
+                line: line_no,
+                column: col_no,
+                detail: format!(
+                    "انتهاك توثيق الأمان (السطر {line_no}): كتلة `unsafe` تفتقد تعليق `// SAFETY:` مباشرًا يسبقها."
+                ),
+            });
         }
     }
 
+    findings
+}
+
+/// يتحقق من تعليقات `// SAFETY:` لجميع كتل `unsafe { ... }` اعتمادًا على شجرة [`ParsedSource`]
+/// المحلَّلة مسبقًا دون إعادة استدعاء `syn::parse_file`.
+pub fn check_safety_comments_for_parsed(
+    raw_src: &str,
+    parsed: &ParsedSource,
+) -> Result<(), String> {
+    let findings = audit_safety_comments_for_parsed(raw_src, parsed);
+    if let Some(first) = findings.into_iter().next() {
+        return Err(first.detail);
+    }
     Ok(())
 }
 
@@ -227,12 +260,21 @@ fn has_preceding_safety_comment(
                 }
             }
             LexKind::Attr => continue,
-            LexKind::Literal | LexKind::Code => break,
+            LexKind::Literal | LexKind::Code => {
+                // عند وجود شيفرة أو قيمة حرفية قبل `unsafe` على السطر نفسه، نسمح فقط بالانتقال
+                // إلى الأسطر السابقة إذا كانت البادئة عبارة عن فتحة تعبير نظيفة (مثل `let a =`,
+                // `return`, `Ok(`, إلخ) دون قيم حرفية أو `;` أو `}` أو `unsafe` سابقة.
+                if !same_line_prefix_is_clean_opening(raw_src, spans, cur_line_start, span.end) {
+                    return false;
+                }
+                break;
+            }
         }
     }
 
     // 2) تحقق من الأسطر المتصلة السابقة مباشرةً لسطر `unsafe`:
-    //    يجب أن يحتوي كل سطر متداخل على تعليقات حقيقية أو سمات `#[...]` فقط (دون كود أو سلاسل نصية).
+    //    يُسمح فقط بالتعليقات الحقيقية والسمات `#[...]`، أو سطر إسناد واحد ينتهي بـ `=`
+    //    مباشرةً قبل سطر `unsafe` (مثل `// SAFETY: ...\nlet e =\n    unsafe { *p };`).
     let mut idx = unsafe_line_1based - 1;
     while idx > 0 {
         idx -= 1;
@@ -243,7 +285,8 @@ fn has_preceding_safety_comment(
 
         let mut saw_any = false;
         let mut saw_safety_comment = false;
-        let mut saw_non_comment_or_attr = false;
+        let mut saw_literal = false;
+        let mut code_parts: Vec<&str> = Vec::new();
 
         // جميع القطع المعجمية التي تتقاطع مع هذا السطر
         let first = spans.partition_point(|s| s.end <= line_start);
@@ -259,14 +302,37 @@ fn has_preceding_safety_comment(
                     }
                 }
                 LexKind::Attr => {}
-                LexKind::Literal | LexKind::Code => {
-                    saw_non_comment_or_attr = true;
-                    break;
+                LexKind::Literal => {
+                    saw_literal = true;
+                }
+                LexKind::Code => {
+                    let s = span.start.max(line_start);
+                    let e = span.end.min(line_end);
+                    if s < e {
+                        code_parts.push(&raw_src[s..e]);
+                    }
                 }
             }
         }
 
-        if !saw_any || saw_non_comment_or_attr {
+        if !saw_any || saw_literal {
+            return false;
+        }
+        if !code_parts.is_empty() {
+            let joined = code_parts.join(" ");
+            let trimmed = joined.trim();
+            let is_pure_assignment_line = idx + 1 == unsafe_line_1based - 1
+                && trimmed.ends_with('=')
+                && !trimmed.ends_with("==")
+                && !trimmed.ends_with("!=")
+                && !trimmed.ends_with("<=")
+                && !trimmed.ends_with(">=");
+            if is_pure_assignment_line {
+                if saw_safety_comment {
+                    return true;
+                }
+                continue;
+            }
             return false;
         }
         if saw_safety_comment {
@@ -275,6 +341,67 @@ fn has_preceding_safety_comment(
     }
 
     false
+}
+
+fn same_line_prefix_is_clean_opening(
+    raw_src: &str,
+    spans: &[LexSpan],
+    line_start: usize,
+    prefix_end: usize,
+) -> bool {
+    let mut code_parts: Vec<&str> = Vec::new();
+    let first = spans.partition_point(|s| s.end <= line_start);
+    for span in &spans[first..] {
+        if span.start >= prefix_end {
+            break;
+        }
+        match span.kind {
+            LexKind::Literal => return false,
+            LexKind::Code => {
+                let s = span.start.max(line_start);
+                let e = span.end.min(prefix_end);
+                if s < e {
+                    code_parts.push(&raw_src[s..e]);
+                }
+            }
+            LexKind::Comment | LexKind::Attr => {}
+        }
+    }
+    let joined = code_parts.join(" ");
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains(';') || trimmed.contains('}') {
+        return false;
+    }
+    if trimmed
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|tok| tok == "unsafe")
+    {
+        return false;
+    }
+    if trimmed.ends_with('(')
+        || trimmed.ends_with('[')
+        || trimmed.ends_with('{')
+        || trimmed.ends_with('|')
+        || trimmed.ends_with("=>")
+    {
+        return true;
+    }
+    if trimmed.ends_with('=')
+        && !trimmed.ends_with("==")
+        && !trimmed.ends_with("!=")
+        && !trimmed.ends_with("<=")
+        && !trimmed.ends_with(">=")
+    {
+        return true;
+    }
+    let last_word = trimmed
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    matches!(last_word, "return" | "else")
 }
 
 /// محلّل معجمي خفيف بمرور واحد لإصدار Rust 2024:

@@ -4365,12 +4365,24 @@ fn bare_stmt_split(scores: &mut [u32]) {
 fn test_branchless_select_allowlist_and_depth_independent_taint() {
     // 1) Strict branchless integer allowlist for ct_select
     let select_bypasses = [
-        ("unsafe ptr add", "let pair = [b, a]; unsafe { *pair.as_ptr().add((choice & 1) as usize) }"),
-        ("select_unpredictable", "core::hint::select_unpredictable((choice & 1) != 0, a, b)"),
-        ("tuple destructure", "let (x, y) = (a, b); let m = 0u8.wrapping_sub(std::hint::black_box(choice & 1)); (x & m) | (y & !m)"),
+        (
+            "unsafe ptr add",
+            "let pair = [b, a]; unsafe { *pair.as_ptr().add((choice & 1) as usize) }",
+        ),
+        (
+            "select_unpredictable",
+            "core::hint::select_unpredictable((choice & 1) != 0, a, b)",
+        ),
+        (
+            "tuple destructure",
+            "let (x, y) = (a, b); let m = 0u8.wrapping_sub(std::hint::black_box(choice & 1)); (x & m) | (y & !m)",
+        ),
         ("let else", "let 1 = choice else { return b; }; a"),
         ("closure", "(|x, y| x | y)(a, b)"),
-        ("comparison eq", "let m = 0u8.wrapping_sub((choice == 1) as u8); (a & m) | (b & !m)"),
+        (
+            "comparison eq",
+            "let m = 0u8.wrapping_sub((choice == 1) as u8); (a & m) | (b & !m)",
+        ),
         ("division", "let m = choice / 1; (a & m) | (b & !m)"),
         ("helper call", "helper(choice, a, b)"),
         ("macro call", "dbg!(a)"),
@@ -4651,8 +4663,16 @@ fn test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening() {
         "#,
     )
     .unwrap();
-    assert!(dup_method_src.unique_method_body("test.rs", "S", "run").is_err());
-    assert!(dup_method_src.unique_method_body("test.rs", "S", "missing").is_err());
+    assert!(
+        dup_method_src
+            .unique_method_body("test.rs", "S", "run")
+            .is_err()
+    );
+    assert!(
+        dup_method_src
+            .unique_method_body("test.rs", "S", "missing")
+            .is_err()
+    );
 
     let unique_method_src = ParsedSource::parse(
         r#"
@@ -4661,7 +4681,11 @@ fn test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening() {
         "#,
     )
     .unwrap();
-    assert!(unique_method_src.unique_method_body("test.rs", "S", "run").is_ok());
+    assert!(
+        unique_method_src
+            .unique_method_body("test.rs", "S", "run")
+            .is_ok()
+    );
 
     // 3) verifier_audit: alias-aware derives + private sealed mod enforcement
     let aliased_derive_src = r#"
@@ -4718,15 +4742,15 @@ fn test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening() {
         pub trait TokenVerifier: Sealed {}
     "#;
     assert!(
-        audit_verifier_sealing(valid_bare_sealed).unwrap().is_empty(),
+        audit_verifier_sealing(valid_bare_sealed)
+            .unwrap()
+            .is_empty(),
         "private mod sealed + use sealed::Sealed must pass verifier_audit"
     );
 
     // 4) DrillSuite fails closed on #[cfg(not(test))] even without contracts or parsed_guard
-    let tmp_root = std::env::temp_dir().join(format!(
-        "ex_guard_kit_fail_closed_{}",
-        std::process::id()
-    ));
+    let tmp_root =
+        std::env::temp_dir().join(format!("ex_guard_kit_fail_closed_{}", std::process::id()));
     let drills_dir = tmp_root.join("drills");
     let _ = fs::remove_dir_all(&tmp_root);
     fs::create_dir_all(&drills_dir).unwrap();
@@ -4751,6 +4775,123 @@ fn test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening() {
     assert!(
         opted_in_errs.is_empty(),
         "DrillSuite with allow_cfg_not_test_drills() must allow #[cfg(not(test))]: {opted_in_errs:?}"
+    );
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+fn test_ex_guard_audit_cli_json_and_inline_cfg_test_regression() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let tmp_root =
+        std::env::temp_dir().join(format!("ex_guard_audit_cli_test_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&tmp_root).unwrap();
+
+    // 1) Inline #[cfg(test)] block followed by production undocumented unsafe + unsealed FakeVerifier
+    let bad_file = tmp_root.join("bad.rs");
+    let bad_src = "\
+#[cfg(test)]
+mod tests {
+    pub fn test_only_unsafe(p: *const u8) -> u8 {
+        unsafe { *p }
+    }
+    pub trait TestOnlyVerifier {
+        fn ok(&self) -> bool;
+    }
+}
+
+pub unsafe fn prod_after_cfg_test(p: *const u8) -> u8 {
+    unsafe { *p }
+}
+
+pub trait FakeVerifier {
+    fn verify(&self) -> bool;
+}
+
+#[derive(Debug, Clone)]
+pub struct BadSecretHolder {
+    secret_key: [u8; 32],
+}
+";
+    fs::write(&bad_file, bad_src).unwrap();
+
+    let output = Command::new(bin)
+        .arg("--mode")
+        .arg("all")
+        .arg("--root")
+        .arg(&tmp_root)
+        .arg(&bad_file)
+        .output()
+        .expect("ex-guard-audit must execute");
+
+    assert!(
+        !output.status.success(),
+        "ex-guard-audit must exit non-zero on findings"
+    );
+    let stdout = String::from_utf8(output.stdout).expect("valid utf-8 json");
+    assert!(
+        stdout.contains("\"schema_version\":1"),
+        "expected schema_version in JSON: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"files_audited\":1"),
+        "expected files_audited=1 in JSON: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"file\":\"bad.rs\",\"line\":12,\"kind\":\"missing_safety_comment\""),
+        "must report undocumented unsafe block after inline #[cfg(test)] at line 12: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"file\":\"bad.rs\",\"line\":15,\"kind\":\"unsealed_verifier_trait\",\"item_name\":\"FakeVerifier\""),
+        "must report unsealed FakeVerifier after inline #[cfg(test)] at line 15: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"file\":\"bad.rs\",\"line\":20,\"kind\":\"forbidden_secret_derive\",\"item_name\":\"BadSecretHolder\",\"forbidden_derives\":[\"Clone\",\"Debug\"]"),
+        "must report forbidden_secret_derive for BadSecretHolder at line 20: {stdout}"
+    );
+    assert!(
+        !stdout.contains("TestOnlyVerifier"),
+        "AST-level #[cfg(test)] stripping must exclude TestOnlyVerifier: {stdout}"
+    );
+
+    // 2) Clean file must exit 0 with empty findings
+    let clean_file = tmp_root.join("clean.rs");
+    let clean_src = "\
+mod sealed {
+    pub trait Sealed {}
+}
+
+pub trait GoodVerifier: sealed::Sealed {
+    fn verify(&self) -> bool;
+}
+
+pub unsafe fn documented(p: *const u8) -> u8 {
+    // SAFETY: caller guarantees pointer validity.
+    unsafe { *p }
+}
+";
+    fs::write(&clean_file, clean_src).unwrap();
+
+    let ok_output = Command::new(bin)
+        .arg("--mode")
+        .arg("all")
+        .arg("--root")
+        .arg(&tmp_root)
+        .arg(&clean_file)
+        .output()
+        .expect("ex-guard-audit must execute on clean file");
+    assert!(
+        ok_output.status.success(),
+        "ex-guard-audit must exit 0 on clean file: {}",
+        String::from_utf8_lossy(&ok_output.stdout)
+    );
+    let ok_stdout = String::from_utf8(ok_output.stdout).expect("valid utf-8 json");
+    assert_eq!(
+        ok_stdout.trim(),
+        "{\"schema_version\":1,\"files_audited\":1,\"findings\":[]}",
+        "deterministic JSON output expected for clean file"
     );
 
     let _ = fs::remove_dir_all(&tmp_root);
@@ -4791,5 +4932,6 @@ fn main() {
     test_single_pass_parse_sealed_mod_and_hardened_contracts();
     test_branchless_select_allowlist_and_depth_independent_taint();
     test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening();
-    println!("ex-guard-kit self-tests: all 34 groups passed.");
+    test_ex_guard_audit_cli_json_and_inline_cfg_test_regression();
+    println!("ex-guard-kit self-tests: all 35 groups passed.");
 }

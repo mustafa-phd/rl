@@ -7,17 +7,22 @@
 //!    على بنية حاملة للأسرار أو بنية تحقق تحتوي حقول أسرار خام غير مغلَّفة بأنواع `secret-primitives`
 //!    المحجوبة (`Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`, `CtDigest32`).
 
+use std::collections::HashSet;
+
 use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{
-    GenericArgument, Item, ItemMod, ItemStruct, ItemTrait, ItemUse, PathArguments, Type, UseTree,
-    Visibility,
+    GenericArgument, Item, ItemImpl, ItemMod, ItemStruct, ItemTrait, ItemUse, PathArguments, Type,
+    UseTree, Visibility,
 };
 
 use crate::ast::{ParsedSource, attrs_have_derive_with_aliases};
 
-/// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام.
-const FORBIDDEN_SECRET_DERIVES: &[&str] = &["Debug", "Clone", "Copy", "PartialEq", "Eq"];
+/// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
+const FORBIDDEN_SECRET_DERIVES: &[&str] = &["Clone", "Copy", "Debug", "Eq", "PartialEq"];
+
+/// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمراجع أسرار مستعارة (`&str` أو `&[u8]`).
+const BORROWED_SECRET_FORBIDDEN_DERIVES: &[&str] = &["Debug", "Eq", "PartialEq"];
 
 /// أسماء أنواع التغليف المحجوبة (من `secret-primitives` ومغلّفات التصفير القياسية)
 /// التي تُعفي الحقل من الإنذار لأنها تطبّق الحجب والتصفير بأمان.
@@ -31,6 +36,20 @@ const REDACTED_SECRET_WRAPPERS: &[&str] = &[
     "Zeroizing",
     "SecretBox",
     "SecretSlice",
+    "BlindedKey",
+    "KeyBlinder",
+];
+
+/// لواحق أسماء بنى الصفوف غير الحاملة لأسرار (مثل `PublicKey` و`TokenError`).
+const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
+    "PublicKey",
+    "Error",
+    "Scope",
+    "Policy",
+    "ParamSizes",
+    "AuditFinding",
+    "Verified",
+    "ReplayGuard",
 ];
 
 /// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة على حقول مثل `key_id` أو `allow_credentials` أو `max_keys`).
@@ -89,8 +108,12 @@ pub enum VerifierAuditKind {
 pub struct VerifierAuditFinding {
     /// تصنيف المخالفة.
     pub kind: VerifierAuditKind,
+    /// رقم السطر (1-based).
+    pub line: usize,
     /// اسم السمة أو البنية المخالفة.
     pub item_name: String,
+    /// قائمة السمات المحظورة المشتقة (تُملأ عند `ForbiddenSecretDerive`).
+    pub forbidden_derives: Vec<String>,
     /// وصف تفصيلي للمخالفة.
     pub detail: String,
 }
@@ -98,8 +121,10 @@ pub struct VerifierAuditFinding {
 /// يفحص شجرة [`ParsedSource`] ويعيد جميع مخالفات ختم `*Verifier` واشتقاقات الأسرار المحظورة.
 #[must_use]
 pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding> {
+    let verifier_impl_structs = collect_verifier_impl_structs(parsed.file());
     let mut visitor = VerifierAuditVisitor {
         parsed,
+        verifier_impl_structs,
         findings: Vec::new(),
     };
     visitor.visit_file(parsed.file());
@@ -126,8 +151,43 @@ pub fn check_verifier_sealing(raw_src: &str) -> Result<(), String> {
     Err(format!("انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{summary}"))
 }
 
+fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
+    struct ImplCollector {
+        structs: HashSet<String>,
+    }
+
+    impl<'ast> Visit<'ast> for ImplCollector {
+        fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+            if let Some((_, trait_path, _)) = &node.trait_
+                && let Some(last) = trait_path.segments.last()
+                && last.ident.to_string().ends_with("Verifier")
+                && let Some(self_name) = extract_type_ident(&node.self_ty)
+            {
+                self.structs.insert(self_name);
+            }
+            visit::visit_item_impl(self, node);
+        }
+    }
+
+    let mut collector = ImplCollector {
+        structs: HashSet::new(),
+    };
+    collector.visit_file(file);
+    collector.structs
+}
+
+fn extract_type_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Group(g) => extract_type_ident(&g.elem),
+        Type::Paren(p) => extract_type_ident(&p.elem),
+        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
+}
+
 struct VerifierAuditVisitor<'a> {
     parsed: &'a ParsedSource,
+    verifier_impl_structs: HashSet<String>,
     findings: Vec<VerifierAuditFinding>,
 }
 
@@ -140,7 +200,9 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
         {
             self.findings.push(VerifierAuditFinding {
                 kind: VerifierAuditKind::UnsealedVerifierTrait,
+                line: node.ident.span().start().line,
                 item_name: name.clone(),
+                forbidden_derives: Vec::new(),
                 detail: format!(
                     "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
                 ),
@@ -150,21 +212,45 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
-        let forbidden: Vec<&str> = FORBIDDEN_SECRET_DERIVES
-            .iter()
-            .copied()
-            .filter(|&tr| attrs_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()))
-            .collect();
+        let name = node.ident.to_string();
+        let line = node.ident.span().start().line;
+        let is_verifier_impl = self.verifier_impl_structs.contains(&name);
+        let secret_kind = if is_verifier_impl {
+            RawSecretKind {
+                has_owned: true,
+                has_borrowed: false,
+            }
+        } else {
+            struct_raw_secret_kind(node)
+        };
 
-        if !forbidden.is_empty() && struct_has_raw_secret_field(node) {
-            let name = node.ident.to_string();
+        let mut forbidden: Vec<String> = Vec::new();
+        if secret_kind.has_owned {
+            for &tr in FORBIDDEN_SECRET_DERIVES {
+                if attrs_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
+                    forbidden.push(tr.to_owned());
+                }
+            }
+        } else if secret_kind.has_borrowed {
+            for &tr in BORROWED_SECRET_FORBIDDEN_DERIVES {
+                if attrs_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()) {
+                    forbidden.push(tr.to_owned());
+                }
+            }
+        }
+
+        if !forbidden.is_empty() {
+            forbidden.sort();
+            forbidden.dedup();
             self.findings.push(VerifierAuditFinding {
                 kind: VerifierAuditKind::ForbiddenSecretDerive,
+                line,
                 item_name: name.clone(),
                 detail: format!(
                     "البنية الحاملة للأسرار `{name}` تشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
                     forbidden.join(", ")
                 ),
+                forbidden_derives: forbidden,
             });
         }
         visit::visit_item_struct(self, node);
@@ -388,72 +474,120 @@ fn file_has_any_private_mod_with_pub_trait(file: &syn::File, trait_name: &str) -
     finder.found_private && !finder.found_non_private
 }
 
-fn struct_has_raw_secret_field(node: &ItemStruct) -> bool {
-    let struct_name_lower = node.ident.to_string().to_ascii_lowercase();
-    let struct_looks_secret = SECRET_STRUCT_KEYWORDS
-        .iter()
-        .any(|kw| struct_name_lower.contains(kw));
-
-    match &node.fields {
-        syn::Fields::Named(fields) => fields.named.iter().any(|field| {
-            let Some(ident) = &field.ident else {
-                return false;
-            };
-            if type_is_phantom_data(&field.ty) || type_is_redacted_wrapper(&field.ty) {
-                return false;
-            }
-            let field_lower = ident.to_string().to_ascii_lowercase();
-            let field_is_secret = RAW_SECRET_FIELD_NAMES.contains(&field_lower.as_str());
-            field_is_secret && type_is_raw_secret_material(&field.ty)
-        }),
-        syn::Fields::Unnamed(fields) => {
-            if !struct_looks_secret {
-                return false;
-            }
-            fields.unnamed.iter().any(|field| {
-                !type_is_phantom_data(&field.ty)
-                    && !type_is_redacted_wrapper(&field.ty)
-                    && type_is_raw_secret_material(&field.ty)
-            })
-        }
-        syn::Fields::Unit => false,
-    }
+#[derive(Clone, Copy, Debug, Default)]
+struct RawSecretKind {
+    has_owned: bool,
+    has_borrowed: bool,
 }
 
-fn type_is_raw_secret_material(ty: &Type) -> bool {
+fn struct_raw_secret_kind(node: &ItemStruct) -> RawSecretKind {
+    let struct_name = node.ident.to_string();
+    let struct_name_lower = struct_name.to_ascii_lowercase();
+    let struct_looks_secret = SECRET_STRUCT_KEYWORDS
+        .iter()
+        .any(|kw| struct_name_lower.contains(kw))
+        && !NON_SECRET_STRUCT_SUFFIXES
+            .iter()
+            .any(|suffix| struct_name.ends_with(suffix));
+
+    let mut kind = RawSecretKind::default();
+    match &node.fields {
+        syn::Fields::Named(fields) => {
+            for field in &fields.named {
+                let Some(ident) = &field.ident else {
+                    continue;
+                };
+                if type_is_phantom_data(&field.ty) || type_is_redacted_wrapper(&field.ty) {
+                    continue;
+                }
+                let field_lower = ident.to_string().to_ascii_lowercase();
+                if !RAW_SECRET_FIELD_NAMES.contains(&field_lower.as_str()) {
+                    continue;
+                }
+                classify_raw_secret_type(&field.ty, false, &mut kind);
+            }
+        }
+        syn::Fields::Unnamed(fields) => {
+            if !struct_looks_secret {
+                return kind;
+            }
+            for field in &fields.unnamed {
+                if type_is_phantom_data(&field.ty) || type_is_redacted_wrapper(&field.ty) {
+                    continue;
+                }
+                classify_raw_secret_type(&field.ty, false, &mut kind);
+            }
+        }
+        syn::Fields::Unit => {}
+    }
+    kind
+}
+
+fn classify_raw_secret_type(ty: &Type, under_ref: bool, out: &mut RawSecretKind) {
     match ty {
-        Type::Group(g) => type_is_raw_secret_material(&g.elem),
-        Type::Paren(p) => type_is_raw_secret_material(&p.elem),
-        Type::Reference(tr) => type_is_raw_secret_material(&tr.elem),
-        Type::Slice(ts) => type_is_u8(&ts.elem),
-        Type::Array(ta) => type_is_u8(&ta.elem),
+        Type::Group(g) => classify_raw_secret_type(&g.elem, under_ref, out),
+        Type::Paren(p) => classify_raw_secret_type(&p.elem, under_ref, out),
+        Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, out),
+        Type::Slice(ts) if type_is_u8(&ts.elem) => {
+            if under_ref {
+                out.has_borrowed = true;
+            } else {
+                out.has_owned = true;
+            }
+        }
+        Type::Array(ta) if type_is_u8(&ta.elem) => {
+            if under_ref {
+                out.has_borrowed = true;
+            } else {
+                out.has_owned = true;
+            }
+        }
         Type::Path(tp) => {
             let Some(last) = tp.path.segments.last() else {
-                return false;
+                return;
             };
             let ident = last.ident.to_string();
             match ident.as_str() {
-                "str" | "String" => true,
+                "str" => {
+                    if under_ref {
+                        out.has_borrowed = true;
+                    } else {
+                        out.has_owned = true;
+                    }
+                }
+                "String" => {
+                    if under_ref {
+                        out.has_borrowed = true;
+                    } else {
+                        out.has_owned = true;
+                    }
+                }
                 "Vec" => {
-                    let PathArguments::AngleBracketed(ab) = &last.arguments else {
-                        return false;
-                    };
-                    ab.args
-                        .iter()
-                        .any(|arg| matches!(arg, GenericArgument::Type(inner) if type_is_u8(inner)))
+                    if let PathArguments::AngleBracketed(ab) = &last.arguments
+                        && ab.args.iter().any(
+                            |arg| matches!(arg, GenericArgument::Type(inner) if type_is_u8(inner)),
+                        )
+                    {
+                        if under_ref {
+                            out.has_borrowed = true;
+                        } else {
+                            out.has_owned = true;
+                        }
+                    }
                 }
                 "Option" | "Box" | "Arc" | "Rc" => {
-                    let PathArguments::AngleBracketed(ab) = &last.arguments else {
-                        return false;
-                    };
-                    ab.args.iter().any(|arg| {
-                        matches!(arg, GenericArgument::Type(inner) if type_is_raw_secret_material(inner))
-                    })
+                    if let PathArguments::AngleBracketed(ab) = &last.arguments {
+                        for arg in &ab.args {
+                            if let GenericArgument::Type(inner) = arg {
+                                classify_raw_secret_type(inner, under_ref, out);
+                            }
+                        }
+                    }
                 }
-                _ => false,
+                _ => {}
             }
         }
-        _ => false,
+        _ => {}
     }
 }
 

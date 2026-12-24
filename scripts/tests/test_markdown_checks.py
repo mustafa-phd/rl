@@ -1,0 +1,2433 @@
+#!/usr/bin/env python3
+"""Domain-aligned unit tests for `scripts/verifier/` (Markdown & LEN guardrails)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import urllib.parse
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import verify_course  # noqa: E402
+
+
+class TestHeadingSlugsAndAnchors(unittest.TestCase):
+    def test_arabic_heading_slug_and_diacritics(self) -> None:
+        text = (
+            "# دورة هندسة الأنظمة\n\n"
+            "## المصادر المعتمدة\n\n"
+            "## توقّع النتيجة\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "```markdown\n"
+            "## عنوان داخل كود لا يُحسب\n"
+            "```\n"
+        )
+        slugs = verify_course.extract_markdown_heading_slugs(text)
+        self.assertIn("المصادر-المعتمدة", slugs)
+        self.assertIn("توقّع-النتيجة", slugs)
+        self.assertIn("لماذا-يعمل-هكذا-ومتى-يتوقف", slugs)
+        self.assertNotIn("عنوان-داخل-كود-لا-يُحسب", slugs)
+
+    def test_duplicate_heading_slugs(self) -> None:
+        text = (
+            "## Overview\n\n"
+            "## Overview\n\n"
+            "## Overview\n\n"
+            "## مثال عملي\n\n"
+            "## مثال عملي\n"
+        )
+        slugs = verify_course.extract_markdown_heading_slugs(text)
+        self.assertIn("overview", slugs)
+        self.assertIn("overview-1", slugs)
+        self.assertIn("overview-2", slugs)
+        self.assertIn("مثال-عملي", slugs)
+        self.assertIn("مثال-عملي-1", slugs)
+
+    def test_same_file_and_cross_file_anchors_including_percent_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_md = root / "guide.md"
+            target_md.write_text(
+                "# Guide\n\n## Section\n\n## Section\n\n## المصادر المعتمدة\n",
+                encoding="utf-8",
+            )
+
+            encoded_arabic = urllib.parse.quote("المصادر-المعتمدة")
+            readme = root / "README.md"
+            readme.write_text(
+                "## المصادر المعتمدة\n\n"
+                "- [Arabic same-file](#المصادر-المعتمدة)\n"
+                f"- [Arabic percent-encoded](#{encoded_arabic})\n"
+                "- [Cross-file duplicate](guide.md#section-1)\n"
+                f"- [Cross-file Arabic encoded](guide.md#{encoded_arabic})\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            cache: dict[pathlib.Path, set[str]] = {}
+            verify_course.verify_relative_links(
+                readme,
+                readme.read_text(encoding="utf-8"),
+                root,
+                stats,
+                errors,
+                heading_cache=cache,
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(stats.links_checked, 4)
+            self.assertIn(readme.resolve(), cache)
+            self.assertIn(target_md.resolve(), cache)
+
+    def test_broken_same_file_and_cross_file_anchors_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            other = root / "other.md"
+            other.write_text("# Other\n\n## Real Heading\n", encoding="utf-8")
+
+            readme = root / "README.md"
+            readme.write_text(
+                "# Main\n\n"
+                "- [Missing same-file](#does-not-exist)\n"
+                "- [Missing cross-file](other.md#wrong-heading)\n"
+                "- [Empty fragment](#)\n"
+                "- [Missing file](missing.md#heading)\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            verify_course.verify_relative_links(
+                readme,
+                readme.read_text(encoding="utf-8"),
+                root,
+                stats,
+                errors,
+            )
+            self.assertEqual(len(errors), 4)
+            self.assertTrue(any("broken anchor link '#does-not-exist'" in e for e in errors))
+            self.assertTrue(any("broken anchor link 'other.md#wrong-heading'" in e for e in errors))
+            self.assertTrue(any("broken anchor link '#'" in e for e in errors))
+            self.assertTrue(any("broken relative link 'missing.md#heading'" in e for e in errors))
+
+
+
+class TestUnclosedFencedBlocks(unittest.TestCase):
+    def test_extract_fenced_blocks_reports_unclosed_fence_with_start_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "README.md"
+            text = "# Title\n\nIntro line\n\n```rust\nfn main() {}\n"
+            errors: list[str] = []
+
+            blocks = verify_course.extract_fenced_blocks(md, text, errors=errors, repo_root=root)
+            self.assertEqual(blocks, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIn("README.md:5: unclosed fenced code block", errors[0])
+
+    def test_main_fails_on_unclosed_fence_in_standard_and_miri_only_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text("# Title\n\n```rust\nfn main() {}\n", encoding="utf-8")
+
+            stdout_std, stderr_std = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_std), contextlib.redirect_stderr(stderr_std):
+                rc_standard = verify_course.main(["--root", str(root)])
+
+            stdout_miri, stderr_miri = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_miri), contextlib.redirect_stderr(stderr_miri):
+                rc_miri_only = verify_course.main(["--root", str(root), "--miri-only"])
+
+            self.assertEqual(rc_standard, 1)
+            self.assertEqual(rc_miri_only, 1)
+            self.assertIn("README.md:3: unclosed fenced code block", stderr_std.getvalue())
+            self.assertIn("README.md:3: unclosed fenced code block", stderr_miri.getvalue())
+
+
+
+class TestPolicyScansAndRegexBoundaries(unittest.TestCase):
+    def test_collect_policy_extra_files_includes_rs_and_workflows_excludes_target_git(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text("- Source\n", encoding="utf-8")
+            (root / "examples" / "demo" / "src").mkdir(parents=True)
+            (root / "examples" / "demo" / "Cargo.toml").write_text("[package]\n", encoding="utf-8")
+            (root / "examples" / "demo" / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (root / "examples" / "target" / "debug").mkdir(parents=True)
+            (root / "examples" / "target" / "debug" / "generated.rs").write_text("// target\n", encoding="utf-8")
+            (root / "exercises" / "ex1" / "src").mkdir(parents=True)
+            (root / "exercises" / "ex1" / "src" / "lib.rs").write_text("pub fn ex() {}\n", encoding="utf-8")
+            (root / "exercises" / ".git").mkdir(parents=True)
+            (root / "exercises" / ".git" / "ignored.rs").write_text("// git\n", encoding="utf-8")
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+            (root / ".github" / "workflows" / "extra.yaml").write_text("name: Extra\n", encoding="utf-8")
+
+            extra = verify_course.collect_policy_extra_files(root)
+            rels = {p.relative_to(root).as_posix() for p in extra}
+
+            self.assertIn("مصادر.txt", rels)
+            self.assertIn("examples/demo/Cargo.toml", rels)
+            self.assertIn("examples/demo/src/lib.rs", rels)
+            self.assertIn("exercises/ex1/src/lib.rs", rels)
+            self.assertIn(".github/workflows/ci.yml", rels)
+            self.assertIn(".github/workflows/extra.yaml", rels)
+            self.assertNotIn("examples/target/debug/generated.rs", rels)
+            self.assertNotIn("exercises/.git/ignored.rs", rels)
+
+    def test_rs_and_workflow_policy_violations_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(
+                '#[cfg(target_os = "wasi")]\n'
+                "pub fn bad_wasi() {}\n"
+                "// use bevy::prelude::*;\n",
+                encoding="utf-8",
+            )
+
+            wf_file = root / ".github" / "workflows" / "ci.yml"
+            wf_file.parent.mkdir(parents=True)
+            wf_file.write_text(
+                "steps:\n"
+                "  - run: rustup target add wasm32-wasi\n"
+                "  - run: cargo check -p wgpu\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                rs_file, rs_file.read_text(encoding="utf-8"), root, errors
+            )
+            verify_course.verify_course_exclusions(
+                wf_file, wf_file.read_text(encoding="utf-8"), root, errors
+            )
+
+            self.assertTrue(any("examples/demo/src/lib.rs:1" in e and "wasi" in e for e in errors))
+            self.assertTrue(any("examples/demo/src/lib.rs:3" in e and "bevy" in e for e in errors))
+            self.assertTrue(any(".github/workflows/ci.yml:2" in e and "wasm32" in e for e in errors))
+            self.assertTrue(any(".github/workflows/ci.yml:2" in e and "wasi" in e for e in errors))
+            self.assertTrue(any(".github/workflows/ci.yml:3" in e and "wgpu" in e for e in errors))
+
+    def test_benign_wasi_and_gamedev_substrings_do_not_trigger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text(
+                "pub fn check_benign() {\n"
+                "    let wasit_code = 1;\n"
+                "    let kawasi = wasit_code + 1;\n"
+                "    let swasiland_note = kawasi;\n"
+                "    let _bevyish = swasiland_note;\n"
+                "    let _wgpu_notes = _bevyish;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                rs_file, rs_file.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(errors, [])
+
+    def test_collect_markdown_files_includes_crate_readmes_in_doc_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "README.md").write_text("# Root\n", encoding="utf-8")
+            (root / "examples" / "README.md").parent.mkdir(parents=True)
+            (root / "examples" / "README.md").write_text("# Examples\n", encoding="utf-8")
+            (root / "examples" / "crate-b").mkdir(parents=True)
+            (root / "examples" / "crate-b" / "README.md").write_text("# Crate B\n", encoding="utf-8")
+            (root / "examples" / "crate-a").mkdir(parents=True)
+            (root / "examples" / "crate-a" / "README.md").write_text("# Crate A\n", encoding="utf-8")
+            (root / "exercises" / "ex-02").mkdir(parents=True)
+            (root / "exercises" / "ex-02" / "README.md").write_text("# Ex 02\n", encoding="utf-8")
+            (root / "exercises" / "ex-01").mkdir(parents=True)
+            (root / "exercises" / "ex-01" / "README.md").write_text("# Ex 01\n", encoding="utf-8")
+            (root / "level-01").mkdir(parents=True)
+            (root / "level-01" / "README.md").write_text("# Level 1 Standalone\n", encoding="utf-8")
+            (root / "level-01" / "01-intro.md").write_text("# Lesson 1\n", encoding="utf-8")
+
+            doc_files, lessons = verify_course.collect_markdown_files(root)
+            doc_rels = [p.relative_to(root).as_posix() for p in doc_files]
+            lesson_rels = [p.relative_to(root).as_posix() for p in lessons]
+
+            self.assertEqual(
+                doc_rels,
+                [
+                    "README.md",
+                    "examples/README.md",
+                    "examples/crate-a/README.md",
+                    "examples/crate-b/README.md",
+                    "exercises/ex-01/README.md",
+                    "exercises/ex-02/README.md",
+                    "level-01/README.md",
+                ],
+            )
+            self.assertEqual(lesson_rels, ["level-01/01-intro.md"])
+
+    def test_level_readme_policy_and_relative_links_are_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            level_dir = root / "level-01-foundations"
+            level_dir.mkdir(parents=True)
+            (level_dir / "01-intro.md").write_text("# Intro\n", encoding="utf-8")
+            level_readme = level_dir / "README.md"
+            level_readme.write_text(
+                "# Level 1\n"
+                "- [Valid](./01-intro.md)\n"
+                "- [Broken](./missing.md)\n"
+                "Avoid rusqlite and wasm32 here.\n",
+                encoding="utf-8",
+            )
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            text = level_readme.read_text(encoding="utf-8")
+            verify_course.verify_relative_links(level_readme, text, root, stats, errors)
+            verify_course.verify_course_exclusions(level_readme, text, root, errors)
+
+            self.assertEqual(stats.links_checked, 2)
+            self.assertTrue(
+                any("level-01-foundations/README.md:3: broken relative link './missing.md'" in e for e in errors)
+            )
+            self.assertTrue(
+                any("level-01-foundations/README.md:4" in e and "rusqlite" in e for e in errors)
+            )
+            self.assertTrue(
+                any("level-01-foundations/README.md:4" in e and "wasm32" in e for e in errors)
+            )
+            self.assertTrue(
+                all("Level 1 lesson" not in e for e in errors)
+            )
+
+    def test_collect_policy_extra_files_includes_sh_and_excludes_target_git(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "scripts").mkdir(parents=True)
+            (root / "scripts" / "check.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (root / "examples" / "demo").mkdir(parents=True)
+            (root / "examples" / "demo" / "verify_formal.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+            (root / "examples" / "target" / "debug").mkdir(parents=True)
+            (root / "examples" / "target" / "debug" / "gen.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+            (root / ".git" / "hooks").mkdir(parents=True)
+            (root / ".git" / "hooks" / "pre-commit.sh").write_text(
+                "#!/usr/bin/env bash\n", encoding="utf-8"
+            )
+
+            extra = verify_course.collect_policy_extra_files(root)
+            rels = {p.relative_to(root).as_posix() for p in extra}
+
+            self.assertIn("scripts/check.sh", rels)
+            self.assertIn("examples/demo/verify_formal.sh", rels)
+            self.assertNotIn("examples/target/debug/gen.sh", rels)
+            self.assertNotIn(".git/hooks/pre-commit.sh", rels)
+
+    def test_sh_and_crate_readme_policy_violations_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sh_file = root / "examples" / "demo" / "verify.sh"
+            sh_file.parent.mkdir(parents=True)
+            sh_file.write_text(
+                "#!/usr/bin/env bash\n"
+                "rustup target add wasm32-unknown-unknown\n"
+                "cargo run -p tauri-demo\n",
+                encoding="utf-8",
+            )
+
+            crate_readme = root / "examples" / "demo" / "README.md"
+            crate_readme.write_text(
+                "# Demo Crate\n"
+                "Do not use rusqlite or bevy here.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                sh_file, sh_file.read_text(encoding="utf-8"), root, errors
+            )
+            verify_course.verify_course_exclusions(
+                crate_readme, crate_readme.read_text(encoding="utf-8"), root, errors
+            )
+
+            self.assertTrue(any("examples/demo/verify.sh:2" in e and "wasm32" in e for e in errors))
+            self.assertTrue(any("examples/demo/verify.sh:3" in e and "tauri" in e for e in errors))
+            self.assertTrue(
+                any("examples/demo/README.md:2" in e and "rusqlite" in e for e in errors)
+            )
+            self.assertTrue(any("examples/demo/README.md:2" in e and "bevy" in e for e in errors))
+
+    def test_windows_internals_and_macos_xnu_violations_detected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-10-os-nostd-and-ebpf" / "99-policy.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# Policy Test\n"
+                "Deep dive into Windows Internals, ntdll, and ntoskrnl.\n"
+                "Crates: winapi, windows-sys, windows-rs.\n"
+                "Kernel: macOS XNU, xnu, mach_msg, IOKit, kext, and macOS internals.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors
+            )
+
+            for term in (
+                "Windows Internals",
+                "ntdll",
+                "ntoskrnl",
+                "winapi",
+                "windows-sys",
+                "windows-rs",
+            ):
+                self.assertTrue(
+                    any("forbidden Windows Internals reference" in e and term in e for e in errors),
+                    f"expected Windows Internals violation for {term!r}, got: {errors}",
+                )
+            for term in ("macOS XNU", "xnu", "mach_msg", "IOKit", "kext", "macOS internals"):
+                self.assertTrue(
+                    any("forbidden macOS XNU reference" in e and term in e for e in errors),
+                    f"expected macOS XNU violation for {term!r}, got: {errors}",
+                )
+
+    def test_benign_win32_pe_and_os_substrings_do_not_trigger(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "06-utf8-strings-and-os-paths.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# Path Notes\n"
+                "On Windows, Win32 path parsing differs from POSIX.\n"
+                "See [Microsoft PE/COFF spec](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).\n"
+                "macOS uses Mach-O binaries; benign tokens: xnuish, kextless, my_iokit_note.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(errors, [])
+
+    def test_readme_out_of_scope_disclaimer_exempts_wasm_windows_and_macos_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                "# Root\n"
+                "- **خارج النطاق (مستبعَد صراحةً):** تطوير الويب عبر `WebAssembly`، وداخليات أنظمة `Windows Internals` و`macOS XNU`.\n",
+                encoding="utf-8",
+            )
+
+            errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                readme, readme.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertEqual(errors, [])
+
+            readme_bad = root / "README.md"
+            readme_bad.write_text(
+                "# Root\n"
+                "- **خارج النطاق (مستبعَد صراحةً):** `WebAssembly`، `Windows Internals`، `macOS XNU`، `ntdll`، `kext`.\n"
+                "Body mentioning Windows Internals and macOS XNU outside disclaimer.\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_course_exclusions(
+                readme_bad, readme_bad.read_text(encoding="utf-8"), root, bad_errors
+            )
+            self.assertTrue(any("README.md:2" in e and "ntdll" in e for e in bad_errors))
+            self.assertTrue(any("README.md:2" in e and "kext" in e for e in bad_errors))
+            self.assertTrue(any("README.md:3" in e and "Windows Internals" in e for e in bad_errors))
+            self.assertTrue(any("README.md:3" in e and "macOS XNU" in e for e in bad_errors))
+
+
+
+class TestCompanionCrateLinks(unittest.TestCase):
+    def test_lesson_with_valid_examples_link_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-06-web-security" / "src" / "modern_auth.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1ب\n\n"
+                "راجع التنفيذ المرجعي في "
+                "[`modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_lesson_with_valid_exercises_link_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "exercises" / "ex-06-web-security" / "src" / "modern_auth.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn starter() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1ب\n\n"
+                "طبّق التمارين في "
+                "[`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_lesson_without_companion_link_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            other = root / "level-06-web-and-application-security" / "01-auth.md"
+            other.parent.mkdir(parents=True)
+            other.write_text("# 6.1\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            text = "# 6.1ب\n\nيُكمِّل هذا الدرس [الدرس 6.1](01-auth.md).\n"
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-06-web-and-application-security/01b-modern-auth.md", errors[0])
+            self.assertIn("examples/", errors[0])
+            self.assertIn("exercises/", errors[0])
+
+    def test_lesson_with_examples_link_only_inside_fenced_code_block_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "level-06-web-security" / "src" / "modern_auth.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-modern-auth.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1ب\n\n"
+                "```markdown\n"
+                "[`modern_auth.rs`](../examples/level-06-web-security/src/modern_auth.rs)\n"
+                "```\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_companion_crate_links(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("outside fenced code blocks", errors[0])
+
+
+
+class TestRustBlockLengthGuardrail(unittest.TestCase):
+    def _make_block(self, root: pathlib.Path, lines: list[str], start_line: int = 10) -> verify_course.CodeBlock:
+        lesson = root / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
+        lesson.parent.mkdir(parents=True, exist_ok=True)
+        return verify_course.CodeBlock(
+            file_path=lesson,
+            line_no=start_line,
+            fence_len=3,
+            info="rust",
+            body="\n".join(lines),
+        )
+
+    def test_block_at_exact_limit_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let x_{i} = {i};" for i in range(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES)]
+            block = self._make_block(root, lines)
+            errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_block_exceeding_limit_fails_with_file_and_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lines = [f"let x_{i} = {i};" for i in range(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES + 1)]
+            block = self._make_block(root, lines, start_line=42)
+            errors: list[str] = []
+            verify_course.verify_rust_block_length(block, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
+            self.assertIn("101 lines", errors[0])
+            self.assertIn("100 lines", errors[0])
+
+    def test_external_skipped_block_also_enforced_by_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            big_external = "\n".join(
+                ["// [خارجي: يتطلب async-graphql]"] + [f"let _v{i} = {i};" for i in range(105)]
+            )
+            lesson.write_text(
+                "# 5.99\n\n"
+                "> **خريطة الدرس:** خريطة موجزة.\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                f"```rust\n{big_external}\n```\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "---\n\n"
+                "- نقطة أولى.\n"
+                "- نقطة ثانية.\n\n"
+                "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+            rc_disabled = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
+            self.assertEqual(rc_disabled, 0)
+
+
+
+class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
+    def _rust_block_lines(self, count: int, prefix: str = "x") -> str:
+        body = "\n".join(f"    let _{prefix}{i} = {i};" for i in range(max(count - 2, 1)))
+        return f"```rust\nfn main() {{\n{body}\n}}\n```"
+
+    def _wrap_lesson(self, body: str) -> str:
+        return (
+            "# 5.99\n\n"
+            "> **خريطة الدرس:** خريطة موجزة.\n\n"
+            "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## مثال عملي\n\n"
+            f"{body}\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "---\n\n"
+            "- نقطة أولى.\n"
+            "- نقطة ثانية.\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n"
+        )
+
+    def test_interleaved_substantive_prose_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(60, 'a')}\n\n"
+                "### نقطة فحص\n\n"
+                "- **الثابت الأول:** يتحقق من الحد الأقصى قبل التخصيص.\n"
+                "- **الثابت الثاني:** يرفض المدخلات الفارغة مبكرًا.\n"
+                "- **متى يفشل؟** عند تجاوز الميزانية المحددة.\n\n"
+                f"{self._rust_block_lines(60, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_stacked_blocks_with_heading_and_short_prose_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(60, 'a')}\n\n"
+                "### الجزء الثاني\n\n"
+                "جملة واحدة فقط لا تكفي لكسر جدار الكود.\n\n"
+                f"{self._rust_block_lines(60, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-05-web-and-databases/99-demo.md:", errors[0])
+            self.assertIn("2 blocks", errors[0])
+            self.assertIn("120 lines", errors[0])
+            self.assertIn("100 lines", errors[0])
+            self.assertIn("3 substantive prose lines", errors[0])
+
+    def test_non_rust_fence_and_table_separator_do_not_count_as_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(55, 'a')}\n\n"
+                "```text\nline 1\nline 2\nline 3\nline 4\n```\n\n"
+                "| الحقل | القيمة |\n"
+                "| --- | --- |\n"
+                "| الحد | 100 |\n\n"
+                f"{self._rust_block_lines(55, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("110 lines", errors[0])
+
+    def test_stacked_blocks_at_exact_limit_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                f"{self._rust_block_lines(50, 'a')}\n\n"
+                "### تابع\n\n"
+                f"{self._rust_block_lines(50, 'b')}"
+            )
+            blocks = [
+                b for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_consecutive_rust_block_walls(lesson, text, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_external_skipped_blocks_enforced_and_cli_disable_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-05-web-and-databases" / "99-demo.md"
+            lesson.parent.mkdir(parents=True)
+            ext_a = "\n".join(
+                ["// [خارجي: يتطلب axum]"] + [f"let _a{i} = {i};" for i in range(55)]
+            )
+            ext_b = "\n".join(
+                ["// [خارجي: يتطلب axum]"] + [f"let _b{i} = {i};" for i in range(55)]
+            )
+            lesson.write_text(
+                self._wrap_lesson(
+                    f"```rust\n{ext_a}\n```\n\n"
+                    "### متابعة\n\n"
+                    "سطر واحد.\n\n"
+                    f"```rust\n{ext_b}\n```"
+                ),
+                encoding="utf-8",
+            )
+
+            rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+
+            rc_disabled = verify_course.main(
+                ["--root", str(root), "--max-consecutive-rust-lines", "0"]
+            )
+            self.assertEqual(rc_disabled, 0)
+
+            rc_relaxed_prose = verify_course.main(
+                ["--root", str(root), "--min-interleaved-prose-lines", "1"]
+            )
+            self.assertEqual(rc_relaxed_prose, 0)
+
+
+
+class TestLenMetaAndTableRowGuardrails(unittest.TestCase):
+    def _minimal_lesson(self, preamble: str, body_extra: str = "") -> str:
+        return (
+            f"# 1.1\n\n{preamble}\n"
+            "**خريطة الدرس:** خريطة موجزة.\n\n"
+            f"## مثال عملي\n\n{body_extra}\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "---\n\n"
+            "- نقطة أولى.\n"
+            "- نقطة ثانية.\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n"
+        )
+
+    def test_opening_meta_announcement_before_roadmap_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._minimal_lesson("في هذا الدرس ستتعلّم كل شيء عن المتغيرات.\n")
+            errors: list[str] = []
+            verify_course.verify_len_structure(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("في هذا الدرس", errors[0])
+
+    def test_direct_opening_and_body_phrase_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._minimal_lesson(
+                "المتغير في Rust ثابت افتراضيًا.\n",
+                body_extra="في هذا الدرس نستخدم هذا المثال فقط داخل المتن.\n",
+            )
+            errors: list[str] = []
+            verify_course.verify_len_structure(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_readme_table_row_length_enforced_only_on_target_readmes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_str in ("README.md", "examples/README.md", "exercises/README.md"):
+                path = root / rel_str
+                path.parent.mkdir(parents=True, exist_ok=True)
+                exact = "| " + ("a" * (verify_course.DEFAULT_MAX_README_TABLE_ROW_CHARS - 4)) + " |"
+                over = "| " + ("a" * (verify_course.DEFAULT_MAX_README_TABLE_ROW_CHARS - 3)) + " |"
+                errors_ok: list[str] = []
+                verify_course.verify_readme_table_row_length(path, f"{exact}\n", root, errors_ok)
+                self.assertEqual(errors_ok, [])
+                errors_fail: list[str] = []
+                verify_course.verify_readme_table_row_length(path, f"{over}\n", root, errors_fail)
+                self.assertEqual(len(errors_fail), 1)
+                self.assertIn(f"{rel_str}:1", errors_fail[0])
+                self.assertIn("601 chars", errors_fail[0])
+
+            other = root / "level-01-foundations" / "README.md"
+            other.parent.mkdir(parents=True, exist_ok=True)
+            errors_other: list[str] = []
+            verify_course.verify_readme_table_row_length(other, "| " + ("x" * 700) + " |\n", root, errors_other)
+            self.assertEqual(errors_other, [])
+
+
+
+class TestMarkdownBoldDelimiters(unittest.TestCase):
+    def _check(self, text: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-09-networking-crypto-and-pqc" / "sample.md"
+            md.parent.mkdir(parents=True, exist_ok=True)
+            md.write_text(text, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_markdown_bold_delimiters(md, text, root, errors)
+            return errors
+
+    def test_glued_arabic_bold_before_backtick_quote_and_paren_fails(self) -> None:
+        text = (
+            "1. اعتمد **`sha2 0.11`** و**`hmac 0.13`**؛\n"
+            '2. استخدم و**"قيمة"** هنا.\n'
+            "3. تحقق من و**(شرط)** أيضًا.\n"
+        )
+        errors = self._check(text)
+        self.assertEqual(len(errors), 3)
+        self.assertIn(":1:", errors[0])
+        self.assertIn("CommonMark 0.31.2 §6.2", errors[0])
+        self.assertIn(":2:", errors[1])
+        self.assertIn(":3:", errors[2])
+
+    def test_valid_closing_bold_before_punctuation_passes(self) -> None:
+        text = (
+            "استخدم **نص**، ثم **foo**: وأيضًا **`code`**؛ و **\"مقتبس\"**.\n"
+            "التحقق من **`sha2 0.11`** و **`hmac 0.13`**؛ و **`e_shstrndx < e_shnum`**.\n"
+        )
+        self.assertEqual(self._check(text), [])
+
+    def test_inline_code_and_backslash_escapes_are_ignored(self) -> None:
+        text = (
+            "مثال داخل كود سطري: `و**foo**` وأيضًا ``و**`bar`**``.\n"
+            "وهروب شرطة مائلة: و\\**`escaped`** و **`valid`**.\n"
+        )
+        self.assertEqual(self._check(text), [])
+
+    def test_fenced_code_blocks_are_ignored(self) -> None:
+        text = (
+            "```markdown\n"
+            "و**`hmac 0.13`**؛\n"
+            "```\n"
+            "نص عادي مع **`hmac 0.13`**؛\n"
+        )
+        self.assertEqual(self._check(text), [])
+
+    def test_multiple_bold_spans_on_single_line_preserve_state(self) -> None:
+        text = (
+            "أولًا **`a`**؛ و**`b`**؛ و**`c`**، ثم **صحيح**: انتهى.\n"
+        )
+        errors = self._check(text)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("`b`", errors[0])
+        self.assertIn("`c`", errors[1])
+
+    def test_main_enforces_glued_bold_lint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-09-networking-crypto-and-pqc" / "99-bold.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# 9.99\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                "و**`hmac 0.13`**؛\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("glued bold delimiter", stderr_buf.getvalue())
+
+
+
+class TestDefaultAllLevelSourceUrls(unittest.TestCase):
+    def test_verify_source_urls_defaults_to_all_12_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for level_num in range(1, 13):
+                lesson = root / f"level-{level_num:02d}-topic" / "01-lesson.md"
+                lesson.parent.mkdir(parents=True, exist_ok=True)
+                text = "**المصادر:** Plain text without https link\n"
+                lesson.write_text(text, encoding="utf-8")
+                errors: list[str] = []
+                verify_course.verify_source_urls(lesson, text, root, errors)
+                self.assertEqual(
+                    len(errors),
+                    1,
+                    f"expected default source URL enforcement for level-{level_num:02d}",
+                )
+
+    def test_main_enforces_level_12_source_urls_without_strict_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-12-formal-verification-and-capstone" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "# 12.1\n\n"
+                "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+                "## مثال عملي\n\n"
+                "### خطأ قريب\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "<details><summary>الحل</summary>ok</details>\n\n"
+                "**المصادر:** The Rust Book (plain text)\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("clickable https:// Markdown link", stderr_buf.getvalue())
+
+
+
+class TestAdjacentFencedBlocksGuardrail(unittest.TestCase):
+    def _wrap_lesson(self, body: str) -> str:
+        return (
+            "# 3.99\n\n"
+            "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## مثال عملي\n\n"
+            f"{body}\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n"
+        )
+
+    def test_zero_prose_pairs_across_languages_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                "```rust\nfn main() {}\n```\n\n"
+                "```rust\nfn main() {}\n```\n\n"
+                "جملة فاصلة واضحة.\n\n"
+                "```toml\n[package]\nname = \"a\"\n```\n\n"
+                "```toml\n[dependencies]\n```\n\n"
+                "جملة فاصلة أخرى.\n\n"
+                "```rust\nfn main() {}\n```\n\n"
+                "```bash\ncargo test\n```"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, text)
+            errors: list[str] = []
+            verify_course.verify_adjacent_fenced_blocks(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 3)
+            self.assertIn("(rust -> rust)", errors[0])
+            self.assertIn("(toml -> toml)", errors[1])
+            self.assertIn("(rust -> bash)", errors[2])
+
+    def test_prose_or_heading_between_fenced_blocks_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling" / "02-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                "```rust\nfn main() {}\n```\n\n"
+                "يشرح المقطع التالي أمر التشغيل:\n\n"
+                "```bash\ncargo test\n```\n\n"
+                "### تهيئة الاعتماديات\n\n"
+                "```toml\n[dependencies]\n```"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, text)
+            errors: list[str] = []
+            verify_course.verify_adjacent_fenced_blocks(lesson, text, blocks, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_hr_or_details_wrapper_only_still_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling" / "03-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = self._wrap_lesson(
+                "```toml\n[workspace]\n```\n\n"
+                "---\n\n"
+                "```bash\ncargo check\n```"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, text)
+            errors: list[str] = []
+            verify_course.verify_adjacent_fenced_blocks(lesson, text, blocks, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("(toml -> bash)", errors[0])
+
+    def test_main_enforces_adjacent_fenced_blocks_on_lessons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target = root / "examples" / "demo" / "src" / "lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("pub fn demo() {}\n", encoding="utf-8")
+
+            lesson = root / "level-03-tooling" / "04-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                self._wrap_lesson("```toml\n[package]\n```\n\n```bash\ncargo check\n```"),
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("adjacent fenced code blocks (toml -> bash)", stderr_buf.getvalue())
+
+
+
+class TestLessonAndLevelReadmeTableRowGuardrail(unittest.TestCase):
+    def test_lesson_and_level_readme_enforce_550_char_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_str, expected_label in (
+                ("level-06-web/01-auth.md", "lesson"),
+                ("level-06-web/README.md", "level README"),
+            ):
+                path = root / rel_str
+                path.parent.mkdir(parents=True, exist_ok=True)
+                exact = "| " + ("a" * (verify_course.DEFAULT_MAX_LESSON_TABLE_ROW_CHARS - 4)) + " |"
+                over = "| " + ("a" * (verify_course.DEFAULT_MAX_LESSON_TABLE_ROW_CHARS - 3)) + " |"
+
+                errors_ok: list[str] = []
+                verify_course.verify_lesson_table_row_length(path, f"{exact}\n", root, errors_ok)
+                self.assertEqual(errors_ok, [])
+
+                errors_fail: list[str] = []
+                verify_course.verify_lesson_table_row_length(path, f"{over}\n", root, errors_fail)
+                self.assertEqual(len(errors_fail), 1)
+                self.assertIn(f"{rel_str}:1: {expected_label} table row has 551 chars", errors_fail[0])
+
+    def test_fenced_pipe_lines_and_root_readme_ignored_by_lesson_guardrail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web" / "02-authz.md"
+            lesson.parent.mkdir(parents=True)
+            long_pipe = "| " + ("x" * 700) + " |"
+            text = f"```markdown\n{long_pipe}\n```\n~~~\n{long_pipe}\n~~~\n"
+            errors: list[str] = []
+            verify_course.verify_lesson_table_row_length(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+            root_readme = root / "README.md"
+            verify_course.verify_lesson_table_row_length(root_readme, f"{long_pipe}\n", root, errors)
+            self.assertEqual(errors, [])
+
+    def test_closing_fence_with_trailing_whitespace_and_longer_fence_does_not_fail_open(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web" / "03-fence.md"
+            lesson.parent.mkdir(parents=True)
+            over = "| " + ("x" * 600) + " |"
+            text = (
+                "```rust\n"
+                "fn main() {}\n"
+                "```   \t\n"
+                f"{over}\n"
+                "~~~\n"
+                "ignored\n"
+                "~~~~  \n"
+                f"{over}\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_table_row_length(lesson, text, root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertIn(":4:", errors[0])
+            self.assertIn(":8:", errors[1])
+
+    def test_main_enforces_lesson_and_level_readme_table_limits_and_cli_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            level_readme = root / "level-06-web" / "README.md"
+            level_readme.parent.mkdir(parents=True)
+            over_row = "| " + ("a" * 548) + " |"
+            level_readme.write_text(
+                f"# Level 6\n\n| Col |\n| --- |\n{over_row}\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("level-06-web/README.md:5: level README table row", stderr_buf.getvalue())
+
+            stdout_ok, stderr_ok = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_ok), contextlib.redirect_stderr(stderr_ok):
+                rc_relaxed = verify_course.main(
+                    ["--root", str(root), "--max-lesson-table-row-chars", "600"]
+                )
+            self.assertEqual(rc_relaxed, 0)
+
+            stdout_off, stderr_off = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_off), contextlib.redirect_stderr(stderr_off):
+                rc_disabled = verify_course.main(
+                    ["--root", str(root), "--max-lesson-table-row-chars", "0"]
+                )
+            self.assertEqual(rc_disabled, 0)
+
+
+
+class TestHeadingTableSpacingGuardrail(unittest.TestCase):
+    def test_heading_immediately_before_table_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-04-concurrency-and-tokio" / "05-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "## المقارنة\n"
+                "| العنصر | الوصف |\n"
+                "| --- | --- |\n"
+                "| A | B |\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_heading_table_spacing(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("level-04-concurrency-and-tokio/05-demo.md:1-2", errors[0])
+
+    def test_blank_line_prose_and_fenced_blocks_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            text = (
+                "## جدول صحيح\n\n"
+                "| العنصر | الوصف |\n"
+                "| --- | --- |\n"
+                "| A | B |\n\n"
+                "```markdown\n"
+                "## عنوان داخل كود\n"
+                "| عمود |\n"
+                "```\n\n"
+                "~~~markdown\n"
+                "### عنوان داخل tilde\n"
+                "| عمود |\n"
+                "~~~\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_heading_table_spacing(readme, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_main_enforces_heading_table_spacing_across_markdown_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                "# Title\n\n"
+                "## الجدول\n"
+                "| عمود |\n"
+                "| --- |\n"
+                "| قيمة |\n",
+                encoding="utf-8",
+            )
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc, 1)
+            self.assertIn("README.md:3-4: Markdown heading is immediately followed", stderr_buf.getvalue())
+
+    def test_closing_fence_with_trailing_spaces_tabs_and_longer_fence_still_detects_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-04-concurrency-and-tokio" / "06-fence.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "```rust\n"
+                "fn main() {}\n"
+                "```  \t \n"
+                "## عنوان بعد السياج\n"
+                "| عمود |\n"
+                "~~~text\n"
+                "## داخل سياج\n"
+                "| صف |\n"
+                "~~~~\t\n"
+                "### عنوان ثانٍ\n"
+                "| صف ثانٍ |\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_heading_table_spacing(lesson, text, root, errors)
+            self.assertEqual(len(errors), 2)
+            self.assertIn(":4-5:", errors[0])
+            self.assertIn(":10-11:", errors[1])
+
+
+
+class TestCommonMarkFenceAndCommentHelpers(unittest.TestCase):
+    def test_parse_fence_open_and_close_commonmark_edge_cases(self) -> None:
+        self.assertEqual(verify_course._parse_fence_open("   ```rust,no_run"), ("`", 3, "rust,no_run"))
+        self.assertEqual(verify_course._parse_fence_open("~~~~markdown `ok`"), ("~", 4, "markdown `ok`"))
+        # CommonMark forbids backticks in backtick fence info strings.
+        self.assertIsNone(verify_course._parse_fence_open("```inline```"))
+        self.assertTrue(verify_course._is_fence_close("```   \t", "`", 3))
+        self.assertTrue(verify_course._is_fence_close("`````  ", "`", 3))
+        self.assertFalse(verify_course._is_fence_close("``", "`", 3))
+        self.assertFalse(verify_course._is_fence_close("``` extra", "`", 3))
+        self.assertFalse(verify_course._is_fence_close("~~~", "`", 3))
+
+    def test_strip_line_comments_preserves_strings_raw_strings_chars_lifetimes_and_strips_nested_blocks(self) -> None:
+        code = (
+            "fn demo<'a, 'static_like>(s: &'a str) {\n"
+            '    let u1 = "https://example.com//path"; // real comment\n'
+            '    let u2 = r#"https://raw.example.com/*not comment*/"#;\n'
+            '    let u3 = br#"http://bytes//ok"#;\n'
+            '    let u4 = cr#"http://cstr//ok"#;\n'
+            '    let u5 = b"b//ok"; let u6 = c"c//ok";\n'
+            "    let slash = '/'; let quote = '\\''; let bslash = b'/';\n"
+            "    let x = 1 /* outer /* nested */ still comment */ + 2;\n"
+            "}\n"
+        )
+        stripped = verify_course.strip_line_comments(code)
+        self.assertIn('"https://example.com//path"', stripped)
+        self.assertNotIn("real comment", stripped)
+        self.assertIn('r#"https://raw.example.com/*not comment*/"#', stripped)
+        self.assertIn('br#"http://bytes//ok"#', stripped)
+        self.assertIn('cr#"http://cstr//ok"#', stripped)
+        self.assertIn('b"b//ok"', stripped)
+        self.assertIn('c"c//ok"', stripped)
+        self.assertIn("'/'", stripped)
+        self.assertIn("'\\''", stripped)
+        self.assertIn("b'/'", stripped)
+        self.assertIn("&'a str", stripped)
+        self.assertNotIn("nested", stripped)
+        self.assertNotIn("still comment", stripped)
+        self.assertIn("let x = 1", stripped)
+        self.assertIn("+ 2;", stripped)
+        # Line count is preserved.
+        self.assertEqual(len(stripped.splitlines()), len(code.splitlines()))
+
+
+
+class TestCourseExclusionsAndStandaloneFraming(unittest.TestCase):
+    def test_all_forbidden_policy_regexes_match_and_ignore_benign_words(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            forbidden_samples = [
+                ("wasm-bindgen", "WebAssembly"),
+                ("wasm32", "WebAssembly"),
+                ("wasi", "WebAssembly"),
+                ("WebAssembly", "WebAssembly"),
+                ("wasm-pack", "WebAssembly"),
+                ("wasmtime", "WebAssembly"),
+                ("wasmer", "WebAssembly"),
+                ("wasm-opt", "WebAssembly"),
+                ("wasm-tools", "WebAssembly"),
+                ("bevy", "Game Development"),
+                ("wgpu", "Game Development"),
+                ("ggez", "Game Development"),
+                ("macroquad", "Game Development"),
+                ("fyrox", "Game Development"),
+                ("tauri", "Desktop GUI"),
+                ("gtk4", "Desktop GUI"),
+                ("relm4", "Desktop GUI"),
+                ("iced", "Desktop GUI"),
+                ("egui", "Desktop GUI"),
+                ("eframe", "Desktop GUI"),
+                ("slint", "Desktop GUI"),
+                ("fltk", "Desktop GUI"),
+                ("dioxus-desktop", "Desktop GUI"),
+                ("rusqlite", "rusqlite"),
+                ("Windows Internals", "Windows Internals"),
+                ("ntdll", "Windows Internals"),
+                ("ntoskrnl", "Windows Internals"),
+                ("winapi", "Windows Internals"),
+                ("windows-sys", "Windows Internals"),
+                ("windows-rs", "Windows Internals"),
+                ("macOS XNU", "macOS XNU"),
+                ("xnu", "macOS XNU"),
+                ("mach_msg", "macOS XNU"),
+                ("iokit", "macOS XNU"),
+                ("kext", "macOS XNU"),
+            ]
+            for term, expected_category in forbidden_samples:
+                errors: list[str] = []
+                verify_course.verify_course_exclusions(lesson, f"Use {term} here.\n", root, errors)
+                self.assertEqual(len(errors), 1, f"expected 1 error for {term}, got {errors}")
+                self.assertIn(expected_category, errors[0])
+
+            benign = (
+                "The sliced buffer noticed a splinter in wasit and linuxnu without fltk2.\n"
+                "See The Rust Reference and The Rustonomicon for Linux syscalls.\n"
+            )
+            benign_errors: list[str] = []
+            verify_course.verify_course_exclusions(lesson, benign, root, benign_errors)
+            self.assertEqual(benign_errors, [])
+
+    def test_root_readme_out_of_scope_disclaimer_exemption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            disclaimer = (
+                "- **خارج النطاق (مستبعَد صراحةً):** تطوير الويب عبر `WebAssembly`، "
+                "وداخليات أنظمة `Windows Internals` و`macOS XNU`.\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_course_exclusions(readme, disclaimer, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Non-disclaimer line in root README must still fail.
+            bad_errors: list[str] = []
+            verify_course.verify_course_exclusions(readme, "We teach WebAssembly and wasmtime.\n", root, bad_errors)
+            self.assertEqual(len(bad_errors), 2)
+
+    def test_standalone_framing_rejects_roadmap_only_and_allows_reference_citations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            ok_text = (
+                "مرجع هندسي مستقل بالعربية؛ تُدرَج المراجع الأولية الرسمية "
+                "(*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*).\n"
+                "- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf).\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_standalone_framing(readme, ok_text, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_text = (
+                "This repo is roadmap-only and not a standalone course.\n"
+                "هذا المستودع هو خارطة طريق فقط وليس كورسًا مستقلًا.\n"
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_standalone_framing(readme, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 4)
+            self.assertTrue(all("non-standalone roadmap framing" in e for e in bad_errors))
+
+
+
+class TestIndexAndManifestParity(unittest.TestCase):
+    def _create_valid_repo(self, root: pathlib.Path) -> None:
+        (root / "level-01-foundations").mkdir(parents=True)
+        (root / "level-01-foundations" / "01-intro.md").write_text("# 1.1\n", encoding="utf-8")
+        (root / "level-01-foundations" / "README.md").write_text(
+            "## المنهج المرتّب (1 درس)\n\n"
+            "| 1.1 | [Intro](./01-intro.md) |\n",
+            encoding="utf-8",
+        )
+        (root / "README.md").write_text(
+            "مرجع في **1 درسًا**.\n"
+            "1. [1.1](level-01-foundations/01-intro.md)\n",
+            encoding="utf-8",
+        )
+        (root / "examples" / "demo-crate").mkdir(parents=True)
+        (root / "examples" / "demo-crate" / "Cargo.toml").write_text(
+            '[package]\nname = "demo-crate"\n', encoding="utf-8"
+        )
+        (root / "examples" / "Cargo.toml").write_text(
+            '[workspace]\nmembers = [\n    "demo-crate",\n]\n', encoding="utf-8"
+        )
+        (root / "examples" / "README.md").write_text(
+            "## محتوى مساحة العمل (1 حزمة)\n\n| **`demo-crate`** |\n", encoding="utf-8"
+        )
+        (root / "exercises" / "ex-01-demo").mkdir(parents=True)
+        (root / "exercises" / "ex-01-demo" / "Cargo.toml").write_text(
+            '[package]\nname = "ex-01-demo"\n', encoding="utf-8"
+        )
+        (root / "exercises" / "Cargo.toml").write_text(
+            '[workspace]\nmembers = [\n    "ex-01-demo",\n]\n', encoding="utf-8"
+        )
+        (root / "exercises" / "README.md").write_text(
+            "| **`ex-01-demo`** |\n", encoding="utf-8"
+        )
+
+    def test_valid_index_and_manifest_parity_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_detects_missing_lesson_links_and_count_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            (root / "level-01-foundations" / "02-extra.md").write_text("# 1.2\n", encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertTrue(any("README.md: index-parity lint: missing link to lesson 'level-01-foundations/02-extra.md'" in e for e in errors))
+            self.assertTrue(any("declared lesson count (1) does not match lessons on disk (2)" in e for e in errors))
+            self.assertTrue(any("level-01-foundations/README.md: index-parity lint: missing link to lesson '02-extra.md'" in e for e in errors))
+            self.assertTrue(any("declared level lesson count (1) does not match lessons on disk (2)" in e for e in errors))
+
+    def test_detects_manifest_and_workspace_readme_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            # Stray crate on disk not in examples/Cargo.toml
+            (root / "examples" / "orphan-crate").mkdir(parents=True)
+            (root / "examples" / "orphan-crate" / "Cargo.toml").write_text('[package]\nname = "orphan-crate"\n', encoding="utf-8")
+            # Member in exercises/Cargo.toml missing from exercises/README.md
+            (root / "exercises" / "ex-02-missing").mkdir(parents=True)
+            (root / "exercises" / "ex-02-missing" / "Cargo.toml").write_text('[package]\nname = "ex-02-missing"\n', encoding="utf-8")
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = [\n    "ex-01-demo",\n    "ex-02-missing",\n]\n',
+                encoding="utf-8",
+            )
+            # Wrong declared crate count in examples/README.md
+            (root / "examples" / "README.md").write_text(
+                "## محتوى مساحة العمل (99 حزمة)\n\n| **`demo-crate`** |\n", encoding="utf-8"
+            )
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertTrue(any("orphan-crate" in e and "[workspace] members" in e for e in errors))
+            self.assertTrue(any("ex-02-missing" in e and "exercises/README.md" in e for e in errors))
+            self.assertTrue(any("declared crate count (99)" in e for e in errors))
+
+    def test_valid_sources_txt_header_and_level_headings_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (1 مستوى — 1 درسًا)\n\n"
+                "## المصادر العامة والمرجعية\n"
+                "- The Rust Reference — https://doc.rust-lang.org/reference/\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "- The Book — https://doc.rust-lang.org/book/\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_detects_sources_txt_header_and_level_heading_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            (root / "level-02-domain").mkdir(parents=True)
+            (root / "level-02-domain" / "01-types.md").write_text("# 2.1\n", encoding="utf-8")
+            (root / "level-02-domain" / "README.md").write_text(
+                "## المنهج المرتّب (1 درس)\n\n| 2.1 | [Types](./01-types.md) |\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "مرجع في **2 درسًا**.\n"
+                "1. [1.1](level-01-foundations/01-intro.md)\n"
+                "2. [2.1](level-02-domain/01-types.md)\n",
+                encoding="utf-8",
+            )
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (12 مستوى — 99 درسًا)\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "## المستوى 1: مكرر\n"
+                "## المستوى 9: غير موجود\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertTrue(any("مصادر.txt:1: index-parity lint: declared level count (12)" in e for e in errors))
+            self.assertTrue(any("مصادر.txt:1: index-parity lint: declared lesson count (99)" in e for e in errors))
+            self.assertTrue(any("duplicate heading for '## المستوى 1:'" in e for e in errors))
+            self.assertTrue(any("missing level heading '## المستوى 2:'" in e for e in errors))
+            self.assertTrue(any("unexpected level heading '## المستوى 9:'" in e for e in errors))
+
+    def test_ex05_module_readme_parity_ignores_string_and_block_comment_pub_mod(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex05_lib = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            lvl5_readme = root / "level-05-web-and-databases" / "README.md"
+            ex05_lib.parent.mkdir(parents=True, exist_ok=True)
+            lvl5_readme.parent.mkdir(parents=True, exist_ok=True)
+            ex05_lib.write_text(
+                "pub mod real_mod;\n"
+                "/* pub mod block_comment_mod; */\n"
+                'const DECOY: &str = "pub mod string_literal_mod;";\n'
+                'const RAW_DECOY: &str = r#"pub mod raw_string_mod;"#;\n',
+                encoding="utf-8",
+            )
+            lvl5_readme.write_text("Module: `real_mod`\n", encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_ex05_module_readme_parity(root, errors)
+            self.assertEqual(errors, [])
+
+
+
+class TestLenProseBulletTakeawayAndPostTableGuardrails(unittest.TestCase):
+    def _minimal_lesson(self, body: str, closing: str = "- خلاصة قصيرة.\n") -> str:
+        return (
+            "# عنوان الدرس\n\n"
+            "> **خريطة الدرس:** خريطة مختصرة.\n\n"
+            f"{body}\n\n"
+            "## مثال عملي\n\n"
+            "```rust\n"
+            "// [خارجي: مثال]\n"
+            "fn demo() {}\n"
+            "```\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details>\n<summary>الحل</summary>\n\nالحل.\n\n</details>\n\n"
+            "> **تطبيق عملي:** راجع [المثال](../examples/demo/README.md).\n\n"
+            "---\n\n"
+            f"{closing}\n"
+            "**المصادر:** [Rust Reference](https://doc.rust-lang.org/reference/) | [الرئيسية](../README.md)\n"
+        )
+
+    def test_bullet_length_boundary_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-test.md"
+            lesson.parent.mkdir(parents=True)
+
+            exact_bullet = "- " + ("a" * 498)  # 500 chars
+            over_bullet = "- " + ("b" * 499)   # 501 chars
+            fenced_bullet = "```text\n- " + ("c" * 700) + "\n```"
+            footer_line = "- **المصادر:** " + ("d" * 700)
+
+            lesson.write_text(
+                f"{exact_bullet}\n{fenced_bullet}\n{footer_line}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_bullet_length(lesson, lesson.read_text(encoding="utf-8"), root, errors)
+            self.assertEqual(errors, [])
+
+            lesson.write_text(f"{exact_bullet}\n{over_bullet}\n", encoding="utf-8")
+            errors_over: list[str] = []
+            verify_course.verify_lesson_bullet_length(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors_over
+            )
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-01-foundations/01-test.md:2", errors_over[0])
+            self.assertIn("501 chars", errors_over[0])
+
+            # Disabled with max_chars=0
+            errors_disabled: list[str] = []
+            verify_course.verify_lesson_bullet_length(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors_disabled, max_chars=0
+            )
+            self.assertEqual(errors_disabled, [])
+
+    def test_prose_length_boundary_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-02-domain" / "01-prose.md"
+            lesson.parent.mkdir(parents=True)
+
+            exact_prose = "x" * 450
+            over_prose = "y" * 451
+            short_blockquote = "> **خريطة الدرس:** " + ("q" * 100)
+            long_table = "| " + ("t" * 500) + " |"
+            long_heading = "## " + ("h" * 500)
+            long_html = "<summary>" + ("s" * 500) + "</summary>"
+            long_footer = "**المصادر:** [Doc](https://example.com/" + ("u" * 500) + ")"
+            long_fenced = "```text\n" + ("f" * 600) + "\n```"
+
+            lesson.write_text(
+                "\n".join(
+                    [
+                        exact_prose,
+                        short_blockquote,
+                        long_table,
+                        long_heading,
+                        long_html,
+                        long_footer,
+                        long_fenced,
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, lesson.read_text(encoding="utf-8"), root, errors)
+            self.assertEqual(errors, [])
+
+            lesson.write_text(f"{exact_prose}\n\n{over_prose}\n", encoding="utf-8")
+            errors_over: list[str] = []
+            verify_course.verify_lesson_prose_length(
+                lesson, lesson.read_text(encoding="utf-8"), root, errors_over
+            )
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-02-domain/01-prose.md:3", errors_over[0])
+            self.assertIn("451 chars", errors_over[0])
+
+    def test_wrapped_multiline_prose_paragraph_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-09-crypto" / "04-fuzzing.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Two wrapped lines joining to exactly 450 chars (224 + 1 space + 225) -> OK
+            ok_text = ("a" * 224) + "\n" + ("b" * 225) + "\n"
+            errors_ok: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, ok_text, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # Two wrapped lines joining to 451 chars -> flagged with line range 1-2
+            over_text = ("a" * 225) + "\n" + ("b" * 225) + "\n"
+            errors_over: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, over_text, root, errors_over)
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-09-crypto/04-fuzzing.md:1-2", errors_over[0])
+            self.assertIn("451 chars", errors_over[0])
+
+            # Separated by blank line or heading -> treated as separate paragraphs -> OK
+            split_text = ("a" * 225) + "\n\n" + ("b" * 225) + "\n## Heading\n" + ("c" * 225) + "\n"
+            errors_split: list[str] = []
+            verify_course.verify_lesson_prose_length(lesson, split_text, root, errors_split)
+            self.assertEqual(errors_split, [])
+
+    def test_blockquote_line_bullet_block_caps_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-sec" / "01-auth.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Boundary pass: 450-char blockquote line (2 prefix + 448 chars), excluded quoted fence/table/footer
+            exact_bq_line = "> " + ("a" * 448)  # 450 raw chars, 448 inner chars
+            quoted_fence = "> ```bash\n> " + ("f" * 700) + "\n> ```"
+            quoted_table = "> | " + ("t" * 700) + " |"
+            quoted_heading = "> ### " + ("h" * 700)
+            quoted_html = "> <summary>" + ("s" * 700) + "</summary>"
+            quoted_footer = "> **المصادر:** " + ("u" * 700)
+            ok_text = "\n".join(
+                [exact_bq_line, quoted_fence, quoted_table, quoted_heading, quoted_html, quoted_footer]
+            ) + "\n"
+            errors_ok: list[str] = []
+            verify_course.verify_blockquote_length(lesson, ok_text, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # Single blockquote line over 450 chars (451 raw chars, 449 inner chars -> only line error)
+            over_bq_line = "> " + ("b" * 449) + "\n"
+            errors_line: list[str] = []
+            verify_course.verify_blockquote_length(lesson, over_bq_line, root, errors_line)
+            self.assertEqual(len(errors_line), 1)
+            self.assertIn("level-06-sec/01-auth.md:1", errors_line[0])
+            self.assertIn("blockquote line has 451 chars", errors_line[0])
+
+            # Quoted bullet boundary: 500 chars OK, 501 chars flagged
+            exact_qbullet = "> - " + ("c" * 496) + "\n"  # 500 raw chars, 498 inner chars
+            errors_qb_ok: list[str] = []
+            verify_course.verify_blockquote_length(lesson, exact_qbullet, root, errors_qb_ok)
+            self.assertEqual(errors_qb_ok, [])
+
+            over_qbullet = "> - " + ("d" * 497) + "\n"  # 501 raw chars, 499 inner chars
+            errors_qb_over: list[str] = []
+            verify_course.verify_blockquote_length(lesson, over_qbullet, root, errors_qb_over)
+            self.assertEqual(len(errors_qb_over), 1)
+            self.assertIn("quoted bullet has 501 chars", errors_qb_over[0])
+
+            # Contiguous blockquote block: two 301-char inner lines -> joined 603 chars -> block error only
+            over_block = "> " + ("e" * 301) + "\n> " + ("f" * 301) + "\n"
+            errors_block: list[str] = []
+            verify_course.verify_blockquote_length(lesson, over_block, root, errors_block)
+            self.assertEqual(len(errors_block), 1)
+            self.assertIn("level-06-sec/01-auth.md:1-2", errors_block[0])
+            self.assertIn("blockquote block has 603 chars", errors_block[0])
+
+            # Zero disables individual caps independently
+            errors_disabled: list[str] = []
+            verify_course.verify_blockquote_length(
+                lesson,
+                over_bq_line + "\n" + over_qbullet + "\n" + over_block,
+                root,
+                errors_disabled,
+                max_line_chars=0,
+                max_bullet_chars=0,
+                max_block_chars=0,
+            )
+            self.assertEqual(errors_disabled, [])
+
+    def test_readme_prose_bullet_and_blockquote_enforcement_and_cli_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            root_readme = root / "README.md"
+            level_readme = root / "level-01-foundations" / "README.md"
+            level_readme.parent.mkdir(parents=True)
+
+            root_readme.write_text(
+                "# Course\n\n"
+                + ("p" * 230)
+                + "\n"
+                + ("q" * 230)
+                + "\n\n"
+                + "- "
+                + ("b" * 600)
+                + "\n\n"
+                + "> "
+                + ("x" * 450)
+                + "\n> "
+                + ("y" * 200)
+                + "\n",
+                encoding="utf-8",
+            )
+            level_readme.write_text(
+                "# Level 1\n\n> - " + ("z" * 598) + "\n",
+                encoding="utf-8",
+            )
+
+            # Direct verifier checks on READMEs
+            errors: list[str] = []
+            root_text = root_readme.read_text(encoding="utf-8")
+            verify_course.verify_lesson_prose_length(root_readme, root_text, root, errors)
+            verify_course.verify_lesson_bullet_length(root_readme, root_text, root, errors)
+            verify_course.verify_blockquote_length(root_readme, root_text, root, errors)
+            verify_course.verify_blockquote_length(
+                level_readme, level_readme.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertTrue(any("README.md:3-4: README prose paragraph has 461 chars" in e for e in errors), errors)
+            self.assertTrue(any("README.md:6: README bullet has 602 chars" in e for e in errors), errors)
+            self.assertTrue(any("README.md:8: README blockquote line has 452 chars" in e for e in errors), errors)
+            self.assertTrue(any("README.md:8-9: README blockquote block has 651 chars" in e for e in errors), errors)
+            self.assertTrue(
+                any("level-01-foundations/README.md:3: level README quoted bullet has 602 chars" in e for e in errors),
+                errors,
+            )
+
+            # CLI flags --max-blockquote-line-chars=0 and --max-blockquote-block-chars=0 disable blockquote checks
+            clean_root = root / "cli_check"
+            clean_root.mkdir()
+            (clean_root / "README.md").write_text(
+                "# Clean\n\n> " + ("w" * 460) + "\n> " + ("v" * 200) + "\n",
+                encoding="utf-8",
+            )
+            rc_fail = verify_course.main(["--root", str(clean_root)])
+            self.assertEqual(rc_fail, 1)
+            rc_pass = verify_course.main(
+                [
+                    "--root",
+                    str(clean_root),
+                    "--max-blockquote-line-chars",
+                    "0",
+                    "--max-blockquote-block-chars",
+                    "0",
+                ]
+            )
+            self.assertEqual(rc_pass, 0)
+
+    def test_closing_takeaway_length_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "05-lifetimes.md"
+            lesson.parent.mkdir(parents=True)
+
+            body_bullet_500 = "- " + ("m" * 498)  # 500 chars above --- (allowed for body bullets)
+            exact_takeaway = "- " + ("k" * 398)   # 400 chars below ---
+            over_takeaway = "- " + ("z" * 399)    # 401 chars below ---
+
+            text_ok = (
+                f"{body_bullet_500}\n\n"
+                "---\n\n"
+                f"{exact_takeaway}\n\n"
+                "**المصادر:** [Rust](https://doc.rust-lang.org/)\n"
+            )
+            errors_ok: list[str] = []
+            verify_course.verify_closing_takeaway_length(lesson, text_ok, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            text_bad = (
+                f"{body_bullet_500}\n\n"
+                "---\n\n"
+                f"{over_takeaway}\n\n"
+                "**المصادر:** [Rust](https://doc.rust-lang.org/)\n"
+            )
+            errors_bad: list[str] = []
+            verify_course.verify_closing_takeaway_length(lesson, text_bad, root, errors_bad)
+            self.assertEqual(len(errors_bad), 1)
+            self.assertIn("401 chars", errors_bad[0])
+
+    def test_post_table_duplication_detection_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-sec" / "06-dos.md"
+            lesson.parent.mkdir(parents=True)
+
+            table = (
+                "| الهجوم | الحماية |\n"
+                "|---|---|\n"
+                "| `AES-CBC` غير المصادَق وتفريغ `heapdump` | استبدال `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وتعطيل `actuator` و `pprof` في الإنتاج |\n"
+            )
+            dup_bullet = (
+                "- **حظر `AES-CBC` وتعطيل `heapdump`:** استبدل `AES-CBC` بـ `AEAD` (`AES-256-GCM`) "
+                "وعطّل `actuator` و `pprof` في الإنتاج.\n"
+            )
+            non_dup_bullet = (
+                "- **ملاحظة معمارية منفصلة:** راجع فصل مراقبة الأداء لاختيار أداة القياس المناسبة لبيئة الاختبار.\n"
+            )
+
+            # Duplicate within 4 lines below table -> flagged
+            errors_dup: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n{dup_bullet}", root, errors_dup
+            )
+            self.assertEqual(len(errors_dup), 1)
+            self.assertIn("post-table bullet duplicates preceding table", errors_dup[0])
+
+            # Non-duplicative bullet -> passes
+            errors_clean: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n{non_dup_bullet}", root, errors_clean
+            )
+            self.assertEqual(errors_clean, [])
+
+            # Bullet separated by heading -> passes
+            errors_heading: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n### قسم جديد\n{dup_bullet}", root, errors_heading
+            )
+            self.assertEqual(errors_heading, [])
+
+            # Bullet more than 4 lines below table -> passes
+            errors_far: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n\n\n\n\n{dup_bullet}", root, errors_far
+            )
+            self.assertEqual(errors_far, [])
+
+            # Disabled -> passes
+            errors_disabled: list[str] = []
+            verify_course.verify_post_table_duplication(
+                lesson, f"{table}\n{dup_bullet}", root, errors_disabled, enabled=False
+            )
+            self.assertEqual(errors_disabled, [])
+
+    def test_cli_flags_enforce_by_default_and_disable_with_zero_or_no_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "README.md").write_text(
+                "# Course\n\n- [Demo](level-01-foundations/01-demo.md)\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "demo").mkdir(parents=True)
+            (root / "examples" / "demo" / "README.md").write_text("# Demo\n", encoding="utf-8")
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            body = (
+                ("p" * 460) + "\n\n"
+                "- " + ("b" * 610) + "\n\n"
+                "| الهجوم | الحماية |\n"
+                "|---|---|\n"
+                "| `AES-CBC` غير المصادَق وتفريغ `heapdump` | استبدال `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وتعطيل `actuator` و `pprof` في الإنتاج |\n\n"
+                "- **حظر `AES-CBC` وتعطيل `heapdump`:** استبدل `AES-CBC` بـ `AEAD` (`AES-256-GCM`) وعطّل `actuator` و `pprof` في الإنتاج."
+            )
+            closing = "- " + ("t" * 410) + "\n- خلاصة ثانية قصيرة.\n"
+            lesson.write_text(self._minimal_lesson(body, closing=closing), encoding="utf-8")
+
+            stdout_def, stderr_def = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_def), contextlib.redirect_stderr(stderr_def):
+                rc_def = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_def, 1)
+            err_text = stderr_def.getvalue()
+            self.assertIn("lesson prose paragraph has 460 chars", err_text)
+            self.assertIn("lesson bullet has 612 chars", err_text)
+            self.assertIn("closing takeaway bullet has 412 chars", err_text)
+            self.assertIn("post-table bullet duplicates preceding table", err_text)
+
+            stdout_off, stderr_off = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_off), contextlib.redirect_stderr(stderr_off):
+                rc_off = verify_course.main(
+                    [
+                        "--root",
+                        str(root),
+                        "--max-lesson-bullet-chars",
+                        "0",
+                        "--max-lesson-prose-chars",
+                        "0",
+                        "--max-closing-takeaway-chars",
+                        "0",
+                        "--no-check-post-table-duplication",
+                    ]
+                )
+            self.assertEqual(rc_off, 0, f"Unexpected errors: {stderr_off.getvalue()}")
+
+
+
+class TestHardenedListLenAndSourceGuardrails(unittest.TestCase):
+    def _valid_lesson(
+        self,
+        *,
+        include_roadmap: bool = True,
+        extra_section: str = "",
+        takeaways: Optional[list[str]] = None,
+        include_hr: bool = True,
+        sources_line: str = "**المصادر:** [Rust Book](https://doc.rust-lang.org/book/)\n",
+    ) -> str:
+        roadmap = "> **خريطة الدرس:** خريطة موجزة.\n\n" if include_roadmap else ""
+        if takeaways is None:
+            takeaways = ["- نقطة أولى.", "- نقطة ثانية."]
+        closing_block = ""
+        if include_hr:
+            closing_block = "---\n\n" + "\n".join(takeaways) + "\n\n"
+        return (
+            "# 1.1\n\n"
+            f"{roadmap}"
+            "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## مثال عملي\n\n"
+            "### خطأ قريب\n\n"
+            "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+            "## خطأ شائع\n\n"
+            "## توقّع النتيجة\n\n"
+            "## تحدي\n\n"
+            "<details><summary>الحل</summary>ok</details>\n\n"
+            f"{extra_section}"
+            f"{closing_block}"
+            f"{sources_line}"
+        )
+
+    def test_multiline_indented_bullet_joins_and_enforces_500_char_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-02-domain-and-abstractions" / "02b-typestate.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Joined length = len("- " + "a"*250) + 1 + len("b"*247) = 252 + 1 + 247 = 500 -> OK
+            ok_text = "- " + ("a" * 250) + "\n  " + ("b" * 247) + "\n"
+            errors_ok: list[str] = []
+            verify_course.verify_lesson_bullet_length(lesson, ok_text, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # Joined length = 252 + 1 + 248 = 501 -> flagged with line range 1-2
+            over_text = "- " + ("a" * 250) + "\n  " + ("b" * 248) + "\n"
+            errors_over: list[str] = []
+            verify_course.verify_lesson_bullet_length(lesson, over_text, root, errors_over)
+            self.assertEqual(len(errors_over), 1)
+            self.assertIn("level-02-domain-and-abstractions/02b-typestate.md:1-2", errors_over[0])
+            self.assertIn("501 chars", errors_over[0])
+
+    def test_list_block_volume_and_item_caps_and_breaks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web-and-application-security" / "01c-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # 12 short items -> passes item cap and char cap
+            ok_12 = "\n".join(f"- item {i}" for i in range(12)) + "\n"
+            errors_ok: list[str] = []
+            verify_course.verify_list_block_limits(lesson, ok_12, root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # 13 short items -> fails item cap
+            over_13 = "\n".join(f"- item {i}" for i in range(13)) + "\n"
+            errors_items: list[str] = []
+            verify_course.verify_list_block_limits(lesson, over_13, root, errors_items)
+            self.assertEqual(len(errors_items), 1)
+            self.assertIn("13 items", errors_items[0])
+
+            # 13 items broken by a subheading, table, or fenced code block -> passes
+            broken_heading = (
+                "\n".join(f"- item {i}" for i in range(7))
+                + "\n\n### قسم فرعي\n\n"
+                + "\n".join(f"- item {i}" for i in range(7, 13))
+                + "\n"
+            )
+            broken_table = (
+                "\n".join(f"- item {i}" for i in range(7))
+                + "\n\n| أ | ب |\n|---|---|\n| 1 | 2 |\n\n"
+                + "\n".join(f"- item {i}" for i in range(7, 13))
+                + "\n"
+            )
+            broken_fence = (
+                "\n".join(f"- item {i}" for i in range(7))
+                + "\n\n```text\ncheckpoint\n```\n\n"
+                + "\n".join(f"- item {i}" for i in range(7, 13))
+                + "\n"
+            )
+            for candidate in (broken_heading, broken_table, broken_fence):
+                errs: list[str] = []
+                verify_course.verify_list_block_limits(lesson, candidate, root, errs)
+                self.assertEqual(errs, [])
+
+            # 6 items * 380 chars = 2280 chars (> 2200) -> fails char cap only
+            over_chars = "\n".join("- " + ("x" * 378) for _ in range(6)) + "\n"
+            errors_chars: list[str] = []
+            verify_course.verify_list_block_limits(lesson, over_chars, root, errors_chars)
+            self.assertEqual(len(errors_chars), 1)
+            self.assertIn("2280 chars", errors_chars[0])
+
+            # Zero disables char and item caps independently
+            errors_disabled: list[str] = []
+            verify_course.verify_list_block_limits(
+                lesson, over_13 + "\n### break\n" + over_chars, root, errors_disabled, max_chars=0, max_items=0
+            )
+            self.assertEqual(errors_disabled, [])
+
+            # CLI flags --max-list-block-chars=0 and --max-list-block-items=0
+            (root / "README.md").write_text(
+                "# Course\n\n" + over_13 + "\n### break\n\n" + over_chars,
+                encoding="utf-8",
+            )
+            rc_fail = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_fail, 1)
+            rc_pass = verify_course.main(
+                [
+                    "--root",
+                    str(root),
+                    "--max-list-block-chars",
+                    "0",
+                    "--max-list-block-items",
+                    "0",
+                ]
+            )
+            self.assertEqual(rc_pass, 0)
+
+    def test_verify_len_structure_roadmap_takeaways_and_summary_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Valid baseline (2 takeaways, roadmap, no summary heading)
+            errors_ok: list[str] = []
+            verify_course.verify_len_structure(lesson, self._valid_lesson(), root, errors_ok)
+            self.assertEqual(errors_ok, [])
+
+            # Missing roadmap
+            errors_no_map: list[str] = []
+            verify_course.verify_len_structure(
+                lesson, self._valid_lesson(include_roadmap=False), root, errors_no_map
+            )
+            self.assertTrue(any("**خريطة الدرس:**" in e for e in errors_no_map), errors_no_map)
+
+            # Fewer than 2 takeaways (1) and more than 4 takeaways (5)
+            errors_too_few: list[str] = []
+            verify_course.verify_len_structure(
+                lesson, self._valid_lesson(takeaways=["- نقطة واحدة فقط."]), root, errors_too_few
+            )
+            self.assertTrue(any("1 bullet(s)" in e for e in errors_too_few), errors_too_few)
+
+            errors_too_many: list[str] = []
+            verify_course.verify_len_structure(
+                lesson,
+                self._valid_lesson(takeaways=[f"- نقطة {i}." for i in range(5)]),
+                root,
+                errors_too_many,
+            )
+            self.assertTrue(any("5 bullet(s)" in e for e in errors_too_many), errors_too_many)
+
+            # Labeled summary headings rejected (الخلاصة / ملخص / Summary)
+            for heading in ("## الخلاصة\n\n", "### ملخص الدرس\n\n", "## Summary\n\n"):
+                errors_sum: list[str] = []
+                verify_course.verify_len_structure(
+                    lesson, self._valid_lesson(extra_section=heading), root, errors_sum
+                )
+                self.assertTrue(
+                    any("labeled summary heading" in e for e in errors_sum),
+                    f"expected summary heading error for {heading!r}, got {errors_sum}",
+                )
+
+    def test_readme_table_row_length_checks_subcrate_readmes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_str in (
+                "examples/level-12-verification/README.md",
+                "exercises/ex-01-ownership/README.md",
+            ):
+                readme = root / rel_str
+                readme.parent.mkdir(parents=True, exist_ok=True)
+                exact = "| " + ("a" * (verify_course.DEFAULT_MAX_README_TABLE_ROW_CHARS - 4)) + " |"
+                over = "| " + ("a" * (verify_course.DEFAULT_MAX_README_TABLE_ROW_CHARS - 3)) + " |"
+
+                errors_ok: list[str] = []
+                verify_course.verify_readme_table_row_length(readme, f"{exact}\n", root, errors_ok)
+                self.assertEqual(errors_ok, [])
+
+                errors_fail: list[str] = []
+                verify_course.verify_readme_table_row_length(readme, f"{over}\n", root, errors_fail)
+                self.assertEqual(len(errors_fail), 1)
+                self.assertIn(f"{rel_str}:1", errors_fail[0])
+
+    def test_strict_source_urls_flags_unlinked_citation_text_above_24_chars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-08-performance-profiling-simd" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Clean linked citations with Arabic separators -> passes strict mode
+            clean_line = (
+                "**المصادر:** [The Rust Performance Book](https://nnethercote.github.io/perf-book/)، "
+                "و [Linux Kernel Docs](https://docs.kernel.org/) | **التالي:** [8.2](02.md)\n"
+            )
+            errors_clean: list[str] = []
+            verify_course.verify_source_urls(lesson, clean_line, root, errors_clean, strict_all=True)
+            self.assertEqual(errors_clean, [])
+
+            # Unlinked citation text > 24 chars -> passes non-strict, fails strict
+            mixed_line = (
+                "**المصادر:** [The Rust Performance Book](https://nnethercote.github.io/perf-book/)، "
+                "Brendan Gregg Systems Performance 2nd Edition | **التالي:** [8.2](02.md)\n"
+            )
+            errors_non_strict: list[str] = []
+            verify_course.verify_source_urls(lesson, mixed_line, root, errors_non_strict, strict_all=False)
+            self.assertEqual(errors_non_strict, [])
+
+            errors_strict: list[str] = []
+            verify_course.verify_source_urls(lesson, mixed_line, root, errors_strict, strict_all=True)
+            self.assertEqual(len(errors_strict), 1)
+            self.assertIn("unlinked citation text", errors_strict[0])
+
+
+
+class TestToolchainPolicyProse(unittest.TestCase):
+    def test_rejects_msrv_fallback_prose_and_fenced_code_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "02-functions-and-control-flow.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "- إذا كنت تدعم إصدارات Rust أقدم (**MSRV** أقل من 1.100) فاستخدم `Infallible`.\n"
+                "> إذا كان مشروعك يستهدف إصدار MSRV أقدم من 1.87.0 فاستخدم `n % 7 == 0`.\n"
+                "```rust\n"
+                "fn check(n: u32) -> bool {\n"
+                "    n.is_multiple_of(7) // مستقر منذ Rust 1.87.0 (للإصدارات الأقدم: n % 7 == 0)\n"
+                "}\n"
+                "```\n"
+                "- وللتوافق مع مترجمات أقدم استخدم حلقة `is_char_boundary`.\n"
+                "- مع `std::convert::Infallible` لتوافق MSRV الأقدم.\n"
+                "- For MSRV < 1.91.0 use a manual loop.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertGreaterEqual(len(errors), 6)
+            for line_no in (1, 2, 5, 8, 9, 10):
+                self.assertTrue(
+                    any(f":{line_no}:" in e and "MSRV fallback advice" in e for e in errors),
+                    f"Expected MSRV fallback error on line {line_no}, got: {errors}",
+                )
+
+    def test_rejects_resolver2_baseline_framing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "01-cargo-and-workspaces.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                '- **لماذا `resolver = "2"` ضروري (ومتى نرقّي إلى `"3"`)؟**\n'
+                '- Feature Flags يجب أن تكون إضافية دائمًا تحت `resolver = "2"`.\n'
+                '- Use `resolver = "2"` as the baseline in workspaces.\n'
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertEqual(len(errors), 3)
+            for line_no in (1, 2, 3):
+                self.assertTrue(
+                    any(f":{line_no}:" in e and 'resolver = "2"' in e for e in errors),
+                    f"Expected resolver=2 baseline error on line {line_no}, got: {errors}",
+                )
+
+    def test_rejects_stale_rustc_18x_19x_toolchain_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-08-performance-profiling-simd" / "02-profiling-and-benchmarking.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "على معمارية Zen 4 (`rustc 1.88+ --release`) نقيس التسريع.\n"
+                "اختبرنا البناء عبر `rustc 1.95+ --profile profiling`.\n"
+                "تشغيل قياس `rustc 1.91.0+ --target x86_64-unknown-linux-gnu`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertEqual(len(errors), 3)
+            for line_no in (1, 2, 3):
+                self.assertTrue(
+                    any(f":{line_no}:" in e and "rustc toolchain pin" in e for e in errors),
+                    f"Expected stale rustc pin error on line {line_no}, got: {errors}",
+                )
+
+    def test_allows_legitimate_historical_comparisons_and_modern_toolchain_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "06-rust-2024-edition-features.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# مقارنة تاريخية ومرجعية\n\n"
+                "| القاعدة | في Rust 2021 | في Rust 2024 |\n"
+                "| --- | --- | --- |\n"
+                "| `unsafe extern \"C\"` | `extern \"C\"` بلا `unsafe` | `unsafe extern \"C\"` |\n\n"
+                "| المحلّل | الإصدار الافتراضي | متى تستخدمه؟ |\n"
+                "| --- | --- | --- |\n"
+                '| **`resolver = "2"`** | تاريخي (2021) | مرجعي تاريخيًا فقط قبل Edition 2024 |\n'
+                '| **`resolver = "3"`** | **Edition 2024 (المعتمد)** | الخيار القياسي الموصى به |\n\n'
+                "- النسخة الحديثة **`v0`** (الافتراضية في **`rustc 1.97+`**؛ بينما يولّد `rustc 1.85–1.96` بادئة `_ZN`).\n"
+                "- التشويه التقليدي **`legacy`** (الافتراضي تاريخيًا حتى `rustc 1.96` ولا يزال يظهر في سلاسل الأدوات الأقدم).\n"
+                "| **`a.as_chunks::<8>()`** (Rust 1.88+) | يحذف فحوصات الحدود |\n"
+                "| **Rust 1.87+ و Edition 2024** | تعليمات القيم النقية آمنة داخل `#[target_feature]` |\n"
+                "- قياسات المرجع على `rustc 1.100.1+ --release` مع `resolver = \"3\"`.\n"
+                "- نختم بمحلّل التبعيات `resolver = \"3\"` مقابل `resolver = \"2\"`.\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_toolchain_policy_prose(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+
+
+class TestBibliographyParityAndMirrorGuard(unittest.TestCase):
+    def test_normalize_source_url_handles_case_fragments_and_trailing_slashes(self) -> None:
+        self.assertEqual(
+            verify_course.normalize_source_url("HTTPS://Docs.RS/libsql/"),
+            "https://docs.rs/libsql",
+        )
+        self.assertEqual(
+            verify_course.normalize_source_url(
+                "https://datatracker.ietf.org/doc/html/rfc8446#section-5.5"
+            ),
+            "https://datatracker.ietf.org/doc/html/rfc8446",
+        )
+        self.assertEqual(
+            verify_course.normalize_source_url("https://docs.rs/libsql"),
+            verify_course.normalize_source_url("https://docs.rs/libsql///#top"),
+        )
+
+    def test_valid_bibliography_parity_passes_with_normalization_and_general_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (1 مستوى — 1 درسًا)\n\n"
+                "## المصادر العامة والمرجعية\n"
+                "- Rust By Practice — https://practice.course.rs/\n"
+                "- Rust Playground — https://play.rust-lang.org/\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "- RFC 8446 — https://datatracker.ietf.org/doc/html/rfc8446\n"
+                "- libsql — https://docs.rs/libsql/\n",
+                encoding="utf-8",
+            )
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "**المصادر:** [TLS 1.3](https://DATATRACKER.IETF.ORG/doc/html/rfc8446#section-5.5)، "
+                "[libsql](https://docs.rs/libsql) | **السابق:** [الدرس السابق](./00-prev.md)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_detects_missing_lesson_citation_and_untrusted_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "مصادر.txt").write_text(
+                "# مصادر دورة هندسة الأنظمة والأمن بلغة Rust (1 مستوى — 1 درسًا)\n\n"
+                "## المصادر العامة والمرجعية\n"
+                "- Rust By Practice — https://practice-rust.beatai.org/\n\n"
+                "## المستوى 1: الأساسيات\n"
+                "- The Book — https://doc.rust-lang.org/book/\n",
+                encoding="utf-8",
+            )
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "**المصادر:** [Uncited Spec](https://datatracker.ietf.org/doc/html/rfc9457)، "
+                "[Mirror](https://practice-rust.beatai.org/variables.html)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, errors)
+            self.assertTrue(
+                any("مصادر.txt:4" in e and "practice-rust.beatai.org" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-demo.md:1" in e and "practice-rust.beatai.org" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-demo.md:1" in e and "rfc9457" in e and "missing from مصادر.txt" in e for e in errors),
+                errors,
+            )
+
+    def test_skips_parity_gracefully_when_sources_file_absent_but_still_rejects_mirror_in_lesson(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(
+                "**المصادر:** [The Book](https://doc.rust-lang.org/book/)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, errors)
+            self.assertEqual(errors, [])
+
+            lesson.write_text(
+                "**المصادر:** [Mirror](https://practice-rust.beatai.org/)\n",
+                encoding="utf-8",
+            )
+            mirror_errors: list[str] = []
+            verify_course.verify_bibliography_parity(root, mirror_errors)
+            self.assertEqual(len(mirror_errors), 1)
+            self.assertIn("practice-rust.beatai.org", mirror_errors[0])
+
+
+
+class TestWaveBLessonGovernance(unittest.TestCase):
+    def _run_governance(self, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / "level-07-unsafe-ffi-and-miri" / "01-demo.md"
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            blocks = verify_course.extract_fenced_blocks(md_file, md_body)
+            rust_blocks = [b for b in blocks if b.info_tokens and b.info_tokens[0] == "rust"]
+            errors: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                md_file, md_body, rust_blocks, root, errors
+            )
+            return errors
+
+    def test_unsafe_block_requires_preceding_safety_comment_and_ignores_decoys(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 42u32;\n"
+            "    let p = &x as *const u32;\n"
+            '    let _decoy = "// SAFETY: decoy string literal";\n'
+            "    let _v = unsafe { *p };\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("without a preceding '// SAFETY:' comment", errors[0])
+
+        good_md = (
+            "# Demo\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            "    let x = 42u32;\n"
+            "    let p = &x as *const u32;\n"
+            "    // SAFETY: `p` comes from a live aligned reference `x`.\n"
+            "    let _v = unsafe { *p };\n"
+            '    let _ignored_str = "unsafe { *p }";\n'
+            "    // unsafe { *p }\n"
+            "}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(good_md), [])
+
+    def test_rust_ignore_requires_approved_skip_tag(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "fn main() { println!(\"untagged\"); }\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("untagged `rust,ignore`", errors[0])
+
+        good_md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "// [أداة: يتطلب أداة خارجية]\n"
+            "fn main() {}\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(good_md), [])
+
+    def test_compile_fail_fence_requires_pinned_error_code_or_verified_marker(self) -> None:
+        bad_md = (
+            "# Demo\n\n"
+            "```rust,compile_fail\n"
+            "fn main() { let x: u32 = \"oops\"; }\n"
+            "```\n"
+        )
+        errors = self._run_governance(bad_md)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("must pin an explicit E#### error code", errors[0])
+
+        pinned_md = (
+            "# Demo\n\n"
+            "```rust,compile_fail,E0308\n"
+            "fn main() { let x: u32 = \"oops\"; }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(pinned_md), [])
+
+        exempt_md = (
+            "# Demo\n\n"
+            "<!-- verify: uncoded-compile-fail -->\n"
+            "```rust,compile_fail\n"
+            "fn main() { compile_error!(\"intentional uncoded error\"); }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run_governance(exempt_md), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
