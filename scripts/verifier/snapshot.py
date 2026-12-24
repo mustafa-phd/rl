@@ -66,6 +66,7 @@ class RepoSnapshot:
     """Immutable single-pass snapshot of repository files and cached text."""
 
     repo_root: pathlib.Path
+    resolved_root: pathlib.Path
     text_by_rel: Mapping[str, str]
     all_files_rel: Tuple[str, ...]
     doc_files: Tuple[pathlib.Path, ...]
@@ -178,6 +179,7 @@ class RepoSnapshot:
 
         return cls(
             repo_root=root,
+            resolved_root=root,
             text_by_rel=MappingProxyType(text_map),
             all_files_rel=tuple(all_rels),
             doc_files=tuple(doc_files),
@@ -282,12 +284,22 @@ def get_active_snapshot(repo_root: Optional[pathlib.Path] = None) -> Optional[Re
     if snap is None:
         return None
     if repo_root is not None:
+        if repo_root == snap.resolved_root:
+            return snap
         try:
-            if repo_root.resolve() != snap.repo_root:
+            if repo_root.resolve() != snap.resolved_root:
                 return None
         except OSError:
             return None
     return snap
+
+
+def snapshot_resolved_root(repo_root: pathlib.Path) -> pathlib.Path:
+    """Return `repo_root.resolve()`, reusing `RepoSnapshot.resolved_root` when active."""
+    snap = _ACTIVE_SNAPSHOT.get()
+    if snap is not None and repo_root == snap.resolved_root:
+        return snap.resolved_root
+    return repo_root.resolve()
 
 
 def snapshot_read_text(

@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Regression tests for verifier fast-paths, resolved_root caching, and single ex-guard-audit run."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pathlib
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from verifier import cargo_checks, security_checks  # noqa: E402
+from verifier.snapshot import (  # noqa: E402
+    RepoSnapshot,
+    snapshot_resolved_root,
+    use_snapshot,
+)
+
+
+class TestResolvedRootAndLinkFastPath(unittest.TestCase):
+    def test_snapshot_exposes_immutable_resolved_root_and_caches_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            (root / "README.md").write_text("# Course\n", encoding="utf-8")
+            snap = RepoSnapshot.build(root)
+            self.assertEqual(snap.resolved_root, root)
+            self.assertEqual(snap.resolved_root, snap.repo_root)
+            with self.assertRaises(dataclasses.FrozenInstanceError):
+                snap.resolved_root = root / "other"  # type: ignore[misc]
+
+            with use_snapshot(snap):
+                with mock.patch.object(
+                    pathlib.Path,
+                    "resolve",
+                    side_effect=AssertionError("resolve() should not be called when snapshot matches"),
+                ):
+                    self.assertEqual(snapshot_resolved_root(root), root)
+
+    def test_link_extractors_fast_path_skips_regex_and_resolve_on_non_link_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            lesson = root / "level-01-foundations" / "01-intro.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text("# Intro\n", encoding="utf-8")
+
+            non_link_line = "Plain prose with `SomeSymbol` and [brackets] and (parens) but no link."
+            with mock.patch.object(
+                pathlib.Path,
+                "resolve",
+                side_effect=AssertionError("resolve() must not run when '](' is absent"),
+            ):
+                self.assertEqual(
+                    cargo_checks._extract_linked_exercise_crates(non_link_line, lesson, root),
+                    ([], False),
+                )
+                self.assertEqual(
+                    cargo_checks._extract_linked_example_crates(non_link_line, lesson, root),
+                    [],
+                )
+                self.assertEqual(
+                    cargo_checks._extract_linked_example_formal_files(non_link_line, lesson, root),
+                    [],
+                )
+
+    def test_link_extractors_detect_exercise_example_and_formal_links_with_resolved_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            lesson = root / "level-01-foundations" / "01-intro.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text("# Intro\n", encoding="utf-8")
+
+            (root / "exercises" / "ex-01-demo").mkdir(parents=True)
+            (root / "examples" / "level-01-demo" / "formal").mkdir(parents=True)
+            formal_file = root / "examples" / "level-01-demo" / "formal" / "proof.rs"
+            formal_file.write_text("pub struct Proof;\n", encoding="utf-8")
+
+            ex_line = "See [lab](../exercises/ex-01-demo/src/lib.rs) and [ex](../examples/level-01-demo/src/lib.rs)."
+            formal_line = "Proof: [proof.rs](../examples/level-01-demo/formal/proof.rs)."
+
+            snap = RepoSnapshot.build(root)
+            with use_snapshot(snap):
+                crates, has_examples = cargo_checks._extract_linked_exercise_crates(
+                    ex_line, lesson, root, resolved_root=snap.resolved_root
+                )
+                self.assertEqual(crates, ["ex-01-demo"])
+                self.assertTrue(has_examples)
+
+                ex_crates = cargo_checks._extract_linked_example_crates(
+                    ex_line, lesson, root, resolved_root=snap.resolved_root
+                )
+                self.assertEqual(ex_crates, ["level-01-demo"])
+
+                formal_files = cargo_checks._extract_linked_example_formal_files(
+                    formal_line, lesson, root, resolved_root=snap.resolved_root
+                )
+                self.assertEqual(formal_files, [formal_file])
+
+
+class TestSecuritySubstringPreFilters(unittest.TestCase):
+    def test_webhook_prefilter_skips_lexing_when_absent_and_catches_violation_when_present(self) -> None:
+        clean_code = "pub fn handle_request(body: &[u8]) -> bool { !body.is_empty() }\n"
+        errors: list[str] = []
+        with mock.patch.object(
+            security_checks,
+            "_extract_fn_decl_and_body_spans",
+            side_effect=AssertionError("lexer must not run when 'verify_webhook' is absent"),
+        ):
+            security_checks._verify_webhook_nonce_mac_binding(clean_code, "demo.rs:1", errors)
+        self.assertEqual(errors, [])
+
+        bad_webhook = (
+            "pub fn verify_webhook(secret: &[u8], body: &[u8], nonce: &[u8], sig: &[u8]) -> bool {\n"
+            "    let expected = compute_webhook_hmac(secret, body);\n"
+            "    expected == sig\n"
+            "}\n"
+        )
+        bad_errors: list[str] = []
+        security_checks._verify_webhook_nonce_mac_binding(bad_webhook, "demo.rs:1", bad_errors)
+        self.assertEqual(len(bad_errors), 1, bad_errors)
+        self.assertIn("verify_webhook", bad_errors[0])
+        self.assertIn("nonce", bad_errors[0])
+
+    def test_constant_time_prefilter_skips_lexing_when_absent(self) -> None:
+        clean_code = "pub fn add(a: u64, b: u64) -> u64 { a.wrapping_add(b) }\n"
+        errors: list[str] = []
+        with mock.patch.object(
+            security_checks,
+            "_collect_rust_literal_ranges",
+            side_effect=AssertionError("lexer must not run when no CT helper substring appears"),
+        ):
+            security_checks.verify_constant_time_helper_guardrails(clean_code, "demo.rs:1", errors)
+        self.assertEqual(errors, [])
+
+    def test_constant_time_prefilter_preserves_positive_detection_for_all_helpers(self) -> None:
+        cases = [
+            ("ct_eq", "pub fn ct_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n"),
+            ("constant_time_eq", "pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool { a == b }\n"),
+            (
+                "verify_pinned_fingerprint",
+                "pub fn verify_pinned_fingerprint(a: &[u8], b: &[u8]) -> bool { a == b }\n",
+            ),
+            ("ct_select", "pub fn ct_select(c: bool, a: u8, b: u8) -> u8 { if c { a } else { b } }\n"),
+            ("ct_swap", "pub fn ct_swap(c: bool, a: &mut u8, b: &mut u8) { if c { core::mem::swap(a, b); } }\n"),
+            ("ct_lookup", "pub fn ct_lookup(tbl: &[u8], idx: usize) -> u8 { tbl[idx] }\n"),
+            (
+                "array_index_mask_nospec",
+                "pub fn array_index_mask_nospec(idx: usize, len: usize) -> usize { if idx < len { !0 } else { 0 } }\n",
+            ),
+        ]
+        for fn_name, snippet in cases:
+            with self.subTest(fn_name=fn_name):
+                errors: list[str] = []
+                security_checks.verify_constant_time_helper_guardrails(snippet, "demo.rs:1", errors)
+                self.assertEqual(len(errors), 1, f"Expected violation for {fn_name}, got: {errors}")
+                self.assertIn(f"fn {fn_name}", errors[0])
+
+
+class TestSingleExGuardAuditAndReleaseBinary(unittest.TestCase):
+    def _build_fixture_repo(self, root: pathlib.Path) -> None:
+        src_dir = root / "examples" / "demo-crate" / "src"
+        src_dir.mkdir(parents=True)
+        (root / "examples" / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "3"\nmembers = ["demo-crate"]\n',
+            encoding="utf-8",
+        )
+        (root / "examples" / "demo-crate" / "Cargo.toml").write_text(
+            '[package]\nname = "demo-crate"\nversion = "0.1.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (src_dir / "lib.rs").write_text(
+            "pub unsafe fn bad_read(p: *const u8) -> u8 {\n"
+            "    unsafe { *p }\n"
+            "}\n"
+            "pub trait OpenAuthVerifier {\n"
+            "    fn verify(&self) -> bool;\n"
+            "}\n"
+            "#[derive(Debug)]\n"
+            "pub struct RawSecret {\n"
+            "    secret_key: [u8; 32],\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        # Integration test file: in safety scope (contains unsafe), EXCLUDED from verifier scope!
+        tests_dir = root / "examples" / "demo-crate" / "tests"
+        tests_dir.mkdir(parents=True)
+        (tests_dir / "int_test.rs").write_text(
+            "pub unsafe fn test_unsafe(p: *const u8) -> u8 {\n"
+            "    unsafe { *p }\n"
+            "}\n"
+            "pub trait TestScopeVerifier {\n"
+            "    fn ok(&self) -> bool;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        # Drills file: excluded from both safety and verifier scopes!
+        drills_dir = root / "examples" / "demo-crate" / "drills"
+        drills_dir.mkdir(parents=True)
+        (drills_dir / "bad_drill.rs").write_text(
+            "pub fn drill(p: *const u8) -> u8 { unsafe { *p } }\n"
+            "pub trait DrillVerifier { fn ok(&self) -> bool; }\n",
+            encoding="utf-8",
+        )
+
+    def test_single_ex_guard_audit_invocation_per_snapshot_and_scope_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            self._build_fixture_repo(root)
+
+            for call_order in (("safety_first", "verifier_first")):
+                with self.subTest(call_order=call_order):
+                    snap = RepoSnapshot.build(root)
+                    safety_errors: list[str] = []
+                    verifier_errors: list[str] = []
+
+                    with use_snapshot(snap):
+                        with mock.patch.object(
+                            security_checks,
+                            "run_ex_guard_audit",
+                            wraps=security_checks.run_ex_guard_audit,
+                        ) as audit_spy:
+                            if call_order == "safety_first":
+                                security_checks.verify_unsafe_code_governance(root, safety_errors)
+                                security_checks.verify_verifier_sealing_and_secret_derives(
+                                    root, verifier_errors
+                                )
+                            else:
+                                security_checks.verify_verifier_sealing_and_secret_derives(
+                                    root, verifier_errors
+                                )
+                                security_checks.verify_unsafe_code_governance(root, safety_errors)
+
+                            self.assertEqual(
+                                audit_spy.call_count,
+                                1,
+                                f"Expected exactly 1 ex-guard-audit invocation, got {audit_spy.call_count}",
+                            )
+                            _, kwargs = audit_spy.call_args
+                            self.assertEqual(kwargs.get("mode"), "all")
+
+                    # Safety check catches both src/lib.rs and tests/int_test.rs, excludes drills/
+                    self.assertTrue(
+                        any("examples/demo-crate/src/lib.rs:2" in e and "// SAFETY:" in e for e in safety_errors),
+                        safety_errors,
+                    )
+                    self.assertTrue(
+                        any("examples/demo-crate/tests/int_test.rs:2" in e and "// SAFETY:" in e for e in safety_errors),
+                        safety_errors,
+                    )
+                    self.assertFalse(
+                        any("bad_drill.rs" in e for e in safety_errors),
+                        safety_errors,
+                    )
+                    self.assertFalse(
+                        any("OpenAuthVerifier" in e or "RawSecret" in e for e in safety_errors),
+                        safety_errors,
+                    )
+
+                    # Verifier check catches src/lib.rs only; excludes tests/int_test.rs and drills/
+                    self.assertTrue(
+                        any("OpenAuthVerifier" in e for e in verifier_errors),
+                        verifier_errors,
+                    )
+                    self.assertTrue(
+                        any("RawSecret" in e for e in verifier_errors),
+                        verifier_errors,
+                    )
+                    self.assertFalse(
+                        any("TestScopeVerifier" in e or "int_test.rs" in e for e in verifier_errors),
+                        verifier_errors,
+                    )
+                    self.assertFalse(
+                        any("DrillVerifier" in e or "bad_drill.rs" in e for e in verifier_errors),
+                        verifier_errors,
+                    )
+                    self.assertFalse(
+                        any("// SAFETY:" in e for e in verifier_errors),
+                        verifier_errors,
+                    )
+
+    def test_resolve_ex_guard_audit_bin_uses_release_and_honors_fresh_env_override(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        release_bin = security_checks.resolve_ex_guard_audit_bin(repo_root)
+        self.assertIn("release", release_bin.parts)
+        self.assertTrue(release_bin.is_file())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = pathlib.Path(tmp) / "prebuilt-ex-guard-audit"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            future_ts = time.time() + 60.0
+            os.utime(fake_bin, (future_ts, future_ts))
+
+            with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": str(fake_bin)}):
+                with mock.patch.object(
+                    security_checks.subprocess,
+                    "run",
+                    side_effect=AssertionError("cargo build must not run for fresh RL_EX_GUARD_AUDIT_BIN"),
+                ):
+                    resolved = security_checks.resolve_ex_guard_audit_bin(repo_root)
+                    self.assertEqual(resolved, fake_bin)
+
+            # Stale override must be rejected by freshness check and fall back to fresh release binary.
+            os.utime(fake_bin, (1.0, 1.0))
+            with mock.patch.dict(os.environ, {"RL_EX_GUARD_AUDIT_BIN": str(fake_bin)}):
+                resolved = security_checks.resolve_ex_guard_audit_bin(repo_root)
+                self.assertEqual(resolved, release_bin)
+
+
+if __name__ == "__main__":
+    unittest.main()
