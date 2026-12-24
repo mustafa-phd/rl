@@ -6087,6 +6087,134 @@ pub struct ConstWrap<T>(*const T);
     assert!(!parsed.struct_field_type_contains_mut_ptr("ConstWrap", "0"));
 }
 
+fn test_require_no_std_use_rename_discard_and_local_bindings() {
+    let contract = DrillContract::new("nostd_sample.rs").require_no_std();
+
+    let valid_nostd = r#"
+#![no_std]
+use core::fmt::{self, Write};
+pub struct Log;
+impl Write for Log {
+    fn write_str(&mut self, _s: &str) -> fmt::Result { Ok(()) }
+}
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use std::string::String;
+    fn helper() -> String { String::new() }
+}
+"#;
+    assert!(
+        contract.verify(valid_nostd).is_ok(),
+        "pure #![no_std] crate (even with #[cfg(test)] std usage) must pass require_no_std"
+    );
+
+    contract.assert_rejects_bypasses(&[
+        (
+            "extern crate std under #![no_std]",
+            "#![no_std]\nextern crate std;\npub fn f() {}",
+        ),
+        (
+            "extern crate std as s under #![no_std]",
+            "#![no_std]\nextern crate std as s;\npub fn f() {}",
+        ),
+        (
+            "extern crate alloc under #![no_std]",
+            "#![no_std]\nextern crate alloc;\npub fn f() {}",
+        ),
+        (
+            "use std::fmt under #![no_std]",
+            "#![no_std]\nuse std::fmt;\npub fn f() { let _ = core::any::type_name::<fmt::Error>(); }",
+        ),
+        (
+            "use alloc::vec::Vec under #![no_std]",
+            "#![no_std]\nuse alloc::vec::Vec;\npub fn f() {}",
+        ),
+        (
+            "std::string::String path under #![no_std]",
+            "#![no_std]\npub fn f() { let _ = std::string::String::new(); }",
+        ),
+        (
+            "alloc::string::String path under #![no_std]",
+            "#![no_std]\npub fn f() { let _ = alloc::string::String::new(); }",
+        ),
+        (
+            "missing #![no_std]",
+            "use core::fmt;\npub fn f() {}",
+        ),
+    ]);
+
+    // UseTree::Rename discard `as _` must not satisfy has_use_path or contains_use_or_path_prefix
+    let discarded_rename = ParsedSource::parse(
+        r#"
+use core::ptr::read_volatile as _;
+use core::fmt as _;
+use core::mem::{self as _};
+"#,
+    )
+    .expect("discarded renames parse");
+    assert!(!discarded_rename.has_use_path(&["core", "ptr", "read_volatile"]));
+    assert!(!discarded_rename.contains_use_or_path_prefix(&["core", "fmt"]));
+    assert!(
+        discarded_rename
+            .use_aliases_for_path(&["core", "fmt"])
+            .is_empty()
+    );
+    assert!(
+        discarded_rename
+            .use_aliases_for_path(&["core", "mem"])
+            .is_empty()
+    );
+
+    // Non-underscore renames, globs, and aliases must still match accurately
+    let valid_imports = ParsedSource::parse(
+        r#"
+use core::ptr as p;
+use core::ptr::*;
+use core::fmt::{self as f, Write as W};
+"#,
+    )
+    .expect("valid renames and globs parse");
+    assert!(valid_imports.has_use_path(&["core", "ptr"]));
+    assert!(valid_imports.has_use_path(&["core", "fmt", "Write"]));
+    assert!(valid_imports.has_use_glob(&["core", "ptr"]));
+    assert!(!valid_imports.has_use_glob(&["core", "fmt"]));
+    assert_eq!(
+        valid_imports.use_aliases_for_path(&["core", "ptr"]),
+        vec!["p".to_string()]
+    );
+    assert_eq!(
+        valid_imports.use_aliases_for_path(&["core", "fmt"]),
+        vec!["f".to_string()]
+    );
+
+    // contains_method_call and has_local_binding
+    let body_src = ParsedSource::parse(
+        r#"
+pub unsafe fn with_closure_shadow(addr: *const u32) -> u32 {
+    let read_volatile = |p: *const u32| unsafe { *p };
+    unsafe { read_volatile(addr) }
+}
+pub unsafe fn with_method_call(addr: *const u32) -> u32 {
+    unsafe { addr.read_volatile() }
+}
+"#,
+    )
+    .expect("body helpers source parses");
+    let shadow_body = body_src
+        .unique_fn_body("body.rs", "with_closure_shadow")
+        .expect("with_closure_shadow");
+    assert!(shadow_body.has_local_binding("read_volatile"));
+    assert!(!shadow_body.has_local_binding("write_volatile"));
+    assert!(!shadow_body.contains_method_call("read_volatile"));
+
+    let method_body = body_src
+        .unique_fn_body("body.rs", "with_method_call")
+        .expect("with_method_call");
+    assert!(!method_body.has_local_binding("read_volatile"));
+    assert!(method_body.contains_method_call("read_volatile"));
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -6127,5 +6255,6 @@ fn main() {
     test_kleene_cfg_and_polarity_cfg_attr_normalization();
     test_unified_visit_taint_shadowing_sealed_reexport_and_cfg_agnostic_safety();
     test_struct_field_type_contains_mut_ptr();
-    println!("ex-guard-kit self-tests: all 39 groups passed.");
+    test_require_no_std_use_rename_discard_and_local_bindings();
+    println!("ex-guard-kit self-tests: all 40 groups passed.");
 }

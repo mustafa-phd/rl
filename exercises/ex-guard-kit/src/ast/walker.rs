@@ -7,9 +7,10 @@ use syn::visit::{self, Visit};
 use syn::{
     Attribute, Block, Expr, ExprArray, ExprBinary, ExprCall, ExprCast, ExprForLoop, ExprIndex,
     ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprRange, ExprRawAddr, ExprReference,
-    ExprRepeat, ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum, ItemFn,
-    ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct, ItemTrait, ItemUse, Lifetime,
-    Local, Macro, Path, Signature, TraitItemFn, Type, TypeArray, TypeParamBound, TypePtr,
+    ExprRepeat, ExprTry, ExprUnsafe, ExprWhile, File, ImplItem, ImplItemFn, ItemEnum,
+    ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemStatic, ItemStruct,
+    ItemTrait, ItemUse, Lifetime, Local, Macro, Path, Signature, TraitItemFn, Type, TypeArray,
+    TypeParamBound, TypePtr,
 };
 
 use super::macros::{
@@ -158,6 +159,7 @@ pub(super) enum AstEvent<'ast> {
     ItemForeignMod(&'ast ItemForeignMod),
     ItemMacro(&'ast ItemMacro),
     ItemStatic,
+    ItemExternCrate(&'ast ItemExternCrate),
     ItemUse(&'ast ItemUse),
     Ident(&'ast proc_macro2::Ident),
     Path(&'ast Path),
@@ -440,6 +442,13 @@ where
             return;
         }
         visit::visit_item_static(self, node);
+    }
+
+    fn visit_item_extern_crate(&mut self, node: &'ast ItemExternCrate) {
+        if self.matched || self.check(AstEvent::ItemExternCrate(node)) {
+            return;
+        }
+        visit::visit_item_extern_crate(self, node);
     }
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {

@@ -85,6 +85,17 @@ impl<const N: usize> FixedBuf<N> {
     pub fn clear(&mut self) {
         // ثابت مكسور عمدًا: لا يفرّغ المخزن!
     }
+
+    /// فرّغ المخزن مع تصفير كامل مصفوفة التخزين الخلفية `[u8; N]` (بما في ذلك أي ذيل قديم بعد [`clear`](Self::clear))
+    /// قبل إعادة ضبط الطول إلى الصفر.
+    ///
+    /// **تنبيه أمني (DSE):** لأن وحدة `fixed_buf` تُترجم تحت `#[forbid(unsafe_code)]`، فإن `self.data.fill(0)`
+    /// عملية كتابة غير متطايرة (`non-volatile`) ولا تضمن منع **حذف المخازن الميتة (`Dead Store Elimination`)**
+    /// من قِبل محسّن LLVM (مثلًا قبل إسقاط القيمة مباشرةً). لمسح الأسرار التشفيرية في الإنتاج استخدم حزمة
+    /// `zeroize` أو `core::ptr::write_volatile` مع `core::sync::atomic::compiler_fence`.
+    pub fn clear_zeroize(&mut self) {
+        todo!("صفّر كامل مصفوفة التخزين الخلفية `self.data` ثم أعد ضبط `self.len` إلى الصفر")
+    }
 }
 
 impl<const N: usize> Default for FixedBuf<N> {
@@ -164,6 +175,16 @@ impl<const N: usize> FixedStr<N> {
     /// يفرّغ المخزن لإعادة استخدامه دون إعادة تخصيص.
     pub fn clear(&mut self) {
         self.buf.clear();
+    }
+
+    /// فرّغ المخزن مع تصفير كامل مصفوفة التخزين الخلفية `[u8; N]` (بما في ذلك أي ذيل قديم بعد [`clear`](Self::clear))
+    /// قبل إعادة ضبط الطول إلى الصفر.
+    ///
+    /// **تنبيه أمني (DSE):** لأن وحدة `fixed_buf` تُترجم تحت `#[forbid(unsafe_code)]`، فإن التفويض إلى
+    /// [`FixedBuf::clear_zeroize`] يستخدم كتابة غير متطايرة (`.fill(0)`) وليست محصّنة ضد **حذف المخازن الميتة
+    /// (`Dead Store Elimination`)** من قِبل LLVM دون `zeroize` أو `core::ptr::write_volatile` مع `compiler_fence`.
+    pub fn clear_zeroize(&mut self) {
+        todo!("فوّض التفريغ والتصفير إلى `self.buf.clear_zeroize()`")
     }
 
     /// أضف سلسلة UTF-8 بالكامل أو ارفضها بـ `Err(BufFull)` دون كتابة جزئية.
@@ -325,6 +346,18 @@ mod tests {
         assert!(write!(&mut zero, "x").is_err());
         assert!(write!(&mut zero, "").is_ok());
         assert_eq!(zero.try_as_str(), Ok(""));
+        zero.clear_zeroize();
+        assert!(zero.is_empty());
+
+        // clear_zeroize يصفّر كامل مصفوفة التخزين [u8; N] بما في ذلك الذيل القديم بعد clear() وكتابة أقصر
+        let mut zeroized = FixedBuf::<8>::new();
+        assert_eq!(zeroized.push_slice(b"SECRET99"), Ok(()));
+        zeroized.clear();
+        assert_eq!(zeroized.push_slice(b"ok"), Ok(()));
+        zeroized.clear_zeroize();
+        assert!(zeroized.is_empty());
+        assert_eq!(zeroized, FixedBuf::<8>::new());
+        assert_eq!(zeroized.data, [0; 8]);
     }
 
     #[test]
@@ -384,5 +417,17 @@ mod tests {
         assert!(write!(&mut zero, "x").is_err());
         assert!(write!(&mut zero, "").is_ok());
         assert_eq!(zero.as_str(), "");
+        zero.clear_zeroize();
+        assert!(zero.is_empty());
+
+        // clear_zeroize يصفّر كامل مصفوفة التخزين [u8; N] بما في ذلك الذيل القديم بعد clear() وكتابة أقصر
+        let mut zeroized = FixedStr::<8>::new();
+        assert_eq!(zeroized.push_str("SECRET99"), Ok(()));
+        zeroized.clear();
+        assert_eq!(zeroized.push_str("ok"), Ok(()));
+        zeroized.clear_zeroize();
+        assert!(zeroized.is_empty());
+        assert_eq!(zeroized, FixedStr::<8>::new());
+        assert_eq!(zeroized.buf.data, [0; 8]);
     }
 }

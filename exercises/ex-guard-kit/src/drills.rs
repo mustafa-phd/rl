@@ -193,8 +193,7 @@ impl DrillSuite {
     /// يضيف قائمة تدريبات ثنائية قياسية.
     ///
     /// **مهمل (`Deprecated`):** استخدم [`DrillSuite::add_lib_with_driver_contract`] لعزل السائق الخارجي
-    /// ومنع التلاعب بتأكيدات `fn main()`. يُحتفظ بهذه الدالة مؤقتًا فقط من أجل `ex-10-nostd-mmio`
-    /// واختبارات الحزمة الذاتية تحت `-D warnings` حتى استكمال هجرة المستوى 10.
+    /// ومنع التلاعب بتأكيدات `fn main()`.
     pub fn binary_drills(mut self, file_names: &[&'static str]) -> Self {
         for &file_name in file_names {
             self.specs.push(DrillSpec {

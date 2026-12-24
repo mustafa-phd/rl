@@ -60,6 +60,7 @@ pub const IPPROTO_DSTOPTS: u8 = 60;
 pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 
 /// أخطاء التحليل الصارم لحزمة شبكة (تُترجم جميعها إلى `XdpAction::Drop` بسياسة Fail-Closed).
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParseError {
     /// ترويسة Ethernet أقصر من 14 بايت.
@@ -86,6 +87,8 @@ pub enum ParseError {
     FragmentedIpv6,
     /// ترويسة امتداد IPv6 معتمة (`ESP = 50` أو `AH = 51`) لا يمكن فحص منافذ L4 خلفها.
     OpaqueIpv6Ext,
+    /// بروتوكول IPsec معتم (`ESP = 50` أو `AH = 51`) فوق IPv4 لا يمكن فحص منافذ L4 خلفه.
+    OpaqueIpsec,
     /// ترويسة TCP/UDP مبتورة قبل إكمال منفذَي المصدر والوجهة (4 بايت).
     TruncatedL4,
 }
@@ -194,6 +197,9 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
     }
 
     let proto = hdr[9];
+    if proto == IPPROTO_ESP || proto == IPPROTO_AH {
+        return Err(ParseError::OpaqueIpsec);
+    }
     let src = [hdr[12], hdr[13], hdr[14], hdr[15]];
     let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
     let l4_ports = parse_l4_ports(pkt, l4_offset, proto)?;
@@ -311,6 +317,7 @@ fn parse_l4_ports(
 /// مرشّح حزم `XDP` صفري الاعتماديات بسياسة Fail-Closed للترويسات المبتورة/المشوّهة وتجاوز الامتدادات.
 ///
 /// - يُسقط أي إطار مبتور أو مشوّه أو يتجاوز وسمَي VLAN (`XdpAction::Drop`).
+/// - يُسقِط Fail-Closed حزم IPv4 المعتمة بترويسات IPsec (`IPPROTO_ESP = 50` أو `IPPROTO_AH = 51`).
 /// - يتتبّع ترويسات امتداد IPv6 (`Hop-by-Hop` و`Routing` و`Destination Options` والشظية الأولية `Fragment`)
 ///   بحلقة محدودة السقف (`MAX_IPV6_EXT_HEADERS = 4`)، ويُسقِط Fail-Closed الشظايا غير الأولية (`frag_offset != 0`)
 ///   وترويسات `ESP` (`50`) و`AH` (`51`) المعتمة والسلاسل التي تتجاوز السقف.
@@ -1003,5 +1010,32 @@ mod tests {
             xdp_filter_packet(&pkt_trunc_frag[..ETH_HLEN + IPV6_HLEN + 4]),
             XdpAction::Drop
         );
+    }
+
+    #[test]
+    fn ipv4_fails_closed_on_opaque_esp_and_ah_ipsec() {
+        for opaque in [IPPROTO_ESP, IPPROTO_AH] {
+            let (direct, len_d) = build_ipv4_frame(&[], 5, opaque, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&direct[..len_d]),
+                Err(ParseError::OpaqueIpsec)
+            );
+            assert_eq!(xdp_filter_packet(&direct[..len_d]), XdpAction::Drop);
+
+            let (with_opts, len_o) = build_ipv4_frame(&[], 6, opaque, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&with_opts[..len_o]),
+                Err(ParseError::OpaqueIpsec)
+            );
+            assert_eq!(xdp_filter_packet(&with_opts[..len_o]), XdpAction::Drop);
+
+            let (vlan_tagged, len_v) =
+                build_ipv4_frame(&[(ETH_P_8021Q, 100)], 5, opaque, 50000, 443);
+            assert_eq!(
+                parse_xdp_packet(&vlan_tagged[..len_v]),
+                Err(ParseError::OpaqueIpsec)
+            );
+            assert_eq!(xdp_filter_packet(&vlan_tagged[..len_v]), XdpAction::Drop);
+        }
     }
 }

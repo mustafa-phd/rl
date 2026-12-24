@@ -1263,6 +1263,52 @@ impl ParsedSource {
         })
     }
 
+    /// يتحقق من وجود تصريح `extern crate <crate_name>` (بما في ذلك `extern crate <crate_name> as ...;`)
+    /// في شيفرة الإنتاج.
+    pub fn has_extern_crate(&self, crate_name: &str) -> bool {
+        any_in_file(
+            &self.file,
+            |ev| matches!(ev, AstEvent::ItemExternCrate(node) if node.ident == crate_name),
+        )
+    }
+
+    /// يتحقق من وجود استيراد شامل `use <prefix>::*;` (بما في ذلك داخل مجموعات `use` المتداخلة).
+    pub fn has_use_glob(&self, prefix: &[&str]) -> bool {
+        if prefix.is_empty() {
+            return false;
+        }
+        any_in_file(&self.file, |ev| {
+            let AstEvent::ItemUse(node) = ev else {
+                return false;
+            };
+            let mut current = Vec::new();
+            walk_use_tree_glob(&node.tree, prefix, &mut current)
+        })
+    }
+
+    /// يعيد جميع الأسماء المحلية المرتبطة بالمسار `target_path` عبر جمل `use`
+    /// (مثل `"ptr"` عند `use core::ptr;` أو `"p"` عند `use core::ptr as p;` أو `use core::ptr::{self as p};`)
+    /// مع تجاهل إعادة التسمية المهملة `as _`.
+    pub fn use_aliases_for_path(&self, target_path: &[&str]) -> Vec<String> {
+        if target_path.is_empty() {
+            return Vec::new();
+        }
+        let mut aliases = Vec::new();
+        let _ = any_in_file(&self.file, |ev| {
+            if let AstEvent::ItemUse(node) = ev {
+                let mut current = Vec::new();
+                collect_use_tree_aliases_for_path(
+                    &node.tree,
+                    target_path,
+                    &mut current,
+                    &mut aliases,
+                );
+            }
+            false
+        });
+        aliases
+    }
+
     /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي باسم `callee`.
     pub fn contains_call(&self, callee: &str) -> bool {
         self.count_calls(callee) > 0
@@ -1674,6 +1720,26 @@ impl<'a> FnBody<'a> {
     /// أو أسلوب (`.callee(...)`) داخل جسم الدالة، متجاهلًا جميع السلاسل النصية والتعليقات.
     pub fn contains_method_or_path_call(&self, callee: &str) -> bool {
         self.count_calls(callee) > 0
+    }
+
+    /// يتحقق من وجود استدعاء أسلوب حقيقي (`.method_name(...)`) داخل جسم الدالة.
+    pub fn contains_method_call(&self, method_name: &str) -> bool {
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::ExprMethodCall(mc) if mc.method == method_name),
+        )
+    }
+
+    /// يتحقق من وجود ربط متغير أو معامل محلي بالاسم `name` داخل الدالة
+    /// (مثل `let read_volatile = |...| ...;` أو معامل دالة باسم `read_volatile`).
+    pub fn has_local_binding(&self, name: &str) -> bool {
+        if self.param_names().iter().any(|p| p == name) {
+            return true;
+        }
+        any_in_block(
+            self.block,
+            |ev| matches!(ev, AstEvent::Local(local) if pat_binds_ident(&local.pat, name)),
+        )
     }
 
     /// يحسب عدد استدعاءات دالة أو أسلوب داخل جسم الدالة.
@@ -2894,6 +2960,9 @@ fn walk_use_tree_prefix<'ast>(
             }
         }
         UseTree::Rename(r) => {
+            if r.rename == "_" {
+                return false;
+            }
             if r.ident == "self" {
                 matches_prefix(current)
             } else {
@@ -2904,6 +2973,126 @@ fn walk_use_tree_prefix<'ast>(
             }
         }
         UseTree::Glob(_) => matches_prefix(current),
+    }
+}
+
+fn walk_use_tree_glob<'ast>(
+    tree: &'ast UseTree,
+    prefix: &[&str],
+    current: &mut Vec<&'ast proc_macro2::Ident>,
+) -> bool {
+    match tree {
+        UseTree::Path(p) => {
+            current.push(&p.ident);
+            let found = walk_use_tree_glob(&p.tree, prefix, current);
+            current.pop();
+            found
+        }
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .any(|item| walk_use_tree_glob(item, prefix, current)),
+        UseTree::Glob(_) => {
+            current.len() == prefix.len()
+                && current
+                    .iter()
+                    .zip(prefix.iter())
+                    .all(|(ident, expected)| *ident == expected)
+        }
+        UseTree::Name(_) | UseTree::Rename(_) => false,
+    }
+}
+
+fn collect_use_tree_aliases_for_path<'ast>(
+    tree: &'ast UseTree,
+    target_path: &[&str],
+    current: &mut Vec<&'ast proc_macro2::Ident>,
+    out: &mut Vec<String>,
+) {
+    let matches_exact = |segs: &[&proc_macro2::Ident]| {
+        segs.len() == target_path.len()
+            && segs
+                .iter()
+                .zip(target_path.iter())
+                .all(|(ident, expected)| *ident == expected)
+    };
+
+    match tree {
+        UseTree::Path(p) => {
+            current.push(&p.ident);
+            collect_use_tree_aliases_for_path(&p.tree, target_path, current, out);
+            current.pop();
+        }
+        UseTree::Group(g) => {
+            for item in &g.items {
+                collect_use_tree_aliases_for_path(item, target_path, current, out);
+            }
+        }
+        UseTree::Name(n) => {
+            if n.ident == "self" {
+                if matches_exact(current)
+                    && let Some(last) = current.last()
+                {
+                    let name = last.to_string();
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            } else {
+                current.push(&n.ident);
+                if matches_exact(current) {
+                    let name = n.ident.to_string();
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+                current.pop();
+            }
+        }
+        UseTree::Rename(r) => {
+            if r.rename == "_" {
+                return;
+            }
+            if r.ident == "self" {
+                if matches_exact(current) {
+                    let alias = r.rename.to_string();
+                    if !out.contains(&alias) {
+                        out.push(alias);
+                    }
+                }
+            } else {
+                current.push(&r.ident);
+                if matches_exact(current) {
+                    let alias = r.rename.to_string();
+                    if !out.contains(&alias) {
+                        out.push(alias);
+                    }
+                }
+                current.pop();
+            }
+        }
+        UseTree::Glob(_) => {}
+    }
+}
+
+fn pat_binds_ident(pat: &Pat, name: &str) -> bool {
+    match pat {
+        Pat::Ident(pi) => {
+            pi.ident == name
+                || pi
+                    .subpat
+                    .as_ref()
+                    .is_some_and(|(_, sub)| pat_binds_ident(sub, name))
+        }
+        Pat::Tuple(pt) => pt.elems.iter().any(|p| pat_binds_ident(p, name)),
+        Pat::TupleStruct(pts) => pts.elems.iter().any(|p| pat_binds_ident(p, name)),
+        Pat::Struct(ps) => ps.fields.iter().any(|f| pat_binds_ident(&f.pat, name)),
+        Pat::Slice(ps) => ps.elems.iter().any(|p| pat_binds_ident(p, name)),
+        Pat::Reference(pr) => pat_binds_ident(&pr.pat, name),
+        Pat::Type(pt) => pat_binds_ident(&pt.pat, name),
+        Pat::Paren(pp) => pat_binds_ident(&pp.pat, name),
+        Pat::Or(po) => po.cases.iter().any(|p| pat_binds_ident(p, name)),
+        _ => false,
     }
 }
 
