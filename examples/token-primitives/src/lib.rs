@@ -120,8 +120,15 @@ pub trait KeyDomain: sealed::SealedKeyDomain {
     const DEBUG_NAME: &'static str;
 }
 
-/// نطاق مفاتيح توقيع `JWT HS256`.
-pub struct Hs256Domain;
+/// نطاق مفاتيح توقيع `JWT HS256` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use token_primitives::Hs256Domain;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = Hs256Domain(());
+/// ```
+pub struct Hs256Domain(());
 
 impl sealed::SealedKeyDomain for Hs256Domain {}
 
@@ -129,8 +136,15 @@ impl KeyDomain for Hs256Domain {
     const DEBUG_NAME: &'static str = "Hs256Key";
 }
 
-/// نطاق مفاتيح تشفير `PASETO v4.local`.
-pub struct PasetoLocalDomain;
+/// نطاق مفاتيح تشفير `PASETO v4.local` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use token_primitives::PasetoLocalDomain;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = PasetoLocalDomain(());
+/// ```
+pub struct PasetoLocalDomain(());
 
 impl sealed::SealedKeyDomain for PasetoLocalDomain {}
 
@@ -138,8 +152,15 @@ impl KeyDomain for PasetoLocalDomain {
     const DEBUG_NAME: &'static str = "PasetoLocalKey";
 }
 
-/// نطاق مفاتيح فلفل `HMAC-SHA256` لمفاتيح API.
-pub struct ApiKeyPepperDomain;
+/// نطاق مفاتيح فلفل `HMAC-SHA256` لمفاتيح API (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use token_primitives::ApiKeyPepperDomain;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = ApiKeyPepperDomain(());
+/// ```
+pub struct ApiKeyPepperDomain(());
 
 impl sealed::SealedKeyDomain for ApiKeyPepperDomain {}
 
@@ -985,6 +1006,13 @@ mod tests {
             pae_encode(&[b"ab", b"c"]).unwrap(),
             pae_encode(&[b"a", b"bc"]).unwrap()
         );
+    }
+
+    #[test]
+    fn key_domain_markers_are_zero_sized() {
+        assert_eq!(core::mem::size_of::<Hs256Domain>(), 0);
+        assert_eq!(core::mem::size_of::<PasetoLocalDomain>(), 0);
+        assert_eq!(core::mem::size_of::<ApiKeyPepperDomain>(), 0);
     }
 
     #[test]

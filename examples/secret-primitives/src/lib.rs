@@ -481,8 +481,15 @@ pub trait NonceDomain: sealed::SealedNonceDomain {
     const DEBUG_NAME: &'static str;
 }
 
-/// نطاق قيم الـ `Nonce` بطول 96-bit (`12` بايت) لتشفير `AES-256-GCM`.
-pub struct AesGcmNonceDomain;
+/// نطاق قيم الـ `Nonce` بطول 96-bit (`12` بايت) لتشفير `AES-256-GCM` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use secret_primitives::AesGcmNonceDomain;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = AesGcmNonceDomain(());
+/// ```
+pub struct AesGcmNonceDomain(());
 
 impl sealed::SealedNonceDomain for AesGcmNonceDomain {}
 
@@ -492,8 +499,15 @@ impl NonceDomain for AesGcmNonceDomain {
     const DEBUG_NAME: &'static str = "AesGcmNonce";
 }
 
-/// نطاق قيم الـ `Nonce` بطول 256-bit (`32` بايت) لرموز `PASETO v4.local`.
-pub struct PasetoLocalNonceDomain;
+/// نطاق قيم الـ `Nonce` بطول 256-bit (`32` بايت) لرموز `PASETO v4.local` (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use secret_primitives::PasetoLocalNonceDomain;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = PasetoLocalNonceDomain(());
+/// ```
+pub struct PasetoLocalNonceDomain(());
 
 impl sealed::SealedNonceDomain for PasetoLocalNonceDomain {}
 
@@ -503,8 +517,15 @@ impl NonceDomain for PasetoLocalNonceDomain {
     const DEBUG_NAME: &'static str = "PasetoLocalNonce";
 }
 
-/// نطاق قيم الـ `Nonce` بطول 128-bit (`16` بايت) لرموز `CSRF` الموقَّعة.
-pub struct CsrfNonceDomain;
+/// نطاق قيم الـ `Nonce` بطول 128-bit (`16` بايت) لرموز `CSRF` الموقَّعة (علامة صفرية الحجم غير قابلة للإنشاء خارجيًا).
+///
+/// ```compile_fail,E0423
+/// use secret_primitives::CsrfNonceDomain;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = CsrfNonceDomain(());
+/// ```
+pub struct CsrfNonceDomain(());
 
 impl sealed::SealedNonceDomain for CsrfNonceDomain {}
 
@@ -1024,6 +1045,9 @@ mod tests {
         assert_eq!(AesGcmNonceDomain::LEN, 12);
         assert_eq!(PasetoLocalNonceDomain::LEN, 32);
         assert_eq!(CsrfNonceDomain::LEN, 16);
+        assert_eq!(core::mem::size_of::<AesGcmNonceDomain>(), 0);
+        assert_eq!(core::mem::size_of::<PasetoLocalNonceDomain>(), 0);
+        assert_eq!(core::mem::size_of::<CsrfNonceDomain>(), 0);
 
         let mut aes_a = AesGcmOutboundNonce::from_bytes([0x42u8; 12]);
         let aes_b = AesGcmOutboundNonce::try_from_writer::<&str>(|out| {

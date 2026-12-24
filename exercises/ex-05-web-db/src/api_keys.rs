@@ -138,11 +138,42 @@ impl PartialEq for ApiKeyRecord {
 impl Eq for ApiKeyRecord {}
 
 /// هوية العميل بعد نجاح التحقق من مفتاح API.
+///
+/// الحقول الداخلية خاصة لمنع تزوير [`VerifiedApiKey`] خارج [`ApiKeyStore::verify`]:
+///
+/// ```compile_fail,E0451
+/// use std::collections::HashSet;
+/// use ex_05_web_db::api_keys::VerifiedApiKey;
+///
+/// // ❌ خطأ ترجمة E0451: الحقول الخاصة تمنع تزوير VerifiedApiKey خارج ApiKeyStore::verify
+/// let _forged = VerifiedApiKey {
+///     key_id: String::from("k-01"),
+///     owner_id: String::from("admin"),
+///     scopes: HashSet::new(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedApiKey {
-    pub key_id: String,
-    pub owner_id: String,
-    pub scopes: HashSet<String>,
+    key_id: String,
+    owner_id: String,
+    scopes: HashSet<String>,
+}
+
+impl VerifiedApiKey {
+    /// يعيد معرّف المفتاح الموثَّق (`key_id`).
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    /// يعيد معرّف مالك المفتاح الموثَّق (`owner_id`).
+    pub fn owner_id(&self) -> &str {
+        &self.owner_id
+    }
+
+    /// يعيد مجموعة النطاقات الممنوحة للمفتاح الموثَّق.
+    pub fn scopes(&self) -> &HashSet<String> {
+        &self.scopes
+    }
 }
 
 /// مخزن مفاتيح API يدعم التحقق **MAC-first** بزمن ثابت وتدوير المفاتيح بلا توقف.
@@ -352,8 +383,8 @@ mod tests {
 
         // 1) نجاح بنطاق مسموح
         let verified = store.verify(&key, "invoices:read", 1_000).unwrap();
-        assert_eq!(verified.owner_id, "svc-billing");
-        assert_eq!(verified.key_id, "k-01");
+        assert_eq!(verified.owner_id(), "svc-billing");
+        assert_eq!(verified.key_id(), "k-01");
 
         // 2) MAC-first: غياب key_id أو تبديل env_prefix أو سرّ مزوّر (حتى بعد انتهاء الصلاحية/نطاق خاطئ)
         // يعيد نفس الخطأ المعتم InvalidKey دون كشف الحالة!

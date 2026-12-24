@@ -202,11 +202,43 @@ pub struct ApiKeyRecord {
 }
 
 /// هوية العميل المستعارة بعد نجاح التحقق من مفتاح API دون نسخ في المسار الساخن.
+///
+/// الحقول الداخلية خاصة لمنع تزوير [`VerifiedApiKey`] خارج [`ApiKeyStore::verify`]:
+///
+/// ```compile_fail,E0451
+/// use std::collections::HashSet;
+/// use level_05_web_db::api_keys::VerifiedApiKey;
+///
+/// let scopes = HashSet::new();
+/// // ❌ خطأ ترجمة E0451: الحقول الخاصة تمنع تزوير VerifiedApiKey خارج ApiKeyStore::verify
+/// let _forged = VerifiedApiKey {
+///     key_id: "k01",
+///     owner_id: "admin",
+///     scopes: &scopes,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedApiKey<'a> {
-    pub key_id: &'a str,
-    pub owner_id: &'a str,
-    pub scopes: &'a HashSet<String>,
+    key_id: &'a str,
+    owner_id: &'a str,
+    scopes: &'a HashSet<String>,
+}
+
+impl<'a> VerifiedApiKey<'a> {
+    /// يعيد معرّف المفتاح الموثَّق (`key_id`) باستعارة صفرية النسخ.
+    pub const fn key_id(&self) -> &'a str {
+        self.key_id
+    }
+
+    /// يعيد معرّف مالك المفتاح الموثَّق (`owner_id`) باستعارة صفرية النسخ.
+    pub const fn owner_id(&self) -> &'a str {
+        self.owner_id
+    }
+
+    /// يعيد مجموعة النطاقات الممنوحة للمفتاح الموثَّق باستعارة صفرية النسخ.
+    pub const fn scopes(&self) -> &'a HashSet<String> {
+        self.scopes
+    }
 }
 
 /// مخزن مفاتيح API يدعم البحث بـ `O(1)` عبر `key_id`، التحقق ثابت الزمن، وتدوير المفاتيح بلا توقف.
@@ -432,8 +464,9 @@ mod tests {
         let verified = store
             .verify(key_v1.expose_once(), "invoices:read", 1000)
             .unwrap();
-        assert_eq!(verified.owner_id, "svc-billing");
-        assert_eq!(verified.key_id, "k01");
+        assert_eq!(verified.owner_id(), "svc-billing");
+        assert_eq!(verified.key_id(), "k01");
+        assert!(verified.scopes().contains("invoices:read"));
 
         // 2) رفض نطاق غير ممنوح (أقل صلاحية)
         assert_eq!(
@@ -645,7 +678,7 @@ mod tests {
             ApiKeyError::DuplicateKeyId
         );
         let verified = store.verify(key_v1.expose_once(), "read", 100).unwrap();
-        assert_eq!(verified.owner_id, "owner-a");
+        assert_eq!(verified.owner_id(), "owner-a");
 
         // رفض ':' و '_' و key_id الفارغ
         for bad_id in ["", "k:01", "k_01", "k 01"] {

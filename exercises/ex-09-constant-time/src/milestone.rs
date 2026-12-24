@@ -52,13 +52,55 @@ pub struct GatewayPolicy<'a> {
 }
 
 /// نتيجة التحقق الناجح للبوابة (تستعير الحقول وحمولة الأمر صفرية النسخ من الحزمة الواردة).
+///
+/// الحقول الداخلية خاصة لمنع تزوير [`VerifiedGatewayRequest`] خارج [`verify_gateway_packet`]:
+///
+/// ```compile_fail,E0451
+/// use ex_09_constant_time::milestone::VerifiedGatewayRequest;
+///
+/// // ❌ خطأ ترجمة E0451: الحقول الخاصة تمنع تزوير VerifiedGatewayRequest خارج verify_gateway_packet
+/// let _forged = VerifiedGatewayRequest {
+///     flags: 0,
+///     kid: "forged-kid",
+///     issuer: "https://evil.example",
+///     command_payload: b"cmd",
+///     hybrid_transcript_len: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VerifiedGatewayRequest<'a> {
-    pub flags: u8,
-    pub kid: &'a str,
-    pub issuer: &'a str,
-    pub command_payload: &'a [u8],
-    pub hybrid_transcript_len: usize,
+    flags: u8,
+    kid: &'a str,
+    issuer: &'a str,
+    command_payload: &'a [u8],
+    hybrid_transcript_len: usize,
+}
+
+impl<'a> VerifiedGatewayRequest<'a> {
+    /// يعيد بايت الأعلام (`flags`) من ترويسة الإطار الثنائي الموثَّق.
+    pub const fn flags(&self) -> u8 {
+        self.flags
+    }
+
+    /// يعيد معرّف المفتاح (`kid`) باستعارة صفرية النسخ من الحزمة الواردة.
+    pub const fn kid(&self) -> &'a str {
+        self.kid
+    }
+
+    /// يعيد المُصدِر (`issuer`) باستعارة صفرية النسخ من الحزمة الواردة.
+    pub const fn issuer(&self) -> &'a str {
+        self.issuer
+    }
+
+    /// يعيد حمولة الأمر (`command_payload`) باستعارة صفرية النسخ من الحزمة الواردة.
+    pub const fn command_payload(&self) -> &'a [u8] {
+        self.command_payload
+    }
+
+    /// يعيد طول سجل الربط الهجين `PQC` بالبايتات.
+    pub const fn hybrid_transcript_len(&self) -> usize {
+        self.hybrid_transcript_len
+    }
 }
 
 /// أخطاء بوابة التحقق المحصَّنة (مهيكلة بالكامل بلا `panic!`).
@@ -333,12 +375,12 @@ mod tests {
 
         let verified =
             verify_gateway_packet(&wire, &hybrid, &policy).expect("valid gateway packet must pass");
-        assert_eq!(verified.flags, 0x05);
-        assert_eq!(verified.kid, "gw-key-2026.v1");
-        assert_eq!(verified.issuer, "https://idp.internal");
-        assert_eq!(verified.command_payload, b"rotate-session-key");
+        assert_eq!(verified.flags(), 0x05);
+        assert_eq!(verified.kid(), "gw-key-2026.v1");
+        assert_eq!(verified.issuer(), "https://idp.internal");
+        assert_eq!(verified.command_payload(), b"rotate-session-key");
         assert_eq!(
-            verified.hybrid_transcript_len,
+            verified.hybrid_transcript_len(),
             2 + hybrid.suite_label.len() + 64 + 4 + ct.len()
         );
     }
