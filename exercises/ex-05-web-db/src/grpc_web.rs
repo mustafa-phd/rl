@@ -227,17 +227,19 @@ mod tests {
         }
 
         // 3) رفض إطار بيانات بعد التذييلات أو تذييل مكرر عند الترميز وفك الترميز
-        let data = GrpcWebFrame::Data(vec![0x01, 0x02]);
-        let trailers = GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]);
+        let data_frame = || GrpcWebFrame::Data(vec![0x01, 0x02]);
+        let trailers_frame = || GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]);
         assert_eq!(
-            encode_grpc_web_frames(&[trailers.clone(), data.clone()]),
+            encode_grpc_web_frames(&[trailers_frame(), data_frame()]),
             Err(GrpcWebError::FrameAfterTrailers)
         );
         assert_eq!(
-            encode_grpc_web_frames(&[trailers.clone(), trailers.clone()]),
+            encode_grpc_web_frames(&[trailers_frame(), trailers_frame()]),
             Err(GrpcWebError::DuplicateTrailers)
         );
 
+        let data = data_frame();
+        let trailers = trailers_frame();
         let mut wire_after = encode_grpc_web_frames(std::slice::from_ref(&trailers)).unwrap();
         wire_after.extend_from_slice(&encode_grpc_web_frames(std::slice::from_ref(&data)).unwrap());
         assert_eq!(
@@ -328,7 +330,7 @@ mod tests {
         );
         assert!(GrpcWebContentType::parse("application/json").is_err());
 
-        let good_cors = GrpcWebCorsPolicy {
+        let valid_cors = || GrpcWebCorsPolicy {
             allow_origin: "https://app.example.com".into(),
             allow_credentials: true,
             allow_methods: vec!["post".into(), "OPTIONS".into()],
@@ -344,11 +346,11 @@ mod tests {
                 "grpc-status-details-bin".into(),
             ],
         };
-        assert_eq!(validate_grpc_web_cors(&good_cors), Ok(()));
+        assert_eq!(validate_grpc_web_cors(&valid_cors()), Ok(()));
 
         let missing_post = GrpcWebCorsPolicy {
             allow_methods: vec!["GET".into(), "OPTIONS".into()],
-            ..good_cors.clone()
+            ..valid_cors()
         };
         assert_eq!(
             validate_grpc_web_cors(&missing_post),
@@ -357,7 +359,7 @@ mod tests {
 
         let missing_x_grpc_web = GrpcWebCorsPolicy {
             allow_headers: vec!["content-type".into()],
-            ..good_cors.clone()
+            ..valid_cors()
         };
         assert_eq!(
             validate_grpc_web_cors(&missing_x_grpc_web),
@@ -366,7 +368,7 @@ mod tests {
 
         let missing_content_type = GrpcWebCorsPolicy {
             allow_headers: vec!["x-grpc-web".into()],
-            ..good_cors.clone()
+            ..valid_cors()
         };
         assert_eq!(
             validate_grpc_web_cors(&missing_content_type),
@@ -375,7 +377,7 @@ mod tests {
 
         let wildcard_headers_creds = GrpcWebCorsPolicy {
             allow_headers: vec!["*".into(), "x-grpc-web".into(), "content-type".into()],
-            ..good_cors.clone()
+            ..valid_cors()
         };
         assert_eq!(
             validate_grpc_web_cors(&wildcard_headers_creds),
@@ -384,7 +386,7 @@ mod tests {
 
         let missing_status = GrpcWebCorsPolicy {
             expose_headers: vec!["grpc-message".into()],
-            ..good_cors.clone()
+            ..valid_cors()
         };
         assert_eq!(
             validate_grpc_web_cors(&missing_status),
@@ -393,7 +395,7 @@ mod tests {
 
         let wildcard_creds = GrpcWebCorsPolicy {
             allow_origin: "*".into(),
-            ..good_cors
+            ..valid_cors()
         };
         assert_eq!(
             validate_grpc_web_cors(&wildcard_creds),

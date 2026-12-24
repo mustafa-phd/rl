@@ -306,22 +306,32 @@ mod tests {
         let (mut gw, api_key) = build_gateway();
         gw.revocations_mut().revoke_until("jti-revoked", 2_000);
 
-        // 1) رفض رمز حامل ملغًى قبل لمس التكافؤ أو قاعدة البيانات
-        let revoked_req = GatewayRequest {
+        let base_req = |auth: GatewayAuth, payload: GatewayPayload| GatewayRequest {
             tenant_id: "tenant-a".into(),
             idempotency_key: "idem-auth-1".into(),
             method: "POST".into(),
             path: "/graphql".into(),
-            auth: GatewayAuth::BearerToken {
-                subject: "alice".into(),
-                jti: "jti-revoked".into(),
-            },
-            payload: GatewayPayload::Graphql {
-                roots: vec![SelectionNode::field("createOrder", 5)],
-            },
+            auth,
+            payload,
             writes: vec![("ord:1".into(), "pending".into())],
             now_unix: 1_500,
         };
+        let api_auth = |scope: &str| GatewayAuth::ApiKey {
+            raw_key: api_key.as_str().into(),
+            required_scope: scope.into(),
+        };
+        let gql_order = || GatewayPayload::Graphql {
+            roots: vec![SelectionNode::field("createOrder", 5)],
+        };
+
+        // 1) رفض رمز حامل ملغًى قبل لمس التكافؤ أو قاعدة البيانات
+        let revoked_req = base_req(
+            GatewayAuth::BearerToken {
+                subject: "alice".into(),
+                jti: "jti-revoked".into(),
+            },
+            gql_order(),
+        );
         assert_eq!(
             gw.execute_transactional(&revoked_req),
             Err(GatewayError::Bearer(JtiRevocationError::Revoked))
@@ -329,13 +339,7 @@ mod tests {
         assert!(gw.kv_log().is_empty());
 
         // 2) رفض مفتاح API بنطاق ناقص قبل الحراسة والكتابة
-        let bad_scope_req = GatewayRequest {
-            auth: GatewayAuth::ApiKey {
-                raw_key: api_key.clone(),
-                required_scope: "admin:delete".into(),
-            },
-            ..revoked_req.clone()
-        };
+        let bad_scope_req = base_req(api_auth("admin:delete"), gql_order());
         assert_eq!(
             gw.execute_transactional(&bad_scope_req),
             Err(GatewayError::ApiKey(ApiKeyError::MissingScope(
@@ -345,16 +349,12 @@ mod tests {
         assert!(gw.kv_log().is_empty());
 
         // 3) رفض Introspection في GraphQL قبل حجز التكافؤ أو الكتابة
-        let introspection_req = GatewayRequest {
-            auth: GatewayAuth::ApiKey {
-                raw_key: api_key.clone(),
-                required_scope: "orders:write".into(),
-            },
-            payload: GatewayPayload::Graphql {
+        let introspection_req = base_req(
+            api_auth("orders:write"),
+            GatewayPayload::Graphql {
                 roots: vec![SelectionNode::field("__schema", 1)],
             },
-            ..revoked_req.clone()
-        };
+        );
         assert_eq!(
             gw.execute_transactional(&introspection_req),
             Err(GatewayError::Graphql(
@@ -364,17 +364,13 @@ mod tests {
         assert!(gw.kv_log().is_empty());
 
         // 4) رفض gRPC-Web بـ Content-Type غير صالح قبل حجز التكافؤ أو الكتابة
-        let bad_grpc_req = GatewayRequest {
-            auth: GatewayAuth::ApiKey {
-                raw_key: api_key,
-                required_scope: "orders:write".into(),
-            },
-            payload: GatewayPayload::GrpcWeb {
+        let bad_grpc_req = base_req(
+            api_auth("orders:write"),
+            GatewayPayload::GrpcWeb {
                 content_type: "application/json".into(),
                 wire_bytes: Vec::new(),
             },
-            ..revoked_req
-        };
+        );
         assert!(matches!(
             gw.execute_transactional(&bad_grpc_req),
             Err(GatewayError::GrpcWeb(GrpcWebError::UnsupportedContentType(
@@ -414,13 +410,13 @@ mod tests {
             now_unix: 1_000,
         };
 
-        let expected_resp = CachedResponse {
+        let expected_resp = || CachedResponse {
             status: 201,
             body: b"committed:2".to_vec(),
         };
         assert_eq!(
             gw.execute_transactional(&req),
-            Ok(GatewayOutcome::Executed(expected_resp.clone()))
+            Ok(GatewayOutcome::Executed(expected_resp()))
         );
         assert_eq!(gw.kv_log().len(), 2);
         assert_eq!(gw.kv_log().get("order:100"), Some("paid"));
@@ -429,7 +425,7 @@ mod tests {
         // إعادة نفس الطلب بنفس المفتاح والحمولة تُعيد الاستجابة المخزّنة دون خطأ DuplicateKey
         assert_eq!(
             gw.execute_transactional(&req),
-            Ok(GatewayOutcome::Replayed(expected_resp))
+            Ok(GatewayOutcome::Replayed(expected_resp()))
         );
         assert_eq!(gw.kv_log().len(), 2);
 
