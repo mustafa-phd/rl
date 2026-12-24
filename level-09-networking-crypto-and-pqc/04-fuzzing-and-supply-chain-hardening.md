@@ -25,7 +25,6 @@
 - **القواميس (`-dict=tokens.dict`):** ملف نصي يحتوي رموز البروتوكول الثابتة (مثل `"\x7fELF"`, `"GET "`, `"HTTP/1.1"`)؛ يحقنها الـ Fuzzer مباشرة أثناء التحوير لقفز عشرات الخطوات نحو المسارات العميقة.
 - **تقليص الـ Corpus (`cmin`) وتقليص العطل (`tmin`):** مع الزمن يتضخم الـ Corpus إلى آلاف الملفات المكررة تغطويًا؛ أمر `cmin` يختزله إلى أصغر مجموعة تحفظ التغطية نفسها، بينما `tmin` يقلّص ملف عطل واحد (مثل 4 KB) إلى أصغر مدخل يعيد نفس العطل (مثل 7 بايت) ليسهل تحويله لاختبار تراجع دائم.
 - **الاختبار التفاضلي (`Differential Fuzzing`):** أخطر الثغرات لا تُسبب `panic!` بل **خطأ منطقي صامت** (مثل محلّل سريع يقبل إطارًا يجب رفضه أو يحسب طولًا مختلفًا). هنا تُمرَّر نفس المدخلات العشوائية إلى **نسختين**: المحلّل الإنتاجي المحسَّن، ومحلّل مرجعي بسيط جدًا (**Reference Oracle**)، وتُؤكَّد مطابقة النتيجتين (`assert_eq!`)؛ أي اختلاف يكشف ثغرة منطقية فورًا.
-- **سقف السجلات في تيارات `TLV` المتعددة (`MAX_TLV_RECORDS`):** عند تحليل تيار متكرر من سجلات `[tag: u8][len: u16 BE][value]`، تحقّق من بلوغ سقف السجلات **قبل** محاولة قراءة ترويسة السجل التالي حتى يُرفض التجاوز فورًا (`TooManyRecords`) دون استنزاف الذاكرة أو تخصيص غير محدود.
 
 ### دمج الـ Fuzzing مع مُطهّرات الذاكرة (`Sanitizers`)
 - **`ASan` (AddressSanitizer):** مفعَّل افتراضيًا في `cargo-fuzz`؛ يلتقط فورًا القراءة/الكتابة خارج الحدود و Use-After-Free داخل أي كتل `unsafe` أو مكتبات C المرتبطة عبر FFI.
@@ -64,13 +63,13 @@
 ### سياسات `deny.toml` و `cargo-vet` العملية (`Policy-as-Code`)
 
 ```toml
-# deny.toml — بوابات CI الإلزامية (cargo deny check advisories bans licenses sources)
-[advisories]
+# deny.toml — بوابات CI الإلزامية بصيغة cargo-deny v2 (cargo deny check advisories bans licenses sources)
 version = 2
+
+[advisories]
 yanked = "deny"
 
 [licenses]
-version = 2
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0"]
 
 [bans]
@@ -80,7 +79,6 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 ```
 
 إلى جانب بوابات `deny.toml` الآلية، يربط `cargo-vet` شجرة التبعيات بتدقيقات بشرية موثّقة عبر ملفَّي `config.toml` و `audits.toml`:
@@ -128,7 +126,9 @@ assert_eq!((tag, val), (0x0A, &[0xCA, 0xFE][..]));
 
 ## مثال عملي: محلّل محصَّن بـ `#![forbid(unsafe_code)]` + اختبار تفاضلي (`Differential Oracle`) بلا `panic!`
 
-نجمع الآن المحلّل السريع `parse_tlv_fast` والمرجع التفاضلي `parse_tlv_oracle` ونتحقّق من تطابقهما على عيّنات حدودية مشابهة لـ `libFuzzer`:
+نجمع الآن المحلّل السريع `parse_tlv_fast` (لسجل واحد بصيغة `[tag: u8][len: u8][value]`) والمرجع التفاضلي `parse_tlv_oracle` ونتحقّق من تطابقهما على عيّنات حدودية مشابهة لـ `libFuzzer`.
+
+وعند توسيع المحلّل نفسه إلى تيار متعدد السجلات (مثل `[tag: u8][len: u16 BE][value]` في المختبر العملي أدناه)، افحص سقف عدد السجلات **`MAX_TLV_RECORDS`** **قبل** قراءة ترويسة السجل التالي حتى يُرفض التجاوز فورًا دون استنزاف الذاكرة أو تخصيص غير محدود:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -203,6 +203,8 @@ fuzz_target!(|msg: ProtocolMsg| {
 - **عمر `'a` و `Unstructured<'a>`:** يربط `impl<'a> Arbitrary<'a>` الشريحة `payload: &'a [u8]` بعمر مخزن البايتات الخام داخل `Unstructured<'a>` (المملوك لحلقة libFuzzer) بـ **صفر نسخ وصفر تخصيص كومة** (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
 - **قناع الأعلام (`ALLOWED_FLAGS_MASK`):** يصفّي البتّات المحجوزة في `flags` ليولّد الفاحص إطارات صالحة تصل إلى جولة الترميز والتحليل العميقة بدل التوقف عند أول رفض.
 - **تقييد السقف بـ `u.len().min(...)`:** يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة، وإلا سيرفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد `0..=0` شريحةً فارغةً بنجاح).
+
+> **ملاحظتان صياغيتان (`Result as ArbResult` و `::<u8>`):** نعيد تسمية `arbitrary::Result` إلى **`ArbResult`** لأنها تقبل معامل نوع واحدًا فقط (`Result<T>` بخطأ ثابت `arbitrary::Error`) كي لا تحجب `std::result::Result<T, E>` القياسية. كما تحدّد صياغة Turbofish **`u.arbitrary::<u8>()?`** نوع القيمة المطلوب توليدها (`u8`) صراحةً للدالة العامة `arbitrary<T>()`.
 
 ```rust
 // [أداة: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> مع استعارة صفرية النسخ]
@@ -343,20 +345,23 @@ fn bypass() {
 
 ## توقّع النتيجة
 
-ماذا يحدث لو استبدلنا `body.split_at_checked(len)?` بـ `&body[..len]` في `parse_tlv_fast` وأرسل المهاجم البايتات `[0x01, 200, 0xAA]`؟
+ماذا يحدث لو استبدلنا `body.split_at_checked(usize::from(len_byte))?` بـ `&body[..usize::from(len_byte)]` في `parse_tlv_fast` وأرسل المهاجم البايتات `[0x01, 200, 0xAA]`؟
 
 ```rust
-fn safe_slice(body: &[u8], len: usize) -> Option<&[u8]> {
-    body.get(..len) // آمن تمامًا بدل &body[..len]
+fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&len_byte, body) = rest.split_first()?;
+    let (value, _) = body.split_at_checked(usize::from(len_byte))?;
+    Some((tag, value))
 }
 
-println!("{:?}", safe_slice(&[0xAA], 200));
+println!("{:?}", parse_tlv_fast(&[0x01, 200, 0xAA]));
 ```
 
 <details>
 <summary>تحقق من توقعك</summary>
 
-مع `&body[..len]` سينهار البرنامج فورًا بـ **`panic! (index out of bounds)`** (ثغرة DoS فورية يكتشفها `cargo-fuzz` في أول ملي ثانية ويحفظها في `fuzz/artifacts/`)؛ أما مع `body.get(..len)` أو `split_at_checked(len)` فسيطبع **`None`** بأمان تام.
+مع `&body[..usize::from(len_byte)]` سينهار البرنامج فورًا بـ **`panic! (index out of bounds)`** (ثغرة DoS فورية يكتشفها `cargo-fuzz` في أول ملي ثانية ويحفظها في `fuzz/artifacts/`)؛ أما مع `split_at_checked` فسيطبع **`None`** بأمان تام لأن الحمولة تحتوي بايتًا واحدًا (`0xAA`) فقط بينما تدّعي الترويسة `len = 200`.
 
 </details>
 
