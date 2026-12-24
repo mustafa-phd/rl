@@ -131,16 +131,14 @@ unsafe fn bump_raw_counter() -> u32 {
     }
 }
 
-fn main() {
-    SAFE_REQUESTS.fetch_add(1, Ordering::Relaxed);
-    // SAFETY: البرنامج وحيد الخيط ولا يوجد أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
-    let raw_val = unsafe { bump_raw_counter() };
+SAFE_REQUESTS.fetch_add(1, Ordering::Relaxed);
+// SAFETY: البرنامج وحيد الخيط ولا يوجد أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
+let raw_val = unsafe { bump_raw_counter() };
 
-    assert_eq!(SAFE_REQUESTS.load(Ordering::Relaxed), 1);
-    assert_eq!(raw_val, 1);
-    println!("safe_requests=1 | raw_counter={raw_val}");
-    // safe_requests=1 | raw_counter=1
-}
+assert_eq!(SAFE_REQUESTS.load(Ordering::Relaxed), 1);
+assert_eq!(raw_val, 1);
+println!("safe_requests=1 | raw_counter={raw_val}");
+// safe_requests=1 | raw_counter=1
 ```
 
 ### مثال عملي: ارتداد نوع `Never` (`!`) في Rust 2024 وأثره على الدوال المعمّمة و`unsafe`
@@ -161,21 +159,19 @@ fn decode_or_abort<T: Default>(ok: bool) -> T {
     }
 }
 
-fn main() {
-    // عند استدعاء دالة معمّمة في مسار عادي، حدّد النوع صراحةً بدل تركه يعتمد على ارتداد النوع
-    let val: u32 = decode_or_abort(true);
-    assert_eq!(val, 0);
+// عند استدعاء دالة معمّمة في مسار عادي، حدّد النوع صراحةً بدل تركه يعتمد على ارتداد النوع
+let val: u32 = decode_or_abort(true);
+assert_eq!(val, 0);
 
-    // مثال توضيحي للفرق في ارتداد `!`:
-    // لو كُتب `let _x = if flag { return; } else { std::mem::zeroed() };`
-    // في 2021 يرتدّ إلى `()` (ZST صالح)، أما في 2024 فيرتدّ إلى `!` (غير مسكون -> UB/ذعر فوري!).
-    // الحل السليم دائمًا: تقييد النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
-    // SAFETY: جميع البتات الصفرية تمثيل صالح ومهيّأ للنوع البدائي `u32` (مقيّد صراحةً دون ارتداد إلى `!`).
-    let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
-    assert_eq!(zeroed_u32, 0);
-    println!("never-fallback-safe: val={val}, zeroed={zeroed_u32}");
-    // never-fallback-safe: val=0, zeroed=0
-}
+// مثال توضيحي للفرق في ارتداد `!`:
+// لو كُتب `let _x = if flag { return; } else { std::mem::zeroed() };`
+// في 2021 يرتدّ إلى `()` (ZST صالح)، أما في 2024 فيرتدّ إلى `!` (غير مسكون -> UB/ذعر فوري!).
+// الحل السليم دائمًا: تقييد النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
+// SAFETY: جميع البتات الصفرية تمثيل صالح ومهيّأ للنوع البدائي `u32` (مقيّد صراحةً دون ارتداد إلى `!`).
+let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
+assert_eq!(zeroed_u32, 0);
+println!("never-fallback-safe: val={val}, zeroed={zeroed_u32}");
+// never-fallback-safe: val=0, zeroed=0
 ```
 
 ### خطأ قريب (Near-Miss): رفض `extern "C"` و`#[no_mangle]` و`&mut STATIC_MUT` في Rust 2024
@@ -192,11 +188,9 @@ extern "C" {
 
 static mut GLOBAL_STATE: u32 = 0;
 
-fn main() {
-    let _ = unsafe { abs(-1) };
-    // ❌ static_mut_refs: خطأ ترجمة في 2024 (مرفوض افتراضيًا — يجب استخدام &raw mut أو AtomicU32)
-    let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
-}
+let _ = unsafe { abs(-1) };
+// ❌ static_mut_refs: خطأ ترجمة في 2024 (مرفوض افتراضيًا — يجب استخدام &raw mut أو AtomicU32)
+let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
 ```
 
 **لماذا يفشل؟** يفرض **Rust 2024** ثلاث بوابات تدقيق إلزامية:
@@ -237,12 +231,10 @@ unsafe fn read_i32(p: *const i32) -> i32 {
     unsafe { *p }
 }
 
-fn main() {
-    let x = 77;
-    // SAFETY: `&raw const x` يشير إلى `x` الحيّ والمحاذى.
-    let v = unsafe { read_i32(&raw const x) };
-    println!("v={v}");
-}
+let x = 77;
+// SAFETY: `&raw const x` يشير إلى `x` الحيّ والمحاذى.
+let v = unsafe { read_i32(&raw const x) };
+println!("v={v}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -253,7 +245,7 @@ fn main() {
 
 ## تحدي
 
-اكتب في `edition = "2024"` دالة `unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32` تقلب بتّات القناع `mask` (`^=`) داخل `*flags` وتلتزم بقاعدة `unsafe_op_in_unsafe_fn` (كتلة `unsafe { ... }` داخلية مع `// SAFETY:` وقسم `# Safety`)، ثم استدعِها من `main` بتمرير مؤشّر خام مشتق عبر **`&raw mut`** وتحقق من النتيجة عبر **`&raw const`**.
+اكتب في `edition = "2024"` دالة `unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32` تقلب بتّات القناع `mask` (`^=`) داخل `*flags` وتلتزم بقاعدة `unsafe_op_in_unsafe_fn` (كتلة `unsafe { ... }` داخلية مع `// SAFETY:` وقسم `# Safety`)، ثم استدعِها بتمرير مؤشّر خام مشتق عبر **`&raw mut`** وتحقق من النتيجة عبر **`&raw const`**.
 
 <details><summary>الحل المقترح</summary>
 
@@ -269,19 +261,17 @@ unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32 {
     }
 }
 
-fn main() {
-    let mut reg = 0b0101u32;
-    let p_mut: *mut u32 = &raw mut reg;
-    // SAFETY: `p_mut` مشتق للتو من `reg` الحيّ والمحاذى ولا توجد مراجع أخرى نشطة.
-    let updated = unsafe { toggle_flag_bit(p_mut, 0b0011) };
+let mut reg = 0b0101u32;
+let p_mut: *mut u32 = &raw mut reg;
+// SAFETY: `p_mut` مشتق للتو من `reg` الحيّ والمحاذى ولا توجد مراجع أخرى نشطة.
+let updated = unsafe { toggle_flag_bit(p_mut, 0b0011) };
 
-    let p_const: *const u32 = &raw const reg;
-    // SAFETY: انتهى استخدام `p_mut` قبل اشتقاق `p_const`، و `reg` حيّ ومهيّأ.
-    let observed = unsafe { *p_const };
-    assert_eq!((updated, observed), (0b0110, 0b0110));
-    println!("flags={updated:#06b}");
-    // flags=0b0110
-}
+let p_const: *const u32 = &raw const reg;
+// SAFETY: انتهى استخدام `p_mut` قبل اشتقاق `p_const`، و `reg` حيّ ومهيّأ.
+let observed = unsafe { *p_const };
+assert_eq!((updated, observed), (0b0110, 0b0110));
+println!("flags={updated:#06b}");
+// flags=0b0110
 ```
 
 </details>

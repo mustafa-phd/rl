@@ -68,11 +68,9 @@ fn run_twice<F: FnMut() -> u64>(mut f: F) -> u64 {
     f() + f()
 }
 
-fn main() {
-    let mut counter = 0u64;
-    let total = run_twice(|| { counter += 1; counter });
-    assert_eq!(total, 3);
-}
+let mut counter = 0u64;
+let total = run_twice(|| { counter += 1; counter });
+assert_eq!(total, 3);
 ```
 
 الآن نجمع `black_box` والحساب الالتفافي و`Instant` و`criterion`/`perf` في المثال العملي الكامل.
@@ -90,18 +88,16 @@ fn sum_squares(xs: &[u64]) -> u64 {
         .fold(0u64, u64::wrapping_add)
 }
 
-fn main() {
-    let data: Vec<u64> = (1..=10_000).collect();
+let data: Vec<u64> = (1..=10_000).collect();
 
-    let start = Instant::now();
-    // black_box يمنع المترجم من حذف الحساب أو حسابه مسبقًا وقت الترجمة (Constant Folding)
-    let result = black_box(sum_squares(black_box(&data)));
-    let elapsed = start.elapsed();
+let start = Instant::now();
+// black_box يمنع المترجم من حذف الحساب أو حسابه مسبقًا وقت الترجمة (Constant Folding)
+let result = black_box(sum_squares(black_box(&data)));
+let elapsed = start.elapsed();
 
-    assert!(result > 0);
-    println!("result={result}, elapsed={elapsed:?}");
-    // result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
-}
+assert!(result > 0);
+println!("result={result}, elapsed={elapsed:?}");
+// result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
 ```
 
 ### قياس إحصائي احترافي بـ `criterion` وتوليد Flamegraph بـ `perf`
@@ -212,19 +208,17 @@ fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
     times[times.len() / 2]
 }
 
-fn main() {
-    let data: Vec<u64> = (1..=4_096).collect();
-    let med = median_ns(5, 15, || {
-        let s: u64 = black_box(&data)
-            .iter()
-            .map(|&x| x.wrapping_mul(x))
-            .fold(0u64, u64::wrapping_add);
-        black_box(s);
-    });
-    assert!(med < 10_000_000); // أقل من 10ms حتى في وضع debug
-    println!("median = {med} ns");
-    // median = ... ns (تعتمد على العتاد ووضع البناء)
-}
+let data: Vec<u64> = (1..=4_096).collect();
+let med = median_ns(5, 15, || {
+    let s: u64 = black_box(&data)
+        .iter()
+        .map(|&x| x.wrapping_mul(x))
+        .fold(0u64, u64::wrapping_add);
+    black_box(s);
+});
+assert!(med < 10_000_000); // أقل من 10ms حتى في وضع debug
+println!("median = {med} ns");
+// median = ... ns (تعتمد على العتاد ووضع البناء)
 ```
 
 ## مقارنة أدوات القياس والتحليل في Rust
@@ -359,15 +353,13 @@ use std::hint::black_box;
 
 fn compute(x: u64) -> u64 { x.wrapping_mul(3).wrapping_add(1) }
 
-fn main() {
-    // بدون black_box يمكن للمترجم حذف الحلقة تمامًا؛ مع black_box يُجبر على تنفيذها
-    let mut acc = 0u64;
-    for i in 0..100 {
-        acc = acc.wrapping_add(compute(black_box(i)));
-    }
-    assert!(black_box(acc) > 0);
-    println!("measured acc={acc}");
+// بدون black_box يمكن للمترجم حذف الحلقة تمامًا؛ مع black_box يُجبر على تنفيذها
+let mut acc = 0u64;
+for i in 0..100 {
+    acc = acc.wrapping_add(compute(black_box(i)));
 }
+assert!(black_box(acc) > 0);
+println!("measured acc={acc}");
 ```
 
 <details>
@@ -379,7 +371,7 @@ fn main() {
 
 ## تحدي
 
-اكتب دالة `p99_latency_ns(samples: &mut [u64]) -> Option<u64>` تفرز عينات زمن الاستجابة في مكانها عبر `sort_unstable()` وتعيد المئين `99` (بطريقة أقرب رتبة `Nearest-Rank` مع إرجاع `None` للشريحة الفارغة)، ثم أثبت في `main` كيف يكشف `p99` قفزة الذيل بينما يخفيها المتوسط الحسابي.
+اكتب دالة `p99_latency_ns(samples: &mut [u64]) -> Option<u64>` تفرز عينات زمن الاستجابة في مكانها عبر `sort_unstable()` وتعيد المئين `99` (بطريقة أقرب رتبة `Nearest-Rank` مع إرجاع `None` للشريحة الفارغة)، ثم أثبت عمليًا كيف يكشف `p99` قفزة الذيل بينما يخفيها المتوسط الحسابي.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -394,19 +386,17 @@ fn p99_latency_ns(samples: &mut [u64]) -> Option<u64> {
     Some(samples[idx])
 }
 
-fn main() {
-    assert_eq!(p99_latency_ns(&mut []), None);
+assert_eq!(p99_latency_ns(&mut []), None);
 
-    let mut samples = vec![1_000u64; 98];
-    samples.extend([500_000, 600_000]); // 2% عينات ذيل مرتفعة
-    let mean = samples.iter().sum::<u64>() / samples.len() as u64;
-    let p99 = p99_latency_ns(&mut samples).unwrap();
+let mut samples = vec![1_000u64; 98];
+samples.extend([500_000, 600_000]); // 2% عينات ذيل مرتفعة
+let mean = samples.iter().sum::<u64>() / samples.len() as u64;
+let p99 = p99_latency_ns(&mut samples).unwrap();
 
-    assert_eq!(p99, 500_000);
-    assert!(mean < 20_000);
-    println!("mean={mean} ns, p99={p99} ns");
-    // mean=11980 ns, p99=500000 ns
-}
+assert_eq!(p99, 500_000);
+assert!(mean < 20_000);
+println!("mean={mean} ns, p99={p99} ns");
+// mean=11980 ns, p99=500000 ns
 ```
 
 </details>

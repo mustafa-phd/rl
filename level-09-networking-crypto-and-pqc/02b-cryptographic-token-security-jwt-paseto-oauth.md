@@ -36,7 +36,16 @@
 - **رفض `null` الصريح و`crit` بفشل مغلق:** افرض `#[serde(deny_unknown_fields)]` على الترويسة، وارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`) وكذلك `crit: []` أو أي امتداد `crit` غير مدعوم وفق **RFC 7515 §4.1.11**، مع تطبيع `header.typ` (إزالة بادئة `application/` وفق **RFC 9068**).
 - **الاتساق الزمني والمرجع القياسي للهجمات:** ألزم `iss`/`aud`/`exp`/`nbf`/`iat` بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600` (عبر `saturating_add`/`saturating_sub`)؛ وللمصفوفة الكاملة لهجمات `JWT` وتفصيل واجهة [`token-primitives`](../examples/token-primitives/src/jwt.rs) راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
-> **ملاحظة صياغية قبل الشيفرة (`#[serde(untagged)]` لـ `aud`):** وفق **RFC 7519 §4.1.3** قد يرد الحقل `"aud"` في JSON إما نصًا مفردًا (`"payments-api"`) أو مصفوفة نصوص (`["payments-api", "audit"]`). السمة `#[serde(untagged)]` على `enum Audience { One(String), Many(Vec<String>) }` تُوجّه `serde` لتجربة مطابقة كل متغير بالترتيب دون اشتراط غلاف JSON إضافي باسم المتغير.
+قبل الانتقال إلى مثال `jsonwebtoken` الكامل، تختصر الشيفرة الذرية التالية قاعدة **تثبيت الخوارزمية خارج الترويسة** بـ `std` فقط؛ إذ ترفض `alg: none` وأي خوارزمية تخالف السياسة المثبّتة مسبقًا:
+
+```rust
+fn verify_pinned_alg(header_alg: &str, expected: &str) -> bool {
+    header_alg == expected && header_alg != "none"
+}
+assert!(verify_pinned_alg("EdDSA", "EdDSA") && !verify_pinned_alg("none", "EdDSA"));
+```
+
+الآن نطبّق الثوابت نفسها عمليًا عبر حزمة `jsonwebtoken` مع التحقق الزمني المشبّع؛ ووفق **RFC 7519 §4.1.3** قد يرد الحقل `"aud"` نصًا مفردًا (`"payments-api"`) أو مصفوفة نصوص (`["payments-api", "audit"]`)، لذا تُوجّه السمة **`#[serde(untagged)]`** على `enum Audience` مكتبة `serde` لتجربة مطابقة المتغيّرين بالترتيب دون غلاف JSON إضافي:
 
 ```rust
 // [خارجي: يتطلب jsonwebtoken (v10+ مع ميزة rust_crypto أو aws_lc_rs) و serde (ميزة derive)]

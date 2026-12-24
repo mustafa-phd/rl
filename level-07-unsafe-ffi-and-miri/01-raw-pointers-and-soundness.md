@@ -27,7 +27,9 @@
 
 ### الخطوة 1: المؤشّر الخام (`*const T` / `*mut T`) وتعليق `// SAFETY:`
 
-المؤشّر الخام هو مجرد **عنوان عددي في الذاكرة** لا يضمن المترجم أنه غير صفري أو محاذٍ أو حيّ. لذلك يسمح لك المترجم **بإنشائه في كود آمن تمامًا** (مثل `&x as *const i32` أو `slice.as_mut_ptr()` أو عامل اشتقاق المؤشّر المباشر `&raw mut value` في Rust 2024)، لكنه يمنعك من **تفكيكه (`*ptr`)** إلا داخل كتلة `unsafe { ... }` مسبوقة بتعليق هندسي `// SAFETY:` يثبت لماذا القراءة أو الكتابة صالحة:
+المؤشّر الخام هو مجرد **عنوان عددي في الذاكرة** لا يضمن المترجم أنه غير صفري أو محاذٍ أو حيّ؛ لذلك يسمح Rust **بإنشائه في كود آمن تمامًا**، لكنه يمنع **تفكيكه (`*ptr`)** إلا داخل كتلة `unsafe { ... }` مسبوقة بتعليق هندسي `// SAFETY:` يثبت صلاحية القراءة أو الكتابة.
+
+لإنشاء مؤشّر خام دون المخاطرة بإنشاء مرجع وسيط (`&T` أو `&mut T`) قد يخرق قواعد المحاذاة أو الترادف، يوفّر **Rust 2024** عاملَي **`&raw const`** (يشتق `*const T`) و **`&raw mut`** (يشتق `*mut T`) مباشرةً من المكان في الذاكرة — إلى جانب `slice.as_mut_ptr()` و`&x as *const i32` (وسنفصّل قاعدة `static mut` مع `&raw` في [7.6](06-rust-2024-edition-features.md)):
 
 ```rust
 let mut value = 42;
@@ -71,11 +73,9 @@ fn as_mut_view(slice: &mut [i32]) -> &mut [i32] {
     unsafe { std::slice::from_raw_parts_mut(ptr, len) }
 }
 
-fn main() {
-    let mut nums = [1, 2, 3];
-    as_mut_view(&mut nums)[1] = 99;
-    assert_eq!(nums, [1, 99, 3]);
-}
+let mut nums = [1, 2, 3];
+as_mut_view(&mut nums)[1] = 99;
+assert_eq!(nums, [1, 99, 3]);
 ```
 
 الآن وقد أصبحت كل لبنة واضحة وحدها (`as_mut_ptr`، `ptr.add`، `from_raw_parts_mut`، و`// SAFETY:`)، نجمعها معًا لبناء تجريد آمن متكامل يقسّم شريحة إلى جزأين غير متداخلين.
@@ -102,14 +102,12 @@ fn split_at_mut_safe(slice: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) 
     }
 }
 
-fn main() {
-    let mut data = [1, 2, 3, 4, 5];
-    let (left, right) = split_at_mut_safe(&mut data, 2);
-    left[0] = 10;
-    right[0] = 30;
-    println!("{data:?}");
-    // [10, 2, 30, 4, 5]
-}
+let mut data = [1, 2, 3, 4, 5];
+let (left, right) = split_at_mut_safe(&mut data, 2);
+left[0] = 10;
+right[0] = 30;
+println!("{data:?}");
+// [10, 2, 30, 4, 5]
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
@@ -160,41 +158,39 @@ fn shrink_nonnull<'a>(p: NonNull<&'static str>) -> NonNull<&'a str> {
     p
 }
 
-fn main() {
-    // 1) تحسين النيش (NPO): Option<NonNull<u64>> يطابق حجم المؤشّر الخام تمامًا
-    assert_eq!(size_of::<Option<NonNull<u64>>>(), size_of::<*mut u64>());
-    assert!(size_of::<Option<*mut u64>>() > size_of::<*mut u64>());
+// 1) تحسين النيش (NPO): Option<NonNull<u64>> يطابق حجم المؤشّر الخام تمامًا
+assert_eq!(size_of::<Option<NonNull<u64>>>(), size_of::<*mut u64>());
+assert!(size_of::<Option<*mut u64>>() > size_of::<*mut u64>());
 
-    // 2) البناء الآمن: NonNull::new يرفض null، و NonNull::from يبني من مرجع صالح مباشرةً
-    assert!(NonNull::new(ptr::null_mut::<u64>()).is_none());
-    let mut num = 42u64;
-    let mut nn: NonNull<u64> = NonNull::from(&mut num);
-    // SAFETY: `nn` مشتق من `&mut num` الحيّ والمحاذى ولا يوجد مرجع آخر متداخل معه.
-    unsafe { *nn.as_mut() += 8 };
-    assert_eq!(num, 50);
+// 2) البناء الآمن: NonNull::new يرفض null، و NonNull::from يبني من مرجع صالح مباشرةً
+assert!(NonNull::new(ptr::null_mut::<u64>()).is_none());
+let mut num = 42u64;
+let mut nn: NonNull<u64> = NonNull::from(&mut num);
+// SAFETY: `nn` مشتق من `&mut num` الحيّ والمحاذى ولا يوجد مرجع آخر متداخل معه.
+unsafe { *nn.as_mut() += 8 };
+assert_eq!(num, 50);
 
-    // 3) التغاير المشترك (Covariance) لـ NonNull<&'static str> -> NonNull<&'a str>
-    let static_ref: &'static str = "principal-rust";
-    let nn_static: NonNull<&'static str> = NonNull::from(&static_ref);
-    {
-        let local_view: NonNull<&str> = shrink_nonnull(nn_static);
-        // SAFETY: `static_ref` حيّ ولا توجد كتابة متداخلة طوال هذه القراءة.
-        let s: &str = unsafe { *local_view.as_ref() };
-        assert_eq!(s, "principal-rust");
-    }
-
-    // 4) NonNull::dangling() صالح للأنواع ZST والشرائح الفارغة دون أي تخصيص على الكومة
-    let empty_ptr: NonNull<u32> = NonNull::dangling();
-    // SAFETY: الطول 0، و `dangling()` غير صفري ومحاذٍ لـ `align_of::<u32>()`.
-    let empty_slice: &[u32] = unsafe { std::slice::from_raw_parts(empty_ptr.as_ptr(), 0) };
-    assert!(empty_slice.is_empty());
-
-    let zst_ptr: NonNull<()> = NonNull::dangling();
-    // SAFETY: `()` نوع صفري الحجم (ZST) و `dangling()` محاذٍ وغير صفري، فالقراءة الصفرية صالحة.
-    let () = unsafe { zst_ptr.as_ptr().read() };
-    println!("nonnull verified: num={num}, empty_len={}", empty_slice.len());
-    // nonnull verified: num=50, empty_len=0
+// 3) التغاير المشترك (Covariance) لـ NonNull<&'static str> -> NonNull<&'a str>
+let static_ref: &'static str = "principal-rust";
+let nn_static: NonNull<&'static str> = NonNull::from(&static_ref);
+{
+    let local_view: NonNull<&str> = shrink_nonnull(nn_static);
+    // SAFETY: `static_ref` حيّ ولا توجد كتابة متداخلة طوال هذه القراءة.
+    let s: &str = unsafe { *local_view.as_ref() };
+    assert_eq!(s, "principal-rust");
 }
+
+// 4) NonNull::dangling() صالح للأنواع ZST والشرائح الفارغة دون أي تخصيص على الكومة
+let empty_ptr: NonNull<u32> = NonNull::dangling();
+// SAFETY: الطول 0، و `dangling()` غير صفري ومحاذٍ لـ `align_of::<u32>()`.
+let empty_slice: &[u32] = unsafe { std::slice::from_raw_parts(empty_ptr.as_ptr(), 0) };
+assert!(empty_slice.is_empty());
+
+let zst_ptr: NonNull<()> = NonNull::dangling();
+// SAFETY: `()` نوع صفري الحجم (ZST) و `dangling()` محاذٍ وغير صفري، فالقراءة الصفرية صالحة.
+let () = unsafe { zst_ptr.as_ptr().read() };
+println!("nonnull verified: num={num}, empty_len={}", empty_slice.len());
+// nonnull verified: num=50, empty_len=0
 ```
 
 ### خطأ قريب إضافي (Near-Miss): لماذا يرفض المترجم تقليص العمر في `*mut T` (عدم التغاير)؟
@@ -206,10 +202,8 @@ fn shrink_raw_mut<'a>(p: *mut &'static str) -> *mut &'a str {
     p // خطأ ترجمة: lifetime may not live long enough
 }
 
-fn main() {
-    let mut s: &'static str = "static";
-    let _p = shrink_raw_mut(&mut s as *mut _);
-}
+let mut s: &'static str = "static";
+let _p = shrink_raw_mut(&raw mut s);
 ```
 
 **لماذا يفشل؟** لو قَبِل المترجم هذه الدالة، لأمكن للمستدعي الكتابة عبر `*p = &local_string` داخل متغيّر `s` الذي يحمل نوع `&'static str`، فيتحول `s` إلى مرجع معلّق فور انتهاء `local_string`. لهذا السبب وحده يُبقي Rust كلًّا من `*mut T` و`&mut T` **غير متغايرَين (`Invariant`)**، بينما يمنح `NonNull<T>` تغايرًا مشتركًا بحذر لتبني به هياكل مالكة كـ `Box`/`Vec`.
@@ -251,24 +245,22 @@ fn fill_prefix<'a>(buf: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) }
 }
 
-fn main() {
-    // 1) تهيئة قيمة مفردة وتعديلها ثم إسقاطها صراحةً دون تسريب (يتحقق منه Miri)
-    let mut slot: MaybeUninit<String> = MaybeUninit::uninit();
-    slot.write(String::from("init"));
-    // SAFETY: `slot` مُهيّأ بـ `String` صالح عبر `write` أعلاه.
-    unsafe {
-        slot.assume_init_mut().push_str("-ok");
-        assert_eq!(slot.assume_init_ref(), "init-ok");
-        slot.assume_init_drop(); // إسقاط صريح لأن MaybeUninit<T> لا يُشغّل Drop تلقائيًا
-    }
-
-    // 2) تهيئة جزئية آمنة لمخزن مكدس بحجم 16 بايت دون لمس الذيل غير المهيّأ
-    let mut stack_buf: [MaybeUninit<u8>; 16] = [const { MaybeUninit::uninit() }; 16];
-    let initialized: &[u8] = fill_prefix(&mut stack_buf, b"rust-uninit");
-    assert_eq!(initialized, b"rust-uninit");
-    println!("prefix={}", std::str::from_utf8(initialized).unwrap());
-    // prefix=rust-uninit
+// 1) تهيئة قيمة مفردة وتعديلها ثم إسقاطها صراحةً دون تسريب (يتحقق منه Miri)
+let mut slot: MaybeUninit<String> = MaybeUninit::uninit();
+slot.write(String::from("init"));
+// SAFETY: `slot` مُهيّأ بـ `String` صالح عبر `write` أعلاه.
+unsafe {
+    slot.assume_init_mut().push_str("-ok");
+    assert_eq!(slot.assume_init_ref(), "init-ok");
+    slot.assume_init_drop(); // إسقاط صريح لأن MaybeUninit<T> لا يُشغّل Drop تلقائيًا
 }
+
+// 2) تهيئة جزئية آمنة لمخزن مكدس بحجم 16 بايت دون لمس الذيل غير المهيّأ
+let mut stack_buf: [MaybeUninit<u8>; 16] = [const { MaybeUninit::uninit() }; 16];
+let initialized: &[u8] = fill_prefix(&mut stack_buf, b"rust-uninit");
+assert_eq!(initialized, b"rust-uninit");
+println!("prefix={}", std::str::from_utf8(initialized).unwrap());
+// prefix=rust-uninit
 ```
 
 ### خطأ قريب (Near-Miss — UB فوري يكشفه Miri): بناء `&mut [u8]` فوق ذاكرة غير مهيّأة
@@ -277,15 +269,13 @@ fn main() {
 // [أداة: مثال UB تعليمي للتحقق بـ `cargo +nightly miri run` — لا يصحّ تشغيله ككود سليم]
 use std::mem::MaybeUninit;
 
-fn main() {
-    let mut buf: [MaybeUninit<u8>; 4] = [const { MaybeUninit::uninit() }; 4];
-    // ❌ UB فوري: مجرد إنشاء `&mut [u8]` فوق بايتات غير مهيّأة يخرق ثابت صلاحية `u8`
-    // حتى قبل قراءة أي بايت!
-    let slice: &mut [u8] = unsafe {
-        std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
-    };
-    slice[0] = 0xAA; // قد يبدو يعمل في التنفيذ العادي لكنه UB مؤكد يرفضه Miri ومحسّن LLVM!
-}
+let mut buf: [MaybeUninit<u8>; 4] = [const { MaybeUninit::uninit() }; 4];
+// ❌ UB فوري: مجرد إنشاء `&mut [u8]` فوق بايتات غير مهيّأة يخرق ثابت صلاحية `u8`
+// حتى قبل قراءة أي بايت!
+let slice: &mut [u8] = unsafe {
+    std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
+};
+slice[0] = 0xAA; // قد يبدو يعمل في التنفيذ العادي لكنه UB مؤكد يرفضه Miri ومحسّن LLVM!
 ```
 
 **لماذا هو UB رغم أننا لم نقرأ من `slice`؟** لأن نوع `&mut [u8]` يَعِد آلة Rust المجرّدة وLLVM بأن كل عنصر `u8` في الشريحة يستوفي ثابت الصلاحية (بايت مهيّأ، لا `undef`/`poison`). البديل السليم هو تمرير `&mut [MaybeUninit<u8>]` والكتابة عبر `slot.write(0xAA)` كما في `fill_prefix` أعلاه.
@@ -355,7 +345,7 @@ println!(
 
 ## تحدي
 
-اكتب دالة آمنة `copy_prefix_into_uninit<'a>(dst: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'a mut [u8]` تكتب أول `min(dst.len(), src.len())` بايت من `src` داخل `dst` دون بناء `&mut [u8]` فوق أي بايت غير مهيّأ، ثم تعيد شريحة قابلة للتعديل للبادئة المهيّأة فقط مع تعليق `// SAFETY:` دقيق، واختبرها في `main` بتعديل أول بايت في النتيجة.
+اكتب دالة آمنة `copy_prefix_into_uninit<'a>(dst: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'a mut [u8]` تكتب أول `min(dst.len(), src.len())` بايت من `src` داخل `dst` دون بناء `&mut [u8]` فوق أي بايت غير مهيّأ، ثم تعيد شريحة قابلة للتعديل للبادئة المهيّأة فقط مع تعليق `// SAFETY:` دقيق، واختبرها بتعديل أول بايت في النتيجة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -375,14 +365,12 @@ fn copy_prefix_into_uninit<'a>(dst: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'
     unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), n) }
 }
 
-fn main() {
-    let mut buf = [const { MaybeUninit::<u8>::uninit() }; 8];
-    let out = copy_prefix_into_uninit(&mut buf, b"hello");
-    out[0] = b'H';
-    assert_eq!(out, b"Hello");
-    println!("verified: {}", std::str::from_utf8(out).unwrap());
-    // verified: Hello
-}
+let mut buf = [const { MaybeUninit::<u8>::uninit() }; 8];
+let out = copy_prefix_into_uninit(&mut buf, b"hello");
+out[0] = b'H';
+assert_eq!(out, b"Hello");
+println!("verified: {}", std::str::from_utf8(out).unwrap());
+// verified: Hello
 ```
 
 </details>

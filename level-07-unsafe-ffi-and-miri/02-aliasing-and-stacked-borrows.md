@@ -72,25 +72,23 @@ impl LocalGauge {
     }
 }
 
-fn main() {
-    let g = LocalGauge::new(10);
-    println!("1) {}", g.record_delta(5));
-    println!("2) {}", g.record_delta(-3));
+let g = LocalGauge::new(10);
+println!("1) {}", g.record_delta(5));
+println!("2) {}", g.record_delta(-3));
 
-    // اشتقاق مؤشرين خام من أصل واحد عبر &mut ثم استخدامهما دون إعادة إنشاء &mut متداخل
-    let mut arr = [10, 20];
-    let base: *mut i32 = arr.as_mut_ptr(); // مصدر واحد بـ Provenance لكامل المصفوفة
-    // SAFETY: `base` مشتق من `arr.as_mut_ptr()` بـ Provenance لكامل `[i32; 2]`،
-    // والإزاحتان `0` و`1` ضمن الحدود والمؤشر محاذى لـ `i32` ولا يوجد مرجع متداخل نشط.
-    unsafe {
-        *base.add(0) += 1;
-        *base.add(1) += 2;
-    }
-    println!("arr={arr:?}");
-    // 1) 15
-    // 2) 12
-    // arr=[11, 22]
+// اشتقاق مؤشرين خام من أصل واحد عبر &mut ثم استخدامهما دون إعادة إنشاء &mut متداخل
+let mut arr = [10, 20];
+let base: *mut i32 = arr.as_mut_ptr(); // مصدر واحد بـ Provenance لكامل المصفوفة
+// SAFETY: `base` مشتق من `arr.as_mut_ptr()` بـ Provenance لكامل `[i32; 2]`،
+// والإزاحتان `0` و`1` ضمن الحدود والمؤشر محاذى لـ `i32` ولا يوجد مرجع متداخل نشط.
+unsafe {
+    *base.add(0) += 1;
+    *base.add(1) += 2;
 }
+println!("arr={arr:?}");
+// 1) 15
+// 2) 12
+// arr=[11, 22]
 ```
 
 > **تطبيق عملي قابل للتشغيل:** جرّب `MiniCell` و`TaggedPtr` و`TaggedRef<'a, T>` (بواجهات Strict Provenance) واختباراتها تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs):
@@ -120,6 +118,7 @@ thread::scope(|s| {
 
 | الدالة | الغرض الدقيق | ملاحظة الأمان / Miri |
 | --- | --- | --- |
+| **`ptr::from_ref(&x)` / `ptr::from_mut(&mut x)`** | تحويل مرجع `&T` إلى `*const T` أو `&mut T` إلى `*mut T` مع حفظ Provenance | بديل صريح وآمن النوع عن التحويل العام `as *const T` / `as *mut T` |
 | **`ptr.addr()`** | استخراج العنوان كـ `usize` دون كشف Provenance | بديل آمن لـ `ptr as usize` عند فحص المحاذاة أو استخراج وسم |
 | **`ptr.with_addr(addr)`** | بناء مؤشر جديد بالعنوان `addr` مع الاحتفاظ بـ Provenance المؤشر الأصلي | لا يُنشئ صلاحية جديدة؛ يجب أن يقع العنوان داخل نفس التخصيص عند فك الإشارة |
 | **`ptr.map_addr(f)`** | تطبيق دالة على العنوان (`with_addr(f(self.addr()))`) مع الحفاظ على Provenance | مثالي للمؤشرات الموسومة (**Tagged Pointers**) |
@@ -136,23 +135,21 @@ struct AlignedNode {
     value: u64,
 }
 
-fn main() {
-    const TAG_MASK: usize = align_of::<AlignedNode>() - 1; // 0b111 (3 بتّات وسم)
-    let node = AlignedNode { value: 0xCAFE };
-    let base: *const AlignedNode = ptr::from_ref(&node);
-    assert_eq!(base.addr() & TAG_MASK, 0);
+const TAG_MASK: usize = align_of::<AlignedNode>() - 1; // 0b111 (3 بتّات وسم)
+let node = AlignedNode { value: 0xCAFE };
+let base: *const AlignedNode = ptr::from_ref(&node);
+assert_eq!(base.addr() & TAG_MASK, 0);
 
-    // تخزين الوسم 0b101 داخل البتّات الدنيا مع الحفاظ الكامل على Provenance عبر map_addr
-    let tagged: *const AlignedNode = base.map_addr(|addr| addr | 0b101);
-    assert_eq!(tagged.addr() & TAG_MASK, 0b101);
+// تخزين الوسم 0b101 داخل البتّات الدنيا مع الحفاظ الكامل على Provenance عبر map_addr
+let tagged: *const AlignedNode = base.map_addr(|addr| addr | 0b101);
+assert_eq!(tagged.addr() & TAG_MASK, 0b101);
 
-    // استرجاع المؤشر الأصلي بمسح بتّات الوسم ثم قراءة القيمة بأمان
-    let untagged: *const AlignedNode = tagged.map_addr(|addr| addr & !TAG_MASK);
-    // SAFETY: `untagged` يستعيد العنوان المحاذى والـ Provenance الأصلي لـ `node` الحيّ دون تداخل `&mut`.
-    let val = unsafe { (*untagged).value };
-    println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
-    // tag=0b101, value=0xCAFE
-}
+// استرجاع المؤشر الأصلي بمسح بتّات الوسم ثم قراءة القيمة بأمان
+let untagged: *const AlignedNode = tagged.map_addr(|addr| addr & !TAG_MASK);
+// SAFETY: `untagged` يستعيد العنوان المحاذى والـ Provenance الأصلي لـ `node` الحيّ دون تداخل `&mut`.
+let val = unsafe { (*untagged).value };
+println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
+// tag=0b101, value=0xCAFE
 ```
 
 > **قابلية النقل (`TaggedPtr` في [`ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/pointers.rs) — CHERI 128-bit مقابل Stacked Borrows):** تكفي **`addr()`** لاستخراج الوسم تحت **Stacked Borrows**، أمّا عند تعديل العنوان فعلى معماريات القدرات العتادية كـ **CHERI** يُعدّ **`map_addr`** (و`with_addr`) السبيل المحمول الوحيد لحفظ **وسم القدرة العتادي (`capability tag`)**.
@@ -242,12 +239,10 @@ pub fn update_and_read(a: &mut u64, b: &u64) -> u64 {
     *b
 }
 
-fn main() {
-    let mut x = 1;
-    let y = 2;
-    assert_eq!(update_and_read(&mut x, &y), 2);
-    assert_eq!(x, 42);
-}
+let mut x = 1;
+let y = 2;
+assert_eq!(update_and_read(&mut x, &y), 2);
+assert_eq!(x, 42);
 ```
 
 يولّد لها `rustc -O` تمثيل LLVM IR التالي حرفيًا:
@@ -333,13 +328,11 @@ impl PinnedSensorFrame {
     }
 }
 
-fn main() {
-    let frame = PinnedSensorFrame::new([12, 47, 31, 19]);
-    let cloned = frame.clone();
-    assert_eq!(cloned.as_ref().peak(), 47);
-    println!("peak_sample={}", cloned.as_ref().peak());
-    // peak_sample=47
-}
+let frame = PinnedSensorFrame::new([12, 47, 31, 19]);
+let cloned = frame.clone();
+assert_eq!(cloned.as_ref().peak(), 47);
+println!("peak_sample={}", cloned.as_ref().peak());
+// peak_sample=47
 ```
 
 **لماذا نُعيد `Pin<Rc<Self>>` مباشرةً من `new` بدلًا من `Self` أو `Pin<Box<Self>>`؟** لأن `Pin<Rc<Self>>` يمنع الوصول الحصري القابل للتعديل (`&mut Self` / `Box<Self>`) على مستوى نظام الأنواع نفسه، فيُبقي المؤشّر الذاتي آمنًا تحت **Stacked Borrows** دون الاعتماد على استثناءات `!Unpin` أو انتظار استقرار **`UnsafePinned<T>`** (RFC 3467):
@@ -380,14 +373,12 @@ struct SensorFrame {
     _pin: PhantomPinned,
 }
 
-fn main() {
-    let mut frame: Pin<Rc<SensorFrame>> = Rc::pin(SensorFrame {
-        _samples: UnsafeCell::new([1, 2, 3, 4]),
-        _peak: Cell::new(None),
-        _pin: PhantomPinned,
-    });
-    let _mut_pin = frame.as_mut(); // خطأ ترجمة E0599: `Rc<SensorFrame>: DerefMut` is not satisfied
-}
+let mut frame: Pin<Rc<SensorFrame>> = Rc::pin(SensorFrame {
+    _samples: UnsafeCell::new([1, 2, 3, 4]),
+    _peak: Cell::new(None),
+    _pin: PhantomPinned,
+});
+let _mut_pin = frame.as_mut(); // خطأ ترجمة E0599: `Rc<SensorFrame>: DerefMut` is not satisfied
 ```
 
 **لماذا يفشل؟** الدالة `Pin::as_mut(&mut self)` مشروطة بقيد `P: DerefMut`، و`Rc<T>` لا يطبّق `DerefMut` عمدًا لأنه مؤشّر مشاركة؛ لذلك يرفض المترجم الاستدعاء بخطأ `E0599` ويحفظ `SensorFrame` من أي مرجع حصري `&mut Self` قد يعيد وسم الذاكرة ويُبطِل `peak_ptr` تحت **Stacked Borrows**.
@@ -448,22 +439,20 @@ use std::ptr;
 #[repr(C, packed)]
 struct Header { tag: u8, len: u32 }
 
-fn main() {
-    let mut h = Header { tag: 1, len: 100 };
+let mut h = Header { tag: 1, len: 100 };
 
-    // اشتقاق *mut u32 مباشرة دون إنشاء مرجع وسيط `&mut u32` غير محاذى
-    let p_mut: *mut u32 = &raw mut h.len;
-    // SAFETY: `p_mut` يشير إلى حقل `h.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة 4 بايت.
-    unsafe { p_mut.write_unaligned(200); }
+// اشتقاق *mut u32 مباشرة دون إنشاء مرجع وسيط `&mut u32` غير محاذى
+let p_mut: *mut u32 = &raw mut h.len;
+// SAFETY: `p_mut` يشير إلى حقل `h.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة 4 بايت.
+unsafe { p_mut.write_unaligned(200); }
 
-    // اشتقاق *const u32 مباشرة دون إنشاء مرجع وسيط `&u32` غير محاذى
-    let p_const: *const u32 = &raw const h.len;
-    // SAFETY: `p_const` يشير إلى `h.len` المهيّأ؛ و`read_unaligned` يقرأ بأمان دون شرط محاذاة.
-    let val = unsafe { ptr::read_unaligned(p_const) };
+// اشتقاق *const u32 مباشرة دون إنشاء مرجع وسيط `&u32` غير محاذى
+let p_const: *const u32 = &raw const h.len;
+// SAFETY: `p_const` يشير إلى `h.len` المهيّأ؛ و`read_unaligned` يقرأ بأمان دون شرط محاذاة.
+let val = unsafe { ptr::read_unaligned(p_const) };
 
-    let tag = h.tag;
-    println!("tag={tag}, len={val}");
-}
+let tag = h.tag;
+println!("tag={tag}, len={val}");
 ```
 
 <details>
@@ -476,7 +465,7 @@ fn main() {
 
 ## تحدي
 
-اكتب هيكلًا `RawPair { a: i32, b: i32 }` ودالة آمنة `swap_fields(&mut self)` تستخدم `addr_of_mut!` ومؤشرات خام مع `std::ptr::swap` لتبديل `a` و `b` دون إنشاء مرجعين `&mut` متداخلين، واختبرها في `main`.
+اكتب هيكلًا `RawPair { a: i32, b: i32 }` ودالة آمنة `swap_fields(&mut self)` تستخدم `addr_of_mut!` ومؤشرات خام مع `std::ptr::swap` لتبديل `a` و `b` دون إنشاء مرجعين `&mut` متداخلين، واختبرها بـ `assert_eq!`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -498,13 +487,11 @@ impl RawPair {
     }
 }
 
-fn main() {
-    let mut p = RawPair { a: 1, b: 9 };
-    p.swap_fields();
-    assert_eq!((p.a, p.b), (9, 1));
-    println!("a={}, b={}", p.a, p.b);
-    // a=9, b=1
-}
+let mut p = RawPair { a: 1, b: 9 };
+p.swap_fields();
+assert_eq!((p.a, p.b), (9, 1));
+println!("a={}, b={}", p.a, p.b);
+// a=9, b=1
 ```
 
 </details>

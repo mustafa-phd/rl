@@ -65,9 +65,7 @@ use std::mem::size_of;
 #[repr(C)]
 struct PaddedC { a: u8, b: u64 } // 1 + 7(pad) + 8 = 16 بايت
 
-fn main() {
-    assert_eq!(size_of::<PaddedC>(), 16);
-}
+assert_eq!(size_of::<PaddedC>(), 16);
 ```
 
 بهذا المثال الصغير نرى كيف يُدرج المترجم `7` بايتات حشو خلف `u8` لمحاذاة `u64` على مضاعف `8`.
@@ -84,10 +82,8 @@ use std::mem::size_of;
 #[repr(transparent)]
 struct QueueId(u32);
 
-fn main() {
-    assert_eq!(size_of::<QueueId>(), size_of::<u32>());
-    assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-}
+assert_eq!(size_of::<QueueId>(), size_of::<u32>());
+assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
 ```
 
 الآن نجمع كل سمات التخطيط والنيش في مثال عملي واحد لموصّفات حلقات العتاد (`RingDesc`).
@@ -116,27 +112,25 @@ struct AlignedRingDesc {
     flags: u16,
 }
 
-fn main() {
-    let loose = LooseRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
-    let auto = AutoRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
-    let qid = QueueId(7);
-    let aligned = AlignedRingDesc { dma_addr: loose.dma_addr, len: loose.len, flags: loose.flags };
+let loose = LooseRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
+let auto = AutoRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
+let qid = QueueId(7);
+let aligned = AlignedRingDesc { dma_addr: loose.dma_addr, len: loose.len, flags: loose.flags };
 
-    assert_eq!(loose.dma_addr + u64::from(loose.len), auto.dma_addr + u64::from(auto.len));
-    assert_eq!(loose.flags, auto.flags);
-    assert_eq!((aligned.dma_addr, aligned.len, aligned.flags), (0x4000, 512, 0x03));
-    assert_eq!(qid.0, 7);
-    assert_eq!(size_of::<LooseRingDesc>(), 24);
-    assert_eq!(size_of::<AutoRingDesc>(), 16);
-    assert_eq!(size_of::<QueueId>(), size_of::<u32>());
-    assert_eq!(align_of::<AlignedRingDesc>(), 64);
-    assert_eq!(size_of::<AlignedRingDesc>(), 64);
+assert_eq!(loose.dma_addr + u64::from(loose.len), auto.dma_addr + u64::from(auto.len));
+assert_eq!(loose.flags, auto.flags);
+assert_eq!((aligned.dma_addr, aligned.len, aligned.flags), (0x4000, 512, 0x03));
+assert_eq!(qid.0, 7);
+assert_eq!(size_of::<LooseRingDesc>(), 24);
+assert_eq!(size_of::<AutoRingDesc>(), 16);
+assert_eq!(size_of::<QueueId>(), size_of::<u32>());
+assert_eq!(align_of::<AlignedRingDesc>(), 64);
+assert_eq!(size_of::<AlignedRingDesc>(), 64);
 
-    // Niche Optimization: Option<&T> حجمه نفس &T بالضبط لأن المرجع لا يكون null أبدًا
-    assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-    println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B");
-    // LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B
-}
+// Niche Optimization: Option<&T> حجمه نفس &T بالضبط لأن المرجع لا يكون null أبدًا
+assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
+println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B");
+// LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B
 ```
 
 ### خطأ قريب (Near-Miss)
@@ -149,9 +143,7 @@ struct BadHandle {
     epoch: u32,
 }
 
-fn main() {
-    let _ = std::mem::size_of::<BadHandle>();
-}
+let _ = std::mem::size_of::<BadHandle>();
 ```
 
 **لماذا يفشل؟** تشترط `#[repr(transparent)]` تطابق التخطيط و `ABI` مع **حقل واحد فقط** غير صفري الحجم (مع جواز حقول `1-ZST` مثل `PhantomData`)؛ وجود حقلَين من نوع `u32` يكسر هذا الضمان فيرفضه المترجم (`E0690`). استخدم `#[repr(C)]` للهياكل متعددة الحقول.
@@ -183,14 +175,12 @@ fn unique_sets_touched(stride_bytes: usize, steps: usize) -> usize {
     seen.into_iter().filter(|&used| used).count()
 }
 
-fn main() {
-    // خطوة 4096B (قوة للعدد 2): كل الـ 64 وصولًا تتصادم في مجموعة واحدة!
-    assert_eq!(unique_sets_touched(4096, 64), 1);
-    // خطوة 4160B (65 * 64B): توزيع كامل على جميع المجموعات الـ 64
-    assert_eq!(unique_sets_touched(4160, 64), 64);
-    println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)");
-    // stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)
-}
+// خطوة 4096B (قوة للعدد 2): كل الـ 64 وصولًا تتصادم في مجموعة واحدة!
+assert_eq!(unique_sets_touched(4096, 64), 1);
+// خطوة 4160B (65 * 64B): توزيع كامل على جميع المجموعات الـ 64
+assert_eq!(unique_sets_touched(4160, 64), 64);
+println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)");
+// stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)
 ```
 
 ### 3. حدود المُجلِب العتادي (`Hardware Prefetcher`) وكاش `TLB` والصفحات الضخمة (`Huge Pages`)
@@ -246,16 +236,14 @@ fn transpose_tiled(src: &[u32], dst: &mut [u32], n: usize, tile: usize) {
     }
 }
 
-fn main() {
-    let n = 64;
-    let src: Vec<u32> = (0..(n * n) as u32).collect();
-    let (mut dst_naive, mut dst_tiled) = (vec![0u32; n * n], vec![0u32; n * n]);
-    transpose_naive(&src, &mut dst_naive, n);
-    transpose_tiled(&src, &mut dst_tiled, n, 16);
-    assert_eq!(dst_naive, dst_tiled);
-    println!("tiled transpose {n}x{n} verified");
-    // tiled transpose 64x64 verified
-}
+let n = 64;
+let src: Vec<u32> = (0..(n * n) as u32).collect();
+let (mut dst_naive, mut dst_tiled) = (vec![0u32; n * n], vec![0u32; n * n]);
+transpose_naive(&src, &mut dst_naive, n);
+transpose_tiled(&src, &mut dst_tiled, n, 16);
+assert_eq!(dst_naive, dst_tiled);
+println!("tiled transpose {n}x{n} verified");
+// tiled transpose 64x64 verified
 ```
 
 > **ربط حاسم مع القسم 2 (`Set-Associativity Conflict` داخل البلاطة!):** عند تشغيل `transpose_tiled` على مصفوفة **`n = 1024`** من `u32` (خطوة صف **`1024 × 4B = 4096B`**، قوة للعدد 2)، تقع صفوف البلاطة الـ 16 كلها في **نفس مجموعة الكاش (`Set 0`)** داخل L1d ذي 8 طرق (`32 KiB`)، فتحدث **تصادمات طرد (`Conflict Thrashing`)** داخل البلاطة ويضيع معظم مكسب التقطيع.
@@ -294,15 +282,13 @@ struct AuditFooter {
     crc32: u32,
 }
 
-fn main() {
-    let mut footer = AuditFooter { version: 1, crc32: 0 };
-    // SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`، و write_unaligned لا يشترط محاذاة 4B.
-    unsafe { write_unaligned(&raw mut footer.crc32, 0xCAFE_BABE) };
-    let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرجع غير محاذٍ
-    assert_eq!(footer.version, 1);
-    assert_eq!(crc, 0xCAFE_BABE);
-    assert_eq!(std::mem::size_of::<AuditFooter>(), 5);
-}
+let mut footer = AuditFooter { version: 1, crc32: 0 };
+// SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`، و write_unaligned لا يشترط محاذاة 4B.
+unsafe { write_unaligned(&raw mut footer.crc32, 0xCAFE_BABE) };
+let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرجع غير محاذٍ
+assert_eq!(footer.version, 1);
+assert_eq!(crc, 0xCAFE_BABE);
+assert_eq!(std::mem::size_of::<AuditFooter>(), 5);
 ```
 
 ## خطأ شائع
@@ -332,7 +318,7 @@ println!("Option<u32>={}, Option<NonZeroU32>={}",
 
 ## تحدي
 
-قارن في `main` حجم موصّف حلقة DMA مبعثر الحقول `#[repr(C)] struct DmaDescRaw { flags: u16, dma_addr: u64, byte_len: u32, ring_slot: u16 }` مقابل نسخة مرتّبة تنازليًا حسب المحاذاة `#[repr(C)] struct DmaDescCompact { dma_addr: u64, byte_len: u32, flags: u16, ring_slot: u16 }`، وأثبت بـ `assert_eq!` أن إعادة الترتيب أزالت كل بايتات الحشو (24 بايت → 16 بايت).
+قارن حجم موصّف حلقة DMA مبعثر الحقول `#[repr(C)] struct DmaDescRaw { flags: u16, dma_addr: u64, byte_len: u32, ring_slot: u16 }` مقابل نسخة مرتّبة تنازليًا حسب المحاذاة `#[repr(C)] struct DmaDescCompact { dma_addr: u64, byte_len: u32, flags: u16, ring_slot: u16 }`، وأثبت بـ `assert_eq!` أن إعادة الترتيب أزالت كل بايتات الحشو (24 بايت → 16 بايت).
 
 <details>
 <summary>الحل المقترح</summary>
@@ -356,17 +342,15 @@ struct DmaDescCompact {
     ring_slot: u16,
 }
 
-fn main() {
-    let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
-    let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
-    assert_eq!(raw.dma_addr, compact.dma_addr);
-    assert_eq!(raw.byte_len, compact.byte_len);
-    assert_eq!(raw.flags + raw.ring_slot, compact.flags + compact.ring_slot);
-    assert_eq!(size_of::<DmaDescRaw>(), 24);
-    assert_eq!(size_of::<DmaDescCompact>(), 16);
-    println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
-    // DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
-}
+let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
+let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
+assert_eq!(raw.dma_addr, compact.dma_addr);
+assert_eq!(raw.byte_len, compact.byte_len);
+assert_eq!(raw.flags + raw.ring_slot, compact.flags + compact.ring_slot);
+assert_eq!(size_of::<DmaDescRaw>(), 24);
+assert_eq!(size_of::<DmaDescCompact>(), 16);
+println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
+// DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
 ```
 
 </details>

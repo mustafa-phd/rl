@@ -58,13 +58,11 @@ fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     acc.into_iter().sum::<f32>() + tail
 }
 
-fn main() {
-    let a = [1.0f32; 10];
-    let b = [2.0f32; 10];
-    assert_eq!(dot_product_auto_simd(&a, &b), 20.0);
-    println!("dot={}", dot_product_auto_simd(&a, &b));
-    // dot=20
-}
+let a = [1.0f32; 10];
+let b = [2.0f32; 10];
+assert_eq!(dot_product_auto_simd(&a, &b), 20.0);
+println!("dot={}", dot_product_auto_simd(&a, &b));
+// dot=20
 ```
 
 ### الطبقة الثانية: `std::simd` المحمول
@@ -227,10 +225,8 @@ fn main() {
 #[target_feature(enable = "avx2")]
 fn fast_op() {}
 
-fn main() {
-    #[cfg(target_arch = "x86_64")]
-    fast_op(); // خطأ ترجمة E0133: call to function `fast_op` with `#[target_feature]` is unsafe
-}
+#[cfg(target_arch = "x86_64")]
+fast_op(); // خطأ ترجمة E0133: call to function `fast_op` with `#[target_feature]` is unsafe
 ```
 
 **لماذا يفشل رغم أنها `fn` آمنة؟** تعلن `#[target_feature]` أن الدالة آمنة *داخل* بيئة `AVX2`، لكن تنفيذها على معالج أقدم هو **سلوك غير معرّف (`UB` / `SIGILL`)**؛ لذا يظل استدعاؤها من مستدعٍ عادي يتطلب `unsafe` بعد فحص العتاد (أو تمرير رمز قدرة `Avx2Token` يفرض الفحص في نظام الأنواع).
@@ -352,14 +348,12 @@ fn xor_slices_fast(dst: &mut [u8], mask: &[u8]) {
     }
 }
 
-fn main() {
-    let mut buf = [0xAAu8; 19];
-    let mask = [0xFFu8; 19];
-    xor_slices_fast(&mut buf, &mask);
-    assert_eq!(buf, [0x55u8; 19]);
-    println!("xor 19 bytes ok");
-    // xor 19 bytes ok
-}
+let mut buf = [0xAAu8; 19];
+let mask = [0xFFu8; 19];
+xor_slices_fast(&mut buf, &mask);
+assert_eq!(buf, [0x55u8; 19]);
+println!("xor 19 bytes ok");
+// xor 19 bytes ok
 ```
 
 </details>
