@@ -20,8 +20,8 @@ struct StackLog<const N: usize> {
 
 impl<const N: usize> StackLog<N> {
     const fn new() -> Self { Self { buf: [0; N], used: 0 } }
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.used]).unwrap_or("")
+    fn try_as_str(&self) -> Result<&str, core::str::Utf8Error> {
+        core::str::from_utf8(&self.buf[..self.used])
     }
 }
 
@@ -38,7 +38,7 @@ impl<const N: usize> Write for StackLog<N> {
 fn main() {
     let mut log = StackLog::<32>::new();
     write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
-    println!("{}", log.as_str());
+    println!("{}", log.try_as_str().unwrap());
 }
 ```
 
@@ -69,8 +69,8 @@ impl<const N: usize> StackLog<N> {
         Ok(())
     }
 
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.used]).unwrap_or("")
+    pub fn try_as_str(&self) -> Result<&str, core::str::Utf8Error> {
+        core::str::from_utf8(&self.buf[..self.used])
     }
 }
 
@@ -90,7 +90,7 @@ impl<const N: usize> Write for StackLog<N> {
 > **تطبيق عملي قابل للتشغيل:** جرّب وحدتَي `FixedBuf` (بعقد UTF-8 صريح عبر `try_as_str`) و`FixedStr<N>` (بنص UTF-8 مضمون عبر `as_str`) في [`src/fixed_buf.rs`](../examples/level-10-nostd/src/fixed_buf.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) (بصفر تبعيات خارجية) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` (بتفعيل `#![no_std]` الصارم) و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` مع `core::fmt::Write` وفحص السعة بلا تخصيص Heap في [`ex-10-nostd-mmio` (`fixed_buf.rs`)](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `FixedBuf<N>` (بعقد UTF-8 صريح عبر `try_as_str`) و`FixedStr<N>` مع `core::fmt::Write` و`BufFull` بلا Heap في [`ex-10-nostd-mmio` (`fixed_buf.rs`)](../exercises/ex-10-nostd-mmio/src/fixed_buf.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### هيكل ملف تنفيذي Bare-Metal حقيقي (`#![no_std]` + `#![no_main]`)
 

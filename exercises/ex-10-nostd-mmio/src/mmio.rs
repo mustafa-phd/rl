@@ -1,7 +1,80 @@
-//! التمرين 2 (درس 10.2): غلاف سجل العتاد المحاكى `VolatileReg<T>` (`MMIO`).
+//! التمرين 2 (درس 10.2): غلاف سجل العتاد المحاكى `VolatileReg<T, M>` (`MMIO`)
+//! مع أوضاع وصول مختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`).
 //!
 //! هذه هي الوحدة الوحيدة في الحزمة التي يُسمح فيها بـ `unsafe` المعزول
 //! لعمليتَي القراءة والكتابة المتطايرتَين (`volatile`).
+
+use core::marker::PhantomData;
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع أي حزمة خارجية من حقن وضع وصول مصطنع في `VolatileReg<T, M>`.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) تحصر أوضاع الوصول لسجلات MMIO في الأوضاع الشرعية فقط.
+///
+/// ```compile_fail,E0277
+/// use ex_10_nostd_mmio::{AccessMode, VolatileReg};
+///
+/// struct ForgedMode;
+/// // ❌ خطأ ترجمة E0277: `AccessMode` مختومة عبر `mod sealed` الخاص ولا يمكن تنفيذها خارج الحزمة
+/// impl AccessMode for ForgedMode {}
+/// let _ = core::mem::size_of::<VolatileReg<u32, ForgedMode>>();
+/// ```
+pub trait AccessMode: sealed::Sealed {}
+
+/// سمة علامية مختومة للسجلات التي تسمح بالقراءة (`ReadOnly` و `ReadWrite`).
+pub trait Readable: AccessMode {}
+
+/// سمة علامية مختومة للسجلات التي تسمح بالكتابة (`WriteOnly` و `ReadWrite`).
+pub trait Writable: AccessMode {}
+
+/// وضع وصول للقراءة فقط (صفر بايت، غير قابل للإنشاء خارج الحزمة).
+///
+/// ```compile_fail,E0423
+/// use ex_10_nostd_mmio::ReadOnly;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = ReadOnly(());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadOnly(());
+
+/// وضع وصول للكتابة فقط (صفر بايت، غير قابل للإنشاء خارج الحزمة).
+///
+/// ```compile_fail,E0423
+/// use ex_10_nostd_mmio::WriteOnly;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = WriteOnly(());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteOnly(());
+
+/// وضع وصول للقراءة والكتابة معًا (صفر بايت، غير قابل للإنشاء خارج الحزمة).
+///
+/// ```compile_fail,E0423
+/// use ex_10_nostd_mmio::ReadWrite;
+///
+/// // ❌ خطأ ترجمة E0423: هيكل صف بحقل خاص لا يمكن إنشاؤه من خارج الوحدة
+/// let _forged = ReadWrite(());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadWrite(());
+
+impl sealed::Sealed for ReadOnly {}
+impl sealed::Sealed for WriteOnly {}
+impl sealed::Sealed for ReadWrite {}
+
+impl AccessMode for ReadOnly {}
+impl AccessMode for WriteOnly {}
+impl AccessMode for ReadWrite {}
+
+impl Readable for ReadOnly {}
+impl Readable for ReadWrite {}
+
+impl Writable for WriteOnly {}
+impl Writable for ReadWrite {}
 
 mod cell {
     use core::cell::UnsafeCell;
@@ -32,7 +105,8 @@ mod cell {
 }
 
 /// غلاف سجل MMIO محاكى في الذاكرة (RAM) يعتمد على `UnsafeCell<T>` لمنع المحسّن (LLVM)
-/// من افتراض ثبات القيمة خلف `&self` أو حذف/دمج عمليات القراءة والكتابة.
+/// من افتراض ثبات القيمة خلف `&self` أو حذف/دمج عمليات القراءة والكتابة، مع فرض صلاحيات الوصول
+/// (`ReadOnly` / `WriteOnly` / `ReadWrite`) وقت الترجمة بصفر بايت إضافي.
 ///
 /// ملاحظة معمارية: `UnsafeCell<T>` يجعل النوع `!Sync` تلقائيًا وهو سليم تحت Miri
 /// لاختبارات المحاكاة؛ أما على عتاد Bare-Metal حقيقي فيُستخدم عنوان خام `*mut T`.
@@ -57,16 +131,65 @@ mod cell {
 /// // ❌ خطأ ترجمة E0596: `write` تتطلب `&mut self` لمنع الكتابة المتزامنة غير المنسّقة
 /// shared.write(1);
 /// ```
+///
+/// ويمنع نظام الأنواع الكتابة إلى سجل [`ReadOnly`]:
+///
+/// ```compile_fail,E0599
+/// use ex_10_nostd_mmio::{ReadOnly, VolatileReg};
+///
+/// let mut status: VolatileReg<u32, ReadOnly> = VolatileReg::new_read_only(0);
+/// // ❌ خطأ ترجمة E0599: `write` غير متاحة على سجل `ReadOnly`
+/// status.write(1);
+/// ```
+///
+/// كما يمنع قراءة سجل [`WriteOnly`]:
+///
+/// ```compile_fail,E0599
+/// use ex_10_nostd_mmio::{VolatileReg, WriteOnly};
+///
+/// let tx: VolatileReg<u32, WriteOnly> = VolatileReg::new_write_only(0);
+/// // ❌ خطأ ترجمة E0599: `read` غير متاحة على سجل `WriteOnly`
+/// let _ = tx.read();
+/// ```
 #[repr(transparent)]
-pub struct VolatileReg<T>(cell::RegCell<T>);
+pub struct VolatileReg<T, M: AccessMode = ReadWrite> {
+    inner: cell::RegCell<T>,
+    _mode: PhantomData<fn() -> M>,
+}
 
-impl<T: Copy> VolatileReg<T> {
-    /// يهيّئ سجلًا بقيمة ابتدائية.
+impl<T: Copy> VolatileReg<T, ReadWrite> {
+    /// يهيّئ سجلًا للقراءة والكتابة بقيمة ابتدائية.
     pub const fn new(init: T) -> Self {
-        Self(cell::RegCell::new(init))
+        Self::with_mode(init)
     }
+}
 
-    /// اقرأ قيمة السجل بقراءة متطايرة (`volatile`) عبر مؤشّر `self.0.get()`
+impl<T: Copy> VolatileReg<T, ReadOnly> {
+    /// يهيّئ سجلًا للقراءة فقط (`ReadOnly`) بقيمة ابتدائية.
+    pub const fn new_read_only(init: T) -> Self {
+        Self::with_mode(init)
+    }
+}
+
+impl<T: Copy> VolatileReg<T, WriteOnly> {
+    /// يهيّئ سجلًا للكتابة فقط (`WriteOnly`) بقيمة ابتدائية.
+    pub const fn new_write_only(init: T) -> Self {
+        Self::with_mode(init)
+    }
+}
+
+impl<T: Copy, M: AccessMode> VolatileReg<T, M> {
+    /// يهيّئ سجلًا بأي وضع وصول مختوم `M` بقيمة ابتدائية.
+    pub const fn with_mode(init: T) -> Self {
+        Self {
+            inner: cell::RegCell::new(init),
+            _mode: PhantomData,
+        }
+    }
+}
+
+impl<T: Copy, M: Readable> VolatileReg<T, M> {
+    /// اقرأ قيمة السجل بقراءة متطايرة (`volatile`) عبر مؤشّر `self.inner.get()`
     /// لمنع المحسّن من التخزين المؤقت أو دمج القراءات المتتالية.
     ///
     /// عقد الأمان: `UnsafeCell<T>` يوفّر مؤشّرًا صالحًا ومُحاذًى لـ `T: Copy`
@@ -74,8 +197,10 @@ impl<T: Copy> VolatileReg<T> {
     pub fn read(&self) -> T {
         todo!("نفّذ القراءة المتطايرة من مؤشّر السجل داخل كتلة unsafe موثّقة بعقد SAFETY")
     }
+}
 
-    /// اكتب `val` إلى السجل بكتابة متطايرة (`volatile`) عبر مؤشّر `self.0.get()`
+impl<T: Copy, M: Writable> VolatileReg<T, M> {
+    /// اكتب `val` إلى السجل بكتابة متطايرة (`volatile`) عبر مؤشّر `self.inner.get()`
     /// لمنع حذف الكتابات المتكرّرة كـ Dead Store.
     ///
     /// عقد الأمان: `&mut self` يضمن وصولًا حصريًا، و`UnsafeCell<T>` يوفّر مؤشّرًا
@@ -84,9 +209,11 @@ impl<T: Copy> VolatileReg<T> {
     pub fn write(&mut self, val: T) {
         todo!("نفّذ الكتابة المتطايرة إلى مؤشّر السجل داخل كتلة unsafe موثّقة بعقد SAFETY")
     }
+}
 
-    /// نفّذ دورة قراءة-تعديل-كتابة (Read-Modify-Write) متطايرة:
-    /// اقرأ القيمة الحالية للسجل، مرّرها إلى `f`، ثم اكتب القيمة الناتجة متطايرًا.
+impl<T: Copy, M: Readable + Writable> VolatileReg<T, M> {
+    /// نفّذ دورة قراءة-تعديل-كتابة (Read-Modify-Write) متطايرة دون استخدام `unsafe` مباشر:
+    /// اقرأ القيمة الحالية عبر `self.read()`، مرّرها إلى `f`، ثم اكتب القيمة الناتجة عبر `self.write(...)`.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn modify<F>(&mut self, f: F)
     where
@@ -96,8 +223,9 @@ impl<T: Copy> VolatileReg<T> {
     }
 }
 
-impl VolatileReg<u32> {
-    /// فعّل البتّات المحددة في `mask` عبر دورة قراءة-تعديل-كتابة `volatile` دون المساس بالبتّات الأخرى.
+impl<M: Readable + Writable> VolatileReg<u32, M> {
+    /// فعّل البتّات المحددة في `mask` عبر دورة قراءة-تعديل-كتابة `volatile` دون المساس بالبتّات الأخرى
+    /// ودون استخدام `unsafe` مباشر (فوّض إلى `modify` أو `read`/`write`).
     ///
     /// يجب أن تكون العملية متكرّرة الأثر (**Idempotent**): تفعيل بتّ مفعّل مسبقًا لا يقلبه.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
@@ -105,14 +233,17 @@ impl VolatileReg<u32> {
         todo!("نفّذ تفعيل البتّات المحددة بدورة RMW متطايرة دون المساس ببقية البتّات")
     }
 
-    /// صفّر البتّات المحددة في `mask` عبر دورة قراءة-تعديل-كتابة `volatile` مع الإبقاء على البتّات الأخرى سليمة.
+    /// صفّر البتّات المحددة في `mask` عبر دورة قراءة-تعديل-كتابة `volatile` مع الإبقاء على البتّات الأخرى سليمة
+    /// ودون استخدام `unsafe` مباشر (فوّض إلى `modify` أو `read`/`write`).
     ///
     /// يجب أن تكون العملية متكرّرة الأثر (**Idempotent**): تصفير بتّ مصفّر مسبقًا لا يقلبه.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
     pub fn clear_bits(&mut self, mask: u32) {
         todo!("نفّذ تصفير البتّات المحددة بدورة RMW متطايرة دون المساس ببقية البتّات")
     }
+}
 
+impl<M: Readable> VolatileReg<u32, M> {
     /// انتظر جاهزية أي بت من `mask` ضمن سقف محاولات محدود `max_polls`.
     ///
     /// الثوابت المطلوبة:
@@ -210,15 +341,62 @@ mod tests {
     fn volatile_reg_set_and_clear_bits_preserve_other_flags() {
         assert_eq!(size_of::<VolatileReg<u32>>(), size_of::<u32>());
         assert_eq!(align_of::<VolatileReg<u32>>(), align_of::<u32>());
+        assert_eq!(size_of::<VolatileReg<u32, ReadOnly>>(), size_of::<u32>());
+        assert_eq!(align_of::<VolatileReg<u32, ReadOnly>>(), align_of::<u32>());
+        assert_eq!(size_of::<VolatileReg<u32, WriteOnly>>(), size_of::<u32>());
+        assert_eq!(align_of::<VolatileReg<u32, WriteOnly>>(), align_of::<u32>());
+        assert_eq!(size_of::<ReadOnly>(), 0);
+        assert_eq!(size_of::<WriteOnly>(), 0);
+        assert_eq!(size_of::<ReadWrite>(), 0);
+
+        let status = VolatileReg::new_read_only(TX_READY);
+        assert_eq!(status.read(), TX_READY);
+
+        let mut tx = VolatileReg::new_write_only(0u32);
+        {
+            let guard = PollFlipGuard::install(tx.inner.raw_get(), 0, 0);
+            tx.write(0xA5);
+            assert_eq!(
+                guard.polls(),
+                1,
+                "يجب أن تنفّذ `VolatileReg::write` وصولًا متطايرًا واحدًا إلى السجل"
+            );
+        }
+        // SAFETY: اختبار داخلي أحادي الخيط يتحقق من وصول الكتابة المتطايرة داخل UnsafeCell.
+        assert_eq!(unsafe { ptr::read_volatile(tx.inner.raw_get()) }, 0xA5);
 
         let mut ctrl = VolatileReg::new(0u32);
-        ctrl.write(TX_READY);
+        {
+            let guard = PollFlipGuard::install(ctrl.inner.raw_get(), 0, 0);
+            ctrl.write(TX_READY);
+            assert_eq!(
+                guard.polls(),
+                1,
+                "يجب أن تنفّذ `write` عملية وصول واحدة فقط إلى السجل"
+            );
+        }
         assert_eq!(ctrl.read(), TX_READY);
 
-        ctrl.modify(|bits| bits | ENABLE_IRQ);
+        {
+            let guard = PollFlipGuard::install(ctrl.inner.raw_get(), 0, 0);
+            ctrl.modify(|bits| bits | ENABLE_IRQ);
+            assert_eq!(
+                guard.polls(),
+                2,
+                "يجب أن تنفّذ `modify` عمليتَي وصول متطايرتَين (قراءة ثم كتابة)"
+            );
+        }
         assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ);
 
-        ctrl.set_bits(DMA_EN);
+        {
+            let guard = PollFlipGuard::install(ctrl.inner.raw_get(), 0, 0);
+            ctrl.set_bits(DMA_EN);
+            assert_eq!(
+                guard.polls(),
+                2,
+                "يجب أن تنفّذ `set_bits` عمليتَي وصول متطايرتَين (قراءة ثم كتابة)"
+            );
+        }
         assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
 
         // التكرار (Idempotency): تفعيل بتّات مفعّلة مسبقًا لا يقلبها (يكشف أخطاء XOR/الجمع)
@@ -227,7 +405,15 @@ mod tests {
         ctrl.set_bits(TX_READY | ENABLE_IRQ);
         assert_eq!(ctrl.read(), TX_READY | ENABLE_IRQ | DMA_EN);
 
-        ctrl.clear_bits(ENABLE_IRQ);
+        {
+            let guard = PollFlipGuard::install(ctrl.inner.raw_get(), 0, 0);
+            ctrl.clear_bits(ENABLE_IRQ);
+            assert_eq!(
+                guard.polls(),
+                2,
+                "يجب أن تنفّذ `clear_bits` عمليتَي وصول متطايرتَين (قراءة ثم كتابة)"
+            );
+        }
         assert_eq!(ctrl.read(), TX_READY | DMA_EN);
 
         // التكرار (Idempotency): تصفير بتّات مصفّرة مسبقًا لا يقلبها أو يغيّر البتّات المجاورة
@@ -268,6 +454,33 @@ mod tests {
             panic!("{msg}");
         }
 
+        let modify_body = parsed
+            .unique_fn_body("src/mmio.rs", "modify")
+            .expect("وجود تعريف وحيد لـ VolatileReg::modify");
+        assert!(
+            !modify_body.has_unsafe_block(),
+            "انتهاك MMIO RMW: يُمنع استخدام كتلة `unsafe` مباشرة داخل `VolatileReg::modify`؛ فوّض إلى `read` و`write`."
+        );
+        assert!(
+            modify_body.contains_call("read") && modify_body.contains_call("write"),
+            "انتهاك MMIO RMW: يجب أن تستدعي `VolatileReg::modify` كلًا من `read` و`write`."
+        );
+
+        for rmw_fn in ["set_bits", "clear_bits"] {
+            let body = parsed
+                .unique_fn_body("src/mmio.rs", rmw_fn)
+                .expect("وجود تعريف وحيد لدالة RMW");
+            assert!(
+                !body.has_unsafe_block(),
+                "انتهاك MMIO RMW: يُمنع استخدام كتلة `unsafe` مباشرة داخل `VolatileReg::{rmw_fn}`؛ فوّض إلى `modify` أو `read`/`write`."
+            );
+            assert!(
+                body.contains_call("modify")
+                    || (body.contains_call("read") && body.contains_call("write")),
+                "انتهاك MMIO RMW: يجب أن تفوّض `VolatileReg::{rmw_fn}` إلى `modify` أو إلى `read` و`write`."
+            );
+        }
+
         if let Err(msg) = ex_guard_kit::check_safety_comments_for_unsafe_blocks(&raw_src) {
             panic!("src/mmio.rs: {msg}");
         }
@@ -275,37 +488,37 @@ mod tests {
 
     #[test]
     fn volatile_reg_wait_ready_respects_mask_and_poll_budget() {
-        let status = VolatileReg::new(0u32);
-        let shared: &VolatileReg<u32> = &status;
+        let status = VolatileReg::new_read_only(0u32);
+        let shared: &VolatileReg<u32, ReadOnly> = &status;
 
         // عند max_polls == 0 يجب العودة فورًا بـ false دون تنفيذ أي قراءة للسجل
         {
-            let guard = PollFlipGuard::install(shared.0.raw_get(), 1, TX_READY);
+            let guard = PollFlipGuard::install(shared.inner.raw_get(), 1, TX_READY);
             assert!(!shared.wait_ready(TX_READY, 0));
             assert_eq!(guard.polls(), 0);
         }
 
         // انتقال عتادي مؤجّل: ينقلب بتّ الجاهزية في الدورة الثالثة فقط (يسقط الحل الأحادي القراءة!)
         {
-            let guard = PollFlipGuard::install(shared.0.raw_get(), 3, TX_READY);
+            let guard = PollFlipGuard::install(shared.inner.raw_get(), 3, TX_READY);
             assert!(shared.wait_ready(TX_READY, 5));
             assert_eq!(guard.polls(), 3);
         }
 
         // إعادة تصفير السجل واختبار استنفاد الميزانية قبل انقلاب البتّ (الدورة 5 > الميزانية 3)
-        // SAFETY: `status.0` هو `RegCell<u32>` حول `UnsafeCell<u32>` في اختبار أحادي الخيط.
+        // SAFETY: `status.inner` هو `RegCell<u32>` حول `UnsafeCell<u32>` في اختبار أحادي الخيط.
         unsafe {
-            ptr::write_volatile(shared.0.raw_get(), 0u32);
+            ptr::write_volatile(shared.inner.raw_get(), 0u32);
         }
         {
-            let guard = PollFlipGuard::install(shared.0.raw_get(), 5, TX_READY);
+            let guard = PollFlipGuard::install(shared.inner.raw_get(), 5, TX_READY);
             assert!(!shared.wait_ready(TX_READY, 3));
             assert_eq!(guard.polls(), 3);
         }
 
         // SAFETY: كتابة متطايرة عبر `UnsafeCell<u32>` في اختبار أحادي الخيط للتحقق من القناع الفوري.
         unsafe {
-            ptr::write_volatile(shared.0.raw_get(), TX_READY);
+            ptr::write_volatile(shared.inner.raw_get(), TX_READY);
         }
 
         assert!(shared.wait_ready(TX_READY, 4));

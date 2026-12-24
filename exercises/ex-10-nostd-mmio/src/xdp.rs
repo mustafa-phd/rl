@@ -1,4 +1,5 @@
-//! التمرين 5 (درس 10.4): مرشّح حزم `XDP` بفحوصات حدود eBPF Verifier الصريحة.
+//! التمرين 5 (درس 10.4): مرشّح حزم `XDP` بفحوصات حدود eBPF Verifier الصريحة
+//! وتتبع محدود لترويسات امتداد IPv6 بسياسة الإغلاق الآمن (`Fail-Closed`).
 
 /// قرار مرشّح `XDP` عند بطاقة الشبكة.
 #[must_use]
@@ -13,17 +14,33 @@ pub const VLAN_TAG_LEN: usize = 4;
 pub const MAX_VLAN_TAGS: usize = 2;
 pub const IPV4_MIN_HLEN: usize = 20;
 pub const IPV6_HLEN: usize = 40;
+/// طول ترويسة شظية IPv6 (`Fragment Header`, RFC 8200) بالبايت.
+pub const IPV6_FRAG_HLEN: usize = 8;
+/// الحد الأقصى لترويسات امتداد IPv6 المسموح بتتبّعها قبل الإسقاط بسياسة Fail-Closed.
+pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 pub const L4_PORTS_LEN: usize = 4;
 pub const ETH_P_IPV4: u16 = 0x0800;
 pub const ETH_P_8021Q: u16 = 0x8100;
 pub const ETH_P_8021AD: u16 = 0x88A8;
 pub const ETH_P_IPV6: u16 = 0x86DD;
+/// رقم ترويسة امتداد IPv6 `Hop-by-Hop Options`.
+pub const IPPROTO_HOPOPTS: u8 = 0;
 pub const IPPROTO_TCP: u8 = 6;
 pub const IPPROTO_UDP: u8 = 17;
+/// رقم ترويسة امتداد IPv6 `Routing`.
+pub const IPPROTO_ROUTING: u8 = 43;
+/// رقم ترويسة امتداد IPv6 `Fragment`.
+pub const IPPROTO_FRAGMENT: u8 = 44;
+/// رقم ترويسة IPsec `ESP` المعتمة (تُسقَط Fail-Closed لعدم إمكانية فحص L4).
+pub const IPPROTO_ESP: u8 = 50;
+/// رقم ترويسة IPsec `AH` المعتمة (تُسقَط Fail-Closed).
+pub const IPPROTO_AH: u8 = 51;
+/// رقم ترويسة امتداد IPv6 `Destination Options`.
+pub const IPPROTO_DSTOPTS: u8 = 60;
 pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 
 /// رشّح حزمة شبكة خام وفق قيود مدقّق eBPF (حساب إزاحات محروس من الفيضان، حلقات محدودة،
-/// سياسة إغلاق آمن **Fail-Closed** للترويسات المبتورة/المشوّهة، وبلا `panic!`).
+/// سياسة إغلاق آمن **Fail-Closed** للترويسات المبتورة/المشوّهة وتجاوز الامتدادات، وبلا `panic!`).
 ///
 /// ثوابت البروتوكول والأمان:
 /// 1. **Ethernet (`ETH_HLEN = 14`):** الإطارات المبتورة تُسقَط (`Drop`)؛ يُقرأ `EtherType` بترتيب الشبكة (Big-Endian) عند البايتَين `12..14`.
@@ -34,19 +51,20 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///    - **`ETH_P_IPV4`:** طول أساسي `20` بايت، `version == 4`، `IHL >= 5`، اكتمال طول الترويسة الكامل (`IHL * 4`) داخل الحزمة،
 ///      ورفض شظايا IPv4 غير الأولية (إزاحة التجزئة ذات 13-بت في البايتَين `6..8` غير صفرية) مع قبول `DF`/`MF` عند `frag_offset == 0`.
 ///      البروتوكولات غير `TCP`/`UDP` في حزمة IPv4 سليمة تمرّ (`Pass`).
-///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6`؛ قيم `next_header` (البايت `6`) غير `TCP`/`UDP` تمرّ (`Pass`).
+///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6` مع تتبّع محدود لترويسات امتداد IPv6 حتى
+///      `MAX_IPV6_EXT_HEADERS = 4` (`IPPROTO_HOPOPTS`، `IPPROTO_ROUTING`، `IPPROTO_DSTOPTS` بطول `(hdr_ext_len + 1) * 8`،
+///      و`IPPROTO_FRAGMENT` بطول `IPV6_FRAG_HLEN = 8` مع قبول الشظية الأولية فقط حيث `(frag[2..4] & 0xFFF8) == 0`).
+///      يُسقَط بسياسة **Fail-Closed** (`Drop`) أي ترويسة امتداد مبتورة، أو تجاوز لسقف 4 ترويسات،
+///      أو شظية IPv6 غير أولية (`frag_offset != 0`)، أو ترويسة معتمة `IPPROTO_ESP` (`50`) / `IPPROTO_AH` (`51`).
+///      أما بروتوكولات النقل النهائية غير `TCP`/`UDP` (مثل `ICMPv6 = 58`) فتمرّ (`Pass`).
 ///    - **أي `EtherType` غير IP (مثل `ARP`):** يمرّ (`Pass`).
 /// 4. **الطبقة الرابعة (`L4` لـ `TCP`/`UDP`):**
 ///    - يشترط اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) وإلا `Drop`.
 ///    - الترشيح يطبَّق على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
-///
-/// **تنبيه أمني:** يُسقِط هذا المرشّح شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed،
-/// لكنه يمرّر قيم `next_header` في IPv6 غير TCP/UDP كما هي؛ لذا يجب على جدران حماية XDP الإنتاجية
-/// معالجة ترويسات امتداد IPv6 بحلقة محدودة السقف (أو إسقاطها Fail-Closed).
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
-    todo!("نفّذ مرشّح XDP وفق ثوابت البروتوكول والأمان بسياسة Fail-Closed وبلا panic!")
+    todo!("نفّذ مرشّح XDP وفق ثوابت البروتوكول والأمان وتتبع امتدادات IPv6 بسياسة Fail-Closed وبلا panic!")
 }
 
 #[cfg(test)]
@@ -100,6 +118,31 @@ mod tests {
         pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
         pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
         (pkt, l4 + 4)
+    }
+
+    fn build_ipv6_with_exts(
+        exts: &[(u8, &[u8])],
+        final_proto: u8,
+        src_port: u16,
+        dst_port: u16,
+    ) -> ([u8; 160], usize) {
+        let mut buf = [0u8; 160];
+        buf[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+        let ip_off = ETH_HLEN;
+        buf[ip_off] = 6 << 4;
+        buf[ip_off + 6] = exts.first().map_or(final_proto, |&(t, _)| t);
+
+        let mut off = ip_off + IPV6_HLEN;
+        for (idx, &(_, bytes)) in exts.iter().enumerate() {
+            let next_hdr = exts.get(idx + 1).map_or(final_proto, |&(t, _)| t);
+            buf[off..off + bytes.len()].copy_from_slice(bytes);
+            buf[off] = next_hdr;
+            off += bytes.len();
+        }
+
+        buf[off..off + 2].copy_from_slice(&src_port.to_be_bytes());
+        buf[off + 2..off + 4].copy_from_slice(&dst_port.to_be_bytes());
+        (buf, off + 4)
     }
 
     #[test]
@@ -362,5 +405,109 @@ mod tests {
         let (mut reserved_bit, res_len) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
         reserved_bit[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x8000u16.to_be_bytes());
         assert_eq!(xdp_filter_packet(&reserved_bit[..res_len]), XdpAction::Pass);
+    }
+
+    #[test]
+    fn xdp_filter_walks_ipv6_extension_headers_and_enforces_ports() {
+        let ext8 = [0u8; 8]; // hdr_ext_len = 0 => (0 + 1) * 8 = 8 بايت
+        let mut ext16 = [0u8; 16];
+        ext16[1] = 1; // hdr_ext_len = 1 => (1 + 1) * 8 = 16 بايت
+
+        for ext_type in [IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_DSTOPTS] {
+            let (drop_tcp, len_dt) =
+                build_ipv6_with_exts(&[(ext_type, &ext8)], IPPROTO_TCP, 45000, 23);
+            let (drop_udp, len_du) =
+                build_ipv6_with_exts(&[(ext_type, &ext16)], IPPROTO_UDP, 45000, 2323);
+            let (pass_https, len_ph) =
+                build_ipv6_with_exts(&[(ext_type, &ext8)], IPPROTO_TCP, 45000, 443);
+
+            assert_eq!(xdp_filter_packet(&drop_tcp[..len_dt]), XdpAction::Drop);
+            assert_eq!(xdp_filter_packet(&drop_udp[..len_du]), XdpAction::Drop);
+            assert_eq!(xdp_filter_packet(&pass_https[..len_ph]), XdpAction::Pass);
+        }
+
+        // سلسلة من 4 ترويسات امتداد (السقف MAX_IPV6_EXT_HEADERS = 4) تشمل شظية أولية (frag_offset = 0, M = 1)
+        let frag_initial = [0u8, 0, 0x00, 0x01, 0, 0, 0, 1];
+        let chain4 = [
+            (IPPROTO_HOPOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+            (IPPROTO_FRAGMENT, &frag_initial[..]),
+            (IPPROTO_DSTOPTS, &ext8[..]),
+        ];
+        let (drop_chain4, len_dc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 23);
+        let (pass_chain4, len_pc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 443);
+        assert_eq!(xdp_filter_packet(&drop_chain4[..len_dc4]), XdpAction::Drop);
+        assert_eq!(xdp_filter_packet(&pass_chain4[..len_pc4]), XdpAction::Pass);
+    }
+
+    #[test]
+    fn xdp_filter_fails_closed_on_ipv6_fragments_opaque_and_excess_extensions() {
+        let ext8 = [0u8; 8];
+
+        // 1) شظية IPv6 غير أولية (frag_offset != 0 في البتّات 0xFFF8) تُسقَط Fail-Closed
+        let frag_non_initial = [0u8, 0, 0x00, 0x08, 0, 0, 0, 1];
+        let (pkt_frag, len_frag) = build_ipv6_with_exts(
+            &[(IPPROTO_FRAGMENT, &frag_non_initial)],
+            IPPROTO_TCP,
+            50000,
+            443,
+        );
+        assert_eq!(xdp_filter_packet(&pkt_frag[..len_frag]), XdpAction::Drop);
+
+        let frag_high = [0u8, 0, 0x01, 0x01, 0, 0, 0, 2];
+        let (pkt_frag_hi, len_frag_hi) =
+            build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_high)], IPPROTO_UDP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&pkt_frag_hi[..len_frag_hi]),
+            XdpAction::Drop
+        );
+
+        // 2) ترويسات ESP (50) و AH (51) المعتمة تُسقَط Fail-Closed سواء مباشرة أو خلف ترويسات امتداد
+        for opaque in [IPPROTO_ESP, IPPROTO_AH] {
+            let (direct_opaque, len_do) = build_ipv6_packet(&[], opaque, 50000, 443);
+            assert_eq!(xdp_filter_packet(&direct_opaque[..len_do]), XdpAction::Drop);
+
+            let (chained_opaque, len_co) =
+                build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], opaque, 50000, 443);
+            assert_eq!(
+                xdp_filter_packet(&chained_opaque[..len_co]),
+                XdpAction::Drop
+            );
+        }
+
+        // 3) سلسلة تتجاوز MAX_IPV6_EXT_HEADERS (5 ترويسات امتداد) تُسقَط Fail-Closed
+        let chain5 = [
+            (IPPROTO_HOPOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+            (IPPROTO_DSTOPTS, &ext8[..]),
+            (IPPROTO_ROUTING, &ext8[..]),
+            (IPPROTO_DSTOPTS, &ext8[..]),
+        ];
+        let (pkt_chain5, len_c5) = build_ipv6_with_exts(&chain5, IPPROTO_TCP, 50000, 443);
+        assert_eq!(xdp_filter_packet(&pkt_chain5[..len_c5]), XdpAction::Drop);
+
+        // 4) ترويسة امتداد IPv6 مبتورة (البادئة أو الجسم أو Fragment أقصر من IPV6_FRAG_HLEN = 8)
+        let (pkt_ext, _) =
+            build_ipv6_with_exts(&[(IPPROTO_HOPOPTS, &ext8)], IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&pkt_ext[..ETH_HLEN + IPV6_HLEN + 1]),
+            XdpAction::Drop
+        );
+        assert_eq!(
+            xdp_filter_packet(&pkt_ext[..ETH_HLEN + IPV6_HLEN + 7]),
+            XdpAction::Drop
+        );
+
+        let frag_initial = [0u8, 0, 0x00, 0x00, 0, 0, 0, 1];
+        let (pkt_trunc_frag, _) = build_ipv6_with_exts(
+            &[(IPPROTO_FRAGMENT, &frag_initial)],
+            IPPROTO_TCP,
+            50000,
+            443,
+        );
+        assert_eq!(
+            xdp_filter_packet(&pkt_trunc_frag[..ETH_HLEN + IPV6_HLEN + IPV6_FRAG_HLEN - 1]),
+            XdpAction::Drop
+        );
     }
 }

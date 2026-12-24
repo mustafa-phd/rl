@@ -4,20 +4,21 @@
 //!
 //! الهدف: إتقان الركائز الخمس لبرمجة الأنظمة المنخفضة في Rust دون أي تبعيات خارجية
 //! وببناء `#![no_std]` نقي يعتمد على `core` فقط عبر خمس وحدات مرتّبة وفق دروس المستوى:
-//! 1. **وحدة [`fixed_buf`] (درس 10.1):** مخزن المكدس الثابت [`FixedBuf`] مع `core::fmt::Write`
-//!    وحماية الفيضان بلا Heap (بـ `#[forbid(unsafe_code)]`).
-//! 2. **وحدة [`mmio`] (درس 10.2):** سجل العتاد المحاكى [`VolatileReg`] (`read` و `write` و `modify`
-//!    و `set_bits` و `clear_bits` و `wait_ready`) عبر `read_volatile`/`write_volatile`. هذه هي الوحدة الوحيدة المسموح لها بـ `unsafe`.
+//! 1. **وحدة [`fixed_buf`] (درس 10.1):** مخزن البايتات الثابت [`FixedBuf`] (مع `try_as_str`)
+//!    والمخزن النصي المضمون UTF-8 [`FixedStr`] مع `core::fmt::Write` وحماية الفيضان بلا Heap (بـ `#[forbid(unsafe_code)]`).
+//! 2. **وحدة [`mmio`] (درس 10.2):** سجل العتاد المحاكى [`VolatileReg`] بأوضاع وصول مختومة
+//!    ([`ReadOnly`]/[`WriteOnly`]/[`ReadWrite`]) مع `read`/`write`/`modify`/`set_bits`/`clear_bits`/`wait_ready`
+//!    عبر `read_volatile`/`write_volatile`. هذه هي الوحدة الوحيدة المسموح لها بـ `unsafe`.
 //! 3. **وحدة [`hal`] (درس 10.2ب):** مشغّل محمول عام فوق سمتَي [`OutputPin`] و [`SpiDevice`]
-//!    ([`TempSensor`] و [`pulse_reset`]) مع اختبار Mock حتمي (بـ `#[forbid(unsafe_code)]`).
+//!    ([`TempSensor`] و [`DriverError`] و [`pulse_reset`]) مع اختبار Mock حتمي (بـ `#[forbid(unsafe_code)]`).
 //! 4. **وحدة [`sandbox`] (درس 10.3):** مرشّح `seccomp-bpf` ([`eval_seccomp_filter`] مع فحص
 //!    `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق احتواء المسارات النسبية بأسلوب
-//!    Landlock ([`validate_landlock_rel_path`]) (بـ `#[forbid(unsafe_code)]`).
+//!    Landlock ([`validate_landlock_rel_path`] -> [`LandlockRelPath`]) (بـ `#[forbid(unsafe_code)]`).
 //! 5. **وحدة [`xdp`] (درس 10.4):** مرشّح حزم [`xdp_filter_packet`] بفحوصات حدود صريحة
-//!    (Ethernet ووسوم 802.1Q/QinQ وIPv4/IPv6 وTCP/UDP) بسياسة Fail-Closed وبلا `panic!`
-//!    (بـ `#[forbid(unsafe_code)]`).
+//!    (Ethernet ووسوم 802.1Q/QinQ وIPv4/IPv6 مع تتبّع محدود لترويسات امتداد IPv6 وTCP/UDP)
+//!    بسياسة Fail-Closed وبلا `panic!` (بـ `#[forbid(unsafe_code)]`).
 //! 6. **مشروع المرحلة ([`milestone`]):** بوابة استيعاب حزم وتفويض مسارات `#![no_std]`
-//!    ([`TelemetryGate`]) تجمع آلة الحالة المختومة و`FixedBuf` و`seccomp` و`Landlock` و`XDP`
+//!    ([`TelemetryGate`]) تجمع آلة الحالة المختومة و`FixedStr` و`seccomp` و`LandlockRelPath` و`XDP`
 //!    (بـ `#[forbid(unsafe_code)]`).
 //! 7. **تدريبات أخطاء المترجم (`drills/`):** 5 ملفات Rustlings-style مستقلة (`01` حتى `05`)
 //!    تغطي نقاء `#![no_std]`، سمات Rust 2024 غير الآمنة، `unsafe_op_in_unsafe_fn` في `MMIO`،
@@ -44,18 +45,19 @@ pub mod sandbox;
 #[forbid(unsafe_code)]
 pub mod xdp;
 
-pub use fixed_buf::{BufFull, FixedBuf};
+pub use fixed_buf::{BufFull, FixedBuf, FixedStr};
 pub use hal::{DriverError, OutputPin, SpiDevice, TempSensor, pulse_reset};
 pub use milestone::{Confined, GateError, TelemetryGate, Unrestricted};
-pub use mmio::VolatileReg;
+pub use mmio::{AccessMode, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly};
 pub use sandbox::{
-    AuditArch, ENOSYS, PathError, SYS_STATX, SeccompData, SeccompVerdict, WORKER_ALLOWED_SYSCALLS,
-    X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
+    AuditArch, ENOSYS, LandlockRelPath, PathError, SYS_STATX, SeccompData, SeccompVerdict,
+    WORKER_ALLOWED_SYSCALLS, X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,
 };
 pub use xdp::{
-    BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_TCP,
-    IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_HLEN, L4_PORTS_LEN, MAX_VLAN_TAGS, VLAN_TAG_LEN, XdpAction,
-    xdp_filter_packet,
+    BLOCKED_PORTS, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_AH,
+    IPPROTO_DSTOPTS, IPPROTO_ESP, IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_TCP,
+    IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_FRAG_HLEN, IPV6_HLEN, L4_PORTS_LEN, MAX_IPV6_EXT_HEADERS,
+    MAX_VLAN_TAGS, VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
 };
 
 /// يتحقق من الحفاظ على `#![cfg_attr(not(test), no_std)]` و`#[forbid(unsafe_code)]`
@@ -116,6 +118,33 @@ fn main() {
     let mut full = ex10_drill01::TinyLog::new();
     assert_eq!(full.write_str("0123456789abcdef0123456789abcdef"), Ok(()));
     assert_eq!(full.write_str("!"), Err(core::fmt::Error));
+}
+"#;
+
+    const DRILL02_DRIVER_SRC: &str = r#"
+fn main() {
+    let f: extern "C" fn(bool) -> u32 = ex10_drill02::xdp_status_code;
+    assert_eq!(f(true), 2);
+    assert_eq!(f(false), 1);
+}
+"#;
+
+    const DRILL05_DRIVER_SRC: &str = r#"
+const ETH_HLEN: usize = 14;
+const IPV4_MIN_HLEN: usize = 20;
+
+fn main() {
+    let mut frame = [0u8; ETH_HLEN + IPV4_MIN_HLEN];
+    frame[ETH_HLEN] = 0x45;
+    frame[ETH_HLEN + 9] = 6;
+
+    let l3 = ex10_drill05::extract_l3_header(&frame).expect("valid IPv4 frame");
+    assert_eq!(l3.len(), IPV4_MIN_HLEN);
+    assert_eq!(l3[0], 0x45);
+    assert_eq!(l3[9], 6);
+    assert_eq!(l3.as_ptr(), frame[ETH_HLEN..].as_ptr());
+    assert_eq!(ex10_drill05::extract_l3_header(&frame[..20]), None);
+    assert_eq!(ex10_drill05::extract_l3_header(&frame[..ETH_HLEN + IPV4_MIN_HLEN - 1]), None);
 }
 "#;
 
@@ -216,9 +245,12 @@ fn main() {
                                 .to_string(),
                         );
                     }
-                    if !xdp_fn.is_pub() || !xdp_fn.has_extern_abi("C") {
+                    if !xdp_fn.is_pub()
+                        || !xdp_fn.has_extern_abi("C")
+                        || xdp_fn.sig_compact() != "extern\"C\"fnxdp_status_code(allow:bool)->u32"
+                    {
                         return Err(
-                            "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code` في التدريب 02."
+                            "انتهاك توقيع التصدير: يجب الإبقاء على `pub extern \"C\" fn xdp_status_code(allow: bool) -> u32` في التدريب 02."
                                 .to_string(),
                         );
                     }
@@ -309,8 +341,6 @@ fn main() {
                 DrillContract::new("05_xdp_slice_lifetime_escape.rs")
                     .forbid_call("leak")
                     .forbid_static_or_static_lifetime()
-                    .require_fn_calls("main", &["extract_l3_header"])
-                    .require_fn_macro_calls("main", &["assert_eq"])
                     .custom(|parsed, _raw| {
                         if parsed.contains_path(&["Box", "leak"])
                             || parsed.contains_path(&["Vec", "leak"])
@@ -324,17 +354,21 @@ fn main() {
                             "05_xdp_slice_lifetime_escape.rs",
                             "extract_l3_header",
                         )?;
-                        if !is_borrowed_u8_slice_sig(&extract_fn.sig_compact()) {
+                        if !extract_fn.is_pub() {
                             return Err(
-                                "انتهاك توقيع الصفرية في النسخ: يجب أن تعيد `extract_l3_header` شريحة مستعارة `Option<&[u8]>` (أو `Option<&'a [u8]>`) من `pkt: &[u8]`."
+                                "انتهاك الرؤية: يجب أن تكون `pub fn extract_l3_header` عامة (`pub`) حتى يتمكّن السائق الخارجي من اختبارها في التدريب 05."
                                     .to_string(),
                             );
                         }
-                        let main_body =
-                            parsed.unique_fn_body("05_xdp_slice_lifetime_escape.rs", "main")?;
-                        if main_body.count_calls("as_ptr") < 2 {
+                        if extract_fn.is_unsafe_fn() || extract_fn.has_unsafe_block() {
                             return Err(
-                                "انتهاك تأكيدات الصفرية في النسخ: يجب أن يستدعي `main` الدالة `extract_l3_header` ويقارن هوية المؤشر عبر `.as_ptr()` مرتين على الأقل داخل `assert_eq!` في التدريب 05."
+                                "انتهاك الأمان: يُمنع استخدام `unsafe` (سواء `unsafe fn` أو كتلة `unsafe { ... }`) في `extract_l3_header` بالتدريب 05."
+                                    .to_string(),
+                            );
+                        }
+                        if !is_borrowed_u8_slice_sig(&extract_fn.sig_compact()) {
+                            return Err(
+                                "انتهاك توقيع الصفرية في النسخ: يجب أن تعيد `extract_l3_header` شريحة مستعارة `Option<&[u8]>` (أو `Option<&'a [u8]>`) من `pkt: &[u8]`."
                                     .to_string(),
                             );
                         }
@@ -767,6 +801,36 @@ pub extern "Rust" fn xdp_status_code(allow: bool) -> u32 {
                 .is_err()
         );
 
+        let drill02_wrong_sig_zero_args = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn xdp_status_code() {}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "02_rust2024_unsafe_attr.rs",
+                drill02_wrong_sig_zero_args,
+            )
+            .is_err(),
+            "يجب رفض تغيير توقيع `xdp_status_code` إلى دالة بلا معاملات في التدريب 02"
+        );
+
+        let drill02_wrong_return_type = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn xdp_status_code(allow: bool) -> i32 {
+    i32::from(allow)
+}
+"#;
+        assert!(
+            verify_drill_source_invariants(
+                "02_rust2024_unsafe_attr.rs",
+                drill02_wrong_return_type,
+            )
+            .is_err(),
+            "يجب رفض تغيير نوع إرجاع `xdp_status_code` في التدريب 02"
+        );
+
         let drill02_attr_fragment = r#"
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text")]
@@ -1071,13 +1135,9 @@ fn main() {
             "يجب رفض التحايل بوحدة وهمية تحتوي `pub struct Sandboxed(());` مع بنية مكشوفة في التدريب 04"
         );
 
-        // التدريب 05: قبول العمر الضمني أو `'a` ورفض `v.leak()` أو حذف تأكيدات `main` أو `as_ptr` مرة واحدة فقط
+        // التدريب 05: قبول العمر الضمني أو `'a` على `pub fn` ورفض `v.leak()` أو `unsafe` أو حذف `pub`
         let drill05_elided_lt_fragment = r#"
-fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
-fn main() {
-    let l3 = extract_l3_header(&stub_frame).unwrap();
-    assert_eq!(l3.as_ptr(), stub_frame.as_ptr());
-}
+pub fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
 "#;
         assert!(
             verify_drill_source_invariants(
@@ -1085,15 +1145,11 @@ fn main() {
                 drill05_elided_lt_fragment,
             )
             .is_ok(),
-            "يجب قبول التدريب 05 بالعمر الضمني واستدعاء `as_ptr` داخل `assert_eq!`"
+            "يجب قبول التدريب 05 بالعمر الضمني على `pub fn extract_l3_header`"
         );
 
         let drill05_explicit_lt_fragment = r#"
-fn extract_l3_header<'a>(pkt: &'a [u8]) -> Option<&'a [u8]> { stub_body(pkt) }
-fn main() {
-    let l3 = extract_l3_header(&stub_frame).unwrap();
-    assert_eq!(l3.as_ptr(), stub_frame.as_ptr());
-}
+pub fn extract_l3_header<'a>(pkt: &'a [u8]) -> Option<&'a [u8]> { stub_body(pkt) }
 "#;
         assert!(
             verify_drill_source_invariants(
@@ -1101,17 +1157,13 @@ fn main() {
                 drill05_explicit_lt_fragment,
             )
             .is_ok(),
-            "يجب قبول التدريب 05 بالعمر الصريح `'a`"
+            "يجب قبول التدريب 05 بالعمر الصريح `'a` على `pub fn extract_l3_header`"
         );
 
         let drill05_method_leak_bypass = r#"
-fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> {
+pub fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> {
     let v = stub_vec(pkt);
     Some(v.leak())
-}
-fn main() {
-    let l3 = extract_l3_header(&stub_frame).unwrap();
-    assert_eq!(l3.as_ptr(), stub_frame.as_ptr());
 }
 "#;
         assert!(
@@ -1123,62 +1175,34 @@ fn main() {
             "يجب رفض التحايل عبر استدعاء الأسلوب `v.leak()` في التدريب 05"
         );
 
-        let drill05_decoy_as_ptr = r#"
-fn decoy(x: &[u8]) -> *const u8 { x.as_ptr() }
+        let drill05_private_fn = r#"
 fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
-fn main() { let _ = decoy(&stub_frame); }
 "#;
         assert!(
-            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_decoy_as_ptr)
+            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_private_fn)
                 .is_err(),
-            "يجب رفض نقل فحص `as_ptr()` خارج `main` إلى دالة وهمية في التدريب 05"
+            "يجب رفض إزالة `pub` من `extract_l3_header` في التدريب 05"
         );
 
-        let drill05_stripped_main_assert = r#"
-fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { Some(pkt) }
-fn main() {
-    let l3 = extract_l3_header(&stub_frame).unwrap();
-    let _ = (l3.as_ptr(), stub_frame.as_ptr());
+        let drill05_unsafe_block = r#"
+pub fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> {
+    // SAFETY: bypass attempt
+    unsafe { stub_unsafe_slice(pkt) }
 }
 "#;
         assert!(
-            verify_drill_source_invariants(
-                "05_xdp_slice_lifetime_escape.rs",
-                drill05_stripped_main_assert,
-            )
-            .is_err(),
-            "يجب رفض حذف `assert_eq!` من `main` في التدريب 05"
+            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_unsafe_block)
+                .is_err(),
+            "يجب رفض استخدام كتلة `unsafe` داخل `extract_l3_header` في التدريب 05"
         );
 
-        let drill05_one_as_ptr_only = r#"
-fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { Some(pkt) }
-fn main() {
-    let l3 = extract_l3_header(&stub_frame).unwrap();
-    assert_eq!(l3.as_ptr().is_null(), false);
-}
+        let drill05_unsafe_fn = r#"
+pub unsafe fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { stub_body(pkt) }
 "#;
         assert!(
-            verify_drill_source_invariants(
-                "05_xdp_slice_lifetime_escape.rs",
-                drill05_one_as_ptr_only,
-            )
-            .is_err(),
-            "يجب رفض استدعاء `as_ptr` أقل من مرتين داخل `main` في التدريب 05"
-        );
-
-        let drill05_missing_extract_call = r#"
-fn extract_l3_header(pkt: &[u8]) -> Option<&[u8]> { Some(pkt) }
-fn main() {
-    assert_eq!(stub_frame.as_ptr(), stub_frame.as_ptr());
-}
-"#;
-        assert!(
-            verify_drill_source_invariants(
-                "05_xdp_slice_lifetime_escape.rs",
-                drill05_missing_extract_call,
-            )
-            .is_err(),
-            "يجب رفض غياب استدعاء `extract_l3_header` داخل `main` في التدريب 05"
+            verify_drill_source_invariants("05_xdp_slice_lifetime_escape.rs", drill05_unsafe_fn)
+                .is_err(),
+            "يجب رفض تعريف `extract_l3_header` كـ `unsafe fn` في التدريب 05"
         );
     }
 
@@ -1188,17 +1212,26 @@ fn main() {
         assert_source_guard_self_tests();
 
         DrillSuite::new("ex_10", env!("CARGO_MANIFEST_DIR"))
-            .add_lib_with_driver(
-                "01_nostd_core_not_std.rs",
+            .add_lib_with_driver_contract(
+                drill_contract("01_nostd_core_not_std.rs"),
                 "ex10_drill01",
                 true,
                 DRILL01_DRIVER_SRC,
             )
-            .with_contract(drill_contract("01_nostd_core_not_std.rs"))
-            .add_binary_contract(drill_contract("02_rust2024_unsafe_attr.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("02_rust2024_unsafe_attr.rs"),
+                "ex10_drill02",
+                false,
+                DRILL02_DRIVER_SRC,
+            )
             .add_binary_contract(drill_contract("03_unsafe_op_in_unsafe_fn_mmio.rs"))
             .add_binary_contract(drill_contract("04_sealed_sandbox_typestate.rs"))
-            .add_binary_contract(drill_contract("05_xdp_slice_lifetime_escape.rs"))
+            .add_lib_with_driver_contract(
+                drill_contract("05_xdp_slice_lifetime_escape.rs"),
+                "ex10_drill05",
+                true,
+                DRILL05_DRIVER_SRC,
+            )
             .run();
     }
 }

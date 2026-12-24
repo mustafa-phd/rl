@@ -11,24 +11,33 @@
 trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; fn set_low(&mut self) -> Result<(), Self::Error>; }
 trait SpiDevice { type Error; fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>; }
 
+// خطأ مشغّل عام يحفظ أخطاء الطرفيات الملموسة دون محوها إلى نص ثابت
+#[derive(Debug, PartialEq, Eq)]
+enum GaugeError<S, P> { Spi(S), Pin(P) }
+
 // مشغّل مستشعر ضغط محمول 100%: لا يعرف نوع الشريحة ولا عناوين MMIO!
 struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
 impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
-    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, &'static str> {
+    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
         let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(|_| "spi")?;
-        if rx[1] > max_kpa { self.valve_pin.set_high().map_err(|_| "pin")?; }
-        else { self.valve_pin.set_low().map_err(|_| "pin")?; }
+        self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
+        if rx[1] > max_kpa { self.valve_pin.set_high().map_err(GaugeError::Pin)?; }
+        else { self.valve_pin.set_low().map_err(GaugeError::Pin)?; }
         Ok(rx[1])
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+struct BusFault;
+#[derive(Debug, PartialEq, Eq)]
+struct PinFault;
 struct MockSpi(u8);
-impl SpiDevice for MockSpi { type Error = (); fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), ()> { r[1] = self.0; Ok(()) } }
+impl SpiDevice for MockSpi { type Error = BusFault; fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> { r[1] = self.0; Ok(()) } }
 struct MockValve(bool);
-impl OutputPin for MockValve { type Error = (); fn set_high(&mut self) -> Result<(), ()> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), ()> { self.0 = false; Ok(()) } }
+impl OutputPin for MockValve { type Error = PinFault; fn set_high(&mut self) -> Result<(), PinFault> { self.0 = true; Ok(()) } fn set_low(&mut self) -> Result<(), PinFault> { self.0 = false; Ok(()) } }
 fn main() {
     let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve(false) };
-    assert_eq!((g.sample_and_flag(100).unwrap(), g.valve_pin.0), (120, true));
+    assert_eq!((g.sample_and_flag(100), g.valve_pin.0), (Ok(120), true));
+    let _ = (GaugeError::<BusFault, PinFault>::Spi(BusFault), GaugeError::<BusFault, PinFault>::Pin(PinFault));
     println!("pressure=120kPa | valve_open={}", g.valve_pin.0);
 }
 ```
@@ -40,7 +49,7 @@ fn main() {
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` الحافظ لأخطاء الطرفيات الملموسة و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` و `pulse_reset` فوق سمتَي `OutputPin` و `SpiDevice` مع اختبارات Mock في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` مع `DriverError<SpiE, PinE>` و `pulse_reset` فوق سمتَي `OutputPin` و `SpiDevice` مع اختبارات Mock في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ### الاستخدام الحقيقي مع `embedded-hal` (الإصدار 1.0) في `#![no_std]`
 

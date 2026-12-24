@@ -312,6 +312,16 @@ EX09_TOKEN_LIFETIME_VECTORS = (
     "max_token_age_secs",
     "TokenLifetimeExceeded",
 )
+EX10_NOSTD_PARITY_VECTORS = (
+    "FixedStr",
+    "try_as_str",
+    "AccessMode",
+    "DriverError<SpiE, PinE>",
+    "LandlockRelPath",
+    "MAX_IPV6_EXT_HEADERS",
+    "IPPROTO_FRAGMENT",
+    "IPPROTO_ESP",
+)
 EX11_HARDENING_PARITY_VECTORS = (
     "verify_pinned_fingerprint",
     "array_index_mask_nospec",
@@ -2641,6 +2651,23 @@ def verify_exercise_security_parity(
             joined = ", ".join(missing_lifetime)
             errors.append(
                 f"{ex09_rel}: security-parity lint: missing JWT token lifetime bound parity "
+                f"vector(s): {joined}"
+            )
+
+    ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
+    ex10_rel = ex10_src.relative_to(repo_root).as_posix()
+    ex10_text = _read_rs_tree_text(ex10_src)
+    if ex10_text is None:
+        errors.append(
+            f"{ex10_rel}: security-parity lint: required exercise source directory is missing "
+            "or contains no `.rs` files"
+        )
+    else:
+        missing_ex10 = [vec for vec in EX10_NOSTD_PARITY_VECTORS if vec not in ex10_text]
+        if missing_ex10:
+            joined = ", ".join(missing_ex10)
+            errors.append(
+                f"{ex10_rel}: security-parity lint: missing Level 10 no_std/MMIO/XDP parity "
                 f"vector(s): {joined}"
             )
 
@@ -7567,7 +7594,7 @@ def verify_cross_level_drill_anti_spoilers(
 
 
 _DRILL_HARNESS_GUARD_RE = re.compile(
-    r"\b(?:with_source_guard|add_lib_with_driver|compile_and_run_driver)\s*\("
+    r"\b(?:with_source_guard|with_parsed_guard|add_lib_with_driver|add_lib_with_driver_contract|add_with_contract|compile_and_run_driver)\s*\("
 )
 
 
@@ -14381,6 +14408,9 @@ _FORBIDDEN_RAW_COMMENT_STRIPPER_RE = re.compile(
     r"\bfn\s+(strip_rust_comments|strip_comments|strip_line_comments|enum_decl_has_variants)\b"
 )
 _VERIFIER_AUDIT_CALL_RE = re.compile(r"\baudit_parsed_verifiers\b")
+_DRILL_SUITE_GUARD_CALL_RE = re.compile(r"\.\s*(with_source_guard|with_parsed_guard)\s*\(")
+_PARSED_SOURCE_PARSE_CALL_RE = re.compile(r"\bParsedSource\s*::\s*parse\w*\s*\(")
+_GUARD_CALLBACK_IDENT_RE = re.compile(r"^\s*(?:self::)?([A-Za-z_]\w*)\s*$")
 
 
 def verify_exercise_guard_anti_regression(
@@ -14392,7 +14422,10 @@ def verify_exercise_guard_anti_regression(
     1. Forbid any reference to the removed `body_compact` text-scanning helper.
     2. Forbid raw comment strippers / hand-rolled string AST parsers (e.g. `strip_rust_comments`,
        `enum_decl_has_variants`) in exercise crates.
-    3. Require `ex-guard-kit` to wire `audit_parsed_verifiers` into both `src/drills.rs`
+    3. Forbid direct `ParsedSource::parse*` calls inside `DrillSuite` guard callbacks across
+       learner exercise crates (excluding `ex-guard-kit`), enforcing single-pass parsing via
+       `with_parsed_guard` or `ex_guard_kit::contract_backed_source_guard`.
+    4. Require `ex-guard-kit` to wire `audit_parsed_verifiers` into both `src/drills.rs`
        (DrillSuite runtime execution) and `tests/guard_kit_tests.rs` (workspace audit).
     """
     exercises_dir = repo_root / "exercises"
@@ -14421,6 +14454,42 @@ def verify_exercise_guard_anti_regression(
                 f"{rel}: forbidden raw comment stripper or string-based parser `fn {m.group(1)}` detected; "
                 "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
             )
+
+        if rel_parts and rel_parts[0] != "ex-guard-kit":
+            fn_bodies_by_name: Optional[Dict[str, List[str]]] = None
+            for gm in _DRILL_SUITE_GUARD_CALL_RE.finditer(masked):
+                method_name = gm.group(1)
+                open_paren_idx = gm.end() - 1
+                close_end = _find_matching_paren_end(masked, open_paren_idx)
+                if close_end is None:
+                    continue
+                arg_text = masked[open_paren_idx + 1 : close_end - 1]
+                if _PARSED_SOURCE_PARSE_CALL_RE.search(arg_text):
+                    errors.append(
+                        f"{rel}: DrillSuite `.{method_name}(...)` callback calls "
+                        "`ParsedSource::parse*` directly; use `.with_parsed_guard(|_, _, parsed| ...)` "
+                        "or `ex_guard_kit::contract_backed_source_guard` for single-pass AST parsing"
+                    )
+                    continue
+                ident_m = _GUARD_CALLBACK_IDENT_RE.match(arg_text)
+                if ident_m:
+                    cb_name = ident_m.group(1)
+                    if fn_bodies_by_name is None:
+                        fn_bodies_by_name = {}
+                        for fn_name, body_start, body_end in _extract_fn_body_spans(masked):
+                            fn_bodies_by_name.setdefault(fn_name, []).append(
+                                masked[body_start:body_end]
+                            )
+                    if any(
+                        _PARSED_SOURCE_PARSE_CALL_RE.search(body)
+                        for body in fn_bodies_by_name.get(cb_name, ())
+                    ):
+                        errors.append(
+                            f"{rel}: DrillSuite `.{method_name}({cb_name})` callback helper "
+                            f"`fn {cb_name}` calls `ParsedSource::parse*` directly; use "
+                            "`.with_parsed_guard(|_, _, parsed| ...)` or "
+                            "`ex_guard_kit::contract_backed_source_guard` for single-pass AST parsing"
+                        )
 
     guard_kit_dir = exercises_dir / "ex-guard-kit"
     if guard_kit_dir.is_dir():
