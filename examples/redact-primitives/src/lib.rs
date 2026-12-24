@@ -85,7 +85,10 @@ pub fn is_sensitive_key(key: &str) -> bool {
         let is_camel_split = !at_end
             && i > seg_start
             && bytes[i].is_ascii_uppercase()
-            && bytes[i - 1].is_ascii_lowercase();
+            && (bytes[i - 1].is_ascii_lowercase()
+                || (bytes[i - 1].is_ascii_uppercase()
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1].is_ascii_lowercase()));
 
         if at_end || is_sep || is_camel_split {
             if i > seg_start {
@@ -241,12 +244,24 @@ fn scan_json_value_end(input: &str, val_start: usize) -> usize {
     }
 }
 
+/// تصنيف مخطط المصادقة لتمييز `Digest` (RFC 7616) ذي المعاملات المفصولة بفاصلة عن المخططات أحادية الرمز.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthScheme {
+    SingleToken,
+    Digest,
+}
+
 /// يتحقق هل يبدأ الموضع `pos` بمخطط مصادقة HTTP (`Bearer`, `Basic`, `Token`, `Digest`)
-/// متبوعًا بمسافة أفقية وقيمة فعلية (مقتبسة أو غير مقتبسة)، ويعيد إزاحة بداية الاعتماد.
-fn match_auth_scheme(input: &str, pos: usize) -> Option<usize> {
-    const SCHEMES: &[&str] = &["Bearer", "Basic", "Token", "Digest"];
+/// متبوعًا بمسافة أفقية وقيمة فعلية (مقتبسة أو غير مقتبسة)، ويعيد نوع المخطط وإزاحة بداية الاعتماد.
+fn match_auth_scheme(input: &str, pos: usize) -> Option<(AuthScheme, usize)> {
+    const SCHEMES: &[(&str, AuthScheme)] = &[
+        ("Bearer", AuthScheme::SingleToken),
+        ("Basic", AuthScheme::SingleToken),
+        ("Token", AuthScheme::SingleToken),
+        ("Digest", AuthScheme::Digest),
+    ];
     let rest = &input[pos..];
-    for &scheme in SCHEMES {
+    for &(scheme, kind) in SCHEMES {
         if rest.len() > scheme.len()
             && rest.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
         {
@@ -258,7 +273,7 @@ fn match_auth_scheme(input: &str, pos: usize) -> Option<usize> {
                     next_ch,
                     '\n' | '\r' | '=' | ':' | ';' | '&' | ')' | ']' | '}' | ','
                 ) {
-                    return Some(after_ws);
+                    return Some((kind, after_ws));
                 }
             }
         }
@@ -266,8 +281,100 @@ fn match_auth_scheme(input: &str, pos: usize) -> Option<usize> {
     None
 }
 
-/// يمسح قيمة اعتماد بعد مخطط مصادقة سواء كانت مقتبسة (`"..."` / `'...'`) أو غير مقتبسة.
-fn scan_auth_credential(input: &str, cred_start: usize) -> (usize, &'static str) {
+/// يمسح معامل RFC 7616 `Digest` واحدًا بصيغة `token=value` أو `token="quoted"` دون أي تخصيص.
+///
+/// يعيد `Some((end, unclosed_quote))` عند مطابقة معامل صالح، و `None` إذا لم يبدأ الموضع بـ `token=`.
+fn scan_digest_param(input: &str, start: usize) -> Option<(usize, bool)> {
+    let bytes = input.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && is_key_byte(bytes[i]) {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+
+    let eq_pos = skip_horizontal_ws(input, i);
+    if eq_pos >= bytes.len() || bytes[eq_pos] != b'=' {
+        return None;
+    }
+
+    let val_start = skip_horizontal_ws(input, eq_pos + 1);
+    if val_start >= bytes.len()
+        || matches!(
+            bytes[val_start],
+            b'\n' | b'\r' | b';' | b'&' | b')' | b']' | b'}' | b','
+        )
+    {
+        return Some((val_start, false));
+    }
+
+    if matches!(bytes[val_start], b'"' | b'\'') {
+        let vq = bytes[val_start];
+        let mut cur = val_start + 1;
+        while cur < bytes.len() {
+            if bytes[cur] == b'\\' && cur + 1 < bytes.len() {
+                let next_len = input[cur + 1..].chars().next().map_or(1, char::len_utf8);
+                cur += 1 + next_len;
+                continue;
+            }
+            if bytes[cur] == vq {
+                return Some((cur + 1, false));
+            }
+            cur += 1;
+        }
+        // اقتباس غير مغلق: فشل مغلق حتى نهاية المدخل لمنع أي تسريب.
+        return Some((bytes.len(), true));
+    }
+
+    // قيمة غير مقتبسة داخل معامل Digest (مثل `algorithm=SHA-256` أو `nc=00000001` أو `qop=auth`).
+    let mut cur = val_start;
+    for (rel, ch) in input[val_start..].char_indices() {
+        if ch.is_whitespace() || matches!(ch, ',' | ';' | '&' | ')' | ']' | '}' | '"' | '\'') {
+            return Some((val_start + rel, false));
+        }
+        cur = val_start + rel + ch.len_utf8();
+    }
+    Some((cur, false))
+}
+
+/// يمسح قائمة معاملات RFC 7616 `Digest` المفصولة بفاصلة (`token=value` و `token="quoted"`)
+/// تكراريًا دون تخصيص، ويفشل بأمان (Fail-Closed) عند الاقتباسات غير المغلقة، ويتوقف قبل
+/// الأسطر الجديدة غير المهربة وفواصل الحاويات والحقول اللاحقة المفصولة بمسافة مثل `status=200`.
+fn scan_digest_params_end(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let (mut end, unclosed) = scan_digest_param(input, start)?;
+    if unclosed {
+        return Some(bytes.len());
+    }
+
+    loop {
+        let after_ws = skip_horizontal_ws(input, end);
+        if after_ws >= bytes.len() || bytes[after_ws] != b',' {
+            break;
+        }
+        let next_start = skip_horizontal_ws(input, after_ws + 1);
+        match scan_digest_param(input, next_start) {
+            Some((next_end, next_unclosed)) => {
+                end = next_end;
+                if next_unclosed {
+                    return Some(bytes.len());
+                }
+            }
+            None => break,
+        }
+    }
+
+    Some(end)
+}
+
+/// يمسح قيمة اعتماد بعد مخطط مصادقة سواء كانت مقتبسة (`"..."` / `'...'`) أو معاملات `Digest`
+/// (RFC 7616) أو رمزًا مفردًا غير مقتبس.
+fn scan_auth_credential(
+    input: &str,
+    scheme: AuthScheme,
+    cred_start: usize,
+) -> (usize, &'static str) {
     let bytes = input.as_bytes();
     if cred_start < bytes.len() && matches!(bytes[cred_start], b'"' | b'\'') {
         let vq = bytes[cred_start];
@@ -278,6 +385,10 @@ fn scan_auth_credential(input: &str, cred_start: usize) -> (usize, &'static str)
             "'[REDACTED]'"
         };
         (end, rep)
+    } else if scheme == AuthScheme::Digest {
+        let end = scan_digest_params_end(input, cred_start)
+            .unwrap_or_else(|| scan_unquoted_value_end(input, cred_start, false));
+        (end, "[REDACTED]")
     } else {
         (
             scan_unquoted_value_end(input, cred_start, false),
@@ -399,13 +510,16 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
             let key = &input[key_start..key_end];
 
             // أ) مخطط مصادقة مستقل: `Bearer` يطابق القيم المقتبسة وغير المقتبسة،
-            //    بينما `Basic`/`Token`/`Digest` المستقلة تطابق القيم المقتبسة لحماية النصوص العادية مثل
-            //    "token refreshed successfully" من الإيجابيات الكاذبة.
-            if let Some(cred_start) = match_auth_scheme(input, key_start) {
+            //    و `Digest` يطابق القيم المقتبسة أو معاملات RFC 7616 (`username=...`),
+            //    بينما `Basic`/`Token` المستقلة تطابق القيم المقتبسة لحماية النصوص العادية مثل
+            //    "token refreshed successfully" و "Digest check failed" من الإيجابيات الكاذبة.
+            if let Some((scheme, cred_start)) = match_auth_scheme(input, key_start) {
                 let is_quoted_cred =
                     cred_start < bytes.len() && matches!(bytes[cred_start], b'"' | b'\'');
-                if key.eq_ignore_ascii_case("bearer") || is_quoted_cred {
-                    let (cred_end, replacement) = scan_auth_credential(input, cred_start);
+                let is_digest_params =
+                    scheme == AuthScheme::Digest && scan_digest_param(input, cred_start).is_some();
+                if key.eq_ignore_ascii_case("bearer") || is_quoted_cred || is_digest_params {
+                    let (cred_end, replacement) = scan_auth_credential(input, scheme, cred_start);
                     let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
                     buf.push_str(&input[last_copied..cred_start]);
                     buf.push_str(replacement);
@@ -427,8 +541,9 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
                     };
 
                     // إذا بدأت القيمة بمخطط مصادقة (`Bearer`/`Basic`/`Token`/`Digest`) نحجب الاعتماد بعده.
-                    if let Some(cred_start) = match_auth_scheme(input, val_start) {
-                        let (cred_end, replacement) = scan_auth_credential(input, cred_start);
+                    if let Some((scheme, cred_start)) = match_auth_scheme(input, val_start) {
+                        let (cred_end, replacement) =
+                            scan_auth_credential(input, scheme, cred_start);
                         let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
                         buf.push_str(&input[last_copied..cred_start]);
                         buf.push_str(replacement);
@@ -653,5 +768,120 @@ mod tests {
             "header token\u{2009}:\u{00A0}[REDACTED], region=eu"
         );
         assert_eq!(redact_secrets("token= abc123"), "token=[REDACTED]");
+    }
+
+    #[test]
+    fn acronym_to_titlecase_sensitive_keys_redact_in_kv_and_json_without_false_positives() {
+        let sensitive_keys = [
+            "JWTSecret",
+            "CSRFToken",
+            "DBPassword",
+            "HTTPAuthorization",
+            "TLSPrivateKey",
+            "OAuthToken",
+            "SSHPrivateKey",
+        ];
+
+        for key in sensitive_keys {
+            assert!(
+                is_sensitive_key(key),
+                "expected `{key}` to be recognized as sensitive"
+            );
+
+            let kv = format!("{key}=super_secret_val status=200");
+            let kv_redacted = redact_secrets(&kv);
+            assert!(!kv_redacted.contains("super_secret_val"));
+            assert_eq!(kv_redacted, format!("{key}=[REDACTED] status=200"));
+
+            let json = format!(r#"{{"{key}": "super_secret_val", "ok": true}}"#);
+            let json_redacted = redact_secrets(&json);
+            assert!(!json_redacted.contains("super_secret_val"));
+            assert_eq!(
+                json_redacted,
+                format!(r#"{{"{key}": "[REDACTED]", "ok": true}}"#)
+            );
+        }
+
+        // عدم إثارة إيجابيات كاذبة على الكلمات الملتصقة غير الحساسة.
+        for clean_key in ["notasecret", "notatoken", "HTMLParser", "HTTPStatus"] {
+            assert!(
+                !is_sensitive_key(clean_key),
+                "expected `{clean_key}` not to be sensitive"
+            );
+            let kv = format!("{clean_key}=public_val");
+            let res = redact_secrets(&kv);
+            assert!(matches!(res, Cow::Borrowed(_)));
+            assert!(std::ptr::eq(res.as_ptr(), kv.as_ptr()));
+        }
+    }
+
+    #[test]
+    fn rfc7616_digest_auth_params_redact_completely_and_preserve_trailing_fields() {
+        let header = concat!(
+            r#"Authorization: Digest username="Mufasa", realm="http-auth@example.org", "#,
+            r#"uri="/dir/index.html", algorithm=SHA-256, "#,
+            r#"nonce="7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", "#,
+            r#"nc=00000001, cnonce="f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ", "#,
+            r#"qop=auth, response="753927fa0e85d155564e2e272a28d180", "#,
+            r#"opaque="FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS" status=200"#
+        );
+        let redacted = redact_secrets(header);
+        for leaked in [
+            "Mufasa",
+            "http-auth@example.org",
+            "7ypf/xlj9XXwfDPEoM4URrv",
+            "f2/wE4q74E6zIJEtWaHKaf5wv",
+            "753927fa0e85d155564e2e272a28d180",
+            "FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "leaked `{leaked}` in `{redacted}`"
+            );
+        }
+        assert_eq!(redacted, "Authorization: Digest [REDACTED] status=200");
+
+        // الاقتباسات المهربة والفواصل داخل القيم المقتبسة
+        let escaped = r#"Authorization: Digest username="a\"b, c", response="deadbeef" status=200"#;
+        assert_eq!(
+            redact_secrets(escaped),
+            "Authorization: Digest [REDACTED] status=200"
+        );
+
+        // التوقف قبل السطر الجديد وفواصل الحاويات
+        assert_eq!(
+            redact_secrets("Authorization: Digest username=\"alice\", response=\"r1\"\nnext=ok"),
+            "Authorization: Digest [REDACTED]\nnext=ok"
+        );
+        assert_eq!(
+            redact_secrets("Authorization: Digest username=\"alice\",\nnext=ok"),
+            "Authorization: Digest [REDACTED],\nnext=ok"
+        );
+        assert_eq!(
+            redact_secrets("[Authorization: Digest username=alice, response=r1]"),
+            "[Authorization: Digest [REDACTED]]"
+        );
+        assert_eq!(
+            redact_secrets("Authorization: Digest username=alice, response=r1; next=ok"),
+            "Authorization: Digest [REDACTED]; next=ok"
+        );
+
+        // الفشل المغلق عند اقتباس غير مغلق
+        let unclosed =
+            r#"Authorization: Digest username="alice", response="unclosed_secret status=200"#;
+        let unclosed_redacted = redact_secrets(unclosed);
+        assert!(!unclosed_redacted.contains("alice"));
+        assert!(!unclosed_redacted.contains("unclosed_secret"));
+        assert_eq!(unclosed_redacted, "Authorization: Digest [REDACTED]");
+
+        // Digest مستقل مع معاملات مقابل نص عادي نظيف
+        assert_eq!(
+            redact_secrets(r#"Digest username="alice", nonce="n1", response="r1" status=200"#),
+            "Digest [REDACTED] status=200"
+        );
+        let clean_prose = "Digest check failed for payload";
+        let prose_res = redact_secrets(clean_prose);
+        assert!(matches!(prose_res, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(prose_res.as_ptr(), clean_prose.as_ptr()));
     }
 }
