@@ -1105,6 +1105,370 @@ fn test_has_type_param_bounds_order_independent() {
     }
 }
 
+fn test_nested_secret_shadowing_and_early_return_rollback() {
+    // 1) تظليل متغيّر سري بمتغيّر غير سري داخل كتلة متداخلة مع مقارنة آمنة خارجها
+    let safe_shadow = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        {
+            let tag = 0u8;
+            if tag == 0 {
+                return false;
+            }
+        }
+        ct_eq(tag, mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !safe_shadow.as_body().has_short_circuit_on_secret_bindings(
+            &["compute_tag"],
+            &["expected_digest"],
+            &["ct_eq"]
+        ),
+        "shadowed non-secret local in inner block must not trigger false positive"
+    );
+
+    // 2) استعادة وسم السرية تلقائيًا بعد خروج الكتلة المتداخلة (RAII ScopeGuard rollback)
+    let restored_after_block = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        {
+            let tag = 0u8;
+            let _ = tag == 0;
+        }
+        if tag == mac {
+            return false;
+        }
+        true
+        "#,
+    )
+    .unwrap();
+    assert!(
+        restored_after_block
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "outer secret binding must be restored after inner shadowing block exits"
+    );
+
+    // 3) تظليل متداخل على مستويين (سري -> غير سري -> سري -> عودة لغير سري -> عودة لسري)
+    let double_nested_safe = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        {
+            let tag = 0u8;
+            {
+                let tag = compute_tag();
+                let _ = ct_eq(tag, mac);
+            }
+            if tag == 0 {
+                return false;
+            }
+        }
+        ct_eq(tag, mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !double_nested_safe
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "double-nested secret binding must roll back to intermediate non-secret shadow"
+    );
+
+    let double_nested_unsafe = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        {
+            let tag = 0u8;
+            {
+                let tag = compute_tag();
+                if tag == mac {
+                    return false;
+                }
+            }
+        }
+        ct_eq(tag, mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        double_nested_unsafe
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "re-binding secret inside double-nested block must still be caught"
+    );
+
+    // 4) التراجع المبكر في فرع `let ... else { return ...; }` دون تسريب التظليل
+    let let_else_safe = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        let Some(_v) = opt else {
+            let tag = 0u8;
+            if tag == 0 {
+                return false;
+            }
+            return false;
+        };
+        ct_eq(tag, mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !let_else_safe
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "shadowing inside let-else diverge branch must not false-positive"
+    );
+
+    let let_else_restored = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        let Some(_v) = opt else {
+            let tag = 0u8;
+            return false;
+        };
+        if tag == mac {
+            return false;
+        }
+        true
+        "#,
+    )
+    .unwrap();
+    assert!(
+        let_else_restored
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "let-else diverge branch must roll back shadow before subsequent statements"
+    );
+
+    // 5) عزل نطاقات if/else و match و closure
+    let if_else_isolated = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        if flag {
+            let tag = 0u8;
+            let _ = tag == 0;
+        } else {
+            if tag == mac {
+                return false;
+            }
+        }
+        true
+        "#,
+    )
+    .unwrap();
+    assert!(
+        if_else_isolated
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "shadow in then-branch must not leak into else-branch"
+    );
+
+    let closure_shadow_safe = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        let check = |tag: u8| tag == 0;
+        let _ = check(1);
+        ct_eq(tag, mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !closure_shadow_safe
+            .as_body()
+            .has_short_circuit_on_secret_bindings(
+                &["compute_tag"],
+                &["expected_digest"],
+                &["ct_eq"]
+            ),
+        "closure parameter shadowing outer secret must not trigger false positive"
+    );
+
+    // 6) عزل نطاقات GenericCallFinder::bound_locals عبر ScopeStack
+    let generic_shadow_src = r#"
+fn shadowed_only() {
+    let ticket: Ticket<LocalOnly> = Ticket::new(1);
+    {
+        let ticket = 0u8;
+        assert_send(&ticket);
+    }
+}
+
+fn restored_after_shadow() {
+    let ticket: Ticket<LocalOnly> = Ticket::new(1);
+    {
+        let ticket = 0u8;
+        let _ = ticket;
+    }
+    assert_send(&ticket);
+}
+
+fn inner_does_not_leak() {
+    {
+        let ticket: Ticket<LocalOnly> = Ticket::new(1);
+        let _ = ticket;
+    }
+    let ticket = 0u8;
+    assert_send(&ticket);
+}
+"#;
+    let pg = ParsedSource::parse(generic_shadow_src).unwrap();
+    assert!(
+        !pg.fn_body("shadowed_only")
+            .unwrap()
+            .has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"),
+        "shadowed non-generic local inside inner block must not match GenericCallFinder"
+    );
+    assert!(
+        pg.fn_body("restored_after_shadow")
+            .unwrap()
+            .has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"),
+        "outer generic local must be restored after inner shadowing block exits"
+    );
+    assert!(
+        !pg.fn_body("inner_does_not_leak")
+            .unwrap()
+            .has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"),
+        "inner generic binding must not leak into outer scope"
+    );
+}
+
+fn test_macro_body_scanning_across_all_visitors() {
+    // 1) CallCounter: قائمة تعابير + جمل كتلة + مقاطع/TokenTree مع استبعاد تعريف `fn`
+    let calls_src = r#"
+fn scan_calls() {
+    assert_eq!(target_fn(), 1);
+    block_macro! {
+        let v = target_fn();
+        let _ = v;
+    }
+    dsl_macro!(rule => target_fn(); fn target_fn() {} other => helper(target_fn()));
+}
+"#;
+    let pc = ParsedSource::parse(calls_src).unwrap();
+    let bc = pc.fn_body("scan_calls").unwrap();
+    assert_eq!(
+        bc.count_calls("target_fn"),
+        4,
+        "CallCounter must count expr-list, stmt-block, and token-tree calls while ignoring `fn target_fn()`"
+    );
+
+    // 2) GenericTypeUsageFinder و GenericCallFinder داخل ماكرو تعابير وجمل مع عزل النطاق
+    let generic_macro_src = r#"
+fn in_stmt_macro() {
+    block_macro! {
+        let t: Ticket<LocalOnly> = Ticket::new(7);
+        assert_send(&t);
+    }
+}
+
+fn macro_binding_does_not_leak() {
+    block_macro! {
+        let t: Ticket<LocalOnly> = Ticket::new(7);
+    }
+    let t = 0u8;
+    assert_send(&t);
+}
+"#;
+    let pgm = ParsedSource::parse(generic_macro_src).unwrap();
+    let in_stmt = pgm.fn_body("in_stmt_macro").unwrap();
+    assert!(in_stmt.has_generic_type_usage("Ticket", "LocalOnly"));
+    assert!(in_stmt.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"));
+
+    let no_leak = pgm.fn_body("macro_binding_does_not_leak").unwrap();
+    assert!(no_leak.has_generic_type_usage("Ticket", "LocalOnly"));
+    assert!(
+        !no_leak.has_call_with_generic_type_arg("assert_send", "Ticket", "LocalOnly"),
+        "generic local bound inside macro body must not leak to outer scope"
+    );
+
+    // 3) taint analysis داخل Stmt::Macro (تعابير وجمل) و Expr::Macro مع احترام التظليل
+    let taint_expr_macro = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        assert!(tag == mac);
+        "#,
+    )
+    .unwrap();
+    assert!(
+        taint_expr_macro
+            .as_body()
+            .has_short_circuit_on_secret_bindings(&["compute_tag"], &[], &["ct_eq"])
+    );
+
+    let taint_tail_expr_macro = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        dbg!(tag == mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        taint_tail_expr_macro
+            .as_body()
+            .has_short_circuit_on_secret_bindings(&["compute_tag"], &[], &["ct_eq"])
+    );
+
+    let taint_stmt_macro = ParsedBlock::parse(
+        r#"
+        block_macro! {
+            let local_tag = compute_tag();
+            if local_tag == mac {
+                return false;
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(
+        taint_stmt_macro
+            .as_body()
+            .has_short_circuit_on_secret_bindings(&["compute_tag"], &[], &["ct_eq"])
+    );
+
+    let taint_macro_shadow_safe = ParsedBlock::parse(
+        r#"
+        let tag = compute_tag();
+        block_macro! {
+            let tag = 0u8;
+            assert!(tag == 0);
+        }
+        ct_eq(tag, mac)
+        "#,
+    )
+    .unwrap();
+    assert!(
+        !taint_macro_shadow_safe
+            .as_body()
+            .has_short_circuit_on_secret_bindings(&["compute_tag"], &[], &["ct_eq"])
+    );
+}
+
 fn main() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -1122,5 +1486,7 @@ fn main() {
     test_has_pub_sealed_unit_struct_universal();
     test_drill_suite_rejects_empty_main_stub_with_guard_and_driver();
     test_has_type_param_bounds_order_independent();
-    println!("ex-guard-kit self-tests: all 16 groups passed.");
+    test_nested_secret_shadowing_and_early_return_rollback();
+    test_macro_body_scanning_across_all_visitors();
+    println!("ex-guard-kit self-tests: all 18 groups passed.");
 }
