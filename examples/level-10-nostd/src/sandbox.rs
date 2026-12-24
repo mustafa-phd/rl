@@ -82,6 +82,8 @@ pub enum PathError {
     Empty,
     /// المسار يحتوي على بايت صفري `NUL` (`\0`) قد يقتطع المسار عند حدود C/النواة.
     NulByte,
+    /// المسار يحتوي على محرف تحكّم ASCII (`b < 0x20 || b == 0x7f`) مثل `\n` أو `\r` يمكّن حقن سجلات التدقيق.
+    ControlChar,
     /// المسار مطلق (يبدأ بـ `/` أو `\`).
     AbsolutePath,
     /// المسار يحتوي على مكوّن صعود `..` لمحاولة الخروج من المجلد الأساسي.
@@ -125,8 +127,9 @@ impl core::fmt::Display for LandlockRelPath<'_> {
 /// يتحقّق من أن المسار نسبي وآمن للاحتواء داخل مجلد جذري بأسلوب `Landlock` (`#![no_std]` نقي)،
 /// ويعيد دليل التحقق على مستوى النوع [`LandlockRelPath`].
 ///
-/// - يرفض المسار الفارغ (`Empty`)، وبايتات `NUL` (`NulByte`)، والمسارات المطلقة (`AbsolutePath`)،
-///   ومكوّنات الصعود `..` عبر فواصل `/` و `\` (`ParentTraversal`).
+/// - يرفض المسار الفارغ (`Empty`)، وبايتات `NUL` (`NulByte`)، ومحارف التحكّم ASCII
+///   (`b < 0x20 || b == 0x7f` مثل `\n`/`\r`/`\t`/`\x7f` -> `ControlChar`) لمنع حقن السجلات،
+///   والمسارات المطلقة (`AbsolutePath`)، ومكوّنات الصعود `..` عبر فواصل `/` و `\` (`ParentTraversal`).
 /// - يسمح بأسماء ملفات عادية تحتوي على نقطتين متتاليتين داخل الاسم مثل `"report..v1.txt"`،
 ///   ويقبل مسارات تحتوي على مكوّن المجلد الحالي `.` مثل `"pub/./a.txt"` (سلوك طبيعي على Linux).
 /// - **نطاق وحدود الدالة:** تفترض بيئة **Linux فقط** (لذلك لا تفحص بادئات أقراص Windows مثل `C:`
@@ -138,6 +141,9 @@ pub fn validate_landlock_rel_path(path: &str) -> Result<LandlockRelPath<'_>, Pat
     }
     if path.as_bytes().contains(&0) {
         return Err(PathError::NulByte);
+    }
+    if path.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(PathError::ControlChar);
     }
     if path.starts_with(['/', '\\']) {
         return Err(PathError::AbsolutePath);

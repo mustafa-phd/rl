@@ -144,4 +144,27 @@ fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
         Err(PathError::NulByte)
     );
     assert_eq!(validate_landlock_rel_path("../\0"), Err(PathError::NulByte));
+
+    // رفض محارف التحكم (0x00..=0x1F و0x7F) لمنع حقن أسطر سجلات التدقيق (CWE-117)
+    for ctrl in [
+        "a\nxdp=pass\npath=ok:forged",
+        "pub/file\rname.txt",
+        "pub/tab\tfile.txt",
+        "pub/unit\x1fsep.txt",
+        "pub/del\x7fname.txt",
+        "/etc/\npasswd",
+        "../\nsecret",
+    ] {
+        assert_eq!(
+            validate_landlock_rel_path(ctrl),
+            Err(PathError::ControlChar),
+            "يجب رفض محرف التحكم في المسار: {ctrl:?}"
+        );
+    }
+
+    // أولوية NulByte على ControlChar عند اجتماع '\n' مع '\0'
+    assert_eq!(
+        validate_landlock_rel_path("a\n\0b"),
+        Err(PathError::NulByte)
+    );
 }

@@ -1111,6 +1111,8 @@ _EX10_HARDENED_XDP_PARITY_VECTORS: Tuple[str, ...] = (
     "0x8847",
     "0x8864",
     "ICMP_MIN_HLEN",
+    "ARP_MIN_HLEN",
+    "PathError::ControlChar",
 )
 
 

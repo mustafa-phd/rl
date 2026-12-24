@@ -4471,6 +4471,59 @@ def verify_ex10_nostd_mmio_parity(
                         f"packet builder `{fn_name}` must populate a non-zero IPv6 `payload_length` "
                         f"at bytes `[{lo}..{hi}]`"
                     )
+        if "#[cfg(test)]" in ms_masked and "PathError::ControlChar" not in ms_masked:
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/milestone.rs: ex10-parity lint: missing "
+                "`PathError::ControlChar` audit-log injection test coverage in `milestone.rs`"
+            )
+
+    sandbox_path = ex10_src / "sandbox.rs"
+    if sandbox_path.is_file():
+        sb_raw = snapshot_read_text(sandbox_path)
+        sb_masked = _mask_rust_strings_and_comments(sb_raw)
+        sb_prod = _strip_cfg_test_blocks_for_ex10(sb_masked)
+        if not re.search(r"\bControlChar\b", sb_prod):
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: `PathError` "
+                "must define the `ControlChar` variant"
+            )
+        if "#[cfg(test)]" in sb_masked and "PathError::ControlChar" not in sb_masked:
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: missing "
+                "`PathError::ControlChar` test coverage in `sandbox.rs`"
+            )
+
+    xdp_path = ex10_src / "xdp.rs"
+    if xdp_path.is_file():
+        xdp_raw = snapshot_read_text(xdp_path)
+        xdp_masked = _mask_rust_strings_and_comments(xdp_raw)
+        xdp_prod = _strip_cfg_test_blocks_for_ex10(xdp_masked)
+        if not re.search(r"\bpub\s+const\s+ARP_MIN_HLEN\s*:\s*usize\s*=\s*28\s*;", xdp_prod):
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                "`pub const ARP_MIN_HLEN: usize = 28;` in `xdp.rs`"
+            )
+        if "#[cfg(test)]" in xdp_masked:
+            if not re.search(r"ARP_MIN_HLEN\s*-\s*1", xdp_masked):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "truncated ARP (`ARP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+                )
+            if not re.search(r"\bIPPROTO_ROUTING\b", xdp_masked) or not re.search(
+                r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b", xdp_masked
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 5095 RH0 (`routing_type == 0, segments_left > 0`) test coverage in `xdp.rs`"
+                )
+            if not re.search(
+                r"\(\s*IPPROTO_DSTOPTS\s*,[^)]*\)\s*,\s*\(\s*IPPROTO_HOPOPTS\b",
+                xdp_masked,
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 8200 out-of-order `IPPROTO_HOPOPTS` test coverage in `xdp.rs`"
+                )
 
     example_lib_path = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
     if example_lib_path.is_file():

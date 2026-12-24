@@ -21,6 +21,8 @@ pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 pub const L4_PORTS_LEN: usize = 4;
 /// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
 pub const ICMP_MIN_HLEN: usize = 4;
+/// الحد الأدنى لطول حمولة ARP لـ Ethernet/IPv4 (RFC 826: 28 بايت بعد ترويسة Ethernet/VLAN).
+pub const ARP_MIN_HLEN: usize = 28;
 pub const ETH_P_IPV4: u16 = 0x0800;
 /// معرّف EtherType لبروتوكول ARP (مسموح به صراحةً ضمن قائمة غير-IP البيضاء).
 pub const ETH_P_ARP: u16 = 0x0806;
@@ -67,13 +69,17 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///      بروتوكولات IPsec (`50`/`51`) والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول آخر غير مدرج.
 ///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6` مع التحقّق من `payload_length` (البايتان `4..6`) بحيث
 ///      `offset + IPV6_HLEN + payload_length <= pkt.len()`، وتقييد تتبّع الامتدادات وتحليل L4 بهذه الشريحة فقط.
-///      يتتبّع حتى `MAX_IPV6_EXT_HEADERS = 4` (`IPPROTO_HOPOPTS`، `IPPROTO_ROUTING`، `IPPROTO_DSTOPTS` بطول `(hdr_ext_len + 1) * 8`،
+///      يتتبّع حتى `MAX_IPV6_EXT_HEADERS = 4` (`IPPROTO_HOPOPTS` في التكرار `0` فقط وفق RFC 8200 §4.1،
+///      و`IPPROTO_ROUTING` مع رفض RH0 حيث `routing_type == 0 && segments_left > 0` وفق RFC 5095،
+///      و`IPPROTO_DSTOPTS` بطول `(hdr_ext_len + 1) * 8`،
 ///      و`IPPROTO_FRAGMENT` بطول `IPV6_FRAG_HLEN = 8` مع قبول الشظية الأولية فقط حيث `(frag[2..4] & 0xFFF8) == 0`).
 ///      يُسقَط بسياسة **Fail-Closed** (`Drop`) أي ترويسة امتداد مبتورة، أو تجاوز لسقف 4 ترويسات،
+///      أو ترويسة `Hop-by-Hop` في غير الموضع الأول، أو RH0 مع `segments_left > 0`،
 ///      أو شظية IPv6 غير أولية (`frag_offset != 0`)، أو ترويسة معتمة (`50`/`51`)، أو امتدادات RFC 7045 غير المعروفة (`135`/`139`/`140`)،
 ///      أو الأنفاق (`4`/`41`/`47`). أما لغير `TCP`/`UDP` فيُمرَّر `IPPROTO_ICMPV6` (`58`) فقط (`Pass`) بشرط اكتمال
 ///      `ICMP_MIN_HLEN = 4` بايت على الأقل داخل `payload_length` (وإلا `Drop`).
-///    - **قائمة غير-IP البيضاء الصريحة:** يُمرَّر `ETH_P_ARP` (`0x0806`) فقط (`Pass`)؛ أما أي `EtherType` غير معروف
+///    - **قائمة غير-IP البيضاء الصريحة:** يُمرَّر `ETH_P_ARP` (`0x0806`) فقط (`Pass`) بشرط اكتمال
+///      `ARP_MIN_HLEN = 28` بايت بعد ترويسة Ethernet/VLAN (RFC 826، وإلا `Drop`)؛ أما أي `EtherType` غير معروف
 ///      (مثل `MPLS = 0x8847` أو `PPPoE = 0x8864`) فيُسقَط بسياسة **Fail-Closed** (`Drop`).
 /// 4. **الطبقة الرابعة (`L4` لـ `TCP`/`UDP`):**
 ///    - يشترط اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) داخل حدود L3 المعلنة وإلا `Drop`.
@@ -677,10 +683,24 @@ mod tests {
         triple_legacy_qinq[20..22].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());
         assert_eq!(xdp_filter_packet(&triple_legacy_qinq), XdpAction::Drop);
 
-        // 8) قائمة غير-IP البيضاء: ARP (0x0806) يمرّ، بينما EtherTypes المجهولة (MPLS 0x8847 وPPPoE 0x8864) تُسقَط Fail-Closed
-        let mut arp = [0u8; 42];
+        // 8) قائمة غير-IP البيضاء: ARP (0x0806) يمرّ عند اكتمال ARP_MIN_HLEN = 28 بايت (42B إجمالًا) ويُسقَط عند البتر
+        let mut arp = [0u8; ETH_HLEN + ARP_MIN_HLEN];
         arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
         assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
+        assert_eq!(xdp_filter_packet(&arp[..ETH_HLEN]), XdpAction::Drop);
+        assert_eq!(
+            xdp_filter_packet(&arp[..ETH_HLEN + ARP_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        let mut vlan_arp = [0u8; ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN];
+        vlan_arp[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+        vlan_arp[16..18].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+        assert_eq!(xdp_filter_packet(&vlan_arp), XdpAction::Pass);
+        assert_eq!(
+            xdp_filter_packet(&vlan_arp[..ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
 
         for unknown_ethertype in [0x8847u16, 0x8864u16] {
             let mut frame = [0u8; 64];
@@ -710,5 +730,44 @@ mod tests {
             padded_icmpv6[20] = IPPROTO_ICMPV6;
             assert_eq!(xdp_filter_packet(&padded_icmpv6), XdpAction::Drop);
         }
+
+        // 10) RFC 5095: رفض ترويسة التوجيه المهملة RH0 (`routing_type == 0 && segments_left > 0`) مع قبول segments_left == 0 أو routing_type != 0
+        let rh0_active = [0u8, 0, 0, 1, 0, 0, 0, 0];
+        let (pkt_rh0, len_rh0) =
+            build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh0_active)], IPPROTO_TCP, 50000, 443);
+        assert_eq!(xdp_filter_packet(&pkt_rh0[..len_rh0]), XdpAction::Drop);
+
+        let rh0_done = [0u8, 0, 0, 0, 0, 0, 0, 0];
+        let (pkt_rh0_done, len_rh0_done) =
+            build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh0_done)], IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&pkt_rh0_done[..len_rh0_done]),
+            XdpAction::Pass
+        );
+
+        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];
+        let (pkt_rh2, len_rh2) =
+            build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);
+        assert_eq!(xdp_filter_packet(&pkt_rh2[..len_rh2]), XdpAction::Pass);
+
+        // 11) RFC 8200 §4.1: قبول IPPROTO_HOPOPTS في التكرار 0 فقط وإسقاط أي ظهور لاحق لها (Fail-Closed)
+        let (pkt_late_hop_after_dst, len_lh1) = build_ipv6_with_exts(
+            &[(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)],
+            IPPROTO_TCP,
+            50000,
+            443,
+        );
+        assert_eq!(
+            xdp_filter_packet(&pkt_late_hop_after_dst[..len_lh1]),
+            XdpAction::Drop
+        );
+
+        let (pkt_dup_hop, len_lh2) = build_ipv6_with_exts(
+            &[(IPPROTO_HOPOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)],
+            IPPROTO_TCP,
+            50000,
+            443,
+        );
+        assert_eq!(xdp_filter_packet(&pkt_dup_hop[..len_lh2]), XdpAction::Drop);
     }
 }

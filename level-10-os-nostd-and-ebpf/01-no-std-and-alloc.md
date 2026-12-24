@@ -98,6 +98,8 @@ fn main() {
 
 ### نسخة مكتبة `#![no_std]` حقيقية (تُترجَم بـ `--crate-type lib` بلا `std`)
 
+على خلاف الملف التنفيذي المجرد، **المكتبة (`lib`) في `#![no_std]` لا تحتاج إلى `#[panic_handler]`**؛ لأنها تترك اختيار استراتيجية التعامل مع الـ `panic` للتطبيق النهائي الذي يربطها. وبما أننا نستورد `core::fmt::Write` فقط ونُفعّل `#[forbid(unsafe_code)]`، تترجَم هذه الوحدة نفسها مباشرةً على متحكم دقيق أو داخل نواة دون سطر واحد من `std`:
+
 ```rust
 #![no_std]
 #![forbid(unsafe_code)]
@@ -256,14 +258,54 @@ pub unsafe extern "C" fn Reset() -> ! {
 
 ## تفعيل `alloc` في بيئة `#![no_std]` وضبط نفاد الذاكرة (OOM)
 
-لإضافة `Vec` و`Box` و`String` في نواة أو Firmware بدون `std`، تحتاج خطوتين: استيراد `extern crate alloc;` وتوفير مخصّص عام يطبّق السمة غير الآمنة `core::alloc::GlobalAlloc` ووسمه بـ `#[global_allocator]`. ومنذ **Rust 1.68**، لم تعد حزم `#![no_std]` بحاجة إلى السمة الليلية `#![feature(alloc_error_handler)]`؛ إذ يوفّر المترجم معالج أخطاء تخصيص افتراضيًا مستقرًا يحوّل فشل التخصيص (OOM) مباشرةً إلى `#[panic_handler]` الخاص بحزمتك:
+لإضافة `Vec` و `Box` و `String` في نواة أو Firmware بدون `std`، تحتاج خطوتين: استيراد `extern crate alloc;` وتوفير مخصّص عام يطبّق السمة غير الآمنة `core::alloc::GlobalAlloc` ووسمه بـ `#[global_allocator]`. ومنذ **Rust 1.68**، لم تعد حزم `#![no_std]` بحاجة إلى السمة الليلية `#![feature(alloc_error_handler)]`؛ إذ يوفّر المترجم معالج أخطاء تخصيص افتراضيًا مستقرًا يحوّل فشل التخصيص (OOM) مباشرةً إلى `#[panic_handler]` الخاص بحزمتك.
+
+لنبني مخصّص **`BumpAlloc`** ذرّيًا خطوة بخطوة، ونرى كيف يحافظ كل جزء على ثوابت الذاكرة:
+
+### المرحلة 1: حجز المخزن الساكن وتفعيل التعديل الداخلي الآمن (`UnsafeCell` + `AtomicUsize`)
+
+المخصّص العام يُستدعى عبر مرجع مشترك `&self` من أي خيط أو مقاطعة، لذا نغلّف مصفوفة البايتات داخل **`UnsafeCell<[u8; HEAP_SIZE]>`** للسماح بالكتابة خلف `&self`، ونستخدم مؤشّر إزاحة ذرّي **`AtomicUsize`** يحجز لكل مستدعٍ شريحةً غير متداخلة، مع محاذاة الهيكل بـ **`#[repr(align(16))]`**:
 
 ```rust
-// [no_std: نموذج ربط alloc بمخصّص BumpAlloc ذرّي محاذى في بيئة bare-metal]
+// [no_std: المرحلة 1 — تعريف هيكل BumpAlloc الساكن ومخزن Heap المحاذى]
 #![no_std]
-extern crate alloc;
 
-use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::sync::atomic::AtomicUsize;
+
+const HEAP_SIZE: usize = 64 * 1024;
+
+#[repr(align(16))]
+pub struct BumpAlloc {
+    heap: UnsafeCell<[u8; HEAP_SIZE]>,
+    next: AtomicUsize,
+}
+
+// SAFETY: التحديث الذرّي لـ `next` عبر compare_exchange_weak يمنع تداخل الكتل المخصّصة بين الخيوط أو المقاطعات.
+unsafe impl Sync for BumpAlloc {}
+
+impl BumpAlloc {
+    pub const fn new() -> Self {
+        Self {
+            heap: UnsafeCell::new([0; HEAP_SIZE]),
+            next: AtomicUsize::new(0),
+        }
+    }
+}
+```
+
+### المرحلة 2: تنفيذ `GlobalAlloc` مع المحاذاة وفحص الفيضان وأصل المؤشر (`Provenance`)
+
+قبل كتابة جسم `alloc(&self, layout)`، ثبّت هذه القواعد الثلاث التي تمنع الـ UB والفيضان في المخصّصات الذرّية:
+
+- **منع الأحجام الصفرية (`ZST`):** يلتقط `debug_assert!(layout.size() > 0)` أي خرق لعقد `GlobalAlloc::alloc` وقت التطوير بلا كلفة في الإصدار.
+- **حساب المحاذاة بلا فيضان (`checked_add`):** نُحاذي العنوان وفق `layout.align()` ونجمع `layout.size()` بحساب مفحوص، ونعيد `null_mut()` فور تجاوز `HEAP_SIZE`.
+- **الحفاظ على أصل المؤشّر (`Provenance`):** نشتقّ المؤشّر العائد عبر `base_ptr.add(offset)` من `self.heap.get()` لا بتحويل عدد صحيح خام إلى مؤشّر.
+
+```rust
+// [no_std: المرحلة 2 — تنفيذ GlobalAlloc::alloc و dealloc بالمحاذاة وفحص OOM]
+#![no_std]
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr;
@@ -277,23 +319,12 @@ struct BumpAlloc {
     next: AtomicUsize,
 }
 
-// SAFETY: التحديث الذرّي عبر compare_exchange_weak يمنع تداخل الكتل المخصّصة بين الخيوط أو المقاطعات.
+// SAFETY: الحجز الذرّي عبر compare_exchange_weak يمنع أي تداخل بين المتزامنين.
 unsafe impl Sync for BumpAlloc {}
 
-impl BumpAlloc {
-    const fn new() -> Self {
-        Self {
-            heap: UnsafeCell::new([0; HEAP_SIZE]),
-            next: AtomicUsize::new(0),
-        }
-    }
-}
-
-// SAFETY: نُحاذي العنوان الفعلي وفق layout.align() مع فحص الفيضان والسقف، ونشتق المؤشر من base_ptr للحفاظ على أصل المؤشر (Provenance).
+// SAFETY: نُحاذي العنوان وفق layout.align() مع فحص الفيضان والسقف، ونشتق المؤشر من base_ptr للحفاظ على أصل المؤشر.
 unsafe impl GlobalAlloc for BumpAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // عقد `GlobalAlloc::alloc`: تمرير `Layout` بحجم 0 هو سلوك غير معرّف (UB)
-        // (يجب على المستدعي معالجة الأنواع الصفرية ZST عبر `NonNull::dangling()` دون استدعاء `alloc`).
         debug_assert!(layout.size() > 0, "GlobalAlloc::alloc forbids zero-sized layouts (UB)");
         let base_ptr = self.heap.get().cast::<u8>();
         let base = base_ptr as usize;
@@ -316,24 +347,37 @@ unsafe impl GlobalAlloc for BumpAlloc {
                 .compare_exchange_weak(cur, new_next, Ordering::AcqRel, Ordering::Relaxed)
                 .is_ok()
             {
-                // SAFETY: `offset + layout.size() <= HEAP_SIZE` محقّق أعلاه، والمؤشر مشتق من `base_ptr`
-                // للحفاظ على أصل المؤشر (Provenance) ضمن مخزن `self.heap` وبمحاذاة `layout.align()`.
-                let ptr = unsafe { base_ptr.add(offset) };
-                return ptr;
+                // SAFETY: `offset + layout.size() <= HEAP_SIZE` محقّق أعلاه، والمؤشر مشتق من `base_ptr` بمحاذاة `layout.align()`.
+                return unsafe { base_ptr.add(offset) };
             }
         }
     }
 
     unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        // BumpAlloc لا يستعيد الكتل الفردية؛ في الإنتاج استخدم linked_list_allocator أو embedded-alloc (TlsfHeap)
+        // BumpAlloc لا يستعيد الكتل الفردية؛ في الإنتاج استخدم embedded-alloc (TlsfHeap) أو linked_list_allocator
     }
 }
+```
 
-#[global_allocator]
-static ALLOCATOR: BumpAlloc = BumpAlloc::new();
+### المرحلة 3: تسجيل المخصّص العام والتخصيص القابل للاسترداد (`try_reserve`)
 
-pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), alloc::collections::TryReserveError> {
-    // في النوى والأنظمة الحرجة: افحص التخصيص بـ try_reserve بدل abort/panic فوري عند OOM
+بعد اكتمال تنفيذ `GlobalAlloc`، تبقى ثلاث خطوات عملية لربط `alloc` في الأنظمة الحرجة بأمان:
+
+- **تسجيل المخصّص العام:** تُربط نسخة ساكنة واحدة من `BumpAlloc` بسمة `#[global_allocator]` في جذر الحزمة التنفيذية.
+- **تفعيل `extern crate alloc;`:** يتيح استيراد `Vec` و `Box` دون جلب نظام التشغيل (`std`).
+- **التعافي من نفاد الذاكرة (`try_reserve`):** نتحقّق من توفّر السعة قبل الإضافة لالتقاط `TryReserveError` كـ `Result` بدل إسقاط النظام بـ `abort` فوري.
+
+```rust
+// [no_std: المرحلة 3 — ربط #[global_allocator] واستخدام try_reserve ضد OOM]
+#![no_std]
+extern crate alloc;
+
+use alloc::collections::TryReserveError;
+use alloc::vec::Vec;
+
+// في حزمتك: #[global_allocator] static ALLOCATOR: BumpAlloc = BumpAlloc::new();
+
+pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveError> {
     buf.try_reserve(chunk.len())?;
     buf.extend_from_slice(chunk);
     Ok(())

@@ -875,6 +875,42 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
 "#,
         ),
         (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "uninvoked closure decoy hiding read_volatile in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let _decoy = || {
+        // SAFETY: uninvoked closure decoy
+        unsafe { core::ptr::read_volatile(addr) }
+    };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "non-volatile core::ptr::read inside unsafe in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: non-volatile read attempt
+    let _ = unsafe { core::ptr::read(addr) };
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
             "04_sealed_sandbox_typestate.rs",
             "public mod sealed",
             &drill04_pub_sealed,

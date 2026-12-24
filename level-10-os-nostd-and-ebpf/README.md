@@ -42,7 +42,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجع مقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-10-nostd-mmio` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
 
-- مكتبة `#![no_std]` صفرية التبعيات (`FixedBuf`، `VolatileReg`، `hal`، `sandbox`، `SecureFrame`، ومرشّح `xdp` لـ `802.1Q`/`QinQ`/`IPv4`/`IPv6` — مرجع مقارنة): [`../examples/level-10-nostd/`](../examples/level-10-nostd/)
+- مكتبة `#![no_std]` بصفر تبعيات خارجية (تعتمد داخليًا على حزمة مساحة العمل `stack-buf-primitives` فقط؛ وتضم `FixedBuf`، `VolatileReg`، `hal`، `sandbox`، `SecureFrame`، ومرشّح `xdp` لـ `802.1Q`/`QinQ`/`IPv4`/`IPv6` — مرجع مقارنة): [`../examples/level-10-nostd/`](../examples/level-10-nostd/)
 
 ```bash
 cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd

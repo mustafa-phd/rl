@@ -31,6 +31,8 @@ pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 pub const L4_PORTS_LEN: usize = 4;
 /// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
 pub const ICMP_MIN_HLEN: usize = 4;
+/// الحد الأدنى لطول حمولة ARP لـ Ethernet/IPv4 (RFC 826: 28 بايت بعد ترويسة Ethernet/VLAN).
+pub const ARP_MIN_HLEN: usize = 28;
 
 /// معرّف EtherType لبروتوكول IPv4.
 pub const ETH_P_IPV4: u16 = 0x0800;
@@ -81,6 +83,8 @@ pub enum ParseError {
     TooManyVlans,
     /// معرّف EtherType غير مدرج في القائمة البيضاء (مثل MPLS `0x8847` أو PPPoE `0x8864`).
     UnsupportedEtherType,
+    /// حمولة ARP أقصر من الحد الأدنى المعياري (`ARP_MIN_HLEN = 28` بايت، RFC 826).
+    TruncatedArp,
     /// ترويسة IPv4 مبتورة أو طول خياراتها يتجاوز طول الحزمة.
     TruncatedIpv4,
     /// ترويسة IPv4 مشوّهة (`version != 4` أو `IHL < 5`).
@@ -93,6 +97,10 @@ pub enum ParseError {
     MalformedIpv6,
     /// ترويسة امتداد IPv6 مبتورة أو طولها يتجاوز طول الحزمة.
     TruncatedIpv6Ext,
+    /// ترويسة توجيه IPv6 من النوع المهمل RH0 مع `segments_left > 0` (RFC 5095).
+    DeprecatedIpv6Routing,
+    /// ترويسة امتداد `Hop-by-Hop` (`IPPROTO_HOPOPTS = 0`) في موضع غير الترويسة الأولى (RFC 8200 §4.1).
+    MisplacedIpv6HopByHop,
     /// سلسلة ترويسات امتداد IPv6 تتجاوز السقف المحدود (`MAX_IPV6_EXT_HEADERS = 4`).
     TooManyIpv6ExtHeaders,
     /// شظية IPv6 غير أولية (`frag_offset != 0`) لا تحمل ترويسة L4.
@@ -149,7 +157,7 @@ const fn is_vlan_tpid(ethertype: u16) -> bool {
 /// يحلّل حزمة Ethernet مع تقشير محدود لوسوم 802.1Q (`0x8100`) و802.1ad QinQ (`0x88A8`)
 /// وQinQ القديم (`0x9100`) ثم يستخرج ترويسة IPv4 (`0x0800`) أو IPv6 (`0x86DD`) ومنافذ TCP/UDP.
 ///
-/// - يعيد `Ok(None)` لبروتوكولات EtherType غير IP المدرجة في القائمة البيضاء الصريحة (`ARP = 0x0806`).
+/// - يعيد `Ok(None)` لبروتوكول `ETH_P_ARP` (`0x0806`) فقط بشرط اكتمال `ARP_MIN_HLEN = 28` بايت (RFC 826).
 /// - يعيد `Ok(Some(ParsedPacket))` لحزمة IPv4/IPv6 سليمة.
 /// - يعيد `Err(ParseError)` لأي ترويسة مبتورة أو مشوّهة أو تجاوز لسقف VLAN أو EtherType غير معروف (سياسة Fail-Closed).
 pub fn parse_xdp_packet(pkt: &[u8]) -> Result<Option<ParsedPacket>, ParseError> {
@@ -186,7 +194,15 @@ pub fn parse_xdp_packet(pkt: &[u8]) -> Result<Option<ParsedPacket>, ParseError> 
     match ethertype {
         ETH_P_IPV4 => parse_ipv4(pkt, offset, vlan_depth).map(Some),
         ETH_P_IPV6 => parse_ipv6(pkt, offset, vlan_depth).map(Some),
-        ETH_P_ARP => Ok(None),
+        ETH_P_ARP => {
+            let arp_end = offset
+                .checked_add(ARP_MIN_HLEN)
+                .ok_or(ParseError::TruncatedArp)?;
+            if arp_end > pkt.len() {
+                return Err(ParseError::TruncatedArp);
+            }
+            Ok(None)
+        }
         _ => Err(ParseError::UnsupportedEtherType),
     }
 }
@@ -276,8 +292,12 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
 
     // حلقة محدودة السقف (حتى MAX_IPV6_EXT_HEADERS = 4) لتتبّع ترويسات امتداد IPv6
     // بحساب آمن (checked_add / checked_mul) داخل شريحة IPv6 المعلنة وبإغلاق آمن (Fail-Closed).
-    for _ in 0..MAX_IPV6_EXT_HEADERS {
+    for ext_idx in 0..MAX_IPV6_EXT_HEADERS {
         match next_header {
+            IPPROTO_HOPOPTS if ext_idx != 0 => {
+                // RFC 8200 §4.1: يجب أن تظهر ترويسة Hop-by-Hop أولًا فورًا بعد ترويسة IPv6 فقط.
+                return Err(ParseError::MisplacedIpv6HopByHop);
+            }
             IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_DSTOPTS => {
                 let prefix_end = cursor.checked_add(2).ok_or(ParseError::TruncatedIpv6Ext)?;
                 let prefix = ip_pkt
@@ -292,8 +312,16 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                 let next_cursor = cursor
                     .checked_add(ext_len)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
-                if next_cursor > ip_pkt.len() {
-                    return Err(ParseError::TruncatedIpv6Ext);
+                let ext = ip_pkt
+                    .get(cursor..next_cursor)
+                    .ok_or(ParseError::TruncatedIpv6Ext)?;
+                if next_header == IPPROTO_ROUTING {
+                    // RFC 5095: رفض ترويسة التوجيه المهملة RH0 (`routing_type == 0`) عند `segments_left > 0`.
+                    let routing_type = ext[2];
+                    let segments_left = ext[3];
+                    if routing_type == 0 && segments_left > 0 {
+                        return Err(ParseError::DeprecatedIpv6Routing);
+                    }
                 }
                 next_header = prefix[0];
                 cursor = next_cursor;
@@ -375,10 +403,13 @@ fn parse_l4_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseEr
 ///   وطول حمولة IPv6 (`offset + IPV6_HLEN + payload_length <= pkt.len()`) ويقيّد تحليل L4 بالحدود المعلنة فقط.
 /// - يُسقِط Fail-Closed حزم IPv4 المعتمة بترويسات IPsec (`IPPROTO_ESP = 50` أو `IPPROTO_AH = 51`)
 ///   والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول غير مدرج بالقائمة البيضاء.
-/// - يتتبّع ترويسات امتداد IPv6 (`Hop-by-Hop` و`Routing` و`Destination Options` والشظية الأولية `Fragment`)
+/// - يتتبّع ترويسات امتداد IPv6 (`Hop-by-Hop` في التكرار `0` فقط وفق RFC 8200 §4.1، و`Routing` مع رفض RH0
+///   حيث `routing_type == 0 && segments_left > 0` وفق RFC 5095، و`Destination Options`، والشظية الأولية `Fragment`)
 ///   بحلقة محدودة السقف (`MAX_IPV6_EXT_HEADERS = 4`)، ويُسقِط Fail-Closed الشظايا غير الأولية (`frag_offset != 0`)
 ///   وترويسات `ESP` (`50`) و`AH` (`51`) وامتدادات RFC 7045 غير المعروفة (`135`/`139`/`140`) والأنفاق (`4`/`41`/`47`).
-/// - يمرّر بروتوكولات EtherType غير IP (مثل ARP `0x0806`) وبروتوكول `ICMP` (`1`) فوق IPv4 و`ICMPv6` (`58`) فوق IPv6.
+/// - يمرّر خارج IPv4/IPv6 بروتوكول `ETH_P_ARP` (`0x0806`) فقط بشرط اكتمال `ARP_MIN_HLEN = 28` بايت (RFC 826)،
+///   ويمرّر `IPPROTO_ICMP` (`1`) فوق IPv4 و`IPPROTO_ICMPV6` (`58`) فوق IPv6 بشرط اكتمال `ICMP_MIN_HLEN = 4` بايت،
+///   ويُسقِط أي `EtherType` غير معروف (`MPLS = 0x8847`، `PPPoE = 0x8864`) بسياسة Fail-Closed.
 /// - يُسقط حزم TCP/UDP (فوق IPv4 أو IPv6، بوسوم VLAN أو ترويسات امتداد IPv6 أو دونها) المتجهة إلى أحد `BLOCKED_PORTS`.
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {

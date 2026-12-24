@@ -1279,7 +1279,8 @@ pub struct JwtClaimsView {
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1650,7 +1651,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1721,7 +1723,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1838,7 +1841,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
             ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
@@ -1909,7 +1913,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
 
@@ -1991,7 +1996,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
             ok_errors: list[str] = []
@@ -2010,15 +2016,15 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "// ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 ICMP_MIN_HLEN\n"
-                "/* ETH_P_QINQ1 0x9100 /* nested 0x8847 */ ICMP_MIN_HLEN */\n"
+                "// ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 ICMP_MIN_HLEN ARP_MIN_HLEN PathError::ControlChar\n"
+                "/* ETH_P_QINQ1 0x9100 /* nested 0x8847 ARP_MIN_HLEN */ ICMP_MIN_HLEN PathError::ControlChar */\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             comment_only_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, comment_only_errors)
             self.assertEqual(len(comment_only_errors), 1, comment_only_errors)
-            for vec in ("ETH_P_QINQ1", "0x9100", "ETH_P_ARP", "0x8847", "0x8864", "ICMP_MIN_HLEN"):
+            for vec in ("ETH_P_QINQ1", "0x9100", "ETH_P_ARP", "0x8847", "0x8864", "ICMP_MIN_HLEN", "ARP_MIN_HLEN", "PathError::ControlChar"):
                 self.assertIn(vec, comment_only_errors[0])
 
             ex10_file.write_text("pub struct FixedBuf<const N: usize>;\n", encoding="utf-8")
@@ -3464,7 +3470,8 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
-                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16); }\n",
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
                 encoding="utf-8",
             )
 

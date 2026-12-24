@@ -963,3 +963,90 @@ fn allows_arp_and_drops_unknown_ethertypes_and_short_icmp() {
         assert_eq!(xdp_filter_packet(&padded_icmpv6), XdpAction::Drop);
     }
 }
+
+#[test]
+fn enforces_arp_min_hlen_and_drops_truncated_arp_frames() {
+    // 14B Ethernet بدون حمولة ARP و41B (أقصر ببايت واحد من 14 + 28 = 42B) -> TruncatedArp / Drop
+    for short_len in [ETH_HLEN, ETH_HLEN + ARP_MIN_HLEN - 1] {
+        let mut short_arp = [0u8; 42];
+        short_arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&short_arp[..short_len]),
+            Err(ParseError::TruncatedArp)
+        );
+        assert_eq!(xdp_filter_packet(&short_arp[..short_len]), XdpAction::Drop);
+    }
+
+    // 42B ARP مكتملة -> Ok(None) / Pass
+    let mut full_arp = [0u8; ETH_HLEN + ARP_MIN_HLEN];
+    full_arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(parse_xdp_packet(&full_arp), Ok(None));
+    assert_eq!(xdp_filter_packet(&full_arp), XdpAction::Pass);
+
+    // ARP خلف وسم VLAN 802.1Q: 45B مبتورة -> Drop، و46B مكتملة -> Pass
+    let mut vlan_arp = [0u8; ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN];
+    vlan_arp[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    vlan_arp[16..18].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(
+        parse_xdp_packet(&vlan_arp[..ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN - 1]),
+        Err(ParseError::TruncatedArp)
+    );
+    assert_eq!(
+        xdp_filter_packet(&vlan_arp[..ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN - 1]),
+        XdpAction::Drop
+    );
+    assert_eq!(parse_xdp_packet(&vlan_arp), Ok(None));
+    assert_eq!(xdp_filter_packet(&vlan_arp), XdpAction::Pass);
+}
+
+#[test]
+fn rejects_rfc5095_rh0_and_rfc8200_misplaced_hop_by_hop() {
+    let ext8 = [0u8; 8];
+
+    // 1) RFC 5095: Routing Header Type 0 مع segments_left > 0 -> DeprecatedIpv6Routing / Drop
+    let rh0_active = [0u8, 0, 0, 1, 0, 0, 0, 0]; // routing_type = 0, segments_left = 1
+    let (pkt_rh0, len_rh0) =
+        build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh0_active)], IPPROTO_TCP, 50000, 443);
+    assert_eq!(
+        parse_xdp_packet(&pkt_rh0[..len_rh0]),
+        Err(ParseError::DeprecatedIpv6Routing)
+    );
+    assert_eq!(xdp_filter_packet(&pkt_rh0[..len_rh0]), XdpAction::Drop);
+
+    // RH0 مع segments_left == 0 لا يُسقَط كـ RH0 نشط (RFC 5095 §3) ويُكمَل فحص المنفذ
+    let rh0_zero = [0u8, 0, 0, 0, 0, 0, 0, 0];
+    let (pkt_rh0_zero, len_rh0_z) =
+        build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh0_zero)], IPPROTO_TCP, 50000, 443);
+    assert_eq!(xdp_filter_packet(&pkt_rh0_zero[..len_rh0_z]), XdpAction::Pass);
+
+    // نوع توجيه آخر (routing_type = 2، مثل Mobile IPv6) مع segments_left = 1 يمرّ لمنفذ آمن
+    let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];
+    let (pkt_rh2, len_rh2) =
+        build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);
+    assert_eq!(xdp_filter_packet(&pkt_rh2[..len_rh2]), XdpAction::Pass);
+
+    // 2) RFC 8200 §4.1: IPPROTO_HOPOPTS بعد ترويسة امتداد أخرى أو مكرّرة -> MisplacedIpv6HopByHop / Drop
+    let (pkt_misplaced, len_m) = build_ipv6_with_exts(
+        &[(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)],
+        IPPROTO_TCP,
+        50000,
+        443,
+    );
+    assert_eq!(
+        parse_xdp_packet(&pkt_misplaced[..len_m]),
+        Err(ParseError::MisplacedIpv6HopByHop)
+    );
+    assert_eq!(xdp_filter_packet(&pkt_misplaced[..len_m]), XdpAction::Drop);
+
+    let (pkt_dup_hbh, len_d) = build_ipv6_with_exts(
+        &[(IPPROTO_HOPOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)],
+        IPPROTO_TCP,
+        50000,
+        443,
+    );
+    assert_eq!(
+        parse_xdp_packet(&pkt_dup_hbh[..len_d]),
+        Err(ParseError::MisplacedIpv6HopByHop)
+    );
+    assert_eq!(xdp_filter_packet(&pkt_dup_hbh[..len_d]), XdpAction::Drop);
+}
