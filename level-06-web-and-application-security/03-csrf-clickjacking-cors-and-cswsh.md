@@ -6,7 +6,7 @@
 
 **خريطة الدرس:** نبدأ بنموذج **HMAC-Signed Session-Bound Double-Submit Cookie** مع فحص `Fetch Metadata` و`Origin`، ثم نفكّك Middleware في Rust، ثم نفصّل أنماط هجوم `CSRF` السبعة و`CSWSH`، ونختم بمكدّس الدفاع (`SameSite`، `CORS`، و`Clickjacking`).
 
-- **التطبيق المرجعي المرافق:** راجع رموز `Double-Submit` الموقّعة (واستهلاك `CsrfOutboundNonce` بالملكية `move` في `issue_token_with_nonce` لمنع إعادة استخدامه وقت الترجمة مقابل `CsrfInboundNonce` للتحقق الوارد) وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
+- **التطبيق المرجعي المرافق:** راجع رموز `Double-Submit` الموقّعة (بمفتاح `MinLenSecret<32>` وإرجاع الرمز داخل `SecretString` مع استهلاك `CsrfOutboundNonce` بالملكية `move` في `issue_token_with_nonce` لمنع إعادة استخدامه وقت الترجمة مقابل `CsrfInboundNonce` للتحقق الوارد) وسياسة `Fetch Metadata` و`CORS` وترويسات `Clickjacking` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## مثال عملي: رمز `HMAC-Signed Session-Bound Double-Submit` + حارس `Fetch Metadata` و`Origin`
