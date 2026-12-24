@@ -4,12 +4,17 @@
 use super::elf64::{ELF64_HEADER_LEN, ELF64_PHDR_MIN_SIZE, ELF64_SHDR_MIN_SIZE};
 use super::pe_coff::PE_MAX_SECTIONS;
 
-fn format_shstrndx_reason(shnum: u16) -> String {
-    if shnum == 0 {
-        "must be 0 / SHN_UNDEF, < shdr[0].sh_size, or 0xFFFF / SHN_XINDEX when e_shnum == 0"
-            .to_string()
-    } else {
-        format!("must be < e_shnum {shnum}")
+struct ShstrndxReason(u16);
+
+impl core::fmt::Display for ShstrndxReason {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.0 == 0 {
+            f.write_str(
+                "must be 0 / SHN_UNDEF, < shdr[0].sh_size, or 0xFFFF / SHN_XINDEX when e_shnum == 0",
+            )
+        } else {
+            write!(f, "must be < e_shnum {}", self.0)
+        }
     }
 }
 
@@ -36,7 +41,7 @@ pub enum BinaryParseError {
     InvalidSectionHeaderSize(u16),
     #[error("invalid ELF64 e_shnum {0} (must be < 0xFF00 / SHN_LORESERVE)")]
     InvalidSectionCount(u16),
-    #[error("invalid ELF64 e_shstrndx {shstrndx} ({})", format_shstrndx_reason(*.shnum))]
+    #[error("invalid ELF64 e_shstrndx {shstrndx} ({})", ShstrndxReason(*.shnum))]
     InvalidSectionStringIndex { shstrndx: u16, shnum: u16 },
     #[error(
         "PE/COFF NumberOfSections {0} exceeds practical Windows Loader cap ({PE_MAX_SECTIONS})"
@@ -87,6 +92,34 @@ pub(crate) struct PageInterval {
     pub(crate) page_start: u64,
     pub(crate) page_end: u64,
     pub(crate) index: usize,
+}
+
+/// مخزن عمل مؤقت مُعتَّم قابل لإعادة الاستخدام لنطاقات صفحات 4 KiB أثناء تحليل ترويسات
+/// `ELF64` و `PE/COFF` عبر [`super::parse_elf64_program_headers_into`]
+/// و [`super::parse_pe_section_headers_into`]، مع إبقاء تمثيل `PageInterval` داخليًا.
+#[derive(Debug, Default)]
+pub struct HeaderParseScratch {
+    page_intervals: Vec<PageInterval>,
+}
+
+impl HeaderParseScratch {
+    /// ينشئ مخزن عمل فارغًا دون تخصيص فوري على الكومة.
+    pub const fn new() -> Self {
+        Self {
+            page_intervals: Vec::new(),
+        }
+    }
+
+    /// ينشئ مخزن عمل بسعة مبدئية لـ `capacity` نطاق صفحة لتفادي إعادة التخصيص في المسار الساخن.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            page_intervals: Vec::with_capacity(capacity),
+        }
+    }
+
+    pub(crate) fn page_intervals_mut(&mut self) -> &mut Vec<PageInterval> {
+        &mut self.page_intervals
+    }
 }
 
 /// أخطاء التحقق الموحّد من نطاقات صفحات 4 KiB (فيضان العنوان الافتراضي أو تداخل صفحي).

@@ -3,7 +3,7 @@
 
 pub use super::bounds::BinaryParseError;
 use super::bounds::{
-    PAGE_SIZE_4K, PageInterval, PageIntervalError, page_interval_4k, read_u16_endian,
+    HeaderParseScratch, PAGE_SIZE_4K, PageIntervalError, page_interval_4k, read_u16_endian,
     read_u32_endian, read_u64_endian, slice_checked_region, validate_disjoint_page_intervals,
 };
 
@@ -331,26 +331,33 @@ impl From<PageIntervalError> for PhdrError {
     }
 }
 
-/// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) ويتحقق من الثوابت الأمنية التالية:
+/// يحلّل جميع مداخل `Elf64_Phdr` (56 بايت لكل مدخل) في مخزنَين قابلَين لإعادة الاستخدام
+/// (`out` و `scratch`)، مع تفريغهما عند الدخول وإعادة استثمار سعتهما بصفر تخصيص في الحالة المستقرة،
+/// ويتحقق من الثوابت الأمنية التالية:
 /// 1) `p_filesz <= p_memsz`،
 /// 2) عدم فيضان `p_vaddr.checked_add(p_memsz)`،
 /// 3) محاذاة `PT_LOAD` (أن تكون `p_align` قوة للعدد 2 مع `p_offset % p_align == p_vaddr % p_align` عند `p_align > 1`)،
 /// 4) عدم تداخل شرائح `PT_LOAD` في الفضاء الافتراضي،
 /// 5) أن نطاق الملف `p_offset..p_offset + p_filesz` يقع بالكامل داخل `raw` بلا فيضان،
 /// 6) رفض أي شريحة تنتهك سياسة `W^X` (`PF_W | PF_X` معًا، سواء في `PT_LOAD` أو `PT_GNU_STACK`).
-pub fn parse_elf64_program_headers(
+pub fn parse_elf64_program_headers_into(
     raw: &[u8],
     hdr: &Elf64Header,
-) -> Result<Vec<Elf64ProgramHeader>, PhdrError> {
+    out: &mut Vec<Elf64ProgramHeader>,
+    scratch: &mut HeaderParseScratch,
+) -> Result<(), PhdrError> {
+    out.clear();
+    let load_ranges = scratch.page_intervals_mut();
+    load_ranges.clear();
+
     let table = hdr.program_table(raw)?;
     if table.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let entry_size = usize::from(hdr.e_phentsize);
     let is_le = hdr.is_little_endian;
 
-    let mut out = Vec::with_capacity(table.len() / entry_size);
-    let mut load_ranges: Vec<PageInterval> = Vec::new();
+    out.reserve(table.len() / entry_size);
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
             p_type: read_u32_endian(entry, 0, is_le)?,
@@ -407,8 +414,19 @@ pub fn parse_elf64_program_headers(
         out.push(phdr);
     }
 
-    validate_disjoint_page_intervals(&mut load_ranges)?;
+    validate_disjoint_page_intervals(load_ranges)?;
 
+    Ok(())
+}
+
+/// غلاف مريح يفوّض إلى [`parse_elf64_program_headers_into`] ويعيد متجهًا جديدًا من [`Elf64ProgramHeader`].
+pub fn parse_elf64_program_headers(
+    raw: &[u8],
+    hdr: &Elf64Header,
+) -> Result<Vec<Elf64ProgramHeader>, PhdrError> {
+    let mut out = Vec::new();
+    let mut scratch = HeaderParseScratch::new();
+    parse_elf64_program_headers_into(raw, hdr, &mut out, &mut scratch)?;
     Ok(out)
 }
 

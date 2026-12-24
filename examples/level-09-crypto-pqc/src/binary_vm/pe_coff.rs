@@ -3,7 +3,7 @@
 
 pub use super::bounds::BinaryParseError;
 use super::bounds::{
-    PAGE_SIZE_4K_U32, PageInterval, PageIntervalError, checked_slice, page_interval_4k_u32,
+    HeaderParseScratch, PAGE_SIZE_4K_U32, PageIntervalError, checked_slice, page_interval_4k_u32,
     read_u16_le, read_u32_le, slice_checked_region, validate_disjoint_page_intervals,
 };
 
@@ -359,8 +359,9 @@ impl From<PageIntervalError> for PeSectionError {
     }
 }
 
-/// يحلّل جميع مداخل `IMAGE_SECTION_HEADER` (40 بايت لكل مدخل) صفري النسخ دون `unsafe`،
-/// ويتحقق من:
+/// يحلّل جميع مداخل `IMAGE_SECTION_HEADER` (40 بايت لكل مدخل) صفري النسخ دون `unsafe`
+/// في مخزنَين قابلَين لإعادة الاستخدام (`out` و `scratch`)، مع تفريغهما عند الدخول وإعادة استثمار سعتهما
+/// بصفر تخصيص في الحالة المستقرة، ويتحقق من:
 /// 1) صلاحية جدول المقاطع ضمن حدود الملف وسقف `PE_MAX_SECTIONS`،
 /// 2) عدم فيضان النطاق الافتراضي الفعلي (`mapped_size = if virtual_size == 0 { size_of_raw_data } else { virtual_size }`)
 ///    ولا تقريبه لأعلى مضاعف لصفحة 4 KiB ضمن `u32`،
@@ -372,10 +373,16 @@ impl From<PageIntervalError> for PeSectionError {
 ///    ورفض أي مقطع ذي `mapped_size > 0` يتداخل نطاق صفحاته الافتراضية مع صفحات الترويسات،
 /// 6) عدم تداخل المقاطع ذات الحجم الافتراضي الفعلي `mapped_size > 0` على نفس صفحة 4 KiB الافتراضية
 ///    (لمنع كسر `W^X` الصفحي حتى عندما يكون `virtual_size == 0` و `size_of_raw_data > 0`).
-pub fn parse_pe_section_headers(
+pub fn parse_pe_section_headers_into(
     raw: &[u8],
     coff: &PeCoffHeader,
-) -> Result<Vec<PeSectionHeader>, PeSectionError> {
+    out: &mut Vec<PeSectionHeader>,
+    scratch: &mut HeaderParseScratch,
+) -> Result<(), PeSectionError> {
+    out.clear();
+    let page_intervals = scratch.page_intervals_mut();
+    page_intervals.clear();
+
     let table = coff.section_table(raw)?;
     let optional_header = coff.optional_header(raw)?;
 
@@ -412,12 +419,11 @@ pub fn parse_pe_section_headers(
         .ok_or(BinaryParseError::OffsetOverflow)?;
 
     if coff.number_of_sections == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
 
     let (entries, _) = table.as_chunks::<PE_SECTION_HEADER_LEN>();
-    let mut out = Vec::with_capacity(usize::from(coff.number_of_sections));
-    let mut page_intervals: Vec<PageInterval> = Vec::new();
+    out.reserve(usize::from(coff.number_of_sections));
     for (index, entry) in entries.iter().enumerate() {
         let name: [u8; 8] = entry[0..8]
             .try_into()
@@ -480,8 +486,19 @@ pub fn parse_pe_section_headers(
         out.push(section);
     }
 
-    validate_disjoint_page_intervals(&mut page_intervals)?;
+    validate_disjoint_page_intervals(page_intervals)?;
 
+    Ok(())
+}
+
+/// غلاف مريح يفوّض إلى [`parse_pe_section_headers_into`] ويعيد متجهًا جديدًا من [`PeSectionHeader`].
+pub fn parse_pe_section_headers(
+    raw: &[u8],
+    coff: &PeCoffHeader,
+) -> Result<Vec<PeSectionHeader>, PeSectionError> {
+    let mut out = Vec::new();
+    let mut scratch = HeaderParseScratch::new();
+    parse_pe_section_headers_into(raw, coff, &mut out, &mut scratch)?;
     Ok(out)
 }
 

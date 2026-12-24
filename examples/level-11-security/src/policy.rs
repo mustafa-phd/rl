@@ -612,8 +612,8 @@ fn verify_artifact_provenance_digest(
         && expected_name != provenance.artifact_name
     {
         return Err(PolicyViolation::ArtifactNameMismatch {
-            expected: provenance.artifact_name.clone(),
-            actual: expected_name.to_owned(),
+            expected: expected_name.to_owned(),
+            actual: provenance.artifact_name.clone(),
         });
     }
 
@@ -1156,8 +1156,8 @@ mod tests {
         assert_eq!(
             mismatched.verify(&signed, &policy),
             Err(PolicyViolation::ArtifactNameMismatch {
-                expected: "edge-gateway".into(),
-                actual: "other-service".into(),
+                expected: "other-service".into(),
+                actual: "edge-gateway".into(),
             })
         );
     }

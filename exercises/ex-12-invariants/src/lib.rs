@@ -511,7 +511,7 @@ impl TxSignatureVerifier for KeyedTxVerifier {
         for (e, s) in expected.iter().zip(signature.iter()) {
             diff |= e ^ s;
         }
-        diff == 0
+        core::hint::black_box(diff) == 0
     }
 }
 
