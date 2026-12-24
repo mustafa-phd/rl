@@ -6,7 +6,7 @@ use level_05_web_db::auth::{
     RevocationList, SystemMonotonicClock, sign_jwt_eddsa,
 };
 use level_05_web_db::graphql_guard::{
-    GraphqlGuardError, QueryGuardConfig, SelectionNode, validate_selection_tree,
+    GraphQlGuardError, GraphQlGuardPolicy, SelectionNode, validate_selection_tree,
 };
 use level_05_web_db::grpc_web::{
     GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
@@ -338,11 +338,12 @@ fn assert_idempotency_store_zero_key_allocs() {
 }
 
 fn assert_graphql_selection_tree_zero_allocs() {
-    let cfg = QueryGuardConfig {
+    let policy = GraphQlGuardPolicy {
         max_depth: 4,
         max_aliases: 4,
-        max_complexity: 100,
+        max_cost: 100,
         allow_introspection: false,
+        ..GraphQlGuardPolicy::default()
     };
 
     let (cost, delta) = measure_allocs(|| {
@@ -356,7 +357,7 @@ fn assert_graphql_selection_tree_zero_allocs() {
                 .with_list_multiplier(3),
             SelectionNode::field("viewer", 1),
         ];
-        validate_selection_tree(&roots, &cfg)
+        validate_selection_tree(&roots, &policy)
     });
     assert_eq!(cost, Ok(13));
     assert_eq!(
@@ -367,9 +368,9 @@ fn assert_graphql_selection_tree_zero_allocs() {
 
     let (rejected, reject_delta) = measure_allocs(|| {
         let roots = [SelectionNode::field("__schema", 1)];
-        validate_selection_tree(&roots, &cfg)
+        validate_selection_tree(&roots, &policy)
     });
-    assert_eq!(rejected, Err(GraphqlGuardError::IntrospectionDisabled));
+    assert_eq!(rejected, Err(GraphQlGuardError::IntrospectionDisabled));
     assert_eq!(
         reject_delta,
         AllocDelta::ZERO,

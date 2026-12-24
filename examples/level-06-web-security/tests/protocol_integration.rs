@@ -483,19 +483,23 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
 
 #[test]
 fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthorized_fields() {
-    let policy = GraphQlPolicy {
+    let policy = GraphQlGuardPolicy {
         max_depth: 4,
         max_aliases: 3,
         max_cost: 6,
         max_batch_size: 5,
         allow_introspection: false,
         allow_field_suggestions: false,
+        ..GraphQlGuardPolicy::default()
     };
 
     assert!(validate_graphql_batch(3, &policy).is_ok());
     assert_eq!(
         validate_graphql_batch(20, &policy),
-        Err(GraphQlError::BatchLimitExceeded { max_batch_size: 5 })
+        Err(GraphQlGuardError::BatchLimitExceeded {
+            batch_size: 20,
+            max: 5,
+        })
     );
 
     // استعلام سليم
@@ -508,12 +512,12 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     let introspect = "query { __schema { types { name } } }";
     assert_eq!(
         validate_graphql_document(introspect, &policy),
-        Err(GraphQlError::IntrospectionDisabled)
+        Err(GraphQlGuardError::IntrospectionDisabled)
     );
     let reserved_meta = "query { viewer { __reservedMeta } }";
     assert_eq!(
         validate_graphql_document(reserved_meta, &policy),
-        Err(GraphQlError::IntrospectionDisabled)
+        Err(GraphQlGuardError::IntrospectionDisabled)
     );
     let typename_ok = "query { viewer { __typename id } }";
     assert!(validate_graphql_document(typename_ok, &policy).is_ok());
@@ -521,16 +525,16 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     // كشف المقاطع الدائرية (Cyclic Fragments)
     let cyclic =
         "query { user { ...A } } fragment A on User { id ...B } fragment B on User { name ...A }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(cyclic, &policy),
-        Err(GraphQlError::CyclicFragment)
-    );
+        Err(GraphQlGuardError::CyclicFragment(_))
+    ));
 
     // تضخيم التكلفة عبر توسعة المقاطع
     let costly = "query { u1: user { ...F } u2: user { ...F } } fragment F on User { a b c d }";
     assert_eq!(
         validate_graphql_document(costly, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 6 })
+        Err(GraphQlGuardError::CostExceeded { cost: 10, max: 6 })
     );
 
     // حجب تلميحات الحقول (Field Suggestions) بصفر تخصيصات (شريحة مستعارة &str)
@@ -569,15 +573,15 @@ fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthoriz
     );
     assert_eq!(
         authz.authorize_field("User", "salary", &other, Some("user-42")),
-        Err(GraphQlError::FieldUnauthorized)
+        Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
         authz.authorize_field("Admin", "auditLogs", &owner, Some("user-42")),
-        Err(GraphQlError::FieldUnauthorized)
+        Err(GraphQlGuardError::FieldUnauthorized)
     );
     assert_eq!(
         authz.authorize_field("User", "unregisteredSecret", &admin, Some("admin-1")),
-        Err(GraphQlError::FieldUnauthorized)
+        Err(GraphQlGuardError::FieldUnauthorized)
     );
 }
 
@@ -616,65 +620,66 @@ fn atomic_cas_and_barrier_single_packet_burst_never_overruns() {
 
 #[test]
 fn graphql_budget_blocks_deep_nesting_and_alias_batching() {
-    let limits = GraphQlLimits {
+    let policy = GraphQlGuardPolicy {
         max_depth: 3,
         max_aliases: 2,
+        ..GraphQlGuardPolicy::default()
     };
     let ok = "query { user(id: 1) { name email } }";
-    let stats = check_graphql_budget(ok, limits).unwrap();
+    let stats = check_graphql_budget(ok, &policy).unwrap();
     assert_eq!(stats.max_depth_seen, 2);
     assert_eq!(stats.aliases_seen, 0);
 
     let too_deep = "query { a { b { c { d } } } }";
     assert_eq!(
-        check_graphql_budget(too_deep, limits),
-        Err(GraphQlError::DepthExceeded { max_depth: 3 })
+        check_graphql_budget(too_deep, &policy),
+        Err(GraphQlGuardError::DepthExceeded { depth: 4, max: 3 })
     );
 
     let alias_dos = "mutation { a1: login a2: login a3: login }";
     assert_eq!(
-        check_graphql_budget(alias_dos, limits),
-        Err(GraphQlError::AliasLimitExceeded { max_aliases: 2 })
+        check_graphql_budget(alias_dos, &policy),
+        Err(GraphQlGuardError::AliasLimitExceeded { aliases: 3, max: 2 })
     );
 
     // Valid triple-quoted block string with escaped \""" and braces inside
     let block_str_ok = r#"query { user(bio: """hello \""" { { { a1: x a2: y a3: z""") { id } }"#;
-    let block_stats = check_graphql_budget(block_str_ok, limits).unwrap();
+    let block_stats = check_graphql_budget(block_str_ok, &policy).unwrap();
     assert_eq!(block_stats.max_depth_seen, 2);
     assert_eq!(block_stats.aliases_seen, 0);
 
-    // Bounded input object within limits.max_depth does not inflate selection depth
+    // Bounded input object within policy.max_depth does not inflate selection depth
     let input_obj_ok = "query { user(filter: { a: { b: { c: 1 } } }) { name } }";
-    let input_stats = check_graphql_budget(input_obj_ok, limits).unwrap();
+    let input_stats = check_graphql_budget(input_obj_ok, &policy).unwrap();
     assert_eq!(input_stats.max_depth_seen, 2);
     assert_eq!(input_stats.aliases_seen, 0);
 
-    // Over-deep input object exceeding limits.max_depth is rejected
+    // Over-deep input object exceeding policy.max_depth is rejected
     let input_obj_too_deep = "query { user(filter: { a: { b: { c: { d: 1 } } } }) { name } }";
     assert_eq!(
-        check_graphql_budget(input_obj_too_deep, limits),
-        Err(GraphQlError::DepthExceeded { max_depth: 3 })
+        check_graphql_budget(input_obj_too_deep, &policy),
+        Err(GraphQlGuardError::DepthExceeded { depth: 4, max: 3 })
     );
 
     // Unclosed block string rejected
     let unclosed_block = r#"query { user(bio: """unclosed) { id } }"#;
     assert_eq!(
-        check_graphql_budget(unclosed_block, limits),
-        Err(GraphQlError::Malformed)
+        check_graphql_budget(unclosed_block, &policy),
+        Err(GraphQlGuardError::Malformed)
     );
 
     // Unclosed '(' attempting to hide alias batching rejected
     let unclosed_paren = "query { user(id: 1 { a1: x a2: x a3: x } }";
     assert_eq!(
-        check_graphql_budget(unclosed_paren, limits),
-        Err(GraphQlError::Malformed)
+        check_graphql_budget(unclosed_paren, &policy),
+        Err(GraphQlGuardError::Malformed)
     );
 
     // Extra closing ')' rejected
     let extra_paren = "query { user(id: 1)) { id } }";
     assert_eq!(
-        check_graphql_budget(extra_paren, limits),
-        Err(GraphQlError::Malformed)
+        check_graphql_budget(extra_paren, &policy),
+        Err(GraphQlGuardError::Malformed)
     );
 }
 
@@ -780,13 +785,14 @@ fn idempotent_reservation_rejects_zero_amount_and_empty_key_without_eviction() {
 
 #[test]
 fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives() {
-    let policy = GraphQlPolicy {
+    let policy = GraphQlGuardPolicy {
         max_depth: 5,
         max_aliases: 4,
         max_cost: 20,
         max_batch_size: 5,
         allow_introspection: false,
         allow_field_suggestions: false,
+        ..GraphQlGuardPolicy::default()
     };
 
     // 1) 40-level acyclic fragment DAG bomb finishes immediately and is rejected
@@ -799,10 +805,13 @@ fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives(
         ));
     }
     dag_bomb.push_str("fragment F40 on Query { id }");
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(&dag_bomb, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 20 })
-    );
+        Err(GraphQlGuardError::FragmentExpansionExceeded {
+            expanded,
+            max: 4_096
+        }) if expanded > 4_096
+    ));
 
     // 1b) Acyclic 20-level diamond fragment bomb (2^21 - 1 expanded nodes) is rejected
     // by the memoized expanded-node cap even when `max_cost` is very large
@@ -817,12 +826,13 @@ fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives(
         ));
     }
     diamond_bomb.push_str("fragment D20 on Query { id }");
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(&diamond_bomb, &high_cost_policy),
-        Err(GraphQlError::CostExceeded {
-            max_cost: 10_000_000
-        })
-    );
+        Err(GraphQlGuardError::FragmentExpansionExceeded {
+            expanded,
+            max: 4_096
+        }) if expanded > 4_096
+    ));
 
     // 2) Deep fragment chain exceeding chain-depth budget is rejected without stack overflow
     let mut deep_chain = String::from("query { ...C0 } ");
@@ -830,26 +840,26 @@ fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives(
         deep_chain.push_str(&format!("fragment C{i} on Query {{ ...C{} }} ", i + 1));
     }
     deep_chain.push_str("fragment C100 on Query { id }");
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(&deep_chain, &policy),
-        Err(GraphQlError::DepthExceeded { max_depth: 5 })
-    );
+        Err(GraphQlGuardError::DepthExceeded { max: 5, .. })
+    ));
 
     // 3) Empty selection set `{}` rejected
     assert_eq!(
         validate_graphql_document("query { user {} }", &policy),
-        Err(GraphQlError::Malformed)
+        Err(GraphQlGuardError::Malformed)
     );
     assert_eq!(
         validate_graphql_document("query { ...F } fragment F on Query {}", &policy),
-        Err(GraphQlError::Malformed)
+        Err(GraphQlGuardError::Malformed)
     );
 
     // 4) Duplicate fragment definition overwrite rejected
     let dup_frag = "query { ...A } fragment A on Query { a b c d e f g h i j k l m n o p q r s t u } fragment A on Query { id }";
     assert_eq!(
         validate_graphql_document(dup_frag, &policy),
-        Err(GraphQlError::Malformed)
+        Err(GraphQlGuardError::Malformed)
     );
 
     // 5) Valid `@include` untyped inline fragment, typed inline fragment, and variable default input object
@@ -1058,36 +1068,37 @@ fn http1_and_h2_hardening_enforces_host_termination_http10_te_and_ows() {
 
 #[test]
 fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
-    let policy = GraphQlPolicy {
+    let policy = GraphQlGuardPolicy {
         max_depth: 5,
         max_aliases: 4,
         max_cost: 500,
         max_batch_size: 5,
         allow_introspection: false,
         allow_field_suggestions: false,
+        ..GraphQlGuardPolicy::default()
     };
 
     // Nested pagination explosion: 10,000 * 10,000 = 100,000,000+ cost -> rejected
     let bomb = "query { users(first: 10000) { posts(first: 10000) { id } } }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(bomb, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     // `last` and `limit` pagination multipliers are also accounted for
     let limit_bomb = "query { users(limit: 100) { posts(last: 100) { id title } } }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(limit_bomb, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     // Paginated fragment spread multiplies expanded fragment cost
     let frag_bomb =
         "query { users(first: 300) { ...UserFields } } fragment UserFields on User { id email }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(frag_bomb, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     // Small bounded pagination passes with exact multiplied cost:
     // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 1 + 5 * (1 + 8) = 46
@@ -1098,26 +1109,26 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
     // Variable pagination with large default integer is rejected
     let var_default_bomb =
         "query($n: Int = 10000) { users(first: $n) { posts(first: $n) { id } } }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(var_default_bomb, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     // Variable pagination without a default fails closed against max_cost
     let var_unbounded = "query($n: Int!) { users(limit: $n) { id } }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(var_unbounded, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     // Static validation fails closed even when small variable defaults are declared,
     // because runtime JSON variables can override declared defaults.
     let var_ok =
         "query($u: Int = 5, $p: Int = 4) { users(first: $u) { posts(last: $p) { id title } } }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(var_ok, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     // Runtime variable validation: omitted variables fall back to small declared defaults:
     // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 46
@@ -1141,51 +1152,51 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
 
     // Runtime variable validation: large runtime overrides reject small-default queries
     let large_vars = HashMap::from([("u".to_string(), 1000usize)]);
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document_with_variables(var_ok, &large_vars, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
     let small_default_override =
         "query($n: Int = 1) { users(first: $n) { posts(first: $n) { id } } }";
     let huge_vars = HashMap::from([("n".to_string(), 100_000usize)]);
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document_with_variables(small_default_override, &huge_vars, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 
-    // Malformed variable headers remain rejected as GraphQlMalformed
+    // Malformed variable headers remain rejected as Malformed
     let malformed_vars = "query($) { id }";
     assert_eq!(
         validate_graphql_document(malformed_vars, &policy),
-        Err(GraphQlError::Malformed)
+        Err(GraphQlGuardError::Malformed)
     );
     assert_eq!(
         validate_graphql_document_with_variables(malformed_vars, &empty_vars, &policy),
-        Err(GraphQlError::Malformed)
+        Err(GraphQlGuardError::Malformed)
     );
 
-    // Empty and operation-less (fragment-only) documents must be rejected as GraphQlMalformed
+    // Empty and operation-less (fragment-only) documents must be rejected as Malformed
     for op_less in ["", "   \n\t  ", "fragment OnlyFrag on User { id }"] {
         assert_eq!(
             validate_graphql_document(op_less, &policy),
-            Err(GraphQlError::Malformed),
-            "expected GraphQlMalformed for {op_less:?}"
+            Err(GraphQlGuardError::Malformed),
+            "expected Malformed for {op_less:?}"
         );
         assert_eq!(
             validate_graphql_document_with_variables(op_less, &empty_vars, &policy),
-            Err(GraphQlError::Malformed),
-            "expected GraphQlMalformed with variables for {op_less:?}"
+            Err(GraphQlGuardError::Malformed),
+            "expected Malformed with variables for {op_less:?}"
         );
     }
 
     // Fragment variables resolve against the referencing operation's declared defaults
     let frag_default_query = "query($n: Int = 5) { ...UserPage } fragment UserPage on Query { users(first: $n) { id title } }";
     // Static validation without runtime variables still fails closed
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document(frag_default_query, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
     // With empty runtime variables, $n falls back to operation default 5:
     // users(1) + 5 * (id(1) + title(1)) = 11
     let frag_default_report =
@@ -1203,10 +1214,10 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
 
     // If the second operation has an oversized default for the same variable, it must still fail
     let multi_op_bomb = "query SmallOp($n: Int = 2) { ...Items } query BombOp($n: Int = 1000) { ...Items } fragment Items on Query { items(first: $n) { id } }";
-    assert_eq!(
+    assert!(matches!(
         validate_graphql_document_with_variables(multi_op_bomb, &empty_vars, &policy),
-        Err(GraphQlError::CostExceeded { max_cost: 500 })
-    );
+        Err(GraphQlGuardError::CostExceeded { cost, max: 500 }) if cost > 500
+    ));
 }
 
 #[test]

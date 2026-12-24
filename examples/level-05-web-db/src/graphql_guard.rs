@@ -7,9 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 pub use graphql_guard_primitives::{
-    GraphqlGuardError, QueryGuardConfig, SelectionNode, detect_cyclic_fragments,
-    is_blocked_introspection_field, require_field_scope, validate_fragment_graph,
-    validate_selection_tree,
+    ActorContext, ActorRole, FieldAuthzPolicy, FieldAuthzRule, GraphQlDocReport, GraphQlGuardError,
+    GraphQlGuardPolicy, GraphQlStats, SelectionNode, check_graphql_budget, detect_cyclic_fragments,
+    is_blocked_introspection_field, require_field_scope, sanitize_graphql_error,
+    validate_fragment_graph, validate_graphql_batch, validate_graphql_document,
+    validate_graphql_document_with_variables, validate_selection_tree,
 };
 
 /// محمّل مجمَّع على نطاق الطلب الواحد بنمط `DataLoader` (تجميع الدفعات + كاش داخل الطلب لمنع N+1).
@@ -70,38 +72,38 @@ mod tests {
 
     #[test]
     fn delegated_selection_tree_and_fragment_guards_enforce_limits() {
-        let cfg = QueryGuardConfig {
+        let policy = GraphQlGuardPolicy {
             max_depth: 3,
             max_aliases: 2,
-            max_complexity: 50,
+            max_cost: 50,
             allow_introspection: false,
+            ..GraphQlGuardPolicy::default()
         };
 
         assert_eq!(
-            validate_selection_tree(&[SelectionNode::field("__schema", 1)], &cfg),
-            Err(GraphqlGuardError::IntrospectionDisabled)
+            validate_selection_tree(&[SelectionNode::field("__schema", 1)], &policy),
+            Err(GraphQlGuardError::IntrospectionDisabled)
         );
         assert_eq!(
-            validate_selection_tree(&[SelectionNode::field("__typename", 1)], &cfg),
+            validate_selection_tree(&[SelectionNode::field("__typename", 1)], &policy),
             Ok(1)
         );
 
         let ok_query = [SelectionNode::field("orders", 1)
             .with_list_multiplier(5)
             .with_children(vec![SelectionNode::field("total", 2)])];
-        assert_eq!(validate_selection_tree(&ok_query, &cfg), Ok(11));
+        assert_eq!(validate_selection_tree(&ok_query, &policy), Ok(11));
 
-        let mut cyclic = HashMap::new();
-        cyclic.insert("FragA".into(), vec!["FragB".into()]);
-        cyclic.insert("FragB".into(), vec!["FragA".into()]);
+        let cyclic: HashMap<&str, &[&str]> =
+            HashMap::from([("FragA", &["FragB"][..]), ("FragB", &["FragA"][..])]);
         assert!(matches!(
             detect_cyclic_fragments(&cyclic),
-            Err(GraphqlGuardError::CyclicFragment(_))
+            Err(GraphQlGuardError::CyclicFragment(_))
         ));
 
         assert_eq!(
             require_field_scope("User.ssn", "pii:read", &["profile:read"]),
-            Err(GraphqlGuardError::FieldUnauthorized {
+            Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.ssn".into(),
                 required_scope: "pii:read".into(),
             })

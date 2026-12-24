@@ -1,191 +1,20 @@
-//! محلّل وميزانية وسياسة أمان وثيقة `GraphQL` النصية وتفويض الحقول لكل محلّل.
+//! محلّل وميزانية وسياسة أمان وثيقة `GraphQL` النصية بتمريرة معجمية موحّدة وتحليل تكراري
+//! بتمثيل وسيط (`SelectionSummary<'a>`) على [`HybridStack`] دون أي استدعاء عودي أو إعادة تحليل للمقاطع.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use thiserror::Error;
-
+use crate::fragment_graph::validate_fragment_graph_with;
 use crate::is_blocked_introspection_field;
+use crate::policy::{GraphQlGuardError, GraphQlGuardPolicy};
+use crate::stack::HybridStack;
 
 const MAX_FRAGMENT_CHAIN_DEPTH: usize = 64;
-const MAX_FRAGMENT_EXPANSION_STEPS: usize = 4_096;
 
-/// أخطاء التحقق من استعلامات وسياسات وتفويض `GraphQL`.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum GraphQlError {
-    #[error("GraphQL query exceeds maximum nesting depth ({max_depth})")]
-    DepthExceeded { max_depth: usize },
-    #[error("GraphQL query exceeds maximum alias count ({max_aliases})")]
-    AliasLimitExceeded { max_aliases: usize },
-    #[error("GraphQL query exceeds maximum cost budget ({max_cost})")]
-    CostExceeded { max_cost: usize },
-    #[error("GraphQL batch exceeds maximum operations ({max_batch_size})")]
-    BatchLimitExceeded { max_batch_size: usize },
-    #[error("GraphQL introspection is disabled in production")]
-    IntrospectionDisabled,
-    #[error("GraphQL cyclic fragment spread detected")]
-    CyclicFragment,
-    #[error("GraphQL resolver field authorization denied")]
-    FieldUnauthorized,
-    #[error("GraphQL query has unbalanced braces")]
-    Malformed,
-}
-
-/// حدود ميزانية استعلامات GraphQL ضد هجمات التداخل العميق و Alias Batching.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GraphQlLimits {
-    pub max_depth: usize,
-    pub max_aliases: usize,
-}
-
-/// ملخص قياسات استعلام GraphQL بعد الفحص.
+/// ملخص قياسات استعلام GraphQL بعد الفحص المعجمي السريع.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphQlStats {
     pub max_depth_seen: usize,
     pub aliases_seen: usize,
-}
-
-/// يفحص استعلام GraphQL للتحقق من عدم تجاوز عمق التداخل أو عدد الأسماء المستعارة (`alias: field`).
-///
-/// ملاحظة معمارية: يعمل هذا الحارس كمرشّح معجمي قبل المحلّل (pre-parser lexical guard) ويفرض
-/// سقف `limits.max_depth` على كلٍّ من عمق التحديدات (`selection sets`) وعمق كائنات الإدخال
-/// (`input objects`) داخل الوسائط؛ وفي الإنتاج يجب إقرانه بالتحقق على مستوى شجرة AST بعد توسعة
-/// المقاطع (`fragment expansion`) لمنع التفافات التداخل عبر المقاطع الدائرية أو المتداخلة.
-pub fn check_graphql_budget(
-    query: &str,
-    limits: GraphQlLimits,
-) -> Result<GraphQlStats, GraphQlError> {
-    let mut depth: usize = 0;
-    let mut max_depth_seen: usize = 0;
-    let mut aliases_seen: usize = 0;
-    let mut paren_depth: usize = 0;
-    let mut input_obj_depth: usize = 0;
-    let mut in_string = false;
-    let mut in_block_string = false;
-    let mut escaped = false;
-    let mut in_comment = false;
-
-    let bytes = query.as_bytes();
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-
-        if in_comment {
-            if b == b'\n' || b == b'\r' {
-                in_comment = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if in_block_string {
-            if bytes[i..].starts_with(b"\\\"\"\"") {
-                i += 4;
-                continue;
-            }
-            if bytes[i..].starts_with(b"\"\"\"") {
-                in_block_string = false;
-                i += 3;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if bytes[i..].starts_with(b"\"\"\"") {
-            in_block_string = true;
-            i += 3;
-            continue;
-        }
-
-        match b {
-            b'#' => in_comment = true,
-            b'"' => in_string = true,
-            b'(' => paren_depth = paren_depth.saturating_add(1),
-            b')' => {
-                if paren_depth == 0 || input_obj_depth != 0 {
-                    return Err(GraphQlError::Malformed);
-                }
-                paren_depth -= 1;
-            }
-            b'{' => {
-                if paren_depth > 0 {
-                    input_obj_depth = input_obj_depth.saturating_add(1);
-                    if input_obj_depth > limits.max_depth {
-                        return Err(GraphQlError::DepthExceeded {
-                            max_depth: limits.max_depth,
-                        });
-                    }
-                } else {
-                    depth = depth.saturating_add(1);
-                    if depth > max_depth_seen {
-                        max_depth_seen = depth;
-                    }
-                    if depth > limits.max_depth {
-                        return Err(GraphQlError::DepthExceeded {
-                            max_depth: limits.max_depth,
-                        });
-                    }
-                }
-            }
-            b'}' => {
-                if paren_depth > 0 {
-                    if input_obj_depth == 0 {
-                        return Err(GraphQlError::Malformed);
-                    }
-                    input_obj_depth -= 1;
-                } else {
-                    if depth == 0 {
-                        return Err(GraphQlError::Malformed);
-                    }
-                    depth -= 1;
-                }
-            }
-            b':' if depth > 0 && paren_depth == 0 => {
-                aliases_seen = aliases_seen.saturating_add(1);
-                if aliases_seen > limits.max_aliases {
-                    return Err(GraphQlError::AliasLimitExceeded {
-                        max_aliases: limits.max_aliases,
-                    });
-                }
-            }
-            _ => {}
-        }
-
-        i += 1;
-    }
-
-    if depth != 0 || paren_depth != 0 || input_obj_depth != 0 || in_string || in_block_string {
-        return Err(GraphQlError::Malformed);
-    }
-
-    Ok(GraphQlStats {
-        max_depth_seen,
-        aliases_seen,
-    })
-}
-
-/// سياسة أمنية شاملة لاستعلامات `GraphQL` في الإنتاج.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GraphQlPolicy {
-    pub max_depth: usize,
-    pub max_aliases: usize,
-    pub max_cost: usize,
-    pub max_batch_size: usize,
-    pub allow_introspection: bool,
-    pub allow_field_suggestions: bool,
 }
 
 /// تقرير التحقق الشامل من وثيقة `GraphQL` بعد توسعة المقاطع (`Fragments`).
@@ -199,11 +28,12 @@ pub struct GraphQlDocReport {
 /// يفحص حجم مصفوفة التجميع (`GraphQL Batching`) لمنع تضخيم الطلبات في طلب HTTP واحد.
 pub fn validate_graphql_batch(
     batch_len: usize,
-    policy: &GraphQlPolicy,
-) -> Result<(), GraphQlError> {
+    policy: &GraphQlGuardPolicy,
+) -> Result<(), GraphQlGuardError> {
     if batch_len == 0 || batch_len > policy.max_batch_size {
-        return Err(GraphQlError::BatchLimitExceeded {
-            max_batch_size: policy.max_batch_size,
+        return Err(GraphQlGuardError::BatchLimitExceeded {
+            batch_size: batch_len,
+            max: policy.max_batch_size,
         });
     }
     Ok(())
@@ -239,9 +69,20 @@ enum GqlToken<'a> {
     Dollar,
 }
 
-fn tokenize_graphql<'a>(query: &'a str) -> Result<Vec<GqlToken<'a>>, GraphQlError> {
+/// تمريرة مسح بايت واحدة تدمج فحص الميزانية (`check_graphql_budget`) وفحص الاستكشاف
+/// (`Introspection`) والتقطيع المعجمي (`tokenize`) بلا تمريرات مكرّرة.
+fn scan_and_tokenize<'a>(
+    query: &'a str,
+    policy: &GraphQlGuardPolicy,
+    collect_tokens: bool,
+) -> Result<(GraphQlStats, Vec<GqlToken<'a>>), GraphQlGuardError> {
     let bytes = query.as_bytes();
     let mut tokens = Vec::new();
+    let mut depth: usize = 0;
+    let mut max_depth_seen: usize = 0;
+    let mut aliases_seen: usize = 0;
+    let mut paren_depth: usize = 0;
+    let mut input_obj_depth: usize = 0;
     let mut i = 0usize;
 
     while i < bytes.len() {
@@ -268,7 +109,7 @@ fn tokenize_graphql<'a>(query: &'a str) -> Result<Vec<GqlToken<'a>>, GraphQlErro
                     }
                 }
                 if !closed {
-                    return Err(GraphQlError::Malformed);
+                    return Err(GraphQlGuardError::Malformed);
                 }
             }
             b'"' => {
@@ -286,80 +127,332 @@ fn tokenize_graphql<'a>(query: &'a str) -> Result<Vec<GqlToken<'a>>, GraphQlErro
                     }
                 }
                 if !closed {
-                    return Err(GraphQlError::Malformed);
+                    return Err(GraphQlGuardError::Malformed);
                 }
             }
-            b'{' => {
-                tokens.push(GqlToken::LBrace);
-                i += 1;
-            }
-            b'}' => {
-                tokens.push(GqlToken::RBrace);
-                i += 1;
-            }
             b'(' => {
-                tokens.push(GqlToken::LParen);
+                paren_depth = paren_depth.saturating_add(1);
+                if collect_tokens {
+                    tokens.push(GqlToken::LParen);
+                }
                 i += 1;
             }
             b')' => {
-                tokens.push(GqlToken::RParen);
+                if paren_depth == 0 || input_obj_depth != 0 {
+                    return Err(GraphQlGuardError::Malformed);
+                }
+                paren_depth -= 1;
+                if collect_tokens {
+                    tokens.push(GqlToken::RParen);
+                }
+                i += 1;
+            }
+            b'{' => {
+                if paren_depth > 0 {
+                    input_obj_depth = input_obj_depth.saturating_add(1);
+                    if input_obj_depth > policy.max_depth {
+                        return Err(GraphQlGuardError::DepthExceeded {
+                            depth: input_obj_depth,
+                            max: policy.max_depth,
+                        });
+                    }
+                } else {
+                    depth = depth.saturating_add(1);
+                    if depth > max_depth_seen {
+                        max_depth_seen = depth;
+                    }
+                    if depth > policy.max_depth {
+                        return Err(GraphQlGuardError::DepthExceeded {
+                            depth,
+                            max: policy.max_depth,
+                        });
+                    }
+                }
+                if collect_tokens {
+                    tokens.push(GqlToken::LBrace);
+                }
+                i += 1;
+            }
+            b'}' => {
+                if paren_depth > 0 {
+                    if input_obj_depth == 0 {
+                        return Err(GraphQlGuardError::Malformed);
+                    }
+                    input_obj_depth -= 1;
+                } else {
+                    if depth == 0 {
+                        return Err(GraphQlGuardError::Malformed);
+                    }
+                    depth -= 1;
+                }
+                if collect_tokens {
+                    tokens.push(GqlToken::RBrace);
+                }
                 i += 1;
             }
             b':' => {
-                tokens.push(GqlToken::Colon);
+                if depth > 0 && paren_depth == 0 {
+                    aliases_seen = aliases_seen.saturating_add(1);
+                    if aliases_seen > policy.max_aliases {
+                        return Err(GraphQlGuardError::AliasLimitExceeded {
+                            aliases: aliases_seen,
+                            max: policy.max_aliases,
+                        });
+                    }
+                }
+                if collect_tokens {
+                    tokens.push(GqlToken::Colon);
+                }
                 i += 1;
             }
             b'=' => {
-                tokens.push(GqlToken::Equals);
+                if collect_tokens {
+                    tokens.push(GqlToken::Equals);
+                }
                 i += 1;
             }
             b'@' => {
-                tokens.push(GqlToken::At);
+                if collect_tokens {
+                    tokens.push(GqlToken::At);
+                }
                 i += 1;
             }
             b'$' => {
-                tokens.push(GqlToken::Dollar);
+                if collect_tokens {
+                    tokens.push(GqlToken::Dollar);
+                }
                 i += 1;
             }
             b'.' if bytes[i..].starts_with(b"...") => {
-                tokens.push(GqlToken::Spread);
+                if collect_tokens {
+                    tokens.push(GqlToken::Spread);
+                }
                 i += 3;
             }
-            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' if collect_tokens => {
                 let start = i;
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                let ident =
-                    std::str::from_utf8(&bytes[start..i]).map_err(|_| GraphQlError::Malformed)?;
+                let ident = std::str::from_utf8(&bytes[start..i])
+                    .map_err(|_| GraphQlGuardError::Malformed)?;
+                if !policy.allow_introspection && is_blocked_introspection_field(ident) {
+                    return Err(GraphQlGuardError::IntrospectionDisabled);
+                }
                 tokens.push(GqlToken::Ident(ident));
             }
-            b'0'..=b'9' => {
+            b'0'..=b'9' if collect_tokens => {
                 let start = i;
                 while i < bytes.len() && bytes[i].is_ascii_digit() {
                     i += 1;
                 }
-                let num_str =
-                    std::str::from_utf8(&bytes[start..i]).map_err(|_| GraphQlError::Malformed)?;
+                let num_str = std::str::from_utf8(&bytes[start..i])
+                    .map_err(|_| GraphQlGuardError::Malformed)?;
                 let val = num_str.parse::<usize>().unwrap_or(usize::MAX);
                 tokens.push(GqlToken::Int(val));
             }
             _ => i += 1,
         }
     }
-    Ok(tokens)
+
+    if depth != 0 || paren_depth != 0 || input_obj_depth != 0 {
+        return Err(GraphQlGuardError::Malformed);
+    }
+
+    Ok((
+        GraphQlStats {
+            max_depth_seen,
+            aliases_seen,
+        },
+        tokens,
+    ))
+}
+
+/// يفحص استعلام GraphQL للتحقق من عدم تجاوز عمق التداخل أو عدد الأسماء المستعارة (`alias: field`)
+/// بصفر تخصيصات كومة.
+pub fn check_graphql_budget(
+    query: &str,
+    policy: &GraphQlGuardPolicy,
+) -> Result<GraphQlStats, GraphQlGuardError> {
+    scan_and_tokenize(query, policy, false).map(|(stats, _)| stats)
+}
+
+/// معامل مضاعفة الترقيم لحقل واحد (`first` / `last` / `limit`): إما ثابت صحيح فقط (صفر تخصيص)
+/// أو يعتمد على متغيّر واحد أو أكثر يُحسَم لكل عملية دون إعادة تحليل المقاطع.
+#[derive(Debug, Clone)]
+struct FieldMultiplier<'a> {
+    static_min: usize,
+    vars: Vec<&'a str>,
+}
+
+impl<'a> FieldMultiplier<'a> {
+    const fn one() -> Self {
+        Self {
+            static_min: 1,
+            vars: Vec::new(),
+        }
+    }
+
+    fn is_static(&self) -> bool {
+        self.vars.is_empty()
+    }
+
+    fn resolve(
+        &self,
+        var_defaults: &HashMap<&'a str, usize>,
+        runtime_vars: Option<&HashMap<String, usize>>,
+        unbounded_var_multiplier: usize,
+    ) -> usize {
+        let mut mult = self.static_min.max(1);
+        for &var_name in &self.vars {
+            let resolved = match runtime_vars {
+                Some(vars) => vars
+                    .get(var_name)
+                    .or_else(|| var_defaults.get(var_name))
+                    .copied()
+                    .unwrap_or(unbounded_var_multiplier),
+                None => unbounded_var_multiplier,
+            };
+            mult = mult.max(resolved.max(1));
+        }
+        mult
+    }
+}
+
+/// حدّ تكلفة مؤجَّل يعتمد على معاملات متغيّرة (`$var`)، يتيح تحليل كل مقطع مرّة واحدة فقط
+/// ثم احتساب تكلفته الدقيقة لكل عملية بقيمها الافتراضية المختلفة.
+#[derive(Debug, Clone)]
+struct VarCostTerm<'a> {
+    static_cost: usize,
+    factors: Vec<FieldMultiplier<'a>>,
+}
+
+impl<'a> VarCostTerm<'a> {
+    fn eval(
+        &self,
+        var_defaults: &HashMap<&'a str, usize>,
+        runtime_vars: Option<&HashMap<String, usize>>,
+        unbounded_var_multiplier: usize,
+    ) -> usize {
+        let mut total = self.static_cost;
+        for factor in &self.factors {
+            let m = factor.resolve(var_defaults, runtime_vars, unbounded_var_multiplier);
+            total = total.saturating_mul(m);
+        }
+        total
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FragmentSpread<'a> {
+    name: &'a str,
+    depth_offset: usize,
+    static_mult: usize,
+    var_mults: Vec<FieldMultiplier<'a>>,
+}
+
+impl<'a> FragmentSpread<'a> {
+    fn eval_multiplier(
+        &self,
+        var_defaults: &HashMap<&'a str, usize>,
+        runtime_vars: Option<&HashMap<String, usize>>,
+        unbounded_var_multiplier: usize,
+    ) -> usize {
+        let mut mult = self.static_mult.max(1);
+        for factor in &self.var_mults {
+            let m = factor.resolve(var_defaults, runtime_vars, unbounded_var_multiplier);
+            mult = mult.saturating_mul(m);
+        }
+        mult
+    }
 }
 
 #[derive(Debug, Default)]
 struct SelectionSummary<'a> {
     local_depth: usize,
     field_cost: usize,
+    var_cost_terms: Vec<VarCostTerm<'a>>,
     aliases: usize,
-    /// `(fragment_name, depth_offset, pagination_multiplier)`
-    spreads: Vec<(&'a str, usize, usize)>,
+    spreads: Vec<FragmentSpread<'a>>,
 }
 
-fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), GraphQlError> {
+impl<'a> SelectionSummary<'a> {
+    fn with_depth(local_depth: usize) -> Self {
+        Self {
+            local_depth,
+            field_cost: 0,
+            var_cost_terms: Vec::new(),
+            aliases: 0,
+            spreads: Vec::new(),
+        }
+    }
+
+    fn eval_cost(
+        &self,
+        var_defaults: &HashMap<&'a str, usize>,
+        runtime_vars: Option<&HashMap<String, usize>>,
+        unbounded_var_multiplier: usize,
+    ) -> usize {
+        let mut total = self.field_cost;
+        for term in &self.var_cost_terms {
+            total = total.saturating_add(term.eval(
+                var_defaults,
+                runtime_vars,
+                unbounded_var_multiplier,
+            ));
+        }
+        total
+    }
+
+    fn merge_child(
+        &mut self,
+        child: SelectionSummary<'a>,
+        multiplier: Option<FieldMultiplier<'a>>,
+    ) {
+        self.local_depth = self.local_depth.max(child.local_depth);
+        self.aliases = self.aliases.saturating_add(child.aliases);
+
+        match multiplier {
+            None => {
+                self.field_cost = self.field_cost.saturating_add(child.field_cost);
+                self.var_cost_terms.extend(child.var_cost_terms);
+                self.spreads.extend(child.spreads);
+            }
+            Some(mult) if mult.is_static() => {
+                let factor = mult.static_min.max(1);
+                self.field_cost = self
+                    .field_cost
+                    .saturating_add(child.field_cost.saturating_mul(factor));
+                for mut term in child.var_cost_terms {
+                    term.static_cost = term.static_cost.saturating_mul(factor);
+                    self.var_cost_terms.push(term);
+                }
+                for mut sp in child.spreads {
+                    sp.static_mult = sp.static_mult.saturating_mul(factor);
+                    self.spreads.push(sp);
+                }
+            }
+            Some(mult) => {
+                if child.field_cost > 0 {
+                    self.var_cost_terms.push(VarCostTerm {
+                        static_cost: child.field_cost,
+                        factors: vec![mult.clone()],
+                    });
+                }
+                for mut term in child.var_cost_terms {
+                    term.factors.push(mult.clone());
+                    self.var_cost_terms.push(term);
+                }
+                for mut sp in child.spreads {
+                    sp.var_mults.push(mult.clone());
+                    self.spreads.push(sp);
+                }
+            }
+        }
+    }
+}
+
+fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(());
     }
@@ -379,14 +472,14 @@ fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), Grap
         }
         *pos += 1;
     }
-    Err(GraphQlError::Malformed)
+    Err(GraphQlGuardError::Malformed)
 }
 
 /// يستخرج القيم الافتراضية الصحيحة لتعريفات متغيرات عملية GraphQL مثل `($n: Int = 10000)`.
 fn parse_operation_variable_defaults<'a>(
     tokens: &[GqlToken<'a>],
     pos: &mut usize,
-) -> Result<HashMap<&'a str, usize>, GraphQlError> {
+) -> Result<HashMap<&'a str, usize>, GraphQlGuardError> {
     let mut defaults = HashMap::new();
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(defaults);
@@ -429,7 +522,7 @@ fn parse_operation_variable_defaults<'a>(
                     *pos += 2;
                     continue;
                 }
-                return Err(GraphQlError::Malformed);
+                return Err(GraphQlGuardError::Malformed);
             }
             GqlToken::Equals if pdepth == 1 && brace_depth == 0 => {
                 expect_default = current_var.is_some();
@@ -450,23 +543,21 @@ fn parse_operation_variable_defaults<'a>(
             }
         }
     }
-    Err(GraphQlError::Malformed)
+    Err(GraphQlGuardError::Malformed)
 }
 
-/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL.
+/// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL
+/// بصيغة وسيطة (`FieldMultiplier<'a>`) دون تخصيص عند غياب المتغيّرات.
 fn parse_field_args_multiplier<'a>(
     tokens: &[GqlToken<'a>],
     pos: &mut usize,
-    var_defaults: &HashMap<&'a str, usize>,
-    runtime_vars: Option<&HashMap<String, usize>>,
-    unbounded_var_multiplier: usize,
-) -> Result<usize, GraphQlError> {
+) -> Result<FieldMultiplier<'a>, GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-        return Ok(1);
+        return Ok(FieldMultiplier::one());
     }
     let mut pdepth = 0usize;
     let mut brace_depth = 0usize;
-    let mut multiplier = 1usize;
+    let mut mult = FieldMultiplier::one();
 
     while *pos < tokens.len() {
         match tokens[*pos] {
@@ -478,7 +569,7 @@ fn parse_field_args_multiplier<'a>(
                 pdepth -= 1;
                 *pos += 1;
                 if pdepth == 0 {
-                    return Ok(multiplier);
+                    return Ok(mult);
                 }
             }
             GqlToken::LBrace => {
@@ -497,25 +588,17 @@ fn parse_field_args_multiplier<'a>(
                 if matches!(tokens.get(*pos + 1), Some(GqlToken::Colon)) {
                     match tokens.get(*pos + 2) {
                         Some(GqlToken::Int(n)) => {
-                            multiplier = multiplier.max((*n).max(1));
+                            mult.static_min = mult.static_min.max((*n).max(1));
                             *pos += 3;
                             continue;
                         }
                         Some(GqlToken::Dollar) => {
                             if let Some(GqlToken::Ident(var_name)) = tokens.get(*pos + 3) {
-                                let resolved = match runtime_vars {
-                                    Some(vars) => vars
-                                        .get(*var_name)
-                                        .or_else(|| var_defaults.get(*var_name))
-                                        .copied()
-                                        .unwrap_or(unbounded_var_multiplier),
-                                    None => unbounded_var_multiplier,
-                                };
-                                multiplier = multiplier.max(resolved.max(1));
+                                mult.vars.push(*var_name);
                                 *pos += 4;
                                 continue;
                             }
-                            return Err(GraphQlError::Malformed);
+                            return Err(GraphQlGuardError::Malformed);
                         }
                         _ => {}
                     }
@@ -527,14 +610,14 @@ fn parse_field_args_multiplier<'a>(
             }
         }
     }
-    Err(GraphQlError::Malformed)
+    Err(GraphQlGuardError::Malformed)
 }
 
-fn skip_directives(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), GraphQlError> {
+fn skip_directives(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), GraphQlGuardError> {
     while matches!(tokens.get(*pos), Some(GqlToken::At)) {
         *pos += 1;
         if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-            return Err(GraphQlError::Malformed);
+            return Err(GraphQlGuardError::Malformed);
         }
         *pos += 1;
         if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
@@ -544,294 +627,296 @@ fn skip_directives(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), Graph
     Ok(())
 }
 
+struct SelectionFrame<'a> {
+    base_depth: usize,
+    current_depth: usize,
+    has_selection: bool,
+    parent_field_multiplier: Option<FieldMultiplier<'a>>,
+    summary: SelectionSummary<'a>,
+}
+
+/// محلّل تكراري صريح لمجموعات الاختيار (`Selection Sets`) على [`HybridStack`] بصفر استدعاءات عودية.
 fn parse_selection_set<'a>(
     tokens: &[GqlToken<'a>],
     pos: &mut usize,
     base_depth: usize,
-    var_defaults: &HashMap<&'a str, usize>,
-    runtime_vars: Option<&HashMap<String, usize>>,
-    unbounded_var_multiplier: usize,
-) -> Result<SelectionSummary<'a>, GraphQlError> {
+) -> Result<SelectionSummary<'a>, GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
-        return Err(GraphQlError::Malformed);
+        return Err(GraphQlGuardError::Malformed);
     }
     *pos += 1;
-    let current_depth = base_depth + 1;
-    let mut has_selection = false;
-    let mut summary = SelectionSummary {
-        local_depth: current_depth,
-        field_cost: 0,
-        aliases: 0,
-        spreads: Vec::new(),
-    };
+
+    let mut stack: HybridStack<SelectionFrame<'a>, 16> = HybridStack::new();
+    let initial_depth = base_depth.saturating_add(1);
+    stack.push(SelectionFrame {
+        base_depth,
+        current_depth: initial_depth,
+        has_selection: false,
+        parent_field_multiplier: None,
+        summary: SelectionSummary::with_depth(initial_depth),
+    });
 
     while *pos < tokens.len() {
         match tokens[*pos] {
             GqlToken::RBrace => {
-                if !has_selection {
-                    return Err(GraphQlError::Malformed);
+                let frame = stack.pop().ok_or(GraphQlGuardError::Malformed)?;
+                if !frame.has_selection {
+                    return Err(GraphQlGuardError::Malformed);
                 }
                 *pos += 1;
-                return Ok(summary);
+                if let Some(parent) = stack.last_mut() {
+                    parent
+                        .summary
+                        .merge_child(frame.summary, frame.parent_field_multiplier);
+                } else {
+                    return Ok(frame.summary);
+                }
             }
             GqlToken::Spread => {
-                has_selection = true;
+                let frame = stack.last_mut().ok_or(GraphQlGuardError::Malformed)?;
+                frame.has_selection = true;
+                let frame_base_depth = frame.base_depth;
                 *pos += 1;
                 match tokens.get(*pos) {
                     Some(GqlToken::Ident("on")) => {
                         // Typed inline fragment: `... on Type @dir { ... }`
                         *pos += 1;
                         if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-                            return Err(GraphQlError::Malformed);
+                            return Err(GraphQlGuardError::Malformed);
                         }
                         *pos += 1;
                         skip_directives(tokens, pos)?;
-                        let sub = parse_selection_set(
-                            tokens,
-                            pos,
-                            base_depth,
-                            var_defaults,
-                            runtime_vars,
-                            unbounded_var_multiplier,
-                        )?;
-                        summary.local_depth = summary.local_depth.max(sub.local_depth);
-                        summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
-                        summary.aliases = summary.aliases.saturating_add(sub.aliases);
-                        summary.spreads.extend(sub.spreads);
+                        if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
+                            return Err(GraphQlGuardError::Malformed);
+                        }
+                        *pos += 1;
+                        let next_depth = frame_base_depth.saturating_add(1);
+                        stack.push(SelectionFrame {
+                            base_depth: frame_base_depth,
+                            current_depth: next_depth,
+                            has_selection: false,
+                            parent_field_multiplier: None,
+                            summary: SelectionSummary::with_depth(next_depth),
+                        });
                     }
                     Some(GqlToken::At) | Some(GqlToken::LBrace) => {
                         // Untyped inline fragment: `... @include(if: $v) { ... }` or `... { ... }`
                         skip_directives(tokens, pos)?;
-                        let sub = parse_selection_set(
-                            tokens,
-                            pos,
-                            base_depth,
-                            var_defaults,
-                            runtime_vars,
-                            unbounded_var_multiplier,
-                        )?;
-                        summary.local_depth = summary.local_depth.max(sub.local_depth);
-                        summary.field_cost = summary.field_cost.saturating_add(sub.field_cost);
-                        summary.aliases = summary.aliases.saturating_add(sub.aliases);
-                        summary.spreads.extend(sub.spreads);
+                        if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
+                            return Err(GraphQlGuardError::Malformed);
+                        }
+                        *pos += 1;
+                        let next_depth = frame_base_depth.saturating_add(1);
+                        stack.push(SelectionFrame {
+                            base_depth: frame_base_depth,
+                            current_depth: next_depth,
+                            has_selection: false,
+                            parent_field_multiplier: None,
+                            summary: SelectionSummary::with_depth(next_depth),
+                        });
                     }
                     Some(GqlToken::Ident(frag_name)) => {
-                        summary.spreads.push((*frag_name, base_depth, 1));
+                        frame.summary.spreads.push(FragmentSpread {
+                            name: frag_name,
+                            depth_offset: frame_base_depth,
+                            static_mult: 1,
+                            var_mults: Vec::new(),
+                        });
                         *pos += 1;
                         skip_directives(tokens, pos)?;
                     }
-                    _ => return Err(GraphQlError::Malformed),
+                    _ => return Err(GraphQlGuardError::Malformed),
                 }
             }
             GqlToken::Ident(_) => {
-                has_selection = true;
+                let frame = stack.last_mut().ok_or(GraphQlGuardError::Malformed)?;
+                frame.has_selection = true;
+                let frame_current_depth = frame.current_depth;
                 *pos += 1;
                 if matches!(tokens.get(*pos), Some(GqlToken::Colon)) {
                     // alias: field
-                    summary.aliases = summary.aliases.saturating_add(1);
+                    frame.summary.aliases = frame.summary.aliases.saturating_add(1);
                     *pos += 1;
                     if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-                        return Err(GraphQlError::Malformed);
+                        return Err(GraphQlGuardError::Malformed);
                     }
                     *pos += 1;
                 }
 
-                // قراءة معامل مضاعفة القوائم (first/last/limit) من وسائط الحقل
                 let field_multiplier = if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-                    parse_field_args_multiplier(
-                        tokens,
-                        pos,
-                        var_defaults,
-                        runtime_vars,
-                        unbounded_var_multiplier,
-                    )?
+                    parse_field_args_multiplier(tokens, pos)?
                 } else {
-                    1
+                    FieldMultiplier::one()
                 };
                 skip_directives(tokens, pos)?;
 
                 if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
-                    summary.field_cost = summary.field_cost.saturating_add(1);
-                    let sub = parse_selection_set(
-                        tokens,
-                        pos,
-                        current_depth,
-                        var_defaults,
-                        runtime_vars,
-                        unbounded_var_multiplier,
-                    )?;
-                    summary.local_depth = summary.local_depth.max(sub.local_depth);
-                    let scaled_sub_cost = sub.field_cost.saturating_mul(field_multiplier);
-                    summary.field_cost = summary.field_cost.saturating_add(scaled_sub_cost);
-                    summary.aliases = summary.aliases.saturating_add(sub.aliases);
-                    summary.spreads.extend(
-                        sub.spreads
-                            .into_iter()
-                            .map(|(n, d, m)| (n, d, m.saturating_mul(field_multiplier))),
-                    );
+                    frame.summary.field_cost = frame.summary.field_cost.saturating_add(1);
+                    *pos += 1;
+                    let next_depth = frame_current_depth.saturating_add(1);
+                    stack.push(SelectionFrame {
+                        base_depth: frame_current_depth,
+                        current_depth: next_depth,
+                        has_selection: false,
+                        parent_field_multiplier: Some(field_multiplier),
+                        summary: SelectionSummary::with_depth(next_depth),
+                    });
+                } else if field_multiplier.is_static() {
+                    frame.summary.field_cost = frame
+                        .summary
+                        .field_cost
+                        .saturating_add(field_multiplier.static_min);
                 } else {
-                    summary.field_cost = summary.field_cost.saturating_add(field_multiplier);
+                    frame.summary.var_cost_terms.push(VarCostTerm {
+                        static_cost: 1,
+                        factors: vec![field_multiplier],
+                    });
                 }
             }
-            _ => return Err(GraphQlError::Malformed),
+            _ => return Err(GraphQlGuardError::Malformed),
         }
     }
 
-    Err(GraphQlError::Malformed)
+    Err(GraphQlGuardError::Malformed)
 }
 
-struct FragmentEvalCtx<'a> {
-    tokens: &'a [GqlToken<'a>],
-    fragment_starts: &'a HashMap<&'a str, usize>,
-    var_defaults: &'a HashMap<&'a str, usize>,
-    runtime_vars: Option<&'a HashMap<String, usize>>,
+#[derive(Debug, Clone, Copy)]
+struct FragmentMetrics {
+    rel_depth: usize,
+    cost: usize,
+    aliases: usize,
+    expanded_nodes: usize,
+    chain_depth: usize,
+}
+
+/// تقييم تكراري لمقاييس المقاطع على [`HybridStack`] دون إعادة تحليل أي مقطع أو أي استدعاء عودي.
+fn evaluate_fragment_metrics_iterative<'a>(
+    root: &'a str,
+    fragments: &HashMap<&'a str, SelectionSummary<'a>>,
+    var_defaults: &HashMap<&'a str, usize>,
+    runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
-    policy: &'a GraphQlPolicy,
-}
-
-fn expand_fragment_metrics<'a>(
-    name: &'a str,
-    depth_offset: usize,
-    ctx: &FragmentEvalCtx<'a>,
-    visiting: &mut HashSet<&'a str>,
-    memo: &mut HashMap<&'a str, (usize, usize, usize, usize)>,
-    steps: &mut usize,
-) -> Result<(usize, usize, usize, usize), GraphQlError> {
-    *steps = steps.saturating_add(1);
-    if *steps > MAX_FRAGMENT_EXPANSION_STEPS {
-        return Err(GraphQlError::CostExceeded {
-            max_cost: ctx.policy.max_cost,
-        });
+    policy: &GraphQlGuardPolicy,
+    memo: &mut HashMap<&'a str, FragmentMetrics>,
+) -> Result<FragmentMetrics, GraphQlGuardError> {
+    if let Some(&cached) = memo.get(root) {
+        return Ok(cached);
     }
 
-    if let Some(&(rel_depth, cost, aliases, expanded_nodes)) = memo.get(name) {
-        let total_depth = depth_offset.saturating_add(rel_depth);
-        if total_depth > ctx.policy.max_depth {
-            return Err(GraphQlError::DepthExceeded {
-                max_depth: ctx.policy.max_depth,
-            });
-        }
-        if cost > ctx.policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
-            return Err(GraphQlError::CostExceeded {
-                max_cost: ctx.policy.max_cost,
-            });
-        }
-        if aliases > ctx.policy.max_aliases {
-            return Err(GraphQlError::AliasLimitExceeded {
-                max_aliases: ctx.policy.max_aliases,
-            });
-        }
-        return Ok((total_depth, cost, aliases, expanded_nodes));
+    enum EvalFrame<'a> {
+        Enter(&'a str),
+        Exit(&'a str),
     }
 
-    if visiting.len() >= MAX_FRAGMENT_CHAIN_DEPTH {
-        return Err(GraphQlError::DepthExceeded {
-            max_depth: ctx.policy.max_depth,
-        });
-    }
-    if !visiting.insert(name) {
-        return Err(GraphQlError::CyclicFragment);
-    }
-    let Some(&start_pos) = ctx.fragment_starts.get(name) else {
-        visiting.remove(name);
-        return Err(GraphQlError::Malformed);
-    };
-    let mut frag_pos = start_pos;
-    let frag = match parse_selection_set(
-        ctx.tokens,
-        &mut frag_pos,
-        0,
-        ctx.var_defaults,
-        ctx.runtime_vars,
-        ctx.unbounded_var_multiplier,
-    ) {
-        Ok(summary) => summary,
-        Err(err) => {
-            visiting.remove(name);
-            return Err(err);
-        }
-    };
+    let mut stack: HybridStack<EvalFrame<'a>, 16> = HybridStack::new();
+    stack.push(EvalFrame::Enter(root));
 
-    let mut rel_max_depth = frag.local_depth;
-    let mut total_cost = frag.field_cost;
-    let mut total_aliases = frag.aliases;
-    let mut expanded_nodes = 1usize;
+    while let Some(frame) = stack.pop() {
+        match frame {
+            EvalFrame::Enter(name) => {
+                if memo.contains_key(name) {
+                    continue;
+                }
+                let frag = fragments.get(name).ok_or(GraphQlGuardError::Malformed)?;
+                stack.push(EvalFrame::Exit(name));
+                for sp in frag.spreads.iter().rev() {
+                    if !memo.contains_key(sp.name) {
+                        stack.push(EvalFrame::Enter(sp.name));
+                    }
+                }
+            }
+            EvalFrame::Exit(name) => {
+                if memo.contains_key(name) {
+                    continue;
+                }
+                let frag = fragments.get(name).ok_or(GraphQlGuardError::Malformed)?;
+                let mut rel_depth = frag.local_depth;
+                let mut cost = frag.eval_cost(var_defaults, runtime_vars, unbounded_var_multiplier);
+                let mut aliases = frag.aliases;
+                let mut expanded_nodes = 1usize;
+                let mut chain_depth = 1usize;
 
-    if depth_offset.saturating_add(rel_max_depth) > ctx.policy.max_depth {
-        visiting.remove(name);
-        return Err(GraphQlError::DepthExceeded {
-            max_depth: ctx.policy.max_depth,
-        });
-    }
-    if total_cost > ctx.policy.max_cost {
-        visiting.remove(name);
-        return Err(GraphQlError::CostExceeded {
-            max_cost: ctx.policy.max_cost,
-        });
-    }
-    if total_aliases > ctx.policy.max_aliases {
-        visiting.remove(name);
-        return Err(GraphQlError::AliasLimitExceeded {
-            max_aliases: ctx.policy.max_aliases,
-        });
-    }
+                for sp in &frag.spreads {
+                    let child = memo.get(sp.name).ok_or(GraphQlGuardError::Malformed)?;
+                    rel_depth = rel_depth.max(sp.depth_offset.saturating_add(child.rel_depth));
+                    let mult =
+                        sp.eval_multiplier(var_defaults, runtime_vars, unbounded_var_multiplier);
+                    cost = cost.saturating_add(child.cost.saturating_mul(mult));
+                    aliases = aliases.saturating_add(child.aliases);
+                    expanded_nodes = expanded_nodes.saturating_add(child.expanded_nodes);
+                    chain_depth = chain_depth.max(child.chain_depth.saturating_add(1));
 
-    for &(child, child_offset, child_mult) in &frag.spreads {
-        let (child_total_depth, c, a, child_expanded) = expand_fragment_metrics(
-            child,
-            depth_offset.saturating_add(child_offset),
-            ctx,
-            visiting,
-            memo,
-            steps,
-        )?;
-        let child_rel_depth = child_total_depth.saturating_sub(depth_offset);
-        rel_max_depth = rel_max_depth.max(child_rel_depth);
-        total_cost = total_cost.saturating_add(c.saturating_mul(child_mult));
-        total_aliases = total_aliases.saturating_add(a);
-        expanded_nodes = expanded_nodes.saturating_add(child_expanded);
-        if depth_offset.saturating_add(rel_max_depth) > ctx.policy.max_depth {
-            visiting.remove(name);
-            return Err(GraphQlError::DepthExceeded {
-                max_depth: ctx.policy.max_depth,
-            });
-        }
-        if total_cost > ctx.policy.max_cost || expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
-            visiting.remove(name);
-            return Err(GraphQlError::CostExceeded {
-                max_cost: ctx.policy.max_cost,
-            });
-        }
-        if total_aliases > ctx.policy.max_aliases {
-            visiting.remove(name);
-            return Err(GraphQlError::AliasLimitExceeded {
-                max_aliases: ctx.policy.max_aliases,
-            });
+                    if chain_depth > MAX_FRAGMENT_CHAIN_DEPTH {
+                        return Err(GraphQlGuardError::DepthExceeded {
+                            depth: chain_depth,
+                            max: policy.max_depth,
+                        });
+                    }
+                    if expanded_nodes > policy.max_fragment_expansions {
+                        return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                            expanded: expanded_nodes,
+                            max: policy.max_fragment_expansions,
+                        });
+                    }
+                    if cost > policy.max_cost {
+                        return Err(GraphQlGuardError::CostExceeded {
+                            cost,
+                            max: policy.max_cost,
+                        });
+                    }
+                    if aliases > policy.max_aliases {
+                        return Err(GraphQlGuardError::AliasLimitExceeded {
+                            aliases,
+                            max: policy.max_aliases,
+                        });
+                    }
+                }
+
+                if rel_depth > policy.max_depth {
+                    return Err(GraphQlGuardError::DepthExceeded {
+                        depth: rel_depth,
+                        max: policy.max_depth,
+                    });
+                }
+                if cost > policy.max_cost {
+                    return Err(GraphQlGuardError::CostExceeded {
+                        cost,
+                        max: policy.max_cost,
+                    });
+                }
+                if aliases > policy.max_aliases {
+                    return Err(GraphQlGuardError::AliasLimitExceeded {
+                        aliases,
+                        max: policy.max_aliases,
+                    });
+                }
+
+                memo.insert(
+                    name,
+                    FragmentMetrics {
+                        rel_depth,
+                        cost,
+                        aliases,
+                        expanded_nodes,
+                        chain_depth,
+                    },
+                );
+            }
         }
     }
 
-    visiting.remove(name);
-    memo.insert(
-        name,
-        (rel_max_depth, total_cost, total_aliases, expanded_nodes),
-    );
-    Ok((
-        depth_offset.saturating_add(rel_max_depth),
-        total_cost,
-        total_aliases,
-        expanded_nodes,
-    ))
+    memo.get(root).copied().ok_or(GraphQlGuardError::Malformed)
 }
 
 /// يفحص وثيقة `GraphQL` كاملة وفق سياسة الإنتاج (تحليل ثابت بلا متغيرات وقت تشغيل):
-/// - يفرض حدود العمق والأسماء المستعارة وكائنات الإدخال (`check_graphql_budget`).
-/// - يرفض حقول `Introspection` (أي حقل يبدأ بـ `"__"` عدا `"__typename"`) عند تعطيلها.
-/// - يكتشف **المقاطع الدائرية (`Cyclic Fragments`)** ويحسب العمق والتكلفة بعد توسعة المقاطع.
+/// - يفرض حدود العمق والأسماء المستعارة وكائنات الإدخال وحجب `Introspection` في تمريرة معجمية واحدة.
+/// - يحلّل كل مقطع (`Fragment`) مرّة واحدة فقط على [`HybridStack`] دون استدعاء عودي.
+/// - يكتشف **المقاطع الدائرية (`Cyclic Fragments`)** وقنابل المقاطع الماسية عبر محرّك المخطط المشترك.
 /// - يفشل بشكل مغلق على كل متغير ترقيم (`first` / `last` / `limit: $var`).
 pub fn validate_graphql_document(
     query: &str,
-    policy: &GraphQlPolicy,
-) -> Result<GraphQlDocReport, GraphQlError> {
+    policy: &GraphQlGuardPolicy,
+) -> Result<GraphQlDocReport, GraphQlGuardError> {
     validate_graphql_document_inner(query, None, policy)
 }
 
@@ -839,38 +924,20 @@ pub fn validate_graphql_document(
 pub fn validate_graphql_document_with_variables(
     query: &str,
     variables: &HashMap<String, usize>,
-    policy: &GraphQlPolicy,
-) -> Result<GraphQlDocReport, GraphQlError> {
+    policy: &GraphQlGuardPolicy,
+) -> Result<GraphQlDocReport, GraphQlGuardError> {
     validate_graphql_document_inner(query, Some(variables), policy)
 }
 
 fn validate_graphql_document_inner(
     query: &str,
     runtime_vars: Option<&HashMap<String, usize>>,
-    policy: &GraphQlPolicy,
-) -> Result<GraphQlDocReport, GraphQlError> {
-    let base_stats = check_graphql_budget(
-        query,
-        GraphQlLimits {
-            max_depth: policy.max_depth,
-            max_aliases: policy.max_aliases,
-        },
-    )?;
+    policy: &GraphQlGuardPolicy,
+) -> Result<GraphQlDocReport, GraphQlGuardError> {
+    let (base_stats, tokens) = scan_and_tokenize(query, policy, true)?;
 
-    let tokens = tokenize_graphql(query)?;
-    if !policy.allow_introspection {
-        for &tok in &tokens {
-            if let GqlToken::Ident(id) = tok
-                && is_blocked_introspection_field(id)
-            {
-                return Err(GraphQlError::IntrospectionDisabled);
-            }
-        }
-    }
-
-    let mut fragment_starts: HashMap<&str, usize> = HashMap::new();
+    let mut fragments: HashMap<&str, SelectionSummary<'_>> = HashMap::new();
     let mut operations: Vec<(SelectionSummary<'_>, HashMap<&str, usize>)> = Vec::new();
-    let empty_var_defaults: HashMap<&str, usize> = HashMap::new();
     let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
     let mut pos = 0usize;
 
@@ -879,32 +946,24 @@ fn validate_graphql_document_inner(
             GqlToken::Ident("fragment") => {
                 pos += 1;
                 let Some(GqlToken::Ident(frag_name)) = tokens.get(pos).copied() else {
-                    return Err(GraphQlError::Malformed);
+                    return Err(GraphQlGuardError::Malformed);
                 };
                 if frag_name == "on" {
-                    return Err(GraphQlError::Malformed);
+                    return Err(GraphQlGuardError::Malformed);
                 }
                 pos += 1;
                 match tokens.get(pos) {
                     Some(GqlToken::Ident("on")) => pos += 1,
-                    _ => return Err(GraphQlError::Malformed),
+                    _ => return Err(GraphQlGuardError::Malformed),
                 }
                 if !matches!(tokens.get(pos), Some(GqlToken::Ident(_))) {
-                    return Err(GraphQlError::Malformed);
+                    return Err(GraphQlGuardError::Malformed);
                 }
                 pos += 1;
                 skip_directives(&tokens, &mut pos)?;
-                let selection_start = pos;
-                let _ = parse_selection_set(
-                    &tokens,
-                    &mut pos,
-                    0,
-                    &empty_var_defaults,
-                    runtime_vars,
-                    unbounded_var_multiplier,
-                )?;
-                if fragment_starts.insert(frag_name, selection_start).is_some() {
-                    return Err(GraphQlError::Malformed);
+                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
+                if fragments.insert(frag_name, summary).is_some() {
+                    return Err(GraphQlGuardError::Malformed);
                 }
             }
             GqlToken::Ident("query" | "mutation" | "subscription") => {
@@ -918,118 +977,105 @@ fn validate_graphql_document_inner(
                     HashMap::new()
                 };
                 skip_directives(&tokens, &mut pos)?;
-                let summary = parse_selection_set(
-                    &tokens,
-                    &mut pos,
-                    0,
-                    &var_defaults,
-                    runtime_vars,
-                    unbounded_var_multiplier,
-                )?;
+                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
                 operations.push((summary, var_defaults));
             }
             GqlToken::LBrace => {
-                let summary = parse_selection_set(
-                    &tokens,
-                    &mut pos,
-                    0,
-                    &empty_var_defaults,
-                    runtime_vars,
-                    unbounded_var_multiplier,
-                )?;
+                let summary = parse_selection_set(&tokens, &mut pos, 0)?;
                 operations.push((summary, HashMap::new()));
             }
-            _ => return Err(GraphQlError::Malformed),
+            _ => return Err(GraphQlGuardError::Malformed),
         }
     }
 
     if operations.is_empty() {
-        return Err(GraphQlError::Malformed);
+        return Err(GraphQlGuardError::Malformed);
+    }
+
+    // التحقق من مخطط جميع المقاطع (بما فيها غير المستخدَمة) عبر المحرّك المشترك الصفرِيّ النسخ
+    if !fragments.is_empty() {
+        for summary in fragments.values() {
+            for sp in &summary.spreads {
+                if !fragments.contains_key(sp.name) {
+                    return Err(GraphQlGuardError::Malformed);
+                }
+            }
+        }
+        validate_fragment_graph_with(
+            fragments.keys().copied(),
+            |name| {
+                fragments
+                    .get(name)
+                    .map(|summary| summary.spreads.iter().map(|sp| sp.name))
+            },
+            policy.max_fragment_expansions,
+        )?;
     }
 
     let mut max_depth_seen = base_stats.max_depth_seen;
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
     let mut total_expanded_nodes = 0usize;
-    let mut visited_in_ops: HashSet<&str> = HashSet::new();
-    let mut steps: usize = 0;
 
     for (op, var_defaults) in &operations {
         max_depth_seen = max_depth_seen.max(op.local_depth);
         aliases_seen = aliases_seen.saturating_add(op.aliases);
-        estimated_cost = estimated_cost.saturating_add(op.field_cost);
-
-        let ctx = FragmentEvalCtx {
-            tokens: &tokens,
-            fragment_starts: &fragment_starts,
+        estimated_cost = estimated_cost.saturating_add(op.eval_cost(
             var_defaults,
             runtime_vars,
             unbounded_var_multiplier,
-            policy,
-        };
-        let mut op_memo: HashMap<&str, (usize, usize, usize, usize)> = HashMap::new();
+        ));
 
-        for &(frag_name, offset, mult) in &op.spreads {
-            let mut visiting = HashSet::new();
-            let (d, c, a, expanded) = expand_fragment_metrics(
-                frag_name,
-                offset,
-                &ctx,
-                &mut visiting,
-                &mut op_memo,
-                &mut steps,
-            )?;
-            max_depth_seen = max_depth_seen.max(d);
-            estimated_cost = estimated_cost.saturating_add(c.saturating_mul(mult));
-            aliases_seen = aliases_seen.saturating_add(a);
-            total_expanded_nodes = total_expanded_nodes.saturating_add(expanded);
-            if total_expanded_nodes > MAX_FRAGMENT_EXPANSION_STEPS {
-                return Err(GraphQlError::CostExceeded {
-                    max_cost: policy.max_cost,
-                });
+        if !op.spreads.is_empty() {
+            let mut op_memo: HashMap<&str, FragmentMetrics> = HashMap::new();
+            for sp in &op.spreads {
+                let m = evaluate_fragment_metrics_iterative(
+                    sp.name,
+                    &fragments,
+                    var_defaults,
+                    runtime_vars,
+                    unbounded_var_multiplier,
+                    policy,
+                    &mut op_memo,
+                )?;
+                let spread_depth = sp.depth_offset.saturating_add(m.rel_depth);
+                if spread_depth > policy.max_depth {
+                    return Err(GraphQlGuardError::DepthExceeded {
+                        depth: spread_depth,
+                        max: policy.max_depth,
+                    });
+                }
+                max_depth_seen = max_depth_seen.max(spread_depth);
+                let mult = sp.eval_multiplier(var_defaults, runtime_vars, unbounded_var_multiplier);
+                estimated_cost = estimated_cost.saturating_add(m.cost.saturating_mul(mult));
+                aliases_seen = aliases_seen.saturating_add(m.aliases);
+                total_expanded_nodes = total_expanded_nodes.saturating_add(m.expanded_nodes);
+                if total_expanded_nodes > policy.max_fragment_expansions {
+                    return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                        expanded: total_expanded_nodes,
+                        max: policy.max_fragment_expansions,
+                    });
+                }
             }
         }
-        visited_in_ops.extend(op_memo.into_keys());
-    }
-
-    // حتى لو لم تُستخدم المقاطع في عملية، نكشف الدورات داخل تعريفات المقاطع نفسها
-    let unreferenced_ctx = FragmentEvalCtx {
-        tokens: &tokens,
-        fragment_starts: &fragment_starts,
-        var_defaults: &empty_var_defaults,
-        runtime_vars,
-        unbounded_var_multiplier,
-        policy,
-    };
-    let mut unreferenced_memo: HashMap<&str, (usize, usize, usize, usize)> = HashMap::new();
-    for &frag_name in fragment_starts.keys() {
-        if visited_in_ops.contains(frag_name) {
-            continue;
-        }
-        let mut visiting = HashSet::new();
-        let _ = expand_fragment_metrics(
-            frag_name,
-            0,
-            &unreferenced_ctx,
-            &mut visiting,
-            &mut unreferenced_memo,
-            &mut steps,
-        )?;
     }
 
     if max_depth_seen > policy.max_depth {
-        return Err(GraphQlError::DepthExceeded {
-            max_depth: policy.max_depth,
+        return Err(GraphQlGuardError::DepthExceeded {
+            depth: max_depth_seen,
+            max: policy.max_depth,
         });
     }
     if aliases_seen > policy.max_aliases {
-        return Err(GraphQlError::AliasLimitExceeded {
-            max_aliases: policy.max_aliases,
+        return Err(GraphQlGuardError::AliasLimitExceeded {
+            aliases: aliases_seen,
+            max: policy.max_aliases,
         });
     }
     if estimated_cost > policy.max_cost {
-        return Err(GraphQlError::CostExceeded {
-            max_cost: policy.max_cost,
+        return Err(GraphQlGuardError::CostExceeded {
+            cost: estimated_cost,
+            max: policy.max_cost,
         });
     }
 
@@ -1040,184 +1086,20 @@ fn validate_graphql_document_inner(
     })
 }
 
-/// دور الفاعل المُصادَق عليه داخل سياق تفويض حقول `GraphQL`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActorRole {
-    /// زائر غير مصادَق عليه (مسموح له بالحقول المصنَّفة [`FieldAuthzRule::Public`] فقط).
-    Anonymous,
-    /// مستخدم مصادَق عليه بلا امتيازات إدارية.
-    Member,
-    /// مدير نظام مُصرَّح له بالوصول إلى الحقول الإدارية.
-    Admin,
-}
-
-/// سياق فاعل مغلَّف وقت الترجمة لتفويض حقول `GraphQL` دون تخصيصات كومة.
-///
-/// الحقول خاصة (`actor_id` و`role`) لمنع أي حزمة خارجية من تزوير امتيازات المدير أو هوية المالك
-/// عبر حرفيات الهياكل؛ كما يُحسَب تطابق الملكية داخل [`FieldAuthzPolicy::authorize_field`] بدل
-/// قبول أعلام `bool` خام من المستدعي.
-///
-/// # مثال صحيح
-///
-/// ```
-/// use graphql_guard_primitives::{ActorContext, FieldAuthzPolicy, FieldAuthzRule};
-///
-/// let mut policy = FieldAuthzPolicy::new();
-/// policy.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
-///
-/// let alice = ActorContext::member("user-alice").unwrap();
-/// assert!(policy.authorize_field("User", "salary", &alice, Some("user-alice")).is_ok());
-/// assert!(policy.authorize_field("User", "salary", &alice, Some("user-bob")).is_err());
-/// ```
-///
-/// # إثبات وقت الترجمة: استحالة تزوير سياق فاعل بصلاحية مدير عبر حرفية هيكل
-///
-/// ```compile_fail,E0451
-/// use graphql_guard_primitives::{ActorContext, ActorRole};
-///
-/// let _forged = ActorContext {
-///     actor_id: Some("attacker"),
-///     role: ActorRole::Admin,
-/// };
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActorContext<'a> {
-    actor_id: Option<&'a str>,
-    role: ActorRole,
-}
-
-impl<'a> ActorContext<'a> {
-    /// يبني سياق زائر غير مصادَق عليه بلا معرّف مالك.
-    #[inline]
-    pub const fn anonymous() -> Self {
-        Self {
-            actor_id: None,
-            role: ActorRole::Anonymous,
-        }
-    }
-
-    /// يبني سياق فاعل مصادَق عليه بعد التحقق من أن معرّف الفاعل غير فارغ وأن الدور ليس `Anonymous`.
-    #[inline]
-    pub fn try_new(actor_id: &'a str, role: ActorRole) -> Result<Self, GraphQlError> {
-        if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
-            return Err(GraphQlError::FieldUnauthorized);
-        }
-        Ok(Self {
-            actor_id: Some(actor_id),
-            role,
-        })
-    }
-
-    /// اختصار لبناء سياق مستخدم قياسي (`Member`) بمعرّف صالح غير فارغ.
-    #[inline]
-    pub fn member(actor_id: &'a str) -> Result<Self, GraphQlError> {
-        Self::try_new(actor_id, ActorRole::Member)
-    }
-
-    /// اختصار لبناء سياق مدير (`Admin`) بمعرّف صالح غير فارغ.
-    #[inline]
-    pub fn admin(actor_id: &'a str) -> Result<Self, GraphQlError> {
-        Self::try_new(actor_id, ActorRole::Admin)
-    }
-
-    /// يعيد معرّف الفاعل للقراءة فقط (`None` للزائر غير المصادَق عليه).
-    #[inline]
-    pub const fn actor_id(&self) -> Option<&'a str> {
-        self.actor_id
-    }
-
-    /// يعيد دور الفاعل للقراءة فقط.
-    #[inline]
-    pub const fn role(&self) -> ActorRole {
-        self.role
-    }
-
-    /// يعيد `true` فقط إذا كان دور الفاعل [`ActorRole::Admin`].
-    #[inline]
-    pub const fn is_admin(&self) -> bool {
-        matches!(self.role, ActorRole::Admin)
-    }
-
-    /// يتحقق داخليًا من ملكية الفاعل للمورد دون تخصيصات كومة مع فشل مغلق على المعرّفات الفارغة.
-    #[inline]
-    pub fn owns_resource(&self, resource_owner_id: Option<&str>) -> bool {
-        match (self.actor_id, resource_owner_id) {
-            (Some(actor_id), Some(owner_id)) => {
-                !actor_id.trim().is_empty() && !owner_id.trim().is_empty() && actor_id == owner_id
-            }
-            _ => false,
-        }
-    }
-}
-
-/// قاعدة تفويض على مستوى الحقل الواحد لكل محلّل (`Per-Resolver Field Authorization`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldAuthzRule {
-    Public,
-    OwnerOrAdmin,
-    AdminOnly,
-}
-
-/// سياسة تفويض حقول GraphQL (Fail-Closed: الحقل غير المسجّل يُرفض افتراضيًا).
-#[derive(Debug, Default)]
-pub struct FieldAuthzPolicy {
-    rules: HashMap<(&'static str, &'static str), FieldAuthzRule>,
-}
-
-impl FieldAuthzPolicy {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register(
-        &mut self,
-        type_name: &'static str,
-        field_name: &'static str,
-        rule: FieldAuthzRule,
-    ) {
-        self.rules.insert((type_name, field_name), rule);
-    }
-
-    /// يتحقق من صلاحية الفاعل لقراءة حقل معين داخل محلّل GraphQL عبر مقارنة [`ActorContext`]
-    /// ومعرّف مالك المورد داخل السياسة بصفر تخصيصات كومة.
-    pub fn authorize_field(
-        &self,
-        type_name: &str,
-        field_name: &str,
-        actor: &ActorContext<'_>,
-        resource_owner_id: Option<&str>,
-    ) -> Result<(), GraphQlError> {
-        let Some(&rule) = self.rules.get(&(type_name, field_name)) else {
-            return Err(GraphQlError::FieldUnauthorized);
-        };
-        let allowed = match rule {
-            FieldAuthzRule::Public => true,
-            FieldAuthzRule::OwnerOrAdmin => {
-                actor.is_admin() || actor.owns_resource(resource_owner_id)
-            }
-            FieldAuthzRule::AdminOnly => actor.is_admin(),
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(GraphQlError::FieldUnauthorized)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn document_introspection_blocking_matches_tree_policy() {
-        let policy = GraphQlPolicy {
+        let policy = GraphQlGuardPolicy {
             max_depth: 4,
             max_aliases: 4,
             max_cost: 20,
             max_batch_size: 5,
             allow_introspection: false,
             allow_field_suggestions: false,
+            ..GraphQlGuardPolicy::default()
         };
 
         // __typename مسموح وفق GraphQL Spec §4.1
@@ -1234,7 +1116,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_graphql_document(blocked_query, &policy),
-                Err(GraphQlError::IntrospectionDisabled),
+                Err(GraphQlGuardError::IntrospectionDisabled),
                 "expected introspection guard to reject {blocked_query}"
             );
         }
@@ -1254,88 +1136,71 @@ mod tests {
     }
 
     #[test]
-    fn field_authz_policy_enforces_typed_actor_context_and_owner_comparison() {
-        let mut policy = FieldAuthzPolicy::new();
-        policy.register("User", "name", FieldAuthzRule::Public);
-        policy.register("User", "salary", FieldAuthzRule::OwnerOrAdmin);
-        policy.register("Admin", "auditLogs", FieldAuthzRule::AdminOnly);
+    fn deep_nested_document_20000_levels_returns_depth_exceeded_without_stack_overflow() {
+        let handle = std::thread::Builder::new()
+            .name("graphql-deep-document-stack-test".into())
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                const DEPTH: usize = 20_000;
+                let mut query = String::with_capacity(DEPTH * 6 + 16);
+                query.push_str("query ");
+                for _ in 0..DEPTH {
+                    query.push_str("{ a ");
+                }
+                query.push_str("leaf");
+                for _ in 0..DEPTH {
+                    query.push_str(" }");
+                }
 
-        let anon = ActorContext::anonymous();
-        let alice = ActorContext::member("user-alice").unwrap();
-        let bob = ActorContext::member("user-bob").unwrap();
-        let admin = ActorContext::admin("admin-root").unwrap();
+                // 1) سقف إنتاجي ضيّق يرفض فورًا بـ DepthExceeded
+                let strict_policy = GraphQlGuardPolicy {
+                    max_depth: 6,
+                    ..GraphQlGuardPolicy::default()
+                };
+                assert_eq!(
+                    validate_graphql_document(&query, &strict_policy),
+                    Err(GraphQlGuardError::DepthExceeded { depth: 7, max: 6 })
+                );
 
-        assert_eq!(anon.actor_id(), None);
-        assert_eq!(anon.role(), ActorRole::Anonymous);
-        assert_eq!(alice.actor_id(), Some("user-alice"));
-        assert_eq!(alice.role(), ActorRole::Member);
-        assert_eq!(admin.role(), ActorRole::Admin);
+                // 2) سقف 19,999 يجبر المحلّل على عبور 19,999 مستوى ثم الرفض بـ DepthExceeded
+                let reject_deep_policy = GraphQlGuardPolicy {
+                    max_depth: DEPTH - 1,
+                    max_cost: 100_000,
+                    ..GraphQlGuardPolicy::default()
+                };
+                assert_eq!(
+                    validate_graphql_document(&query, &reject_deep_policy),
+                    Err(GraphQlGuardError::DepthExceeded {
+                        depth: DEPTH,
+                        max: DEPTH - 1,
+                    })
+                );
 
-        // Public field allows anonymous, member, and admin
-        assert!(
-            policy
-                .authorize_field("User", "name", &anon, Some("user-alice"))
-                .is_ok()
-        );
-        assert!(policy.authorize_field("User", "name", &bob, None).is_ok());
+                // 3) سقف مساوٍ للعمق (20,000) يثبت أن parse_selection_set التكراري على HybridStack
+                //    يجتاز 20,000 مستوى كاملًا على مكدس 512 KiB بلا Stack Overflow
+                let accept_deep_policy = GraphQlGuardPolicy {
+                    max_depth: DEPTH,
+                    max_cost: 100_000,
+                    ..GraphQlGuardPolicy::default()
+                };
+                let report = validate_graphql_document(&query, &accept_deep_policy).unwrap();
+                assert_eq!(report.max_depth_seen, DEPTH);
+                assert_eq!(report.estimated_cost, DEPTH + 1);
+            })
+            .expect("failed to spawn constrained-stack document test thread");
 
-        // OwnerOrAdmin computes ownership internally instead of trusting caller booleans
-        assert!(
-            policy
-                .authorize_field("User", "salary", &alice, Some("user-alice"))
-                .is_ok()
-        );
-        assert!(
-            policy
-                .authorize_field("User", "salary", &admin, Some("user-alice"))
-                .is_ok()
-        );
-        assert_eq!(
-            policy.authorize_field("User", "salary", &bob, Some("user-alice")),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-        assert_eq!(
-            policy.authorize_field("User", "salary", &anon, Some("user-alice")),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-        assert_eq!(
-            policy.authorize_field("User", "salary", &alice, None),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-        assert_eq!(
-            policy.authorize_field("User", "salary", &alice, Some("   ")),
-            Err(GraphQlError::FieldUnauthorized)
-        );
+        handle
+            .join()
+            .expect("20,000-level nested document overflowed or panicked on 512 KiB stack");
+    }
 
-        // AdminOnly rejects owners who are not admins
-        assert_eq!(
-            policy.authorize_field("Admin", "auditLogs", &alice, Some("user-alice")),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-        assert!(
-            policy
-                .authorize_field("Admin", "auditLogs", &admin, None)
-                .is_ok()
-        );
-
-        // Unregistered field fails closed even for admins
-        assert_eq!(
-            policy.authorize_field("User", "unregisteredSecret", &admin, Some("admin-root")),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-
-        // Fail-closed constructors reject empty/whitespace IDs and Anonymous via try_new
-        assert_eq!(
-            ActorContext::member(""),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-        assert_eq!(
-            ActorContext::admin("   "),
-            Err(GraphQlError::FieldUnauthorized)
-        );
-        assert_eq!(
-            ActorContext::try_new("user-alice", ActorRole::Anonymous),
-            Err(GraphQlError::FieldUnauthorized)
-        );
+    #[test]
+    fn unreferenced_cyclic_fragment_is_still_rejected() {
+        let policy = GraphQlGuardPolicy::default();
+        let doc = "query { viewer { id } } fragment A on User { ...B } fragment B on User { ...A }";
+        assert!(matches!(
+            validate_graphql_document(doc, &policy),
+            Err(GraphQlGuardError::CyclicFragment(_))
+        ));
     }
 }
