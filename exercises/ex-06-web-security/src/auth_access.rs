@@ -485,8 +485,12 @@ mod tests {
         assert!(constant_time_eq(b"", b""));
 
         assert!(
-            !body.has_short_circuit_on_params(&[]),
-            "constant_time_eq must not use short-circuit equality (`==`, `!=`, `.eq()`, `.cmp()`, `.all()`, `.any()`, or local alias rebindings) on its parameters"
+            !parsed.fn_params_have_short_circuit_with_helpers(&body, &[]),
+            "constant_time_eq must not use short-circuit equality (`==`, `!=`, `.eq()`, `.cmp()`, `.all()`, `.any()`, helper delegation, or local alias rebindings) on its parameters"
+        );
+        assert!(
+            !body.contains_call("constant_time_eq"),
+            "constant_time_eq must not self-recurse"
         );
         assert!(
             body.has_loop(),
@@ -494,13 +498,13 @@ mod tests {
         );
         assert!(
             !body.has_loop_early_exit(),
-            "constant_time_eq must not use early exit (`return` or `break`) inside the comparison loop"
+            "constant_time_eq must not use early exit (`return`, `break`, or `?`) inside the comparison loop"
         );
         assert!(
-            (body.has_bitwise_op("^") || body.has_bitwise_op("^="))
-                && (body.has_bitwise_op("|") || body.has_bitwise_op("|="))
-                && body.contains_call("black_box"),
-            "constant_time_eq must accumulate differences with bitwise `^` and `|`/`|=` and pass through `black_box`"
+            (body.has_bitwise_op_or_trait_fn("^") || body.has_bitwise_op_or_trait_fn("^="))
+                && (body.has_bitwise_op_or_trait_fn("|") || body.has_bitwise_op_or_trait_fn("|="))
+                && body.has_call_with_tainted_param_arg(&["black_box"]),
+            "constant_time_eq must accumulate differences with bitwise `^` and `|`/`|=` and pass the tainted accumulator through `black_box`"
         );
     }
 

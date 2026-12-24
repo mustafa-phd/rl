@@ -151,25 +151,86 @@ fn gateway_uses_short_circuit_eq(gateway_body: &ex_guard_kit::FnBody<'_>) -> boo
     )
 }
 
+fn gateway_uses_short_circuit_eq_in_source(
+    parsed: &ex_guard_kit::ParsedSource,
+    gateway_body: &ex_guard_kit::FnBody<'_>,
+) -> bool {
+    parsed.fn_has_short_circuit_with_helpers(
+        gateway_body,
+        &[],
+        &["compute_educational_gateway_tag"],
+        &["expected_pkce_digest"],
+        &["ct_eq", "constant_time_eq", "ct_verify_pkce_s256_digest"],
+    )
+}
+
 fn eq_guard_uses_short_circuit(ct_eq_body: &ex_guard_kit::FnBody<'_>) -> bool {
     ct_eq_body.has_short_circuit_on_params(&[])
 }
 
+fn eq_guard_uses_short_circuit_in_source(
+    parsed: &ex_guard_kit::ParsedSource,
+    ct_eq_body: &ex_guard_kit::FnBody<'_>,
+) -> bool {
+    parsed.fn_params_have_short_circuit_with_helpers(ct_eq_body, &[])
+}
+
+fn eq_guard_has_constant_time_impl(ct_eq_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    (ct_eq_body.has_bitwise_op_or_trait_fn("^") || ct_eq_body.has_bitwise_op_or_trait_fn("^="))
+        && (ct_eq_body.has_bitwise_op_or_trait_fn("|")
+            || ct_eq_body.has_bitwise_op_or_trait_fn("|="))
+        && ct_eq_body.has_call_with_tainted_param_arg(&["black_box"])
+}
+
 fn select_guard_has_forbidden_branching(ct_select_body: &ex_guard_kit::FnBody<'_>) -> bool {
-    ct_select_body.has_branch() || ct_select_body.has_index_or_loop_or_bool_combinator()
+    ct_select_body.has_unsafe_block()
+        || ct_select_body.has_branch()
+        || !ct_select_body.is_branchless_integer_select()
+}
+
+fn select_guard_has_constant_time_impl(ct_select_body: &ex_guard_kit::FnBody<'_>) -> bool {
+    (ct_select_body.has_bitwise_op_or_trait_fn("&")
+        || ct_select_body.has_bitwise_op_or_trait_fn("|")
+        || ct_select_body.has_bitwise_op_or_trait_fn("^")
+        || ct_select_body.has_bitwise_op_or_trait_fn("&=")
+        || ct_select_body.has_bitwise_op_or_trait_fn("|=")
+        || ct_select_body.has_bitwise_op_or_trait_fn("^="))
+        && ct_select_body.has_call_with_tainted_param_arg(&["black_box"])
+}
+
+fn secret_buf_guard_is_valid(
+    parsed: &ex_guard_kit::ParsedSource,
+    method_body: &ex_guard_kit::FnBody<'_>,
+) -> bool {
+    if parsed.fn_params_have_short_circuit_with_helpers(method_body, &["ct_eq"])
+        || method_body.has_loop_early_exit()
+        || method_body.contains_call("constant_time_eq")
+    {
+        return false;
+    }
+    let delegates_to_ct_eq = method_body.contains_call("ct_eq")
+        && method_body.has_call_with_tainted_arg(&["ct_eq"], &["self"], &[], &[])
+        && method_body
+            .param_names()
+            .first()
+            .is_some_and(|p| method_body.has_call_with_tainted_arg(&["ct_eq"], &[p.as_str()], &[], &[]));
+    delegates_to_ct_eq || eq_guard_has_constant_time_impl(method_body)
 }
 
 fn pkce_uses_short_circuit(pkce_body: &ex_guard_kit::FnBody<'_>) -> bool {
     pkce_body.has_short_circuit_on_params(&["ct_eq", "constant_time_eq"])
 }
 
+fn pkce_uses_short_circuit_in_source(
+    parsed: &ex_guard_kit::ParsedSource,
+    pkce_body: &ex_guard_kit::FnBody<'_>,
+) -> bool {
+    parsed.fn_params_have_short_circuit_with_helpers(pkce_body, &["ct_eq", "constant_time_eq"])
+}
+
 fn pkce_has_constant_time_impl(pkce_body: &ex_guard_kit::FnBody<'_>) -> bool {
-    let delegates_to_ct_eq =
-        pkce_body.contains_call("ct_eq") || pkce_body.contains_call("constant_time_eq");
-    let inline_ct = pkce_body.has_bitwise_op("^")
-        && (pkce_body.has_bitwise_op("|") || pkce_body.has_bitwise_op("|="))
-        && pkce_body.contains_call("black_box");
-    delegates_to_ct_eq || inline_ct
+    let delegates_to_ct_eq = pkce_body.has_call_with_tainted_param_arg(&["ct_eq", "constant_time_eq"]);
+    delegates_to_ct_eq || eq_guard_has_constant_time_impl(pkce_body)
 }
 
 fn gateway_has_required_ct_secret_flows(gateway_body: &ex_guard_kit::FnBody<'_>) -> bool {
@@ -213,42 +274,43 @@ fn assert_anti_shortcut_invariants() {
         .expect("جميع كتل unsafe في src/lib.rs يجب أن يسبقها تعليق `// SAFETY:` متصل");
     let lib_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&lib_raw);
 
-    // 1) ct_eq: منع a == b والاختصارات القصيرة الدائرة (بما في ذلك الأسماء البديلة وإعادة الإسناد) والخروج المبكر، وإلزام التراكم البتّي + black_box
+    // 1) ct_eq: منع a == b والاختصارات القصيرة الدائرة (بما في ذلك الأسماء البديلة وإعادة الإسناد والدوال المساعدة) والخروج المبكر، وإلزام التراكم البتّي + black_box
     let ct_eq_body = lib_parsed
-        .fn_body("ct_eq")
-        .expect("تعذّر العثور على الدالة ct_eq في src/lib.rs");
+        .unique_fn_body("src/lib.rs", "ct_eq")
+        .expect("تعذّر العثور على تعريف وحيد للدالة ct_eq في src/lib.rs");
     assert!(
-        !eq_guard_uses_short_circuit(&ct_eq_body),
-        "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()`/`.ne()`/`.cmp()`/`.partial_cmp()`/`starts_with`/`ends_with`/`strip_prefix`/`strip_suffix`/`rfind`/`rposition`/`filter`/`take_while`/`skip_while`/`all`/`any`/`try_for_each`/`try_fold`/`find`/`position` أو تفرّع شرطي على بايتات سرّية داخل حلقة) على المعاملات أو أسمائها البديلة"
+        !eq_guard_uses_short_circuit_in_source(&lib_parsed, &ct_eq_body),
+        "ct_eq يجب ألا تستخدم مقارنة قصيرة الدائرة (`==`/`!=`/`.eq()`/`.ne()`/`.cmp()`/`.partial_cmp()`/`starts_with`/`ends_with`/`strip_prefix`/`strip_suffix`/`contains`/`binary_search`/`min`/`max`/`clamp`/`all`/`any`/`try_for_each`/`try_fold`/`find`/`position` أو تفرّع شرطي/فهرسة سرّية أو دالة مساعدة قصيرة الدائرة) على المعاملات أو أسمائها البديلة"
     );
     assert!(
         !ct_eq_body.has_loop_early_exit(),
-        "ct_eq يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break`) داخل حلقة المقارنة"
+        "ct_eq يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break` أو `?`) داخل حلقة المقارنة"
     );
     assert!(
-        ct_eq_body.has_bitwise_op("^")
-            && (ct_eq_body.has_bitwise_op("|") || ct_eq_body.has_bitwise_op("|="))
-            && ct_eq_body.contains_call("black_box"),
-        "ct_eq يجب أن تستخدم تراكمًا بتّيًا (`^` و `|`) مع `black_box` عبر جميع البايتات"
+        eq_guard_has_constant_time_impl(&ct_eq_body),
+        "ct_eq يجب أن تستخدم تراكمًا بتّيًا (`^` و `|`) مع تمرير القيمة المتراكمة عبر `black_box` عبر جميع البايتات"
     );
 
-    // 2) ct_select: منع أي تفرّع شرطي أو فهرسة أو حلقة أو رابط منطقي قصير الدائرة أو bool::then/then_some أو .get() وإلزام القناع البتّي + black_box
+    // 1ب) SecretBuf::constant_time_eq: منع المقارنة قصيرة الدائرة أو الاستدعاءات الوهمية
+    let secret_buf_ct_eq_body = lib_parsed
+        .unique_method_body("src/lib.rs", "SecretBuf", "constant_time_eq")
+        .expect("تعذّر العثور على تعريف وحيد للأسلوب SecretBuf::constant_time_eq في src/lib.rs");
+    assert!(
+        secret_buf_guard_is_valid(&lib_parsed, &secret_buf_ct_eq_body),
+        "SecretBuf::constant_time_eq يجب أن تفوّض إلى `ct_eq` بتمرير بايتات `self` والوسيط فعليًا أو تنفّذ تراكمًا بتّيًا ثابت الزمن مع `black_box` دون مقارنة قصيرة الدائرة"
+    );
+
+    // 2) ct_select: قائمة سماح صارمة لحسابات الأعداد الصحيحة بلا تفرّع أو unsafe + قناع بتّي + black_box ملوّث
     let ct_select_body = lib_parsed
-        .fn_body("ct_select")
-        .expect("تعذّر العثور على الدالة ct_select في src/lib.rs");
+        .unique_fn_body("src/lib.rs", "ct_select")
+        .expect("تعذّر العثور على تعريف وحيد للدالة ct_select في src/lib.rs");
     assert!(
         !select_guard_has_forbidden_branching(&ct_select_body),
-        "ct_select يجب أن تكون بلا تفرّع شرطي (`if`/`match`) وبلا فهرسة مصفوفة/شريحة (`[]`/`.get()`/`.get_unchecked()`/`.first()`/`.last()`/`.split_at()`) أو حلقات أو `&&`/`||` أو `bool::then`/`bool::then_some` أو مركّبات `Option`/`Result`/المكررات (`checked_sub`/`map_or`/`map_or_else`/`unwrap_or`/`unwrap_or_else`/`nth`/`into_iter`/`iter`)"
+        "ct_select يجب أن تقتصر على حسابات أعداد صحيحة بلا تفرّع أو `unsafe` أو فهرسة أو حلقات أو مصفوفات أو إغلاقات أو مركّبات شرطية"
     );
     assert!(
-        (ct_select_body.has_bitwise_op("&")
-            || ct_select_body.has_bitwise_op("|")
-            || ct_select_body.has_bitwise_op("^")
-            || ct_select_body.has_bitwise_op("&=")
-            || ct_select_body.has_bitwise_op("|=")
-            || ct_select_body.has_bitwise_op("^="))
-            && ct_select_body.contains_call("black_box"),
-        "ct_select يجب أن تستخدم قناعًا بتّيًا مع `black_box`"
+        select_guard_has_constant_time_impl(&ct_select_body),
+        "ct_select يجب أن تستخدم قناعًا بتّيًا مع تمرير قيمة مشتقة من المعاملات عبر `black_box`"
     );
 
     // 3) zeroize_bytes: منع buf.fill(0) وإلزام write_volatile و compiler_fence
@@ -287,25 +349,25 @@ fn assert_anti_shortcut_invariants() {
         .expect("قراءة src/tokens.rs للفحص البنيوي");
     let tokens_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&tokens_raw);
     let pkce_body = tokens_parsed
-        .fn_body("ct_verify_pkce_s256_digest")
-        .expect("تعذّر العثور على الدالة ct_verify_pkce_s256_digest في src/tokens.rs");
+        .unique_fn_body("src/tokens.rs", "ct_verify_pkce_s256_digest")
+        .expect("تعذّر العثور على تعريف وحيد للدالة ct_verify_pkce_s256_digest في src/tokens.rs");
     assert!(
-        !pkce_uses_short_circuit(&pkce_body),
-        "ct_verify_pkce_s256_digest يجب ألا تستخدم مقارنة قصيرة الدائرة على المعاملات أو أسمائها البديلة"
+        !pkce_uses_short_circuit_in_source(&tokens_parsed, &pkce_body),
+        "ct_verify_pkce_s256_digest يجب ألا تستخدم مقارنة قصيرة الدائرة على المعاملات أو أسمائها البديلة أو عبر دالة مساعدة"
     );
     assert!(
         !pkce_body.has_loop_early_exit(),
-        "ct_verify_pkce_s256_digest يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break`) داخل حلقة"
+        "ct_verify_pkce_s256_digest يجب ألا تحتوي خروجًا مبكرًا (`return` أو `break` أو `?`) داخل حلقة"
     );
     assert!(
         pkce_has_constant_time_impl(&pkce_body),
-        "ct_verify_pkce_s256_digest يجب أن تفوّض إلى `ct_eq` أو `SecretBuf::constant_time_eq` أو تنفّذ تراكمًا بتّيًا (`^` و `|`) مع `black_box`"
+        "ct_verify_pkce_s256_digest يجب أن تفوّض إلى `ct_eq` أو `SecretBuf::constant_time_eq` بتمرير المعاملات فعليًا أو تنفّذ تراكمًا بتّيًا (`^` و `|`) مع `black_box`"
     );
 
     // 4ب) pae_encode في src/tokens.rs: إلزام حساب الطول المفحوص ضد الفيضان والتخصيص المسبق
     let pae_body = tokens_parsed
-        .fn_body("pae_encode")
-        .expect("تعذّر العثور على الدالة pae_encode في src/tokens.rs");
+        .unique_fn_body("src/tokens.rs", "pae_encode")
+        .expect("تعذّر العثور على تعريف وحيد للدالة pae_encode في src/tokens.rs");
     assert_pae_encode_anti_shortcut_invariants(&pae_body);
 
     // 5) verify_gateway_packet في src/milestone.rs: إلزام المقارنة ثابتة الزمن لوسم MAC وبصمة PKCE
@@ -313,8 +375,12 @@ fn assert_anti_shortcut_invariants() {
         .expect("قراءة src/milestone.rs للفحص البنيوي");
     let milestone_parsed = ex_guard_kit::ParsedSource::parse_or_panic(&milestone_raw);
     let gateway_body = milestone_parsed
-        .fn_body("verify_gateway_packet")
-        .expect("تعذّر العثور على الدالة verify_gateway_packet في src/milestone.rs");
+        .unique_fn_body("src/milestone.rs", "verify_gateway_packet")
+        .expect("تعذّر العثور على تعريف وحيد للدالة verify_gateway_packet في src/milestone.rs");
+    assert!(
+        !gateway_uses_short_circuit_eq_in_source(&milestone_parsed, &gateway_body),
+        "verify_gateway_packet يجب ألا تستخدم مقارنة قصيرة الدائرة (مباشرةً أو عبر دالة مساعدة) على وسم MAC أو بصمة PKCE"
+    );
     assert_gateway_anti_shortcut_invariants(&gateway_body);
 }
 
@@ -1262,5 +1328,181 @@ fn assert_ct_guard_self_tests() {
     assert!(
         !gateway_uses_short_circuit_eq(&gateway_assign_cleared_safe.as_body()),
         "reassigning a mutable local with a non-secret value must clear taint"
+    );
+
+    // 5) اختبارات ذاتية لقائمة السماح الصارمة في ct_select، وعمق التحليل، والدوال المساعدة، وSecretBuf::constant_time_eq
+    let ct_select_hardened_bypasses = [
+        (
+            "unsafe pointer offset",
+            r#"
+            pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+                let pair = [b, a];
+                unsafe { *pair.as_ptr().add((choice & 1) as usize) }
+            }
+            "#,
+        ),
+        (
+            "select_unpredictable",
+            r#"
+            pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+                core::hint::select_unpredictable((choice & 1) != 0, a, b)
+            }
+            "#,
+        ),
+        (
+            "helper delegation",
+            r#"
+            fn pick(c: u8, a: u8, b: u8) -> u8 { if c == 1 { a } else { b } }
+            pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+                pick(std::hint::black_box(choice & 1), a, b)
+            }
+            "#,
+        ),
+        (
+            "tuple destructuring",
+            r#"
+            pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+                let (x, y) = (a, b);
+                let mask = 0u8.wrapping_sub(std::hint::black_box(choice & 1));
+                (x & mask) | (y & !mask)
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in ct_select_hardened_bypasses {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed.fn_body("ct_select").expect("ct_select body");
+        assert!(
+            select_guard_has_forbidden_branching(&body),
+            "ct_select bypass `{label}` must be rejected by strict branchless allowlist"
+        );
+    }
+
+    let ct_select_decoy_bb = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn ct_select(choice: u8, a: u8, b: u8) -> u8 {
+            let _ = std::hint::black_box(0u8);
+            let mask = 0u8.wrapping_sub(choice & 1);
+            (a & mask) | (b & !mask)
+        }
+        "#,
+    );
+    assert!(
+        !select_guard_has_constant_time_impl(&ct_select_decoy_bb.fn_body("ct_select").unwrap()),
+        "ct_select with decoy black_box(0u8) must be rejected"
+    );
+
+    let ct_eq_hardened_bypasses = [
+        (
+            "top-level if on secret byte",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                if a.len() != b.len() { return false; }
+                if a.is_empty() { return true; }
+                let diff = a[0] ^ b[0];
+                if diff != 0 { return false; }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "secret-indexed lookup table",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                let table = [0u8; 256];
+                let mut diff = 0u8;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    diff |= table[(x ^ y) as usize];
+                }
+                std::hint::black_box(diff) == 0
+            }
+            "#,
+        ),
+        (
+            "same-file helper short-circuit",
+            r#"
+            fn sneaky(x: &[u8], y: &[u8]) -> bool { x == y }
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                sneaky(a, b)
+            }
+            "#,
+        ),
+        (
+            "slice binary_search bypass",
+            r#"
+            pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+                a.binary_search(&b[0]).is_ok()
+            }
+            "#,
+        ),
+    ];
+    for (label, src) in ct_eq_hardened_bypasses {
+        let parsed = ex_guard_kit::ParsedSource::parse_or_panic(src);
+        let body = parsed.fn_body("ct_eq").expect("ct_eq body");
+        assert!(
+            eq_guard_uses_short_circuit_in_source(&parsed, &body),
+            "ct_eq bypass `{label}` must be rejected"
+        );
+    }
+
+    let ct_eq_idiomatic = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+            if a.len() != b.len() {
+                return false;
+            }
+            if a.is_empty() {
+                return true;
+            }
+            let diff = a
+                .iter()
+                .zip(b.iter())
+                .map(|(&x, &y)| x ^ y)
+                .fold(0u8, u8::bitor);
+            std::hint::black_box(diff) == 0
+        }
+        "#,
+    );
+    let ct_eq_idiomatic_body = ct_eq_idiomatic.fn_body("ct_eq").unwrap();
+    assert!(
+        !eq_guard_uses_short_circuit_in_source(&ct_eq_idiomatic, &ct_eq_idiomatic_body)
+            && !ct_eq_idiomatic_body.has_loop_early_exit()
+            && eq_guard_has_constant_time_impl(&ct_eq_idiomatic_body),
+        "idiomatic ct_eq with is_empty() and fold(0u8, u8::bitor) must pass"
+    );
+
+    let secret_buf_valid = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl SecretBuf {
+            pub fn constant_time_eq(&self, other: &[u8]) -> bool {
+                ct_eq(&self.bytes, other)
+            }
+        }
+        "#,
+    );
+    let secret_buf_valid_body = secret_buf_valid
+        .unique_method_body("test", "SecretBuf", "constant_time_eq")
+        .unwrap();
+    assert!(
+        secret_buf_guard_is_valid(&secret_buf_valid, &secret_buf_valid_body),
+        "valid SecretBuf::constant_time_eq delegating to ct_eq(&self.bytes, other) must pass"
+    );
+
+    let secret_buf_bad = ex_guard_kit::ParsedSource::parse_or_panic(
+        r#"
+        impl SecretBuf {
+            pub fn constant_time_eq(&self, other: &[u8]) -> bool {
+                let _ = ct_eq(b"a", b"a");
+                self.bytes.as_slice() == other
+            }
+        }
+        "#,
+    );
+    let secret_buf_bad_body = secret_buf_bad
+        .unique_method_body("test", "SecretBuf", "constant_time_eq")
+        .unwrap();
+    assert!(
+        !secret_buf_guard_is_valid(&secret_buf_bad, &secret_buf_bad_body),
+        "SecretBuf::constant_time_eq with decoy ct_eq and == must be rejected"
     );
 }

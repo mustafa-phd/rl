@@ -9,9 +9,9 @@
 
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{GenericArgument, ItemStruct, ItemTrait, PathArguments, Type, Visibility};
+use syn::{GenericArgument, Item, ItemStruct, ItemTrait, PathArguments, Type, Visibility};
 
-use crate::ast::{ParsedSource, attrs_have_derive};
+use crate::ast::{ParsedSource, attrs_have_derive_with_aliases};
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام.
 const FORBIDDEN_SECRET_DERIVES: &[&str] = &["Debug", "Clone", "Copy", "PartialEq", "Eq"];
@@ -96,6 +96,7 @@ pub struct VerifierAuditFinding {
 #[must_use]
 pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding> {
     let mut visitor = VerifierAuditVisitor {
+        parsed,
         findings: Vec::new(),
     };
     visitor.visit_file(parsed.file());
@@ -122,22 +123,23 @@ pub fn check_verifier_sealing(raw_src: &str) -> Result<(), String> {
     Err(format!("انتهاك تدقيق ختم التحقق وحجب الأسرار:\n{summary}"))
 }
 
-struct VerifierAuditVisitor {
+struct VerifierAuditVisitor<'a> {
+    parsed: &'a ParsedSource,
     findings: Vec<VerifierAuditFinding>,
 }
 
-impl<'ast> Visit<'ast> for VerifierAuditVisitor {
+impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
         let name = node.ident.to_string();
         if matches!(node.vis, Visibility::Public(_))
             && name.ends_with("Verifier")
-            && !trait_has_sealed_supertrait(node)
+            && !trait_has_private_sealed_supertrait(self.parsed, node)
         {
             self.findings.push(VerifierAuditFinding {
                 kind: VerifierAuditKind::UnsealedVerifierTrait,
                 item_name: name.clone(),
                 detail: format!(
-                    "السمة العامة `pub trait {name}` غير مختومة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` لمنع التزوير الخارجي."
+                    "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
                 ),
             });
         }
@@ -148,7 +150,7 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor {
         let forbidden: Vec<&str> = FORBIDDEN_SECRET_DERIVES
             .iter()
             .copied()
-            .filter(|&tr| attrs_have_derive(&node.attrs, tr))
+            .filter(|&tr| attrs_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases()))
             .collect();
 
         if !forbidden.is_empty() && struct_has_raw_secret_field(node) {
@@ -166,13 +168,29 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor {
     }
 }
 
-fn trait_has_sealed_supertrait(node: &ItemTrait) -> bool {
+fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) -> bool {
     node.supertraits.iter().any(|bound| {
         if let syn::TypeParamBound::Trait(tb) = bound {
-            tb.path
+            let Some(last) = tb.path.segments.last() else {
+                return false;
+            };
+            if last.ident != "Sealed" {
+                return false;
+            }
+            let segs: Vec<String> = tb
+                .path
                 .segments
-                .last()
-                .is_some_and(|seg| seg.ident == "Sealed")
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            if segs.len() >= 2 {
+                let mod_name = &segs[segs.len() - 2];
+                return parsed.has_private_mod_with_pub_trait(mod_name, "Sealed");
+            }
+            // Bare `Sealed`: require a private sealing module defining `pub trait Sealed`
+            // and reject any non-private/top-level `pub trait Sealed`.
+            !file_has_outer_pub_trait(parsed.file(), "Sealed")
+                && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
         } else {
             let compact: String = bound
                 .to_token_stream()
@@ -180,9 +198,68 @@ fn trait_has_sealed_supertrait(node: &ItemTrait) -> bool {
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
-            compact.ends_with("::Sealed") || compact == "Sealed"
+            if compact == "Sealed" {
+                !file_has_outer_pub_trait(parsed.file(), "Sealed")
+                    && file_has_any_private_mod_with_pub_trait(parsed.file(), "Sealed")
+            } else if let Some(prefix) = compact.strip_suffix("::Sealed")
+                && let Some(mod_name) = prefix.rsplit("::").next()
+                && !mod_name.is_empty()
+            {
+                parsed.has_private_mod_with_pub_trait(mod_name, "Sealed")
+            } else {
+                false
+            }
         }
     })
+}
+
+fn file_has_outer_pub_trait(file: &syn::File, trait_name: &str) -> bool {
+    file.items.iter().any(|item| {
+        matches!(
+            item,
+            Item::Trait(tr)
+                if tr.ident == trait_name && !matches!(tr.vis, Visibility::Inherited)
+        )
+    })
+}
+
+fn file_has_any_private_mod_with_pub_trait(file: &syn::File, trait_name: &str) -> bool {
+    struct PrivateSealedModFinder<'a> {
+        trait_name: &'a str,
+        found_private: bool,
+        found_non_private: bool,
+    }
+
+    impl<'ast> Visit<'ast> for PrivateSealedModFinder<'_> {
+        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+            if let Some((_, items)) = &node.content {
+                let defines_pub_sealed = items.iter().any(|item| {
+                    matches!(
+                        item,
+                        Item::Trait(tr)
+                            if tr.ident == self.trait_name
+                                && matches!(tr.vis, Visibility::Public(_))
+                    )
+                });
+                if defines_pub_sealed {
+                    if matches!(node.vis, Visibility::Inherited) {
+                        self.found_private = true;
+                    } else {
+                        self.found_non_private = true;
+                    }
+                }
+            }
+            visit::visit_item_mod(self, node);
+        }
+    }
+
+    let mut finder = PrivateSealedModFinder {
+        trait_name,
+        found_private: false,
+        found_non_private: false,
+    };
+    finder.visit_file(file);
+    finder.found_private && !finder.found_non_private
 }
 
 fn struct_has_raw_secret_field(node: &ItemStruct) -> bool {
