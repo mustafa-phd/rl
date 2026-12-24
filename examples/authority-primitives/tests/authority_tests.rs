@@ -3,9 +3,9 @@ use std::hash::{Hash, Hasher};
 use std::net::Ipv6Addr;
 
 use authority_primitives::{
-    AuthorityError, AuthorityHost, AuthorityScheme, CorsAllowOrigin, HostHeader, HttpOrigin,
-    HttpsIssuer, HttpsUrl, OwnedAuthority, ValidatedAuthority, is_valid_dns_name,
-    parse_strict_port,
+    AuthorityError, AuthorityHost, AuthorityScheme, CorsAllowOrigin, CorsCredentialsMode,
+    HostHeader, HttpOrigin, HttpsIssuer, HttpsUrl, OwnedAuthority, ValidatedAuthority,
+    is_valid_dns_name, parse_strict_port,
 };
 
 fn hash_of<T: Hash>(value: &T) -> u64 {
@@ -309,7 +309,7 @@ fn owned_authority_preserves_canonical_equality_and_policy_semantics() {
 #[test]
 fn cors_allow_origin_enforces_wildcard_credentials_and_origin_syntax() {
     assert_eq!(
-        CorsAllowOrigin::parse_with_credentials("*", false),
+        CorsAllowOrigin::parse_with_credentials("*", CorsCredentialsMode::DisallowCredentials),
         Ok(CorsAllowOrigin::Wildcard)
     );
     assert!(CorsAllowOrigin::Wildcard.is_wildcard());
@@ -317,20 +317,23 @@ fn cors_allow_origin_enforces_wildcard_credentials_and_origin_syntax() {
     assert_eq!(CorsAllowOrigin::Wildcard.to_string(), "*");
 
     assert_eq!(
-        CorsAllowOrigin::parse_with_credentials("*", true),
+        CorsAllowOrigin::parse_with_credentials("*", CorsCredentialsMode::AllowCredentials),
         Err(AuthorityError::WildcardWithCredentials)
     );
     assert_eq!(
-        CorsAllowOrigin::parse_with_credentials(" * ", true),
+        CorsAllowOrigin::parse_with_credentials(" * ", CorsCredentialsMode::AllowCredentials),
         Err(AuthorityError::WildcardWithCredentials)
     );
     assert_eq!(
-        CorsAllowOrigin::parse_with_credentials(" * ", false),
+        CorsAllowOrigin::parse_with_credentials(" * ", CorsCredentialsMode::DisallowCredentials),
         Err(AuthorityError::InvalidCharacters)
     );
 
-    let exact =
-        CorsAllowOrigin::parse_with_credentials("https://app.example.com:8443", true).unwrap();
+    let exact = CorsAllowOrigin::parse_with_credentials(
+        "https://app.example.com:8443",
+        CorsCredentialsMode::AllowCredentials,
+    )
+    .unwrap();
     assert!(!exact.is_wildcard());
     assert_eq!(exact.as_exact().unwrap().port(), 8443);
     assert_eq!(exact.to_string(), "https://app.example.com:8443");
@@ -351,12 +354,14 @@ fn cors_allow_origin_enforces_wildcard_credentials_and_origin_syntax() {
         "ftp://app.example.com",
     ] {
         assert!(
-            CorsAllowOrigin::parse_with_credentials(bad, false).is_err(),
-            "expected CorsAllowOrigin to reject (creds=false): {bad:?}"
+            CorsAllowOrigin::parse_with_credentials(bad, CorsCredentialsMode::DisallowCredentials)
+                .is_err(),
+            "expected CorsAllowOrigin to reject (DisallowCredentials): {bad:?}"
         );
         assert!(
-            CorsAllowOrigin::parse_with_credentials(bad, true).is_err(),
-            "expected CorsAllowOrigin to reject (creds=true): {bad:?}"
+            CorsAllowOrigin::parse_with_credentials(bad, CorsCredentialsMode::AllowCredentials)
+                .is_err(),
+            "expected CorsAllowOrigin to reject (AllowCredentials): {bad:?}"
         );
     }
 }

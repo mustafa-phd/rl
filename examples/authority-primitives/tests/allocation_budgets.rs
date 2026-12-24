@@ -11,8 +11,7 @@ fn measure_allocs<T>(f: impl FnOnce() -> T) -> (T, AllocDelta) {
     ALLOC.measure_allocs(f)
 }
 
-#[test]
-fn authority_validation_performs_zero_heap_allocations() {
+fn assert_authority_validation_performs_zero_heap_allocations() {
     let (host_ok, d1) =
         measure_allocs(|| ValidatedAuthority::<HostHeader>::parse("App.Example.com:8443"));
     assert!(host_ok.is_ok());
@@ -53,8 +52,7 @@ fn authority_validation_performs_zero_heap_allocations() {
     assert_eq!(d7, AllocDelta::ZERO);
 }
 
-#[test]
-fn https_issuer_cached_accessors_perform_zero_heap_allocations() {
+fn assert_https_issuer_cached_accessors_perform_zero_heap_allocations() {
     let owned_dns = String::from("https://idp.example.com:8443/realms/prod");
     let (dns_issuer, d_from_string) = measure_allocs(|| HttpsIssuer::from_string(owned_dns));
     let dns_issuer = dns_issuer.unwrap();
@@ -81,4 +79,10 @@ fn https_issuer_cached_accessors_perform_zero_heap_allocations() {
         measure_allocs(|| dns_issuer.matches_str("https://idp.example.com:8443/realms/prod"));
     assert_eq!(matched, Ok(true));
     assert_eq!(d_match, AllocDelta::ZERO);
+}
+
+#[test]
+fn authority_primitives_allocation_budgets_hold_sequentially() {
+    assert_authority_validation_performs_zero_heap_allocations();
+    assert_https_issuer_cached_accessors_perform_zero_heap_allocations();
 }

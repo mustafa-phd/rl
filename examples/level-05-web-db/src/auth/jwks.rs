@@ -275,7 +275,10 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
                 max: DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
             }));
         }
-        let parts = token_primitives::split_jwt_parts(token, true)?;
+        let parts = token_primitives::split_jwt_parts(
+            token,
+            token_primitives::SignatureRequirement::Required,
+        )?;
         if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
             return Err(AuthError::Jwt(JwtError::TokenTooLarge {
                 actual: parts.header_b64.len(),

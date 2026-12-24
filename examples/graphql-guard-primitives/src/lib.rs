@@ -32,7 +32,9 @@ pub use document::{
     validate_graphql_batch, validate_graphql_document, validate_graphql_document_with_variables,
 };
 pub use fragment_graph::{detect_cyclic_fragments, validate_fragment_graph};
-pub use policy::{GraphQlGuardError, GraphQlGuardPolicy};
+pub use policy::{
+    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy,
+};
 pub use tree::{SelectionNode, validate_selection_tree};
 
 /// يعيد `true` إذا كان اسم الحقل يبدأ ببادئة الاستكشاف المحجوزة `"__"` باستثناء `"__typename"`

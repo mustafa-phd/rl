@@ -28,10 +28,10 @@ use level_06_web_security::modern_auth::{
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AtomicQuotaGuard, AuthIssuer as GraphQlAuthIssuer, CacheKeyPolicy,
-    CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule, GraphQlGuardPolicy,
-    IdempotentReservationGuard, canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip,
-    parse_http1_framing, validate_cache_response_headers, validate_graphql_document,
-    validate_safe_redirect,
+    CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardPolicy,
+    IdempotentReservationGuard, IntrospectionPolicy, canonicalize_cache_key, check_graphql_budget,
+    is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
+    validate_graphql_document, validate_safe_redirect,
 };
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
@@ -255,8 +255,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_aliases: 3,
         max_cost: 10,
         max_batch_size: 5,
-        allow_introspection: false,
-        allow_field_suggestions: false,
+        introspection: IntrospectionPolicy::Disabled,
+        field_suggestions: FieldSuggestionPolicy::Redact,
         ..GraphQlGuardPolicy::default()
     };
     let gql = check_graphql_budget("query { viewer { id email } }", &gql_policy)?;

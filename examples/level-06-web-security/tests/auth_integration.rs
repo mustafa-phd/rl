@@ -87,7 +87,7 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
         algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
         expected_typ: Some("JWT"),
         allowed_jku_hosts: &[],
-        validate_kid_chars: true,
+        kid_validation: KidValidationMode::EnforceSafeChars,
     };
 
     // alg: none attack
@@ -249,7 +249,7 @@ fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
         algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
         expected_typ: Some("JWT"),
         allowed_jku_hosts: &allowed,
-        validate_kid_chars: true,
+        kid_validation: KidValidationMode::EnforceSafeChars,
     };
     let bad_port_header = JwtHeader {
         alg: "HS256".into(),

@@ -945,6 +945,123 @@ def verify_app_state_and_order_by_guardrails(
                 break
 
 
+_PRIMITIVE_RAW_BOOL_RE = re.compile(r":\s*bool\b")
+_TOKEN_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+JwtHeaderPolicy\b")
+_TOKEN_SPLIT_FN_RE = re.compile(r"\bfn\s+split_jwt_parts\b")
+_CORS_CRED_FN_RE = re.compile(
+    r"\bfn\s+(validate_with_credentials|parse_with_credentials)\b"
+)
+_HTTPS_ISSUER_IMPL_RE = re.compile(
+    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*HttpsIssuer\b"
+)
+_EXPECT_CALL_RE = re.compile(r"\.\s*expect\s*\(")
+_GRAPHQL_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+GraphQlGuardPolicy\b")
+_GRAPHQL_SANITIZE_FN_RE = re.compile(r"\bfn\s+sanitize_graphql_error\b")
+
+
+def _find_masked_params_open_paren(masked: str, start_idx: int) -> Optional[int]:
+    """Scan past optional `<...>` generics in masked Rust source and return the `(` index."""
+    n = len(masked)
+    pos = start_idx
+    angle_depth = 0
+    while pos < n:
+        ch = masked[pos]
+        if ch == "<":
+            angle_depth += 1
+        elif ch == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif angle_depth == 0:
+            if ch == "(":
+                return pos
+            if ch in "{;":
+                return None
+        pos += 1
+    return None
+
+
+def verify_primitive_security_policy_enums_and_issuer_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject raw `bool` policy fields/params on the 5 targeted primitive APIs and `.expect(` in `HttpsIssuer`."""
+    is_token_src = loc.startswith("examples/token-primitives/src/")
+    is_authority_src = loc.startswith("examples/authority-primitives/src/")
+    is_graphql_src = loc.startswith("examples/graphql-guard-primitives/src/")
+    if not (is_token_src or is_authority_src or is_graphql_src):
+        return
+
+    non_test = _strip_cfg_test_items(code)
+
+    if is_token_src:
+        for m in _TOKEN_POLICY_STRUCT_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct JwtHeaderPolicy` must not declare raw "
+                    "`bool` policy fields; use explicit `KidValidationMode` enum instead"
+                )
+        for m in _TOKEN_SPLIT_FN_RE.finditer(non_test):
+            open_paren = _find_masked_params_open_paren(non_test, m.end())
+            if open_paren is None:
+                continue
+            params = _extract_paren_args(non_test, open_paren)
+            if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: `fn split_jwt_parts` must not accept raw `bool` "
+                    "parameters; use explicit `SignatureRequirement` enum instead"
+                )
+
+    if is_authority_src:
+        for m in _CORS_CRED_FN_RE.finditer(non_test):
+            fn_name = m.group(1)
+            open_paren = _find_masked_params_open_paren(non_test, m.end())
+            if open_paren is None:
+                continue
+            params = _extract_paren_args(non_test, open_paren)
+            if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: `CorsAllowOrigin::{fn_name}` must not accept "
+                    "raw `bool` parameters; use explicit `CorsCredentialsMode` enum instead"
+                )
+        for m in _HTTPS_ISSUER_IMPL_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _EXPECT_CALL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `impl HttpsIssuer` must not call `.expect(` "
+                    "inside accessors; slice pre-validated cached offsets instead"
+                )
+
+    if is_graphql_src:
+        for m in _GRAPHQL_POLICY_STRUCT_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct GraphQlGuardPolicy` must not declare "
+                    "raw `bool` policy fields; use explicit `IntrospectionPolicy` and "
+                    "`FieldSuggestionPolicy` enums instead"
+                )
+        for m in _GRAPHQL_SANITIZE_FN_RE.finditer(non_test):
+            open_paren = _find_masked_params_open_paren(non_test, m.end())
+            if open_paren is None:
+                continue
+            params = _extract_paren_args(non_test, open_paren)
+            if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: `fn sanitize_graphql_error` must not accept raw "
+                    "`bool` parameters; use explicit `FieldSuggestionPolicy` enum instead"
+                )
+
+
 def verify_rust_file_security_drift_guardrails(
     rs_file: pathlib.Path,
     text: str,
@@ -989,6 +1106,9 @@ def verify_rust_file_security_drift_guardrails(
             )
         verify_shared_primitive_deduplication(
             filtered_raw, code, rel.as_posix(), errors
+        )
+        verify_primitive_security_policy_enums_and_issuer_guardrails(
+            code, rel.as_posix(), errors
         )
 
 

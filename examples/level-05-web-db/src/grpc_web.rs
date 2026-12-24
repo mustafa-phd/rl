@@ -1,7 +1,9 @@
 //! الدرس 5.1ب: ترميز وفك ترميز إطارات `gRPC-Web` السلكية (`0x00` للبيانات و`0x80` للتذييلات)
 //! مع ترميز Base64 القياسي المبطَّن لـ `grpc-web-text` والتحقق الكامل من سياسة `CORS`.
 
-use authority_primitives::{AuthorityError, CorsAllowOrigin, HttpOrigin, ValidatedAuthority};
+use authority_primitives::{
+    AuthorityError, CorsAllowOrigin, CorsCredentialsMode, HttpOrigin, ValidatedAuthority,
+};
 use thiserror::Error;
 use token_primitives::{base64_decode_into, base64_encode};
 
@@ -553,14 +555,16 @@ impl GrpcWebCorsPolicy {
         allow_headers: Vec<String>,
         expose_headers: Vec<String>,
     ) -> Result<Self, GrpcWebError> {
-        let parsed_origin = CorsAllowOrigin::parse_with_credentials(
-            allow_origin,
-            allow_credentials,
-        )
-        .map_err(|err| match err {
-            AuthorityError::WildcardWithCredentials => GrpcWebError::WildcardWithCredentials,
-            _ => GrpcWebError::InvalidAllowOrigin(allow_origin.to_owned()),
-        })?;
+        let credentials_mode = if allow_credentials {
+            CorsCredentialsMode::AllowCredentials
+        } else {
+            CorsCredentialsMode::DisallowCredentials
+        };
+        let parsed_origin = CorsAllowOrigin::parse_with_credentials(allow_origin, credentials_mode)
+            .map_err(|err| match err {
+                AuthorityError::WildcardWithCredentials => GrpcWebError::WildcardWithCredentials,
+                _ => GrpcWebError::InvalidAllowOrigin(allow_origin.to_owned()),
+            })?;
 
         validate_cors_methods_and_headers(
             allow_credentials,

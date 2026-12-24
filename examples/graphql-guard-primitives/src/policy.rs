@@ -38,6 +38,24 @@ pub enum GraphQlGuardError {
     RngUnavailable,
 }
 
+/// سياسة السماح باستعلامات استكشاف المخطط (`__schema` / `__type`) في `GraphQL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntrospectionPolicy {
+    /// تعطيل استعلامات الاستكشاف في الإنتاج (مع إبقاء `__typename` مسموحًا وفق المواصفة).
+    Disabled,
+    /// السماح باستعلامات الاستكشاف (لبيئات التطوير أو المطورين المصرّح لهم فقط).
+    Enabled,
+}
+
+/// سياسة تلميحات أسماء الحقول (`Did you mean ...`) في رسائل خطأ `GraphQL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldSuggestionPolicy {
+    /// حجب تلميحات أسماء الحقول لمنع تعداد المخطط حتى بعد تعطيل الاستكشاف.
+    Redact,
+    /// الإبقاء على تلميحات أسماء الحقول كما هي (لبيئات التطوير فقط).
+    Allow,
+}
+
 /// السياسة الأمنية الموحّدة لاستعلامات ووثائق وأشجار `GraphQL` في الإنتاج.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphQlGuardPolicy {
@@ -46,8 +64,8 @@ pub struct GraphQlGuardPolicy {
     pub max_cost: usize,
     pub max_batch_size: usize,
     pub max_fragment_expansions: usize,
-    pub allow_introspection: bool,
-    pub allow_field_suggestions: bool,
+    pub introspection: IntrospectionPolicy,
+    pub field_suggestions: FieldSuggestionPolicy,
 }
 
 impl Default for GraphQlGuardPolicy {
@@ -58,8 +76,8 @@ impl Default for GraphQlGuardPolicy {
             max_cost: 250,
             max_batch_size: 10,
             max_fragment_expansions: 4_096,
-            allow_introspection: false,
-            allow_field_suggestions: false,
+            introspection: IntrospectionPolicy::Disabled,
+            field_suggestions: FieldSuggestionPolicy::Redact,
         }
     }
 }

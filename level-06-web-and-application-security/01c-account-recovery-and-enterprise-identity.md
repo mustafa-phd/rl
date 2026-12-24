@@ -184,7 +184,7 @@ redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, fo
 - **هجوم خلط مزوّدي `OAuth` و`Login CSRF` (`OAuth Mix-Up` و`RFC 9207`):**
   - **آلية الهجوم:** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A` فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! ودون ربط `state` بمعرّف جلسة المتصفح، يمكن للمهاجم حقن استدعاء `callback` بحسابه في جلسة الضحية (`Login CSRF`).
   - **الدفاع ضد خلط مزوّدي `OAuth`:** اربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer` المحقَّق وفق `RFC 8414` (رفض `http://` و`userinfo` و`?` و`#` ومحارف التحكم)، واستهلك `state` ذرّيًا لمرة واحدة **حتى عند الفشل**، ثم قارن `session_id` **بزمن ثابت (`Constant-Time`)** وطابق `iss` حرفيًا (`RFC 9207`).
-  - **تطبيق المصدِر المختوم:** يعتمد `OAuthMixUpGuard` في [`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs) على `HttpsIssuer` في [`authority-primitives`](../examples/authority-primitives/) لفرض قواعد RFC 8414 وRFC 9207 عند إنشاء التدفق والتحقق دون تخصيص إضافي.
+  - **تطبيق المصدِر المختوم ببيانات مخزّنة مسبقًا (`HttpsIssuer`):** يعتمد `OAuthMixUpGuard` في [`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs) على `HttpsIssuer` في [`authority-primitives`](../examples/authority-primitives/) الذي يحلّل المضيف والمنفذ والمسار **مرة واحدة عند البناء** ويخزّن حدود البايتات، فتعمل `authority()` و `path()` بزمن `O(1)` وبصفر تخصيص وبلا أي `.expect()` قد يُهلِع الخادم.
 - **آلية «تذكّرني» (`Remember-Me`: `Selector + Hashed Validator`):**
   - تخزين كوكي بالشكل `selector:validator` (حيث `selector` عشوائي 128-bit للبحث المفهرس في القاعدة، و`validator` عشوائي 256-bit يُخزَّن في القاعدة كتجزئة `SHA-256` فقط).
   - عند الدخول، نبحث بـ `selector` ثم نقارن `SHA-256(provided_validator)` بالمخزَّن بـ **مقارنة ثابتة الزمن (`Constant-Time`)**؛ عند النجاح نُدوّر `validator` فورًا.
@@ -208,6 +208,22 @@ redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, fo
   - **`Kerberos` (`Kerberoasting` و`Golden/Silver Ticket`):** استخراج تذاكر `TGS` لحسابات خدمات ذات كلمات مرور ضعيفة وكسرها دون اتصال (`Kerberoasting`). **الدفاع:** استخدام `gMSA` (حسابات خدمات مدارة بكلمات مرور 240 بايت تدور تلقائيًا)، وتفعيل `AES-256` فقط وتعطيل `RC4`، وحماية حساب `krbtgt` وتدويره دوريًا.
   - **`LDAP`:** فرض `LDAPS` (`TLS 1.3`) أو `StartTLS` مع التحقق من الشهادة، ورفض `Anonymous Bind` و`Unauthenticated Bind` (كلمة مرور فارغة)، وتمرير معاملات البحث عبر تهريب `RFC 4515` لمنع `LDAP Injection`.
 - **ربط الحسابات (`Account Linking`) عبر `(iss, sub)` فقط** (كما فصّلناه في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)): معرّف الهوية الوحيد الثابت في `OIDC` هو الثنائية **`(iss, sub)`** (لأن `sub` فريد داخل `iss` واحد فقط). لا تربط حسابات المستخدمين أبدًا بناءً على `email` غير موثّق أو قابل لإعادة التخصيص في المؤسسات (عند استقالة موظف وإعادة منح بريده لموظف جديد، يرث الجديد حساب القديم إذا كان الربط بالبريد!).
+
+### 4. سياسات الأمان بتعدادات صريحة بدل الأعلام المنطقية (`bool`)
+
+كما منعنا خلط أغراض التذاكر عبر `ActionTicket<K>`، نمنع **أخطاء الأعلام المنطقية المعكوسة** عند حدود التحقق من الرموز والأصول. استدعاء مثل `parse_with_credentials("*", false)` أو `split_jwt_parts(tok, true)` يخفي نية القرار الأمني وراء `true`/`false`؛ إذا عكس المبرمج القيمة بالخطأ، قد يقبل توقيع `JWT` فارغًا أو يسمح بالبدل `*` مع بيانات الاعتماد (`CORS`).
+
+الحل الإنتاجي المطبَّق في `authority-primitives` و `token-primitives` هو استبدال كل علم منطقي أمني بتعداد `Copy` يشرح نفسه (`CorsCredentialsMode` و `SignatureRequirement` و `KidValidationMode`)، فلا يقبل المترجم إلا متغيرًا صريحًا لا لبس فيه:
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CorsCredentialsMode { DisallowCredentials, AllowCredentials }
+
+fn allow_wildcard(mode: CorsCredentialsMode) -> bool { mode == CorsCredentialsMode::DisallowCredentials }
+
+println!("no_creds={} with_creds={}", allow_wildcard(CorsCredentialsMode::DisallowCredentials), allow_wildcard(CorsCredentialsMode::AllowCredentials));
+// no_creds=true with_creds=false
+```
 
 ---
 

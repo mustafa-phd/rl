@@ -11,7 +11,7 @@ use level_05_web_db::auth::{
     SystemMonotonicClock, sign_jwt_eddsa,
 };
 use level_05_web_db::graphql_guard::{
-    GraphQlGuardError, GraphQlGuardPolicy, RequestBatchLoader, SelectionNode,
+    GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy, RequestBatchLoader, SelectionNode,
     validate_graphql_document_with_variables, validate_selection_tree,
 };
 use level_05_web_db::grpc_web::{
@@ -358,7 +358,7 @@ fn assert_graphql_selection_tree_zero_allocs() {
         max_depth: 4,
         max_aliases: 4,
         max_cost: 100,
-        allow_introspection: false,
+        introspection: IntrospectionPolicy::Disabled,
         ..GraphQlGuardPolicy::default()
     };
 
@@ -456,7 +456,7 @@ fn assert_graphql_nested_variable_document_budget() {
         max_depth: 10,
         max_aliases: 32,
         max_cost: 10_000,
-        allow_introspection: false,
+        introspection: IntrospectionPolicy::Disabled,
         ..GraphQlGuardPolicy::default()
     };
     let runtime_vars: HashMap<String, usize> = HashMap::from([

@@ -32,15 +32,15 @@ pub use header::{
     deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
 };
 pub use policy::{
-    AlgorithmPolicy, JwtHeaderPolicy, is_allowed_https_url, is_allowed_https_url_with_ports,
-    normalize_jwt_typ, parse_strict_port, validate_jwt_header, validate_jwt_header_ref,
-    validate_safe_kid,
+    AlgorithmPolicy, JwtHeaderPolicy, KidValidationMode, is_allowed_https_url,
+    is_allowed_https_url_with_ports, normalize_jwt_typ, parse_strict_port, validate_jwt_header,
+    validate_jwt_header_ref, validate_safe_kid,
 };
 #[cfg(any(test, feature = "test-forged-headers"))]
 pub use verify::sign_jwt_hs256_with_unvalidated_header;
 pub use verify::{
-    SplitJwtParts, sign_jws_compact, sign_jwt_hs256, sign_jwt_hs256_with_header, split_jwt_parts,
-    verify_jwt_hs256,
+    SignatureRequirement, SplitJwtParts, sign_jws_compact, sign_jwt_hs256,
+    sign_jwt_hs256_with_header, split_jwt_parts, verify_jwt_hs256,
 };
 
 use crate::encoding::base64url_encoded_len;
