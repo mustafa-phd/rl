@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use level_09_crypto_pqc::aead::{
-    AES_GCM_TAG_LEN, KekHandle, KekProvider, PeerRole, SecretKey,
-    derive_directional_channels_with_limit, open_record, seal_record,
+    AES_GCM_TAG_LEN, AeadError, AeadSealer, KekHandle, KekProvider, PeerRole, SecretKey,
+    SecretKeyBytes, derive_directional_channels_with_limit, open_record, seal_record,
 };
 use level_09_crypto_pqc::binary_vm::{
     CAP_EMIT, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD, OP_HALT, OP_HOST_EMIT, OP_JMP,
@@ -13,6 +13,7 @@ use level_09_crypto_pqc::framing::{
     encode_frame, encode_quic_varint,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use std::num::NonZeroU64;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -331,11 +332,12 @@ fn assert_envelope_aad_zero_allocs() {
 
 fn assert_aead_in_place_zero_allocs() {
     let master = [0x42u8; 32];
+    let limit = NonZeroU64::new(32).unwrap();
     let (mut sealer, _init_opener) =
-        derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Initiator, 32)
+        derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Initiator, limit)
             .expect("directional initiator channels must derive");
     let (_resp_sealer, mut opener) =
-        derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Responder, 32)
+        derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Responder, limit)
             .expect("directional responder channels must derive");
 
     let plaintext = b"zero-alloc-aead-in-place-hot-path-payload";
@@ -372,6 +374,49 @@ fn assert_aead_in_place_zero_allocs() {
             break;
         }
         sealer = step.into_active().expect("must remain Active before limit");
+    }
+
+    // Exhausted AeadSealer::seal must reject with RekeyRequired and perform zero heap allocations.
+    let mut exhausted_sealer = AeadSealer::with_limit(
+        SecretKey::new([0x51u8; 32]),
+        SecretKeyBytes::new([0x19u8; 12]),
+        NonZeroU64::new(1).unwrap(),
+    );
+    let (_ct, seq0) = exhausted_sealer
+        .seal(aad, plaintext)
+        .expect("first seal within NonZeroU64(1) must succeed");
+    assert_eq!(seq0, 0);
+    assert!(exhausted_sealer.needs_rekey());
+
+    let (rekey_res, rekey_delta) = measure_allocs(|| exhausted_sealer.seal(aad, plaintext));
+    assert_eq!(rekey_res, Err(AeadError::RekeyRequired));
+    assert_eq!(
+        rekey_delta,
+        AllocDelta::ZERO,
+        "AeadSealer::seal after reaching max_messages must perform zero heap allocations: {rekey_delta:?}"
+    );
+
+    // Overflowed AeadSealer::seal (u64::MAX exhausted) must reject with NonceOverflow and zero allocations.
+    #[cfg(feature = "test-vectors")]
+    {
+        let mut at_max = AeadSealer::starting_at(
+            SecretKey::new([0x61u8; 32]),
+            SecretKeyBytes::new([0x29u8; 12]),
+            u64::MAX,
+        );
+        let (_ct_max, seq_max) = at_max
+            .seal(aad, plaintext)
+            .expect("seal at u64::MAX must succeed");
+        assert_eq!(seq_max, u64::MAX);
+        assert_eq!(at_max.next_seq(), None);
+
+        let (overflow_res, overflow_delta) = measure_allocs(|| at_max.seal(aad, plaintext));
+        assert_eq!(overflow_res, Err(AeadError::NonceOverflow));
+        assert_eq!(
+            overflow_delta,
+            AllocDelta::ZERO,
+            "AeadSealer::seal after u64::MAX exhaustion must perform zero heap allocations: {overflow_delta:?}"
+        );
     }
 }
 
