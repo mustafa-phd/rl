@@ -3,6 +3,7 @@
 
 use core::error::Error;
 use core::fmt::{self, Write};
+use core::hash::{Hash, Hasher};
 use core::str::Utf8Error;
 
 /// خطأ يبيّن امتلاء المخزن الثابت دون حدوث `panic!` أو تخصيص Heap.
@@ -23,7 +24,7 @@ impl Error for BufFull {}
 /// يجب أن تُرفض بالكامل دون كتابة جزئية ودون فيضان حسابي (`N - self.len`).
 /// لأن [`FixedBuf`] يقبل بايتات خامًا، يجب أن يعرض القراءة النصية عبر [`try_as_str`](Self::try_as_str)
 /// صراحةً (`Result<&str, Utf8Error>`) بدل إخفاء أخطاء UTF-8 كسلسلة فارغة.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct FixedBuf<const N: usize> {
     data: [u8; N],
     len: usize,
@@ -100,8 +101,34 @@ impl<const N: usize> Write for FixedBuf<N> {
     }
 }
 
+impl<const N: usize> PartialEq for FixedBuf<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl<const N: usize> Eq for FixedBuf<N> {}
+
+impl<const N: usize> PartialEq<[u8]> for FixedBuf<N> {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_bytes() == other
+    }
+}
+
+impl<const N: usize> Hash for FixedBuf<N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
+impl<const N: usize> fmt::Debug for FixedBuf<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("FixedBuf").field(&self.as_bytes()).finish()
+    }
+}
+
 /// مخزن نصي ثابت السعة على المكدس يقبل كتابات UTF-8 صالحة فقط ويوفر [`as_str`](Self::as_str) بلا فشل.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct FixedStr<const N: usize> {
     buf: FixedBuf<N>,
 }
@@ -189,9 +216,42 @@ impl<const N: usize> AsRef<str> for FixedStr<N> {
     }
 }
 
+impl<const N: usize> PartialEq for FixedStr<N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl<const N: usize> Eq for FixedStr<N> {}
+
+impl<const N: usize> PartialEq<str> for FixedStr<N> {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl<const N: usize> Hash for FixedStr<N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl<const N: usize> fmt::Debug for FixedStr<N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("FixedStr").field(&self.as_str()).finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::hash_map::DefaultHasher;
+
+    fn hash_of<T: Hash>(value: &T) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
 
     fn assert_core_error<E: Error>(err: &E) {
         let _ = err.source();
@@ -233,8 +293,25 @@ mod tests {
         buf.clear();
         assert!(buf.is_empty());
         assert_eq!(buf.remaining(), 4);
+        let fresh_empty = FixedBuf::<4>::new();
+        assert_eq!(buf, fresh_empty);
+        assert_eq!(buf, b""[..]);
+        assert_eq!(hash_of(&buf), hash_of(&fresh_empty));
+        let cleared_dbg = format!("{buf:?}");
+        assert_eq!(cleared_dbg, format!("{fresh_empty:?}"));
+        assert!(!cleared_dbg.contains(&b'a'.to_string()));
+
         assert_eq!(buf.push_slice(b"ok"), Ok(()));
         assert_eq!(buf.try_as_str(), Ok("ok"));
+        let mut fresh_ok = FixedBuf::<4>::new();
+        assert_eq!(fresh_ok.push_slice(b"ok"), Ok(()));
+        assert_eq!(buf, fresh_ok);
+        assert_eq!(buf, b"ok"[..]);
+        assert_eq!(hash_of(&buf), hash_of(&fresh_ok));
+        let ok_dbg = format!("{buf:?}");
+        assert_eq!(ok_dbg, format!("{fresh_ok:?}"));
+        assert!(!ok_dbg.contains(&b'c'.to_string()));
+        assert!(!ok_dbg.contains(&b'd'.to_string()));
 
         // كشف بايتات UTF-8 غير الصالحة صراحةً عبر try_as_str بدل إخفائها كسلسلة فارغة
         assert_eq!(buf.push_byte(0xFF), Ok(()));
@@ -278,6 +355,23 @@ mod tests {
         small.clear();
         assert!(small.is_empty());
         assert_eq!(small.as_str(), "");
+        let fresh_empty = FixedStr::<2>::new();
+        assert_eq!(small, fresh_empty);
+        assert_eq!(small, *"");
+        assert_eq!(hash_of(&small), hash_of(&fresh_empty));
+        let cleared_dbg = format!("{small:?}");
+        assert_eq!(cleared_dbg, format!("{fresh_empty:?}"));
+        assert!(!cleared_dbg.contains("ok"));
+
+        assert_eq!(small.push_str("a"), Ok(()));
+        let mut fresh_a = FixedStr::<2>::new();
+        assert_eq!(fresh_a.push_str("a"), Ok(()));
+        assert_eq!(small, fresh_a);
+        assert_eq!(small, *"a");
+        assert_eq!(hash_of(&small), hash_of(&fresh_a));
+        let a_dbg = format!("{small:?}");
+        assert_eq!(a_dbg, format!("{fresh_a:?}"));
+        assert!(!a_dbg.contains('k'));
 
         let mut zero = FixedStr::<0>::new();
         assert_eq!(zero.push_str("x"), Err(BufFull));
