@@ -7,7 +7,8 @@
 //! معًا في المجموعة نفسها وتُدقَّق انتقالاتها عبر مصرف تدقيق خارجي (`&dyn AuditSink`).
 
 use crate::{AuditEvent, AuditSink, UserId};
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU64;
@@ -155,10 +156,12 @@ impl IncidentRecord {
     }
 }
 
-/// مخزن حوادث أمنية يدير انتقالات الحالة وقت التشغيل (`Detected -> Triaged -> Contained -> Resolved`).
+/// مخزن حوادث أمنية يدير انتقالات الحالة وقت التشغيل (`Detected -> Triaged -> Contained -> Resolved`)
+/// مع فهرس ثانوي (`active_ids`) لاسترجاع الحوادث النشطة بترتيب حتمي دون مسح السجلات المغلقة.
 #[derive(Debug, Default)]
 pub struct IncidentStore {
     rows: BTreeMap<IncidentId, IncidentRecord>,
+    active_ids: BTreeSet<IncidentId>,
 }
 
 impl IncidentStore {
@@ -167,17 +170,20 @@ impl IncidentStore {
         Self::default()
     }
 
-    /// يدرج حادثًا جديدًا ويرفض تكرار المعرّف مع توثيق التسجيل في مصرف التدقيق.
+    /// يدرج حادثًا جديدًا ويرفض تكرار المعرّف ببحث واحد عبر `Entry API` مع تحديث فهرس الحوادث النشطة.
     pub fn insert(
         &mut self,
         record: IncidentRecord,
         audit: &dyn AuditSink,
     ) -> Result<(), IncidentError> {
         let id = record.id();
-        if self.rows.contains_key(&id) {
-            return Err(IncidentError::DuplicateIncident(id));
+        match self.rows.entry(id) {
+            Entry::Occupied(_) => return Err(IncidentError::DuplicateIncident(id)),
+            Entry::Vacant(slot) => {
+                slot.insert(record);
+                self.active_ids.insert(id);
+            }
         }
-        self.rows.insert(id, record);
         audit.record(AuditEvent::IncidentDetected { incident_id: id });
         Ok(())
     }
@@ -247,6 +253,7 @@ impl IncidentStore {
                 record.status = IncidentStatus::Resolved {
                     root_cause: root_cause.to_owned(),
                 };
+                self.active_ids.remove(&id);
                 audit.record(AuditEvent::IncidentResolved { incident_id: id });
                 Ok(())
             }
@@ -257,11 +264,10 @@ impl IncidentStore {
         }
     }
 
-    /// يعيد مكررًا كسولًا للحوادث النشطة (غير المغلقة بـ `Resolved`) مرتّبةً حسب `IncidentId`.
+    /// يعيد مكررًا كسولًا للحوادث النشطة (غير المغلقة بـ `Resolved`) مرتّبةً حتميًا حسب `IncidentId`
+    /// عبر الفهرس الثانوي `active_ids` (`O(k_active log N)` و `O(1)` عند غياب حوادث نشطة).
     pub fn active_incidents(&self) -> impl Iterator<Item = &IncidentRecord> {
-        self.rows
-            .values()
-            .filter(|record| !matches!(record.status, IncidentStatus::Resolved { .. }))
+        self.active_ids.iter().filter_map(|id| self.rows.get(id))
     }
 }
 
@@ -344,6 +350,52 @@ mod tests {
                 "incident:resolved:9001",
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn active_incidents_index_preserves_deterministic_order_and_excludes_resolved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let analyst = UserId::new(7)?;
+        let audit = AuditLog::new();
+        let mut store = IncidentStore::new();
+
+        for raw in [50u64, 10, 40, 20, 30] {
+            let id = IncidentId::new(raw)?;
+            store.insert(IncidentRecord::new(id, "api", "spike", "siem")?, &audit)?;
+        }
+        // Duplicate insert must not corrupt active_ids
+        assert_eq!(
+            store.insert(
+                IncidentRecord::new(IncidentId::new(10)?, "api", "dup", "siem")?,
+                &audit
+            ),
+            Err(IncidentError::DuplicateIncident(IncidentId::new(10)?))
+        );
+
+        // Resolve 20 and 50; keep 10 (Detected), 30 (Triaged), 40 (Contained)
+        for raw in [20u64, 50] {
+            let id = IncidentId::new(raw)?;
+            store.triage(id, analyst, IncidentSeverity::Medium, &audit)?;
+            store.contain(id, 1_735_200_000, &audit)?;
+            store.resolve(id, "mitigated", &audit)?;
+        }
+        store.triage(
+            IncidentId::new(30)?,
+            analyst,
+            IncidentSeverity::High,
+            &audit,
+        )?;
+        store.triage(
+            IncidentId::new(40)?,
+            analyst,
+            IncidentSeverity::Critical,
+            &audit,
+        )?;
+        store.contain(IncidentId::new(40)?, 1_735_200_100, &audit)?;
+
+        let active_ids: Vec<u64> = store.active_incidents().map(|rec| rec.id().get()).collect();
+        assert_eq!(active_ids, vec![10, 30, 40]);
         Ok(())
     }
 }

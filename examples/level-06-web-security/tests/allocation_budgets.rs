@@ -564,6 +564,15 @@ fn assert_remember_me_store_zero_alloc_hot_paths() {
         AllocDelta::ZERO,
         "RememberMeStore::revoke_all_for_user (absent user) must perform zero heap allocations: {absent_revoke_delta:?}"
     );
+
+    let (pruned, prune_delta) = measure_allocs(|| store.prune_expired(5_000));
+    assert_eq!(pruned, 16);
+    assert_eq!(
+        prune_delta,
+        AllocDelta::ZERO,
+        "RememberMeStore::prune_expired (HashSet user index removal) must perform zero heap allocations: {prune_delta:?}"
+    );
+    assert!(store.is_empty());
 }
 
 fn assert_injection_and_csv_zero_allocs() {
