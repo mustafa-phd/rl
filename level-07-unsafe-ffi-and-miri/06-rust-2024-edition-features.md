@@ -5,18 +5,55 @@
 كما يحظر مراجع `static mut` عبر **`static_mut_refs`** لصالح **`&raw const`** / **`&raw mut`** والأنواع المتزامنة، ويحوّل **`std::env::set_var`** / **`remove_var`** إلى `unsafe fn` بسبب سباق البيانات على `environ` في POSIX، ويغيّر ارتداد النوع **`Never` (`!`)** لحماية الكود المعمّم و`unsafe` من تصنيع قيم `()` صامتًا.
 
 **خريطة الدرس:**
-- **حدود FFI والرابط:** `unsafe extern "C"` (`safe fn` مقابل `unsafe fn`) والسمات الخطرة `#[unsafe(no_mangle)]`، `#[unsafe(export_name = "...")]`، و`#[unsafe(link_section = "...")]`.
-- **تقليص مساحة التدقيق ومنع الترادف العالمي:** `unsafe_op_in_unsafe_fn` و`static_mut_refs` والترحيل إلى `&raw const`/`&raw mut` أو `Atomic*`/`Mutex`.
-- **سباقات POSIX في البيئة:** لماذا أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn`.
-- **ارتداد نوع `Never` (`!`) وأثره على المتانة:** لماذا يُغيّر ارتداد `!` بدل `()` سلوك الدوال المعمّمة و`unsafe` (مثل `mem::zeroed` و`ptr::read`).
+- **الخريطة الشاملة (`Rust 2021` مقابل `Rust 2024`):** مقارنة البوابات الست ومخطط تقليص مساحة التدقيق قبل كتابة الكود.
+- **حدود FFI والرابط:** حرفيات `c"..."`، سمات `#[unsafe(...)]`، و`unsafe extern "C"` (`safe fn` مقابل `unsafe fn`).
+- **تقليص مساحة التدقيق ومنع الترادف العالمي:** `unsafe_op_in_unsafe_fn` و`static_mut_refs` والترحيل إلى `&raw const`/`&raw mut` أو `Atomic*`.
+- **ارتداد نوع `Never` (`!`) وسباقات POSIX في `std::env::set_var`:** الأمثلة العملية وأخطاء القرب.
+
+## مقارنة قواعد `unsafe` و FFI والمتانة: Rust 2021 مقابل Rust 2024
+
+قبل التطبيق العملي، يلخّص الجدول التالي الفجوات الست التي أغلقها إصدار **Rust 2024**:
+
+| القاعدة / الميزة | في Rust 2021 | في Rust 2024 | الخطر الأمني الذي تُغلقه |
+| --- | --- | --- | --- |
+| **`unsafe extern "C"` (`safe fn`/`unsafe fn`)** | `extern "C"` بلا `unsafe`؛ وكل دوالها `unsafe` ضمنيًا | الكتلة نفسها `unsafe extern "C"`، مع تمييز صريح بين `safe fn` (كليّة بلا شروط) و`unsafe fn` | توثيق صحة تواقيع ABI عند مصدرها وإخضاعها لـ `#![deny(unsafe_code)]` |
+| **سمات الرابط `#[unsafe(...)]`** | `#[no_mangle]` و`#[export_name]` و`#[link_section]` بلا `unsafe` | إلزام `#[unsafe(no_mangle)]`، `#[unsafe(export_name = "...")]`، و`#[unsafe(link_section = "...")]` | منع تصادم رموز الرابط (`ODR`/Symbol Collision) وأخطاء أقسام ELF/Mach-O الصامتة |
+| **`unsafe_op_in_unsafe_fn`** | جسم `unsafe fn` يعمل ككتلة `unsafe` ضمنية (`allow`) | تحذير افتراضي (`warn`، ويفشل تحت `-D warnings`) يطلب حصر كل عملية خطرة داخل `unsafe { ... }` | فصل عقد المستدعي (`# Safety`) عن العمليات الخطرة وتقليص مساحة التدقيق عند الصيانة |
+| **`static_mut_refs` و `&raw`** | إنشاء `&`/`&mut` لـ `static mut` مسموح مع خطر ترادف صامت | خطأ افتراضي (`deny`)؛ البديل هو `Atomic*`/`Mutex`/`OnceLock`/`LazyLock` أو **`&raw const`** / **`&raw mut`** | منع انتهاك `noalias` العالمي على `static mut` في الخيوط أو الاستدعاء المتكرّر |
+| **`std::env::set_var` / `remove_var`** | دالتان آمنتان رغم سباق البيانات في `environ` على POSIX | أصبحتا **`unsafe fn`** صراحةً | منع سباق البيانات (`UB`) مع `getenv` في C/FFI أو خيوط Rust الأخرى |
+| **ارتداد النوع `Never` (`!`)** | التعبيرات المتفرّعة غير المقيّدة ترتدّ إلى `()` | ترتدّ إلى **`!`** (النوع غير المسكون `Never`) | كشف الاستدعاءات المعمّمة و`unsafe` (مثل `mem::zeroed` / `Default`) التي كانت تصنّع `()` عرضيًا |
+
+### مخطط حدود التدقيق في Rust 2024 (`unsafe` Audit Surface)
+
+يبيّن المخطط التالي كيف يضيّق Rust 2024 مساحة التدقيق ويُلزم بوسم كل بوابة خطر صراحةً قبل أن يقبل المترجم الشيفرة:
+
+```text
+                Rust 2021 (خطر ضمني)                Rust 2024 (بوابة تدقيق صريحة)
+                ────────────────────                ─────────────────────────────
+FFI Block   :   extern "C" { fn f(); }       ===>   unsafe extern "C" { safe/unsafe fn f(); }
+Linker Attr :   #[no_mangle]                 ===>   #[unsafe(no_mangle)]
+unsafe fn   :   unsafe fn g() { *p; }        ===>   unsafe fn g() { unsafe { *p } }
+static mut  :   &mut GLOBAL (noalias UB!)    ===>   &raw mut GLOBAL (أو Atomic*/Mutex)
+POSIX env   :   env::set_var(...) (آمنة!)    ===>   unsafe { env::set_var(...) }
+```
+
+بفضل هذه البوابات الخمس يصبح كل موضع قد يُنتج UB مرئيًا لمراجعي الأمن ولسمة `#![deny(unsafe_code)]` دون استثناءات خفية.
 
 ## مثال عملي: `unsafe extern "C"` وسمات الرابط `#[unsafe(...)]`
 
-قبل قراءة المثال، تعرّف على التراكيب الأربع الجديدة التي يفرضها **Rust 2024** على حدود الرابط وFFI:
+قبل قراءة المثال الجامع، لاحظ ثلاث لبنات بسيطة في Rust 2024:
+- **`#[unsafe(no_mangle)]` و `#[unsafe(export_name = "...")]`:** تُصدّران الدالة باسم رمز محدد وتُوسمان بـ `unsafe(...)` لأن تصادم الأسماء في الرابط يسبّب UB.
+- **`unsafe extern "C" { ... }` مع `safe fn` و `#[link_name = "..."]`:** تُغلَّف الكتلة كاملة بـ `unsafe`، ثم نُعلّم الدوال الكلّية الخالية من الشروط المسبقة بـ `safe fn` (تُستدعى بلا `unsafe`) بينما تبقى المشروطة `unsafe fn`.
+- **حرفيات نصوص C (`c"rust2024"`):** تُنتج مرجع `&'static CStr` منتهيًا ببايت `\0` وقت الترجمة بصفر تخصيص:
 
-- **`#[unsafe(no_mangle)]` و `#[unsafe(export_name = "...")]`:** تُصدّران الدالة باسم رمز غير مشوّه أو اسم مخصّص؛ ولأن تصادم الأسماء يسبّب UB وقت الربط، يُشترط وسمهما بـ `unsafe(...)`.
-- **`unsafe extern "C" { ... }` مع `safe fn` و `#[link_name = "..."]`:** تُغلف الكتلة كاملة بـ `unsafe` لأن خطأ التوقيع الثنائي UB، ثم تُعلَّم الدوال الكلّية الخالية من الشروط المسبقة بـ `safe fn` (فتُستدعى بلا كتلة `unsafe`) بينما تبقى الدوال المشروطة `unsafe fn`؛ وتربط `#[link_name]` اسم الدالة في Rust برمز الرابط الفعلي.
-- **حرفيات نصوص C (`c"rust2024"`):** تُنتج مرجع `&'static CStr` منتهيًا ببايت `\0` وقت الترجمة بصفر تخصيص، وجاهزًا للتمرير عبر `.as_ptr()` إلى دوال C مثل `strlen`.
+```rust
+fn main() {
+    let label = c"rust2024";
+    assert_eq!(label.to_bytes(), b"rust2024");
+}
+```
+
+والآن نجمع التصدير والاستيراد الآمن والمشروط وحرفية `c"..."` في مثال واحد متكامل:
 
 ```rust
 use std::ffi::{c_char, c_int};
@@ -176,33 +213,6 @@ fn main() {
 ```
 
 **لماذا يفشل؟** على أنظمة POSIX يقرأ كل من `getenv` (في مكتبات C وFFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل متزامن؛ فاستدعاء `setenv`/`unsetenv` من خيط بينما يقرأ خيط آخر أو مكتبة C يسبّب **سباق بيانات (Data Race = UB)** وتحطمًا عشوائيًا في الذاكرة.
-
-## مقارنة قواعد `unsafe` و FFI والمتانة: Rust 2021 مقابل Rust 2024
-
-| القاعدة / الميزة | في Rust 2021 | في Rust 2024 | الخطر الأمني الذي تُغلقه |
-| --- | --- | --- | --- |
-| **`unsafe extern "C"` (`safe fn`/`unsafe fn`)** | `extern "C"` بلا `unsafe`؛ وكل دوالها `unsafe` ضمنيًا | الكتلة نفسها `unsafe extern "C"`، مع تمييز صريح بين `safe fn` (كليّة بلا شروط) و`unsafe fn` | توثيق صحة تواقيع ABI عند مصدرها وإخضاعها لـ `#![deny(unsafe_code)]` |
-| **سمات الرابط `#[unsafe(...)]`** | `#[no_mangle]` و`#[export_name]` و`#[link_section]` بلا `unsafe` | إلزام `#[unsafe(no_mangle)]`، `#[unsafe(export_name = "...")]`، و`#[unsafe(link_section = "...")]` | منع تصادم رموز الرابط (`ODR`/Symbol Collision) وأخطاء أقسام ELF/Mach-O الصامتة |
-| **`unsafe_op_in_unsafe_fn`** | جسم `unsafe fn` يعمل ككتلة `unsafe` ضمنية (`allow`) | تحذير افتراضي (`warn`، ويفشل تحت `-D warnings`) يطلب حصر كل عملية خطرة داخل `unsafe { ... }` | فصل عقد المستدعي (`# Safety`) عن العمليات الخطرة وتقليص مساحة التدقيق عند الصيانة |
-| **`static_mut_refs` و `&raw`** | إنشاء `&`/`&mut` لـ `static mut` مسموح مع خطر ترادف صامت | خطأ افتراضي (`deny`)؛ البديل هو `Atomic*`/`Mutex`/`OnceLock`/`LazyLock` أو **`&raw const`** / **`&raw mut`** | منع انتهاك `noalias` العالمي على `static mut` في الخيوط أو الاستدعاء المتكرّر |
-| **`std::env::set_var` / `remove_var`** | دالتان آمنتان رغم سباق البيانات في `environ` على POSIX | أصبحتا **`unsafe fn`** صراحةً | منع سباق البيانات (`UB`) مع `getenv` في C/FFI أو خيوط Rust الأخرى |
-| **ارتداد النوع `Never` (`!`)** | التعبيرات المتفرّعة غير المقيّدة ترتدّ إلى `()` | ترتدّ إلى **`!`** (النوع غير المسكون `Never`) | كشف الاستدعاءات المعمّمة و`unsafe` (مثل `mem::zeroed` / `Default`) التي كانت تصنّع `()` عرضيًا |
-
-### مخطط حدود التدقيق في Rust 2024 (`unsafe` Audit Surface)
-
-يبيّن المخطط التالي كيف يضيّق Rust 2024 مساحة التدقيق ويُلزم بوسم كل بوابة خطر صراحةً قبل أن يقبل المترجم الشيفرة:
-
-```text
-                Rust 2021 (خطر ضمني)                Rust 2024 (بوابة تدقيق صريحة)
-                ────────────────────                ─────────────────────────────
-FFI Block   :   extern "C" { fn f(); }       ===>   unsafe extern "C" { safe/unsafe fn f(); }
-Linker Attr :   #[no_mangle]                 ===>   #[unsafe(no_mangle)]
-unsafe fn   :   unsafe fn g() { *p; }        ===>   unsafe fn g() { unsafe { *p } }
-static mut  :   &mut GLOBAL (noalias UB!)    ===>   &raw mut GLOBAL (أو Atomic*/Mutex)
-POSIX env   :   env::set_var(...) (آمنة!)    ===>   unsafe { env::set_var(...) }
-```
-
-بفضل هذه البوابات الخمس يصبح كل موضع قد يُنتج UB مرئيًا لمراجعي الأمن ولسمة `#![deny(unsafe_code)]` دون استثناءات خفية.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
