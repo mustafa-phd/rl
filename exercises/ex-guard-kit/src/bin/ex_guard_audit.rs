@@ -220,6 +220,9 @@ fn run() -> Result<bool, String> {
                         let kind = match f.kind {
                             VerifierAuditKind::UnsealedVerifierTrait => "unsealed_verifier_trait",
                             VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
+                            VerifierAuditKind::ForbiddenSecretTraitImpl => {
+                                "forbidden_secret_trait_impl"
+                            }
                         };
                         findings.push(JsonFinding {
                             file: display_path,
@@ -336,6 +339,7 @@ fn audit_snippet_verifier(raw_src: &str) -> Vec<JsonFinding<'static>> {
             let kind = match f.kind {
                 VerifierAuditKind::UnsealedVerifierTrait => "unsealed_verifier_trait",
                 VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
+                VerifierAuditKind::ForbiddenSecretTraitImpl => "forbidden_secret_trait_impl",
             };
             JsonFinding {
                 file: "<stdin>",
@@ -587,6 +591,9 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                         let kind = match f.kind {
                             VerifierAuditKind::UnsealedVerifierTrait => "unsealed_verifier_trait",
                             VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
+                            VerifierAuditKind::ForbiddenSecretTraitImpl => {
+                                "forbidden_secret_trait_impl"
+                            }
                         };
                         findings.push(JsonFinding {
                             file: id,
