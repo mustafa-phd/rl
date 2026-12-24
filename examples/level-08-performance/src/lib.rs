@@ -89,6 +89,66 @@ impl<K> SpanSink<K> for SpanTape<K> {
     }
 }
 
+/// محوّل صفري الكلفة يبني رمزًا مستعارًا `T` من مدخل الشريط `(input, kind, pos, len)` دون إرسال ديناميكي.
+pub(crate) trait SliceTokenBuilder<'a, K, T> {
+    fn build(&mut self, input: &'a [u8], kind: K, pos: usize, len: usize) -> T;
+}
+
+impl<'a, K, T, F> SliceTokenBuilder<'a, K, T> for F
+where
+    F: FnMut(&'a [u8], K, usize, usize) -> T,
+{
+    #[inline(always)]
+    fn build(&mut self, input: &'a [u8], kind: K, pos: usize, len: usize) -> T {
+        self(input, kind, pos, len)
+    }
+}
+
+/// مصرف عام صفري الكلفة يبني متجه رموز مستعارة `Vec<T>` في تمريرة واحدة دون شريط إزاحات وسيط
+/// ودون إرسال ديناميكي (`dyn SpanSink`)، مع الحفاظ على التضمين الأحادي داخل حلقات `#[target_feature]`.
+pub(crate) struct SliceTapeSink<'a, K, T, F> {
+    input: &'a [u8],
+    tape: Vec<T>,
+    build: F,
+    _kind: std::marker::PhantomData<K>,
+}
+
+impl<'a, K, T, F> SliceTapeSink<'a, K, T, F>
+where
+    F: SliceTokenBuilder<'a, K, T>,
+{
+    #[inline]
+    pub(crate) fn with_capacity(input: &'a [u8], capacity: usize, build: F) -> Self {
+        Self {
+            input,
+            tape: Vec::with_capacity(capacity),
+            build,
+            _kind: std::marker::PhantomData,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn into_tape(self) -> Vec<T> {
+        self.tape
+    }
+}
+
+impl<'a, K, T, F> SpanSink<K> for SliceTapeSink<'a, K, T, F>
+where
+    F: SliceTokenBuilder<'a, K, T>,
+{
+    #[inline(always)]
+    fn clear(&mut self) {
+        self.tape.clear();
+    }
+
+    #[inline(always)]
+    fn push_span(&mut self, kind: K, pos: usize, len: usize) {
+        let token = self.build.build(self.input, kind, pos, len);
+        self.tape.push(token);
+    }
+}
+
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -364,39 +424,6 @@ fn add_i32x8_avx2(_token: simd_ops::Avx2Token, a: [i32; 8], b: [i32; 8]) -> [i32
     out
 }
 
-/// اختزال 4 متجهات مقارنة NEON (كل منها 16 بايت `0xFF`/`0x00`) إلى قناع `u64` واحد (64 بت).
-///
-/// لأن ARM64 NEON لا يملك تعليمة `movemask` مباشرة مثل `x86_64` (`_mm256_movemask_epi8`)،
-/// نضرب كل مسار بوزنه البتّي `[1, 2, 4, 8, 16, 32, 64, 128]` عبر `vandq_u8` ثم نجمع الأزواج
-/// ثلاث مرات بـ `vpaddq_u8` لتجميع الـ 64 بتًا داخل أدنى كلمة `u64`.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[inline]
-pub(crate) fn neon_movemask_64(
-    p0: std::arch::aarch64::uint8x16_t,
-    p1: std::arch::aarch64::uint8x16_t,
-    p2: std::arch::aarch64::uint8x16_t,
-    p3: std::arch::aarch64::uint8x16_t,
-) -> u64 {
-    use std::arch::aarch64::*;
-
-    const BIT_WEIGHTS: [u8; 16] = [
-        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40,
-        0x80,
-    ];
-    let bit_mask = simd_ops::load_u8x16(&BIT_WEIGHTS);
-    let t0 = vandq_u8(p0, bit_mask);
-    let t1 = vandq_u8(p1, bit_mask);
-    let t2 = vandq_u8(p2, bit_mask);
-    let t3 = vandq_u8(p3, bit_mask);
-
-    let sum0 = vpaddq_u8(t0, t1);
-    let sum1 = vpaddq_u8(t2, t3);
-    let sum0 = vpaddq_u8(sum0, sum1);
-    let sum0 = vpaddq_u8(sum0, sum0);
-    vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0)
-}
-
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 fn add_i32x8_neon(_token: simd_ops::NeonToken, a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
@@ -416,17 +443,12 @@ fn add_i32x8_neon(_token: simd_ops::NeonToken, a: [i32; 8], b: [i32; 8]) -> [i32
 /// ملاحظة: فحص الميزة هنا لكل متجه منفرد هو مثال نحوي مبسّط فقط؛ في حلقات الإنتاج
 /// يجب رفع فحص الميزة (`Dispatch Hoisting`) خارج الحلقة فوق الشريحة الكاملة (انظر [`add_slices_i32_simd`]).
 pub fn add_i32x8(a: [i32; 8], b: [i32; 8]) -> [i32; 8] {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(token) = simd_ops::Avx2Token::summon() {
-        // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
-        return unsafe { add_i32x8_avx2(token, a, b) };
-    }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(token) = simd_ops::NeonToken::summon() {
-        // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-        return unsafe { add_i32x8_neon(token, a, b) };
-    }
-    core::array::from_fn(|i| a[i].wrapping_add(b[i]))
+    simd_ops::dispatch_simd!(
+        avx2: add_i32x8_avx2,
+        neon: add_i32x8_neon,
+        fallback: core::array::from_fn(|i| a[i].wrapping_add(b[i])),
+        args: (a, b)
+    )
 }
 
 /// جمع شريحتَي `i32` قياسيًا (`wrapping_add`) كخط أساس ومسار احتياطي لجميع المعماريات.
@@ -488,30 +510,12 @@ pub fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
     let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
 
-    #[cfg(target_arch = "x86_64")]
-    {
-        if let Some(token) = simd_ops::Avx2Token::summon() {
-            // SAFETY: `token: Avx2Token` يثبت التحقق مرة واحدة وقت التشغيل من دعم `avx2` قبل دخول الحلقة.
-            unsafe { add_slices_i32_avx2(token, a, b, out) };
-            return;
-        }
-        add_slices_i32_scalar(a, b, out);
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    {
-        if let Some(token) = simd_ops::NeonToken::summon() {
-            // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon` (إلزامي على AArch64).
-            unsafe { add_slices_i32_neon(token, a, b, out) };
-            return;
-        }
-        add_slices_i32_scalar(a, b, out);
-    }
-
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        add_slices_i32_scalar(a, b, out);
-    }
+    simd_ops::dispatch_simd!(
+        avx2: add_slices_i32_avx2,
+        neon: add_slices_i32_neon,
+        fallback: add_slices_i32_scalar(a, b, out),
+        args: (a, b, out)
+    );
 }
 
 /// حساب فهرس مجموعة الكاش (`Cache Set Index`) لإزاحة بايتية معطاة في كاش مقسّم إلى `num_sets` مجموعة
@@ -537,6 +541,9 @@ pub fn cache_set_index(byte_offset: usize, line_bytes: usize, num_sets: usize) -
 }
 
 /// حساب عدد مجموعات الكاش الفريدة التي يمسّها نمط وصول متكرر بخطوة `stride_bytes` لعدد `steps` خطوة.
+///
+/// يستخدم مجموعة بتّية على المكدس (`[u64; 64]` = 4,096 مجموعة، بصفر تخصيصات على الكومة)
+/// لجميع أحجام كاش L1/L2 الشائعة (`num_sets <= 4096`)، ولا يلجأ إلى `Vec<u64>` إلا عند `num_sets > 4096`.
 pub fn count_unique_cache_sets(
     base_offset: usize,
     stride_bytes: usize,
@@ -553,17 +560,57 @@ pub fn count_unique_cache_sets(
         "num_sets must be a power of two"
     );
 
-    let mut seen = vec![false; num_sets];
-    let mut unique = 0usize;
-    for step in 0..steps {
-        let offset = base_offset.wrapping_add(step.wrapping_mul(stride_bytes));
-        let set = cache_set_index(offset, line_bytes, num_sets);
-        if !seen[set] {
-            seen[set] = true;
-            unique += 1;
-        }
+    if steps == 0 {
+        return 0;
     }
-    unique
+
+    const STACK_WORDS: usize = 64;
+    const STACK_MAX_SETS: usize = STACK_WORDS * 64;
+
+    #[inline(always)]
+    fn mark_and_count(
+        seen: &mut [u64],
+        base_offset: usize,
+        stride_bytes: usize,
+        steps: usize,
+        line_bytes: usize,
+        num_sets: usize,
+    ) -> usize {
+        let mut unique = 0usize;
+        for step in 0..steps {
+            let offset = base_offset.wrapping_add(step.wrapping_mul(stride_bytes));
+            let set = cache_set_index(offset, line_bytes, num_sets);
+            let word = &mut seen[set >> 6];
+            let bit = 1u64 << (set & 63);
+            if (*word & bit) == 0 {
+                *word |= bit;
+                unique += 1;
+            }
+        }
+        unique
+    }
+
+    if num_sets <= STACK_MAX_SETS {
+        let mut stack_seen = [0u64; STACK_WORDS];
+        mark_and_count(
+            &mut stack_seen,
+            base_offset,
+            stride_bytes,
+            steps,
+            line_bytes,
+            num_sets,
+        )
+    } else {
+        let mut heap_seen = vec![0u64; num_sets.div_ceil(64)];
+        mark_and_count(
+            &mut heap_seen,
+            base_offset,
+            stride_bytes,
+            steps,
+            line_bytes,
+            num_sets,
+        )
+    }
 }
 
 /// جمع عناصر من شريحة `u64` بخطوة ثابتة `stride_elems` لقياس أثر تصادم مجموعات الكاش
@@ -774,6 +821,70 @@ mod tests {
         let s_coprime = strided_sum_u64(&buf, 520, 64);
         assert!(s_pow2 > 0);
         assert!(s_coprime > 0);
+    }
+
+    #[test]
+    fn count_unique_cache_sets_stack_and_heap_bitsets_match_oracle() {
+        use std::collections::HashSet;
+
+        fn oracle(
+            base_offset: usize,
+            stride_bytes: usize,
+            steps: usize,
+            line_bytes: usize,
+            num_sets: usize,
+        ) -> usize {
+            let mut seen = HashSet::new();
+            for step in 0..steps {
+                let offset = base_offset.wrapping_add(step.wrapping_mul(stride_bytes));
+                seen.insert(cache_set_index(offset, line_bytes, num_sets));
+            }
+            seen.len()
+        }
+
+        let line_bytes = 64;
+        // 64، 512، 4096 عبر مجموعة البتات المكدسة `[u64; 64]`، و 8192 عبر المسار الاحتياطي `Vec<u64>`
+        for num_sets in [64usize, 512, 4096, 8192] {
+            let full_way_stride = num_sets * line_bytes;
+            // 1) صفر خطوات
+            assert_eq!(
+                count_unique_cache_sets(0, line_bytes, 0, line_bytes, num_sets),
+                0
+            );
+            // 2) تصادم تام على مجموعة واحدة (خطوة = num_sets * line_bytes)
+            assert_eq!(
+                count_unique_cache_sets(128, full_way_stride, num_sets, line_bytes, num_sets),
+                1
+            );
+            // 3) خطوة أولية نسبيًا تغطي جميع المجموعات بالتساوي (بما فيها المجموعة الأخيرة `num_sets - 1`)
+            assert_eq!(
+                count_unique_cache_sets(
+                    64,
+                    full_way_stride + line_bytes,
+                    num_sets,
+                    line_bytes,
+                    num_sets
+                ),
+                num_sets
+            );
+            // 4) خطوة زوجية تغطي نصف المجموعات بالضبط
+            assert_eq!(
+                count_unique_cache_sets(0, line_bytes * 2, num_sets, line_bytes, num_sets),
+                num_sets / 2
+            );
+            // 5) مطابقة المرجع على خطوات وإزاحات جزئية متنوعة
+            for (base, stride, steps) in [
+                (0, 64 * 3, 17),
+                (192, 64 * 65, 250),
+                (4096, 64 * 129, num_sets + 13),
+            ] {
+                assert_eq!(
+                    count_unique_cache_sets(base, stride, steps, line_bytes, num_sets),
+                    oracle(base, stride, steps, line_bytes, num_sets),
+                    "mismatch for num_sets={num_sets}, base={base}, stride={stride}, steps={steps}"
+                );
+            }
+        }
     }
 
     #[test]

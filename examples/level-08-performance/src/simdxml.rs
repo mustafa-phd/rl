@@ -13,7 +13,7 @@
 //! - **إرجاع `Err` صريح للبنى غير المغلقة:** بينما تكتمل المرحلة 1 بزمن خطي `O(n)` دون `panic!`،
 //!   يجب على المرحلة 2 إرجاع `Err` صريح عند وجود نصوص مقتبسة أو وسوم أو مقاطع `CDATA` أو تعليقات غير مغلقة/مبتورة.
 //! - **دعم المعماريات (`aarch64`):** يوفّر `simdxml.rs` مسار **ARM64 NEON** أصليًا بكتل 64 بايت
-//!   (`vqtbl1q_u8` و `vtstq_u8` و `vceqq_u8` و [`crate::neon_movemask_64`]) على `Apple Silicon`
+//!   (`vqtbl1q_u8` و `vtstq_u8` و `vceqq_u8` و `simd_ops::neon_movemask_64`) على `Apple Silicon`
 //!   و `AWS Graviton` بتطابق كامل مع مسار `AVX2` والمسار المحمول الآمن (`scan_xml_simd_portable`).
 
 use crate::scanner::{eq_mask_u64, prefix_xor_u64};
@@ -31,6 +31,20 @@ pub enum XmlTokenKind {
     CData,
     /// تعليق XML (مثل `<!--...-->`) — يحمل المحتوى الداخلي بين `<!--` و `-->`.
     Comment,
+}
+
+impl XmlTokenKind {
+    /// إزاحة الترويسة بالبايت لكل نوع رمز XML (`Text` = 0، `<` = 1، `</` = 2، `<!--` = 4، `<![CDATA[` = 9).
+    #[inline]
+    pub const fn header_offset(self) -> usize {
+        match self {
+            Self::Text => 0,
+            Self::StartTag => 1,
+            Self::EndTag => 2,
+            Self::Comment => 4,
+            Self::CData => 9,
+        }
+    }
 }
 
 /// رمز واحد في الشريط المسطّح يحمل شريحة صفرية النسخ `&'a [u8]` تشير مباشرةً إلى المدخل الأصلي.
@@ -55,14 +69,7 @@ impl XmlTokenSpan {
     /// مع فحص الفيضان والحدود، وإرجاع `None` بدل `panic!` عند تمرير مخزن مبتور أو غير مطابق.
     #[inline]
     pub fn slice<'a>(&self, input: &'a [u8]) -> Option<&'a [u8]> {
-        let header_offset = match self.kind {
-            XmlTokenKind::Text => 0,
-            XmlTokenKind::StartTag => 1,
-            XmlTokenKind::EndTag => 2,
-            XmlTokenKind::Comment => 4,
-            XmlTokenKind::CData => 9,
-        };
-        self.checked_slice_with_offset(input, header_offset)
+        self.checked_slice_with_offset(input, self.kind.header_offset())
     }
 
     /// تحويل مدخل الإزاحة إلى [`XmlToken`] يحمل الشريحة المستعارة من `input`، أو `None` عند تجاوز الحدود.
@@ -76,49 +83,33 @@ impl XmlTokenSpan {
     }
 }
 
-/// مصرف مباشر يبني [`XmlTape`] من شرائح مستعارة `&'a [u8]` في تمريرة واحدة دون شريط إزاحات وسيط.
-struct XmlTapeSink<'a> {
+/// بناء مصرف [`crate::SliceTapeSink`] يجمع رموز [`XmlToken`] في تمريرة واحدة دون شريط إزاحات وسيط.
+#[inline]
+fn xml_tape_sink<'a>(
     input: &'a [u8],
-    tape: XmlTape<'a>,
-}
-
-impl<'a> XmlTapeSink<'a> {
-    #[inline]
-    fn for_input(input: &'a [u8]) -> Self {
-        let cap = if input.is_empty() {
-            0
-        } else {
-            (input.len() / 8).max(4)
-        };
-        Self {
-            input,
-            tape: XmlTape::with_capacity(cap),
-        }
-    }
-}
-
-impl crate::SpanSink<XmlTokenKind> for XmlTapeSink<'_> {
-    #[inline(always)]
-    fn clear(&mut self) {
-        self.tape.clear();
-    }
-
-    #[inline(always)]
-    fn push_span(&mut self, kind: XmlTokenKind, pos: usize, len: usize) {
-        let header_offset = match kind {
-            XmlTokenKind::Text => 0,
-            XmlTokenKind::StartTag => 1,
-            XmlTokenKind::EndTag => 2,
-            XmlTokenKind::Comment => 4,
-            XmlTokenKind::CData => 9,
-        };
-        let start = pos + header_offset;
-        self.tape.push(XmlToken {
-            kind,
-            pos,
-            slice: &self.input[start..start + len],
-        });
-    }
+) -> crate::SliceTapeSink<
+    'a,
+    XmlTokenKind,
+    XmlToken<'a>,
+    impl crate::SliceTokenBuilder<'a, XmlTokenKind, XmlToken<'a>>,
+> {
+    let cap = if input.is_empty() {
+        0
+    } else {
+        (input.len() / 8).max(4)
+    };
+    crate::SliceTapeSink::with_capacity(
+        input,
+        cap,
+        |buf: &'a [u8], kind: XmlTokenKind, pos: usize, len: usize| {
+            let start = pos + kind.header_offset();
+            XmlToken {
+                kind,
+                pos,
+                slice: &buf[start..start + len],
+            }
+        },
+    )
 }
 
 #[inline]
@@ -209,9 +200,9 @@ pub fn scan_xml_naive_into(input: &[u8], out: &mut XmlSpanTape) {
 
 /// خط الأساس الساذج: مسح XML بايتًا تلو الآخر مع تفرعات شرطية (المرجع الحتمي `Scalar Oracle`).
 pub fn scan_xml_naive(input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_naive_sink(input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 /// أقنعة المحارف الهيكلية الـ 11 لـ XML في كتلة 64 بايت (`< > / ! ? [ ] = " ' -`).
@@ -659,9 +650,9 @@ pub fn scan_xml_simd_portable_into(input: &[u8], out: &mut XmlSpanTape) {
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
 pub fn scan_xml_simd_portable(input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_simd_portable_sink(input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 // جدول Nibble مشترك (16 بايت) لتصنيف الرموز الـ 11 (< > / ! ? [ ] = " ' -) دون أي إيجابيات كاذبة:
@@ -720,44 +711,20 @@ fn scan_xml_simd_avx2_with_sink<S, F>(
 
     #[target_feature(enable = "avx2")]
     #[inline]
-    fn eq_mask_64(v0: __m256i, v1: __m256i, target: __m256i) -> u64 {
-        let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, target)) as u32 as u64;
-        let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, target)) as u32 as u64;
-        m0 | (m1 << 32)
-    }
-
-    #[target_feature(enable = "avx2")]
-    #[inline]
     fn classify_64(chunk: &[u8; 64], t: &Avx2Tables) -> XmlBlockMasks {
         let (v0, v1) = crate::simd_ops::load_u8x64(chunk);
-
-        let lo0 = _mm256_shuffle_epi8(t.lo_tbl, _mm256_and_si256(v0, t.mask_0f));
-        let hi0 = _mm256_shuffle_epi8(
-            t.hi_tbl,
-            _mm256_and_si256(_mm256_srli_epi16(v0, 4), t.mask_0f),
-        );
-        let non_s0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), t.zero))
-            as u32 as u64;
-
-        let lo1 = _mm256_shuffle_epi8(t.lo_tbl, _mm256_and_si256(v1, t.mask_0f));
-        let hi1 = _mm256_shuffle_epi8(
-            t.hi_tbl,
-            _mm256_and_si256(_mm256_srli_epi16(v1, 4), t.mask_0f),
-        );
-        let non_s1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), t.zero))
-            as u32 as u64;
-
-        let structural = !(non_s0 | (non_s1 << 32));
+        let structural =
+            crate::simd_ops::nibble_lut_mask_64(v0, v1, t.lo_tbl, t.hi_tbl, t.mask_0f, t.zero);
         if structural == 0 {
             return XmlBlockMasks::default();
         }
         XmlBlockMasks {
-            lt: eq_mask_64(v0, v1, t.v_lt),
-            gt: eq_mask_64(v0, v1, t.v_gt),
-            rbracket: eq_mask_64(v0, v1, t.v_rbracket),
-            dquote: eq_mask_64(v0, v1, t.v_dquote),
-            squote: eq_mask_64(v0, v1, t.v_squote),
-            dash: eq_mask_64(v0, v1, t.v_dash),
+            lt: crate::simd_ops::eq_mask_64(v0, v1, t.v_lt),
+            gt: crate::simd_ops::eq_mask_64(v0, v1, t.v_gt),
+            rbracket: crate::simd_ops::eq_mask_64(v0, v1, t.v_rbracket),
+            dquote: crate::simd_ops::eq_mask_64(v0, v1, t.v_dquote),
+            squote: crate::simd_ops::eq_mask_64(v0, v1, t.v_squote),
+            dash: crate::simd_ops::eq_mask_64(v0, v1, t.v_dash),
             structural,
         }
     }
@@ -794,22 +761,22 @@ fn scan_xml_simd_avx2_pclmul_sink<S: crate::SpanSink<XmlTokenKind>>(
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 fn scan_xml_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_simd_avx2_sink(token, input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,pclmulqdq")]
 fn scan_xml_simd_avx2_pclmul(token: crate::simd_ops::Avx2PclmulToken, input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_simd_avx2_pclmul_sink(token, input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 /// الحلقة المشتركة للمرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)** مع تخصص ثابت لدالة `prefix_xor`:
 /// جدول Nibble (`vqtbl1q_u8` + `vshrq_n_u8::<4>` + `vtstq_u8`) لتصنيف المحارف الهيكلية الـ 11 معًا
-/// (`< > / ! ? [ ] = " ' -`) + `vceqq_u8` و [`crate::neon_movemask_64`] لإنتاج الأقنعة الفردية.
+/// (`< > / ! ? [ ] = " ' -`) + `vceqq_u8` و `simd_ops::neon_movemask_64` لإنتاج الأقنعة الفردية.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 #[inline]
@@ -852,53 +819,20 @@ fn scan_xml_simd_neon_with_sink<S, F>(
 
     #[target_feature(enable = "neon")]
     #[inline]
-    fn eq_mask_64(
-        v0: uint8x16_t,
-        v1: uint8x16_t,
-        v2: uint8x16_t,
-        v3: uint8x16_t,
-        target: uint8x16_t,
-    ) -> u64 {
-        crate::neon_movemask_64(
-            vceqq_u8(v0, target),
-            vceqq_u8(v1, target),
-            vceqq_u8(v2, target),
-            vceqq_u8(v3, target),
-        )
-    }
-
-    #[target_feature(enable = "neon")]
-    #[inline]
     fn classify_64(chunk: &[u8; 64], t: &NeonTables) -> XmlBlockMasks {
         let (v0, v1, v2, v3) = crate::simd_ops::load_u8x64(chunk);
-
-        let s0 = vtstq_u8(
-            vqtbl1q_u8(t.lo_tbl, vandq_u8(v0, t.mask_0f)),
-            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v0)),
-        );
-        let s1 = vtstq_u8(
-            vqtbl1q_u8(t.lo_tbl, vandq_u8(v1, t.mask_0f)),
-            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v1)),
-        );
-        let s2 = vtstq_u8(
-            vqtbl1q_u8(t.lo_tbl, vandq_u8(v2, t.mask_0f)),
-            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v2)),
-        );
-        let s3 = vtstq_u8(
-            vqtbl1q_u8(t.lo_tbl, vandq_u8(v3, t.mask_0f)),
-            vqtbl1q_u8(t.hi_tbl, vshrq_n_u8::<4>(v3)),
-        );
-        let structural = crate::neon_movemask_64(s0, s1, s2, s3);
+        let structural =
+            crate::simd_ops::nibble_lut_mask_64(v0, v1, v2, v3, t.lo_tbl, t.hi_tbl, t.mask_0f);
         if structural == 0 {
             return XmlBlockMasks::default();
         }
         XmlBlockMasks {
-            lt: eq_mask_64(v0, v1, v2, v3, t.v_lt),
-            gt: eq_mask_64(v0, v1, v2, v3, t.v_gt),
-            rbracket: eq_mask_64(v0, v1, v2, v3, t.v_rbracket),
-            dquote: eq_mask_64(v0, v1, v2, v3, t.v_dquote),
-            squote: eq_mask_64(v0, v1, v2, v3, t.v_squote),
-            dash: eq_mask_64(v0, v1, v2, v3, t.v_dash),
+            lt: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_lt),
+            gt: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_gt),
+            rbracket: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_rbracket),
+            dquote: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_dquote),
+            squote: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_squote),
+            dash: crate::simd_ops::eq_mask_64(v0, v1, v2, v3, t.v_dash),
             structural,
         }
     }
@@ -935,48 +869,29 @@ fn scan_xml_simd_neon_pmull_sink<S: crate::SpanSink<XmlTokenKind>>(
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon")]
 fn scan_xml_simd_neon(token: crate::simd_ops::NeonToken, input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_simd_neon_sink(token, input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon,aes")]
 fn scan_xml_simd_neon_pmull(token: crate::simd_ops::NeonPmullToken, input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_simd_neon_pmull_sink(token, input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 #[inline]
 fn scan_xml_simd_sink<S: crate::SpanSink<XmlTokenKind>>(input: &[u8], out: &mut S) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if let Some(token) = crate::simd_ops::Avx2PclmulToken::summon() {
-            // SAFETY: `token: Avx2PclmulToken` يثبت التحقق وقت التشغيل من دعم `avx2` و `pclmulqdq`.
-            unsafe { scan_xml_simd_avx2_pclmul_sink(token, input, out) };
-            return;
-        }
-        if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-            // SAFETY: `token: Avx2Token` يثبت التحقق وقت التشغيل من دعم `avx2`.
-            unsafe { scan_xml_simd_avx2_sink(token, input, out) };
-            return;
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if let Some(token) = crate::simd_ops::NeonPmullToken::summon() {
-            // SAFETY: `token: NeonPmullToken` يثبت التحقق وقت التشغيل من دعم `neon` و `aes` و `pmull`.
-            unsafe { scan_xml_simd_neon_pmull_sink(token, input, out) };
-            return;
-        }
-        if let Some(token) = crate::simd_ops::NeonToken::summon() {
-            // SAFETY: `token: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-            unsafe { scan_xml_simd_neon_sink(token, input, out) };
-            return;
-        }
-    }
-    scan_xml_simd_portable_sink(input, out);
+    crate::simd_ops::dispatch_simd_clmul!(
+        avx2_pclmul: scan_xml_simd_avx2_pclmul_sink,
+        avx2: scan_xml_simd_avx2_sink,
+        neon_pmull: scan_xml_simd_neon_pmull_sink,
+        neon: scan_xml_simd_neon_sink,
+        fallback: scan_xml_simd_portable_sink(input, out),
+        args: (input, out)
+    );
 }
 
 /// ماسح XML فائق السرعة بكتل 64 بايت مع إعادة استخدام شريط إزاحات [`XmlSpanTape`]
@@ -996,11 +911,11 @@ pub fn scan_xml_simd_into(input: &[u8], out: &mut XmlSpanTape) {
 /// - **البنى غير المغلقة:** تكتمل المرحلة 1 بزمن خطي `O(n)` دون `panic!`، لكن يجب على المرحلة 2
 ///   إرجاع `Err` صريح عند وجود نصوص أو وسوم أو تعليقات غير مغلقة.
 /// - **معمارية `aarch64`:** يوجَّه هذا الماسح على `Apple Silicon` / `AWS Graviton` تلقائيًا إلى
-///   مسار `ARM64 NEON` الأصلي (64 بايت عبر `vqtbl1q_u8` و `vtstq_u8` و [`crate::neon_movemask_64`]).
+///   مسار `ARM64 NEON` الأصلي (64 بايت عبر `vqtbl1q_u8` و `vtstq_u8` و `simd_ops::neon_movemask_64`).
 pub fn scan_xml_simd(input: &[u8]) -> XmlTape<'_> {
-    let mut sink = XmlTapeSink::for_input(input);
+    let mut sink = xml_tape_sink(input);
     scan_xml_simd_sink(input, &mut sink);
-    sink.tape
+    sink.into_tape()
 }
 
 /// توليد حمولة XML حتمية تحتوي وسومًا وسمات مقتبَسة و `CDATA` وتعليقات للاختبارات وقياسات `criterion`.
@@ -1034,12 +949,14 @@ mod tests {
 
         #[cfg(target_arch = "x86_64")]
         if let Some(token) = crate::simd_ops::Avx2Token::summon() {
-            // SAFETY: `token: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
-            let avx2 = unsafe { scan_xml_simd_avx2(token, input) };
+            let avx2 = crate::simd_ops::call_with_token!(token, scan_xml_simd_avx2, (input));
             assert_eq!(avx2, naive, "scan_xml_simd_avx2 mismatch on {label}");
             if let Some(pclmul_token) = crate::simd_ops::Avx2PclmulToken::summon() {
-                // SAFETY: `pclmul_token: Avx2PclmulToken` يثبت دعم `avx2` و `pclmulqdq` وقت التشغيل.
-                let avx2_pclmul = unsafe { scan_xml_simd_avx2_pclmul(pclmul_token, input) };
+                let avx2_pclmul = crate::simd_ops::call_with_token!(
+                    pclmul_token,
+                    scan_xml_simd_avx2_pclmul,
+                    (input)
+                );
                 assert_eq!(
                     avx2_pclmul, naive,
                     "scan_xml_simd_avx2_pclmul mismatch on {label}"
@@ -1048,12 +965,14 @@ mod tests {
         }
         #[cfg(target_arch = "aarch64")]
         if let Some(token) = crate::simd_ops::NeonToken::summon() {
-            // SAFETY: `token: NeonToken` يثبت دعم `neon` وقت التشغيل.
-            let neon = unsafe { scan_xml_simd_neon(token, input) };
+            let neon = crate::simd_ops::call_with_token!(token, scan_xml_simd_neon, (input));
             assert_eq!(neon, naive, "scan_xml_simd_neon mismatch on {label}");
             if let Some(pmull_token) = crate::simd_ops::NeonPmullToken::summon() {
-                // SAFETY: `pmull_token: NeonPmullToken` يثبت دعم `neon` و `aes` و `pmull` وقت التشغيل.
-                let neon_pmull = unsafe { scan_xml_simd_neon_pmull(pmull_token, input) };
+                let neon_pmull = crate::simd_ops::call_with_token!(
+                    pmull_token,
+                    scan_xml_simd_neon_pmull,
+                    (input)
+                );
                 assert_eq!(
                     neon_pmull, naive,
                     "scan_xml_simd_neon_pmull mismatch on {label}"
