@@ -16,6 +16,9 @@ pub const ELF64_PHDR_MIN_SIZE: u16 = 56;
 /// الحد الأدنى لحجم مدخل جدول ترويسات المقاطع (`Elf64_Shdr`) في `ELF64`.
 pub const ELF64_SHDR_MIN_SIZE: u16 = 64;
 
+/// بداية نطاق فهارس المقاطع المحجوزة في معيار ELF gABI (`SHN_LORESERVE = 0xFF00`).
+pub const SHN_LORESERVE: u16 = 0xFF00;
+
 /// قيمة `SHN_XINDEX` القياسية (`0xFFFF`) التي تشير إلى ترقيم المقاطع الموسَّع عند `e_shnum == 0`.
 pub const SHN_XINDEX: u16 = 0xFFFF;
 
@@ -78,6 +81,10 @@ impl Elf64Header {
         &self,
         raw: &[u8],
     ) -> Result<ResolvedElf64TableCounts, BinaryParseError> {
+        if self.e_shnum >= SHN_LORESERVE {
+            return Err(BinaryParseError::InvalidSectionCount(self.e_shnum));
+        }
+
         let need_shdr0 = self.e_phnum == PN_XNUM
             || (self.e_shnum == 0 && (self.e_shoff != 0 || self.e_shstrndx == SHN_XINDEX));
         let shdr0 = if need_shdr0 {
@@ -117,7 +124,7 @@ impl Elf64Header {
                     }
                     ext_shstrndx
                 } else if self.e_shstrndx != 0 {
-                    if u64::from(self.e_shstrndx) >= ext_shnum {
+                    if self.e_shstrndx >= SHN_LORESERVE || u64::from(self.e_shstrndx) >= ext_shnum {
                         return Err(BinaryParseError::InvalidSectionStringIndex {
                             shstrndx: self.e_shstrndx,
                             shnum: self.e_shnum,
@@ -138,7 +145,9 @@ impl Elf64Header {
                 (0, 0)
             }
         } else {
-            if self.e_shstrndx != 0 && self.e_shstrndx >= self.e_shnum {
+            if self.e_shstrndx != 0
+                && (self.e_shstrndx >= SHN_LORESERVE || self.e_shstrndx >= self.e_shnum)
+            {
                 return Err(BinaryParseError::InvalidSectionStringIndex {
                     shstrndx: self.e_shstrndx,
                     shnum: self.e_shnum,
@@ -702,6 +711,55 @@ mod tests {
                 parse_elf64_header(&pn_trunc_shdr0),
                 Err(BinaryParseError::OutOfBounds)
             );
+        }
+    }
+
+    #[test]
+    fn elf64_rejects_reserved_shnum_and_direct_shstrndx_at_or_above_shn_loreserve() {
+        for is_le in [true, false] {
+            let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
+                let b = if is_le {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                };
+                buf[off..off + 2].copy_from_slice(&b);
+            };
+
+            // 1) e_shnum >= SHN_LORESERVE (0xFF00, 0xFFF1, 0xFFFF) يُرفض بـ InvalidSectionCount
+            for reserved_shnum in [SHN_LORESERVE, 0xFFF1u16, 0xFFFFu16] {
+                let mut elf = build_xindex_elf(is_le, 64, 64, 2, 1, 64 + 128);
+                put_u16(&mut elf, 60, reserved_shnum);
+                put_u16(&mut elf, 62, 0);
+                assert_eq!(
+                    parse_elf64_header(&elf),
+                    Err(BinaryParseError::InvalidSectionCount(reserved_shnum))
+                );
+            }
+
+            // 2) e_shnum == 0 مع ext_shnum = 0x1_0000 وفهرس e_shstrndx مباشر محجوز (0xFF00, 0xFFF1, 0xFFFE)
+            //    يُرفض بـ InvalidSectionStringIndex رغم كونه < ext_shnum
+            let large_ext = build_xindex_elf(is_le, 64, 64, 0x1_0000, 0xFF01, 64 + 64);
+            // SHN_XINDEX (0xFFFF) مع sh_link = 0xFF01 < 0x1_0000 ما زال صالحًا
+            let hdr_xindex = parse_elf64_header(&large_ext).unwrap();
+            assert_eq!(
+                hdr_xindex.resolve_table_counts(&large_ext),
+                Ok(ResolvedElf64TableCounts {
+                    phnum: 0,
+                    shnum: 0x1_0000,
+                    shstrndx: 0xFF01,
+                })
+            );
+            for reserved_direct in [SHN_LORESERVE, 0xFFF1u16, 0xFFFEu16] {
+                let bad_direct = mutate_bytes(&large_ext, |buf| put_u16(buf, 62, reserved_direct));
+                assert_eq!(
+                    parse_elf64_header(&bad_direct),
+                    Err(BinaryParseError::InvalidSectionStringIndex {
+                        shstrndx: reserved_direct,
+                        shnum: 0,
+                    })
+                );
+            }
         }
     }
 }

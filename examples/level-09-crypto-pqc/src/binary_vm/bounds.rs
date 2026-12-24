@@ -34,6 +34,8 @@ pub enum BinaryParseError {
     InvalidProgramHeaderSize(u16),
     #[error("invalid ELF64 section header entry size {0} (minimum {ELF64_SHDR_MIN_SIZE})")]
     InvalidSectionHeaderSize(u16),
+    #[error("invalid ELF64 e_shnum {0} (must be < 0xFF00 / SHN_LORESERVE)")]
+    InvalidSectionCount(u16),
     #[error("invalid ELF64 e_shstrndx {shstrndx} ({})", format_shstrndx_reason(*.shnum))]
     InvalidSectionStringIndex { shstrndx: u16, shnum: u16 },
     #[error(
@@ -42,6 +44,28 @@ pub enum BinaryParseError {
     TooManySections(u16),
     #[error("unsupported PE OptionalHeader magic 0x{0:04x} (expected PE32 0x010b or PE32+ 0x020b)")]
     InvalidOptionalHeaderMagic(u16),
+    #[error(
+        "invalid PE alignments: SectionAlignment={section_alignment}, FileAlignment={file_alignment} (both must be non-zero powers of two with FileAlignment <= SectionAlignment)"
+    )]
+    InvalidPeAlignment {
+        section_alignment: u32,
+        file_alignment: u32,
+    },
+    #[error(
+        "invalid PE SizeOfImage {size_of_image} (must be non-zero and a multiple of SectionAlignment {section_alignment})"
+    )]
+    InvalidSizeOfImage {
+        size_of_image: u32,
+        section_alignment: u32,
+    },
+    #[error(
+        "invalid PE SizeOfHeaders {size_of_headers} (must satisfy {min_headers} <= SizeOfHeaders <= {file_len})"
+    )]
+    InvalidSizeOfHeaders {
+        size_of_headers: u32,
+        min_headers: usize,
+        file_len: usize,
+    },
     #[error("ELF64 or PE/COFF table overlaps fixed header region")]
     OverlappingHeaderRegion,
     #[error("binary offset or size arithmetic overflow")]

@@ -1104,6 +1104,13 @@ fn pe_coff_enforces_section_cap_header_overlap_section_bounds_and_pe32_vs_pe32_p
             if opt_size >= 2 && opt_start + 2 <= pe.len() {
                 pe[opt_start..opt_start + 2].copy_from_slice(&opt_magic.to_le_bytes());
             }
+            if usize::from(opt_size) >= 64 && opt_start + 64 <= pe.len() {
+                pe[opt_start + 32..opt_start + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+                pe[opt_start + 36..opt_start + 40].copy_from_slice(&0x200u32.to_le_bytes());
+                pe[opt_start + 56..opt_start + 60].copy_from_slice(&0x1_0000u32.to_le_bytes());
+                let soh = (opt_start + usize::from(opt_size)).min(pe.len()) as u32;
+                pe[opt_start + 60..opt_start + 64].copy_from_slice(&soh.to_le_bytes());
+            }
             pe
         };
 
@@ -1323,6 +1330,10 @@ fn pe_section_headers_parse_40_byte_entries_validate_raw_bounds_and_reject_wx() 
     pe[86..88].copy_from_slice(&2u16.to_le_bytes()); // 2 sections
     pe[100..102].copy_from_slice(&112u16.to_le_bytes());
     pe[104..106].copy_from_slice(&PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+    pe[104 + 32..104 + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    pe[104 + 36..104 + 40].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[104 + 56..104 + 60].copy_from_slice(&0x1_0000u32.to_le_bytes());
+    pe[104 + 60..104 + 64].copy_from_slice(&(data_offset as u32).to_le_bytes());
 
     let write_section = |buf: &mut [u8],
                          idx: usize,

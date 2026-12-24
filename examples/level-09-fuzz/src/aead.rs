@@ -5,6 +5,7 @@ use arbitrary::{Arbitrary, Unstructured};
 use level_09_crypto_pqc::aead;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::num::NonZeroU64;
 
 /// دالة هدف Fuzzing لفك التشفير المصادَق `AES-256-GCM` ([`aead::open_aes_256_gcm`] و[`aead::AeadSealer`])
 /// على مدخلات خام ومهيكَلة عبر `Unstructured` مع التحقق من ثبات جولة التشفير عند أي فك ناجح.
@@ -519,6 +520,35 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             );
         }
     }
+    // تمرين AeadSealer::with_limit مع NonZeroU64 واستدعاءات AeadSealer::seal المتكررة بعد بلوغ max_messages
+    let nonzero_limit =
+        NonZeroU64::new(u64::from((key_bytes[0] % 4) + 1)).expect("1..=4 is always non-zero");
+    let mut limited_sealer = aead::AeadSealer::with_limit(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+        nonzero_limit,
+    );
+    let mut limited_opener = aead::AeadOpener::new(
+        aead::SecretKey::new(key_bytes),
+        aead::SecretKeyBytes::new(static_iv),
+    );
+    for expected_seq in 0..nonzero_limit.get() {
+        let (ct, s) = limited_sealer
+            .seal(aad, plaintext)
+            .expect("AeadSealer::seal below NonZeroU64 limit must succeed");
+        assert_eq!(s, expected_seq);
+        let pt = limited_opener
+            .open(s, aad, &ct)
+            .expect("sealed frame below NonZeroU64 limit must open");
+        assert_eq!(pt.as_slice(), plaintext);
+    }
+    assert!(limited_sealer.needs_rekey());
+    for _ in 0..2 {
+        assert_eq!(
+            limited_sealer.seal(aad, plaintext).unwrap_err(),
+            aead::AeadError::RekeyRequired
+        );
+    }
 }
 
 #[cfg(test)]
@@ -565,6 +595,21 @@ mod tests {
             input.push(11); // plaintext len
             input.extend_from_slice(b"secret-body");
             fuzz_envelope_encryption(&input);
+        }
+    }
+
+    #[test]
+    fn fuzz_aead_roundtrip_mutation_covers_nonzero_sealer_limit_and_exhausted_seal() {
+        for (limit_seed, mut_variant) in [(0u8, 0u8), (1, 1), (2, 2), (3, 3), (0, 4), (1, 5)] {
+            let mut input = vec![limit_seed; 32]; // key_bytes (key_bytes[0] % 4 + 1 -> 1..=4)
+            input.extend_from_slice(&[0x24u8; 12]); // static_iv
+            input.push(mut_variant); // AeadMutation variant
+            input.extend_from_slice(&[0x03, 0x00, 0x05]); // mutation payload bytes
+            input.push(5); // aad len
+            input.extend_from_slice(b"hdr-1");
+            input.push(9); // plaintext len
+            input.extend_from_slice(b"plaintext");
+            fuzz_aead_roundtrip_mutation(&input);
         }
     }
 }

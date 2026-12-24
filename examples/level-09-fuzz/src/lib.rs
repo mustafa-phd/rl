@@ -428,6 +428,10 @@ pub(crate) mod tests {
             pe[86..88].copy_from_slice(&(sections.len() as u16).to_le_bytes());
             pe[100..102].copy_from_slice(&112u16.to_le_bytes());
             pe[104..106].copy_from_slice(&binary_vm::PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
+            pe[136..140].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
+            pe[140..144].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlignment
+            pe[160..164].copy_from_slice(&0x1_0000u32.to_le_bytes()); // SizeOfImage
+            pe[164..168].copy_from_slice(&(section_table_end as u32).to_le_bytes()); // SizeOfHeaders
             for (idx, &(name, vsize, vaddr, raw_size, raw_ptr, chars)) in
                 sections.iter().enumerate()
             {
@@ -481,10 +485,11 @@ pub(crate) mod tests {
         let mut multi_page_soh_pe = build_pe_with_section(
             64,
             0x1000,
-            single_sec_end,
+            0x1800,
             32,
             binary_vm::IMAGE_SCN_MEM_READ | binary_vm::IMAGE_SCN_MEM_EXECUTE,
         );
+        multi_page_soh_pe.resize(0x1800 + 128, 0);
         multi_page_soh_pe[164..168].copy_from_slice(&0x1800u32.to_le_bytes());
         let multi_page_coff = binary_vm::parse_pe_coff_header(&multi_page_soh_pe).unwrap();
         assert_eq!(

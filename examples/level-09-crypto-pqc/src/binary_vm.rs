@@ -17,7 +17,8 @@ pub use bounds::{BinaryParseError, slice_checked_region};
 pub use elf64::{
     ELF64_HEADER_LEN, ELF64_PAGE_SIZE, ELF64_PHDR_MIN_SIZE, ELF64_SHDR_MIN_SIZE, Elf64Header,
     Elf64ProgramHeader, PF_R, PF_W, PF_X, PN_XNUM, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PhdrError,
-    ResolvedElf64TableCounts, SHN_XINDEX, parse_elf64_header, parse_elf64_program_headers,
+    ResolvedElf64TableCounts, SHN_LORESERVE, SHN_XINDEX, parse_elf64_header,
+    parse_elf64_program_headers,
 };
 pub use pe_coff::{
     IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE, PE_COFF_HEADER_LEN,

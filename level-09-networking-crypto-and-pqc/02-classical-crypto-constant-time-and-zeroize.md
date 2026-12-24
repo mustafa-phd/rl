@@ -236,6 +236,7 @@ fn main() {
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (0.11 مع zeroize) و zeroize (1.9 مع derive)]
 use std::marker::PhantomData;
+use std::num::NonZeroU64;
 use aes_gcm::{aead::{AeadInOut, KeyInit}, Aes256Gcm, Nonce};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -270,17 +271,17 @@ impl NonceSequence {
 }
 
 pub mod sealer {
-    use super::{Aes256Gcm, AeadInOut, KeyInit, Nonce, NonceSequence, PhantomData, SecretKey};
+    use super::{Aes256Gcm, AeadInOut, KeyInit, NonZeroU64, Nonce, NonceSequence, PhantomData, SecretKey};
     mod sealed { pub trait Sealed {} }
     pub trait SessionState: sealed::Sealed {}
     pub struct Active(()); pub struct RekeyNeeded(());
     impl sealed::Sealed for Active {} impl SessionState for Active {}
     impl sealed::Sealed for RekeyNeeded {} impl SessionState for RekeyNeeded {}
-    pub struct AeadSealer<S: SessionState = Active> { cipher: Aes256Gcm, nonces: NonceSequence, _state: PhantomData<fn() -> S> }
+    pub struct AeadSealer<S: SessionState = Active> { cipher: Aes256Gcm, nonces: NonceSequence, max_messages: NonZeroU64, _state: PhantomData<fn() -> S> }
     pub enum SealerStep { Active(AeadSealer<Active>), RekeyNeeded(AeadSealer<RekeyNeeded>) }
     impl AeadSealer<Active> {
-        pub fn with_limit(key: SecretKey, static_iv: [u8; 12], max_messages: u64) -> Self {
-            Self { cipher: Aes256Gcm::new((&key.0).into()), nonces: NonceSequence::with_limit(static_iv, max_messages), _state: PhantomData }
+        pub fn with_limit(key: SecretKey, static_iv: [u8; 12], max_messages: NonZeroU64) -> Self {
+            Self { cipher: Aes256Gcm::new((&key.0).into()), nonces: NonceSequence::with_limit(static_iv, max_messages.get()), max_messages, _state: PhantomData }
         }
         pub fn seal_in_place(mut self, aad: &[u8], buf: &mut Vec<u8>) -> Result<(u64, SealerStep), &'static str> {
             let (nonce, seq) = self.nonces.mint_outbound_nonce()?;
@@ -289,12 +290,12 @@ pub mod sealer {
             Ok((seq, step))
         }
         pub fn into_rekey_needed(self) -> AeadSealer<RekeyNeeded> {
-            AeadSealer { cipher: self.cipher, nonces: self.nonces, _state: PhantomData }
+            AeadSealer { cipher: self.cipher, nonces: self.nonces, max_messages: self.max_messages, _state: PhantomData }
         }
     }
     impl<S: SessionState> AeadSealer<S> {
         pub fn rekey(self, new_key: SecretKey, new_iv: [u8; 12]) -> AeadSealer<Active> {
-            let limit = self.nonces.max_messages; drop(self); AeadSealer::with_limit(new_key, new_iv, limit)
+            let limit = self.max_messages; drop(self); AeadSealer::with_limit(new_key, new_iv, limit)
         }
     }
 }

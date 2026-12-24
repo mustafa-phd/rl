@@ -12,6 +12,7 @@ pub use secret_primitives::{
 };
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::NonZeroU64;
 use subtle::{Choice, ConstantTimeEq};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -70,6 +71,8 @@ impl fmt::Debug for SecretKey {
 /// السقف الافتراضي لعدد الرسائل المشفَّرة بمفتاح `AES-256-GCM` واحد قبل وجوب إعادة توليد المفتاح
 /// (`2^23` رسالة وفق RFC 9001 §6.6 للحد من احتمالية تصادم وسم المصادقة وتآكل حدود أمان GCM).
 pub const DEFAULT_MAX_MESSAGES: u64 = 1 << 23;
+
+const DEFAULT_MAX_MESSAGES_NONZERO: NonZeroU64 = NonZeroU64::new(DEFAULT_MAX_MESSAGES).unwrap();
 
 /// أخطاء التشفير وفك التشفير المصادَق (AEAD).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -215,14 +218,14 @@ pub fn derive_directional_channels(
     master_key: SecretKey,
     role: PeerRole,
 ) -> Result<(AeadSealer<Active>, AeadOpener), AeadError> {
-    derive_directional_channels_with_limit(master_key, role, DEFAULT_MAX_MESSAGES)
+    derive_directional_channels_with_limit(master_key, role, DEFAULT_MAX_MESSAGES_NONZERO)
 }
 
-/// يشتق زوج قنوات اتجاهية مستقلة `(AeadSealer<Active>, AeadOpener)` مع سقف رسائل مخصّص (`max_messages`).
+/// يشتق زوج قنوات اتجاهية مستقلة `(AeadSealer<Active>, AeadOpener)` مع سقف رسائل غير صفري مخصّص (`max_messages`).
 pub fn derive_directional_channels_with_limit(
     master_key: SecretKey,
     role: PeerRole,
-    max_messages: u64,
+    max_messages: NonZeroU64,
 ) -> Result<(AeadSealer<Active>, AeadOpener), AeadError> {
     let prk = Prk::extract(DIRECTIONAL_HKDF_SALT, &[master_key.as_bytes()])
         .map_err(|_| AeadError::KeyDerivationFailed)?;
@@ -365,12 +368,13 @@ impl SealerStep {
 /// # منع استدعاء `seal_in_place` على قناة في حالة `RekeyNeeded` وقت الترجمة (`E0599`)
 ///
 /// ```compile_fail,E0599
+/// use std::num::NonZeroU64;
 /// use level_09_crypto_pqc::aead::{AeadSealer, SealerStep, SecretKey, SecretKeyBytes};
 ///
 /// let sealer = AeadSealer::with_limit(
 ///     SecretKey::new([0x42u8; 32]),
 ///     SecretKeyBytes::new([0x01u8; 12]),
-///     1,
+///     NonZeroU64::new(1).unwrap(),
 /// );
 /// let mut buf = b"msg-1".to_vec();
 /// let (_seq, step) = sealer.seal_in_place(b"aad", &mut buf).unwrap();
@@ -383,16 +387,30 @@ impl SealerStep {
 /// # منع استدعاء `seal` على قناة في حالة `RekeyNeeded` وقت الترجمة (`E0599`)
 ///
 /// ```compile_fail,E0599
+/// use std::num::NonZeroU64;
 /// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey, SecretKeyBytes};
 ///
 /// let sealer = AeadSealer::with_limit(
 ///     SecretKey::new([0x42u8; 32]),
 ///     SecretKeyBytes::new([0x01u8; 12]),
-///     1,
+///     NonZeroU64::new(1).unwrap(),
 /// );
 /// let mut locked = sealer.into_rekey_needed();
 /// // ❌ خطأ ترجمة E0599: AeadSealer<RekeyNeeded> لا يملك دالة seal قبل استدعاء rekey()
 /// let _ = locked.seal(b"aad", b"plaintext");
+/// ```
+///
+/// # منع تمرير سقف صفري (`0`) إلى `AeadSealer::with_limit` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey, SecretKeyBytes};
+///
+/// // ❌ خطأ ترجمة E0308: with_limit يتطلب NonZeroU64 ولا يقبل u64 خامًا (مثل 0)
+/// let _ = AeadSealer::with_limit(
+///     SecretKey::new([0x42u8; 32]),
+///     SecretKeyBytes::new([0x01u8; 12]),
+///     0u64,
+/// );
 /// ```
 ///
 /// # منع استدعاء `open` على قناة الختم `AeadSealer` وقت الترجمة (`E0599`)
@@ -407,6 +425,7 @@ impl SealerStep {
 pub struct AeadSealer<S: SessionState = Active> {
     cipher: Aes256Gcm,
     nonces: NonceSequence,
+    max_messages: NonZeroU64,
     _state: PhantomData<fn() -> S>,
 }
 
@@ -425,16 +444,21 @@ impl AeadSealer<Active> {
     /// ينشئ قناة ختم `AES-256-GCM` نشطة بامتلاك [`SecretKey`] و[`SecretKeyBytes<12>`]
     /// مع عدّاد يبدأ من `0` وسقف إعادة التوليد الافتراضي [`DEFAULT_MAX_MESSAGES`] (`1 << 23`).
     pub fn new(key: SecretKey, static_iv: SecretKeyBytes<12>) -> Self {
-        Self::with_limit(key, static_iv, DEFAULT_MAX_MESSAGES)
+        Self::with_limit(key, static_iv, DEFAULT_MAX_MESSAGES_NONZERO)
     }
 
     /// ينشئ قناة ختم `AES-256-GCM` نشطة بامتلاك [`SecretKey`] و[`SecretKeyBytes<12>`]
-    /// وسقف رسائل مخصّص (`max_messages`).
-    pub fn with_limit(key: SecretKey, static_iv: SecretKeyBytes<12>, max_messages: u64) -> Self {
+    /// وسقف رسائل غير صفري مخصّص (`max_messages: NonZeroU64`).
+    pub fn with_limit(
+        key: SecretKey,
+        static_iv: SecretKeyBytes<12>,
+        max_messages: NonZeroU64,
+    ) -> Self {
         let cipher = Aes256Gcm::new(key.as_bytes().into());
         Self {
             cipher,
-            nonces: NonceSequence::with_limit(static_iv, max_messages),
+            nonces: NonceSequence::with_limit(static_iv, max_messages.get()),
+            max_messages,
             _state: PhantomData,
         }
     }
@@ -446,6 +470,7 @@ impl AeadSealer<Active> {
         Self {
             cipher,
             nonces: NonceSequence::starting_at(static_iv, start_seq),
+            max_messages: DEFAULT_MAX_MESSAGES_NONZERO,
             _state: PhantomData,
         }
     }
@@ -483,14 +508,22 @@ impl AeadSealer<Active> {
         Ok((seq, step))
     }
 
-    /// غلاف مريح يخصّص `Vec<u8>` ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_in_place`)،
-    /// ويعيد `(ciphertext, seq)`. لمسارات الأداء الحرجة والانتقال الأفيني الإلزامي إلى [`RekeyNeeded`]
-    /// استخدم [`Self::seal_in_place`].
+    /// غلاف مريح يتحقق من حدود إعادة التوليد وفيضان العداد قبل أي تخصيص، ثم يغلّف المخزن الوسيط
+    /// بـ [`Zeroizing`] ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_in_place`) ويعيد `(ciphertext, seq)`.
+    /// لمسارات الأداء الحرجة والانتقال الأفيني الإلزامي إلى [`RekeyNeeded`] استخدم [`Self::seal_in_place`].
     pub fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<(Vec<u8>, u64), AeadError> {
-        let mut buf = Vec::with_capacity(plaintext.len().saturating_add(AES_GCM_TAG_LEN));
+        if self.needs_rekey() {
+            return Err(AeadError::RekeyRequired);
+        }
+        if self.nonces.next_seq().is_none() {
+            return Err(AeadError::NonceOverflow);
+        }
+        let mut buf = Zeroizing::new(Vec::with_capacity(
+            plaintext.len().saturating_add(AES_GCM_TAG_LEN),
+        ));
         buf.extend_from_slice(plaintext);
-        let seq = self.seal_in_place_raw(aad, &mut buf)?;
-        Ok((buf, seq))
+        let seq = self.seal_in_place_raw(aad, &mut *buf)?;
+        Ok((std::mem::take(&mut *buf), seq))
     }
 
     /// ينقل القناة صراحةً إلى حالة [`RekeyNeeded`] التي تمنع الختم وقت الترجمة حتى استدعاء [`Self::rekey`].
@@ -498,6 +531,7 @@ impl AeadSealer<Active> {
         AeadSealer {
             cipher: self.cipher,
             nonces: self.nonces,
+            max_messages: self.max_messages,
             _state: PhantomData,
         }
     }
@@ -532,17 +566,17 @@ impl<S: SessionState> AeadSealer<S> {
         new_key: SecretKey,
         new_static_iv: SecretKeyBytes<12>,
     ) -> AeadSealer<Active> {
-        let max_messages = self.nonces.max_messages();
+        let max_messages = self.max_messages;
         drop(self);
         AeadSealer::with_limit(new_key, new_static_iv, max_messages)
     }
 
-    /// ينتقل إلى قناة ختم نشطة جديدة بمفتاح `new_key` و`new_static_iv` وسقف رسائل مخصّص جديد (`max_messages`).
+    /// ينتقل إلى قناة ختم نشطة جديدة بمفتاح `new_key` و`new_static_iv` وسقف رسائل غير صفري مخصّص جديد (`max_messages`).
     pub fn rekey_with_limit(
         self,
         new_key: SecretKey,
         new_static_iv: SecretKeyBytes<12>,
-        max_messages: u64,
+        max_messages: NonZeroU64,
     ) -> AeadSealer<Active> {
         drop(self);
         AeadSealer::with_limit(new_key, new_static_iv, max_messages)
@@ -1319,12 +1353,18 @@ mod tests {
     #[test]
     fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() {
         let master = [0x55u8; 32];
-        let (mut init_sealer, mut init_opener) =
-            derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Initiator, 2)
-                .unwrap();
-        let (mut resp_sealer, mut resp_opener) =
-            derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Responder, 2)
-                .unwrap();
+        let (mut init_sealer, mut init_opener) = derive_directional_channels_with_limit(
+            SecretKey::new(master),
+            PeerRole::Initiator,
+            NonZeroU64::new(2).unwrap(),
+        )
+        .unwrap();
+        let (mut resp_sealer, mut resp_opener) = derive_directional_channels_with_limit(
+            SecretKey::new(master),
+            PeerRole::Responder,
+            NonZeroU64::new(2).unwrap(),
+        )
+        .unwrap();
 
         assert_eq!(init_sealer.emitted(), 0);
         assert_eq!(init_sealer.max_messages(), 2);
@@ -1430,7 +1470,7 @@ mod tests {
         let rotated_custom = rotated_sealer.rekey_with_limit(
             SecretKey::new([0x67u8; 32]),
             SecretKeyBytes::new([0x45u8; 12]),
-            10,
+            NonZeroU64::new(10).unwrap(),
         );
         assert_eq!(rotated_custom.max_messages(), 10);
 
@@ -1462,12 +1502,18 @@ mod tests {
     fn affine_seal_in_place_transitions_automatically_to_rekey_needed_and_roundtrips_open_in_place()
     {
         let master = [0x91u8; 32];
-        let (sealer, _init_opener) =
-            derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Initiator, 2)
-                .unwrap();
-        let (_resp_sealer, mut opener) =
-            derive_directional_channels_with_limit(SecretKey::new(master), PeerRole::Responder, 2)
-                .unwrap();
+        let (sealer, _init_opener) = derive_directional_channels_with_limit(
+            SecretKey::new(master),
+            PeerRole::Initiator,
+            NonZeroU64::new(2).unwrap(),
+        )
+        .unwrap();
+        let (_resp_sealer, mut opener) = derive_directional_channels_with_limit(
+            SecretKey::new(master),
+            PeerRole::Responder,
+            NonZeroU64::new(2).unwrap(),
+        )
+        .unwrap();
 
         let mut buf = Vec::with_capacity(64);
         buf.extend_from_slice(b"frame-zero");
