@@ -24,9 +24,9 @@ use axum::{
 };
 use level_06_web_security::access::{Actor, AuthIssuer, Role, TenantScoped};
 use level_06_web_security::auth::{
-    CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key,
-    JwtClaims, JwtError, JwtValidationPolicy, LoginRateLimiter, RateLimitError, SafeJwtHeader,
-    constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
+    AccountPresence, CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+    Hs256Key, JwtClaims, JwtError, JwtValidationPolicy, LoginRateLimiter, RateLimitError,
+    SafeJwtHeader, constant_time_eq, dummy_credential_work, sign_jwt_hs256, validate_jwt_hs256,
 };
 use level_06_web_security::csrf::{
     AllowedOriginSet, CsrfTokenManager, require_json_content_type, verify_fetch_metadata_or_origin,
@@ -199,12 +199,16 @@ async fn login_handler(
 ) -> Result<Json<LoginResponse>, StatusCode> {
     let client_ip = header_str(&headers, "x-client-ip").unwrap_or("203.0.113.1");
     let email = CanonicalEmail::parse(&payload.email).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let account_exists = state.existing_emails.contains(email.as_str());
+    let account_presence = if state.existing_emails.contains(email.as_str()) {
+        AccountPresence::Existing
+    } else {
+        AccountPresence::NonExistent
+    };
 
     {
         let limiter = state.login_limiter.lock().expect("limiter lock");
         limiter
-            .check_login_allowed(client_ip, email.as_str(), account_exists, NOW_UNIX)
+            .check_login_allowed(client_ip, email.as_str(), account_presence, NOW_UNIX)
             .map_err(|err| match err {
                 RateLimitError::IpRateLimited { .. } | RateLimitError::AccountLocked { .. } => {
                     StatusCode::TOO_MANY_REQUESTS
@@ -222,7 +226,7 @@ async fn login_handler(
 
     if !password_ok {
         let mut limiter = state.login_limiter.lock().expect("limiter lock");
-        let _ = limiter.record_login_failure(client_ip, email.as_str(), account_exists, NOW_UNIX);
+        let _ = limiter.record_login_failure(client_ip, email.as_str(), account_presence, NOW_UNIX);
         return Err(StatusCode::UNAUTHORIZED);
     }
 

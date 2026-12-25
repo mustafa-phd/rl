@@ -257,17 +257,22 @@ async fn lesson_6_6_hardened_router_enforces_body_limit_and_timeout_status() {
 
 #[test]
 fn exercise_06_cors_canonical_port_parity() {
-    use level_06_web_security::csrf::{CsrfError, validate_cors_policy};
+    use level_06_web_security::csrf::{
+        CorsCredentialsMode, CsrfError, validate_cors_policy_with_mode,
+    };
     use std::path::Path;
 
     let vectors = [":0443", ":00080", ":+443"];
     for port in vectors {
         let origin = format!("https://app.example.com{port}");
-        for allow_credentials in [false, true] {
+        for credentials_mode in [
+            CorsCredentialsMode::DisallowCredentials,
+            CorsCredentialsMode::AllowCredentials,
+        ] {
             assert_eq!(
-                validate_cors_policy(&origin, allow_credentials),
+                validate_cors_policy_with_mode(&origin, credentials_mode),
                 Err(CsrfError::UntrustedOrigin),
-                "companion crate must reject non-canonical CORS port {origin:?} (allow_credentials={allow_credentials})"
+                "companion crate must reject non-canonical CORS port {origin:?} (credentials_mode={credentials_mode:?})"
             );
         }
     }
@@ -943,7 +948,7 @@ fn lesson_6_2_jpeg_exif_stripper_matches_companion_crate_on_real_jpeg() {
 fn lesson_6_3_csrf_guard_mac_binding_and_cors_delegation_parity() {
     use authority_primitives::CorsCredentialsMode;
     use level_06_web_security::csrf::{
-        CsrfError, CsrfTokenManager, validate_cors_policy, validate_cors_policy_with_mode,
+        CsrfError, CsrfTokenManager, validate_cors_policy_with_mode,
     };
     use secret_primitives::MinLenSecret;
     use std::path::Path;
@@ -996,7 +1001,7 @@ fn lesson_6_3_csrf_guard_mac_binding_and_cors_delegation_parity() {
     );
     assert!(validate_cors_policy_with_mode("*", CorsCredentialsMode::DisallowCredentials).is_ok());
     assert_eq!(
-        validate_cors_policy(" null ", true),
+        validate_cors_policy_with_mode(" null ", CorsCredentialsMode::AllowCredentials),
         Err(CsrfError::UntrustedOrigin)
     );
 

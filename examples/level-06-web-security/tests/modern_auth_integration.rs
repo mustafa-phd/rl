@@ -250,19 +250,37 @@ fn make_verifier() -> (
     verifier
         .register_credential(
             "cred-hw-1",
-            StoredPasskey::try_new(7, hw_key.verifying_key().to_bytes(), 10, false).unwrap(),
+            StoredPasskey::try_new(
+                7,
+                hw_key.verifying_key().to_bytes(),
+                10,
+                PasskeySyncState::DeviceBound,
+            )
+            .unwrap(),
         )
         .unwrap();
     verifier
         .register_credential(
             "cred-synced-1",
-            StoredPasskey::try_new(7, synced_key.verifying_key().to_bytes(), 0, true).unwrap(),
+            StoredPasskey::try_new(
+                7,
+                synced_key.verifying_key().to_bytes(),
+                0,
+                PasskeySyncState::Synced,
+            )
+            .unwrap(),
         )
         .unwrap();
     verifier
         .register_credential(
             "cred-hw-zero",
-            StoredPasskey::try_new(7, hw_zero_key.verifying_key().to_bytes(), 0, false).unwrap(),
+            StoredPasskey::try_new(
+                7,
+                hw_zero_key.verifying_key().to_bytes(),
+                0,
+                PasskeySyncState::DeviceBound,
+            )
+            .unwrap(),
         )
         .unwrap();
     (verifier, rp_hash, hw_key, synced_key, hw_zero_key)
@@ -271,7 +289,9 @@ fn make_verifier() -> (
 #[test]
 fn webauthn_accepts_valid_assertion_and_rejects_challenge_replay() {
     let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
-    verifier.issue_challenge("ch-100", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-100", 7, UserVerificationRequirement::Required)
+        .unwrap();
 
     let signed = sign_assertion(
         &hw_key,
@@ -296,7 +316,13 @@ fn webauthn_accepts_valid_assertion_and_rejects_challenge_replay() {
 #[test]
 fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
     let (mut verifier, _, hw_key, _, _) = make_verifier();
-    let key = StoredPasskey::try_new(7, hw_key.verifying_key().to_bytes(), 0, false).unwrap();
+    let key = StoredPasskey::try_new(
+        7,
+        hw_key.verifying_key().to_bytes(),
+        0,
+        PasskeySyncState::DeviceBound,
+    )
+    .unwrap();
     assert_eq!(key.owner_user_id(), 7);
     assert_eq!(key.public_key(), &hw_key.verifying_key().to_bytes());
     assert_eq!(key.last_sign_count(), 0);
@@ -313,22 +339,24 @@ fn webauthn_rejects_empty_and_duplicate_credentials_and_challenges() {
 
     // رفض مفتاح عام ضعيف الرتبة ([0u8; 32]) أو نقطة غير صالحة على منحنى Ed25519 عند البناء نفسه
     assert_eq!(
-        StoredPasskey::try_new(7, [0u8; 32], 0, false),
+        StoredPasskey::try_new(7, [0u8; 32], 0, PasskeySyncState::DeviceBound),
         Err(WebAuthnError::InvalidPublicKey)
     );
     // 0xED..0xFF: قيمة y >= p غير صالحة كـ compressed Edwards point
     assert_eq!(
-        StoredPasskey::try_new(7, [0xFF; 32], 0, false),
+        StoredPasskey::try_new(7, [0xFF; 32], 0, PasskeySyncState::DeviceBound),
         Err(WebAuthnError::InvalidPublicKey)
     );
 
     assert_eq!(
-        verifier.issue_challenge("", 7, true),
+        verifier.issue_challenge("", 7, UserVerificationRequirement::Required),
         Err(WebAuthnError::EmptyTokenOrParameter)
     );
-    verifier.issue_challenge("ch-dup", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-dup", 7, UserVerificationRequirement::Required)
+        .unwrap();
     assert_eq!(
-        verifier.issue_challenge("ch-dup", 7, true),
+        verifier.issue_challenge("ch-dup", 7, UserVerificationRequirement::Required),
         Err(WebAuthnError::DuplicateChallenge)
     );
 }
@@ -339,7 +367,9 @@ fn webauthn_rejects_forged_signature_swapped_key_and_tampered_payloads() {
     let attacker_key = passkey_signer(0xEE);
 
     // 1. توقيع مزوّر (قلب بت واحد) يرفض بـ InvalidSignature ويحرق التحدّي دون تجميد المفتاح
-    verifier.issue_challenge("ch-forged", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-forged", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let mut forged = sign_assertion(
         &hw_key,
         7,
@@ -362,7 +392,9 @@ fn webauthn_rejects_forged_signature_swapped_key_and_tampered_payloads() {
     );
 
     // 2. مفتاح توقيع مختلف (Swapped Key) يُرفض بـ InvalidSignature
-    verifier.issue_challenge("ch-swapped", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-swapped", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let swapped = sign_assertion(
         &attacker_key,
         7,
@@ -379,7 +411,9 @@ fn webauthn_rejects_forged_signature_swapped_key_and_tampered_payloads() {
     );
 
     // 3. تلاعب ببايتات authenticatorData (إلحاق بايت امتداد بعد التوقيع) يُرفض بـ InvalidSignature
-    verifier.issue_challenge("ch-tamper-ad", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-tamper-ad", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let mut tampered_ad = sign_assertion(
         &hw_key,
         7,
@@ -397,7 +431,9 @@ fn webauthn_rejects_forged_signature_swapped_key_and_tampered_payloads() {
     );
 
     // 4. تلاعب ببايتات clientDataJSON (إضافة مسافة بعد التوقيع) يُرفض بـ InvalidSignature
-    verifier.issue_challenge("ch-tamper-cd", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-tamper-cd", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let mut tampered_cd = sign_assertion(
         &hw_key,
         7,
@@ -420,7 +456,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
 
     // أصل مختلف (موقع تصيّد) + استهلاك التحدّي رغم الفشل
-    verifier.issue_challenge("ch-origin", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-origin", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let bad_origin = sign_assertion(
         &hw_key,
         7,
@@ -451,7 +489,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     );
 
     // تجزئة rpIdHash غير مطابقة + استهلاك التحدّي رغم الفشل
-    verifier.issue_challenge("ch-rpid", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-rpid", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let bad_rpid = sign_assertion(
         &hw_key,
         7,
@@ -482,7 +522,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     );
 
     // غياب UP
-    verifier.issue_challenge("ch-up", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-up", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let no_up = sign_assertion(
         &hw_key,
         7,
@@ -499,7 +541,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     );
 
     // غياب UV عند اشتراطه على الخادم
-    verifier.issue_challenge("ch-uv", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-uv", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let no_uv = sign_assertion(
         &hw_key,
         7,
@@ -516,7 +560,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     );
 
     // السماح بغياب UV فقط عندما تحدّد سياسة الخادم require_uv = false
-    verifier.issue_challenge("ch-no-uv", 7, false).unwrap();
+    verifier
+        .issue_challenge("ch-no-uv", 7, UserVerificationRequirement::Optional)
+        .unwrap();
     let uv_optional = sign_assertion(
         &hw_key,
         7,
@@ -531,7 +577,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(11));
 
     // مفتاح غير مسجّل
-    verifier.issue_challenge("ch-unknown", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-unknown", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let unknown_cred = sign_assertion(
         &hw_key,
         7,
@@ -548,7 +596,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     );
 
     // ربط مفتاح بحساب مختلف (Cross-Account Binding)
-    verifier.issue_challenge("ch-owner", 99, true).unwrap();
+    verifier
+        .issue_challenge("ch-owner", 99, UserVerificationRequirement::Required)
+        .unwrap();
     let wrong_owner = sign_assertion(
         &hw_key,
         99,
@@ -565,7 +615,9 @@ fn webauthn_rejects_origin_rpid_flags_owner_unknown_and_consumes_failed_challeng
     );
 
     // عدم تطابق claimed_user_id مع expected_user_id المرتبط بالتحدّي
-    verifier.issue_challenge("ch-user-bind", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-user-bind", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let wrong_claimed = sign_assertion(
         &hw_key,
         99,
@@ -587,7 +639,9 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
     let (mut verifier, rp_hash, hw_key, _, hw_zero_key) = make_verifier();
 
     // كشف استنساخ المفتاح العتادي (signCount ثابت أو متراجع بتوقيع صالح) يجمّد المفتاح فورًا
-    verifier.issue_challenge("ch-clone", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-clone", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let cloned = sign_assertion(
         &hw_key,
         7,
@@ -609,7 +663,7 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
 
     // أي محاولة لاحقة بالمفتاح المجمَّد تُرفض فورًا حتى مع sign_count أعلى
     verifier
-        .issue_challenge("ch-after-freeze", 7, true)
+        .issue_challenge("ch-after-freeze", 7, UserVerificationRequirement::Required)
         .unwrap();
     let after_freeze = sign_assertion(
         &hw_key,
@@ -628,7 +682,9 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(10));
 
     // مفتاح غير متزامن مع 0 -> 0 يُرفض كاشتباه استنساخ ويُجمَّد
-    verifier.issue_challenge("ch-hw-zero", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-hw-zero", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let hw_zero = sign_assertion(
         &hw_zero_key,
         7,
@@ -652,8 +708,12 @@ fn webauthn_freezes_cloned_credential_and_rejects_nonsynced_zero_counter() {
 #[test]
 fn webauthn_supports_synced_passkey_zero_sign_count() {
     let (mut verifier, rp_hash, _, synced_key, _) = make_verifier();
-    verifier.issue_challenge("ch-sync-1", 7, true).unwrap();
-    verifier.issue_challenge("ch-sync-2", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-sync-1", 7, UserVerificationRequirement::Required)
+        .unwrap();
+    verifier
+        .issue_challenge("ch-sync-2", 7, UserVerificationRequirement::Required)
+        .unwrap();
 
     let first = sign_assertion(
         &synced_key,
@@ -784,7 +844,13 @@ fn modern_auth_stores_reject_zero_ttl_fail_closed() {
     )
     .unwrap();
     assert_eq!(
-        webauthn.issue_challenge_at("ch-zero", 42, true, 1_000, 0),
+        webauthn.issue_challenge_at(
+            "ch-zero",
+            42,
+            UserVerificationRequirement::Required,
+            1_000,
+            0
+        ),
         Err(WebAuthnError::InvalidTtl)
     );
     assert_eq!(webauthn.pending_challenges_len(), 0);
@@ -1082,7 +1148,11 @@ fn auth_stores_implement_zeroize_on_drop_and_redact_debug() {
 
     let (mut webauthn, _rp_hash, _, _, _) = make_verifier();
     webauthn
-        .issue_challenge("secret-webauthn-challenge-xyz", 7, true)
+        .issue_challenge(
+            "secret-webauthn-challenge-xyz",
+            7,
+            UserVerificationRequirement::Required,
+        )
         .unwrap();
     let webauthn_debug = format!("{webauthn:?}");
     assert!(webauthn_debug.contains("[REDACTED]"));
@@ -1148,26 +1218,56 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
     verifier
         .register_credential(
             "cred-1",
-            StoredPasskey::try_new(7, cred_1_key.verifying_key().to_bytes(), 1, false).unwrap(),
+            StoredPasskey::try_new(
+                7,
+                cred_1_key.verifying_key().to_bytes(),
+                1,
+                PasskeySyncState::DeviceBound,
+            )
+            .unwrap(),
         )
         .unwrap();
     assert_eq!(
         verifier.register_credential(
             "cred-2",
-            StoredPasskey::try_new(8, cred_2_key.verifying_key().to_bytes(), 1, false).unwrap(),
+            StoredPasskey::try_new(
+                8,
+                cred_2_key.verifying_key().to_bytes(),
+                1,
+                PasskeySyncState::DeviceBound
+            )
+            .unwrap(),
         ),
         Err(WebAuthnError::CapacityExceeded)
     );
 
     // Challenge capacity cap (max_pending_challenges = 2) and TTL expiration
     verifier
-        .issue_challenge_at("chal-1", 7, true, 1_000, 60)
+        .issue_challenge_at(
+            "chal-1",
+            7,
+            UserVerificationRequirement::Required,
+            1_000,
+            60,
+        )
         .unwrap();
     verifier
-        .issue_challenge_at("chal-2", 7, true, 1_000, 120)
+        .issue_challenge_at(
+            "chal-2",
+            7,
+            UserVerificationRequirement::Required,
+            1_000,
+            120,
+        )
         .unwrap();
     assert_eq!(
-        verifier.issue_challenge_at("chal-3", 7, true, 1_030, 60),
+        verifier.issue_challenge_at(
+            "chal-3",
+            7,
+            UserVerificationRequirement::Required,
+            1_030,
+            60
+        ),
         Err(WebAuthnError::CapacityExceeded)
     );
     assert_eq!(verifier.pending_challenges_len(), 2);
@@ -1188,7 +1288,13 @@ fn webauthn_verifier_enforces_capacity_and_challenge_ttl() {
         Err(WebAuthnError::UnknownOrReplayedChallenge)
     );
     verifier
-        .issue_challenge_at("chal-3", 7, true, 1_060, 60)
+        .issue_challenge_at(
+            "chal-3",
+            7,
+            UserVerificationRequirement::Required,
+            1_060,
+            60,
+        )
         .unwrap();
     assert_eq!(verifier.pending_challenges_len(), 2);
 
@@ -1304,7 +1410,9 @@ fn webauthn_verifier_validates_expected_origin_and_matches_canonical_equivalents
 
     // تقبل verify_assertion_at الأصول المكافئة قياسيًا (حالة أحرف DNS أو المنفذ الافتراضي :443)
     let (mut verifier, rp_hash, hw_key, _, _) = make_verifier();
-    verifier.issue_challenge("ch-canon-1", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-canon-1", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let canonical_equiv = sign_assertion(
         &hw_key,
         7,
@@ -1328,7 +1436,9 @@ fn webauthn_verifier_validates_expected_origin_and_matches_canonical_equivalents
         ("ch-bad-3", "https://auth.example.com/login"),
         ("ch-bad-4", "https://evil.example.com"),
     ] {
-        verifier.issue_challenge(ch, 7, true).unwrap();
+        verifier
+            .issue_challenge(ch, 7, UserVerificationRequirement::Required)
+            .unwrap();
         let bad = sign_assertion(
             &hw_key,
             7,
@@ -1451,7 +1561,7 @@ fn webauthn_verifier_enforces_cross_origin_and_secure_context_origins() {
     };
 
     verifier
-        .issue_challenge("ch-xorigin-true", 7, true)
+        .issue_challenge("ch-xorigin-true", 7, UserVerificationRequirement::Required)
         .unwrap();
     let cross_origin_true = sign_with_client_data(
         "ch-xorigin-true",
@@ -1465,7 +1575,9 @@ fn webauthn_verifier_enforces_cross_origin_and_secure_context_origins() {
     // signCount must remain untouched after CrossOriginNotAllowed
     assert_eq!(verifier.stored_sign_count("cred-hw-1"), Some(10));
 
-    verifier.issue_challenge("ch-xorigin-bad", 7, true).unwrap();
+    verifier
+        .issue_challenge("ch-xorigin-bad", 7, UserVerificationRequirement::Required)
+        .unwrap();
     let cross_origin_malformed = sign_with_client_data(
         "ch-xorigin-bad",
         11,
@@ -1477,7 +1589,7 @@ fn webauthn_verifier_enforces_cross_origin_and_secure_context_origins() {
     );
 
     verifier
-        .issue_challenge("ch-xorigin-false", 7, true)
+        .issue_challenge("ch-xorigin-false", 7, UserVerificationRequirement::Required)
         .unwrap();
     let cross_origin_false = sign_with_client_data(
         "ch-xorigin-false",
@@ -1497,7 +1609,13 @@ fn webauthn_handles_escaped_client_data_json_and_oversized_authenticator_data_fa
 
     // 1. Escaped JSON strings in clientDataJSON (Cow::Owned fallback path)
     verifier
-        .issue_challenge_at("ch-escaped", 7, true, 100, 300)
+        .issue_challenge_at(
+            "ch-escaped",
+            7,
+            UserVerificationRequirement::Required,
+            100,
+            300,
+        )
         .unwrap();
     let auth_data_1 = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);
     let escaped_client_data =
@@ -1530,7 +1648,13 @@ fn webauthn_handles_escaped_client_data_json_and_oversized_authenticator_data_fa
 
     // 2. Oversized authenticatorData (> 224 bytes, so authenticatorData || SHA-256 exceeds 256-byte stack buffer)
     verifier
-        .issue_challenge_at("ch-oversized", 7, true, 100, 300)
+        .issue_challenge_at(
+            "ch-oversized",
+            7,
+            UserVerificationRequirement::Required,
+            100,
+            300,
+        )
         .unwrap();
     let mut oversized_auth_data =
         build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 12).to_vec();
@@ -1658,7 +1782,8 @@ fn modern_auth_non_at_methods_use_live_wall_clock_and_reject_u64_max_overflow() 
     // 4. WebAuthnVerifier: non-_at uses live clock, u64::MAX overflows cleanly
     let rp_hash = compute_rp_id_hash("auth.example.com");
     let mut wa = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
-    wa.issue_challenge("ch-live", 7, true).unwrap();
+    wa.issue_challenge("ch-live", 7, UserVerificationRequirement::Required)
+        .unwrap();
     assert_eq!(wa.prune_expired_challenges(now), 0);
     assert_eq!(
         wa.prune_expired_challenges(
@@ -1668,7 +1793,13 @@ fn modern_auth_non_at_methods_use_live_wall_clock_and_reject_u64_max_overflow() 
         1
     );
     assert_eq!(
-        wa.issue_challenge_at("ch-ovf", 7, true, u64::MAX, 10),
+        wa.issue_challenge_at(
+            "ch-ovf",
+            7,
+            UserVerificationRequirement::Required,
+            u64::MAX,
+            10
+        ),
         Err(WebAuthnError::InvalidTtl)
     );
 }
@@ -1686,7 +1817,13 @@ fn webauthn_rejects_oversized_payloads_and_consumes_pending_challenge() {
 
     // 1. Oversized clientDataJSON is rejected before JSON parsing AND consumes the challenge
     verifier
-        .issue_challenge_at("ch-big-cdj", 7, true, 100, 300)
+        .issue_challenge_at(
+            "ch-big-cdj",
+            7,
+            UserVerificationRequirement::Required,
+            100,
+            300,
+        )
         .unwrap();
     let big_client_data = vec![b' '; MAX_CLIENT_DATA_JSON_BYTES + 1];
     assert_eq!(
@@ -1729,7 +1866,13 @@ fn webauthn_rejects_oversized_payloads_and_consumes_pending_challenge() {
 
     // 2. Oversized authenticatorData is rejected before heap allocation AND consumes the challenge
     verifier
-        .issue_challenge_at("ch-big-ad", 7, true, 100, 300)
+        .issue_challenge_at(
+            "ch-big-ad",
+            7,
+            UserVerificationRequirement::Required,
+            100,
+            300,
+        )
         .unwrap();
     let big_auth_data = vec![0u8; MAX_AUTHENTICATOR_DATA_BYTES + 1];
     let ok_client_data =

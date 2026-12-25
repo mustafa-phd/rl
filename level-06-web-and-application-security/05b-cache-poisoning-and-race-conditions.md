@@ -624,7 +624,7 @@ println!("Atomic withdraw CAS guard verified");
 
 ### 1. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
-الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين؛ لذلك يفصل المحلّل التالي العناصر بتتبّع حالة الاقتباس `in_q` وهروب `\` بدل `split(',')`، مع رفض بايتات التحكم وغير ASCII والفواصل المتدلية:
+الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين؛ لذلك يفصل المحلّل التالي العناصر بتتبّع حالة الاقتباس `in_q` وهروب `\` بدل `split(',')`، وتستقبل `validate_cache_response_headers` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) تعداد **`CacheVisibility::{Authenticated, Public}`** الصريح بدل `bool` لتفريق الردود المصادَق عليها عن العامة بوضوح:
 
 ```rust
 fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {

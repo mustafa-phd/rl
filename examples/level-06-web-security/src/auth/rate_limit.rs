@@ -11,6 +11,15 @@ use super::otp::dummy_credential_work;
 
 const DEFAULT_MAX_RATE_LIMIT_ENTRIES: usize = 10_000;
 
+/// حالة وجود الحساب عند حدّ تسجيل الدخول لمنع التباس القيم المنطقية وإغلاق قنوات تعداد المستخدمين.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AccountPresence {
+    /// الحساب موجود فعليًا في قاعدة البيانات ويمكن تتبّع إخفاقاته في جدول الحسابات.
+    Existing,
+    /// الحساب غير موجود: يُمنع حجز سجل في جدول الحسابات لمنع `Global Login DoS` مع توحيد الاستجابة.
+    NonExistent,
+}
+
 /// أخطاء تحديد معدل المحاولات والقفل الزمني.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RateLimitError {
@@ -163,9 +172,9 @@ impl LoginRateLimiter {
     /// يتحقق مما إذا كان الطلب (بعنوان `client_ip` واسم `account`) مسموحًا له بمحاولة دخول.
     ///
     /// - يفحص أولًا قفل `client_ip` في جدول `locked_ip_records` (بلا قفل عالمي عند امتلاء الجدول).
-    /// - إذا كان `account_exists == true` وكان الحساب متتبَّعًا بالفعل في `records`، يفحص قفله
-    ///   ويسمح بالمرور إذا لم يكن مقفلًا (حتى أثناء تشبّع الجدول).
-    /// - إذا لم يكن الحساب متتبَّعًا في `records` (سواء كان `account_exists` صحيحًا أو خاطئًا)،
+    /// - إذا كان `account_presence == AccountPresence::Existing` وكان الحساب متتبَّعًا بالفعل في `records`،
+    ///   يفحص قفله ويسمح بالمرور إذا لم يكن مقفلًا (حتى أثناء تشبّع الجدول).
+    /// - إذا لم يكن الحساب متتبَّعًا في `records` (سواء كان `Existing` أو `NonExistent`)،
     ///   يفحص تشبّع جدول الحسابات عبر `saturated_unlock_at` ويرفض بشكل مغلق موحّد
     ///   (`AccountLocked`) دون إدراج أي سجل في `records` — لمنع قناة تعداد المستخدمين
     ///   (HTTP 429 مقابل HTTP 401) أثناء التشبّع.
@@ -173,7 +182,7 @@ impl LoginRateLimiter {
         &self,
         client_ip: &str,
         account: &str,
-        account_exists: bool,
+        account_presence: AccountPresence,
         now_unix: u64,
     ) -> Result<(), RateLimitError> {
         let blinded_ip = self.ip_blinder.blind(client_ip);
@@ -183,7 +192,9 @@ impl LoginRateLimiter {
         {
             return Err(RateLimitError::IpRateLimited { unlock_at });
         }
-        if account_exists && let Some(acct_state) = self.records.get(account) {
+        if account_presence == AccountPresence::Existing
+            && let Some(acct_state) = self.records.get(account)
+        {
             if let Some(unlock_at) = acct_state.locked_until
                 && now_unix < unlock_at
             {
@@ -201,7 +212,7 @@ impl LoginRateLimiter {
     ///
     /// - يسجّل دائمًا ضد `client_ip` عبر جدولي `unlocked_ip_records` و `locked_ip_records`
     ///   بإخلاء `O(log N)` (غير المقفل أولًا ثم المقفل) لكبح إغراق المصدر دون استنزاف الكومة.
-    /// - لا يحجز أي سجل في جدول الحسابات `records` إذا كان `account_exists == false`
+    /// - لا يحجز أي سجل في جدول الحسابات `records` إذا كان `account_presence == AccountPresence::NonExistent`
     ///   (يمنع `Global Login DoS` عبر آلاف أسماء المستخدمين الوهمية)، ويعيد خطأ تشبّع موحّد
     ///   (`AccountLocked`) عند امتلاء جدول الحسابات لمنع تعداد المستخدمين.
     /// - على المستدعي تنفيذ عمل وهمي ثابت الزمن ([`dummy_credential_work`] أو `Argon2id` وهمي)
@@ -210,7 +221,7 @@ impl LoginRateLimiter {
         &mut self,
         client_ip: &str,
         account: &str,
-        account_exists: bool,
+        account_presence: AccountPresence,
         now_unix: u64,
     ) -> Result<(), RateLimitError> {
         // 1) طبقة IP/Subnet (بصمة HMAC واحدة وجدولان منفصلان للمقفل/غير المقفل بإخلاء O(log N))
@@ -287,14 +298,13 @@ impl LoginRateLimiter {
         };
 
         // 2) طبقة الحساب: تُخصَّص فقط للحسابات الموجودة فعليًا، مع ردّ تشبّع موحّد لغير الموجودة
-        let acct_locked = if account_exists {
-            match self.record_failure(account, now_unix) {
+        let acct_locked = match account_presence {
+            AccountPresence::Existing => match self.record_failure(account, now_unix) {
                 Ok(()) => None,
                 Err(RateLimitError::AccountLocked { unlock_at }) => Some(unlock_at),
                 Err(e) => return Err(e),
-            }
-        } else {
-            self.saturated_unlock_at(now_unix)
+            },
+            AccountPresence::NonExistent => self.saturated_unlock_at(now_unix),
         };
 
         if let Some(unlock_at) = ip_locked {
@@ -448,11 +458,21 @@ mod tests {
         let mut limiter =
             LoginRateLimiter::try_with_ip_and_account_limits(3, 60, 120, 4, 5, 60, 120, 4).unwrap();
         assert_eq!(
-            limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_000),
+            limiter.record_login_failure(
+                "203.0.113.10",
+                "alice@example.com",
+                AccountPresence::Existing,
+                1_000
+            ),
             Ok(())
         );
         assert_eq!(
-            limiter.record_login_failure("203.0.113.10", "alice@example.com", true, 1_001),
+            limiter.record_login_failure(
+                "203.0.113.10",
+                "alice@example.com",
+                AccountPresence::Existing,
+                1_001
+            ),
             Ok(())
         );
         let blinded_ip = limiter.ip_blinder.blind("203.0.113.10");
@@ -481,11 +501,21 @@ mod tests {
             LoginRateLimiter::try_with_ip_and_account_limits(5, 60, 120, 8, 1, 60, 30, 2).unwrap();
 
         assert_eq!(
-            limiter.record_login_failure("198.51.100.1", "ghost-1", false, 1_000),
+            limiter.record_login_failure(
+                "198.51.100.1",
+                "ghost-1",
+                AccountPresence::NonExistent,
+                1_000
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_030 })
         );
         assert_eq!(
-            limiter.record_login_failure("198.51.100.2", "ghost-2", false, 1_010),
+            limiter.record_login_failure(
+                "198.51.100.2",
+                "ghost-2",
+                AccountPresence::NonExistent,
+                1_010
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_040 })
         );
         assert_eq!(limiter.locked_ip_records.len(), 2);
@@ -494,32 +524,62 @@ mod tests {
 
         // Full locked table: fallback evicts soonest-expiring locked IP (198.51.100.1 @ 1030).
         assert_eq!(
-            limiter.record_login_failure("198.51.100.3", "ghost-3", false, 1_015),
+            limiter.record_login_failure(
+                "198.51.100.3",
+                "ghost-3",
+                AccountPresence::NonExistent,
+                1_015
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
         );
         assert_eq!(limiter.tracked_ip_keys_len(), 2);
         assert!(
             limiter
-                .check_login_allowed("198.51.100.1", "ghost-1", false, 1_016)
+                .check_login_allowed(
+                    "198.51.100.1",
+                    "ghost-1",
+                    AccountPresence::NonExistent,
+                    1_016
+                )
                 .is_ok()
         );
         assert_eq!(
-            limiter.check_login_allowed("198.51.100.2", "ghost-2", false, 1_016),
+            limiter.check_login_allowed(
+                "198.51.100.2",
+                "ghost-2",
+                AccountPresence::NonExistent,
+                1_016
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_040 })
         );
         assert_eq!(
-            limiter.check_login_allowed("198.51.100.3", "ghost-3", false, 1_016),
+            limiter.check_login_allowed(
+                "198.51.100.3",
+                "ghost-3",
+                AccountPresence::NonExistent,
+                1_016
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
         );
 
         // At t=1040, 198.51.100.2 is expired and pruned before fallback eviction, preserving 198.51.100.3.
         assert_eq!(
-            limiter.record_login_failure("198.51.100.4", "ghost-4", false, 1_040),
+            limiter.record_login_failure(
+                "198.51.100.4",
+                "ghost-4",
+                AccountPresence::NonExistent,
+                1_040
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_070 })
         );
         assert_eq!(limiter.tracked_ip_keys_len(), 2);
         assert_eq!(
-            limiter.check_login_allowed("198.51.100.3", "ghost-3", false, 1_041),
+            limiter.check_login_allowed(
+                "198.51.100.3",
+                "ghost-3",
+                AccountPresence::NonExistent,
+                1_041
+            ),
             Err(RateLimitError::IpRateLimited { unlock_at: 1_045 })
         );
     }

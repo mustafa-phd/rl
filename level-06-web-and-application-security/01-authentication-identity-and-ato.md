@@ -344,6 +344,7 @@ perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUp>`
 - **تجاوز التسجيل والتلاعب بالاستجابة (`Registration Bypass`):** إذا سمح التطبيق بتمرير حقول زائدة مثل `role: "admin"` أو اعتمد على حقل JSON في استجابة العميل (`{"mfa_required": true}`)، يعدّل المهاجم الطلب أو الاستجابة لفتح الحساب. **الدفاع:** قرار الجلسة يحدث حصرًا على الخادم، وترفض الحقول الزائدة عبر `#[serde(deny_unknown_fields)]`.
 - **تسريب رموز `OAuth 2.0 / OIDC`:** مطابقة `redirect_uri` الجزئية (`starts_with`) تسمح بتسريب رمز التفويض إلى نطاق خبيث (`app.example.com.evil.com`). **الدفاع:** فرض **`Authorization Code + PKCE (S256)`** (إثبات حيازة رمز التحدّي)، ومطابقة حرفية تامة (`==`) لـ `redirect_uri` ضد قائمة مسجّلة، مع `state` عشوائي (`256-bit`) في `HttpOnly` Cookie وترويسة `Referrer-Policy: no-referrer`.
 - **تخمين رموز `OTP` ومنع تسجيل الدخول (`Brute Force` & `Login Denial`):** رمز من 6 أرقام يُكسر خلال ثوانٍ بلا حدّ معدل لكل حساب وإبطال بعد 5 محاولات خاطئة. بالمقابل، القفل الدائم بلا مهلة يتيح للمهاجم شلّ حساب الضحية (`Login Denial`)؛ لذا نعتمد تأخيرًا أسيًا (`Exponential Backoff`) وقفلًا مؤقتًا قصيرًا.
+  - في [`rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) يستقبل `LoginRateLimiter` تعداد **`AccountPresence::{Existing, NonExistent}`** الصريح بدل `bool` لمنع لبس الاستدعاء وتفادي كشف وجود الحسابات.
 
 ---
 

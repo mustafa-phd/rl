@@ -5,29 +5,30 @@ use ed25519_dalek::{Signer, SigningKey};
 use level_06_web_security::access::{
     Actor, AuthIssuer as AccessAuthIssuer, Role, sanitize_csv_cell,
 };
-use level_06_web_security::auth::{CanonicalEmail, LoginRateLimiter};
+use level_06_web_security::auth::{AccountPresence, CanonicalEmail, LoginRateLimiter};
 use level_06_web_security::csrf::{
-    AllowedOriginSet, CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders, validate_cors_policy,
-    validate_origin_or_referer, verify_fetch_metadata_or_origin,
+    AllowedOriginSet, CorsCredentialsMode, CsrfOutboundNonce, CsrfTokenManager, SecurityHeaders,
+    validate_cors_policy_with_mode, validate_origin_or_referer, verify_fetch_metadata_or_origin,
 };
 use level_06_web_security::injection::{
     ImageFormat, InjectionError, OrderByClause, SortColumn, SortDirection, escape_html,
     validate_image_upload,
 };
 use level_06_web_security::modern_auth::{
-    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, RememberMeStore, StoredPasskey,
-    WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
+    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, PasskeySyncState, RememberMeStore,
+    StoredPasskey, UserVerificationRequirement, WebAuthnVerifier, build_authenticator_data,
+    compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
-    CacheKeyRequest, ChunkedBodyIter, ChunkedDecodeLimits, FieldAuthzPolicy, FieldAuthzRule,
-    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, IdempotentReservationGuard,
-    IntrospectionPolicy, ReservationOutcome, SmugglingError, WebhookError, WebhookVerifier,
-    canonicalize_cache_key, check_graphql_budget, detect_cyclic_fragments, require_field_scope,
-    sanitize_graphql_error, validate_cache_response_headers, validate_chunked_body,
-    validate_chunked_body_with_limits, validate_fragment_graph, validate_graphql_document,
-    validate_graphql_document_with_variables, validate_h2_downgrade_headers,
-    validate_safe_redirect,
+    CacheKeyRequest, CacheVisibility, ChunkedBodyIter, ChunkedDecodeLimits, FieldAuthzPolicy,
+    FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy,
+    IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome, SmugglingError,
+    WebhookError, WebhookVerifier, canonicalize_cache_key, check_graphql_budget,
+    detect_cyclic_fragments, require_field_scope, sanitize_graphql_error,
+    validate_cache_response_headers, validate_chunked_body, validate_chunked_body_with_limits,
+    validate_fragment_graph, validate_graphql_document, validate_graphql_document_with_variables,
+    validate_h2_downgrade_headers, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use sha2::{Digest, Sha256};
@@ -44,7 +45,7 @@ fn assert_cache_response_headers_zero_allocs() {
 
     let (auth_res, auth_delta) = measure_allocs(|| {
         validate_cache_response_headers(
-            true,
+            CacheVisibility::Authenticated,
             Some("Private, No-Store, Must-Revalidate"),
             Some("Accept-Encoding, Origin"),
             &influencing,
@@ -61,7 +62,12 @@ fn assert_cache_response_headers_zero_allocs() {
     );
 
     let (wild_res, wild_delta) = measure_allocs(|| {
-        validate_cache_response_headers(false, Some("public, max-age=300"), Some("*"), &influencing)
+        validate_cache_response_headers(
+            CacheVisibility::Public,
+            Some("public, max-age=300"),
+            Some("*"),
+            &influencing,
+        )
     });
     assert_eq!(wild_res, Ok(()));
     assert_eq!(
@@ -75,7 +81,7 @@ fn assert_cache_response_headers_zero_allocs() {
 
     let (explicit_res, explicit_delta) = measure_allocs(|| {
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some("public, s-maxage=60"),
             Some("accept-encoding, ACCEPT-LANGUAGE, origin"),
             &influencing,
@@ -633,13 +639,18 @@ fn assert_login_rate_limiter_zero_key_allocs() {
         let ip = format!("198.51.100.{i}");
         let acct = format!("warmup-{i}@example.com");
         limiter
-            .record_login_failure(&ip, &acct, true, 1_000)
+            .record_login_failure(&ip, &acct, AccountPresence::Existing, 1_000)
             .unwrap();
     }
     limiter.prune_expired(2_000);
 
     let (insert_res, insert_delta) = measure_allocs(|| {
-        limiter.record_login_failure("203.0.113.77", "steady@example.com", true, 2_000)
+        limiter.record_login_failure(
+            "203.0.113.77",
+            "steady@example.com",
+            AccountPresence::Existing,
+            2_000,
+        )
     });
     assert_eq!(insert_res, Ok(()));
     assert_eq!(
@@ -649,7 +660,12 @@ fn assert_login_rate_limiter_zero_key_allocs() {
     );
 
     let (lookup_res, lookup_delta) = measure_allocs(|| {
-        limiter.check_login_allowed("203.0.113.77", "steady@example.com", true, 2_001)
+        limiter.check_login_allowed(
+            "203.0.113.77",
+            "steady@example.com",
+            AccountPresence::Existing,
+            2_001,
+        )
     });
     assert_eq!(lookup_res, Ok(()));
     assert_eq!(
@@ -743,13 +759,17 @@ fn assert_csrf_and_security_headers_allocation_budgets() {
         "verify_fetch_metadata_or_origin must perform zero heap allocations: {fetch_delta:?}"
     );
 
-    let (cors_res, cors_delta) =
-        measure_allocs(|| validate_cors_policy("https://app.example.com", true));
+    let (cors_res, cors_delta) = measure_allocs(|| {
+        validate_cors_policy_with_mode(
+            "https://app.example.com",
+            CorsCredentialsMode::AllowCredentials,
+        )
+    });
     assert_eq!(cors_res, Ok(()));
     assert_eq!(
         cors_delta,
         AllocDelta::ZERO,
-        "validate_cors_policy must perform zero heap allocations: {cors_delta:?}"
+        "validate_cors_policy_with_mode must perform zero heap allocations: {cors_delta:?}"
     );
 
     const CONST_HEADERS: SecurityHeaders = SecurityHeaders::strict_default();
@@ -975,12 +995,24 @@ fn assert_webauthn_verify_assertion_zero_allocs() {
     let rp_hash = compute_rp_id_hash("auth.example.com");
     let mut verifier = WebAuthnVerifier::try_new("https://auth.example.com", rp_hash).unwrap();
     let signer = SigningKey::from_bytes(&[0x44u8; 32]);
-    let passkey = StoredPasskey::try_new(42, signer.verifying_key().to_bytes(), 10, false).unwrap();
+    let passkey = StoredPasskey::try_new(
+        42,
+        signer.verifying_key().to_bytes(),
+        10,
+        PasskeySyncState::DeviceBound,
+    )
+    .unwrap();
     verifier
         .register_credential("cred-zero-alloc", passkey)
         .unwrap();
     verifier
-        .issue_challenge_at("ch-zero-alloc-1", 42, true, 1_000, 300)
+        .issue_challenge_at(
+            "ch-zero-alloc-1",
+            42,
+            UserVerificationRequirement::Required,
+            1_000,
+            300,
+        )
         .unwrap();
 
     let auth_data = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);

@@ -665,11 +665,22 @@ fn validate_vary_syntax(raw: &str) -> Result<bool, CacheError> {
     Ok(has_wildcard)
 }
 
-/// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`):
-/// - للاستجابات المصادَق عليها: يُلزم وجود `no-store` و `private` غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
-/// - للاستجابات القابلة للتخزين المؤقت: يُلزم إدراج كل ترويسة مؤثّرة في الاستجابة داخل `Vary`، أو استخدام `Vary: *` الذي يستوفي جميع الترويسات المؤثّرة وفق RFC 9110 Section 12.5.5 و RFC 9111 Section 4.1.
+/// مستوى خصوصية الاستجابة عند حدّ التحقق من ترويسات الكاش (`Cache-Control` و`Vary`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CacheVisibility {
+    /// استجابة مصادَق عليها: تتطلب `no-store` و`private` غير مقيّدَين وتمنع `public`/`max-age`.
+    Authenticated,
+    /// استجابة عامة قابلة للتخزين: تتطلب تغطية كل الترويسات المؤثّرة في `Vary` (أو `Vary: *`).
+    Public,
+}
+
+/// يتحقق من سياسة ترويسات استجابة الكاش (`Cache-Control` و `Vary`) وفق [`CacheVisibility`]:
+/// - للاستجابات المصادَق عليها ([`CacheVisibility::Authenticated`]): يُلزم وجود `no-store` و `private`
+///   غير مقيّدين بقيمة معًا ويرفض `public` و `s-maxage` و `max-age`.
+/// - للاستجابات العامة القابلة للتخزين المؤقت ([`CacheVisibility::Public`]): يُلزم إدراج كل ترويسة مؤثّرة
+///   في الاستجابة داخل `Vary`، أو استخدام `Vary: *` الذي يستوفي جميع الترويسات المؤثّرة وفق RFC 9110 Section 12.5.5 و RFC 9111 Section 4.1.
 pub fn validate_cache_response_headers(
-    is_authenticated: bool,
+    visibility: CacheVisibility,
     cache_control: Option<&str>,
     vary: Option<&str>,
     influencing_headers: &[&str],
@@ -683,7 +694,7 @@ pub fn validate_cache_response_headers(
         None => false,
     };
 
-    if is_authenticated {
+    if visibility == CacheVisibility::Authenticated {
         if !cc_flags.has_any_directive
             || cc_flags.has_qualified_no_store_or_private
             || cc_flags.has_public_or_max_age
