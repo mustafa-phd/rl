@@ -91,7 +91,10 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 
 ## 3. مجمّع العمّال المحدود والإغلاق الآمن (`Semaphore` + `JoinSet` + `CancellationToken`)
 
-في مجمّع العمّال الإنتاجي نرتّب الحماية بثلاث خطوات: (1) نحجز تصريح `Semaphore` **قبل** سحب أي عقد من القاعدة حتى لا تُحجز مهام بلا عامل، (2) نُطلق العامل داخل **`JoinSet<T>`** مع رمز فرعي **`cancel.child_token()`** يُلغى تلقائيًا عند إيقاف المجمّع أو عند فقدان الإيجار (`Ok(false)` من `renew_lease`)، و(3) عند `SIGTERM` نوقف السحب ونصرّف المهام الجارية ضمن مهلة `shutdown_grace` قبل `abort_all()`:
+في مجمّع العمّال الإنتاجي نرتّب الحماية بثلاث خطوات متكاملة:
+1. نحجز تصريح `Semaphore` **قبل** سحب أي عقد من القاعدة حتى لا تُحجز مهام بلا عامل.
+2. نُطلق العامل داخل **`tokio::task::JoinSet<T>`** بدل تجميع مقابض `tokio::spawn` الخام في `Vec<JoinHandle>` (التي تنفصل وتتحوّل إلى مهام زومبي عند `panic` أو إسقاط المستقبل، كما نطبّقه في `run_with_semaphore_limit` داخل [`examples/level-04-tokio/src/lib.rs`](../examples/level-04-tokio/src/lib.rs)) مع رمز فرعي **`cancel.child_token()`** يُلغى تلقائيًا عند إيقاف المجمّع أو فقدان الإيجار (`Ok(false)` من `renew_lease`).
+3. عند وصول إشارة الإيقاف SIGTERM نوقف السحب ونصرّف المهام الجارية ضمن مهلة `shutdown_grace` قبل `abort_all()`:
 
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util] مجمّع عمّال محدود مع إغلاق آمن
@@ -164,53 +167,61 @@ assert_eq!(committed.len(), 2, "فقدان صامت: نُفّذت {} من 2 فق
 
 ## 4. سجلّ الكتابة المسبقة (`WAL`) ونقاط التحقّق في `DurableJobStore`
 
-عندما يتضخم الطابور إلى آلاف المهام، تصبح كتابة لقطة كاملة (`O(N)`) عند كل انتقال عنق زجاجة قاتلًا. لذلك يعتمد المخزن المرجعي في [`durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) و[`durable_queue_wal.rs`](../examples/level-04-tokio/src/durable_queue_wal.rs) على:
+عندما يتضخم الطابور إلى آلاف المهام، تصبح كتابة لقطة كاملة (`O(N)`) عند كل انتقال عنق زجاجة قاتلًا. لذلك قُسِّم المخزن المرجعي في [`examples/level-04-tokio/src/durable_queue/`](../examples/level-04-tokio/src/durable_queue/mod.rs) إلى ست وحدات متخصّصة لكل طبقة معمارية:
 
-- **سجلّ `WAL` مؤطّر بـ `CRC32` وإلحاق `O(1)` عبر `spawn_blocking`:** يُرمَّز كل انتقال خارج القفل ويُلحق بالملف مع `sync_data()` داخل `spawn_blocking` قبل تطبيقه في الذاكرة (**Persist-Before-Commit**).
-- **مسار سريع بصفر تخصيصات (`AllocDelta::ZERO`):** الاستطلاعات الفارغة والمفاتيح المكررة ورموز التسييج المنتهية تعود فورًا دون تخصيص كومة أو كتابة قرص.
-- **نقاط تحقّق مضغوطة (`DJOB0003`) وقطع الذيل الممزّق (`Torn Tail`):** عند إعادة الفتح تُحمَّل آخر نقطة تحقّق ثم يُعاد تشغيل إطارات `wal_seq > checkpoint_wal_seq` السليمة فقط، ويُقطع أي إطار أخير ممزّق حتميًا عند آخر إطار صحيح:
+- **بنية التخزين (`types` و`state` و`wal`):** [`types.rs`](../examples/level-04-tokio/src/durable_queue/types.rs) لأنواع المجال والتقارير، [`state.rs`](../examples/level-04-tokio/src/durable_queue/state.rs) لآلة الحالة، و[`wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs) لتأطير السجلّ.
+- **بنية التشغيل (`checkpoint` و`store` و`worker`):** [`checkpoint.rs`](../examples/level-04-tokio/src/durable_queue/checkpoint.rs) للضغط والاسترداد، [`store.rs`](../examples/level-04-tokio/src/durable_queue/store.rs) لواجهة `DurableJobStore`، [`worker.rs`](../examples/level-04-tokio/src/durable_queue/worker.rs) لمجمّع العمّال، و[`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs) لاختبارات التكامل.
+- **دُفعات مكدّسية (`WalBatch`) وتأطير بمخزن واحد:** تمرّر العمليات الفردية (`enqueue` وانتقالات العقد الخمسة) دُفعة `WalBatch::Single` على المكدّس دون تخصيص `Vec`، بينما تحجز `encode_wal_frames` خانة الطول (`4` بايت) في مخزن `out` واحد وتكتب الجسم مباشرةً ثم تعدّل الطول موضعيًا وتُلحق مجموع IEEE CRC32 (كثير الحدود `0xEDB8_8320`) قبل الإلحاق عبر `spawn_blocking`.
+- **ديمومة POSIX عند إنشاء `.wal` جديد:** بعد `file.sync_data()`، تُنفّذ `append_wal_bytes_blocking` مزامنة المجلد الأب (`dir.sync_all()`) عند إنشاء ملف `.wal` جديد (`current_len == 0`) حتى لا يختفي مدخل الدليل نفسه عند انقطاع الطاقة.
+- **مسار سريع بصفر تخصيصات (`AllocDelta::ZERO`):** الاستطلاعات الخاملة والمفاتيح المكررة ورموز التسييج المنتهية تعود فورًا دون تخصيص كومة أو كتابة قرص، ولا ينسخ `run_bounded_worker_pool` خطأ `StoreError` عند التوقّف بل يستعيره عبر `report.last_store_error()`.
+- **نقاط تحقّق مضغوطة (`DJOB0003`) وبتر الذيل الممزّق (`Torn Tail`):** عند إعادة الفتح تُحمَّل آخر نقطة تحقّق ثم يُعاد تشغيل إطارات `wal_seq > checkpoint_wal_seq` السليمة فقط، ويُقطع أي إطار أخير ممزّق حتميًا عند آخر إطار صحيح.
+
+> **ملاحظة حول دالة التدقيق (IEEE CRC32):** يستخدم المثال التعليمي المختصر أدناه حلقة **`crc32_ieee`** البِتّية لوضوح البنية دون جدول بحث، أمّا المخزن الإنتاجي في [`durable_queue/wal.rs`](../examples/level-04-tokio/src/durable_queue/wal.rs) فيعتمد الخوارزمية نفسها (IEEE 802.3 بكثير الحدود `0xEDB8_8320`) مع جدول محسوب وقت الترجمة (`const`) لسرعة أعلى — وهي دالة لاكتشاف تلف القرص العرضي وليست بديلًا عن التوقيع التشفيري (`HMAC-SHA256`).
 
 ```rust
-fn checksum(data: &[u8]) -> u32 {
-    data.iter().fold(0x811c_9dc5u32, |acc, &b| {
-        acc.wrapping_mul(0x0100_0193) ^ u32::from(b)
+fn crc32_ieee(data: &[u8]) -> u32 {
+    !data.iter().fold(0xFFFF_FFFFu32, |mut c, &b| {
+        c ^= u32::from(b);
+        for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }; }
+        c
     })
 }
-
-fn push_frame(buf: &mut Vec<u8>, seq: u64, payload: &[u8]) {
-    let mut body = Vec::with_capacity(8 + payload.len());
-    body.extend_from_slice(&seq.to_le_bytes());
-    body.extend_from_slice(payload);
-    let len = u32::try_from(body.len()).unwrap();
-    buf.extend_from_slice(&len.to_le_bytes());
-    buf.extend_from_slice(&body);
-    buf.extend_from_slice(&checksum(&body).to_le_bytes());
+fn push_frame(out: &mut Vec<u8>, seq: u64, payload: &[u8]) {
+    let (start, body) = (out.len(), out.len() + 4);
+    out.extend_from_slice(&[0u8; 4]); // حجز خانة الطول في مخزن واحد
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(payload);
+    let len = u32::try_from(out.len() - body).unwrap();
+    out[start..body].copy_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&crc32_ieee(&out[body..]).to_le_bytes());
 }
-
 fn replay_and_truncate(wal: &mut Vec<u8>, ckpt_seq: u64) -> Vec<u64> {
     let (mut off, mut applied) = (0usize, Vec::new());
     while off + 4 <= wal.len() {
         let len = u32::from_le_bytes(wal[off..off + 4].try_into().unwrap()) as usize;
         let end = off.saturating_add(len).saturating_add(8);
-        if len < 8 || end > wal.len() { break; }
+        if len < 8 || end > wal.len() {
+            break;
+        }
         let body = &wal[off + 4..off + 4 + len];
-        let crc = u32::from_le_bytes(wal[end - 4..end].try_into().unwrap());
-        if checksum(body) != crc { break; }
+        let tag = u32::from_le_bytes(wal[end - 4..end].try_into().unwrap());
+        if crc32_ieee(body) != tag {
+            break;
+        }
         let seq = u64::from_le_bytes(body[..8].try_into().unwrap());
-        if seq > ckpt_seq { applied.push(seq); }
+        if seq > ckpt_seq {
+            applied.push(seq);
+        }
         off = end;
     }
     wal.truncate(off); // قطع الذيل الممزّق عند آخر إطار سليم
     applied
 }
-
 let mut wal = Vec::new();
-push_frame(&mut wal, 1, b"ack:1");
-push_frame(&mut wal, 2, b"claim:2");
+for (seq, p) in [(1, &b"ack:1"[..]), (2, &b"claim:2"[..])] { push_frame(&mut wal, seq, p); }
 wal.extend_from_slice(&[99, 0, 0, 0, 1, 2]); // ذيل ممزّق بعد انقطاع التيار
-let replayed = replay_and_truncate(&mut wal, 1);
-assert_eq!(replayed, vec![2]);
-println!("replayed={replayed:?}, clean_wal_len={}", wal.len());
+assert_eq!(replay_and_truncate(&mut wal, 1), vec![2]);
+println!("replayed=[2], clean_wal_len={}", wal.len());
 // replayed=[2], clean_wal_len=44
 ```
 
@@ -218,7 +229,7 @@ println!("replayed={replayed:?}, clean_wal_len={}", wal.len());
 
 أثناء كتابة نقطة تحقّق جديدة، يُحدّد موضع الخطأ هل تراجعت الحالة أم أصبحت مرئية على القرص بالفعل:
 - **فشل قبل `rename` (`StoreError::Persistence`):** لم يُستبدل الملف الأصلي؛ تبقى الذاكرة والقرص متطابقين على الحالة السابقة.
-- **فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`):** أصبح الملف الجديد مرئيًا فعليًا على القرص؛ لذا تُبقي الذاكرة الحالة الجديدة وتعيد خطأ ديمومة متخصصًا بدل التراجع الكاذب وحدوث `Split-Brain`.
+- **فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`):** أصبح الملف الجديد مرئيًا فعليًا على القرص؛ لذا تُطبّق الذاكرة التقليم نفسه منعًا لـ `Split-Brain`، وتُبقي ملف `.wal` القديم على القرص مع **الحفاظ على `commit_state.wal_bytes` دون تصفيره** حتى يزيله ضغط لاحق ناجح.
 
 ---
 
@@ -248,10 +259,14 @@ fn compact_step(
     rename_ok: bool,
     dir_sync_ok: bool,
 ) -> Result<(), CheckpointErr> {
-    if !rename_ok { return Err(CheckpointErr::PreRenameIo); }
+    if !rename_ok {
+        return Err(CheckpointErr::PreRenameIo);
+    }
     *disk_seq = new_seq;
     *mem_seq = new_seq;
-    if !dir_sync_ok { return Err(CheckpointErr::PostRenameDirSync); }
+    if !dir_sync_ok {
+        return Err(CheckpointErr::PostRenameDirSync);
+    }
     Ok(())
 }
 

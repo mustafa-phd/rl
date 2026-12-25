@@ -1,0 +1,356 @@
+//! أنواع المجال والأخطاء وإعدادات مجمّع العمّال وتقارير التشغيل للطابور الدائم.
+
+use std::fmt;
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
+
+macro_rules! define_non_zero_u64_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(NonZeroU64);
+
+        impl $name {
+            /// بناء قيمة غير صفرية من رقم خام، أو إرجاع `None` عند `0`.
+            pub const fn new(raw: u64) -> Option<Self> {
+                match NonZeroU64::new(raw) {
+                    Some(nz) => Some(Self(nz)),
+                    None => None,
+                }
+            }
+
+            /// بناء القيمة مباشرةً من [`NonZeroU64`].
+            pub const fn from_non_zero(raw: NonZeroU64) -> Self {
+                Self(raw)
+            }
+
+            /// استخراج القيمة الرقمية الخام.
+            pub const fn get(self) -> u64 {
+                self.0.get()
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+    };
+}
+
+define_non_zero_u64_id!(
+    /// معرّف مهمّة فريد وغير صفري ومكتوب النوع يمنع الخلط الصامت مع [`LeaseToken`] عند وقت الترجمة
+    /// ويفعّل تحسين الفجوة (`Niche Optimization`) ليبقى `Option<JobId>` بحجم `u64` واحد (8 بايت).
+    JobId
+);
+
+define_non_zero_u64_id!(
+    /// رمز تسييج (`Fencing Token`) غير صفري لعقد إيجار مهمّة يمنع الخلط الصامت مع [`JobId`]
+    /// عند وقت الترجمة ويفعّل تحسين الفجوة (`Option<LeaseToken>` بحجم 8 بايت).
+    LeaseToken
+);
+
+const _: () = {
+    assert!(std::mem::size_of::<Option<JobId>>() == std::mem::size_of::<u64>());
+    assert!(std::mem::size_of::<Option<LeaseToken>>() == std::mem::size_of::<u64>());
+};
+
+/// مدة زمنية غير صفرية مضمونة عند البناء تمنع تمرير [`Duration::ZERO`] إلى مؤقّتات Tokio
+/// مثل `tokio::time::interval_at` (التي تطلق `panic!` على الفترة الصفرية).
+///
+/// ```
+/// use level_04_tokio::durable_queue::NonZeroDuration;
+/// use std::time::Duration;
+///
+/// assert_eq!(NonZeroDuration::new(Duration::ZERO), None);
+/// let interval = NonZeroDuration::from_millis(50).expect("50ms is non-zero");
+/// assert_eq!(interval.get(), Duration::from_millis(50));
+/// ```
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NonZeroDuration(Duration);
+
+impl NonZeroDuration {
+    /// بناء مدة غير صفرية من [`Duration`]، أو إرجاع `None` عند [`Duration::ZERO`].
+    pub const fn new(duration: Duration) -> Option<Self> {
+        if duration.is_zero() {
+            None
+        } else {
+            Some(Self(duration))
+        }
+    }
+
+    /// بناء مدة غير صفرية من عدد الملي-ثواني، أو إرجاع `None` عند `0`.
+    pub const fn from_millis(millis: u64) -> Option<Self> {
+        Self::new(Duration::from_millis(millis))
+    }
+
+    /// بناء مدة غير صفرية من عدد الثواني، أو إرجاع `None` عند `0`.
+    pub const fn from_secs(secs: u64) -> Option<Self> {
+        Self::new(Duration::from_secs(secs))
+    }
+
+    /// استخراج القيمة الداخلية [`Duration`] المضمونة أنها أكبر من الصفر.
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
+
+/// سياسة ضغط نقاط التحقّق (`Checkpoint Compaction`) والاحتفاظ المحدود بالسجلات النهائية.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionPolicy {
+    /// عدد سجلات WAL قبل تشغيل ضغط نقطة تحقّق ذرّية تلقائيًا.
+    pub max_wal_entries: usize,
+    /// حجم ملف WAL بالبايت قبل تشغيل ضغط نقطة تحقّق ذرّية تلقائيًا.
+    pub max_wal_bytes: u64,
+    /// الحد الأقصى لعدد السجلات النهائية (`Completed` و `DeadLetter`) المحتفظ بها بعد الضغط.
+    pub max_retained_terminal_jobs: usize,
+}
+
+impl Default for CompactionPolicy {
+    fn default() -> Self {
+        Self {
+            max_wal_entries: 256,
+            max_wal_bytes: 256 * 1024,
+            max_retained_terminal_jobs: 1_024,
+        }
+    }
+}
+
+/// حالة المهمة داخل المخزن الدائم.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobStatus {
+    /// جاهزة للسحب عند حلول `run_at`.
+    Queued,
+    /// محجوزة مؤقتًا لعامل محدد حتى `locked_until` مع رمز تسييج `lease_token`.
+    Leased {
+        owner: Arc<str>,
+        lease_token: LeaseToken,
+        locked_until: Instant,
+    },
+    /// اكتمل تنفيذها وتأكيدها بنجاح.
+    Completed,
+    /// نُقلت إلى طابور الرسائل الميتة (DLQ) بعد استنفاد المحاولات أو خطأ دائم.
+    DeadLetter { last_error: String },
+}
+
+/// سجل مهمة واحدة في المخزن الدائم.
+#[derive(Debug, Clone)]
+pub struct JobRecord {
+    pub id: JobId,
+    pub idempotency_key: Arc<str>,
+    pub payload: Arc<str>,
+    pub status: JobStatus,
+    pub attempts: u32,
+    pub max_attempts: NonZeroU32,
+    pub run_at: Instant,
+}
+
+/// عقد إيجار مهمة مُسلَّمة لعامل واحد.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeasedJob {
+    pub id: JobId,
+    pub idempotency_key: Arc<str>,
+    pub payload: Arc<str>,
+    pub lease_token: LeaseToken,
+    pub attempt: u32,
+    pub max_attempts: NonZeroU32,
+}
+
+/// نتيجة محاولة إدراج مهمة بمفتاح عدم تكرار.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueOutcome {
+    Enqueued(JobId),
+    Duplicate(JobId),
+}
+
+/// نتيجة تسجيل فشل محاولة تنفيذ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailOutcome {
+    Rescheduled,
+    MovedToDlq,
+    StaleLeaseIgnored,
+}
+
+/// نتيجة نقل مهمة مباشرةً إلى طابور الرسائل الميتة (`DLQ`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadLetterOutcome {
+    MovedToDlq,
+    StaleLeaseIgnored,
+}
+
+/// خطأ تنفيذ مهمة مُصنّف دلاليًا يحدّد مسار المعالجة في مجمّع العمّال دون عقود نصية سحرية.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JobError {
+    /// خطأ مؤقت قابل لإعادة المحاولة مع تراجع أُسّي (`Exponential Backoff`).
+    #[error("transient job error: {0}")]
+    Transient(String),
+    /// خطأ دائم غير قابل للتعافي ينقل المهمة مباشرةً إلى طابور الرسائل الميتة (`DLQ`).
+    #[error("permanent job error: {0}")]
+    Permanent(String),
+    /// إلغاء تعاوني استجابةً لإيقاف المجمّع الآمن (`Graceful Shutdown`) لتحرير عقد الإيجار مبكرًا.
+    #[error("job cancelled for graceful shutdown")]
+    CancelledForShutdown,
+}
+
+/// أخطاء البنية التحتية لمخزن الطابور الدائم (معزولة صراحةً عن أخطاء منطق المعالج [`JobError`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
+    /// استنفاد حيّز معرّفات المهام (`JobId` بلغ `u64::MAX`).
+    #[error("job id space exhausted (u64::MAX)")]
+    JobIdExhausted,
+    /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
+    #[error("lease token space exhausted (u64::MAX)")]
+    LeaseTokenExhausted,
+    /// فشل في الحفظ الدائم على القرص (WAL أو نقطة التحقّق قبل `rename`) أو التحقق من سلامة البيانات المستردّة.
+    #[error("durable store persistence error: {0}")]
+    Persistence(String),
+    /// نجح استبدال ملف نقطة التحقّق ذرّيًا (`rename`) وتطابقت الذاكرة معه، لكن فشل `dir.sync_all()`.
+    #[error("checkpoint renamed and committed in memory, but parent directory sync failed: {0}")]
+    PostRenameDirSync(String),
+}
+
+/// أخطاء التحقق عند بناء [`WorkerPoolConfig`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WorkerPoolConfigError {
+    #[error("lease_duration must be greater than zero")]
+    ZeroLeaseDuration,
+    #[error("heartbeat_interval must be greater than zero")]
+    ZeroHeartbeatInterval,
+    #[error(
+        "heartbeat_interval ({heartbeat_interval:?}) must be strictly less than lease_duration ({lease_duration:?})"
+    )]
+    HeartbeatNotShorterThanLease {
+        heartbeat_interval: Duration,
+        lease_duration: Duration,
+    },
+    #[error("base_backoff ({base_backoff:?}) must be <= max_backoff ({max_backoff:?})")]
+    BaseBackoffExceedsMax {
+        base_backoff: Duration,
+        max_backoff: Duration,
+    },
+}
+
+/// إعدادات مجمّع العمّال المحدود للطابور الدائم بحقول مغلّفة وثوابت مُحقَّقة عند البناء.
+#[derive(Debug, Clone)]
+pub struct WorkerPoolConfig {
+    worker_id: Arc<str>,
+    max_concurrency: NonZeroUsize,
+    lease_duration: NonZeroDuration,
+    heartbeat_interval: NonZeroDuration,
+    base_backoff: Duration,
+    max_backoff: Duration,
+    shutdown_grace: Duration,
+}
+
+impl WorkerPoolConfig {
+    /// بناء إعدادات صالحة لمجمّع العمّال مع فرض:
+    /// - `lease_duration > 0` و`heartbeat_interval > 0`،
+    /// - `heartbeat_interval < lease_duration` لمنع انتهاء الإيجار قبل أول نبضة قلب،
+    /// - `base_backoff <= max_backoff`.
+    pub fn try_new(
+        worker_id: impl Into<Arc<str>>,
+        max_concurrency: NonZeroUsize,
+        lease_duration: Duration,
+        heartbeat_interval: Duration,
+        base_backoff: Duration,
+        max_backoff: Duration,
+        shutdown_grace: Duration,
+    ) -> Result<Self, WorkerPoolConfigError> {
+        let lease_duration =
+            NonZeroDuration::new(lease_duration).ok_or(WorkerPoolConfigError::ZeroLeaseDuration)?;
+        let heartbeat_interval = NonZeroDuration::new(heartbeat_interval)
+            .ok_or(WorkerPoolConfigError::ZeroHeartbeatInterval)?;
+        if heartbeat_interval >= lease_duration {
+            return Err(WorkerPoolConfigError::HeartbeatNotShorterThanLease {
+                heartbeat_interval: heartbeat_interval.get(),
+                lease_duration: lease_duration.get(),
+            });
+        }
+        if base_backoff > max_backoff {
+            return Err(WorkerPoolConfigError::BaseBackoffExceedsMax {
+                base_backoff,
+                max_backoff,
+            });
+        }
+        Ok(Self {
+            worker_id: worker_id.into(),
+            max_concurrency,
+            lease_duration,
+            heartbeat_interval,
+            base_backoff,
+            max_backoff,
+            shutdown_grace,
+        })
+    }
+
+    pub fn worker_id(&self) -> &Arc<str> {
+        &self.worker_id
+    }
+
+    pub fn max_concurrency(&self) -> NonZeroUsize {
+        self.max_concurrency
+    }
+
+    pub fn lease_duration(&self) -> NonZeroDuration {
+        self.lease_duration
+    }
+
+    pub fn heartbeat_interval(&self) -> NonZeroDuration {
+        self.heartbeat_interval
+    }
+
+    pub fn base_backoff(&self) -> Duration {
+        self.base_backoff
+    }
+
+    pub fn max_backoff(&self) -> Duration {
+        self.max_backoff
+    }
+
+    pub fn shutdown_grace(&self) -> Duration {
+        self.shutdown_grace
+    }
+}
+
+/// سبب إنهاء حلقة السحب في [`super::run_bounded_worker_pool`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum PoolTermination {
+    /// إيقاف آمن استجابةً لإلغاء `CancellationToken` أو إغلاق `Semaphore`.
+    #[default]
+    GracefulShutdown,
+    /// توقّف سحب المهام الجديدة بسبب خطأ في المخزن الدائم أثناء `claim_next`.
+    StoreError(StoreError),
+}
+
+/// نتيجة تشغيل مجمّع العمّال حتى الإيقاف الآمن أو توقّف المخزن.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WorkerRunReport {
+    pub completed: usize,
+    pub retried: usize,
+    pub dead_lettered: usize,
+    pub released_on_shutdown: usize,
+    pub fenced_stale_lease: usize,
+    pub store_errors: usize,
+    pub panicked: usize,
+    pub aborted: usize,
+    pub termination: PoolTermination,
+    /// آخر خطأ مخزن وقع داخل مهمة عاملة منفصلة (دون نسخ خطأ `termination` عند تعثر `claim_next`).
+    pub last_task_store_error: Option<StoreError>,
+}
+
+impl WorkerRunReport {
+    /// استعارة آخر [`StoreError`] مُسجَّل سواء وقع في مهمة عاملة أو أوقف حلقة السحب في `termination`
+    /// دون أي نسخ (`clone`) مكرر لخطأ المخزن.
+    pub fn last_store_error(&self) -> Option<&StoreError> {
+        self.last_task_store_error
+            .as_ref()
+            .or(match &self.termination {
+                PoolTermination::StoreError(err) => Some(err),
+                PoolTermination::GracefulShutdown => None,
+            })
+    }
+}

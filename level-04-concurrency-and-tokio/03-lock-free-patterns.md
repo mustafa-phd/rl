@@ -69,7 +69,6 @@ use std::thread;
 
 struct TtasFlag(AtomicBool);
 struct FlagGuard<'a>(&'a AtomicBool);
-
 impl Drop for FlagGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
@@ -78,13 +77,13 @@ impl Drop for FlagGuard<'_> {
 
 impl TtasFlag {
     const fn new() -> Self { Self(AtomicBool::new(false)) }
+
     fn lock(&self) -> FlagGuard<'_> {
         loop {
-            if self
-                .0
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-                .is_ok()
-            {
+            let cas = self.0.compare_exchange_weak(
+                false, true, Ordering::Acquire, Ordering::Relaxed,
+            );
+            if cas.is_ok() {
                 return FlagGuard(&self.0);
             }
             while self.0.load(Ordering::Relaxed) {
@@ -244,7 +243,6 @@ struct SeqPoint {
     x: AtomicU64,
     y: AtomicU64,
 }
-
 impl SeqPoint {
     fn write(&self, x: u64, y: u64) {
         let _guard = self.writer_lock.lock().unwrap();
@@ -255,7 +253,6 @@ impl SeqPoint {
         self.y.store(y, Ordering::Relaxed);
         self.seq.store(s.wrapping_add(2), Ordering::Release);
     }
-
     fn read(&self) -> (u64, u64) {
         loop {
             let s1 = self.seq.load(Ordering::Acquire);
@@ -265,14 +262,17 @@ impl SeqPoint {
             }
             let (x, y) = (self.x.load(Ordering::Relaxed), self.y.load(Ordering::Relaxed));
             fence(Ordering::Acquire); // يمنع إعادة ترتيب القراءات بعد فحص seq الثاني
-            if self.seq.load(Ordering::Relaxed) == s1 { return (x, y); }
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return (x, y);
+            }
         }
     }
 }
-
 let pt = SeqPoint::default();
 std::thread::scope(|s| {
-    s.spawn(|| for i in 1..=50 { pt.write(i, i * 10); });
+    s.spawn(|| {
+        for i in 1..=50 { pt.write(i, i * 10); }
+    });
     let (x, y) = pt.read();
     assert_eq!(y, x * 10);
 });
