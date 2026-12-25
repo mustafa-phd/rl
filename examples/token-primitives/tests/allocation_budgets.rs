@@ -148,10 +148,10 @@ fn assert_paseto_v4_local_constant_allocs() {
     assert_eq!(
         seal_no_footer_delta,
         AllocDelta {
-            allocs: 2,
+            allocs: 1,
             reallocs: 0
         },
-        "seal_paseto_v4_local without footer should use <= 2 allocations: {seal_no_footer_delta:?}"
+        "seal_paseto_v4_local without footer should use 1 allocation: {seal_no_footer_delta:?}"
     );
 
     let (tok_with_footer, seal_with_footer_delta) = measure_allocs(|| {
@@ -167,10 +167,10 @@ fn assert_paseto_v4_local_constant_allocs() {
     assert_eq!(
         seal_with_footer_delta,
         AllocDelta {
-            allocs: 2,
+            allocs: 1,
             reallocs: 0
         },
-        "seal_paseto_v4_local with footer should use <= 2 allocations: {seal_with_footer_delta:?}"
+        "seal_paseto_v4_local with footer should use 1 allocation: {seal_with_footer_delta:?}"
     );
 
     let (opened_no_footer, open_no_footer_delta) =
@@ -201,6 +201,148 @@ fn assert_paseto_v4_local_constant_allocs() {
         },
         "open_paseto_v4_local with footer should use 2 allocations: {open_with_footer_delta:?}"
     );
+}
+
+fn assert_open_paseto_v4_local_pre_auth_zero_allocs() {
+    let key = PasetoLocalKey::new([0x77u8; 32]);
+    let wrong_key = PasetoLocalKey::new([0x88u8; 32]);
+    let nonce = [0x34u8; 32];
+    let payload = br#"{"sub":"user-42","scope":"read:orders"}"#;
+    let footer = br#"{"kid":"k4.lid.1"}"#;
+    let implicit = b"tenant=acme";
+
+    let valid_token = seal_paseto_v4_local(
+        &key,
+        token_primitives::PasetoLocalOutboundNonce::from_bytes(nonce),
+        payload,
+        footer,
+        implicit,
+    )
+    .expect("seal_paseto_v4_local should succeed");
+
+    // 1. Forged token (valid 96-byte body with random tag) must reject with 0 allocations.
+    let forged_body = base64url_encode(&[0xEEu8; 96]);
+    let forged_token = format!("{PASETO_V4_LOCAL_HEADER}{forged_body}");
+    let (forged_res, forged_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &forged_token, implicit));
+    assert_eq!(
+        forged_res.unwrap_err(),
+        PrimitiveError::PasetoDecryptionFailed
+    );
+    assert_eq!(
+        forged_delta,
+        AllocDelta::ZERO,
+        "forged PASETO token must reject with 0 allocations: {forged_delta:?}"
+    );
+
+    // 2. Wrong key must reject with 0 allocations.
+    let (wrong_key_res, wrong_key_delta) =
+        measure_allocs(|| open_paseto_v4_local(&wrong_key, valid_token.as_str(), implicit));
+    assert_eq!(
+        wrong_key_res.unwrap_err(),
+        PrimitiveError::PasetoDecryptionFailed
+    );
+    assert_eq!(
+        wrong_key_delta,
+        AllocDelta::ZERO,
+        "wrong-key PASETO token must reject with 0 allocations: {wrong_key_delta:?}"
+    );
+
+    // 3. Short body (< 64 decoded bytes) must reject in O(1) with 0 allocations.
+    let short_63 = format!(
+        "{PASETO_V4_LOCAL_HEADER}{}",
+        base64url_encode(&[0x11u8; 63])
+    );
+    let (short_res, short_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &short_63, implicit));
+    assert_eq!(
+        short_res.unwrap_err(),
+        PrimitiveError::PasetoPayloadTooShort
+    );
+    assert_eq!(
+        short_delta,
+        AllocDelta::ZERO,
+        "short-body PASETO token must reject with 0 allocations: {short_delta:?}"
+    );
+
+    // 4. Tampered body must reject with 0 allocations.
+    let rest = valid_token
+        .as_str()
+        .strip_prefix(PASETO_V4_LOCAL_HEADER)
+        .unwrap();
+    let (body_b64, footer_b64) = rest.split_once('.').unwrap();
+    let mut tampered_body_bytes = body_b64.as_bytes().to_vec();
+    tampered_body_bytes[45] = if tampered_body_bytes[45] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    let tampered_body_token = format!(
+        "{PASETO_V4_LOCAL_HEADER}{}.{footer_b64}",
+        std::str::from_utf8(&tampered_body_bytes).unwrap()
+    );
+    let (tampered_body_res, tampered_body_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &tampered_body_token, implicit));
+    assert_eq!(
+        tampered_body_res.unwrap_err(),
+        PrimitiveError::PasetoDecryptionFailed
+    );
+    assert_eq!(
+        tampered_body_delta,
+        AllocDelta::ZERO,
+        "tampered-body PASETO token must reject with 0 allocations: {tampered_body_delta:?}"
+    );
+
+    // 5. Tampered footer must reject with 0 allocations.
+    let tampered_footer_b64 = base64url_encode(br#"{"kid":"k4.lid.2"}"#);
+    let tampered_footer_token = format!("{PASETO_V4_LOCAL_HEADER}{body_b64}.{tampered_footer_b64}");
+    let (tampered_footer_res, tampered_footer_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &tampered_footer_token, implicit));
+    assert_eq!(
+        tampered_footer_res.unwrap_err(),
+        PrimitiveError::PasetoDecryptionFailed
+    );
+    assert_eq!(
+        tampered_footer_delta,
+        AllocDelta::ZERO,
+        "tampered-footer PASETO token must reject with 0 allocations: {tampered_footer_delta:?}"
+    );
+
+    // 6. Invalid base64url (mod 4 == 1 length and invalid chars in body/footer) => 0 allocs.
+    let bad_len_body = format!("{PASETO_V4_LOCAL_HEADER}{}", "A".repeat(89));
+    let (bad_len_res, bad_len_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &bad_len_body, implicit));
+    assert_eq!(bad_len_res.unwrap_err(), PrimitiveError::InvalidBase64Url);
+    assert_eq!(bad_len_delta, AllocDelta::ZERO);
+
+    let bad_chars_body = format!("{PASETO_V4_LOCAL_HEADER}{}!!!!", "A".repeat(84));
+    let (bad_chars_res, bad_chars_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &bad_chars_body, implicit));
+    assert_eq!(bad_chars_res.unwrap_err(), PrimitiveError::InvalidBase64Url);
+    assert_eq!(bad_chars_delta, AllocDelta::ZERO);
+
+    let bad_footer = format!("{PASETO_V4_LOCAL_HEADER}{body_b64}.not!b64");
+    let (bad_footer_res, bad_footer_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, &bad_footer, implicit));
+    assert_eq!(
+        bad_footer_res.unwrap_err(),
+        PrimitiveError::InvalidBase64Url
+    );
+    assert_eq!(bad_footer_delta, AllocDelta::ZERO);
+
+    // 7. Malformed header/structure must reject with 0 allocations.
+    let (bad_hdr_res, bad_hdr_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, "v2.local.AAAA", implicit));
+    assert_eq!(
+        bad_hdr_res.unwrap_err(),
+        PrimitiveError::InvalidPasetoHeader
+    );
+    assert_eq!(bad_hdr_delta, AllocDelta::ZERO);
+
+    let (extra_dot_res, extra_dot_delta) =
+        measure_allocs(|| open_paseto_v4_local(&key, "v4.local.AAAA.BBBB.CCCC", implicit));
+    assert_eq!(extra_dot_res.unwrap_err(), PrimitiveError::MalformedToken);
+    assert_eq!(extra_dot_delta, AllocDelta::ZERO);
 }
 
 fn assert_sign_jwt_hs256_constant_allocs() {
@@ -640,6 +782,7 @@ fn token_primitives_allocation_budgets() {
     assert_streaming_macs_zero_allocs();
     assert_base64url_decode_fixed_zero_allocs();
     assert_paseto_v4_local_constant_allocs();
+    assert_open_paseto_v4_local_pre_auth_zero_allocs();
     assert_sign_jwt_hs256_constant_allocs();
     assert_oversized_tokens_reject_with_zero_allocs();
     assert_verify_jwt_hs256_mac_first_and_valid_budgets();
