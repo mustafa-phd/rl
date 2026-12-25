@@ -181,6 +181,19 @@ pub unsafe fn f(p: *const u32) -> u32 {
 }
 "#,
         ),
+        (
+            "if condition with preceding multiline safety comment",
+            r#"
+pub unsafe fn f(p: *const u32) -> bool {
+    // SAFETY: pointer is valid and aligned for reading a u32,
+    // and we only compare the read value against zero.
+    if unsafe { core::ptr::read_volatile(p) } != 0 {
+        return true;
+    }
+    false
+}
+"#,
+        ),
     ];
     for (label, src) in valid_cases {
         assert!(

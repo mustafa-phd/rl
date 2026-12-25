@@ -38,6 +38,11 @@ from verifier.parsers import (  # noqa: E402
     parse_fence_info_tokens,
     parse_yaml_workflow,
 )
+from verifier.rust_audit import (  # noqa: E402
+    audit_ast_checks_via_audit,
+    get_rust_symbol_index,
+    symbol_index_via_audit,
+)
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
     get_active_snapshot,
@@ -48,7 +53,6 @@ from verifier.snapshot import (  # noqa: E402
     use_snapshot,
 )
 from verifier.core import (  # noqa: E402
-    ACTIVE_NO_STD_RE,
     BASIC_SYNTAX_RETEACH_RULES,
     BLOCKQUOTE_PREFIX_RE,
     BasicSyntaxReteachRule,
@@ -1258,7 +1262,6 @@ def verify_companion_crate_links(
 
 
 _STARTER_LAB_FACADE_MARKER_RE = re.compile(r"(?:\bStarter Lab\b|مختبر)")
-_TODO_MACRO_RE = re.compile(r"\btodo!\s*\(")
 
 
 def verify_starter_lab_no_facade_links(
@@ -1292,8 +1295,8 @@ def verify_starter_lab_no_facade_links(
         cached = todo_cache.get(rs_path)
         if cached is not None:
             return cached
-        masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_path))
-        result = bool(_TODO_MACRO_RE.search(masked))
+        sym_idx = get_rust_symbol_index(rs_path)
+        result = any(fn.has_todo_or_unimplemented for fn in sym_idx.functions)
         todo_cache[rs_path] = result
         return result
 
@@ -2476,6 +2479,47 @@ def verify_lesson_line_count(
         )
 
 
+def _unsafe_fn_has_safety_doc(lines: Sequence[str], start_line_1based: int) -> bool:
+    """Return True if an `unsafe fn` at `start_line_1based` has a `/// # Safety` or `// SAFETY:` comment.
+
+    In `syn` 2, outer doc comments (`/// ...`) are parsed as `#[doc = ...]` attributes on the
+    `ItemFn`, so `start_line_1based` begins at the first doc-comment/attribute line. We therefore
+    scan both forward from `start_line_1based` through contiguous comment/attribute lines up to
+    the `fn` header and backward immediately above `start_line_1based`.
+    """
+    n = len(lines)
+    idx = max(0, start_line_1based - 1)
+    while idx < n:
+        stripped = lines[idx].strip()
+        if stripped.startswith(("//", "/*", "*")):
+            lower = stripped.lower()
+            if "safety:" in lower or "# safety" in lower:
+                return True
+            idx += 1
+            continue
+        if stripped.startswith("#[") or not stripped:
+            idx += 1
+            continue
+        break
+
+    idx = start_line_1based - 2
+    while idx >= 0:
+        stripped = lines[idx].strip()
+        if not stripped:
+            return False
+        if stripped.startswith("#["):
+            idx -= 1
+            continue
+        if stripped.startswith(("//", "/*", "*")):
+            lower = stripped.lower()
+            if "safety:" in lower or "# safety" in lower:
+                return True
+            idx -= 1
+            continue
+        return False
+    return False
+
+
 def verify_lesson_code_block_governance(
     md_file: pathlib.Path,
     text: str,
@@ -2484,8 +2528,6 @@ def verify_lesson_code_block_governance(
     errors: List[str],
 ) -> None:
     """Enforce lesson Rust code block governance across all lessons."""
-    from verifier.rust_audit import audit_ast_checks_via_audit
-
     rel = md_file.relative_to(repo_root).as_posix()
     text_lines = text.splitlines()
 
@@ -2517,6 +2559,45 @@ def verify_lesson_code_block_governance(
                     f"{rel}:{block.line_no}: lesson-governance lint: untagged `rust,ignore` "
                     f"fence must start with an approved skip-reason tag ({allowed})"
                 )
+            if expectation in ("positive", "positive_norun") and strip_line_comments(block.body).strip():
+                sym_idx = symbol_index_via_audit(block.body)
+                if not sym_idx.parse_ok:
+                    errors.append(
+                        f"{rel}:{block.line_no}: lesson-governance lint: positive `rust,ignore` "
+                        "block failed `syn` 2 Rust syntax audit; fix syntax errors so ignored "
+                        "positive examples remain valid Rust 2024"
+                    )
+                else:
+                    if "unsafe" in block.body:
+                        for finding in audit_ast_checks_via_audit(
+                            block.body, ["safety"], repo_root=repo_root
+                        ):
+                            inner_line = finding.get("line", 1)
+                            if finding.get("kind") == "missing_safety_comment":
+                                errors.append(
+                                    f"{rel}:{block.line_no} (block line {inner_line}): "
+                                    "lesson-governance lint: positive `rust,ignore` block "
+                                    "contains `unsafe {` without a preceding '// SAFETY:' comment"
+                                )
+                            else:
+                                kind = finding.get("kind", "audit_error")
+                                detail = finding.get("detail", "audit error")
+                                errors.append(
+                                    f"{rel}:{block.line_no} (block line {inner_line}): "
+                                    "lesson-governance lint: positive `rust,ignore` block "
+                                    f"failed safety audit ({kind}: {detail})"
+                                )
+                        body_lines = block.body.splitlines()
+                        for fn_sym in sym_idx.functions:
+                            if fn_sym.is_unsafe and not _unsafe_fn_has_safety_doc(
+                                body_lines, fn_sym.start_line
+                            ):
+                                errors.append(
+                                    f"{rel}:{block.line_no} (block line {fn_sym.start_line}): "
+                                    "lesson-governance lint: positive `rust,ignore` block "
+                                    f"declares `unsafe fn {fn_sym.name}` without a preceding "
+                                    "'/// # Safety' or '// SAFETY:' comment"
+                                )
             continue
 
         skip_reason = should_skip_block(block)
@@ -2678,9 +2759,13 @@ def verify_external_snippet_hygiene(
 
     lesson_fn_defs: Set[str] = set()
     for blk in rust_blocks:
-        blk_masked = _mask_rust_strings_and_comments(blk.body)
-        for fm in _EXTERNAL_FN_DEF_RE.finditer(blk_masked):
-            lesson_fn_defs.add(fm.group(1))
+        sym_idx = symbol_index_via_audit(blk.body)
+        if sym_idx.parse_ok:
+            lesson_fn_defs.update(fn.name for fn in sym_idx.functions)
+        else:
+            blk_masked = _mask_rust_strings_and_comments(blk.body)
+            for fm in _EXTERNAL_FN_DEF_RE.finditer(blk_masked):
+                lesson_fn_defs.add(fm.group(1))
 
     for block in rust_blocks:
         if "// [خارجي:" not in block.body:
@@ -3679,7 +3764,6 @@ _L1_1_CAST_PITFALL_HEADING_RE = re.compile(
 
 DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 45
 _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
-_SHORT_FN_MAIN_TEST_ATTR_RE = re.compile(r"#\[\s*test\s*\]")
 _ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13))
 _L10_L12_LEVEL_PREFIXES = _ALL_LEVEL_PREFIXES
 _LEVEL_QUALITY_ENFORCED_PREFIXES = _ALL_LEVEL_PREFIXES
@@ -3692,7 +3776,6 @@ _TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST = frozenset(
     }
 )
 _PRINTLN_MACRO_RE = re.compile(r"\bprintln!\s*\(")
-_EMPTY_FN_MAIN_STUB_RE = re.compile(r"\bfn\s+main\s*\(\s*\)\s*\{\s*\}")
 _PREDICT_SECTION_HEADING_RE = re.compile(r"^#{2,3}\s+.*توقّع النتيجة")
 _JAMMED_MULTI_FN_RE = re.compile(
     r"\}\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:async\s+)?"
@@ -3709,7 +3792,6 @@ CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {}
 
 _LEVEL_10_DIR_NAME = "level-10-os-nostd-and-ebpf"
 _ARABIC_PROSE_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
-_L10_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
 _L10_RUST_IDENT_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")
 _L10_PROSE_BACKTICK_FN_RE = re.compile(
     r"`([a-z][a-z0-9_]*)\(\)`|`([a-z][a-z0-9_]*(?:_[a-z0-9]+)+)`"
@@ -3969,7 +4051,7 @@ def verify_concept_first_opening(
 
 
 def _collect_level10_crate_fn_symbols(repo_root: pathlib.Path) -> Set[str]:
-    """Collect `fn <name>` symbols defined across Level 10 workspace crates."""
+    """Collect `fn <name>` symbols defined across Level 10 workspace crates via AST `symbol_index`."""
     symbols: Set[str] = set()
     for rel_dir in _L10_CRATE_SRC_DIRS:
         src_dir = repo_root / rel_dir
@@ -3978,8 +4060,8 @@ def _collect_level10_crate_fn_symbols(repo_root: pathlib.Path) -> Set[str]:
         for rs_file in snapshot_iter_rs_files(src_dir):
             if not rs_file.is_file():
                 continue
-            masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
-            symbols.update(_L10_FN_DEF_RE.findall(masked))
+            sym_idx = get_rust_symbol_index(rs_file)
+            symbols.update(fn.name for fn in sym_idx.functions)
     return symbols
 
 
@@ -4095,13 +4177,37 @@ def verify_short_fn_main_wrappers(
         if non_empty_count > max_lines:
             continue
 
-        masked_body = _mask_rust_strings_and_comments(block.body)
-        if _SHORT_FN_MAIN_TEST_ATTR_RE.search(masked_body) or ACTIVE_NO_STD_RE.search(
-            masked_body
-        ):
+        sym_idx = symbol_index_via_audit(block.body)
+        if sym_idx.parse_ok:
+            if (
+                any(fn.is_test for fn in sym_idx.functions)
+                or sym_idx.crate_attrs.no_std
+                or sym_idx.crate_attrs.cfg_attr_no_std
+            ):
+                continue
+            main_fns = [
+                fn for fn in sym_idx.functions if fn.name == "main" and not fn.in_fn_body
+            ]
+            if not main_fns:
+                continue
+            raw_lines = block.body.splitlines()
+            has_plain_unit_main = False
+            for fn in main_fns:
+                decl_window = "\n".join(
+                    raw_lines[max(0, fn.start_line - 1) : min(len(raw_lines), fn.start_line + 2)]
+                )
+                if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(decl_window):
+                    has_plain_unit_main = True
+                    break
+            if has_plain_unit_main:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "
+                    f"({non_empty_count} non-empty lines <= {max_lines}) wraps code in `fn main()`; "
+                    "omit `fn main()` boilerplate and rely on background auto-wrapping"
+                )
             continue
 
-        if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body):
+        if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(strip_line_comments(block.body)):
             errors.append(
                 f"{rel_posix}:{block.line_no}: short-fn-main lint: short Rust snippet "
                 f"({non_empty_count} non-empty lines <= {max_lines}) wraps code in `fn main()`; "
@@ -4219,14 +4325,17 @@ def verify_level_quality_guardrails(
         expectation, compile_mode = classify_block(block)
         masked_body = _mask_rust_strings_and_comments(block.body)
 
-        if expectation in ("compile_fail", "runtime_fail") and _EMPTY_FN_MAIN_STUB_RE.search(
-            masked_body
-        ):
-            errors.append(
-                f"{rel_posix}:{block.line_no}: empty-nearmiss-stub lint: Near-Miss Rust block "
-                "contains an empty `fn main() {}` stub; omit `fn main()` boilerplate and "
-                "demonstrate the exact bug directly"
-            )
+        if expectation in ("compile_fail", "runtime_fail"):
+            sym_idx = symbol_index_via_audit(block.body)
+            if sym_idx.parse_ok and any(
+                fn.name == "main" and not fn.in_fn_body and fn.is_empty_body
+                for fn in sym_idx.functions
+            ):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: empty-nearmiss-stub lint: Near-Miss Rust block "
+                    "contains an empty `fn main() {}` stub; omit `fn main()` boilerplate and "
+                    "demonstrate the exact bug directly"
+                )
 
         body_l = block.body.lstrip()
         is_external = any(body_l.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES)
@@ -4530,7 +4639,6 @@ _LEVEL_09_CRATE_REF_RE = re.compile(
     r"(?:examples/)?(level-09-crypto-pqc|token-primitives)\b"
 )
 _LEVEL_09_EXTERNAL_MARKER_RE = re.compile(r"//\s*\[خارجي:")
-_LEVEL_09_INLINE_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
 _LEVEL_09_NON_CRATE_PROSE_SYMBOLS = frozenset(
     {
         # Standard JOSE/JWT/PASETO/serde/CPU terms appearing alongside crate citations.
@@ -4549,15 +4657,15 @@ _LEVEL_09_NON_CRATE_PROSE_SYMBOLS = frozenset(
 def _collect_level09_self_contained_fn_defs(
     file_path: pathlib.Path, text: str
 ) -> Set[str]:
-    """Collect snake_case `fn` definitions from a lesson's own self-contained Rust blocks."""
+    """Collect `fn` definitions from a lesson's own self-contained Rust blocks via AST `symbol_index`."""
     fn_defs: Set[str] = set()
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
         if _LEVEL_09_EXTERNAL_MARKER_RE.search(block.body):
             continue
-        masked = _mask_rust_strings_and_comments(block.body)
-        fn_defs.update(_LEVEL_09_INLINE_FN_DEF_RE.findall(masked))
+        sym_idx = symbol_index_via_audit(block.body)
+        fn_defs.update(fn.name for fn in sym_idx.functions)
     return fn_defs
 
 

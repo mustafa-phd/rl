@@ -154,7 +154,8 @@ def verify_rust_block(
     expectation, compile_mode = classify_block(block)
 
     src_path = tmp_dir / "snippet.rs"
-    out_path = tmp_dir / ("libsnippet.rlib" if compile_mode == "nostd_lib" else "snippet_bin")
+    is_lib_mode = compile_mode in ("nostd_lib", "lib")
+    out_path = tmp_dir / ("libsnippet.rlib" if is_lib_mode else "snippet_bin")
     prepared_src = prepare_rust_block_source(block.body, compile_mode, block.info_tokens)
     src_path.write_text(prepared_src, encoding="utf-8")
 
@@ -164,7 +165,7 @@ def verify_rust_block(
         cmd.extend(["-W", "unsafe_op_in_unsafe_fn", "-D", "warnings"])
     if compile_mode == "test":
         cmd.append("--test")
-    elif compile_mode == "nostd_lib":
+    elif is_lib_mode:
         cmd.extend(["--crate-type", "lib"])
 
     try:
@@ -248,15 +249,35 @@ def verify_rust_block(
         print(f"  [OK {compile_mode}] {loc}")
 
 
+# Host-oriented Level 10 external crates referenced across Level 10 lessons.
+# Any crate in this set that is present in the locked workspace `extern_map`
+# compiles verbatim with zero network access; crates absent from the locked
+# workspace are cleanly skipped without breaking `--locked` builds.
+LEVEL10_HOST_EXTERNAL_CRATES: frozenset[str] = frozenset(
+    {
+        "embedded_hal",
+        "embedded_hal_mock",
+        "seccompiler",
+        "landlock",
+        "cap_std",
+        "rustix",
+        "aya",
+        "tokio",
+        "critical_section",
+        "stm32f4",
+    }
+)
+
 # Non-workspace crates, codegen/build-script macros, and platform/prover crates that
 # cannot be compiled against `examples/Cargo.toml` alone.
 NON_WORKSPACE_EXTERNAL_CRATE_RE = re.compile(
     r"\b(?:"
     r"async_graphql|async_graphql_axum|sqlx|diesel|reqwest|"
     r"kani|vstd|verus|creusot_contracts|creusot|prusti_contracts|"
-    r"aya|aya_ebpf|tonic_build|include_proto|libfuzzer_sys|embedded_hal|"
+    r"aya|aya_ebpf|tonic_build|include_proto|libfuzzer_sys|embedded_hal|embedded_hal_mock|"
     r"rustls|quinn|io_uring|tokio_uring|opentelemetry|opentelemetry_sdk|"
-    r"tss_esapi|cryptoki|seccompiler|jsonwebtoken|argon2|pasetors|"
+    r"tss_esapi|cryptoki|seccompiler|landlock|cap_std|critical_section|"
+    r"jsonwebtoken|argon2|pasetors|"
     r"rusty_paseto|oauth2|openidconnect|tower_cookies|axum_extra|sled|"
     r"cookie|ipnet|x25519_dalek|hkdf|cortex_m|rtic|embassy|esp_hal|"
     r"defmt|probe_rs|cargo_fuzz|bolero|shuttle|loom|miette|color_eyre|"
@@ -289,9 +310,34 @@ def _snippet_sha256_prefix(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
 
-def classify_external_rust_block(block: CodeBlock) -> Optional[str]:
+def _has_unavailable_external_crate(
+    text: str,
+    available_externs: Optional[Set[str]] = None,
+) -> bool:
+    """Return True if `text` references a non-workspace crate not present in `available_externs`."""
+    for match in NON_WORKSPACE_EXTERNAL_CRATE_RE.finditer(text):
+        crate = match.group(0)
+        if available_externs is not None and crate in LEVEL10_HOST_EXTERNAL_CRATES and crate in available_externs:
+            continue
+        return True
+    if available_externs is not None:
+        for ident in _EXT_IDENT_RE.findall(text):
+            if ident in LEVEL10_HOST_EXTERNAL_CRATES and ident not in available_externs:
+                return True
+    return False
+
+
+def classify_external_rust_block(
+    block: CodeBlock,
+    *,
+    available_externs: Optional[Set[str]] = None,
+) -> Optional[str]:
     """Return `'bin'`, `'lib'`, or `'proc-macro'` if a skipped Rust block should be
     compiled against the `examples/` workspace, or `None` if genuinely non-compilable.
+
+    When `available_externs` is supplied (from `resolve_examples_workspace_externs`),
+    host-available Level 10 crates present in the locked workspace are accepted while
+    crates absent from the lockfile are cleanly skipped.
     """
     tokens = block.info_tokens
     if not tokens or tokens[0] != "rust":
@@ -312,10 +358,10 @@ def classify_external_rust_block(block: CodeBlock) -> Optional[str]:
         return None
     if _EXT_NIGHTLY_FEATURE_RE.search(code_no_comments):
         return None
-    if NON_WORKSPACE_EXTERNAL_CRATE_RE.search(code_no_comments):
+    if _has_unavailable_external_crate(code_no_comments, available_externs):
         return None
-    if first_nonempty.startswith("// [خارجي:") and NON_WORKSPACE_EXTERNAL_CRATE_RE.search(
-        first_nonempty.replace("-", "_")
+    if first_nonempty.startswith("// [خارجي:") and _has_unavailable_external_crate(
+        first_nonempty.replace("-", "_"), available_externs
     ):
         return None
 
@@ -475,18 +521,30 @@ def verify_external_rust_blocks(
     if not manifest.is_file():
         return
 
-    eligible: List[Tuple[CodeBlock, str]] = []
-    for block in blocks:
-        crate_type = classify_external_rust_block(block)
-        if crate_type is not None:
-            eligible.append((block, crate_type))
-    if not eligible:
+    prospective = [
+        block
+        for block in blocks
+        if classify_external_rust_block(block, available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES))
+        is not None
+    ]
+    if not prospective:
         return
 
     try:
         extern_map, dep_dirs = resolve_examples_workspace_externs(repo_root)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
+        return
+
+    available_externs = set(extern_map.keys())
+    eligible: List[Tuple[CodeBlock, str]] = []
+    for block in prospective:
+        crate_type = classify_external_rust_block(
+            block, available_externs=available_externs
+        )
+        if crate_type is not None:
+            eligible.append((block, crate_type))
+    if not eligible:
         return
 
     dep_flags: List[str] = []
@@ -3189,8 +3247,8 @@ def is_miri_eligible(block: CodeBlock) -> Tuple[bool, Optional[str]]:
     if not UNSAFE_CODE_RE.search(code_no_comments):
         return False, None
 
-    if compile_mode == "nostd_lib" and expectation in ("positive", "positive_norun"):
-        return False, "no_std library block"
+    if compile_mode in ("nostd_lib", "lib") and expectation in ("positive", "positive_norun"):
+        return False, "library block" if compile_mode == "lib" else "no_std library block"
 
     if expectation != "positive":
         return False, None

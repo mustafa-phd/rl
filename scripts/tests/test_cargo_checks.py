@@ -3565,6 +3565,112 @@ class TestExternalCrateCompilation(unittest.TestCase):
                     )
                 mock_ext.assert_not_called()
 
+    def test_rust_lib_and_cfg_attr_nostd_classification_and_compilation(self) -> None:
+        lib_code = "pub fn add(a: u32, b: u32) -> u32 { a + b }\n"
+        lib_block = self._make_block(lib_code, info="rust,lib")
+        self.assertEqual(verify_course.classify_block(lib_block), ("positive_norun", "lib"))
+        self.assertEqual(
+            verify_course.prepare_rust_block_source(lib_code, "lib", lib_block.info_tokens),
+            lib_code,
+        )
+
+        cfg_nostd_code = (
+            '#! [cfg_attr(not(feature = "std"), no_std)]\n'.replace("#! [", "#![")
+            + "use core::fmt;\n"
+            + "pub fn write_tag(out: &mut impl fmt::Write, tag: &str) -> fmt::Result {\n"
+            + "    out.write_str(tag)\n"
+            + "}\n"
+        )
+        cfg_block = self._make_block(
+            cfg_nostd_code,
+            rel_path="level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md",
+            info="rust",
+        )
+        self.assertEqual(
+            verify_course.classify_block(cfg_block), ("positive_norun", "nostd_lib")
+        )
+        self.assertEqual(
+            verify_course.prepare_rust_block_source(
+                cfg_nostd_code, "nostd_lib", cfg_block.info_tokens
+            ),
+            cfg_nostd_code,
+        )
+
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "lib").mkdir(parents=True, exist_ok=True)
+            verify_course.verify_rust_block(
+                lib_block, self.REPO_ROOT, pathlib.Path(tmp) / "lib", stats, errors, False
+            )
+            (pathlib.Path(tmp) / "cfg").mkdir(parents=True, exist_ok=True)
+            verify_course.verify_rust_block(
+                cfg_block, self.REPO_ROOT, pathlib.Path(tmp) / "cfg", stats, errors, False
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.positive_ok, 1)
+        self.assertEqual(stats.nostd_lib_ok, 1)
+
+    def test_level10_host_external_crates_scoped_to_locked_workspace(self) -> None:
+        from verifier.cargo_checks import LEVEL10_HOST_EXTERNAL_CRATES
+
+        self.assertTrue(
+            {
+                "embedded_hal",
+                "embedded_hal_mock",
+                "seccompiler",
+                "landlock",
+                "cap_std",
+                "rustix",
+                "aya",
+                "tokio",
+                "critical_section",
+                "stm32f4",
+            }.issubset(LEVEL10_HOST_EXTERNAL_CRATES)
+        )
+
+        tokio_l10 = self._make_block(
+            '// [خارجي: يتطلب tokio = "1"]\n'
+            "#[tokio::main]\n"
+            "async fn main() {\n"
+            "    tokio::task::yield_now().await;\n"
+            "}\n",
+            rel_path="level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md",
+        )
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                tokio_l10, available_externs={"tokio"}
+            ),
+            "bin",
+        )
+        self.assertIsNone(
+            verify_course.classify_external_rust_block(
+                tokio_l10, available_externs=set()
+            )
+        )
+
+        unvendored_l10 = self._make_block(
+            '// [خارجي: يتطلب embedded-hal = "1.0"]\n'
+            "use embedded_hal::digital::OutputPin;\n"
+            "pub fn blink<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {\n"
+            "    pin.set_high()\n"
+            "}\n",
+            rel_path="level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md",
+        )
+        # When embedded_hal is not in the locked extern_map, cleanly skipped.
+        self.assertIsNone(
+            verify_course.classify_external_rust_block(
+                unvendored_l10, available_externs={"tokio", "rustix"}
+            )
+        )
+        # When embedded_hal IS present in available_externs, classified as 'lib'.
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                unvendored_l10, available_externs={"embedded_hal"}
+            ),
+            "lib",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,16 @@
 """Permanent AST-based meta-lint for `scripts/verifier/*.py`.
 
-Enforces two anti-regression invariants across the verifier package:
+Enforces three anti-regression invariants across the verifier package:
 1. Zero unused module-level `re.compile(...)` bindings (excluding a narrow,
    explicitly frozen allowlist of pre-existing bindings in untouched modules).
 2. Zero Python `#[cfg(test)]` regex/brace scanners — all `#[cfg(test)]` span
    and line-count queries must delegate to `ex-guard-audit` via
    `verifier.rust_audit`.
+3. Zero new `_mask_rust_strings_and_comments`-based hand-rolled Rust syntax
+   parsers — new Rust item/struct/fn/attribute queries must use cached
+   `symbol_index_via_audit` / `get_rust_symbol_index` / `audit_ast_checks_via_audit`
+   from `verifier.rust_audit` (excluding a frozen, documented allowlist of
+   strictly justified text/line-level callers).
 """
 
 from __future__ import annotations
@@ -41,6 +46,63 @@ _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
     "#[cfg(test)] fn helper() {",
     "#[cfg(all(unix, test))] mod tests {",
 )
+
+# Frozen, documented allowlist of strictly justified text/line-level callers of
+# `_mask_rust_strings_and_comments` across `scripts/verifier/*.py`.
+# Do NOT add new entries — use `symbol_index_via_audit`, `get_rust_symbol_index`,
+# or `audit_ast_checks_via_audit` from `verifier.rust_audit` for Rust AST queries.
+_FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
+    "scripts/verifier/cargo_checks.py": frozenset(
+        {
+            # Fallback when `syn` parse fails on partial/broken snippets & identifier collection for `--extern`
+            "classify_external_rust_block",
+            "verify_external_rust_blocks",
+            # Identifier/token collection for prose symbol parity across Markdown snippets
+            "_collect_lesson_rust_block_symbols",
+            "verify_example_link_symbol_parity",
+        }
+    ),
+    "scripts/verifier/exercise_checks.py": frozenset(
+        {
+            # Expression/token-level anti-spoiler & harness-guard checks (not item/symbol indexing)
+            "_check_guarded_crate_harness_isolation",
+            "_check_repeated_uncached_include_str_parses",
+            "verify_drill_harness_guard_coverage",
+            "verify_embedded_drill_solutions_and_l05_anti_spoilers",
+            "verify_ex10_nostd_mmio_parity",
+            "verify_exercise_guard_anti_regression",
+            "verify_exercise_structural_and_level3_parity",
+            "verify_level09_structural_anti_spoilers",
+            "verify_no_exercise_test_fallback_engines",
+        }
+    ),
+    "scripts/verifier/markdown_checks.py": frozenset(
+        {
+            # Pure comment/string stripping for duplicate shingling, line formatting, and token scans
+            "_has_println_output_comment",
+            "normalize_rust_block_lines",
+            "verify_external_snippet_hygiene",
+            "verify_lesson_code_block_governance",
+            "verify_level10_prose_function_parity",
+            "verify_level_quality_guardrails",
+            "verify_no_near_duplicate_positive_blocks",
+            "verify_pedagogical_ordering",
+            "verify_rust_block_line_length",
+        }
+    ),
+    "scripts/verifier/security_checks.py": frozenset(
+        {
+            # Expression/call-site token checks not represented in item-level `symbol_index`
+            "verify_exercise_security_parity",
+            "verify_level09_security_parity",
+            "verify_rust_file_security_drift_guardrails",
+            "verify_security_drift_guardrails",
+            "verify_ssrf_numeric_ip_pinning_guardrails",
+            "verify_stack_buf_and_zeroization_guardrails",
+            "verify_ttl_store_consumer_hygiene",
+        }
+    ),
+}
 
 
 def _iter_python_files(root_dir: pathlib.Path) -> List[pathlib.Path]:
@@ -236,3 +298,59 @@ def verify_verifier_meta_lint(
                         f"`#[cfg(test)]` brace-scanning helper `{node.name}`; delegate to "
                         "`ex-guard-audit` via `verifier.rust_audit`"
                     )
+
+        # 3) Forbid new `_mask_rust_strings_and_comments`-based Rust syntax parsers.
+        allowed_mask_callers = _FROZEN_MASK_RUST_CALLERS.get(rel_posix, frozenset())
+        for stmt in tree.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if stmt.name == "_mask_rust_strings_and_comments":
+                    continue
+                if stmt.name in allowed_mask_callers:
+                    continue
+                for sub in ast.walk(stmt):
+                    if (
+                        isinstance(sub, ast.Name)
+                        and isinstance(sub.ctx, ast.Load)
+                        and sub.id == "_mask_rust_strings_and_comments"
+                    ):
+                        errors.append(
+                            f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden new "
+                            f"`_mask_rust_strings_and_comments` caller in `{stmt.name}`; "
+                            "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
+                            "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
+                            "of hand-rolled regex Rust syntax parsing"
+                        )
+                        break
+            elif isinstance(stmt, ast.ClassDef):
+                for item in stmt.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        qual = f"{stmt.name}.{item.name}"
+                        if qual in allowed_mask_callers or item.name in allowed_mask_callers:
+                            continue
+                        for sub in ast.walk(item):
+                            if (
+                                isinstance(sub, ast.Name)
+                                and isinstance(sub.ctx, ast.Load)
+                                and sub.id == "_mask_rust_strings_and_comments"
+                            ):
+                                errors.append(
+                                    f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden new "
+                                    f"`_mask_rust_strings_and_comments` caller in `{qual}`; "
+                                    "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
+                                    "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
+                                    "of hand-rolled regex Rust syntax parsing"
+                                )
+                                break
+            elif not isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for sub in ast.walk(stmt):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Name)
+                        and sub.func.id == "_mask_rust_strings_and_comments"
+                    ):
+                        errors.append(
+                            f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden top-level "
+                            "`_mask_rust_strings_and_comments` call; delegate Rust syntax queries "
+                            "to `ex-guard-audit` via `verifier.rust_audit`"
+                        )
+                        break

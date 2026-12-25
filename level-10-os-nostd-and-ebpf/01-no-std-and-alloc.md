@@ -193,7 +193,6 @@ pub extern "C" fn _start() -> ! {
 أفضل قاعدة لتصميم مكتبات Rust المحمولة: **اكتب مكتبتك فوق `core` افتراضيًا، واجعل `std` و`alloc` ميزات اختيارية (`Feature Flags`)**؛ عندها تترجَم الحزمة نفسها نقيّةً على متحكم دقيق وتُختبر بالكامل على Linux بأمر `cargo test`:
 
 ```rust
-// [خارجي: بنية lib.rs في حزمة تدعم no_std و alloc و std معًا]
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(feature = "alloc")]

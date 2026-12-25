@@ -378,5 +378,5 @@ fn same_line_prefix_is_clean_opening(
         .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .next()
         .unwrap_or("");
-    matches!(last_word, "return" | "else")
+    matches!(last_word, "return" | "else" | "if" | "while" | "match")
 }

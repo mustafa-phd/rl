@@ -43,6 +43,7 @@ from verifier.rust_audit import (  # noqa: E402
     RustLexResult,
     compute_line_ranges,
     lex_rust2024_via_audit,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
@@ -1012,24 +1013,56 @@ def should_skip_block(block: CodeBlock) -> Optional[str]:
 
 
 
+_CFG_ATTR_NO_STD_FALLBACK_RE = re.compile(
+    r"^\s*#!\[cfg_attr\s*\([^]]*\bno_std\b[^]]*\)\]", re.M
+)
+
+
 def classify_block(block: CodeBlock) -> Tuple[str, str]:
     """Classify a non-skipped Rust block.
 
     Returns (expectation, compile_mode):
       - expectation: 'positive' | 'positive_norun' | 'compile_fail' | 'runtime_fail'
-      - compile_mode: 'bin' | 'test' | 'nostd_lib'
+      - compile_mode: 'bin' | 'test' | 'nostd_lib' | 'lib'
     """
     tokens = block.info_tokens
-    masked_code = _mask_rust_strings_and_comments(block.body)
+    lowered_tokens = {tok.lower() for tok in tokens}
+    body = block.body
+    if (
+        '"' not in body
+        and "'" not in body
+        and "//" not in body
+        and "/*" not in body
+        and "#[" not in body
+        and "#![" not in body
+    ):
+        has_main = bool(_BLOCK_FN_MAIN_RE.search(body))
+        has_test = False
+        is_nostd = False
+    else:
+        sym_idx = symbol_index_via_audit(body)
+        if sym_idx.parse_ok:
+            has_main = any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions)
+            has_test = any(fn.is_test for fn in sym_idx.functions)
+            is_nostd = sym_idx.crate_attrs.no_std or sym_idx.crate_attrs.cfg_attr_no_std
+        else:
+            masked_code = lex_rust2024_via_audit(body).masked_code
+            has_main = bool(_BLOCK_FN_MAIN_RE.search(masked_code))
+            has_test = bool(re.search(r"#\[\s*test\s*\]", masked_code))
+            is_nostd = bool(
+                ACTIVE_NO_STD_RE.search(masked_code)
+                or _CFG_ATTR_NO_STD_FALLBACK_RE.search(masked_code)
+            )
 
-    has_main = bool(re.search(r"\bfn\s+main\s*\(", masked_code))
-    has_test = bool(re.search(r"#\[\s*test\s*\]", masked_code))
-    is_nostd = bool(ACTIVE_NO_STD_RE.search(masked_code))
+    is_nostd_lib = is_nostd or ("nostd_lib" in lowered_tokens)
+    is_lib_fence = "lib" in lowered_tokens
 
     if has_test and not has_main:
         compile_mode = "test"
-    elif is_nostd and not has_main:
+    elif is_nostd_lib and not has_main:
         compile_mode = "nostd_lib"
+    elif is_lib_fence and not has_main:
+        compile_mode = "lib"
     else:
         compile_mode = "bin"
 
@@ -1041,7 +1074,7 @@ def classify_block(block: CodeBlock) -> Tuple[str, str]:
             expectation = "runtime_fail"
         else:
             expectation = "compile_fail"
-    elif "no_run" in tokens or compile_mode == "nostd_lib":
+    elif "no_run" in tokens or compile_mode in ("nostd_lib", "lib"):
         expectation = "positive_norun"
     else:
         expectation = "positive"
@@ -1062,7 +1095,7 @@ def prepare_rust_block_source(
     """Wrap a short Rust lesson snippet in `fn main() { ... }` when needed (like `rustdoc`).
 
     Skips wrapping when:
-      - `compile_mode` is not `'bin'` (e.g. `'test'` or `'nostd_lib'`),
+      - `compile_mode` is not `'bin'` (e.g. `'test'`, `'nostd_lib'`, or `'lib'`),
       - the fence info includes `'lib'` or `'ignore'`, or
       - the snippet already defines `fn main(` (outside comments/strings).
 
@@ -1076,32 +1109,51 @@ def prepare_rust_block_source(
     if "lib" in lowered_tokens or "ignore" in lowered_tokens:
         return body
 
-    masked = _mask_rust_strings_and_comments(body)
-    if _BLOCK_FN_MAIN_RE.search(masked):
-        return body
+    if (
+        '"' not in body
+        and "'" not in body
+        and "//" not in body
+        and "/*" not in body
+        and "#[" not in body
+        and "#![" not in body
+    ):
+        if _BLOCK_FN_MAIN_RE.search(body):
+            return body
+    else:
+        sym_idx = symbol_index_via_audit(body)
+        if sym_idx.parse_ok:
+            if any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
+                return body
+        else:
+            masked_fallback = lex_rust2024_via_audit(body).masked_code
+            if _BLOCK_FN_MAIN_RE.search(masked_fallback):
+                return body
 
     raw_lines = body.splitlines()
-    masked_lines = masked.splitlines()
     crate_attrs: List[str] = []
     body_lines: List[str] = []
-    in_crate_attr = False
-    bracket_depth = 0
 
-    for idx, raw_line in enumerate(raw_lines):
-        masked_line = masked_lines[idx] if idx < len(masked_lines) else ""
-        if in_crate_attr:
-            crate_attrs.append(raw_line)
-            bracket_depth += masked_line.count("[") - masked_line.count("]")
-            if bracket_depth <= 0:
-                in_crate_attr = False
-                bracket_depth = 0
-        elif _BLOCK_CRATE_ATTR_RE.match(masked_line):
-            crate_attrs.append(raw_line)
-            bracket_depth = masked_line.count("[") - masked_line.count("]")
-            if bracket_depth > 0:
-                in_crate_attr = True
-        else:
-            body_lines.append(raw_line)
+    if "#![" in body:
+        masked_lines = lex_rust2024_via_audit(body).masked_code.splitlines()
+        in_crate_attr = False
+        bracket_depth = 0
+        for idx, raw_line in enumerate(raw_lines):
+            masked_line = masked_lines[idx] if idx < len(masked_lines) else ""
+            if in_crate_attr:
+                crate_attrs.append(raw_line)
+                bracket_depth += masked_line.count("[") - masked_line.count("]")
+                if bracket_depth <= 0:
+                    in_crate_attr = False
+                    bracket_depth = 0
+            elif _BLOCK_CRATE_ATTR_RE.match(masked_line):
+                crate_attrs.append(raw_line)
+                bracket_depth = masked_line.count("[") - masked_line.count("]")
+                if bracket_depth > 0:
+                    in_crate_attr = True
+            else:
+                body_lines.append(raw_line)
+    else:
+        body_lines = raw_lines
 
     parts: List[str] = []
     if crate_attrs:
