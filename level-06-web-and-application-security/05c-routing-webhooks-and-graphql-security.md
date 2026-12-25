@@ -570,7 +570,7 @@ println!("GraphQL depth & alias limits verified");
 
 ## ملحق: التحصين المتقدّم للإنتاج (`WebhookVerifier` و`redirect.rs` وهندسة حارس `GraphQL`)
 
-### أ) تحصين `Webhooks` وإعادة التوجيه (`WebhookVerifier` و`validate_safe_redirect`)
+### أ) تحصين `Webhooks` وإعادة التوجيه (`WebhookVerifier` و`redirect.rs`)
 
 - **مدقّق الويب هوك الإنتاجي (`WebhookVerifier`):** في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) يُحفظ السر داخل `MinLenSecret<32>` مع `ZeroizeOnDrop` وحجب `Debug`، ويُحسب التوقيع عبر `compute_hs256_mac_framed` ومقارنة `subtle::ConstantTimeEq`، وتُخزَّن القيم العشوائية في `BoundedTtlStore` مع `KeyBlinder`/`BlindedKey` بمهلة صلاحية أطول من نافذة الطابع الزمني (`> 300s`).
 - **حصر رفض `@` في السلطة فقط (`validate_safe_redirect`):** في [`examples/level-06-web-security/src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) نُطبّق فك الترميز التكراري حتى 4 طبقات مع حصر رفض `@` (الخام والمفكوكة من `%40`) في **مكوّن السلطة (`authority`)** وحده قبل `/` و`?` و`#`، فتُرفض محاولات مثل `https://user@host/` و`https://user%40host/` بينما تبقى المسارات الشرعية مثل `/@alice` و`/reset?email=a@b.com` مقبولة.
