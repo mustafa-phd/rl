@@ -560,6 +560,7 @@ class Stats:
     files_checked: int = 0
     policy_files_checked: int = 0
     positive_ok: int = 0
+    external_ok: int = 0
     nostd_lib_ok: int = 0
     test_ok: int = 0
     nearmiss_ok: int = 0
@@ -576,6 +577,7 @@ class Stats:
         self.files_checked += other.files_checked
         self.policy_files_checked += other.policy_files_checked
         self.positive_ok += other.positive_ok
+        self.external_ok += other.external_ok
         self.nostd_lib_ok += other.nostd_lib_ok
         self.test_ok += other.test_ok
         self.nearmiss_ok += other.nearmiss_ok

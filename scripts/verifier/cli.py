@@ -28,6 +28,7 @@ from verifier.cargo_checks import (
     verify_examples_readme_inventory,
     verify_examples_readme_symbol_parity,
     verify_exercise_readme_symbol_parity,
+    verify_external_rust_blocks,
     verify_manifest_split_debuginfo,
     verify_miri_block,
     verify_protocol_struct_encapsulation,
@@ -134,13 +135,16 @@ from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.security_checks import (
     verify_canonical_encoder_no_panics,
+    verify_concurrency_limit_per_route_guardrail,
     verify_durable_persistent_honesty,
     verify_duplicate_ct_eq_definitions,
     verify_examples_target_feature_safety,
     verify_exercise_security_parity,
     verify_invariant_secret_zeroize_guard,
     verify_json_redaction_validity,
+    verify_level05_pedagogical_security_parity,
     verify_level1_redaction_hardening,
+    verify_no_hardcoded_past_clock_timestamps,
     verify_no_option_unwrap_or_default_in_typestate_builders,
     verify_no_verifier_wildcard_imports,
     verify_rust_file_security_drift_guardrails,
@@ -351,6 +355,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         help=(
             "Skip rustc compilation of Markdown blocks, drill compilation, starter-fail, and "
             "compile_fail doctests (useful with --check-drill-stub-rejection)."
+        ),
+    )
+    parser.add_argument(
+        "--skip-external-compile",
+        action="store_true",
+        help=(
+            "Skip external-crate rustc compilation of workspace-eligible Markdown blocks "
+            "against examples/ Cargo artifacts."
         ),
     )
     parser.add_argument(
@@ -599,6 +611,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             )
                             verify_typestate_compliance(block, repo_root, errors)
                             verify_security_drift_guardrails(block, repo_root, errors)
+                            verify_no_hardcoded_past_clock_timestamps(block, repo_root, errors)
+                            verify_concurrency_limit_per_route_guardrail(block, repo_root, errors)
                         else:
                             rel_md = md_file.relative_to(repo_root)
                             if rel_md.parts and rel_md.parts[0].startswith("level-"):
@@ -670,6 +684,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                             stats.merge(local_stats)
                             errors.extend(local_errors)
 
+                    if not args.skip_external_compile:
+                        verify_external_rust_blocks(
+                            pending_rust_blocks,
+                            repo_root,
+                            tmp_dir,
+                            stats,
+                            errors,
+                            verbose=args.verbose,
+                        )
+
                 for extra_file in policy_extra_files:
                     extra_text = snapshot_read_text(extra_file)
                     verify_course_exclusions(extra_file, extra_text, repo_root, errors)
@@ -687,6 +711,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             extra_file, extra_text, repo_root, errors
                         )
                 verify_level1_redaction_hardening(repo_root, errors)
+                verify_level05_pedagogical_security_parity(repo_root, errors)
                 verify_lesson_challenge_self_spoilers(repo_root, errors)
                 if (repo_root / "exercises").is_dir():
                     verify_exercise_security_parity(repo_root, errors)
@@ -785,6 +810,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "(Markdown + مصادر.txt + Cargo.toml + .rs + .sh + workflows)"
         )
         print(f"Positive blocks   : {stats.positive_ok} passed")
+        print(f"External blocks   : {stats.external_ok} passed")
         print(f"Test blocks       : {stats.test_ok} passed")
         print(f"no_std lib blocks : {stats.nostd_lib_ok} passed")
         print(f"Near-miss blocks  : {stats.nearmiss_ok} failed as expected")

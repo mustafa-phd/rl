@@ -7036,5 +7036,163 @@ class TestLevel09SecurityParity(unittest.TestCase):
             self.assertIn("after `unwrap_dek(...)`", late_aad_errors[0])
 
 
+class TestHardcodedPastClockGuardrail(unittest.TestCase):
+    def _make_block(
+        self,
+        root: pathlib.Path,
+        body: str,
+        rel_path: str = "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
+        info: str = "rust",
+    ) -> verify_course.CodeBlock:
+        path = root / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return verify_course.CodeBlock(
+            file_path=path,
+            line_no=20,
+            fence_len=3,
+            info=info,
+            body=body,
+        )
+
+    def test_flags_hardcoded_2023_timestamps_in_auth_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for snippet in (
+                "fn verify_token(exp: u64) -> bool {\n    let now = 1_700_000_000;\n    now < exp\n}\n",
+                "fn verify_jwt(exp: u64) -> bool {\n    let now = 1700000123;\n    now < exp\n}\n",
+            ):
+                errors: list[str] = []
+                verify_course.verify_no_hardcoded_past_clock_timestamps(
+                    self._make_block(root, snippet), root, errors
+                )
+                self.assertEqual(len(errors), 1, (snippet, errors))
+                self.assertIn("hardcoded-past-clock lint", errors[0])
+
+    def test_allows_system_time_comments_unit_tests_and_nearmiss(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            allowed_snippets = [
+                "use std::time::{SystemTime, UNIX_EPOCH};\nlet now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();\n",
+                "// e.g. 1_700_000_000 in 2023\nlet now = std::time::SystemTime::now();\n",
+                "#[test]\nfn deterministic_expiry() {\n    let now = 1_700_000_000;\n    assert!(now < 1_700_000_300);\n}\n",
+                "// deterministic-clock-test\nlet now = 1_700_000_000;\n",
+                "// ❌ hardcoded past clock\nlet now = 1_700_000_000;\n",
+            ]
+            for snippet in allowed_snippets:
+                errors: list[str] = []
+                verify_course.verify_no_hardcoded_past_clock_timestamps(
+                    self._make_block(root, snippet), root, errors
+                )
+                self.assertEqual(errors, [], (snippet, errors))
+
+
+class TestConcurrencyLimitPerRouteGuardrail(unittest.TestCase):
+    def _make_block(
+        self,
+        root: pathlib.Path,
+        body: str,
+        info: str = "rust",
+    ) -> verify_course.CodeBlock:
+        path = root / "level-05-web-and-databases" / "01b-grpc-tonic-and-tower-middleware.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return verify_course.CodeBlock(
+            file_path=path,
+            line_no=40,
+            fence_len=3,
+            info=info,
+            body=body,
+        )
+
+    def test_flags_multi_route_router_layer_concurrency_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad = (
+                "let app = Router::new()\n"
+                '    .route("/a", get(a))\n'
+                '    .route("/b", get(b))\n'
+                "    .layer(ConcurrencyLimitLayer::new(1));\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_concurrency_limit_per_route_guardrail(
+                self._make_block(root, bad), root, errors
+            )
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("concurrency-limit-per-route lint", errors[0])
+
+    def test_allows_server_wide_wrapping_single_route_and_explicit_contrast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            allowed = [
+                (
+                    "let router = Router::new().route(\"/a\", get(a)).route(\"/b\", get(b));\n"
+                    "let app = ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(1)).service(router);\n"
+                ),
+                (
+                    "let app = Router::new()\n"
+                    '    .route("/upload", post(upload))\n'
+                    "    .layer(ConcurrencyLimitLayer::new(64));\n"
+                ),
+                (
+                    "let limits = ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(64));\n"
+                    'let probes = Router::new().route("/healthz", get(ok)).route("/readyz", get(ok));\n'
+                    'let api = Router::new().route("/items", get(items)).layer(limits);\n'
+                    "let _app = probes.merge(api);\n"
+                ),
+                (
+                    "// per-route contrast example\n"
+                    "let app = Router::new().route(\"/a\", get(a)).route(\"/b\", get(b))\n"
+                    "    .layer(ConcurrencyLimitLayer::new(1));\n"
+                ),
+                (
+                    "// ❌ per-route trap\n"
+                    "let app = Router::new().route(\"/a\", get(a)).route(\"/b\", get(b))\n"
+                    "    .layer(ConcurrencyLimitLayer::new(1));\n"
+                ),
+            ]
+            for snippet in allowed:
+                errors: list[str] = []
+                verify_course.verify_concurrency_limit_per_route_guardrail(
+                    self._make_block(root, snippet), root, errors
+                )
+                self.assertEqual(errors, [], (snippet, errors))
+
+
+class TestLevel05PedagogicalSecurityParity(unittest.TestCase):
+    def test_real_repository_passes_level05_parity(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_course.verify_level05_pedagogical_security_parity(repo_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_catches_missing_foundations_in_each_level05_lesson(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l5 = root / "level-05-web-and-databases"
+            l5.mkdir(parents=True, exist_ok=True)
+            (l5 / "01-web-apis-axum-hyper-reqwest.md").write_text("# Empty\n", encoding="utf-8")
+            (l5 / "01b-grpc-tonic-and-tower-middleware.md").write_text("# Empty\n", encoding="utf-8")
+            (l5 / "01c-graphql-in-rust-and-security.md").write_text("# Empty\n", encoding="utf-8")
+            (l5 / "02-databases-sqlx-libsql-diesel.md").write_text("# Empty\n", encoding="utf-8")
+            (l5 / "03-auth-oauth2-oidc-jwt-paseto.md").write_text(
+                "let now = 1_700_000_000;\n", encoding="utf-8"
+            )
+            errors: list[str] = []
+            verify_course.verify_level05_pedagogical_security_parity(root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("complete `fn main` Axum server", joined)
+            self.assertIn("`reqwest` HTTP client", joined)
+            self.assertIn('`syntax = "proto3"`', joined)
+            self.assertIn("`tower::Layer` / `PrefixLayer`", joined)
+            self.assertIn("server-wide `ServiceBuilder::new()", joined)
+            self.assertIn("GraphQL `fragment", joined)
+            self.assertIn("Circular Fragments", joined)
+            self.assertIn("SQL `JOIN`", joined)
+            self.assertIn("`EXPLAIN QUERY PLAN`", joined)
+            self.assertIn("Read Committed", joined)
+            self.assertIn("`SystemTime::now()`", joined)
+            self.assertIn("zero hardcoded 2023", joined)
+            self.assertIn("TokenEnvelope", joined)
+
+
 if __name__ == "__main__":
     unittest.main()

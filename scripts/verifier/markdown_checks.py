@@ -1197,13 +1197,6 @@ LEVEL_09_NO_SINGLE_LINE_GUARD_FILES = frozenset(
         "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
     }
 )
-# Temporary skip while the parallel Level 5 radical rebuild owns this file (5 lines > 95 chars).
-# Level 5 Phase 2 will remove this skip once the rebuilt lesson lands.
-TEMP_SKIP_SINGLE_LINE_RETURN_GUARD_FILES = frozenset(
-    {
-        "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
-    }
-)
 
 _MULTI_IMPL_DECL_RE = re.compile(r"(?:^|[};\]])\s*(?:unsafe\s+)?impl\b")
 _MULTI_PUB_FIELD_RE = re.compile(
@@ -1296,8 +1289,7 @@ def verify_rust_block_line_length(
                     "readable lines"
                 )
             elif (
-                rel_posix not in TEMP_SKIP_SINGLE_LINE_RETURN_GUARD_FILES
-                and max_single_line_item_chars > 0
+                max_single_line_item_chars > 0
                 and len(stripped) > max_single_line_item_chars
             ):
                 errors.append(
