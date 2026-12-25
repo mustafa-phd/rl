@@ -142,7 +142,7 @@ println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Sy
 
 الآن بعد أن فهمت إجراءات العودة (`SeccompAction::KillProcess` مقابل `Allow`) وفحص المعمارية (`TargetArch::x86_64`)، انظر كيف تجمع الشيفرة التالية بين تحميل مرشّح `seccomp-bpf` عبر **`seccompiler`** وبين الكتابة الآمنة بالواصفات (`AsFd` + `retry_on_intr`) عبر **`rustix`**:
 
-```rust
+```rust,ignore
 // [خارجي: يتطلب هدف Linux + حزمتَي `rustix` و `seccompiler`]
 use std::collections::BTreeMap;
 use std::os::fd::AsFd;
@@ -186,6 +186,8 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 - **ملاحظة عملية لثنائيات الإنتاج (`glibc`/`std`):** القائمة `[0, 1, 231]` (`read`, `write`, `exit_group`) توضيحية فقط؛ تحتاج الثنائيات الحقيقية استدعاءات إضافية (`brk`/`mmap`/`munmap`، `futex`، `rt_sigreturn`). استخرج القائمة بـ **`strace -f`** واختبرها بوضع **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`** أو **`SECCOMP_RET_ERRNO`**.
 
 ### خطأ قريب (Near-Miss)
+
+يفرض نوع `OwnedFd` ملكية حصرية غير قابلة للنسخ (`!Copy`) على واصف الملف، فيوقف المترجم أي محاولة لإغلاق الواصف مرتين (`Double-Close`) قبل التشغيل:
 
 ```rust
 // ❌ محاولة تمرير قيمة قد تخرج من نطاق النواة كـ RawFd مزدوج الإغلاق:
@@ -265,7 +267,7 @@ println!("aarch64 seccomp arch+allowlist guard verified");
 | **`V9`** | 7.1 | تقييد حلّ مقابس Unix (**`RESOLVE_UNIX`**) |
 | **`V10`** | 7.2 | قواعد شبكة **UDP** (`bind` / `connect` / `send`) |
 
-```rust
+```rust,ignore
 // [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
 use landlock::{
     Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
@@ -313,7 +315,8 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 ```
 
 - **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path` التي تعيد النوع المُثبَت `LandlockRelPath<'a>`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
-- **حدود `validate_landlock_rel_path`:** تقبل المسار النسبي `"pub/./a.txt"` (طبيعي على Linux)، وتفترض **Linux فقط** (لا تفحص بادئات Windows مثل `C:` كما في `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` لا بديل عنه** لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا في VFS بالنواة.
+- **عقد `validate_landlock_rel_path` المحصَّن:** يرفض المدقّق المسار الفارغ وبايتات `NUL` (`\0`) والمسارات المطلقة ومكوّنات الصعود `..` والشرطة المائلة العكسية الداخلية (`\`)، كما يرفض محارف التحكّم في Unicode (`char::is_control()` بما يشمل `U+0085`) وفواصل الأسطر والفقرات (`U+2028` و `U+2029`) ومحارف عكس الاتجاه البصري (**Bidi**: `U+202A..=U+202E` و `U+2066..=U+2069`) لمنع حقن السجلات وتضليل المراجعة.
+- **حدود التحقق النصي على Linux:** يقبل المدقّق `"pub/./a.txt"` ويفترض Linux فقط بوصفه **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` لا بديلًا عنه** لأن الروابط الرمزية وسباقات TOCTOU لا تُحسم إلا في VFS بالنواة.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق مرشّح `seccomp-bpf` (`eval_seccomp_filter` مع فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق احتواء المسارات النسبية بأسلوب Landlock (`validate_landlock_rel_path` المعيد لـ `LandlockRelPath<'a>`) في [`ex-10-nostd-mmio` (`sandbox.rs`)](../exercises/ex-10-nostd-mmio/src/sandbox.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 

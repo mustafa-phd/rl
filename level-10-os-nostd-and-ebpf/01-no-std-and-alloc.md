@@ -173,6 +173,8 @@ pub extern "C" fn _start() -> ! {
 
 ### خطأ قريب (Near-Miss)
 
+لأن مكتبة `core` مستقلة تمامًا عن نظام التشغيل، يرفض المترجم استيراد أي وحدة تعتمد على النواة مثل `core::thread` أو `core::fs` مباشرةً وقت الترجمة:
+
 ```rust
 // ❌ خطأ ترجمة عند استخدام `core` بميزة غير موجودة فيه (لا يوجد `core::fs` أو `core::thread`!)
 use core::thread; // خطأ ترجمة E0432: unresolved import `core::thread`
@@ -569,43 +571,57 @@ println!("x={x}");
 
 ## تحدي
 
-أضف إلى `StackLog<N>` دالتين: `fn append_slice(&mut self, bytes: &[u8]) -> Result<(), ()>` تتحقق من `bytes.len() > N - self.used` قبل أي تعديل لرفض الإدخال الزائد بـ `Err(())` دون كتابة جزئية أو فيضان، ودالة `fn reset(&mut self)` لتفريغ المخزن وإعادة استخدامه؛ ثم اختبرهما بسعة `4` عبر تعبئة جزء من المخزن ورفض شريحة زائدة مع بقاء المحتوى سليمًا، ثم التفريغ وإعادة الكتابة.
+في بيئات `#![no_std]` بلا مخصّص `Heap`، تحتاج كثيرًا إلى تقطيع شرائح محاذاة من مصفوفة ساكنة دون أي `unsafe`.
+
+ابنِ هيكلًا آمنًا `BumpSlab<const N: usize>` يضمّ مصفوفة `[u8; N]` ومؤشّر إزاحة `cursor: usize`، ونفّذ دالة `fn alloc_aligned(&mut self, len: usize, align: usize) -> Option<&mut [u8]>` تتحقّق أن `align.is_power_of_two()`، وتحسب الإزاحة المحاذاة عبر `checked_add` دون فيضان، وتعيد `None` دون تحريك `cursor` عند نفاد السعة `N`؛ ثم اختبرها بسعة `16` مع محاذاة `1` و `4` و `8` وحالة تجاوز السعة.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-struct StackLog<const N: usize> {
-    buf: [u8; N],
-    used: usize,
+struct BumpSlab<const N: usize> {
+    mem: [u8; N],
+    cursor: usize,
 }
 
-impl<const N: usize> StackLog<N> {
-    const fn new() -> Self { Self { buf: [0; N], used: 0 } }
-
-    fn append_slice(&mut self, bytes: &[u8]) -> Result<(), ()> {
-        if bytes.len() > N - self.used {
-            return Err(());
-        }
-        self.buf[self.used..self.used + bytes.len()].copy_from_slice(bytes);
-        self.used += bytes.len();
-        Ok(())
+impl<const N: usize> BumpSlab<N> {
+    const fn new() -> Self {
+        Self { mem: [0; N], cursor: 0 }
     }
 
-    fn reset(&mut self) { self.used = 0; }
-    fn as_bytes(&self) -> &[u8] { &self.buf[..self.used] }
+    fn alloc_aligned(&mut self, len: usize, align: usize) -> Option<&mut [u8]> {
+        if !align.is_power_of_two() {
+            return None;
+        }
+        let mask = align - 1;
+        let start = self.cursor.checked_add(mask)? & !mask;
+        let end = start.checked_add(len)?;
+        if end > N {
+            return None;
+        }
+        self.cursor = end;
+        Some(&mut self.mem[start..end])
+    }
+
+    const fn used(&self) -> usize {
+        self.cursor
+    }
 }
 
-let mut log = StackLog::<4>::new();
-assert!(log.append_slice(&[0x10, 0x20]).is_ok());
-assert!(log.append_slice(&[0x30, 0x40, 0x50]).is_err()); // لا كتابة جزئية عند تجاوز السعة
-assert_eq!(log.as_bytes(), &[0x10, 0x20]);
-log.reset();
-assert_eq!(log.as_bytes(), &[]);
-assert!(log.append_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
-assert_eq!(log.as_bytes(), &[0xAA, 0xBB, 0xCC, 0xDD]);
-println!("stack log slice/reset ok");
-// stack log slice/reset ok
+let mut slab = BumpSlab::<16>::new();
+assert!(slab.alloc_aligned(1, 3).is_none()); // محاذاة ليست قوة للعدد 2
+let a = slab.alloc_aligned(1, 1).unwrap();
+a[0] = 0xAA;
+let b = slab.alloc_aligned(4, 4).unwrap(); // تبدأ عند الإزاحة 4 وتنتهي عند 8
+b.copy_from_slice(&[1, 2, 3, 4]);
+assert_eq!(slab.used(), 8);
+assert!(slab.alloc_aligned(10, 8).is_none()); // يتجاوز السعة 16 -> لا يتغيّر cursor
+assert_eq!(slab.used(), 8);
+let c = slab.alloc_aligned(8, 8).unwrap();
+c.fill(0xFF);
+assert_eq!(slab.used(), 16);
+println!("bump slab aligned used={}", slab.used());
+// bump slab aligned used=16
 ```
 
 </details>
