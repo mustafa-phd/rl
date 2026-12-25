@@ -639,6 +639,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "checksum-primitives"
+version = "0.1.0"
+
+[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2176,6 +2180,7 @@ name = "level-04-tokio"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "checksum-primitives",
  "rl-alloc-counter",
  "rl-test-utils",
  "thiserror 2.0.21",
@@ -2219,6 +2224,7 @@ dependencies = [
  "ammonia",
  "authority-primitives",
  "axum",
+ "checksum-primitives",
  "ed25519-dalek",
  "getrandom 0.4.4",
  "graphql-guard-primitives",

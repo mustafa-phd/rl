@@ -4,6 +4,7 @@
 //! - مزامنة المجلد الأب (`dir.sync_all()`) عند إنشاء ملف `.wal` جديد (`current_len == 0`) لضمان ديمومة POSIX.
 
 use super::types::{JobId, LeaseToken, StoreError};
+pub(super) use checksum_primitives::crc32_ieee;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -20,7 +21,6 @@ const WAL_ENTRY_VERSION: u8 = 1;
 pub(super) const WAL_FRAME_LEN_BYTES: usize = 4;
 pub(super) const WAL_FRAME_CRC_BYTES: usize = 4;
 pub(super) const MAX_WAL_FRAME_LEN: usize = 16 * 1024 * 1024;
-const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
 
 #[cfg(test)]
 pub(super) static WAL_PARENT_DIR_SYNC_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -102,38 +102,6 @@ pub(super) fn wal_path_for(checkpoint_path: &Path) -> PathBuf {
     let mut os: OsString = checkpoint_path.as_os_str().to_os_string();
     os.push(".wal");
     PathBuf::from(os)
-}
-
-const fn make_crc32_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ CRC32_IEEE_POLY;
-            } else {
-                crc >>= 1;
-            }
-            bit += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-}
-
-const CRC32_TABLE: [u32; 256] = make_crc32_table();
-
-/// مجموع تدقيق `CRC32` القياسي وفق IEEE 802.3 (`0xEDB8_8320`) بجدول محسوب وقت الترجمة.
-pub(super) fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in bytes {
-        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32_TABLE[idx];
-    }
-    !crc
 }
 
 pub(super) fn now_epoch_ms() -> u64 {

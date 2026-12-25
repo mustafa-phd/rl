@@ -2,11 +2,11 @@
 
 مساحة عمل **Cargo Workspace** مستقلة ومفحوصة آليًا (**Rust 2024 Edition** على **`rustc 1.100.1+`**) تضم المشاريع المرجعية الإنتاجية للمرجع الهندسي في [`../README.md`](../README.md).
 
-يوضّح الجدول أدناه الحزم الـ 27 (المستويات 1–12 بما فيها `level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
+يوضّح الجدول أدناه الحزم الـ 28 (المستويات 1–12 بما فيها `level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
 > **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (بصفر تبعيات خارجية وقت التشغيل، مع `ex-guard-kit` الذي يسحب `proc-macro2`/`quote`/`syn` و`rl-test-utils` في `[dev-dependencies]`، و`loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`) في [`../exercises/README.md`](../exercises/README.md).
 
-## محتوى مساحة العمل (27 حزمة)
+## محتوى مساحة العمل (28 حزمة)
 
 | الحزمة | المستوى المرتبط | ما تغطيه عمليًا | أمر التحقق لمشروع المرحلة (Milestone) |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@
 | **`level-12-verification`** | المستوى 12 (12.1–12.5) | اختبارات `proptest` + حزم **Kani** (`#[cfg(kani)]`) + مواصفات **Verus**/**Creusot** في [`formal/`](level-12-verification/formal/) + سكربت [`verify_formal.sh`](level-12-verification/verify_formal.sh) + نظام التخرج (`protocol` بحقول `Frame`/`FrameRef` الخاصة خلف `new`، `queue`، `service`، `fuzz`) ومثال `capstone_system` | `./examples/level-12-verification/verify_formal.sh` (أو `--strict`) |
 | **`authority-primitives`** | مشترك (المستويات 5 و 6 و 9) | بدائيات التحقق صفري النسخ من المضيفين والسلطات بصفر تبعيات تحت `#![forbid(unsafe_code)]`: `AuthorityHost` (`DnsName`/`Ipv4`/`Ipv6` بمقارنة قياسية)، السمة المختومة `AuthorityPolicy` (`HostHeader`/`HttpsUrl`/`HttpOrigin`)، `ValidatedAuthority`، و`parse_strict_port` | `cargo test --locked --manifest-path examples/Cargo.toml -p authority-primitives` |
 | **`bounded-io-primitives`** | مشترك (المستوى 1 و 3) | بدائية قراءة الأسطر المقيَّدة الحجم عبر `BufRead` بصفر تبعيات تحت `#![forbid(unsafe_code)]`: `DEFAULT_MAX_LINE_BYTES` و`for_each_bounded_line` بسقف بايتات صارم لمنع `OOM DoS` ومعالجة دقيقة لنهايات الأسطر (LF وCRLF وEOF) | `cargo test --locked --manifest-path examples/Cargo.toml -p bounded-io-primitives` |
+| **`checksum-primitives`** | مشترك (المستويان 4 و 6) | بدائيات مجاميع التدقيق `CRC-32` وفق معيار IEEE 802.3 (`0xEDB8_8320`) تحت `#![no_std]` و`#![forbid(unsafe_code)]` بصفر تبعيات خارجية: `CRC32_IEEE_POLY` و`crc32_ieee` و`Crc32Ieee` التدريجي بجدول بحث محسوب وقت الترجمة (`const`-friendly وصفري التخصيص) | `cargo test --locked --manifest-path examples/Cargo.toml -p checksum-primitives` |
 | **`redact-primitives`** | مشترك (المستوى 1) | بدائيات حجب الأسرار وتحليل السجلات الصفرية النسخ (`Cow<'a, str>`) بصفر تبعيات تحت `#![forbid(unsafe_code)]`: `LogLevel`، `safe_utf8_prefix`، `is_sensitive_key`، و`redact_secrets` مع مسح حاويات JSON المتوازنة بعمق محصور (`MAX_JSON_NESTING_DEPTH`) ومخططات المصادقة المقتبسة | `cargo test --locked --manifest-path examples/Cargo.toml -p redact-primitives` |
 | **`secret-primitives`** | مشترك (المستويات 2 و 5 و 6 و 9 و 11) | بدائيات نظافة الأسرار تحت `#![forbid(unsafe_code)]` (`zeroize` و`subtle` و`getrandom`، وميزة `hmac-framing` لـ `hmac_framing`): `Secret<T>`، `MinLenSecret`، `SecretKeyBytes<N>`، `SecretBuffer`، `SecretString`، `CtDigest32`، و`AesGcmNonceCounter` مع `OutboundNonce`/`InboundNonce` (`AesGcmOutboundNonce`/`AesGcmInboundNonce`، و`PasetoLocalOutboundNonce`/`CsrfOutboundNonce`) بـ `ZeroizeOnDrop` وحجب `Debug` ومقارنة ثابتة الزمن | `cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --all-features` |
 | **`stack-buf-primitives`** | مشترك (المستويان 10 و 11) | بدائيات مخازن المكدّس لبيئات `#![no_std]` بصفر تبعيات خارجية (حدود `unsafe` معزولة ومفحوصة بـ Miri): `volatile_zeroize` المقاوم لـ DSE، و`FixedBuf` و`FixedStr` مع `clear_zeroize`، و`FixedAscii` (`from_lower_hex`/`try_encode_lower_hex`) و`BufFull`/`FixedAsciiError` | `cargo test --locked --manifest-path examples/Cargo.toml -p stack-buf-primitives` |
@@ -40,7 +41,7 @@
 
 ## أوامر التحقق الشاملة لمساحة العمل
 
-من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 27 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
+من جذر المستودع، نفّذ بوابة التحقق الموحّدة لجميع الحزم الـ 28 (أو استخدم الأمر المخصّص لكل حزمة في العمود الأخير من الجدول أعلاه):
 
 ```bash
 # 1) تشغيل جميع اختبارات الوحدة والتكامل و tokio::test و proptest و rustdoc

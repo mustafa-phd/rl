@@ -7,6 +7,7 @@
 //! - [`validate_image_upload`]: التحقق من Magic Bytes للصور (PNG/JPEG) ورفض ملفات SVG/HTML المتنكّرة.
 //! - [`has_jpeg_exif_metadata`] و [`strip_jpeg_exif_metadata`]: كشف وتجريد مقاطع EXIF/GPS من صور JPEG.
 
+use checksum_primitives::crc32_ieee;
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
@@ -339,18 +340,6 @@ fn contains_html_polyglot(bytes: &[u8]) -> bool {
         }
     }
     false
-}
-
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
 }
 
 fn validate_png_framing(bytes: &[u8]) -> Result<(), InjectionError> {
