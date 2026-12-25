@@ -9,7 +9,7 @@ use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
 use super::expr_taint::{
     NON_VOLATILE_WRITE_CALLS, TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint,
-    expr_call_last_ident_in, expr_is_len_call, expr_referenced_taint,
+    expr_call_last_ident_in, expr_is_len_call, expr_referenced_taint, expr_referenced_taint_must,
     expr_referenced_taint_strict_ptr, unwrap_expr_and_single_tail_block,
 };
 use super::reachability::block_has_non_volatile_ptr_access_in_unsafe;
@@ -106,7 +106,7 @@ impl SecretArgFlowAnalyzer<'_> {
             return expr_referenced_taint_strict_ptr(expr, secret_locals, self.seed_idents)
                 == Some(TaintKind::SecretSlice);
         }
-        expr_referenced_taint(
+        expr_referenced_taint_must(
             expr,
             secret_locals,
             self.source_calls,
