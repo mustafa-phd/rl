@@ -659,6 +659,55 @@ pub fn fuzz_hmac_framing(data: &[u8]) {
     }
     let expected_framed: [u8; 32] = ref_framed_mac.finalize().into_bytes().into();
     assert_eq!(actual_framed.as_bytes(), &expected_framed);
+
+    // 4) تمرين hmac_framing::DomainHmacVerifier (تطابق compute_tag مع الأوراكل، وقبول/رفض verify_tag)
+    const STATIC_DOMAINS: [&[u8]; 4] = [b"tx-v1", b"session-auth-v1", b"webhook-v2", b""];
+    let verifier_key: [u8; 32] = u.arbitrary::<[u8; 32]>().unwrap_or_else(|_| {
+        let mut fallback = [0u8; 32];
+        let copy_len = key.len().min(32);
+        fallback[..copy_len].copy_from_slice(&key[..copy_len]);
+        fallback
+    });
+    let domain_idx = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % STATIC_DOMAINS.len();
+    let domain = STATIC_DOMAINS[domain_idx];
+    let other_domain = STATIC_DOMAINS[(domain_idx + 1) % STATIC_DOMAINS.len()];
+
+    let verifier =
+        hmac_framing::DomainHmacVerifier::new(domain, "FuzzDomainVerifier", verifier_key);
+    let other_verifier =
+        hmac_framing::DomainHmacVerifier::new(other_domain, "FuzzOtherDomain", verifier_key);
+    assert_eq!(format!("{verifier:?}"), "FuzzDomainVerifier([REDACTED])");
+
+    let actual_dom_tag = verifier.compute_tag(parts_slice);
+    let mut ref_dom_mac = Hmac::<Sha256>::new_from_slice(&verifier_key)
+        .expect("HMAC-SHA256 accepts 32-byte verifier key");
+    ref_dom_mac.update(&(domain.len() as u64).to_be_bytes());
+    ref_dom_mac.update(domain);
+    for part in parts_slice {
+        ref_dom_mac.update(&(part.len() as u64).to_be_bytes());
+        ref_dom_mac.update(part);
+    }
+    let expected_dom_tag: [u8; 32] = ref_dom_mac.finalize().into_bytes().into();
+    assert_eq!(actual_dom_tag.as_slice(), &expected_dom_tag);
+
+    assert!(verifier.verify_tag(parts_slice, actual_dom_tag.as_slice()));
+
+    // رفض وسم مُعبَث به
+    let flip_pos = usize::from(u.arbitrary::<u8>().unwrap_or(0)) % 32;
+    let flip_mask = u.arbitrary::<u8>().unwrap_or(0) | 1;
+    let mut tampered_tag = expected_dom_tag;
+    tampered_tag[flip_pos] ^= flip_mask;
+    assert!(!verifier.verify_tag(parts_slice, &tampered_tag));
+
+    // رفض أطوال غير صالحة (فارغ، 31 بايت، و33 بايت)
+    assert!(!verifier.verify_tag(parts_slice, &[]));
+    assert!(!verifier.verify_tag(parts_slice, &expected_dom_tag[..31]));
+    let mut oversized_tag = [0u8; 33];
+    oversized_tag[..32].copy_from_slice(&expected_dom_tag);
+    assert!(!verifier.verify_tag(parts_slice, &oversized_tag));
+
+    // رفض النطاق المخالف (فصل النطاقات)
+    assert!(!other_verifier.verify_tag(parts_slice, actual_dom_tag.as_slice()));
 }
 
 #[cfg(test)]
