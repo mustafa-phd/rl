@@ -190,32 +190,25 @@ println!("unwind_drops={}", drops.get());
 // unwind_drops=1
 ```
 
-الآن نطبّق مبدأ **`PhantomData<T>`** وحارس التفكيك **`DeallocGuard`** على غلاف تخصيص مخصّص بمحاذاة خط الكاش (**64 بايت**) عبر `Layout::from_size_align`:
+الآن نطبّق مبدأ **`PhantomData<T>`** وحارس التفكيك **`DeallocGuard`** على غلاف تخصيص مخصّص بمحاذاة خط الكاش (**64 بايت**) عبر `Layout::from_size_align` في خطوتين مركّزتين.
 
-- يتولّى **`DeallocGuard`** تحرير الكومة عند خروجه من النطاق سواء اكتمل `ptr::drop_in_place` بنجاح أو أطلق ذعرًا (`panic!`).
-- يتحقّق اختبار التفكيك في `main` من إسقاط القيمة الداخلية مرة واحدة مع تحرير التخصيص بالكامل دون أي تسريب تحت Miri.
+تجد التطبيق الإنتاجي الكامل لـ `RawBox<T>` في [`examples/level-07-unsafe-miri/src/raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) ويمكنك اختباره مباشرةً عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`.
+
+### 1) التخصيص بمحاذاة خط الكاش (64 بايت) والتعامل مع `ZST`
+
+في الخطوة الأولى نبني الهيكل `CacheLineRecord<T>` ونحافظ على قاعدتين حاسمتين في المخصّص العام:
+- لا نستدعي `alloc` أبدًا للأنواع صفرية الحجم (`size_of::<T>() == 0`) بل نكتفي بمؤشّر معلّق محاذٍ (`NonNull::dangling()`).
+- نُحاذي الأنواع غير الصفرية على مضاعف 64 بايت (`align_of::<T>().max(64)`) لمنع المشاركة الزائفة بين أنوية المعالج.
 
 ```rust
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
-use std::cell::Cell;
-use std::marker::PhantomData;
-use std::mem::{align_of, size_of};
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::ptr::{self, NonNull};
+use std::{alloc::{alloc, dealloc, handle_alloc_error, Layout}, marker::PhantomData, mem::{align_of, size_of}, ptr::{self, NonNull}};
 
-// غلاف سجلّ مخصّص بمحاذاة خط الكاش (64 بايت) حول NonNull<T> + PhantomData<T>
-struct CacheLineRecord<T> {
-    ptr: NonNull<T>,
-    _marker: PhantomData<T>,
-}
+struct CacheLineRecord<T> { ptr: NonNull<T>, _marker: PhantomData<T> }
 
 impl<T> CacheLineRecord<T> {
     fn record_layout() -> Layout {
-        let align = align_of::<T>().max(64);
-        Layout::from_size_align(size_of::<T>(), align)
-            .expect("تخطيط محاذاة خط الكاش صالح")
+        Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).expect("layout")
     }
-
     fn new(value: T) -> Self {
         let ptr = if size_of::<T>() == 0 {
             NonNull::dangling()
@@ -229,7 +222,6 @@ impl<T> CacheLineRecord<T> {
         unsafe { ptr.as_ptr().write(value); }
         Self { ptr, _marker: PhantomData }
     }
-
     fn as_ref(&self) -> &T {
         // SAFETY: `self.ptr` محاذًى ومملوك حصريًا وصالح للقراءة طوال `&self`.
         unsafe { self.ptr.as_ref() }
@@ -238,58 +230,72 @@ impl<T> CacheLineRecord<T> {
 
 impl<T> Drop for CacheLineRecord<T> {
     fn drop(&mut self) {
-        struct DeallocGuard<T> {
-            ptr: NonNull<T>,
+        // SAFETY: `self.ptr` مهيأ؛ ثم نُحرّر الكومة إذا لم يكن ZST.
+        unsafe {
+            ptr::drop_in_place(self.ptr.as_ptr());
+            if size_of::<T>() > 0 { dealloc(self.ptr.as_ptr().cast::<u8>(), Self::record_layout()); }
         }
-
-        impl<T> Drop for DeallocGuard<T> {
-            fn drop(&mut self) {
-                if size_of::<T>() > 0 {
-                    // SAFETY: الذاكرة خُصّصت بنفس `record_layout()` في `new`،
-                    // وقد نُفّذ `ptr::drop_in_place` على القيمة قبل تشغيل هذا الحارس.
-                    unsafe {
-                        dealloc(
-                            self.ptr.as_ptr().cast::<u8>(),
-                            CacheLineRecord::<T>::record_layout(),
-                        );
-                    }
-                }
-            }
-        }
-
-        let _guard = DeallocGuard { ptr: self.ptr };
-        // SAFETY: `self.ptr` يشير إلى قيمة `T` مهيأة؛ الحارس `_guard` يضمن تحرير الكومة
-        // حتى إذا أطلق `T::drop` ذعرًا (`panic!`) أثناء التفكيك (unwinding).
-        unsafe { ptr::drop_in_place(self.ptr.as_ptr()); }
     }
 }
 
-fn main() {
-    let rec = CacheLineRecord::new(42u64);
-    let zst_rec = CacheLineRecord::new(());
-    assert_eq!(*rec.as_ref(), 42);
-    assert_eq!(*zst_rec.as_ref(), ());
+let (rec, zst) = (CacheLineRecord::new(42u64), CacheLineRecord::new(()));
+assert_eq!((*rec.as_ref(), *zst.as_ref()), (42, ()));
+```
 
-    // اختبار سلامة التفكيك (Unwind Safety): لا تسريب للذاكرة عند ذعر `T::drop`
-    struct PanicOnDrop<'a>(&'a Cell<usize>, [u64; 2]);
-    impl Drop for PanicOnDrop<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() + 1);
-            panic!("ذعر متعمد داخل Drop");
+### 2) سلامة التفكيك (`Unwind Safety`) عبر حارس `DeallocGuard`
+
+في تنفيذ `Drop` السابق، لو أطلق `T::drop` ذعرًا (`panic!`) أثناء التفكيك فلن يصل التنفيذ أبدًا إلى `dealloc(...)`، مما يسبّب تسريبًا للذاكرة يرصده Miri فورًا.
+
+الحل المعماري هو إنشاء حارس محلي **`DeallocGuard`** **قبل** استدعاء `ptr::drop_in_place`؛ وبفضل ترتيب التفكيك العكسي (`LIFO`) يعمل `DeallocGuard::drop` حتميًا لتحرير الكومة سواء نجح `T::drop` أم أطلق ذعرًا.
+
+- يتحقّق الاختبار التالي عبر `catch_unwind` أن `PanicOnDrop` يُسقط مرة واحدة فقط وأن `DeallocGuard` يحرّر التخصيص بلا أي تسريب تحت Miri:
+
+```rust
+use std::{
+    alloc::{alloc, dealloc, handle_alloc_error, Layout}, cell::Cell,
+    mem::size_of, panic::{catch_unwind, AssertUnwindSafe}, ptr::{self, NonNull},
+};
+
+struct DeallocGuard<T>(NonNull<T>);
+impl<T> Drop for DeallocGuard<T> {
+    fn drop(&mut self) {
+        if size_of::<T>() > 0 {
+            let layout = Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).unwrap();
+            // SAFETY: خُصّص بنفس الـ `Layout` وأُسقطت القيمة قبل تشغيل هذا الحارس.
+            unsafe { dealloc(self.0.as_ptr().cast::<u8>(), layout); }
         }
     }
-
-    let drops = Cell::new(0usize);
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        let doomed = CacheLineRecord::new(PanicOnDrop(&drops, [1, 2]));
-        assert_eq!(doomed.as_ref().1[0], 1);
-        drop(doomed);
-    }));
-    assert!(res.is_err());
-    assert_eq!(drops.get(), 1);
-    println!("record={}, panic_drops={}", rec.as_ref(), drops.get());
-    // record=42, panic_drops=1
 }
+
+struct SafeSlot<T>(NonNull<T>);
+impl<T> SafeSlot<T> {
+    fn new(v: T) -> Self {
+        let layout = Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).unwrap();
+        // SAFETY: `T` هنا غير صفري الحجم ومحاذاة 64 بايت صالحة.
+        let ptr = NonNull::new(unsafe { alloc(layout).cast::<T>() }).unwrap_or_else(|| handle_alloc_error(layout));
+        // SAFETY: `ptr` محاذٍ وصالح للكتابة.
+        unsafe { ptr.as_ptr().write(v); }
+        Self(ptr)
+    }
+}
+impl<T> Drop for SafeSlot<T> {
+    fn drop(&mut self) {
+        let _guard = DeallocGuard(self.0);
+        // SAFETY: `_guard` يضمن `dealloc` حتى لو أطلق `T::drop` ذعرًا أثناء التفكيك.
+        unsafe { ptr::drop_in_place(self.0.as_ptr()); }
+    }
+}
+
+struct PanicOnDrop<'a>(&'a Cell<usize>);
+impl Drop for PanicOnDrop<'_> {
+    fn drop(&mut self) { self.0.set(self.0.get() + 1); panic!("ذعر متعمد داخل Drop"); }
+}
+
+let drops = Cell::new(0usize);
+let res = catch_unwind(AssertUnwindSafe(|| { drop(SafeSlot::new(PanicOnDrop(&drops))); }));
+assert!(res.is_err() && drops.get() == 1);
+println!("panic_drops={}", drops.get());
+// panic_drops=1
 ```
 
 > **ملاحظة تصميمية على `CacheLineRecord<T>`:** لا يلزم وضع **`#[repr(transparent)]`** على غلاف تخصيص داخلي ما لم يعبر حدود FFI؛ كما أن هذا الغلاف (ومثيله `OwnedBox<T>` في المختبر [`memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs)) يغفل تطبيق **`Send`/`Sync`** عمدًا (فيبقى **`!Send + !Sync`** تلقائيًا بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن ويطبّقهما يدويًا كما في `RawBox<T>`.

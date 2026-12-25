@@ -106,6 +106,8 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 - تبقى أجسام نوى **`AVX2`** و **`NEON`** خاليةً تمامًا من `unsafe`؛ فالمترجم يتحقق من الحدود عبر `as_chunks::<N>()` ويسمح باستدعاء تعليمات القيم مثل `_mm256_add_epi32` مباشرةً.
 - يُحذَف رمز القدرة (`0` بايت) تمامًا عند التوليد، فلا يضيف أي كلفة زمنية مع توثيق شرط العتاد في توقيع النواة.
 
+في المقطع التالي نطبّق النمط كاملًا على `x86_64` (`Avx2Token` + `add_slices_i32_avx2` + بوابة التوجيه المرفوع مع المسار الاحتياطي القياسي)، وتجد التوأم الكامل لمعمارية `aarch64` (`NeonToken` + `add_slices_i32_neon`) في [`examples/level-08-performance/src/simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs):
+
 ```rust
 fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
@@ -113,100 +115,45 @@ fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
         *dst = x.wrapping_add(y);
     }
 }
-
 #[cfg(target_arch = "x86_64")]
 mod avx2_ops {
-    use std::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_storeu_si256};
+    use std::arch::x86_64::{__m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
     #[derive(Clone, Copy)]
-    pub struct Avx2Token(()); // حجمه 0 بايت (ZST)؛ لا يُنشأ إلا عبر `summon()`
+    pub struct Avx2Token(()); // ZST: لا يُنشأ إلا عبر `summon()`
     impl Avx2Token {
-        pub fn summon() -> Option<Self> {
-            std::arch::is_x86_feature_detected!("avx2").then_some(Self(()))
-        }
+        pub fn summon() -> Option<Self> { std::arch::is_x86_feature_detected!("avx2").then_some(Self(())) }
     }
     #[target_feature(enable = "avx2")]
-    pub fn load_i32x8(src: &[i32; 8]) -> __m256i {
-        // SAFETY: `src` مصفوفة صالحة (32 بايت)، و `loadu` لا يشترط محاذاة 32B.
-        unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
+    fn load(s: &[i32; 8]) -> __m256i {
+        // SAFETY: `s` مصفوفة صالحة (32B) و `loadu` لا يشترط محاذاة 32B.
+        unsafe { _mm256_loadu_si256(s.as_ptr().cast()) }
     }
     #[target_feature(enable = "avx2")]
-    pub fn store_i32x8(dst: &mut [i32; 8], v: __m256i) {
-        // SAFETY: `dst` مرجع حصري صالح للكتابة (32 بايت)، و `storeu` لا يشترط محاذاة 32B.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn add_slices_i32_avx2(_token: avx2_ops::Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
-    let ((ac, ar), (bc, br), (oc, or)) =
-        (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
-    // صفر كتل `unsafe` داخل النواة: بدائيات `avx2_ops` و `_mm256_add_epi32` آمنة هنا!
-    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-        let sum = std::arch::x86_64::_mm256_add_epi32(avx2_ops::load_i32x8(x), avx2_ops::load_i32x8(y));
-        avx2_ops::store_i32x8(dst, sum);
-    }
-    add_slices_i32_scalar(ar, br, or);
-}
-
-#[cfg(target_arch = "aarch64")]
-mod neon_ops {
-    use std::arch::aarch64::{int32x4_t, vld1q_s32, vst1q_s32};
-    #[derive(Clone, Copy)]
-    pub struct NeonToken(());
-    impl NeonToken {
-        pub fn summon() -> Option<Self> {
-            std::arch::is_aarch64_feature_detected!("neon").then_some(Self(()))
+    pub fn add_avx2(_tok: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
+        let ((ac, ar), (bc, br), (oc, or)) = (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
+        for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+            // SAFETY: `dst` مرجع حصري صالح (32B) و `storeu` لا يشترط محاذاة 32B.
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_add_epi32(load(x), load(y))) };
         }
+        for ((&x, &y), dst) in ar.iter().zip(br).zip(or) { *dst = x.wrapping_add(y); }
     }
-    #[target_feature(enable = "neon")]
-    pub fn load_i32x4(src: &[i32; 4]) -> int32x4_t {
-        // SAFETY: `src` مصفوفة صالحة بطول `[i32; 4]` (16 بايت).
-        unsafe { vld1q_s32(src.as_ptr()) }
-    }
-    #[target_feature(enable = "neon")]
-    pub fn store_i32x4(dst: &mut [i32; 4], v: int32x4_t) {
-        // SAFETY: `dst` مرجع حصري صالح للكتابة بطول `[i32; 4]` (16 بايت).
-        unsafe { vst1q_s32(dst.as_mut_ptr(), v) };
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-fn add_slices_i32_neon(_token: neon_ops::NeonToken, a: &[i32], b: &[i32], out: &mut [i32]) {
-    let ((ac, ar), (bc, br), (oc, or)) =
-        (a.as_chunks::<4>(), b.as_chunks::<4>(), out.as_chunks_mut::<4>());
-    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-        let sum = std::arch::aarch64::vaddq_s32(neon_ops::load_i32x4(x), neon_ops::load_i32x4(y));
-        neon_ops::store_i32x4(dst, sum);
-    }
-    add_slices_i32_scalar(ar, br, or);
 }
 fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
-    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
     #[cfg(target_arch = "x86_64")]
     if let Some(tok) = avx2_ops::Avx2Token::summon() {
-        // SAFETY: `tok: Avx2Token` يثبت التحقق مرة واحدة وقت التشغيل من دعم `avx2`.
-        return unsafe { add_slices_i32_avx2(tok, a, b, out) };
+        // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+        return unsafe { avx2_ops::add_avx2(tok, &a[..n], &b[..n], &mut out[..n]) };
     }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(tok) = neon_ops::NeonToken::summon() {
-        // SAFETY: `tok: NeonToken` يثبت التحقق وقت التشغيل من دعم `neon`.
-        return unsafe { add_slices_i32_neon(tok, a, b, out) };
-    }
-    add_slices_i32_scalar(a, b, out);
+    add_slices_i32_scalar(&a[..n], &b[..n], &mut out[..n]);
 }
-
-fn main() {
-    let (a, b) = ([i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
-    let (mut out_simd, mut out_scalar) = ([0i32; 11], [0i32; 11]);
-    add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
-    add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
-    assert_eq!(out_simd, out_scalar);
-    println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
-    // hoisted_simd_ok=[2147483647, 11, 22, 33]
-}
+let (a, b) = ([i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+let (mut out_simd, mut out_scalar) = ([0i32; 11], [0i32; 11]);
+add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
+add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
+assert_eq!(out_simd, out_scalar);
+println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
+// hoisted_simd_ok=[2147483647, 11, 22, 33]
 ```
 
 > **تطبيق عملي قابل للتشغيل على Rust المستقر:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة الشريحة مرفوعة الفحص **`add_slices_i32_simd`** (مع بدائيات التحميل الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):

@@ -69,15 +69,13 @@ fn load_register<const BANKS: usize>(regs: &[u32; BANKS], id: RegisterId<BANKS>)
     regs[id.as_usize()]
 }
 
-fn main() {
-    let regs = [0x10u32, 0x20, 0x30, 0x40];
-    let id = RegisterId::<4>::from_wire(2).unwrap();
-    assert_eq!(core::mem::size_of::<RegisterId<4>>(), 1);
-    assert_eq!(load_register(&regs, id), 0x30);
-    assert!(RegisterId::<4>::from_wire(4).is_none());
-    println!("proof-oriented RegisterId verified");
-    // proof-oriented RegisterId verified
-}
+let regs = [0x10u32, 0x20, 0x30, 0x40];
+let id = RegisterId::<4>::from_wire(2).unwrap();
+assert_eq!(core::mem::size_of::<RegisterId<4>>(), 1);
+assert_eq!(load_register(&regs, id), 0x30);
+assert!(RegisterId::<4>::from_wire(4).is_none());
+println!("proof-oriented RegisterId verified");
+// proof-oriented RegisterId verified
 ```
 
 **تصحيح هندسي حاسم (النوع مقابل مُحسِّن LLVM):**
@@ -180,12 +178,44 @@ impl KeyedTxVerifier {
 ```rust
 #![forbid(unsafe_code)]
 
+// في المختبر المستقل نثبّت الوسم المتوقّع بطول 32 بايت؛ وفي الإنتاج استخدم DomainHmacVerifier
+struct BoundDigestVerifier {
+    expected_session: u64,
+    expected_nonce: u64,
+    expected_mac: [u8; 32],
+}
+
+impl BoundDigestVerifier {
+    const fn new(expected_session: u64, expected_nonce: u64, expected_mac: [u8; 32]) -> Self {
+        Self { expected_session, expected_nonce, expected_mac }
+    }
+    fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool {
+        if session_id != self.expected_session || peer_nonce != self.expected_nonce || mac.len() != 32 {
+            return false;
+        }
+        self.expected_mac.iter().zip(mac).fold(0u8, |diff, (e, m)| diff | (e ^ m)) == 0
+    }
+}
+
+let expected_mac = [0x5Au8; 32];
+let verifier = BoundDigestVerifier::new(42, 9001, expected_mac);
+assert!(!verifier.verify_mac(42, 9001, &[0u8; 32]));
+assert!(verifier.verify_mac(42, 9001, &expected_mac));
+println!("bound digest verifier ok");
+// bound digest verifier ok
+```
+
+الآن نُغلّف مراحل المصافحة (`Disconnected -> Handshaking -> Authenticated`) داخل وحدة مغلقة `mod handshake` بسمة مختومة (`mod sealed`) و`PhantomData<fn() -> P>`.
+
+لاحظ كيف يحتفظ `Session<P>` بحجم **`16` بايت** فقط (صفر بايت لحالة النوع)، وكيف تُعيد `authenticate` الجلسة نفسها داخل `Err(self)` عند رفض الوسم فلا تُفقد الجلسة ولا تُرقّى إلى `Authenticated` إلا بعد تطابق الوسم. وللتنفيذ الإنتاجي المرتبط بـ `DomainHmacVerifier` راجع [`examples/level-12-verification/src/lib.rs`](../examples/level-12-verification/src/lib.rs):
+
+```rust
+#![forbid(unsafe_code)]
+
 mod handshake {
     use core::marker::PhantomData;
-
     mod sealed { pub trait Sealed {} }
     pub trait Phase: sealed::Sealed {}
-
     pub struct Disconnected(());
     pub struct Handshaking(());
     pub struct Authenticated(());
@@ -196,87 +226,35 @@ mod handshake {
     impl Phase for Handshaking {}
     impl Phase for Authenticated {}
 
-    // مدقّق مصافحة مختوم يربط الانتقال فعليًا بـ (session_id, peer_nonce) وبوسم 32 بايت
-    pub trait HandshakeVerifier: sealed::Sealed {
-        fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool;
-    }
-
-    // في المختبر المستقل نثبّت الوسم المتوقّع بطول 32 بايت؛ وفي الإنتاج استخدم DomainHmacVerifier
-    pub struct BoundDigestVerifier {
-        expected_session: u64,
-        expected_nonce: u64,
-        expected_mac: [u8; 32],
-    }
-
-    impl BoundDigestVerifier {
-        pub const fn new(expected_session: u64, expected_nonce: u64, expected_mac: [u8; 32]) -> Self {
-            Self { expected_session, expected_nonce, expected_mac }
-        }
-    }
-
-    impl sealed::Sealed for BoundDigestVerifier {}
-
-    impl HandshakeVerifier for BoundDigestVerifier {
-        fn verify_mac(&self, session_id: u64, peer_nonce: u64, mac: &[u8]) -> bool {
-            if session_id != self.expected_session || peer_nonce != self.expected_nonce || mac.len() != 32 {
-                return false;
-            }
-            let mut diff = 0u8;
-            for (e, m) in self.expected_mac.iter().zip(mac.iter()) {
-                diff |= e ^ m;
-            }
-            diff == 0
-        }
-    }
-
-    pub struct Session<P: Phase> {
-        session_id: u64,
-        peer_nonce: u64,
-        _phase: PhantomData<fn() -> P>, // 0 بايت: بلا ملكية ولا تسرّب !Send
-    }
-
+    pub struct Session<P: Phase> { sid: u64, nonce: u64, _p: PhantomData<fn() -> P> }
     impl Session<Disconnected> {
-        pub const fn new(session_id: u64) -> Self {
-            Self { session_id, peer_nonce: 0, _phase: PhantomData }
-        }
-        pub const fn begin_handshake(self, peer_nonce: u64) -> Session<Handshaking> {
-            Session { session_id: self.session_id, peer_nonce, _phase: PhantomData }
+        pub const fn new(sid: u64) -> Self { Self { sid, nonce: 0, _p: PhantomData } }
+        pub const fn begin_handshake(self, nonce: u64) -> Session<Handshaking> {
+            Session { sid: self.sid, nonce, _p: PhantomData }
         }
     }
-
     impl Session<Handshaking> {
-        pub fn authenticate(
-            self,
-            mac: &[u8],
-            verifier: &impl HandshakeVerifier,
-        ) -> Result<Session<Authenticated>, Self> {
-            if verifier.verify_mac(self.session_id, self.peer_nonce, mac) {
-                Ok(Session { session_id: self.session_id, peer_nonce: self.peer_nonce, _phase: PhantomData })
-            } else {
-                Err(self)
-            }
+        pub fn authenticate(self, mac: &[u8], expected: &[u8; 32]) -> Result<Session<Authenticated>, Self> {
+            let valid = mac.len() == 32 && expected.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m)) == 0;
+            if valid {
+                Ok(Session { sid: self.sid, nonce: self.nonce, _p: PhantomData })
+            } else { Err(self) }
         }
     }
-
     impl Session<Authenticated> {
-        pub const fn channel_binding(&self) -> (u64, u64) { (self.session_id, self.peer_nonce) }
+        pub const fn channel_binding(&self) -> (u64, u64) { (self.sid, self.nonce) }
     }
 }
 
-fn main() {
-    use core::mem::size_of;
-    assert_eq!(size_of::<handshake::Session<handshake::Disconnected>>(), 16);
-    assert_eq!(size_of::<handshake::Session<handshake::Authenticated>>(), 16);
-
-    let expected_mac = [0x5Au8; 32];
-    let verifier = handshake::BoundDigestVerifier::new(42, 9001, expected_mac);
-    let hs = handshake::Session::new(42).begin_handshake(9001);
-    let hs = hs.authenticate(&[0u8; 32], &verifier).err().expect("invalid MAC must fail");
-    let auth = hs.authenticate(&expected_mac, &verifier).ok().expect("valid MAC must succeed");
-    assert_eq!(auth.channel_binding(), (42, 9001));
-    println!("verifier-gated sealed typestate verified (0B overhead)");
-    // verifier-gated sealed typestate verified (0B overhead)
-}
+assert_eq!(core::mem::size_of::<handshake::Session<handshake::Disconnected>>(), 16);
+assert_eq!(core::mem::size_of::<handshake::Session<handshake::Authenticated>>(), 16);
+let expected_mac = [0x5Au8; 32];
+let hs = handshake::Session::new(42).begin_handshake(9001);
+let hs = hs.authenticate(&[0u8; 32], &expected_mac).err().expect("invalid MAC must fail");
+let auth = hs.authenticate(&expected_mac, &expected_mac).ok().expect("valid MAC must succeed");
+assert_eq!(auth.channel_binding(), (42, 9001));
+println!("verifier-gated sealed typestate verified (0B overhead)");
+// verifier-gated sealed typestate verified (0B overhead)
 ```
 
 ---
@@ -317,13 +295,11 @@ fn authorize(token: &auth::ApiToken) -> bool {
     token.key_id() == "9f2a"
 }
 
-fn main() {
-    assert_eq!(auth::ApiToken::parse("bad_12345678"), Err(auth::ParseErr::BadPrefix));
-    let tok = auth::ApiToken::parse("tok_9f2a77bc").unwrap();
-    assert!(authorize(&tok));
-    println!("parse-dont-validate token verified: id={}", tok.key_id());
-    // parse-dont-validate token verified: id=9f2a
-}
+assert_eq!(auth::ApiToken::parse("bad_12345678"), Err(auth::ParseErr::BadPrefix));
+let tok = auth::ApiToken::parse("tok_9f2a77bc").unwrap();
+assert!(authorize(&tok));
+println!("parse-dont-validate token verified: id={}", tok.key_id());
+// parse-dont-validate token verified: id=9f2a
 ```
 
 ---
@@ -351,22 +327,14 @@ fn main() {
 // --- 1) النواة الوظيفية النقية (Functional Core): صفر I/O، سهلة البرهنة في Kani/Verus ---
 mod core_quota {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct QuotaState {
-        used: u32,
-        limit: u32, // الثابت المحروس: used <= limit دائمًا
-    }
+    pub struct QuotaState { used: u32, limit: u32 } // الثابت المحروس: used <= limit دائمًا
 
     #[derive(Debug, PartialEq, Eq)]
-    pub enum Effect {
-        AllowAndLog { remaining: u32 },
-        RejectOverQuota,
-    }
+    pub enum Effect { AllowAndLog { remaining: u32 }, RejectOverQuota }
 
     impl QuotaState {
         pub fn new(limit: u32) -> Self { Self { used: 0, limit } }
         pub fn used(&self) -> u32 { self.used }
-
-        // دالة نقية حتمية: لا تطبع ولا تلمس الشبكة، بل تُعيد أثرًا صريحًا (Effect)
         pub fn request(&mut self, cost: u32) -> Effect {
             match self.used.checked_add(cost) {
                 Some(next) if next <= self.limit => {
@@ -393,16 +361,13 @@ fn handle_request(state: &mut core_quota::QuotaState, cost: u32, log: &mut Vec<S
     }
 }
 
-fn main() {
-    let mut state = core_quota::QuotaState::new(100);
-    let mut audit_log = Vec::new();
-    assert!(handle_request(&mut state, 60, &mut audit_log));
-    assert!(!handle_request(&mut state, 50, &mut audit_log)); // يرفض بلا فيضان ولا كسر للثابت
-    assert_eq!(state.used(), 60);
-    assert_eq!(audit_log.len(), 2);
-    println!("functional core + imperative shell verified");
-    // functional core + imperative shell verified
-}
+let mut state = core_quota::QuotaState::new(100);
+let mut audit_log = Vec::new();
+assert!(handle_request(&mut state, 60, &mut audit_log));
+assert!(!handle_request(&mut state, 50, &mut audit_log)); // يرفض بلا فيضان ولا كسر للثابت
+assert_eq!((state.used(), audit_log.len()), (60, 2));
+println!("functional core + imperative shell verified");
+// functional core + imperative shell verified
 ```
 
 ---
@@ -486,13 +451,11 @@ mod interval {
     }
 }
 
-fn main() {
-    assert!(interval::ClosedInterval::new(10, 5).is_none());
-    let iv = interval::ClosedInterval::new(10, 25).unwrap();
-    assert_eq!(iv.span(), 15);
-    println!("ClosedInterval span={} invariant preserved", iv.span());
-    // ClosedInterval span=15 invariant preserved
-}
+assert!(interval::ClosedInterval::new(10, 5).is_none());
+let iv = interval::ClosedInterval::new(10, 25).unwrap();
+assert_eq!(iv.span(), 15);
+println!("ClosedInterval span={} invariant preserved", iv.span());
+// ClosedInterval span=15 invariant preserved
 ```
 
 </details>

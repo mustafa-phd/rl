@@ -98,15 +98,13 @@ impl Verifier for Gate {
 #[unsafe(no_mangle)]
 pub extern "C" fn fast_xor(a: u64, b: u64) -> u64 { a ^ b }
 
-fn main() {
-    let gate = Gate { key: 0xDEAD_BEEF };
-    let obj: &dyn Verifier = &gate; // مؤشر سمين (Fat Pointer) = (data_ptr, vtable_ptr)
-    assert_eq!(size_of::<&dyn Verifier>(), 2 * size_of::<usize>());
-    assert!(obj.check(0xDEAD_BEEF));
-    assert_eq!(fast_xor(0xAA, 0xFF), 0x55);
-    println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>());
-    // type=<crate>::Gate | dyn_size=16B
-}
+let gate = Gate { key: 0xDEAD_BEEF };
+let obj: &dyn Verifier = &gate; // مؤشر سمين (Fat Pointer) = (data_ptr, vtable_ptr)
+assert_eq!(size_of::<&dyn Verifier>(), 2 * size_of::<usize>());
+assert!(obj.check(0xDEAD_BEEF));
+assert_eq!(fast_xor(0xAA, 0xFF), 0x55);
+println!("type={} | dyn_size={}B", type_name::<Gate>(), size_of::<&dyn Verifier>());
+// type=<crate>::Gate | dyn_size=16B
 ```
 
 ### فحص التجميع الفعلي وتقليص البصمة الثنائية (`cargo asm`, `objdump`, `RUSTFLAGS`)

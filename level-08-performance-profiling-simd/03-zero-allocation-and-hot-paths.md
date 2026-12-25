@@ -145,14 +145,15 @@ for i in 0..3 {
 
 لمحاذاة الإزاحة `cursor` لأعلى مضاعف لقوة العدد 2 (`align`) دون قسمة، نضيف `align - 1` بفحص فيضان `checked_add` ثم نصفّر البتات السفلية بالقناع البتّي `& !(align - 1)`. ويضمن مدقّق الاستعارة أن أي شريحة مستعارة من `alloc_bytes(&mut self, ...)` لا تعيش بعد `reset(&mut self)`:
 
+#### 1) مخزن المكدّس (`StackBuf<N>`) بلا أي تخصيص Heap
+
+عندما تكون الأحجام صغيرة ومحدودة السقف (مثل ترويسة بطول ≤ 64 بايت)، يطبّق `StackBuf<N>` سمة `fmt::Write` مباشرةً فوق مصفوفة مكدّس ثابتة:
+
 ```rust
 use std::fmt::{self, Write};
 
-// 1) مخزن مكدّس ثابت الحجم يطبّق fmt::Write بلا أي تخصيص Heap
-struct StackBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
+// مخزن مكدّس ثابت الحجم يطبّق fmt::Write بلا أي تخصيص Heap
+struct StackBuf<const N: usize> { buf: [u8; N], len: usize }
 
 impl<const N: usize> StackBuf<N> {
     fn new() -> Self { Self { buf: [0; N], len: 0 } }
@@ -169,16 +170,23 @@ impl<const N: usize> Write for StackBuf<N> {
     }
 }
 
-// 2) مخصّص ساحة مبسّط (Bump Arena): تخصيص O(1) وتحرير جماعي فوري بـ reset()
-struct BumpArena {
-    storage: Vec<u8>,
-    cursor: usize,
-}
+let mut key = StackBuf::<32>::new();
+write!(&mut key, "req:{}:ok", 42).unwrap();
+assert_eq!(key.as_str(), "req:42:ok");
+println!("stack_key={}", key.as_str());
+// stack_key=req:42:ok
+```
+
+#### 2) مخصّص الساحة (`BumpArena`) وتقييد العمر بـ `&mut self`
+
+عندما تُنشأ مئات الكائنات قصيرة العمر لطلب واحد ثم تُهدم دفعة واحدة، يحوّل **`BumpArena`** كل تخصيص إلى تحريك مؤشر واحد `O(1)` مع محاذاة الإزاحة عبر `checked_add(align - 1)? & !(align - 1)`. ويضمن مدقّق الاستعارة أن أي شريحة مستعارة من `alloc_bytes(&mut self, ...)` لا تعيش بعد `reset(&mut self)`:
+
+```rust
+// مخصّص ساحة مبسّط (Bump Arena): تخصيص O(1) وتحرير جماعي فوري بـ reset()
+struct BumpArena { storage: Vec<u8>, cursor: usize }
 
 impl BumpArena {
-    fn with_capacity(bytes: usize) -> Self {
-        Self { storage: vec![0; bytes], cursor: 0 }
-    }
+    fn with_capacity(bytes: usize) -> Self { Self { storage: vec![0; bytes], cursor: 0 } }
 
     // الشريحة المرجعة مربوطة بعمر `&mut self`: يستحيل استدعاء reset() بينما لا تزال حية!
     fn alloc_bytes(&mut self, data: &[u8], align: usize) -> Option<&mut [u8]> {
@@ -194,10 +202,6 @@ impl BumpArena {
     fn reset(&mut self) { self.cursor = 0; }
 }
 
-let mut key = StackBuf::<32>::new();
-write!(&mut key, "req:{}:ok", 42).unwrap();
-assert_eq!(key.as_str(), "req:42:ok");
-
 let mut arena = BumpArena::with_capacity(256);
 {
     let s1 = arena.alloc_bytes(b"header", 8).unwrap();
@@ -206,8 +210,8 @@ let mut arena = BumpArena::with_capacity(256);
 let used_before = arena.cursor;
 arena.reset(); // تحرير O(1) لكل ما خُصّص في الطلب!
 assert!(used_before >= 6 && arena.cursor == 0);
-println!("stack_key={}, arena_reset_from={}B", key.as_str(), used_before);
-// stack_key=req:42:ok, arena_reset_from=6B
+println!("arena_reset_from={}B", used_before);
+// arena_reset_from=6B
 ```
 
 > **ملاحظة سلامة (`BumpArena::alloc_bytes`):** محاذاة عنوان الأساس لـ `Vec<u8>` تساوي **`1` بايت فقط**؛ لذا فإن محاذاة الإزاحة `self.cursor` تحاذي الإزاحة داخل شريحة البايتات فحسب ولا تضمن محاذاة مؤشرات لأنواع تتطلب محاذاة أكبر من `1` (مثل `u64` أو `T`). عند تخصيص أنواع ذات محاذاة `> 1` يجب محاذاة عنوان البداية الفعلي (`storage.as_ptr() as usize + cursor`) أو بناء الساحة فوق تخزين محاذًى صراحةً.

@@ -65,21 +65,19 @@ fn canonicalize_slug(s: &str) -> String {
         .join("-")
 }
 
-fn main() {
-    // 1) خاصية Roundtrip: decode(encode(x)) == x لكل القيم المختبرة
-    for x in [0u32, 1, 42, 0xDEAD_BEEF, u32::MAX] {
-        assert_eq!(decode_u32(encode_u32(x)), x);
-    }
-
-    // 2) خاصية Idempotence: f(f(x)) == f(x)
-    for sample in ["  Rust__2024!! ", "---Hello   World---", ""] {
-        let once = canonicalize_slug(sample);
-        let twice = canonicalize_slug(&once);
-        assert_eq!(once, twice);
-    }
-    println!("roundtrip & idempotence properties verified");
-    // roundtrip & idempotence properties verified
+// 1) خاصية Roundtrip: decode(encode(x)) == x لكل القيم المختبرة
+for x in [0u32, 1, 42, 0xDEAD_BEEF, u32::MAX] {
+    assert_eq!(decode_u32(encode_u32(x)), x);
 }
+
+// 2) خاصية Idempotence: f(f(x)) == f(x)
+for sample in ["  Rust__2024!! ", "---Hello   World---", ""] {
+    let once = canonicalize_slug(sample);
+    let twice = canonicalize_slug(&once);
+    assert_eq!(once, twice);
+}
+println!("roundtrip & idempotence properties verified");
+// roundtrip & idempotence properties verified
 ```
 
 ### بناء استراتيجيات `proptest`: `impl Strategy` و `BoxedStrategy` و `proptest!`
@@ -271,27 +269,18 @@ fn distinct_sorted_pair() -> impl Strategy<Value = (u16, u16)> {
 use std::collections::VecDeque;
 
 // النظام تحت الاختبار (SUT): طابور حلقي ثابت السعة (RingBuffer) على مصفوفة مكدس
-struct RingBuffer<const N: usize> {
-    buf: [u8; N],
-    head: usize,
-    len: usize,
-}
-
+struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
         const { assert!(N > 0, "RingBuffer capacity N must be > 0"); }
         Self { buf: [0; N], head: 0, len: 0 }
     }
-    fn len(&self) -> usize { self.len }
-
     fn push(&mut self, val: u8) -> bool {
         if self.len == N { return false; }
-        let tail = (self.head + self.len) % N;
-        self.buf[tail] = val;
+        self.buf[(self.head + self.len) % N] = val;
         self.len += 1;
         true
     }
-
     fn pop(&mut self) -> Option<u8> {
         if self.len == 0 { return None; }
         let val = self.buf[self.head];
@@ -300,45 +289,25 @@ impl<const N: usize> RingBuffer<N> {
         Some(val)
     }
 }
-
 #[derive(Debug, Clone, Copy)]
 enum Op { Push(u8), Pop }
-
-// محرّك تحقق نموذجي (Model-Based Harness): يقارن SUT بنموذج VecDeque بعد كل عملية
 fn verify_trace<const N: usize>(ops: &[Op]) {
-    let mut sut = RingBuffer::<N>::new();
-    let mut model: VecDeque<u8> = VecDeque::with_capacity(N);
-
+    let (mut sut, mut model) = (RingBuffer::<N>::new(), VecDeque::with_capacity(N));
     for &op in ops {
         match op {
             Op::Push(v) => {
-                let sut_ok = sut.push(v);
-                let model_ok = if model.len() < N {
-                    model.push_back(v);
-                    true
-                } else {
-                    false
-                };
-                assert_eq!(sut_ok, model_ok, "push mismatch on {v}");
+                let model_ok = if model.len() < N { model.push_back(v); true } else { false };
+                assert_eq!(sut.push(v), model_ok, "push mismatch on {v}");
             }
-            Op::Pop => {
-                assert_eq!(sut.pop(), model.pop_front(), "pop mismatch");
-            }
+            Op::Pop => assert_eq!(sut.pop(), model.pop_front(), "pop mismatch"),
         }
-        assert_eq!(sut.len(), model.len(), "len invariant broken");
+        assert_eq!(sut.len, model.len(), "len invariant broken");
     }
 }
-
-fn main() {
-    // تسلسل يختبر الامتلاء والالتفاف (Wrap-around) والتفريغ الكامل
-    let trace = [
-        Op::Push(10), Op::Push(20), Op::Push(30), Op::Push(40), // الرابع يرفض عند N=3
-        Op::Pop, Op::Push(50), Op::Pop, Op::Pop, Op::Pop, Op::Pop,
-    ];
-    verify_trace::<3>(&trace);
-    println!("stateful model-based trace verified");
-    // stateful model-based trace verified
-}
+let trace = [Op::Push(10), Op::Push(20), Op::Push(30), Op::Push(40), Op::Pop, Op::Push(50), Op::Pop, Op::Pop, Op::Pop, Op::Pop];
+verify_trace::<3>(&trace);
+println!("stateful model-based trace verified");
+// stateful model-based trace verified
 ```
 
 وعند ربطه بـ `proptest!`، يتحول السطر الأخير إلى استراتيجية `vec(op_strategy(), 0..100)`؛ وإذا وُجدت علة التفاف بعد 47 عملية، يُقلّصها `proptest` تلقائيًا إلى أقصر تسلسل فاشل (مثل `[Push(0), Push(0), Pop, Push(1), Pop]`)!
@@ -436,22 +405,20 @@ fn delta_decode(deltas: &[u16]) -> Vec<u16> {
     out
 }
 
-fn main() {
-    let samples: [&[u16]; 5] = [
-        &[],
-        &[42],
-        &[10, 12, 15, 15, 20],
-        &[u16::MAX - 1, u16::MAX, 0, 1],
-        &[500, 100, 60_000, 0],
-    ];
-    for sample in samples {
-        let enc = delta_encode(sample);
-        assert_eq!(enc.len(), sample.len());
-        assert_eq!(delta_decode(&enc), sample);
-    }
-    println!("delta roundtrip & length invariants ok");
-    // delta roundtrip & length invariants ok
+let samples: [&[u16]; 5] = [
+    &[],
+    &[42],
+    &[10, 12, 15, 15, 20],
+    &[u16::MAX - 1, u16::MAX, 0, 1],
+    &[500, 100, 60_000, 0],
+];
+for sample in samples {
+    let enc = delta_encode(sample);
+    assert_eq!(enc.len(), sample.len());
+    assert_eq!(delta_decode(&enc), sample);
 }
+println!("delta roundtrip & length invariants ok");
+// delta roundtrip & length invariants ok
 ```
 
 </details>

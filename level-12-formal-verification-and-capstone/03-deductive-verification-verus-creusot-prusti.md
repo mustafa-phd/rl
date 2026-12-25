@@ -47,13 +47,11 @@ fn binary_search(slice: &[u32], target: u32) -> Option<usize> {
     None
 }
 
-fn main() {
-    let xs = [2, 5, 9, 14, 21];
-    assert_eq!(binary_search(&xs, 14), Some(3));
-    assert_eq!(binary_search(&xs, 7), None);
-    println!("binary search contract verified");
-    // binary search contract verified
-}
+let xs = [2, 5, 9, 14, 21];
+assert_eq!(binary_search(&xs, 14), Some(3));
+assert_eq!(binary_search(&xs, 7), None);
+println!("binary search contract verified");
+// binary search contract verified
 ```
 
 ### عقود وأوضاع Verus و Creusot (`spec` / `proof` / `exec` و `Ghost` / `Tracked`)
@@ -142,10 +140,7 @@ pub mod ring_buffer {
     use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
 
     verus! {
-    // إذن الكتابة الخطّي `WritePermit` (0 بايت وقت التشغيل) يحتفظ برمز `GhostVar<()>` خاص داخل الوحدة
-    // مقترن بسلطة `GhostVarAuth<()>` وحيدة فلا يُنسَخ ولا يُزوَّر ولا يُستنسَخ عبر طابور وهمي
     impl WritePermit {
-        /// دالة مواصفات مغلقة: تتيح مطابقة الهوية في العقود دون كشف `GhostVar<()>` الخاص
         pub closed spec fn id(&self) -> Loc { self.token.id() }
     }
 
@@ -156,12 +151,9 @@ pub mod ring_buffer {
     }
 
     impl BoundedRingBuffer {
-        /// دالة مواصفات (spec fn): حساب الفهرس الدائري على أعداد صحيحة غير محدودة `int`
         pub closed spec fn slot_index(&self, offset: int) -> int {
             (self.head as int + offset) % (self.cap as int)
         }
-
-        /// الثابت التمثيلي الكامل (Representation Invariant)
         pub closed spec fn well_formed(&self) -> bool {
             &&& self.cap > 0
             &&& self.buf@.len() == self.cap as int
@@ -171,41 +163,45 @@ pub mod ring_buffer {
             &&& forall|i: int| 0 <= i < self.len as int ==>
                 #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
         }
-
-        /// دوال مواصفات مغلقة تخفي الحقول الخاصة عن العقود العامة
         pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
         pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
         pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
         pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
+    }
+    }
+}
+```
 
-        /// إنشاء طابور فارغ مع تخصيص زوج قدرة فريد داخليًا (بلا معرف يختاره المستدعي!)
-        pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
-            requires cap > 0,
-            ensures
-                res.0.well_formed(),
-                res.0.view() == Seq::<u64>::empty(),
-                res.0.cap_spec() == cap as nat,
-                res.0.next_seq_spec() == 0,
-                res.1@.id() == res.0.id_spec(),
-        {
-            let mut buf: Vec<u64> = Vec::new();
-            let mut i: usize = 0;
-            while i < cap
-                invariant i <= cap, buf@.len() == i as int,
-                decreases cap - i,
-            {
-                buf.push(0u64);
-                i += 1;
-            }
-            let tracked (auth, permit_token) = GhostVarAuth::new(());
-            let rb = BoundedRingBuffer {
-                buf, cap, head: 0, len: 0, next_seq: 0,
-                model: Ghost(Seq::empty()), auth: Tracked(auth),
-            };
-            (rb, Tracked(WritePermit { token: permit_token }))
-        }
+بعد تعريف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة، يتكفّل المُنشئ `new(cap)` بتأسيس هذا الثابت من اللحظة الأولى.
+
+يخصّص `new` زوج القدرة الفريد `(auth, permit_token)` عبر `GhostVarAuth::new(())` داخليًا، ويثبت بـ `invariant` و`decreases` أن الحلقة تبني مخزنًا بطول `cap` دقيقًا مع اقتران هوية الإذن بهوية الطابور:
+
+```rust
+// [أداة: يتطلب مدقّق Verus (verus-lang) — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
+pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
+    requires cap > 0,
+    ensures
+        res.0.well_formed(),
+        res.0.view() == Seq::<u64>::empty(),
+        res.0.cap_spec() == cap as nat,
+        res.0.next_seq_spec() == 0,
+        res.1@.id() == res.0.id_spec(),
+{
+    let mut buf: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < cap
+        invariant i <= cap, buf@.len() == i as int,
+        decreases cap - i,
+    {
+        buf.push(0u64);
+        i += 1;
     }
-    }
+    let tracked (auth, permit_token) = GhostVarAuth::new(());
+    let rb = BoundedRingBuffer {
+        buf, cap, head: 0, len: 0, next_seq: 0,
+        model: Ghost(Seq::empty()), auth: Tracked(auth),
+    };
+    (rb, Tracked(WritePermit { token: permit_token }))
 }
 ```
 
@@ -241,7 +237,14 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
         assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
     }
 }
+```
 
+إلى جانب لمّة عدم التصادم (`proof fn`)، تُبيّن الدالة التنفيذية `allocate_seq` كيف يفرض Verus امتلاك الإذن الخطّي الصحيح (`permit.id() == old(self).id_spec()`).
+
+بفضل الفحص `self.next_seq == u64::MAX`، يبرهن محرك Z3 تلقائيًا استحالة الفيضان عند تنفيذ `current + 1` مع ثبات محتوى الطابور (`view()`):
+
+```rust
+// [أداة: يتطلب مدقّق Verus (verus-lang) — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
 /// دالة تنفيذية (exec fn): تخصيص رقم تسلسل رتيب بلا فيضان ومشروط بإذن خطّي
 pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
     requires
@@ -401,30 +404,34 @@ pub struct BoundedCounter {
 impl BoundedCounter {
     /// دوال منطقية مغلقة (`#[logic(open(self))]`) تكشف النموذج المجرد وتُخفي الحقول الخاصة
     #[logic(open(self))]
-    pub fn used_spec(self) -> Int {
-        pearlite! { self.used@ } // `@` يحوّل u64 إلى Int رياضي بلا فيضان
-    }
+    pub fn used_spec(self) -> Int { pearlite! { self.used@ } }
 
     #[logic(open(self))]
-    pub fn limit_spec(self) -> Int {
-        pearlite! { self.limit@ }
-    }
+    pub fn limit_spec(self) -> Int { pearlite! { self.limit@ } }
 
-    /// الثابت التمثيلي (`Invariant`): في Creusot v0.16.0 يُكتب بـ `#[logic(open)]` ويعيد `bool` (بلا `#[predicate]`)
+    /// الثابت التمثيلي (`Invariant`): في Creusot v0.16.0 يُكتب بـ `#[logic(open)]` ويعيد `bool`
     #[logic(open)]
     pub fn invariant(self) -> bool {
         pearlite! { 0 <= self.used_spec() && self.used_spec() <= self.limit_spec() }
     }
 }
+```
 
-// النبوءة `^src` و `^dst` تمثّل القيم النهائية عند انتهاء الاستعارتين الحصريتين &mut:
-// ولأن Rust يمنع الترادف (Aliasing) بين &mut src و &mut dst، يبرهن Creusot حفظ المجموع مباشرةً!
+الآن نطبّق نبوءة Pearlite (`^src` و`^dst` للقيم النهائية عند انتهاء الاستعارتين الحصريتين `&mut`) لإثبات حفظ المجموع الكلي وثبات السقفين في دالة `transfer_usage`.
+
+ولأن نظام ملكية Rust يمنع الترادف (`Aliasing`) بين `&mut src` و`&mut dst`، يبرهن Creusot حفظ المجموع مباشرةً دون أي فرضية إضافية حول عدم تداخل المؤشّرين:
+
+```rust
+// [أداة: يتطلب مدقّق Creusot v0.16.0 — تكملة formal/creusot_bounded_counter.rs]
 #[requires((*src).invariant() && (*dst).invariant())]
 #[ensures((^src).invariant() && (^dst).invariant())]
 #[ensures((^src).limit_spec() == (*src).limit_spec() && (^dst).limit_spec() == (*dst).limit_spec())]
-#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@ && (^dst).used_spec() == (*dst).used_spec() + amount@)]
+#[ensures(result ==> (^src).used_spec() == (*src).used_spec() - amount@
+                  && (^dst).used_spec() == (*dst).used_spec() + amount@)]
 #[ensures(result ==> (^src).used_spec() + (^dst).used_spec() == (*src).used_spec() + (*dst).used_spec())]
-#[ensures(!result ==> (amount@ > (*src).used_spec() || (*dst).used_spec() + amount@ > (*dst).limit_spec()) && (^src).used_spec() == (*src).used_spec() && (^dst).used_spec() == (*dst).used_spec())]
+#[ensures(!result ==> (amount@ > (*src).used_spec() || (*dst).used_spec() + amount@ > (*dst).limit_spec())
+                   && (^src).used_spec() == (*src).used_spec()
+                   && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
     if amount > src.used {
         return false;

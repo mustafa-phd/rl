@@ -93,6 +93,20 @@ fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
     Ok(Frame { seq, payload })
 }
 
+let wire_ok = [b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
+let frame = decode_frame(&wire_ok).expect("valid frame");
+assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
+println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len());
+// decoded frame: seq=7 payload_len=2
+```
+
+بعد فك الإطار بأمان بلا `panic!` وبصفر نسخ، نمرّر رقم التسلسل `seq` إلى مخزن محدود السعة `BoundedStack<T, const N>` يطبّق الضغط العكسي الصريح (`Err(item)`) بدل النمو غير المحدود.
+
+تُهيّئ `core::array::from_fn(|_| None)` المصفوفة على المكدس دون اشتراط `Copy` وتعمل حتى عند `N == 0` بلا فهرسة خارجة عن الحدود:
+
+```rust
+#![forbid(unsafe_code)]
+
 struct BoundedStack<T, const N: usize> {
     slots: [Option<T>; N],
     top: usize,
@@ -115,20 +129,13 @@ impl<T, const N: usize> BoundedStack<T, N> {
     }
 }
 
-fn main() {
-    let wire_ok = [b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
-    let frame = decode_frame(&wire_ok).expect("valid frame");
-    assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
-
-    let mut stack: BoundedStack<u16, 2> = BoundedStack::new();
-    assert_eq!(stack.push(frame.seq), Ok(()));
-    assert_eq!(stack.push(8), Ok(()));
-    assert_eq!(stack.push(9), Err(9)); // رفض صريح بدل OOM أو panic!
-    assert_eq!(stack.pop(), Some(8));
-    assert_eq!(stack.pop(), Some(7));
-    println!("capstone core ok: seq={} payload_len={}", frame.seq, frame.payload.len());
-    // capstone core ok: seq=7 payload_len=2
-}
+let mut stack: BoundedStack<u16, 2> = BoundedStack::new();
+assert_eq!(stack.push(7), Ok(()));
+assert_eq!(stack.push(8), Ok(()));
+assert_eq!(stack.push(9), Err(9)); // رفض صريح بدل OOM أو panic!
+assert_eq!((stack.pop(), stack.pop()), (Some(8), Some(7)));
+println!("bounded stack backpressure verified");
+// bounded stack backpressure verified
 ```
 
 **الحزمة المرجعية القابلة للتشغيل (للمقارنة بعد إكمال `ex-12-invariants`):** استعرض الوحدات الإنتاجية الكاملة في [`level-12-verification`](../examples/level-12-verification/):
@@ -305,7 +312,7 @@ println!("late={late_submit:?}, drained={buffered}");
 اكتب دالة `encode_and_push(seq: u16, payload: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<(), &'static str>` تفرض ثلاث قواعد متكاملة دون `panic!`:
 1. ترفض أي حمولة يتجاوز طولها `16` بايت بـ `Err("payload too large")`.
 2. ترفض الإدراج إذا بلغ الطابور `q.len() >= cap` بـ `Err("backpressure: full")`.
-3. تُدرج `seq` في `q` وتعيد `Ok(())` فقط عند اجتياز الفحصين، ثم تحقق من جميع الحالات الثلاث في `main`.
+3. تُدرج `seq` في `q` وتعيد `Ok(())` فقط عند اجتياز الفحصين، ثم تحقق من جميع الحالات الثلاث عبر `assert_eq!`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -329,16 +336,14 @@ fn encode_and_push(
     Ok(())
 }
 
-fn main() {
-    let mut q = Vec::new();
-    assert_eq!(encode_and_push(1, &[0u8; 17], &mut q, 2), Err("payload too large"));
-    assert_eq!(encode_and_push(1, b"ok", &mut q, 2), Ok(()));
-    assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
-    assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
-    assert_eq!(q, vec![1, 2]);
-    println!("capstone admission invariants verified");
-    // capstone admission invariants verified
-}
+let mut q = Vec::new();
+assert_eq!(encode_and_push(1, &[0u8; 17], &mut q, 2), Err("payload too large"));
+assert_eq!(encode_and_push(1, b"ok", &mut q, 2), Ok(()));
+assert_eq!(encode_and_push(2, b"ok", &mut q, 2), Ok(()));
+assert_eq!(encode_and_push(3, b"ok", &mut q, 2), Err("backpressure: full"));
+assert_eq!(q, vec![1, 2]);
+println!("capstone admission invariants verified");
+// capstone admission invariants verified
 ```
 
 </details>

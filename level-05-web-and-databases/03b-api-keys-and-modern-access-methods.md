@@ -110,98 +110,103 @@ Zero-Downtime Rotation Timeline:
 
 ## مثال عملي: دورة حياة `MiniApiKeyStore` المغلَّف ومحدود السعة
 
-بعد أن أصبحت الركائز الست واضحة، لنجمعها في نموذج صغير خالٍ من التبعيات (`std` فقط) يحافظ على الثوابت الإنتاجية الأربعة في بنية واحدة متماسكة:
+بعد أن أصبحت الركائز الست واضحة، نقسّم النموذج التعليمي الخالي من التبعيات (`std` فقط) إلى خطوتين مركّزتين (بينما تجد التنفيذ الإنتاجي الكامل بـ `HMAC-SHA256` فوق `PAE` و`ZeroizeOnDrop` في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db api_keys`):
 
-- **تغليف السجل:** توضع البنية `KeyRecord` داخل وحدة `mod vault` بحقول خاصة لا يمكن تعديلها أو تزويرها من الخارج.
-- **سقف السعة والتقليم:** يرفض `issue` أي مفتاح إضافي عند بلوغ `max_entries` بخطأ `CapacityExceeded`، وتزيل `prune_expired` السجلات المنتهية فقط.
-- **تحقق `MAC-First` صفريّ التخصيص:** تُقارَن البصمة بزمن ثابت أولًا، ثم تُفحَص الحالة المغلقة `KeyStatus` والنطاقات بإرجاع `KeyErr::MissingScope` دون أي تخصيص كومة.
+### 1) التغليف وسقف السعة والتقليم (`mod vault`)
+
+نضع السجلات داخل `mod vault` بحقول خاصة، ونرفض أي إصدار جديد عند بلوغ `max_entries` بخطأ `CapacityExceeded` بدل الطرد الصامت:
 
 ```rust
 mod vault {
-    use std::collections::{HashMap, HashSet};
-    use std::hint::black_box;
-
-    // بصمة تعليمية بـ std فقط (في الإنتاج: HMAC-SHA256 فوق PAE كما في examples/level-05-web-db/src/api_keys.rs)
-    fn keyed_digest(pepper: u64, env: &str, key_id: &str, secret: &str) -> u64 {
-        let mut h = 0xcbf29ce484222325u64 ^ pepper;
-        for part in [env.as_bytes(), key_id.as_bytes(), secret.as_bytes()] {
-            for b in (part.len() as u64).to_le_bytes().into_iter().chain(part.iter().copied()) {
-                h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
-            }
-        }
-        h
-    }
-
-    // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq`
-    fn ct_eq_u64(a: u64, b: u64) -> bool {
-        let diff = a.to_le_bytes().iter().zip(b.to_le_bytes()).fold(0u8, |d, (&x, y)| d | black_box(x ^ y));
-        black_box(diff) == 0
-    }
+    use std::collections::HashMap;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum KeyErr { BadFormat, InvalidKey, Revoked, Expired, MissingScope, CapacityExceeded }
+    pub enum KeyErr { CapacityExceeded }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum KeyStatus { Active { exp: Option<u64> }, Revoked }
 
-    struct KeyRecord { digest: u64, scopes: HashSet<&'static str>, status: KeyStatus }
-    pub struct MiniApiKeyStore { pepper: u64, max_entries: usize, records: HashMap<&'static str, KeyRecord> }
+    struct KeyRecord { status: KeyStatus }
+    pub struct MiniVault { max_entries: usize, records: HashMap<&'static str, KeyRecord> }
 
-    impl MiniApiKeyStore {
-        pub fn with_capacity(pepper: u64, max_entries: usize) -> Self {
-            Self { pepper, max_entries, records: HashMap::new() }
-        }
-
-        pub fn issue(&mut self, id: &'static str, secret: &str, scopes: &[&'static str], exp: Option<u64>) -> Result<String, KeyErr> {
+    impl MiniVault {
+        pub fn with_capacity(max_entries: usize) -> Self { Self { max_entries, records: HashMap::new() } }
+        pub fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
             if self.records.len() >= self.max_entries { return Err(KeyErr::CapacityExceeded); }
-            let digest = keyed_digest(self.pepper, "sk_live", id, secret);
-            self.records.insert(id, KeyRecord { digest, scopes: scopes.iter().copied().collect(), status: KeyStatus::Active { exp } });
-            Ok(format!("sk_live_{id}_{secret}"))
+            self.records.insert(id, KeyRecord { status: KeyStatus::Active { exp } });
+            Ok(())
         }
-
         pub fn revoke(&mut self, id: &str) {
             if let Some(rec) = self.records.get_mut(id) { rec.status = KeyStatus::Revoked; }
         }
-
         pub fn prune_expired(&mut self, now: u64) -> usize {
             let before = self.records.len();
             self.records.retain(|_, r| !matches!(r.status, KeyStatus::Active { exp: Some(e) } if now >= e));
             before - self.records.len()
         }
-
-        pub fn verify(&self, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, KeyErr> {
-            let (id, secret) = raw.strip_prefix("sk_live_").and_then(|r| r.split_once('_')).ok_or(KeyErr::BadFormat)?;
-            let cand = keyed_digest(self.pepper, "sk_live", id, secret);
-            let Some((&stored_id, rec)) = self.records.get_key_value(id) else {
-                black_box(ct_eq_u64(cand, 0));
-                return Err(KeyErr::InvalidKey);
-            };
-            if !ct_eq_u64(cand, rec.digest) { return Err(KeyErr::InvalidKey); }
-            match rec.status {
-                KeyStatus::Revoked => return Err(KeyErr::Revoked),
-                KeyStatus::Active { exp: Some(e) } if now >= e => return Err(KeyErr::Expired),
-                KeyStatus::Active { .. } => {}
-            }
-            if !rec.scopes.contains(req_scope) { return Err(KeyErr::MissingScope); }
-            Ok(stored_id)
-        }
+        pub fn len(&self) -> usize { self.records.len() }
     }
 }
 
-use vault::{KeyErr, MiniApiKeyStore};
-let mut store = MiniApiKeyStore::with_capacity(0x9e37_79b9_7f4a_7c15, 2);
-let k1 = store.issue("k01", "entropy256bit_secret_v1_00000000000000000000", &["orders:read"], Some(1300)).unwrap();
-let k2 = store.issue("k02", "entropy256bit_secret_v2_00000000000000000000", &["orders:read"], None).unwrap();
-assert_eq!(store.issue("k03", "entropy256bit_secret_v3_00000000000000000000", &["orders:read"], None), Err(KeyErr::CapacityExceeded));
-assert_eq!(store.verify(&k1, "orders:read", 1200), Ok("k01"));
-assert_eq!(store.verify(&k1, "admin:write", 1200), Err(KeyErr::MissingScope));
-assert_eq!(store.verify("sk_live_k01_forged_secret", "orders:read", 1300), Err(KeyErr::InvalidKey));
-assert_eq!(store.verify(&k1, "orders:read", 1300), Err(KeyErr::Expired));
+use vault::{KeyErr, MiniVault};
+let mut store = MiniVault::with_capacity(2);
+assert_eq!(store.issue("k01", Some(1300)), Ok(()));
+assert_eq!(store.issue("k02", None), Ok(()));
+assert_eq!(store.issue("k03", None), Err(KeyErr::CapacityExceeded));
 assert_eq!(store.prune_expired(1300), 1);
 store.revoke("k02");
-assert_eq!(store.verify(&k2, "orders:read", 1300), Err(KeyErr::Revoked));
-println!("Hardened MiniApiKeyStore verified");
-// Hardened MiniApiKeyStore verified
+assert_eq!(store.len(), 1);
+```
+
+### 2) مسار التحقق `MAC-First` صفريّ التخصيص
+
+في مسار التحقق، نحسب البصمة ونقارنها بزمن ثابت **أولًا** (مع مقارنة وهمية عند غياب `key_id`)، ولا نفحص `Revoked` أو `Expired` أو النطاقات إلا بعد نجاح مقارنة البصمة:
+
+- **منع `State Oracle`:** أي سرّ مزوّر يعيد `KeyErr::InvalidKey` فقط حتى لو كان المفتاح منتهيًا أو ملغًى.
+- **صفر تخصيص في الخطأ:** `KeyErr::MissingScope` نوع `Copy` بلا تخصيص كومة.
+
+```rust
+use std::hint::black_box;
+
+// بصمة ومقارنة تعليمية بـ std فقط (في الإنتاج: HMAC-SHA256 فوق PAE و subtle::ConstantTimeEq)
+fn keyed_digest(pepper: u64, env: &str, id: &str, secret: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64 ^ pepper;
+    for part in [env.as_bytes(), id.as_bytes(), secret.as_bytes()] {
+        for b in (part.len() as u64).to_le_bytes().into_iter().chain(part.iter().copied()) {
+            h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
+        }
+    }
+    h
+}
+
+fn ct_eq_u64(a: u64, b: u64) -> bool {
+    let diff = a.to_le_bytes().iter().zip(b.to_le_bytes()).fold(0u8, |d, (&x, y)| d | black_box(x ^ y));
+    black_box(diff) == 0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyErr { BadFormat, InvalidKey, Revoked, Expired, MissingScope }
+
+struct Record { id: &'static str, digest: u64, scope: &'static str, exp: u64, revoked: bool }
+
+fn verify(pepper: u64, rec: &Record, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, KeyErr> {
+    let (id, secret) = raw.strip_prefix("sk_live_").and_then(|r| r.split_once('_')).ok_or(KeyErr::BadFormat)?;
+    let cand = keyed_digest(pepper, "sk_live", id, secret);
+    if id != rec.id || !ct_eq_u64(cand, rec.digest) { return Err(KeyErr::InvalidKey); }
+    if rec.revoked { return Err(KeyErr::Revoked); }
+    if now >= rec.exp { return Err(KeyErr::Expired); }
+    if rec.scope != req_scope { return Err(KeyErr::MissingScope); }
+    Ok(rec.id)
+}
+
+let pepper = 0x9e37_79b9_7f4a_7c15;
+let rec = Record { id: "k01", digest: keyed_digest(pepper, "sk_live", "k01", "sec_v1"), scope: "orders:read", exp: 1300, revoked: false };
+assert_eq!(verify(pepper, &rec, "sk_live_k01_sec_v1", "orders:read", 1200), Ok("k01"));
+assert_eq!(verify(pepper, &rec, "sk_live_k01_sec_v1", "admin:write", 1200), Err(KeyErr::MissingScope));
+assert_eq!(verify(pepper, &rec, "sk_live_k01_forged", "orders:read", 1300), Err(KeyErr::InvalidKey));
+assert_eq!(verify(pepper, &rec, "sk_live_k01_sec_v1", "orders:read", 1300), Err(KeyErr::Expired));
+println!("Hardened MAC-first API key verification ok");
+// Hardened MAC-first API key verification ok
 ```
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)
@@ -288,7 +293,9 @@ fn rotate_status(status: ApiKeyStatus, now: u64, grace: u64) -> Result<u64, &'st
     }
 }
 
-println!("{:?} | {:?}", rotate_status(ApiKeyStatus::Active { expires_at_unix: None }, 1000, 300), rotate_status(ApiKeyStatus::Revoked, 1000, 300));
+let active = rotate_status(ApiKeyStatus::Active { expires_at_unix: None }, 1000, 300);
+let revoked = rotate_status(ApiKeyStatus::Revoked, 1000, 300);
+println!("{active:?} | {revoked:?}");
 // Ok(1300) | Err("cannot rotate revoked key")
 ```
 

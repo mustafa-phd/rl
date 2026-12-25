@@ -197,14 +197,16 @@ assert_eq!(with_local_slice(&[10, 20, 30], |s| s.len()), 3);
 
 وبالآلية نفسها تعمل الدالة **`with_c_u16_samples`** في التطبيق العملي التالي (وكذلك دوال الشرائح والمؤشرات الموسومة في مختبر البداية [`exercises/ex-07-unsafe-ffi`](../exercises/ex-07-unsafe-ffi/src/ffi.rs)): تحقّق من ثوابت المؤشّر الخام أولًا، ثم مرّر المرجع إلى الإغلاق `f` وأعِد القيمة المملوكة `R` فقط دون أي مرجع هارب.
 
-### تطبيق عملي يجمع الأنماط الخمسة
+### تطبيق عملي على الأنماط الخمسة (مقسَّم إلى خطوتين)
+
+بدل تكديس جميع الأنماط في كتلة واحدة، نفصلها إلى خطوتين مركّزتين (وتجد الحزمة الكاملة المختبَرة تحت Miri في [`examples/level-07-unsafe-miri/src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`):
+
+#### 1) فك التعداد بـ `TryFrom<c_int>` والشريحة المقيّدة بالنطاق (`with_c_u16_samples`)
+
+نحوّل العدد الصحيح القادم من C عبر `TryFrom<c_int>` بدل قبول `enum`/`bool` مباشرةً، ونفحص `(NULL, 0)` والمحاذاة والفيضان قبل `slice::from_raw_parts`:
 
 ```rust
-use std::ffi::{c_char, c_int};
-use std::marker::{PhantomData, PhantomPinned};
-use std::mem::size_of;
-use std::ptr::{self, NonNull};
-use std::slice;
+use std::{ffi::c_int, mem::size_of, ptr, slice};
 
 #[repr(i32)]
 #[derive(Debug, PartialEq, Eq)]
@@ -236,10 +238,24 @@ unsafe fn with_c_u16_samples<R>(
     Ok(f(samples))
 }
 
+assert_eq!((CodecMode::try_from(0), CodecMode::try_from(99)), (Ok(CodecMode::Fast), Err(99)));
+let flag: bool = 2u8 != 0; // تحويل آمن بدل قبول bool عبر FFI
+// SAFETY: (NULL, 0) يُمرَّر كشريحة فارغة للإغلاق قبل استدعاء from_raw_parts.
+assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
+println!("flag={flag}");
+// flag=true
+```
+
+#### 2) المقبض المعتم (`OpaqueTimer`) وحارس `RAII` بـ `NPO` وردّ النداء القابل للفراغ
+
+في الخطوة الثانية نغلّف مقبض C المعتم داخل `#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)` ليستفيد من تحسين المؤشّر الصفري (`NPO`) مع تحرير تلقائي في `Drop`، ونمثّل مؤشّر دالة C القابل للفراغ عبر `Option<extern "C" fn(...)>`:
+
+```rust
+use std::{ffi::{c_char, c_int}, marker::{PhantomData, PhantomPinned}, mem::size_of, ptr::{self, NonNull}};
+
 #[repr(C)]
 struct OpaqueTimer { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }
 
-// محاكاة دالتي إنشاء وتحرير C لمؤقّت معتم (في الإنتاج تأتيان عبر `unsafe extern "C"`)
 extern "C" fn sim_timer_open() -> *mut OpaqueTimer {
     Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()
 }
@@ -252,15 +268,11 @@ unsafe extern "C" fn sim_timer_close(ptr: *mut OpaqueTimer) {
 
 #[repr(transparent)]
 struct TimerGuard(NonNull<OpaqueTimer>);
-
 impl TimerGuard {
     /// # Safety
     /// إذا لم يكن `ptr` صفريًا، يجب أن يكون مقبض مؤقّت مملوكًا وحصريًا من `sim_timer_open`.
-    unsafe fn adopt(ptr: *mut OpaqueTimer) -> Option<Self> {
-        NonNull::new(ptr).map(Self)
-    }
+    unsafe fn adopt(ptr: *mut OpaqueTimer) -> Option<Self> { NonNull::new(ptr).map(Self) }
 }
-
 impl Drop for TimerGuard {
     fn drop(&mut self) {
         // SAFETY: `TimerGuard` يملك المؤقّت حصريًا ويغلقه مرة واحدة عند خروجه من النطاق (RAII).
@@ -271,26 +283,16 @@ impl Drop for TimerGuard {
 type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
 extern "C" fn scale_by_two(x: c_int) -> c_int { x.wrapping_mul(2) }
 
-fn main() {
-    assert_eq!(CodecMode::try_from(0), Ok(CodecMode::Fast));
-    assert_eq!(CodecMode::try_from(99), Err(99));
-    let flag: bool = 2u8 != 0; // تحويل آمن بدل قبول bool عبر FFI
-    // SAFETY: (NULL, 0) يُمرَّر كشريحة فارغة للإغلاق قبل استدعاء from_raw_parts.
-    assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
-
-    // تحسين المؤشر الصفري (NPO): Option<TimerGuard> يطابق حجم *mut OpaqueTimer بالضبط
-    assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
-    // SAFETY: تمرير null آمن ويعيد None دون استدعاء Drop.
-    assert!(unsafe { TimerGuard::adopt(ptr::null_mut()) }.is_none());
-    // SAFETY: `sim_timer_open` يعيد مؤقّتًا مملوكًا جديدًا سيُغلق تلقائيًا عبر Drop.
-    let _timer: TimerGuard = unsafe { TimerGuard::adopt(sim_timer_open()) }.expect("non-null");
-
-    assert_eq!(size_of::<NullableCb>(), size_of::<usize>());
-    let cb: NullableCb = Some(scale_by_two);
-    let _portable_ch: c_char = b'A' as c_char;
-    println!("flag={flag}, cb={}", cb.map_or(-1, |f| f(21)));
-    // flag=true, cb=42
-}
+assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>()); // NPO
+// SAFETY: تمرير null آمن ويعيد None دون استدعاء Drop.
+assert!(unsafe { TimerGuard::adopt(ptr::null_mut()) }.is_none());
+// SAFETY: `sim_timer_open` يعيد مؤقّتًا مملوكًا جديدًا سيُغلق تلقائيًا عبر Drop.
+let _timer: TimerGuard = unsafe { TimerGuard::adopt(sim_timer_open()) }.expect("non-null");
+assert_eq!(size_of::<NullableCb>(), size_of::<usize>());
+let cb: NullableCb = Some(scale_by_two);
+let _portable_ch: c_char = b'A' as c_char;
+println!("cb={}", cb.map_or(-1, |f| f(21)));
+// cb=42
 ```
 
 > **تحذير `Option::Ord` عند فحص فيضان الشرائح (`checked_mul`):** لا تقارن ناتج `checked_mul`/`checked_add`/`checked_sub` بـ `<= Some(...)` أو `< Some(...)`! لأن `Option<T>` يشتق `Ord` بترتيب **`None < Some(_)`**، فعند الفيضان (`len = usize::MAX` مع `T = u64`) يعيد `checked_mul` القيمة **`None`** فتتحقق `None <= Some(isize::MAX as usize)` كـ **`true`** ويحدث **UB فوري** في `slice::from_raw_parts`.
@@ -333,11 +335,10 @@ C Caller ──(ptr, len, raw_status, out_ptr)──> #[unsafe(no_mangle)] exter
 **1) اتجاه `C → Rust` عبر `bindgen` داخل `build.rs`:**
 
 ```rust
-// [خارجي: يتطلب bindgen في [build-dependencies] ومكتبة libclang على النظام]
-use std::env;
-use std::path::PathBuf;
+// [خارجي: يتطلب bindgen في [build-dependencies] ومكتبة libclang على النظام — يُستدعى من build.rs]
+use std::{env, path::PathBuf};
 
-fn main() {
+fn generate_bindings() {
     println!("cargo::rerun-if-changed=wrapper.h");
     println!("cargo::rustc-link-lib=mylib");
 

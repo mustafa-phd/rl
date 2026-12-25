@@ -57,14 +57,12 @@ impl<S: Service> Service for Middleware<S> {
         GrpcStatus::Unavailable
     }
 }
-fn main() {
-    let mut svc = Middleware { inner: UserRpc { fail_first: true }, tokens: 2, max_retries: 1, traces: vec![] };
-    assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::Ok("users.Get"));
-    assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 10 }), GrpcStatus::DeadlineExceeded);
-    assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::ResourceExhausted);
-    println!("traces={} | grpc+tower ok", svc.traces.len());
-    // traces=3 | grpc+tower ok
-}
+let mut svc = Middleware { inner: UserRpc { fail_first: true }, tokens: 2, max_retries: 1, traces: vec![] };
+assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::Ok("users.Get"));
+assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 10 }), GrpcStatus::DeadlineExceeded);
+assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::ResourceExhausted);
+println!("traces={} | grpc+tower ok", svc.traces.len());
+// traces=3 | grpc+tower ok
 ```
 
 ### خادم `tonic` مع `tower::ServiceBuilder` و `HandleErrorLayer` في مشروع حقيقي
@@ -75,17 +73,15 @@ fn main() {
 - **تغليف `RateLimit` بـ `.buffer(1024)`:** لأن `RateLimit` لا يطبّق `Clone`، نضع `.buffer(1024)` قبله ليغلّفه خلف مقبض قناة قابل للنسخ يقبله خادم `tonic`.
 - **تحويل الأخطاء في `Axum` بـ `HandleErrorLayer`:** عند ربط الطبقات القابلة للفشل (`TimeoutLayer`/`LoadShedLayer`) بـ `Axum` نغلفها بـ `HandleErrorLayer` لتحويل `BoxError` إلى `StatusCode`.
 
+#### أ) خادم `tonic` مع `ServiceBuilder` وحدّ حجم الرسائل
+
+نركّب طبقات الحماية بترتيبها الدقيق على خادم `tonic` مع تشديد `max_decoding_message_size` (نظير `DefaultBodyLimit` في `Axum`):
+
 ```rust
-// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (بميزات buffer و limit و load-shed و retry و timeout) و tower-http و http و axum = "0.8" و prost]
+// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (buffer, limit, load-shed, timeout) و tower-http]
 use std::{net::SocketAddr, time::Duration};
-use tonic::transport::{Channel, Error, Server};
-use tower::{
-    limit::ConcurrencyLimitLayer,
-    load_shed::LoadShedLayer,
-    retry::RetryLayer,
-    timeout::TimeoutLayer,
-    BoxError, ServiceBuilder,
-};
+use tonic::transport::{Error, Server};
+use tower::{load_shed::LoadShedLayer, ServiceBuilder};
 use tower_http::trace::TraceLayer;
 // يُولَّد UsersServer<T> عبر tonic-build من ملف users.proto، ويطبّق MyUsersSvc سمة Users
 use crate::pb::users_server::{Users, UsersServer};
@@ -100,10 +96,21 @@ async fn serve_grpc<T: Users>(addr: SocketAddr, svc: UsersServer<T>) -> Result<(
 
     Server::builder()
         .layer(layers)
-        .add_service(svc.max_decoding_message_size(64 * 1024)) // نظير DefaultBodyLimit في tonic (الافتراضي 4 MiB)
+        .add_service(svc.max_decoding_message_size(64 * 1024)) // نظير DefaultBodyLimit (الافتراضي 4 MiB)
         .serve(addr)
         .await
 }
+```
+
+#### ب) عميل `RetryLayer` بميزانية مهلة مزدوجة وتكييف `HandleErrorLayer` في `Axum`
+
+على جانب العميل نضع مهلة الميزانية الكلية (`5s`) **خارج** `RetryLayer` ومهلة المحاولة الواحدة (`1s`) **داخله**، بينما في `Axum` نحوّل `BoxError` إلى `StatusCode` عبر `HandleErrorLayer`:
+
+```rust
+// [خارجي: يتطلب tonic = "0.12" و tower = "0.5" (limit, retry, timeout) و http و axum = "0.8"]
+use std::time::Duration;
+use tonic::transport::Channel;
+use tower::{limit::ConcurrencyLimitLayer, retry::RetryLayer, timeout::TimeoutLayer, BoxError, ServiceBuilder};
 
 fn build_retry_client<P>(
     channel: Channel,
@@ -117,13 +124,12 @@ where
         > + Clone,
 {
     ServiceBuilder::new()
-        .layer(TimeoutLayer::new(Duration::from_secs(5))) // ميزانية المهلة الكلية للطلب (خارج Retry)
+        .layer(TimeoutLayer::new(Duration::from_secs(5))) // ميزانية المهلة الكلية (خارج Retry)
         .layer(RetryLayer::new(policy))                   // للطلبات المتكافئة (Idempotent) فقط
         .layer(TimeoutLayer::new(Duration::from_secs(1))) // مهلة المحاولة الواحدة (داخل Retry)
         .service(channel)
 }
 
-// في Axum: الطبقات القابلة للفشل (TimeoutLayer/LoadShedLayer) تحتاج HandleErrorLayer لتحويل BoxError -> StatusCode
 fn attach_to_axum(router: axum::Router) -> axum::Router {
     async fn map_err(err: BoxError) -> axum::http::StatusCode {
         if err.is::<tower::timeout::error::Elapsed>() {
@@ -226,12 +232,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 #### أ) عقد `AsyncService` والضغط العكسي في `poll_ready`
 
 ```rust
-use std::error::Error;
-use std::fmt;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, task::{Context, Poll, Wake, Waker}};
 
 type BoxError = Box<dyn Error + Send + Sync + 'static>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -262,22 +263,19 @@ impl AsyncService<&'static str> for Backend {
         if self.fail_ready { return Poll::Ready(Err(Box::new(Overloaded) as BoxError)); }
         if self.permits == 0 { Poll::Pending } else { self.permits -= 1; Poll::Ready(Ok(())) }
     }
-
     fn call(&mut self, _req: &'static str) -> Self::Future { Box::pin(async { Ok(200) }) }
 }
 
 struct NoopWake;
 impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
 
-fn main() {
-    let waker: Waker = Arc::new(NoopWake).into();
-    let mut cx = Context::from_waker(&waker);
-    let mut svc = Backend { permits: 1, fail_ready: false };
-    assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    let mut f = svc.call("/ok");
-    assert_eq!(matches!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(200))), true);
-    assert!(matches!(svc.poll_ready(&mut cx), Poll::Pending)); // ضغط عكسي عند نفاد السعة
-}
+let waker: Waker = Arc::new(NoopWake).into();
+let mut cx = Context::from_waker(&waker);
+let mut svc = Backend { permits: 1, fail_ready: false };
+assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
+let mut fut = svc.call("/ok");
+assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(Ok(200))));
+assert!(matches!(svc.poll_ready(&mut cx), Poll::Pending)); // ضغط عكسي عند نفاد السعة
 ```
 
 #### ب) طبقة `HandleError` (`Error = Infallible` واختصار `call` عبر `pending_err`)
@@ -287,104 +285,53 @@ fn main() {
 - **لماذا نختصر `call` عند فشل الجاهزية؟** إذا أعادت الخدمة الداخلية `Poll::Ready(Err(Overloaded))`، فإن استدعاء `inner.call` لاحقًا يخرق عقد `tower::Service`؛ لذا نحفظ الخطأ في `pending_err` ونرجع `503` مباشرةً.
 - **المرجع التنفيذي الكامل:** تنفّذ الحزمة [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) هذا النمط في `GrpcStatusErrorLayer` مع تحويل `BoxError` إلى `tonic::Status`.
 
-الآن نُغلّف خدمة قابلة للفشل بطبقة `HandleError<S, F>` لإثبات أن `calls == 0` عند فشل الجاهزية، وأن أخطاء التنفيذ مثل `Elapsed` تُطوى إلى `408`:
+الآن نركّز على جوهر طبقة `HandleError` وحدها في مثال مصغّر يثبت القاعدتين معًا: طيّ نوع الخطأ إلى `Infallible` واختصار `call` عبر `pending_err.take()` دون لمس `inner.call` (`calls == 0`) عند فشل `poll_ready`؛ أما التطبيق الإنتاجي الكامل فوق `tonic` و`BoxFuture` فجاهز ومختبَر في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db grpc`:
 
 ```rust
-use std::{convert::Infallible, error::Error, fmt, future::Future, pin::Pin, sync::Arc, task::{Context, Poll, Wake, Waker}};
+use std::{convert::Infallible, task::Poll};
 
-type BoxError = Box<dyn Error + Send + Sync + 'static>;
-type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+#[derive(Clone, Copy)]
+enum SvcErr { Overloaded, Elapsed }
 
-#[derive(Debug)] struct Elapsed;
-impl fmt::Display for Elapsed { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("timeout") } }
-impl Error for Elapsed {}
-
-#[derive(Debug)] struct Overloaded;
-impl fmt::Display for Overloaded { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("overloaded") } }
-impl Error for Overloaded {}
-
-trait AsyncService<Request> {
-    type Response;
-    type Error;
-    type Future: Future<Output = Result<Self::Response, Self::Error>>;
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
-    fn call(&mut self, req: Request) -> Self::Future;
-}
-
-struct Backend { permits: usize, fail_ready: bool, calls: usize }
-
-impl AsyncService<&'static str> for Backend {
-    type Response = u16;
-    type Error = BoxError;
-    type Future = BoxFuture<Result<u16, BoxError>>;
-
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
-        if self.fail_ready { return Poll::Ready(Err(Box::new(Overloaded) as BoxError)); }
-        if self.permits == 0 { Poll::Pending } else { self.permits -= 1; Poll::Ready(Ok(())) }
+struct Inner { fail_ready: bool, calls: usize }
+impl Inner {
+    fn poll_ready(&mut self) -> Poll<Result<(), SvcErr>> {
+        if self.fail_ready { Poll::Ready(Err(SvcErr::Overloaded)) } else { Poll::Ready(Ok(())) }
     }
-    fn call(&mut self, req: &'static str) -> Self::Future {
+    fn call(&mut self, path: &str) -> Result<u16, SvcErr> {
         self.calls += 1;
-        Box::pin(async move { if req == "/slow" { Err(Box::new(Elapsed) as BoxError) } else { Ok(200) } })
+        if path == "/slow" { Err(SvcErr::Elapsed) } else { Ok(200) }
     }
 }
 
-struct HandleError<S, F> { inner: S, on_err: F, pending_err: Option<BoxError> }
-
-impl<R, S, F> AsyncService<R> for HandleError<S, F>
-where
-    S: AsyncService<R, Response = u16, Error = BoxError>,
-    S::Future: Send + 'static,
-    F: Fn(BoxError) -> u16 + Copy + Send + 'static,
-{
-    type Response = u16;
-    type Error = Infallible;
-    type Future = BoxFuture<Result<u16, Infallible>>;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+struct HandleError { inner: Inner, pending_err: Option<SvcErr> }
+impl HandleError {
+    fn map_err(err: SvcErr) -> u16 {
+        match err { SvcErr::Elapsed => 408, SvcErr::Overloaded => 503 }
+    }
+    fn poll_ready(&mut self) -> Poll<Result<(), Infallible>> {
         if self.pending_err.is_some() { return Poll::Ready(Ok(())); }
-        match self.inner.poll_ready(cx) {
+        match self.inner.poll_ready() {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
             Poll::Ready(Err(err)) => { self.pending_err = Some(err); Poll::Ready(Ok(())) }
         }
     }
-    fn call(&mut self, req: R) -> Self::Future {
-        let on_err = self.on_err;
+    fn call(&mut self, path: &str) -> Result<u16, Infallible> {
         if let Some(err) = self.pending_err.take() {
-            return Box::pin(async move { Ok(on_err(err)) }); // اختصار المسار دون لمس inner.call
+            return Ok(Self::map_err(err)); // اختصار المسار دون لمس inner.call
         }
-        let fut = self.inner.call(req);
-        Box::pin(async move { Ok(fut.await.unwrap_or_else(on_err)) })
+        Ok(self.inner.call(path).unwrap_or_else(Self::map_err))
     }
 }
 
-struct NoopWake;
-impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
+let mut ok_svc = HandleError { inner: Inner { fail_ready: false, calls: 0 }, pending_err: None };
+assert!(matches!(ok_svc.poll_ready(), Poll::Ready(Ok(()))));
+assert_eq!((ok_svc.call("/ok"), ok_svc.call("/slow"), ok_svc.inner.calls), (Ok(200), Ok(408), 2));
 
-fn block_once<F: Future + ?Sized>(mut fut: Pin<&mut F>) -> F::Output {
-    let waker: Waker = Arc::new(NoopWake).into();
-    match fut.as_mut().poll(&mut Context::from_waker(&waker)) { Poll::Ready(v) => v, Poll::Pending => panic!("expected ready") }
-}
-fn map_box_err(err: BoxError) -> u16 {
-    if err.is::<Elapsed>() { 408 } else if err.is::<Overloaded>() { 503 } else { 500 }
-}
-
-fn main() {
-    let waker: Waker = Arc::new(NoopWake).into();
-    let mut cx = Context::from_waker(&waker);
-    let mut svc = HandleError { inner: Backend { permits: 2, fail_ready: false, calls: 0 }, on_err: map_box_err, pending_err: None };
-    assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    assert_eq!(block_once(svc.call("/ok").as_mut()), Ok(200));
-    assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    assert_eq!(block_once(svc.call("/slow").as_mut()), Ok(408));
-    assert_eq!(svc.inner.calls, 2);
-    assert!(matches!(svc.poll_ready(&mut cx), Poll::Pending));
-
-    let mut failing = HandleError { inner: Backend { permits: 1, fail_ready: true, calls: 0 }, on_err: map_box_err, pending_err: None };
-    assert!(matches!(failing.poll_ready(&mut cx), Poll::Ready(Ok(()))));
-    assert_eq!(block_once(failing.call("/never").as_mut()), Ok(503));
-    assert_eq!(failing.inner.calls, 0); // إثبات أن inner.call لم يُستدعَ إطلاقًا!
-}
+let mut failing = HandleError { inner: Inner { fail_ready: true, calls: 0 }, pending_err: None };
+assert!(matches!(failing.poll_ready(), Poll::Ready(Ok(()))));
+assert_eq!((failing.call("/never"), failing.inner.calls), (Ok(503), 0)); // inner.call لم يُستدعَ إطلاقًا!
 ```
 
 #### خطأ قريب 1: التقاط `&mut self` داخل `BoxFuture` بعمر `'static` في `Service::call`
@@ -530,20 +477,18 @@ fn encode_grpc_web_frame(flag: u8, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn main() {
-    // حقل Protobuf رقم 1 (wire_type=0 varint) بقيمة 150 -> tag=(1<<3)|0 = 0x08, varint(150) = [0x96, 0x01]
-    let mut proto_msg = vec![(1 << 3) | 0];
-    encode_varint(150, &mut proto_msg);
-    assert_eq!(proto_msg, [0x08, 0x96, 0x01]);
+// حقل Protobuf رقم 1 (wire_type=0 varint) بقيمة 150 -> tag=(1<<3)|0 = 0x08, varint(150) = [0x96, 0x01]
+let mut proto_msg = vec![(1 << 3) | 0];
+encode_varint(150, &mut proto_msg);
+assert_eq!(proto_msg, [0x08, 0x96, 0x01]);
 
-    // تغليف الرسالة (0x00) وتذييلات gRPC-Web (0x80)
-    let mut wire = encode_grpc_web_frame(0x00, &proto_msg);
-    wire.extend_from_slice(&encode_grpc_web_frame(0x80, b"grpc-status: 0\r\n"));
-    assert_eq!(wire[0], 0x00);
-    assert_eq!(wire[5 + proto_msg.len()], 0x80);
-    println!("protobuf varint & gRPC-Web framing ok ({} bytes)", wire.len());
-    // protobuf varint & gRPC-Web framing ok (29 bytes)
-}
+// تغليف الرسالة (0x00) وتذييلات gRPC-Web (0x80)
+let mut wire = encode_grpc_web_frame(0x00, &proto_msg);
+wire.extend_from_slice(&encode_grpc_web_frame(0x80, b"grpc-status: 0\r\n"));
+assert_eq!(wire[0], 0x00);
+assert_eq!(wire[5 + proto_msg.len()], 0x80);
+println!("protobuf varint & gRPC-Web framing ok ({} bytes)", wire.len());
+// protobuf varint & gRPC-Web framing ok (29 bytes)
 ```
 
 #### خطأ قريب 3: نسيان كشف `grpc-status` في `Access-Control-Expose-Headers` لـ `gRPC-Web`
