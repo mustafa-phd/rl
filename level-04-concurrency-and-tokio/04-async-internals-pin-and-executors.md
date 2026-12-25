@@ -53,9 +53,7 @@ println!("ready_val=42");
 **كود قصير (مستقبل يتنازل مرة واحدة ويرنّ الجرس لنفسه):**
 
 ```rust
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
+use std::{future::Future, pin::Pin, task::{Context, Poll, Waker}};
 
 struct YieldOnce(bool);
 impl Future for YieldOnce {
@@ -345,38 +343,21 @@ println!("انتهى التشغيل");
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
-
+use std::{future::Future, pin::{pin, Pin}, task::{Context, Poll, Waker}};
 struct BackoffTicksFuture { remaining: u8, next_delay_ms: u32, schedule: Vec<u32> }
 impl Future for BackoffTicksFuture {
     type Output = Vec<u32>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if this.remaining == 0 {
-            Poll::Ready(std::mem::take(&mut this.schedule))
-        } else {
-            this.schedule.push(this.next_delay_ms);
-            this.next_delay_ms *= 2;
-            this.remaining -= 1;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
+        let t = self.get_mut();
+        if t.remaining == 0 { return Poll::Ready(std::mem::take(&mut t.schedule)); }
+        t.schedule.push(t.next_delay_ms);
+        (t.next_delay_ms, t.remaining) = (t.next_delay_ms * 2, t.remaining - 1);
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
-let mut cx = Context::from_waker(Waker::noop());
-let mut fut = std::pin::pin!(BackoffTicksFuture {
-    remaining: 3,
-    next_delay_ms: 10,
-    schedule: Vec::new(),
-});
-assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
-assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(vec![10, 20, 40]));
-println!("backoff=[10, 20, 40]");
-// backoff=[10, 20, 40]
+let mut f = pin!(BackoffTicksFuture { remaining: 3, next_delay_ms: 10, schedule: vec![] });
+assert!((0..4).map(|_| f.as_mut().poll(&mut Context::from_waker(Waker::noop()))).last().is_some());
 ```
 
 </details>

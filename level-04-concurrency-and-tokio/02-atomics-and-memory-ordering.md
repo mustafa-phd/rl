@@ -46,7 +46,6 @@ use std::thread;
 
 static DATA: AtomicU64 = AtomicU64::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
-
 thread::scope(|s| {
     s.spawn(|| {
         DATA.store(0xCAFE_BABE, Ordering::Relaxed);
@@ -96,9 +95,7 @@ fn try_reserve(remaining: &AtomicU64, cost: u64) -> Option<u64> {
     let mut cur = remaining.load(Ordering::Acquire);
     loop {
         let next = cur.checked_sub(cost)?;
-        match remaining.compare_exchange_weak(
-            cur, next, Ordering::AcqRel, Ordering::Acquire,
-        ) {
+        match remaining.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return Some(next),
             Err(observed) => cur = observed,
         }
@@ -259,27 +256,20 @@ println!("prev={prev}, now={}", c.load(Ordering::Relaxed));
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
 use std::thread;
-
 let counter = Arc::new(AtomicUsize::new(0));
 let mut handles = Vec::new();
 for _ in 0..4 {
     let c = Arc::clone(&counter);
     handles.push(thread::spawn(move || {
-        for _ in 0..1_000 {
-            c.fetch_add(1, Ordering::Relaxed);
-        }
+        for _ in 0..1_000 { c.fetch_add(1, Ordering::Relaxed); }
     }));
 }
-for h in handles {
-    h.join().unwrap();
-}
+for h in handles { h.join().unwrap(); }
 let total = counter.load(Ordering::Relaxed);
 assert_eq!(total, 4_000);
-println!("total={total}");
-// total=4000
+println!("total={total}"); // total=4000
 ```
 
 </details>

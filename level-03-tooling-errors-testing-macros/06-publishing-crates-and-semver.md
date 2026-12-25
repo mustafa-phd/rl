@@ -2,70 +2,46 @@
 
 نشر مكتبة Rust على **`crates.io`** التزام طويل الأمد؛ فالتعليق عبر `cargo yank` هو المعيار للنسخ المستخدَمة بينما يقتصر حذف الحزمة على شروط ضيقة موثَّقة. لذلك يتطلب النشر تجهيز **`Cargo.toml`** (`license`, `description`, `readme`, `docs.rs`)، والتحقق بـ **`cargo publish --dry-run`**، والالتزام بقواعد **`SemVer`** لحماية مستخدميك من الكسر المفاجئ.
 
-> **حدود الملكية والترابط المنهجي:** هذا الدرس (**3.6**) هو المرجع الأساسي لنشر الحزم على `crates.io` وقواعد التوافق الدلالي (`SemVer`، `#[non_exhaustive]`، و `Sealed Traits`).
+> **حدود الملكية والترابط المنهجي:** هذا الدرس (**3.6**) هو المرجع الأساسي لنشر الحزم على `crates.io` وقواعد التوافق الدلالي (`SemVer`، `#[non_exhaustive]`، و `Sealed Traits`). لتحصين سلسلة التوريد وقت البناء راجع [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولـ `SBOM`/`SLSA` راجع [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
-- **تحصين سلسلة التوريد وقت البناء (`Cargo.lock --locked`، `build.rs`، `cargo-audit`/`cargo-deny`/`cargo-vet`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
-- **توثيق الإصدارات بعد البناء (`SBOM`، `SLSA Level 3`، `Sigstore`):** راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+**خريطة الدرس:** نبدأ بحماية الواجهة العامة عبر `#[non_exhaustive]` ونموذج توافق `SemVer`، ثم تهيئة `Cargo.toml` للنشر، ثم السمة المختومة (`Sealed Trait`) وحراس عقود السمات (`assert_copy_clone::<T>()`), ونختم بقسم متقدم اختياري لقاعدة اليتيم (`Orphan Rule`) و `RFC 2145`.
 
-**خريطة الدرس:** نبدأ من الصفر بلبنات التوافق الدلالي (`#[non_exhaustive]` وقواعد `SemVer`) ثم نطبّقها في **مثال عملي**، ثم نعرض مصفوفة توافق `SemVer`، ونشرح السمة المختومة (`Sealed Trait`) وحراس عقود السمات (`Trait-Contract Guards`) مع `assert_copy_clone::<T>()`.
-
-## حماية الواجهة العامة (`#[non_exhaustive]`، `Self`، و `private::Sealed`)
-
-عندما تنشر مكتبة على `crates.io`، يصبح كل عنصر عام (`pub`) **عقدًا دائمًا** مع مستخدمي مكتبتك؛ أي إضافة غير مدروسة لحقل عام أو حالة تعداد قد تكسر بناء مئات المشاريع في إصدار `MINOR`. لتحصين واجهتك ضد الكسر المفاجئ منذ اليوم الأول، ثبّت هذه الآليات الأربع:
-
-- **`#[non_exhaustive]` على `pub enum` أو `pub struct`:** تُجبر المستهلكين **خارج الحزمة** على إضافة ذراع `_ => ...` في `match` (للتعدادات) وتمنع البناء الحرفي `Config { ... }` (للهياكل)، ما يجعل إضافة حالات أو حقول جديدة تغيير `MINOR` غير كاسر لـ `SemVer`.
-- **`fn compatible(self, next: Self) -> bool` مع `#[derive(Clone, Copy)]`:** لأن `SemVer` يطبّق `Copy`، تمرير `self` بالقيمة ينسخ الـ 12 بايت على المكدّس دون نقل ملكية؛ والاسم **`Self`** يشير دائمًا إلى النوع الحالي (`SemVer`).
-- **مقارنة الصفوف `(next.minor, next.patch) >= (self.minor, self.patch)`:** تُقارن العناصر معجميًا (Lexicographical Order): تُقارَن `minor` أولًا، وعند التساوي تُقارَن `patch` تلقائيًا دون كتابة شروط `||` متداخلة.
-- **`pub trait HashAlg: private::Sealed` (السمة العليا المختومة — Supertrait):** النقطتان `:` تعنيان «لا يمكن لأي نوع تطبيق `HashAlg` ما لم يطبّق `private::Sealed` أولًا»؛ ولأن `mod private` خاص، يستحيل تطبيقها خارج الحزمة مع بقاء `HashAlg` عامة للاستدعاء والقيود.
+---
 
 ## مثال عملي: `#[non_exhaustive]` وفحص توافق `SemVer`
 
-### 1. حماية التعدادات والهياكل بـ `#[non_exhaustive]`
+**المشكلة في جملة:** عندما تنشر مكتبة على `crates.io`، فإن إضافة حالة جديدة لتعداد عام (`pub enum`) أو حقل جديد لهيكل عام تكسر كود مستخدميك في إصدار `MINOR`؛ فكيف نطوّر الواجهة بأمان ونضبط قواعد `SemVer`؟
 
-تُجبر السمة `#[non_exhaustive]` المستهلكين **خارج الحزمة** على إضافة ذراع `_ => ...` في `match`، ما يجعل إضافة حالات جديدة تغييرًا غير كاسر (`MINOR`):
+**تشبيه حسي واضح:** السمة **`#[non_exhaustive]`** تشبه **بند «وبنود أخرى مستقبلية» في عقد تجاري**: تُجبر المستهلك خارج الحزمة على كتابة ذراع `_ => ...` في `match` وتمنع بناء الهيكل حرفيًا، فيصبح التوسع لاحقًا إضافة `MINOR` آمنة؛ ويتوقف التشبيه داخل حزمتك نفسها لأن المترجم لا يفرض `_` داخل الحزمة المُعرِّفة.
+
+**كود قصير:**
 
 ```rust
 #[non_exhaustive]
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApiError { Timeout, Unauthorized }
-
 assert_ne!(ApiError::Timeout, ApiError::Unauthorized);
-println!("err={:?}", ApiError::Timeout);
-// err=Timeout
-```
-
-### 2. نموذج قواعد التوافق الدلالي (`SemVer`) في Cargo
-
-لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير:
-
-```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct SemVer { major: u32, minor: u32, patch: u32 }
-
+struct SemVer(u32, u32, u32);
 impl SemVer {
-    fn compatible(self, next: Self) -> bool {
-        if self.major > 0 {
-            next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch)
-        } else if self.minor > 0 {
-            next.major == 0 && next.minor == self.minor && next.patch >= self.patch
-        } else {
-            next == self
-        }
+    fn compatible(self, n: Self) -> bool {
+        if self.0 > 0 { n.0 == self.0 && (n.1, n.2) >= (self.1, self.2) }
+        else if self.1 > 0 { n.0 == 0 && n.1 == self.1 && n.2 >= self.2 }
+        else { n == self }
     }
 }
-
-let v1 = SemVer { major: 1, minor: 2, patch: 0 };
-assert!(v1.compatible(SemVer { major: 1, minor: 3, patch: 0 }));
-assert!(!v1.compatible(SemVer { major: 2, minor: 0, patch: 0 }));
-let v02 = SemVer { major: 0, minor: 2, patch: 1 };
-assert!(v02.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
-let v00 = SemVer { major: 0, minor: 0, patch: 1 };
-assert!(!v00.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
+assert!(SemVer(1, 2, 0).compatible(SemVer(1, 3, 0)));
+assert!(!SemVer(0, 0, 1).compatible(SemVer(0, 0, 2)));
 ```
+
+**ما يحدث خطوة خطوة:**
+1. **`#[non_exhaustive]`** على `ApiError` يسمح بإضافة حالات خطأ جديدة في `1.3.0` دون كسر مستهلكي المكتبة.
+2. في `SemVer::compatible`: لإصدارات `>=1.0.0` يكسر تغيير `major` التوافق؛ وفي `0.x.y` يكسره تغيير `minor`؛ وفي `0.0.x` يكسره أي تغيير.
+3. المقارنة `(next.minor, next.patch) >= (self.minor, self.patch)` تقارن الصفوف معجميًا (`minor` أولًا ثم `patch`).
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
 
-قبل رفع حزمة إلى `crates.io`، يحتاج ملف `Cargo.toml` إلى بيانات وصفية كاملة (الوصف، الرخصة، المستودع، وإصدار المترجم الأدنى `rust-version`) إلى جانب تهيئة `docs.rs` لبناء التوثيق بجميع الميزات الاختيارية. يجمع المثال التالي الإعدادات الأساسية مع أوامر الفحص السابقة للنشر:
+قبل رفع حزمة إلى `crates.io`، أضف البيانات الوصفية الكاملة وتهيئة `docs.rs` ثم تحقّق بالأوامر السابقة للنشر:
 
 ```toml
 [package]
@@ -82,11 +58,11 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 # قبل النشر: cargo package --list | cargo publish --dry-run | cargo semver-checks
 ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق تقييم ترقيات `SemVer` (`ReleaseVer::evaluate_upgrade` و`UpgradeImpact` لـ `>=1.0.0` و`0.x.y` و`0.0.x`) ومطابقة `#[non_exhaustive]` (`HealthProbe` و`probe_severity`) وميزة `audit-tags` (`tests/semver_boundary.rs`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق تقييم ترقيات `SemVer` ومطابقة `#[non_exhaustive]` وميزة `audit-tags` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب: إضافة حقل `pub` لهيكل عام منشور
 
-كشف حقول الهيكل بـ `pub` في واجهة مكتبة منشورة يمنح المستخدمين حق بنائه حرفيًا، مما يحوّل إضافة أي حقل `pub` جديد لاحقًا إلى تغيير كاسر لـ `SemVer`. لاحظ كيف ينكسر كود المستخدم فور إضافة الحقل `tls`:
+كشف حقول الهيكل بـ `pub` يسمح للمستخدمين ببنائه حرفيًا، فيكسر أي حقل `pub` جديد التوافق الخلفي بالخطأ `E0063`:
 
 ```rust
 mod lib_v1 {
@@ -100,7 +76,9 @@ mod lib_v1 {
 let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 ```
 
-**لماذا يفشل؟** إضافة حقل عام (`pub`) لهيكل عام يكسر التوافق الخلفي؛ الحل: أضف `#[non_exhaustive]` أو اجعل الحقول خاصة ووفّر دالة `Config::new(port)`.
+**لماذا يفشل؟** أضف `#[non_exhaustive]` أو اجعل الحقول خاصة ووفّر دالة بناء `Config::new(port)`.
+
+---
 
 ## مصفوفة التوافق الدلالي (`SemVer`) في Rust
 
@@ -109,44 +87,38 @@ let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 | إصلاح خطأ داخلي دون تغيير التوقيعات | **لا** | `PATCH` (`1.2.0` → `1.2.1`) |
 | إضافة دالة `pub` أو حالة لـ `#[non_exhaustive] enum` أو دالة لـ **Sealed Trait** | **لا** | `MINOR` (`1.2.0` → `1.3.0`) |
 | حذف/إعادة تسمية دالة `pub` أو إضافة حقل `pub` لهيكل عادي | **نعم (كسر!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
-| إسقاط سمة في عقد الواجهة العامة (مثل `Copy`) بإضافة حقل خاص غير قابل للنسخ مثل `String` | **نعم (كسر صامت!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
-| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `rust-version` ومحلّل Cargo الواعي بـ MSRV (`resolver = "3"`) يُعامل رفع `MSRV` غالبًا كـ `MINOR` لا `MAJOR` حتمًا |
+| إسقاط سمة في عقد الواجهة العامة (مثل `Copy`) بإضافة حقل خاص مثل `String` | **نعم (كسر صامت!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
+| تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `resolver = "3"` يُعامل رفع `MSRV` غالبًا كـ `MINOR` |
 
-## 1. نمط السمة المختومة (`Sealed Trait Pattern`) وأثره على `SemVer`
+---
 
-لتطبيق آلية السمات المختومة وحدود الرؤية (`mod sealed` و `Typestate`) من المبادئ الأولى راجع [الدرس 2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [الدرس 2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md).
+## 1. السمة المختومة (`Sealed Trait`) وأثرها على `SemVer`
 
-نركز هنا على بُعد **النشر والتوافق الدلالي (`SemVer`)** عندما تنشر سمة عامة (`pub trait HashAlg: private::Sealed`) يستدعيها المستخدمون أو يضعونها قيدًا عامًا دون أن يتمكنوا من تطبيقها خارجيًا:
+**المشكلة في جملة:** نريد نشر سمة عامة (`pub trait HashAlg`) يستدعيها المستخدمون كقيد عام، لكن دون السماح لهم بتطبيقها خارجيًا حتى نتمكن من إضافة دوال جديدة لها في إصدار `MINOR` دون كسرهم.
 
-- **شرعية النمط تحت RFC 2145 (منذ Rust 1.74.0):** استبدلت **RFC 2145** القاعدة القديمة `private_in_public` بثلاث قواعد أدق: **`private_interfaces`** (تسريب نوع خاص في توقيع عنصر عام)، و **`private_bounds`** (قيد سمة خاصة على عنصر عام)، و **`unnameable_types`** (تحذير اختياري `allow` لأنواع قابلة للوصول لكن غير قابلة للتسمية خارجيًا). وبما أن `private::Sealed` مُعلَنة بـ `pub trait Sealed` داخل `mod private` الخاص، فهي تستوفي `private_bounds` مع استحالة تسميتها أو تطبيقها من أي حزمة خارجية.
-- **ما يحميه الختم وما لا يحميه في `SemVer`:** ختم السمة يمنع **المطبِّقين الخارجيين (`Implementors`)** فقط؛ لذلك يمكنك **إضافة دوال جديدة** للسمة (حتى بلا تنفيذ افتراضي!) في إصدار **`MINOR`** دون كسر أي `impl` خارجي. أمّا **المستدعون الخارجيون (`Callers`)** فلا يحميهم الختم من تغيير توقيع دالة عامة قائمة؛ فأي تعديل في المعاملات أو نوع الإرجاع يكسر المستدعين بخطأ **`E0308`** ويظل تغييرًا كاسرًا **`MAJOR`**.
+**تشبيه حسي واضح:** السمة المختومة تشبه **بطاقة عضوية يستطيع الجميع قراءتها للتحقق من الصلاحية، لكن طباعتها محصورة بآلة داخل مكتب خاص** (`mod private { pub trait Sealed {} }`)؛ ويتوقف التشبيه عند تغيير توقيع دالة قائمة، فهو يظل كسرًا `MAJOR` للمستدعين.
+
+**كود قصير:**
 
 ```rust
 mod crypto_api {
-    mod private {
-        pub trait Sealed {}
-    }
-
-    // سمة عامة يمكن استخدامها كقيد، لكن لا يمكن تطبيقها خارج هذه الوحدة/الحزمة!
-    pub trait HashAlg: private::Sealed {
-        fn alg_name(&self) -> &'static str;
-    }
-
+    mod private { pub trait Sealed {} }
+    pub trait HashAlg: private::Sealed { fn alg_name(&self) -> &'static str; }
     pub struct Sha256;
     impl private::Sealed for Sha256 {}
-    impl HashAlg for Sha256 {
-        fn alg_name(&self) -> &'static str { "SHA-256" }
-    }
+    impl HashAlg for Sha256 { fn alg_name(&self) -> &'static str { "SHA-256" } }
 }
-
-fn describe_alg<A: crypto_api::HashAlg>(alg: &A) -> &'static str {
-    alg.alg_name()
-}
-
+fn describe_alg<A: crypto_api::HashAlg>(alg: &A) -> &'static str { alg.alg_name() }
 assert_eq!(describe_alg(&crypto_api::Sha256), "SHA-256");
+println!("alg={}", describe_alg(&crypto_api::Sha256));
+// alg=SHA-256
 ```
 
-في المقابل، يثبت الخطأ القريب التالي كيف يمنع المترجم أي حزمة أو وحدة خارجية من تطبيق `HashAlg` بسبب غياب الوصول إلى `private::Sealed`:
+**ما يحدث خطوة خطوة:**
+1. **`pub trait HashAlg: private::Sealed`** يشترط تطبيق `Sealed` كسمة عليا (Supertrait) قبل تطبيق `HashAlg`.
+2. لأن `mod private` خاص، يستحيل على أي حزمة خارجية تطبيق `HashAlg` (راجع [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md)).
+
+في المقابل، يرفض المترجم محاولة تطبيق `HashAlg` من خارج الوحدة بالخطأ `E0277`:
 
 ```rust
 // ❌ خطأ قريب (السمة المختومة): محاولة تنفيذ `HashAlg` من خارج الوحدة تفشل وقت الترجمة
@@ -158,7 +130,6 @@ mod crypto_api {
         fn alg_name(&self) -> &'static str;
     }
 }
-
 struct CustomAlg;
 impl crypto_api::HashAlg for CustomAlg {
     // خطأ ترجمة E0277: the trait bound `CustomAlg: crypto_api::private::Sealed` is not satisfied
@@ -166,20 +137,21 @@ impl crypto_api::HashAlg for CustomAlg {
 }
 ```
 
-## 2. حراس السمات وقت الترجمة ضد تراجع `SemVer` الصامت (`Trait-Contract Guards`)
+---
 
-يعتمد مستخدمو حزمتك على السمات التي يحققها كل نوع عام (مثل **`Copy`** و **`Clone`** و **`Eq`**؛ ولاحقًا سمات التزامن التلقائية في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)).
+## 2. حراس عقود السمات ضد تراجع `SemVer` الصامت (`Trait-Contract Guards`)
 
-وهنا يقع أحد أخطر فخاخ `SemVer` الصامتة في Rust: إذا كان `pub struct RequestId` يحقق `Copy + Clone` في الإصدار `1.0.0` ثم أضفت له في `1.1.0` حقلًا **خاصًا** غير قابل للنسخ السطحي مثل `String`، فسيسقط `Copy` عن النوع كله وينكسر كود كل مستخدم يعتمد على نسخ القيمة تلقائيًا!
+**المشكلة في جملة:** إضافة حقل **خاص** غير قابل للنسخ السطحي (مثل `String`) إلى هيكل عام كان يحقق `Copy` يُسقط `Copy` بصمت ويكسر مستخدمي مكتبتك في إصدار `MINOR`.
 
-- **الحارس الوقائي وقت الترجمة:** أضف دوال فحص صفرية التكلفة مثل **`assert_copy_clone::<T>()`** لجميع أنواع الواجهة العامة داخل اختباراتك؛ فإذا أسقط أي تعديل مستقبلي عقد `Copy` أو `Clone` عن طريق الخطأ، سيفشل البناء في CI قبل النشر.
+**تشبيه حسي واضح:** دالة الحارس **`assert_copy_clone::<RequestId>()`** تشبه **جهاز إنذار على باب المستودع** يرنّ فورًا أثناء اختبارات CI إذا تغيّر عقد السمات لنوع عام عن طريق الخطأ؛ ويتوقف التشبيه عند الأخطاء السلوكية، فالحارس يتحقق من السمات وقت الترجمة فقط.
+
+**كود قصير:**
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestId {
     _raw: u64, // حقل خاص يحقق Copy + Clone
 }
-
 // حارس وقت ترجمة يثبّت عقد Copy + Clone في CI ضد التراجع الصامت
 fn assert_copy_clone<T: Copy + Clone>() {}
 
@@ -188,7 +160,9 @@ println!("trait SemVer contract verified");
 // trait SemVer contract verified
 ```
 
-بالمقابل، يلتقط الحارس نفسه التراجع الصامت فورًا إذا تسلّل حقل خاص مملوك على الكومة مثل `String` وأجبرك على إزالة `Copy` من الهيكل:
+**ما يحدث خطوة خطوة:**
+1. الحارس `assert_copy_clone::<RequestId>()` صفري التكلفة ويُفحص بالكامل وقت الترجمة.
+2. إذا أضاف مطوّر حقل `String` لاحقًا فأسقط `Copy`، يوقف الحارس البناء فورًا بالخطأ `E0277`:
 
 ```rust
 // ❌ خطأ قريب (كسر SemVer صامت عبر حقل خاص): استبدال u64 بـ String يُسقط Copy!
@@ -196,25 +170,22 @@ println!("trait SemVer contract verified");
 pub struct BrokenRequestId {
     _tag: String, // حقل خاص لا يحقق Copy، فينكسر عقد الواجهة العامة
 }
-
 fn assert_copy_clone<T: Copy + Clone>() {}
-
 // خطأ ترجمة E0277: the trait bound `BrokenRequestId: Copy` is not satisfied
 assert_copy_clone::<BrokenRequestId>();
 ```
 
-## 3. قاعدة اليتيم والتماسك عبر حدود الحزم (`Orphan Rule & Coherence`, `E0117`)
+---
 
-لماذا يمنعك Rust من كتابة `impl fmt::Display for Vec<u16>` في حزمتك؟ لحماية **التماسك (`Coherence`)** وتوافق `SemVer` عبر منظومة `crates.io`: لا يجوز تطبيق سمة (`Trait`) على نوع (`Type`) إلا إذا كان **أحدهما على الأقل مُعرَّفًا داخل حزمتك الحالية**؛ وإلا فقد تضيف حزمتان في شجرة تبعياتك تنفيذين متعارضين لنفس السمة والنوع فتكسران البناء بلا حل.
+## قسم متقدم يمكن تخطيه: قاعدة اليتيم (`Orphan Rule`) و `RFC 2145`
 
-- **الحل الهندسي الصفري التكلفة (`Newtype Pattern`):** غلّف النوع الأجنبي داخل هيكل محلي صفّي (`struct PortList(Vec<u16>);`) فيصبح نوعًا محليًا يملك حق تطبيق أي سمة قياسية مثل `Display` دون أي عبء وقت تشغيل.
+- **شرعية السمة المختومة تحت `RFC 2145` (منذ Rust 1.74.0):** استبدلت `private_in_public` بثلاث قواعد أدق (`private_interfaces`، `private_bounds`، `unnameable_types`)؛ وبما أن `Sealed` مُعلَنة بـ `pub trait` داخل `mod private`، فهي تستوفي `private_bounds` مع استحالة تسميتها خارجيًا.
+- **قاعدة اليتيم والتماسك (`Orphan Rule`, `E0117`):** لا يجوز تطبيق سمة أجنبية (`fmt::Display`) على نوع أجنبي (`Vec<u16>`) مباشرةً لحفظ تماسك `crates.io`؛ الحل الصفري التكلفة هو تغليفه داخل `Newtype` محلي:
 
 ```rust
 use std::fmt;
 
-// ✅ تغليف النوع الأجنبي Vec<u16> داخل Newtype محلي يفي بقاعدة التماسك
 struct PortList(Vec<u16>);
-
 impl fmt::Display for PortList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, port) in self.0.iter().enumerate() {
@@ -224,12 +195,10 @@ impl fmt::Display for PortList {
         Ok(())
     }
 }
-
-let ports = PortList(vec![8080, 8443]);
-assert_eq!(ports.to_string(), "8080,8443");
+assert_eq!(PortList(vec![8080, 8443]).to_string(), "8080,8443");
 ```
 
-بالمقابل، يرفض المترجم تطبيق سمة أجنبية (`fmt::Display`) مباشرةً على نوع أجنبي (`Vec<u16>`):
+بالمقابل، يرفض المترجم تطبيق سمة أجنبية مباشرةً على نوع أجنبي بالخطأ `E0117`:
 
 ```rust
 // ❌ خطأ قريب (قاعدة اليتيم E0117): سمة أجنبية على نوع أجنبي مرفوضة لحفظ تماسك crates.io
@@ -244,13 +213,9 @@ impl fmt::Display for Vec<u16> {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **قاعدة `^` وحالات `SemVer` الحدية:** يسمح `^` بالتحديث لأول رقم غير صفري من اليسار (`^1.2.3` تقبل `<2.0.0`، و`^0.2.3` تقبل `<0.3.0`). لاحظ أن هيكل `SemVer` أعلاه نموذج مبسّط لثلاثية `(major, minor, patch)` فقط؛ في مواصفة `SemVer 2.0.0` و Cargo توجد أيضًا **إصدارات ما قبل الإطلاق (`1.0.0-alpha.1`)** التي تسبق `1.0.0` ولا يختارها Cargo تلقائيًا ما لم تُطلب صراحةً، و**بيانات البناء الوصفية (`1.0.0+build.42`)** التي تُتجاهَل كليًا في مقارنة الأسبقية.
-- **نطاق `cargo-semver-checks` وحدوده:** تفحص الأداة شريحة واسعة من تغييرات الواجهة عبر مخرجات `rustdoc` JSON، لكن لها حدّين عمليين: لا تكتشف حاليًا تغيير **أنواع المعاملات (`parameter types`)** أو **أنواع الحقول (`field types`)** (وفق توثيقها الرسمي)، ولا تكتشف **الكسر السلوكي** (تغيير منطق دالة، إضافة شرط `panic!` جديد، أو كسر توسعة ماكرو)؛ فاعتمدها شبكة أمان لا برهانًا شاملًا.
-- **أمن النشر على `crates.io` (`Scoped Tokens`، `Trusted Publishing`، وتدقيق `cargo owner`):**
-  - لا تستخدم مفاتيح API عامة بصلاحية الحساب كله؛ أنشئ **رموزًا محدودة النطاق (`Scoped API Tokens`)** مقيدة بحزمة محددة وصلاحية `publish-update` وتاريخ انتهاء، أو فعّل **النشر الموثوق (`Trusted Publishing` عبر OIDC)** من CI دون تخزين أسرار طويلة العمر.
-  - راجع ملّاك الحزمة دوريًا عبر **`cargo owner --list`** وأزِل الحسابات أو الفرق غير النشطة لتقليص سطح هجوم الاستيلاء على الحزمة.
-- **حدود `#[non_exhaustive]`:** تُلزم هذه السمة بإضافة ذراع `_ => ...` عند المطابقة **عبر حدود الحزم (Across Crate Boundaries)** فقط، بينما تبقى المطابقة الشاملة بدون `_` مسموحة داخل الحزمة المُعرِّفة نفسها.
-- **حذف الحزمة على `crates.io` مقابل `cargo yank`:** يسمح `crates.io` بحذف حزمة فقط ضمن شروط ضيقة موثَّقة (حزمة حديثة الإنشاء، مالك واحد، عدد تنزيلات منخفض، وبلا تبعيات عكسية)؛ أمّا لأي إصدار أقدم أو مُعتمَد عليه فيبقى **`cargo yank --version 1.0.1`** هو المعيار لمنع المشاريع الجديدة من اختياره دون كسر ملفات `Cargo.lock` القائمة.
+- **قاعدة `^` وإصدارات ما قبل الإطلاق:** يسمح `^` بالتحديث لأول رقم غير صفري من اليسار (`^1.2.3` تقبل `<2.0.0`، و `^0.2.3` تقبل `<0.3.0`)؛ بينما تسبق إصدارات `1.0.0-alpha.1` النسخة المستقرة ولا يختارها Cargo تلقائيًا.
+- **حدود `cargo-semver-checks`:** تفحص شريحة واسعة من تغييرات الواجهة عبر `rustdoc` JSON، لكنها لا تكتشف حاليًا كل تغييرات أنواع المعاملات أو الحقول ولا الكسر السلوكي؛ فاعتمدها شبكة أمان لا برهانًا شاملًا.
+- **أمن النشر و `cargo yank`:** استخدم **رموز API محدودة النطاق (`Scoped Tokens`)** أو **`Trusted Publishing` (OIDC)** ودقّق `cargo owner --list` دوريًا. وعند اكتشاف خلل في إصدار منشور ومستخدَم، شغّل `cargo yank --version 1.0.1` لمنع المشاريع الجديدة من اختياره دون كسر `Cargo.lock` القائمة.
 
 ## خطأ شائع
 

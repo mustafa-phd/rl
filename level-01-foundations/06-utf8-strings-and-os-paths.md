@@ -1,14 +1,20 @@
 # 1.6 السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)
 
-كل `String` و `&str` في Rust مضمونة أن تكون **UTF-8 صالحة** (حيث يأخذ الحرف بين 1 و4 بايتات)، بينما أسماء الملفات ومتغيرات البيئة في نظام التشغيل قد تحوي بايتات غير صالحة كـ UTF-8؛ لذلك تفصل Rust بين **النص المضمون (`String`/`&str`)** و**سلاسل النظام (`OsString`/`&OsStr`)** و**المسارات (`PathBuf`/`&Path`)** لمنع انهيارات التحويل الخفية وثغرات اجتياز المسارات.
+**كل `String` و`&str` في Rust مضمونة أن تكون نصًا بترميز `UTF-8` صالحًا (حيث يشغل الحرف بين 1 و4 بايتات)، بينما أسماء الملفات في نظام التشغيل قد تحتوي بايتات خامًا غير صالحة كـ `UTF-8`؛ لذلك تفصل Rust بين النصوص المضمونة (`&str`) وسلاسل النظام (`&OsStr`) والمسارات (`&Path`).**
 
-**خريطة الدرس:** نبدأ بعدّ البايتات مقابل الحروف وبناء المسارات بـ `Path`، ثم نفكّك بنية بتّات `UTF-8` و`is_char_boundary` و`from_utf8` و`floor_char_boundary` في مقاطع ذرية صغيرة، ثم نقارن `OsStr`/`CString` و`Cow<'a, str>` وتمثيل `WTF-8`، ونختم بحماية المسارات ضد `Path::join` وتمرير أخطاء القراءة عبر `Result` و`?`.
+**خريطة الدرس:** نبدأ بالفرق بين البايتات والحروف وبناء المسارات بـ `Path`، ثم نفهم كيف يعمل ترميز `UTF-8` والاقتطاع الآمن، ثم ندرس `CStr`/`CString` و`Cow<'a, str>` للنسخ عند الكتابة فقط، ثم نُغلق فخ الأمان في `Path::join` ونربطه بقراءة الملفات عبر `Result` و`?`. ونختم بقسم متقدم اختياري حول أنظمة الملفات وتمثيل `WTF-8` وحدود `Path::components()`.
 
-## مثال عملي: عدّ البايتات مقابل الحروف في `UTF-8` وبناء المسارات بـ `Path`
+---
 
-### 1. طول النص بالبايتات (`len`) مقابل الحروف (`chars`) وفهارسها (`char_indices`)
+## مثال عملي: البايتات مقابل الحروف في `UTF-8` وبناء المسارات
 
-عندما تقيس طول نص عربي أو يحتوي على إيموجي في Rust، قد يفاجئك أن `s.len()` أكبر من عدد الحروف التي تراها بعينك. السبب أن `UTF-8` ترميز متغير الطول: الحرف الإنجليزي يأخذ بايتًا واحدًا، والحرف العربي يأخذ بايتين، والإيموجي يأخذ 4 بايتات؛ لذا تُعيد **`s.len()`** عدد البايتات، بينما تعطيك **`s.char_indices()`** كل حرف مع فهرسه البايتي الآمن:
+### 1. طول النص بالبايتات (`len`) مقابل الحروف (`chars` و`char_indices`)
+
+**المشكلة في جملة:** عندما تقيس طول نص عربي أو يحتوي على إيموجي، قد يُفاجئك أن `s.len()` أكبر من عدد الحروف المرئية، وأن قطع النص عند فهرس عشوائي قد يُطلق `panic!`.
+
+**تشبيه حسي واضح:** تخيّل قطارًا عرباته مختلفة الطول: الحرف الإنجليزي عربة طولها **1 بايت**، والعربي **2 بايت**، والإيموجي **4 بايتات**. الدالة `.len()` تقيس طول القطار كله بالبايتات، بينما `.char_indices()` تعطيك بداية كل عربة سليمة مع حرفها.
+
+**كود قصير:**
 
 ```rust
 let s = "ع🦀";
@@ -21,9 +27,32 @@ for (byte_idx, ch) in s.char_indices() {
 }
 ```
 
+**ما يحدث خطوة خطوة:**
+1. `'ع'` يشغل بايتين (`0..2`) و`'🦀'` يشغل 4 بايتات (`2..6`)، فالمجموع 6 بايتات وحرفان.
+2. تُعيد `char_indices()` الفهرس البايتي لبداية كل حرف فقط (`0` ثم `2`).
+
+### خطأ قريب (Near-Miss): فهرسة `&str` برقم صحيح (`E0277`)
+
+بسبب تغيّر طول الحرف في `UTF-8` من بايت واحد إلى أربعة، ترفض Rust فهرسة `&str` برقم صحيح كما في C أو Python:
+
+```rust
+// ❌ محاولة فهرسة &str برقم صحيح كما في C/Python
+let word = "مرحبا";
+let first = word[0]; // خطأ ترجمة E0277: نوع `str` لا يقبل الفهرسة بـ `{integer}`
+println!("{first}");
+```
+
+**لماذا يفشل؟** لأن `word[0]` غامض في UTF-8: هل تريد البايت الأول (نصف حرف غير صالح) أم الحرف الأول؟ استخدم `.as_bytes()[0]` للبايت أو `.chars().next()` للحرف.
+
+---
+
 ### 2. المسار المستعار (`&Path`) مقابل المملوك (`PathBuf`)
 
-ماذا لو انتقلنا من النصوص العادية إلى **مسارات الملفات** على نظام التشغيل؟ لا تفترض أن كل مسار ملف هو `UTF-8` صالح (فأنظمة التشغيل تسمح ببايتات خام)، كما أن الفاصل يختلف بين Linux (`/`) و Windows (`\`). لذلك يوفّر Rust الزوج **`&Path` / `PathBuf`** كنظير لـ `&str` / `String`: تبني `base.join(...)` المسار بالفاصل الصحيح، وتمنحك `.display()` عرضًا آمنًا للطباعة بـ `{}`، وتُعيد `.extension()` الامتداد كـ `Option<&OsStr>`:
+**المشكلة في جملة:** بناء المسارات بدمج النصوص `"dir/" + file` يخطئ بين فواصل Linux (`/`) وWindows (`\`) ويفشل مع أسماء الملفات التي ليست `UTF-8` صالحًا.
+
+**تشبيه حسي واضح:** `&Path` و`PathBuf` نظيران لـ `&str` و`String` لكنهما مخصّصان لعناوين الملفات: يختاران الفاصل الصحيح لنظامك، ويعرضان المسار بأمان عبر `.display()` دون افتراض `UTF-8`.
+
+**كود قصير:**
 
 ```rust
 use std::path::{Path, PathBuf};
@@ -37,200 +66,97 @@ println!("path={} | ext={:?}", path.display(), path.extension());
 // path=/etc/app/config/settings.toml | ext=Some("toml")
 ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` (قصّ آمن على حدود `UTF-8` للعربية والإيموجي) و `safe_join` (ضمّ مسار عبر `Path::components()` وإرجاع `Option<PathBuf>` لرفض `RootDir`/`Prefix`/`ParentDir` مع حفظ `OsStr` الخام دون افتراض `UTF-8`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
+**ما يحدث خطوة خطوة:**
+1. تنضم المقاطع عبر `.join(...)` بالفاصل القياسي لنظام التشغيل.
+2. تُعيد `.extension()` الامتداد كـ `Option<&OsStr>`، وتعرض `.display()` المسار بأمان مع `{}`.
 
-### خطأ قريب (Near-Miss): فهرسة `&str` برقم صحيح (`E0277`)
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `safe_utf8_prefix` و`safe_join` في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
-المبرمج المعتاد على C أو Python يتوقع أن يُعيد `word[0]` الحرف الأول من النص بزمن ثابت `O(1)`، لكن ترميز **UTF-8** يجعل كل حرف يمتد من بايت واحد إلى أربعة بايتات. لذلك ترفض Rust فهرسة `&str` برقم صحيح كما في المثال التالي:
+---
 
-```rust
-// ❌ محاولة فهرسة &str برقم صحيح كما في C/Python
-let word = "مرحبا";
-let first = word[0]; // خطأ ترجمة E0277: نوع `str` لا يقبل الفهرسة بـ `{integer}`
-println!("{first}");
-```
+## 2. كيف يعمل `UTF-8` ولماذا الاقتطاع الآمن بزمن `O(1)`؟
 
-**لماذا يفشل؟** الفهرسة بـ `word[0]` غامضة في UTF-8: هل تقصد البايت الأول (`0xD9` غير صالح كحرف مستقل)، أم الحرف الأول الذي يتطلب مسحًا خطيًا `O(n)` عند الفهارس العامة؟ تمنعها Rust وقت الترجمة وتُجبرك على التصريح بنيّتك عبر `.as_bytes()[0]` للبايت أو `.chars().next()` للحرف.
+**المشكلة في جملة:** كيف تتأكد Rust من أن فهرسًا بايتيًا يقع على بداية حرف سليم دون مسح السلسلة من أولها، وكيف تقتطع نصًا دون `panic!`؟
 
-## بنية بتّات `UTF-8` ولماذا تعمل `is_char_boundary` بزمن `O(1)`؟
+**تشبيه حسي واضح:** في `UTF-8`، كل بايت يحمل «إشارة مرور» في بتّاته العليا: كل بايت تكملة داخل حرف متعدد البايتات يبدأ حتمًا بـ **`10xxxxxx`** (`(b & 0xC0) == 0x80`)، ولا يبدأ أي حرف جديد بـ `10` أبدًا! لذلك يكفي فحص بايت واحد لمعرفة هل أنت في منتصف حرف أم على حدّ سليم (`is_char_boundary`)، أو التراجع 3 بايتات على الأكثر (`floor_char_boundary`).
 
-صُمّم ترميز **UTF-8** ليكون **ذاتي المزامنة (Self-Synchronizing)**؛ أي أن البتّات العليا لكل بايت تخبرك فورًا هل هذا البايت بداية حرف جديد أم بايت تكملة (**Continuation Byte**) داخل حرف متعدد البايتات:
+| طول الحرف | نطاق Unicode | نمط البتّات (البادئة) | مثال |
+| --- | --- | --- | --- |
+| **1 بايت** | `U+0000..=U+007F` (ASCII) | `0xxxxxxx` | `'A'` (`0x41`) |
+| **2 بايت** | `U+0080..=U+07FF` (العربية) | `110xxxxx 10xxxxxx` | `'ع'` (`0xD8 0xB9`) |
+| **3 بايتات** | `U+0800..=U+FFFF` | `1110xxxx 10xxxxxx 10xxxxxx` | `'€'` (`0xE2 0x82 0xAC`) |
+| **4 بايتات** | `U+10000..=U+10FFFF` (الإيموجي) | `11110xxx 10xxxxxx 10xxxxxx 10xxxxxx` | `'🦀'` (`0xF0 0x9F 0xA6 0x80`) |
 
-| طول الحرف | نطاق Unicode | نمط البتّات (البادئة) | بتّات القيمة | مثال |
-| --- | --- | --- | --- | --- |
-| **1 بايت** | `U+0000..=U+007F` (ASCII) | `0xxxxxxx` | 7 بتّات | `'A'` (`0x41`) |
-| **2 بايت** | `U+0080..=U+07FF` (العربية واللاتينية الموسّعة) | `110xxxxx 10xxxxxx` | 11 بتًّا | `'ع'` (`0xD8 0xB9`) |
-| **3 بايتات** | `U+0800..=U+FFFF` (معظم لغات العالم والرموز) | `1110xxxx 10xxxxxx 10xxxxxx` | 16 بتًّا | `'€'` (`0xE2 0x82 0xAC`) |
-| **4 بايتات** | `U+10000..=U+10FFFF` (الإيموجي والرموز التكميلية) | `11110xxx 10xxxxxx 10xxxxxx 10xxxxxx` | 21 بتًّا | `'🦀'` (`0xF0 0x9F 0xA6 0x80`) |
-
-### 1. فحص حدود الحرف بزمن `O(1)` عبر `is_char_boundary`
-
-لاحظ أن **كل بايت تكملة يبدأ حتمًا بالبادئة `10xxxxxx`** (`(byte & 0xC0) == 0x80`)، بينما **لا يبدأ أي بايت أول لحرف بـ `10` أبدًا**. لذلك تفحص `is_char_boundary(i)` بايتًا واحدًا فقط عند الفهرس `i` (أو `i == s.len()`) دون مسح السلسلة من بدايتها (نستخدم البادئة `0b` للثنائي و `0x` للست عشري):
+**كود قصير (فحص الحدود والاقتطاع الآمن ورفض البايتات الفاسدة):**
 
 ```rust
 let text = "Aع€🦀"; // 1 + 2 + 3 + 4 = 10 بايتات
 let bytes = text.as_bytes();
-assert_eq!(bytes[0] >> 7, 0);        // 'A': 0xxxxxxx
-assert_eq!(bytes[1] >> 5, 0b110);    // 'ع': 110xxxxx (بداية حرف)
-assert_eq!(bytes[2] & 0xC0, 0x80);   // 'ع': 10xxxxxx (بايت تكملة)
-assert!(!text.is_char_boundary(2));  // O(1): فحص بايت واحد فقط
-```
+assert_eq!((bytes[0] >> 7, bytes[1] >> 5, bytes[2] & 0xC0), (0, 0b110, 0x80));
+assert!(!text.is_char_boundary(2));
 
-### 2. رفض تسلسلات `UTF-8` غير القانونية عبر `std::str::from_utf8`
-
-تحرّم مواصفة UTF-8 (RFC 3629) ثلاث فئات خطرة ترفضها `std::str::from_utf8` حتمًا (وإهمالها تاريخيًا فتح ثغرات تجاوز مرشّحات المسارات وXSS):
-1. **الترميزات المفرطة الطول (Overlong Encodings):** مثل تمثيل `'/'` (`0x2F`) ببايتين `0xC0 0xAF`.
-2. **البدائل غير المقترنة (Unpaired Surrogates):** النطاق `U+D800..=U+DFFF` المحجوز لـ UTF-16.
-3. **نقاط الترميز خارج النطاق (`> U+10FFFF`):** أي قيمة تتجاوز الحد الأقصى لـ Unicode:
-
-```rust
-let invalid: [&[u8]; 3] = [
-    &[0xC0, 0xAF],             // Overlong '/'
-    &[0xED, 0xA0, 0x80],       // Surrogate U+D800
-    &[0xF4, 0x90, 0x80, 0x80], // U+110000 (> U+10FFFF)
-];
-for sample in invalid {
-    assert!(std::str::from_utf8(sample).is_err());
-}
-```
-
-### 3. الاقتطاع الآمن بـ `floor_char_boundary`
-
-تُعيد الدالة القياسية `s.floor_char_boundary(index)` أقرب حدّ حرف صالح يقلّ عن أو يساوي `index` بزمن `O(1)` (بتراجع 3 بايتات على الأكثر)، فيبقى القطع `&text[..cut]` آمنًا تمامًا بلا `panic!`:
-
-```rust
-let text = "Aع€🦀";
 let cut = text.floor_char_boundary(5);
-assert_eq!(cut, 3); // 'A' (1) + 'ع' (2) = 3؛ يتوقف قبل منتصف '€'
+assert_eq!((cut, &text[..cut]), (3, "Aع"));
+
+// رفض Overlong '/' وSurrogate وخارج النطاق
+for bad in [&[0xC0u8, 0xAF][..], &[0xED, 0xA0, 0x80], &[0xF4, 0x90, 0x80, 0x80]] {
+    assert!(std::str::from_utf8(bad).is_err());
+}
 println!("cut={cut} | prefix='{}'", &text[..cut]);
 // cut=3 | prefix='Aع'
 ```
 
-## مقارنة: وحدات النص وأنواع سلاسل النظام
+**ما يحدث خطوة خطوة:**
+1. نتحقّق أن البايت `2` بايت تكملة (`10xxxxxx`) فتعطي `is_char_boundary(2)` القيمة `false` بزمن `O(1)`.
+2. تتراجع `floor_char_boundary(5)` إلى الفهرس `3` قبل منتصف `'€'` فيكون القطع `&text[..3]` آمنًا دائمًا.
+3. ترفض `std::str::from_utf8` الترميزات المفرطة الطول والبدائل غير المقترنة ونقاط الترميز فوق `U+10FFFF`.
 
-| النوع / العرض | ماذا يمثّل؟ | التكلفة | متى تستخدمه؟ |
-| --- | --- | --- | --- |
-| **`.bytes()` / `&[u8]`** | بايتات خام (`u8`) | `O(1)` للفهرسة | البروتوكولات الثنائية وفحص ASCII (`is_ascii()`) |
-| **`.chars()`** | قيم Unicode القياسية (`char` = 4 بايتات) | `O(n)` للوصول بالترتيب | معالجة الأحرف الفردية غير المركّبة |
-| **Grapheme Clusters** (حزمة `unicode-segmentation`) | ما يراه الإنسان حرفًا واحدًا (مثل حرف + تشكيل أو علم `🇸🇦`) | `O(n)` | عدّ الأحرف الظاهرة للمستخدم أو اقتطاع النصوص في الواجهات |
-| **`OsString` / `&OsStr`** | سلسلة بترميز نظام التشغيل الخام | بدون نسخ عند الاستعارة | وسيطات `std::env::args_os()` ومتغيرات البيئة |
-| **`CString` / `&CStr`** | سلسلة C منتهية ببايت صفري (`\0` / `0x00`) وخالية من أي `0x00` داخلي | تحقق `O(n)` عند الإنشاء؛ استعارة بلا نسخ | حدود **C/POSIX FFI** (نداءات `libc` والمكتبات المكتوبة بـ C) |
-| **`PathBuf` / `&Path`** | غلاف دلالي فوق `OsString`/`OsStr` للمسارات | Zero-cost wrapper | كل عمليات الملفات (`join`, `parent`, `extension`) |
+---
 
-### `CString` و `&CStr` (سلاسل حدود C)
+## 3. سلاسل C (`CStr`/`CString`) والنسخ عند الكتابة (`Cow<'a, str>`)
 
-على عكس `String`/`&str` (UTF-8 بطول صريح تسمح بوجود `0x00` داخليًا)، يمثّل **`CString`** و **`&CStr`** سلاسل C المنتهية بـ `0x00` مع حظر أي `0x00` داخلي. ويدعم Rust النصوص الحرفية **`c"..."`** من نوع `&'static CStr` بلا تخصيص Heap (وتُكتب شرائح البايتات الحرفية بالبادئة `b"..."`).
+**المشكلة في جملة:** أحيانًا نحتاج تمرير نص إلى مكتبة C تتوقع بايتًا صفريًا `\0` في النهاية، وأحيانًا نعالج ملايين السطور التي لا يحتاج أغلبها أي تعديل ولا نريد تخصيص `String` لكل سطر.
 
-في المثال التالي نستخدم **`.expect("رسالة")`** لفكّ `Ok(v)` — وهي تشبه `.unwrap()` لكنها ترفق رسالة توضح الثابت المضمون (وهو آمن هنا لأن النص الحرفي ثابت وخالٍ من `\0`):
+**تشبيه حسي واضح:**
+- **`CString` / `&CStr`:** مثل رسالة مختومة بعلامة نهاية `\0` (وتمنع وجود `\0` في المنتصف)، وتدعم النصوص الحرفية `c"..."` بلا تخصيص.
+- **`Cow<'a, str>` (*Copy-on-Write*):** مثل استعارة مستند أصلي (`Cow::Borrowed`) ما دمت لا تعدّل عليه، وتصوير نسخة جديدة (`Cow::Owned`) **فقط** لحظة الحاجة لتعديله.
+
+**كود قصير (`CStr`/`CString` و`Cow<'a, str>`):**
 
 ```rust
+use std::borrow::Cow;
 use std::ffi::{CStr, CString};
 
 let literal: &CStr = c"hello-ffi";
 assert_eq!(literal.to_bytes_with_nul(), b"hello-ffi\0");
-
-let owned = CString::new("path/to/sock").expect("بلا بايت صفري داخلي");
-assert_eq!(owned.as_c_str().to_str(), Ok("path/to/sock"));
 assert!(CString::new("bad\0nul").is_err());
-println!("cstr={owned:?}");
-// cstr="path/to/sock"
-```
-
-## النسخ عند الكتابة فقط: `Cow<'a, str>` (`Copy-on-Write`)
-
-عند معالجة السجلات أو تطبيع النصوص (مثل تنظيف المسافات أو إخفاء الأسرار)، غالبية المدخلات لا تحتاج أي تعديل. بدل تخصيص `String` جديد لكل سطر، تمنحك **`std::borrow::Cow<'a, str>`** مسارين في نوع واحد:
-- **`Cow::Borrowed(&'a str)`:** المسار السريع صفري النسخ عندما يكون النص صالحًا كما هو.
-- **`Cow::Owned(String)`:** يخصّص `String` جديدًا على Heap **فقط** عند الحاجة الفعلية للتعديل:
-
-```rust
-use std::borrow::Cow;
 
 fn normalize_tabs<'a>(line: &'a str) -> Cow<'a, str> {
-    if line.contains('\t') {
-        Cow::Owned(line.replace('\t', "  "))
-    } else {
-        Cow::Borrowed(line)
-    }
+    if line.contains('\t') { Cow::Owned(line.replace('\t', "  ")) } else { Cow::Borrowed(line) }
 }
-
-let clean = normalize_tabs("status=ok");
-let fixed = normalize_tabs("key\tval");
-assert!(matches!(clean, Cow::Borrowed(_)));
-assert!(matches!(fixed, Cow::Owned(_)));
+let (clean, fixed) = (normalize_tabs("status=ok"), normalize_tabs("key\tval"));
+assert!(matches!(clean, Cow::Borrowed(_)) && matches!(fixed, Cow::Owned(_)));
 println!("clean={clean} | fixed={fixed}");
 // clean=status=ok | fixed=key  val
 ```
 
-## أنظمة الملفات عبر الأنظمة وتمثيل `WTF-8` على Windows
+**ما يحدث خطوة خطوة:**
+1. يُنشئ الحرفي `c"hello-ffi"` مرجعًا `&'static CStr` منتهيًا بـ `\0`، بينما يرفض `CString::new` أي `\0` داخلي.
+2. تُعيد `normalize_tabs` شريحةً مستعارةً بصفر تخصيص للسطر النظيف، وتخصّص `String` فقط عند وجود `\t`.
 
-- **Linux / POSIX (`ext4`, `xfs`):** المسار تسلسل بايتات خام (عدا `0x00` و `/`) دون إلزام بـ UTF-8، الفاصل **`/`**، و**حساس لحالة الأحرف** (`App` ≠ `app`).
-- **macOS (`HFS+` مقابل `APFS`):** يفرض UTF-8 صالحًا لأسماء الملفات بفاصل **`/`**؛ نظام **`HFS+`** القديم يطبّع الأسماء قسرًا إلى `NFD`، بينما **`APFS`** الحديث يحفظ البايتات كما كُتبت مع مطابقة غير حساسة للتطبيع عند البحث.
-- **Windows (`NTFS`) وتمثيل `WTF-8`:** واجهات Windows تقبل سلاسل **UTF-16** قد تحوي بدائل غير مقترنة (**Unpaired Surrogates**، أي **WTF-16**). تخزّن Rust النوع `OsString`/`&OsStr` على Windows بترميز **`WTF-8`** الداخلي ليظل التحويل إلى `&str` صفري النسخ عند صلاحية UTF-8 دون فقدان أي بايت؛ لكنه تمثيل داخلي فقط لا يُرسل عبر الشبكة أو JSON.
-- **الخلاصة:** لا تبنِ مسارات بـ `format!("{dir}/{file}")`؛ استخدم `Path` — مع الانتباه لفخّ المسار المطلق أدناه!
+---
 
-## فخّ الأمان في `Path::join` وبناء مسارات آمنة عبر `Path::components()`
+## 4. فخ الأمان في `Path::join` وبناء مسارات آمنة عبر `Path::components()`
 
-### 1. الفخّ: استبدال المسار الأساسي صامتًا
+**المشكلة في جملة:** إذا مرّرتَ مسارًا قادمًا من مستخدم مثل `"/etc/passwd"` أو `"../secret"` إلى `root.join(user_path)`، قد يتسرّب الخادم إلى ملفات خارج المجلد المسموح (**Path Traversal**).
 
-وفق مواصفة `std::path::Path::join`، **إذا كان المسار الأيمن مطلقًا** (يبدأ بـ `/` على Unix أو بادئة قرص مثل `C:\` على Windows)، فإن `join` **تتخلّص بالكامل من المسار الأساسي (`root`) وتستبدله بالمسار الأيمن صامتًا**!
+**تشبيه حسي واضح:** `Path::join` تفعل شيئًا مفاجئًا: إذا كان المسار الأيمن مطلقًا (يبدأ بـ `/`)، **ترمي المجلد الأساسي `root` في سلة المهملات** وتستبدله بالمسار الأيمن صامتًا! الحل هو تفتيش كل قطعة في المسار عبر `components()` وقبول المقاطع العادية (`Component::Normal`) فقط.
 
-```rust
-use std::path::Path;
-
-let root = Path::new("/srv/static");
-let trapped = root.join(Path::new("/etc/passwd"));
-assert_eq!(trapped, Path::new("/etc/passwd")); // ⚠️ استُبدل root بالكامل!
-println!("trapped={}", trapped.display());
-// trapped=/etc/passwd
-```
-
-### 2. الحل الآمن: تفكيك المقاطع بـ `Path::components()`
-
-لإغلاق ثغرة اجتياز المسار (**Path Traversal**)، نفحص كل مقطع في `requested.components()` ولا نقبل إلا `Component::Normal(seg)` ونتجاهل `.` (`CurDir`)، ونرفض فورًا `RootDir` و `Prefix` و `ParentDir` (`..`):
+**كود قصير (توضيح الفخ + دالة الفحص الآمن `safe_path`):**
 
 ```rust
-use std::path::{Component, Path, PathBuf};
-
-fn resolve_static_asset(
-    root: &Path,
-    requested: &Path,
-    allowed_ext: &str,
-) -> Result<PathBuf, &'static str> {
-    let mut resolved = root.to_path_buf();
-    for comp in requested.components() {
-        match comp {
-            Component::Normal(seg) => resolved.push(seg),
-            Component::CurDir => {}
-            Component::RootDir | Component::Prefix(_) => return Err("مسار مطلق مرفوض"),
-            Component::ParentDir => return Err("محاولة صعود خارج الجذر مرفوضة"),
-        }
-    }
-    match resolved.extension() {
-        Some(os_ext) if os_ext.to_str() == Some(allowed_ext) => Ok(resolved),
-        _ => Err("امتداد غير مسموح"),
-    }
-}
-
-let root = Path::new("/srv/static");
-assert_eq!(resolve_static_asset(root, Path::new("/etc/passwd"), "png"), Err("مسار مطلق مرفوض"));
-assert_eq!(
-    resolve_static_asset(root, Path::new("../a.png"), "png"),
-    Err("محاولة صعود خارج الجذر مرفوضة"),
-);
-assert_eq!(
-    resolve_static_asset(root, Path::new("icons/logo.png"), "png"),
-    Ok(PathBuf::from("/srv/static/icons/logo.png")),
-);
-```
-
-### 3. دمج التحقق من المسار مع قراءة الملف عبر `Result<String, std::io::Error>` و `?`
-
-تُعيد `std::fs::read_to_string` النوع `Result<String, std::io::Error>`، ولكي يعمل عامل `?` مباشرةً في `load_safe` بلا `.unwrap()` أو `match` يدوي نُوحّد خطأ فحص المسار تحت `std::io::Error` نفسه. نُنشئ خطأ المسار المرفوض عبر `std::io::Error::new(ErrorKind::InvalidInput, "مسار غير آمن")` داخل `safe_path`، ثم نُمرّر الخطأين بـ `?` ونفحص نوع الخطأ بـ `e.kind()` لأن `std::io::Error` لا يدعم `==`:
-
-```rust
-use std::io::{Error, ErrorKind};
-use std::path::{Component, Path, PathBuf};
-
+use std::{io::{Error, ErrorKind}, path::{Component, Path, PathBuf}};
+assert_eq!(Path::new("/srv").join("/etc/passwd"), Path::new("/etc/passwd"));
 fn safe_path(base: &Path, untrusted: &Path) -> Result<PathBuf, Error> {
     let mut full = PathBuf::from(base);
     for comp in untrusted.components() {
@@ -242,34 +168,61 @@ fn safe_path(base: &Path, untrusted: &Path) -> Result<PathBuf, Error> {
     }
     Ok(full)
 }
-
-fn load_safe(base: &Path, untrusted: &Path) -> Result<String, Error> {
-    let full = safe_path(base, untrusted)?;
-    let content = std::fs::read_to_string(&full)?;
-    Ok(content)
-}
-
-let bad = load_safe(Path::new("/tmp"), Path::new("../etc/passwd"));
-assert!(matches!(bad, Err(e) if e.kind() == ErrorKind::InvalidInput));
-assert!(load_safe(Path::new("/tmp"), Path::new("no_such_file_999.log")).is_err());
+assert!(safe_path(Path::new("/srv"), Path::new("app.txt")).is_ok());
 ```
 
-> **امتداد للمستوى 2 و 3:** لتصميم تعدادات أخطاء مهيكَلة (`enum`) وتطبيق سمات `Display` و `std::error::Error` و `From` للتحويل التلقائي بعامل `?` ووسائط `impl Into<String>`، راجع [2.1 الهياكل، التعدادات، والأنواع الجبرية](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) و [3.2 هندسة معالجة الأخطاء](../level-03-tooling-errors-testing-macros/02-error-engineering.md).
+**ما يحدث خطوة خطوة:**
+1. يُظهر السطر الأول فخ `join`: استُبدل `/srv/static` بـ `/etc/passwd` صامتًا!
+2. تفحص `safe_path` كل مقطع: تقبل `Normal` وتتجاهل `.` (`CurDir`) وترفض `RootDir` و`Prefix` و`ParentDir` (`..`).
+
+**كود قصير (دمج الفحص مع قراءة الملف عبر `Result` و`?`):**
+
+```rust
+use std::io::{Error, ErrorKind};
+use std::path::{Component, Path, PathBuf};
+fn load_safe(base: &Path, untrusted: &Path) -> Result<String, Error> {
+    let mut full = PathBuf::from(base);
+    for comp in untrusted.components() {
+        match comp {
+            Component::Normal(seg) => full.push(seg),
+            Component::CurDir => {}
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "مسار غير آمن")),
+        }
+    }
+    std::fs::read_to_string(&full)
+}
+let bad = load_safe(Path::new("/tmp"), Path::new("../etc/passwd"));
+assert!(matches!(bad, Err(e) if e.kind() == ErrorKind::InvalidInput));
+```
+
+**ما يحدث خطوة خطوة:**
+1. توحيد نوع الخطأ تحت `std::io::Error` يتيح تمرير أخطاء الفحص وقراءة الملف بسلاسة دون `.unwrap()`.
+2. نفحص نوع الخطأ بـ `e.kind()` لأن `std::io::Error` لا يطبّق `==`. (لتصميم تعدادات أخطاء مخصّصة راجع [2.1](../level-02-domain-and-abstractions/01-structs-enums-and-adts.md) و[3.2](../level-03-tooling-errors-testing-macros/02-error-engineering.md)).
+
+---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا ينهار `&s[0..1]` على النص العربي؟** لأن الفهرسة تعمل **بالبايتات** وتستدعي `panic!` إذا وقع الحد عند بايت تكملة `10xxxxxx`. استخدم `s.get(0..1)` أو `s.floor_char_boundary(i)`.
-- **متى لا تكفي `.chars()`؟** الحرف العربي المشكَّل مثل `"مَ"` يتكون من قيمتَي `char` (`'م'` + الفتحة `'َ'`)، وإيموجي الأعلام يتكون من قيمتين أيضًا؛ لعدم فصل التشكيل نحتاج **Grapheme Clusters**.
-- **متى لا يكفي `resolve_static_asset` وحده؟**
-  - **ثغرات Windows الخاصة:** لا يمنع `Path::components()` أسماء الأجهزة المحجوزة (`CON`, `NUL`, `AUX`, `PRN`, `COM1`–`COM9`, `LPT1`–`LPT9`) ولا تيارات NTFS البديلة (`report.txt:hidden`) ولا النقاط والمسافات الختامية (`secret.env.`).
-  - **ثغرة السباق `TOCTOU` والروابط الرمزية (`Symlinks`):** حتى مع `canonicalize()` ثم `Path::starts_with` (التي تقارن بمقاطع كاملة، لذا `/var/app_evil` لا يطابق `/var/app`)، تبقى نافذة سباق بين التحقق والفتح؛ والحل الإنتاجي هو **`openat2` مع `RESOLVE_BENEATH`** على Linux أو مكتبة **`cap-std`**.
+- **لماذا ينهار `&s[0..1]` على النص العربي؟** لأن الفهرسة تعمل بالبايتات وتُطلق `panic!` إذا وقع الحد عند بايت تكملة `10xxxxxx`؛ استخدم `s.get(...)` أو `s.floor_char_boundary(i)`.
+- **متى لا تكفي `.chars()`؟** الحرف العربي المشكَّل `"مَ"` يتكون من قيمتَي `char` (`'م'` + `'َ'`)؛ لعدم فصل التشكيل أو أعلام الإيموجي نستخدم **Grapheme Clusters** (حزمة `unicode-segmentation`).
+
+---
+
+## قسم متقدم يمكن تخطيه: أنظمة الملفات، `WTF-8`، وحدود `Path::components()`
+
+> يمكنك تخطي هذا القسم في المرور الأول والعودة إليه عند بناء خدمات ملفات عابرة للمنصات.
+
+- **اختلاف أنظمة الملفات:** Linux/POSIX (`ext4`/`xfs`) يقبل بايتات خامًا عدا `0x00` و`/` وهو حساس لحالة الأحرف؛ macOS (`APFS`) يفرض UTF-8؛ وWindows (`NTFS`) يقبل UTF-16 قد يحوي بدائل غير مقترنة (**WTF-16**)، لذا تخزّن Rust النوع `OsStr` على Windows بترميز **`WTF-8`** الداخلي (لا يُرسل عبر الشبكة أو JSON).
+- **متى لا يكفي `Path::components()` وحده؟** لا يمنع أسماء الأجهزة المحجوزة على Windows (`CON`, `NUL`, `AUX`) ولا تيارات NTFS البديلة (`file:hidden`)، ولا يغلق سباق الروابط الرمزية (**TOCTOU** مع Symlinks)؛ والحل الإنتاجي على Linux هو **`openat2` مع `RESOLVE_BENEATH`** أو مكتبة **`cap-std`**.
+
+---
 
 ## خطأ شائع
 
-- **الخطأ 1:** تحويل المسار إلى `&str` عبر `path.to_str().unwrap()` لتمريره أو طباعته.
-  - **التصحيح:** قد يحتوي اسم الملف على بايتات غير صالحة كـ UTF-8 فتنهار `.unwrap()` بـ `panic!`. استخدم `path.display()` للطباعة، و`&Path`/`&OsStr` للتمرير، و`to_string_lossy()` لنص عرض آمن.
-- **الخطأ 2:** تمرير اسم ملف قادم من مستخدم مباشرةً إلى `base_dir.join(user_path)` مع افتراض أنه سيبقى داخل `base_dir`.
-  - **التصحيح:** إذا أرسل المهاجم `"/etc/passwd"` فإن `join` تستبدل `base_dir` بالكامل! افحص دائمًا `Path::components()` لقبول `Component::Normal` فقط.
+- **الخطأ 1:** تحويل المسار عبر `path.to_str().unwrap()` للطباعة أو التمرير.
+  - **التصحيح:** استخدم `path.display()` للطباعة و`&Path`/`&OsStr` للتمرير لأن أسماء الملفات قد لا تكون `UTF-8`.
+- **الخطأ 2:** تمرير مسار من مستخدم مباشرةً إلى `base_dir.join(user_path)`.
+  - **التصحيح:** أي مسار مطلق يستبدل `base_dir` بالكامل؛ افحص دائمًا `Path::components()`.
 
 ## توقّع النتيجة
 
@@ -284,10 +237,7 @@ println!("slice={:?}", s.get(0..1));
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع:
-`bytes=4 | chars=2`
-`slice=None`
-لأن `'م'` يأخذ بايتين والفتحة `'َ'` تأخذ بايتين (المجموع 4 بايتات وقيمتا `char`)، والحد `1` يقع على بايت تكملة (`10xxxxxx`) في منتصف حرف `'م'`، لذا أعادت `s.get(0..1)` القيمة **`None`** بأمان بدل `panic!`.
+سيطبع `bytes=4 | chars=2` ثم `slice=None`؛ لأن `'م'` بايتان والفتحة `'َ'` بايتان، والحد `1` يقع على بايت تكملة في منتصف `'م'` فتُعيد `s.get(0..1)` القيمة `None` بأمان.
 
 </details>
 
@@ -299,54 +249,44 @@ println!("slice={:?}", s.get(0..1));
 <details>
 <summary>تحقق من إجاباتك</summary>
 
-1. لأن أي مسار مطلق على اليمين يستبدل المسار الأساسي بالكامل صامتًا فيُرجع `/etc/passwd` بدل رفضه.
-2. عندما تمرّ أغلب المدخلات دون تعديل؛ فتُعيد `Cow::Borrowed` بصفر تخصيص، وتخصّص `Cow::Owned` فقط عند الحاجة للتعديل.
+1. لأن أي مسار مطلق على اليمين يستبدل المسار الأساسي بالكامل صامتًا.
+2. عندما تمرّ أغلب المدخلات دون تعديل؛ فتُعيد `Cow::Borrowed` بصفر تخصيص، وتخصّص `Cow::Owned` فقط عند التعديل.
 
 </details>
 
 ## تحدي
 
-اكتب دالة `split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str)` تقسّم `s` إلى زوج `(head, tail)` عند أقرب حدّ حرف `UTF-8` صالح يساوي أو يتجاوز `min_bytes` **دون أي `panic!`** (باستخدام `is_char_boundary` ثم `s.split_at(cut)`).
-
-- أعد `("", s)` عند `min_bytes == 0`، وأعد `(s, "")` عند `min_bytes >= s.len()`.
-- اختبرها على نص عربي (`"سلام"`) وإيموجي بـ 4 بايتات (`"ع🦀!"`) ونص فارغ، وتحقّق من تطابقها مع `ceil_char_boundary`.
+اكتب دالة `split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str)` تقسّم `s` عند أقرب حدّ حرف `UTF-8` صالح يساوي أو يتجاوز `min_bytes` دون أي `panic!`، واختبرها على `"سلام"` و`"ع🦀!"` وقارنها بـ `ceil_char_boundary`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 fn split_at_ceil_boundary(s: &str, min_bytes: usize) -> (&str, &str) {
-    if min_bytes >= s.len() {
-        return (s, "");
-    }
+    if min_bytes >= s.len() { return (s, ""); }
     let mut cut = min_bytes;
-    while !s.is_char_boundary(cut) {
-        cut += 1;
-    }
+    while !s.is_char_boundary(cut) { cut += 1; }
     s.split_at(cut)
 }
 
 assert_eq!(split_at_ceil_boundary("سلام", 1), ("س", "لام"));
-assert_eq!(split_at_ceil_boundary("سلام", 4), ("سل", "ام"));
 assert_eq!(split_at_ceil_boundary("", 5), ("", ""));
-
 let emoji = "ع🦀!";
-let (head, tail) = split_at_ceil_boundary(emoji, 3);
-assert_eq!((head, tail), ("ع🦀", "!"));
-assert_eq!((head, tail), emoji.split_at(emoji.ceil_char_boundary(3)));
-println!("head='{head}' | tail='{tail}'");
+let pair = split_at_ceil_boundary(emoji, 3);
+assert_eq!(pair, emoji.split_at(emoji.ceil_char_boundary(3)));
+println!("head='{}' | tail='{}'", pair.0, pair.1);
 // head='ع🦀' | tail='!'
 ```
 
 </details>
 
-> **تطبيق عملي:** جرّب فحص `UTF-8` وحجب الأسرار بـ `Cow<'a, str>` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs))، و [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (`redact_secret_cow`).
+> **تطبيق عملي:** جرّب فحص `UTF-8` و`Cow<'a, str>` في [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`normalize.rs`](../examples/level-01-borrow-lab/src/normalize.rs) و[`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs))، و[`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 ---
 
-- فرّق دائمًا بين **البايتات (`len`)** و **قيم Unicode (`chars`)** و **الأحرف المرئية (Graphemes)**؛ فبايتات التكملة `10xxxxxx` هي ما يجعل `is_char_boundary` و `floor_char_boundary` تعمل بزمن `O(1)`.
-- على Windows تخزّن Rust النوع `OsStr`/`OsString` بترميز **`WTF-8`** الداخلي لحفظ البدائل غير المقترنة بلا فقدان، لذا تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
-- لا تثق أبدًا في `base.join(untrusted)` لأن أي مسار مطلق يستبدل `base` صامتًا؛ تحقّق دائمًا عبر `Path::components()`.
-- استخدم **`Cow<'a, str>`** لتجنب التخصيص غير الضروري على المدخلات النظيفة، و `Result<String, std::io::Error>` مع `?` لتمرير أخطاء المسار والقراءة بأمان بلا `.unwrap()`.
+- فرّق بين **البايتات (`len`)** و**قيم Unicode (`chars`)** و**الأحرف المرئية (Graphemes)**؛ بايتات التكملة `10xxxxxx` تجعل `is_char_boundary` و`floor_char_boundary` تعمل بزمن `O(1)`.
+- تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
+- لا تثق أبدًا في `base.join(untrusted)` لأن المسار المطلق يستبدل `base` صامتًا؛ افحص دائمًا عبر `Path::components()`.
+- استخدم `Cow<'a, str>` لتفادي التخصيص على المدخلات النظيفة، و`Result<String, std::io::Error>` مع `?` لقراءة الملفات بأمان.
 
 **المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، [توثيق `std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، [توثيق `std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، [توثيق `std::error::Error`](https://doc.rust-lang.org/std/error/trait.Error.html)، [مواصفة WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md) | **الدليل:** [دليل المستوى](./README.md)

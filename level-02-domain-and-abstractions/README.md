@@ -36,7 +36,7 @@
 | 2.3 | [الأنواع المرتبطة وكائنات السمات](./03-associated-types-and-trait-objects.md) | متى تختار `type Item`/`type Error` (`TryFrom`) مقابل `Trait<T>`، وكيف يعمل `&dyn Trait` و `vtable` وشروط `Dyn-Compatibility`. |
 | 2.4 | [المؤشرات الذكية والتعديل الداخلي](./04-smart-pointers-and-interior-mutability.md) | `Deref`، `Box` (بما فيها الأنواع العودية و `Box<dyn Trait>`)، `Rc`/`Weak` لمنع دورات التسريب، `Cell`/`RefCell`/`UnsafeCell`، وتجنّب النسخ بـ `Cow<'a, T>`. |
 | 2.5 | [المكررات والدوال المغلقة](./05-iterators-and-closures.md) | خطوط المعالجة الكسولة عبر `Iterator` بلا تخصيصات وسيطة، وفروق الالتقاط في `Fn`/`FnMut`/`FnOnce` و `Box<dyn Fn>`. |
-| 2.6 | [نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](./06-typestate-and-invariants.md) | قاعدة `Parse, don't validate`، تفكيك `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، ضمان `#[repr(transparent)]`، والانتقالات الأفينية. |
+| 2.6 | [نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](./06-typestate-and-invariants.md) | قاعدة `Parse, don't validate`، تفكيك `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، ضمان `#[repr(transparent)]`، والانتقالات الاستهلاكية لمرة واحدة (`Affine`). |
 | 2.6ب | [تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](./06b-typestate-hardening-and-type-level-programming.md) | إغلاق حدود الرؤية بـ `mod sealed`، `Typestate Builder`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس). |
 | 2.7 | [هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](./07-collections-complexity-and-hashing.md) | اختيار المجموعة المثلى (`Vec`/`HashMap`/`BTreeMap`/`BinaryHeap`)، استخدام `Entry API`، ومقاومة هجمات `HashDoS`. |
 
