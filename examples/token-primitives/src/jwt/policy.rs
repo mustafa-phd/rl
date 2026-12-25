@@ -1,6 +1,6 @@
 //! سياسات التحقق من ترويسات `JWT`، فحص `kid`، تطبيع `typ`، وقائمة سماح روابط `jku`/`x5u`.
 
-use super::{InlineLabel, JwtError, JwtHeader, JwtHeaderRef};
+use super::{InlineLabel, JwtError, JwtHeader, JwtHeaderRef, JwtValidationPolicy};
 use authority_primitives::{AuthorityHost, HttpsUrl, ValidatedAuthority};
 
 /// سياسة التحقق من خوارزمية التوقيع `alg` في ترويسة `JWT`.
@@ -19,17 +19,29 @@ pub enum KidValidationMode {
     SkipWhenPinned,
 }
 
-/// سياسة التحقق الموحّدة لترويسة `JWT`.
+/// سياسة التحقق الموحّدة لترويسة `JWT` (بحقول خاصة لمنع تجاوز الفشل المغلق أو تعطيل فحص `kid`).
+///
+/// محاولة بناء حقول `JwtHeaderPolicy` مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use token_primitives::{AlgorithmPolicy, JwtHeaderPolicy, KidValidationMode};
+///
+/// let _forged = JwtHeaderPolicy {
+///     algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
+///     expected_typ: None,
+///     allowed_jku_hosts: &[],
+///     kid_validation: KidValidationMode::SkipWhenPinned,
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JwtHeaderPolicy<'a> {
     /// سياسة تثبيت خوارزمية `alg` عبر قائمة سماح بفشل مغلق.
-    pub algorithm_policy: AlgorithmPolicy<'a>,
+    algorithm_policy: AlgorithmPolicy<'a>,
     /// قيمة `typ` المتوقّعة (تطبيع `application/` ومقارنة غير حساسة لحالة الأحرف وفق RFC 7515 / RFC 9068).
-    pub expected_typ: Option<&'a str>,
+    expected_typ: Option<&'a str>,
     /// قائمة السلطات المحقَّقة مسبقًا (`https://`) المسموح بها في `jku`/`x5u` (فارغة افتراضيًا لرفض أي رابط خارجي).
-    pub allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
+    allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
     /// وضع فحص محارف `kid` الآمنة داخل `validate_jwt_header`.
-    pub kid_validation: KidValidationMode,
+    kid_validation: KidValidationMode,
 }
 
 impl<'a> JwtHeaderPolicy<'a> {
@@ -52,6 +64,59 @@ impl<'a> JwtHeaderPolicy<'a> {
             allowed_jku_hosts: &[],
             kid_validation: KidValidationMode::EnforceSafeChars,
         }
+    }
+
+    /// يشتق سياسة ترويسة `JWT` من [`JwtValidationPolicy`] مع قصر [`KidValidationMode::SkipWhenPinned`]
+    /// حصرًا على الحالة التي تكون فيها `policy.pinned_kid().is_some()`.
+    pub const fn for_validation_policy(
+        allowed_algorithms: &'a [&'a str],
+        policy: &JwtValidationPolicy<'a>,
+    ) -> Self {
+        Self {
+            algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
+            expected_typ: policy.expected_typ(),
+            allowed_jku_hosts: policy.allowed_jku_hosts(),
+            kid_validation: if policy.pinned_kid().is_some() {
+                KidValidationMode::SkipWhenPinned
+            } else {
+                KidValidationMode::EnforceSafeChars
+            },
+        }
+    }
+
+    /// يضبط قائمة سلطات `jku`/`x5u` المحقَّقة مسبقًا على سياسة الترويسة.
+    pub const fn with_allowed_jku_hosts(
+        mut self,
+        allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
+    ) -> Self {
+        self.allowed_jku_hosts = allowed_jku_hosts;
+        self
+    }
+
+    /// يضبط قيمة `typ` المتوقّعة على سياسة الترويسة.
+    pub const fn with_expected_typ(mut self, expected_typ: Option<&'a str>) -> Self {
+        self.expected_typ = expected_typ;
+        self
+    }
+
+    /// يعيد سياسة الخوارزميات للقراءة فقط.
+    pub const fn algorithm_policy(&self) -> AlgorithmPolicy<'a> {
+        self.algorithm_policy
+    }
+
+    /// يعيد قيمة `typ` المتوقّعة للقراءة فقط.
+    pub const fn expected_typ(&self) -> Option<&'a str> {
+        self.expected_typ
+    }
+
+    /// يعيد قائمة سلطات `jku`/`x5u` المسموح بها للقراءة فقط.
+    pub const fn allowed_jku_hosts(&self) -> &'a [ValidatedAuthority<'a, HttpsUrl>] {
+        self.allowed_jku_hosts
+    }
+
+    /// يعيد وضع فحص `kid` للقراءة فقط.
+    pub const fn kid_validation(&self) -> KidValidationMode {
+        self.kid_validation
     }
 }
 

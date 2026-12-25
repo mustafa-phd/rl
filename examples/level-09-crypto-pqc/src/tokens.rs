@@ -106,10 +106,7 @@ pub fn verify_jws_hs256_with_typ(
     policy: &JwtValidationPolicy<'_>,
     expected_typ: Option<&str>,
 ) -> Result<JwtClaims, TokenError> {
-    let effective_policy = JwtValidationPolicy {
-        expected_typ,
-        ..*policy
-    };
+    let effective_policy = policy.with_expected_typ(expected_typ);
     Ok(token_primitives::verify_jwt_hs256(
         token,
         key,

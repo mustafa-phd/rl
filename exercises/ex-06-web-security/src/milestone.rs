@@ -225,15 +225,96 @@ pub struct ResourceTarget {
     pub owner_id: UserId,
 }
 
-/// سياسة البوابة الأمنية الثابتة المحدَّدة على الخادم.
-#[derive(Debug, Clone, Copy)]
+/// سياسة البوابة الأمنية الثابتة المحدَّدة على الخادم (بحقول خاصة ومُنشئ فشل مغلق
+/// يضبط [`ProxyTrust::UntrustedEdge`] افتراضيًا).
+///
+/// محاولة بناء حقول `GatewayPolicy` مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::milestone::GatewayPolicy;
+/// use ex_06_web_security::protocol_dos::ProxyTrust;
+/// use std::path::Path;
+///
+/// let _forged = GatewayPolicy {
+///     allowed_origins: &["https://app.example.com"],
+///     allowed_redirect_hosts: &["app.example.com"],
+///     upload_root: Path::new("/srv/uploads"),
+///     allowed_cache_query_params: &["lang"],
+///     sensitive_cache_prefixes: &["/account"],
+///     proxy_trust: ProxyTrust::TrustedReverseProxy,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatewayPolicy<'a> {
-    pub allowed_origins: &'a [&'a str],
-    pub allowed_redirect_hosts: &'a [&'a str],
-    pub upload_root: &'a Path,
-    pub allowed_cache_query_params: &'a [&'a str],
-    pub sensitive_cache_prefixes: &'a [&'a str],
-    pub proxy_trust: ProxyTrust,
+    allowed_origins: &'a [&'a str],
+    allowed_redirect_hosts: &'a [&'a str],
+    upload_root: &'a Path,
+    allowed_cache_query_params: &'a [&'a str],
+    sensitive_cache_prefixes: &'a [&'a str],
+    proxy_trust: ProxyTrust,
+}
+
+impl<'a> GatewayPolicy<'a> {
+    /// ينشئ سياسة بوابة بفشل مغلق لحافة غير موثوقة ([`ProxyTrust::UntrustedEdge`]).
+    #[inline]
+    pub const fn untrusted_edge(
+        allowed_origins: &'a [&'a str],
+        allowed_redirect_hosts: &'a [&'a str],
+        upload_root: &'a Path,
+        allowed_cache_query_params: &'a [&'a str],
+        sensitive_cache_prefixes: &'a [&'a str],
+    ) -> Self {
+        Self {
+            allowed_origins,
+            allowed_redirect_hosts,
+            upload_root,
+            allowed_cache_query_params,
+            sensitive_cache_prefixes,
+            proxy_trust: ProxyTrust::UntrustedEdge,
+        }
+    }
+
+    /// يضبط مستوى الثقة بالوكيل العكسي صراحةً عبر [`ProxyTrust`].
+    #[inline]
+    pub const fn with_proxy_trust(mut self, proxy_trust: ProxyTrust) -> Self {
+        self.proxy_trust = proxy_trust;
+        self
+    }
+
+    /// يعيد قائمة أصول `CORS` المسموح بها للقراءة فقط.
+    #[inline]
+    pub const fn allowed_origins(&self) -> &'a [&'a str] {
+        self.allowed_origins
+    }
+
+    /// يعيد قائمة مضيفي إعادة التوجيه المسموح بهم للقراءة فقط.
+    #[inline]
+    pub const fn allowed_redirect_hosts(&self) -> &'a [&'a str] {
+        self.allowed_redirect_hosts
+    }
+
+    /// يعيد الجذر الآمن للرفع للقراءة فقط.
+    #[inline]
+    pub const fn upload_root(&self) -> &'a Path {
+        self.upload_root
+    }
+
+    /// يعيد قائمة معاملات الاستعلام المسموح بها في مفتاح الكاش للقراءة فقط.
+    #[inline]
+    pub const fn allowed_cache_query_params(&self) -> &'a [&'a str] {
+        self.allowed_cache_query_params
+    }
+
+    /// يعيد قائمة بادئات المسارات الحساسة للكاش للقراءة فقط.
+    #[inline]
+    pub const fn sensitive_cache_prefixes(&self) -> &'a [&'a str] {
+        self.sensitive_cache_prefixes
+    }
+
+    /// يعيد حالة الثقة بالوكيل العكسي للقراءة فقط.
+    #[inline]
+    pub const fn proxy_trust(&self) -> ProxyTrust {
+        self.proxy_trust
+    }
 }
 
 /// طلب وارد مع ترويسات الاستجابة المقترَحة لفحصها قبل إخراجها للعميل أو الـ CDN.

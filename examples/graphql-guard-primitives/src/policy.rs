@@ -145,25 +145,80 @@ pub enum FieldSuggestionPolicy {
     Allow,
 }
 
-/// السياسة الأمنية الموحّدة لاستعلامات ووثائق وأشجار `GraphQL` في الإنتاج.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GraphQlGuardPolicy {
-    pub max_query_bytes: usize,
-    pub max_tokens: usize,
-    pub max_paren_depth: usize,
-    pub max_operations: usize,
-    pub max_fragments: usize,
-    pub max_depth: usize,
-    pub max_aliases: usize,
-    pub max_cost: usize,
-    pub max_batch_size: usize,
-    pub max_fragment_expansions: usize,
-    pub introspection: IntrospectionPolicy,
-    pub field_suggestions: FieldSuggestionPolicy,
+/// أخطاء بناء سياسة حارس `GraphQL` عند تجاوز الحدود الآمنة المسموح بها.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum GraphQlPolicyError {
+    #[error("GraphQL policy limit '{field}' value {value} is outside safe range {min}..={max}")]
+    LimitOutOfBounds {
+        field: &'static str,
+        value: usize,
+        min: usize,
+        max: usize,
+    },
 }
 
-impl Default for GraphQlGuardPolicy {
-    fn default() -> Self {
+/// السياسة الأمنية الموحّدة لاستعلامات ووثائق وأشجار `GraphQL` في الإنتاج
+/// (بحقول خاصة لمنع تمرير `usize::MAX` أو فتح الاستكشاف عن غير قصد).
+///
+/// محاولة بناء حقول `GraphQlGuardPolicy` مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use graphql_guard_primitives::{FieldSuggestionPolicy, GraphQlGuardPolicy, IntrospectionPolicy};
+///
+/// let _forged = GraphQlGuardPolicy {
+///     max_query_bytes: usize::MAX,
+///     max_tokens: usize::MAX,
+///     max_paren_depth: usize::MAX,
+///     max_operations: usize::MAX,
+///     max_fragments: usize::MAX,
+///     max_depth: usize::MAX,
+///     max_aliases: usize::MAX,
+///     max_cost: usize::MAX,
+///     max_batch_size: usize::MAX,
+///     max_fragment_expansions: usize::MAX,
+///     introspection: IntrospectionPolicy::Enabled,
+///     field_suggestions: FieldSuggestionPolicy::Allow,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphQlGuardPolicy {
+    max_query_bytes: usize,
+    max_tokens: usize,
+    max_paren_depth: usize,
+    max_operations: usize,
+    max_fragments: usize,
+    max_depth: usize,
+    max_aliases: usize,
+    max_cost: usize,
+    max_batch_size: usize,
+    max_fragment_expansions: usize,
+    introspection: IntrospectionPolicy,
+    field_suggestions: FieldSuggestionPolicy,
+}
+
+impl GraphQlGuardPolicy {
+    /// السقف الأعلى الآمن لحجم وثيقة الاستعلام بالبايتات (256 KiB).
+    pub const MAX_ALLOWED_QUERY_BYTES: usize = 256 * 1024;
+    /// السقف الأعلى الآمن لعدد الرموز المعجمية في الوثيقة.
+    pub const MAX_ALLOWED_TOKENS: usize = 32_768;
+    /// السقف الأعلى الآمن لعمق الأقواس المتداخلة.
+    pub const MAX_ALLOWED_PAREN_DEPTH: usize = 64;
+    /// السقف الأعلى الآمن لعدد العمليات في الوثيقة الواحدة.
+    pub const MAX_ALLOWED_OPERATIONS: usize = 64;
+    /// السقف الأعلى الآمن لعدد تعريفات المقاطع في الوثيقة.
+    pub const MAX_ALLOWED_FRAGMENTS: usize = 512;
+    /// السقف الأعلى الآمن لعمق شجرة الاختيار.
+    pub const MAX_ALLOWED_DEPTH: usize = 32;
+    /// السقف الأعلى الآمن لعدد الأسماء المستعارة (`aliases`).
+    pub const MAX_ALLOWED_ALIASES: usize = 128;
+    /// السقف الأعلى الآمن للتكلفة التقديرية للاستعلام.
+    pub const MAX_ALLOWED_COST: usize = 100_000;
+    /// السقف الأعلى الآمن لحجم دفعة الاستعلامات.
+    pub const MAX_ALLOWED_BATCH_SIZE: usize = 100;
+    /// السقف الأعلى الآمن لتوسعة المقاطع.
+    pub const MAX_ALLOWED_FRAGMENT_EXPANSIONS: usize = 32_768;
+
+    /// ينشئ السياسة الإنتاجية الافتراضية بفشل مغلق (الاستكشاف معطّل والتلميحات محجوبة).
+    pub const fn production() -> Self {
         Self {
             max_query_bytes: 32 * 1024,
             max_tokens: 4_096,
@@ -178,6 +233,263 @@ impl Default for GraphQlGuardPolicy {
             introspection: IntrospectionPolicy::Disabled,
             field_suggestions: FieldSuggestionPolicy::Redact,
         }
+    }
+
+    const fn check_limit(
+        field: &'static str,
+        value: usize,
+        max: usize,
+    ) -> Result<usize, GraphQlPolicyError> {
+        if value == 0 || value > max {
+            return Err(GraphQlPolicyError::LimitOutOfBounds {
+                field,
+                value,
+                min: 1,
+                max,
+            });
+        }
+        Ok(value)
+    }
+
+    /// يضبط سقف حجم الاستعلام بالبايتات ضمن `1..=MAX_ALLOWED_QUERY_BYTES`.
+    pub const fn try_with_max_query_bytes(
+        mut self,
+        value: usize,
+    ) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_query_bytes", value, Self::MAX_ALLOWED_QUERY_BYTES) {
+            Ok(v) => {
+                self.max_query_bytes = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف عدد الرموز المعجمية ضمن `1..=MAX_ALLOWED_TOKENS`.
+    pub const fn try_with_max_tokens(mut self, value: usize) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_tokens", value, Self::MAX_ALLOWED_TOKENS) {
+            Ok(v) => {
+                self.max_tokens = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف عمق الأقواس المتداخلة ضمن `1..=MAX_ALLOWED_PAREN_DEPTH`.
+    pub const fn try_with_max_paren_depth(
+        mut self,
+        value: usize,
+    ) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_paren_depth", value, Self::MAX_ALLOWED_PAREN_DEPTH) {
+            Ok(v) => {
+                self.max_paren_depth = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف عدد العمليات ضمن `1..=MAX_ALLOWED_OPERATIONS`.
+    pub const fn try_with_max_operations(
+        mut self,
+        value: usize,
+    ) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_operations", value, Self::MAX_ALLOWED_OPERATIONS) {
+            Ok(v) => {
+                self.max_operations = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف عدد تعريفات المقاطع ضمن `1..=MAX_ALLOWED_FRAGMENTS`.
+    pub const fn try_with_max_fragments(
+        mut self,
+        value: usize,
+    ) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_fragments", value, Self::MAX_ALLOWED_FRAGMENTS) {
+            Ok(v) => {
+                self.max_fragments = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف عمق الاستعلام ضمن `1..=MAX_ALLOWED_DEPTH`.
+    pub const fn try_with_max_depth(mut self, value: usize) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_depth", value, Self::MAX_ALLOWED_DEPTH) {
+            Ok(v) => {
+                self.max_depth = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف الأسماء المستعارة ضمن `1..=MAX_ALLOWED_ALIASES`.
+    pub const fn try_with_max_aliases(mut self, value: usize) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_aliases", value, Self::MAX_ALLOWED_ALIASES) {
+            Ok(v) => {
+                self.max_aliases = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف التكلفة التقديرية ضمن `1..=MAX_ALLOWED_COST`.
+    pub const fn try_with_max_cost(mut self, value: usize) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_cost", value, Self::MAX_ALLOWED_COST) {
+            Ok(v) => {
+                self.max_cost = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف حجم الدفعة ضمن `1..=MAX_ALLOWED_BATCH_SIZE`.
+    pub const fn try_with_max_batch_size(
+        mut self,
+        value: usize,
+    ) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit("max_batch_size", value, Self::MAX_ALLOWED_BATCH_SIZE) {
+            Ok(v) => {
+                self.max_batch_size = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سقف توسعة المقاطع ضمن `1..=MAX_ALLOWED_FRAGMENT_EXPANSIONS`.
+    pub const fn try_with_max_fragment_expansions(
+        mut self,
+        value: usize,
+    ) -> Result<Self, GraphQlPolicyError> {
+        match Self::check_limit(
+            "max_fragment_expansions",
+            value,
+            Self::MAX_ALLOWED_FRAGMENT_EXPANSIONS,
+        ) {
+            Ok(v) => {
+                self.max_fragment_expansions = v;
+                Ok(self)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// يضبط سياسة الاستكشاف صراحةً (لبيئات التطوير المصرّح بها فقط).
+    pub const fn with_dev_introspection(mut self, introspection: IntrospectionPolicy) -> Self {
+        self.introspection = introspection;
+        self
+    }
+
+    /// يضبط سياسة تلميحات الحقول صراحةً (لبيئات التطوير المصرّح بها فقط).
+    pub const fn with_dev_field_suggestions(
+        mut self,
+        field_suggestions: FieldSuggestionPolicy,
+    ) -> Self {
+        self.field_suggestions = field_suggestions;
+        self
+    }
+
+    /// يعيد سقف حجم الاستعلام بالبايتات للقراءة فقط.
+    #[inline]
+    pub const fn max_query_bytes(&self) -> usize {
+        self.max_query_bytes
+    }
+
+    /// يعيد سقف عدد الرموز المعجمية للقراءة فقط.
+    #[inline]
+    pub const fn max_tokens(&self) -> usize {
+        self.max_tokens
+    }
+
+    /// يعيد سقف عمق الأقواس المتداخلة للقراءة فقط.
+    #[inline]
+    pub const fn max_paren_depth(&self) -> usize {
+        self.max_paren_depth
+    }
+
+    /// يعيد سقف عدد العمليات للقراءة فقط.
+    #[inline]
+    pub const fn max_operations(&self) -> usize {
+        self.max_operations
+    }
+
+    /// يعيد سقف عدد تعريفات المقاطع للقراءة فقط.
+    #[inline]
+    pub const fn max_fragments(&self) -> usize {
+        self.max_fragments
+    }
+
+    /// يعيد سقف عمق الاستعلام للقراءة فقط.
+    #[inline]
+    pub const fn max_depth(&self) -> usize {
+        self.max_depth
+    }
+
+    /// يعيد سقف الأسماء المستعارة للقراءة فقط.
+    #[inline]
+    pub const fn max_aliases(&self) -> usize {
+        self.max_aliases
+    }
+
+    /// يعيد سقف التكلفة التقديرية للقراءة فقط.
+    #[inline]
+    pub const fn max_cost(&self) -> usize {
+        self.max_cost
+    }
+
+    /// يعيد سقف حجم الدفعة للقراءة فقط.
+    #[inline]
+    pub const fn max_batch_size(&self) -> usize {
+        self.max_batch_size
+    }
+
+    /// يعيد سقف توسعة المقاطع للقراءة فقط.
+    #[inline]
+    pub const fn max_fragment_expansions(&self) -> usize {
+        self.max_fragment_expansions
+    }
+
+    /// يعيد سياسة الاستكشاف للقراءة فقط.
+    #[inline]
+    pub const fn introspection(&self) -> IntrospectionPolicy {
+        self.introspection
+    }
+
+    /// يعيد سياسة تلميحات الحقول للقراءة فقط.
+    #[inline]
+    pub const fn field_suggestions(&self) -> FieldSuggestionPolicy {
+        self.field_suggestions
+    }
+
+    /// مُنشئ داخلي لاختبارات إجهاد المكدس العميق (`20,000` مستوى) داخل الحزمة فقط.
+    #[cfg(test)]
+    pub(crate) const fn for_deep_stack_stress_test(
+        max_query_bytes: usize,
+        max_tokens: usize,
+        max_depth: usize,
+        max_cost: usize,
+    ) -> Self {
+        let mut p = Self::production();
+        p.max_query_bytes = max_query_bytes;
+        p.max_tokens = max_tokens;
+        p.max_depth = max_depth;
+        p.max_cost = max_cost;
+        p
+    }
+}
+
+impl Default for GraphQlGuardPolicy {
+    fn default() -> Self {
+        Self::production()
     }
 }
 
@@ -271,5 +583,104 @@ mod tests {
             assert_eq!(pre_budget_err.domain(), GraphQlErrorDomain::QueryBudget);
             assert!(pre_budget_err.is_dos_rejection());
         }
+    }
+
+    #[test]
+    fn graphql_guard_policy_builders_enforce_safe_bounds_and_defaults() {
+        let prod = GraphQlGuardPolicy::production();
+        assert_eq!(prod, GraphQlGuardPolicy::default());
+        assert_eq!(prod.introspection(), IntrospectionPolicy::Disabled);
+        assert_eq!(prod.field_suggestions(), FieldSuggestionPolicy::Redact);
+
+        // Zero and above-ceiling values (including usize::MAX) are rejected.
+        assert!(prod.try_with_max_query_bytes(0).is_err());
+        assert!(
+            prod.try_with_max_query_bytes(GraphQlGuardPolicy::MAX_ALLOWED_QUERY_BYTES + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_query_bytes(usize::MAX).is_err());
+        assert!(prod.try_with_max_tokens(0).is_err());
+        assert!(
+            prod.try_with_max_tokens(GraphQlGuardPolicy::MAX_ALLOWED_TOKENS + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_paren_depth(0).is_err());
+        assert!(
+            prod.try_with_max_paren_depth(GraphQlGuardPolicy::MAX_ALLOWED_PAREN_DEPTH + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_operations(0).is_err());
+        assert!(
+            prod.try_with_max_operations(GraphQlGuardPolicy::MAX_ALLOWED_OPERATIONS + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_fragments(0).is_err());
+        assert!(
+            prod.try_with_max_fragments(GraphQlGuardPolicy::MAX_ALLOWED_FRAGMENTS + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_depth(0).is_err());
+        assert!(
+            prod.try_with_max_depth(GraphQlGuardPolicy::MAX_ALLOWED_DEPTH + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_aliases(0).is_err());
+        assert!(
+            prod.try_with_max_aliases(GraphQlGuardPolicy::MAX_ALLOWED_ALIASES + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_cost(0).is_err());
+        assert!(
+            prod.try_with_max_cost(GraphQlGuardPolicy::MAX_ALLOWED_COST + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_batch_size(0).is_err());
+        assert!(
+            prod.try_with_max_batch_size(GraphQlGuardPolicy::MAX_ALLOWED_BATCH_SIZE + 1)
+                .is_err()
+        );
+        assert!(prod.try_with_max_fragment_expansions(0).is_err());
+        assert!(
+            prod.try_with_max_fragment_expansions(
+                GraphQlGuardPolicy::MAX_ALLOWED_FRAGMENT_EXPANSIONS + 1
+            )
+            .is_err()
+        );
+
+        // Exact lower and upper boundaries succeed.
+        let max_policy = prod
+            .try_with_max_query_bytes(GraphQlGuardPolicy::MAX_ALLOWED_QUERY_BYTES)
+            .unwrap()
+            .try_with_max_tokens(GraphQlGuardPolicy::MAX_ALLOWED_TOKENS)
+            .unwrap()
+            .try_with_max_paren_depth(GraphQlGuardPolicy::MAX_ALLOWED_PAREN_DEPTH)
+            .unwrap()
+            .try_with_max_operations(GraphQlGuardPolicy::MAX_ALLOWED_OPERATIONS)
+            .unwrap()
+            .try_with_max_fragments(GraphQlGuardPolicy::MAX_ALLOWED_FRAGMENTS)
+            .unwrap()
+            .try_with_max_depth(GraphQlGuardPolicy::MAX_ALLOWED_DEPTH)
+            .unwrap()
+            .try_with_max_aliases(GraphQlGuardPolicy::MAX_ALLOWED_ALIASES)
+            .unwrap()
+            .try_with_max_cost(GraphQlGuardPolicy::MAX_ALLOWED_COST)
+            .unwrap()
+            .try_with_max_batch_size(GraphQlGuardPolicy::MAX_ALLOWED_BATCH_SIZE)
+            .unwrap()
+            .try_with_max_fragment_expansions(GraphQlGuardPolicy::MAX_ALLOWED_FRAGMENT_EXPANSIONS)
+            .unwrap()
+            .with_dev_introspection(IntrospectionPolicy::Enabled)
+            .with_dev_field_suggestions(FieldSuggestionPolicy::Allow);
+
+        assert_eq!(
+            max_policy.max_query_bytes(),
+            GraphQlGuardPolicy::MAX_ALLOWED_QUERY_BYTES
+        );
+        assert_eq!(
+            max_policy.max_depth(),
+            GraphQlGuardPolicy::MAX_ALLOWED_DEPTH
+        );
+        assert_eq!(max_policy.introspection(), IntrospectionPolicy::Enabled);
+        assert_eq!(max_policy.field_suggestions(), FieldSuggestionPolicy::Allow);
     }
 }

@@ -777,3 +777,31 @@ fn fuzz_tokens_covers_jws_signing_apis_roundtrip_and_invalid_kid_typ_errors() {
         }
     }
 }
+
+#[test]
+fn fuzz_tokens_covers_extended_token_primitives_apis() {
+    // 1) Base64url 32-byte fixed decode, hex_encode, base64_encode/decode_into, PAE/HMAC helpers
+    let valid_32b_b64url = token_primitives::base64url_encode(&[0xABu8; 32]);
+    fuzz_tokens(valid_32b_b64url.as_bytes());
+
+    // 2) Valid standard Base64 input for raw base64_decode_into roundtrip branch
+    let valid_std_b64 = token_primitives::base64_encode(b"standard-base64-roundtrip-input");
+    fuzz_tokens(valid_std_b64.as_bytes());
+
+    // 3) Valid PKCE verifier (43 chars) for validate_pkce_verifier parity branch
+    fuzz_tokens(b"abcdefghijklmnopqrstuvwxyz0123456789-._~abc");
+
+    // 4) Valid base64url-encoded JWT header JSON for decode_jwt_header_into / validate_jwt_header_ref
+    let hdr_b64 =
+        token_primitives::base64url_encode(br#"{"alg":"HS256","typ":"at+jwt","kid":"k1"}"#);
+    fuzz_tokens(hdr_b64.as_bytes());
+
+    // 5) Structured temporal claims input with in-bounds leeway (now=100, exp=200, leeway=10)
+    let mut temporal_seed = Vec::new();
+    temporal_seed.extend_from_slice(&100u64.to_le_bytes()); // now
+    temporal_seed.extend_from_slice(&200u64.to_le_bytes()); // exp
+    temporal_seed.extend_from_slice(&10u64.to_le_bytes()); // exp_nbf_leeway
+    temporal_seed.extend_from_slice(&10u64.to_le_bytes()); // iat_leeway
+    temporal_seed.extend_from_slice(&[0u8; 16]); // None for iat/nbf/max_age
+    fuzz_tokens(&temporal_seed);
+}

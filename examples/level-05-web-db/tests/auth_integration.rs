@@ -274,15 +274,13 @@ fn jwt_hs256_roundtrip_and_attack_rejections() {
     );
 
     // 5. رفض iss / aud غير متطابقين
-    let mut wrong_iss_policy = policy;
-    wrong_iss_policy.expected_iss = "https://other.example.test";
+    let wrong_iss_policy = policy.with_expected_iss("https://other.example.test");
     assert!(matches!(
         verify_jwt_hs256(token.as_str(), &key, &wrong_iss_policy),
         Err(JwtError::InvalidIssuer { .. })
     ));
 
-    let mut wrong_aud_policy = policy;
-    wrong_aud_policy.expected_aud = "other-api";
+    let wrong_aud_policy = policy.with_expected_aud("other-api");
     assert!(matches!(
         verify_jwt_hs256(token.as_str(), &key, &wrong_aud_policy),
         Err(JwtError::InvalidAudience { .. })
@@ -1146,16 +1144,15 @@ fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
     claims.aud = Audience::Multiple(vec!["api-a".to_string(), "api-b".to_string()]);
 
     let token = sign_jwt_hs256(&key, &claims).unwrap();
-    let mut policy = sample_jwt_policy(1_700_000_100);
-    policy.expected_aud = "api-b";
+    let policy = sample_jwt_policy(1_700_000_100).with_expected_aud("api-b");
     assert_eq!(
         verify_jwt_hs256(token.as_str(), &key, &policy),
         Ok(claims.clone())
     );
 
-    policy.expected_aud = "api-c";
+    let wrong_aud_policy = policy.with_expected_aud("api-c");
     assert_eq!(
-        verify_jwt_hs256(token.as_str(), &key, &policy),
+        verify_jwt_hs256(token.as_str(), &key, &wrong_aud_policy),
         Err(JwtError::InvalidAudience {
             expected: "api-c".into(),
             actual: "api-a,api-b".into(),

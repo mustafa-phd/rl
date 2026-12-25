@@ -206,22 +206,27 @@ fn assert_verified_jwt_claims(
     claims: &tokens::JwtClaims,
     policy: &tokens::JwtValidationPolicy<'_>,
 ) {
-    assert_eq!(claims.iss, policy.expected_iss);
-    assert!(claims.aud.contains(policy.expected_aud));
+    assert_eq!(claims.iss, policy.expected_iss());
+    assert!(claims.aud.contains(policy.expected_aud()));
     if let Some(iat) = claims.iat {
         assert!(iat < claims.exp);
-        assert!(iat <= policy.now_unix.saturating_add(policy.iat_leeway_secs));
-        if let Some(max_age) = policy.max_token_age_secs {
+        assert!(iat <= policy.now_unix().saturating_add(policy.iat_leeway_secs()));
+        if let Some(max_age) = policy.max_token_age_secs() {
             assert!(claims.exp.saturating_sub(iat) <= max_age);
-            assert!(policy.now_unix.saturating_sub(iat) <= max_age);
+            assert!(policy.now_unix().saturating_sub(iat) <= max_age);
         }
-    } else if let Some(max_age) = policy.max_token_age_secs {
-        assert!(claims.exp.saturating_sub(policy.now_unix) <= max_age);
+    } else if let Some(max_age) = policy.max_token_age_secs() {
+        assert!(claims.exp.saturating_sub(policy.now_unix()) <= max_age);
     }
-    assert!(policy.now_unix < claims.exp.saturating_add(policy.exp_nbf_leeway_secs));
+    assert!(policy.now_unix() < claims.exp.saturating_add(policy.exp_nbf_leeway_secs()));
     if let Some(nbf) = claims.nbf {
         assert!(nbf < claims.exp);
-        assert!(policy.now_unix.saturating_add(policy.exp_nbf_leeway_secs) >= nbf);
+        assert!(
+            policy
+                .now_unix()
+                .saturating_add(policy.exp_nbf_leeway_secs())
+                >= nbf
+        );
     }
 }
 
@@ -399,8 +404,8 @@ fn build_fuzzed_jws_header_and_policy<'a>(
         tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
     ));
     let mut fuzzed_policy = tokens::JwtValidationPolicy::strict(
-        policy.expected_iss,
-        policy.expected_aud,
+        policy.expected_iss(),
+        policy.expected_aud(),
         expected_typ,
         now_unix,
         leeway_secs,
@@ -427,15 +432,15 @@ fn populate_fuzzed_jws_claims(
     claims_bytes.clear();
     if use_structured_claims {
         let iss = if u.arbitrary::<bool>().unwrap_or(true) {
-            fuzzed_policy.expected_iss.to_string()
+            fuzzed_policy.expected_iss().to_string()
         } else {
             take_str(u, 32)
         };
         let aud = match u.arbitrary::<u8>().unwrap_or(0) % 4 {
-            0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud.to_string()),
+            0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud().to_string()),
             1 => tokens::JwtAudience::Multiple(vec![
                 take_str(u, 16),
-                fuzzed_policy.expected_aud.to_string(),
+                fuzzed_policy.expected_aud().to_string(),
             ]),
             2 => tokens::JwtAudience::Multiple(Vec::new()),
             _ => tokens::JwtAudience::Single(take_str(u, 32)),
@@ -527,9 +532,9 @@ fn fuzz_structured_jws(
         expected_typ,
     );
     if let Ok(claims) = &outcome {
-        assert!(fuzzed_policy.exp_nbf_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
-        assert!(fuzzed_policy.iat_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
-        if let Some(pinned) = fuzzed_policy.pinned_kid {
+        assert!(fuzzed_policy.exp_nbf_leeway_secs() <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
+        assert!(fuzzed_policy.iat_leeway_secs() <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
+        if let Some(pinned) = fuzzed_policy.pinned_kid() {
             assert_eq!(header.kid.as_deref(), Some(pinned));
         }
         for url in [header.jku.as_deref(), header.x5u.as_deref()]
@@ -538,7 +543,7 @@ fn fuzz_structured_jws(
         {
             assert!(token_primitives::is_allowed_https_url(
                 url,
-                fuzzed_policy.allowed_jku_hosts
+                fuzzed_policy.allowed_jku_hosts()
             ));
         }
         assert_verified_jwt_claims(claims, &fuzzed_policy);
@@ -761,8 +766,8 @@ fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValidationPolicy<
     let base_now = 1_750_000_100u64;
     let claims = tokens::JwtClaims {
         sub,
-        iss: policy.expected_iss.to_string(),
-        aud: tokens::JwtAudience::Single(policy.expected_aud.to_string()),
+        iss: policy.expected_iss().to_string(),
+        aud: tokens::JwtAudience::Single(policy.expected_aud().to_string()),
         iat: Some(base_now.saturating_sub(u64::from(iat_offset % 60))),
         exp: base_now.saturating_add(u64::from(raw_lifetime % 3_500) + 1),
         nbf: has_nbf.then_some(base_now.saturating_sub(u64::from(iat_offset % 30))),
@@ -771,8 +776,8 @@ fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValidationPolicy<
 
     let make_policy = |expected_typ, pinned_kid| {
         let p = tokens::JwtValidationPolicy::strict(
-            policy.expected_iss,
-            policy.expected_aud,
+            policy.expected_iss(),
+            policy.expected_aud(),
             expected_typ,
             base_now,
             30,
@@ -1049,12 +1054,9 @@ fn fuzz_tokens_with_scratch(
         assert!(!text.is_empty() && text != "." && text.len() <= 128 && !text.contains(".."));
     }
 
-    let allowlist_policy = token_primitives::JwtHeaderPolicy {
-        algorithm_policy: token_primitives::AlgorithmPolicy::AllowList(&["HS256", "EdDSA"]),
-        expected_typ: Some("at+jwt"),
-        allowed_jku_hosts: allowed_hosts,
-        kid_validation: token_primitives::KidValidationMode::EnforceSafeChars,
-    };
+    let allowlist_policy =
+        token_primitives::JwtHeaderPolicy::with_allowlist(&["HS256", "EdDSA"], Some("at+jwt"))
+            .with_allowed_jku_hosts(allowed_hosts);
     let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
 
     let raw_b64 = encode_base64url_into_buf(data, &mut scratch.raw_b64);
@@ -1081,11 +1083,206 @@ fn fuzz_tokens_with_scratch(
     }
 
     fuzz_encoding_and_safe_header(data, text);
+    fuzz_token_primitives_extended(
+        data,
+        text,
+        raw_b64,
+        first_part,
+        &jws_key,
+        &policy,
+        &allowlist_policy,
+    );
     let structured_jws_outcome = fuzz_structured_jws(data, &jws_key, &policy, scratch);
     fuzz_structured_paseto(data, &paseto_key, scratch);
     fuzz_pae_and_revocation(data);
     fuzz_jws_signing_roundtrip(data, &policy);
     structured_jws_outcome
+}
+
+fn fuzz_token_primitives_extended(
+    data: &[u8],
+    text: &str,
+    raw_b64: &str,
+    first_part: Option<&str>,
+    jws_key: &tokens::Hs256Key,
+    policy: &tokens::JwtValidationPolicy<'_>,
+    allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
+) {
+    use sha2::Digest;
+
+    // 1) Zero-allocation base64_decode_into & base64url_decode_fixed on raw input
+    let bounded = &data[..data.len().min(64)];
+    let mut raw_b64_dec_buf = [0u8; 128];
+    if let Ok(decoded_raw) = token_primitives::base64_decode_into(data, &mut raw_b64_dec_buf) {
+        assert_eq!(
+            token_primitives::base64_encode(decoded_raw).as_bytes(),
+            data
+        );
+    }
+
+    if let Ok(fixed32) = token_primitives::base64url_decode_fixed::<32>(text) {
+        assert_eq!(
+            token_primitives::base64url_decode(text).as_deref(),
+            Ok(fixed32.as_slice())
+        );
+        assert_eq!(token_primitives::base64url_encode(&fixed32), text);
+    }
+    if data.len() >= 32 {
+        let mut b64_32_buf = [0u8; 43];
+        let enc32 = token_primitives::base64url_encode_into(&data[..32], &mut b64_32_buf)
+            .expect("43-byte buffer fits 32-byte base64url");
+        assert_eq!(
+            token_primitives::base64url_decode_fixed::<32>(enc32),
+            Ok(data[..32].try_into().unwrap())
+        );
+    }
+
+    // 2) Zero-allocation compute_hs256_mac_{length_prefixed,framed,pae} & pae_update
+    let split1 = bounded.len() / 3;
+    let split2 = (bounded.len() * 2) / 3;
+    let prefix = &bounded[..split1];
+    let part_a = &bounded[split1..split2];
+    let part_b = &bounded[split2..];
+    let pieces: [&[u8]; 2] = [part_a, part_b];
+
+    let lp_mac_1 = token_primitives::compute_hs256_mac_length_prefixed(jws_key, &pieces);
+    let lp_mac_2 = token_primitives::compute_hs256_mac_length_prefixed(jws_key, &pieces);
+    assert_eq!(lp_mac_1, lp_mac_2);
+
+    let framed_mac_1 = token_primitives::compute_hs256_mac_framed(jws_key, prefix, &pieces);
+    let framed_mac_2 = token_primitives::compute_hs256_mac_framed(jws_key, prefix, &pieces);
+    assert_eq!(framed_mac_1, framed_mac_2);
+
+    let pae_mac = token_primitives::compute_hs256_mac_pae(jws_key, &pieces);
+    let mut sha = sha2::Sha256::new();
+    token_primitives::pae_update(&mut sha, &pieces);
+    let pae_sha = sha.finalize();
+
+    // 3) constant_time_dummy_work & constant_time_dummy_digest_eq
+    assert!(!token_primitives::constant_time_dummy_work(part_a));
+    let mut digest_bytes = [0u8; 32];
+    let copy_len = bounded.len().min(32);
+    digest_bytes[..copy_len].copy_from_slice(&bounded[..copy_len]);
+    assert!(!token_primitives::constant_time_dummy_digest_eq(
+        &token_primitives::CtDigest32::new(digest_bytes)
+    ));
+    assert!(!token_primitives::constant_time_dummy_digest_eq(
+        &token_primitives::CtDigest32::new([0u8; 32])
+    ));
+
+    // 4) validate_pkce_verifier parity with derive_pkce_s256_challenge
+    assert_eq!(
+        token_primitives::validate_pkce_verifier(text).is_ok(),
+        token_primitives::derive_pkce_s256_challenge(text).is_ok()
+    );
+
+    // 5) decode_jwt_header_into & validate_jwt_header_ref parity with owned decode/validate
+    for candidate in [Some(text), Some(raw_b64), first_part]
+        .into_iter()
+        .flatten()
+    {
+        let mut hdr_buf = [0u8; token_primitives::MAX_DECODED_JWT_HEADER_BYTES];
+        let borrowed = token_primitives::decode_jwt_header_into(candidate, &mut hdr_buf);
+        let owned = token_primitives::decode_jwt_header(candidate);
+        assert_eq!(borrowed.is_ok(), owned.is_ok());
+        if let (Ok(hdr_ref), Ok(hdr_owned)) = (borrowed, owned) {
+            assert_eq!(
+                token_primitives::validate_jwt_header_ref(&hdr_ref, allowlist_policy).is_ok(),
+                token_primitives::validate_jwt_header(&hdr_owned, allowlist_policy).is_ok()
+            );
+        }
+    }
+
+    // 6) decode_and_validate_jwt_claims, validate_jwt_leeway, validate_jwt_temporal_claims, verify_jwt_hs256
+    for claims_candidate in [text, raw_b64] {
+        if let Ok(claims) =
+            token_primitives::decode_and_validate_jwt_claims(claims_candidate, policy)
+        {
+            assert_verified_jwt_claims(&claims, policy);
+        }
+    }
+    let mut u = Unstructured::new(data);
+    if let (Ok(now), Ok(exp), Ok(exp_nbf_leeway), Ok(iat_leeway)) = (
+        u.arbitrary::<u64>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<u64>(),
+        u.arbitrary::<u64>(),
+    ) {
+        let leeway_ok = token_primitives::validate_jwt_leeway(exp_nbf_leeway).is_ok();
+        assert_eq!(
+            leeway_ok,
+            exp_nbf_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS
+        );
+        let iat = u.arbitrary::<Option<u64>>().ok().flatten();
+        let nbf = u.arbitrary::<Option<u64>>().ok().flatten();
+        let max_age = u.arbitrary::<Option<u64>>().ok().flatten();
+        let temporal_claims = token_primitives::JwtTemporalClaims { iat, nbf, exp };
+        let temporal_policy = token_primitives::JwtTemporalPolicy {
+            now_unix: now,
+            exp_nbf_leeway_secs: exp_nbf_leeway,
+            iat_leeway_secs: iat_leeway,
+            max_token_age_secs: max_age,
+        };
+        if token_primitives::validate_jwt_temporal_claims(&temporal_claims, &temporal_policy)
+            .is_ok()
+        {
+            assert!(exp_nbf_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS);
+            assert!(iat_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS);
+            assert!(now < exp.saturating_add(exp_nbf_leeway));
+        }
+    }
+    if let Ok(claims) = token_primitives::verify_jwt_hs256(text, jws_key, policy) {
+        assert_verified_jwt_claims(&claims, policy);
+    }
+
+    // 7) Heap-allocating encoding/PAE/signing roundtrips (gated on data.len() >= 36)
+    if data.len() < 36 {
+        return;
+    }
+
+    let b64_std = token_primitives::base64_encode(bounded);
+    let mut b64_dec_buf = [0u8; 64];
+    let b64_dec = token_primitives::base64_decode_into(b64_std.as_bytes(), &mut b64_dec_buf)
+        .expect("base64_decode_into must roundtrip base64_encode");
+    assert_eq!(b64_dec, bounded);
+
+    let hex_str = token_primitives::hex_encode(bounded);
+    assert_eq!(hex_str.len(), bounded.len() * 2);
+    assert!(
+        hex_str
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+
+    let pae_bytes = token_primitives::pae_encode(&pieces).expect("bounded PAE fits in usize");
+    assert_eq!(
+        pae_mac,
+        token_primitives::compute_hs256_mac(jws_key, &pae_bytes)
+    );
+    assert_eq!(
+        pae_sha.as_slice(),
+        sha2::Sha256::digest(&pae_bytes).as_slice()
+    );
+
+    let safe_hdr = tokens::SafeJwtHeader::hs256()
+        .with_kid(PINNED_KID)
+        .expect("pinned kid is valid");
+    let rt_claims = tokens::JwtClaims {
+        sub: "fuzz-sub".to_string(),
+        iss: policy.expected_iss().to_string(),
+        aud: tokens::JwtAudience::Single(policy.expected_aud().to_string()),
+        jti: None,
+        iat: Some(policy.now_unix().saturating_sub(10)),
+        exp: policy.now_unix().saturating_add(300),
+        nbf: Some(policy.now_unix().saturating_sub(5)),
+    };
+    let signed = token_primitives::sign_jwt_hs256_with_header(jws_key, &safe_hdr, &rt_claims)
+        .expect("sign_jwt_hs256_with_header must succeed for valid SafeJwtHeader");
+    assert_eq!(
+        token_primitives::verify_jwt_hs256(signed.as_str(), jws_key, policy)
+            .expect("verify_jwt_hs256 must accept token signed by sign_jwt_hs256_with_header"),
+        rt_claims
+    );
 }
 
 #[cfg(test)]

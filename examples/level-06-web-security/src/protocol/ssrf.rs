@@ -18,7 +18,8 @@ pub enum SsrfError {
 ///
 /// يرفض:
 /// - IPv4: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` (IMDS),
-///   `0.0.0.0/8`, `100.64.0.0/10` (CGNAT), multicast, broadcast, documentation, والمدى المحجوز.
+///   `0.0.0.0/8`, `100.64.0.0/10` (CGNAT), `192.88.99.0/24` (RFC 7526 6to4 Relay Anycast),
+///   multicast, broadcast, documentation, والمدى المحجوز.
 /// - IPv6: `::1`, `::`, `fc00::/7` (ULA), `fe80::/10` (link-local), `ff00::/8` (multicast),
 ///   `2001:db8::/32` (documentation)، و **IPv4-mapped IPv6** مثل `::ffff:169.254.169.254`.
 pub fn is_safe_ssrf_ip(ip: IpAddr) -> bool {
@@ -34,6 +35,7 @@ fn is_safe_ipv4(v4: Ipv4Addr) -> bool {
     let is_this_network = a == 0;
     let is_benchmark = a == 198 && (b == 18 || b == 19);
     let is_ietf_protocol = a == 192 && b == 0 && c == 0;
+    let is_6to4_relay = a == 192 && b == 88 && c == 99;
     let is_reserved = a >= 240;
 
     !(v4.is_private()
@@ -47,6 +49,7 @@ fn is_safe_ipv4(v4: Ipv4Addr) -> bool {
         || is_this_network
         || is_benchmark
         || is_ietf_protocol
+        || is_6to4_relay
         || is_reserved)
 }
 
@@ -363,5 +366,35 @@ mod tests {
                 "expected percent-encoded/Unicode bypass host to be rejected: {bypass_url}"
             );
         }
+    }
+
+    #[test]
+    fn ssrf_guard_blocks_rfc7526_6to4_relay_anycast_range() {
+        for blocked in [
+            IpAddr::V4(Ipv4Addr::new(192, 88, 99, 0)),
+            IpAddr::V4(Ipv4Addr::new(192, 88, 99, 1)),
+            IpAddr::V4(Ipv4Addr::new(192, 88, 99, 255)),
+            IpAddr::V6(Ipv6Addr::from_str("::ffff:192.88.99.1").unwrap()),
+        ] {
+            assert!(
+                !is_safe_ssrf_ip(blocked),
+                "expected RFC 7526 6to4 relay address {blocked} to be blocked"
+            );
+        }
+
+        // Adjacent public addresses outside 192.88.99.0/24 remain allowed.
+        assert!(is_safe_ssrf_ip(IpAddr::V4(Ipv4Addr::new(192, 88, 98, 1))));
+        assert!(is_safe_ssrf_ip(IpAddr::V4(Ipv4Addr::new(192, 88, 100, 1))));
+
+        let relay_pin = SocketAddr::from_str("192.88.99.1:443").unwrap();
+        assert_eq!(
+            validate_pinned_webhook_target("https://hooks.example.com/events", relay_pin),
+            Err(SsrfError::BlockedIp)
+        );
+        let public_pin = SocketAddr::from_str("93.184.216.34:443").unwrap();
+        assert_eq!(
+            validate_pinned_webhook_target("https://192.88.99.1/events", public_pin),
+            Err(SsrfError::BlockedIp)
+        );
     }
 }

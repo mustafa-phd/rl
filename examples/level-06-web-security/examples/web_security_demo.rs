@@ -29,10 +29,10 @@ use level_06_web_security::modern_auth::{
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AtomicQuotaGuard, AuthIssuer as GraphQlAuthIssuer, CacheKeyPolicy,
-    CacheKeyRequest, CacheVisibility, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy,
-    GraphQlGuardPolicy, IdempotentReservationGuard, IntrospectionPolicy, canonicalize_cache_key,
-    check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
-    validate_graphql_document, validate_safe_redirect,
+    CacheKeyRequest, CacheVisibility, FieldAuthzPolicy, FieldAuthzRule, GraphQlGuardPolicy,
+    IdempotentReservationGuard, canonicalize_cache_key, check_graphql_budget, is_safe_ssrf_ip,
+    parse_http1_framing, validate_cache_response_headers, validate_graphql_document,
+    validate_safe_redirect,
 };
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
@@ -260,15 +260,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(validate_safe_redirect("/%255cevil.com", &["app.example.com"]).is_err());
 
     // GraphQL budget + document policy + per-resolver field authorization
-    let gql_policy = GraphQlGuardPolicy {
-        max_depth: 4,
-        max_aliases: 3,
-        max_cost: 10,
-        max_batch_size: 5,
-        introspection: IntrospectionPolicy::Disabled,
-        field_suggestions: FieldSuggestionPolicy::Redact,
-        ..GraphQlGuardPolicy::default()
-    };
+    let gql_policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(4)?
+        .try_with_max_aliases(3)?
+        .try_with_max_cost(10)?
+        .try_with_max_batch_size(5)?;
     let gql = check_graphql_budget("query { viewer { id email } }", &gql_policy)?;
     let gql_doc = validate_graphql_document("query { viewer { id email } }", &gql_policy)?;
     let mut field_authz = FieldAuthzPolicy::new();

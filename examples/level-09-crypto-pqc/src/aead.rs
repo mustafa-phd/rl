@@ -14,8 +14,8 @@ pub mod primitives;
 pub mod session;
 
 pub use envelope::{
-    DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError, KekHandle, KekProvider, KmsError, SealedEnvelope,
-    open_record, seal_record,
+    DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError, KekHandle, KekProvider,
+    KmsError, SealedEnvelope, open_record, seal_record,
 };
 pub use oneshot::{
     SecretStackBuf, open_aes_256_gcm, open_aes_256_gcm_in_place, seal_aes_256_gcm,

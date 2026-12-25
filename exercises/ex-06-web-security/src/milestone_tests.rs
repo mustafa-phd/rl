@@ -27,14 +27,13 @@ fn verified_mfa_session() -> AuthSession<MfaVerified> {
 }
 
 fn test_policy() -> GatewayPolicy<'static> {
-    GatewayPolicy {
-        allowed_origins: &["https://app.example.com"],
-        allowed_redirect_hosts: &["app.example.com", "docs.example.com"],
-        upload_root: Path::new("/srv/uploads"),
-        allowed_cache_query_params: &["lang", "page"],
-        sensitive_cache_prefixes: &["/account", "/api/private"],
-        proxy_trust: ProxyTrust::UntrustedEdge,
-    }
+    GatewayPolicy::untrusted_edge(
+        &["https://app.example.com"],
+        &["app.example.com", "docs.example.com"],
+        Path::new("/srv/uploads"),
+        &["lang", "page"],
+        &["/account", "/api/private"],
+    )
 }
 
 fn base_authenticated_post<'a>(mfa_session: &'a AuthSession<MfaVerified>) -> GatewayRequest<'a> {
@@ -93,6 +92,20 @@ fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404
             ],
         ),
         "حارس خصوصية حقول AdmittedRequest (resolved_upload_path, sanitized_order_by, canonical_cache_key)"
+    );
+    assert!(
+        ast.struct_all_fields_private(
+            "GatewayPolicy",
+            &[
+                "allowed_origins",
+                "allowed_redirect_hosts",
+                "upload_root",
+                "allowed_cache_query_params",
+                "sensitive_cache_prefixes",
+                "proxy_trust",
+            ],
+        ),
+        "حارس خصوصية حقول GatewayPolicy"
     );
 
     let policy = test_policy();

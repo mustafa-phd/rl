@@ -9,6 +9,15 @@ use thiserror::Error;
 use super::encoding::strict_percent_decode_once;
 use super::smuggling::is_valid_http_token_byte;
 
+/// السقف الافتراضي لطول مسار الطلب بالبايتات قبل فك الترميز النسبي (4 KiB) لمنع استنزاف الذاكرة.
+pub const DEFAULT_MAX_CACHE_PATH_BYTES: usize = 4 * 1024;
+
+/// السقف الافتراضي لطول سلسلة الاستعلام بالبايتات قبل فك الترميز النسبي (16 KiB) لمنع استنزاف الذاكرة.
+pub const DEFAULT_MAX_CACHE_QUERY_BYTES: usize = 16 * 1024;
+
+/// السقف الافتراضي لعدد أزواج معاملات الاستعلام المسموح بفحصها في الطلب الواحد.
+pub const DEFAULT_MAX_CACHE_QUERY_PAIRS: usize = 1_024;
+
 /// أخطاء سياسة الذاكرة المخبأة (`Web Cache Poisoning` / `Cache Deception`).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CacheError {
@@ -315,7 +324,8 @@ fn validate_cache_request_head<'a>(
 
 /// المرحلة 2: فحص المسار الخام وفك الترميز النسبي أحادي الطبقة مع حفظ `%2F` داخل المقاطع.
 fn canonicalize_cache_path(raw_path: &str) -> Result<(Cow<'_, str>, Cow<'_, str>), CacheError> {
-    if !raw_path.starts_with('/')
+    if raw_path.len() > DEFAULT_MAX_CACHE_PATH_BYTES
+        || !raw_path.starts_with('/')
         || raw_path.contains('\\')
         || raw_path.contains('#')
         || raw_path.contains('?')
@@ -438,8 +448,12 @@ fn collect_canonical_query_params<'a>(
 ) -> Result<InlineQueryParams<'a>, CacheError> {
     let mut canonical_params = InlineQueryParams::new();
     if let Some(q) = query {
-        // منع Parameter Cloaking عبر الفاصلة المنقوطة `;` أو حقن `#` وأحرف التحكم
-        if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        // سقف ما قبل التحليل لطول سلسلة الاستعلام ومنع Parameter Cloaking عبر `;` أو `#` وأحرف التحكم
+        if q.len() > DEFAULT_MAX_CACHE_QUERY_BYTES
+            || q.contains(';')
+            || q.contains('#')
+            || q.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
             return Err(CacheError::CachePolicyViolation);
         }
         const ALLOWED_SET_THRESHOLD: usize = 16;
@@ -447,6 +461,9 @@ fn collect_canonical_query_params<'a>(
         let mut seen_pairs = 0usize;
         for pair in q.split('&').filter(|s| !s.is_empty()) {
             seen_pairs += 1;
+            if seen_pairs > DEFAULT_MAX_CACHE_QUERY_PAIRS {
+                return Err(CacheError::CachePolicyViolation);
+            }
             let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
             let (decoded_k, k_changed) =
                 strict_percent_decode_once(raw_k).ok_or(CacheError::CachePolicyViolation)?;
@@ -1076,6 +1093,96 @@ mod tests {
         assert_eq!(
             canonicalize_cache_key(&proxied_req, &trusted),
             Ok("GET https://api.example.com/docs?lang=ar".to_string())
+        );
+    }
+
+    #[test]
+    fn canonicalize_cache_key_enforces_pre_auth_path_query_and_pair_caps() {
+        let policy = CacheKeyPolicy::untrusted_edge(&["lang"], &[]);
+        let base = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "api.example.com",
+            path: "/docs",
+            query: None,
+            body_len: 0,
+            headers: &[],
+        };
+
+        // 1) Exact path boundary succeeds; +1 byte fails closed before percent-decoding.
+        let max_path = format!("/{}", "a".repeat(DEFAULT_MAX_CACHE_PATH_BYTES - 1));
+        assert_eq!(max_path.len(), DEFAULT_MAX_CACHE_PATH_BYTES);
+        assert!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    path: &max_path,
+                    ..base
+                },
+                &policy,
+            )
+            .is_ok()
+        );
+        let over_path = format!("/{}", "a".repeat(DEFAULT_MAX_CACHE_PATH_BYTES));
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    path: &over_path,
+                    ..base
+                },
+                &policy,
+            ),
+            Err(CacheError::CachePolicyViolation)
+        );
+
+        // 2) Exact query byte boundary succeeds; +1 byte fails closed.
+        let exact_query = format!("utm={}", "b".repeat(DEFAULT_MAX_CACHE_QUERY_BYTES - 4));
+        assert_eq!(exact_query.len(), DEFAULT_MAX_CACHE_QUERY_BYTES);
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&exact_query),
+                    ..base
+                },
+                &policy,
+            ),
+            Ok("GET https://api.example.com/docs".to_string())
+        );
+        let over_query = format!("utm={}", "b".repeat(DEFAULT_MAX_CACHE_QUERY_BYTES - 3));
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&over_query),
+                    ..base
+                },
+                &policy,
+            ),
+            Err(CacheError::CachePolicyViolation)
+        );
+
+        // 3) Exact query pair boundary succeeds; +1 pair fails closed even when unallowlisted.
+        let exact_pairs = vec!["u=1"; DEFAULT_MAX_CACHE_QUERY_PAIRS].join("&");
+        assert!(exact_pairs.len() <= DEFAULT_MAX_CACHE_QUERY_BYTES);
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&exact_pairs),
+                    ..base
+                },
+                &policy,
+            ),
+            Ok("GET https://api.example.com/docs".to_string())
+        );
+        let over_pairs = vec!["u=1"; DEFAULT_MAX_CACHE_QUERY_PAIRS + 1].join("&");
+        assert!(over_pairs.len() <= DEFAULT_MAX_CACHE_QUERY_BYTES);
+        assert_eq!(
+            canonicalize_cache_key(
+                &CacheKeyRequest {
+                    query: Some(&over_pairs),
+                    ..base
+                },
+                &policy,
+            ),
+            Err(CacheError::CachePolicyViolation)
         );
     }
 }

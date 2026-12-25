@@ -22,7 +22,18 @@ fn drill_contract(file_name: &str) -> DrillContract {
             .require_unique_fn("upgrade_websocket_origin"),
         "03_zero_copy_header_lifetime.rs" => DrillContract::new("03_zero_copy_header_lifetime.rs")
             .require_unique_fn("extract_header_value")
-            .forbid_call_in_fn("extract_header_value", "to_string")
+            .forbid_call("to_string")
+            .forbid_call("to_owned")
+            .forbid_call("to_ascii_lowercase")
+            .forbid_call("to_ascii_uppercase")
+            .forbid_call("to_lowercase")
+            .forbid_call("to_uppercase")
+            .forbid_call("to_vec")
+            .forbid_call("into_owned")
+            .forbid_call("clone")
+            .forbid_call("leak")
+            .forbid_call("collect")
+            .forbid_idents(&["String", "Vec", "Box", "Cow", "format"])
             .require_unique_fn("select_stricter_policy"),
         "04_exhaustive_policy_match.rs" => DrillContract::new("04_exhaustive_policy_match.rs")
             .require_enum_variants(
@@ -179,6 +190,61 @@ pub fn upgrade_websocket_origin() {}
             r#"
 pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
     let _ = raw_headers.to_string();
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "to_owned allocation bypass in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = raw_headers.to_owned();
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "to_ascii_lowercase allocation bypass in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = raw_headers.to_ascii_lowercase();
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "format! allocation bypass in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = format!("{raw_headers}");
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "allocation hidden in private helper function",
+            r#"
+fn normalize_helper(input: &str) -> String {
+    input.to_string()
+}
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = normalize_helper(raw_headers);
     todo!()
 }
 pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {

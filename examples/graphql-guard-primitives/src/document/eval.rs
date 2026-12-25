@@ -308,14 +308,14 @@ where
     S: BuildHasher,
 {
     let topo_states =
-        analyze_fragment_topology(&doc.fragments, &doc.arena, policy.max_fragment_expansions)?;
+        analyze_fragment_topology(&doc.fragments, &doc.arena, policy.max_fragment_expansions())?;
 
     let mut var_cost_cache: CopyHybridVec<(u32, usize), 32> = CopyHybridVec::new((0, 0));
     if !doc.fragments.is_empty() {
         var_cost_cache.resize(doc.fragments.len(), (0, 0));
     }
 
-    let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
+    let unbounded_var_multiplier = policy.max_cost().saturating_add(1);
     let mut max_depth_seen = base_stats.max_depth_seen;
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
@@ -357,10 +357,10 @@ where
             };
 
             total_expanded_nodes = total_expanded_nodes.saturating_add(m.expanded_nodes);
-            if total_expanded_nodes > policy.max_fragment_expansions {
+            if total_expanded_nodes > policy.max_fragment_expansions() {
                 return Err(GraphQlGuardError::FragmentExpansionExceeded {
                     expanded: total_expanded_nodes,
-                    max: policy.max_fragment_expansions,
+                    max: policy.max_fragment_expansions(),
                 });
             }
 
@@ -391,22 +391,22 @@ where
                 if m.chain_depth > MAX_FRAGMENT_CHAIN_DEPTH {
                     first_budget_err = Some(GraphQlGuardError::DepthExceeded {
                         depth: m.chain_depth,
-                        max: policy.max_depth,
+                        max: policy.max_depth(),
                     });
-                } else if spread_depth > policy.max_depth {
+                } else if spread_depth > policy.max_depth() {
                     first_budget_err = Some(GraphQlGuardError::DepthExceeded {
                         depth: spread_depth,
-                        max: policy.max_depth,
+                        max: policy.max_depth(),
                     });
-                } else if aliases_seen > policy.max_aliases {
+                } else if aliases_seen > policy.max_aliases() {
                     first_budget_err = Some(GraphQlGuardError::AliasLimitExceeded {
                         aliases: aliases_seen,
-                        max: policy.max_aliases,
+                        max: policy.max_aliases(),
                     });
-                } else if estimated_cost > policy.max_cost {
+                } else if estimated_cost > policy.max_cost() {
                     first_budget_err = Some(GraphQlGuardError::CostExceeded {
                         cost: estimated_cost,
-                        max: policy.max_cost,
+                        max: policy.max_cost(),
                     });
                 }
             }
@@ -416,22 +416,22 @@ where
     if let Some(err) = first_budget_err {
         return Err(err);
     }
-    if max_depth_seen > policy.max_depth {
+    if max_depth_seen > policy.max_depth() {
         return Err(GraphQlGuardError::DepthExceeded {
             depth: max_depth_seen,
-            max: policy.max_depth,
+            max: policy.max_depth(),
         });
     }
-    if aliases_seen > policy.max_aliases {
+    if aliases_seen > policy.max_aliases() {
         return Err(GraphQlGuardError::AliasLimitExceeded {
             aliases: aliases_seen,
-            max: policy.max_aliases,
+            max: policy.max_aliases(),
         });
     }
-    if estimated_cost > policy.max_cost {
+    if estimated_cost > policy.max_cost() {
         return Err(GraphQlGuardError::CostExceeded {
             cost: estimated_cost,
-            max: policy.max_cost,
+            max: policy.max_cost(),
         });
     }
 

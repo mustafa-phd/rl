@@ -20,7 +20,7 @@ use level_05_web_db::auth::{
 };
 use level_05_web_db::bearer_auth::{AuthenticatedUser, BearerAuthenticator, DEFAULT_AUTH_NOW_UNIX};
 use level_05_web_db::graphql_guard::{
-    GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy, RequestBatchLoader, SelectionNode,
+    GraphQlGuardError, GraphQlGuardPolicy, RequestBatchLoader, SelectionNode,
     validate_graphql_document_with_variables, validate_selection_tree,
 };
 use level_05_web_db::grpc::{
@@ -370,13 +370,13 @@ fn assert_idempotency_store_zero_key_allocs() {
 }
 
 fn assert_graphql_selection_tree_zero_allocs() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 4,
-        max_aliases: 4,
-        max_cost: 100,
-        introspection: IntrospectionPolicy::Disabled,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(4)
+        .unwrap()
+        .try_with_max_aliases(4)
+        .unwrap()
+        .try_with_max_cost(100)
+        .unwrap();
 
     let (cost, delta) = measure_allocs(|| {
         let roots = [
@@ -526,13 +526,13 @@ fn assert_request_batch_loader_hit_first_zero_clone_budget() {
 }
 
 fn assert_graphql_nested_variable_document_budget() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 10,
-        max_aliases: 32,
-        max_cost: 10_000,
-        introspection: IntrospectionPolicy::Disabled,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(10)
+        .unwrap()
+        .try_with_max_aliases(32)
+        .unwrap()
+        .try_with_max_cost(10_000)
+        .unwrap();
     let runtime_vars: HashMap<&str, usize> =
         HashMap::from([("a", 2), ("b", 2), ("c", 2), ("d", 2)]);
 

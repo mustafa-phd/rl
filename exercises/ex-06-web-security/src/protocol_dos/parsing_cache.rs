@@ -148,15 +148,67 @@ pub enum ResponseAuthState {
     Authenticated,
 }
 
-/// سياسة تطبيع مفتاح الكاش ومنع التسميم (`Web Cache Poisoning`) والخداع (`Web Cache Deception`).
-#[derive(Debug, Clone, Copy)]
+/// سياسة تطبيع مفتاح الكاش ومنع التسميم (`Web Cache Poisoning`) والخداع (`Web Cache Deception`)
+/// بحقول خاصة لمنع تجاوز الفشل المغلق (`ProxyTrust::UntrustedEdge`).
+///
+/// محاولة إنشاء السياسة بحقولها مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::protocol_dos::{CacheKeyPolicy, ProxyTrust};
+///
+/// let _forged = CacheKeyPolicy {
+///     allowed_query_params: &["lang"],
+///     sensitive_prefixes: &["/account"],
+///     proxy_trust: ProxyTrust::TrustedReverseProxy,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheKeyPolicy<'a> {
     /// أسماء معاملات الاستعلام المسموح بدخولها في مفتاح الكاش فقط.
-    pub allowed_query_params: &'a [&'a str],
+    allowed_query_params: &'a [&'a str],
     /// بادئات المسارات الحساسة/المصادَق عليها التي يُمنع خلطها بامتدادات ثابتة (Cache Deception).
-    pub sensitive_prefixes: &'a [&'a str],
+    sensitive_prefixes: &'a [&'a str],
     /// حالة الثقة بالوكيل العكسي: عند [`ProxyTrust::UntrustedEdge`] تُرفض ترويسات التسميم غير المفهرَسة.
-    pub proxy_trust: ProxyTrust,
+    proxy_trust: ProxyTrust,
+}
+
+impl<'a> CacheKeyPolicy<'a> {
+    /// ينشئ سياسة كاش بفشل مغلق لحافة غير موثوقة ([`ProxyTrust::UntrustedEdge`]).
+    #[inline]
+    pub const fn untrusted_edge(
+        allowed_query_params: &'a [&'a str],
+        sensitive_prefixes: &'a [&'a str],
+    ) -> Self {
+        Self {
+            allowed_query_params,
+            sensitive_prefixes,
+            proxy_trust: ProxyTrust::UntrustedEdge,
+        }
+    }
+
+    /// يضبط مستوى الثقة بالوكيل العكسي صراحةً عبر [`ProxyTrust`].
+    #[inline]
+    pub const fn with_proxy_trust(mut self, proxy_trust: ProxyTrust) -> Self {
+        self.proxy_trust = proxy_trust;
+        self
+    }
+
+    /// يعيد قائمة معاملات الاستعلام المسموح بها للقراءة فقط.
+    #[inline]
+    pub const fn allowed_query_params(&self) -> &'a [&'a str] {
+        self.allowed_query_params
+    }
+
+    /// يعيد قائمة بادئات المسارات الحساسة للقراءة فقط.
+    #[inline]
+    pub const fn sensitive_prefixes(&self) -> &'a [&'a str] {
+        self.sensitive_prefixes
+    }
+
+    /// يعيد حالة الثقة بالوكيل العكسي للقراءة فقط.
+    #[inline]
+    pub const fn proxy_trust(&self) -> ProxyTrust {
+        self.proxy_trust
+    }
 }
 
 /// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning**
@@ -165,7 +217,7 @@ pub struct CacheKeyPolicy<'a> {
 /// القواعد المطلوبة:
 /// 1. **الطرق المسموحة و `Fat GET/HEAD`:** اقبل `GET` و `HEAD` فقط (بعد `to_ascii_uppercase()`)،
 ///    وارفض أي طريقة أخرى أو أي طلب يحمل `body_len > 0`.
-/// 2. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إذا كان `policy.proxy_trust == ProxyTrust::UntrustedEdge` ارفض أي ترويسة
+/// 2. **الترويسات غير المفهرَسة (`Unkeyed Headers`):** إذا كان `policy.proxy_trust() == ProxyTrust::UntrustedEdge` ارفض أي ترويسة
 ///    من القائمة (دون حساسية لحالة الأحرف): `forwarded`، `x-forwarded-host`، `x-forwarded-proto`،
 ///    `x-forwarded-port`، `x-original-url`، `x-rewrite-url`، `x-forwarded-scheme`، `x-host`،
 ///    `x-http-method-override`، `x-method-override`.
@@ -177,7 +229,7 @@ pub struct CacheKeyPolicy<'a> {
 ///    - بعد فك الترميز لكل مقطع: ارفض `\` و `#` و `?` و `;` و `//` وبايتات التحكم والمسافة ASCII
 ///      (`b <= 0x20 || b == 0x7f`) ومقاطع `.`/`..`، وأعد ترميز أي `/` مفكّكة داخل المقطع إلى `%2F`
 ///      في `canonical_path` (حتى يختلف `%2f` عن `/` الحرفي).
-/// 4. **منع `Web Cache Deception`:** لأي بادئة غير فارغة في `policy.sensitive_prefixes` تطابق المسار
+/// 4. **منع `Web Cache Deception`:** لأي بادئة غير فارغة في `policy.sensitive_prefixes()` تطابق المسار
 ///    إما حرفيًا أو متبوعةً بأحد فواصل حدود البادئة (`/` أو `.` أو `;`) أو الجذر `/` عند تمرير `"/"`:
 ///    ارفض إذا احتوى المسار المفكّك على `;` أو انتهى (خامًا أو بعد إزالة `/` والمسافات الطرفية)
 ///    بامتداد ثابت مثل `.css`, `.js`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.ico`, `.woff`,
@@ -185,7 +237,7 @@ pub struct CacheKeyPolicy<'a> {
 /// 5. **تطبيع معاملات الاستعلام (`Parameter Cloaking` و `HPP`):**
 ///    - ارفض `;` أو `#` أو بايتات التحكم في الاستعلام الخام أو بعد فك طبقة واحدة (مع رفض الترميز
 ///      متعدد الطبقات).
-///    - أبقِ فقط المفاتيح الموجودة في `policy.allowed_query_params` داخل `BTreeMap` (للترتيب الحتمي)،
+///    - أبقِ فقط المفاتيح الموجودة في `policy.allowed_query_params()` داخل `BTreeMap` (للترتيب الحتمي)،
 ///      وارفض تكرار أي مفتاح مسموح (`HPP`).
 ///    - أعد ترميز كل مفتاح وقيمة (`percent-encode` لكل بايت غير `[A-Za-z0-9._~-]`) لمنع تصادم `&`/`=`.
 /// 6. أعد `"{METHOD} {scheme}://{host}{canonical_path}"` (مع `?{query}` إذا وُجدت معاملات مسموحة)

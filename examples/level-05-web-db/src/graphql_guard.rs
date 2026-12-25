@@ -235,13 +235,13 @@ mod tests {
 
     #[test]
     fn delegated_selection_tree_and_fragment_guards_enforce_limits() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 3,
-            max_aliases: 2,
-            max_cost: 50,
-            introspection: IntrospectionPolicy::Disabled,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(3)
+            .unwrap()
+            .try_with_max_aliases(2)
+            .unwrap()
+            .try_with_max_cost(50)
+            .unwrap();
 
         assert_eq!(
             validate_selection_tree(&[SelectionNode::field("__schema", 1)], &policy),
