@@ -89,37 +89,46 @@ fn fast_len(packed: u64) -> usize {
     (packed & LEN_MASK) as usize
 }
 
+/// حالة التشبّع ثلاثية الأوضاع لقائمة الإلغاء، تمنع الجمع المتناقض بين التشبّع المؤقت والدائم وقت الترجمة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SaturationState {
+    #[default]
+    Normal,
+    /// تبقى القائمة في وضع الفشل المغلق حتى يتجاوز `prune_expired(now_unix)` هذا الحد.
+    TemporaryUntil(u64),
+    /// تعذّر تسجيل قيد إلغاء دائم بسبب امتلاء السعة؛ تبقى القائمة في وضع الفشل المغلق دائمًا.
+    Permanent,
+}
+
 #[derive(Debug)]
 struct RevocationState {
     store: BoundedTtlStore<BlindedKey<JwtRevocationDomain>, ()>,
-    /// إذا تعذّر تسجيل قيد إلغاء دائم بسبب امتلاء السعة، تبقى القائمة في وضع الفشل المغلق دائمًا.
-    permanent_saturated: bool,
-    /// أعلى نافذة احتفاظ (`retain_until_unix`) لقيد إلغاء مؤقت تعذّر تسجيله بسبب امتلاء السعة؛
-    /// تبقى القائمة في وضع الفشل المغلق حتى يتجاوز `prune_expired(now_unix)` هذا الحد.
-    saturated_until_unix: Option<u64>,
+    saturation: SaturationState,
 }
 
 impl RevocationState {
     #[inline]
     fn is_saturated(&self) -> bool {
-        self.permanent_saturated || self.saturated_until_unix.is_some()
+        !matches!(self.saturation, SaturationState::Normal)
     }
 
     #[inline]
     fn record_temporary_saturation(&mut self, retain_until_unix: u64) {
-        self.saturated_until_unix = Some(
-            self.saturated_until_unix
-                .map_or(retain_until_unix, |prev| prev.max(retain_until_unix)),
-        );
+        self.saturation = match self.saturation {
+            SaturationState::Permanent => SaturationState::Permanent,
+            SaturationState::TemporaryUntil(prev) => {
+                SaturationState::TemporaryUntil(prev.max(retain_until_unix))
+            }
+            SaturationState::Normal => SaturationState::TemporaryUntil(retain_until_unix),
+        };
     }
 
     #[inline]
     fn clear_expired_temporary_saturation(&mut self, now_unix: u64) {
-        if !self.permanent_saturated
-            && let Some(until) = self.saturated_until_unix
+        if let SaturationState::TemporaryUntil(until) = self.saturation
             && now_unix >= until
         {
-            self.saturated_until_unix = None;
+            self.saturation = SaturationState::Normal;
         }
     }
 
@@ -176,8 +185,7 @@ impl RevocationList {
             blinder,
             state: RwLock::new(RevocationState {
                 store,
-                permanent_saturated: false,
-                saturated_until_unix: None,
+                saturation: SaturationState::Normal,
             }),
             fast_state: AtomicU64::new(0),
             max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
@@ -196,8 +204,7 @@ impl RevocationList {
             blinder,
             state: RwLock::new(RevocationState {
                 store,
-                permanent_saturated: false,
-                saturated_until_unix: None,
+                saturation: SaturationState::Normal,
             }),
             fast_state: AtomicU64::new(0),
             max_leeway_secs,
@@ -238,7 +245,7 @@ impl RevocationList {
         let blinded = self.blinder.blind(jti.as_ref());
         let mut guard = self.write_state();
         if guard.store.insert_permanent(blinded, ()).is_err() {
-            guard.permanent_saturated = true;
+            guard.saturation = SaturationState::Permanent;
         }
         self.sync_fast_state(&guard);
     }
@@ -254,7 +261,7 @@ impl RevocationList {
             guard.clear_expired_temporary_saturation(now_unix);
         }
         if guard.store.insert_permanent(blinded, ()).is_err() {
-            guard.permanent_saturated = true;
+            guard.saturation = SaturationState::Permanent;
         }
         self.sync_fast_state(&guard);
     }

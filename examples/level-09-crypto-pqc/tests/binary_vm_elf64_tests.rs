@@ -69,7 +69,12 @@ fn elf64_shn_xindex_validates_shdr0_bounds_and_extended_fields_for_le_and_be() {
         // 1) SHN_XINDEX صالح (shdr[0].sh_size == 2, shdr[0].sh_link == 1)
         let valid = build_xindex_elf(is_le, 64, 64, 2, 1, 64 + 128);
         let hdr = parse_elf64_header(&valid).unwrap();
-        assert_eq!(hdr.is_little_endian, is_le);
+        let expected_endianness = if is_le {
+            level_09_crypto_pqc::binary_vm::Endianness::Little
+        } else {
+            level_09_crypto_pqc::binary_vm::Endianness::Big
+        };
+        assert_eq!(hdr.endianness, expected_endianness);
         assert_eq!(hdr.e_shnum, 0);
         assert_eq!(hdr.e_shstrndx, SHN_XINDEX);
         assert_eq!(hdr.section_table(&valid).unwrap().len(), 128);

@@ -37,7 +37,7 @@ pub use encoding::{
     base64_decode_into, base64_encode, base64url_decode, base64url_decode_fixed,
     base64url_decode_into, base64url_decoded_len_validated, base64url_encode,
     base64url_encode_into, base64url_encoded_len, hex_decode_fixed, hex_digit_value, hex_encode,
-    hex_encode_into,
+    hex_encode_into, try_hex_encode,
 };
 pub use error::PrimitiveError;
 pub use hmac::{

@@ -149,6 +149,8 @@ pub enum JwtError {
     TokenExpired { exp: u64, now: u64 },
     #[error("JWT not valid before {nbf} (now={now})")]
     TokenNotYetValid { nbf: u64, now: u64 },
+    #[error("JWT max_token_age_secs must be greater than zero when specified")]
+    InvalidMaxTokenAge,
     #[error("JWT lifetime {lifetime_secs}s exceeds maximum allowed {max_token_age_secs}s")]
     TokenLifetimeExceeded {
         lifetime_secs: u64,

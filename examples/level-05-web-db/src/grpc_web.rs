@@ -90,6 +90,8 @@ pub enum GrpcWebError {
     InvalidAllowOrigin(InlineLabel),
     #[error("wildcard CORS allow header '*' is forbidden when credentials are enabled")]
     WildcardAllowHeaderWithCredentials,
+    #[error("output buffer reservation failed due to memory exhaustion")]
+    AllocationFailed,
 }
 
 /// نوع المحتوى السلكي المدعوم في `gRPC-Web`.
@@ -162,37 +164,23 @@ fn is_valid_trailer_value(value: &str) -> bool {
 
 /// يرمّز سلسلة إطارات `gRPC-Web` بالصيغة السلكية: `[1-byte flag][4-byte big-endian length][payload]`.
 ///
-/// يفرض قاعدة التذييل الختامي (صفر أو أكثر من إطارات البيانات يتبعها إطار تذييلات واحد على الأكثر)
-/// ويرفض أي محاولة حقن CRLF أو نقطتين أو NUL في مفاتيح وقيم التذييلات.
+/// يتّبع تصميمًا صارمًا من مرحلتين (التحقق قبل التخصيص):
+/// 1. يتحقق أولًا من قاعدة التذييل الختامي وصلاحية كل مفتاح/قيمة تذييل وحدود `u32` وفيضان `usize`
+///    عبر `checked_add` دون تخصيص أي بايت على الكومة عند الرفض.
+/// 2. يحجز مخزن الإخراج دفعة واحدة بـ `Vec::try_reserve_exact` ثم يكتب الإطارات دون إعادة تخصيص.
 pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWebError> {
-    let total_capacity = frames.iter().fold(0usize, |acc, frame| match frame {
-        GrpcWebFrame::Data(payload) => acc.saturating_add(5).saturating_add(payload.len()),
-        GrpcWebFrame::Trailers(headers) => {
-            let trailers_len = headers.iter().fold(0usize, |t_acc, (k, v)| {
-                t_acc
-                    .saturating_add(k.len())
-                    .saturating_add(2)
-                    .saturating_add(v.len())
-                    .saturating_add(2)
-            });
-            acc.saturating_add(5).saturating_add(trailers_len)
-        }
-    });
-
-    let mut out = Vec::with_capacity(total_capacity);
+    let mut total_capacity = 0usize;
     let mut saw_trailers = false;
 
     for frame in frames {
-        match frame {
+        let payload_len = match frame {
             GrpcWebFrame::Data(payload) => {
                 if saw_trailers {
                     return Err(GrpcWebError::FrameAfterTrailers);
                 }
-                let len = u32::try_from(payload.len())
+                let _ = u32::try_from(payload.len())
                     .map_err(|_| GrpcWebError::FrameLengthOverflow { len: payload.len() })?;
-                out.push(GRPC_WEB_DATA_FLAG);
-                out.extend_from_slice(&len.to_be_bytes());
-                out.extend_from_slice(payload);
+                payload.len()
             }
             GrpcWebFrame::Trailers(headers) => {
                 if saw_trailers {
@@ -200,11 +188,7 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
                 }
                 saw_trailers = true;
 
-                out.push(GRPC_WEB_TRAILER_FLAG);
-                let len_offset = out.len();
-                out.extend_from_slice(&[0u8; 4]);
-                let payload_start = out.len();
-
+                let mut trailers_len = 0usize;
                 for (k, v) in headers {
                     if !is_valid_trailer_key(k) {
                         return Err(GrpcWebError::InvalidTrailerKey(
@@ -216,15 +200,51 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
                             InlineLabel::from_ascii_lowercase_trunc(k),
                         ));
                     }
+                    trailers_len = trailers_len
+                        .checked_add(k.len())
+                        .and_then(|n| n.checked_add(2))
+                        .and_then(|n| n.checked_add(v.len()))
+                        .and_then(|n| n.checked_add(2))
+                        .ok_or(GrpcWebError::FrameLengthOverflow { len: usize::MAX })?;
+                }
+                let _ = u32::try_from(trailers_len)
+                    .map_err(|_| GrpcWebError::FrameLengthOverflow { len: trailers_len })?;
+                trailers_len
+            }
+        };
+
+        total_capacity = total_capacity
+            .checked_add(5)
+            .and_then(|n| n.checked_add(payload_len))
+            .ok_or(GrpcWebError::FrameLengthOverflow { len: usize::MAX })?;
+    }
+
+    let mut out = Vec::new();
+    out.try_reserve_exact(total_capacity)
+        .map_err(|_| GrpcWebError::AllocationFailed)?;
+
+    for frame in frames {
+        match frame {
+            GrpcWebFrame::Data(payload) => {
+                let len = payload.len() as u32;
+                out.push(GRPC_WEB_DATA_FLAG);
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(payload);
+            }
+            GrpcWebFrame::Trailers(headers) => {
+                out.push(GRPC_WEB_TRAILER_FLAG);
+                let len_offset = out.len();
+                out.extend_from_slice(&[0u8; 4]);
+                let payload_start = out.len();
+
+                for (k, v) in headers {
                     out.extend(k.bytes().map(|b| b.to_ascii_lowercase()));
                     out.extend_from_slice(b": ");
                     out.extend_from_slice(v.as_bytes());
                     out.extend_from_slice(b"\r\n");
                 }
 
-                let payload_len = out.len() - payload_start;
-                let len = u32::try_from(payload_len)
-                    .map_err(|_| GrpcWebError::FrameLengthOverflow { len: payload_len })?;
+                let len = (out.len() - payload_start) as u32;
                 out[len_offset..len_offset + 4].copy_from_slice(&len.to_be_bytes());
             }
         }
@@ -1089,6 +1109,13 @@ mod tests {
             ),
             Err(GrpcWebError::WildcardAllowHeaderWithCredentials)
         );
+    }
+
+    #[test]
+    fn grpc_web_cors_policy_handles_wildcard_without_creds_and_rejects_bad_origins() {
+        let default_methods = ["POST", "OPTIONS"];
+        let default_headers = ["x-grpc-web", "content-type", "x-user-agent", "grpc-timeout"];
+        let default_expose = ["grpc-status", "grpc-message", "grpc-status-details-bin"];
 
         // البدل '*' مسموح فقط عند تعطيل بيانات الاعتماد
         let wildcard_no_creds = GrpcWebCorsPolicy::try_new(

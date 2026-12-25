@@ -1250,14 +1250,10 @@ fn fuzz_token_primitives_jwt_and_temporal(
         let nbf = u.arbitrary::<Option<u64>>().ok().flatten();
         let max_age = u.arbitrary::<Option<u64>>().ok().flatten();
         let temporal_claims = token_primitives::JwtTemporalClaims { iat, nbf, exp };
-        let temporal_policy = token_primitives::JwtTemporalPolicy {
-            now_unix: now,
-            exp_nbf_leeway_secs: exp_nbf_leeway,
-            iat_leeway_secs: iat_leeway,
-            max_token_age_secs: max_age,
-        };
-        if token_primitives::validate_jwt_temporal_claims(&temporal_claims, &temporal_policy)
-            .is_ok()
+        if let Ok(temporal_policy) =
+            token_primitives::JwtTemporalPolicy::new(now, exp_nbf_leeway, iat_leeway, max_age)
+            && token_primitives::validate_jwt_temporal_claims(&temporal_claims, &temporal_policy)
+                .is_ok()
         {
             assert!(exp_nbf_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS);
             assert!(iat_leeway <= token_primitives::DEFAULT_JWT_MAX_LEEWAY_SECS);
@@ -1285,7 +1281,8 @@ fn fuzz_token_primitives_roundtrips(
         .expect("base64_decode_into must roundtrip base64_encode");
     assert_eq!(b64_dec, bounded);
 
-    let hex_str = token_primitives::hex_encode(bounded);
+    let hex_str = token_primitives::try_hex_encode(bounded)
+        .expect("bounded slice must hex-encode within memory limits");
     assert_eq!(hex_str.len(), bounded.len() * 2);
     assert!(
         hex_str

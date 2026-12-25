@@ -1,15 +1,33 @@
 use super::*;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct SyncCounter(AtomicUsize);
+
+impl SyncCounter {
+    fn new(v: usize) -> Self {
+        Self(AtomicUsize::new(v))
+    }
+
+    fn get(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn inc(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 struct MockKms {
-    wrap_calls: std::cell::Cell<usize>,
-    unwrap_calls: std::cell::Cell<usize>,
+    wrap_calls: SyncCounter,
+    unwrap_calls: SyncCounter,
 }
 
 impl MockKms {
     fn new() -> Self {
         Self {
-            wrap_calls: std::cell::Cell::new(0),
-            unwrap_calls: std::cell::Cell::new(0),
+            wrap_calls: SyncCounter::new(0),
+            unwrap_calls: SyncCounter::new(0),
         }
     }
 
@@ -27,7 +45,7 @@ impl KekProvider for MockKms {
         dek: &SecretKey,
         out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
     ) -> Result<(), KmsError> {
-        self.wrap_calls.set(self.wrap_calls.get() + 1);
+        self.wrap_calls.inc();
         out.clear();
         for (i, &b) in dek.as_bytes().iter().enumerate() {
             out.push_byte(b ^ Self::mask_byte(kek, i))
@@ -39,7 +57,7 @@ impl KekProvider for MockKms {
     }
 
     fn unwrap_dek(&self, kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError> {
-        self.unwrap_calls.set(self.unwrap_calls.get() + 1);
+        self.unwrap_calls.inc();
         if wrapped.len() != 32 {
             return Err(KmsError::InvalidWrappedDek);
         }
@@ -336,7 +354,7 @@ fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
     /// مزوّد KMS متساهل يسمح بتبديل الـ DEK المُعاد عند `unwrap_dek` إلى مفتاح مختلف
     /// (يحاكي محاولة فك نفس المظروف تحت مفتاح ثانٍ كما في هجمات Invisible Salamanders).
     struct SwappingKms {
-        override_dek: std::cell::Cell<Option<[u8; 32]>>,
+        override_dek: std::sync::Mutex<Option<[u8; 32]>>,
     }
 
     impl KekProvider for SwappingKms {
@@ -354,7 +372,7 @@ fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
         }
 
         fn unwrap_dek(&self, _kek: &KekHandle, wrapped: &[u8]) -> Result<SecretKey, KmsError> {
-            if let Some(other) = self.override_dek.get() {
+            if let Some(other) = *self.override_dek.lock().unwrap() {
                 return Ok(SecretKey::new(other));
             }
             if wrapped.len() != 32 {
@@ -365,7 +383,7 @@ fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
     }
 
     let kms = SwappingKms {
-        override_dek: std::cell::Cell::new(None),
+        override_dek: std::sync::Mutex::new(None),
     };
     let kek = KekHandle::new(6, 1);
     let record_id = b"tenant-multi-key/doc-7";
@@ -382,7 +400,7 @@ fn envelope_cmt4_rejects_multi_key_swap_under_permissive_kms() {
     // تبديل DEK بمفتاح مختلف يُرفض فورًا عند مقارنة key_commitment بزمن ثابت قبل فك التشفير
     let mut alternate_dek: [u8; 32] = env.wrapped_dek.as_slice().try_into().unwrap();
     alternate_dek[0] ^= 0xFF;
-    kms.override_dek.set(Some(alternate_dek));
+    *kms.override_dek.lock().unwrap() = Some(alternate_dek);
     assert_eq!(
         open_record(&kms, &kek, record_id, &env, plaintext.len()).unwrap_err(),
         EnvelopeError::AuthenticationFailed
@@ -683,4 +701,10 @@ fn envelope_record_id_boundary_and_oversize_rejected_without_calling_kms() {
         }
     );
     assert_eq!(kms.unwrap_calls.get(), 1);
+}
+
+#[test]
+fn kek_provider_trait_object_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<std::sync::Arc<dyn KekProvider>>();
 }

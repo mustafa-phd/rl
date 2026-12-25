@@ -207,13 +207,15 @@ async fn queued_len_is_lock_free_while_queue_mutex_is_held() {
 }
 
 #[cfg(test)]
+fn mk_lazy_wire(seq: u32) -> Vec<u8> {
+    Frame::new(FrameKind::Command, seq, vec![seq as u8; 64])
+        .unwrap()
+        .encode()
+}
+
 #[tokio::test]
-async fn lazy_enqueue_skips_frame_allocation_on_reject_timeout_and_close() {
-    let mk_wire = |seq: u32| {
-        Frame::new(FrameKind::Command, seq, vec![seq as u8; 64])
-            .unwrap()
-            .encode()
-    };
+async fn lazy_enqueue_skips_frame_allocation_on_reject_when_full() {
+    let mk_wire = mk_lazy_wire;
 
     // 1) RejectWhenFull: لا يُستدعى المُغلق عند الامتلاء
     {
@@ -264,6 +266,11 @@ async fn lazy_enqueue_skips_frame_allocation_on_reject_timeout_and_close() {
         assert_eq!(report.frames_rejected_backpressure, 1);
         assert_eq!(handle.queued_len(), 0);
     }
+}
+
+#[tokio::test]
+async fn lazy_enqueue_skips_frame_allocation_on_timeout_and_close() {
+    let mk_wire = mk_lazy_wire;
 
     // 2) WaitWithTimeout: لا يُستدعى المُغلق عند انتهاء المهلة أو الإغلاق، ويُستدعى مرة واحدة عند توفر خانة
     {
@@ -345,6 +352,11 @@ async fn lazy_enqueue_skips_frame_allocation_on_reject_timeout_and_close() {
         assert_eq!(closed_res, Err(ServiceError::ShuttingDown));
         assert_eq!(closed_allocs.load(Ordering::Relaxed), 0);
     }
+}
+
+#[tokio::test]
+async fn lazy_enqueue_skips_frame_allocation_on_worker_exit() {
+    let mk_wire = mk_lazy_wire;
 
     // 3) WaitWithTimeout عند انهيار العامل -> يستيقظ فورًا بـ WorkerExited بصفر تخصيص
     {

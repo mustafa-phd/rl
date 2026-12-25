@@ -639,6 +639,33 @@ mod tests {
                 .authorize_field("Admin", "auditLogs", &admin, None)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn field_authz_policy_enforces_required_scopes_unregistered_fields_and_redaction() {
+        let mut policy = FieldAuthzPolicy::new();
+        policy.register("User", "ssn", FieldAuthzRule::RequiredScope("pii:read"));
+
+        let mut issuer = AuthIssuer::try_new().unwrap();
+        issuer
+            .register_session("tok-alice", "user-alice", ActorRole::Member)
+            .unwrap();
+        issuer
+            .register_session("tok-admin", "admin-root", ActorRole::Admin)
+            .unwrap();
+        issuer
+            .register_session_with_scopes(
+                "tok-pii",
+                "user-pii",
+                ActorRole::Member,
+                ["profile:read", "pii:read"],
+            )
+            .unwrap();
+
+        let anon = ActorContext::anonymous();
+        let alice = ActorContext::authenticate("tok-alice", &issuer).unwrap();
+        let admin = ActorContext::authenticate("tok-admin", &issuer).unwrap();
+        let pii_reader = ActorContext::authenticate("tok-pii", &issuer).unwrap();
 
         // RequiredScope checks sealed server-issued scopes bound inside ActorContext
         assert_eq!(

@@ -208,9 +208,12 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
             jti: None,
         }))
     );
+}
 
-    // عينة مهيكَلة تتجاوز max_token_age_secs (مع raw_max_age = 0)
-    let mut over_age_case = build_structured_jws_fuzz_input(
+#[test]
+fn fuzz_tokens_structured_jws_age_limits() {
+    // عينة مهيكَلة بـ max_token_age_secs = Some(0) تُرفض عند بناء JwtTemporalPolicy بـ InvalidMaxTokenAge
+    let mut zero_max_age_case = build_structured_jws_fuzz_input(
         0,
         1,
         1,
@@ -232,6 +235,45 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
         true,
     );
     append_structured_claims(
+        &mut zero_max_age_case,
+        true,
+        0,
+        None,
+        b"u-42",
+        Some(1_750_000_000),
+        1_750_000_600,
+        Some(1_750_000_050),
+    );
+    assert_eq!(
+        fuzz_tokens_with_outcomes(&zero_max_age_case),
+        Some(Err(tokens::TokenError::Jwt(
+            tokens::JwtError::InvalidMaxTokenAge
+        )))
+    );
+
+    // عينة مهيكَلة تتجاوز max_token_age_secs غير الصفري (100s < 600s)
+    let mut over_age_case = build_structured_jws_fuzz_input(
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        true,
+        false,
+        1_750_000_100,
+        true,
+        15,
+        false,
+        true,
+        15,
+        true,
+        true,
+        100,
+        true,
+    );
+    append_structured_claims(
         &mut over_age_case,
         true,
         0,
@@ -246,11 +288,14 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
         Some(Err(tokens::TokenError::Jwt(
             tokens::JwtError::TokenLifetimeExceeded {
                 lifetime_secs: 600,
-                max_token_age_secs: 0,
+                max_token_age_secs: 100,
             }
         )))
     ));
+}
 
+#[test]
+fn fuzz_tokens_structured_jws_jku_x5u_and_ssrf() {
     // 1) jku و x5u مع with_allowed_jku_hosts (روابط IPv6 + منفذ مثبّت مسموحة) ورفض SSRF
     let mut allowed_jku_x5u_case = build_structured_jws_fuzz_input(
         0,
@@ -363,7 +408,10 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
             tokens::JwtError::UntrustedKeyUrl
         )))
     );
+}
 
+#[test]
+fn fuzz_tokens_structured_jws_optional_iat_and_kid_pinning() {
     // 2) iat: None داخل السقف وخارجه
     let mut no_iat_ok_case = build_structured_jws_fuzz_input(
         0,
@@ -441,7 +489,10 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
             }
         )))
     ));
+}
 
+#[test]
+fn fuzz_tokens_structured_jws_kid_pinning() {
     // 3) kid غير مثبّت (pin_kid = false)، و header.kid = None، و kid غير آمن
     let mut unpinned_no_kid_case = build_structured_jws_fuzz_input(
         0,
@@ -550,7 +601,10 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
         fuzz_tokens_with_outcomes(&unpinned_unsafe_kid_case),
         Some(Err(tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)))
     );
+}
 
+#[test]
+fn fuzz_tokens_structured_jws_max_age_none_and_separate_leeways() {
     // 4) max_token_age_secs = None مع عمر طويل للرمز
     let mut no_max_age_case = build_structured_jws_fuzz_input(
         0,
@@ -666,7 +720,10 @@ fn fuzz_tokens_structured_branches_cover_jws_paseto_pae_and_revocation() {
             }
         )))
     );
+}
 
+#[test]
+fn fuzz_tokens_structured_paseto_pae_and_revocation() {
     // مدخل قصير لا يُسبّب panic! (Unstructured يملأ القراءات البدائية بأصفار وينتج رمزًا مشوَّهًا)
     assert_eq!(
         fuzz_tokens_with_outcomes(&[0u8; 10]),

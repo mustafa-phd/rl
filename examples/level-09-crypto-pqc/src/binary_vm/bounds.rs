@@ -221,45 +221,51 @@ fn read_bytes<const N: usize>(slice: &[u8], offset: usize) -> Result<[u8; N], Bi
         .map_err(|_| BinaryParseError::Truncated)
 }
 
-/// يقرأ `u16` بترتيب بايتات محدد (`Little-Endian` أو `Big-Endian`).
+/// ترتيب البايتات في ترويسات وجداول الصيغ الثنائية (`ELF64`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endianness {
+    /// البايت الأقل أهمية أولًا (`ELFDATA2LSB`).
+    Little,
+    /// البايت الأكثر أهمية أولًا (`ELFDATA2MSB`).
+    Big,
+}
+
+/// يقرأ `u16` بترتيب بايتات محدد ([`Endianness::Little`] أو [`Endianness::Big`]).
 pub(crate) fn read_u16_endian(
     slice: &[u8],
     offset: usize,
-    is_little_endian: bool,
+    endianness: Endianness,
 ) -> Result<u16, BinaryParseError> {
     let bytes = read_bytes(slice, offset)?;
-    Ok(if is_little_endian {
-        u16::from_le_bytes(bytes)
-    } else {
-        u16::from_be_bytes(bytes)
+    Ok(match endianness {
+        Endianness::Little => u16::from_le_bytes(bytes),
+        Endianness::Big => u16::from_be_bytes(bytes),
     })
 }
 
-/// يقرأ `u32` بترتيب بايتات محدد (`Little-Endian` أو `Big-Endian`).
+/// يقرأ `u32` بترتيب بايتات محدد ([`Endianness::Little`] أو [`Endianness::Big`]).
 pub(crate) fn read_u32_endian(
     slice: &[u8],
     offset: usize,
-    is_little_endian: bool,
+    endianness: Endianness,
 ) -> Result<u32, BinaryParseError> {
     let bytes = read_bytes(slice, offset)?;
-    Ok(if is_little_endian {
-        u32::from_le_bytes(bytes)
-    } else {
-        u32::from_be_bytes(bytes)
+    Ok(match endianness {
+        Endianness::Little => u32::from_le_bytes(bytes),
+        Endianness::Big => u32::from_be_bytes(bytes),
     })
 }
 
-/// يقرأ `u64` بترتيب بايتات محدد (`Little-Endian` أو `Big-Endian`).
+/// يقرأ `u64` بترتيب بايتات محدد ([`Endianness::Little`] أو [`Endianness::Big`]).
 pub(crate) fn read_u64_endian(
     slice: &[u8],
     offset: usize,
-    is_little_endian: bool,
+    endianness: Endianness,
 ) -> Result<u64, BinaryParseError> {
     let bytes = read_bytes(slice, offset)?;
-    Ok(if is_little_endian {
-        u64::from_le_bytes(bytes)
-    } else {
-        u64::from_be_bytes(bytes)
+    Ok(match endianness {
+        Endianness::Little => u64::from_le_bytes(bytes),
+        Endianness::Big => u64::from_be_bytes(bytes),
     })
 }
 

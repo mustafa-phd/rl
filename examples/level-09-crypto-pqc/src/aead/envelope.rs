@@ -108,7 +108,7 @@ impl KekHandle {
 /// واجهة مزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) التي تغلّف `DEK` مباشرةً داخل مخزن مكدّس
 /// ثابت السعة [`FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>`] بصفر تخصيص على الكومة، وتفكّ تغليفه
 /// إلى [`SecretKey`] مع أخطاء مهيكلة [`KmsError`] دون تصدير `KEK` أو تمرير مصفوفات بايتات خام.
-pub trait KekProvider {
+pub trait KekProvider: Send + Sync {
     fn wrap_dek_into(
         &self,
         kek: &KekHandle,

@@ -27,18 +27,16 @@ pub(super) fn elf64_table_counts_oracle(
 
     let read_u32 = |slice: &[u8], off: usize| -> Option<u32> {
         let b: [u8; 4] = slice.get(off..off + 4)?.try_into().ok()?;
-        Some(if hdr.is_little_endian {
-            u32::from_le_bytes(b)
-        } else {
-            u32::from_be_bytes(b)
+        Some(match hdr.endianness {
+            binary_vm::Endianness::Little => u32::from_le_bytes(b),
+            binary_vm::Endianness::Big => u32::from_be_bytes(b),
         })
     };
     let read_u64 = |slice: &[u8], off: usize| -> Option<u64> {
         let b: [u8; 8] = slice.get(off..off + 8)?.try_into().ok()?;
-        Some(if hdr.is_little_endian {
-            u64::from_le_bytes(b)
-        } else {
-            u64::from_be_bytes(b)
+        Some(match hdr.endianness {
+            binary_vm::Endianness::Little => u64::from_le_bytes(b),
+            binary_vm::Endianness::Big => u64::from_be_bytes(b),
         })
     };
 
@@ -149,7 +147,11 @@ pub(super) fn elf64_header_oracle(raw: &[u8]) -> Option<binary_vm::Elf64Header> 
     }
 
     let hdr = binary_vm::Elf64Header {
-        is_little_endian: is_le,
+        endianness: if is_le {
+            binary_vm::Endianness::Little
+        } else {
+            binary_vm::Endianness::Big
+        },
         e_type: u16_at(16),
         machine: u16_at(18),
         entry_point: u64_at(24),
@@ -202,21 +204,19 @@ pub(super) fn elf64_program_headers_oracle<'a>(
     let table_end = table_start.checked_add(table_len)?;
     let table = raw.get(table_start..table_end)?;
 
-    let is_le = hdr.is_little_endian;
+    let endianness = hdr.endianness;
     let read_u32 = |entry: &[u8], off: usize| -> Option<u32> {
         let bytes: [u8; 4] = entry.get(off..off + 4)?.try_into().ok()?;
-        Some(if is_le {
-            u32::from_le_bytes(bytes)
-        } else {
-            u32::from_be_bytes(bytes)
+        Some(match endianness {
+            binary_vm::Endianness::Little => u32::from_le_bytes(bytes),
+            binary_vm::Endianness::Big => u32::from_be_bytes(bytes),
         })
     };
     let read_u64 = |entry: &[u8], off: usize| -> Option<u64> {
         let bytes: [u8; 8] = entry.get(off..off + 8)?.try_into().ok()?;
-        Some(if is_le {
-            u64::from_le_bytes(bytes)
-        } else {
-            u64::from_be_bytes(bytes)
+        Some(match endianness {
+            binary_vm::Endianness::Little => u64::from_le_bytes(bytes),
+            binary_vm::Endianness::Big => u64::from_be_bytes(bytes),
         })
     };
 

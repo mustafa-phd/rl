@@ -31,18 +31,28 @@ pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, P
     std::str::from_utf8(out).map_err(|_| PrimitiveError::MalformedToken)
 }
 
-/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
-pub fn hex_encode(bytes: &[u8]) -> String {
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`) بسعة محصورة وقابلة للفشل
+/// عبر `checked_mul(2)` و `String::try_reserve_exact` دون أي `expect()` أو إنهاء مفاجئ عند نفاد الذاكرة.
+pub fn try_hex_encode(bytes: &[u8]) -> Result<String, PrimitiveError> {
     let cap = bytes
         .len()
         .checked_mul(2)
-        .expect("hex-encoded byte slice length exceeds usize::MAX");
-    let mut out = String::with_capacity(cap);
+        .ok_or(PrimitiveError::MalformedToken)?;
+    let mut out = String::new();
+    out.try_reserve_exact(cap)
+        .map_err(|_| PrimitiveError::MalformedToken)?;
     for &b in bytes {
         out.push(HEX_LOWER[(b >> 4) as usize] as char);
         out.push(HEX_LOWER[(b & 0x0F) as usize] as char);
     }
-    out
+    Ok(out)
+}
+
+/// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
+///
+/// للتعامل الصريح مع أخطاء السعة أو الذاكرة يُفضَّل [`try_hex_encode`] أو [`hex_encode_into`].
+pub fn hex_encode(bytes: &[u8]) -> String {
+    try_hex_encode(bytes).unwrap_or_default()
 }
 
 /// يحوّل بايت ASCII ست عشريًا (`0-9`, `a-f`, `A-F`) إلى قيمته العددية (`0..=15`).
@@ -218,6 +228,11 @@ mod tests {
 
     #[test]
     fn hex_encode_and_decode_fixed_cover_boundaries_and_invalid_inputs() {
+        assert_eq!(try_hex_encode(&[]), Ok(String::new()));
+        assert_eq!(
+            try_hex_encode(&[0x00, 0x0f, 0xa5, 0xff]),
+            Ok(String::from("000fa5ff"))
+        );
         assert_eq!(hex_encode(&[]), "");
         assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
 

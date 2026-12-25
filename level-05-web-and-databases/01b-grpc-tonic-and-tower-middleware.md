@@ -274,13 +274,15 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.inner_calls);
 
 ### 4.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
 
-في التطبيق الإنتاجي داخل [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، تحقّق `PrefixLayer::try_new("/api/v1")?` البادئة وتخزّنها في `Arc<str>` واحدة مشتركة، ويبني `PrefixService` المسار الجديد داخل مخزن `BytesMut` واحد قبل تعديل `req.uri_mut()`، ويُرجع مستقبلًا ملموسًا `PrefixFuture` يرفض الطلب الفاسد فورًا بـ `400 Bad Request` دون `Box::pin` (وستجد تفاصيل تدقيق ميزانية التخصيصات في الملحق الختامي).
+في التطبيق الإنتاجي داخل [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، تحقّق `PrefixLayer::try_new("/api/v1")?` البادئة وتخزّنها في `Arc<str>` واحدة مشتركة. ويفحص `PrefixService` طول المسار الجديد عبر `checked_add` وسقف **`MAX_REWRITTEN_URI_LEN`** (`8 KiB`) قبل الحجز القابل للفشل بـ `Vec::try_reserve_exact` والتحويل إلى `Bytes` دون `Box::pin`، فيردّ بـ `400 Bad Request` بصفر تخصيص عند تجاوز السقف.
 
 الآن بعد أن بنينا طبقة وسيط حقيقية، ماذا لو أردنا لفّ الخدمة بثلاث أو أربع طبقات معًا بترتيب مقروء؟ هنا يأتي دور `ServiceBuilder`.
 
 ## 5. تركيب الطبقات بـ `tower::ServiceBuilder`
 
-تخيّل **نقاط التفتيش المتتابعة في المطار**: يمرّ المسافر بالتسجيل أولًا، ثم بوابة العدد الأقصى، ثم الفحص الموقّت. لو لففت ثلاث طبقات يدويًا (`LayerA.layer(LayerB.layer(LayerC.layer(svc)))`) لانعكس الترتيب وصعب تتبّعه؛ لذا توفّر `tower` أداة **`ServiceBuilder`** لكتابة الطبقات **من الأعلى إلى الأسفل** بترتيب مرور الطلب نفسه:
+**المشكلة:** إذا لففت ثلاث طبقات وسيط يدويًا (`LayerA.layer(LayerB.layer(LayerC.layer(svc)))`) انعكس الترتيب البصري عن مسار الطلب وصعب تتبّع أي طبقة تنفّذ أولًا؛ لذلك توفّر `tower` أداة **`ServiceBuilder`** لكتابة الطبقات **من الأعلى إلى الأسفل** بترتيب مرور الطلب نفسه.
+
+**التشبيه:** فكّر في `ServiceBuilder` كـ **نقاط التفتيش المتتابعة في المطار**: يمرّ المسافر بالتسجيل أولًا، ثم بوابة العدد الأقصى، ثم الفحص الموقّت. *(حدود التشبيه: على عكس نقاط التفتيش أحادية الاتجاه، تعود الاستجابة عبر الطبقات نفسها بالاتجاه المعاكس لتسجيل زمن التنفيذ أو تحويل الأخطاء).*
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http]
@@ -514,7 +516,7 @@ println!("budget ok");
 **الحل الجذري في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) و[`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs):** نستبدل المستقبل المعبّأ عشوائيًا (`Pin<Box<dyn Future>>`) بمستقبلات ملموسة خالية من `Box::pin` ومُدقَّقة بميزانية تخصيص عبر `rl-alloc-counter` في [`tests/allocation_budgets.rs`](../examples/level-05-web-db/tests/allocation_budgets.rs):
 - **`ItemsServerFuture`:** مسار `Ready` بصفر تخصيص لرفض المسارات المجهولة والمصادقة الفاشلة برسائل ساكنة، ومسار `Unary` بصندوق واحد فقط دون تغليف مزدوج.
 - **`GrpcStatusErrorFuture<F>`:** يستبدل `Pin<Box<dyn Future>>` في `GrpcStatusError::call` بمستقبل ملموس يطوي أخطاء `poll_ready` وأخطاء الخدمة الداخلية إلى `tonic::Status` بصفر تخصيص على الكومة (`AllocDelta::ZERO`) مع الحفاظ على `#![forbid(unsafe_code)]`.
-- **المخزن الواحد في `PrefixService::call`:** يجمع `PathAndQuery` داخل `BytesMut` واحد محسوب السعة ثم يحوّله بـ `PathAndQuery::from_maybe_shared(buf.freeze())` (`<= 1` تخصيص وصفر إعادة تخصيص)، ويردّ بـ `PrefixFuture` الملموس (`400 Bad Request`) دون مساس بـ `req.uri_mut()` عند فشل `Uri::from_parts`.
+- **الحجز المحدود القابل للفشل في `PrefixService::call`:** يحسب طول `PathAndQuery` عبر `checked_add` ويتحقّق من سقف **`MAX_REWRITTEN_URI_LEN`** (`8 KiB`) قبل حجز مخزن واحد عبر `Vec::try_reserve_exact` وتحويله بـ `PathAndQuery::from_maybe_shared` (`<= 1` تخصيص للمسار الصالح)، ويردّ بـ `PrefixFuture` الملموس (`400 Bad Request`) بصفر تخصيص عند الفشل أو تجاوز السقف.
 
 أما عند تركيب الطبقات القابلة للفشل (`TimeoutLayer` و `LoadShedLayer`)، فتوحّد `tower` أخطاءها في **`BoxError`** (`Box<dyn Error + Send + Sync + 'static>`) كي تفحصها بـ `err.is::<T>()`، ثم تحوّلها إلى استجابات لا تفشل (`Error = Infallible`) عبر `HandleErrorLayer` في `Axum` أو `GrpcStatusErrorLayer` في `tonic` (مع تغليف `.rate_limit(...)` بـ `.buffer(1024)` لأن محدّد المعدّل لا يطبّق `Clone`).
 
@@ -539,7 +541,7 @@ mount_on_router(TimeoutSvc); // E0271: `<TimeoutSvc as Svc>::Error` != `Infallib
 - **`0x00` لإطارات البيانات** (صفر أو أكثر) يليها **`0x80` لإطار التذييلات الختامي** (واحد على الأكثر في النهاية فقط، مع رفض أي `\r` أو `\n` داخل القيم ضد حقن التذييلات، وفرض حدود `max_frame_bytes` و `max_frames` و `max_total_bytes`).
 - **سياسة `CORS` الإلزامية:** اسمح بطريقة `POST` والترويسات `x-grpc-web, content-type, grpc-timeout`، واكشف `Access-Control-Expose-Headers: grpc-status, grpc-message` وإلا سيحجب المتصفح قراءة رموز أخطاء `gRPC`.
   - للتحقق الصارم من أصول `CORS` وتأطير `gRPC-Web` راجع [`examples/authority-primitives/`](../examples/authority-primitives/) و [`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) (حيث يقبل `GrpcWebCorsPolicy::try_new` تعداد `CorsCredentialsMode` الصريح مع شرائح مستعارة `&[&str]` لرفض السياسة غير الآمنة قبل أي حجز ذاكرة) والمختبر في [`exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs).
-- **أخطاء ما قبل المصادقة بصفر تخصيص (`GrpcWebError` و `InlineLabel`):** لو حمل خطأ الرفض نص `String` على الكومة عند رفض ترويسة أو تذييل أو أصل مزوّر، لأجبر مهاجم غير مصادَق الخادمَ على تخصيص الكومة مع كل طلب فاشل (**تضخيم الذاكرة / DoS**). لذلك يطبّق [`GrpcWebError`](../examples/level-05-web-db/src/grpc_web.rs) سمة `Copy` ويخزّن الملصق في **`InlineLabel`** من [`stack-buf-primitives`](../examples/stack-buf-primitives/src/inline_label.rs) (48 بايتًا على المكدس ببتر UTF-8 آمن).
+- **أخطاء ما قبل المصادقة بصفر تخصيص والترميز ثنائي المرور (`encode_grpc_web_frames`):** يطبّق [`GrpcWebError`](../examples/level-05-web-db/src/grpc_web.rs) سمة `Copy` ويخزّن الملصقات في **`InlineLabel`** على المكدس لمنع تضخيم الذاكرة (DoS). وتتحقّق `encode_grpc_web_frames` في مرور أول كامل من ترتيب التذييلات وصحتها وسقف `u32` والمجموع عبر `checked_add` قبل `Vec::try_reserve_exact`، فترفض الإدخال الفاسد بصفر تخصيص أو تُعيد `AllocationFailed` وتبقي الترميز الصالح عند تخصيص واحد.
 
 ```rust
 fn encode_grpc_web_frame(flag: u8, payload: &[u8]) -> Vec<u8> {

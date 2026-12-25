@@ -321,7 +321,9 @@ where
         request: impl IntoRequest<GetItemRequest>,
     ) -> Result<Response<GetItemResponse>, Status> {
         self.inner.ready().await.map_err(|err| {
-            Status::unavailable(format!("gRPC service not ready: {}", err.into()))
+            let err = err.into();
+            tracing::error!(error = %err, "gRPC client transport not ready");
+            Status::unavailable("gRPC service not ready")
         })?;
         let codec = ProstCodec::<GetItemRequest, GetItemResponse>::default();
         let path = PathAndQuery::from_static(GET_ITEM_PATH);
