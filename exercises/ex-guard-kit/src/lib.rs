@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+mod cfg_test_spans;
 pub mod contract;
 pub mod drills;
 pub mod exercise_inspect;
@@ -40,7 +41,7 @@ pub mod streaming;
 pub mod typestate_audit;
 pub mod verifier_audit;
 
-pub use ast::{FnBody, ImplQuery, ParsedBlock, ParsedSource};
+pub use ast::{FilteredAstView, FnBody, ImplQuery, ParsedBlock, ParsedSource};
 pub use contract::{DrillContract, assert_guard_rejects_bypasses};
 pub use drills::{DrillSpec, DrillSuite, contract_backed_source_guard};
 pub use exercise_inspect::{DrillStringCandidate, ExerciseInspection, inspect_exercise_ast};
@@ -55,10 +56,12 @@ pub use safety::{
     check_safety_comments_for_unsafe_blocks,
 };
 pub use security_audit::{
-    SecurityAuditFinding, audit_auth_extractor_encapsulation, audit_blocking_in_async,
-    audit_constant_time_helpers, audit_from_request_parts_raw_headers,
-    audit_invariant_zeroize_guard, audit_jwt_claims, audit_provenance_structs,
-    audit_session_auth_drift, audit_token_issuer_secret, audit_typestate_builder_option,
+    SecurityAuditFinding, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
+    audit_blocking_in_async, audit_constant_time_helpers, audit_from_request_parts_raw_headers,
+    audit_invariant_zeroize_guard, audit_jwt_claims, audit_primitive_policy_enums,
+    audit_prod_panics, audit_provenance_structs, audit_session_auth_drift,
+    audit_stack_buf_zeroize, audit_token_issuer_secret, audit_ttl_store_hygiene,
+    audit_typestate_builder_option,
 };
 pub use streaming::{
     ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,
@@ -69,6 +72,6 @@ pub use typestate_audit::{
     audit_typestate_with_context,
 };
 pub use verifier_audit::{
-    VerifierAuditFinding, VerifierAuditKind, audit_parsed_verifiers, audit_verifier_sealing,
-    check_verifier_sealing,
+    VerifierAuditFinding, VerifierAuditKind, audit_filtered_verifiers, audit_parsed_verifiers,
+    audit_verifier_sealing, check_verifier_sealing,
 };

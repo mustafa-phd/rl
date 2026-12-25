@@ -3,6 +3,7 @@
 use crate::ast::ParsedSource;
 use crate::safety::check_safety_comments_for_parsed;
 
+use super::security_rules;
 use super::{ContractRule, DrillContract};
 
 impl DrillContract {
@@ -401,6 +402,59 @@ impl DrillContract {
                         ));
                     }
                 }
+                ContractRule::RequireVolatileMmioFn {
+                    fn_name,
+                    intrinsic,
+                    required_tainted_params,
+                } => security_rules::eval_volatile_mmio_fn(
+                    parsed,
+                    label,
+                    fn_name,
+                    intrinsic,
+                    *required_tainted_params,
+                )?,
+                ContractRule::RequireCtEqFn { fn_name } => {
+                    security_rules::eval_ct_eq_fn(parsed, label, fn_name)?;
+                }
+                ContractRule::RequireCtEqMethod {
+                    type_name,
+                    method_name,
+                    delegate_fn,
+                } => security_rules::eval_ct_eq_method(
+                    parsed,
+                    label,
+                    type_name,
+                    method_name,
+                    delegate_fn,
+                )?,
+                ContractRule::RequireBranchlessCtSelect { fn_name } => {
+                    security_rules::eval_branchless_ct_select(parsed, label, fn_name)?;
+                }
+                ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
+                    security_rules::eval_volatile_zeroize_fn(parsed, label, fn_name, buf_param)?;
+                }
+                ContractRule::RequireZeroizeDropImpl {
+                    type_name,
+                    zeroize_fn,
+                } => security_rules::eval_zeroize_drop_impl(parsed, label, type_name, zeroize_fn)?,
+                ContractRule::RequirePkceCtFn {
+                    fn_name,
+                    allowed_ct_helpers,
+                } => security_rules::eval_pkce_ct_fn(parsed, label, fn_name, allowed_ct_helpers)?,
+                ContractRule::RequirePaeOverflowGuard { fn_name } => {
+                    security_rules::eval_pae_overflow_guard(parsed, label, fn_name)?;
+                }
+                ContractRule::RequireGatewayCtFlows {
+                    fn_name,
+                    mac_producer,
+                    pkce_field,
+                } => security_rules::eval_gateway_ct_flows(
+                    parsed,
+                    label,
+                    fn_name,
+                    mac_producer,
+                    pkce_field,
+                )?,
                 ContractRule::Custom(check) => check(parsed, raw_src)?,
             }
         }
@@ -553,6 +607,36 @@ impl DrillContract {
                 ContractRule::RequireParamOwnedType { fn_name, type_name } => {
                     symbols.extend([*fn_name, *type_name]);
                 }
+                ContractRule::RequireVolatileMmioFn {
+                    fn_name, intrinsic, ..
+                } => symbols.extend([*fn_name, *intrinsic]),
+                ContractRule::RequireCtEqFn { fn_name }
+                | ContractRule::RequireBranchlessCtSelect { fn_name }
+                | ContractRule::RequirePaeOverflowGuard { fn_name } => symbols.push(*fn_name),
+                ContractRule::RequireCtEqMethod {
+                    type_name,
+                    method_name,
+                    delegate_fn,
+                } => symbols.extend([*type_name, *method_name, *delegate_fn]),
+                ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
+                    symbols.extend([*fn_name, *buf_param]);
+                }
+                ContractRule::RequireZeroizeDropImpl {
+                    type_name,
+                    zeroize_fn,
+                } => symbols.extend([*type_name, *zeroize_fn]),
+                ContractRule::RequirePkceCtFn {
+                    fn_name,
+                    allowed_ct_helpers,
+                } => {
+                    symbols.push(*fn_name);
+                    symbols.extend(allowed_ct_helpers.iter().copied());
+                }
+                ContractRule::RequireGatewayCtFlows {
+                    fn_name,
+                    mac_producer,
+                    pkce_field,
+                } => symbols.extend([*fn_name, *mac_producer, *pkce_field]),
                 ContractRule::ForbidWildcardMatchArms
                 | ContractRule::ForbidStaticOrStaticLifetime
                 | ContractRule::Custom(_) => {}

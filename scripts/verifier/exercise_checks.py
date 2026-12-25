@@ -39,6 +39,8 @@ from verifier.parsers import (  # noqa: E402
     parse_yaml_workflow,
 )
 from verifier.rust_audit import (  # noqa: E402
+    count_inline_cfg_test_lines_via_audit,
+    get_cfg_test_spans_via_audit,
     inspect_exercise_via_audit,
     lex_rust2024_via_audit,
 )
@@ -994,36 +996,6 @@ def verify_ex05_module_readme_parity(
 
 
 
-_TOP_LEVEL_PUB_FN_RE = re.compile(
-    r"pub\s+(?:(?:const|async|unsafe)\s+)*(?:extern\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b"
-)
-
-_FN_DEF_RE = re.compile(r"fn\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
-
-_TODO_MACRO_RE = re.compile(r"\b(?:todo|unimplemented)!\s*[\(\[\{]")
-
-_PANIC_MACRO_RE = re.compile(r"\bpanic!\s*([\(\[\{])")
-
-_PANIC_STUB_PHRASE_RE = re.compile(
-    r"(?:غير\s+مُ?نفَّ?ذ\s+بعد|not\s+yet\s+implemented|\bunimplemented\b)",
-    re.IGNORECASE,
-)
-
-_BROKEN_STUB_MARKER_RE = re.compile(
-    r"(?://[^\n]*|/\*[\s\S]*?\*/)"
-)
-
-_BROKEN_STUB_PHRASE_RE = re.compile(
-    r"(?:مكسور(?:ة)?\s+عمد(?:ًا|ا)|intentionally\s+broken|broken\s+stub)",
-    re.IGNORECASE,
-)
-
-_IMPL_OR_TRAIT_RE = re.compile(r"\b(?:impl|trait)\b")
-
-_TRAIT_DEF_RE = re.compile(r"trait\s+([a-zA-Z_][a-zA-Z0-9_]*)\b")
-
-
-
 def collect_exercise_todo_free_fns(
     exercise_src_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
@@ -1605,15 +1577,9 @@ def verify_lesson_challenge_self_spoilers(
 
 
 
-_TRAIT_DEF_RE = re.compile(r"\btrait\s+([A-Z][A-Za-z0-9_]*)\b")
-
 _CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
 
 _CROSS_LEVEL_DRILL_IGNORED_FNS: frozenset[str] = frozenset({"main"})
-
-_DRILL_TOP_LEVEL_TYPE_RE = re.compile(
-    r"\b(?:struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
 
 _UNIFIED_DRILL_IGNORED_SYMBOLS: frozenset[str] = frozenset(
     {
@@ -2281,9 +2247,9 @@ def verify_level08_abi_and_anti_spoilers(
     if layout_rs.is_file():
         src = snapshot_read_text(layout_rs)
         masked_src = _mask_rust_strings_and_comments(src)
-        cfg_test_match = re.search(r"#\[cfg\(\s*test\s*\)\]", masked_src)
-        if cfg_test_match is not None:
-            split_idx = cfg_test_match.start()
+        cfg_spans = get_cfg_test_spans_via_audit(src)
+        if cfg_spans:
+            split_idx = cfg_spans[0][0]
             prod_src = masked_src[:split_idx]
             test_src = masked_src[split_idx:]
             raw_test_src = src[split_idx:]
@@ -2344,10 +2310,6 @@ _EMBEDDED_DRILL_SOLUTION_RE = re.compile(
     r"(valid_(?:0\d+|drill[A-Za-z0-9_]*|solution[A-Za-z0-9_]*)"
     r"|(?:drill_?\d+[A-Za-z0-9_]*|[A-Za-z0-9_]*drill[A-Za-z0-9_]*)_(?:valid[A-Za-z0-9_]*|ok)"
     r"|(?:solution|answer|snippet|sample|fixture|case)_(?:valid|ok))\b"
-)
-
-_BINDING_START_RE = re.compile(
-    r"\b(?:let(?:\s+mut)?|const|static|for)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 
 _NEGATIVE_FIXTURE_BINDING_RE = re.compile(
@@ -4244,46 +4206,17 @@ _EX10_CLEAR_ZEROIZE_FN_RE = re.compile(
 
 _EX10_CLEAR_ZEROIZE_CALL_RE = re.compile(r"\.\s*clear_zeroize\s*\(\s*\)")
 
-_EX10_CFG_TEST_ITEM_RE = re.compile(
-    r"#\s*\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]"
-    r"(?:\s*#\[[^\]]*\])*\s*"
-    r"(?:pub(?:\s*\([^)]*\))?\s+)?"
-    r"(?:(?:async|unsafe|const)\s+)*(?:mod|fn)\b"
-)
-
-
-def _strip_cfg_test_blocks_for_ex10(masked: str) -> str:
-    """Replace `#[cfg(test)]` `mod`/`fn` items with spaces while preserving offsets."""
-    n = len(masked)
+def _mask_cfg_test_for_ex10(raw: str, masked: str) -> str:
+    """Replace `#[cfg(test)]` items (computed from `raw` via `ex-guard-audit`) with spaces while preserving offsets."""
+    spans = get_cfg_test_spans_via_audit(raw)
+    if not spans:
+        return masked
     chars = list(masked)
-    for m in _EX10_CFG_TEST_ITEM_RE.finditer(masked):
-        pos = m.end()
-        brace_idx = -1
-        while pos < n:
-            if masked[pos] == "{":
-                brace_idx = pos
-                break
-            if masked[pos] == ";":
-                break
-            pos += 1
-        if brace_idx == -1:
-            continue
-        depth = 0
-        i = brace_idx
-        end_idx = -1
-        while i < n:
-            if masked[i] == "{":
-                depth += 1
-            elif masked[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    end_idx = i + 1
-                    break
-            i += 1
-        if end_idx != -1:
-            for k in range(m.start(), end_idx):
-                if chars[k] != "\n":
-                    chars[k] = " "
+    n = len(chars)
+    for start, end in spans:
+        for k in range(max(0, start), min(end, n)):
+            if chars[k] != "\n":
+                chars[k] = " "
     return "".join(chars)
 
 
@@ -4372,7 +4305,7 @@ def verify_ex10_nostd_mmio_parity(
         rel_posix = rs_file.relative_to(repo_root).as_posix()
         raw = snapshot_read_text(rs_file)
         masked = _mask_rust_strings_and_comments(raw)
-        prod_masked = _strip_cfg_test_blocks_for_ex10(masked)
+        prod_masked = _mask_cfg_test_for_ex10(raw, masked)
 
         for em in _EX10_PUB_ERROR_ENUM_RE.finditer(prod_masked):
             enum_name = em.group(1)
@@ -4413,7 +4346,7 @@ def verify_ex10_nostd_mmio_parity(
         elif (fname, enum_name) not in found_non_exhaustive:
             # Avoid duplicate error if enum existed without #[non_exhaustive] (already reported above).
             raw = snapshot_read_text(target)
-            prod_masked = _strip_cfg_test_blocks_for_ex10(_mask_rust_strings_and_comments(raw))
+            prod_masked = _mask_cfg_test_for_ex10(raw, _mask_rust_strings_and_comments(raw))
             if not re.search(rf"\bpub\s+enum\s+{re.escape(enum_name)}\b", prod_masked):
                 errors.append(
                     f"exercises/ex-10-nostd-mmio/src/{fname}: ex10-parity lint: missing required "
@@ -4429,7 +4362,7 @@ def verify_ex10_nostd_mmio_parity(
     else:
         fb_raw = snapshot_read_text(fixed_buf_path)
         fb_masked = _mask_rust_strings_and_comments(fb_raw)
-        fb_prod = _strip_cfg_test_blocks_for_ex10(fb_masked)
+        fb_prod = _mask_cfg_test_for_ex10(fb_raw, fb_masked)
         fn_defs = list(_EX10_CLEAR_ZEROIZE_FN_RE.finditer(fb_prod))
         if len(fn_defs) < 2:
             errors.append(
@@ -4481,7 +4414,7 @@ def verify_ex10_nostd_mmio_parity(
     if sandbox_path.is_file():
         sb_raw = snapshot_read_text(sandbox_path)
         sb_masked = _mask_rust_strings_and_comments(sb_raw)
-        sb_prod = _strip_cfg_test_blocks_for_ex10(sb_masked)
+        sb_prod = _mask_cfg_test_for_ex10(sb_raw, sb_masked)
         if not re.search(r"\bControlChar\b", sb_prod):
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: `PathError` "
@@ -4497,7 +4430,7 @@ def verify_ex10_nostd_mmio_parity(
     if xdp_path.is_file():
         xdp_raw = snapshot_read_text(xdp_path)
         xdp_masked = _mask_rust_strings_and_comments(xdp_raw)
-        xdp_prod = _strip_cfg_test_blocks_for_ex10(xdp_masked)
+        xdp_prod = _mask_cfg_test_for_ex10(xdp_raw, xdp_masked)
         if not re.search(r"\bpub\s+const\s+ARP_MIN_HLEN\s*:\s*usize\s*=\s*28\s*;", xdp_prod):
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
@@ -4563,69 +4496,10 @@ _SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
     "examples/ttl-store/src",
 )
 
-_INLINE_CFG_TEST_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
-
-
 def _is_dedicated_test_submodule_file(rs_path: pathlib.Path) -> bool:
     """Return True for dedicated sibling test submodule files (`*_tests.rs`, `tests_*.rs`, `tests.rs`)."""
     name = rs_path.name
     return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
-
-
-def _count_inline_cfg_test_lines(raw: str) -> int:
-    """Count distinct lines covered by inline `#[cfg(test)]` items in a Rust source file.
-
-    Masks strings and comments first so `#[cfg(test)]` or braces inside comments/literals
-    cannot spoof or skew the count.
-    """
-    masked = _mask_rust_strings_and_comments(raw)
-    n = len(masked)
-    covered_lines: Set[int] = set()
-
-    for m in _INLINE_CFG_TEST_ATTR_RE.finditer(masked):
-        start_line = masked.count("\n", 0, m.start())
-        pos = m.end()
-        end_pos = m.end()
-
-        while pos < n:
-            ch = masked[pos]
-            if ch == "#" and pos + 1 < n and masked[pos + 1] == "[":
-                # Skip chained outer attributes such as `#[path = "..."]` or `#[allow(...)]`.
-                bracket_depth = 0
-                while pos < n:
-                    if masked[pos] == "[":
-                        bracket_depth += 1
-                    elif masked[pos] == "]":
-                        bracket_depth -= 1
-                        if bracket_depth == 0:
-                            pos += 1
-                            break
-                    pos += 1
-                continue
-            if ch == "{":
-                brace_depth = 0
-                i = pos
-                while i < n:
-                    if masked[i] == "{":
-                        brace_depth += 1
-                    elif masked[i] == "}":
-                        brace_depth -= 1
-                        if brace_depth == 0:
-                            end_pos = i
-                            break
-                    i += 1
-                else:
-                    end_pos = n - 1
-                break
-            if ch == ";":
-                end_pos = pos
-                break
-            pos += 1
-
-        end_line = masked.count("\n", 0, end_pos)
-        covered_lines.update(range(start_line, end_line + 1))
-
-    return len(covered_lines)
 
 
 def verify_sloc_and_inline_test_guardrails(
@@ -4652,7 +4526,7 @@ def verify_sloc_and_inline_test_guardrails(
                 continue
             raw = snapshot_read_text(rs_file)
             total_prod_sloc += len(raw.splitlines())
-            inline_cfg_test_sloc += _count_inline_cfg_test_lines(raw)
+            inline_cfg_test_sloc += count_inline_cfg_test_lines_via_audit(raw)
 
         if (
             total_prod_sloc > 0

@@ -2698,6 +2698,103 @@ fn test_declarative_drill_contract_builders_and_bypasses() {
     ]);
 }
 
+fn test_zero_clone_filtered_view_and_batch_audit() {
+    use std::io::Write as _;
+    use std::process::Command;
+
+    // 1) FilteredAstView rejects #[cfg(not(test))] and #[cfg(test)] shadowing with 0 syn::File clones.
+    let clones_before = ParsedSource::__file_clone_count();
+    let cfg_not_test = ParsedSource::parse_preserving_tests(
+        "#[cfg(not(test))]\npub fn only_prod() {}\n#[cfg(test)]\npub fn only_prod() {}\n",
+    )
+    .expect("unnormalized parse");
+    assert!(
+        cfg_not_test.filtered_prod_view().is_err(),
+        "filtered_prod_view must reject #[cfg(not(test))]"
+    );
+
+    let shadow_src = ParsedSource::parse_preserving_tests(
+        "pub fn guarded() -> u32 { 1 }\n#[cfg(test)]\npub fn guarded() -> u32 { 2 }\n",
+    )
+    .expect("unnormalized parse");
+    assert!(
+        shadow_src.filtered_prod_view().is_err(),
+        "filtered_prod_view must reject #[cfg(test)] shadowing"
+    );
+
+    let valid_with_tests = ParsedSource::parse_preserving_tests(
+        r#"
+mod sealed { pub trait Sealed {} }
+pub trait GoodVerifier: sealed::Sealed {}
+#[cfg(test)]
+mod tests {
+    pub trait UnsealedTestOnlyVerifier {}
+    #[test]
+    fn t() { let _ = Some(1).unwrap(); }
+}
+"#,
+    )
+    .expect("valid unnormalized parse");
+    let view = valid_with_tests
+        .filtered_prod_view()
+        .expect("filtered_prod_view accepts clean prod + cfg(test) module");
+    assert!(
+        ex_guard_kit::audit_filtered_verifiers(&view).is_empty(),
+        "audit_filtered_verifiers must ignore #[cfg(test)] items"
+    );
+    assert_eq!(
+        ParsedSource::__file_clone_count() - clones_before,
+        0,
+        "FilteredAstView and audit_filtered_verifiers must perform zero syn::File clones"
+    );
+
+    // 2) Batch ex-guard-audit parses each file once (parse_calls == 2) with zero syn::File clones (file_clones == 0).
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let manifest = r#"{"requests":[
+        {"id":"a.rs","source":"mod sealed { pub trait Sealed {} }\npub trait OkVerifier: sealed::Sealed {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() { let _ = Some(1).unwrap(); }\n}\n","checks":["safety","verifier","exercise_inspect","app_state_and_order_by","primitive_policy_enums","ttl_store_hygiene","prod_panics","stack_buf_zeroize"]},
+        {"id":"b.rs","source":"pub struct AppState { pub secret_key: String }\npub fn bad() { let _ = Some(1).unwrap(); }\n","checks":["safety","verifier","exercise_inspect","app_state_and_order_by","prod_panics"]}
+    ]}"#;
+    let mut child = Command::new(bin)
+        .arg("--batch-stdin")
+        .env("EX_GUARD_AUDIT_INCLUDE_CLONE_STATS", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn ex-guard-audit");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(manifest.as_bytes())
+        .expect("write manifest");
+    let out = child.wait_with_output().expect("wait ex-guard-audit");
+    assert!(
+        out.status.success(),
+        "ex-guard-audit must succeed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 json");
+    assert!(
+        stdout.contains("\"parse_calls\":2"),
+        "expected parse_calls == 2, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"file_clones\":0"),
+        "expected file_clones == 0, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"cfg_test_spans\":[[") && stdout.contains("\"inline_cfg_test_lines\":5"),
+        "expected cfg_test_spans and inline_cfg_test_lines in exercise_inspect output: {stdout}"
+    );
+    assert!(
+        stdout.contains("app_state_pub_fields")
+            && stdout.contains("app_state_raw_secret_field")
+            && stdout.contains("prod_unwrap"),
+        "expected extra_guards findings on b.rs: {stdout}"
+    );
+}
+
 pub fn run() {
     test_drill_suite_runner_and_raii_cleanup();
     test_drill_suite_rejects_empty_main_stub_with_guard_and_driver();
@@ -2712,4 +2809,5 @@ pub fn run() {
     test_parsed_source_thread_local_cache_and_baseline_bypass_self_checks();
     test_manual_secret_trait_impl_auditing_and_cli_json();
     test_declarative_drill_contract_builders_and_bypasses();
+    test_zero_clone_filtered_view_and_batch_audit();
 }

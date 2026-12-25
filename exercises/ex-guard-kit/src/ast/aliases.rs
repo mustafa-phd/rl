@@ -54,6 +54,67 @@ pub(super) fn collect_use_aliases(file: &File) -> HashMap<String, Vec<String>> {
     aliases
 }
 
+/// يجمع تعيينات `use ... as Alias` الإنتاجية فقط (مع تخطي العناصر الكاذبة في الإنتاج مثل `#[cfg(test)]`)
+/// دون أي استنساخ لشجرة `syn::File`.
+pub(super) fn collect_prod_use_aliases(file: &File) -> HashMap<String, Vec<String>> {
+    fn visit_items(items: &[syn::Item], aliases: &mut HashMap<String, Vec<String>>) {
+        for item in items {
+            let attrs = match item {
+                syn::Item::Use(u) => &u.attrs,
+                syn::Item::Mod(m) => &m.attrs,
+                syn::Item::Fn(f) => &f.attrs,
+                syn::Item::Impl(i) => &i.attrs,
+                syn::Item::Trait(t) => &t.attrs,
+                _ => continue,
+            };
+            if super::cfg::attrs_is_false_in_prod(attrs) {
+                continue;
+            }
+            match item {
+                syn::Item::Use(u) => walk_use_aliases(&u.tree, None, aliases),
+                syn::Item::Mod(m) => {
+                    if let Some((_, sub)) = &m.content {
+                        visit_items(sub, aliases);
+                    }
+                }
+                syn::Item::Fn(f) => visit_block(&f.block, aliases),
+                syn::Item::Impl(imp) => {
+                    for ii in &imp.items {
+                        if let syn::ImplItem::Fn(m) = ii
+                            && !super::cfg::attrs_is_false_in_prod(&m.attrs)
+                        {
+                            visit_block(&m.block, aliases);
+                        }
+                    }
+                }
+                syn::Item::Trait(tr) => {
+                    for ti in &tr.items {
+                        if let syn::TraitItem::Fn(m) = ti
+                            && !super::cfg::attrs_is_false_in_prod(&m.attrs)
+                            && let Some(blk) = &m.default
+                        {
+                            visit_block(blk, aliases);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn visit_block(block: &syn::Block, aliases: &mut HashMap<String, Vec<String>>) {
+        for stmt in &block.stmts {
+            if let syn::Stmt::Item(item) = stmt {
+                visit_items(std::slice::from_ref(item), aliases);
+            }
+        }
+    }
+
+    let mut aliases = HashMap::new();
+    visit_items(&file.items, &mut aliases);
+    aliases
+}
+
 /// يتحقق مما إذا كان الاسم المستعار `start` يؤول إلى `target` مباشرةً أو عبر سلسلة `use ... as Alias`
 /// باستعارة `&str` خالصة دون أي نسخ لـ `String` ومع حماية من الحلقات.
 pub(crate) fn alias_resolves_to<'a>(

@@ -7,6 +7,7 @@ use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Lit, Macro, Pat, Stmt, TraitItem, Type, Visibility};
 
 use crate::ast::ParsedSource;
+use crate::cfg_test_spans::collect_cfg_test_spans_and_lines;
 use crate::security_audit::is_ct_equality_helper_name;
 
 /// سلسلة نصية مستخرجة ومفكوكة التهريب من ملف تدريب أو اختبار.
@@ -21,24 +22,17 @@ pub struct DrillStringCandidate {
 /// نتيجة فحص بنية التمارين لملف أو مقطع Rust 2024 واحد.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExerciseInspection {
-    /// دوال `pub fn` العلوية ذات جسم stub غير محلول (`todo!`/`unimplemented!`/`panic!` stub/تعليق مكسور).
     pub todo_free_fns: Vec<String>,
-    /// جميع الدوال الحرة `fn <name>` خارج كتل `impl`/`trait`.
     pub free_fns: Vec<String>,
-    /// أزواج `(TypeName, method_name)` العلوية داخل `impl` ذات جسم stub غير محلول.
     pub todo_impl_methods: Vec<(String, String)>,
-    /// جميع أزواج `(TypeName, method_name)` داخل كتل `impl`.
     pub impl_methods: Vec<(String, String)>,
-    /// أزواج `(TraitName, method_name)` العلوية داخل `trait` ذات جسم افتراضي غير محلول.
     pub todo_trait_methods: Vec<(String, String)>,
-    /// جميع أزواج `(TraitName, method_name)` داخل كتل `trait` و`impl Trait for Type`.
     pub trait_methods: Vec<(String, String)>,
-    /// الرموز العلوية (`fn`, `struct`, `enum`, `trait`) خارج كتل `impl`/`trait`.
     pub top_level_symbols: Vec<String>,
-    /// تعريفات دوال `ct_eq*`/`constant_time_eq` غير الاختبارية `(name, line)`.
     pub ct_eq_defs: Vec<(String, usize)>,
-    /// السلاسل النصية المفكوكة التهريب (`raw`, `str`, `concat`, `format`) مع اسم الربط المحيط.
     pub string_candidates: Vec<DrillStringCandidate>,
+    pub cfg_test_spans: Vec<(usize, usize)>,
+    pub inline_cfg_test_lines: usize,
 }
 
 /// يفحص شجرة [`ParsedSource`] والنص الخام ويعيد [`ExerciseInspection`] حتميًا ومرتبًا.
@@ -55,6 +49,8 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
     let mut string_candidates: Vec<DrillStringCandidate> = Vec::new();
 
     let line_starts = compute_line_starts(raw_src);
+    let (cfg_test_spans, inline_cfg_test_lines) =
+        collect_cfg_test_spans_and_lines(raw_src, &parsed.file().items);
     let items = &parsed.file().items;
 
     // 1. Top-level items only (depth == 0) for todo_*_fns/methods
@@ -119,6 +115,8 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
         top_level_symbols: top_symbols.into_iter().collect(),
         ct_eq_defs,
         string_candidates,
+        cfg_test_spans,
+        inline_cfg_test_lines,
     }
 }
 

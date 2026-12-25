@@ -43,9 +43,11 @@ from verifier.parsers import (  # noqa: E402
 from verifier.rust_audit import (  # noqa: E402
     audit_ast_checks_via_audit,
     crate_id_for_rs_path,
+    get_cfg_test_spans_via_audit,
     lex_rust2024_via_audit,
     resolve_ex_guard_audit_bin,
     run_ex_guard_audit_files,
+    strip_cfg_test_via_audit,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
@@ -607,24 +609,9 @@ def _find_async_fn_body_open_brace(masked: str, start_idx: int) -> Optional[int]
 
 
 
-_CFG_TEST_ITEM_RE = re.compile(
-    r"#\[\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]"
-    r"(?:\s*#\[[^\]]*\])*\s*"
-    r"(?:pub(?:\s*\([^)]*\))?\s+)?"
-    r"(?:(?:async|unsafe|const)\s+)*(?:mod|fn)\b"
-)
-
-
-def _strip_cfg_test_items(masked: str) -> str:
-    """Mask `#[cfg(test)]`-annotated `mod` and `fn` bodies with spaces."""
-    spans: List[Tuple[int, int]] = []
-    for m in _CFG_TEST_ITEM_RE.finditer(masked):
-        open_brace = _find_async_fn_body_open_brace(masked, m.end())
-        if open_brace is None:
-            continue
-        close_end = _skip_balanced(masked, open_brace, "{", "}")
-        if close_end > open_brace:
-            spans.append((m.start(), close_end))
+def _mask_cfg_test_using_audit(raw: str, masked: str) -> str:
+    """Mask `#[cfg(test)]` item spans (computed from `raw` via `ex-guard-audit`) onto `masked`."""
+    spans = get_cfg_test_spans_via_audit(raw)
     if not spans:
         return masked
     return _mask_spans(masked, spans)
@@ -743,77 +730,6 @@ def _strip_rust_file_exemptions(
 
 
 
-FROM_REQUEST_PARTS_IMPL_RE = re.compile(
-    r"\bimpl\b[^{};]*?\bFromRequestParts\b[^{};]*?\bfor\s+"
-    r"(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
-RUST_STRUCT_DECL_RE = re.compile(
-    r"(?P<vis>\bpub(?:\s*\([^)]*\))?\s+)?\bstruct\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
-SECURITY_STRUCT_PREFIX_RE = re.compile(
-    r"^(?:Authenticated|Verified|Validated|Authorized)"
-)
-
-ACTOR_SECURITY_STRUCT_RE = re.compile(r"^(?:Actor|ActorContext)$")
-
-SECURITY_TUPLE_STRUCT_PREFIX_RE = SECURITY_STRUCT_PREFIX_RE
-
-PUB_FIELD_VIS_RE = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\b")
-
-_AUTH_FN_SIG_RE = re.compile(
-    r"\bfn\s+(?P<name>(?:authenticate|verify(?:_[a-z0-9_]+)?|login|sign_in|authorize(?:_[a-z0-9_]+)?))\s*(?:<[^>]*>)?\s*\("
-)
-
-_CALLER_EXPECTED_SECRET_PARAM_RE = re.compile(
-    r"\b(_?expected_(?:token|secret|password|passphrase|credential|key|api_key|mac|hmac|signature))\s*:"
-)
-
-_SESSION_IMPL_HEADER_RE = re.compile(
-    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*Session(?:\s*<\s*(?P<state>[^>]+?)\s*>)?\s*(?:where\b[^{]*)?\{"
-)
-
-_SESSION_CTOR_FN_RE = re.compile(r"\bfn\s+(?P<name>new|new_unauthenticated|unauthenticated)\s*(?:<[^>]*>)?\s*\(")
-
-_ROLE_PARAM_RE = re.compile(r"\b[A-Za-z_]\w*\s*:\s*(?:[A-Za-z_]\w*::)*(?:Role|ActorRole)\b")
-
-_ACTOR_IMPL_HEADER_RE = re.compile(
-    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*(?P<type>ActorContext|Actor)\b(?:\s*<[^>]*>)?\s*(?:where\b[^{]*)?\{"
-)
-
-_ACTOR_PUB_FN_RE = re.compile(
-    r"\bpub(?!\s*\()\s+(?:(?:const|async|unsafe)\s+)*fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
-)
-
-_ACTOR_PRIVILEGED_CTOR_NAME_RE = re.compile(
-    r"^(?:admin|member|moderator|superuser|staff|operator|as_admin|as_member|with_role|from_role|for_role)$"
-)
-
-_VERIFIER_PARAM_RE = re.compile(
-    r"\b(?:SessionVerifier|AuthIssuer|CredentialVerifier|TokenVerifier|AuthVerifier)\b"
-)
-
-_SESSION_STRUCT_HEADER_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+(?P<name>(?:[A-Za-z0-9_]*Session))\b(?:\s*<[^>]*>)?\s*(?:where\b[^{;]*)?\{"
-)
-
-_REFCELL_VEC_STRING_RE = re.compile(
-    r"\b(?:(?:std|core)::cell::)?RefCell\s*<\s*Vec\s*<\s*String\s*>\s*>"
-)
-
-_SCOPE_AUTHZ_FN_SIG_RE = re.compile(
-    r"\bfn\s+(?P<name>(?:authorize(?:_[a-z0-9_]+)?|require_[a-z0-9_]*scopes?))\s*(?:<[^>]*>)?\s*\("
-)
-
-_CALLER_SCOPE_SLICE_PARAM_RE = re.compile(
-    r"\b(?P<param>_?(?:caller_scopes|user_scopes|scopes|permissions|grants))\s*:\s*"
-    r"(?P<ty>&\s*(?:'[a-zA-Z_][a-zA-Z0-9_]*\s+)?\[\s*(?:&\s*(?:'[a-zA-Z_][a-zA-Z0-9_]*\s+)?str|String)\s*\]"
-    r"|Vec\s*<\s*String\s*>)"
-)
-
-
-
 def verify_auth_extractor_encapsulation_guardrails(
     code: str,
     loc: str,
@@ -873,7 +789,7 @@ def verify_app_state_and_order_by_guardrails(
 ) -> None:
     """Reject `pub auth_key` fields on `AppState` structs and `format!(\"ORDER BY ...\")`
     allocations in security modules outside `#[cfg(test)]`."""
-    masked_no_test = _strip_cfg_test_items(masked_code)
+    masked_no_test = _mask_cfg_test_using_audit(filtered_raw, masked_code)
 
     for struct_match in _APP_STATE_STRUCT_RE.finditer(masked_no_test):
         open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
@@ -955,7 +871,7 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
     if not (is_token_src or is_authority_src or is_graphql_src):
         return
 
-    non_test = _strip_cfg_test_items(code)
+    non_test = strip_cfg_test_via_audit(code)
 
     if is_token_src:
         for m in _TOKEN_POLICY_STRUCT_RE.finditer(non_test):
@@ -1524,42 +1440,6 @@ _PUB_FN_START_RE = re.compile(
     r"\bpub\s+(?:async\s+)?(?:const\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 
-_CFG_TEST_MOD_START_RE = re.compile(
-    r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
-)
-
-
-
-def _skip_balanced(text: str, pos: int, open_ch: str, close_ch: str) -> int:
-    """Return index immediately after matching `close_ch`, or -1 if unbalanced."""
-    if pos >= len(text) or text[pos] != open_ch:
-        return -1
-    depth = 0
-    i = pos
-    while i < len(text):
-        ch = text[i]
-        if ch == open_ch:
-            depth += 1
-        elif ch == close_ch:
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return -1
-
-
-
-def _collect_cfg_test_spans(masked: str) -> List[Tuple[int, int]]:
-    spans: List[Tuple[int, int]] = []
-    for match in _CFG_TEST_MOD_START_RE.finditer(masked):
-        brace_idx = match.end() - 1
-        end_idx = _skip_balanced(masked, brace_idx, "{", "}")
-        if end_idx != -1:
-            spans.append((brace_idx, end_idx))
-    return spans
-
-
-
 def verify_token_issuer_secret_string_returns(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -1647,7 +1527,7 @@ def verify_ttl_store_consumer_hygiene(
                 rel_posix = rel_path.as_posix()
                 raw = snapshot_read_text(rs_file)
                 masked = _mask_rust_strings_and_comments(raw)
-                cfg_test_spans = _collect_cfg_test_spans(masked)
+                cfg_test_spans = list(get_cfg_test_spans_via_audit(raw))
 
                 def _in_cfg_test(pos: int) -> bool:
                     return any(start <= pos < end for start, end in cfg_test_spans)
@@ -2095,13 +1975,6 @@ def verify_verifier_sealing_and_secret_derives(
             )
 
 
-_RAW_IDENTITY_HEADER_RE = re.compile(r"\b(x-(?:user-id|tenant-id|role))\b", re.I)
-
-_AUTH_VERIFICATION_CALL_RE = re.compile(
-    r"\bActor\s*::\s*authenticate\b|\bAuthIssuer\s*::|\.\s*authenticate\s*\("
-)
-
-
 def verify_from_request_parts_raw_header_guardrails(
     raw_text: str,
     masked_code: str,
@@ -2173,7 +2046,6 @@ _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
 
 _DUPLICATE_STACK_BUF_RE = re.compile(r"\bstruct\s+StackBuf\b")
 _FORBID_UNSAFE_INNER_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
-_FORBID_UNSAFE_OUTER_RE = re.compile(r"#\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
 
 
 def _exercise_module_forbids_unsafe(
@@ -2191,8 +2063,9 @@ def _exercise_module_forbids_unsafe(
     if lib_prod is None:
         lib_rs = crate_dir / "src" / "lib.rs"
         if lib_rs.is_file():
-            lib_prod = _strip_cfg_test_items(
-                _mask_rust_strings_and_comments(snapshot_read_text(lib_rs))
+            lib_raw = snapshot_read_text(lib_rs)
+            lib_prod = _mask_cfg_test_using_audit(
+                lib_raw, _mask_rust_strings_and_comments(lib_raw)
             )
         else:
             lib_prod = ""
@@ -2249,7 +2122,7 @@ def verify_stack_buf_and_zeroization_guardrails(
                         continue
                     filtered = _strip_rust_file_exemptions(raw)
                     masked = _mask_rust_strings_and_comments(filtered)
-                    prod_masked = _strip_cfg_test_items(masked)
+                    prod_masked = _mask_cfg_test_using_audit(filtered, masked)
 
                     if crate_dir.name != "stack-buf-primitives" and "StackBuf" in prod_masked:
                         for sm in _DUPLICATE_STACK_BUF_RE.finditer(prod_masked):
@@ -2314,14 +2187,6 @@ _CANONICAL_ENCODER_FILES: Tuple[str, ...] = (
     "examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs",
 )
 
-_PROD_PANIC_METHOD_RE = re.compile(r"\.\s*(expect|unwrap)\s*\(")
-
-
-_LEVEL04_TOKIO_PROD_PANIC_RE = re.compile(
-    r"\.\s*(expect)\s*\(|\b(assert_eq!)\s*[\(\[\{]"
-)
-
-
 def verify_level04_tokio_no_production_panics(
     filtered_raw: str,
     masked_code: str,
@@ -2329,19 +2194,28 @@ def verify_level04_tokio_no_production_panics(
     errors: List[str],
 ) -> None:
     """Reject production `.expect()` and `assert_eq!` panics in `examples/level-04-tokio/src/`
-    outside `#[cfg(test)]` items."""
-    prod_masked = _strip_cfg_test_items(masked_code)
-    for m in _LEVEL04_TOKIO_PROD_PANIC_RE.finditer(prod_masked):
-        line_no = filtered_raw.count("\n", 0, m.start()) + 1
-        token = f".{m.group(1)}(...)" if m.group(1) else f"{m.group(2)}(...)"
+    outside `#[cfg(test)]` items via `ex-guard-audit`."""
+    del masked_code
+    base_name = rel_posix.rsplit("/", 1)[-1]
+    if base_name == "tests.rs" or base_name.endswith("_tests.rs") or base_name.startswith("tests_"):
+        return
+    for finding in audit_ast_checks_via_audit(
+        filtered_raw, ["prod_panics"], skip_cfg_test=True
+    ):
+        kind = str(finding.get("kind", ""))
+        item_name = str(finding.get("item_name", ""))
+        if kind == "prod_expect":
+            token = ".expect(...)"
+        elif kind == "prod_panic_macro" and item_name == "assert_eq!":
+            token = "assert_eq!(...)"
+        else:
+            continue
+        line_no = int(finding.get("line", 1))
         errors.append(
             f"{rel_posix}:{line_no}: level04-tokio-no-panic lint: production code in "
             f"`examples/level-04-tokio/src/` calls `{token}` outside `#[cfg(test)]`; "
             "return a typed `Result` error instead of panicking"
         )
-
-
-_LEVEL12_VERIFICATION_PROD_EXPECT_RE = re.compile(r"\.\s*(expect)\s*\(")
 
 
 def verify_level12_verification_no_production_expect(
@@ -2351,10 +2225,17 @@ def verify_level12_verification_no_production_expect(
     errors: List[str],
 ) -> None:
     """Reject production `.expect()` calls in `examples/level-12-verification/src/`
-    outside `#[cfg(test)]` items."""
-    prod_masked = _strip_cfg_test_items(masked_code)
-    for m in _LEVEL12_VERIFICATION_PROD_EXPECT_RE.finditer(prod_masked):
-        line_no = filtered_raw.count("\n", 0, m.start()) + 1
+    outside `#[cfg(test)]` items via `ex-guard-audit`."""
+    del masked_code
+    base_name = rel_posix.rsplit("/", 1)[-1]
+    if base_name == "tests.rs" or base_name.endswith("_tests.rs") or base_name.startswith("tests_"):
+        return
+    for finding in audit_ast_checks_via_audit(
+        filtered_raw, ["prod_panics"], skip_cfg_test=True
+    ):
+        if str(finding.get("kind", "")) != "prod_expect":
+            continue
+        line_no = int(finding.get("line", 1))
         errors.append(
             f"{rel_posix}:{line_no}: level12-verification-no-expect lint: production code in "
             "`examples/level-12-verification/src/` calls `.expect(...)` outside `#[cfg(test)]`; "
@@ -2386,7 +2267,7 @@ def verify_shared_primitive_deduplication(
     3. Workspace files outside `examples/token-primitives/` must reuse
        `token_primitives::CanonicalEd25519Key` rather than duplicating `fn is_canonical_ed25519_y`.
     """
-    prod_masked = _strip_cfg_test_items(masked_code)
+    prod_masked = _mask_cfg_test_using_audit(filtered_raw, masked_code)
     if rel_posix == "examples/level-03-cli/src/main.rs":
         for m in _LEVEL03_CLI_DUP_FILTER_FN_RE.finditer(prod_masked):
             line_no = filtered_raw.count("\n", 0, m.start()) + 1
@@ -2429,13 +2310,17 @@ def verify_canonical_encoder_no_panics(
         if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
             continue
         filtered = _strip_rust_file_exemptions(raw)
-        masked = _mask_rust_strings_and_comments(filtered)
-        prod_masked = _strip_cfg_test_items(masked)
-        for m in _PROD_PANIC_METHOD_RE.finditer(prod_masked):
-            line_no = filtered.count("\n", 0, m.start()) + 1
+        for finding in audit_ast_checks_via_audit(
+            filtered, ["prod_panics"], skip_cfg_test=True
+        ):
+            kind = str(finding.get("kind", ""))
+            if kind not in ("prod_expect", "prod_unwrap"):
+                continue
+            method = str(finding.get("item_name", "expect" if kind == "prod_expect" else "unwrap"))
+            line_no = int(finding.get("line", 1))
             errors.append(
                 f"{rel_posix}:{line_no}: canonical-encoder-no-panic lint: production canonical "
-                f"encoder calls `.{m.group(1)}(...)` outside `#[cfg(test)]`; propagate errors "
+                f"encoder calls `.{method}(...)` outside `#[cfg(test)]`; propagate errors "
                 "via `Result` instead of panicking"
             )
 
@@ -2495,8 +2380,9 @@ def verify_durable_persistent_honesty(
         for sibling in snapshot_iter_rs_files(search_root):
             if not sibling.is_file():
                 continue
-            sib_masked = lex_rust2024_via_audit(snapshot_read_text(sibling)).masked_code
-            sib_prod = _strip_cfg_test_items(sib_masked)
+            sib_raw = snapshot_read_text(sibling)
+            sib_masked = lex_rust2024_via_audit(sib_raw).masked_code
+            sib_prod = _mask_cfg_test_using_audit(sib_raw, sib_masked)
             if _DISK_PERSISTENCE_PRIMITIVE_RE.search(sib_prod):
                 found = True
                 break
@@ -2513,7 +2399,7 @@ def verify_durable_persistent_honesty(
         if _DURABLE_OPT_IN_RE.search(raw):
             continue
         masked = lex_rust2024_via_audit(raw).masked_code
-        prod_masked = _strip_cfg_test_items(masked)
+        prod_masked = _mask_cfg_test_using_audit(raw, masked)
         matches = list(_DURABLE_PERSISTENT_STRUCT_RE.finditer(prod_masked))
         if not matches:
             continue
