@@ -3528,10 +3528,10 @@ class TestExternalCrateCompilation(unittest.TestCase):
 
     def test_non_workspace_crates_and_ignored_blocks_cleanly_skipped(self) -> None:
         skipped_samples = [
-            ('// [خارجي: يتطلب async-graphql = "7"]\nuse async_graphql::Object;\nstruct Q;\n', "rust"),
-            ('// [خارجي: يتطلب sqlx]\nuse sqlx::PgPool;\nasync fn q(_p: &PgPool) {}\n', "rust"),
+            ('// [خارجي: يتطلب tokio-uring]\nuse tokio_uring::fs::File;\nasync fn f(_f: File) {}\n', "rust"),
             ('// [خارجي: يتطلب aya-ebpf]\nuse aya_ebpf::programs::XdpContext;\nfn f(_c: XdpContext) {}\n', "rust"),
             ('// [أداة: kani]\n#[kani::proof]\nfn p() {}\n', "rust"),
+            ('// [أداة: verus]\nuse vstd::prelude::*;\nfn v() {}\n', "rust"),
             ('// [ليلي: nightly]\n#![feature(never_type)]\nfn f() {}\n', "rust"),
             ('// [خارجي: يتطلب axum]\nuse axum::Router;\nfn f() -> Router { Router::new() }\n', "rust,ignore"),
         ]
@@ -3546,6 +3546,50 @@ class TestExternalCrateCompilation(unittest.TestCase):
             )
         self.assertEqual(errors, [])
         self.assertEqual(stats.external_ok, 0)
+
+    def test_host_external_crates_enabled_in_verifier_harness(self) -> None:
+        from verifier.cargo_checks import NON_WORKSPACE_EXTERNAL_CRATE_RE
+
+        for enabled_crate in (
+            "async_graphql",
+            "async_graphql_axum",
+            "tonic_build",
+            "tonic::transport",
+            "sqlx",
+            "diesel",
+            "bindgen",
+            "cryptoki",
+        ):
+            self.assertIsNone(
+                NON_WORKSPACE_EXTERNAL_CRATE_RE.search(enabled_crate),
+                f"{enabled_crate} should not be excluded by NON_WORKSPACE_EXTERNAL_CRATE_RE",
+            )
+        for excluded_crate in (
+            "aya_ebpf",
+            "tokio_uring",
+            "kani",
+            "verus",
+            "creusot",
+            "prusti_contracts",
+        ):
+            self.assertIsNotNone(
+                NON_WORKSPACE_EXTERNAL_CRATE_RE.search(excluded_crate),
+                f"{excluded_crate} should remain excluded by NON_WORKSPACE_EXTERNAL_CRATE_RE",
+            )
+
+        enabled_samples = [
+            '// [خارجي: يتطلب async-graphql = "7"]\nuse async_graphql::Object;\nstruct Q;\n',
+            '// [خارجي: يتطلب async-graphql-axum = "7"]\nuse async_graphql_axum::GraphQLRequest;\nfn h(_r: GraphQLRequest) {}\n',
+            '// [خارجي: يتطلب tonic-build = "0.12"]\nfn build() { let _ = tonic_build::compile_protos("a.proto"); }\n',
+            '// [خارجي: يتطلب tonic = "0.12"]\nuse tonic::transport::Server;\nfn s() { let _ = Server::builder(); }\n',
+            '// [خارجي: يتطلب sqlx]\nuse sqlx::PgPool;\nasync fn q(_p: &PgPool) {}\n',
+            '// [خارجي: يتطلب diesel]\nuse diesel::PgConnection;\nfn d(_c: &mut PgConnection) {}\n',
+            '// [خارجي: يتطلب bindgen]\nfn g() { let _ = bindgen::Builder::default(); }\n',
+            '// [خارجي: يتطلب cryptoki]\nuse cryptoki::object::ObjectHandle;\nfn k(_h: ObjectHandle) {}\n',
+        ]
+        for body in enabled_samples:
+            blk = self._make_block(body, info="rust")
+            self.assertEqual(verify_course.classify_external_rust_block(blk), "lib")
 
     def test_preexisting_external_compile_allowlist_is_empty(self) -> None:
         from verifier.cargo_checks import PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST

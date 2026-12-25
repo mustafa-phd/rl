@@ -293,14 +293,14 @@ println!("dataloader_db_queries={queries}");
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::dataloader::DataLoader;
+use async_graphql::{dataloader::DataLoader, EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::extract::State;
-
-async fn graphql_handler(
-    State(schema): State<AppSchema>,
-    req: GraphQLRequest,
-) -> GraphQLResponse {
+struct QueryRoot;
+#[Object] impl QueryRoot { async fn ping(&self) -> bool { true } }
+struct AuthorLoader;
+type AppSchema = Schema<QueryRoot, EM, ES>;
+async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -> GraphQLResponse {
     let loader = DataLoader::new(AuthorLoader, tokio::spawn); // معزول لهذا الطلب فقط
     schema.execute(req.into_inner().data(loader)).await.into()
 }
@@ -458,8 +458,12 @@ println!("pre_budget_and_borrowed_vars_ok");
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
+use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+struct QueryRoot;
+#[Object] impl QueryRoot { async fn ping(&self) -> bool { true } }
+type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
 fn build_hardened_schema() -> AppSchema {
-    async_graphql::Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
+    Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
         .limit_depth(6)
         .limit_complexity(250)
         .limit_recursive_depth(2)
