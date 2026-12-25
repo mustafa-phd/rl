@@ -97,64 +97,45 @@ query {
 
 ## 3. الاستعلامات والمحلّلات (`Queries` & `Resolvers`)
 
-فكّر في استعلام `GraphQL` على أنه **شجرة يُنفّذها الخادم من الأعلى إلى الأسفل بكسل (`Lazy Execution`)**. يبدأ المحرّك من الجذر (`QueryRoot::user`) فيحصل على كائن `UserNode`، ثم ينظر إلى الحقول الفرعية التي طلبها العميل داخل الأقواس `{ ... }`:
-- إذا طلب العميل `{ id name }` فقط، ينفّذ الخادم دالتي `id()` و `name()` ويتوقف — **ولن يُستدعى محلّل `posts()` أصلًا** ولا يُرسل أي استعلام لقاعدة البيانات!
-- أما إذا طلب العميل `{ id name posts { title } }`، فحينها فقط يستدعي المحرّك المحلّل الفرعي `posts(&self)` لجلب منشورات ذلك المستخدم.
+تخيّل **مطبخ مطعم منظّمًا** لا يبدأ بطهي أي طبق إلا إذا وضع الزبون علامة ✓ أمامه في ورقة الطلب. بالمثل، ينفّذ محرّك `GraphQL` شجرة الاستعلام **بكسل (`Lazy Execution`)** من الأعلى إلى الأسفل: إذا طلب العميل `{ id name }` فقط فلا يُستدعى محلّل `posts()` أصلًا ولا يُرسل أي استعلام إضافي لقاعدة البيانات:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
 use async_graphql::{Object, SimpleObject};
 
 #[derive(SimpleObject)]
-struct Post {
-    id: u64,
-    title: String,
-}
-
-struct UserNode {
-    id: String,
-    name: String,
-}
+struct Post { id: u64, title: String }
+struct UserNode { id: String, name: String }
 
 #[Object]
 impl UserNode {
     async fn id(&self) -> &str { &self.id }
     async fn name(&self) -> &str { &self.name }
-
-    // لا يُستدعى هذا المحلّل إلا إذا طلب العميل حقل posts في الاستعلام!
     async fn posts(&self) -> Vec<Post> {
         vec![Post { id: 10, title: format!("Welcome, {}", self.name) }]
     }
 }
 ```
 
-هذا التنفيذ الكسول هو السر الهندسي الذي يمنح كل شاشة البيانات التي تحتاجها فقط دون إجبار الخادم على حساب علاقات لم يطلبها العميل.
+**ما يحدث خطوة خطوة:**
+1. يحوّل `#[derive(SimpleObject)]` هيكل `Post` إلى كائن `GraphQL` جاهز للعرض.
+2. يُعرّف `#[Object]` دوال `UserNode` كمحلّلات مستقلة (`id` و `name` و `posts`).
+3. لا ينفّذ المحرّك `posts(&self)` إلا إذا ظهر الحقل `posts { ... }` صراحةً في استعلام العميل.
 
 لكننا حتى الآن نقرأ البيانات فقط (`Query`). ماذا عندما يريد العميل **إنشاء أو تعديل أو حذف** بيانات على الخادم؟ هنا ننتقل إلى **`Mutations`** و **`Variables`**.
 
 ## 4. التعديلات والمتغيرات (`Mutations` & `Variables`)
 
-لماذا يفصل `GraphQL` بين **`Query`** للقراءة و **`Mutation`** للتعديل؟ لسببين عمليين مهمين:
-1. **ترتيب التنفيذ:** يجوز لمحرّك `GraphQL` تنفيذ حقول `Query` بالتوازي لأنها قراءة فقط، بينما يفرض المعيار تنفيذ حقول `Mutation` العلوية **بالتتابع الصارم** واحدًا تلو الآخر حتى لا تتسابق عمليتا تعديل على السجل نفسه.
-2. **وضوح النية والأمان:** يسهل فرض سياسات الحماية والتدقيق على عمليات الكتابة بمعزل عن القراءة.
-
-والقاعدة الذهبية الثانية هنا هي **المتغيرات (`Variables`)**: تمامًا كما لا ندمج مدخلات المستخدم كنص خام داخل جمل `SQL`، لا ندمجها داخل نص استعلام `GraphQL`؛ بل نعرّف متغيرًا مقيّدًا بالنوع (`$input: CreateUserInput!`) ونمرّر قيمته في كائن `JSON` منفصل، مما يمنع حقن الاستعلامات ويتيح للخادم إعادة استخدام خطة التحليل:
+تخيّل **استمارة طلب مختومة بخانات محدّدة النوع** بدل ورقة بيضاء يكتب فيها العميل ما يشاء. يفصل `GraphQL` بين **`Query`** (قراءة قابلة للتوازي) و **`Mutation`** (تعديل يُنفّذ بالتتابع الصارم منعًا للتسابق)، كما يفصل نص الاستعلام عن القيم عبر **المتغيرات (`Variables`)** لمنع الحقن وإعادة استخدام خطة التحليل:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
 use async_graphql::{InputObject, Object, SimpleObject};
 
 #[derive(InputObject)]
-struct CreateUserInput {
-    name: String,
-}
-
+struct CreateUserInput { name: String }
 #[derive(SimpleObject)]
-struct CreatedUser {
-    id: String,
-    name: String,
-}
-
+struct CreatedUser { id: String, name: String }
 struct MutationRoot;
 
 #[Object]
@@ -164,6 +145,11 @@ impl MutationRoot {
     }
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يقيّد `#[derive(InputObject)]` مدخلات التعديل في هيكل مستقل لا يختلط بكائنات الإخراج.
+2. تحوّل `async-graphql` اسم الدالة `create_user` تلقائيًا إلى `createUser` وفق عرف `camelCase`.
+3. يستقبل الخادم المتغير `$input` في كائن `JSON` منفصل ويفكّه إلى `CreateUserInput` قبل التنفيذ.
 
 يرسل العميل نص التعديل (لاحظ أن `async-graphql` يحوّل `create_user` في Rust تلقائيًا إلى `createUser` وفق عرف `camelCase` في GraphQL):
 
@@ -224,46 +210,30 @@ fragment B on User {
 
 لو حاول خادم ساذج توسيع `...A` → `...B` → `...A` → `...B` دون فحص مسبق، فسيدخل في **تعاود لا نهائي (`Infinite Recursion`)** يستهلك مكدّس الخيط (`Stack Overflow`) أو يُجمّد المعالج! لذلك يفرض معيار `GraphQL` فحص رسم المقاطع **قبل التنفيذ** لكشف أي دورة ورفض الاستعلام فورًا.
 
-كيف نكتشف الدورات بدقة؟ باستخدام **البحث في العمق ثلاثي الألوان (`3-Color DFS`)** الذي يميّز بين ثلاث حالات واضحة لكل مقطع:
-- **`Unvisited` (لم يُزَر بعد):** لم نستكشف هذا المقطع بعد.
-- **`Visiting` (قيد التوسيع حاليًا على المسار النشط):** ما زلنا داخل استدعاء توسيع هذا المقطع. إذا صادفناه مرة أخرى الآن، فهذا يعني أننا عدنا إلى سلفٍ نشط — **دورة مؤكّدة (`Cycle`)!**
-- **`Visited` (مكتمل وآمن):** انتهينا من فحصه وفحص كل أبنائه وتأكدنا من خلوّه من الدورات. إذا صادفناه لاحقًا من فرع آخر، فهو مشاركة آمنة وليست دورة!
-
-النموذج التالي بـ `std` فقط يطبّق كاشف الدورات هذا بوضوح كامل (وهو المفهوم نفسه الذي ستطبّقه في تمرين `ex-05-web-db::graphql_guard`):
+كيف نكتشف الدورات بدقة؟ تخيّل **قارئًا يتتبّع إحالات قاموس** («انظر المادة ب» ← «انظر المادة أ»): يضع علامة صفراء (`Visiting`) على كل مادة ما زال مفتوحًا صفحتها، وعلامة خضراء (`Visited`) بعد الانتهاء منها. إذا صادف صفحة تحمل علامة صفراء فهو في **دورة مؤكّدة (`Cycle`)**؛ هذا هو **البحث في العمق ثلاثي الألوان (`3-Color DFS`)**:
 
 ```rust
 use std::collections::{HashMap, HashSet};
-
-fn has_cycle<'a>(
-    node: &'a str,
-    graph: &HashMap<&'a str, Vec<&'a str>>,
-    visiting: &mut HashSet<&'a str>,
-    visited: &mut HashSet<&'a str>,
-) -> Option<&'a str> {
-    if !visiting.insert(node) {
-        return Some(node); // عاد المسار إلى مقطع نشط -> دورة مؤكّدة!
+type Graph<'a> = HashMap<&'a str, &'a [&'a str]>;
+type Set<'a> = HashSet<&'a str>;
+fn has_cycle<'a>(n: &'a str, g: &Graph<'a>, act: &mut Set<'a>, done: &mut Set<'a>) -> bool {
+    if !act.insert(n) { return true; }
+    for &next in g.get(n).copied().unwrap_or(&[]) {
+        if !done.contains(next) && has_cycle(next, g, act, done) { return true; }
     }
-    if let Some(children) = graph.get(node) {
-        for &next in children {
-            if !visited.contains(next) {
-                if let Some(cyc) = has_cycle(next, graph, visiting, visited) {
-                    return Some(cyc);
-                }
-            }
-        }
-    }
-    visiting.remove(node);
-    visited.insert(node);
-    None
+    act.remove(n);
+    done.insert(n);
+    false
 }
-
-let cyclic = HashMap::from([("A", vec!["B"]), ("B", vec!["A"])]);
-let (mut visiting, mut visited) = (HashSet::new(), HashSet::new());
-let found = has_cycle("A", &cyclic, &mut visiting, &mut visited);
-assert_eq!(found, Some("A"));
-println!("cyclic_fragment={found:?}");
-// cyclic_fragment=Some("A")
+let g: Graph = HashMap::from([("A", &["B"][..]), ("B", &["A"][..])]);
+println!("cyclic={}", has_cycle("A", &g, &mut HashSet::new(), &mut HashSet::new()));
+// cyclic=true
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تُضيف `act.insert(n)` المقطع إلى المسار النشط؛ فإن كان موجودًا بالفعل فهذه دورة وتعيد الدالة `true` فورًا.
+2. تستكشف الحلقة كل مقطع فرعي غير مكتمل (`!done.contains(next)`) بالتعاود.
+3. بعد فحص كل الفروع بسلام، يُنقَل المقطع من `act` إلى `done` حتى لا يُعاد فحصه لاحقًا.
 
 توقف دالة `has_cycle` الدورات الصريحة عند مستوى التحليل الأساسي؛ أما قنابل المقاطع الماسية المتوسّعة أسيًا (`Acyclic Fragment Bombs`) وحارس المكدس الصريح المقيّد بعدد العقد (`max_expanded_nodes`) فتجد تشريحها الهجومي الكامل في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
@@ -271,64 +241,49 @@ println!("cyclic_fragment={found:?}");
 
 ## مثال عملي: حل مشكلة `N+1` عبر `DataLoader` (التجميع الدفعي + كاش الطلب)
 
-تخيّل استعلامًا بريئًا يطلب `5` منشورات ومع كل منشور يطلب اسم المؤلف (`author { name }`). لأن المحلّلات تعمل بصورة مستقلة لكل عنصر، ما الذي يحدث في قاعدة البيانات؟
-- الاستعلام رقم `1`: يجلب المنشورات الخمسة (`SELECT * FROM posts LIMIT 5`).
-- ثم يستدعي الخادم محلّل `author` **خمس مرات منفصلة** (`SELECT * FROM authors WHERE id = 1`، ثم `id = 2`، ثم `id = 1` مجددًا...).
+تخيّل أنك تشتري طلبات `5` أشخاص من البقالة: بدل أن تقود سيارتك إلى المتجر **5 رحلات منفصلة** (مع تكرار شراء الصنف نفسه مرتين)، تجمع كل الأصناف الفريدة في **ورقة واحدة** وتذهب رحلة واحدة فقط. في `GraphQL`، إرسال استعلام لكل مؤلّف داخل قائمة من `N` منشورات يطلق **`N + 1` استعلامًا** على قاعدة البيانات؛ ويحلّ **`DataLoader`** ذلك بخطوتين.
 
-النتيجة: **`1 + 5 = 6` استعلامات** لصفحة صغيرة، وإذا طلبت `100` منشور فستُطلق **`101` استعلام** على قاعدة البيانات في طلب HTTP واحد! هذه هي **مشكلة `N+1`**.
-
-يحلّ **`DataLoader`** هذه المشكلة بخطوتين ذكيتين:
-1. **التجميع الدفعي (`Batching`):** بدل إرسال استعلام فوري لكل مؤلّف، يجمع كل المعرّفات المطلوبة في الدفعة الحالية، ويزيل التكرار بـ `HashSet`، ثم يرسل **استعلامًا واحدًا فقط** (`WHERE id IN (1, 2, 3)`).
-2. **الكاش المؤقت لعمر الطلب (`Per-Request Cache`):** يخزّن النتائج في `HashMap` طوال عمر الاستعلام الحالي فقط، فإذا تكرّر المؤلّف نفسه لاحقًا في الاستعلام نفسه، يُعاد من الذاكرة بصفر استعلامات إضافية.
-
-شغّل هذا النموذج المصغّر بـ `std` لترى كيف تهبط `5` استدعاءات للمؤلفين (مع تكرار المعرّفين `1` و `2`) إلى **استعلام قاعدة بيانات واحد فقط**:
+أولًا، **التجميع الدفعي وإزالة التكرار (`Batching & Deduplication`)** قبل إرسال استعلام واحد `WHERE id IN (...)`:
 
 ```rust
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-struct MiniDataLoader {
-    db: HashMap<u64, &'static str>,
-    cache: HashMap<u64, Option<&'static str>>,
-    db_queries: usize,
+fn collect_missing(keys: &[u64], cached: &HashSet<u64>) -> Vec<u64> {
+    let mut seen = HashSet::new();
+    keys.iter()
+        .copied()
+        .filter(|k| !cached.contains(k) && seen.insert(*k))
+        .collect()
 }
 
-impl MiniDataLoader {
-    fn new(db: HashMap<u64, &'static str>) -> Self {
-        Self { db, cache: HashMap::new(), db_queries: 0 }
-    }
+let cached = HashSet::from([2u64]);
+println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
+// missing=[1, 3]
+```
 
-    fn load_many(&mut self, keys: &[u64]) -> Vec<Option<&'static str>> {
-        let mut missing = Vec::new();
-        let mut seen = HashSet::new();
-        for &k in keys {
-            if !self.cache.contains_key(&k) && seen.insert(k) {
-                missing.push(k);
-            }
-        }
-        if !missing.is_empty() {
-            self.db_queries += 1; // استعلام واحد: SELECT id, name FROM authors WHERE id IN (...)
-            for k in missing {
-                self.cache.insert(k, self.db.get(&k).copied());
-            }
-        }
-        keys.iter().map(|k| self.cache.get(k).copied().flatten()).collect()
+ثانيًا، **الكاش المؤقت لعمر الطلب (`Per-Request Cache`)** الذي يهبط بالاستعلامات المتكررة إلى استعلام واحد فقط:
+
+```rust
+use std::collections::HashMap;
+type Store = HashMap<u64, &'static str>;
+fn load_batch(db: &Store, cache: &mut Store, keys: &[u64], queries: &mut usize) {
+    let miss: Vec<u64> = keys.iter().copied().filter(|k| !cache.contains_key(k)).collect();
+    if !miss.is_empty() { *queries += 1; }
+    for k in miss {
+        if let Some(&v) = db.get(&k) { cache.insert(k, v); }
     }
 }
-
-let db = HashMap::from([(1, "Nadia"), (2, "Tariq"), (3, "Salma")]);
-let mut loader = MiniDataLoader::new(db);
-let authors = loader.load_many(&[1, 2, 1, 3, 2]);
-assert_eq!(
-    authors,
-    vec![Some("Nadia"), Some("Tariq"), Some("Nadia"), Some("Salma"), Some("Tariq")]
-);
-assert_eq!(loader.db_queries, 1);
-
-// طلب لاحق داخل نفس الاستعلام يُخدَم من الكاش بصفر استعلامات إضافية
-assert_eq!(loader.load_many(&[1, 3]), vec![Some("Nadia"), Some("Salma")]);
-println!("dataloader_db_queries={}", loader.db_queries);
+let db = Store::from([(1, "Nadia"), (2, "Tariq")]);
+let (mut cache, mut queries) = (Store::new(), 0);
+load_batch(&db, &mut cache, &[1, 2, 1], &mut queries);
+load_batch(&db, &mut cache, &[1], &mut queries);
+println!("dataloader_db_queries={queries}");
 // dataloader_db_queries=1
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تستبعد `collect_missing` المعرّفات المخزّنة مسبقًا والمكرّرة لتكوّن دفعة `WHERE id IN (1, 3)` واحدة.
+2. في الشريحة الثانية، ينفّذ النداء الأول استعلامًا واحدًا (`queries = 1`) ويملأ `cache`، ثم يُخدَم النداء الثاني من الذاكرة بصفر استعلامات إضافية.
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى قاعدة أمنية ومعمارية حاسمة: **أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب** ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا.
 
@@ -358,21 +313,19 @@ async fn graphql_handler(
 ```rust
 use std::collections::HashMap;
 
-// ❌ [runtime] مشاركة كاش DataLoader على مستوى التطبيق بدل إنشائه لكل طلب يُسرّب بيانات مستأجر لآخر!
-struct GlobalUnsafeCache { map: HashMap<u64, &'static str> }
-
-fn fetch_for_user(cache: &mut GlobalUnsafeCache, tenant: &str, doc_id: u64) -> &'static str {
-    if let Some(&cached) = cache.map.get(&doc_id) {
-        return cached; // خطأ أمني قاتل: يعيد مستند tenant-a إلى tenant-b!
+// ❌ [runtime] مشاركة كاش DataLoader على مستوى التطبيق يُسرّب بيانات مستأجر لآخر!
+fn fetch_cached(cache: &mut HashMap<u64, &'static str>, tenant: &str, id: u64) -> &'static str {
+    if let Some(&hit) = cache.get(&id) {
+        return hit; // خطأ أمني قاتل: يعيد مستند tenant-a إلى tenant-b!
     }
     let val = if tenant == "tenant-a" { "secret-a" } else { "denied" };
-    cache.map.insert(doc_id, val);
+    cache.insert(id, val);
     val
 }
 
-let mut shared = GlobalUnsafeCache { map: HashMap::new() };
-let _ = fetch_for_user(&mut shared, "tenant-a", 10);
-assert_eq!(fetch_for_user(&mut shared, "tenant-b", 10), "denied", "cross-tenant cache leak!");
+let mut shared = HashMap::new();
+let _ = fetch_cached(&mut shared, "tenant-a", 10);
+assert_eq!(fetch_cached(&mut shared, "tenant-b", 10), "denied", "cross-tenant cache leak!");
 ```
 
 **لماذا يفشل؟** لأن كاش `DataLoader` مصمّم لعمر طلب واحد فقط؛ مشاركته عبر الطلبات يحوّله فورًا إلى ثغرة **Cross-Tenant Data Leak** وتسريب ذاكرة متنامٍ.

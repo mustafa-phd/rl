@@ -63,29 +63,26 @@ curl -i -H "X-API-Key: sk_live_k01_wrong_secret" http://127.0.0.1:3000/orders
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EnvPrefix {
-    Live,
-    Test,
-}
+enum EnvPrefix { Live, Test }
 
 fn parse_key(raw: &str) -> Option<(EnvPrefix, &str, &str)> {
-    let (env, rest) = if let Some(r) = raw.strip_prefix("sk_live_") {
-        (EnvPrefix::Live, r)
-    } else if let Some(r) = raw.strip_prefix("sk_test_") {
-        (EnvPrefix::Test, r)
-    } else {
-        return None;
-    };
+    let (env, rest) = raw
+        .strip_prefix("sk_live_").map(|r| (EnvPrefix::Live, r))
+        .or_else(|| raw.strip_prefix("sk_test_").map(|r| (EnvPrefix::Test, r)))?;
     let (key_id, secret) = rest.split_once('_')?;
     Some((env, key_id, secret))
 }
 
-assert_eq!(parse_key("sk_live_k01_sec99"), Some((EnvPrefix::Live, "k01", "sec99")));
-assert_eq!(parse_key("sk_test_k02_sec00"), Some((EnvPrefix::Test, "k02", "sec00")));
-assert_eq!(parse_key("unknown_k01_sec99"), None);
-println!("parsed EnvPrefix ok");
-// parsed EnvPrefix ok
+println!("live={:?}", parse_key("sk_live_k01_sec99"));
+// live=Some((Live, "k01", "sec99"))
+println!("bad={:?}", parse_key("unknown_k01_sec99"));
+// bad=None
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تفصل `strip_prefix` بادئة البيئة وتحوّلها فورًا إلى التعداد المغلق `EnvPrefix::{Live, Test}`.
+2. تفصل `split_once('_')` المعرّف العلني `key_id` عن السرّ `secret` كشرائح `&str` بصفر تخصيص على الكومة.
+3. أي بادئة غير معروفة تعيد `None` فورًا قبل لمس المخزن.
 
 فصلنا المفتاح بنظافة إلى بيئة ومعرّف وسرّ؛ والسؤال التالي هو: **كيف يتحقق الخادم من صحة `<secret>` دون أن يخزّنه كنص خام في قاعدة البيانات؟**
 
@@ -122,49 +119,48 @@ println!("parsed EnvPrefix ok");
 2. قارن بصمة المفتاح المخزَّنة أولًا؛ وأعد خطأً واحدًا معتمًا **`KeyErr::InvalidKey`** عند أي فشل مصادقة حتى لو كان المفتاح ملغًى أو منتهيًا.
 3. بعد نجاح البصمة فقط، افحص **`Revoked`** ثم **`Expired`** ثم **`MissingScope`** (كنوع `Copy` بصفر تخصيص كومة في مسار الرفض):
 
+أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)**: نحلّل المفتاح ونطابق البصمة قبل قراءة أي حقل حالة، فنعيد خطأً معتمًا واحدًا (`InvalidKey`) عند فشل التوقيع:
+
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyErr { BadFormat, InvalidKey, Revoked, Expired, MissingScope }
-struct Record {
-    id: &'static str,
-    stored_tag: String, // بديل تعليمي؛ في الإنتاج: HMAC-SHA256(pepper, PAE(...))
-    scope: &'static str, exp: u64, revoked: bool,
+enum MacErr { BadFormat, InvalidKey }
+struct KeyStore { id: &'static str, digest: &'static str }
+impl KeyStore {
+    fn verify_mac(&self, raw: &str) -> Result<(), MacErr> {
+        let rest = raw.strip_prefix("sk_live_").ok_or(MacErr::BadFormat)?;
+        let (id, secret) = rest.split_once('_').ok_or(MacErr::BadFormat)?;
+        if id != self.id || secret != self.digest { return Err(MacErr::InvalidKey); }
+        Ok(())
+    }
 }
-fn demo_tag(env: &str, id: &str, secret: &str) -> String {
-    format!("{}:{env}:{}:{id}:{}:{secret}", env.len(), id.len(), secret.len())
-}
-fn verify(rec: &Record, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, KeyErr> {
-    let rest = raw.strip_prefix("sk_live_").ok_or(KeyErr::BadFormat)?;
-    let (id, secret) = rest.split_once('_').ok_or(KeyErr::BadFormat)?;
-    if id != rec.id || demo_tag("sk_live", id, secret) != rec.stored_tag {
-        return Err(KeyErr::InvalidKey);
-    }
-    if rec.revoked {
-        return Err(KeyErr::Revoked);
-    }
-    if now >= rec.exp {
-        return Err(KeyErr::Expired);
-    }
-    if rec.scope != req_scope {
-        return Err(KeyErr::MissingScope);
-    }
-    Ok(rec.id)
+let store = KeyStore { id: "k01", digest: "sec_v1" };
+assert_eq!(store.verify_mac("sk_live_k01_sec_v1"), Ok(()));
+println!("forged={:?}", store.verify_mac("sk_live_k01_forged"));
+// forged=Err(InvalidKey)
+```
+
+ثانيًا، **بعد نجاح البصمة فقط** نفحص حالة المفتاح بالترتيب الصارم (`Revoked` ← `Expired` ← `MissingScope`) كنوع `Copy` بصفر تخصيص:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateErr { Revoked, Expired, MissingScope }
+
+fn check_state(revoked: bool, exp: u64, now: u64, scope: &str, req: &str) -> Result<(), StateErr> {
+    if revoked { return Err(StateErr::Revoked); }
+    if now >= exp { return Err(StateErr::Expired); }
+    if scope != req { return Err(StateErr::MissingScope); }
+    Ok(())
 }
 
-let rec = Record {
-    id: "k01",
-    stored_tag: demo_tag("sk_live", "k01", "sec_v1"),
-    scope: "orders:read",
-    exp: 1300,
-    revoked: false,
-};
-assert_eq!(verify(&rec, "sk_live_k01_sec_v1", "orders:read", 1200), Ok("k01"));
-assert_eq!(verify(&rec, "sk_live_k01_sec_v1", "admin:write", 1200), Err(KeyErr::MissingScope));
-assert_eq!(verify(&rec, "sk_live_k01_forged", "orders:read", 1300), Err(KeyErr::InvalidKey));
-assert_eq!(verify(&rec, "sk_live_k01_sec_v1", "orders:read", 1300), Err(KeyErr::Expired));
-println!("MAC-first API key verification ok");
-// MAC-first API key verification ok
+println!("scope={:?}", check_state(false, 1300, 1200, "orders:read", "admin:write"));
+// scope=Err(MissingScope)
+println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:read"));
+// expired=Err(Expired)
 ```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `verify_mac` أي سرّ خاطئ بـ `InvalidKey` دون لمس `revoked` أو `exp`، ما يُغلق ثغرة `State Oracle`.
+2. لا تصل `check_state` للتنفيذ إلا بعد إثبات ملكية السرّ، فتعيد خطأ `Copy` بصفر تخصيص عند الإلغاء أو الانتهاء أو نقص النطاق.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)
 
@@ -172,23 +168,17 @@ println!("MAC-first API key verification ok");
 
 ```rust
 // ❌ [runtime] فحص الحالة قبل التحقق من البصمة يكشف للمهاجم حالة key_id دون معرفة السرّ!
-struct KeyMeta {
-    digest: u64,
-    revoked: bool,
-}
-
-fn bad_verify(rec: &KeyMeta, candidate_digest: u64) -> Result<(), &'static str> {
-    if rec.revoked {
+fn bad_verify(stored_digest: u64, revoked: bool, candidate: u64) -> Result<(), &'static str> {
+    if revoked {
         return Err("revoked"); // تسريب حالة قبل إثبات ملكية السرّ!
     }
-    if candidate_digest != rec.digest {
+    if candidate != stored_digest {
         return Err("invalid key");
     }
     Ok(())
 }
 
-let rec = KeyMeta { digest: 0xDEAD_BEEF, revoked: true };
-let err = bad_verify(&rec, 0x0000_0000).unwrap_err();
+let err = bad_verify(0xDEAD_BEEF, true, 0x0000_0000).unwrap_err();
 assert_eq!(err, "invalid key", "State Oracle leaked 'revoked' to unauthenticated attacker!");
 ```
 

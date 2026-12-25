@@ -83,17 +83,9 @@ Hello, Nadia!
 // [خارجي: يتطلب axum = "0.8"]
 use axum::{http::StatusCode, routing::{delete, get}, Router};
 
-async fn list_notes() -> &'static str {
-    "note-1, note-2"
-}
-
-async fn create_note() -> (StatusCode, &'static str) {
-    (StatusCode::CREATED, "created")
-}
-
-async fn remove_note() -> StatusCode {
-    StatusCode::NO_CONTENT
-}
+async fn list_notes() -> &'static str { "note-1, note-2" }
+async fn create_note() -> (StatusCode, &'static str) { (StatusCode::CREATED, "created") }
+async fn remove_note() -> StatusCode { StatusCode::NO_CONTENT }
 
 fn notes_router() -> Router {
     Router::new()
@@ -102,7 +94,10 @@ fn notes_router() -> Router {
 }
 ```
 
-انظر إلى السطر `.route("/notes", get(list_notes).post(create_note))`: المسار نفسه `/notes` يُوجَّه إلى `list_notes` إذا وصل بفعل `GET`، وإلى `create_note` إذا وصل بفعل `POST`. وإذا أرسل العميل فعلًا غير مسجّل مثل `PUT /notes`، يردّ `Axum` تلقائيًا برمز `405 Method Not Allowed`.
+**ما يحدث خطوة خطوة:**
+1. يربط `.route("/notes", get(list_notes).post(create_note))` المسار نفسه بدالتين مختلفتين حسب فعل الطلب (`GET` أو `POST`).
+2. تعيد `create_note` الزوج `(StatusCode::CREATED, "created")` ليحمل الرد رمز `201 Created` مع النص.
+3. تعيد `remove_note` رمز `204 No Content` فقط دون جسم رد، وإذا أرسل العميل فعلًا غير مسجّل مثل `PUT /notes` يردّ `Axum` تلقائيًا بـ `405 Method Not Allowed`.
 
 جميل! الآن يستطيع خادمنا التمييز بين المسارات والأفعال. لكن في تطبيقات الواقع، نحتاج إلى قراءة قيم متغيّرة يضعها العميل داخل الرابط نفسه مثل رقم المستخدم `42` أو رقم الصفحة `?page=2`. كيف نستخرجها بأمان دون تقطيع نصوص يدوي معرّض للأخطاء؟ هنا يأتي دور **المستخرجات (`Extractors`)**.
 
@@ -110,56 +105,64 @@ fn notes_router() -> Router {
 
 لو كتبت خادم ويب يدويًا، لاضطررت في بداية كل دالة إلى تقطيع نص الرابط عند علامة `/` ثم تحويل النص إلى `u64` ثم فحص الخطأ وإرجاع `400 Bad Request` إذا كتب المستخدم حروفًا بدل الأرقام. تكرار هذه الشيفرة في عشرات المسارات مُرهق ومصدر شائع للأخطاء.
 
-يحلّ `Axum` هذه المشكلة بمفهوم أنيق يُسمّى **المستخرِج (`Extractor`)**: وهو نوع غلاف (مثل `Path<u64>` أو `Query<Pagination>`) تضعه مباشرةً كمعامل في توقيع دالة المعالج. قبل أن يستدعي `Axum` دالتك أصلًا، يشغّل المستخرج لقراءة الجزء المطلوب من الطلب وتحويله إلى نوع Rust المحدّد.
+تخيّل **مظروفًا بريديًا** يُكتب عليه رقم الشقة في العنوان الخارجي (ثابت وضروري لتحديد المستلم)، وتُوضع بجانبه خانات اختيارية مثل «مستعجل» أو «النسخة المختصرة». في `HTTP` يؤدي **مسار الرابط (`Path`)** دور رقم الشقة، بينما تؤدي **معاملات الاستعلام (`Query`)** دور الخانات الاختيارية بعد علامة `?`.
 
-إذا نجح التحويل، تصل القيمة النظيفة جاهزة داخل دالتك؛ وإذا فشل (مثلًا أرسل العميل `/users/abc` بدل رقم)، يتوقف `Axum` فورًا ويردّ على العميل بـ `400 Bad Request` دون أن تُنفَّذ دالتك قط!
+*(حدود التشبيه: على عكس المظروف الورقي الذي قد يصل بعنوان خاطئ فيكتشفه الموظّف لاحقًا، يرفض `Axum` الطلب فورًا بـ `400 Bad Request` قبل تشغيل دالتك إذا فشل تحويل النص إلى النوع المطلوب).*
 
-يسمح `HTTP` بتمرير المعطيات داخل الرابط بطريقتين قياسيتين:
-- **معاملات المسار (`Path Parameters`):** جزء أساسي يحدّد هوية المورد مثل `/users/42`. في `Axum 0.8` نكتب المتغيّر بين قوسين معقوفين **`/users/{id}`** (بدل الصيغة القديمة `:id` من الإصدار `0.7`).
-- **معاملات الاستعلام (`Query Parameters`):** خيارات إضافية للترتيب أو التصفية تأتي بعد علامة `?` مثل `/users?page=2&limit=10`. ولأن العميل قد يرسلها أو يغفلها، نعرّف حقولها كـ `Option<u32>` مع سمة `#[derive(Deserialize)]` من مكتبة `serde` كي تفكّها تلقائيًا.
+يحلّ `Axum` مشكلة التقطيع اليدوي بمفهوم **المستخرِج (`Extractor`)**: نوع غلاف (مثل `Path<u64>` أو `Query<Pagination>`) تضعه كمعامل في توقيع دالة المعالج، فيفكّه `Axum` تلقائيًا قبل استدعاء دالتك.
 
-لاحظ أيضًا صياغة التفكيك `Path(id): Path<u64>` في المثال التالي: لأن `Path` هو هيكل صفّي (`Tuple Struct`) يغلّف القيمة بداخله، فإن كتابة `Path(id)` تفكّ الغلاف مباشرةً في التوقيع فتستخدم المتغيّر `id` كـ `u64` صافٍ داخل جسم الدالة:
+أولًا، نستخدم **`Path<u64>`** مع صياغة الأقواس المعقوفة الجديدة في `Axum 0.8` (`/users/{id}` بدل `:id` القديمة)، ونفكّ الغلاف مباشرةً في التوقيع عبر `Path(id): Path<u64>`:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
-use axum::{extract::{Path, Query}, routing::get, Router};
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct Pagination {
-    page: Option<u32>,
-    limit: Option<u32>,
-}
+// [خارجي: يتطلب axum = "0.8"]
+use axum::{extract::Path, routing::get, Router};
 
 async fn get_user(Path(id): Path<u64>) -> String {
     format!("user #{id}")
 }
 
-async fn list_users(Query(q): Query<Pagination>) -> String {
-    let page = q.page.unwrap_or(1);
-    let limit = q.limit.unwrap_or(20);
-    format!("page={page}, limit={limit}")
-}
-
-fn users_router() -> Router {
-    Router::new()
-        .route("/users/{id}", get(get_user))
-        .route("/users", get(list_users))
+fn user_by_id_router() -> Router {
+    Router::new().route("/users/{id}", get(get_user))
 }
 ```
 
-عند زيارة `GET /users?page=2&limit=10`، يحلّل `Query<Pagination>` الاستعلام ويملأ `q.page = Some(2)` و `q.limit = Some(10)`. أما عند زيارة `GET /users` دون أي معاملات، فيُرجع `unwrap_or` القيم الافتراضية الآمنة `page=1, limit=20` دون أي فشل.
+**ما يحدث خطوة خطوة:**
+1. يطابق `Router` المسار `/users/42` ويقتطع النص `"42"` للمعامل `{id}`.
+2. يحوّل المستخرج `Path<u64>` النص إلى رقم `u64`؛ فإن نجح دخل `id = 42` إلى `get_user`، وإن أرسل العميل `/users/abc` ردّ `Axum` فورًا بـ `400 Bad Request`.
+
+ثانيًا، لاستخراج معاملات الاستعلام الاختيارية بعد `?` (مثل `/users?page=2&limit=10`)، نعرّف هيكلًا بحقول `Option<u32>` مع `#[derive(Deserialize)]` ونستلمه عبر **`Query<Pagination>`**:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و serde = { version = "1", features = ["derive"] }]
+use axum::{extract::Query, routing::get, Router};
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Pagination { page: Option<u32>, limit: Option<u32> }
+
+async fn list_users(Query(q): Query<Pagination>) -> String {
+    format!("page={}, limit={}", q.page.unwrap_or(1), q.limit.unwrap_or(20))
+}
+
+fn users_query_router() -> Router {
+    Router::new().route("/users", get(list_users))
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. عند زيارة `GET /users?page=2&limit=10`، يملأ `Query<Pagination>` الحقلين `q.page = Some(2)` و `q.limit = Some(10)`.
+2. عند زيارة `GET /users` دون معاملات، يعيد `unwrap_or` القيم الافتراضية الآمنة (`page=1, limit=20`) دون أي خطأ.
 
 العناوين والاستعلامات مثالية للأرقام والمرشّحات القصيرة، لكن ماذا لو أراد العميل إنشاء عنصر جديد يحمل عنوانًا ووصفًا وعشرات الحقول؟ لا نضع بيانات كبيرة أو حساسة داخل الرابط؛ بل نرسلها في **جسم الطلب** بصيغة **`JSON`**.
 
 ## 3. استقبال وإرسال `JSON` عبر `serde` و `axum::Json`
 
-صيغة **`JSON`** هي اللغة النصية المشتركة التي تتفاهم بها معظم تطبيقات الويب والجوال مع الخوادم (مثل `{"title": "Learn Axum"}`). للتعامل معها في Rust بأمان كامل للأنواع، نعتمد على مكتبة **`serde`** عبر عمليتين متعاكستين:
+تخيّل **استمارة شحن جمركية موحّدة**: عندما تستلم طردًا تقرأ حقول الاستمارة وتحوّلها إلى سجل منظّم في حاسوبك، وعندما ترسل طردًا تطبع استمارة مطابقة يقرؤها الطرف الآخر دون لبس. هذا بالضبط ما تفعله مكتبة **`serde`** مع صيغة **`JSON`** عبر عمليتين متعاكستين:
 - **فكّ التسلسل (`Deserialize`):** تحويل نص `JSON` الوارد من الشبكة إلى هيكل Rust مقيّد بالأنواع (مثل `CreateItem`).
 - **التسلسل (`Serialize`):** تحويل هيكل Rust (مثل `ItemReply`) إلى نص `JSON` صالح لإرساله في الاستجابة.
 
 المميّز في غلاف **`axum::Json<T>`** أنه يؤدي الدورين معًا بأناقة لافتة:
-- عندما تضعه **كمعامل للدالة** (`Json(input): Json<CreateItem>`)، يعمل كمستخرج يقرأ جسم الطلب، يتحقق من وجود ترويسة `application/json`، ويفكّ النص إلى `CreateItem` (أو يرفض الطلب تلقائيًا بـ `400`/`422` إذا كان النص تالفًا أو ناقص الحقول).
+- عندما تضعه **كمعامل للدالة** (`Json(input): Json<CreateItem>`)، يعمل كمستخرج يقرأ جسم الطلب، يتحقق من ترويسة `application/json`، ويفكّ النص إلى `CreateItem` (أو يرفض الطلب تلقائيًا بـ `400`/`422`).
 - وعندما تضعه **كقيمة مُرجَعة** (`-> (StatusCode, Json<ItemReply>)`)، يحوّل الهيكل إلى `JSON` ويضبط ترويسة `content-type: application/json` تلقائيًا في الرد.
 
 ```rust
@@ -168,25 +171,21 @@ use axum::{http::StatusCode, routing::post, Json, Router};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
-struct CreateItem {
-    title: String,
-}
-
+struct CreateItem { title: String }
 #[derive(Serialize)]
-struct ItemReply {
-    id: u64,
-    title: String,
-}
+struct ItemReply { id: u64, title: String }
 
 async fn create_item(Json(input): Json<CreateItem>) -> (StatusCode, Json<ItemReply>) {
-    let reply = ItemReply { id: 1, title: input.title };
-    (StatusCode::CREATED, Json(reply))
+    (StatusCode::CREATED, Json(ItemReply { id: 1, title: input.title }))
 }
 
-fn items_router() -> Router {
-    Router::new().route("/items", post(create_item))
-}
+fn items_router() -> Router { Router::new().route("/items", post(create_item)) }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يقرأ `Json(input)` جسم الطلب الوارد ويفكّه عبر `serde` إلى `CreateItem` قبل دخول جسم `create_item`.
+2. تبني الدالة `ItemReply { id: 1, title: input.title }` وتعيده مع `StatusCode::CREATED` (`201`).
+3. يحوّل `Axum` الهيكل إلى نص `JSON` ويضيف ترويسة `content-type: application/json` تلقائيًا.
 
 لنجرّب إرسال طلب `POST` حقيقي يحمل جسم `JSON` إلى المسار `/items` مع ترويسة `content-type`:
 
@@ -209,22 +208,20 @@ content-type: application/json
 
 ## 4. مشاركة الحالة بين الطلبات (`State<Arc<...>>`)
 
-تخيّل أن لدينا عدّاد زيارات نريد زيادته مع كل طلب يصل إلى `/visits`. في خادم `Axum` الذي يعمل فوق `Tokio`، قد يصل عشرون طلبًا في اللحظة نفسها وتُنفَّذ على عدة خيوط معالجة بالتوازي. هنا يقف نظام الملكية في Rust حارسًا يمنع سباقات البيانات (`Data Races`) منذ وقت الترجمة.
+تخيّل **لوحة أرقام إلكترونية واحدة** معلّقة على جدار بنك، يضغط عليها عشرات الموظفين في اللحظة نفسها لزيادة رقم العميل التالي دون أن يضيع أي رقم. في خادم `Axum` فوق `Tokio`، يعمل عشرات المعالجات بالتوازي على عدة خيوط، وهنا يمنع نظام الملكية في Rust سباقات البيانات (`Data Races`) منذ وقت الترجمة.
 
-لحلّ هذه المعادلة نجمع لبنتين مألوفتين من المكتبة القياسية:
-1. **`Arc<T>` (عدّاد مراجع ذرّي):** يسمح لجميع الطلبات بمشاركة ملكية **النسخة نفسها في الذاكرة** عبر خيوط متعددة. عندما ينسخ `Axum` الحالة لكل طلب عبر `Arc::clone`، فإنه يزيد عدّاد المراجع فقط بتكلفة شبه معدومة (`O(1)`) دون نسخ البيانات نفسها.
-2. **التعديل الداخلي الآمن (`AtomicU64` أو `RwLock`/`Mutex`):** لأن `Arc<T>` يمنح قراءة مشتركة (`&T`) فقط، نستخدم نوعًا ذرّيًا مثل `AtomicU64` (للأرقام والعدّادات) أو `RwLock` (للهياكل الأكبر) كي نعدّل القيمة بأمان من عدة خيوط معًا.
+لحماية هذه الحالة المشتركة نجمع لبنتين من المكتبة القياسية:
+1. **`Arc<T>` (عدّاد مراجع ذرّي):** يسمح لجميع الطلبات بمشاركة ملكية **النسخة نفسها في الذاكرة** عبر خيوط متعددة؛ وعند نسخ الحالة لكل طلب عبر `Arc::clone` يزيد العدّاد فقط بتكلفة `O(1)`.
+2. **التعديل الداخلي الآمن (`AtomicU64` أو `RwLock`/`Mutex`):** لأن `Arc<T>` يمنح قراءة مشتركة (`&T`) فقط، نستخدم `AtomicU64` للعدّادات أو `RwLock` للهياكل الأكبر.
 
-نربط الحالة بالموجّه مرة واحدة عند بنائه عبر `.with_state(state)`، ثم نستلمها داخل أي معالج عبر المستخرج `State(state): State<Arc<VisitCounter>>`:
+نربط الحالة بالموجّه مرة واحدة عبر `.with_state(state)`، ثم نستلمها داخل أي معالج عبر `State(state): State<Arc<VisitCounter>>`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8"]
 use axum::{extract::State, routing::get, Router};
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
 
-struct VisitCounter {
-    hits: AtomicU64,
-}
+struct VisitCounter { hits: AtomicU64 }
 
 async fn count_hit(State(state): State<Arc<VisitCounter>>) -> String {
     let n = state.hits.fetch_add(1, Ordering::Relaxed) + 1;
@@ -233,13 +230,14 @@ async fn count_hit(State(state): State<Arc<VisitCounter>>) -> String {
 
 fn stateful_router() -> Router {
     let state = Arc::new(VisitCounter { hits: AtomicU64::new(0) });
-    Router::new()
-        .route("/visits", get(count_hit))
-        .with_state(state)
+    Router::new().route("/visits", get(count_hit)).with_state(state)
 }
 ```
 
-عند كل زيارة إلى `GET /visits`، تزيد العملية الذرّية `fetch_add(1, ...)` العدّاد المشترك خطوةً واحدةً دون أن تضيع أي زيادة حتى لو وصل مئة طلب في الميكروثانية نفسها، فيطبع الخادم `visits=1` ثم `visits=2` وهكذا.
+**ما يحدث خطوة خطوة:**
+1. يُنشئ `stateful_router` نسخة واحدة فقط من `VisitCounter` داخل `Arc` ويثبّتها في الموجّه عبر `.with_state(state)`.
+2. مع كل طلب `GET /visits`، يستنسخ `Axum` المؤشّر `Arc` (لا البيانات) ويمرّره إلى `count_hit`.
+3. تزيد `fetch_add(1, Ordering::Relaxed)` العدّاد المشترك ذرّيًا دون ضياع أي زيارة مهما بلغ التزامن، فتعيد `visits=1` ثم `visits=2`.
 
 ### خطأ قريب (Near-Miss): استخدام `Rc<T>` بدل `Arc<T>` للحالة المشتركة
 
@@ -260,44 +258,45 @@ require_send_sync(Rc::new(String::from("cfg"))); // E0277: `Rc<String>` is not S
 
 ## 5. إرسال طلب `HTTP` فعلي بـ `reqwest`
 
-عندما يتصل برنامجك بخادم خارجي عبر الإنترنت، هناك كلفة خفية في كل اتصال جديد: فتح اتصال `TCP` وإجراء مصافحة تشفير `TLS` قد يستغرق عشرات المللي ثوانٍ. إذا أنشأت عميلًا جديدًا مع كل طلب، فستدفع هذه الكلفة مرارًا وتكرارًا وتستنزف منافذ جهازك.
+تخيّل الفرق بين شركة تشتري شاحنة جديدة وتبني طريقًا لكل طرد تريده، وبين شركة تحتفظ **بأسطول شاحنات جاهز** يُعيد استخدام الرحلات المفتوحة باستمرار. في الشبكات، فتح اتصال `TCP` ومصافحة `TLS` لكل طلب يستهلك عشرات المللي ثوانٍ ويستنزف منافذ جهازك.
 
-لذلك صُمّمت مكتبة **`reqwest`** حول كائن واحد محوري هو **`reqwest::Client`** يحتفظ داخليًا بـ **حوض اتصالات جاهزة (`Connection Pool`)** يُعيد استخدام الاتصالات المفتوحة تلقائيًا. أنشئه مرة واحدة في بداية برنامجك (ونسخه عبر `.clone()` رخيص جدًا لأنه مبني على `Arc` داخليًا)، واضبط له دائمًا **مهلة زمنية صريحة (`timeout`)** حتى لا يعلّق برنامجك إلى الأبد إذا توقّف الخادم البعيد عن الرد.
+*(حدود التشبيه: على عكس الشاحنة التي تعود تلقائيًا للمرآب، قد يعلّق طلب شبكة إلى الأبد إذا توقّف الخادم البعيد عن الرد؛ لذا لا بد من تحديد مهلة زمنية صريحة `timeout` على العميل).*
 
-لاحظ أن قراءة الاستجابة في `reqwest` تمرّ بمرحلتَي `.await` واضحتين:
-1. **`.send().await?`:** يرسل الطلب عبر الشبكة وينتظر وصول سطر الحالة وترويسات الرد فقط (يمكنك هنا فحص `resp.status()` فورًا).
-2. **`.json::<ItemReply>().await?`:** يقرأ جسم الاستجابة القادم من الشبكة ويفكّ تسلسله عبر `serde` مباشرةً إلى هيكل `ItemReply`.
+لذلك صُمّمت مكتبة **`reqwest`** حول **`reqwest::Client`** الذي يحتفظ داخليًا بـ **حوض اتصالات (`Connection Pool`)** (ونسخه بـ `.clone()` رخيص لأنه مبني على `Arc`). نُنشئه مرة واحدة عند الإقلاع بمهلة صريحة:
 
 ```rust
-// [خارجي: يتطلب reqwest = { version = "0.12", features = ["json"] } و serde و tokio = "1"]
-use serde::Deserialize;
+// [خارجي: يتطلب reqwest = { version = "0.12", features = ["json"] }]
 use std::time::Duration;
 
-#[derive(Debug, Deserialize)]
-struct ItemReply {
-    id: u64,
-    title: String,
+fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
 }
+```
+
+بعد ذلك تمرّ قراءة الاستجابة بمرحلتَي `.await` واضحتين: `.send().await?` لإرسال الطلب واستلام الترويسات، ثم `.json::<ItemReply>().await?` لفكّ جسم الرد عبر `serde`:
+
+```rust
+// [خارجي: يتطلب reqwest = { version = "0.12", features = ["json"] } و serde]
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+struct ItemReply { id: u64, title: String }
 
 async fn fetch_item(client: &reqwest::Client) -> Result<ItemReply, reqwest::Error> {
     let resp = client.get("http://127.0.0.1:3000/items/1").send().await?;
     println!("status={}", resp.status());
-    let item: ItemReply = resp.json().await?;
-    Ok(item)
-}
-
-#[tokio::main]
-async fn main() -> Result<(), reqwest::Error> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()?;
-    let item = fetch_item(&client).await?;
-    println!("fetched: #{} {}", item.id, item.title);
-    Ok(())
+    resp.json::<ItemReply>().await
 }
 ```
 
-عند تشغيل هذا العميل أمام خادم يردّ برمز `200 OK` وجسم `{"id":1,"title":"Learn Axum"}`، يطبع البرنامج المخرج الفعلي التالي:
+**ما يحدث خطوة خطوة:**
+1. يبني `build_http_client()` عميلًا واحدًا بمهلة `3` ثوانٍ ويُشارَك عبر `State<Arc<...>>` طوال عمر التطبيق.
+2. تستعير `fetch_item` العميل الجاهز، فترسل طلب `GET` وتستلم رمز الحالة (`200 OK`) في أول `.await`.
+3. تفكّ `.json::<ItemReply>().await` جسم `JSON` مباشرةً إلى هيكل `ItemReply` (مثل `ItemReply { id: 1, title: "Learn Axum" }`).
+
+عند استدعاء `fetch_item(&client).await?` أمام خادم يردّ بـ `{"id":1,"title":"Learn Axum"}`، يطبع المخرج الفعلي:
 
 ```text
 status=200 OK
@@ -338,42 +337,47 @@ fetched: #1 Learn Axum
 
 ## مثال عملي: نمذجة موجّه `HTTP` وحالة مشتركة بـ `std` فقط
 
-لترسيخ كل ما تعلّمناه (التوجيه حسب الفعل والمسار، استخراج معامل المسار، ومشاركة الحالة عبر `Arc<VisitCounter>`) دون أي حزم خارجية، لنشغّل هذا النموذج المصغّر بـ `std` فقط الذي يحاكي بالضبط ما يفعله موجّه `Axum` عند وصول ثلاثة طلبات مختلفة:
+تخيّل **محوّل مكالمات هاتفية** يستمع إلى الرقم المطلوب ثم يحوّلك إما إلى الاستعلامات، أو إلى خط الترحيب مع تسجيل رقم الاتصال، أو يخبرك أن الرقم غير موجود. لنشغّل هذا النموذج المصغّر بـ `std` فقط على خطوتين واضحتين.
+
+أولًا، ننمذج **التوجيه واستخراج معامل المسار** عبر `strip_prefix` لإرجاع رمز الحالة والنص المناسب:
+
+```rust
+fn route_path(method: &str, path: &str) -> (u16, String) {
+    match (method, path) {
+        ("GET", "/health") => (200, "ok".into()),
+        ("GET", p) => match p.strip_prefix("/hello/").filter(|s| !s.is_empty()) {
+            Some(name) => (200, format!("Hello, {name}!")),
+            None => (404, "not found".into()),
+        },
+        _ => (404, "not found".into()),
+    }
+}
+println!("health => {:?}", route_path("GET", "/health"));
+// health => (200, "ok")
+println!("hello  => {:?}", route_path("GET", "/hello/Nadia"));
+// hello  => (200, "Hello, Nadia!")
+```
+
+ثانيًا، نضيف **الحالة المشتركة عبر `Arc<AtomicU64>`** لحساب الزيارات بأمان عبر الطلبات المتزامنة:
 
 ```rust
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc};
 
-struct VisitCounter {
-    visits: AtomicU64,
+fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {
+    let n = counter.fetch_add(1, Ordering::Relaxed) + 1;
+    format!("Hello, {name}! (visit #{n})")
 }
 
-fn route(state: &Arc<VisitCounter>, method: &str, path: &str) -> (u16, String) {
-    if (method, path) == ("GET", "/health") {
-        return (200, "ok".into());
-    }
-    if method == "GET" {
-        if let Some(name) = path.strip_prefix("/hello/") {
-            if !name.is_empty() {
-                let n = state.visits.fetch_add(1, Ordering::Relaxed) + 1;
-                return (200, format!("Hello, {name}! (visit #{n})"));
-            }
-        }
-    }
-    (404, "not found".into())
-}
-
-let state = Arc::new(VisitCounter { visits: AtomicU64::new(0) });
-let (s1, b1) = route(&state, "GET", "/health");
-let (s2, b2) = route(&state, "GET", "/hello/Nadia");
-let (s3, b3) = route(&state, "POST", "/unknown");
-
-println!("health => {s1} {b1}");
-// health => 200 ok
-println!("hello  => {s2} {b2}");
-// hello  => 200 Hello, Nadia! (visit #1)
-println!("miss   => {s3} {b3}");
-// miss   => 404 not found
+let hits = Arc::new(AtomicU64::new(0));
+println!("{}", record_visit(&hits, "Nadia"));
+// Hello, Nadia! (visit #1)
+println!("{}", record_visit(&hits, "Tariq"));
+// Hello, Tariq! (visit #2)
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تفحص `route_path` زوج `(method, path)` أولًا؛ فإن طابق `/health` أعادت `200`، وإن بدأ بـ `/hello/` استخرجت الاسم بعد البادئة، وإلا أعادت `404`.
+2. في الشريحة الثانية، تزيد `fetch_add(1, Ordering::Relaxed)` العدّاد داخل `Arc<AtomicU64>` ذرّيًا مع كل زيارة، مما يحاكي بدقة ما يفعله `State<Arc<VisitCounter>>` في `Axum`.
 
 > **حزمة عملية:** راجع تطبيق `Axum` الكامل مع الاختبارات في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) ووحدة أنماط `REST` في [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs).
 
