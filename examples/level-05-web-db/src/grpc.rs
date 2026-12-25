@@ -130,23 +130,19 @@ impl ItemsService for LibsqlItemsService {
     }
 }
 
-/// محوّل أحادي بمستقبل ملموس واحد (دون `Box::pin` داخلي ودون استنساخ ثانٍ لـ `Arc`).
-struct GetItemUnarySvc<F>(Option<F>);
+/// محوّل أحادي بمستقبل ملموس واحد (دون `Box::pin` داخلي ودون `Option::take` مع ذعر عند الاستدعاء المتكرر).
+struct GetItemUnarySvc<F>(F);
 
 impl<F, Fut> UnaryService<GetItemRequest> for GetItemUnarySvc<F>
 where
-    F: FnOnce(Request<GetItemRequest>) -> Fut,
+    F: FnMut(Request<GetItemRequest>) -> Fut,
     Fut: Future<Output = Result<Response<GetItemResponse>, Status>> + Send,
 {
     type Response = GetItemResponse;
     type Future = Fut;
 
     fn call(&mut self, request: Request<GetItemRequest>) -> Self::Future {
-        let call_fn = self
-            .0
-            .take()
-            .expect("GetItemUnarySvc::call invoked more than once");
-        call_fn(request)
+        (self.0)(request)
     }
 }
 
@@ -166,7 +162,7 @@ impl StaticGrpcRejection {
 }
 
 enum ItemsServerFutureInner {
-    Ready(Option<StaticGrpcRejection>),
+    Ready(StaticGrpcRejection),
     Unary(Pin<Box<dyn Future<Output = Result<http::Response<BoxBody>, Infallible>> + Send>>),
 }
 
@@ -179,12 +175,7 @@ impl Future for ItemsServerFuture {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         match &mut self.get_mut().0 {
-            ItemsServerFutureInner::Ready(rejection) => {
-                let status = rejection
-                    .take()
-                    .expect("ItemsServerFuture polled after completion");
-                Poll::Ready(Ok(status.into_http()))
-            }
+            ItemsServerFutureInner::Ready(rejection) => Poll::Ready(Ok(rejection.into_http())),
             ItemsServerFutureInner::Unary(fut) => fut.as_mut().poll(cx),
         }
     }
@@ -253,9 +244,9 @@ impl<T: ItemsService> Service<http::Request<BoxBody>> for ItemsServer<T> {
 
     fn call(&mut self, req: http::Request<BoxBody>) -> Self::Future {
         if req.uri().path() != GET_ITEM_PATH {
-            return ItemsServerFuture(ItemsServerFutureInner::Ready(Some(
+            return ItemsServerFuture(ItemsServerFutureInner::Ready(
                 StaticGrpcRejection::Unimplemented,
-            )));
+            ));
         }
 
         let Some(auth_header) = req
@@ -263,15 +254,15 @@ impl<T: ItemsService> Service<http::Request<BoxBody>> for ItemsServer<T> {
             .get(http::header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
         else {
-            return ItemsServerFuture(ItemsServerFutureInner::Ready(Some(
+            return ItemsServerFuture(ItemsServerFutureInner::Ready(
                 StaticGrpcRejection::Unauthenticated,
-            )));
+            ));
         };
 
         let Ok(user) = self.auth.authenticate_header(auth_header) else {
-            return ItemsServerFuture(ItemsServerFutureInner::Ready(Some(
+            return ItemsServerFuture(ItemsServerFutureInner::Ready(
                 StaticGrpcRejection::Unauthenticated,
-            )));
+            ));
         };
 
         let inner = Arc::clone(&self.inner);
@@ -294,7 +285,7 @@ async fn run_get_item_unary<T: ItemsService>(
         req: http::Request<BoxBody>,
     ) -> impl Future<Output = http::Response<BoxBody>> + Send + 'a {
         async move {
-            let method = GetItemUnarySvc(Some(move |request| inner.get_item(user, request)));
+            let method = GetItemUnarySvc(move |request| inner.get_item(user.clone(), request));
             let codec = ProstCodec::<GetItemResponse, GetItemRequest>::default();
             let mut grpc = ServerGrpc::new(codec);
             grpc.unary(method, req).await
@@ -405,25 +396,20 @@ fn map_box_error_to_status(err: BoxError) -> Status {
 /// مستقبل جاهز فورًا لتحويل خطأ جاهزية `poll_ready` إلى استجابة `tonic::Status` دون `Box::pin`.
 #[derive(Debug)]
 pub struct ReadyStatusFuture {
-    status: Option<MappedGrpcStatus>,
+    status: MappedGrpcStatus,
 }
 
 impl Future for ReadyStatusFuture {
     type Output = Result<http::Response<BoxBody>, Infallible>;
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let status = self
-            .get_mut()
-            .status
-            .take()
-            .expect("ReadyStatusFuture polled after completion");
-        Poll::Ready(Ok(status.into_status().into_http()))
+        Poll::Ready(Ok(self.status.into_status().into_http()))
     }
 }
 
 type MapInnerResultFn =
     fn(Result<http::Response<BoxBody>, BoxError>) -> Result<http::Response<BoxBody>, BoxError>;
-type MapErrUnreachableFn = fn(BoxError) -> Infallible;
+type MapErrNeverFn = fn(BoxError) -> Infallible;
 
 fn map_inner_result(
     res: Result<http::Response<BoxBody>, BoxError>,
@@ -436,25 +422,24 @@ fn map_inner_result(
     }
 }
 
-fn err_already_mapped(_err: BoxError) -> Infallible {
-    unreachable!("all BoxError values are converted to Ok(Status::into_http())")
+// `map_inner_result` converts every `Err(BoxError)` into `Ok(Status::into_http())`,
+// so `MapErr` never invokes this error-mapping function on any reachable execution path.
+fn map_err_never(_err: BoxError) -> Infallible {
+    loop {
+        std::hint::spin_loop();
+    }
 }
 
 /// مستقبل ملموس بلا `Box::pin` لخدمة [`GrpcStatusError`]: يعيد أخطاء الجاهزية فورًا عبر
 /// [`ReadyStatusFuture`] أو يطوي أخطاء المستقبل الداخلي `F` في مكانه بصفر تخصيص على الكومة.
 pub type GrpcStatusErrorFuture<F> = EitherResponseFuture<
     ReadyStatusFuture,
-    MapErrFuture<MapResultFuture<F, MapInnerResultFn>, MapErrUnreachableFn>,
+    MapErrFuture<MapResultFuture<F, MapInnerResultFn>, MapErrNeverFn>,
 >;
 
-enum GrpcCallInput<F> {
-    Ready(MappedGrpcStatus),
-    Inner(F),
-}
+struct ReadyStatusAdapter(MappedGrpcStatus);
 
-struct ReadyStatusSvc;
-
-impl<F> Service<GrpcCallInput<F>> for ReadyStatusSvc {
+impl Service<http::Request<BoxBody>> for ReadyStatusAdapter {
     type Response = http::Response<BoxBody>;
     type Error = Infallible;
     type Future = ReadyStatusFuture;
@@ -463,39 +448,27 @@ impl<F> Service<GrpcCallInput<F>> for ReadyStatusSvc {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, input: GrpcCallInput<F>) -> Self::Future {
-        match input {
-            GrpcCallInput::Ready(status) => ReadyStatusFuture {
-                status: Some(status),
-            },
-            GrpcCallInput::Inner(_) => {
-                unreachable!("ReadyStatusSvc only handles GrpcCallInput::Ready")
-            }
-        }
+    fn call(&mut self, _req: http::Request<BoxBody>) -> Self::Future {
+        ReadyStatusFuture { status: self.0 }
     }
 }
 
-struct PassthroughFutureSvc;
+struct InnerGrpcRefSvc<'a, S>(&'a mut S);
 
-impl<F> Service<GrpcCallInput<F>> for PassthroughFutureSvc
+impl<S> Service<http::Request<BoxBody>> for InnerGrpcRefSvc<'_, S>
 where
-    F: Future<Output = Result<http::Response<BoxBody>, BoxError>>,
+    S: Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = BoxError>,
 {
     type Response = http::Response<BoxBody>;
     type Error = BoxError;
-    type Future = F;
+    type Future = S::Future;
 
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(cx)
     }
 
-    fn call(&mut self, input: GrpcCallInput<F>) -> Self::Future {
-        match input {
-            GrpcCallInput::Inner(fut) => fut,
-            GrpcCallInput::Ready(_) => {
-                unreachable!("PassthroughFutureSvc only handles GrpcCallInput::Inner")
-            }
-        }
+    fn call(&mut self, req: http::Request<BoxBody>) -> Self::Future {
+        self.0.call(req)
     }
 }
 
@@ -525,21 +498,23 @@ where
         if let Some(err) = self.pending_err.take() {
             let mapped = MappedGrpcStatus::from_box_error(err);
             return Either::<
-                ReadyStatusSvc,
-                MapErr<MapResult<PassthroughFutureSvc, MapInnerResultFn>, MapErrUnreachableFn>,
-            >::Left(ReadyStatusSvc)
-            .call(GrpcCallInput::Ready(mapped));
+                ReadyStatusAdapter,
+                MapErr<MapResult<InnerGrpcRefSvc<'_, S>, MapInnerResultFn>, MapErrNeverFn>,
+            >::Left(ReadyStatusAdapter(mapped))
+            .call(req);
         }
 
-        let fut = self.inner.call(req);
         Either::<
-            ReadyStatusSvc,
-            MapErr<MapResult<PassthroughFutureSvc, MapInnerResultFn>, MapErrUnreachableFn>,
+            ReadyStatusAdapter,
+            MapErr<MapResult<InnerGrpcRefSvc<'_, S>, MapInnerResultFn>, MapErrNeverFn>,
         >::Right(MapErr::new(
-            MapResult::new(PassthroughFutureSvc, map_inner_result as MapInnerResultFn),
-            err_already_mapped as MapErrUnreachableFn,
+            MapResult::new(
+                InnerGrpcRefSvc(&mut self.inner),
+                map_inner_result as MapInnerResultFn,
+            ),
+            map_err_never as MapErrNeverFn,
         ))
-        .call(GrpcCallInput::Inner(fut))
+        .call(req)
     }
 }
 
@@ -1112,5 +1087,62 @@ mod tests {
         let resp = client.ready().await.unwrap().call(req).await.unwrap();
         assert_eq!(resp.status(), http::StatusCode::OK);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn grpc_adapters_are_panic_free_on_repeated_calls_and_polls() {
+        use std::task::Waker;
+
+        // 1. Repeated `UnaryService::call` on `GetItemUnarySvc` does not panic.
+        let mut unary = GetItemUnarySvc(|req: Request<GetItemRequest>| {
+            let id = req.into_inner().id;
+            async move {
+                Ok(Response::new(GetItemResponse {
+                    id,
+                    name: "ok".to_string(),
+                    role: "owner".to_string(),
+                }))
+            }
+        });
+        let first = unary
+            .call(Request::new(GetItemRequest { id: 1 }))
+            .await
+            .unwrap();
+        let second = unary
+            .call(Request::new(GetItemRequest { id: 2 }))
+            .await
+            .unwrap();
+        assert_eq!(first.into_inner().id, 1);
+        assert_eq!(second.into_inner().id, 2);
+
+        // 2. Repeated polls of `ReadyStatusFuture` and `ItemsServerFuture::Ready` do not panic.
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+
+        let mut ready_fut = ReadyStatusFuture {
+            status: MappedGrpcStatus::ResourceExhausted,
+        };
+        for _ in 0..2 {
+            let Poll::Ready(Ok(resp)) = Pin::new(&mut ready_fut).poll(&mut cx) else {
+                panic!("expected immediate Ready response");
+            };
+            assert_eq!(
+                Status::from_header_map(resp.headers()).unwrap().code(),
+                Code::ResourceExhausted
+            );
+        }
+
+        let mut server_fut = ItemsServerFuture(ItemsServerFutureInner::Ready(
+            StaticGrpcRejection::Unauthenticated,
+        ));
+        for _ in 0..2 {
+            let Poll::Ready(Ok(resp)) = Pin::new(&mut server_fut).poll(&mut cx) else {
+                panic!("expected immediate Ready rejection");
+            };
+            assert_eq!(
+                Status::from_header_map(resp.headers()).unwrap().code(),
+                Code::Unauthenticated
+            );
+        }
     }
 }

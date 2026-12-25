@@ -65,46 +65,84 @@ where
         self.cache.len()
     }
 
-    /// يضمن تخزين جميع المفاتيح المطلوبة في الكاش بمسار سريع صفري التخصيص عند الإصابة الكاملة (100% cache hit)،
-    /// ويزيل تكرار المفاتيح المفقودة باستخدام مراجع مستعارة (`&K`) ويتحقّق من سقف السعة قبل أي استنساخ أو استعلام.
-    fn ensure_cached(&mut self, keys: &[K]) -> Result<(), BatchLoaderError> {
-        let Some(first_miss_idx) = keys.iter().position(|k| !self.cache.contains_key(k)) else {
-            return Ok(());
-        };
+    /// يجمع المفاتيح المفقودة الفريدة بدءًا من أول مفتاح مفقود معروف (`tail[0]`) دون إعادة فحصه،
+    /// ويتجنّب التخصيص الوسيط `Vec<&K>` عندما تكون السعة المتبقية كافية لكل `tail`.
+    fn collect_missing_keys(
+        &self,
+        tail: &[K],
+        remaining_capacity: usize,
+    ) -> Result<Vec<K>, BatchLoaderError> {
+        if remaining_capacity == 0 {
+            return Err(BatchLoaderError::CacheCapacityExceeded);
+        }
 
-        let remaining_capacity = self.max_cache_entries.saturating_sub(self.cache.len());
-        let tail = &keys[first_miss_idx..];
-        let mut missing_refs: Vec<&K> = Vec::new();
-        let mut seen_missing: Option<HashSet<&K>> = None;
+        let first_miss = &tail[0];
+        let rest = &tail[1..];
 
-        for key in tail {
+        if tail.len() <= remaining_capacity {
+            let mut missing = Vec::with_capacity(tail.len());
+            missing.push(first_miss.clone());
+            let mut seen_missing = (tail.len() > LINEAR_MISSING_DEDUP_LIMIT).then(|| {
+                let mut set = HashSet::with_capacity(tail.len());
+                set.insert(first_miss);
+                set
+            });
+
+            for key in rest {
+                if self.cache.contains_key(key) {
+                    continue;
+                }
+                let is_new = match seen_missing.as_mut() {
+                    Some(seen) => seen.insert(key),
+                    None => !missing.contains(key),
+                };
+                if is_new {
+                    missing.push(key.clone());
+                }
+            }
+            return Ok(missing);
+        }
+
+        let mut missing_refs: Vec<&K> = Vec::with_capacity(remaining_capacity.min(tail.len()));
+        missing_refs.push(first_miss);
+        let mut seen_missing = (remaining_capacity >= LINEAR_MISSING_DEDUP_LIMIT).then(|| {
+            let mut set = HashSet::with_capacity(remaining_capacity.min(tail.len()));
+            set.insert(first_miss);
+            set
+        });
+
+        for key in rest {
             if self.cache.contains_key(key) {
                 continue;
             }
-            let is_new_unique = if let Some(seen) = seen_missing.as_mut() {
-                seen.insert(key)
-            } else {
-                !missing_refs.contains(&key)
+            let is_new = match seen_missing.as_mut() {
+                Some(seen) => seen.insert(key),
+                None => !missing_refs.contains(&key),
             };
-            if is_new_unique {
+            if is_new {
                 if missing_refs.len() >= remaining_capacity {
                     return Err(BatchLoaderError::CacheCapacityExceeded);
                 }
                 missing_refs.push(key);
-                if seen_missing.is_none() && missing_refs.len() >= LINEAR_MISSING_DEDUP_LIMIT {
-                    let mut set = HashSet::with_capacity(missing_refs.len() * 2);
-                    for &prev in &missing_refs {
-                        set.insert(prev);
-                    }
-                    seen_missing = Some(set);
-                }
             }
         }
 
-        if !missing_refs.is_empty() {
-            let missing: Vec<K> = missing_refs.into_iter().cloned().collect();
+        Ok(missing_refs.into_iter().cloned().collect())
+    }
+
+    /// يضمن تخزين المفاتيح المفقودة بدءًا من أول فهرس مفقود معروف (`first_miss_idx`)
+    /// دون إعادة فحص المفاتيح السابقة أو إعادة فحص `keys[first_miss_idx]`.
+    fn ensure_cached_from(
+        &mut self,
+        keys: &[K],
+        first_miss_idx: usize,
+    ) -> Result<(), BatchLoaderError> {
+        let remaining_capacity = self.max_cache_entries.saturating_sub(self.cache.len());
+        let missing = self.collect_missing_keys(&keys[first_miss_idx..], remaining_capacity)?;
+        if !missing.is_empty() {
             self.batch_calls += 1;
             let mut loaded = (self.batch_fn)(&missing);
+            self.cache.reserve(missing.len());
             for key in missing {
                 let val = loaded.remove(&key);
                 self.cache.insert(key, val);
@@ -113,13 +151,34 @@ where
         Ok(())
     }
 
-    /// يجلب مجموعة مفاتيح ويعيد مراجع مستعارة (`Option<&V>`) بصفر استنساخ للقيم ودون اشتراط `V: Clone`.
-    pub fn load_many_refs(&mut self, keys: &[K]) -> Result<Vec<Option<&V>>, BatchLoaderError> {
+    /// يضمن تخزين جميع المفاتيح المطلوبة في الكاش بمسار سريع صفري التخصيص عند الإصابة الكاملة (100% cache hit).
+    fn ensure_cached(&mut self, keys: &[K]) -> Result<(), BatchLoaderError> {
+        let Some(first_miss_idx) = keys.iter().position(|k| !self.cache.contains_key(k)) else {
+            return Ok(());
+        };
+        self.ensure_cached_from(keys, first_miss_idx)
+    }
+
+    /// يجلب مجموعة مفاتيح ويملأ مخزن المستدعي `out` بمراجع مستعارة (`Option<&V>`)
+    /// بصفر تخصيص عند الإصابة الكاملة وإعادة استخدام `out` ودون اشتراط `V: Clone`.
+    pub fn load_many_refs_into<'a>(
+        &'a mut self,
+        keys: &[K],
+        out: &mut Vec<Option<&'a V>>,
+    ) -> Result<(), BatchLoaderError> {
+        out.clear();
         self.ensure_cached(keys)?;
-        let mut out = Vec::with_capacity(keys.len());
+        out.reserve(keys.len());
         for k in keys {
             out.push(self.cache.get(k).and_then(Option::as_ref));
         }
+        Ok(())
+    }
+
+    /// يجلب مجموعة مفاتيح ويعيد مراجع مستعارة (`Option<&V>`) بصفر استنساخ للقيم ودون اشتراط `V: Clone`.
+    pub fn load_many_refs(&mut self, keys: &[K]) -> Result<Vec<Option<&V>>, BatchLoaderError> {
+        let mut out = Vec::new();
+        self.load_many_refs_into(keys, &mut out)?;
         Ok(out)
     }
 
@@ -135,13 +194,37 @@ where
     V: Clone,
     F: FnMut(&[K]) -> HashMap<K, V>,
 {
+    /// يجلب مجموعة مفاتيح في تمريرة واحدة (`single-pass`) داخل مخزن المستدعي `out`،
+    /// مع تفادي إعادة التجزئة عند الإصابة الكاملة أو للمفاتيح المصابة قبل أول فقدان.
+    pub fn load_many_into(
+        &mut self,
+        keys: &[K],
+        out: &mut Vec<Option<V>>,
+    ) -> Result<(), BatchLoaderError> {
+        out.clear();
+        out.reserve(keys.len());
+        for (idx, k) in keys.iter().enumerate() {
+            match self.cache.get(k) {
+                Some(val) => out.push(val.clone()),
+                None => {
+                    if let Err(err) = self.ensure_cached_from(keys, idx) {
+                        out.clear();
+                        return Err(err);
+                    }
+                    for tail_k in &keys[idx..] {
+                        out.push(self.cache.get(tail_k).and_then(Option::as_ref).cloned());
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// يجلب مجموعة مفاتيح مع إزالة التكرار والكاش المقيَّد الداخلي، ويستدعي قاعدة البيانات مرة واحدة فقط للمفاتيح المفقودة.
     pub fn load_many(&mut self, keys: &[K]) -> Result<Vec<Option<V>>, BatchLoaderError> {
-        self.ensure_cached(keys)?;
-        let mut out = Vec::with_capacity(keys.len());
-        for k in keys {
-            out.push(self.cache.get(k).and_then(Option::as_ref).cloned());
-        }
+        let mut out = Vec::new();
+        self.load_many_into(keys, &mut out)?;
         Ok(out)
     }
 }
@@ -493,5 +576,66 @@ mod tests {
         assert_eq!(hit_refs[2].map(|r| r.id), Some(2));
         assert_eq!(hit_refs[3], None);
         assert_eq!(loader.batch_calls(), 1);
+    }
+
+    #[test]
+    fn request_batch_loader_single_pass_load_many_into_avoids_repeated_hashing() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Debug)]
+        struct HashCountedKey {
+            id: u64,
+            hashes: Arc<AtomicUsize>,
+        }
+
+        impl PartialEq for HashCountedKey {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id
+            }
+        }
+        impl Eq for HashCountedKey {}
+        impl Clone for HashCountedKey {
+            fn clone(&self) -> Self {
+                Self {
+                    id: self.id,
+                    hashes: Arc::clone(&self.hashes),
+                }
+            }
+        }
+        impl Hash for HashCountedKey {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.hashes.fetch_add(1, Ordering::Relaxed);
+                self.id.hash(state);
+            }
+        }
+
+        let hashes = Arc::new(AtomicUsize::new(0));
+        let mk = |id| HashCountedKey {
+            id,
+            hashes: Arc::clone(&hashes),
+        };
+
+        let mut loader = RequestBatchLoader::new(|missing: &[HashCountedKey]| {
+            missing
+                .iter()
+                .map(|k| (k.clone(), k.id * 100))
+                .collect::<HashMap<_, _>>()
+        });
+        let mut out = Vec::new();
+        loader
+            .load_many_into(&[mk(1), mk(2), mk(3)], &mut out)
+            .unwrap();
+        assert_eq!(out, vec![Some(100), Some(200), Some(300)]);
+
+        // On 100%-hit `load_many_into`, each of the 4 keys is hashed exactly once (single pass).
+        hashes.store(0, Ordering::Relaxed);
+        loader
+            .load_many_into(&[mk(3), mk(1), mk(2), mk(1)], &mut out)
+            .unwrap();
+        assert_eq!(out, vec![Some(300), Some(100), Some(200), Some(100)]);
+        assert_eq!(hashes.load(Ordering::Relaxed), 4);
     }
 }

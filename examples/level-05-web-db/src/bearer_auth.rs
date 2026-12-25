@@ -6,6 +6,7 @@
 //! `gRPC` الحدود الأمنية نفسها دون أي انجراف بين المسارين.
 
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -79,7 +80,7 @@ impl std::error::Error for BearerAuthError {}
 /// let _forged = AuthenticatedUser { 0: forged_claims };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthenticatedUser(JwtClaims);
+pub struct AuthenticatedUser(Arc<JwtClaims>);
 
 impl AuthenticatedUser {
     /// يعيد مرجعًا للقراءة فقط إلى ادعاءات الرمز الموثَّق (`JwtClaims`).
@@ -89,7 +90,7 @@ impl AuthenticatedUser {
 
     /// يستهلك القيمة ويعيد ملكية ادعاءات الرمز الموثَّق (`JwtClaims`).
     pub fn into_claims(self) -> JwtClaims {
-        self.0
+        Arc::unwrap_or_clone(self.0)
     }
 
     /// يعيد معرّف المالك (`sub`) بعد تشذيب الفراغات إذا كان غير فارغ.
@@ -214,7 +215,7 @@ impl BearerAuthenticator {
             return Err(BearerAuthError);
         }
 
-        Ok(AuthenticatedUser(claims))
+        Ok(AuthenticatedUser(Arc::new(claims)))
     }
 
     /// يعيد مُصدِر الرموز المعتمد (`iss`).
