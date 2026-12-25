@@ -3,6 +3,9 @@
 //! وترويسات **IPv4 (`0x0800`)** و**IPv6 (`0x86DD`)** مع تتبّع محدود لترويسات امتداد IPv6
 //! بسياسة إغلاق آمن (**Fail-Closed**).
 
+use core::error::Error;
+use core::fmt;
+
 /// قرار مرشّح `XDP` عند بطاقة الشبكة.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +122,41 @@ pub enum ParseError {
     UnsupportedProtocol,
     /// ترويسة L4 مبتورة دون الحد الأدنى المعياري (`TCP_MIN_HLEN = 20`، `UDP_MIN_HLEN = 8`، `ICMP_MIN_HLEN = 4`).
     TruncatedL4,
+    /// حقل طول ترويسة L4 مشوّه (`TCP data_offset < 5` أو `data_offset * 4 > remaining` أو `UDP length < 8` أو `length > remaining`).
+    MalformedL4,
 }
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TruncatedEthernet => f.write_str("ترويسة Ethernet مبتورة"),
+            Self::TruncatedVlan => f.write_str("وسم VLAN مبتور"),
+            Self::TooManyVlans => f.write_str("تجاوز الحد الأقصى لوسوم VLAN"),
+            Self::UnsupportedEtherType => f.write_str("معرّف EtherType غير مدعوم"),
+            Self::TruncatedArp => f.write_str("حمولة ARP مبتورة"),
+            Self::TruncatedIpv4 => f.write_str("ترويسة IPv4 مبتورة"),
+            Self::MalformedIpv4 => f.write_str("ترويسة IPv4 مشوّهة"),
+            Self::FragmentedIpv4 => f.write_str("شظية IPv4 مرفوضة بسياسة Fail-Closed"),
+            Self::TruncatedIpv6 => f.write_str("ترويسة IPv6 مبتورة"),
+            Self::MalformedIpv6 => f.write_str("ترويسة IPv6 مشوّهة"),
+            Self::TruncatedIpv6Ext => f.write_str("ترويسة امتداد IPv6 مبتورة"),
+            Self::DeprecatedIpv6Routing => f.write_str("ترويسة توجيه IPv6 مهملة (RH0)"),
+            Self::UnsupportedIpv6Routing => f.write_str("ترويسة توجيه IPv6 غير مدعومة"),
+            Self::MisplacedIpv6HopByHop => f.write_str("ترويسة Hop-by-Hop في موضع غير صالح"),
+            Self::TooManyIpv6ExtHeaders => f.write_str("تجاوز الحد الأقصى لترويسات امتداد IPv6"),
+            Self::FragmentedIpv6 => f.write_str("شظية IPv6 مرفوضة بسياسة Fail-Closed"),
+            Self::OpaqueIpv6Ext => f.write_str("ترويسة امتداد IPv6 معتمة (ESP/AH)"),
+            Self::OpaqueIpsec => f.write_str("بروتوكول IPsec معتم (ESP/AH)"),
+            Self::UnsupportedProtocol => f.write_str("بروتوكول طبقة نقل غير مدعوم"),
+            Self::TruncatedL4 => f.write_str("ترويسة L4 مبتورة"),
+            Self::MalformedL4 => {
+                f.write_str("حقل طول ترويسة L4 (TCP data_offset أو UDP length) غير صالح")
+            }
+        }
+    }
+}
+
+impl Error for ParseError {}
 
 /// بيانات الطبقة الثالثة (L3) المستخرجة من الحزمة دون تخصيص Heap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,8 +298,8 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
     let src = [hdr[12], hdr[13], hdr[14], hdr[15]];
     let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
     let l4_ports = match proto {
-        IPPROTO_TCP => Some(parse_l4_ports(ip_pkt, ipv4_hlen, TCP_MIN_HLEN)?),
-        IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, ipv4_hlen, UDP_MIN_HLEN)?),
+        IPPROTO_TCP => Some(parse_tcp_ports(ip_pkt, ipv4_hlen)?),
+        IPPROTO_UDP => Some(parse_udp_ports(ip_pkt, ipv4_hlen)?),
         IPPROTO_ICMP => {
             ensure_min_l4_len(ip_pkt, ipv4_hlen, ICMP_MIN_HLEN)?;
             None
@@ -383,8 +420,8 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         IPPROTO_ESP | IPPROTO_AH => {
             return Err(ParseError::OpaqueIpv6Ext);
         }
-        IPPROTO_TCP => Some(parse_l4_ports(ip_pkt, cursor, TCP_MIN_HLEN)?),
-        IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, cursor, UDP_MIN_HLEN)?),
+        IPPROTO_TCP => Some(parse_tcp_ports(ip_pkt, cursor)?),
+        IPPROTO_UDP => Some(parse_udp_ports(ip_pkt, cursor)?),
         IPPROTO_ICMPV6 => {
             ensure_min_l4_len(ip_pkt, cursor, ICMP_MIN_HLEN)?;
             None
@@ -413,20 +450,50 @@ fn ensure_min_l4_len(ip_pkt: &[u8], l4_offset: usize, min_len: usize) -> Result<
     Ok(())
 }
 
-fn parse_l4_ports(
-    ip_pkt: &[u8],
-    l4_offset: usize,
-    min_len: usize,
-) -> Result<(u16, u16), ParseError> {
-    ensure_min_l4_len(ip_pkt, l4_offset, min_len)?;
-    let l4_end = l4_offset
-        .checked_add(L4_PORTS_LEN)
+fn parse_tcp_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseError> {
+    let min_end = l4_offset
+        .checked_add(TCP_MIN_HLEN)
         .ok_or(ParseError::TruncatedL4)?;
-    let l4 = ip_pkt
-        .get(l4_offset..l4_end)
+    let tcp = ip_pkt
+        .get(l4_offset..min_end)
         .ok_or(ParseError::TruncatedL4)?;
-    let src_port = u16::from_be_bytes([l4[0], l4[1]]);
-    let dst_port = u16::from_be_bytes([l4[2], l4[3]]);
+    // RFC 9293 §3.1: حقل Data Offset (أعلى 4 بتّات من البايت 12) بعدد كلمات 32-بت:
+    // يجب أن يكون `>= 5` (20 بايت) وألا يتجاوز الطول المتبقي من حزمة L3.
+    let data_offset = usize::from(tcp[12] >> 4);
+    if data_offset < 5 {
+        return Err(ParseError::MalformedL4);
+    }
+    let tcp_hlen = data_offset.checked_mul(4).ok_or(ParseError::MalformedL4)?;
+    let remaining = ip_pkt
+        .len()
+        .checked_sub(l4_offset)
+        .ok_or(ParseError::MalformedL4)?;
+    if tcp_hlen > remaining {
+        return Err(ParseError::MalformedL4);
+    }
+    let src_port = u16::from_be_bytes([tcp[0], tcp[1]]);
+    let dst_port = u16::from_be_bytes([tcp[2], tcp[3]]);
+    Ok((src_port, dst_port))
+}
+
+fn parse_udp_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseError> {
+    let min_end = l4_offset
+        .checked_add(UDP_MIN_HLEN)
+        .ok_or(ParseError::TruncatedL4)?;
+    let udp = ip_pkt
+        .get(l4_offset..min_end)
+        .ok_or(ParseError::TruncatedL4)?;
+    // RFC 768: حقل UDP Length (البايتان 4..6) يجب أن يكون `>= 8` وألا يتجاوز الطول المتبقي من حزمة L3.
+    let udp_len = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
+    let remaining = ip_pkt
+        .len()
+        .checked_sub(l4_offset)
+        .ok_or(ParseError::MalformedL4)?;
+    if udp_len < UDP_MIN_HLEN || udp_len > remaining {
+        return Err(ParseError::MalformedL4);
+    }
+    let src_port = u16::from_be_bytes([udp[0], udp[1]]);
+    let dst_port = u16::from_be_bytes([udp[2], udp[3]]);
     Ok((src_port, dst_port))
 }
 
@@ -436,6 +503,8 @@ fn parse_l4_ports(
 /// - يتحقّق من طول IPv4 المعلن (`total_length >= IHL * 4` و`offset + total_length <= pkt.len()`)
 ///   وطول حمولة IPv6 (`offset + IPV6_HLEN + payload_length <= pkt.len()`) ويقيّد تحليل L4 بالحدود المعلنة فقط.
 /// - يفرض الحدود الدنيا لترويسات L4 (`TCP_MIN_HLEN = 20`، `UDP_MIN_HLEN = 8`، `ICMP_MIN_HLEN = 4`)
+///   ويتحقّق من صحة حقل `TCP data_offset` (`>= 5` و`data_offset * 4 <= remaining` وفق RFC 9293 §3.1)
+///   وحقل `UDP length` (`>= 8` و`length <= remaining` وفق RFC 768) بحساب محروس من الفيضان،
 ///   ويُسقِط الشظايا الأولية (`MF = 1` / `M = 1` عند `frag_offset == 0`) إذا لم يكن طول حمولتها مضاعفًا موجبًا لـ 8 بايت.
 /// - يُسقِط Fail-Closed حزم IPv4 المعتمة بترويسات IPsec (`IPPROTO_ESP = 50` أو `IPPROTO_AH = 51`)
 ///   والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول غير مدرج بالقائمة البيضاء.

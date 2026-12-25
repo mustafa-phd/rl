@@ -1,3 +1,6 @@
+use core::error::Error;
+use core::fmt::Write;
+use level_10_nostd::fixed_buf::FixedStr;
 use level_10_nostd::sandbox::*;
 
 #[test]
@@ -180,4 +183,26 @@ fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
         validate_landlock_rel_path("a\n\0b"),
         Err(PathError::NulByte)
     );
+}
+
+fn assert_core_error<E: Error>(err: &E) {
+    assert!(err.source().is_none());
+}
+
+#[test]
+fn path_error_implements_display_and_core_error_in_nostd() {
+    let mut msg = FixedStr::<96>::new();
+    for err in [
+        PathError::Empty,
+        PathError::NulByte,
+        PathError::ControlChar,
+        PathError::AbsolutePath,
+        PathError::ParentTraversal,
+        PathError::Backslash,
+    ] {
+        assert_core_error(&err);
+        msg.clear();
+        write!(&mut msg, "{err}").unwrap();
+        assert!(!msg.as_str().is_empty());
+    }
 }

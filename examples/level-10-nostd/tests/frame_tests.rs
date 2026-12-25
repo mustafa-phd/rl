@@ -1,4 +1,7 @@
+use core::error::Error;
+use core::fmt::Write;
 use core::marker::PhantomData;
+use level_10_nostd::fixed_buf::FixedStr;
 use level_10_nostd::frame::*;
 
 #[test]
@@ -49,4 +52,23 @@ fn sealed_typestate_marker_is_zero_sized_and_preserves_send_sync() {
     assert_send_sync::<SecureFrame<'_, Verified>>();
     assert_eq!(core::mem::size_of::<PhantomData<fn() -> Verified>>(), 0);
     assert_eq!(core::mem::size_of::<Verified>(), 0);
+}
+
+fn assert_core_error<E: Error>(err: &E) {
+    assert!(err.source().is_none());
+}
+
+#[test]
+fn kernel_err_implements_display_and_core_error_in_nostd() {
+    let mut msg = FixedStr::<96>::new();
+    for err in [
+        KernelErr::Truncated,
+        KernelErr::UnsupportedSuite,
+        KernelErr::BadTag,
+    ] {
+        assert_core_error(&err);
+        msg.clear();
+        write!(&mut msg, "{err}").unwrap();
+        assert!(!msg.as_str().is_empty());
+    }
 }

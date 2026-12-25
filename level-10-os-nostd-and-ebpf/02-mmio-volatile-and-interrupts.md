@@ -2,11 +2,13 @@
 
 التخاطب مع العتاد — مثل منفذ الاتصال التسلسلي (**`UART`** — Universal Asynchronous Receiver-Transmitter) والمؤقّتات — يتم عبر **سجلات الإدخال/الإخراج المربوطة بالذاكرة (`MMIO` — Memory-Mapped I/O)**؛ حيث يمثّل عنوان ذاكرة محدد سجلًا ماديًا داخل الشريحة لا خانة `RAM` عادية. القراءة والكتابة العادية هناك خطيرة لأن المترجم قد **يحذفها أو يدمجها أو يخزّنها مؤقتًا في سجل المعالج**.
 
-**خريطة الدرس:** برنامج عملي يكتب ويقرأ سجل `UART` محاكًى بـ `write_volatile`/`read_volatile` ← لماذا تفشل القراءة العادية مع `MMIO` ← أعلام البتّات (`1 << n` و`&` و`|`) ← غلاف `HwCell<T, M>` بأوضاع الوصول المختومة ← طبقة `PAC` (`svd2rust`) ← المقاطعات (`ISR`) والأقسام الحرجة (`Critical Sections`) ← طابور `SPSC` الخالي من الأقفال ← مقارنة `volatile` بـ `Atomic` ← ملحق التحصين (`UnsafeCell` مقابل `*mut T` وترادف LLVM، وتماسك `DMA` وحواجز الكاش).
+**خريطة الدرس:** قراءة وكتابة متطايرة لسجل `UART` ← لماذا تفشل القراءة العادية مع `MMIO` ← أعلام البتّات ← غلاف سجل متطاير (`HwReg<T>`) ← طبقة `PAC` (`svd2rust`) ← المقاطعات (`ISR`) والأقسام الحرجة (`PRIMASK`/`BASEPRI` و`critical-section`) ← طابور `SPSC` ومقارنة `volatile` بـ `Atomic` ← ملحق التحصين (`UnsafeCell`، وأوضاع `HwCell<T, M>`، وتماسك `DMA`).
 
 ## مثال عملي: قراءة وكتابة متطايرة لسجل `UART`
 
-قبل أي نظرية أو جداول، لنشغّل برنامجًا قصيرًا يحاكي سجل تحكّم لمنفذ `UART` بعرض `u32`؛ يضبط علم جاهزية الإرسال (`TX_READY`) وعلم تفعيل المقاطعة (`ENABLE_IRQ`) عبر **`ptr::write_volatile`** و **`ptr::read_volatile`** ويطبع قيمة السجل الثنائية:
+قبل أي نظرية أو جداول، لنشغّل برنامجًا قصيرًا يحاكي سجل تحكّم لمنفذ `UART` بعرض `u32`. نستخدم فيه **`UnsafeCell`** (خلية التعديل الداخلي في `core` التي تُخبر المترجم بأن القيمة قابلة للتغيير فتمنعه من افتراض ثباتها).
+
+كما نفعّل فيه علم **طلب المقاطعة العتادية (`IRQ` — Interrupt Request)**، وهي الإشارة التي ينبّه بها العتاد المعالجَ عند جاهزية البيانات. يضبط المثال `TX_READY` و`ENABLE_IRQ` عبر **`ptr::write_volatile`** و **`ptr::read_volatile`** ويطبع النتيجة الثنائية:
 
 ```rust
 use core::cell::UnsafeCell;
@@ -57,63 +59,53 @@ println!("ctrl={ctrl:#04b}");
 
 ---
 
-## 3. مثال عملي: غلاف `HwCell<T, M>` بأوضاع الوصول المختومة
+## 3. مثال عملي: غلاف سجل متطاير بسيط (`HwReg<T>`)
 
-في العتاد الحقيقي، الكتابة في سجل حالة للقراءة فقط (`Read-Only`) أو قراءة سجل أوامر للكتابة فقط (`Write-Only`) خطأ عتادي صامت. ولمنعه **وقت الترجمة بصفر بايت إضافي**، نغلق أوضاع الوصول الثلاثة (`RoCell` و`WoCell` و`RwCell`) خلف وحدة خاصة **`mod sealed`** ونربط الوضع بالهيكل عبر `PhantomData<fn() -> M>`.
+تكرار كتل `unsafe { ptr::read_volatile(...) }` و`unsafe { ptr::write_volatile(...) }` في كل سطر من المشغّل يبعثر مسؤولية الأمان ويُسهّل الأخطاء. الخطوة الأولى لبناء تجريد نظيف هي عزل الوصول المتطاير داخل غلاف بسيط واحد **`HwReg<T>`** يجمع `UnsafeCell<T>` مع سمة `#[repr(transparent)]` (التي تضمن تطابق تخطيط الذاكرة مع `T` بصفر بايت إضافي) ويوفّر ثلاث عمليات واضحة:
 
-بذلك تتوزّع الصلاحيات ساكنًا على ثلاث كتل `impl` منفصلة:
+- **`load(&self) -> T`:** قراءة متطايرة واحدة (مع قيد `T: Copy` لأن `read_volatile` ينسخ البتات خامًا).
+- **`store(&mut self, val: T)`:** كتابة متطايرة حصرية عبر `&mut self`.
+- **`update(&mut self, f)`:** دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** لتعديل بتّات محددة دون مسح بقية السجل.
 
-- **`M: CanRead`:** تتيح `load(&self)` لسجلّي `RoCell` و`RwCell` فقط (مع قيد `T: Copy` لأن `read_volatile` ينسخ البتات خامًا).
-- **`M: CanWrite`:** تتيح `store(&mut self, val)` لسجلّي `WoCell` و`RwCell` فقط.
-- **`M: CanRead + CanWrite`:** تحصر دورة **القراءة-التعديل-الكتابة (`RMW` — Read-Modify-Write)** في دالة `update()` على `RwCell` وحده:
+*(ونشرح في ملحق التحصين كيف نُغلق صلاحيات القراءة والكتابة وقت الترجمة عبر أوضاع الوصول المختومة `HwCell<T, M>`.)*
 
 ```rust
-#![no_std]
-pub mod hw {
-    use core::{cell::UnsafeCell, marker::PhantomData, ptr};
-    mod sealed { pub trait Sealed {} }
-    pub trait CellMode: sealed::Sealed {}
-    pub trait CanRead: CellMode {}
-    pub trait CanWrite: CellMode {}
-    pub struct RoCell(());
-    pub struct WoCell(());
-    pub struct RwCell(());
-    impl sealed::Sealed for RoCell {}
-    impl sealed::Sealed for WoCell {}
-    impl sealed::Sealed for RwCell {}
-    impl CellMode for RoCell {}
-    impl CellMode for WoCell {}
-    impl CellMode for RwCell {}
-    impl CanRead for RoCell {}
-    impl CanRead for RwCell {}
-    impl CanWrite for WoCell {}
-    impl CanWrite for RwCell {}
-    #[repr(transparent)]
-    pub struct HwCell<T, M: CellMode = RwCell> { inner: UnsafeCell<T>, _m: PhantomData<fn() -> M> }
-    impl<T: Copy, M: CellMode> HwCell<T, M> {
-        pub const fn with_mode(init: T) -> Self {
-            Self { inner: UnsafeCell::new(init), _m: PhantomData }
-        }
+use core::cell::UnsafeCell;
+use core::ptr;
+
+#[repr(transparent)]
+struct HwReg<T> {
+    inner: UnsafeCell<T>,
+}
+
+impl<T: Copy> HwReg<T> {
+    const fn new(init: T) -> Self {
+        Self { inner: UnsafeCell::new(init) }
     }
-    impl<T: Copy, M: CanRead> HwCell<T, M> {
-        pub fn load(&self) -> T {
-            // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
-            unsafe { ptr::read_volatile(self.inner.get()) }
-        }
+    fn load(&self) -> T {
+        // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
+        unsafe { ptr::read_volatile(self.inner.get()) }
     }
-    impl<T: Copy, M: CanWrite> HwCell<T, M> {
-        pub fn store(&mut self, val: T) {
-            // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
-            unsafe { ptr::write_volatile(self.inner.get(), val) };
-        }
+    fn store(&mut self, val: T) {
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
+        unsafe { ptr::write_volatile(self.inner.get(), val) };
     }
-    impl<T: Copy, M: CanRead + CanWrite> HwCell<T, M> {
-        pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) { self.store(f(self.load())); }
+    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+        let next = f(self.load());
+        self.store(next);
     }
 }
+
+let mut ctrl = HwReg::new(0b0001u32);
+ctrl.update(|v| v | 0b0110);
+assert_eq!(ctrl.load(), 0b0111);
+ctrl.update(|v| v & !0b0010);
+assert_eq!(ctrl.load(), 0b0101);
+println!("hw_reg = {:#06b}", ctrl.load());
+// hw_reg = 0b0101
 ```
 
-ولأن وحدة `mod hw` لا تستورد إلا `core::*`، يكفي وضع `#![no_std]` في جذر المكتبة لتعمل بلا تعديل على المتحكمات المجردة بصفر بايت إضافي بفضل `#[repr(transparent)]`.
+ولأن `HwReg<T>` لا يستورد إلا `core::*`، فهو يعمل بلا تعديل في `#![no_std]` بحجم مطابق تمامًا لـ `T` بفضل `#[repr(transparent)]`.
 
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` بأوضاع الوصول المختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و `clear_bits` و `wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن حزمة [`level-10-nostd`](../examples/level-10-nostd/) عبر:
 > `cargo check --manifest-path examples/Cargo.toml -p level-10-nostd` و `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -160,17 +152,30 @@ pub fn enable_usart1() {
 
 ## 5. المقاطعات العتادية (`ISR`) والأقسام الحرجة (`Critical Sections`)
 
-عند وصول إشارة عتادية (مثل وصول بايت على `UART` أو انتهاء مؤقّت)، يُعلّق المعالج الكود الرئيسي فورًا بين أي تعليمتين، ويدفع السجلات النشطة على المكدّس، ويقفز عبر جدول المتجهات إلى **معالج المقاطعة (`ISR` — Interrupt Service Routine)**. هذا التداخل غير المتوقّع يخلق خطَرَين قاتلين على نواة واحدة:
+التعامل مع المقاطعات العتادية يتطلّب فهم خمس لبنات متتابعة؛ نعزل كل فكرة منها في خطوة مستقلة كي تتضح الصورة دون تداخل:
 
-1. **ضياع التحديث في القراءة-التعديل-الكتابة (`Lost Update` في RMW):** إذا قرأ البرنامج الرئيسي سجلًا ليعدّله، ثم قاطعه `ISR` وفعّل بتًا آخر وكتب السجل، فعندما يعود البرنامج الرئيسي سيكتب نسخته القديمة و**يمحو تعديل `ISR` صامتًا!**
-2. **جمود القفل الدوار (`Single-Core SpinLock Deadlock`):** إذا أمسك البرنامج الرئيسي قفل `SpinLock` عاديًا، ثم جاءت مقاطعة على **نفس النواة** وحاول `ISR` أخذ نفس القفل، سيجمد المعالج للأبد لأن البرنامج الرئيسي لن يعود لتحرير القفل أبدًا.
+### 1. ما هو معالج المقاطعة العتادية (`ISR`)؟
 
-ولحلّ هذين الخطرَين، نستخدم **القسم الحرج (`Critical Section`)** الذي يعطّل المقاطعات مؤقتًا أثناء التحديث القصير جدًا:
+عند وصول إشارة عتادية (`IRQ`) — مثل وصول بايت على `UART` أو انتهاء مؤقّت — يُعلّق المعالج الكود الرئيسي فورًا بين أي تعليمتين، ويدفع السجلات النشطة على المكدّس، ويقفز عبر جدول المتجهات إلى دالة خاصة تُسمّى **معالج المقاطعة (`ISR` — Interrupt Service Routine)**. وعند انتهاء المعالج يعيد المعالج السجلات ويستكمل الكود الرئيسي من حيث توقف.
 
-- **سجلات حجب المقاطعات في ARM Cortex-M:**
-  - **`PRIMASK` (`cpsid i` / `cpsie i`):** يحجب **جميع** المقاطعات القابلة للتهيئة (مع إبقاء **المقاطعة غير القابلة للحجب `NMI`** و`HardFault`). سريع وحاسم للأقسام الحرجة القصيرة جدًا.
-  - **`BASEPRI` / أولويات متحكم المقاطعات `NVIC`:** يحجب فقط المقاطعات التي تساوي أو تقل أولويتها عن عتبة محددة، فيُبقي المقاطعات فائقة الحساسية للزمن الحقيقي تعمل بزمن استجابة صفري. *(يتوفر `BASEPRI` على ARMv7-M وARMv8-M Mainline مثل Cortex-M3/M4/M7/M33، ولا يوجد على Cortex-M0/M0+/M23 التي تعتمد على `PRIMASK`.)*
-- **حزمة `critical-section` (رمز الصلاحية وقت الترجمة):** بدل تعطيل المقاطعات يدويًا ونسيان إعادة تفعيلها عند الخروج المبكر بـ `?` أو `return`، تمرّر `critical_section::with(|cs| ...)` **رمزًا (`cs: CriticalSection<'_>`)** يثبت لنظام الأنواع أن المقاطعات معطّلة حاليًا، ولا يفتح `Mutex::borrow(cs)` بدونه:
+### 2. خطر ضياع التحديث في القراءة-التعديل-الكتابة (`RMW Lost Update`)
+
+لأن `ISR` قد يقاطع البرنامج الرئيسي في أي لحظة، فإن تعديل سجل مشترك عبر دورة **قراءة-تعديل-كتابة (`RMW`)** غير محمية يسبّب فقدانًا صامتًا للبيانات: إذا قرأ البرنامج الرئيسي القيمة القديمة ليعدّل البتّ `0`، ثم قاطعه `ISR` وفعّل البتّ `1` وكتب السجل، فعندما يعود البرنامج الرئيسي سيكتب نسخته القديمة و**يمحو تعديل `ISR` دون أي خطأ ظاهر**.
+
+### 3. خطر جمود القفل الدوار على نواة واحدة (`Single-Core SpinLock Deadlock`)
+
+قد يخطر لك حماية السجل بقفل دوّار (`SpinLock`) كما في البرامج متعددة الخيوط، لكن على نواة واحدة ينقلب القفل إلى **جمود أبدي (`Deadlock`)**: إذا أمسك البرنامج الرئيسي القفل ثم جاءت مقاطعة على **النواة نفسها** وحاول `ISR` أخذ القفل ذاته، فسيبقى `ISR` يدور إلى الأبد لأن البرنامج الرئيسي مُعلَّق ولن يعود لتحرير القفل إطلاقًا.
+
+### 4. حجب المقاطعات العتادية (`PRIMASK` و `BASEPRI`)
+
+لإغلاق خطرَي `Lost Update` و`SpinLock Deadlock` أثناء التحديثات القصيرة جدًا، يوفّر العتاد **قسمًا حرجًا (`Critical Section`)** يُعطّل المقاطعات مؤقتًا عبر سجلّين في معالجات ARM Cortex-M:
+
+- **`PRIMASK` (`cpsid i` / `cpsie i`):** يحجب **جميع** المقاطعات القابلة للتهيئة (مع إبقاء **المقاطعة غير القابلة للحجب `NMI`** و`HardFault`). سريع وحاسم للأقسام الحرجة القصيرة جدًا.
+- **`BASEPRI` / أولويات متحكم المقاطعات `NVIC`:** يحجب فقط المقاطعات التي تساوي أو تقل أولويتها عن عتبة محددة، فيُبقي المقاطعات فائقة الحساسية للزمن الحقيقي تعمل بزمن استجابة صفري. *(يتوفر `BASEPRI` على ARMv7-M وARMv8-M Mainline مثل Cortex-M3/M4/M7/M33، ولا يوجد على Cortex-M0/M0+/M23 التي تعتمد على `PRIMASK`.)*
+
+### 5. القسم الحرج الآمن بالأنواع (`critical-section`)
+
+تعطيل المقاطعات يدويًا محفوف بنسيان إعادة تفعيلها عند الخروج المبكر بـ `?` أو `return`. تعالج حزمة **`critical-section`** ذلك بحتمية `RAII` ونظام الأنواع: تمرّر `critical_section::with(|cs| ...)` **رمز صلاحية (`cs: CriticalSection<'_>`)** يثبت للمترجم أن المقاطعات معطّلة حاليًا، ولا يفتح `Mutex::borrow(cs)` بدونه:
 
 ```rust
 // [خارجي: يتطلب حزمة critical-section مع تفعيل تنفيذ العتاد مثل cortex-m]
@@ -250,10 +255,12 @@ println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
 
 ## 7. مقارنة: `volatile` مقابل `Atomic` والمقاطعات
 
+قبل مقارنة الآليات الثلاث، لاحظ مكونَين عتاديين يظهران عند نقل البيانات السريع: **وحدة الوصول المباشر للذاكرة (`DMA` — Direct Memory Access)** التي تنقل البيانات مباشرةً بين الطرفيات و`RAM` دون تدخّل نواة المعالج، و**كاش البيانات (`D-Cache` — Data Cache)** وهي الذاكرة المخبّأة السريعة داخل المعالج التي قد تحتفظ بنسخة محلية لم تصل بعد إلى `RAM`. يوضّح الجدول التالي حدود كل آلية بدقة:
+
 | الآلية | ماذا تمنع؟ | ماذا **لا** تمنع؟ |
 | --- | --- | --- |
-| **`read_volatile` / `write_volatile`** | تمنع **المترجم (LLVM)** من حذف أو دمج أو إعادة ترتيب الوصول للعتاد | **لا** تمنع سباقات البيانات بين الخيوط ولا توفر تزامن كاش بين النوى أو DMA! |
-| **`Atomic*` (`Acquire`/`Release`)** | تضمن الذرّية وترتيب الذاكرة بين **النوى/الخيوط** وتبني طوابير `SPSC` بلا أقفال | **ليست** `volatile`، فقد يدمج LLVM أو يحذف قراءات/كتابات ذرّية مكررة على عناوين MMIO، ولا تغني عن صيانة D-Cache في DMA |
+| **`read_volatile` / `write_volatile`** | تمنع **المترجم (LLVM)** من حذف أو دمج أو إعادة ترتيب الوصول للعتاد | **لا** تمنع سباقات البيانات بين الخيوط ولا توفر تزامن كاش بين النوى أو `DMA`! |
+| **`Atomic*` (`Acquire`/`Release`)** | تضمن الذرّية وترتيب الذاكرة بين **النوى/الخيوط** وتبني طوابير `SPSC` بلا أقفال | **ليست** `volatile`، فقد يدمج LLVM أو يحذف قراءات/كتابات ذرّية مكررة على عناوين MMIO، ولا تغني عن صيانة `D-Cache` في `DMA` |
 | **Critical Section** (تعطيل المقاطعات مؤقتًا) | يمنع ضياع تحديثات RMW وDeadlock إذا قاطع **ISR** خيطًا يمسك بنفس القفل | يجب أن يبقى قصيرًا جدًا حتى لا يضيع زمن الاستجابة الفوري (Real-time latency) |
 
 ---
@@ -412,7 +419,57 @@ impl<T: MmioWord> MmioReg<T> {
 
 - **أغلفة الصلاحيات المقيّدة بالأنواع (`ReadOnly` / `WriteOnly` / `ReadWrite`):** توفّر حزم **tock-registers** و **volatile** (ومثال [`mmio.rs`](../examples/level-10-nostd/src/mmio.rs)) أوضاع وصول مختومة لمنع الكتابة في سجل قراءة-فقط أو قراءة سجل كتابة-فقط أو **Clear-on-Read** / **W1C (Write-1-to-Clear)** وقت الترجمة.
 
-### 2. تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
+### 2. أوضاع الوصول المختومة وقت الترجمة (`HwCell<T, M>` و `mod sealed`)
+
+لتطوير غلاف `HwReg<T>` البسيط إلى غلاف يمنع الكتابة في سجل قراءة-فقط (`RoCell`) أو قراءة سجل كتابة-فقط (`WoCell`) **وقت الترجمة بصفر بايت إضافي**، نغلق أوضاع الوصول خلف وحدة خاصة **`mod sealed`** ونربط الوضع بالهيكل عبر `PhantomData<fn() -> M>`:
+
+```rust
+#![no_std]
+pub mod hw {
+    use core::{cell::UnsafeCell, marker::PhantomData, ptr};
+    mod sealed { pub trait Sealed {} }
+    pub trait CellMode: sealed::Sealed {}
+    pub trait CanRead: CellMode {}
+    pub trait CanWrite: CellMode {}
+    pub struct RoCell(());
+    pub struct WoCell(());
+    pub struct RwCell(());
+    impl sealed::Sealed for RoCell {}
+    impl sealed::Sealed for WoCell {}
+    impl sealed::Sealed for RwCell {}
+    impl CellMode for RoCell {}
+    impl CellMode for WoCell {}
+    impl CellMode for RwCell {}
+    impl CanRead for RoCell {}
+    impl CanRead for RwCell {}
+    impl CanWrite for WoCell {}
+    impl CanWrite for RwCell {}
+    #[repr(transparent)]
+    pub struct HwCell<T, M: CellMode = RwCell> { inner: UnsafeCell<T>, _m: PhantomData<fn() -> M> }
+    impl<T: Copy, M: CellMode> HwCell<T, M> {
+        pub const fn with_mode(init: T) -> Self {
+            Self { inner: UnsafeCell::new(init), _m: PhantomData }
+        }
+    }
+    impl<T: Copy, M: CanRead> HwCell<T, M> {
+        pub fn load(&self) -> T {
+            // SAFETY: `UnsafeCell<T>` يوفّر مؤشّرًا محاذًى وصالحًا لـ `T: Copy`.
+            unsafe { ptr::read_volatile(self.inner.get()) }
+        }
+    }
+    impl<T: Copy, M: CanWrite> HwCell<T, M> {
+        pub fn store(&mut self, val: T) {
+            // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `UnsafeCell<T>` صالح.
+            unsafe { ptr::write_volatile(self.inner.get(), val) };
+        }
+    }
+    impl<T: Copy, M: CanRead + CanWrite> HwCell<T, M> {
+        pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) { self.store(f(self.load())); }
+    }
+}
+```
+
+### 3. تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
 
 تنقل وحدة **الوصول المباشر للذاكرة (`DMA` — Direct Memory Access)** البيانات مباشرةً بين المحيطيات و`RAM` دون المرور بنواة المعالج — وغالبًا **دون المرور بكاش البيانات (`D-Cache`)** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الكاش:
 

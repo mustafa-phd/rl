@@ -8,6 +8,9 @@
 //! 2. في احتواء المسارات بأسلوب `Landlock`/`RESOLVE_BENEATH`، ارفض المسارات الفارغة وبايتات `NUL`
 //!    والمسارات المطلقة ومكوّنات الصعود `..` قبل تمرير أي مسار نسبي إلى طبقة الملفات.
 
+use core::error::Error;
+use core::fmt;
+
 /// معمارية استدعاء النظام المسجّلة في `seccomp_data.arch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditArch {
@@ -92,6 +95,21 @@ pub enum PathError {
     /// المسار يحتوي على شرطة مائلة عكسية داخلية `\` قد تسبّب التباسًا في فواصل المسار بين المنصات.
     Backslash,
 }
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("المسار النسبي فارغ"),
+            Self::NulByte => f.write_str("المسار يحتوي على بايت صفري NUL"),
+            Self::ControlChar => f.write_str("المسار يحتوي على محرف تحكّم أو توجيه Bidi"),
+            Self::AbsolutePath => f.write_str("المسار مطلق ومرفوض داخل نطاق الاحتواء"),
+            Self::ParentTraversal => f.write_str("المسار يحتوي على مكوّن صعود محظور (..)"),
+            Self::Backslash => f.write_str("المسار يحتوي على شرطة مائلة عكسية محظورة"),
+        }
+    }
+}
+
+impl Error for PathError {}
 
 /// مسار نسبي مُتحقَّق منه للاحتواء داخل مجلد جذري بأسلوب `Landlock` / `RESOLVE_BENEATH`.
 ///
