@@ -319,7 +319,7 @@ impl DrillContract {
                 ContractRule::RequireFnCalls { fn_name, callees } => {
                     let body = parsed.unique_fn_body(label, fn_name)?;
                     for &callee in callees {
-                        if !body.contains_reachable_call(callee) {
+                        if !body.contains_reachable_call_in_source(parsed, callee) {
                             return Err(format!(
                                 "انتهاك بنية الدالة `{fn_name}` في `{label}`: يجب استدعاء `{callee}` بشكل قابل للوصول داخل `{fn_name}`."
                             ));

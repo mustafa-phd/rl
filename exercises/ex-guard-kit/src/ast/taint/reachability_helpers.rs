@@ -1,0 +1,393 @@
+//! التحقّق من استدعاء معامل الإغلاق داخل الدوال المساعدة المحلية أو المعرَّفة في نفس الملف،
+//! مع حماية ضد الدورات وتقييد العمق بـ `MAX_HELPER_DEPTH`.
+
+use std::collections::HashSet;
+
+use syn::{Block, Expr, ExprCall, FnArg, Item, Signature, Stmt};
+
+use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
+use super::super::{
+    ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
+};
+use super::expr_taint::{
+    MAX_HELPER_DEPTH, expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
+};
+use super::flow::expr_is_statically_empty_range;
+use super::reachability::{
+    EMPTY_PRUNABLE_ITER_METHODS, INVOKING_CLOSURE_PRIMITIVES, expr_const_bool,
+    expr_is_unconditional_terminator,
+};
+
+const FN_TRAIT_CALL_METHODS: &[&str] = &["call_once", "call_mut", "call"];
+
+pub(super) struct ReachabilityCtx<'src> {
+    file_source: Option<&'src ParsedSource>,
+    visited: HashSet<usize>,
+    helper_depth: usize,
+}
+
+impl<'src> ReachabilityCtx<'src> {
+    pub(super) fn new(file_source: Option<&'src ParsedSource>, root_block: &Block) -> Self {
+        let mut visited = HashSet::new();
+        visited.insert(std::ptr::from_ref(root_block) as usize);
+        Self {
+            file_source,
+            visited,
+            helper_depth: 0,
+        }
+    }
+}
+
+pub(super) enum LocalFnScope<'a> {
+    Empty,
+    Frame {
+        parent: &'a LocalFnScope<'a>,
+        fns: &'a [(&'a Signature, &'a Block)],
+    },
+}
+
+impl<'a> LocalFnScope<'a> {
+    fn find(&self, name: &str) -> Option<(&'a Signature, &'a Block)> {
+        match self {
+            Self::Empty => None,
+            Self::Frame { parent, fns } => fns
+                .iter()
+                .rev()
+                .find(|(sig, _)| sig.ident == name)
+                .copied()
+                .or_else(|| parent.find(name)),
+        }
+    }
+}
+
+pub(super) fn collect_block_local_fns(block: &Block) -> Vec<(&Signature, &Block)> {
+    block
+        .stmts
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Item(Item::Fn(item_fn)) => Some((&item_fn.sig, item_fn.block.as_ref())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn resolve_helper_callee_name(ec: &ExprCall) -> Option<String> {
+    let Expr::Path(ep) = unwrap_transparent_expr(&ec.func) else {
+        return None;
+    };
+    if ep.qself.is_some() {
+        return None;
+    }
+    if let Some(ident) = ep.path.get_ident() {
+        return Some(ident.to_string());
+    }
+    let first = ep.path.segments.first()?;
+    if first.ident == "self" || first.ident == "crate" || first.ident == "super" {
+        return ep.path.segments.last().map(|seg| seg.ident.to_string());
+    }
+    None
+}
+
+fn expr_matches_param_ident(mut expr: &Expr, param_names: &[String]) -> bool {
+    loop {
+        match unwrap_expr_and_single_tail_block(expr) {
+            Expr::Reference(er) => expr = &er.expr,
+            Expr::Path(ep) => {
+                return ep.qself.is_none()
+                    && ep
+                        .path
+                        .get_ident()
+                        .is_some_and(|id| param_names.iter().any(|name| id == name));
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn helper_sig_param_names_at(sig: &Signature, arg_idx: usize) -> Vec<String> {
+    let mut typed_idx = 0usize;
+    for input in &sig.inputs {
+        if let FnArg::Typed(pat_ty) = input {
+            if typed_idx == arg_idx {
+                let mut names = Vec::new();
+                collect_pat_idents(&pat_ty.pat, &mut names);
+                return names;
+            }
+            typed_idx += 1;
+        }
+    }
+    Vec::new()
+}
+
+fn expr_invokes_param_reachably(
+    expr: &Expr,
+    param_names: &[String],
+    local_fns: &LocalFnScope<'_>,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    match expr {
+        Expr::Call(ec) => {
+            if expr_matches_param_ident(&ec.func, param_names) {
+                return true;
+            }
+            if expr_call_last_ident_in(ec, FN_TRAIT_CALL_METHODS)
+                && ec
+                    .args
+                    .first()
+                    .is_some_and(|arg| expr_matches_param_ident(arg, param_names))
+            {
+                return true;
+            }
+            if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
+                return ec
+                    .args
+                    .iter()
+                    .any(|arg| expr_invokes_param_reachably(arg, param_names, local_fns, ctx))
+                    || expr_invokes_param_reachably(&closure.body, param_names, local_fns, ctx);
+            }
+            let is_allowlisted = expr_call_last_ident_in(ec, INVOKING_CLOSURE_PRIMITIVES);
+            if is_allowlisted
+                && ec
+                    .args
+                    .iter()
+                    .any(|arg| expr_matches_param_ident(arg, param_names))
+            {
+                return true;
+            }
+            if expr_invokes_param_reachably(&ec.func, param_names, local_fns, ctx) {
+                return true;
+            }
+            for (idx, arg) in ec.args.iter().enumerate() {
+                if expr_matches_param_ident(arg, param_names)
+                    && call_invokes_closure_arg(ec, idx, local_fns, ctx)
+                {
+                    return true;
+                }
+                if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+                    && (is_allowlisted || call_invokes_closure_arg(ec, idx, local_fns, ctx))
+                    && expr_invokes_param_reachably(&closure.body, param_names, local_fns, ctx)
+                {
+                    return true;
+                }
+                if expr_invokes_param_reachably(arg, param_names, local_fns, ctx) {
+                    return true;
+                }
+            }
+            false
+        }
+        Expr::MethodCall(mc) => {
+            if FN_TRAIT_CALL_METHODS.iter().any(|&m| mc.method == m)
+                && expr_matches_param_ident(&mc.receiver, param_names)
+            {
+                return true;
+            }
+            if expr_invokes_param_reachably(&mc.receiver, param_names, local_fns, ctx) {
+                return true;
+            }
+            let is_allowlisted = INVOKING_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+            let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
+                && expr_is_statically_empty_range(&mc.receiver);
+            if is_allowlisted && !empty_iter {
+                for arg in &mc.args {
+                    if expr_matches_param_ident(arg, param_names) {
+                        return true;
+                    }
+                    if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+                        && expr_invokes_param_reachably(&closure.body, param_names, local_fns, ctx)
+                    {
+                        return true;
+                    }
+                }
+            }
+            mc.args
+                .iter()
+                .any(|arg| expr_invokes_param_reachably(arg, param_names, local_fns, ctx))
+        }
+        Expr::If(eif) => {
+            if expr_invokes_param_reachably(&eif.cond, param_names, local_fns, ctx) {
+                return true;
+            }
+            match expr_const_bool(&eif.cond) {
+                Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
+                    expr_invokes_param_reachably(eb, param_names, local_fns, ctx)
+                }),
+                Some(true) => {
+                    block_invokes_param_reachably(&eif.then_branch, param_names, local_fns, ctx)
+                }
+                None => {
+                    block_invokes_param_reachably(&eif.then_branch, param_names, local_fns, ctx)
+                        || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
+                            expr_invokes_param_reachably(eb, param_names, local_fns, ctx)
+                        })
+                }
+            }
+        }
+        Expr::While(ew) => {
+            if expr_invokes_param_reachably(&ew.cond, param_names, local_fns, ctx) {
+                return true;
+            }
+            if expr_const_bool(&ew.cond) == Some(false) {
+                return false;
+            }
+            block_invokes_param_reachably(&ew.body, param_names, local_fns, ctx)
+        }
+        Expr::ForLoop(ef) => {
+            if expr_invokes_param_reachably(&ef.expr, param_names, local_fns, ctx) {
+                return true;
+            }
+            if expr_is_statically_empty_range(&ef.expr) {
+                return false;
+            }
+            block_invokes_param_reachably(&ef.body, param_names, local_fns, ctx)
+        }
+        Expr::Loop(el) => block_invokes_param_reachably(&el.body, param_names, local_fns, ctx),
+        Expr::Block(eb) => block_invokes_param_reachably(&eb.block, param_names, local_fns, ctx),
+        Expr::Unsafe(eu) => block_invokes_param_reachably(&eu.block, param_names, local_fns, ctx),
+        Expr::Match(em) => {
+            expr_invokes_param_reachably(&em.expr, param_names, local_fns, ctx)
+                || em.arms.iter().any(|arm| {
+                    if let Some((_, guard)) = &arm.guard {
+                        if expr_invokes_param_reachably(guard, param_names, local_fns, ctx) {
+                            return true;
+                        }
+                        if expr_const_bool(guard) == Some(false) {
+                            return false;
+                        }
+                    }
+                    expr_invokes_param_reachably(&arm.body, param_names, local_fns, ctx)
+                })
+        }
+        Expr::Closure(_) => false,
+        _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
+            AstEvent::Expr(child) => {
+                if expr_invokes_param_reachably(child, param_names, local_fns, ctx) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::Block(b) => {
+                if block_invokes_param_reachably(b, param_names, local_fns, ctx) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+            _ => WalkAction::Continue,
+        }),
+    }
+}
+
+fn block_invokes_param_reachably(
+    block: &Block,
+    param_names: &[String],
+    parent_fns: &LocalFnScope<'_>,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    let block_fns = collect_block_local_fns(block);
+    let local_fns = if block_fns.is_empty() {
+        parent_fns
+    } else {
+        &LocalFnScope::Frame {
+            parent: parent_fns,
+            fns: &block_fns,
+        }
+    };
+
+    let mut active_names: Vec<String> = param_names.to_vec();
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    if expr_invokes_param_reachably(&init.expr, &active_names, local_fns, ctx) {
+                        return true;
+                    }
+                    if let Some((_, diverge)) = &init.diverge
+                        && expr_invokes_param_reachably(diverge, &active_names, local_fns, ctx)
+                    {
+                        return true;
+                    }
+                    let mut bound = Vec::new();
+                    collect_pat_idents(&local.pat, &mut bound);
+                    if expr_matches_param_ident(&init.expr, &active_names) {
+                        active_names.extend(bound);
+                    } else if !bound.is_empty() {
+                        active_names.retain(|name| !bound.iter().any(|b| b == name));
+                    }
+                }
+            }
+            Stmt::Expr(expr, _) => {
+                if expr_invokes_param_reachably(expr, &active_names, local_fns, ctx) {
+                    return true;
+                }
+                if expr_is_unconditional_terminator(expr) {
+                    break;
+                }
+            }
+            Stmt::Item(_) | Stmt::Macro(_) => {}
+        }
+    }
+    false
+}
+
+fn helper_body_invokes_param_at(
+    sig: &Signature,
+    block: &Block,
+    arg_idx: usize,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    if ctx.helper_depth >= MAX_HELPER_DEPTH {
+        return false;
+    }
+    let param_names = helper_sig_param_names_at(sig, arg_idx);
+    if param_names.is_empty() {
+        return false;
+    }
+    let block_id = std::ptr::from_ref(block) as usize;
+    if !ctx.visited.insert(block_id) {
+        return false;
+    }
+    ctx.helper_depth += 1;
+    let invoked = block_invokes_param_reachably(block, &param_names, &LocalFnScope::Empty, ctx);
+    ctx.helper_depth -= 1;
+    ctx.visited.remove(&block_id);
+    invoked
+}
+
+pub(super) fn call_invokes_closure_arg(
+    ec: &ExprCall,
+    arg_idx: usize,
+    local_fns: &LocalFnScope<'_>,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    if ctx.helper_depth >= MAX_HELPER_DEPTH {
+        return false;
+    }
+    let Some(callee_name) = resolve_helper_callee_name(ec) else {
+        return false;
+    };
+
+    if let Some((sig, block)) = local_fns.find(&callee_name) {
+        return helper_body_invokes_param_at(sig, block, arg_idx, ctx);
+    }
+
+    let Some(parsed) = ctx.file_source else {
+        return false;
+    };
+    let candidates = collect_alias_candidates(&callee_name, parsed.use_aliases());
+    let mut matched_bodies = Vec::new();
+    for candidate in candidates {
+        for body in parsed.fn_bodies(candidate) {
+            if let Some(sig) = body.sig {
+                matched_bodies.push((sig, body.block));
+            }
+        }
+    }
+    if matched_bodies.is_empty() {
+        return false;
+    }
+    matched_bodies
+        .into_iter()
+        .all(|(sig, block)| helper_body_invokes_param_at(sig, block, arg_idx, ctx))
+}

@@ -19,7 +19,8 @@ use super::pat_expr::{
 };
 use super::source::ParsedSource;
 use super::taint::{
-    block_contains_reachable_call, block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
+    block_contains_reachable_call, block_contains_reachable_call_with_source,
+    block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
     block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
     block_has_unsafe_call_with_all_tainted_args, has_short_circuit_on_secret_bindings,
     has_short_circuit_on_tainted_bindings,
@@ -610,6 +611,12 @@ impl<'a> FnBody<'a> {
     /// (مثل `if false` و`while false` و`for _ in 0..0` وما بعد `return`/`break`).
     pub fn contains_reachable_call(&self, callee: &str) -> bool {
         block_contains_reachable_call(self.block, callee, false)
+    }
+
+    /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` مع فحص دوال المساعدة
+    /// المعرَّفة في نفس الملف (`source`) للتحقّق من استدعائها الفعلي لمعاملات الإغلاق.
+    pub fn contains_reachable_call_in_source(&self, source: &ParsedSource, callee: &str) -> bool {
+        block_contains_reachable_call_with_source(self.block, Some(source), callee, false)
     }
 
     /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` داخل حلقة نشطة
