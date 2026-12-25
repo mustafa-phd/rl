@@ -12,9 +12,9 @@ use token_primitives::{
     compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
     decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
     derive_pkce_s256_challenge, hex_encode_into, is_allowed_https_url,
-    is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
-    split_jwt_parts, validate_jwt_header, validate_jwt_header_ref, verify_jwt_hs256,
-    verify_pkce_s256,
+    is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jws_compact,
+    sign_jwt_hs256, split_jwt_parts, validate_jwt_header, validate_jwt_header_ref,
+    verify_jwt_hs256, verify_pkce_s256,
 };
 
 #[global_allocator]
@@ -367,10 +367,40 @@ fn assert_sign_jwt_hs256_constant_allocs() {
     assert_eq!(
         delta,
         AllocDelta {
-            allocs: 2,
+            allocs: 1,
             reallocs: 0
         },
-        "sign_jwt_hs256 should use <= 2 allocations: {delta:?}"
+        "sign_jwt_hs256 should allocate only the final SecretString output (1 alloc, 0 reallocs): {delta:?}"
+    );
+}
+
+fn assert_sign_jws_compact_single_output_alloc() {
+    let header = SafeJwtHeader::hs256()
+        .with_kid("hs256-k1")
+        .unwrap()
+        .with_typ("JWT")
+        .unwrap();
+    let claims = JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: Some("jti-001".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+
+    let (token, delta) =
+        measure_allocs(|| sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xABu8; 64]));
+    let token = token.expect("sign_jws_compact should succeed");
+    assert_eq!(token.as_str().matches('.').count(), 2);
+    assert_eq!(
+        delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0
+        },
+        "sign_jws_compact should allocate only the final SecretString output (1 alloc, 0 reallocs): {delta:?}"
     );
 }
 
@@ -937,6 +967,7 @@ fn token_primitives_allocation_budgets() {
     assert_paseto_v4_local_constant_allocs();
     assert_open_paseto_v4_local_pre_auth_zero_allocs();
     assert_sign_jwt_hs256_constant_allocs();
+    assert_sign_jws_compact_single_output_alloc();
     assert_oversized_tokens_reject_with_zero_allocs();
     assert_verify_jwt_hs256_mac_first_and_valid_budgets();
     assert_decode_and_validate_jwt_claims_stack_decode_budget();

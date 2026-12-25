@@ -33,19 +33,19 @@ fn take_str(u: &mut Unstructured<'_>, max_len: usize) -> String {
 
 struct TokenFuzzScratch {
     text: String,
-    raw_b64: String,
+    raw_b64: Vec<u8>,
     header_json: Vec<u8>,
     claims_bytes: Vec<u8>,
-    header_b64: String,
-    claims_b64: String,
+    header_b64: Vec<u8>,
+    claims_b64: Vec<u8>,
     signing_input: String,
-    sig_b64: String,
+    sig_b64: Vec<u8>,
     signed_token: String,
     tampered_assertion: Vec<u8>,
     paseto_body: Vec<u8>,
-    paseto_body_b64: String,
+    paseto_body_b64: Vec<u8>,
     paseto_footer: Vec<u8>,
-    paseto_footer_b64: String,
+    paseto_footer_b64: Vec<u8>,
     paseto_mutated_token: String,
 }
 
@@ -53,19 +53,19 @@ impl TokenFuzzScratch {
     const fn new() -> Self {
         Self {
             text: String::new(),
-            raw_b64: String::new(),
+            raw_b64: Vec::new(),
             header_json: Vec::new(),
             claims_bytes: Vec::new(),
-            header_b64: String::new(),
-            claims_b64: String::new(),
+            header_b64: Vec::new(),
+            claims_b64: Vec::new(),
             signing_input: String::new(),
-            sig_b64: String::new(),
+            sig_b64: Vec::new(),
             signed_token: String::new(),
             tampered_assertion: Vec::new(),
             paseto_body: Vec::new(),
-            paseto_body_b64: String::new(),
+            paseto_body_b64: Vec::new(),
             paseto_footer: Vec::new(),
-            paseto_footer_b64: String::new(),
+            paseto_footer_b64: Vec::new(),
             paseto_mutated_token: String::new(),
         }
     }
@@ -87,25 +87,12 @@ fn utf8_lossy_into(data: &[u8], out: &mut String) {
     }
 }
 
-fn base64url_encode_into(input: &[u8], out: &mut String) {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    out.clear();
-    out.reserve((input.len() / 3) * 4 + [0, 2, 3][input.len() % 3]);
-    let (chunks, rem) = input.as_chunks::<3>();
-    for &[b0, b1, b2] in chunks {
-        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        for shift in [18, 12, 6, 0] {
-            out.push(ALPHABET[((n >> shift) & 0x3F) as usize] as char);
-        }
-    }
-    let (n, shifts): (u32, &[u32]) = match rem {
-        [b0] => (u32::from(*b0) << 16, &[18, 12]),
-        [b0, b1] => ((u32::from(*b0) << 16) | (u32::from(*b1) << 8), &[18, 12, 6]),
-        _ => (0, &[]),
-    };
-    for &shift in shifts {
-        out.push(ALPHABET[((n >> shift) & 0x3F) as usize] as char);
-    }
+fn encode_base64url_into_buf<'a>(input: &[u8], buf: &'a mut Vec<u8>) -> &'a str {
+    let encoded_len = token_primitives::base64url_encoded_len(input.len())
+        .expect("fuzz input base64url length fits in usize");
+    buf.resize(encoded_len, 0);
+    token_primitives::base64url_encode_into(input, buf)
+        .expect("resized buffer fits base64url output")
 }
 
 fn write_jws_header_json(
@@ -267,11 +254,11 @@ fn assert_paseto_body_flip_rejected(
     mask: u8,
 ) {
     scratch.paseto_body[pos] ^= mask;
-    base64url_encode_into(&scratch.paseto_body, &mut scratch.paseto_body_b64);
+    let body_b64 = encode_base64url_into_buf(&scratch.paseto_body, &mut scratch.paseto_body_b64);
     assert_paseto_tampered_rejected(
         &mut scratch.paseto_mutated_token,
         paseto_key,
-        &scratch.paseto_body_b64,
+        body_b64,
         footer_b64,
         implicit_assertion,
     );
@@ -498,18 +485,18 @@ fn sign_fuzzed_jws_into_scratch(
     )
     .ok()?;
 
-    base64url_encode_into(&scratch.header_json, &mut scratch.header_b64);
-    base64url_encode_into(&scratch.claims_bytes, &mut scratch.claims_b64);
+    let header_b64 = encode_base64url_into_buf(&scratch.header_json, &mut scratch.header_b64);
+    let claims_b64 = encode_base64url_into_buf(&scratch.claims_bytes, &mut scratch.claims_b64);
     scratch.signing_input.clear();
-    scratch.signing_input.push_str(&scratch.header_b64);
+    scratch.signing_input.push_str(header_b64);
     scratch.signing_input.push('.');
-    scratch.signing_input.push_str(&scratch.claims_b64);
+    scratch.signing_input.push_str(claims_b64);
     let mac = tokens::compute_hs256_mac(jws_key, scratch.signing_input.as_bytes());
-    base64url_encode_into(mac.as_slice(), &mut scratch.sig_b64);
+    let sig_b64 = encode_base64url_into_buf(mac.as_slice(), &mut scratch.sig_b64);
     scratch.signed_token.clear();
     scratch.signed_token.push_str(&scratch.signing_input);
     scratch.signed_token.push('.');
-    scratch.signed_token.push_str(&scratch.sig_b64);
+    scratch.signed_token.push_str(sig_b64);
     Some(())
 }
 
@@ -660,12 +647,13 @@ fn fuzz_structured_paseto(
         } else {
             scratch.paseto_footer.extend_from_slice(b"injected-footer");
         }
-        base64url_encode_into(&scratch.paseto_footer, &mut scratch.paseto_footer_b64);
+        let tampered_footer_b64 =
+            encode_base64url_into_buf(&scratch.paseto_footer, &mut scratch.paseto_footer_b64);
         assert_paseto_tampered_rejected(
             &mut scratch.paseto_mutated_token,
             paseto_key,
             body_b64,
-            Some(&scratch.paseto_footer_b64),
+            Some(tampered_footer_b64),
             implicit_assertion,
         );
     }
@@ -1069,12 +1057,12 @@ fn fuzz_tokens_with_scratch(
     };
     let empty_allowlist_policy = token_primitives::JwtHeaderPolicy::with_allowlist(&[], None);
 
-    base64url_encode_into(data, &mut scratch.raw_b64);
+    let raw_b64 = encode_base64url_into_buf(data, &mut scratch.raw_b64);
     let first_part =
         token_primitives::split_jwt_parts(text, token_primitives::SignatureRequirement::AllowEmpty)
             .ok()
             .map(|parts| parts.header_b64);
-    for candidate in [Some(text), Some(scratch.raw_b64.as_str()), first_part]
+    for candidate in [Some(text), Some(raw_b64), first_part]
         .into_iter()
         .flatten()
     {

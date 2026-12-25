@@ -8,6 +8,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
     aead::{Aead, AeadInOut, Buffer, KeyInit, Payload},
 };
+use stack_buf_primitives::FixedBuf;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::primitives::{
@@ -40,66 +41,69 @@ use super::session::{AeadOpener, AeadSealer, derive_directional_channels};
 /// // ❌ خطأ ترجمة E0599: SecretStackBuf لا يطبّق Clone لمنع نسخ الأسرار على المكدس
 /// let _ = a.clone();
 /// ```
-#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretStackBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
+    inner: FixedBuf<N>,
 }
 
 impl<const N: usize> SecretStackBuf<N> {
     /// ينشئ مخزن أسرار فارغًا على المكدس بسعة ثابتة `N` بايت.
     pub const fn new() -> Self {
         Self {
-            buf: [0u8; N],
-            len: 0,
+            inner: FixedBuf::new(),
         }
     }
 
     /// يعيد عدد البايتات النشطة حاليًا داخل المخزن.
     pub const fn len(&self) -> usize {
-        self.len
+        self.inner.len()
     }
 
     /// يعيد `true` عندما يكون المخزن فارغًا.
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.inner.is_empty()
     }
 
     /// يعيد السعة القصوى الثابتة `N` بالبايتات.
     pub const fn capacity(&self) -> usize {
-        N
+        self.inner.capacity()
     }
 
     /// يعيد شريحة غير قابلة للتعديل للبايتات النشطة.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.buf[..self.len]
+        self.inner.as_bytes()
     }
 
     /// يعيد شريحة قابلة للتعديل للبايتات النشطة.
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
-        &mut self.buf[..self.len]
+        self.inner.as_mut_bytes()
     }
 
     /// يصفّر جميع البايتات النشطة ويعيد الطول إلى الصفر لإعادة الاستخدام الآمن.
     pub fn clear(&mut self) {
-        self.buf[..self.len].zeroize();
-        self.len = 0;
+        self.inner.clear_zeroize();
     }
 
     /// يلحق شريحة بايتات بنهاية المخزن، أو يعيد خطأ إذا تجاوز الطول السعة الثابتة `N`.
     pub fn try_extend_from_slice(&mut self, other: &[u8]) -> Result<(), AeadError> {
-        let end = self
-            .len
-            .checked_add(other.len())
-            .ok_or(AeadError::EncryptionFailed)?;
-        if end > N {
-            return Err(AeadError::EncryptionFailed);
-        }
-        self.buf[self.len..end].copy_from_slice(other);
-        self.len = end;
-        Ok(())
+        self.inner
+            .push_slice(other)
+            .map_err(|_| AeadError::EncryptionFailed)
     }
 }
+
+impl<const N: usize> Zeroize for SecretStackBuf<N> {
+    fn zeroize(&mut self) {
+        self.inner.clear_zeroize();
+    }
+}
+
+impl<const N: usize> Drop for SecretStackBuf<N> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl<const N: usize> ZeroizeOnDrop for SecretStackBuf<N> {}
 
 impl<const N: usize> Default for SecretStackBuf<N> {
     fn default() -> Self {
@@ -110,7 +114,7 @@ impl<const N: usize> Default for SecretStackBuf<N> {
 impl<const N: usize> fmt::Debug for SecretStackBuf<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecretStackBuf")
-            .field("len", &self.len)
+            .field("len", &self.len())
             .field("capacity", &N)
             .field("bytes", &"[REDACTED]")
             .finish()
@@ -131,22 +135,13 @@ impl<const N: usize> AsMut<[u8]> for SecretStackBuf<N> {
 
 impl<const N: usize> Buffer for SecretStackBuf<N> {
     fn extend_from_slice(&mut self, other: &[u8]) -> aes_gcm::aead::Result<()> {
-        let Some(end) = self.len.checked_add(other.len()) else {
-            return Err(aes_gcm::aead::Error);
-        };
-        if end > N {
-            return Err(aes_gcm::aead::Error);
-        }
-        self.buf[self.len..end].copy_from_slice(other);
-        self.len = end;
-        Ok(())
+        self.inner
+            .push_slice(other)
+            .map_err(|_| aes_gcm::aead::Error)
     }
 
     fn truncate(&mut self, len: usize) {
-        if len < self.len {
-            self.buf[len..self.len].zeroize();
-            self.len = len;
-        }
+        self.inner.truncate_zeroize(len);
     }
 }
 
@@ -377,7 +372,6 @@ mod tests {
         );
         assert_eq!(tiny.len(), original.len());
         assert_eq!(tiny.as_bytes(), &original);
-        assert!(tiny.buf[original.len()..].iter().all(|&b| b == 0));
 
         // 2) مخزن أقصر من AES_GCM_TAG_LEN يُرفض مغلقًا على الفشل قبل فك التشفير
         let inbound = derive_inbound_nonce(&iv, 0);
@@ -413,6 +407,10 @@ mod tests {
 
     #[test]
     fn secret_stack_buf_redacts_debug_and_zeroizes_on_truncate_and_clear() {
+        use rl_test_utils::assert_zeroize_on_drop;
+
+        assert_zeroize_on_drop::<SecretStackBuf<32>>();
+
         let mut buf = SecretStackBuf::<32>::new();
         buf.try_extend_from_slice(b"TOP_SECRET_KEY!!").unwrap();
         let dbg = format!("{buf:?}");
@@ -421,10 +419,10 @@ mod tests {
 
         buf.truncate(4);
         assert_eq!(buf.len(), 4);
-        assert!(buf.buf[4..].iter().all(|&b| b == 0));
+        assert_eq!(buf.as_bytes(), b"TOP_");
 
         buf.clear();
         assert!(buf.is_empty());
-        assert!(buf.buf.iter().all(|&b| b == 0));
+        assert!(buf.as_bytes().is_empty());
     }
 }

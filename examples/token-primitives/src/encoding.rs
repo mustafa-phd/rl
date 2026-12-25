@@ -2,6 +2,7 @@
 
 use crate::PrimitiveError;
 use base64ct::{Base64, Base64UrlUnpadded, Encoding};
+use stack_buf_primitives::HEX_LOWER;
 
 /// يرمّز شريحة بايتات بترميز `Base64` القياسي المبطَّن (RFC 4648 §4).
 pub fn base64_encode(input: &[u8]) -> String {
@@ -15,7 +16,6 @@ pub fn base64_decode_into<'a>(input: &[u8], dst: &'a mut [u8]) -> Result<&'a [u8
 
 /// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`) مباشرةً في المخزن `dst` دون أي تخصيص كومة.
 pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, PrimitiveError> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let required = bytes
         .len()
         .checked_mul(2)
@@ -25,23 +25,22 @@ pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, P
     }
     let out = &mut dst[..required];
     for (idx, &b) in bytes.iter().enumerate() {
-        out[idx * 2] = HEX[(b >> 4) as usize];
-        out[idx * 2 + 1] = HEX[(b & 0x0F) as usize];
+        out[idx * 2] = HEX_LOWER[(b >> 4) as usize];
+        out[idx * 2 + 1] = HEX_LOWER[(b & 0x0F) as usize];
     }
     std::str::from_utf8(out).map_err(|_| PrimitiveError::MalformedToken)
 }
 
 /// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
 pub fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let cap = bytes
         .len()
         .checked_mul(2)
         .expect("hex-encoded byte slice length exceeds usize::MAX");
     let mut out = String::with_capacity(cap);
     for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0F) as usize] as char);
+        out.push(HEX_LOWER[(b >> 4) as usize] as char);
+        out.push(HEX_LOWER[(b & 0x0F) as usize] as char);
     }
     out
 }

@@ -29,7 +29,8 @@ use core::ptr;
 use core::str::Utf8Error;
 use core::sync::atomic::{Ordering, compiler_fence};
 
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+/// جدول محارف الترميز الست عشري صغير الأحرف (`0-9a-f`).
+pub const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 /// يصفّر كل بايت في الشريحة `buf` بكتابة متطايرة (`write_volatile`) متبوعة بحاجز مترجم `SeqCst`
 /// لمنع محسّن LLVM من حذف عملية التصفير (**Dead Store Elimination**).
@@ -144,6 +145,15 @@ impl<const N: usize> FixedBuf<N> {
         self.len = 0;
     }
 
+    /// يقصّر المخزن إلى الطول `len` (إن كان أصغر من الطول الحالي) مع تصفير الذيل المقطوع
+    /// عبر [`volatile_zeroize`].
+    pub fn truncate_zeroize(&mut self, len: usize) {
+        if len < self.len {
+            volatile_zeroize(&mut self.data[len..self.len]);
+            self.len = len;
+        }
+    }
+
     /// يضيف بايتًا واحدًا أو يعيد `Err(BufFull)` عند الامتلاء.
     pub fn push_byte(&mut self, byte: u8) -> Result<(), BufFull> {
         if self.len >= N {
@@ -167,6 +177,11 @@ impl<const N: usize> FixedBuf<N> {
     /// يعيد شريحة البايتات المكتوبة حاليًا.
     pub fn as_bytes(&self) -> &[u8] {
         &self.data[..self.len]
+    }
+
+    /// يعيد شريحة قابلة للتعديل للبايتات المكتوبة حاليًا.
+    pub fn as_mut_bytes(&mut self) -> &mut [u8] {
+        &mut self.data[..self.len]
     }
 
     /// يتحقّق صراحةً من صلاحية المحتوى كـ UTF-8 ويعيد `Err(Utf8Error)` عند وجود بايتات غير صالحة.
@@ -648,6 +663,24 @@ mod tests {
         buf.clear_zeroize();
         assert!(buf.is_empty());
         assert_eq!(buf.data, [0u8; 8]);
+    }
+
+    #[test]
+    fn fixed_buf_truncate_zeroize_and_as_mut_bytes_wipe_tail() {
+        let mut buf = FixedBuf::<8>::new();
+        buf.push_slice(b"SECRET99").unwrap();
+        buf.as_mut_bytes()[0] = b's';
+        assert_eq!(buf.as_bytes(), b"sECRET99");
+
+        buf.truncate_zeroize(4);
+        assert_eq!(buf.len(), 4);
+        assert_eq!(buf.as_bytes(), b"sECR");
+        assert_eq!(&buf.data[4..], &[0u8; 4]);
+
+        // تقصير بطول أكبر من الطول الحالي لا يغيّر شيئًا
+        buf.truncate_zeroize(8);
+        assert_eq!(buf.len(), 4);
+        assert_eq!(buf.as_bytes(), b"sECR");
     }
 
     #[test]
