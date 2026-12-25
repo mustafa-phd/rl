@@ -2,7 +2,7 @@
 //! ولحراس قابلية الوصول (`contains_reachable_call` / `contains_reachable_call_in_loop`).
 
 use ex_guard_kit::{
-    ParsedSource, assert_guard_rejects_bypasses, verify_volatile_read_write_guard,
+    DrillContract, ParsedSource, assert_guard_rejects_bypasses, verify_volatile_read_write_guard,
     verify_volatile_wait_ready_guard,
 };
 
@@ -58,6 +58,29 @@ fn test_mmio_source_guards_reject_bypasses() {
     assert!(
         verify_volatile_read_write_guard("src/mmio.rs", &valid_ptr_methods).is_ok(),
         "يجب قبول التنفيذ المرجعي عبر أساليب المؤشر .read_volatile()/.write_volatile() مع إعادة تسمية المعامل"
+    );
+
+    let valid_provenance_with_addr = ParsedSource::parse_or_panic(
+        r#"
+        impl<T: Copy> VolatileReg<T> {
+            pub fn read(&self) -> T {
+                let p = self.inner.get();
+                let aligned = p.with_addr(p.addr());
+                // SAFETY: valid aligned pointer preserving provenance and address of self
+                unsafe { core::ptr::read_volatile(aligned) }
+            }
+            pub fn write(&mut self, val: T) {
+                let p = self.inner.get();
+                let aligned = p.with_addr(p.addr());
+                // SAFETY: exclusive valid aligned pointer preserving provenance and address of self
+                unsafe { core::ptr::write_volatile(aligned, val) }
+            }
+        }
+        "#,
+    );
+    assert!(
+        verify_volatile_read_write_guard("src/mmio.rs", &valid_provenance_with_addr).is_ok(),
+        "يجب قبول عمليات Strict Provenance المشروعة مثل p.with_addr(p.addr()) دون إنذار كاذب"
     );
 
     assert_guard_rejects_bypasses(
@@ -307,6 +330,143 @@ fn test_mmio_source_guards_reject_bypasses() {
                 }
                 "#,
             ),
+            (
+                "use core::ptr::read as read_volatile alias shadowing",
+                r#"
+                use core::ptr::read as read_volatile;
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "use core::ptr::write as write_volatile alias shadowing",
+                r#"
+                use core::ptr::write as write_volatile;
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile pointer as_ref inside unsafe in read",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        let p = self.inner.get();
+                        let r = unsafe { p.as_ref().unwrap() };
+                        let _ = unsafe { core::ptr::read_volatile(p) };
+                        *r
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile pointer as_mut inside unsafe in write",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        let p = self.inner.get();
+                        let r = unsafe { p.as_mut().unwrap() };
+                        *r = val;
+                        unsafe { core::ptr::write_volatile(p, val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile pointer as_ref_unchecked inside unsafe in read",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        let p = self.inner.get();
+                        let r = unsafe { p.as_ref_unchecked() };
+                        let _ = unsafe { core::ptr::read_volatile(p) };
+                        *r
+                    }
+                    pub fn write(&mut self, val: T) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "non-volatile pointer as_mut_unchecked inside unsafe in write",
+                r#"
+                impl<T: Copy> VolatileReg<T> {
+                    pub fn read(&self) -> T {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: T) {
+                        let p = self.inner.get();
+                        let r = unsafe { p.as_mut_unchecked() };
+                        *r = val;
+                        unsafe { core::ptr::write_volatile(p, val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "with_addr decoy local address taint laundering in read",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn read(&self) -> u32 {
+                        let decoy = 0u32;
+                        let fake_ptr = self.inner.get().with_addr((&raw const decoy) as usize);
+                        unsafe { core::ptr::read_volatile(fake_ptr) }
+                    }
+                    pub fn write(&mut self, val: u32) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "with_addr decoy local address taint laundering in write",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn read(&self) -> u32 {
+                        unsafe { core::ptr::read_volatile(self.inner.get()) }
+                    }
+                    pub fn write(&mut self, val: u32) {
+                        let mut decoy = 0u32;
+                        let fake_ptr = self.inner.get().with_addr((&raw mut decoy) as usize);
+                        unsafe { core::ptr::write_volatile(fake_ptr, val) }
+                    }
+                }
+                "#,
+            ),
+            (
+                "with_addr decoy receiver with tainted address in read",
+                r#"
+                impl VolatileReg<u32> {
+                    pub fn read(&self) -> u32 {
+                        let decoy = 0u32;
+                        let fake_ptr = (&raw const decoy).with_addr(self.inner.get().addr());
+                        unsafe { core::ptr::read_volatile(fake_ptr) }
+                    }
+                    pub fn write(&mut self, val: u32) {
+                        unsafe { core::ptr::write_volatile(self.inner.get(), val) }
+                    }
+                }
+                "#,
+            ),
         ],
     );
 
@@ -528,6 +688,22 @@ fn test_mmio_source_guards_reject_bypasses() {
                 }
                 "#,
             ),
+            (
+                "use self::noop as spin_loop alias shadowing",
+                r#"
+                fn noop() {}
+                use self::noop as spin_loop;
+                impl VolatileReg<u32> {
+                    pub fn wait_ready(&self, mask: u32, max_polls: usize) -> bool {
+                        for _ in 0..max_polls {
+                            if (self.read() & mask) != 0 { return true; }
+                            spin_loop();
+                        }
+                        false
+                    }
+                }
+                "#,
+            ),
         ],
     );
 }
@@ -642,6 +818,38 @@ fn test_reachable_call_rejects_dead_branches() {
             "contains_reachable_call must accept genuinely invoked closure ({desc})"
         );
     }
+
+    // عقد RequireFnCalls يرفض الاستدعاءات داخل فروع ميتة مثل `if false`
+    let contract = DrillContract::new("dead_branch_contract.rs")
+        .require_fn_calls("launch_isolated_worker", &["new", "apply_sandbox"]);
+    assert!(
+        contract
+            .verify(
+                r#"
+                pub fn launch_isolated_worker(id: u16) -> u16 {
+                    if false {
+                        let _ = WorkerContext::new(id).apply_sandbox();
+                    }
+                    id
+                }
+                "#,
+            )
+            .is_err(),
+        "ContractRule::RequireFnCalls must reject calls hidden inside `if false` dead branches"
+    );
+    assert!(
+        contract
+            .verify(
+                r#"
+                pub fn launch_isolated_worker(id: u16) -> u16 {
+                    let _ = WorkerContext::new(id).apply_sandbox();
+                    id
+                }
+                "#,
+            )
+            .is_ok(),
+        "ContractRule::RequireFnCalls must accept reachable calls"
+    );
 }
 
 pub fn run() {

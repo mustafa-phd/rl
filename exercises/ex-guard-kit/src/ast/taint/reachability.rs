@@ -33,6 +33,22 @@ const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
     "copy_from_nonoverlapping",
     "replace",
     "swap",
+    "as_ref",
+    "as_mut",
+    "as_ref_unchecked",
+    "as_mut_unchecked",
+];
+
+const NON_INVOKING_CLOSURE_SINKS: &[&str] = &[
+    "drop",
+    "forget",
+    "Some",
+    "Ok",
+    "Err",
+    "black_box",
+    "size_of_val",
+    "align_of_val",
+    "type_name_of_val",
 ];
 
 pub(super) fn block_has_non_volatile_ptr_access_in_unsafe(block: &Block, in_unsafe: bool) -> bool {
@@ -179,8 +195,20 @@ fn expr_contains_reachable_call(
                     loop_depth,
                 );
             }
+            let allow_closure_args =
+                !require_active_loop && !expr_call_last_ident_in(ec, NON_INVOKING_CLOSURE_SINKS);
             expr_contains_reachable_call(&ec.func, callee, require_active_loop, loop_depth)
                 || ec.args.iter().any(|arg| {
+                    if allow_closure_args
+                        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+                    {
+                        return expr_contains_reachable_call(
+                            &closure.body,
+                            callee,
+                            require_active_loop,
+                            loop_depth,
+                        );
+                    }
                     expr_contains_reachable_call(arg, callee, require_active_loop, loop_depth)
                 })
         }
