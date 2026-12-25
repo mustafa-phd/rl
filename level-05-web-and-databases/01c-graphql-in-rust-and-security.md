@@ -179,10 +179,14 @@ impl async_graphql::Guard for ScopeGuard {
 
 > **أين تعيش محرّكات الحماية الهجومية الكاملة؟** لتجنّب تضخيم درس المعمارية بمحرّكات تحليل طويلة، فُصلت محرّكات الفحص الهجومي وتفويض الحقول في حزمة مساحة العمل المشتركة والدرس 6.5ج:
 
-- **الحزمة المشتركة:** راجع [`examples/graphql-guard-primitives/src/lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`validate_fragment_graph`، `validate_selection_tree`، `FieldAuthzPolicy`، و`ActorContext`) بجانب `RequestBatchLoader` (بحدّ السعة `DEFAULT_MAX_CACHE_ENTRIES` و`with_max_cache_entries` وخطأ `BatchLoaderError::CacheCapacityExceeded`) في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
+- **الحزمة المشتركة (`graphql-guard-primitives` و `level-05-web-db`):**
+  - **مخطط المقاطع وشجرة الاختيار:** راجع `validate_fragment_graph` في [`examples/graphql-guard-primitives/src/fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) و `validate_selection_tree` في [`examples/graphql-guard-primitives/src/tree.rs`](../examples/graphql-guard-primitives/src/tree.rs).
+  - **تفويض الحقول والتجميع الدفعي:** راجع `FieldAuthzPolicy` و`ActorContext` في [`examples/graphql-guard-primitives/src/authz.rs`](../examples/graphql-guard-primitives/src/authz.rs)، و`RequestBatchLoader` (بحدّ السعة `DEFAULT_MAX_CACHE_ENTRIES` و`with_max_cache_entries` وخطأ `BatchLoaderError::CacheCapacityExceeded`) في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
 - **التشريح الهجومي العميق:** لقنابل المقاطع الماسية وهجمات الأسماء المستعارة وتفويض كل محلّل، راجع المرجع الموحّد في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 ### خطأ قريب (Near-Miss): مشاركة كاش `DataLoader` واحد عبر مستخدمين مختلفين (تسريب بيانات عبر الجلسات!)
+
+يُحاكي المقطع التالي خطأ مشاركة كاش واحد على مستوى التطبيق بدل إنشائه لكل طلب؛ فعندما يجلب `tenant-a` المستند أولًا، يحصل `tenant-b` على القيمة المخزّنة نفسها بدل الرفض:
 
 ```rust
 use std::collections::HashMap;
