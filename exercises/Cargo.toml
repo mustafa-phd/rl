@@ -26,6 +26,10 @@ publish = false
 
 [workspace.dependencies]
 ex-guard-kit = { path = "ex-guard-kit" }
+proc-macro2 = "1"
+quote = "1"
+rl-test-utils = { path = "../examples/rl-test-utils" }
+syn = "2"
 trybuild = "1"
 
 [workspace.lints.rust]

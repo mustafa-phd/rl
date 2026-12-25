@@ -11,14 +11,14 @@ hmac-framing = ["dep:hmac", "dep:sha2"]
 test-vectors = []
 
 [dependencies]
-getrandom = "0.4"
+getrandom = { workspace = true }
 hmac = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+rl-test-utils = { workspace = true, features = ["zeroize"] }
 
 [lints]
 workspace = true

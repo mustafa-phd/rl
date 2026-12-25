@@ -12,7 +12,7 @@ default = []
 serde = ["dep:serde"]
 
 [dependencies]
-bounded-io-primitives = { path = "../bounded-io-primitives" }
+bounded-io-primitives = { workspace = true }
 serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
 

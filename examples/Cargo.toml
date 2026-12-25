@@ -40,10 +40,21 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+authority-primitives = { path = "authority-primitives" }
+axum = "0.8"
+bounded-io-primitives = { path = "bounded-io-primitives" }
+checksum-primitives = { path = "checksum-primitives" }
 clap = { version = "4", features = ["derive"] }
 ed25519-dalek = "2"
+getrandom = "0.4"
+graphql-guard-primitives = { path = "graphql-guard-primitives" }
 hmac = { version = "0.13", features = ["zeroize"] }
+http-body-util = "0.1"
 quote = "1"
+redact-primitives = { path = "redact-primitives" }
+rl-alloc-counter = { path = "rl-alloc-counter" }
+rl-test-utils = { path = "rl-test-utils" }
+secret-primitives = { path = "secret-primitives" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", features = ["zeroize"] }
@@ -51,7 +62,12 @@ stack-buf-primitives = { path = "stack-buf-primitives" }
 subtle = "2.6"
 syn = { version = "2", features = ["derive"] }
 thiserror = "2"
+token-primitives = { path = "token-primitives" }
+tokio = "1"
+tower = "0.5"
+tracing = "0.1"
 trybuild = "1"
+ttl-store = { path = "ttl-store" }
 zeroize = { version = "1.9", features = ["derive"] }
 
 [workspace.lints.rust]

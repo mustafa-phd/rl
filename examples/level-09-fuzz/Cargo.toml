@@ -10,13 +10,13 @@ publish.workspace = true
 arbitrary = { version = "1.5", features = ["derive"] }
 hmac = { workspace = true }
 level-09-crypto-pqc = { path = "../level-09-crypto-pqc", features = ["test-vectors"] }
-secret-primitives = { path = "../secret-primitives", features = ["hmac-framing"] }
+secret-primitives = { workspace = true, features = ["hmac-framing"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-token-primitives = { path = "../token-primitives" }
+token-primitives = { workspace = true }
 
 [dev-dependencies]
-rl-alloc-counter = { path = "../rl-alloc-counter" }
+rl-alloc-counter = { workspace = true }
 
 [lints]
 workspace = true

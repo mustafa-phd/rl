@@ -11,7 +11,7 @@ secret-primitives = { path = "../../examples/secret-primitives", features = ["hm
 
 [dev-dependencies]
 ex-guard-kit.workspace = true
-rl-test-utils = { path = "../../examples/rl-test-utils", features = ["zeroize"] }
+rl-test-utils = { workspace = true, features = ["zeroize"] }
 
 [lints]
 workspace = true

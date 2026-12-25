@@ -10,7 +10,7 @@ publish.workspace = true
 stack-buf-primitives = { workspace = true }
 
 [dev-dependencies]
-rl-test-utils = { path = "../rl-test-utils" }
+rl-test-utils = { workspace = true }
 
 [lints]
 workspace = true

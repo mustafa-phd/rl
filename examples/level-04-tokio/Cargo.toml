@@ -7,17 +7,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-bounded-io-primitives = { path = "../bounded-io-primitives" }
+bounded-io-primitives = { workspace = true }
 bytes = "1"
-checksum-primitives = { path = "../checksum-primitives" }
+checksum-primitives = { workspace = true }
 thiserror = { workspace = true }
-tokio = { version = "1", features = ["io-util", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
-rl-alloc-counter = { path = "../rl-alloc-counter" }
-rl-test-utils = { path = "../rl-test-utils" }
-tokio = { version = "1", features = ["test-util"] }
+rl-alloc-counter = { workspace = true }
+rl-test-utils = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
