@@ -34,90 +34,86 @@ println!("Fetch Metadata fail-closed gate verified");
 
 ## مثال عملي
 
-لإحباط `Subdomain Cookie Tossing` وهجمات `CSRF` في الخدمات عديمة الحالة، نجمع ثلاث لبنات: توقيعًا مسبوقًا بالطول (`Length-Prefixed MAC`)، ومقارنة ثابتة الزمن، وحارسًا خفيفًا يستعير المفتاح والأصل المسموح دون نسخ (`CsrfGuard<'a>`).
+لإحباط `Subdomain Cookie Tossing` وهجمات `CSRF` في الخدمات عديمة الحالة، نفصل التصميم إلى ثلاث لبنات متكاملة: **تأطير مسبوق بالطول (`Length-Prefixed Framing`)** يمنع تصادم الحدود، و**حدّ سمة `MacVerifier`** يعزل بروتوكول التحقق عن محرك التشفير، وحارس خفيف يستعير الأصل المسموح دون نسخ (`CsrfGuard<'a, M>`).
 
-### 1) توقيع مسبوق بالطول (`Length-Prefixed MAC`) لمنع تصادم الحدود
+### 1) التأطير المسبوق بالطول (`Length-Prefixed Framing`) لمنع تصادم الحدود
 
-لو وقّعنا `format!("{session_id}|{nonce}")` لَتطابق توقيع `("a|b", "c")` مع `("a", "b|c")`! إدراج طول كل حقل بـ 8 بايت (`u64::to_be_bytes`) قبل بياناته يمنع هذا التصادم نهائيًا:
+لو ألصقنا الحقول بفاصل نصي مثل `format!("{session_id}|{nonce}")` لتطابق المدخل `("a|b", "c")` مع `("a", "b|c")` فينتج التوقيع نفسه لمدخلين مختلفين! لذلك نسبق كل حقل بطوله بـ 8 بايت (`u64::to_be_bytes`) في دالة `frame_csrf_payload` قبل تمرير البايتات إلى محرك `HMAC-SHA256` — وتجنّبًا لكتابة أي دالة تجزئة غير تشفيرية (غير صالحة للأمن)، نفصل التأطير القانوني عن التوقيع التشفيري:
 
 ```rust
-// توقيع تعليمي مسبوق بالطول في std (في الإنتاج استخدم Hmac<Sha256> + subtle)
-fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
-    let (sl, nl) = ((session_id.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
-    [secret, &sl, session_id.as_bytes(), &nl, nonce.as_bytes()]
-        .into_iter().flatten()
-        .fold(0xcbf29ce484222325u64, |acc, &b| (acc ^ u64::from(b)).wrapping_mul(0x100000001b3))
+fn frame_csrf_payload(session_id: &str, nonce: &str) -> Vec<u8> {
+    let sl = (session_id.len() as u64).to_be_bytes();
+    let nl = (nonce.len() as u64).to_be_bytes();
+    let mut framed = Vec::with_capacity(16 + session_id.len() + nonce.len());
+    framed.extend_from_slice(&sl);
+    framed.extend_from_slice(session_id.as_bytes());
+    framed.extend_from_slice(&nl);
+    framed.extend_from_slice(nonce.as_bytes());
+    framed
 }
 
-let secret = b"k_prod_32byte_secret_key";
-assert_ne!(compute_mac(secret, "a|b", "c"), compute_mac(secret, "a", "b|c"));
-println!("Length-prefixed MAC boundary separation verified");
-// Length-prefixed MAC boundary separation verified
+assert_ne!(frame_csrf_payload("a|b", "c"), frame_csrf_payload("a", "b|c"));
+println!("Length-prefixed CSRF framing boundary separation verified");
+// Length-prefixed CSRF framing boundary separation verified
 ```
 
-### 2) حارس `CsrfGuard<'a>` ومدة الصلاحية `'a` (ربط الجلسة بالتوقيع ضد `Subdomain Cookie Tossing`)
+### 2) حارس `CsrfGuard<'a, M>` ومدة الصلاحية `'a` وحدّ `MacVerifier` (ضد `Subdomain Cookie Tossing`)
 
-لماذا نكتب `struct CsrfGuard<'a>` بمعامِل مدة صلاحية **`'a`**؟ لأنه يحتفظ بمرجعين مستعارين (`server_secret: &'a [u8]` و`allowed_origin: &'a str`) دون نسخ المفتاح أو سلسلة الأصل في كل طلب؛ ويضمن المترجم استحالة بقاء الحارس حيًا بعد تحرير المفتاح السري.
+لماذا نكتب `struct CsrfGuard<'a, M>` بمعامِل مدة صلاحية **`'a`** وبمعامِل نوع **`M: MacVerifier`**؟
+- المرجع المستعار `allowed_origin: &'a str` يتجنّب نسخ سلسلة الأصل في كل طلب، ويضمن المترجم استحالة بقاء الحارس حيًا بعد تحرير الأصل المرجعي.
+- السمة **`MacVerifier`** تفصل بوابات التحقق عن محرك التشفير: في الاختبار المستقل نستخدم بديلًا حتميًا (`StubHmac`) للتحقق من تدفق البوابات الأربع، بينما في الإنتاج يُفوَّض التوقيع والتحقق بالكامل إلى **`CsrfTokenManager`** و **`token_primitives::compute_hs256_mac_length_prefixed`** (`HMAC-SHA256` + `subtle::ConstantTimeEq`).
 
-المقارنة الساذجة بين الكوكي والترويسة وحدها تسقط فورًا أمام **`Subdomain Cookie Tossing`**: إذ يستطيع نطاق فرعي مخترَق (`blog.example.com`) زرع كوكي متطابق مع الترويسة (`evil.0000...`) وتجاوز فحص التطابق دون معرفة سر الخادم!
+المقارنة الساذجة بين الكوكي والترويسة وحدها تسقط فورًا أمام **`Subdomain Cookie Tossing`**: إذ يستطيع نطاق فرعي مخترَق (`blog.example.com`) زرع كوكي متطابق مع الترويسة (`evil.00`) وتجاوز فحص التطابق دون معرفة سر الخادم!
 
-لذلك تفرض دالة `verify` أربع بوابات متتابعة: فحص `Sec-Fetch-Site`، ثم تطابق `Origin`، ثم مقارنة ثابتة الزمن بين الكوكي والترويسة (`ct_eq`)، وأخيرًا إعادة حساب التوقيع المسبوق بالطول والمربوط بـ `session_id` ومقارنته بزمن ثابت:
+لذلك تفرض دالة `verify` أربع بوابات متتابعة: فحص `Sec-Fetch-Site`، ثم تطابق `Origin`، ثم مقارنة ثابتة الزمن بين الكوكي والترويسة (`ct_eq`)، وأخيرًا التحقق من التوقيع عبر `MacVerifier` فوق الإطار المسبوق بالطول والمربوط بـ `session_id`:
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     let diff = a.iter().zip(b).fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y));
     a.len() == b.len() && std::hint::black_box(diff) == 0
 }
-
-fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
-    let sl = (session_id.len() as u64).to_be_bytes();
-    let nl = (nonce.len() as u64).to_be_bytes();
-    [secret, &sl, session_id.as_bytes(), &nl, nonce.as_bytes()]
-        .into_iter().flatten()
-        .fold(0xcbf29ce484222325u64, |acc, &b| (acc ^ u64::from(b)).wrapping_mul(0x100000001b3))
+fn frame_csrf_payload(sid: &str, nonce: &str) -> Vec<u8> {
+    [&(sid.len() as u64).to_be_bytes()[..], sid.as_bytes(), &(nonce.len() as u64).to_be_bytes()[..], nonce.as_bytes()].concat()
 }
-
-struct CsrfGuard<'a> { server_secret: &'a [u8], allowed_origin: &'a str }
-
-impl<'a> CsrfGuard<'a> {
-    fn issue(&self, session_id: &str, nonce: &str) -> String {
-        let mac = compute_mac(self.server_secret, session_id, nonce);
-        format!("{nonce}.{mac:016x}")
+trait MacVerifier {
+    fn sign(&self, framed: &[u8]) -> String;
+    fn verify(&self, framed: &[u8], tag: &str) -> bool { ct_eq(self.sign(framed).as_bytes(), tag.as_bytes()) }
+}
+struct CsrfGuard<'a, M> { verifier: M, allowed_origin: &'a str }
+impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
+    fn issue(&self, sid: &str, nonce: &str) -> String {
+        format!("{nonce}.{}", self.verifier.sign(&frame_csrf_payload(sid, nonce)))
     }
-
     fn verify(
-        &self, site: Option<&str>, origin: Option<&str>,
-        session_id: &str, cookie_tok: &str, hdr_tok: &str,
+        &self, site: Option<&str>, origin: Option<&str>, sid: &str, cookie: &str, hdr: &str,
     ) -> Result<(), &'static str> {
         if matches!(site, Some("cross-site" | "same-site")) { return Err("blocked site"); }
         if origin != Some(self.allowed_origin) { return Err("origin mismatch"); }
-        if !ct_eq(cookie_tok.as_bytes(), hdr_tok.as_bytes()) { return Err("token mismatch"); }
-        let (nonce, mac_hex) = hdr_tok.split_once('.').ok_or("malformed token")?;
-        if nonce.is_empty() || mac_hex.len() != 16 { return Err("malformed token"); }
-        let expected = format!("{:016x}", compute_mac(self.server_secret, session_id, nonce));
-        if !ct_eq(expected.as_bytes(), mac_hex.as_bytes()) { return Err("invalid MAC"); }
+        if !ct_eq(cookie.as_bytes(), hdr.as_bytes()) { return Err("token mismatch"); }
+        let (nonce, tag) = hdr.split_once('.').ok_or("malformed token")?;
+        if nonce.is_empty() || !self.verifier.verify(&frame_csrf_payload(sid, nonce), tag) {
+            return Err("invalid MAC");
+        }
         Ok(())
     }
 }
-
-let guard = CsrfGuard {
-    server_secret: b"k_prod_32byte_secret_key",
-    allowed_origin: "https://app.example.com",
-};
+struct StubHmac; // بديل اختباري فقط؛ الإنتاج يستخدم CsrfTokenManager (HMAC-SHA256)
+impl MacVerifier for StubHmac {
+    fn sign(&self, framed: &[u8]) -> String { format!("{framed:02x?}") }
+}
+let app = "https://app.example.com";
+let guard = CsrfGuard { verifier: StubHmac, allowed_origin: app };
 let valid = guard.issue("sess-victim", "n123");
-assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "sess-victim", &valid, &valid), Ok(()));
-// هجوم Subdomain Cookie Tossing: المهاجم يزرع كوكي وترويسة متطابقتين لكن بلا توقيع صالح للجلسة!
-let tossed = "evil.0000000000000000";
-assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "sess-victim", tossed, tossed), Err("invalid MAC"));
-// إعادة استخدام رمز صالح لجلسة أخرى تفشل فورًا أيضًا:
-assert_eq!(guard.verify(Some("same-origin"), Some("https://app.example.com"), "sess-other", &valid, &valid), Err("invalid MAC"));
-println!("CsrfGuard<'a> session-bound MAC check verified");
-// CsrfGuard<'a> session-bound MAC check verified
+assert_eq!(guard.verify(Some("same-origin"), Some(app), "sess-victim", &valid, &valid), Ok(()));
+assert_eq!(guard.verify(Some("same-origin"), Some(app), "sess-victim", "evil.00", "evil.00"), Err("invalid MAC"));
+assert_eq!(guard.verify(Some("same-origin"), Some(app), "sess-other", &valid, &valid), Err("invalid MAC"));
+println!("CsrfGuard<'a, M> session-bound MAC check verified");
+// CsrfGuard<'a, M> session-bound MAC check verified
 ```
 
-### 3) الترقية للإنتاج: `Hmac<Sha256>` مع `subtle` وطبقة `CorsLayer` الصارمة
+### 3) التنفيذ الإنتاجي: `Hmac<Sha256>` مع `subtle` وطبقة `CorsLayer` الصارمة
 
-في الإنتاج نستبدل الدالة التعليمية بتوقيع **`Hmac<Sha256>`** المسبوق بالطول (`u64::to_be_bytes`) والمقارنة عبر **`subtle::ConstantTimeEq`**:
+خلف سمة `MacVerifier` في الإنتاج نُثبّت توقيع **`Hmac<Sha256>`** المسبوق بالطول (`u64::to_be_bytes`) — كما في `token_primitives::compute_hs256_mac_length_prefixed` و`CsrfTokenManager` داخل [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) — مع مقارنة ثابتة الزمن عبر **`subtle::ConstantTimeEq`**:
 
 ```rust,ignore
 // [خارجي: يتطلب hmac و sha2 و subtle]

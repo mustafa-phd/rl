@@ -78,7 +78,7 @@ impl PackedU32 {
 /// أخذ مرجع `&` أو `&mut` مباشر إليه (`E0793`)، بينما يظل الإسناد المباشر
 /// (`header.len = PackedU32::new(new_len)`) صالحًا في Rust الآمنة لأن `rustc` يُصدر عملية
 /// كتابة غير محاذاة تلقائيًا. مع ذلك، تشترط [`write_packed_len`] استخدام `&raw mut`
-/// (أو `addr_of_mut!`) مع `ptr::write_unaligned` للتدرّب على الكتابة عبر المؤشرات الخام
+/// مع `ptr::write_unaligned` للتدرّب على الكتابة عبر المؤشرات الخام
 /// وفي حدود FFI والمخازن غير المهيَّأة حيث لا يتوفر الإسناد الآمن للحقول.
 #[repr(C, packed)]
 pub struct PackedHeader {
@@ -86,7 +86,7 @@ pub struct PackedHeader {
     pub len: PackedU32,
 }
 
-/// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` عبر `&raw mut` (أو `addr_of_mut!`)
+/// اكتب قيمة جديدة في الحقل غير المحاذى `header.len` عبر `&raw mut`
 /// و`std::ptr::write_unaligned` دون إنشاء أي مرجع وسيط غير محاذٍ.
 ///
 /// رغم أن الإسناد المباشر `header.len = PackedU32::new(new_len)` صالح في Rust الآمنة لأن
@@ -319,14 +319,14 @@ mod tests {
         write_packed_len(&mut hdr, u32::MAX);
         assert_eq!(read_packed_len(&hdr), u32::MAX);
 
-        // فحص ثوابت المصدر: اشتراط استخدام `&raw mut` (أو `addr_of_mut!`) و`write_unaligned` داخل `write_packed_len`
+        // فحص ثوابت المصدر: اشتراط استخدام `&raw mut` و`write_unaligned` داخل `write_packed_len`
         let parsed = parsed_pointers_source();
         let write_body = parsed
             .fn_body("write_packed_len")
             .expect("يجب أن تبقى الدالة write_packed_len معرّفة في pointers.rs");
         assert!(
-            write_body.has_raw_ref_mut() || write_body.contains_macro_call("addr_of_mut"),
-            "يجب أن تستخدم write_packed_len المؤشر الخام `&raw mut` (أو `addr_of_mut!`) بدل الإسناد المباشر للحقل المضغوط"
+            write_body.has_raw_ref_mut(),
+            "يجب أن تستخدم write_packed_len المؤشر الخام `&raw mut` بدل الإسناد المباشر للحقل المضغوط"
         );
         assert!(
             write_body.contains_call("write_unaligned"),

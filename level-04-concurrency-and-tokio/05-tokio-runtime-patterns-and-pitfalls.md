@@ -642,6 +642,40 @@ assert_eq!(
 
 ---
 
+## تشخيص الأخطاء عبر نقاط `.await` (`color-eyre` + `tracing-error` `SpanTrace`)
+
+في الكود المتزامن الذي درسناه في [الدرس 3.2](../level-03-tooling-errors-testing-macros/02-error-engineering.md)، يكشف `std::backtrace::Backtrace` سلسلة الاستدعاءات الكاملة من مكدّس الخيط الفيزيائي.
+
+أمّا في الكود غير المتزامن (`async` / `Tokio`) فيفقد المكدّس الفيزيائي سياقه المنطقي: عند كل نقطة `.await` يُفرَّغ إطار الدالة من مكدّس الخيط ويُحفظ داخل آلة حالة `Future` على الكومة (`Heap`)؛ فإذا فشل التنفيذ لاحقًا لا يعرض `Backtrace` سوى حلقة المُجدوِل (`tokio::runtime::task::raw::poll`) بدل المسار المنطقي للطلب (`handle_request` ← `load_tenant` ← `load_policy`).
+
+- **استعادة المسار المنطقي (`SpanTrace` + `color-eyre`):** تلتقط الطبقة **`tracing_error::ErrorLayer`** شجرة الـ Spans النشطة (الموسومة بـ `#[tracing::instrument]`) عبر نقاط `.await` وتنقّل المهمة بين خيوط Work-Stealing مع الحقول المهيكلة (`tenant_id`)؛ وتدمجها **`color-eyre`** تلقائيًا مع `Backtrace` وخطّاف الذعر في تقرير واحد.
+- **انضباط I/O غير الحاجز داخل `async fn`:** لاحظ استخدام **`tokio::fs::read_to_string`** بدل `std::fs::read_to_string` داخل `load_policy`؛ لأن استدعاء القرص الحاجز داخل `async fn` يجمّد خيط العامل في المُجدوِل ويعطّل بقية المهام على نفس الخيط.
+
+```rust
+// [خارجي: يتطلب حزم tokio و color-eyre و tracing و tracing-subscriber و tracing-error]
+use color_eyre::eyre::{Result, WrapErr};
+use tracing_error::ErrorLayer;
+use tracing_subscriber::prelude::*;
+
+fn init_async_diagnostics() -> Result<()> {
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(ErrorLayer::default()) // يلتقط SpanTrace تلقائيًا عبر نقاط .await
+        .init();
+    color_eyre::install()?; // يثبّت منسّق التقارير وخطّاف الذعر مع Backtrace + SpanTrace
+    Ok(())
+}
+
+#[tracing::instrument(fields(tenant_id = %tenant))]
+async fn load_policy(tenant: &str) -> Result<String> {
+    tokio::fs::read_to_string("policy.toml")
+        .await
+        .wrap_err("تعذّر قراءة ملف السياسة")
+}
+```
+
+---
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 - **لا تخلط أوقات التشغيل (Never Mix Runtimes):** تشغيل I/O أو مؤقّت من `Tokio` داخل منفّذ `smol` (أو العكس) يسبّب **Panic** فوريًا (`no reactor running`) أو **تعليقًا صامتًا (Hang)** لأن كل Runtime يربط مهامّه بمفاعله (`Reactor`) الخاص؛ اختر وقت تشغيل واحدًا للتطبيق.
 - **مزالق Tokio الكلاسيكية الثلاثة:**

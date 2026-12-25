@@ -141,22 +141,22 @@ mod tests {
         let final_total = unsafe { (&raw const counter.total).read_unaligned() }.get();
         assert_eq!(final_total, 42);
 
-        // فحص ثوابت المصدر: اشتراط `&raw mut` (أو `addr_of_mut!`) مع `write_unaligned` و `&raw const` (أو `addr_of!`) مع `read_unaligned`
+        // فحص ثوابت المصدر: اشتراط `&raw mut` مع `write_unaligned` و `&raw const` مع `read_unaligned`
         let parsed = parsed_edition2024_source();
         let body = parsed
             .fn_body("increment_via_raw_mut")
             .expect("يجب أن تبقى الدالة increment_via_raw_mut معرّفة في edition2024.rs");
         assert!(
-            body.has_raw_ref_mut() || body.contains_macro_call("addr_of_mut"),
-            "يجب أن تستخدم increment_via_raw_mut المؤشر الخام `&raw mut` (أو `addr_of_mut!`) بدل الإسناد المباشر للحقل المضغوط"
+            body.has_raw_ref_mut(),
+            "يجب أن تستخدم increment_via_raw_mut المؤشر الخام `&raw mut` بدل الإسناد المباشر للحقل المضغوط"
         );
         assert!(
             body.contains_call("write_unaligned"),
             "يجب أن تستخدم increment_via_raw_mut الدالة `write_unaligned` للكتابة غير المحاذاة عبر المؤشر الخام"
         );
         assert!(
-            body.has_raw_ref_const() || body.contains_macro_call("addr_of"),
-            "يجب أن تستخدم increment_via_raw_mut المؤشر الخام `&raw const` (أو `addr_of!`) لقراءة الحقل المضغوط دون مرجع غير محاذٍ"
+            body.has_raw_ref_const(),
+            "يجب أن تستخدم increment_via_raw_mut المؤشر الخام `&raw const` لقراءة الحقل المضغوط دون مرجع غير محاذٍ"
         );
         assert!(
             body.contains_call("read_unaligned"),
