@@ -555,7 +555,10 @@ fn split_etag_list(header: &str) -> Vec<&str> {
     for (i, b) in header.bytes().enumerate() {
         match b {
             b'"' => in_quotes = !in_quotes,
-            b',' if !in_quotes => { out.push(header[start..i].trim()); start = i + 1; }
+            b',' if !in_quotes => {
+                out.push(header[start..i].trim());
+                start = i + 1;
+            }
             _ => {}
         }
     }

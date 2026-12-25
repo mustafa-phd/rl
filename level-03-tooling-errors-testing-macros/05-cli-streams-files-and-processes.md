@@ -179,6 +179,8 @@ assert!(stdout_buf.is_empty());
 
 ### واجهة CLI احترافية بـ `clap` + تسلسل بـ `serde` (JSON / TOML / Postcard)
 
+يجمع النمط الإنتاجي بين اشتقاق محلّل وسائط سطر الأوامر (`clap::Parser`) وتسلسل المخرجات المهيكلة عبر `serde` لقبول المدخلات من الطرفية وإنتاج خرج قابل للتحليل الآلي:
+
 ```rust
 // [خارجي: يتطلب clap = { version = "4", features = ["derive"] } و serde = { version = "1", features = ["derive"] } و serde_json]
 use clap::Parser;

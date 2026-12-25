@@ -635,20 +635,16 @@ class TestTypestateComplianceLint(unittest.TestCase):
             lesson = root / "level-06-web-and-application-security" / "99-ext-typestate.md"
             lesson.parent.mkdir(parents=True)
 
-            def write_lesson(extra_comment: str = "") -> None:
+            def write_lesson(rust_body: str) -> None:
                 lesson.write_text(
                     "# 6.99\n\n"
                     "> **خريطة الدرس:** خريطة موجزة.\n\n"
                     "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
                     "## مثال عملي\n\n"
+                    "شرح تمهيدي للنمط قبل الشيفرة.\n\n"
                     "```rust,ignore\n"
                     "// [خارجي: يتطلب axum]\n"
-                    f"{extra_comment}"
-                    "use std::marker::PhantomData;\n"
-                    "struct Unauthenticated;\n"
-                    "struct Authenticated;\n"
-                    "struct Session<S> { user: String, _s: PhantomData<fn() -> S> }\n"
-                    "impl Session<Authenticated> { fn secret(&self) -> &str { &self.user } }\n"
+                    f"{rust_body}"
                     "```\n\n"
                     "### خطأ قريب\n\n"
                     "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
@@ -663,7 +659,14 @@ class TestTypestateComplianceLint(unittest.TestCase):
                     encoding="utf-8",
                 )
 
-            write_lesson()
+            non_compliant_body = (
+                "use std::marker::PhantomData;\n"
+                "struct Unauthenticated;\n"
+                "struct Authenticated;\n"
+                "struct Session<S> { user: String, _s: PhantomData<fn() -> S> }\n"
+                "impl Session<Authenticated> { fn secret(&self) -> &str { &self.user } }\n"
+            )
+            write_lesson(non_compliant_body)
             stdout_fail, stderr_fail = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(stdout_fail), contextlib.redirect_stderr(stderr_fail):
                 rc_fail = verify_course.main(["--root", str(root)])
@@ -671,11 +674,33 @@ class TestTypestateComplianceLint(unittest.TestCase):
             self.assertIn("`mod` boundary", stderr_fail.getvalue())
             self.assertIn("`mod sealed`", stderr_fail.getvalue())
 
-            write_lesson("// typestate-lint: allow (intentional demo)\n")
+            write_lesson("// typestate-lint: allow (intentional demo)\n" + non_compliant_body)
+            stdout_ban, stderr_ban = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_ban), contextlib.redirect_stderr(stderr_ban):
+                rc_ban = verify_course.main(["--root", str(root)])
+            self.assertEqual(rc_ban, 1)
+            self.assertIn("typestate-pragma lint", stderr_ban.getvalue())
+
+            compliant_body = (
+                "mod auth {\n"
+                "    use std::marker::PhantomData;\n"
+                "    mod sealed { pub trait Sealed {} }\n"
+                "    pub trait State: sealed::Sealed {}\n"
+                "    pub struct Unauthenticated(());\n"
+                "    pub struct Authenticated(());\n"
+                "    impl sealed::Sealed for Unauthenticated {}\n"
+                "    impl sealed::Sealed for Authenticated {}\n"
+                "    impl State for Unauthenticated {}\n"
+                "    impl State for Authenticated {}\n"
+                "    pub struct Session<S: State> { user: String, _s: PhantomData<fn() -> S> }\n"
+                "    impl Session<Authenticated> { pub fn secret(&self) -> &str { &self.user } }\n"
+                "}\n"
+            )
+            write_lesson(compliant_body)
             stdout_ok, stderr_ok = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(stdout_ok), contextlib.redirect_stderr(stderr_ok):
                 rc_ok = verify_course.main(["--root", str(root)])
-            self.assertEqual(rc_ok, 0)
+            self.assertEqual(rc_ok, 0, stderr_ok.getvalue())
 
     def test_masks_rust_literals_preserves_lifetimes_and_rejects_block_comment_sealed_decoy(
         self,
@@ -6671,6 +6696,43 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
         errors: list[str] = []
         verify_examples_readme_inventory(repo_root, errors)
         self.assertEqual(errors, [])
+
+    def test_rust_files_reject_legacy_addr_of_macros_and_allow_raw_borrows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_path in (
+                "examples/level-07-unsafe/src/lib.rs",
+                "exercises/ex-07-unsafe/src/lib.rs",
+            ):
+                rs_file = root / rel_path
+                rs_file.parent.mkdir(parents=True, exist_ok=True)
+                bad_src = (
+                    "pub fn bad(x: &mut u32) -> (*const u32, *mut u32) {\n"
+                    "    let p1 = core::ptr::addr_of!(*x);\n"
+                    "    let p2 = std::ptr::addr_of_mut!(*x);\n"
+                    "    (p1, p2)\n"
+                    "}\n"
+                )
+                bad_errors: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    rs_file, bad_src, root, bad_errors
+                )
+                self.assertEqual(len(bad_errors), 2, bad_errors)
+                self.assertTrue(any("`addr_of!`" in e for e in bad_errors), bad_errors)
+                self.assertTrue(any("`addr_of_mut!`" in e for e in bad_errors), bad_errors)
+
+                good_src = (
+                    "pub fn good(x: &mut u32) -> (*const u32, *mut u32) {\n"
+                    "    // addr_of!(*x) and addr_of_mut!(*x) in comments are ignored\n"
+                    '    let _doc = "addr_of_mut!(*x)";\n'
+                    "    (&raw const *x, &raw mut *x)\n"
+                    "}\n"
+                )
+                good_errors: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    rs_file, good_src, root, good_errors
+                )
+                self.assertEqual(good_errors, [])
 
 
 if __name__ == "__main__":

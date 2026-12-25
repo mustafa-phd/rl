@@ -53,7 +53,10 @@ macro_rules! policy {
     };
 }
 
-let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
+let allow = policy! {
+    allow "admin" => "write";
+    allow "guest" => "read";
+};
 assert!(allow("admin", "write") && !allow("guest", "write"));
 println!("guest_read={}", allow("guest", "read"));
 // guest_read=true
@@ -457,7 +460,10 @@ make_fn!(hello);
 ```rust
 macro_rules! twice_sum { ($x:expr) => { $x + $x }; }
 let mut n = 0;
-let mut inc = || { n += 1; n };
+let mut inc = || {
+    n += 1;
+    n
+};
 let res = twice_sum!(inc());
 println!("res={res}, n={n}");
 ```

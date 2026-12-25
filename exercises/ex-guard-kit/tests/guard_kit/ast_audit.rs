@@ -943,22 +943,49 @@ pub fn mint_jwt_safe() -> Result<SecretString, String> {
         "unexpected false positive on Err=String: {ti_findings:?}"
     );
 
-    // 4. audit_provenance_structs: catches manual `impl<'de> Deserialize<'de>` + `trusted_builder`
+    // 4. audit_provenance_structs: catches manual `impl<'de> Deserialize<'de>` + `trusted_builder`,
+    //    including trait `use` aliases and `type` / `use` aliases on `self_ty`.
     let prov_src = r#"
+use serde::Deserialize as De;
+
 pub struct ManualProvenance {
     pub trusted_builder: String,
 }
 impl<'de> serde::Deserialize<'de> for ManualProvenance {
     fn deserialize<D>(_d: D) -> Result<Self, D::Error> { unimplemented!() }
 }
+
+pub struct AliasedTraitProvenance {
+    pub trusted_builder: String,
+}
+impl<'de> De<'de> for AliasedTraitProvenance {
+    fn deserialize<D>(_d: D) -> Result<Self, D::Error> { unimplemented!() }
+}
+
+pub struct TypeAliasedProvenance {
+    pub trusted_builder: String,
+}
+type ProvAlias = TypeAliasedProvenance;
+impl<'de> serde::Deserialize<'de> for ProvAlias {
+    fn deserialize<D>(_d: D) -> Result<Self, D::Error> { unimplemented!() }
+}
+
 pub struct SafeTrustRoot {
     pub trusted_builder: String,
 }
 "#;
     let prov_findings =
         audit_provenance_structs(&ParsedSource::parse_preserving_tests(prov_src).unwrap());
-    assert_eq!(prov_findings.len(), 1, "{prov_findings:?}");
-    assert_eq!(prov_findings[0].item_name, "ManualProvenance");
+    let prov_names: Vec<&str> = prov_findings.iter().map(|f| f.item_name.as_str()).collect();
+    assert_eq!(
+        prov_names,
+        vec![
+            "ManualProvenance",
+            "AliasedTraitProvenance",
+            "TypeAliasedProvenance",
+        ],
+        "{prov_findings:?}"
+    );
 }
 
 fn test_unified_walker_anti_bypass_regressions() {

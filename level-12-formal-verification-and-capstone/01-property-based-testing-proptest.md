@@ -51,6 +51,8 @@ assert_eq!(joined.to_ascii_lowercase(), joined); // Idempotence
 
 ## مثال عملي: التحقق من خاصية الرحلة الكاملة (`Roundtrip`) والاتساق (`Idempotence`)
 
+نختبر في النموذج التالي خاصيتين أساسيتين للترميز الثنائي: عودة القيمة الأصلية بعد `encode -> decode` (`Roundtrip`)، وثبات النتيجة عند تكرار التطبيع (`Idempotence`):
+
 ```rust
 // ترميز وفك ترميز بسيط لرقم u32 إلى 4 بايتات Big-Endian
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
@@ -100,6 +102,8 @@ println!("roundtrip & idempotence properties verified");
   2. عندما تبني **استراتيجية عودية (`Recursive Strategy`)** لشجرة AST أو JSON؛ لأن النوع الساكن العودي سيكون حجمه لا نهائيًا وقت الترجمة.
 
 ### اختبار خصائصي حقيقي بـ `proptest!` وتصحيح تغطية القيم الحدية
+
+توزّن استراتيجية `prop_oneof!` القيم الحدية الصعبة (`0`، `u32::MAX`، والقيم المتطرفة) جنبًا إلى جنب مع التوزيع العشوائي المنتظم داخل ماكرو `proptest!`:
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
@@ -296,7 +300,8 @@ fn verify_trace<const N: usize>(ops: &[Op]) {
     for &op in ops {
         match op {
             Op::Push(v) => {
-                let model_ok = if model.len() < N { model.push_back(v); true } else { false };
+                let model_ok = model.len() < N;
+                if model_ok { model.push_back(v); }
                 assert_eq!(sut.push(v), model_ok, "push mismatch on {v}");
             }
             Op::Pop => assert_eq!(sut.pop(), model.pop_front(), "pop mismatch"),

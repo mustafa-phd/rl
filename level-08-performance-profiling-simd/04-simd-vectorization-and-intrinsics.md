@@ -39,6 +39,8 @@ assert_eq!(rem, &[5.0]);
 
 ## مثال عملي: كود صديق لـ Auto-Vectorization بـ `as_chunks::<8>()` و 8 مجمّعات
 
+يقسّم `as_chunks::<8>()` الشريحة إلى كتل ثابتة الطول يسهل على `LLVM` تحويلها إلى تعليمات SIMD متجهة بلا فحوص حدود متكررة داخل الحلقة:
+
 ```rust
 // نمط Auto-Vectorization حديث: as_chunks::<8>() يرجع مصفوفات ثابتة الطول &[[f32; 8]] بلا فحص حدود
 fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
@@ -66,6 +68,8 @@ println!("dot={}", dot_product_auto_simd(&a, &b));
 ```
 
 ### الطبقة الثانية: `std::simd` المحمول
+
+عندما تحتاج تحكمًا صريحًا في عرض المتجه عبر معماريات متعددة (`x86_64` و`AArch64`) دون كتابة Intrinsics خاصة بكل معالج، توفر `std::simd` نوع `Simd<T, N>` المحمول:
 
 ```rust
 // [ليلي: std::simd يتطلب #![feature(portable_simd)] على nightly أو حزمة wide على stable]

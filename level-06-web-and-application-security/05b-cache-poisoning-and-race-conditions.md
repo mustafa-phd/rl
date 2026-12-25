@@ -112,7 +112,10 @@ fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
             out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
             changed = true;
             i += 3;
-        } else { out.push(b[i]); i += 1; }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
     Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
 }
@@ -172,7 +175,10 @@ fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
             out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
             changed = true;
             i += 3;
-        } else { out.push(b[i]); i += 1; }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
     Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
 }
@@ -245,10 +251,17 @@ fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
             return Err("non-ASCII or control byte rejected");
         }
         let ch = char::from(b);
-        if esc { cur.push(ch); esc = false; continue; }
+        if esc {
+            cur.push(ch);
+            esc = false;
+            continue;
+        }
         match b {
             b'\\' if in_q => esc = true,
-            b'"' => { in_q = !in_q; cur.push('"'); }
+            b'"' => {
+                in_q = !in_q;
+                cur.push('"');
+            }
             b',' if !in_q => {
                 let item = cur.trim();
                 if item.is_empty() { return Err("empty CSV item rejected"); }
@@ -529,7 +542,10 @@ fn debit(balance: &AtomicU64, amount: u64) -> bool {
 let (balance, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
 let hs: Vec<_> = (0..8).map(|_| {
     let (b, br) = (Arc::clone(&balance), Arc::clone(&bar));
-    thread::spawn(move || { br.wait(); debit(&b, 40) })
+    thread::spawn(move || {
+        br.wait();
+        debit(&b, 40)
+    })
 }).collect();
 let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
 println!("winners={ok}, final_balance={}", balance.load(Ordering::Acquire));
@@ -568,7 +584,10 @@ assert_eq!(atomic_withdraw(&balance, 150), Err("insufficient funds"));
 let barrier = Arc::new(Barrier::new(8));
 let handles: Vec<_> = (0..8).map(|_| {
     let (b, bar) = (Arc::clone(&balance), Arc::clone(&barrier));
-    thread::spawn(move || { bar.wait(); atomic_withdraw(&b, 30) })
+    thread::spawn(move || {
+        bar.wait();
+        atomic_withdraw(&b, 30)
+    })
 }).collect();
 let succeeded = handles.into_iter().map(|h| h.join().unwrap()).filter(Result::is_ok).count();
 assert_eq!((succeeded, balance.load(Ordering::Acquire)), (3, 10));

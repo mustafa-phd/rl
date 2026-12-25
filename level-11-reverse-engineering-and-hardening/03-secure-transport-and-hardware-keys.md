@@ -74,6 +74,8 @@ println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
 
 ### ربط `rustls::sign::SigningKey` بوحدة `HSM` عبر `cryptoki` (`PKCS#11`)
 
+لتبقية المفتاح الخاص محتجزًا داخل وحدة الأمن العتادية (`HSM`) دون استخراجه إلى ذاكرة العملية، ننفّذ سمة `rustls::sign::SigningKey` بحيث تفوّض عملية التوقيع مباشرةً عبر جلسة `PKCS#11`:
+
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use std::sync::{Arc, Mutex};

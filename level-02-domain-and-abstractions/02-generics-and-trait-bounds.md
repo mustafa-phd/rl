@@ -282,9 +282,15 @@ println!("{}", NodeId(7).describe());
 - **تخفيف القيد الضمني `?Sized`:** يضيف المترجم تلقائيًا `T: Sized` لكل معامل `<T>`؛ وعند استقبال مرجع `&T`، تفتح كتابة **`T: ?Sized`** الباب للأنواع غير معلومة الحجم (`DSTs`) مثل `str` و `[u8]`:
 
 ```rust
-trait Protocol { const MAX_FRAME: usize = 1024; fn id(&self) -> u8; }
+trait Protocol {
+    const MAX_FRAME: usize = 1024;
+    fn id(&self) -> u8;
+}
 struct FastProto;
-impl Protocol for FastProto { const MAX_FRAME: usize = 4096; fn id(&self) -> u8 { 1 } }
+impl Protocol for FastProto {
+    const MAX_FRAME: usize = 4096;
+    fn id(&self) -> u8 { 1 }
+}
 
 fn byte_size_of_val<T: ?Sized>(val: &T) -> usize { std::mem::size_of_val(val) }
 

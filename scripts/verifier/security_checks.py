@@ -88,6 +88,7 @@ from verifier.core import (  # noqa: E402
     JWT_CLAIMS_FIELD_RE,
     JWT_CLAIMS_STRUCT_RE,
     JWT_LEEWAY_ASSIGN_RE,
+    RUST2024_LEGACY_ADDR_OF_MACRO_RE,
     JWT_LIFETIME_BOUND_GUARD_RE,
     JWT_NBF_EXP_WINDOW_GUARD_RE,
     JWT_TIMESTAMP_USIZE_RE,
@@ -961,6 +962,14 @@ def verify_rust_file_security_drift_guardrails(
         return
     filtered_raw = _strip_rust_file_exemptions(text)
     code = _mask_rust_strings_and_comments(filtered_raw)
+    if rel.parts and rel.parts[0] in ("examples", "exercises"):
+        for match in RUST2024_LEGACY_ADDR_OF_MACRO_RE.finditer(code):
+            line_no = code.count("\n", 0, match.start()) + 1
+            macro_name = re.sub(r"\s+", "", match.group(0))
+            errors.append(
+                f"{rel.as_posix()}:{line_no}: rust2024-raw-borrow lint: legacy Rust 2021 macro "
+                f"`{macro_name}` is forbidden in Rust 2024 code; use `&raw const` / `&raw mut` instead"
+            )
     _verify_security_drift_code(
         filtered_raw, code, rel.as_posix(), errors, check_external_serde=False
     )

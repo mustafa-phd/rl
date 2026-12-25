@@ -69,13 +69,18 @@ fn run_twice<F: FnMut() -> u64>(mut f: F) -> u64 {
 }
 
 let mut counter = 0u64;
-let total = run_twice(|| { counter += 1; counter });
+let total = run_twice(|| {
+    counter += 1;
+    counter
+});
 assert_eq!(total, 3);
 ```
 
 الآن نجمع `black_box` والحساب الالتفافي و`Instant` و`criterion`/`perf` في المثال العملي الكامل.
 
 ## مثال عملي: قياس دقيق يتجنب خداع Dead-Code Elimination عبر `black_box`
+
+يمرّر المثال المدخلات والمخرجات عبر `std::hint::black_box` لمنع المترجم من حذف الحساب أثناء القياس بـ `Instant::now()`:
 
 ```rust
 use std::hint::black_box;
@@ -101,6 +106,8 @@ println!("result={result}, elapsed={elapsed:?}");
 ```
 
 ### قياس إحصائي احترافي بـ `criterion` وتوليد Flamegraph بـ `perf`
+
+لإزالة ضوضاء التشغيل الفردي، يُدير `criterion` دورات إحماء وعينات إحصائية قابلة للمقارنة عبر التغييرات، مع إمكانية ربطها بتوليد خرائط اللهب (`Flamegraph`):
 
 ```rust
 // [خارجي: يتطلب حزمة criterion في dev-dependencies]

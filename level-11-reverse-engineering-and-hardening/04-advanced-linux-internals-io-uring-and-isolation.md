@@ -144,6 +144,8 @@ assert_eq!(check_quota(8192, u64::MAX, 65_536), Err("ENOMEM (memory.max)"));
 
 ## مثال عملي: محاكاة حلقتَي `io_uring` (`SQ`/`CQ`) مع سقوف `Cgroups v2`
 
+يحاكي النموذج التالي حلقة الإرسال (`SQ`) وحلقة الإكمال (`CQ`) في `io_uring` مع فرض سقوف الموارد (`Cgroups v2`) قبل قبول أي طلب إدخال/إخراج جديد:
+
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CqEntry { op_id: u32, result: i32 }
@@ -182,6 +184,8 @@ println!("io_uring batch + container quota limits verified");
 ```
 
 ### قراءة بنقل الملكية بـ `tokio-uring` وعزل العملية بـ `unshare` و `Cgroups v2`
+
+تتطلب واجهة `tokio-uring` تمرير ملكية المخزن المؤقت إلى النواة ثم استعادته عند الإكمال حتى لا يُحرَّر أو يُحرَّك أثناء تنفيذ عملية `io_uring` غير المتزامنة:
 
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة tokio-uring]

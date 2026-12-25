@@ -281,17 +281,20 @@ struct DeviceTokenVault { entries: HashMap<String, (u64, u64)> }
 impl DeviceTokenVault {
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
         if !ok_part(sel) || !ok_part(val) || self.entries.contains_key(sel) { return Err("invalid"); }
-        self.entries.insert(sel.into(), (uid, digest(val))); Ok(())
+        self.entries.insert(sel.into(), (uid, digest(val)));
+        Ok(())
     }
     fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
         if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
         let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
         if std::hint::black_box(stored ^ digest(val)) != 0 {
-            self.entries.retain(|_, (u, _)| *u != uid); return RotateResult::TheftDetected(uid);
+            self.entries.retain(|_, (u, _)| *u != uid);
+            return RotateResult::TheftDetected(uid);
         }
         let nh = digest(next);
         if std::hint::black_box(stored ^ nh) == 0 { return RotateResult::ValidatorReused; }
-        self.entries.insert(sel.into(), (uid, nh)); RotateResult::Authenticated(uid)
+        self.entries.insert(sel.into(), (uid, nh));
+        RotateResult::Authenticated(uid)
     }
 }
 let mut v = DeviceTokenVault { entries: HashMap::new() };

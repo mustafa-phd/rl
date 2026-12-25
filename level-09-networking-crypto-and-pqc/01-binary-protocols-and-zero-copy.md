@@ -329,7 +329,10 @@ fn read_telemetry_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result
     buf.clear();
     buf.extend_from_slice(&hdr);
     buf.resize(HEADER_LEN + usize::from(len), 0);
-    if let Err(err) = stream.read_exact(&mut buf[HEADER_LEN..]) { buf.clear(); return Err(err); }
+    if let Err(err) = stream.read_exact(&mut buf[HEADER_LEN..]) {
+        buf.clear();
+        return Err(err);
+    }
     Ok(())
 }
 

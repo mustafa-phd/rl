@@ -576,8 +576,9 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_length(block, root, errors)
             self.assertEqual(len(errors), 1)
             self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:42", errors[0])
-            self.assertIn("101 lines", errors[0])
-            self.assertIn("100 lines", errors[0])
+            self.assertEqual(verify_course.DEFAULT_MAX_RUST_BLOCK_LINES, 45)
+            self.assertIn(f"{verify_course.DEFAULT_MAX_RUST_BLOCK_LINES + 1} lines", errors[0])
+            self.assertIn(f"{verify_course.DEFAULT_MAX_RUST_BLOCK_LINES} lines", errors[0])
 
     def test_external_skipped_block_also_enforced_by_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -774,16 +775,30 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            rc_fail = verify_course.main(["--root", str(root)])
+            rc_fail = verify_course.main(["--root", str(root), "--max-rust-block-lines", "0"])
             self.assertEqual(rc_fail, 1)
 
             rc_disabled = verify_course.main(
-                ["--root", str(root), "--max-consecutive-rust-lines", "0"]
+                [
+                    "--root",
+                    str(root),
+                    "--max-rust-block-lines",
+                    "0",
+                    "--max-consecutive-rust-lines",
+                    "0",
+                ]
             )
             self.assertEqual(rc_disabled, 0)
 
             rc_relaxed_prose = verify_course.main(
-                ["--root", str(root), "--min-interleaved-prose-lines", "1"]
+                [
+                    "--root",
+                    str(root),
+                    "--max-rust-block-lines",
+                    "0",
+                    "--min-interleaved-prose-lines",
+                    "1",
+                ]
             )
             self.assertEqual(rc_relaxed_prose, 0)
 
@@ -3362,7 +3377,22 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("short-fn-main lint", errors[0])
 
-        long_body = "\n".join(f"    let v{i} = {i};" for i in range(14))
+        mid_body = "\n".join(f"    let v{i} = {i};" for i in range(18))
+        mid_md = (
+            "# 8.2 التنميط\n\n"
+            "## مثال\n\n"
+            "شرح قبل الكود.\n\n"
+            "```rust\n"
+            "fn main() {\n"
+            f"{mid_body}\n"
+            "}\n"
+            "```\n"
+        )
+        mid_errors = self._run_short_fn_main(rel_path, mid_md)
+        self.assertEqual(len(mid_errors), 1, mid_errors)
+        self.assertIn("short-fn-main lint", mid_errors[0])
+
+        long_body = "\n".join(f"    let v{i} = {i};" for i in range(19))
         long_md = (
             "# 8.2 التنميط\n\n"
             "## مثال\n\n"
@@ -3690,11 +3720,13 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                     self.assertEqual(len(errors), 1, errors)
                     self.assertIn("typestate-pragma lint", errors[0])
 
-        # Allowed in Level 2 lessons and in prose outside Rust blocks in Levels 10-12.
+        # All 12 levels now ban both `// typestate-lint: allow` and `// security-drift-lint: allow`
+        # (except the single verified educational demo in L2.6b for typestate-lint: allow).
         l2_rel = "level-02-domain-and-abstractions/06-typestate-and-invariants.md"
+        l2_6b_rel = "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md"
         l10_prose_only = (
             "# 10.1\n\n"
-            "لا تستخدم `// typestate-lint: allow` في الكود.\n\n"
+            "لا تستخدم `// typestate-lint: allow` أو `// security-drift-lint: allow` في الكود.\n\n"
             "```rust\n"
             "let ok = 1;\n"
             "```\n"
@@ -3703,13 +3735,31 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             root = pathlib.Path(tmp)
             l2_file = root / l2_rel
             l2_file.parent.mkdir(parents=True)
-            l2_md = "```rust\n// typestate-lint: allow\nstruct S;\n```\n"
+            l2_md = (
+                "```rust\n"
+                "// typestate-lint: allow\n"
+                "// security-drift-lint: allow\n"
+                "struct S;\n"
+                "```\n"
+            )
             l2_file.write_text(l2_md, encoding="utf-8")
             errs_l2: list[str] = []
             verify_course.verify_l10_l12_no_typestate_allow_pragmas(
                 l2_file, l2_md, root, errs_l2
             )
-            self.assertEqual(errs_l2, [])
+            self.assertEqual(len(errs_l2), 2, errs_l2)
+            self.assertTrue(any("typestate-pragma lint" in e for e in errs_l2), errs_l2)
+            self.assertTrue(any("security-drift-pragma lint" in e for e in errs_l2), errs_l2)
+
+            # L2.6b educational demo still bans security-drift-lint: allow while exempting typestate-lint: allow
+            l2_6b_file = root / l2_6b_rel
+            l2_6b_md = "```rust\n// typestate-lint: allow\nstruct S;\n```\n"
+            l2_6b_file.write_text(l2_6b_md, encoding="utf-8")
+            errs_l2_6b: list[str] = []
+            verify_course.verify_l10_l12_no_typestate_allow_pragmas(
+                l2_6b_file, l2_6b_md, root, errs_l2_6b
+            )
+            self.assertEqual(errs_l2_6b, [])
 
             l10_file = root / "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md"
             l10_file.parent.mkdir(parents=True)
@@ -3838,7 +3888,7 @@ class TestLevelQualityGuardrails(unittest.TestCase):
         )
         self.assertEqual(self._run(rel, good_md), [])
 
-    def test_scoped_to_enforced_levels_without_breaking_unrebuilt_levels(self) -> None:
+    def test_enforced_across_all_12_levels_and_balanced_nested_array_types(self) -> None:
         l8_rel = "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md"
         noisy_md = (
             "# 8.2\n\n"
@@ -3849,7 +3899,77 @@ class TestLevelQualityGuardrails(unittest.TestCase):
             "println!(\"{a} {b}\");\n"
             "```\n"
         )
-        self.assertEqual(self._run(l8_rel, noisy_md), [])
+        errors = self._run(l8_rel, noisy_md)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any("jammed-line lint" in e for e in errors), errors)
+        self.assertTrue(any("println-output-comment lint" in e for e in errors), errors)
+
+        # Nested array types like `[&[u16]; 5]` and `[[0u8; 4]; 2]` must never false-positive.
+        l12_rel = "level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md"
+        nested_ok_md = (
+            "# 12.1\n\n"
+            "## مثال\n\n"
+            "شرح.\n\n"
+            "```rust\n"
+            "let samples: [&[u16]; 5] = [&[], &[1], &[1, 2], &[3, 4], &[5]];\n"
+            "let matrix: [[u8; 4]; 2] = [[0u8; 4]; 2];\n"
+            "assert_eq!(samples.len() + matrix.len(), 7);\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(l12_rel, nested_ok_md), [])
+
+    def test_numbered_breakdown_heading_mid_lesson_zero_prose_and_short_main_20(self) -> None:
+        self.assertEqual(verify_course.DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES, 20)
+        rel = "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md"
+        bad_md = (
+            "# 12.5\n\n"
+            "## تمهيد\n\n"
+            "شرح أولي واضح.\n\n"
+            "```rust\n"
+            "let x = 1;\n"
+            "```\n\n"
+            "### 5. تفكيك التواقيع (`Kani`)\n\n"
+            "```rust,ignore\n"
+            "// [أداة: يتطلب cargo-kani]\n"
+            "let y = 2;\n"
+            "```\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(bad_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_concept_first_opening(md_file, bad_md, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("post-code syntax breakdown" in e for e in errors), errors)
+            self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
+
+    def test_verify_pedagogical_ordering_enforced_on_level_01_readme(self) -> None:
+        rel = "level-01-foundations/README.md"
+        bad_readme = (
+            "# المستوى 1\n\n"
+            "راجع مفاتيح الصياغة في الدرس الأول.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / rel
+            readme.parent.mkdir(parents=True)
+            readme.write_text(bad_readme, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_pedagogical_ordering(readme, bad_readme, root, errors)
+            self.assertTrue(
+                any("pedagogical-ordering lint" in e for e in errors),
+                errors,
+            )
+
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                rc = verify_course.main(
+                    ["--root", str(root), "--skip-compile", "--no-check-starter-fail"]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("pedagogical-ordering lint", stderr_buf.getvalue())
 
 
 class TestCrossLevelDuplicateRustBlocks(unittest.TestCase):

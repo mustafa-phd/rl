@@ -59,6 +59,8 @@ println!("ceil_div_u32 verified on boundary values");
 
 ### برهان صوري حقيقي بأداة **Kani** (`#[cfg(kani)]`, `#[kani::proof]`, `kani::any()`, `#[kani::unwind]`)
 
+يُترجم Kani الدالة المعلّمة بـ `#[kani::proof]` إلى صيغة منطقية شاملة تتحقق من جميع المدخلات الرمزية ضمن حدّ فكّ الحلقات `#[kani::unwind]`:
+
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani`]
 #[cfg(kani)]

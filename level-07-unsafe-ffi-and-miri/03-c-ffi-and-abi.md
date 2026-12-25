@@ -75,6 +75,8 @@ assert_eq!(positive, 7);
 
 ## مثال عملي
 
+يطبّق المثال التالي حدود C FFI آمنة تتحقق من مؤشر `CStr` غير الفارغ وتحبس أي `panic!` عبر `catch_unwind` قبل عبور حدود `extern "C"`:
+
 ```rust
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};

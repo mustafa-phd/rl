@@ -442,9 +442,11 @@ impl OtpGuard {
         if self.consumed || self.failed >= self.max_attempts { return VerifyResult::LockedOrConsumed; }
         let diff = self.secret.iter().zip(cand).fold(0u8, |d, (&a, &b)| d | std::hint::black_box(a ^ b));
         if self.secret.len() == cand.len() && std::hint::black_box(diff) == 0 {
-            self.consumed = true; VerifyResult::Accepted
+            self.consumed = true;
+            VerifyResult::Accepted
         } else {
-            self.failed += 1; VerifyResult::Invalid
+            self.failed += 1;
+            VerifyResult::Invalid
         }
     }
 }

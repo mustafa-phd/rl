@@ -74,6 +74,8 @@ assert_eq!((layout.size(), layout.align()), (8, 8));
 
 ## مثال عملي
 
+يوضح المثال التالي كيف نغلف استدعاءات المخصّص الخام (`alloc`/`dealloc`) داخل بنية آمنة تتعامل مع `Layout` و`MaybeUninit` وتضمن عدم تسريب أو قراءة ذاكرة غير مهيّأة:
+
 ```rust
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::mem::MaybeUninit;
@@ -255,7 +257,6 @@ use std::{
     alloc::{alloc, dealloc, handle_alloc_error, Layout}, cell::Cell,
     mem::size_of, panic::{catch_unwind, AssertUnwindSafe}, ptr::{self, NonNull},
 };
-
 struct DeallocGuard<T>(NonNull<T>);
 impl<T> Drop for DeallocGuard<T> {
     fn drop(&mut self) {
@@ -266,7 +267,6 @@ impl<T> Drop for DeallocGuard<T> {
         }
     }
 }
-
 struct SafeSlot<T>(NonNull<T>);
 impl<T> SafeSlot<T> {
     fn new(v: T) -> Self {
@@ -285,12 +285,13 @@ impl<T> Drop for SafeSlot<T> {
         unsafe { ptr::drop_in_place(self.0.as_ptr()); }
     }
 }
-
 struct PanicOnDrop<'a>(&'a Cell<usize>);
 impl Drop for PanicOnDrop<'_> {
-    fn drop(&mut self) { self.0.set(self.0.get() + 1); panic!("ذعر متعمد داخل Drop"); }
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+        panic!("ذعر متعمد داخل Drop");
+    }
 }
-
 let drops = Cell::new(0usize);
 let res = catch_unwind(AssertUnwindSafe(|| { drop(SafeSlot::new(PanicOnDrop(&drops))); }));
 assert!(res.is_err() && drops.get() == 1);

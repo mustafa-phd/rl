@@ -90,6 +90,8 @@ assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
 
 ## مثال عملي: ترتيب الحقول، `#[repr(...)]`، و `Niche Optimization`
 
+يقارن هذا المثال بين حجم ومحاذات الهياكل بتمثيل Rust الافتراضي مقابل `#[repr(C)]`، ويُظهر كيف يستغل `Option<NonZeroU32>` تحسين الفراغ (`Niche Optimization`) دون زيادة بايت واحد:
+
 ```rust
 use std::mem::{align_of, size_of};
 

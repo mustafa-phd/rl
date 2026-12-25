@@ -186,7 +186,6 @@ let _ = BrokenPlan::<()> { service: "edge-api".into() };
 عندما تحمل علامة النوع عمرًا (`&'a str`) داخل `PhantomData<fn(Tag) -> Tag>`، يرفض المترجم تقليص `'static` إلى عمر محلي `'a` لأن العلامة **ثابتة التباين**:
 
 ```rust
-// typestate-lint: allow (intentional lifetime variance demo)
 use std::marker::PhantomData;
 
 struct InvariantPlan<Tag> {

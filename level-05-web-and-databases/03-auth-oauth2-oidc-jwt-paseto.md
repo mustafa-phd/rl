@@ -81,7 +81,7 @@ println!("PKCE S256 & OIDC state/nonce guard verified");
 لترسيخ نقل المبدأ عبر النطاقات، نُطبّق الثوابت المعمارية نفسها هنا على حلقة مفاتيح `Webhook` (`WebhookKeyRing`) وسجل إعادة تشغيل `DPoP` (`DpopReplayGuard`):
 
 ```rust
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum SigScheme { Ed25519 }
 fn is_safe_signer_id(id: &str) -> bool {
@@ -90,14 +90,12 @@ fn is_safe_signer_id(id: &str) -> bool {
 }
 struct WebhookKeyRing {
     signers: HashMap<&'static str, (SigScheme, u64)>,
-    cooldown: u64,
-    last_sync: Option<u64>,
+    cooldown: u64, last_sync: Option<u64>,
 }
 impl WebhookKeyRing {
     fn sync_and_resolve<F>(&mut self, id: &str, scheme: &str, now: u64, fetch: F) -> Result<(SigScheme, u64), &'static str>
     where F: FnOnce() -> Result<Vec<(&'static str, SigScheme, u64)>, &'static str> {
-        if scheme != "Ed25519" { return Err("unsupported scheme"); }
-        if !is_safe_signer_id(id) { return Err("unsafe signer id"); }
+        if scheme != "Ed25519" || !is_safe_signer_id(id) { return Err("rejected input"); }
         if let Some(&entry) = self.signers.get(id) { return Ok(entry); }
         if self.last_sync.is_some_and(|t| now.saturating_sub(t) < self.cooldown) { return Err("cooldown"); }
         let fetched = fetch();
@@ -113,16 +111,19 @@ impl WebhookKeyRing {
     }
 }
 let mut ring = WebhookKeyRing { signers: HashMap::from([("wh-01", (SigScheme::Ed25519, 9917))]), cooldown: 30, last_sync: None };
-let mut fetches = 0usize;
-assert!(ring.sync_and_resolve("u", "HS256", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
-assert!(ring.sync_and_resolve("../x", "Ed25519", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
-assert_eq!(fetches, 0);
+let fetches = Cell::new(0usize);
+let noop = || {
+    fetches.set(fetches.get() + 1);
+    Ok(vec![])
+};
+for (id, alg) in [("u", "HS256"), ("../x", "Ed25519")] { assert!(ring.sync_and_resolve(id, alg, 1500, noop).is_err()); }
+assert_eq!(fetches.get(), 0);
 let e = ring.sync_and_resolve("wh-02", "Ed25519", 1500, || {
-    fetches += 1;
+    fetches.set(fetches.get() + 1);
     Ok(vec![("wh-01", SigScheme::Ed25519, 9917), ("wh-02", SigScheme::Ed25519, 4242)])
 }).unwrap();
-assert_eq!((e, fetches), ((SigScheme::Ed25519, 4242), 1));
-assert!(ring.sync_and_resolve("wh-bad", "Ed25519", 1505, || { fetches += 1; Ok(vec![]) }).is_err());
+assert_eq!((e, fetches.get()), ((SigScheme::Ed25519, 4242), 1));
+assert!(ring.sync_and_resolve("wh-bad", "Ed25519", 1505, noop).is_err());
 println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
 // Webhook keyring pre-lookup allowlist & cooldown rotation verified
 ```
@@ -220,6 +221,8 @@ println!("sealed typestate verified: {}", ok.info());
 - **تطابق هامش الإلغاء بفشل مغلق (`Fail-Closed`):** إذا كان `retention_leeway_secs() < val.leeway` يُرجع المستخرج `500` فورًا بدل السماح بقبول رمز مُلغى.
 
 #### أ) حالة المصادقة وبوابة فحص الترويسة قبل `JWKS`
+
+تُغلق البوابة الأولى ترويسة `JWT` قبل لمس الشبكة أو ذاكرة مفاتيح `JWKS`، فتفرض خوارزميةً مسموحةً ومعرّف مفتاح `kid` صالحًا وتُخزّن مفاتيح التحقق داخل حالة المصادقة المشتركة:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio و serde و jsonwebtoken و pasetors]
@@ -510,12 +513,14 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
 
 ```rust
 use std::collections::HashSet;
-
 struct RefreshFamily { current: &'static str, used: HashSet<&'static str>, revoked: bool }
 impl RefreshFamily {
     fn rotate(&mut self, presented: &'static str, next: &'static str) -> &'static str {
         if self.revoked { return "family_revoked"; }
-        if self.used.contains(presented) { self.revoked = true; return "reuse_detected_revoked_all"; }
+        if self.used.contains(presented) {
+            self.revoked = true;
+            return "reuse_detected_revoked_all";
+        }
         if presented != self.current { return "invalid_token"; }
         self.used.insert(presented);
         self.current = next;
@@ -583,7 +588,6 @@ assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purp
 println!("PasetoGuard PAE & typed MAC boundary verified");
 // PasetoGuard PAE & typed MAC boundary verified
 ```
-
 </details>
 
 ---

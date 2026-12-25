@@ -417,7 +417,10 @@ println!("remaining={}", budget.remaining.get());
 use std::rc::Rc;
 let a = Rc::new(10);
 println!("1) {}", Rc::strong_count(&a));
-{ let _b = Rc::clone(&a); println!("2) {}", Rc::strong_count(&a)); }
+{
+    let _b = Rc::clone(&a);
+    println!("2) {}", Rc::strong_count(&a));
+}
 println!("3) {}", Rc::strong_count(&a));
 ```
 
@@ -446,7 +449,10 @@ use std::borrow::Cow;
 fn sanitize_log_line(line: &str) -> Cow<'_, str> {
     let mut has_ctrl = false;
     for b in line.bytes() {
-        if b.is_ascii_control() { has_ctrl = true; break; }
+        if b.is_ascii_control() {
+            has_ctrl = true;
+            break;
+        }
     }
     if !has_ctrl {
         return Cow::Borrowed(line);

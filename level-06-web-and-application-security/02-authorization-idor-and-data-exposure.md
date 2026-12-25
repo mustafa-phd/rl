@@ -299,7 +299,10 @@ println!("{cfg:?}");
 ```rust
 fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while i < data.len() {
-        if data[i] != 0xFF { i += 1; continue; }
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
         let ff_start = i;
         while i < data.len() && data[i] == 0xFF { i += 1; }
         let next = *data.get(i).ok_or("truncated entropy scan")?;
@@ -392,11 +395,17 @@ println!("PageLimit verified");
 ```rust
 fn scan_entropy_data(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while i < data.len() {
-        if data[i] != 0xFF { i += 1; continue; }
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
         let ff_start = i;
         while i < data.len() && data[i] == 0xFF { i += 1; }
         let next = *data.get(i).ok_or("truncated scan data")?;
-        if next == 0x00 || (0xD0..=0xD7).contains(&next) { i += 1; continue; }
+        if next == 0x00 || (0xD0..=0xD7).contains(&next) {
+            i += 1;
+            continue;
+        }
         return Ok(ff_start);
     }
     Err("missing marker after SOS")

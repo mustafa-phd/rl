@@ -199,7 +199,9 @@ fn decode_header(raw: &[u8]) -> Result<FirmwareHeader, ManifestError> {
 }
 
 let mut img = [0u8; 80];
-img[0..4].copy_from_slice(b"FWv2"); img[4] = 1; img[5] = 2;
+img[0..4].copy_from_slice(b"FWv2");
+img[4] = 1;
+img[5] = 2;
 img[8..10].copy_from_slice(&32u16.to_le_bytes());
 img[16..24].copy_from_slice(&32u64.to_le_bytes());
 img[24..26].copy_from_slice(&24u16.to_le_bytes());

@@ -6,14 +6,6 @@ from typing import Callable, FrozenSet, List, Optional, Sequence, Tuple
 
 _LEVEL_DIR_RE = re.compile(r"^level-(\d{2})-")
 
-# Temporary coordination allowlist for Lesson 3.2, which is owned by parallel PR c46a8a9a.
-# Remove once PR c46a8a9a merges and relocates L3.2's concurrency/async blocks to Level 4.
-_L3_02_TEMP_CONCURRENCY_ALLOWLIST: FrozenSet[str] = frozenset(
-    {
-        "level-03-tooling-errors-testing-macros/02-error-engineering.md",
-    }
-)
-
 # Pre-existing Level 4 unsafe allowlist (empty — all 3 Level 4 lessons are now 100% safe).
 LEVEL_04_UNSAFE_ALLOWLIST: FrozenSet[str] = frozenset()
 
@@ -41,28 +33,24 @@ CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
         introducing_level=4,
         pattern=re.compile(r"\bstd::sync::|\b(?:Arc|Mutex|RwLock|LazyLock|OnceLock)\b"),
         description="multi-threaded synchronization primitive `{match}`",
-        allowlisted_files=_L3_02_TEMP_CONCURRENCY_ALLOWLIST,
     ),
     ConceptRule(
         name="std-thread",
         introducing_level=4,
         pattern=re.compile(r"\bstd::thread::"),
         description="`std::thread` concurrency API `{match}`",
-        allowlisted_files=_L3_02_TEMP_CONCURRENCY_ALLOWLIST,
     ),
     ConceptRule(
         name="send-sync-traits",
         introducing_level=4,
         pattern=re.compile(r"\b(?:Send|Sync)\b"),
         description="concurrency auto-trait `{match}`",
-        allowlisted_files=_L3_02_TEMP_CONCURRENCY_ALLOWLIST,
     ),
     ConceptRule(
         name="async-tokio",
         introducing_level=4,
         pattern=re.compile(r"\basync\s+fn\b|\.await\b|\btokio::"),
         description="async / Tokio concurrency construct `{match}`",
-        allowlisted_files=_L3_02_TEMP_CONCURRENCY_ALLOWLIST,
     ),
     ConceptRule(
         name="unsafe-and-raw-pointers",
