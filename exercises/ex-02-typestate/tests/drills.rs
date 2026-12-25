@@ -175,15 +175,119 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             .is_ok(),
         "self-check: qualified where Self: core::marker::Sized must be accepted"
     );
-}
 
-#[test]
-fn drills_compile_and_pass() {
-    let drill_specs: &[(&str, &str, &str)] = &[
+    // فحوص تجاوز سلوكي: تطبيقات مزيفة ثابتة الإرجاع تمرّر حارس AST لكن يجب أن يرفضها المشغّل الخارجي
+    let bypass_tmp = ex_guard_kit::drills::TempDirGuard::new("ex_02_behavioral_bypass");
+    let bypass_drills = bypass_tmp.path().join("drills");
+    std::fs::create_dir_all(&bypass_drills).expect("create temp drills dir");
+
+    let bypass_drill01_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub mod auth {\n",
+        "    use std::marker::PhantomData;\n",
+        "    mod sealed { pub trait Sealed {} }\n",
+        "    pub trait SessionState: sealed::Sealed {}\n",
+        "    pub struct Unauthenticated(());\n",
+        "    pub struct Authenticated(());\n",
+        "    impl sealed::Sealed for Unauthenticated {}\n",
+        "    impl sealed::Sealed for Authenticated {}\n",
+        "    impl SessionState for Unauthenticated {}\n",
+        "    impl SessionState for Authenticated {}\n",
+        "    pub struct Session<S: SessionState> { user: String, _state: PhantomData<fn() -> S> }\n",
+        "    impl Session<Unauthenticated> {\n",
+        "        pub fn new(user: &str) -> Self { if false { todo!() } Self { user: user.to_owned(), _state: PhantomData } }\n",
+        "        pub fn authenticate(self, token: &str) -> Result<Session<Authenticated>, &'static str> {\n",
+        "            if false { todo!() }\n",
+        "            if token == \"tok_valid\" { Ok(Session { user: self.user, _state: PhantomData }) } else { Err(\"bad\") }\n",
+        "        }\n",
+        "    }\n",
+        "    impl Session<Authenticated> {\n",
+        "        pub fn user(&self) -> &str { if false { todo!() } let _ = &self.user; \"alice\" }\n",
+        "    }\n",
+        "}\n",
+        "pub fn login_alice() -> auth::Session<auth::Authenticated> {\n",
+        "    if false { todo!() }\n",
+        "    auth::Session::new(\"alice\").authenticate(\"tok_valid\").unwrap()\n",
+        "}\n",
+    );
+    let bypass_drill03_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "use std::marker::PhantomData;\n",
+        "use std::rc::Rc;\n",
+        "pub struct LocalOnly(pub Rc<u8>);\n",
+        "pub struct Ticket<State> { id: u64, _marker: PhantomData<fn() -> State> }\n",
+        "impl<State> Ticket<State> {\n",
+        "    pub fn new(id: u64) -> Self { if false { todo!() } Self { id, _marker: PhantomData } }\n",
+        "    pub fn id(&self) -> u64 { if false { todo!() } let _ = self.id; 42 }\n",
+        "}\n",
+    );
+    let bypass_drill04_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub fn apply_twice<F: FnMut(&str)>(mut f: F) { if false { todo!() } f(\"first\"); f(\"second\"); }\n",
+        "pub fn collect_tagged_events(_tag: String) -> Vec<String> {\n",
+        "    if false { todo!() }\n",
+        "    apply_twice(|_| {});\n",
+        "    vec![String::from(\"audit:first\"), String::from(\"audit:second\")]\n",
+        "}\n",
+    );
+    let bypass_drill05_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub trait SliceValidator<'a> { fn validate(&self, frame: &'a [u8]) -> Result<usize, &'static str>; }\n",
+        "pub struct AsciiPrefixValidator { pub prefix: &'static [u8] }\n",
+        "impl<'a> SliceValidator<'a> for AsciiPrefixValidator {\n",
+        "    fn validate(&self, frame: &'a [u8]) -> Result<usize, &'static str> {\n",
+        "        if false { todo!() }\n",
+        "        if frame.starts_with(self.prefix) { Ok(frame.len() - self.prefix.len()) } else { Err(\"بادئة الإطار غير صالحة\") }\n",
+        "    }\n",
+        "}\n",
+        "pub fn inspect_local_frame<V>(raw: &[u8], validator: &V) -> Result<usize, &'static str>\n",
+        "where\n",
+        "    V: for<'a> SliceValidator<'a>,\n",
+        "{\n",
+        "    if false { todo!() }\n",
+        "    let _ = validator.validate(raw);\n",
+        "    if raw.starts_with(b\"  HDR:\") { Ok(7) } else { Err(\"بادئة الإطار غير صالحة\") }\n",
+        "}\n",
+    );
+
+    for (file_name, crate_name, driver_src, bypass_src) in [
         (
             "01_sealed_typestate_private_field.rs",
             "ex02_drill_01",
-            r#"
+            DRILL01_DRIVER,
+            bypass_drill01_stub,
+        ),
+        (
+            "03_phantom_unused_and_send.rs",
+            "ex02_drill_03",
+            DRILL03_DRIVER,
+            bypass_drill03_stub,
+        ),
+        (
+            "04_fnonce_vs_fnmut_capture.rs",
+            "ex02_drill_04",
+            DRILL04_DRIVER,
+            bypass_drill04_stub,
+        ),
+        (
+            "05_hrtb_for_lifetime.rs",
+            "drill_05",
+            DRILL05_DRIVER,
+            bypass_drill05_stub,
+        ),
+    ] {
+        std::fs::write(bypass_drills.join(file_name), bypass_src).expect("write spoof drill");
+        let errs = DrillSuite::new("ex_02_bypass", bypass_tmp.path())
+            .add_lib_with_driver_contract(drill_contract(file_name), crate_name, true, driver_src)
+            .run_collecting_errors();
+        assert!(
+            !errs.is_empty(),
+            "يجب أن يرفض المشغّل الخارجي التطبيق المزيف أحادي المدخل في `{file_name}` حتى مع اجتياز حارس AST"
+        );
+    }
+}
+
+const DRILL01_DRIVER: &str = r#"
 extern crate ex02_drill_01;
 
 fn assert_sealed<S: ex02_drill_01::auth::SessionState>() {}
@@ -196,15 +300,18 @@ fn main() {
     let authed = ex02_drill_01::login_alice();
     assert_eq!(authed.user(), "alice");
 
+    let authed_bob = ex02_drill_01::auth::Session::new("bob")
+        .authenticate("tok_valid")
+        .expect("valid token must authenticate bob");
+    assert_eq!(authed_bob.user(), "bob");
+
     let rejected = ex02_drill_01::auth::Session::new("bob").authenticate("wrong");
     assert!(rejected.is_err());
+    assert!(ex02_drill_01::auth::Session::new("alice").authenticate("").is_err());
 }
-"#,
-        ),
-        (
-            "02_dyn_compat_where_self_sized.rs",
-            "drill_02",
-            r#"
+"#;
+
+const DRILL02_DRIVER: &str = r#"
 extern crate drill_02;
 use drill_02::{Counter, Gauge, Metric, sum_all};
 
@@ -223,62 +330,105 @@ fn main() {
     assert_eq!(g.formatted_with('%'), "cpu=70%");
     assert_eq!(e.formatted_with("ms"), "ext=5ms");
 }
-"#,
-        ),
-        (
-            "03_phantom_unused_and_send.rs",
-            "ex02_drill_03",
-            r#"
+"#;
+
+const DRILL03_DRIVER: &str = r#"
 extern crate ex02_drill_03;
 use ex02_drill_03::{LocalOnly, Ticket};
 
 fn assert_send<T: Send>(_: &T) {}
 
 fn main() {
-    let ticket: Ticket<LocalOnly> = Ticket::new(42);
-    assert_send(&ticket);
-    assert_eq!(ticket.id(), 42);
+    for id in [0u64, 1, 42, u64::MAX] {
+        let ticket: Ticket<LocalOnly> = Ticket::new(id);
+        assert_send(&ticket);
+        assert_eq!(ticket.id(), id);
+    }
     assert_eq!(
         std::mem::size_of::<Ticket<LocalOnly>>(),
         std::mem::size_of::<u64>()
     );
 }
-"#,
-        ),
-        (
-            "04_fnonce_vs_fnmut_capture.rs",
-            "ex02_drill_04",
-            r#"
+"#;
+
+const DRILL04_DRIVER: &str = r#"
 extern crate ex02_drill_04;
 
 fn main() {
-    assert_eq!(
-        ex02_drill_04::collect_tagged_events(String::from("audit")),
-        vec![String::from("audit:first"), String::from("audit:second")]
-    );
+    for tag in ["audit", "billing", ""] {
+        assert_eq!(
+            ex02_drill_04::collect_tagged_events(String::from(tag)),
+            vec![format!("{tag}:first"), format!("{tag}:second")]
+        );
+    }
     let mut seen = Vec::new();
-    ex02_drill_04::apply_twice(|s| seen.push(s.to_owned()));
-    assert_eq!(seen, vec!["first", "second"]);
+    let mut count = 0usize;
+    ex02_drill_04::apply_twice(|s| {
+        count += 1;
+        seen.push(format!("{count}:{s}"));
+    });
+    assert_eq!(count, 2);
+    assert_eq!(seen, vec!["1:first", "2:second"]);
 }
-"#,
-        ),
-        (
-            "05_hrtb_for_lifetime.rs",
-            "ex02_drill_05",
-            r#"
-extern crate ex02_drill_05;
-use ex02_drill_05::{AsciiPrefixValidator, inspect_local_frame};
+"#;
+
+const DRILL05_DRIVER: &str = r#"
+extern crate drill_05;
+use drill_05::{AsciiPrefixValidator, SliceValidator, inspect_local_frame};
+
+struct ByteSumValidator;
+impl<'a> SliceValidator<'a> for ByteSumValidator {
+    fn validate(&self, frame: &'a [u8]) -> Result<usize, &'static str> {
+        if frame.is_empty() {
+            return Err("empty frame");
+        }
+        Ok(frame.iter().map(|&b| usize::from(b)).sum())
+    }
+}
 
 fn main() {
     let validator = AsciiPrefixValidator { prefix: b"hdr:" };
     assert_eq!(inspect_local_frame(b"  HDR: payload  ", &validator), Ok(7));
+    assert_eq!(inspect_local_frame(b"\tHdr:\n", &validator), Ok(0));
+    assert_eq!(inspect_local_frame(b"  hDr: A B C ", &validator), Ok(3));
     assert_eq!(
         inspect_local_frame(b"BAD: data", &validator),
         Err("بادئة الإطار غير صالحة")
     );
+
+    let sum_validator = ByteSumValidator;
+    assert_eq!(inspect_local_frame(b"  Ab \n", &sum_validator), Ok(195));
+    assert_eq!(
+        inspect_local_frame(b"   \t\r\n", &sum_validator),
+        Err("empty frame")
+    );
 }
-"#,
+"#;
+
+#[test]
+fn drills_compile_and_pass() {
+    let drill_specs: &[(&str, &str, &str)] = &[
+        (
+            "01_sealed_typestate_private_field.rs",
+            "ex02_drill_01",
+            DRILL01_DRIVER,
         ),
+        (
+            "02_dyn_compat_where_self_sized.rs",
+            "drill_02",
+            DRILL02_DRIVER,
+        ),
+        (
+            "03_phantom_unused_and_send.rs",
+            "ex02_drill_03",
+            DRILL03_DRIVER,
+        ),
+        (
+            "04_fnonce_vs_fnmut_capture.rs",
+            "ex02_drill_04",
+            DRILL04_DRIVER,
+        ),
+        ("05_hrtb_for_lifetime.rs", "drill_05", DRILL05_DRIVER),
     ];
 
     let mut suite = DrillSuite::new("ex_02", env!("CARGO_MANIFEST_DIR"));

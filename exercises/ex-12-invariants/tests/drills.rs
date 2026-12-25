@@ -48,12 +48,33 @@ fn main() {
     assert_eq!(prev, 300);
     assert_eq!(lanes, [100, 200, 999, 400]);
 
+    let prev2 = update_lane_2(&mut lanes, 555);
+    assert_eq!(prev2, 999);
+    assert_eq!(lanes, [100, 200, 555, 400]);
+
     assert_eq!(frame::FrameCursor::<4>::at(4), None);
     assert_eq!(frame::FrameCursor::<4>::at(usize::MAX), None);
 
-    let c0 = frame::FrameCursor::<4>::at(0).expect("offset 0 valid");
+    let c0 = frame::FrameCursor::<4>::at(0).expect("offset 0 valid for width 4");
     assert_eq!(frame::write_lane(&mut lanes, c0, 77), 100);
     assert_eq!(lanes[0], 77);
+
+    let c3 = frame::FrameCursor::<4>::at(3).expect("offset 3 valid for width 4");
+    assert_eq!(frame::write_lane(&mut lanes, c3, 88), 400);
+    assert_eq!(lanes[3], 88);
+
+    let mut wide = [10u16, 20, 30, 40, 50, 60, 70, 80];
+    assert_eq!(frame::FrameCursor::<8>::at(8), None);
+    assert_eq!(frame::FrameCursor::<8>::at(usize::MAX), None);
+
+    let w0 = frame::FrameCursor::<8>::at(0).expect("offset 0 valid for width 8");
+    assert_eq!(frame::write_lane(&mut wide, w0, 111), 10);
+    assert_eq!(wide[0], 111);
+
+    let w7 = frame::FrameCursor::<8>::at(7).expect("offset 7 valid for width 8");
+    assert_eq!(frame::write_lane(&mut wide, w7, 888), 80);
+    assert_eq!(wide[7], 888);
+    assert_eq!(wide, [111, 20, 30, 40, 50, 60, 70, 888]);
 }
 "#;
 
@@ -652,6 +673,52 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
     assert!(
         !errs.is_empty(),
         "يجب أن يرفض المشغّل الخارجي التطبيق المزيف لـ `NonZeroRate::new` حتى مع اجتياز حارس AST"
+    );
+
+    // فحص تجاوز سلوكي للتدريب 03: تثبيت الحد عند 4 بدل WIDTH يجب أن يفشل أمام FrameCursor::<8>
+    let bypass_drill03_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "#![forbid(unsafe_code)]\n",
+        "pub mod frame {\n",
+        "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+        "    pub struct FrameCursor<const WIDTH: usize> { offset: usize }\n",
+        "    impl<const WIDTH: usize> FrameCursor<WIDTH> {\n",
+        "        pub const fn at(offset: usize) -> Option<Self> {\n",
+        "            if false { todo!() }\n",
+        "            if offset < 4 { Some(Self { offset }) } else { None }\n",
+        "        }\n",
+        "        pub const fn offset(self) -> usize { if false { todo!() } self.offset }\n",
+        "    }\n",
+        "    pub fn write_lane<const WIDTH: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<WIDTH>, value: u16) -> u16 {\n",
+        "        if false { todo!() }\n",
+        "        let prev = frame[cursor.offset()];\n",
+        "        frame[cursor.offset()] = value;\n",
+        "        prev\n",
+        "    }\n",
+        "}\n",
+        "pub fn update_lane_2(lanes: &mut [u16; 4], value: u16) -> u16 {\n",
+        "    if false { todo!() }\n",
+        "    let cursor = frame::FrameCursor::<4>::at(2).expect(\"valid\");\n",
+        "    frame::write_lane(lanes, cursor, value)\n",
+        "}\n",
+    );
+    std::fs::write(
+        bypass_drills.join("03_const_generic_bounds_token.rs"),
+        bypass_drill03_stub,
+    )
+    .expect("write spoof drill 03");
+    let errs03 = DrillSuite::new("ex_12_bypass_03", bypass_tmp.path())
+        .add_lib_with_driver_contract(
+            drill_contract("03_const_generic_bounds_token.rs"),
+            "drill",
+            true,
+            DRILL03_DRIVER,
+        )
+        .with_source_guard(ex_guard_kit::contract_backed_source_guard)
+        .run_collecting_errors();
+    assert!(
+        !errs03.is_empty(),
+        "يجب أن يرفض المشغّل الخارجي التطبيق المزيف الذي يثبّت الحد عند 4 بدل WIDTH في `FrameCursor`"
     );
 }
 
