@@ -209,6 +209,73 @@ fn assert_canonicalize_cache_key_budget() {
         AllocDelta::ZERO,
         "canonicalize_cache_key HPP flood rejection must perform zero heap allocations: {flood_delta:?}"
     );
+
+    // Spilled query-param sub-quadratic O(n log n) scaling & duplicate rejection check.
+    let build_spilled_case = |n: usize| -> (Vec<String>, String) {
+        let keys: Vec<String> = (0..n).map(|i| format!("k{i:04}")).collect();
+        let query = (0..n)
+            .rev()
+            .map(|i| format!("k{i:04}=v{i}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        (keys, query)
+    };
+    let (keys_small, query_small) = build_spilled_case(128);
+    let (keys_large, query_large) = build_spilled_case(1_024);
+    let refs_small: Vec<&str> = keys_small.iter().map(String::as_str).collect();
+    let refs_large: Vec<&str> = keys_large.iter().map(String::as_str).collect();
+    let policy_small = CacheKeyPolicy {
+        allowed_query_params: &refs_small,
+        sensitive_prefixes: &[],
+        trusted_proxy: false,
+    };
+    let policy_large = CacheKeyPolicy {
+        allowed_query_params: &refs_large,
+        sensitive_prefixes: &[],
+        trusted_proxy: false,
+    };
+    let req_small = CacheKeyRequest {
+        query: Some(&query_small),
+        ..req_no_query
+    };
+    let req_large = CacheKeyRequest {
+        query: Some(&query_large),
+        ..req_no_query
+    };
+
+    // Duplicate key in spilled heap path must still be rejected by sort_and_reject_duplicates.
+    let dup_spilled_query = format!("{query_small}&k0000=dup");
+    let req_dup_spilled = CacheKeyRequest {
+        query: Some(&dup_spilled_query),
+        ..req_no_query
+    };
+    assert_eq!(
+        canonicalize_cache_key(&req_dup_spilled, &policy_small),
+        Err(CacheError::CachePolicyViolation)
+    );
+
+    // Compare 8x input growth (128 -> 1024): O(n^2) would grow ~64x; O(n log n) grows ~10-16x.
+    let iters_small = 40;
+    let iters_large = 10;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters_small {
+        let key = canonicalize_cache_key(&req_small, &policy_small).expect("spilled small key");
+        std::hint::black_box(key);
+    }
+    let small_ns_per_call = t0.elapsed().as_nanos() / iters_small as u128;
+
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters_large {
+        let key = canonicalize_cache_key(&req_large, &policy_large).expect("spilled large key");
+        std::hint::black_box(key);
+    }
+    let large_ns_per_call = t1.elapsed().as_nanos() / iters_large as u128;
+
+    // Guard against O(n^2) regression (64x for 8x N) with generous CI headroom (< 35x).
+    assert!(
+        large_ns_per_call <= small_ns_per_call.max(1) * 35,
+        "canonicalize_cache_key spilled scaling regressed toward O(n^2): n=128 took {small_ns_per_call}ns, n=1024 took {large_ns_per_call}ns"
+    );
 }
 
 fn assert_graphql_zero_per_identifier_allocs() {

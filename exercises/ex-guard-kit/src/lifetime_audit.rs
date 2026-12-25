@@ -93,7 +93,7 @@ fn check_unsafe_fn_sig(
 
     let mut bound_lifetimes: HashSet<String> = HashSet::new();
     let mut has_elided_input_ref = false;
-    let empty_shadow: HashSet<String> = HashSet::new();
+    let mut shadow_stack: Vec<String> = Vec::new();
 
     for arg in &sig.inputs {
         match arg {
@@ -101,13 +101,13 @@ fn check_unsafe_fn_sig(
                 if let Some((_, opt_lt)) = &r.reference {
                     has_elided_input_ref = true;
                     if let Some(lt) = opt_lt {
-                        record_bound_lt(lt, &empty_shadow, &mut bound_lifetimes);
+                        record_bound_lt(lt, &shadow_stack, &mut bound_lifetimes);
                     }
                 }
                 if let Some(imp) = parent_impl {
                     collect_input_lifetimes(
                         &imp.self_ty,
-                        &empty_shadow,
+                        &mut shadow_stack,
                         &mut bound_lifetimes,
                         &mut has_elided_input_ref,
                     );
@@ -116,7 +116,7 @@ fn check_unsafe_fn_sig(
             FnArg::Typed(pt) => {
                 collect_input_lifetimes(
                     &pt.ty,
-                    &empty_shadow,
+                    &mut shadow_stack,
                     &mut bound_lifetimes,
                     &mut has_elided_input_ref,
                 );
@@ -134,22 +134,24 @@ fn check_unsafe_fn_sig(
     let mut has_elided_ret_ref = false;
     collect_return_lifetimes(
         ret_ty,
-        &empty_shadow,
+        &mut shadow_stack,
         &mut ret_lifetimes,
         &mut has_elided_ret_ref,
     );
 
     let line = sig.ident.span().start().line;
-    let mut reported: HashSet<String> = HashSet::new();
+    let start_len = findings.len();
 
     for lt in ret_lifetimes {
-        if !bound_lifetimes.contains(&lt) && reported.insert(lt.clone()) {
+        if !bound_lifetimes.contains(&lt) && !findings[start_len..].iter().any(|f| f.lifetime == lt)
+        {
+            let detail = format!(
+                "انتهاك سلامة مدد الصلاحية (السطر {line}): الدالة العامة `pub unsafe fn {item_name}` تُرجع مدة صلاحية غير مقيدة `{lt}` غير مرتبطة بأي مرجع مُدخل؛ استخدم إغلاقًا مقيّد النطاق `for<'a> FnOnce(&'a ...) -> R` أو اربط العمر بمرجع مُدخل."
+            );
             findings.push(UnboundedLifetimeFinding {
                 line,
                 item_name: item_name.to_owned(),
-                detail: format!(
-                    "انتهاك سلامة مدد الصلاحية (السطر {line}): الدالة العامة `pub unsafe fn {item_name}` تُرجع مدة صلاحية غير مقيدة `{lt}` غير مرتبطة بأي مرجع مُدخل؛ استخدم إغلاقًا مقيّد النطاق `for<'a> FnOnce(&'a ...) -> R` أو اربط العمر بمرجع مُدخل."
-                ),
+                detail,
                 lifetime: lt,
             });
         }
@@ -202,31 +204,28 @@ fn propagate_outlives(generics: &Generics, bound: &mut HashSet<String>) {
     }
 }
 
-fn record_bound_lt(lt: &Lifetime, shadowed: &HashSet<String>, bound: &mut HashSet<String>) {
+fn record_bound_lt(lt: &Lifetime, shadowed: &[String], bound: &mut HashSet<String>) {
     let name = format!("'{}", lt.ident);
-    if name != "'static" && name != "'_" && !shadowed.contains(&name) {
+    if name != "'static" && name != "'_" && !shadowed.iter().any(|s| s == &name) {
         bound.insert(name);
     }
 }
 
-fn extend_shadow(
-    base: &HashSet<String>,
-    lifetimes: Option<&syn::BoundLifetimes>,
-) -> HashSet<String> {
-    let mut next = base.clone();
+fn push_shadow(shadowed: &mut Vec<String>, lifetimes: Option<&syn::BoundLifetimes>) -> usize {
+    let saved = shadowed.len();
     if let Some(bl) = lifetimes {
         for param in &bl.lifetimes {
             if let GenericParam::Lifetime(lp) = param {
-                next.insert(format!("'{}", lp.lifetime.ident));
+                shadowed.push(format!("'{}", lp.lifetime.ident));
             }
         }
     }
-    next
+    saved
 }
 
 fn collect_input_lifetimes(
     ty: &Type,
-    shadowed: &HashSet<String>,
+    shadowed: &mut Vec<String>,
     bound: &mut HashSet<String>,
     has_elided_ref: &mut bool,
 ) {
@@ -272,13 +271,14 @@ fn collect_input_lifetimes(
             }
         }
         Type::BareFn(bf) => {
-            let inner_shadow = extend_shadow(shadowed, bf.lifetimes.as_ref());
+            let saved = push_shadow(shadowed, bf.lifetimes.as_ref());
             for input in &bf.inputs {
-                collect_input_lifetimes(&input.ty, &inner_shadow, bound, has_elided_ref);
+                collect_input_lifetimes(&input.ty, shadowed, bound, has_elided_ref);
             }
             if let ReturnType::Type(_, out_ty) = &bf.output {
-                collect_input_lifetimes(out_ty, &inner_shadow, bound, has_elided_ref);
+                collect_input_lifetimes(out_ty, shadowed, bound, has_elided_ref);
             }
+            shadowed.truncate(saved);
         }
         _ => {}
     }
@@ -286,17 +286,18 @@ fn collect_input_lifetimes(
 
 fn collect_input_bound(
     bound_item: &TypeParamBound,
-    shadowed: &HashSet<String>,
+    shadowed: &mut Vec<String>,
     bound: &mut HashSet<String>,
     has_elided_ref: &mut bool,
 ) {
     match bound_item {
         TypeParamBound::Lifetime(lt) => record_bound_lt(lt, shadowed, bound),
         TypeParamBound::Trait(tb) => {
-            let inner_shadow = extend_shadow(shadowed, tb.lifetimes.as_ref());
+            let saved = push_shadow(shadowed, tb.lifetimes.as_ref());
             for seg in &tb.path.segments {
-                collect_input_path_args(&seg.arguments, &inner_shadow, bound, has_elided_ref);
+                collect_input_path_args(&seg.arguments, shadowed, bound, has_elided_ref);
             }
+            shadowed.truncate(saved);
         }
         _ => {}
     }
@@ -304,7 +305,7 @@ fn collect_input_bound(
 
 fn collect_input_path_args(
     args: &PathArguments,
-    shadowed: &HashSet<String>,
+    shadowed: &mut Vec<String>,
     bound: &mut HashSet<String>,
     has_elided_ref: &mut bool,
 ) {
@@ -335,16 +336,16 @@ fn collect_input_path_args(
     }
 }
 
-fn record_return_lt(lt: &Lifetime, shadowed: &HashSet<String>, out: &mut Vec<String>) {
+fn record_return_lt(lt: &Lifetime, shadowed: &[String], out: &mut Vec<String>) {
     let name = format!("'{}", lt.ident);
-    if name != "'static" && name != "'_" && !shadowed.contains(&name) {
+    if name != "'static" && name != "'_" && !shadowed.iter().any(|s| s == &name) {
         out.push(name);
     }
 }
 
 fn collect_return_lifetimes(
     ty: &Type,
-    shadowed: &HashSet<String>,
+    shadowed: &mut Vec<String>,
     out: &mut Vec<String>,
     has_elided_ref: &mut bool,
 ) {
@@ -390,13 +391,14 @@ fn collect_return_lifetimes(
             }
         }
         Type::BareFn(bf) => {
-            let inner_shadow = extend_shadow(shadowed, bf.lifetimes.as_ref());
+            let saved = push_shadow(shadowed, bf.lifetimes.as_ref());
             for input in &bf.inputs {
-                collect_return_lifetimes(&input.ty, &inner_shadow, out, has_elided_ref);
+                collect_return_lifetimes(&input.ty, shadowed, out, has_elided_ref);
             }
             if let ReturnType::Type(_, out_ty) = &bf.output {
-                collect_return_lifetimes(out_ty, &inner_shadow, out, has_elided_ref);
+                collect_return_lifetimes(out_ty, shadowed, out, has_elided_ref);
             }
+            shadowed.truncate(saved);
         }
         _ => {}
     }
@@ -404,17 +406,18 @@ fn collect_return_lifetimes(
 
 fn collect_return_bound(
     bound_item: &TypeParamBound,
-    shadowed: &HashSet<String>,
+    shadowed: &mut Vec<String>,
     out: &mut Vec<String>,
     has_elided_ref: &mut bool,
 ) {
     match bound_item {
         TypeParamBound::Lifetime(lt) => record_return_lt(lt, shadowed, out),
         TypeParamBound::Trait(tb) => {
-            let inner_shadow = extend_shadow(shadowed, tb.lifetimes.as_ref());
+            let saved = push_shadow(shadowed, tb.lifetimes.as_ref());
             for seg in &tb.path.segments {
-                collect_return_path_args(&seg.arguments, &inner_shadow, out, has_elided_ref);
+                collect_return_path_args(&seg.arguments, shadowed, out, has_elided_ref);
             }
+            shadowed.truncate(saved);
         }
         _ => {}
     }
@@ -422,7 +425,7 @@ fn collect_return_bound(
 
 fn collect_return_path_args(
     args: &PathArguments,
-    shadowed: &HashSet<String>,
+    shadowed: &mut Vec<String>,
     out: &mut Vec<String>,
     has_elided_ref: &mut bool,
 ) {

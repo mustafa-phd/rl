@@ -69,7 +69,7 @@ pub(super) fn check_paired_transitions(
     if simple_structs.len() < 2 {
         return;
     }
-    let mut reported: HashSet<(String, String)> = HashSet::new();
+    let mut reported: HashSet<(&str, &str)> = HashSet::new();
     scan_paired_impls(
         items,
         &simple_structs,
@@ -79,11 +79,11 @@ pub(super) fn check_paired_transitions(
     );
 }
 
-fn scan_paired_impls(
+fn scan_paired_impls<'a>(
     items: &[&Item],
-    simple_structs: &HashMap<String, SimpleStructInfo>,
+    simple_structs: &'a HashMap<String, SimpleStructInfo>,
     require_inline_mod: bool,
-    reported: &mut HashSet<(String, String)>,
+    reported: &mut HashSet<(&'a str, &'a str)>,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
     for &item in items {
@@ -92,9 +92,9 @@ fn scan_paired_impls(
                 let Some(src) = simple_type_ident(&imp.self_ty) else {
                     continue;
                 };
-                if !simple_structs.contains_key(&src) {
+                let Some((src_key, src_info)) = simple_structs.get_key_value(&src) else {
                     continue;
-                }
+                };
                 for ii in &imp.items {
                     let ImplItem::Fn(method) = ii else {
                         continue;
@@ -113,16 +113,17 @@ fn scan_paired_impls(
                     let Some(dst) = unwrap_result_or_option_ident(ret_ty) else {
                         continue;
                     };
-                    if dst == src || !simple_structs.contains_key(&dst) {
+                    if dst == src {
                         continue;
                     }
-                    if !reported.insert((src.clone(), dst.clone())) {
+                    let Some((dst_key, dst_info)) = simple_structs.get_key_value(&dst) else {
+                        continue;
+                    };
+                    if !reported.insert((src_key.as_str(), dst_key.as_str())) {
                         continue;
                     }
                     let fn_name = method.sig.ident.to_string();
                     let line = method.sig.ident.span().start().line;
-                    let src_info = &simple_structs[&src];
-                    let dst_info = &simple_structs[&dst];
                     if require_inline_mod
                         && (!src_info.in_non_sealed_mod || !dst_info.in_non_sealed_mod)
                     {
@@ -207,23 +208,33 @@ pub(super) fn check_sealed_markers(
     crate_ctx: Option<&CrateTypestateContext>,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
-    let mut sealed_traits: HashSet<String> = HashSet::new();
-    let mut sealed_impl_types: HashSet<String> = HashSet::new();
-    if let Some(ctx) = crate_ctx {
-        sealed_traits.extend(ctx.inner_sealed_trait_names());
-        sealed_impl_types.extend(ctx.sealed_impl_types.iter().cloned());
-    }
-    collect_sealed_traits_and_impls(items, false, &mut sealed_traits, &mut sealed_impl_types);
-    if sealed_impl_types.is_empty() {
+    let mut local_sealed_traits: HashSet<String> = HashSet::new();
+    let mut local_sealed_impl_types: HashSet<String> = HashSet::new();
+    collect_sealed_traits_and_impls(
+        items,
+        false,
+        crate_ctx,
+        &mut local_sealed_traits,
+        &mut local_sealed_impl_types,
+    );
+    let has_crate_impls = crate_ctx.is_some_and(|c| !c.sealed_impl_types.is_empty());
+    if local_sealed_impl_types.is_empty() && !has_crate_impls {
         return;
     }
-    let mut reported: HashSet<String> = HashSet::new();
-    check_public_constructible_markers(items, &sealed_impl_types, &mut reported, findings);
+    let mut reported: HashSet<&str> = HashSet::new();
+    check_public_constructible_markers(
+        items,
+        &local_sealed_impl_types,
+        crate_ctx,
+        &mut reported,
+        findings,
+    );
 }
 
 fn collect_sealed_traits_and_impls(
     items: &[&Item],
     in_sealed_mod: bool,
+    crate_ctx: Option<&CrateTypestateContext>,
     sealed_traits: &mut HashSet<String>,
     sealed_impl_types: &mut HashSet<String>,
 ) {
@@ -245,6 +256,7 @@ fn collect_sealed_traits_and_impls(
                     collect_sealed_traits_and_impls(
                         &inner_refs,
                         is_sealed,
+                        crate_ctx,
                         sealed_traits,
                         sealed_impl_types,
                     );
@@ -256,6 +268,7 @@ fn collect_sealed_traits_and_impls(
                     collect_sealed_traits_and_impls(
                         &inner_refs,
                         in_sealed_mod,
+                        crate_ctx,
                         sealed_traits,
                         sealed_impl_types,
                     );
@@ -276,14 +289,16 @@ fn collect_sealed_traits_and_impls(
                 .iter()
                 .map(|s| s.ident.to_string())
                 .collect();
+            let known_sealed = tname.starts_with("Sealed")
+                || sealed_traits.contains(&tname)
+                || crate_ctx.is_some_and(|c| c.contains_inner_sealed_trait(&tname));
             let is_qualified_sealed = segs.len() >= 2
                 && matches!(
                     segs[segs.len() - 2].as_str(),
                     "sealed" | "private" | "super"
                 )
-                && (tname.starts_with("Sealed") || sealed_traits.contains(&tname));
-            let is_unqualified_in_sealed =
-                in_sealed_mod && (tname.starts_with("Sealed") || sealed_traits.contains(&tname));
+                && known_sealed;
+            let is_unqualified_in_sealed = in_sealed_mod && known_sealed;
             if (is_qualified_sealed || is_unqualified_in_sealed)
                 && let Type::Path(tp) = imp.self_ty.as_ref()
                 && let Some(self_last) = tp.path.segments.last()
@@ -294,10 +309,11 @@ fn collect_sealed_traits_and_impls(
     }
 }
 
-fn check_public_constructible_markers(
+fn check_public_constructible_markers<'a>(
     items: &[&Item],
-    sealed_impl_types: &HashSet<String>,
-    reported: &mut HashSet<String>,
+    local_sealed_impl_types: &'a HashSet<String>,
+    crate_ctx: Option<&'a CrateTypestateContext>,
+    reported: &mut HashSet<&'a str>,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
     for &item in items {
@@ -307,7 +323,13 @@ fn check_public_constructible_markers(
                     continue;
                 }
                 let name = st.ident.to_string();
-                if !sealed_impl_types.contains(&name) || reported.contains(&name) {
+                let Some(key) = local_sealed_impl_types
+                    .get(&name)
+                    .or_else(|| crate_ctx.and_then(|c| c.sealed_impl_types.get(&name)))
+                else {
+                    continue;
+                };
+                if reported.contains(key.as_str()) {
                     continue;
                 }
                 let publicly_constructible = match &st.fields {
@@ -324,7 +346,7 @@ fn check_public_constructible_markers(
                     let detail = format!(
                         "sealed typestate marker '{name}' uses a publicly constructible marker struct instead of a private-field zero-byte tuple struct (`pub struct {name}(());`) (or tag intentional demos with `// typestate-lint: allow`)"
                     );
-                    reported.insert(name.clone());
+                    reported.insert(key.as_str());
                     findings.push(TypestateAuditFinding {
                         kind: TypestateAuditKind::PubliclyConstructibleMarker,
                         line: st.ident.span().start().line,
@@ -338,7 +360,8 @@ fn check_public_constructible_markers(
                     let inner_refs: Vec<&Item> = inner.iter().collect();
                     check_public_constructible_markers(
                         &inner_refs,
-                        sealed_impl_types,
+                        local_sealed_impl_types,
+                        crate_ctx,
                         reported,
                         findings,
                     );
@@ -349,7 +372,8 @@ fn check_public_constructible_markers(
                 if !inner_refs.is_empty() {
                     check_public_constructible_markers(
                         &inner_refs,
-                        sealed_impl_types,
+                        local_sealed_impl_types,
+                        crate_ctx,
                         reported,
                         findings,
                     );

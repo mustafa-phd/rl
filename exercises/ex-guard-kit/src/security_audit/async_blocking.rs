@@ -81,8 +81,9 @@ enum BlockingLeafTarget {
     NonBlocking,
 }
 
-#[derive(Clone, Default)]
-struct AsyncBlockingScope {
+#[derive(Default)]
+struct AsyncBlockingScope<'a> {
+    parent: Option<&'a AsyncBlockingScope<'a>>,
     mod_bindings: HashMap<String, BlockingModTarget>,
     leaf_bindings: HashMap<String, BlockingLeafTarget>,
     glob_std_fs: bool,
@@ -90,18 +91,38 @@ struct AsyncBlockingScope {
     glob_std_net: bool,
 }
 
-impl AsyncBlockingScope {
-    fn merge_from(&mut self, other: &Self) {
-        for (k, v) in &other.mod_bindings {
-            self.mod_bindings.entry(k.clone()).or_insert(*v);
+impl<'a> AsyncBlockingScope<'a> {
+    fn with_parent(parent: &'a AsyncBlockingScope<'a>) -> Self {
+        Self {
+            parent: Some(parent),
+            ..Self::default()
         }
-        for (k, v) in &other.leaf_bindings {
-            self.leaf_bindings.entry(k.clone()).or_insert(*v);
-        }
-        self.glob_std_fs |= other.glob_std_fs;
-        self.glob_std_thread |= other.glob_std_thread;
-        self.glob_std_net |= other.glob_std_net;
     }
+
+    fn lookup_mod(&self, name: &str) -> Option<BlockingModTarget> {
+        self.mod_bindings
+            .get(name)
+            .copied()
+            .or_else(|| self.parent.and_then(|p| p.lookup_mod(name)))
+    }
+
+    fn lookup_leaf(&self, name: &str) -> Option<BlockingLeafTarget> {
+        self.leaf_bindings
+            .get(name)
+            .copied()
+            .or_else(|| self.parent.and_then(|p| p.lookup_leaf(name)))
+    }
+
+    fn any_in_chain(&self, pred: fn(&Self) -> bool) -> bool {
+        pred(self) || self.parent.is_some_and(|p| p.any_in_chain(pred))
+    }
+}
+
+fn block_has_local_use(block: &Block) -> bool {
+    block
+        .stmts
+        .iter()
+        .any(|s| matches!(s, Stmt::Item(Item::Use(_))))
 }
 
 const STD_FS_GLOB_SYMBOLS: &[&str] = &[
@@ -127,7 +148,7 @@ const STD_FS_GLOB_SYMBOLS: &[&str] = &[
     "write",
 ];
 
-fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut AsyncBlockingScope) {
+fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut AsyncBlockingScope<'_>) {
     if full_path.len() == 2 {
         if full_path[0] == "std" {
             match full_path[1].as_str() {
@@ -173,18 +194,17 @@ fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut Async
 fn walk_async_blocking_use(
     tree: &UseTree,
     prefix: &mut Vec<String>,
-    parent_scope: Option<&AsyncBlockingScope>,
-    out: &mut AsyncBlockingScope,
+    out: &mut AsyncBlockingScope<'_>,
 ) {
     match tree {
         UseTree::Path(p) => {
             prefix.push(p.ident.to_string());
-            walk_async_blocking_use(&p.tree, prefix, parent_scope, out);
+            walk_async_blocking_use(&p.tree, prefix, out);
             prefix.pop();
         }
         UseTree::Group(g) => {
             for item in &g.items {
-                walk_async_blocking_use(item, prefix, parent_scope, out);
+                walk_async_blocking_use(item, prefix, out);
             }
         }
         UseTree::Name(n) => {
@@ -194,8 +214,10 @@ fn walk_async_blocking_use(
                     bind_async_blocking_import(prefix, alias, out);
                 }
             } else {
-                prefix.push(leaf.clone());
-                bind_async_blocking_import(prefix, &leaf, out);
+                prefix.push(leaf);
+                if let Some(alias) = prefix.last() {
+                    bind_async_blocking_import(prefix, alias, out);
+                }
                 prefix.pop();
             }
         }
@@ -214,11 +236,7 @@ fn walk_async_blocking_use(
             }
         }
         UseTree::Glob(_) => {
-            if prefix.len() == 1 && prefix[0] == "super" {
-                if let Some(parent) = parent_scope {
-                    out.merge_from(parent);
-                }
-            } else if prefix.len() == 2 && prefix[0] == "std" {
+            if prefix.len() == 2 && prefix[0] == "std" {
                 match prefix[1].as_str() {
                     "fs" => out.glob_std_fs = true,
                     "thread" => out.glob_std_thread = true,
@@ -230,28 +248,30 @@ fn walk_async_blocking_use(
     }
 }
 
-fn scope_for_items(
+fn scope_for_items<'a>(
     items: &[Item],
     skip_cfg_test: bool,
-    parent_scope: Option<&AsyncBlockingScope>,
-) -> AsyncBlockingScope {
-    let mut scope = parent_scope.cloned().unwrap_or_default();
+    parent_scope: &'a AsyncBlockingScope<'a>,
+) -> AsyncBlockingScope<'a> {
+    let mut scope = AsyncBlockingScope::with_parent(parent_scope);
+    let mut prefix = Vec::new();
     for item in items {
         if skip_cfg_test && item_has_cfg_test(item) {
             continue;
         }
         if let Item::Use(u) = item {
-            walk_async_blocking_use(&u.tree, &mut Vec::new(), parent_scope, &mut scope);
+            walk_async_blocking_use(&u.tree, &mut prefix, &mut scope);
         }
     }
     scope
 }
 
-fn scope_for_block(block: &Block, outer: &AsyncBlockingScope) -> AsyncBlockingScope {
-    let mut local = outer.clone();
+fn scope_for_block<'a>(block: &Block, outer: &'a AsyncBlockingScope<'a>) -> AsyncBlockingScope<'a> {
+    let mut local = AsyncBlockingScope::with_parent(outer);
+    let mut prefix = Vec::new();
     for stmt in &block.stmts {
         if let Stmt::Item(Item::Use(u)) = stmt {
-            walk_async_blocking_use(&u.tree, &mut Vec::new(), Some(outer), &mut local);
+            walk_async_blocking_use(&u.tree, &mut prefix, &mut local);
         }
     }
     local
@@ -267,7 +287,7 @@ struct BlockingSignals {
 fn check_blocking_path(
     path: &Path,
     is_call_callee: bool,
-    scope: &AsyncBlockingScope,
+    scope: &AsyncBlockingScope<'_>,
     sig: &mut BlockingSignals,
 ) {
     let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
@@ -290,7 +310,7 @@ fn check_blocking_path(
     }
 
     if segs.len() >= 2
-        && let Some(mod_target) = scope.mod_bindings.get(&segs[0])
+        && let Some(mod_target) = scope.lookup_mod(&segs[0])
     {
         match mod_target {
             BlockingModTarget::StdFs => {
@@ -313,7 +333,7 @@ fn check_blocking_path(
         return;
     }
 
-    if let Some(leaf_target) = scope.leaf_bindings.get(&segs[0]) {
+    if let Some(leaf_target) = scope.lookup_leaf(&segs[0]) {
         match leaf_target {
             BlockingLeafTarget::StdFs => {
                 if is_call_callee || segs.len() >= 2 {
@@ -335,14 +355,18 @@ fn check_blocking_path(
         return;
     }
 
-    if scope.glob_std_thread && is_call_callee && segs.len() == 1 && segs[0] == "sleep" {
+    if scope.any_in_chain(|s| s.glob_std_thread)
+        && is_call_callee
+        && segs.len() == 1
+        && segs[0] == "sleep"
+    {
         sig.std_thread_sleep = true;
-    } else if scope.glob_std_net
+    } else if scope.any_in_chain(|s| s.glob_std_net)
         && (is_call_callee || segs.len() >= 2)
         && segs[0].starts_with("Tcp")
     {
         sig.std_net_tcp = true;
-    } else if scope.glob_std_fs
+    } else if scope.any_in_chain(|s| s.glob_std_fs)
         && (is_call_callee || segs.len() >= 2)
         && STD_FS_GLOB_SYMBOLS.contains(&segs[0].as_str())
     {
@@ -367,21 +391,28 @@ fn scan_block_blocking(
     block: &Block,
     in_async: bool,
     fn_name: &str,
-    scope: &AsyncBlockingScope,
+    scope: &AsyncBlockingScope<'_>,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let has_local_use = block
-        .stmts
-        .iter()
-        .any(|s| matches!(s, Stmt::Item(Item::Use(_))));
     let local_scope;
-    let active = if has_local_use {
+    let active = if block_has_local_use(block) {
         local_scope = scope_for_block(block, scope);
         &local_scope
     } else {
         scope
     };
+    scan_block_stmts_blocking(block, in_async, fn_name, active, sig, findings);
+}
+
+fn scan_block_stmts_blocking(
+    block: &Block,
+    in_async: bool,
+    fn_name: &str,
+    active: &AsyncBlockingScope<'_>,
+    sig: &mut BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(l) => {
@@ -402,7 +433,7 @@ fn scan_expr_blocking(
     expr: &Expr,
     in_async: bool,
     fn_name: &str,
-    scope: &AsyncBlockingScope,
+    scope: &AsyncBlockingScope<'_>,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
@@ -566,15 +597,21 @@ fn emit_blocking_findings(
 fn audit_fn_body_blocking(
     sig: &syn::Signature,
     block: &Block,
-    enclosing_scope: &AsyncBlockingScope,
+    enclosing_scope: &AsyncBlockingScope<'_>,
     skip_cfg_test: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let fn_scope = scope_for_block(block, enclosing_scope);
+    let local_scope;
+    let fn_scope = if block_has_local_use(block) {
+        local_scope = scope_for_block(block, enclosing_scope);
+        &local_scope
+    } else {
+        enclosing_scope
+    };
     let name = sig.ident.to_string();
     let is_async = sig.asyncness.is_some();
     let mut signals = BlockingSignals::default();
-    scan_block_blocking(block, is_async, &name, &fn_scope, &mut signals, findings);
+    scan_block_stmts_blocking(block, is_async, &name, fn_scope, &mut signals, findings);
     if is_async {
         emit_blocking_findings(&name, sig.ident.span().start().line, &signals, findings);
     }
@@ -583,7 +620,7 @@ fn audit_fn_body_blocking(
             audit_items_blocking_in_async(
                 std::slice::from_ref(it),
                 skip_cfg_test,
-                &fn_scope,
+                fn_scope,
                 true,
                 findings,
             );
@@ -594,14 +631,20 @@ fn audit_fn_body_blocking(
 fn audit_items_blocking_in_async(
     items: &[Item],
     skip_cfg_test: bool,
-    enclosing_scope: &AsyncBlockingScope,
+    enclosing_scope: &AsyncBlockingScope<'_>,
     inherit_enclosing: bool,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let scope = if inherit_enclosing {
-        enclosing_scope.clone()
+    let local_scope;
+    let scope = if inherit_enclosing
+        || !items
+            .iter()
+            .any(|it| !(skip_cfg_test && item_has_cfg_test(it)) && matches!(it, Item::Use(_)))
+    {
+        enclosing_scope
     } else {
-        scope_for_items(items, skip_cfg_test, Some(enclosing_scope))
+        local_scope = scope_for_items(items, skip_cfg_test, enclosing_scope);
+        &local_scope
     };
 
     for item in items {
@@ -610,7 +653,7 @@ fn audit_items_blocking_in_async(
         }
         match item {
             Item::Fn(f) => {
-                audit_fn_body_blocking(&f.sig, &f.block, &scope, skip_cfg_test, findings);
+                audit_fn_body_blocking(&f.sig, &f.block, scope, skip_cfg_test, findings);
             }
             Item::Impl(imp) => {
                 for ii in &imp.items {
@@ -618,7 +661,7 @@ fn audit_items_blocking_in_async(
                         if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
                             continue;
                         }
-                        audit_fn_body_blocking(&m.sig, &m.block, &scope, skip_cfg_test, findings);
+                        audit_fn_body_blocking(&m.sig, &m.block, scope, skip_cfg_test, findings);
                     }
                 }
             }
@@ -630,13 +673,13 @@ fn audit_items_blocking_in_async(
                         if skip_cfg_test && attrs_have_cfg_test(&m.attrs) {
                             continue;
                         }
-                        audit_fn_body_blocking(&m.sig, blk, &scope, skip_cfg_test, findings);
+                        audit_fn_body_blocking(&m.sig, blk, scope, skip_cfg_test, findings);
                     }
                 }
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
-                    audit_items_blocking_in_async(inner, skip_cfg_test, &scope, false, findings);
+                    audit_items_blocking_in_async(inner, skip_cfg_test, scope, false, findings);
                 }
             }
             _ => {}
@@ -817,17 +860,17 @@ pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAudi
         return Vec::new();
     }
 
-    let mut reported: HashSet<String> = HashSet::new();
+    let mut reported: HashSet<&str> = HashSet::new();
     let mut findings = Vec::new();
 
     super::visit_impls_in_items(&parsed.file().items, &mut |imp: &ItemImpl| {
         let Some(builder_name) = last_type_ident(&imp.self_ty) else {
             return;
         };
-        let Some(&struct_line) = option_builders.get(&builder_name) else {
+        let Some((builder_key, &struct_line)) = option_builders.get_key_value(&builder_name) else {
             return;
         };
-        if reported.contains(&builder_name) {
+        if reported.contains(builder_key.as_str()) {
             return;
         }
         for ii in &imp.items {
@@ -835,15 +878,16 @@ pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAudi
                 && m.sig.ident == "build"
                 && let Some(uod_line) = find_unwrap_or_default_line_in_block(&m.block)
             {
-                reported.insert(builder_name.clone());
+                reported.insert(builder_key.as_str());
+                let detail = format!(
+                    "typestate-builder-option lint: generic typestate builder `{builder_name}` (defined at line {struct_line}) stores fields in `Option<...>` and calls `.unwrap_or_default()` inside `fn build`; carry field values directly in sealed `Set<T>(T)` state types instead of `Option<T>` + `unwrap_or_default()`"
+                );
                 findings.push(SecurityAuditFinding {
                     audit: "security",
                     kind: "typestate_builder_option",
                     line: uod_line,
-                    item_name: builder_name.clone(),
-                    detail: format!(
-                        "typestate-builder-option lint: generic typestate builder `{builder_name}` (defined at line {struct_line}) stores fields in `Option<...>` and calls `.unwrap_or_default()` inside `fn build`; carry field values directly in sealed `Set<T>(T)` state types instead of `Option<T>` + `unwrap_or_default()`"
-                    ),
+                    item_name: builder_name,
+                    detail,
                 });
                 break;
             }

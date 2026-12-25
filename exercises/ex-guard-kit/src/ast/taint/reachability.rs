@@ -111,10 +111,9 @@ fn expr_has_non_volatile_ptr_access_in_unsafe(expr: &Expr, in_unsafe: bool) -> b
         Expr::If(ei) => {
             expr_has_non_volatile_ptr_access_in_unsafe(&ei.cond, in_unsafe)
                 || block_has_non_volatile_ptr_access_in_unsafe(&ei.then_branch, in_unsafe)
-                || ei
-                    .else_branch
-                    .as_ref()
-                    .is_some_and(|(_, eb)| expr_has_non_volatile_ptr_access_in_unsafe(eb, in_unsafe))
+                || ei.else_branch.as_ref().is_some_and(|(_, eb)| {
+                    expr_has_non_volatile_ptr_access_in_unsafe(eb, in_unsafe)
+                })
         }
         Expr::Match(em) => {
             expr_has_non_volatile_ptr_access_in_unsafe(&em.expr, in_unsafe)
@@ -153,9 +152,10 @@ fn stmt_has_non_volatile_ptr_access_in_unsafe(stmt: &Stmt, in_unsafe: bool) -> b
     match stmt {
         Stmt::Local(local) => local.init.as_ref().is_some_and(|init| {
             expr_has_non_volatile_ptr_access_in_unsafe(&init.expr, in_unsafe)
-                || init.diverge.as_ref().is_some_and(|(_, d)| {
-                    expr_has_non_volatile_ptr_access_in_unsafe(d, in_unsafe)
-                })
+                || init
+                    .diverge
+                    .as_ref()
+                    .is_some_and(|(_, d)| expr_has_non_volatile_ptr_access_in_unsafe(d, in_unsafe))
         }),
         Stmt::Expr(expr, _) => expr_has_non_volatile_ptr_access_in_unsafe(expr, in_unsafe),
         Stmt::Macro(m) => macro_has_non_volatile_ptr_access_in_unsafe(&m.mac.tokens, in_unsafe),
@@ -250,18 +250,10 @@ fn expr_const_bool(expr: &Expr) -> Option<bool> {
                     None
                 }
             }
-            BinOp::Lt(_) => {
-                Some(expr_const_int(&eb.left)? < expr_const_int(&eb.right)?)
-            }
-            BinOp::Le(_) => {
-                Some(expr_const_int(&eb.left)? <= expr_const_int(&eb.right)?)
-            }
-            BinOp::Gt(_) => {
-                Some(expr_const_int(&eb.left)? > expr_const_int(&eb.right)?)
-            }
-            BinOp::Ge(_) => {
-                Some(expr_const_int(&eb.left)? >= expr_const_int(&eb.right)?)
-            }
+            BinOp::Lt(_) => Some(expr_const_int(&eb.left)? < expr_const_int(&eb.right)?),
+            BinOp::Le(_) => Some(expr_const_int(&eb.left)? <= expr_const_int(&eb.right)?),
+            BinOp::Gt(_) => Some(expr_const_int(&eb.left)? > expr_const_int(&eb.right)?),
+            BinOp::Ge(_) => Some(expr_const_int(&eb.left)? >= expr_const_int(&eb.right)?),
             _ => None,
         },
         _ => None,
