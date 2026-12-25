@@ -846,8 +846,9 @@ def verify_cross_level_topic_ownership(
     """Enforce single-owner topic boundaries and forbid late-level basic syntax re-teaching.
 
     Checks Levels 5–12 against `BASIC_SYNTAX_RETEACH_RULES` (e.g. `Turbofish` / `::<T>`) and
-    `CROSS_LEVEL_TOPIC_OWNERS` (GraphQL, Supply Chain/SBOM/SLSA, Linux Isolation, Tokens & Auth),
-    allowing concise one-line contextual reminders, bridge links, and summary index tables.
+    `CROSS_LEVEL_TOPIC_OWNERS` (GraphQL, Supply Chain/SBOM/SLSA, Linux Isolation, Tokens & Auth,
+    Sealed Traits, and Hardware Keys / Secure Transport), allowing concise one-line contextual
+    reminders, bridge links, and summary index tables.
     """
     if lesson_files is None:
         _, resolved_lessons = collect_markdown_files(repo_root)
@@ -2446,12 +2447,7 @@ def verify_len_structure(
 
 DEFAULT_MAX_LESSON_LINES = 700
 
-LEGACY_MAX_LESSON_LINES_RATCHET: Dict[str, int] = {
-    "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md": 784,
-    "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md": 834,
-    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 888,
-    "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md": 816,
-}
+LEGACY_MAX_LESSON_LINES_RATCHET: Dict[str, int] = {}
 
 
 def verify_lesson_line_count(
@@ -4405,7 +4401,7 @@ def verify_rebuilt_non_rust_line_lengths(
     errors: List[str],
     max_chars: int = STRICT_MAX_NON_RUST_LINE_CHARS,
 ) -> None:
-    """Enforce strict `<= 110`-char line width on non-Rust fenced blocks for rebuilt levels."""
+    """Enforce strict `<= 110`-char line width on non-Rust fenced blocks across all 12 levels."""
     if max_chars <= 0:
         return
     rel = file_path.relative_to(repo_root)
@@ -4456,12 +4452,58 @@ def verify_rebuilt_level_guardrails(
             )
         else:
             first_block = rust_blocks[0]
+            lowered_tokens = {tok.lower() for tok in first_block.info_tokens}
             expectation, _ = classify_block(first_block)
-            if expectation != "positive":
+            if "ignore" in lowered_tokens:
                 errors.append(
                     f"{rel_posix}:{first_block.line_no}: working-opening lint: opening Rust block "
-                    "must be a runnable positive program, not a compile-fail or runtime-fail snippet"
+                    "must be compiled and runnable, not marked `ignore`"
                 )
+            elif expectation != "positive":
+                errors.append(
+                    f"{rel_posix}:{first_block.line_no}: working-opening lint: opening Rust block "
+                    "must be a runnable positive program, not a compile-fail, runtime-fail, or `no_run` snippet"
+                )
+            else:
+                skip_reason = should_skip_block(first_block)
+                if skip_reason is not None:
+                    first_nonempty = next(
+                        (ln.strip() for ln in first_block.body.splitlines() if ln.strip()),
+                        "",
+                    )
+                    if (
+                        skip_reason == "comment-only block"
+                        or first_nonempty.startswith(("// [أداة:", "// [ليلي:", "// [no_std:"))
+                    ):
+                        errors.append(
+                            f"{rel_posix}:{first_block.line_no}: working-opening lint: opening Rust "
+                            f"block is skipped ({skip_reason}) instead of a compiled working program"
+                        )
+                    else:
+                        from verifier.cargo_checks import (
+                            LEVEL10_HOST_EXTERNAL_CRATES,
+                            classify_external_rust_block,
+                        )
+
+                        ext_crate_type = classify_external_rust_block(
+                            first_block,
+                            available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES),
+                        )
+                        if ext_crate_type is None:
+                            sym_idx = symbol_index_via_audit(first_block.body)
+                            has_top_main = sym_idx.parse_ok and any(
+                                fn.name == "main" and not fn.in_fn_body
+                                for fn in sym_idx.functions
+                            )
+                            if not (
+                                first_nonempty.startswith("// [خارجي:")
+                                and has_top_main
+                            ):
+                                errors.append(
+                                    f"{rel_posix}:{first_block.line_no}: working-opening lint: "
+                                    f"opening Rust block is silently uncompiled/skipped ({skip_reason}); "
+                                    "use a compiled std or workspace-backed opening program"
+                                )
 
     if level_dir in REBUILT_APPENDIX_LEVELS and rel.name != "99-ext-typestate.md":
         has_appendix = any(
