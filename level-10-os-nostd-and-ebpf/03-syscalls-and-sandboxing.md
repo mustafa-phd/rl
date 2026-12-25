@@ -93,6 +93,8 @@ println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Sy
 
 ## التعمّق في `seccomp-bpf` وتفادي ثغرات تجاوز العزل
 
+يسمح **`seccomp-bpf`** للعملية بتحميل برنامج **cBPF** مصغّر يُنفَّذ داخل النواة **قبل كل استدعاء نظام**، وبمجرد تفعيله لا يمكن إزالته أو تخفيفه أبدًا ويُورَّث تلقائيًا لجميع العمليات الأبناء (`fork`/`clone`/`execve`). وعند دمجه مع **`Landlock`** و **`openat2`** تتكامل طبقتا العزل على المسار التالي:
+
 ```text
   [Ring 3 / User-space Worker]
        │  syscall (rax=nr, rdi..r9)
@@ -105,8 +107,6 @@ println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Sy
                         ├─ خارج dirfd / Symlink Escape ──> EACCES / EXDEV
                         └─ داخل المجلد المصرّح به ───────> OwnedFd آمن
 ```
-
-يسمح **`seccomp-bpf`** للعملية بتحميل برنامج **cBPF** مصغّر يُنفَّذ داخل النواة **قبل كل استدعاء نظام**. بمجرد تفعيله لا يمكن إزالته أو تخفيفه أبدًا، ويُورَّث تلقائيًا لجميع العمليات الأبناء (`fork`/`clone`/`execve`).
 
 ### خطوات التفعيل الإلزامية
 

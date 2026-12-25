@@ -22,6 +22,8 @@
 
 ## مثال عملي: نموذج مرشّح حزم `XDP` يدعم **802.1Q / QinQ VLAN** و**IPv4 / IPv6** بسياسة **Fail-Closed**
 
+يلخّص المخطط التالي إزاحات البايتات التي يتتبّعها المرشّح طبقةً بعد طبقة بين `ctx.data()` و`ctx.data_end()` قبل اتخاذ قرار التمرير أو الإسقاط:
+
 ```text
   ctx.data()                                                                        ctx.data_end()
   ▼                                                                                              ▼
@@ -262,7 +264,11 @@ fn check_l4(ip: &[u8], proto: u8, l4_off: usize, allowed_icmp: u8) -> XdpVerdict
             let ok = l4_off.checked_add(8).is_some_and(|e| e <= ip.len());
             let dst = ok.then(|| ip.get(l4_off + 2..l4_off + 4)).flatten()
                 .map(|b| u16::from_be_bytes([b[0], b[1]]));
-            if dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p)) { XdpVerdict::Pass } else { XdpVerdict::Drop }
+            if dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p)) {
+                XdpVerdict::Pass
+            } else {
+                XdpVerdict::Drop
+            }
         }
         6 if l4_off.checked_add(20).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
         p if p == allowed_icmp && l4_off.checked_add(4).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
@@ -736,7 +742,11 @@ fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::erro
 // محاكاة سعة مخزن حلقي (Ring Buffer) مشترك بين النواة وفضاء المستخدم:
 // عند الامتلاء يُسقَط الحدث بأمان مع عدّاد أحداث مفقودة دون تعطيل النواة أبدًا!
 fn try_push_event(buf: &mut Vec<u32>, cap: usize, pid: u32, dropped: &mut u32) {
-    if buf.len() < cap { buf.push(pid); } else { *dropped += 1; }
+    if buf.len() < cap {
+        buf.push(pid);
+    } else {
+        *dropped += 1;
+    }
 }
 
 let (mut buf, mut dropped) = (Vec::new(), 0);

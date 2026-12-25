@@ -151,7 +151,11 @@ struct IoUringSim { sq: Vec<(u32, u32)>, cq: Vec<CqEntry> }
 impl IoUringSim {
     fn submit_batch(&mut self) -> usize { // استدعاء نظام واحد (io_uring_enter) للدفعة كاملة!
         let n = self.sq.len();
-        self.cq.extend(self.sq.drain(..).map(|(op_id, len)| CqEntry { op_id, result: len as i32 }));
+        self.cq.extend(
+            self.sq
+                .drain(..)
+                .map(|(op_id, len)| CqEntry { op_id, result: len as i32 }),
+        );
         n
     }
 }
@@ -163,8 +167,12 @@ struct ContainerQuota {
 }
 impl ContainerQuota {
     fn reserve_budget(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
-        let next_mem = self.mem_used_kb.checked_add(kb).filter(|&t| t <= self.mem_limit_kb).ok_or("ENOMEM (memory.max)")?;
-        let next_tasks = self.tasks_used.checked_add(tasks).filter(|&t| t <= self.task_limit).ok_or("EAGAIN (pids.max)")?;
+        let next_mem = self.mem_used_kb.checked_add(kb)
+            .filter(|&t| t <= self.mem_limit_kb)
+            .ok_or("ENOMEM (memory.max)")?;
+        let next_tasks = self.tasks_used.checked_add(tasks)
+            .filter(|&t| t <= self.task_limit)
+            .ok_or("EAGAIN (pids.max)")?;
         self.mem_used_kb = next_mem;
         self.tasks_used = next_tasks;
         Ok(())

@@ -149,7 +149,6 @@ mod release_gate {
     impl sealed::Sealed for SignedBundle {}
     impl BundleState for DraftBundle {}
     impl BundleState for SignedBundle {}
-
     pub struct BuildPolicy {
         pub bundle_name: &'static str,
         pub expected_digest: &'static str,
@@ -161,7 +160,9 @@ mod release_gate {
         _s: PhantomData<fn() -> S>,
     }
     impl ReleaseBundle<DraftBundle> {
-        pub fn new(name: &'static str, digest: &'static str) -> Self { Self { name, digest, _s: PhantomData } }
+        pub fn new(name: &'static str, digest: &'static str) -> Self {
+            Self { name, digest, _s: PhantomData }
+        }
         pub fn attest(self, policy: &BuildPolicy, issuer: &str) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
             if self.name == policy.bundle_name
                 && self.digest == policy.expected_digest
@@ -215,6 +216,8 @@ println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 ```
 
 ### خطّ سلسلة التوريد (`cargo-auditable`, `cosign`) وتتبّع `OpenTelemetry` (`tracing`)
+
+في خط الإنتاج الفعلي، نضمّن بيانات التبعيات داخل الثنائي بـ `cargo-auditable` ثم نتحقق من إثبات مصدر `SLSA` الموقّع عبر `cosign` قبل النشر:
 
 ```bash
 cargo auditable build --release --locked && cargo audit bin target/release/edge-gw
