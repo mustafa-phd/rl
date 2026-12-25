@@ -146,11 +146,7 @@ fn test_detect_dangling_cname() {
 
 #[test]
 fn test_canonicalize_cache_key() {
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &["lang", "page"],
-        sensitive_prefixes: &["/account", "/api/private"],
-        proxy_trust: ProxyTrust::UntrustedEdge,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(&["lang", "page"], &["/account", "/api/private"]);
 
     let ok_req = CacheKeyRequest {
         method: "GET",
@@ -233,10 +229,7 @@ fn test_canonicalize_cache_key() {
     }
 
     // Trusted reverse proxy: proxy headers are allowed without entering the canonical cache key
-    let trusted_policy = CacheKeyPolicy {
-        proxy_trust: ProxyTrust::TrustedReverseProxy,
-        ..policy
-    };
+    let trusted_policy = policy.with_proxy_trust(ProxyTrust::TrustedReverseProxy);
     let proxied_req = CacheKeyRequest {
         headers: &[
             ("X-Forwarded-Host", "evil.com"),

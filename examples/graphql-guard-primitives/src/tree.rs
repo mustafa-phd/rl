@@ -96,23 +96,23 @@ pub fn validate_selection_tree(
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::Enter { node, depth } => {
-                    if policy.introspection == IntrospectionPolicy::Disabled
+                    if policy.introspection() == IntrospectionPolicy::Disabled
                         && is_blocked_introspection_field(&node.field)
                     {
                         return Err(GraphQlGuardError::IntrospectionDisabled);
                     }
-                    if depth > policy.max_depth {
+                    if depth > policy.max_depth() {
                         return Err(GraphQlGuardError::DepthExceeded {
                             depth,
-                            max: policy.max_depth,
+                            max: policy.max_depth(),
                         });
                     }
                     if node.alias.is_some() {
                         total_aliases = total_aliases.saturating_add(1);
-                        if total_aliases > policy.max_aliases {
+                        if total_aliases > policy.max_aliases() {
                             return Err(GraphQlGuardError::AliasLimitExceeded {
                                 aliases: total_aliases,
-                                max: policy.max_aliases,
+                                max: policy.max_aliases(),
                             });
                         }
                     }
@@ -120,10 +120,10 @@ pub fn validate_selection_tree(
                     let multiplier = node.list_multiplier.max(1);
                     if node.children.is_empty() {
                         let subtree_cost = node.cost.saturating_mul(multiplier);
-                        if subtree_cost > policy.max_cost {
+                        if subtree_cost > policy.max_cost() {
                             return Err(GraphQlGuardError::CostExceeded {
                                 cost: subtree_cost,
-                                max: policy.max_cost,
+                                max: policy.max_cost(),
                             });
                         }
                         costs.push(subtree_cost);
@@ -154,10 +154,10 @@ pub fn validate_selection_tree(
                     }
                     let subtree_cost =
                         cost.saturating_add(children_cost.saturating_mul(multiplier));
-                    if subtree_cost > policy.max_cost {
+                    if subtree_cost > policy.max_cost() {
                         return Err(GraphQlGuardError::CostExceeded {
                             cost: subtree_cost,
-                            max: policy.max_cost,
+                            max: policy.max_cost(),
                         });
                     }
                     costs.push(subtree_cost);
@@ -167,10 +167,10 @@ pub fn validate_selection_tree(
 
         let root_cost = costs.pop().unwrap_or(0);
         total_cost = total_cost.saturating_add(root_cost);
-        if total_cost > policy.max_cost {
+        if total_cost > policy.max_cost() {
             return Err(GraphQlGuardError::CostExceeded {
                 cost: total_cost,
-                max: policy.max_cost,
+                max: policy.max_cost(),
             });
         }
     }
@@ -184,13 +184,13 @@ mod tests {
 
     #[test]
     fn guard_rejects_introspection_depth_aliases_and_high_complexity() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 3,
-            max_aliases: 2,
-            max_cost: 50,
-            introspection: IntrospectionPolicy::Disabled,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(3)
+            .unwrap()
+            .try_with_max_aliases(2)
+            .unwrap()
+            .try_with_max_cost(50)
+            .unwrap();
 
         // 1) رفض Introspection في الإنتاج
         let intro = [SelectionNode::field("__schema", 1)];
@@ -240,13 +240,13 @@ mod tests {
 
     #[test]
     fn typename_is_allowed_while_introspection_meta_fields_are_blocked() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 4,
-            max_aliases: 5,
-            max_cost: 50,
-            introspection: IntrospectionPolicy::Disabled,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(4)
+            .unwrap()
+            .try_with_max_aliases(5)
+            .unwrap()
+            .try_with_max_cost(50)
+            .unwrap();
 
         let typename_query = [
             SelectionNode::field("__typename", 1),
@@ -269,13 +269,13 @@ mod tests {
 
     #[test]
     fn leaf_scalar_list_multiplier_is_charged_and_can_reject() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 4,
-            max_aliases: 5,
-            max_cost: 50,
-            introspection: IntrospectionPolicy::Disabled,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(4)
+            .unwrap()
+            .try_with_max_aliases(5)
+            .unwrap()
+            .try_with_max_cost(50)
+            .unwrap();
 
         let ok_scalar_list = [SelectionNode::field("tags", 2).with_list_multiplier(10)];
         assert_eq!(validate_selection_tree(&ok_scalar_list, &policy), Ok(20));
@@ -299,13 +299,13 @@ mod tests {
 
     #[test]
     fn alias_limit_allows_queries_within_budget_and_rejects_nested_excess() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 5,
-            max_aliases: 3,
-            max_cost: 100,
-            introspection: IntrospectionPolicy::Disabled,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(5)
+            .unwrap()
+            .try_with_max_aliases(3)
+            .unwrap()
+            .try_with_max_cost(100)
+            .unwrap();
 
         let within_limit = [
             SelectionNode::field("order", 2)
@@ -347,13 +347,12 @@ mod tests {
                 }
 
                 // 1) سقف أقل بواحد (19,999) يجبر الاجتياز الكامل حتى العمق 20,000 ثم الرفض بـ DepthExceeded
-                let reject_policy = GraphQlGuardPolicy {
-                    max_depth: DEPTH - 1,
-                    max_aliases: 10,
-                    max_cost: 100_000,
-                    introspection: IntrospectionPolicy::Disabled,
-                    ..GraphQlGuardPolicy::default()
-                };
+                let reject_policy = GraphQlGuardPolicy::for_deep_stack_stress_test(
+                    GraphQlGuardPolicy::MAX_ALLOWED_QUERY_BYTES,
+                    GraphQlGuardPolicy::MAX_ALLOWED_TOKENS,
+                    DEPTH - 1,
+                    100_000,
+                );
                 assert_eq!(
                     validate_selection_tree(std::slice::from_ref(&node), &reject_policy),
                     Err(GraphQlGuardError::DepthExceeded {
@@ -363,13 +362,12 @@ mod tests {
                 );
 
                 // 2) سقف مساوٍ للعمق يتحقّق من صحة تجميع التكلفة اللاحق (post-order) على 20,000 مستوى
-                let accept_policy = GraphQlGuardPolicy {
-                    max_depth: DEPTH,
-                    max_aliases: 10,
-                    max_cost: 100_000,
-                    introspection: IntrospectionPolicy::Disabled,
-                    ..GraphQlGuardPolicy::default()
-                };
+                let accept_policy = GraphQlGuardPolicy::for_deep_stack_stress_test(
+                    GraphQlGuardPolicy::MAX_ALLOWED_QUERY_BYTES,
+                    GraphQlGuardPolicy::MAX_ALLOWED_TOKENS,
+                    DEPTH,
+                    100_000,
+                );
                 assert_eq!(
                     validate_selection_tree(std::slice::from_ref(&node), &accept_policy),
                     Ok(DEPTH)

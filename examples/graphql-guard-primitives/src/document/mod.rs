@@ -39,10 +39,10 @@ pub fn validate_graphql_batch(
     batch_len: usize,
     policy: &GraphQlGuardPolicy,
 ) -> Result<(), GraphQlGuardError> {
-    if batch_len == 0 || batch_len > policy.max_batch_size {
+    if batch_len == 0 || batch_len > policy.max_batch_size() {
         return Err(GraphQlGuardError::BatchLimitExceeded {
             batch_size: batch_len,
-            max: policy.max_batch_size,
+            max: policy.max_batch_size(),
         });
     }
     Ok(())
@@ -123,15 +123,15 @@ mod tests {
 
     #[test]
     fn document_introspection_blocking_matches_tree_policy() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 4,
-            max_aliases: 4,
-            max_cost: 20,
-            max_batch_size: 5,
-            introspection: IntrospectionPolicy::Disabled,
-            field_suggestions: FieldSuggestionPolicy::Redact,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(4)
+            .unwrap()
+            .try_with_max_aliases(4)
+            .unwrap()
+            .try_with_max_cost(20)
+            .unwrap()
+            .try_with_max_batch_size(5)
+            .unwrap();
 
         let ok = "query { viewer { __typename id } }";
         let report = validate_graphql_document(ok, &policy).unwrap();
@@ -157,10 +157,7 @@ mod tests {
 
         let budget_ok = check_graphql_budget(ok, &policy).unwrap();
         assert_eq!(budget_ok.max_depth_seen, 2);
-        let allow_policy = GraphQlGuardPolicy {
-            introspection: IntrospectionPolicy::Enabled,
-            ..policy
-        };
+        let allow_policy = policy.with_dev_introspection(IntrospectionPolicy::Enabled);
         assert!(
             check_graphql_budget("query { __schema { types { name } } }", &allow_policy).is_ok()
         );
@@ -188,10 +185,9 @@ mod tests {
     #[test]
     fn pre_budget_caps_reject_oversized_bytes_tokens_parens_operations_and_fragments() {
         // 1) max_query_bytes
-        let byte_policy = GraphQlGuardPolicy {
-            max_query_bytes: 24,
-            ..GraphQlGuardPolicy::default()
-        };
+        let byte_policy = GraphQlGuardPolicy::production()
+            .try_with_max_query_bytes(24)
+            .unwrap();
         let oversized_bytes = "query { viewer { id name email } }";
         assert_eq!(
             validate_graphql_document(oversized_bytes, &byte_policy),
@@ -209,10 +205,9 @@ mod tests {
         );
 
         // 2) max_tokens
-        let token_policy = GraphQlGuardPolicy {
-            max_tokens: 6,
-            ..GraphQlGuardPolicy::default()
-        };
+        let token_policy = GraphQlGuardPolicy::production()
+            .try_with_max_tokens(6)
+            .unwrap();
         let flat_many_fields = "query { a b c d e f }";
         assert_eq!(
             validate_graphql_document(flat_many_fields, &token_policy),
@@ -224,10 +219,9 @@ mod tests {
         );
 
         // 3) max_paren_depth
-        let paren_policy = GraphQlGuardPolicy {
-            max_paren_depth: 3,
-            ..GraphQlGuardPolicy::default()
-        };
+        let paren_policy = GraphQlGuardPolicy::production()
+            .try_with_max_paren_depth(3)
+            .unwrap();
         let deep_parens = "query { a((((1)))) }";
         assert_eq!(
             validate_graphql_document(deep_parens, &paren_policy),
@@ -239,10 +233,9 @@ mod tests {
         );
 
         // 4) max_operations
-        let op_policy = GraphQlGuardPolicy {
-            max_operations: 2,
-            ..GraphQlGuardPolicy::default()
-        };
+        let op_policy = GraphQlGuardPolicy::production()
+            .try_with_max_operations(2)
+            .unwrap();
         let too_many_ops = "query A { id } query B { id } query C { id }";
         assert_eq!(
             validate_graphql_document(too_many_ops, &op_policy),
@@ -253,10 +246,9 @@ mod tests {
         );
 
         // 5) max_fragments
-        let frag_policy = GraphQlGuardPolicy {
-            max_fragments: 2,
-            ..GraphQlGuardPolicy::default()
-        };
+        let frag_policy = GraphQlGuardPolicy::production()
+            .try_with_max_fragments(2)
+            .unwrap();
         let too_many_frags = "\
             query { ...F1 } \
             fragment F1 on Query { id } \
@@ -271,10 +263,9 @@ mod tests {
         );
 
         // 6) Early running max_cost abort during parsing on flat query
-        let cost_policy = GraphQlGuardPolicy {
-            max_cost: 5,
-            ..GraphQlGuardPolicy::default()
-        };
+        let cost_policy = GraphQlGuardPolicy::production()
+            .try_with_max_cost(5)
+            .unwrap();
         let flat_costly = "query { f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 }";
         assert_eq!(
             validate_graphql_document(flat_costly, &cost_policy),
@@ -284,11 +275,11 @@ mod tests {
 
     #[test]
     fn borrowed_str_variable_maps_and_custom_hasher_work_without_owned_strings() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 6,
-            max_cost: 200,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(6)
+            .unwrap()
+            .try_with_max_cost(200)
+            .unwrap();
         let query = "\
             query List($u: Int = 3, $p: Int = 2) { \
                 users(first: $u) { posts(limit: $p) { id title } } \
@@ -331,16 +322,21 @@ mod tests {
         doc.push_str("fragment Static39 on Query { leaf } ");
         doc.push_str("fragment VarLeaf on Query { items(first: $n) { id } }");
 
-        let policy = GraphQlGuardPolicy {
-            max_query_bytes: 64 * 1024,
-            max_tokens: 8_192,
-            max_operations: 64,
-            max_fragments: 128,
-            max_depth: 10,
-            max_cost: 10_000,
-            max_fragment_expansions: 10_000,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_query_bytes(64 * 1024)
+            .unwrap()
+            .try_with_max_tokens(8_192)
+            .unwrap()
+            .try_with_max_operations(64)
+            .unwrap()
+            .try_with_max_fragments(128)
+            .unwrap()
+            .try_with_max_depth(10)
+            .unwrap()
+            .try_with_max_cost(10_000)
+            .unwrap()
+            .try_with_max_fragment_expansions(10_000)
+            .unwrap();
         let empty_vars: HashMap<&str, usize> = HashMap::new();
         let report = validate_graphql_document_with_variables(&doc, &empty_vars, &policy).unwrap();
 
@@ -367,25 +363,20 @@ mod tests {
                 }
 
                 // 1) سقف إنتاجي ضيّق للعمق يرفض فورًا بـ DepthExceeded
-                let strict_policy = GraphQlGuardPolicy {
-                    max_query_bytes: usize::MAX,
-                    max_tokens: usize::MAX,
-                    max_depth: 6,
-                    ..GraphQlGuardPolicy::default()
-                };
+                let strict_policy =
+                    GraphQlGuardPolicy::for_deep_stack_stress_test(usize::MAX, usize::MAX, 6, 250);
                 assert_eq!(
                     validate_graphql_document(&query, &strict_policy),
                     Err(GraphQlGuardError::DepthExceeded { depth: 7, max: 6 })
                 );
 
                 // 2) سقف 19,999 يجبر المحلّل على عبور 19,999 مستوى ثم الرفض بـ DepthExceeded
-                let reject_deep_policy = GraphQlGuardPolicy {
-                    max_query_bytes: usize::MAX,
-                    max_tokens: usize::MAX,
-                    max_depth: DEPTH - 1,
-                    max_cost: 100_000,
-                    ..GraphQlGuardPolicy::default()
-                };
+                let reject_deep_policy = GraphQlGuardPolicy::for_deep_stack_stress_test(
+                    usize::MAX,
+                    usize::MAX,
+                    DEPTH - 1,
+                    100_000,
+                );
                 assert_eq!(
                     validate_graphql_document(&query, &reject_deep_policy),
                     Err(GraphQlGuardError::DepthExceeded {
@@ -396,13 +387,12 @@ mod tests {
 
                 // 3) سقف مساوٍ للعمق (20,000) يثبت أن parse_selection_set التكراري على HybridStack
                 //    يجتاز 20,000 مستوى كاملًا على مكدس 512 KiB بلا Stack Overflow
-                let accept_deep_policy = GraphQlGuardPolicy {
-                    max_query_bytes: usize::MAX,
-                    max_tokens: usize::MAX,
-                    max_depth: DEPTH,
-                    max_cost: 100_000,
-                    ..GraphQlGuardPolicy::default()
-                };
+                let accept_deep_policy = GraphQlGuardPolicy::for_deep_stack_stress_test(
+                    usize::MAX,
+                    usize::MAX,
+                    DEPTH,
+                    100_000,
+                );
                 let report = validate_graphql_document(&query, &accept_deep_policy).unwrap();
                 assert_eq!(report.max_depth_seen, DEPTH);
                 assert_eq!(report.estimated_cost, DEPTH + 1);
@@ -426,12 +416,13 @@ mod tests {
 
     #[test]
     fn nested_variable_multipliers_and_multi_operation_defaults_evaluate_accurately() {
-        let policy = GraphQlGuardPolicy {
-            max_depth: 8,
-            max_aliases: 16,
-            max_cost: 500,
-            ..GraphQlGuardPolicy::default()
-        };
+        let policy = GraphQlGuardPolicy::production()
+            .try_with_max_depth(8)
+            .unwrap()
+            .try_with_max_aliases(16)
+            .unwrap()
+            .try_with_max_cost(500)
+            .unwrap();
 
         let nested = "\
             query Nested($a: Int = 2, $b: Int = 3, $c: Int = 4) { \

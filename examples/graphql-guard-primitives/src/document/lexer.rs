@@ -80,7 +80,7 @@ impl<'a, 'p> LexerState<'a, 'p> {
     fn emit(&mut self, token: Option<GqlToken<'a>>) -> Result<(), GraphQlGuardError> {
         record_token(
             &mut self.token_count,
-            self.policy.max_tokens,
+            self.policy.max_tokens(),
             self.collect_tokens,
             &mut self.tokens,
             token,
@@ -132,10 +132,10 @@ impl<'a, 'p> LexerState<'a, 'p> {
     #[inline]
     fn scan_lparen(&mut self) -> Result<(), GraphQlGuardError> {
         self.paren_depth = self.paren_depth.saturating_add(1);
-        if self.paren_depth > self.policy.max_paren_depth {
+        if self.paren_depth > self.policy.max_paren_depth() {
             return Err(GraphQlGuardError::ParenDepthExceeded {
                 depth: self.paren_depth,
-                max: self.policy.max_paren_depth,
+                max: self.policy.max_paren_depth(),
             });
         }
         self.emit(Some(GqlToken::LParen))?;
@@ -158,10 +158,10 @@ impl<'a, 'p> LexerState<'a, 'p> {
     fn scan_lbrace(&mut self) -> Result<(), GraphQlGuardError> {
         if self.paren_depth > 0 {
             self.input_obj_depth = self.input_obj_depth.saturating_add(1);
-            if self.input_obj_depth > self.policy.max_depth {
+            if self.input_obj_depth > self.policy.max_depth() {
                 return Err(GraphQlGuardError::DepthExceeded {
                     depth: self.input_obj_depth,
-                    max: self.policy.max_depth,
+                    max: self.policy.max_depth(),
                 });
             }
         } else {
@@ -169,10 +169,10 @@ impl<'a, 'p> LexerState<'a, 'p> {
             if self.depth > self.max_depth_seen {
                 self.max_depth_seen = self.depth;
             }
-            if self.depth > self.policy.max_depth {
+            if self.depth > self.policy.max_depth() {
                 return Err(GraphQlGuardError::DepthExceeded {
                     depth: self.depth,
-                    max: self.policy.max_depth,
+                    max: self.policy.max_depth(),
                 });
             }
         }
@@ -203,10 +203,10 @@ impl<'a, 'p> LexerState<'a, 'p> {
     fn scan_colon(&mut self) -> Result<(), GraphQlGuardError> {
         if self.depth > 0 && self.paren_depth == 0 {
             self.aliases_seen = self.aliases_seen.saturating_add(1);
-            if self.aliases_seen > self.policy.max_aliases {
+            if self.aliases_seen > self.policy.max_aliases() {
                 return Err(GraphQlGuardError::AliasLimitExceeded {
                     aliases: self.aliases_seen,
-                    max: self.policy.max_aliases,
+                    max: self.policy.max_aliases(),
                 });
             }
         }
@@ -225,7 +225,7 @@ impl<'a, 'p> LexerState<'a, 'p> {
         }
         let ident = std::str::from_utf8(&self.bytes[start..self.idx])
             .map_err(|_| GraphQlGuardError::Malformed)?;
-        if self.policy.introspection == IntrospectionPolicy::Disabled
+        if self.policy.introspection() == IntrospectionPolicy::Disabled
             && is_blocked_introspection_field(ident)
         {
             return Err(GraphQlGuardError::IntrospectionDisabled);
@@ -260,10 +260,10 @@ pub(super) fn scan_and_tokenize<'a>(
     policy: &GraphQlGuardPolicy,
     collect_tokens: bool,
 ) -> Result<(GraphQlStats, CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>), GraphQlGuardError> {
-    if query.len() > policy.max_query_bytes {
+    if query.len() > policy.max_query_bytes() {
         return Err(GraphQlGuardError::QueryTooLarge {
             bytes: query.len(),
-            max: policy.max_query_bytes,
+            max: policy.max_query_bytes(),
         });
     }
 

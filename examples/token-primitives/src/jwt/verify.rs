@@ -3,10 +3,10 @@
 #[cfg(any(test, feature = "test-forged-headers"))]
 use super::JwtHeader;
 use super::{
-    AlgorithmPolicy, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtClaims, JwtError, JwtHeaderPolicy,
-    JwtValidationPolicy, KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
+    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
     decode_and_validate_jwt_claims, decode_jwt_header_into, normalize_jwt_typ,
     validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
 };
@@ -280,8 +280,8 @@ pub fn verify_jwt_hs256(
     key: &Hs256Key,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
-    validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
-    validate_jwt_leeway(policy.iat_leeway_secs)?;
+    validate_jwt_leeway(policy.exp_nbf_leeway_secs())?;
+    validate_jwt_leeway(policy.iat_leeway_secs())?;
 
     if token.len() > DEFAULT_MAX_JWT_HS256_TOKEN_BYTES {
         return Err(JwtError::TokenTooLarge {
@@ -328,19 +328,10 @@ pub fn verify_jwt_hs256(
         .map_err(|_| JwtError::InvalidBase64Url)?;
     let header = decode_jwt_header_into(parts.header_b64, header_buf)?;
 
-    let header_policy = JwtHeaderPolicy {
-        algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
-        expected_typ: policy.expected_typ,
-        allowed_jku_hosts: policy.allowed_jku_hosts,
-        kid_validation: if policy.pinned_kid.is_some() {
-            KidValidationMode::SkipWhenPinned
-        } else {
-            KidValidationMode::EnforceSafeChars
-        },
-    };
+    let header_policy = JwtHeaderPolicy::for_validation_policy(&["HS256"], policy);
     validate_jwt_header_ref(&header, &header_policy)?;
 
-    if let Some(pinned_kid) = policy.pinned_kid {
+    if let Some(pinned_kid) = policy.pinned_kid() {
         let actual_kid = header.kid().ok_or(JwtError::MissingKeyId)?;
         if actual_kid != pinned_kid {
             return Err(JwtError::UnpinnedKeyId {

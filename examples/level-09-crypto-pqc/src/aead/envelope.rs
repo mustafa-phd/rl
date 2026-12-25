@@ -19,6 +19,9 @@ use super::primitives::{
 /// السقف الأقصى الافتراضي لطول `wrapped_dek` المقبول قبل استدعاء `KMS::unwrap_dek` (1024 بايت).
 pub const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
 
+/// السقف الأقصى الافتراضي لطول `record_id` المقبول قبل استدعاء `KMS` أو بناء `AAD` (1024 بايت).
+pub const DEFAULT_MAX_RECORD_ID_LEN: usize = 1024;
+
 /// أخطاء مهيكلة لمزوّد تغليف المفاتيح (`HSM`/`TPM`/`KMS`) قابلة للمطابقة البرمجية.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -69,6 +72,11 @@ pub enum EnvelopeError {
     WrappedDekTooLarge {
         wrapped_dek_len: usize,
         max_wrapped_dek_len: usize,
+    },
+    #[error("record_id length ({record_id_len}) exceeds maximum allowed ({max_record_id_len})")]
+    RecordIdTooLarge {
+        record_id_len: usize,
+        max_record_id_len: usize,
     },
     #[error("envelope AAD total length overflows usize")]
     AadLengthOverflow,
@@ -259,6 +267,12 @@ pub fn seal_record(
     record_id: &[u8],
     plaintext: &[u8],
 ) -> Result<SealedEnvelope, EnvelopeError> {
+    if record_id.len() > DEFAULT_MAX_RECORD_ID_LEN {
+        return Err(EnvelopeError::RecordIdTooLarge {
+            record_id_len: record_id.len(),
+            max_record_id_len: DEFAULT_MAX_RECORD_ID_LEN,
+        });
+    }
     let dek = SecretKey::try_from_writer(|out| {
         getrandom::fill(out).map_err(|_| EnvelopeError::RngFailed)
     })?;
@@ -335,6 +349,12 @@ pub fn open_record(
     env: &SealedEnvelope,
     max_plaintext: usize,
 ) -> Result<SecretBuffer, EnvelopeError> {
+    if record_id.len() > DEFAULT_MAX_RECORD_ID_LEN {
+        return Err(EnvelopeError::RecordIdTooLarge {
+            record_id_len: record_id.len(),
+            max_record_id_len: DEFAULT_MAX_RECORD_ID_LEN,
+        });
+    }
     if kek.slot_id != env.slot_id {
         return Err(EnvelopeError::SlotIdMismatch {
             kek_slot: kek.slot_id,

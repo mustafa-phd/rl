@@ -3,7 +3,7 @@
 use super::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
     InlineLabel, JwtError, MAX_DECODED_JWT_CLAIMS_BYTES, deserialize_non_null_string,
-    deserialize_non_null_u64,
+    deserialize_non_null_u64, normalize_jwt_typ, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use authority_primitives::{HttpsUrl, ValidatedAuthority};
@@ -107,22 +107,40 @@ pub struct JwtClaims {
     pub nbf: Option<u64>,
 }
 
-/// سياسة التحقق الموحّدة المستعارة لرموز `JWT` دون أي تخصيصات كومة في المسار الساخن.
+/// سياسة التحقق الموحّدة المستعارة لرموز `JWT` دون أي تخصيصات كومة في المسار الساخن
+/// (بحقول خاصة لمنع تجاوز حدود هامش الساعة وعمر الرمز عبر التهيئة المباشرة).
+///
+/// محاولة بناء حقول `JwtValidationPolicy` مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use token_primitives::JwtValidationPolicy;
+///
+/// let _forged = JwtValidationPolicy {
+///     expected_iss: "https://auth.example.test",
+///     expected_aud: "api.example.test",
+///     expected_typ: None,
+///     pinned_kid: None,
+///     allowed_jku_hosts: &[],
+///     now_unix: 1_700_000_000,
+///     exp_nbf_leeway_secs: u64::MAX,
+///     iat_leeway_secs: u64::MAX,
+///     max_token_age_secs: None,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JwtValidationPolicy<'a> {
-    pub expected_iss: &'a str,
-    pub expected_aud: &'a str,
+    expected_iss: &'a str,
+    expected_aud: &'a str,
     /// نوع الرمز المتوقّع في `header.typ` (مثل `Some("JWT")` أو `Some("at+jwt")`).
-    pub expected_typ: Option<&'a str>,
+    expected_typ: Option<&'a str>,
     /// معرّف المفتاح المثبّت (`kid`) إن كانت السياسة تفرض تثبيت `kid` معيّن.
-    pub pinned_kid: Option<&'a str>,
+    pinned_kid: Option<&'a str>,
     /// قائمة السلطات المحقَّقة مسبقًا (`https://`) المسموح بها في `jku`/`x5u` (فارغة افتراضيًا).
-    pub allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
-    pub now_unix: u64,
-    pub exp_nbf_leeway_secs: u64,
-    pub iat_leeway_secs: u64,
+    allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
+    now_unix: u64,
+    exp_nbf_leeway_secs: u64,
+    iat_leeway_secs: u64,
     /// السقف الأقصى لعمر الرمز بالثواني (`None` لتعطيل السقف صراحةً).
-    pub max_token_age_secs: Option<u64>,
+    max_token_age_secs: Option<u64>,
 }
 
 impl<'a> JwtValidationPolicy<'a> {
@@ -148,10 +166,66 @@ impl<'a> JwtValidationPolicy<'a> {
         }
     }
 
+    /// مُنشئ مُتحقَّق منه وقت البناء يفرض حدود `iss`/`aud` غير الفارغة، وسلامة `typ` إن وُجد،
+    /// وسقف هامش الساعة (`<= DEFAULT_JWT_MAX_LEEWAY_SECS`)، وسقف عمر الرمز (`<= DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
+    pub fn try_strict(
+        expected_iss: &'a str,
+        expected_aud: &'a str,
+        expected_typ: Option<&'a str>,
+        now_unix: u64,
+        leeway_secs: u64,
+        max_token_age_secs: Option<u64>,
+    ) -> Result<Self, JwtError> {
+        if expected_iss.is_empty() {
+            return Err(JwtError::InvalidIssuer {
+                expected: InlineLabel::from_str_trunc("non-empty issuer"),
+                actual: InlineLabel::from_str_trunc(expected_iss),
+            });
+        }
+        if expected_aud.is_empty() {
+            return Err(JwtError::InvalidAudience {
+                expected: InlineLabel::from_str_trunc("non-empty audience"),
+                actual: InlineLabel::from_str_trunc(expected_aud),
+            });
+        }
+        if let Some(typ) = expected_typ
+            && normalize_jwt_typ(typ).is_none()
+        {
+            return Err(JwtError::InvalidTokenType {
+                expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
+                actual: Some(InlineLabel::from_str_trunc(typ)),
+            });
+        }
+        validate_jwt_leeway(leeway_secs)?;
+        if let Some(max_age) = max_token_age_secs
+            && (max_age == 0 || max_age > DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
+        {
+            return Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: max_age,
+                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            });
+        }
+        Ok(Self::strict(
+            expected_iss,
+            expected_aud,
+            expected_typ,
+            now_unix,
+            leeway_secs,
+            max_token_age_secs,
+        ))
+    }
+
     /// يثبّت معرّف المفتاح المتوقّع (`kid`) على سياسة التحقق.
     pub const fn with_pinned_kid(mut self, pinned_kid: &'a str) -> Self {
         self.pinned_kid = Some(pinned_kid);
         self
+    }
+
+    /// يثبّت معرّف المفتاح المتوقّع (`kid`) بعد التحقق من أمان محارفه عبر [`validate_safe_kid`].
+    pub fn try_with_pinned_kid(mut self, pinned_kid: &'a str) -> Result<Self, JwtError> {
+        validate_safe_kid(pinned_kid)?;
+        self.pinned_kid = Some(pinned_kid);
+        Ok(self)
     }
 
     /// يضبط قائمة سلطات `jku`/`x5u` المحقَّقة مسبقًا على سياسة التحقق.
@@ -160,6 +234,30 @@ impl<'a> JwtValidationPolicy<'a> {
         allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
     ) -> Self {
         self.allowed_jku_hosts = allowed_jku_hosts;
+        self
+    }
+
+    /// يضبط نوع الرمز المتوقّع (`expected_typ`) على سياسة التحقق.
+    pub const fn with_expected_typ(mut self, expected_typ: Option<&'a str>) -> Self {
+        self.expected_typ = expected_typ;
+        self
+    }
+
+    /// يضبط المصدِر المتوقّع (`expected_iss`) على سياسة التحقق.
+    pub const fn with_expected_iss(mut self, expected_iss: &'a str) -> Self {
+        self.expected_iss = expected_iss;
+        self
+    }
+
+    /// يضبط الجمهور المتوقّع (`expected_aud`) على سياسة التحقق.
+    pub const fn with_expected_aud(mut self, expected_aud: &'a str) -> Self {
+        self.expected_aud = expected_aud;
+        self
+    }
+
+    /// يضبط الطابع الزمني الحالي (`now_unix`) على سياسة التحقق.
+    pub const fn with_now_unix(mut self, now_unix: u64) -> Self {
+        self.now_unix = now_unix;
         self
     }
 
@@ -172,6 +270,81 @@ impl<'a> JwtValidationPolicy<'a> {
         self.exp_nbf_leeway_secs = exp_nbf_leeway_secs;
         self.iat_leeway_secs = iat_leeway_secs;
         self
+    }
+
+    /// يضبط هامشي انحراف ساعة منفصلَين بعد التحقق من أن كليهما ضمن السقف القياسي (`<= 30s`).
+    pub fn try_with_separate_leeways(
+        mut self,
+        exp_nbf_leeway_secs: u64,
+        iat_leeway_secs: u64,
+    ) -> Result<Self, JwtError> {
+        validate_jwt_leeway(exp_nbf_leeway_secs)?;
+        validate_jwt_leeway(iat_leeway_secs)?;
+        self.exp_nbf_leeway_secs = exp_nbf_leeway_secs;
+        self.iat_leeway_secs = iat_leeway_secs;
+        Ok(self)
+    }
+
+    /// يضبط السقف الأقصى لعمر الرمز بعد التحقق من أنه ضمن النطاق الآمن (`1..=DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
+    pub fn try_with_max_token_age(
+        mut self,
+        max_token_age_secs: Option<u64>,
+    ) -> Result<Self, JwtError> {
+        if let Some(max_age) = max_token_age_secs
+            && (max_age == 0 || max_age > DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
+        {
+            return Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: max_age,
+                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            });
+        }
+        self.max_token_age_secs = max_token_age_secs;
+        Ok(self)
+    }
+
+    /// يعيد المصدِر المتوقّع (`expected_iss`) للقراءة فقط.
+    pub const fn expected_iss(&self) -> &'a str {
+        self.expected_iss
+    }
+
+    /// يعيد الجمهور المتوقّع (`expected_aud`) للقراءة فقط.
+    pub const fn expected_aud(&self) -> &'a str {
+        self.expected_aud
+    }
+
+    /// يعيد نوع الرمز المتوقّع (`expected_typ`) للقراءة فقط.
+    pub const fn expected_typ(&self) -> Option<&'a str> {
+        self.expected_typ
+    }
+
+    /// يعيد معرّف المفتاح المثبّت (`pinned_kid`) للقراءة فقط.
+    pub const fn pinned_kid(&self) -> Option<&'a str> {
+        self.pinned_kid
+    }
+
+    /// يعيد قائمة سلطات `jku`/`x5u` المسموح بها للقراءة فقط.
+    pub const fn allowed_jku_hosts(&self) -> &'a [ValidatedAuthority<'a, HttpsUrl>] {
+        self.allowed_jku_hosts
+    }
+
+    /// يعيد الطابع الزمني الحالي (`now_unix`) للقراءة فقط.
+    pub const fn now_unix(&self) -> u64 {
+        self.now_unix
+    }
+
+    /// يعيد هامش انحراف الساعة لـ `exp`/`nbf` بالثواني للقراءة فقط.
+    pub const fn exp_nbf_leeway_secs(&self) -> u64 {
+        self.exp_nbf_leeway_secs
+    }
+
+    /// يعيد هامش انحراف الساعة لـ `iat` بالثواني للقراءة فقط.
+    pub const fn iat_leeway_secs(&self) -> u64 {
+        self.iat_leeway_secs
+    }
+
+    /// يعيد السقف الأقصى لعمر الرمز بالثواني للقراءة فقط.
+    pub const fn max_token_age_secs(&self) -> Option<u64> {
+        self.max_token_age_secs
     }
 }
 

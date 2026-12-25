@@ -8,6 +8,9 @@ use super::encoding::{
     MAX_PERCENT_DECODE_LAYERS, contains_forbidden_control_or_backslash, strict_percent_decode_once,
 };
 
+/// السقف الافتراضي لطول هدف إعادة التوجيه بالبايتات قبل حلقات فك الترميز النسبي (2 KiB).
+pub const DEFAULT_MAX_REDIRECT_TARGET_BYTES: usize = 2 * 1024;
+
 /// أخطاء التحقق من أهداف إعادة التوجيه.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum RedirectError {
@@ -39,6 +42,7 @@ pub fn validate_safe_redirect_with_ports<'a>(
     allowed_ports: &[u16],
 ) -> Result<&'a str, RedirectError> {
     if target.is_empty()
+        || target.len() > DEFAULT_MAX_REDIRECT_TARGET_BYTES
         || target.chars().any(|c| c.is_control() || c.is_whitespace())
         || contains_forbidden_control_or_backslash(target)
     {
@@ -129,4 +133,49 @@ pub fn validate_safe_redirect_with_ports<'a>(
         return Err(RedirectError::UnsafeRedirect);
     }
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_safe_redirect_enforces_pre_decode_length_cap() {
+        let allowed = ["app.example.com"];
+
+        // Relative target at exact boundary succeeds; +1 byte fails closed.
+        let exact_rel = format!("/{}", "a".repeat(DEFAULT_MAX_REDIRECT_TARGET_BYTES - 1));
+        assert_eq!(exact_rel.len(), DEFAULT_MAX_REDIRECT_TARGET_BYTES);
+        assert_eq!(
+            validate_safe_redirect(&exact_rel, &allowed),
+            Ok(exact_rel.as_str())
+        );
+
+        let over_rel = format!("/{}", "a".repeat(DEFAULT_MAX_REDIRECT_TARGET_BYTES));
+        assert_eq!(
+            validate_safe_redirect(&over_rel, &allowed),
+            Err(RedirectError::UnsafeRedirect)
+        );
+
+        // Absolute HTTPS target at exact boundary succeeds; +1 byte fails closed.
+        let prefix = "https://app.example.com/";
+        let exact_abs = format!(
+            "{prefix}{}",
+            "b".repeat(DEFAULT_MAX_REDIRECT_TARGET_BYTES - prefix.len())
+        );
+        assert_eq!(exact_abs.len(), DEFAULT_MAX_REDIRECT_TARGET_BYTES);
+        assert_eq!(
+            validate_safe_redirect(&exact_abs, &allowed),
+            Ok(exact_abs.as_str())
+        );
+
+        let over_abs = format!(
+            "{prefix}{}",
+            "b".repeat(DEFAULT_MAX_REDIRECT_TARGET_BYTES - prefix.len() + 1)
+        );
+        assert_eq!(
+            validate_safe_redirect(&over_abs, &allowed),
+            Err(RedirectError::UnsafeRedirect)
+        );
+    }
 }

@@ -3,10 +3,9 @@
 use ed25519_dalek::{Signature as Ed25519Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::Serialize;
 use token_primitives::{
-    AlgorithmPolicy, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Hs256Key,
-    JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
-    JwtValidationPolicy, KidValidationMode, PrimitiveError, SecretString, SplitJwtParts,
-    base64url_decode_fixed, base64url_encoded_len,
+    DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Hs256Key, JwtClaims, JwtError,
+    JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
+    PrimitiveError, SecretString, SplitJwtParts, base64url_decode_fixed, base64url_encoded_len,
 };
 
 use super::AuthError;
@@ -44,18 +43,9 @@ pub(super) fn validate_jwt_header_ref(
     allowed_algorithms: &[&str],
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<(), JwtError> {
-    token_primitives::validate_jwt_leeway(policy.exp_nbf_leeway_secs)?;
-    token_primitives::validate_jwt_leeway(policy.iat_leeway_secs)?;
-    let header_policy = JwtHeaderPolicy {
-        algorithm_policy: AlgorithmPolicy::AllowList(allowed_algorithms),
-        expected_typ: policy.expected_typ,
-        allowed_jku_hosts: policy.allowed_jku_hosts,
-        kid_validation: if policy.pinned_kid.is_some() {
-            KidValidationMode::SkipWhenPinned
-        } else {
-            KidValidationMode::EnforceSafeChars
-        },
-    };
+    token_primitives::validate_jwt_leeway(policy.exp_nbf_leeway_secs())?;
+    token_primitives::validate_jwt_leeway(policy.iat_leeway_secs())?;
+    let header_policy = JwtHeaderPolicy::for_validation_policy(allowed_algorithms, policy);
     token_primitives::validate_jwt_header_ref(header, &header_policy)
 }
 
@@ -180,8 +170,8 @@ pub fn verify_jwt_hs256_with_revocation(
     let claims = verify_jwt_hs256(token, key, policy)?;
     enforce_jti_revocation(
         claims.jti.as_deref().unwrap_or(""),
-        policy.now_unix,
-        policy.exp_nbf_leeway_secs,
+        policy.now_unix(),
+        policy.exp_nbf_leeway_secs(),
         revocations,
     )?;
     Ok(claims)

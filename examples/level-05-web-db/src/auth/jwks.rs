@@ -311,7 +311,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
                 .filter(|k| !k.is_empty())
                 .ok_or(JwksError::MissingKeyId)?;
 
-            if let Some(pinned_kid) = policy.pinned_kid {
+            if let Some(pinned_kid) = policy.pinned_kid() {
                 if kid != pinned_kid {
                     return Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
                         expected: InlineLabel::from_str_trunc(pinned_kid),
@@ -413,8 +413,8 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         if let Some(store) = revocations {
             enforce_jti_revocation(
                 claims.jti.as_deref().unwrap_or(""),
-                policy.now_unix,
-                policy.exp_nbf_leeway_secs,
+                policy.now_unix(),
+                policy.exp_nbf_leeway_secs(),
                 store,
             )?;
         }

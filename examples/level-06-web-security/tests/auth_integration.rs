@@ -84,12 +84,7 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
         Err(JwtError::InvalidSignature)
     );
 
-    let header_policy = JwtHeaderPolicy {
-        algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
-        expected_typ: Some("JWT"),
-        allowed_jku_hosts: &[],
-        kid_validation: KidValidationMode::EnforceSafeChars,
-    };
+    let header_policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
 
     // alg: none attack
     let alg_none = JwtHeader {
@@ -265,12 +260,8 @@ fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
     }
 
     // validate_jwt_header rejects non-443 ports on allowlisted jku/x5u hosts
-    let header_policy = JwtHeaderPolicy {
-        algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),
-        expected_typ: Some("JWT"),
-        allowed_jku_hosts: &allowed,
-        kid_validation: KidValidationMode::EnforceSafeChars,
-    };
+    let header_policy =
+        JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT")).with_allowed_jku_hosts(&allowed);
     let bad_port_header = JwtHeader {
         alg: "HS256".into(),
         typ: Some("JWT".into()),

@@ -18,9 +18,106 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-/// أخطاء وحدة المصادقة الحديثة واسترداد الحسابات.
+/// السعة المضمَّنة على المكدس لوسم خطأ مصادقة (`60` بايتًا) دون أي تخصيص كومة
+/// مع إبقاء حجم [`ModernAuthError`] ضمن سقف `128` بايت.
+pub const INLINE_LABEL_CAP: usize = 60;
+
+/// وسم نصي قصير مضمَّن على المكدس (`Copy`, `std` فقط) يحفظ شريحة UTF-8 صالحة حتى `60` بايتًا
+/// مع قصّ آمن على حدود المحارف، ليمنع تضخيم الذاكرة (`DoS`) عبر أخطاء المصادقة غير الموثوقة.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InlineLabel {
+    buf: [u8; INLINE_LABEL_CAP],
+    len: u8,
+    truncated: bool,
+}
+
+impl InlineLabel {
+    /// ينشئ وسمًا مضمَّنًا من شريحة نصية مع قصّ آمن على حد محرف UTF-8 إذا تجاوزت `60` بايتًا.
+    pub fn from_str_trunc(input: &str) -> Self {
+        let mut buf = [0u8; INLINE_LABEL_CAP];
+        let mut end = input.len().min(INLINE_LABEL_CAP);
+        while end > 0 && !input.is_char_boundary(end) {
+            end -= 1;
+        }
+        buf[..end].copy_from_slice(&input.as_bytes()[..end]);
+        Self {
+            buf,
+            len: end as u8,
+            truncated: end < input.len(),
+        }
+    }
+
+    /// يعيد النص المخزَّن كشريحة `&str` دون تخصيص.
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+
+    /// يعيد `true` إذا تم قصّ الإدخال الأصلي لاحتوائه داخل `INLINE_LABEL_CAP`.
+    #[inline]
+    pub const fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+impl From<&str> for InlineLabel {
+    #[inline]
+    fn from(value: &str) -> Self {
+        Self::from_str_trunc(value)
+    }
+}
+
+impl From<String> for InlineLabel {
+    #[inline]
+    fn from(value: String) -> Self {
+        Self::from_str_trunc(&value)
+    }
+}
+
+impl From<&String> for InlineLabel {
+    #[inline]
+    fn from(value: &String) -> Self {
+        Self::from_str_trunc(value)
+    }
+}
+
+impl PartialEq<&str> for InlineLabel {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        !self.truncated && self.as_str() == *other
+    }
+}
+
+impl PartialEq<str> for InlineLabel {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        !self.truncated && self.as_str() == other
+    }
+}
+
+impl fmt::Display for InlineLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())?;
+        if self.truncated {
+            f.write_str("...")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for InlineLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.truncated {
+            write!(f, "{:?}...", self.as_str())
+        } else {
+            fmt::Debug::fmt(self.as_str(), f)
+        }
+    }
+}
+
+/// أخطاء وحدة المصادقة الحديثة واسترداد الحسابات (صفرية التخصيص `Copy` عبر [`InlineLabel`]).
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModernAuthError {
     /// معرّف الرمز أو المعامل فارغ أو غير صالح.
     EmptyTokenOrParameter,
@@ -84,8 +181,11 @@ pub enum ModernAuthError {
     OAuthSessionMismatch,
     /// معرّف المصدِر `iss` (`RFC 9207`) مفقود أو فارغ.
     MissingIssuer,
-    /// عدم تطابق معرّف المصدِر `iss` (`OAuth Mix-Up`).
-    IssuerMismatch { expected: String, received: String },
+    /// عدم تطابق معرّف المصدِر `iss` (`OAuth Mix-Up`) بوسم مضمَّن على المكدس دون تخصيص كومة.
+    IssuerMismatch {
+        expected: InlineLabel,
+        received: InlineLabel,
+    },
 }
 
 impl fmt::Display for ModernAuthError {

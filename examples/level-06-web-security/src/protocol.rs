@@ -37,7 +37,8 @@ pub mod webhook;
 use thiserror::Error;
 
 pub use cache::{
-    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, ProxyTrust,
+    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, DEFAULT_MAX_CACHE_PATH_BYTES,
+    DEFAULT_MAX_CACHE_QUERY_BYTES, DEFAULT_MAX_CACHE_QUERY_PAIRS, ProxyTrust,
     canonicalize_cache_key, validate_cache_response_headers,
 };
 pub use concurrency::{
@@ -50,7 +51,10 @@ pub use graphql::{
     require_field_scope, sanitize_graphql_error, validate_fragment_graph, validate_graphql_batch,
     validate_graphql_document, validate_graphql_document_with_variables, validate_selection_tree,
 };
-pub use redirect::{RedirectError, validate_safe_redirect, validate_safe_redirect_with_ports};
+pub use redirect::{
+    DEFAULT_MAX_REDIRECT_TARGET_BYTES, RedirectError, validate_safe_redirect,
+    validate_safe_redirect_with_ports,
+};
 pub use smuggling::{
     ChunkedBodyIter, ChunkedDecodeLimits, Http1Framing, SmugglingError, parse_http1_framing,
     validate_chunked_body, validate_chunked_body_with_limits, validate_h2_downgrade_headers,

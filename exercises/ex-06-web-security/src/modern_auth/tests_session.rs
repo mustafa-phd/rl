@@ -193,8 +193,8 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
     assert_eq!(
         guard.verify_callback("st-2", "sess-victim", Some("https://idp-evil.example.com")),
         Err(ModernAuthError::IssuerMismatch {
-            expected: "https://idp-a.example.com".to_string(),
-            received: "https://idp-evil.example.com".to_string(),
+            expected: InlineLabel::from("https://idp-a.example.com"),
+            received: InlineLabel::from("https://idp-evil.example.com"),
         })
     );
     assert_eq!(
@@ -213,8 +213,8 @@ fn oauth_mixup_guard_verifies_rfc9207_session_binding_and_failure_consumption() 
             Some("https://idp-a.example.com/")
         ),
         Err(ModernAuthError::IssuerMismatch {
-            expected: "https://idp-a.example.com".to_string(),
-            received: "https://idp-a.example.com/".to_string(),
+            expected: InlineLabel::from("https://idp-a.example.com"),
+            received: InlineLabel::from("https://idp-a.example.com/"),
         })
     );
 
@@ -369,7 +369,7 @@ pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {
             }
             let iss = received_iss.unwrap();
             if iss != pending.expected_issuer {
-                return Err(ModernAuthError::IssuerMismatch { expected: pending.expected_issuer, received: iss.to_string() });
+                return Err(ModernAuthError::IssuerMismatch { expected: InlineLabel::from_str_trunc(&pending.expected_issuer), received: InlineLabel::from_str_trunc(iss) });
             }
             Ok(pending.expected_issuer)
         }

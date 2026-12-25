@@ -25,13 +25,12 @@ use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
     CacheKeyRequest, CacheVisibility, ChunkedBodyIter, ChunkedDecodeLimits, FieldAuthzPolicy,
     FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy,
-    IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome, SmugglingError, SsrfError,
-    WebhookError, WebhookVerifier, canonicalize_cache_key, check_graphql_budget,
-    detect_cyclic_fragments, looks_like_legacy_numeric_ipv4, require_field_scope,
-    sanitize_graphql_error, validate_cache_response_headers, validate_chunked_body,
-    validate_chunked_body_with_limits, validate_fragment_graph, validate_graphql_document,
-    validate_graphql_document_with_variables, validate_h2_downgrade_headers,
-    validate_pinned_webhook_target, validate_safe_redirect,
+    IdempotentReservationGuard, ReservationOutcome, SmugglingError, SsrfError, WebhookError,
+    WebhookVerifier, canonicalize_cache_key, check_graphql_budget, detect_cyclic_fragments,
+    looks_like_legacy_numeric_ipv4, require_field_scope, sanitize_graphql_error,
+    validate_cache_response_headers, validate_chunked_body, validate_chunked_body_with_limits,
+    validate_fragment_graph, validate_graphql_document, validate_graphql_document_with_variables,
+    validate_h2_downgrade_headers, validate_pinned_webhook_target, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use sha2::{Digest, Sha256};
@@ -282,15 +281,15 @@ fn assert_canonicalize_cache_key_budget() {
 }
 
 fn assert_graphql_zero_per_identifier_allocs() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 8,
-        max_aliases: 32,
-        max_cost: 512,
-        max_batch_size: 10,
-        introspection: IntrospectionPolicy::Disabled,
-        field_suggestions: FieldSuggestionPolicy::Redact,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(8)
+        .unwrap()
+        .try_with_max_aliases(32)
+        .unwrap()
+        .try_with_max_cost(512)
+        .unwrap()
+        .try_with_max_batch_size(10)
+        .unwrap();
 
     let small_query = "query GetUser { user { id name } }";
     let large_query = "\
@@ -382,16 +381,17 @@ fn assert_graphql_zero_per_identifier_allocs() {
     );
 
     // DoS-resistant zero-alloc error paths on validate_graphql_document:
-    let strict_policy = GraphQlGuardPolicy {
-        max_depth: 4,
-        max_aliases: 3,
-        max_cost: 20,
-        max_batch_size: 5,
-        max_fragment_expansions: 64,
-        introspection: IntrospectionPolicy::Disabled,
-        field_suggestions: FieldSuggestionPolicy::Redact,
-        ..GraphQlGuardPolicy::default()
-    };
+    let strict_policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(4)
+        .unwrap()
+        .try_with_max_aliases(3)
+        .unwrap()
+        .try_with_max_cost(20)
+        .unwrap()
+        .try_with_max_batch_size(5)
+        .unwrap()
+        .try_with_max_fragment_expansions(64)
+        .unwrap();
 
     // 1) Deep nesting rejection -> 0 heap allocations
     let (deep_res, deep_delta) = measure_allocs(|| {
@@ -468,14 +468,17 @@ fn assert_graphql_zero_per_identifier_allocs() {
     );
 
     // 5) Pre-budget caps (bytes, tokens, parens, operations, fragments) reject with 0 heap allocations
-    let cap_policy = GraphQlGuardPolicy {
-        max_query_bytes: 64,
-        max_tokens: 10,
-        max_paren_depth: 3,
-        max_operations: 2,
-        max_fragments: 2,
-        ..GraphQlGuardPolicy::default()
-    };
+    let cap_policy = GraphQlGuardPolicy::production()
+        .try_with_max_query_bytes(64)
+        .unwrap()
+        .try_with_max_tokens(10)
+        .unwrap()
+        .try_with_max_paren_depth(3)
+        .unwrap()
+        .try_with_max_operations(2)
+        .unwrap()
+        .try_with_max_fragments(2)
+        .unwrap();
     let (bytes_res, bytes_delta) = measure_allocs(|| {
         validate_graphql_document(
             "query VeryLongOperationName { viewer { id name email bio locale timezone } }",

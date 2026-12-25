@@ -565,15 +565,15 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
 
 #[test]
 fn graphql_document_policy_blocks_introspection_cycles_cost_batch_and_unauthorized_fields() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 4,
-        max_aliases: 3,
-        max_cost: 6,
-        max_batch_size: 5,
-        introspection: IntrospectionPolicy::Disabled,
-        field_suggestions: FieldSuggestionPolicy::Redact,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(4)
+        .unwrap()
+        .try_with_max_aliases(3)
+        .unwrap()
+        .try_with_max_cost(6)
+        .unwrap()
+        .try_with_max_batch_size(5)
+        .unwrap();
 
     assert!(validate_graphql_batch(3, &policy).is_ok());
     assert_eq!(
@@ -766,11 +766,11 @@ fn atomic_cas_and_barrier_single_packet_burst_never_overruns() {
 
 #[test]
 fn graphql_budget_blocks_deep_nesting_and_alias_batching() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 3,
-        max_aliases: 2,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(3)
+        .unwrap()
+        .try_with_max_aliases(2)
+        .unwrap();
     let ok = "query { user(id: 1) { name email } }";
     let stats = check_graphql_budget(ok, &policy).unwrap();
     assert_eq!(stats.max_depth_seen, 2);
@@ -931,15 +931,15 @@ fn idempotent_reservation_rejects_zero_amount_and_empty_key_without_eviction() {
 
 #[test]
 fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 5,
-        max_aliases: 4,
-        max_cost: 20,
-        max_batch_size: 5,
-        introspection: IntrospectionPolicy::Disabled,
-        field_suggestions: FieldSuggestionPolicy::Redact,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(5)
+        .unwrap()
+        .try_with_max_aliases(4)
+        .unwrap()
+        .try_with_max_cost(20)
+        .unwrap()
+        .try_with_max_batch_size(5)
+        .unwrap();
 
     // 1) 40-level acyclic fragment DAG bomb finishes immediately and is rejected
     let mut dag_bomb = String::from("query { ...F0 } ");
@@ -961,8 +961,9 @@ fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives(
 
     // 1b) Acyclic 20-level diamond fragment bomb (2^21 - 1 expanded nodes) is rejected
     // by the memoized expanded-node cap even when `max_cost` is very large
-    let mut high_cost_policy = policy;
-    high_cost_policy.max_cost = 10_000_000;
+    let high_cost_policy = policy
+        .try_with_max_cost(GraphQlGuardPolicy::MAX_ALLOWED_COST)
+        .unwrap();
     let mut diamond_bomb = String::from("query { ...D0 } ");
     for i in 0..20 {
         diamond_bomb.push_str(&format!(
@@ -1800,15 +1801,15 @@ fn chunked_body_iter_and_limits_enforce_zero_copy_bounds_and_smuggling_guards() 
 
 #[test]
 fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
-    let policy = GraphQlGuardPolicy {
-        max_depth: 5,
-        max_aliases: 4,
-        max_cost: 500,
-        max_batch_size: 5,
-        introspection: IntrospectionPolicy::Disabled,
-        field_suggestions: FieldSuggestionPolicy::Redact,
-        ..GraphQlGuardPolicy::default()
-    };
+    let policy = GraphQlGuardPolicy::production()
+        .try_with_max_depth(5)
+        .unwrap()
+        .try_with_max_aliases(4)
+        .unwrap()
+        .try_with_max_cost(500)
+        .unwrap()
+        .try_with_max_batch_size(5)
+        .unwrap();
 
     // Nested pagination explosion: 10,000 * 10,000 = 100,000,000+ cost -> rejected
     let bomb = "query { users(first: 10000) { posts(first: 10000) { id } } }";

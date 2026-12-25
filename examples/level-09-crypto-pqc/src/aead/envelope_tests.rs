@@ -649,3 +649,38 @@ fn envelope_propagates_structured_kms_errors_for_matching() {
         EnvelopeError::KmsFailed(KmsError::InvalidWrappedDek)
     );
 }
+
+#[test]
+fn envelope_record_id_boundary_and_oversize_rejected_without_calling_kms() {
+    let kms = MockKms::new();
+    let kek = KekHandle::new(9, 1);
+    let plaintext = b"bounded-record-id-payload";
+
+    // الحد الأعلى المسموح تمامًا (DEFAULT_MAX_RECORD_ID_LEN) ينجح ذهابًا وإيابًا
+    let max_record_id = vec![0x41u8; DEFAULT_MAX_RECORD_ID_LEN];
+    let env = seal_record(&kms, &kek, &max_record_id, plaintext).unwrap();
+    assert_eq!(kms.wrap_calls.get(), 1);
+    let opened = open_record(&kms, &kek, &max_record_id, &env, plaintext.len()).unwrap();
+    assert_eq!(opened.as_slice(), plaintext);
+    assert_eq!(kms.unwrap_calls.get(), 1);
+
+    // تجاوز DEFAULT_MAX_RECORD_ID_LEN ببايت واحد يُرفض قبل أي نداء KMS في seal_record و open_record
+    let oversize_record_id = vec![0x42u8; DEFAULT_MAX_RECORD_ID_LEN + 1];
+    assert_eq!(
+        seal_record(&kms, &kek, &oversize_record_id, plaintext).unwrap_err(),
+        EnvelopeError::RecordIdTooLarge {
+            record_id_len: DEFAULT_MAX_RECORD_ID_LEN + 1,
+            max_record_id_len: DEFAULT_MAX_RECORD_ID_LEN,
+        }
+    );
+    assert_eq!(kms.wrap_calls.get(), 1);
+
+    assert_eq!(
+        open_record(&kms, &kek, &oversize_record_id, &env, plaintext.len()).unwrap_err(),
+        EnvelopeError::RecordIdTooLarge {
+            record_id_len: DEFAULT_MAX_RECORD_ID_LEN + 1,
+            max_record_id_len: DEFAULT_MAX_RECORD_ID_LEN,
+        }
+    );
+    assert_eq!(kms.unwrap_calls.get(), 1);
+}

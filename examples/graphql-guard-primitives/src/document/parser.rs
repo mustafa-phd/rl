@@ -535,10 +535,10 @@ pub(super) fn parse_document<'a>(
         match tok {
             GqlToken::Ident("fragment") => {
                 let next_frags = fragments.len().saturating_add(1);
-                if next_frags > policy.max_fragments {
+                if next_frags > policy.max_fragments() {
                     return Err(GraphQlGuardError::FragmentLimitExceeded {
                         fragments: next_frags,
-                        max: policy.max_fragments,
+                        max: policy.max_fragments(),
                     });
                 }
                 pos += 1;
@@ -559,15 +559,15 @@ pub(super) fn parse_document<'a>(
                 pos += 1;
                 skip_directives(tokens, &mut pos)?;
                 let summary =
-                    parse_selection_set(tokens, &mut pos, 0, &mut arena, None, policy.max_cost)?;
+                    parse_selection_set(tokens, &mut pos, 0, &mut arena, None, policy.max_cost())?;
                 fragments.insert(frag_name, summary)?;
             }
             GqlToken::Ident("query" | "mutation" | "subscription") => {
                 let next_ops = operations.len().saturating_add(1);
-                if next_ops > policy.max_operations {
+                if next_ops > policy.max_operations() {
                     return Err(GraphQlGuardError::OperationLimitExceeded {
                         operations: next_ops,
-                        max: policy.max_operations,
+                        max: policy.max_operations(),
                     });
                 }
                 pos += 1;
@@ -586,7 +586,7 @@ pub(super) fn parse_document<'a>(
                     0,
                     &mut arena,
                     Some(&mut running_op_cost),
-                    policy.max_cost,
+                    policy.max_cost(),
                 )?;
                 operations.push(ParsedOperation {
                     summary,
@@ -595,10 +595,10 @@ pub(super) fn parse_document<'a>(
             }
             GqlToken::LBrace => {
                 let next_ops = operations.len().saturating_add(1);
-                if next_ops > policy.max_operations {
+                if next_ops > policy.max_operations() {
                     return Err(GraphQlGuardError::OperationLimitExceeded {
                         operations: next_ops,
-                        max: policy.max_operations,
+                        max: policy.max_operations(),
                     });
                 }
                 let summary = parse_selection_set(
@@ -607,7 +607,7 @@ pub(super) fn parse_document<'a>(
                     0,
                     &mut arena,
                     Some(&mut running_op_cost),
-                    policy.max_cost,
+                    policy.max_cost(),
                 )?;
                 operations.push(ParsedOperation {
                     summary,
