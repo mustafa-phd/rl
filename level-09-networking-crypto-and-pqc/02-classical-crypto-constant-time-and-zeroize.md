@@ -143,9 +143,9 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 
 ---
 
-## 4. هندسة `AEAD` وربط السياق عبر `AAD`
+## 3. هندسة `AEAD` وربط السياق عبر `AAD`
 
-**المشكلة:** التشفير بلا مصادقة (مثل `AES-CBC` وحده) يسمح بتعديل النص المشفّر وهجمات `Padding Oracle`، وحتى مع `AEAD` يظل المهاجم قادرًا على نسخ سجلّ مشفّر صالح ولصقه في مستخدم أو اتجاه آخر (**`Record Swapping`**) ما لم نربط سياقه في `AAD`.
+**المشكلة:** التشفير بلا مصادقة (مثل `AES-CBC` وحده) يسمح بتعديل النص المشفّر وهجمات **مُنبّئ الحشو (`Padding Oracle` — استغلال رسائل خطأ حشو الكتل لكشف النص الواضح بايتًا بعد بايت)**، وحتى مع `AEAD` يظل المهاجم قادرًا على نسخ سجلّ مشفّر صالح ولصقه في مستخدم أو اتجاه آخر (**`Record Swapping`**) ما لم نربط سياقه في `AAD`.
 
 **التشبيه:** حقل **`AAD`** يشبه **رقم الفاتورة واسم المستلم المطبوعَين على الختم الرقمي**: إذا نقل مهاجم المظروف المختوم من فاتورة إلى أخرى، يختلف الرقم المطبوع فينكسر الختم فورًا؛ ويتوقف التشبيه لأن محتوى `AAD` نفسه يظل مكشوفًا غير مشفّر، لذا لا تضع فيه أسرارًا.
 
@@ -168,12 +168,36 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
           (Any 1-bit flip in Ciphertext, AAD, or Tag => Authentication Error!)
 ```
 
+يبني المقطع التالي ترويسة `AAD` مسبوقة الطول تربط الإصدار والاتجاه والرقم التسلسلي والمستأجر لمنع تبديل السجلات:
+
+```rust
+fn build_record_aad(ver: u8, dir: u8, seq: u64, tenant: &[u8]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(14 + tenant.len());
+    aad.extend_from_slice(&[ver, dir]);
+    aad.extend_from_slice(&seq.to_be_bytes());
+    aad.extend_from_slice(&(tenant.len() as u32).to_be_bytes());
+    aad.extend_from_slice(tenant);
+    aad
+}
+
+let c2s = build_record_aad(1, 0, 7, b"acme");
+let s2c = build_record_aad(1, 1, 7, b"acme");
+assert_ne!(c2s, s2c);
+println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
+// aad_len=18 distinct_dir=true
+```
+
+**شرح خطوةً بخطوة:**
+1. نضع الإصدار `ver` والاتجاه `dir` (`0` من العميل للخادم و`1` بالعكس) والرقم التسلسلي `seq` بترتيب `Big-Endian` في بداية الـ `AAD`.
+2. نُلحق طول اسم المستأجر `tenant.len()` كـ `u32` قبل البايتات نفسها لمنع أي غموض عند اللصق.
+3. أي محاولة لنسخ سجلّ صالح وإعادة إرساله في الاتجاه المعاكس (`s2c` بدل `c2s`) تُنتج `AAD` مختلفًا فينهار وسم المصادقة فورًا.
+
 - **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` ([`oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs))، و `SecretKey`/`SecretBuffer` ([`primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs))، و `AeadSealer`/`AeadOpener` ([`session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و `ct_select` و `zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ---
 
-## 5. رياضيات الـ `Nonce` وحدّ عيد الميلاد (`Birthday Bounds`)
+## 4. رياضيات الـ `Nonce` وحدّ عيد الميلاد (`Birthday Bounds`)
 
 **المشكلة:** إعادة استخدام قيمة `Nonce` واحدة مرتين تحت المفتاح نفسه في `AES-256-GCM` أو `ChaCha20-Poly1305` تُلغي تيار التشفير (`keystream`) فتكشف $P_1 \oplus P_2$ وتكسر مفتاح المصادقة بالكامل.
 
@@ -204,7 +228,7 @@ assert_ne!(xor_bytes(&c1, &c2), xor_bytes(p1, p2), "فشل السرية: C1 ^ C2
 
 ---
 
-## 6. اشتقاق المفاتيح عبر `HKDF` (`RFC 5869`) والسرية الأمامية (`PFS`)
+## 5. اشتقاق المفاتيح عبر `HKDF` (`RFC 5869`) والسرية الأمامية (`PFS`)
 
 **المشكلة:** استخدام سرّ خام (كناتج تبادل `X25519`) كمفتاح `AES` مباشر أو استخدام المفتاح نفسه للاتجاهين يخلق تداخلًا غير منتظم ويفتح هجمات الانعكاس (`Reflection Attacks`).
 
@@ -233,7 +257,7 @@ fn hkdf_expand_32(prk: &[u8; 32], info: &[u8]) -> Zeroizing<[u8; 32]> {
 
 ---
 
-## 7. حدّ الثقة العتادي ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`)
+## 6. حدّ الثقة العتادي ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`)
 
 **المشكلة:** إبقاء **مفتاح التغليف الرئيسي (`KEK` — Key Encryption Key)** داخل ذاكرة العملية يعرّض جميع السجلات للسرقة عند أي تسريب ذاكرة أو ملف عطل (`core dump`).
 
@@ -241,7 +265,26 @@ fn hkdf_expand_32(prk: &[u8; 32], info: &[u8]) -> Zeroizing<[u8; 32]> {
 
 ويُختَم المفتاح المغلَّف داخل `AAD` قبل التشفير (**`Wrap-Before-Encrypt`**)؛ ويتوقف التشبيه عند تفاصيل جلسات `PKCS#11` وختم `TPM`، فمرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-- راجع العقد الإنتاجي الكامل لـ `KekProvider` و `seal_record`/`open_record` مع **الالتزام الرباعي بالمفتاح (`CMT-4`)** في الملحق الاختياري أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
+```rust
+struct KekHandle { slot_id: u32, key_version: u32 } // لا يحمل أي بايتات سرية
+
+fn precheck_envelope(kek: &KekHandle, env_slot: u32, env_ver: u32, wrapped_len: usize) -> bool {
+    kek.slot_id == env_slot
+        && kek.key_version == env_ver
+        && (1..=1024).contains(&wrapped_len)
+}
+
+let handle = KekHandle { slot_id: 2, key_version: 5 };
+assert!(precheck_envelope(&handle, 2, 5, 48));
+assert!(!precheck_envelope(&handle, 9, 5, 48)); // رفض تبديل الفتحة قبل نداء KMS
+println!("precheck_ok={}", precheck_envelope(&handle, 2, 5, 48));
+// precheck_ok=true
+```
+
+**شرح خطوةً بخطوة:**
+1. لا يخزّن `KekHandle` أي بايتات مفتاح ولا يشتق `Clone`/`Copy`، بل يمثّل مقبضًا معتمًا لفتحة `slot_id` وإصدار `key_version` فقط.
+2. تفحص `precheck_envelope` تطابق الفتحة والإصدار وسقف `wrapped_dek` (`1..=1024` بايتًا) **قبل** إرسال أي نداء إلى `KMS`.
+3. بذلك ترفض المظاريف المبدَّلة أو المتضخّمة محليًا بتكلفة صفرية؛ وراجع العقد الإنتاجي الكامل لـ `KekProvider` و `seal_record`/`open_record` مع **الالتزام الرباعي بالمفتاح (`CMT-4`)** في الملحق الاختياري أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 ---
 
@@ -461,53 +504,55 @@ pub trait KekProvider {
 
 قبل أي نداء `KMS`، تتحقّق `open_record` من الفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD` بأخطاء مهيكلة.
 
-هذا الترتيب الصارم يمنع استنزاف الذاكرة والنداءات المهدورة إلى `KMS` قبل إثبات سلامة حدود المظروف.
+يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من ترويسة ثابتة بطول **75 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment` + `8` لطول `record_id` + `8` لطول `wrapped_dek`) متبوعةً ببايتات `record_id` و `wrapped_dek`.
 
-وتطابق الدالة أدناه التوقيع ذا المعاملات الخمسة في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) وتُعيد النص الواضح داخل `SecretBuffer`:
+بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير الفرعي ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** استدعاء `Aes256Gcm::decrypt`، مطابقةً تمامًا لتنفيذ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
-// [خارجي: يتطلب aes-gcm (0.11) و level-09-crypto-pqc]
+// [خارجي: يتطلب aes-gcm (0.11) و subtle و zeroize و level-09-crypto-pqc (test-vectors)]
 use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
-use level_09_crypto_pqc::aead::{
-    AES_GCM_TAG_LEN as TAG, AesGcmInboundNonce, CtDigest32,
-    DEFAULT_MAX_WRAPPED_DEK_LEN as MAX_DEK, EnvelopeError::{self, AuthenticationFailed as Auth, *},
-    KekHandle, KekProvider, SealedEnvelope, SecretBuffer, SecretKey,
-};
-fn envelope_aad_len(rec_len: usize, dek_len: usize) -> Result<usize, EnvelopeError> {
-    75usize.checked_add(rec_len).and_then(|n| n.checked_add(dek_len)).ok_or(AadLengthOverflow)
-}
+use level_09_crypto_pqc::{aead::*, hkdf::Prk};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+const ENVELOPE_HKDF_SALT_V2: &[u8] = b"rl-envelope-cmt4-v2";
+const ENVELOPE_ENC_KEY_LABEL_V2: &[u8] = b"rl-envelope-enc-key-v2";
+const ENVELOPE_COMMIT_LABEL_V2: &[u8] = b"rl-envelope-commit-v2";
+const ENVELOPE_AAD_DOMAIN_V2: &[u8] = b"rl-envelope-aead-v2";
 pub fn open_record(
     kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8],
     env: &SealedEnvelope, max_plaintext: usize,
 ) -> Result<SecretBuffer, EnvelopeError> {
-    let (wdl, ctl) = (env.wrapped_dek.len(), env.ciphertext.len());
-    let max_ct = max_plaintext.saturating_add(TAG);
-    if kek.slot_id != env.slot_id {
-        return Err(SlotIdMismatch { kek_slot: kek.slot_id, envelope_slot: env.slot_id });
-    }
-    if kek.key_version != env.key_version {
-        return Err(KeyVersionMismatch {
-            kek_version: kek.key_version, envelope_version: env.key_version,
-        });
-    }
-    if wdl == 0 { return Err(EmptyWrappedDek); }
-    if wdl > MAX_DEK {
-        return Err(WrappedDekTooLarge { wrapped_dek_len: wdl, max_wrapped_dek_len: MAX_DEK });
-    }
-    if ctl < TAG {
-        return Err(CiphertextTooShort { ciphertext_len: ctl, min_ciphertext_len: TAG });
-    }
-    if ctl > max_ct {
-        return Err(CiphertextTooLarge { ciphertext_len: ctl, max_ciphertext_len: max_ct });
-    }
-    envelope_aad_len(record_id.len(), wdl)?;
-    let dek: SecretKey = kms.unwrap_dek(kek, &env.wrapped_dek).map_err(KmsFailed)?;
-    let inbound = AesGcmInboundNonce::from_bytes(env.nonce);
-    let _check = CtDigest32::new(env.key_commitment); // في envelope.rs: CMT-4 + ct_eq
-    let cipher = Aes256Gcm::new(dek.as_bytes().into());
-    let payload = Payload { msg: &env.ciphertext, aad: record_id };
-    let pt = cipher.decrypt(&Nonce::from(*inbound.as_bytes()), payload).map_err(|_| Auth)?;
-    Ok(SecretBuffer::new(pt))
+    use EnvelopeError::{AuthenticationFailed as Auth, *};
+    let (ks, kv, es, ev) = (kek.slot_id, kek.key_version, env.slot_id, env.key_version);
+    let (wd, w, c) = (env.wrapped_dek.as_slice(), env.wrapped_dek.len(), env.ciphertext.len());
+    let (tag, mw) = (AES_GCM_TAG_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN);
+    let mc = max_plaintext.saturating_add(tag);
+    if ks != es { return Err(SlotIdMismatch { kek_slot: ks, envelope_slot: es }); }
+    if kv != ev { return Err(KeyVersionMismatch { kek_version: kv, envelope_version: ev }); }
+    if w == 0 { return Err(EmptyWrappedDek); }
+    if w > mw { return Err(WrappedDekTooLarge { wrapped_dek_len: w, max_wrapped_dek_len: mw }); }
+    if c < tag { return Err(CiphertextTooShort { ciphertext_len: c, min_ciphertext_len: tag }); }
+    if c > mc { return Err(CiphertextTooLarge { ciphertext_len: c, max_ciphertext_len: mc }); }
+    let _aad_len = 75usize.checked_add(record_id.len())
+        .and_then(|n| n.checked_add(w)).ok_or(AadLengthOverflow)?;
+    let dek = kms.unwrap_dek(kek, wd).map_err(KmsFailed)?;
+    let nonce = AesGcmInboundNonce::from_bytes(env.nonce);
+    let prk = Prk::extract(ENVELOPE_HKDF_SALT_V2, &[dek.as_bytes(), nonce.as_bytes()])
+        .map_err(|_| Auth)?;
+    let enc_key = SecretKey::try_from_writer(|o| prk.expand_into(&[ENVELOPE_ENC_KEY_LABEL_V2], o))
+        .map_err(|_| Auth)?;
+    let (s, v) = (es.to_be_bytes(), ev.to_be_bytes());
+    let (rl, wl) = ((record_id.len() as u64).to_be_bytes(), (w as u64).to_be_bytes());
+    let mut cmt = Zeroizing::new([0u8; 32]);
+    prk.expand_into(&[ENVELOPE_COMMIT_LABEL_V2, &s, &v, &rl, record_id, &wl, wd], &mut cmt)
+        .map_err(|_| Auth)?;
+    let exp_cmt = CtDigest32::new(*cmt);
+    if !bool::from(exp_cmt.ct_eq(&CtDigest32::new(env.key_commitment))) { return Err(Auth); }
+    let parts = [ENVELOPE_AAD_DOMAIN_V2, &s, &v, &env.key_commitment, &rl, record_id, &wl, wd];
+    let aad: Vec<u8> = parts.into_iter().flat_map(|p| p.iter().copied()).collect();
+    let payload = Payload { msg: &env.ciphertext, aad: &aad };
+    Aes256Gcm::new(enc_key.as_bytes().into()).decrypt(&Nonce::from(*nonce.as_bytes()), payload)
+        .map(SecretBuffer::new).map_err(|_| Auth)
 }
 ```
 
