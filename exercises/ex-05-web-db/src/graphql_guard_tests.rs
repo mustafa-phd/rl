@@ -148,24 +148,16 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
     );
 }
 
-fn build_diamond_graph(prefix: &str, levels: usize) -> HashMap<String, Vec<String>> {
-    let mut graph = HashMap::with_capacity(levels + 1);
-    for level in 1..=levels {
-        let next = level + 1;
-        graph.insert(
-            format!("{prefix}{level}"),
-            vec![format!("{prefix}{next}"), format!("{prefix}{next}")],
-        );
-    }
-    graph.insert(format!("{prefix}{}", levels + 1), vec![]);
-    graph
-}
-
 #[test]
 fn acyclic_diamond_fragment_bomb_is_rejected_in_linear_time() {
     // قنبلة مقاطع ماسية من 20 مستوى (F1 -> [F2, F2] ... F20 -> [F21, F21]):
     // لا توجد أي دورة، لكن التوسع يبلغ 2^21 - 1 = 2,097,151 عقدة!
-    let diamond_20 = build_diamond_graph("F", 20);
+    let mut diamond_20 = HashMap::new();
+    for level in 1..=20 {
+        let next = format!("F{}", level + 1);
+        diamond_20.insert(format!("F{level}"), vec![next.clone(), next]);
+    }
+    diamond_20.insert("F21".into(), vec![]);
 
     let err = validate_fragment_graph(&diamond_20, 1_000).unwrap_err();
     assert!(
@@ -180,7 +172,12 @@ fn acyclic_diamond_fragment_bomb_is_rejected_in_linear_time() {
     );
 
     // قنبلة ماسية من 64 مستوى لا تسبّب تجاوز عدد صحيح ولا وقتًا أسيًا بفضل memoization + saturating_add
-    let diamond_64 = build_diamond_graph("D", 64);
+    let mut diamond_64 = HashMap::new();
+    for level in 1..=64 {
+        let next = format!("D{}", level + 1);
+        diamond_64.insert(format!("D{level}"), vec![next.clone(), next]);
+    }
+    diamond_64.insert("D65".into(), vec![]);
     assert!(matches!(
         validate_fragment_graph(&diamond_64, 10_000),
         Err(GraphqlGuardError::FragmentExpansionExceeded { max: 10_000, .. })
@@ -281,11 +278,15 @@ fn deep_linear_fragment_chain_is_stack_safe_on_small_thread_stack() {
 
 #[test]
 fn request_batch_loader_batches_deduplicates_and_caches_per_request() {
-    let db: HashMap<u64, &'static str> = HashMap::from([(1, "Alice"), (2, "Bob"), (3, "Carol")]);
+    let db: HashMap<u64, String> = HashMap::from([
+        (1, "Alice".to_string()),
+        (2, "Bob".to_string()),
+        (3, "Carol".to_string()),
+    ]);
 
     let mut loader = RequestBatchLoader::new(|ids: &[u64]| {
         ids.iter()
-            .filter_map(|id| db.get(id).map(|&name| (*id, name)))
+            .filter_map(|id| db.get(id).map(|name| (*id, name.clone())))
             .collect()
     });
 
@@ -294,18 +295,21 @@ fn request_batch_loader_batches_deduplicates_and_caches_per_request() {
     assert_eq!(
         authors,
         vec![
-            Some("Alice"),
-            Some("Bob"),
-            Some("Alice"),
+            Some("Alice".into()),
+            Some("Bob".into()),
+            Some("Alice".into()),
             None,
-            Some("Carol"),
-            Some("Bob"),
+            Some("Carol".into()),
+            Some("Bob".into()),
         ]
     );
     assert_eq!(loader.batch_calls(), 1);
 
     // استدعاء لاحق للمفاتيح نفسها (بما فيها المفتاح الغائب 99) -> 0 استدعاءات إضافية
     let cached = loader.load_many(&[1, 99, 3]);
-    assert_eq!(cached, vec![Some("Alice"), None, Some("Carol")]);
+    assert_eq!(
+        cached,
+        vec![Some("Alice".into()), None, Some("Carol".into())]
+    );
     assert_eq!(loader.batch_calls(), 1);
 }

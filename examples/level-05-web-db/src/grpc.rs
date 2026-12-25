@@ -343,20 +343,6 @@ mod tests {
         request_with_auth(id, &format!("Bearer {token}"))
     }
 
-    async fn assert_unauthenticated<T>(
-        client: &mut ItemsClient<T>,
-        req: impl IntoRequest<GetItemRequest>,
-    ) where
-        T: tonic::client::GrpcService<BoxBody>,
-        T::Error: Into<BoxError>,
-        T::ResponseBody: tonic::codegen::Body<Data = tonic::codegen::Bytes> + Send + 'static,
-        <T::ResponseBody as tonic::codegen::Body>::Error: Into<BoxError> + Send,
-    {
-        let err = client.get_item(req).await.unwrap_err();
-        assert_eq!(err.code(), Code::Unauthenticated);
-        assert_eq!(err.message(), "unauthenticated");
-    }
-
     #[tokio::test]
     async fn unary_rpc_roundtrip_and_status_error_mapping() {
         let store = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
@@ -417,7 +403,12 @@ mod tests {
         let queries_before_unauth = store.query_count();
 
         // 1. غياب ترويسة authorization في MetadataMap -> Code::Unauthenticated دون لمس قاعدة البيانات
-        assert_unauthenticated(&mut client, GetItemRequest { id: alice_item_id }).await;
+        let missing_meta = client
+            .get_item(GetItemRequest { id: alice_item_id })
+            .await
+            .unwrap_err();
+        assert_eq!(missing_meta.code(), Code::Unauthenticated);
+        assert_eq!(missing_meta.message(), "unauthenticated");
 
         // 2. مخطط خاطئ أو رمز غير صالح أو alg: none -> Code::Unauthenticated
         let valid_claims = test_claims(&auth, "alice", "jti-grpc-alg-none");
@@ -432,15 +423,26 @@ mod tests {
             "Bearer not-a-jwt".to_string(),
             format!("Bearer {alg_none_token}"),
         ] {
-            assert_unauthenticated(&mut client, request_with_auth(alice_item_id, &bad_auth)).await;
+            let err = client
+                .get_item(request_with_auth(alice_item_id, &bad_auth))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), Code::Unauthenticated);
+            assert_eq!(err.message(), "unauthenticated");
         }
 
-        // 3-6. توقيع خاطئ، رمز منتهي، sub فارغ، أو رمز مُلغى -> Code::Unauthenticated
-        let bad_sig_token = sign_jwt_hs256(
-            &Hs256Key::new([0x99; 32]),
-            &test_claims(&auth, "alice", "jti-grpc-bad-sig"),
-        )
-        .unwrap();
+        // 3. توقيع بمفتاح خاطئ -> Code::Unauthenticated دون تسريب تفاصيل المفتاح
+        let wrong_key = Hs256Key::new([0x99; 32]);
+        let bad_sig_claims = test_claims(&auth, "alice", "jti-grpc-bad-sig");
+        let bad_sig_token = sign_jwt_hs256(&wrong_key, &bad_sig_claims).unwrap();
+        let bad_sig_err = client
+            .get_item(request_with_bearer(alice_item_id, bad_sig_token.as_str()))
+            .await
+            .unwrap_err();
+        assert_eq!(bad_sig_err.code(), Code::Unauthenticated);
+        assert_eq!(bad_sig_err.message(), "unauthenticated");
+
+        // 4. رمز منتهي الصلاحية -> Code::Unauthenticated
         let expired_claims = JwtClaims {
             iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
@@ -448,19 +450,31 @@ mod tests {
             ..test_claims(&auth, "alice", "jti-grpc-expired")
         };
         let expired_token = sign_jwt_hs256(auth.auth_key_for_tests(), &expired_claims).unwrap();
+        let expired_err = client
+            .get_item(request_with_bearer(alice_item_id, expired_token.as_str()))
+            .await
+            .unwrap_err();
+        assert_eq!(expired_err.code(), Code::Unauthenticated);
+        assert_eq!(expired_err.message(), "unauthenticated");
+
+        // 5. رمز بـ sub فارغ -> Code::Unauthenticated
+        let blank_sub_err = client
+            .get_item(request_with_bearer(alice_item_id, &blank_sub_token))
+            .await
+            .unwrap_err();
+        assert_eq!(blank_sub_err.code(), Code::Unauthenticated);
+
+        // 6. رمز مُلغى عبر jti -> Code::Unauthenticated
         let revoked_claims = test_claims(&auth, "alice", "jti-grpc-revoked");
         let revoked_token = sign_jwt_hs256(auth.auth_key_for_tests(), &revoked_claims).unwrap();
         auth.revocations()
             .revoke_until("jti-grpc-revoked", revoked_claims.exp);
-
-        for tok in [
-            bad_sig_token.as_str(),
-            expired_token.as_str(),
-            blank_sub_token.as_str(),
-            revoked_token.as_str(),
-        ] {
-            assert_unauthenticated(&mut client, request_with_bearer(alice_item_id, tok)).await;
-        }
+        let revoked_err = client
+            .get_item(request_with_bearer(alice_item_id, revoked_token.as_str()))
+            .await
+            .unwrap_err();
+        assert_eq!(revoked_err.code(), Code::Unauthenticated);
+        assert_eq!(revoked_err.message(), "unauthenticated");
 
         // لم يُنفَّذ أي استعلام SQL طوال جميع محاولات المصادقة الفاشلة (فشل مغلق).
         assert_eq!(store.query_count(), queries_before_unauth);
@@ -573,7 +587,7 @@ mod tests {
 
     #[tokio::test]
     async fn buffered_rate_limit_stack_satisfies_tonic_serve_clone_bounds() {
-        fn assert_tonic_serve_bounds<L, S>(layer: L, service: S) -> L::Service
+        fn assert_tonic_serve_bounds<L, S>(layer: &L, service: S) -> L::Service
         where
             L: Layer<S> + Clone,
             L::Service: Service<http::Request<BoxBody>, Response = http::Response<BoxBody>>
@@ -581,7 +595,7 @@ mod tests {
                 + Send
                 + 'static,
         {
-            layer.layer(service)
+            layer.clone().layer(service)
         }
 
         let store = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
@@ -597,8 +611,8 @@ mod tests {
             .buffer(1024)
             .rate_limit(100, Duration::from_secs(1));
 
-        let layered = assert_tonic_serve_bounds(layers, server);
-        let mut client = ItemsClient::new(layered);
+        let layered = assert_tonic_serve_bounds(&layers, server);
+        let mut client = ItemsClient::new(layered.clone());
         let resp = client
             .get_item(request_with_bearer(id, &owner_token))
             .await
@@ -611,22 +625,15 @@ mod tests {
 
     #[tokio::test]
     async fn internal_errors_do_not_leak_sensitive_details_in_status_message() {
-        fn assert_redacted_internal(status: &Status, forbidden: &[&str]) {
-            assert_eq!(status.code(), Code::Internal);
-            assert_eq!(status.message(), "internal error");
-            for secret in forbidden {
-                assert!(!status.message().contains(secret));
-            }
-        }
-
         // 1. خطأ وسيط غير متوقّع يحتوي على مسارات وأسماء جداول حساسة
         let sensitive_err: BoxError =
             std::io::Error::other("sqlite error: table secret_users at /var/lib/db/prod.sqlite")
                 .into();
-        assert_redacted_internal(
-            &map_box_error_to_status(sensitive_err),
-            &["secret_users", "/var/lib/db/prod.sqlite"],
-        );
+        let status = map_box_error_to_status(sensitive_err);
+        assert_eq!(status.code(), Code::Internal);
+        assert_eq!(status.message(), "internal error");
+        assert!(!status.message().contains("secret_users"));
+        assert!(!status.message().contains("/var/lib/db/prod.sqlite"));
 
         // 2. خطأ طبقة الوسيط عبر GrpcStatusErrorLayer لا يسرّب تفاصيل الخطأ الداخلي
         let failing_svc =
@@ -642,7 +649,9 @@ mod tests {
             .get_item(GetItemRequest { id: 1 })
             .await
             .unwrap_err();
-        assert_redacted_internal(&middleware_err, &["/srv/secrets/main.db"]);
+        assert_eq!(middleware_err.code(), Code::Internal);
+        assert_eq!(middleware_err.message(), "internal error");
+        assert!(!middleware_err.message().contains("/srv/secrets/main.db"));
 
         // 3. خطأ قاعدة بيانات في LibsqlItemsService::get_item لا يسرّب اسم الجدول أو رسالة SQLite
         let dir = tempfile::tempdir().unwrap();
@@ -662,7 +671,10 @@ mod tests {
             .get_item(request_with_bearer(1, &owner_token))
             .await
             .unwrap_err();
-        assert_redacted_internal(&db_err, &["items", "no such table"]);
+        assert_eq!(db_err.code(), Code::Internal);
+        assert_eq!(db_err.message(), "internal error");
+        assert!(!db_err.message().contains("items"));
+        assert!(!db_err.message().contains("no such table"));
     }
 
     #[tokio::test]

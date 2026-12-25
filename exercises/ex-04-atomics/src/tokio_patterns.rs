@@ -176,14 +176,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn spawn_blocking_keeps_permit_held_when_outer_future_is_cancelled() {
-        let executor = BoundedBlockingExecutor::new(1);
+        let executor = Arc::new(BoundedBlockingExecutor::new(1));
         assert_eq!(executor.available_permits(), 1);
 
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
 
-        let exec_clone = executor.clone();
+        let exec_clone = Arc::clone(&executor);
         let handle = tokio::spawn(async move {
             exec_clone
                 .spawn_with_permit(move || {

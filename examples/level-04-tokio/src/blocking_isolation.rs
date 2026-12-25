@@ -287,16 +287,18 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
+    const NZ2: NonZeroUsize = NonZeroUsize::new(2).unwrap();
+    const NZ4: NonZeroUsize = NonZeroUsize::new(4).unwrap();
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bounded_spawn_blocking_respects_cap_and_releases_on_panic() {
-        let cap = const { NonZeroUsize::new(2).unwrap() };
-        let pool = BoundedBlockingPool::new(cap);
-        let barrier = Arc::new(Barrier::new(cap.get()));
+        let pool = Arc::new(BoundedBlockingPool::new(NZ2));
+        let barrier = Arc::new(Barrier::new(NZ2.get()));
 
         // 1) تشغيل 4 مهام حاجبة مع حاجز ثنائي يثبت تزامن مهمتين فعليًا دون تجاوز السقف 2
         let mut handles = Vec::new();
         for idx in 0..4u64 {
-            let pool = pool.clone();
+            let pool = Arc::clone(&pool);
             let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
                 pool.run_blocking(move || {
@@ -312,9 +314,9 @@ mod tests {
             results.push(handle.await.unwrap().unwrap());
         }
         assert_eq!(results, vec![0, 10, 20, 30]);
-        assert_eq!(pool.peak_active(), cap.get());
+        assert_eq!(pool.peak_active(), NZ2.get());
         assert_eq!(pool.active_count(), 0);
-        assert_eq!(pool.available_permits(), cap.get());
+        assert_eq!(pool.available_permits(), NZ2.get());
 
         // 2) التحقق من تحرير التصريح عبر RAII حتى عند حدوث panic داخل الإغلاق الحاجب
         let panicked = pool
@@ -322,16 +324,16 @@ mod tests {
             .await;
         assert_eq!(panicked, Err(BlockingError::WorkerPanicked));
         assert_eq!(pool.active_count(), 0);
-        assert_eq!(pool.available_permits(), cap.get());
+        assert_eq!(pool.available_permits(), NZ2.get());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn try_run_blocking_sheds_load_when_saturated() {
-        let pool = BoundedBlockingPool::new(NonZeroUsize::MIN);
+        let pool = Arc::new(BoundedBlockingPool::new(NonZeroUsize::MIN));
         let entered = Arc::new(Barrier::new(2));
         let release = Arc::new(Barrier::new(2));
 
-        let p1 = pool.clone();
+        let p1 = Arc::clone(&pool);
         let entered_clone = Arc::clone(&entered);
         let release_clone = Arc::clone(&release);
         let first = tokio::spawn(async move {
@@ -359,11 +361,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dedicated_cpu_pool_isolates_compute_and_returns_via_oneshot() {
-        let cpu_pool = DedicatedCpuPool::new(
-            const { NonZeroUsize::new(2).unwrap() },
-            const { NonZeroUsize::new(4).unwrap() },
-        )
-        .unwrap();
+        let cpu_pool = DedicatedCpuPool::new(NZ2, NZ4).unwrap();
 
         let (thread_name, checksum) = cpu_pool
             .try_compute(|| {
@@ -384,11 +382,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dedicated_cpu_pool_survives_more_panics_than_worker_threads() {
-        let num_threads = const { NonZeroUsize::new(2).unwrap() };
-        let cpu_pool =
-            DedicatedCpuPool::new(num_threads, const { NonZeroUsize::new(4).unwrap() }).unwrap();
+        let cpu_pool = DedicatedCpuPool::new(NZ2, NZ4).unwrap();
 
-        for idx in 0..(num_threads.get() + 2) {
+        for idx in 0..(NZ2.get() + 2) {
             let panicked: Result<u64, BlockingError> = cpu_pool
                 .try_compute(move || panic!("simulated CPU worker panic #{idx}"))
                 .await;
@@ -499,7 +495,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn dropping_dedicated_cpu_pool_on_current_thread_does_not_block_sibling_tasks() {
         let (owned_pool, release_barrier, finished) =
-            spawn_gated_cpu_job(NonZeroUsize::MIN, const { NonZeroUsize::new(2).unwrap() }).await;
+            spawn_gated_cpu_job(NonZeroUsize::MIN, NZ2).await;
 
         let sibling = tokio::spawn(async {
             tokio::task::yield_now().await;
@@ -522,11 +518,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn dedicated_cpu_pool_shutdown_joins_workers_off_reactor() {
-        let (owned_pool, release_barrier, finished) = spawn_gated_cpu_job(
-            const { NonZeroUsize::new(2).unwrap() },
-            const { NonZeroUsize::new(4).unwrap() },
-        )
-        .await;
+        let (owned_pool, release_barrier, finished) = spawn_gated_cpu_job(NZ2, NZ4).await;
 
         let shutdown_task = tokio::spawn(async move {
             owned_pool.shutdown().await;
@@ -580,12 +572,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelling_outer_future_keeps_blocking_permit_until_closure_finishes() {
-        let pool = BoundedBlockingPool::new(NonZeroUsize::MIN);
+        let pool = Arc::new(BoundedBlockingPool::new(NonZeroUsize::MIN));
         let (started_tx, started_rx) = oneshot::channel::<()>();
         let release_barrier = Arc::new(Barrier::new(2));
         let finished = Arc::new(AtomicBool::new(false));
 
-        let pool_for_task = pool.clone();
+        let pool_for_task = Arc::clone(&pool);
         let release_for_worker = Arc::clone(&release_barrier);
         let finished_for_worker = Arc::clone(&finished);
         let outer_task = tokio::spawn(async move {

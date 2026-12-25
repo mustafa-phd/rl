@@ -587,7 +587,7 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), StoreErr
 
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(StoreError::Persistence(format!(
+        return Err(persistence_err(format!(
             "failed writing temp snapshot {}: {err}",
             tmp_path.display()
         )));
@@ -595,7 +595,7 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), StoreErr
 
     if let Err(err) = std::fs::rename(&tmp_path, target) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(StoreError::Persistence(format!(
+        return Err(persistence_err(format!(
             "failed atomic rename {} -> {}: {err}",
             tmp_path.display(),
             target.display()
@@ -603,13 +603,13 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), StoreErr
     }
 
     let dir = File::open(parent).map_err(|err| {
-        StoreError::Persistence(format!(
+        persistence_err(format!(
             "failed opening parent directory {} for fsync: {err}",
             parent.display()
         ))
     })?;
     dir.sync_all().map_err(|err| {
-        StoreError::Persistence(format!(
+        persistence_err(format!(
             "failed fsyncing parent directory {}: {err}",
             parent.display()
         ))
@@ -627,7 +627,7 @@ fn open_snapshot_blocking(
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|err| {
-            StoreError::Persistence(format!(
+            persistence_err(format!(
                 "failed creating parent directory {}: {err}",
                 parent.display()
             ))
@@ -642,7 +642,7 @@ fn open_snapshot_blocking(
             persist_snapshot_atomic(path, &bytes)?;
             Ok(empty)
         }
-        Err(err) => Err(StoreError::Persistence(format!(
+        Err(err) => Err(persistence_err(format!(
             "failed reading snapshot {}: {err}",
             path.display()
         ))),
@@ -1456,11 +1456,10 @@ where
             };
 
             match result {
-                Ok(()) => match ctx.store.ack_completed(job_id, lease_token).await {
-                    Ok(true) => TaskOutcome::Completed,
-                    Ok(false) => TaskOutcome::FencedStaleLease,
-                    Err(err) => TaskOutcome::StoreError(err),
-                },
+                Ok(()) => map_bool_outcome(
+                    ctx.store.ack_completed(job_id, lease_token).await,
+                    TaskOutcome::Completed,
+                ),
                 Err(job_err) => {
                     if let Some(store_err) = heartbeat_store_error {
                         TaskOutcome::StoreError(store_err)
@@ -1469,15 +1468,12 @@ where
                     } else {
                         match job_err {
                             JobError::CancelledForShutdown if ctx.cancel.is_cancelled() => {
-                                match ctx
-                                    .store
-                                    .release_lease(job_id, lease_token, Instant::now())
-                                    .await
-                                {
-                                    Ok(true) => TaskOutcome::ReleasedOnShutdown,
-                                    Ok(false) => TaskOutcome::FencedStaleLease,
-                                    Err(err) => TaskOutcome::StoreError(err),
-                                }
+                                map_bool_outcome(
+                                    ctx.store
+                                        .release_lease(job_id, lease_token, Instant::now())
+                                        .await,
+                                    TaskOutcome::ReleasedOnShutdown,
+                                )
                             }
                             JobError::CancelledForShutdown => {
                                 // إعادة CancelledForShutdown خارج إيقاف المجمّع تُعامَل كفشل مؤقت لمنع التكرار بلا محاولات
@@ -1560,6 +1556,14 @@ async fn handle_transient_failure(
     }
 }
 
+fn map_bool_outcome(res: Result<bool, StoreError>, on_true: TaskOutcome) -> TaskOutcome {
+    match res {
+        Ok(true) => on_true,
+        Ok(false) => TaskOutcome::FencedStaleLease,
+        Err(err) => TaskOutcome::StoreError(err),
+    }
+}
+
 fn record_join_result(report: &mut WorkerRunReport, joined: Result<TaskOutcome, JoinError>) {
     match joined {
         Ok(TaskOutcome::Completed) => report.completed += 1,
@@ -1572,7 +1576,6 @@ fn record_join_result(report: &mut WorkerRunReport, joined: Result<TaskOutcome, 
             report.last_store_error = Some(err);
         }
         Err(err) if err.is_panic() => report.panicked += 1,
-        Err(err) if err.is_cancelled() => report.aborted += 1,
         Err(_) => report.aborted += 1,
     }
 }

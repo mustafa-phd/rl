@@ -571,25 +571,25 @@ mod tests {
     #[tokio::test]
     async fn run_with_semaphore_limit_aborts_siblings_on_early_drop() {
         let limit = const { NonZeroUsize::new(2).unwrap() };
-        let (started_tx, mut started_rx) = mpsc::channel::<()>(2);
-        let (drop_tx, mut drop_rx) = mpsc::channel::<()>(2);
+        let started = Arc::new(Semaphore::new(0));
+        let dropped = Arc::new(Semaphore::new(0));
 
-        struct DropSignal(Option<mpsc::Sender<()>>);
+        struct DropSignal(Arc<Semaphore>);
         impl Drop for DropSignal {
             fn drop(&mut self) {
-                if let Some(tx) = self.0.take() {
-                    let _ = tx.try_send(());
-                }
+                self.0.add_permits(1);
             }
         }
 
         {
+            let started_w = Arc::clone(&started);
+            let dropped_w = Arc::clone(&dropped);
             let fut = run_with_semaphore_limit([0u32, 1u32], limit, move |_| {
-                let started_tx = started_tx.clone();
-                let drop_tx = drop_tx.clone();
+                let started = Arc::clone(&started_w);
+                let dropped = Arc::clone(&dropped_w);
                 async move {
-                    let _signal = DropSignal(Some(drop_tx));
-                    let _ = started_tx.send(()).await;
+                    let _signal = DropSignal(dropped);
+                    started.add_permits(1);
                     std::future::pending::<()>().await;
                 }
             });
@@ -598,19 +598,14 @@ mod tests {
             // استطلاع المستقبل حتى تبدأ المهمتان فعليًا، ثم إسقاطه مبكرًا
             tokio::select! {
                 _ = &mut fut => panic!("pending tasks must not complete"),
-                _ = async {
-                    started_rx.recv().await.unwrap();
-                    started_rx.recv().await.unwrap();
-                } => {}
+                _ = started.acquire_many(2) => {}
             }
         } // إسقاط fut هنا يُسقط JoinSet ويلغي المهمتين الشقيقتين تلقائيًا
 
-        tokio::time::timeout(Duration::from_secs(1), async {
-            drop_rx.recv().await.unwrap();
-            drop_rx.recv().await.unwrap();
-        })
-        .await
-        .expect("all sibling tasks must be aborted on early drop");
+        let _ = tokio::time::timeout(Duration::from_secs(1), dropped.acquire_many(2))
+            .await
+            .expect("all sibling tasks must be aborted on early drop")
+            .unwrap();
     }
 
     #[tokio::test]

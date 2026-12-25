@@ -15,6 +15,18 @@ const fn ltok(raw: u64) -> LeaseToken {
     LeaseToken::new(raw).expect("test LeaseToken must be non-zero")
 }
 
+const fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+const fn ms(m: u64) -> Duration {
+    Duration::from_millis(m)
+}
+
+fn inner_lock(store: &DurableJobStore) -> std::sync::MutexGuard<'_, StoreInner> {
+    store.inner.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn worker_config(
     worker_id: impl Into<Arc<str>>,
     concurrency: NonZeroUsize,
@@ -36,16 +48,18 @@ fn worker_config(
     .expect("test WorkerPoolConfig must be valid")
 }
 
+fn short_worker_config(
+    worker_id: impl Into<Arc<str>>,
+    concurrency: NonZeroUsize,
+    lease: Duration,
+    hb: Duration,
+    grace: Duration,
+) -> WorkerPoolConfig {
+    worker_config(worker_id, concurrency, lease, hb, ms(10), ms(50), grace)
+}
+
 fn test_worker_config(worker_id: impl Into<Arc<str>>) -> WorkerPoolConfig {
-    worker_config(
-        worker_id,
-        CONCURRENCY_1,
-        Duration::from_secs(30),
-        Duration::from_secs(5),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(1),
-    )
+    short_worker_config(worker_id, CONCURRENCY_1, secs(30), secs(5), secs(1))
 }
 
 fn spawn_test_worker<H, Fut>(
@@ -145,12 +159,17 @@ fn assert_leased_by(
     ));
 }
 
+fn assert_status(store: &DurableJobStore, job_id: JobId, expected: JobStatus) {
+    assert_eq!(store.get_job(job_id).unwrap().status, expected);
+}
+
 fn assert_dead_letter(store: &DurableJobStore, job_id: JobId, expected_error: &str) {
-    assert_eq!(
-        store.get_job(job_id).unwrap().status,
+    assert_status(
+        store,
+        job_id,
         JobStatus::DeadLetter {
-            last_error: expected_error.to_string()
-        }
+            last_error: expected_error.to_string(),
+        },
     );
 }
 
@@ -192,15 +211,7 @@ async fn run_stale_lease_fence_case(
         Arc::clone(&proceed),
         Arc::clone(&done),
     );
-    let config = worker_config(
-        worker_id,
-        CONCURRENCY_1,
-        Duration::from_secs(120),
-        Duration::from_secs(60),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(2),
-    );
+    let config = short_worker_config(worker_id, CONCURRENCY_1, secs(120), secs(60), secs(2));
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, stop| {
         let started = Arc::clone(&started_h);
@@ -220,7 +231,7 @@ async fn run_stale_lease_fence_case(
     });
 
     started.notified().await;
-    let reclaimed = reclaim_for_test(&store, Duration::from_secs(200), reclaim_msg).await;
+    let reclaimed = reclaim_for_test(&store, secs(200), reclaim_msg).await;
     assert_eq!(reclaimed.id, jid(1));
 
     if !wait_for_cancel {
@@ -252,16 +263,8 @@ async fn run_stopped_heartbeat_reclaim_case<H, Fut>(
     let started = Arc::new(Notify::new());
     let started_h = Arc::clone(&started);
     let handler = Arc::new(handler);
-    let lease_duration = Duration::from_millis(120);
-    let config = worker_config(
-        worker_id,
-        CONCURRENCY_1,
-        lease_duration,
-        Duration::from_millis(20),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        grace,
-    );
+    let lease_duration = ms(120);
+    let config = short_worker_config(worker_id, CONCURRENCY_1, lease_duration, ms(20), grace);
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
         let started = Arc::clone(&started_h);
@@ -273,9 +276,9 @@ async fn run_stopped_heartbeat_reclaim_case<H, Fut>(
     cancel.cancel();
     assert_eq!(worker_task.await.unwrap(), expected_report);
 
-    tokio::time::advance(lease_duration + Duration::from_millis(60)).await;
+    tokio::time::advance(lease_duration + ms(60)).await;
     let reclaimed = store
-        .claim_next("node-recovery", Duration::from_secs(5), Instant::now())
+        .claim_next("node-recovery", secs(5), Instant::now())
         .await
         .unwrap()
         .expect(reclaim_msg);
@@ -301,48 +304,42 @@ fn job_id_and_lease_token_reject_zero_and_preserve_niche_size() {
 
 #[test]
 fn worker_pool_config_try_new_rejects_invalid_durations() {
-    let (s, ms) = (Duration::from_secs, Duration::from_millis);
+    use WorkerPoolConfigError as E;
     let invalid_cases = [
+        (Duration::ZERO, ms(50), ms(10), ms(50), E::ZeroLeaseDuration),
         (
-            Duration::ZERO,
-            ms(50),
-            ms(10),
-            ms(50),
-            WorkerPoolConfigError::ZeroLeaseDuration,
-        ),
-        (
-            s(5),
+            secs(5),
             Duration::ZERO,
             ms(10),
             ms(50),
-            WorkerPoolConfigError::ZeroHeartbeatInterval,
+            E::ZeroHeartbeatInterval,
         ),
         (
-            s(5),
-            s(5),
+            secs(5),
+            secs(5),
             ms(10),
             ms(50),
-            WorkerPoolConfigError::HeartbeatNotShorterThanLease {
-                heartbeat_interval: s(5),
-                lease_duration: s(5),
+            E::HeartbeatNotShorterThanLease {
+                heartbeat_interval: secs(5),
+                lease_duration: secs(5),
             },
         ),
         (
-            s(5),
-            s(10),
+            secs(5),
+            secs(10),
             ms(10),
             ms(50),
-            WorkerPoolConfigError::HeartbeatNotShorterThanLease {
-                heartbeat_interval: s(10),
-                lease_duration: s(5),
+            E::HeartbeatNotShorterThanLease {
+                heartbeat_interval: secs(10),
+                lease_duration: secs(5),
             },
         ),
         (
-            s(5),
-            s(1),
+            secs(5),
+            secs(1),
             ms(100),
             ms(50),
-            WorkerPoolConfigError::BaseBackoffExceedsMax {
+            E::BaseBackoffExceedsMax {
                 base_backoff: ms(100),
                 max_backoff: ms(50),
             },
@@ -350,19 +347,20 @@ fn worker_pool_config_try_new_rejects_invalid_durations() {
     ];
     for (lease, hb, base, max, expected) in invalid_cases {
         assert_eq!(
-            WorkerPoolConfig::try_new("w", CONCURRENCY_1, lease, hb, base, max, s(1)).unwrap_err(),
+            WorkerPoolConfig::try_new("w", CONCURRENCY_1, lease, hb, base, max, secs(1))
+                .unwrap_err(),
             expected
         );
     }
 
-    let valid = worker_config("w-valid", CONCURRENCY_2, s(5), s(1), ms(10), ms(50), s(2));
+    let valid = short_worker_config("w-valid", CONCURRENCY_2, secs(5), secs(1), secs(2));
     assert_eq!(valid.worker_id().as_ref(), "w-valid");
     assert_eq!(valid.max_concurrency(), CONCURRENCY_2);
-    assert_eq!(valid.lease_duration().get(), s(5));
-    assert_eq!(valid.heartbeat_interval().get(), s(1));
+    assert_eq!(valid.lease_duration().get(), secs(5));
+    assert_eq!(valid.heartbeat_interval().get(), secs(1));
     assert_eq!(valid.base_backoff(), ms(10));
     assert_eq!(valid.max_backoff(), ms(50));
-    assert_eq!(valid.shutdown_grace(), s(2));
+    assert_eq!(valid.shutdown_grace(), secs(2));
 }
 
 #[tokio::test]
@@ -464,10 +462,7 @@ async fn expired_lease_is_reclaimed_and_stale_worker_ack_is_fenced() {
             .unwrap()
     );
     ack_ok(&store, &lease2).await;
-    assert_eq!(
-        store.get_job(lease2.id).unwrap().status,
-        JobStatus::Completed
-    );
+    assert_status(&store, lease2.id, JobStatus::Completed);
 }
 
 #[tokio::test]
@@ -551,15 +546,7 @@ async fn paused_clock_heartbeat_renewal_keeps_slow_job_alive_past_initial_lease(
     let started = Arc::new(Notify::new());
     let finish = Arc::new(Notify::new());
     let (started_h, finish_h) = (Arc::clone(&started), Arc::clone(&finish));
-    let config = worker_config(
-        "node-hb",
-        CONCURRENCY_1,
-        Duration::from_millis(100),
-        Duration::from_millis(30),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(1),
-    );
+    let config = short_worker_config("node-hb", CONCURRENCY_1, ms(100), ms(30), secs(1));
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
         let started = Arc::clone(&started_h);
@@ -573,14 +560,12 @@ async fn paused_clock_heartbeat_renewal_keeps_slow_job_alive_past_initial_lease(
 
     started.notified().await;
     for _ in 0..5 {
-        tokio::time::advance(Duration::from_millis(35)).await;
-        assert_none_claimable(&store, "node-other", Duration::from_secs(5), Instant::now()).await;
+        tokio::time::advance(ms(35)).await;
+        assert_none_claimable(&store, "node-other", secs(5), Instant::now()).await;
     }
 
     finish.notify_one();
-    store
-        .wait_for_completed(jid(1), Duration::from_secs(1))
-        .await;
+    store.wait_for_completed(jid(1), secs(1)).await;
     cancel.cancel();
     assert_eq!(
         worker_task.await.unwrap(),
@@ -617,11 +602,11 @@ async fn graceful_shutdown_drains_inflight_and_releases_cancelled_leases() {
     let config = worker_config(
         "node-1",
         CONCURRENCY_2,
-        Duration::from_secs(5),
-        Duration::from_millis(20),
-        Duration::from_millis(10),
-        Duration::from_millis(100),
-        Duration::from_secs(2),
+        secs(5),
+        ms(20),
+        ms(10),
+        ms(100),
+        secs(2),
     );
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |job, stop| {
@@ -646,11 +631,10 @@ async fn graceful_shutdown_drains_inflight_and_releases_cancelled_leases() {
     cancel.cancel();
 
     let report = worker_task.await.unwrap();
-    assert_eq!(report.completed, 1);
-    assert_eq!(report.released_on_shutdown, 1);
+    assert_eq!((report.completed, report.released_on_shutdown), (1, 1));
     assert_eq!(seen.load(Ordering::Acquire), 2);
-    assert_eq!(store.get_job(jid(1)).unwrap().status, JobStatus::Completed);
-    assert_eq!(store.get_job(jid(2)).unwrap().status, JobStatus::Queued);
+    assert_status(&store, jid(1), JobStatus::Completed);
+    assert_status(&store, jid(2), JobStatus::Queued);
     assert_eq!(store.get_job(jid(2)).unwrap().attempts, 0);
 }
 
@@ -750,15 +734,7 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         Arc::clone(&sibling_done),
         Arc::clone(&sibling_saw_cancel),
     );
-    let config = worker_config(
-        "node-1",
-        CONCURRENCY_2,
-        Duration::from_secs(5),
-        Duration::from_millis(20),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(2),
-    );
+    let config = short_worker_config("node-1", CONCURRENCY_2, secs(5), ms(20), secs(2));
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |job, stop| {
         let (vs, ss, vc, sd, ssc) = (
@@ -786,15 +762,10 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
 
     victim_started.notified().await;
     sibling_started.notified().await;
-    let reclaimed = reclaim_for_test(
-        &store,
-        Duration::from_secs(60),
-        "victim job should be reclaimed",
-    )
-    .await;
+    let reclaimed = reclaim_for_test(&store, secs(60), "victim job should be reclaimed").await;
     assert_eq!(reclaimed.id, jid(1));
 
-    tokio::time::timeout(Duration::from_secs(2), sibling_done.notified())
+    tokio::time::timeout(secs(2), sibling_done.notified())
         .await
         .expect("sibling job should complete after victim child token is cancelled");
     assert!(
@@ -815,7 +786,7 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
             ..WorkerRunReport::default()
         }
     );
-    assert_eq!(store.get_job(jid(2)).unwrap().status, JobStatus::Completed);
+    assert_status(&store, jid(2), JobStatus::Completed);
     assert_leased_by(&store, jid(1), "node-reclaimer", reclaimed.lease_token);
 }
 
@@ -907,7 +878,7 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
     }
 
     {
-        let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = inner_lock(&store);
         assert_eq!(inner.jobs.len(), 10_000);
         assert!(
             inner.queued_index.is_empty(),
@@ -939,7 +910,7 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
     assert!(Arc::ptr_eq(&claimed.idempotency_key, &active_key));
     assert!(Arc::ptr_eq(&claimed.payload, &active_payload));
     {
-        let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = inner_lock(&store);
         assert!(inner.queued_index.is_empty());
         assert_eq!(inner.leased_index.len(), 1);
     }
@@ -973,15 +944,7 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
     let processed_tx = Arc::new(Notify::new());
     let processed_count = Arc::new(AtomicUsize::new(0));
     let (ptx_h, pcnt_h) = (Arc::clone(&processed_tx), Arc::clone(&processed_count));
-    let config = worker_config(
-        "node-notify",
-        CONCURRENCY_1,
-        Duration::from_secs(30),
-        Duration::from_secs(15),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(1),
-    );
+    let config = short_worker_config("node-notify", CONCURRENCY_1, secs(30), secs(15), secs(1));
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
         let ptx = Arc::clone(&ptx_h);
@@ -1007,9 +970,9 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
     .await;
 
     // 2) الإيقاظ الفوري عند release_lease
-    let future = Instant::now() + Duration::from_secs(60);
+    let future = Instant::now() + secs(60);
     enqueue_fresh(&store, "wake:release", "p2", ATTEMPTS_3, future).await;
-    let lease2 = claim_some(&store, "external-worker", Duration::from_secs(60), future).await;
+    let lease2 = claim_some(&store, "external-worker", secs(60), future).await;
     assert_eq!(lease2.id, jid(2));
     assert!(
         store
@@ -1028,9 +991,9 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
     .await;
 
     // 3) الإيقاظ الفوري عند fail_or_dlq
-    let future2 = Instant::now() + Duration::from_secs(60);
+    let future2 = Instant::now() + secs(60);
     enqueue_fresh(&store, "wake:fail", "p3", ATTEMPTS_3, future2).await;
-    let lease3 = claim_some(&store, "external-worker", Duration::from_secs(60), future2).await;
+    let lease3 = claim_some(&store, "external-worker", secs(60), future2).await;
     assert_eq!(lease3.id, jid(3));
     assert_eq!(
         store
@@ -1061,14 +1024,14 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
 
 #[tokio::test(start_paused = true)]
 async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
-    let store = DurableJobStore::new();
+    let store = Arc::new(DurableJobStore::new());
     let now = Instant::now();
     let worker_id: Arc<str> = Arc::from("worker-zero-alloc");
     enqueue_fresh(&store, "arc:1", "p1", ATTEMPTS_3, now).await;
     enqueue_fresh(&store, "arc:2", "p2", ATTEMPTS_3, now).await;
 
     let lease1 = store
-        .claim_next(Arc::clone(&worker_id), Duration::from_secs(5), now)
+        .claim_next(Arc::clone(&worker_id), secs(5), now)
         .await
         .unwrap()
         .expect("first job should be claimed");
@@ -1084,7 +1047,7 @@ async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
     let cancel = CancellationToken::new();
     let checked = Arc::new(Notify::new());
     let checked_h = Arc::clone(&checked);
-    let store_check = Arc::new(store.clone());
+    let store_check = Arc::clone(&store);
     let expected_worker_id = Arc::clone(&worker_id);
     let config = test_worker_config(Arc::clone(&worker_id));
 
@@ -1106,12 +1069,10 @@ async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
         }
     });
 
-    tokio::time::timeout(Duration::from_secs(1), checked.notified())
+    tokio::time::timeout(secs(1), checked.notified())
         .await
         .expect("pool should claim and inspect second job");
-    store
-        .wait_for_completed(jid(2), Duration::from_secs(1))
-        .await;
+    store.wait_for_completed(jid(2), secs(1)).await;
     cancel.cancel();
     assert_eq!(worker_task.await.unwrap().completed, 1);
 }
@@ -1217,11 +1178,11 @@ async fn cancelled_for_shutdown_outside_pool_shutdown_retries_and_exhausts_attem
     let config = worker_config(
         "node-spurious",
         CONCURRENCY_1,
-        Duration::from_secs(30),
-        Duration::from_secs(5),
+        secs(30),
+        secs(5),
         Duration::ZERO,
         Duration::ZERO,
-        Duration::from_secs(1),
+        secs(1),
     );
 
     let worker_task = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
@@ -1382,7 +1343,7 @@ impl Drop for TempDirGuard {
 }
 
 fn snapshot_fingerprint(store: &DurableJobStore) -> String {
-    let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    let inner = inner_lock(store);
     let by_key: BTreeMap<&str, JobId> = inner
         .by_idempotency_key
         .iter()
@@ -1426,11 +1387,11 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
         let queued_id =
             enqueue_fresh(&store, "order:4:queued", "waiting-job", ATTEMPTS_2, now).await;
 
-        let c1 = claim_some(&store, "worker-a", Duration::from_secs(30), now).await;
+        let c1 = claim_some(&store, "worker-a", secs(30), now).await;
         assert_eq!(c1.id, completed_id);
-        assert!(store.ack_completed(c1.id, c1.lease_token).await.unwrap());
+        ack_ok(&store, &c1).await;
 
-        let c2 = claim_some(&store, "worker-a", Duration::from_secs(30), now).await;
+        let c2 = claim_some(&store, "worker-a", secs(30), now).await;
         assert_eq!(c2.id, dlq_id);
         assert_eq!(
             store
@@ -1440,7 +1401,7 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
             DeadLetterOutcome::MovedToDlq
         );
 
-        let c3 = claim_some(&store, "worker-a", Duration::from_secs(30), now).await;
+        let c3 = claim_some(&store, "worker-a", secs(30), now).await;
         assert_eq!(c3.id, leased_id);
         store.sync_to_disk().await.expect("explicit sync_to_disk");
         (completed_id, dlq_id, queued_id, leased_id, c3.lease_token)
@@ -1456,10 +1417,7 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
     assert_eq!(rec_completed.payload.as_ref(), "إيصال\nمتعدد السطور");
     assert_dead_letter(&reopened, dlq_id, "schema error");
     assert_leased_by(&reopened, leased_id, "worker-a", leased_token);
-    assert_eq!(
-        reopened.get_job(queued_id).unwrap().status,
-        JobStatus::Queued
-    );
+    assert_status(&reopened, queued_id, JobStatus::Queued);
 
     assert_eq!(
         reopened
@@ -1478,13 +1436,7 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
     .await;
     assert!(fresh_id > queued_id);
 
-    let claimed = claim_some(
-        &reopened,
-        "worker-b",
-        Duration::from_secs(10),
-        Instant::now(),
-    )
-    .await;
+    let claimed = claim_some(&reopened, "worker-b", secs(10), Instant::now()).await;
     assert_eq!(claimed.id, queued_id);
     assert!(claimed.lease_token > leased_token);
 }
@@ -1508,39 +1460,32 @@ async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
     let now_ms = now_epoch_ms();
     let store = DurableJobStore::new();
     enqueue_fresh(&store, "snap:1", "payload-1", ATTEMPTS_3, now).await;
-    let claimed = claim_some(&store, "worker-snap", Duration::from_secs(30), now).await;
+    let claimed = claim_some(&store, "worker-snap", secs(30), now).await;
     assert_eq!(claimed.id, jid(1));
 
-    let valid_bytes = {
-        let inner = store.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        encode_snapshot(&inner, now, now_ms)
-    };
+    let valid_bytes = encode_snapshot(&inner_lock(&store), now, now_ms);
     assert!(decode_snapshot(&valid_bytes, now, now_ms).is_ok());
 
+    let assert_decode_err = |bytes: &[u8]| {
+        assert!(matches!(
+            decode_snapshot(bytes, now, now_ms),
+            Err(StoreError::Persistence(_))
+        ));
+    };
     let tamper_and_resign = |mutate: &dyn Fn(&mut [u8])| {
         let mut buf = valid_bytes[..valid_bytes.len() - SNAPSHOT_CHECKSUM_LEN].to_vec();
         mutate(&mut buf);
-        let crc = crc32_ieee(&buf);
-        buf.extend_from_slice(&crc.to_le_bytes());
-        assert!(matches!(
-            decode_snapshot(&buf, now, now_ms),
-            Err(StoreError::Persistence(_))
-        ));
+        buf.extend_from_slice(&crc32_ieee(&buf).to_le_bytes());
+        assert_decode_err(&buf);
     };
 
     // 1) رفض تلف بت واحد في البيانات (Bit-Rot CRC32)
     let mut bit_rot = Vec::from(valid_bytes.as_slice());
     bit_rot[SNAPSHOT_MAGIC.len() + 2] ^= 0x01;
-    assert!(matches!(
-        decode_snapshot(&bit_rot, now, now_ms),
-        Err(StoreError::Persistence(_))
-    ));
+    assert_decode_err(&bit_rot);
 
     // 2) رفض لقطة مقطوعة
-    assert!(matches!(
-        decode_snapshot(&valid_bytes[..SNAPSHOT_MAGIC.len()], now, now_ms),
-        Err(StoreError::Persistence(_))
-    ));
+    assert_decode_err(&valid_bytes[..SNAPSHOT_MAGIC.len()]);
 
     // 3) رفض ترويسة DJOB0001 القديمة حتى لو أُعيد حساب CRC32
     tamper_and_resign(&|buf| buf[..8].copy_from_slice(b"DJOB0001"));
@@ -1558,30 +1503,13 @@ async fn open_temp_store(prefix: &str) -> (TempDirGuard, PathBuf, DurableJobStor
 }
 
 #[cfg(unix)]
-fn assert_persistence_err_unchanged<T>(
-    store: &DurableJobStore,
-    durable_before: &str,
-    result: Result<T, StoreError>,
-) {
-    assert!(matches!(result, Err(StoreError::Persistence(_))));
-    assert_eq!(snapshot_fingerprint(store), durable_before);
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitions() {
     let (dir, db_path, store) = open_temp_store("durable_rollback").await;
     let t0 = Instant::now();
-    let lease_dur = Duration::from_secs(5);
+    let lease_dur = secs(5);
 
-    enqueue_fresh(
-        &store,
-        "rb:leased",
-        "p1",
-        const { NonZeroU32::new(1).unwrap() },
-        t0,
-    )
-    .await;
+    enqueue_fresh(&store, "rb:leased", "p1", NonZeroU32::MIN, t0).await;
     enqueue_fresh(&store, "rb:queued", "p2", ATTEMPTS_3, t0).await;
     let leased = claim_some(&store, "worker-1", lease_dur, t0).await;
     assert_eq!(leased.id, jid(1));
@@ -1590,43 +1518,38 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
     dir.set_readonly(true).await;
 
     let (id, tok) = (leased.id, leased.lease_token);
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
+    let check_unchanged = |is_persistence_err: bool| {
+        assert!(is_persistence_err);
+        assert_eq!(snapshot_fingerprint(&store), durable_before);
+    };
+    check_unchanged(matches!(
         store.enqueue("rb:new", "p3", ATTEMPTS_2, t0).await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store
-            .claim_next("worker-2", lease_dur, t0 + Duration::from_secs(10))
-            .await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store
-            .renew_lease(id, tok, lease_dur, t0 + Duration::from_secs(2))
-            .await,
-    );
-    assert_persistence_err_unchanged(&store, &durable_before, store.ack_completed(id, tok).await);
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
-        store
-            .fail_or_dlq(id, tok, "err", Duration::from_secs(1), t0)
-            .await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
+        Err(StoreError::Persistence(_))
+    ));
+    check_unchanged(matches!(
+        store.claim_next("worker-2", lease_dur, t0 + secs(10)).await,
+        Err(StoreError::Persistence(_))
+    ));
+    check_unchanged(matches!(
+        store.renew_lease(id, tok, lease_dur, t0 + secs(2)).await,
+        Err(StoreError::Persistence(_))
+    ));
+    check_unchanged(matches!(
+        store.ack_completed(id, tok).await,
+        Err(StoreError::Persistence(_))
+    ));
+    check_unchanged(matches!(
+        store.fail_or_dlq(id, tok, "err", secs(1), t0).await,
+        Err(StoreError::Persistence(_))
+    ));
+    check_unchanged(matches!(
         store.dead_letter(id, tok, "permanent").await,
-    );
-    assert_persistence_err_unchanged(
-        &store,
-        &durable_before,
+        Err(StoreError::Persistence(_))
+    ));
+    check_unchanged(matches!(
         store.release_lease(id, tok, t0).await,
-    );
+        Err(StoreError::Persistence(_))
+    ));
 
     dir.set_readonly(false).await;
     let reopened = DurableJobStore::open(&db_path).await.unwrap();
@@ -1634,7 +1557,7 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
         reopened.get_job(jid(1)).unwrap().status,
         JobStatus::Leased { lease_token, .. } if lease_token == tok
     ));
-    assert_eq!(reopened.get_job(jid(2)).unwrap().status, JobStatus::Queued);
+    assert_status(&reopened, jid(2), JobStatus::Queued);
 }
 
 #[cfg(unix)]
@@ -1737,15 +1660,7 @@ async fn disk_backed_worker_pool_keeps_single_tokio_worker_responsive() {
     let done = Arc::new(AtomicUsize::new(0));
     let all_done = Arc::new(Notify::new());
     let (done_h, all_done_h) = (Arc::clone(&done), Arc::clone(&all_done));
-    let config = worker_config(
-        "node-nb",
-        CONCURRENCY_2,
-        Duration::from_secs(5),
-        Duration::from_millis(100),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(2),
-    );
+    let config = short_worker_config("node-nb", CONCURRENCY_2, secs(5), ms(100), secs(2));
     let worker = spawn_test_worker(&store, config, &cancel, move |_job, _stop| {
         let done = Arc::clone(&done_h);
         let all_done = Arc::clone(&all_done_h);
@@ -1757,12 +1672,10 @@ async fn disk_backed_worker_pool_keeps_single_tokio_worker_responsive() {
         }
     });
 
-    tokio::time::timeout(Duration::from_secs(5), all_done.notified())
+    tokio::time::timeout(secs(5), all_done.notified())
         .await
         .expect("disk-backed worker pool must complete all jobs");
-    store
-        .wait_for_completed(jid(8), Duration::from_secs(5))
-        .await;
+    store.wait_for_completed(jid(8), secs(5)).await;
     cancel.cancel();
 
     let report = worker.await.unwrap();
