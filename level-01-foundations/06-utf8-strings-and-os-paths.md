@@ -211,29 +211,34 @@ assert_eq!(resolve_static_asset(root, Path::new("../a.png"), "png"), Err("محا
 assert_eq!(resolve_static_asset(root, Path::new("icons/logo.png"), "png"), Ok(PathBuf::from("/srv/static/icons/logo.png")));
 ```
 
-### 3. دمج التحقق من المسار مع قراءة الملف عبر `Result<String, String>` و `?`
+### 3. دمج التحقق من المسار مع قراءة الملف عبر `Result<String, std::io::Error>` و `?`
 
-عند دمج التحقق من المسار مع `std::fs::read_to_string(&full)` (التي تُعيد `Result<String, std::io::Error>`)، نحتاج نوع خطأ موحّد لتمريره بعامل `?`. في المستوى 1 نُوحّد الأخطاء بوضوح داخل `Result<String, String>` عبر تحويل خطأ النظام إلى نص مقروء بـ `.to_string()`:
+تُعيد `std::fs::read_to_string` النوع `Result<String, std::io::Error>`، ولكي يعمل عامل `?` مباشرةً في `load_safe` بلا `.unwrap()` أو `match` يدوي نُوحّد خطأ فحص المسار تحت `std::io::Error` نفسه. نُنشئ خطأ المسار المرفوض عبر `std::io::Error::new(ErrorKind::InvalidInput, "مسار غير آمن")` داخل `safe_path`، ثم نُمرّر الخطأين بـ `?` ونفحص نوع الخطأ بـ `e.kind()` لأن `std::io::Error` لا يدعم `==`:
 
 ```rust
+use std::io::{Error, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
-fn load_safe(base: &Path, untrusted: &Path) -> Result<String, String> {
+fn safe_path(base: &Path, untrusted: &Path) -> Result<PathBuf, Error> {
     let mut full = PathBuf::from(base);
     for comp in untrusted.components() {
         match comp {
             Component::Normal(seg) => full.push(seg),
             Component::CurDir => {}
-            _ => return Err(String::from("مسار غير آمن")),
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "مسار غير آمن")),
         }
     }
-    match std::fs::read_to_string(&full) {
-        Ok(content) => Ok(content),
-        Err(err) => Err(err.to_string()),
-    }
+    Ok(full)
 }
 
-assert_eq!(load_safe(Path::new("/tmp"), Path::new("../etc/passwd")), Err(String::from("مسار غير آمن")));
+fn load_safe(base: &Path, untrusted: &Path) -> Result<String, Error> {
+    let full = safe_path(base, untrusted)?;
+    let content = std::fs::read_to_string(&full)?;
+    Ok(content)
+}
+
+let bad = load_safe(Path::new("/tmp"), Path::new("../etc/passwd"));
+assert!(matches!(bad, Err(e) if e.kind() == ErrorKind::InvalidInput));
 assert!(load_safe(Path::new("/tmp"), Path::new("no_such_file_999.log")).is_err());
 ```
 
@@ -330,6 +335,6 @@ println!("head='{head}' | tail='{tail}'");
 - فرّق دائمًا بين **البايتات (`len`)** و **قيم Unicode (`chars`)** و **الأحرف المرئية (Graphemes)**؛ فبايتات التكملة `10xxxxxx` هي ما يجعل `is_char_boundary` و `floor_char_boundary` تعمل بزمن `O(1)`.
 - على Windows تخزّن Rust النوع `OsStr`/`OsString` بترميز **`WTF-8`** الداخلي لحفظ البدائل غير المقترنة بلا فقدان، لذا تعامل مع المسارات عبر `Path`/`OsStr` وتجنب `to_str().unwrap()`.
 - لا تثق أبدًا في `base.join(untrusted)` لأن أي مسار مطلق يستبدل `base` صامتًا؛ تحقّق دائمًا عبر `Path::components()`.
-- استخدم **`Cow<'a, str>`** لتجنب التخصيص غير الضروري على المدخلات النظيفة، و `Result` مع `?` لتمرير أخطاء القراءة بأمان بلا `.unwrap()`.
+- استخدم **`Cow<'a, str>`** لتجنب التخصيص غير الضروري على المدخلات النظيفة، و `Result<String, std::io::Error>` مع `?` لتمرير أخطاء المسار والقراءة بأمان بلا `.unwrap()`.
 
 **المصادر:** [The Rust Programming Language (Ch. 8.2)](https://doc.rust-lang.org/book/ch08-02-strings.html)، [توثيق `std::path::Path::join`](https://doc.rust-lang.org/std/path/struct.Path.html#method.join)، [توثيق `std::ffi::OsStr`](https://doc.rust-lang.org/std/ffi/struct.OsStr.html)، [توثيق `std::error::Error`](https://doc.rust-lang.org/std/error/trait.Error.html)، [مواصفة WTF-8 Encoding](https://simonsapin.github.io/wtf-8/) | **السابق:** [1.5 مدد الصلاحية (`Lifetimes`)](05-lifetimes.md) | **التالي:** [1.7 أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](07-day-one-tooling-and-debugging.md) | **الدليل:** [دليل المستوى](./README.md)
