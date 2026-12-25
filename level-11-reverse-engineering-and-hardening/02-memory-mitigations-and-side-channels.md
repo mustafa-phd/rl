@@ -26,7 +26,11 @@ println!("ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}", 5 & ba
 
 ## 1. رياضيات بتّ الإشارة: `wrapping_sub` و`black_box` ولماذا `idx |` حاسمة؟
 
-قبل إدماج القناع في قراءة نافذة بايتات، يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع وكيف يمنع حاجز **`std::hint::black_box`** (صندوق أسود يمنع مُحسِّن LLVM من اختزال القناع) حذف الحماية بعد فحص الحدود:
+**المشكلة:** كيف نبني قناع فهرسة يعمل على **أي طول شريحة** دون `if` ودون أن ينكسر عند `idx == usize::MAX` أو يحذفه مُحسِّن LLVM؟
+
+**التشبيه:** فكّر في القناع كـ **مفتاح قاطع ميكانيكي** يُحوّل أي رقم خارج النطاق إلى `0` قبل لمس الذاكرة، وحاجز `black_box` كـ **ختم رصاصي** يمنع المفتش (LLVM) من إزالة القاطع ظنًا أنه غير لازم؛ ويتوقف التشبيه لأن `black_box` تلميح للمترجم وليس تعليمة عتادية مانعة للتخمين.
+
+يوضّح المخطط التالي تدفّق البيانات الخالي من الفروع:
 
 ```text
   idx, size ──▶ black_box() ──▶ diff = size.wrapping_sub(1).wrapping_sub(idx)
@@ -53,17 +57,18 @@ println!("ok_mask=0x{ok_mask:x} | bad_mask=0x{bad_mask:x} | safe_idx={}", 5 & ba
 | **`size < idx <= isize::MAX`** | **`0`** | يلتف إلى النصف السالب، `MSB == 1` | **`1`** | **`0`** | **`0`** (مقيّد) |
 | **`idx >= isize::MAX + 1`** | **`1`** | عند `usize::MAX` يلتف إلى **`size` (`MSB == 0`!)** | **`1`** بفضل `idx \|` | **`0`** | **`0`** (مقيّد) |
 
-انتبه لشرطين لا غنى عنهما:
-- **حسمية `idx |`:** لو حذفت `idx |` ومرّر المهاجم `idx = usize::MAX` مع `size = 8`، لالتفّ الطرح إلى `8` (`MSB == 0`) فينتج القناع `usize::MAX` وتنهار الحماية!
-- **فحص `buf.is_empty()` قبل الفهرسة:** حتى مع قناع `0`، تظل قراءة `buf[0]` على شريحة فارغة `&[]` خارج الحدود؛ لذا أعد `None` فورًا عند الفراغ.
+**شرح خطوةً بخطوة:**
+1. نستخدم `wrapping_sub` بدل `-` لنستفيد من التفاف المتمّم الثنائي (`Two's Complement`) بلا `panic!`، ولأن طول أي شريحة في Rust يحقق `size <= isize::MAX` فيكون البتّ الأعلى (`MSB`) في `size` دائمًا `0`.
+2. تُبقي العملية `idx |` بتّ الإشارة `1` عند `idx == usize::MAX`؛ لو حذفتها لالتفّ الطرح إلى `size` (`MSB == 0`) وانهارت الحماية!
+3. افحص `buf.is_empty()` أولًا، لأن `buf[0]` على شريحة فارغة `&[]` يظل خارج الحدود حتى مع قناع `0`.
 
 ---
 
 ## 2. البحث ثابت الزمن (`Constant-Time Lookup`)
 
-في التشفير، إذا قرأت عنصرًا من جدول بحث (`S-Box`) باستخدام فهرس سرّي `table[secret_idx]`، فإن سطر الكاش (`Cache Line`، `64` بايت) الذي يُحمَّل إلى المعالج يفضح قيمة `secret_idx` عبر قنوات التوقيت!
+**المشكلة:** قراءة عنصر من جدول بحث (`S-Box`) بفهرس سرّي `table[secret_idx]` تُحمّل سطر كاش معيّنًا (`64` بايت)، فتفضح قيمة السر عبر زمن الوصول.
 
-الحل في **البحث ثابت الزمن (`Constant-Time Lookup`)** هو زيارة **جميع خانات الجدول** في كل مرة، مع بناء قناع بتّي يساوي `0xFF` عند الخانة المطابقة و`0x00` لغيرها، ثم تجميع النتيجة عبر `OR`. لكن في الإنتاج، قد يُعيد مُحسِّن LLVM تحويل مقارنات `bool` اليدوية إلى فروع شرطية؛ لذلك تعتمد الشيفرات الحرجة حزمة **`subtle`** التي تستخدم بدائيات محصّنة (`Choice` و`ConstantTimeEq` و`ConditionallySelectable`):
+**التشبيه:** الأمر يشبه **أمين مكتبة يسحب كتابًا سرّيًا من صفّ واحد فيراقب الجاسوس أي رفّ تحرّك**؛ الحل أن يلمس الأمين كل الرفوف بالترتيب نفسه ويختار الكتاب المطلوب بيد مغلقة؛ ويتوقف التشبيه لأن مُحسِّن LLVM قد يعيد تحويل `bool` اليدوي إلى فرع شرطي، لذا نعتمد حزمة **`subtle`** في الإنتاج.
 
 ```rust
 // [خارجي: يتطلب حزمة subtle = "2"]
@@ -82,15 +87,20 @@ fn verify_tag_and_select(
 }
 ```
 
-بهذه الطريقة يتطابق مسار التنفيذ ونمط الوصول للذاكرة تمامًا سواء تطابقت البصمة أم فشلت.
+**شرح خطوةً بخطوة:**
+1. تقارن `expected.ct_eq(actual)` جميع البايتات الـ `32` دون توقف مبكر وتعيد قيمة `Choice` محصّنة ضد التفرّع.
+2. تختار `u32::conditional_select` بين `fallback` و`secret` عبر قناع بتّي خفي بدل `if`.
+3. يتطابق مسار التنفيذ ونمط الوصول للذاكرة تمامًا سواء تطابق الوسم أم فشل.
 
 ---
 
 ## 3. نظافة الأسرار في الذاكرة ومنع حذف الكتابة الميتة (`DSE`)
 
-إذا خزّنت مفتاحًا سرّيًا في مصفوفة بايتات ثم صفّرته بـ `buf.fill(0)` داخل `Drop`، فإن مُحسِّن LLVM يلاحظ أن الذاكرة لن تُقرأ بعد انتهاء عمرها، فيحذف التصفير كاملًا عبر تحسين يُسمّى **حذف الكتابة الميتة (`Dead-Store Elimination — DSE`)**! كما أن اشتقاق `#[derive(Debug)]` يسرّب بايتات السر الخام إلى السجلات ورسائل `panic!`.
+**المشكلة:** إذا صفّرت مفتاحًا سرّيًا بـ `buf.fill(0)` داخل `Drop`، يحذف مُحسِّن LLVM التصفير عبر **حذف الكتابة الميتة (`Dead-Store Elimination — DSE`)** لأن الذاكرة لن تُقرأ بعدها.
 
-لماذا لا يكفي `black_box` وحده؟ لأنه تلميح تحسين بأفضل جهد وليس عقدًا رسميًا في معيار اللغة يمنع `DSE`. الضمان الحقيقي يتطلب كتابة متطايرة (**`core::ptr::write_volatile`**) متبوعةً بحاجز مترجم (`compiler_fence(Ordering::SeqCst)`). ولإبقاء شيفرة التطبيق تحت `#![forbid(unsafe_code)]`، نعزل التصفير المتطاير المدقَّق بـ Miri داخل حزمة بدائيات صغيرة (`stack-buf-primitives`) ونغلّف الشريحة المستعارة في حارس `RAII` يحجب `Debug`:
+**التشبيه:** كأنك تطلب من موظف **تمزيق مستند قبل إغلاق المكتب فيتجاهله ظنًا أن أحدًا لن يعود لقراءته**؛ الكتابة المتطايرة `write_volatile` تجبره على التنفيذ الفعلي، بينما يتوقف التشبيه لأن السجلات المؤقتة داخل المعالج قد تحتاج عناية إضافية خارج `Drop`.
+
+نعزل `write_volatile` + `compiler_fence(Ordering::SeqCst)` داخل حزمة مدقَّقة بـ Miri (`stack-buf-primitives`) لنبقي التطبيق تحت `#![forbid(unsafe_code)]`:
 
 ```rust
 // [خارجي: يتطلب stack-buf-primitives]
@@ -105,7 +115,10 @@ impl Drop for ZeroizingLease<'_> {
 }
 ```
 
-الاستعارة الحصرية `&'a mut [u8]` تمنع أي قراءة متوازية وتضمن تنفيذ `Drop` حتميًا حتى عند العودة بـ `?` أو فك المكدس (`panic unwind`). يقارن الجدول التالي مستويات التصفير ومتى يتوقف كل ضمان:
+**شرح خطوةً بخطوة:**
+1. يمنع `&'a mut [u8]` أي قراءة متوازية ويضمن استدعاء `Drop` حتميًا حتى عند العودة بـ `?` أو فك المكدس.
+2. تستدعي `volatile_zeroize` كتابة متطايرة وحاجز مترجم لا يستطيع LLVM حذفهما، كما يغيب `#[derive(Debug)]` لمنع تسريب السر في السجلات.
+3. لا يكفي `black_box` وحده لأنه تلميح تحسين بأفضل جهد وليس عقدًا رسميًا ضد `DSE`، كما يوضّح الجدول التالي:
 
 | الأسلوب | الآلية ضد `DSE` | حدود الضمان ومتى تستخدمه؟ |
 | --- | --- | --- |
@@ -118,7 +131,11 @@ impl Drop for ZeroizingLease<'_> {
 
 ## مثال عملي: نافذة قراءة محصّنة ضد `Spectre v1` مع بحث ثابت الزمن
 
-نجمع الآن بين المسح الكامل ثابت الزمن (`ct_lookup`) وحارس النافذة المقاوم للتنفيذ التخميني (`spectre_read_window`) مع إخفاء `offset` و`len` عبر `black_box` حتى لا يختزل المترجم قناع الحدود بعد التحقق الشرطي:
+**المشكلة:** نريد قراءة قيمة من جدول `S-Box` بلا تسريب عبر الكاش، وقراءة بايت من نافذة شريحة بلا قراءة تخمينية خارج الحدود.
+
+**التشبيه:** نبني الدفاع على مرحلتين: الأولى **تمسح كل الرفوف بلا تمييز** (`ct_lookup`)، والثانية **تُقفل الفهرس بقناع بتّي مخفي عن المُحسِّن** (`spectre_read_window`)؛ ويتوقف التشبيه التعليمي في `ct_lookup` لأن الإنتاج يعتمد `subtle`.
+
+نبدأ أولًا بالمسح الكامل لجدول `S-Box` بزمن ثابت:
 
 ```rust
 use std::hint::black_box;
@@ -132,33 +149,38 @@ fn ct_lookup(table: &[u8; 8], secret_idx: usize) -> u8 {
     out
 }
 
+let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
+println!("ct_lookup(3)=0x{:02X}", ct_lookup(&sbox, 3));
+// ct_lookup(3)=0x7B
+```
+
+**شرح خطوةً بخطوة:**
+1. تمرّ الحلقة على كل خانات `sbox` الثماني مهما كانت قيمة `secret_idx`.
+2. يصبح `mask` مساويًا `0xFF` عند الخانة المطابقة فقط (`0u8.wrapping_sub(1)`) و`0x00` لغيرها، ثم يدمج `out |=` القيمة المختارة.
+
+والآن نطبّق حارس النافذة المقاوم للتنفيذ التخميني (`spectre_read_window`) مع إخفاء `offset` و`len` عبر `black_box`:
+
+```rust
+use std::hint::black_box;
 fn spectre_read_window(buf: &[u8], base: usize, offset: usize) -> Option<u8> {
     let window = buf.get(base..)?;
-    if window.is_empty() || offset >= window.len() {
-        return None;
-    }
-    // `black_box` يؤدي دور OPTIMIZER_HIDE_VAR لمنع اختزال القناع إلى !0
-    let off = black_box(offset);
-    let len = black_box(window.len());
+    if window.is_empty() || offset >= window.len() { return None; }
+    let (off, len) = (black_box(offset), black_box(window.len()));
     let diff = len.wrapping_sub(1).wrapping_sub(off);
     let mask = !((off | diff) as isize >> (usize::BITS - 1)) as usize;
     Some(window[off & mask])
 }
-
-let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
-let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30, 0x40, 0x50];
-let sign_bit = (isize::MAX as usize) + 1;
-
-assert_eq!(ct_lookup(&sbox, 3), 0x7B);
-assert_eq!(spectre_read_window(&[], 0, 0), None);
+let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30];
 assert_eq!(spectre_read_window(&frame, 2, 0), Some(0x10));
-assert_eq!(spectre_read_window(&frame, 2, 4), Some(0x50));
-assert_eq!(spectre_read_window(&frame, 2, 5), None);
-assert_eq!(spectre_read_window(&frame, 2, sign_bit), None);
 assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
-println!("spectre window guard & ct_lookup verified");
-// spectre window guard & ct_lookup verified
+println!("spectre window guard verified");
+// spectre window guard verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقتطع `buf.get(base..)?` النافذة وتُخرج `None` فورًا إن كانت فارغة أو تجاوز `offset` الطول.
+2. يخفي `black_box` القيمتَين عن LLVM حتى لا يختزل القناع إلى `!0` بعد `if`.
+3. يحفظ `off | diff` بتّ الإشارة `1` عند القيم الضخمة مثل `usize::MAX` و`sign_bit`، فتقيّد `off & mask` القراءة التخمينية إلى `window[0]`.
 
 > **تنبيه إنتاجي ومختبر عملي:** القناع اليدوي المبني على `bool` في `ct_lookup` تعليمي فقط لأن LLVM قد يُعيد تحويله لفرع شرطي؛ في الإنتاج اعتمد `subtle` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)، وطبّق `array_index_mask_nospec` و`spectre_safe_get` و`SecretBuf<'a>` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 

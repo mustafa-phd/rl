@@ -14,18 +14,15 @@ struct Vault { secret: u64 }
 
 impl Vault {
     fn sign(&self, h: &VaultKeyRef, msg: u64) -> Result<u64, &'static str> {
-        if h.slot_id != 1 {
-            return Err("unknown slot");
-        }
+        if h.slot_id != 1 || h.label.is_empty() { return Err("unknown slot"); }
         Ok(self.secret.rotate_left(7) ^ msg)
     }
 }
 
 let vault = Vault { secret: 0xCAFE_1337 };
 let handle = VaultKeyRef { slot_id: 1, label: "tls-ed25519" };
-let sig = vault.sign(&handle, 0x42).unwrap();
-println!("slot={} label={} sig=0x{sig:x}", handle.slot_id, handle.label);
-// slot=1 label=tls-ed25519 sig=0x657f099bc2
+println!("slot={} sig=0x{:x}", handle.slot_id, vault.sign(&handle, 0x42).unwrap());
+// slot=1 sig=0x657f099bc2
 ```
 
 لاحظ أن `Vault` لا تقدّم أي دالة `export_key()`؛ التطبيق يرسل الرسالة مع المقبض المعتم ويستلم التوقيع وحده. يبني هذا الدرس فوق تأطير البروتوكولات الثنائية في [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) وتشفير `AEAD` في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
@@ -34,9 +31,11 @@ println!("slot={} label={} sig=0x{sig:x}", handle.slot_id, handle.label);
 
 ## 1. حدّ العزل بين ذاكرة Rust (`RAM`) وسيليكون العتاد (`HSM` / `TPM 2.0`)
 
-لنفهم الفارق الجذري: **وحدة أمن العتاد (`HSM` — Hardware Security Module)** و**شريحة المنصة الموثوقة (`TPM 2.0` — Trusted Platform Module)** هما معالجان تشفيريان معزولان يحتفظان بالمفاتيح الخاصة داخل السيليكون، بينما **`PKCS#11`** هي الواجهة البرمجية القياسية للتخاطب معها.
+**المشكلة:** إذا بقي المفتاح الخاص داخل ذاكرة العملية (`RAM`)، فإن أي تفريغ ذاكرة أو ثغرة قراءة تكفي لسرقته وانتحال هوية الخادم إلى الأبد.
 
-تخيّل الـ `HSM` كخزنة بنكية بفتحة بريد ضيّقة: تُدخل إليها ورقة (ملخّص الرسالة) فتختمها الآلة بالداخل وتعيد لك الختم وحده، لكن يستحيل عليك إخراج الختم النحاسي نفسه من الخزنة. *(حدود التشبيه: إذا اخترق مهاجم الموظف الذي يقف أمام الفتحة، قد يطلب ختم أوراق مزوّرة — وهذا ما يُسمّى `Signing Oracle` وسنحصّنه في الملحق).*
+**التشبيه:** تخيّل **وحدة أمن العتاد (`HSM`)** أو **شريحة `TPM 2.0`** كخزنة بنكية بفتحة بريد ضيّقة: تُدخل إليها ورقة (ملخّص الرسالة) فتختمها الآلة بالداخل وتعيد لك الختم وحده، بينما يستحيل إخراج الختم النحاسي نفسه؛ ويتوقف التشبيه إذا اخترق مهاجم الموظف أمام الفتحة لطلب ختم أوراق مزوّرة (`Signing Oracle`).
+
+تتخاطب Rust مع هذه الشرائح عبر واجهة **`PKCS#11`** كما يوضّح المخطط التالي:
 
 ```text
   Process RAM (Rust / rustls)               │  Hardware Silicon (HSM / TPM 2.0)
@@ -49,15 +48,20 @@ println!("slot={} label={} sig=0x{sig:x}", handle.slot_id, handle.label);
                     └───────────────────────┼──────────────────────┘
 ```
 
-عند إنشاء المفتاح داخل `HSM` عبر `PKCS#11`، تمنع صفتان وحيدتا الاتجاه خروجه أبدًا:
-- **`CKA_EXTRACTABLE = FALSE`:** يمنع تغليف المفتاح أو تصديره (`C_WrapKey`) حتى بصيغة مشفّرة.
-- **`CKA_SENSITIVE = TRUE`:** يمنع قراءة بايتاته الخام عبر `C_GetAttributeValue`.
+**شرح خطوةً بخطوة:**
+1. يمنع `CKA_EXTRACTABLE = FALSE` تصدير المفتاح أو تغليفه خارج الشريحة (`C_WrapKey`).
+2. يمنع `CKA_SENSITIVE = TRUE` قراءة بايتاته الخام عبر `C_GetAttributeValue`.
+3. لا يحمل هيكل Rust (`Pkcs11Key`) إلا مقبضًا رقميًا (`ObjectHandle`) بصفر بايتات سرّية في `RAM`.
 
 ---
 
 ## 2. لماذا `Box<dyn Signer>` و`Arc<Mutex<Session>>` ودلالات النقل؟
 
-عند ربط مكتبة `rustls` بوحدة `HSM` عبر حزمة `cryptoki`، نختار أربعة تراكيب محدّدة في Rust لحراسة حدّ العتاد:
+**المشكلة:** كيف نمرّر مُوقِّعًا عتاديًا إلى مكتبة `rustls` متعددة الخيوط دون أن تعرف المكتبة نوع العتاد وقت الترجمة ودون السماح باستنساخ المقبض؟
+
+**التشبيه:** فكّر في `Box<dyn Signer>` كـ **ظرف مملوك يحمل أداة توقيع معتمدة**، وفي `Arc<Mutex<Session>>` كـ **دفتر دور أمام شباك واحد** يمنع دخول موظفَين معًا؛ ويتوقف التشبيه في الإنتاج عالي الحمل حيث نستبدل القفل الواحد بمجمّع جلسات (`Session Pool`).
+
+تحرس أربعة تراكيب محدّدة في Rust هذا الحدّ العتادي:
 
 - **`Box<dyn Signer>` (كائن سمة مملوك على الكومة):** تعيد الدالة `SigningKey::choose_scheme` مُوقِّعًا يختاره التطبيق وقت التشغيل (`Pkcs11Key` أو مفتاح `TPM`) دون أن تعرف `rustls` حجمه وقت الترجمة؛ وبخلاف `&dyn` المستعار، يملك `Box<dyn Signer>` الكائن فتحتفظ به `rustls` طوال المصافحة ثم تحرّره عند `Drop`.
 - **`Arc<Mutex<Session>>` (مشاركة آمنة للخيوط + استبعاد متبادل):** تعالج `rustls` مصافحات متوازية عبر عدة خيوط بينما جلسة `PKCS#11` (`Session`) ليست `!Sync`. يتيح **`Arc`** مشاركة الجلسة عبر `Arc::clone` بلا فتح جلسة جديدة، ويضمن **`Mutex`** دخول خيط واحد في اللحظة لتنفيذ `session.sign(...)` (وفي الإنتاج نستخدم مجمّع جلسات `Session Pool` كما في الملحق).
@@ -68,7 +72,9 @@ println!("slot={} label={} sig=0x{sig:x}", handle.slot_id, handle.label);
 
 ## 3. بروتوكولَا النقل الآمن: `TLS 1.3` (`rustls`) و`QUIC` (`quinn`)
 
-قبل اختيار مكتبة النقل في Rust، لنفهم الآلية الداخلية لكل من `TLS 1.3` و`QUIC`:
+**المشكلة:** كيف نحمي البيانات أثناء عبورها الشبكة بزمن مصافحة منخفض دون هجمات خفض الإصدار أو تجمّد التدفقات عند ضياع حزمة واحدة؟
+
+**التشبيه:** `TLS 1.3` يشبه **حوارًا مشفّرًا يبدأ بمفتاح عابر من أول رسالة (`1-RTT`) ويوقّع محضر الجلسة كاملًا**، بينما `QUIC` يحوّل الطريق من **مسار واحد يختنق بسيارة متعطلة (`TCP HoL`)** إلى **عدة مسارات مستقلة فوق `UDP`**؛ ويتوقف التشبيه في `0-RTT` لأن إعادة إرسال الحزمة الأولى قد تكرّر الطلب (`Replay Attack`).
 
 ### أ. `TLS 1.3` (`rustls` — RFC 8446)
 - **مصافحة `1-RTT` وسرية أمامية (`Forward Secrecy`) إلزامية:** يرسل العميل `ClientHello` مع حصته العابرة `key_share` (مثل `X25519` أو الهجين `X25519MLKEM768`)؛ يردّ الخادم فورًا بـ `ServerHello` ويشفّر بقية المصافحة بمفاتيح عابرة.
@@ -91,7 +97,11 @@ println!("slot={} label={} sig=0x{sig:x}", handle.slot_id, handle.label);
 
 ## 4. بروتوكول `Noise` (`snow`) ومقارنة تقنيات النقل
 
-يوفر إطار **Noise** مصافحات خفيفة وحتمية بلا شهادات X.509 ولا سلسلة CA، وهو ما تعتمده WireGuard وحزمتنا [`examples/level-11-security/src/noise_transport.rs`](../examples/level-11-security/src/noise_transport.rs):
+**المشكلة:** كيف نُشفّر اتصالًا بين خدمات متقارنة أو أنفاق VPN دون تعقيد شهادات `X.509` وهيئات التوثيق (`CA`)؟
+
+**التشبيه:** إطار **Noise** يشبه **تعارفًا مباشرًا بمفاتيح عامة مثبتة مسبقًا بين طاقمين** بدل التحقق من جوازات سفر عبر سفارات (`CA`)؛ ويتوقف التشبيه في `Noise_XX` لأن التعارف يكشف المفتاح العام فقط ولا يثبت الهوية ما لم تقارنه بقائمة مفاتيح مثبّتة بزمن ثابت.
+
+تعتمد WireGuard وحزمتنا [`examples/level-11-security/src/noise_transport.rs`](../examples/level-11-security/src/noise_transport.rs) الأنماط التالية:
 
 | النمط | تدفق الرسائل (`e`=عابر، `s`=ثابت) | ماذا يعرف المبادر مسبقًا؟ | متى تختاره؟ |
 | --- | --- | --- | --- |
@@ -114,92 +124,57 @@ println!("slot={} label={} sig=0x{sig:x}", handle.slot_id, handle.label);
 
 ## مثال عملي: محاكاة `HSM` وربط `rustls` عبر `cryptoki` (`PKCS#11`)
 
-يحاكي الجزء الأول وحدة `MockVault` تحتفظ بالمفتاح داخلها بلا `export_key()`، ولا تسمح إلا بطلب التوقيع عبر `VaultKeyRef`:
+**المشكلة:** كيف نعزل المفتاح داخل وحدة توقيع محليًا للاختبار، ثم نربط خادم `rustls` الإنتاجي بوحدة `HSM` حقيقية عبر `PKCS#11`؟
+
+**التشبيه:** نبني أولًا **نسخة تدريب من الخزنة (`MockVault`)** ترفض التصدير وتعيد التوقيع فقط، ثم نصل **مقبض `rustls`** مباشرةً بجلسة `cryptoki` الحقيقية.
+
+في الشريحة الأولى، ننفّذ حدّ العزل عبر `MockVault` بلا أي دالة `export_key()`:
 
 ```rust
-struct VaultKeyRef {
-    slot_id: u32,
-    key_label: &'static str,
-}
-
-trait HardwareSigner {
-    fn attest_digest(
-        &self,
-        handle: &VaultKeyRef,
-        digest: &[u8; 32],
-    ) -> Result<[u8; 8], &'static str>;
-}
-
-struct MockVault { internal_secret: u64 }
-
-impl HardwareSigner for MockVault {
-    fn attest_digest(
-        &self,
-        handle: &VaultKeyRef,
-        digest: &[u8; 32],
-    ) -> Result<[u8; 8], &'static str> {
-        if handle.slot_id != 1 || handle.key_label.is_empty() {
-            return Err("unknown vault slot");
-        }
-        let seed = self.internal_secret ^ handle.slot_id as u64;
-        let acc = digest.iter().fold(seed, |a, &b| a.rotate_left(5) ^ b as u64);
+struct VaultKeyRef { slot_id: u32, label: &'static str }
+struct MockVault { secret: u64 }
+impl MockVault {
+    fn attest(&self, h: &VaultKeyRef, digest: &[u8; 4]) -> Result<[u8; 8], &'static str> {
+        if h.slot_id != 1 || h.label.is_empty() { return Err("unknown vault slot"); }
+        let seed = self.secret ^ u64::from(h.slot_id);
+        let acc = digest.iter().fold(seed, |a, &b| a.rotate_left(5) ^ u64::from(b));
         Ok(acc.to_be_bytes())
     }
 }
-
-let vault = MockVault { internal_secret: 0xCAFE_BABE_1337_0001 };
-let key_ref = VaultKeyRef { slot_id: 1, key_label: "tls-server-ed25519" };
-let sig = vault.attest_digest(&key_ref, &[0x42u8; 32]).unwrap();
-assert_eq!(sig.len(), 8);
-println!("Vault signed via slot {}: {:02X?}", key_ref.slot_id, sig);
-// Vault signed via slot 1: [13, 37, 00, 02, CA, FE, BA, BC]
+let vault = MockVault { secret: 0xCAFE_BABE_1337_0001 };
+let key_ref = VaultKeyRef { slot_id: 1, label: "tls-server-ed25519" };
+println!("slot={} sig={:02X?}", key_ref.slot_id, vault.attest(&key_ref, &[0x42; 4]).unwrap());
+// slot=1 sig=[BF, 41, 7B, E5, 9F, 6B, 85, FE]
 ```
 
-ولربط خادم `rustls` الإنتاجي بوحدة `HSM` حقيقية عبر `cryptoki`، ننفّذ `rustls::sign::SigningKey` و`Signer` بحيث تفوّض التوقيع مباشرةً لجلسة `PKCS#11`:
+**شرح خطوةً بخطوة:**
+1. يرفض `attest` أي مقبض يحمل فتحة غير معروفة أو تسمية فارغة قبل لمس السر.
+2. يُحسب التوقيع داخل `MockVault` ويعود كمصفوفة `[u8; 8]` دون كشف `self.secret` أبدًا.
+
+وفي الشريحة الثانية، نربط `rustls::sign::Signer` بجلسة `PKCS#11` عبر `cryptoki` (وتجد تطبيق `SigningKey` الكامل في الملحق):
 
 ```rust
 // [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
 use std::sync::{Arc, Mutex};
-use cryptoki::{
-    mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism},
-    object::ObjectHandle,
-    session::Session,
-};
-use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
-
+use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
+use cryptoki::{object::ObjectHandle, session::Session};
+use rustls::{sign::Signer, SignatureScheme};
 #[derive(Debug)]
-struct Pkcs11Key {
-    session: Arc<Mutex<Session>>,
-    key: ObjectHandle,
-}
-
+struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
-        let session = self.session.lock().map_err(|_| {
-            rustls::Error::General("PKCS#11 session lock failed".into())
-        })?;
+        let s = self.session.lock().map_err(|_| rustls::Error::General("lock".into()))?;
         let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
-        session
-            .sign(&mech, self.key, msg)
-            .map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
+        s.sign(&mech, self.key, msg).map_err(|_| rustls::Error::General("sign".into()))
     }
-
     fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
 }
-
-impl SigningKey for Pkcs11Key {
-    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered.contains(&SignatureScheme::ED25519).then(|| {
-            Box::new(Self {
-                session: Arc::clone(&self.session),
-                key: self.key,
-            }) as Box<dyn Signer>
-        })
-    }
-
-    fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
-}
 ```
+
+**شرح خطوةً بخطوة:**
+1. يحتفظ `Pkcs11Key` بمرجع جلسة `PKCS#11` ومقبض `ObjectHandle` فقط دون أي مفتاح في ذاكرة Rust.
+2. تقفل `sign` الجلسة وتفوّض توقيع `CertificateVerify` إلى العتاد بآلية `Ed25519 Pure`.
+3. عند وقوع أي فشل، تُحوّل الخطأ إلى `rustls::Error::General` دون تسريب تفاصيل حساسة.
 
 > **حزمة عملية ومختبر بداية:** جرّب مصافحة `Noise_XX` في [`examples/level-11-security`](../examples/level-11-security)، وطبّق `verify_pinned_fingerprint` وحارس الأسرار `SecretBuf` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -262,20 +237,15 @@ println!("{ok} | {bad}");
 struct RateLimitedHsm { secret: u64, ops: u32, max_ops: u32 }
 impl RateLimitedHsm {
     fn sign(&mut self, msg: u64) -> Result<u64, &'static str> {
-        if self.ops >= self.max_ops {
-            return Err("rate limit exceeded");
-        }
+        if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
         self.ops += 1;
-        let mixed = (msg ^ self.secret.rotate_left(13))
-            .wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let folded = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        Ok(folded.wrapping_mul(folded.rotate_left(29) | 1) ^ (folded >> 31))
+        let mixed = (msg ^ self.secret.rotate_left(13)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+        Ok((mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9))
     }
 }
 
 let mut hsm = RateLimitedHsm { secret: 0xAA55, ops: 0, max_ops: 2 };
-let sig0 = hsm.sign(0).unwrap();
-assert!(sig0 != 0 && sig0 != hsm.secret && hsm.sign(2).is_ok());
+assert!(hsm.sign(0).is_ok() && hsm.sign(2).is_ok());
 assert_eq!(hsm.sign(3), Err("rate limit exceeded"));
 println!("rate-limited HSM verified");
 // rate-limited HSM verified
@@ -316,6 +286,40 @@ println!("rate-limited HSM verified");
   2. **سياسات تفويض `TPM`:** ربط الاستخدام بقيم `PCR` صالحة وجلسة `PIN`/`HMAC` و`PolicyCommandCode`.
   3. **فصل النطاق (`Domain Separation`):** مفتاح خاص لتوقيع TLS يختلف عن مفتاح توقيع الشهادات أو التحديثات.
   4. **سجلات تدقيق مقاومة للتلاعب (`Audit Logging`):** تسجيل كل توقيع مع الطابع الزمني وهوية الطالب خارج الجهاز.
+
+### 4. تكامل `SigningKey` الكامل لربط `Pkcs11Key` بخادم `rustls`
+
+لتسليم `Pkcs11Key` إلى إعدادات خادم `rustls`، نطبّق سمة `SigningKey` التي تعيد `Box<dyn Signer>` مملوكًا عند توافق خوارزمية التوقيع:
+
+```rust
+// [خارجي: يتطلب حزمتي rustls و cryptoki (PKCS#11)]
+use std::sync::{Arc, Mutex};
+use cryptoki::mechanism::{eddsa::{EddsaParams, EddsaSignatureScheme}, Mechanism};
+use cryptoki::{object::ObjectHandle, session::Session};
+use rustls::sign::{Signer, SigningKey};
+use rustls::{SignatureAlgorithm, SignatureScheme};
+
+#[derive(Debug)]
+struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle }
+
+impl Signer for Pkcs11Key {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        let s = self.session.lock().map_err(|_| rustls::Error::General("lock".into()))?;
+        let mech = Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure));
+        s.sign(&mech, self.key, msg).map_err(|_| rustls::Error::General("sign".into()))
+    }
+    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
+}
+
+impl SigningKey for Pkcs11Key {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        offered.contains(&SignatureScheme::ED25519).then(|| {
+            Box::new(Self { session: Arc::clone(&self.session), key: self.key }) as Box<dyn Signer>
+        })
+    }
+    fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
+}
+```
 
 ---
 

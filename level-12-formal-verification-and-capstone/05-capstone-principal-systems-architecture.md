@@ -32,96 +32,127 @@ println!("ok={ok:?}, full={:?}, q={q:?}", admit_frame(b"RL\x00\x08\x00\x00", &mu
 
 ## 1. طبقة البروتوكول (`protocol`): فكّ الترميز صفري النسخ بلا `panic!`
 
-عند قراءة بايتات غير موثوقة من الشبكة، نريد هدفين متكاملين:
-- **استعارة صفرية النسخ (`Zero-Copy Borrowing`):** يحمل `Frame<'a>` شريحة مستعارة `payload: &'a [u8]` من مخزن السلك مباشرةً دون نسخ؛ والرمز **`'_`** (**عمر مُختصر `Elided Lifetime`**) في `Result<Frame<'_>, ProtoErr>` يربط عمر الناتج تلقائيًا بـ `raw` فيمنع أي مؤشر معلّق (`E0597`).
-- **فهرسة مغلقة على الفشل (`Fail-Closed Slicing`):** نستخدم `split_at_checked(HEADER_LEN)` و `rest.get(..len)` بدل الفهرسة المباشرة `raw[..len]` التي تطلق `panic!` (ثغرة حجب خدمة `DoS`) عند الحزم المبتورة.
+**المشكلة:** فهرسة بايتات الشبكة مباشرةً (`raw[..len]`) تحوّل أي حزمة مبتورة من مهاجم إلى `panic!` يُسقط الخدمة (`DoS`)، بينما نسخ كل حمولة إلى `Vec` جديد يهدر الذاكرة والأداء.
+
+**التشبيه:** يشبه فكّ الترميز الصفري للنسخ مفتّش جمارك يفحص غلاف طرد مختوم ويقرأ ملصق الوزن قبل الإشارة لمحتواه في مكانه دون تفريغه في صندوق جديد؛ فإن كان الملصق ممزقًا أو الوزن مبالغًا فيه رُفض فورًا. **حدود التشبيه:** استعارة الحمولة مباشرةً (`Frame<'a>`) تقيّد عمر الإطار بعمر مخزن السلك، لذا يحوّل نظام التخرج الإطار إلى `FixedBuf` مملوك عند إرساله عبر المهام.
+
+نبدأ بتفكيك الترويسة والتحقق من البصمة السحرية وسقف الحمولة عبر **`split_at_checked`** المغلقة على الفشل:
 
 ```rust
 #![forbid(unsafe_code)]
-
-const MAGIC: [u8; 2] = *b"RL";
-const HEADER_LEN: usize = 6;
-const MAX_PAYLOAD: usize = 64;
-
-#[derive(Debug, PartialEq, Eq)]
-enum ProtoErr { Truncated, BadMagic, TooLarge }
-
-#[derive(Debug, PartialEq, Eq)]
-struct Frame<'a> { seq: u16, payload: &'a [u8] }
-
-fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
-    let (hdr, rest) = raw.split_at_checked(HEADER_LEN).ok_or(ProtoErr::Truncated)?;
-    if [hdr[0], hdr[1]] != MAGIC {
-        return Err(ProtoErr::BadMagic);
-    }
+#[derive(Debug, PartialEq, Eq)] enum ProtoErr { Truncated, BadMagic, TooLarge }
+fn parse_header(raw: &[u8]) -> Result<(u16, usize, &[u8]), ProtoErr> {
+    let (hdr, rest) = raw.split_at_checked(6).ok_or(ProtoErr::Truncated)?;
+    if [hdr[0], hdr[1]] != *b"RL" { return Err(ProtoErr::BadMagic); }
     let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
     let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
-    if len > MAX_PAYLOAD {
-        return Err(ProtoErr::TooLarge);
-    }
-    let payload = rest.get(..len).ok_or(ProtoErr::Truncated)?;
-    Ok(Frame { seq, payload })
+    if len > 64 { return Err(ProtoErr::TooLarge); }
+    Ok((seq, len, rest))
 }
+let (seq, len, rest) = parse_header(b"RL\x00\x07\x00\x02\xAA\xBB").unwrap();
+assert_eq!((seq, len, rest.len()), (7, 2, 2));
+assert_eq!(parse_header(b"bad"), Err(ProtoErr::Truncated));
+```
 
-let wire_ok = [b'R', b'L', 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB];
-let frame = decode_frame(&wire_ok).expect("valid frame");
-assert_eq!(decode_frame(b"bad"), Err(ProtoErr::Truncated));
+**شرح خطوةً بخطوة:**
+1. تقسم `split_at_checked(6)` الشريحة بأمان وتعيد `Err(ProtoErr::Truncated)` إذا قلّ طول الحزمة عن 6 بايتات دون أي `panic!`.
+2. تفحص الدالة البصمة السحرية `*b"RL"` وتقرأ `seq` و `len` بترتيب `Big-Endian`، ثم ترفض أي طول يتجاوز السقف `64`.
+3. الآن نقتطع الحمولة نفسها بصفر نسخ في `Frame<'a>` باستخدام العمر المختصر `'_` و `rest.get(..len)`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)] struct Frame<'a> { seq: u16, payload: &'a [u8] }
+fn slice_payload(seq: u16, len: usize, rest: &[u8]) -> Option<Frame<'_>> {
+    rest.get(..len).map(|payload| Frame { seq, payload })
+}
+let wire = [0xAAu8, 0xBB];
+let frame = slice_payload(7, 2, &wire).expect("valid payload");
+assert_eq!(slice_payload(7, 5, &wire), None);
 println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len());
 // decoded frame: seq=7 payload_len=2
 ```
+
+**شرح خطوةً بخطوة:**
+1. يربط العمر المختصر `'_` في `Option<Frame<'_>>` عمر `payload` بعمر الشريحة `rest` تلقائيًا فيمنع أي مؤشر معلّق (`E0597`).
+2. تعيد `rest.get(..len)` القيمة `None` عند نقص البايتات (`len = 5` على شريحة بطول 2) بدل `panic!` الفهرسة المباشرة.
+3. ينتج `Frame { seq: 7, payload }` بصفر تخصيص كومة وصفر نسخ لبايتات الحمولة.
 
 ---
 
 ## 2. طبقة الطابور المحدود (`queue`): `Const Generics` و `core::array::from_fn`
 
-بدل استخدام قناة غير محدودة تنمو حتى نفاد الذاكرة (`OOM`)، نحجز مخزنًا ثابت السعة على المكدس عبر `const N: usize`. لكن لماذا نستخدم **`core::array::from_fn(|_| None)`** بدل `[None; N]`؟
+**المشكلة:** استخدام قناة غير محدودة (`unbounded_channel`) يسمح لمنتِج سريع بتكديس ملايين الرسائل عند بطء المستهلك حتى تنفد الذاكرة (`OOM`) وتنهار الخدمة.
 
-لأن `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية ليست `Copy` (سواء حملت `String` أم `FixedBuf<MAX_PAYLOAD_LEN>` من `stack-buf-primitives` في `examples/level-12-verification`). تبني `from_fn` كل خانة مستقلة وتعمل حتى عند `N == 0`:
+**التشبيه:** يشبه الطابور المحدود رفّ تسليم في مطعم يتسع لصينيتين فقط؛ عندما يمتلئ الرف يُعيد الصينية الثالثة للنادل صراحةً (**ضغط عكسي — `Backpressure`**) بدل تكديس الصواني حتى تنهار الطاولة. **حدود التشبيه:** يوضّح `BoundedStack` أدناه الفكرة بترتيب LIFO، بينما يستخدم نظام التخرج (`examples/level-12-verification`) طابورًا حلقيًا بترتيب FIFO.
+
+نحجز المخزن على المكدس عبر `const N: usize` ونبنيه بـ **`core::array::from_fn(|_| None)`** بدل `[None; N]` لأن `[None; N]` تشترط `Option<T>: Copy` بينما الإطارات الإنتاجية (`String` أو `FixedBuf`) ليست `Copy`:
 
 ```rust
 #![forbid(unsafe_code)]
-
-struct BoundedStack<T, const N: usize> {
-    slots: [Option<T>; N],
-    top: usize,
-}
-
+struct BoundedStack<T, const N: usize> { slots: [Option<T>; N], top: usize }
 impl<T, const N: usize> BoundedStack<T, N> {
-    fn new() -> Self {
-        Self { slots: core::array::from_fn(|_| None), top: 0 }
-    }
+    fn new() -> Self { Self { slots: core::array::from_fn(|_| None), top: 0 } }
     fn push(&mut self, item: T) -> Result<(), T> {
-        if self.top == N {
-            // ضغط عكسي صريح (يشمل N == 0)
-            return Err(item);
-        }
+        if self.top == N { return Err(item); }
         self.slots[self.top] = Some(item);
         self.top += 1;
         Ok(())
     }
-    fn pop(&mut self) -> Option<T> {
-        if self.top == 0 {
-            return None;
-        }
-        self.top -= 1;
-        self.slots[self.top].take()
-    }
 }
+let mut s: BoundedStack<String, 2> = BoundedStack::new();
+assert_eq!(s.push(String::from("f-1")), Ok(()));
+assert_eq!(s.push(String::from("f-2")), Ok(()));
+assert_eq!(s.push(String::from("f-3")), Err(String::from("f-3")));
+```
 
-let mut stack: BoundedStack<String, 2> = BoundedStack::new();
-assert_eq!(stack.push(String::from("f-1")), Ok(()));
-assert_eq!(stack.push(String::from("f-2")), Ok(()));
-assert_eq!(stack.push(String::from("f-3")), Err(String::from("f-3")));
-assert_eq!(stack.pop().as_deref(), Some("f-2"));
+**شرح خطوةً بخطوة:**
+1. تُنشئ `core::array::from_fn(|_| None)` كل خانة مستقلة دون نسخ، وتعمل بأمان حتى عند `N == 0`.
+2. عند امتلاء السعة (`self.top == N`) ترفض `push` العنصر وتعيد ملكيته في `Err(item)` ليقرر المنتِج الانتظار أو إسقاطه.
+3. وعند سحب عنصر غير `Copy` من المصفوفة، نستخدم **`Option::take()`** لنقل الملكية وإحلال `None` مكانها بلا `unsafe`:
+
+```rust
+fn pop_slot<T>(slots: &mut [Option<T>], top: &mut usize) -> Option<T> {
+    if *top == 0 { return None; }
+    *top -= 1;
+    slots[*top].take() // ينقل الملكية دون اشتراط T: Copy
+}
+let mut slots = [Some(String::from("f-1")), Some(String::from("f-2"))];
+let mut top = 2;
+assert_eq!(pop_slot(&mut slots, &mut top).as_deref(), Some("f-2"));
+assert_eq!(pop_slot(&mut slots, &mut top).as_deref(), Some("f-1"));
 println!("bounded stack backpressure verified");
 // bounded stack backpressure verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. يفحص السطر الثاني خلوّ المكدس (`*top == 0`) لتفادي نقصان الفيضان (`underflow`) في `usize`.
+2. تستبدل `slots[*top].take()` القيمة `Some(String)` بـ `None` وتعيد ملكية `String` بأمان تام دون الحاجة لـ `Clone` أو `Copy`.
+3. تضمن هذه البنية معًا سعة ثابتة على المكدس بصفر `unsafe` وضغط عكسي صريح.
 
 ---
 
 ## 3. طبقة الخدمة (`service`): دورة الإغلاق المنظّم (`Graceful Shutdown`)
 
-تُغلق خدمة التخرج (`CapstoneService` في `examples/level-12-verification/src/service.rs`) مسار التشغيل بدورة حياة صريحة تمنع الجمود (`Deadlock`) وفقدان الإطارات المقبولة، وتستعين بحارس إسقاط (`WorkerExitGuard` عبر `Drop`) لإيقاظ المنتظرين فور تعثّر العامل:
+**المشكلة:** إيقاف الخادم فجأةً يُضيع الإطارات المقبولة داخل الطابور، أو يترك المنتجين عالقين للأبد في حالة جمود (`Deadlock`) بانتظار مساحة لن تُفرغ أبدًا.
+
+**التشبيه:** يشبه **الإغلاق المنظّم (`Graceful Shutdown`)** إغلاق مقهى في نهاية الدوام: يُغلق الباب أمام الزبائن الجدد أولًا (`ShuttingDown`)، ثم تُنهى طلبات الزبائن الجالسين بالترتيب (`Draining`) قبل إطفاء الأنوار (`Stopped`). **حدود التشبيه:** في الخدمة الفعلية (`CapstoneService`) نضيف أيضًا حارس إسقاط (`WorkerExitGuard` عبر `Drop`) لإيقاظ المنتظرين فورًا إذا تعثّر العامل بـ `panic!`.
+
+```rust
+#[derive(Debug, PartialEq, Eq)] enum Phase { Running, Draining, Stopped }
+fn next_step(phase: Phase, queued: usize, shutdown: bool) -> Phase {
+    match (phase, shutdown, queued) {
+        (Phase::Running, true, _) => Phase::Draining,
+        (Phase::Draining, _, 0) => Phase::Stopped,
+        (p, _, _) => p,
+    }
+}
+let p = next_step(Phase::Running, 3, true);
+assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::Stopped));
+```
+
+**شرح خطوةً بخطوة:**
+1. عند تلقي إشارة الإغلاق (`shutdown == true`) تنتقل الخدمة من `Running` إلى `Draining` فترفض الطلبات الجديدة وتوقظ أي منتظر.
+2. لا تنتقل الخدمة إلى `Stopped` إلا بعد تفريغ جميع الإطارات المقبولة مسبقًا (`queued == 0`)، مما يمنع الفقدان الصامت.
+3. يلخّص المخطط التالي دورة الحياة الكاملة في `examples/level-12-verification/src/service.rs`:
 
 ```text
   آلة حالة الإغلاق المنظّم والتفريغ (Graceful Shutdown / Drain):
@@ -214,23 +245,12 @@ println!("late={late_submit:?}, drained={buffered}");
 
 ```rust
 #![forbid(unsafe_code)]
-
-fn encode_and_push(
-    seq: u16,
-    payload: &[u8],
-    q: &mut Vec<u16>,
-    cap: usize,
-) -> Result<(), &'static str> {
-    if payload.len() > 16 {
-        return Err("payload too large");
-    }
-    if q.len() >= cap {
-        return Err("backpressure: full");
-    }
+fn encode_and_push(seq: u16, p: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<(), &'static str> {
+    if p.len() > 16 { return Err("payload too large"); }
+    if q.len() >= cap { return Err("backpressure: full"); }
     q.push(seq);
     Ok(())
 }
-
 let mut q = Vec::new();
 assert_eq!(encode_and_push(1, &[0u8; 17], &mut q, 2), Err("payload too large"));
 assert_eq!(encode_and_push(1, b"ok", &mut q, 2), Ok(()));

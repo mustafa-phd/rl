@@ -2,7 +2,7 @@
 
 التحقق الصوري لا يُضاف كملصق في آخر يوم قبل الإطلاق؛ بل يُبنى منذ السطر الأول عبر **تصميم موجَّه بالبرهان**: حوّل الشروط الرياضية إلى **أنواع صريحة** لا تُنشأ إلا عبر بوابة فحص واحدة، واعزل **النواة المنطقية النقية** عن الشبكة والقرص. حينها يفرض مترجم Rust نصف براهينك مجانًا، ويبرهن **Kani** أو **Verus** النصف الباقي في ثوانٍ!
 
-**خريطة الدرس:** برنامج قصير يحرس الفهرس بـ `RegisterId<BANKS>` ← `Const Generics` وبوابات البناء ← مبدأ `Parse, Don't Validate` ← آلة الحالة المختومة (`Sealed Typestate`) ← النواة الوظيفية والغلاف الإمرائي ← ملحق التحصين المتقدّم للإنتاج (ثوابت السلامة والصلاحية، `cargo asm`، `DomainHmacVerifier`، التزامات `TLA+`/`Refinement`، وهرم الثقة).
+**خريطة الدرس:** برنامج قصير يحرس الفهرس بـ `RegisterId<BANKS>` ← `Const Generics` وبوابات البناء ← مبدأ `Parse, Don't Validate` ← الانتقالات المحروسة بالمُحقّق بلا عمى منطقي ← النواة الوظيفية والغلاف التنفيذي ← ملحق التحصين المتقدّم للإنتاج (ثوابت السلامة والصلاحية، `cargo asm`، `DomainHmacVerifier`، التزامات `TLA+`/التطابق التكريري، `mod handshake` الكامل، وهرم الثقة).
 
 ## مثال عملي: ثابت فهرسة محروس بالنوع (`RegisterId<BANKS>`)
 
@@ -32,10 +32,11 @@ println!("wire(2)={:#X}, wire(4)={bad:?}", load_register(&regs, id));
 
 ## 1. التعميم بالثوابت (`Const Generics`) وبوابات البناء (`Smart Constructors`)
 
-يجمع `RegisterId<BANKS>` تقنيتين بسيطتين:
+**المشكلة:** تمرير أرقام فهارس خام (`u8`/`usize`) عبر طبقات النظام يجبر كل دالة على إعادة فحص الحدود، أو يعرّضها لـ `panic!` إن نسيت فحصًا واحدًا.
 
-- **التعميم بالثوابت (`Const Generics`):** في `Bank<const N: usize>` تكون `N` قيمة ثابتة معروفة وقت الترجمة وجزءًا من هوية النوع؛ لذلك `Bank<4>` و `Bank<8>` نوعان مختلفان يمنع المترجم الخلط بينهما.
-- **بوابة البناء (`Smart Constructor`):** دالة مثل `from_wire` هي الباب الوحيد لإنشاء النوع (لأن الحقل الداخلي خاص داخل وحدة `mod`). نستخدم `(cond).then_some(val)` للإنشاء السريع (`Eager`)، أو `(cond).then(|| expr)` عندما يكون حساب القيمة مكلفًا ونريده كسولًا (`Lazy`) فقط عند تحقق الشرط.
+**التشبيه:** يشبه ذلك بوابة تفتيش واحدة في مطار لا يعبرها أحد إلا بتذكرة مختومة — فلا يضطر كل مضيف لإعادة فحص جواز السفر عند كل مقعد. **حدود التشبيه:** لا تمنع البوابة التحايل إلا إذا أُخفي الحقل الداخلي للنوع داخل وحدة `mod` خاصة.
+
+يجمع `RegisterId<BANKS>` بين **التعميم بالثوابت (`Const Generics`)** حيث تصبح السعة `N` جزءًا من هوية النوع (`Bank<4>` يختلف عن `Bank<8>`)، وبين **بوابة البناء (`Smart Constructor`)** عبر `(cond).then_some(val)` (سريع) أو `(cond).then(|| expr)` (كسول):
 
 ```rust
 struct Bank<const N: usize>([u32; N]);
@@ -53,159 +54,138 @@ assert_eq!(parse_slot(2, 4), Some(2));
 assert_eq!(parse_slot(4, 4), None);
 ```
 
+**شرح خطوةً بخطوة:**
+1. يُدمج `Bank<const N: usize>` طول المصفوفة داخل النوع نفسه، فتعود `capacity()` بالثابت `N` وقت الترجمة.
+2. تعمل `parse_slot` كبوابة دخول تعيد `Some(raw)` فقط عند تحقق `raw < max_slots` وترفض القيمة `4` بـ `None`.
+3. بوضع مثل هذه البوابة داخل وحدة `mod` بحقل خاص، يصبح مستحيلًا إنشاء قيمة خارج الحدود في بقية البرنامج.
+
 ---
 
 ## 2. مبدأ «حلّل ولا تتحقق فقط» (`Parse, Don't Validate`)
 
-كثير من الثغرات الأمنية تنشأ من **التحقق المتفرّق (`Shotgun Validation`)**: دالة تعيد `bool` ثم تُمرّر النص الخام `&str` إلى 10 دوال لاحقة، فتنسى إحداها إعادة الفحص! الحل هو **تحليل المدخل مرة واحدة عند الحدود إلى نوع يحمل الإثبات**:
+**المشكلة:** التحقق المتفرّق (`Shotgun Validation`) الذي يعيد `bool` ثم يمرّر النص الخام `&str` إلى 10 دوال لاحقة يرمي نتيجة الفحص فورًا ويدع أي دالة لاحقة عرضةً لنسيان الفحص.
+
+**التشبيه:** بدل فحص ورقة نقدية ثم رميها في جيب عام فيعيد كل بائع فحصها، تضعها بعد الفحص في محفظة «مفحوصة» (**نوع `ApiToken`**) تحمل إثبات صحتها معها. **حدود التشبيه:** يظل هذا النمط مسؤولًا عن التحقق من الصيغة والبنية عند الحدود، بينما تتولى طبقات التشفير التحقق من الصلاحية الأمنية.
 
 | النمط | التوقيع | أين يُحفظ الإثبات؟ | النتيجة الهندسية |
 | --- | --- | --- | --- |
 | **التحقق فقط (`Validate`)** | `fn is_valid_token(raw: &str) -> bool` | يُرمى فورًا بعد `if`! | كل دالة لاحقة تستقبل `&str` خامًا |
-| **التحليل إلى نوع (`Parse`)** | `fn parse_token(raw: &str) -> Result<ApiToken, ParseErr>` | مُدمج داخل النوع `ApiToken` | تستحيل تمرير بيانات غير محلَّلة إلى النواة |
+| **التحليل إلى نوع (`Parse`)** | `fn parse_token(raw: &str) -> Result<ApiToken, &str>` | مُدمج داخل النوع `ApiToken` | تستحيل تمرير بيانات غير محلَّلة إلى النواة |
 
 ```rust
 mod auth {
-    #[derive(Debug, PartialEq, Eq)]
     pub struct ApiToken(String); // يضمن البادئة "tok_" وطول 12 محرفًا ASCII فقط
-
-    #[derive(Debug, PartialEq, Eq)]
-    pub enum ParseErr { BadPrefix, BadLength, NonAsciiAlnum }
-
     impl ApiToken {
-        pub fn parse(raw: &str) -> Result<Self, ParseErr> {
-            let body = raw.strip_prefix("tok_").ok_or(ParseErr::BadPrefix)?;
-            if body.len() != 8 {
-                return Err(ParseErr::BadLength);
-            }
-            if !body.bytes().all(|b| b.is_ascii_alphanumeric()) {
-                return Err(ParseErr::NonAsciiAlnum);
-            }
-            Ok(Self(raw.to_owned()))
+        pub fn parse(raw: &str) -> Result<Self, &'static str> {
+            let b = raw.strip_prefix("tok_").ok_or("bad_prefix")?;
+            let ok = b.len() == 8 && b.bytes().all(|c| c.is_ascii_alphanumeric());
+            ok.then(|| Self(raw.to_owned())).ok_or("bad_body")
         }
         pub fn key_id(&self) -> &str { &self.0[4..8] } // فهرسة مضمونة بالنوع
     }
 }
-
-fn authorize(token: &auth::ApiToken) -> bool { token.key_id() == "9f2a" }
-
-assert_eq!(auth::ApiToken::parse("bad_12345678"), Err(auth::ParseErr::BadPrefix));
+assert_eq!(auth::ApiToken::parse("bad_12345678").err(), Some("bad_prefix"));
 let tok = auth::ApiToken::parse("tok_9f2a77bc").unwrap();
-assert!(authorize(&tok));
 println!("parse-dont-validate token verified: id={}", tok.key_id());
 // parse-dont-validate token verified: id=9f2a
 ```
 
+**شرح خطوةً بخطوة:**
+1. تخفي `mod auth` الحقل الداخلي لـ `ApiToken(String)` فتصبح `ApiToken::parse` البوابة الوحيدة لإنشائه.
+2. تتحقق `parse` مرة واحدة من البادئة `"tok_"` ومن 8 محارف ASCII أبجدية رقمية، ثم تعيد `ApiToken` يحمل هذا الإثبات في نوعه.
+3. بفضل هذا الثابت، تقرأ `key_id()` الشريحة `&self.0[4..8]` بأمان تام دون أي فحص إضافي أو خطر `panic!`.
+
 ---
 
-## 3. آلة الحالة المختومة (`Sealed Typestate`) بلا عمى منطقي
+## 3. الانتقالات المحروسة بالمُحقّق (بلا عمى منطقي `Boolean Blindness`)
 
-تخيّل بروتوكول مصافحة له ثلاث مراحل: `Disconnected → Handshaking → Authenticated`. عبر نمط **حالة النوع المختومة (`Sealed Typestate`)** نجعل استدعاء عملية في مرحلة خاطئة **خطأ ترجمة** (`E0599`) بصفر بايت إضافي:
+**المشكلة:** قبول معامل `ok: bool` للانتقال بين حالات البروتوكول (`authenticate(self, ok: bool)`) يسمح لأي سطر شيفرة بتمرير `true` خطأً وتجاوز المصادقة بالكامل — وهو فخ **العمى المنطقي (`Boolean Blindness`)**.
 
-- **`mod sealed { pub trait Sealed {} }` + `pub struct Authenticated(());`:** يمنع أي شيفرة خارج الوحدة من تزوير مرحلة جديدة (`E0277`) أو بناء `Authenticated(())` مباشرةً (`E0423`).
-- **`PhantomData<fn() -> P>` (`0` بايت):** يُرضي المترجم بشأن معامل النوع `P` (`E0392`) دون ملكية لـ `P`، فيحفظ التغاير الطردي ويبقى `Send + Sync` دائمًا دون تسرّب قيود `dropck`.
-- **تجنّب العمى المنطقي (`Boolean Blindness`):** لا تقبل أبدًا `authenticate(self, ok: bool)`؛ بل اربط الانتقال بوسمٍ مصادَق عليه (`mac`) يُفحص بمقارنة ثابتة الزمن، وأعد `Err(self)` عند الرفض كي لا تُفقد الجلسة.
+**التشبيه:** لا تُفتح الخزنة بسؤال «هل أنت المصرح لك؟ (نعم/لا)»، بل بقراءة مفتاح مشفّر يتحقق منه القفل نفسه في زمن ثابت قبل فتح الباب. **حدود التشبيه:** مقارنة `XOR` في الشريحة التالية للتوضيح البنيوي فقط، بينما يستخدم الإنتاج مصادقة `HMAC-SHA256` مفصولة النطاق (في الملحق).
+
+بنينا أساس `Typestate` والسمات المختومة (`mod sealed` و `PhantomData<fn() -> P>`) في [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6b](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md) *(وتجد تطبيق `mod handshake` المختوم الكامل في الملحق أدناه)*.
+
+هنا نركّز على ربط الانتقال من `Handshaking` إلى `Authenticated` بفحص وسمٍ مصادَق عليه بمقارنة ثابتة الزمن مع إعادة `Err(self)` عند الرفض كي لا تُفقد الجلسة:
 
 ```rust
-#![forbid(unsafe_code)]
-mod handshake {
-    use core::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait Phase: sealed::Sealed {}
-    pub struct Disconnected(());
-    pub struct Handshaking(());
-    pub struct Authenticated(());
-    impl sealed::Sealed for Disconnected {}
-    impl sealed::Sealed for Handshaking {}
-    impl sealed::Sealed for Authenticated {}
-    impl Phase for Disconnected {}
-    impl Phase for Handshaking {}
-    impl Phase for Authenticated {}
-
-    pub struct Session<P: Phase> { sid: u64, nonce: u64, _p: PhantomData<fn() -> P> }
-    impl Session<Disconnected> {
-        pub const fn new(sid: u64) -> Self { Self { sid, nonce: 0, _p: PhantomData } }
-        pub const fn begin_handshake(self, nonce: u64) -> Session<Handshaking> {
-            Session { sid: self.sid, nonce, _p: PhantomData }
+mod auth_gate {
+    pub struct Handshaking(u64, u64);
+    pub struct Authenticated(u64, u64);
+    impl Handshaking {
+        pub fn new(sid: u64, nonce: u64) -> Self { Self(sid, nonce) }
+        pub fn authenticate(self, mac: &[u8], exp: &[u8; 32]) -> Result<Authenticated, Self> {
+            let diff = exp.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m));
+            if mac.len() == 32 && diff == 0 { Ok(Authenticated(self.0, self.1)) } else { Err(self) }
         }
     }
-    impl Session<Handshaking> {
-        pub fn authenticate(
-            self, mac: &[u8], expected: &[u8; 32],
-        ) -> Result<Session<Authenticated>, Self> {
-            let diff = expected.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m));
-            if mac.len() == 32 && diff == 0 {
-                Ok(Session { sid: self.sid, nonce: self.nonce, _p: PhantomData })
-            } else { Err(self) }
-        }
-    }
-    impl Session<Authenticated> {
-        pub const fn channel_binding(&self) -> (u64, u64) { (self.sid, self.nonce) }
-    }
+    impl Authenticated { pub fn ids(&self) -> (u64, u64) { (self.0, self.1) } }
 }
-assert_eq!(core::mem::size_of::<handshake::Session<handshake::Disconnected>>(), 16);
-let mac = [0x5Au8; 32];
-let hs = handshake::Session::new(42).begin_handshake(9001);
+let (mac, hs) = ([0x5Au8; 32], auth_gate::Handshaking::new(42, 9001));
 let hs = hs.authenticate(&[0u8; 32], &mac).err().expect("bad MAC fails");
-let auth = hs.authenticate(&mac, &mac).ok().expect("good MAC passes");
-assert_eq!(auth.channel_binding(), (42, 9001));
-println!("verifier-gated sealed typestate verified (0B overhead)");
-// verifier-gated sealed typestate verified (0B overhead)
+assert_eq!(hs.authenticate(&mac, &mac).ok().unwrap().ids(), (42, 9001));
 ```
+
+**شرح خطوةً بخطوة:**
+1. تستهلك `authenticate(self, ...)` حالة `Handshaking` بالملكية ولا تقبل `bool`، بل تفحص وسم `mac` مقابل `exp` عبر تراكم بتات الفرق `d | (e ^ m)`.
+2. عند فشل الوسم تعيد الدالة `Err(self)` فتحتفظ بحالة `Handshaking` سليمة لإعادة المحاولة أو الإغلاق النظيف.
+3. عند نجاح الوسم فقط تنقل القيمة إلى النوع `Authenticated` الذي يحمل معرّف الجلسة `sid` و `nonce`.
 
 - **حزمة مرجعية للمقارنة بعد الحل:** راجع `VerifiedTx<State>` و `safe_midpoint` و `clamp_u32` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)، ومجلد [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh) ضمن [`level-12-verification`](../examples/level-12-verification/).
 - **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `BoundedIndex<N>`/`read_slot` و `PositiveBalance::sub` و `ValidRange` و `SealedTx<S>` و **4 تدريبات تشخيص أخطاء مترجم** في `drills/` داخل [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
 
 ---
 
-## 4. النواة الوظيفية والغلاف الإمرائي (`Functional Core, Imperative Shell`)
+## 4. النواة الوظيفية والغلاف التنفيذي (`Functional Core, Imperative Shell`)
 
-لا تحاول تمرير خادم شبكة أو قاعدة بيانات داخل **Kani** أو **Verus**؛ بل افصل قرارات النظام الحرجة في **نواة وظيفية نقية (`Functional Core`)** تأخذ حالة + أمرًا وتُرجع حالة جديدة + وصف أثر جانبي (`Effect`)، واترك الشبكة والملفات في **غلاف إمرائي رقيق (`Imperative Shell`)**:
+**المشكلة:** خلط قرارات النظام الحرجة مع مكالمات الشبكة وقاعدة البيانات يجعل برهنة المنطق بـ Kani أو Verus مستحيلة بسبب الآثار الجانبية غير المحدودة.
+
+**التشبيه:** يشبه ذلك الفصل بين القاضي الذي يحكم استنادًا إلى ملف القضية فقط (**النواة الوظيفية — `Functional Core`**) وبين كاتب الضبط الذي يرسل الإشعارات ويوثّق السجلات (**الغلاف التنفيذي — `Imperative Shell`**). **حدود التشبيه:** يضمن هذا الفصل برهنة النواة بسرعة، لكن الغلاف التنفيذي ما يزال يحتاج اختبارات تكامل للشبكة والقرص.
+
+نبدأ ببناء **النواة الوظيفية النقية** `QuotaState` التي تحرس الثابت `used <= limit` وتُرجع قرارًا صرفًا (`Effect`) بلا أي I/O:
 
 ```rust
 mod core_quota {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct QuotaState { used: u32, limit: u32 } // الثابت المحروس: used <= limit دائمًا
-
-    #[derive(Debug, PartialEq, Eq)]
-    pub enum Effect { AllowAndLog { remaining: u32 }, RejectOverQuota }
-
+    #[derive(Debug, PartialEq, Eq)] pub enum Effect { Allow(u32), Reject }
+    pub struct QuotaState { used: u32, limit: u32 } // الثابت: used <= limit
     impl QuotaState {
         pub fn new(limit: u32) -> Self { Self { used: 0, limit } }
-        pub fn used(&self) -> u32 { self.used }
         pub fn request(&mut self, cost: u32) -> Effect {
-            match self.used.checked_add(cost) {
-                Some(next) if next <= self.limit => {
-                    self.used = next;
-                    Effect::AllowAndLog { remaining: self.limit - self.used }
-                }
-                _ => Effect::RejectOverQuota,
-            }
+            let Some(n) = self.used.checked_add(cost).filter(|&n| n <= self.limit) else {
+                return Effect::Reject;
+            };
+            self.used = n;
+            Effect::Allow(self.limit - n)
         }
     }
 }
-
-fn handle_request(state: &mut core_quota::QuotaState, cost: u32, log: &mut Vec<String>) -> bool {
-    match state.request(cost) {
-        core_quota::Effect::AllowAndLog { remaining } => {
-            log.push(format!("ALLOW cost={cost} remaining={remaining}"));
-            true
-        }
-        core_quota::Effect::RejectOverQuota => {
-            log.push(format!("DENY cost={cost}"));
-            false
-        }
-    }
-}
-
-let mut state = core_quota::QuotaState::new(100);
-let mut audit_log = Vec::new();
-assert!(handle_request(&mut state, 60, &mut audit_log));
-assert!(!handle_request(&mut state, 50, &mut audit_log));
-assert_eq!((state.used(), audit_log.len()), (60, 2));
-println!("functional core + imperative shell verified");
-// functional core + imperative shell verified
+assert_eq!(core_quota::QuotaState::new(100).request(60), core_quota::Effect::Allow(40));
 ```
+
+**شرح خطوةً بخطوة:**
+1. تخفي `mod core_quota` الحقلين `used` و `limit` فتمنع أي كود خارجي من كسر الثابت `used <= limit`.
+2. تستخدم `request` الجمع المحمي `checked_add` لتفادي الفيضان وتُرجع `Effect::Allow(remaining)` أو `Effect::Reject` دون أي طباعة أو شبكة — مما يجعلها جاهزة فورًا لـ Kani و `proptest`.
+3. بعدها يأتي **الغلاف التنفيذي الرقيق (`Imperative Shell`)** الذي يستقبل `Effect` فقط وينفّذ الأثر الجانبي (التسجيل أو الإرسال عبر الشبكة):
+
+```rust
+enum Effect { Allow(u32), Reject }
+fn apply_effect(eff: Effect, cost: u32, log: &mut Vec<String>) -> bool {
+    let msg = match eff {
+        Effect::Allow(rem) => format!("ALLOW cost={cost} rem={rem}"),
+        Effect::Reject => format!("DENY cost={cost}"),
+    };
+    log.push(msg);
+    matches!(eff, Effect::Allow(_))
+}
+let mut audit_log = Vec::new();
+assert!(apply_effect(Effect::Allow(40), 60, &mut audit_log));
+assert!(!apply_effect(Effect::Reject, 50, &mut audit_log));
+println!("shell logged {} events", audit_log.len());
+// shell logged 2 events
+```
+
+**شرح خطوةً بخطوة:**
+1. لا تحتوي `apply_effect` على أي حساب حصص أو فحص حدود؛ مهمتها الوحيدة ترجمة قرار `Effect` إلى سجل تدقيق `audit_log`.
+2. بهذا العزل يقتصر البرهان الصوري المكلف على النواة الصغيرة (`QuotaState`) بينما يُختبر الغلاف باختبارات تكامل سريعة.
 
 ### خطأ قريب (Near-Miss)
 
@@ -241,9 +221,7 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 
 ```rust
 mod quota {
-    #[derive(Debug, PartialEq)]
-    pub struct NonZeroQuota(u64); // الثابت المحروس: القيمة دائمًا > 0
-
+    #[derive(Debug, PartialEq)] pub struct NonZeroQuota(u64); // الثابت: القيمة > 0
     impl NonZeroQuota {
         pub fn new(v: u64) -> Option<Self> { (v > 0).then_some(Self(v)) }
         pub fn consume(self, units: u64) -> Option<Self> {
@@ -252,11 +230,9 @@ mod quota {
         pub fn remaining(&self) -> u64 { self.0 }
     }
 }
-
 let q = quota::NonZeroQuota::new(100).unwrap();
-println!("consume 100 -> {:?}, consume 40 -> {:?}",
-    quota::NonZeroQuota::new(100).unwrap().consume(100),
-    q.consume(40).map(|x| x.remaining()));
+let zero = quota::NonZeroQuota::new(100).unwrap().consume(100);
+println!("consume 100 -> {zero:?}, consume 40 -> {:?}", q.consume(40).map(|x| x.remaining()));
 ```
 
 <details>
@@ -275,9 +251,7 @@ println!("consume 100 -> {:?}, consume 40 -> {:?}",
 
 ```rust
 mod interval {
-    #[derive(Debug, PartialEq)]
-    pub struct ClosedInterval { lo: u32, hi: u32 }
-
+    #[derive(Debug, PartialEq)] pub struct ClosedInterval { lo: u32, hi: u32 }
     impl ClosedInterval {
         pub fn new(lo: u32, hi: u32) -> Option<Self> {
             (lo <= hi).then_some(Self { lo, hi })
@@ -285,7 +259,6 @@ mod interval {
         pub fn span(&self) -> u32 { self.hi - self.lo } // مضمونة بلا underflow
     }
 }
-
 assert!(interval::ClosedInterval::new(10, 5).is_none());
 let iv = interval::ClosedInterval::new(10, 25).unwrap();
 assert_eq!(iv.span(), 15);
@@ -345,14 +318,65 @@ impl KeyedTxVerifier {
 }
 ```
 
-### 3. التزامات `TLA+` وخصائص السلامة والحيوية (`Safety` vs `Liveness`) والتكرير (`Refinement`)
+### 3. التزامات `TLA+` وخصائص السلامة والحيوية (`Safety` vs `Liveness`) والتطابق التكريري (`Refinement`)
 
 عند التحقق من الأنظمة الموزّعة والبروتوكولات (بأدوات مثل **TLA+** قبل أو بموازاة **Verus**):
 - **خاصية السلامة (`Safety`):** «شيء سيئ لا يحدث أبدًا» (مثل: لا يتجاوز `used` السقف `limit`، ولا يُمنح قفلان حصريان معًا). تُثبَت بالثوابت (`Invariants`).
 - **خاصية الحيوية (`Liveness`):** «شيء جيد يحدث في النهاية» (مثل: كل طلب مقبول يُفرَّغ عند `shutdown` بلا جمود). تتطلب فرضيات عدالة (`Fairness`) ولا يكفي فيها ثابت حالة وحده.
-- **التكرير (`Refinement`):** إثبات أن كل انتقال في التنفيذ الملموس (`BoundedRingBuffer` أو `RingQueue` في `examples/level-12-verification`) يطابق انتقالًا مشروعًا في المواصفة المجردة (`Seq<u64>` / `VecDeque`).
+- **التطابق التكريري (`Refinement`):** إثبات أن كل انتقال في التنفيذ الملموس (`BoundedRingBuffer` أو `RingQueue` في `examples/level-12-verification`) يطابق انتقالًا مشروعًا في المواصفة المجردة (`Seq<u64>` / `VecDeque`).
 
-### 4. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
+### 4. التطبيق الكامل لوحدة المصافحة المختومة (`mod handshake` بـ 0 بايت إضافية)
+
+يجمع المثال التالي بين إغلاق السمات (`mod sealed` و `PhantomData<fn() -> P>` كما في المستوى 2) وبين الانتقال المحروس بالوسم في القسم 3:
+
+```rust
+#![forbid(unsafe_code)]
+mod handshake {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait Phase: sealed::Sealed {}
+    pub struct Disconnected(());
+    pub struct Handshaking(());
+    pub struct Authenticated(());
+    impl sealed::Sealed for Disconnected {}
+    impl sealed::Sealed for Handshaking {}
+    impl sealed::Sealed for Authenticated {}
+    impl Phase for Disconnected {}
+    impl Phase for Handshaking {}
+    impl Phase for Authenticated {}
+
+    pub struct Session<P: Phase> { sid: u64, nonce: u64, _p: PhantomData<fn() -> P> }
+    impl Session<Disconnected> {
+        pub const fn new(sid: u64) -> Self { Self { sid, nonce: 0, _p: PhantomData } }
+        pub const fn begin_handshake(self, nonce: u64) -> Session<Handshaking> {
+            Session { sid: self.sid, nonce, _p: PhantomData }
+        }
+    }
+    impl Session<Handshaking> {
+        pub fn authenticate(
+            self, mac: &[u8], expected: &[u8; 32],
+        ) -> Result<Session<Authenticated>, Self> {
+            let diff = expected.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m));
+            if mac.len() == 32 && diff == 0 {
+                Ok(Session { sid: self.sid, nonce: self.nonce, _p: PhantomData })
+            } else { Err(self) }
+        }
+    }
+    impl Session<Authenticated> {
+        pub const fn channel_binding(&self) -> (u64, u64) { (self.sid, self.nonce) }
+    }
+}
+assert_eq!(core::mem::size_of::<handshake::Session<handshake::Disconnected>>(), 16);
+let mac = [0x5Au8; 32];
+let hs = handshake::Session::new(42).begin_handshake(9001);
+let hs = hs.authenticate(&[0u8; 32], &mac).err().expect("bad MAC fails");
+let auth = hs.authenticate(&mac, &mac).ok().expect("good MAC passes");
+assert_eq!(auth.channel_binding(), (42, 9001));
+println!("verifier-gated sealed typestate verified (0B overhead)");
+// verifier-gated sealed typestate verified (0B overhead)
+```
+
+### 5. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
 
 | الطبقة | الأداة المناسبة في Rust | دليل التدقيق (`Audit Evidence`) | التكلفة |
 | --- | --- | --- | --- |
@@ -366,6 +390,6 @@ impl KeyedTxVerifier {
 
 - احرس كل ثابت بـ **حقول خاصة داخل `mod`** وبوابات `Parse, Don't Validate` و `Sealed Typestate` (`mod sealed` + `PhantomData<fn() -> P>` بـ 0 بايت)، وتحقّق من حذف فحص الحدود بـ `cargo asm --release`.
 - ميّز بدقة بين **ثوابت الصلاحية (`Validity`)** و **ثوابت السلامة (`Safety`)**، وبين خصائص **السلامة (`Safety`)** و **الحيوية (`Liveness`)** في مواصفات الأنظمة.
-- اعزل **النواة الوظيفية النقية (`Functional Core`)** عن الغلاف الإمرائي، وركّز **Kani/Verus** على أصغر `TCB` ممكنة وفق هرم الثقة.
+- اعزل **النواة الوظيفية النقية (`Functional Core`)** عن الغلاف التنفيذي (`Imperative Shell`)، وركّز **Kani/Verus** على أصغر `TCB` ممكنة وفق هرم الثقة.
 
 **المصادر:** [High Assurance Rust](https://highassurance.rs/)، [Kani](https://model-checking.github.io/kani/) & [Verus Guide](https://verus-lang.github.io/verus/guide/)، [Rust Reference (Behavior Considered Undefined)](https://doc.rust-lang.org/reference/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [12.3 التحقق الاستنتاجي والعقود الصورية (`Verus` / `Creusot` / `Prusti`)](03-deductive-verification-verus-creusot-prusti.md) | **التالي:** [12.5 مشروع التخرج المعماري (Capstone)](05-capstone-principal-systems-architecture.md) | **الدليل:** [دليل المستوى](./README.md)
