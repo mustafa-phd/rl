@@ -1,14 +1,16 @@
 # 9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`)
 
-أمان الذاكرة في `Safe Rust` **لا يمنع الانهيارات (`panic!`)** ولا **استنزاف المعالج والذاكرة (`DoS`)** أمام مدخلات شبكة خبيثة، ولا يمنع **تنفيذ شيفرة خبيثة وقت الترجمة** عبر تبعية مخترَقة في `build.rs` أو `proc-macro`.
+أمان الذاكرة في `Safe Rust` **لا يمنع الانهيارات (`panic!`)** ولا **استنزاف المعالج والذاكرة (`DoS` — Denial of Service)** أمام مدخلات شبكة خبيثة، ولا يمنع **تنفيذ شيفرة خبيثة وقت الترجمة** عبر تبعية مخترَقة في `build.rs` أو `proc-macro`.
 
-لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** عبر `cargo-fuzz` و`AFL++`، وبين **نظافة سلسلة التوريد وقت البناء** (`--locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج).
+لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** عبر `cargo-fuzz` و `AFL++`، وبين **نظافة سلسلة التوريد وقت البناء** (`--locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج).
 
-**خريطة الدرس:** نبدأ ببرنامج عملي قصير يختبر محلّل بايتات على مدخلات خبيثة بلا أي `panic!`، ثم نشرح الاختبار الموجَّه بالتغطية، فالاختبار الواعي بالبنية (`Arbitrary`)، فالقواميس والتقليص والاختبار التفاضلي، فنموذج تهديد `build.rs`/`proc-macro` وطبقات الدفاع الآلي، ثم نطبّق محلّلًا محصَّنًا مع أهداف `Fuzzing` حقيقية، ونختم بملحق تحصين الإنتاج.
+**خريطة الدرس:** اختبار محلّل `TLV` بلا `panic!` في 13 سطرًا ← الاختبار الموجَّه بالتغطية (`libFuzzer`/`AFL++`) ← الاختبار الواعي بالبنية (`Arbitrary`) ← الاختبار التفاضلي والقواميس وتقليص `Corpus` ← تهديد `build.rs`/`proc-macro` وطبقات الدفاع الآلي ← ملحق التحصين الإنتاجي الاختياري.
 
 ## نظرة أولى عملية: اختبار محلّل ثنائي على مدخلات خبيثة بلا انهيار
 
-قبل بناء أهداف `cargo-fuzz` الكاملة، شاهد كيف يختبر محلّل **سجلات النوع-الطول-القيمة (`TLV` — Type-Length-Value)** المحصَّن بـ **`#![forbid(unsafe_code)]`** (سمة تمنع أي شيفرة `unsafe` في الحزمة بأكملها) أربع عينات متباينة — فارغة، مبتورة بطول مبالغ فيه `200`، صفرية الطول، وصالحة — دون أن ينهار بـ `panic!` على أي منها:
+**المشكلة:** كيف تضمن ألّا ينهار محلّل **سجلات النوع-الطول-القيمة (`TLV` — Type-Length-Value)** بـ `panic!` مهما كانت البايتات الواردة من الشبكة فارغة أو مبتورة؟
+
+**التشبيه:** محلّل محصَّن بـ **`#![forbid(unsafe_code)]`** (سمة تمنع أي `unsafe` في الحزمة بأكملها) مع `split_first` و `split_at_checked` يشبه **جهاز فرز عملات يرفض أي عملة مشوّهة بهدوء إلى درج الرفض (`None`) بدل أن تتوقف الآلة بالكامل (`panic!`)**؛ ويتوقف التشبيه عند الأخطاء المنطقية الصامتة التي لا تُطلق `panic!`, وهناك نحتاج الاختبار التفاضلي.
 
 ```rust
 #![forbid(unsafe_code)]
@@ -26,142 +28,22 @@ println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
 // tested=4, parsed_ok=2, panics=0
 ```
 
-المفتاح هنا هو `split_first()?` و`split_at_checked(...)`: بدل الفهرسة المباشرة `input[0]` التي تُطلق `panic!` على أول عيّنة فارغة، نردّ `None` بأمان. في الأقسام التالية نرى كيف يضخّ الـ Fuzzer ملايين هذه المدخلات آليًا لاكتشاف كل مسارٍ خفيّ.
-
-## 1. الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)
-
-**الاختبار العشوائي الأعمى (`Black-Box Fuzzing`)** يولّد بايتات عشوائية دون معرفة بما يجري داخل البرنامج، فيفشل أمام شرط بسيط مثل `if hdr == 0xDEAD_BEEF` لأن احتمال تخمينه $1/2^{32}$. أما **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** فيحقن كود الآلة بحلقة تغذية راجعة ترشد التحوير نحو الفروع غير المكتشَفة:
-
-- **`cargo-fuzz` / `libFuzzer` (تغطية الحواف وتتبع المقارنات):** يضيف المترجم عبر **`LLVM SanitizerCoverage`** تعليمات خفيفة تسجّل كل انتقال بين كتلتين أساسيتين في **خريطة تغطية الحواف (`Edge-Coverage Bitmap`)**، ويفعّل افتراضيًا **جدول المقارنات الأخيرة (`trace-cmp` / TORC)** لالتقاط الثوابت في مقارنات `==` و`memcmp` وحقنها مباشرة في التحوير.
-- **خيار `Value Profiling`:** عند تفعيله صراحةً بـ **`-use_value_profile=1`** (غير مفعَّل افتراضيًا)، يكافئ الفاحص التقدّم الجزئي بتًّا فبتًّا (مثل مطابقة بايت إضافي من `0xDEAD_BEEF`)؛ فبدل $2^{32}$ محاولة يُخترق الشرط خلال ثوانٍ!
-- **`AFL++` (`Forkserver` و`Persistent Mode`):** بدل إطلاق عملية جديدة عبر `execve` لكل مدخل (بطيء جدًا)، يوقف `AFL++` العملية بعد التهيئة ويستنسخها بـ `fork()` (**خادم الاستنساخ `Forkserver`**)، وفي **الوضع المستمر (`Persistent Mode` — `__AFL_LOOP`)** يختبر آلاف المدخلات داخل العملية نفسها دون `fork` ليصل إلى عشرات آلاف التنفيذات في الثانية.
-
-## 2. الاختبار الواعي بالبنية (`Structure-Aware Fuzzing` بـ `Arbitrary`)
-
-عند اختبار بروتوكول معقّد (شجرة نحو `AST`، آلة حالة `TCP`/`TLS`، أو أوامر قاعدة بيانات)، يضيع `99%` من وقت الفاحص الخام (`&[u8]`) في بايتات ترفضها أول طبقة (مثل `Magic Bytes` أو `Checksum` أو طول الإطار).
-
-لحل ذلك، تحوّل حزمة **`arbitrary`** (عبر السمة `Arbitrary` والنوع `Unstructured`) تيار البايتات الخام من `libFuzzer` إلى أنواع Rust صالحة البنية (`struct`/`enum`) ليصل الفاحص مباشرةً إلى أعماق آلة الحالة، مع إبقاء هدف `&[u8]` منفصلًا لاختبار المحلّل الخام نفسه.
-
-## 3. القواميس (`-dict=`)، تقليص الـ `Corpus` (`cmin`/`tmin`)، والاختبار التفاضلي
-
-بعد تشغيل الفاحص الموجَّه بالتغطية، ترفع ثلاث تقنيات عمق التغطية وجودة اكتشاف الثغرات الصامتة:
-
-- **القواميس (`-dict=tokens.dict`):** ملف نصي يضمّ رموز البروتوكول الثابتة (مثل `"\x7fELF"` و`"GET "` و`"HTTP/1.1"`)؛ يحقنها الفاحص أثناء التحوير ليقفز عشرات الخطوات نحو المسارات العميقة.
-- **تقليص مجموعة المدخلات (`cmin`) وتقليص العطل (`tmin`):** مع الزمن يتضخم الـ **`Corpus`** (مجموعة المدخلات المثيرة للتغطية) إلى آلاف الملفات المكررة؛ يختزله `cmin` إلى أصغر مجموعة تحفظ التغطية نفسها، بينما يقلّص `tmin` ملف عطل واحد (مثل `4 KB`) إلى أصغر مدخل يعيد العطل نفسه (مثل `7` بايت) ليسهل تحويله إلى اختبار تراجع دائم.
-- **الاختبار التفاضلي (`Differential Fuzzing`):** أخطر الثغرات لا تسبّب `panic!` بل **خطأً منطقيًا صامتًا** (مثل محلّل سريع يقبل إطارًا فاسدًا أو يحسب طولًا مختلفًا). هنا نمرّر المدخلات العشوائية نفسها إلى **نسختين**: المحلّل الإنتاجي المحسَّن، ومحلّل مرجعي بسيط جدًا (**`Reference Oracle`**)، ونؤكد تطابق النتيجتين بـ `assert_eq!`؛ أي اختلاف يكشف ثغرة منطقية فورًا.
-
-## 4. نموذج تهديد سلسلة التوريد: تنفيذ الشيفرة وقت الترجمة (`build.rs` و`proc-macro`)
-
-**حدود الملكية والترابط المنهجي:**
-
-- **نطاق هذا الدرس (`9.4`):** الاختبار العشوائي (`cargo-fuzz`/`AFL++`/`Arbitrary`) ونظافة سلسلة التوريد **أثناء التطوير والبناء** (`Cargo.lock`/`--locked`، تهديد `build.rs`/`proc-macro`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج).
-- **الاختبار والمعقّمات:** يكمّل أساسيات `Cargo` في [3.3 الاختبارات، المحاكاة، والتوثيق](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md)، ومعقّمات LLVM (`ASan`/`TSan`/`MSan`) في [7.5 المعقّمات، التتبع المهيكَل، وتفريغ النواة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md)، والاختبار الخصائصي في [12.1 الاختبار الخصائصي (`proptest`)](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md).
-- **سلسلة التوريد والمراقبة:** يبني فوق [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md)، بينما يغطّي توثيق الإصدارات **بعد البناء** (`SLSA Levels 1–3`، `Sigstore`، `SBOM`، `cargo-auditable`) و`OpenTelemetry`/`OTLP` [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
-
-كثير من المطورين يظن أن مجرد تشغيل `cargo check` أو `cargo build` آمن طالما لم يشغّل الثنائي الناتج. **هذا خطأ قاتل!**
-
-- كل حزمة تحتوي **`build.rs`** (سكربت البناء) أو **`proc-macro`** (ماكرو إجرائي) تُترجَم وتُنفَّذ **أثناء الترجمة** بصلاحيات المستخدم أو خادم `CI` الكاملة (**تنفيذ شيفرة اعتباطي وقت الترجمة — `Arbitrary Code Execution at Compile Time`**).
-- سكربت خبيث في تبعية عابرة (`Transitive Dependency`) يستطيع قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو متغيرات بيئة السحابة، أو تعديل ملفات **مجلد مخرجات البناء المؤقت (`OUT_DIR` الذي يمرّره Cargo لسكربت البناء)** لحقن باب خلفي داخل الثنائي النهائي دون أن يظهر في كودك.
-- **الدفاع العملي:** راجع كل تبعية تملك `build.rs` أو `proc-macro`، عطّل الميزات غير اللازمة بـ `default-features = false`، واعزل بيئة `CI` بلا أسرار غير ضرورية أثناء البناء.
-
-## 5. طبقات الدفاع الآلي في سلسلة التوريد (`Defense-in-Depth`)
-
-| الأداة / الضابط | ماذا تحمي منه بدقة؟ | آلية العمل ومتى تُشغَّل؟ |
-| --- | --- | --- |
-| **`Cargo.lock` + `--locked`** | ترقية صامتة لتبعية مخترَقة بين التطوير والإنتاج | احفظ `Cargo.lock` في Git افتراضيًا للتطبيقات والمكتبات ومساحات العمل، وألزم CI بـ `cargo build --locked` (أو `--frozen` بلا إنترنت). |
-| **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) أو المهجورة | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل PR وجدولة يومية. |
-| **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة (`git`/registries عشوائية) | 4 بوابات إلزامية في CI (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
-| **`cargo-vet`** | هجمات **Zero-Day** وحقن شيفرة خبيثة في تحديث تبعية قبل تسجيل أي `CVE` | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`) مع استيراد شبكة ثقة (Mozilla / Google). |
-| **البناء القابل لإعادة الإنتاج** | تلاعب خادم البناء بالثنائي التنفيذي (**Compromised CI**) | تثبيت `rustc` والهدف و`Cargo.lock` + `--remap-path-prefix` لمطابقة `SHA-256` للثنائي الناتج. |
-| **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل كتل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` في حزمتك وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في شجرة التبعيات. |
-
-> **جسر ما بعد البناء (`SBOM` و`SLSA` و`Sigstore`):** بعد إغلاق البناء القابل لإعادة الإنتاج، تتولّى مرحلة ما بعد البناء تضمين شجرة التبعيات داخل الثنائي (`cargo-auditable`/`SBOM`) وتوقيع إثبات مصدر `SLSA` بلا مفاتيح عبر `Sigstore`؛ تجد المرجع الكامل لذلك في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
-
-### سياسات `deny.toml` و`cargo-vet` العملية (`Policy-as-Code`)
-
-لتحويل قواعد أمان سلسلة التوريد إلى بوابات آلية تمنع دمج أي تبعية مخالفة في `CI`، نعرّف أولًا سياسة `deny.toml` التي ترفض الحزم المسحوبة (`yanked`) وتُقيّد التراخيص والمصادر المسموح بها:
-
-```toml
-# deny.toml — بوابات CI الإلزامية بصيغة cargo-deny v2
-# أمر الفحص: cargo deny check advisories bans licenses sources
-version = 2
-
-[advisories]
-yanked = "deny"
-
-[licenses]
-allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0"]
-
-[bans]
-multiple-versions = "warn"
-wildcards = "deny"
-
-[sources]
-unknown-registry = "deny"
-unknown-git = "deny"
-```
-
-إلى جانب بوابات `deny.toml` الآلية، يربط `cargo-vet` شجرة التبعيات بتدقيقات بشرية موثّقة عبر ملفَّي `config.toml` و`audits.toml`:
-
-```toml
-# supply-chain/config.toml — استيراد شبكة ثقة Mozilla و Google في cargo-vet
-[imports.mozilla]
-url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
-
-[imports.google]
-url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
-
-# supply-chain/audits.toml — تسجيل تدقيق بشري لحزمة محلية
-[[audits.my-parser]]
-criteria = "safe-to-deploy"
-version = "0.2.0"
-notes = "Reviewed zero-copy slice bounds and checked math; #![forbid(unsafe_code)]."
-```
+**شرح خطوةً بخطوة:**
+1. تقرأ `split_first()?` بايت الوسم `tag` ثم بايت الطول `len`، وتعيد `None` فورًا على المدخلات الفارغة أو المبتورة.
+2. تتحقّق `split_at_checked(usize::from(len))?` من توفر البايتات المطلوبة قبل اقتطاع الحمولة بلا نسخ وبلا `panic!`.
+3. اختبرنا أربع عينات متباينة — فارغة، بطول مبالغ فيه `200`، صفرية، وصالحة — بنجاح وصفر انهيارات.
 
 ---
 
-## مثال عملي: محلّل محصَّن بـ `#![forbid(unsafe_code)]` + اختبار تفاضلي (`Differential Oracle`)
+## 1. الاختبار العشوائي الموجَّه بالتغطية (`libFuzzer` و `AFL++`)
 
-نجمع الآن المحلّل السريع `parse_tlv_fast` (لسجل واحد بصيغة `[tag: u8][len: u8][value]`) والمرجع التفاضلي `parse_tlv_oracle` (الذي يستخدم **`2usize.checked_add(len)?`** لتفادي الالتفاف الصامت في `--release`)، ونتحقّق من تطابقهما على 6 عيّنات حدودية مشابهة لـ `libFuzzer`.
+**المشكلة:** الاختبار العشوائي الأعمى (`Black-Box`) يعجز عن اختراق شرط بسيط مثل `if hdr == 0xDEAD_BEEF` لأن احتمال تخمينه $1/2^{32}$.
 
-وعند توسيع المحلّل نفسه إلى تيار متعدد السجلات (مثل `[tag: u8][len: u16 BE][value]` في المختبر العملي أدناه)، افحص سقف عدد السجلات **`MAX_TLV_RECORDS`** **قبل** قراءة ترويسة السجل التالي حتى يُرفض التجاوز فورًا دون استنزاف الذاكرة:
+**التشبيه:** **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** يشبه **لعبة «بارد/حار» داخل متاهة**: يحقن المترجم عبر `LLVM SanitizerCoverage` خريطة تغطية حواف (`Edge-Coverage Bitmap`) و**جدول المقارنات الأخيرة (`TORC` — Table of Recent Compares)**، فكلما فتح مدخل فرعًا جديدًا يحفظه الفاحص ويبني عليه؛ ويتوقف التشبيه عندما يستهلك الفاحص وقته في ترويسات مرفوضة مبكرًا دون قاموس أو بنية.
 
-```rust
-#![forbid(unsafe_code)]
-
-fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
-    let (&tag, rest) = input.split_first()?;
-    let (&len_byte, body) = rest.split_first()?;
-    let (value, _) = body.split_at_checked(usize::from(len_byte))?;
-    Some((tag, value))
-}
-
-fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
-    if input.len() < 2 {
-        return None;
-    }
-    let end = 2usize.checked_add(usize::from(input[1]))?;
-    if input.len() < end {
-        return None;
-    }
-    Some((input[0], input[2..end].to_vec()))
-}
-
-let corpus: [&[u8]; 6] = [
-    &[][..], &[1], &[1, 0], &[1, 255, 0],
-    &[0x0A, 2, 0xCA, 0xFE], &[0x0A, 2, 0xCA, 0xFE, 0x99],
-];
-for sample in corpus {
-    let fast = parse_tlv_fast(sample).map(|(t, v)| (t, v.to_vec()));
-    assert_eq!(fast, parse_tlv_oracle(sample), "mismatch on {sample:X?}");
-}
-println!("differential oracle matched {} samples", corpus.len());
-// differential oracle matched 6 samples
-```
-
-### أهداف `Fuzzing` حقيقية (`&[u8]` خام، `Arbitrary` مُهيكل، وتفاضلي) وأوامر سلسلة التوريد
-
-في أهداف `cargo-fuzz` التالية، يوفّر `libFuzzer` دالة `main` الخاصة به، لذا يُلغى `main` القياسي بسمة **`#![no_main]`** ويولّد الماكرو **`fuzz_target!(|data: &[u8]| { ... })`** نقطة الدخول التي يضخ عبرها الفاحص شرائح `&[u8]` (أو هياكل `#[derive(Arbitrary)]`):
+- **`cargo-fuzz` / `libFuzzer`:** يفعّل `trace-cmp` (`TORC`) افتراضيًا، ومع `-use_value_profile=1` يكافئ التقدّم بتًّا فبتًّا ليخترق شرط `32-bit` في ثوانٍ.
+- **`AFL++` (`cargo-afl`):** يعمل على Rust المستقر بـ **خادم الاستنساخ (`Forkserver`)** و**الوضع المستمر (`Persistent Mode` — `afl::fuzz!`)** لعشرات آلاف التنفيذات بالثانية.
+- **القواميس (`-dict=`) و `cmin`/`tmin`:** تحقن القواميس رموز البروتوكول (`"\x7fELF"`، `"GET "`)؛ ويقلّص `cmin` مجموعة المدخلات (**`Corpus`**) بينما يقلّص `tmin` ملف عطل واحد لأصغر مدخل يُحوَّل إلى اختبار تراجع دائم.
 
 ```rust
 // [أداة: يتطلب cargo-fuzz (libFuzzer) على nightly — هدف بايتات خام &[u8]]
@@ -175,153 +57,106 @@ fuzz_target!(|data: &[u8]| {
 });
 ```
 
-وعند اختبار منطق بروتوكول متعدد الحقول بدل البايتات الخام، يحوّل اشتقاق `#[derive(Arbitrary)]` مدخلات الفاحص مباشرةً إلى رسائل مهيكلة:
+**شرح خطوةً بخطوة:**
+1. تلغي `#![no_main]` دالة `main` القياسية لأن `libFuzzer` يوفّر نقطة الدخول الخاصة به.
+2. يمرّر الماكرو `fuzz_target!` كل عينة مولَّدة إلى محلّلك `parse_tlv_fast(data)`.
+3. أي انهيار أو استنزاف ذاكرة يُحفظ تلقائيًا تحت `fuzz/artifacts/` لتقليصه بـ `tmin` وتحويله لاختبار `#[test]`.
 
-```rust
-// [أداة: يتطلب cargo-fuzz و arbitrary مع ميزة derive على nightly — واعٍ بالبنية]
-#![no_main]
-use arbitrary::Arbitrary;
-use libfuzzer_sys::fuzz_target;
+---
 
-#[derive(Arbitrary, Debug)]
-enum Opcode { Ping, Data, Close }
+## 2. الاختبار الواعي بالبنية (`Structure-Aware Fuzzing` بـ `Arbitrary`)
 
-#[derive(Arbitrary, Debug)]
-struct ProtocolMsg {
-    op: Opcode,
-    seq: u16,
-    payload: Vec<u8>,
-}
+**المشكلة:** في البروتوكولات المعقدة (شجرة نحو **`AST` — Abstract Syntax Tree** أو آلات حالة `TCP`/`TLS`)، يضيع `99%` من وقت الفاحص الخام في بايتات ترفضها أول طبقة (`Magic Bytes` أو `Flags`).
 
-fuzz_target!(|msg: ProtocolMsg| {
-    // يحوّل Arbitrary بايتات libFuzzer تلقائيًا إلى رسالة بروتوكول صالحة البنية
-    // فيصل الفاحص فورًا لمنطق الحالات العميقة بدل التوقف عند رفض الترويسات!
-    let _ = my_crate::handle_protocol_msg(msg);
-});
-```
-
-#### تنفيذ يدوي لـ `Arbitrary<'a>` مع `Unstructured<'a>` وتشريح عمر `'a` (بلا تخصيص `Heap`)
-
-قبل قراءة التنفيذ اليدوي، لاحظ ثلاث قواعد تجعل هذا النوع صفري النسخ وعالي الكفاءة مع `libFuzzer`:
-
-- **عمر `'a` و `Unstructured<'a>`:** يربط `impl<'a> Arbitrary<'a>` الشريحة `payload: &'a [u8]` بعمر مخزن البايتات الخام داخل `Unstructured<'a>` (المملوك لحلقة libFuzzer) بـ **صفر نسخ وصفر تخصيص كومة** (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
-- **قناع الأعلام (`ALLOWED_FLAGS_MASK`):** يصفّي البتّات المحجوزة في `flags` ليولّد الفاحص إطارات صالحة تصل إلى جولة الترميز والتحليل العميقة بدل التوقف عند أول رفض.
-- **تقييد السقف بـ `u.len().min(...)`:** يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة، وإلا سيرفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد `0..=0` شريحةً فارغةً بنجاح).
-
-> **ملاحظة صياغية (`Result as ArbResult`):** نعيد تسمية `arbitrary::Result` إلى **`ArbResult`** لأنها تقبل معامل نوع واحدًا فقط كي لا تحجب `std::result::Result<T, E>` *(تذكير سريع: `u.arbitrary::<u8>()?` يمرّر النوع صراحةً بـ `::<T>`؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*.
+**التشبيه:** حزمة **`arbitrary`** تشبه **مترجمًا يحوّل تيار البايتات العشوائية إلى استمارات مكتملة الحقول (`struct`/`enum`)**: فيصل الفاحص مباشرةً إلى أعماق آلة الحالة بدل التوقف عند بوابة الاستقبال؛ ويتوقف التشبيه لأنك تظل بحاجة لهدف `&[u8]` خام مستقل لاختبار محلّل البايتات نفسه.
 
 ```rust
 // [خارجي: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> بلا نسخ]
 use arbitrary::{Arbitrary, Result as ArbResult, Unstructured};
-
-const ALLOWED_FLAGS_MASK: u8 = 0x0F;
-const MAX_PAYLOAD: u16 = 1024;
-
 #[derive(Debug)]
 pub struct BoundedFrameSpec<'a> {
     pub flags: u8,
     pub payload: &'a [u8],
 }
-
 impl<'a> Arbitrary<'a> for BoundedFrameSpec<'a> {
     fn arbitrary(u: &mut Unstructured<'a>) -> ArbResult<Self> {
-        let flags = u.arbitrary::<u8>()? & ALLOWED_FLAGS_MASK;
-        let max_len = u.len().min(usize::from(MAX_PAYLOAD));
+        let flags = u.arbitrary::<u8>()? & 0x0F; // تصفية البتّات المحجوزة
+        let max_len = u.len().min(1024);
         let len = u.int_in_range(0..=max_len)?;
-        let payload = u.bytes(len)?; // استعارة &'a [u8] مباشرة من مخزن libFuzzer!
-        Ok(Self { flags, payload })
+        Ok(Self { flags, payload: u.bytes(len)? }) // استعارة &'a [u8] بلا نسخ!
     }
 }
 ```
 
-#### هدف اختبار تفاضلي (`Differential Fuzzing`)
+**شرح خطوةً بخطوة:**
+1. يربط `impl<'a> Arbitrary<'a>` الشريحة `payload: &'a [u8]` بمخزن `Unstructured<'a>` المملوك لـ libFuzzer بصفر تخصيص كومة (راجع [`examples/level-09-fuzz/src/framing.rs`](../examples/level-09-fuzz/src/framing.rs)).
+2. يُصفّي القناع `& 0x0F` الأعلام المحجوزة حتى يصل الفاحص إلى المنطق العميق بدل الرفض المبكر.
+3. يقيّد `u.len().min(1024)` الطول بالبايتات المتبقية فعلًا، وأعدنا تسمية `arbitrary::Result` إلى `ArbResult` كي لا تحجب `std::result::Result`.
 
-لاكتشاف الاختلافات المنطقية الصامتة حتى عند غياب أي `panic!`، نمرّر البايتات نفسها إلى المحلّل السريع والأوراكل المرجعي داخل هدف واحد:
+---
 
-```rust
-// [أداة: يتطلب cargo-fuzz على nightly — هدف اختبار تفاضلي]
-#![no_main]
-use libfuzzer_sys::fuzz_target;
+## مثال عملي: الاختبار التفاضلي (`Differential Fuzzing` مع المحلّل المرجعي)
 
-fuzz_target!(|data: &[u8]| {
-    // يلتقط الاختلافات المنطقية الصامتة حتى لو لم يحدث أي panic!
-    let fast = my_crate::parse_tlv_fast(data).map(|(t, v)| (t, v.to_vec()));
-    let oracle = my_crate::parse_tlv_oracle(data);
-    assert_eq!(fast, oracle);
-});
-```
+**المشكلة:** أخطر ثغرات المحلّلات لا تُطلق `panic!` بل تنتج **خطأً منطقيًا صامتًا** (مثل قبول إطار فاسد أو حساب طول خاطئ).
 
-لتنفيذ دورة الاختبار العشوائي كاملةً مقرونةً ببوابات سلسلة التوريد والبناء القابل لإعادة الإنتاج، شغّل الأوامر التالية:
-
-```bash
-# 1) دورة عمل cargo-fuzz (تهيئة، قاموس، تشغيل، إعادة إنتاج، تقليص، تغطية):
-cargo install cargo-fuzz
-cargo +nightly fuzz init
-cargo +nightly fuzz add parse_tlv
-cargo +nightly fuzz run parse_tlv -- -dict=fuzz/tlv.dict
-cargo +nightly fuzz run parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>
-cargo +nightly fuzz cmin parse_tlv
-cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>
-cargo +nightly fuzz coverage parse_tlv
-# استبدل x86_64-unknown-linux-gnu بـ target triple جهازك (مثل aarch64-unknown-linux-gnu):
-TARGET=x86_64-unknown-linux-gnu
-llvm-cov show "fuzz/target/$TARGET/coverage/$TARGET/release/parse_tlv" \
-  --format=html --instr-profile=fuzz/coverage/parse_tlv/coverage.profdata \
-  > fuzz-coverage.html
-
-# 2) تدقيق الثغرات (RustSec) + السياسات + المراجعة البشرية + البناء المقفل:
-cargo audit
-cargo deny check advisories bans licenses sources
-cargo vet
-cargo build --release --locked
-
-# 3) دورة عمل cargo-afl (AFL++) على Rust المستقر:
-cargo install cargo-afl
-mkdir -p fuzz_afl/in && printf '\x0a\x02\xca\xfe' > fuzz_afl/in/seed_ok.bin
-cargo afl build --release --bin fuzz_tlv_afl
-cargo afl fuzz -i fuzz_afl/in -o fuzz_afl/out -x fuzz/tlv.dict \
-  target/release/fuzz_tlv_afl
-cargo afl cmin -i fuzz_afl/out/default/queue -o fuzz_afl/min_corpus \
-  -- target/release/fuzz_tlv_afl
-cargo afl tmin -i fuzz_afl/out/default/crashes/id:000000 \
-  -o fuzz_afl/min_crash -- target/release/fuzz_tlv_afl
-
-# 4) بناء قابل لإعادة الإنتاج (مع تثبيت نسخة rustc والهدف وإعادة تعيين المسارات):
-RUSTFLAGS="\
-  --remap-path-prefix=$HOME=/build \
-  --remap-path-prefix=$PWD=/src \
-  --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
-cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
-sha256sum target/x86_64-unknown-linux-gnu/release/my_app
-```
-
-#### هدف `cargo-afl` بالوضع المستمر (`Persistent Mode`) ومتى تختار `cargo-fuzz` مقابل `cargo-afl`؟
-
-يلفّ الماكرو **`afl::fuzz!`** حلقة `__AFL_LOOP` تلقائيًا في الوضع المستمر (`Persistent Mode`)، فيضخّ `AFL++` آلاف المدخلات عبر ذاكرة مشتركة داخل العملية نفسها دون كلفة `fork()` متكررة، ويعمل مباشرةً على **Rust المستقر (`rustc 1.100.1+`)**:
+**التشبيه:** **الاختبار التفاضلي (`Differential Fuzzing`)** يشبه **ميزانًا بكفتين**: تضع المدخل نفسه في محلّل إنتاجي سريع وفي **محلّل مرجعي بسيط جدًا (`Reference Oracle`)**، وأي اختلاف بين الكفتين يكشف ثغرة صامتة فورًا؛ ويتوقف التشبيه إذا اشترك التنفيذان في الخطأ نفسه في فهم المواصفة (**`Common-Mode Bug`**).
 
 ```rust
-// [أداة: يتطلب cargo-afl وحزمة afl — هدف Persistent Mode على Rust المستقر]
-afl::fuzz!(|data: &[u8]| {
-    let _ = my_crate::parse_tlv_fast(data);
-});
+#![forbid(unsafe_code)]
+fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&len, body) = rest.split_first()?;
+    Some((tag, body.split_at_checked(usize::from(len))?.0))
+}
+fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
+    let end = 2usize.checked_add(usize::from(*input.get(1)?))?;
+    Some((input[0], input.get(2..end)?.to_vec()))
+}
+for s in [&[][..], &[1], &[1, 0], &[1, 255, 0], &[0x0A, 2, 0xCA, 0xFE]] {
+    assert_eq!(parse_tlv_fast(s).map(|(t, v)| (t, v.to_vec())), parse_tlv_oracle(s));
+}
+println!("differential oracle matched 5 boundary samples");
+// differential oracle matched 5 boundary samples
 ```
 
-| المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
+**شرح خطوةً بخطوة:**
+1. يعمل `parse_tlv_fast` بأسلوب صفري النسخ (`&[u8]`)، بينما يعمل `parse_tlv_oracle` كمرجع بسيط بحساب `2usize.checked_add(...)` يمنع الالتفاف الصامت في `--release`.
+2. نطابق النتيجتين عبر `assert_eq!` على العينات الحدودية (وعلى ملايين العينات في libFuzzer، راجع [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs)).
+3. عند توسيع المحلّل لتيار متعدد السجلات، افحص سقف `MAX_TLV_RECORDS` **قبل** قراءة السجل التالي لمنع استنزاف الذاكرة.
+
+| المعيار | بايتات خام (`\|data: &[u8]\|`) | واعٍ بالبنية (`Arbitrary`) | تفاضلي (`Differential`) |
+| --- | --- | --- | --- |
+| **الميزة الفارقة** | يختبر كل بايت في التحليل وفك التشفير مباشرة | يحوّل البايتات إلى أنواع Rust صالحة لمنطق آلات الحالة | يقارن تنفيذين لكشف الأخطاء المنطقية الصامتة بلا `panic!` |
+| **متى يتوقف عن النفع؟** | يتعثر عند `Checksum` دون قاموس أو `Arbitrary` | يتجاوز طبقة التحليل الخام | يعجز أمام أخطاء فهم المواصفة المشتركة (`Common-Mode`) |
+
+- **تطبيق عملي في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):** استعرض أهداف `framing.rs` و `aead.rs` (`AllocDelta::ZERO` في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs` و `binary_vm/` عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `fuzz_parse_tlv` في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
+
+---
+
+## 4. نموذج تهديد سلسلة التوريد وطبقات الدفاع الآلي (`Defense-in-Depth`)
+
+**المشكلة:** يظن كثيرون أن مجرد تشغيل `cargo check` أو `cargo build` آمن طالما لم يُشغَّل الثنائي، لكن أي تبعية تملك **`build.rs`** أو **`proc-macro`** تنفّذ شيفرة اعتباطية وقت الترجمة بصلاحياتك الكاملة على خادم **التكامل المستمر (`CI` — Continuous Integration)**!
+
+**التشبيه:** بناء مشروع غير موثوق بـ `cargo check` يشبه **استدعاء مقاول مجهول لتركيب قفل وإعطائه مفتاح الخزنة مسبقًا**: يستطيع سكربت `build.rs` خبيث قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو حقن باب خلفي داخل `OUT_DIR`.
+
+لذلك نبني أربع بوابات دفاع (`Cargo.lock --locked`، `cargo-audit` لثغرات **`CVE`** المعروفة، `cargo-deny` للسياسات، و `cargo-vet` للمراجعة البشرية الاستباقية)؛ ويتوقف التشبيه بعد انتهاء البناء، حيث تتولى **قائمة مكونات البرمجيات (`SBOM`)** وإثباتات **`SLSA`** و `Sigstore` في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) مرحلة ما بعد البناء.
+
+- **حدود الملكية:** يغطّي هذا الدرس (`9.4`) الاختبار العشوائي ونظافة سلسلة التوريد **أثناء التطوير والبناء**.
+- **ترابط الاختبار والتطهير:** يكمّل [3.3](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) و [3.6](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) و [7.5 مُطهّرات الذاكرة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
+- **ترابط التحقّق وما بعد البناء:** يمهّد لـ [12.1 `proptest`](../level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md) و [11.5 `SBOM`/`SLSA`](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+
+| الأداة / الضابط | ماذا تحمي منه بدقة؟ | آلية العمل ومتى تُشغَّل؟ |
 | --- | --- | --- |
-| **سلسلة الأدوات (`Toolchain`)** | يتطلب **`nightly`** (لمعاملات `-Z sanitizer` وتغطية LLVM) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** دون الحاجة لـ `nightly` |
-| **المعمارية والتوازي** | داخل العملية (`In-Process`) مع `ASan` مدمج؛ الأسهل في CI السريع | `Forkserver` + وضع مستمر (`afl::fuzz!`) مع توزيع متعدد النوى (`-M`/`-S`) |
-| **نقاط القوة التحويرية** | تكامل فوري مع `#[derive(Arbitrary)]` و`cargo fuzz coverage` | محرّكات تحوير متقدمة (`MOpt`، `CMPLOG`/`RedQueen`) لحملات طويلة |
-| **متى تختاره؟** | الخيار الافتراضي لمكتبات Rust النقية والاختبار الواعي بالبنية وCI | عند تقييد بيئتك بـ `stable` أو تشغيل حملات طويلة على محلّلات معقدة/FFI |
+| **`Cargo.lock` + `--locked`** | ترقية صامتة لتبعية مخترَقة بين التطوير والإنتاج | احفظ `Cargo.lock` في Git وألزم `CI` بـ `cargo build --locked` (أو `--frozen`). |
+| **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل `PR` ويوميًا. |
+| **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة | 4 بوابات إلزامية (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
+| **`cargo-vet`** | هجمات **Zero-Day** قبل تسجيل أي `CVE` | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`). |
+| **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في التبعيات. |
 
-- **تطبيق عملي قابل للتشغيل على Rust المستقر في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):**
-  - استعرض أهداف الاختبار الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) لـ `framing.rs` و`aead.rs` (بما فيه `FuzzKms` الموضعي عديم التخصيص مع إثبات `AllocDelta::ZERO` في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و`pqc.rs` و`tokens.rs`.
-  - راجع أهداف محلّل **صيغة الملفات التنفيذية 64-بت في Linux/Unix (`ELF64`)** وآلة البايت كود `VM` في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
-  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
+### خطأ قريب (Near-Miss): استحالة تجاوز `#![forbid(unsafe_code)]`
 
-### خطأ قريب (Near-Miss)
-
-قد يظن المبرمج أن وسم دالة واحدة بـ `#[allow(unsafe_code)]` يسمح بتجاوز السمة `#![forbid(unsafe_code)]` المفروضة على مستوى الحزمة، لكن المترجم يرفض ذلك بصرامة:
+يوضح المثال التالي رفض المترجم محاولة فتح كتلة `unsafe` بـ `#[allow(unsafe_code)]` داخل حزمة مقيَّدة بـ `#![forbid(unsafe_code)]`:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -335,29 +170,25 @@ fn bypass() {
 }
 ```
 
-**لماذا يفشل؟** السمة **`#![forbid(unsafe_code)]`** أقوى من `#[deny]`؛ فهي تمنع حتى كتابة `#[allow(unsafe_code)]` لتجاوزها، مما يضمن في المراجعة الأمنية أن الحزمة بأكملها خالية من `unsafe`.
+**شرح خطوةً بخطوة:**
+1. السمة `#![forbid(unsafe_code)]` أقوى من `#[deny]` لأنها تمنع حتى كتابة `#[allow(unsafe_code)]` لتجاوزها.
+2. تذكر أنها تحكم حزمتك فقط ولا تمنع التبعيات الخارجية من استخدام `unsafe` أو `build.rs`؛ لذا ندمجها مع `cargo-deny` و `cargo-vet` و `default-features = false`.
 
-## مقارنة: الاختبار الخام (`&[u8]`) مقابل الواعي بالبنية (`Arbitrary`) مقابل التفاضلي
-
-| المعيار | بايتات خام (`\|data: &[u8]\|`) | واعٍ بالبنية (`#[derive(Arbitrary)]`) | تفاضلي (`Differential`) |
-| --- | --- | --- | --- |
-| **الميزة الفارقة** | يختبر كل بت وبايت في **التحليل وفك التشفير** مباشرة دون افتراض بنية | يحوّل البايتات إلى **أنواع Rust صالحة** (`struct`/`enum`) ليختبر منطق آلات الحالة | يقارن تنفيذين لنفس المواصفة لكشف **الأخطاء المنطقية الصامتة** بلا `panic!` |
-| **متى يعمل بكفاءة؟** | مع محلّلات الصيغ الثنائية والشبكية (`TLV`، `ELF64`، حزم خام) | مع البروتوكولات متعددة الحقول، `AST`، والأوامر المتسلسلة | عند استبدال محلّل بسيط بآخر محسَّن (`SIMD`/Zero-Copy) أو مقارنة مكتبتين |
-| **متى يتوقف عن النفع؟** | يتعثر عند قيد `Checksum` أو ترويسات متداخلة دون قاموس أو `Arbitrary` | يتجاوز طبقة التحليل الخام؛ فلا يكشف أخطاء فك ترميز البايتات نفسها | يعجز إذا اشترك التنفيذان في نفس خطأ فهم المواصفة (**Common-Mode Bug**) |
+---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **متى يتوقف `#![forbid(unsafe_code)]` عن حمايتك؟** السمة تحكم حزمتك أنت فقط، ولا تمنع تبعياتك الخارجية في `Cargo.toml` من استخدام `unsafe` أو تنفيذ كود خبيث داخل `build.rs`/`proc-macro`! لذلك يجب دمجها مع `cargo-vet` و`cargo-deny` وتقليص شجرة التبعيات.
-- **لماذا لا تكفي `cargo-audit` وحدها دون `cargo-vet`؟** `cargo-audit` تفاعلية (**`Reactive`**): لا تنبّهك إلا بعد اكتشاف ثغرة ونشرها في RustSec. أما `cargo-vet` فاستباقية (**`Proactive`**): تمنع دخول أي سطر جديد غير مراجَع بشريًا في تبعية قبل أن يصبح `CVE` أصلًا.
+- **متى يتوقف `#![forbid(unsafe_code)]` عن حمايتك؟** يحكم حزمتك أنت فقط ولا يمنع التبعيات الخارجية من `unsafe` أو تنفيذ كود خبيث داخل `build.rs`/`proc-macro`؛ ادمجه مع `cargo-vet` و `cargo-deny`.
+- **لماذا لا تكفي `cargo-audit` وحدها دون `cargo-vet`؟** `cargo-audit` تفاعلية (`Reactive`) تنبّه بعد نشر `CVE`، بينما `cargo-vet` استباقية (`Proactive`) تمنع دخول أي سطر غير مراجَع بشريًا.
 
 ## خطأ شائع
 
-> **الخطأ:** تشغيل `cargo-fuzz` لـ 5 ثوانٍ ثم حذف مجلد `corpus/` وملفات `fuzz/artifacts/crash-*` دون تحويلها لاختبارات تراجع، أو افتراض أن `cargo check` على مشروع غير موثوق آمن لا يُنفّذ شيفرة.
-> **التصحيح:** قلّص الـ `Corpus` بـ `cmin` واحتفظ به في `CI`، وقلّص كل عطل بـ `tmin` وحوّله فورًا إلى اختبار تراجع دائم (`#[test]`). وتذكّر دائمًا أن `cargo check` يُنفّذ `build.rs` و`proc-macro` بالكامل، فلا تبنِ مشاريع غير موثوقة خارج حاوية معزولة، واحفظ `Cargo.lock` مع `--locked` في كل تطبيق إنتاجي.
+> **الخطأ:** تشغيل `cargo-fuzz` لثوانٍ ثم حذف `corpus/` و `fuzz/artifacts/crash-*` دون تحويلها لاختبارات تراجع، أو افتراض أن `cargo check` على مشروع غير موثوق لا يُنفّذ شيفرة.
+> **التصحيح:** قلّص الـ `Corpus` بـ `cmin` وحوّل كل عطل بعد `tmin` إلى `#[test]` دائم، ولا تبنِ مشاريع غير موثوقة خارج حاوية معزولة لأن `cargo check` ينفّذ `build.rs` و `proc-macro`.
 
 ## توقّع النتيجة
 
-ماذا يحدث لو استبدلنا `body.split_at_checked(usize::from(len_byte))?` بـ `&body[..usize::from(len_byte)]` في `parse_tlv_fast` وأرسل المهاجم البايتات `[0x01, 200, 0xAA]`؟
+ماذا يحدث لو استبدلنا `body.split_at_checked(usize::from(len_byte))?` بـ `&body[..usize::from(len_byte)]` وأرسل المهاجم `[0x01, 200, 0xAA]`؟
 
 ```rust
 fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
@@ -373,75 +204,95 @@ println!("{:?}", parse_tlv_fast(&[0x01, 200, 0xAA]));
 <details>
 <summary>تحقق من توقعك</summary>
 
-مع `&body[..usize::from(len_byte)]` سينهار البرنامج فورًا بـ **`panic! (index out of bounds)`** (ثغرة `DoS` فورية يكتشفها `cargo-fuzz` في أول ملي ثانية ويحفظها في `fuzz/artifacts/`)؛ أما مع `split_at_checked` فسيطبع **`None`** بأمان تام لأن الحمولة تحتوي بايتًا واحدًا (`0xAA`) فقط بينما تدّعي الترويسة `len = 200`.
+مع `&body[..usize::from(len_byte)]` سينهار البرنامج فورًا بـ **`panic! (index out of bounds)`** (ثغرة `DoS` يلتقطها `cargo-fuzz` في أول ملي ثانية)؛ أما مع `split_at_checked` فسيطبع **`None`** بأمان تام.
 
 </details>
 
 ## تحدي
 
-اكتب دالة `parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])>` محصّنة بـ `#![forbid(unsafe_code)]` تقرأ أول بايتين كطول Big-Endian (`u16`) ثم تقتطع حمولة بهذا الطول بأمان دون `panic!` وتعيد `(len, payload)` (وترفض أي حمولة تتجاوز سقف `1024` بايت لمنع `DoS`).
-
-ثم حوّل عينتي عطل محفوظتين من `fuzz/artifacts/` — الأولى مقطوعة `[0x00, 0x05, 1, 2]` والثانية تتجاوز السقف `[0x04, 0x01, 0xFF]` (طول `1025`) — إلى دالة اختبار تراجع دائمة (`regression_from_fuzz_artifacts`) إلى جانب حالة فارغة وحالة صحيحة.
+اكتب دالة `parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])>` محصّنة بـ `#![forbid(unsafe_code)]` تقرأ أول بايتين كطول `Big-Endian` (`u16`) وتقتطع الحمولة بسقف `1024` بايت دون `panic!`، وتحقّق من رفض عيّنتين من `fuzz/artifacts/`: مبتورة `[0x00, 0x05, 1, 2]` وزائدة `[0x04, 0x01, 0xFF]`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 #![forbid(unsafe_code)]
-
 fn parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])> {
     let (hdr, rest) = raw.split_at_checked(2)?;
     let len = u16::from_be_bytes([hdr[0], hdr[1]]);
-    if len > 1024 {
-        return None; // سقف أمان ضد DoS
-    }
-    let (payload, _) = rest.split_at_checked(len as usize)?;
-    Some((len, payload))
+    if len > 1024 { return None; }
+    Some((len, rest.split_at_checked(usize::from(len))?.0))
 }
-
-// تحويل عينات العطل المحفوظة من fuzz/artifacts/ إلى اختبار تراجع دائم
-fn regression_from_fuzz_artifacts() {
-    const CRASH_TRUNCATED: &[u8] = &[0x00, 0x05, 1, 2]; // طول 5 والحمولة بايتان
-    const CRASH_OVERSIZED: &[u8] = &[0x04, 0x01, 0xFF]; // طول 1025 > سقف 1024
-    assert_eq!(parse_frame_safe(CRASH_TRUNCATED), None);
-    assert_eq!(parse_frame_safe(CRASH_OVERSIZED), None);
-}
-
-regression_from_fuzz_artifacts();
-assert_eq!(parse_frame_safe(&[]), None);
-assert_eq!(
-    parse_frame_safe(&[0x00, 0x02, 0xAA, 0xBB]),
-    Some((2, &[0xAA, 0xBB][..])),
-);
+assert_eq!(parse_frame_safe(&[0x00, 0x05, 1, 2]), None);
+assert_eq!(parse_frame_safe(&[0x04, 0x01, 0xFF]), None);
+assert_eq!(parse_frame_safe(&[0x00, 0x02, 0xAA, 0xBB]), Some((2, &[0xAA, 0xBB][..])));
 println!("hardened frame parser + fuzz regressions ok");
 // hardened frame parser + fuzz regressions ok
 ```
 
 </details>
 
-## ملحق: التحصين المتقدّم للإنتاج — اختراق جدار الـ `MAC`، المعقّمات، والبناء القابل لإعادة الإنتاج
+---
 
-### 1. اختراق جدار الـ `MAC` التشفيري (`256-bit`) بمفاتيح اختبار بصفر تخصيص
+## ملحق التحصين الإنتاجي: أوامر `Fuzzing`، سياسات `CI`، مُطهّرات الذاكرة، والبناء القابل لإعادة الإنتاج (اختياري ويمكن تخطيه في القراءة الأولى)
 
-- **مشكلة المدخلات الخام:** في دوال التحقق المصادَق مثل `JWS HS256` (`HMAC-SHA256`) و `PASETO v4.local` (`BLAKE2b-256`)، يرفض فحص الوسم المدخلات العشوائية باحتمال فشل شبه يقيني ($1 - 2^{-256}$) قبل وصولها إلى محلّل JSON أو قواعد الصلاحية الزمنية (`exp`/`nbf`/`leeway`) أو فك تشفير `XChaCha20`.
-- **الحل المهيكَل:** يبني الهدف الترويسة والحمولة من `Unstructured` ثم يوقّعها أو يختمها بمفتاح اختبار حتمي قبل التحقق. في `fuzz_envelope_encryption` يغلّف `FuzzKms` المفتاح ويفكّه موضعيًا على المكدس عبر `SecretStackBuf` و `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` بصفر تخصيص (`AllocDelta::ZERO`) وتصفير تلقائي (`ZeroizeOnDrop`)؛ راجع `fuzz_tokens` و `fuzz_read_bounded_frame` في `examples/level-09-fuzz`.
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يضمّ ملفات `deny.toml` و `cargo-vet` وأوامر `cargo-fuzz`/`cargo-afl` الكاملة واختراق جدار الـ `MAC` ومُطهّرات الذاكرة والبناء القابل لإعادة الإنتاج.
 
-### 2. دمج الـ `Fuzzing` مع مُطهّرات الذاكرة (`Sanitizers`) وحدود التزامن
+### 1. سياسات `deny.toml` و `cargo-vet` ومقارنة `cargo-fuzz` بـ `cargo-afl`
 
-- **`ASan` (`AddressSanitizer`):** مفعَّل افتراضيًا في `cargo-fuzz`؛ يلتقط فورًا القراءة/الكتابة خارج الحدود و `Use-After-Free` داخل أي كتل `unsafe` أو مكتبات C عبر `FFI`.
-- **`UBSan` / `MSan`:** يكشف `UBSan` السلوك غير المعرّف في كود C/C++ المربوط عبر `FFI`، بينما يكشف `MSan` (`MemorySanitizer`) قراءة الذاكرة غير المهيَّأة عبر حدود `FFI` (يتطلب إعادة بناء تبعيات C/`std` بـ `MSan`).
-- **`overflow-checks = true`:** تبني أهداف `cargo-fuzz` افتراضيًا مع `overflow-checks = true` لالتقاط فيضان الأعداد الصحيحة بدل الالتفاف الصامت (`Silent Wrap-Around`)؛ فعّله كذلك في ملف تعريف `release` للأنظمة الأمنية.
-- **تحذير التزامن (`Data Races`):** الـ Fuzzing مع `ASan` يختبر مسارًا أحادي الخيط ولا يكشف سباقات البيانات؛ لاكتشاف سباقات البيانات استخدم **`TSan` (`-Z sanitizer=thread`)** أو **`loom`** (المستويان 4 و7).
+يحدّد ملف `deny.toml` التالي بوابات `CI` الإلزامية لرفض التبعيات المسحوبة والتراخيص غير المسموحة والمصادر غير الموثوقة:
 
-### 3. حقيقة هندسية دقيقة حول البناء القابل لإعادة الإنتاج (`Reproducible Builds`)
+```toml
+# deny.toml — بوابات CI الإلزامية بصيغة cargo-deny v2
+# أمر الفحص: cargo deny check advisories bans licenses sources
+version = 2
+[advisories]
+yanked = "deny"
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+```
 
-- **`rustc` يتجاهل `SOURCE_DATE_EPOCH`:** ضبط هذا المتغير وحده لا يكفي لتطابق البايتات في Rust (بعكس بعض أدوات C/Debian).
-- **التطابق البتّي الحقيقي (`sha256sum`):** ثبّت **نفس نسخة `rustc` بالضبط** (عبر `rust-toolchain.toml`) و **نفس الـ `target triple`** و **`Cargo.lock` (`--locked`)**، وأعد تعيين كل المسارات المضمّنة في رموز التصحيح وسلاسل الـ `panic` عبر **`--remap-path-prefix`** لكل من `$HOME` و `$PWD` و **`${CARGO_HOME:-$HOME/.cargo}`** (مهم جدًا إذا كان `CARGO_HOME` خارج `$HOME` كما في بيئات `CI`!).
+وتجمع الأوامر التالية دورة تشغيل وتقليص `cargo-fuzz` وفحوصات سلسلة التوريد والبناء القابل لإعادة الإنتاج:
+
+```bash
+# 1) دورة cargo-fuzz (nightly):
+cargo +nightly fuzz run parse_tlv -- -dict=fuzz/tlv.dict
+cargo +nightly fuzz cmin parse_tlv
+cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>
+
+# 2) سلسلة التوريد + البناء المقفل:
+cargo audit && cargo deny check advisories bans licenses sources && cargo vet
+cargo build --release --locked
+
+# 3) بناء قابل لإعادة الإنتاج (مع تثبيت نسخة rustc والهدف وإعادة تعيين المسارات):
+RUSTFLAGS="\
+  --remap-path-prefix=$HOME=/build \
+  --remap-path-prefix=$PWD=/src \
+  --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
+```
+
+| المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
+| --- | --- | --- |
+| **سلسلة الأدوات** | يتطلب **`nightly`** (لتغطية LLVM و `-Z sanitizer`) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** |
+| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و `ASan` في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى |
+
+### 2. اختراق جدار الـ `MAC` (`256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
+
+- **اختراق جدار الـ `MAC`:** في `JWS HS256` و `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
+- **مُطهّرات الذاكرة والتزامن (`Sanitizers`):** يلتقط **`ASan`** (`AddressSanitizer`، مفعَّل افتراضيًا في `cargo-fuzz`) أخطاء الذاكرة في `unsafe`/واجهات الدوال الأجنبية (**`FFI`**)، ويكشف **`UBSan`** السلوك غير المعرّف، و **`MSan`** قراءة الذاكرة غير المهيَّأة؛ كما تلتقط `overflow-checks = true` الفيضان بدل الالتفاف الصامت. ولسباقات البيانات المتزامنة استخدم **`TSan`** أو **`loom`** (المستويان 4 و 7).
+- **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
 ---
 
 - اجمع بين أهداف **`&[u8]`** و **`#[derive(Arbitrary)]`** و **الاختبار التفاضلي** مع `-dict=` و `ASan` و `overflow-checks = true`، ثم قلّص الـ `Corpus` بـ `cmin` وحوّل كل عطل بعد `tmin` إلى اختبار تراجع دائم.
 - عامل **`build.rs`** و **`proc-macro`** كتنفيذ شيفرة اعتباطي وقت الترجمة؛ قلّل التبعيات (`default-features = false`)، وفعّل **`--locked`** + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**.
-- أنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و`$PWD` و`$CARGO_HOME` مع تثبيت `rustc` والهدف و`--locked`)، وانتقل إلى [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) لتوثيق ما بعد البناء (`SBOM`/`SLSA`/`Sigstore`).
+- أنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و `$PWD` و `$CARGO_HOME` مع تثبيت `rustc` والهدف و `--locked`)، وانتقل إلى [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) لتوثيق ما بعد البناء (`SBOM`/`SLSA`/`Sigstore`).
 
-**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [`cargo-afl` / AFL++](https://rust-fuzz.github.io/book/afl.html)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و[`cargo-vet`](https://mozilla.github.io/cargo-vet/) و[`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و[Reproducible Builds](https://reproducible-builds.org/) و[SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [`cargo-afl` / AFL++](https://rust-fuzz.github.io/book/afl.html)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و [`cargo-vet`](https://mozilla.github.io/cargo-vet/) و [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و [Reproducible Builds](https://reproducible-builds.org/) و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -1,15 +1,16 @@
 # 9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`Quantum Threats & PQC`)
 
-الحاسوب الكمّي واسع النطاق القادر على تصحيح الأخطاء (**`CRQC`**) يكسر خوارزميات المفتاح العام الكلاسيكية (`RSA` و `DH` و `X25519` و `Ed25519`) عبر **خوارزمية شور**، بينما يخفض أمان التشفير المتماثل تربيعيًا عبر **خوارزمية غروفر**. لذلك يفرض **التشفير ما بعد الكمّي (`PQC` — Post-Quantum Cryptography)** الانتقال اليوم إلى تبادل مفاتيح هجين (`X25519 + ML-KEM-768`) وتوقيعات **`ML-DSA`** و **`SLH-DSA`**.
+الحاسوب الكمّي واسع النطاق القادر على تصحيح الأخطاء (**`CRQC` — Cryptographically Relevant Quantum Computer**) يكسر خوارزميات المفتاح العام الكلاسيكية (`RSA` و `DH` و `X25519` و `Ed25519`) عبر **خوارزمية شور (`Shor`)**، بينما يخفض أمان التشفير المتماثل تربيعيًا عبر **خوارزمية غروفر (`Grover`)**.
 
-**خريطة الدرس:** جولة تغليف وفكّ تغليف `ML-KEM-768` في 15 سطرًا ← شور مقابل غروفر ← خطر `HNDL` ومتباينة موسكا ← حدس الشبكات في `ML-KEM` ← توقيعات `ML-DSA` ← التوقيعات بالتجزئة `SLH-DSA` ← معايير `PQC` الاحتياطية ← جدول أحجام `FIPS 203/204/205` ← معمارية المُجمِّع الهجين ← تطبيق عملي متدرّج في Rust ← ملحق التحصين المتقدّم للإنتاج.
+لذلك يفرض **التشفير ما بعد الكمّي (`PQC` — Post-Quantum Cryptography)** الانتقال اليوم إلى تبادل مفاتيح هجين (`X25519 + ML-KEM-768`) وتوقيعات **`ML-DSA`** و **`SLH-DSA`**.
+
+**خريطة الدرس:** جولة تغليف وفكّ تغليف `ML-KEM-768` في 14 سطرًا ← شور مقابل غروفر وخطر `HNDL` ← حدس الشبكات في `ML-KEM` وتوقيعات `ML-DSA`/`SLH-DSA` ← جدول أحجام `FIPS 203/204/205` ← معمارية المُجمِّع الهجين وتصفير الأسرار ← فرض أطوال `ML-KEM-768` وتوقيع `ML-DSA-65` ← ملحق التحصين الإنتاجي الاختياري.
 
 ## برنامجك الأول: جولة تغليف وفكّ تغليف `ML-KEM-768`
 
-قبل الخوض في الرياضيات الكمّية، لنشاهد كيف يعمل تبادل المفاتيح ما بعد الكمّي في Rust عبر **آلية تغليف المفاتيح (`KEM` — Key Encapsulation Mechanism)** القياسية **`ML-KEM-768` (`NIST FIPS 203`)**:
-- **`ek` (مفتاح التغليف العام):** يُرسَل للطرف الآخر ليغلف به سرًّا مشتركًا عشوائيًا (`32` بايتًا) داخل نص مشفّر `ct` (`1,088` بايتًا).
-- **`dk` (مفتاح فكّ التغليف الخاص):** يستخدمه المستلم لاسترجاع السرّ المشترك نفسه (`receiver_ss`) من `ct`.
-- **`Zeroizing` + `ct_eq`:** نغلّف السرَّين لتصفيرهما تلقائيًا عند `Drop` ونقارنهما بزمن ثابت.
+**المشكلة:** كيف يتفق طرفان على مفتاح جلسة مشترك (`32` بايتًا) عبر قناة عامة بحيث يعجز حتى الحاسوب الكمّي المستقبلي عن استرجاعه؟
+
+**التشبيه:** **آلية تغليف المفاتيح (`KEM` — Key Encapsulation Mechanism)** القياسية **`ML-KEM-768` (`NIST FIPS 203`)** تشبه **قفلًا مفتوحًا (`ek`) ترسله لصديقك**: يضع صديقك مفتاحًا عشوائيًا داخل صندوق ويُغلقه بقفلك فيُنتج الطرد المغلّف (`ct` بطول `1,088` بايتًا)، ولا يفتحه إلا مفتاحك الخاص (`dk`)؛ ويتوقف التشبيه لأن الصندوق في `ML-KEM` لا يحمل رسالة تختارها أنت، بل يولّد سرًّا مشتركًا عشوائيًا (`32` بايتًا) مباشرةً.
 
 ```rust
 // [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و subtle و zeroize (1.9)]
@@ -20,92 +21,61 @@ use zeroize::Zeroizing;
 fn main() -> Result<(), &'static str> {
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
-    let (sender_ss, receiver_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
-    println!("ct_len={} ss_len={}", ct.as_slice().len(), sender_ss.as_slice().len());
+    let (s_ss, r_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
+    println!("ct_len={} ss_len={}", ct.as_slice().len(), s_ss.as_slice().len());
     // ct_len=1088 ss_len=32
-    let matched = bool::from(sender_ss.as_slice().ct_eq(receiver_ss.as_slice()));
-    println!("keys_match={matched}");
-    // keys_match=true
+    let matched = bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice()));
     matched.then_some(()).ok_or("mismatch")
 }
 ```
 
-في 15 سطرًا فقط أنتجنا مفتاحًا مشتركًا مقاومًا للحواسيب الكمّية بطول `32` بايتًا. الآن لنفهم بدقة ما الذي تكسره الحواسيب الكمّية ولماذا نحتاج دمج `ML-KEM-768` مع `X25519` اليوم.
+**شرح خطوةً بخطوة:**
+1. يولّد المستلم زوج المفاتيح `(dk, ek)` ويرسل مفتاح التغليف العام `ek` (`1,184` بايتًا).
+2. يستدعي المرسل `ek.encapsulate()` لإنتاج النص المغلّف `ct` (`1,088` بايتًا) والسرّ المشترك `sender_ss` (`32` بايتًا).
+3. يفكّ المستلم تغليف `ct` عبر `dk.decapsulate(&ct)` ويغلّف السرّان بـ `Zeroizing` لمسحهما عند `Drop` مع مقارنتهما بزمن ثابت (`ct_eq`).
 
 ---
 
-## 1. خوارزمية شور (`Shor`) مقابل غروفر (`Grover`)
+## 1. شور (`Shor`) مقابل غروفر (`Grover`) وخطر "احصد الآن وفُكّ لاحقًا" (`HNDL`)
 
-### أ. خوارزمية شور: كسر رياضي كامل للمفتاح العام الكلاسيكي
+**المشكلة:** ما الذي ينكسر بالكامل أمام الحاسوب الكمّي، وما الذي يكفيه مضاعفة طول المفتاح، ولماذا تُعدّ هجرة تبادل المفاتيح عاجلة اليوم قبل توفر `CRQC`؟
 
-تعتمد أنظمة المفتاح العام التقليدية على مسألتين من عائلة **الزمرة الجزئية المخفية الأبيلية**: تحليل الأعداد الكبيرة (`RSA`) واللوغاريتم المتقطع (`DH`/`X25519`/`ECDSA`/`Ed25519`). تستخدم **خوارزمية شور** تحويل فورييه الكمّي (**`QFT`**) لإيجاد دورة دالة دورية بزمن متعدد الحدود $O((\log N)^3)$.
+**التشبيه:** **خوارزمية شور** عبر **تحويل فورييه الكمّي (`QFT` — Quantum Fourier Transform)** تشبه **مفتاحًا سحريًا يفتح كل أقفال `RSA` و `ECC` مهما كبّرت حجم القفل**، بينما **خوارزمية غروفر** تشبه **مضاعفة سرعة التخمين فقط** فيكفيها `AES-256`.
 
-النتيجة الحاسمة: **مضاعفة طول مفتاح `RSA` (مثل `2048 → 4096` بت) لا تمنح أمانًا ضد شور**؛ الحل الوحيد هو تغيير الأساس الرياضي إلى مسائل لا تكسرها `QFT` مثل الشبكات (`Lattices`) أو دوال التجزئة.
-
-### ب. خوارزمية غروفر: التسريع التربيعي وحدوده العملية
-
-توفّر **خوارزمية غروفر** بحثًا في فضاء حجمه $N = 2^k$ بتكلفة $O(2^{k/2})$ استعلامًا، مما ينصف نظريًا بتّات أمان المفاتيح المتماثلة (`AES-128 → 64-bit`، بينما يحتفظ **`AES-256`** و **`ChaCha20-Poly1305`** بهامش `128-bit`).
-
-بسبب الطبيعة **التسلسلية** لغروفر (توزيع البحث على $P$ حاسوبًا يعطي تسريع $\sqrt{P}$ فقط) وتكلفة تصحيح الأخطاء الكمّية، يظل كسر `AES-256` غير ممكن عمليًا؛ كما تحتفظ تجزئات `256-bit` بـ **مقاومة إيجاد المدخل الأصلي (`Preimage` — استحالة إيجاد رسالة تُنتج بصمة معيّنة)** قدرها `128-bit` (ويُفضَّل **`SHA-384`/`SHA-512`** للسرية طويلة الأمد).
+أما هجوم **احصد الآن وفُكّ لاحقًا (`HNDL` — Harvest Now, Decrypt Later)** فيشبه تسجيل رسائلك المشفّرة اليوم وانتظار فتحها بعد عشر سنوات (وفق **متباينة موسكا**: متى كان `عمر السرية x + زمن الترحيل y > زمن ظهور الحاسوب الكمّي z` فأنت في خطر فعلي اليوم)؛ ويتوقف التشبيه عند التوقيعات قصيرة العمر (`TLS Leaf` / `JWT`) التي لا يمكن تزويرها بأثر رجعي.
 
 | الفئة / الخوارزمية | التهديد الكمّي | التأثير النظري والعملي | البديل المعياري الآمن كمّيًا |
 | --- | --- | --- | --- |
 | **`RSA` / `DH` / `X25519`** | **خوارزمية شور** | كسر كامل بزمن متعدد الحدود (`QFT`) | **`ML-KEM` (`FIPS 203`)** — تغليف مفاتيح بالشبكات |
 | **`RSA-Sign` / `ECDSA` / `Ed25519`** | **خوارزمية شور** | تزوير التوقيعات واستخراج المفتاح الخاص | **`ML-DSA` (`FIPS 204`)** أو **`SLH-DSA` (`FIPS 205`)** |
 | **`AES-128`** | **خوارزمية غروفر** | تنصيف بتّات الأمان (`128 → 64`) | **`AES-256`** أو **`ChaCha20-Poly1305`** (`256-bit`) |
-| **`SHA-256`** | **غروفر** | مقاومة `Preimage` تنخفض إلى `128-bit` | **`SHA-384` / `SHA-512` / `SHA3-384+`** |
-
----
-
-## 2. فرز مخاطر "احصد الآن وفُكّ لاحقًا" (`HNDL` — متباينة موسكا)
-
-تحكم **متباينة موسكا (`Mosca's Inequality`)** توقيت الهجرة: إذا كانت مدة سرية البيانات $x$ سنة، وزمن ترحيل أنظمتك $y$ سنة، والزمن لظهور `CRQC` هو $z$ سنة، فأنت في خطر فعلي اليوم متى كان $x + y > z$:
+| **`SHA-256`** | **غروفر** | مقاومة إيجاد المدخل (`Preimage`) تنخفض إلى `128-bit` | **`SHA-384` / `SHA-512` / `SHA3-384+`** |
 
 | نوع العملية التشفيرية | هل تتأثر بـ `HNDL` بأثر رجعي؟ | الأولوية الهندسية | السبب الدقيق |
 | --- | --- | --- | --- |
-| **تبادل المفاتيح (`KEM` / `TLS` / `VPN`)** | **نعم — فورًا** | **عاجلة اليوم (`P0`)** | حركة الشبكة المسجَّلة اليوم يمكن فكّها بعد 10–15 سنة عند توفر `CRQC` |
-| **التوقيعات قصيرة العمر (`TLS Leaf` / `JWT`)** | **لا (بأثر رجعي)** | **متوسطة (`P1`)** | لا يمكن تزوير مصافحة حدثت في الماضي إلا بامتلاك `CRQC` أثناءها |
+| **تبادل المفاتيح (`KEM` / `TLS` / `VPN`)** | **نعم — فورًا** | **عاجلة اليوم (`P0`)** | حركة الشبكة المسجَّلة اليوم يمكن فكّها عند توفر `CRQC` |
+| **التوقيعات قصيرة العمر (`TLS Leaf` / `JWT`)** | **لا (بأثر رجعي)** | **متوسطة (`P1`)** | لا يمكن تزوير مصافحة ماضية إلا بامتلاك `CRQC` أثناءها |
 | **توقيعات البنية طويلة العمر (`Root CA` / `Firmware`)** | **تتأثر بطول دورة التحديث** | **عالية (`P0`/`P1`)** | الأجهزة المدمجة وجذور الشهادات تعيش 10–20 سنة دون استبدال سهل |
 
 ---
 
-## 3. الحدس الرياضي للشبكات في `ML-KEM` (`Module-LWE` و `NTT`)
+## 2. حدس الشبكات (`ML-KEM` و `ML-DSA`) والتوقيعات بالتجزئة (`SLH-DSA`)
 
-يعتمد **`ML-KEM` (`FIPS 203`)** على مسألة **التعلّم مع الضوضاء الوحدوية (`Module-LWE`)**:
-- حل نظام معادلات خطية نقي $\mathbf{b} = \mathbf{A}\mathbf{s} \pmod q$ سهل بالحذف الغاوسي؛ لكن إضافة متجه **ضوضاء صغيرة عشوائية** $\mathbf{e}$ ($\mathbf{b} = \mathbf{A}\mathbf{s} + \mathbf{e} \pmod q$) يجعل إيجاد $\mathbf{s}$ مكافئًا لمسألة **أقصر متجه في شبكة (`SVP`)** المستعصية كلاسيكيًا وكمّيًا.
-- **الأداء الفائق عبر `NTT`:** يعمل `ML-KEM` داخل حلقة كثيرات حدود $R_q = \mathbb{Z}_q[X]/(X^{256}+1)$ مع $q = 3329$ مستفيدًا من **التحويل النظري العددي (`NTT`)** بزمن $O(n \log n)$، فيستغرق تغليف وفكّ `ML-KEM-768` عشرات الميكروثواني فقط.
+**المشكلة:** إذا كانت `QFT` تكسر التحليل واللوغاريتم المتقطع، فما المسائل الرياضية البديلة التي تصمد أمام الحاسوب الكمّي دون تدمير الأداء؟
 
-> **حدود التشبيه الهندسي:** تشبيه الشبكة بنقاط في فضاء ثلاثي الأبعاد يوضّح صعوبة إيجاد أقرب نقطة، لكنه **ينهار** تنفيذيًا لأن الحسابات تجري على كثيرات حدود بدرجة 256 modulo $q$ (أبعاد فعالة 512–1024)، وأي خلل في التوزيع الإحصائي أو المقارنة غير ثابتة الزمن يفتح قناة جانبية قاتلة.
+**التشبيه:** مسألة **التعلّم مع الخطأ الشبكي (`Module-LWE` — Learning With Errors over Modules)** تشبه **إيجاد أقرب نقطة صحيحة داخل شبكة كثيفة متعدّدة الأبعاد بعد إزاحتها بخطأ عشوائي صغير** ($\mathbf{b} = \mathbf{A}\mathbf{s} + \mathbf{e} \pmod q$، مكافئة لمسألة **أقصر متجه في شبكة `SVP`**).
 
----
+يُسرّع هذه العمليات **التحويل النظري العددي (`NTT` — Number Theoretic Transform)** بزمن $O(n \log n)$؛ ويتوقف التشبيه الهندسي ثلاثي الأبعاد لأن الحساب يجري على كثيرات حدود بدرجة `256` modulo $q = 3329$ حيث أي تفرّع يعتمد على السرّ يفتح قناة جانبية.
 
-## 4. توقيعات الشبكات في `ML-DSA` (`Fiat-Shamir with Aborts`)
-
-يبني معيار التوقيعات **`ML-DSA` (`FIPS 204`)** فوق بنية الشبكات نفسها بنمط **فيات-شامير مع الإلغاء (`Fiat-Shamir with Aborts`)**:
-- يختار الموقّع متجهًا مؤقتًا $\mathbf{y}$ ويحسب تحديًا $c = H(\mathbf{w}_1, \mu)$ واستجابة $\mathbf{z} = \mathbf{y} + c\mathbf{s}$.
-- لمنع تسريب توزيع $\mathbf{z}$ لاتجاه المفتاح السري $\mathbf{s}$ عبر التوقيعات المتكررة، يطبّق **أخذ العينات بالرفض (`Rejection Sampling`)** فيُعيد المحاولة بعشوائية جديدة إذا اقترب $\mathbf{z}$ من حواف النطاق المسموح.
+- **`ML-DSA` (`FIPS 204`):** يبني التوقيعات فوق الشبكات نفسها بنمط **فيات-شامير مع الإلغاء (`Fiat-Shamir with Aborts`)** ويستخدم **أخذ العينات بالرفض (`Rejection Sampling`)** لإعادة المحاولة إذا اقترب التوقيع من حواف قد تسرّب المفتاح السري.
+- **`SLH-DSA` (`SPHINCS+` — `FIPS 205`):** يعتمد على **أمان دالة التجزئة فقط** (`SHA2`/`SHAKE`) دون حفظ حالة (`Stateless`)؛ متغيرات `s` (`Small`) أصغر حجمًا وأبطأ، ومتغيرات `f` (`Fast`) أسرع 10–20× مقابل حجم مضاعف.
+- **معايير احتياطية للتنويع الرياضي:** اختارت `NIST` خوارزمية **`HQC`** (قائمة على الأكواد) كبديل احتياطي لـ `ML-KEM` في مارس 2025، و **`FN-DSA`** (`Falcon` — شبكات `NTRU`، توقيع ~`666 B` لكن تنفيذها ثابت الزمن معقّد)، و **`LMS`/`XMSS`** (`NIST SP 800-208`) وهي **توقيعات تعتمد على حالة محفوظة (`Stateful Signatures`)** مثالية لـ `Firmware` بشرط إدارتها حصريًا داخل `HSM` لأن إعادة استخدام فهرس ورقة يكشف المفتاح الخاص.
 
 ---
 
-## 5. التوقيعات بالتجزئة عديمة الحالة (`SLH-DSA` — `FIPS 205`)
+## 3. جدول المعاملات والأحجام المعيارية (`FIPS 203 / 204 / 205`)
 
-بخلاف الشبكات، يعتمد **`SLH-DSA` (`SPHINCS+` — `FIPS 205`)** على **أمان دالة التجزئة فقط (`SHA2` أو `SHAKE`)**: يجمع بين توقيعات المرة الواحدة (`WOTS+`) وتوقيعات القليل من المرات (`FORS`) داخل شجرة عملاقة (`Hypertree`) دون حفظ حالة (**`Stateless`**). متغيرات **`s` (`Small`)** تنتج توقيعًا أصغر لكنه أبطأ، ومتغيرات **`f` (`Fast`)** أسرع 10–20× مقابل حجم مضاعف تقريبًا.
-
----
-
-## 6. مستجدات معايير `PQC` الاحتياطية (`HQC` و `FN-DSA` و `LMS`/`XMSS`)
-
-لتفادي الاعتماد الكامل على افتراض رياضي واحد (الشبكات)، تصنّف `NIST` الخوارزميات وفق **فئات الأمان الخمس (`Cat 1–5` — NIST Security Categories)**، حيث تكافئ `Cat 1` أمان `AES-128`، و `Cat 3` أمان `AES-192`، و `Cat 5` أمان `AES-256`:
-
-| الخوارزمية / المعيار | الأساس الرياضي والوضع القياسي | أين تتفوّق؟ وأين يكمن الخطر التنفيذي؟ |
-| --- | --- | --- |
-| **`HQC`** | تشفير قائم على الأكواد (`Code-Based KEM`)؛ اختارته `NIST` في مارس 2025 كبديل احتياطي | تنويع رياضي مستقل عن الشبكات تحسبًا لاختراق `Module-LWE`؛ أحجامه أكبر من `ML-KEM` |
-| **`FN-DSA` (`Falcon` — مسودة `FIPS 206`)** | شبكات `NTRU` | توقيعات مدمجة جدًا (~666 B عند `Cat 1`)، لكن تنفيذها ثابت الزمن شديد التعقيد لاعتمادها على الفاصلة العائمة |
-| **`LMS` / `XMSS` (`NIST SP 800-208`)** | توقيعات **حالاتية** قائمة على التجزئة | سريعة التحقق ومثالية لـ `Firmware Signing`، لكن إعادة استخدام فهرس ورقة يكشف المفتاح الخاص (تُدار حصريًا داخل `HSM`) |
-
----
-
-## 7. جدول المعاملات والأحجام المعيارية (`FIPS 203 / 204 / 205`)
+تصنّف `NIST` الخوارزميات وفق **فئات الأمان (`Cat 1–5`)** حيث تكافئ `Cat 1` أمان `AES-128`، و `Cat 3` أمان `AES-192`، و `Cat 5` أمان `AES-256` (و **`PKI`** هي البنية التحتية للمفاتيح العامة — *Public Key Infrastructure*):
 
 | المعيار والخوارزمية | فئة `NIST` | المفتاح العام (`pk`) | المفتاح الخاص (`sk`) | النص المشفّر / التوقيع | الاستخدام الأمثل |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -124,9 +94,11 @@ fn main() -> Result<(), &'static str> {
 
 ---
 
-## 8. معمارية مُجمِّع المفاتيح الهجين (`X25519 + ML-KEM-768`)
+## 4. معمارية المُجمِّع الهجين (`X25519 + ML-KEM-768`) وتصفير الأسرار
 
-لضمان بقاء الجلسة آمنةً **إذا صمد أحد المكوِّنَين فقط** (`X25519` أو `ML-KEM-768`)، لا نلصق السرَّين خامًا فحسب؛ بل ندمج **مادة المفتاح الأولية (`IKM` — Input Keying Material)** المكونة من `ss_classical || ss_pqc` داخل `HKDF-SHA256` مع ربط النصوص المشفّرة والمفاتيح العامة ومعرّف المجموعة (`SuiteId`) وسياق المصافحة بوسم طول `u64 BE` لمنع هجمات **إعادة الربط (`Re-encapsulation`)** و**التخفيض (`Downgrade`)**:
+**المشكلة:** دمج سرّ كلاسيكي (`X25519`) مع سرّ ما بعد كمّي (`ML-KEM-768`) بـ `XOR` خام أو تركه داخل `Vec<u8>` غير مصفَّر يعرّض الجلسة لهجمات التخفيض وإعادة الربط وتسريب الذاكرة.
+
+**التشبيه:** المُجمِّع الهجين يشبه **خزنة بقفلين مختلفين من مصنعين مستقلين**: لا تُفتح إلا بجمع مفتاحَي القفلين داخل خلاط واحد (`HKDF-SHA256` فوق `IKM = Zeroizing<[u8; 64]>`) مع نقش رقم الغرفة وهوية الطرفين (`SuiteId` والمفاتيح العامة و `ct`) على القالب، ثم إتلاف المفاتيح المؤقتة فورًا؛ ويتوقف التشبيه إذا سمح الخادم بالتفاوض الصامت للرجوع إلى قفل واحد فقط.
 
 ```text
   X25519 (Classical)               ML-KEM-768 (FIPS 203 PQC)
@@ -159,20 +131,10 @@ fn main() -> Result<(), &'static str> {
                            Zeroizing<SessionKey (32B)>
 ```
 
-- **`TLS 1.3` (`X25519MLKEM768`) مقابل `X-Wing`:** في `TLS 1.3` يُلصق السرّان داخل جدول المفاتيح لأن `Transcript Hash` يربط `ClientKeyShare`/`ServerKeyShare` ومعرّف المجموعة تلقائيًا؛ أما في البروتوكولات المستقلة (خارج `TLS`) فيربط معيار **`X-Wing`** الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
-
----
-
-## مثال عملي: تصفير الأسرار، المُجمِّع الهجين، وتوقيع `ML-DSA-65`
-
-### أ. تصفير المكدّس وكامل سعة `Vec<u8>` (`0..capacity`)
-
-مع `Vec<u8>` يمسح التكرار العادي `0..len` فقط ويترك السعة الاحتياطية `len..capacity`؛ لذا نُوسّع الطول إلى `capacity()` قبل التصفير المتطاير (`write_volatile` + `compiler_fence`)، ونغلّف مصفوفات المكدّس بـ `Drop` (وفي الإنتاج نستخدم `Zeroizing<T>`):
+لتصفير كامل سعة مخزن سري (`0..capacity`) بما فيها السعة الاحتياطية (وفي الإنتاج نستخدم `Zeroizing<Vec<u8>>`):
 
 ```rust
-use std::ptr;
-use std::sync::atomic::{Ordering, compiler_fence};
-
+use std::{ptr, sync::atomic::{Ordering, compiler_fence}};
 fn zeroize_vec(buf: &mut Vec<u8>) {
     buf.resize(buf.capacity(), 0);
     for b in buf.as_mut_slice() {
@@ -182,194 +144,51 @@ fn zeroize_vec(buf: &mut Vec<u8>) {
     compiler_fence(Ordering::SeqCst);
     buf.clear();
 }
-
-struct ZeroizingBuffer([u8; 64]);
-impl Drop for ZeroizingBuffer {
-    fn drop(&mut self) {
-        for b in &mut self.0 {
-            // SAFETY: `b` مرجع حصري لبايت مهيّأ داخل المصفوفة.
-            unsafe { ptr::write_volatile(b, 0); }
-        }
-        compiler_fence(Ordering::SeqCst);
-    }
-}
-
-let mut ikm = ZeroizingBuffer([0xAA; 64]);
-ikm.0[0] = 0x55;
-let mut transcript = Vec::with_capacity(64);
-transcript.extend_from_slice(b"secret-session-transcript");
-zeroize_vec(&mut transcript);
-assert_eq!((ikm.0[0], transcript.is_empty()), (0x55, true));
+let mut secret_buf = Vec::with_capacity(64);
+secret_buf.extend_from_slice(b"ephemeral-ikm");
+zeroize_vec(&mut secret_buf);
+assert!(secret_buf.is_empty());
 ```
 
-### ب. فرض أطوال `ML-KEM-768` ومعرّف المجموعة وقت الترجمة (`#[repr(u16)]`)
+**شرح خطوةً بخطوة:**
+1. توسّع `buf.resize(buf.capacity(), 0)` الطول ليغطي السعة الاحتياطية (`len..capacity`) التي لا يراها التكرار العادي.
+2. تمسح `ptr::write_volatile` كل بايت مع `compiler_fence(Ordering::SeqCst)` لمنع حذف الكتابة الميتة (`DSE`).
+3. يُفرّغ `buf.clear()` الطول بعد التأكد من مسح الذاكرة (وفي `TLS 1.3` يربط `Transcript Hash` كل حقول المصافحة، بينما يستخدم `X-Wing` الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`).
 
-يثبّت `#[repr(u16)]` التمثيل السلكي لمعرّف المجموعة `KemSuite` حتى لا يتغيّر حجمه عبر المنصات.
-ويمنع النوع `MlKem768Ciphertext<'a>(&'a [u8; 1088])` تمرير نص مشفّر بطول خاطئ وقت الترجمة.
-كما يمنع تأطير الطول `u64 BE` حول كل حقل أي تصادم لصق بين سياق المصافحة والنص المشفّر والسرَّين:
+---
+
+## مثال عملي: فرض أطوال `ML-KEM-768` وتأطير نص المصافحة العام وقت الترجمة
+
+**المشكلة:** تمرير شريحة `&[u8]` خام للنص المغلّف `ct` يسمح بقبول طول خاطئ، كما أن وضع الأسرار الخام داخل `Vec<u8>` عادي مع حقول المصافحة العامة يُبقي الأسرار بلا تصفير في الذاكرة.
+
+**التشبيه:** تغليف `ct` داخل نوع ثابت الطول `MlKem768Ciphertext<'a>(&'a [u8; 1088])` يشبه **مقياسًا هندسيًا يرفض أي قطعة لا تساوي 1088 ملم بالضبط قبل دخول خط التجميع**، مع إبقاء الأسرار داخل `Zeroizing<[u8; 64]>` وبناء سياق `info` من الحقول العامة المؤطّرة بالطول فقط؛ ويتوقف التشبيه إذا كان طول الحقل يتغيّر ديناميكيًا، فهناك نستخدم بادئة طول `u64 BE`.
 
 ```rust
-const ML_KEM_768_CIPHERTEXT_LEN: usize = 1088;
-
-#[derive(Clone, Copy)]
-struct MlKem768Ciphertext<'a>(&'a [u8; ML_KEM_768_CIPHERTEXT_LEN]);
-impl<'a> MlKem768Ciphertext<'a> {
-    fn try_from_bytes(b: &'a [u8]) -> Result<Self, &'static str> {
-        b.try_into().map(Self).map_err(|_| "ML-KEM-768 ciphertext must be 1088 bytes")
+const CT_LEN: usize = 1088;
+#[derive(Clone, Copy)] struct MlKem768Ciphertext<'a>(&'a [u8; CT_LEN]);
+#[repr(u16)] #[derive(Clone, Copy)] enum KemSuite { X25519MlKem768 = 0x11EC }
+fn build_public_info(suite: KemSuite, ct: MlKem768Ciphertext<'_>, ctx: &[u8]) -> Option<Vec<u8>> {
+    if ctx.is_empty() { return None; }
+    let mut info = Vec::with_capacity(40 + ctx.len() + CT_LEN);
+    info.extend_from_slice(&(suite as u16).to_be_bytes());
+    for part in [ctx, ct.0.as_slice()] {
+        info.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        info.extend_from_slice(part);
     }
-    const fn as_bytes(&self) -> &'a [u8; ML_KEM_768_CIPHERTEXT_LEN] { self.0 }
+    Some(info)
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u16)]
-enum KemSuite { X25519MlKem768 = 0x11EC }
-
-fn build_hybrid_transcript(
-    suite: KemSuite, x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32],
-    ct: MlKem768Ciphertext<'_>, context: &[u8],
-) -> Result<Vec<u8>, &'static str> {
-    if context.is_empty() {
-        return Err("context must not be empty");
-    }
-    let mut out = Vec::with_capacity(128 + context.len() + ML_KEM_768_CIPHERTEXT_LEN);
-    out.extend_from_slice(b"hybrid-kdf-sha256-v1");
-    out.extend_from_slice(&(suite as u16).to_be_bytes());
-    for part in [context, ct.as_bytes().as_slice(), x25519_ss.as_slice(), mlkem_ss.as_slice()] {
-        out.extend_from_slice(&(part.len() as u64).to_be_bytes());
-        out.extend_from_slice(part);
-    }
-    Ok(out)
-}
-
-let raw_ct = [0xAAu8; ML_KEM_768_CIPHERTEXT_LEN];
-let ct = MlKem768Ciphertext::try_from_bytes(&raw_ct).unwrap();
-assert!(MlKem768Ciphertext::try_from_bytes(&raw_ct[..1087]).is_err());
-let t1 = build_hybrid_transcript(
-    KemSuite::X25519MlKem768, &[0x11; 32], &[0x22; 32], ct, b"tls13-v1",
-).unwrap();
-let t2 = build_hybrid_transcript(
-    KemSuite::X25519MlKem768, &[0x11; 32], &[0x22; 32], ct, b"tls13-v2",
-).unwrap();
-assert_ne!(t1, t2);
+let (s, ct) = (KemSuite::X25519MlKem768, MlKem768Ciphertext(&[0xAAu8; CT_LEN]));
+assert_ne!(build_public_info(s, ct, b"v1"), build_public_info(s, ct, b"v2"));
 ```
 
-### ج. استخلاص `PRK` وتوسيع مفتاح الجلسة الهجين بترتيب أدوار ثابت
+**شرح خطوةً بخطوة:**
+1. يثبّت `#[repr(u16)]` معرّف المجموعة `0x11EC`، ويضمن `MlKem768Ciphertext<'a>` طول `1088` بايتًا وقت الترجمة.
+2. لا يضع `build_public_info` أي أسرار داخل `Vec<u8>` عادي؛ بل يبني فقط حقل `info` العام لـ `HKDF-Expand` بينما تبقى الأسرار داخل `Zeroizing<[u8; 64]>`.
+3. يسبق كل حقل طوله بـ `u64` (`Big-Endian`) لمنع تصادم اللصق بين السياق والنص المغلّف.
 
-نعتمد `Hmac<Sha256>` (`hmac 0.13` + `sha2 0.11`) مع `Zeroizing` لكتابة `PRK` مباشرةً دون ترك نسخ على المكدّس.
-نرفض أي سرّ مشترك صفري (سواء الكلاسيكي أو الكمّي) بزمن ثابت عبر `subtle::ConstantTimeEq` قبل دمج `IKM`.
-وبعد دمج السرَّين داخل `Zeroizing<[u8; 64]>` نستخلص `PRK` بوسم نطاق صريح `X25519-MLKEM768-v1`:
+### خطأ قريب (Near-Miss): منع خلط سرّ `X25519` مع سرّ `ML-KEM-768`
 
-```rust
-// [خارجي: يتطلب ml-kem (0.3) و hmac (0.13) و sha2 (0.11) و subtle و zeroize و secret-primitives]
-use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
-use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
-use secret_primitives::SecretKeyBytes;
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
-
-fn extract_hybrid_prk(
-    classical_shared: &SecretKeyBytes<32>,
-) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
-    let (dk, ek) = MlKem768::generate_keypair();
-    let (ct, sender_ss) = ek.encapsulate();
-    let sender_ss = Zeroizing::new(sender_ss);
-    let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
-    if !bool::from(sender_ss.as_slice().ct_eq(receiver_ss.as_slice())) {
-        return Err("ML-KEM-768 decapsulation mismatch");
-    }
-    let pqc_shared = SecretKeyBytes::<32>::from_writer(|out| {
-        out.copy_from_slice(sender_ss.as_slice());
-    });
-    let zero = [0u8; 32];
-    let is_zero = classical_shared.as_bytes().ct_eq(&zero) | pqc_shared.as_bytes().ct_eq(&zero);
-    if bool::from(is_zero) {
-        return Err("all-zero classical or PQC shared secret rejected");
-    }
-    let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(classical_shared.as_bytes());
-    ikm[32..].copy_from_slice(pqc_shared.as_bytes());
-    let mut prk = Zeroizing::new([0u8; 32]);
-    let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
-    extract.update(&ikm[..]);
-    FixedOutput::finalize_into(extract, (&mut *prk).into());
-    Ok((ct.as_slice().to_vec(), prk))
-}
-```
-
-بعد استخلاص `PRK`، نوسّع مفتاح الجلسة النهائي بترتيب أدوار ثابت (`initiator_pk` ثم `responder_pk`).
-تمرير المفتاحين عبر `X25519PublicKey<'_>` مع `MlKem768Ciphertext<'_>` يمنع عكس الأدوار أو إعادة ربط النص المشفّر بجلسة أخرى.
-نرفض أيضًا أي `transcript_context` فارغ ونُؤطّر كل حقل بطول `u64 BE` قبل استدعاء `HKDF-Expand`:
-
-```rust
-// [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize (1.9) و level-09-crypto-pqc]
-use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
-use level_09_crypto_pqc::{MlKem768Ciphertext, X25519PublicKey};
-use sha2::Sha256;
-use zeroize::Zeroizing;
-
-fn expand_role_pinned_session_key(
-    prk: &Zeroizing<[u8; 32]>,
-    initiator_pk: X25519PublicKey<'_>,
-    responder_pk: X25519PublicKey<'_>,
-    mlkem_ct: MlKem768Ciphertext<'_>,
-    transcript_context: &[u8],
-) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    if transcript_context.is_empty() {
-        return Err("transcript_context must not be empty");
-    }
-    const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
-    let mut session_key = Zeroizing::new([0u8; 32]);
-    let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
-    expand.update(ROLE_PINNED_EXPAND_TAG);
-    expand.update(&0x11ECu16.to_be_bytes()); // SuiteId::X25519MlKem768
-    for field in [
-        initiator_pk.as_bytes().as_slice(),
-        responder_pk.as_bytes().as_slice(),
-        mlkem_ct.as_bytes().as_slice(),
-        transcript_context,
-    ] {
-        expand.update(&(field.len() as u64).to_be_bytes());
-        expand.update(field);
-    }
-    expand.update(&[0x01u8]);
-    FixedOutput::finalize_into(expand, (&mut *session_key).into());
-    Ok(session_key)
-}
-```
-
-### د. توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — `FIPS 204`)
-
-نحدّد مجموعة المعاملات صراحةً بـ `::<MlDsa65>` لإنتاج توقيعات من فئة `Cat 3` وفق `FIPS 204`.
-نستخدم **`sign_randomized`** — أي **الوضع المُحصَّن بعشوائية إضافية (`Hedged` — خلط 32 بايت عشوائية من نظام التشغيل مع الرسالة والمفتاح لصدّ حقن الأعطال)**.
-كما نربط سياقًا صريحًا (`ctx`) عند التوقيع والتحقق لمنع إعادة استخدام التوقيع في بروتوكول مختلف:
-
-```rust
-// [خارجي: يتطلب حزمة ml-dsa (FIPS 204) مع features = ["getrandom", "zeroize"]]
-use ml_dsa::common::getrandom::SysRng;
-use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
-
-fn sign_and_verify_ml_dsa_65() {
-    let sk = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
-    let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
-    let vk = expanded.verifying_key();
-
-    let (msg, ctx) = (b"release-manifest-v1", b"firmware-sign-v1");
-    let sig = expanded
-        .sign_randomized(msg, ctx, &mut SysRng)
-        .expect("ctx <= 255 bytes and OS RNG available");
-
-    assert!(vk.verify_with_context(msg, ctx, &sig));
-    assert!(!vk.verify_with_context(msg, b"other-context", &sig));
-}
-```
-
-- **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs) و [`src/pqc/ml_dsa.rs`](../examples/level-09-crypto-pqc/src/pqc/ml_dsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` و `fips_param_sizes` و `hybrid_x25519_mlkem768_fits_mtu` في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
-
-### خطأ قريب (Near-Miss): خلط سرّ `X25519` مع سرّ `ML-KEM-768`
-
-بما أن كلا السرَّين بطول `32` بايتًا، يمنع تغليفهما في `Newtype` مستقل عكسهما صمتًا وقت الترجمة:
+يوضح هذا المثال كيف تمنع الأنواع المغلِّفة (`Newtypes`) تبديل سرّ `X25519` مع سرّ `ML-KEM-768` وقت الترجمة:
 
 ```rust
 // ❌ محاولة تبديل موضعَي سرّ X25519 و ML-KEM-768 تفشل وقت الترجمة بفضل Newtypes
@@ -383,6 +202,38 @@ let mlkem_ss = MlKem768Shared([0x22; 32]);
 // خطأ ترجمة E0308: expected `&X25519Shared`, found `&MlKem768Shared`
 let _ = combine_hybrid(&mlkem_ss, &x25519_ss);
 ```
+
+---
+
+## 6. توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — `FIPS 204`)
+
+**المشكلة:** كيف توقّع بيان إصدار أو برمجية ثابتة (`Firmware`) بتوقيع مقاوم للحواسيب الكمّية مع منع إعادة استخدام التوقيع في سياق بروتوكول مختلف وحماية المفتاح من هجمات حقن الأعطال؟
+
+**التشبيه:** التوقيع بـ **`ML-DSA-65`** مع سياق صريح (`ctx`) يشبه **ختمًا رسميًا يحمل اسم الوزارة وتاريخ المعاملة داخل الختم نفسه**: حتى لو سرق أحد صورة الختم، لا تصلح إلا لتلك المعاملة تحديدًا؛ كما يخلط الوضع المُحصَّن (**`Hedged`** via `sign_randomized`) `32` بايت عشوائية من النظام لمنع تسريب المفتاح عند حقن أعطال؛ ويتوقف التشبيه عند الحاجة لتوقيع حتمي قابل للتكرار في اختبارات المتجهات القياسية.
+
+```rust
+// [خارجي: يتطلب حزمة ml-dsa (FIPS 204) مع features = ["getrandom", "zeroize"]]
+use ml_dsa::common::getrandom::SysRng;
+use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
+
+fn sign_and_verify_ml_dsa_65() {
+    let sk = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
+    let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
+    let vk = expanded.verifying_key();
+    let (msg, ctx) = (b"release-manifest-v1", b"firmware-sign-v1");
+    let sig = expanded.sign_randomized(msg, ctx, &mut SysRng).expect("valid ctx & RNG");
+    assert!(vk.verify_with_context(msg, ctx, &sig));
+    assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يولّد `SigningKey::<MlDsa65>::generate()` مفتاح توقيع من فئة `Cat 3` يُصفَّر تلقائيًا عبر `ZeroizeOnDrop`.
+2. توقّع `sign_randomized` الرسالة مع سياق صريح `ctx` (`<= 255` بايتًا) وعشوائية من `SysRng` (الوضع المُحصَّن `Hedged`).
+3. يتحقّق `vk.verify_with_context` من التوقيع ويرفضه فورًا عند تمرير أي سياق مختلف (`b"other-context"`).
+
+- **تطبيق عملي في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):** راجع [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs) و [`src/pqc/ml_dsa.rs`](../examples/level-09-crypto-pqc/src/pqc/ml_dsa.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `build_hybrid_kdf_input` و `fips_param_sizes` و `hybrid_x25519_mlkem768_fits_mtu` في [`ex-09-constant-time/src/pqc.rs`](../exercises/ex-09-constant-time/src/pqc.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ---
 
@@ -422,41 +273,25 @@ println!(
 
 ## تحدي
 
-اكتب هيكل `HybridPolicy` يمثّل نتيجة مصافحة هجينة (`suite_id: u16`, `x25519_ok: bool`, `mlkem_ok: bool`, `require_pqc: bool`) مع `is_quantum_safe(&self) -> bool` و `accept(&self) -> Result<(), &'static str>` لرفض أي تخفيض (`"pqc downgrade rejected"`) عند `require_pqc == true` واشتراط `x25519_ok` دائمًا.
+اكتب هيكل `HybridPolicy` يمثّل نتيجة مصافحة هجينة (`suite_id: u16`, `x25519_ok: bool`, `mlkem_ok: bool`, `require_pqc: bool`) مع `accept(&self) -> Result<(), &'static str>` لرفض أي تخفيض (`"pqc downgrade rejected"`) عند `require_pqc == true` واشتراط `x25519_ok` دائمًا.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-const SUITE_X25519_MLKEM768: u16 = 0x11EC;
-
+const HYBRID: u16 = 0x11EC;
 struct HybridPolicy { suite_id: u16, x25519_ok: bool, mlkem_ok: bool, require_pqc: bool }
-
 impl HybridPolicy {
-    fn is_quantum_safe(&self) -> bool { self.mlkem_ok && self.suite_id == SUITE_X25519_MLKEM768 }
     fn accept(&self) -> Result<(), &'static str> {
-        if self.require_pqc && !self.is_quantum_safe() {
+        if self.require_pqc && !(self.mlkem_ok && self.suite_id == HYBRID) {
             return Err("pqc downgrade rejected");
         }
-        if !self.x25519_ok {
-            return Err("incomplete hybrid handshake");
-        }
-        Ok(())
+        self.x25519_ok.then_some(()).ok_or("incomplete hybrid handshake")
     }
 }
-
-let p = |suite_id, x25519_ok, mlkem_ok, require_pqc| HybridPolicy {
-    suite_id, x25519_ok, mlkem_ok, require_pqc,
-};
-assert!(!p(0x001D, false, false, true).is_quantum_safe());
-assert_eq!(p(0x001D, true, false, true).accept(), Err("pqc downgrade rejected"));
-let pqc_only = p(SUITE_X25519_MLKEM768, false, true, true);
-assert_eq!(
-    (pqc_only.is_quantum_safe(), pqc_only.accept()),
-    (true, Err("incomplete hybrid handshake")),
-);
-assert_eq!(p(SUITE_X25519_MLKEM768, true, true, true).accept(), Ok(()));
-assert_eq!(p(0x001D, true, false, false).accept(), Ok(()));
+let bad = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, require_pqc: true };
+let ok = HybridPolicy { suite_id: HYBRID, x25519_ok: true, mlkem_ok: true, require_pqc: true };
+assert_eq!((bad.accept(), ok.accept()), (Err("pqc downgrade rejected"), Ok(())));
 println!("hybrid downgrade-resistant policy verified");
 // hybrid downgrade-resistant policy verified
 ```
@@ -465,26 +300,59 @@ println!("hybrid downgrade-resistant policy verified");
 
 ---
 
-## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
+## ملحق التحصين الإنتاجي: المُجمِّع الهجين الكامل، فحوصات `FIPS 203`/`204`، و `KyberSlash` (اختياري ويمكن تخطيه في القراءة الأولى)
 
-يجمع هذا الملحق فحوصات المعيار الصارمة (`FIPS 203`/`204`)، وقناة `KyberSlash`، وفحص نقاط المنحنى منخفضة الرتبة، وميزانية حزم `TCP`/`QUIC`.
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يغطي الاستخلاص والتوسيع الكاملين لمفتاح الجلسة الهجين، وفحوصات المعيار الصارمة (`FIPS 203`/`204`)، وقناة `KyberSlash`، وميزانية حزم `TCP`/`QUIC`.
 
-### 1. تحويل `Fujisaki-Okamoto`، فحوصات `FIPS 203 §§7.2–7.3`، وقناة `KyberSlash`
+### 1. استخلاص `PRK` وتوسيع مفتاح الجلسة الهجين بترتيب أدوار ثابت
 
-- **الرفض الضمني (`Fujisaki-Okamoto` — `IND-CCA2`):** عند فكّ تغليف `ML-KEM` يُعاد التغليف داخليًا للتحقق؛ وفي حال التلاعب لا يُعاد خطأ صريح بل **سرّ زائف حتمي** لمنع هجمات الأوراكل.
+يجمع المقطع التالي تغليف `ML-KEM-768` مع سرّ `X25519` داخل مصفوفة `Zeroizing<[u8; 64]>` بعد رفض الأسرار الصفرية بزمن ثابت، ثم يستخلص `PRK` عبر `HKDF-SHA256`:
+
+```rust
+// [خارجي: يتطلب ml-kem (0.3) و hmac (0.13) و sha2 (0.11) و subtle و zeroize و secret-primitives]
+use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
+use secret_primitives::SecretKeyBytes;
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+fn extract_hybrid_prk(
+    classical_shared: &SecretKeyBytes<32>,
+) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
+    let (dk, ek) = MlKem768::generate_keypair();
+    let (ct, sender_ss) = ek.encapsulate();
+    let (s_ss, r_ss) = (Zeroizing::new(sender_ss), Zeroizing::new(dk.decapsulate(&ct)));
+    if !bool::from(s_ss.as_slice().ct_eq(r_ss.as_slice())) {
+        return Err("ML-KEM-768 decapsulation mismatch");
+    }
+    let pqc = SecretKeyBytes::<32>::from_writer(|out| out.copy_from_slice(s_ss.as_slice()));
+    let zero = [0u8; 32];
+    if bool::from(classical_shared.as_bytes().ct_eq(&zero) | pqc.as_bytes().ct_eq(&zero)) {
+        return Err("all-zero classical or PQC shared secret rejected");
+    }
+    let mut ikm = Zeroizing::new([0u8; 64]);
+    ikm[..32].copy_from_slice(classical_shared.as_bytes());
+    ikm[32..].copy_from_slice(pqc.as_bytes());
+    let mut prk = Zeroizing::new([0u8; 32]);
+    let mut ext = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
+    ext.update(&ikm[..]);
+    FixedOutput::finalize_into(ext, (&mut *prk).into());
+    Ok((ct.as_slice().to_vec(), prk))
+}
+```
+
+### 2. تحويل `Fujisaki-Okamoto`، فحوصات `FIPS 203 §§7.2–7.3`، وقناة `KyberSlash`
+
+- **الرفض الضمني (`Fujisaki-Okamoto` — أمان `IND-CCA2` ضد هجمات النص المشفّر المختار):** عند فكّ تغليف `ML-KEM` يُعاد التغليف داخليًا للتحقق؛ وفي حال التلاعب لا يُعاد خطأ صريح بل **سرّ زائف حتمي** لمنع هجمات التمييز (`Decryption Oracle`).
 - **فحوصات `FIPS 203 §7.2` و `§7.3`:** يُلزم `§7.2` بفحص كل معامل `12-bit` في مفتاح التغليف `ek` ليكون أصغر قطعيًا من $q = 3329$ (ورفض `[3329..4095]` فورًا). ويُلزم `§7.3` عند استيراد `dk` بالتحقق من تطابق بصمة `H(ek)` المضمَّنة مع تجزئة `ek`.
 - **قناة `KyberSlash` الجانبية:** استخدام تعليمة القسمة الصحيحة (`/` أو `%`) أثناء ضغط/فكّ ضغط المعاملات يُسرّب المفتاح السري عبر التوقيت المتغير لتعليمة `DIV`؛ الحل الإلزامي هو استبدال القسمة بضرب **`Barrett`** أو **`Montgomery`** ثابت الزمن بلا تفرّع أو قسمة.
 
-### 2. أوضاع `FIPS 204` (`Hedged`/`HashML-DSA`) وفحص نقاط `X25519` منخفضة الرتبة
+### 3. أوضاع `FIPS 204` (`Hedged`/`HashML-DSA`)، نقاط `X25519`، وميزانية `TCP`/`QUIC`
 
-- **أوضاع `ML-DSA` (`FIPS 204`):** يخلط الوضع الافتراضي **المُحصَّن (`Hedged`)** 32 بايت عشوائية (`rnd`) مع الرسالة والمفتاح لصدّ حقن الأعطال (`Fault Injection`)، بينما يضبط الوضع الحتمي `rnd = 0^{32}` للاختبارات؛ ويوفر **`HashML-DSA`** تجزئة مسبقة بـ `OID` صريح للرسائل الضخمة و `HSM`.
-- **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** (النقطة الصفرية `0` ونقاط `RFC 7748` الست الأخرى) بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Expand`.
-
-### 3. ميزانية السلك (`TCP MSS` و `QUIC` Anti-Amplification) ومرونة التشفير (`Crypto-Agility`)
-
-- **تجزئة `TCP MSS` (~`1,460 B`):** يبلغ `ClientKeyShare` لـ `X25519MLKEM768` **`1,216 B`** (`1,184 + 32`) و `ServerKeyShare` **`1,120 B`** (`1,088 + 32`). بالتالي تتجاوز `TLS ClientHello` (~`1,550–1,800 B`) مقطع `TCP` واحد (`1 MSS`) وتُجزّأ على حزمتين، ما قد يُربك الجدران النارية القديمة (`Ossified Middleboxes`).
-- **تضخيم `QUIC` (`3× Anti-Amplification`):** مع حشو `Initial` (`1,200 B` في `RFC 9000`) و `MTU` فعلي (`1,280–1,472 B`) تضطر مصافحة `X25519MLKEM768` لحزمتي `Initial` تحت حدّ التضخيم `3×` حتى يُتحقّق من عنوان العميل.
-- **مرونة التشفير ضد التخفيض (`Downgrade`):** اربط معرّف المجموعة `SuiteId` صراحةً في نص المصافحة داخل `KDF` ولا تخمّن الخوارزمية من طول البايتات، وارفض أي تخفيض لا تسمح به سياسة الأمان.
+- **أوضاع `ML-DSA` (`FIPS 204`):** يخلط الوضع الافتراضي **المُحصَّن (`Hedged`)** 32 بايت عشوائية (`rnd`) لصدّ حقن الأعطال (`Fault Injection`)، ويوفر **`HashML-DSA`** تجزئة مسبقة بـ **معرّف كائن (`OID` — Object Identifier)** صريح للرسائل الضخمة و `HSM`.
+- **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Expand`.
+- **ميزانية السلك (`TCP MSS` و `QUIC` Anti-Amplification):** يبلغ `ClientKeyShare` لـ `X25519MLKEM768` **`1,216 B`** (`1,184 + 32`) و `ServerKeyShare` **`1,120 B`** (`1,088 + 32`). بالتالي تتجاوز `TLS ClientHello` مقطع `TCP` واحد (`1 MSS ≈ 1,460 B`) وتضطر مصافحة `QUIC` لحزمتي `Initial` تحت حدّ التضخيم `3×` حتى يُتحقّق من عنوان العميل؛ اربط دائمًا `SuiteId` داخل `KDF` لصدّ التخفيض (`Downgrade`).
 
 ---
 
@@ -492,4 +360,4 @@ println!("hybrid downgrade-resistant policy verified");
 - افصل أولويات الهجرة وفق **`HNDL`**: انشر الهجين **`X25519 + ML-KEM-768` (`FIPS 203`)** اليوم، وخطّط لتوقيعات **`ML-DSA` (`FIPS 204`)** و **`SLH-DSA` (`FIPS 205`)** حسب عمر الشهادات.
 - اربط في مُجمِّع المفاتيح الهجين كلا السرَّين والنصوص المشفّرة و `SuiteId` داخل `HKDF`/`KMAC` مع تصفير فوري (`zeroize`) ومراعاة ميزانية حزم `TLS`/`QUIC`.
 
-**المصادر:** [معيار NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) / [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) / [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)، [مسودة IETF `X25519MLKEM768`](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/)، [مسودة `X-Wing`](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)، [بحث `KyberSlash`](https://kyberslash.cr.yp.to/)، [RustCrypto](https://github.com/RustCrypto) ([`ml-kem`](https://docs.rs/ml-kem/)، [`ml-dsa`](https://docs.rs/ml-dsa/)، [`slh-dsa`](https://docs.rs/slh-dsa/))، [توثيق `rustls` Hybrid PQC](https://github.com/rustls/rustls) | **السابق:** [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`)](02b-cryptographic-token-security-jwt-paseto-oauth.md) | **التالي:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [معيار NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) / [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) / [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final)، [مسودة IETF `X25519MLKEM768`](https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/)، [مسودة `X-Wing`](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/)، [بحث `KyberSlash`](https://kyberslash.cr.yp.to/)، [RustCrypto](https://github.com/RustCrypto) ([`ml-kem`](https://docs.rs/ml-kem/)، [`ml-dsa`](https://docs.rs/ml-dsa/)، [`slh-dsa`](https://docs.rs/slh-dsa/))، [توثيق `rustls` Hybrid PQC](https://github.com/rustls/rustls) | **السابق:** [9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](02b-cryptographic-token-security-jwt-paseto-oauth.md) | **التالي:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **الدليل:** [دليل المستوى](./README.md)
