@@ -147,7 +147,11 @@ thread::scope(|s| {
 });
 assert_eq!(reserved.load(Ordering::Relaxed), 6);
 assert_eq!(budget.load(Ordering::Acquire), 10);
-println!("reserved={}, remaining={}", reserved.load(Ordering::Relaxed), budget.load(Ordering::Acquire));
+println!(
+    "reserved={}, remaining={}",
+    reserved.load(Ordering::Relaxed),
+    budget.load(Ordering::Acquire),
+);
 // reserved=6, remaining=10
 ```
 
@@ -238,7 +242,7 @@ assert!(rx.recv().is_err());
 اختبارات `std::thread` على معالجات **x86-64** (نموذج TSO القوي) نادرًا ما تكشف أخطاء `Ordering::Relaxed` لأن المعالج لا يعيد ترتيب الكتابات (`Store-Store`) ولا القراءات (`Load-Load`) بنفس حدة **ARM64**. تحل أداة **[`loom`](https://docs.rs/loom/latest/loom/)** هذه الفجوة بمحاكاة نموذج الذاكرة الضعيف واستكشاف **كل التداخلات الممكنة بين الخيوط حتميًا** في أجزاء من الثانية:
 
 ```rust
-// [أداة: loom] يُشغَّل عبر RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom
+// [أداة: loom] يُشغَّل عبر `RUSTFLAGS="--cfg loom"` على حزمة `level-04-loom`
 #[cfg(loom)]
 use loom::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 #[cfg(loom)]
@@ -337,7 +341,7 @@ println!("total={total}");
 
 > **مختبر بداية عملي (`Starter Lab`) وفحص `loom`:**
 
-- **مختبر البدء (صفر تبعيات افتراضيًا، و`loom = "0.7"` اختياريًا تحت `cfg(loom)`):** طبّق `BoundedCounter` (`compare_exchange_weak`) و `OnceSignal` (`Release`/`Acquire`) و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`) في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+- **مختبر البدء (يعتمد على `tokio` افتراضيًا، ويفعّل `loom = "0.7"` اختياريًا تحت `cfg(loom)`):** طبّق `BoundedCounter` (`compare_exchange_weak`) و `OnceSignal` (`Release`/`Acquire` بالذرّيات الآمنة) و `DropBarrier` (`fetch_sub(Release)` + `fence(Acquire)`) في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 - **فحص التداخلات الشامل (`loom`):** جرّب CAS و `UnsafeCell` في [`examples/level-04-loom/src/lib.rs`](../examples/level-04-loom/src/lib.rs) عبر `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
 
 ---

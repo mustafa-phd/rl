@@ -2224,6 +2224,44 @@ def verify_len_structure(
         strict_all=strict_source_urls,
         enforced_levels=source_url_levels,
     )
+    verify_lesson_line_count(file_path, text, repo_root, errors)
+
+
+DEFAULT_MAX_LESSON_LINES = 700
+
+LEGACY_MAX_LESSON_LINES_RATCHET: Dict[str, int] = {
+    "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md": 784,
+    "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md": 834,
+    "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md": 888,
+    "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md": 816,
+}
+
+
+def verify_lesson_line_count(
+    md_file: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    max_lines: int = DEFAULT_MAX_LESSON_LINES,
+) -> None:
+    """Flag single lesson files that exceed the bounded line-count ceiling without splitting."""
+    if max_lines <= 0:
+        return
+    rel = md_file.relative_to(repo_root).as_posix()
+    if rel.endswith("/README.md") or not LEVEL_DIR_NUM_RE.match(rel):
+        return
+    effective_max = (
+        max(max_lines, LEGACY_MAX_LESSON_LINES_RATCHET.get(rel, 0))
+        if max_lines == DEFAULT_MAX_LESSON_LINES
+        else max_lines
+    )
+    line_count = len(text.splitlines())
+    if line_count > effective_max:
+        errors.append(
+            f"{rel}: lesson-bloat lint: lesson has {line_count} lines "
+            f"(exceeds ceiling of {effective_max} lines; split into focused lessons)"
+        )
 
 
 def verify_lesson_code_block_governance(

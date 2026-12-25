@@ -21,7 +21,7 @@ import tempfile
 import tomllib
 import unicodedata
 import urllib.parse
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 _SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -1320,6 +1320,144 @@ def extract_trait_method_definitions(code: str) -> Set[Tuple[str, str]]:
 
 
 
+_GENERIC_IMPL_METHOD_NAMES: FrozenSet[str] = frozenset(
+    {
+        "new",
+        "default",
+        "len",
+        "is_empty",
+        "get",
+        "set",
+        "push",
+        "pop",
+        "read",
+        "write",
+        "poll",
+        "drop",
+        "clone",
+        "fmt",
+        "from",
+        "into",
+        "try_from",
+        "build",
+        "run",
+        "start",
+        "stop",
+        "close",
+        "clear",
+        "count",
+        "current",
+        "max",
+        "min",
+        "next",
+        "send",
+        "recv",
+        "call",
+        "parse",
+        "verify",
+        "encode",
+        "decode",
+        "hash",
+        "sign",
+        "open",
+        "load",
+        "store",
+        "update",
+        "insert",
+        "remove",
+        "contains",
+        "take",
+        "into_inner",
+        "as_str",
+        "as_bytes",
+        "remaining",
+        "status",
+        "value",
+        "inner",
+        "acquire",
+        "release",
+        "try_acquire",
+        "available_permits",
+        "active",
+        "apply",
+        "tick",
+        "step",
+        "reset",
+        "flush",
+        "commit",
+        "rollback",
+        "lock",
+        "unlock",
+        "wait",
+        "notify",
+        "main",
+    }
+)
+
+_STRUCT_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\b")
+_PUB_FN_DEF_RE = re.compile(
+    r"\bpub(?:\([^)]*\))?\s+(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([a-z_][a-z0-9_]*)\b"
+)
+_PUB_STRUCT_DEF_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+struct\s+([A-Z][A-Za-z0-9_]*)\b")
+
+
+def _extract_challenge_line_ranges(text: str) -> List[Tuple[int, int]]:
+    """Return 1-based `[start, end)` line ranges for `## تحدي` sections in a lesson."""
+    lines = text.splitlines()
+    ranges: List[Tuple[int, int]] = []
+    start: Optional[int] = None
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
+            if _CHALLENGE_HEADING_RE.match(line):
+                if start is not None:
+                    ranges.append((start, line_no))
+                start = line_no
+            elif start is not None and _CHALLENGE_NEXT_SECTION_RE.match(line):
+                ranges.append((start, line_no))
+                start = None
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+    if start is not None:
+        ranges.append((start, len(lines) + 1))
+    return ranges
+
+
+def _collect_drill_target_symbols(
+    drills_dir: pathlib.Path,
+    repo_root: Optional[pathlib.Path] = None,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Collect top-level `pub fn` and `pub struct` names from `drills/*.rs`."""
+    drill_fns: Dict[str, str] = {}
+    drill_structs: Dict[str, str] = {}
+    if not drills_dir.is_dir():
+        return drill_fns, drill_structs
+    for rs_file in sorted(drills_dir.glob("*.rs")):
+        if not rs_file.is_file():
+            continue
+        rel = (
+            rs_file.relative_to(repo_root).as_posix()
+            if repo_root is not None
+            else rs_file.as_posix()
+        )
+        masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+        for m in _PUB_FN_DEF_RE.finditer(masked):
+            name = m.group(1)
+            if name not in _GENERIC_IMPL_METHOD_NAMES:
+                drill_fns[name] = rel
+        for m in _PUB_STRUCT_DEF_RE.finditer(masked):
+            drill_structs[m.group(1)] = rel
+    return drill_fns, drill_structs
+
+
 def verify_lesson_exercise_anti_spoilers(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -1328,7 +1466,8 @@ def verify_lesson_exercise_anti_spoilers(
     """Fail if any positive fenced `rust` block in level lessons defines an unsolved
     exercise stub (a top-level free `pub fn`, a type-qualified `impl` method, or a
     trait-qualified `trait` method containing `todo!(` or an explicit broken-stub marker)
-    from that level's exercise crate.
+    from that level's exercise crate, or if a lesson challenge block mirrors exercise
+    `impl` method names or `drills/*.rs` target symbols.
 
     Auto-discovers all `level-NN-*` <-> `exercises/ex-NN-*/src` pairs when
     `level_mappings` is None, reporting any unpaired level or exercise crate.
@@ -1349,13 +1488,32 @@ def verify_lesson_exercise_anti_spoilers(
         todo_free_stubs = collect_exercise_todo_free_fns(exercise_src_dir, repo_root=repo_root)
         todo_impl_stubs = collect_exercise_todo_impl_methods(exercise_src_dir, repo_root=repo_root)
         todo_trait_stubs = collect_exercise_todo_trait_methods(exercise_src_dir, repo_root=repo_root)
-        if not todo_free_stubs and not todo_impl_stubs and not todo_trait_stubs:
+        distinctive_impl_methods: Dict[str, str] = {
+            method_name: f"{type_name}::{method_name} ({src_rel})"
+            for (type_name, method_name), src_rel in todo_impl_stubs.items()
+            if method_name not in _GENERIC_IMPL_METHOD_NAMES
+        }
+        drill_fns, drill_structs = _collect_drill_target_symbols(
+            exercise_src_dir.parent / "drills", repo_root=repo_root
+        )
+        has_permit_spawn_drill = any(
+            "permit" in name.lower() and "spawn" in name.lower()
+            for name in (*drill_fns.keys(), *drill_structs.keys())
+        )
+        if (
+            not todo_free_stubs
+            and not todo_impl_stubs
+            and not todo_trait_stubs
+            and not drill_fns
+            and not drill_structs
+        ):
             continue
         for md_file in sorted(level_dir.glob("*.md")):
             if not md_file.is_file() or md_file.name == "README.md":
                 continue
             text = snapshot_read_text(md_file)
             rel_md = md_file.relative_to(repo_root).as_posix()
+            challenge_ranges = _extract_challenge_line_ranges(text)
             for block in extract_fenced_blocks(md_file, text):
                 tokens = block.info_tokens
                 if not tokens or tokens[0] != "rust":
@@ -1363,6 +1521,10 @@ def verify_lesson_exercise_anti_spoilers(
                 expectation, _ = classify_block(block)
                 if expectation in ("compile_fail", "runtime_fail"):
                     continue
+                in_challenge = any(
+                    start <= block.line_no < end for start, end in challenge_ranges
+                )
+                defined_fns: Optional[Set[str]] = None
                 if todo_free_stubs:
                     defined_fns = extract_free_fn_definitions(block.body)
                     for fn_name in sorted(defined_fns & todo_free_stubs.keys()):
@@ -1386,6 +1548,39 @@ def verify_lesson_exercise_anti_spoilers(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: positive Rust block "
                             f"defines unsolved exercise trait stub 'trait {trait_name}::{method_name}' "
                             f"from {todo_trait_stubs[(trait_name, method_name)]}"
+                        )
+                if in_challenge:
+                    if defined_fns is None:
+                        defined_fns = extract_free_fn_definitions(block.body)
+                    for fn_name in sorted(defined_fns & distinctive_impl_methods.keys()):
+                        if fn_name not in todo_free_stubs:
+                            errors.append(
+                                f"{rel_md}:{block.line_no}: anti-spoiler lint: lesson challenge "
+                                f"free function 'fn {fn_name}' mirrors unsolved exercise impl stub "
+                                f"'{distinctive_impl_methods[fn_name]}'"
+                            )
+                    for fn_name in sorted(defined_fns & drill_fns.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: lesson challenge "
+                            f"defines drill target function 'fn {fn_name}' from {drill_fns[fn_name]}"
+                        )
+                    masked_body = _mask_rust_strings_and_comments(block.body)
+                    defined_structs = set(_STRUCT_DEF_RE.findall(masked_body))
+                    for struct_name in sorted(defined_structs & drill_structs.keys()):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: lesson challenge "
+                            f"defines drill target struct '{struct_name}' from "
+                            f"{drill_structs[struct_name]}"
+                        )
+                    if (
+                        has_permit_spawn_drill
+                        and any(s.endswith("Permit") for s in defined_structs)
+                        and "impl Drop for" in masked_body
+                        and "thread::spawn" in masked_body
+                    ):
+                        errors.append(
+                            f"{rel_md}:{block.line_no}: anti-spoiler lint: lesson challenge "
+                            "mirrors owned-permit `Drop` + `thread::spawn` transfer drill"
                         )
 
 
@@ -3469,6 +3664,7 @@ def verify_exercise_zero_dependency_claims(
     workspace_pkgs: Set[str] = set()
     crates_with_any_deps: Set[str] = set()
     crates_with_unconditional_deps: Set[str] = set()
+    crates_with_runtime_deps: Set[str] = set()
     crates_with_direct_deps: Set[str] = set()
 
     for member in members:
@@ -3503,6 +3699,17 @@ def verify_exercise_zero_dependency_claims(
         if uncond_ext:
             crates_with_unconditional_deps.add(member)
             crates_with_unconditional_deps.add(pkg_name)
+        runtime_ext = _crate_external_dependency_names(
+            manifest,
+            workspace_pkgs,
+            repo_root,
+            include_dev=False,
+            include_cfg_targets=False,
+            walk_workspace_members=True,
+        )
+        if runtime_ext:
+            crates_with_runtime_deps.add(member)
+            crates_with_runtime_deps.add(pkg_name)
         direct_ext = _crate_external_dependency_names(
             manifest,
             workspace_pkgs,
@@ -3545,6 +3752,18 @@ def verify_exercise_zero_dependency_claims(
             )
             if not (applies_to_dep_crate or applies_to_workspace):
                 continue
+
+            if applies_to_dep_crate and (mentioned_crates & crates_with_runtime_deps):
+                if not (
+                    rel.as_posix() in ("examples/README.md", "exercises/README.md")
+                    and ZERO_DEP_RUNTIME_SCOPE_RE.search(line)
+                ):
+                    bad_crates = ", ".join(sorted(mentioned_crates & crates_with_runtime_deps))
+                    errors.append(
+                        f"{rel.as_posix()}:{line_no}: exercise-deps lint: false zero-dependency claim "
+                        f"for crate(s) with unconditional runtime `[dependencies]` ({bad_crates})"
+                    )
+                    continue
 
             requires_runtime_scope = (
                 bool(mentioned_crates & crates_with_unconditional_deps)

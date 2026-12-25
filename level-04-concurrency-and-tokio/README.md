@@ -18,11 +18,11 @@
 
 - **لمن هذا الكورس؟** لمهندسي الأنظمة والخوادم والبنية التحتية السحابية الذين يتقنون أساسيات Rust ويريدون إتقان التزامن منخفض المستوى و `Tokio` والأنظمة الموزَّعة.
 - **المتطلبات المسبقة:** إتقان الملكية، المؤشرات الذكية (`Arc`/`Box`)، السمات، وإدارة الأخطاء (مراجعة اختيارية: [المستوى 1](../level-01-foundations/README.md) و [المستوى 2](../level-02-domain-and-abstractions/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس 4.1–4.3 لإتقان التزامن المتوازي والذرّيات، ثم 4.4–4.5 لـ `Async`/`Tokio`، ثم 4.6 لـ `Raft`/`BFT` و `DST`، مع تشغيل `level-04-loom` و `level-04-tokio` وحلّ `ex-04-atomics`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس 4.1–4.3 لإتقان التزامن المتوازي والذرّيات، ثم 4.4–4.5ب لـ `Async`/`Tokio` وطوابير المهام الدائمة، ثم 4.6 لـ `Raft`/`BFT` و `DST`، مع تشغيل `level-04-loom` و `level-04-tokio` وحلّ `ex-04-atomics`.
 
 ---
 
-## المنهج المرتّب (6 دروس)
+## المنهج المرتّب (7 دروس)
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
@@ -30,7 +30,8 @@
 | 4.2 | [الذرّيات وترتيب الذاكرة](./02-atomics-and-memory-ordering.md) | `Atomic*`، علاقات `Happens-Before`، والفروق الحرجة بين `Relaxed` و `Acquire`/`Release` و `SeqCst`. |
 | 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock` والطابور الحلقي MPMC (Vyukov)، ومشكلة `ABA` والتحقق بـ `loom`. |
 | 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تفكيك `rustc` لآلات الحالات الكسولة، تشريح `Future::poll`، المراجع الذاتية و `Pin`/`!Unpin`، ودورة **Executor ↔ Reactor** (`Waker`/`epoll`) بلا دوران نشط. |
-| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing`، قيود `Send` عبر `.await`، سلامة الإلغاء في `select!` ونقل `OwnedSemaphorePermit` إلى `spawn_blocking`، وعزل `rayon` و`DurableJobStore` المقاوم للانهيار. |
+| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing` و`LocalSet`، القنوات الأربع، قيود `Send` عبر `.await`، سلامة الإلغاء في `select!`، ونقل `OwnedSemaphorePermit` إلى `spawn_blocking` وعزل `rayon`. |
+| 4.5ب | [طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](./05b-durable-queues-and-graceful-workers.md) | نمط `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite WAL`)، عقود الإيجار والتسييج والتراجع الأُسّي و`DLQ`، مجمّع `JoinSet` الآمن للإغلاق، وسجلّ `WAL` في `DurableJobStore`. |
 | 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، ديمومة الحالة الدائمة والتعافي بعد الانهيار، تسييج القراءة، وبناء محاكاة حتمية متعددة البذور لحقن الأعطال. |
 
 ---
@@ -44,7 +45,7 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - فحص التداخلات الشامل بالذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **115 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0002` محمية بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **120 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
@@ -69,7 +70,7 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 42 اختبارًا: 35 قياسيًا و`Tokio` + 7 `loom`)
 
 - الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **42 اختبارًا** (بمجموع 34 اختبار وحدة تشمل 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
-  - **الاختبارات القياسية و `Tokio` (35 اختبارًا: 34 اختبار وحدة تشمل 3 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، وعقدة `RaftNode<S>` ومحاكي `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
+  - **الاختبارات القياسية و `Tokio` (35 اختبارًا: 34 اختبار وحدة تشمل 3 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` الآمن بـ `Release`/`Acquire` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، وعقدة `RaftNode<S>` ومحاكي `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
   - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و `OnceSignal` و `DropBarrier`، والطابور الحلقي MPMC في `src/lock_free.rs`، واختبار سباق check-then-act في `BoundedPermitPool` ضمن `src/milestone.rs`:
 
 ```bash

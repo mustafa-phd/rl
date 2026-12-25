@@ -1,16 +1,17 @@
 //! # مختبر المستوى 4: التزامن النظمي، الذرّيات، `Future`/`Pin`، والإجماع الموزَّع
 //!
-//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 عبر الدروس `4.1` حتى `4.6` مع عزل `unsafe`
-//! حصريًا داخل `OnceSignal` (مع تعليقات `// SAFETY:` صريحة وإلزام `#[forbid(unsafe_code)]`
-//! على جميع الوحدات الأخرى) ودعم التحقق الشامل من التداخلات عبر `loom`:
+//! الهدف: بناء لبنات التزامن الأساسية للمستوى 4 عبر الدروس `4.1` حتى `4.6` بأمان كامل
+//! (`#![cfg_attr(not(all(loom, test)), forbid(unsafe_code))]` مع `#[forbid(unsafe_code)]`
+//! على جميع الوحدات الفرعية) ودعم التحقق الشامل من التداخلات عبر `loom`:
 //! 1. **درس 4.1 (`threads`):** الاختزال المتوازي عبر `std::thread::scope` (`scoped_parallel_max`)
 //!    والضغط العكسي بقناة محدودة `std::sync::mpsc::sync_channel` (`bounded_try_send_and_drain`).
-//! 2. **درسا 4.2 و 4.3 (`lib.rs` و `lock_free`):** `BoundedCounter`، `OnceSignal` (نشر بيانات غير ذرّية عبر
-//!    `UnsafeCell`)، `DropBarrier`، والطابور الحلقي الخالي من الأقفال (`LockFreeRingQueue`) بضمانات
-//!    التزامن وترتيب الذاكرة (`Happens-Before`) تحت التزاحم وفحص النماذج بـ `loom`.
+//! 2. **درسا 4.2 و 4.3 (`lib.rs` و `lock_free`):** `BoundedCounter`، `OnceSignal` (نشر قيمة ذرّية
+//!    بـ `Relaxed` محمية بآلة حالات `Release`/`Acquire`)، `DropBarrier`، والطابور الحلقي الخالي
+//!    من الأقفال (`LockFreeRingQueue`) بضمانات التزامن وترتيب الذاكرة (`Happens-Before`) تحت
+//!    التزاحم وفحص النماذج بـ `loom`.
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
 //!    ومنفّذا الاستطلاع والمفاعل الآمنان (`poll_to_ready` و `block_on_reactor`).
-//! 4. **درس 4.5 (`async_locks` و `tokio_patterns`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
+//! 4. **درسا 4.5 و 4.5ب (`async_locks` و `tokio_patterns`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
 //!    (`push_and_len_send`)، تجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator` و `select_frame_or_interrupt`)،
 //!    نقل `OwnedSemaphorePermit` إلى `spawn_blocking` (`BoundedBlockingExecutor`)، والإغلاق الرشيق (`run_bounded_workers`).
 //! 5. **درس 4.6 (`consensus` و `raft`):** نصاب Raft و BFT وثوابت أمان الانتخاب، وبناء عقدة `RaftNode`
@@ -24,6 +25,8 @@
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics
 //! RUSTFLAGS="--cfg loom" cargo test --profile loom --manifest-path exercises/Cargo.toml -p ex-04-atomics
 //! ```
+
+#![cfg_attr(not(all(loom, test)), forbid(unsafe_code))]
 
 #[forbid(unsafe_code)]
 pub mod async_locks;
@@ -57,31 +60,10 @@ pub(crate) mod sync {
     #[cfg(not(all(loom, test)))]
     #[allow(unused_imports)]
     pub use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering, fence};
-
-    #[cfg(not(all(loom, test)))]
-    #[derive(Debug)]
-    pub struct UnsafeCell<T>(std::cell::UnsafeCell<T>);
-
-    #[cfg(not(all(loom, test)))]
-    impl<T> UnsafeCell<T> {
-        pub fn new(data: T) -> Self {
-            Self(std::cell::UnsafeCell::new(data))
-        }
-
-        #[allow(dead_code)]
-        pub fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
-            f(self.0.get())
-        }
-
-        #[allow(dead_code)]
-        pub fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R {
-            f(self.0.get())
-        }
-    }
 }
 
 #[allow(unused_imports)]
-use crate::sync::{AtomicU8, AtomicUsize, Ordering, UnsafeCell, fence};
+use crate::sync::{AtomicU8, AtomicUsize, Ordering, fence};
 
 /// عدّاد ذرّي خالٍ من الأقفال لا يتجاوز السقف `max` أبدًا تحت تزاحم الخيوط.
 pub struct BoundedCounter {
@@ -116,18 +98,14 @@ impl BoundedCounter {
     }
 }
 
-/// إشارة نشر أحادية آمنة لبيانات غير ذرّية عبر `UnsafeCell` مع عدّة منتجين وقارئين
-/// بآلة حالات ذرّية ثلاثية (`EMPTY` -> `PUBLISHING` -> `READY`) تضمن علاقة `Happens-Before`
-/// بين النشر والقراءة (ويُحصَر `unsafe` داخل هذه البنية فقط مع تعليقات `// SAFETY:` صريحة).
+/// إشارة نشر أحادية آمنة بالذرّيات فقط مع عدّة منتجين وقارئين بآلة حالات ذرّية ثلاثية
+/// (`EMPTY` -> `PUBLISHING` -> `READY`) تضمن علاقة `Happens-Before` بين النشر والقراءة
+/// دون أي `unsafe`: تُكتب `payload` وتُقرأ بترتيب `Ordering::Relaxed` محميةً بإعلان `Release`
+/// وقراءة `Acquire` على `state`.
 pub struct OnceSignal {
     state: AtomicU8,
-    payload: UnsafeCell<usize>,
+    payload: AtomicUsize,
 }
-
-// SAFETY: يمتلك المنتج الوحيد الذي ينجح في نقل `state` من `EMPTY` إلى `PUBLISHING` حق الكتابة
-// الحصري في `payload` قبل إعلان `READY` بترتيب `Release`؛ ولا يقرأ أي مستهلك من `payload` إلا
-// بعد ملاحظة `READY` بترتيب `Acquire`، مما يؤسس علاقة Happens-Before تمنع أي سباق بيانات.
-unsafe impl Sync for OnceSignal {}
 
 impl OnceSignal {
     const EMPTY: u8 = 0;
@@ -137,29 +115,33 @@ impl OnceSignal {
     pub fn new() -> Self {
         Self {
             state: AtomicU8::new(Self::EMPTY),
-            payload: UnsafeCell::new(0),
+            payload: AtomicUsize::new(0),
         }
     }
 
-    /// انشر `value` مرة واحدة فقط بأمان داخل `UnsafeCell` حتى عند تنافس عدّة خيوط منتجة في آنٍ واحد.
+    /// انشر `value` مرة واحدة فقط بأمان تام بالذرّيات حتى عند تنافس عدّة خيوط منتجة في آنٍ واحد.
     ///
-    /// - يجب أن يفوز منتج واحد فقط ويعيد `true`؛ بينما يعيد أي منتج لاحق أو خاسر `false`
-    ///   دون الكتابة فوق `payload` (حتى لو كانت القيمة المنشورة `0`).
-    /// - استخدم واجهة `self.payload.with_mut(...)` (مع تعليق `// SAFETY:`) حتى يتحقّق `loom`
-    ///   من عدم وجود سباق بيانات، وأسّس علاقة `Happens-Before` مع `try_read` عند إعلان الجاهزية.
+    /// - يجب أن يفوز منتج واحد فقط بنقل `state` من `EMPTY` إلى `PUBLISHING` ويعيد `true`؛ بينما
+    ///   يعيد أي منتج لاحق أو خاسر `false` دون الكتابة فوق `payload` (حتى لو كانت القيمة المنشورة `0`).
+    /// - خزّن `value` في `self.payload` بترتيب `Ordering::Relaxed`، ثم أعلن `Self::READY` على
+    ///   `self.state` بترتيب `Ordering::Release` لتأسيس علاقة `Happens-Before` مع `try_read`.
     pub fn publish(&self, value: usize) -> bool {
         let _ = (value, Self::EMPTY, Self::PUBLISHING, Self::READY);
-        todo!("نفّذ النشر الأحادي المتزامن عبر UnsafeCell بآلة الحالات الثلاثية وترتيب ذاكرة سليم")
+        todo!(
+            "نفّذ النشر الأحادي المتزامن بآلة الحالات الثلاثية (Relaxed على payload و Release على state)"
+        )
     }
 
-    /// اقرأ القيمة المنشورة من `UnsafeCell` إن كانت الإشارة جاهزة بالفعل (`READY`).
+    /// اقرأ القيمة المنشورة من `payload` إن كانت الإشارة جاهزة بالفعل (`READY`).
     ///
-    /// - أعد `Some(value)` عبر `self.payload.with(...)` (مع تعليق `// SAFETY:`) فقط بعد اكتمال
-    ///   نشر القيمة بضمان `Happens-Before` مع المنتج الفائز.
-    /// - أعد `None` ما دامت الإشارة فارغة أو قيد النشر.
+    /// - افحص `self.state` بترتيب `Ordering::Acquire`، وإذا كانت `Self::READY` اقرأ `self.payload`
+    ///   بترتيب `Ordering::Relaxed` وأعد `Some(value)` بضمان `Happens-Before` مع المنتج الفائز.
+    /// - أعد `None` ما دامت الإشارة فارغة (`EMPTY`) أو قيد النشر (`PUBLISHING`).
     pub fn try_read(&self) -> Option<usize> {
         let _ = (&self.state, &self.payload, Self::READY);
-        todo!("اقرأ القيمة المنشورة بأمان من UnsafeCell عند اكتمال الجاهزية فقط")
+        todo!(
+            "اقرأ القيمة المنشورة عند اكتمال الجاهزية فقط (Acquire على state ثم Relaxed على payload)"
+        )
     }
 }
 

@@ -5929,5 +5929,130 @@ class TestCrossLevelChallengeAntiSpoilers(unittest.TestCase):
             self.assertEqual(exempt_errors, [])
 
 
+class TestLevel04Guardrails(unittest.TestCase):
+    """Regression tests for Level 4 verifier guardrails:
+    1) Runtime-dependency crates reject zero-dependency claims even when default/loom-scoped.
+    2) Challenge blocks reject exercise impl-method stubs and owned-permit drill spoilers.
+    """
+
+    def test_runtime_dependency_crate_rejects_default_or_loom_scoped_zero_dep_claims(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            crate_dir = root / "exercises" / "ex-04-atomics"
+            crate_dir.mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-04-atomics"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-04-atomics"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                '[dependencies]\ntokio = { version = "1", features = ["rt", "sync"] }\n\n'
+                '[target.\'cfg(loom)\'.dependencies]\nloom = "0.7"\n',
+                encoding="utf-8",
+            )
+            l4_dir = root / "level-04-concurrency-and-tokio"
+            l4_dir.mkdir(parents=True)
+            lesson = l4_dir / "02-atomics-and-memory-ordering.md"
+
+            # Negative: default-scoped / cfg(loom)-scoped zero-dependency claim must fail
+            # because `tokio` is an unconditional runtime dependency in `[dependencies]`.
+            lesson.write_text(
+                "# 4.2 الذرّيات\n\n"
+                "تعمل الحزمة `ex-04-atomics` بدون تبعيات في الوضع الافتراضي (وتفعّل `loom` فقط تحت `cfg(loom)`).\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1, bad_errors)
+            self.assertIn("exercise-deps lint", bad_errors[0])
+            self.assertIn("ex-04-atomics", bad_errors[0])
+
+            # Positive: accurate runtime dependency description passes cleanly.
+            lesson.write_text(
+                "# 4.2 الذرّيات\n\n"
+                "تعتمد الحزمة `ex-04-atomics` على `tokio` في الوضع الافتراضي وتفعّل `loom = \"0.7\"` تحت `cfg(loom)`.\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_challenge_block_rejects_exercise_method_and_owned_permit_drill_spoilers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises" / "ex-04-atomics"
+            (ex_dir / "src").mkdir(parents=True)
+            (ex_dir / "drills").mkdir(parents=True)
+            (ex_dir / "src" / "tokio_patterns.rs").write_text(
+                "pub struct BoundedBlockingExecutor;\n"
+                "impl BoundedBlockingExecutor {\n"
+                "    pub async fn spawn_with_permit(&self) -> usize {\n"
+                '        todo!("implement")\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex_dir / "drills" / "06_borrowed_permit_across_spawn.rs").write_text(
+                "struct Permit;\n"
+                "pub fn spawn_with_owned_permit() {}\n",
+                encoding="utf-8",
+            )
+
+            l4_dir = root / "level-04-concurrency-and-tokio"
+            l4_dir.mkdir(parents=True)
+            lesson = l4_dir / "05-tokio-runtime-patterns-and-pitfalls.md"
+
+            # Negative 1: challenge block defines `fn spawn_with_permit` matching impl stub
+            # AND defines `OwnedPermit` + `Drop` + `thread::spawn` mirroring drill 06.
+            lesson.write_text(
+                "# 4.5 Tokio\n\n"
+                "## تحدي تطبيقي\n\n"
+                "طبّق ناقل التصريح المملوك.\n\n"
+                "<details><summary>الحل</summary>\n\n"
+                "```rust\n"
+                "use std::sync::Arc;\n"
+                "use std::thread;\n"
+                "struct OwnedPermit(Arc<()>);\n"
+                "impl Drop for OwnedPermit {\n"
+                "    fn drop(&mut self) {}\n"
+                "}\n"
+                "fn spawn_with_permit(p: OwnedPermit) {\n"
+                "    thread::spawn(move || { let _ = p; }).join().unwrap();\n"
+                "}\n"
+                "```\n\n"
+                "</details>\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, bad_errors)
+            self.assertTrue(
+                any("spawn_with_permit" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("owned-permit `Drop` + `thread::spawn`" in e for e in bad_errors),
+                bad_errors,
+            )
+
+            # Positive: unrelated challenge (`RingSubscriber`) passes cleanly.
+            lesson.write_text(
+                "# 4.5 Tokio\n\n"
+                "## تحدي تطبيقي\n\n"
+                "طبّق مشتركًا يتعافى من فقدان رسائل `broadcast`.\n\n"
+                "<details><summary>الحل</summary>\n\n"
+                "```rust\n"
+                "struct RingSubscriber { missed: u64 }\n"
+                "impl RingSubscriber {\n"
+                "    fn record_lag(&mut self, skipped: u64) { self.missed += skipped; }\n"
+                "}\n"
+                "```\n\n"
+                "</details>\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_lesson_exercise_anti_spoilers(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
