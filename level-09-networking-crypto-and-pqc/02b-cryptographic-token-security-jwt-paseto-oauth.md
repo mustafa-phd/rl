@@ -439,11 +439,11 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 
 ### 4. كيف تجمع `token-primitives` هذه الثوابت في الإنتاج؟
 
-بعد أن رأينا عزل المفاتيح بـ `KeyMaterial` وتأطير `PAE` لمنع التباس الحدود، تتضح الصورة الكاملة لكيفية ترابطها داخل [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) و[`examples/level-09-crypto-pqc/src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs):
+تحوّل حزمة `token-primitives` (المُعاد تصديرها في [`examples/level-09-crypto-pqc/src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs)) هذه الضوابط إلى **أنواع مختومة وبوابات بناء فاشلة** تحت `#![forbid(unsafe_code)]` دون تخصيصات زائدة في المسار الساخن:
 
-- **تحقق `Ed25519` الصارم ونظافة الأسرار:** عند التحقق من `EdDSA` فوق `ed25519-dalek` اعتمد **`VerifyingKey::verify_strict`** لرفض نقاط الرتبة الصغيرة والتوقيعات القابلة للتشكيل، واحفظ مفاتيح التوقيع والتشفير داخل `SecretKey` و `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
-- **توقيع `JWS HS256` بترويسة محصّنة (`SafeJwtHeader` و `SecretString`):** تعيد `sign_jws_hs256` و `sign_jws_hs256_with_typ` الرمز داخل **`SecretString`** وتبني الترويسة عبر **`SafeJwtHeader`** التي تثبّت `alg = "HS256"` وتتحقق من `kid` بـ `validate_safe_kid` وتمنع `jku`/`x5u`/`crit`.
-- **أولوية المصادقة (`MAC-First`) وفكّ الترويسة على المكدّس (`JwtHeaderRef`):** تتحقق `verify_jws_hs256` و `verify_jws_hs256_with_typ` من وسم `HMAC-SHA256` بزمن ثابت **قبل** فك JSON، ثم تفك الترويسة المصادَق عليها على المكدس عبر **`JwtHeaderRef`** رافضةً أي `crit` (بما فيها `crit: []`) ومقيّدةً `header.typ` (مثل `"at+jwt"` وفق RFC 9068).
+- **بناء وتوقيع `JWS HS256` بلا تجاوز صامت (`SafeJwtHeader` و `SecretString`):** ترفض **`SafeJwtHeader::with_typ`** و **`SafeJwtHeader::with_kid`** أي `typ` أو `kid` مشوّه فورًا بإرجاع `Result<Self, JwtError>` (وتُطبَّق القاعدة نفسها داخل `sign_jwt_hs256`). وتعتمد `sign_jws_compact` على **`checked_add`** لحساب الأطوال وتغلّف مخازن JSON والوسم والإخراج في **`Zeroizing`** قبل إرجاع **`SecretString`**.
+- **قوائم سماح `jku`/`x5u` محقَّقة مسبقًا وتفادي تصفير 15 KiB على المكدّس:** تقبل `JwtValidationPolicy` و `JwtHeaderPolicy` شريحة سلطات محقَّقة مرة واحدة عند التشغيل (`&[ValidatedAuthority<'_, HttpsUrl>]`) فتقارنها `is_allowed_https_url` مباشرةً بلا إعادة تحليل أو تخصيص؛ كما تفك `verify_jwt_hs256` الترويسة (`JwtHeaderRef`) والمطالبات داخل `StackScratch` المعزول في `stack-buf-primitives` لتهيئة الطول الفعلي فقط بدل تصفير 15 KiB في كل طلب.
+- **سقوف `PASETO v4.local` الموحّدة ونظافة الأسرار:** تفرض `seal_paseto_v4_local` سقفي 64 KiB للجسم و 4 KiB للتذييل قبل تخصيص أي مخزن (تمامًا مثل `open_paseto_v4_local`) وتبني الرمز داخل **`Zeroizing<Vec<u8>>`**، بينما تستخدم `Ed25519` دالة **`VerifyingKey::verify_strict`** وتحفظ المفاتيح في `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
 
 ---
 
@@ -451,7 +451,7 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 
 ### 1. مطابقة البصمات بزمن ثابت (`PKCE S256` و`at_hash`/`c_hash`) ومرساة `JWKS`
 
-- **`PKCE S256` (RFC 7636):** يتحقق خادم التفويض من `code_verifier` بحساب `SHA256(ASCII(code_verifier))` وترميزه `BASE64URL-UNPADDED` ثم مقارنة البصمة (32 بايت) **بزمن ثابت (`subtle::ConstantTimeEq`)** مع **رفض `plain`** نهائيًا:
+- **`PKCE S256` (RFC 7636):** يتحقق خادم التفويض من `code_verifier` بحساب `SHA256(ASCII(code_verifier))` وترميزه `BASE64URL-UNPADDED` داخل مخازن مكدّس مغلَّفة بـ **`Zeroizing`** (`digest` و `encoded`) ثم مقارنة البصمة (32 بايت) **بزمن ثابت (`subtle::ConstantTimeEq`)** مع **رفض `plain`** نهائيًا، فلا تبقى أي بايتات سرّية على المكدّس بعد العودة:
 
   $$\mathrm{code\_challenge} = \mathrm{BASE64URL\text{-}UNPADDED}\bigl(\mathrm{SHA256}(\mathrm{ASCII}(\mathrm{code\_verifier}))\bigr)$$
 

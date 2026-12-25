@@ -7,13 +7,18 @@ use super::{
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, JwtClaims, JwtError, JwtHeaderPolicy, JwtValidationPolicy,
     KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader, decode_and_validate_jwt_claims,
-    decode_jwt_header_into, validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
+    decode_jwt_header_into, normalize_jwt_typ, validate_jwt_header_ref, validate_jwt_leeway,
+    validate_safe_kid,
 };
-use crate::encoding::{base64url_decode_fixed, base64url_encode_into, base64url_encoded_len};
+use crate::encoding::{
+    base64url_decode_fixed, base64url_decoded_len_exact, base64url_encode_into,
+    base64url_encoded_len,
+};
 use crate::hmac::compute_hs256_mac;
 use crate::{CtDigest32, Hs256Key, PrimitiveError, SecretString};
 use serde::Serialize;
-use zeroize::Zeroizing;
+use stack_buf_primitives::StackScratch;
+use zeroize::{Zeroize, Zeroizing};
 
 /// سياسة اشتراط وجود مقطع توقيع غير فارغ عند تقسيم رمز `JWT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,13 +83,10 @@ struct BorrowedJwtHeader<'a> {
     kid: Option<&'a str>,
 }
 
-/// يرمّز ترويسة ومطالبات `JWS`/`JWT` بتنسيق مدمج (`header.claims.sig`) بتوقيع ثابت الطول `SIG_LEN`
-/// ويعيد الرمز داخل [`SecretString`]، مع حجز مخزن الإخراج بدقة مسبقة وتصفير مخزن JSON الوسيط (`Zeroizing<Vec<u8>>`)
-/// دون تخصيص إضافي لمدخل التوقيع.
-pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
+fn sign_jws_compact_with_writer<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     header: &H,
     claims: &C,
-    sign: impl FnOnce(&[u8]) -> [u8; SIG_LEN],
+    write_sig: impl FnOnce(&[u8], &mut [u8; SIG_LEN]),
 ) -> Result<SecretString, JwtError> {
     let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
     serde_json::to_writer(&mut *json_buf, header).map_err(|_| JwtError::InvalidJson)?;
@@ -97,9 +99,15 @@ pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     let claims_b64_len = base64url_encoded_len(claims_json.len());
     let sig_b64_len = base64url_encoded_len(SIG_LEN);
 
-    let signing_input_len = header_b64_len + 1 + claims_b64_len;
-    let total_len = signing_input_len + 1 + sig_b64_len;
-    let mut out = vec![0u8; total_len];
+    let signing_input_len = header_b64_len
+        .checked_add(1)
+        .and_then(|n| n.checked_add(claims_b64_len))
+        .ok_or(JwtError::MalformedToken)?;
+    let total_len = signing_input_len
+        .checked_add(1)
+        .and_then(|n| n.checked_add(sig_b64_len))
+        .ok_or(JwtError::MalformedToken)?;
+    let mut out = Zeroizing::new(vec![0u8; total_len]);
 
     base64url_encode_into(header_json, &mut out[..header_b64_len])
         .map_err(|_| JwtError::InvalidBase64Url)?;
@@ -107,14 +115,32 @@ pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     base64url_encode_into(claims_json, &mut out[header_b64_len + 1..signing_input_len])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    let sig_bytes = Zeroizing::new(sign(&out[..signing_input_len]));
+    let mut sig_bytes = Zeroizing::new([0u8; SIG_LEN]);
+    write_sig(&out[..signing_input_len], &mut sig_bytes);
     out[signing_input_len] = b'.';
     base64url_encode_into(sig_bytes.as_slice(), &mut out[signing_input_len + 1..])
         .map_err(|_| JwtError::InvalidBase64Url)?;
 
-    String::from_utf8(out)
+    String::from_utf8(std::mem::take(&mut *out))
         .map(SecretString::new)
-        .map_err(|_| JwtError::InvalidBase64Url)
+        .map_err(|err| {
+            let mut bytes = err.into_bytes();
+            bytes.zeroize();
+            JwtError::InvalidBase64Url
+        })
+}
+
+/// يرمّز ترويسة ومطالبات `JWS`/`JWT` بتنسيق مدمج (`header.claims.sig`) بتوقيع ثابت الطول `SIG_LEN`
+/// ويعيد الرمز داخل [`SecretString`]، مع حجز مخزن الإخراج بدقة مسبقة وتصفير مخزن JSON ومخزن الإخراج
+/// (`Zeroizing<Vec<u8>>`) دون تخصيص إضافي لمدخل التوقيع.
+pub fn sign_jws_compact<const SIG_LEN: usize, H: Serialize, C: Serialize>(
+    header: &H,
+    claims: &C,
+    sign: impl FnOnce(&[u8]) -> [u8; SIG_LEN],
+) -> Result<SecretString, JwtError> {
+    sign_jws_compact_with_writer(header, claims, |signing_input, dst| {
+        *dst = sign(signing_input);
+    })
 }
 
 fn sign_jwt_hs256_serializable_header<H: Serialize>(
@@ -122,11 +148,9 @@ fn sign_jwt_hs256_serializable_header<H: Serialize>(
     header: &H,
     claims: &JwtClaims,
 ) -> Result<SecretString, JwtError> {
-    sign_jws_compact::<32, _, _>(header, claims, |signing_input| {
+    sign_jws_compact_with_writer::<32, _, _>(header, claims, |signing_input, dst| {
         let tag = compute_hs256_mac(key, signing_input);
-        let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(tag.as_slice());
-        bytes
+        dst.copy_from_slice(tag.as_slice());
     })
 }
 
@@ -161,6 +185,14 @@ pub fn sign_jwt_hs256(
 ) -> Result<SecretString, JwtError> {
     if let Some(kid) = kid {
         validate_safe_kid(kid)?;
+    }
+    if let Some(typ) = typ
+        && normalize_jwt_typ(typ).is_none()
+    {
+        return Err(JwtError::InvalidTokenType {
+            expected: "valid RFC 7515/9068 typ".to_owned(),
+            actual: Some(typ.to_owned()),
+        });
     }
     let header = BorrowedJwtHeader {
         alg: "HS256",
@@ -222,8 +254,13 @@ pub fn verify_jwt_hs256(
         return Err(JwtError::InvalidSignature);
     }
 
-    let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
-    let header = decode_jwt_header_into(parts.header_b64, &mut header_buf)?;
+    let header_decoded_len =
+        base64url_decoded_len_exact(parts.header_b64.len()).ok_or(JwtError::InvalidBase64Url)?;
+    let mut header_scratch = StackScratch::<MAX_DECODED_JWT_HEADER_BYTES>::new();
+    let header_buf = header_scratch
+        .init_prefix_zeroed(header_decoded_len)
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+    let header = decode_jwt_header_into(parts.header_b64, header_buf)?;
 
     let header_policy = JwtHeaderPolicy {
         algorithm_policy: AlgorithmPolicy::AllowList(&["HS256"]),

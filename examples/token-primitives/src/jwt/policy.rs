@@ -26,8 +26,8 @@ pub struct JwtHeaderPolicy<'a> {
     pub algorithm_policy: AlgorithmPolicy<'a>,
     /// قيمة `typ` المتوقّعة (تطبيع `application/` ومقارنة غير حساسة لحالة الأحرف وفق RFC 7515 / RFC 9068).
     pub expected_typ: Option<&'a str>,
-    /// قائمة المضيفين (أو `host:port`) المسموح بهم في `jku`/`x5u` (فارغة افتراضيًا لرفض أي رابط خارجي).
-    pub allowed_jku_hosts: &'a [String],
+    /// قائمة السلطات المحقَّقة مسبقًا (`https://`) المسموح بها في `jku`/`x5u` (فارغة افتراضيًا لرفض أي رابط خارجي).
+    pub allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
     /// وضع فحص محارف `kid` الآمنة داخل `validate_jwt_header`.
     pub kid_validation: KidValidationMode,
 }
@@ -73,19 +73,13 @@ pub fn validate_safe_kid(kid: &str) -> Result<(), JwtError> {
     Ok(())
 }
 
-/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المصرّح بهم ومنفذه المسموح
-/// دون تهريب `authority`:
-/// - قيد المضيف فقط (`"auth.example.com"` أو `"[2001:db8::1]"`) يطابق المنفذ `443` فقط (ضمنيًا أو `:443`).
-/// - قيد `host:port` الصريح (`"auth.example.com:8443"` أو `"[2001:db8::1]:8443"`) يطابق ذلك المضيف وذلك المنفذ حصرًا.
-/// - تُقارن عناوين IPv6 المحصورة بأقواس مربعة (`RFC 3986`) بصورتها القياسية، وتُرفض المنافذ الصفرية أو ذات الأصفار البادئة مثل `:000443`.
-pub fn is_allowed_https_url(url: &str, allowed_hosts: &[impl AsRef<str>]) -> bool {
+/// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق إحدى السلطات المحقَّقة مسبقًا
+/// ([`ValidatedAuthority<HttpsUrl>`]) دون إعادة تحليل قائمة السماح في كل طلب ودون أي تخصيص كومة.
+pub fn is_allowed_https_url(url: &str, allowed_hosts: &[ValidatedAuthority<'_, HttpsUrl>]) -> bool {
     let Ok(parsed_url) = ValidatedAuthority::<HttpsUrl>::parse_url(url) else {
         return false;
     };
-    allowed_hosts.iter().any(|entry| {
-        ValidatedAuthority::<HttpsUrl>::parse_authority(entry.as_ref())
-            .is_ok_and(|allowed| allowed == parsed_url)
-    })
+    allowed_hosts.contains(&parsed_url)
 }
 
 /// يتحقق من أن رابط `jku`/`x5u` يستخدم `https://` فقط ويطابق أحد المضيفين المجردين (دون منفذ مضمّن)

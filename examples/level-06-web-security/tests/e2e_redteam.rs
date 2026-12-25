@@ -233,7 +233,7 @@ async fn login_handler(
 
     let header = SafeJwtHeader::hs256()
         .with_typ("JWT")
-        .with_kid("k-2026")
+        .and_then(|h| h.with_kid("k-2026"))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let claims = JwtClaims {
         sub: email.as_str().to_string(),
@@ -381,6 +381,7 @@ fn make_png(width: u32, height: u32) -> Vec<u8> {
 fn make_user_jwt(state: &AppState, email: &str) -> String {
     let header = SafeJwtHeader::hs256()
         .with_typ("JWT")
+        .unwrap()
         .with_kid("k-2026")
         .unwrap();
     let claims = JwtClaims {

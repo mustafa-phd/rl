@@ -45,6 +45,7 @@ fn jwt_validates_happy_path_and_rejects_attacks() {
     let wrong_key = Hs256Key::new(*b"wrong-jwt-hmac-secret-at-least32");
     let header = SafeJwtHeader::hs256()
         .with_typ("JWT")
+        .unwrap()
         .with_kid("key-2026-01")
         .unwrap();
     let claims = JwtClaims {
@@ -222,7 +223,12 @@ fn typestate_mfa_guard_and_rate_limiter_work() {
 
 #[test]
 fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
-    let allowed = vec!["auth.example.com".to_string()];
+    let allowed = [
+        token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+            "auth.example.com",
+        )
+        .unwrap(),
+    ];
     assert!(is_allowed_https_url(
         "https://auth.example.com:443/jwks.json",
         &allowed
@@ -233,7 +239,7 @@ fn jku_url_validator_rejects_authority_smuggling_and_bad_ports() {
     ));
     assert!(is_allowed_https_url_with_ports(
         "https://auth.example.com:8443/jwks.json",
-        &allowed,
+        &["auth.example.com"],
         &[443, 8443]
     ));
 

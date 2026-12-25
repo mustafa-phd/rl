@@ -7,15 +7,30 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-static ALLOWED_HOSTS: OnceLock<[String; 4]> = OnceLock::new();
+static ALLOWED_HOSTS: OnceLock<
+    [token_primitives::ValidatedAuthority<'static, token_primitives::HttpsUrl>; 4],
+> = OnceLock::new();
 
-fn allowed_hosts() -> &'static [String; 4] {
+fn allowed_hosts()
+-> &'static [token_primitives::ValidatedAuthority<'static, token_primitives::HttpsUrl>; 4] {
     ALLOWED_HOSTS.get_or_init(|| {
         [
-            "auth.example.com".to_string(),
-            "auth.example.com:8443".to_string(),
-            "[2001:db8::1]".to_string(),
-            "[2001:db8::1]:8443".to_string(),
+            token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+                "auth.example.com",
+            )
+            .unwrap(),
+            token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+                "auth.example.com:8443",
+            )
+            .unwrap(),
+            token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+                "[2001:db8::1]",
+            )
+            .unwrap(),
+            token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+                "[2001:db8::1]:8443",
+            )
+            .unwrap(),
         ]
     })
 }

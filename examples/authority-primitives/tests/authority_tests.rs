@@ -81,7 +81,10 @@ fn strict_port_validation() {
 #[test]
 fn host_header_policy_validates_and_rejects_stray_brackets_and_bad_labels() {
     let ok_dns = ValidatedAuthority::<HostHeader>::parse("App.Example.com:8443").unwrap();
-    assert_eq!(ok_dns.host(), AuthorityHost::DnsName("app.example.com"));
+    assert_eq!(
+        ok_dns.host(),
+        AuthorityHost::parse_bare("app.example.com").unwrap()
+    );
     assert_eq!(ok_dns.explicit_port(), Some(8443));
     assert_eq!(ok_dns.effective_port(), Some(8443));
     assert_eq!(ok_dns.scheme(), None);
@@ -422,7 +425,10 @@ fn https_issuer_cached_authority_and_path_cover_dns_ipv6_ports_and_paths() {
     let dns_default = HttpsIssuer::parse("HTTPS://IdP.Example.COM").unwrap();
     let auth = dns_default.authority();
     assert_eq!(auth.scheme(), Some(AuthorityScheme::Https));
-    assert_eq!(auth.host(), AuthorityHost::DnsName("idp.example.com"));
+    assert_eq!(
+        auth.host(),
+        AuthorityHost::parse_bare("idp.example.com").unwrap()
+    );
     assert_eq!(auth.explicit_port(), None);
     assert_eq!(auth.effective_port(), Some(443));
     assert_eq!(auth.port(), 443);
@@ -438,7 +444,10 @@ fn https_issuer_cached_authority_and_path_cover_dns_ipv6_ports_and_paths() {
     ))
     .unwrap();
     let auth = dns_port_path.authority();
-    assert_eq!(auth.host(), AuthorityHost::DnsName("auth.example.com"));
+    assert_eq!(
+        auth.host(),
+        AuthorityHost::parse_bare("auth.example.com").unwrap()
+    );
     assert_eq!(auth.explicit_port(), Some(8443));
     assert_eq!(auth.effective_port(), Some(8443));
     assert_eq!(auth.port(), 8443);
@@ -449,7 +458,7 @@ fn https_issuer_cached_authority_and_path_cover_dns_ipv6_ports_and_paths() {
     assert_eq!(dns_slash.path(), "/");
     assert_eq!(
         dns_slash.authority().host(),
-        AuthorityHost::DnsName("auth.example.com")
+        AuthorityHost::parse_bare("auth.example.com").unwrap()
     );
     assert_eq!(dns_slash.authority().explicit_port(), None);
     assert_eq!(dns_slash.authority().port(), 443);

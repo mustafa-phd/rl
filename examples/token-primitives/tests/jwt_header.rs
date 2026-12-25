@@ -3,12 +3,12 @@
 use std::borrow::Cow;
 use token_primitives::jwt::normalize_jwt_typ;
 use token_primitives::{
-    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtAudience, JwtClaims,
-    JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES,
-    MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader, base64url_encode, decode_jwt_header,
-    decode_jwt_header_into, is_allowed_https_url, is_allowed_https_url_with_ports,
-    parse_strict_port, sign_jwt_hs256_with_header, validate_jwt_header, validate_safe_kid,
-    verify_jwt_hs256,
+    DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, HttpsUrl, JwtAudience,
+    JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
+    MAX_DECODED_JWT_HEADER_BYTES, MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader, ValidatedAuthority,
+    base64url_encode, decode_jwt_header, decode_jwt_header_into, is_allowed_https_url,
+    is_allowed_https_url_with_ports, parse_strict_port, sign_jwt_hs256, sign_jwt_hs256_with_header,
+    validate_jwt_header, validate_safe_kid, verify_jwt_hs256,
 };
 
 fn sample_hs256_claims() -> JwtClaims {
@@ -184,7 +184,7 @@ fn validate_typ_normalizes_application_media_type_prefix() {
 
 #[test]
 fn is_allowed_https_url_pins_ports_and_rejects_leading_zeros() {
-    let host_only = vec!["auth.example.com".to_string()];
+    let host_only = [ValidatedAuthority::<HttpsUrl>::parse_authority("auth.example.com").unwrap()];
     assert!(is_allowed_https_url(
         "https://auth.example.com/jwks.json",
         &host_only
@@ -212,7 +212,8 @@ fn is_allowed_https_url_pins_ports_and_rejects_leading_zeros() {
         );
     }
 
-    let explicit_port = vec!["auth.example.com:8443".to_string()];
+    let explicit_port =
+        [ValidatedAuthority::<HttpsUrl>::parse_authority("auth.example.com:8443").unwrap()];
     assert!(is_allowed_https_url(
         "https://auth.example.com:8443/jwks.json",
         &explicit_port
@@ -310,7 +311,10 @@ fn normalize_jwt_typ_strips_application_prefix_and_rejects_malformed_values() {
 
 #[test]
 fn is_allowed_https_url_supports_canonical_ipv6_literals_and_rejects_malformed_brackets() {
-    let ipv6_default = vec!["[2001:0db8:0000:0000:0000:0000:0000:0001]".to_string()];
+    let ipv6_default = [ValidatedAuthority::<HttpsUrl>::parse_authority(
+        "[2001:0db8:0000:0000:0000:0000:0000:0001]",
+    )
+    .unwrap()];
     assert!(is_allowed_https_url(
         "https://[2001:db8::1]/jwks.json",
         &ipv6_default
@@ -324,7 +328,8 @@ fn is_allowed_https_url_supports_canonical_ipv6_literals_and_rejects_malformed_b
         &ipv6_default
     ));
 
-    let ipv6_explicit_port = vec!["[2001:db8::1]:8443".to_string()];
+    let ipv6_explicit_port =
+        [ValidatedAuthority::<HttpsUrl>::parse_authority("[2001:db8::1]:8443").unwrap()];
     assert!(is_allowed_https_url(
         "https://[2001:0db8::1]:8443/jwks.json",
         &ipv6_explicit_port
@@ -338,7 +343,8 @@ fn is_allowed_https_url_supports_canonical_ipv6_literals_and_rejects_malformed_b
         &ipv6_explicit_port
     ));
 
-    let loopback_allowed = vec!["[0:0:0:0:0:0:0:1]".to_string()];
+    let loopback_allowed =
+        [ValidatedAuthority::<HttpsUrl>::parse_authority("[0:0:0:0:0:0:0:1]").unwrap()];
     assert!(is_allowed_https_url(
         "https://[::1]/jwks.json",
         &loopback_allowed
@@ -366,21 +372,18 @@ fn is_allowed_https_url_supports_canonical_ipv6_literals_and_rejects_malformed_b
         );
     }
 
-    // Malformed allowlist entries with brackets in non-IPv6 hosts must not match
-    let bad_allowed = vec![
-        "auth[1].example.com".to_string(),
-        "auth.example.com]".to_string(),
-        "[2001:db8::1".to_string(),
-        "[fe80::1%eth0]".to_string(),
-    ];
-    assert!(!is_allowed_https_url(
-        "https://auth[1].example.com/jwks.json",
-        &bad_allowed
-    ));
-    assert!(!is_allowed_https_url(
-        "https://auth.example.com]/jwks.json",
-        &bad_allowed
-    ));
+    // Malformed allowlist entries with brackets in non-IPv6 hosts are rejected at parse time
+    for bad_entry in [
+        "auth[1].example.com",
+        "auth.example.com]",
+        "[2001:db8::1",
+        "[fe80::1%eth0]",
+    ] {
+        assert!(
+            ValidatedAuthority::<HttpsUrl>::parse_authority(bad_entry).is_err(),
+            "expected malformed allowlist entry to be rejected at parse time: {bad_entry}"
+        );
+    }
 }
 
 #[test]
@@ -446,6 +449,7 @@ fn validate_jwt_header_rejects_trimmed_none_empty_whitespace_and_control_alg() {
 fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
     let safe = SafeJwtHeader::hs256()
         .with_typ("JWT")
+        .unwrap()
         .with_kid("k-2026-01")
         .unwrap();
     assert_eq!(safe.alg(), "HS256");
@@ -465,7 +469,28 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
     .with_pinned_kid("k-2026-01");
     let signed = sign_jwt_hs256_with_header(&key, &safe, &claims).unwrap();
     assert_eq!(format!("{signed:?}"), "SecretString([REDACTED])");
-    assert_eq!(verify_jwt_hs256(signed.as_str(), &key, &policy), Ok(claims));
+    assert_eq!(
+        verify_jwt_hs256(signed.as_str(), &key, &policy),
+        Ok(claims.clone())
+    );
+
+    // Malformed typ rejected by both SafeJwtHeader::with_typ and sign_jwt_hs256
+    for bad_typ in ["", "text/plain", "application/", "application/a/b", "/jwt"] {
+        assert!(
+            matches!(
+                SafeJwtHeader::hs256().with_typ(bad_typ),
+                Err(JwtError::InvalidTokenType { .. })
+            ),
+            "expected SafeJwtHeader::with_typ to reject {bad_typ:?}"
+        );
+        assert!(
+            matches!(
+                sign_jwt_hs256(&key, Some("k-2026-01"), Some(bad_typ), &claims),
+                Err(JwtError::InvalidTokenType { .. })
+            ),
+            "expected sign_jwt_hs256 to reject {bad_typ:?}"
+        );
+    }
 
     // Unsafe kid via builder
     assert_eq!(
@@ -627,9 +652,10 @@ fn is_allowed_https_url_with_ports_matches_bare_hosts_and_rejects_invalid_entrie
     ));
 
     // Canonical IPv6 matching ([2001:db8::01] == [2001:db8::1])
+    let ipv6_allow = [ValidatedAuthority::<HttpsUrl>::parse_authority("[2001:db8::1]").unwrap()];
     assert!(is_allowed_https_url(
         "https://[2001:db8::01]/jwks.json",
-        &["[2001:db8::1]"]
+        &ipv6_allow
     ));
     assert!(is_allowed_https_url_with_ports(
         "https://[2001:db8::01]:8443/jwks.json",
@@ -637,7 +663,7 @@ fn is_allowed_https_url_with_ports_matches_bare_hosts_and_rejects_invalid_entrie
         &[8443]
     ));
 
-    // RFC 1035 DNS label and stray bracket rejection even when echoed in allowlist
+    // RFC 1035 DNS label and stray bracket rejection
     let overlong_label = "a".repeat(64);
     let bad_dns_hosts = [
         "-bad.example.com",
@@ -653,8 +679,12 @@ fn is_allowed_https_url_with_ports_matches_bare_hosts_and_rejects_invalid_entrie
     for bad_host in bad_dns_hosts {
         let url = format!("https://{bad_host}/jwks.json");
         assert!(
-            !is_allowed_https_url(&url, &[bad_host]),
-            "expected invalid DNS/bracket host to be rejected: {bad_host}"
+            ValidatedAuthority::<HttpsUrl>::parse_authority(bad_host).is_err(),
+            "expected invalid DNS/bracket host to be rejected at parse time: {bad_host}"
+        );
+        assert!(
+            !is_allowed_https_url(&url, &ipv6_allow),
+            "expected invalid DNS/bracket URL to be rejected: {bad_host}"
         );
         assert!(
             !is_allowed_https_url_with_ports(&url, &[bad_host], &[443]),

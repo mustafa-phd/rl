@@ -4,8 +4,10 @@ use super::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
     JwtError, MAX_DECODED_JWT_CLAIMS_BYTES, deserialize_non_null_string, deserialize_non_null_u64,
 };
-use crate::encoding::base64url_decode_into;
+use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
+use authority_primitives::{HttpsUrl, ValidatedAuthority};
 use serde::{Deserialize, Serialize};
+use stack_buf_primitives::StackScratch;
 
 /// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +106,8 @@ pub struct JwtValidationPolicy<'a> {
     pub expected_typ: Option<&'a str>,
     /// معرّف المفتاح المثبّت (`kid`) إن كانت السياسة تفرض تثبيت `kid` معيّن.
     pub pinned_kid: Option<&'a str>,
-    /// قائمة المضيفين (أو `host:port`) المسموح بهم في `jku`/`x5u` (فارغة افتراضيًا).
-    pub allowed_jku_hosts: &'a [String],
+    /// قائمة السلطات المحقَّقة مسبقًا (`https://`) المسموح بها في `jku`/`x5u` (فارغة افتراضيًا).
+    pub allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
     pub now_unix: u64,
     pub exp_nbf_leeway_secs: u64,
     pub iat_leeway_secs: u64,
@@ -142,8 +144,11 @@ impl<'a> JwtValidationPolicy<'a> {
         self
     }
 
-    /// يضبط قائمة مضيفي `jku`/`x5u` المسموح بهم على سياسة التحقق.
-    pub const fn with_allowed_jku_hosts(mut self, allowed_jku_hosts: &'a [String]) -> Self {
+    /// يضبط قائمة سلطات `jku`/`x5u` المحقَّقة مسبقًا على سياسة التحقق.
+    pub const fn with_allowed_jku_hosts(
+        mut self,
+        allowed_jku_hosts: &'a [ValidatedAuthority<'a, HttpsUrl>],
+    ) -> Self {
         self.allowed_jku_hosts = allowed_jku_hosts;
         self
     }
@@ -308,7 +313,7 @@ pub fn revocation_retain_until_unix(
     Ok(token_exp_unix.saturating_add(leeway_secs))
 }
 
-/// يفك ترميز مطالبات `JWT` على مخزن مكدسي ثابت (`MAX_DECODED_JWT_CLAIMS_BYTES` = 12 KiB)
+/// يفك ترميز مطالبات `JWT` على مخزن مكدسي غير مهيّأ (`StackScratch` بسقف 12 KiB يهيّئ الطول الفعلي فقط)
 /// دون تخصيص `Vec<u8>` وسيط، ويتحقق من `iss` و `aud` والثوابت الزمنية وفق [`JwtValidationPolicy`].
 pub fn decode_and_validate_jwt_claims(
     claims_b64: &str,
@@ -320,9 +325,14 @@ pub fn decode_and_validate_jwt_claims(
             max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
         });
     }
-    let mut claims_buf = [0u8; MAX_DECODED_JWT_CLAIMS_BYTES];
-    let claims_bytes = base64url_decode_into(claims_b64, &mut claims_buf)
+    let decoded_len =
+        base64url_decoded_len_exact(claims_b64.len()).ok_or(JwtError::InvalidBase64Url)?;
+    let mut claims_scratch = StackScratch::<MAX_DECODED_JWT_CLAIMS_BYTES>::new();
+    let claims_buf = claims_scratch
+        .init_prefix_zeroed(decoded_len)
         .map_err(|_| JwtError::InvalidBase64Url)?;
+    let claims_bytes =
+        base64url_decode_into(claims_b64, claims_buf).map_err(|_| JwtError::InvalidBase64Url)?;
     let claims: JwtClaims =
         serde_json::from_slice(claims_bytes).map_err(|_| JwtError::InvalidJson)?;
 

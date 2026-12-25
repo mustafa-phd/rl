@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_separate_leeways(0, DEFAULT_JWT_MAX_LEEWAY_SECS);
     let header = SafeJwtHeader::hs256()
-        .with_typ("JWT")
+        .with_typ("JWT")?
         .with_kid("k-2026-01")?;
     let claims = JwtClaims {
         sub: email.as_str().into(),

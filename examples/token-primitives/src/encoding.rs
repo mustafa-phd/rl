@@ -80,6 +80,21 @@ pub const fn base64url_encoded_len(input_len: usize) -> usize {
     full_chunks * 4 + rem_len
 }
 
+/// يحسب الطول المفكوك الدقيق بالبايتات لسلسلة `Base64url` غير مبطَّنة بطول `b64_len`،
+/// أو يعيد `None` عندما يكون `b64_len % 4 == 1` (طول مستحيل في Base64url).
+pub(crate) const fn base64url_decoded_len_exact(b64_len: usize) -> Option<usize> {
+    let rem = b64_len % 4;
+    if rem == 1 {
+        return None;
+    }
+    let tail = match rem {
+        0 => 0,
+        2 => 1,
+        _ => 2,
+    };
+    Some((b64_len / 4) * 3 + tail)
+}
+
 /// يرمّز شريحة بايتات بترميز `Base64url` غير مبطَّن (RFC 4648 §5) مباشرةً إلى المخزن `dst` دون تخصيص.
 pub(crate) fn base64url_encode_into<'a>(
     input: &[u8],

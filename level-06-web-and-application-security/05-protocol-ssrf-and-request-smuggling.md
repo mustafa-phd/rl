@@ -359,38 +359,55 @@ println!("RFC 9112 HTTP/1.1 framing invariants verified");
 | **3. السلطة والتطابق القياسي (`§8.3.1`)** | حضور `:authority` أو `host` على الأقل، وتطابقهما قياسيًا عند اجتماعهما (DNS غير حساس لحالة الأحرف، IPv6 قياسي، ومنفذ مطابق) | غياب `:authority` و`host` معًا، أو تكرار `host`، أو اختلافهما (`api.example.com` مقابل `evil.example.com`) |
 | **4. الترويسات العادية و`H2.CL`/`H2.TE`** | أسماء بأحرف صغيرة (`is_http_token`)، `te: trailers` فقط، و`content-length` رقمية صافية تطابق `actual_body_len` | `transfer-encoding`/`connection`/`keep-alive`/`proxy-connection`/`upgrade`، بايتات تحكم/OWS، أو جسم غير فارغ بلا `content-length` |
 
-قبل فحص آلة الحالة الكاملة، لاحظ سبب فشل المقارنة النصية المباشرة بين `:authority` و`host`: العنوان `[2001:0db8::0001]:443` يكافئ `[2001:db8::1]:443` قياسيًا، وكذلك `API.Example.com:443` يكافئ `api.example.com:443`، بينما يختلف `api.example.com:443` عن `api.example.com` بلا منفذ.
+قبل فحص آلة الحالة الكاملة، لاحظ سببين يجعلَان المقارنة النصية المباشرة بين `:authority` و `host` غير كافية:
 
-في الحزمة المرجعية [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) نُفوّض ذلك بصفر تخصيص إلى `ValidatedAuthority::<HostHeader>::parse` من `authority-primitives`.
+1. **التكافؤ القياسي:** العنوان `[2001:0db8::0001]:443` يكافئ `[2001:db8::1]:443`، كما يكافئ `API.Example.com:443` العنوان `api.example.com:443`، بينما يختلف `api.example.com:443` عن `api.example.com` بلا منفذ.
+2. **ختم المضيف وقت الترجمة:** لو احتوى المتغير `AuthorityHost::DnsName` على `&str` خامًا علنيًا، لاستطاع أي مستدعٍ خارجي تزوير اسم مضيف يحوي `CRLF` أو عنوان `IPv4` وتمريره مباشرة؛ لذا يُغلَّف الاسم داخل نوع جديد مختوم **`ValidatedDnsName<'a>(&'a str)`** حقله خاص، فتصبح بوابات التحليل (`AuthorityHost::parse_bare` و `ValidatedAuthority::<HostHeader>::parse`) هي المدخل الوحيد لبنائه.
 
-يُوضّح المقتطف التالي آلية التطبيع والمقارنة القياسية للسلطة (نطاق `DNS` غير حساس لحالة الأحرف، أو عنوان `IPv6` قياسي، مع منفذ صارم بلا أصفار بادئة):
+في الحزمة المرجعية [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) نُفوّض التحقق من السلطة بصفر تخصيص إلى `ValidatedAuthority::<HostHeader>::parse` من [`authority-primitives`](../examples/authority-primitives/). يُوضّح المقتطف التالي كيف يجمع النوع المختوم `ValidatedDnsName` بين التطبيع القياسي ومنع التزوير وقت الترجمة:
 
 ```rust
-use std::net::Ipv6Addr;
+mod host {
+    use std::net::Ipv6Addr;
 
-#[derive(PartialEq, Eq)]
-enum CanonicalHost<'a> { Dns(&'a str), V6(Ipv6Addr) }
-
-fn parse_authority(val: &str) -> Option<(CanonicalHost<'_>, Option<u16>)> {
-    let bad = val.is_empty() || !val.is_ascii()
-        || val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b"@/\\?#".contains(&b));
-    if bad { return None; }
-    let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| p.parse::<u16>().ok()).flatten().filter(|&n| n > 0);
-    if let Some((ip, rest)) = val.strip_prefix('[').and_then(|s| s.split_once(']')) {
-        let p = if rest.is_empty() { None } else { Some(port(rest.strip_prefix(':')?)?) };
-        return Some((CanonicalHost::V6(ip.parse().ok()?), p));
+    #[derive(Clone, Copy, Eq)]
+    pub struct ValidatedDnsName<'a>(&'a str);
+    impl<'a> ValidatedDnsName<'a> {
+        pub const fn as_str(&self) -> &'a str { self.0 }
     }
-    let (h, p) = match val.split_once(':') { Some((h, p)) => (h, Some(port(p)?)), None => (val, None) };
-    (!h.is_empty() && !h.starts_with('.') && !h.ends_with('.') && !h.contains(".."))
-        .then_some((CanonicalHost::Dns(h), p))
+    impl PartialEq for ValidatedDnsName<'_> {
+        fn eq(&self, other: &Self) -> bool { self.0.eq_ignore_ascii_case(other.0) }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum AuthorityHost<'a> { DnsName(ValidatedDnsName<'a>), Ipv6(Ipv6Addr) }
+
+    pub fn parse_authority(val: &str) -> Option<(AuthorityHost<'_>, Option<u16>)> {
+        let bad = val.is_empty() || !val.is_ascii()
+            || val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b"@/\\?#".contains(&b));
+        if bad { return None; }
+        let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| p.parse::<u16>().ok()).flatten().filter(|&n| n > 0);
+        if let Some((ip, rest)) = val.strip_prefix('[').and_then(|s| s.split_once(']')) {
+            let p = if rest.is_empty() { None } else { Some(port(rest.strip_prefix(':')?)?) };
+            return Some((AuthorityHost::Ipv6(ip.parse().ok()?), p));
+        }
+        let (h, p) = match val.split_once(':') { Some((h, p)) => (h, Some(port(p)?)), None => (val, None) };
+        (!h.is_empty() && !h.starts_with('.') && !h.ends_with('.') && !h.contains(".."))
+            .then_some((AuthorityHost::DnsName(ValidatedDnsName(h)), p))
+    }
 }
 
-let a = parse_authority("[2001:0db8::0001]:443").unwrap();
-let b = parse_authority("[2001:db8::1]:443").unwrap();
-assert!(a == b && parse_authority("evil@api.example.com").is_none() && parse_authority("a:0443").is_none());
-println!("Canonical RFC 9113 authority parity verified");
-// Canonical RFC 9113 authority parity verified
+let a = host::parse_authority("[2001:0db8::0001]:443").unwrap();
+let b = host::parse_authority("[2001:db8::1]:443").unwrap();
+let dns_hi = host::parse_authority("API.Example.com:443").unwrap();
+let dns_lo = host::parse_authority("api.example.com:443").unwrap();
+assert!(a == b && dns_hi == dns_lo);
+assert!(host::parse_authority("evil@api.example.com").is_none() && host::parse_authority("a:0443").is_none());
+if let host::AuthorityHost::DnsName(name) = dns_hi.0 {
+    println!("Sealed canonical host: {}", name.as_str());
+    // Sealed canonical host: API.Example.com
+}
 ```
 
 الآن نركّب **آلة الحالة ثنائية المراحل** في `validate_h2_downgrade`: بمجرد ظهور أول ترويسة عادية يتحول العلم `regular_seen` إلى `true` فتُرفَض أي ترويسة زائفة لاحقة، كما يُفرض وجود `:authority` أو `host` على الأقل وتطابقهما القياسي عند اجتماعهما.

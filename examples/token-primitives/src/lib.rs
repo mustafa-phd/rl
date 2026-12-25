@@ -31,6 +31,7 @@ mod keys;
 mod paseto;
 mod pkce;
 
+pub use authority_primitives::{HttpsUrl, ValidatedAuthority};
 pub use ed25519::{CanonicalEd25519Key, Ed25519KeyError};
 pub use encoding::{
     base64_decode_into, base64_encode, base64url_decode, base64url_decode_fixed,
@@ -51,14 +52,14 @@ pub use jwt::{
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_SIGNATURE_BYTES, DEFAULT_MAX_JWT_TOKEN_BYTES, JwtAudience, JwtClaims, JwtError,
     JwtHeader, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims, JwtTemporalPolicy,
-    JwtValidationPolicy, KidValidationMode, MAX_DECODED_JWT_CLAIMS_BYTES,
-    MAX_DECODED_JWT_HEADER_BYTES, MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader,
-    SignatureRequirement, SplitJwtParts, decode_and_validate_jwt_claims, decode_jwt_header,
-    decode_jwt_header_into, deserialize_non_null_crit, deserialize_non_null_string,
-    deserialize_non_null_u64, is_allowed_https_url, is_allowed_https_url_with_ports,
-    parse_strict_port, revocation_retain_until_unix, sign_jws_compact, sign_jwt_hs256,
-    sign_jwt_hs256_with_header, split_jwt_parts, validate_jwt_header, validate_jwt_header_ref,
-    validate_jwt_leeway, validate_jwt_temporal_claims, validate_safe_kid, verify_jwt_hs256,
+    JwtValidationPolicy, KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES,
+    MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader, SignatureRequirement, SplitJwtParts,
+    decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
+    deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
+    is_allowed_https_url, is_allowed_https_url_with_ports, parse_strict_port,
+    revocation_retain_until_unix, sign_jws_compact, sign_jwt_hs256, sign_jwt_hs256_with_header,
+    split_jwt_parts, validate_jwt_header, validate_jwt_header_ref, validate_jwt_leeway,
+    validate_jwt_temporal_claims, validate_safe_kid, verify_jwt_hs256,
 };
 pub use keys::{
     ApiKeyPepper, HmacKey, Hs256Domain, Hs256Key, KeyDomain, PasetoLocalKey, SecretKey32,
