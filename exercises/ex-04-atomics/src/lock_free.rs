@@ -211,15 +211,27 @@ mod loom_tests {
                 popped.push(v);
             }
 
-            assert!(p1.join().unwrap());
-            assert!(p2.join().unwrap());
+            let p1_ok = p1.join().unwrap();
+            let p2_ok = p2.join().unwrap();
+            assert!(
+                p1_ok,
+                "انتهاك ثابت MPMC في LockFreeRingQueue (سعة=2): فشل المنتج p1 في إدراج 11 رغم توفر السعة (p1_ok={p1_ok}, p2_ok={p2_ok}, popped={popped:?})"
+            );
+            assert!(
+                p2_ok,
+                "انتهاك ثابت MPMC في LockFreeRingQueue (سعة=2): فشل المنتج p2 في إدراج 22 رغم توفر السعة (p1_ok={p1_ok}, p2_ok={p2_ok}, popped={popped:?})"
+            );
 
             while let Some(v) = q.try_pop() {
                 popped.push(v);
             }
 
             popped.sort_unstable();
-            assert_eq!(popped, vec![11, 22]);
+            assert_eq!(
+                popped,
+                vec![11, 22],
+                "انتهاك ثابت عدم الفقد والتكرار في LockFreeRingQueue: المُلاحظ={popped:?}، المتوقّع=[11, 22]"
+            );
         });
     }
 
@@ -245,7 +257,7 @@ mod loom_tests {
             let pushed = producer.join().unwrap();
             assert!(
                 pushed.len() >= 2,
-                "أول عنصرين في طابور فارغ بسعة 2 يجب أن ينجح إدراجهما دائمًا"
+                "انتهاك ثابت السعة في LockFreeRingQueue (سعة=2): أول عنصرين يجب أن ينجح إدراجهما دائمًا (pushed={pushed:?})"
             );
 
             let mut received = Vec::new();
@@ -256,7 +268,10 @@ mod loom_tests {
                 received.push(v);
             }
 
-            assert_eq!(received, pushed);
+            assert_eq!(
+                received, pushed,
+                "انتهاك ثابت FIFO والتسليم الوحيد في LockFreeRingQueue: المستلَم={received:?}، المُدرَج={pushed:?}"
+            );
         });
     }
 }

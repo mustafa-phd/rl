@@ -79,7 +79,8 @@ pub fn spawn_request_worker(capacity: usize) -> (mpsc::Sender<JobRequest>, JoinH
     (tx, handle)
 }
 
-/// عامل إنتاجي يجمع بين `tokio::select!` و `CancellationToken` مع تفريغ الرسائل المتبقية بنظافة.
+/// عامل إنتاجي يجمع بين `tokio::select!` و `CancellationToken` مع إغلاق الاستقبال
+/// وتفريغ 100% من الرسائل المقبولة (المخزَّنة والمحجوزة بالتصاريح) بنظافة قبل الخروج.
 pub fn spawn_cancellable_worker(
     mut rx: mpsc::Receiver<String>,
     cancel: CancellationToken,
@@ -90,8 +91,10 @@ pub fn spawn_cancellable_worker(
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
-                    // تفريغ أي رسائل وصلت بالفعل إلى القناة قبل الخروج النظيف (Graceful Drain)
-                    while let Ok(msg) = rx.try_recv() {
+                    // إغلاق القناة يمنع قبول أي طلبات جديدة، بينما `recv().await` يفرّغ 100%
+                    // من الرسائل المقبولة والمحجوزة مسبقًا حتى إغلاق القناة بالكامل.
+                    rx.close();
+                    while let Some(msg) = rx.recv().await {
                         processed.push(msg);
                     }
                     break;
@@ -108,16 +111,18 @@ pub fn spawn_cancellable_worker(
     })
 }
 
-/// عامل بديل يستخدم قناة `watch` لبث إشارة الإيقاف الآمن (`Graceful Shutdown`).
+/// عامل بديل يستخدم قناة `watch` لبث إشارة الإيقاف الآمن (`Graceful Shutdown`)
+/// مع إغلاق الاستقبال وتفريغ 100% من القيم المقبولة قبل الخروج.
 pub fn spawn_watch_shutdown_worker(
     mut rx: mpsc::Receiver<u32>,
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<u32> {
     tokio::spawn(async move {
         let mut sum = 0u32;
-        // فحص القيمة الحالية أولًا: لو كانت إشارة الإيقاف `true` مسبقًا نفرّغ الطابور ونخرج فورًا دون تعليق
+        // فحص القيمة الحالية أولًا: لو كانت إشارة الإيقاف `true` مسبقًا نغلق الاستقبال ونفرّغ كل المقبول ونخرج
         if *shutdown.borrow_and_update() {
-            while let Ok(v) = rx.try_recv() {
+            rx.close();
+            while let Some(v) = rx.recv().await {
                 sum = sum.saturating_add(v);
             }
             return sum;
@@ -127,7 +132,8 @@ pub fn spawn_watch_shutdown_worker(
                 biased;
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow_and_update() {
-                        while let Ok(v) = rx.try_recv() {
+                        rx.close();
+                        while let Some(v) = rx.recv().await {
                             sum = sum.saturating_add(v);
                         }
                         break;
@@ -458,6 +464,106 @@ mod tests {
             .unwrap();
         assert_eq!(sum, 20);
         drop(_shutdown_tx);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn graceful_shutdown_drains_all_5000_accepted_requests_and_rejects_new_ones() {
+        const TOTAL_ACCEPTED: usize = 5_000;
+        const RESERVED_IN_FLIGHT: usize = 32;
+
+        let (tx, rx) = mpsc::channel::<String>(TOTAL_ACCEPTED);
+        let cancel = CancellationToken::new();
+        let worker = spawn_cancellable_worker(rx, cancel.clone());
+
+        // 1) قبول (5,000 - 32) طلبًا مباشرةً في القناة
+        for i in 0..(TOTAL_ACCEPTED - RESERVED_IN_FLIGHT) {
+            tx.try_send(format!("req-{i}"))
+                .expect("pre-shutdown request must be accepted");
+        }
+
+        // 2) حجز 32 تصريح إرسال قبل إشارة الإيقاف (طلبات مقبولة قيد الكتابة)
+        let mut in_flight_permits = Vec::with_capacity(RESERVED_IN_FLIGHT);
+        for _ in 0..RESERVED_IN_FLIGHT {
+            in_flight_permits.push(
+                tx.clone()
+                    .reserve_owned()
+                    .await
+                    .expect("permit before shutdown must be granted"),
+            );
+        }
+
+        // 3) تفعيل إشارة الإيقاف الآمن وإتاحة الفرصة للعامل لإغلاق الاستقبال
+        cancel.cancel();
+        tokio::task::yield_now().await;
+
+        // أي طلب جديد بعد إغلاق الاستقبال يجب أن يُرفَض فورًا
+        assert!(
+            tx.try_send("post-shutdown-rejected".into()).is_err(),
+            "new requests must be rejected once graceful shutdown closes the receiver"
+        );
+
+        // 4) إتمام إرسال التصاريح المحجوزة قبل الإيقاف: مع `rx.close()` + `recv().await`
+        // لا يجوز إسقاط أي طلب مقبول (خلافًا لـ `try_recv()` التي كانت تخرج مبكرًا)
+        for (offset, permit) in in_flight_permits.into_iter().enumerate() {
+            let idx = (TOTAL_ACCEPTED - RESERVED_IN_FLIGHT) + offset;
+            permit.send(format!("req-{idx}"));
+        }
+
+        let processed = tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .expect("worker must finish draining cleanly")
+            .unwrap();
+        assert_eq!(
+            processed.len(),
+            TOTAL_ACCEPTED,
+            "100% of accepted requests ({TOTAL_ACCEPTED}) must complete before shutdown returns"
+        );
+        assert_eq!(processed.first().map(String::as_str), Some("req-0"));
+        assert_eq!(processed.last().map(String::as_str), Some("req-4999"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn watch_shutdown_drains_all_5000_accepted_requests_and_rejects_new_ones() {
+        const TOTAL_ACCEPTED: u32 = 5_000;
+        const RESERVED_IN_FLIGHT: u32 = 16;
+
+        let (tx, rx) = mpsc::channel::<u32>(TOTAL_ACCEPTED as usize);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let worker = spawn_watch_shutdown_worker(rx, shutdown_rx);
+
+        for _ in 0..(TOTAL_ACCEPTED - RESERVED_IN_FLIGHT) {
+            tx.try_send(1).expect("pre-shutdown item must be accepted");
+        }
+        let mut in_flight_permits = Vec::with_capacity(RESERVED_IN_FLIGHT as usize);
+        for _ in 0..RESERVED_IN_FLIGHT {
+            in_flight_permits.push(
+                tx.clone()
+                    .reserve_owned()
+                    .await
+                    .expect("permit before watch shutdown must be granted"),
+            );
+        }
+
+        shutdown_tx.send(true).unwrap();
+        tokio::task::yield_now().await;
+
+        assert!(
+            tx.try_send(999).is_err(),
+            "watch shutdown must close receiver and reject new requests"
+        );
+
+        for permit in in_flight_permits {
+            permit.send(1);
+        }
+
+        let total = tokio::time::timeout(Duration::from_secs(2), worker)
+            .await
+            .expect("watch worker must finish draining cleanly")
+            .unwrap();
+        assert_eq!(
+            total, TOTAL_ACCEPTED,
+            "100% of accepted items ({TOTAL_ACCEPTED}) must be summed before watch shutdown exits"
+        );
     }
 
     #[tokio::test]

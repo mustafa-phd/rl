@@ -470,11 +470,12 @@ mod loom_tests {
                     let active_now = f1.fetch_add(1, Ordering::AcqRel) + 1;
                     assert!(
                         active_now <= 1,
-                        "سباق Check-Then-Act: دخل خيطان معًا رغم أن max_in_flight == 1"
+                        "انتهاك ثابت BoundedPermitPool (سباق Check-Then-Act): دخل خيطان معًا رغم أن max_in_flight == 1 (active_now={active_now}, pool_active={})",
+                        p1.active()
                     );
                     assert!(
                         p1.active() <= 1,
-                        "تجاوز عداد المجمّع السقف 1 تحت التزاحم: {}",
+                        "انتهاك ثابت عداد BoundedPermitPool: تجاوز السقف 1 تحت التزاحم (pool_active={}, active_now={active_now})",
                         p1.active()
                     );
                     f1.fetch_sub(1, Ordering::AcqRel);
@@ -491,11 +492,12 @@ mod loom_tests {
                     let active_now = f2.fetch_add(1, Ordering::AcqRel) + 1;
                     assert!(
                         active_now <= 1,
-                        "سباق Check-Then-Act: دخل خيطان معًا رغم أن max_in_flight == 1"
+                        "انتهاك ثابت BoundedPermitPool (سباق Check-Then-Act): دخل خيطان معًا رغم أن max_in_flight == 1 (active_now={active_now}, pool_active={})",
+                        p2.active()
                     );
                     assert!(
                         p2.active() <= 1,
-                        "تجاوز عداد المجمّع السقف 1 تحت التزاحم: {}",
+                        "انتهاك ثابت عداد BoundedPermitPool: تجاوز السقف 1 تحت التزاحم (pool_active={}, active_now={active_now})",
                         p2.active()
                     );
                     f2.fetch_sub(1, Ordering::AcqRel);
@@ -507,11 +509,15 @@ mod loom_tests {
 
             let r1 = t1.join().unwrap();
             let r2 = t2.join().unwrap();
-            assert!(r1 || r2, "يجب أن ينجح خيط واحد على الأقل في حجز التصريح");
+            assert!(
+                r1 || r2,
+                "انتهاك حيوية BoundedPermitPool: يجب أن ينجح خيط واحد على الأقل في حجز التصريح (r1={r1}, r2={r2})"
+            );
             assert_eq!(
                 pool.active(),
                 0,
-                "يجب تحرير جميع التصاريح بعد انتهاء الخيطين"
+                "انتهاك تسريب التصاريح في BoundedPermitPool: يجب أن يعود العداد إلى 0 بعد خروج الخيطين (pool_active={})",
+                pool.active()
             );
         });
     }
