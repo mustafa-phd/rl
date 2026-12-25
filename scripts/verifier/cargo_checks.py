@@ -5742,3 +5742,56 @@ def verify_protocol_struct_encapsulation(
                 "retain a `compile_fail,E0451` doctest guarding its private fields"
             )
 
+
+def verify_workspace_formatting(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify `examples/` and `exercises/` workspaces pass `cargo fmt --all -- --check`."""
+    root_prefix = str(repo_root.resolve()) + os.sep
+    for rel_manifest in ("examples/Cargo.toml", "exercises/Cargo.toml"):
+        manifest_path = repo_root / rel_manifest
+        if not manifest_path.is_file():
+            continue
+
+        cmd = [
+            "cargo",
+            "fmt",
+            "--manifest-path",
+            str(manifest_path),
+            "--all",
+            "--",
+            "--check",
+        ]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            errors.append(
+                f"{rel_manifest}: workspace-fmt lint: `cargo fmt --all -- --check` timed out after 60s"
+            )
+            continue
+        except FileNotFoundError as exc:
+            errors.append(
+                f"{rel_manifest}: workspace-fmt lint: failed to invoke `cargo fmt`: {exc}"
+            )
+            continue
+
+        if res.returncode != 0:
+            diff_headers = [
+                line.strip().replace(root_prefix, "")
+                for line in res.stdout.splitlines()
+                if line.startswith("Diff in ")
+            ]
+            if diff_headers:
+                preview = "; ".join(diff_headers[:5])
+                if len(diff_headers) > 5:
+                    preview += f" (+{len(diff_headers) - 5} more)"
+                summary = f"{len(diff_headers)} diff(s): {preview}"
+            else:
+                summary = first_diagnostic_line(res.stderr or res.stdout) or f"exit {res.returncode}"
+            errors.append(
+                f"{rel_manifest}: workspace-fmt lint: unformatted Rust code detected ({summary}); "
+                f"run `cargo fmt --manifest-path {rel_manifest} --all`"
+            )
+
+

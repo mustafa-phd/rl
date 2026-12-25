@@ -704,7 +704,7 @@ impl DrillContract {
         self
     }
 
-// security-drift-lint: allow-file
+    // security-drift-lint: allow-file
     /// يفرض تنفيذ مقارنة ثابتة الزمن (`^`/`|` + `black_box`) بلا اختصار قصير الدائرة أو خروج مبكر.
     #[must_use]
     pub fn require_ct_eq_fn(mut self, fn_name: &'static str) -> Self {
@@ -743,10 +743,8 @@ impl DrillContract {
         fn_name: &'static str,
         buf_param: &'static str,
     ) -> Self {
-        self.rules.push(ContractRule::RequireVolatileZeroizeFn {
-            fn_name,
-            buf_param,
-        });
+        self.rules
+            .push(ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param });
         self
     }
 

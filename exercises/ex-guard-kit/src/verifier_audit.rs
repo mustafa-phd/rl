@@ -47,12 +47,14 @@ const REDACTED_SECRET_WRAPPERS: &[&str] = &[
 ];
 
 /// لواحق أسماء بنى الصفوف غير الحاملة لأسرار (مثل `PublicKey` و`TokenError`).
+#[rustfmt::skip]
 const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
     "PublicKey", "Error", "Scope", "Policy", "ParamSizes",
     "AuditFinding", "Verified", "ReplayGuard", "KeyId", "LevelToken",
 ];
 
 /// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة).
+#[rustfmt::skip]
 const RAW_SECRET_FIELD_NAMES: &[&str] = &[
     "secret", "secret_key", "private_key", "signing_key", "hmac_key", "mac_key",
     "master_key", "session_secret", "password", "passwd", "passphrase", "pepper",
@@ -62,6 +64,7 @@ const RAW_SECRET_FIELD_NAMES: &[&str] = &[
 ];
 
 /// مؤشرات أسماء البنى الحاملة للأسرار (تُستخدم خاصةً لبنى الصفوف بلا أسماء حقول).
+#[rustfmt::skip]
 const SECRET_STRUCT_KEYWORDS: &[&str] = &[
     "verifier", "secret", "key", "token", "credential", "signer", "hmac",
 ];
@@ -413,9 +416,9 @@ fn file_publicly_reexports_sealed(
         Item::Mod(m)
             if !attrs_is_false_in_prod(&m.attrs) && !matches!(m.vis, Visibility::Inherited) =>
         {
-            m.content
-                .as_ref()
-                .is_some_and(|(_, sub)| file_publicly_reexports_sealed(sub, target_mods, trait_name))
+            m.content.as_ref().is_some_and(|(_, sub)| {
+                file_publicly_reexports_sealed(sub, target_mods, trait_name)
+            })
         }
         _ => false,
     })

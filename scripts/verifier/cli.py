@@ -37,6 +37,7 @@ from verifier.cargo_checks import (
     verify_toml_block_split_debuginfo,
     verify_workflow_policy,
     verify_workspace_cargo_commands,
+    verify_workspace_formatting,
     verify_workspace_manifest_hygiene,
     verify_workspace_primitive_coverage,
 )
@@ -705,6 +706,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_compile_fail_doctests(
                         repo_root, tmp_dir, stats, errors, verbose=args.verbose
                     )
+                    verify_workspace_formatting(repo_root, errors)
                 verify_index_and_manifest_parity(repo_root, errors)
                 verify_bibliography_parity(repo_root, errors)
                 verify_exercise_test_counts(repo_root, errors)

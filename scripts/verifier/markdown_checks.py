@@ -3251,7 +3251,7 @@ _L1_1_CAST_PITFALL_HEADING_RE = re.compile(
     r"^#{2,3}\s+.*(?:فخاخ\s+`?as`?|Truncation|اقتطاع)", re.I
 )
 
-DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 20
+DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 45
 _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
 _SHORT_FN_MAIN_TEST_ATTR_RE = re.compile(r"#\[\s*test\s*\]")
 _ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13))

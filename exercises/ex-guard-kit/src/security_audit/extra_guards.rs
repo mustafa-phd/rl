@@ -317,7 +317,12 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
     walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
         walk_block_exprs(block, &mut |expr| {
             if let Expr::Macro(em) = expr
-                && em.mac.path.segments.last().is_some_and(|s| s.ident == "format")
+                && em
+                    .mac
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "format")
             {
                 let tokens = em.mac.tokens.to_string();
                 let upper = tokens.to_ascii_uppercase();
@@ -355,7 +360,10 @@ pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditF
         Item::Enum(node) => {
             let name = node.ident.to_string();
             if POLICY_ENUMS.contains(&name.as_str()) {
-                let has_ne = node.attrs.iter().any(|a| a.path().is_ident("non_exhaustive"));
+                let has_ne = node
+                    .attrs
+                    .iter()
+                    .any(|a| a.path().is_ident("non_exhaustive"));
                 if !has_ne {
                     findings.push(SecurityAuditFinding {
                         line: line_of(node.ident.span()),
@@ -444,8 +452,8 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     walk_items_prod(&parsed.file().items, &mut |item| {
         if let Item::Struct(node) = item {
             let name = node.ident.to_string();
-            let has_zeroize_on_drop = has_derive_ident(&node.attrs, "ZeroizeOnDrop")
-                || manual_drop_types.contains(&name);
+            let has_zeroize_on_drop =
+                has_derive_ident(&node.attrs, "ZeroizeOnDrop") || manual_drop_types.contains(&name);
             if let syn::Fields::Named(named) = &node.fields {
                 for f in &named.named {
                     let Some(ident) = &f.ident else {
@@ -542,9 +550,11 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                 && li.base10_digits() == "0"
             {
                 let recv = mc.receiver.to_token_stream().to_string();
-                if ["secret", "key", "token", "digest", "nonce", "mac", "buf", "hash"]
-                    .iter()
-                    .any(|kw| recv.contains(kw))
+                if [
+                    "secret", "key", "token", "digest", "nonce", "mac", "buf", "hash",
+                ]
+                .iter()
+                .any(|kw| recv.contains(kw))
                 {
                     findings.push(SecurityAuditFinding {
                         line: line_of(mc.method.span()),

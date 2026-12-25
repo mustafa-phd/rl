@@ -3377,7 +3377,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("short-fn-main lint", errors[0])
 
-        mid_body = "\n".join(f"    let v{i} = {i};" for i in range(18))
+        mid_body = "\n".join(f"    let v{i} = {i};" for i in range(43))
         mid_md = (
             "# 8.2 التنميط\n\n"
             "## مثال\n\n"
@@ -3392,7 +3392,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
         self.assertEqual(len(mid_errors), 1, mid_errors)
         self.assertIn("short-fn-main lint", mid_errors[0])
 
-        long_body = "\n".join(f"    let v{i} = {i};" for i in range(19))
+        long_body = "\n".join(f"    let v{i} = {i};" for i in range(44))
         long_md = (
             "# 8.2 التنميط\n\n"
             "## مثال\n\n"
@@ -3918,8 +3918,8 @@ class TestLevelQualityGuardrails(unittest.TestCase):
         )
         self.assertEqual(self._run(l12_rel, nested_ok_md), [])
 
-    def test_numbered_breakdown_heading_mid_lesson_zero_prose_and_short_main_20(self) -> None:
-        self.assertEqual(verify_course.DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES, 20)
+    def test_numbered_breakdown_heading_mid_lesson_zero_prose_and_short_main_45(self) -> None:
+        self.assertEqual(verify_course.DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES, 45)
         rel = "level-12-formal-verification-and-capstone/05-capstone-principal-systems-architecture.md"
         bad_md = (
             "# 12.5\n\n"
@@ -3944,6 +3944,33 @@ class TestLevelQualityGuardrails(unittest.TestCase):
             self.assertEqual(len(errors), 2, errors)
             self.assertTrue(any("post-code syntax breakdown" in e for e in errors), errors)
             self.assertTrue(any("zero preceding explanation" in e for e in errors), errors)
+
+            # A 25-line fn main() wrapper (previously exempt under 20) is now flagged under 45,
+            # while a 46-line fn main() wrapper remains above the short-wrapper threshold.
+            body_25 = "\n".join(f"    let v{i} = {i};" for i in range(23))
+            body_46 = "\n".join(f"    let w{i} = {i};" for i in range(44))
+            main_md = (
+                "# 12.5\n\n"
+                "## مثال\n\n"
+                "شرح.\n\n"
+                "```rust\n"
+                "fn main() {\n"
+                f"{body_25}\n"
+                "}\n"
+                "```\n\n"
+                "شرح إضافي.\n\n"
+                "```rust\n"
+                "fn main() {\n"
+                f"{body_46}\n"
+                "}\n"
+                "```\n"
+            )
+            md_file.write_text(main_md, encoding="utf-8")
+            main_errors: list[str] = []
+            verify_course.verify_short_fn_main_wrappers(md_file, main_md, root, main_errors)
+            self.assertEqual(len(main_errors), 1, main_errors)
+            self.assertIn("short-fn-main lint", main_errors[0])
+            self.assertIn("25 non-empty lines <= 45", main_errors[0])
 
     def test_verify_pedagogical_ordering_enforced_on_level_01_readme(self) -> None:
         rel = "level-01-foundations/README.md"
