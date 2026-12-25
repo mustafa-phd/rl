@@ -1,0 +1,39 @@
+[package]
+name = "rl-snippet-externs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Dedicated host-only verifier harness crate for compiling external-crate
+# lesson snippets verbatim under `rustc --edition 2024 --emit=metadata` with
+# `--locked` workspace resolution. Keeps `examples/level-10-nostd` strictly
+# `#![no_std]` and isolates snippet-only external dependencies from teaching crates.
+[dependencies]
+# Level 10 host-compilable external crates
+aya = "0.13"
+cap-std = "3"
+critical-section = "1"
+embedded-hal = "1.0"
+embedded-hal-mock = { version = "0.11", features = ["eh1"] }
+landlock = "0.4"
+rustix = { version = "1", features = ["stdio"] }
+seccompiler = "0.5"
+stm32f4 = { version = "0.16", features = ["stm32f407"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+
+# Host-compilable external crates referenced in Levels 3-11 snippets
+argon2 = "0.5"
+color-eyre = "0.6"
+compact_str = "0.9"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+miette = { version = "7", features = ["fancy"] }
+opentelemetry_sdk = "0.28"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tracing-opentelemetry = "0.29"
+turmoil = "0.6"
+url = "2"
+
+[lints]
+workspace = true

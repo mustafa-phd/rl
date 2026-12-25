@@ -3530,7 +3530,7 @@ class TestExternalCrateCompilation(unittest.TestCase):
         skipped_samples = [
             ('// [خارجي: يتطلب async-graphql = "7"]\nuse async_graphql::Object;\nstruct Q;\n', "rust"),
             ('// [خارجي: يتطلب sqlx]\nuse sqlx::PgPool;\nasync fn q(_p: &PgPool) {}\n', "rust"),
-            ('// [خارجي: يتطلب reqwest]\nasync fn f() -> reqwest::Result<()> { Ok(()) }\n', "rust"),
+            ('// [خارجي: يتطلب aya-ebpf]\nuse aya_ebpf::programs::XdpContext;\nfn f(_c: XdpContext) {}\n', "rust"),
             ('// [أداة: kani]\n#[kani::proof]\nfn p() {}\n', "rust"),
             ('// [ليلي: nightly]\n#![feature(never_type)]\nfn f() {}\n', "rust"),
             ('// [خارجي: يتطلب axum]\nuse axum::Router;\nfn f() -> Router { Router::new() }\n', "rust,ignore"),
@@ -3794,6 +3794,118 @@ class TestExternalCrateCompilation(unittest.TestCase):
                 any("01-demo.md:30" in e for e in errors),
                 errors,
             )
+
+    def test_rl_snippet_externs_resolves_all_level10_host_crates_locked(self) -> None:
+        from verifier.cargo_checks import (
+            LEVEL10_HOST_EXTERNAL_CRATES,
+            resolve_examples_workspace_externs,
+        )
+
+        extern_map, _dep_dirs = resolve_examples_workspace_externs(self.REPO_ROOT)
+        missing = sorted(LEVEL10_HOST_EXTERNAL_CRATES - set(extern_map.keys()))
+        self.assertEqual(missing, [], f"missing Level 10 host crates in locked extern_map: {missing}")
+
+    def test_header_comment_mentioning_cortex_m_does_not_skip_critical_section(self) -> None:
+        code = (
+            "// [خارجي: يتطلب حزمة critical-section مع تفعيل تنفيذ العتاد مثل cortex-m]\n"
+            "use core::cell::RefCell;\n"
+            "use critical_section::Mutex;\n"
+            "static FLAGS: Mutex<RefCell<u32>> = Mutex::new(RefCell::new(0));\n"
+            "pub fn set_flag(bit: u32) {\n"
+            "    critical_section::with(|cs| { *FLAGS.borrow(cs).borrow_mut() |= bit; });\n"
+            "}\n"
+        )
+        block = self._make_block(
+            code,
+            rel_path="level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md",
+        )
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                block, available_externs={"critical_section"}
+            ),
+            "lib",
+        )
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [block], self.REPO_ROOT, pathlib.Path(tmp), stats, errors
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 1)
+
+    def test_tower_http_cors_and_harness_crates_compile_verbatim(self) -> None:
+        cors_block = self._make_block(
+            '// [خارجي: يتطلب axum و tower_http = { version = "0.6", features = ["cors"] }]\n'
+            "use axum::{http::{HeaderValue, Method}, Router};\n"
+            "use tower_http::cors::CorsLayer;\n"
+            "pub fn with_cors(app: Router) -> Router {\n"
+            "    let origin = HeaderValue::from_static(\"https://app.example\");\n"
+            "    app.layer(CorsLayer::new().allow_origin(origin).allow_methods([Method::GET]))\n"
+            "}\n",
+            rel_path="level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
+        )
+        eh_mock_test_block = self._make_block(
+            '// [خارجي: يتطلب embedded-hal-mock = "0.11" في dev-dependencies]\n'
+            "use embedded_hal::spi::SpiDevice;\n"
+            "use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as SpiTx};\n"
+            "#[test]\n"
+            "fn mock_spi_transfer() {\n"
+            "    let exp = [SpiTx::transaction_start(), SpiTx::transfer(vec![1], vec![2]), SpiTx::transaction_end()];\n"
+            "    let mut spi = SpiMock::new(&exp);\n"
+            "    let mut rx = [0u8; 1];\n"
+            "    spi.transfer(&mut rx, &[1]).unwrap();\n"
+            "    assert_eq!(rx[0], 2);\n"
+            "    spi.done();\n"
+            "}\n",
+            rel_path="level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md",
+        )
+        compact_str_block = self._make_block(
+            "// [خارجي: يتطلب حزمة compact_str]\n"
+            "use compact_str::CompactString;\n"
+            "pub fn make_tag() -> CompactString { CompactString::new(\"user:42\") }\n",
+            rel_path="level-08-performance-profiling-simd/03-zero-allocation-and-hot-paths.md",
+        )
+        self.assertEqual(verify_course.classify_external_rust_block(cors_block), "lib")
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                eh_mock_test_block, available_externs={"embedded_hal", "embedded_hal_mock"}
+            ),
+            "test",
+        )
+        self.assertEqual(verify_course.classify_external_rust_block(compact_str_block), "lib")
+
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [cors_block, eh_mock_test_block, compact_str_block],
+                self.REPO_ROOT,
+                pathlib.Path(tmp),
+                stats,
+                errors,
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 3)
+
+    def test_examples_readme_inventory_ignores_internal_verifier_harness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["demo-crate", "rl-snippet-externs"]\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "# Examples (1 crate)\n\n"
+                "| الحزمة | المستوى | الوصف |\n"
+                "| --- | --- | --- |\n"
+                "| `demo-crate` | 1 | Demo |\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_examples_readme_inventory(root, errors)
+            self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

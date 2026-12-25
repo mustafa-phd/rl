@@ -23,6 +23,7 @@ members = [
     "graphql-guard-primitives",
     "redact-primitives",
     "rl-alloc-counter",
+    "rl-snippet-externs",
     "rl-test-utils",
     "secret-primitives",
     "stack-buf-primitives",
