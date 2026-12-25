@@ -1,7 +1,7 @@
 //! آلة حالات عقدة Raft: التصويت المسبق، الانتخاب، نسخ السجل، ضغط السجل/اللقطات، وتسييج القراءة.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock};
 
 use crate::dst_primitives::NodeSet;
 
@@ -11,6 +11,8 @@ use super::sim_kernel::{Clock, Network, NodeId, Rng, SimConfigError};
 pub(super) const ELECTION_TIMEOUT_MIN: u64 = 20;
 pub(super) const ELECTION_TIMEOUT_MAX: u64 = 40;
 pub(super) const HEARTBEAT_INTERVAL: u64 = 4;
+
+static EMPTY_LOG_ENTRIES: LazyLock<Arc<[LogEntry]>> = LazyLock::new(|| Arc::from([]));
 
 /// محتوى مدخل سجل Raft: إما مدخل داخلي فارغ (`NoOp`) يُضاف عند انتخاب القائد لتثبيت الدورة،
 /// أو أمر عميل يُطبَّق على آلة الحالات.
@@ -604,8 +606,10 @@ impl RaftNode {
         let RoleState::Leader(ref leader) = self.role_state else {
             return;
         };
-        let mut empty_entries: Option<Arc<[LogEntry]>> = None;
-        let mut suffix_cache: Option<BTreeMap<usize, Arc<[LogEntry]>>> = None;
+        // جدول بحث خطّي على المكدّس (بحد أقصى عدد عقد العنقود) لإزالة تخصيص BTreeMap على الكومة.
+        let mut suffix_cache: [Option<(usize, Arc<[LogEntry]>)>; NodeSet::MAX_NODES] =
+            [const { None }; NodeSet::MAX_NODES];
+        let mut suffix_cache_len = 0usize;
         for &peer in &self.peers {
             let next_idx = leader.next_index[peer.get()];
             if next_idx <= self.snapshot_index {
@@ -625,13 +629,23 @@ impl RaftNode {
             let prev_log_index = next_idx.saturating_sub(1);
             let prev_log_term = self.term_at(prev_log_index).unwrap_or(0);
             let entries = if next_idx <= self.last_log_index() {
-                let cache = suffix_cache.get_or_insert_with(BTreeMap::new);
-                Arc::clone(cache.entry(next_idx).or_insert_with(|| {
+                if let Some((_, cached)) = suffix_cache[..suffix_cache_len]
+                    .iter()
+                    .flatten()
+                    .find(|(idx, _)| *idx == next_idx)
+                {
+                    Arc::clone(cached)
+                } else {
                     let start = next_idx - self.snapshot_index - 1;
-                    self.log.range(start..).cloned().collect()
-                }))
+                    let suffix: Arc<[LogEntry]> = self.log.range(start..).cloned().collect();
+                    if suffix_cache_len < suffix_cache.len() {
+                        suffix_cache[suffix_cache_len] = Some((next_idx, Arc::clone(&suffix)));
+                        suffix_cache_len += 1;
+                    }
+                    suffix
+                }
             } else {
-                Arc::clone(empty_entries.get_or_insert_with(|| Arc::from([])))
+                Arc::clone(&EMPTY_LOG_ENTRIES)
             };
             net.send(
                 self.id,

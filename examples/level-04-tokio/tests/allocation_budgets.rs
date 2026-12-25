@@ -3,11 +3,16 @@
 
 use bytes::BytesMut;
 use level_04_tokio::async_internals::read_frame_cancel_safe;
+use level_04_tokio::bft_dst::{BftCluster, BlockId, Proposal, ReplicaId, View};
 use level_04_tokio::blocking_isolation::{BlockingError, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
     DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobId, LeaseToken,
 };
+use level_04_tokio::raft_dst::{
+    Clock, FaultConfig, Network, NodeId, RaftNode, Role, Rpc, SimClock, SimCluster, SimRng,
+};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Barrier};
@@ -141,6 +146,7 @@ fn overload_closed_rejection_and_ready_frame_perform_zero_heap_allocations() {
     });
 
     assert_durable_job_store_disk_and_memory_noops_zero_allocs();
+    assert_raft_and_bft_invariant_checks_zero_allocs();
 }
 
 /// يثبت عبر `rl-alloc-counter` أن استطلاعات `claim_next` الخاملة، وإدراجات `enqueue` المكرّرة،
@@ -417,4 +423,183 @@ fn assert_durable_job_store_disk_and_memory_noops_zero_allocs() {
     });
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+/// يثبت عبر `rl-alloc-counter` أن فحوص ثوابت الأمان في [`SimCluster::verify_invariants`]
+/// و[`BftCluster::check_safety`] وكذلك بث النبضات الدافئ في `RaftNode::broadcast_append_entries`
+/// تُنجَز بصفر تخصيصات كومة (`AllocDelta::ZERO`)، وأن نسخ اللاحقة عبر أقران متعددين لا يخصّص
+/// أي `BTreeMap` على الكومة.
+fn assert_raft_and_bft_invariant_checks_zero_allocs() {
+    // 1) تسخين عنقود Raft من 5 عقد (انتخاب + التزام أوامر + ضغط سجل + ReadIndex)
+    //    ثم قياس `SimCluster::verify_invariants` بصفر تخصيصات كومة.
+    let faults = FaultConfig {
+        drop_percent: 0,
+        min_delay: 1,
+        max_delay: 2,
+    };
+    let mut cluster = SimCluster::try_new(42, 5, faults).expect("valid 5-node Raft cluster");
+    cluster.run_ticks(120);
+    let leader = cluster.current_leader().expect("elected Raft leader");
+    for cmd in ["op-1", "op-2", "op-3"] {
+        assert!(cluster.submit_command(cmd).is_some());
+    }
+    cluster.run_ticks(40);
+    assert!(cluster.compact_node_log(leader, 2));
+    let fence_round = cluster
+        .begin_read_fence(leader)
+        .expect("leader read fence round");
+    cluster.run_ticks(20);
+    assert!(cluster.is_read_fence_confirmed(leader, fence_round));
+
+    let (raft_res, raft_delta) = measure_allocs(|| cluster.verify_invariants());
+    assert_eq!(raft_res, Ok(()));
+    assert_eq!(
+        raft_delta,
+        AllocDelta::ZERO,
+        "SimCluster::verify_invariants must perform zero heap allocations on valid clusters"
+    );
+
+    // 2) تسخين عنقود BFT عبر عدة جولات صادقة وجولة ازدواجية ثم قياس `BftCluster::check_safety`.
+    let byzantine = BTreeSet::from([ReplicaId::new(3)]);
+    let mut bft_cluster =
+        BftCluster::try_with_standard_quorum(4, byzantine).expect("valid 4-node BFT cluster");
+    let mut all_commit_qcs = Vec::new();
+    let mut prev_prepare_qc = None;
+    for view_num in 1..=3u64 {
+        let proposal = Proposal {
+            view: View::new(view_num),
+            block_id: BlockId::new(100),
+            payload: Arc::from(format!("tx-{view_num}")),
+            justify_qc: prev_prepare_qc,
+        };
+        let outcome = bft_cluster
+            .run_honest_view(&proposal)
+            .expect("honest view must succeed");
+        assert!(outcome.safety_preserved);
+        prev_prepare_qc = outcome.prepare_qcs.first().copied();
+        all_commit_qcs.extend(outcome.commit_qcs);
+    }
+    assert_eq!(all_commit_qcs.len(), 3);
+
+    // تشغيل جولة ازدواجية أيضًا للتأكد من سلامة `run_equivocating_view` وإعادة استخدام EMPTY_PAYLOAD.
+    let equiv = bft_cluster
+        .run_equivocating_view(
+            View::new(4),
+            BlockId::new(401),
+            BlockId::new(402),
+            &[ReplicaId::new(0)],
+            &[ReplicaId::new(1), ReplicaId::new(2)],
+        )
+        .expect("equivocating view must succeed");
+    assert!(equiv.safety_preserved);
+
+    let (bft_safe, bft_delta) = measure_allocs(|| bft_cluster.check_safety(&all_commit_qcs));
+    assert!(bft_safe);
+    assert_eq!(
+        bft_delta,
+        AllocDelta::ZERO,
+        "BftCluster::check_safety must perform zero heap allocations on valid clusters"
+    );
+
+    // 3) قياس المسار الدافئ في `RaftNode::broadcast_append_entries`:
+    //    - بث النبضات للأقران المواكبين: AllocDelta::ZERO.
+    //    - بث لاحقة مشتركة إلى 4 أقران بنفس next_index: تخصيص واحد فقط لشريحة `Arc<[LogEntry]>`
+    //      بلا أي تخصيص `BTreeMap` على الكومة.
+    struct PreallocatedNet {
+        sent: Vec<(NodeId, Rpc)>,
+    }
+    impl Network for PreallocatedNet {
+        fn send(&mut self, _from: NodeId, to: NodeId, rpc: Rpc) {
+            self.sent.push((to, rpc));
+        }
+    }
+
+    let mut clock = SimClock::new();
+    let mut rng = SimRng::new(99);
+    let mut net = PreallocatedNet {
+        sent: Vec::with_capacity(16),
+    };
+    let mut trace = Vec::with_capacity(16);
+    let mut node = RaftNode::try_new(NodeId::new(0), 5, &clock, &mut rng).expect("valid RaftNode");
+    node.start_election(&clock, &mut rng, &mut net, &mut trace);
+    let term = node.current_term();
+    for peer in 1..=2 {
+        node.handle_rpc(
+            NodeId::new(peer),
+            Rpc::RequestVoteReply {
+                term,
+                vote_granted: true,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+    }
+    assert_eq!(node.role(), Role::Leader);
+    // مزامنة جميع الأقران الأربعة مع مدخل NoOp الابتدائي
+    let last_idx = node.last_log_index();
+    for peer in 1..=4 {
+        node.handle_rpc(
+            NodeId::new(peer),
+            Rpc::AppendEntriesReply {
+                term,
+                success: true,
+                match_index: last_idx,
+                read_round: 0,
+            },
+            &clock,
+            &mut rng,
+            &mut net,
+            &mut trace,
+        );
+    }
+    // تسخين نبضة أولى لتهيئة `EMPTY_LOG_ENTRIES` وسعة `VecDeque` مرة واحدة
+    let first_hb = node.heartbeat_deadline().expect("leader heartbeat");
+    clock.advance(first_hb - clock.now());
+    net.sent.clear();
+    node.on_tick(&clock, &mut rng, &mut net, &mut trace);
+    assert_eq!(net.sent.len(), 4);
+
+    // قياس نبضة دافئة: يجب أن تُنجز بصفر تخصيصات كومة
+    let next_hb = node.heartbeat_deadline().expect("next leader heartbeat");
+    clock.advance(next_hb - clock.now());
+    net.sent.clear();
+    let ((), hb_delta) = measure_allocs(|| {
+        node.on_tick(&clock, &mut rng, &mut net, &mut trace);
+    });
+    assert_eq!(net.sent.len(), 4);
+    assert_eq!(
+        hb_delta,
+        AllocDelta::ZERO,
+        "warm RaftNode heartbeat broadcast_append_entries must perform zero heap allocations"
+    );
+
+    // قياس نسخ مدخل جديد إلى 4 أقران بنفس next_index: تخصيص واحد فقط لـ Arc<[LogEntry]> وصفر لـ BTreeMap
+    let shared_cmd: Arc<str> = Arc::from("warm-cmd");
+    net.sent.clear();
+    let (appended_idx, repl_delta) =
+        measure_allocs(|| node.append_client_command(Arc::clone(&shared_cmd), &clock, &mut net));
+    assert_eq!(appended_idx, Some(last_idx + 1));
+    assert_eq!(net.sent.len(), 4);
+    assert_eq!(
+        repl_delta,
+        AllocDelta::new(1, 0),
+        "replicating a shared suffix to 4 peers must allocate only the single shared Arc<[LogEntry]> (zero map allocations)"
+    );
+    let mut first_arc: Option<Arc<[level_04_tokio::raft_dst::LogEntry]>> = None;
+    for (_, rpc) in &net.sent {
+        let Rpc::AppendEntries { entries, .. } = rpc else {
+            panic!("expected AppendEntries RPC");
+        };
+        assert_eq!(entries.len(), 1);
+        if let Some(ref first) = first_arc {
+            assert!(
+                Arc::ptr_eq(first, entries),
+                "stack suffix cache must share the exact same Arc<[LogEntry]> across peers"
+            );
+        } else {
+            first_arc = Some(Arc::clone(entries));
+        }
+    }
 }

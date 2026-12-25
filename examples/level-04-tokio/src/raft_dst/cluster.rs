@@ -310,16 +310,18 @@ impl SimCluster {
                 second_leader,
             });
         }
-        let mut active_leaders: BTreeMap<u64, NodeId> = BTreeMap::new();
-        for node in &self.nodes {
-            if node.role() == Role::Leader
-                && let Some(prev) = active_leaders.insert(node.current_term(), node.id())
-            {
-                return Err(InvariantViolation::ElectionSafety {
-                    term: node.current_term(),
-                    first_leader: prev,
-                    second_leader: node.id(),
-                });
+        for (i, a) in self.nodes.iter().enumerate() {
+            if a.role() != Role::Leader {
+                continue;
+            }
+            for b in &self.nodes[(i + 1)..] {
+                if b.role() == Role::Leader && a.current_term() == b.current_term() {
+                    return Err(InvariantViolation::ElectionSafety {
+                        term: a.current_term(),
+                        first_leader: a.id(),
+                        second_leader: b.id(),
+                    });
+                }
             }
         }
 
@@ -360,7 +362,7 @@ impl SimCluster {
         }
 
         // 3) State Machine Safety & Log-to-Applied Consistency (Compacted + Uncompacted)
-        let mut committed: BTreeMap<usize, &LogEntry> = BTreeMap::new();
+        let mut longest_applied: &[LogEntry] = &[];
         for node in &self.nodes {
             if node.snapshot_index() > node.last_applied() {
                 return Err(InvariantViolation::StateMachineSafety {
@@ -428,18 +430,22 @@ impl SimCluster {
                     reason: "applied entries diverged from uncompacted log suffix".to_string(),
                 });
             }
-            for (i, entry) in node.applied().iter().enumerate() {
+            let applied = node.applied();
+            let shared_len = longest_applied.len().min(applied.len());
+            if longest_applied[..shared_len] != applied[..shared_len]
+                && let Some(i) = longest_applied[..shared_len]
+                    .iter()
+                    .zip(&applied[..shared_len])
+                    .position(|(expected, entry)| expected != entry)
+            {
                 let raft_idx = i + 1;
-                if let Some(expected) = committed.get(&raft_idx) {
-                    if *expected != entry {
-                        return Err(InvariantViolation::StateMachineSafety {
-                            node: node.id(),
-                            reason: format!("divergent applied entry at index {raft_idx}"),
-                        });
-                    }
-                } else {
-                    committed.insert(raft_idx, entry);
-                }
+                return Err(InvariantViolation::StateMachineSafety {
+                    node: node.id(),
+                    reason: format!("divergent applied entry at index {raft_idx}"),
+                });
+            }
+            if applied.len() > longest_applied.len() {
+                longest_applied = applied;
             }
 
             // 4) ReadIndex Linearizability (القائد فقط؛ غير القادة لا يملكون حقول ReadIndex أصلًا في RoleState)
@@ -482,7 +488,8 @@ impl SimCluster {
         // 5) Leader Completeness: كل مدخل مُلتزَم به في دورة يجب أن يكون حاضرًا في سجل كل قائد
         // يُنتخَب في دورة أعلى (أو في الدورة نفسها)، مع مراعاة المداخل المضغوطة داخل اللقطة.
         for leader in self.nodes.iter().filter(|n| n.role() == Role::Leader) {
-            for (&raft_idx, &entry) in &committed {
+            for (i, entry) in longest_applied.iter().enumerate() {
+                let raft_idx = i + 1;
                 let commit_term = self
                     .committed_in_term
                     .get(&raft_idx)
