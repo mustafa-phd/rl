@@ -128,7 +128,7 @@ thread::scope(|s| {
 
 ---
 
-## 4. واجهات `Strict Provenance` المستقرة (Rust 1.84+) ووسم المؤشّرات
+## 3. واجهات `Strict Provenance` المستقرة (Rust 1.84+) ووسم المؤشّرات
 
 لتعديل عنوان مؤشّر دون إتلاف أصل صلاحيته (`Provenance`)، استقرّت في Rust 1.84+ واجهات **`Strict Provenance`**:
 
@@ -170,7 +170,7 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 
 ---
 
-## 5. لماذا يشترط `TaggedRef<'a, T>` قيد `T: Sync` لكلٍّ من `Send` و`Sync`؟
+## 4. لماذا يشترط `TaggedRef<'a, T>` قيد `T: Sync` لكلٍّ من `Send` و`Sync`؟
 
 المؤشّر الخام **`TaggedPtr<T>`** يبقى **`!Send + !Sync`** عمدًا. أما **`TaggedRef<'a, T>`** مع **`PhantomData<&'a T>`** (كما في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)) فيحاكي المرجع المشترك **`&'a T`**، ولأن نسخه ونقله لخيط ثانٍ يمنح خيطين وصولًا مشتركًا لنفس `T`، يجب اشتراط **`T: Sync`** لكلٍّ من `Send` و`Sync` (وإلا وقع سباق بيانات مع `Cell<u64>`!):
 
@@ -230,7 +230,7 @@ println!("send={t1:?}, sync={t2:?}");
 
 ---
 
-## 6. تتبّع مكدّس الاستعارة (`Borrow Stack`) ومخرج Miri
+## 5. تتبّع مكدّس الاستعارة (`Borrow Stack`) ومخرج Miri
 
 في **Stacked Borrows** يحتفظ المحرّك لكل بايت بمكدّس صلاحيات يحمل وسمًا (`Tag`) وإحدى أربع حالات:
 
