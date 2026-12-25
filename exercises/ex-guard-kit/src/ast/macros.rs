@@ -121,7 +121,7 @@ where
     flow
 }
 
-fn walk_macro_tokens_owned<F>(
+pub(super) fn walk_macro_tokens_owned<F>(
     tokens: TokenStream,
     options: MacroWalkOptions,
     depth: usize,

@@ -1,116 +1,84 @@
 //! وحدة فرعية مستخرجة من `mod.rs` للحفاظ على حدّ 600 سطر.
 
 use super::*;
+use crate::ast::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 
-pub(super) fn visit_type_aliases_in_items(items: &[Item], f: &mut impl FnMut(&syn::ItemType)) {
-    for item in items {
-        match item {
-            Item::Type(ta) => f(ta),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    visit_type_aliases_in_items(inner, f);
-                }
-            }
-            Item::Fn(func) => {
-                for stmt in &func.block.stmts {
-                    if let Stmt::Item(it) = stmt {
-                        visit_type_aliases_in_items(std::slice::from_ref(it), f);
-                    }
-                }
-            }
-            _ => {}
+pub(super) fn visit_type_aliases(
+    parsed: &ParsedSource,
+    f: &mut impl FnMut(&syn::ItemType, &ItemWalkContext<'_>),
+) {
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+        if let Item::Type(ta) = item {
+            f(ta, ctx);
         }
-    }
+    });
 }
 
 // ---------------------------------------------------------------------------
-// Shared AST helpers (zero Visit impls)
+// Shared AST helpers (backed by unified item-expansion & scoped-alias walker)
 // ---------------------------------------------------------------------------
 
-pub(super) fn visit_structs_in_items(items: &[Item], f: &mut impl FnMut(&ItemStruct)) {
-    for item in items {
-        match item {
-            Item::Struct(st) => f(st),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    visit_structs_in_items(inner, f);
-                }
-            }
-            Item::Fn(func) => visit_structs_in_block(&func.block, f),
-            _ => {}
+pub(super) fn visit_structs(
+    parsed: &ParsedSource,
+    f: &mut impl FnMut(&ItemStruct, &ItemWalkContext<'_>),
+) {
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+        if let Item::Struct(st) = item {
+            f(st, ctx);
         }
-    }
+    });
 }
 
-pub(super) fn visit_structs_in_block(block: &Block, f: &mut impl FnMut(&ItemStruct)) {
-    for stmt in &block.stmts {
-        if let Stmt::Item(item) = stmt {
-            visit_structs_in_items(std::slice::from_ref(item), f);
+pub(super) fn visit_impls(
+    parsed: &ParsedSource,
+    f: &mut impl FnMut(&ItemImpl, &ItemWalkContext<'_>),
+) {
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+        if let Item::Impl(imp) = item {
+            f(imp, ctx);
         }
-    }
+    });
 }
 
-pub(super) fn visit_impls_in_items(items: &[Item], f: &mut impl FnMut(&ItemImpl)) {
-    for item in items {
-        match item {
-            Item::Impl(imp) => f(imp),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    visit_impls_in_items(inner, f);
-                }
-            }
-            Item::Fn(func) => {
-                for stmt in &func.block.stmts {
-                    if let Stmt::Item(it) = stmt {
-                        visit_impls_in_items(std::slice::from_ref(it), f);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-pub(super) fn visit_all_fn_sigs(items: &[Item], f: &mut impl FnMut(&syn::Signature)) {
-    for item in items {
-        match item {
-            Item::Fn(ItemFn { sig, block, .. }) => {
-                f(sig);
-                for stmt in &block.stmts {
-                    if let Stmt::Item(it) = stmt {
-                        visit_all_fn_sigs(std::slice::from_ref(it), f);
-                    }
-                }
-            }
+pub(super) fn visit_all_fn_sigs(
+    parsed: &ParsedSource,
+    f: &mut impl FnMut(&syn::Signature, &ItemWalkContext<'_>),
+) {
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default(),
+        &mut |item, ctx| match item {
+            Item::Fn(ItemFn { sig, .. }) => f(sig, ctx),
             Item::Impl(imp) => {
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
-                        f(&m.sig);
+                        f(&m.sig, ctx);
                     }
                 }
             }
             Item::Trait(tr) => {
                 for ti in &tr.items {
                     if let syn::TraitItem::Fn(m) = ti {
-                        f(&m.sig);
+                        f(&m.sig, ctx);
                     }
                 }
             }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    visit_all_fn_sigs(inner, f);
-                }
-            }
             _ => {}
-        }
-    }
+        },
+    );
 }
 
-pub(super) fn impl_is_from_request_parts(imp: &ItemImpl) -> bool {
+pub(super) fn impl_is_from_request_parts(
+    imp: &ItemImpl,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     imp.trait_.as_ref().is_some_and(|(_, path, _)| {
-        path.segments
-            .last()
-            .is_some_and(|s| s.ident == "FromRequestParts")
+        path.segments.last().is_some_and(|s| {
+            let name = s.ident.to_string();
+            name == "FromRequestParts"
+                || (path.segments.len() == 1
+                    && crate::ast::alias_resolves_to(&name, "FromRequestParts", aliases))
+        })
     })
 }
 
@@ -251,38 +219,46 @@ pub(super) fn fn_params_have_role(
 
 pub(super) fn fn_params_have_verifier(
     inputs: &syn::punctuated::Punctuated<FnArg, syn::token::Comma>,
+    aliases: &HashMap<String, Vec<String>>,
 ) -> bool {
     inputs.iter().any(|arg| {
-        matches!(arg, FnArg::Typed(pt) if type_mentions_any_ident(&pt.ty, VERIFIER_PARAM_TYPES))
+        matches!(arg, FnArg::Typed(pt) if type_mentions_any_ident(&pt.ty, VERIFIER_PARAM_TYPES, aliases))
     })
 }
 
-pub(super) fn type_mentions_any_ident(ty: &Type, targets: &[&str]) -> bool {
+pub(super) fn type_mentions_any_ident(
+    ty: &Type,
+    targets: &[&str],
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let matches_target = |ident: &str, single_seg: bool| {
+        targets.contains(&ident)
+            || (single_seg
+                && targets
+                    .iter()
+                    .any(|&t| crate::ast::alias_resolves_to(ident, t, aliases)))
+    };
     match ty {
-        Type::Group(g) => type_mentions_any_ident(&g.elem, targets),
-        Type::Paren(p) => type_mentions_any_ident(&p.elem, targets),
-        Type::Reference(r) => type_mentions_any_ident(&r.elem, targets),
+        Type::Group(g) => type_mentions_any_ident(&g.elem, targets, aliases),
+        Type::Paren(p) => type_mentions_any_ident(&p.elem, targets, aliases),
+        Type::Reference(r) => type_mentions_any_ident(&r.elem, targets, aliases),
         Type::ImplTrait(it) => it.bounds.iter().any(|b| match b {
-            syn::TypeParamBound::Trait(tb) => tb
-                .path
-                .segments
-                .last()
-                .is_some_and(|s| targets.contains(&s.ident.to_string().as_str())),
+            syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
+                matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
+            }),
             _ => false,
         }),
         Type::TraitObject(to) => to.bounds.iter().any(|b| match b {
-            syn::TypeParamBound::Trait(tb) => tb
-                .path
-                .segments
-                .last()
-                .is_some_and(|s| targets.contains(&s.ident.to_string().as_str())),
+            syn::TypeParamBound::Trait(tb) => tb.path.segments.last().is_some_and(|s| {
+                matches_target(&s.ident.to_string(), tb.path.segments.len() == 1)
+            }),
             _ => false,
         }),
         Type::Path(tp) => tp.path.segments.iter().any(|seg| {
-            targets.contains(&seg.ident.to_string().as_str())
+            matches_target(&seg.ident.to_string(), tp.path.segments.len() == 1)
                 || match &seg.arguments {
                     PathArguments::AngleBracketed(ab) => ab.args.iter().any(|arg| {
-                        matches!(arg, GenericArgument::Type(inner) if type_mentions_any_ident(inner, targets))
+                        matches!(arg, GenericArgument::Type(inner) if type_mentions_any_ident(inner, targets, aliases))
                     }),
                     _ => false,
                 }

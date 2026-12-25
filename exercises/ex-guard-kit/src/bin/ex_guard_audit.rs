@@ -129,13 +129,20 @@ struct BatchItemOutput<'a> {
     symbol_index: Option<SymbolIndex>,
 }
 
-fn parse_lenient_for_ast(raw_src: &str) -> Result<(String, usize, ParsedSource), String> {
+fn parse_lenient_for_ast(
+    raw_src: &str,
+    source_path: Option<&str>,
+) -> Result<(String, usize, ParsedSource), String> {
+    let attach = |parsed: ParsedSource| match source_path {
+        Some(p) => parsed.with_source_path(p),
+        None => parsed,
+    };
     match ParsedSource::parse_preserving_tests(raw_src) {
-        Ok(p) => Ok((raw_src.to_owned(), 0, p)),
+        Ok(p) => Ok((raw_src.to_owned(), 0, attach(p))),
         Err(orig_err) => {
             let wrapped = format!("fn __ex_guard_audit_snippet() {{\n{raw_src}\n}}\n");
             match ParsedSource::parse_preserving_tests(&wrapped) {
-                Ok(p) => Ok((wrapped, 1, p)),
+                Ok(p) => Ok((wrapped, 1, attach(p))),
                 Err(_) => Err(orig_err),
             }
         }
@@ -221,9 +228,10 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             .and_then(JsonValue::as_bool)
             .unwrap_or(false);
 
+        let source_path = req.get("path").and_then(JsonValue::as_str);
         let raw_src = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
             src.to_owned()
-        } else if let Some(path_str) = req.get("path").and_then(JsonValue::as_str) {
+        } else if let Some(path_str) = source_path {
             match fs::read_to_string(path_str) {
                 Ok(s) => s,
                 Err(err) => {
@@ -281,7 +289,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             || crate_id.is_some_and(|cid| crates_needing_typestate.contains(cid));
 
         let parsed = if needs_ast {
-            Some(parse_lenient_for_ast(&raw_src))
+            Some(parse_lenient_for_ast(&raw_src, source_path))
         } else {
             None
         };

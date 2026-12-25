@@ -69,77 +69,45 @@ pub(super) fn compact_type_display(ty: &Type) -> String {
         .replace(" :: ", "::")
 }
 
-pub(super) fn collect_zst_structs(items: &[&Item]) -> HashSet<String> {
+pub(super) fn collect_zst_structs(parsed: &ParsedSource) -> HashSet<String> {
     let mut out = HashSet::new();
-    for &item in items {
-        match item {
-            Item::Struct(st) => {
-                let is_zst = match &st.fields {
-                    Fields::Unit => true,
-                    Fields::Named(n) => n.named.is_empty(),
-                    Fields::Unnamed(u) => {
-                        u.unnamed.is_empty()
-                            || (u.unnamed.len() == 1
-                                && matches!(
-                                    &u.unnamed[0].ty,
-                                    Type::Tuple(t) if t.elems.is_empty()
-                                ))
-                    }
-                };
-                if is_zst {
-                    out.insert(st.ident.to_string());
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
+        if let Item::Struct(st) = item {
+            let is_zst = match &st.fields {
+                Fields::Unit => true,
+                Fields::Named(n) => n.named.is_empty(),
+                Fields::Unnamed(u) => {
+                    u.unnamed.is_empty()
+                        || (u.unnamed.len() == 1
+                            && matches!(
+                                &u.unnamed[0].ty,
+                                Type::Tuple(t) if t.elems.is_empty()
+                            ))
                 }
+            };
+            if is_zst {
+                out.insert(st.ident.to_string());
             }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    let inner_refs: Vec<&Item> = inner.iter().collect();
-                    out.extend(collect_zst_structs(&inner_refs));
-                }
-            }
-            Item::Fn(func) => {
-                let inner_refs = fn_block_items(func);
-                if !inner_refs.is_empty() {
-                    out.extend(collect_zst_structs(&inner_refs));
-                }
-            }
-            _ => {}
         }
-    }
+    });
     out
 }
 
 pub(super) fn items_have_concrete_state_impl(
-    items: &[&Item],
+    parsed: &ParsedSource,
     struct_name: &str,
     all_param_names: &HashSet<&str>,
 ) -> bool {
-    for &item in items {
-        match item {
-            Item::Impl(imp) => {
-                if impl_has_concrete_arg_for(imp, struct_name, all_param_names) {
-                    return true;
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    let inner_refs: Vec<&Item> = inner.iter().collect();
-                    if items_have_concrete_state_impl(&inner_refs, struct_name, all_param_names) {
-                        return true;
-                    }
-                }
-            }
-            Item::Fn(func) => {
-                let inner_refs = fn_block_items(func);
-                if !inner_refs.is_empty()
-                    && items_have_concrete_state_impl(&inner_refs, struct_name, all_param_names)
-                {
-                    return true;
-                }
-            }
-            _ => {}
+    let mut found = false;
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
+        if !found
+            && let Item::Impl(imp) = item
+            && impl_has_concrete_arg_for(imp, struct_name, all_param_names)
+        {
+            found = true;
         }
-    }
-    false
+    });
+    found
 }
 
 pub(super) fn impl_has_concrete_arg_for(
@@ -183,7 +151,7 @@ pub(super) fn impl_has_concrete_arg_for(
 }
 
 pub(super) fn items_instantiate_struct_with_zst(
-    items: &[&Item],
+    parsed: &ParsedSource,
     struct_name: &str,
     zst_structs: &HashSet<String>,
 ) -> bool {
@@ -191,93 +159,86 @@ pub(super) fn items_instantiate_struct_with_zst(
         return false;
     }
     let mut found = false;
-    for &item in items {
-        match item {
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    let inner_refs: Vec<&Item> = inner.iter().collect();
-                    if items_instantiate_struct_with_zst(&inner_refs, struct_name, zst_structs) {
-                        return true;
-                    }
-                }
-            }
-            Item::Fn(func) => {
-                let inner_refs = fn_block_items(func);
-                if !inner_refs.is_empty()
-                    && items_instantiate_struct_with_zst(&inner_refs, struct_name, zst_structs)
-                {
-                    return true;
-                }
-                let ts = func.to_token_stream().to_string();
-                if ts.contains(struct_name) {
-                    for z in zst_structs {
-                        if ts.contains(z.as_str()) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            _ => {
-                let ts = item.to_token_stream().to_string();
-                if ts.contains(struct_name) {
-                    for z in zst_structs {
-                        if ts.contains(z.as_str()) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
+        if found || matches!(item, Item::Mod(_)) {
+            return;
         }
-        if found {
-            return true;
+        let ts = item.to_token_stream().to_string();
+        if ts.contains(struct_name) && zst_structs.iter().any(|z| ts.contains(z.as_str())) {
+            found = true;
         }
+    });
+    found
+}
+
+#[derive(Default)]
+pub(super) struct ScopeSealedData {
+    sealed_pairs: HashMap<&'static str, HashSet<String>>,
+    outer_traits: Vec<(String, ItemTrait)>,
+    uses: Vec<UseTree>,
+}
+
+#[derive(Default)]
+pub(super) struct ScopeSealedIndex {
+    scopes: HashMap<usize, ScopeSealedData>,
+}
+
+impl ScopeSealedIndex {
+    pub(super) fn from_parsed(parsed: &ParsedSource) -> Self {
+        let mut index = Self::default();
+        walk_expanded_items(
+            parsed,
+            ItemWalkOptions::default(),
+            &mut |item, ctx| match item {
+                Item::Trait(tr) => {
+                    if let Some(mkey) = ctx.sealed_mod_kind
+                        && let Some(owner_scope) = ctx.parent_scope_id
+                    {
+                        index
+                            .scopes
+                            .entry(owner_scope)
+                            .or_default()
+                            .sealed_pairs
+                            .entry(mkey)
+                            .or_default()
+                            .insert(tr.ident.to_string());
+                    } else if !ctx.in_sealed_mod {
+                        index
+                            .scopes
+                            .entry(ctx.scope_id)
+                            .or_default()
+                            .outer_traits
+                            .push((tr.ident.to_string(), tr.clone()));
+                    }
+                }
+                Item::Use(u) => {
+                    index
+                        .scopes
+                        .entry(ctx.scope_id)
+                        .or_default()
+                        .uses
+                        .push(u.tree.clone());
+                }
+                _ => {}
+            },
+        );
+        index
     }
-    false
 }
 
 pub(super) fn has_sealed_trait_bound(
-    scope_items: &[&Item],
+    scope_id: usize,
+    sealed_index: &ScopeSealedIndex,
     type_params: &[(String, Vec<&TypeParamBound>)],
     phantom_params: &[&str],
     aliases: &HashMap<String, Vec<String>>,
     crate_ctx: Option<&CrateTypestateContext>,
 ) -> bool {
-    // Discover all (mod_name, trait_name) inside `mod sealed` / `mod private` in scope_items,
-    // querying crate-scoped sibling `mod sealed` / `mod private` traits by reference when provided.
-    let mut sealed_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
+    let empty_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
+    let scope_data = sealed_index.scopes.get(&scope_id);
+    let sealed_pairs = scope_data.map_or(&empty_pairs, |d| &d.sealed_pairs);
     let crate_pairs = crate_ctx.map(|c| &c.sealed_pairs);
-    let mut outer_traits: Vec<(String, &ItemTrait)> = Vec::new();
-    let mut imported_sealed: Vec<String> = Vec::new();
 
-    for &item in scope_items {
-        match item {
-            Item::Mod(m) => {
-                let mod_key = if m.ident == "sealed" {
-                    Some("sealed")
-                } else if m.ident == "private" {
-                    Some("private")
-                } else {
-                    None
-                };
-                if let Some(mkey) = mod_key
-                    && let Some((_, inner)) = &m.content
-                {
-                    let entry = sealed_pairs.entry(mkey).or_default();
-                    for sub in inner {
-                        if let Item::Trait(tr) = sub {
-                            entry.insert(tr.ident.to_string());
-                        }
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                outer_traits.push((tr.ident.to_string(), tr));
-            }
-            _ => {}
-        }
-    }
     let has_crate_sealed_pairs = crate_pairs.is_some_and(|cp| cp.values().any(|s| !s.is_empty()));
     let has_crate_sealed_traits = crate_ctx.is_some_and(|c| !c.sealed_traits.is_empty());
     if sealed_pairs.values().all(HashSet::is_empty)
@@ -287,13 +248,13 @@ pub(super) fn has_sealed_trait_bound(
         return false;
     }
 
-    // Direct `use sealed::Trait` or `use sealed::*` in scope_items.
-    for &item in scope_items {
-        if let Item::Use(u) = item {
+    let mut imported_sealed: Vec<String> = Vec::new();
+    if let Some(data) = scope_data {
+        for tree in &data.uses {
             collect_imported_sealed_traits(
-                &u.tree,
+                tree,
                 None,
-                &sealed_pairs,
+                sealed_pairs,
                 crate_pairs,
                 &mut imported_sealed,
             );
@@ -327,23 +288,23 @@ pub(super) fn has_sealed_trait_bound(
         false
     };
 
-    // Outer traits whose supertraits or where-clause reference a direct sealed trait.
-    for (tname, tr) in &outer_traits {
-        if trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases) {
-            sealed_traits.insert(tname.as_str());
-        }
-    }
-
-    // Fixed-point propagation across outer traits.
-    let mut changed = true;
-    while changed && !sealed_traits.is_empty() {
-        changed = false;
-        for (tname, tr) in &outer_traits {
-            if !sealed_traits.contains(tname.as_str())
-                && trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases)
-            {
+    if let Some(data) = scope_data {
+        for (tname, tr) in &data.outer_traits {
+            if trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases) {
                 sealed_traits.insert(tname.as_str());
-                changed = true;
+            }
+        }
+
+        let mut changed = true;
+        while changed && !sealed_traits.is_empty() {
+            changed = false;
+            for (tname, tr) in &data.outer_traits {
+                if !sealed_traits.contains(tname.as_str())
+                    && trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases)
+                {
+                    sealed_traits.insert(tname.as_str());
+                    changed = true;
+                }
             }
         }
     }

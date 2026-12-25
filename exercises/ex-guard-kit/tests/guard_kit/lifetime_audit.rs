@@ -137,7 +137,92 @@ unsafe fn private_helper<'a>(ptr: *const u8) -> &'a [u8] {
     );
 }
 
+fn test_rejects_and_accepts_trait_impl_and_default_methods() {
+    let bad_trait_and_impl = r#"
+pub trait RawDeref {
+    unsafe fn default_unbounded<'a>(ptr: *const u8) -> &'a [u8] {
+        let _ = ptr;
+        todo!()
+    }
+}
+
+pub struct RawBox(*const u8);
+
+impl RawDeref for RawBox {
+    unsafe fn default_unbounded<'a>(ptr: *const u8) -> &'a [u8] {
+        let _ = ptr;
+        todo!()
+    }
+}
+
+pub trait IntoRef<'a> {
+    unsafe fn as_ref(&self) -> &'a [u8];
+}
+
+impl<'a> IntoRef<'a> for RawBox {
+    unsafe fn as_ref(&self) -> &'a [u8] {
+        todo!()
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(bad_trait_and_impl).expect("valid Rust source");
+    let findings = audit_unbounded_unsafe_lifetimes(&parsed);
+    let names: Vec<&str> = findings.iter().map(|f| f.item_name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "RawDeref::default_unbounded",
+            "RawBox::default_unbounded",
+            "RawBox::as_ref",
+        ],
+        "expected trait default method and trait impl methods with unbounded lifetimes to be flagged, got {findings:?}"
+    );
+
+    let sound_trait_and_impl = r#"
+pub trait SafeDeref<'a> {
+    unsafe fn default_tethered(&'a self) -> &'a [u8] {
+        todo!()
+    }
+
+    unsafe fn default_narrowed<'b>(&'a self) -> &'b [u8]
+    where
+        'a: 'b,
+    {
+        todo!()
+    }
+
+    // Declaration without default body (no body, no forged impl yet)
+    unsafe fn decl_only<'b>(&self, ptr: *const u8) -> &'b [u8]
+    where
+        'a: 'b;
+}
+
+pub struct Borrowed<'a>(&'a [u8]);
+
+impl<'a> SafeDeref<'a> for Borrowed<'a> {
+    unsafe fn default_tethered(&'a self) -> &'a [u8] {
+        self.0
+    }
+
+    unsafe fn decl_only<'b>(&self, ptr: *const u8) -> &'b [u8]
+    where
+        'a: 'b,
+    {
+        let _ = ptr;
+        self.0
+    }
+}
+"#;
+    let parsed_ok = ParsedSource::parse(sound_trait_and_impl).expect("valid Rust source");
+    let ok_findings = audit_unbounded_unsafe_lifetimes(&parsed_ok);
+    assert!(
+        ok_findings.is_empty(),
+        "input-tethered trait default methods and trait impls must be accepted, got {ok_findings:?}"
+    );
+}
+
 pub fn run() {
     test_rejects_unbounded_unsafe_fn_signatures();
     test_accepts_hrtb_and_input_tethered_signatures();
+    test_rejects_and_accepts_trait_impl_and_default_methods();
 }

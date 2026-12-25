@@ -9,13 +9,12 @@
 mod helpers;
 use helpers::*;
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use syn::spanned::Spanned;
 use syn::{
-    Block, Fields, FnArg, GenericArgument, ImplItem, Item, ItemFn, ItemImpl, ItemStruct, Pat,
-    PathArguments, Stmt, Type, Visibility,
+    Fields, FnArg, GenericArgument, ImplItem, Item, ItemFn, ItemImpl, ItemStruct, Pat,
+    PathArguments, Type, Visibility,
 };
 
 mod async_blocking;
@@ -23,7 +22,9 @@ mod ct_and_headers;
 mod extra_guards;
 mod secret_guards;
 
-use crate::ast::{ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases};
+use crate::ast::{
+    ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
+};
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
 pub use ct_and_headers::{
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, is_ct_equality_helper_name,
@@ -57,8 +58,8 @@ const JWT_TIMESTAMP_FIELDS: &[&str] = &["exp", "iat", "nbf"];
 #[must_use]
 pub fn audit_jwt_claims(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let aliases = parsed.use_aliases();
-    visit_structs_in_items(&parsed.file().items, &mut |st| {
+    visit_structs(parsed, &mut |st, ctx| {
+        let aliases = ctx.aliases;
         let name = st.ident.to_string();
         if !name.contains("Claims") {
             return;
@@ -177,16 +178,19 @@ const SECURITY_STRUCT_NAMES: &[&str] = &[
 #[must_use]
 pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut extractors: HashSet<String> = HashSet::new();
-    visit_impls_in_items(&parsed.file().items, &mut |imp| {
-        if impl_is_from_request_parts(imp)
+    visit_impls(parsed, &mut |imp, ctx| {
+        if impl_is_from_request_parts(imp, ctx.aliases)
             && let Some(name) = last_type_ident(&imp.self_ty)
         {
+            for cand in collect_alias_candidates(&name, ctx.aliases) {
+                extractors.insert(cand.to_owned());
+            }
             extractors.insert(name);
         }
     });
 
     let mut findings = Vec::new();
-    visit_structs_in_items(&parsed.file().items, &mut |st| {
+    visit_structs(parsed, &mut |st, _ctx| {
         let name = st.ident.to_string();
         let is_extractor = extractors.contains(&name);
         let is_sec_struct = SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
@@ -285,12 +289,11 @@ const CALLER_SCOPE_PARAMS: &[&str] = &[
 /// يدقّق حواجز انحراف مصادقة الجلسة والهوية والصلاحيات.
 #[must_use]
 pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    let aliases = parsed.use_aliases();
     let mut findings = Vec::new();
-    let items = &parsed.file().items;
 
     // 1 & 5: All functions (free, impl, trait) for expected-secret params & caller scope slices
-    visit_all_fn_sigs(items, &mut |sig| {
+    visit_all_fn_sigs(parsed, &mut |sig, ctx| {
+        let aliases = ctx.aliases;
         let fn_name = sig.ident.to_string();
         let line = sig.ident.span().start().line;
         if is_auth_fn_name(&fn_name) {
@@ -358,14 +361,17 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
     });
 
     // 2 & 4: `impl Session` & `impl Actor`/`ActorContext`
-    visit_impls_in_items(items, &mut |imp| {
+    visit_impls(parsed, &mut |imp, ctx| {
+        let aliases = ctx.aliases;
         if imp.trait_.is_some() {
             return;
         }
-        let Some(self_name) = last_type_ident(&imp.self_ty) else {
+        let Some(raw_self_name) = last_type_ident(&imp.self_ty) else {
             return;
         };
-        if self_name == "Session" {
+        let is_session =
+            raw_self_name == "Session" || alias_resolves_to(&raw_self_name, "Session", aliases);
+        if is_session {
             let state_is_authenticated = impl_self_type_args_mention(&imp.self_ty, "Authenticated")
                 && !impl_self_type_args_mention(&imp.self_ty, "Unauthenticated");
             if !state_is_authenticated {
@@ -391,13 +397,23 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                 }
             }
         }
-        if self_name == "Actor" || self_name == "ActorContext" {
+        let resolved_actor =
+            if raw_self_name == "Actor" || alias_resolves_to(&raw_self_name, "Actor", aliases) {
+                Some("Actor")
+            } else if raw_self_name == "ActorContext"
+                || alias_resolves_to(&raw_self_name, "ActorContext", aliases)
+            {
+                Some("ActorContext")
+            } else {
+                None
+            };
+        if let Some(self_name) = resolved_actor {
             for ii in &imp.items {
                 if let ImplItem::Fn(m) = ii
                     && matches!(m.vis, Visibility::Public(_))
                 {
                     let fname = m.sig.ident.to_string();
-                    if fn_params_have_verifier(&m.sig.inputs) {
+                    if fn_params_have_verifier(&m.sig.inputs, aliases) {
                         continue;
                     }
                     if fn_params_have_role(&m.sig.inputs, aliases)
@@ -419,7 +435,8 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
     });
 
     // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs
-    visit_structs_in_items(items, &mut |st| {
+    visit_structs(parsed, &mut |st, ctx| {
+        let aliases = ctx.aliases;
         let name = st.ident.to_string();
         if !name.ends_with("Session") {
             return;
@@ -454,16 +471,16 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
 /// يرفض البنى المشتقّة أو المطبّقة يدويًا لـ `Deserialize` التي تضم حقل `trusted_builder`.
 #[must_use]
 pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
-    let aliases = parsed.use_aliases();
     let mut type_aliases: HashMap<String, String> = HashMap::new();
-    visit_type_aliases_in_items(&parsed.file().items, &mut |ta| {
+    visit_type_aliases(parsed, &mut |ta, _ctx| {
         if let Some(target) = last_type_ident(&ta.ty) {
             type_aliases.insert(ta.ident.to_string(), target);
         }
     });
 
-    let mut manual_deserialize_types: HashSet<Cow<'_, str>> = HashSet::new();
-    visit_impls_in_items(&parsed.file().items, &mut |imp| {
+    let mut manual_deserialize_types: HashSet<String> = HashSet::new();
+    visit_impls(parsed, &mut |imp, ctx| {
+        let aliases = ctx.aliases;
         if let Some((None, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
         {
@@ -477,26 +494,27 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                     if let Some(targets) = aliases.get(current) {
                         for t in targets {
                             if let Some(seg) = t.rsplit("::").next() {
-                                manual_deserialize_types.insert(Cow::Borrowed(seg));
+                                manual_deserialize_types.insert(seg.to_owned());
                             }
                         }
                     }
                     if let Some(next) = type_aliases.get(current)
                         && next != &ty_name
-                        && manual_deserialize_types.insert(Cow::Borrowed(next.as_str()))
+                        && manual_deserialize_types.insert(next.clone())
                     {
                         current = next.as_str();
                         continue;
                     }
                     break;
                 }
-                manual_deserialize_types.insert(Cow::Owned(ty_name));
+                manual_deserialize_types.insert(ty_name);
             }
         }
     });
 
     let mut findings = Vec::new();
-    visit_structs_in_items(&parsed.file().items, &mut |st| {
+    visit_structs(parsed, &mut |st, ctx| {
+        let aliases = ctx.aliases;
         let name = st.ident.to_string();
         let is_deserializable =
             attrs_may_have_derive_with_aliases(&st.attrs, "Deserialize", aliases)

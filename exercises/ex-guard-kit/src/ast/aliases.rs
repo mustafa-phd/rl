@@ -6,7 +6,7 @@ use syn::{File, UseTree};
 
 use super::walker::{AstEvent, any_in_file};
 
-fn walk_use_aliases(
+pub(super) fn walk_use_aliases(
     tree: &UseTree,
     parent: Option<&str>,
     aliases: &mut HashMap<String, Vec<String>>,
