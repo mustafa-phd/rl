@@ -39,29 +39,44 @@ println!("total_bytes={total_bytes}, cap={}", scratch.capacity());
 
 ## مثال عملي: إعادة استخدام مخزن واحد (`clear()`) + `Cow` لتصفير تخصيصات الـ Heap
 
-يجمع هذا المثال بين `Cow<'_, str>` لتفادي النسخ عند تطبيع مسار HTTP نظيف، وإعادة استخدام `String` واحد عبر `clear()` و `std::fmt::Write` لتنسيق دفعة معرّفات بصفر تخصيصات داخل الحلقة:
+### أ. تطبيع مسار HTTP بلا تخصيص في المسار الشائع عبر `Cow<'_, str>`
+
+**المشكلة:** معظم مسارات HTTP نظيفة لا تحتوي على `//`، لكن إرجاع `String` دائمًا يفرض تخصيص Heap ونسخًا لكل طلب.
+
+**التشبيه:** **`Cow<'_, str>`** يشبه **نسخة قراءة من وثيقة رسمية**: إن لم تحتج لتعديلها تُمرّر الأصل مباشرةً (`Cow::Borrowed` بصفر تخصيص)، ولا تصوّر نسخةً جديدةً (`Cow::Owned`) إلا عند الحاجة الفعلية لتصحيح خطأ؛ ويتوقف التشبيه إذا كانت أغلب المدخلات تحتاج تعديلًا فهنا لا يضيف `Cow` فائدة.
 
 ```rust
 #![forbid(unsafe_code)]
 use std::borrow::Cow;
-use std::fmt::Write;
-
 fn normalize_path(path: &str) -> Cow<'_, str> {
     if !path.contains("//") {
         return Cow::Borrowed(path);
     }
     let mut out = String::with_capacity(path.len());
-    let mut prev_slash = false;
-    for ch in path.chars() {
-        if ch == '/' && prev_slash {
-            continue;
-        }
-        prev_slash = ch == '/';
-        out.push(ch);
+    for part in path.split('/').filter(|s| !s.is_empty()) {
+        out.push('/');
+        out.push_str(part);
     }
     Cow::Owned(out)
 }
+assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
+assert_eq!(normalize_path("/api//v1///health").as_ref(), "/api/v1/health");
+```
 
+**شرح خطوةً بخطوة:**
+1. يفحص `path.contains("//")` المسار الشائع ويعيد `Cow::Borrowed(path)` بصفر تخصيص ونسخ.
+2. عند وجود `//` فقط نخصّص `String::with_capacity(path.len())` مرة واحدة ونبني المسار المطبَّع في `Cow::Owned`.
+3. يتعامل المستدعي مع الحالتين كـ `&str` موحّد بفضل `AsRef<str>` و`Deref<Target = str>`.
+
+### ب. إعادة استخدام مخزن `String` واحد عبر `clear()` و`std::fmt::Write`
+
+**المشكلة:** تنسيق آلاف المعرّفات داخل حلقة باستخدام `format!("id={id}")` يطلق آلاف استدعاءات `malloc`/`free`.
+
+**التشبيه:** الأمر يشبه **سبورة بيضاء قابلة للمسح (`scratch.clear()`)**: تمسح الكتابة القديمة (`len = 0`) وتكتب المعرّف الجديد على نفس السبورة (`capacity` محفوظة) بدل شراء ورقة جديدة في كل دورة؛ ويتوقف التشبيه إذا حملت السبورة أسرارًا حساسة، إذ يجب تصفيرها بـ `zeroize` لا `clear()`.
+
+```rust
+#![forbid(unsafe_code)]
+use std::fmt::Write;
 fn format_batch(ids: &[u32]) -> usize {
     let mut scratch = String::with_capacity(64);
     let mut total_bytes = 0;
@@ -72,15 +87,15 @@ fn format_batch(ids: &[u32]) -> usize {
     }
     total_bytes
 }
-
-assert!(matches!(normalize_path("/api/v1/health"), Cow::Borrowed(_)));
-let normalized = normalize_path("/api//v1///health");
-assert!(matches!(normalized, Cow::Owned(_)));
-assert_eq!(normalized.as_ref(), "/api/v1/health");
 assert_eq!(format_batch(&[1, 22, 333]), 15);
 println!("zero-alloc hot path verified");
 // zero-alloc hot path verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. نحجز `String::with_capacity(64)` مرة واحدة قبل دخول الحلقة.
+2. يُصفّر `scratch.clear()` الطول فقط ويبقي السعة المحجوزة، ثم يكتب `write!` المعرّف مباشرةً فيها.
+3. نجمع الأطوال بصفر تخصيصات داخل الحلقة فيطبع `zero-alloc hot path verified`.
 
 > **تطبيق عملي قابل للتشغيل:** جرّب دوال `format_batch_alloc` و `format_batch_reuse` و `append_csv` في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات إعادة استخدام المخازن في [`layout_and_hot_path.rs`](../examples/level-08-performance/benches/layout_and_hot_path.rs):
 > ```bash
@@ -133,90 +148,61 @@ for i in 0..3 {
 
 ### أ. مخزن المكدّس (`StackBuf<const N: usize>`) بلا أي تخصيص Heap
 
-الثابت `N` جزء من النوع وقت الترجمة (`Const Generics`)، فتُخزَّن `[u8; N]` على المكدّس مباشرةً وتطبّق `fmt::Write` دون أي تخصيص كومة:
+**المشكلة:** كيف نجمع مفتاحًا نصيًا قصيرًا (بطول `<= 32` بايت) دون أي تخصيص على الكومة (`Heap`)؟
+
+**التشبيه:** **`StackBuf<const N>`** يشبه **مفكرة جيب بحجم ثابت `N` ورقة**: سريعة جدًا لأنها في يدك مباشرةً (المكدّس) ولا تحتاج الذهاب للمستودع (الكومة)، وتعيد خطأ فوريًا عند الامتلاء؛ ويتوقف التشبيه عند الأحجام الكبيرة (عشرات الكيلوبايت) حيث يهدّد المكدّس بـ `Stack Overflow`.
 
 ```rust
 #![forbid(unsafe_code)]
-use std::fmt::{self, Write};
-
-struct StackBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
+struct StackBuf<const N: usize> { buf: [u8; N], len: usize }
 impl<const N: usize> StackBuf<N> {
-    fn new() -> Self {
-        Self { buf: [0; N], len: 0 }
+    fn new() -> Self { Self { buf: [0; N], len: 0 } }
+    fn push_str(&mut self, s: &str) -> bool {
+        let b = s.as_bytes();
+        if self.len + b.len() > N { return false; }
+        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
+        self.len += b.len();
+        true
     }
-    fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..self.len]).unwrap()
-    }
+    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
 }
-
-impl<const N: usize> Write for StackBuf<N> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        let bytes = s.as_bytes();
-        if self.len + bytes.len() > N {
-            return Err(fmt::Error);
-        }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
-        Ok(())
-    }
-}
-
 let mut key = StackBuf::<32>::new();
-write!(&mut key, "req:{}:ok", 42).unwrap();
-assert_eq!(key.as_str(), "req:42:ok");
-println!("stack_key={}", key.as_str());
-// stack_key=req:42:ok
+assert!(key.push_str("req:42:ok") && key.as_str() == "req:42:ok");
 ```
+
+**شرح خطوةً بخطوة:**
+1. يثبّت الثابت المعمّم `const N: usize` حجم المصفوفة `[u8; N]` على المكدّس وقت الترجمة.
+2. تفحص `push_str` السعة ثم تنسخ البايتات وتزيد `self.len` بصفر تخصيصات Heap.
+3. تُعيد `as_str()` شريحة `&str` للجزء المكتوب فقط. *(التنفيذ الكامل مع سمة `fmt::Write` موجود في الملحق أدناه).*
 
 ### ب. مخصّص الساحة (`BumpArena`) وتقييد العمر بـ `&mut self`
 
-لمحاذاة الإزاحة `cursor` لأعلى مضاعف لقوة العدد 2 (`align`) دون قسمة، نضيف `align - 1` بفحص فيضان `checked_add` ثم نصفّر البتات السفلية بالقناع `& !(align - 1)`. وبسبب حذف مدد الصلاحية في `alloc_bytes(&mut self, ...) -> Option<&mut [u8]>`، ترث الشريحة المرجعة عمر `&mut self` فيستحيل استدعاء `reset()` بينما لا تزال أي شريحة حيّة (`Use-After-Reset` مستحيل وقت الترجمة):
+**المشكلة:** كيف نخصّص مئات الشرائح القصيرة لطلب واحد بزمن `O(1)` ثم نحرّرها دفعة واحدة بـ `reset()` دون خطر `Use-After-Reset`؟
+
+**التشبيه:** **`BumpArena`** يعمل كـ **شريط قياس طويل مع مؤشر متحرك (`cursor`)**: كل تخصيص يدفع المؤشر للأمام خطوةً واحدة فقط، و`reset()` يُعيد المؤشر إلى الصفر دفعةً واحدة؛ وبفضل حذف مدد الصلاحية يرفض المترجم استدعاء `reset()` ما دامت أي شريحة مستعارة حيّة، ويتوقف التشبيه عند الحاجة لتحرير كائن واحد منفرد قبل نهاية الطلب.
 
 ```rust
 #![forbid(unsafe_code)]
-
-struct BumpArena {
-    storage: Vec<u8>,
-    cursor: usize,
-}
-
+struct BumpArena { storage: Vec<u8>, cursor: usize }
 impl BumpArena {
-    fn with_capacity(bytes: usize) -> Self {
-        Self { storage: vec![0; bytes], cursor: 0 }
-    }
-
     fn alloc_bytes(&mut self, data: &[u8], align: usize) -> Option<&mut [u8]> {
-        assert!(align.is_power_of_two(), "align must be a power of two");
-        let aligned = self.cursor.checked_add(align - 1)? & !(align - 1);
-        let end = aligned.checked_add(data.len())?;
-        if end > self.storage.len() {
-            return None;
-        }
-        self.storage[aligned..end].copy_from_slice(data);
-        self.cursor = end;
-        Some(&mut self.storage[aligned..end])
+        let start = self.cursor.checked_add(align - 1)? & !(align - 1);
+        let slot = self.storage.get_mut(start..start.checked_add(data.len())?)?;
+        slot.copy_from_slice(data);
+        self.cursor = start + data.len();
+        Some(slot)
     }
-
-    fn reset(&mut self) {
-        self.cursor = 0;
-    }
+    fn reset(&mut self) { self.cursor = 0; }
 }
-
-let mut arena = BumpArena::with_capacity(256);
-{
-    let s1 = arena.alloc_bytes(b"header", 8).unwrap();
-    assert_eq!(s1, b"header");
-}
-let used_before = arena.cursor;
+let mut arena = BumpArena { storage: vec![0; 64], cursor: 0 };
+assert_eq!(arena.alloc_bytes(b"hdr", 8).unwrap(), b"hdr");
 arena.reset();
-assert!(used_before >= 6 && arena.cursor == 0);
-println!("arena_reset_from={}B", used_before);
-// arena_reset_from=6B
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحاذي `start = self.cursor.checked_add(align - 1)? & !(align - 1)` الإزاحة لأعلى مضاعف لقوة 2 دون قسمة وبحماية فيضان.
+2. ترث الشريحة المرجَعة `&mut [u8]` عمر `&mut self`، فيستحيل استدعاء `arena.reset()` بينما الشريحة حيّة (`E0502`).
+3. بعد سقوط الشريحة يعيد `arena.reset()` المؤشر إلى `0` بتكلفة `O(1)` بلا أي استدعاء `free()`.
 
 > **ملاحظة سلامة (`BumpArena::alloc_bytes`):** محاذاة عنوان الأساس لـ `Vec<u8>` تساوي **`1` بايت فقط**؛ لذا فإن محاذاة الإزاحة `self.cursor` تحاذي الإزاحة داخل شريحة البايتات فحسب ولا تضمن محاذاة مؤشرات لأنواع تتطلب محاذاة أكبر من `1` (مثل `u64`). عند تخصيص أنواع ذات محاذاة `> 1` يجب محاذاة عنوان البداية الفعلي أو بناء الساحة فوق تخزين محاذًى صراحةً.
 
@@ -397,6 +383,35 @@ println!("ilp4_sum={}", sum_u64_ilp4(&data));
 
 - **فكّ الحلقات (`Loop Unrolling`):** يقلّل عبء العدّاد والقفزات، لكن المبالغة فيه (`16×`/`32×`) تُغرق السجلات (`Register Spilling`) وتُخرج الحلقة من `uOp Cache` / `L1 I-Cache` فتحوّلها إلى `Frontend Bound`.
 - **توقّفات تمرير الكتابة إلى القراءة (`Store-to-Load Forwarding Stalls`):** عند قراءة عنوان كُتب لتوّه، يمرّره المعالج من `Store Buffer` خلال ~4–5 دورات؛ لكن القراءة الأعرض من الكتابة السابقة أو المتداخلة جزئيًا (كتابة أربعة `u8` ثم قراءتها كـ `u64`) تُفشل التمرير وتوقف خط الأنابيب **`~10–15+` دورة**. طابق عرض الكتابة مع عرض القراءة دائمًا.
+
+### 4. تطبيق `std::fmt::Write` على `StackBuf<const N: usize>`
+
+لإتاحة ماكرو `write!(&mut key, ...)` مباشرةً فوق مخزن المكدّس بصفر تخصيصات، نطبّق سمة `std::fmt::Write`:
+
+```rust
+#![forbid(unsafe_code)]
+use std::fmt::{self, Write};
+
+struct StackBuf<const N: usize> { buf: [u8; N], len: usize }
+impl<const N: usize> StackBuf<N> {
+    fn new() -> Self { Self { buf: [0; N], len: 0 } }
+    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
+}
+impl<const N: usize> Write for StackBuf<N> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let bytes = s.as_bytes();
+        if self.len + bytes.len() > N { return Err(fmt::Error); }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+let mut key = StackBuf::<32>::new();
+write!(&mut key, "req:{}:ok", 42).unwrap();
+assert_eq!(key.as_str(), "req:42:ok");
+println!("stack_key={}", key.as_str());
+// stack_key=req:42:ok
+```
 
 ---
 

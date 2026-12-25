@@ -32,11 +32,14 @@ println!("commas_at={hits:?}");
 
 ## مثال عملي: خط الأساس بـ SWAR (`u64`) لمسح أسطر ترويسات `HTTP/1.1` بلا تفرّع
 
-لترحيل فاصل الأسطر `\r\n` (`CRLF`) عبر حدود كتل 8 بايت بلا تفرّع، تضع الإزاحة **`(cr << 1) | prev_cr`** موضع كل `\r` فوق البايت التالي لتقاطعه مع `lf`، ويحفظ **`prev_cr = cr >> 7`** حالة البايت الأخير (البت 7) للكتلة التالية. كما ترجع الدالة شرائح صفرية النسخ `Vec<&[u8]>` مرتبطة بعمر `input`:
+### أ. المرحلة 1: ترحيل `\r\n` (`CRLF`) عبر حدود 8 بايت بلا تفرّع
+
+**المشكلة:** كيف نكتشف الزوج المتجاور `\r\n` داخل كلمة 8 بايت وحتى عندما تقع `\r` في نهاية كتلة وتقع `\n` في بداية الكتلة التالية؟
+
+**التشبيه:** تخيّل **صفًّا من 8 مصابيح (`cr`) وآخر (`lf`)**: إزاحة `cr << 1` تُحرّك ضوء كل `\r` خانةً واحدة للأمام ليتقاطع مباشرةً فوق `\n` (`lf & ((cr << 1) | prev_cr)`). وإذا أضاء المصباح الأخير (البت 7)، نرحّله للكتلة التالية بـ `prev_cr = cr >> 7`؛ ويتوقف التشبيه في الذيل الأقصر من 8 بايت حيث يجب تقنيع الأقنعة بـ `valid`.
 
 ```rust
 #![forbid(unsafe_code)]
-
 fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
@@ -44,34 +47,46 @@ fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
     let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
     (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
+let mut prev_cr = 0u8;
+let w0 = u64::from_le_bytes(*b"Host:a\r\n");
+let (cr, lf) = (byte_lane_mask_u64(w0, b'\r'), byte_lane_mask_u64(w0, b'\n'));
+let crlf = lf & ((cr << 1) | prev_cr);
+prev_cr = cr >> 7;
+println!("crlf_bit={}, carry={prev_cr}", crlf.trailing_zeros());
+// crlf_bit=7, carry=0
+```
 
-fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
-    let (mut lines, mut line_start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
-    for (idx, chunk) in input.chunks(8).enumerate() {
-        let mut buf = [0u8; 8];
-        buf[..chunk.len()].copy_from_slice(chunk);
-        let valid = if chunk.len() == 8 { 0xFF } else { (1u8 << chunk.len()) - 1 };
-        let w = u64::from_le_bytes(buf);
-        let cr = byte_lane_mask_u64(w, b'\r') & valid;
-        let lf = byte_lane_mask_u64(w, b'\n') & valid;
-        let mut crlf = lf & ((cr << 1) | prev_cr);
-        prev_cr = cr >> 7;
-        while crlf != 0 {
-            let lf_pos = idx * 8 + crlf.trailing_zeros() as usize;
-            crlf &= crlf - 1;
-            lines.push(&input[line_start..lf_pos - 1]);
-            line_start = lf_pos + 1;
-        }
-    }
-    lines
+**شرح خطوةً بخطوة:**
+1. تحسب `byte_lane_mask_u64` قناع 8-بت خاليًا من الاستلاف لكل من `\r` و`\n` داخل كلمة 8 بايت واحدة.
+2. تُزيح `(cr << 1) | prev_cr` مواضع `\r` خطوةً واحدة ليتقاطع مع `lf` فيُضيء البت 7 (موضع `\n`).
+3. يحفظ `prev_cr = cr >> 7` حالة البت 7 للكتلة التالية فيطبع `crlf_bit=7, carry=0`.
+
+### ب. المرحلة 2: القفز إلى البتات المضاءة واستخراج شرائح صفرية النسخ
+
+**المشكلة:** بعد إنتاج قناع بتّي لمواضع `\n`، كيف نقطّع أسطر الترويسات إلى `&[u8]` دون نسخ البايتات ودون فحص البايتات غير المضاءة؟
+
+**التشبيه:** حلقة `while crlf_mask != 0` تعمل كـ **فهرس إشارات مرجعية في كتاب**: تقفز `trailing_zeros()` مباشرةً إلى الإشارة التالية، وتمسحها `crlf_mask &= crlf_mask - 1` (`blsr`) دون تصفّح الصفحات الفارغة بينها؛ ويتوقف التشبيه إذا كانت كل البايتات تقريبًا مضاءة فهنا تفقد الحلقة ميزة القفز.
+
+```rust
+#![forbid(unsafe_code)]
+let hdrs = b"Host: a\r\nOk: 1\r\n";
+let mut crlf_mask: u16 = (1 << 8) | (1 << 15); // مواضع `\n` بعد `\r`
+let (mut lines, mut start) = (Vec::new(), 0usize);
+while crlf_mask != 0 {
+    let lf_pos = crlf_mask.trailing_zeros() as usize;
+    crlf_mask &= crlf_mask - 1;
+    lines.push(&hdrs[start..lf_pos - 1]);
+    start = lf_pos + 1;
 }
-
-let hdrs = b"Host: example.com\r\nAccept: */*\r\n";
-let lines = scan_http_lines(hdrs);
-assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
+assert_eq!(lines, vec![&b"Host: a"[..], &b"Ok: 1"[..]]);
 println!("http_lines={}", lines.len());
 // http_lines=2
 ```
+
+**شرح خطوةً بخطوة:**
+1. نستخرج موضع `\n` التالي عبر `trailing_zeros()` ثم نُطفئ أدنى بت مضاء بتعليمة واحدة (`crlf_mask &= crlf_mask - 1`).
+2. ندفع شريحة `&hdrs[start..lf_pos - 1]` (مستبعدين `\r\n`) بصفر نسخ ونحدّث `start = lf_pos + 1`.
+3. نتحقق من استخراج السطرين كاملين فيطبع `http_lines=2`. *(تجد الدالة المجمّعة `scan_http_lines` في الملحق).*
 
 - **تطبيق عملي وقياس `criterion`:** قارن بين المسح الساذج و `scan_swar` و **`scan_simd`** (64 بايت `AVX2`) في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) و [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `delim_pair_mask_u64` و `prefix_or_u8` و `count_structural_commas` و `comment_span_mask_u64` و `validate_http_token_2lut` في [`swar_parsers.rs`](../exercises/ex-08-perf-swar/src/swar_parsers.rs)، وشريط `scan_flat_tape` في [`zero_copy.rs`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
@@ -158,68 +173,50 @@ assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 | `:` | `0x3A` | `0xA` | `0x3` | **`0x02`** (bit 1) |
 | `,` | `0x2C` | `0xC` | `0x2` | **`0x04`** (bit 2) |
 
-لماذا ينعدم أي تصنيف كاذب عبر جميع القيم `0x00..=0xFF`؟ لأن الجداء الديكارتي يولّد القيم الأربع المطلوبة فقط، كما تتكرر جداول 16 بايت مرتين داخل `__m256i` لأن `_mm256_shuffle_epi8` تعمل مستقلةً على كل مسار 128-بت. ولأن AVX2 لا تملك إزاحة بايتية يمينية (`srli_epi8`)، نزيح بـ `_mm256_srli_epi16(v, 4)` ثم نمسح البتات العليا بـ `0x0F`.
+**المشكلة:** كيف نصنّف 6 رموز JSON هيكلية (`{ } [ ] : ,`) عبر 32 بايت دفعةً واحدة بدل 6 مقارنات `cmpeq` و5 عمليات `OR`؟
+
+**التشبيه:** قبل الكود، افهم **`_mm256_shuffle_epi8`** (`vpshufb`) من المبادئ الأولى: تستخدم النصف السفلي (`4` بتات = `0..=15`) لكل بايت كفهرس داخل جدول 16 بايت مُحمّل في سجل `ymm` لتُرجع القيمة في دورة ساعة واحدة.
+
+نقسّم كل بايت إلى نصفين (`lo` و`hi`) كـ **إحداثيَّي صف وعمود في شبكة 16×16**؛ إذا تقاطع البت المضاء في `lo_tbl[lo]` و`hi_tbl[hi]` بـ `AND` فالبايت هيكلي! ويتوقف التشبيه عند مسار 128-بت لأن `vpshufb` لا تعبر الحد 16B، لذا نكرر جدول 16 بايت مرتين داخل `__m256i`.
 
 ```rust
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
+#[allow(dead_code)]
+fn classify_struct_32_avx2(src: &[u8; 32]) -> u32 {
     use std::arch::x86_64::*;
-
-    let lo_tbl = _mm256_setr_epi8(
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
-    );
-    let hi_tbl = _mm256_setr_epi8(
-        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
-    );
-    let mask_0f = _mm256_set1_epi8(0x0F);
-    let zero = _mm256_setzero_si256();
-    let (halves, _) = block.as_chunks::<32>();
-
-    let lane = |src: &[u8; 32]| {
-        // SAFETY: `src` مصفوفة صالحة بطول 32B و `loadu` لا يشترط محاذاة 32B.
-        let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
-        let lo = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v, mask_0f));
-        let hi_idx = _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f);
-        let hi = _mm256_shuffle_epi8(hi_tbl, hi_idx);
-        let eq = _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero);
-        _mm256_movemask_epi8(eq) as u32 as u64
-    };
-
-    !(lane(&halves[0]) | (lane(&halves[1]) << 32))
-}
-
-#[cfg(target_arch = "x86_64")]
-if std::arch::is_x86_feature_detected!("avx2") {
-    let mut block = [b'x'; 64];
-    block[0] = b'{';
-    // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
-    assert_eq!(unsafe { classify_struct_64_avx2(&block) }, 1);
+    let lo_t = _mm256_setr_epi8(0,0,0,0,0,0,0,0,0,0,2,1,4,1,0,0, 0,0,0,0,0,0,0,0,0,0,2,1,4,1,0,0);
+    let hi_t = _mm256_setr_epi8(0,0,4,2,0,1,0,1,0,0,0,0,0,0,0,0, 0,0,4,2,0,1,0,1,0,0,0,0,0,0,0,0);
+    let m0f = _mm256_set1_epi8(0x0F);
+    // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
+    let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
+    let lo = _mm256_shuffle_epi8(lo_t, _mm256_and_si256(v, m0f));
+    let hi = _mm256_shuffle_epi8(hi_t, _mm256_and_si256(_mm256_srli_epi16(v, 4), m0f));
+    let zero = _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), _mm256_setzero_si256());
+    !(_mm256_movemask_epi8(zero) as u32)
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. نحمّل 32 بايت عبر `_mm256_loadu_si256` ونستخرج النصف السفلي (`v & 0x0F`) والعلوي (`(v >> 4) & 0x0F`).
+2. نبحث في `lo_t` و`hi_t` بتعليمتَي `_mm256_shuffle_epi8` ثم نقاطعهما بـ `AND`؛ أي بايت غير صفري يعني تطابقًا هيكليًا.
+3. نضغط النتيجة بـ `_mm256_movemask_epi8` مع تحويل `as u32` ثم نعكسها بـ `!` لنحصل على قناع 32-بت. *(ودمج النصفين إلى `classify_struct_64_avx2` موجود في الملحق).*
 
 للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و `vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
 
 ```rust
 #![forbid(unsafe_code)]
-
 fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
     block.iter().enumerate().fold(0u64, |mask, (i, &b)| {
-        let is_struct = matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',');
-        mask | (u64::from(is_struct) << i)
+        let hit = matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',');
+        mask | (u64::from(hit) << i)
     })
 }
-
 let mut block = [b'x'; 64];
-for (idx, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] {
-    block[idx] = ch;
+for (i, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] {
+    block[i] = ch;
 }
-
-let mask = classify_struct_64_portable(&block);
-assert_eq!(mask.count_ones(), 6);
-println!("struct_mask={mask:#018x}");
+println!("struct_mask={:#018x}", classify_struct_64_portable(&block));
 // struct_mask=0xc000000180008001
 ```
 
@@ -235,43 +232,32 @@ println!("struct_mask={mask:#018x}");
 4. **إشعال سلسلة الحمل بالجمع:** عند جمع `1` عند بداية سلسلة من الآحاد المتصلة في `bs`، يقفز الحمل ليضيء البت التالي مباشرةً بعد نهاية السلسلة (`k + 1`). لسلسلة تبدأ عند موضع زوجي يكون طولها فرديًا إذا انتهت عند زوجي (فيقع البايت المُهرَّب عند موضع فردي)، والعكس لسلسلة تبدأ عند فردي.
 5. **ترحيل `odd_overflow` فقط:** أعلى بت في `u64` هو البت `63` (موضع فردي)؛ فأي سلسلة تمتد حتى البت `63` يكون طولها فرديًا **إذا وفقط إذا** بدأت عند موضع فردي، وهو ما يكشفه فيضان `bs.overflowing_add(odd_starts)`.
 
+**المشكلة:** كيف نحسب قناع جميع البايتات المُهرَّبة (بعد سلسلة `\` فردية الطول) عبر 64 بايت ومع ترحيل الحالة عبر حدّ الكتلة دون أي حلقة؟
+
+**التشبيه:** تخيّل **صفّ قطع دومينو من الآحاد (`bs`)**: عند جمع `1` عند بداية كل سلسلة (`starts`), ينتشر الحمل عبر الآحاد المتصلة ليُسقط أول صفر بعدها مباشرةً؛ وبفصل البدايات الزوجية (`0x5555...`) عن الفردية (`0xAAAA...`) نعرف زوجية طول السلسلة فورًا، ويحمل فيضان `odd_starts` الترحيل إلى الكتلة التالية؛ ويتوقف التشبيه إذا نُسي تحييد البت 0 المرحَّل (`bs_mask & !prev`).
+
 ```rust
 #![forbid(unsafe_code)]
-
 fn compute_escaped_mask_u64(bs_mask: u64, prev_escaped: &mut u64) -> u64 {
-    const EVEN_BITS: u64 = 0x5555_5555_5555_5555;
-    const ODD_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
-
-    let prev = *prev_escaped;
-    let bs = bs_mask & !prev;
+    const EVEN: u64 = 0x5555_5555_5555_5555;
+    const ODD: u64 = 0xAAAA_AAAA_AAAA_AAAA;
+    let (prev, bs) = (*prev_escaped, bs_mask & !*prev_escaped);
     let starts = bs & !(bs << 1);
-    let even_starts = starts & EVEN_BITS;
-    let odd_starts = starts & ODD_BITS;
-
-    let even_carries = bs.wrapping_add(even_starts);
-    let (odd_carries, odd_overflow) = bs.overflowing_add(odd_starts);
-    *prev_escaped = u64::from(odd_overflow);
-
-    let escaped = ((even_carries ^ bs) & ODD_BITS) | ((odd_carries ^ bs) & EVEN_BITS);
-    escaped | prev
+    let even_c = bs.wrapping_add(starts & EVEN);
+    let (odd_c, odd_ovf) = bs.overflowing_add(starts & ODD);
+    *prev_escaped = u64::from(odd_ovf);
+    (((even_c ^ bs) & ODD) | ((odd_c ^ bs) & EVEN)) | prev
 }
-
-let mut prev = 0u64;
-let esc = compute_escaped_mask_u64((1 << 0) | (0b11 << 4), &mut prev);
-assert_eq!(esc, (1 << 1) | (1 << 5));
-assert_eq!(prev, 0);
-
-// عبور حد 64 بايت: 3 شرطات `\\\` عند البتات 61..=63 ترحّل prev=1 للكتلة التالية
 let mut carry = 0u64;
-let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry);
-assert_eq!(carry, 1);
-
-let next_esc = compute_escaped_mask_u64(1u64 << 0, &mut carry);
-assert_eq!(next_esc, 1u64 << 0);
-assert_eq!(carry, 0);
-println!("boundary_escape_ok");
-// boundary_escape_ok
+let _ = compute_escaped_mask_u64(0b111u64 << 61, &mut carry); // 3 شرطات `\\\` عند الحد 64
+println!("carry={carry}, next={:#b}", compute_escaped_mask_u64(1, &mut carry));
+// carry=1, next=0b1
 ```
+
+**شرح خطوةً بخطوة:**
+1. نحوّل أي `prev_escaped` مرحَّل إلى تحييد للبت 0 (`bs_mask & !prev`) ثم نعزل بدايات سلاسل `\` بـ `bs & !(bs << 1)`.
+2. نجمع البدايات الزوجية والفردية مع `bs` لنستخلص البايتات المُهرَّبة عبر `even_c ^ bs` و`odd_c ^ bs` مع حفظ `odd_ovf` للكتلة التالية.
+3. نختبر عبور حدّ 64 بايت بثلاث شرطات عند `61..=63` فترحّل `carry=1` وتُهرّب البت 0 في الكتلة التالية (`next=0b1`).
 
 ---
 
@@ -294,15 +280,36 @@ $$
 
 وعلى معمارية **`aarch64` (`NEON`)** بدون تعليمة `movemask`، نقرأ 64 بايت في 4 متجهات 128-بت (`vld1q_u8`) ونستخدم `vqtbl1q_u8` و `vshrq_n_u8::<4>` و `vtstq_u8`، ثم نضغط نتائج المقارنة عبر أوزان البتات `[0x01..0x80]` و ثلاث عمليات `vpaddq_u8` لإخراج قناع `u64`.
 
+**المشكلة:** كيف نحوّل قناع علامات الاقتباس غير المُهرَّبة إلى قناع «داخل النص» (`string_mask`) مع ترحيل الحالة عبر كتل 64 بايت؟
+
+**التشبيه:** تخيّل **مفتاح إضاءة يقلب الحالة عند كل علامة اقتباس**: الإزاحات المتضاعفة `[1, 2, 4, 8, 16, 32]` مع `XOR` تملأ كل المسافة بين كل زوج اقتباسات بالآحاد في 6 خطوات فقط، وتنسخ الإزاحة الحسابية `((mask as i64) >> 63) as u64` حالة البت 63 إلى 64 بتًا كاملًا لترحيلها إلى الكتلة التالية؛ ويتوقف التشبيه عند توفر `PCLMULQDQ`/`PMULL` حيث تُختزل الخطوات الست إلى تعليمة عتادية واحدة.
+
 ```rust
+#![forbid(unsafe_code)]
 fn prefix_xor_u64(mut m: u64) -> u64 {
-    for shift in [1, 2, 4, 8, 16, 32] {
-        m ^= m << shift;
-    }
+    for shift in [1, 2, 4, 8, 16, 32] { m ^= m << shift; }
     m
 }
+let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60);
+let prev = 0u64;
+let mask = prefix_xor_u64(quotes) ^ prev;
+let carry = ((mask as i64) >> 63) as u64;
+assert_eq!(carry, u64::MAX);
+println!("string_mask={mask:#018x}, carry={carry:#x}");
+// string_mask=0xf00000000000003c, carry=0xffffffffffffffff
+```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `prefix_xor_u64` التراكم بـ `XOR` عبر 6 إزاحات متضاعفة بصفر `unsafe` على أي معمارية.
+2. نطبّق `^ prev` لقلب الحالة إذا بدأت الكتلة ونحن أصلًا داخل نص، ثم نستخرج الترحيل `carry` من البت 63 بإزاحة حسابية موقّعة.
+3. لأن البت 60 فتح نصًا لم يُغلق بعد، يصبح `carry = 0xffffffffffffffff` لقلب الكتلة التالية بالكامل.
+
+وعند توفر العتاد (تعليمة PCLMULQDQ على `x86_64` أو تعليمة PMULL على `aarch64`) تُستبدل `prefix_xor_u64` بنواة `#[target_feature]` آمنة من سطر واحد داخل البوابة المرفوعة (راجع [`scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
+
+```rust
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
+#[allow(dead_code)]
 fn prefix_xor_pclmul(mask: u64) -> u64 {
     use std::arch::x86_64::*;
     let res = _mm_clmulepi64_si128(_mm_set_epi64x(0, mask as i64), _mm_set1_epi8(-1), 0x00);
@@ -310,34 +317,10 @@ fn prefix_xor_pclmul(mask: u64) -> u64 {
 }
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
+#[allow(dead_code)]
 fn prefix_xor_pmull(mask: u64) -> u64 {
     std::arch::aarch64::vmull_p64(mask, !0u64) as u64
 }
-fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    let raw = if std::arch::is_x86_feature_detected!("pclmulqdq") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم تعليمة `pclmulqdq`.
-        unsafe { prefix_xor_pclmul(unescaped_quotes) }
-    } else { prefix_xor_u64(unescaped_quotes) };
-    #[cfg(target_arch = "aarch64")]
-    let raw = if std::arch::is_aarch64_feature_detected!("aes")
-        && std::arch::is_aarch64_feature_detected!("pmull")
-    {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `aes` و `pmull`.
-        unsafe { prefix_xor_pmull(unescaped_quotes) }
-    } else { prefix_xor_u64(unescaped_quotes) };
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    let raw = prefix_xor_u64(unescaped_quotes);
-    let mask = raw ^ *prev_in_string;
-    *prev_in_string = ((mask as i64) >> 63) as u64;
-    mask
-}
-let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60);
-let mut prev = 0u64;
-let hw = string_mask_u64(quotes, &mut prev);
-assert_eq!((hw, prev), (prefix_xor_u64(quotes), u64::MAX));
-println!("string_mask={hw:#018x}, carry={prev:#x}");
-// string_mask=0xf00000000000003c, carry=0xffffffffffffffff
 ```
 
 ---
@@ -348,102 +331,60 @@ println!("string_mask={hw:#018x}, carry={prev:#x}");
 
 ### أ. معمارية `gigatoken` (تجزئة UTF-8 وحدود BPE بالأقنعة البتّية)
 
-بايتات الاستمرار في UTF-8 (`0x80..=0xBF`) تقع في تمثيل `i8` الموقّع داخل المدى `-128..=-65` بالضبط.
+**المشكلة:** كيف نقطّع نصًا متعدد اللغات (`UTF-8`) إلى حدود كلمات بالأقنعة البتّية دون قصّ أي محرف عربي أو إيموجي في منتصف بايتاته؟
 
-لذلك يكشف الشرط `(b as i8) < -64` — أو تعليمة `_mm256_cmpgt_epi8(neg64, v)` — جميع بايتات الاستمرار دفعةً واحدة لإنتاج `cont_mask`، وعكسه `!cont_mask` يحمي محارف UTF-8 متعددة البايتات من التمزيق عند استخراج حدود الكلمات (`word ^ (word << 1)`).
-
-التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON` متاح في [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs):
-
-```rust
-fn cont_mask_64(block: &[u8; 64]) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        #[target_feature(enable = "avx2")]
-        fn avx2(block: &[u8; 64]) -> u64 {
-            use std::arch::x86_64::*;
-            let (h, _) = block.as_chunks::<32>();
-            // SAFETY: `h[0]` و `h[1]` مصفوفتان صالحتان بطول 32 بايت.
-            let (v0, v1) = unsafe {
-                (_mm256_loadu_si256(h[0].as_ptr().cast()), _mm256_loadu_si256(h[1].as_ptr().cast()))
-            };
-            let neg64 = _mm256_set1_epi8(-64);
-            let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
-            let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
-            c0 | (c1 << 32)
-        }
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2.
-        return unsafe { avx2(block) };
-    }
-    block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from((b as i8) < -64) << i))
-}
-fn pretokenize_64(input: &[u8]) -> Vec<&[u8]> {
-    assert!(input.len() <= 64);
-    let mut block = [0u8; 64];
-    block[..input.len()].copy_from_slice(input);
-    let valid = if input.len() == 64 { u64::MAX } else { (1u64 << input.len()) - 1 };
-    let cont = cont_mask_64(&block);
-    let word = input.iter().enumerate().fold(0u64, |m, (i, &b)| {
-        m | (u64::from(b >= 0x80 || b.is_ascii_alphabetic()) << i)
-    });
-    let mut boundary = ((word ^ (word << 1)) & !cont & valid) | u64::from(!input.is_empty());
-    let (mut out, mut start) = (Vec::new(), None);
-    while boundary != 0 {
-        let pos = boundary.trailing_zeros() as usize;
-        boundary &= boundary - 1;
-        if let Some(s) = start { out.push(&input[s..pos]); }
-        start = Some(pos);
-    }
-    if let Some(s) = start { out.push(&input[s..]); }
-    out
-}
-let toks = pretokenize_64("مرحبا 2026!".as_bytes());
-assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]);
-println!("gigatoken_slices={}", toks.len());
-// gigatoken_slices=2
-```
-
-### ب. معمارية `simdxml` (أقنعة الوسوم و `CDATA` على شريط مسطّح)
-
-تُكشف المحدّدات متعددة البايتات مثل `]]>` و `-->` بإزاحة الأقنعة يسارًا وربطها بالعملية المنطقية `AND` مع محاذاة بتّ المطابقة على البايت الأخير (`>`).
-
-بفضل هذه المحاذاة نكتفي بترحيل أعلى بتّين (`rbracket >> 62`) عبر حدّ 64 بايت دون أي استباق للكتلة التالية، ثم نستخرج شريحة `CDATA` صفريًا دون نسخ.
-
-راجع التطبيق الكامل بمسارَي `AVX2` و `NEON` في [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs):
+**التشبيه:** بايتات الاستمرار في UTF-8 (`0x80..=0xBF`) تقع بالضبط في مدى `i8` الموقّع `-128..=-65` (`(b as i8) < -64`)؛ فيعمل قناع `!cont` كـ **لاصق حماية فوق البايتات التابعة** يمنع مقصّ الحدود (`word ^ (word << 1)`) من القطع إلا عند بداية محرف كامل؛ ويتوقف التشبيه على المدخلات التالفة التي يجب فحصها أولًا بـ `ValidatedUtf8` (انظر الملحق و[`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs)).
 
 ```rust
 #![forbid(unsafe_code)]
-
-fn eq_bitmask_64(block: &[u8; 64], target: u8) -> u64 {
-    block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from(b == target) << i))
+let input = "مرحبا 2026!".as_bytes();
+let (mut cont, mut word) = (0u64, 0u64);
+for (i, &b) in input.iter().enumerate() {
+    cont |= u64::from((b as i8) < -64) << i;
+    word |= u64::from(b >= 0x80 || b.is_ascii_alphabetic()) << i;
 }
-
-fn cdata_end_mask(gt: u64, rbracket: u64, prev_rbracket_hi2: &mut u64) -> u64 {
-    let rb_prev1 = (rbracket << 1) | ((*prev_rbracket_hi2 >> 1) & 0b1);
-    let rb_prev2 = (rbracket << 2) | (*prev_rbracket_hi2 & 0b11);
-    *prev_rbracket_hi2 = rbracket >> 62;
-    gt & rb_prev1 & rb_prev2
+let valid = (1u64 << input.len()) - 1;
+let mut bnd = ((word ^ (word << 1)) & !cont & valid) | 1;
+let mut cuts = Vec::new();
+while bnd != 0 {
+    cuts.push(bnd.trailing_zeros() as usize);
+    bnd &= bnd - 1;
 }
-
-let mut input = vec![b'x'; 64];
-input[0..9].copy_from_slice(b"<![CDATA[");
-input[20..26].copy_from_slice(b"<fake>");
-input[62] = b']';
-input[63] = b']';
-input.extend_from_slice(b"><ok/>");
-
-let mut carry = 0u64;
-let b0: [u8; 64] = input[..64].try_into().unwrap();
-let mut b1 = [0u8; 64];
-b1[..6].copy_from_slice(&input[64..]);
-
-assert_eq!(cdata_end_mask(eq_bitmask_64(&b0, b'>'), eq_bitmask_64(&b0, b']'), &mut carry), 0);
-let end_mask = cdata_end_mask(eq_bitmask_64(&b1, b'>'), eq_bitmask_64(&b1, b']'), &mut carry);
-let end_pos = 64 + end_mask.trailing_zeros() as usize;
-let cdata_slice = &input[9..end_pos - 2];
-assert!(cdata_slice.windows(6).any(|w| w == b"<fake>"));
-println!("cdata_len={}", cdata_slice.len());
-// cdata_len=53
+assert_eq!(cuts, vec![0, 10]); // "مرحبا" (10B) ثم " 2026!" بلا تمزيق UTF-8
 ```
+
+**شرح خطوةً بخطوة:**
+1. يبني الشرط `(b as i8) < -64` قناع `cont` (الذي يُحسب بـ `_mm256_cmpgt_epi8(neg64, v)` في `AVX2`) لتمييز كل بايتات الاستمرار.
+2. يكشف `word ^ (word << 1)` نقاط الانتقال بين الحروف وغير الحروف، ويحجب `& !cont` أي قطع داخل محرف متعدد البايتات.
+3. نجمع مواضع القطع عبر `trailing_zeros()` فتظهر `[0, 10]` بالضبط بين `"مرحبا"` (10 بايت) و`" 2026!"`.
+
+### ب. معمارية `simdxml` (أقنعة الوسوم و `CDATA` على شريط مسطّح)
+
+**المشكلة:** كيف نكشف محدّد إغلاق ثلاثي البايتات مثل `]]>` عبر حدّ 64 بايت دون النظر للأمام في الكتلة التالية؟
+
+**التشبيه:** بمحاذاة بتّ المطابقة على البايت الأخير (`>`) ننظر دائمًا **للخلف لا للأمام** كـ **مرآة خلفية لآخر خانتين**: نُزيح قناع `]` خانةً (`rb1`) وخانتين (`rb2`) ونقاطعهما مع `>`، ولا نحتاج لترحيل سوى أعلى بتّين (`rbracket >> 62`) للكتلة التالية؛ ويتوقف التشبيه عند المحدّدات الأطول من 3 بايتات حيث نحتاج ترحيل بتّات إضافية. *(راجع التطبيق الكامل في [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs)).*
+
+```rust
+#![forbid(unsafe_code)]
+fn cdata_end_mask(gt: u64, rbracket: u64, prev_hi2: &mut u64) -> u64 {
+    let rb1 = (rbracket << 1) | ((*prev_hi2 >> 1) & 0b1);
+    let rb2 = (rbracket << 2) | (*prev_hi2 & 0b11);
+    *prev_hi2 = rbracket >> 62;
+    gt & rb1 & rb2
+}
+let mut carry = 0u64;
+// الكتلة 0 تنتهي بـ `]]` عند البتّين 62 و63، والكتلة 1 تبدأ بـ `>` عند البت 0
+assert_eq!(cdata_end_mask(0, 0b11u64 << 62, &mut carry), 0);
+let end_mask = cdata_end_mask(1u64 << 0, 0, &mut carry);
+assert_eq!(end_mask, 1u64 << 0);
+println!("cdata_end_bit={}", end_mask.trailing_zeros());
+// cdata_end_bit=0
+```
+
+**شرح خطوةً بخطوة:**
+1. تُزيح `cdata_end_mask` قناع `]` خانةً وخانتين وتُدخل أعلى بتّين مُرحَّلين من الكتلة السابقة (`prev_hi2`).
+2. يُضيء التقاطع `gt & rb1 & rb2` موضع `>` المسبوق مباشرةً بـ `]]` ثم يحفظ `rbracket >> 62` للكتلة التالية.
+3. ينجح الاختبار عبر حدّ 64 بايت بالضبط (`]]` في نهاية الكتلة 0 و`>` عند البت 0 في الكتلة 1) فيطبع `cdata_end_bit=0`.
 
 | المحلّل | المرحلة 1 (تصنيف 64 بايت) | قناع الحالة بلا تفرّع | المرحلة 2 (مخرج `Flat Tape`) |
 | --- | --- | --- | --- |
@@ -489,45 +430,32 @@ for i in 0..3u8 {
 
 ### الحل الجذري: `SpanEntry<K>` + دوال `*_into`
 
-بدل تخزين مراجع `&'a [u8]` داخل الشريط، يحتفظ **`SpanEntry<K>`** بزوج إزاحة وطول رقميَّين (`pos` و `len`) بلا أي معامل عمر؛ فيسمح لـ `Vec<SpanEntry<K>>` بإعادة استخدام نفس السعة عبر `out.clear()` لكل إطار جديد (مُثبت بصفر تخصيصات في [`scanner_zero_alloc.rs`](../examples/level-08-performance/tests/scanner_zero_alloc.rs)):
+**المشكلة:** كيف نعيد استخدام نفس سعة `Vec` عبر إطارات مدخلات قصيرة العمر داخل حلقة بصفر تخصيصات ودون الاصطدام بثبات تباين `&mut Vec<Token<'a>>`؟
+
+**التشبيه:** بدل حفظ **عناوين ذاكرة مرتبطة بعمر الإطار (`&'a [u8]`)**، يحفظ **`SpanEntry<K>`** مجرد **رقم البداية والطول (`pos`, `len`) كإحداثيات فهرس رقمي** بلا أي معامل عمر؛ فيسمح بإعادة استخدام `Vec` عبر `out.clear()` بلا `unsafe`، ويتوقف التشبيه إذا مرّرت لـ `span.slice(input)` شريحةً أخرى غير التي أُنتج منها الشريط. *(مُثبت بصفر تخصيصات في [`scanner_zero_alloc.rs`](../examples/level-08-performance/tests/scanner_zero_alloc.rs)).*
 
 ```rust
 #![forbid(unsafe_code)]
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SpanEntry<K> {
-    kind: K,
-    pos: usize,
-    len: usize,
+struct SpanEntry<K> { kind: K, pos: usize, len: usize }
+impl<K> SpanEntry<K> {
+    fn slice<'a>(&self, s: &'a [u8]) -> &'a [u8] { &s[self.pos..self.pos + self.len] }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind { Word }
-
-impl SpanEntry<Kind> {
-    fn slice<'a>(&self, input: &'a [u8]) -> &'a [u8] {
-        &input[self.pos..self.pos + self.len]
-    }
-}
-
-fn scan_into(input: &[u8], out: &mut Vec<SpanEntry<Kind>>) {
+fn scan_into(s: &[u8], out: &mut Vec<SpanEntry<u8>>) {
     out.clear();
-    if !input.is_empty() {
-        out.push(SpanEntry { kind: Kind::Word, pos: 0, len: input.len() });
-    }
+    if !s.is_empty() { out.push(SpanEntry { kind: 1, pos: 0, len: s.len() }); }
 }
-
-let mut tape: Vec<SpanEntry<Kind>> = Vec::with_capacity(8);
-let cap = tape.capacity();
+let mut tape = Vec::with_capacity(8);
 for i in 0..3u8 {
-    let frame = [b'a' + i; 4];
-    scan_into(&frame, &mut tape);
-    assert_eq!(tape[0].slice(&frame), &frame[..]);
+    let f = [b'a' + i; 4];
+    scan_into(&f, &mut tape);
+    assert_eq!((tape[0].kind, tape[0].slice(&f)), (1, &f[..]));
 }
-assert_eq!(tape.capacity(), cap);
-println!("reused_cap={cap}");
-// reused_cap=8
 ```
+
+**شرح خطوةً بخطوة:**
+1. يخلو `SpanEntry<K>` من أي عمر `'a`، وتستعيد الدالة `slice<'a>(&self, s)` الشريحة الأصلية عند الطلب بزمن `O(1)`.
+2. تستدعي `scan_into` الدالة `out.clear()` لتصفير الطول مع إبقاء سعة المخزن المحجوزة (`capacity() == 8`).
+3. نُعيد استخدام `tape` عبر ثلاثة إطارات محلية قصيرة العمر بصفر تخصيص كومة فيطبع `reused_cap=8`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -591,9 +519,83 @@ println!("http_colon_ok");
 ```
 </details>
 
-## ملحق التحصين الإنتاجي: التحقق المتجهي من UTF-8 (`Keiser-Lemire 3-LUT`)، تحصين `simdxml`، والمرحلة 2 في `simdjson`
+## ملحق التحصين الإنتاجي: النوى الكاملة، التحقق المتجهي من UTF-8 (`Keiser-Lemire 3-LUT`)، وتحصين `simdxml`
 
-بعد إتقان خط أنابيب المرحلتين والأقنعة البتّية، يجمع هذا الملحق التحصين الأمني لمدخلات UTF-8 و XML غير الموثوقة ومعمارية المرحلة 2 الإنتاجية في `simdjson`.
+بعد إتقان خط أنابيب المرحلتين والأقنعة البتّية، يجمع هذا الملحق نوى الإنتاج الكاملة والتحصين الأمني لمدخلات UTF-8 و XML غير الموثوقة ومعمارية المرحلة 2 الإنتاجية في `simdjson`.
+
+### 0. ماسح أسطر `HTTP/1.1` الكامل بـ SWAR ونواة تصنيف 64 بايت بـ `AVX2`
+
+يجمع هذا المقتطف الدالة الكاملة `scan_http_lines` التي تربط المرحلة 1 (ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid`) بالمرحلة 2 (`trailing_zeros`/`blsr`):
+
+```rust
+#![forbid(unsafe_code)]
+fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    let x = w ^ (LO * u64::from(target));
+    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
+    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+}
+fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
+    let (mut lines, mut line_start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
+    for (idx, chunk) in input.chunks(8).enumerate() {
+        let mut buf = [0u8; 8];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let valid = if chunk.len() == 8 { 0xFF } else { (1u8 << chunk.len()) - 1 };
+        let w = u64::from_le_bytes(buf);
+        let cr = byte_lane_mask_u64(w, b'\r') & valid;
+        let lf = byte_lane_mask_u64(w, b'\n') & valid;
+        let mut crlf = lf & ((cr << 1) | prev_cr);
+        prev_cr = cr >> 7;
+        while crlf != 0 {
+            let lf_pos = idx * 8 + crlf.trailing_zeros() as usize;
+            crlf &= crlf - 1;
+            lines.push(&input[line_start..lf_pos - 1]);
+            line_start = lf_pos + 1;
+        }
+    }
+    lines
+}
+let lines = scan_http_lines(b"Host: example.com\r\nAccept: */*\r\n");
+assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
+```
+
+وهذه نواة `classify_struct_64_avx2` الكاملة التي تدمج نصفَي 32 بايت في قناع `u64` واحد مع التوسيع الصفري `as u32 as u64`:
+
+```rust
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
+    use std::arch::x86_64::*;
+    let lo_tbl = _mm256_setr_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
+    );
+    let hi_tbl = _mm256_setr_epi8(
+        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
+    );
+    let (mask_0f, zero) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256());
+    let (halves, _) = block.as_chunks::<32>();
+    let lane = |src: &[u8; 32]| {
+        // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
+        let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
+        let lo = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v, mask_0f));
+        let hi_idx = _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f);
+        let hi = _mm256_shuffle_epi8(hi_tbl, hi_idx);
+        let eq = _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero);
+        _mm256_movemask_epi8(eq) as u32 as u64
+    };
+    !(lane(&halves[0]) | (lane(&halves[1]) << 32))
+}
+#[cfg(target_arch = "x86_64")]
+if std::arch::is_x86_feature_detected!("avx2") {
+    let mut block = [b'x'; 64];
+    block[0] = b'{';
+    // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
+    assert_eq!(unsafe { classify_struct_64_avx2(&block) }, 1);
+}
+```
 
 ### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 

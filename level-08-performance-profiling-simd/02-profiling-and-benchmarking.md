@@ -72,62 +72,58 @@ println!("result={result}, elapsed={elapsed:?}");
 
 ## مثال عملي: قياس مضبوط الضوضاء بالوسيط (`Median`) والتسخين (`Warmup`)
 
-قياس تشغيل واحد بـ `Instant` قد يخدعك بسبب ضوضاء المجدوِل وتبدّل تردد المعالج؛ لذا يُجري هذا المثال مرحلة تسخين (`Warmup`) ثم يجمع عينات متعددة ويعيد **الوسيط (`Median`)** بدل المتوسط الحسابي الذي تشوّهه مقاطعات النظام:
+**المشكلة:** قياس تشغيل واحد بـ `Instant` قد يخدعك بسبب برودة الكاش وتبدّل تردد المعالج ومقاطعات النظام؛ فكيف نضبط القياس إحصائيًا بصفر تبعيات؟
+
+**التشبيه:** فكّر في **تسجيل زمن عدّاء في مضمار**: الجولات الأولى للإحماء (**`Warmup`**) لا تُحسب، ثم نأخذ 15 جولة ونعتمد **الوسيط (`Median`)** بدل المتوسط الحسابي كي لا تشوّه عثرة واحدة (مقاطعة نظام) النتيجة؛ ويتوقف التشبيه عند قياسات الإنتاج الدقيقة حيث نحتاج `criterion` واختبارات التوزيع الإحصائي.
 
 ```rust
 #![forbid(unsafe_code)]
-use std::hint::black_box;
-use std::time::Instant;
-
+use std::{hint::black_box, time::Instant};
 fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
-    for _ in 0..warmup {
-        f();
-    }
-    let mut times = Vec::with_capacity(samples);
-    for _ in 0..samples {
+    for _ in 0..warmup { f(); }
+    let mut times: Vec<u128> = (0..samples).map(|_| {
         let t0 = Instant::now();
         f();
-        times.push(t0.elapsed().as_nanos());
-    }
+        t0.elapsed().as_nanos()
+    }).collect();
     times.sort_unstable();
     times[times.len() / 2]
 }
-
 let data: Vec<u64> = (1..=4_096).collect();
-let med = median_ns(5, 15, || {
-    let s: u64 = black_box(&data)
-        .iter()
-        .map(|&x| x.wrapping_mul(x))
-        .fold(0u64, u64::wrapping_add);
-    black_box(s);
-});
+let med = median_ns(5, 15, || { black_box(black_box(&data).iter().sum::<u64>()); });
 assert!(med < 10_000_000);
-println!("median = {med} ns");
-// median = ... ns (تعتمد على العتاد ووضع البناء)
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقبل `median_ns<F: FnMut()>` الإغلاق بتعميم ساكن (دون `vtable`) وتنفّذه `warmup` مرة لتسخين الكاش ومتنبّئ التفرّعات.
+2. تجمع `samples` عينة زمنية بالنانوثانية وتفرزها بـ `sort_unstable()` ثم تعيد الوسيط `times[times.len() / 2]`.
+3. يحمي `black_box` كلًا من المدخل `&data` والمجموع الناتج من الحذف أو التبسيط وقت الترجمة.
 
 ### قياس إحصائي احترافي بـ `criterion` وأدوات التحليل على Linux
 
-في المشاريع الحقيقية تتولى حزمة **`criterion`** التسخين وجمع العينات ومقارنة التوزيعات إحصائيًا لاكتشاف أي تراجع أو تحسّن حقيقي:
+**المشكلة:** كيف نثبت إحصائيًا أن تحسينًا معيّنًا في شيفرة مشروع حقيقي أسرع فعلًا وليس مجرد ضوضاء قياس؟
+
+**التشبيه:** حزمة **`criterion`** تعمل كـ **مختبر قياس آلي**: تجري التسخين وتجمع مئات العينات وتقارن التوزيع الجديد بالقديم لتخبرك هل الفارق حقيقي أم ضوضاء؛ ويتوقف التشبيه إذا قست على مدخلات صغيرة جدًا تقبع كلها في `L1d` بينما الإنتاج يضرب `DRAM`.
 
 ```rust
 // [خارجي: يتطلب حزمة criterion في dev-dependencies]
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 
-fn sum_squares(xs: &[u64]) -> u64 {
-    xs.iter().map(|&x| x.saturating_mul(x)).sum()
-}
+fn sum_squares(xs: &[u64]) -> u64 { xs.iter().map(|&x| x.saturating_mul(x)).sum() }
 
 fn bench_sum(c: &mut Criterion) {
     let data: Vec<u64> = (1..=10_000).collect();
-    c.bench_function("sum_squares_10k", |b| {
-        b.iter(|| sum_squares(black_box(&data)))
-    });
+    c.bench_function("sum_squares_10k", |b| b.iter(|| sum_squares(black_box(&data))));
 }
 criterion_group!(benches, bench_sum);
 criterion_main!(benches);
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحضّر `bench_sum` مصفوفة الاختبار `data` مرة واحدة خارج حلقة `b.iter(...)` حتى لا يدخل زمن التهيئة في القياس.
+2. يمرّر `black_box(&data)` المدخل عبر حاجز تحسين مبهم في كل دورة قياس.
+3. يربط ماكرو `criterion_group!` و`criterion_main!` الدالة بـ `cargo bench` لإصدار تقرير إحصائي كامل.
 
 وبعد تثبيت القياس الميكروي عبر `criterion`، تشخّص أوامر Linux التالية اختناقات العتاد وخرائط اللهب وتجميع الدوال المولَّدة:
 

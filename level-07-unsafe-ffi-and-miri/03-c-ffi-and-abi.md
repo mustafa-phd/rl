@@ -46,7 +46,9 @@ println!("status={}, text={text}", meta.status);
 
 ## 2. توحيد التخطيط بـ `#[repr(C)]` وبناء نصوص C عبر `CString`
 
-يحق لمترجم Rust إعادة ترتيب حقول `struct`، فتفرض السمة **`#[repr(C)]`** ترتيب C القياسي. ولإرسال نص Rust إلى C نستخدم **`CString::new`** التي تُلحق `\0` وترفض أي `\0` داخلي:
+**المشكلة:** نصوص Rust (`&str`) تحفظ الطول منفصلًا ولا تنتهي ببايت صفري `\0`، فكيف نمرّر نصًا إلى C دون أن يقرأ خارج حدود الذاكرة؟
+
+**التشبيه:** فكّر في `CString::new` كـ **إضافة نقطة نهاية (`\0`) في آخر برقية تلغراف** مع رفض أي برقية تحوي نقطةً مبكرة في وسطها (`NulError`)؛ ويتوقف التشبيه هنا لأن `CString` يخصّص ذاكرة جديدة على الكومة ويجب أن يبقى حيًا طوال قراءة C لمؤشّره.
 
 ```rust
 use std::ffi::{CStr, CString};
@@ -59,13 +61,18 @@ println!("len={}", borrowed.to_bytes().len());
 // len=7
 ```
 
-بفضل `CString`/`CStr` تصبح حدود النص واضحة للطرفين دون قراءة خارج المخزن.
+**شرح خطوةً بخطوة:**
+1. يبني `CString::new("node-v7")` نص C مملوكًا يلحق البايت `\0` تلقائيًا ويرفض أي `\0` داخلي.
+2. تقرأ `CStr::from_ptr(owned.as_ptr())` النص كشريحة مستعارة داخل `unsafe` مع ضمان بقاء `owned` حيًا.
+3. تُعيد `borrowed.to_bytes()` البايتات دون `\0` فيطبع `len=7`.
 
 ---
 
 ## 3. استيراد دوال C (`unsafe extern "C"`) وتصدير دوال Rust (`#[unsafe(no_mangle)]`)
 
-في **Rust 2024** تُوسم كتلة الاستيراد بـ **`unsafe extern "C"`** لأن خطأ توقيع ABI يسبّب UB، وتُوسم سمة منع تشويه اسم الرمز بـ **`#[unsafe(no_mangle)]`** لأن تصادم الرموز في الرابط يسبّب UB. وعند تصدير دالة لـ C نلتقط أي ذعر بـ **`catch_unwind(AssertUnwindSafe(|| ...))`** ونحوّله إلى كود خطأ:
+**المشكلة:** كيف نستدعي دالة مكتوبة بلغة C (مثل `libc::abs`) مع جعل مخاطر تطابق الـ ABI مرئية بوضوح للمترجم وللمدقّق؟
+
+**التشبيه:** كتلة **`unsafe extern "C"`** تشبه **معبرًا حدوديًا معلَّمًا بلافتة تفتيش**: التوقيع الذي تكتبه فيها هو «تعهد جمركي» بأن الطرف الآخر يطابق الأنواع تمامًا، وأي خطأ فيه يسبّب UB؛ ويتوقف التشبيه لأن دوال C المشروطة مثل `abs` تظل `unsafe` عند كل استدعاء (لأن `abs(c_int::MIN)` يسبّب فيضانًا موقّعًا).
 
 ```rust
 use std::ffi::c_int;
@@ -81,52 +88,69 @@ println!("abs={positive}");
 // abs=7
 ```
 
+**شرح خطوةً بخطوة:**
+1. نُعلن دالة `abs` داخل `unsafe extern "C"` بنوع `c_int` المحمول من `std::ffi`.
+2. نُثبت في تعليق `// SAFETY:` أن `-7 != c_int::MIN` قبل استدعائها داخل `unsafe`.
+3. تعود النتيجة `7` دون أي تحويل نوع يدوي خطِر.
+
 ## مثال عملي: حدود C FFI محمية بفحص `null` و`catch_unwind`
 
-يجمع المثال التالي تصدير دالة C محمية بـ `catch_unwind` وفحص `ptr.is_null()` مع استدعاء `libc::abs`:
+### أ. تصدير دالة C محمية بفحص `ptr.is_null()`
+
+**المشكلة:** عندما يستدعي كود C دالة مصدَّرة من Rust، قد يمرّر مؤشّرًا صفريًا `NULL`؛ فكيف نرفضه بأمان قبل استدعاء `CStr::from_ptr`؟
+
+**التشبيه:** فحص `ptr.is_null()` هو **بوابة أمنية عند المدخل**: نعيد كود خطأ `-1` فورًا قبل لمس الذاكرة، وتمنع سمة **`#[unsafe(no_mangle)]`** تغيير اسم الدالة ليجده الرابط في C؛ ويتوقف التشبيه هنا لأن الفحص وحده لا يكشف المؤشّر المعلّق، لذا تبقى الدالة `unsafe extern "C" fn` بعقد `# Safety`.
 
 ```rust
 use std::ffi::{CStr, CString, c_char, c_int};
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-#[repr(C)]
-pub struct TagAudit {
-    status: c_int,
-    ascii_digits: u32,
-}
-
 /// # Safety
-/// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL طوال الاستدعاء.
+/// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_count_c_digits(ptr: *const c_char) -> TagAudit {
-    if ptr.is_null() {
-        return TagAudit { status: -1, ascii_digits: 0 };
-    }
-    let res = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
-        let cstr = unsafe { CStr::from_ptr(ptr) };
-        let digits = cstr
-            .to_bytes()
-            .iter()
-            .filter(|b| b.is_ascii_digit())
-            .count() as u32;
-        TagAudit { status: 0, ascii_digits: digits }
-    }));
-    res.unwrap_or(TagAudit { status: -2, ascii_digits: 0 })
+pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
+    if ptr.is_null() { return -1; }
+    // SAFETY: `ptr` غير صفري وعقد `# Safety` يضمن نص C صالحًا ومنتهيًا بـ NUL.
+    let bytes = unsafe { CStr::from_ptr(ptr) }.to_bytes();
+    bytes.iter().filter(|b| b.is_ascii_digit()).count() as c_int
 }
-
-unsafe extern "C" {
-    fn abs(input: c_int) -> c_int;
-}
-
-let tag = CString::new("node-2024-v7").expect("لا يحتوي NUL داخلي");
+let tag = CString::new("node-2024-v7").unwrap();
 // SAFETY: `tag` حيّ و`as_ptr()` يشير إلى نص C صالح ومنتهٍ بـ NUL.
-let audit = unsafe { rust_count_c_digits(tag.as_ptr()) };
-// SAFETY: `-42 != c_int::MIN` لذا لا يحدث فيضان عدد صحيح بإشارة في `abs`.
-let positive = unsafe { abs(-42) };
-println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digits);
-// status=0, digits=5, abs=42
+let digits = unsafe { rust_count_digits(tag.as_ptr()) };
+println!("digits={digits}");
+// digits=5
 ```
+
+**شرح خطوةً بخطوة:**
+1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونلتزم باتفاقية `pub unsafe extern "C" fn` مع عقد `# Safety`.
+2. نتحقق أولًا من `ptr.is_null()` ونعيد `-1` فورًا قبل أي تفكيك.
+3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام ASCII فيطبع `digits=5`.
+
+### ب. حجز الذعر (`panic!`) على حدود FFI بـ `catch_unwind`
+
+**المشكلة:** إذا أطلقت دالة Rust مصدَّرة إلى C ذعرًا (`panic!`)، فإن عبوره حدّ `extern "C"` يُجهض العملية فورًا؛ فكيف نحجزه ونحوّله إلى كود خطأ رقمي؟
+
+**التشبيه:** الدالة **`catch_unwind`** تعمل كـ **جدار حريق على الحدود**: أي استثناء يندلع داخل Rust يُحتوى داخل الجدار ويُترجم إلى رمز خطأ `-2` يفهمه C؛ ويتوقف التشبيه عند البناء بـ `panic = "abort"` حيث يُجهض البرنامج فورًا قبل الوصول إلى الجدار.
+
+```rust
+use std::ffi::c_int;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_safe_div(a: c_int, b: c_int) -> c_int {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        assert!(b != 0, "قسمة على صفر");
+        a / b
+    }));
+    res.unwrap_or(-2)
+}
+assert_eq!(rust_safe_div(42, 6), 7);
+assert_eq!(rust_safe_div(42, 0), -2);
+println!("ok={}, caught={}", rust_safe_div(42, 6), rust_safe_div(42, 0));
+// ok=7, caught=-2
+```
+
+**شرح خطوةً بخطوة:**
+1. نغلّف منطق الدالة داخل `catch_unwind(AssertUnwindSafe(|| ...))` لالتقاط أي تفريغ ذعر قبل خروجه عبر `extern "C"`.
+2. يحوّل `res.unwrap_or(-2)` أي `Err` ناتج عن الذعر إلى كود خطأ C صريح `-2`.
+3. ينجح المسار السليم (`7`) ويُحتوى مسار القسمة على صفر بأمان (`-2`) دون إجهاض العملية. *(وللحصول على مساعدات سلامة FFI الكاملة، راجع [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
@@ -232,7 +256,8 @@ println!("res={res}");
 ### 1. أنماط السلامة الخمسة وركائز نظام الأنواع على حدود FFI
 
 1. **فك التعدادات (`#[repr(i32)]`) و`bool` بـ `TryFrom` و`raw != 0`:** قبول `enum` أو `bool` مباشرةً عبر `extern "C"` يُحدث UB فوريًا إذا مرّر C قيمة غير صالحة.
-2. **قاعدة `(NULL, 0)` وإغلاقات الرتبة العليا `for<'a>` (HRTB):** إرجاع `&'a [u8]` مباشرةً من `*const u8` يترك `'a` غير مقيّد (يمكن ترقيته إلى `'static` فيحدث UAF). تمرير الشريحة إلى **`f: impl for<'a> FnOnce(&'a [u8]) -> R`** يجعل الدالة تختار `'a` ويرفض المترجم أي تهريب بخطأ **`E0521`**. افحص `count == 0` قبل `is_null()` و`ptr.is_aligned()` و`checked_mul(size_of::<T>()).is_some_and(|b| b <= isize::MAX as usize)` (لا تقارن بـ `<= Some(...)` لأن `None < Some(_)`!).
+2. **إغلاقات الرتبة العليا `for<'a>` (HRTB):** تعني صيغة **`for<'a> FnOnce(&'a [u8]) -> R`** «إغلاق يعمل لأي عمر `'a` تختاره الدالة بنفسها» بدل أن يختاره المستدعي؛ فإرجاع `&'a [u8]` مباشرةً من `*const u8` يترك `'a` غير مقيّد (فيُرقّى إلى `'static` ويحدث UAF)، أما تمريره إلى إغلاق `for<'a>` فيمنع تهريب الشريحة للخارج وقت الترجمة (`E0521`).
+3. **قاعدة `(NULL, 0)` وفحص الطول:** افحص `count == 0` قبل `is_null()` و`ptr.is_aligned()` و`checked_mul(size_of::<T>()).is_some_and(|b| b <= isize::MAX as usize)` (لا تقارن بـ `<= Some(...)` لأن `None < Some(_)`!).
 
 ```rust
 use std::{ffi::c_int, mem::size_of, ptr, slice};

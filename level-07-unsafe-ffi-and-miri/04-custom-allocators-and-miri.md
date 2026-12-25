@@ -44,7 +44,9 @@ println!("stack={stack_val}, heap={heap_val:#X}");
 
 ## 2. تهيئة المصفوفات الثابتة عبر `MaybeUninit` و`inline const`
 
-لبناء مصفوفة ثابتة `[u32; 4]` دون تهيئة مسبقة مزدوجة ودون اشتراط سمة `Copy`، نستخدم الكتلة الثابتة المضمّنة **`[const { MaybeUninit::uninit() }; 4]`** ثم نملأ كل خانة بـ `slot.write(...)`:
+**المشكلة:** كيف نبني مصفوفة ثابتة `[T; 4]` عنصرًا فعنصرًا دون تهيئة مزدوجة ودون اشتراط سمة `Copy` على النوع `T`؟
+
+**التشبيه:** الأمر يشبه **صينية من 4 قوالب فارغة**: بدل ملئها بالماء أولًا ثم تفريغه لصبّ الخرسانة (تهيئة مزدوجة)، نبدأ بقوالب غير مهيّأة عبر **`[const { MaybeUninit::uninit() }; 4]`** ونصبّ القيمة النهائية في كل قالب مباشرةً بـ `slot.write(...)`؛ ويتوقف التشبيه إذا أخرجت الصينية (`assume_init`) قبل امتلاء جميع القوالب، فهذا UB فوري.
 
 ```rust
 use std::mem::MaybeUninit;
@@ -63,6 +65,11 @@ assert_eq!(sq, [1, 4, 9, 16]);
 println!("squares={sq:?}");
 // squares=[1, 4, 9, 16]
 ```
+
+**شرح خطوةً بخطوة:**
+1. تُنشئ الكتلة الثابتة `[const { MaybeUninit::uninit() }; 4]` مصفوفة غير مهيّأة دون اشتراط `T: Copy`.
+2. تملأ الحلقة كل خانة بـ `slot.write(...)` في كود آمن تمامًا.
+3. بعد اكتمال الخانات الأربع نحولها بـ `buf.map(|slot| unsafe { slot.assume_init() })` فتطبع `[1, 4, 9, 16]`.
 
 ### خطأ قريب (Near-Miss): معاملة `MaybeUninit<u32>` كقيمة `u32` مباشرةً
 
@@ -83,48 +90,32 @@ println!("{y}");
 
 ## مثال عملي: حارس التفكيك `StageGuard` عند الانهيار في تهيئة مرحلية
 
-لأن `MaybeUninit<A>` لا يُسقط محتواه تلقائيًا، فإن أي `panic!` أثناء تهيئة المرحلة الثانية في `init_pair` يسرّب القيمة المهيّأة في المرحلة الأولى. الحل هو حارس **`StageGuard`** محلي يستدعي **`assume_init_drop()`** عند التفكيك فقط، ثم نُعطّله بـ **`std::mem::forget(guard)`** فور نجاح المرحلتين:
+**المشكلة:** لأن `MaybeUninit<A>` لا يُسقط محتواه تلقائيًا، فإن أي `panic!` أثناء تهيئة المرحلة الثانية في `init_pair` سيسرّب القيمة المهيّأة في المرحلة الأولى.
+
+**التشبيه:** فكّر في **`StageGuard`** كـ **صمام أمان تلقائي**: بمجرد ملء المرحلة الأولى نفعّل الصمام، فإذا انهار البرنامج أثناء المرحلة الثانية يفرّغ الصمام المرحلة الأولى تلقائيًا عبر `assume_init_drop()`، وعند نجاح المرحلتين نُبطِل الصمام بـ **`std::mem::forget(guard)`**؛ ويتوقف التشبيه هنا لأن نسيان `mem::forget(guard)` يسبّب إسقاطًا مزدوجًا (**Double-Free = UB**).
 
 ```rust
-use std::cell::Cell;
 use std::mem::{self, MaybeUninit};
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 struct StageGuard<'a, A>(&'a mut MaybeUninit<A>);
-
 impl<A> Drop for StageGuard<'_, A> {
-    fn drop(&mut self) {
-        // SAFETY: كُتبت قيمة `A` صالحة داخل `self.0` قبل إنشاء الحارس.
-        unsafe { self.0.assume_init_drop(); }
-    }
+    // SAFETY: كُتبت قيمة `A` صالحة داخل `self.0` قبل إنشاء الحارس.
+    fn drop(&mut self) { unsafe { self.0.assume_init_drop(); } }
 }
-
-fn init_pair<A, B>(make_a: impl FnOnce() -> A, make_b: impl FnOnce() -> B) -> (A, B) {
-    let mut first = MaybeUninit::uninit();
-    first.write(make_a());
+fn init_pair<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    let mut first = MaybeUninit::new(a());
     let guard = StageGuard(&mut first);
-    let second = make_b(); // عند حدوث panic هنا يُسقط StageGuard قيمة `first`
-    mem::forget(guard); // نجاح المرحلتين: عطّل الحارس لمنع الإسقاط المزدوج
+    let second = b(); // عند panic هنا يُسقط StageGuard قيمة `first` تلقائيًا
+    mem::forget(guard);
     // SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
     (unsafe { first.assume_init() }, second)
 }
-
-struct DropCount<'a>(&'a Cell<usize>);
-impl Drop for DropCount<'_> {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() + 1);
-    }
-}
-
-let (ok_a, ok_b) = init_pair(|| String::from("ok"), || 7u8);
-let drops = Cell::new(0usize);
-let failed = catch_unwind(AssertUnwindSafe(|| {
-    init_pair(|| DropCount(&drops), || -> u8 { panic!("فشل متعمد") })
-}));
-assert!(failed.is_err() && drops.get() == 1);
-println!("ok=({ok_a}, {ok_b}), unwind_drops={}", drops.get());
-// ok=(ok, 7), unwind_drops=1
+assert_eq!(init_pair(|| String::from("ok"), || 7u8), (String::from("ok"), 7));
 ```
+
+**شرح خطوةً بخطوة:**
+1. نهيّئ `first` بـ `MaybeUninit::new(a())` ثم نُنشئ الحارس `StageGuard(&mut first)`.
+2. إذا أطلقت `b()` ذعرًا، يتفكك المكدّس ويُشغّل `StageGuard::drop` لإسقاط `first` بـ `assume_init_drop()`.
+3. عند نجاح `b()` نعطّل الحارس بـ `mem::forget(guard)` ونعيد `(first.assume_init(), second)`. *(اختبار مسار الانهيار بـ `catch_unwind` موجود في الملحق أدناه وفي [`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs)).*
 
 يوضّح المخطط التالي مساري النجاح والانهيار في `StageGuard`:
 
@@ -140,17 +131,15 @@ first: MaybeUninit<A>
 
 ## 3. سلامة التحرير عند الانهيار (`DeallocGuard`)
 
-عند كتابة `Drop::drop` لغلاف يخصّص ذاكرة على الكومة، إذا استدعيت `drop_in_place` ثم `dealloc` كسطرين متتابعين وأطلق `T::drop` ذعرًا (`panic!`)، فلن يصل التنفيذ إلى `dealloc` فتُسرَّب الكتلة للأبد. الحل هو إنشاء حارس محلي **`DeallocGuard`** **قبل** `drop_in_place` ليُحرّر الذاكرة حتميًا بترتيب التفكيك العكسي (`LIFO`):
+**المشكلة:** عند كتابة `Drop::drop` لغلاف يخصّص ذاكرة على الكومة، إذا أطلق `T::drop` ذعرًا داخل `drop_in_place` فلن يصل التنفيذ إلى `dealloc` فتُسرَّب الكتلة للأبد.
+
+**التشبيه:** تخيّل عاملَين يغادران ورشة عمل: إذا انقطع التيار أثناء تنظيف المعدات (`drop_in_place`) فلن يُغلق الباب (`dealloc`) إلا إذا وُكّل حارس مستقل (**`DeallocGuard`**) يُنشأ **قبل** `drop_in_place` فيعمل حتميًا بترتيب التفكيك العكسي (`LIFO`)؛ ويتوقف التشبيه إذا كانت القيمة `ZST` (`size_of::<T>() == 0`) حيث يجب تخطّي `dealloc` تمامًا.
 
 ```rust
 // [أداة: مثال تسريب ذاكرة عند التفكيك يكشفه Miri — لا يُستخدم في الإنتاج]
 use std::alloc::{Layout, dealloc};
 use std::ptr::NonNull;
-
-struct LeakySlot<T> {
-    ptr: NonNull<T>,
-}
-
+struct LeakySlot<T> { ptr: NonNull<T> }
 impl<T> Drop for LeakySlot<T> {
     fn drop(&mut self) {
         // ❌ إذا أطلق `T::drop` ذعرًا هنا فلن يصل التنفيذ إلى `dealloc` -> تسريب!
@@ -161,6 +150,11 @@ impl<T> Drop for LeakySlot<T> {
     }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. يستدعي `LeakySlot::drop` الدالة `drop_in_place()` مباشرةً قبل `dealloc`.
+2. إذا أطلق `T::drop` ذعرًا، يتوقف الجسم فورًا ويُتخطّى `dealloc` فيسجّل Miri تسريب ذاكرة.
+3. الحل الكامل بحارس `DeallocGuard` (الذي يُنشأ قبل `drop_in_place`) مشروح ومُختبَر بالكامل في الملحق أدناه.
 
 ---
 
@@ -311,7 +305,10 @@ drop(SafeSlot::new(()));
 drop(SafeSlot::new(42u64));
 ```
 
-وعندما يُطلق `T::drop` ذعرًا متعمّدًا أثناء التفكيك، يضمن الحارس `DeallocGuard` تحرير كتلة الكومة بلا تسريب (بترتيب `LIFO` العكسي):
+وعندما يُطلق `T::drop` ذعرًا متعمّدًا أثناء التفكيك، يعمل التفكيك العكسي للمتغيرات المحلية (`LIFO`) لصالحنا:
+- يُنشأ الحارس `_guard` قبل استدعاء `ptr::drop_in_place` فيُدفَع في مكدّس التفكيك أولًا.
+- إذا اندلع ذعر داخل `PanicOnDrop::drop`، يستمر تفريغ المكدّس فيُنفَّذ `DeallocGuard::drop` ويستدعي `dealloc` بلا تسريب ذاكرة.
+- نتحقّق من هذا السلوك عمليًا عبر `catch_unwind` وعدّاد `Cell<usize>`:
 
 ```rust
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
@@ -359,6 +356,45 @@ println!("safe_slot_drops={}", drops.get());
 ```
 
 ### 3. عقد `unsafe impl GlobalAlloc` (أربعة شروط قاتلة عند خرقها)
+
+قبل الانتقال إلى عقد `GlobalAlloc`، لاحظ كيف يطبّق `StageGuard` المبدأ نفسه على التهيئة الجزئية لزوج `(A, B)`:
+- إذا نجحت `a()` وفشلت `b()` بذعر، يُسقط `StageGuard` القيمة المهيّأة `first` عبر `assume_init_drop()` تلقائيًا.
+- أما إذا نجحت `b()` فنُبطل الحارس بـ `mem::forget(guard)` حتى لا يُسقط القيمة مرتين عند إرجاعها.
+- يثبت الاختبار التالي عبر `catch_unwind` وعدّاد `DropCount` أن `drops == 1` بالضبط:
+
+```rust
+use std::cell::Cell;
+use std::mem::{self, MaybeUninit};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+struct StageGuard<'a, A>(&'a mut MaybeUninit<A>);
+impl<A> Drop for StageGuard<'_, A> {
+    fn drop(&mut self) {
+        // SAFETY: كُتبت قيمة `A` صالحة داخل `self.0` قبل إنشاء الحارس.
+        unsafe { self.0.assume_init_drop(); }
+    }
+}
+fn init_pair<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    let mut first = MaybeUninit::new(a());
+    let guard = StageGuard(&mut first);
+    let second = b();
+    mem::forget(guard);
+    // SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
+    (unsafe { first.assume_init() }, second)
+}
+struct DropCount<'a>(&'a Cell<usize>);
+impl Drop for DropCount<'_> {
+    fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+}
+
+let drops = Cell::new(0usize);
+let failed = catch_unwind(AssertUnwindSafe(|| {
+    init_pair(|| DropCount(&drops), || -> u8 { panic!("فشل متعمد") })
+}));
+assert!(failed.is_err() && drops.get() == 1);
+println!("unwind_drops={}", drops.get());
+// unwind_drops=1
+```
 
 1. **`Sync` عند `#[global_allocator]`:** لا يفرض `GlobalAlloc` نفسه `: Sync`، لكن تسجيله في `static` بسمة `#[global_allocator]` يفرض `Sync` لأنه يُشارَك بين جميع الخيوط دون قفل خارجي.
 2. **منع التفريغ (`No Unwinding`) وقاعدة `Layout`:** لا يجوز لـ `alloc`/`dealloc` تفريغ `panic!` خارجها، وتمرير حجم `0` إلى `alloc` أو `Layout` مختلف إلى `dealloc` يُعدّ **UB فوريًا**.

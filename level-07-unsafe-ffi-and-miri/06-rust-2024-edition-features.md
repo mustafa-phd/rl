@@ -13,7 +13,6 @@ use std::ffi::c_int;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rl_clamp_pct(v: c_int) -> c_int { v.clamp(0, 100) }
-
 mod ffi {
     use std::ffi::c_int;
     unsafe extern "C" { pub safe fn rl_clamp_pct(v: c_int) -> c_int; }
@@ -39,29 +38,45 @@ println!("input={raw_input}, clamped={clamped}");
 
 ## مثال عملي: تصدير واستيراد دوال C ABI وحرفيات `c"..."` في Rust 2024
 
-يجمع المثال التالي التصدير بـ `#[unsafe(no_mangle)]` و`#[unsafe(export_name)]` مع الاستيراد المزدوج (`safe fn` و`unsafe fn`) وحرفية `c"rust2024"`:
+### أ. التصدير بـ `#[unsafe(no_mangle)]` / `#[unsafe(export_name)]` واستيراد `safe fn`
+
+**المشكلة:** كيف نفرّق في Rust 2024 بين دالة C كلّية خالية من الشروط المسبقة (`safe fn`) وبين تصدير رمز رابط قد يتصادم اسمه (`#[unsafe(export_name)]`)؟
+
+**التشبيه:** تخيّل **سجّل أسماء تجارية موحّدًا**: تسجيل اسم عام (`#[unsafe(no_mangle)]` أو `export_name`) مسؤولية خطرة لأن تكرار الاسم يفسد الرابط، أما دالة كلّية مثل `clamp_percent_c` فتعمل كـ **آلة حاسبة لا تقبل أي مدخل غير صالح** فيجوز استيرادها كـ `safe fn` داخل `unsafe extern "C"`؛ ويتوقف التشبيه عند أي دالة قد تسبّب فيضانًا أو تتوقع مؤشّرًا غير صفري.
 
 ```rust
-use std::ffi::{c_char, c_int};
-
+use std::ffi::c_int;
 mod c_abi {
     use std::ffi::c_int;
-
     #[unsafe(no_mangle)]
-    pub extern "C" fn clamp_percent_c(v: c_int) -> c_int {
-        v.clamp(0, 100)
-    }
-
+    pub extern "C" fn clamp_percent_c(v: c_int) -> c_int { v.clamp(0, 100) }
     #[unsafe(export_name = "rl_add_saturating_c")]
-    pub extern "C" fn add_saturating_internal(a: c_int, b: c_int) -> c_int {
-        a.saturating_add(b)
-    }
+    pub extern "C" fn add_sat(a: c_int, b: c_int) -> c_int { a.saturating_add(b) }
 }
-
 unsafe extern "C" {
     safe fn clamp_percent_c(v: c_int) -> c_int;
     #[link_name = "rl_add_saturating_c"]
     safe fn add_saturating_c(a: c_int, b: c_int) -> c_int;
+}
+println!("pct={}, sat={}", clamp_percent_c(180), add_saturating_c(c_int::MAX, 10));
+// pct=100, sat=2147483647
+```
+
+**شرح خطوةً بخطوة:**
+1. تُصدّر الوحدة `c_abi` دالتين بسمتَي `#[unsafe(no_mangle)]` و`#[unsafe(export_name = "...")]` الإلزاميتين في Rust 2024.
+2. تُستورَدان داخل `unsafe extern "C"` كـ `safe fn` لأنهما كليتان لا تملكان أي شرط مسبق.
+3. نستدعيهما مباشرةً في كود آمن دون كتلة `unsafe` فيطبع `pct=100, sat=2147483647`.
+
+### ب. دوال `unsafe fn` المشروطة وحرفيات نصوص C (`c"..."`)
+
+**المشكلة:** كيف نستدعي دوال `libc` ذات الشروط المسبقة (`abs` و`strlen`) مع تمرير نص C ثابت بصفر تخصيص؟
+
+**التشبيه:** حرفية **`c"rust2024"`** تشبه **لافتة مطبوعة مسبقًا تنتهي بـ `\0` في الذاكرة الساكنة**: لا تحتاج إلى `CString::new` على الكومة، لكن استدعاء `abs` و`strlen` يظل داخل `unsafe` لأن لكل منهما شرطًا مسبقًا (`x != c_int::MIN` ونهاية `\0`)؛ ويتوقف التشبيه إذا احتجت لبناء النص ديناميكيًا وقت التشغيل فهنا تعود إلى `CString`.
+
+```rust
+use std::ffi::{c_char, c_int};
+
+unsafe extern "C" {
     // تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضان عدد صحيح بإشارة (UB) في ISO C
     unsafe fn abs(x: c_int) -> c_int;
     // تبقى unsafe لأن strlen تشترط نصًا منتهيًا بـ NUL
@@ -70,49 +85,47 @@ unsafe extern "C" {
 
 // SAFETY: `-9 != c_int::MIN` لذا لا يقع فيضان إشارة في `libc::abs`.
 let mag = unsafe { abs(-9) };
-let pct = clamp_percent_c(mag * 20);
-let clamped = add_saturating_c(c_int::MAX, 10);
 // SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ بـ NUL طوال استدعاء `strlen`.
 let c_len = unsafe { strlen(c"rust2024".as_ptr()) };
-
-assert_eq!((pct, clamped, c_len), (100, c_int::MAX, 8));
-println!("pct={pct} | clamped={clamped} | c_len={c_len}");
-// pct=100 | clamped=2147483647 | c_len=8
+println!("mag={mag} | c_len={c_len}");
+// mag=9 | c_len=8
 ```
+
+**شرح خطوةً بخطوة:**
+1. تبقى `abs` و`strlen` موسومتين بـ `unsafe fn` داخل `unsafe extern "C"` لوجود شروط مسبقة صارمة.
+2. تُنتج الحرفية `c"rust2024"` مرجع `&'static CStr` منتهيًا بـ `\0` وقت الترجمة بصفر تخصيص.
+3. نوثّق تعليق `// SAFETY:` فوق كل استدعاء فيطبع `mag=9 | c_len=8`.
 
 ---
 
 ## 2. تقليص مساحة التدقيق: `unsafe_op_in_unsafe_fn` و`static_mut_refs`
 
-يُغلق Rust 2024 ثغرتَين متلازمتَين في التدقيق والحالة العالمية:
+**المشكلة:** كيف نقلّص مساحة التدقيق داخل `unsafe fn` ونتجنب خرق `noalias` العالمي عند التعامل مع حالة ساكنة مشتركة؟
 
-- **`unsafe_op_in_unsafe_fn`:** حتى داخل دالة مُعلَنة `unsafe fn`، يجب حصر كل عملية خطرة داخل كتلة **`unsafe { ... }`** صريحة مسبوقة بـ `// SAFETY:` بدل عدّ جسم الدالة كاملًا غير آمن.
-- **`static_mut_refs` والبديلان الآمنان:** يُحظر إنشاء مراجع `&`/`&mut` لمتغيّر `static mut` لمنع خرق `noalias` العالمي؛ استبدلها أولًا بنوع متزامن مثل **`AtomicU64`**، وعند الضرورة القصوى اشتقّ مؤشّرًا خامًا مباشرةً عبر **`&raw mut`** و **`&raw const`**:
+**التشبيه:** تفعيل **`unsafe_op_in_unsafe_fn`** يشبه **وضع سياج داخلي حول الموقد داخل المطبخ نفسه**: كون الدالة `unsafe fn` لا يعني أن كل سطر فيها خطر؛ بل نُحيط كل تفكيك مؤشّر بـ `unsafe { ... }` صريحة. أما **`static_mut_refs`** فتمنع أخذ `&mut` لمتغيّر عام قابل للتعديل لأن ذلك يدّعي تفردًا عالميًا، فنستبدله بـ **`AtomicU64`** أو نشتقّ مؤشّرًا خامًا عبر **`&raw mut`** و **`&raw const`**؛ ويتوقف التشبيه هنا لأن `&raw mut` لا يضيف قفلًا بين الخيوط.
 
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
-
 static SAFE_REQUESTS: AtomicU64 = AtomicU64::new(0);
 static mut RAW_COUNTER: u32 = 0;
-
-/// # Safety
-/// يجب استدعاؤها من خيط واحد فقط دون أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
-unsafe fn bump_raw_counter() -> u32 {
+/// # Safety: استدعاء وحيد الخيط فقط بلا ترادف على `RAW_COUNTER`.
+unsafe fn bump_raw() -> u32 {
     // SAFETY: يضمن عقد `# Safety` استدعاءً وحيد الخيط بلا ترادف على `RAW_COUNTER`.
     unsafe {
-        let ptr: *mut u32 = &raw mut RAW_COUNTER;
-        *ptr += 1;
+        *(&raw mut RAW_COUNTER) += 1;
         *(&raw const RAW_COUNTER)
     }
 }
-
 SAFE_REQUESTS.fetch_add(1, Ordering::Relaxed);
 // SAFETY: البرنامج وحيد الخيط ولا يوجد أي مؤشّر آخر نشط إلى `RAW_COUNTER`.
-let raw_val = unsafe { bump_raw_counter() };
-assert_eq!((SAFE_REQUESTS.load(Ordering::Relaxed), raw_val), (1, 1));
-println!("safe_requests=1 | raw_counter={raw_val}");
-// safe_requests=1 | raw_counter=1
+let raw = unsafe { bump_raw() };
+assert_eq!((SAFE_REQUESTS.load(Ordering::Relaxed), raw), (1, 1));
 ```
+
+**شرح خطوةً بخطوة:**
+1. يمثّل `SAFE_REQUESTS: AtomicU64` البديل الآمن المفضّل للحالة العالمية دون أي `unsafe`.
+2. داخل `unsafe fn bump_raw()` نحصر الوصول إلى `RAW_COUNTER` داخل كتلة `unsafe { ... }` صريحة التزامًا بـ `unsafe_op_in_unsafe_fn`.
+3. نشتق المؤشّرين بـ `&raw mut` و`&raw const` بدل `&mut RAW_COUNTER` التزامًا بقاعدة `static_mut_refs`.
 
 ---
 
