@@ -52,14 +52,14 @@
 > **الدليل والتطبيق العملي:** [دليل المستوى 1](level-01-foundations/README.md) · المشاريع المرجعية: [`examples/level-01-log-scanner/`](examples/level-01-log-scanner/) و[`examples/level-01-borrow-lab/`](examples/level-01-borrow-lab/) · مختبر البداية: [`exercises/ex-01-ownership/`](exercises/ex-01-ownership/)
 
 ### المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة ([`level-02-domain-and-abstractions/`](level-02-domain-and-abstractions/README.md))
-1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`
-2. [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](level-02-domain-and-abstractions/02-typestate-and-invariants.md) — `Parse, don't validate`، `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، `#[repr(transparent)]`، والانتقالات الأفينية
-3. [2.2ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md) — حدود الرؤية و `mod sealed`، `Typestate Builder`، `const generics`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس)
-4. [2.3أ التعميم وقيود السمات](level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) — الدوال العامة، `where`، `impl Trait`، Turbofish `::<T>`، الدوال الافتراضية، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم
-5. [2.3ب الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md) — `type Item` مقابل `Trait<T>`، و `dyn Trait` و `vtable`
-6. [2.4 المكررات والدوال المغلقة](level-02-domain-and-abstractions/04-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
-7. [2.5 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) — `Deref`، `Box`، `Rc`/`Weak`، `Cell`/`RefCell`، `UnsafeCell`، و `Cow<'a, T>`
-8. [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/06-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
+1. [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](level-02-domain-and-abstractions/01-structs-enums-and-adts.md) — `struct`، `enum`، `match` الشامل، `if let`، `let...else`، وتمرير `Result`/`?` الملموس
+2. [2.2 التعميم، قيود السمات، والعموميات الثابتة](level-02-domain-and-abstractions/02-generics-and-trait-bounds.md) — `trait`، `#[derive(...)]`، الدوال العامة، `where`، `const generics`، `impl Trait`، `From`/`Into`، Turbofish `::<T>`، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم
+3. [2.3 الأنواع المرتبطة وكائنات السمات](level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md) — `type Item`/`type Error` (`TryFrom`) مقابل `Trait<T>`، و `&dyn Trait` و `vtable`
+4. [2.4 المؤشرات الذكية والتعديل الداخلي](level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md) — `Deref`، `Box` (والأنواع العودية و `Box<dyn Trait>`)، `Rc`/`Weak`، `Cell`/`RefCell`، `UnsafeCell`، و `Cow<'a, T>`
+5. [2.5 المكررات والدوال المغلقة](level-02-domain-and-abstractions/05-iterators-and-closures.md) — `Iterator` الكسول، وسمات `Fn`/`FnMut`/`FnOnce`
+6. [2.6 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](level-02-domain-and-abstractions/06-typestate-and-invariants.md) — `Parse, don't validate`، `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، `#[repr(transparent)]`، والانتقالات الأفينية
+7. [2.6ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md) — حدود الرؤية و `mod sealed`، `Typestate Builder`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس)
+8. [2.7 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md) — `Vec`/`VecDeque`/`HashMap`/`HashSet`/`BTreeMap`/`BTreeSet`/`BinaryHeap`، `Entry API`، ومقاومة HashDoS
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 2](level-02-domain-and-abstractions/README.md) · المشروع المرجعي: [`examples/level-02-auth-fsm/`](examples/level-02-auth-fsm/) · مختبر البداية: [`exercises/ex-02-typestate/`](exercises/ex-02-typestate/)
 

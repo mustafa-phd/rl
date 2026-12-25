@@ -100,7 +100,7 @@ let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 
 ## 1. نمط السمة المختومة (`Sealed Trait Pattern`) وأثره على `SemVer`
 
-لتطبيق آلية السمات المختومة وحدود الرؤية (`mod sealed` و `Typestate`) من المبادئ الأولى راجع [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [الدرس 2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md).
+لتطبيق آلية السمات المختومة وحدود الرؤية (`mod sealed` و `Typestate`) من المبادئ الأولى راجع [الدرس 2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [الدرس 2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md).
 
 نركز هنا على بُعد **النشر والتوافق الدلالي (`SemVer`)** عندما تنشر سمة عامة (`pub trait HashAlg: private::Sealed`) يستدعيها المستخدمون أو يضعونها قيدًا عامًا دون أن يتمكنوا من تطبيقها خارجيًا:
 
@@ -152,43 +152,41 @@ impl crypto_api::HashAlg for CustomAlg {
 }
 ```
 
-## 2. مخاطر السمات التلقائية (`Auto-Trait SemVer Hazards`) وحارس `assert_send_sync::<T>()`
+## 2. حراس السمات وقت الترجمة ضد تراجع `SemVer` الصامت (`Trait-Contract Guards`)
 
-السمات التلقائية (**`Send`**، **`Sync`**، و **`Unpin`**) يشتقّها المترجم بنيويًا من **كل حقول الهيكل بما فيها الحقول الخاصة (`private`)**.
+يعتمد مستخدمو حزمتك على السمات التي يحققها كل نوع عام (مثل **`Copy`** و **`Clone`** و **`Eq`**؛ ولاحقًا سمات التزامن التلقائية في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)).
 
-هنا يقع أخطر فخّ `SemVer` صامت في Rust: إذا كان `pub struct Client` يحقق `Send + Sync` في الإصدار `1.0.0` ثم أضفت له في `1.1.0` حقلًا **خاصًا** من نوع `Rc<T>` أو `Cell<T>` أو `RefCell<T>` ظنًا أن الحقول الخاصة لا تمسّ الواجهة العامة، سيفقد `Client` سمة `Send`/`Sync` فورًا وينكسر كود كل مستخدم يضعه داخل `Arc<Client>` أو يمرّره بين الخيوط!
+وهنا يقع أحد أخطر فخاخ `SemVer` الصامتة في Rust: إذا كان `pub struct RequestId` يحقق `Copy + Clone` في الإصدار `1.0.0` ثم أضفت له في `1.1.0` حقلًا **خاصًا** غير قابل للنسخ السطحي مثل `String`، فسيسقط `Copy` عن النوع كله وينكسر كود كل مستخدم يعتمد على نسخ القيمة تلقائيًا!
 
-- **الحارس الوقائي وقت الترجمة:** أضف اختبارًا صفري التكلفة (`assert_send_sync::<T>()`) لجميع أنواع الواجهة العامة في مجموعات اختباراتك؛ إذا أسقط أي تعديل مستقبلي `Send` أو `Sync` عن طريق الخطأ، سيفشل البناء في CI قبل النشر.
+- **الحارس الوقائي وقت الترجمة:** أضف دوال فحص صفرية التكلفة مثل **`assert_copy_clone::<T>()`** لجميع أنواع الواجهة العامة داخل اختباراتك؛ فإذا أسقط أي تعديل مستقبلي عقد `Copy` أو `Clone` عن طريق الخطأ، سيفشل البناء في CI قبل النشر.
 
 ```rust
-use std::sync::Arc;
-
-pub struct Client {
-    _endpoint: Arc<str>, // حقل خاص يحقق Send + Sync
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestId {
+    _raw: u64, // حقل خاص يحقق Copy + Clone
 }
 
-// حارس وقت ترجمة يثبّت عقد Send + Sync في CI ضد التراجع الصامت
-fn assert_send_sync<T: Send + Sync>() {}
+// حارس وقت ترجمة يثبّت عقد Copy + Clone في CI ضد التراجع الصامت
+fn assert_copy_clone<T: Copy + Clone>() {}
 
-assert_send_sync::<Client>();
-println!("auto-trait SemVer contract verified");
-// auto-trait SemVer contract verified
+assert_copy_clone::<RequestId>();
+println!("trait SemVer contract verified");
+// trait SemVer contract verified
 ```
 
-بالمقابل، يلتقط الحارس نفسه التراجع الصامت فورًا إذا تسلّل حقل خاص غير آمن للخيوط مثل `Rc<String>` إلى الهيكل:
+بالمقابل، يلتقط الحارس نفسه التراجع الصامت فورًا إذا تسلّل حقل خاص مملوك على الكومة مثل `String` وأجبرك على إزالة `Copy` من الهيكل:
 
 ```rust
-// ❌ خطأ قريب (كسر SemVer صامت عبر حقل خاص): إضافة `Rc<String>` تُسقط `Send + Sync` تلقائيًا!
-use std::rc::Rc;
-
-pub struct BrokenClient {
-    _shared_cache: Rc<String>, // حقل خاص، لكنه يُسقط Send و Sync عن الهيكل كله!
+// ❌ خطأ قريب (كسر SemVer صامت عبر حقل خاص): استبدال u64 بـ String يُسقط Copy!
+#[derive(Debug, Clone)]
+pub struct BrokenRequestId {
+    _tag: String, // حقل خاص لا يحقق Copy، فينكسر عقد الواجهة العامة
 }
 
-fn assert_send_sync<T: Send + Sync>() {}
+fn assert_copy_clone<T: Copy + Clone>() {}
 
-// خطأ ترجمة E0277: `Rc<String>` cannot be sent between threads safely
-assert_send_sync::<BrokenClient>();
+// خطأ ترجمة E0277: the trait bound `BrokenRequestId: Copy` is not satisfied
+assert_copy_clone::<BrokenRequestId>();
 ```
 
 ## 3. قاعدة اليتيم والتماسك عبر حدود الحزم (`Orphan Rule & Coherence`, `E0117`)

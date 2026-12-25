@@ -242,7 +242,7 @@ load_timeout_ms();
 
 نبني المثال على مرحلتين متزامنتين بالكامل دون أي تزامن متعدد الخيوط:
 1. نلتقط ذعرًا معزولًا بـ `catch_unwind` ونستخرج رسالته من الحمولة الديناميكية (`&dyn std::any::Any`) عبر `downcast_ref`.
-2. نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** وسجل تدقيق **`RefCell<Vec<String>>`** (من [2.5 المؤشرات الذكية](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md)) عند حدٍّ وسيط؛ ولأن كليهما **`!RefUnwindSafe`**، نغلّف الإغلاق بـ **`AssertUnwindSafe`** مع استخدام `try_borrow_mut()` لتفادي أي استعارة متداخلة، ثم نستأنف الذعر الأصلي نظيفًا عبر **`resume_unwind`**:
+2. نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** وسجل تدقيق **`RefCell<Vec<String>>`** (من [2.4 المؤشرات الذكية](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md)) عند حدٍّ وسيط؛ ولأن كليهما **`!RefUnwindSafe`**، نغلّف الإغلاق بـ **`AssertUnwindSafe`** مع استخدام `try_borrow_mut()` لتفادي أي استعارة متداخلة، ثم نستأنف الذعر الأصلي نظيفًا عبر **`resume_unwind`**:
 
 ```rust
 use std::any::Any;

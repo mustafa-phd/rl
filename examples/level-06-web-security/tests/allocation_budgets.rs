@@ -20,10 +20,11 @@ use level_06_web_security::modern_auth::{
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
-    CacheKeyRequest, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy,
-    IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome, WebhookError,
-    WebhookVerifier, canonicalize_cache_key, check_graphql_budget, sanitize_graphql_error,
-    validate_cache_response_headers, validate_graphql_document,
+    CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError,
+    GraphQlGuardPolicy, IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome,
+    WebhookError, WebhookVerifier, canonicalize_cache_key, check_graphql_budget,
+    detect_cyclic_fragments, require_field_scope, sanitize_graphql_error,
+    validate_cache_response_headers, validate_fragment_graph, validate_graphql_document,
     validate_graphql_document_with_variables, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -310,12 +311,14 @@ fn assert_graphql_zero_per_identifier_allocs() {
     assert!(large_rep.is_ok());
 
     assert_eq!(
-        small_delta.allocs, 2,
-        "simple query should allocate only token Vec and operations Vec: {small_delta:?}"
+        small_delta,
+        AllocDelta::ZERO,
+        "simple query should validate with zero heap allocations via stack-backed buffers: {small_delta:?}"
     );
     assert_eq!(
-        large_delta.allocs, small_delta.allocs,
-        "adding 40+ identifiers and aliases must not perform per-identifier String allocations: small={small_delta:?}, large={large_delta:?}"
+        large_delta,
+        AllocDelta::ZERO,
+        "adding 40+ identifiers and aliases within inline token budget must perform zero heap allocations: small={small_delta:?}, large={large_delta:?}"
     );
 
     let frag_small = "\
@@ -344,7 +347,13 @@ fn assert_graphql_zero_per_identifier_allocs() {
     assert!(frag_large_rep.is_ok());
 
     assert_eq!(
-        frag_large_delta.allocs, frag_small_delta.allocs,
+        frag_small_delta,
+        AllocDelta::ZERO,
+        "single-pass fragment & variable validation must perform zero heap allocations: {frag_small_delta:?}"
+    );
+    assert_eq!(
+        frag_large_delta,
+        AllocDelta::ZERO,
         "fragment & variable validation must not allocate per identifier: small={frag_small_delta:?}, large={frag_large_delta:?}"
     );
 
@@ -368,6 +377,167 @@ fn assert_graphql_zero_per_identifier_allocs() {
         budget_introspect_delta,
         AllocDelta::ZERO,
         "check_graphql_budget introspection rejection must perform zero heap allocations: {budget_introspect_delta:?}"
+    );
+
+    // DoS-resistant zero-alloc error paths on validate_graphql_document:
+    let strict_policy = GraphQlGuardPolicy {
+        max_depth: 4,
+        max_aliases: 3,
+        max_cost: 20,
+        max_batch_size: 5,
+        max_fragment_expansions: 64,
+        introspection: IntrospectionPolicy::Disabled,
+        field_suggestions: FieldSuggestionPolicy::Redact,
+    };
+
+    // 1) Deep nesting rejection -> 0 heap allocations
+    let (deep_res, deep_delta) = measure_allocs(|| {
+        validate_graphql_document("query { a { b { c { d { e } } } } }", &strict_policy)
+    });
+    assert_eq!(
+        deep_res,
+        Err(GraphQlGuardError::DepthExceeded { depth: 5, max: 4 })
+    );
+    assert_eq!(
+        deep_delta,
+        AllocDelta::ZERO,
+        "deep nesting rejection must perform zero heap allocations: {deep_delta:?}"
+    );
+
+    // 2) Alias abuse rejection -> 0 heap allocations
+    let (alias_res, alias_delta) = measure_allocs(|| {
+        validate_graphql_document("query { a1: id a2: id a3: id a4: id }", &strict_policy)
+    });
+    assert_eq!(
+        alias_res,
+        Err(GraphQlGuardError::AliasLimitExceeded { aliases: 4, max: 3 })
+    );
+    assert_eq!(
+        alias_delta,
+        AllocDelta::ZERO,
+        "alias abuse rejection must perform zero heap allocations: {alias_delta:?}"
+    );
+
+    // 3) Cost/complexity abuse rejection -> 0 heap allocations
+    let (cost_res, cost_delta) = measure_allocs(|| {
+        validate_graphql_document(
+            "query { orders(first: 25) { id total status } }",
+            &strict_policy,
+        )
+    });
+    assert_eq!(
+        cost_res,
+        Err(GraphQlGuardError::CostExceeded { cost: 76, max: 20 })
+    );
+    assert_eq!(
+        cost_delta,
+        AllocDelta::ZERO,
+        "complexity/cost abuse rejection must perform zero heap allocations: {cost_delta:?}"
+    );
+
+    // 4) Cyclic fragment document rejection (referenced & unreferenced) -> 0 heap allocations
+    let cyclic_doc =
+        "query { user { ...A } } fragment A on User { id ...B } fragment B on User { name ...A }";
+    let (cyclic_res, cyclic_delta) =
+        measure_allocs(|| validate_graphql_document(cyclic_doc, &strict_policy));
+    assert!(matches!(
+        cyclic_res,
+        Err(GraphQlGuardError::CyclicFragment(_))
+    ));
+    assert_eq!(
+        cyclic_delta,
+        AllocDelta::ZERO,
+        "cyclic fragment document rejection must perform zero heap allocations: {cyclic_delta:?}"
+    );
+
+    let unref_cyclic_doc =
+        "query { viewer { id } } fragment X on User { ...Y } fragment Y on User { ...X }";
+    let (unref_res, unref_delta) =
+        measure_allocs(|| validate_graphql_document(unref_cyclic_doc, &strict_policy));
+    assert!(matches!(
+        unref_res,
+        Err(GraphQlGuardError::CyclicFragment(_))
+    ));
+    assert_eq!(
+        unref_delta,
+        AllocDelta::ZERO,
+        "unreferenced cyclic fragment rejection must perform zero heap allocations: {unref_delta:?}"
+    );
+
+    // 5) Standalone fragment graph cycle & diamond-bomb rejection -> 0 heap allocations
+    let cyclic_graph: HashMap<&str, &[&str]> =
+        HashMap::from([("FragA", &["FragB"][..]), ("FragB", &["FragA"][..])]);
+    let (graph_cyc_res, graph_cyc_delta) =
+        measure_allocs(|| detect_cyclic_fragments(&cyclic_graph));
+    assert!(matches!(
+        graph_cyc_res,
+        Err(GraphQlGuardError::CyclicFragment(_))
+    ));
+    assert_eq!(
+        graph_cyc_delta,
+        AllocDelta::ZERO,
+        "detect_cyclic_fragments on small cyclic graph must perform zero heap allocations: {graph_cyc_delta:?}"
+    );
+
+    let diamond_names: Vec<String> = (0..=15).map(|i| format!("D{i}")).collect();
+    let mut diamond_graph: HashMap<&str, Vec<&str>> = HashMap::with_capacity(16);
+    for level in 0..15 {
+        let next = diamond_names[level + 1].as_str();
+        diamond_graph.insert(diamond_names[level].as_str(), vec![next, next]);
+    }
+    diamond_graph.insert(diamond_names[15].as_str(), vec![]);
+    let (diamond_res, diamond_delta) =
+        measure_allocs(|| validate_fragment_graph(&diamond_graph, 1_000));
+    assert!(matches!(
+        diamond_res,
+        Err(GraphQlGuardError::FragmentExpansionExceeded {
+            expanded,
+            max: 1_000
+        }) if expanded > 1_000
+    ));
+    assert_eq!(
+        diamond_delta,
+        AllocDelta::ZERO,
+        "validate_fragment_graph diamond-bomb rejection must perform zero heap allocations: {diamond_delta:?}"
+    );
+
+    // 6) Field-scope authorization denial -> 0 heap allocations (InlineLabel instead of String)
+    let mut gql_issuer = GraphQlAuthIssuer::try_new().unwrap();
+    gql_issuer
+        .register_session("tok-member-no-pii", "user-42", ActorRole::Member)
+        .unwrap();
+    let member = ActorContext::authenticate("tok-member-no-pii", &gql_issuer).unwrap();
+    let mut authz = FieldAuthzPolicy::new();
+    authz.register("User", "ssn", FieldAuthzRule::RequiredScope("pii:read"));
+
+    let (authz_res, authz_delta) =
+        measure_allocs(|| authz.authorize_field("User", "ssn", &member, Some("user-42")));
+    assert_eq!(
+        authz_res,
+        Err(GraphQlGuardError::FieldScopeUnauthorized {
+            field: "User.ssn".into(),
+            required_scope: "pii:read".into(),
+        })
+    );
+    assert_eq!(
+        authz_delta,
+        AllocDelta::ZERO,
+        "FieldAuthzPolicy::authorize_field scope denial must perform zero heap allocations: {authz_delta:?}"
+    );
+
+    let (scope_res, scope_delta) =
+        measure_allocs(|| require_field_scope("User.ssn", "pii:read", &member));
+    assert_eq!(
+        scope_res,
+        Err(GraphQlGuardError::FieldScopeUnauthorized {
+            field: "User.ssn".into(),
+            required_scope: "pii:read".into(),
+        })
+    );
+    assert_eq!(
+        scope_delta,
+        AllocDelta::ZERO,
+        "require_field_scope denial must perform zero heap allocations: {scope_delta:?}"
     );
 }
 

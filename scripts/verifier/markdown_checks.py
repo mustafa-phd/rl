@@ -1066,19 +1066,6 @@ SINGLE_LINE_RUST_ITEM_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|struct)\b.*\{(.+)\}\s*$"
 )
 
-# Ratchet table for pre-existing legacy lessons outside clean levels (Levels 4, 6, 9, and 10)
-# so they cannot regress while every clean lesson enforces zero jammed lines strictly.
-JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
-    "level-02-domain-and-abstractions/02-typestate-and-invariants.md": 1,
-    "level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md": 1,
-    "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
-    "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md": 1,
-    "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md": 13,
-    "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 2,
-    "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 1,
-    "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md": 1,
-}
-
 
 def _strip_trailing_rust_line_comment(line: str) -> str:
     """Strip a trailing `// ...` comment outside double-quoted string literals."""
@@ -1142,41 +1129,17 @@ def verify_lesson_rust_line_lengths(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
     max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
-    ratchet_table: Optional[Dict[str, int]] = None,
 ) -> None:
-    """Run jammed-line checks across a lesson's Rust blocks with legacy ratchet enforcement."""
+    """Run jammed-line checks across a lesson's Rust blocks unconditionally."""
     if max_chars <= 0 and max_single_line_item_chars <= 0:
         return
-    table = JAMMED_RUST_LINE_RATCHET if ratchet_table is None else ratchet_table
-    rel = file_path.relative_to(repo_root).as_posix()
-    findings: List[str] = []
     for block in rust_blocks:
         verify_rust_block_line_length(
             block,
             repo_root,
-            findings,
+            errors,
             max_chars=max_chars,
             max_single_line_item_chars=max_single_line_item_chars,
-        )
-    actual = len(findings)
-    baseline = table.get(rel, 0)
-    if actual > baseline:
-        if baseline == 0:
-            errors.extend(findings)
-        else:
-            errors.append(
-                f"{rel}: jammed-rust-line lint: {actual} violation(s) exceed ratchet baseline "
-                f"of {baseline}; first new violation: {findings[0]}"
-            )
-    elif actual < baseline and rel in table:
-        action = (
-            "remove its entry from JAMMED_RUST_LINE_RATCHET"
-            if actual == 0
-            else f"lower its baseline in JAMMED_RUST_LINE_RATCHET from {baseline} to {actual}"
-        )
-        errors.append(
-            f"{rel}: jammed-rust-line lint: violations improved to {actual} (< baseline {baseline}); "
-            f"{action}"
         )
 
 
@@ -2908,6 +2871,112 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
     ),
 }
 
+DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES = 15
+
+_L2_01_REL = "level-02-domain-and-abstractions/01-structs-enums-and-adts.md"
+_L2_02_REL = "level-02-domain-and-abstractions/02-generics-and-trait-bounds.md"
+_L2_03_REL = "level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md"
+_L2_04_REL = "level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md"
+_L2_05_REL = "level-02-domain-and-abstractions/05-iterators-and-closures.md"
+_L2_06_REL = "level-02-domain-and-abstractions/06-typestate-and-invariants.md"
+_L2_06B_REL = (
+    "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md"
+)
+_L2_07_REL = "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md"
+
+_PEDAGOGICAL_L2_TRAIT_RE = re.compile(r"\btrait\b")
+_PEDAGOGICAL_L2_IMPL_FROM_RE = re.compile(r"\bimpl\s+(?:std::convert::)?From\b")
+_PEDAGOGICAL_L2_DERIVE_RE = re.compile(r"#\[\s*derive\b")
+_PEDAGOGICAL_L2_DYN_RE = re.compile(r"\bdyn\s+")
+_PEDAGOGICAL_L2_ASSOC_ERROR_RE = re.compile(r"\btype\s+Error\b")
+_PEDAGOGICAL_L2_SMART_PTR_RE = re.compile(r"\b(?:Box|Rc|RefCell)\b")
+_PEDAGOGICAL_L2_PHANTOM_RE = re.compile(r"\bPhantomData\b")
+
+_L2_FORBID_SMART_PTR = _PedagogyConstructRule(
+    _PEDAGOGICAL_L2_SMART_PTR_RE,
+    "smart pointer `{match}` used before Lesson 2.4 (Smart Pointers & Interior Mutability)",
+)
+_L2_FORBID_PHANTOM = _PedagogyConstructRule(
+    _PEDAGOGICAL_L2_PHANTOM_RE,
+    "`{match}` used before Lesson 2.6 (Typestate & Invariants)",
+)
+_L2_FORBID_DYN = _PedagogyConstructRule(
+    _PEDAGOGICAL_L2_DYN_RE,
+    "trait object `{match}` used before Lesson 2.3 (Associated Types & Trait Objects)",
+)
+
+LEVEL_02_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
+    _L2_01_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_TRAIT_RE,
+                "`{match}` used in Lesson 2.1 before Traits are taught in Lesson 2.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_IMPL_FROM_RE,
+                "`{match}` used in Lesson 2.1 before `From`/`Into` are taught in Lesson 2.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_DERIVE_RE,
+                "`{match}` used in Lesson 2.1 before `#[derive]` is taught in Lesson 2.2",
+            ),
+            _L2_FORBID_DYN,
+            _L2_FORBID_SMART_PTR,
+            _L2_FORBID_PHANTOM,
+        ),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_02_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _L2_FORBID_DYN,
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_ASSOC_ERROR_RE,
+                "associated type `{match}` used in Lesson 2.2 before Associated Types are taught in Lesson 2.3",
+            ),
+            _L2_FORBID_SMART_PTR,
+            _L2_FORBID_PHANTOM,
+        ),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_03_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _L2_FORBID_SMART_PTR,
+            _L2_FORBID_PHANTOM,
+        ),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_04_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(_L2_FORBID_PHANTOM,),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_05_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(_L2_FORBID_PHANTOM,),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_06_REL: _LessonPedagogySpec(
+        headings={},
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_06B_REL: _LessonPedagogySpec(
+        headings={},
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_07_REL: _LessonPedagogySpec(
+        headings={},
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+}
+
+PEDAGOGY_TABLES: Dict[str, _LessonPedagogySpec] = {
+    **LEVEL_01_PEDAGOGY_TABLE,
+    **LEVEL_02_PEDAGOGY_TABLE,
+}
+
 
 def _has_trailing_output_comment(raw_body: str) -> bool:
     """Return True if the last non-empty line is a non-error `// ...` output comment."""
@@ -2929,25 +2998,30 @@ def verify_pedagogical_ordering(
     *,
     max_first_block_lines: Optional[int] = None,
 ) -> None:
-    """Enforce unified curriculum-ordered pedagogical checks across Level 1 (README & Lessons 1.1–1.8).
+    """Enforce unified curriculum-ordered pedagogical checks across registered levels (Levels 1 & 2).
 
-    Driven declaratively by `LEVEL_01_PEDAGOGY_TABLE`:
-    - Bans premature Level 2/7 constructs in code (comments/strings masked) and prose.
+    Driven declaratively by `PEDAGOGY_TABLES` (`LEVEL_01_PEDAGOGY_TABLE`,
+    `LEVEL_02_PEDAGOGY_TABLE`, and future level tables):
+    - Bans premature constructs in code (comments/strings masked) and prose.
     - Bans upfront patch cheat-sheet headings across Level 1 lessons and cheat-sheet references in README.
-    - Bans unnecessary `fn main()` wrappers in short Level 1 snippets (exempting `fn main() -> ...`).
+    - Bans unnecessary `fn main()` wrappers in short snippets (exempting `fn main() -> ...`).
     - Gates constructs behind their designated section headings (missing headings fail
       checks rather than silently skipping them).
     - Enforces intra-lesson section ordering.
     - Enforces Lesson 1.1 first-block compactness and trailing `// ...` output comments
       on every non-error instructional `println!` block.
     """
+    from verifier.concept_manifest import extract_level_number, verify_cross_level_concepts
+
     rel_posix = md_file.relative_to(repo_root).as_posix()
-    spec = LEVEL_01_PEDAGOGY_TABLE.get(rel_posix)
-    if spec is None:
+    spec = PEDAGOGY_TABLES.get(rel_posix)
+    level_num = extract_level_number(rel_posix)
+    is_level_lesson = level_num is not None and not rel_posix.endswith("/README.md")
+    if spec is None and not is_level_lesson:
         return
 
     lines = text.splitlines()
-    heading_lines: Dict[str, Optional[int]] = {k: None for k in spec.headings}
+    heading_lines: Dict[str, Optional[int]] = {k: None for k in (spec.headings if spec else {})}
     println_prose_line: Optional[int] = None
 
     in_fence = False
@@ -2971,21 +3045,22 @@ def verify_pedagogical_ordering(
                 fence_start_line = line_no
                 fence_body = []
                 continue
-            if line.startswith("##"):
-                if _PREDICT_OUTPUT_HEADING_RE.match(line):
-                    in_predict_section = True
-                elif line.startswith("## "):
-                    in_predict_section = False
-            if (
-                spec.require_println_prose_before_code
-                and println_prose_line is None
-                and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
-            ):
-                println_prose_line = line_no
-            for key, pattern in spec.headings.items():
-                if heading_lines[key] is None and pattern.match(line):
-                    heading_lines[key] = line_no
-            prose_lines.append((line_no, line))
+            if spec is not None:
+                if line.startswith("##"):
+                    if _PREDICT_OUTPUT_HEADING_RE.match(line):
+                        in_predict_section = True
+                    elif line.startswith("## "):
+                        in_predict_section = False
+                if (
+                    spec.require_println_prose_before_code
+                    and println_prose_line is None
+                    and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
+                ):
+                    println_prose_line = line_no
+                for key, pattern in spec.headings.items():
+                    if heading_lines[key] is None and pattern.match(line):
+                        heading_lines[key] = line_no
+                prose_lines.append((line_no, line))
         else:
             if _is_fence_close(line, fence_char, fence_len):
                 if fence_is_rust:
@@ -2997,6 +3072,18 @@ def verify_pedagogical_ordering(
                 fence_body = []
                 continue
             fence_body.append(line)
+
+    # 0. Cross-level concept dependency manifest (Levels 1-12)
+    if is_level_lesson:
+        verify_cross_level_concepts(
+            rel_posix,
+            [(start, body) for start, body, _ in rust_blocks],
+            _mask_rust_strings_and_comments,
+            errors,
+        )
+
+    if spec is None:
+        return
 
     # 1. Required section ordering checks
     for order_rule in spec.section_orders:
@@ -3072,7 +3159,7 @@ def verify_pedagogical_ordering(
             and _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body)
         ):
             errors.append(
-                f"{rel_posix}:{block_start}: pedagogical-ordering lint: short Level 1 Rust "
+                f"{rel_posix}:{block_start}: pedagogical-ordering lint: short Rust "
                 f"snippet ({non_empty_count} non-empty lines) wraps code in `fn main()`; "
                 "omit `fn main()` boilerplate and rely on background auto-wrapping"
             )
@@ -3120,10 +3207,17 @@ def verify_pedagogical_ordering(
 _POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(
     r"^#{2,3}\s+(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
 )
-_LEVEL_06_FNV1A_BAN_RE = re.compile(
-    r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|0xcbf29ce484222325|0x100000001b3)",
+_FNV1A_BAN_RE = re.compile(
+    r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|\bfnv64\b|0xcbf29ce484222325|0x100000001b3|0x811c9dc5|0x01000193)",
     re.I,
 )
+_LEVEL_06_FNV1A_BAN_RE = _FNV1A_BAN_RE
+_FNV1A_BENIGN_ALLOWLIST = frozenset(
+    {
+        "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
+    }
+)
+# Temporary coordination allowlist: L6.3 is owned by parallel PR c46a8a9a.
 _LEVEL_06_FNV1A_LEGACY_EXEMPT = frozenset(
     {
         "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
@@ -3194,8 +3288,8 @@ def verify_concept_first_opening(
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
-    enforce_l6_fnv1a_ban = (
-        level_dir.startswith("level-06-")
+    enforce_fnv1a_ban = (
+        rel_posix not in _FNV1A_BENIGN_ALLOWLIST
         and rel_posix not in _LEVEL_06_FNV1A_LEGACY_EXEMPT
     )
     max_first_lines = 10 if is_l1_1 else 15
@@ -3283,12 +3377,12 @@ def verify_concept_first_opening(
                 continue
             if counting_first_rust and line.strip():
                 first_rust_lines += 1
-            if enforce_l6_fnv1a_ban and fence_is_rust:
-                m_fnv = _LEVEL_06_FNV1A_BAN_RE.search(line)
+            if enforce_fnv1a_ban and fence_is_rust:
+                m_fnv = _FNV1A_BAN_RE.search(line)
                 if m_fnv:
                     errors.append(
                         f"{rel_posix}:{line_no}: concept-first lint: non-cryptographic FNV-1a "
-                        f"(`{m_fnv.group(0)}`) is forbidden in Level 6 security code; use a typed "
+                        f"(`{m_fnv.group(0)}`) is forbidden in lesson Rust code; use a typed "
                         "HMAC-SHA256 / SHA-256 abstraction or exact canonical matching instead"
                     )
 

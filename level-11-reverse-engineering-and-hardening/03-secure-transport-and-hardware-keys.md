@@ -96,7 +96,12 @@ impl Signer for Pkcs11Key {
 }
 impl SigningKey for Pkcs11Key {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        offered.contains(&SignatureScheme::ED25519).then(|| Box::new(Self { session: Arc::clone(&self.session), key: self.key }) as Box<dyn Signer>)
+        offered.contains(&SignatureScheme::ED25519).then(|| {
+            Box::new(Self {
+                session: Arc::clone(&self.session),
+                key: self.key,
+            }) as Box<dyn Signer>
+        })
     }
     fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
 }

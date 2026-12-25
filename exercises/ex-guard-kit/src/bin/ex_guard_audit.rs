@@ -14,12 +14,13 @@ use std::process::ExitCode;
 use ex_guard_kit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_kit::{
     CrateTypestateContext, ExerciseInspection, ParsedSource, RustLexExport, SecurityAuditFinding,
-    VerifierAuditKind, audit_auth_extractor_encapsulation, audit_blocking_in_async,
-    audit_constant_time_helpers, audit_from_request_parts_raw_headers,
-    audit_invariant_zeroize_guard, audit_jwt_claims, audit_parsed_verifiers,
-    audit_provenance_structs, audit_safety_comments_for_parsed, audit_session_auth_drift,
-    audit_token_issuer_secret, audit_typestate_builder_option, audit_typestate_with_context,
-    inspect_exercise_ast, lex_rust2024_for_export,
+    VerifierAuditKind, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
+    audit_blocking_in_async, audit_constant_time_helpers, audit_filtered_verifiers,
+    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
+    audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
+    audit_safety_comments_for_parsed, audit_session_auth_drift, audit_stack_buf_zeroize,
+    audit_token_issuer_secret, audit_ttl_store_hygiene, audit_typestate_builder_option,
+    audit_typestate_with_context, inspect_exercise_ast, lex_rust2024_for_export,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,6 +142,7 @@ struct PreparedRequest<'a> {
 
 fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     let parse_calls_before = ParsedSource::__parse_call_count();
+    let file_clones_before = ParsedSource::__file_clone_count();
     let root_val = parse_json(raw_manifest)?;
     let requests = root_val
         .get("requests")
@@ -251,6 +253,11 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             || want("typestate_builder_option")
             || want("token_issuer_secret")
             || want("invariant_zeroize_guard")
+            || want("app_state_and_order_by")
+            || want("primitive_policy_enums")
+            || want("ttl_store_hygiene")
+            || want("prod_panics")
+            || want("stack_buf_zeroize")
             || want("exercise_inspect")
             || want("safety")
             || want("verifier")
@@ -332,9 +339,9 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                         }
                     }
                     if want("verifier") {
-                        match parsed.strip_cfg_tests() {
-                            Ok(vp) => {
-                                for f in audit_parsed_verifiers(&vp) {
+                        match parsed.filtered_prod_view() {
+                            Ok(view) => {
+                                for f in audit_filtered_verifiers(&view) {
                                     let kind = match f.kind {
                                         VerifierAuditKind::UnsealedVerifierTrait => {
                                             "unsealed_verifier_trait"
@@ -469,9 +476,50 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             audit_invariant_zeroize_guard(&parsed, item.skip_cfg_test),
                         );
                     }
+                    if want("app_state_and_order_by") {
+                        push_security_findings(
+                            &mut findings,
+                            id,
+                            line_offset,
+                            audit_app_state_and_order_by(&parsed),
+                        );
+                    }
+                    if want("primitive_policy_enums") {
+                        push_security_findings(
+                            &mut findings,
+                            id,
+                            line_offset,
+                            audit_primitive_policy_enums(&parsed),
+                        );
+                    }
+                    if want("ttl_store_hygiene") {
+                        push_security_findings(
+                            &mut findings,
+                            id,
+                            line_offset,
+                            audit_ttl_store_hygiene(&parsed),
+                        );
+                    }
+                    if want("prod_panics") {
+                        push_security_findings(
+                            &mut findings,
+                            id,
+                            line_offset,
+                            audit_prod_panics(&parsed),
+                        );
+                    }
+                    if want("stack_buf_zeroize") {
+                        push_security_findings(
+                            &mut findings,
+                            id,
+                            line_offset,
+                            audit_stack_buf_zeroize(&parsed),
+                        );
+                    }
                     if want("exercise_inspect") {
                         let mut insp = inspect_exercise_ast(&effective_src, &parsed);
                         if line_offset > 0 {
+                            const WRAP_PREFIX_CHARS: usize = 32;
                             insp.free_fns.retain(|n| n != "__ex_guard_audit_snippet");
                             insp.top_level_symbols
                                 .retain(|n| n != "__ex_guard_audit_snippet");
@@ -480,6 +528,10 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             }
                             for cand in &mut insp.string_candidates {
                                 cand.line = cand.line.saturating_sub(line_offset).max(1);
+                            }
+                            for (s, e) in &mut insp.cfg_test_spans {
+                                *s = s.saturating_sub(WRAP_PREFIX_CHARS);
+                                *e = e.saturating_sub(WRAP_PREFIX_CHARS);
                             }
                         }
                         exercise_out = Some(insp);
@@ -525,7 +577,8 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     }
 
     let parse_calls = ParsedSource::__parse_call_count().saturating_sub(parse_calls_before);
-    Ok(render_batch_json(&outputs, parse_calls))
+    let file_clones = ParsedSource::__file_clone_count().saturating_sub(file_clones_before);
+    Ok(render_batch_json(&outputs, parse_calls, file_clones))
 }
 
 fn push_json_finding(out: &mut String, f: &JsonFinding<'_>) {
@@ -577,10 +630,18 @@ fn push_pair_array(out: &mut String, items: &[(String, String)]) {
     out.push(']');
 }
 
-fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u64) -> String {
+fn render_batch_json(
+    outputs: &[BatchItemOutput<'_>],
+    parse_calls: u64,
+    file_clones: u64,
+) -> String {
     let mut out = String::new();
     out.push_str("{\"schema_version\":1,\"parse_calls\":");
     out.push_str(&parse_calls.to_string());
+    if std::env::var_os("EX_GUARD_AUDIT_INCLUDE_CLONE_STATS").is_some() {
+        out.push_str(",\"file_clones\":");
+        out.push_str(&file_clones.to_string());
+    }
     out.push_str(",\"results\":[");
     for (idx, item) in outputs.iter().enumerate() {
         if idx > 0 {
@@ -640,7 +701,16 @@ fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u64) -> Strin
                 }
                 out.push('}');
             }
-            out.push_str("]}");
+            out.push_str("],\"cfg_test_spans\":[");
+            for (ci, (s, e)) in insp.cfg_test_spans.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("[{s},{e}]"));
+            }
+            out.push_str("],\"inline_cfg_test_lines\":");
+            out.push_str(&insp.inline_cfg_test_lines.to_string());
+            out.push('}');
         }
         if let Some(lex) = &item.lex {
             out.push_str(",\"lex\":{\"masked_code\":");

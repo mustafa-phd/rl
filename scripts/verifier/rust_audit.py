@@ -306,6 +306,11 @@ _RS_BATCH_CHECKS: Tuple[str, ...] = (
     "typestate_builder_option",
     "token_issuer_secret",
     "invariant_zeroize_guard",
+    "app_state_and_order_by",
+    "primitive_policy_enums",
+    "ttl_store_hygiene",
+    "prod_panics",
+    "stack_buf_zeroize",
 )
 
 _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
@@ -630,6 +635,14 @@ def _filter_cached_findings(
             want_kinds.add("token_issuer_secret")
         elif c == "invariant_zeroize_guard":
             want_kinds.update(("invariant_zeroize_impl", "invariant_zeroize_derive"))
+        elif c in (
+            "app_state_and_order_by",
+            "primitive_policy_enums",
+            "ttl_store_hygiene",
+            "prod_panics",
+            "stack_buf_zeroize",
+        ):
+            want_audits.add(c)
     return [
         f
         for f in cached
@@ -696,6 +709,47 @@ def audit_ast_checks_via_audit(
             tuple(crate_siblings) if crate_siblings else (),
         )
     )
+
+
+def get_cfg_test_spans_via_audit(code: str) -> Tuple[Tuple[int, int], ...]:
+    """Return merged `(start_char, end_char)` spans of `#[cfg(test)]`/`#[cfg(kani)]` items from `ex-guard-audit`."""
+    if not code or "cfg" not in code or ("test" not in code and "kani" not in code):
+        return ()
+    insp = inspect_exercise_via_audit(code)
+    raw = insp.get("cfg_test_spans", [])
+    if not isinstance(raw, list):
+        return ()
+    n = len(code)
+    spans: List[Tuple[int, int]] = []
+    for pair in raw:
+        if isinstance(pair, list) and len(pair) >= 2:
+            s = max(0, min(int(pair[0]), n))
+            e = max(s, min(int(pair[1]), n))
+            if e > s:
+                spans.append((s, e))
+    return tuple(spans)
+
+
+def strip_cfg_test_via_audit(code: str) -> str:
+    """Blank out all `#[cfg(test)]` item spans with spaces while preserving newlines."""
+    spans = get_cfg_test_spans_via_audit(code)
+    if not spans:
+        return code
+    chars = list(code)
+    for start, end in spans:
+        for idx in range(start, end):
+            if chars[idx] not in ("\n", "\r"):
+                chars[idx] = " "
+    return "".join(chars)
+
+
+def count_inline_cfg_test_lines_via_audit(code: str) -> int:
+    """Return the number of distinct lines covered by inline `#[cfg(test)]` items via `ex-guard-audit`."""
+    if not code or "cfg" not in code or "test" not in code:
+        return 0
+    insp = inspect_exercise_via_audit(code)
+    val = insp.get("inline_cfg_test_lines", 0)
+    return int(val) if isinstance(val, int) else 0
 
 
 def run_ex_guard_audit_files(

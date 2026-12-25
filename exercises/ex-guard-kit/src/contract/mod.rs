@@ -6,6 +6,7 @@
 //! ويستدعي `check_safety_comments_for_unsafe_blocks` تلقائيًا عند تفعيل أي قاعدة `unsafe`.
 
 mod eval;
+mod security_rules;
 
 use crate::ast::ParsedSource;
 
@@ -152,6 +153,42 @@ pub(crate) enum ContractRule {
     RequireCallInUnsafeBlock {
         fn_name: &'static str,
         callee: &'static str,
+    },
+    RequireVolatileMmioFn {
+        fn_name: &'static str,
+        intrinsic: &'static str,
+        required_tainted_params: usize,
+    },
+    RequireCtEqFn {
+        fn_name: &'static str,
+    },
+    RequireCtEqMethod {
+        type_name: &'static str,
+        method_name: &'static str,
+        delegate_fn: &'static str,
+    },
+    RequireBranchlessCtSelect {
+        fn_name: &'static str,
+    },
+    RequireVolatileZeroizeFn {
+        fn_name: &'static str,
+        buf_param: &'static str,
+    },
+    RequireZeroizeDropImpl {
+        type_name: &'static str,
+        zeroize_fn: &'static str,
+    },
+    RequirePkceCtFn {
+        fn_name: &'static str,
+        allowed_ct_helpers: Vec<&'static str>,
+    },
+    RequirePaeOverflowGuard {
+        fn_name: &'static str,
+    },
+    RequireGatewayCtFlows {
+        fn_name: &'static str,
+        mac_producer: &'static str,
+        pkce_field: &'static str,
     },
     Custom(CustomRuleFn),
 }
@@ -642,6 +679,126 @@ impl DrillContract {
         self.check_safety_comments = true;
         self.rules
             .push(ContractRule::RequireCallInUnsafeBlock { fn_name, callee });
+        self
+    }
+
+    /// يفرض أن تستدعي `fn_name` الوصول المتطاير الحقيقي (`core::ptr::read_volatile`/`write_volatile`
+    /// أو أساليب المؤشر) داخل كتلة `unsafe` بلا تفرّع/حلقة وبلا تظليل محلي مع تدفّق المعاملات المسمّاة.
+    #[must_use]
+    pub fn require_volatile_mmio_fn(
+        mut self,
+        fn_name: &'static str,
+        intrinsic: &'static str,
+        required_tainted_params: usize,
+    ) -> Self {
+        self.check_safety_comments = true;
+        self.rules.push(ContractRule::RequireCallInUnsafeBlock {
+            fn_name,
+            callee: intrinsic,
+        });
+        self.rules.push(ContractRule::RequireVolatileMmioFn {
+            fn_name,
+            intrinsic,
+            required_tainted_params,
+        });
+        self
+    }
+
+// security-drift-lint: allow-file
+    /// يفرض تنفيذ مقارنة ثابتة الزمن (`^`/`|` + `black_box`) بلا اختصار قصير الدائرة أو خروج مبكر.
+    #[must_use]
+    pub fn require_ct_eq_fn(mut self, fn_name: &'static str) -> Self {
+        self.rules.push(ContractRule::RequireCtEqFn { fn_name });
+        self
+    }
+
+    /// يفرض تفويض أسلوب مقارنة ثابتة الزمن إلى `delegate_fn` بتمرير `self` والوسيط أو تنفيذًا بتّيًا ثابت الزمن.
+    #[must_use]
+    pub fn require_ct_eq_method(
+        mut self,
+        type_name: &'static str,
+        method_name: &'static str,
+        delegate_fn: &'static str,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireCtEqMethod {
+            type_name,
+            method_name,
+            delegate_fn,
+        });
+        self
+    }
+
+    /// يفرض تنفيذ اختيار عدد صحيح ثابت الزمن بلا تفرّع أو `unsafe` مع قناع بتّي و`black_box`.
+    #[must_use]
+    pub fn require_branchless_ct_select(mut self, fn_name: &'static str) -> Self {
+        self.rules
+            .push(ContractRule::RequireBranchlessCtSelect { fn_name });
+        self
+    }
+
+    /// يفرض التصفير المتطاير داخل حلقة مع `compiler_fence(Ordering::SeqCst)` وحظر `.fill(0)`.
+    #[must_use]
+    pub fn require_volatile_zeroize_fn(
+        mut self,
+        fn_name: &'static str,
+        buf_param: &'static str,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireVolatileZeroizeFn {
+            fn_name,
+            buf_param,
+        });
+        self
+    }
+
+    /// يفرض تنفيذ `Drop` على `type_name` بتمرير `self` إلى `zeroize_fn` وحظر `.fill(0)` و`panicking()`.
+    #[must_use]
+    pub fn require_zeroize_drop_impl(
+        mut self,
+        type_name: &'static str,
+        zeroize_fn: &'static str,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireZeroizeDropImpl {
+            type_name,
+            zeroize_fn,
+        });
+        self
+    }
+
+    /// يفرض مقارنة `PKCE` ثابتة الزمن عبر أحد المساعدين المسموحين أو تراكم بتّي ثابت الزمن.
+    #[must_use]
+    pub fn require_pkce_ct_fn(
+        mut self,
+        fn_name: &'static str,
+        allowed_ct_helpers: &[&'static str],
+    ) -> Self {
+        self.rules.push(ContractRule::RequirePkceCtFn {
+            fn_name,
+            allowed_ct_helpers: allowed_ct_helpers.to_vec(),
+        });
+        self
+    }
+
+    /// يفرض حساب طول `PAE` بأمان ضد الفيضان والتخصيص المسبق للـ `Vec`.
+    #[must_use]
+    pub fn require_pae_overflow_guard(mut self, fn_name: &'static str) -> Self {
+        self.rules
+            .push(ContractRule::RequirePaeOverflowGuard { fn_name });
+        self
+    }
+
+    /// يفرض تدفّق وسم `MAC` وبصمة `PKCE` إلى دوال المقارنة ثابتة الزمن بلا مقارنات قصيرة الدائرة.
+    #[must_use]
+    pub fn require_gateway_ct_flows(
+        mut self,
+        fn_name: &'static str,
+        mac_producer: &'static str,
+        pkce_field: &'static str,
+    ) -> Self {
+        self.rules.push(ContractRule::RequireGatewayCtFlows {
+            fn_name,
+            mac_producer,
+            pkce_field,
+        });
         self
     }
 

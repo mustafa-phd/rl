@@ -1,8 +1,8 @@
-# 2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة
+# 2.6 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة
 
-بدل فحص صحة البيانات وترتيب العمليات وقت التشغيل بعبارات `if` متناثرة، ينقل **`Newtype`** و **`Typestate`** قواعد النطاق والأمن إلى **نظام الأنواع** بصفر تكلفة زمنية؛ بحيث تصبح الحالات غير الصالحة مستحيلة الترجمة أصلًا.
+بدل فحص صحة البيانات وترتيب العمليات وقت التشغيل بعبارات `if` متناثرة، يجمع **`Newtype`** و **`Typestate`** كل ما أتقنته من سمات وتعميم وأنواع مرتبطة في الدروس `2.2`–`2.4` لنقل قواعد النطاق والأمن إلى **نظام الأنواع** بصفر تكلفة زمنية؛ بحيث تصبح الحالات غير الصالحة مستحيلة الترجمة أصلًا.
 
-**خريطة الدرس:** نبدأ من الصفر بالدالة المساعدة **`bool::then_some`** ثم نمط **`Newtype`** مع **`#[repr(transparent)]`**، ثم نبني لبنات **`Typestate`** خطوةً بخطوة (`mod sealed`، علامات الحالات صفرية الحجم، و`PhantomData<fn() -> State>`) قبل جمعها في **مثال عملي** متكامل، ثم نفكّك خطأ `E0392` والانتقالات الأفينية وفخ `#[derive(Debug)]` قبل [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md).
+**خريطة الدرس:** نبدأ بالدالة المساعدة **`bool::then_some`** ثم نمط **`Newtype`** مع **`#[repr(transparent)]`**، ثم نبني لبنات **`Typestate`** خطوةً بخطوة (`mod sealed`، علامات الحالات صفرية الحجم، و`PhantomData<fn() -> State>`) قبل جمعها في **مثال عملي** متكامل، ثم نفكّك خطأ `E0392` وتباين `PhantomData` (وعلاقته بـ `Rc` و`Send`) والانتقالات الأفينية وفخ `#[derive(Debug)]` قبل [الدرس 2.6ب](06b-typestate-hardening-and-type-level-programming.md).
 
 ## 1. الدالة `bool::then_some` ونمط `Newtype` بـ `#[repr(transparent)]`
 
@@ -67,19 +67,11 @@ println!("size_of Draft = {}B", std::mem::size_of::<Draft>());
 // size_of Draft = 0B
 ```
 
-## مثال عملي: دمج `ValidPort` وآلة حالات `ReleasePlan` المحصَّنة
+## مثال عملي: آلة حالات `ReleasePlan` المحصَّنة بـ `mod sealed`
 
-بعد بناء `Newtype` وتشريح لبنات `Typestate` على حدة، نجمعهما هنا في خطة نشر محصَّنة تمنع استدعاء `read_manifest()` قبل الاعتماد أو بعد الأرشفة:
+بعد بناء `ValidPort` وتشريح لبنات `Typestate` على حدة، نجمع الآن الحالات الثلاث (`Draft` → `Approved` → `Archived`) في خطة نشر محصَّنة تمنع استدعاء `read_manifest()` قبل الاعتماد أو بعد الأرشفة:
 
 ```rust
-#[derive(Debug, Clone, Copy)]
-#[repr(transparent)]
-struct ValidPort(u16);
-impl ValidPort {
-    fn new(p: u16) -> Option<Self> { (p >= 1024).then_some(Self(p)) }
-    fn get(self) -> u16 { self.0 }
-}
-
 mod deployment {
     use std::marker::PhantomData;
 
@@ -102,37 +94,30 @@ mod deployment {
     }
 
     impl ReleasePlan<Draft> {
-        pub fn new(service: &str) -> Self {
-            Self { service: service.into(), _state: PhantomData }
-        }
-        pub fn approve(self, signoff_code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
-            // ملاحظة أمنية: `==` هنا للتوضيح التعليمي فقط؛ في الإنتاج استخدم مقارنة ثابتة الزمن (انظر 2.2ب)
-            if signoff_code == "release-ok" {
+        pub fn new(service: &str) -> Self { Self { service: service.into(), _state: PhantomData } }
+        pub fn approve(self, code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
+            // ملاحظة أمنية: `==` للتوضيح فقط؛ في الإنتاج استخدم مقارنة ثابتة الزمن (انظر 2.6ب)
+            if code == "release-ok" {
                 Ok(ReleasePlan { service: self.service, _state: PhantomData })
-            } else {
-                Err("رمز اعتماد غير صالح")
-            }
+            } else { Err("رمز اعتماد غير صالح") }
         }
     }
 
     impl ReleasePlan<Approved> {
-        pub fn read_manifest(&self) -> String {
-            format!("خطة نشر معتمدة للخدمة {}", self.service)
-        }
+        pub fn read_manifest(&self) -> String { format!("خطة نشر معتمدة للخدمة {}", self.service) }
         pub fn archive(self) -> ReleasePlan<Archived> {
             ReleasePlan { service: self.service, _state: PhantomData }
         }
     }
 }
 
-let port = ValidPort::new(8080).unwrap();
 let plan = deployment::ReleasePlan::new("edge-api").approve("release-ok").unwrap();
-println!("port={} | {}", port.get(), plan.read_manifest());
-// port=8080 | خطة نشر معتمدة للخدمة edge-api
+println!("{}", plan.read_manifest());
+// خطة نشر معتمدة للخدمة edge-api
 let _archived = plan.archive(); // يستهلك خطة النشر نهائيًا ويمنع أي read_manifest بعدها
 ```
 
-- **`mod sealed` و `PhantomData<fn() -> State>`:** يغلقان الحالات الثلاث (`Draft` → `Approved` → `Archived`) بصفر بايت إضافية (وللتحصين الإنتاجي بمخزن هوية `AuthStore` وسجل تدقيق خارجي `AuditSink` راجع [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md) و [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)).
+- **`mod sealed` و `PhantomData<fn() -> State>`:** يغلقان الحالات الثلاث (`Draft` → `Approved` → `Archived`) بصفر بايت إضافية (وللتحصين الإنتاجي بمخزن هوية `AuthStore` وسجل تدقيق خارجي `AuditSink` راجع [الدرس 2.6ب](06b-typestate-hardening-and-type-level-programming.md) و [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/)).
 - **استهلاك الحالة القديمة بالملكية (`self`):** تمرير `self` بالقيمة في `approve(self, ...)` و `archive(self)` يُسقط الخطة القديمة فور الانتقال، فيستحيل استخدام `Draft` بعد اعتماده أو استدعاء `read_manifest()` بعد الأرشفة.
 - **توقّع قبل القراءة:** ماذا يحدث عند استدعاء `read_manifest()` مباشرةً على `deployment::ReleasePlan::new()` قبل المرور بـ `approve(...)`؟
 
@@ -152,7 +137,9 @@ mod deployment {
 
     pub struct ReleasePlan<S: DeployState> { _s: PhantomData<fn() -> S> }
     impl ReleasePlan<Draft> { pub fn new() -> Self { Self { _s: PhantomData } } }
-    impl ReleasePlan<Approved> { pub fn read_manifest(&self) -> &'static str { "signed-manifest" } }
+    impl ReleasePlan<Approved> {
+        pub fn read_manifest(&self) -> &'static str { "signed-manifest" }
+    }
 }
 
 // ❌ محاولة استدعاء read_manifest على خطة نشر لم تُعتمد بعد
@@ -180,47 +167,67 @@ let _ = BrokenPlan::<()> { service: "edge-api".into() };
 
 إضافة الحقل `_state: PhantomData<State>` تخبر المترجم «عامل الهيكل كأنه يحمل علاقة منطقية مع `State`» مع تكلفة **0 بايت** في الذاكرة (**ZST — Zero-Sized Type**).
 
-### 2. فخ تسرّب السمات التلقائية: `PhantomData<State>` مقابل `PhantomData<fn() -> State>`
+### 2. اختيار صيغة `PhantomData`: الملكية والتباين (`Variance`) بين `PhantomData<State>` و `PhantomData<fn() -> State>`
 
-ليست كل صيغ `PhantomData` متكافئة؛ اختيار الصيغة الخاطئة قد يكسر قابلية استخدام نوعك عبر الخيوط:
+ليست كل صيغ `PhantomData` متكافئة أمام المترجم؛ فالصيغة التي تختارها تحدّد **علاقة الملكية وفحص الإسقاط (`Drop Check`)** و **قواعد تباين الأعمار (`Lifetime Variance`)**:
 
-| الصيغة | الدلالة للمترجم | التباين (`Variance`) | هل يسرّب `!Send` / `!Sync` من `State`؟ |
+- **`PhantomData<State>`:** تُقنع المترجم بأن هيكلك **يملك** قيمة حقيقية من `State`، فيفعّل فحص الإسقاط (`Drop Check`) عليها، كما يُسرّب قيود `State` إلى الهياكل التي تحويه (بما في ذلك قيود التزامن التي سندرسها في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)).
+- **`PhantomData<fn() -> State>`:** تعلن أن `State` مجرد **علامة نوع بلا ملكية** (متغيرة طرديًا — **Covariant**)، أي أن العمر الأطول (`'static`) يمكن تقليصه بأمان إلى عمر أقصر (`'a`) دون ادّعاء ملكية قيمة أو تفعيل `Drop Check`.
+- **`PhantomData<fn(State) -> State>`:** علامة نوع **ثابتة التباين (`Invariant`)** بلا ملكية؛ تمنع المترجم تمامًا من تقليص أو توسيع أي عمر داخل `State` حتى عندما يتطابق اسما النوعين!
+
+| الصيغة | الدلالة للمترجم | التباين (`Variance`) | متى تختارها؟ |
 | --- | --- | --- | --- |
-| `PhantomData<State>` | الهيكل **يملك** قيمة من `State` (يفعّل Drop Check) | متغير طرديًا (Covariant) | **نعم** — إذا كان `State` غير `Send` يصبح الهيكل كله `!Send` |
-| `PhantomData<fn() -> State>` | علامة نوع **فقط** بلا ملكية (دالة تُعيد `State`) | متغير طرديًا (Covariant) | **لا** — مؤشر الدالة `Send + Sync` دائمًا، مثالي لـ `Typestate` |
-| `PhantomData<fn(State) -> State>` | علامة نوع **ثابتة التباين** بلا ملكية | ثابت التباين (Invariant) | **لا** — يمنع أي تحويل ضمني للأعمار في `State` |
+| `PhantomData<State>` | الهيكل **يملك** قيمة من `State` (يفعّل Drop Check) | متغير طرديًا (Covariant) | فقط عند تمثيل ملكية فعلية لقيمة `State` |
+| `PhantomData<fn() -> State>` | علامة نوع **فقط** بلا ملكية (دالة تُعيد `State`) | متغير طرديًا (Covariant) | الخيار الافتراضي المثالي لـ `Typestate` |
+| `PhantomData<fn(State) -> State>` | علامة نوع **ثابتة التباين** بلا ملكية | ثابت التباين (Invariant) | عندما يجب منع أي تحويل ضمني للأعمار في `State` |
 
-### خطأ قريب: تسرّب `!Send` بسبب `PhantomData<State>`
+### خطأ قريب: تمرير علامة ثابتة التباين (`Invariant`) حيث يُتوقَّع تقليص العمر
+
+عندما تحمل علامة النوع عمرًا (`&'a str`) داخل `PhantomData<fn(Tag) -> Tag>`، يرفض المترجم تقليص `'static` إلى عمر محلي `'a` لأن العلامة **ثابتة التباين**:
 
 ```rust
-// typestate-lint: allow (intentional !Send variance demo)
+// typestate-lint: allow (intentional lifetime variance demo)
 use std::marker::PhantomData;
-use std::rc::Rc;
 
-struct ThreadPinned(Rc<u8>); // Rc غير آمن للنقل بين الخيوط (!Send)
-struct LeakyPlan<State> { service: String, _state: PhantomData<State> }
-fn assert_send<T: Send>(_: &T) {}
+struct InvariantPlan<Tag> {
+    service: String,
+    _tag: PhantomData<fn(Tag) -> Tag>,
+}
 
-// ❌ تسرّب !Send من العلامة الوهمية إلى خطة النشر رغم أن الحقل الوحيد هو String
-let p: LeakyPlan<ThreadPinned> = LeakyPlan { service: "edge-api".into(), _state: PhantomData };
-assert_send(&p); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
+fn accept_short<'a>(_plan: InvariantPlan<&'a str>, _local: &'a str) {}
+
+let long_lived: InvariantPlan<&'static str> = InvariantPlan {
+    service: "edge-api".into(),
+    _tag: PhantomData,
+};
+let local = String::from("staging");
+// ❌ العلامة ثابتة التباين (Invariant): يرفض المترجم تقليص &'static str إلى &'a str
+accept_short(long_lived, &local); // خطأ ترجمة E0597: `local` does not live long enough
 ```
 
-**الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يجعل `State` **متغيرًا طرديًا (`Covariant`)** مع فصل العلامة تمامًا عن الملكية وفحص `Drop` وتسرّب السمات التلقائية (`Send`/`Sync`):
+**الإصلاح النظيف:** استخدام **`PhantomData<fn() -> Tag>`** يجعل العلامة **متغيرة طرديًا (`Covariant`)** وبلا ادّعاء ملكية، فيقبل المترجم تقليص `'static` إلى العمر المحلي `'a` بأمان تام:
 
 ```rust
 use std::marker::PhantomData;
-use std::rc::Rc;
 
-struct ThreadPinned(Rc<u8>);
-struct SafePlan<State> { service: String, _state: PhantomData<fn() -> State> }
-fn assert_send<T: Send>(_: &T) {}
+struct CovariantPlan<Tag> {
+    service: String,
+    _tag: PhantomData<fn() -> Tag>,
+}
 
-let p: SafePlan<ThreadPinned> = SafePlan { service: "edge-api".into(), _state: PhantomData };
-assert_send(&p); // ينجح! لأن fn() -> ThreadPinned يحقق Send + Sync دائمًا
-let pinned = ThreadPinned(Rc::new(1));
-println!("safe send plan for {} (pinned={})", p.service, pinned.0);
-// safe send plan for edge-api (pinned=1)
+fn accept_short<'a>(plan: CovariantPlan<&'a str>, local: &'a str) -> String {
+    format!("{}@{local}", plan.service)
+}
+
+let long_lived: CovariantPlan<&'static str> = CovariantPlan {
+    service: "edge-api".into(),
+    _tag: PhantomData,
+};
+let local = String::from("staging");
+let summary = accept_short(long_lived, &local);
+assert_eq!(summary, "edge-api@staging");
+println!("covariant plan={summary}");
+// covariant plan=edge-api@staging
 ```
 
 ---
@@ -431,6 +438,6 @@ println!("saved={}", f.close().buf());
 - `Newtype` مع `#[repr(transparent)]` و`bool::then_some` يمنع خلط القيم ويضمن تطابق التخطيط والـ ABI مع النوع الداخلي؛ أما `type` فمجرد اسم مستعار لا يحمي شيئًا.
 - `PhantomData<fn() -> State>` تحل `E0392` بتكلفة **0 بايت** دون تسرّب `!Send`/`!Sync` أو Drop Check، وتستهلك الانتقالات الأفينية (`self`) الحالة القديمة لمنع إعادة استخدامها (`E0382`).
 - نفّذ `fmt::Debug` يدويًا على هياكل `Typestate` لتفادي قيد `State: Debug` الزائف وحجب الحقول الحساسة.
-- لتحصين `Typestate` ضد التزوير عبر حدود الحزم وبناء `Typestate Builder`، انتقل إلى [الدرس 2.2ب](02b-typestate-hardening-and-type-level-programming.md)، ثم طبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- لتحصين `Typestate` ضد التزوير عبر حدود الحزم وبناء `Typestate Builder`، انتقل إلى [الدرس 2.6ب](06b-typestate-hardening-and-type-level-programming.md)، ثم طبّقها عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [The Rustonomicon — PhantomData & Subtyping](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference — Type Layout (`repr(transparent)`)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](01-structs-enums-and-adts.md) | **التالي:** [2.2ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](02b-typestate-hardening-and-type-level-programming.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rustonomicon — PhantomData & Subtyping](https://doc.rust-lang.org/nomicon/phantom-data.html)، [The Rust Reference — Type Layout (`repr(transparent)`)](https://doc.rust-lang.org/reference/type-layout.html)، [Rust Design Patterns](https://rust-unofficial.github.io/patterns/)، [Effective Rust](https://effective-rust.com/)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [2.5 المكررات والدوال المغلقة](05-iterators-and-closures.md) | **التالي:** [2.6ب تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](06b-typestate-hardening-and-type-level-programming.md) | **الدليل:** [دليل المستوى](./README.md)

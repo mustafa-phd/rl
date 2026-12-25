@@ -21,9 +21,10 @@ pub(crate) const MAX_ATTR_UNWRAP_DEPTH: usize = 16;
 
 pub(crate) use aliases::{alias_resolves_to, collect_alias_candidates};
 pub(crate) use attrs::attrs_may_have_derive_with_aliases;
+pub(crate) use cfg::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
 pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;
-pub use source::{ParsedBlock, ParsedSource};
+pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 
 use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
 

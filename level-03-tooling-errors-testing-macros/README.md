@@ -43,11 +43,12 @@
 
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-03-errors-and-macros` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- المكتبة الأساسية (`thiserror` و `serde` وميزات اختيارية — مرجع مقارنة): [`../examples/level-03-core-lib/`](../examples/level-03-core-lib/)
+- المكتبة الأساسية (`thiserror` و `serde` وميزات اختيارية، مع الاعتماد على بدائية القراءة المقيَّدة [`bounded-io-primitives`](../examples/bounded-io-primitives/) — مرجع مقارنة): [`../examples/level-03-core-lib/`](../examples/level-03-core-lib/)
 - حزمة الماكروز الإجرائية (`#[derive(TypeName)]`، `#[audit_call]`، `route_table!`، واختبارات `trybuild` — مرجع مقارنة): [`../examples/level-03-derive/`](../examples/level-03-derive/)
 - أداة سطر الأوامر (`clap` و `anyhow` وإخراج JSON — مرجع مقارنة): [`../examples/level-03-cli/`](../examples/level-03-cli/)
 
 ```bash
+cargo test --manifest-path examples/Cargo.toml -p bounded-io-primitives
 cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-features
 cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --no-default-features
 cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli

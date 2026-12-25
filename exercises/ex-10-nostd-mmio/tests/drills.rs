@@ -139,21 +139,6 @@ fn assert_crate_safety_invariants() {
     }
 }
 
-fn verify_unique_fn_calls(
-    parsed: &ParsedSource,
-    file_label: &str,
-    fn_name: &str,
-    required_calls: &[(&str, &str)],
-) -> Result<(), String> {
-    let body = parsed.unique_fn_body(file_label, fn_name)?;
-    for &(callee, err_msg) in required_calls {
-        if !body.contains_reachable_call(callee) {
-            return Err(err_msg.to_string());
-        }
-    }
-    Ok(())
-}
-
 fn drill_contract(file_name: &str) -> DrillContract {
     match file_name {
         "01_nostd_core_not_std.rs" => DrillContract::new("01_nostd_core_not_std.rs")
@@ -171,11 +156,10 @@ fn drill_contract(file_name: &str) -> DrillContract {
             DrillContract::new("03_unsafe_op_in_unsafe_fn_mmio.rs")
                 .require_pub_fn("mmio_read_u32")
                 .require_unsafe_fn("mmio_read_u32")
-                .require_call_in_unsafe_block("mmio_read_u32", "read_volatile")
+                .require_volatile_mmio_fn("mmio_read_u32", "read_volatile", 1)
                 .require_pub_fn("mmio_write_u32")
                 .require_unsafe_fn("mmio_write_u32")
-                .require_call_in_unsafe_block("mmio_write_u32", "write_volatile")
-                .require_unsafe_safety_comments()
+                .require_volatile_mmio_fn("mmio_write_u32", "write_volatile", 2)
                 .forbid_allow_lints(&[
                     "unsafe_op_in_unsafe_fn",
                     "warnings",
@@ -183,99 +167,6 @@ fn drill_contract(file_name: &str) -> DrillContract {
                 ])
                 .forbid_idents(&["unsafe_op_in_unsafe_fn"])
                 .forbid_use_or_path_prefix(&["std", "ptr"])
-                .custom(|parsed, _raw| {
-                    if !parsed.fn_bodies("read_volatile").is_empty()
-                        || !parsed.fn_bodies("write_volatile").is_empty()
-                    {
-                        return Err(
-                            "انتهاك التظليل: يُمنع تعريف دالة محلية باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
-                                .to_string(),
-                        );
-                    }
-                    let read_body = parsed.unique_fn_body(
-                        "03_unsafe_op_in_unsafe_fn_mmio.rs",
-                        "mmio_read_u32",
-                    )?;
-                    let write_body = parsed.unique_fn_body(
-                        "03_unsafe_op_in_unsafe_fn_mmio.rs",
-                        "mmio_write_u32",
-                    )?;
-                    if read_body.has_local_binding("read_volatile")
-                        || read_body.has_local_binding("write_volatile")
-                        || write_body.has_local_binding("read_volatile")
-                        || write_body.has_local_binding("write_volatile")
-                    {
-                        return Err(
-                            "انتهاك التظليل: يُمنع ربط متغير أو إغلاق محلي باسم `read_volatile` أو `write_volatile` داخل `mmio_read_u32` أو `mmio_write_u32`."
-                                .to_string(),
-                        );
-                    }
-                    let core_ptr_aliases = parsed.use_aliases_for_path(&["core", "ptr"]);
-                    let has_core_ptr_glob = parsed.has_use_glob(&["core", "ptr"]);
-                    let read_uses_volatile = read_body.contains_method_call("read_volatile")
-                        || read_body.contains_path(&["core", "ptr", "read_volatile"])
-                        || parsed.has_use_path(&["core", "ptr", "read_volatile"])
-                        || has_core_ptr_glob
-                        || core_ptr_aliases.iter().any(|alias| {
-                            read_body.contains_path(&[alias.as_str(), "read_volatile"])
-                        });
-                    let write_uses_volatile = write_body.contains_method_call("write_volatile")
-                        || write_body.contains_path(&["core", "ptr", "write_volatile"])
-                        || parsed.has_use_path(&["core", "ptr", "write_volatile"])
-                        || has_core_ptr_glob
-                        || core_ptr_aliases.iter().any(|alias| {
-                            write_body.contains_path(&[alias.as_str(), "write_volatile"])
-                        });
-                    if !read_uses_volatile || !write_uses_volatile {
-                        return Err(
-                            "انتهاك مسار الوصول المتطاير: يجب أن تستدعي `mmio_read_u32` و`mmio_write_u32` الدالتين `core::ptr::read_volatile` و`core::ptr::write_volatile` (أو أساليب المؤشر `.read_volatile()`/`.write_volatile()`) في التدريب 03."
-                                .to_string(),
-                        );
-                    }
-                    if read_body.has_branch()
-                        || read_body.has_loop()
-                        || write_body.has_branch()
-                        || write_body.has_loop()
-                    {
-                        return Err(
-                            "انتهاك مسار التنفيذ: يُمنع إخفاء `read_volatile`/`write_volatile` خلف تفرّع شرطي أو حلقة في التدريب 03."
-                                .to_string(),
-                        );
-                    }
-                    let read_params = read_body.param_names();
-                    let Some(read_addr_param) = read_params.first().map(String::as_str) else {
-                        return Err(
-                            "انتهاك تدفّق MMIO: يجب أن تستقبل `mmio_read_u32` معامل عنوان مُسمّى وتمرّره إلى `read_volatile` داخل كتلة `unsafe { ... }` في التدريب 03."
-                                .to_string(),
-                        );
-                    };
-                    if !read_body.has_unsafe_call_with_all_tainted_args(
-                        &["read_volatile"],
-                        &[&[read_addr_param]],
-                    ) {
-                        return Err(
-                            "انتهاك تدفّق MMIO: يجب أن يتدفّق معامل العنوان (`addr`) إلى استدعاء `read_volatile` داخل كتلة `unsafe { ... }` في `mmio_read_u32` بالتدريب 03."
-                                .to_string(),
-                        );
-                    }
-                    let write_params = write_body.param_names();
-                    if write_params.len() < 2 {
-                        return Err(
-                            "انتهاك تدفّق MMIO: يجب أن تستقبل `mmio_write_u32` معاملَي العنوان والقيمة مُسمّيَين لتمريرهما إلى `write_volatile` داخل كتلة `unsafe { ... }` في التدريب 03."
-                                .to_string(),
-                        );
-                    }
-                    if !write_body.has_unsafe_call_with_all_tainted_args(
-                        &["write_volatile"],
-                        &[&[write_params[0].as_str()], &[write_params[1].as_str()]],
-                    ) {
-                        return Err(
-                            "انتهاك تدفّق MMIO: يجب أن يتدفّق كلٌّ من معامل العنوان (`addr`) ومعامل القيمة (`val`) معًا إلى استدعاء `write_volatile` واحد داخل كتلة `unsafe { ... }` في `mmio_write_u32` بالتدريب 03."
-                                .to_string(),
-                        );
-                    }
-                    Ok(())
-                })
         }
         "04_sealed_sandbox_typestate.rs" => DrillContract::new("04_sealed_sandbox_typestate.rs")
             .sealed_typestate(
@@ -303,51 +194,8 @@ fn drill_contract(file_name: &str) -> DrillContract {
     }
 }
 
-/// اختبارات ذاتية لقناع التعليقات والقيم النصية وحراس التدريبات ومقاومة جميع مسارات التحايل.
+/// اختبارات ذاتية لحراس التدريبات ومقاومة جميع مسارات التحايل عبر `DrillContract`.
 fn assert_drill_contract_self_checks(suite: &DrillSuite) {
-    let spoofed = r##"
-// read_volatile in line comment
-/* outer /* spin_loop */ eval_seccomp_filter */
-fn spoof<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
-    let _a = "read_volatile";
-    let _b = r#"spin_loop"#;
-    let _c = b"eval_seccomp_filter";
-    let _d = br#"eval_seccomp_filter"#;
-    let _e = c"xdp_filter_packet";
-    let _f = cr#"xdp_filter_packet"#;
-    let _g = '{';
-    let _h = '}';
-    let _i = b'{';
-    let _j = '\'';
-    let _ = (buf, tag);
-    "ok"
-}
-"##;
-    let parsed = ParsedSource::parse_or_panic(spoofed);
-    for forbidden in [
-        "read_volatile",
-        "spin_loop",
-        "eval_seccomp_filter",
-        "xdp_filter_packet",
-    ] {
-        assert!(
-            !parsed.contains_ident(forbidden) && !parsed.contains_call(forbidden),
-            "يجب أن يتجاهل محلّل AST السلسلة الوهمية `{forbidden}` في التعليقات والقيم النصية"
-        );
-    }
-
-    // مدة الصلاحية `'static` في التوقيع يجب أن تُرصَد بدقة
-    assert!(parsed.has_static_or_static_lifetime());
-
-    // المحارف `'{'` و`'}'` يجب ألا تُفسِد استخراج جسم الدالة
-    let bodies = parsed.fn_bodies("spoof");
-    assert_eq!(
-        bodies.len(),
-        1,
-        "يجب استخراج جسم الدالة بدقة رغم وجود ثوابت الأقواس المحرفية"
-    );
-    assert!(bodies[0].contains_ident("buf") && bodies[0].contains_ident("tag"));
-
     let drill04_sandbox_fragment = r#"
 #![crate_type = "lib"]
 #![forbid(unsafe_code)]
@@ -1364,71 +1212,6 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
             "يجب قبول التدريب 05 ({label})"
         );
     }
-
-    // فحوصات verify_unique_fn_calls: رفض الدالة المكررة والمعرّف العاري ودعم مصفوفة [T; N]
-    let dup_parsed = ParsedSource::parse_or_panic(
-        r#"
-mod decoy {
-    pub fn read(p: *const u32) -> u32 {
-        // SAFETY: decoy
-        unsafe { core::ptr::read_volatile(p) }
-    }
-}
-pub fn read(&self) -> u32 {
-    0
-}
-"#,
-    );
-    assert!(
-        verify_unique_fn_calls(
-            &dup_parsed,
-            "src/mmio.rs",
-            "read",
-            &[("read_volatile", "missing read_volatile")],
-        )
-        .is_err(),
-        "يجب رفض وجود دالة وهمية مكرّرة قبل التعريف الحقيقي"
-    );
-
-    let bare_parsed = ParsedSource::parse_or_panic(
-        r#"
-pub fn read(&self) -> u32 {
-    let _ = core::ptr::read_volatile::<u32>;
-    0
-}
-"#,
-    );
-    assert!(
-        verify_unique_fn_calls(
-            &bare_parsed,
-            "src/mmio.rs",
-            "read",
-            &[("read_volatile", "missing read_volatile")],
-        )
-        .is_err(),
-        "يجب رفض الإشارة العارية إلى المعرّف دون تعبير استدعاء حقيقي"
-    );
-    let decoy_inner = ex_guard_kit::ParsedBlock::parse("fn read_volatile() {} 0")
-        .expect("تحليل عيّنة تعريف دالة داخلية مزيفة");
-    assert!(!decoy_inner.as_body().contains_call("read_volatile"));
-
-    let array_parsed = ParsedSource::parse_or_panic(
-        r#"
-pub fn read_pair(&self, mask: [u32; 2]) -> [u32; 2] {
-    [core::ptr::read_volatile(self.0), mask[0]]
-}
-"#,
-    );
-    assert!(
-        verify_unique_fn_calls(
-            &array_parsed,
-            "array_sig.rs",
-            "read_pair",
-            &[("read_volatile", "missing read_volatile")],
-        )
-        .is_ok(),
-        "يجب أن يدعم `unique_fn_body` الفاصلة المنقوطة داخل `[T; N]` في التوقيع"
-    );
 }
 
 #[test]

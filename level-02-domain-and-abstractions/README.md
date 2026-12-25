@@ -1,6 +1,6 @@
 # المستوى 2: نمذجة النطاق والتجريد الصفري التكلفة (كورس مستقل بذاته)
 
-**يعلّمك هذا الكورس المستقل تحويل قواعد العمل وثوابت الأمن إلى أنواع يفرضها المترجم وقت الترجمة بلا كلفة تشغيلية: الأنواع الجبرية (`ADTs`)، نمط `Typestate` و `Newtype`، السمات (`Traits`) والـ `vtable`، المكررات الكسولة، المؤشرات الذكية، وهياكل البيانات المقاومة لـ `HashDoS`.**
+**يعلّمك هذا الكورس المستقل تحويل قواعد العمل وثوابت الأمن إلى أنواع يفرضها المترجم وقت الترجمة بلا كلفة تشغيلية: الأنواع الجبرية (`ADTs`)، السمات (`Traits`) والـ `vtable`، المؤشرات الذكية، المكررات الكسولة، نمط `Typestate` و `Newtype`، وهياكل البيانات المقاومة لـ `HashDoS`.**
 
 > **كورس مستقل بذاته:** يمكنك البدء مباشرةً من هذا المستوى إذا كنت تتقن أساسيات الملكية والاستعارة في Rust، لتنتقل إلى تصميم واجهات برمجية (`APIs`) تجعل الحالات غير الصالحة غير قابلة للتمثيل برمجيًا.
 
@@ -21,7 +21,7 @@
 
 ### كيف تدرس هذا المستوى
 
-1. **ادرس الدروس الـ 8 بالترتيب** (`2.1` حتى `2.6`) وتوقّف عند كل قسم «خطأ قريب» و«توقّع النتيجة» قبل متابعة الشرح.
+1. **ادرس الدروس الـ 8 بالترتيب** (`2.1` حتى `2.7`) وتوقّف عند كل قسم «خطأ قريب» و«توقّع النتيجة» قبل متابعة الشرح.
 2. **نفّذ مختبر البداية غير المحلول** في [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) (23 اختبارًا فاشلًا عمدًا): ابدأ بتمارين `src/lib.rs`، ثم أصلح **5 تدريبات تشخيص أخطاء مترجم** في `drills/`، ثم أنجز مشروع المرحلة في `src/milestone.rs`.
 3. **قارن حلّك بالمرجع بعد الإتمام فقط:** راجع [`../examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) واختبارات `compile_fail` فيه للمقارنة المعمارية بعد نجاح جميع اختباراتك.
 
@@ -31,14 +31,14 @@
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
-| 2.1 | [الهياكل، التعدادات، والأنواع الجبرية (`ADTs`)](./01-structs-enums-and-adts.md) | نمذجة البيانات بـ `struct`/`enum` وفرض الشمولية بـ `match` و `if let` و `let...else`. |
-| 2.2 | [نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](./02-typestate-and-invariants.md) | قاعدة `Parse, don't validate`، تفكيك `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، ضمان `#[repr(transparent)]`، والانتقالات الأفينية. |
-| 2.2ب | [تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](./02b-typestate-hardening-and-type-level-programming.md) | إغلاق حدود الرؤية بـ `mod sealed`، `Typestate Builder`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس). |
-| 2.3أ | [التعميم وقيود السمات](./03a-generics-and-trait-bounds.md) | الدوال العامة، `where`، `const generics`، `impl Trait`، صيغة `::<T>`، التطبيقات الشاملة (`Blanket Impls`)، وقاعدة اليتيم. |
-| 2.3ب | [الأنواع المرتبطة وكائنات السمات](./03b-associated-types-and-trait-objects.md) | متى تختار `type Item` مقابل `Trait<T>`، وكيف يعمل `dyn Trait` و `vtable` وشروط `Dyn-Compatibility`. |
-| 2.4 | [المكررات والدوال المغلقة](./04-iterators-and-closures.md) | خطوط المعالجة الكسولة عبر `Iterator` بلا تخصيصات وسيطة، وفروق الالتقاط في `Fn`/`FnMut`/`FnOnce`. |
-| 2.5 | [المؤشرات الذكية والتعديل الداخلي](./05-smart-pointers-and-interior-mutability.md) | `Deref`، `Box`، `Rc`/`Weak` لمنع دورات التسريب، `Cell`/`RefCell`/`UnsafeCell`، وتجنّب النسخ بـ `Cow<'a, T>`. |
-| 2.6 | [هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](./06-collections-complexity-and-hashing.md) | اختيار المجموعة المثلى (`Vec`/`HashMap`/`BTreeMap`/`BinaryHeap`)، استخدام `Entry API`، ومقاومة هجمات `HashDoS`. |
+| 2.1 | [الهياكل، التعدادات، والأنواع الجبرية (`ADTs`)](./01-structs-enums-and-adts.md) | نمذجة البيانات بـ `struct`/`enum` وفرض الشمولية بـ `match` و `if let` و `let...else` وتمرير أخطاء `Result`/`?` الملموسة. |
+| 2.2 | [التعميم، قيود السمات، والعموميات الثابتة](./02-generics-and-trait-bounds.md) | تعريف السمات (`trait`) و `#[derive(...)]` والدوال العامة و `where` و `const generics` و `impl Trait` و `From`/`Into` والتطبيقات الشاملة وقاعدة اليتيم. |
+| 2.3 | [الأنواع المرتبطة وكائنات السمات](./03-associated-types-and-trait-objects.md) | متى تختار `type Item`/`type Error` (`TryFrom`) مقابل `Trait<T>`، وكيف يعمل `&dyn Trait` و `vtable` وشروط `Dyn-Compatibility`. |
+| 2.4 | [المؤشرات الذكية والتعديل الداخلي](./04-smart-pointers-and-interior-mutability.md) | `Deref`، `Box` (بما فيها الأنواع العودية و `Box<dyn Trait>`)، `Rc`/`Weak` لمنع دورات التسريب، `Cell`/`RefCell`/`UnsafeCell`، وتجنّب النسخ بـ `Cow<'a, T>`. |
+| 2.5 | [المكررات والدوال المغلقة](./05-iterators-and-closures.md) | خطوط المعالجة الكسولة عبر `Iterator` بلا تخصيصات وسيطة، وفروق الالتقاط في `Fn`/`FnMut`/`FnOnce` و `Box<dyn Fn>`. |
+| 2.6 | [نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](./06-typestate-and-invariants.md) | قاعدة `Parse, don't validate`، تفكيك `PhantomData<fn() -> S>` ومنع تسرّب `!Send`، ضمان `#[repr(transparent)]`، والانتقالات الأفينية. |
+| 2.6ب | [تحصين `Typestate` بالسمات المختومة، الباني المؤمَّن، والبرمجة على مستوى الأنواع](./06b-typestate-hardening-and-type-level-programming.md) | إغلاق حدود الرؤية بـ `mod sealed`، `Typestate Builder`، وتحذيرات الإنتاج (`constant_time_eq`، منع `Clone`/`Deserialize` غير المحروس). |
+| 2.7 | [هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](./07-collections-complexity-and-hashing.md) | اختيار المجموعة المثلى (`Vec`/`HashMap`/`BTreeMap`/`BinaryHeap`)، استخدام `Entry API`، ومقاومة هجمات `HashDoS`. |
 
 ---
 
@@ -60,7 +60,7 @@ cargo test --manifest-path examples/Cargo.toml -p secret-primitives
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 23 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** (18 اختبارًا لتمارين الدروس `2.1`–`2.6`، واختبار `drills_compile_and_pass` الذي يفحص **5 تدريبات مكتبية** في `drills/` عبر سائق خارجي مملوك للاختبار لمنع التحايل، و4 اختبارات لمشروع المرحلة في `src/milestone.rs`).
+- الحزمة: [`../exercises/ex-02-typestate/`](../exercises/ex-02-typestate/) وتضم **23 اختبارًا فاشلًا عمدًا** (18 اختبارًا لتمارين الدروس `2.1`–`2.7`، واختبار `drills_compile_and_pass` الذي يفحص **5 تدريبات مكتبية** في `drills/` عبر سائق خارجي مملوك للاختبار لمنع التحايل، و4 اختبارات لمشروع المرحلة في `src/milestone.rs`).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-02-typestate

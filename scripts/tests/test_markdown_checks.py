@@ -3139,7 +3139,7 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
 
     def test_ignores_lessons_outside_table(self) -> None:
         other_md = (
-            "# 2.1 الهياكل والتعدادات\n\n"
+            "# 3.1 Cargo ومساحات العمل\n\n"
             "```rust\n"
             "#[derive(Debug)]\n"
             "enum Mode { A }\n"
@@ -3148,7 +3148,7 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         self.assertEqual(
             self._run_check(
                 other_md,
-                rel_path="level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+                rel_path="level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
             ),
             [],
         )
@@ -3691,7 +3691,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                     self.assertIn("typestate-pragma lint", errors[0])
 
         # Allowed in Level 2 lessons and in prose outside Rust blocks in Levels 10-12.
-        l2_rel = "level-02-domain-and-abstractions/02-typestate-and-invariants.md"
+        l2_rel = "level-02-domain-and-abstractions/06-typestate-and-invariants.md"
         l10_prose_only = (
             "# 10.1\n\n"
             "لا تستخدم `// typestate-lint: allow` في الكود.\n\n"
@@ -3993,20 +3993,11 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             self.assertEqual(errors, [])
 
     def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
+        self.assertFalse(
+            hasattr(verify_course, "JAMMED_RUST_LINE_RATCHET"),
+            "JAMMED_RUST_LINE_RATCHET must be deleted once all 77 lessons have zero jammed lines",
+        )
         repo_root = pathlib.Path(__file__).resolve().parents[2]
-        for key in verify_course.JAMMED_RUST_LINE_RATCHET:
-            self.assertFalse(
-                key.startswith("level-06-"),
-                f"Level 6 must not be ratcheted in JAMMED_RUST_LINE_RATCHET: {key}",
-            )
-            self.assertFalse(
-                key.startswith("level-09-"),
-                f"Level 9 must not be ratcheted in JAMMED_RUST_LINE_RATCHET: {key}",
-            )
-            self.assertFalse(
-                key.startswith("level-10-"),
-                f"Level 10 must not be ratcheted in JAMMED_RUST_LINE_RATCHET: {key}",
-            )
         errors: list[str] = []
         for md in sorted(repo_root.glob("level-*/*.md")):
             if md.name == "README.md":
@@ -4124,6 +4115,245 @@ class TestLetUnderscoreDropMythGuardrail(unittest.TestCase):
         ):
             verify_course.verify_let_underscore_drop_myth(
                 target, target.read_text(encoding="utf-8"), repo_root, errors
+            )
+        self.assertEqual(errors, [])
+
+
+class TestLevel02PedagogyTable(unittest.TestCase):
+    def _run(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_pedagogical_ordering(md_file, md_body, root, errors)
+            return errors
+
+    def test_l2_01_rejects_premature_constructs_and_allows_structs_enums(self) -> None:
+        rel = "level-02-domain-and-abstractions/01-structs-enums-and-adts.md"
+        good_md = (
+            "# 2.1 الهياكل والتعدادات\n\n"
+            "```rust\n"
+            "struct Port(u16);\n"
+            "enum Mode { Read, Write }\n"
+            "let p = Port(443);\n"
+            "let m = Mode::Read;\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel, good_md), [])
+
+        for bad_snippet, expected in (
+            ("trait Greeter { fn hi(&self); }\n", "`trait`"),
+            ("#[derive(Debug)]\nstruct S;\n", "`#[derive`"),
+            ("impl From<u8> for u16 { fn from(x: u8) -> Self { x as u16 } }\n", "`impl From`"),
+            ("let b = Box::new(1u8);\n", "`Box`"),
+            ("let r: &dyn std::fmt::Display = &1;\n", "`dyn`"),
+            ("struct Tag<T>(std::marker::PhantomData<T>);\n", "`PhantomData`"),
+        ):
+            errs = self._run(rel, f"# 2.1\n\n```rust\n{bad_snippet}```\n")
+            self.assertTrue(errs, f"Expected error for {bad_snippet!r}")
+            self.assertTrue(
+                any("pedagogical-ordering lint" in e and expected in e for e in errs),
+                errs,
+            )
+
+    def test_l2_02_and_03_enforce_progressive_gating(self) -> None:
+        rel_02 = "level-02-domain-and-abstractions/02-generics-and-trait-bounds.md"
+        good_02 = (
+            "# 2.2\n\n```rust\n"
+            "#[derive(Debug)]\nstruct Meter(u32);\n"
+            "trait Measure { fn val(&self) -> u32; }\n"
+            "impl Measure for Meter { fn val(&self) -> u32 { self.0 } }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel_02, good_02), [])
+
+        for bad_02 in (
+            "let d: &dyn std::fmt::Debug = &1;\n",
+            "impl TryFrom<u8> for S { type Error = &'static str; }\n",
+            "let b = Box::new(1);\n",
+            "struct P<T>(PhantomData<T>);\n",
+        ):
+            self.assertTrue(
+                self._run(rel_02, f"# 2.2\n\n```rust\n{bad_02}```\n"),
+                f"Lesson 2.2 should reject {bad_02!r}",
+            )
+
+        rel_03 = "level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md"
+        good_03 = (
+            "# 2.3\n\n```rust\n"
+            "trait Codec { type Error; }\n"
+            "fn show(x: &dyn std::fmt::Debug) { let _ = x; }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel_03, good_03), [])
+        for bad_03 in ("let b = Box::new(1);\n", "struct P<T>(PhantomData<T>);\n"):
+            self.assertTrue(
+                self._run(rel_03, f"# 2.3\n\n```rust\n{bad_03}```\n"),
+                f"Lesson 2.3 should reject {bad_03!r}",
+            )
+
+    def test_l2_04_05_reject_phantomdata_and_all_l2_reject_short_fn_main(self) -> None:
+        for rel in (
+            "level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md",
+            "level-02-domain-and-abstractions/05-iterators-and-closures.md",
+        ):
+            errs = self._run(rel, "# L2\n\n```rust\nstruct S<T>(PhantomData<T>);\n```\n")
+            self.assertTrue(any("PhantomData" in e for e in errs), errs)
+
+        for rel in (
+            "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+            "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
+            "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
+        ):
+            errs = self._run(
+                rel,
+                "# L2\n\n```rust\nfn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n```\n",
+            )
+            self.assertTrue(any("wraps code in `fn main()`" in e for e in errs), errs)
+
+    def test_real_repo_level_02_passes_pedagogy_table(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        l2_dir = repo_root / "level-02-domain-and-abstractions"
+        errors: list[str] = []
+        for md_file in sorted(l2_dir.glob("*.md")):
+            if md_file.name == "README.md":
+                continue
+            verify_course.verify_pedagogical_ordering(
+                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
+            )
+        self.assertEqual(errors, [])
+
+
+class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
+    def _run_pedagogy(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_pedagogical_ordering(md_file, md_body, root, errors)
+            return errors
+
+    def _run_concept_first(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_concept_first_opening(md_file, md_body, root, errors)
+            return errors
+
+    def test_concept_manifest_rejects_premature_concepts_and_allows_at_introducing_level(
+        self,
+    ) -> None:
+        # Level 2 rejects serde (L3), std::sync/Send/Sync/tokio (L4), and unsafe (L7)
+        l2 = "level-02-domain-and-abstractions/06-typestate-and-invariants.md"
+        for snippet, expected_lvl in (
+            ("use serde::Deserialize;\n", "Level 3"),
+            ("use std::sync::LazyLock;\n", "Level 4"),
+            ("fn check<T: Send + Sync>() {}\n", "Level 4"),
+            ("unsafe { let _ = 1; }\n", "Level 7"),
+        ):
+            errs = self._run_pedagogy(l2, f"# L2\n\n```rust\n{snippet}```\n")
+            self.assertTrue(
+                any("pedagogical-ordering lint" in e and expected_lvl in e for e in errs),
+                (snippet, errs),
+            )
+
+        # Level 3 accepts serde, rejects Level 4 concurrency & Level 7 unsafe
+        l3 = "level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md"
+        self.assertEqual(
+            self._run_pedagogy(l3, "# L3\n\n```rust\nuse serde::Serialize;\n```\n"),
+            [],
+        )
+        for snippet, expected_lvl in (
+            ("use std::sync::Arc;\n", "Level 4"),
+            ("async fn fetch() { tokio::task::yield_now().await; }\n", "Level 4"),
+            ("let p: *const u8 = std::ptr::null();\n", "Level 7"),
+        ):
+            errs = self._run_pedagogy(l3, f"# L3\n\n```rust\n{snippet}```\n")
+            self.assertTrue(
+                any("pedagogical-ordering lint" in e and expected_lvl in e for e in errs),
+                (snippet, errs),
+            )
+
+        # Comments and string literals are masked so "unsafe path" does not trigger false positives
+        l5 = "level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md"
+        self.assertEqual(
+            self._run_pedagogy(
+                l5,
+                '# L5\n\n```rust\n// unsafe comment\nlet msg = "unsafe path";\n```\n',
+            ),
+            [],
+        )
+        # Level 7 accepts unsafe and raw pointers
+        l7 = "level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md"
+        self.assertEqual(
+            self._run_pedagogy(
+                l7,
+                "# L7\n\n```rust\nlet x = 1u8;\nlet p: *const u8 = &x;\nunsafe { let _ = *p; }\n```\n",
+            ),
+            [],
+        )
+
+    def test_12_level_fnv1a_ban_catches_64bit_and_32bit_and_allows_l2_7_and_prose(self) -> None:
+        intro = "# عنوان\n\n## القسم\n\nشرح تمهيدي كافٍ قبل الكود.\n\n"
+        for rel, snippet in (
+            (
+                "level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md",
+                "fn fnv64(b: &[u8]) -> u64 { b.len() as u64 }\n",
+            ),
+            (
+                "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",
+                "let h = 0xcbf29ce484222325u64.wrapping_mul(0x100000001b3);\n",
+            ),
+            (
+                "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
+                "let h32 = 0x811c9dc5u32.wrapping_mul(0x01000193);\n",
+            ),
+            (
+                "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+                "fn fnv1a_tag(x: &[u8]) -> u32 { x.len() as u32 }\n",
+            ),
+        ):
+            errs = self._run_concept_first(rel, f"{intro}```rust\n{snippet}```\n")
+            self.assertTrue(
+                any("non-cryptographic FNV-1a" in e for e in errs),
+                (rel, errs),
+            )
+
+        # Benign Level 2.7 HashMap example is explicitly allowed
+        l2_7 = "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md"
+        self.assertEqual(
+            self._run_concept_first(
+                l2_7,
+                f"{intro}```rust\nlet h = 0xcbf29ce484222325u64.wrapping_mul(0x100000001b3);\n```\n",
+            ),
+            [],
+        )
+
+        # Prose warnings about FNV-1a remain allowed
+        l6_5c = "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md"
+        self.assertEqual(
+            self._run_concept_first(
+                l6_5c,
+                "# عنوان\n\n## تحذير\n\nلا تستخدم fnv1a أو 0xcbf29ce484222325 في الأمن.\n\n```rust\nlet ok = true;\n```\n",
+            ),
+            [],
+        )
+
+    def test_real_repo_passes_cross_level_concept_manifest(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        for md_file in sorted(repo_root.glob("level-*/*.md")):
+            if md_file.name == "README.md":
+                continue
+            verify_course.verify_pedagogical_ordering(
+                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
             )
         self.assertEqual(errors, [])
 
