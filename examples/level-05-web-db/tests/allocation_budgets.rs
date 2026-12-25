@@ -472,15 +472,11 @@ fn assert_graphql_nested_variable_document_budget() {
         introspection: IntrospectionPolicy::Disabled,
         ..GraphQlGuardPolicy::default()
     };
-    let runtime_vars: HashMap<String, usize> = HashMap::from([
-        ("a".to_string(), 2),
-        ("b".to_string(), 2),
-        ("c".to_string(), 2),
-        ("d".to_string(), 2),
-    ]);
+    let runtime_vars: HashMap<&str, usize> =
+        HashMap::from([("a", 2), ("b", 2), ("c", 2), ("d", 2)]);
 
     // Deeply nested variable pagination query with multiple sibling variable leaves and spreads:
-    // flat MultiplierArena avoids per-child FieldMultiplier vector clones during merge_child.
+    // flat DocumentArena eliminates per-node Vec allocations for var_cost_terms and spreads.
     let nested_small = "\
         query NestedSmall { \
             orgs(first: $a) { \
@@ -527,31 +523,34 @@ fn assert_graphql_nested_variable_document_budget() {
     assert_eq!(small_rep.max_depth_seen, 4);
     // orgs(1) + 2*(teams(1) + 2*(members(1) + 2*2)) = 1 + 2*(1 + 10) = 23
     assert_eq!(small_rep.estimated_cost, 23);
-    // Flat arena allocates only: tokens Vec, operations Vec, var_names Vec, multipliers Vec,
-    // factor_nodes Vec, and 1 var_cost_terms Vec (reused up the nesting chain) => <= 6 allocs.
-    assert!(
-        small_delta.allocs <= 6,
-        "nested variable document should use flat arena storage without per-node multiplier clones: {small_delta:?}"
+    assert_eq!(
+        small_delta,
+        AllocDelta::ZERO,
+        "nested variable document should use stack-inlined flat arenas with zero heap allocations: {small_delta:?}"
     );
 
     let (wide_one_rep, wide_one_delta) = measure_allocs(|| {
         validate_graphql_document_with_variables(nested_wide_one, &runtime_vars, &policy)
     });
     assert!(wide_one_rep.is_ok());
+    assert_eq!(
+        wide_one_delta,
+        AllocDelta::ZERO,
+        "nested variable document with fragment spread must perform zero heap allocations: {wide_one_delta:?}"
+    );
 
     let (wide_many_rep, wide_many_delta) = measure_allocs(|| {
         validate_graphql_document_with_variables(nested_wide_many, &runtime_vars, &policy)
     });
     assert!(wide_many_rep.is_ok());
-    // Adding 4 more sibling variable subtrees under 3 nested variable parents must perform
-    // zero extra heap allocations because all multipliers and factor chains live in the flat arena.
     assert_eq!(
-        wide_many_delta.allocs, wide_one_delta.allocs,
-        "adding sibling variable fields under nested variable parents must not allocate per field/clone: one={wide_one_delta:?}, many={wide_many_delta:?}"
+        wide_many_delta,
+        AllocDelta::ZERO,
+        "adding sibling variable fields under nested variable parents must perform zero heap allocations: one={wide_one_delta:?}, many={wide_many_delta:?}"
     );
 
-    // Multi-operation document with empty variable defaults reuses one cleared op_memo map
-    // and allocates no per-operation variable default maps.
+    // Multi-operation document with multiple fragment spreads performs zero heap allocations
+    // thanks to flat CopyHybridVec spread arenas and O(V + E) static topology memoization.
     let single_op = "\
         query Op1 { ...F1 ...F2 } \
         fragment F1 on Query { a b } \
@@ -568,18 +567,20 @@ fn assert_graphql_nested_variable_document_budget() {
         validate_graphql_document_with_variables(single_op, &runtime_vars, &policy)
     });
     assert!(single_rep.is_ok());
+    assert_eq!(
+        single_delta,
+        AllocDelta::ZERO,
+        "single-op document with multiple spreads must perform zero heap allocations: {single_delta:?}"
+    );
 
     let (multi_rep, multi_delta) = measure_allocs(|| {
         validate_graphql_document_with_variables(multi_op, &runtime_vars, &policy)
     });
     assert!(multi_rep.is_ok());
-
-    // Extra operations with empty defaults add only their own spreads Vec (3 extra ops = +3 allocs),
-    // with zero extra var_defaults maps and zero extra op_memo maps.
     assert_eq!(
-        multi_delta.allocs,
-        single_delta.allocs + 3,
-        "multi-operation document with empty defaults must reuse one cleared op_memo and skip var_defaults maps: single={single_delta:?}, multi={multi_delta:?}"
+        multi_delta,
+        AllocDelta::ZERO,
+        "multi-op document with multiple spreads must perform zero heap allocations: single={single_delta:?}, multi={multi_delta:?}"
     );
 }
 

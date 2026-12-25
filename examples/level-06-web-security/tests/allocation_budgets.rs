@@ -396,6 +396,7 @@ fn assert_graphql_zero_per_identifier_allocs() {
         max_fragment_expansions: 64,
         introspection: IntrospectionPolicy::Disabled,
         field_suggestions: FieldSuggestionPolicy::Redact,
+        ..GraphQlGuardPolicy::default()
     };
 
     // 1) Deep nesting rejection -> 0 heap allocations
@@ -472,7 +473,63 @@ fn assert_graphql_zero_per_identifier_allocs() {
         "unreferenced cyclic fragment rejection must perform zero heap allocations: {unref_delta:?}"
     );
 
-    // 5) Standalone fragment graph cycle & diamond-bomb rejection -> 0 heap allocations
+    // 5) Pre-budget caps (bytes, tokens, parens, operations, fragments) reject with 0 heap allocations
+    let cap_policy = GraphQlGuardPolicy {
+        max_query_bytes: 64,
+        max_tokens: 10,
+        max_paren_depth: 3,
+        max_operations: 2,
+        max_fragments: 2,
+        ..GraphQlGuardPolicy::default()
+    };
+    let (bytes_res, bytes_delta) = measure_allocs(|| {
+        validate_graphql_document(
+            "query VeryLongOperationName { viewer { id name email bio locale timezone } }",
+            &cap_policy,
+        )
+    });
+    assert!(matches!(
+        bytes_res,
+        Err(GraphQlGuardError::QueryTooLarge { .. })
+    ));
+    assert_eq!(bytes_delta, AllocDelta::ZERO);
+
+    let (tok_res, tok_delta) =
+        measure_allocs(|| validate_graphql_document("query { a b c d e f g h i j }", &cap_policy));
+    assert!(matches!(
+        tok_res,
+        Err(GraphQlGuardError::TokenLimitExceeded { .. })
+    ));
+    assert_eq!(tok_delta, AllocDelta::ZERO);
+
+    let (paren_res, paren_delta) =
+        measure_allocs(|| validate_graphql_document("query { a((((1)))) }", &cap_policy));
+    assert!(matches!(
+        paren_res,
+        Err(GraphQlGuardError::ParenDepthExceeded { .. })
+    ));
+    assert_eq!(paren_delta, AllocDelta::ZERO);
+
+    // 6) Flat arenas + borrowed &str variable map: typical query with variable multipliers & multiple spreads -> 0 allocs
+    let borrowed_vars: HashMap<&str, usize> = HashMap::from([("n", 3), ("m", 2)]);
+    let flat_arena_query = "\
+        query Multi($n: Int = 2, $m: Int = 2) { \
+            items(first: $n) { ...F1 ...F2 ...F3 } \
+        } \
+        fragment F1 on Item { id tags(limit: $m) } \
+        fragment F2 on Item { title } \
+        fragment F3 on Item { price }";
+    let (flat_res, flat_delta) = measure_allocs(|| {
+        validate_graphql_document_with_variables(flat_arena_query, &borrowed_vars, &policy)
+    });
+    assert!(flat_res.is_ok());
+    assert_eq!(
+        flat_delta,
+        AllocDelta::ZERO,
+        "flat arena validation with variable multipliers, multiple spreads, and borrowed &str vars must perform zero heap allocations: {flat_delta:?}"
+    );
+
+    // 7) Standalone fragment graph cycle & diamond-bomb rejection -> 0 heap allocations
     let cyclic_graph: HashMap<&str, &[&str]> =
         HashMap::from([("FragA", &["FragB"][..]), ("FragB", &["FragA"][..])]);
     let (graph_cyc_res, graph_cyc_delta) =
