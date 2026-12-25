@@ -142,80 +142,173 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
     }
 }
 
-/// يحلّل جسم `Transfer-Encoding: chunked` بصرامة RFC 9112:
+/// حدود فك ترميز جسم `Transfer-Encoding: chunked` لمنع استنزاف الذاكرة أو المعالج عبر إغراق القطع الصغيرة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkedDecodeLimits {
+    /// الحد الأقصى لإجمالي بايتات الحمولة المفكّكة في الجسم الواحد.
+    pub max_total_bytes: usize,
+    /// الحد الأقصى لعدد القطع غير الفارغة في الجسم الواحد.
+    pub max_chunks: usize,
+    /// الحد الأقصى لحجم قطعة واحدة بالبايت.
+    pub max_chunk_bytes: usize,
+}
+
+impl ChunkedDecodeLimits {
+    /// يُنشئ حدودًا صريحة لفك ترميز جسم `chunked`.
+    pub const fn new(max_total_bytes: usize, max_chunks: usize, max_chunk_bytes: usize) -> Self {
+        Self {
+            max_total_bytes,
+            max_chunks,
+            max_chunk_bytes,
+        }
+    }
+}
+
+impl Default for ChunkedDecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_total_bytes: 256 * 1024,
+            max_chunks: 1_024,
+            max_chunk_bytes: 64 * 1024,
+        }
+    }
+}
+
+/// مكرّر صفري النسخ فوق قطع جسم `Transfer-Encoding: chunked` بصرامة `RFC 9112`:
+/// - لا يُجري أي تخصيص على الكومة في الحالات الصالحة أو المشوّهة.
+/// - يرفض امتدادات القطع (`;ext=val`)، والأحجام المشوّهة، والفواصل غير `\r\n`.
+/// - يرفض أي بايتات مهرَّبة بعد القطعة الختامية `0\r\n\r\n`.
+/// - يفرض حدود [`ChunkedDecodeLimits`] (`max_total_bytes`، `max_chunks`، `max_chunk_bytes`).
+#[derive(Debug, Clone)]
+pub struct ChunkedBodyIter<'a> {
+    remaining: &'a [u8],
+    limits: ChunkedDecodeLimits,
+    chunks_decoded: usize,
+    total_bytes: usize,
+    done: bool,
+}
+
+impl<'a> ChunkedBodyIter<'a> {
+    /// يُنشئ مكرّرًا صفري النسخ فوق جسم `chunked` بحدود فك ترميز صريحة.
+    pub const fn new(raw_body: &'a [u8], limits: ChunkedDecodeLimits) -> Self {
+        Self {
+            remaining: raw_body,
+            limits,
+            chunks_decoded: 0,
+            total_bytes: 0,
+            done: false,
+        }
+    }
+}
+
+impl<'a> Iterator for ChunkedBodyIter<'a> {
+    type Item = Result<&'a [u8], SmugglingError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+
+        let Some(crlf_rel) = self.remaining.windows(2).position(|w| w == b"\r\n") else {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        };
+        let size_line = &self.remaining[..crlf_rel];
+
+        // رفض امتدادات القطع `;` أو المسافات أو السطر الفارغ أو الأسطر المفرطة الطول
+        let max_hex_digits = (usize::BITS as usize) / 4;
+        if size_line.is_empty()
+            || size_line.len() > max_hex_digits
+            || size_line.contains(&b';')
+            || !size_line.iter().all(u8::is_ascii_hexdigit)
+        {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        }
+        let Ok(size_str) = std::str::from_utf8(size_line) else {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        };
+        let Ok(chunk_size) = usize::from_str_radix(size_str, 16) else {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        };
+
+        let after_size = &self.remaining[crlf_rel + 2..];
+        if chunk_size == 0 {
+            self.done = true;
+            // يجب أن ينتهي الجسم بـ `\r\n` ولا يتبقى أي بايت مهرَّب بعده
+            if after_size != b"\r\n" {
+                return Some(Err(SmugglingError::MalformedChunkedBody));
+            }
+            self.remaining = &[];
+            return None;
+        }
+
+        if self.chunks_decoded >= self.limits.max_chunks || chunk_size > self.limits.max_chunk_bytes
+        {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        }
+        let Some(new_total) = self.total_bytes.checked_add(chunk_size) else {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        };
+        if new_total > self.limits.max_total_bytes {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        }
+
+        let Some((chunk_data, after_data)) = after_size.split_at_checked(chunk_size) else {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        };
+        let Some(next_rem) = after_data.strip_prefix(b"\r\n") else {
+            self.done = true;
+            return Some(Err(SmugglingError::MalformedChunkedBody));
+        };
+
+        self.remaining = next_rem;
+        self.chunks_decoded += 1;
+        self.total_bytes = new_total;
+        Some(Ok(chunk_data))
+    }
+}
+
+impl std::iter::FusedIterator for ChunkedBodyIter<'_> {}
+
+/// يحلّل جسم `Transfer-Encoding: chunked` بحدود صريحة ([`ChunkedDecodeLimits`]) عبر [`ChunkedBodyIter`]
+/// ويجمّع القطع داخل متجه مسبق التخصيص ضمن السعة المحدودة.
+pub fn validate_chunked_body_with_limits(
+    raw_body: &[u8],
+    limits: ChunkedDecodeLimits,
+) -> Result<Vec<u8>, SmugglingError> {
+    let mut out = Vec::new();
+    for chunk in ChunkedBodyIter::new(raw_body, limits) {
+        let chunk_data = chunk?;
+        if out.is_empty() {
+            out.reserve_exact(raw_body.len().min(limits.max_total_bytes));
+        }
+        out.extend_from_slice(chunk_data);
+    }
+    Ok(out)
+}
+
+/// يحلّل جسم `Transfer-Encoding: chunked` بصرامة RFC 9112 بالحدود الافتراضية الآمنة ([`ChunkedDecodeLimits::default`]):
 /// - يرفض امتدادات القطع (`;ext=val`) التي تستغل تباين المحلّلات.
 /// - يرفض أحجام القطع المشوّهة أو الفواصل غير `\r\n`.
 /// - يرفض أي بايتات لاحقة بعد `0\r\n\r\n` (منع تهريب طلب ثانٍ في ذيل الجسم).
 pub fn validate_chunked_body(raw_body: &[u8]) -> Result<Vec<u8>, SmugglingError> {
-    let mut pos = 0usize;
-    let mut out = Vec::new();
-
-    loop {
-        let rem = raw_body
-            .get(pos..)
-            .ok_or(SmugglingError::MalformedChunkedBody)?;
-        let crlf_rel = rem
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or(SmugglingError::MalformedChunkedBody)?;
-        let size_line = &rem[..crlf_rel];
-
-        // رفض امتدادات القطع `;` أو المسافات أو السطر الفارغ
-        if size_line.is_empty()
-            || size_line.contains(&b';')
-            || !size_line.iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err(SmugglingError::MalformedChunkedBody);
-        }
-        let size_str =
-            std::str::from_utf8(size_line).map_err(|_| SmugglingError::MalformedChunkedBody)?;
-        let chunk_size = usize::from_str_radix(size_str, 16)
-            .map_err(|_| SmugglingError::MalformedChunkedBody)?;
-
-        pos = pos
-            .checked_add(crlf_rel + 2)
-            .ok_or(SmugglingError::MalformedChunkedBody)?;
-
-        if chunk_size == 0 {
-            // يجب أن ينتهي الجسم بـ `\r\n` ولا يتبقى أي بايت مهرَّب بعده
-            if raw_body.get(pos..) != Some(b"\r\n".as_slice()) {
-                return Err(SmugglingError::MalformedChunkedBody);
-            }
-            return Ok(out);
-        }
-
-        let chunk_end = pos
-            .checked_add(chunk_size)
-            .ok_or(SmugglingError::MalformedChunkedBody)?;
-        let chunk_data = raw_body
-            .get(pos..chunk_end)
-            .ok_or(SmugglingError::MalformedChunkedBody)?;
-        out.extend_from_slice(chunk_data);
-
-        let after_chunk = chunk_end
-            .checked_add(2)
-            .ok_or(SmugglingError::MalformedChunkedBody)?;
-        if raw_body.get(chunk_end..after_chunk) != Some(b"\r\n".as_slice()) {
-            return Err(SmugglingError::MalformedChunkedBody);
-        }
-        pos = after_chunk;
-    }
-}
-
-fn is_valid_h2_scheme(val: &str) -> bool {
-    let bytes = val.as_bytes();
-    bytes.first().is_some_and(u8::is_ascii_lowercase)
-        && bytes[1..].iter().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
-        })
+    validate_chunked_body_with_limits(raw_body, ChunkedDecodeLimits::default())
 }
 
 /// يتحقق من ترويسات `HTTP/2` قبل أي خفض (`Downgrade`) إلى `HTTP/1.1` لمنع `H2.CL` و `H2.TE`:
 /// - يفرض مرحلة الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) قبل أي ترويسة
 ///   عادية وفق `RFC 9113 §8.3`، ويرفض تكرارها أو أي ترويسة زائفة مجهولة/استجابية مثل `:status`.
-/// - يفرض قواعد `RFC 9113 §8.5` لطلبات `CONNECT` (إلزام `:authority` وحظر `:scheme` و`:path`)،
-///   وقواعد `RFC 9113 §8.3.1` لبقية الطلبات (إلزام `:method` و`:scheme` و`:path`، واشتراط بدء
-///   `:path` بـ `/` لمخططَي `http`/`https` أو مساواته `*` حصريًا مع `OPTIONS`).
+/// - يفرض قواعد `RFC 9113 §8.5` لطلبات `CONNECT` (إلزام `:authority` وحظر `:scheme` و`:path`
+///   وأي `content-length` أو جسم غير فارغ)، وقواعد `RFC 9113 §8.3.1` لبقية الطلبات (إلزام `:method`
+///   و`:scheme` الحصري على `http`/`https` و`:path` خالٍ من `#` والبايتات غير ASCII ويبدأ بـ `/`
+///   أو يساوي `*` حصريًا مع `OPTIONS`).
 /// - يتحقق من `:authority` و `host` عبر `ValidatedAuthority::<HostHeader>::parse`، ويفرض وجود
 ///   أحدهما على الأقل وتطابقهما القياسي عند اجتماعهما (`RFC 9113 §8.3.1`).
 /// - يرفض الترويسات المحظورة في RFC 9113 (`transfer-encoding`, `connection`, `keep-alive`, `upgrade`).
@@ -264,7 +357,8 @@ pub fn validate_h2_downgrade_headers(
                     method = Some(val);
                 }
                 ":scheme" => {
-                    if scheme.is_some() || !is_valid_h2_scheme(val) {
+                    // رفض فوري مغلق الفشل لأي مخطط غير `http` أو `https` عند التخفيض إلى HTTP/1.1
+                    if scheme.is_some() || !matches!(val, "http" | "https") {
                         return Err(SmugglingError::HttpSmugglingRejected);
                     }
                     scheme = Some(val);
@@ -278,11 +372,10 @@ pub fn validate_h2_downgrade_headers(
                     authority = Some(parsed);
                 }
                 ":path" => {
+                    // RFC 9112/9113: رفض القيمة الفارغة وأحرف التحكم والمسافات و`#` والبايتات غير ASCII
                     if path.is_some()
                         || val.is_empty()
-                        || val
-                            .bytes()
-                            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+                        || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#')
                     {
                         return Err(SmugglingError::HttpSmugglingRejected);
                     }
@@ -336,20 +429,26 @@ pub fn validate_h2_downgrade_headers(
     };
 
     if method == "CONNECT" {
-        // RFC 9113 §8.5: طلب CONNECT يتطلب :authority ويحظر :scheme و :path
-        if authority.is_none() || scheme.is_some() || path.is_some() {
+        // RFC 9113 §8.5: طلب CONNECT يتطلب :authority ويحظر :scheme و :path وأي content-length أو جسم
+        if authority.is_none()
+            || scheme.is_some()
+            || path.is_some()
+            || declared_cl.is_some()
+            || actual_body_len > 0
+        {
             return Err(SmugglingError::HttpSmugglingRejected);
         }
     } else {
-        // RFC 9113 §8.3.1: جميع الطلبات غير CONNECT تتطلب :method و :scheme و :path
+        // RFC 9113 §8.3.1: جميع الطلبات غير CONNECT تتطلب :method و :scheme (`http`/`https`) و :path
         let (Some(scheme), Some(path)) = (scheme, path) else {
             return Err(SmugglingError::HttpSmugglingRejected);
         };
-        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-            let valid_path = path.starts_with('/') || (method == "OPTIONS" && path == "*");
-            if !valid_path {
-                return Err(SmugglingError::HttpSmugglingRejected);
-            }
+        if !matches!(scheme, "http" | "https") {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        let valid_path = path.starts_with('/') || (method == "OPTIONS" && path == "*");
+        if !valid_path {
+            return Err(SmugglingError::HttpSmugglingRejected);
         }
     }
 

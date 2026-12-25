@@ -20,12 +20,14 @@ use level_06_web_security::modern_auth::{
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
-    CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError,
-    GraphQlGuardPolicy, IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome,
-    WebhookError, WebhookVerifier, canonicalize_cache_key, check_graphql_budget,
-    detect_cyclic_fragments, require_field_scope, sanitize_graphql_error,
-    validate_cache_response_headers, validate_fragment_graph, validate_graphql_document,
-    validate_graphql_document_with_variables, validate_safe_redirect,
+    CacheKeyRequest, ChunkedBodyIter, ChunkedDecodeLimits, FieldAuthzPolicy, FieldAuthzRule,
+    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, IdempotentReservationGuard,
+    IntrospectionPolicy, ReservationOutcome, SmugglingError, WebhookError, WebhookVerifier,
+    canonicalize_cache_key, check_graphql_budget, detect_cyclic_fragments, require_field_scope,
+    sanitize_graphql_error, validate_cache_response_headers, validate_chunked_body,
+    validate_chunked_body_with_limits, validate_fragment_graph, validate_graphql_document,
+    validate_graphql_document_with_variables, validate_h2_downgrade_headers,
+    validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use sha2::{Digest, Sha256};
@@ -1013,6 +1015,130 @@ fn assert_webauthn_verify_assertion_zero_allocs() {
     );
 }
 
+fn assert_h2_downgrade_and_chunked_budgets() {
+    // 1. validate_h2_downgrade_headers: zero allocations on valid and rejected requests
+    let valid_h2 = [
+        (":method", "POST"),
+        (":scheme", "https"),
+        (":authority", "API.Example.com:443"),
+        (":path", "/v1/orders?limit=10"),
+        ("host", "api.example.com:443"),
+        ("content-length", "12"),
+    ];
+    let (h2_ok, h2_ok_delta) = measure_allocs(|| validate_h2_downgrade_headers(&valid_h2, 12));
+    assert_eq!(h2_ok, Ok(()));
+    assert_eq!(
+        h2_ok_delta,
+        AllocDelta::ZERO,
+        "validate_h2_downgrade_headers (valid) must perform zero allocations: {h2_ok_delta:?}"
+    );
+
+    let rejected_h2_cases: &[(&[(&str, &str)], usize)] = &[
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "ftp"),
+                (":authority", "api.example.com"),
+                (":path", "/file"),
+            ],
+            0,
+        ),
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "/orders#frag"),
+            ],
+            0,
+        ),
+        (
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+                ("content-length", "0"),
+            ],
+            0,
+        ),
+    ];
+    for &(headers, body_len) in rejected_h2_cases {
+        let (res, delta) = measure_allocs(|| validate_h2_downgrade_headers(headers, body_len));
+        assert_eq!(res, Err(SmugglingError::HttpSmugglingRejected));
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "validate_h2_downgrade_headers (rejected) must perform zero allocations: {delta:?}"
+        );
+    }
+
+    // 2. ChunkedBodyIter: zero allocations on valid multi-chunk and malformed/limit-exceeded inputs
+    let valid_chunked = b"5\r\nhello\r\n1\r\n \r\n5\r\nworld\r\n0\r\n\r\n";
+    let (iter_total, iter_delta) = measure_allocs(|| {
+        let mut total = 0usize;
+        for chunk in ChunkedBodyIter::new(valid_chunked, ChunkedDecodeLimits::default()) {
+            total += chunk.unwrap().len();
+        }
+        total
+    });
+    assert_eq!(iter_total, 11);
+    assert_eq!(
+        iter_delta,
+        AllocDelta::ZERO,
+        "ChunkedBodyIter (valid multi-chunk) must perform zero allocations: {iter_delta:?}"
+    );
+
+    let tight_limits = ChunkedDecodeLimits::new(8, 2, 5);
+    for bad_chunked in [
+        b"5;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
+        b"0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n".as_slice(),
+        b"6\r\n123456\r\n0\r\n\r\n".as_slice(),
+        b"5\r\nhello\r\n5\r\nworld\r\n0\r\n\r\n".as_slice(),
+    ] {
+        let (saw_err, bad_delta) = measure_allocs(|| {
+            let mut failed = false;
+            for item in ChunkedBodyIter::new(bad_chunked, tight_limits) {
+                if item == Err(SmugglingError::MalformedChunkedBody) {
+                    failed = true;
+                    break;
+                }
+            }
+            failed
+        });
+        assert!(saw_err);
+        assert_eq!(
+            bad_delta,
+            AllocDelta::ZERO,
+            "ChunkedBodyIter (malformed/limit-exceeded) must perform zero allocations: {bad_delta:?}"
+        );
+    }
+
+    // 3. validate_chunked_body / validate_chunked_body_with_limits: bounded single allocation, zero reallocs
+    let (decoded, decoded_delta) = measure_allocs(|| validate_chunked_body(valid_chunked));
+    assert_eq!(decoded, Ok(b"hello world".to_vec()));
+    assert!(
+        decoded_delta.allocs <= 1 && decoded_delta.reallocs == 0,
+        "validate_chunked_body must pre-allocate in <=1 allocation with 0 reallocs: {decoded_delta:?}"
+    );
+
+    let (empty_res, empty_delta) = measure_allocs(|| validate_chunked_body(b"0\r\n\r\n"));
+    assert_eq!(empty_res, Ok(Vec::new()));
+    assert_eq!(
+        empty_delta,
+        AllocDelta::ZERO,
+        "validate_chunked_body on empty 0\\r\\n\\r\\n body must perform zero allocations: {empty_delta:?}"
+    );
+
+    let (rejected_res, rejected_delta) = measure_allocs(|| {
+        validate_chunked_body_with_limits(b"6\r\n123456\r\n0\r\n\r\n", tight_limits)
+    });
+    assert_eq!(rejected_res, Err(SmugglingError::MalformedChunkedBody));
+    assert_eq!(
+        rejected_delta,
+        AllocDelta::ZERO,
+        "validate_chunked_body_with_limits rejected on first chunk must perform zero allocations: {rejected_delta:?}"
+    );
+}
+
 /// Runs all protocol allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -1032,4 +1158,5 @@ fn protocol_allocation_budgets() {
     assert_remember_me_store_zero_alloc_hot_paths();
     assert_injection_and_csv_zero_allocs();
     assert_webauthn_verify_assertion_zero_allocs();
+    assert_h2_downgrade_and_chunked_budgets();
 }
