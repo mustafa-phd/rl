@@ -3,7 +3,7 @@
 //! يضمّ هذا النموذج:
 //! - [`is_safe_ssrf_ip`] و [`validate_ssrf_socket_addr`]: منع SSRF عبر رفض الشبكات الخاصة،
 //!   العنوان الحلقي، بيانات السحابة (`169.254.169.254`)، نطاقات IPv6 المحلية، وعناوين IPv4-mapped IPv6.
-//! - [`parse_http1_framing`] و [`validate_chunked_body`] و [`validate_h2_downgrade_headers`]:
+//! - [`parse_http1_framing`] و [`ChunkedBodyIter`] و [`ChunkedDecodeLimits`] و [`validate_chunked_body`] و [`validate_h2_downgrade_headers`]:
 //!   إنفاذ ثوابت RFC 9112/9113 ضد تهريب طلبات HTTP (`CL.TE`، `TE.CL`، `TE.TE`، و`H2.CL`/`H2.TE`).
 //! - [`canonicalize_cache_key`] و [`validate_cache_response_headers`]: مقاومة تسميم وخداع الكاش
 //!   (الترويسات غير المفهرَسة، Fat GET، إخفاء المعاملات، وخلط المسارات).
@@ -52,8 +52,8 @@ pub use graphql::{
 };
 pub use redirect::{RedirectError, validate_safe_redirect, validate_safe_redirect_with_ports};
 pub use smuggling::{
-    Http1Framing, SmugglingError, parse_http1_framing, validate_chunked_body,
-    validate_h2_downgrade_headers,
+    ChunkedBodyIter, ChunkedDecodeLimits, Http1Framing, SmugglingError, parse_http1_framing,
+    validate_chunked_body, validate_chunked_body_with_limits, validate_h2_downgrade_headers,
 };
 pub use ssrf::{SsrfError, is_safe_ssrf_ip, validate_ssrf_socket_addr};
 pub use webhook::{WebhookError, WebhookVerifier};

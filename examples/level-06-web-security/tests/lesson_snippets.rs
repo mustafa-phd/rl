@@ -1260,7 +1260,7 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
             (":authority", "api.example.com"),
             (":path", "*"),
         ][..],
-        // Malformed CONNECT (missing :authority, or carrying :scheme / :path)
+        // Malformed CONNECT (missing :authority, or carrying :scheme / :path / content-length)
         &[(":method", "CONNECT"), ("host", "proxy.example.com:443")][..],
         &[
             (":method", "CONNECT"),
@@ -1272,12 +1272,46 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
             (":authority", "proxy.example.com:443"),
             (":path", "/"),
         ][..],
+        &[
+            (":method", "CONNECT"),
+            (":authority", "proxy.example.com:443"),
+            ("content-length", "0"),
+        ][..],
+        // Non-HTTP(S) schemes, '#' fragments, and non-ASCII bytes in :path
+        &[
+            (":method", "GET"),
+            (":scheme", "ftp"),
+            (":authority", "api.example.com"),
+            (":path", "/file"),
+        ][..],
+        &[
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "api.example.com"),
+            (":path", "/pay#frag"),
+        ][..],
+        &[
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "api.example.com"),
+            (":path", "/café"),
+        ][..],
     ] {
         assert!(
             validate_h2_downgrade_headers(bad_rfc9113, 0).is_err(),
             "RFC 9113 validator must reject {bad_rfc9113:?}"
         );
     }
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+            ],
+            5
+        )
+        .is_err()
+    );
 
     let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",

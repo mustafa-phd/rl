@@ -1264,16 +1264,6 @@ fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parit
             ],
             0,
         ),
-        // Custom valid RFC 3986 lowercase scheme
-        (
-            &[
-                (":method", "GET"),
-                (":scheme", "custom+v1.0-x"),
-                (":authority", "api.example.com"),
-                (":path", "*"),
-            ],
-            0,
-        ),
     ];
     for &(headers, body_len) in valid_cases {
         assert_eq!(
@@ -1593,12 +1583,177 @@ fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parit
             &[(":authority", "api.example.com:0443")],
             0,
         ),
+        // Fail-closed non-HTTP(S) schemes on downgrade
+        (
+            "ftp :scheme rejected",
+            &[
+                (":method", "GET"),
+                (":scheme", "ftp"),
+                (":authority", "api.example.com"),
+                (":path", "/file"),
+            ],
+            0,
+        ),
+        (
+            "urn :scheme rejected",
+            &[
+                (":method", "GET"),
+                (":scheme", "urn"),
+                (":authority", "api.example.com"),
+                (":path", "isbn:0451450523"),
+            ],
+            0,
+        ),
+        (
+            "custom RFC 3986 :scheme rejected on HTTP/1.1 downgrade",
+            &[
+                (":method", "GET"),
+                (":scheme", "custom+v1.0-x"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+        // Fragment `#` and non-ASCII bytes (>= 0x80) in :path
+        (
+            "fragment '#' in :path",
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "/v1/orders#frag"),
+            ],
+            0,
+        ),
+        (
+            "non-ASCII UTF-8 bytes in :path",
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "/café"),
+            ],
+            0,
+        ),
+        (
+            "0x80 non-ASCII byte in :path",
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "/a\u{0080}b"),
+            ],
+            0,
+        ),
+        // CONNECT with content-length (including 0) or non-zero actual_body_len
+        (
+            "CONNECT with content-length: 0",
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+                ("content-length", "0"),
+            ],
+            0,
+        ),
+        (
+            "CONNECT with content-length: 5",
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+                ("content-length", "5"),
+            ],
+            5,
+        ),
+        (
+            "CONNECT with non-zero actual_body_len",
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+            ],
+            5,
+        ),
     ];
     for &(label, headers, body_len) in rejected_cases {
         assert_eq!(
             validate_h2_downgrade_headers(headers, body_len),
             Err(SmugglingError::HttpSmugglingRejected),
             "expected RFC 9113 H2 downgrade guard to reject ({label}): {headers:?}"
+        );
+    }
+}
+
+#[test]
+fn chunked_body_iter_and_limits_enforce_zero_copy_bounds_and_smuggling_guards() {
+    let limits = ChunkedDecodeLimits::new(16, 3, 8);
+
+    // Valid multi-chunk stream (including uppercase hex)
+    let raw = b"5\r\nhello\r\n1\r\n \r\n5\r\nworld\r\n0\r\n\r\n";
+    let chunks: Vec<&[u8]> = ChunkedBodyIter::new(raw, limits)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        chunks,
+        vec![b"hello".as_slice(), b" ".as_slice(), b"world".as_slice()]
+    );
+    assert_eq!(
+        validate_chunked_body_with_limits(raw, limits),
+        Ok(b"hello world".to_vec())
+    );
+
+    // Valid empty chunked body (`0\r\n\r\n`)
+    let mut empty_iter = ChunkedBodyIter::new(b"0\r\n\r\n", ChunkedDecodeLimits::new(0, 0, 0));
+    assert_eq!(empty_iter.next(), None);
+    assert_eq!(empty_iter.next(), None);
+    assert_eq!(validate_chunked_body(b"0\r\n\r\n"), Ok(Vec::new()));
+
+    // Exceeds max_chunk_bytes (9 > 8)
+    assert_eq!(
+        validate_chunked_body_with_limits(b"9\r\n123456789\r\n0\r\n\r\n", limits),
+        Err(SmugglingError::MalformedChunkedBody)
+    );
+
+    // Exceeds max_chunks (4 > 3)
+    assert_eq!(
+        validate_chunked_body_with_limits(
+            b"1\r\na\r\n1\r\nb\r\n1\r\nc\r\n1\r\nd\r\n0\r\n\r\n",
+            limits
+        ),
+        Err(SmugglingError::MalformedChunkedBody)
+    );
+
+    // Exceeds max_total_bytes (8 + 8 + 1 = 17 > 16)
+    assert_eq!(
+        validate_chunked_body_with_limits(
+            b"8\r\n12345678\r\n8\r\n12345678\r\n1\r\nx\r\n0\r\n\r\n",
+            limits
+        ),
+        Err(SmugglingError::MalformedChunkedBody)
+    );
+
+    // Chunk extensions, trailing smuggled bytes, missing terminator, empty input
+    for bad in [
+        b"".as_slice(),
+        b"5;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
+        b"5\r\nhello\r\n".as_slice(),
+        b"0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n".as_slice(),
+        b"0\r\nX-Trailer: 1\r\n\r\n".as_slice(),
+        b"5\r\nhello\n0\r\n\r\n".as_slice(),
+    ] {
+        let mut iter = ChunkedBodyIter::new(bad, ChunkedDecodeLimits::default());
+        let mut saw_err = false;
+        for item in &mut iter {
+            if let Err(err) = item {
+                assert_eq!(err, SmugglingError::MalformedChunkedBody);
+                saw_err = true;
+                break;
+            }
+        }
+        assert!(saw_err, "expected ChunkedBodyIter to reject {bad:?}");
+        // Fused after error
+        assert_eq!(iter.next(), None);
+        assert_eq!(
+            validate_chunked_body(bad),
+            Err(SmugglingError::MalformedChunkedBody)
         );
     }
 }

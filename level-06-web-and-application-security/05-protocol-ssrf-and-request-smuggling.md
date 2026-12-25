@@ -2,7 +2,7 @@
 
 تتجاوز أخطر ثغرات طبقة الشبكة والبروتوكول فحص التطبيق البسيط لتستغل **اختلاف التفسير بين طبقات البروتوكول وحلّ الأسماء (`DNS`)**: خادم يُخدع لطلب رابط داخلي أو بيانات السحابة (`SSRF` و`DNS Rebinding`)، أو وكيل عكسي وخادم خلفي يختلفان على حدود طلب `HTTP` عبر اتصال مشترك (`HTTP Request Smuggling`) فيُسمّم المهاجم طلب المستخدم التالي أو يتجاوز قيود الوصول.
 
-**خريطة الدرس:** نبدأ بتشريح هجمات **`SSRF`** و **`DNS Rebinding`** و **تهريب طلبات `HTTP`** (`CL.TE`، `TE.CL`، `TE.TE`، `H2.CL`/`H2.TE`، و`HTTP/3`) مع مخطط البروتوكول وجدول التهديدات، ثم نبني خطوةً بخطوة حارس `IP` وتثبيت **`PinnedPublicEndpoint` (Resolve-Once)** مع `reqwest`، وبعدها مدقّق `Host` القياسي ومدقّقَي تأطير **`RFC 9112/9113`**.
+**خريطة الدرس:** نبدأ بتشريح هجمات **`SSRF`** و **`DNS Rebinding`** و **تهريب طلبات `HTTP`** (`CL.TE`، `TE.CL`، `TE.TE`، `H2.CL`/`H2.TE`، و`HTTP/3`) مع مخطط البروتوكول وجدول التهديدات، ثم نبني خطوةً بخطوة حارس `IP` وتثبيت **`PinnedPublicEndpoint`** مع `reqwest`، ومدقّق `Host`، وتأطير `HTTP/1.1` وبثّ **`chunked`** بصفر نسخ (`ChunkedBodyIter`)، ومدقّق تخفيض **`HTTP/2` (`RFC 9113`)**.
 
 > **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
 
@@ -348,19 +348,82 @@ println!("RFC 9112 HTTP/1.1 framing invariants verified");
 // RFC 9112 HTTP/1.1 framing invariants verified
 ```
 
-### 6. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — آلة حالة الترويسات الزائفة، `H2.CL`، و`H2.TE`)
+### 6. بثّ جسم `Transfer-Encoding: chunked` بصفر نسخ وحدود صريحة (`ChunkedBodyIter`)
 
-عندما يُخفّض وكيل الحافة طلب `HTTP/2` الثنائي إلى طلب `HTTP/1.1` نصي نحو الخادم الخلفي، تتسرب ثغرات التهريب (`H2.CL` و`H2.TE`) والتباس الوجهة (`Authority Confusion`) إذا لم يفرض الوكيل **آلة حالة ثنائية المراحل** وفق `RFC 9113 §8.3` قبل توليد أي سطر `HTTP/1.1`.
+حتى بعد التحقق من ترويسات `HTTP/1.1`، يبقى تفكيك جسم `Transfer-Encoding: chunked` نقطة خطر مزدوجة:
 
-يُعامل `RFC 9113` الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) بوصفها بديلًا مهيكلًا عن سطر الطلب في `HTTP/1.1`؛ لذا لا يكفي فحص صحة كل ترويسة على حدة، بل يجب بعد انتهاء القراءة فرض اكتمالها وفق نوع الطلب: فجميع الطلبات العادية تُلزم بثلاثية `:method` و`:scheme` و`:path` (`§8.3.1`)، بينما يشكّل طلب النفق **`CONNECT`** الاستثناء الوحيد (`§8.5`) إذ يشترط `:authority` ويحظر `:scheme` و`:path`.
+1. **خطر التهريب:** قبول امتدادات القطع (`5;ext=smuggle\r\n`) أو تجاهل بايتات لاحقة بعد القطعة الختامية `0\r\n\r\n` يتيح حقن طلب ثانٍ داخل نفس الاتصال.
+2. **خطر استنزاف الذاكرة (`Memory Exhaustion`):** تجميع القطع داخل `Vec::new()` بلا سقف يُجبر الخادم على تكرار إعادة التخصيص على الكومة عند كل قطعة، ويسمح لمهاجم بإرسال آلاف القطع الصغيرة أو حمولة ضخمة تُنهك الذاكرة والمعالج.
+
+**الحل الجذري:** بدل نسخ البايتات إلى متجه غير محدود، نُغلّف الشريحة الخام داخل **مكرّر صفري النسخ (`Zero-Copy Iterator`)** باسم `ChunkedBodyIter<'a>` يُنتج في كل خطوة شريحة مستعارة `Result<&'a [u8], &'static str>` مباشرةً من المخزن الأصلي **بصفر تخصيصات على الكومة** في الحالتين الصالحة والمشوّهة.
+
+نربط المكرّر ببنية حدود صريحة **`ChunkedDecodeLimits`** تفرض ثلاثة سقوف لا يمكن تجاوزها: إجمالي البايتات المفكّكة (`max_total_bytes`)، وعدد القطع غير الفارغة (`max_chunks`)، وحجم القطعة الواحدة (`max_chunk_bytes`).
+
+وفي الحزمة المرجعية [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) تفوّض `validate_chunked_body` و`validate_chunked_body_with_limits` القراءة إلى `ChunkedBodyIter` مع حجز سعة مسبقة مقيدة بـ `raw_body.len().min(limits.max_total_bytes)` عند الحاجة إلى `Vec<u8>`:
+
+```rust
+#[derive(Clone, Copy)]
+struct ChunkedDecodeLimits { max_total: usize, max_chunks: usize, max_chunk: usize }
+
+struct ChunkedBodyIter<'a> {
+    rem: &'a [u8], limits: ChunkedDecodeLimits, chunks: usize, total: usize, done: bool,
+}
+
+impl<'a> ChunkedBodyIter<'a> {
+    fn fail(&mut self, m: &'static str) -> Option<Result<&'a [u8], &'static str>> {
+        self.done = true;
+        Some(Err(m))
+    }
+}
+
+impl<'a> Iterator for ChunkedBodyIter<'a> {
+    type Item = Result<&'a [u8], &'static str>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done { return None; }
+        let Some(crlf) = self.rem.windows(2).position(|w| w == b"\r\n") else { return self.fail("no CRLF"); };
+        let line = &self.rem[..crlf];
+        if line.is_empty() || line.len() > 16 || !line.iter().all(u8::is_ascii_hexdigit) {
+            return self.fail("bad chunk size or extension");
+        }
+        let Ok(size) = usize::from_str_radix(std::str::from_utf8(line).unwrap_or(""), 16) else { return self.fail("overflow"); };
+        let rest = &self.rem[crlf + 2..];
+        if size == 0 {
+            self.done = true;
+            return (rest != b"\r\n").then_some(Err("trailing smuggled bytes"));
+        }
+        if self.chunks >= self.limits.max_chunks || size > self.limits.max_chunk {
+            return self.fail("chunk limit");
+        }
+        let Some(nt) = self.total.checked_add(size).filter(|&t| t <= self.limits.max_total) else { return self.fail("total limit"); };
+        let Some((data, tail)) = rest.split_at_checked(size) else { return self.fail("truncated"); };
+        let Some(next_rem) = tail.strip_prefix(b"\r\n") else { return self.fail("missing CRLF"); };
+        (self.rem, self.chunks, self.total) = (next_rem, self.chunks + 1, nt);
+        Some(Ok(data))
+    }
+}
+
+let lim = ChunkedDecodeLimits { max_total: 16, max_chunks: 3, max_chunk: 8 };
+let mut ok = ChunkedBodyIter { rem: b"5\r\nhello\r\n5\r\nworld\r\n0\r\n\r\n", limits: lim, chunks: 0, total: 0, done: false };
+assert_eq!((ok.next(), ok.next(), ok.next()), (Some(Ok(b"hello".as_slice())), Some(Ok(b"world".as_slice())), None));
+let mut bad = ChunkedBodyIter { rem: b"5;ext=1\r\nhello\r\n0\r\n\r\n", limits: lim, chunks: 0, total: 0, done: false };
+assert!(bad.next().unwrap().is_err());
+```
+
+### 7. مدقّق تخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113` — آلة حالة مغلقة على الفشل)
+
+عندما يُخفّض وكيل الحافة طلب `HTTP/2` الثنائي إلى طلب `HTTP/1.1` نصي نحو الخادم الخلفي، تتسرب ثغرات التهريب (`H2.CL` و`H2.TE`) وتجاوز فحص المسار والتباس الوجهة (`Authority Confusion`) إذا لم يفرض الوكيل **آلة حالة ثنائية المراحل مغلقة على الفشل (`Fail-Closed`)** وفق `RFC 9113 §8.3` قبل توليد أي سطر `HTTP/1.1`.
+
+يُعامل `RFC 9113` الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) بوصفها بديلًا مهيكلًا عن سطر الطلب في `HTTP/1.1`. لذلك نُلزم جميع الطلبات العادية بثلاثية `:method` و`:scheme` (محصورًا في `http` أو `https` فقط حتى لا يتجاوز مخطط مثل `ftp` أو `urn` فحص `:path`) و`:path` (بأحرف ASCII مرئية بلا `#` وبلا بايتات `>= 0x7f`).
+
+أما طلب النفق **`CONNECT`** (`§8.5`) فيشكّل الاستثناء الوحيد: يشترط `:authority` ويحظر `:scheme` و`:path` وأي ترويسة `content-length` (حتى `content-length: 0`) أو جسم غير فارغ (`actual_body_len > 0`).
 
 يلخّص الجدول التالي قواعد `RFC 9113` الكاملة التي يجب إنفاذها قبل أي تخفيض:
 
 | المرحلة / القاعدة | ما يُقبَل (`RFC 9113`) | ما يُرفَض فورًا ولماذا |
 | --- | --- | --- |
 | **1. ترتيب الترويسات الزائفة (`§8.3`)** | الرباعية `:method` و`:scheme` و`:authority` و`:path` فقط، قبل أي ترويسة عادية وبلا تكرار | أي ترويسة زائفة بعد ترويسة عادية، أو مكرّرة، أو مجهولة/استجابية مثل `:status` |
-| **2. الإلزام وقواعد `:path` (`§8.3.1`)** | لكل طلب غير `CONNECT`: حضور `:method` و`:scheme` و`:path`؛ ولمخططَي `http`/`https` يبدأ `:path` بـ `/` أو يساوي `*` حصريًا مع `OPTIONS` | غياب `:method` أو `:scheme` أو `:path`، أو `:path` بلا `/` تحت `http`/`https`، أو `GET *` |
-| **3. استثناء النفق `CONNECT` (`§8.5`)** | حضور `:method: CONNECT` مع `:authority` فقط، وغياب `:scheme` و`:path` تمامًا | `CONNECT` بلا `:authority` (حتى لو وُجدت `host`)، أو مع `:scheme` أو `:path` |
+| **2. حصر `:scheme` وبنية `:path` (`§8.3.1`)** | لكل طلب غير `CONNECT`: حضور `:method` و`:scheme` حصريًا `http` أو `https` و`:path` من ASCII المرئي دون `#` يبدأ بـ `/` أو يساوي `*` حصريًا مع `OPTIONS` | أي مخطط غير `http`/`https` (مثل `ftp` أو `urn`)، أو `#` أو بايت `>= 0x7f` في `:path`، أو `:path` بلا `/`، أو `GET *` |
+| **3. استثناء النفق `CONNECT` (`§8.5`)** | حضور `:method: CONNECT` مع `:authority` فقط، وبلا `:scheme` ولا `:path` ولا `content-length` ومع `actual_body_len == 0` | `CONNECT` بلا `:authority`، أو مع `:scheme` أو `:path`، أو مع `content-length` (ولو `0`) أو جسم غير فارغ |
 | **4. السلطة والتطابق القياسي (`§8.3.1`)** | حضور `:authority` أو `host` على الأقل، وتطابقهما قياسيًا عند اجتماعهما (DNS غير حساس لحالة الأحرف، IPv6 قياسي، ومنفذ مطابق) | غياب `:authority` و`host` معًا، أو تكرار `host`، أو اختلافهما (`api.example.com` مقابل `evil.example.com`) |
 | **5. الترويسات العادية و`H2.CL`/`H2.TE`** | أسماء بأحرف صغيرة (`is_http_token`)، `te: trailers` فقط، و`content-length` رقمية صافية تطابق `actual_body_len` | `transfer-encoding`/`connection`/`keep-alive`/`proxy-connection`/`upgrade`، بايتات تحكم/OWS، أو جسم غير فارغ بلا `content-length` |
 
@@ -424,52 +487,51 @@ if let host::AuthorityHost::DnsName(name) = dns_a.0 {
 
 #### ثانيًا: إنفاذ قواعد الإلزام (`§8.3.1`) واستثناء `CONNECT` (`§8.5`) بعد القراءة
 
-الخطأ الخفي في كثير من المدقّقات هو الاكتفاء بأعلام `bool` لمنع تكرار `:method` و`:scheme` و`:path` أثناء الحلقة دون التحقق من حضورها بعد انتهاء الحلقة، فيمرّ طلب ناقص يحمل `:authority` فقط!
+الخطأ الخفي في كثير من المدقّقات مزدوج: الاكتفاء بأعلام `bool` دون فحص حضور الثلاثية بعد الحلقة، أو قبول مخطط غير `http`/`https` (مثل `ftp` أو `urn`) فيتخطى فحص `:path`.
 
-في المقابل، يعتمد `RFC 9113` على التمييز الصريح بين طلبات النفق (`CONNECT`) وبقية الطلبات عند اكتمال قراءة الترويسات، لأن أي تساهل هنا يسمح بتوليد سطر طلب `HTTP/1.1` مشوّه عند التخفيض.
+كما يقع خطأ مماثل في طلبات `CONNECT` عند السماح بوجود `content-length` (ولو `0`) أو جسم غير فارغ، ما يفتح باب تهريب بايتات إضافية داخل النفق.
 
-لتفادي ذلك نحتفظ بالقيم نفسها داخل `Option<&str>` ونفحصها بعد الحلقة في فرعين واضحين: إذا كانت الطريقة `"CONNECT"` أوجبنا `:authority` وحظرنا `:scheme` و`:path` (`RFC 9113 §8.5`)، وإلا أوجبنا الثلاثية كاملةً وقيّدنا `:path` لمخططَي `http`/`https` إما بمسار يبدأ بـ `'/'` أو بالنجمة `"*"` حصريًا مع `OPTIONS` (`RFC 9113 §8.3.1`):
+لتفادي ذلك نحتفظ بالقيم في `Option<&str>` ونفحصها بعد الحلقة في فرعين صارمين: في فرع `"CONNECT"` نُلزم `:authority` ونحظر `:scheme` و`:path` وأي `content-length` أو جسم (`actual_body_len > 0`)، وفي الفرع الآخر نحصر `:scheme` في `"http"` أو `"https"` ونُلزم `:path` بالبدء بـ `'/'` أو `"*"` حصريًا مع `OPTIONS`:
 
 ```rust
 fn check_pseudo_rules(
-    method: Option<&str>,
-    scheme: Option<&str>,
-    path: Option<&str>,
-    has_authority: bool,
+    method: Option<&str>, scheme: Option<&str>, path: Option<&str>,
+    has_authority: bool, has_cl: bool, body_len: usize,
 ) -> Result<(), &'static str> {
     let method = method.ok_or("missing :method")?;
     if method == "CONNECT" {
-        if !has_authority || scheme.is_some() || path.is_some() {
-            return Err("CONNECT requires :authority and forbids :scheme/:path");
+        if !has_authority || scheme.is_some() || path.is_some() || has_cl || body_len > 0 {
+            return Err("CONNECT requires :authority and forbids :scheme/:path/body");
         }
         return Ok(());
     }
     let (scheme, path) = (scheme.ok_or("missing :scheme")?, path.ok_or("missing :path")?);
-    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-        let valid_path = path.starts_with('/') || (method == "OPTIONS" && path == "*");
-        if !valid_path {
-            return Err("http/https :path must start with '/' or be OPTIONS *");
-        }
+    if !matches!(scheme, "http" | "https") {
+        return Err("downgrade only allows http or https :scheme");
+    }
+    if !(path.starts_with('/') || (method == "OPTIONS" && path == "*")) {
+        return Err("http/https :path must start with '/' or be OPTIONS *");
     }
     Ok(())
 }
 
-assert!(check_pseudo_rules(Some("GET"), Some("https"), Some("/pay"), true).is_ok());
-assert!(check_pseudo_rules(Some("OPTIONS"), Some("https"), Some("*"), true).is_ok());
-assert!(check_pseudo_rules(Some("GET"), Some("https"), Some("*"), true).is_err());
-assert!(check_pseudo_rules(Some("GET"), Some("https"), Some("pay"), true).is_err());
-assert!(check_pseudo_rules(Some("CONNECT"), None, None, true).is_ok());
-assert!(check_pseudo_rules(Some("CONNECT"), Some("https"), None, true).is_err());
-assert!(check_pseudo_rules(Some("CONNECT"), None, None, false).is_err());
-println!("RFC 9113 §8.3.1 & §8.5 pseudo-header rules verified");
-// RFC 9113 §8.3.1 & §8.5 pseudo-header rules verified
+assert!(check_pseudo_rules(Some("GET"), Some("https"), Some("/pay"), true, false, 0).is_ok());
+assert!(check_pseudo_rules(Some("OPTIONS"), Some("https"), Some("*"), true, false, 0).is_ok());
+assert!(check_pseudo_rules(Some("GET"), Some("ftp"), Some("/f"), true, false, 0).is_err());
+assert!(check_pseudo_rules(Some("CONNECT"), None, None, true, false, 0).is_ok());
+assert!(check_pseudo_rules(Some("CONNECT"), None, None, true, true, 0).is_err());
+assert!(check_pseudo_rules(Some("CONNECT"), None, None, true, false, 5).is_err());
+println!("RFC 9113 §8.3.1 & §8.5 fail-closed rules verified");
+// RFC 9113 §8.3.1 & §8.5 fail-closed rules verified
 ```
 
 #### ثالثًا: تجميع آلة الحالة الكاملة لتخفيض `HTTP/2` (`validate_h2_downgrade`)
 
 نُقسّم التحقق الكامل لتخفيض `HTTP/2` إلى مرحلتين متسلسلتين تطابقان سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs).
 
-في المرحلة الأولى (`collect_h2_headers`)، تفحص الحلقة كل ترويسة واردة، وتثبّت علم `regular_seen` فور ظهور أول ترويسة عادية لمنع أي ترويسة زائفة لاحقة، وتحظر ترويسات `H2.TE` وتكرار `host`/`content-length` مع تطبيع `:authority` و`host` عبر `parse_authority`:
+في المرحلة الأولى (`collect_h2_headers`)، تثبّت الحلقة علم `regular_seen` فور ظهور أول ترويسة عادية لمنع أي ترويسة زائفة لاحقة، وتحظر ترويسات `H2.TE` وتكرار `host`/`content-length`.
+
+وفي المرحلة نفسها نُغلق ثغرتَي `:scheme` و`:path` مبكرًا: نحصر `:scheme` في `"http"` أو `"https"`، ونرفض في `:path` شظايا `#` وأحرف التحكم والمسافات والبايتات غير ASCII (`b <= 0x20 || b >= 0x7f || b == b'#'`):
 
 ```rust
 type Authority = (Result<std::net::Ipv6Addr, String>, Option<u16>);
@@ -498,9 +560,10 @@ fn collect_h2_headers<'a>(headers: &[(&'a str, &'a str)]) -> Result<H2Parts<'a>,
         } else { regular_seen = true; }
         match name {
             ":method" if out.m.is_none() && !val.is_empty() && val.bytes().all(tok) => out.m = Some(val),
-            ":scheme" if out.s.is_none() && val.starts_with(|c: char| c.is_ascii_lowercase()) => out.s = Some(val),
+            ":scheme" if out.s.is_none() && matches!(val, "http" | "https") => out.s = Some(val),
             ":authority" if out.auth.is_none() => out.auth = Some(parse_authority(val).ok_or("bad :authority")?),
-            ":path" if out.p.is_none() && !val.is_empty() && !val.bytes().any(|b| b <= 0x20 || b == 0x7f) => out.p = Some(val),
+            ":path" if out.p.is_none() && !val.is_empty()
+                && !val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#') => out.p = Some(val),
             n if n.starts_with(':') => return Err("bad pseudo-header"),
             "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => return Err("H2.TE"),
             "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
@@ -514,14 +577,13 @@ fn collect_h2_headers<'a>(headers: &[(&'a str, &'a str)]) -> Result<H2Parts<'a>,
     }
     Ok(out)
 }
-let p = collect_h2_headers(&[(":method", "GET"), (":authority", "[2001:0db8::0001]:443"), ("host", "[2001:db8::1]:443")]).unwrap();
-assert_eq!(p.auth, p.host);
-assert!(collect_h2_headers(&[("host", "a.ex"), (":method", "GET")]).is_err());
+assert!(collect_h2_headers(&[(":scheme", "ftp")]).is_err());
+assert!(collect_h2_headers(&[(":path", "/pay#frag")]).is_err() && collect_h2_headers(&[(":path", "/café")]).is_err());
 ```
 
 بعد اكتمال قراءة الترويسات، تنتقل المرحلة الثانية (`validate_h2_final`) إلى فحص القواعد الدلالية لـ `RFC 9113` على الحقول المستخلَصة.
 
-نفرض هنا استثناء `CONNECT` (`§8.5`) الذي يشترط حضور `:authority` وغياب `:scheme` و`:path`، بينما نُلزم الطلبات الأخرى بثلاثية `§8.3.1` (`OPTIONS *` أو مسار يبدأ بـ `'/'`).
+نفرض هنا استثناء `CONNECT` (`§8.5`) الذي يشترط حضور `:authority` ويحظر `:scheme` و`:path` وأي `content-length` (ولو `0`) أو جسم غير فارغ، بينما نُلزم الطلبات الأخرى بمخطط `http`/`https` وبمسار يبدأ بـ `'/'` أو `OPTIONS *`.
 
 أخيرًا، نتحقّق من حضور السلطة وتطابق `:authority` مع `host` بعد التطبيع، ثم نُطابق `content-length` مع `actual_body_len` مع رفض أي جسم غير فارغ يفتقر إلى `content-length`:
 
@@ -534,13 +596,15 @@ struct H2Parts<'a> {
 fn validate_h2_final(parts: &H2Parts<'_>, actual_body_len: usize) -> Result<(), &'static str> {
     let m = parts.m.ok_or("missing :method")?;
     if m == "CONNECT" {
-        if parts.auth.is_none() || parts.s.is_some() || parts.p.is_some() {
+        if parts.auth.is_none() || parts.s.is_some() || parts.p.is_some()
+            || parts.cl.is_some() || actual_body_len > 0
+        {
             return Err("bad CONNECT");
         }
     } else {
         let (s, p) = (parts.s.ok_or("missing :scheme")?, parts.p.ok_or("missing :path")?);
-        if matches!(s, "http" | "https") && !(p.starts_with('/') || (m == "OPTIONS" && p == "*")) {
-            return Err("bad :path");
+        if !matches!(s, "http" | "https") || !(p.starts_with('/') || (m == "OPTIONS" && p == "*")) {
+            return Err("bad :scheme or :path");
         }
     }
     if parts.auth.is_none() && parts.host.is_none()
@@ -561,9 +625,10 @@ let ok = H2Parts {
     auth: Some((ip.clone(), Some(443))), host: Some((ip, Some(443))), cl: None,
 };
 let conn = H2Parts { m: Some("CONNECT"), s: None, p: None, auth: Some((Err("p.ex".into()), Some(443))), host: None, cl: None };
-let bad = H2Parts { m: Some("GET"), s: Some("https"), p: Some("*"), auth: Some((Err("a.ex".into()), None)), host: None, cl: None };
-assert!(validate_h2_final(&ok, 0).is_ok() && validate_h2_final(&conn, 0).is_ok());
-assert!(validate_h2_final(&bad, 0).is_err() && validate_h2_final(&ok, 5).is_err());
+let conn_cl = H2Parts { cl: Some(0), ..conn };
+let bad_s = H2Parts { m: Some("GET"), s: Some("urn"), p: Some("isbn:1"), auth: Some((Err("a.ex".into()), None)), host: None, cl: None };
+assert!(validate_h2_final(&ok, 0).is_ok() && validate_h2_final(&conn_cl, 0).is_err());
+assert!(validate_h2_final(&bad_s, 0).is_err() && validate_h2_final(&ok, 5).is_err());
 ```
 
 ---
@@ -652,6 +717,6 @@ println!("HTTP smuggling header guard verified");
 ---
 
 - اهزم **`SSRF` و`DNS Rebinding`** بنمط **Resolve-Once + فحص `IpAddr` (مع `to_ipv4_mapped` وقائمة سماح `2000::/3`) + تثبيت `SocketAddr`** والتحقق من `host` قبل بناء الرابط مع تعطيل `Redirects` وتفعيل **`IMDSv2`**.
-- اعتمد **`HTTP/2` أو `HTTP/3` من الطرف إلى الطرف** وصرامة **`RFC 9112/9113/9114`** لرفض أي غموض تأطير (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`/`H2.TE`) أو بايتات غير ASCII أو تعارض `:authority` مع `Host`.
+- اعتمد **`HTTP/2` أو `HTTP/3` من الطرف إلى الطرف** وصرامة **`RFC 9112/9113/9114`** لرفض أي غموض تأطير (`CL.TE`/`TE.CL`/`TE.TE`/`H2.CL`/`H2.TE`)، وحصر `:scheme` في `http`/`https`، وحظر `#` والبايتات غير ASCII في `:path` وأي جسم أو `content-length` في `CONNECT`، مع بثّ قطع `chunked` عبر **`ChunkedBodyIter`** صفري النسخ وبحدود صريحة.
 
 **المصادر:** [OWASP SSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)، [PortSwigger SSRF & Request Smuggling Labs](https://portswigger.net/web-security/all-labs)، [RFC 9112 — HTTP/1.1 Message Syntax](https://datatracker.ietf.org/doc/html/rfc9112)، [RFC 9113 — HTTP/2](https://datatracker.ietf.org/doc/html/rfc9113)، [RFC 9114 — HTTP/3](https://datatracker.ietf.org/doc/html/rfc9114)، [`docs.rs/hyper`](https://docs.rs/hyper/) | **السابق:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات](04-injection-xss-file-upload-and-parsing.md) | **التالي:** [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ (`Cache`, `Race` & `Idempotency`)](05b-cache-poisoning-and-race-conditions.md) | **الدليل:** [دليل المستوى](./README.md)
