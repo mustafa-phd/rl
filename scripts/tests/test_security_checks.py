@@ -6765,6 +6765,111 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
                 )
                 self.assertEqual(good_errors, [])
 
+    def test_ex10_security_parity_rejects_string_literal_spoofing_and_uninvoked_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Satisfy non-ex10 exercise parity fixtures so assertions isolate ex-10-nostd-mmio
+            ex06_file = root / "exercises" / "ex-06-web-security" / "src" / "lib.rs"
+            ex06_file.parent.mkdir(parents=True, exist_ok=True)
+            ex06_file.write_text('const P: [&str; 3] = [":0443", ":00080", ":+443"];\n', encoding="utf-8")
+
+            ex05_file = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            ex05_file.parent.mkdir(parents=True, exist_ok=True)
+            ex05_file.write_text(
+                'const A: &str = " none ";\n'
+                'fn f() { resolve_and_pin_alg("unknown-attacker"); }\n'
+                "const B: &str = \"SUPPORTED_JWKS_ALGORITHMS JwksResolveError::UnsupportedAlgorithm "
+                "JwtHeaderError::AlgNoneRejected DEFAULT_JWT_MAX_TOKEN_AGE_SECS max_token_age_secs "
+                "OidcError::MissingAuthorizedParty OidcError::InvalidAuthorizedParty "
+                "OidcError::ExcessiveLeeway OidcError::InvalidTimeWindow "
+                "OidcError::InvalidIssuedAt OidcError::TokenLifetimeExceeded iat: None\";\n",
+                encoding="utf-8",
+            )
+
+            ex09_file = root / "exercises" / "ex-09-constant-time" / "src" / "lib.rs"
+            ex09_file.parent.mkdir(parents=True, exist_ok=True)
+            ex09_file.write_text(
+                "const C: &str = \"DEFAULT_MAX_TOKEN_AGE_SECS max_token_age_secs TokenLifetimeExceeded\";\n",
+                encoding="utf-8",
+            )
+
+            ex11_file = root / "exercises" / "ex-11-hardening" / "src" / "lib.rs"
+            ex11_file.parent.mkdir(parents=True, exist_ok=True)
+            ex11_file.write_text(
+                "pub fn verify_pinned_fingerprint() {}\n"
+                "pub fn array_index_mask_nospec() {}\n"
+                "pub fn spectre_safe_get_with_mask() {}\n"
+                'const R: &str = "SecretBuf([REDACTED])";\n'
+                "impl Drop for SecretBuf<'_> { fn drop(&mut self) {} }\n",
+                encoding="utf-8",
+            )
+
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10_src.mkdir(parents=True, exist_ok=True)
+            ex10_lib = ex10_src / "lib.rs"
+            ex10_mmio = ex10_src / "mmio.rs"
+
+            # Positive: real Rust tokens + invoked MMIO guard calls
+            ex10_lib.write_text(
+                "pub struct FixedStr<const N: usize>;\n"
+                "pub fn try_as_str() {}\n"
+                "pub trait AccessMode {}\n"
+                "pub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "pub struct LandlockRelPath<'a>(&'a str);\n"
+                "pub const MAX_IPV6_EXT_HEADERS: usize = 4;\n"
+                "pub const IPPROTO_FRAGMENT: u8 = 44;\n"
+                "pub const IPPROTO_ESP: u8 = 50;\n"
+                "pub const IPPROTO_AH: u8 = 51;\n"
+                "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
+                "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
+                "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const ICMP_MIN_HLEN: usize = 4;\n"
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
+                encoding="utf-8",
+            )
+            ex10_mmio.write_text(
+                "#[cfg(test)] mod tests {\n"
+                "    fn run_guards(parsed: &ParsedSource) {\n"
+                '        let _ = ex_guard_kit::verify_volatile_read_write_guard("src/mmio.rs", parsed);\n'
+                '        let _ = ex_guard_kit::verify_volatile_wait_ready_guard("src/mmio.rs", parsed);\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative 1: string-literal spoofing of ex-10 vectors & bare `try_as_str` identifier
+            ex10_lib.write_text(
+                'const SPOOF: &str = "FixedStr try_as_str() AccessMode DriverError<SpiE, PinE> '
+                "LandlockRelPath MAX_IPV6_EXT_HEADERS IPPROTO_FRAGMENT IPPROTO_ESP IPPROTO_AH "
+                "ETH_P_8021AD '🦀' FixedStr::<3> ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 "
+                'ICMP_MIN_HLEN ARP_MIN_HLEN PathError::ControlChar";\n'
+                "fn _bare() { let try_as_str = 42usize; let _ = try_as_str; }\n",
+                encoding="utf-8",
+            )
+            # Negative 2: MMIO guards only present in string literals, comments, or unused fn defs
+            ex10_mmio.write_text(
+                "#[cfg(test)] mod tests {\n"
+                '    const FAKE_GUARD: &str = "verify_volatile_read_write_guard() verify_volatile_wait_ready_guard()";\n'
+                "    // verify_volatile_read_write_guard(x); verify_volatile_wait_ready_guard(x);\n"
+                "    fn verify_volatile_read_write_guard() {}\n"
+                "    fn verify_volatile_wait_ready_guard() {}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_security_parity(root, bad_errors)
+            self.assertEqual(len(bad_errors), 2, bad_errors)
+            vector_err = next(e for e in bad_errors if "missing Level 10 no_std/MMIO/XDP parity" in e)
+            for vec in ("ETH_P_QINQ1", "ARP_MIN_HLEN", "PathError::ControlChar", "try_as_str", "'🦀'"):
+                self.assertIn(vec, vector_err)
+            guard_err = next(e for e in bad_errors if "missing invoked MMIO guard call(s)" in e)
+            self.assertIn("verify_volatile_read_write_guard(...)", guard_err)
+            self.assertIn("verify_volatile_wait_ready_guard(...)", guard_err)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5469,6 +5469,129 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             self.assertEqual(len(bad_errors), 5, bad_errors)
             self.assertTrue(all("ex04-completeness lint" in e for e in bad_errors), bad_errors)
 
+    def test_ex10_clear_zeroize_cfg_test_scoping_arp_reexport_and_multi_vlan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10_src.mkdir(parents=True)
+
+            # Minimal valid baseline files
+            (ex10_src / "sandbox.rs").write_text(
+                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "hal.rs").write_text(
+                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "lib.rs").write_text(
+                "pub mod xdp;\n"
+                "pub use xdp::{ARP_MIN_HLEN, ETH_HLEN};\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "fixed_buf.rs").write_text(
+                "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
+                "impl FixedStr { pub fn clear_zeroize(&mut self) { self.buf.clear_zeroize(); } }\n"
+                "#[cfg(test)]\n"
+                "mod tests { #[test] fn clears() { buf.clear_zeroize(); } }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "milestone.rs").write_text(
+                "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "#[cfg(test)] mod tests {\n"
+                "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
+                "    fn build_qinq_ipv4_tcp() -> [u8; 46] {\n"
+                "        let mut pkt = [0u8; 46];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
+                "        pkt[20..22].copy_from_slice(&ETH_P_IPV4.to_be_bytes());\n"
+                "        pkt[24..26].copy_from_slice(&24u16.to_be_bytes());\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_qinq_ipv6_tcp() -> [u8; 66] {\n"
+                "        let mut pkt = [0u8; 66];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
+                "        pkt[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());\n"
+                "        pkt[26..28].copy_from_slice(&4u16.to_be_bytes());\n"
+                "        pkt\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            ok_errors: list[str] = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative 1: `.clear_zeroize()` only in production code and in a comment inside #[cfg(test)]
+            (ex10_src / "fixed_buf.rs").write_text(
+                "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
+                "impl FixedStr {\n"
+                "    pub fn clear_zeroize(&mut self) { self.buf.clear_zeroize(); }\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                "    fn no_real_call() {\n"
+                "        // buf.clear_zeroize();\n"
+                '        let _s = "buf.clear_zeroize()";\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Negative 2: `lib.rs` omits `ARP_MIN_HLEN` from `pub use xdp::{...}` (only in comment & test)
+            (ex10_src / "lib.rs").write_text(
+                "pub mod xdp;\n"
+                "// pub use xdp::ARP_MIN_HLEN;\n"
+                "pub use xdp::{ETH_HLEN};\n"
+                "#[cfg(test)]\n"
+                "mod tests { pub use crate::xdp::ARP_MIN_HLEN; }\n",
+                encoding="utf-8",
+            )
+            # Negative 3: QinQ (double-VLAN) builders write wrong/missing L3 length offsets
+            (ex10_src / "milestone.rs").write_text(
+                "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "#[cfg(test)] mod tests {\n"
+                "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
+                "    fn build_qinq_ipv4_tcp() -> [u8; 46] {\n"
+                "        let mut pkt = [0u8; 46];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
+                "        pkt[20..22].copy_from_slice(&ETH_P_IPV4.to_be_bytes());\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_qinq_ipv6_tcp() -> [u8; 66] {\n"
+                "        let mut pkt = [0u8; 66];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_QINQ1.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
+                "        pkt[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());\n"
+                "        pkt[22..24].copy_from_slice(&4u16.to_be_bytes());\n"
+                "        pkt\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            bad_errors: list[str] = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, bad_errors)
+            self.assertTrue(
+                any("fixed_buf.rs" in e and "#[cfg(test)]" in e and "clear_zeroize" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("lib.rs" in e and "ARP_MIN_HLEN" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("build_qinq_ipv4_tcp" in e and "[24..26]" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("build_qinq_ipv6_tcp" in e and "[26..28]" in e for e in bad_errors),
+                bad_errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
