@@ -3,12 +3,9 @@
 //! (`LoadShedLayer` و `ConcurrencyLimitLayer` و `TimeoutLayer`).
 
 use std::fmt;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use std::sync::Arc;
+use std::time::Duration;
+use zeroize::ZeroizeOnDrop;
 
 use axum::{
     BoxError, Json, Router,
@@ -22,58 +19,29 @@ use tower::{
     ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer,
 };
 
-use crate::auth::{
-    DEFAULT_JWT_MAX_TOKEN_AGE_SECS, Hs256Key, JwtClaims, JwtValidationPolicy, RevocationList,
-    verify_jwt_hs256_with_revocation,
+use crate::auth::{Hs256Key, RevocationList};
+pub use crate::bearer_auth::{
+    AuthenticatedUser, BearerAuthError, BearerAuthenticator, DEFAULT_AUTH_NOW_UNIX,
 };
 #[cfg(test)]
 use crate::libsql_store::LibsqlError;
 use crate::libsql_store::{Item, LibsqlStore};
 
-/// الوقت الافتراضي الحتمي لساعة التحقق في الاختبارات المحلية.
-pub const DEFAULT_AUTH_NOW_UNIX: u64 = 1_700_000_100;
-
-/// مصدر الوقت الداخلي للتحقق من صلاحية الرموز (`exp`/`nbf`).
-enum AuthClock {
-    /// ساعة النظام الحقيقية (`SystemTime::now()`) لبيئات الإنتاج.
-    System,
-    /// ساعة حتمية قابلة للضبط في الاختبارات عبر [`AppState::with_fixed_clock`].
-    Fixed(AtomicU64),
-}
-
-/// يحوّل طابع [`SystemTime`] إلى ثوانٍ منذ `UNIX_EPOCH` بفشل مغلق (`u64::MAX`)
-/// إذا كانت ساعة المضيف تسبق عام 1970 حتى تُرفَض الرموز المنتهية بدل قبولها عند `0`.
-fn system_time_to_unix_fail_closed(now: SystemTime) -> u64 {
-    now.duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(u64::MAX)
-}
-
 /// حالة التطبيق المشتركة عبر `State<Arc<AppState>>`.
 ///
-/// جميع الحقول خاصة لمنع تسريب مفتاح التحقق السري (`auth_key`) أو تعديل التهيئة من الخارج:
+/// جميع الحقول خاصة لمنع تسريب محقّق التوقيع السري (`auth`) أو تعديل التهيئة من الخارج:
 ///
 /// ```compile_fail,E0616
 /// use level_05_web_db::web::AppState;
 ///
-/// fn leak_key(state: &AppState) {
-///     // ❌ خطأ ترجمة E0616: الحقل `auth_key` خاص داخل وحدة `web`
-///     let _ = &state.auth_key;
+/// fn leak_auth(state: &AppState) {
+///     // ❌ خطأ ترجمة E0616: الحقل `auth` خاص داخل وحدة `web`
+///     let _ = &state.auth;
 /// }
 /// ```
 pub struct AppState {
     db: LibsqlStore,
-    auth_key: Hs256Key,
-    auth_issuer: String,
-    auth_audience: String,
-    revocations: RevocationList,
-    clock: AuthClock,
-}
-
-impl Drop for AppState {
-    fn drop(&mut self) {
-        self.auth_key.zeroize();
-    }
+    auth: Arc<BearerAuthenticator>,
 }
 
 impl ZeroizeOnDrop for AppState {}
@@ -81,10 +49,7 @@ impl ZeroizeOnDrop for AppState {}
 impl fmt::Debug for AppState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppState")
-            .field("auth_key", &"[REDACTED]")
-            .field("auth_issuer", &self.auth_issuer)
-            .field("auth_audience", &self.auth_audience)
-            .field("revocations_len", &self.revocations.len())
+            .field("auth", &self.auth)
             .finish()
     }
 }
@@ -98,14 +63,15 @@ impl AppState {
         auth_audience: impl Into<String>,
         revocations: RevocationList,
     ) -> Self {
-        Self {
+        Self::with_authenticator(
             db,
-            auth_key,
-            auth_issuer: auth_issuer.into(),
-            auth_audience: auth_audience.into(),
-            revocations,
-            clock: AuthClock::System,
-        }
+            Arc::new(BearerAuthenticator::new(
+                auth_key,
+                auth_issuer,
+                auth_audience,
+                revocations,
+            )),
+        )
     }
 
     /// إنشاء حالة تطبيق بساعة حتمية ثابتة (`now_unix`) للاختبارات القابلة لإعادة الإنتاج.
@@ -117,27 +83,30 @@ impl AppState {
         revocations: RevocationList,
         now_unix: u64,
     ) -> Self {
-        Self {
+        Self::with_authenticator(
             db,
-            auth_key,
-            auth_issuer: auth_issuer.into(),
-            auth_audience: auth_audience.into(),
-            revocations,
-            clock: AuthClock::Fixed(AtomicU64::new(now_unix)),
-        }
+            Arc::new(BearerAuthenticator::with_fixed_clock(
+                auth_key,
+                auth_issuer,
+                auth_audience,
+                revocations,
+                now_unix,
+            )),
+        )
+    }
+
+    /// إنشاء حالة تطبيق باستخدام محقّق [`BearerAuthenticator`] مشترك بين `Axum` و`tonic`.
+    pub fn with_authenticator(db: LibsqlStore, auth: Arc<BearerAuthenticator>) -> Self {
+        Self { db, auth }
     }
 
     /// إنشاء حالة اختبارية فقط بقاعدة بيانات `libsql` محلية في الذاكرة ومفتاح حتمي
     /// (`[0x5A; 32]`) محصور داخل `#[cfg(test)]` حتى لا يُستخدم أبدًا في الإنتاج.
     #[cfg(test)]
     pub async fn in_memory_for_tests() -> Result<Arc<Self>, LibsqlError> {
-        Ok(Arc::new(Self::with_fixed_clock(
+        Ok(Arc::new(Self::with_authenticator(
             LibsqlStore::open_in_memory().await?,
-            Hs256Key::new([0x5A; 32]),
-            "https://auth.example.test",
-            "level-05-api",
-            RevocationList::try_new().unwrap(),
-            DEFAULT_AUTH_NOW_UNIX,
+            Arc::new(BearerAuthenticator::for_tests()),
         )))
     }
 
@@ -146,35 +115,35 @@ impl AppState {
         &self.db
     }
 
+    /// يعيد مقبضًا مشتركًا لمحقّق [`BearerAuthenticator`] لمشاركته مع مسارات `gRPC`.
+    pub fn authenticator(&self) -> Arc<BearerAuthenticator> {
+        Arc::clone(&self.auth)
+    }
+
     /// يعيد مُصدِر الرموز المعتمد (`iss`).
     pub fn auth_issuer(&self) -> &str {
-        &self.auth_issuer
+        self.auth.auth_issuer()
     }
 
     /// يعيد الجمهور المعتمد للرموز (`aud`).
     pub fn auth_audience(&self) -> &str {
-        &self.auth_audience
+        self.auth.auth_audience()
     }
 
     /// يعيد مرجعًا للقراءة فقط إلى قائمة إلغاء الرموز (`jti`).
     pub fn revocations(&self) -> &RevocationList {
-        &self.revocations
+        self.auth.revocations()
     }
 
     /// يعيد الوقت الحالي المعتمد للتحقق من صلاحية الرموز (`exp`/`nbf`).
     pub fn now_unix(&self) -> u64 {
-        match &self.clock {
-            AuthClock::System => system_time_to_unix_fail_closed(SystemTime::now()),
-            AuthClock::Fixed(clock) => clock.load(Ordering::Relaxed),
-        }
+        self.auth.now_unix()
     }
 
     /// يضبط ساعة التحقق الحتمية عند استخدام [`AppState::with_fixed_clock`] فقط،
     /// ولا يعدّل حالة الساعة الإنتاجية (`SystemTime`).
     pub fn set_now_unix(&self, now_unix: u64) {
-        if let AuthClock::Fixed(clock) = &self.clock {
-            clock.store(now_unix, Ordering::Relaxed);
-        }
+        self.auth.set_now_unix(now_unix);
     }
 }
 
@@ -203,53 +172,6 @@ pub struct MeResponse {
     pub jti: String,
 }
 
-/// مستخرج `Axum` عبر `FromRequestParts` يتحقق من ترويسة `Authorization: Bearer <jwt>`
-/// ويفرض تثبيت `HS256` وصلاحية `iss`/`aud`/`exp`/`nbf` وعدم وجود `jti` في قائمة الإلغاء.
-///
-/// الحقل الداخلي خاص لمنع تزوير [`AuthenticatedUser`] من خارج وحدة `web` وتجاوز
-/// [`FromRequestParts`]:
-///
-/// ```compile_fail,E0451
-/// use level_05_web_db::auth::{Audience, JwtClaims};
-/// use level_05_web_db::web::AuthenticatedUser;
-///
-/// let forged_claims = JwtClaims {
-///     sub: String::from("admin"),
-///     iss: String::from("https://issuer.example"),
-///     aud: Audience::Single(String::from("api")),
-///     jti: Some(String::from("jti-forged")),
-///     iat: Some(1_700_000_000),
-///     exp: 1_700_000_600,
-///     nbf: Some(1_700_000_000),
-/// };
-/// // ❌ خطأ ترجمة E0451: الحقل الداخلي `0` خاص فلا يمكن بناء AuthenticatedUser مباشرةً
-/// let _forged = AuthenticatedUser { 0: forged_claims };
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthenticatedUser(JwtClaims);
-
-impl AuthenticatedUser {
-    /// يعيد مرجعًا للقراءة فقط إلى ادعاءات الرمز الموثَّق (`JwtClaims`).
-    pub fn claims(&self) -> &JwtClaims {
-        &self.0
-    }
-
-    /// يستهلك المستخرج ويعيد ملكية ادعاءات الرمز الموثَّق (`JwtClaims`).
-    pub fn into_claims(self) -> JwtClaims {
-        self.0
-    }
-}
-
-/// يستخرج رمز `Bearer` من ترويسة `Authorization` بمطابقة غير حساسة لحالة الأحرف
-/// لمخطط المصادقة (`Bearer`/`bearer`/`BEARER`) وفق RFC 9110 §11.1.
-fn extract_bearer_token(auth_header: &str) -> Option<&str> {
-    let (scheme, token) = auth_header.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") || token.is_empty() {
-        return None;
-    }
-    Some(token)
-}
-
 impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
     type Rejection = StatusCode;
 
@@ -263,22 +185,10 @@ impl FromRequestParts<Arc<AppState>> for AuthenticatedUser {
             .and_then(|value| value.to_str().ok())
             .ok_or(StatusCode::UNAUTHORIZED)?;
 
-        let token = extract_bearer_token(auth_header).ok_or(StatusCode::UNAUTHORIZED)?;
-
-        let policy = JwtValidationPolicy::strict(
-            &state.auth_issuer,
-            &state.auth_audience,
-            Some("JWT"),
-            state.now_unix(),
-            0,
-            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
-        );
-
-        let claims =
-            verify_jwt_hs256_with_revocation(token, &state.auth_key, &policy, &state.revocations)
-                .map_err(|_| StatusCode::UNAUTHORIZED)?;
-
-        Ok(Self(claims))
+        state
+            .auth
+            .authenticate_header(auth_header)
+            .map_err(|_| StatusCode::UNAUTHORIZED)
     }
 }
 
@@ -314,10 +224,7 @@ async fn create_item(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let actor = user.claims().sub.trim();
-    if actor.is_empty() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    let actor = user.subject().ok_or(StatusCode::UNAUTHORIZED)?;
 
     let item = state
         .db
@@ -333,10 +240,7 @@ async fn get_item(
     user: AuthenticatedUser,
     Path(id): Path<i64>,
 ) -> Result<Json<Item>, StatusCode> {
-    let actor = user.claims().sub.trim();
-    if actor.is_empty() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    let actor = user.subject().ok_or(StatusCode::UNAUTHORIZED)?;
     let item = state
         .db
         .get_by_id_for_owner(id, actor)
@@ -437,8 +341,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::UNIX_EPOCH;
+
     use super::*;
-    use crate::auth::Audience;
+    use crate::auth::{
+        Audience, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JwtClaims, JwtValidationPolicy,
+        verify_jwt_hs256_with_revocation,
+    };
+    use crate::bearer_auth::{extract_bearer_token, system_time_to_unix_fail_closed};
     use axum::body::Body;
     use axum::http::{Request, header};
     use http_body_util::BodyExt as _;
@@ -489,7 +400,7 @@ mod tests {
 
     fn signed_bearer_for(state: &AppState, sub: &str, jti: &str) -> String {
         let claims = state_claims(state, sub, jti);
-        crate::auth::sign_jwt_hs256(&state.auth_key, &claims)
+        crate::auth::sign_jwt_hs256(state.auth.auth_key_for_tests(), &claims)
             .unwrap()
             .as_str()
             .to_string()
@@ -532,7 +443,7 @@ mod tests {
     }
 
     fn state_claims(state: &AppState, sub: &str, jti: &str) -> JwtClaims {
-        test_claims(sub, &state.auth_issuer, &state.auth_audience, jti)
+        test_claims(sub, state.auth_issuer(), state.auth_audience(), jti)
     }
 
     #[tokio::test]
@@ -605,7 +516,8 @@ mod tests {
             exp: DEFAULT_AUTH_NOW_UNIX - 1,
             ..state_claims(&state, "expired-actor", "jti-post-expired")
         };
-        let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
+        let expired_token =
+            sign_jwt_hs256(state.auth.auth_key_for_tests(), &expired_claims).unwrap();
         assert_eq!(
             send(
                 &app,
@@ -618,9 +530,10 @@ mod tests {
 
         // 4. رمز مُلغى -> 401 Unauthorized
         let revoked_claims = state_claims(&state, "revoked-actor", "jti-post-revoked");
-        let revoked_token = sign_jwt_hs256(&state.auth_key, &revoked_claims).unwrap();
+        let revoked_token =
+            sign_jwt_hs256(state.auth.auth_key_for_tests(), &revoked_claims).unwrap();
         state
-            .revocations
+            .revocations()
             .revoke_until("jti-post-revoked", revoked_claims.exp);
         assert_eq!(
             send(
@@ -848,15 +761,15 @@ mod tests {
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
             ..state_claims(&state, "alice-42", "jti-session-1")
         };
-        let valid_token = sign_jwt_hs256(&state.auth_key, &valid_claims).unwrap();
+        let valid_token = sign_jwt_hs256(state.auth.auth_key_for_tests(), &valid_claims).unwrap();
 
         // 1. رمز صالح -> 200 OK
         let ok_resp = send(&app, get_bearer("/me", valid_token.as_str())).await;
         assert_eq!(ok_resp.status(), StatusCode::OK);
         let body: MeResponse = read_json(ok_resp).await;
         assert_eq!(body.sub, "alice-42");
-        assert_eq!(body.iss, state.auth_issuer);
-        assert_eq!(body.aud, state.auth_audience);
+        assert_eq!(body.iss, state.auth_issuer());
+        assert_eq!(body.aud, state.auth_audience());
         assert_eq!(body.jti, "jti-session-1");
 
         // 2. غياب الترويسة -> 401 Unauthorized
@@ -888,7 +801,8 @@ mod tests {
             exp: DEFAULT_AUTH_NOW_UNIX - 1,
             ..state_claims(&state, "alice-42", "jti-expired")
         };
-        let expired_token = sign_jwt_hs256(&state.auth_key, &expired_claims).unwrap();
+        let expired_token =
+            sign_jwt_hs256(state.auth.auth_key_for_tests(), &expired_claims).unwrap();
         assert_eq!(
             send(&app, get_bearer("/me", expired_token.as_str()))
                 .await
@@ -902,7 +816,8 @@ mod tests {
             nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
             ..state_claims(&state, "alice-42", "")
         };
-        let empty_jti_token = sign_jwt_hs256(&state.auth_key, &empty_jti_claims).unwrap();
+        let empty_jti_token =
+            sign_jwt_hs256(state.auth.auth_key_for_tests(), &empty_jti_claims).unwrap();
         assert_eq!(
             send(&app, get_bearer("/me", empty_jti_token.as_str()))
                 .await
@@ -912,7 +827,7 @@ mod tests {
 
         // 6. رمز ملغى عبر jti -> 401 Unauthorized
         state
-            .revocations
+            .revocations()
             .revoke_until("jti-session-1", valid_claims.exp);
         assert_eq!(
             send(&app, get_bearer("/me", valid_token.as_str()))
@@ -1269,7 +1184,7 @@ mod tests {
         let app = build_router(Arc::clone(&state));
 
         let claims = state_claims(&state, "alice-rfc9110", "jti-rfc9110");
-        let token = sign_jwt_hs256(&state.auth_key, &claims).unwrap();
+        let token = sign_jwt_hs256(state.auth.auth_key_for_tests(), &claims).unwrap();
 
         for scheme in ["Bearer", "bearer", "BEARER", "BeArEr"] {
             let resp = send(
