@@ -214,6 +214,8 @@ pub fn validate_pinned_webhook_target(
                 (raw_host, port, Some(IpAddr::V4(v4)))
             } else if looks_like_legacy_numeric_ipv4(raw_host) {
                 return Err(SsrfError::BlockedIp);
+            } else if !authority_primitives::is_valid_dns_name(raw_host) {
+                return Err(SsrfError::InvalidUrl);
             } else {
                 (raw_host, port, None)
             }
@@ -331,5 +333,26 @@ mod tests {
             validate_pinned_webhook_target("https://user@hooks.example.com/events", public_pin_443),
             Err(SsrfError::InvalidUrl)
         );
+    }
+
+    #[test]
+    fn pinned_webhook_rejects_percent_encoded_and_unicode_host_bypasses() {
+        let public_pin_80 = SocketAddr::from_str("93.184.216.34:80").unwrap();
+        for bypass_url in [
+            "http://%31%32%37.0.0.1/admin",
+            "http://169.254.169.%32%35%34/latest/meta-data/",
+            "http://localh%6fst/admin",
+            "http://user%40127.0.0.1/admin",
+            "http://hooks.example.com%23/admin",
+            "http://127\u{3002}0\u{3002}0\u{3002}1/admin",
+            "http://\u{FF11}\u{FF12}\u{FF17}.\u{FF10}.\u{FF10}.\u{FF11}/admin",
+            "http://localhost\u{3002}/admin",
+        ] {
+            assert_eq!(
+                validate_pinned_webhook_target(bypass_url, public_pin_80),
+                Err(SsrfError::InvalidUrl),
+                "expected percent-encoded/Unicode bypass host to be rejected: {bypass_url}"
+            );
+        }
     }
 }

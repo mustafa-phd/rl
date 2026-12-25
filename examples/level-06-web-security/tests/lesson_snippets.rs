@@ -1749,3 +1749,249 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
     assert!(l64.contains("query_param") && l64.contains("' OR '1'='1"));
     assert!(l64.contains("escape_html_text") && l64.contains("&amp;") && l64.contains("&#x27;"));
 }
+
+#[tokio::test]
+async fn lesson_6_3_transfer_cookie_auth_and_strict_cors_layer_parity() {
+    use axum::http::{HeaderMap, HeaderValue, Method};
+    use tower_http::cors::CorsLayer;
+
+    async fn transfer(h: HeaderMap) -> StatusCode {
+        if h.get("cookie").is_none() {
+            return StatusCode::UNAUTHORIZED;
+        }
+        let get = |k| h.get(k).and_then(|v| v.to_str().ok());
+        match (get("sec-fetch-site"), get("origin")) {
+            (Some("same-origin"), None | Some("https://app.example.com"))
+            | (Some("none") | None, Some("https://app.example.com")) => StatusCode::OK,
+            _ => StatusCode::FORBIDDEN,
+        }
+    }
+
+    fn strict_cors_layer() -> CorsLayer {
+        CorsLayer::new()
+            .allow_origin("https://app.example.com".parse::<HeaderValue>().unwrap())
+            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+            .allow_headers([
+                header::CONTENT_TYPE,
+                header::HeaderName::from_static("x-csrf-token"),
+            ])
+            .allow_credentials(true)
+    }
+
+    let app = Router::new()
+        .route("/transfer", post(transfer))
+        .layer(strict_cors_layer());
+
+    // 1. Missing cookie -> 401 Unauthorized even with same-origin headers
+    let no_cookie = Request::builder()
+        .method("POST")
+        .uri("/transfer")
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", "https://app.example.com")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(no_cookie).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // 2. Cross-site with cookie -> 403 Forbidden
+    let cross_site = Request::builder()
+        .method("POST")
+        .uri("/transfer")
+        .header("cookie", "sid=victim-1")
+        .header("sec-fetch-site", "cross-site")
+        .header("origin", "https://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(cross_site).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // 3. Same-origin with cookie -> 200 OK
+    let valid = Request::builder()
+        .method("POST")
+        .uri("/transfer")
+        .header("cookie", "sid=victim-1")
+        .header("sec-fetch-site", "same-origin")
+        .header("origin", "https://app.example.com")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(valid).await.unwrap().status(), StatusCode::OK);
+}
+
+#[test]
+fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
+    use std::path::Path;
+    use subtle::ConstantTimeEq;
+
+    // 1) Lesson 6.1 subtle OTP verification + sealed step_up rotation invariants
+    fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
+        expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
+    }
+    assert!(verify_otp_ct(b"482910", b"482910"));
+    assert!(!verify_otp_ct(b"482910", b"482911"));
+
+    let level_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
+
+    let l61 = std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md"))
+        .expect("Lesson 6.1 must exist");
+    assert!(
+        !l61.contains("pub struct PwdCheck<'a>(pub")
+            && !l61.contains("pub struct OtpCheck<'a>(pub"),
+        "Lesson 6.1 must not expose public fields on PwdCheck or OtpCheck"
+    );
+    assert!(
+        l61.contains("lookup_verifiers") && l61.contains("next != old"),
+        "Lesson 6.1 must seal verifiers behind store lookup and enforce strict token rotation"
+    );
+    assert!(
+        l61.contains("#[test]\nfn verify_otp_ct_checks_equality_in_constant_time()"),
+        "Lesson 6.1 subtle external block must wrap assert! inside #[test]"
+    );
+
+    // 2) Lesson 6.2 vault Role::Admin parity
+    let l62 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
+        .expect("Lesson 6.2 must exist");
+    assert!(
+        l62.contains("tok-t1-adm") && l62.contains("a.is_admin()"),
+        "Lesson 6.2 mod vault must implement tenant-scoped Role::Admin matching prose"
+    );
+
+    // 3) Lesson 6.3 cookie auth + nonce validation
+    let l63 = std::fs::read_to_string(level_dir.join("03-csrf-clickjacking-cors-and-cswsh.md"))
+        .expect("Lesson 6.3 must exist");
+    assert!(
+        l63.contains("if h.get(\"cookie\").is_none()")
+            && l63.contains("nonce.is_empty() || nonce.contains('.')"),
+        "Lesson 6.3 must enforce cookie auth in /transfer and reject empty/dot nonces"
+    );
+
+    // 4) Lesson 6.5 SSRF, Teredo, url = "2", no legacy heading, and H2 Phase-4 checks
+    let l65 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
+        .expect("Lesson 6.5 must exist");
+    assert!(
+        !l65.contains("مراجعة سريعة لصياغة Rust"),
+        "Lesson 6.5 must not retain the legacy syntax-refresher heading"
+    );
+    assert!(
+        l65.contains(r#"url = "2""#),
+        "Lesson 6.5 reqwest external block must declare url = \"2\""
+    );
+    assert!(
+        l65.contains("https://127.0.0.1:443/x")
+            && l65.contains("https://[::1]:443/x")
+            && l65.contains("https://u@127.0.0.1/x")
+            && l65.contains("https://[2001::1]/t"),
+        "Lesson 6.5 validate_webhook_target must block port, userinfo, and Teredo bypasses"
+    );
+    assert!(
+        l65.contains("hop-by-hop forbidden") && l65.contains("host!=auth"),
+        "Lesson 6.5 validate_h2_final must enforce hop-by-hop bans and :authority == host"
+    );
+
+    // 5) Lesson 6.5b no premature impl IntoResponse
+    let l65b =
+        std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
+            .expect("Lesson 6.5b must exist");
+    assert!(
+        !l65b.contains("impl IntoResponse") && !l65b.contains("response::IntoResponse"),
+        "Lesson 6.5b must not use impl IntoResponse before Lesson 6.5c introduces impl Trait"
+    );
+
+    // 6) Lesson 6.5c GraphQL paren_depth + escaped string parsing
+    fn validate_graphql_query(
+        doc: &str,
+        max_depth: usize,
+        max_aliases: usize,
+    ) -> Result<(usize, usize), &'static str> {
+        if doc.contains("__schema") || doc.contains("__type") {
+            return Err("GraphQL introspection blocked in production");
+        }
+        let (mut depth, mut peak, mut aliases, mut paren_depth) = (0usize, 0usize, 0usize, 0usize);
+        let (mut in_str, mut escaped) = (false, false);
+        for (i, b) in doc.bytes().enumerate() {
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_str = true,
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.checked_sub(1).ok_or("unbalanced parens")?,
+                b'{' => {
+                    depth += 1;
+                    peak = peak.max(depth);
+                }
+                b'}' => depth = depth.checked_sub(1).ok_or("unbalanced braces")?,
+                b':' if paren_depth == 0
+                    && doc.as_bytes()[..i]
+                        .iter()
+                        .rev()
+                        .find(|c| !c.is_ascii_whitespace())
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') =>
+                {
+                    aliases += 1;
+                }
+                _ => {}
+            }
+        }
+        if in_str || depth != 0 || paren_depth != 0 {
+            return Err("unclosed GraphQL selection");
+        }
+        if peak > max_depth {
+            return Err("GraphQL query depth exceeded");
+        }
+        if aliases > max_aliases {
+            return Err("GraphQL alias batching limit exceeded");
+        }
+        Ok((peak, aliases))
+    }
+
+    assert_eq!(
+        validate_graphql_query(
+            "query { user(id: 7, active: true, limit: 10) { name } }",
+            3,
+            2
+        ),
+        Ok((2, 0))
+    );
+    assert_eq!(
+        validate_graphql_query(r#"mutation { a1: v(c: "a\"b\\") { ok } }"#, 3, 2),
+        Ok((2, 1))
+    );
+    assert!(validate_graphql_query("query { user(id: 7 { name } }", 3, 2).is_err());
+    assert!(validate_graphql_query("query { user(id: 7)) { name } }", 3, 2).is_err());
+    assert!(validate_graphql_query(r#"query { user(c: "unclosed) { name } }"#, 3, 2).is_err());
+
+    let l65c =
+        std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
+            .expect("Lesson 6.5c must exist");
+    assert!(
+        l65c.contains("paren_depth")
+            && !l65c.contains(r#"ends_with("(c")"#)
+            && !l65c.contains(r#"ends_with("(id")"#),
+        "Lesson 6.5c must track paren_depth instead of hardcoding (c/(id"
+    );
+
+    // 7) Lesson 6.7 clean horizontal dividers (no Setext heading, no duplicate ---)
+    let l67 =
+        std::fs::read_to_string(level_dir.join("07-owasp-2020-2026-matrix-and-rust-defenses.md"))
+            .expect("Lesson 6.7 must exist");
+    assert!(
+        !l67.contains("؟\n---"),
+        "Lesson 6.7 must have a blank line before --- to avoid Setext heading"
+    );
+    assert!(
+        !l67.contains("---\n\n---"),
+        "Lesson 6.7 must not contain duplicate --- horizontal dividers"
+    );
+}

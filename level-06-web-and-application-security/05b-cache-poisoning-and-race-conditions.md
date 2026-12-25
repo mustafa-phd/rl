@@ -46,9 +46,9 @@ curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{header, HeaderMap, StatusCode}, response::IntoResponse, routing::get, Router};
+use axum::{http::{header, HeaderMap, StatusCode}, routing::get, Router};
 
-async fn safe_account(h: HeaderMap) -> Result<impl IntoResponse, StatusCode> {
+async fn safe_account(h: HeaderMap) -> Result<(HeaderMap, &'static str), StatusCode> {
     if h.contains_key("x-forwarded-host") || h.contains_key("x-original-url") {
         return Err(StatusCode::BAD_REQUEST);
     }

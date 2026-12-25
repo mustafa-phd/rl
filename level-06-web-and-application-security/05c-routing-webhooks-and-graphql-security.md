@@ -249,31 +249,38 @@ fn validate_graphql_query(
     if doc.contains("__schema") || doc.contains("__type") {
         return Err("GraphQL introspection blocked in production");
     }
-    let (mut depth, mut peak, mut aliases, mut in_str) = (0usize, 0usize, 0usize, false);
+    let (mut depth, mut peak, mut aliases, mut paren_depth) = (0usize, 0usize, 0usize, 0usize);
+    let (mut in_str, mut escaped) = (false, false);
     for (i, b) in doc.bytes().enumerate() {
-        if b == b'"' {
-            in_str = !in_str;
-        } else if !in_str {
-            match b {
-                b'{' => {
-                    depth += 1;
-                    peak = peak.max(depth);
-                }
-                b'}' => depth = depth.checked_sub(1).ok_or("unbalanced braces")?,
-                b':' if doc.as_bytes()[..i].iter().rev()
-                    .find(|c| !c.is_ascii_whitespace()).is_some_and(u8::is_ascii_alphanumeric)
-                    && !doc[..i].ends_with("(c") && !doc[..i].ends_with("(id") => aliases += 1,
-                _ => {}
+        if in_str {
+            if escaped { escaped = false; }
+            else if b == b'\\' { escaped = true; }
+            else if b == b'"' { in_str = false; }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.checked_sub(1).ok_or("unbalanced parens")?,
+            b'{' => {
+                depth += 1;
+                peak = peak.max(depth);
             }
+            b'}' => depth = depth.checked_sub(1).ok_or("unbalanced braces")?,
+            b':' if paren_depth == 0
+                && doc.as_bytes()[..i].iter().rev().find(|c| !c.is_ascii_whitespace())
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') => aliases += 1,
+            _ => {}
         }
     }
-    if depth != 0 { return Err("unclosed GraphQL selection"); }
+    if in_str || depth != 0 || paren_depth != 0 { return Err("unclosed GraphQL selection"); }
     if peak > max_depth { return Err("GraphQL query depth exceeded"); }
     if aliases > max_aliases { return Err("GraphQL alias batching limit exceeded"); }
     Ok((peak, aliases))
 }
 
-assert_eq!(validate_graphql_query("query { user(id: 7) { name } }", 3, 2), Ok((2, 0)));
+assert_eq!(validate_graphql_query("query { user(id: 7, ok: true) { name } }", 3, 2), Ok((2, 0)));
+assert_eq!(validate_graphql_query(r#"mutation { a1: v(c: "a\"b\\") { ok } }"#, 3, 2), Ok((2, 1)));
 assert!(validate_graphql_query("query { __schema { types { name } } }", 5, 5).is_err());
 assert!(validate_graphql_query("mutation { a1: v(c: \"1\") a2: v(c: \"2\") a3: v(c: \"3\") }",
     5, 2).is_err());
