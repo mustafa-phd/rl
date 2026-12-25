@@ -759,6 +759,112 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
 "#,
         ),
         (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "use core::ptr::read as read_volatile alias shadowing",
+            r#"
+use core::ptr::read as read_volatile;
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: aliased non-volatile read
+    let _ = unsafe { read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "use core::ptr::write as write_volatile alias shadowing",
+            r#"
+use core::ptr::write as write_volatile;
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: aliased non-volatile write
+    unsafe { write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "non-volatile as_ref inside unsafe in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: non-volatile ref conversion attempt
+    let _ = unsafe { addr.as_ref() };
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "non-volatile as_mut inside unsafe in mmio_write_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: non-volatile mut ref conversion attempt
+    let _ = unsafe { addr.as_mut() };
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "with_addr decoy pointer laundering in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let decoy = 0u32;
+    let fake_ptr = addr.with_addr((&raw const decoy) as usize);
+    // SAFETY: decoy pointer via with_addr
+    let _ = unsafe { core::ptr::read_volatile(fake_ptr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: exclusive aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "with_addr decoy pointer laundering in mmio_write_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let mut decoy = 0u32;
+    let fake_ptr = addr.with_addr((&raw mut decoy) as usize);
+    // SAFETY: decoy pointer via with_addr
+    unsafe { core::ptr::write_volatile(fake_ptr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
             "04_sealed_sandbox_typestate.rs",
             "public mod sealed",
             &drill04_pub_sealed,
@@ -972,6 +1078,42 @@ pub mod sandbox {
 pub fn launch_isolated_worker(id: u16) -> u16 {
     let ctx = sandbox::WorkerContext::new(id).apply_sandbox();
     let _ = sandbox::run_isolated_worker(&ctx);
+    todo!()
+}
+"#,
+        ),
+        (
+            "04_sealed_sandbox_typestate.rs",
+            "if false dead-branch bypass in launch_isolated_worker",
+            r#"
+#![crate_type = "lib"]
+#![forbid(unsafe_code)]
+pub mod sandbox {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SandboxState: sealed::Sealed {}
+    pub struct Unverified(());
+    pub struct Sandboxed(());
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Sandboxed {}
+    impl SandboxState for Unverified {}
+    impl SandboxState for Sandboxed {}
+    pub struct WorkerContext<S: SandboxState> {
+        worker_id: u16,
+        _state: PhantomData<fn() -> S>,
+    }
+    impl WorkerContext<Unverified> {
+        pub const fn new(_id: u16) -> Self { todo!() }
+        #[must_use = "must use sandboxed context"]
+        pub const fn apply_sandbox(self) -> WorkerContext<Sandboxed> { todo!() }
+    }
+    pub const fn run_isolated_worker(_context: &WorkerContext<Sandboxed>) -> u16 { todo!() }
+}
+pub fn launch_isolated_worker(id: u16) -> u16 {
+    if false {
+        let ctx = sandbox::WorkerContext::new(id).apply_sandbox();
+        let _ = sandbox::run_isolated_worker(&ctx);
+    }
     todo!()
 }
 "#,

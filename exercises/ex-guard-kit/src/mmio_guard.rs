@@ -21,6 +21,13 @@ pub fn verify_volatile_read_write_guard(
                 .to_string(),
         );
     }
+    let use_aliases = parsed.use_aliases();
+    if use_aliases.contains_key("read_volatile") || use_aliases.contains_key("write_volatile") {
+        return Err(
+            "انتهاك التظليل: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `read_volatile` أو `write_volatile` في `src/mmio.rs`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` (أو أساليب المؤشر) مباشرةً."
+                .to_string(),
+        );
+    }
 
     let read_body = parsed.unique_fn_body(file_label, "read")?;
     if read_body.has_local_binding("read_volatile") || read_body.has_local_binding("write_volatile")
@@ -99,6 +106,12 @@ pub fn verify_volatile_wait_ready_guard(
     if !parsed.fn_bodies("spin_loop").is_empty() {
         return Err(
             "انتهاك التظليل: يُمنع تعريف دالة محلية باسم `spin_loop` في `src/mmio.rs`؛ استدعِ `core::hint::spin_loop()` مباشرةً."
+                .to_string(),
+        );
+    }
+    if parsed.use_aliases().contains_key("spin_loop") {
+        return Err(
+            "انتهاك التظليل: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `spin_loop` في `src/mmio.rs`؛ استدعِ `core::hint::spin_loop()` مباشرةً."
                 .to_string(),
         );
     }

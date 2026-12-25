@@ -18,6 +18,12 @@ pub(crate) fn eval_volatile_mmio_fn(
             "انتهاك التظليل في `{label}`: يُمنع تعريف دالة محلية باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
         ));
     }
+    let use_aliases = parsed.use_aliases();
+    if use_aliases.contains_key("read_volatile") || use_aliases.contains_key("write_volatile") {
+        return Err(format!(
+            "انتهاك التظليل في `{label}`: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
+        ));
+    }
     let body = parsed.unique_fn_body(label, fn_name)?;
     if body.has_local_binding("read_volatile") || body.has_local_binding("write_volatile") {
         return Err(format!(

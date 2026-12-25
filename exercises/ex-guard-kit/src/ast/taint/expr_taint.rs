@@ -448,6 +448,37 @@ fn find_expr_referenced_taint(
                 }
             }
             AstEvent::ExprCall(node) => {
+                if strict_pointer_provenance && expr_call_last_ident_in(node, &["with_addr"]) {
+                    if node.args.len() == 2
+                        && let Some(ptr_kind) = find_expr_referenced_taint(
+                            &node.args[0],
+                            locals,
+                            source_calls,
+                            source_fields,
+                            safe_ct_calls,
+                            seed_idents,
+                            true,
+                        )
+                        && let Some(addr_kind) = find_expr_referenced_taint(
+                            &node.args[1],
+                            locals,
+                            source_calls,
+                            source_fields,
+                            safe_ct_calls,
+                            seed_idents,
+                            true,
+                        )
+                    {
+                        record_taint_kind(&mut found, ptr_kind);
+                        record_taint_kind(&mut found, addr_kind);
+                        return if found == Some(TaintKind::SecretSlice) {
+                            WalkAction::Break
+                        } else {
+                            WalkAction::SkipChildren
+                        };
+                    }
+                    return WalkAction::SkipChildren;
+                }
                 if expr_call_is_ufcs_slice_len(node) || expr_call_last_ident_in(node, safe_ct_calls)
                 {
                     return WalkAction::SkipChildren;
@@ -458,6 +489,40 @@ fn find_expr_referenced_taint(
                 }
             }
             AstEvent::ExprMethodCall(node) => {
+                // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر `.with_addr(...)`
+                // إلا إذا كان كلّ من المؤشّر المُستقبِل وعنوان الهدف ملوّثين من البذرة المطلوبة،
+                // لمنع تهريب مؤشّر وهمي إلى متغيّر محلي عبر `addr.with_addr(&raw const decoy as usize)`.
+                if strict_pointer_provenance && node.method == "with_addr" {
+                    if node.args.len() == 1
+                        && let Some(recv_kind) = find_expr_referenced_taint(
+                            &node.receiver,
+                            locals,
+                            source_calls,
+                            source_fields,
+                            safe_ct_calls,
+                            seed_idents,
+                            true,
+                        )
+                        && let Some(addr_kind) = find_expr_referenced_taint(
+                            &node.args[0],
+                            locals,
+                            source_calls,
+                            source_fields,
+                            safe_ct_calls,
+                            seed_idents,
+                            true,
+                        )
+                    {
+                        record_taint_kind(&mut found, recv_kind);
+                        record_taint_kind(&mut found, addr_kind);
+                        return if found == Some(TaintKind::SecretSlice) {
+                            WalkAction::Break
+                        } else {
+                            WalkAction::SkipChildren
+                        };
+                    }
+                    return WalkAction::SkipChildren;
+                }
                 // يُسمح دائمًا بفحص الطول `.len()` و`.is_empty()` على المخازن السرّية ولا يُعدّ وصولًا إلى البايتات السرّية.
                 if (node.method == "len" || node.method == "is_empty") && node.args.is_empty() {
                     return WalkAction::SkipChildren;
