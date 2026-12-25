@@ -737,12 +737,25 @@ CROSS_LEVEL_TOPIC_OWNERS: Tuple[CrossLevelTopicOwnershipRule, ...] = (
         ),
         owner_labels=("L2.6", "L2.6b", "L6.1"),
         heading_pattern=re.compile(
-            r"(?:نمط\s+)?السم(?:ة|ات)\s+المختومة|\bSealed\s+Traits?\b",
+            r"(?:نمط\s+)?السم(?:ة|ات)\s+المختومة|\bSealed\s+Traits?\b"
+            r"|Typestate[^\n]*المختومة|المختومة[^\n]*Typestate"
+            r"|PhantomData<\s*fn\s*\(\s*\)\s*->",
             re.I,
         ),
         prose_signal_pattern=re.compile(
             r"(?:السم(?:ة|ات)\s+المختومة|\bSealed\s+Traits?\b|sealed::Sealed|pub\s+trait\s+Sealed)",
             re.I,
+        ),
+        allowed_heading_substrings=(
+            ("level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md", "SecureFrame"),
+            (
+                "level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md",
+                "بوابة تحقق",
+            ),
+            (
+                "level-12-formal-verification-and-capstone/04-proof-oriented-invariant-design.md",
+                "Typestate",
+            ),
         ),
     ),
     # 6. Hardware keys & secure transport: HSM/TPM/PKCS#11 & TLS/QUIC/Noise (L11.3) vs AEAD/CMT-4 primitives (L9.2)

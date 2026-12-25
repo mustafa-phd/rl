@@ -194,6 +194,7 @@ fn panic(_info: &PanicInfo) -> ! {
     loop {} // لا يوجد OS للخروج إليه: أوقف المعالج أو أعد الإقلاع
 }
 
+// SAFETY: `_start` هي نقطة الدخول الوحيدة للرابط في هدف bare-metal هذا.
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
     loop {}
@@ -418,6 +419,7 @@ fn panic(_info: &PanicInfo) -> ! {
     loop {}
 }
 
+// SAFETY: رموز حدود الأقسام معرّفة في مخطط الرابط وتُستخدم عناوينها فقط عبر `&raw`.
 unsafe extern "C" {
     static _sidata: u8;     // بداية قيم .data الأولية في Flash (LMA)
     static mut _sdata: u8;  // بداية .data في RAM (VMA)
@@ -428,6 +430,7 @@ unsafe extern "C" {
 
 /// # Safety
 /// يجب استدعاؤها مرةً واحدة فقط من جدول المتجهات عند الإقلاع مع صحة رموز الرابط.
+// SAFETY: `Reset` هي نقطة إقلاع فريدة في جدول المتجهات ولا تتصادم مع رموز أخرى.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Reset() -> ! {
     // SAFETY: نموذج توضيحي للإقلاع — يحسب الأطوال بطرح العناوين الصحيحة لتفادي UB الناتج عن

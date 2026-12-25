@@ -305,7 +305,7 @@ PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset()
 
 _EXAMPLES_EXTERNS_CACHE_LOCK = threading.Lock()
 _EXAMPLES_EXTERNS_CACHE: Dict[
-    Tuple[str, int], Tuple[Dict[str, str], Tuple[str, ...]]
+    Tuple[str, int, bool], Tuple[Dict[str, str], Tuple[str, ...]]
 ] = {}
 
 
@@ -364,8 +364,8 @@ def classify_external_rust_block(
     *,
     available_externs: Optional[Set[str]] = None,
 ) -> Optional[str]:
-    """Return `'test'`, `'bin'`, `'lib'`, or `'proc-macro'` if a skipped Rust block should be
-    compiled against the `examples/` workspace, or `None` if genuinely non-compilable.
+    """Return `'test'`, `'bin'`, `'lib'`, `'proc-macro'`, or `'compile_fail'` if a skipped Rust block
+    should be compiled against the `examples/` workspace, or `None` if genuinely non-compilable.
 
     When `available_externs` is supplied (from `resolve_examples_workspace_externs`),
     host-available Level 10 crates present in the locked workspace are accepted while
@@ -376,7 +376,9 @@ def classify_external_rust_block(
         return None
     if should_skip_block(block) is None:
         return None
-    if "compile_fail" in tokens or "// ❌" in block.body:
+
+    is_compile_fail = "compile_fail" in tokens or "// ❌" in block.body
+    if is_compile_fail and "ignore" in tokens:
         return None
 
     first_nonempty = next(
@@ -392,6 +394,9 @@ def classify_external_rust_block(
         return None
     if _has_unavailable_external_crate(masked, available_externs):
         return None
+
+    if is_compile_fail:
+        return "compile_fail"
 
     if "ignore" in tokens:
         # Allow host-compilable Level 10 external blocks tagged `rust,ignore` when their
@@ -438,16 +443,22 @@ def classify_external_rust_block(
 
 def resolve_examples_workspace_externs(
     repo_root: pathlib.Path,
+    *,
+    need_rlib: bool = False,
 ) -> Tuple[Dict[str, str], Tuple[str, ...]]:
     """Build/check `examples/` workspace artifacts once and return `(extern_map, dep_dirs)`.
 
-    Results are cached per `(examples/Cargo.toml, examples/Cargo.lock mtime)` so repeated
-    invocations within the same process incur zero extra Cargo overhead.
+    When `need_rlib=True`, runs `cargo build --locked` so linkable `.rlib` artifacts are
+    produced for runtime execution of external `#[test]` binaries. Otherwise runs fast
+    `cargo check --locked` for `.rmeta` metadata-only checking.
+
+    Results are cached per `(examples/Cargo.toml, examples/Cargo.lock mtime, need_rlib)`
+    so repeated invocations within the same process incur zero extra Cargo overhead.
     """
     manifest = (repo_root / "examples" / "Cargo.toml").resolve()
     lockfile = manifest.parent / "Cargo.lock"
     lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
-    cache_key = (str(manifest), lock_mtime)
+    cache_key = (str(manifest), lock_mtime, bool(need_rlib))
 
     with _EXAMPLES_EXTERNS_CACHE_LOCK:
         cached = _EXAMPLES_EXTERNS_CACHE.get(cache_key)
@@ -473,9 +484,10 @@ def resolve_examples_workspace_externs(
     except (OSError, tomllib.TOMLDecodeError):
         pass
 
+    cargo_subcmd = "build" if need_rlib else "check"
     cmd = [
         "cargo",
-        "check",
+        cargo_subcmd,
         "--locked",
         "--manifest-path",
         str(manifest),
@@ -506,14 +518,23 @@ def resolve_examples_workspace_externs(
         if not isinstance(raw_name, str):
             continue
         crate_name = raw_name.replace("-", "_")
-        filenames = [
+        is_proc_macro = "proc-macro" in kinds
+        allowed_exts = (".so", ".dylib") if is_proc_macro else (".rmeta", ".rlib")
+        raw_filenames = [
             fn
             for fn in (msg.get("filenames") or [])
-            if isinstance(fn, str) and fn.endswith((".rmeta", ".rlib", ".so", ".dylib"))
+            if isinstance(fn, str) and fn.endswith(allowed_exts)
         ]
-        if not filenames:
+        if not raw_filenames:
             continue
-        artifact_path = filenames[0]
+        if is_proc_macro:
+            artifact_path = raw_filenames[0]
+        elif need_rlib:
+            rlibs = [fn for fn in raw_filenames if fn.endswith(".rlib")]
+            artifact_path = rlibs[0] if rlibs else raw_filenames[0]
+        else:
+            rmetas = [fn for fn in raw_filenames if fn.endswith(".rmeta")]
+            artifact_path = rmetas[0] if rmetas else raw_filenames[0]
         dep_dirs.add(str(pathlib.Path(artifact_path).parent))
         ver_match = _EXT_PKG_VER_RE.search(str(msg.get("package_id") or ""))
         ver_tuple = (
@@ -521,8 +542,13 @@ def resolve_examples_workspace_externs(
             if ver_match
             else (0, 0, 0)
         )
+        preferred_ext = (
+            artifact_path.endswith((".so", ".dylib"))
+            if is_proc_macro
+            else (artifact_path.endswith(".rlib") if need_rlib else artifact_path.endswith(".rmeta"))
+        )
         candidates.setdefault(crate_name, []).append(
-            (ver_tuple, artifact_path.endswith(".rmeta"), artifact_path)
+            (ver_tuple, preferred_ext, artifact_path)
         )
 
     extern_map: Dict[str, str] = {}
@@ -533,9 +559,9 @@ def resolve_examples_workspace_externs(
             item: Tuple[Tuple[int, int, int], bool, str],
             _pref: Optional[Tuple[int, ...]] = pref,
         ) -> Tuple[int, Tuple[int, int, int], int]:
-            vt, is_rmeta, _ = item
+            vt, is_preferred_ext, _ = item
             matches_pref = 1 if (_pref is not None and vt[: len(_pref)] == _pref) else 0
-            return (matches_pref, vt, 1 if is_rmeta else 0)
+            return (matches_pref, vt, 1 if is_preferred_ext else 0)
 
         cands.sort(key=_sort_key, reverse=True)
         extern_map[crate_name] = cands[0][2]
@@ -555,23 +581,32 @@ def verify_external_rust_blocks(
     verbose: bool = False,
 ) -> None:
     """Compile workspace-eligible external-crate Rust blocks as the reader sees them
-    (zero hidden wrapping) using `rustc --edition 2024 --emit=metadata` in parallel.
+    (zero hidden wrapping): executes `#[test]` binaries against `.rlib` artifacts,
+    verifies host-crate `compile_fail` blocks fail with expected codes, and decrements
+    `stats.skipped` for every external block that succeeds.
     """
     manifest = repo_root / "examples" / "Cargo.toml"
     if not manifest.is_file():
         return
 
-    prospective = [
-        block
+    prospective_with_types = [
+        (block, ctype)
         for block in blocks
-        if classify_external_rust_block(block, available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES))
+        if (
+            ctype := classify_external_rust_block(
+                block, available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES)
+            )
+        )
         is not None
     ]
-    if not prospective:
+    if not prospective_with_types:
         return
 
+    has_test_blocks = any(ctype == "test" for _, ctype in prospective_with_types)
     try:
-        extern_map, dep_dirs = resolve_examples_workspace_externs(repo_root)
+        extern_map, dep_dirs = resolve_examples_workspace_externs(
+            repo_root, need_rlib=has_test_blocks
+        )
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
         return
@@ -581,7 +616,7 @@ def verify_external_rust_blocks(
         LEVEL10_HOST_EXTERNAL_CRATES - declared_deps
     )
     eligible: List[Tuple[CodeBlock, str]] = []
-    for block in prospective:
+    for block, _ in prospective_with_types:
         crate_type = classify_external_rust_block(
             block, available_externs=available_externs
         )
@@ -608,34 +643,91 @@ def verify_external_rust_blocks(
         block_tmp = tmp_dir / f"ext_snippet_{idx}"
         block_tmp.mkdir(parents=True, exist_ok=True)
         src_path = block_tmp / "snippet.rs"
-        out_path = block_tmp / "libsnippet.rmeta"
         src_path.write_text(block.body, encoding="utf-8")
 
-        cmd = [
-            "rustc",
-            "--edition",
-            REQUIRED_WORKSPACE_EDITION,
-            "--emit=metadata",
-            "-W",
-            "unsafe_op_in_unsafe_fn",
-            "-A",
-            "dead_code",
-            "-D",
-            "warnings",
-            "-o",
-            str(out_path),
-            str(src_path),
-        ]
-        if crate_type == "test":
-            cmd.append("--test")
+        masked = _mask_rust_strings_and_comments(block.body)
+        used_idents = set(_EXT_IDENT_RE.findall(masked))
+        # `trybuild` invokes `cargo` in cwd looking for a package `Cargo.toml`,
+        # so standalone snippet binaries using `trybuild` are compile-checked only.
+        run_test_binary = crate_type == "test" and "trybuild" not in used_idents
+
+        if run_test_binary:
+            out_path = block_tmp / "snippet_test_bin"
+            cmd = [
+                "rustc",
+                "--edition",
+                REQUIRED_WORKSPACE_EDITION,
+                "--test",
+                "-W",
+                "unsafe_op_in_unsafe_fn",
+                "-A",
+                "dead_code",
+                "-D",
+                "warnings",
+                "-o",
+                str(out_path),
+                str(src_path),
+            ]
+        elif crate_type == "test":
+            out_path = block_tmp / "libsnippet.rmeta"
+            cmd = [
+                "rustc",
+                "--edition",
+                REQUIRED_WORKSPACE_EDITION,
+                "--emit=metadata",
+                "--test",
+                "-W",
+                "unsafe_op_in_unsafe_fn",
+                "-A",
+                "dead_code",
+                "-D",
+                "warnings",
+                "-o",
+                str(out_path),
+                str(src_path),
+            ]
+        elif crate_type == "compile_fail":
+            out_path = block_tmp / "libsnippet.rmeta"
+            cmd = [
+                "rustc",
+                "--edition",
+                REQUIRED_WORKSPACE_EDITION,
+                "--emit=metadata",
+                "-o",
+                str(out_path),
+                str(src_path),
+            ]
+            if "#[test]" in masked or "::test]" in masked:
+                cmd.append("--test")
+            elif _EXT_FN_MAIN_RE.search(masked):
+                cmd.extend(["--crate-type", "bin"])
+            else:
+                cmd.extend(["--crate-type", "lib"])
         else:
-            cmd.extend(["--crate-type", crate_type])
+            out_path = block_tmp / "libsnippet.rmeta"
+            cmd = [
+                "rustc",
+                "--edition",
+                REQUIRED_WORKSPACE_EDITION,
+                "--emit=metadata",
+                "-W",
+                "unsafe_op_in_unsafe_fn",
+                "-A",
+                "dead_code",
+                "-D",
+                "warnings",
+                "-o",
+                str(out_path),
+                str(src_path),
+                "--crate-type",
+                crate_type,
+            ]
             if crate_type == "proc-macro":
                 cmd.extend(["--extern", "proc_macro"])
+
         cmd.extend(dep_flags)
 
-        masked = _mask_rust_strings_and_comments(block.body)
-        for ident in sorted(set(_EXT_IDENT_RE.findall(masked))):
+        for ident in sorted(used_idents):
             if ident in extern_map:
                 cmd.extend(["--extern", f"{ident}={extern_map[ident]}"])
 
@@ -646,7 +738,45 @@ def verify_external_rust_blocks(
         except subprocess.TimeoutExpired:
             return 0, f"{loc}: external-crate rustc timed out after 30s", None
 
+        if crate_type == "compile_fail":
+            if comp.returncode == 0:
+                return (
+                    0,
+                    f"{loc}: external-crate compile_fail block unexpectedly compiled",
+                    None,
+                )
+            expected_codes = extract_block_expected_error_codes(block)
+            missing_codes = [c for c in expected_codes if c not in comp.stderr]
+            if missing_codes:
+                detail = first_diagnostic_line(comp.stderr)
+                return (
+                    0,
+                    f"{loc}: external-crate compile_fail missing expected error code(s) "
+                    f"{', '.join(missing_codes)} (got: {detail})",
+                    None,
+                )
+            note = f"  [OK external:compile_fail] {loc}" if verbose else None
+            return 1, None, note
+
         if comp.returncode == 0:
+            if run_test_binary:
+                try:
+                    run_res = subprocess.run(
+                        [str(out_path)],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        env=base_env,
+                    )
+                except subprocess.TimeoutExpired:
+                    return 0, f"{loc}: external-crate test binary timed out after 30s", None
+                if run_res.returncode != 0:
+                    detail = first_diagnostic_line(run_res.stderr or run_res.stdout)
+                    return (
+                        0,
+                        f"{loc}: external-crate test execution failed: {detail}",
+                        None,
+                    )
             note = f"  [OK external:{crate_type}] {loc}" if verbose else None
             return 1, None, note
 
@@ -672,6 +802,8 @@ def verify_external_rust_blocks(
             _compile_one, enumerate(eligible)
         ):
             stats.external_ok += ok_inc
+            if ok_inc > 0 and stats.skipped > 0:
+                stats.skipped = max(0, stats.skipped - ok_inc)
             if err_msg is not None:
                 errors.append(err_msg)
             if verbose_note is not None:

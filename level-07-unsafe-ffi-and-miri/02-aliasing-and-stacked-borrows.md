@@ -181,8 +181,9 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 use std::{marker::PhantomData, ptr::NonNull, thread};
 #[derive(Clone, Copy)]
 struct SharedView<'a, T>(NonNull<T>, PhantomData<&'a T>);
-// SAFETY: يطابق `&'a T` فالنقل والمشاركة آمنان عند `T: Sync`.
+// SAFETY: يطابق `&'a T` فالنقل آمن عبر الخيوط عند `T: Sync`.
 unsafe impl<T: Sync> Send for SharedView<'_, T> {}
+// SAFETY: المشاركة عبر الخيوط آمنة عند `T: Sync` دون تعديل داخلي.
 unsafe impl<T: Sync> Sync for SharedView<'_, T> {}
 impl<T: Copy> SharedView<'_, T> {
     fn read(&self) -> T {

@@ -77,6 +77,7 @@ println!("len={}", borrowed.to_bytes().len());
 ```rust
 use std::ffi::c_int;
 
+// SAFETY: يطابق التوقيع دالة `abs` القياسية في `libc` وفق `C ABI`.
 unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
@@ -105,6 +106,7 @@ println!("abs={positive}");
 use std::ffi::{CStr, CString, c_char, c_int};
 /// # Safety
 /// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
+// SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
     if ptr.is_null() { return -1; }
@@ -133,6 +135,7 @@ println!("digits={digits}");
 ```rust
 use std::ffi::c_int;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+// SAFETY: اسم الرمز `rust_safe_div` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_safe_div(a: c_int, b: c_int) -> c_int {
     let res = catch_unwind(AssertUnwindSafe(|| {
@@ -216,6 +219,7 @@ use std::ffi::c_int;
 
 /// # Safety
 /// إذا لم يكن `out` صفريًا، يجب أن يكون محاذًى وصالحًا للكتابة لـ `c_int`.
+// SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
     if out.is_null() {
@@ -321,6 +325,8 @@ struct OpaqueTimer {
 extern "C" fn sim_timer_open() -> *mut OpaqueTimer {
     Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()
 }
+/// # Safety
+/// إن لم يكن `ptr` صفريًا، يجب أن يكون مقبضًا حيًا من `sim_timer_open` يُحرَّر مرة واحدة.
 unsafe extern "C" fn sim_timer_close(ptr: *mut OpaqueTimer) {
     if !ptr.is_null() {
         // SAFETY: `ptr` أُنشئ عبر `sim_timer_open` ويُحرَّر مرة واحدة فقط.

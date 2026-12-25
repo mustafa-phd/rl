@@ -11,10 +11,12 @@
 ```rust
 use std::ffi::c_int;
 
+// SAFETY: اسم الرمز `rl_clamp_pct` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub extern "C" fn rl_clamp_pct(v: c_int) -> c_int { v.clamp(0, 100) }
 mod ffi {
     use std::ffi::c_int;
+    // SAFETY: يطابق التوقيع الدالة المصدَّرة `rl_clamp_pct` وهي كلية بلا شروط مسبقة.
     unsafe extern "C" { pub safe fn rl_clamp_pct(v: c_int) -> c_int; }
 }
 
@@ -48,11 +50,14 @@ println!("input={raw_input}, clamped={clamped}");
 use std::ffi::c_int;
 mod c_abi {
     use std::ffi::c_int;
+    // SAFETY: اسم الرمز `clamp_percent_c` فريد ولا يتصادم مع رموز الرابط.
     #[unsafe(no_mangle)]
     pub extern "C" fn clamp_percent_c(v: c_int) -> c_int { v.clamp(0, 100) }
+    // SAFETY: اسم الرمز `rl_add_saturating_c` فريد ولا يتصادم مع رموز الرابط.
     #[unsafe(export_name = "rl_add_saturating_c")]
     pub extern "C" fn add_sat(a: c_int, b: c_int) -> c_int { a.saturating_add(b) }
 }
+// SAFETY: تطابق التوقيعات الدوال المصدَّرة أعلاه وكلتاهما كليتان بلا شروط مسبقة.
 unsafe extern "C" {
     safe fn clamp_percent_c(v: c_int) -> c_int;
     #[link_name = "rl_add_saturating_c"]
@@ -76,6 +81,7 @@ println!("pct={}, sat={}", clamp_percent_c(180), add_saturating_c(c_int::MAX, 10
 ```rust
 use std::ffi::{c_char, c_int};
 
+// SAFETY: تطابق التوقيعات دوال `abs` و`strlen` القياسية في `libc` وفق `C ABI`.
 unsafe extern "C" {
     // تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضان عدد صحيح بإشارة (UB) في ISO C
     unsafe fn abs(x: c_int) -> c_int;

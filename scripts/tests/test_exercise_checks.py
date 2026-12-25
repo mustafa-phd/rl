@@ -5123,11 +5123,15 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             # Positive synthetic ex-10-nostd-mmio
             (ex10_src / "sandbox.rs").write_text(
                 "#[non_exhaustive]\n#[derive(Debug)]\npub enum PathError { Empty, ControlChar }\n"
+                "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for PathError {}\n"
                 "#[cfg(test)]\nmod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
                 encoding="utf-8",
             )
             (ex10_src / "milestone.rs").write_text(
                 "#[non_exhaustive]\n#[derive(Debug)]\npub enum GateError { Denied }\n"
+                "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for GateError {}\n"
                 "#[cfg(test)]\nmod tests { #[test] fn t() { let _ = PathError::ControlChar; } }\n",
                 encoding="utf-8",
             )
@@ -5141,6 +5145,9 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
                 "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
                 "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+                "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
+                "        let (mut u4, _) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
+                "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
                 "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
                 "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
                 "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
@@ -5158,7 +5165,9 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
-                "#[non_exhaustive]\n#[derive(Debug)]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                "#[non_exhaustive]\n#[derive(Debug)]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl<SpiE: core::fmt::Debug, PinE: core::fmt::Debug> core::error::Error for DriverError<SpiE, PinE> {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "fixed_buf.rs").write_text(
@@ -5232,11 +5241,15 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             ex_lib.parent.mkdir(parents=True)
 
             (ex10_src / "sandbox.rs").write_text(
-                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n",
+                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
+                "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for PathError {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
-                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl<SpiE: core::fmt::Debug, PinE: core::fmt::Debug> core::error::Error for DriverError<SpiE, PinE> {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "fixed_buf.rs").write_text(
@@ -5249,6 +5262,8 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             # Positive: valid non-zero L3 lengths in milestone.rs & level-10-nostd/src/lib.rs, no inline guard self-tests
             (ex10_src / "milestone.rs").write_text(
                 "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for GateError {}\n"
                 "#[cfg(test)] mod tests {\n"
                 "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
                 "    fn build_vlan_ipv4_tcp() -> [u8; 42] {\n"
@@ -5587,11 +5602,15 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
 
             # Minimal valid baseline files
             (ex10_src / "sandbox.rs").write_text(
-                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n",
+                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
+                "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for PathError {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
-                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl<SpiE: core::fmt::Debug, PinE: core::fmt::Debug> core::error::Error for DriverError<SpiE, PinE> {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "lib.rs").write_text(
@@ -5608,6 +5627,8 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             )
             (ex10_src / "milestone.rs").write_text(
                 "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for GateError {}\n"
                 "#[cfg(test)] mod tests {\n"
                 "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
                 "    fn build_qinq_ipv4_tcp() -> [u8; 46] {\n"
@@ -5709,11 +5730,15 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             ex10_src.mkdir(parents=True)
 
             (ex10_src / "sandbox.rs").write_text(
-                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n",
+                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n"
+                "impl core::fmt::Display for PathError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for PathError {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "hal.rs").write_text(
-                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n"
+                "impl<SpiE, PinE> core::fmt::Display for DriverError<SpiE, PinE> { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl<SpiE: core::fmt::Debug, PinE: core::fmt::Debug> core::error::Error for DriverError<SpiE, PinE> {}\n",
                 encoding="utf-8",
             )
             (ex10_src / "fixed_buf.rs").write_text(
@@ -5729,6 +5754,8 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             )
             (ex10_src / "milestone.rs").write_text(
                 "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "impl core::fmt::Display for GateError { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } }\n"
+                "impl core::error::Error for GateError {}\n"
                 "#[cfg(test)] mod tests {\n"
                 "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
                 "    fn build_vlan_ipv4_tcp() -> [u8; 58] {\n"
@@ -5774,6 +5801,9 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
                 "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
                 "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
                 "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+                "        p[ETH_HLEN + IPV4_MIN_HLEN + 12] = 4u8 << 4;\n"
+                "        let (mut u4, _) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);\n"
+                "        u4[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6].copy_from_slice(&7u16.to_be_bytes());\n"
                 "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
                 "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
                 "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
@@ -6130,6 +6160,58 @@ class TestLevel04Guardrails(unittest.TestCase):
             self.assertEqual(free_stubs.get("nested_free_stub"), expected_rel)
             self.assertEqual(impl_stubs.get(("NestedSvc", "nested_impl_stub")), expected_rel)
             self.assertEqual(trait_stubs.get(("NestedTrait", "nested_trait_stub")), expected_rel)
+
+
+class TestWave2B1ExerciseGuardrails(unittest.TestCase):
+    def test_ast_150_line_non_test_fn_cap_rejects_oversized_and_ignores_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "exercises" / "ex-demo" / "src" / "lib.rs"
+            src.parent.mkdir(parents=True)
+            body_155 = "\n".join(f"    let x{i} = {i};" for i in range(155))
+            src.write_text(
+                f"pub fn too_long() -> usize {{\n{body_155}\n    0\n}}\n\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[test]\n"
+                f"    fn long_test_allowed() {{\n{body_155}\n    }}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_sloc_and_inline_test_guardrails(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("too_long", errors[0])
+            self.assertIn("fn-sloc-budget lint", errors[0])
+
+    def test_workspace_wide_zero_dep_claim_rejected_when_exercise_has_runtime_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            (ex_dir / "ex-04-atomics" / "src").mkdir(parents=True)
+            (root / "examples").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-04-atomics"]\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "ex-04-atomics" / "Cargo.toml").write_text(
+                '[package]\nname = "ex-04-atomics"\nversion = "0.1.0"\nedition = "2024"\n\n'
+                '[dependencies]\ntokio = "1"\n',
+                encoding="utf-8",
+            )
+            (ex_dir / "README.md").write_text(
+                "مساحة عمل بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ).\n",
+                encoding="utf-8",
+            )
+            (root / "examples" / "README.md").write_text(
+                "مختبرات البداية بصفر تبعيات خارجية وقت التشغيل في `exercises/README.md`.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_zero_dependency_claims(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(any("exercises/README.md:1:" in e for e in errors), errors)
+            self.assertTrue(any("examples/README.md:1:" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

@@ -120,6 +120,30 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("_DEAD_IMPORTED_RE", errors[0])
             self.assertNotIn("_USED_ALIASED_RE", errors[0])
 
+    def test_rejects_stale_frozen_mask_rust_caller_allowlist_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            # `verify_exercise_security_parity` is listed in `_FROZEN_MASK_RUST_CALLERS`
+            # for `scripts/verifier/security_checks.py`, so omitting any reference to
+            # `_mask_rust_strings_and_comments` must trigger a stale allowlist error.
+            (vdir / "security_checks.py").write_text(
+                "def verify_exercise_security_parity() -> None:\n"
+                "    return None\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertTrue(
+                any(
+                    "stale `_FROZEN_MASK_RUST_CALLERS` entry" in e
+                    and "verify_exercise_security_parity" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

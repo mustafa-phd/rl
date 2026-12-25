@@ -2489,6 +2489,7 @@ class TestWaveBLessonGovernance(unittest.TestCase):
             "```\n\n"
             "```rust\n"
             "// [no_std: bare-metal reset]\n"
+            "// SAFETY: linker symbol address marker only.\n"
             "unsafe extern \"C\" { static mut _sdata: u8; }\n"
             "// SAFETY: address marker only.\n"
             "let _p = unsafe { core::ptr::addr_of_mut!(_sdata) };\n"
@@ -2593,16 +2594,16 @@ class TestWave3MarkdownGuardrails(unittest.TestCase):
             lesson = root / "level-03-tooling-errors-testing-macros" / "02-demo.md"
             lesson.parent.mkdir(parents=True)
 
-            # Valid: balanced, items only, helper defined in sibling chunk, plus pure ignore excerpt
+            # Valid: balanced, items only, helper defined in labeled multi-part sibling chunk, plus pure ignore excerpt
             valid_md = (
                 "# Demo\n\n"
                 "```rust\n"
-                "// [خارجي: يتطلب serde]\n"
+                "// [خارجي: يتطلب serde — الجزء 1/2]\n"
                 "use serde::Deserialize;\n"
                 "fn parse_helper(raw: &str) -> usize { raw.len() }\n"
                 "```\n\n"
                 "```rust\n"
-                "// [خارجي: يتطلب serde]\n"
+                "// [خارجي: يتطلب serde — الجزء 2/2]\n"
                 "pub fn run(input: &str) -> usize\n"
                 "where\n"
                 "    str: AsRef<str>,\n"
@@ -4538,13 +4539,21 @@ class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
             self.assertEqual(errors, [])
 
             non_level = root / "README.md"
-            non_level_text = "مفاعل ويُعشوائي خارج مجلدات المستويات.\n"
+            non_level_text = (
+                "مفاعل ومُعشوائي خارج مجلدات المستويات.\n\n"
+                "```rust\n"
+                "// مفاعل ومُعشوائي داخل كتلة كود لا تُحتسب\n"
+                "let _ = 1;\n"
+                "```\n"
+            )
             non_level.write_text(non_level_text, encoding="utf-8")
             non_level_errors: list[str] = []
             verify_course.verify_arabic_terminology_hygiene(
                 non_level, non_level_text, root, non_level_errors
             )
-            self.assertEqual(non_level_errors, [])
+            self.assertEqual(len(non_level_errors), 2, non_level_errors)
+            self.assertTrue(any("مُعشوائي" in e for e in non_level_errors), non_level_errors)
+            self.assertTrue(any("مفاعل" in e for e in non_level_errors), non_level_errors)
 
     def test_real_repo_levels_pass_arabic_terminology_hygiene(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -6408,6 +6417,148 @@ class TestPhase1VerifierHardening(unittest.TestCase):
                 lesson, verus_md, blocks_v, root, err_verus
             )
             self.assertEqual(err_verus, [])
+
+
+class TestWave2B1MarkdownGuardrails(unittest.TestCase):
+    def test_rebuilt_opening_15_line_cap_and_4_step_structure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Negative 1: > 15 non-empty lines in opening block
+            lines_16 = "\n".join(f"let v{i} = {i};" for i in range(16))
+            md_long = (
+                "# 7.1 عنوان\n\n"
+                "مقدمة عربية واضحة قبل الشفرة الافتتاحية.\n\n"
+                f"```rust\n{lines_16}\n```\n"
+            )
+            errors: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(lesson, md_long, root, errors)
+            self.assertTrue(any("limit of 15 lines" in e for e in errors), errors)
+
+            # Negative 2: missing pre-opening Arabic prose and appendix before first block
+            md_bad_struct = (
+                "# 7.1 عنوان\n\n"
+                "## ملحق: تفاصيل\n\n"
+                "```rust\nlet x = 1;\n```\n"
+            )
+            errors2: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(
+                lesson, md_bad_struct, root, errors2
+            )
+            self.assertTrue(any("Arabic prose" in e for e in errors2), errors2)
+            self.assertTrue(any("`## ملحق:`" in e for e in errors2), errors2)
+
+    def test_external_snippet_hygiene_rejects_unlabeled_sibling_call_and_arbitrary_glob(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-03-tooling-errors-testing-macros" / "02-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Standalone chunks without `الجزء N/M` cannot call helpers from another block
+            md_unlabeled = (
+                "# Demo\n\n"
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "fn parse_helper(raw: &str) -> usize { raw.len() }\n"
+                "```\n\n"
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "pub fn run(input: &str) -> usize {\n"
+                "    parse_helper(input)\n"
+                "}\n"
+                "```\n"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, md_unlabeled)
+            errors: list[str] = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks, root, errors)
+            self.assertTrue(any("parse_helper" in e for e in errors), errors)
+
+            # Arbitrary glob `use foo::*;` no longer suppresses undefined helper check
+            md_bad_glob = (
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "use custom_crate::*;\n"
+                "pub fn run() { ghost_helper(); }\n"
+                "```\n"
+            )
+            blocks_glob = verify_course.extract_fenced_blocks(lesson, md_bad_glob)
+            err_glob: list[str] = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_glob, root, err_glob)
+            self.assertTrue(any("ghost_helper" in e for e in err_glob), err_glob)
+
+            # Prelude glob `use foo::prelude::*;` remains allowed
+            md_prelude = (
+                "```rust\n"
+                "// [خارجي: يتطلب serde]\n"
+                "use custom_crate::prelude::*;\n"
+                "pub fn run() { prelude_helper(); }\n"
+                "```\n"
+            )
+            blocks_pre = verify_course.extract_fenced_blocks(lesson, md_prelude)
+            err_pre: list[str] = []
+            verify_course.verify_external_snippet_hygiene(lesson, blocks_pre, root, err_pre)
+            self.assertEqual(err_pre, [])
+
+    def test_glued_closing_bold_delimiter_and_governance_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "02-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Glued closing `**` after punctuation followed by a word character
+            bold_errors: list[str] = []
+            verify_course.verify_markdown_bold_delimiters(
+                lesson, "نص **مهم.**تابع\n", root, bold_errors
+            )
+            self.assertTrue(any("cannot close strong emphasis" in e for e in bold_errors), bold_errors)
+
+            # `rust,ignore` + `// ❌` with syntax error caught by `syn` 2
+            bad_neg = (
+                "# Demo\n\n"
+                "```rust,ignore\n"
+                "// ❌ خطأ\n"
+                "fn broken( {\n"
+                "}\n"
+                "```\n"
+            )
+            blocks_neg = verify_course.extract_fenced_blocks(lesson, bad_neg)
+            err_neg: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                lesson, bad_neg, blocks_neg, root, err_neg
+            )
+            self.assertTrue(any("syn" in e for e in err_neg), err_neg)
+
+            # Compiled positive `unsafe fn` without `/// # Safety` or `// SAFETY:` rejected
+            bad_unsafe_fn = (
+                "# Demo\n\n"
+                "```rust\n"
+                "unsafe fn raw_read(p: *const u8) -> u8 {\n"
+                "    // SAFETY: caller guarantees valid pointer.\n"
+                "    unsafe { *p }\n"
+                "}\n"
+                "```\n"
+            )
+            blocks_ufn = verify_course.extract_fenced_blocks(lesson, bad_unsafe_fn)
+            err_ufn: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                lesson, bad_unsafe_fn, blocks_ufn, root, err_ufn
+            )
+            self.assertTrue(any("`unsafe fn raw_read`" in e for e in err_ufn), err_ufn)
+
+    def test_excluded_platform_domains_scanned_in_code_and_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "demo" / "src" / "lib.rs"
+            rs_file.parent.mkdir(parents=True)
+            rs_file.write_text("// Target: x86_64-apple-darwin Mach-O\n", encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_excluded_platform_domains(
+                rs_file, rs_file.read_text(encoding="utf-8"), root, errors
+            )
+            self.assertGreaterEqual(len(errors), 1, errors)
+            self.assertTrue(any("apple-darwin" in e or "Mach-O" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
