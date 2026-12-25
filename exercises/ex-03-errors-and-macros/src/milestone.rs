@@ -190,14 +190,15 @@ mod tests {
             .expect("حارس #[non_exhaustive] على PolicyError");
 
         let raw_parse = "xyz".parse::<u16>().unwrap_err();
+        let raw_parse_msg = raw_parse.to_string();
         let parse_err = PolicyError::InvalidPort {
             line: 4,
-            source: raw_parse.clone(),
+            source: raw_parse,
         };
         let display = parse_err.to_string();
         assert!(!display.is_empty());
         assert!(
-            !display.contains(&raw_parse.to_string()),
+            !display.contains(&raw_parse_msg),
             "يجب ألا يكرّر Display نص ParseIntError لأن source() يعرّضه بالفعل"
         );
         assert!(

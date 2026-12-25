@@ -444,11 +444,7 @@ mod tests {
             Err(BlockingError::Overloaded)
         );
 
-        tokio::task::spawn_blocking(move || {
-            release_barrier.wait();
-        })
-        .await
-        .unwrap();
+        wait_barrier_blocking(release_barrier).await;
 
         assert_eq!(first.await.unwrap(), Ok(10));
         assert_eq!(second.await.unwrap(), Ok(20));
@@ -459,12 +455,19 @@ mod tests {
         owned.shutdown().await;
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn dropping_dedicated_cpu_pool_on_current_thread_does_not_block_sibling_tasks() {
-        let cpu_pool = Arc::new(
-            DedicatedCpuPool::new(NonZeroUsize::MIN, const { NonZeroUsize::new(2).unwrap() })
-                .unwrap(),
-        );
+    async fn wait_barrier_blocking(barrier: Arc<Barrier>) {
+        tokio::task::spawn_blocking(move || {
+            barrier.wait();
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn spawn_gated_cpu_job(
+        num_threads: NonZeroUsize,
+        queue_capacity: NonZeroUsize,
+    ) -> (DedicatedCpuPool, Arc<Barrier>, Arc<AtomicBool>) {
+        let cpu_pool = Arc::new(DedicatedCpuPool::new(num_threads, queue_capacity).unwrap());
         let (started_tx, started_rx) = oneshot::channel::<()>();
         let release_barrier = Arc::new(Barrier::new(2));
         let finished = Arc::new(AtomicBool::new(false));
@@ -490,6 +493,13 @@ mod tests {
         let owned_pool = Arc::try_unwrap(cpu_pool)
             .ok()
             .expect("test should be sole owner of DedicatedCpuPool after aborting caller task");
+        (owned_pool, release_barrier, finished)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_dedicated_cpu_pool_on_current_thread_does_not_block_sibling_tasks() {
+        let (owned_pool, release_barrier, finished) =
+            spawn_gated_cpu_job(NonZeroUsize::MIN, const { NonZeroUsize::new(2).unwrap() }).await;
 
         let sibling = tokio::spawn(async {
             tokio::task::yield_now().await;
@@ -507,46 +517,16 @@ mod tests {
         assert_eq!(sibling_value, 42);
 
         // تحرير الخيط المنفصل بنظافة حتى لا يبقى معلّقًا بعد انتهاء الاختبار
-        tokio::task::spawn_blocking(move || {
-            release_barrier.wait();
-        })
-        .await
-        .unwrap();
+        wait_barrier_blocking(release_barrier).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn dedicated_cpu_pool_shutdown_joins_workers_off_reactor() {
-        let cpu_pool = Arc::new(
-            DedicatedCpuPool::new(
-                const { NonZeroUsize::new(2).unwrap() },
-                const { NonZeroUsize::new(4).unwrap() },
-            )
-            .unwrap(),
-        );
-        let (started_tx, started_rx) = oneshot::channel::<()>();
-        let release_barrier = Arc::new(Barrier::new(2));
-        let finished = Arc::new(AtomicBool::new(false));
-
-        let pool_for_job = Arc::clone(&cpu_pool);
-        let release_for_worker = Arc::clone(&release_barrier);
-        let finished_for_worker = Arc::clone(&finished);
-        let job_task = tokio::spawn(async move {
-            pool_for_job
-                .try_compute(move || {
-                    let _ = started_tx.send(());
-                    release_for_worker.wait();
-                    finished_for_worker.store(true, Ordering::Release);
-                })
-                .await
-        });
-
-        started_rx.await.unwrap();
-        job_task.abort();
-        let _ = job_task.await;
-
-        let owned_pool = Arc::try_unwrap(cpu_pool)
-            .ok()
-            .expect("test should be sole owner of DedicatedCpuPool after aborting caller task");
+        let (owned_pool, release_barrier, finished) = spawn_gated_cpu_job(
+            const { NonZeroUsize::new(2).unwrap() },
+            const { NonZeroUsize::new(4).unwrap() },
+        )
+        .await;
 
         let shutdown_task = tokio::spawn(async move {
             owned_pool.shutdown().await;
@@ -564,11 +544,7 @@ mod tests {
         assert!(!finished.load(Ordering::Acquire));
 
         // تحرير الحاجز لتنتهي المهمة الجارية ويكتمل shutdown().await بعد ضم كل الخيوط
-        tokio::task::spawn_blocking(move || {
-            release_barrier.wait();
-        })
-        .await
-        .unwrap();
+        wait_barrier_blocking(release_barrier).await;
 
         tokio::time::timeout(Duration::from_secs(2), shutdown_task)
             .await
@@ -645,11 +621,7 @@ mod tests {
         );
 
         // تحرير الخيط الحاجب والتحقق من عودة التصريح بعد انتهاء الإغلاق فعليًا
-        tokio::task::spawn_blocking(move || {
-            release_barrier.wait();
-        })
-        .await
-        .unwrap();
+        wait_barrier_blocking(release_barrier).await;
 
         tokio::time::timeout(Duration::from_secs(2), async {
             while pool.available_permits() == 0 || pool.active_count() != 0 {
