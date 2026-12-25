@@ -1,6 +1,8 @@
 //! التمارين 1–2 (درس 5.1): مستخرجات HTTP والضغط العكسي وفحوصات الحياة والجاهزية وحارس الأسرار ().
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // ============================================================================
 // التمرين 1 (درس 5.1): استخراج المسار + الضغط العكسي + فحوصات الحياة والجاهزية
@@ -31,6 +33,72 @@ pub fn parse_user_id(_path: &str) -> Result<u64, u16> {
 /// 4. **غير ذلك:** أي طريقة أو مسار آخر (مثل `POST /health` دون تشبع) يعيد `404`.
 pub fn admit_request(_in_flight: usize, _max_concurrent: usize, _method: &str, _path: &str) -> u16 {
     todo!("implement admit_request")
+}
+
+/// تصريح تزامن أحادي الملكية (`RAII`) يحرّر فتحة واحدة من [`ServerConcurrencyLimiter`] تلقائيًا عند الإسقاط (`Drop`).
+#[derive(Debug)]
+pub struct ConcurrencyPermit {
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// محدد تزامن على مستوى الخادم بالكامل (`Server-Wide Concurrency Limit`) مشترك عبر جميع المسارات (`Send + Sync`):
+///
+/// - مع سقف `max_concurrent = 1`: طلبان متزامنان على مسارين مختلفين (مثل `/users/1` و`/orders/42`)
+///   **لا يمكن** أن يمرّا معًا — يمرّ واحد فقط ويُرفض الثاني فورًا بـ `503`.
+/// - يُستثنى مسبار الصحة `("GET", "/health")` فقط ليبقى معزولًا عن الضغط العكسي.
+#[derive(Debug, Clone)]
+pub struct ServerConcurrencyLimiter {
+    in_flight: Arc<AtomicUsize>,
+    max_concurrent: usize,
+}
+
+impl ServerConcurrencyLimiter {
+    /// ينشئ محدد تزامن على مستوى الخادم بالسقف الأقصى `max_concurrent`.
+    pub fn new(max_concurrent: usize) -> Self {
+        Self {
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_concurrent,
+        }
+    }
+
+    /// السقف الأقصى للطلبات المتزامنة على مستوى الخادم.
+    pub const fn max_concurrent(&self) -> usize {
+        self.max_concurrent
+    }
+
+    /// عدد الطلبات النشطة حاليًا عبر جميع مسارات الخادم.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// يحجز فتحة تزامن ذرّيًا دون سباق بيانات (مثل `try_update`/`compare_exchange_weak`)
+    /// إذا كان `in_flight < max_concurrent`، وإلا يعيد `None`.
+    pub fn try_acquire(&self) -> Option<ConcurrencyPermit> {
+        let _ = (&self.in_flight, self.max_concurrent);
+        todo!("implement ServerConcurrencyLimiter::try_acquire atomically")
+    }
+
+    /// يقيّم طلبًا واردًا على مسار معيّن مقابل السقف المشترك على مستوى الخادم:
+    ///
+    /// - `("GET", "/health")` معزول عن الحد ويعيد `Ok(None)` حتى عند التشبع الكامل.
+    /// - أي مسار آخر يحاول حجز تصريح عبر [`Self::try_acquire`]: يعيد `Ok(Some(permit))` عند توفر السعة،
+    ///   أو `Err(503)` فورًا عند بلوغ السقف على مستوى الخادم (بغض النظر عن المسار الذي يشغل التصريح).
+    pub fn admit_route(
+        &self,
+        _method: &str,
+        _path: &str,
+    ) -> Result<Option<ConcurrencyPermit>, u16> {
+        let _ = (&self.in_flight, self.max_concurrent);
+        todo!(
+            "implement ServerConcurrencyLimiter::admit_route with isolated GET /health and server-wide limit"
+        )
+    }
 }
 
 /// قيّم فحوصات السحابة القياسية (`/healthz` للحياة مقابل `/readyz` للجاهزية).
@@ -131,6 +199,7 @@ mod tests {
                     "RotationError",
                     "JtiRevocationError",
                     "JwksResolveError",
+                    "SignedTokenError",
                 ],
             )
             .expect("حارس #[non_exhaustive] على تعدادات أخطاء auth_tokens.rs");
@@ -167,6 +236,70 @@ mod tests {
         assert_eq!(admit_request(0, 0, "GET", "/users/42"), 503);
         assert_eq!(admit_request(5, 2, "GET", "/unknown"), 503);
         assert_eq!(admit_request(2, 2, "POST", "/health"), 503);
+
+        // حد التزامن على مستوى الخادم (Server-Wide Concurrency Limit = 1 عبر مسارين مختلفين):
+        // طلبان متزامنان على /users/1 و /orders/42 لا يمكن أن يمرّا معًا!
+        let limiter = ServerConcurrencyLimiter::new(1);
+        assert_eq!(limiter.max_concurrent(), 1);
+        assert_eq!(limiter.in_flight(), 0);
+
+        let permit_users = limiter
+            .admit_route("GET", "/users/1")
+            .expect("first route request must be admitted")
+            .expect("non-health route must hold a server-wide permit");
+        assert_eq!(limiter.in_flight(), 1);
+
+        // مسار ثانٍ مختلف (/orders/42) يُرفض فورًا بـ 503 ما دام تصريح الخادم مشغولًا
+        assert_eq!(limiter.admit_route("GET", "/orders/42").unwrap_err(), 503);
+        // بينما مسبار الصحة المعزول GET /health يمرّ دون حجز تصريح
+        assert!(
+            limiter
+                .admit_route("GET", "/health")
+                .expect("health probe must bypass server-wide concurrency limit")
+                .is_none()
+        );
+        assert_eq!(limiter.in_flight(), 1);
+
+        // تحرير التصريح عبر Drop يُعيد السعة ليمرّ /orders/42
+        drop(permit_users);
+        assert_eq!(limiter.in_flight(), 0);
+        let permit_orders = limiter
+            .admit_route("GET", "/orders/42")
+            .expect("second route must succeed after first permit drops")
+            .expect("orders route must hold permit");
+        drop(permit_orders);
+        assert_eq!(limiter.in_flight(), 0);
+
+        // اختبار تزامن فعلي بين خيطين على مسارين مختلفين مع limit = 1: يمرّ واحد فقط ويُرفض الآخر بـ 503
+        let barrier = std::sync::Barrier::new(2);
+        let hold_barrier = std::sync::Barrier::new(2);
+        let (r1, r2) = std::thread::scope(|s| {
+            let l1 = &limiter;
+            let b1 = &barrier;
+            let hb1 = &hold_barrier;
+            let t1 = s.spawn(move || {
+                b1.wait();
+                let res = l1.admit_route("GET", "/users/1");
+                hb1.wait();
+                res.is_ok()
+            });
+            let l2 = &limiter;
+            let b2 = &barrier;
+            let hb2 = &hold_barrier;
+            let t2 = s.spawn(move || {
+                b2.wait();
+                let res = l2.admit_route("GET", "/orders/42");
+                hb2.wait();
+                res.is_ok()
+            });
+            (t1.join().unwrap(), t2.join().unwrap())
+        });
+        assert_eq!(
+            usize::from(r1) + usize::from(r2),
+            1,
+            "with server-wide limit=1, 2 concurrent requests across 2 different routes cannot both pass"
+        );
+        assert_eq!(limiter.in_flight(), 0);
     }
 
     #[test]

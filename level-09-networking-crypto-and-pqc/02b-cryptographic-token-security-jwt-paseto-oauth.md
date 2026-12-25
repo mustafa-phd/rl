@@ -52,14 +52,12 @@ assert!(verify_pinned_alg("EdDSA", "EdDSA") && !verify_pinned_alg("none", "EdDSA
 use std::time::{SystemTime, UNIX_EPOCH};
 use jsonwebtoken::{decode, errors::ErrorKind, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
-
 const MAX_SESSION_TTL_SECS: u64 = 3_600;
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Audience { One(String), Many(Vec<String>) }
 #[derive(Debug, Deserialize)]
 struct Claims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64 }
-
 fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonwebtoken::errors::Error> {
     // تثبيت خوارزمية واحدة فقط (EdDSA): يرفض تلقائيًا alg: none و HS256 و RS256
     let mut validation = Validation::new(Algorithm::EdDSA);
@@ -106,13 +104,10 @@ fn verify_eddsa_jwt(token: &str, ed25519_der_pub: &[u8]) -> Result<Claims, jsonw
 ```rust
 use std::{fmt, ptr};
 use std::sync::atomic::{compiler_fence, Ordering};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
-
 // منع Copy/Clone وPartialEq/Eq وحجب Debug وتصفير HmacSecret عند Drop يحمي السرّ من التسريب
 enum KeyMaterial { Ed25519Public([u8; 32]), HmacSecret([u8; 32]) }
-
 impl Drop for KeyMaterial {
     fn drop(&mut self) {
         if let Self::HmacSecret(secret) = self {
@@ -135,7 +130,6 @@ impl KeyMaterial {
         match self { Self::Ed25519Public(_) => PinnedAlg::EdDsa, Self::HmacSecret(_) => PinnedAlg::Hs256 }
     }
 }
-
 let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
 let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
 assert_eq!((pub_key.expected_alg(), hmac_key.expected_alg()), (PinnedAlg::EdDsa, PinnedAlg::Hs256));
@@ -152,7 +146,6 @@ println!("key material redaction & zeroize-on-drop verified");
 
 ```rust
 use std::collections::HashMap;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
 #[derive(Debug)]
@@ -161,24 +154,25 @@ struct JwtHeaderView<'a> { alg: &'a str, kid: &'a str }
 #[derive(Debug, PartialEq, Eq)]
 enum KeyError { AlgorithmMismatch, UnknownKeyId, KeyAlgorithmConflict }
 trait KeyResolver { fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry>; }
-
 struct JwksStore(HashMap<&'static str, PinnedKeyEntry>);
 impl KeyResolver for JwksStore {
     fn resolve(&self, kid: &str) -> Option<&PinnedKeyEntry> { self.0.get(kid) }
 }
-
 fn parse_pinned_alg(alg: &str) -> Option<PinnedAlg> {
     match alg { "EdDSA" => Some(PinnedAlg::EdDsa), "HS256" => Some(PinnedAlg::Hs256), _ => None }
 }
 fn resolve_pinned_key<'a, R: KeyResolver>(
     header: &JwtHeaderView<'_>, pinned_alg: PinnedAlg, resolver: &'a R,
 ) -> Result<&'a PinnedKeyEntry, KeyError> {
-    if parse_pinned_alg(header.alg) != Some(pinned_alg) { return Err(KeyError::AlgorithmMismatch); }
+    if parse_pinned_alg(header.alg) != Some(pinned_alg) {
+        return Err(KeyError::AlgorithmMismatch);
+    }
     let key = resolver.resolve(header.kid).ok_or(KeyError::UnknownKeyId)?;
-    if key.alg != pinned_alg { return Err(KeyError::KeyAlgorithmConflict); }
+    if key.alg != pinned_alg {
+        return Err(KeyError::KeyAlgorithmConflict);
+    }
     Ok(key)
 }
-
 let store = JwksStore(HashMap::from([
     ("ed-2026-01", PinnedKeyEntry { alg: PinnedAlg::EdDsa, byte_len: 32 }),
     ("hs-legacy", PinnedKeyEntry { alg: PinnedAlg::Hs256, byte_len: 32 }),
@@ -200,81 +194,87 @@ println!("key pinning resolver verified");
 - **فصل أعمار الاستعارة (`CapabilityLease<'a>` و`&LeasePolicy<'_>` → `Result<&'a str, LeaseError>`):** تربط `'a` شريحة الهوية `principal` المُرجَعة مباشرةً بذاكرة العقد الوارد دون أي تخصيص `String`، بينما تحمل السياسة عمرًا مجهولًا مستقلًا `'_` لأن النتيجة لا تستعير شيئًا منها.
 - **لماذا نؤجّل الفحص الزمني إلى ما بعد التحقق التشفيري ونستخدم `saturating_add`/`saturating_sub`؟** رفض حمولات غير موقّعة يفتح تسريبات جانبية، وفحص `exp` و`nbf` منفصلَين بهامش `leeway` يفتح ثغرة `2 * leeway` تقبل نافذة معكوسة `[nbf, exp)`، بينما يمنع الحساب المشبع الفيضان عند `exp = u64::MAX` (توحّدها `token_primitives::validate_jwt_temporal_claims` عبر المستويات 5 و6 و9 بحدود `DEFAULT_JWT_MAX_LEEWAY_SECS = 30` و`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`).
 
-#### 2أ) تمثيل النطاق والجهة الموثوقة صفرية النسخ (`ServiceScope<'a>`)
+#### 2أ) تمثيل النطاق والجهة الموثوقة صفرية النسخ (`ServiceScope<'a>` و`check_authority_and_scope`)
 
-أول بوابة بعد التحقق التشفيري هي التحقق من **الجهة المصدرة (`authority`)** و **النطاق المستهدف (`scope`)** قبل قبول العقد.
-
-نعرّف `ServiceScope<'a>` ليدعم خدمة واحدة (`Exact`) أو قائمة خدمات (`AllowList`) بالاستعارة المباشرة دون أي تخصيص على الكومة:
-
-```rust
-#![forbid(unsafe_code)]
-
-#[derive(Clone, Copy)]
-enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
-
-impl ServiceScope<'_> {
-    fn permits(&self, target: &str) -> bool {
-        match self {
-            Self::Exact(s) => *s == target,
-            Self::AllowList(xs) => xs.contains(&target),
-        }
-    }
-}
-
-assert!(ServiceScope::Exact("ledger-rpc").permits("ledger-rpc"));
-assert!(ServiceScope::AllowList(&["auth", "ledger-rpc"]).permits("ledger-rpc"));
-assert!(!ServiceScope::Exact("billing-rpc").permits("ledger-rpc"));
-```
-
-#### 2ب) مطابقة النطاق وبوابات النافذة الزمنية المشبَعة (`verify_capability_lease`)
-
-تجمع `verify_capability_lease` بين التحقق من الجهة المصدرة (`authority`) ومطابقة النطاق عبر `ServiceScope::permits`، ثم تمرّ على خمس بوابات زمنية متسلسلة باستخدام `saturating_add` و`saturating_sub`.
-
-يرفض الفحص هامش الانحراف الزائد (`skew > 15s`)، والجهة غير الموثوقة، والنطاق غير المصرّح به (`ScopeDenied`)، والنوافذ المعكوسة (`activates_at >= expires_at`)، والتواريخ المستقبلية (`FutureGrant`)، وانتهاء الصلاحية (`LeaseExpired`)، وتجاوز سقف العمر الكلي (`TtlCapExceeded`)، ثم يعيد شريحة الهوية `&'a str` مباشرةً:
+أول بوابة بعد التحقق التشفيري هي التحقق من **سقف هامش الانحراف (`skew <= 15s`)** و**الجهة المصدرة (`authority`)** و**النطاق المستهدف (`ServiceScope<'a>`)** عبر `Exact` أو `AllowList` بالاستعارة المباشرة دون أي تخصيص على الكومة:
 
 ```rust
 #![forbid(unsafe_code)]
 #[derive(Clone, Copy)]
 enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
 #[derive(Clone, Copy)]
-struct CapabilityLease<'a> {
-    principal: &'a str, authority: &'a str, scope: ServiceScope<'a>,
-    granted_at: u64, activates_at: Option<u64>, expires_at: u64,
-}
-struct LeasePolicy<'a> {
-    trusted_authority: &'a str, service: &'a str,
-    current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64,
-}
+struct CapabilityLease<'a> { principal: &'a str, authority: &'a str, scope: ServiceScope<'a> }
+struct ScopePolicy<'a> { trusted_authority: &'a str, service: &'a str, skew_budget_secs: u64 }
 #[derive(Debug, PartialEq, Eq)]
-enum LeaseError {
-    SkewBudgetExceeded, UntrustedAuthority, ScopeDenied, InvertedWindow,
-    FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded,
-}
-
-fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, p: &LeasePolicy<'_>) -> Result<&'a str, LeaseError> {
-    if p.skew_budget_secs > 15 { return Err(LeaseError::SkewBudgetExceeded); }
-    if lease.authority != p.trusted_authority { return Err(LeaseError::UntrustedAuthority); }
-    let ok = match lease.scope { ServiceScope::Exact(s) => s == p.service, ServiceScope::AllowList(xs) => xs.contains(&p.service) };
-    if !ok { return Err(LeaseError::ScopeDenied); }
-    if lease.activates_at.is_some_and(|s| s >= lease.expires_at) { return Err(LeaseError::InvertedWindow); }
-    let cutoff = p.current_epoch.saturating_add(p.skew_budget_secs);
-    if lease.granted_at >= lease.expires_at || lease.granted_at > cutoff { return Err(LeaseError::FutureGrant); }
-    if p.current_epoch >= lease.expires_at.saturating_add(p.skew_budget_secs) { return Err(LeaseError::LeaseExpired); }
-    if lease.activates_at.is_some_and(|s| cutoff < s) { return Err(LeaseError::LeaseInactive); }
-    if lease.expires_at.saturating_sub(lease.granted_at) > p.ttl_cap_secs
-        || p.current_epoch.saturating_sub(lease.granted_at) > p.ttl_cap_secs
-    { return Err(LeaseError::TtlCapExceeded); }
+enum ScopeError { SkewBudgetExceeded, UntrustedAuthority, ScopeDenied }
+fn check_authority_and_scope<'a>(
+    lease: &CapabilityLease<'a>, p: &ScopePolicy<'_>,
+) -> Result<&'a str, ScopeError> {
+    if p.skew_budget_secs > 15 {
+        return Err(ScopeError::SkewBudgetExceeded);
+    }
+    if lease.authority != p.trusted_authority {
+        return Err(ScopeError::UntrustedAuthority);
+    }
+    let ok = match lease.scope {
+        ServiceScope::Exact(s) => s == p.service,
+        ServiceScope::AllowList(xs) => xs.contains(&p.service),
+    };
+    if !ok {
+        return Err(ScopeError::ScopeDenied);
+    }
     Ok(lease.principal)
 }
+let pol = ScopePolicy { trusted_authority: "spiffe://ca", service: "ledger", skew_budget_secs: 15 };
+let ok = CapabilityLease { principal: "spiffe://w", authority: "spiffe://ca", scope: ServiceScope::AllowList(&["auth", "ledger"]) };
+assert_eq!(check_authority_and_scope(&ok, &pol), Ok(ok.principal));
+let bad = CapabilityLease { scope: ServiceScope::Exact("bill"), ..ok };
+assert_eq!(check_authority_and_scope(&bad, &pol), Err(ScopeError::ScopeDenied));
+```
 
-let pol = LeasePolicy { trusted_authority: "spiffe://ca", service: "ledger", current_epoch: 200, skew_budget_secs: 15, ttl_cap_secs: 900 };
-let ok = CapabilityLease {
-    principal: "spiffe://w", authority: "spiffe://ca", scope: ServiceScope::AllowList(&["auth", "ledger"]),
-    granted_at: 100, activates_at: Some(100), expires_at: 700,
-};
-assert_eq!(verify_capability_lease(&ok, &pol), Ok(ok.principal));
-assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::Exact("bill"), ..ok }, &pol), Err(LeaseError::ScopeDenied));
-assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 185, ..ok }, &pol), Err(LeaseError::LeaseExpired));
+#### 2ب) بوابات النافذة الزمنية المشبَعة (`verify_lease_window`)
+
+بعد التحقّق من الجهة المصدرة والنطاق، تُنفّذ البوابة الثانية (`verify_lease_window`) الفحوص الزمنية الخمسة بالحساب المشبَع (`saturating_add` و`saturating_sub`) حتى لا يقع أي فيضان عند القيم الحدّية مثل `u64::MAX`.
+
+ترفض هذه البوابة النوافذ المعكوسة (`activates_at >= expires_at`)، وتواريخ الإصدار المستقبلية (`FutureGrant`)، والعقود المنتهية (`LeaseExpired`) أو غير المفعّلة بعد (`LeaseInactive`).
+
+وأخيرًا تتحقق من سقف العمر الكلي (`TtlCapExceeded`) وتعيد شريحة الهوية `&'a str` مباشرةً بصفر تخصيص:
+
+```rust
+#![forbid(unsafe_code)]
+#[derive(Clone, Copy)]
+struct LeaseWindow<'a> {
+    principal: &'a str, granted_at: u64, activates_at: Option<u64>, expires_at: u64,
+}
+struct TimePolicy { current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64 }
+#[derive(Debug, PartialEq, Eq)]
+enum TimeError { InvertedWindow, FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded }
+fn verify_lease_window<'a>(lease: &LeaseWindow<'a>, p: &TimePolicy) -> Result<&'a str, TimeError> {
+    if lease.activates_at.is_some_and(|s| s >= lease.expires_at) {
+        return Err(TimeError::InvertedWindow);
+    }
+    let cutoff = p.current_epoch.saturating_add(p.skew_budget_secs);
+    if lease.granted_at >= lease.expires_at || lease.granted_at > cutoff {
+        return Err(TimeError::FutureGrant);
+    }
+    if p.current_epoch >= lease.expires_at.saturating_add(p.skew_budget_secs) {
+        return Err(TimeError::LeaseExpired);
+    }
+    if lease.activates_at.is_some_and(|s| cutoff < s) {
+        return Err(TimeError::LeaseInactive);
+    }
+    if lease.expires_at.saturating_sub(lease.granted_at) > p.ttl_cap_secs
+        || p.current_epoch.saturating_sub(lease.granted_at) > p.ttl_cap_secs
+    {
+        return Err(TimeError::TtlCapExceeded);
+    }
+    Ok(lease.principal)
+}
+let pol = TimePolicy { current_epoch: 200, skew_budget_secs: 15, ttl_cap_secs: 900 };
+let ok = LeaseWindow { principal: "spiffe://w", granted_at: 100, activates_at: Some(100), expires_at: 700 };
+assert_eq!(verify_lease_window(&ok, &pol), Ok(ok.principal));
+assert_eq!(verify_lease_window(&LeaseWindow { expires_at: 185, ..ok }, &pol), Err(TimeError::LeaseExpired));
+assert_eq!(verify_lease_window(&LeaseWindow { activates_at: Some(700), ..ok }, &pol), Err(TimeError::InvertedWindow));
 println!("mTLS capability lease validation passed");
 // mTLS capability lease validation passed
 ```
@@ -370,7 +370,6 @@ fn encode_kv_transcript(entries: &[(&[u8], &[u8])]) -> Option<Vec<u8>> {
     }
     Some(wire)
 }
-
 let left = encode_kv_transcript(&[(b"ab", b"c")]).expect("valid u16 framing");
 let right = encode_kv_transcript(&[(b"a", b"bc")]).expect("valid u16 framing");
 assert_eq!(left, [0x00, 0x02, b'a', b'b', 0x00, 0x01, b'c']);
@@ -394,7 +393,6 @@ fn naive_concat(pieces: &[&[u8]]) -> Vec<u8> {
     for p in pieces { out.extend_from_slice(p); }
     out
 }
-
 // حقل header="v4.public." و payload="admin" مقابل header="v4.public.a" و payload="dmin"
 let msg_a = naive_concat(&[b"v4.public.", b"admin"]);
 let msg_b = naive_concat(&[b"v4.public.a", b"dmin"]);
@@ -424,7 +422,6 @@ assert_ne!(msg_a, msg_b, "فشل العزل: اللصق الساذج أنتج ن
 use pasetors::claims::{Claims, ClaimsValidationRules};
 use pasetors::keys::{AsymmetricKeyPair, Generate};
 use pasetors::{public, token::UntrustedToken, version4::V4, Public};
-
 fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
     let kp = AsymmetricKeyPair::<V4>::generate()?;
     let mut claims = Claims::new()?;
@@ -526,7 +523,6 @@ fn frame_aad_envelope(version: u16, kid: &[u8], body: &[u8], ctx: &[u8]) -> Opti
     }
     Some(out)
 }
-
 let m1 = frame_aad_envelope(4, b"ab", b"c", b"tenant:1").unwrap();
 let m2 = frame_aad_envelope(4, b"a", b"bc", b"tenant:1").unwrap();
 let m3 = frame_aad_envelope(4, b"ab", b"c", b"tenant:2").unwrap();

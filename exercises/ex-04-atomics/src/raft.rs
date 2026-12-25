@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type NodeId = usize;
 
 /// قيد واحد في سجل Raft (الفهرسة المنطقية تبدأ من 1، والفهرس 0 حارس افتراضي بدورة 0).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogEntry {
     pub term: u64,
     pub command: u64,
@@ -639,7 +639,7 @@ mod tests {
                             "seed {seed} step {step}: State Machine Safety violated at index {idx}"
                         );
                     } else {
-                        self.committed_history.insert(idx, entry.clone());
+                        self.committed_history.insert(idx, *entry);
                     }
                 }
             }
@@ -839,14 +839,13 @@ mod tests {
             total_committed_across_seeds += sim.committed_history.len();
 
             // المرحلة 3: التحقق من ديمومة القيود المُلتزَم بها بعد تعطّل وإعادة إقلاع الأغلبية
-            let committed_snapshot = sim.committed_history.clone();
             for id in 0..5 {
                 sim.crash_node(id);
             }
             for id in 0..5 {
                 sim.restart_node(id);
             }
-            for (&idx, expected) in &committed_snapshot {
+            for (&idx, expected) in &sim.committed_history {
                 let survivors = sim
                     .nodes
                     .iter()

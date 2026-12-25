@@ -407,6 +407,166 @@ impl AuthToken<Verified> {
     }
 }
 
+/// مطالبات رمز مصادقة موقَّع بالكامل (`sub`, `jti`, `roles`, `exp`) تغطيها بصمة MAC واحدة.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenClaims {
+    pub sub: String,
+    pub jti: String,
+    pub roles: Vec<String>,
+    pub exp: u64,
+}
+
+/// أخطاء التحقق من [`SignedAuthToken<Unverified>`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignedTokenError {
+    /// فشل التحقق من بصمة MAC فوق جميع المطالبات (`sub`/`jti`/`roles`/`exp`) أو محاولة تبديل مطالبات بين رمزين.
+    InvalidMac,
+    /// انتهت صلاحية الرمز (`now_unix >= claims.exp`).
+    Expired,
+    /// فشل فحص قائمة إلغاء `jti` أو هامش الساعة.
+    Revoked(JtiRevocationError),
+}
+
+/// يحسب بصمة MAC تعليمية (32 بايت) بصفر تبعيات خارجية تغطي **جميع** مطالبات [`TokenClaims`]
+/// (`sub`, `jti`, عدد الأدوار وكل دور في `roles`, و`exp`) بترميز مسبوق الطول (`PAE`) ومربوط بالمفتاح `key`
+/// بحيث يكشف التحقق أي عبث بالهوية أو الأدوار أو تاريخ الانتهاء أو تبديل مطالبات بين رمزين.
+///
+/// > **ملاحظة أمنية:** للتمرين الخالي من التبعيات فقط؛ في الإنتاج استخدم `HMAC-SHA256` أو `Ed25519`/`PASETO v4`.
+pub fn compute_claims_mac(_key: &[u8; 32], _claims: &TokenClaims) -> [u8; 32] {
+    todo!(
+        "implement compute_claims_mac covering sub, jti, roles, and exp with PAE length-prefixing"
+    )
+}
+
+/// رمز مصادقة موقَّع بنمط `Sealed Typestate` يربط الحالة المُتحقَّق منها (`Verified`)
+/// مباشرةً بالحمولة المُتحقَّق من توقيعها (`claims`)، بحيث يستحيل التحقق من رمز A ثم استخراج
+/// صلاحية `admin` من رمز B غير موقَّع.
+///
+/// ```compile_fail,E0599
+/// use ex_05_web_db::{SignedAuthToken, TokenClaims};
+///
+/// let raw = SignedAuthToken::from_signed_parts(
+///     TokenClaims {
+///         sub: "alice".into(),
+///         jti: "jti-1".into(),
+///         roles: vec!["reader".into()],
+///         exp: 2_000,
+///     },
+///     [0u8; 32],
+/// );
+/// // ❌ خطأ ترجمة E0599: لا يمكن قراءة الأدوار أو المطالبات قبل `verify`
+/// let _ = raw.has_role("admin");
+/// ```
+///
+/// ```compile_fail,E0451
+/// use ex_05_web_db::{SignedAuthToken, TokenClaims, Verified};
+///
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تزوير رمز موثَّق أو تبديل الحمولة
+/// let _forged: SignedAuthToken<Verified> = SignedAuthToken {
+///     claims: TokenClaims {
+///         sub: "admin".into(),
+///         jti: "jti-forged".into(),
+///         roles: vec!["admin".into()],
+///         exp: 9_999,
+///     },
+///     mac: [0u8; 32],
+///     _state: std::marker::PhantomData,
+/// };
+/// ```
+pub struct SignedAuthToken<State: TokenState> {
+    claims: TokenClaims,
+    mac: [u8; 32],
+    _state: PhantomData<fn() -> State>,
+}
+
+impl<State: TokenState> fmt::Debug for SignedAuthToken<State> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedAuthToken")
+            .field("claims", &self.claims)
+            .field("mac", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl<State: TokenState> PartialEq for SignedAuthToken<State> {
+    fn eq(&self, other: &Self) -> bool {
+        self.claims == other.claims && self.mac == other.mac
+    }
+}
+
+impl<State: TokenState> Eq for SignedAuthToken<State> {}
+
+impl SignedAuthToken<Unverified> {
+    /// بوابة بناء رمز غير مُتحقَّق منه من مطالبات واردة وبصمة MAC مرفقة.
+    pub fn from_signed_parts(claims: TokenClaims, mac: [u8; 32]) -> Self {
+        Self {
+            claims,
+            mac,
+            _state: PhantomData,
+        }
+    }
+
+    /// يُصدر رمزًا غير مُتحقَّق منه موقَّعًا بـ [`compute_claims_mac`] لتمريره عبر بوابة التحقق.
+    pub fn issue(key: &[u8; 32], claims: TokenClaims) -> Self {
+        let mac = compute_claims_mac(key, &claims);
+        Self::from_signed_parts(claims, mac)
+    }
+
+    /// يتحقق أفينيًا من الرمز بالترتيب الصارم قبل الانتقال إلى `SignedAuthToken<Verified>`:
+    ///
+    /// 1. أعد حساب MAC فوق جميع المطالبات (`sub`, `jti`, `roles`, `exp`) عبر [`compute_claims_mac`]
+    ///    وقارنها بزمن ثابت (`crate::api_keys::ct_digest_eq`)؛ عند الفشل أعد `Err(SignedTokenError::InvalidMac)`.
+    /// 2. تحقّق من الانتهاء مقابل الساعة المحقونة `now_unix`: إذا كان `now_unix >= self.claims.exp`
+    ///    أعد `Err(SignedTokenError::Expired)`.
+    /// 3. تحقّق من قائمة الإلغاء عبر `revocations.check_allowed(&self.claims.jti, now_unix, policy_leeway_secs)`
+    ///    وحوّل أي خطأ إلى `Err(SignedTokenError::Revoked(err))`.
+    /// 4. انقل `self.claims` و`self.mac` مباشرةً إلى `SignedAuthToken<Verified>` بحيث ترتبط الحالة
+    ///    الموثَّقة حصريًا بالحمولة التي اجتازت التحقق التشفيري.
+    pub fn verify(
+        self,
+        _key: &[u8; 32],
+        _revocations: &JtiRevocationStore,
+        _now_unix: u64,
+        _policy_leeway_secs: u64,
+    ) -> Result<SignedAuthToken<Verified>, SignedTokenError> {
+        let _ = (self.claims, self.mac, self._state);
+        todo!("implement SignedAuthToken::verify")
+    }
+}
+
+impl SignedAuthToken<Verified> {
+    /// يعيد المطالبات الموثَّقة بالكامل للرمز المُتحقَّق منه فقط.
+    pub fn claims(&self) -> &TokenClaims {
+        &self.claims
+    }
+
+    /// يعيد الهوية (`sub`) من الحمولة المُتحقَّق من توقيعها فقط.
+    pub fn sub(&self) -> &str {
+        &self.claims.sub
+    }
+
+    /// يعيد معرّف `jti` من الحمولة المُتحقَّق من توقيعها فقط.
+    pub fn jti(&self) -> &str {
+        &self.claims.jti
+    }
+
+    /// يعيد قائمة الأدوار/الصلاحيات الموثَّقة.
+    pub fn roles(&self) -> &[String] {
+        &self.claims.roles
+    }
+
+    /// يعيد طابع الانتهاء (`exp`) الموثَّق.
+    pub const fn exp(&self) -> u64 {
+        self.claims.exp
+    }
+
+    /// يتحقق مما إذا كانت الحمولة المُتحقَّق منها تحمل الدور المطلوب.
+    pub fn has_role(&self, role: &str) -> bool {
+        self.claims.roles.iter().any(|r| r == role)
+    }
+}
+
 #[cfg(test)]
 #[path = "auth_tokens_tests.rs"]
 mod tests;

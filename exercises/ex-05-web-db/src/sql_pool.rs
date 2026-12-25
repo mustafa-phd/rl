@@ -52,11 +52,50 @@ impl PreparedQuery {
 
 /// ابنِ عبارة تصفية `WHERE` معلَّمة بأرقام متسلسلة (`$1` ثم `$2`) دون حقن للقيم في النص.
 ///
+/// (مبدأ CMU 15-445: تُثبَّت شجرة التحليل وخطة التنفيذ عند تحضير الاستعلام، بينما تُمرَّر المعاملات
+/// المربوطة كبيانات خام لا تُفسَّر أبدًا كرموز SQL).
+///
 /// - إذا وُجد `min_age`: أضف `SqlParam::Int(age)` والشرط `age >= $<idx>`.
 /// - إذا وُجد `role`: أضف `SqlParam::Text(role)` والشرط `role = $<idx>`.
 /// - ادمج الشروط بـ `" AND "` مع ترقيم متسلسل يبدأ دائمًا من `$1`؛ وعند غياب الشرطين أعد `(String::new(), Vec::new())`.
 pub fn build_where_filter(_min_age: Option<i64>, _role: Option<&str>) -> (String, Vec<SqlParam>) {
     todo!("implement build_where_filter")
+}
+
+/// سجل عميل في جدول `customers` لتمرين ربط الجداول (`INNER JOIN` بـ Hash Join).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomerRecord {
+    pub id: u64,
+    pub name: String,
+}
+
+/// سجل طلب في جدول `orders` يرتبط بـ `customers.id` عبر المفتاح الأجنبي `customer_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderRecord {
+    pub order_id: u64,
+    pub customer_id: u64,
+    pub amount_cents: u64,
+}
+
+/// صف ناتج عن ربط `orders INNER JOIN customers ON orders.customer_id = customers.id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinedOrderRecord {
+    pub order_id: u64,
+    pub customer_name: String,
+    pub amount_cents: u64,
+}
+
+/// ينفّذ `INNER JOIN` خاليًا من التبعيات بأسلوب **Hash Join** (`O(N + M)` وفق CMU 15-445)
+/// بدل حلقة متداخلة `O(N * M)`:
+///
+/// 1. **طور البناء (Build Phase):** ابنِ فهرسًا مؤقتًا (`HashMap<u64, &str>`) يربط `customer.id -> customer.name`.
+/// 2. **طور الفحص (Probe Phase):** مرّ على `orders` بالترتيب نفسه؛ لكل طلب له عميل مطابق في الفهرس
+///    أضف [`JoinedOrderRecord`]، وتجاهل الطلبات التي لا يطابقها عميل (`INNER JOIN`).
+pub fn hash_inner_join_orders(
+    _customers: &[CustomerRecord],
+    _orders: &[OrderRecord],
+) -> Vec<JoinedOrderRecord> {
+    todo!("implement hash_inner_join_orders using a HashMap build/probe phase")
 }
 
 // ============================================================================
@@ -153,9 +192,60 @@ mod tests {
         assert_eq!(build_where_filter(None, None), (String::new(), Vec::new()));
 
         // حمولة حقن SQL تبقى داخل المعاملات المربوطة ولا تدخل نص الاستعلام
-        let (clause, params) = build_where_filter(None, Some("' OR '1'='1"));
-        assert_eq!(clause, "role = $1");
-        assert_eq!(params, vec![SqlParam::Text(String::from("' OR '1'='1"))]);
+        for payload in [
+            "' OR '1'='1",
+            "'; DROP TABLE users; --",
+            "admin' UNION SELECT password FROM secrets --",
+        ] {
+            let (clause, params) = build_where_filter(None, Some(payload));
+            assert_eq!(clause, "role = $1");
+            assert_eq!(params, vec![SqlParam::Text(String::from(payload))]);
+        }
+
+        // CMU 15-445 Hash Inner Join: يربط الطلبات بالعملاء المطابقين بترتيب orders ويستبعد غير المطابق
+        let customers = vec![
+            CustomerRecord {
+                id: 1,
+                name: "Alice".into(),
+            },
+            CustomerRecord {
+                id: 2,
+                name: "Bob".into(),
+            },
+        ];
+        let orders = vec![
+            OrderRecord {
+                order_id: 101,
+                customer_id: 2,
+                amount_cents: 4_500,
+            },
+            OrderRecord {
+                order_id: 102,
+                customer_id: 999,
+                amount_cents: 1_000,
+            },
+            OrderRecord {
+                order_id: 103,
+                customer_id: 1,
+                amount_cents: 9_900,
+            },
+        ];
+        assert_eq!(
+            hash_inner_join_orders(&customers, &orders),
+            vec![
+                JoinedOrderRecord {
+                    order_id: 101,
+                    customer_name: "Bob".into(),
+                    amount_cents: 4_500,
+                },
+                JoinedOrderRecord {
+                    order_id: 103,
+                    customer_name: "Alice".into(),
+                    amount_cents: 9_900,
+                },
+            ]
+        );
+        assert!(hash_inner_join_orders(&[], &orders).is_empty());
     }
 
     #[test]

@@ -241,17 +241,45 @@ mod tests {
         );
     }
 
+    #[derive(Debug)]
+    struct CountedKey {
+        id: u64,
+        clones: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl PartialEq for CountedKey {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+
+    impl Eq for CountedKey {}
+
+    impl Hash for CountedKey {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    impl Clone for CountedKey {
+        fn clone(&self) -> Self {
+            self.clones
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Self {
+                id: self.id,
+                clones: std::sync::Arc::clone(&self.clones),
+            }
+        }
+    }
+
     #[test]
     fn request_batch_loader_eliminates_n_plus_one_queries() {
-        let db: HashMap<u64, String> = HashMap::from([
-            (1, "Alice".to_string()),
-            (2, "Bob".to_string()),
-            (3, "Carol".to_string()),
-        ]);
+        let db: HashMap<u64, &'static str> =
+            HashMap::from([(1, "Alice"), (2, "Bob"), (3, "Carol")]);
 
         let mut loader = RequestBatchLoader::new(|ids: &[u64]| {
             ids.iter()
-                .filter_map(|id| db.get(id).map(|name| (*id, name.clone())))
+                .filter_map(|id| db.get(id).map(|&name| (*id, name)))
                 .collect()
         });
         assert_eq!(loader.max_cache_entries(), DEFAULT_MAX_CACHE_ENTRIES);
@@ -259,10 +287,7 @@ mod tests {
         // 5 منشورات تشير إلى مؤلفين مكررين (1, 2, 1, 3, 2) -> استعلام دفعي واحد فقط بصفر استنساخ للقيم!
         let authors = loader.load_many_refs(&[1, 2, 1, 3, 2]).unwrap();
         assert_eq!(
-            authors
-                .iter()
-                .map(|v| v.map(String::as_str))
-                .collect::<Vec<_>>(),
+            authors.into_iter().map(|v| v.copied()).collect::<Vec<_>>(),
             vec![
                 Some("Alice"),
                 Some("Bob"),
@@ -277,10 +302,7 @@ mod tests {
         // استدعاء لاحق داخل نفس الطلب للمفاتيح نفسها -> 0 استعلامات إضافية (من الكاش)
         let cached = loader.load_many_refs(&[1, 3]).unwrap();
         assert_eq!(
-            cached
-                .iter()
-                .map(|v| v.map(String::as_str))
-                .collect::<Vec<_>>(),
+            cached.into_iter().map(|v| v.copied()).collect::<Vec<_>>(),
             vec![Some("Alice"), Some("Carol")]
         );
         assert_eq!(loader.batch_calls(), 1);
@@ -292,36 +314,6 @@ mod tests {
             Arc,
             atomic::{AtomicUsize, Ordering},
         };
-
-        #[derive(Debug)]
-        struct CountedKey {
-            id: u64,
-            clones: Arc<AtomicUsize>,
-        }
-
-        impl PartialEq for CountedKey {
-            fn eq(&self, other: &Self) -> bool {
-                self.id == other.id
-            }
-        }
-
-        impl Eq for CountedKey {}
-
-        impl Hash for CountedKey {
-            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-                self.id.hash(state);
-            }
-        }
-
-        impl Clone for CountedKey {
-            fn clone(&self) -> Self {
-                self.clones.fetch_add(1, Ordering::Relaxed);
-                Self {
-                    id: self.id,
-                    clones: Arc::clone(&self.clones),
-                }
-            }
-        }
 
         #[derive(Debug)]
         struct CountedValue {
@@ -399,33 +391,6 @@ mod tests {
             Arc,
             atomic::{AtomicUsize, Ordering},
         };
-
-        #[derive(Debug)]
-        struct CountedKey {
-            id: u64,
-            clones: Arc<AtomicUsize>,
-        }
-
-        impl PartialEq for CountedKey {
-            fn eq(&self, other: &Self) -> bool {
-                self.id == other.id
-            }
-        }
-        impl Eq for CountedKey {}
-        impl Hash for CountedKey {
-            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-                self.id.hash(state);
-            }
-        }
-        impl Clone for CountedKey {
-            fn clone(&self) -> Self {
-                self.clones.fetch_add(1, Ordering::Relaxed);
-                Self {
-                    id: self.id,
-                    clones: Arc::clone(&self.clones),
-                }
-            }
-        }
 
         let key_clones = Arc::new(AtomicUsize::new(0));
         let mk_key = |id| CountedKey {

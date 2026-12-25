@@ -507,15 +507,16 @@ mod tests {
         assert!(out_of_bounds.source().is_none());
 
         let raw_err = "fast".parse::<u32>().unwrap_err();
-        let converted = RetryBudgetError::from(raw_err.clone());
+        let raw_err_msg = raw_err.to_string();
+        let converted = RetryBudgetError::from(raw_err);
         assert_eq!(
             converted,
-            RetryBudgetError::MalformedMillis(raw_err.clone())
+            RetryBudgetError::MalformedMillis("fast".parse::<u32>().unwrap_err())
         );
         let display = converted.to_string();
         assert!(!display.is_empty());
         assert!(
-            !display.contains(&raw_err.to_string()),
+            !display.contains(&raw_err_msg),
             "لا تكرّر نص ParseIntError في Display لأن Error::source() يعرّضه بالفعل"
         );
         assert!(
@@ -713,18 +714,16 @@ mod tests {
                 max_payload: 4,
             })
         );
-        assert_eq!(
-            cli_framing::decode_length_prefixed(b"\x00\x00", 16),
-            Err(cli_framing::FrameError::Truncated)
-        );
-        assert_eq!(
-            cli_framing::decode_length_prefixed(b"\x00\x00\x00\x05hi", 16),
-            Err(cli_framing::FrameError::Truncated)
-        );
-        assert_eq!(
-            cli_framing::decode_length_prefixed(b"\x00\x00\x00\x02ok!", 16),
-            Err(cli_framing::FrameError::TrailingBytes { extra: 1 })
-        );
+        for (raw, expected) in [
+            (&b"\x00\x00"[..], cli_framing::FrameError::Truncated),
+            (b"\x00\x00\x00\x05hi", cli_framing::FrameError::Truncated),
+            (
+                b"\x00\x00\x00\x02ok!",
+                cli_framing::FrameError::TrailingBytes { extra: 1 },
+            ),
+        ] {
+            assert_eq!(cli_framing::decode_length_prefixed(raw, 16), Err(expected));
+        }
     }
 
     #[test]
@@ -772,34 +771,31 @@ mod tests {
             cli_framing::parse_cli_args(&["--pattern", "WARN"]).expect("القيم الافتراضية لـ CLI");
         assert_eq!(defaults.max_records, 1000);
         assert!(!defaults.json);
-        assert_eq!(
-            cli_framing::parse_cli_args(&["--json"]),
-            Err(cli_framing::CliParseError::MissingPattern)
-        );
-        assert_eq!(
-            cli_framing::parse_cli_args(&["--pattern", "ERR", "--bogus"]),
-            Err(cli_framing::CliParseError::UnknownFlag(String::from(
-                "--bogus"
-            )))
-        );
-        assert_eq!(
-            cli_framing::parse_cli_args(&["--pattern"]),
-            Err(cli_framing::CliParseError::MissingValue("--pattern"))
-        );
-        assert_eq!(
-            cli_framing::parse_cli_args(&["--pattern", "ERR", "--max-records", "0"]),
-            Err(cli_framing::CliParseError::InvalidMaxRecords(String::from(
-                "0"
-            )))
-        );
         let too_many = ["--json"; 17];
-        assert_eq!(
-            cli_framing::parse_cli_args(&too_many),
-            Err(cli_framing::CliParseError::TooManyArgs {
-                count: 17,
-                limit: 16,
-            })
-        );
+        for (args, expected) in [
+            (&["--json"][..], cli_framing::CliParseError::MissingPattern),
+            (
+                &["--pattern", "ERR", "--bogus"],
+                cli_framing::CliParseError::UnknownFlag(String::from("--bogus")),
+            ),
+            (
+                &["--pattern"],
+                cli_framing::CliParseError::MissingValue("--pattern"),
+            ),
+            (
+                &["--pattern", "ERR", "--max-records", "0"],
+                cli_framing::CliParseError::InvalidMaxRecords(String::from("0")),
+            ),
+            (
+                &too_many,
+                cli_framing::CliParseError::TooManyArgs {
+                    count: 17,
+                    limit: 16,
+                },
+            ),
+        ] {
+            assert_eq!(cli_framing::parse_cli_args(args), Err(expected));
+        }
     }
 
     #[test]
@@ -1008,77 +1004,30 @@ mod tests {
 
     #[test]
     fn release_ver_evaluates_upgrade_impact_for_1x_0x_and_00x() {
-        let v1 = ReleaseVer::new(1, 2, 0);
-        assert_eq!(
-            v1.evaluate_upgrade(ReleaseVer::new(1, 2, 0)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v1.evaluate_upgrade(ReleaseVer::new(1, 2, 5)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v1.evaluate_upgrade(ReleaseVer::new(1, 3, 0)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v1.evaluate_upgrade(ReleaseVer::new(1, 1, 9)),
-            UpgradeImpact::Downgrade
-        );
-        assert_eq!(
-            v1.evaluate_upgrade(ReleaseVer::new(2, 0, 0)),
-            UpgradeImpact::Breaking
-        );
-
-        let v02 = ReleaseVer::new(0, 2, 1);
-        assert_eq!(
-            v02.evaluate_upgrade(ReleaseVer::new(0, 2, 1)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v02.evaluate_upgrade(ReleaseVer::new(0, 2, 5)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v02.evaluate_upgrade(ReleaseVer::new(0, 2, 0)),
-            UpgradeImpact::Downgrade
-        );
-        assert_eq!(
-            v02.evaluate_upgrade(ReleaseVer::new(0, 3, 0)),
-            UpgradeImpact::Breaking
-        );
-        assert_eq!(
-            v02.evaluate_upgrade(ReleaseVer::new(1, 0, 0)),
-            UpgradeImpact::Breaking
-        );
-
-        let v002 = ReleaseVer::new(0, 0, 2);
-        assert_eq!(
-            v002.evaluate_upgrade(ReleaseVer::new(0, 0, 2)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v002.evaluate_upgrade(ReleaseVer::new(0, 0, 3)),
-            UpgradeImpact::Breaking
-        );
-        assert_eq!(
-            v002.evaluate_upgrade(ReleaseVer::new(0, 0, 1)),
-            UpgradeImpact::Downgrade
-        );
-        assert_eq!(
-            v002.evaluate_upgrade(ReleaseVer::new(0, 1, 0)),
-            UpgradeImpact::Breaking
-        );
-
-        let v000 = ReleaseVer::new(0, 0, 0);
-        assert_eq!(
-            v000.evaluate_upgrade(ReleaseVer::new(0, 0, 0)),
-            UpgradeImpact::Compatible
-        );
-        assert_eq!(
-            v000.evaluate_upgrade(ReleaseVer::new(0, 0, 1)),
-            UpgradeImpact::Breaking
-        );
+        let cases = [
+            ((1, 2, 0), (1, 2, 0), UpgradeImpact::Compatible),
+            ((1, 2, 0), (1, 2, 5), UpgradeImpact::Compatible),
+            ((1, 2, 0), (1, 3, 0), UpgradeImpact::Compatible),
+            ((1, 2, 0), (1, 1, 9), UpgradeImpact::Downgrade),
+            ((1, 2, 0), (2, 0, 0), UpgradeImpact::Breaking),
+            ((0, 2, 1), (0, 2, 1), UpgradeImpact::Compatible),
+            ((0, 2, 1), (0, 2, 5), UpgradeImpact::Compatible),
+            ((0, 2, 1), (0, 2, 0), UpgradeImpact::Downgrade),
+            ((0, 2, 1), (0, 3, 0), UpgradeImpact::Breaking),
+            ((0, 2, 1), (1, 0, 0), UpgradeImpact::Breaking),
+            ((0, 0, 2), (0, 0, 2), UpgradeImpact::Compatible),
+            ((0, 0, 2), (0, 0, 3), UpgradeImpact::Breaking),
+            ((0, 0, 2), (0, 0, 1), UpgradeImpact::Downgrade),
+            ((0, 0, 2), (0, 1, 0), UpgradeImpact::Breaking),
+            ((0, 0, 0), (0, 0, 0), UpgradeImpact::Compatible),
+            ((0, 0, 0), (0, 0, 1), UpgradeImpact::Breaking),
+        ];
+        for ((a, b, c), (x, y, z), expected) in cases {
+            assert_eq!(
+                ReleaseVer::new(a, b, c).evaluate_upgrade(ReleaseVer::new(x, y, z)),
+                expected
+            );
+        }
     }
 
     #[test]
