@@ -75,7 +75,7 @@ cargo --version
 - بدائية قراءة الأسطر المقيَّدة الحجم والآمنة لـ `CRLF` بصفر تبعيات (`bounded-io-primitives` — مرجع مقارنة): [`../examples/bounded-io-primitives/`](../examples/bounded-io-primitives/)
 - بدائيات حجب الأسرار وتحليل السجلات المشتركة بصفر تبعيات (`redact-primitives` — مرجع مقارنة): [`../examples/redact-primitives/`](../examples/redact-primitives/)
 - ماسح السجلات الصفري التبعيات (مرجع مقارنة): [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
-- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow`، `RefCell`، تقسيم الشرائح، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
+- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow` بحقول حجب خاصة، `Cell` لعدّادات `Copy`، مُكرّرات استعلام صفرية التخصيص، تقسيم الشرائح، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p bounded-io-primitives

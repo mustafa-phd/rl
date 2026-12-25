@@ -2,11 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Lit, Path, Stmt, UseTree};
+use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, UseTree};
 
 use super::{
     SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls_in_items,
 };
+use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
 use crate::ast::{ParsedSource, alias_resolves_to};
 
 // ---------------------------------------------------------------------------
@@ -226,64 +227,35 @@ struct CtBodySignals {
 }
 
 fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(loc) => {
-                if let Some(init) = &loc.init {
-                    scan_ct_expr(&init.expr, aliases, sig);
-                    if let Some((_, div)) = &init.diverge {
-                        scan_ct_expr(div, aliases, sig);
-                    }
-                }
-            }
-            Stmt::Expr(expr, _) => scan_ct_expr(expr, aliases, sig),
-            Stmt::Macro(m) => check_ct_macro(&m.mac.path, sig),
-            // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened outer helper.
-            Stmt::Item(_) => {}
+    let _ = walk_block_prunable(block, true, |ev, _| match ev {
+        // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened outer helper.
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::Macro(m) => {
+            check_ct_macro(&m.path, sig);
+            WalkAction::Continue
         }
-    }
-}
-
-fn check_ct_macro(path: &Path, sig: &mut CtBodySignals) {
-    if let Some(last) = path.segments.last()
-        && matches!(last.ident.to_string().as_str(), "todo" | "unimplemented")
-    {
-        sig.is_stub = true;
-    }
-}
-
-fn scan_ct_expr(expr: &Expr, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
-    match expr {
-        Expr::Macro(m) => check_ct_macro(&m.mac.path, sig),
-        Expr::Binary(b) => {
+        AstEvent::ExprBinary(b) => {
             if matches!(b.op, BinOp::BitXor(_) | BinOp::BitXorAssign(_)) {
                 sig.has_xor = true;
             }
-            scan_ct_expr(&b.left, aliases, sig);
-            scan_ct_expr(&b.right, aliases, sig);
+            WalkAction::Continue
         }
-        Expr::Call(c) => {
+        AstEvent::ExprCall(c) => {
             if let Expr::Path(ep) = c.func.as_ref() {
                 classify_ct_call_path(&ep.path, aliases, sig);
             }
-            scan_ct_expr(&c.func, aliases, sig);
-            for arg in &c.args {
-                scan_ct_expr(arg, aliases, sig);
-            }
+            WalkAction::Continue
         }
-        Expr::MethodCall(mc) => {
+        AstEvent::ExprMethodCall(mc) => {
             let mname = mc.method.to_string();
             if mname == "ct_eq" {
                 sig.has_method_ct_eq = true;
             } else if mname == "conditional_select" || mname == "conditional_swap" {
                 sig.has_conditional_select_call = true;
             }
-            scan_ct_expr(&mc.receiver, aliases, sig);
-            for arg in &mc.args {
-                scan_ct_expr(arg, aliases, sig);
-            }
+            WalkAction::Continue
         }
-        Expr::Path(ep) => {
+        AstEvent::ExprPath(ep) => {
             let segs: Vec<String> = ep
                 .path
                 .segments
@@ -301,94 +273,17 @@ fn scan_ct_expr(expr: &Expr, aliases: &HashMap<String, Vec<String>>, sig: &mut C
                     sig.has_subtle_select_path = true;
                 }
             }
+            WalkAction::Continue
         }
-        Expr::Block(b) => scan_ct_block(&b.block, aliases, sig),
-        Expr::Unsafe(u) => scan_ct_block(&u.block, aliases, sig),
-        Expr::If(i) => {
-            scan_ct_expr(&i.cond, aliases, sig);
-            scan_ct_block(&i.then_branch, aliases, sig);
-            if let Some((_, eb)) = &i.else_branch {
-                scan_ct_expr(eb, aliases, sig);
-            }
-        }
-        Expr::Match(m) => {
-            scan_ct_expr(&m.expr, aliases, sig);
-            for arm in &m.arms {
-                if let Some((_, g)) = &arm.guard {
-                    scan_ct_expr(g, aliases, sig);
-                }
-                scan_ct_expr(&arm.body, aliases, sig);
-            }
-        }
-        Expr::Loop(l) => scan_ct_block(&l.body, aliases, sig),
-        Expr::While(w) => {
-            scan_ct_expr(&w.cond, aliases, sig);
-            scan_ct_block(&w.body, aliases, sig);
-        }
-        Expr::ForLoop(f) => {
-            scan_ct_expr(&f.expr, aliases, sig);
-            scan_ct_block(&f.body, aliases, sig);
-        }
-        Expr::Closure(cl) => scan_ct_expr(&cl.body, aliases, sig),
-        Expr::Unary(u) => scan_ct_expr(&u.expr, aliases, sig),
-        Expr::Reference(r) => scan_ct_expr(&r.expr, aliases, sig),
-        Expr::Paren(p) => scan_ct_expr(&p.expr, aliases, sig),
-        Expr::Group(g) => scan_ct_expr(&g.expr, aliases, sig),
-        Expr::Cast(c) => scan_ct_expr(&c.expr, aliases, sig),
-        Expr::Try(t) => scan_ct_expr(&t.expr, aliases, sig),
-        Expr::Await(a) => scan_ct_expr(&a.base, aliases, sig),
-        Expr::Field(f) => scan_ct_expr(&f.base, aliases, sig),
-        Expr::Index(ix) => {
-            scan_ct_expr(&ix.expr, aliases, sig);
-            scan_ct_expr(&ix.index, aliases, sig);
-        }
-        Expr::Assign(a) => {
-            scan_ct_expr(&a.left, aliases, sig);
-            scan_ct_expr(&a.right, aliases, sig);
-        }
-        Expr::Return(r) => {
-            if let Some(e) = &r.expr {
-                scan_ct_expr(e, aliases, sig);
-            }
-        }
-        Expr::Break(b) => {
-            if let Some(e) = &b.expr {
-                scan_ct_expr(e, aliases, sig);
-            }
-        }
-        Expr::Tuple(t) => {
-            for e in &t.elems {
-                scan_ct_expr(e, aliases, sig);
-            }
-        }
-        Expr::Array(a) => {
-            for e in &a.elems {
-                scan_ct_expr(e, aliases, sig);
-            }
-        }
-        Expr::Repeat(r) => {
-            scan_ct_expr(&r.expr, aliases, sig);
-            scan_ct_expr(&r.len, aliases, sig);
-        }
-        Expr::Struct(s) => {
-            for f in &s.fields {
-                scan_ct_expr(&f.expr, aliases, sig);
-            }
-            if let Some(rest) = &s.rest {
-                scan_ct_expr(rest, aliases, sig);
-            }
-        }
-        Expr::Let(l) => scan_ct_expr(&l.expr, aliases, sig),
-        Expr::Range(r) => {
-            if let Some(s) = &r.start {
-                scan_ct_expr(s, aliases, sig);
-            }
-            if let Some(e) = &r.end {
-                scan_ct_expr(e, aliases, sig);
-            }
-        }
-        Expr::Async(a) => scan_ct_block(&a.block, aliases, sig),
-        _ => {}
+        _ => WalkAction::Continue,
+    });
+}
+
+fn check_ct_macro(path: &Path, sig: &mut CtBodySignals) {
+    if let Some(last) = path.segments.last()
+        && matches!(last.ident.to_string().as_str(), "todo" | "unimplemented")
+    {
+        sig.is_stub = true;
     }
 }
 
@@ -569,72 +464,39 @@ fn scan_from_request_parts_block(
     found_headers: &mut HashSet<&'static str>,
     has_auth_call: &mut bool,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(l) => {
-                if let Some(init) = &l.init {
-                    scan_frp_expr(&init.expr, found_headers, has_auth_call);
-                    if let Some((_, d)) = &init.diverge {
-                        scan_frp_expr(d, found_headers, has_auth_call);
+    let _ = walk_block_prunable(block, false, |ev, _| match ev {
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::Macro(m)
+            if m.path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == "stringify") =>
+        {
+            WalkAction::SkipChildren
+        }
+        AstEvent::LitStr(ls) => {
+            let lower = ls.value().to_ascii_lowercase();
+            for &hdr in RAW_IDENTITY_HEADERS {
+                if lower.contains(hdr) {
+                    found_headers.insert(hdr);
+                }
+            }
+            WalkAction::Continue
+        }
+        AstEvent::TokenTrees(trees) => {
+            for tt in trees {
+                if let proc_macro2::TokenTree::Literal(lit) = tt {
+                    let lower = lit.to_string().to_ascii_lowercase();
+                    for &hdr in RAW_IDENTITY_HEADERS {
+                        if lower.contains(hdr) {
+                            found_headers.insert(hdr);
+                        }
                     }
                 }
             }
-            Stmt::Expr(e, _) => scan_frp_expr(e, found_headers, has_auth_call),
-            Stmt::Macro(m) => {
-                let _ = m.mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-                    scan_frp_parse_stream(input, found_headers);
-                    Ok(())
-                });
-            }
-            Stmt::Item(_) => {}
+            WalkAction::Continue
         }
-    }
-}
-
-fn scan_frp_parse_stream(
-    input: syn::parse::ParseStream<'_>,
-    found_headers: &mut HashSet<&'static str>,
-) {
-    while !input.is_empty() {
-        let Ok(tt) = input.parse::<proc_macro2::TokenTree>() else {
-            break;
-        };
-        match tt {
-            proc_macro2::TokenTree::Group(g) => {
-                let _ = syn::parse::Parser::parse2(
-                    |inner: syn::parse::ParseStream<'_>| {
-                        scan_frp_parse_stream(inner, found_headers);
-                        Ok(())
-                    },
-                    g.stream(),
-                );
-            }
-            proc_macro2::TokenTree::Literal(lit) => {
-                let lower = lit.to_string().to_ascii_lowercase();
-                for &hdr in RAW_IDENTITY_HEADERS {
-                    if lower.contains(hdr) {
-                        found_headers.insert(hdr);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn scan_frp_expr(expr: &Expr, found_headers: &mut HashSet<&'static str>, has_auth_call: &mut bool) {
-    match expr {
-        Expr::Lit(el) => {
-            if let Lit::Str(ls) = &el.lit {
-                let lower = ls.value().to_ascii_lowercase();
-                for &hdr in RAW_IDENTITY_HEADERS {
-                    if lower.contains(hdr) {
-                        found_headers.insert(hdr);
-                    }
-                }
-            }
-        }
-        Expr::Path(ep) => {
+        AstEvent::ExprPath(ep) => {
             let segs: Vec<String> = ep
                 .path
                 .segments
@@ -651,82 +513,14 @@ fn scan_frp_expr(expr: &Expr, found_headers: &mut HashSet<&'static str>, has_aut
             {
                 *has_auth_call = true;
             }
+            WalkAction::Continue
         }
-        Expr::MethodCall(mc) => {
+        AstEvent::ExprMethodCall(mc) => {
             if mc.method == "authenticate" || mc.method == "authenticate_at" {
                 *has_auth_call = true;
             }
-            scan_frp_expr(&mc.receiver, found_headers, has_auth_call);
-            for arg in &mc.args {
-                scan_frp_expr(arg, found_headers, has_auth_call);
-            }
+            WalkAction::Continue
         }
-        Expr::Call(c) => {
-            scan_frp_expr(&c.func, found_headers, has_auth_call);
-            for arg in &c.args {
-                scan_frp_expr(arg, found_headers, has_auth_call);
-            }
-        }
-        Expr::Macro(m) => {
-            let _ = m.mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-                scan_frp_parse_stream(input, found_headers);
-                Ok(())
-            });
-        }
-        Expr::Block(b) => scan_from_request_parts_block(&b.block, found_headers, has_auth_call),
-        Expr::Async(a) => scan_from_request_parts_block(&a.block, found_headers, has_auth_call),
-        Expr::Unsafe(u) => scan_from_request_parts_block(&u.block, found_headers, has_auth_call),
-        Expr::If(i) => {
-            scan_frp_expr(&i.cond, found_headers, has_auth_call);
-            scan_from_request_parts_block(&i.then_branch, found_headers, has_auth_call);
-            if let Some((_, eb)) = &i.else_branch {
-                scan_frp_expr(eb, found_headers, has_auth_call);
-            }
-        }
-        Expr::Match(m) => {
-            scan_frp_expr(&m.expr, found_headers, has_auth_call);
-            for arm in &m.arms {
-                if let Some((_, g)) = &arm.guard {
-                    scan_frp_expr(g, found_headers, has_auth_call);
-                }
-                scan_frp_expr(&arm.body, found_headers, has_auth_call);
-            }
-        }
-        Expr::Closure(cl) => scan_frp_expr(&cl.body, found_headers, has_auth_call),
-        Expr::Try(t) => scan_frp_expr(&t.expr, found_headers, has_auth_call),
-        Expr::Await(a) => scan_frp_expr(&a.base, found_headers, has_auth_call),
-        Expr::Reference(r) => scan_frp_expr(&r.expr, found_headers, has_auth_call),
-        Expr::Unary(u) => scan_frp_expr(&u.expr, found_headers, has_auth_call),
-        Expr::Paren(p) => scan_frp_expr(&p.expr, found_headers, has_auth_call),
-        Expr::Group(g) => scan_frp_expr(&g.expr, found_headers, has_auth_call),
-        Expr::Binary(b) => {
-            scan_frp_expr(&b.left, found_headers, has_auth_call);
-            scan_frp_expr(&b.right, found_headers, has_auth_call);
-        }
-        Expr::Return(r) => {
-            if let Some(e) = &r.expr {
-                scan_frp_expr(e, found_headers, has_auth_call);
-            }
-        }
-        Expr::Tuple(t) => {
-            for e in &t.elems {
-                scan_frp_expr(e, found_headers, has_auth_call);
-            }
-        }
-        Expr::Struct(s) => {
-            for f in &s.fields {
-                scan_frp_expr(&f.expr, found_headers, has_auth_call);
-            }
-            if let Some(r) = &s.rest {
-                scan_frp_expr(r, found_headers, has_auth_call);
-            }
-        }
-        Expr::Field(f) => scan_frp_expr(&f.base, found_headers, has_auth_call),
-        Expr::Index(ix) => {
-            scan_frp_expr(&ix.expr, found_headers, has_auth_call);
-            scan_frp_expr(&ix.index, found_headers, has_auth_call);
-        }
-        Expr::Let(l) => scan_frp_expr(&l.expr, found_headers, has_auth_call),
-        _ => {}
-    }
+        _ => WalkAction::Continue,
+    });
 }

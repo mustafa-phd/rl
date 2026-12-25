@@ -3,10 +3,9 @@
 
 use std::collections::HashMap;
 
-use syn::visit::{self, Visit};
-use syn::{BinOp, Expr, ExprCall, ExprField, ExprMethodCall, ExprPath, Member, Pat, Stmt};
+use syn::{BinOp, Expr, ExprCall, ExprPath, Member, Pat, Stmt};
 
-use super::super::walker::{AstEvent, ScopeStack, any_in_expr};
+use super::super::walker::{AstEvent, ScopeStack, WalkAction, any_in_expr, walk_expr_prunable};
 use super::super::{
     collect_pat_idents, ident_matches_with_aliases, path_ends_with, unwrap_transparent_expr,
 };
@@ -384,129 +383,98 @@ fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
     }
 }
 
-struct SecretRefFinder<'a> {
-    locals: &'a TaintScope,
-    source_calls: &'a [&'a str],
-    source_fields: &'a [&'a str],
-    safe_ct_calls: &'a [&'a str],
-    seed_idents: &'a [&'a str],
+fn record_taint_kind(slot: &mut Option<TaintKind>, kind: TaintKind) {
+    *slot = match (*slot, kind) {
+        (Some(TaintKind::SecretSlice), _) | (_, TaintKind::SecretSlice) => {
+            Some(TaintKind::SecretSlice)
+        }
+        (_, TaintKind::BitwiseAccumulator) => Some(TaintKind::BitwiseAccumulator),
+    };
+}
+
+fn find_expr_referenced_taint(
+    expr: &Expr,
+    locals: &TaintScope,
+    source_calls: &[&str],
+    source_fields: &[&str],
+    safe_ct_calls: &[&str],
+    seed_idents: &[&str],
     strict_pointer_provenance: bool,
-    found: Option<TaintKind>,
-}
-
-impl SecretRefFinder<'_> {
-    fn record(&mut self, kind: TaintKind) {
-        self.found = match (self.found, kind) {
-            (Some(TaintKind::SecretSlice), _) | (_, TaintKind::SecretSlice) => {
-                Some(TaintKind::SecretSlice)
+) -> Option<TaintKind> {
+    let mut found: Option<TaintKind> = None;
+    walk_expr_prunable(expr, true, |ev, _ctx| {
+        if found == Some(TaintKind::SecretSlice) {
+            return WalkAction::Break;
+        }
+        match ev {
+            AstEvent::ExprUnary(node) => {
+                // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر فك المرجعية الخام `*ptr`.
+                if strict_pointer_provenance && matches!(node.op, syn::UnOp::Deref(_)) {
+                    return WalkAction::SkipChildren;
+                }
             }
-            (_, TaintKind::BitwiseAccumulator) => Some(TaintKind::BitwiseAccumulator),
-        };
-    }
-
-    fn is_saturated(&self) -> bool {
-        self.found == Some(TaintKind::SecretSlice)
-    }
-}
-
-impl<'ast> Visit<'ast> for SecretRefFinder<'_> {
-    fn visit_expr_unary(&mut self, node: &'ast syn::ExprUnary) {
-        if self.is_saturated() {
-            return;
+            AstEvent::ExprReference(node) => {
+                // لا ينتقل تلوّث المؤشّر عبر أخذ عنوان متغيّر محلي على المكدس `&local` أو `&mut local`.
+                if strict_pointer_provenance && !expr_root_is_seed_ident(&node.expr, seed_idents) {
+                    return WalkAction::SkipChildren;
+                }
+            }
+            AstEvent::ExprRawAddr(node) => {
+                // لا ينتقل تلوّث المؤشّر عبر `&raw const local` أو `&raw mut local` لمتغيّر مكدس محلي.
+                if strict_pointer_provenance && !expr_root_is_seed_ident(&node.expr, seed_idents) {
+                    return WalkAction::SkipChildren;
+                }
+            }
+            AstEvent::ExprPath(node) => {
+                if let Some(kind) = node
+                    .path
+                    .get_ident()
+                    .and_then(|id| locals.lookup(id).flatten())
+                {
+                    record_taint_kind(&mut found, kind);
+                    return if found == Some(TaintKind::SecretSlice) {
+                        WalkAction::Break
+                    } else {
+                        WalkAction::SkipChildren
+                    };
+                }
+            }
+            AstEvent::ExprField(node) => {
+                if let Member::Named(id) = &node.member
+                    && source_fields.iter().any(|&f| id == f)
+                {
+                    record_taint_kind(&mut found, TaintKind::SecretSlice);
+                    return WalkAction::Break;
+                }
+            }
+            AstEvent::ExprCall(node) => {
+                if expr_call_is_ufcs_slice_len(node) || expr_call_last_ident_in(node, safe_ct_calls)
+                {
+                    return WalkAction::SkipChildren;
+                }
+                if expr_call_last_ident_in(node, source_calls) {
+                    record_taint_kind(&mut found, TaintKind::SecretSlice);
+                    return WalkAction::Break;
+                }
+            }
+            AstEvent::ExprMethodCall(node) => {
+                // يُسمح دائمًا بفحص الطول `.len()` و`.is_empty()` على المخازن السرّية ولا يُعدّ وصولًا إلى البايتات السرّية.
+                if (node.method == "len" || node.method == "is_empty") && node.args.is_empty() {
+                    return WalkAction::SkipChildren;
+                }
+                if safe_ct_calls.iter().any(|&c| node.method == c) {
+                    return WalkAction::SkipChildren;
+                }
+                if source_calls.iter().any(|&c| node.method == c) {
+                    record_taint_kind(&mut found, TaintKind::SecretSlice);
+                    return WalkAction::Break;
+                }
+            }
+            _ => {}
         }
-        // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر فك المرجعية الخام `*ptr`.
-        if self.strict_pointer_provenance && matches!(node.op, syn::UnOp::Deref(_)) {
-            return;
-        }
-        visit::visit_expr_unary(self, node);
-    }
-
-    fn visit_expr_reference(&mut self, node: &'ast syn::ExprReference) {
-        if self.is_saturated() {
-            return;
-        }
-        // لا ينتقل تلوّث المؤشّر عبر أخذ عنوان متغيّر محلي على المكدس `&local` أو `&mut local`.
-        if self.strict_pointer_provenance && !expr_root_is_seed_ident(&node.expr, self.seed_idents)
-        {
-            return;
-        }
-        visit::visit_expr_reference(self, node);
-    }
-
-    fn visit_expr_raw_addr(&mut self, node: &'ast syn::ExprRawAddr) {
-        if self.is_saturated() {
-            return;
-        }
-        // لا ينتقل تلوّث المؤشّر عبر `&raw const local` أو `&raw mut local` لمتغيّر مكدس محلي.
-        if self.strict_pointer_provenance && !expr_root_is_seed_ident(&node.expr, self.seed_idents)
-        {
-            return;
-        }
-        visit::visit_expr_raw_addr(self, node);
-    }
-
-    fn visit_expr_path(&mut self, node: &'ast ExprPath) {
-        if self.is_saturated() {
-            return;
-        }
-        if let Some(kind) = node
-            .path
-            .get_ident()
-            .and_then(|id| self.locals.lookup(id).flatten())
-        {
-            self.record(kind);
-            return;
-        }
-        visit::visit_expr_path(self, node);
-    }
-
-    fn visit_expr_field(&mut self, node: &'ast ExprField) {
-        if self.is_saturated() {
-            return;
-        }
-        if let Member::Named(id) = &node.member
-            && self.source_fields.iter().any(|&f| id == f)
-        {
-            self.record(TaintKind::SecretSlice);
-            return;
-        }
-        visit::visit_expr_field(self, node);
-    }
-
-    fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if self.is_saturated() {
-            return;
-        }
-        if expr_call_is_ufcs_slice_len(node) {
-            return;
-        }
-        if expr_call_last_ident_in(node, self.safe_ct_calls) {
-            return;
-        }
-        if expr_call_last_ident_in(node, self.source_calls) {
-            self.record(TaintKind::SecretSlice);
-            return;
-        }
-        visit::visit_expr_call(self, node);
-    }
-
-    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        if self.is_saturated() {
-            return;
-        }
-        // يُسمح دائمًا بفحص الطول `.len()` و`.is_empty()` على المخازن السرّية ولا يُعدّ وصولًا إلى البايتات السرّية.
-        if (node.method == "len" || node.method == "is_empty") && node.args.is_empty() {
-            return;
-        }
-        if self.safe_ct_calls.iter().any(|&c| node.method == c) {
-            return;
-        }
-        if self.source_calls.iter().any(|&c| node.method == c) {
-            self.record(TaintKind::SecretSlice);
-            return;
-        }
-        visit::visit_expr_method_call(self, node);
-    }
+        WalkAction::Continue
+    });
+    found
 }
 
 pub(super) fn expr_referenced_taint(
@@ -516,17 +484,15 @@ pub(super) fn expr_referenced_taint(
     source_fields: &[&str],
     safe_ct_calls: &[&str],
 ) -> Option<TaintKind> {
-    let mut finder = SecretRefFinder {
+    find_expr_referenced_taint(
+        expr,
         locals,
         source_calls,
         source_fields,
         safe_ct_calls,
-        seed_idents: &[],
-        strict_pointer_provenance: false,
-        found: None,
-    };
-    finder.visit_expr(expr);
-    finder.found
+        &[],
+        false,
+    )
 }
 
 pub(super) fn expr_referenced_taint_strict_ptr(
@@ -534,17 +500,7 @@ pub(super) fn expr_referenced_taint_strict_ptr(
     locals: &TaintScope,
     seed_idents: &[&str],
 ) -> Option<TaintKind> {
-    let mut finder = SecretRefFinder {
-        locals,
-        source_calls: &[],
-        source_fields: &[],
-        safe_ct_calls: &[],
-        seed_idents,
-        strict_pointer_provenance: true,
-        found: None,
-    };
-    finder.visit_expr(expr);
-    finder.found
+    find_expr_referenced_taint(expr, locals, &[], &[], &[], seed_idents, true)
 }
 
 fn assign_taint(secret_locals: &mut TaintScope, name: &str, kind: Option<TaintKind>) {
@@ -631,42 +587,48 @@ pub(super) fn apply_assign_lhs_taint(
     lhs: &Expr,
     rhs_kind: Option<TaintKind>,
 ) {
-    let lhs = unwrap_transparent_expr(lhs);
-    match lhs {
-        Expr::Path(ep) => {
-            if let Some(id) = ep.path.get_ident() {
-                assign_taint(secret_locals, &id.to_string(), rhs_kind);
+    walk_expr_prunable(lhs, true, |ev, _ctx| {
+        let AstEvent::Expr(expr) = ev else {
+            return WalkAction::Continue;
+        };
+        match expr {
+            Expr::Paren(_)
+            | Expr::Group(_)
+            | Expr::Reference(_)
+            | Expr::RawAddr(_)
+            | Expr::Try(_)
+            | Expr::Await(_)
+            | Expr::Tuple(_)
+            | Expr::Array(_) => WalkAction::Continue,
+            Expr::Path(ep) => {
+                if let Some(id) = ep.path.get_ident() {
+                    assign_taint(secret_locals, &id.to_string(), rhs_kind);
+                }
+                WalkAction::SkipChildren
             }
-        }
-        Expr::Tuple(et) => {
-            for elem in &et.elems {
-                apply_assign_lhs_taint(secret_locals, elem, rhs_kind);
+            Expr::Struct(es) => {
+                for field in &es.fields {
+                    apply_assign_lhs_taint(secret_locals, &field.expr, rhs_kind);
+                }
+                WalkAction::SkipChildren
             }
-        }
-        Expr::Array(ea) => {
-            for elem in &ea.elems {
-                apply_assign_lhs_taint(secret_locals, elem, rhs_kind);
+            Expr::Call(ec) => {
+                for arg in &ec.args {
+                    apply_assign_lhs_taint(secret_locals, arg, rhs_kind);
+                }
+                WalkAction::SkipChildren
             }
-        }
-        Expr::Struct(es) => {
-            for field in &es.fields {
-                apply_assign_lhs_taint(secret_locals, &field.expr, rhs_kind);
+            Expr::Index(ix) => {
+                if rhs_kind.is_some()
+                    && let Some(id) = expr_target_plain_ident(&ix.expr)
+                {
+                    assign_taint(secret_locals, &id.to_string(), Some(TaintKind::SecretSlice));
+                }
+                WalkAction::SkipChildren
             }
+            _ => WalkAction::SkipChildren,
         }
-        Expr::Call(ec) => {
-            for arg in &ec.args {
-                apply_assign_lhs_taint(secret_locals, arg, rhs_kind);
-            }
-        }
-        Expr::Index(ix) => {
-            if rhs_kind.is_some()
-                && let Some(id) = expr_target_plain_ident(&ix.expr)
-            {
-                assign_taint(secret_locals, &id.to_string(), Some(TaintKind::SecretSlice));
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 pub(super) fn collect_expr_closures<'ast>(
@@ -738,33 +700,38 @@ pub(super) fn collect_expr_closures<'ast>(
 }
 
 pub(super) fn collect_assign_lhs_idents(lhs: &Expr, out: &mut Vec<String>) {
-    let lhs = unwrap_transparent_expr(lhs);
-    match lhs {
-        Expr::Path(ep) => {
-            if let Some(id) = ep.path.get_ident() {
-                out.push(id.to_string());
+    walk_expr_prunable(lhs, true, |ev, _ctx| {
+        let AstEvent::Expr(expr) = ev else {
+            return WalkAction::Continue;
+        };
+        match expr {
+            Expr::Paren(_)
+            | Expr::Group(_)
+            | Expr::Reference(_)
+            | Expr::RawAddr(_)
+            | Expr::Try(_)
+            | Expr::Await(_)
+            | Expr::Tuple(_)
+            | Expr::Array(_) => WalkAction::Continue,
+            Expr::Path(ep) => {
+                if let Some(id) = ep.path.get_ident() {
+                    out.push(id.to_string());
+                }
+                WalkAction::SkipChildren
             }
-        }
-        Expr::Tuple(et) => {
-            for elem in &et.elems {
-                collect_assign_lhs_idents(elem, out);
+            Expr::Struct(es) => {
+                for field in &es.fields {
+                    collect_assign_lhs_idents(&field.expr, out);
+                }
+                WalkAction::SkipChildren
             }
-        }
-        Expr::Array(ea) => {
-            for elem in &ea.elems {
-                collect_assign_lhs_idents(elem, out);
+            Expr::Call(ec) => {
+                for arg in &ec.args {
+                    collect_assign_lhs_idents(arg, out);
+                }
+                WalkAction::SkipChildren
             }
+            _ => WalkAction::SkipChildren,
         }
-        Expr::Struct(es) => {
-            for field in &es.fields {
-                collect_assign_lhs_idents(&field.expr, out);
-            }
-        }
-        Expr::Call(ec) => {
-            for arg in &ec.args {
-                collect_assign_lhs_idents(arg, out);
-            }
-        }
-        _ => {}
-    }
+    });
 }

@@ -14,8 +14,8 @@ bad-line-no-pipes
 2026-12-21T12:00:03Z|UNKNOWN|net|مستوى غير مدعوم";
 
     let session = ingest_batch(raw_batch);
-    let auth_events = session.query_by_service("auth");
-    let info_events = session.query_by_level(Level::Info);
+    let auth_count = session.query_by_service("auth").count();
+    let info_count = session.query_by_level(Level::Info).count();
     let preview = session.render_preview(0, 7).unwrap_or("");
     let metrics = session.metrics_snapshot();
 
@@ -23,8 +23,8 @@ bad-line-no-pipes
         "events={} rejected={} auth={} info={} preview=\"{preview}\"",
         session.events().len(),
         session.rejected().len(),
-        auth_events.len(),
-        info_events.len()
+        auth_count,
+        info_count
     );
     println!(
         "metrics: queries={} previews={} zero_copy={} redacted={}",
@@ -39,7 +39,7 @@ bad-line-no-pipes
 
     assert_eq!(session.events().len(), 3);
     assert_eq!(session.rejected().len(), 2);
-    assert_eq!(auth_events.len(), 2);
+    assert_eq!(auth_count, 2);
     assert_eq!(metrics.zero_copy_events, 2);
     assert_eq!(metrics.redacted_events, 1);
     println!("level-01-borrow-lab: all checks passed.");

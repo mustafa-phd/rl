@@ -1,0 +1,317 @@
+//! دوال الاستعلام القياسية وبوعي السياق والتقليم فوق `AstWalker`.
+
+use proc_macro2::{Delimiter, TokenTree};
+use syn::visit::Visit;
+use syn::{Block, Expr, ExprCall, File, ItemImpl, Signature, Type};
+
+use super::{AstEvent, AstWalker, WalkAction, WalkContext};
+
+#[inline]
+fn bool_to_action(matched: bool) -> WalkAction {
+    if matched {
+        WalkAction::Break
+    } else {
+        WalkAction::Continue
+    }
+}
+
+/// يجتاز كتلة عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية (`WalkAction::SkipChildren`)
+/// والإيقاف المبكر (`WalkAction::Break`).
+pub(crate) fn walk_block_prunable<F>(
+    block: &Block,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    walk_block_prunable_with_ctx(
+        block,
+        WalkContext::default(),
+        skip_non_executing_macros,
+        predicate,
+    )
+}
+
+/// يجتاز كتلة عبر [`AstWalker`] بسياق ابتدائي (`initial_ctx`) مع دعم التقليم والإيقاف المبكر.
+pub(crate) fn walk_block_prunable_with_ctx<F>(
+    block: &Block,
+    initial_ctx: WalkContext,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    let mut walker =
+        AstWalker::new_prunable(predicate, initial_ctx, true, skip_non_executing_macros);
+    walker.visit_block(block);
+    walker.matched
+}
+
+/// يجتاز تعبيرًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية والإيقاف المبكر.
+pub(crate) fn walk_expr_prunable<F>(
+    expr: &Expr,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    let mut walker = AstWalker::new_prunable(
+        predicate,
+        WalkContext::default(),
+        true,
+        skip_non_executing_macros,
+    );
+    walker.visit_expr(expr);
+    walker.matched
+}
+
+/// يجتاز الأبناء المباشرين لتعبير جذري عبر [`AstWalker`] دون إطلاق حدث `AstEvent::Expr` على الجذر نفسه،
+/// مما يسمح للمحلّلات المقسّمة النطاقات بتفويض الهبوط العام (`_ =>`) إلى [`AstWalker`].
+pub(crate) fn walk_expr_children_prunable<F>(
+    expr: &Expr,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    let mut walker = AstWalker::new_prunable(
+        predicate,
+        WalkContext::default(),
+        true,
+        skip_non_executing_macros,
+    );
+    walker.skip_root_expr = true;
+    walker.visit_expr(expr);
+    walker.matched
+}
+
+pub(crate) fn any_in_file<F>(file: &File, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(predicate(ev)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_file(file);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_file_ctx<F>(file: &File, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, ctx| bool_to_action(predicate(ev, ctx)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_file(file);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_type<F>(ty: &Type, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(predicate(ev)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_type(ty);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_block<F>(block: &Block, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(predicate(ev)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_block(block);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_block_ctx<F>(block: &Block, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, ctx| bool_to_action(predicate(ev, ctx)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_block(block);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_impl<F>(item: &ItemImpl, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(predicate(ev)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_item_impl(item);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_signature<F>(sig: &Signature, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(predicate(ev)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_signature(sig);
+    walker.matched
+}
+
+pub(in crate::ast) fn any_in_expr<F>(expr: &Expr, mut predicate: F) -> bool
+where
+    F: FnMut(AstEvent<'_>) -> bool,
+{
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(predicate(ev)),
+        WalkContext::default(),
+        true,
+        false,
+    );
+    walker.visit_expr(expr);
+    walker.matched
+}
+
+pub(in crate::ast) fn expr_contains_ident(expr: &Expr, ident: &str) -> bool {
+    any_in_expr(expr, |ev| matches!(ev, AstEvent::Ident(id) if id == ident))
+}
+
+fn expr_call_matches(node: &ExprCall, callee: &str) -> bool {
+    matches!(
+        node.func.as_ref(),
+        Expr::Path(ep)
+            if ep
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == callee)
+    )
+}
+
+fn count_token_tree_calls(trees: &[TokenTree], callee: &str) -> usize {
+    let mut count = 0;
+    for (idx, tt) in trees.iter().enumerate() {
+        if let TokenTree::Ident(ident) = tt
+            && ident == callee
+        {
+            let preceded_by_fn =
+                idx > 0 && matches!(&trees[idx - 1], TokenTree::Ident(prev) if prev == "fn");
+            let followed_by_parens = matches!(
+                trees.get(idx + 1),
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+            );
+            if !preceded_by_fn && followed_by_parens {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn event_call_count(ev: AstEvent<'_>, callee: &str) -> usize {
+    match ev {
+        AstEvent::ExprCall(ec) if expr_call_matches(ec, callee) => 1,
+        AstEvent::ExprMethodCall(mc) if mc.method == callee => 1,
+        AstEvent::TokenTrees(trees) => count_token_tree_calls(trees, callee),
+        _ => 0,
+    }
+}
+
+/// يحسب عدد استدعاءات `callee` (دالة أو أسلوب أو داخل ماكرو تنفيذي) داخل كتلة عبر `AstWalker`.
+pub(in crate::ast) fn count_calls_in_block(block: &Block, callee: &str) -> usize {
+    let mut count = 0usize;
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| {
+            count += event_call_count(ev, callee);
+            WalkAction::Continue
+        },
+        WalkContext::default(),
+        false,
+        true,
+    );
+    walker.visit_block(block);
+    count
+}
+
+/// يحسب عدد استدعاءات `callee` داخل ملف كامل عبر `AstWalker`.
+pub(in crate::ast) fn count_calls_in_file(file: &File, callee: &str) -> usize {
+    let mut count = 0usize;
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| {
+            count += event_call_count(ev, callee);
+            WalkAction::Continue
+        },
+        WalkContext::default(),
+        false,
+        true,
+    );
+    walker.visit_file(file);
+    count
+}
+
+/// يتحقق من وجود استدعاء لـ `callee` داخل كتلة `impl` عبر `AstWalker`.
+pub(in crate::ast) fn has_call_in_impl(item: &ItemImpl, callee: &str) -> bool {
+    let mut walker = AstWalker::new_prunable(
+        |ev, _| bool_to_action(event_call_count(ev, callee) > 0),
+        WalkContext::default(),
+        true,
+        true,
+    );
+    walker.visit_item_impl(item);
+    walker.matched
+}
+
+/// يتحقق من وجود استدعاء لـ `callee` داخل كتلة `unsafe { ... }` فعلية عبر `AstWalker` بوعي `unsafe_depth`.
+pub(in crate::ast) fn has_call_in_unsafe_block(block: &Block, callee: &str) -> bool {
+    let mut walker = AstWalker::new_prunable(
+        |ev, ctx| bool_to_action(ctx.unsafe_depth > 0 && event_call_count(ev, callee) > 0),
+        WalkContext::default(),
+        true,
+        true,
+    );
+    walker.visit_block(block);
+    walker.matched
+}
+
+/// يتحقق من وجود خروج مبكر (`return` أو `break` أو `continue` أو `?`) داخل حلقة عبر `AstWalker`.
+pub(in crate::ast) fn has_loop_early_exit_in_block(block: &Block) -> bool {
+    any_in_block_ctx(block, |ev, ctx| {
+        ctx.loop_depth > 0
+            && matches!(
+                ev,
+                AstEvent::ExprReturn
+                    | AstEvent::ExprBreak
+                    | AstEvent::ExprContinue
+                    | AstEvent::ExprTry
+            )
+    })
+}

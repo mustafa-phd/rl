@@ -5,15 +5,14 @@
 use std::ops::ControlFlow;
 
 use proc_macro2::TokenStream;
-use syn::visit::{self, Visit};
 use syn::{
     Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprIndex, ExprMethodCall, ExprTry, Item,
-    LocalInit, Macro, Stmt,
+    LocalInit, Stmt,
 };
 
 use super::super::collect_pat_idents;
 use super::super::macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
-use super::super::walker::ScopeStack;
+use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_children_prunable};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, collect_assign_lhs_idents,
 };
@@ -476,81 +475,50 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             walk_expr(policy, env, &ei.expr) || walk_expr(policy, env, &ei.index)
         }
         Expr::Macro(em) => walk_macro_tokens_scoped(policy, env, &em.mac.tokens),
-        _ => {
-            struct ScopedExprDescender<'a, 'b, P> {
-                policy: &'a mut P,
-                env: &'a mut WalkEnv<'b>,
-                entered_root: bool,
-                hit: bool,
-            }
-
-            impl<'ast, P: ScopedExprPolicy> Visit<'ast> for ScopedExprDescender<'_, '_, P> {
-                fn visit_expr(&mut self, node: &'ast Expr) {
-                    if self.hit {
-                        return;
-                    }
-                    if !self.entered_root {
-                        self.entered_root = true;
-                        visit::visit_expr(self, node);
-                        return;
-                    }
-                    if walk_expr(self.policy, self.env, node) {
-                        self.hit = true;
-                    }
-                }
-
-                fn visit_block(&mut self, node: &'ast Block) {
-                    if self.hit {
-                        return;
-                    }
-                    let mut inner_taint = self.env.taint.push_scope();
-                    let mut inner_aux = self.env.aux.push_scope();
-                    let mut inner_env = WalkEnv {
-                        taint: &mut inner_taint,
-                        aux: &mut inner_aux,
-                        loop_depth: self.env.loop_depth,
-                    };
-                    if self.policy.walk_block(&mut inner_env, node) {
-                        self.hit = true;
-                    }
-                }
-
-                fn visit_stmt(&mut self, node: &'ast Stmt) {
-                    if self.hit {
-                        return;
-                    }
-                    if walk_stmt(self.policy, self.env, node) {
-                        self.hit = true;
-                    }
-                }
-
-                fn visit_item(&mut self, node: &'ast Item) {
-                    if self.hit {
-                        return;
-                    }
-                    if self.policy.on_item(self.env, node) {
-                        self.hit = true;
-                    }
-                }
-
-                fn visit_macro(&mut self, node: &'ast Macro) {
-                    if self.hit {
-                        return;
-                    }
-                    if walk_macro_tokens_scoped(self.policy, self.env, &node.tokens) {
-                        self.hit = true;
-                    }
+        _ => walk_expr_children_prunable(expr, false, |ev, _| match ev {
+            AstEvent::Expr(node) => {
+                if walk_expr(policy, env, node) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
                 }
             }
-
-            let mut descender = ScopedExprDescender {
-                policy,
-                env,
-                entered_root: false,
-                hit: false,
-            };
-            descender.visit_expr(expr);
-            descender.hit
-        }
+            AstEvent::Block(node) => {
+                let mut inner_taint = env.taint.push_scope();
+                let mut inner_aux = env.aux.push_scope();
+                let mut inner_env = WalkEnv {
+                    taint: &mut inner_taint,
+                    aux: &mut inner_aux,
+                    loop_depth: env.loop_depth,
+                };
+                if policy.walk_block(&mut inner_env, node) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::Stmt(node) => {
+                if walk_stmt(policy, env, node) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::Item(node) => {
+                if policy.on_item(env, node) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            AstEvent::Macro(node) => {
+                if walk_macro_tokens_scoped(policy, env, &node.tokens) {
+                    WalkAction::Break
+                } else {
+                    WalkAction::SkipChildren
+                }
+            }
+            _ => WalkAction::Continue,
+        }),
     }
 }

@@ -1,8 +1,8 @@
 //! مختبر المستوى 1 المتعدد الوحدات للتعايش الواقعي مع مدقق الاستعارة (`Borrow Checker`):
 //! - [`error`]: أخطاء مهيكَلة للتعافي من السطور التالفة بلا `panic!`.
 //! - [`parser`]: مدد صلاحية صريحة (`EventView<'a>`, `ParserCursor<'a>`) وتقسيم شرائح صفري النسخ وحدود `UTF-8`.
-//! - [`normalize`]: حجب الأسرار بالنسخ عند الكتابة (`Cow<'a, str>`).
-//! - [`session`]: التعديل الداخلي (`RefCell<AuditMetrics>`) عبر `&self` دون تعطيل القراءة المرجعية.
+//! - [`normalize`]: حجب الأسرار في الخدمة والرسالة بالنسخ عند الكتابة (`Cow<'a, str>`) خلف حقول خاصة وموصِلات قراءة.
+//! - [`session`]: التعديل الداخلي الصفري الكلفة (`Cell<AuditMetrics>`) واستعلامات بمُكرّرات صفرية التخصيص عبر `&self`.
 //!
 //! ## فحوصات ترجمة لقواعد `PhantomData` (`Unpin` والتباين)
 //!
@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn ingest_batch_recovers_from_malformed_lines_and_tracks_refcell_metrics() {
+    fn ingest_batch_recovers_from_malformed_lines_and_tracks_cell_metrics() {
         let batch = "\
 2026-12-21T10:00Z|INFO|gateway|طلب سليم من العميل 🦀
 malformed_line_without_delimiters
@@ -290,15 +290,19 @@ malformed_line_without_delimiters
             ParseErrorKind::EmptyField("service")
         );
 
-        let auth_events = session.query_by_service("auth");
+        let auth_events: Vec<_> = session.query_by_service("auth").collect();
         assert_eq!(auth_events.len(), 1);
+        assert_eq!(auth_events[0].line_no(), 4);
+        assert_eq!(auth_events[0].timestamp(), "2026-12-21T10:02Z");
+        assert_eq!(auth_events[0].level(), Level::Audit);
+        assert_eq!(auth_events[0].service(), "auth");
         assert!(!auth_events[0].is_zero_copy());
         assert_eq!(
-            auth_events[0].message.as_ref(),
+            auth_events[0].message(),
             "تسجيل دخول token=[REDACTED] مكتمل"
         );
 
-        let info_events = session.query_by_level(Level::Info);
+        let info_events: Vec<_> = session.query_by_level(Level::Info).collect();
         assert_eq!(info_events.len(), 1);
         assert!(info_events[0].is_zero_copy());
 
@@ -312,6 +316,41 @@ malformed_line_without_delimiters
         assert_eq!(metrics.previews_rendered, 1);
         assert_eq!(metrics.zero_copy_events, 1);
         assert_eq!(metrics.redacted_events, 1);
+    }
+
+    #[test]
+    fn service_field_secrets_are_redacted_and_counted_in_metrics() {
+        let batch = "\
+2026-12-21T10:00Z|INFO|token=super_secret_123|ok
+2026-12-21T10:01Z|INFO|gateway|clean";
+
+        let session = ingest_batch(batch);
+        assert_eq!(session.events().len(), 2);
+
+        let redacted_event = &session.events()[0];
+        assert_eq!(redacted_event.service(), "token=[REDACTED]");
+        assert!(!redacted_event.service().contains("super_secret_123"));
+        assert_eq!(redacted_event.message(), "ok");
+        assert!(!redacted_event.is_zero_copy());
+
+        let clean_event = &session.events()[1];
+        assert_eq!(clean_event.service(), "gateway");
+        assert!(clean_event.is_zero_copy());
+
+        // الاستعلام بالقيمة الخام لا يطابق، بينما الاستعلام بالقيمة المحجوبة يطابق الحدث.
+        assert_eq!(
+            session.query_by_service("token=super_secret_123").count(),
+            0
+        );
+        assert_eq!(session.query_by_service("token=[REDACTED]").count(), 1);
+
+        // زيادة عدّاد الاستعلامات فورية حتى لو لم يُستهلك المُكرّر.
+        let _unconsumed = session.query_by_level(Level::Info);
+
+        let metrics = session.metrics_snapshot();
+        assert_eq!(metrics.zero_copy_events, 1);
+        assert_eq!(metrics.redacted_events, 1);
+        assert_eq!(metrics.queries_executed, 3);
     }
 
     #[test]

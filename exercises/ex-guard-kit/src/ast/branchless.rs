@@ -5,7 +5,7 @@ use syn::{BinOp, Block, Expr, ExprLit, File, ForeignItem, Lit, Pat, Type, UnOp, 
 
 use super::pat_expr::{unwrap_parens_and_groups, unwrap_transparent_type};
 use super::source::ParsedSource;
-use super::walker::{AstEvent, any_in_file};
+use super::walker::{AstEvent, WalkAction, any_in_file, walk_block_prunable, walk_expr_prunable};
 
 const PRIMITIVE_INT_IDENTS: &[&str] = &[
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
@@ -162,103 +162,157 @@ fn source_shadows_branchless_ident(
     })
 }
 
+fn branchless_select_event_step(
+    ev: &AstEvent<'_>,
+    source: Option<&ParsedSource>,
+    ok: &mut bool,
+) -> WalkAction {
+    match ev {
+        AstEvent::Stmt(stmt) => match stmt {
+            syn::Stmt::Local(local) => {
+                let valid = local.init.as_ref().is_some_and(|init| {
+                    init.diverge.is_none() && pat_is_simple_select_binding(&local.pat)
+                });
+                if !valid {
+                    *ok = false;
+                    return WalkAction::Break;
+                }
+                WalkAction::Continue
+            }
+            syn::Stmt::Expr(_, _) => WalkAction::Continue,
+            syn::Stmt::Item(_) | syn::Stmt::Macro(_) => {
+                *ok = false;
+                WalkAction::Break
+            }
+        },
+        AstEvent::Expr(expr) => match expr {
+            Expr::Paren(_) | Expr::Group(_) => WalkAction::Continue,
+            Expr::Block(eb) => {
+                if eb.label.is_some() || eb.block.stmts.is_empty() {
+                    *ok = false;
+                    WalkAction::Break
+                } else {
+                    WalkAction::Continue
+                }
+            }
+            Expr::Path(ep) => {
+                if ep.qself.is_none() && ep.path.get_ident().is_some() {
+                    WalkAction::SkipChildren
+                } else {
+                    *ok = false;
+                    WalkAction::Break
+                }
+            }
+            Expr::Lit(ExprLit {
+                lit: Lit::Int(_), ..
+            }) => WalkAction::SkipChildren,
+            Expr::Cast(ec) => {
+                if type_is_primitive_int(&ec.ty) {
+                    WalkAction::Continue
+                } else {
+                    *ok = false;
+                    WalkAction::Break
+                }
+            }
+            Expr::Unary(eu) => {
+                if matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_)) {
+                    WalkAction::Continue
+                } else {
+                    *ok = false;
+                    WalkAction::Break
+                }
+            }
+            Expr::Binary(eb) => {
+                if matches!(
+                    eb.op,
+                    BinOp::BitAnd(_)
+                        | BinOp::BitOr(_)
+                        | BinOp::BitXor(_)
+                        | BinOp::Shl(_)
+                        | BinOp::Shr(_)
+                        | BinOp::Add(_)
+                        | BinOp::Sub(_)
+                        | BinOp::Mul(_)
+                        | BinOp::BitAndAssign(_)
+                        | BinOp::BitOrAssign(_)
+                        | BinOp::BitXorAssign(_)
+                        | BinOp::ShlAssign(_)
+                        | BinOp::ShrAssign(_)
+                        | BinOp::AddAssign(_)
+                        | BinOp::SubAssign(_)
+                        | BinOp::MulAssign(_)
+                ) {
+                    WalkAction::Continue
+                } else {
+                    *ok = false;
+                    WalkAction::Break
+                }
+            }
+            Expr::Assign(ea) => {
+                if matches!(
+                    unwrap_parens_and_groups(&ea.left),
+                    Expr::Path(ep) if ep.qself.is_none() && ep.path.get_ident().is_some()
+                ) {
+                    WalkAction::Continue
+                } else {
+                    *ok = false;
+                    WalkAction::Break
+                }
+            }
+            Expr::Return(er) => {
+                if er.expr.is_some() {
+                    WalkAction::Continue
+                } else {
+                    *ok = false;
+                    WalkAction::Break
+                }
+            }
+            Expr::MethodCall(mc) => {
+                if mc.turbofish.is_some()
+                    || expected_branchless_method_call_arity(&mc.method) != Some(mc.args.len())
+                {
+                    *ok = false;
+                    return WalkAction::Break;
+                }
+                if let Some(trait_name) = bitwise_trait_for_method(&mc.method)
+                    && source_shadows_branchless_ident(
+                        source,
+                        trait_name,
+                        &[&["std", "ops", trait_name], &["core", "ops", trait_name]],
+                    )
+                {
+                    *ok = false;
+                    return WalkAction::Break;
+                }
+                WalkAction::Continue
+            }
+            Expr::Call(ec) if is_branchless_select_call(ec, source) => WalkAction::SkipChildren,
+            _ => {
+                *ok = false;
+                WalkAction::Break
+            }
+        },
+        _ => WalkAction::Continue,
+    }
+}
+
 pub(super) fn is_branchless_select_block(block: &Block, source: Option<&ParsedSource>) -> bool {
     if block.stmts.is_empty() {
         return false;
     }
-    block
-        .stmts
-        .iter()
-        .all(|stmt| is_branchless_select_stmt(stmt, source))
-}
-
-fn is_branchless_select_stmt(stmt: &syn::Stmt, source: Option<&ParsedSource>) -> bool {
-    match stmt {
-        syn::Stmt::Local(local) => {
-            let Some(init) = &local.init else {
-                return false;
-            };
-            init.diverge.is_none()
-                && pat_is_simple_select_binding(&local.pat)
-                && is_branchless_select_expr(&init.expr, source)
-        }
-        syn::Stmt::Expr(expr, _) => is_branchless_select_expr(expr, source),
-        syn::Stmt::Item(_) | syn::Stmt::Macro(_) => false,
-    }
+    let mut ok = true;
+    walk_block_prunable(block, true, |ev, _ctx| {
+        branchless_select_event_step(&ev, source, &mut ok)
+    });
+    ok
 }
 
 fn is_branchless_select_expr(expr: &Expr, source: Option<&ParsedSource>) -> bool {
-    match expr {
-        Expr::Paren(ep) => is_branchless_select_expr(&ep.expr, source),
-        Expr::Group(eg) => is_branchless_select_expr(&eg.expr, source),
-        Expr::Block(eb) => eb.label.is_none() && is_branchless_select_block(&eb.block, source),
-        Expr::Path(ep) => ep.qself.is_none() && ep.path.get_ident().is_some(),
-        Expr::Lit(ExprLit {
-            lit: Lit::Int(_), ..
-        }) => true,
-        Expr::Cast(ec) => {
-            type_is_primitive_int(&ec.ty) && is_branchless_select_expr(&ec.expr, source)
-        }
-        Expr::Unary(eu) => {
-            matches!(eu.op, UnOp::Not(_) | UnOp::Neg(_))
-                && is_branchless_select_expr(&eu.expr, source)
-        }
-        Expr::Binary(eb) => {
-            matches!(
-                eb.op,
-                BinOp::BitAnd(_)
-                    | BinOp::BitOr(_)
-                    | BinOp::BitXor(_)
-                    | BinOp::Shl(_)
-                    | BinOp::Shr(_)
-                    | BinOp::Add(_)
-                    | BinOp::Sub(_)
-                    | BinOp::Mul(_)
-                    | BinOp::BitAndAssign(_)
-                    | BinOp::BitOrAssign(_)
-                    | BinOp::BitXorAssign(_)
-                    | BinOp::ShlAssign(_)
-                    | BinOp::ShrAssign(_)
-                    | BinOp::AddAssign(_)
-                    | BinOp::SubAssign(_)
-                    | BinOp::MulAssign(_)
-            ) && is_branchless_select_expr(&eb.left, source)
-                && is_branchless_select_expr(&eb.right, source)
-        }
-        Expr::Assign(ea) => {
-            matches!(
-                unwrap_parens_and_groups(&ea.left),
-                Expr::Path(ep) if ep.qself.is_none() && ep.path.get_ident().is_some()
-            ) && is_branchless_select_expr(&ea.right, source)
-        }
-        Expr::Return(er) => er
-            .expr
-            .as_deref()
-            .is_some_and(|e| is_branchless_select_expr(e, source)),
-        Expr::MethodCall(mc) => {
-            if mc.turbofish.is_some()
-                || expected_branchless_method_call_arity(&mc.method) != Some(mc.args.len())
-            {
-                return false;
-            }
-            if let Some(trait_name) = bitwise_trait_for_method(&mc.method)
-                && source_shadows_branchless_ident(
-                    source,
-                    trait_name,
-                    &[&["std", "ops", trait_name], &["core", "ops", trait_name]],
-                )
-            {
-                return false;
-            }
-            is_branchless_select_expr(&mc.receiver, source)
-                && mc
-                    .args
-                    .iter()
-                    .all(|arg| is_branchless_select_expr(arg, source))
-        }
-        Expr::Call(ec) => is_branchless_select_call(ec, source),
-        _ => false,
-    }
+    let mut ok = true;
+    walk_expr_prunable(expr, true, |ev, _ctx| {
+        branchless_select_event_step(&ev, source, &mut ok)
+    });
+    ok
 }
 
 fn is_allowed_bitwise_trait_path(seg_refs: &[&str], source: Option<&ParsedSource>) -> bool {

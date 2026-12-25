@@ -416,83 +416,40 @@ fn expr_is_bare_split_call(expr: &Expr, split_apis: &[&str]) -> bool {
     }
 }
 
-fn expr_has_split_api_call(expr: &Expr, split_apis: &[&str]) -> bool {
-    super::walker::any_in_expr(expr, |ev| match ev {
-        super::walker::AstEvent::ExprMethodCall(mc) => is_split_api(&mc.method, split_apis),
-        super::walker::AstEvent::ExprCall(c) => matches!(
-            unwrap_parens_and_groups(&c.func),
-            Expr::Path(ep)
-                if ep
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|seg| is_split_api(&seg.ident, split_apis))
-        ),
-        _ => false,
-    })
-}
-
 pub(super) fn block_has_non_wildcard_slice_split(block: &syn::Block, split_apis: &[&str]) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        syn::Stmt::Local(local) => {
+    super::walker::walk_block_prunable(block, true, |ev, _| match ev {
+        super::walker::AstEvent::Stmt(syn::Stmt::Item(_)) => {
+            super::walker::WalkAction::SkipChildren
+        }
+        super::walker::AstEvent::Stmt(syn::Stmt::Local(local)) => {
             let mut names = Vec::new();
             collect_pat_idents(&local.pat, &mut names);
             if !names.iter().any(|n| !n.starts_with('_')) {
-                return false;
+                return super::walker::WalkAction::SkipChildren;
             }
-            local.init.as_ref().is_some_and(|init| {
-                expr_has_split_api_call(&init.expr, split_apis)
-                    || init
-                        .diverge
-                        .as_ref()
-                        .is_some_and(|(_, d)| expr_has_split_api_call(d, split_apis))
-            })
+            super::walker::WalkAction::Continue
         }
-        syn::Stmt::Expr(expr, Some(_semi)) => {
-            if expr_is_bare_split_call(expr, split_apis) {
-                return false;
-            }
-            match expr {
-                Expr::Block(eb) => block_has_non_wildcard_slice_split(&eb.block, split_apis),
-                Expr::Unsafe(eu) => block_has_non_wildcard_slice_split(&eu.block, split_apis),
-                Expr::If(ei) => {
-                    expr_has_split_api_call(&ei.cond, split_apis)
-                        || block_has_non_wildcard_slice_split(&ei.then_branch, split_apis)
-                        || ei
-                            .else_branch
-                            .as_ref()
-                            .is_some_and(|(_, e)| expr_has_split_api_call(e, split_apis))
-                }
-                Expr::ForLoop(ef) => {
-                    expr_has_split_api_call(&ef.expr, split_apis)
-                        || block_has_non_wildcard_slice_split(&ef.body, split_apis)
-                }
-                Expr::While(ew) => {
-                    expr_has_split_api_call(&ew.cond, split_apis)
-                        || block_has_non_wildcard_slice_split(&ew.body, split_apis)
-                }
-                Expr::Loop(el) => block_has_non_wildcard_slice_split(&el.body, split_apis),
-                _ => expr_has_split_api_call(expr, split_apis),
-            }
+        super::walker::AstEvent::Stmt(syn::Stmt::Expr(expr, Some(_semi)))
+            if expr_is_bare_split_call(expr, split_apis) =>
+        {
+            super::walker::WalkAction::SkipChildren
         }
-        syn::Stmt::Expr(expr, None) => expr_has_split_api_call(expr, split_apis),
-        syn::Stmt::Macro(sm) => split_apis.iter().any(|&api| {
-            super::walker::any_in_block(
-                &syn::Block {
-                    brace_token: Default::default(),
-                    stmts: vec![syn::Stmt::Macro(sm.clone())],
-                },
-                |ev| match ev {
-                    super::walker::AstEvent::ExprMethodCall(mc) => mc.method == api,
-                    super::walker::AstEvent::ExprCall(c) => matches!(
-                        unwrap_parens_and_groups(&c.func),
-                        Expr::Path(ep)
-                            if ep.path.segments.last().is_some_and(|seg| seg.ident == api)
-                    ),
-                    _ => false,
-                },
-            )
-        }),
-        syn::Stmt::Item(_) => false,
+        super::walker::AstEvent::ExprMethodCall(mc) if is_split_api(&mc.method, split_apis) => {
+            super::walker::WalkAction::Break
+        }
+        super::walker::AstEvent::ExprCall(c)
+            if matches!(
+                unwrap_parens_and_groups(&c.func),
+                Expr::Path(ep)
+                    if ep
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|seg| is_split_api(&seg.ident, split_apis))
+            ) =>
+        {
+            super::walker::WalkAction::Break
+        }
+        _ => super::walker::WalkAction::Continue,
     })
 }
