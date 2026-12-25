@@ -3,7 +3,8 @@
 
 mod lexer;
 use lexer::*;
-pub(crate) use lexer::{
+#[doc(hidden)]
+pub use lexer::{
     is_ident_continue, is_ident_start, scan_block_comment, try_scan_string_or_char_literal,
 };
 

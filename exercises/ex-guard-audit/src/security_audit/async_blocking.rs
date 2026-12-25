@@ -13,8 +13,8 @@ use syn::{
 };
 
 use super::{SecurityAuditFinding, last_type_ident};
-use crate::ast::ParsedSource;
-use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_guard_kit::ast::ParsedSource;
+use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes

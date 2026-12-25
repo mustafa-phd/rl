@@ -323,7 +323,7 @@ pub(super) fn has_sealed_trait_bound(
                     if sealed_traits.contains(lname.as_str())
                         || sealed_traits
                             .iter()
-                            .any(|&st| crate::ast::alias_resolves_to(&lname, st, aliases))
+                            .any(|&st| ex_guard_kit::ast::alias_resolves_to(&lname, st, aliases))
                     {
                         return true;
                     }
@@ -404,7 +404,7 @@ pub(super) fn trait_refs_any(
                 if sealed_traits.contains(lname.as_str())
                     || sealed_traits
                         .iter()
-                        .any(|&st| crate::ast::alias_resolves_to(&lname, st, aliases))
+                        .any(|&st| ex_guard_kit::ast::alias_resolves_to(&lname, st, aliases))
                 {
                     return true;
                 }

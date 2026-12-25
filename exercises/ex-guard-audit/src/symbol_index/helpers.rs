@@ -6,7 +6,7 @@ use syn::{
     ReturnType, Signature, Stmt, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
-use crate::ast::attrs_is_test_only;
+use ex_guard_kit::ast::attrs_is_test_only;
 
 pub(super) fn format_visibility(vis: &Visibility) -> String {
     match vis {

@@ -22,7 +22,7 @@ mod ct_and_headers;
 mod extra_guards;
 mod secret_guards;
 
-use crate::ast::{
+use ex_guard_kit::ast::{
     ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Item, ItemTrait, Path, Type};
 
-use crate::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
+use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 
 use super::{
     collect_imported_sealed_traits, collect_zst_structs, has_generic_typestate_in_parsed,
@@ -163,7 +163,7 @@ impl CrateTypestateContext {
                         && (imported.contains(&tname)
                             || all_inner_sealed
                                 .iter()
-                                .any(|&st| crate::ast::alias_resolves_to(&tname, st, ctx.aliases)));
+                                .any(|&st| ex_guard_kit::ast::alias_resolves_to(&tname, st, ctx.aliases)));
                     if (is_qualified_sealed || is_unqualified_in_sealed || is_imported)
                         && let Type::Path(tp) = imp.self_ty.as_ref()
                         && let Some(self_last) = tp.path.segments.last()

@@ -22,51 +22,51 @@ use super::{eval_attrs_cfg, foreign_item_eval_cfg, validate_single_cfg_or_cfg_at
 
 /// يعيد `true` إذا كانت سمات العنصر تجعله كاذبًا في بيئة الإنتاج (مثل `#[cfg(test)]` أو `#[cfg(false)]`).
 #[must_use]
-pub(crate) fn attrs_is_false_in_prod(attrs: &[Attribute]) -> bool {
+pub fn attrs_is_false_in_prod(attrs: &[Attribute]) -> bool {
     eval_attrs_cfg(attrs).is_ok_and(|outcome| outcome.is_false_in_prod())
 }
 
 /// يعيد `true` إذا كانت سمات العنصر مخصّصة للاختبار فقط (كاذبة في الإنتاج وصحيحة/مجهولة في الاختبار،
 /// مثل `#[cfg(test)]` أو `#[cfg(all(unix, test))]`).
 #[must_use]
-pub(crate) fn attrs_is_test_only(attrs: &[Attribute]) -> bool {
+pub fn attrs_is_test_only(attrs: &[Attribute]) -> bool {
     eval_attrs_cfg(attrs).is_ok_and(|outcome| outcome.is_test_only())
 }
 
 /// يتجوّل عبر جميع العناصر الإنتاجية في `items` (بما فيها الوحدات وأجسام الدوال) مع تخطّي `#[cfg(test)]`
-/// والعناصر الكاذبة في الإنتاج دون استنساخ `syn::File`.
-pub(crate) fn visit_prod_items(items: &[Item], f: &mut impl FnMut(&Item)) {
-    for item in items {
-        if attrs_is_false_in_prod(item_attrs(item)) {
-            continue;
+/// والعناصر الكاذبة في الإنتاج عبر `syn::visit::Visit` دون استنساخ `syn::File`.
+pub fn visit_prod_items(items: &[Item], f: &mut impl FnMut(&Item)) {
+    struct ProdItemVisitor<'a, F> {
+        f: &'a mut F,
+    }
+
+    impl<'ast, F: FnMut(&Item)> syn::visit::Visit<'ast> for ProdItemVisitor<'_, F> {
+        fn visit_item(&mut self, node: &'ast Item) {
+            if attrs_is_false_in_prod(item_attrs(node)) {
+                return;
+            }
+            (self.f)(node);
+            syn::visit::visit_item(self, node);
         }
-        f(item);
-        match item {
-            Item::Mod(m) => {
-                if let Some((_, sub)) = &m.content {
-                    visit_prod_items(sub, f);
-                }
+
+        fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+            if attrs_is_false_in_prod(&node.attrs) {
+                return;
             }
-            Item::Fn(func) => visit_prod_block(&func.block, f),
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii
-                        && !attrs_is_false_in_prod(&m.attrs)
-                    {
-                        visit_prod_block(&m.block, f);
-                    }
-                }
+            syn::visit::visit_impl_item_fn(self, node);
+        }
+
+        fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+            if attrs_is_false_in_prod(&node.attrs) {
+                return;
             }
-            _ => {}
+            syn::visit::visit_trait_item_fn(self, node);
         }
     }
-}
 
-fn visit_prod_block(block: &Block, f: &mut impl FnMut(&Item)) {
-    for stmt in &block.stmts {
-        if let Stmt::Item(item) = stmt {
-            visit_prod_items(std::slice::from_ref(item), f);
-        }
+    let mut visitor = ProdItemVisitor { f };
+    for item in items {
+        syn::visit::Visit::visit_item(&mut visitor, item);
     }
 }
 

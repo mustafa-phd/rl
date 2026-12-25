@@ -3,8 +3,8 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use ex_guard_kit::json_mini::{JsonValue, parse_json};
-use ex_guard_kit::{ParsedSource, extract_symbol_index};
+use ex_guard_audit::json_mini::{JsonValue, parse_json};
+use ex_guard_audit::{ParsedSource, extract_symbol_index};
 
 fn test_complex_rust2024_symbol_index_facts() {
     let src = r#"

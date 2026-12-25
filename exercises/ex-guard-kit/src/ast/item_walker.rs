@@ -29,15 +29,15 @@ const MAX_TOTAL_EXPANDED_FILES: usize = 128;
 
 /// خيارات التحكم في المشّاء الموحّد لتوسيع العناصر.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ItemWalkOptions {
+pub struct ItemWalkOptions {
     /// تخطّي العناصر المعلّمة بـ `#[cfg(test)]`.
-    pub(crate) skip_cfg_test: bool,
+    pub skip_cfg_test: bool,
     /// النزول إلى العناصر المعلنة داخل كتل الدوال والأساليب (`Stmt::Item` و`Stmt::Macro`).
-    pub(crate) descend_into_fn_blocks: bool,
+    pub descend_into_fn_blocks: bool,
     /// توسيع كتل `Item::Macro` و`macro_rules!` عبر [`super::macros`].
-    pub(crate) expand_macros: bool,
+    pub expand_macros: bool,
     /// توسيع `include!("...")` ووحدات `#[path = "..."] mod` عند توفّر مسار الملف المصدري.
-    pub(crate) expand_includes_and_path_mods: bool,
+    pub expand_includes_and_path_mods: bool,
 }
 
 impl Default for ItemWalkOptions {
@@ -53,41 +53,41 @@ impl Default for ItemWalkOptions {
 
 impl ItemWalkOptions {
     #[must_use]
-    pub(crate) const fn with_skip_cfg_test(mut self, skip: bool) -> Self {
+    pub const fn with_skip_cfg_test(mut self, skip: bool) -> Self {
         self.skip_cfg_test = skip;
         self
     }
 
     #[must_use]
-    pub(crate) const fn with_fn_blocks(mut self, descend: bool) -> Self {
+    pub const fn with_fn_blocks(mut self, descend: bool) -> Self {
         self.descend_into_fn_blocks = descend;
         self
     }
 }
 
 /// سياق النطاق الممرّر إلى كل دالة استدعاء عنصر في [`walk_expanded_items`].
-pub(crate) struct ItemWalkContext<'a> {
+pub struct ItemWalkContext<'a> {
     /// خريطة الأسماء المستعارة النطاقية (`UseTree::Rename`) النشطة عند هذا العنصر.
-    pub(crate) aliases: &'a HashMap<String, Vec<String>>,
+    pub aliases: &'a HashMap<String, Vec<String>>,
     /// معرّف النطاق الفريد (ملف / وحدة `mod` / كتلة دالة).
     /// تشترك عناصر `include!` و`Item::Macro` في `scope_id` النطاق الحاوي لها.
-    pub(crate) scope_id: usize,
+    pub scope_id: usize,
     /// معرّف النطاق الأب إن وُجد.
-    pub(crate) parent_scope_id: Option<usize>,
+    pub parent_scope_id: Option<usize>,
     /// هل العنصر داخل وحدة `mod` غير `sealed`/`private`؟
-    pub(crate) in_non_sealed_mod: bool,
+    pub in_non_sealed_mod: bool,
     /// هل العنصر داخل وحدة `mod sealed` أو `mod private`؟
-    pub(crate) in_sealed_mod: bool,
+    pub in_sealed_mod: bool,
     /// اسم الوحدة المختومة المباشرة (`Some("sealed")` أو `Some("private")`) إن كان العنصر داخلها.
-    pub(crate) sealed_mod_kind: Option<&'static str>,
+    pub sealed_mod_kind: Option<&'static str>,
     /// مسار الملف المصدري الحالي (إن وُجد).
     #[allow(dead_code)]
-    pub(crate) current_file: Option<&'a Path>,
+    pub current_file: Option<&'a Path>,
 }
 
 /// يجتاز جميع العناصر في [`ParsedSource`] مع توسيع `Item::Macro` و`include!` و`#[path = "..."] mod`
 /// وتمرير خريطة الأسماء المستعارة النطاقية (`UseTree::Rename`) إلى `visitor` دون نسخ `syn::File`.
-pub(crate) fn walk_expanded_items<F>(
+pub fn walk_expanded_items<F>(
     parsed: &ParsedSource,
     options: ItemWalkOptions,
     visitor: &mut F,

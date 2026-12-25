@@ -19,11 +19,6 @@ test = false
 name = "guard_kit_tests"
 harness = false
 
-[[bin]]
-name = "ex-guard-audit"
-path = "src/bin/ex_guard_audit.rs"
-test = false
-
 [dependencies]
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"

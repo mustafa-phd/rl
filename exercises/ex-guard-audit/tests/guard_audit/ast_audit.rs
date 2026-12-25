@@ -5,8 +5,8 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use ex_guard_kit::json_mini::{JsonValue, parse_json};
-use ex_guard_kit::{
+use ex_guard_audit::json_mini::{JsonValue, parse_json};
+use ex_guard_audit::{
     ParsedSource, TypestateAuditKind, audit_auth_extractor_encapsulation,
     audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_jwt_claims,
     audit_provenance_structs, audit_session_auth_drift, audit_typestate, inspect_exercise_ast,
@@ -75,9 +75,9 @@ fn test_pass_attribution_and_independent_parse_errors() {
             manifest.push(',');
         }
         manifest.push_str("{\"id\":");
-        ex_guard_kit::json_mini::push_json_str(&mut manifest, id);
+        ex_guard_audit::json_mini::push_json_str(&mut manifest, id);
         manifest.push_str(",\"path\":");
-        ex_guard_kit::json_mini::push_json_str(&mut manifest, path.to_str().unwrap());
+        ex_guard_audit::json_mini::push_json_str(&mut manifest, path.to_str().unwrap());
         manifest.push_str(",\"checks\":[\"safety\",\"verifier\"]}");
     }
     manifest.push_str("]}");
@@ -461,9 +461,9 @@ fn test_unwrapped_snippet_typestate_and_batch_verifier_audits() {
             manifest.push(',');
         }
         manifest.push_str("{\"id\":");
-        ex_guard_kit::json_mini::push_json_str(&mut manifest, id);
+        ex_guard_audit::json_mini::push_json_str(&mut manifest, id);
         manifest.push_str(",\"source\":");
-        ex_guard_kit::json_mini::push_json_str(&mut manifest, src);
+        ex_guard_audit::json_mini::push_json_str(&mut manifest, src);
         manifest.push_str(",\"checks\":");
         manifest.push_str(checks);
         manifest.push_str(
@@ -553,7 +553,7 @@ fn test_unwrapped_snippet_typestate_and_batch_verifier_audits() {
 }
 
 fn test_migrated_four_security_ast_checks_and_single_parse() {
-    use ex_guard_kit::{
+    use ex_guard_audit::{
         ParsedSource, audit_blocking_in_async, audit_invariant_zeroize_guard,
         audit_token_issuer_secret, audit_typestate_builder_option,
     };
@@ -695,7 +695,7 @@ pub struct KeyBlinder([u8; 32]);
 
     // 5. Batch CLI single-parse invariant: all checks combined parse a valid file exactly ONCE
     let mut manifest = String::from("{\"requests\":[{\"id\":\"combo.rs\",\"source\":");
-    ex_guard_kit::json_mini::push_json_str(&mut manifest, zeroize_src);
+    ex_guard_audit::json_mini::push_json_str(&mut manifest, zeroize_src);
     manifest.push_str(
         ",\"checks\":[\"lex\",\"exercise_inspect\",\"safety\",\"verifier\",\"typestate\",\"jwt\",\"ct_helpers\",\"auth_extractor\",\"session_auth\",\"provenance\",\"from_request_parts\",\"blocking_in_async\",\"typestate_builder_option\",\"token_issuer_secret\",\"invariant_zeroize_guard\"],\"options\":{\"skip_cfg_test\":true}}]}",
     );
@@ -740,7 +740,7 @@ impl crate::policy::sealed::Sealed for BadMarker {}
     let p_bad = ParsedSource::parse_preserving_tests(bad_marker_src).unwrap();
 
     // Without crate context, authority.rs fails because PolicyState isn't declared locally.
-    let single_file_findings = ex_guard_kit::audit_typestate(&p_auth, false, true);
+    let single_file_findings = ex_guard_audit::audit_typestate(&p_auth, false, true);
     assert!(
         single_file_findings
             .iter()
@@ -750,15 +750,15 @@ impl crate::policy::sealed::Sealed for BadMarker {}
 
     // With crate context, authority.rs passes cleanly, while bad_marker.rs is still caught.
     let crate_ctx =
-        ex_guard_kit::CrateTypestateContext::from_parsed_files([&p_policy, &p_auth, &p_bad]);
+        ex_guard_audit::CrateTypestateContext::from_parsed_files([&p_policy, &p_auth, &p_bad]);
     let auth_findings =
-        ex_guard_kit::audit_typestate_with_context(&p_auth, false, true, Some(&crate_ctx));
+        ex_guard_audit::audit_typestate_with_context(&p_auth, false, true, Some(&crate_ctx));
     assert!(
         auth_findings.is_empty(),
         "expected 0 findings for authority.rs with crate context, got: {auth_findings:?}"
     );
     let bad_findings =
-        ex_guard_kit::audit_typestate_with_context(&p_bad, false, true, Some(&crate_ctx));
+        ex_guard_audit::audit_typestate_with_context(&p_bad, false, true, Some(&crate_ctx));
     assert!(
         bad_findings.iter().any(
             |f| f.kind == TypestateAuditKind::PubliclyConstructibleMarker
@@ -783,7 +783,7 @@ impl crate::policy::sealed::Sealed for BadMarker {}
         manifest.push_str("{\"id\":\"");
         manifest.push_str(id);
         manifest.push_str("\",\"crate_id\":\"demo_crate\",\"source\":");
-        ex_guard_kit::json_mini::push_json_str(&mut manifest, src);
+        ex_guard_audit::json_mini::push_json_str(&mut manifest, src);
         manifest.push_str(",\"checks\":");
         manifest.push_str(checks);
         manifest.push_str(",\"options\":{\"require_inline_mod\":false}}");
@@ -854,7 +854,7 @@ async fn safe_tokio_and_offload() {
     let _ = tokio::task::spawn_blocking(|| std::fs::read_to_string("ok")).await;
 }
 "#;
-    let b_findings = ex_guard_kit::audit_blocking_in_async(
+    let b_findings = ex_guard_audit::audit_blocking_in_async(
         &ParsedSource::parse_preserving_tests(blocking_bypasses).unwrap(),
         true,
     );
@@ -887,7 +887,7 @@ mod safe_isolated {
     async fn ok() { sleep(std::time::Duration::from_secs(1)); }
 }
 "#;
-    let glob_findings = ex_guard_kit::audit_blocking_in_async(
+    let glob_findings = ex_guard_audit::audit_blocking_in_async(
         &ParsedSource::parse_preserving_tests(glob_src).unwrap(),
         true,
     );
@@ -917,7 +917,7 @@ pub fn mint_jwt_safe() -> Result<SecretString, String> {
     Err(String::new())
 }
 "#;
-    let ti_findings = ex_guard_kit::audit_token_issuer_secret(
+    let ti_findings = ex_guard_audit::audit_token_issuer_secret(
         &ParsedSource::parse_preserving_tests(issuer_bypasses).unwrap(),
     );
     assert!(
@@ -1051,7 +1051,7 @@ async fn safe_spawn_blocking_and_non_executing_macros(rt: &Handle) {
 "#;
     let parsed = ParsedSource::parse_preserving_tests(blocking_src)
         .expect("parse unified walker blocking regressions");
-    let findings = ex_guard_kit::audit_blocking_in_async(&parsed, true);
+    let findings = ex_guard_audit::audit_blocking_in_async(&parsed, true);
 
     for expected in [
         "bypass_dbg_macro",
@@ -1112,7 +1112,7 @@ impl<S> GammaBuilder<S> {
 "#;
     let builder_parsed =
         ParsedSource::parse_preserving_tests(builder_src).expect("parse builder option bypasses");
-    let builder_findings = ex_guard_kit::audit_typestate_builder_option(&builder_parsed);
+    let builder_findings = ex_guard_audit::audit_typestate_builder_option(&builder_parsed);
     for expected in ["AlphaBuilder", "BetaBuilder", "GammaBuilder"] {
         assert!(
             builder_findings.iter().any(|f| f.item_name == expected),

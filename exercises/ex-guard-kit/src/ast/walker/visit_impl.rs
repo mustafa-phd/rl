@@ -109,7 +109,7 @@ where
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        if self.short_circuit && self.matched {
+        if self.check(AstEvent::ImplItemFn(node)) != WalkAction::Continue {
             return;
         }
         let prev_unsafe = self.ctx.unsafe_depth;
@@ -119,7 +119,7 @@ where
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
-        if self.short_circuit && self.matched {
+        if self.check(AstEvent::TraitItemFn(node)) != WalkAction::Continue {
             return;
         }
         let prev_unsafe = self.ctx.unsafe_depth;

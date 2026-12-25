@@ -32,7 +32,7 @@ pub(in crate::ast) use queries::{
     count_calls_in_block, count_calls_in_file, expr_contains_ident, has_call_in_impl,
     has_call_in_unsafe_block, has_loop_early_exit_in_block,
 };
-pub(crate) use queries::{
+pub use queries::{
     any_in_file, walk_block_prunable, walk_block_prunable_with_ctx, walk_expr_children_prunable,
     walk_expr_prunable, walk_file_prunable,
 };
@@ -43,23 +43,23 @@ pub(crate) use queries::{
 
 /// سياق اجتياز خفيف يرافق أحداث [`AstWalker`] (عمق `unsafe`، عمق الحلقات، وسياق ماكرو `assert*`).
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct WalkContext {
-    pub(crate) unsafe_depth: usize,
-    pub(crate) loop_depth: usize,
-    pub(crate) mod_depth: usize,
-    pub(crate) in_assert_macro: bool,
+pub struct WalkContext {
+    pub unsafe_depth: usize,
+    pub loop_depth: usize,
+    pub mod_depth: usize,
+    pub in_assert_macro: bool,
 }
 
 /// إجراء التحكم في الهبوط عند كل حدث في [`AstWalker`] (استمرار، تقليم الشجرة الفرعية، أو إيقاف فوري).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WalkAction {
+pub enum WalkAction {
     Continue,
     SkipChildren,
     Break,
 }
 
 #[allow(dead_code)]
-pub(crate) enum AstEvent<'ast> {
+pub enum AstEvent<'ast> {
     Attribute(&'ast Attribute),
     Block(&'ast Block),
     Stmt(&'ast Stmt),
@@ -73,6 +73,8 @@ pub(crate) enum AstEvent<'ast> {
     ItemTraitAlias(&'ast ItemTraitAlias),
     ItemImpl(&'ast ItemImpl),
     ItemFn(&'ast ItemFn),
+    ImplItemFn(&'ast ImplItemFn),
+    TraitItemFn(&'ast TraitItemFn),
     ItemConst(&'ast ItemConst),
     ItemMod(&'ast ItemMod),
     ItemForeignMod(&'ast ItemForeignMod),

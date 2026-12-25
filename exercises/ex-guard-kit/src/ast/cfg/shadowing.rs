@@ -283,7 +283,7 @@ pub(super) fn check_item_ref_slice_shadowing(
     Ok(())
 }
 
-pub(super) fn item_attrs(item: &Item) -> &[Attribute] {
+pub(in crate::ast) fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Const(i) => &i.attrs,
         Item::Enum(i) => &i.attrs,
