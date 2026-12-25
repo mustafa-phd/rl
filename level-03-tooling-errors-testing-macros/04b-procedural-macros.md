@@ -1,19 +1,18 @@
 # 3.4ب الماكروز الإجرائية (`Procedural Macros`: `Derive`, `Attribute`, `Function-Like`)
 
-عندما يعجز `macro_rules!` عن فحص حقول هيكل (`struct`) أو تحويل دالة كاملة أو تحليل لغة `DSL` معقّدة برسائل خطأ دقيقة الموضع، تمنحك Rust **الماكروز الإجرائية (`Procedural Macros`)**: دوال Rust كاملة تُترجَم داخل حزمة مستقلة (`proc-macro = true`) لتستقبل `TokenStream` وتُعيد `TokenStream` جديدًا يفحصه المترجم كاملًا.
+عندما يعجز `macro_rules!` عن فحص حقول هيكل (`struct`) أو تحويل دالة كاملة أو تحليل لغة `DSL` معقّدة برسائل خطأ دقيقة الموضع، تمنحك Rust **الماكروز الإجرائية (`Procedural Macros`)**: دوال Rust كاملة تُترجَم داخل حزمة مستقلة (`proc-macro = true`) لتستقبل تيار رموز (`TokenStream`) وتُعيد `TokenStream` جديدًا يفحصه المترجم كاملًا.
 
-**خريطة الدرس:** نبدأ بمعمارية حزمة `proc-macro = true` ونمط الواجهة (`Facade Crate`)، ثم نفرد قسمًا مستقلًا لكل نوع من الأنواع الثلاثة — **الاشتقاق (`Derive` مع `split_for_impl`)**، **السمة (`Attribute` مع `ItemFn`)**، و**الدالّي (`Function-Like` مع `syn::parse::Parse`)** — ثم ندرس تشخيصات `syn::Error::new_spanned` وأدوات التنقيح والاختبار (`cargo expand` و `trybuild`).
+**خريطة الدرس:** نبدأ بمعمارية حزمة `proc-macro = true` وتجريد المعرّفات الخام، ثم نبني تدريجيًا الأنواع الثلاثة — **الاشتقاق (`Derive`)**، **السمة (`Attribute`)**، و**الدالّي (`Function-Like`)** — ثم ندرس تشخيصات `syn::Error::new_spanned` وأدوات `cargo expand` و `trybuild`، ونختم بملحق مرجعي اختياري.
 
-## معمارية حزمة `proc-macro = true` ونمط الواجهة (`Facade Crate`)
+## 1. معمارية حزمة `proc-macro = true` وتجريد المعرّفات الخام
 
-تخضع الماكروز الإجرائية لقواعد معمارية وأمنية تختلف عن المكتبات العادية:
+**المشكلة:** لماذا تُعزل الماكروز الإجرائية في حزمة مستقلة، وكيف نحمي الأسماء المولَّدة من تسرب بادئة المعرّفات الخام `r#` (مثل `struct r#type;`)؟
 
-- **حزمة مستقلة إلزامية:** يجب إعلان `[lib] proc-macro = true` في `Cargo.toml`؛ ولا تستطيع هذه الحزمة تصدير أنواع أو سمات أو دوال عادية (تُصدّر دوال الماكرو الإجرائي فقط).
-- **نمط حزمة الواجهة (`Facade Crate Pattern`):** لذلك تنشر المكتبات الإنتاجية (مثل `serde` + `serde_derive` أو `thiserror` + `thiserror-impl`) حزمة مكتبة عادية تُعرّف السمات والأنواع وتُعيد تصدير الماكروز من حزمة `proc-macro` الداخلية.
-- **بناء `proc-macro` بصفر تبعيات خارجية (`proc_macro::TokenTree`):** مكتبتا `syn` و `quote` تزيدان زمن الترجمة؛ أما في الماكروز المركّزة فيكفي التكرار على عناصر `proc_macro::TokenTree` الأربع (`Ident`، `Punct`، `Literal`، و `Group`) وإصدار `::core::compile_error!(...)` عند أي بنية غير مدعومة.
-- **المخاطر الأمنية للتنفيذ غير المعزول:** تمامًا مثل `build.rs`، تُترجَم حزم `proc-macro` وتُنفَّذ **بصلاحيات المطور كاملة دون عزل (`Unsandboxed`)** أثناء `cargo build` و `cargo check` و `cargo clippy` وفهرسة `rust-analyzer`؛ راجع تبعياتها بعناية عبر `cargo-vet` و `cargo-deny`.
+**التشبيه:** حزمة الماكرو الإجرائي تشبه **ملحقًا (Plugin) يُشغّله المترجم أثناء البناء** لتوليد كود Rust قبل الترجمة النهائية، بينما يشبه تجريد `r#` نزع غلاف الحماية عن كلمة محجوزة قبل طباعتها كاسم؛ ويتوقف التشبيه الأمني لأن هذا الملحق يعمل **بصلاحيات المطور كاملة دون عزل (`Unsandboxed`)**!
 
-قبل استدعاء `syn`/`quote`، يعتمد كل ماكرو إجرائي على قاعدة أساسية لتنظيف المعرّفات الخام (`r#type` ← `"type"`) حتى لا تتسرب البادئة `r#` إلى الأسماء المولَّدة:
+- **حزمة مستقلة ونمط الواجهة (`Facade Crate`):** يجب إعلان `[lib] proc-macro = true` في `Cargo.toml`، ولا تُصدّر الحزمة إلا دوال الماكرو؛ لذلك تنشر المكتبات (مثل `serde` + `serde_derive`) حزمة واجهة عادية تعيد تصدير الماكروز.
+- **خيار صفر تبعيات (`proc_macro::TokenTree`):** للماكروز المركّزة يكفي التكرار على `Ident` و `Punct` و `Literal` و `Group` وإصدار `::core::compile_error!(...)` دون كلفة ترجمة `syn` و `quote`.
+- **المخاطر الأمنية:** تُنفَّذ حزم `proc-macro` بلا عزل أثناء `cargo build` و `cargo check` وفهرسة `rust-analyzer`؛ دقّق تبعياتها دائمًا عبر `cargo-vet` و `cargo-deny`.
 
 ```rust
 fn clean_ident(raw: &str) -> &str {
@@ -26,50 +25,75 @@ println!("clean={}", clean_ident("r#type"));
 // clean=type
 ```
 
+**شرح خطوةً بخطوة:**
+1. إذا عرّف المستدعي هيكلًا باسم محجوز مثل `struct r#type;`، يُعيد `ident.to_string()` النص `"r#type"`.
+2. الدالة `strip_prefix("r#")` تُزيل البادئة عند وجودها وتُعيد الاسم الصافي `"type"` دون تخصيص ذاكرة جديد.
+
 ---
 
 ## مثال عملي: ماكرو الاشتقاق (`#[proc_macro_derive]`) وتفكيك `split_for_impl()`
 
-يولّد ماكرو الاشتقاق تطبيقات تلقائية للسمات أو الدوال المرتبطة فوق `struct` أو `enum`. إذا كان الهيكل عامًا (`struct Boxed<'a, T: Clone>(&'a T) where T: Eq`)، فإن كتابة `impl #name { ... }` مباشرةً ستفشل لأن معاملات الـ Generics وقيود `where` ستضيع؛ لذلك توفّر `syn` دالة **`ast.generics.split_for_impl()`** (كما في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
+### أ) الخطوة 1: تحليل `DeriveInput` ورفض البنى غير المدعومة بموضع دقيق
 
-| المكوّن المُعاد من `split_for_impl()` | ما يولّده لمثال `struct Cache<'a, T: Clone> where T: Eq` | موضعه في كتلة `impl` |
-| --- | --- | --- |
-| **`impl_generics`** | `<'a, T: Clone>` (المعاملات مع قيودها المضمّنة) | مباشرةً بعد `impl` |
-| **`ty_generics`** | `<'a, T>` (أسماء المعاملات **بدون** قيود وبدون قيم افتراضية) | مباشرةً بعد اسم النوع `#name` |
-| **`where_clause`** | `where T: Eq` (جملة القيود الإضافية إن وُجدت) | قبل قوس الكتلة `{` |
+**المشكلة:** إذا استدعى مستخدم `#[derive(TypeName)]` فوق `union` غير مدعوم، كيف نوقفه برسالة خطأ تشير إلى كلمة `union` نفسها بدل إسقاط الماكرو بـ `panic!`؟
+
+**التشبيه:** `syn::Error::new_spanned` يشبه **تسطيرًا أحمر تحت الكلمة الخاطئة بالضبط في دفتر الطالب** بدل شطب الصفحة كلها؛ ويتوقف التشبيه لأن الماكرو لا يطبع الخطأ مباشرةً بل يُولّد استدعاء `compile_error!(...)` محفوظ الموضع (`Span`).
 
 ```rust
-// [خارجي: يتطلب حزمة مستقلة بـ proc-macro = true مع حزمتي syn و quote]
-use proc_macro::TokenStream;
-use quote::quote;
+// [خارجي: proc-macro = true مع syn = "2"]
+use syn::{Data, DeriveInput};
+
+fn reject_union(ast: &DeriveInput) -> syn::Result<()> {
+    if let Data::Union(u) = &ast.data {
+        return Err(syn::Error::new_spanned(
+            u.union_token,
+            "TypeName لا يدعم union",
+        ));
+    }
+    Ok(())
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. نحلّل تيار الرموز إلى `syn::DeriveInput` الذي يفكك الاسم والـ Generics ونوع البنية (`Struct` أو `Enum` أو `Union`).
+2. عند اكتشاف `Data::Union(u)` نُعيد `syn::Error::new_spanned(u.union_token, ...)` ليرسم `rustc` التسطير تحت كلمة `union` تحديدًا.
+
+### ب) الخطوة 2: توليد `impl` للهياكل العامة عبر `split_for_impl()`
+
+**المشكلة:** توليد `impl #name { ... }` مباشرةً ينجح للهيكل البسيط لكنه يفشل مع أي هيكل عام مثل `struct Boxed<'a, T: Clone>(&'a T) where T: Eq` لأن معاملات الـ Generics وقيود `where` ستضيع.
+
+**التشبيه:** `ast.generics.split_for_impl()` تعمل كـ **فرّاز تلقائي للأجزاء الثلاثة** التي يحتاجها أي `impl`: ما يُكتب بعد `impl` (`impl_generics`)، وما يُكتب بعد اسم النوع (`ty_generics`)، وجملة القيود (`where_clause`)؛ ويتوقف التشبيه إذا احتجت إضافة قيد جديد غير موجود أصلًا على الهيكل، فحينها تعدّل `generics` قبل الاستدعاء.
+
+```rust
+// [خارجي: حزمة proc-macro = true مع syn و quote]
+use {proc_macro::TokenStream, quote::quote};
 use syn::{parse_macro_input, Data, DeriveInput};
 
 #[proc_macro_derive(TypeName)]
 pub fn derive_type_name(input: TokenStream) -> TokenStream {
     let ast = parse_macro_input!(input as DeriveInput);
     if let Data::Union(u) = &ast.data {
-        return syn::Error::new_spanned(u.union_token, "TypeName لا يدعم union")
-            .to_compile_error()
-            .into();
+        return syn::Error::new_spanned(u.union_token, "لا يدعم union")
+            .to_compile_error().into();
     }
     let name = &ast.ident;
-    // تجريد بادئة المعرّفات الخام `r#` (مثل `struct r#type;`) حتى يعود النص `"type"`
-    let clean_owned = name.to_string();
-    let clean_name = clean_owned.strip_prefix("r#").unwrap_or(&clean_owned);
-    let (impl_generics, ty_generics, where_clause) = ast.generics.split_for_impl();
-
+    let raw = name.to_string();
+    let clean = raw.strip_prefix("r#").unwrap_or(&raw);
+    let (ig, tg, wc) = ast.generics.split_for_impl();
     quote! {
-        impl #impl_generics #name #ty_generics #where_clause {
-            pub fn type_name() -> &'static str { #clean_name }
-        }
-    }
-    .into()
+        impl #ig #name #tg #wc { pub fn type_name() -> &'static str { #clean } }
+    }.into()
 }
 ```
 
-### خطأ قريب (Near-Miss): إسقاط معاملات الـ Generics عند التوليد
+**شرح خطوةً بخطوة:**
+1. نستدعي `parse_macro_input!(input as DeriveInput)` ونتحقق عبر `reject_union(&ast)`، وعند الخطأ نحوّله إلى `TokenStream` بـ `.to_compile_error().into()`.
+2. نجرّد البادئة `r#` من اسم الهيكل، ثم نفكك `ast.generics.split_for_impl()` إلى أجزائه الثلاثة.
+3. نُركّب الكتلة المولَّدة داخل `quote! { ... }` (كما في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)).
 
-إذا ولّد ماكرو الاشتقاق كتلة `impl Cache` متجاهلًا معاملات النوع `<T>` (أي دون استخدام `split_for_impl()`)، يرفض المترجم الكود المولَّد فورًا بالخطأ `E0107`:
+### خطأ قريب: إسقاط معاملات الـ Generics عند التوليد
+
+إذا ولّد ماكرو الاشتقاق كتلة `impl Cache` متجاهلًا معامل النوع `<T>` (أي دون استخدام `split_for_impl()`)، يرفض المترجم الكود المولَّد فورًا بالخطأ `E0107`:
 
 ```rust
 // ❌ خطأ قريب: توليد `impl Cache` بدون معامل النوع `<T>` يُسقط الـ Generics
@@ -83,15 +107,16 @@ impl Cache { // خطأ ترجمة E0107: missing generics for struct `Cache`
 
 ---
 
-## 2. ماكرو السمة (`#[proc_macro_attribute]`) وتحويل `ItemFn`
+## 3. ماكرو السمة (`#[proc_macro_attribute]`) وتحويل `ItemFn`
 
-يتلقى ماكرو السمة معاملَين: `attr: TokenStream` (مثل `"auth.login"` داخل `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة متزامنة `syn::ItemFn` بميزة `"full"` في `syn`). نبني التحويل على خطوتين:
+### أ) الخطوة 1: التحقق الدلالي المبكّر من الوسم والدالة
 
-1. **التحقق الدلالي المبكّر:** نرفض الوسم الفارغ أو `const fn` (لأن التسجيل بـ `eprintln!` يعمل وقت التشغيل فقط) عبر `syn::Error::new_spanned`.
-2. **توليد الدالة المرافقة وحقن سطر التدقيق:** نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `<fn_name>_audit_tag()` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة، ونُجرّد `r#`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل جسم الدالة المتزامنة:
+**المشكلة:** ماكرو السمة مثل `#[audit_call("auth.login")]` يتلقى معاملَين (`attr` و `item`)؛ كيف نرفض الوسم الفارغ أو دوال `const fn` (لأن `eprintln!` يعمل وقت التشغيل فقط) قبل توليد أي كود؟
+
+**التشبيه:** هذه المرحلة تشبه **فحص التذاكر على البوابة** قبل دخول القاعة: نتحقق من صلاحية الوسم والدالة مبكرًا بميزة `"full"` في `syn`؛ ويتوقف التشبيه عند الدوال داخل كتل `impl`، فهناك لا يجوز توليد دالة حرة مرافقة.
 
 ```rust
-// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
 use syn::{ItemFn, LitStr};
 
 fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
@@ -105,50 +130,51 @@ fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
 }
 ```
 
-بعد التحقق من الوسم والدالة، نولّد الدالة المرافقة ونحقن سطر التدقيق في جسم الدالة المتزامنة:
+**شرح خطوةً بخطوة:**
+1. نفحص `tag.value().trim().is_empty()` ونربط الخطأ بموضع `tag` نفسه.
+2. نفحص `func.sig.constness`؛ إن كانت الدالة `const fn` نربط الخطأ بكلمة `const` تحديدًا.
+
+### ب) الخطوة 2: توليد الدالة المرافقة وحقن سطر التدقيق
+
+**المشكلة:** كيف نضيف سطر تدقيق `::std::eprintln!` ودالة مرافقة `<fn>_audit_tag()` مع الحفاظ على سمات `#[cfg(...)]` وتجريد `r#`؟
+
+**التشبيه:** الأمر يشبه **تغليف طرد بملصق تتبع جديد دون إزالة ملصقات الشحن الأصلية** (`#[cfg]` و `#[attrs]`)؛ ويتوقف التشبيه عند دوال كتل `impl` أو عدّادات الخيوط المشتركة التي تُبنى بأدوات [المستوى 4](../level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md).
 
 ```rust
-// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
-use proc_macro::TokenStream;
-use quote::{format_ident, quote};
+// [خارجي: proc-macro = true مع syn ("full") و quote]
+use {proc_macro::TokenStream as Ts, quote::{format_ident, quote}};
 use syn::{parse_macro_input, ItemFn, LitStr};
 
 #[proc_macro_attribute]
-pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let tag = parse_macro_input!(attr as LitStr);
-    let func = parse_macro_input!(item as ItemFn);
-    if tag.value().trim().is_empty() {
-        return syn::Error::new_spanned(&tag, "وسم فارغ").to_compile_error().into();
-    }
-    let cfg_attrs: Vec<_> = func.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
+pub fn audit_call(attr: Ts, item: Ts) -> Ts {
+    let (tag, func) = (parse_macro_input!(attr as LitStr), parse_macro_input!(item as ItemFn));
+    let cfgs: Vec<_> = func.attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
     let (attrs, vis, sig, block) = (&func.attrs, &func.vis, &func.sig, &func.block);
     let raw = sig.ident.to_string();
     let tag_fn = format_ident!("{}_audit_tag", raw.strip_prefix("r#").unwrap_or(&raw));
-
     quote! {
-        #(#cfg_attrs)*
-        #vis const fn #tag_fn() -> &'static str { #tag }
-        #(#attrs)*
-        #vis #sig {
+        #(#cfgs)* #vis const fn #tag_fn() -> &'static str { #tag }
+        #(#attrs)* #vis #sig {
             ::std::eprintln!("[audit:{}]", #tag);
             #block
         }
-    }
-    .into()
+    }.into()
 }
 ```
 
-- **حدّ معماري مهم:** توليد دالة حرة `<fn>_audit_tag()` يعمل مع الدوال الحرة فقط ولا يصلح داخل كتل `impl`؛ لدعم دوال `impl` يُكتفى بالحقن داخل جسم الدالة أو توليد دالة مرتبطة مناسبة. وعندما تنتقل لاحقًا إلى بناء عدّادات مشتركة بين الخيوط ستبنيها بأدوات [المستوى 4](../level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md).
+**شرح خطوةً بخطوة:**
+1. نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `#tag_fn` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة شرطية.
+2. نُجرّد `r#` قبل بناء المعرّف الجديد عبر `format_ident!`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل `#block`.
 
 ---
 
-## 3. الماكرو الدالّي (`#[proc_macro]`) وتنفيذ `syn::parse::Parse`
+## 4. الماكرو الدالّي (`#[proc_macro]`) وتنفيذ `syn::parse::Parse`
 
-يحلّل الماكرو الدالّي لغة `DSL` مخصصة بالكامل عبر خطوتين مستقلتين:
+### أ) الخطوة 1: تحليل قواعد `DSL` إلى شجرة `AST` عبر `Parse`
 
-### الخطوة 1: تحليل قواعد `DSL` إلى شجرة `AST` عبر `syn::parse::Parse`
+**المشكلة:** نريد تحليل جدول مسارات `GET "/health" => ok;` بصياغة مخصصة ليست كود Rust قياسيًا.
 
-يقرأ `RouteEntry` طريقة الطلب ثم المسار النصي ثم الرمز `=>` ثم اسم المعالج، ويجمع `RouteTable` قائمةً مفصولةً بـ `;` عبر `Punctuated::parse_terminated`:
+**التشبيه:** السمة **`syn::parse::Parse`** تشبه **قارئ استمارة منظم** يقرأ الحقول بالترتيب (الطريقة، ثم المسار، ثم `=>`، ثم اسم المعالج) ويرفض أي صياغة ناقصة فورًا؛ ويتوقف التشبيه عند التحقق من دلالة القيم (مثل صلاحية اسم الطريقة)، فذلك نؤجله للخطوة الثانية.
 
 ```rust
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
@@ -171,48 +197,66 @@ impl Parse for RouteTable {
 }
 ```
 
-### الخطوة 2: التحقق الدلالي وتوليد موجّه `match`
+**شرح خطوةً بخطوة:**
+1. `RouteEntry::parse` يستهلك الرموز بالتتابع: `Ident` للطريقة، ثم `LitStr` للمسار، ثم الفاصل `Token![=>]`، ثم `Ident` للمعالج.
+2. `RouteTable` يستخدم `Punctuated::parse_terminated` لقراءة قائمة مفصولة بـ `;` مع دعم الفاصلة المنقوطة الختامية.
 
-نتحقّق وقت الترجمة من أن الطريقة مسموح بها وأن المسار يبدأ بـ `'/'`، وإلا نُعيد خطأً محدد الموضع عبر `syn::Error::new_spanned`، ثم نُنتج إغلاق التوجيه بـ `quote!` (للمشروع الكامل راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
+### ب) الخطوة 2: التحقق الدلالي وتوليد موجّه `match`
+
+**المشكلة:** التحليل النحوي وحده يقبل `PATCH "items" => ok;`؛ نحتاج فحصًا دلاليًا وقت الترجمة قبل توليد كود التوجيه.
+
+**التشبيه:** فصل التحقق وبناء الذراع في دالة `build_route_arm` يشبه **تفتيش الجودة قبل خط التغليف**: كل مسار غير صالح يُرفض بموضع الخطأ الدقيق قبل أن نُدخل المسارات السليمة إلى `quote!`.
 
 ```rust
-// [خارجي: proc-macro = true مع syn و quote؛ يفترض تعريف RouteTable أعلاه]
-use proc_macro::TokenStream;
-use quote::quote;
-use syn::parse_macro_input;
+// [خارجي: proc-macro = true مع syn و quote]
+use {quote::quote, syn::{Ident, LitStr}};
 
-#[proc_macro]
-pub fn route_table(input: TokenStream) -> TokenStream {
-    let table = parse_macro_input!(input as RouteTable);
-    let mut arms = Vec::new();
-    for entry in &table.0 {
-        let m = entry.method.to_string();
-        if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-            return syn::Error::new_spanned(&entry.method, "طريقة غير مدعومة")
-                .to_compile_error()
-                .into();
-        }
-        if !entry.path.value().starts_with('/') {
-            return syn::Error::new_spanned(&entry.path, "المسار يجب أن يبدأ بـ '/'")
-                .to_compile_error()
-                .into();
-        }
-        let (path, target) = (&entry.path, &entry.handler);
-        arms.push(quote! { (#m, #path) => ::core::option::Option::Some(#target), });
+struct RouteEntry { method: Ident, path: LitStr, handler: Ident }
+
+fn build_route_arm(entry: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> {
+    let m = entry.method.to_string();
+    if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
+        return Err(syn::Error::new_spanned(&entry.method, "طريقة غير مدعومة"));
     }
-    quote! {
-        |method: &str, path: &str| match (method, path) {
-            #(#arms)*
-            _ => ::core::option::Option::None,
-        }
+    if !entry.path.value().starts_with('/') {
+        return Err(syn::Error::new_spanned(&entry.path, "المسار يجب أن يبدأ بـ '/'"));
     }
-    .into()
+    let (path, target) = (&entry.path, &entry.handler);
+    Ok(quote! { (#m, #path) => ::core::option::Option::Some(#target), })
 }
 ```
 
+بعد التحقق من المسار، يجمع الماكرو `route_table!` قواعد التوجيه داخل إغلاق `match` (للمشروع الكامل راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
+
+```rust
+// [خارجي: proc-macro = true مع syn ("full") و quote]
+use {proc_macro::TokenStream, quote::quote, syn::{Ident, LitStr, Token}};
+use syn::parse::{ParseStream, Parser};
+
+#[proc_macro]
+pub fn route_table(input: TokenStream) -> TokenStream {
+    let parser = |i: ParseStream<'_>| -> syn::Result<(String, LitStr, Ident)> {
+        let (m, p): (Ident, LitStr) = (i.parse()?, i.parse()?);
+        i.parse::<Token![=>]>()?;
+        Ok((m.to_string(), p, i.parse()?))
+    };
+    let (m, p, h) = match parser.parse(input) {
+        Ok(v) => v,
+        Err(e) => return e.to_compile_error().into(),
+    };
+    quote! {
+        |m: &str, p: &str| if (m, p) == (#m, #p) { Some(#h) } else { None }
+    }.into()
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `build_route_arm` كل بند وتُعيد ذراع `match` أو خطأً محدد الموضع عبر `syn::Error::new_spanned`.
+2. يحلّل `route_table!` الدخل عبر `Parser::parse`، وعند أي خطأ يُعيد `.to_compile_error().into()`، وإلا يولّد إغلاق التوجيه بـ `quote!`.
+
 ---
 
-## 4. تشخيصات الأخطاء الدقيقة (`syn::Error::new_spanned` مقابل `panic!`)
+## 5. تشخيصات الأخطاء الدقيقة (`syn::Error::new_spanned` مقابل `panic!`)
 
 تحديد موضع الخطأ (`Span`) هو الفارق الحاسم بين ماكرو هاوٍ وماكرو إنتاجي:
 
@@ -223,7 +267,7 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 
 ---
 
-## 5. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
+## 6. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
 
 - **رؤية الكود المُولَّد بـ `cargo expand`:** قبل مطاردة خطأ غامض في ماكرو، ثبّت `cargo-expand` وشغّله لعرض كود Rust النهائي بعد التوسعة:
   ```bash
@@ -256,7 +300,19 @@ fn proc_macro_ui_diagnostics() {
 > cargo test --manifest-path examples/Cargo.toml -p level-03-derive
 > ```
 
-## مقارنة أنواع الماكروز في Rust
+---
+
+## ملحق مرجعي (اختياري): تفكيك `split_for_impl()` ومقارنة أنواع الماكروز
+
+### أ) أجزاء `ast.generics.split_for_impl()`
+
+| المكوّن المُعاد من `split_for_impl()` | ما يولّده لمثال `struct Cache<'a, T: Clone> where T: Eq` | موضعه في كتلة `impl` |
+| --- | --- | --- |
+| **`impl_generics`** | `<'a, T: Clone>` (المعاملات مع قيودها المضمّنة) | مباشرةً بعد `impl` |
+| **`ty_generics`** | `<'a, T>` (أسماء المعاملات **بدون** قيود وبدون قيم افتراضية) | مباشرةً بعد اسم النوع `#name` |
+| **`where_clause`** | `where T: Eq` (جملة القيود الإضافية إن وُجدت) | قبل قوس الكتلة `{` |
+
+### ب) مقارنة أنواع الماكروز في Rust
 
 | النوع | الصيغة | أين يُعرَّف؟ | أبرز استخداماته |
 | --- | --- | --- | --- |
