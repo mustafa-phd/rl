@@ -77,22 +77,20 @@ fn handle(state: &Arc<RouterState>, method: &str, path: &str) -> (u16, &'static 
     match (method, path) { ("GET", "/items") => (200, "[]"), _ => (404, "not found") }
 }
 
-fn main() {
-    let st = Arc::new(RouterState { in_flight: AtomicUsize::new(0), max_concurrent: 2 });
-    assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
-    assert_eq!(handle(&st, "GET", "/items"), (200, "[]"));
-    assert_eq!(handle(&st, "POST", "/x").0, 404);
-    assert_eq!(st.in_flight.load(Ordering::Acquire), 0);
+let st = Arc::new(RouterState { in_flight: AtomicUsize::new(0), max_concurrent: 2 });
+assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
+assert_eq!(handle(&st, "GET", "/items"), (200, "[]"));
+assert_eq!(handle(&st, "POST", "/x").0, 404);
+assert_eq!(st.in_flight.load(Ordering::Acquire), 0);
 
-    // محاكاة التشبع الكامل: مسارات العمل ترفض بـ 503 بينما يبقى GET /health 200 دون استهلاك مقعد في in_flight
-    st.in_flight.store(2, Ordering::Release);
-    assert_eq!(handle(&st, "GET", "/items"), (503, "Service Unavailable"));
-    assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
-    assert_eq!(st.in_flight.load(Ordering::Acquire), 2);
-    st.in_flight.store(0, Ordering::Release);
-    println!("router & backpressure verified");
-    // router & backpressure verified
-}
+// محاكاة التشبع الكامل: مسارات العمل ترفض بـ 503 بينما يبقى GET /health 200 دون استهلاك مقعد في in_flight
+st.in_flight.store(2, Ordering::Release);
+assert_eq!(handle(&st, "GET", "/items"), (503, "Service Unavailable"));
+assert_eq!(handle(&st, "GET", "/health"), (200, "ok"));
+assert_eq!(st.in_flight.load(Ordering::Acquire), 2);
+st.in_flight.store(0, Ordering::Release);
+println!("router & backpressure verified");
+// router & backpressure verified
 ```
 
 ### خادم `Axum` و `hyper` + عميل `reqwest` في مشروع إنتاجي حقيقي
@@ -104,19 +102,19 @@ fn main() {
 - **ترتيب المستخرجات (`FromRequestParts` ثم `FromRequest`):** يجب وضع مستخرج الجسم الوحيد مثل `Json<T>` آخر معامل في المعالج، مع فرض سقف `DefaultBodyLimit::max(64 * 1024)` ضد هجمات `OOM DoS`.
 - **صياغة معالجات `Axum` وطبقات الخطأ:** تفكّ `State(db): State<Arc<String>>` و `Path(id): Path<u64>` و `Json(payload): Json<String>` أغلفة المستخرجات مباشرةً في توقيع الدالة، وتحوّل السمة `#[axum::debug_handler]` أخطاء السمات المعقّدة إلى رسالة تشخيصية مباشرة، بينما تُحوّل `HandleErrorLayer` أخطاء `tower` (`BoxError`) إلى رمز HTTP (`StatusCode`) لأن `Router` يتطلب خدمة لا تفشل (`Error = Infallible`).
 
+#### أ) معالجات `Axum` ومحوّل أخطاء `tower` (`HandleErrorLayer`)
+
+نبدأ بتعريف المعالجات التي تُظهر ترتيب المستخرجات (`State` و`Path` قبل `Json`)، مع دالة تحويل `BoxError` إلى رمز حالة HTTP:
+
 ```rust
-// [خارجي: يتطلب axum = "0.8" (مع ميزة macros) و hyper = "1" و tower و reqwest = "0.12" و tokio]
+// [خارجي: يتطلب axum = "0.8" (مع ميزة macros) و tower و tokio]
 use axum::{
-    error_handling::HandleErrorLayer,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{Path, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{get, post},
-    BoxError, Json, Router,
+    BoxError, Json,
 };
-use hyper::{body::Incoming, Request, Response};
-use std::{convert::Infallible, sync::Arc, time::Duration};
-use tower::{limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder};
+use std::sync::Arc;
 
 #[axum::debug_handler] // يُحوّل أخطاء Handler المعقّدة إلى تشخيص مباشر لسطر المعامل المخالف
 async fn get_user(State(db): State<Arc<String>>, Path(id): Path<u64>) -> impl IntoResponse {
@@ -140,6 +138,18 @@ async fn handle_tower_err(err: BoxError) -> StatusCode {
         StatusCode::INTERNAL_SERVER_ERROR
     }
 }
+```
+
+#### ب) تركيب الموجّه المعزول للمسابير والإيقاف السلس وعميل `reqwest`
+
+الآن نركّب حزمة الضغط العكسي (`LoadShedLayer` فوق `ConcurrencyLimitLayer` و`TimeoutLayer`) على مسارات الأعمال فقط، ونعزل `/healthz` و`/readyz` خارجها عبر `probes.merge(api)`، ثم نربط `with_graceful_shutdown` وعميل `reqwest::Client` المشترك:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و hyper = "1" و tower و reqwest = "0.12" و tokio]
+use axum::{error_handling::HandleErrorLayer, extract::DefaultBodyLimit, http::StatusCode, routing::{get, post}, Router};
+use hyper::{body::Incoming, Request, Response};
+use std::{convert::Infallible, sync::Arc, time::Duration};
+use tower::{limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder};
 
 fn build_router(db: Arc<String>) -> Router {
     let backpressure = ServiceBuilder::new()
@@ -147,35 +157,26 @@ fn build_router(db: Arc<String>) -> Router {
         .layer(LoadShedLayer::new())               // رفض فوري بـ 503 عند امتلاء السعة
         .layer(ConcurrencyLimitLayer::new(256))    // سقف الطلبات النشطة داخل الخادم
         .layer(TimeoutLayer::new(Duration::from_secs(5)));
-
-    // عزل مسارات فحص SRE: /healthz بلا قفل ولا DB، و/readyz بفحص O(1) مع حدّ تزامن ومهلة مستقلّين
     let readyz_limits = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(handle_tower_err))
         .layer(LoadShedLayer::new())
         .layer(ConcurrencyLimitLayer::new(8))
         .layer(TimeoutLayer::new(Duration::from_secs(2)));
-    let readyz = Router::new()
-        .route("/readyz", get(|| async { StatusCode::OK }))
-        .layer(readyz_limits);
     let probes = Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
-        .merge(readyz);
-
+        .merge(Router::new().route("/readyz", get(|| async { StatusCode::OK })).layer(readyz_limits));
     let api = Router::new()
         .route("/users/{id}", get(get_user))
         .route("/notes", post(create_note))
         .layer(DefaultBodyLimit::max(64 * 1024))   // سقف 64 KiB للجسم ضد هجمات OOM DoS
         .layer(backpressure)
         .with_state(db);
-
     probes.merge(api)
 }
 
 async fn serve_with_drain(app: Router, listener: tokio::net::TcpListener) -> std::io::Result<()> {
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await; // أو إشارة SIGTERM في Linux/Kubernetes
-        })
+        .with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; })
         .await
 }
 
@@ -233,14 +234,9 @@ struct Parts { path: String, auth: Option<String> }
 struct HttpRequest { parts: Parts, body: Vec<u8> }
 
 // مستخرج الأجزاء يستعير &mut Parts فقط -> يمكن تكراره بأي عدد
-trait FromParts: Sized {
-    fn from_parts(parts: &mut Parts) -> Result<Self, u16>;
-}
-
+trait FromParts: Sized { fn from_parts(parts: &mut Parts) -> Result<Self, u16>; }
 // مستخرج الجسم يستهلك HttpRequest بالملكية (Move) -> مرّة واحدة فقط في النهاية
-trait FromReq: Sized {
-    fn from_req(req: HttpRequest) -> Result<Self, u16>;
-}
+trait FromReq: Sized { fn from_req(req: HttpRequest) -> Result<Self, u16>; }
 
 struct PathId(u64);
 impl FromParts for PathId {
@@ -264,18 +260,16 @@ impl FromReq for JsonBody {
     }
 }
 
-fn main() {
-    let mut req = HttpRequest {
-        parts: Parts { path: "/users/7".into(), auth: Some("tok_abc".into()) },
-        body: br#"{"role":"admin"}"#.to_vec(),
-    };
-    // 1) مستخرجات FromRequestParts تُشغَّل أولًا عبر &mut req.parts
-    let PathId(uid) = PathId::from_parts(&mut req.parts).unwrap();
-    let BearerToken(tok) = BearerToken::from_parts(&mut req.parts).unwrap();
-    // 2) مستخرج FromRequest يستهلك req أخيرًا بالملكية
-    let JsonBody(body) = JsonBody::from_req(req).unwrap();
-    assert_eq!((uid, tok.as_str(), body.as_str()), (7, "tok_abc", r#"{"role":"admin"}"#));
-}
+let mut req = HttpRequest {
+    parts: Parts { path: "/users/7".into(), auth: Some("tok_abc".into()) },
+    body: br#"{"role":"admin"}"#.to_vec(),
+};
+// 1) مستخرجات FromRequestParts تُشغَّل أولًا عبر &mut req.parts
+let PathId(uid) = PathId::from_parts(&mut req.parts).unwrap();
+let BearerToken(tok) = BearerToken::from_parts(&mut req.parts).unwrap();
+// 2) مستخرج FromRequest يستهلك req أخيرًا بالملكية
+let JsonBody(body) = JsonBody::from_req(req).unwrap();
+assert_eq!((uid, tok.as_str(), body.as_str()), (7, "tok_abc", r#"{"role":"admin"}"#));
 ```
 
 > **ملاحظة بروتوكول (`RFC 9110`):** عند استخراج ترويسة `Authorization` يدويًا، طابِق مخطط المصادقة **`Bearer`** بصورة **غير حساسة لحالة الأحرف** (`bearer` / `Bearer` عبر `eq_ignore_ascii_case("bearer")`) وفق معيار RFC 9110 بدل المطابقة الحرفية `strip_prefix("Bearer ")`.
@@ -321,10 +315,8 @@ fn create_handler(valid: bool) -> impl IntoResp {
     }
 }
 
-fn main() {
-    assert_eq!(create_handler(true).into_resp(), HttpResp { status: 201, body: "created".into() });
-    assert_eq!(create_handler(false).into_resp(), HttpResp { status: 400, body: "invalid payload".into() });
-}
+assert_eq!(create_handler(true).into_resp(), HttpResp { status: 201, body: "created".into() });
+assert_eq!(create_handler(false).into_resp(), HttpResp { status: 400, body: "invalid payload".into() });
 ```
 
 #### خطأ قريب: إرجاع نوعين مختلفين تحت `impl IntoResponse`
@@ -388,7 +380,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 const MAX_BODY_BYTES: usize = 64 * 1024; // DefaultBodyLimit::max(64 KiB)
 
 struct ServerGate {
-    draining: AtomicBool,      // يُقلب إلى true عند وصول SIGTERM
+    draining: AtomicBool, // يُقلب إلى true عند وصول SIGTERM
     in_flight: AtomicUsize,
     max_concurrent: usize,
 }
@@ -400,12 +392,8 @@ impl ServerGate {
 
     // LoadShedLayer + DefaultBodyLimit + بوابة SIGTERM: رفض فوري بلا طابور
     fn try_admit(&self, body_len: usize) -> Result<usize, u16> {
-        if self.draining.load(Ordering::Acquire) {
-            return Err(503); // الخادم يصرّف الطلبات الجارية قبل الإغلاق
-        }
-        if body_len > MAX_BODY_BYTES {
-            return Err(413); // Payload Too Large قبل أي تخصيص ذاكرة
-        }
+        if self.draining.load(Ordering::Acquire) { return Err(503); }
+        if body_len > MAX_BODY_BYTES { return Err(413); } // Payload Too Large قبل أي تخصيص ذاكرة
         let prev = self.in_flight.fetch_add(1, Ordering::AcqRel);
         if prev >= self.max_concurrent {
             self.in_flight.fetch_sub(1, Ordering::AcqRel);
@@ -416,23 +404,21 @@ impl ServerGate {
 
     fn finish_one(&self) { self.in_flight.fetch_sub(1, Ordering::AcqRel); }
     fn trigger_sigterm(&self) { self.draining.store(true, Ordering::Release); }
-    fn is_drained(&self) -> bool { self.draining.load(Ordering::Acquire) && self.in_flight.load(Ordering::Acquire) == 0 }
+    fn is_drained(&self) -> bool {
+        self.draining.load(Ordering::Acquire) && self.in_flight.load(Ordering::Acquire) == 0
+    }
 }
 
-fn main() {
-    let gate = ServerGate::new(2);
-    assert_eq!(gate.try_admit(128 * 1024), Err(413)); // مرفوض بسقف DefaultBodyLimit
-    assert_eq!(gate.try_admit(1024), Ok(1));
-    assert_eq!(gate.try_admit(1024), Ok(2));
-    assert_eq!(gate.try_admit(1024), Err(503));       // مرفوض فورًا بـ LoadShed
+let gate = ServerGate::new(2);
+assert_eq!(gate.try_admit(128 * 1024), Err(413)); // مرفوض بسقف DefaultBodyLimit
+assert_eq!((gate.try_admit(1024), gate.try_admit(1024), gate.try_admit(1024)), (Ok(1), Ok(2), Err(503)));
 
-    gate.trigger_sigterm();                           // وصول SIGTERM
-    assert_eq!(gate.try_admit(512), Err(503));        // لا طلبات جديدة أثناء التصريف
-    assert!(!gate.is_drained());                      // طلبان جاريان لم يكتملَا بعد
-    gate.finish_one();
-    gate.finish_one();
-    assert!(gate.is_drained());                       // اكتمل التصريف -> إغلاق آمن
-}
+gate.trigger_sigterm(); // وصول SIGTERM: لا طلبات جديدة أثناء تصريف الطلبين الجاريين
+assert_eq!(gate.try_admit(512), Err(503));
+assert!(!gate.is_drained());
+gate.finish_one();
+gate.finish_one();
+assert!(gate.is_drained()); // اكتمل التصريف -> إغلاق آمن
 ```
 
 ## هندسة واجهات `REST` / `RESTful` الإنتاجية (Architecture, Semantics & Hardening)
@@ -506,6 +492,8 @@ println!("zero-clone page => {}:{}", page[0].id, page[0].title);
 - **منع `Mass Assignment` بـ DTOs صريحة:** لا تفك تسلسل جسم HTTP مباشرةً إلى نموذج قاعدة البيانات! أنشئ هيكل إدخال منفصل (`CreateOrderDto`) محصَّنًا بـ **`#[serde(deny_unknown_fields)]`** حتى يرفض المترجم/المحلّل حقولًا غير مصرح بها مثل `is_admin` أو `role` أو `balance`.
 - **أساسيات الأمن الأخرى:** سقف حجم الجسم (`DefaultBodyLimit`)، تقييد المعدل (`Rate Limiting`) لكل مفتاح/مستأجر، وتحقق صارم من طول السلاسل ونطاق الأرقام قبل بلوغ طبقة التخزين.
 
+نجسّد الآن هاتين الآليتين في مقطعين مركّزين بـ `std` فقط: أولًا سجل التكافؤ المعزول بالمستأجر ومحدود السعة (`DedupJournal`)، ثم مقارنة `If-Match` القوية بوعي علامات الاقتباس وفق `RFC 9110 §8.8.3`:
+
 ```rust
 use std::collections::HashMap;
 
@@ -534,6 +522,22 @@ impl DedupJournal {
     }
 }
 
+let mut store = DedupJournal { max_entries: 2, map: HashMap::new() };
+assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
+assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
+assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":999}"#, 201, "pay_x"), IdemOutcome::ConflictPayloadMismatch);
+assert_eq!(store.check_or_store("t2", "k1", br#"{"amt":50}"#, 201, "pay_2"), IdemOutcome::Proceed);
+assert_eq!(store.check_or_store("t2", "k2", br#"{"amt":10}"#, 201, "pay_3"), IdemOutcome::CapacityExceeded);
+println!("tenant-scoped & bounded idempotency verified");
+// tenant-scoped & bounded idempotency verified
+```
+
+الآن نتحقّق من تحليل قائمة `If-Match` بوعي علامات الاقتباس حتى لا تُكسَر الفواصل داخل الوسم (`"v1,a"`)، مع رفض الوسوم الضعيفة (`W/"..."`) برمز `412 Precondition Failed`:
+
+- **فصل آمن على الفواصل:** نتتبّع حالة `in_quotes` فلا نقسّم عند أي فاصلة تقع داخل علامتي اقتباس.
+- **مقارنة قوية فقط:** نرفض أي وسم يبدأ بـ `W/` لأن `If-Match` يفرض تطابقًا بايت-لبايت لمنع الكتابة المفقودة (`Lost Update`).
+
+```rust
 // تقسيم قائمة ETag مع احترام علامات الاقتباس وفق RFC 9110 §8.8.3
 fn split_etag_list(header: &str) -> Vec<&str> {
     let (mut out, mut in_quotes, mut start) = (Vec::new(), false, 0);
@@ -556,20 +560,10 @@ fn check_if_match(if_match: &str, current_strong_etag: &str) -> Result<(), u16> 
     if matched { Ok(()) } else { Err(412) }
 }
 
-fn main() {
-    let mut store = DedupJournal { max_entries: 2, map: HashMap::new() };
-    assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
-    assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
-    assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":999}"#, 201, "pay_x"), IdemOutcome::ConflictPayloadMismatch);
-    // مستأجر مختلف بنفس المفتاح "k1" معزول تمامًا عن t1
-    assert_eq!(store.check_or_store("t2", "k1", br#"{"amt":50}"#, 201, "pay_2"), IdemOutcome::Proceed);
-    assert_eq!(store.check_or_store("t2", "k2", br#"{"amt":10}"#, 201, "pay_3"), IdemOutcome::CapacityExceeded);
-
-    assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v1,a""#), Ok(()));
-    assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v2,b""#), Err(412)); // If-Match يرفض ETag الضعيف!
-    println!("REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified");
-    // REST idempotency (tenant-scoped & bounded) & RFC 9110 If-Match verified
-}
+assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v1,a""#), Ok(()));
+assert_eq!(check_if_match(r#""v1,a", W/"v2,b""#, r#""v2,b""#), Err(412)); // If-Match يرفض ETag الضعيف!
+println!("RFC 9110 quote-aware If-Match verified");
+// RFC 9110 quote-aware If-Match verified
 ```
 
 #### خطأ قريب: السماح لـ `If-Match` بقبول `ETag` ضعيف أو تجاهل اختلاف حمولة `Idempotency-Key`
@@ -629,12 +623,10 @@ impl EnvSecret {
     fn len(&self) -> usize { self.0.len() }
 }
 
-fn main() {
-    assert_eq!(EnvSecret::from_env("UNSET_APP_API_KEY_DEMO").err(), Some(SecretError::Missing("UNSET_APP_API_KEY_DEMO")));
-    assert_eq!(EnvSecret::parse("APP_API_KEY", Ok("   ".into())).err(), Some(SecretError::Empty("APP_API_KEY")));
-    let secret = EnvSecret::parse("APP_API_KEY", Ok("sk_live_injected_token".into())).ok().unwrap();
-    assert_eq!(secret.len(), 22);
-}
+assert_eq!(EnvSecret::from_env("UNSET_APP_API_KEY_DEMO").err(), Some(SecretError::Missing("UNSET_APP_API_KEY_DEMO")));
+assert_eq!(EnvSecret::parse("APP_API_KEY", Ok("   ".into())).err(), Some(SecretError::Empty("APP_API_KEY")));
+let secret = EnvSecret::parse("APP_API_KEY", Ok("sk_live_injected_token".into())).ok().unwrap();
+assert_eq!(secret.len(), 22);
 ```
 
 #### خطأ قريب (Near-Miss): قيمة احتياطية ثابتة (`from_env_or("dev-secret")`) أو تمرير نص خام
@@ -689,7 +681,7 @@ println!("req1={} | req2={}", admit(0, 1), admit(1, 1));
 
 ## تحدي
 
-اكتب `require_json_content_type(header: Option<&str>) -> Result<(), u16>` تحاكي مستخرج ترويسة في `FromRequestParts`: تقبل `application/json` (مع تجاهل حالة الأحرف ومعاملات مثل `; charset=utf-8`) وتُرجع `Ok(())`، وإلا `Err(415)` (`Unsupported Media Type`)، واختبرها في `main`.
+اكتب `require_json_content_type(header: Option<&str>) -> Result<(), u16>` تحاكي مستخرج ترويسة في `FromRequestParts`: تقبل `application/json` (مع تجاهل حالة الأحرف ومعاملات مثل `; charset=utf-8`) وتُرجع `Ok(())`، وإلا `Err(415)` (`Unsupported Media Type`)، وتحقّق من الحالات المقبولة والمرفوضة.
 
 <details><summary>الحل المقترح</summary>
 

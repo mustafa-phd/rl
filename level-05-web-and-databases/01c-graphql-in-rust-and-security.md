@@ -284,17 +284,15 @@ fn run_with_retry<F: FnMut() -> Result<&'static str, StoreErr>>(mut op: F) -> Re
 // FnOnce: تُستهلك مرة واحدة فقط (تسمح بنقل String مملوك إلى داخل الإغلاق)
 fn run_once<F: FnOnce() -> String>(job: F) -> String { job() }
 
-fn main() {
-    let mut attempts = 0usize;
-    let res = run_with_retry(|| {
-        attempts += 1;
-        if attempts < 2 { Err(StoreErr::Busy) } else { Ok("done") }
-    });
-    assert_eq!(res, Ok("done"));
+let mut attempts = 0usize;
+let res = run_with_retry(|| {
+    attempts += 1;
+    if attempts < 2 { Err(StoreErr::Busy) } else { Ok("done") }
+});
+assert_eq!(res, Ok("done"));
 
-    let owned = String::from("fresh-jwks");
-    assert_eq!(run_once(move || owned), "fresh-jwks");
-}
+let owned = String::from("fresh-jwks");
+assert_eq!(run_once(move || owned), "fresh-jwks");
 ```
 
 - اختر `FnOnce` للاستدعاء الأحادي (مثل `run_once` أعلاه، و`refresh` في `JwksCache` داخل مختبر `exercises/ex-05-web-db`) و `FnMut` للتكرار أو التجميع (مثل `run_with_retry` أعلاه، و`retry_idempotent` و`RequestBatchLoader` في المختبر).

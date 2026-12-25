@@ -78,21 +78,19 @@ fn spectre_read_window(buf: &[u8], base: usize, offset: usize) -> Option<u8> {
     Some(window[off & mask])
 }
 
-fn main() {
-    let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
-    let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30, 0x40, 0x50]; // نافذة من 5 بايتات بدءًا من base=2
-    let sign_bit = (isize::MAX as usize) + 1;
+let sbox = [0x63, 0x7C, 0x77, 0x7B, 0xF2, 0x6B, 0x6F, 0xC5];
+let frame = [0xAA, 0xBB, 0x10, 0x20, 0x30, 0x40, 0x50]; // نافذة من 5 بايتات بدءًا من base=2
+let sign_bit = (isize::MAX as usize) + 1;
 
-    assert_eq!(ct_lookup(&sbox, 3), 0x7B);
-    assert_eq!(spectre_read_window(&[], 0, 0), None);
-    assert_eq!(spectre_read_window(&frame, 2, 0), Some(0x10));
-    assert_eq!(spectre_read_window(&frame, 2, 4), Some(0x50));
-    assert_eq!(spectre_read_window(&frame, 2, 5), None);
-    assert_eq!(spectre_read_window(&frame, 2, sign_bit), None);
-    assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
-    println!("spectre window guard & constant-time lookup verified");
-    // spectre window guard & constant-time lookup verified
-}
+assert_eq!(ct_lookup(&sbox, 3), 0x7B);
+assert_eq!(spectre_read_window(&[], 0, 0), None);
+assert_eq!(spectre_read_window(&frame, 2, 0), Some(0x10));
+assert_eq!(spectre_read_window(&frame, 2, 4), Some(0x50));
+assert_eq!(spectre_read_window(&frame, 2, 5), None);
+assert_eq!(spectre_read_window(&frame, 2, sign_bit), None);
+assert_eq!(spectre_read_window(&frame, 2, usize::MAX), None);
+println!("spectre window guard & constant-time lookup verified");
+// spectre window guard & constant-time lookup verified
 ```
 
 > **تنبيه إنتاجي (`ct_lookup`):** دوال القناع اليدوية المبنية على `bool` أو المقارنات (مثل `((i ^ secret_idx) == 0) as u8`) توضّح فكرة المسح البتّي بلا تبعيات، **لكنّ LLVM قد يُعيد تحويلها إلى فروع شرطية** أثناء التحسين؛ في الإنتاج استخدم `subtle::Choice` و `subtle::ConstantTimeEq` و `subtle::ConditionallySelectable` كما في التنفيذ المرجعي [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs).

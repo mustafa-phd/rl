@@ -155,7 +155,12 @@ impl IoUringSim {
         n
     }
 }
-struct ContainerQuota { mem_limit_kb: u64, task_limit: u32, mem_used_kb: u64, tasks_used: u32 }
+struct ContainerQuota {
+    mem_limit_kb: u64,
+    task_limit: u32,
+    mem_used_kb: u64,
+    tasks_used: u32,
+}
 impl ContainerQuota {
     fn reserve_budget(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
         let next_mem = self.mem_used_kb.checked_add(kb).filter(|&t| t <= self.mem_limit_kb).ok_or("ENOMEM (memory.max)")?;
@@ -165,16 +170,15 @@ impl ContainerQuota {
         Ok(())
     }
 }
-fn main() {
-    let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
-    assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
-    let mut quota = ContainerQuota { mem_limit_kb: 65_536, task_limit: 16, mem_used_kb: 0, tasks_used: 0 };
-    assert!(quota.reserve_budget(8192, 1).is_ok() && quota.reserve_budget(70_000, 1).is_err());
-    assert!(quota.reserve_budget(u64::MAX, 0).is_err() && quota.reserve_budget(u64::MAX - 8191, 0).is_err());
-    assert!(quota.reserve_budget(1024, u32::MAX).is_err() && quota.mem_used_kb == 8192);
-    println!("io_uring batch + container quota limits verified");
-    // io_uring batch + container quota limits verified
-}
+
+let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
+assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
+let mut quota = ContainerQuota { mem_limit_kb: 65_536, task_limit: 16, mem_used_kb: 0, tasks_used: 0 };
+assert!(quota.reserve_budget(8192, 1).is_ok() && quota.reserve_budget(70_000, 1).is_err());
+assert!(quota.reserve_budget(u64::MAX, 0).is_err() && quota.reserve_budget(u64::MAX - 8191, 0).is_err());
+assert!(quota.reserve_budget(1024, u32::MAX).is_err() && quota.mem_used_kb == 8192);
+println!("io_uring batch + container quota limits verified");
+// io_uring batch + container quota limits verified
 ```
 
 ### قراءة بنقل الملكية بـ `tokio-uring` وعزل العملية بـ `unshare` و `Cgroups v2`

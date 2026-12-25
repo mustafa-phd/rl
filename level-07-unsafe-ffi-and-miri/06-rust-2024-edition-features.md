@@ -84,20 +84,18 @@ unsafe extern "C" {
     unsafe fn strlen(s: *const c_char) -> usize;
 }
 
-fn main() {
-    // SAFETY: القيمة `-9` ليست `c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
-    let mag = unsafe { abs(-9) };
-    // استدعاءان آمنان بلا كتلة `unsafe` لأنهما مُعلنان `safe fn` وكلّيان على كل `c_int`
-    let pct = clamp_percent_c(mag * 20);
-    let clamped = add_saturating_c(c_int::MAX, 10);
+// SAFETY: القيمة `-9` ليست `c_int::MIN`، لذا لا يقع فيضان إشارة في `libc::abs`.
+let mag = unsafe { abs(-9) };
+// استدعاءان آمنان بلا كتلة `unsafe` لأنهما مُعلنان `safe fn` وكلّيان على كل `c_int`
+let pct = clamp_percent_c(mag * 20);
+let clamped = add_saturating_c(c_int::MAX, 10);
 
-    // SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
-    let c_len = unsafe { strlen(c"rust2024".as_ptr()) };
+// SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ ببايت NUL صالح طوال استدعاء `strlen`.
+let c_len = unsafe { strlen(c"rust2024".as_ptr()) };
 
-    assert_eq!((pct, clamped, c_len), (100, c_int::MAX, 8));
-    println!("pct={pct} | clamped={clamped} | c_len={c_len}");
-    // pct=100 | clamped=2147483647 | c_len=8
-}
+assert_eq!((pct, clamped, c_len), (100, c_int::MAX, 8));
+println!("pct={pct} | clamped={clamped} | c_len={c_len}");
+// pct=100 | clamped=2147483647 | c_len=8
 ```
 
 ### مثال عملي: `unsafe_op_in_unsafe_fn`، `static_mut_refs`، والترحيل إلى `&raw` و`Atomic*`

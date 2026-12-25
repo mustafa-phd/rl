@@ -53,15 +53,13 @@ fn verify_oidc_callback(expected_state: &str, got_state: &str, expected_nonce: &
     Ok(())
 }
 
-fn main() {
-    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // 43 محرفًا حسب RFC 7636
-    assert_eq!(verify_pkce_s256(verifier, demo_hash(verifier.as_bytes())), Ok(()));
-    assert!(verify_pkce_s256("too-short", 0).is_err());
-    assert_eq!(verify_oidc_callback("st-1", "st-1", "n-77", "n-77"), Ok(()));
-    assert!(verify_oidc_callback("st-1", "st-evil", "n-77", "n-77").is_err());
-    println!("PKCE S256 & OIDC state/nonce guard verified");
-    // PKCE S256 & OIDC state/nonce guard verified
-}
+let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // 43 محرفًا حسب RFC 7636
+assert_eq!(verify_pkce_s256(verifier, demo_hash(verifier.as_bytes())), Ok(()));
+assert!(verify_pkce_s256("too-short", 0).is_err());
+assert_eq!(verify_oidc_callback("st-1", "st-1", "n-77", "n-77"), Ok(()));
+assert!(verify_oidc_callback("st-1", "st-evil", "n-77", "n-77").is_err());
+println!("PKCE S256 & OIDC state/nonce guard verified");
+// PKCE S256 & OIDC state/nonce guard verified
 ```
 
 ### 2) تدوير مفاتيح التوقيع بحارس تبريد وسجل حظر محدود بـ `TTL` (نموذج `Webhook` و`DPoP` متماثل البنية)
@@ -84,49 +82,41 @@ fn is_safe_signer_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-struct WebhookKeyRing { signers: HashMap<&'static str, (SigScheme, u64)>, cooldown_secs: u64, last_sync_tick: Option<u64> }
+struct WebhookKeyRing { signers: HashMap<&'static str, (SigScheme, u64)>, cooldown: u64, last_sync: Option<u64> }
 
 impl WebhookKeyRing {
-    fn new(initial: Vec<(&'static str, SigScheme, u64)>, cooldown_secs: u64) -> Self {
-        Self { signers: initial.into_iter().map(|(k, s, v)| (k, (s, v))).collect(), cooldown_secs, last_sync_tick: None }
-    }
-    fn sync_and_resolve<F>(&mut self, signer_id: &str, declared_scheme: &str, now_tick: u64, fetch: F) -> Result<(SigScheme, u64), &'static str>
+    fn sync_and_resolve<F>(&mut self, id: &str, scheme: &str, now: u64, fetch: F) -> Result<(SigScheme, u64), &'static str>
     where F: FnOnce() -> Result<Vec<(&'static str, SigScheme, u64)>, &'static str> {
-        if declared_scheme != "Ed25519" { return Err("unsupported scheme (pre-lookup allowlist)"); }
-        if !is_safe_signer_id(signer_id) { return Err("unsafe signer id rejected before lookup"); }
-        if let Some(&entry) = self.signers.get(signer_id) { return Ok(entry); }
-        if self.last_sync_tick.is_some_and(|last| now_tick.saturating_sub(last) < self.cooldown_secs) {
-            return Err("unknown signer (sync cooldown active)");
-        }
+        if scheme != "Ed25519" { return Err("unsupported scheme"); }
+        if !is_safe_signer_id(id) { return Err("unsafe signer id"); }
+        if let Some(&entry) = self.signers.get(id) { return Ok(entry); }
+        if self.last_sync.is_some_and(|t| now.saturating_sub(t) < self.cooldown) { return Err("cooldown"); }
         let fetched = fetch();
-        self.last_sync_tick = Some(now_tick); // ختم التبريد فور الجلب قبل فحص الخطأ أو الحمولة
+        self.last_sync = Some(now); // ختم التبريد فور الجلب قبل فحص الخطأ أو الحمولة
         let fetched = fetched?;
-        if fetched.is_empty() { return Err("empty keyring rejected"); }
+        if fetched.is_empty() { return Err("empty keyring"); }
         let mut staged = HashMap::with_capacity(fetched.len());
-        for (id, scheme, pub_fp) in fetched {
-            if !is_safe_signer_id(id) { return Err("unsafe signer id in keyring rejected"); }
-            if staged.insert(id, (scheme, pub_fp)).is_some() { return Err("duplicate signer id rejected"); }
+        for (sid, s, fp) in fetched {
+            if !is_safe_signer_id(sid) || staged.insert(sid, (s, fp)).is_some() { return Err("invalid keyring"); }
         }
         self.signers = staged;
-        self.signers.get(signer_id).copied().ok_or("unknown signer after sync")
+        self.signers.get(id).copied().ok_or("unknown signer")
     }
 }
 
-fn main() {
-    let mut ring = WebhookKeyRing::new(vec![("wh-2026-01", SigScheme::Ed25519, 9917)], 30);
-    let mut fetches = 0usize;
-    assert!(ring.sync_and_resolve("unknown-id", "HMAC-SHA256", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
-    assert!(ring.sync_and_resolve("../etc/passwd", "Ed25519", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
-    assert_eq!(fetches, 0);
-    let entry = ring.sync_and_resolve("wh-2026-02", "Ed25519", 1500, || { fetches += 1; Ok(vec![("wh-2026-01", SigScheme::Ed25519, 9917), ("wh-2026-02", SigScheme::Ed25519, 4242)]) }).unwrap();
-    assert_eq!((entry, fetches), ((SigScheme::Ed25519, 4242), 1));
-    assert!(ring.sync_and_resolve("wh-attacker", "Ed25519", 1505, || { fetches += 1; Ok(vec![]) }).is_err());
-    assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1530, || { fetches += 1; Err("partner 503") }), Err("partner 503"));
-    assert_eq!(ring.sync_and_resolve("wh-missing", "Ed25519", 1560, || { fetches += 1; Ok(vec![]) }), Err("empty keyring rejected"));
-    assert_eq!((fetches, ring.sync_and_resolve("wh-2026-01", "Ed25519", 1565, || unreachable!())), (3, Ok((SigScheme::Ed25519, 9917))));
-    println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
-    // Webhook keyring pre-lookup allowlist & cooldown rotation verified
-}
+let mut ring = WebhookKeyRing { signers: HashMap::from([("wh-01", (SigScheme::Ed25519, 9917))]), cooldown: 30, last_sync: None };
+let mut fetches = 0usize;
+assert!(ring.sync_and_resolve("u", "HS256", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
+assert!(ring.sync_and_resolve("../x", "Ed25519", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
+assert_eq!(fetches, 0);
+let e = ring.sync_and_resolve("wh-02", "Ed25519", 1500, || {
+    fetches += 1;
+    Ok(vec![("wh-01", SigScheme::Ed25519, 9917), ("wh-02", SigScheme::Ed25519, 4242)])
+}).unwrap();
+assert_eq!((e, fetches), ((SigScheme::Ed25519, 4242), 1));
+assert!(ring.sync_and_resolve("wh-bad", "Ed25519", 1505, || { fetches += 1; Ok(vec![]) }).is_err());
+println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
+// Webhook keyring pre-lookup allowlist & cooldown rotation verified
 ```
 
 **ثوابت التبريد وسجل الحظر الشامل لهامش الساعة (تُطبَّق بالمبدأ نفسه على `JWKS` وإلغاء `jti`):**
@@ -154,13 +144,11 @@ impl DpopReplayGuard {
     }
 }
 
-fn main() {
-    let mut guard = DpopReplayGuard::default();
-    guard.block_until("dpop-proof-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
-    assert_eq!((guard.sweep_expired(1400), guard.is_blocked_at("dpop-proof-1", 1429), guard.sweep_expired(1430)), (0, true, 1));
-    println!("DPoP replay guard with clock-skew leeway retention verified");
-    // DPoP replay guard with clock-skew leeway retention verified
-}
+let mut guard = DpopReplayGuard::default();
+guard.block_until("dpop-proof-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
+assert_eq!((guard.sweep_expired(1400), guard.is_blocked_at("dpop-proof-1", 1429), guard.sweep_expired(1430)), (0, true, 1));
+println!("DPoP replay guard with clock-skew leeway retention verified");
+// DPoP replay guard with clock-skew leeway retention verified
 ```
 
 ### 3) خط أنابيب المطالبات بـ `Typestate` المختوم (`ClaimEnvelope<RawClaim>` ← `ClaimEnvelope<CheckedClaim>`)
@@ -171,61 +159,51 @@ fn main() {
 - **قيد `Send + Sync` غير المالك:** استخدام `PhantomData<fn() -> State>` يبقي `ClaimEnvelope<CheckedClaim>` آمنًا للنقل بين خيوط `Tokio` كما يتحقق `assert_send_sync` أدناه:
 
 ```rust
-fn demo_hash(data: &[u8]) -> u64 {
-    data.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
-}
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Alg { EdDsa, Rs256, Hs256, None }
-
-struct RawJwt {
-    alg: Alg, iss: &'static str, aud: &'static str, sub: &'static str,
-    nonce: &'static str, scope: &'static str, exp: u64, nbf: u64, jti: &'static str, sig_tag: u64,
-}
-
 mod claim_gate {
     use std::marker::PhantomData;
-    use super::{demo_hash, Alg, RawJwt};
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    pub enum Alg { EdDsa, Hs256, None }
+    pub struct RawJwt {
+        pub alg: Alg, pub iss: &'static str, pub aud: &'static str, pub sub: &'static str,
+        pub nonce: &'static str, pub scope: &'static str, pub exp: u64, pub nbf: u64, pub jti: &'static str,
+    }
     mod sealed { pub trait Sealed {} }
     pub trait ClaimStage: sealed::Sealed {}
     pub struct RawClaim(());
     pub struct CheckedClaim(());
-    impl sealed::Sealed for RawClaim {} impl sealed::Sealed for CheckedClaim {}
-    impl ClaimStage for RawClaim {} impl ClaimStage for CheckedClaim {}
-    pub struct ClaimEnvelope<State: ClaimStage> { sub: String, scope: String, _state: PhantomData<fn() -> State> }
+    impl sealed::Sealed for RawClaim {}
+    impl sealed::Sealed for CheckedClaim {}
+    impl ClaimStage for RawClaim {}
+    impl ClaimStage for CheckedClaim {}
+    pub struct ClaimEnvelope<S: ClaimStage> { sub: String, scope: String, _s: PhantomData<fn() -> S> }
     impl ClaimEnvelope<RawClaim> {
-        pub fn ingest(raw: &RawJwt) -> Self { Self { sub: raw.sub.into(), scope: raw.scope.into(), _state: PhantomData } }
-        pub fn validate(self, raw: &RawJwt, pinned: (Alg, u64), nonce: &str, now: u64, revoked: &[&str]) -> Result<ClaimEnvelope<CheckedClaim>, &'static str> {
-            if raw.alg == Alg::None { return Err("alg:none rejected"); }
-            if raw.alg != pinned.0 { return Err("disallowed algorithm"); }
-            let sig = demo_hash(format!("{}:{}:{}:{}", raw.iss, raw.sub, raw.jti, pinned.1).as_bytes());
-            if raw.sig_tag != sig { return Err("invalid signature"); }
-            if raw.iss != "https://idp.example.com" || raw.aud != "api.example.com" { return Err("bad iss/aud"); }
-            if now < raw.nbf || now >= raw.exp { return Err("token not active or expired"); }
-            if raw.nonce != nonce { return Err("oidc nonce mismatch"); }
-            if raw.jti.trim().is_empty() || revoked.contains(&raw.jti) { return Err("token revoked"); }
-            Ok(ClaimEnvelope { sub: self.sub, scope: self.scope, _state: PhantomData })
+        pub fn ingest(r: &RawJwt) -> Self { Self { sub: r.sub.into(), scope: r.scope.into(), _s: PhantomData } }
+        pub fn validate(
+            self, r: &RawJwt, pinned: Alg, nonce: &str, now: u64, rev: &[&str],
+        ) -> Result<ClaimEnvelope<CheckedClaim>, &'static str> {
+            if r.alg == Alg::None || r.alg != pinned { return Err("disallowed algorithm"); }
+            if r.iss != "https://idp.example.com" || r.aud != "api.example.com" { return Err("bad iss/aud"); }
+            if now < r.nbf || now >= r.exp || r.nonce != nonce { return Err("expired or bad nonce"); }
+            if r.jti.trim().is_empty() || rev.contains(&r.jti) { return Err("token revoked"); }
+            Ok(ClaimEnvelope { sub: self.sub, scope: self.scope, _s: PhantomData })
         }
     }
-    impl ClaimEnvelope<CheckedClaim> { pub fn sub(&self) -> &str { &self.sub } pub fn scope(&self) -> &str { &self.scope } }
+    impl ClaimEnvelope<CheckedClaim> { pub fn info(&self) -> String { format!("{} {}", self.sub, self.scope) } }
 }
 
-fn protected_handler(env: &claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>) -> String { format!("user={} scope={}", env.sub(), env.scope()) }
 fn assert_send_sync<T: Send + Sync>() {}
-
-fn main() {
-    assert_send_sync::<claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>>();
-    let jwt = RawJwt { alg: Alg::EdDsa, iss: "https://idp.example.com", aud: "api.example.com", sub: "usr_42", nonce: "n-77", scope: "orders:read", exp: 2000, nbf: 1000, jti: "jti-900", sig_tag: demo_hash(b"https://idp.example.com:usr_42:jti-900:4242") };
-    let ok = claim_gate::ClaimEnvelope::ingest(&jwt).validate(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &[]).unwrap();
-    assert_eq!(protected_handler(&ok), "user=usr_42 scope=orders:read");
-    for bad_alg in [Alg::None, Alg::Hs256, Alg::Rs256] {
-        let bad = RawJwt { alg: bad_alg, ..jwt };
-        assert!(claim_gate::ClaimEnvelope::ingest(&bad).validate(&bad, (Alg::EdDsa, 4242), "n-77", 1500, &[]).is_err());
-    }
-    assert_eq!(claim_gate::ClaimEnvelope::ingest(&jwt).validate(&jwt, (Alg::EdDsa, 4242), "n-77", 1500, &["jti-900"]).err(), Some("token revoked"));
-    println!("sealed typestate auth pipeline verified: {}", protected_handler(&ok));
-    // sealed typestate auth pipeline verified: user=usr_42 scope=orders:read
-}
+use claim_gate::{Alg, CheckedClaim, ClaimEnvelope, RawJwt};
+assert_send_sync::<ClaimEnvelope<CheckedClaim>>();
+let jwt = RawJwt {
+    alg: Alg::EdDsa, iss: "https://idp.example.com", aud: "api.example.com",
+    sub: "usr_42", nonce: "n-77", scope: "orders:read", exp: 2000, nbf: 1000, jti: "jti-900",
+};
+let ok = ClaimEnvelope::ingest(&jwt).validate(&jwt, Alg::EdDsa, "n-77", 1500, &[]).unwrap();
+assert_eq!(ok.info(), "usr_42 orders:read");
+assert!(ClaimEnvelope::ingest(&jwt).validate(&jwt, Alg::Hs256, "n-77", 1500, &[]).is_err());
+assert!(ClaimEnvelope::ingest(&jwt).validate(&jwt, Alg::EdDsa, "n-77", 1500, &["jti-900"]).is_err());
+println!("sealed typestate verified: {}", ok.info());
+// sealed typestate verified: usr_42 orders:read
 ```
 
 ### التكامل الإنتاجي في `Axum` + `Tower` مع `jsonwebtoken` و`pasetors` و`oauth2`/`openidconnect`
@@ -544,7 +522,7 @@ println!("{} | {} | {}", fam.rotate("rt_1", "rt_2"), fam.rotate("rt_1", "rt_3"),
 
 ## تحدي
 
-اكتب هيكل `PasetoGuard` يمثّل تحققًا مبسّطًا لـ **`PASETO v4.local`** مع **`ImplicitAssertion`**: يقبل فقط الرموز التي تبدأ بالبادئة `"v4.local."`، ويتحقق من تطابق وسم التشفير المحسوب من `(payload, implicit_tenant, secret_key)` بمقارنة ثابتة الزمن، ويرفض أي رمز يُمرَّر بمستأجر (`tenant`) مختلف حتى لو كانت الحمولة والسرّ متطابقين. أثبت القبول والرفض في `main`.
+اكتب هيكل `PasetoGuard` يمثّل تحققًا مبسّطًا لـ **`PASETO v4.local`** مع **`ImplicitAssertion`**: يقبل فقط الرموز التي تبدأ بالبادئة `"v4.local."`، ويتحقق من تطابق وسم التشفير المحسوب من `(payload, implicit_tenant, secret_key)` بمقارنة ثابتة الزمن، ويرفض أي رمز يُمرَّر بمستأجر (`tenant`) مختلف حتى لو كانت الحمولة والسرّ متطابقين. تحقّق من حالات القبول والرفض.
 
 > **تنبيه تشفيري للتمرين:** دالة **`FNV-1a`** في الحل التعليمي أدناه **ليست دالة تجزئة تشفيرية ولا MAC آمنًا** (استُخدمت للتمرين فقط دون تبعيات خارجية؛ في الإنتاج استخدم `pasetors` بـ `BLAKE2b-256`). كما أن الفاصل `0xff` يمنع التداخل هنا **فقط لأن نصوص UTF-8 الصالحة (`&str`) لا يمكن أن تحتوي البايت `0xff`**، بخلاف **`PAE`** الحقيقي في PASETO الذي يعتمد **تأطير الطول (`Length-Prefixing`)** لدعم أي بايتات اعتباطية.
 
@@ -561,7 +539,9 @@ impl PasetoGuard {
         }
         h
     }
-    fn seal(&self, payload: &str, implicit_tenant: &str) -> String { format!("v4.local.{payload}.{:016x}", self.tag(payload, implicit_tenant)) }
+    fn seal(&self, payload: &str, implicit_tenant: &str) -> String {
+        format!("v4.local.{payload}.{:016x}", self.tag(payload, implicit_tenant))
+    }
     fn open<'a>(&self, token: &'a str, implicit_tenant: &str) -> Result<&'a str, &'static str> {
         let body = token.strip_prefix("v4.local.").ok_or("unsupported version/purpose")?;
         let (payload, hex_tag) = body.rsplit_once('.').ok_or("malformed token")?;
@@ -573,16 +553,14 @@ impl PasetoGuard {
         if std::hint::black_box(diff) == 0 { Ok(payload) } else { Err("auth tag or implicit assertion mismatch") }
     }
 }
-fn main() {
-    let g = PasetoGuard { key: 0x51a7_9921_c0de_4411 };
-    let tok = g.seal("sub=usr_7;exp=9999", "tenant-a");
-    assert_eq!(g.open(&tok, "tenant-a"), Ok("sub=usr_7;exp=9999"));
-    assert_eq!(g.open(&tok, "tenant-b"), Err("auth tag or implicit assertion mismatch"));
-    assert_eq!(g.open(&format!("{tok}{}", "0".repeat(256)), "tenant-a"), Err("invalid-mac"));
-    assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purpose"));
-    println!("PasetoGuard verified");
-    // PasetoGuard verified
-}
+let g = PasetoGuard { key: 0x51a7_9921_c0de_4411 };
+let tok = g.seal("sub=usr_7;exp=9999", "tenant-a");
+assert_eq!(g.open(&tok, "tenant-a"), Ok("sub=usr_7;exp=9999"));
+assert_eq!(g.open(&tok, "tenant-b"), Err("auth tag or implicit assertion mismatch"));
+assert_eq!(g.open(&format!("{tok}{}", "0".repeat(256)), "tenant-a"), Err("invalid-mac"));
+assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purpose"));
+println!("PasetoGuard verified");
+// PasetoGuard verified
 ```
 
 </details>

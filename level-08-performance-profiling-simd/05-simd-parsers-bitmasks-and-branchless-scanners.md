@@ -185,16 +185,9 @@ assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 - **لماذا نكتب `_mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f)`؟** لأن AVX2 لا يملك إزاحة يمنية على مستوى البايت (`srli_epi8`)، فتُزيح `_mm256_srli_epi16` كل كلمتَي بايت معًا ثم يمسح `mask_0f` (`0x0F`) البتات العليا المتسربة.
 - **تحويل النتيجة إلى قناع 64-بت:** مقارنة `(lo & hi) == 0` بـ `_mm256_cmpeq_epi8` ثم `_mm256_movemask_epi8` تعطينا `non_s0` (32 بتًا للـ 32 بايت الأولى) و `non_s1` (32 بتًا للـ 32 بايت التالية)، وعكسهما يعطي: `struct_mask = !(non_s0 | (non_s1 << 32))`.
 
-```rust
-// ✅ تصنيف 64 بايت بجدولَي Nibble عبر دوال `#[target_feature]` آمنة + تحميل `&[u8; 32]`/`&[u8; 16]` (صفر `unsafe` في جسم النواة)
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-fn load_u8x32(src: &[u8; 32]) -> std::arch::x86_64::__m256i {
-    // SAFETY: `src` مرجع مصفوفة صالحة بطول 32 بايت، و `_mm256_loadu_si256` لا يشترط محاذاة 32B.
-    unsafe { std::arch::x86_64::_mm256_loadu_si256(src.as_ptr().cast()) }
-}
+المقطع التالي يطبّق التصنيف على `x86_64` (`AVX2`) مع المسار المحمول (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و`vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
 
+```rust
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
@@ -207,77 +200,33 @@ fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
     );
-    let (mask_0f, zero) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256());
-    let (halves, _) = block.as_chunks::<32>();
-    let (v0, v1) = (load_u8x32(&halves[0]), load_u8x32(&halves[1]));
-    let lo0 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v0, mask_0f));
-    let hi0 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v0, 4), mask_0f));
-    let non_s0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo0, hi0), zero)) as u32 as u64;
-    let lo1 = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v1, mask_0f));
-    let hi1 = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v1, 4), mask_0f));
-    let non_s1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo1, hi1), zero)) as u32 as u64;
-    !(non_s0 | (non_s1 << 32))
-}
-
-fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
-    let mut mask = 0u64;
-    for (i, &b) in block.iter().enumerate() {
-        if matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',') { mask |= 1u64 << i; }
-    }
-    mask
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[inline]
-fn load_u8x16(src: &[u8; 16]) -> std::arch::aarch64::uint8x16_t {
-    // SAFETY: `src` مرجع مصفوفة صالحة بطول 16 بايت.
-    unsafe { std::arch::aarch64::vld1q_u8(src.as_ptr()) }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-fn classify_struct_64_neon(block: &[u8; 64]) -> u64 {
-    use std::arch::aarch64::*;
-    const LO_LANE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0];
-    const HI_LANE: [u8; 16] = [0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
-    const BIT_WEIGHTS: [u8; 16] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80];
-    let (q, _) = block.as_chunks::<16>();
-    let (lo_tbl, hi_tbl, bit_mask) = (load_u8x16(&LO_LANE), load_u8x16(&HI_LANE), load_u8x16(&BIT_WEIGHTS));
-    let (v0, v1, v2, v3) = (load_u8x16(&q[0]), load_u8x16(&q[1]), load_u8x16(&q[2]), load_u8x16(&q[3]));
-    let mask_0f = vdupq_n_u8(0x0F);
-    let classify = |v: uint8x16_t| -> uint8x16_t {
-        let m = vtstq_u8(vqtbl1q_u8(lo_tbl, vandq_u8(v, mask_0f)), vqtbl1q_u8(hi_tbl, vshrq_n_u8::<4>(v)));
-        vandq_u8(m, bit_mask)
+    let (mask_0f, zero, (halves, _)) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256(), block.as_chunks::<32>());
+    let lane = |src: &[u8; 32]| {
+        // SAFETY: `src` مصفوفة صالحة بطول 32B و `loadu` لا يشترط محاذاة 32B.
+        let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
+        let lo = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v, mask_0f));
+        let hi = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f));
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero)) as u32 as u64
     };
-    let (s0, s1) = (vpaddq_u8(classify(v0), classify(v1)), vpaddq_u8(classify(v2), classify(v3)));
-    let sum = vpaddq_u8(vpaddq_u8(s0, s1), vpaddq_u8(s0, s1));
-    vgetq_lane_u64(vreinterpretq_u64_u8(sum), 0)
+    !(lane(&halves[0]) | (lane(&halves[1]) << 32))
 }
-
+fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
+    block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from(matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',')) << i))
+}
 fn classify_struct_64(block: &[u8; 64]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
         return unsafe { classify_struct_64_avx2(block) };
     }
-    #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: تحقّقنا من دعم NEON قبل استدعاء النواة الآمنة.
-        return unsafe { classify_struct_64_neon(block) };
-    }
     classify_struct_64_portable(block)
 }
-
-fn main() {
-    let mut block = [b'x'; 64];
-    for (idx, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] { block[idx] = ch; }
-    let mask = classify_struct_64(&block);
-    assert_eq!(mask, classify_struct_64_portable(&block));
-    assert_eq!(mask.count_ones(), 6);
-    println!("struct_mask={mask:#018x}");
-    // struct_mask=0xc000000180008001
-}
+let mut block = [b'x'; 64];
+for (idx, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] { block[idx] = ch; }
+let mask = classify_struct_64(&block);
+assert_eq!((mask, mask.count_ones()), (classify_struct_64_portable(&block), 6));
+println!("struct_mask={mask:#018x}");
+// struct_mask=0xc000000180008001
 ```
 
 > **لماذا `as u32 as u64` بعد `_mm256_movemask_epi8`؟** تُرجع `_mm256_movemask_epi8` قيمة من النوع `i32`؛ فإذا طابق البايت `31` يكون البت `31` يساوي `1` (عدد سالب)، وعند التحويل المباشر `i32 as u64` يمدّد المعالج بتّ الإشارة ليملأ البتات العليا `32..63` بالآحاد (`0xFFFF_FFFF_...`) فيفسد القناع. المرور بـ `as u32` أولًا يضمن توسيعًا صفريًا (`Zero-Extension`) نظيفًا إلى `u64`.
@@ -367,32 +316,23 @@ $$
 
 ```rust
 // ✅ مقارنة `prefix_xor_u64` المحمول ضد `PCLMULQDQ` (`x86_64`) و `PMULL` (`aarch64`)
-fn prefix_xor_u64(mut mask: u64) -> u64 {
-    mask ^= mask << 1;
-    mask ^= mask << 2;
-    mask ^= mask << 4;
-    mask ^= mask << 8;
-    mask ^= mask << 16;
-    mask ^= mask << 32;
-    mask
+fn prefix_xor_u64(mut m: u64) -> u64 {
+    for shift in [1, 2, 4, 8, 16, 32] { m ^= m << shift; }
+    m
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
 fn prefix_xor_pclmul(mask: u64) -> u64 {
     use std::arch::x86_64::*;
-    let v = _mm_set_epi64x(0, mask as i64);
-    let all_ones = _mm_set1_epi8(-1);
-    let res = _mm_clmulepi64_si128(v, all_ones, 0x00);
+    let res = _mm_clmulepi64_si128(_mm_set_epi64x(0, mask as i64), _mm_set1_epi8(-1), 0x00);
     _mm_cvtsi128_si64(res) as u64
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon,aes")]
 fn prefix_xor_pmull(mask: u64) -> u64 {
-    use std::arch::aarch64::*;
-    // الضرب بلا حمل في u64::MAX داخل GF(2) ينتج XOR التراكمي لـ 64 بت في تعليمة واحدة
-    vmull_p64(mask, !0u64) as u64
+    std::arch::aarch64::vmull_p64(mask, !0u64) as u64
 }
 
 fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
@@ -400,18 +340,12 @@ fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
     let raw = if std::arch::is_x86_feature_detected!("pclmulqdq") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم تعليمة `pclmulqdq`.
         unsafe { prefix_xor_pclmul(unescaped_quotes) }
-    } else {
-        prefix_xor_u64(unescaped_quotes)
-    };
+    } else { prefix_xor_u64(unescaped_quotes) };
     #[cfg(target_arch = "aarch64")]
-    let raw = if std::arch::is_aarch64_feature_detected!("aes")
-        && std::arch::is_aarch64_feature_detected!("pmull")
-    {
+    let raw = if std::arch::is_aarch64_feature_detected!("aes") && std::arch::is_aarch64_feature_detected!("pmull") {
         // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم `aes` و `pmull` (تعليمة `vmull_p64`).
         unsafe { prefix_xor_pmull(unescaped_quotes) }
-    } else {
-        prefix_xor_u64(unescaped_quotes)
-    };
+    } else { prefix_xor_u64(unescaped_quotes) };
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let raw = prefix_xor_u64(unescaped_quotes);
 
@@ -422,10 +356,9 @@ fn string_mask_u64(unescaped_quotes: u64, prev_in_string: &mut u64) -> u64 {
 
 let quotes = (1u64 << 2) | (1u64 << 6) | (1u64 << 60); // فتح عند 2، إغلاق عند 6، فتح مفتوح عند 60
 let mut prev = 0u64;
-let hw_or_portable = string_mask_u64(quotes, &mut prev);
-assert_eq!(hw_or_portable, prefix_xor_u64(quotes));
-assert_eq!(prev, u64::MAX); // الكتلة التالية تبدأ داخل النص!
-println!("string_mask={hw_or_portable:#018x}, carry={prev:#x}");
+let hw = string_mask_u64(quotes, &mut prev);
+assert_eq!((hw, prev), (prefix_xor_u64(quotes), u64::MAX));
+println!("string_mask={hw:#018x}, carry={prev:#x}");
 // string_mask=0xf00000000000003c, carry=0xffffffffffffffff
 ```
 
@@ -441,34 +374,25 @@ println!("string_mask={hw_or_portable:#018x}, carry={prev:#x}");
   2. **حدود ما قبل التجزئة (`Pre-tokenization Boundaries`):** يُصنّف جدول Nibble (`_mm256_shuffle_epi8`) المسافات والأرقام والحروف إلى أقنعة 64-بت، فتُستخرج انتقالات الفئات عبر `class_mask ^ ((class_mask << 1) | carry)` مع التقنيع بـ `& !cont_mask` لإنتاج `boundary_mask` بلا محرك Regex وبلا تمزيق أي محرف UTF-8 عبر حدود 64 بايت.
 - **المرحلة 2 (تقطيع صفري النسخ ودمج BPE):** تدور الحلقة على البتات المضاءة فقط في `boundary_mask` (`trailing_zeros` / `blsr`) لإنتاج شرائح `&[u8]` متجاورة، ثم تجري خوارزمية دمج أزواج البايتات (**BPE Merge**) فوق مصفوفة معرّفات رقمية مضغوطة (`Vec<u32>`) بدل تخصيص `String` لكل رمز.
 
+نطبّق نواة `gigatoken` أدناه: قناع استمرار UTF-8 (`(b as i8) < -64`) ثم استخراج حدود الكلمات عبر `trailing_zeros` و`boundary &= boundary - 1` دون تمزيق أي محرف عربي متعدد البايتات (والمسار المتجهي الكامل `AVX2`/`NEON` في [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs)):
+
 ```rust
-// ✅ نواة gigatoken: قناع استمرار UTF-8 (`i8 < -64`) بدالة `#[target_feature]` آمنة + تقطيع `boundary_mask` صفري النسخ
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-#[inline]
-fn load_u8x32(src: &[u8; 32]) -> std::arch::x86_64::__m256i {
-    // SAFETY: `src` مرجع مصفوفة صالحة بطول 32 بايت، و `loadu` لا يشترط محاذاة 32B.
-    unsafe { std::arch::x86_64::_mm256_loadu_si256(src.as_ptr().cast()) }
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn cont_mask_64_avx2(block: &[u8; 64]) -> u64 {
-    use std::arch::x86_64::*;
-    let (halves, _) = block.as_chunks::<32>();
-    let (v0, v1) = (load_u8x32(&halves[0]), load_u8x32(&halves[1]));
-    let neg64 = _mm256_set1_epi8(-64); // -64 > v  <=>  v in 0x80..=0xBF (بايتات استمرار UTF-8)
-    // تحويل i32 -> u32 -> u64 يمنع تمديد بتّ الإشارة (البت 31) إلى البتات العليا 32..63
-    let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
-    let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
-    c0 | (c1 << 32)
-}
-
 fn cont_mask_64(block: &[u8; 64]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2 و `block` بطول 64 بايت.
-        return unsafe { cont_mask_64_avx2(block) };
+        #[target_feature(enable = "avx2")]
+        fn avx2(block: &[u8; 64]) -> u64 {
+            use std::arch::x86_64::*;
+            let (h, _) = block.as_chunks::<32>();
+            // SAFETY: `h[0]` و `h[1]` مصفوفتان صالحتان بطول 32 بايت.
+            let (v0, v1) = unsafe { (_mm256_loadu_si256(h[0].as_ptr().cast()), _mm256_loadu_si256(h[1].as_ptr().cast())) };
+            let neg64 = _mm256_set1_epi8(-64);
+            let c0 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v0)) as u32 as u64;
+            let c1 = _mm256_movemask_epi8(_mm256_cmpgt_epi8(neg64, v1)) as u32 as u64;
+            c0 | (c1 << 32)
+        }
+        // SAFETY: تحقّقنا وقت التشغيل أن المعالج يدعم AVX2.
+        return unsafe { avx2(block) };
     }
     block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from((b as i8) < -64) << i))
 }
@@ -479,11 +403,7 @@ fn pretokenize_64(input: &[u8]) -> Vec<&[u8]> {
     block[..input.len()].copy_from_slice(input);
     let valid = if input.len() == 64 { u64::MAX } else { (1u64 << input.len()) - 1 };
     let cont = cont_mask_64(&block);
-    let mut word = 0u64;
-    for (i, &b) in input.iter().enumerate() {
-        if b >= 0x80 || b.is_ascii_alphabetic() { word |= 1u64 << i; }
-    }
-    // انتقالات الفئة `(word ^ (word << 1))` مع استبعاد بايتات استمرار UTF-8 (`!cont`)
+    let word = input.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from(b >= 0x80 || b.is_ascii_alphabetic()) << i));
     let mut boundary = ((word ^ (word << 1)) & !cont & valid) | u64::from(!input.is_empty());
     let (mut out, mut start) = (Vec::new(), None);
     while boundary != 0 {
@@ -496,8 +416,7 @@ fn pretokenize_64(input: &[u8]) -> Vec<&[u8]> {
     out
 }
 
-let text = "مرحبا 2026!".as_bytes();
-let toks = pretokenize_64(text);
+let toks = pretokenize_64("مرحبا 2026!".as_bytes());
 assert_eq!(toks, vec!["مرحبا".as_bytes(), b" 2026!"]); // لم تنقسم أي نقطة UTF-8 عربية
 println!("gigatoken_slices={}", toks.len());
 // gigatoken_slices=2
@@ -519,39 +438,30 @@ println!("gigatoken_slices={}", toks.len());
 
 ```rust
 // ✅ نواة Keiser-Lemire 3-LUT للتحقق من UTF-8 (تطابق utf8.rs وتكشف Overlong و Surrogates و >U+10FFFF)
-const TOO_SHORT: u8 = 1 << 0;
-const TOO_LONG: u8 = 1 << 1;
-const OVERLONG_3: u8 = 1 << 2;
-const TOO_LARGE: u8 = 1 << 3;
-const SURROGATE: u8 = 1 << 4;
-const OVERLONG_2: u8 = 1 << 5;
-const OVERLONG_4_OR_TOO_LARGE_1000: u8 = 1 << 6;
-const TWO_CONTS: u8 = 1 << 7;
-const CARRY: u8 = TOO_SHORT | TOO_LONG | TWO_CONTS;
+const TS: u8 = 1 << 0; // TOO_SHORT
+const TL: u8 = 1 << 1; // TOO_LONG
+const O3: u8 = 1 << 2; // OVERLONG_3
+const BIG: u8 = 1 << 3; // TOO_LARGE
+const SUR: u8 = 1 << 4; // SURROGATE
+const O2: u8 = 1 << 5; // OVERLONG_2
+const O4B: u8 = 1 << 6; // OVERLONG_4_OR_TOO_LARGE_1000
+const TC: u8 = 1 << 7; // TWO_CONTS
+const C: u8 = TS | TL | TC;
 
 const B1H: [u8; 16] = [
-    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
-    TWO_CONTS, TWO_CONTS, TWO_CONTS, TWO_CONTS,
-    TOO_SHORT | OVERLONG_2, TOO_SHORT, TOO_SHORT | OVERLONG_3 | SURROGATE,
-    TOO_SHORT | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+    TL, TL, TL, TL, TL, TL, TL, TL, TC, TC, TC, TC,
+    TS | O2, TS, TS | O3 | SUR, TS | BIG | O4B,
 ];
 const B1L: [u8; 16] = [
-    CARRY | OVERLONG_2 | OVERLONG_3 | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | OVERLONG_2,
-    CARRY, CARRY, CARRY | TOO_LARGE,
-    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
-    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
-    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
-    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
-    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000 | SURROGATE,
-    CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000, CARRY | TOO_LARGE | OVERLONG_4_OR_TOO_LARGE_1000,
+    C | O2 | O3 | O4B, C | O2, C, C, C | BIG,
+    C | BIG | O4B, C | BIG | O4B, C | BIG | O4B, C | BIG | O4B, C | BIG | O4B, C | BIG | O4B,
+    C | BIG | O4B, C | BIG | O4B, C | BIG | O4B | SUR, C | BIG | O4B, C | BIG | O4B,
 ];
 const B2H: [u8; 16] = [
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | OVERLONG_4_OR_TOO_LARGE_1000,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
+    TS, TS, TS, TS, TS, TS, TS, TS,
+    TL | O2 | TC | O3 | O4B, TL | O2 | TC | O3 | BIG,
+    TL | O2 | TC | SUR | BIG, TL | O2 | TC | SUR | BIG,
+    TS, TS, TS, TS,
 ];
 
 fn validate_utf8_3lut(input: &[u8]) -> bool {
@@ -565,11 +475,9 @@ fn validate_utf8_3lut(input: &[u8]) -> bool {
 }
 
 assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
-assert!(!validate_utf8_3lut(&[0xC0, 0x80]));             // Overlong 2-byte
-assert!(!validate_utf8_3lut(&[0xE0, 0x9F, 0xBF]));       // Overlong 3-byte
-assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]));       // UTF-16 Surrogate
-assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80])); // > U+10FFFF
-assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));       // مبتور عند النهاية
+assert!(!validate_utf8_3lut(&[0xC0, 0x80]) && !validate_utf8_3lut(&[0xE0, 0x9F, 0xBF])); // Overlong
+assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]) && !validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80]));
+assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A])); // مبتور عند النهاية
 println!("keiser_lemire_3lut_utf8_ok");
 // keiser_lemire_3lut_utf8_ok
 ```

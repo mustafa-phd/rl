@@ -136,19 +136,15 @@ assert_eq!(size_of::<PhantomData<fn() -> DraftBundle>>(), 0); // Turbofish يث�
 
 ## مثال عملي: بوابة تحقق `SLSA` بـ Typestate + نشر سياق تتبّع `OTLP`
 
+نبدأ أوّلًا ببوابة `Typestate` المختومة (`release_gate`): لا يمكن ترقية `ReleaseBundle<DraftBundle>` إلى `ReleaseBundle<SignedBundle>` إلا بعد مطابقة اسم الحزمة والبصمة والجهة المصدِّرة أمام `BuildPolicy` المثبَّتة على الخادم، مما يمنع استبدال إثبات المصدر (`Provenance Substitution`) بين ثنائيين مختلفين:
+
 ```rust
 mod release_gate {
     use std::marker::PhantomData;
-
-    mod sealed {
-        pub trait Sealed {}
-    }
-
+    mod sealed { pub trait Sealed {} }
     pub trait BundleState: sealed::Sealed {}
-
     pub struct DraftBundle(());
     pub struct SignedBundle(());
-
     impl sealed::Sealed for DraftBundle {}
     impl sealed::Sealed for SignedBundle {}
     impl BundleState for DraftBundle {}
@@ -159,62 +155,63 @@ mod release_gate {
         pub expected_digest: &'static str,
         pub trusted_issuer: &'static str,
     }
-
     pub struct ReleaseBundle<S: BundleState> {
         name: &'static str,
         digest: &'static str,
         _s: PhantomData<fn() -> S>,
     }
-
     impl ReleaseBundle<DraftBundle> {
-        pub fn new(name: &'static str, digest: &'static str) -> Self {
-            Self { name, digest, _s: PhantomData }
-        }
-
-        pub fn attest(
-            self,
-            policy: &BuildPolicy,
-            issuer: &str,
-        ) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
-            // مطابقة اسم الحزمة تمنع استبدال إثبات مصدر (Provenance Substitution) بين ثنائيين مختلفين
+        pub fn new(name: &'static str, digest: &'static str) -> Self { Self { name, digest, _s: PhantomData } }
+        pub fn attest(self, policy: &BuildPolicy, issuer: &str) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
             if self.name == policy.bundle_name
                 && self.digest == policy.expected_digest
                 && issuer == policy.trusted_issuer
             {
                 Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData })
-            } else {
-                Err("SLSA provenance mismatch")
-            }
+            } else { Err("SLSA provenance mismatch") }
         }
     }
-
     impl ReleaseBundle<SignedBundle> {
-        pub fn name(&self) -> &'static str {
-            self.name
-        }
+        pub fn name(&self) -> &'static str { self.name }
     }
 }
 
-use release_gate::{BuildPolicy, DraftBundle, ReleaseBundle, SignedBundle};
+use release_gate::{BuildPolicy, DraftBundle, ReleaseBundle};
+let raw = ReleaseBundle::<DraftBundle>::new("edge-gw", "e3b0c442");
+let policy = BuildPolicy { bundle_name: "edge-gw", expected_digest: "e3b0c442", trusted_issuer: "github-actions-slsa3" };
+let signed = raw.attest(&policy, "github-actions-slsa3").unwrap();
+assert_eq!(signed.name(), "edge-gw");
+println!("SLSA attested bundle={}", signed.name());
+// SLSA attested bundle=edge-gw
+```
 
-struct OtelSpan { trace_id: u128, span_id: u64, parent_id: Option<u64>, op: &'static str }
-fn promote(bundle: &ReleaseBundle<SignedBundle>, parent: &OtelSpan) -> OtelSpan {
-    OtelSpan { trace_id: parent.trace_id, span_id: parent.span_id + 1, parent_id: Some(parent.span_id), op: bundle.name() }
+بعد اجتياز بوابة التحقّق بنجاح، تنتقل خطوة الترقية إلى توليد مقطع تتبّع فرعي (`OtelSpan`) يرث نفس `trace_id` من المقطع الأب ويسجّل `parent_id` لربط رحلة الإصدار كاملة في أنظمة المراقبة الموزّعة (`OpenTelemetry`).
+
+للمسار التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) عبر `SignedSlsaProvenance` و`TrustedRootPolicy` ومحلّل `parse_traceparent` القياسي، راجع [`examples/level-11-security/src/policy.rs`](../examples/level-11-security/src/policy.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs).
+
+```rust
+struct OtelSpan {
+    trace_id: u128,
+    span_id: u64,
+    parent_id: Option<u64>,
+    op: &'static str,
 }
-fn main() {
-    let raw = ReleaseBundle::<DraftBundle>::new("edge-gw", "e3b0c442");
-    let policy = BuildPolicy {
-        bundle_name: "edge-gw",
-        expected_digest: "e3b0c442",
-        trusted_issuer: "github-actions-slsa3",
-    };
-    let signed = raw.attest(&policy, "github-actions-slsa3").unwrap();
-    let root = OtelSpan { trace_id: 0x4bf92f3577b34da6a3ce929d0e0e4736_u128, span_id: 1, parent_id: None, op: "release" };
-    let child = promote(&signed, &root);
-    assert_eq!((child.trace_id, child.parent_id, child.op), (0x4bf92f3577b34da6a3ce929d0e0e4736_u128, Some(1), "edge-gw"));
-    println!("SLSA attested & OTLP child span={} parent={:?}", child.span_id, child.parent_id);
-    // SLSA attested & OTLP child span=2 parent=Some(1)
+
+fn promote_span(bundle_name: &'static str, parent: &OtelSpan) -> OtelSpan {
+    OtelSpan {
+        trace_id: parent.trace_id,
+        span_id: parent.span_id + 1,
+        parent_id: Some(parent.span_id),
+        op: bundle_name,
+    }
 }
+
+let trace_id = 0x4bf92f3577b34da6a3ce929d0e0e4736_u128;
+let root = OtelSpan { trace_id, span_id: 1, parent_id: None, op: "release" };
+let child = promote_span("edge-gw", &root);
+assert_eq!((child.trace_id, child.parent_id, child.op), (trace_id, Some(1), "edge-gw"));
+println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
+// OTLP child span=2 parent=Some(1)
 ```
 
 ### خطّ سلسلة التوريد (`cargo-auditable`, `cosign`) وتتبّع `OpenTelemetry` (`tracing`)
@@ -346,7 +343,7 @@ println!("{parent}\n{child}");
 
 ## تحدي
 
-اكتب `parse_span_link(hdr: &str) -> Option<(&str, &str, bool)>` تتحقق من رابط تتبّع مهيكل بصيغة `v1:<span_id>:<shard_id>:<sampled>` (4 أجزاء مفصولة بـ `':'`): الإصدار `"v1"`، و`span_id` بطول 16 محرفًا ست عشريًا صغيرًا غير صفري بالكامل، و`shard_id` بطول 8 محارف ست عشرية صغيرة غير صفرية بالكامل، و`sampled` (`"0"` أو `"1"`)، مع رفض أي أجزاء إضافية بلا `panic!`، واختبر الحالات الصالحة والفاسدة في `main`.
+اكتب `parse_span_link(hdr: &str) -> Option<(&str, &str, bool)>` تتحقق من رابط تتبّع مهيكل بصيغة `v1:<span_id>:<shard_id>:<sampled>` (4 أجزاء مفصولة بـ `':'`): الإصدار `"v1"`، و`span_id` بطول 16 محرفًا ست عشريًا صغيرًا غير صفري بالكامل، و`shard_id` بطول 8 محارف ست عشرية صغيرة غير صفرية بالكامل، و`sampled` (`"0"` أو `"1"`)، مع رفض أي أجزاء إضافية بلا `panic!`، واختبر الحالات الصالحة والفاسدة عبر `assert_eq!`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -375,20 +372,18 @@ fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
     Some((span_id, shard_id, sampled))
 }
 
-fn main() {
-    assert_eq!(
-        parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1"),
-        Some(("00f067aa0ba902b7", "1a2b3c4d", true)),
-    );
-    assert_eq!(parse_span_link("v2:00f067aa0ba902b7:1a2b3c4d:1"), None);
-    assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1:extra"), None);
-    assert_eq!(parse_span_link("v1:00F067AA0BA902B7:1a2b3c4d:1"), None);
-    assert_eq!(parse_span_link("v1:0000000000000000:1a2b3c4d:1"), None);
-    assert_eq!(parse_span_link("v1:00f067aa0ba902b7:00000000:0"), None);
-    assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:2"), None);
-    println!("structured span link parser verified");
-    // structured span link parser verified
-}
+assert_eq!(
+    parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1"),
+    Some(("00f067aa0ba902b7", "1a2b3c4d", true)),
+);
+assert_eq!(parse_span_link("v2:00f067aa0ba902b7:1a2b3c4d:1"), None);
+assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1:extra"), None);
+assert_eq!(parse_span_link("v1:00F067AA0BA902B7:1a2b3c4d:1"), None);
+assert_eq!(parse_span_link("v1:0000000000000000:1a2b3c4d:1"), None);
+assert_eq!(parse_span_link("v1:00f067aa0ba902b7:00000000:0"), None);
+assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:2"), None);
+println!("structured span link parser verified");
+// structured span link parser verified
 ```
 </details>
 

@@ -169,18 +169,13 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 بهذا القيد الصارم يمكنك تمرير `TaggedRef<'a, T>` عبر **`std::thread::scope`** لقراءة الوسم والقيمة من عدة خيوط بأمان، بينما يرفض المترجم تلقائيًا أي محاولة لنقل أو مشاركة `TaggedRef<'_, Cell<u64>>`:
 
 ```rust
-use std::marker::PhantomData;
-use std::ptr::NonNull;
-use std::thread;
+use std::{marker::PhantomData, ptr::NonNull, thread};
 
 #[derive(Clone, Copy)]
 struct TaggedPtr<T>(NonNull<T>); // يظل !Send و !Sync تلقائيًا (يغلّف NonNull<T>)
 
 #[derive(Clone, Copy)]
-struct TaggedRef<'a, T> {
-    inner: TaggedPtr<T>,
-    _marker: PhantomData<&'a T>,
-}
+struct TaggedRef<'a, T> { inner: TaggedPtr<T>, _marker: PhantomData<&'a T> }
 
 impl<'a, T> TaggedRef<'a, T> {
     fn from_ref(target: &'a T, tag: usize) -> Self {
@@ -191,9 +186,7 @@ impl<'a, T> TaggedRef<'a, T> {
         let ptr = unsafe { NonNull::new_unchecked(tagged) };
         Self { inner: TaggedPtr(ptr), _marker: PhantomData }
     }
-
     fn tag(self) -> usize { self.inner.0.as_ptr().addr() & (align_of::<T>() - 1) }
-
     fn get(self) -> &'a T {
         let mask = align_of::<T>() - 1;
         let clean = self.inner.0.as_ptr().map_addr(|addr| addr & !mask);
@@ -350,11 +343,7 @@ define noundef i64 @update_and_read(
 - إضافة الحقل صفري الحجم **`PhantomPinned`** (`std::marker::PhantomPinned`) تُسقط سمة `Unpin` (`!Unpin`)، فيمنع المترجم استدعاء `Pin::get_mut` أو `mem::swap` على `Pin<&mut Self>` وقت الترجمة!
 
 ```rust
-use std::cell::{Cell, UnsafeCell};
-use std::marker::PhantomPinned;
-use std::pin::Pin;
-use std::ptr::NonNull;
-use std::rc::Rc;
+use std::{cell::{Cell, UnsafeCell}, marker::PhantomPinned, pin::Pin, ptr::NonNull, rc::Rc};
 
 // هيكل قياسات ذاتي الإشارة: `peak_ptr` يشير مباشرةً إلى العنصر الأعلى داخل `samples` في التخصيص نفسه
 struct PinnedSensorFrame {
@@ -365,12 +354,7 @@ struct PinnedSensorFrame {
 
 impl PinnedSensorFrame {
     fn new(samples: [i32; 4]) -> Pin<Rc<Self>> {
-        let mut peak_idx = 0usize;
-        for i in 1..samples.len() {
-            if samples[i] > samples[peak_idx] {
-                peak_idx = i;
-            }
-        }
+        let peak_idx = samples.iter().enumerate().max_by_key(|&(_, v)| v).map_or(0, |(i, _)| i);
         let pinned = Rc::pin(Self {
             samples: UnsafeCell::new(samples),
             peak_ptr: Cell::new(None),
@@ -384,10 +368,7 @@ impl PinnedSensorFrame {
     }
 
     fn peak(self: Pin<&Self>) -> i32 {
-        let p = self
-            .peak_ptr
-            .get()
-            .expect("PinnedSensorFrame::new always initializes peak_ptr");
+        let p = self.peak_ptr.get().expect("PinnedSensorFrame::new always initializes peak_ptr");
         // SAFETY: `self` مثبّت داخل `Pin<Rc<Self>>` ولم يُنقل منذ `new()`، ولا يمكن في Rust الآمن
         // إنشاء `&mut Self` أو `Pin<&mut Self>`، و `peak_ptr` يشير إلى عنصر صالح داخل `samples`.
         unsafe { *p.as_ptr() }

@@ -40,15 +40,13 @@ impl BoundStmt {
     fn is_ready(&self) -> bool { self.args.len() == self.expected }
 }
 
-fn main() {
-    let stmt = BoundStmt::new("SELECT id FROM accounts WHERE handle = $1 AND tier >= $2", 2)
-        .with_str("' OR '1'='1") // يُعامل كقيمة نصية بحتة وليس كأمر SQL!
-        .with_i64(2);
-    assert!(stmt.is_ready());
-    assert_eq!(stmt.args[0], BindValue::Str("' OR '1'='1".into()));
-    println!("safe sql={} | args={}", stmt.template, stmt.args.len());
-    // safe sql=SELECT id FROM accounts WHERE handle = $1 AND tier >= $2 | args=2
-}
+let stmt = BoundStmt::new("SELECT id FROM accounts WHERE handle = $1 AND tier >= $2", 2)
+    .with_str("' OR '1'='1") // يُعامل كقيمة نصية بحتة وليس كأمر SQL!
+    .with_i64(2);
+assert!(stmt.is_ready());
+assert_eq!(stmt.args[0], BindValue::Str("' OR '1'='1".into()));
+println!("safe sql={} | args={}", stmt.template, stmt.args.len());
+// safe sql=SELECT id FROM accounts WHERE handle = $1 AND tier >= $2 | args=2
 ```
 
 ### الاستخدام الفعلي في `sqlx` و `libsql` (Turso Embedded Replicas) و `Diesel` و `redb`
@@ -161,12 +159,10 @@ impl FakeTx {
 
 const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef::new("audit_log");
 
-fn main() {
-    // صفر كلفة وقت التشغيل: حجم TableDef يساوي حجم &'a str بالضبط
-    assert_eq!(size_of::<TableDef<'static, u64, &str>>(), size_of::<&str>());
-    let tx = FakeTx;
-    assert_eq!(tx.insert(AUDIT_TABLE, 1u64, "user.created"), "inserted");
-}
+// صفر كلفة وقت التشغيل: حجم TableDef يساوي حجم &'a str بالضبط
+assert_eq!(size_of::<TableDef<'static, u64, &str>>(), size_of::<&str>());
+let tx = FakeTx;
+assert_eq!(tx.insert(AUDIT_TABLE, 1u64, "user.created"), "inserted");
 ```
 
 #### خطأ قريب: خرق شاهد `PhantomData` في `TableDefinition`
@@ -215,10 +211,8 @@ where
     T::decode(&local_buf)
 }
 
-fn main() {
-    let h: Option<HeaderName> = decode_header(b"x-tenant:acme");
-    assert_eq!(h, Some(HeaderName { value: "acme".into() }));
-}
+let h: Option<HeaderName> = decode_header(b"x-tenant:acme");
+assert_eq!(h, Some(HeaderName { value: "acme".into() }));
 ```
 
 #### خطأ قريب: استبدال `for<'r>` بمدة صلاحية `'a` يختارها المتصل
@@ -414,13 +408,11 @@ fn try_batch(log: &mut MiniLog, items: &[&'static str]) -> Result<(), &'static s
     Ok(())
 }
 
-fn main() {
-    let mut log = MiniLog { committed: Vec::new(), rollbacks: 0 };
-    assert!(try_batch(&mut log, &["ok", ""]).is_err());
-    assert!(log.committed.is_empty() && log.rollbacks == 1);
-    assert!(try_batch(&mut log, &["a", "b"]).is_ok());
-    assert_eq!(log.committed, vec!["a", "b"]);
-}
+let mut log = MiniLog { committed: Vec::new(), rollbacks: 0 };
+assert!(try_batch(&mut log, &["ok", ""]).is_err());
+assert!(log.committed.is_empty() && log.rollbacks == 1);
+assert!(try_batch(&mut log, &["a", "b"]).is_ok());
+assert_eq!(log.committed, vec!["a", "b"]);
 ```
 
 - اجعل `commit(self)` يستهلك مقبض المعاملة بالملكية ليكون التراجع التلقائي عبر `Drop` هو السلوك الافتراضي الآمن.
@@ -507,7 +499,7 @@ println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout())
 
 ## تحدي
 
-اكتب `build_filter(min_age: Option<i64>, role: Option<&str>) -> (String, Vec<String>)` تبني عبارة `WHERE` معلَّمة بأرقام متسلسلة (`$1`, `$2`) دون حقن للقيم في النص، واختبرها في `main`.
+اكتب `build_filter(min_age: Option<i64>, role: Option<&str>) -> (String, Vec<String>)` تبني عبارة `WHERE` معلَّمة بأرقام متسلسلة (`$1`, `$2`) دون حقن للقيم في النص، وتحقّق من حالتَي تمرير القيمتَين معًا وتمرير قيمة واحدة فقط.
 
 <details><summary>الحل المقترح</summary>
 
