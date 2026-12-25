@@ -4645,6 +4645,139 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             )
         self.assertEqual(errors, [])
 
+    def test_level10_concept_first_headings_for_all_fenced_blocks_and_readme(self) -> None:
+        # Positive: all 6 real Level 10 Markdown files (including README.md) pass
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        for md_file in sorted((real_root / "level-10-os-nostd-and-ebpf").glob("*.md")):
+            verify_course.verify_concept_first_opening(
+                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
+            )
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l10_dir = root / "level-10-os-nostd-and-ebpf"
+            l10_dir.mkdir(parents=True)
+
+            # Positive synthetic Level 10 README.md with Arabic prose before fenced blocks
+            readme = l10_dir / "README.md"
+            good_readme = (
+                "# المستوى 10\n\n"
+                "مقدمة عربية واضحة للمستوى العاشر.\n\n"
+                "## أوامر التحقق\n\n"
+                "شغّل الأمر التالي للتحقق من نقاء البناء بدون مكتبة قياسية:\n\n"
+                "```bash\n"
+                "cargo check -p ex-10-nostd-mmio\n"
+                "```\n"
+            )
+            readme.write_text(good_readme, encoding="utf-8")
+            ok_readme_errors: list[str] = []
+            verify_course.verify_concept_first_opening(readme, good_readme, root, ok_readme_errors)
+            self.assertEqual(ok_readme_errors, [])
+
+            # Negative: Level 10 README.md heading opens directly with a ```text diagram or ```bash block
+            bad_readme = (
+                "# المستوى 10\n\n"
+                "## مخطط معماري\n\n"
+                "```text\n"
+                "[Ethernet] -> [IPv4] -> [UDP]\n"
+                "```\n\n"
+                "## أوامر التشغيل\n\n"
+                "Run this command:\n\n"
+                "```bash\n"
+                "cargo test -p ex-10-nostd-mmio\n"
+                "```\n"
+            )
+            readme.write_text(bad_readme, encoding="utf-8")
+            bad_readme_errors: list[str] = []
+            verify_course.verify_concept_first_opening(readme, bad_readme, root, bad_readme_errors)
+            self.assertEqual(len(bad_readme_errors), 2, bad_readme_errors)
+            self.assertTrue(any("fenced `text` block" in e for e in bad_readme_errors), bad_readme_errors)
+            self.assertTrue(any("fenced `bash` block" in e for e in bad_readme_errors), bad_readme_errors)
+
+            # Negative: Level 10 lesson heading opens directly with ASCII diagram (plain ``` and ```text)
+            lesson = l10_dir / "04-ebpf-kernel-observability-aya.md"
+            bad_lesson = (
+                "# 10.4 eBPF\n\n"
+                "## مسار الحزمة\n\n"
+                "```\n"
+                "NIC -> XDP -> PASS/DROP\n"
+                "```\n\n"
+                "### خطأ قريب (Near-Miss)\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n"
+            )
+            lesson.write_text(bad_lesson, encoding="utf-8")
+            bad_lesson_errors: list[str] = []
+            verify_course.verify_concept_first_opening(lesson, bad_lesson, root, bad_lesson_errors)
+            self.assertEqual(len(bad_lesson_errors), 2, bad_lesson_errors)
+            self.assertTrue(any("fenced `diagram/code` block" in e for e in bad_lesson_errors), bad_lesson_errors)
+            self.assertTrue(any("first Rust code block" in e for e in bad_lesson_errors), bad_lesson_errors)
+
+            # Non-Level-10 README.md remains exempt (zero false positives across Levels 1–12)
+            l04_readme = root / "level-04-concurrency-and-tokio" / "README.md"
+            l04_readme.parent.mkdir(parents=True)
+            l04_text = "## أوامر Miri\n\n```bash\ncargo +nightly miri test\n```\n"
+            l04_readme.write_text(l04_text, encoding="utf-8")
+            l04_errors: list[str] = []
+            verify_course.verify_concept_first_opening(l04_readme, l04_text, root, l04_errors)
+            self.assertEqual(l04_errors, [])
+
+    def test_level10_prose_function_symbol_parity(self) -> None:
+        # Positive: all 5 real Level 10 lesson files pass
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        for md_file in sorted((real_root / "level-10-os-nostd-and-ebpf").glob("0*.md")):
+            verify_course.verify_level10_prose_function_parity(
+                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
+            )
+        self.assertEqual(real_errors, [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l10_dir = root / "level-10-os-nostd-and-ebpf"
+            l10_dir.mkdir(parents=True)
+            crate_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            crate_src.mkdir(parents=True)
+            (crate_src / "xdp.rs").write_text(
+                "pub fn xdp_filter_packet(_pkt: &[u8]) -> u8 { 0 }\n",
+                encoding="utf-8",
+            )
+
+            lesson = l10_dir / "04-ebpf-kernel-observability-aya.md"
+            good_md = (
+                "# 10.4 eBPF\n\n"
+                "تجمع الدالة `xdp_guard_udp_amp` بين `strip_vlan_tags()` و `xdp_filter_packet`، "
+                "كما تتعامل النواة مع `sk_buff` و `bpf_loop` و `write_volatile`.\n\n"
+                "```rust\n"
+                "fn strip_vlan_tags(pkt: &[u8]) -> Option<usize> { Some(pkt.len()) }\n"
+                "fn xdp_guard_udp_amp(pkt: &[u8]) -> bool { strip_vlan_tags(pkt).is_some() }\n"
+                "```\n"
+            )
+            lesson.write_text(good_md, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_level10_prose_function_parity(lesson, good_md, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative: prose promises `xdp_guard_udp_amp` and `missing_helper()`, while
+            # `xdp_guard_udp_amp` only appears in a Rust comment inside the code block
+            bad_md = (
+                "# 10.4 eBPF\n\n"
+                "تنفّذ الدالة `xdp_guard_udp_amp` الفحص الكامل وتستدعي `missing_helper()`.\n\n"
+                "```rust\n"
+                "// xdp_guard_udp_amp is only mentioned in a comment!\n"
+                "fn xdp_guard_eth(pkt: &[u8]) -> bool { !pkt.is_empty() }\n"
+                "```\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_level10_prose_function_parity(lesson, bad_md, root, bad_errors)
+            self.assertEqual(len(bad_errors), 2, bad_errors)
+            self.assertTrue(any("`xdp_guard_udp_amp`" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("`missing_helper`" in e for e in bad_errors), bad_errors)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3386,6 +3386,85 @@ _JAMMED_MULTI_FN_RE = re.compile(
 CURRICULUM_PEDAGOGY_RATCHET: Dict[str, int] = {}
 
 
+_LEVEL_10_DIR_NAME = "level-10-os-nostd-and-ebpf"
+_ARABIC_PROSE_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+_L10_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+_L10_RUST_IDENT_RE = re.compile(r"\b[a-z_][a-z0-9_]*\b")
+_L10_PROSE_BACKTICK_FN_RE = re.compile(
+    r"`([a-z][a-z0-9_]*)\(\)`|`([a-z][a-z0-9_]*(?:_[a-z0-9]+)+)`"
+)
+_L10_CRATE_SRC_DIRS: Tuple[str, ...] = (
+    "examples/level-10-nostd/src",
+    "exercises/ex-10-nostd-mmio/src",
+    "examples/stack-buf-primitives/src",
+)
+# Standard library, Rust built-ins, Linux kernel / DMA / seccomp / Landlock / eBPF /
+# embedded-hal / hardware / protocol identifiers legitimately discussed in Level 10 prose
+# without being defined locally in the lesson's Rust snippets or Level 10 crates.
+_L10_EXTERNAL_AND_KERNEL_SYMBOLS: frozenset[str] = frozenset(
+    {
+        # Rust core / std / attributes
+        "main",
+        "unwrap",
+        "write_volatile",
+        "read_volatile",
+        "compare_exchange",
+        "fetch_add",
+        "no_std",
+        "panic_handler",
+        "no_mangle",
+        "export_name",
+        "link_section",
+        "unsafe_code",
+        # embedded-hal trait methods / SPI control concepts
+        "write_read",
+        "delay_ms",
+        "delay_ns",
+        "delay_us",
+        "cs_low",
+        "cs_high",
+        # Linux DMA, syscalls, seccomp, Landlock, seccompiler
+        "dma_rmb",
+        "dma_wmb",
+        "dma_alloc_coherent",
+        "dma_sync_single_for_device",
+        "io_uring",
+        "pivot_root",
+        "clock_gettime",
+        "linux_raw",
+        "instruction_pointer",
+        "siginfo_t",
+        "seccomp_data",
+        "copy_from_user",
+        "rt_sigreturn",
+        "handled_access_fs",
+        "landlock_create_ruleset",
+        "landlock_add_rule",
+        "landlock_restrict_self",
+        "memfd_create",
+        "execve",
+        "exit_group",
+        "apply_filter_all_threads",
+        # Linux eBPF / XDP / kernel structs / fields / architectures
+        "bpf_get_current_pid_tgid",
+        "bpf_loop",
+        "linux_binprm",
+        "payload_length",
+        "total_length",
+        "sched_ext",
+        "scx_lavd",
+        "scx_rusty",
+        "sk_buff",
+        "sys_enter_openat",
+        "task_struct",
+        "virtio_net",
+        "x86_64",
+        "xdp_exception",
+        "xdp_md",
+    }
+)
+
+
 def verify_concept_first_opening(
     file_path: pathlib.Path,
     text: str,
@@ -3397,6 +3476,8 @@ def verify_concept_first_opening(
     Checks:
     1. Levels 1–12: substantive plain-Arabic explanation MUST precede the first Rust code
        block after its heading (bans top-heavy `## مثال عملي` followed immediately by ```rust).
+    1b. Level 10 (all 6 Markdown files including `README.md`): NO heading may open directly
+        with ANY fenced code block or ASCII diagram block without introductory Arabic prose.
     2. Levels 1–12: no post-hoc syntax breakdown heading (`تفكيك صياغة`, `تشريح تراكيب`,
        `تشريح سمات`, `تفكيك التواقيع`) after the first Rust code block.
     3. Levels 1–12: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
@@ -3407,10 +3488,14 @@ def verify_concept_first_opening(
     """
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
-    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+    if len(rel.parts) != 2 or rel.suffix != ".md":
         return
     level_dir = rel.parts[0]
     if not level_dir.startswith("level-"):
+        return
+    is_level_10 = level_dir == _LEVEL_10_DIR_NAME
+    is_readme = rel.name == "README.md"
+    if is_readme and not is_level_10:
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
@@ -3426,6 +3511,7 @@ def verify_concept_first_opening(
     first_rust_lines = 0
     counting_first_rust = False
     prose_since_heading = 0
+    arabic_prose_since_heading = 0
     seen_any_heading = False
     current_heading_is_nearmiss = False
     cargo_closing_line: Optional[int] = None
@@ -3439,16 +3525,21 @@ def verify_concept_first_opening(
                 fence_char, fence_len, info = opened
                 in_fence = True
                 fence_is_rust = is_rust_fence_info(info)
-                if fence_is_rust:
+                if fence_is_rust and not is_readme:
                     is_first_rust = first_rust_start is None
                     if is_first_rust:
                         first_rust_start = line_no
                         first_rust_lines = 0
                         counting_first_rust = True
-                    exempt_section = not is_first_rust and current_heading_is_nearmiss
+                    exempt_section = (
+                        not is_level_10 and not is_first_rust and current_heading_is_nearmiss
+                    )
+                    missing_prose = (
+                        arabic_prose_since_heading == 0 if is_level_10 else prose_since_heading == 0
+                    )
                     if (
                         seen_any_heading
-                        and prose_since_heading == 0
+                        and missing_prose
                         and not exempt_section
                         and not (
                             level_dir.startswith("level-06-")
@@ -3461,14 +3552,26 @@ def verify_concept_first_opening(
                             "appears immediately after a heading with zero preceding explanation; "
                             "explain the concept in plain Arabic BEFORE showing code"
                         )
+                elif is_level_10 and seen_any_heading and arabic_prose_since_heading == 0:
+                    fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
+                    errors.append(
+                        f"{rel_posix}:{line_no}: concept-first lint: fenced `{fence_kind}` block "
+                        "appears immediately after a heading with zero preceding Arabic prose; "
+                        "introduce the concept in plain Arabic BEFORE showing code or diagrams"
+                    )
                 continue
 
             stripped = line.strip()
-            if line.startswith("##"):
+            if line.startswith("##") or (is_level_10 and line.startswith("#")):
                 seen_any_heading = True
                 prose_since_heading = 0
+                arabic_prose_since_heading = 0
                 current_heading_is_nearmiss = bool(_NEAR_MISS_HEADING_RE.match(line))
-                if first_rust_start is not None and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(line):
+                if (
+                    not is_readme
+                    and first_rust_start is not None
+                    and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(line)
+                ):
                     errors.append(
                         f"{rel_posix}:{line_no}: concept-first lint: post-code syntax breakdown "
                         f"heading `{stripped}` appears after the first Rust code block; "
@@ -3483,6 +3586,8 @@ def verify_concept_first_opening(
                         cast_pitfall_line = line_no
             elif stripped and not stripped.startswith("#"):
                 prose_since_heading += 1
+                if _ARABIC_PROSE_CHAR_RE.search(stripped):
+                    arabic_prose_since_heading += 1
 
             if is_l1_1 and cargo_closing_line is None and line_no > 1:
                 m_cargo = _L1_1_PREMATURE_CARGO_RE.search(line)
@@ -3521,6 +3626,74 @@ def verify_concept_first_opening(
             errors.append(
                 f"{rel_posix}:{cast_pitfall_line}: concept-first lint: Lesson 1.1 explains `as` "
                 "casting pitfalls before teaching basic `as` type conversion"
+            )
+
+
+def _collect_level10_crate_fn_symbols(repo_root: pathlib.Path) -> Set[str]:
+    """Collect `fn <name>` symbols defined across Level 10 workspace crates."""
+    symbols: Set[str] = set()
+    for rel_dir in _L10_CRATE_SRC_DIRS:
+        src_dir = repo_root / rel_dir
+        if not src_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            if not rs_file.is_file():
+                continue
+            masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
+            symbols.update(_L10_FN_DEF_RE.findall(masked))
+    return symbols
+
+
+def verify_level10_prose_function_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    crate_fn_symbols: Optional[Set[str]] = None,
+) -> None:
+    """Verify backticked function names promised in Level 10 lesson prose exist in code or Level 10 crates.
+
+    Checks all Level 10 lesson files (`level-10-os-nostd-and-ebpf/0*.md`) so local function names
+    cited in prose (e.g., `xdp_guard_udp_amp`, `strip_vlan_tags`, `parse_ipv4`) actually exist in
+    the lesson's masked Rust code blocks or referenced Level 10 crate modules, while ignoring
+    well-known stdlib, Linux kernel, eBPF, and `embedded-hal` external APIs.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if (
+        len(rel.parts) != 2
+        or rel.parts[0] != _LEVEL_10_DIR_NAME
+        or rel.name == "README.md"
+        or rel.suffix != ".md"
+    ):
+        return
+
+    code_idents: Set[str] = set()
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        masked_body = _mask_rust_strings_and_comments(block.body)
+        code_idents.update(_L10_RUST_IDENT_RE.findall(masked_body))
+
+    crate_fns = (
+        crate_fn_symbols
+        if crate_fn_symbols is not None
+        else _collect_level10_crate_fn_symbols(repo_root)
+    )
+    known_symbols = code_idents | crate_fns | _L10_EXTERNAL_AND_KERNEL_SYMBOLS
+
+    reported: Set[str] = set()
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        for match in _L10_PROSE_BACKTICK_FN_RE.finditer(line):
+            sym = match.group(1) or match.group(2)
+            if not sym or sym in known_symbols or sym in reported:
+                continue
+            reported.add(sym)
+            errors.append(
+                f"{rel_posix}:{line_no}: level10-symbol-parity lint: prose references "
+                f"function `{sym}` which is not defined in this lesson's Rust code blocks "
+                "or Level 10 crate modules"
             )
 
 

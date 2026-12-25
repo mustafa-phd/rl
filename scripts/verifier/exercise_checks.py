@@ -4309,6 +4309,14 @@ _EX10_CLEAR_ZEROIZE_FN_RE = re.compile(
 
 _EX10_CLEAR_ZEROIZE_CALL_RE = re.compile(r"\.\s*clear_zeroize\s*\(\s*\)")
 
+_EX10_LIB_ARP_REEXPORT_RE = re.compile(
+    r"\bpub\s+use\s+(?:(?:self|crate)\s*::\s*)?xdp\s*::\s*"
+    r"(?:ARP_MIN_HLEN\b|\*|\{[^}]*\bARP_MIN_HLEN\b[^}]*\})"
+)
+
+_EX10_VLAN_ETHERTYPE_RE = re.compile(r"\b(?:ETH_P_8021Q|ETH_P_8021AD|ETH_P_QINQ1)\b")
+
+
 def _mask_cfg_test_for_ex10(raw: str, masked: str) -> str:
     """Replace `#[cfg(test)]` items (computed from `raw` via `ex-guard-audit`) with spaces while preserving offsets."""
     spans = get_cfg_test_spans_via_audit(raw)
@@ -4321,6 +4329,30 @@ def _mask_cfg_test_for_ex10(raw: str, masked: str) -> str:
             if chars[k] != "\n":
                 chars[k] = " "
     return "".join(chars)
+
+
+def _extract_cfg_test_for_ex10(raw: str, masked: str) -> str:
+    """Extract only `#[cfg(test)]` regions from `masked` using spans computed by `ex-guard-audit`."""
+    spans = get_cfg_test_spans_via_audit(raw)
+    if not spans:
+        return ""
+    n = len(masked)
+    return "\n".join(masked[max(0, start) : min(end, n)] for start, end in spans)
+
+
+def _resolve_ex10_builder_l3_offset(body: str, ethertype_const: str) -> int:
+    """Determine the L3 header start offset in a packet builder body, supporting 0, 1, or N VLAN tags (802.1Q / QinQ)."""
+    slice_re = re.compile(
+        rf"\[\s*(\d+)\s*\.\.\s*(\d+)\s*\]\s*\.\s*copy_from_slice\s*\(\s*&\s*{re.escape(ethertype_const)}\s*\.\s*to_be_bytes\s*\(\s*\)\s*\)"
+    )
+    m = slice_re.search(body)
+    if m is not None:
+        et_lo = int(m.group(1))
+        et_hi = int(m.group(2))
+        if et_hi == et_lo + 2 and et_hi >= 14 and (et_hi - 14) % 4 == 0:
+            return et_hi
+    vlan_count = len(_EX10_VLAN_ETHERTYPE_RE.findall(body))
+    return 14 + 4 * vlan_count
 
 
 def _preceding_attr_block_has_non_exhaustive(masked: str, enum_start: int) -> bool:
@@ -4473,11 +4505,23 @@ def verify_ex10_nostd_mmio_parity(
                 "and `FixedStr` must define `pub fn clear_zeroize(&mut self)` "
                 f"(found {len(fn_defs)})"
             )
-        # Verify test suite exercises `.clear_zeroize()`
-        if not _EX10_CLEAR_ZEROIZE_CALL_RE.search(fb_masked):
+        # Verify #[cfg(test)] suite exercises `.clear_zeroize()` (ignore production calls/comments)
+        fb_test = _extract_cfg_test_for_ex10(fb_raw, fb_masked)
+        if not _EX10_CLEAR_ZEROIZE_CALL_RE.search(fb_test):
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: missing "
-                "`clear_zeroize()` parity test coverage in `fixed_buf.rs`"
+                "`clear_zeroize()` parity test coverage inside `#[cfg(test)]` in `fixed_buf.rs`"
+            )
+
+    lib_path = ex10_src / "lib.rs"
+    if lib_path.is_file():
+        lib_raw = snapshot_read_text(lib_path)
+        lib_masked = _mask_rust_strings_and_comments(lib_raw)
+        lib_prod = _mask_cfg_test_for_ex10(lib_raw, lib_masked)
+        if not _EX10_LIB_ARP_REEXPORT_RE.search(lib_prod):
+            errors.append(
+                "exercises/ex-10-nostd-mmio/src/lib.rs: ex10-parity lint: crate root must "
+                "re-export `ARP_MIN_HLEN` from `xdp` via `pub use xdp::{..., ARP_MIN_HLEN, ...};`"
             )
 
     milestone_path = ex10_src / "milestone.rs"
@@ -4490,9 +4534,9 @@ def verify_ex10_nostd_mmio_parity(
             if body is None:
                 continue
             line_no = ms_raw.count("\n", 0, fm.start()) + 1
-            is_vlan = any(tok in body for tok in ("ETH_P_8021Q", "ETH_P_8021AD", "ETH_P_QINQ1"))
             if "ETH_P_IPV4" in body:
-                lo, hi = (20, 22) if is_vlan else (16, 18)
+                l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV4")
+                lo, hi = l3_off + 2, l3_off + 4
                 if not _has_nonzero_be16_slice_write(body, lo, hi):
                     errors.append(
                         f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
@@ -4500,7 +4544,8 @@ def verify_ex10_nostd_mmio_parity(
                         f"at bytes `[{lo}..{hi}]`"
                     )
             elif "ETH_P_IPV6" in body:
-                lo, hi = (22, 24) if is_vlan else (18, 20)
+                l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV6")
+                lo, hi = l3_off + 4, l3_off + 6
                 if not _has_nonzero_be16_slice_write(body, lo, hi):
                     errors.append(
                         f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "

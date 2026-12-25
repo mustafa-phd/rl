@@ -96,6 +96,7 @@ from verifier.markdown_checks import (
     verify_clippy_lint_group_accuracy,
     verify_closing_takeaway_length,
     verify_companion_crate_links,
+    verify_concept_first_opening,
     verify_consecutive_rust_block_walls,
     verify_course_exclusions,
     verify_curriculum_pedagogy,
@@ -111,6 +112,7 @@ from verifier.markdown_checks import (
     verify_lesson_readme_backlink,
     verify_lesson_rust_line_lengths,
     verify_lesson_table_row_length,
+    verify_level10_prose_function_parity,
     verify_list_block_limits,
     verify_markdown_bold_delimiters,
     verify_no_duplicate_compile_fail_blocks,
@@ -480,6 +482,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                             errors,
                             strict_all=args.strict_pedagogy_all,
                         )
+                        verify_level10_prose_function_parity(
+                            md_file, text, repo_root, errors
+                        )
                         verify_l10_l12_no_typestate_allow_pragmas(
                             md_file, text, repo_root, errors
                         )
@@ -530,6 +535,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                             enabled=args.check_post_table_duplication,
                         )
                     else:
+                        verify_concept_first_opening(
+                            md_file, text, repo_root, errors
+                        )
                         verify_readme_table_row_length(
                             md_file,
                             text,

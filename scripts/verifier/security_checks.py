@@ -1045,94 +1045,17 @@ _EX10_HARDENED_XDP_PARITY_VECTORS: Tuple[str, ...] = (
 )
 
 
-def _strip_rust_comments(src: str) -> str:
-    """Strip Rust `//` and nested `/* ... */` comments while preserving string/char literals."""
-    out: List[str] = []
-    n = len(src)
-    i = 0
-    while i < n:
-        ch = src[i]
-        # Line comment
-        if ch == "/" and i + 1 < n and src[i + 1] == "/":
-            i += 2
-            while i < n and src[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        # Nested block comment
-        if ch == "/" and i + 1 < n and src[i + 1] == "*":
-            depth = 1
-            out.append("  ")
-            i += 2
-            while i < n and depth > 0:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
-                    depth += 1
-                    out.append("  ")
-                    i += 2
-                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    depth -= 1
-                    out.append("  ")
-                    i += 2
-                elif src[i] == "\n":
-                    out.append("\n")
-                    i += 1
-                else:
-                    out.append(" ")
-                    i += 1
-            continue
-        # Raw string literal: r"...", r#"..."#, br"...", cr"..."
-        if ch in ("r", "b", "c"):
-            j = i
-            if ch in ("b", "c") and j + 1 < n and src[j + 1] == "r":
-                j += 1
-            if src[j] == "r":
-                k = j + 1
-                while k < n and src[k] == "#":
-                    k += 1
-                if k < n and src[k] == '"':
-                    hashes = k - (j + 1)
-                    closing = '"' + ("#" * hashes)
-                    end = src.find(closing, k + 1)
-                    if end == -1:
-                        out.append(src[i:])
-                        break
-                    end += len(closing)
-                    out.append(src[i:end])
-                    i = end
-                    continue
-        # Normal string literal (including b"..." / c"...")
-        if ch == '"' or (ch in ("b", "c") and i + 1 < n and src[i + 1] == '"'):
-            start = i
-            if ch != '"':
-                i += 1
-            i += 1
-            while i < n:
-                if src[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if src[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            out.append(src[start:i])
-            continue
-        # Char literal (distinguished from lifetimes like `'a` or `'static`)
-        if ch == "'" and i + 1 < n:
-            if src[i + 1] == "\\":
-                end = i + 2
-                while end < n and src[end] != "'" and src[end] != "\n":
-                    end += 1
-                if end < n and src[end] == "'":
-                    out.append(src[i : end + 1])
-                    i = end + 1
-                    continue
-            elif i + 2 < n and src[i + 2] == "'":
-                out.append(src[i : i + 3])
-                i += 3
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+_EX10_FN_CALL_VECTORS: frozenset[str] = frozenset({"try_as_str"})
+
+_EX10_MMIO_REQUIRED_GUARD_CALLS: Tuple[str, ...] = (
+    "verify_volatile_read_write_guard",
+    "verify_volatile_wait_ready_guard",
+)
+
+
+def _has_rust_fn_call_site(masked_code: str, fn_name: str) -> bool:
+    """Return True if `masked_code` invokes `fn_name(...)` outside a `fn <fn_name>(` declaration."""
+    return bool(re.search(rf"(?<!\bfn\s)\b{re.escape(fn_name)}\s*\(", masked_code))
 
 
 def verify_exercise_security_parity(
@@ -1219,15 +1142,40 @@ def verify_exercise_security_parity(
             "or contains no `.rs` files"
         )
     else:
-        ex10_code = _strip_rust_comments(ex10_text)
+        ex10_code = _mask_rust_strings_and_comments(ex10_text)
+        ex10_lex = lex_rust2024_via_audit(ex10_text)
+        ex10_literals = {ex10_text[s:e] for s, e in ex10_lex.literal_spans}
         required_ex10 = EX10_NOSTD_PARITY_VECTORS + _EX10_HARDENED_XDP_PARITY_VECTORS
-        missing_ex10 = [vec for vec in required_ex10 if vec not in ex10_code]
+        missing_ex10: List[str] = []
+        for vec in required_ex10:
+            if vec.startswith("'") and vec.endswith("'"):
+                if vec not in ex10_literals:
+                    missing_ex10.append(vec)
+            elif vec in _EX10_FN_CALL_VECTORS:
+                if not re.search(rf"\b{re.escape(vec)}\s*\(", ex10_code):
+                    missing_ex10.append(vec)
+            elif vec not in ex10_code:
+                missing_ex10.append(vec)
         if missing_ex10:
             joined = ", ".join(missing_ex10)
             errors.append(
                 f"{ex10_rel}: security-parity lint: missing Level 10 no_std/MMIO/XDP parity "
                 f"vector(s): {joined}"
             )
+        ex10_mmio = ex10_src / "mmio.rs"
+        if ex10_mmio.is_file():
+            mmio_code = _mask_rust_strings_and_comments(snapshot_read_text(ex10_mmio))
+            missing_guards = [
+                guard
+                for guard in _EX10_MMIO_REQUIRED_GUARD_CALLS
+                if not _has_rust_fn_call_site(mmio_code, guard)
+            ]
+            if missing_guards:
+                joined = ", ".join(f"{g}(...)" for g in missing_guards)
+                errors.append(
+                    f"{ex10_rel}/mmio.rs: security-parity lint: missing invoked MMIO guard "
+                    f"call(s): {joined}"
+                )
 
     ex11_src = repo_root / "exercises" / "ex-11-hardening" / "src"
     ex11_rel = ex11_src.relative_to(repo_root).as_posix()
