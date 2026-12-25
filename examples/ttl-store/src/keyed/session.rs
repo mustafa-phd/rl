@@ -232,3 +232,182 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
         self.default_ttl_secs
     }
 }
+
+mod sealed {
+    /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير مدقّق جلسات.
+    pub trait Sealed {}
+}
+
+/// سمة مختومة (`Sealed Trait`) للتحقق من جلسة مُعمّاة وإرجاع مرجع للمطالبات `C`
+/// بزمن `O(1)` وبصفر تخصيصات كومة.
+///
+/// يمنع الختم عبر `mod sealed` أي حزمة خارجية من تنفيذ مدقّق جلسات مزوَّر:
+///
+/// ```compile_fail,E0277
+/// use ttl_store::SessionVerifier;
+/// use ttl_store::keyed::SessionRegistryError;
+///
+/// struct FakeVerifier;
+///
+/// // ❌ خطأ ترجمة E0277: SessionVerifier سمة مختومة عبر mod sealed الخاص
+/// impl SessionVerifier<u64> for FakeVerifier {
+///     fn verify_claims_at<'a>(&'a self, _session_token: &str, _now_unix: u64) -> Option<&'a u64> {
+///         None
+///     }
+///
+///     fn verify_claims<'a>(
+///         &'a self,
+///         _session_token: &str,
+///     ) -> Result<Option<&'a u64>, SessionRegistryError> {
+///         Ok(None)
+///     }
+/// }
+/// ```
+pub trait SessionVerifier<C>: sealed::Sealed {
+    /// يتحقق من رمز الجلسة عند اللحظة الزمنية الصريحة `now_unix` ويعيد مرجعًا للمطالبات `C`
+    /// بزمن `O(1)` وبصفر تخصيصات كومة.
+    fn verify_claims_at<'a>(&'a self, session_token: &str, now_unix: u64) -> Option<&'a C>;
+
+    /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي ويعيد مرجعًا للمطالبات `C`
+    /// أو خطأ ساعة النظام بفشل مغلق.
+    fn verify_claims<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<Option<&'a C>, SessionRegistryError>;
+}
+
+/// مُصدِر جلسات موثوق ومُعمّى (`AuthIssuer<D, C>`) فوق [`BlindedSessionRegistry<D, C>`]
+/// يوحّد البناء والتسجيل والإلغاء والتقليم والتحقق المختوم وحجب `Debug` وتصفير الذاكرة
+/// عند الإسقاط (`ZeroizeOnDrop` عند `C: ZeroizeOnDrop`) عبر مساحة العمل.
+pub struct AuthIssuer<D: KeyDomain, C> {
+    sessions: BlindedSessionRegistry<D, C>,
+}
+
+impl<D: KeyDomain, C: ZeroizeOnDrop> ZeroizeOnDrop for AuthIssuer<D, C> {}
+
+impl<D: KeyDomain, C> fmt::Debug for AuthIssuer<D, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthIssuer")
+            .field("sessions", &self.sessions)
+            .finish()
+    }
+}
+
+impl<D: KeyDomain, C> AuthIssuer<D, C> {
+    /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
+    pub fn try_new() -> Result<Self, SessionRegistryError> {
+        Ok(Self {
+            sessions: BlindedSessionRegistry::try_with_defaults()?,
+        })
+    }
+
+    /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
+    pub fn try_with_capacity(
+        max_sessions: usize,
+        default_ttl_secs: u64,
+    ) -> Result<Self, SessionRegistryError> {
+        Ok(Self {
+            sessions: BlindedSessionRegistry::try_with_capacity(max_sessions, default_ttl_secs)?,
+        })
+    }
+
+    /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي.
+    pub fn register_session(
+        &mut self,
+        session_token: impl AsRef<str>,
+        claims: C,
+    ) -> Result<(), SessionRegistryError> {
+        self.sessions.register_now(session_token.as_ref(), claims)
+    }
+
+    /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
+    pub fn register_session_at(
+        &mut self,
+        session_token: impl AsRef<str>,
+        claims: C,
+        now_unix: u64,
+        ttl_secs: u64,
+    ) -> Result<(), SessionRegistryError> {
+        self.sessions
+            .register_with_ttl(session_token.as_ref(), claims, now_unix, ttl_secs)
+    }
+
+    /// يتحقق من رمز الجلسة عند اللحظة `now_unix` بزمن `O(1)` وبصفر تخصيصات كومة.
+    #[inline]
+    pub fn verify_claims_at<'a>(&'a self, session_token: &str, now_unix: u64) -> Option<&'a C> {
+        self.sessions.verify(session_token, now_unix)
+    }
+
+    /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي بزمن `O(1)` وبصفر تخصيصات كومة.
+    #[inline]
+    pub fn verify_claims<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<Option<&'a C>, SessionRegistryError> {
+        self.sessions.verify_now(session_token)
+    }
+
+    /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
+    pub fn revoke_session(&mut self, session_token: &str) -> bool {
+        self.sessions.revoke(session_token)
+    }
+
+    /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
+    pub fn prune_expired_sessions(&mut self, now_unix: u64) -> usize {
+        self.sessions.prune_expired(now_unix)
+    }
+
+    /// يعيد عدد الجلسات المخزّنة حاليًا.
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// يعيد `true` إذا لم توجد جلسات مخزّنة.
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+}
+
+impl<D: KeyDomain, C> sealed::Sealed for AuthIssuer<D, C> {}
+
+impl<D: KeyDomain, C> SessionVerifier<C> for AuthIssuer<D, C> {
+    #[inline]
+    fn verify_claims_at<'a>(&'a self, session_token: &str, now_unix: u64) -> Option<&'a C> {
+        AuthIssuer::verify_claims_at(self, session_token, now_unix)
+    }
+
+    #[inline]
+    fn verify_claims<'a>(
+        &'a self,
+        session_token: &str,
+    ) -> Result<Option<&'a C>, SessionRegistryError> {
+        AuthIssuer::verify_claims(self, session_token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    crate::define_key_domains! {
+        TestAuthDomain => b"ttl_store.auth_issuer.test",
+    }
+
+    #[test]
+    fn auth_issuer_registers_verifies_revokes_and_prunes_sessions() {
+        let mut issuer = AuthIssuer::<TestAuthDomain, u64>::try_with_capacity(4, 60).unwrap();
+        assert!(issuer.is_empty());
+        issuer.register_session_at("tok-1", 42, 1_000, 60).unwrap();
+        assert_eq!(issuer.len(), 1);
+        assert_eq!(issuer.verify_claims_at("tok-1", 1_059), Some(&42));
+        assert_eq!(issuer.verify_claims_at("tok-1", 1_060), None);
+        assert_eq!(issuer.prune_expired_sessions(1_060), 1);
+        assert!(issuer.is_empty());
+
+        issuer.register_session_at("tok-2", 99, 1_000, 60).unwrap();
+        assert!(issuer.revoke_session("tok-2"));
+        assert!(!issuer.revoke_session("tok-2"));
+        assert_eq!(issuer.verify_claims_at("tok-2", 1_010), None);
+        assert!(format!("{issuer:?}").contains("[REDACTED]"));
+    }
+}

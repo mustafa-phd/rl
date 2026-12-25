@@ -138,8 +138,8 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     assert_eq!(
         validate_oidc_claims("state-abc-789", &bad_iss, &policy),
         Err(OidcError::Jwt(JwtError::InvalidIssuer {
-            expected: policy.expected_iss.to_string(),
-            actual: "https://evil.example.test".to_string(),
+            expected: policy.expected_iss.into(),
+            actual: "https://evil.example.test".into(),
         }))
     );
 
@@ -148,8 +148,8 @@ fn oidc_validation_enforces_state_nonce_iss_aud_exp_and_nbf() {
     assert_eq!(
         validate_oidc_claims("state-abc-789", &bad_aud, &policy),
         Err(OidcError::Jwt(JwtError::InvalidAudience {
-            expected: policy.expected_aud.to_string(),
-            actual: "other-client".to_string(),
+            expected: policy.expected_aud.into(),
+            actual: "other-client".into(),
         }))
     );
 
@@ -236,7 +236,7 @@ fn jwt_hs256_roundtrip_and_attack_rejections() {
     let signed_none_token = format!("{none_signing_input}.{none_mac}");
     assert_eq!(
         verify_jwt_hs256(&signed_none_token, &key, &policy),
-        Err(JwtError::AlgNoneForbidden("none".to_string()))
+        Err(JwtError::AlgNoneForbidden("none".into()))
     );
 
     // 2. رفض خوارزمية مغايرة (RS256): المزوّر يُرفض بـ InvalidSignature والموقَّع بـ DisallowedAlgorithm
@@ -253,7 +253,7 @@ fn jwt_hs256_roundtrip_and_attack_rejections() {
     let signed_rs256_token = format!("{rs256_signing_input}.{rs256_mac}");
     assert_eq!(
         verify_jwt_hs256(&signed_rs256_token, &key, &policy),
-        Err(JwtError::DisallowedAlgorithm("RS256".to_string()))
+        Err(JwtError::DisallowedAlgorithm("RS256".into()))
     );
 
     // 3. رفض توقيع مفتاح مختلف أو حمولة معدّلة
@@ -409,7 +409,7 @@ fn jti_revocation_check_enforces_denylist_empty_jti_and_ttl_pruning() {
     assert_eq!(
         verify_jwt_hs256_with_revocation(valid_token.as_str(), &key, &policy, &revocations),
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
-            jti.to_string()
+            jti.into()
         )))
     );
 
@@ -474,7 +474,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
         assert_eq!(
             verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &policy, &revocations),
             Err(AuthError::Revocation(RevocationError::TokenRevoked(
-                jti.to_string()
+                jti.into()
             )))
         );
         assert_eq!(
@@ -482,7 +482,7 @@ async fn revoked_jwt_never_resurrects_across_leeway_window_even_after_pruning_at
                 .verify_jwt(ed_token.as_str(), &policy, Some(&revocations))
                 .await,
             Err(AuthError::Revocation(RevocationError::TokenRevoked(
-                jti.to_string()
+                jti.into()
             )))
         );
     }
@@ -555,7 +555,7 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
         assert_eq!(
             verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &policy, &raw_store),
             Err(AuthError::Revocation(RevocationError::TokenRevoked(
-                jti.clone()
+                jti.as_str().into()
             )))
         );
         assert_eq!(
@@ -563,7 +563,7 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
                 .verify_jwt(ed_token.as_str(), &policy, Some(&raw_store))
                 .await,
             Err(AuthError::Revocation(RevocationError::TokenRevoked(
-                jti.clone()
+                jti.as_str().into()
             )))
         );
     }
@@ -590,7 +590,7 @@ async fn custom_revocation_store_with_raw_exp_still_rejects_during_leeway_via_lo
     assert_eq!(
         verify_jwt_hs256_with_revocation(small_tok.as_str(), &hs_key, &small_policy, &small_store),
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
-            "jti-near-epoch".to_string()
+            "jti-near-epoch".into()
         )))
     );
 }
@@ -741,7 +741,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
     assert_eq!(
         verify_jwt_hs256_with_revocation(hs_token.as_str(), &hs_key, &leeway_policy, &exact_store),
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
-            jti.to_string()
+            jti.into()
         )))
     );
     assert_eq!(
@@ -749,7 +749,7 @@ async fn verifier_accepts_matching_or_larger_revocation_store_leeway() {
             .verify_jwt(ed_token.as_str(), &leeway_policy, Some(&exact_store))
             .await,
         Err(AuthError::Revocation(RevocationError::TokenRevoked(
-            jti.to_string()
+            jti.into()
         )))
     );
 
@@ -854,13 +854,14 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
         let flood_tok =
             sign_jwt_eddsa_with_kid(&sk_v3, format!("random-attacker-kid-{i}"), &claims).unwrap();
         let flood_policy = sample_jwt_policy(1_700_000_110 + i);
+        let expected_kid = format!("random-attacker-kid-{i}");
         assert_eq!(
             verifier
                 .verify_jwt(flood_tok.as_str(), &flood_policy, Some(&revocations))
                 .await,
-            Err(AuthError::Jwks(JwksError::UnknownKeyId(format!(
-                "random-attacker-kid-{i}"
-            ))))
+            Err(AuthError::Jwks(JwksError::UnknownKeyId(
+                expected_kid.as_str().into()
+            )))
         );
     }
     assert_eq!(verifier.provider().fetch_count(), 1);
@@ -873,9 +874,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
         verifier
             .verify_jwt(missing_tok.as_str(), &after_cooldown, Some(&revocations))
             .await,
-        Err(AuthError::Jwks(JwksError::UnknownKeyId(
-            "kid-ghost".to_string()
-        )))
+        Err(AuthError::Jwks(JwksError::UnknownKeyId("kid-ghost".into())))
     );
     assert_eq!(verifier.provider().fetch_count(), 2);
 
@@ -903,7 +902,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
             .verify_jwt(confused_hs_token.as_str(), &next_window, Some(&revocations))
             .await,
         Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
-            "HS256".to_string()
+            "HS256".into()
         )))
     );
 
@@ -917,7 +916,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
             .verify_jwt(&forged_alg, &next_window, Some(&revocations))
             .await,
         Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
-            "RS256".to_string()
+            "RS256".into()
         )))
     );
 
@@ -928,9 +927,7 @@ async fn jwks_verifier_rotates_on_unknown_kid_enforces_cooldown_and_rejects_alg_
         verifier
             .verify_jwt(&forged_none, &next_window, Some(&revocations))
             .await,
-        Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
-            "None".to_string()
-        )))
+        Err(AuthError::Jwt(JwtError::AlgNoneForbidden("None".into())))
     );
     // رفض alg: None مبكرًا لا يستهلك تحديث JWKS
     assert_eq!(verifier.provider().fetch_count(), 3);
@@ -965,7 +962,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
             .verify_jwt(hs256_unknown_kid.as_str(), &policy, Some(&revocations))
             .await,
         Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
-            "HS256".to_string()
+            "HS256".into()
         )))
     );
     assert_eq!(verifier.provider().fetch_count(), 0);
@@ -981,7 +978,7 @@ async fn jwks_verifier_rejects_unsupported_algs_before_refresh_without_cooldown(
             .verify_jwt(&rs256_unknown_kid, &policy, Some(&revocations))
             .await,
         Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
-            "RS256".to_string()
+            "RS256".into()
         )))
     );
     assert_eq!(verifier.provider().fetch_count(), 0);
@@ -1110,7 +1107,7 @@ async fn sealed_auth_token_typestate_transitions_cleanly_and_is_send_sync() {
         .unwrap_err();
     assert_eq!(
         err,
-        AuthError::Revocation(RevocationError::TokenRevoked(jti))
+        AuthError::Revocation(RevocationError::TokenRevoked(jti.as_str().into()))
     );
 }
 
@@ -1160,8 +1157,8 @@ fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
     assert_eq!(
         verify_jwt_hs256(token.as_str(), &key, &policy),
         Err(JwtError::InvalidAudience {
-            expected: "api-c".to_string(),
-            actual: "api-a,api-b".to_string(),
+            expected: "api-c".into(),
+            actual: "api-a,api-b".into(),
         })
     );
 
@@ -1247,9 +1244,7 @@ async fn jwks_verifier_rejects_empty_and_duplicate_kid_without_wiping_cache() {
     ]);
     assert_eq!(
         verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
-        Err(AuthError::Jwks(JwksError::DuplicateKeyId(
-            "kid-dup".to_string()
-        )))
+        Err(AuthError::Jwks(JwksError::DuplicateKeyId("kid-dup".into())))
     );
     assert_eq!(verifier.cached_key_count(), 1);
     assert_eq!(
@@ -1292,7 +1287,7 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
         async fn fetch_jwks(&self) -> Result<Vec<JwkEntry>, JwksError> {
             self.fetch_count.fetch_add(1, Ordering::SeqCst);
             match &self.outcome {
-                RefreshOutcome::Failed => Err(JwksError::RefreshFailed("upstream 503".to_string())),
+                RefreshOutcome::Failed => Err(JwksError::RefreshFailed("upstream 503".into())),
                 RefreshOutcome::Empty => Ok(vec![]),
                 RefreshOutcome::MissingKid(vk) => Ok(vec![JwkEntry::try_ed25519("", *vk)?]),
                 RefreshOutcome::UnsafeKid(vk) => {
@@ -1316,7 +1311,7 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
     let cases = [
         (
             RefreshOutcome::Failed,
-            AuthError::Jwks(JwksError::RefreshFailed("upstream 503".to_string())),
+            AuthError::Jwks(JwksError::RefreshFailed("upstream 503".into())),
         ),
         (RefreshOutcome::Empty, AuthError::Jwks(JwksError::EmptyJwks)),
         (
@@ -1329,7 +1324,7 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
         ),
         (
             RefreshOutcome::DuplicateKid(sk_v1.verifying_key(), sk_v2.verifying_key()),
-            AuthError::Jwks(JwksError::DuplicateKeyId("kid-dup".to_string())),
+            AuthError::Jwks(JwksError::DuplicateKeyId("kid-dup".into())),
         ),
     ];
 
@@ -1351,9 +1346,7 @@ async fn jwks_verifier_enforces_cooldown_after_failed_or_malformed_refresh() {
         for _ in 0..4 {
             assert_eq!(
                 verifier.verify_jwt(tok_v2.as_str(), &policy, None).await,
-                Err(AuthError::Jwks(JwksError::UnknownKeyId(
-                    "kid-v2".to_string()
-                )))
+                Err(AuthError::Jwks(JwksError::UnknownKeyId("kid-v2".into())))
             );
         }
         assert_eq!(verifier.provider().fetch_count(), 1);
@@ -1575,9 +1568,7 @@ async fn jwks_verifier_rejects_future_iat_and_hardened_header_rules() {
     let none_tok = format!("{none_hdr}.{claims_b64}.sig");
     assert_eq!(
         verifier.verify_jwt(&none_tok, &policy, None).await,
-        Err(AuthError::Jwt(JwtError::AlgNoneForbidden(
-            "none".to_string()
-        )))
+        Err(AuthError::Jwt(JwtError::AlgNoneForbidden("none".into())))
     );
 
     let dot_kid_hdr =
@@ -1665,7 +1656,7 @@ async fn jwks_verifier_rejects_invalid_initial_kids_and_preserves_cache_on_unsaf
             MockJwksProvider::new(vec![]),
         )
         .err(),
-        Some(JwksError::DuplicateKeyId("kid-dup".to_string()))
+        Some(JwksError::DuplicateKeyId("kid-dup".into()))
     );
 
     // القائمة المبدئية الفارغة مقبولة لبدء التشغيل الكسول.
@@ -1783,8 +1774,8 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
             .verify_jwt(tok_v2.as_str(), &pinned_policy, None)
             .await,
         Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
-            expected: "kid-v1".to_string(),
-            actual: "kid-v2".to_string(),
+            expected: "kid-v1".into(),
+            actual: "kid-v2".into(),
         }))
     );
     assert_eq!(verifier.provider().fetch_count(), 0);
@@ -1796,8 +1787,8 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
             .verify_jwt(tok_unknown.as_str(), &pinned_policy, None)
             .await,
         Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
-            expected: "kid-v1".to_string(),
-            actual: "kid-unknown".to_string(),
+            expected: "kid-v1".into(),
+            actual: "kid-unknown".into(),
         }))
     );
     assert_eq!(verifier.provider().fetch_count(), 0);
@@ -1815,8 +1806,8 @@ async fn jwks_verifier_enforces_pinned_kid_before_cache_lookup_and_refresh() {
     assert_eq!(
         verifier.verify_jwt(&tok_unsafe, &pinned_policy, None).await,
         Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
-            expected: "kid-v1".to_string(),
-            actual: "../evil".to_string(),
+            expected: "kid-v1".into(),
+            actual: "../evil".into(),
         }))
     );
     let unsafe_pinned_policy = sample_jwt_policy(1_700_000_100).with_pinned_kid("../evil");

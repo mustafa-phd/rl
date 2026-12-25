@@ -1,8 +1,8 @@
 //! تمثيل وفك ترميز ترويسات `JWT`/`JWS` (`JwtHeader`، `JwtHeaderRef`، و`SafeJwtHeader`).
 
 use super::{
-    DEFAULT_MAX_JWT_HEADER_BYTES, JwtError, JwtHeaderPolicy, MAX_DECODED_JWT_HEADER_BYTES,
-    normalize_jwt_typ, validate_jwt_header, validate_safe_kid,
+    DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel, JwtError, JwtHeaderPolicy,
+    MAX_DECODED_JWT_HEADER_BYTES, normalize_jwt_typ, validate_jwt_header, validate_safe_kid,
 };
 use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use serde::{Deserialize, Serialize};
@@ -257,8 +257,8 @@ impl SafeJwtHeader {
         let typ = typ.into();
         if normalize_jwt_typ(&typ).is_none() {
             return Err(JwtError::InvalidTokenType {
-                expected: "valid RFC 7515/9068 typ".to_owned(),
-                actual: Some(typ),
+                expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
+                actual: Some(InlineLabel::from_str_trunc(&typ)),
             });
         }
         self.typ = Some(typ);
@@ -278,23 +278,10 @@ impl SafeJwtHeader {
         validate_jwt_header(header, &policy)
     }
 
-    /// يحوّل [`JwtHeader`] عامًا إلى [`SafeJwtHeader`] بعد التحقق من تثبيت `alg == "HS256"`
-    /// ورفض `jku` و`x5u` و`crit` وفحص أمان `kid` وصلاحية `typ`.
-    pub fn try_from_header(header: &JwtHeader) -> Result<Self, JwtError> {
-        Self::validate_hs256_policy(header)?;
-        if let Some(ref typ) = header.typ
-            && normalize_jwt_typ(typ).is_none()
-        {
-            return Err(JwtError::InvalidTokenType {
-                expected: "valid RFC 7515/9068 typ".to_owned(),
-                actual: Some(typ.clone()),
-            });
-        }
-        Ok(Self {
-            alg: "HS256",
-            typ: header.typ.clone(),
-            kid: header.kid.clone(),
-        })
+    /// يحوّل [`JwtHeader`] مملوكًا إلى [`SafeJwtHeader`] دون أي استنساخ (`clone`) بعد التحقق من
+    /// تثبيت `alg == "HS256"` ورفض `jku` و`x5u` و`crit` وفحص أمان `kid` وصلاحية `typ`.
+    pub fn try_from_header(header: JwtHeader) -> Result<Self, JwtError> {
+        Self::try_from(header)
     }
 
     /// يعيد الخوارزمية المثبّتة (`"HS256"` دائمًا).
@@ -313,27 +300,17 @@ impl SafeJwtHeader {
     }
 }
 
-impl TryFrom<&JwtHeader> for SafeJwtHeader {
-    type Error = JwtError;
-
-    fn try_from(header: &JwtHeader) -> Result<Self, Self::Error> {
-        Self::try_from_header(header)
-    }
-}
-
 impl TryFrom<JwtHeader> for SafeJwtHeader {
     type Error = JwtError;
 
     fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
         Self::validate_hs256_policy(&header)?;
-        if header
-            .typ
-            .as_deref()
-            .is_some_and(|typ| normalize_jwt_typ(typ).is_none())
+        if let Some(ref typ) = header.typ
+            && normalize_jwt_typ(typ).is_none()
         {
             return Err(JwtError::InvalidTokenType {
-                expected: "valid RFC 7515/9068 typ".to_owned(),
-                actual: header.typ,
+                expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
+                actual: Some(InlineLabel::from_str_trunc(typ)),
             });
         }
         Ok(Self {

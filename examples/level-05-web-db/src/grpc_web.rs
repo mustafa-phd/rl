@@ -4,6 +4,7 @@
 pub use authority_primitives::CorsCredentialsMode;
 use authority_primitives::{AuthorityError, CorsAllowOrigin, HttpOrigin, ValidatedAuthority};
 use thiserror::Error;
+use token_primitives::InlineLabel;
 use token_primitives::{base64_decode_into, base64_encode};
 
 /// علم إطار البيانات غير المضغوطة في بروتوكول `gRPC-Web`.
@@ -44,8 +45,8 @@ impl Default for GrpcWebDecodeLimits {
     }
 }
 
-/// أخطاء تأطير وفك إطارات `gRPC-Web` والتحقق من سياسة `CORS`.
-#[derive(Debug, Error, PartialEq, Eq)]
+/// أخطاء تأطير وفك إطارات `gRPC-Web` والتحقق من سياسة `CORS` بصفر تخصيصات كومة (`Copy`).
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum GrpcWebError {
     #[error("truncated gRPC-Web frame header (expected 5 bytes)")]
     TruncatedHeader,
@@ -70,13 +71,13 @@ pub enum GrpcWebError {
     #[error("invalid UTF-8 in gRPC-Web trailers frame")]
     InvalidTrailersUtf8,
     #[error("malformed trailer line: {0}")]
-    MalformedTrailerLine(String),
+    MalformedTrailerLine(InlineLabel),
     #[error("invalid trailer key: {0}")]
-    InvalidTrailerKey(String),
+    InvalidTrailerKey(InlineLabel),
     #[error("invalid trailer value for key '{0}'")]
-    InvalidTrailerValue(String),
+    InvalidTrailerValue(InlineLabel),
     #[error("unsupported gRPC-Web Content-Type: {0}")]
-    UnsupportedContentType(String),
+    UnsupportedContentType(InlineLabel),
     #[error("missing required CORS allow method: {0}")]
     MissingAllowedMethod(&'static str),
     #[error("missing required CORS allow header: {0}")]
@@ -86,7 +87,7 @@ pub enum GrpcWebError {
     #[error("wildcard CORS origin '*' is forbidden when credentials are enabled")]
     WildcardWithCredentials,
     #[error("invalid CORS allow origin: {0}")]
-    InvalidAllowOrigin(String),
+    InvalidAllowOrigin(InlineLabel),
     #[error("wildcard CORS allow header '*' is forbidden when credentials are enabled")]
     WildcardAllowHeaderWithCredentials,
 }
@@ -114,7 +115,7 @@ impl GrpcWebContentType {
             Ok(Self::Text)
         } else {
             Err(GrpcWebError::UnsupportedContentType(
-                header_value.to_string(),
+                InlineLabel::from_str_trunc(header_value),
             ))
         }
     }
@@ -206,10 +207,14 @@ pub fn encode_grpc_web_frames(frames: &[GrpcWebFrame]) -> Result<Vec<u8>, GrpcWe
 
                 for (k, v) in headers {
                     if !is_valid_trailer_key(k) {
-                        return Err(GrpcWebError::InvalidTrailerKey(k.clone()));
+                        return Err(GrpcWebError::InvalidTrailerKey(
+                            InlineLabel::from_str_trunc(k),
+                        ));
                     }
                     if !is_valid_trailer_value(v) {
-                        return Err(GrpcWebError::InvalidTrailerValue(k.to_ascii_lowercase()));
+                        return Err(GrpcWebError::InvalidTrailerValue(
+                            InlineLabel::from_ascii_lowercase_trunc(k),
+                        ));
                     }
                     out.extend(k.bytes().map(|b| b.to_ascii_lowercase()));
                     out.extend_from_slice(b": ");
@@ -241,18 +246,24 @@ impl<'a> GrpcWebTrailersRef<'a> {
             let body = text.strip_suffix("\r\n").unwrap_or(text);
             for line in body.split("\r\n") {
                 if line.is_empty() || line.contains('\r') || line.contains('\n') {
-                    return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
+                    return Err(GrpcWebError::MalformedTrailerLine(
+                        InlineLabel::from_str_trunc(line),
+                    ));
                 }
                 let Some((raw_k, raw_v)) = line.split_once(':') else {
-                    return Err(GrpcWebError::MalformedTrailerLine(line.to_string()));
+                    return Err(GrpcWebError::MalformedTrailerLine(
+                        InlineLabel::from_str_trunc(line),
+                    ));
                 };
                 if !is_valid_trailer_key(raw_k) {
-                    return Err(GrpcWebError::InvalidTrailerKey(raw_k.to_string()));
+                    return Err(GrpcWebError::InvalidTrailerKey(
+                        InlineLabel::from_str_trunc(raw_k),
+                    ));
                 }
                 let trimmed_v = raw_v.trim_matches(|c| c == ' ' || c == '\t');
                 if !is_valid_trailer_value(trimmed_v) {
                     return Err(GrpcWebError::InvalidTrailerValue(
-                        raw_k.to_ascii_lowercase(),
+                        InlineLabel::from_ascii_lowercase_trunc(raw_k),
                     ));
                 }
             }
@@ -563,7 +574,7 @@ impl GrpcWebCorsPolicy {
         )
         .map_err(|err| match err {
             AuthorityError::WildcardWithCredentials => GrpcWebError::WildcardWithCredentials,
-            _ => GrpcWebError::InvalidAllowOrigin(allow_origin.to_owned()),
+            _ => GrpcWebError::InvalidAllowOrigin(InlineLabel::from_str_trunc(allow_origin)),
         })?;
 
         validate_cors_methods_and_headers(

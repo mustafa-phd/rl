@@ -451,7 +451,9 @@ println!("5-gate temporal lease validation passed");
 
 - **سقوف الحجم قبل المصادقة (`open_paseto_v4_local`):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي **`DEFAULT_MAX_PASETO_BODY_BYTES`** (`64 KiB` لجسم الرمز المرمَّز بـ `Base64url`) و **`DEFAULT_MAX_PASETO_FOOTER_BYTES`** (`4 KiB` للتذييل المرمَّز) وطول `base64url_decoded_len_exact` بزمن `O(1)` (برفض `< 64B`).
 - **فكّ الترميز والمصادقة على المكدس (`StackScratch`):** تفك الدالة داخل **`StackScratch`** بسعة **`51 KiB`** إجمالًا (`48 KiB` للجسم بعد فك الترميز + `3 KiB` للتذييل = `52,224` بايتًا) وتطابق `BLAKE2b-256` بـ `ct_eq` بصفر تخصيص كومة؛ ولا تخصّص `SecretBuffer` إلا بعد نجاح المصادقة.
-- **عزل المفاتيح والـ `SafeJwtHeader`:** تفصل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey` بسمة `HmacKey` المختومة، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`، وتفرض `SafeJwtHeader::with_typ`/`with_kid` و `ValidatedAuthority<'_, HttpsUrl>` التحقق المسبق بلا إعادة تخصيص، مع تغليف `sign_jws_compact` بـ `Zeroizing` و `SecretString`.
+- **أخطاء الرفض الصفرية التخصيص (`JwtError` و `InlineLabel`):** في [`jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs) يحمل `JwtError` (من نوع `Copy`) تسميات الرفض داخل `InlineLabel` من `stack-buf-primitives` (مخزن مكدس بسعة 48 بايتًا وبتر `UTF-8` آمن دون `String`/`Vec`)، فلا يستنزف إغراق الترويسات المرفوضة الكومة (مُثبَت عبر `rl-alloc-counter::assert_zero_allocs`).
+- **عزل المفاتيح وتحقّق المنحنى:** تفصل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey` بسمة `HmacKey` المختومة، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`، مع تغليف `sign_jws_compact` بـ `Zeroizing` و `SecretString`.
+- **ترويسات وجمهور بلا نسخ زائد:** تستهلك `SafeJwtHeader::try_from_header` قيمة `JwtHeader` مملوكة (`TryFrom<JwtHeader>`) لنقل الحقول دون `.clone()`، وتُعيد `JwtAudience::as_display_string` قيمة `Cow<'_, str>` تستعير الجمهور المفرد بصفر تخصيص.
 
 ---
 

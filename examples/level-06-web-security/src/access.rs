@@ -8,9 +8,8 @@
 
 use crate::key_domains::AccessSessionDomain;
 use std::borrow::Cow;
-use std::fmt;
 use thiserror::Error;
-use ttl_store::keyed::{BlindedSessionRegistry, SessionRegistryError};
+use ttl_store::keyed::SessionRegistryError;
 pub use ttl_store::keyed::{DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -140,27 +139,21 @@ struct StoredActorSession {
     role: Role,
 }
 
-/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`] عبر [`BlindedSessionRegistry`]
-/// بتعمية `HMAC-SHA256` وزمن `O(1)` وسقف سعة ومهلة `TTL` وإلغاء وتصفير عند الإسقاط.
+/// مُصدِر جلسات موثوق يعمل كسلطة مرجعية لسكّ رموز قدرة [`Actor`]،
+/// مبني كغلاف رقيق فوق [`ttl_store::AuthIssuer`] المشترك.
 #[derive(ZeroizeOnDrop)]
-pub struct AuthIssuer {
-    sessions: BlindedSessionRegistry<AccessSessionDomain, StoredActorSession>,
-}
+pub struct AuthIssuer(ttl_store::AuthIssuer<AccessSessionDomain, StoredActorSession>);
 
-impl fmt::Debug for AuthIssuer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AuthIssuer")
-            .field("sessions", &self.sessions)
-            .finish()
+impl std::fmt::Debug for AuthIssuer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuthIssuer([REDACTED])")
     }
 }
 
 impl AuthIssuer {
     /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
     pub fn try_new() -> Result<Self, AccessError> {
-        Ok(Self {
-            sessions: BlindedSessionRegistry::try_with_defaults()?,
-        })
+        Ok(Self(ttl_store::AuthIssuer::try_new()?))
     }
 
     /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
@@ -168,9 +161,10 @@ impl AuthIssuer {
         max_sessions: usize,
         default_ttl_secs: u64,
     ) -> Result<Self, AccessError> {
-        Ok(Self {
-            sessions: BlindedSessionRegistry::try_with_capacity(max_sessions, default_ttl_secs)?,
-        })
+        Ok(Self(ttl_store::AuthIssuer::try_with_capacity(
+            max_sessions,
+            default_ttl_secs,
+        )?))
     }
 
     /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي (فشل مغلق عند خطأ الساعة).
@@ -181,8 +175,8 @@ impl AuthIssuer {
         user_id: u64,
         role: Role,
     ) -> Result<(), AccessError> {
-        self.sessions.register_now(
-            session_token.as_ref(),
+        self.0.register_session(
+            session_token,
             StoredActorSession {
                 tenant_id,
                 user_id,
@@ -202,8 +196,8 @@ impl AuthIssuer {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), AccessError> {
-        self.sessions.register_with_ttl(
-            session_token.as_ref(),
+        self.0.register_session_at(
+            session_token,
             StoredActorSession {
                 tenant_id,
                 user_id,
@@ -222,7 +216,7 @@ impl AuthIssuer {
         session_token: &str,
         now_unix: u64,
     ) -> Result<Actor, AccessError> {
-        let Some(entry) = self.sessions.verify(session_token, now_unix) else {
+        let Some(entry) = self.0.verify_claims_at(session_token, now_unix) else {
             return Err(AccessError::InvalidCredentials);
         };
         Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
@@ -230,22 +224,22 @@ impl AuthIssuer {
 
     /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
     pub fn revoke_session(&mut self, session_token: &str) -> bool {
-        self.sessions.revoke(session_token)
+        self.0.revoke_session(session_token)
     }
 
     /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
     pub fn prune_expired_sessions(&mut self, now_unix: u64) -> usize {
-        self.sessions.prune_expired(now_unix)
+        self.0.prune_expired_sessions(now_unix)
     }
 
     /// يعيد عدد الجلسات المخزّنة حاليًا.
     pub fn len(&self) -> usize {
-        self.sessions.len()
+        self.0.len()
     }
 
     /// يعيد `true` إذا لم توجد جلسات مخزّنة.
     pub fn is_empty(&self) -> bool {
-        self.sessions.is_empty()
+        self.0.is_empty()
     }
 }
 
@@ -259,7 +253,7 @@ impl SessionVerifier for AuthIssuer {
 
     #[inline]
     fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError> {
-        let Some(entry) = self.sessions.verify_now(session_token)? else {
+        let Some(entry) = self.0.verify_claims(session_token)? else {
             return Err(AccessError::InvalidCredentials);
         };
         Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
