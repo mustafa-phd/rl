@@ -1,5 +1,7 @@
+use std::net::Ipv4Addr;
+
 use authority_primitives::{
-    AuthorityError, AuthorityHost, HostHeader, HttpOrigin, HttpsIssuer, HttpsUrl,
+    AuthorityError, AuthorityHost, HostHeader, HttpOrigin, HttpsIssuer, HttpsUrl, OwnedAuthority,
     ValidatedAuthority, parse_strict_port,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
@@ -50,6 +52,11 @@ fn assert_authority_validation_performs_zero_heap_allocations() {
     let (port, d7) = measure_allocs(|| parse_strict_port("8443"));
     assert_eq!(port, Some(8443));
     assert_eq!(d7, AllocDelta::ZERO);
+
+    let (owned_ipv4, d8) = measure_allocs(|| OwnedAuthority::<HostHeader>::parse("127.0.0.1:8080"));
+    let owned_ipv4 = owned_ipv4.unwrap();
+    assert_eq!(owned_ipv4.host(), AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST));
+    assert_eq!(d8, AllocDelta::ZERO);
 }
 
 fn assert_https_issuer_cached_accessors_perform_zero_heap_allocations() {

@@ -245,6 +245,7 @@ fn is_secure_webauthn_origin(origin: ValidatedAuthority<'_, HttpOrigin>) -> bool
                         && host[host.len() - ".localhost".len()..]
                             .eq_ignore_ascii_case(".localhost"))
             }
+            AuthorityHost::Ipv4(addr) => addr.is_loopback(),
             AuthorityHost::Ipv6(addr) => addr.is_loopback(),
         },
     }

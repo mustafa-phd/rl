@@ -170,10 +170,12 @@ impl fmt::Display for ValidatedDnsName<'_> {
     }
 }
 
-/// مضيف محقَّق بصفر نسخ: إما اسم نطاق RFC 1035 مختوم ([`ValidatedDnsName`]) أو عنوان `IPv6` قياسي.
+/// مضيف محقَّق بصفر نسخ: إما اسم نطاق RFC 1035 مختوم ([`ValidatedDnsName`]) أو عنوان `IPv4`
+/// قياسي (`Ipv4Addr`) أو عنوان `IPv6` قياسي (`Ipv6Addr`).
 ///
 /// تطبق [`PartialEq`] مقارنة قياسية:
 /// - أسماء النطاقات (`DnsName`) تُقارن دون حساسية لحالة أحرف ASCII.
+/// - عناوين `IPv4` تُقارن بقيمتها القياسية (`Ipv4Addr`).
 /// - عناوين `IPv6` تُقارن بقيمتها القياسية (`Ipv6Addr`)، بحيث يطابق `[2001:db8::01]` عنوان `[2001:db8::1]`.
 ///
 /// يستحيل تزوير متغير `AuthorityHost::DnsName` من `&str` خام خارج الحزمة:
@@ -188,6 +190,8 @@ impl fmt::Display for ValidatedDnsName<'_> {
 pub enum AuthorityHost<'a> {
     /// اسم نطاق محقَّق وفق قواعد RFC 1035/1123 (مع رفض صيغ IPv4 الرقمية في التسمية اليمنى).
     DnsName(ValidatedDnsName<'a>),
+    /// عنوان IPv4 قياسي رباعي النقاط (`a.b.c.d`) مقبول في سياسة `HostHeader` وفق RFC 9110.
+    Ipv4(Ipv4Addr),
     /// عنوان IPv6 قياسي محلَّل من صيغة RFC 3986 المحصورة بأقواس مربعة.
     Ipv6(Ipv6Addr),
 }
@@ -196,6 +200,7 @@ impl PartialEq for AuthorityHost<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::DnsName(a), Self::DnsName(b)) => a == b,
+            (Self::Ipv4(a), Self::Ipv4(b)) => a == b,
             (Self::Ipv6(a), Self::Ipv6(b)) => a == b,
             _ => false,
         }
@@ -213,6 +218,10 @@ impl Hash for AuthorityHost<'_> {
                 1u8.hash(state);
                 addr.hash(state);
             }
+            Self::Ipv4(addr) => {
+                2u8.hash(state);
+                addr.hash(state);
+            }
         }
     }
 }
@@ -221,6 +230,7 @@ impl fmt::Display for AuthorityHost<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DnsName(name) => f.write_str(name.as_str()),
+            Self::Ipv4(addr) => write!(f, "{addr}"),
             Self::Ipv6(addr) => write!(f, "[{addr}]"),
         }
     }
@@ -373,25 +383,23 @@ pub(crate) fn parse_authority_host_and_port(
         return Err(AuthorityError::StrayBracket);
     }
 
-    if let Some((host, port_str)) = authority.split_once(':') {
+    let (host_str, port) = if let Some((host, port_str)) = authority.split_once(':') {
         if host.is_empty() {
             return Err(AuthorityError::InvalidHost);
         }
         let port = parse_strict_port(port_str).ok_or(AuthorityError::InvalidPort)?;
-        if !(allow_canonical_ipv4 && Ipv4Addr::from_str(host).is_ok()) {
-            validate_dns_name(host)?;
-        }
-        Ok((
-            AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(host)),
-            Some(port),
-        ))
+        (host, Some(port))
     } else {
-        if !(allow_canonical_ipv4 && Ipv4Addr::from_str(authority).is_ok()) {
-            validate_dns_name(authority)?;
-        }
-        Ok((
-            AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(authority)),
-            None,
-        ))
+        (authority, None)
+    };
+
+    if allow_canonical_ipv4 && let Ok(ipv4) = Ipv4Addr::from_str(host_str) {
+        return Ok((AuthorityHost::Ipv4(ipv4), port));
     }
+
+    validate_dns_name(host_str)?;
+    Ok((
+        AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(host_str)),
+        port,
+    ))
 }

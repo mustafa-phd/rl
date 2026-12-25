@@ -1,7 +1,7 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::authority::ValidatedAuthority;
 use crate::host::{AuthorityError, AuthorityHost, AuthorityScheme, ValidatedDnsName};
@@ -10,6 +10,7 @@ use crate::policy::{AuthorityPolicy, HostHeader, HttpOrigin, HttpsUrl};
 #[derive(Debug, Clone, Eq)]
 enum OwnedAuthorityHost {
     DnsName(String),
+    Ipv4(Ipv4Addr),
     Ipv6(Ipv6Addr),
 }
 
@@ -19,6 +20,7 @@ impl OwnedAuthorityHost {
             Self::DnsName(name) => {
                 AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(name.as_str()))
             }
+            Self::Ipv4(addr) => AuthorityHost::Ipv4(*addr),
             Self::Ipv6(addr) => AuthorityHost::Ipv6(*addr),
         }
     }
@@ -147,6 +149,7 @@ impl<P: AuthorityPolicy> OwnedAuthority<P> {
             AuthorityHost::DnsName(name) => {
                 OwnedAuthorityHost::DnsName(name.as_str().to_ascii_lowercase())
             }
+            AuthorityHost::Ipv4(addr) => OwnedAuthorityHost::Ipv4(addr),
             AuthorityHost::Ipv6(addr) => OwnedAuthorityHost::Ipv6(addr),
         };
         Self {
@@ -173,7 +176,7 @@ impl<P: AuthorityPolicy> OwnedAuthority<P> {
         self.scheme
     }
 
-    /// يعيد المضيف المحقَّق (`DnsName` أو `Ipv6`).
+    /// يعيد المضيف المحقَّق (`DnsName` أو `Ipv4` أو `Ipv6`).
     pub fn host(&self) -> AuthorityHost<'_> {
         self.host.as_borrowed()
     }

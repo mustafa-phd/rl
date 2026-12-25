@@ -431,21 +431,23 @@ dispatch_webhook(user_url); // E0308: expected `PinnedPublicEndpoint`, found `&s
 
 ### 4. مدقّق ترويسة `Host` والمنفذ القياسي (`RFC 9110`)
 
-ننتقل الآن إلى تهريب طلبات `HTTP`. أول لبنة مشتركة بين `HTTP/1.1` و`HTTP/2` هي التحقق من ترويسة `Host` (`uri-host [ ":" port ]`) وختم اسم النطاق داخل نوع خاص `ValidatedDnsName<'a>` لمنع تزويره ببايتات `CRLF` أو `userinfo@` أو منافذ شاذة مثل `:0443` أو `:+443`.
+ننتقل الآن إلى تهريب طلبات `HTTP`. أول لبنة مشتركة بين `HTTP/1.1` و`HTTP/2` هي تحليل ترويسة `Host` (`uri-host [ ":" port ]`) إلى نوعٍ مُغلَقٍ ثلاثي المتغيرات `AuthorityHost<'a>`: إما اسم نطاق مختوم `DnsName(ValidatedDnsName<'a>)` خاضع لـ `RFC 1035`، أو عنوان `Ipv4(Ipv4Addr)` رباعي النقاط القياسي، أو عنوان `Ipv6(Ipv6Addr)` محصور بأقواس مربعة.
 
-في الحزمة المرجعية [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) نُفوّض هذا التحقق بصفر تخصيص إلى `ValidatedAuthority::<HostHeader>::parse` من [`authority-primitives`](../examples/authority-primitives/). إليك المدقّق الصارم الوحيد الذي يفرض فحص ASCII وبايتات التحكم و`?` و`#` وحدود مقاطع DNS (طول المقطع `<= 63`، الإجمالي `<= 253`، وبلا شرطات طرفية):
+لماذا لا نُخزّن `127.0.0.1` داخل `ValidatedDnsName`؟ لأن `RFC 1035` يرفض التسميات الرقمية الخالصة في نهاية النطاق، وإدخال `IPv4` داخل `DnsName` يكسر هذا الضمان ويضطر `OwnedAuthority<HostHeader>` إلى حجز `String` على الكومة بدل تخزين 4 بايتات مضمّنة (`Ipv4Addr`) بصفر تخصيص.
+
+في الحزمة المرجعية [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) نُفوّض التحقق إلى `ValidatedAuthority::<HostHeader>::parse` من [`authority-primitives`](../examples/authority-primitives/)؛ إليك المدقّق الصارم الذي يفصل المتغيرات الثلاثة ويفرض حدود مقاطع DNS (المقطع `<= 63`، الإجمالي `<= 253`، وبلا تسمية أخيرة رقمية):
 
 ```rust
+use std::net::Ipv4Addr;
 mod host {
-    use std::net::Ipv6Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
     #[derive(Clone, Copy, Eq)]
     pub struct ValidatedDnsName<'a>(&'a str);
     impl PartialEq for ValidatedDnsName<'_> {
         fn eq(&self, other: &Self) -> bool { self.0.eq_ignore_ascii_case(other.0) }
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum AuthorityHost<'a> { DnsName(ValidatedDnsName<'a>), Ipv6(Ipv6Addr) }
-
+    pub enum AuthorityHost<'a> { DnsName(ValidatedDnsName<'a>), Ipv4(Ipv4Addr), Ipv6(Ipv6Addr) }
     fn valid_port(p: &str) -> Option<u16> {
         let ok = !p.is_empty() && !p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit());
         ok.then(|| p.parse::<u16>().ok().filter(|&n| n > 0)).flatten()
@@ -462,7 +464,9 @@ mod host {
             Some((h, p)) => (h, Some(valid_port(p)?)),
             None => (val, None),
         };
-        let valid_dns = !h.is_empty() && h.len() <= 253
+        if let Ok(v4) = h.parse::<Ipv4Addr>() { return Some((AuthorityHost::Ipv4(v4), p)); }
+        let last = h.rsplit('.').next().unwrap_or("");
+        let valid_dns = !h.is_empty() && h.len() <= 253 && !last.bytes().all(|b| b.is_ascii_digit())
             && !h.starts_with('.') && !h.ends_with('.') && !h.contains("..")
             && h.split('.').all(|l| {
                 !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
@@ -471,13 +475,12 @@ mod host {
         valid_dns.then_some((AuthorityHost::DnsName(ValidatedDnsName(h)), p))
     }
 }
-
-assert!(host::parse_authority("[2001:0db8::1]:443") == host::parse_authority("[2001:db8::1]:443"));
-assert!(host::parse_authority("API.Ex.com:443") == host::parse_authority("api.ex.com:443"));
-assert!(host::parse_authority("evil@api.ex").is_none());
-assert!(host::parse_authority("a:0443").is_none() && host::parse_authority("-bad.ex").is_none());
-assert!(host::parse_authority("api.ex?q=1").is_none());
-assert!(host::parse_authority("api.ex#frag").is_none());
+use host::{AuthorityHost::Ipv4, parse_authority};
+assert!(parse_authority("[2001:0db8::1]:443") == parse_authority("[2001:db8::1]:443"));
+assert!(parse_authority("127.0.0.1:8080") == Some((Ipv4(Ipv4Addr::LOCALHOST), Some(8080))));
+assert!(parse_authority("API.Ex.com:443") == parse_authority("api.ex.com:443"));
+["evil@api.ex", "2130706433", "a:0443", "-bad.ex", "api.ex?q=1", "api.ex#frag"]
+    .into_iter().for_each(|bad| assert!(parse_authority(bad).is_none()));
 println!("Strict RFC 9110 authority parser verified");
 // Strict RFC 9110 authority parser verified
 ```
