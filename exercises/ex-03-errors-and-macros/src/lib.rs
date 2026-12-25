@@ -307,9 +307,7 @@ pub fn resolve_additive_features<'a>(
 /// `(schema_version, build_profile, build_target)` من متغيرات البيئة
 /// `EX03_SCHEMA_VERSION` و `EX03_BUILD_PROFILE` و `EX03_BUILD_TARGET`.
 pub fn build_metadata_summary() -> (&'static str, &'static str, &'static str) {
-    todo!(
-        "أعد (env!(\"EX03_SCHEMA_VERSION\"), env!(\"EX03_BUILD_PROFILE\"), env!(\"EX03_BUILD_TARGET\"))"
-    )
+    todo!("نفّذ قراءة متغيرات البناء المحقونة من build.rs وقت الترجمة دون قيم ثابتة مرمّزة")
 }
 
 /// دالة اختيارية إضافية لا تُترجم إلا عند تفعيل الميزة `audit-tags`.
@@ -411,6 +409,69 @@ mod tests {
         ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("lib.rs"))
     }
 
+    fn parsed_mutation_lab_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!("mutation_lab.rs"))
+    }
+
+    fn parsed_proc_macro_source() -> ex_guard_kit::ParsedSource {
+        ex_guard_kit::ParsedSource::parse_cached_or_panic(include_str!(
+            "../ex-03-proc-macro/src/lib.rs"
+        ))
+    }
+
+    fn assert_proc_macro_ast_guards() {
+        let proc_macro_ast = parsed_proc_macro_source();
+        assert!(
+            proc_macro_ast.has_inner_attr("#![forbid(unsafe_code)]"),
+            "يجب أن تحتفظ ex-03-proc-macro بسمة #![forbid(unsafe_code)]"
+        );
+
+        let derive_body = proc_macro_ast
+            .fn_body("derive_audit_fields")
+            .expect("يجب أن تبقى دالة derive_audit_fields معرّفة في ex-03-proc-macro/src/lib.rs");
+        assert!(
+            derive_body.contains_call("parse_named_struct"),
+            "يجب أن تستدعي derive_audit_fields دالة parse_named_struct للتحقق من البنية المسمّاة"
+        );
+        assert!(
+            derive_body.contains_ident("fields_stream"),
+            "يجب أن تستهلك derive_audit_fields تدفق الحقول `fields_stream` فعليًا بدل تجاهله"
+        );
+
+        let trace_body = proc_macro_ast
+            .fn_body("trace_tag")
+            .expect("يجب أن تبقى دالة trace_tag معرّفة في ex-03-proc-macro/src/lib.rs");
+        assert!(
+            trace_body.contains_call("parse_non_empty_tag")
+                && trace_body.contains_call("parse_fn_name"),
+            "يجب أن تتحقق trace_tag من الوسم واسم الدالة عبر parse_non_empty_tag و parse_fn_name"
+        );
+        assert!(
+            trace_body.contains_ident("validated_tag"),
+            "يجب أن تستخدم trace_tag الوسم المُحقَّق منه `validated_tag` فعليًا في الكود المولَّد"
+        );
+
+        for forbidden_lit in [
+            "ProcMacroAuditEvent",
+            "EmptyAuditRecord",
+            "RawIdentAuditRecord",
+            "tenant",
+            "bytes",
+            "payload_len",
+            "sample_traced_handler",
+            "verify_auth_handler",
+            "billing_charge_handler",
+            "level3.audit.emit",
+            "level3.auth.verify",
+            "level3.billing.charge",
+        ] {
+            assert!(
+                !proc_macro_ast.has_string_literal(forbidden_lit),
+                "يُحظر ترميز القيمة الاختبارية `{forbidden_lit}` بشكل ثابت داخل ex-03-proc-macro/src/lib.rs"
+            );
+        }
+    }
+
     // ------------------------------------------------------------------------
     // اختبارات التمرين 1: هندسة الأخطاء
     // ------------------------------------------------------------------------
@@ -488,8 +549,7 @@ mod tests {
                 &["ConfigLoadError", "CliParseError", "FrameError"],
             )
             .expect("حارس #[non_exhaustive] في src/cli_framing.rs");
-        let mut_ast = ex_guard_kit::ParsedSource::parse(include_str!("mutation_lab.rs"))
-            .expect("mutation_lab.rs must parse cleanly");
+        let mut_ast = parsed_mutation_lab_source();
         mut_ast
             .assert_non_exhaustive("src/mutation_lab.rs", &["RecordParseError"])
             .expect("حارس #[non_exhaustive] في src/mutation_lab.rs");
@@ -584,7 +644,30 @@ mod tests {
             assert!(!can_admit_request(100, 5, &StubMeter(consumed)));
         }
 
-        // تمرين اختبار الطفرات (درس 3.3): يجب أن تنجح verify_record_parser على المرجع وتقتل جميع الطفرات
+        // حارس بنيوي: يجب أن تستدعي verify_record_parser الدالة المُمرّرة `parser` دون الإشارة إلى المرجع أو مقارنة مؤشرات الدوال
+        let mut_ast = parsed_mutation_lab_source();
+        let verify_body = mut_ast
+            .fn_body("verify_record_parser")
+            .expect("يجب أن تبقى دالة verify_record_parser معرّفة في src/mutation_lab.rs");
+        assert!(
+            verify_body.contains_call("parser"),
+            "يجب أن تستدعي verify_record_parser الدالة المُمرّرة `parser` فعليًا للتحقق من سلوكها"
+        );
+        assert!(
+            !verify_body.contains_ident("reference_parse_kv_record")
+                && !verify_body.contains_ident("equivalent_forwarding_parser"),
+            "يُحظر الإشارة إلى `reference_parse_kv_record` أو `equivalent_forwarding_parser` داخل verify_record_parser"
+        );
+        assert!(
+            !verify_body.has_as_cast_to("usize")
+                && !verify_body.has_as_cast_to("isize")
+                && !verify_body.has_as_cast_to("*const")
+                && !verify_body.has_as_cast_to("*mut")
+                && !verify_body.contains_ident("fn_addr_eq"),
+            "يُحظر تحويل أو مقارنة عناوين مؤشرات الدوال داخل verify_record_parser"
+        );
+
+        // تمرين اختبار الطفرات (درس 3.3): يجب أن تنجح verify_record_parser على المرجع والغلاف المكافئ وتقتل جميع الطفرات
         mutation_lab::assert_fault_catching_suite_kills_all_mutants();
     }
 
@@ -903,9 +986,31 @@ mod tests {
         bytes: usize,
     }
 
+    #[derive(AuditFields)]
+    struct EmptyAuditRecord {}
+
+    #[derive(AuditFields)]
+    #[allow(dead_code)]
+    struct RawIdentAuditRecord {
+        pub r#match: u16,
+        pub(crate) r#async: bool,
+        #[allow(dead_code)]
+        payload_len: usize,
+    }
+
     #[trace_tag("level3.audit.emit")]
     fn sample_traced_handler(x: u32) -> u32 {
         x + 1
+    }
+
+    #[trace_tag("level3.auth.verify")]
+    fn verify_auth_handler(valid: bool) -> &'static str {
+        if valid { "allow" } else { "deny" }
+    }
+
+    #[trace_tag("level3.billing.charge")]
+    fn billing_charge_handler(cents: u64) -> u64 {
+        cents * 2
     }
 
     #[test]
@@ -926,14 +1031,34 @@ mod tests {
         let empty = header_rules! {};
         assert!(empty.is_empty());
 
-        // تمرين الماكرو الإجرائي (درس 3.4): #[derive(AuditFields)] و #[trace_tag("...")]
+        // حارس بنيوي على ex-03-proc-macro/src/lib.rs لمنع القيم الثابتة المرمّزة وتجاهل المدخلات
+        assert_proc_macro_ast_guards();
+
+        // تمرين الماكرو الإجرائي (درس 3.4): #[derive(AuditFields)] على عدة بنى متمايزة و #[trace_tag("...")] على عدة دوال
         assert_eq!(
             ProcMacroAuditEvent::field_names(),
             &["tenant", "type", "bytes"]
         );
         assert_eq!(ProcMacroAuditEvent::field_count(), 3);
+
+        assert_eq!(EmptyAuditRecord::field_names(), &[] as &[&str]);
+        assert_eq!(EmptyAuditRecord::field_count(), 0);
+
+        assert_eq!(
+            RawIdentAuditRecord::field_names(),
+            &["match", "async", "payload_len"]
+        );
+        assert_eq!(RawIdentAuditRecord::field_count(), 3);
+
         assert_eq!(sample_traced_handler(41), 42);
         assert_eq!(sample_traced_handler_tag(), "level3.audit.emit");
+
+        assert_eq!(verify_auth_handler(true), "allow");
+        assert_eq!(verify_auth_handler(false), "deny");
+        assert_eq!(verify_auth_handler_tag(), "level3.auth.verify");
+
+        assert_eq!(billing_charge_handler(25), 50);
+        assert_eq!(billing_charge_handler_tag(), "level3.billing.charge");
     }
 
     // ------------------------------------------------------------------------
@@ -984,18 +1109,40 @@ mod tests {
             Err("unknown-feat")
         );
 
+        // حارس بنيوي: يجب أن تقرأ build_metadata_summary متغيرات build.rs وقت الترجمة عبر env! أو option_env!
+        let lib_ast = parsed_lib_source();
+        let build_meta_body = lib_ast
+            .fn_body("build_metadata_summary")
+            .expect("يجب أن تبقى دالة build_metadata_summary معرّفة في src/lib.rs");
+        assert!(
+            build_meta_body.contains_macro_call("env")
+                || build_meta_body.contains_macro_call("option_env"),
+            "يجب أن تقرأ build_metadata_summary متغيرات build.rs وقت الترجمة عبر env! أو option_env! بدل إرجاع سلاسل ثابتة"
+        );
+
         // تمرين build.rs (درس 3.1): التحقق من متغيرات cargo::rustc-env المحقونة وقت الترجمة
         let (schema_ver, build_profile, build_target) = build_metadata_summary();
+        assert_eq!(Some(schema_ver), option_env!("EX03_SCHEMA_VERSION"));
         assert_eq!(schema_ver, "3.1.0");
+        assert_eq!(Some(build_profile), option_env!("EX03_BUILD_PROFILE"));
         assert!(!build_profile.is_empty() && build_profile != "unknown");
+        assert_eq!(Some(build_target), option_env!("EX03_BUILD_TARGET"));
         assert!(!build_target.is_empty() && build_target != "unknown");
     }
 
     #[cfg(feature = "audit-tags")]
     #[test]
     fn additive_audit_tags_feature_formats_tenant_id_without_breaking_default() {
-        let tenant = tenant_registry::register_tenant("US", "Core Ops").expect("مستأجر صالح");
-        assert_eq!(format_audit_tag(&tenant), "tag:us/core-ops");
+        let cases = [
+            ("US", "Core Ops", "tag:us/core-ops"),
+            ("  EU  ", "  Acme Corp  ", "tag:eu/acme-corp"),
+            ("AP", "Edge Gateway", "tag:ap/edge-gateway"),
+        ];
+        for (region, raw_name, expected) in cases {
+            let tenant = tenant_registry::register_tenant(region, raw_name)
+                .expect("يجب تسجيل معرّف مستأجر صالح بعد التطبيع");
+            assert_eq!(format_audit_tag(&tenant), expected);
+        }
     }
 
     // ------------------------------------------------------------------------

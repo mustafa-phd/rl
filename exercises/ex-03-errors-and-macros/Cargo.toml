@@ -17,6 +17,7 @@ ex-03-proc-macro = { path = "ex-03-proc-macro" }
 [dev-dependencies]
 ex-guard-kit.workspace = true
 rl-test-utils = { path = "../../examples/rl-test-utils" }
+trybuild.workspace = true
 
 [lints]
 workspace = true
