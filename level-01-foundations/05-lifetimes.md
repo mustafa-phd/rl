@@ -176,7 +176,7 @@ register_tag(&local); // خطأ ترجمة E0597: `local` does not live long eno
 
 **لماذا يفشل؟** `local` يُحرَّر عند نهاية النطاق بينما تطلب `register_tag` مرجعًا يعيش طوال البرنامج (`'static`). الحل إما تمرير نص حرفي ثابت (`"temp"`) أو تغيير التوقيع ليقبل ملكية `String`.
 
-هذا هو جوهر القيد العام `T: 'static` الذي يعني «نوع خالٍ من المراجع المؤقتة»، وسنفصّله مع الأنواع العامة والسمات و `+ use<'a>` في [2.3a الأنواع العامة وقيود السمات](../level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md) و [2.3b كائنات السمات](../level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md).
+هذا هو جوهر القيد العام `T: 'static` الذي يعني «نوع خالٍ من المراجع المؤقتة»، وسنفصّله مع الأنواع العامة والسمات و `+ use<'a>` في [2.2 الأنواع العامة وقيود السمات](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md) و [2.3 كائنات السمات](../level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md).
 
 ## مدد الصلاحية غير المعجمية (`NLL` — Non-Lexical Lifetimes)
 
@@ -195,7 +195,7 @@ println!("scores={scores:?}");
 ```
 
 - **حدود NLL وPolonius:** في بعض أنماط الإرجاع الشرطي من دالة (مثل البحث في `HashMap` وإرجاع مرجع إن وُجد أو الإدخال عند الغياب)، قد يمدّ NLL الاستعارة تحفظيًا عبر مسار `None`؛ وحتى تفعيل مدقق الجيل القادم **`Polonius`** افتراضيًا، استخدم واجهة `Entry` (`map.entry(k).or_insert(...)`) كحل إنتاجي نظيف.
-- **ماذا عن `for<'a>` (القيود عالية الرتبة — HRTBs)؟** سنطبّقها عمليًا على مؤشرات الدوال في [1.8 التباين ومدد الصلاحية](08-lifetime-variance.md) وعلى الإغلاقات في [2.4 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md).
+- **ماذا عن `for<'a>` (القيود عالية الرتبة — HRTBs)؟** سنطبّقها عمليًا على مؤشرات الدوال في [1.8 التباين ومدد الصلاحية](08-lifetime-variance.md) وعلى الإغلاقات في [2.5 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/05-iterators-and-closures.md).
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 

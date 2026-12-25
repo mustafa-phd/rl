@@ -1,4 +1,4 @@
-# 2.4 المكررات والدوال المغلقة (`Iterator`, `Fn`/`FnMut`/`FnOnce`)
+# 2.5 المكررات والدوال المغلقة (`Iterator`, `Fn`/`FnMut`/`FnOnce`)
 
 المكررات (`Iterator`) في Rust **كسولة (`Lazy`)** — لا تُنفّذ أي عمل ولا تخصّص مصفوفات وسيطة حتى يستدعي المستهلك دالة مثل `sum()` أو `collect()`، ويدمجها المترجم مع الدوال المغلقة (التي تُفكّك إلى هياكل مجهولة متخصصة أحاديًا) في حلقة واحدة سريعة تزيل فحوصات الحدود (`Bounds Checks`).
 
@@ -45,22 +45,19 @@ consume(); // خطأ ترجمة E0382: use of moved value: `consume`
 
 ## 2. بناء المصفوفات ثابتة الطول بإغلاق: `std::array::from_fn` مع `const generics`
 
-في [الدرس 2.3أ](03a-generics-and-trait-bounds.md) كتبنا حلقة `for` يدوية مع مصفوفة مؤقتة `[0.0; N]` لجمع متجهين من النوع `VecN<Unit, const N: usize>`. الآن وبعد أن تعلّمت الدوال المغلقة، تمنحك المكتبة القياسية **`std::array::from_fn(|i| ...)`** التي تستدعي الإغلاق لكل فهرس `0..N` وتبني المصفوفة `[T; N]` مباشرةً دون أي تهيئة مؤقتة (حتى للأنواع التي لا تطبّق `Copy` أو `Default`):
+في [الدرس 2.2](02-generics-and-trait-bounds.md) كتبنا حلقة `for` يدوية مع مصفوفة مؤقتة `[0.0; N]` لجمع متجهين من النوع `VecN<const N: usize>`. الآن وبعد أن تعلّمت الدوال المغلقة، تمنحك المكتبة القياسية **`std::array::from_fn(|i| ...)`** التي تستدعي الإغلاق لكل فهرس `0..N` وتبني المصفوفة `[T; N]` مباشرةً دون أي تهيئة مؤقتة (حتى للأنواع التي لا تطبّق `Copy` أو `Default`):
 
 ```rust
-use std::marker::PhantomData;
+struct VecN<const N: usize> { vals: [f64; N] }
 
-struct Meters;
-struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<fn() -> Unit> }
-
-impl<Unit, const N: usize> VecN<Unit, N> {
-    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
+impl<const N: usize> VecN<N> {
+    fn new(vals: [f64; N]) -> Self { Self { vals } }
     fn add(self, rhs: Self) -> Self {
         Self::new(std::array::from_fn(|i| self.vals[i] + rhs.vals[i]))
     }
 }
 
-let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
 println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
 ```
@@ -357,4 +354,4 @@ println!("countdown={out:?}");
 - استخدم `.collect::<Result<Vec<_>, _>>()` لتجميع النتائج بقصر الدائرة، و`for<'a>` (HRTB) عندما تحتاج الدالة المناداة لتمرير مراجع محلية للـ Closure.
 - سلاسل `Iterator` كسولة وتندمج عبر `LLVM` في حلقة واحدة بلا تخصيص وسيط ولا فحوصات حدود؛ اطلب دائمًا أضعف قيد ممكن (`FnOnce` ثم `FnMut` ثم `Fn`)، وطبّقها عمليًا في مختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [The Rust Programming Language (Ch. 13)](https://doc.rust-lang.org/book/)، [The Rustonomicon — Higher-Rank Trait Bounds (HRTBs)](https://doc.rust-lang.org/nomicon/hrtb.html)، [The Rust Reference — Closure Types](https://doc.rust-lang.org/reference/types/closure.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md) | **التالي:** [2.5 المؤشرات الذكية والتعديل الداخلي](05-smart-pointers-and-interior-mutability.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 13)](https://doc.rust-lang.org/book/)، [The Rustonomicon — Higher-Rank Trait Bounds (HRTBs)](https://doc.rust-lang.org/nomicon/hrtb.html)، [The Rust Reference — Closure Types](https://doc.rust-lang.org/reference/types/closure.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.4 المؤشرات الذكية والتعديل الداخلي](04-smart-pointers-and-interior-mutability.md) | **التالي:** [2.6 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](06-typestate-and-invariants.md) | **الدليل:** [دليل المستوى](./README.md)

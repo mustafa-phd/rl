@@ -1,26 +1,50 @@
-# 2.5 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`/`Arc`, `Weak`, `Cell`/`RefCell`, `OnceLock`/`LazyLock`, `Cow`, `UnsafeCell`)
+# 2.4 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`/`Arc`, `Weak`, `Cell`/`RefCell`, `OnceLock`/`LazyLock`, `Cow`, `UnsafeCell`)
 
-المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceLock`/`LazyLock` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
+المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box` للأنواع العودية وكائنات السمات المملوكة `Box<dyn Trait>`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceLock`/`LazyLock` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
 
-**خريطة الدرس:** نبدأ من الصفر بـ `Box<T>` للأنواع العودية، ثم `Rc<RefCell<T>>` و `Weak<T>` و `Cow<'a, str>` قبل جمعها في **مثال عملي** متكامل، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (تنظيف RAII بترتيب LIFO و `std::mem::drop`)** و `Box<[T]>`، ونميّز بين `Cell` و `RefCell` و `OnceLock`/`LazyLock` و `UnsafeCell<T>`.
+**خريطة الدرس:** نبدأ بـ **`Box<T>`** (للأنواع العودية وتقليص الحالات الضخمة من [الدرس 2.1](01-structs-enums-and-adts.md))، ثم `Rc<RefCell<T>>` و`Weak<T>` و`Cow<'a, str>` قبل **مثال عملي** جامع، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (RAII بترتيب LIFO)** و`Box<[T]>` و **`Box<dyn Trait + Send + Sync + 'static>`** (من [الدرس 2.3](03-associated-types-and-trait-objects.md))، وأخيرًا `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`UnsafeCell<T>`.
 
-## `Box<T>`: التخصيص الفردي على الـ `Heap` والأنواع العودية
+## `Box<T>`: التخصيص الفردي على الـ `Heap`، الأنواع العودية، وتقليص الحالات الضخمة
 
-يخصّص **`Box<T>`** قيمةً واحدةً على الـ `Heap` ويخزّن على الـ `Stack` مؤشرًا مالكًا وحيدًا ثابت الحجم (8 بايت على 64-بت). وهذا يجعله ضروريًا للأنواع العودية مثل القوائم المترابطة حيث لا يعرف المترجم حجم النوع دون غير مباشرية المؤشر:
+يخصّص **`Box<T>`** قيمةً واحدةً على الـ `Heap` ويخزّن على الـ `Stack` مؤشرًا مالكًا وحيدًا ثابت الحجم (8 بايت على 64-بت). وهذا يحلّ مشكلتين واجهناهما في [الدرس 2.1](01-structs-enums-and-adts.md):
+1. **الأنواع العودية (`Recursive ADTs`):** مثل أشجار التعبير `Expr` حيث يرفض المترجم التضمين المباشر بالخطأ `E0072` لأن حجم النوع يصبح لا نهائيًا؛ تغليف الأبناء بـ `Box<Expr>` يكسر اللانهاية بمؤشر ثابت الحجم.
+2. **تقليص الحالات الضخمة في `enum`:** تغليف حالة نادرة ضخمة (`[u8; 256]`) بـ `Box<[u8; 256]>` يقلّص حجم التعداد على المكدس من `257` بايت إلى `16` بايت فقط!
 
 ```rust
-enum List { Cons(i32, Box<List>), Nil }
-
-fn sum(l: &List) -> i32 {
-    match l {
-        List::Cons(v, next) => v + sum(next),
-        List::Nil => 0,
+enum Expr {
+    Val(i32),
+    Add(Box<Expr>, Box<Expr>),
+}
+impl Expr {
+    fn eval(&self) -> i32 {
+        match self {
+            Expr::Val(n) => *n,
+            Expr::Add(lhs, rhs) => lhs.eval() + rhs.eval(),
+        }
     }
 }
-
-let list = List::Cons(10, Box::new(List::Cons(20, Box::new(List::Nil))));
-assert_eq!(sum(&list), 30);
+let ast = Expr::Add(Box::new(Expr::Val(10)), Box::new(Expr::Val(32)));
+println!("eval={}", ast.eval());
+// eval=42
 ```
+
+وبالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
+
+```rust
+use std::mem::size_of;
+
+#[allow(dead_code)]
+enum FatEvent { Ping(u8), Payload([u8; 256]) }
+#[allow(dead_code)]
+enum LeanEvent { Ping(u8), Payload(Box<[u8; 256]>) }
+
+let _lean = LeanEvent::Payload(Box::new([0u8; 256]));
+assert_eq!((size_of::<FatEvent>(), size_of::<LeanEvent>()), (257, 16));
+println!("Fat={}B | Lean={}B", size_of::<FatEvent>(), size_of::<LeanEvent>());
+// Fat=257B | Lean=16B
+```
+
+> **تحذير أمني وهندسي (`Stack Overflow DoS` من الإسقاط العودي التلقائي):** عند إسقاط شجرة `Expr` أو قائمة `List` عميقة جدًا بعشرات الآلاف من العُقد، يستدعي `Drop` التلقائي نفسه عوديًا حتى يفيض مكدس الخيط (**Stack Overflow — DoS**). في المحلّلات والمفسّرات نفّذ **إسقاطًا تكراريًا (`Iterative Drop`)** بمكدس صريح على الكومة (`Vec<Expr>`) أو حلقة `while let` مع حد أقصى للعمق.
 
 ### خطأ قريب (Near-Miss)
 
@@ -169,6 +193,31 @@ println!("Box<i32>={}B | Box<[u8]>={}B | Vec<u8>={}B | len={}",
 // Box<i32>=8B | Box<[u8]>=16B | Vec<u8>=24B | len=4
 ```
 
+### كائنات السمات المملوكة على الكومة: `Box<dyn Trait + Send + Sync + 'static>`
+
+في [الدرس 2.3](03-associated-types-and-trait-objects.md) استعرضنا كائنات السمات المستعارة (`&dyn Trait`). عندما تحتاج **ملكية كاملة** لكائن سمة على الـ Heap (لتخزين أنواع غير متجانسة داخل `Vec<Box<dyn Trait>>` أو إرجاعها من دالة)، يظهر التوقيع الإنتاجي الشهير `Box<dyn Trait + Send + Sync + 'static>`:
+
+| القطعة | ماذا تعني بالضبط؟ | لماذا نحتاجها؟ |
+| --- | --- | --- |
+| **`Box<...>`** | ملكية وحيدة على `Heap` بمؤشر سمين (16 بايت) | لأن `dyn Trait` نوع `?Sized` لا يمكن تخزينه بالقيمة على المكدس أو في `Vec` مباشرة |
+| **`dyn Trait`** | محو النوع الملموس واستبداله بمؤشر `vtable` | السماح بتخزين أنواع ملموسة مختلفة خلف نوع موحّد وقت التشغيل |
+| **`+ Send + Sync`** | إضافة سمات علامة تلقائية (**Auto Traits**) إلى الـ `dyn` | يسمح بنقل الكائن (`Send`) ومشاركة مرجعه (`Sync`) بين الخيوط (نفصّلها في المستوى 4) |
+| **`+ 'static`** | قيد عمر كائن السمة (الافتراضي داخل `Box<dyn Trait>`) | **لا تعني «يعيش للأبد»!** بل تعني أن النوع المختبئ **لا يحتوي مراجع مؤقتة غير `'static`** |
+
+> **فارق العمر الافتراضي:** `Box<dyn Trait>` يُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، بينما المرجع `&'a dyn Trait` يُفهم كـ `&'a (dyn Trait + 'a)` — فإذا كان النوع المختبئ يستعير بيانات بعمر `'a`، يمكنك وضعه في `Box<dyn Trait + 'a>`.
+
+```rust
+trait Rule { fn name(&self) -> &'static str; }
+struct AllowAll;
+struct DenyRoot;
+impl Rule for AllowAll { fn name(&self) -> &'static str { "allow" } }
+impl Rule for DenyRoot { fn name(&self) -> &'static str { "deny-root" } }
+
+let rules: Vec<Box<dyn Rule>> = vec![Box::new(AllowAll), Box::new(DenyRoot)];
+println!("rules={},{}", rules[0].name(), rules[1].name());
+// rules=allow,deny-root
+```
+
 ---
 
 ## `Rc<T>` مقابل `Arc<T>` + `Weak<T>` وكسر الحلقات المرجعية
@@ -240,11 +289,15 @@ println!("parent strong={} weak={} | child->parent={}",
 use std::cell::OnceCell;
 use std::sync::LazyLock;
 
-static DEFAULT_BANNER: LazyLock<String> = LazyLock::new(|| format!("sys-v{}", 2));
+fn build_banner() -> String { format!("sys-v{}", 2) }
+fn compute_once() -> String { String::from("computed-once") }
+fn compute_ignored() -> String { String::from("ignored") }
+
+static DEFAULT_BANNER: LazyLock<String> = LazyLock::new(build_banner);
 
 let cached: OnceCell<String> = OnceCell::new();
-let v1 = cached.get_or_init(|| String::from("computed-once"));
-let v2 = cached.get_or_init(|| String::from("ignored")); // لا يُعاد التقييم
+let v1 = cached.get_or_init(compute_once);
+let v2 = cached.get_or_init(compute_ignored); // لا يُعاد التقييم
 assert_eq!(v1, "computed-once");
 assert_eq!(v1, v2);
 assert_eq!(*DEFAULT_BANNER, "sys-v2");
@@ -376,7 +429,11 @@ use std::borrow::Cow;
 // ملاحظة: استخدام `line.replace('\n', " ")` وحده خطأ شائع لأنه يترك `\r` و `\0` وتسلسلات ANSI مثل `\x1b`!
 // الفحص عبر `is_ascii_control()` يغطي جميع محارف التحكم (0x00..=0x1F و 0x7F) بمرور خطي واحد O(n):
 fn sanitize_log_line(line: &str) -> Cow<'_, str> {
-    if !line.bytes().any(|b| b.is_ascii_control()) {
+    let mut has_ctrl = false;
+    for b in line.bytes() {
+        if b.is_ascii_control() { has_ctrl = true; break; }
+    }
+    if !has_ctrl {
         return Cow::Borrowed(line);
     }
     let mut out = String::with_capacity(line.len());
@@ -406,4 +463,4 @@ println!(
 - `Rc<T>` للخيط الواحد و`Arc<T>` للخيوط المتعددة، و`Weak<T>` يكسر الحلقات المرجعية التي تسبّب تسرب الذاكرة؛ و`Cow<'a, str>` / `Cow<'a, [T]>` يوفّران صفر نسخ حتى أول تعديل.
 - `Cell<T>` للتعديل الداخلي بالنسخ بلا `panic!`، و`RefCell<T>` بفحص استعارة وقت التشغيل — وكلاهما (وكل أدوات التعديل الداخلي) مبني حصرًا على **`UnsafeCell<T>`**؛ جرّب `Cow` و `RefCell` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [The Rust Programming Language (Ch. 15)](https://doc.rust-lang.org/book/)، [std::cell::UnsafeCell Documentation](https://doc.rust-lang.org/std/cell/struct.UnsafeCell.html)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.4 المكررات والدوال المغلقة](04-iterators-and-closures.md) | **التالي:** [2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](06-collections-complexity-and-hashing.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 15)](https://doc.rust-lang.org/book/)، [std::cell::UnsafeCell Documentation](https://doc.rust-lang.org/std/cell/struct.UnsafeCell.html)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.3 الأنواع المرتبطة وكائنات السمات](03-associated-types-and-trait-objects.md) | **التالي:** [2.5 المكررات والدوال المغلقة](05-iterators-and-closures.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -1,4 +1,4 @@
-# 2.6 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)
+# 2.7 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)
 
 اختيار هيكل البيانات المناسب من `std::collections` يحسم الأداء والأمان معًا: **`Vec`** افتراضيًا لمحلية الكاش، **`VecDeque`** للطوابير، **`HashMap`/`HashSet`** (المبنيين على **SwissTable**) للبحث بـ `O(1)` مع حماية **`SipHash-1-3`** ضد هجمات التصادم، **`BTreeMap`/`BTreeSet`** للترتيب الحتمي ومحلية عُقد شجرة B، و **`BinaryHeap`** لطوابير الأولوية.
 
@@ -310,4 +310,4 @@ println!("max_sum={:?}", sliding_window_max_sum(&[2, 5, 1, 8, 2, 9, 1], 3));
 - عقد `Borrow<Q>` (بشرط تطابق `Hash`/`Eq`/`Ord`) يتيح البحث في `HashMap` و`BTreeMap` بصفر تخصيصات Heap.
 - `SipHash-1-3` يحمي من هجمات **HashDoS**؛ لا تستبدله بمجزّئ غير تشفيري (`FxHash`/`AHash`) إلا للمفاتيح الموثوقة داخليًا، وجرّب `Entry API` و`BTreeMap` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [توثيق `std::collections` (دليل اختيار الهيكل)](https://doc.rust-lang.org/std/collections/index.html)، [توثيق `std::borrow::Borrow`](https://doc.rust-lang.org/std/borrow/trait.Borrow.html)، [The Rust Programming Language (Ch. 8)](https://doc.rust-lang.org/book/)، [Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.5 المؤشرات الذكية والتعديل الداخلي](05-smart-pointers-and-interior-mutability.md) | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [توثيق `std::collections` (دليل اختيار الهيكل)](https://doc.rust-lang.org/std/collections/index.html)، [توثيق `std::borrow::Borrow`](https://doc.rust-lang.org/std/borrow/trait.Borrow.html)، [The Rust Programming Language (Ch. 8)](https://doc.rust-lang.org/book/)، [Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.6ب تحصين `Typestate` بالسمات المختومة والباني المؤمَّن بالأنواع](06b-typestate-hardening-and-type-level-programming.md) | **التالي:** [3.1 Cargo ومساحات العمل](../level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) | **الدليل:** [دليل المستوى](./README.md)

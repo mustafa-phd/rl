@@ -100,7 +100,7 @@ let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 
 ## 1. نمط السمة المختومة (`Sealed Trait Pattern`) وأثره على `SemVer`
 
-لتطبيق آلية السمات المختومة وحدود الرؤية (`mod sealed` و `Typestate`) من المبادئ الأولى راجع [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [الدرس 2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md).
+لتطبيق آلية السمات المختومة وحدود الرؤية (`mod sealed` و `Typestate`) من المبادئ الأولى راجع [الدرس 2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [الدرس 2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md).
 
 نركز هنا على بُعد **النشر والتوافق الدلالي (`SemVer`)** عندما تنشر سمة عامة (`pub trait HashAlg: private::Sealed`) يستدعيها المستخدمون أو يضعونها قيدًا عامًا دون أن يتمكنوا من تطبيقها خارجيًا:
 

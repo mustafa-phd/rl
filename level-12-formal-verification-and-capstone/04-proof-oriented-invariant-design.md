@@ -95,7 +95,7 @@ cargo asm --release my_crate::load_register
 - **لماذا `PhantomData<fn() -> P>` بدل `PhantomData<P>`؟** في Rust يرفض المترجم أي معامل نوع غير مستخدَم في الحقول بخطأ **`E0392`**. كلّ من `PhantomData<P>` و `PhantomData<fn() -> P>` حجمه **`0` بايت** ويُشبع `E0392` ويحفظ **التغاير الطردي (`Covariance`)** على `P`، لكن بينهما فارقان حاسمان:
   - **`PhantomData<P>`** يخبر المترجم أن الهيكل **يملك** قيمة من `P`؛ فيُفعّل **فحص الإسقاط (`Drop Check / dropck`)** كأن `P` سيُدمَّر عند إسقاط الهيكل، و**يُسرّب `!Send`/`!Sync`** من `P` إلى `Session<P>` (فيمنع نقل الجلسة بين خيوط `Tokio` إذا حوت علامة الحالة حقلًا غير متزامن).
   - **`PhantomData<fn() -> P>`** يمثّل مؤشّر دالة يُعيد `P` بلا ملكية؛ فيُبقي الهيكل **متغايرًا طرديًا (`Covariant`)** على `P`، ويُلغي التزامات **`dropck`**، ويظل **`Send + Sync`** دائمًا مهما كانت سمات `P`!
-- **لماذا `pub struct Disconnected(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Authenticated(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `Phase` على الوحدة الحالية فقط (راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.2ب](../level-02-domain-and-abstractions/02b-typestate-hardening-and-type-level-programming.md)).
+- **لماذا `pub struct Disconnected(());` بحقل خاص مع `mod sealed { pub trait Sealed {} }`؟** إخفاء الحقل `()` يمنع بناء `Authenticated(())` خارجيًا (**`E0423`** لهيكل الصف، مقابل **`E0451`** للهياكل المسماة `{ .. }`)، بينما تقصر `mod sealed` تنفيذ `Phase` على الوحدة الحالية فقط (راجع [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md)).
 
 ### خطأ قريب (Near-Miss)
 

@@ -1,8 +1,8 @@
-# 2.3أ التعميم، قيود السمات، والعموميات الثابتة (`Generics`, `where`, `impl Trait`, `const generics`)
+# 2.2 التعميم، قيود السمات، والعموميات الثابتة (`Generics`, `where`, `impl Trait`, `const generics`)
 
-التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (`Static Dispatch`)** عبر **التخصيص الأحادي (`Monomorphization`)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` و `impl Trait` والعموميات الثابتة (`const generics`) والتطبيقات الشاملة (`Blanket Impls`) الكود معبّرًا وقابلًا للتوسّع دون خرق تماسك المنظومة (`Coherence`).
+التعميم (`Generics`) مع قيود السمات (`Trait Bounds`) يحقق **توزيعًا ساكنًا (`Static Dispatch`)** عبر **التخصيص الأحادي (`Monomorphization`)** — يولّد المترجم نسخة مخصصة لكل نوع ملموس بصفر تكلفة زمنية؛ وتجعل جمل `where` والاشتقاق التلقائي **`#[derive(...)]`** و`impl Trait` والعموميات الثابتة (`const generics`) والتطبيقات الشاملة (`Blanket Impls`) الكود معبّرًا وقابلًا للتوسّع دون خرق تماسك المنظومة (`Coherence`).
 
-**خريطة الدرس:** نبدأ من الصفر بتعريف السمة والدوال الافتراضية وقيود السمات (`<T: ...>` و `where`)، ثم التطبيقات الشاملة (`Blanket Impls`) قبل جمعها في **مثال عملي** متكامل، ثم ندرس **العموميات الثابتة (`const generics`)**، ثم نميّز بين `APIT` و `RPIT` (`+ use<..>` في Rust 2024) و `Monomorphization` وقاعدة اليتيم بـ `Newtype` والسمات الفائقة وسمات المكتبة القياسية.
+**خريطة الدرس:** نبدأ بتعريف السمة (`trait`) وتنفيذها والاشتقاق التلقائي **`#[derive(...)]`** وقيود السمات (`<T: ...>` و`where`) والتطبيقات الشاملة (`Blanket Impls`) قبل جمعها في **مثال عملي**، ثم ندرس **العموميات الثابتة (`const generics`)**، ونميّز بين `APIT` و`RPIT` (`+ use<..>` في Rust 2024) و`Monomorphization` وقاعدة اليتيم بـ `Newtype` والسمات الفائقة وسمات المكتبة القياسية (`From`/`Into` مع `?`، `Default`، `Ord`).
 
 ## 1. السمات والدوال الافتراضية وقيود `<T: ...>`
 
@@ -32,9 +32,11 @@ inspect(&42);
 
 **لماذا يفشل؟** يفحص مترجم Rust الدالة العامة **عند تعريفها وفق قيودها المعلنة فقط**؛ وبما أن `T` غير مقيّد بـ `Debug` يرفضه المترجم فورًا بالخطأ **`E0277`**. أضف `where T: std::fmt::Debug`.
 
-## 2. التطبيقات الشاملة (`Blanket Impls`) وجملة `where`
+## 2. الاشتقاق التلقائي (`#[derive(...)]`)، التطبيقات الشاملة (`Blanket Impls`)، وجملة `where`
 
-يُطبّق **التطبيق الشامل (`Blanket Impl`)** مثل `impl<T: Summarize + Debug> AuditLog for T` سمةً جديدةً تلقائيًا لكل نوع يحقق شروطًا محدّدة دون تكرار الكود لكل هيكل، وتنقل جملة **`where`** القيود المركّبة تحت رأس الدالة لإبقاء التوقيع مقروءًا.
+بدل كتابة تنفيذات متكررة لسمات قياسية مثل الطباعة التشخيصية (`Debug`) أو النسخ (`Clone`/`Copy`) أو المساواة (`PartialEq`/`Eq`) لكل هيكل جديد، تمنحك Rust السمة **`#[derive(Debug, Clone, Copy, PartialEq, Eq)]`** لتوليد تنفيذ السمة تلقائيًا وقت الترجمة بشرط أن تحقّق جميع حقول الهيكل تلك السمة أيضًا.
+
+كما يُطبّق **التطبيق الشامل (`Blanket Impl`)** مثل `impl<T: Summarize + Debug> AuditLog for T` سمةً جديدةً تلقائيًا لكل نوع يحقق شروطًا محدّدة دون تكرار الكود لكل هيكل، وتنقل جملة **`where`** القيود المركّبة تحت رأس الدالة لإبقاء التوقيع مقروءًا.
 
 ## مثال عملي: نظام تدقيق عام بـ `Summarize` و `Blanket Impl` و `where`
 
@@ -77,18 +79,15 @@ print_audit(&Reading { label: "cpu", sample: 92 });
 
 ## 3. العموميات الثابتة (`const generics` / `const N: usize`)
 
-كما تسمح التعميمات بتمرير **نوع** `<T>`، تسمح **العموميات الثابتة (`const generics`)** بإدخال **قيمة عددية ثابتة وقت الترجمة** (مثل طول مصفوفة `const N: usize`) في هوية النوع نفسه! أي أن `VecN<Meters, 2>` و `VecN<Meters, 3>` **نوعان مختلفان تمامًا** يولّد لهما المترجم نسخًا مخصصة عبر `Monomorphization`.
+كما تسمح التعميمات بتمرير **نوع** `<T>`، تسمح **العموميات الثابتة (`const generics`)** بإدخال **قيمة عددية ثابتة وقت الترجمة** (مثل طول مصفوفة `const N: usize`) في هوية النوع نفسه! أي أن `VecN<2>` و`VecN<3>` **نوعان مختلفان تمامًا** يولّد لهما المترجم نسخًا مخصصة عبر `Monomorphization`.
 
-عند دمج `const N: usize` مع `PhantomData<fn() -> Unit>`، يصبح جمع متجهين بوحدتين مختلفتين أو بطولين مختلفين **خطأ ترجمة** بصفر تكلفة زمنية (وسنرى في [الدرس 2.4](04-iterators-and-closures.md) كيف نختصر الحلقة بـ `std::array::from_fn` بعد دراسة الدوال المغلقة):
+بهذا يصبح جمع متجهين بطولين مختلفين **خطأ ترجمة** بصفر تكلفة زمنية (وسنرى في [الدرس 2.5](05-iterators-and-closures.md) كيف نختصر الحلقة بـ `std::array::from_fn` بعد دراسة الدوال المغلقة، ثم في [الدرس 2.6](06-typestate-and-invariants.md) كيف نضيف وسم وحدات صفري الحجم لمنع خلط الأمتار بالثواني):
 
 ```rust
-use std::marker::PhantomData;
+struct VecN<const N: usize> { vals: [f64; N] }
 
-struct Meters;
-struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<fn() -> Unit> }
-
-impl<Unit, const N: usize> VecN<Unit, N> {
-    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
+impl<const N: usize> VecN<N> {
+    fn new(vals: [f64; N]) -> Self { Self { vals } }
     fn add(self, rhs: Self) -> Self {
         let mut out = [0.0; N];
         for i in 0..N { out[i] = self.vals[i] + rhs.vals[i]; }
@@ -96,22 +95,20 @@ impl<Unit, const N: usize> VecN<Unit, N> {
     }
 }
 
-let d = VecN::<Meters, 2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
+let d = VecN::<2>::new([1.0, 2.0]).add(VecN::new([3.0, 4.0]));
 assert_eq!(d.vals, [4.0, 6.0]);
 println!("sum={:?}", d.vals);
 // sum=[4.0, 6.0]
 ```
 
-- **قيد Rust المستقرة:** لا تدعم `const generics` المستقرة حتى الآن **التعبيرات الحسابية الاعتباطية على المعاملات الثابتة** في التوقيعات (مثل إرجاع `[f64; N + 1]` أو `VecN<Unit, { N * 2 }>`)؛ فميزة `generic_const_exprs` ما تزال غير مستقرة (`nightly` فقط).
+- **قيد Rust المستقرة:** لا تدعم `const generics` المستقرة حتى الآن **التعبيرات الحسابية الاعتباطية على المعاملات الثابتة** في التوقيعات (مثل إرجاع `[f64; N + 1]` أو `VecN<{ N * 2 }>`)؛ فميزة `generic_const_exprs` ما تزال غير مستقرة (`nightly` فقط).
 
 ### خطأ قريب: جمع متجهين ببُعدين مختلفين (`E0308`)
 
 ```rust
-use std::marker::PhantomData;
-struct Meters;
-struct VecN<Unit, const N: usize> { vals: [f64; N], _u: PhantomData<fn() -> Unit> }
-impl<Unit, const N: usize> VecN<Unit, N> {
-    fn new(vals: [f64; N]) -> Self { Self { vals, _u: PhantomData } }
+struct VecN<const N: usize> { vals: [f64; N] }
+impl<const N: usize> VecN<N> {
+    fn new(vals: [f64; N]) -> Self { Self { vals } }
     fn add(self, rhs: Self) -> Self {
         let mut out = [0.0; N];
         for i in 0..N { out[i] = self.vals[i] + rhs.vals[i]; }
@@ -119,18 +116,18 @@ impl<Unit, const N: usize> VecN<Unit, N> {
     }
 }
 // ❌ جمع متجه ثنائي الأبعاد مع متجه ثلاثي الأبعاد
-let a = VecN::<Meters, 2>::new([1.0, 2.0]);
-let b = VecN::<Meters, 3>::new([3.0, 4.0, 5.0]);
-let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<Meters, 2>`, found `VecN<Meters, 3>`
+let a = VecN::<2>::new([1.0, 2.0]);
+let b = VecN::<3>::new([3.0, 4.0, 5.0]);
+let _ = a.add(b); // خطأ ترجمة E0308: expected `VecN<2>`, found `VecN<3>`
 ```
 
-**لماذا يفشل؟** لأن `const N` جزء من هوية النوع، فيرى المترجم `VecN<Meters, 2>` و `VecN<Meters, 3>` نوعين متنافرين تمامًا (**`E0308`**) دون أي فحص طول وقت التشغيل.
+**لماذا يفشل؟** لأن `const N` جزء من هوية النوع، فيرى المترجم `VecN<2>` و`VecN<3>` نوعين متنافرين تمامًا (**`E0308`**) دون أي فحص طول وقت التشغيل.
 
 ---
 
 ## 4. القيود المركّبة (`where`) وعامل `Turbofish` (`::<T>`)
 
-- **الجمع بـ `+` (`<T: Summarize + Send>`):** يعني «يجب أن يحقق النوع `T` سمة `Summarize` **و** سمة العلامة `Send` معًا»؛ لا توجد وراثة هنا بل تقاطع عقود سلوكية.
+- **الجمع بـ `+` (`<T: Display + Clone>`):** يعني «يجب أن يحقق النوع `T` سمة `Display` **و** سمة `Clone` معًا»؛ لا توجد وراثة هنا بل تقاطع عقود سلوكية.
 - **لماذا نحتاج `where`؟** عندما تتعدد القيود أو عندما نقيّد نوعًا مركّبًا مثل `Option<U>: Debug` (وهو قيد لا يُكتب داخل `<...>` أصلًا):
 
 ```rust
@@ -138,7 +135,7 @@ use std::fmt::{Debug, Display};
 
 fn log_if_present<T, U>(first: &T, second: Option<U>)
 where
-    T: Display + Send,
+    T: Display + Clone,
     Option<U>: Debug,
 {
     println!("first={first} | second={second:?}");
@@ -182,7 +179,7 @@ fn pick(flag: bool) -> impl Display {
 println!("{}", pick(true));
 ```
 
-**لماذا يفشل؟** `-> impl Display` تعني «أعيد نوعًا ملموسًا **واحدًا** يحقق `Display` ولا أكشف اسمه». عندما يعيد فرع `i32` وآخر `&str` يرفضه المترجم بـ **`E0308`**. لإرجاع أنواع مختلفة وقت التشغيل، استخدم `enum` أو `Box<dyn Display>` (انظر الدرس 2.3ب).
+**لماذا يفشل؟** `-> impl Display` تعني «أعيد نوعًا ملموسًا **واحدًا** يحقق `Display` ولا أكشف اسمه». عندما يعيد فرع `i32` وآخر `&str` يرفضه المترجم بـ **`E0308`**. لإرجاع أنواع مختلفة وقت التشغيل، استخدم `enum`، أو كائنات السمات (`&dyn Display` في [الدرس 2.3](03-associated-types-and-trait-objects.md) و`Box<dyn Display>` في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md)).
 
 ### قواعد Rust 2024: التقاط الأعمار الدقيق (`+ use<..>`) في `RPIT`
 
@@ -298,22 +295,43 @@ println!("max={} bytes={}", FastProto::MAX_FRAME, byte_size_of_val("rust"));
 
 ---
 
-## 8. سمات المكتبة القياسية المحورية (`From`/`Into`, `Default`, `Ord`/`PartialOrd`, `Add`)
+## 8. سمات المكتبة القياسية المحورية (`From`/`Into` مع `?`, `Default`, `Ord`/`PartialOrd`)
 
-توفّر المكتبة القياسية أربع عائلات من السمات تتكرر في كل واجهة برمجية نظيفة؛ فهم عقودها يمنع ازدواجية التحويلات والأخطاء الصامتة في الفرز والجمع:
+توفّر المكتبة القياسية ثلاث عائلات محورية من السمات تتكرر في كل واجهة برمجية نظيفة؛ فهم عقودها يمنع ازدواجية التحويلات والأخطاء الصامتة في الفرز وتحويل الأخطاء:
 
 | السمة القياسية | العقد الأساسي | متى تطبّقها ومتى تتجنبها؟ |
 | --- | --- | --- |
-| **`From<T>` / `Into<U>`** | تحويل مضمون النجاح (`Infallible`): طبّق **`From<T>` فقط** فيمنحك التطبيق الشامل `Into<U>` تلقائيًا | اقبل `impl Into<T>` في معاملات الدوال لمرونة المستدعي؛ للتحويل القابل للفشل استخدم `TryFrom` لا `From` |
+| **`From<T>` / `Into<U>`** | تحويل مضمون النجاح (`Infallible`): طبّق **`From<T>` فقط** فيمنحك التطبيق الشامل `Into<U>` تلقائيًا | اقبل `impl Into<T>` لمرونة المستدعي، واستغل استدعاء `?` التلقائي لـ `From::from` في تحويل الأخطاء (وللتحويل القابل للفشل ندرس `TryFrom` في [الدرس 2.3](03-associated-types-and-trait-objects.md)) |
 | **`Default`** | قيمة ابتدائية منطقية عبر `T::default()` (ومعها `..Default::default()`) | طبّقها للإعدادات والعدادات الآمنة فقط؛ **تجنّبها** على أنواع `Newtype`/`Typestate` التي قد ينتج صفرها حالة غير صالحة |
 | **`PartialOrd` / `Ord`** | `PartialOrd` للترتيب الجزئي (`Option<Ordering>`)، و`Ord` للترتيب الكلي (`Ordering`, يتطلب `Eq + PartialOrd`) | إلزامية لمفاتيح `BTreeMap` و`BinaryHeap` و`.sort()`؛ يجب أن تطابق `partial_cmp` قيمة `Some(self.cmp(other))` |
-| **`std::ops::Add<Rhs = Self>`** | تخصيص عامل الجمع `+` مع نوع مرتبط `type Output` ونقل ملكية المعاملين | مفيدة للكميات النطاقية مثل حصص البايتات؛ استخدم `saturating_add` أو `checked_add` لتجنب الفيض الصامت |
 
-يجمع المثال التالي السمات الأربع على نوع نطاقي لحصص الذاكرة (`ByteQuota`):
+تذكّر مثال `parse_bind_addr` من [الدرس 2.1](01-structs-enums-and-adts.md): الآن بعد أن تعلّمت `#[derive]` و`From<T>`، يستدعي المعامل **`?`** دالة `From::from` تلقائيًا لتحويل `ParseIntError` إلى `ConfigError::BadPort` دون دالة وسيطة:
+
+```rust
+use std::num::ParseIntError;
+
+#[derive(Debug, PartialEq)]
+enum ConfigError { MissingDelimiter, BadPort(ParseIntError) }
+
+impl From<ParseIntError> for ConfigError {
+    fn from(err: ParseIntError) -> Self { Self::BadPort(err) }
+}
+
+fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
+    let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
+    let port: u16 = port_str.parse()?; // يحوّل ParseIntError تلقائيًا إلى ConfigError::BadPort
+    Ok((host.to_string(), port))
+}
+
+assert_eq!(parse_bind_addr("no-port"), Err(ConfigError::MissingDelimiter));
+println!("parsed={:?}", parse_bind_addr("localhost:8080").unwrap());
+// parsed=("localhost", 8080)
+```
+
+ويجمع المثال التالي `Default` و`From`/`Into` و`Ord`/`PartialOrd` على نوع نطاقي لحصص الذاكرة (`ByteQuota`):
 
 ```rust
 use std::cmp::Ordering;
-use std::ops::Add;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ByteQuota(u64);
@@ -326,12 +344,10 @@ impl Ord for ByteQuota {
 impl PartialOrd for ByteQuota {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
 }
-impl Add for ByteQuota {
-    type Output = Self;
-    fn add(self, rhs: Self) -> Self { Self(self.0.saturating_add(rhs.0)) }
-}
 
-fn reserve(extra: impl Into<ByteQuota>) -> ByteQuota { ByteQuota::default() + extra.into() }
+fn reserve(extra: impl Into<ByteQuota>) -> ByteQuota {
+    ByteQuota(ByteQuota::default().0.saturating_add(extra.into().0))
+}
 
 let mut quotas = [reserve(2048u64), ByteQuota::from(1024u64), ByteQuota::default()];
 quotas.sort();
@@ -344,11 +360,11 @@ println!("sorted={quotas:?}");
 
 | الأداة | الصيغة | متى تستخدمها؟ |
 | --- | --- | --- |
-| قيد مضمّن | `fn f<T: Clone + Send>(x: &T)` | قيد قصير أو ربط معاملين بنفس النوع `T` مع إتاحة `Turbofish` |
+| قيد مضمّن | `fn f<T: Clone + Debug>(x: &T)` | قيد قصير أو ربط معاملين بنفس النوع `T` مع إتاحة `Turbofish` |
 | `impl Trait` (معامل) | `fn f(x: &impl Clone)` | معاملات بسيطة لا تحتاج تسمية صريحة لـ `T` |
 | `impl Trait` (إرجاع) | `fn f() -> impl Iterator<Item = u8>` | إخفاء نوع ملموس وحيد غير قابل للتسمية بتوزيع ساكن |
 | جملة `where` | `fn f<T>(x: &T) where T: A + B` | قيود متعددة أو مركّبة (`Option<T>: Debug`) لوضوح التوقيع |
-| عمومية ثابتة | `struct VecN<Unit, const N: usize>` | تثبيت طول أو بُعد مصفوفة داخل هوية النوع وقت الترجمة |
+| عمومية ثابتة | `struct VecN<const N: usize>` | تثبيت طول أو بُعد مصفوفة داخل هوية النوع وقت الترجمة |
 | تطبيق شامل | `impl<T: A> B for T` | منح سمة `B` تلقائيًا لكل نوع يحقق `A` (مثل `ToString`) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -412,4 +428,4 @@ print_report(&Exam(75));
 - `impl Trait` في المعاملات سكر نحوي لتعميم يختاره المستدعي، وفي الإرجاع نوع معتم **وحيد** تختاره الدالة بتوزيع ساكن (ومع `+ use<..>` في Rust 2024 تضبط الأعمار الملتقطة بدقة).
 - `Supertraits` تشترط عقودًا مسبقة على `Self`، و`Blanket Impls` توسّع عائلات كاملة من الأنواع (مثل منح `Into` تلقائيًا من `From`)؛ وطبّق السمات والقيود عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [The Rust Programming Language (Ch. 10)](https://doc.rust-lang.org/book/)، [The Rust Reference — Const Generics](https://doc.rust-lang.org/reference/items/generics.html#const-generics)، [The Rust Reference — Impl Trait & Precise Capturing](https://doc.rust-lang.org/reference/types/impl-trait.html)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [2.2ب تحصين `Typestate` بالسمات المختومة والباني المؤمَّن بالأنواع](02b-typestate-hardening-and-type-level-programming.md) | **التالي:** [2.3ب الأنواع المرتبطة وكائنات السمات](03b-associated-types-and-trait-objects.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 10)](https://doc.rust-lang.org/book/)، [The Rust Reference — Const Generics](https://doc.rust-lang.org/reference/items/generics.html#const-generics)، [The Rust Reference — Impl Trait & Precise Capturing](https://doc.rust-lang.org/reference/types/impl-trait.html)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs)](01-structs-enums-and-adts.md) | **التالي:** [2.3 الأنواع المرتبطة وكائنات السمات](03-associated-types-and-trait-objects.md) | **الدليل:** [دليل المستوى](./README.md)

@@ -1069,8 +1069,6 @@ SINGLE_LINE_RUST_ITEM_RE = re.compile(
 # Ratchet table for pre-existing legacy lessons outside clean levels (Levels 4, 6, 9, and 10)
 # so they cannot regress while every clean lesson enforces zero jammed lines strictly.
 JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
-    "level-02-domain-and-abstractions/02-typestate-and-invariants.md": 1,
-    "level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md": 1,
     "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
     "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md": 1,
     "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md": 13,
@@ -2908,6 +2906,112 @@ LEVEL_01_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
     ),
 }
 
+DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES = 15
+
+_L2_01_REL = "level-02-domain-and-abstractions/01-structs-enums-and-adts.md"
+_L2_02_REL = "level-02-domain-and-abstractions/02-generics-and-trait-bounds.md"
+_L2_03_REL = "level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md"
+_L2_04_REL = "level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md"
+_L2_05_REL = "level-02-domain-and-abstractions/05-iterators-and-closures.md"
+_L2_06_REL = "level-02-domain-and-abstractions/06-typestate-and-invariants.md"
+_L2_06B_REL = (
+    "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md"
+)
+_L2_07_REL = "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md"
+
+_PEDAGOGICAL_L2_TRAIT_RE = re.compile(r"\btrait\b")
+_PEDAGOGICAL_L2_IMPL_FROM_RE = re.compile(r"\bimpl\s+(?:std::convert::)?From\b")
+_PEDAGOGICAL_L2_DERIVE_RE = re.compile(r"#\[\s*derive\b")
+_PEDAGOGICAL_L2_DYN_RE = re.compile(r"\bdyn\s+")
+_PEDAGOGICAL_L2_ASSOC_ERROR_RE = re.compile(r"\btype\s+Error\b")
+_PEDAGOGICAL_L2_SMART_PTR_RE = re.compile(r"\b(?:Box|Rc|RefCell)\b")
+_PEDAGOGICAL_L2_PHANTOM_RE = re.compile(r"\bPhantomData\b")
+
+_L2_FORBID_SMART_PTR = _PedagogyConstructRule(
+    _PEDAGOGICAL_L2_SMART_PTR_RE,
+    "smart pointer `{match}` used before Lesson 2.4 (Smart Pointers & Interior Mutability)",
+)
+_L2_FORBID_PHANTOM = _PedagogyConstructRule(
+    _PEDAGOGICAL_L2_PHANTOM_RE,
+    "`{match}` used before Lesson 2.6 (Typestate & Invariants)",
+)
+_L2_FORBID_DYN = _PedagogyConstructRule(
+    _PEDAGOGICAL_L2_DYN_RE,
+    "trait object `{match}` used before Lesson 2.3 (Associated Types & Trait Objects)",
+)
+
+LEVEL_02_PEDAGOGY_TABLE: Dict[str, _LessonPedagogySpec] = {
+    _L2_01_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_TRAIT_RE,
+                "`{match}` used in Lesson 2.1 before Traits are taught in Lesson 2.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_IMPL_FROM_RE,
+                "`{match}` used in Lesson 2.1 before `From`/`Into` are taught in Lesson 2.2",
+            ),
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_DERIVE_RE,
+                "`{match}` used in Lesson 2.1 before `#[derive]` is taught in Lesson 2.2",
+            ),
+            _L2_FORBID_DYN,
+            _L2_FORBID_SMART_PTR,
+            _L2_FORBID_PHANTOM,
+        ),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_02_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _L2_FORBID_DYN,
+            _PedagogyConstructRule(
+                _PEDAGOGICAL_L2_ASSOC_ERROR_RE,
+                "associated type `{match}` used in Lesson 2.2 before Associated Types are taught in Lesson 2.3",
+            ),
+            _L2_FORBID_SMART_PTR,
+            _L2_FORBID_PHANTOM,
+        ),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_03_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(
+            _L2_FORBID_SMART_PTR,
+            _L2_FORBID_PHANTOM,
+        ),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_04_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(_L2_FORBID_PHANTOM,),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_05_REL: _LessonPedagogySpec(
+        headings={},
+        forbidden_code=(_L2_FORBID_PHANTOM,),
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_06_REL: _LessonPedagogySpec(
+        headings={},
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_06B_REL: _LessonPedagogySpec(
+        headings={},
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+    _L2_07_REL: _LessonPedagogySpec(
+        headings={},
+        ban_short_fn_main_max_lines=DEFAULT_LEVEL_02_SHORT_FN_MAIN_MAX_LINES,
+    ),
+}
+
+PEDAGOGY_TABLES: Dict[str, _LessonPedagogySpec] = {
+    **LEVEL_01_PEDAGOGY_TABLE,
+    **LEVEL_02_PEDAGOGY_TABLE,
+}
+
 
 def _has_trailing_output_comment(raw_body: str) -> bool:
     """Return True if the last non-empty line is a non-error `// ...` output comment."""
@@ -2929,12 +3033,13 @@ def verify_pedagogical_ordering(
     *,
     max_first_block_lines: Optional[int] = None,
 ) -> None:
-    """Enforce unified curriculum-ordered pedagogical checks across Level 1 (README & Lessons 1.1–1.8).
+    """Enforce unified curriculum-ordered pedagogical checks across registered levels (Levels 1 & 2).
 
-    Driven declaratively by `LEVEL_01_PEDAGOGY_TABLE`:
-    - Bans premature Level 2/7 constructs in code (comments/strings masked) and prose.
+    Driven declaratively by `PEDAGOGY_TABLES` (`LEVEL_01_PEDAGOGY_TABLE`,
+    `LEVEL_02_PEDAGOGY_TABLE`, and future level tables):
+    - Bans premature constructs in code (comments/strings masked) and prose.
     - Bans upfront patch cheat-sheet headings across Level 1 lessons and cheat-sheet references in README.
-    - Bans unnecessary `fn main()` wrappers in short Level 1 snippets (exempting `fn main() -> ...`).
+    - Bans unnecessary `fn main()` wrappers in short snippets (exempting `fn main() -> ...`).
     - Gates constructs behind their designated section headings (missing headings fail
       checks rather than silently skipping them).
     - Enforces intra-lesson section ordering.
@@ -2942,7 +3047,7 @@ def verify_pedagogical_ordering(
       on every non-error instructional `println!` block.
     """
     rel_posix = md_file.relative_to(repo_root).as_posix()
-    spec = LEVEL_01_PEDAGOGY_TABLE.get(rel_posix)
+    spec = PEDAGOGY_TABLES.get(rel_posix)
     if spec is None:
         return
 
@@ -3072,7 +3177,7 @@ def verify_pedagogical_ordering(
             and _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(masked_body)
         ):
             errors.append(
-                f"{rel_posix}:{block_start}: pedagogical-ordering lint: short Level 1 Rust "
+                f"{rel_posix}:{block_start}: pedagogical-ordering lint: short Rust "
                 f"snippet ({non_empty_count} non-empty lines) wraps code in `fn main()`; "
                 "omit `fn main()` boilerplate and rely on background auto-wrapping"
             )

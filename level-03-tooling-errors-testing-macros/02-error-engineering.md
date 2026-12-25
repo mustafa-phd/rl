@@ -246,7 +246,7 @@ pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> std::thread::Resu
 
 ### د) مثال عملي: `catch_unwind`، تسميم `Mutex`، واستئناف الذعر عبر `resume_unwind`
 
-في الجزء الثاني من المثال نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** (الذي درسناه في [2.5 المؤشرات الذكية](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md))؛ ولأن `Cell<T>` من الأنواع **`!RefUnwindSafe`** كما يوضّح الجدول أعلاه، نغلّف الإغلاق بـ **`AssertUnwindSafe`** لأن زيادة عدّاد تشخيصي بسيط قبل `resume_unwind` لا تُخلّ بأي ثابت منطقي:
+في الجزء الثاني من المثال نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** (الذي درسناه في [2.4 المؤشرات الذكية](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md))؛ ولأن `Cell<T>` من الأنواع **`!RefUnwindSafe`** كما يوضّح الجدول أعلاه، نغلّف الإغلاق بـ **`AssertUnwindSafe`** لأن زيادة عدّاد تشخيصي بسيط قبل `resume_unwind` لا تُخلّ بأي ثابت منطقي:
 
 ```rust
 use std::cell::Cell;
