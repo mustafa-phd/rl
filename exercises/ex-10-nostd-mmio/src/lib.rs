@@ -48,7 +48,9 @@ pub mod xdp;
 pub use fixed_buf::{BufFull, FixedBuf, FixedStr};
 pub use hal::{DriverError, OutputPin, SpiDevice, TempSensor, pulse_reset};
 pub use milestone::{Confined, GateError, TelemetryGate, Unrestricted};
-pub use mmio::{AccessMode, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly};
+pub use mmio::{
+    AccessMode, MmioWord, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly,
+};
 pub use sandbox::{
     AuditArch, ENOSYS, LandlockRelPath, PathError, SYS_STATX, SeccompData, SeccompVerdict,
     WORKER_ALLOWED_SYSCALLS, X32_SYSCALL_BIT, eval_seccomp_filter, validate_landlock_rel_path,

@@ -83,6 +83,12 @@ fn transparent_layout_matches_multiple_register_widths() {
     assert_eq!(align_of::<VolatileReg<u8, WriteOnly>>(), align_of::<u8>());
     assert_eq!(size_of::<VolatileReg<u8>>(), size_of::<u8>());
     assert_eq!(align_of::<VolatileReg<u8>>(), align_of::<u8>());
+    assert_eq!(size_of::<VolatileReg<u16, ReadOnly>>(), size_of::<u16>());
+    assert_eq!(align_of::<VolatileReg<u16, ReadOnly>>(), align_of::<u16>());
+    assert_eq!(size_of::<VolatileReg<u16, WriteOnly>>(), size_of::<u16>());
+    assert_eq!(align_of::<VolatileReg<u16, WriteOnly>>(), align_of::<u16>());
+    assert_eq!(size_of::<VolatileReg<u16>>(), size_of::<u16>());
+    assert_eq!(align_of::<VolatileReg<u16>>(), align_of::<u16>());
     assert_eq!(size_of::<VolatileReg<u32>>(), size_of::<u32>());
     assert_eq!(align_of::<VolatileReg<u32>>(), align_of::<u32>());
     assert_eq!(size_of::<VolatileReg<u64, ReadOnly>>(), size_of::<u64>());

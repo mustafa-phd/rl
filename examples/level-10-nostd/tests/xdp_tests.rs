@@ -502,10 +502,42 @@ fn rejects_non_initial_ipv4_fragments_and_allows_df_or_initial_fragments() {
         XdpAction::Pass
     );
 
-    let (mut mf_first_telnet, mf_t_len) = build_ipv4_frame(&[], 5, IPPROTO_UDP, 50000, 2323);
-    mf_first_telnet[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+    // شظية أولية صالحة لـ UDP (MF=1، remaining=8، udp_len=16 > 8): تطبّق BLOCKED_PORTS وتمرّر المنافذ المسموحة
+    let (mut mf_first_udp_drop, mf_u_drop_len) = build_ipv4_frame(&[], 5, IPPROTO_UDP, 50000, 2323);
+    mf_first_udp_drop[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+    mf_first_udp_drop[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6]
+        .copy_from_slice(&16u16.to_be_bytes());
+    let parsed_mf_udp_drop = parse_xdp_packet(&mf_first_udp_drop[..mf_u_drop_len])
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed_mf_udp_drop.l4_ports, Some((50000, 2323)));
     assert_eq!(
-        xdp_filter_packet(&mf_first_telnet[..mf_t_len]),
+        xdp_filter_packet(&mf_first_udp_drop[..mf_u_drop_len]),
+        XdpAction::Drop
+    );
+
+    let (mut mf_first_udp_pass, mf_u_pass_len) = build_ipv4_frame(&[], 5, IPPROTO_UDP, 50000, 443);
+    mf_first_udp_pass[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+    mf_first_udp_pass[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6]
+        .copy_from_slice(&16u16.to_be_bytes());
+    let parsed_mf_udp_pass = parse_xdp_packet(&mf_first_udp_pass[..mf_u_pass_len])
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed_mf_udp_pass.l4_ports, Some((50000, 443)));
+    assert_eq!(
+        xdp_filter_packet(&mf_first_udp_pass[..mf_u_pass_len]),
+        XdpAction::Pass
+    );
+
+    // شظية أولية شاذة لـ UDP (MF=1 لكن udp_len <= remaining) -> MalformedL4 / Drop
+    let (mut mf_udp_degenerate, mf_u_deg_len) = build_ipv4_frame(&[], 5, IPPROTO_UDP, 50000, 443);
+    mf_udp_degenerate[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+    assert_eq!(
+        parse_xdp_packet(&mf_udp_degenerate[..mf_u_deg_len]),
+        Err(ParseError::MalformedL4)
+    );
+    assert_eq!(
+        xdp_filter_packet(&mf_udp_degenerate[..mf_u_deg_len]),
         XdpAction::Drop
     );
 
@@ -980,8 +1012,8 @@ fn allows_arp_and_drops_unknown_ethertypes_and_short_icmp() {
         assert_eq!(xdp_filter_packet(&vlan_frame), XdpAction::Drop);
     }
 
-    // ICMPv4 وICMPv6 بحمولة 0B أو 3B (أقصر من ICMP_MIN_HLEN = 4 بايت) -> TruncatedL4 / Drop
-    for short_len in [0usize, ICMP_MIN_HLEN - 1] {
+    // ICMPv4 وICMPv6 بحمولة 0B أو 4B أو 7B (أقصر من ICMP_MIN_HLEN = 8 بايت) -> TruncatedL4 / Drop
+    for short_len in [0usize, 4, ICMP_MIN_HLEN - 1] {
         let mut padded_icmpv4 = [0u8; 60];
         padded_icmpv4[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         padded_icmpv4[14] = 0x45;
@@ -1114,6 +1146,7 @@ fn enforces_tcp_and_udp_minimum_header_lengths_and_crate_root_reexports() {
     assert_eq!(level_10_nostd::ARP_MIN_HLEN, 28);
     assert_eq!(level_10_nostd::TCP_MIN_HLEN, 20);
     assert_eq!(level_10_nostd::UDP_MIN_HLEN, 8);
+    assert_eq!(level_10_nostd::ICMP_MIN_HLEN, 8);
 
     // ترويسة TCP مبتورة (4 بايت أو 19 بايت) فوق IPv4 و IPv6 -> TruncatedL4 / Drop
     for short_tcp in [L4_PORTS_LEN, TCP_MIN_HLEN - 1] {
@@ -1307,6 +1340,113 @@ fn validates_tcp_data_offset_and_udp_length_per_rfc9293_and_rfc768() {
         );
         assert_eq!(xdp_filter_packet(&v6_udp[..len_v6]), XdpAction::Drop);
     }
+
+    // 5) RFC 768 + RFC 8200 §4.5: شظية IPv6 أولية لـ UDP (M=1): تقبل udp_len > remaining وترفض udp_len <= remaining
+    let frag_m1 = [0u8, 0, 0x00, 0x01, 0, 0, 0, 1];
+    let (mut v6_udp_frag_pass, len_v6_ufp) =
+        build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_m1)], IPPROTO_UDP, 50000, 443);
+    let v6_udp_off = ETH_HLEN + IPV6_HLEN + IPV6_FRAG_HLEN;
+    v6_udp_frag_pass[v6_udp_off + 4..v6_udp_off + 6].copy_from_slice(&16u16.to_be_bytes());
+    assert_eq!(
+        parse_xdp_packet(&v6_udp_frag_pass[..len_v6_ufp])
+            .unwrap()
+            .unwrap()
+            .l4_ports,
+        Some((50000, 443))
+    );
+    assert_eq!(
+        xdp_filter_packet(&v6_udp_frag_pass[..len_v6_ufp]),
+        XdpAction::Pass
+    );
+
+    let (mut v6_udp_frag_drop, len_v6_ufd) =
+        build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_m1)], IPPROTO_UDP, 50000, 2323);
+    v6_udp_frag_drop[v6_udp_off + 4..v6_udp_off + 6].copy_from_slice(&16u16.to_be_bytes());
+    assert_eq!(
+        parse_xdp_packet(&v6_udp_frag_drop[..len_v6_ufd])
+            .unwrap()
+            .unwrap()
+            .l4_ports,
+        Some((50000, 2323))
+    );
+    assert_eq!(
+        xdp_filter_packet(&v6_udp_frag_drop[..len_v6_ufd]),
+        XdpAction::Drop
+    );
+
+    // شظية IPv6 أولية شاذة لـ UDP (M=1 مع udp_len == remaining == 8) -> MalformedL4 / Drop
+    let (v6_udp_frag_deg, len_v6_ufdeg) =
+        build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_m1)], IPPROTO_UDP, 50000, 443);
+    assert_eq!(
+        parse_xdp_packet(&v6_udp_frag_deg[..len_v6_ufdeg]),
+        Err(ParseError::MalformedL4)
+    );
+    assert_eq!(
+        xdp_filter_packet(&v6_udp_frag_deg[..len_v6_ufdeg]),
+        XdpAction::Drop
+    );
+
+    // شظية IPv6 ذرية لـ UDP (M=0، frag_offset=0) تفرض القاعدة العادية udp_len <= remaining وتمرّ
+    let frag_atomic = [0u8, 0, 0x00, 0x00, 0, 0, 0, 1];
+    let (v6_udp_atomic, len_v6_ua) =
+        build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_atomic)], IPPROTO_UDP, 50000, 443);
+    assert_eq!(
+        parse_xdp_packet(&v6_udp_atomic[..len_v6_ua])
+            .unwrap()
+            .unwrap()
+            .l4_ports,
+        Some((50000, 443))
+    );
+    assert_eq!(
+        xdp_filter_packet(&v6_udp_atomic[..len_v6_ua]),
+        XdpAction::Pass
+    );
+}
+
+#[test]
+fn rejects_nested_ipv6_fragment_headers_per_rfc8200() {
+    let ext8 = [0u8; 8];
+    let frag_atomic = [0u8, 0, 0x00, 0x00, 0, 0, 0, 1];
+    let frag_m1 = [0u8, 0, 0x00, 0x01, 0, 0, 0, 2];
+
+    // 1) ترويستا Fragment متتاليتان مباشرة (nh=44 -> 44 -> 6) -> FragmentedIpv6 / Drop
+    let (stacked_direct, len_sd) = build_ipv6_with_exts(
+        &[
+            (IPPROTO_FRAGMENT, &frag_atomic),
+            (IPPROTO_FRAGMENT, &frag_atomic),
+        ],
+        IPPROTO_TCP,
+        50000,
+        443,
+    );
+    assert_eq!(
+        parse_xdp_packet(&stacked_direct[..len_sd]),
+        Err(ParseError::FragmentedIpv6)
+    );
+    assert_eq!(
+        xdp_filter_packet(&stacked_direct[..len_sd]),
+        XdpAction::Drop
+    );
+
+    // 2) ترويستا Fragment تفصل بينهما ترويسة امتداد أخرى (nh=44 -> 60 -> 44 -> 6) -> FragmentedIpv6 / Drop
+    let (stacked_spaced, len_ss) = build_ipv6_with_exts(
+        &[
+            (IPPROTO_FRAGMENT, &frag_atomic),
+            (IPPROTO_DSTOPTS, &ext8),
+            (IPPROTO_FRAGMENT, &frag_m1),
+        ],
+        IPPROTO_TCP,
+        50000,
+        443,
+    );
+    assert_eq!(
+        parse_xdp_packet(&stacked_spaced[..len_ss]),
+        Err(ParseError::FragmentedIpv6)
+    );
+    assert_eq!(
+        xdp_filter_packet(&stacked_spaced[..len_ss]),
+        XdpAction::Drop
+    );
 }
 
 fn assert_core_error<E: Error>(err: &E) {

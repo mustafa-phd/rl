@@ -61,7 +61,7 @@ pub enum PathError {
     /// المسار يحتوي على بايت صفري `NUL` (`\0`).
     NulByte,
     /// المسار يحتوي على محرف تحكّم Unicode (`char::is_control()`) أو فاصل سطر/فقرة (`U+2028`/`U+2029`)
-    /// أو محرف توجيه ثنائي الاتجاه Bidi (`U+202A..=U+202E` و`U+2066..=U+2069`) يمكّن حقن السجلات أو التمويه البصري.
+    /// أو محرف توجيه ثنائي الاتجاه Bidi (`U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`) يمكّن حقن السجلات أو التمويه البصري.
     ControlChar,
     /// المسار مطلق (يبدأ بـ `/` أو `\`).
     AbsolutePath,
@@ -136,7 +136,7 @@ impl core::fmt::Display for LandlockRelPath<'_> {
 /// 1. المسار الفارغ → `Err(PathError::Empty)`.
 /// 2. احتواء أي بايت صفري `NUL` (`\0`) → `Err(PathError::NulByte)`.
 /// 3. احتواء أي محرف تحكّم Unicode (`char::is_control()` مثل `\n` أو `\r` أو `\t` أو `\x7f` أو `U+0085`)
-///    أو فاصل سطر/فقرة (`U+2028`/`U+2029`) أو محرف توجيه Bidi (`U+202A..=U+202E` و`U+2066..=U+2069`)
+///    أو فاصل سطر/فقرة (`U+2028`/`U+2029`) أو محرف توجيه Bidi (`U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`)
 ///    → `Err(PathError::ControlChar)`.
 /// 4. المسارات المطلقة البادئة بـ `/` أو `\` → `Err(PathError::AbsolutePath)`.
 /// 5. أي مكوّن مسار كامل يساوي `".."` عبر فواصل `/` أو `\` → `Err(PathError::ParentTraversal)`،
@@ -322,6 +322,9 @@ mod tests {
             "pub/nel\u{0085}forged.txt",
             "pub/ls\u{2028}forged.txt",
             "pub/ps\u{2029}forged.txt",
+            "pub/alm\u{061C}spoof.txt",
+            "pub/lrm\u{200E}spoof.txt",
+            "pub/rlm\u{200F}spoof.txt",
             "pub/rlo\u{202E}txt.exe",
             "pub/lri\u{2066}hidden.txt",
             "/etc/\npasswd",
