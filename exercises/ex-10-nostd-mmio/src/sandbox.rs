@@ -57,12 +57,15 @@ pub enum PathError {
     Empty,
     /// المسار يحتوي على بايت صفري `NUL` (`\0`).
     NulByte,
-    /// المسار يحتوي على محرف تحكّم ASCII (`b < 0x20 || b == 0x7f`) مثل `\n` أو `\r` يمكّن حقن السجلات.
+    /// المسار يحتوي على محرف تحكّم Unicode (`char::is_control()`) أو فاصل سطر/فقرة (`U+2028`/`U+2029`)
+    /// أو محرف توجيه ثنائي الاتجاه Bidi (`U+202A..=U+202E` و`U+2066..=U+2069`) يمكّن حقن السجلات أو التمويه البصري.
     ControlChar,
     /// المسار مطلق (يبدأ بـ `/` أو `\`).
     AbsolutePath,
     /// المسار يحتوي على مكوّن صعود `..` لمحاولة الخروج من المجلد الأساسي.
     ParentTraversal,
+    /// المسار يحتوي على شرطة مائلة عكسية داخلية `\` قد تسبّب التباسًا في فواصل المسار بين المنصات.
+    Backslash,
 }
 
 /// مسار نسبي مُتحقَّق منه للاحتواء داخل مجلد جذري بأسلوب `Landlock` / `RESOLVE_BENEATH`.
@@ -114,11 +117,14 @@ impl core::fmt::Display for LandlockRelPath<'_> {
 /// أولوية الرفض المطلوبة:
 /// 1. المسار الفارغ → `Err(PathError::Empty)`.
 /// 2. احتواء أي بايت صفري `NUL` (`\0`) → `Err(PathError::NulByte)`.
-/// 3. احتواء أي محرف تحكّم ASCII (`b < 0x20 || b == 0x7f` مثل `\n` أو `\r` أو `\t` أو `\x7f`) → `Err(PathError::ControlChar)`.
+/// 3. احتواء أي محرف تحكّم Unicode (`char::is_control()` مثل `\n` أو `\r` أو `\t` أو `\x7f` أو `U+0085`)
+///    أو فاصل سطر/فقرة (`U+2028`/`U+2029`) أو محرف توجيه Bidi (`U+202A..=U+202E` و`U+2066..=U+2069`)
+///    → `Err(PathError::ControlChar)`.
 /// 4. المسارات المطلقة البادئة بـ `/` أو `\` → `Err(PathError::AbsolutePath)`.
 /// 5. أي مكوّن مسار كامل يساوي `".."` عبر فواصل `/` أو `\` → `Err(PathError::ParentTraversal)`،
 ///    مع قبول أسماء الملفات الصالحة التي تضم نقطتين ضمن اسمها (مثل `"report..v1.txt"` و`"..hidden"` و`"notes.."`)
 ///    وقبول مكوّن المجلد الحالي `"."`.
+/// 6. احتواء أي شرطة مائلة عكسية داخلية `\` (مثل `"pub\\secret.txt"`) → `Err(PathError::Backslash)`.
 ///
 /// **ملاحظة نطاق:** تفترض هذه الدالة بيئة **Linux فقط** (لا تفحص بادئات أقراص Windows مثل `C:`
 /// كما في `ex-01`/`ex-06`)، وهي **خط دفاع أول قبل `openat2(RESOLVE_BENEATH)` وليست بديلًا عنه**.
@@ -283,7 +289,7 @@ mod tests {
             Err(PathError::NulByte)
         );
         assert_eq!(validate_landlock_rel_path("../\0"), Err(PathError::NulByte));
-        // أولوية NulByte على ControlChar، ورفض محارف التحكّم ASCII (< 0x20 أو 0x7f) لمنع حقن السجلات
+        // أولوية NulByte على ControlChar، ورفض محارف التحكّم Unicode وفواصل الأسطر وBidi لمنع حقن السجلات والتمويه البصري
         assert_eq!(
             validate_landlock_rel_path("a\n\0b"),
             Err(PathError::NulByte)
@@ -295,14 +301,25 @@ mod tests {
             "pub/esc\x1b[31m.txt",
             "pub/unit\x1fsep.txt",
             "pub/del\x7f.txt",
+            "pub/nel\u{0085}forged.txt",
+            "pub/ls\u{2028}forged.txt",
+            "pub/ps\u{2029}forged.txt",
+            "pub/rlo\u{202E}txt.exe",
+            "pub/lri\u{2066}hidden.txt",
             "/etc/\npasswd",
             "../\nsecret",
         ] {
             assert_eq!(
                 validate_landlock_rel_path(forged),
                 Err(PathError::ControlChar),
-                "يجب رفض محرف التحكّم في المسار: {forged:?}"
+                "يجب رفض محرف التحكّم أو التمويه البصري في المسار: {forged:?}"
             );
         }
+
+        // رفض الشرطة المائلة العكسية الداخلية لمنع التباس الفواصل بين المنصات
+        assert_eq!(
+            validate_landlock_rel_path("pub\\secret.txt"),
+            Err(PathError::Backslash)
+        );
     }
 }

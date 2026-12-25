@@ -2,7 +2,7 @@
 
 //! بدائيات مخازن المكدّس المدقَّقة لبيئات `#![no_std]` بصفر تبعيات خارجية.
 //!
-//! يعزل هذا الميكرو-كريت حدود `unsafe` الموثَّقة والمفحوصة بـ Miri لثلاث وظائف حرجة:
+//! يعزل هذا الميكرو-كريت حدود `unsafe` الموثَّقة والمفحوصة بـ Miri لأربع وظائف حرجة:
 //!
 //! 1. [`volatile_zeroize`]: مسح ذاكرة مقاوم لحذف المخازن الميتة (`Dead Store Elimination`) عبر
 //!    `core::ptr::write_volatile` لكل بايت متبوعًا بـ `core::sync::atomic::compiler_fence(Ordering::SeqCst)`.
@@ -552,23 +552,37 @@ impl<const N: usize> StackScratch<N> {
         self.initialized_len
     }
 
-    /// يهيّئ البادئة `[..len]` فقط (بكتابة `0u8` للجزء غير المهيّأ بعد ضمن `[initialized_len..len]`)
-    /// ويعيد شريحة قابلة للكتابة `&mut [u8]` بطول `len`، أو `Err(BufFull)` إذا تجاوز `len` السعة `N`.
+    /// يصفّر كامل البادئة المطلوبة `[..len]` بكتابة `0u8` في كل استدعاء (حتى لا تتسرّب بايتات قديمة
+    /// من كتابة سابقة عند إعادة الاستخدام) ويعيد شريحة قابلة للكتابة `&mut [u8]` بطول `len`،
+    /// أو `Err(BufFull)` إذا تجاوز `len` السعة `N`.
     #[inline]
     pub fn init_prefix_zeroed(&mut self, len: usize) -> Result<&mut [u8], BufFull> {
         if len > N {
             return Err(BufFull);
         }
+        for slot in &mut self.buf[..len] {
+            slot.write(0u8);
+        }
         if len > self.initialized_len {
-            let uninit_gap = &mut self.buf[self.initialized_len..len];
-            for slot in uninit_gap {
-                slot.write(0u8);
-            }
             self.initialized_len = len;
         }
-        // SAFETY: كل عنصر في النطاق `[0..len]` قد تهيّأ بقيمة `u8` صالحة (`len <= self.initialized_len <= N`)،
+        // SAFETY: كل عنصر في النطاق `[0..len]` قد تهيّأ بقيمة `0u8` صالحة (`len <= self.initialized_len <= N`)،
         // والمؤشر مشتق من مرجع حصري `&mut self.buf` بمحاذات `u8` (1)، لذا تكوين `&mut [u8]` صالح تمامًا.
         Ok(unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) })
+    }
+
+    /// يصفّر كامل الجزء المهيّأ حاليًا `[0..initialized_len]` عبر [`volatile_zeroize`]
+    /// ويعيد ضبط [`initialized_len`](Self::initialized_len) إلى الصفر فورًا دون انتظار الإسقاط (`Drop`).
+    pub fn clear_zeroize(&mut self) {
+        if self.initialized_len > 0 {
+            let len = self.initialized_len;
+            // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`) ومملوك حصريًا
+            // عبر `&mut self` بمحاذات `u8` (1)، لذا تمرير الشريحة إلى `volatile_zeroize` آمن تمامًا.
+            let initialized =
+                unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) };
+            volatile_zeroize(initialized);
+            self.initialized_len = 0;
+        }
     }
 }
 
@@ -581,15 +595,7 @@ impl<const N: usize> Default for StackScratch<N> {
 
 impl<const N: usize> Drop for StackScratch<N> {
     fn drop(&mut self) {
-        if self.initialized_len > 0 {
-            let len = self.initialized_len;
-            // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`) ومملوك حصريًا
-            // خلال `Drop`، لذا تمرير الشريحة إلى `volatile_zeroize` آمن تمامًا.
-            let initialized =
-                unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) };
-            volatile_zeroize(initialized);
-            self.initialized_len = 0;
-        }
+        self.clear_zeroize();
     }
 }
 
@@ -804,26 +810,58 @@ mod tests {
         }
         assert_eq!(scratch.initialized_len(), 5);
 
-        // Requesting a shorter prefix keeps initialized_len at the high-water mark.
+        // Requesting a shorter prefix zeroes [0..3] (no stale bytes) while keeping the high-water mark.
         {
             let shorter = scratch.init_prefix_zeroed(3).unwrap();
-            assert_eq!(shorter, b"hel");
+            assert_eq!(shorter, &[0u8; 3]);
+            shorter.copy_from_slice(b"abc");
         }
         assert_eq!(scratch.initialized_len(), 5);
 
-        // Growing the prefix zeroes only the newly-initialized tail [5..10].
+        // Growing the prefix zeroes the entire [0..10] range, wiping both "abc" and the stale tail "lo".
         {
             let grown = scratch.init_prefix_zeroed(10).unwrap();
-            assert_eq!(&grown[..5], b"hello");
-            assert_eq!(&grown[5..], &[0u8; 5]);
+            assert_eq!(grown, &[0u8; 10]);
+            grown.copy_from_slice(b"0123456789");
         }
         assert_eq!(scratch.initialized_len(), 10);
 
         assert_eq!(scratch.init_prefix_zeroed(33), Err(BufFull));
         assert_eq!(scratch.initialized_len(), 10);
 
+        scratch.clear_zeroize();
+        assert_eq!(scratch.initialized_len(), 0);
+        // Calling clear_zeroize on an already-zeroized scratch is a safe no-op.
+        scratch.clear_zeroize();
+        assert_eq!(scratch.initialized_len(), 0);
+
         let mut zero_cap = StackScratch::<0>::new();
         assert_eq!(zero_cap.init_prefix_zeroed(0).unwrap().len(), 0);
         assert_eq!(zero_cap.init_prefix_zeroed(1), Err(BufFull));
+        zero_cap.clear_zeroize();
+        assert_eq!(zero_cap.initialized_len(), 0);
+    }
+
+    #[test]
+    fn stack_scratch_clear_zeroize_wipes_prior_secret_and_resets_initialized_len() {
+        let mut scratch = StackScratch::<16>::new();
+        {
+            let secret = scratch.init_prefix_zeroed(12).unwrap();
+            secret.copy_from_slice(b"SUPER-SECRET");
+        }
+        assert_eq!(scratch.initialized_len(), 12);
+
+        scratch.clear_zeroize();
+        assert_eq!(scratch.initialized_len(), 0);
+
+        // Verify the backing bytes [0..12] were actually zeroed by volatile_zeroize.
+        for slot in &scratch.buf[..12] {
+            // SAFETY: clear_zeroize() wrote 0u8 via volatile_zeroize to every byte in [0..12].
+            assert_eq!(unsafe { slot.assume_init() }, 0u8);
+        }
+
+        let reused = scratch.init_prefix_zeroed(6).unwrap();
+        assert_eq!(reused, &[0u8; 6]);
+        assert_eq!(scratch.initialized_len(), 6);
     }
 }

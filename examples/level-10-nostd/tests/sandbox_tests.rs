@@ -145,22 +145,35 @@ fn landlock_rel_path_rejects_absolute_traversal_and_nul_bytes() {
     );
     assert_eq!(validate_landlock_rel_path("../\0"), Err(PathError::NulByte));
 
-    // رفض محارف التحكم (0x00..=0x1F و0x7F) لمنع حقن أسطر سجلات التدقيق (CWE-117)
+    // رفض محارف التحكم Unicode وفواصل الأسطر ومحارف Bidi لمنع حقن السجلات والتمويه البصري (CWE-117)
     for ctrl in [
         "a\nxdp=pass\npath=ok:forged",
         "pub/file\rname.txt",
         "pub/tab\tfile.txt",
         "pub/unit\x1fsep.txt",
         "pub/del\x7fname.txt",
+        "pub/nel\u{0085}forged.txt",
+        "pub/ls\u{2028}forged.txt",
+        "pub/ps\u{2029}forged.txt",
+        "pub/lre\u{202A}spoof.txt",
+        "pub/rlo\u{202E}txt.exe",
+        "pub/lri\u{2066}hidden.txt",
+        "pub/pdi\u{2069}hidden.txt",
         "/etc/\npasswd",
         "../\nsecret",
     ] {
         assert_eq!(
             validate_landlock_rel_path(ctrl),
             Err(PathError::ControlChar),
-            "يجب رفض محرف التحكم في المسار: {ctrl:?}"
+            "يجب رفض محرف التحكم أو التمويه البصري في المسار: {ctrl:?}"
         );
     }
+
+    // رفض الشرطة المائلة العكسية الداخلية لمنع التباس الفواصل بين المنصات
+    assert_eq!(
+        validate_landlock_rel_path("pub\\secret.txt"),
+        Err(PathError::Backslash)
+    );
 
     // أولوية NulByte على ControlChar عند اجتماع '\n' مع '\0'
     assert_eq!(

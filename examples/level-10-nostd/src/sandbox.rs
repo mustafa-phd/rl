@@ -82,12 +82,15 @@ pub enum PathError {
     Empty,
     /// المسار يحتوي على بايت صفري `NUL` (`\0`) قد يقتطع المسار عند حدود C/النواة.
     NulByte,
-    /// المسار يحتوي على محرف تحكّم ASCII (`b < 0x20 || b == 0x7f`) مثل `\n` أو `\r` يمكّن حقن سجلات التدقيق.
+    /// المسار يحتوي على محرف تحكّم Unicode (`char::is_control()`) أو فاصل سطر/فقرة (`U+2028`/`U+2029`)
+    /// أو محرف توجيه ثنائي الاتجاه Bidi (`U+202A..=U+202E` و`U+2066..=U+2069`) يمكّن حقن السجلات أو التمويه البصري.
     ControlChar,
     /// المسار مطلق (يبدأ بـ `/` أو `\`).
     AbsolutePath,
     /// المسار يحتوي على مكوّن صعود `..` لمحاولة الخروج من المجلد الأساسي.
     ParentTraversal,
+    /// المسار يحتوي على شرطة مائلة عكسية داخلية `\` قد تسبّب التباسًا في فواصل المسار بين المنصات.
+    Backslash,
 }
 
 /// مسار نسبي مُتحقَّق منه للاحتواء داخل مجلد جذري بأسلوب `Landlock` / `RESOLVE_BENEATH`.
@@ -124,12 +127,22 @@ impl core::fmt::Display for LandlockRelPath<'_> {
     }
 }
 
+#[inline]
+const fn is_forbidden_control_or_bidi(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// يتحقّق من أن المسار نسبي وآمن للاحتواء داخل مجلد جذري بأسلوب `Landlock` (`#![no_std]` نقي)،
 /// ويعيد دليل التحقق على مستوى النوع [`LandlockRelPath`].
 ///
-/// - يرفض المسار الفارغ (`Empty`)، وبايتات `NUL` (`NulByte`)، ومحارف التحكّم ASCII
-///   (`b < 0x20 || b == 0x7f` مثل `\n`/`\r`/`\t`/`\x7f` -> `ControlChar`) لمنع حقن السجلات،
-///   والمسارات المطلقة (`AbsolutePath`)، ومكوّنات الصعود `..` عبر فواصل `/` و `\` (`ParentTraversal`).
+/// - يرفض المسار الفارغ (`Empty`)، وبايتات `NUL` (`NulByte`)، ومحارف التحكّم Unicode (`char::is_control()`)
+///   وفواصل السطر/الفقرة (`U+2028`/`U+2029`) ومحارف توجيه Bidi (`U+202A..=U+202E` و`U+2066..=U+2069`)
+///   (`ControlChar`) لمنع حقن السجلات والتمويه البصري، والمسارات المطلقة (`AbsolutePath`)،
+///   ومكوّنات الصعود `..` عبر فواصل `/` و `\` (`ParentTraversal`)، وأي شرطة مائلة عكسية داخلية `\` (`Backslash`).
 /// - يسمح بأسماء ملفات عادية تحتوي على نقطتين متتاليتين داخل الاسم مثل `"report..v1.txt"`،
 ///   ويقبل مسارات تحتوي على مكوّن المجلد الحالي `.` مثل `"pub/./a.txt"` (سلوك طبيعي على Linux).
 /// - **نطاق وحدود الدالة:** تفترض بيئة **Linux فقط** (لذلك لا تفحص بادئات أقراص Windows مثل `C:`
@@ -142,7 +155,7 @@ pub fn validate_landlock_rel_path(path: &str) -> Result<LandlockRelPath<'_>, Pat
     if path.as_bytes().contains(&0) {
         return Err(PathError::NulByte);
     }
-    if path.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if path.chars().any(is_forbidden_control_or_bidi) {
         return Err(PathError::ControlChar);
     }
     if path.starts_with(['/', '\\']) {
@@ -150,6 +163,9 @@ pub fn validate_landlock_rel_path(path: &str) -> Result<LandlockRelPath<'_>, Pat
     }
     if path.split(['/', '\\']).any(|component| component == "..") {
         return Err(PathError::ParentTraversal);
+    }
+    if path.contains('\\') {
+        return Err(PathError::Backslash);
     }
     Ok(LandlockRelPath(path))
 }
