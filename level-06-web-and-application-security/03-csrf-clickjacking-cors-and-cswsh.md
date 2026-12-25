@@ -135,14 +135,13 @@ fn frame_csrf_payload(sid: &str, nonce: &str) -> Vec<u8> {
 }
 trait MacVerifier { fn sign(&self, framed: &[u8]) -> String; }
 struct StubHmac; // بديل اختباري فقط؛ الإنتاج يستخدم HMAC-SHA256
-impl MacVerifier for StubHmac {
-    fn sign(&self, framed: &[u8]) -> String { format!("{framed:02x?}") }
-}
+impl MacVerifier for StubHmac { fn sign(&self, f: &[u8]) -> String { format!("{f:02x?}") } }
 struct CsrfGuard<'a, M: MacVerifier> { allowed_origin: &'a str, mac: M }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     fn issue(&self, sid: &str, nonce: &str) -> Result<String, &'static str> {
-        if nonce.is_empty() || nonce.contains('.') { return Err("invalid nonce"); }
-        Ok(format!("{nonce}.{}", self.mac.sign(&frame_csrf_payload(sid, nonce))))
+        let ok = !nonce.is_empty() && !nonce.contains('.');
+        ok.then(|| format!("{nonce}.{}", self.mac.sign(&frame_csrf_payload(sid, nonce))))
+            .ok_or("invalid nonce")
     }
     fn verify(
         &self, site: Option<&str>, origin: Option<&str>, sid: &str, cookie: &str, hdr: &str,
@@ -152,12 +151,12 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
             Some("none") | None => origin == Some(self.allowed_origin),
             _ => false,
         };
-        if !site_ok { return Err("blocked fetch metadata or origin"); }
-        if !ct_eq(cookie.as_bytes(), hdr.as_bytes()) { return Err("token mismatch"); }
+        let _ = site_ok.then_some(()).ok_or("blocked fetch metadata or origin")?;
+        let _ = ct_eq(cookie.as_bytes(), hdr.as_bytes()).then_some(()).ok_or("token mismatch")?;
         let (nonce, tag) = hdr.split_once('.').ok_or("malformed token")?;
         let exp = self.mac.sign(&frame_csrf_payload(sid, nonce));
-        if nonce.is_empty() || !ct_eq(exp.as_bytes(), tag.as_bytes()) { return Err("invalid MAC"); }
-        Ok(())
+        (!nonce.is_empty() && ct_eq(exp.as_bytes(), tag.as_bytes()))
+            .then_some(()).ok_or("invalid MAC")
     }
 }
 let app = "https://app.example.com";
@@ -372,6 +371,15 @@ println!("CSRF/CSWSH/JSON-CSRF guard verified");
 - **`XS-Leaks` وترويسات العزل:** فعّل ثلاثية **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)**، و **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)**، و **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** لمنع تسريب المعلومات عبر القنوات الجانبية.
 - **`postMessage` و`Reverse Tabnabbing`:** مرّر أصلًا صريحًا في `targetOrigin` وافحص `event.origin` حرفيًا في أول سطر؛ وأضف `rel="noopener noreferrer"` على كل رابط `target="_blank"` مع `COOP: same-origin`.
 - **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH`):** لا تثق بالاستماع على `127.0.0.1` وحده؛ فأي صفحة ويب يزورها المستخدم تستطيع فتح اتصال `WebSocket` نحو `ws://127.0.0.1` (لأن المتصفح لا يفرض `Same-Origin` على مصافحة `WebSocket`). افرض فحص `Origin` و`Host` الصارم مع رمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
+
+### 3. أنماط الفشل الإنتاجية في `CORS` و`SameSite` وترويسات العزل
+
+| نمط الفشل في الإنتاج | آلية الكسر الأمني | الثابت الهندسي المعتمد |
+| --- | --- | --- |
+| **تسميم كاش `CDN` بغياب `Vary: Origin`** | خادم يعكس أصلًا مسموحًا (`ACAO: https://app.example.com`) دون إرسال `Vary: Origin` فيُخزّن الـ CDN الاستجابة ويعيدها لأصل مختلف أو يسقط `CORS` | إرسال **`Vary: Origin`** دائمًا مع أي استجابة `CORS` ديناميكية (وحزمة `tower-http::cors::CorsLayer` تضيفها تلقائيًا) |
+| **نافذة الدقيقتين في `SameSite=Lax` (`Lax+POST`)** | متصفح Chromium يُرسل الكوكيز غير المصرَّح بـ `SameSite` في طلبات `POST` العابرة للمواقع خلال أول `120` ثانية من إصدار الكوكي لتوافق `SSO` | التصريح دائمًا بـ **`SameSite=Lax` أو `Strict`** صراحةً وعدم الاعتماد على السلوك الافتراضي للمتصفح، مع فرض رمز `CSRF` على كل `POST` |
+| **نسيان `Sec-Fetch-Mode` و`Sec-Fetch-Dest`** | قبول طلب `Sec-Fetch-Site: cross-site` عندما يكون `mode=no-cors` أو `dest=image` يسمح بـ `XS-Leaks` وتوقيت الاستجابات | في نقاط النهاية الحساسة للـ API، السماح فقط بـ `Sec-Fetch-Site: same-origin` ورفض `Sec-Fetch-Mode: no-cors` على المسارات الموثّقة |
+| **تضارب `COEP: require-corp` مع موارد الطرف الثالث** | تفعيل `COEP` يكسر تحميل الصور والخطوط الخارجية إن لم تُرسل `CORP: cross-origin`، فيتراجع الفريق عن العزل كاملًا | تطبيق `COOP: same-origin` و`CORP: same-origin` أولًا على لوحات التحكم، وتفعيل `COEP: credentialless` عند الحاجة لعزل `SharedArrayBuffer` |
 
 ---
 

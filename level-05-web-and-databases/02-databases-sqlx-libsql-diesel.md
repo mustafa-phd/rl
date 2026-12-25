@@ -12,13 +12,14 @@
 // [خارجي: يتطلب libsql و tokio = { version = "1", features = ["full"] }]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = libsql::Builder::new_local(":memory:").build().await?;
-    let conn = db.connect()?;
+    let conn = libsql::Builder::new_local(":memory:").build().await?.connect()?;
     conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT)", ()).await?;
-    conn.execute("INSERT INTO users (name, role) VALUES (?1, ?2)", libsql::params!["Sara", "member"]).await?;
-    let mut rows = conn.query("SELECT id, name, role FROM users WHERE name = ?1", libsql::params!["Sara"]).await?;
-    if let Some(row) = rows.next().await? {
-        let (id, name, role): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+    let ins = "INSERT INTO users (name, role) VALUES (?1, ?2)";
+    conn.execute(ins, libsql::params!["Sara", "member"]).await?;
+    let q = "SELECT id, name, role FROM users WHERE name = ?1";
+    let mut rows = conn.query(q, libsql::params!["Sara"]).await?;
+    if let Some(r) = rows.next().await? {
+        let (id, name, role): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
         println!("id={id}, name={name}, role={role}");
     }
     Ok(())
@@ -288,7 +289,9 @@ struct WriteGuard<'a> { log: &'a mut TxLog, staged: Vec<&'static str>, committed
 
 impl WriteGuard<'_> {
     fn stage(&mut self, item: &'static str) -> Result<(), &'static str> {
-        if item.is_empty() { return Err("empty item"); }
+        if item.is_empty() {
+            return Err("empty item");
+        }
         self.staged.push(item);
         Ok(())
     }
@@ -433,7 +436,9 @@ fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 struct ConnQuota { in_use: usize, limit: usize }
 impl ConnQuota {
     fn try_checkout(&mut self) -> Result<usize, &'static str> {
-        if self.in_use >= self.limit { return Err("pool exhausted"); }
+        if self.in_use >= self.limit {
+            return Err("pool exhausted");
+        }
         self.in_use += 1;
         Ok(self.in_use)
     }

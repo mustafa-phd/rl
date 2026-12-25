@@ -92,7 +92,9 @@ mod container_proof {
     pub struct NonRootContainer { uid: u32 }
     impl NonRootContainer {
         pub fn verify(uid: u32, ro_fs: bool) -> Result<Self, &'static str> {
-            if uid == 0 || !ro_fs { return Err("K01: root or writable rootfs forbidden"); }
+            if uid == 0 || !ro_fs {
+                return Err("K01: root or writable rootfs forbidden");
+            }
             Ok(Self { uid })
         }
         pub const fn uid(&self) -> u32 { self.uid }
@@ -134,8 +136,7 @@ mod release_gate {
     }
     impl NonRootContainer {
         pub fn verify(uid: u32, ro_fs: bool) -> Result<Self, &'static str> {
-            if uid == 0 || !ro_fs { return Err("K01: root or writable rootfs forbidden"); }
-            Ok(Self(uid))
+            (uid != 0 && ro_fs).then_some(Self(uid)).ok_or("K01: root or writable rootfs forbidden")
         }
         pub const fn uid(&self) -> u32 { self.0 }
     }
@@ -222,7 +223,9 @@ impl McpToolRegistry {
     }
     fn verify_before_invoke(&self, name: &str, current: Sha256Digest) -> Result<(), &'static str> {
         let pinned = self.pinned_digests.get(name).ok_or("MCP blocked: unapproved tool")?;
-        if *pinned != current { return Err("MCP Rug Pull detected: tool schema mutated"); }
+        if *pinned != current {
+            return Err("MCP Rug Pull detected: tool schema mutated");
+        }
         Ok(())
     }
 }
@@ -306,7 +309,9 @@ impl LlmToolCall {
         match raw_name {
             "search_docs" => {
                 let q = raw_arg.trim();
-                if q.is_empty() { return Err("LLM06 blocked: empty search query"); }
+                if q.is_empty() {
+                    return Err("LLM06 blocked: empty search query");
+                }
                 Ok(Self::SearchDocs { query: q.to_string() })
             }
             "get_order_status" => {
@@ -319,7 +324,9 @@ impl LlmToolCall {
 }
 
 fn dispatch_llm_tool(raw_name: &str, raw_arg: &str, tid: u64) -> Result<String, &'static str> {
-    if tid == 0 { return Err("API1/LLM08 blocked: missing tenant_id"); }
+    if tid == 0 {
+        return Err("API1/LLM08 blocked: missing tenant_id");
+    }
     match LlmToolCall::parse(raw_name, raw_arg)? {
         LlmToolCall::SearchDocs { query } => Ok(format!("scoped_docs(t={tid}, q={query})")),
         LlmToolCall::GetOrderStatus { order_id: id } => {

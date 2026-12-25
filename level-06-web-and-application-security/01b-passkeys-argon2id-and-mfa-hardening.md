@@ -295,7 +295,9 @@ mod passkey {
             Ok(Self { last_count, sync_state: state, frozen: false })
         }
         pub fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
-            if self.frozen { return Err("frozen"); }
+            if self.frozen {
+                return Err("frozen");
+            }
             if self.sync_state == PasskeySyncState::Synced
                 && self.last_count == 0
                 && incoming == 0
@@ -503,6 +505,12 @@ println!("Password spraying detector verified");
 - **إرهاق المصادقة (`Push Bombing`):** استبدل زر الموافقة البسيط بـ **مطابقة الرقم (`Number Matching`)** مع عرض اسم التطبيق والموقع الجغرافي وسقف معدل لإرسال الإشعارات.
 - **`SMS` و`SIM Swapping`:** رسائل `SMS` معرّضة لتبديل الشريحة و`SS7` وتصيّد الوكيل العكسي؛ عطّلها كبديل لحسابات `Passkeys`.
 - **تصيّد رمز الجهاز (`RFC 8628 — Device Code`):** يقنع المهاجم الضحية بإدخال `user_code` في الرابط الرسمي الحقيقي فيتجاوز حتى `Passkeys`! عطّل `Device Code Flow` عبر `Conditional Access` للمستخدمين الذين لا يحتاجونه، واحصره بالأجهزة المُدارة بعمر قصير.
+
+### 3. أعلام المزامنة (`BE`/`BS`) وميزانية `Argon2id` ضد حجب الخدمة (`CPU/RAM DoS`)
+
+- **دلالات `Passkeys` المتزامنة (`BE` و`BS`):** في `WebAuthn Level 3`، تشير راية **`BE` (`Backup Eligible`, bit 3)** و **`BS` (`Backup State`, bit 4)** إلى مفتاح متزامن عبر السحابة (مثل iCloud/Google Password Manager). كثير من هذه المفاتيح تبقي `signCount == 0` دائمًا؛ لذلك **لا تجمّد** المفتاح المتزامن عند `0 -> 0`، بل جمّده فورًا عند أي تراجع غير صفري (`incoming <= last_count` عندما `last_count > 0`) أو عند انتقال غير مصرح به من مفتاح غير قابل للنسخ (`BE=0`) إلى متزامن (`BS=1`).
+- **الانتقال الهجين العابر للأجهزة (`Hybrid / caBLE`):** عند تسجيل الدخول من حاسوب عبر مسح رمز QR بالهاتف، يفرض البروتوكول تقارب Bluetooth (`BLE`) لمنع التصيّد عن بُعد؛ حافظ على تطابق `origin` و`rpIdHash` على الخادم ولا تقبل أي تجاوز عبر `redirect` مفتوح.
+- **حماية الخادم من استنزاف `Argon2id` (`Memory/CPU DoS`):** لأن كل عملية `Argon2id` تستهلك `19–64 MiB` و`~50–150ms` من المعالج، فإن قبول 200 طلب تسجيل دخول متزامن قد يُسقط الحاوية بـ `OOMKilled`. **الثابت الإنتاجي:** نفّذ `Argon2id` داخل `tokio::task::spawn_blocking` مقيَّدًا بـ `Arc<tokio::sync::Semaphore>` بعدد تصاريح يساوي `min(num_cpus, ram_budget / m_cost)`، ورفض الطلبات الفائضة سريعًا بـ `429 Too Many Requests` قبل لمس الذاكرة.
 
 ---
 

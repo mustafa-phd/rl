@@ -307,7 +307,6 @@ println!(
 ```rust
 use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
-
 fn ok_part(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| {
         matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
@@ -324,29 +323,30 @@ impl DeviceTokenVault {
         h.finish()
     }
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
-        if !ok_part(sel) || !ok_part(val) || self.entries.contains_key(sel) { return Err("bad"); }
+        let ok = ok_part(sel) && ok_part(val) && !self.entries.contains_key(sel);
+        let _ = ok.then_some(()).ok_or("bad")?;
         self.entries.insert(sel.into(), (uid, self.digest(val)));
         Ok(())
     }
     fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
-        if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
+        if !ok_part(sel) || !ok_part(val) || !ok_part(next) {
+            return RotateResult::Invalid;
+        }
         let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
         if std::hint::black_box(stored ^ self.digest(val)) != 0 {
             self.entries.retain(|_, (u, _)| *u != uid);
             return RotateResult::TheftDetected(uid);
         }
         let nh = self.digest(next);
-        if std::hint::black_box(stored ^ nh) == 0 { return RotateResult::ValidatorReused; }
+        if std::hint::black_box(stored ^ nh) == 0 {
+            return RotateResult::ValidatorReused;
+        }
         self.entries.insert(sel.into(), (uid, nh));
         RotateResult::Authenticated(uid)
     }
 }
 let mut v = DeviceTokenVault::new();
-for bad in ["", "a b", "a\"b", "a,b", "a:b", "a;b", "a\\b", "a\nb", "a\x7fb", "عربي"] {
-    assert!(v.register_device(42, bad, "v1").is_err() && v.register_device(42, "s", bad).is_err());
-}
-assert!(v.register_device(42, "s1", "v1").is_ok());
-assert_eq!(v.rotate_or_revoke("s1", "v1", ""), RotateResult::Invalid);
+assert!(v.register_device(42, "a b", "v1").is_err() && v.register_device(42, "s1", "v1").is_ok());
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));

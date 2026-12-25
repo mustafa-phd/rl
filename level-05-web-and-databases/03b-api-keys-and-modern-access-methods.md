@@ -125,28 +125,29 @@ println!("parsed EnvPrefix ok");
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyErr { BadFormat, InvalidKey, Revoked, Expired, MissingScope }
-
 struct Record {
     id: &'static str,
     stored_tag: String, // بديل تعليمي؛ في الإنتاج: HMAC-SHA256(pepper, PAE(...))
-    scope: &'static str,
-    exp: u64,
-    revoked: bool,
+    scope: &'static str, exp: u64, revoked: bool,
 }
-
 fn demo_tag(env: &str, id: &str, secret: &str) -> String {
     format!("{}:{env}:{}:{id}:{}:{secret}", env.len(), id.len(), secret.len())
 }
-
 fn verify(rec: &Record, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, KeyErr> {
     let rest = raw.strip_prefix("sk_live_").ok_or(KeyErr::BadFormat)?;
     let (id, secret) = rest.split_once('_').ok_or(KeyErr::BadFormat)?;
     if id != rec.id || demo_tag("sk_live", id, secret) != rec.stored_tag {
         return Err(KeyErr::InvalidKey);
     }
-    if rec.revoked { return Err(KeyErr::Revoked); }
-    if now >= rec.exp { return Err(KeyErr::Expired); }
-    if rec.scope != req_scope { return Err(KeyErr::MissingScope); }
+    if rec.revoked {
+        return Err(KeyErr::Revoked);
+    }
+    if now >= rec.exp {
+        return Err(KeyErr::Expired);
+    }
+    if rec.scope != req_scope {
+        return Err(KeyErr::MissingScope);
+    }
     Ok(rec.id)
 }
 
@@ -359,7 +360,8 @@ trait ApiKeyMacVerifier {
     fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool;
 }
 
-struct CanonicalPaeVerifier; // في الإنتاج: HMAC-SHA256 فوق PAE (api_keys.rs) + subtle::ConstantTimeEq
+// في الإنتاج: HMAC-SHA256 فوق PAE (api_keys.rs) + subtle::ConstantTimeEq
+struct CanonicalPaeVerifier;
 
 impl ApiKeyMacVerifier for CanonicalPaeVerifier {
     fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool {
@@ -394,16 +396,12 @@ println!("PAE constant-time MAC verifier ok");
 ```rust
 mod vault {
     use std::collections::HashMap;
-
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum KeyErr { CapacityExceeded }
-
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum KeyStatus { Active { exp: Option<u64> }, Revoked }
-
     struct KeyRecord { status: KeyStatus }
     pub struct MiniVault { max_entries: usize, records: HashMap<&'static str, KeyRecord> }
-
     impl MiniVault {
         pub fn with_capacity(max_entries: usize) -> Self {
             Self { max_entries, records: HashMap::new() }
@@ -420,7 +418,9 @@ mod vault {
         }
         pub fn prune_expired(&mut self, now: u64) -> usize {
             let before = self.records.len();
-            self.records.retain(|_, r| !matches!(r.status, KeyStatus::Active { exp: Some(e) } if now >= e));
+            self.records.retain(|_, r| {
+                !matches!(r.status, KeyStatus::Active { exp: Some(e) } if now >= e)
+            });
             before - self.records.len()
         }
         pub fn len(&self) -> usize { self.records.len() }
@@ -453,7 +453,7 @@ API Key Verification (MAC-First, Bounded KeyedTtlStore, Zero-Alloc Deny):
     └─► 5. Post-MAC State Checks ONLY: Revoked? -> Expired? -> MissingScope (0 alloc) -> Ok(stored_id)
 
 Zero-Downtime Rotation Timeline:
-  t0 (issue k01) ────► t1 (rotate -> k02 + update_expiry) ════ Dual-Active Grace ════► t1+grace (prune_expired) ──► k02 only
+  t0 (issue k01) ──► t1 (rotate -> k02 + update_expiry) ══ Dual-Active Grace ══► t1+grace (prune) ──► k02 only
 ```
 
 ### 5. المختبر العملي والتوسّع عبر مستويات الدورة

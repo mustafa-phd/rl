@@ -198,13 +198,12 @@ println!("Single-layer strict percent decoder verified: {once}");
 
 ```rust
 const STATIC_EXTS: &[&str] = &[".css", ".js", ".png", ".ico", ".svg", ".woff2"];
-
 fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
     let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
         let (byte, step) = if b[i] == b'%' {
             let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
-            if !p.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
+            let _ = p.bytes().all(|c| c.is_ascii_hexdigit()).then_some(()).ok_or("bad hex")?;
             ch = true;
             (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
         } else { (b[i], 1) };
@@ -213,16 +212,16 @@ fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
-
 fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
-    if !raw_path.starts_with('/') || raw_path.contains("//") { return Err("unsafe path"); }
+    let ok_start = raw_path.starts_with('/') && !raw_path.contains("//");
+    let _ = ok_start.then_some(()).ok_or("unsafe path")?;
     let mut segs = Vec::new();
     for seg in raw_path[1..].split('/') {
         let (dec, _) = percent_decode_once(seg)?;
         let bad = percent_decode_once(&dec)?.1
             || dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
             || matches!(dec.split(';').next(), Some("." | ".."));
-        if bad { return Err("unsafe segment"); }
+        let _ = (!bad).then_some(()).ok_or("unsafe segment")?;
         segs.push(dec.replace('/', "%2F"));
     }
     let canonical = format!("/{}", segs.join("/"));
@@ -235,7 +234,6 @@ fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
     }
     Ok(canonical)
 }
-
 assert_eq!(check_cache_deception("/docs/user%2fprofile"), Ok("/docs/user%2Fprofile".into()));
 assert!(check_cache_deception("/account/x%+a").is_err());
 for ext in STATIC_EXTS { assert!(check_cache_deception(&format!("/account/a{ext}")).is_err()); }
@@ -500,7 +498,9 @@ struct Checkout { subtotal_cents: u64, discount: Option<AppliedDiscount> }
 
 impl Checkout {
     fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-        if self.discount.is_some() { return Err("coupon stacking forbidden"); }
+        if self.discount.is_some() {
+            return Err("coupon stacking forbidden");
+        }
         if let AppliedDiscount::ExclusivePercent(p) = d && p > 50 {
             return Err("percent cap exceeded");
         }
@@ -588,7 +588,9 @@ use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering}};
 use std::thread;
 
 fn atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
-    if amount == 0 { return Err("amount must be positive"); }
+    if amount == 0 {
+        return Err("amount must be positive");
+    }
     let mut cur = balance.load(Ordering::Acquire);
     loop {
         let next = cur.checked_sub(amount).ok_or("insufficient funds")?;
@@ -647,16 +649,20 @@ fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
             }
             b',' if !in_q => {
                 let item = cur.trim();
-                if item.is_empty() { return Err("empty CSV item rejected"); }
+                let _ = (!item.is_empty()).then_some(()).ok_or("empty CSV item rejected")?;
                 items.push(item.to_string());
                 cur.clear();
             }
             _ => cur.push(ch),
         }
     }
-    if in_q || esc { return Err("unclosed quote or dangling escape"); }
+    if in_q || esc {
+        return Err("unclosed quote or dangling escape");
+    }
     let tail = cur.trim();
-    if tail.is_empty() { return Err("trailing comma or empty header rejected"); }
+    if tail.is_empty() {
+        return Err("trailing comma or empty header rejected");
+    }
     items.push(tail.to_string());
     Ok(items)
 }

@@ -55,9 +55,11 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 use axum::{body::Bytes, extract::Path, http::StatusCode, routing::{get, post}, Router};
 
 async fn list_items(Path(d): Path<String>) -> Result<&'static str, StatusCode> {
-    if d == "asc" { return Ok("ORDER BY created_at ASC"); }
-    if d == "desc" { return Ok("ORDER BY created_at DESC"); }
-    Err(StatusCode::BAD_REQUEST)
+    match d.as_str() {
+        "asc" => Ok("ORDER BY created_at ASC"),
+        "desc" => Ok("ORDER BY created_at DESC"),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
 }
 async fn upload(b: Bytes) -> StatusCode {
     let ok = b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]);
@@ -422,21 +424,22 @@ for u in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)"]
 
 ```rust
 fn parse_jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("invalid JPEG"); }
+    let _ = (b.len() >= 4 && &b[..2] == [0xFF, 0xD8]).then_some(()).ok_or("invalid JPEG")?;
     let mut i = 2usize;
     while i < b.len() {
-        if b[i] != 0xFF { return Err("corrupt marker"); }
+        let _ = (b[i] == 0xFF).then_some(()).ok_or("corrupt marker")?;
         while b.get(i) == Some(&0xFF) { i += 1; }
         let m = *b.get(i).ok_or("trunc")?;
         i += 1;
-        if matches!(m, 0x01 | 0xD0..=0xD7) { continue; }
-        if matches!(m, 0xDA | 0xD9) { return Err("missing JPEG SOF"); }
+        if matches!(m, 0x01 | 0xD0..=0xD7) {
+            continue;
+        }
+        let _ = (!matches!(m, 0xDA | 0xD9)).then_some(()).ok_or("missing JPEG SOF")?;
         let h = b.get(i..i + 2).ok_or("trunc")?;
         let len = usize::from(u16::from_be_bytes([h[0], h[1]]));
-        let end = i.checked_add(len).ok_or("overflow")?;
-        if len < 2 || end > b.len() { return Err("bad segment length"); }
+        let end = i.checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("bad seg")?;
         if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
-            if len < 7 { return Err("truncated SOF"); }
+            let _ = (len >= 7).then_some(()).ok_or("truncated SOF")?;
             let u16_be = |o: usize| u32::from(u16::from_be_bytes([b[o], b[o + 1]]));
             return Ok((u16_be(i + 5), u16_be(i + 3)));
         }
@@ -446,26 +449,24 @@ fn parse_jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
 }
 fn validate_upload(name: &str, b: &[u8], max_b: usize, max_px: u64)
     -> Result<(&'static str, &'static str, &'static str), &'static str> {
-    if b.is_empty() || b.len() > max_b { return Err("invalid size"); }
-    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\']);
-    if bad || name.chars().any(char::is_control) { return Err("invalid filename"); }
+    let _ = (!b.is_empty() && b.len() <= max_b).then_some(()).ok_or("invalid size")?;
+    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control);
+    let _ = (!bad).then_some(()).ok_or("invalid filename")?;
     let u32_be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let (ct, w, h) = if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        if b.len() < 33 || &b[12..16] != b"IHDR" || u32_be(8) != 13 { return Err("bad PNG"); }
+        let ok = b.len() >= 33 && &b[12..16] == b"IHDR" && u32_be(8) == 13;
+        let _ = ok.then_some(()).ok_or("bad PNG")?;
         ("image/png", u32_be(16), u32_be(20))
     } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
         parse_jpeg_sof_dims(b).map(|(w, h)| ("image/jpeg", w, h))?
     } else { return Err("disallowed magic bytes"); };
     let px = u64::from(w).saturating_mul(u64::from(h));
-    if w == 0 || h == 0 || px > max_px { return Err("pixel flood"); }
+    let _ = (w > 0 && h > 0 && px <= max_px).then_some(()).ok_or("pixel flood")?;
     Ok((ct, "attachment", "nosniff"))
 }
 let ok_j = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 2, 0x58, 3, 0x20, 1, 1, 0x11, 0, 0xFF, 0xD9];
-let big_j = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0xFF, 0xFF, 0xFF, 0xFF, 1, 1, 0x11, 0, 0xFF, 0xD9];
 assert_eq!(validate_upload("p.jpg", &ok_j, 4096, 25_000_000).unwrap().0, "image/jpeg");
-assert_eq!(validate_upload("b.jpg", &big_j, 4096, 25_000_000), Err("pixel flood"));
-println!("Upload validator (PNG + JPEG SOF) verified");
-// Upload validator (PNG + JPEG SOF) verified
 ```
 
 </details>

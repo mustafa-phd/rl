@@ -19,7 +19,9 @@ use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
 
 async fn vuln_gate(h: HeaderMap) -> Result<String, StatusCode> {
     let raw = h.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if raw.contains("..") { return Err(StatusCode::BAD_REQUEST); }
+    if raw.contains("..") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     raw.starts_with("/health").then(|| format!("routed: {raw}")).ok_or(StatusCode::FORBIDDEN)
 }
 #[tokio::main]
@@ -135,7 +137,9 @@ struct TlvRecord<'a> { tag: u8, flags: u8, value: &'a [u8] }
 fn parse_tlv_record(frame: &[u8], max_value: usize) -> Result<TlvRecord<'_>, &'static str> {
     let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated TLV header")?;
     let value_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-    if value_len > max_value { return Err("TLV value exceeds ceiling"); }
+    if value_len > max_value {
+        return Err("TLV value exceeds ceiling");
+    }
     let value = rest.get(..value_len).ok_or("TLV length exceeds frame")?;
     Ok(TlvRecord { tag: hdr[0], flags: hdr[1], value })
 }
@@ -166,7 +170,9 @@ struct StreamingInflationGuard {
 impl StreamingInflationGuard {
     fn record_chunk(&mut self, comp: u64, exp: u64) -> Result<(), InflationError> {
         let next_exp = self.expanded.saturating_add(exp);
-        if next_exp > self.max_bytes { return Err(InflationError::ByteCeilingExceeded); }
+        if next_exp > self.max_bytes {
+            return Err(InflationError::ByteCeilingExceeded);
+        }
         let next_comp = self.compressed.saturating_add(comp);
         if next_exp > next_comp.max(1).saturating_mul(self.max_ratio) {
             return Err(InflationError::RatioCeilingExceeded);
@@ -374,45 +380,40 @@ println!("allocated_cap={}", v.capacity());
 
 ```rust
 struct CaaRecord<'a> { flags: u8, tag: &'a str, value: &'a str }
-
 fn is_ca_authorized(ca_domain: &str, records: &[CaaRecord<'_>]) -> bool {
     let ca = ca_domain.trim();
-    if ca.is_empty() { return false; }
+    if ca.is_empty() {
+        return false;
+    }
     let (mut has_issue_policy, mut matched_issue) = (false, false);
     for rec in records {
         let is_issue = rec.tag.eq_ignore_ascii_case("issue");
         let known = is_issue
-            || rec.tag.eq_ignore_ascii_case("issuewild")
-            || rec.tag.eq_ignore_ascii_case("iodef");
+            || rec.tag.eq_ignore_ascii_case("issuewild") || rec.tag.eq_ignore_ascii_case("iodef");
         if !known {
-            if rec.flags & 0x80 != 0 { return false; }
+            if rec.flags & 0x80 != 0 {
+                return false;
+            }
             continue;
         }
-        if !is_issue { continue; }
+        if !is_issue {
+            continue;
+        }
         has_issue_policy = true;
         let issuer = rec.value.split(';').next().unwrap_or("").trim();
         if !issuer.is_empty() && issuer.eq_ignore_ascii_case(ca) { matched_issue = true; }
     }
     !has_issue_policy || matched_issue
 }
-
-let only_iodef = [CaaRecord { flags: 0, tag: "iodef", value: "mailto:sec@example.com" }];
+let caa = |flags, tag, value| CaaRecord { flags, tag, value };
 assert!(is_ca_authorized("letsencrypt.org", &[]));
-assert!(is_ca_authorized("letsencrypt.org", &only_iodef));
-assert!(!is_ca_authorized("letsencrypt.org", &[CaaRecord { flags: 0, tag: "issue", value: ";" }]));
-let policy = [CaaRecord {
-    flags: 0x80, tag: "issue", value: "letsencrypt.org; validationmethods=dns-01",
-}];
+assert!(is_ca_authorized("letsencrypt.org", &[caa(0, "iodef", "mailto:sec@example.com")]));
+assert!(!is_ca_authorized("letsencrypt.org", &[caa(0, "issue", ";")]));
+let policy = [caa(0x80, "issue", "letsencrypt.org; validationmethods=dns-01")];
 assert!(is_ca_authorized("LETSENCRYPT.ORG", &policy));
 assert!(!is_ca_authorized("rogue-ca.example", &policy));
-let crit_unknown = [
-    CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" },
-    CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" },
-];
-let non_crit = [
-    CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" },
-    CaaRecord { flags: 0x00, tag: "futureext", value: "hint=1" },
-];
+let crit_unknown = [caa(0, "issue", "letsencrypt.org"), caa(0x80, "futureext", "strict=1")];
+let non_crit = [caa(0, "issue", "letsencrypt.org"), caa(0x00, "futureext", "hint=1")];
 assert!(!is_ca_authorized("letsencrypt.org", &crit_unknown));
 assert!(is_ca_authorized("letsencrypt.org", &non_crit));
 println!("CAA issuer policy validator verified");
@@ -434,6 +435,19 @@ println!("CAA issuer policy validator verified");
 | **مقابس `docker.sock` و`K8s API Server`** | ربط `docker.sock` يتيح هروبًا فوريًا إلى `root`، و`automountServiceAccountToken` يكشف توكن `kube-apiserver` | حظر `docker.sock`، تعطيل `automountServiceAccountToken: false`، تقييد `RBAC`، و`NetworkPolicy` |
 | **`Padding Oracle` وتسريب `Core Dumps`** | `AES-CBC` بتباين أخطاء الحشو يتيح فك التشفير؛ وانهيار العملية يكتب الأسرار في `Core Dump` | استخدام **`AEAD`** (`AES-256-GCM`/`ChaCha20-Poly1305`) + تعطيل `Core Dumps` (`RLIMIT_CORE=0` و`PR_SET_DUMPABLE=0`) |
 | **حدّ التزامن عبر مسارات متعددة** | تطبيق `ConcurrencyLimitLayer` بـ `Router::layer` على عدة مسارات ينشئ حدًّا منفصلًا لكل مسار | غلّف **`Router` كاملًا من الخارج** عبر `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(N)).service(router)` كما في [الدرس 5.1ب](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) |
+
+### 1. ضبط مكدّس `hyper` / `h2` ضد `Rapid Reset` (`CVE-2023-44487`) و`Slowloris`
+
+في خوادم `Axum`/`hyper` الإنتاجية، لا تكفي طبقات `tower` وحدها لحماية طبقة النقل قبل وصول الطلب إلى المعالج؛ بل يجب ضبط سقوف البروتوكول الصريحة على مستوى المحرّك:
+- **صدّ `HTTP/1.1 Slowloris`:** فعّل **`http1_header_read_timeout(Duration::from_secs(5))`** وسقف الترويسات **`http1_max_buf_size`** حتى لا يُبقي مهاجم 10,000 مقبس مفتوحًا بإرسال بايت واحد كل بضع ثوانٍ.
+- **صدّ `HTTP/2 Rapid Reset` و`CONTINUATION Flood` (`CVE-2024-27316`):** حافظ على أحدث إصدار من `h2`/`hyper` وقيّد **`max_concurrent_streams` (`100–256`)** و **`max_header_list_size` (`16–32 KiB`)** و **`http2_keep_alive_timeout`** مع فصل الاتصالات المسيئة على طبقة الحافة (`Envoy`/`Cloudflare`).
+
+### 2. ثوابت تقليص امتيازات الحاوية وحماية الذاكرة في الإنتاج
+
+حتى عند ثغرة تنفيذ غير متوقعة في تبعية خارجية (مثل محلّل وسائط C/FFI)، تقلّص ثوابت الحاوية الثلاثة التالية مساحة الانفجار إلى الحد الأدنى:
+- **تشغيل بغير جذر وحذف الصلاحيات:** `runAsNonRoot: true` و`allowPrivilegeEscalation: false` و`capabilities.drop: ["ALL"]`.
+- **نظام ملفات جذري للقراءة فقط:** `readOnlyRootFilesystem: true` مع مجلد `/tmp` محصور الحجم (`emptyDir.sizeLimit`) لمنع إسقاط ثنائيات ضارة.
+- **منع تسريب الذاكرة وعزل النواة:** عطّل `Core Dumps` (`RLIMIT_CORE=0` و`PR_SET_DUMPABLE=0`) حتى لا تُكتب الأسرار إلى القرص عند الانهيار، وفعّل ملف عزل النظام الافتراضي للحاوية (راجع تفاصيل عزل استدعاءات النواة في [الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)).
 
 ---
 
