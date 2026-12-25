@@ -1334,6 +1334,8 @@ pub struct JwtClaimsView {
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -1706,6 +1708,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -1778,6 +1782,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -1896,6 +1902,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -1968,6 +1976,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -2051,6 +2061,8 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -2072,15 +2084,26 @@ fn verify_webhook<'a, F: Fn(&'a [u8]) -> u64>(
                 "pub const IPPROTO_ESP: u8 = 50;\n"
                 "pub const IPPROTO_AH: u8 = 51;\n"
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
-                "// ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 ICMP_MIN_HLEN ARP_MIN_HLEN PathError::ControlChar\n"
-                "/* ETH_P_QINQ1 0x9100 /* nested 0x8847 ARP_MIN_HLEN */ ICMP_MIN_HLEN PathError::ControlChar */\n"
+                "// ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 TCP_MIN_HLEN UDP_MIN_HLEN ICMP_MIN_HLEN ARP_MIN_HLEN PathError::ControlChar\n"
+                "/* ETH_P_QINQ1 0x9100 /* nested 0x8847 TCP_MIN_HLEN UDP_MIN_HLEN ARP_MIN_HLEN */ ICMP_MIN_HLEN PathError::ControlChar */\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀'); }\n",
                 encoding="utf-8",
             )
             comment_only_errors: list[str] = []
             verify_course.verify_exercise_security_parity(root, comment_only_errors)
             self.assertEqual(len(comment_only_errors), 1, comment_only_errors)
-            for vec in ("ETH_P_QINQ1", "0x9100", "ETH_P_ARP", "0x8847", "0x8864", "ICMP_MIN_HLEN", "ARP_MIN_HLEN", "PathError::ControlChar"):
+            for vec in (
+                "ETH_P_QINQ1",
+                "0x9100",
+                "ETH_P_ARP",
+                "0x8847",
+                "0x8864",
+                "TCP_MIN_HLEN",
+                "UDP_MIN_HLEN",
+                "ICMP_MIN_HLEN",
+                "ARP_MIN_HLEN",
+                "PathError::ControlChar",
+            ):
                 self.assertIn(vec, comment_only_errors[0])
 
             ex10_file.write_text("pub struct FixedBuf<const N: usize>;\n", encoding="utf-8")
@@ -3525,6 +3548,8 @@ class TestRecursiveFailClosedExerciseSecurityParity(unittest.TestCase):
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -6823,6 +6848,8 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
                 "pub const ETH_P_8021AD: u16 = 0x88A8;\n"
                 "pub const ETH_P_QINQ1: u16 = 0x9100;\n"
                 "pub const ETH_P_ARP: u16 = 0x0806;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "pub const ICMP_MIN_HLEN: usize = 4;\n"
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
                 "fn _t() { let _ = (FixedStr::<3>::new(), '🦀', 0x8847u16, 0x8864u16, PathError::ControlChar); }\n",
@@ -6846,7 +6873,7 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
                 'const SPOOF: &str = "FixedStr try_as_str() AccessMode DriverError<SpiE, PinE> '
                 "LandlockRelPath MAX_IPV6_EXT_HEADERS IPPROTO_FRAGMENT IPPROTO_ESP IPPROTO_AH "
                 "ETH_P_8021AD '🦀' FixedStr::<3> ETH_P_QINQ1 0x9100 ETH_P_ARP 0x8847 0x8864 "
-                'ICMP_MIN_HLEN ARP_MIN_HLEN PathError::ControlChar";\n'
+                'TCP_MIN_HLEN UDP_MIN_HLEN ICMP_MIN_HLEN ARP_MIN_HLEN PathError::ControlChar";\n'
                 "fn _bare() { let try_as_str = 42usize; let _ = try_as_str; }\n",
                 encoding="utf-8",
             )
@@ -6864,7 +6891,7 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             verify_course.verify_exercise_security_parity(root, bad_errors)
             self.assertEqual(len(bad_errors), 2, bad_errors)
             vector_err = next(e for e in bad_errors if "missing Level 10 no_std/MMIO/XDP parity" in e)
-            for vec in ("ETH_P_QINQ1", "ARP_MIN_HLEN", "PathError::ControlChar", "try_as_str", "'🦀'"):
+            for vec in ("ETH_P_QINQ1", "TCP_MIN_HLEN", "UDP_MIN_HLEN", "ARP_MIN_HLEN", "PathError::ControlChar", "try_as_str", "'🦀'"):
                 self.assertIn(vec, vector_err)
             guard_err = next(e for e in bad_errors if "missing invoked MMIO guard call(s)" in e)
             self.assertIn("verify_volatile_read_write_guard(...)", guard_err)

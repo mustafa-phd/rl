@@ -19,6 +19,10 @@ pub const IPV6_FRAG_HLEN: usize = 8;
 /// الحد الأقصى لترويسات امتداد IPv6 المسموح بتتبّعها قبل الإسقاط بسياسة Fail-Closed.
 pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 pub const L4_PORTS_LEN: usize = 4;
+/// الحد الأدنى لطول ترويسة TCP الأساسية بالبايت (RFC 9293).
+pub const TCP_MIN_HLEN: usize = 20;
+/// الحد الأدنى لطول ترويسة UDP بالبايت (RFC 768).
+pub const UDP_MIN_HLEN: usize = 8;
 /// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
 pub const ICMP_MIN_HLEN: usize = 4;
 /// الحد الأدنى لطول حمولة ARP لـ Ethernet/IPv4 (RFC 826: 28 بايت بعد ترويسة Ethernet/VLAN).
@@ -54,36 +58,46 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 /// رشّح حزمة شبكة خام وفق قيود مدقّق eBPF (حساب إزاحات محروس من الفيضان، حلقات محدودة،
 /// سياسة إغلاق آمن **Fail-Closed** للترويسات المبتورة/المشوّهة والأنفاق وتجاوز الامتدادات، وبلا `panic!`).
 ///
-/// ثوابت البروتوكول والأمان:
-/// 1. **Ethernet (`ETH_HLEN = 14`):** الإطارات المبتورة تُسقَط (`Drop`)؛ يُقرأ `EtherType` بترتيب الشبكة (Big-Endian) عند البايتَين `12..14`.
-/// 2. **وسوم `802.1Q` (`0x8100`) و`802.1ad QinQ` (`0x88A8`) و`QinQ` القديم (`0x9100`) بسقف `MAX_VLAN_TAGS = 2`:**
-///    - قشّر حتى وسمين (`VLAN_TAG_LEN = 4` لكل وسم، و`EtherType` الداخلي في آخر بايتين من الوسم).
-///    - أي وسم مبتور أو تكديس يتجاوز وسمين يُسقَط (`Drop`).
-/// 3. **الطبقة الثالثة (`L3`):**
-///    - **`ETH_P_IPV4`:** طول أساسي `20` بايت، `version == 4`، `IHL >= 5`، اكتمال طول الترويسة الكامل (`IHL * 4`) داخل الحزمة،
-///      والتحقّق من `total_length` (البايتان `2..4`) بحيث `total_length >= IHL * 4` و`offset + total_length <= pkt.len()`،
-///      ثم تقييد تحليل L4 بشريحة `offset..offset + total_length` فقط (لإسقاط إطارات Ethernet المحشوّة ذات الحمولة الصفرية).
-///      تُرفَض شظايا IPv4 غير الأولية (إزاحة التجزئة ذات 13-بت في البايتَين `6..8` غير صفرية) مع قبول `DF`/`MF` عند `frag_offset == 0`.
-///      تُطبَّق قائمة بيضاء صريحة لغير `TCP`/`UDP`: يُمرَّر `IPPROTO_ICMP` (`1`) فقط (`Pass`) بشرط اكتمال
-///      `ICMP_MIN_HLEN = 4` بايت على الأقل داخل `total_length` (وإلا `Drop`)، وتُسقَط بسياسة **Fail-Closed** (`Drop`)
-///      بروتوكولات IPsec (`50`/`51`) والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول آخر غير مدرج.
-///    - **`ETH_P_IPV6`:** طول ثابت `40` بايت و`version == 6` مع التحقّق من `payload_length` (البايتان `4..6`) بحيث
-///      `offset + IPV6_HLEN + payload_length <= pkt.len()`، وتقييد تتبّع الامتدادات وتحليل L4 بهذه الشريحة فقط.
-///      يتتبّع حتى `MAX_IPV6_EXT_HEADERS = 4` (`IPPROTO_HOPOPTS` في التكرار `0` فقط وفق RFC 8200 §4.1،
-///      و`IPPROTO_ROUTING` مع رفض RH0 حيث `routing_type == 0 && segments_left > 0` وفق RFC 5095،
-///      و`IPPROTO_DSTOPTS` بطول `(hdr_ext_len + 1) * 8`،
-///      و`IPPROTO_FRAGMENT` بطول `IPV6_FRAG_HLEN = 8` مع قبول الشظية الأولية فقط حيث `(frag[2..4] & 0xFFF8) == 0`).
-///      يُسقَط بسياسة **Fail-Closed** (`Drop`) أي ترويسة امتداد مبتورة، أو تجاوز لسقف 4 ترويسات،
-///      أو ترويسة `Hop-by-Hop` في غير الموضع الأول، أو RH0 مع `segments_left > 0`،
-///      أو شظية IPv6 غير أولية (`frag_offset != 0`)، أو ترويسة معتمة (`50`/`51`)، أو امتدادات RFC 7045 غير المعروفة (`135`/`139`/`140`)،
-///      أو الأنفاق (`4`/`41`/`47`). أما لغير `TCP`/`UDP` فيُمرَّر `IPPROTO_ICMPV6` (`58`) فقط (`Pass`) بشرط اكتمال
-///      `ICMP_MIN_HLEN = 4` بايت على الأقل داخل `payload_length` (وإلا `Drop`).
-///    - **قائمة غير-IP البيضاء الصريحة:** يُمرَّر `ETH_P_ARP` (`0x0806`) فقط (`Pass`) بشرط اكتمال
-///      `ARP_MIN_HLEN = 28` بايت بعد ترويسة Ethernet/VLAN (RFC 826، وإلا `Drop`)؛ أما أي `EtherType` غير معروف
-///      (مثل `MPLS = 0x8847` أو `PPPoE = 0x8864`) فيُسقَط بسياسة **Fail-Closed** (`Drop`).
+/// يمرّ الفحص بأربع مراحل متتابعة؛ أي فشل في مرحلة واحدة يُسقِط الحزمة فورًا (`XdpAction::Drop`):
+///
+/// 1. **Ethernet (`ETH_HLEN = 14`) ووسوم VLAN/QinQ (`MAX_VLAN_TAGS = 2`):**
+///    - الإطار الأقصر من `14` بايت يُسقَط (`Drop`)؛ يُقرأ `EtherType` بترتيب الشبكة (Big-Endian) عند `12..14`.
+///    - تُقشَّر حتى وسمين (`VLAN_TAG_LEN = 4` لكل وسم) من `0x8100` (`802.1Q`) أو `0x88A8` (`802.1ad`)
+///      أو `0x9100` (`QinQ` القديم)؛ أي وسم مبتور أو تكديس يتجاوز وسمين يُسقَط (`Drop`).
+/// 2. **قائمة `EtherType` المغلقة (`Fail-Closed`):**
+///    - يُمرَّر `ETH_P_ARP` (`0x0806`) فقط بشرط اكتمال `ARP_MIN_HLEN = 28` بايت بعد Ethernet/VLAN (`RFC 826`)، وإلا `Drop`.
+///    - تُوجَّه `ETH_P_IPV4` (`0x0800`) و`ETH_P_IPV6` (`0x86DD`) إلى فحص الطبقة الثالثة أدناه.
+///    - أي `EtherType` غير مدرج (مثل `MPLS = 0x8847` أو `PPPoE = 0x8864`) يُسقَط (`Drop`).
+/// 3. **الطبقة الثالثة (`L3`) وتقييد الشريحة والشظايا وامتدادات IPv6:**
+///    - **`ETH_P_IPV4`:** يشترط `IPV4_MIN_HLEN = 20` و`version == 4` و`IHL >= 5`، و`total_length >= IHL * 4`
+///      و`offset + total_length <= pkt.len()`، مع قصّ تحليل L4 داخل `offset..offset + total_length` فقط
+///      لمنع قراءة حشو Ethernet الصفري.
+///      - **قواعد الشظايا (RFC 791):** تُرفَض كل شظية غير أولية (`(flags_frag & 0x1FFF) != 0`).
+///        وعند الشظية الأولية مع تفعيل `MF = 1` (`0x2000`, `frag_offset == 0`)، يجب أن يكون طول حمولة
+///        الشظية (`total_length - IHL * 4`) مضاعفًا موجبًا لـ `8` بايت (`> 0 && % 8 == 0`) وإلا `Drop`؛
+///        أما `DF` (`0x4000`) والبتّ المحجوز مع `frag_offset == 0` فتُقبل طبيعيًا.
+///      - **قائمة البروتوكولات البيضاء:** لغير `TCP`/`UDP` يُمرَّر `IPPROTO_ICMP` (`1`) فقط بشرط اكتمال
+///        `ICMP_MIN_HLEN = 4` بايت، وتُسقَط IPsec (`50`/`51`) والأنفاق (`4`/`41`/`47`) وأي بروتوكول آخر.
+///    - **`ETH_P_IPV6`:** يشترط `IPV6_HLEN = 40` و`version == 6` و`offset + 40 + payload_length <= pkt.len()`،
+///      مع قصّ تتبّع الامتدادات وتحليل L4 بهذه الشريحة فقط.
+///      - **تتبّع الامتدادات (`MAX_IPV6_EXT_HEADERS = 4`):**
+///        - `IPPROTO_HOPOPTS` (`0`): يُقبل في التكرار `0` فقط (`RFC 8200 §4.1`) ويُسقَط في أي موضع لاحق.
+///        - `IPPROTO_ROUTING` (`43`): وفق `RFC 5095` و`RFC 8200 §4.4` تُرفَض **كل** ترويسة توجيه تحمل
+///          `segments_left > 0` مهما كان `routing_type` (بما يشمل `RH0` و`RH2` وأي نوع غير معروف)؛
+///          تُمرَّر ترويسة التوجيه فقط عندما يكون `segments_left == 0`.
+///        - `IPPROTO_DSTOPTS` (`60`): طول `(hdr_ext_len + 1) * 8`.
+///        - `IPPROTO_FRAGMENT` (`44`, طول `IPV6_FRAG_HLEN = 8`, `RFC 8200 §4.5`): تُرفَض كل شظية غير أولية
+///          (`(frag[2..4] & 0xFFF8) != 0`). وعند الشظية الأولية مع `M = 1` (`0x0001`) يجب أن يكون طول
+///          الحمولة المتبقية بعد ترويسة الشظية مضاعفًا موجبًا لـ `8` بايت (`> 0 && % 8 == 0`) وإلا `Drop`.
+///        - يُسقَط أي امتداد مبتور أو تجاوز 4 ترويسات أو `ESP`/`AH` (`50`/`51`) أو امتدادات `RFC 7045`
+///          (`135`/`139`/`140`) أو الأنفاق (`4`/`41`/`47`).
+///      - **قائمة البروتوكولات البيضاء:** لغير `TCP`/`UDP` يُمرَّر `IPPROTO_ICMPV6` (`58`) فقط بشرط اكتمال
+///        `ICMP_MIN_HLEN = 4` بايت داخل `payload_length`.
 /// 4. **الطبقة الرابعة (`L4` لـ `TCP`/`UDP`):**
-///    - يشترط اكتمال منفذَي المصدر والوجهة (`L4_PORTS_LEN = 4`) داخل حدود L3 المعلنة وإلا `Drop`.
-///    - الترشيح يطبَّق على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
+///    - لا يكفي وجود `L4_PORTS_LEN = 4` بايت فقط؛ يجب اكتمال الحد الأدنى المعياري لترويسة البروتوكول داخل
+///      حدود L3 المعلنة: `TCP_MIN_HLEN = 20` بايت لـ `TCP` (`RFC 9293`) و`UDP_MIN_HLEN = 8` بايت لـ `UDP`
+///      (`RFC 768`)، وإلا `Drop`.
+///    - يُطبَّق الحظر على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
 pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
@@ -96,14 +110,22 @@ pub fn xdp_filter_packet(pkt: &[u8]) -> XdpAction {
 mod tests {
     use super::*;
 
+    const fn min_l4_len(proto: u8) -> usize {
+        match proto {
+            IPPROTO_TCP => TCP_MIN_HLEN,
+            IPPROTO_UDP => UDP_MIN_HLEN,
+            _ => L4_PORTS_LEN,
+        }
+    }
+
     fn build_ipv4_packet(
         vlans: &[(u16, u16)],
         ihl: u8,
         proto: u8,
         src_port: u16,
         dst_port: u16,
-    ) -> ([u8; 64], usize) {
-        let mut pkt = [0u8; 64];
+    ) -> ([u8; 96], usize) {
+        let mut pkt = [0u8; 96];
         let mut off = 12;
         for &(tpid, tci) in vlans {
             pkt[off..off + 2].copy_from_slice(&tpid.to_be_bytes());
@@ -114,15 +136,16 @@ mod tests {
         off += 2;
         pkt[off] = (4 << 4) | (ihl & 0x0F);
         let ipv4_hlen = (ihl as usize) * 4;
-        let total_len = (ipv4_hlen + L4_PORTS_LEN) as u16;
+        let l4_len = min_l4_len(proto);
+        let total_len = (ipv4_hlen + l4_len) as u16;
         pkt[off + 2..off + 4].copy_from_slice(&total_len.to_be_bytes());
         pkt[off + 9] = proto;
         let l4 = off + ipv4_hlen;
-        if l4 + 4 <= pkt.len() {
+        if l4 + l4_len <= pkt.len() {
             pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
             pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
         }
-        (pkt, l4 + 4)
+        (pkt, l4 + l4_len)
     }
 
     fn build_ipv6_packet(
@@ -130,8 +153,8 @@ mod tests {
         next_header: u8,
         src_port: u16,
         dst_port: u16,
-    ) -> ([u8; 80], usize) {
-        let mut pkt = [0u8; 80];
+    ) -> ([u8; 96], usize) {
+        let mut pkt = [0u8; 96];
         let mut off = 12;
         for &(tpid, tci) in vlans {
             pkt[off..off + 2].copy_from_slice(&tpid.to_be_bytes());
@@ -141,12 +164,13 @@ mod tests {
         pkt[off..off + 2].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
         off += 2;
         pkt[off] = 6 << 4;
-        pkt[off + 4..off + 6].copy_from_slice(&(L4_PORTS_LEN as u16).to_be_bytes());
+        let l4_len = min_l4_len(next_header);
+        pkt[off + 4..off + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
         pkt[off + 6] = next_header;
         let l4 = off + IPV6_HLEN;
         pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
         pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
-        (pkt, l4 + 4)
+        (pkt, l4 + l4_len)
     }
 
     fn build_ipv6_with_exts(
@@ -169,11 +193,12 @@ mod tests {
             off += bytes.len();
         }
 
+        let l4_len = min_l4_len(final_proto);
         buf[off..off + 2].copy_from_slice(&src_port.to_be_bytes());
         buf[off + 2..off + 4].copy_from_slice(&dst_port.to_be_bytes());
-        let payload_len = (off + 4 - (ip_off + IPV6_HLEN)) as u16;
+        let payload_len = (off + l4_len - (ip_off + IPV6_HLEN)) as u16;
         buf[ip_off + 4..ip_off + 6].copy_from_slice(&payload_len.to_be_bytes());
-        (buf, off + 4)
+        (buf, off + l4_len)
     }
 
     #[test]
@@ -297,9 +322,30 @@ mod tests {
             xdp_filter_packet(&trunc_opts[..ETH_HLEN + 6 * 4 + L4_PORTS_LEN - 1]),
             XdpAction::Drop
         );
+        assert_eq!(
+            xdp_filter_packet(&trunc_opts[..ETH_HLEN + 6 * 4 + TCP_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
 
-        // ترويسة IPv6 مبتورة (أقل من 40B) أو إصدار خاطئ أو L4 مبتورة -> Drop (Fail-Closed)
-        let (v6, _) = build_ipv6_packet(&[], IPPROTO_TCP, 0, 443);
+        // ترويسة TCP (< TCP_MIN_HLEN = 20) أو UDP (< UDP_MIN_HLEN = 8) مبتورة حتى مع تطابق total_length/payload_length -> Drop
+        let (mut short_v4_tcp, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        short_v4_tcp[ETH_HLEN + 2..ETH_HLEN + 4]
+            .copy_from_slice(&((IPV4_MIN_HLEN + TCP_MIN_HLEN - 1) as u16).to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&short_v4_tcp[..ETH_HLEN + IPV4_MIN_HLEN + TCP_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        let (mut short_v4_udp, _) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);
+        short_v4_udp[ETH_HLEN + 2..ETH_HLEN + 4]
+            .copy_from_slice(&((IPV4_MIN_HLEN + UDP_MIN_HLEN - 1) as u16).to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&short_v4_udp[..ETH_HLEN + IPV4_MIN_HLEN + UDP_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        // ترويسة IPv6 مبتورة (أقل من 40B) أو إصدار خاطئ أو L4 مبتورة (< TCP_MIN_HLEN / UDP_MIN_HLEN) -> Drop (Fail-Closed)
+        let (v6, len_v6) = build_ipv6_packet(&[], IPPROTO_TCP, 0, 443);
         assert_eq!(
             xdp_filter_packet(&v6[..ETH_HLEN + IPV6_HLEN - 1]),
             XdpAction::Drop
@@ -309,12 +355,25 @@ mod tests {
             XdpAction::Drop
         );
 
-        let mut bad_v6_ver = v6;
-        bad_v6_ver[ETH_HLEN] = 5 << 4;
+        let mut short_v6_tcp = v6;
+        short_v6_tcp[ETH_HLEN + 4..ETH_HLEN + 6]
+            .copy_from_slice(&((TCP_MIN_HLEN - 1) as u16).to_be_bytes());
         assert_eq!(
-            xdp_filter_packet(&bad_v6_ver[..ETH_HLEN + IPV6_HLEN + 4]),
+            xdp_filter_packet(&short_v6_tcp[..ETH_HLEN + IPV6_HLEN + TCP_MIN_HLEN - 1]),
             XdpAction::Drop
         );
+
+        let (mut short_v6_udp, _) = build_ipv6_packet(&[], IPPROTO_UDP, 50000, 443);
+        short_v6_udp[ETH_HLEN + 4..ETH_HLEN + 6]
+            .copy_from_slice(&((UDP_MIN_HLEN - 1) as u16).to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&short_v6_udp[..ETH_HLEN + IPV6_HLEN + UDP_MIN_HLEN - 1]),
+            XdpAction::Drop
+        );
+
+        let mut bad_v6_ver = v6;
+        bad_v6_ver[ETH_HLEN] = 5 << 4;
+        assert_eq!(xdp_filter_packet(&bad_v6_ver[..len_v6]), XdpAction::Drop);
 
         // EtherType غير IP (مثل ARP 0x0806) -> Pass
         let mut arp = [0u8; 42];
@@ -419,23 +478,44 @@ mod tests {
             XdpAction::Drop
         );
 
-        // حزمة IPv4 غير مجزّأة مع علم DF (0x4000) وشظية أولية مع علم MF (0x2000، frag_offset == 0) تمرّان طبيعيًا
+        // حزمة IPv4 غير مجزّأة مع علم DF (0x4000) تمرّ طبيعيًا
         let (mut df_https, len_df) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
         df_https[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x4000u16.to_be_bytes());
         assert_eq!(xdp_filter_packet(&df_https[..len_df]), XdpAction::Pass);
 
-        let (mut mf_first_https, len_mf) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        // RFC 791: الشظية الأولية لـ IPv4 (MF = 0x2000، frag_offset == 0) بحمولة غير مضاعفة لـ 8 بايت (20B TCP) -> Drop
+        let (mut mf_unaligned_https, len_mf_unaligned) =
+            build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        mf_unaligned_https[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&mf_unaligned_https[..len_mf_unaligned]),
+            XdpAction::Drop
+        );
+
+        // RFC 791: الشظية الأولية لـ IPv4 (MF = 0x2000، frag_offset == 0) بحمولة مضاعفة لـ 8 بايت (24B TCP أو 8B UDP) تمرّ وتطبّق الحظر
+        let (mut mf_first_https, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        mf_first_https[ETH_HLEN + 2..ETH_HLEN + 4]
+            .copy_from_slice(&((IPV4_MIN_HLEN + 24) as u16).to_be_bytes());
         mf_first_https[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
         assert_eq!(
-            xdp_filter_packet(&mf_first_https[..len_mf]),
+            xdp_filter_packet(&mf_first_https[..ETH_HLEN + IPV4_MIN_HLEN + 24]),
             XdpAction::Pass
         );
 
-        let (mut mf_first_telnet, len_mf_t) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 23);
+        let (mut mf_first_telnet, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 23);
+        mf_first_telnet[ETH_HLEN + 2..ETH_HLEN + 4]
+            .copy_from_slice(&((IPV4_MIN_HLEN + 24) as u16).to_be_bytes());
         mf_first_telnet[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
         assert_eq!(
-            xdp_filter_packet(&mf_first_telnet[..len_mf_t]),
+            xdp_filter_packet(&mf_first_telnet[..ETH_HLEN + IPV4_MIN_HLEN + 24]),
             XdpAction::Drop
+        );
+
+        let (mut mf_udp_aligned, len_mf_udp) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);
+        mf_udp_aligned[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&mf_udp_aligned[..len_mf_udp]),
+            XdpAction::Pass
         );
 
         // البتّ المحجوز فقط (0x8000، frag_offset == 0) لا يثير رفضًا خاطئًا
@@ -509,7 +589,8 @@ mod tests {
             assert_eq!(xdp_filter_packet(&pass_https[..len_ph]), XdpAction::Pass);
         }
 
-        // سلسلة من 4 ترويسات امتداد (السقف MAX_IPV6_EXT_HEADERS = 4) تشمل شظية أولية (frag_offset = 0, M = 1)
+        // سلسلة من 4 ترويسات امتداد (السقف MAX_IPV6_EXT_HEADERS = 4) تشمل شظية أولية (frag_offset = 0, M = 1):
+        // وفق RFC 8200 §4.5، حمولة غير مضاعفة لـ 8 بايت بعد Fragment (8B DSTOPTS + 20B TCP = 28B) -> Drop
         let frag_initial = [0u8, 0, 0x00, 0x01, 0, 0, 0, 1];
         let chain4 = [
             (IPPROTO_HOPOPTS, &ext8[..]),
@@ -517,10 +598,27 @@ mod tests {
             (IPPROTO_FRAGMENT, &frag_initial[..]),
             (IPPROTO_DSTOPTS, &ext8[..]),
         ];
-        let (drop_chain4, len_dc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 23);
-        let (pass_chain4, len_pc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 443);
-        assert_eq!(xdp_filter_packet(&drop_chain4[..len_dc4]), XdpAction::Drop);
-        assert_eq!(xdp_filter_packet(&pass_chain4[..len_pc4]), XdpAction::Pass);
+        let (unaligned_chain4, len_uc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&unaligned_chain4[..len_uc4]),
+            XdpAction::Drop
+        );
+
+        // وعند إكمال الحمولة بعد Fragment لتصبح مضاعفًا لـ 8 بايت (8B DSTOPTS + 24B TCP = 32B) تمرّ وتُطبّق سياسة المنافذ
+        let (mut drop_chain4, len_dc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 23);
+        let aligned_v6_payload = (len_dc4 + 4 - (ETH_HLEN + IPV6_HLEN)) as u16;
+        drop_chain4[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&aligned_v6_payload.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&drop_chain4[..len_dc4 + 4]),
+            XdpAction::Drop
+        );
+
+        let (mut pass_chain4, len_pc4) = build_ipv6_with_exts(&chain4, IPPROTO_TCP, 50000, 443);
+        pass_chain4[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&aligned_v6_payload.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&pass_chain4[..len_pc4 + 4]),
+            XdpAction::Pass
+        );
     }
 
     #[test]
@@ -731,7 +829,7 @@ mod tests {
             assert_eq!(xdp_filter_packet(&padded_icmpv6), XdpAction::Drop);
         }
 
-        // 10) RFC 5095: رفض ترويسة التوجيه المهملة RH0 (`routing_type == 0 && segments_left > 0`) مع قبول segments_left == 0 أو routing_type != 0
+        // 10) RFC 5095 وRFC 8200 §4.4: رفض كل ترويسة توجيه تحمل `segments_left > 0` (بما يشمل RH0 وRH2) وقبول `segments_left == 0` فقط
         let rh0_active = [0u8, 0, 0, 1, 0, 0, 0, 0];
         let (pkt_rh0, len_rh0) =
             build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh0_active)], IPPROTO_TCP, 50000, 443);
@@ -748,7 +846,15 @@ mod tests {
         let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];
         let (pkt_rh2, len_rh2) =
             build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);
-        assert_eq!(xdp_filter_packet(&pkt_rh2[..len_rh2]), XdpAction::Pass);
+        assert_eq!(xdp_filter_packet(&pkt_rh2[..len_rh2]), XdpAction::Drop);
+
+        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];
+        let (pkt_rh2_done, len_rh2_done) =
+            build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&pkt_rh2_done[..len_rh2_done]),
+            XdpAction::Pass
+        );
 
         // 11) RFC 8200 §4.1: قبول IPPROTO_HOPOPTS في التكرار 0 فقط وإسقاط أي ظهور لاحق لها (Fail-Closed)
         let (pkt_late_hop_after_dst, len_lh1) = build_ipv6_with_exts(

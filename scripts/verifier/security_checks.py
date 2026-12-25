@@ -1040,6 +1040,8 @@ _EX10_HARDENED_XDP_PARITY_VECTORS: Tuple[str, ...] = (
     "ETH_P_ARP",
     "0x8847",
     "0x8864",
+    "TCP_MIN_HLEN",
+    "UDP_MIN_HLEN",
     "ICMP_MIN_HLEN",
     "ARP_MIN_HLEN",
     "PathError::ControlChar",

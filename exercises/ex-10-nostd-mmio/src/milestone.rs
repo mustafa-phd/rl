@@ -228,32 +228,32 @@ mod tests {
         ETH_P_8021Q, ETH_P_IPV4, ETH_P_IPV6, IPPROTO_ESP, IPPROTO_HOPOPTS, IPPROTO_TCP, IPPROTO_UDP,
     };
 
-    fn build_vlan_ipv4_tcp(dst_port: u16) -> [u8; 42] {
-        let mut pkt = [0u8; 42];
+    fn build_vlan_ipv4_tcp(dst_port: u16) -> [u8; 58] {
+        let mut pkt = [0u8; 58];
         pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
         pkt[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         pkt[18] = 0x45;
-        pkt[20..22].copy_from_slice(&24u16.to_be_bytes());
+        pkt[20..22].copy_from_slice(&40u16.to_be_bytes());
         pkt[27] = IPPROTO_TCP;
         pkt[40..42].copy_from_slice(&dst_port.to_be_bytes());
         pkt
     }
 
-    fn build_ipv6_tcp(dst_port: u16) -> [u8; 58] {
-        let mut pkt = [0u8; 58];
+    fn build_ipv6_tcp(dst_port: u16) -> [u8; 74] {
+        let mut pkt = [0u8; 74];
         pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
         pkt[14] = 6 << 4;
-        pkt[18..20].copy_from_slice(&4u16.to_be_bytes());
+        pkt[18..20].copy_from_slice(&20u16.to_be_bytes());
         pkt[20] = IPPROTO_TCP;
         pkt[56..58].copy_from_slice(&dst_port.to_be_bytes());
         pkt
     }
 
-    fn build_ipv6_hopopts_tcp(dst_port: u16) -> [u8; 66] {
-        let mut pkt = [0u8; 66];
+    fn build_ipv6_hopopts_tcp(dst_port: u16) -> [u8; 82] {
+        let mut pkt = [0u8; 82];
         pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
         pkt[14] = 6 << 4;
-        pkt[18..20].copy_from_slice(&12u16.to_be_bytes());
+        pkt[18..20].copy_from_slice(&28u16.to_be_bytes());
         pkt[20] = IPPROTO_HOPOPTS;
         pkt[54] = IPPROTO_TCP;
         pkt[64..66].copy_from_slice(&dst_port.to_be_bytes());
@@ -270,21 +270,21 @@ mod tests {
         pkt
     }
 
-    fn build_ipv4_udp(dst_port: u16) -> [u8; 38] {
-        let mut pkt = [0u8; 38];
+    fn build_ipv4_udp(dst_port: u16) -> [u8; 42] {
+        let mut pkt = [0u8; 42];
         pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         pkt[14] = 0x45;
-        pkt[16..18].copy_from_slice(&24u16.to_be_bytes());
+        pkt[16..18].copy_from_slice(&28u16.to_be_bytes());
         pkt[23] = IPPROTO_UDP;
         pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
         pkt
     }
 
-    fn build_ipv4_non_initial_fragment(dst_port: u16) -> [u8; 38] {
-        let mut pkt = [0u8; 38];
+    fn build_ipv4_non_initial_fragment(dst_port: u16) -> [u8; 54] {
+        let mut pkt = [0u8; 54];
         pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
         pkt[14] = 0x45;
-        pkt[16..18].copy_from_slice(&24u16.to_be_bytes());
+        pkt[16..18].copy_from_slice(&40u16.to_be_bytes());
         pkt[20..22].copy_from_slice(&0x0001u16.to_be_bytes());
         pkt[23] = IPPROTO_TCP;
         pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
