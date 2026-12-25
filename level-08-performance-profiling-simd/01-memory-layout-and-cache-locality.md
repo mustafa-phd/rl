@@ -133,7 +133,8 @@ println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B")
 
 ```rust
 // ❌ وضع حقلَين غير صفريَّي الحجم داخل #[repr(transparent)]
-#[repr(transparent)] // خطأ ترجمة E0690: transparent struct needs at most one field with non-trivial size or alignment, but has 2
+// خطأ ترجمة E0690: transparent struct needs at most one non-ZST field, but has 2
+#[repr(transparent)]
 struct BadHandle {
     fd: u32,
     epoch: u32,
@@ -245,7 +246,8 @@ struct AuditFooter {
 }
 
 let mut footer = AuditFooter { version: 1, crc32: 0 };
-// SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`، و write_unaligned لا يشترط محاذاة 4B.
+// SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`،
+// و write_unaligned لا يشترط محاذاة 4B.
 unsafe { write_unaligned(&raw mut footer.crc32, 0xCAFE_BABE) };
 let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرجع غير محاذٍ
 assert_eq!(footer.version, 1);

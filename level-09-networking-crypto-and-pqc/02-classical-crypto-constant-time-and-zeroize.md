@@ -295,11 +295,11 @@ fn derive_directional_keys(
 
 ---
 
-## 7. حدود الثقة العتادية (`HSM` / `TPM 2.0` / `KMS`) ونموذج التشفير المغلَّف
+## 7. حدّ الثقة العتادي ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`)
 
-إبقاء مفتاح التغليف الرئيسي (KEK — Key Encryption Key) في ذاكرة العملية يعرّضه للسرقة عبر تسريب الذاكرة أو ملفات الأعطال (`core dumps`). لذلك يفصل تصميم الإنتاج بين طبقتين:
-- **مقبض معتم داخل العتاد (`Opaque Handle`):** يُحفَظ KEK داخل سيليكون معزول (`HSM` عبر `PKCS#11`/`cryptoki`، أو `TPM 2.0` عبر `tss-esapi`، أو `KMS`)، ولا يملك تطبيق Rust سوى مقبض معتم (`KekHandle`) بلا `Copy`/`Clone`. (للتشريح الكامل لـ `PKCS#11` و `TPM 2.0` راجع [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md)).
-- **التغليف قبل التشفير (`Wrap-Before-Encrypt`):** لكل سجلّ نولّد مفتاح بيانات عشوائيًا (DEK) ثم نغلّفه لدى `KMS` لإنتاج `wrapped_dek`، ونربطه مع معرّف السجل وإصدار المفتاح داخل `AAD` قبل التشفير بـ `AES-256-GCM` لمنع تبديل السجلات (`Record Swapping`). راجع التنفيذ الكامل في الملحق أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
+إبقاء **مفتاح التغليف الرئيسي (`KEK` — Key Encryption Key)** داخل ذاكرة العملية يعرّضه للسرقة عبر تسريب الذاكرة أو ملفات الأعطال (`core dumps`). لذلك يفصل نموذج الثقة في طبقة `AEAD` بين دورين واضحين:
+- **حدّ الثقة العتادي (`Opaque Handle`):** يُحفَظ `KEK` غير قابل للتصدير داخل سيليكون معزول (**`HSM`** أو **`TPM 2.0`**) أو **خدمة إدارة المفاتيح (`KMS` — Key Management Service)**، ولا يملك تطبيق Rust سوى مقبض معتم (`KekHandle`) بلا `Copy`/`Clone`. أما دورة حياة المفاتيح العتادية والتدوير ومجمّع جلسات `PKCS#11` وختم `TPM` فمرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
+- **التغليف قبل التشفير (`Wrap-Before-Encrypt`):** لكل سجلّ يولّد التطبيق **مفتاح بيانات عشوائيًا (DEK — Data Encryption Key)**، ويغلّفه أولًا لإنتاج `wrapped_dek`، ثم يربطه مع معرّف السجل وإصدار المفتاح داخل `AAD` قبل التشفير بـ `AES-256-GCM` لمنع تبديل السجلات (`Record Swapping`). راجع عقد AEAD الكامل مع الالتزام الرباعي `CMT-4` في الملحق أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 ---
 
@@ -433,7 +433,9 @@ pub struct NonceSequence {
 
 impl NonceSequence {
     pub fn next_nonce(&mut self) -> Result<(OutboundNonce, u64), &'static str> {
-        if self.emitted >= self.max_messages { return Err("rekey required"); }
+        if self.emitted >= self.max_messages {
+            return Err("rekey required");
+        }
         let seq = self.next_seq.ok_or("nonce overflow")?;
         self.next_seq = seq.checked_add(1);
         self.emitted += 1;
@@ -486,7 +488,9 @@ impl AeadOpener {
         &mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
         self.check_replay(seq)?;
-        if buf.len() < AES_GCM_TAG_LEN { return Err("ciphertext too short"); }
+        if buf.len() < AES_GCM_TAG_LEN {
+            return Err("ciphertext too short");
+        }
         let mut iv = Zeroizing::new(*self.static_iv.as_bytes());
         for (d, s) in iv[4..].iter_mut().zip(seq.to_be_bytes()) { *d ^= s; }
         self.cipher.decrypt_in_place(&Nonce::from(*iv), aad, buf).map_err(|_| "auth failed")?;

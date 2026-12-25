@@ -269,7 +269,8 @@ CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
 # تفعيل Core Dump وفصل رموز التنقيح للتحليل اللاحق:
 ulimit -c unlimited
 RUSTFLAGS="-C debuginfo=2 -C split-debuginfo=packed" cargo build --release
-# أو يدويًا: objcopy --only-keep-debug target/release/my_app my_app.debug && strip --strip-debug target/release/my_app
+# أو يدويًا:
+# objcopy --only-keep-debug target/release/my_app my_app.debug && strip --strip-debug target/release/my_app
 coredumpctl list
 coredumpctl debug <PID>                        # داخل GDB: thread apply all bt
 rust-gdb target/release/my_app core.12345 -ex "thread apply all bt" -batch

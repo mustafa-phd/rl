@@ -56,7 +56,8 @@ println!("result={result}, elapsed={elapsed:?}");
                                                                (SoA/Padding)   (ILP / SIMD)
 
   دور std::hint::black_box (حاجز مترجم فقط — ليس Memory Fence):
-  input --> black_box(&data) --> [LLVM Optimizer يمنع Constant Folding & DCE] --> sum_squares() --> black_box(res)
+  input --> black_box(&data) --> [LLVM: يمنع Constant Folding & DCE]
+        --> sum_squares() --> black_box(res)
 ```
 
 ## 2. إغلاقات `FnOnce`/`FnMut`/`Fn` والتعميم الساكن `<F: FnMut()>`
@@ -139,7 +140,8 @@ criterion_main!(benches);
 
 # توليد خريطة اللهب (Flamegraph) وتتبّع عدّادات العتاد بـ perf على Linux:
 cargo flamegraph --profile profiling --bin my-service
-perf stat -e cycles,instructions,branches,branch-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses \
+perf stat \
+  -e cycles,instructions,branches,branch-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses \
   ./target/profiling/my-service
 
 # على معالجات Intel الحديثة على Linux: فرز Top-Down المستوى الأول مباشرة:
@@ -152,7 +154,8 @@ RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile profiling
 cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares
 
 # تحليل معماري ساكن للتجميع (Port Pressure والإنتاجية وسلاسل التبعية) دون تشغيل المعالج الهدف:
-cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares | llvm-mca -mcpu=znver4
+cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares \
+  | llvm-mca -mcpu=znver4
 
 # بديل حديث لـ cargo-flamegraph على Linux يفتح العينات تفاعليًا في واجهة Firefox Profiler:
 samply record ./target/profiling/my-service
@@ -174,11 +177,12 @@ valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 عند جمع عينات زمن التنفيذ عبر إغلاق `FnMut`، من الشائع محاولة قراءة طول المتجه `latencies` بين استدعاءين للإغلاق نفسه، وهو ما يكسر قواعد الاستعارة الحصرية:
 
 ```rust
-// ❌ الإغلاق يلتقط مرجعًا متغيّرًا `&mut latencies`؛ قراءة المتجه قبل انتهاء استخدام الإغلاق مرفوضة (E0502)
+// ❌ الإغلاق يلتقط `&mut latencies`؛ قراءة المتجه قبل انتهاء الإغلاق مرفوضة (E0502)
 let mut latencies = Vec::with_capacity(8);
 let mut record = |ns: u64| latencies.push(ns);
+// خطأ ترجمة E0502: cannot borrow `latencies` as immutable while borrowed as mutable
 record(120);
-println!("count={}", latencies.len()); // خطأ ترجمة E0502: cannot borrow `latencies` as immutable because it is also borrowed as mutable
+println!("count={}", latencies.len());
 record(145);
 ```
 

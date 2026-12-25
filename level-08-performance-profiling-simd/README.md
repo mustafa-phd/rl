@@ -52,7 +52,8 @@
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-08-performance
 cargo test --locked --manifest-path examples/Cargo.toml -p level-08-performance --benches
-cargo run --locked --manifest-path examples/Cargo.toml -p level-08-performance --profile profiling --example profiling_workload
+cargo run --locked --manifest-path examples/Cargo.toml \
+  -p level-08-performance --profile profiling --example profiling_workload
 # تشغيل القياسات الكاملة (layout_and_hot_path / simd_benchmarks / scanner_benchmarks):
 cargo bench --manifest-path examples/Cargo.toml -p level-08-performance
 ```

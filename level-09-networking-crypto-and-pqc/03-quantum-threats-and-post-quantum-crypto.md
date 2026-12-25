@@ -228,7 +228,9 @@ fn build_hybrid_transcript(
     suite: KemSuite, x25519_ss: &[u8; 32], mlkem_ss: &[u8; 32],
     ct: MlKem768Ciphertext<'_>, context: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
-    if context.is_empty() { return Err("context must not be empty"); }
+    if context.is_empty() {
+        return Err("context must not be empty");
+    }
     let mut out = Vec::with_capacity(128 + context.len() + ML_KEM_768_CIPHERTEXT_LEN);
     out.extend_from_slice(b"hybrid-kdf-sha256-v1");
     out.extend_from_slice(&(suite as u16).to_be_bytes());
@@ -313,7 +315,9 @@ fn expand_role_pinned_session_key(
     mlkem_ct: MlKem768Ciphertext<'_>,
     transcript_context: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    if transcript_context.is_empty() { return Err("transcript_context must not be empty"); }
+    if transcript_context.is_empty() {
+        return Err("transcript_context must not be empty");
+    }
     const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
     let mut session_key = Zeroizing::new([0u8; 32]);
     let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
@@ -431,8 +435,12 @@ struct HybridPolicy { suite_id: u16, x25519_ok: bool, mlkem_ok: bool, require_pq
 impl HybridPolicy {
     fn is_quantum_safe(&self) -> bool { self.mlkem_ok && self.suite_id == SUITE_X25519_MLKEM768 }
     fn accept(&self) -> Result<(), &'static str> {
-        if self.require_pqc && !self.is_quantum_safe() { return Err("pqc downgrade rejected"); }
-        if !self.x25519_ok { return Err("incomplete hybrid handshake"); }
+        if self.require_pqc && !self.is_quantum_safe() {
+            return Err("pqc downgrade rejected");
+        }
+        if !self.x25519_ok {
+            return Err("incomplete hybrid handshake");
+        }
         Ok(())
     }
 }
