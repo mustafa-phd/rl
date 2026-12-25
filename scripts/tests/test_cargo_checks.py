@@ -3547,6 +3547,11 @@ class TestExternalCrateCompilation(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(stats.external_ok, 0)
 
+    def test_preexisting_external_compile_allowlist_is_empty(self) -> None:
+        from verifier.cargo_checks import PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST
+
+        self.assertEqual(PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST, frozenset())
+
     def test_skip_external_compile_cli_flag_skips_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

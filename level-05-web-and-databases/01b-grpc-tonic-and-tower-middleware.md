@@ -283,11 +283,11 @@ async fn serve_with_layers<T: Greeter>(addr: SocketAddr, svc: GreeterServer<T>) 
 - **في الحالة الأولى (`router.layer(...)`):** يحصل المسار `/a` على بوابة بسعة `1`، ويحصل `/b` على بوابة منفصلة تمامًا بسعة `1`. إذا وصل طلبان في اللحظة نفسها — واحد لـ `/a` وآخر لـ `/b` — **يمرّ الاثنان بالتوازي** رغم أنك ظننت أن السقف `1`!
 - **في الحالة الثانية (على مستوى الخادم كاملًا):** تترك `Router` نظيفًا، ثم تلفّ **`Router` كاملًا كخدمة `tower::Service` واحدة من الخارج** عبر `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(1)).service(router)`، فتجلس بوابة واحدة مشتركة أمام جميع المسارات معًا.
 
-إليك التركيب الصحيح في `Axum 0.8` لفرض حدّ التزامن على مستوى الخادم كاملًا:
+إليك التركيب الصحيح في `Axum 0.8` لفرض حدّ التزامن على مستوى الخادم كاملًا (لاحظ تحديد نوع الطلب `Request` صراحةً عبر `ServiceExt::<Request>::into_make_service(app)` لأن تغليف `Router` بـ `ServiceBuilder` يُحوّله إلى `tower::Service` عام يحتاج توضيح نوع الطلب وقت الترجمة):
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tokio = "1"]
-use axum::{routing::get, Router, ServiceExt};
+use axum::{extract::Request, routing::get, Router, ServiceExt};
 use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
 
 async fn route_a() -> &'static str { "a" }
@@ -305,7 +305,7 @@ async fn main() -> std::io::Result<()> {
         .service(router);
 
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    axum::serve(tcp, app.into_make_service()).await
+    axum::serve(tcp, ServiceExt::<Request>::into_make_service(app)).await
 }
 ```
 

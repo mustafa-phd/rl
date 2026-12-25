@@ -269,38 +269,9 @@ _EXT_TOP_LEVEL_ITEM_RE = re.compile(
 _EXT_IDENT_RE = re.compile(r"\b([a-z][a-z0-9_]*)\b")
 _EXT_PKG_VER_RE = re.compile(r"@(\d+)\.(\d+)\.(\d+)")
 
-# Minimal, documented baseline allowlist of pre-existing external-crate snippets that
-# fail real as-shown compilation on `main`. Keyed by `(rel_posix, sha256_prefix_16)`
-# so ANY new broken external-crate snippet across all 12 levels is immediately caught.
-# TODO(Phase 2B): Fix each allowlisted lesson snippet and delete its entry below.
-PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
-    {
-        # TODO(Phase 2B): L265 [proc-macro] missing `validate_audit_target` helper in scope.
-        ("level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md", "5ac479cea8fc27cc"),
-        # TODO(Phase 2B): L344 [proc-macro] missing `RouteTable` type in scope.
-        ("level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md", "5fc926277a4139ea"),
-        # TODO(Phase 2B): L151 [lib] missing `std::pin::Pin` import.
-        ("level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md", "0ecc99b688b54ea9"),
-        # TODO(Phase 2B): L235 [bin] real Axum 0.8 E0283 on `app.into_make_service()` (needs `axum::ServiceExt::<axum::extract::Request>::into_make_service(app)`).
-        ("level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md", "dd4d66da7549a120"),
-        # TODO(Phase 2B): L288 [lib] continuation chunk referencing `OutboundNonce` from earlier block.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "301c9414c91e78de"),
-        # TODO(Phase 2B): L326 [lib] continuation chunk importing `crate::NonceSequence`.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "33e0435cd38f6adb"),
-        # TODO(Phase 2B): L363 [lib] continuation chunk referencing `AeadSealer` from earlier block.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "16555eaabf399082"),
-        # TODO(Phase 2B): L416 [lib] continuation chunk calling `AeadOpener::accept_seq`.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "c0ed92894d4eebe0"),
-        # TODO(Phase 2B): L462 [lib] continuation chunk referencing `AeadOpener` from earlier block.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "cf7d27f08b89127a"),
-        # TODO(Phase 2B): L752 [lib] continuation chunk referencing `SealedEnvelope` from earlier block.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "a564e65d6fc94340"),
-        # TODO(Phase 2B): L799 [lib] continuation chunk importing `crate::envelope_aad_len`.
-        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "7648b1456cdc29c0"),
-        # TODO(Phase 2B): L377 [lib] `use super::*;` at crate root (`E0433`).
-        ("level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md", "5766f41d654edf5a"),
-    }
-)
+# Empty baseline allowlist: all workspace-eligible external-crate snippets across
+# all 12 levels must compile cleanly as-shown (zero allowlisted failures).
+PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset()
 
 _EXAMPLES_EXTERNS_CACHE_LOCK = threading.Lock()
 _EXAMPLES_EXTERNS_CACHE: Dict[

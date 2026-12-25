@@ -2612,7 +2612,7 @@ _L05_READ_COMMITTED_RE = re.compile(r"\bRead\s+Committed\b")
 _L05_SERIALIZABLE_RE = re.compile(r"\bSerializable\b")
 _L05_SYSTEM_TIME_NOW_RE = re.compile(r"\bSystemTime::now\s*\(")
 _L05_TYPESTATE_SEALED_RE = re.compile(r"\bmod\s+sealed\b")
-_L05_TYPESTATE_ENVELOPE_RE = re.compile(r"\bTokenEnvelope\b")
+_L05_TYPESTATE_ENVELOPE_RE = re.compile(r"\b(?:TokenEnvelope|SignedAuthToken|Envelope)\b")
 _L05_TYPESTATE_VERIFY_RE = re.compile(r"\bfn\s+verify\b")
 
 
