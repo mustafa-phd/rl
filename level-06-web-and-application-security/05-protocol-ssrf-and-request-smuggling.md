@@ -208,6 +208,8 @@ async fn fetch_webhook_safely(host: &str, pinned: SocketAddr, path: &str) -> Res
 
 ### خطأ قريب (Near-Miss): قبول عنوان نصي خام بدل `PinnedPublicEndpoint`
 
+عندما تقتصر دالة إرسال الـ Webhook على قبول `PinnedPublicEndpoint` الذي لا يُبنى إلا بعد تحليل DNS والتحقق من عمومية عنوان IP، يرفض المترجم أي رابط نصي خام:
+
 ```rust
 struct PinnedPublicEndpoint(std::net::SocketAddr);
 fn dispatch_webhook(_ep: PinnedPublicEndpoint) {}

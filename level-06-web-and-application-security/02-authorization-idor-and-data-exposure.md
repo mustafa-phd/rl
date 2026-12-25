@@ -227,6 +227,8 @@ async fn update_profile(actor: AuthenticatedUser, Json(req): Json<UpdateProfileR
 
 ### خطأ قريب (Near-Miss): كشف الأسرار تلقائيًا عبر `#[derive(Debug)]`
 
+عندما يغيب `Debug` عن `Redacted<T>`، يرفض المترجم تلقائيًا اشتقاق `#[derive(Debug)]` لأي هيكل إعدادات يحتويه، فيمنع تسرب كلمة المرور إلى السجلات:
+
 ```rust
 struct Redacted<T>(T); // لا يطبّق Debug تلقائيًا — يمنع طباعة السر عرضيًا!
 
@@ -387,7 +389,7 @@ println!("PageLimit verified");
 // PageLimit verified
 ```
 
-2) تجريد مقاطع `APP1/EXIF` (`0xE1`) مع دعم العلامات المستقلة وبيانات المسح `SOS` (`0xFF 0x00` و`RST0..=RST7`) وبايتات الحشو `0xFF` قبل `EOI`:
+2) أولًا، نفصل ماسح بيانات المسح **`scan_entropy_data`** لتجاوز حشو البايتات **`0xFF 0x00`** وعلامات إعادة التشغيل **`RST0..=RST7`** (`0xD0..=0xD7`) داخل مقطع `SOS` حتى لا يقطع الصورة مبكرًا عند أول `0xFF`:
 
 ```rust
 fn scan_entropy_data(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
@@ -402,6 +404,16 @@ fn scan_entropy_data(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     Err("missing marker after SOS")
 }
 
+let scan = [0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0xD9];
+assert_eq!(scan_entropy_data(&scan, 0), Ok(7));
+assert!(scan_entropy_data(&[0x12, 0xFF], 0).is_err());
+println!("SOS entropy scanner verified");
+// SOS entropy scanner verified
+```
+
+ثانيًا، نبني مُجرّد **`strip_jpeg_app1_segments`** الذي يسقط مقاطع `APP1/EXIF` (`0xE1`) ويحافظ على مقاطع الصورة وبيانات `SOS` مع رفض أي بايتات زائدة بعد `EOI` (`0xD9`):
+
+```rust
 fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
     let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
@@ -414,43 +426,36 @@ fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
         if marker == 0x00 || marker == 0xD8 { return Err("invalid marker"); }
         if marker == 0xD9 {
             if pos != data.len() { return Err("trailing bytes after EOI"); }
-            out.extend_from_slice(&data[start..pos]);
-            return Ok(out);
+            out.extend_from_slice(&data[start..pos]); return Ok(out);
         }
-        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
-            out.extend_from_slice(&data[start..pos]);
-            continue;
-        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) { out.extend_from_slice(&data[start..pos]); continue; }
         if pos + 2 > data.len() { return Err("truncated segment"); }
         let len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
         let end = pos.checked_add(len).ok_or("length overflow")?;
         if len < 2 || end > data.len() { return Err("corrupt segment length"); }
         if marker == 0xDA {
-            let next_pos = scan_entropy_data(data, end)?;
-            out.extend_from_slice(&data[start..next_pos]);
-            pos = next_pos;
-            continue;
+            let mut i = end;
+            let next_pos = loop {
+                if i >= data.len() { return Err("missing marker after SOS"); }
+                if data[i] != 0xFF { i += 1; continue; }
+                let ff = i;
+                while i < data.len() && data[i] == 0xFF { i += 1; }
+                let next = *data.get(i).ok_or("truncated scan data")?;
+                if next == 0x00 || (0xD0..=0xD7).contains(&next) { i += 1; continue; }
+                break ff;
+            };
+            out.extend_from_slice(&data[start..next_pos]); pos = next_pos; continue;
         }
         if marker != 0xE1 { out.extend_from_slice(&data[start..end]); }
         pos = end;
     }
     Err("missing EOI")
 }
-
 let real_jpeg = [
-    0xFF, 0xD8,
-    0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P',
-    0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
-    0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
-    0xFF, 0xFF, 0xD9,
+    0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P',
+    0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0xD9,
 ];
-let stripped = strip_jpeg_app1_segments(&real_jpeg).unwrap();
-assert_eq!(stripped, [
-    0xFF, 0xD8,
-    0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00,
-    0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56,
-    0xFF, 0xFF, 0xD9,
-]);
+assert_eq!(strip_jpeg_app1_segments(&real_jpeg).unwrap(), [&real_jpeg[..2], &real_jpeg[14..]].concat());
 assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 println!("EXIF APP1 stripper with SOS & RST verified");
 // EXIF APP1 stripper with SOS & RST verified

@@ -243,6 +243,8 @@ fn hardened_router() -> Router {
 
 ### خطأ قريب (Near-Miss): فهرسة غير مفحوصة تُسقط الخادم عند Runtime (`Unauthenticated API Crash`)
 
+الفهرسة المباشرة على شريحة شبكة (`&raw[2..2 + declared_len]`) دون التحقق من الحدود عبر `.get(...)` تسمح لطلب قصير ومُختَلق بإحداث `panic!` وإسقاط الخيط:
+
 ```rust
 // ❌ [runtime] استخدام الفهرسة المباشرة payload[..declared_len] على طول قادم من الشبكة يسبب panic!
 fn parse_unsafe(raw: &[u8]) -> &[u8] {

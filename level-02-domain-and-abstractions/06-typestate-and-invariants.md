@@ -74,10 +74,8 @@ println!("size_of Draft = {}B", std::mem::size_of::<Draft>());
 ```rust
 mod deployment {
     use std::marker::PhantomData;
-
     mod sealed { pub trait Sealed {} }
     pub trait DeployState: sealed::Sealed {}
-
     pub struct Draft(());
     pub struct Approved(());
     pub struct Archived(());
@@ -92,9 +90,10 @@ mod deployment {
         service: String,
         _state: PhantomData<fn() -> State>,
     }
-
     impl ReleasePlan<Draft> {
-        pub fn new(service: &str) -> Self { Self { service: service.into(), _state: PhantomData } }
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _state: PhantomData }
+        }
         pub fn approve(self, code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
             // ملاحظة أمنية: `==` للتوضيح فقط؛ في الإنتاج استخدم مقارنة ثابتة الزمن (انظر 2.6ب)
             if code == "release-ok" {
@@ -102,9 +101,10 @@ mod deployment {
             } else { Err("رمز اعتماد غير صالح") }
         }
     }
-
     impl ReleasePlan<Approved> {
-        pub fn read_manifest(&self) -> String { format!("خطة نشر معتمدة للخدمة {}", self.service) }
+        pub fn read_manifest(&self) -> String {
+            format!("خطة نشر معتمدة للخدمة {}", self.service)
+        }
         pub fn archive(self) -> ReleasePlan<Archived> {
             ReleasePlan { service: self.service, _state: PhantomData }
         }
@@ -122,6 +122,8 @@ let _archived = plan.archive(); // يستهلك خطة النشر نهائيًا
 - **توقّع قبل القراءة:** ماذا يحدث عند استدعاء `read_manifest()` مباشرةً على `deployment::ReleasePlan::new()` قبل المرور بـ `approve(...)`؟
 
 ### خطأ قريب (Near-Miss): استدعاء دالة حالة غير مفعّلة بعد
+
+لأن `read_manifest()` مُعرَّفة حصريًا على `ReleasePlan<Approved>`، فإن محاولة استدعائها على خطة لا تزال في حالة `Draft` تُوقَف فورًا وقت الترجمة:
 
 ```rust
 mod deployment {
@@ -186,7 +188,6 @@ let _ = BrokenPlan::<()> { service: "edge-api".into() };
 عندما تحمل علامة النوع عمرًا (`&'a str`) داخل `PhantomData<fn(Tag) -> Tag>`، يرفض المترجم تقليص `'static` إلى عمر محلي `'a` لأن العلامة **ثابتة التباين**:
 
 ```rust
-// typestate-lint: allow (intentional lifetime variance demo)
 use std::marker::PhantomData;
 
 struct InvariantPlan<Tag> {
@@ -322,7 +323,9 @@ mod pipeline {
 
     pub struct Pipeline<S: PipeState> { service: String, _state: PhantomData<fn() -> S> }
     impl Pipeline<Live> {
-        pub fn new(service: &str) -> Self { Self { service: service.into(), _state: PhantomData } }
+        pub fn new(service: &str) -> Self {
+            Self { service: service.into(), _state: PhantomData }
+        }
     }
     impl<S: PipeState> fmt::Debug for Pipeline<S> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -417,12 +420,16 @@ mod fs_handle {
     pub struct FileHandle<S: FileState> { buf: String, _state: PhantomData<fn() -> S> }
     impl FileHandle<Closed> {
         pub fn new() -> Self { Self { buf: String::new(), _state: PhantomData } }
-        pub fn open(self) -> FileHandle<Open> { FileHandle { buf: self.buf, _state: PhantomData } }
+        pub fn open(self) -> FileHandle<Open> {
+            FileHandle { buf: self.buf, _state: PhantomData }
+        }
         pub fn buf(&self) -> &str { &self.buf }
     }
     impl FileHandle<Open> {
         pub fn write(&mut self, msg: &str) { self.buf.push_str(msg); }
-        pub fn close(self) -> FileHandle<Closed> { FileHandle { buf: self.buf, _state: PhantomData } }
+        pub fn close(self) -> FileHandle<Closed> {
+            FileHandle { buf: self.buf, _state: PhantomData }
+        }
     }
 }
 

@@ -20,6 +20,8 @@ assert_eq!(freq["rust"], 3);
 
 ### خطأ قريب (Near-Miss)
 
+تشترط `HashMap` أن يحقق المفتاح `Eq + Hash`؛ ولأن أعداد الفاصلة العائمة (`f64`) لا تحقق `Eq` (بسبب `NaN != NaN`)، يرفض المترجم استخدامها كمفتاح مباشرةً:
+
 ```rust
 use std::collections::HashMap;
 
@@ -132,6 +134,8 @@ println!("auth_port={:?}", ports.get("auth"));
 
 ### خطأ قريب: غياب `Borrow<str>` يمنع البحث بـ `&str`
 
+عندما نُغلّف `String` داخل نوع جديد (`RawKey`) دون تنفيذ `Borrow<str>`، يعجز `HashMap::get` عن قبول `&str` مباشرةً ويشترط تمرير `&RawKey`:
+
 ```rust
 use std::collections::HashMap;
 
@@ -202,20 +206,20 @@ BTreeMap في Rust (B = 6، حتى 11 مفتاحًا متجاورًا في ال�
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-// مثال تعليمي لمجزّئ FNV-1a غير تشفيري (للمفاتيح الداخلية الموثوقة فقط — غير آمن ضد HashDoS!)
-struct FnvHasher(u64);
-impl Default for FnvHasher { fn default() -> Self { Self(0xcbf29ce484222325) } }
-impl Hasher for FnvHasher {
+// مجزّئ هوية صفري التكلفة لمفاتيح u64 داخلية موثوقة فقط (غير آمن ضد HashDoS للمدخلات الخارجية!)
+#[derive(Default)]
+struct IdentityU64Hasher(u64);
+impl Hasher for IdentityU64Hasher {
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x100000001b3);
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
         }
     }
+    fn write_u64(&mut self, i: u64) { self.0 = i; }
     fn finish(&self) -> u64 { self.0 }
 }
 
-let mut internal: HashMap<u64, &str, BuildHasherDefault<FnvHasher>> =
+let mut internal: HashMap<u64, &str, BuildHasherDefault<IdentityU64Hasher>> =
     HashMap::with_hasher(BuildHasherDefault::default());
 internal.insert(101, "worker-a");
 internal.insert(202, "worker-b");

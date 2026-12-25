@@ -48,6 +48,8 @@ println!("Fat={}B | Lean={}B", size_of::<FatEvent>(), size_of::<LeanEvent>());
 
 ### خطأ قريب (Near-Miss)
 
+عندما يحتوي التعداد نفسه مباشرةً دون مؤشر ثابت الحجم مثل `Box<T>`، يصبح حجمه على المكدس غير محدود فيرفضه المترجم فورًا:
+
 ```rust
 // ❌ تعريف نوع عودي بدون Box يجعل حجمه لا نهائيًا وقت الترجمة
 enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive type has infinite size
