@@ -172,6 +172,11 @@ const SECURITY_STRUCT_NAMES: &[&str] = &[
     "AuthIssuer",
     "SessionIssuer",
     "MfaSession",
+    "StoredPasskey",
+    "AuthSession",
+    "ScopedToken",
+    "CanonicalEmail",
+    "AdmittedRequest",
 ];
 
 /// يرفض الحقول العامة على مستخرجات `FromRequestParts` والبنى الأمنية الحرجة.

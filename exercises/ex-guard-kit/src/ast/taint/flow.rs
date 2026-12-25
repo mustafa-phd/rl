@@ -5,14 +5,14 @@ use std::collections::HashMap;
 
 use syn::{BinOp, Block, Expr, ExprBinary, ExprCall, ExprMethodCall};
 
-use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
+use super::super::{ParsedSource, unwrap_transparent_expr};
+use super::const_eval::block_has_non_volatile_ptr_access_in_unsafe;
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
     expr_is_len_call, expr_referenced_taint_must, expr_referenced_taint_strict_ptr,
     unwrap_expr_and_single_tail_block,
 };
-use super::reachability_loops::block_has_non_volatile_ptr_access_in_unsafe;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr};
 
 /// يتتبّع تدفّق الأسرار (`source_calls`, `source_fields`) عبر النطاقات المتداخلة للتحقق من
@@ -475,10 +475,24 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args(
     target_calls: &[&str],
     required_seed_groups: &[&[&str]],
 ) -> bool {
+    block_has_unsafe_call_with_all_tainted_args_in_source(
+        block,
+        None,
+        target_calls,
+        required_seed_groups,
+    )
+}
+
+pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args_in_source(
+    block: &Block,
+    file_source: Option<&ParsedSource>,
+    target_calls: &[&str],
+    required_seed_groups: &[&[&str]],
+) -> bool {
     if required_seed_groups.is_empty() || required_seed_groups.iter().any(|g| g.is_empty()) {
         return false;
     }
-    if block_has_non_volatile_ptr_access_in_unsafe(block, false) {
+    if block_has_non_volatile_ptr_access_in_unsafe(block, false, file_source) {
         return false;
     }
 

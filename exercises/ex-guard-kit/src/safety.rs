@@ -206,6 +206,20 @@ fn line_col_to_byte(
     Some(line_end)
 }
 
+fn comment_has_safety_rationale(comment: &str) -> bool {
+    let stripped = if let Some(rest) = comment.strip_prefix("//") {
+        rest.trim_start_matches('/')
+    } else if let Some(rest) = comment.strip_prefix("/*") {
+        rest.strip_suffix("*/").unwrap_or(rest)
+    } else {
+        comment
+    };
+    let Some((_, after)) = stripped.split_once("SAFETY:") else {
+        return false;
+    };
+    after.chars().any(char::is_alphanumeric)
+}
+
 fn has_preceding_safety_comment(
     raw_src: &str,
     line_ranges: &[(usize, usize)],
@@ -232,7 +246,7 @@ fn has_preceding_safety_comment(
         }
         match span.kind {
             LexKind::Comment => {
-                if raw_src[span.start..span.end].contains("SAFETY:") {
+                if comment_has_safety_rationale(&raw_src[span.start..span.end]) {
                     return true;
                 }
             }
@@ -274,7 +288,7 @@ fn has_preceding_safety_comment(
             saw_any = true;
             match span.kind {
                 LexKind::Comment => {
-                    if raw_src[span.start..span.end].contains("SAFETY:") {
+                    if comment_has_safety_rationale(&raw_src[span.start..span.end]) {
                         saw_safety_comment = true;
                     }
                 }
@@ -298,13 +312,7 @@ fn has_preceding_safety_comment(
         if !code_parts.is_empty() {
             let joined = code_parts.join(" ");
             let trimmed = joined.trim();
-            let is_pure_assignment_line = idx + 1 == unsafe_line_1based - 1
-                && trimmed.ends_with('=')
-                && !trimmed.ends_with("==")
-                && !trimmed.ends_with("!=")
-                && !trimmed.ends_with("<=")
-                && !trimmed.ends_with(">=");
-            if is_pure_assignment_line {
+            if code_prefix_is_clean_opening(trimmed) {
                 if saw_safety_comment {
                     return true;
                 }
@@ -345,7 +353,10 @@ fn same_line_prefix_is_clean_opening(
         }
     }
     let joined = code_parts.join(" ");
-    let trimmed = joined.trim();
+    code_prefix_is_clean_opening(joined.trim())
+}
+
+fn code_prefix_is_clean_opening(trimmed: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
@@ -362,6 +373,15 @@ fn same_line_prefix_is_clean_opening(
         || trimmed.ends_with('[')
         || trimmed.ends_with('{')
         || trimmed.ends_with('|')
+        || trimmed.ends_with('&')
+        || trimmed.ends_with('^')
+        || trimmed.ends_with('+')
+        || trimmed.ends_with('-')
+        || trimmed.ends_with('*')
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('%')
+        || trimmed.ends_with('!')
+        || trimmed.ends_with(',')
         || trimmed.ends_with("=>")
     {
         return true;

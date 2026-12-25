@@ -1,0 +1,387 @@
+//! التقييم الساكن للقيم المنطقية والصحيحة مع تتبّع المتغيّرات المنطقية المحلية غير المتغيّرة
+//! (`ConstBoolScope`) وفحص الوصول غير المتطاير للمؤشرات داخل `unsafe` بما يشمل الدوال
+//! المتداخلة (`Stmt::Item`) والدوال المساعدة الشقيقة (`unsafe fn`) في الملف نفسه.
+
+use std::collections::HashSet;
+
+use syn::{BinOp, Block, Expr, Item, Pat, Stmt};
+
+use super::super::walker::{AstEvent, WalkAction, WalkContext, walk_block_prunable_with_ctx};
+use super::super::{
+    ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
+};
+use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
+
+/// مكدس خفيف لتتبّع الارتباطات المنطقية المحلية غير المتغيّرة (`let flag = false;`)
+/// بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
+#[derive(Default)]
+pub(super) struct ConstBoolScope {
+    entries: Vec<(String, Option<bool>)>,
+}
+
+impl ConstBoolScope {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn enter_scope(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn leave_scope(&mut self, checkpoint: usize) {
+        self.entries.truncate(checkpoint);
+    }
+
+    pub(super) fn bind(&mut self, name: String, value: Option<bool>) {
+        self.entries.push((name, value));
+    }
+
+    pub(super) fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<bool>> {
+        for (entry_name, value) in self.entries.iter().rev() {
+            if ident == entry_name {
+                return Some(*value);
+            }
+        }
+        None
+    }
+}
+
+const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
+    "read",
+    "write",
+    "read_unaligned",
+    "write_unaligned",
+    "copy",
+    "copy_nonoverlapping",
+    "replace",
+    "swap",
+    "swap_nonoverlapping",
+    "from_raw_parts",
+    "from_raw_parts_mut",
+    "slice_from_raw_parts",
+    "slice_from_raw_parts_mut",
+    "transmute",
+    "transmute_copy",
+];
+
+const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
+    "read",
+    "write",
+    "read_unaligned",
+    "write_unaligned",
+    "copy_to",
+    "copy_to_nonoverlapping",
+    "copy_from",
+    "copy_from_nonoverlapping",
+    "replace",
+    "swap",
+    "as_ref",
+    "as_mut",
+    "as_ref_unchecked",
+    "as_mut_unchecked",
+];
+
+pub(super) fn expr_const_int(expr: &Expr) -> Option<i128> {
+    match unwrap_transparent_expr(expr) {
+        Expr::Lit(el) => match &el.lit {
+            syn::Lit::Int(li) => li.base10_parse::<i128>().ok(),
+            _ => None,
+        },
+        Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Neg(_)) => {
+            expr_const_int(&eu.expr).and_then(i128::checked_neg)
+        }
+        _ => None,
+    }
+}
+
+fn pat_immutable_single_ident(mut pat: &Pat) -> Option<&syn::Ident> {
+    loop {
+        match pat {
+            Pat::Type(pt) => pat = &pt.pat,
+            Pat::Paren(pp) => pat = &pp.pat,
+            Pat::Ident(pi) if pi.mutability.is_none() && pi.subpat.is_none() => {
+                return Some(&pi.ident);
+            }
+            _ => return None,
+        }
+    }
+}
+
+pub(super) fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
+    if let Some(ident) = pat_immutable_single_ident(pat) {
+        let val = init_expr.and_then(|e| expr_const_bool_in(e, env));
+        env.bind(ident.to_string(), val);
+    } else {
+        let mut names = Vec::new();
+        collect_pat_idents(pat, &mut names);
+        for name in names {
+            env.bind(name, None);
+        }
+    }
+}
+
+pub(super) fn expr_const_bool(expr: &Expr) -> Option<bool> {
+    let empty = ConstBoolScope::new();
+    expr_const_bool_in(expr, &empty)
+}
+
+pub(super) fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
+    match unwrap_transparent_expr(expr) {
+        Expr::Lit(el) => match &el.lit {
+            syn::Lit::Bool(lb) => Some(lb.value),
+            _ => None,
+        },
+        Expr::Path(ep) if ep.qself.is_none() => {
+            ep.path.get_ident().and_then(|id| env.lookup(id).flatten())
+        }
+        Expr::Block(eb) => {
+            if eb.block.stmts.len() == 1
+                && let Some(Stmt::Expr(tail, None)) = eb.block.stmts.first()
+            {
+                return expr_const_bool_in(tail, env);
+            }
+            None
+        }
+        Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
+            expr_const_bool_in(&eu.expr, env).map(|b| !b)
+        }
+        Expr::Binary(eb) => match eb.op {
+            BinOp::And(_) => match (
+                expr_const_bool_in(&eb.left, env),
+                expr_const_bool_in(&eb.right, env),
+            ) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            BinOp::Or(_) => match (
+                expr_const_bool_in(&eb.left, env),
+                expr_const_bool_in(&eb.right, env),
+            ) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
+            BinOp::Eq(_) => {
+                if let (Some(l), Some(r)) = (expr_const_int(&eb.left), expr_const_int(&eb.right)) {
+                    Some(l == r)
+                } else if let (Some(l), Some(r)) = (
+                    expr_const_bool_in(&eb.left, env),
+                    expr_const_bool_in(&eb.right, env),
+                ) {
+                    Some(l == r)
+                } else {
+                    None
+                }
+            }
+            BinOp::Ne(_) => {
+                if let (Some(l), Some(r)) = (expr_const_int(&eb.left), expr_const_int(&eb.right)) {
+                    Some(l != r)
+                } else if let (Some(l), Some(r)) = (
+                    expr_const_bool_in(&eb.left, env),
+                    expr_const_bool_in(&eb.right, env),
+                ) {
+                    Some(l != r)
+                } else {
+                    None
+                }
+            }
+            BinOp::Lt(_) => Some(expr_const_int(&eb.left)? < expr_const_int(&eb.right)?),
+            BinOp::Le(_) => Some(expr_const_int(&eb.left)? <= expr_const_int(&eb.right)?),
+            BinOp::Gt(_) => Some(expr_const_int(&eb.left)? > expr_const_int(&eb.right)?),
+            BinOp::Ge(_) => Some(expr_const_int(&eb.left)? >= expr_const_int(&eb.right)?),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn block_is_unconditional_terminator_in(block: &Block, env: &mut ConstBoolScope) -> bool {
+    let cp = env.enter_scope();
+    let mut terminated = false;
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(local) => {
+                bind_local_const_bool(
+                    env,
+                    &local.pat,
+                    local.init.as_ref().map(|i| i.expr.as_ref()),
+                );
+            }
+            Stmt::Expr(expr, _) => {
+                if expr_is_unconditional_terminator_in(expr, env) {
+                    terminated = true;
+                    break;
+                }
+            }
+            Stmt::Item(_) | Stmt::Macro(_) => {}
+        }
+    }
+    env.leave_scope(cp);
+    terminated
+}
+
+pub(super) fn expr_is_unconditional_terminator(expr: &Expr) -> bool {
+    let mut empty = ConstBoolScope::new();
+    expr_is_unconditional_terminator_in(expr, &mut empty)
+}
+
+pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBoolScope) -> bool {
+    match unwrap_transparent_expr(expr) {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Block(eb) => block_is_unconditional_terminator_in(&eb.block, env),
+        Expr::Unsafe(eu) => block_is_unconditional_terminator_in(&eu.block, env),
+        Expr::If(eif) => match expr_const_bool_in(&eif.cond, env) {
+            Some(true) => block_is_unconditional_terminator_in(&eif.then_branch, env),
+            Some(false) => eif
+                .else_branch
+                .as_ref()
+                .is_some_and(|(_, eb)| expr_is_unconditional_terminator_in(eb, env)),
+            None => {
+                block_is_unconditional_terminator_in(&eif.then_branch, env)
+                    && eif
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|(_, eb)| expr_is_unconditional_terminator_in(eb, env))
+            }
+        },
+        _ => false,
+    }
+}
+
+fn sibling_fn_has_non_volatile_ptr_access(
+    ident_name: &str,
+    parsed: &ParsedSource,
+    visited: &mut HashSet<usize>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_HELPER_DEPTH
+        || matches!(ident_name, "read_volatile" | "write_volatile" | "spin_loop")
+    {
+        return false;
+    }
+    let candidates = collect_alias_candidates(ident_name, parsed.use_aliases());
+    for candidate in candidates {
+        for body in parsed.fn_bodies(candidate) {
+            let block_id = std::ptr::from_ref(body.block) as usize;
+            if !visited.insert(block_id) {
+                continue;
+            }
+            let in_unsafe = body.is_unsafe_fn();
+            let hit = block_has_non_volatile_ptr_access_inner(
+                body.block,
+                in_unsafe,
+                Some(parsed),
+                visited,
+                depth + 1,
+            );
+            visited.remove(&block_id);
+            if hit {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn block_has_non_volatile_ptr_access_inner(
+    block: &Block,
+    in_unsafe: bool,
+    file_source: Option<&ParsedSource>,
+    visited: &mut HashSet<usize>,
+    depth: usize,
+) -> bool {
+    let initial_ctx = WalkContext {
+        unsafe_depth: usize::from(in_unsafe),
+        ..WalkContext::default()
+    };
+    walk_block_prunable_with_ctx(block, initial_ctx, true, |ev, ctx| match ev {
+        AstEvent::Stmt(Stmt::Item(item)) => {
+            if let Item::Fn(item_fn) = item
+                && depth < MAX_HELPER_DEPTH
+            {
+                let fn_block_id = std::ptr::from_ref(item_fn.block.as_ref()) as usize;
+                if visited.insert(fn_block_id) {
+                    let hit = block_has_non_volatile_ptr_access_inner(
+                        item_fn.block.as_ref(),
+                        item_fn.sig.unsafety.is_some(),
+                        file_source,
+                        visited,
+                        depth + 1,
+                    );
+                    visited.remove(&fn_block_id);
+                    if hit {
+                        return WalkAction::Break;
+                    }
+                }
+            }
+            WalkAction::SkipChildren
+        }
+        AstEvent::ExprUnary(eu) if ctx.unsafe_depth > 0 && matches!(eu.op, syn::UnOp::Deref(_)) => {
+            WalkAction::Break
+        }
+        AstEvent::ExprCall(ec) => {
+            if ctx.unsafe_depth > 0 && expr_call_last_ident_in(ec, NON_VOLATILE_PTR_FREE_CALLS) {
+                return WalkAction::Break;
+            }
+            if let Some(parsed) = file_source
+                && let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
+                && let Some(seg) = ep.path.segments.last()
+                && sibling_fn_has_non_volatile_ptr_access(
+                    &seg.ident.to_string(),
+                    parsed,
+                    visited,
+                    depth,
+                )
+            {
+                return WalkAction::Break;
+            }
+            WalkAction::Continue
+        }
+        AstEvent::ExprMethodCall(mc) => {
+            if ctx.unsafe_depth > 0
+                && NON_VOLATILE_PTR_METHOD_CALLS
+                    .iter()
+                    .any(|&name| mc.method == name)
+            {
+                return WalkAction::Break;
+            }
+            if let Some(parsed) = file_source
+                && sibling_fn_has_non_volatile_ptr_access(
+                    &mc.method.to_string(),
+                    parsed,
+                    visited,
+                    depth,
+                )
+            {
+                return WalkAction::Break;
+            }
+            WalkAction::Continue
+        }
+        AstEvent::ExprPath(ep) => {
+            if let Some(parsed) = file_source
+                && let Some(seg) = ep.path.segments.last()
+                && sibling_fn_has_non_volatile_ptr_access(
+                    &seg.ident.to_string(),
+                    parsed,
+                    visited,
+                    depth,
+                )
+            {
+                return WalkAction::Break;
+            }
+            WalkAction::Continue
+        }
+        _ => WalkAction::Continue,
+    })
+}
+
+pub(super) fn block_has_non_volatile_ptr_access_in_unsafe(
+    block: &Block,
+    in_unsafe: bool,
+    file_source: Option<&ParsedSource>,
+) -> bool {
+    let mut visited = HashSet::new();
+    visited.insert(std::ptr::from_ref(block) as usize);
+    block_has_non_volatile_ptr_access_inner(block, in_unsafe, file_source, &mut visited, 0)
+}

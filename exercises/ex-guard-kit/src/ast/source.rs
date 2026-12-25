@@ -186,40 +186,100 @@ impl<'a> FilteredAstView<'a> {
         !attrs_is_false_in_prod(attrs)
     }
 
-    /// يتحقق مما إذا كانت هناك وحدة خاصة `mod <mod_name>` إنتاجية تحتوي سمة عامة `pub trait <trait_name>`.
+    /// يتحقق مما إذا كانت هناك وحدة خاصة `mod <mod_name>` إنتاجية تحتوي سمة عامة `pub trait <trait_name>`،
+    /// مع رفض أي إعادة تصدير عامة (`pub use`) لوحدة الختم أو للسمة المختومة.
     #[must_use]
     pub fn has_private_mod_with_pub_trait(&self, mod_name: &str, trait_name: &str) -> bool {
-        fn search_items(items: &[Item], mod_name: &str, trait_name: &str) -> bool {
+        fn search_items(items: &[Item], mod_name: &str, trait_name: &str) -> (bool, bool) {
+            let mut found = false;
             for item in items {
-                if let Item::Mod(m) = item {
-                    if attrs_is_false_in_prod(&m.attrs) {
-                        continue;
+                match item {
+                    Item::Use(u)
+                        if !attrs_is_false_in_prod(&u.attrs)
+                            && item_use_reexports_sealed(u, mod_name, trait_name) =>
+                    {
+                        return (false, true);
                     }
-                    if let Some((_, sub)) = &m.content {
-                        if m.ident == mod_name
-                            && matches!(m.vis, Visibility::Inherited)
-                            && sub.iter().any(|i| {
-                                matches!(
-                                    i,
-                                    Item::Trait(tr)
-                                        if !attrs_is_false_in_prod(&tr.attrs)
-                                            && tr.ident == trait_name
-                                            && matches!(tr.vis, Visibility::Public(_))
-                                )
-                            })
-                        {
-                            return true;
-                        }
-                        if search_items(sub, mod_name, trait_name) {
-                            return true;
+                    Item::Mod(m) if !attrs_is_false_in_prod(&m.attrs) => {
+                        if let Some((_, sub)) = &m.content {
+                            if m.ident == mod_name {
+                                if !matches!(m.vis, Visibility::Inherited) {
+                                    return (false, true);
+                                }
+                                let has_pub_trait = sub.iter().any(|i| {
+                                    matches!(
+                                        i,
+                                        Item::Trait(tr)
+                                            if !attrs_is_false_in_prod(&tr.attrs)
+                                                && tr.ident == trait_name
+                                                && matches!(tr.vis, Visibility::Public(_))
+                                    )
+                                });
+                                if has_pub_trait {
+                                    found = true;
+                                } else {
+                                    return (false, true);
+                                }
+                            }
+                            let (sub_found, sub_violated) = search_items(sub, mod_name, trait_name);
+                            if sub_violated {
+                                return (false, true);
+                            }
+                            found |= sub_found;
                         }
                     }
+                    _ => {}
                 }
             }
-            false
+            (found, false)
         }
-        search_items(&self.file.items, mod_name, trait_name)
+        let (found, violated) = search_items(&self.file.items, mod_name, trait_name);
+        found && !violated
     }
+}
+
+pub(super) fn item_use_reexports_sealed(
+    item_use: &syn::ItemUse,
+    mod_name: &str,
+    trait_name: &str,
+) -> bool {
+    fn tree_reexports(
+        tree: &syn::UseTree,
+        mod_name: &str,
+        trait_name: &str,
+        under_mod: bool,
+    ) -> bool {
+        match tree {
+            syn::UseTree::Path(p) => tree_reexports(
+                &p.tree,
+                mod_name,
+                trait_name,
+                under_mod || p.ident == mod_name,
+            ),
+            syn::UseTree::Name(n) => {
+                if under_mod {
+                    n.ident == trait_name || n.ident == "self"
+                } else {
+                    n.ident == mod_name
+                }
+            }
+            syn::UseTree::Rename(r) => {
+                if under_mod {
+                    r.ident == trait_name || r.ident == "self"
+                } else {
+                    r.ident == mod_name
+                }
+            }
+            syn::UseTree::Glob(_) => under_mod,
+            syn::UseTree::Group(g) => g
+                .items
+                .iter()
+                .any(|item| tree_reexports(item, mod_name, trait_name, under_mod)),
+        }
+    }
+
+    matches!(item_use.vis, Visibility::Public(_))
+        && tree_reexports(&item_use.tree, mod_name, trait_name, false)
 }
 
 /// غلاف مالك لمقطع جمل أو كتلة `{ ... }` مستقلة (مفيد للاختبارات الذاتية للعيّنات الجزئية).

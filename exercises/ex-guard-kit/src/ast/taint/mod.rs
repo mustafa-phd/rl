@@ -1,10 +1,12 @@
 //! فحص المقارنات قصيرة الدائرة وتدفّق الأسرار والكتابات غير المتطايرة فوق محرّك اجتياز
 //! نطاقات موحّد (`ScopedExprWalker`) ومكدس نطاقات خالٍ من النسخ (`ScopeStack`).
 
+mod const_eval;
 mod expr_taint;
 mod expr_taint_tables;
 mod flow;
 mod non_volatile_write;
+mod provenance;
 mod reachability;
 mod reachability_helpers;
 mod reachability_loops;
@@ -18,6 +20,7 @@ mod walker;
 pub(super) use flow::{
     block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
     block_has_loop_ptr_call_with_tainted_arg, block_has_unsafe_call_with_all_tainted_args,
+    block_has_unsafe_call_with_all_tainted_args_in_source,
 };
 pub(super) use non_volatile_write::block_has_non_volatile_write_to_buf;
 pub(super) use reachability::{

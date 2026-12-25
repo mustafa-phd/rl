@@ -334,6 +334,22 @@ impl<'a> FnBody<'a> {
         block_has_unsafe_call_with_all_tainted_args(self.block, target_calls, required_seed_groups)
     }
 
+    /// نسخة واعية بسياق الملف من [`Self::has_unsafe_call_with_all_tainted_args`] تفحص أيضًا
+    /// الدوال المتداخلة والدوال المساعدة الشقيقة (`unsafe fn`) ضد الوصول غير المتطاير للمؤشرات.
+    pub fn has_unsafe_call_with_all_tainted_args_in_source(
+        &self,
+        source: &ParsedSource,
+        target_calls: &[&str],
+        required_seed_groups: &[&[&str]],
+    ) -> bool {
+        block_has_unsafe_call_with_all_tainted_args_in_source(
+            self.block,
+            Some(source),
+            target_calls,
+            required_seed_groups,
+        )
+    }
+
     /// يتحقق من وجود معامل بتّي ثنائي أو استدعاء دالة السمة المكافئة.
     pub fn has_bitwise_op_or_trait_fn(&self, op: &str) -> bool {
         if self.has_bitwise_op(op) {

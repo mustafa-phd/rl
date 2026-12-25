@@ -9,29 +9,13 @@ use syn::{BinOp, Block, Expr, ExprIf, Member, Stmt};
 
 use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
+use super::const_eval::expr_const_bool;
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_is_ufcs_slice_len,
     expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
 };
-use super::reachability_loops::expr_const_bool;
-use super::value_taint_control::{
-    eval_loop_taint, eval_map_addr_taint, eval_match_taint, expr_is_unmodified_provenance_addr,
-};
-
-const POINTER_OFFSET_OPS: &[&str] = &[
-    "add",
-    "sub",
-    "offset",
-    "wrapping_add",
-    "wrapping_sub",
-    "wrapping_offset",
-    "byte_add",
-    "byte_sub",
-    "byte_offset",
-    "wrapping_byte_add",
-    "wrapping_byte_sub",
-    "wrapping_byte_offset",
-];
+use super::provenance::eval_strict_pointer_provenance;
+use super::value_taint_control::{eval_loop_taint, eval_match_taint};
 
 pub(super) const IDENTITY_ADDR_OPS: &[&str] = &["addr", "expose_addr", "expose_provenance"];
 
@@ -62,7 +46,7 @@ pub(super) struct TaintQueryConfig<'a> {
     pub(super) require_all_live_branches: bool,
 }
 
-fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
+pub(super) fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
     loop {
         match expr {
             Expr::Paren(p) => expr = &p.expr,
@@ -97,7 +81,7 @@ pub(super) fn combine_taint_kinds(a: TaintKind, b: TaintKind) -> TaintKind {
     }
 }
 
-fn eval_block_tail_taint(
+pub(super) fn eval_block_tail_taint(
     block: &Block,
     parent: &TaintLookup<'_>,
     initial_locals: Option<TaintScope>,
@@ -163,7 +147,7 @@ fn eval_block_tail_taint(
     None
 }
 
-fn eval_if_taint(
+pub(super) fn eval_if_taint(
     eif: &ExprIf,
     locals: &TaintLookup<'_>,
     cfg: &TaintQueryConfig<'_>,
@@ -213,6 +197,9 @@ pub(super) fn find_expr_referenced_taint_in(
     locals: &TaintLookup<'_>,
     cfg: &TaintQueryConfig<'_>,
 ) -> Option<TaintKind> {
+    if cfg.strict_pointer_provenance {
+        return eval_strict_pointer_provenance(expr, locals, cfg);
+    }
     let mut found: Option<TaintKind> = None;
     walk_expr_prunable(expr, true, |ev, _ctx| {
         if found == Some(TaintKind::SecretSlice) {
@@ -264,34 +251,6 @@ pub(super) fn find_expr_referenced_taint_in(
                 }
                 return WalkAction::SkipChildren;
             }
-            AstEvent::ExprBinary(_) => {
-                // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل أصل المؤشّر عبر العمليات الحسابية/البتّية.
-                if cfg.strict_pointer_provenance {
-                    return WalkAction::SkipChildren;
-                }
-            }
-            AstEvent::ExprUnary(node) => {
-                // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر فك المرجعية الخام `*ptr`.
-                if cfg.strict_pointer_provenance && matches!(node.op, syn::UnOp::Deref(_)) {
-                    return WalkAction::SkipChildren;
-                }
-            }
-            AstEvent::ExprReference(node) => {
-                // لا ينتقل تلوّث المؤشّر عبر أخذ عنوان متغيّر محلي على المكدس `&local` أو `&mut local`.
-                if cfg.strict_pointer_provenance
-                    && !expr_root_is_seed_ident(&node.expr, cfg.seed_idents)
-                {
-                    return WalkAction::SkipChildren;
-                }
-            }
-            AstEvent::ExprRawAddr(node) => {
-                // لا ينتقل تلوّث المؤشّر عبر `&raw const local` أو `&raw mut local` لمتغيّر مكدس محلي.
-                if cfg.strict_pointer_provenance
-                    && !expr_root_is_seed_ident(&node.expr, cfg.seed_idents)
-                {
-                    return WalkAction::SkipChildren;
-                }
-            }
             AstEvent::ExprPath(node) => {
                 if let Some(kind) = node
                     .path
@@ -328,41 +287,6 @@ pub(super) fn find_expr_referenced_taint_in(
                 }
             }
             AstEvent::ExprCall(node) => {
-                if cfg.strict_pointer_provenance
-                    && expr_call_last_ident_in(node, POINTER_OFFSET_OPS)
-                {
-                    return WalkAction::SkipChildren;
-                }
-                if cfg.strict_pointer_provenance && expr_call_last_ident_in(node, &["with_addr"]) {
-                    if node.args.len() == 2
-                        && let Some(ptr_kind) =
-                            find_expr_referenced_taint_in(&node.args[0], locals, cfg)
-                        && let Some(addr_kind) =
-                            expr_is_unmodified_provenance_addr(&node.args[1], locals, cfg)
-                    {
-                        record_taint_kind(&mut found, combine_taint_kinds(ptr_kind, addr_kind));
-                        return if found == Some(TaintKind::SecretSlice) {
-                            WalkAction::Break
-                        } else {
-                            WalkAction::SkipChildren
-                        };
-                    }
-                    return WalkAction::SkipChildren;
-                }
-                if cfg.strict_pointer_provenance && expr_call_last_ident_in(node, &["map_addr"]) {
-                    if node.args.len() == 2
-                        && let Some(kind) =
-                            eval_map_addr_taint(&node.args[0], &node.args[1], locals, cfg)
-                    {
-                        record_taint_kind(&mut found, kind);
-                        return if found == Some(TaintKind::SecretSlice) {
-                            WalkAction::Break
-                        } else {
-                            WalkAction::SkipChildren
-                        };
-                    }
-                    return WalkAction::SkipChildren;
-                }
                 if expr_call_is_ufcs_slice_len(node)
                     || expr_call_last_ident_in(node, cfg.safe_ct_calls)
                 {
@@ -374,45 +298,6 @@ pub(super) fn find_expr_referenced_taint_in(
                 }
             }
             AstEvent::ExprMethodCall(node) => {
-                if cfg.strict_pointer_provenance
-                    && POINTER_OFFSET_OPS.iter().any(|&op| node.method == op)
-                {
-                    return WalkAction::SkipChildren;
-                }
-                // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر `.with_addr(...)`
-                // إلا إذا كان كلّ من المؤشّر المُستقبِل وعنوان الهدف ملوّثين من البذرة المطلوبة
-                // وبعنوان هوية غير مُعدَّل (مثل `p.with_addr(p.addr())`).
-                if cfg.strict_pointer_provenance && node.method == "with_addr" {
-                    if node.args.len() == 1
-                        && let Some(recv_kind) =
-                            find_expr_referenced_taint_in(&node.receiver, locals, cfg)
-                        && let Some(addr_kind) =
-                            expr_is_unmodified_provenance_addr(&node.args[0], locals, cfg)
-                    {
-                        record_taint_kind(&mut found, combine_taint_kinds(recv_kind, addr_kind));
-                        return if found == Some(TaintKind::SecretSlice) {
-                            WalkAction::Break
-                        } else {
-                            WalkAction::SkipChildren
-                        };
-                    }
-                    return WalkAction::SkipChildren;
-                }
-                // وبالمثل في `.map_addr(f)` يُشترط تلوّث المؤشّر المُستقبِل وتعبير هوية غير مُعدَّل في الإغلاق.
-                if cfg.strict_pointer_provenance && node.method == "map_addr" {
-                    if node.args.len() == 1
-                        && let Some(kind) =
-                            eval_map_addr_taint(&node.receiver, &node.args[0], locals, cfg)
-                    {
-                        record_taint_kind(&mut found, kind);
-                        return if found == Some(TaintKind::SecretSlice) {
-                            WalkAction::Break
-                        } else {
-                            WalkAction::SkipChildren
-                        };
-                    }
-                    return WalkAction::SkipChildren;
-                }
                 // يُسمح دائمًا بفحص الطول `.len()` و`.is_empty()` على المخازن السرّية ولا يُعدّ وصولًا إلى البايتات السرّية.
                 if (node.method == "len" || node.method == "is_empty") && node.args.is_empty() {
                     return WalkAction::SkipChildren;

@@ -4,12 +4,10 @@ use syn::{BinOp, Block, Expr, ExprLoop, ExprMatch, Member, Pat, Stmt};
 
 use super::super::unwrap_transparent_expr;
 use super::super::walker::ScopeStack;
+use super::const_eval::{expr_const_bool, expr_const_int, expr_is_unconditional_terminator};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
     unwrap_expr_and_single_tail_block,
-};
-use super::reachability_loops::{
-    expr_const_bool, expr_const_int, expr_is_unconditional_terminator,
 };
 use super::value_taint::{
     IDENTITY_ADDR_OPS, TaintLookup, TaintQueryConfig, combine_taint_kinds,
