@@ -7735,5 +7735,103 @@ class TestPreAuthErrorZeroAllocGuardrails(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestBftNoHardcodedSafetyPreservedGuardrail(unittest.TestCase):
+    def test_rejects_hardcoded_safety_preserved_true_in_production_simulator(self) -> None:
+        bad_code = (
+            "pub struct ViewOutcome {\n"
+            "    pub safety_preserved: bool,\n"
+            "}\n"
+            "pub struct BftCluster;\n"
+            "impl BftCluster {\n"
+            "    pub fn run_honest_view(&mut self) -> ViewOutcome {\n"
+            "        ViewOutcome {\n"
+            "            safety_preserved: true,\n"
+            "        }\n"
+            "    }\n"
+            "    pub fn run_other_view(&mut self) -> ViewOutcome {\n"
+            "        let safety_preserved = true;\n"
+            "        ViewOutcome { safety_preserved }\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "level-04-tokio" / "src" / "bft_dst.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            rs_file.write_text(bad_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_bft_no_hardcoded_safety_preserved(root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("bft-safety-honesty lint" in e for e in errors), errors)
+
+    def test_allows_computed_safety_check_and_ignores_tests_and_comments(self) -> None:
+        good_code = (
+            "pub struct ViewOutcome {\n"
+            "    pub safety_preserved: bool,\n"
+            "}\n"
+            "pub struct BftCluster;\n"
+            "impl BftCluster {\n"
+            "    fn check_safety(&self, _qcs: &[u64]) -> bool { true }\n"
+            "    pub fn run_honest_view(&mut self, commit_qcs: &[u64]) -> ViewOutcome {\n"
+            "        // Do NOT hardcode safety_preserved: true here.\n"
+            "        let _note = \"safety_preserved: true\";\n"
+            "        let safety_preserved = self.check_safety(commit_qcs);\n"
+            "        ViewOutcome {\n"
+            "            safety_preserved,\n"
+            "        }\n"
+            "    }\n"
+            "    pub fn run_inline_check(&mut self, commit_qcs: &[u64]) -> ViewOutcome {\n"
+            "        ViewOutcome {\n"
+            "            safety_preserved: self.check_safety(commit_qcs),\n"
+            "        }\n"
+            "    }\n"
+            "    pub fn run_loop_check(&mut self, flags: &[bool]) -> ViewOutcome {\n"
+            "        let mut safety_preserved = true;\n"
+            "        for &ok in flags {\n"
+            "            if !ok { safety_preserved = false; }\n"
+            "        }\n"
+            "        ViewOutcome { safety_preserved }\n"
+            "    }\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use super::ViewOutcome;\n"
+            "    #[test]\n"
+            "    fn fixture_allows_literal_true() {\n"
+            "        let expected = ViewOutcome { safety_preserved: true };\n"
+            "        assert!(expected.safety_preserved);\n"
+            "    }\n"
+            "}\n"
+        )
+        test_fixture_code = (
+            "pub fn make_expected() -> bool {\n"
+            "    struct O { safety_preserved: bool }\n"
+            "    O { safety_preserved: true }.safety_preserved\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            prod_file = root / "examples" / "level-04-tokio" / "src" / "bft_dst.rs"
+            prod_file.parent.mkdir(parents=True, exist_ok=True)
+            prod_file.write_text(good_code, encoding="utf-8")
+
+            unit_tests_file = root / "examples" / "level-04-tokio" / "src" / "bft_dst_tests.rs"
+            unit_tests_file.write_text(test_fixture_code, encoding="utf-8")
+
+            integ_tests_file = root / "exercises" / "ex-04-atomics" / "tests" / "bft_sim.rs"
+            integ_tests_file.parent.mkdir(parents=True, exist_ok=True)
+            integ_tests_file.write_text(test_fixture_code, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_bft_no_hardcoded_safety_preserved(root, errors)
+            self.assertEqual(errors, [])
+
+    def test_real_repo_passes_bft_no_hardcoded_safety_preserved(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_course.verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
