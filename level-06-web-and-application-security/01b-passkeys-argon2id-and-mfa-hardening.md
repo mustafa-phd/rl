@@ -2,14 +2,65 @@
 
 المصادقة المقاومة للتصيّد (**`WebAuthn` / `Passkeys`**) وتجزئة كلمات المرور المقاومة لبطاقات الرسوميات (**`Argon2id` + `Pepper`**) تفقدان قيمتهما فورًا إذا أغفل الخادم استهلاك التحدّي ذرّيًا، أو سمح بإعادة استخدام رموز **`TOTP` (`Time-Based One-Time Password`)**، أو كشف وجود الحساب عبر فروق التوقيت (**`User Enumeration`**)، أو أبقى بديلًا ضعيفًا كـ `SMS`.
 
-**خريطة الدرس:** خادم `Axum` عامل لحرق تحدّي `WebAuthn` والتحقق من الأصل ← قاعدة حرق التحدّي ذرّيًا (`Burn-First`) ← مطابقة `origin` و`rpIdHash` بزمن ثابت ← أعلام `UP`/`UV` وربط المالك ← تحصين `StoredPasskey::try_new` وكشف الاستنساخ عبر `signCount` ← حارس إعادة استخدام `TOTP` ← `Argon2id + Pepper + Dummy Hash` ← ملحق التحصين المتقدّم لـ `MFA` وكلمات المرور.
+**خريطة الدرس:** هجوم إعادة إرسال تحدّي `WebAuthn` وتصيّد الأصل عمليًا على خادم `Axum` وإغلاقه ← قاعدة حرق التحدّي ذرّيًا (`Burn-First`) ← مطابقة `origin` و`rpIdHash` بزمن ثابت ← أعلام `UP`/`UV` وربط المالك ← تحصين `StoredPasskey::try_new` وكشف الاستنساخ عبر `signCount` ← حارس إعادة استخدام `TOTP` ← `Argon2id + Pepper + Dummy Hash` ← ملحق التحصين المتقدّم لـ `MFA` وكلمات المرور.
 
 - **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1: ثغرات المصادقة والهوية والاستيلاء على الحسابات](01-authentication-identity-and-ato.md) (الذي يغطي آلة حالة الجلسة والتدوير المزدوج `OWASP ASVS V3.2.1`)، ويمهّد لـ [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **الحزمة المرجعية والمختبر:** راجع `WebAuthnVerifier` و`StoredPasskey` ([`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)) و`TotpReplayGuard` ([`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs)) و`KeyedTtlStore` ([`keyed.rs`](../examples/ttl-store/src/keyed.rs))، وطبّق تمارين البداية في [`src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs).
 
-## خادمك الأول للتحقق من `WebAuthn` في `Axum`
+## 0. الهجوم أولًا: إعادة إرسال تحدّي `WebAuthn` وتصيّد الأصل في `Axum`
 
-قبل تفكيك كل بوابة على حدة، لنشغّل خادم **`Axum`** يستقبل إتمام مصادقة `WebAuthn` على `POST /webauthn/finish`: نحتفظ بمجموعة التحدّيات المعلّقة داخل `Arc<Mutex<HashSet<&'static str>>>`، ونحرق التحدّي **أولًا** بعملية `remove` ذرّية ثم نفحص ترويسة `Origin` حرفيًا ليعيد `200 OK` مرة واحدة فقط ويرفض أي إعادة إرسال أو أصل مزوّر بـ `401 Unauthorized`:
+### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+تخيّل خادم **`Axum`** يستقبل إتمام مصادقة `WebAuthn` على المسار `POST /webauthn/finish` ويخزّن التحدّيات المعلّقة (`challenges`) داخل `Arc<Mutex<HashSet<&'static str>>>`. ارتكب المطوّر خطأين قاتلين: فحص وجود التحدّي بـ `contains` فقط دون حذفه (**غياب `Burn-First`**)، وتجاهل التحقق من ترويسة `Origin` التي يكتبها المتصفح لمنع مواقع التصيّد:
+
+```rust
+// [vulnerable]
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use std::{collections::HashSet, sync::{Arc, Mutex}};
+use axum::{extract::State, http::{HeaderMap, StatusCode}, routing::post, Router};
+
+async fn finish(State(ch): State<Arc<Mutex<HashSet<&'static str>>>>, h: HeaderMap) -> StatusCode {
+    let id = h.get("x-challenge").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let exists = ch.lock().unwrap_or_else(|e| e.into_inner()).contains(id); // ثغرة: لا يحذف!
+    if exists { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let st = Arc::new(Mutex::new(HashSet::from(["ch-9a2f"])));
+    let app = Router::new().route("/webauthn/finish", post(finish)).with_state(st);
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2 — الاستغلال الفعلي (`curl`)
+
+بعد إتمام الضحية الدخول بالتحدّي `ch-9a2f`، يعيد المهاجم إرسال الطلب نفسه (**`Assertion Replay`**)، بل ويمرّره عبر أصل تصيّد مزوَّر (`https://evil.example`)، فيعيد الخادم المصاب `200 OK` في كل مرة:
+
+```bash
+# 1) أول استخدام شرعي للتحدّي:
+curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
+  http://127.0.0.1:3000/webauthn/finish
+# HTTP/1.1 200 OK
+
+# 2) استغلال إعادة الإرسال (Assertion Replay) بالتحدّي نفسه -> ينجح للأسف!
+curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
+  http://127.0.0.1:3000/webauthn/finish
+# HTTP/1.1 200 OK
+
+# 3) استغلال أصل تصيّد مزوَّر (Evilginx) -> ينجح أيضًا!
+curl -i -X POST -H "Origin: https://evil.example" -H "x-challenge: ch-9a2f" \
+  http://127.0.0.1:3000/webauthn/finish
+# HTTP/1.1 200 OK
+```
+
+### الخطوة 3 — لماذا نجح الهجوم وكيف نغلقه معماريًا؟
+
+نجح الهجوم لسببين مترابطين:
+- **استخدام `contains` بدل الحذف الذرّي (`remove`):** بقاء التحدّي حيًّا في الذاكرة يسمح بإعادة تشغيل التأكيد نفسه عشرات المرات (**`Assertion Replay`**) قبل انتهاء صلاحيته.
+- **إغفال ترويسة `Origin`:** ترويسة `Origin` هي خط الدفاع الأول ضد وكلاء التصيّد العكسيين (`Evilginx`) لأن المتصفح يكتب فيها عنوان الموقع الفعلي الذي يزوره المستخدم؛ تجاهلها يُفرغ `WebAuthn` من مقاومته للتصيّد.
+
+الإصلاح المعماري يجمع بوابتين صارمتين: نحرق التحدّي **أولًا** بعملية `HashSet::remove` الذرّية (تعيد `true` لطلب واحد فقط مهما تزامنت الطلبات)، ثم نطابق `Origin` حرفيًا مع `https://auth.example`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -31,26 +82,28 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
+
+نعيد إرسال **نفس** طلبات الاستغلال السابقة تمامًا ضد الخادم المُصلَح: ينجح الطلب الشرعي الأول فقط بـ `200 OK`، بينما يُرفض كل من إعادة الإرسال وأصل التصيّد فورًا بـ `401 Unauthorized`:
 
 ```bash
-# 1) أول استخدام للتحدّي بأصل مطابق:
+# 1) أول استخدام للتحدّي بأصل مطابق -> ينجح مرة واحدة فقط:
 curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
 # HTTP/1.1 200 OK
 
-# 2) محاولة إعادة إرسال التحدّي نفسه (Assertion Replay):
+# 2) نفس طلب إعادة الإرسال السابق (Assertion Replay) -> مرفوض الآن!
 curl -i -X POST -H "Origin: https://auth.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
 # HTTP/1.1 401 Unauthorized
 
-# 3) أصل تصيّد مختلف (Evilginx):
+# 3) نفس طلب أصل التصيّد السابق (Evilginx) -> مرفوض الآن!
 curl -i -X POST -H "Origin: https://evil.example" -H "x-challenge: ch-9a2f" \
   http://127.0.0.1:3000/webauthn/finish
 # HTTP/1.1 401 Unauthorized
 ```
 
-لاحظ أن التحدّي استُهلك فورًا من أول محاولة، فلم تعد إعادة إرساله ممكنة أبدًا. لنفكّك الآن كل بوابة دفاعية بالتفصيل وبمفهوم واحد في كل قسم.
+رأينا الثغرة عمليًا وأغلقناها على حدود الشبكة. لنفكّك الآن كل بوابة دفاعية بالتفصيل، بمفهوم واحد في كل قسم، من حرق التحدّي وحتى تجزئة `Argon2id` ومكافحة إعادة تشغيل `TOTP`.
 
 ---
 
@@ -77,17 +130,17 @@ println!("challenge burned on first use");
 // challenge burned on first use
 ```
 
-بعد حرق التحدّي، تأتي البوابة الثانية التي تمنع مواقع التصيّد بالوكيل العكسي (`Evilginx`).
+بعد حرق التحدّي، تأتي البوابة الثانية التي تربط التوقيع التشفيري بنطاق موقعنا وحده وتُفشل مواقع التصيّد بالوكيل العكسي (`Evilginx`).
 
 ---
 
 ## 2. مطابقة `origin` و`rpIdHash` بزمن ثابت (`ct_eq_32`)
 
-في بروتوكول `WebAuthn`، يوقّع المتصفح والمفتاح على قيمتين متكاملتين:
+في بروتوكول `WebAuthn`، يوقّع المتصفح والمفتاح على قيمتين متكاملتين داخل التأكيد:
 - **`origin`:** عنوان الموقع الحقيقي في شريط المتصفح (مثل `https://auth.example.com`)؛ يُفشل أي موقع تصيّد لأن المتصفح يكتب أصل المهاجم لا أصلنا.
 - **`rpIdHash`:** تجزئة `SHA-256` لمعرّف الجهة المعتمِدة (**`Relying Party ID`** مثل `auth.example.com`) داخل بيانات المصادقة (`authenticatorData`).
 
-نقارن `origin` حرفيًا ضد القائمة المسموحة، ونقارن `rpIdHash` بزمن ثابت (`ct_eq_32` هنا، و`subtle::ConstantTimeEq` في الإنتاج):
+نقارن `origin` حرفيًا ضد القائمة المسموحة، ونقارن `rpIdHash` بزمن ثابت (`ct_eq_32` هنا باستخدام `std::hint::black_box` لمنع المترجم من اختصار الحلقة، و`subtle::ConstantTimeEq` في الإنتاج):
 
 ```rust
 fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -114,12 +167,14 @@ fn check_origin_and_rp(
 }
 
 let rp = [0xAB; 32];
-let ok = check_origin_and_rp("https://auth.example.com", "https://auth.example.com", &rp, &rp);
-assert_eq!(ok, Ok(()));
-assert!(check_origin_and_rp("https://evil.example", "https://auth.example.com", &rp, &rp).is_err());
+let exp = "https://auth.example.com";
+assert_eq!(check_origin_and_rp(exp, exp, &rp, &rp), Ok(()));
+assert!(check_origin_and_rp("https://evil.example", exp, &rp, &rp).is_err());
 println!("origin and rpIdHash verified");
 // origin and rpIdHash verified
 ```
+
+بعد التحقق من الأصل والنطاق، ننتقل إلى البوابة الثالثة: التأكد من أن الشخص الحقيقي صاحب الحساب هو من صادق على العملية فعلًا.
 
 ---
 
@@ -175,8 +230,8 @@ fn accept_sensitive_webauthn_naive(flags: u8, require_uv: bool) -> bool {
     (flags & FLAG_UP) != 0 // خطأ: تجاهل require_uv يخفض Passkey إلى عامل حيازة فقط!
 }
 
-let touch_only_flags = FLAG_UP;
-assert!(!accept_sensitive_webauthn_naive(touch_only_flags, true), "Accepted UP-only assertion!");
+let touch_only = FLAG_UP;
+assert!(!accept_sensitive_webauthn_naive(touch_only, true), "Accepted UP-only!");
 let _ = FLAG_UV;
 ```
 
@@ -188,9 +243,9 @@ let _ = FLAG_UV;
 
 قبل حفظ أي مفتاح عام للمستخدم، يجب ضمان قاعدة واحدة: **يستحيل وجود `StoredPasskey` بمفتاح `Ed25519` ضعيف الرتبة أو غير قياسي**.
 
-لو كانت حقول `StoredPasskey` عامة، لأمكن لأي مستدعٍ تجاوز فحص المنحنى التشفيري عند الإنشاء. لذلك تبقى الحقول خاصة (بخطأ ترجمة `E0451`) ولا يُبنى إلا عبر الباني القابل للفشل **`StoredPasskey::try_new`**:
+لو كانت حقول `StoredPasskey` عامة (`pub`)، لأمكن لأي مستدعٍ تجاوز فحص المنحنى التشفيري عند الإنشاء. لذلك تبقى الحقول خاصة (فيُمنع البناء الحرفي بخطأ ترجمة `E0451`) ولا يُبنى إلا عبر الباني القابل للفشل **`StoredPasskey::try_new`**:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب level_06_web_security]
 use level_06_web_security::modern_auth::{StoredPasskey, WebAuthnError, WebAuthnVerifier};
 
@@ -200,11 +255,7 @@ fn register_hw_passkey(v: &mut WebAuthnVerifier, pub_key: [u8; 32]) -> Result<()
 }
 ```
 
-بعد اجتياز التوقيع التشفيري، تحمي الطبقة التالية المفتاح من **الاستنساخ العتادي** عبر عدّاد التوقيع **`signCount`**.
-
-إذا لم يتقدّم عدّاد المفتاح العتادي (`YubiKey`) عن آخر قيمة مخزَّنة نجمّد المفتاح نهائيًا (`frozen = true`).
-
-في المقابل، تُبقي مفاتيح **`Passkeys` المتزامنة سحابيًا** (iCloud/Google) العدّاد عند `0` دائمًا، فنستثني حالة `0 -> 0` لها وحدها:
+بعد اجتياز التوقيع التشفيري، تحمي الطبقة التالية المفتاح من **الاستنساخ العتادي** عبر عدّاد التوقيع **`signCount`**. إذا لم يتقدّم عدّاد المفتاح العتادي (`YubiKey`) عن آخر قيمة مخزَّنة نجمّد المفتاح نهائيًا (`frozen = true`). في المقابل، تُبقي مفاتيح **`Passkeys` المتزامنة سحابيًا** (iCloud/Google) العدّاد عند `0` دائمًا، فنستثني حالة `0 -> 0` لها وحدها مع إبقاء جميع الحقول خاصة داخل الوحدة:
 
 ```rust
 mod passkey {
@@ -247,15 +298,17 @@ println!("signCount clone-freeze verified");
 // signCount clone-freeze verified
 ```
 
+أحكمنا الآن بوابات `WebAuthn` الأربع. لكن العديد من الأنظمة لا تزال تدعم رموز تطبيقات المصادقة (**`TOTP`**)؛ فلنحصّنها ضد إعادة التشغيل وتسميم نافذة الوقت.
+
 ---
 
-## 5. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة
+## 4. حارس منع إعادة استخدام `TOTP` وتقييد انحراف الساعة
 
 في عامل **`TOTP` (`RFC 6238`)**، يُشتق الرمز من خطوة زمنية `floor(unix_time / 30)` ويبقى صالحًا طوال 30 ثانية (وأكثر عند السماح بانحراف ساعة `skew`).
 
-إذا لم يسجّل الخادم آخر خطوة مقبولة (`high_water`)، يمكن لمهاجم التقاط الرمز وإعادة استخدامه خلال الثواني نفسها؛ وإذا قبل الخادم خطوة مستقبلية بعيدة، يُسمّم `high_water` ويقفل حساب الضحية!
+إذا لم يسجّل الخادم آخر خطوة مقبولة (**`high_water`**)، يمكن لمهاجم التقاط الرمز وإعادة استخدامه خلال الثواني نفسها؛ وإذا قبل الخادم خطوة مستقبلية بعيدة، يُسمّم `high_water` ويقفل حساب الضحية!
 
-لذلك نحصر `slot` أولًا داخل النطاق المشبَع `[now - skew, now + skew]` عبر `saturating_sub`/`saturating_add` ثم نشترط `slot > prev` في دالة `record_totp_slot` أدناه — وهو المنطق نفسه الذي تطبّقه الحزمة المرجعية `examples/level-06-web-security` عبر `TotpReplayGuard::accept_step` مع قفل ذرّي وسقف ذاكرة للإنتاج:
+لذلك نحصر `slot` أولًا داخل النطاق المشبَع `[now - skew, now + skew]` عبر `saturating_sub`/`saturating_add` ثم نشترط `slot > prev` في دالة `record_totp_slot` أدناه — وهو المنطق نفسه الذي تطبّقه الحزمة المرجعية `examples/level-06-web-security` عبر `TotpReplayGuard::accept_step` مع سقف ذاكرة وانتهاء صلاحية للإنتاج:
 
 ```rust
 use std::collections::HashMap;
@@ -285,16 +338,18 @@ println!("TOTP high-water guard verified");
 // TOTP high-water guard verified
 ```
 
+بعد إغلاق إعادة التشغيل في `WebAuthn` و`TOTP`، ننتقل إلى خط الدفاع الأساسي عندما تبقى كلمات المرور جزءًا من النظام: التجزئة المقاومة لبطاقات الرسوميات وتحييد قنوات التوقيت.
+
 ---
 
-## 6. تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`Dummy Hash`)
+## 5. تجزئة `Argon2id` مع `Pepper` وتحييد التوقيت (`Dummy Hash`)
 
 تجزئة `MD5` أو `SHA-256` ممنوعة لكلمات المرور لسرعتها الفائقة على `GPU`، كما تعاني `bcrypt` من اقتطاع صامت بعد `72` بايتًا. المعيار الذهبي هو **`Argon2id` (`RFC 9106`)** بذاكرة صعبة الكسر (`m = 19_456 KiB`، `t = 2`، `p = 1`) مسبوقًا بسرّ عام محفوظ خارج قاعدة البيانات في **`KMS/HSM`** يُسمى **`Pepper`** (يُطبَّق عبر `HMAC-SHA256`) إلى جانب **`Salt`** عشوائي فريد لكل مستخدم داخل سلسلة **`PHC`** القياسية.
 
-عند تسجيل الدخول، إذا غاب الحساب وعاد الخادم خلال `2 ms` بينما يستغرق الحساب الموجود `120 ms`، يكشف المهاجم قائمة الحسابات الصحيحة (**`User Enumeration`**). لذلك نُشغّل `verify_password` دائمًا على **`dummy_phc`** (مولَّد بنفس معاملات `(m, t, p, version)` بالضبط!) عند غياب الحساب ونُقيّم `stored_phc.is_some() && ok` في النهاية. إليك التنفيذ الكامل القابل للترجمة حرفيًا:
+عند تسجيل الدخول، إذا غاب الحساب وعاد الخادم خلال `2 ms` بينما يستغرق الحساب الموجود `120 ms`، يكشف المهاجم قائمة الحسابات الصحيحة (**`User Enumeration`**). لذلك نُشغّل `verify_password` دائمًا على **`dummy_phc`** (مولَّد بنفس معاملات `(m, t, p, version)` بالضبط!) عند غياب الحساب ونُقيّم `stored_phc.is_some() && ok` في النهاية. إليك التنفيذ الكامل المكتفي بذاته (بما في ذلك `apply_pepper`):
 
-```rust,ignore
-// [خارجي: يتطلب argon2 و hmac و sha2]
+```rust
+// [خارجي: يتطلب argon2 = "0.5" و hmac = "0.13" و sha2 = "0.11"]
 use argon2::{
     Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
     password_hash::SaltString,
