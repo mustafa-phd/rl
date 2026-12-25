@@ -132,6 +132,9 @@ jobs:
       - name: Check stack-buf-primitives pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p stack-buf-primitives
 
+      - name: Check checksum-primitives pure no_std build
+        run: cargo check --locked --manifest-path examples/Cargo.toml -p checksum-primitives
+
       - name: Check level-10-nostd pure no_std build
         run: cargo check --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 
@@ -146,6 +149,9 @@ jobs:
 
       - name: Run ex-guard-kit helper crate tests
         run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-kit
+
+      - name: Run ex-guard-audit helper crate tests
+        run: cargo test --locked --manifest-path exercises/Cargo.toml -p ex-guard-audit
 
       - name: Verify starter exercises workspace compiles
         run: cargo test --locked --manifest-path exercises/Cargo.toml --workspace --no-run

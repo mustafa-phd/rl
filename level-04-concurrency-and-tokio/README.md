@@ -46,6 +46,7 @@
 
 - فحص التداخلات المحدودة للذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
 - تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **120 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+  - **حزمة مساحة العمل المشتركة (`#![no_std]`):** [`checksum-primitives`](../examples/checksum-primitives/) — توفّر `Crc32Ieee` و`crc32_ieee` (وفق معيار IEEE 802.3 بصفر تخصيص) المستخدمة في تأطير سجلّ `WAL` ونقاط التحقّق `DJOB0003` داخل `examples/level-04-tokio`.
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
