@@ -4139,6 +4139,40 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_line_length(block, root, errors)
             self.assertEqual(errors, [])
 
+    def test_catches_multi_impl_and_multi_pub_fields_without_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bad_body = (
+                "impl A {} impl B {}\n"
+                "unsafe impl Send for A {} unsafe impl Sync for A {}\n"
+                "pub a: u8, pub b: u8,\n"
+                "pub struct Packet { pub port: u16, pub(crate) proto: u8 }\n"
+            )
+            bad_block = self._make_block(root, bad_body)
+            bad_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(bad_block, root, bad_errors)
+            self.assertEqual(len(bad_errors), 4, bad_errors)
+            self.assertIn("`impl` declarations", bad_errors[0])
+            self.assertIn("`impl` declarations", bad_errors[1])
+            self.assertIn("`pub` struct fields", bad_errors[2])
+            self.assertIn("`pub` struct fields", bad_errors[3])
+
+            ok_body = (
+                "fn render(a: impl Display, b: impl Debug) -> impl Clone { a }\n"
+                'let msg = "impl A {} impl B {} pub a: u8, pub b: u8";\n'
+                "// impl A {} impl B {} pub a: u8, pub b: u8\n"
+                "/* impl A {} impl B {} */ impl Single {}\n"
+                "pub struct Clean {\n"
+                "    pub port: u16,\n"
+                "    pub(crate) proto: u8,\n"
+                "}\n"
+                "pub use crate::foo::bar;\n"
+            )
+            ok_block = self._make_block(root, ok_body)
+            ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
     def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
         self.assertFalse(
             hasattr(verify_course, "JAMMED_RUST_LINE_RATCHET"),
@@ -4716,14 +4750,58 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             self.assertTrue(any("fenced `diagram/code` block" in e for e in bad_lesson_errors), bad_lesson_errors)
             self.assertTrue(any("first Rust code block" in e for e in bad_lesson_errors), bad_lesson_errors)
 
-            # Non-Level-10 README.md remains exempt (zero false positives across Levels 1–12)
+            # All 12 levels' README.md files AND lessons enforce heading-to-fence Arabic prose,
+            # even when separated by blank lines or HTML comments like `<!-- verify: ... -->`
             l04_readme = root / "level-04-concurrency-and-tokio" / "README.md"
             l04_readme.parent.mkdir(parents=True)
             l04_text = "## أوامر Miri\n\n```bash\ncargo +nightly miri test\n```\n"
             l04_readme.write_text(l04_text, encoding="utf-8")
             l04_errors: list[str] = []
             verify_course.verify_concept_first_opening(l04_readme, l04_text, root, l04_errors)
-            self.assertEqual(l04_errors, [])
+            self.assertEqual(len(l04_errors), 1, l04_errors)
+            self.assertIn("fenced `bash` block", l04_errors[0])
+
+            # Negative: HTML comment (even with Arabic text) does NOT satisfy heading prose guardrail
+            l07_dir = root / "level-07-unsafe-ffi-and-miri"
+            l07_dir.mkdir(parents=True)
+            l07_lesson = l07_dir / "01-raw-pointers-and-soundness.md"
+            l07_bad = (
+                "# 7.1 المؤشرات الخام\n\n"
+                "### خطأ قريب (Near-Miss): تقليص العمر\n\n"
+                "<!-- verify: uncoded-compile-fail -->\n"
+                "<!-- تعليق مخفي لا يُحتسَب شرحًا -->\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n"
+            )
+            l07_lesson.write_text(l07_bad, encoding="utf-8")
+            l07_bad_errors: list[str] = []
+            verify_course.verify_concept_first_opening(l07_lesson, l07_bad, root, l07_bad_errors)
+            self.assertEqual(len(l07_bad_errors), 1, l07_bad_errors)
+            self.assertIn("zero preceding explanation", l07_bad_errors[0])
+
+            # Positive: visible Arabic prose before HTML comment passes cleanly
+            l07_good = (
+                "# 7.1 المؤشرات الخام\n\n"
+                "### خطأ قريب (Near-Miss): تقليص العمر\n\n"
+                "يشرح هذا المثال سبب رفض المترجم لتقليص العمر:\n\n"
+                "<!-- verify: uncoded-compile-fail -->\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n"
+            )
+            l07_lesson.write_text(l07_good, encoding="utf-8")
+            l07_good_errors: list[str] = []
+            verify_course.verify_concept_first_opening(l07_lesson, l07_good, root, l07_good_errors)
+            self.assertEqual(l07_good_errors, [])
+
+            # Positive: all real Markdown files across all 12 levels (lessons + README.md) pass
+            all_levels_errors: list[str] = []
+            for md_file in sorted(real_root.glob("level-*/*.md")):
+                verify_course.verify_concept_first_opening(
+                    md_file, md_file.read_text(encoding="utf-8"), real_root, all_levels_errors
+                )
+            self.assertEqual(all_levels_errors, [])
 
     def test_level10_prose_function_symbol_parity(self) -> None:
         # Positive: all 5 real Level 10 lesson files pass

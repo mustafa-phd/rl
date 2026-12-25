@@ -65,6 +65,7 @@ from verifier.core import (
     find_redundant_block_editions,
 )
 from verifier.exercise_checks import (
+    verify_cross_level_challenge_anti_spoilers,
     verify_cross_level_drill_anti_spoilers,
     verify_drill_comment_spoilers,
     verify_drill_harness_guard_coverage,
@@ -686,6 +687,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_ex04_concurrency_completeness(repo_root, errors)
                     verify_ex10_nostd_mmio_parity(repo_root, errors)
                     verify_lesson_exercise_anti_spoilers(repo_root, errors)
+                    verify_cross_level_challenge_anti_spoilers(repo_root, errors)
                     verify_cross_level_drill_anti_spoilers(repo_root, errors)
                     verify_drill_harness_guard_coverage(repo_root, errors)
                     verify_drill_comment_spoilers(repo_root, errors)
