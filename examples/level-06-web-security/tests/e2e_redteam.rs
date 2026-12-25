@@ -22,6 +22,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     routing::{get, post},
 };
+use checksum_primitives::crc32_ieee;
 use level_06_web_security::access::{Actor, AuthIssuer, Role, TenantScoped};
 use level_06_web_security::auth::{
     AccountPresence, CanonicalEmail, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
@@ -352,18 +353,6 @@ async fn redirect_handler(Query(query): Query<RedirectQuery>) -> Result<StatusCo
 async fn upload_avatar_handler(body: Bytes) -> Result<StatusCode, StatusCode> {
     validate_image_upload(&body, MAX_BODY_BYTES).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
     Ok(StatusCode::CREATED)
-}
-
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
-        }
-    }
-    !crc
 }
 
 fn make_png(width: u32, height: u32) -> Vec<u8> {
