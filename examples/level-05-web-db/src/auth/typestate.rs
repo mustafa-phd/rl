@@ -6,14 +6,16 @@ use std::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use token_primitives::{
-    CtDigest32, DEFAULT_MAX_JWT_CLAIMS_BYTES, Hs256Key, JwtAudience, JwtClaims, JwtError,
-    JwtValidationPolicy, PrimitiveError, SecretString, base64url_decode, base64url_decode_fixed,
-    base64url_encode, compute_hs256_mac_pae,
+    CtDigest32, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES, Hs256Key,
+    JwtAudience, JwtClaims, JwtError, JwtValidationPolicy, PrimitiveError, SecretString,
+    StackScratch, base64url_decode_fixed, base64url_decode_into, base64url_encode_into,
+    base64url_encoded_len, compute_hs256_mac_pae,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use super::AuthError;
 use super::jwks::{JwksProvider, JwksVerifier, MonotonicClock};
+use super::jwt::validate_temporal_and_max_ttl;
 use super::revocation::RevocationStore;
 
 const TYPESTATE_TOKEN_DOMAIN: &[u8] = b"level-05:typestate-token:v1";
@@ -149,7 +151,8 @@ pub fn sign_typestate_token(
     key: &Hs256Key,
     claims: &TokenClaims,
 ) -> Result<SecretString, AuthError> {
-    let payload_bytes = serde_json::to_vec(claims).map_err(|_| JwtError::InvalidJson)?;
+    let mut payload_bytes = Zeroizing::new(Vec::with_capacity(256));
+    serde_json::to_writer(&mut *payload_bytes, claims).map_err(|_| JwtError::InvalidJson)?;
     if payload_bytes.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
         return Err(JwtError::TokenTooLarge {
             actual: payload_bytes.len(),
@@ -158,12 +161,29 @@ pub fn sign_typestate_token(
         .into());
     }
     let mac = compute_hs256_mac_pae(key, &[TYPESTATE_TOKEN_DOMAIN, &payload_bytes]);
-    let token = format!(
-        "{}.{}",
-        base64url_encode(&payload_bytes),
-        base64url_encode(mac.as_slice())
-    );
-    Ok(SecretString::new(token))
+    let payload_b64_len =
+        base64url_encoded_len(payload_bytes.len()).ok_or(JwtError::MalformedToken)?;
+    let mac_b64_len =
+        base64url_encoded_len(mac.as_slice().len()).ok_or(JwtError::MalformedToken)?;
+    let total_len = payload_b64_len
+        .checked_add(1)
+        .and_then(|n| n.checked_add(mac_b64_len))
+        .ok_or(JwtError::MalformedToken)?;
+
+    let mut out = Zeroizing::new(vec![0u8; total_len]);
+    base64url_encode_into(&payload_bytes, &mut out[..payload_b64_len])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+    out[payload_b64_len] = b'.';
+    base64url_encode_into(mac.as_slice(), &mut out[payload_b64_len + 1..])
+        .map_err(|_| JwtError::InvalidBase64Url)?;
+
+    String::from_utf8(std::mem::take(&mut *out))
+        .map(SecretString::new)
+        .map_err(|err| {
+            let mut bytes = err.into_bytes();
+            bytes.zeroize();
+            JwtError::InvalidBase64Url.into()
+        })
 }
 
 /// غلاف رمز خام غير موثَّق لا يكشف أي دوال لاستخراج الهوية أو الأدوار أو الصلاحيات،
@@ -252,10 +272,20 @@ impl UnverifiedToken {
             return Err(JwtError::MalformedToken.into());
         }
 
-        if payload_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES * 2 {
+        let rem = payload_b64.len() % 4;
+        if rem == 1 {
+            return Err(JwtError::InvalidBase64Url.into());
+        }
+        let decoded_len = (payload_b64.len() / 4) * 3
+            + match rem {
+                0 => 0,
+                2 => 1,
+                _ => 2,
+            };
+        if decoded_len > DEFAULT_MAX_JWT_CLAIMS_BYTES {
             return Err(JwtError::TokenTooLarge {
-                actual: payload_b64.len(),
-                max: DEFAULT_MAX_JWT_CLAIMS_BYTES * 2,
+                actual: decoded_len,
+                max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
             }
             .into());
         }
@@ -267,25 +297,22 @@ impl UnverifiedToken {
         };
         let provided_mac = CtDigest32::new(provided_mac_bytes);
 
-        let payload_bytes =
-            base64url_decode(payload_b64).map_err(|_| JwtError::InvalidBase64Url)?;
-        if payload_bytes.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
-            return Err(JwtError::TokenTooLarge {
-                actual: payload_bytes.len(),
-                max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
-            }
-            .into());
-        }
+        let mut payload_scratch = StackScratch::<DEFAULT_MAX_JWT_CLAIMS_BYTES>::new();
+        let payload_buf = payload_scratch
+            .init_prefix_zeroed(decoded_len)
+            .map_err(|_| JwtError::InvalidBase64Url)?;
+        let payload_bytes = base64url_decode_into(payload_b64, payload_buf)
+            .map_err(|_| JwtError::InvalidBase64Url)?;
 
-        // التحقق الثابت الزمن من وسم HMAC-SHA256 فوق ترميز PAE قبل تحليل أي JSON.
-        let expected_mac = compute_hs256_mac_pae(key, &[TYPESTATE_TOKEN_DOMAIN, &payload_bytes]);
+        // التحقق الثابت الزمن من وسم HMAC-SHA256 فوق ترميز PAE قبل تحليل أي JSON أو تخصيص كومة.
+        let expected_mac = compute_hs256_mac_pae(key, &[TYPESTATE_TOKEN_DOMAIN, payload_bytes]);
         if !bool::from(provided_mac.ct_eq(&expected_mac)) {
             return Err(JwtError::InvalidSignature.into());
         }
 
         // فك ترميز المطالبات حصريًا من البايتات التي اجتازت التحقق التشفيري.
         let claims: TokenClaims =
-            serde_json::from_slice(&payload_bytes).map_err(|_| JwtError::InvalidJson)?;
+            serde_json::from_slice(payload_bytes).map_err(|_| JwtError::InvalidJson)?;
 
         if claims.sub.trim().is_empty() {
             return Err(JwtError::MalformedToken.into());
@@ -304,13 +331,14 @@ impl UnverifiedToken {
             }
             .into());
         }
-        if now_unix >= claims.exp {
-            return Err(JwtError::TokenExpired {
-                exp: claims.exp,
-                now: now_unix,
-            }
-            .into());
-        }
+        validate_temporal_and_max_ttl(
+            claims.iat,
+            None,
+            claims.exp,
+            now_unix,
+            0,
+            DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+        )?;
 
         Ok(VerifiedToken { claims })
     }
@@ -356,6 +384,11 @@ impl VerifiedToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rl_alloc_counter::{AllocDelta, CountingAllocator};
+    use token_primitives::base64url_encode;
+
+    #[global_allocator]
+    static ALLOC: CountingAllocator = CountingAllocator::new();
 
     const TEST_ISS: &str = "https://auth.example.test";
     const TEST_AUD: &str = "level-05-api";
@@ -475,6 +508,87 @@ mod tests {
                 exp: claims.exp,
                 now: claims.exp,
             })
+        );
+    }
+
+    #[test]
+    fn typestate_token_rejects_future_dated_iat() {
+        let key = Hs256Key::new([0x6E; 32]);
+        let now = 1_800_000_000;
+        let mut claims = sample_claims(now);
+        claims.iat = now + 60;
+        claims.exp = now + 600;
+        let signed = sign_typestate_token(&key, &claims).unwrap();
+
+        assert_eq!(
+            UnverifiedToken::from_raw(signed.as_str())
+                .verify_at(&key, TEST_ISS, TEST_AUD, now)
+                .unwrap_err(),
+            AuthError::Jwt(JwtError::InvalidIssuedAt {
+                iat: claims.iat,
+                exp: claims.exp,
+                now,
+            })
+        );
+    }
+
+    #[test]
+    fn typestate_token_rejects_inverted_iat_ge_exp() {
+        let key = Hs256Key::new([0x7F; 32]);
+        let now = 1_800_000_000;
+
+        for (iat, exp) in [(now - 10, now - 10), (now - 5, now - 10)] {
+            let mut claims = sample_claims(now);
+            claims.iat = iat;
+            claims.exp = exp;
+            let signed = sign_typestate_token(&key, &claims).unwrap();
+
+            assert_eq!(
+                UnverifiedToken::from_raw(signed.as_str())
+                    .verify_at(&key, TEST_ISS, TEST_AUD, now)
+                    .unwrap_err(),
+                AuthError::Jwt(JwtError::InvalidIssuedAt { iat, exp, now })
+            );
+        }
+    }
+
+    #[test]
+    fn typestate_token_rejects_excessive_ttl() {
+        let key = Hs256Key::new([0x81; 32]);
+        let now = 1_800_000_000;
+        let mut claims = sample_claims(now);
+        claims.iat = now - 10;
+        claims.exp = claims.iat + DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1;
+        let signed = sign_typestate_token(&key, &claims).unwrap();
+
+        assert_eq!(
+            UnverifiedToken::from_raw(signed.as_str())
+                .verify_at(&key, TEST_ISS, TEST_AUD, now)
+                .unwrap_err(),
+            AuthError::Jwt(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS + 1,
+                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            })
+        );
+    }
+
+    #[test]
+    fn forged_typestate_token_rejection_performs_zero_heap_allocations() {
+        let key = Hs256Key::new([0x92; 32]);
+        let now = 1_800_000_000;
+        let claims = sample_claims(now);
+        let signed = sign_typestate_token(&key, &claims).unwrap();
+        let (payload_b64, _valid_mac_b64) = signed.as_str().split_once('.').unwrap();
+        let forged_mac_b64 = base64url_encode(&[0xAA; 32]);
+        let forged_token = UnverifiedToken::from_raw(format!("{payload_b64}.{forged_mac_b64}"));
+
+        let (res, delta) =
+            ALLOC.measure_allocs(|| forged_token.verify_at(&key, TEST_ISS, TEST_AUD, now));
+        assert_eq!(res.unwrap_err(), AuthError::Jwt(JwtError::InvalidSignature));
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "UnverifiedToken::verify_at must perform zero heap allocations on forged-token rejection: {delta:?}"
         );
     }
 }
