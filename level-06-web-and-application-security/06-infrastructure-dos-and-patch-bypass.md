@@ -1,8 +1,8 @@
 # 6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)
 
-حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **`DNS CAA`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` أو `/%6detrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
+حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **`DNS CAA`** أو تعداد أسماء **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` أو `/%6detrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
-**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` و`DNS CAA` (`RFC 8659`) ← هجمات التوافر (`DoS`) ومحلّل `TLV` بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار المحصَّن ضد `/%6detrics` و`Unicode` ← فحص `CAA` وطبقات `tower_http` ← ملحق التحصين المتقدّم (`h2` `CVE-2024-28182` / `RUSTSEC-2024-0332` والحاويات).
+**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` وتعداد `IIS Tilde (~1)` و`DNS CAA` (`RFC 8659`) ← هجمات التوافر (`DoS`) ومحلّل `TLV` بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار المحصَّن ضد `/%6detrics` و`Unicode` ← طبقات حماية التوافر في `Axum`/`tower_http` ← ملحق التحصين المتقدّم (`classify_route` و`CAA` و`h2` `CVE-2024-28182` والحاويات).
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، `detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs).
@@ -18,9 +18,7 @@
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 async fn vuln_gate(headers: HeaderMap) -> Result<String, StatusCode> {
     let raw = headers.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if raw.contains("..") {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    if raw.contains("..") { return Err(StatusCode::BAD_REQUEST); }
     raw.starts_with("/health").then(|| format!("routed: {raw}")).ok_or(StatusCode::FORBIDDEN)
 }
 #[tokio::main]
@@ -46,13 +44,9 @@ curl -i -H "X-Route-Path: /health/.%2e/metrics" http://127.0.0.1:3000/gate
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{
-    Router,
-    http::{HeaderMap, StatusCode},
-    routing::get,
-};
-async fn safe_gate(headers: HeaderMap) -> Result<&'static str, StatusCode> {
-    let raw = headers.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
+use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
+async fn safe_gate(h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let raw = h.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
     let low = raw.to_ascii_lowercase();
     if !raw.is_ascii() || low.contains("%2e") || low.contains("..") || low.contains("%2f") {
         return Err(StatusCode::BAD_REQUEST);
@@ -83,19 +77,20 @@ curl -i -H "X-Route-Path: /health" http://127.0.0.1:3000/gate
 
 ---
 
-## 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`) وسجلات `DNS CAA`
+## 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`) وتعداد `IIS Tilde (~1)` وسجلات `DNS CAA`
 
-- **الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`):** عند حذف مورد سحابي (مثل حاوية `S3`) وترك سجل `CNAME` معلّقًا، يسجّل المهاجم الاسم ويستضيف محتواه تحت نطاقك بشهادة `TLS` شرعية. **الدفاع:** احذف سجل `DNS` قبل المورد السحابي واستخدم بادئة `__Host-` للكوكيز.
+**المشكلة في جملة:** ترك سجل `CNAME` معلّقًا بعد حذف مورد سحابي يفتح **`Subdomain Takeover`**، وترك أسماء التوافق القصيرة `8.3` في خوادم Microsoft IIS يكشف الملفات المخفية عبر **تعداد `IIS Tilde (~1)`** (مثل `BACKUP~1.ZIP`)، وغياب **`DNS CAA` (`RFC 8659`)** يسمح لأي جهة إصدار شهادات بإصدار شهادة `TLS` لنطاقك.
+
+- **الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`):** احذف سجل `DNS` قبل حذف المورد السحابي في `Terraform`/`OpenTofu`، واستخدم بادئة `__Host-` للكوكيز الحساسة.
+- **تعداد `IIS Tilde (~1)`:** في خوادم Microsoft IIS ذات توافق أسماء `8.3` القصيرة (`BACKUP~1.ZIP`)، يكتشف المهاجم أول 6 أحرف من الملفات والمجلدات المخفية عبر طلبات `~1`. **الدفاع:** تعطيل توليد أسماء `8.3` ورفض المحرف `~` عند الوكيل العكسي، أو تشغيل خدمات Rust (`Axum`/`hyper`) على Linux.
 - **سجلات `DNS CAA` (`RFC 8659`):** تقصر إصدار الشهادات بوسوم `issue` و`issuewild` و`iodef`؛ و`issue ";"` تمنع جميع الجهات صراحةً، وإذا كان **بتّ الأهمية الحرجة (`flags & 0x80 != 0`)** مضبوطًا على وسم غير معروف يجب الرفض المغلق فورًا (`Fail-Closed`).
 
-**التشبيه:** سجل `CAA` يشبه توكيلًا رسميًا معلّقًا على باب الشركة يحدد أسماء كُتّاب العدل المخوّلين بإصدار ختم الشركة؛ وأي شرط مختوم بعلامة «حرج» لا يفهمه الموظف يوقف المعاملة فورًا. **حدّ التشبيه:** غياب أي سجل `issue` يعني السماح الافتراضي لكل الجهات.
+**تشبيه حسي واضح:** سجل `CAA` يشبه توكيلًا رسميًا معلّقًا على باب الشركة يحدد أسماء كُتّاب العدل المخوّلين بإصدار ختم الشركة؛ وأي شرط مختوم بعلامة «حرج» لا يفهمه الموظف يوقف المعاملة فورًا. **حدّ التشبيه:** غياب أي سجل `issue` يعني السماح الافتراضي لكل الجهات.
+
+**كود قصير:** كشف الوسوم المجهولة التي تحمل بتّ الأهمية الحرجة `0x80` في سجلات `CAA`:
 
 ```rust
-struct CaaRecord<'a> {
-    flags: u8,
-    tag: &'a str,
-    value: &'a str,
-}
+struct CaaRecord<'a> { flags: u8, tag: &'a str, value: &'a str }
 fn has_critical_unknown_tag(records: &[CaaRecord<'_>]) -> bool {
     records.iter().any(|r| {
         let known = r.tag.eq_ignore_ascii_case("issue")
@@ -106,18 +101,17 @@ fn has_critical_unknown_tag(records: &[CaaRecord<'_>]) -> bool {
 }
 let safe = [CaaRecord { flags: 0x00, tag: "futureext", value: "hint=1" }];
 let crit = [CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" }];
-assert!(
-    !has_critical_unknown_tag(&safe)
-        && has_critical_unknown_tag(&crit)
-        && safe[0].value == "hint=1"
-);
+assert!(!has_critical_unknown_tag(&safe) && has_critical_unknown_tag(&crit));
+assert_eq!(safe[0].value, "hint=1");
 ```
 
-**تتبّع السطور:** تتجاهل الدالة الوسم المجهول إذا كان `flags == 0x00`، وتطلق إنذار الإغلاق إذا كان البتّ `0x80` مضبوطًا (وتجد `is_ca_authorized` الكاملة في الملحق).
+**ما يحدث خطوة خطوة:** تتجاهل الدالة الوسم المجهول إذا كان `flags == 0x00`، وتطلق إنذار الإغلاق إذا كان البتّ `0x80` مضبوطًا (وتجد `is_ca_authorized` الكاملة في الملحق).
 
 ---
 
 ## 2. هجمات حجب الخدمة (`DoS`) ومحلّل `TLV` بلا `panic!`
+
+**المشكلة في جملة:** فهرسة شريحة قادمة من الشبكة مباشرة (`frame[..n]`) أو استخدام `unwrap()` يحوّل إطارًا مبتورًا من 4 بايتات إلى `panic!` يُسقط الخدمة بالكامل.
 
 | متجه `DoS` | كيف يُسقط الخدمة؟ | الدفاع المعماري في Rust |
 | --- | --- | --- |
@@ -127,33 +121,26 @@ assert!(
 | **التخصيص غير المحدود** | `Vec::with_capacity(user_len)` يسبب `OOM` فوريًا | سقف `user_len.min(MAX_CAP)` قبل `with_capacity` |
 | **`Slowloris` و`HTTP/2 Flood`** | مقابس بطيئة أو `Rapid Reset` (`CVE-2023-44487`) أو `h2` (`CVE-2024-28182`) | `http1_header_read_timeout` + تحديث `h2`/`hyper` + `TimeoutLayer` |
 
-**التشبيه:** استبدال الفهرسة المباشرة `frame[..n]` بـ `split_at_checked` و`.get(..n)` يشبه فحص طول الحبل قبل قطعه؛ بدل أن ينقطع الجهاز كله (`panic!`) يعيد رسالة خطأ رخيصة (`Err`). **حدّ التشبيه:** التحقق من الحدود يمنع الانهيار، ولا بد معه من سقف للحجم `max_value` ضد استهلاك الذاكرة.
+**تشبيه حسي واضح:** استبدال الفهرسة المباشرة `frame[..n]` بـ `split_at_checked` و`.get(..n)` في محلّل إطارات **وسم-طول-قيمة (`TLV` — Tag-Length-Value)** يشبه فحص طول الحبل قبل قطعه؛ بدل أن ينقطع الجهاز كله (`panic!`) يعيد رسالة خطأ رخيصة (`Err`). **حدّ التشبيه:** التحقق من الحدود يمنع الانهيار، ولا بد معه من سقف للحجم `max_value` ضد استهلاك الذاكرة.
+
+**كود قصير:** تحليل إطار `TLV` بصفر نسخ عبر `split_at_checked` و`.get(..len)` بلا أي `panic!`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-struct TlvRecord<'a> {
-    tag: u8,
-    flags: u8,
-    value: &'a [u8],
-}
-fn parse_tlv_record(frame: &[u8], max_value: usize) -> Result<TlvRecord<'_>, &'static str> {
-    let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated TLV header")?;
-    let value_len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
-    if value_len > max_value {
-        return Err("TLV value exceeds ceiling");
-    }
-    let value = rest.get(..value_len).ok_or("TLV length exceeds frame")?;
+struct TlvRecord<'a> { tag: u8, flags: u8, value: &'a [u8] }
+fn parse_tlv(frame: &[u8], max_val: usize) -> Result<TlvRecord<'_>, &'static str> {
+    let (hdr, rest) = frame.split_at_checked(4).ok_or("truncated header")?;
+    let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
+    if len > max_val { return Err("value exceeds ceiling"); }
+    let value = rest.get(..len).ok_or("length exceeds frame")?;
     Ok(TlvRecord { tag: hdr[0], flags: hdr[1], value })
 }
-assert!(
-    parse_tlv_record(&[0x10, 0x01], 64).is_err()
-        && parse_tlv_record(&[0x10, 0x01, 0, 200, 9], 64).is_err()
-);
-let rec = parse_tlv_record(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
-assert_eq!((rec.tag, rec.flags, rec.value), (0x2A, 0x03, b"OK".as_slice()));
+assert!(parse_tlv(&[0x10, 0x01], 64).is_err() && parse_tlv(&[0x10, 0x01, 0, 200, 9], 64).is_err());
+let r = parse_tlv(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
+assert_eq!((r.tag, r.flags, r.value), (0x2A, 0x03, b"OK".as_slice()));
 ```
 
-**تتبّع السطور:** أي إطار أقصر من 4 بايتات أو يعلن طولًا أكبر من `max_value` أو من بقية الشريحة يُرفض بـ `Err` دون أي `panic!`.
+**ما يحدث خطوة خطوة:** أي إطار أقصر من 4 بايتات أو يعلن طولًا أكبر من `max_val` أو من بقية الشريحة يُرفض بـ `Err` دون أي `panic!`.
 
 ### خطأ قريب (`Near-Miss`): فهرسة غير مفحوصة تُسقط الخادم عند Runtime
 
@@ -174,59 +161,41 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 
 ## 3. حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
 
-لفحص تدفق مضغوط على دفعات دون استنفاد الذاكرة، يجمع `StreamingInflationGuard` الحجم التراكمي بـ `saturating_add` ويفرض سقفين معًا: سقف البايتات الكلي وسقف نسبة التضخّم.
+**المشكلة في جملة:** فك ضغط جسم طلب مضغوط بالكامل في الذاكرة يتيح لملف `10 KiB` أن يتمدد إلى `10 GiB` ويُسقط الحاوية بـ `OOMKilled` (**قنبلة فك الضغط `Zip Bomb`**).
 
-**التشبيه:** الحارس يشبه عدّاد ماء يقطع الصنبور فور تجاوز الحد اليومي أو سرعة التدفق الشاذة، دون أن يفسد قراءة العداد السابقة عند الرفض. **حدّ التشبيه:** يجب إقرانه بـ `RequestBodyLimitLayer` على جسم الطلب المضغوط نفسه.
+**تشبيه حسي واضح:** الحارس يشبه عدّاد ماء يقطع الصنبور فور تجاوز الحد اليومي (`max_bytes`) أو سرعة التدفق الشاذة (`max_ratio`)، دون أن يفسد قراءة العداد السابقة عند الرفض. **حدّ التشبيه:** يجب إقرانه بـ `RequestBodyLimitLayer` على جسم الطلب المضغوط نفسه.
+
+**كود قصير:** تتبّع البايتات المضغوطة والمفكوكة بـ `saturating_add` ورفض تجاوز السقف أو النسبة:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum InflationError {
-    ByteCeilingExceeded,
-    RatioCeilingExceeded,
-}
-struct StreamingInflationGuard {
-    max_bytes: u64,
-    max_ratio: u64,
-    compressed: u64,
-    expanded: u64,
-}
-impl StreamingInflationGuard {
-    fn record_chunk(&mut self, comp: u64, exp: u64) -> Result<(), InflationError> {
-        let next_exp = self.expanded.saturating_add(exp);
-        if next_exp > self.max_bytes {
-            return Err(InflationError::ByteCeilingExceeded);
-        }
-        let next_comp = self.compressed.saturating_add(comp);
-        if next_exp > next_comp.max(1).saturating_mul(self.max_ratio) {
-            return Err(InflationError::RatioCeilingExceeded);
-        }
-        (self.compressed, self.expanded) = (next_comp, next_exp);
+enum InflErr { ByteCeiling, RatioCeiling }
+struct InflationGuard { max_bytes: u64, max_ratio: u64, comp: u64, exp: u64 }
+impl InflationGuard {
+    fn record(&mut self, c: u64, e: u64) -> Result<(), InflErr> {
+        let (ne, nc) = (self.exp.saturating_add(e), self.comp.saturating_add(c));
+        if ne > self.max_bytes { return Err(InflErr::ByteCeiling); }
+        if ne > nc.max(1).saturating_mul(self.max_ratio) { return Err(InflErr::RatioCeiling); }
+        (self.comp, self.exp) = (nc, ne);
         Ok(())
     }
 }
-let mut g =
-    StreamingInflationGuard { max_bytes: 16_384, max_ratio: 20, compressed: 0, expanded: 0 };
-assert!(
-    g.record_chunk(512, 4_096).is_ok()
-        && g.record_chunk(16, 10_000) == Err(InflationError::RatioCeilingExceeded)
-);
-assert_eq!(g.record_chunk(2_048, 20_000), Err(InflationError::ByteCeilingExceeded));
+let mut g = InflationGuard { max_bytes: 16_384, max_ratio: 20, comp: 0, exp: 0 };
+assert!(g.record(512, 4_096).is_ok() && g.record(16, 10_000) == Err(InflErr::RatioCeiling));
+assert_eq!(g.record(2_048, 20_000), Err(InflErr::ByteCeiling));
 ```
 
-**تتبّع السطور:** عند تجاوز النسبة أو السقف يُعاد `Err` قبل تحديث `self.compressed` و`self.expanded`، فتبقى الحالة متسقة.
+**ما يحدث خطوة خطوة:** عند تجاوز النسبة أو السقف يُعاد `Err` قبل تحديث `self.comp` و`self.exp`، فتبقى الحالة متسقة.
 
 ---
 
-## مثال عملي: هزيمة `Patch Bypass` برفض `Unicode` وطيّ `Fullwidth` وفك الترميز الكامل
+## 4. مثال عملي: هزيمة `Patch Bypass` برفض `Unicode` وطيّ `Fullwidth` وفك الترميز الكامل
 
-لماذا تفشل الترقيعات السطحية؟ لأن حظر `"/metrics"` أو `"%2e%2e"` نصيًا يتجاوزه المهاجم بثلاث حيل:
-1. **الترميز الجزئي:** `/health/.%2e/metrics` يتخطى فحص `%2e%2e`.
-2. **ترميز أحرف عادية:** `/%6detrics` (`%6d` = `m`) يتخطى فحص الكلمة النصية `"metrics"` قبل فك الترميز!
-3. **محارف `Unicode` (`Fullwidth`):** `/ｍｅｔｒｉｃｓ` (`U+FF4D...`) يتخطى الفحص النصي قبل تطبيع `NFKC`.
+**المشكلة في جملة:** حظر `"/metrics"` أو `"%2e%2e"` نصيًا يتجاوزه المهاجم بالترميز الجزئي (`/health/.%2e/metrics`) أو ترميز أحرف عادية (`/%6detrics`) أو محارف `Unicode Fullwidth` (`/ｍｅｔｒｉｃｓ`) قبل **التطبيع التوافقي لـ Unicode (`NFKC` — Normalization Form KC)**.
 
-**التشبيه:** فحص المسار قبل فك الترميز ورفض `Unicode` يشبه تفتيش حقيبة وهي مغلقة؛ لا بد من فتحها وتوحيد تمثيلها إلى ASCII قياسي قبل اتخاذ قرار السماح أو الرفض. **حدّ التشبيه:** في الإنتاج نطبّع `NFKC` (عبر `unicode-normalization`) أو نرفض أي بايت غير ASCII في المسارات الداخلية.
+**تشبيه حسي واضح:** فحص المسار قبل فك الترميز ورفض `Unicode` يشبه تفتيش حقيبة وهي مغلقة؛ لا بد من فتحها وتوحيد تمثيلها إلى ASCII قياسي قبل اتخاذ قرار السماح أو الرفض. **حدّ التشبيه:** في الإنتاج نطبّع `NFKC` (عبر `unicode-normalization`) أو نرفض أي بايت غير ASCII في المسارات الداخلية.
 
-أولًا، طيّ محارف **`Fullwidth ASCII`** (`U+FF01..=U+FF5E`) ورفض أي حرف تحكم أو غير ASCII:
+**كود قصير:** طيّ محارف **`Fullwidth ASCII`** (`U+FF01..=U+FF5E`) ورفض أي حرف تحكم أو غير ASCII:
 
 ```rust
 fn fold_fullwidth_ascii(raw: &str) -> Result<String, &'static str> {
@@ -242,13 +211,17 @@ assert_eq!(fold_fullwidth_ascii("/ｍｅｔｒｉｃｓ"), Ok("/metrics".into())
 assert!(fold_fullwidth_ascii("/ok\r\n").is_err());
 ```
 
-**تتبّع السطور:** تتحوّل `/ｍｅｔｒｉｃｓ` إلى `/metrics` وتُرفض محارف التحكم `\r\n`؛ وتجد دالة **`classify_route`** الكاملة المحصَّنة ضد `/%6detrics` و`/ｍｅｔｒｉｃｓ` و`/%2e` في الملحق.
+**ما يحدث خطوة خطوة:** تتحوّل `/ｍｅｔｒｉｃｓ` إلى `/metrics` وتُرفض محارف التحكم `\r\n`؛ وتجد دالة **`classify_route`** الكاملة المحصَّنة ضد `/%6detrics` و`/ｍｅｔｒｉｃｓ` و`/%2e` في الملحق.
 
 ---
 
 ## 5. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
 
-في `Axum 0.8`، يشترط `Router::layer(...)` خطأً من نوع `Infallible`؛ لذلك نغلّف طبقات `tower` القابلة للفشل بـ **`HandleErrorLayer`** لتحويل أي خطأ إلى `503 Service Unavailable`:
+**المشكلة في جملة:** ترك نقطة رفع ملفات بلا سقف لحجم الجسم أو مهلة زمنية أو حدّ للتزامن يجعل خادم `Axum` عرضة لاستنزاف الذاكرة والمقابس بطلبات بطيئة أو متزامنة.
+
+**تشبيه حسي واضح:** مكدس `ServiceBuilder` يشبه بوابة مطار بثلاثة فحوص متتالية: ميزان للحقيبة (`RequestBodyLimitLayer`)، وساعة لوقت العبور (`TimeoutLayer`)، وعدّاد لعدد المسافرين داخل القاعة (`ConcurrencyLimitLayer`). **حدّ التشبيه:** في `Axum 0.8` يشترط `Router::layer(...)` خطأً من نوع `Infallible`، لذلك نغلّف الطبقات القابلة للفشل بـ **`HandleErrorLayer`**.
+
+**كود قصير:** تجميع طبقات الحجم والمهلة والتزامن مع تحويل الأخطاء إلى `503 Service Unavailable`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tower_http = "0.6"]
@@ -257,23 +230,18 @@ use std::time::Duration;
 use tower::{BoxError, ServiceBuilder, limit::ConcurrencyLimitLayer};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 fn hardened_router() -> Router {
+    let to = TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10));
     Router::new().route("/api/upload", post(|| async { "ok" })).layer(
         ServiceBuilder::new()
-            .layer(HandleErrorLayer::new(|_: BoxError| async {
-                StatusCode::SERVICE_UNAVAILABLE
-            }))
-            .map_err(BoxError::from)
-            .layer(RequestBodyLimitLayer::new(1024 * 1024))
-            .layer(TimeoutLayer::with_status_code(
-                StatusCode::REQUEST_TIMEOUT,
-                Duration::from_secs(10),
-            ))
+            .layer(HandleErrorLayer::new(|_: BoxError| async { StatusCode::SERVICE_UNAVAILABLE }))
+            .map_err(BoxError::from).layer(RequestBodyLimitLayer::new(1024 * 1024))
+            .layer(to)
             .layer(ConcurrencyLimitLayer::new(256)),
     )
 }
 ```
 
-**تتبّع السطور:** يحدّ المكدس حجم الجسم بـ `1 MiB` والمهلة بـ `10s` والتزامن بـ `256` طلبًا متزامنًا في طبقة واحدة منظّمة.
+**ما يحدث خطوة خطوة:** يحدّ المكدس حجم الجسم بـ `1 MiB` والمهلة بـ `10s` والتزامن بـ `256` طلبًا متزامنًا في طبقة واحدة منظّمة.
 
 ---
 
@@ -312,38 +280,20 @@ println!("allocated_cap={}", v.capacity());
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn is_ca_authorized_core(ca_domain: &str, records: &[(u8, &str, &str)]) -> bool {
-    let ca = ca_domain.trim();
-    if ca.is_empty() {
-        return false;
-    }
-    let (mut has_issue, mut matched) = (false, false);
+fn is_ca_authorized_core(ca: &str, records: &[(u8, &str, &str)]) -> bool {
+    let (ca, mut has_issue, mut matched) = (ca.trim(), false, false);
+    if ca.is_empty() { return false; }
     for &(flags, tag, value) in records {
-        let is_issue = tag.eq_ignore_ascii_case("issue");
-        let known = is_issue
-            || tag.eq_ignore_ascii_case("issuewild")
-            || tag.eq_ignore_ascii_case("iodef");
-        if !known {
-            if flags & 0x80 != 0 {
-                return false;
-            }
-            continue;
-        }
-        if !is_issue {
-            continue;
-        }
+        let eq = |s: &str| tag.eq_ignore_ascii_case(s);
+        if !(eq("issue") || eq("issuewild") || eq("iodef")) && flags & 0x80 != 0 { return false; }
+        if !eq("issue") { continue; }
         has_issue = true;
-        let issuer = value.split(';').next().unwrap_or("").trim();
-        if !issuer.is_empty() && issuer.eq_ignore_ascii_case(ca) {
-            matched = true;
-        }
+        let iss = value.split(';').next().unwrap_or("").trim();
+        if !iss.is_empty() && iss.eq_ignore_ascii_case(ca) { matched = true; }
     }
     !has_issue || matched
 }
-assert!(
-    is_ca_authorized_core("letsencrypt.org", &[])
-        && !is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")])
-);
+assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 ```
 
 </details>
@@ -354,9 +304,9 @@ assert!(
 
 ### 1. تصنيف المسار المحصَّن (`classify_route`) ضد `/%6detrics` و`/ｍｅｔｒｉｃｓ` و`/%2e`
 
-يرفض `decode_ascii_path` أي محرف غير ASCII (بما في ذلك `/ｍｅｔｒｉｃｓ`) أو بايت تحكم، ويرفض الفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%2e`, `%2f`, `%5c`, `%3b`)، ثم يفكّ الترميز النِّسبي المتبقي بالكامل (فيكشف `/%6detrics` كـ `/metrics`).
-بهذه الخطوة الأولى يصبح المسار نصًا معياريًا منخفض الحروف وخاليًا من الترميز الملتبس قبل وصوله إلى مصنّف المسارات.
-اختبر الدالة أولًا على الحالات الصالحة والخبيثة:
+يرفض `decode_ascii_path` أي محرف غير ASCII (بما في ذلك `/ｍｅｔｒｉｃｓ`) أو بايت تحكم، ويرفض الفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%2e`, `%2f`, `%5c`, `%3b`).
+ثم يفكّ الترميز النِّسبي المتبقي بالكامل عبر `u8::from_str_radix` بعد التحقق من `is_ascii_hexdigit()` فيكشف `/%6detrics` كـ `/metrics`.
+بهذا نغلق ثغرات `Patch Bypass` المعتمدة على التشفير الجزئي أو أحرف `Fullwidth` قبل وصول المسار إلى الموزّع:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -400,9 +350,9 @@ assert_eq!(decode_ascii_path("/ｍｅｔｒｉｃｓ"), Err(RejectReason::NonAsc
 assert_eq!(decode_ascii_path("/health/.%2e/metrics"), Err(RejectReason::EncodedDelimiter));
 ```
 
-بعد فك الترميز المعياري، نمرّر النتيجة إلى `classify_route` التي تقسّم المسار على `/` و`\` وتجرّد معاملات المصفوفة بعد `;` وترفض أي مقطع `..` بفشل مغلق (`TraversalSegment`).
-وبذلك يتعذّر تمامًا على `/%6detrics` أو `/ｍｅｔｒｉｃｓ` أو `/metrics;raw=1` أو `/metrics%3Ffoo=1` الوصول إلى `RouteDecision::Public`.
-لاحظ النتيجة لكل حالة اختبار أدناه:
+بعد فك الترميز المعياري، نمرّر النتيجة إلى `classify_route` التي تقسّم المسار على `/` و`\` وتجرّد معاملات المصفوفة بعد `;`.
+كما ترفض أي مقطع `..` بفشل مغلق (`TraversalSegment`) قبل فحص قائمة المسارات الداخلية المحمية (`metrics` و`debug`).
+جرّب التأكد من أن `/%6detrics` يُصنّف `Internal` وأن `/ｍｅｔｒｉｃｓ` يُرفض كـ `NonAsciiOrControl`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -453,9 +403,9 @@ assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), RouteDecision::Rejected(Rej
 
 ### 2. مدقّق `DNS CAA` الكامل (`is_ca_authorized` — `RFC 8659`)
 
-يفحص المدقّق جميع سجلات `CAA` للنطاق، ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`.
-وعند وجود سياسة `issue` واحدة على الأقل، لا يُسمح لجهة الإصدار إلا إذا طابقت اسمًا صريحًا بعد تجريد المعاملات خلف `;`.
-كما يضمن تجاهل حالة الأحرف في أسماء الجهات (`LETSENCRYPT.ORG`) وفق المعيار:
+يفحص المدقّق جميع سجلات `CAA` للنطاق ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`.
+وعند غياب أي سجل `issue` يسمح المدقّق افتراضيًا وفق المعيار، أما عند وجود سياسة `issue` واحدة على الأقل فلا يُسمح إلا للجهة المطابقة.
+كما يجرّد المعاملات الاختيارية خلف `;` ويرفض `issue ";"` الذي يمنع إصدار أي شهادة للنطاق:
 
 ```rust
 struct CaaRecord<'a> { flags: u8, tag: &'a str, value: &'a str }
@@ -496,7 +446,7 @@ assert!(!is_ca_authorized("letsencrypt.org", &crit));
 
 ---
 
-- امنع **Subdomain Takeover** بحذف سجلات `DNS` قبل الموارد السحابية، وقيّد إصدار الشهادات بسجلات **`DNS CAA` (`RFC 8659`)** مع الرفض المغلق عند `flags & 0x80 != 0`.
+- امنع **Subdomain Takeover** بحذف سجلات `DNS` قبل الموارد السحابية، وأغلق **تعداد `IIS Tilde (~1)`** بتعطيل أسماء `8.3`، وقيّد إصدار الشهادات بسجلات **`DNS CAA` (`RFC 8659`)** مع الرفض المغلق عند `flags & 0x80 != 0`.
 - حصّن التوافر ضد **DoS**: لا `unwrap()` ولا فهرسة غير مفحوصة، أبقِ `SipHash` ضد `HashDoS`، وافرض `StreamingInflationGuard` وطبقات `tower_http` وحدّث `h2` (`CVE-2024-28182` / `RUSTSEC-2024-0332`).
 - اهزم **Patch Bypass** برفض غير ASCII وفك الترميز النِّسبي الكامل وحظر `%2e` و`..` حتى لا يمرّ `/%6detrics` أو `/ｍｅｔｒｉｃｓ` إلى `RouteDecision::Public`.
 
