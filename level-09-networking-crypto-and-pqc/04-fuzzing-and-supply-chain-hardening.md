@@ -4,7 +4,7 @@
 
 لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** عبر `cargo-fuzz` و `AFL++`، وبين **نظافة سلسلة التوريد وقت البناء** (`--locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج).
 
-**خريطة الدرس:** اختبار محلّل `TLV` بلا `panic!` في 13 سطرًا ← الاختبار الموجَّه بالتغطية (`libFuzzer`/`AFL++`) ← الاختبار الواعي بالبنية (`Arbitrary`) ← الاختبار التفاضلي والقواميس وتقليص `Corpus` ← تهديد `build.rs`/`proc-macro` وطبقات الدفاع الآلي ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** اختبار محلّل ثنائي بلا `panic!` ← الاختبار الموجَّه بالتغطية (`libFuzzer` و `AFL++`) ← الاختبار الواعي بالبنية (`Arbitrary`) ← الاختبار التفاضلي وتقليص مجموعة الاختبار (`Corpus`) ← تهديد `build.rs` وبوابات سلسلة التوريد ← ملحق التحصين الإنتاجي.
 
 ## نظرة أولى عملية: اختبار محلّل ثنائي على مدخلات خبيثة بلا انهيار
 
@@ -39,7 +39,9 @@ println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
 
 **المشكلة:** الاختبار العشوائي الأعمى (`Black-Box`) يعجز عن اختراق شرط بسيط مثل `if hdr == 0xDEAD_BEEF` لأن احتمال تخمينه $1/2^{32}$.
 
-**التشبيه:** **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** يشبه **لعبة «بارد/حار» داخل متاهة**: يحقن المترجم عبر `LLVM SanitizerCoverage` خريطة تغطية حواف (`Edge-Coverage Bitmap`) و**جدول المقارنات الأخيرة (`TORC` — Table of Recent Compares)**، فكلما فتح مدخل فرعًا جديدًا يحفظه الفاحص ويبني عليه؛ ويتوقف التشبيه عندما يستهلك الفاحص وقته في ترويسات مرفوضة مبكرًا دون قاموس أو بنية.
+**التشبيه:** **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** يشبه **لعبة «بارد/حار» داخل متاهة**: يحقن المترجم عبر `LLVM SanitizerCoverage` خريطة تغطية حواف (`Edge-Coverage Bitmap`) و**جدول المقارنات الأخيرة (`TORC` — Table of Recent Compares)**، فكلما فتح مدخل فرعًا جديدًا يحفظه الفاحص ويبني عليه.
+
+ويتوقف التشبيه عندما يستهلك الفاحص وقته في ترويسات مرفوضة مبكرًا دون قاموس أو بنية.
 
 - **`cargo-fuzz` / `libFuzzer`:** يفعّل `trace-cmp` (`TORC`) افتراضيًا، ومع `-use_value_profile=1` يكافئ التقدّم بتًّا فبتًّا ليخترق شرط `32-bit` في ثوانٍ.
 - **`AFL++` (`cargo-afl`):** يعمل على Rust المستقر بـ **خادم الاستنساخ (`Forkserver`)** و**الوضع المستمر (`Persistent Mode` — `afl::fuzz!`)** لعشرات آلاف التنفيذات بالثانية.
@@ -140,7 +142,9 @@ println!("differential oracle matched 5 boundary samples");
 
 **التشبيه:** بناء مشروع غير موثوق بـ `cargo check` يشبه **استدعاء مقاول مجهول لتركيب قفل وإعطائه مفتاح الخزنة مسبقًا**: يستطيع سكربت `build.rs` خبيث قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو حقن باب خلفي داخل `OUT_DIR`.
 
-لذلك نبني أربع بوابات دفاع (`Cargo.lock --locked`، `cargo-audit` لثغرات **`CVE`** المعروفة، `cargo-deny` للسياسات، و `cargo-vet` للمراجعة البشرية الاستباقية)؛ ويتوقف التشبيه بعد انتهاء البناء، حيث تتولى **قائمة مكونات البرمجيات (`SBOM`)** وإثباتات **`SLSA`** و `Sigstore` في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) مرحلة ما بعد البناء.
+لذلك نبني أربع بوابات دفاع: `Cargo.lock --locked`، و `cargo-audit` للثغرات المعروفة (**`CVE`** — *Common Vulnerabilities and Exposures*)، و `cargo-deny` للسياسات، و `cargo-vet` للمراجعة البشرية الاستباقية.
+
+ويتوقف التشبيه بعد انتهاء البناء، حيث تتولى **قائمة مكونات البرمجيات (`SBOM` — Software Bill of Materials)** وإثباتات **مستويات أمان سلسلة التوريد (`SLSA` — Supply-chain Levels for Software Artifacts)** و `Sigstore` في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) مرحلة ما بعد البناء.
 
 - **حدود الملكية:** يغطّي هذا الدرس (`9.4`) الاختبار العشوائي ونظافة سلسلة التوريد **أثناء التطوير والبناء**.
 - **ترابط الاختبار والتطهير:** يكمّل [3.3](../level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) و [3.6](../level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) و [7.5 مُطهّرات الذاكرة](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
@@ -149,7 +153,7 @@ println!("differential oracle matched 5 boundary samples");
 | الأداة / الضابط | ماذا تحمي منه بدقة؟ | آلية العمل ومتى تُشغَّل؟ |
 | --- | --- | --- |
 | **`Cargo.lock` + `--locked`** | ترقية صامتة لتبعية مخترَقة بين التطوير والإنتاج | احفظ `Cargo.lock` في Git وألزم `CI` بـ `cargo build --locked` (أو `--frozen`). |
-| **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل `PR` ويوميًا. |
+| **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل طلب دمج (`PR`) ويوميًا. |
 | **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة | 4 بوابات إلزامية (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
 | **`cargo-vet`** | هجمات **Zero-Day** قبل تسجيل أي `CVE` | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`). |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في التبعيات. |
@@ -285,10 +289,10 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 | **سلسلة الأدوات** | يتطلب **`nightly`** (لتغطية LLVM و `-Z sanitizer`) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** |
 | **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و `ASan` في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى |
 
-### 2. اختراق جدار الـ `MAC` (`256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
+### 2. اختراق جدار رمز المصادقة (`MAC` — `256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
 
-- **اختراق جدار الـ `MAC`:** في `JWS HS256` و `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
-- **مُطهّرات الذاكرة والتزامن (`Sanitizers`):** يلتقط **`ASan`** (`AddressSanitizer`، مفعَّل افتراضيًا في `cargo-fuzz`) أخطاء الذاكرة في `unsafe`/واجهات الدوال الأجنبية (**`FFI`**)، ويكشف **`UBSan`** السلوك غير المعرّف، و **`MSan`** قراءة الذاكرة غير المهيَّأة؛ كما تلتقط `overflow-checks = true` الفيضان بدل الالتفاف الصامت. ولسباقات البيانات المتزامنة استخدم **`TSan`** أو **`loom`** (المستويان 4 و 7).
+- **اختراق جدار الـ `MAC` (*Message Authentication Code*):** في `JWS HS256` و `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
+- **مُطهّرات الذاكرة والتزامن (`Sanitizers`):** يلتقط **`ASan`** (`AddressSanitizer`، مفعَّل افتراضيًا في `cargo-fuzz`) أخطاء الذاكرة في `unsafe` وواجهات الدوال الأجنبية (**`FFI`** — *Foreign Function Interface*)، ويكشف **`UBSan`** (*UndefinedBehaviorSanitizer*) السلوك غير المعرّف، و **`MSan`** (*MemorySanitizer*) قراءة الذاكرة غير المهيَّأة؛ كما تلتقط `overflow-checks = true` الفيضان بدل الالتفاف الصامت، ولسباقات البيانات المتزامنة استخدم **`TSan`** (*ThreadSanitizer*) أو **`loom`**.
 - **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
 ---

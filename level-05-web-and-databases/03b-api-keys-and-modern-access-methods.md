@@ -1,14 +1,16 @@
 # 5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة
 
-عندما يتصل سكربت سطر أوامر (`CLI`) أو خادم شريك (`B2B`) بواجهتك البرمجية، لا يوجد متصفح ولا شاشة «تسجيل دخول» يضغط عليها مستخدم بشري. هنا نستخدم **مفتاح API (`API Key`)** — وهو رمز سري يُرسَل داخل ترويسة `HTTP` لإثبات هوية التطبيق المتصل وتحديد صلاحياته.
+عندما يتصل سكربت سطر أوامر (**`CLI`** — *Command-Line Interface*) أو خادم شريك (**`B2B`** — *Business-to-Business*) بواجهتك البرمجية، لا يوجد متصفح ولا شاشة «تسجيل دخول» يضغط عليها مستخدم بشري. هنا نستخدم **مفتاح API (`API Key`)** — وهو رمز سري يُرسَل داخل ترويسة `HTTP` لإثبات هوية التطبيق المتصل وتحديد صلاحياته.
 
 لكن تخزين مفتاح عشوائي كنص خام داخل الشيفرة أو قاعدة البيانات قنبلة أمنية؛ فالتصميم الحديث (كما في Stripe و GitHub) يقسّم المفتاح إلى ثلاث قطع واضحة (`sk_live_<key_id>_<secret>`)، ولا يحفظ في الخادم سوى بصمته التشفيرية، ويتحقق من البصمة أولًا قبل كشف أي معلومة عن حالة المفتاح.
 
-**خريطة الدرس:** سنشغّل أولًا خادم `Axum` صغيرًا يتحقق من ترويسة `X-API-Key`، ثم نبني التصميم الإنتاجي فكرةً واحدةً في كل قسم: لماذا تفشل المفاتيح الخام ← بنية المفتاح ثلاثية الأجزاء (`EnvPrefix`) ← تخزين البصمة المفتاحية (`HMAC-SHA256` + `Pepper`) بدل النص الخام أو `Argon2id` ← ترتيب التحقق `MAC-First` وأخطاؤه القريبة (`State Oracle` و `E0451`) ← مصفوفة مقارنة أساليب الوصول الحديثة السبعة ← وختامًا ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** تشغيل خادم `Axum` محمي بترويسة `X-API-Key` ← بنية المفتاح ثلاثية الأجزاء (`EnvPrefix`) ← تخزين البصمة بـ `HMAC-SHA256` و `Pepper` بدل `Argon2id` ← التحقق بترتيب `MAC-First` ومنع `State Oracle` ← مقارنة أساليب الوصول السبعة ← ملحق التحصين الإنتاجي.
 
 ## خادمك الأول المحمي بمفتاح API في `Axum`
 
-قبل الغوص في التفاصيل المعمارية، لنشغّل خادم **`Axum`** صغيرًا كاملًا ونرى كيف يستقبل مفتاح API عند حدود `HTTP`.
+**المشكلة:** كيف يتحقق خادم `Axum` من هوية تطبيق متصل عبر ترويسة `HTTP` ويرفض الطلبات غير المصرح بها بـ `401 Unauthorized`؟
+
+**التشبيه:** فحص ترويسة **`X-API-Key`** عند بوابة الخادم يشبه **حارس مبنى يقرأ بطاقة الدخول من جيب الزائر قبل فتح الباب**: إن طابقت البطاقة سمح بالمرور (`200 OK`)، وإلا أوقف الطلب فورًا (`401 Unauthorized`)؛ ويتوقف التشبيه لأننا في الإنتاج لا نحتفظ بنسخة نصية خام من البطاقة داخل الشيفرة بل ببصمتها التشفيرية فقط.
 
 قبل قراءة الشيفرة، تعرّف على الترويسة التي سنقرؤها:
 - **ترويسة `X-API-Key`:** ترويسة `HTTP` مخصّصة يرسل فيها العميل مفتاح API الخاص به مع كل طلب (مثل `X-API-Key: sk_live_k01_...`). يقرؤها الخادم من `HeaderMap`، فإن طابقت المفتاح الصالح أعاد `200 OK` مع قائمة الطلبات، وإلا أعاد `401 Unauthorized`:
@@ -44,15 +46,19 @@ curl -i -H "X-API-Key: sk_live_k01_wrong_secret" http://127.0.0.1:3000/orders
 # HTTP/1.1 401 Unauthorized
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يقرأ المعالج `orders` الترويسة `x-api-key` من `HeaderMap` ويحوّلها إلى `&str` بأمان.
+2. عند تطابق المفتاح يُعيد `Ok("orders: [101, 102]")` (`200 OK`)، وعند غيابه أو خطئه يُعيد `Err(StatusCode::UNAUTHORIZED)` (`401`).
+
 هذا الخادم يعمل فورًا ويوضح نقطة الدخول الحقيقية، لكن فيه مشكلتين خطيرتين: فهو يحفظ المفتاح كنص خام داخل الشيفرة، وإذا تسرّب مفتاح عميل من قاعدة البيانات أو السجلات فلن تستطيع حتى تمييز أي بيئة يخصّها أو البحث عنه بسرعة دون كشف السرّ! لنحلّ ذلك خطوةً بخطوة.
 
 ---
 
 ## 1. تصميم صيغة مفتاح API ثلاثية الأجزاء (`Prefix` + `Key ID` + `Secret`)
 
-تخيّل **خزنة فندقية برقم باب علني (`key_id`) ومفتاح عشوائي لا يُنسخ (`secret`)**: رقم الباب يتيح لموظف الاستقبال الوصول إلى الخزنة فورًا بزمن `O(1)` وتسجيله بأمان في الفواتير والسجلات، بينما لا يحتفظ الفندق بنسخة خام من المفتاح بل بصمته فقط.
+**المشكلة:** المفتاح العشوائي المصمت لا يميّز بين بيئة الاختبار والإنتاج، ولا يتيح البحث عنه بزمن $O(1)$ في المخزن دون تعريض السرّ للسجلات.
 
-*(حدود التشبيه: في الخزنة المادية قد تعرف إن كان الباب مقفلًا أو ملغًى قبل تجربة المفتاح، أما في الخادم فيجب إثبات ملكية السرّ أولًا حتى لا نكشف للمهاجم حالة المفتاح).*
+**التشبيه:** بنية المفتاح ثلاثية الأجزاء تشبه **خزنة فندقية برقم باب علني (`key_id`) ومفتاح عشوائي لا يُنسخ (`secret`)**: رقم الباب يتيح الوصول للخزنة فورًا وتسجيله بأمان في الفواتير، بينما لا يحتفظ الفندق بنسخة خام من المفتاح بل بصمته فقط؛ ويتوقف التشبيه لأن الخادم يجب أن يثبت ملكية السرّ أولًا قبل كشف هل المفتاح مقفل أم ملغًى.
 
 لذلك نُقسّم كل مفتاح إلى ثلاث قطع مفصولة بشرطة سفلية: **`sk_live_<key_id>_<secret>`**:
 - **بادئة البيئة (`sk_live` أو `sk_test`):** تمنع اختلاط مفاتيح الاختبار بالإنتاج، وتساعد أدوات فحص المستودعات (`Secret Scanning`) على اكتشاف أي مفتاح مسرَّب فورًا.
@@ -90,6 +96,10 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 
 ## 2. تخزين البصمة التشفيرية (`HMAC-SHA256` + `Pepper`) بدل النص الخام أو `Argon2id`
 
+**المشكلة:** حفظ السرّ خامًا في قاعدة البيانات يكشف كل المفاتيح عند أي تسريب، بينما استخدام `Argon2id` البطيء على كل طلب `API` يفتح ثغرة استنزاف المعالج (`CPU DoS`).
+
+**التشبيه:** **`Argon2id`** يشبه **قفلًا حديديًا ثقيلًا وبطيئًا عمدًا** لإبطاء تخمين كلمات المرور البشرية الضعيفة، بينما **`HMAC-SHA256`** (*Hash-based Message Authentication Code*) فوق مفتاح عشوائي بإنتروبيا `256-bit` يشبه **فحصًا فوريًا لبطاقة تحمل رمزًا من $2^{256}$ احتمالًا** لا يمكن تخمينه أصلًا؛ ويتوقف التشبيه إذا خفضت طول السرّ إلى أقل من 128 بت أو اشتققت المفتاح من نص بشري.
+
 لنتحقق من السرّ دون حفظه كنص صريح، نولّده من مولّد عشوائي تشفيري يوفره نظام التشغيل (`OsRng` / `getrandom`) بطول لا يقل عن **32 بايت (`256-bit`)**، نعرضه للعميل مرة واحدة عند الإصدار، ثم لا نحفظ في قاعدة البيانات سوى **بصمته التشفيرية المفتاحية (`HMAC-SHA256`)**.
 
 قد تتساءل هنا سؤالين مهمين جدًا:
@@ -104,7 +114,9 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 
 ### ب) لماذا نضيف `Pepper` خادميًا بدل `SHA-256` عادي؟
 
-**الـ `Pepper` (التتبيلة السرية)** هو مفتاح سري واحد يملكه الخادم فقط ويُحفظ **خارج قاعدة البيانات** (مثل خزنة الأسرار أو خدمة إدارة المفاتيح `KMS`). عند حساب بصمة أي مفتاح API نمرّر هذا الـ `Pepper` داخل `HMAC-SHA256(pepper, ...)`؛ فحتى لو تسرّب جدول البصمات من قاعدة البيانات بالكامل، يصبح عديم الفائدة للمهاجم دون امتلاك الـ `Pepper` المنفصل.
+**الـ `Pepper` (التتبيلة السرية)** هو مفتاح سري واحد يملكه الخادم فقط ويُحفظ **خارج قاعدة البيانات** (مثل خزنة الأسرار أو **خدمة إدارة المفاتيح `KMS` — Key Management Service**).
+
+عند حساب بصمة أي مفتاح `API` نمرّر هذا الـ `Pepper` داخل `HMAC-SHA256(pepper, ...)`؛ فحتى لو تسرّب جدول البصمات من قاعدة البيانات بالكامل، يصبح عديم الفائدة للمهاجم دون امتلاك الـ `Pepper` المنفصل.
 
 الآن وقد خزّنّا البصمة المفتاحية بأمان، بقي سؤال دقيق يقع فيه كثير من المطورين: **بأي ترتيب نفحص البصمة مقابل حالة المفتاح (`revoked` / `expired`)؟**
 
@@ -112,7 +124,9 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 
 ## مثال عملي: التحقق من مفتاح API بترتيب `MAC-First`
 
-تذكّر أن معرّف المفتاح `key_id` قيمة علنية تظهر في السجلات؛ فإذا فحص الخادم هل المفتاح `revoked` (ملغًى) أو `expired` (منتهٍ) قبل أن يثبت المتصل ملكيته للسرّ `<secret>`، يصبح خادمك **كاشف حالة (`State Oracle`)** يتيح لمهاجم لا يملك سوى `key_id` معرفة المفاتيح الحية والملغاة!
+**المشكلة:** لأن معرّف المفتاح `key_id` قيمة علنية تظهر في السجلات، فإن فحص حالة الإلغاء (`revoked`) أو الانتهاء (`expired`) قبل إثبات ملكية السرّ يحوّل الخادم إلى **كاشف حالة (`State Oracle`)** يخبر المهاجم أي المعرّفات حيّ وأيها ملغًى!
+
+**التشبيه:** ترتيب **البصمة أولًا (`MAC-First` — Message Authentication Code First)** يشبه **موظّف بنك لا يخبرك إن كان الحساب مجمّدًا أو مغلقًا إلا بعد التحقق من هويتك وتوقيعك أولًا**؛ ويتوقف التشبيه عند المقارنة التوقيتية، حيث نستخدم في الإنتاج مقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) مع مقارنة وهمية عند غياب `key_id`.
 
 لإغلاق هذه الثغرة نطبّق قاعدة **`MAC-First`** الصارمة:
 1. حلّل البادئة و `key_id` و `secret` أولًا.
@@ -208,7 +222,11 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 ## 3. مصفوفة مقارنة أساليب الوصول الحديثة (7 أساليب)
 
-ليست مفاتيح API حلًا لكل شيء؛ فالاختيار الصحيح يعتمد على هوية المتصل (بشر أم خادم) ومستوى حساسية العملية. قبل قراءة الجدول، إليك تعريفًا سريعًا بالأساليب الإضافية التي ستظهر فيه:
+**المشكلة:** الاعتماد على مفاتيح `API` وحدها لكل سيناريو (من تطبيقات المتصفح إلى التواصل الداخلي بين الخدمات المصغّرة) يترك ثغرات مثل سرقة رمز الحامل أو التصيّد البشري.
+
+**التشبيه:** اختيار أسلوب الوصول يشبه **اختيار نوع القفل حسب قيمة الغرفة وطبيعة الزائر**: بطاقة دخول بسيطة للمطوّرين (`API Keys`)، أو ختم موقّع لكل طرد (`HMAC Signing`)، أو هوية عتادية لا تغادر الجهاز (`mTLS`/`Passkeys`)؛ ويتوقف التشبيه لأن الأنظمة الإنتاجية غالبًا ما تجمع عدة أساليب لطبقتَي البشر والخدمات (**`M2M`** — *Machine-to-Machine*).
+
+قبل قراءة الجدول، إليك تعريفًا سريعًا بالأساليب الإضافية التي ستظهر فيه:
 - **توقيع الطلبات (`HMAC Request Signing`):** بدل إرسال السرّ نفسه، يوقّع العميل تفاصيل الطلب (المسار والجسم والوقت) بالسرّ المشترك ويرسل التوقيع فقط (كما في `AWS SigV4`).
 - **الربط بالمُرسِل (`DPoP` — `RFC 9449`):** يربط رمز `OAuth` بمفتاح خاص موجود لدى العميل، فلا يعمل الرمز إذا سُرق لجهاز آخر.
 - **`mTLS` / `SPIFFE`:** مصادقة متبادلة بشهادات رقمية (`X.509`) يثبت فيها الخادم والعميل هويتهما على مستوى طبقة النقل `TLS` نفسها.
@@ -245,11 +263,7 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 ```rust
 #[derive(Clone, Copy)]
-enum ApiKeyStatus {
-    Active { expires_at_unix: Option<u64> },
-    Revoked,
-}
-
+enum ApiKeyStatus { Active { expires_at_unix: Option<u64> }, Revoked }
 fn rotate_status(status: ApiKeyStatus, now: u64, grace: u64) -> Result<u64, &'static str> {
     match status {
         ApiKeyStatus::Revoked => Err("cannot rotate revoked key"),
@@ -259,7 +273,6 @@ fn rotate_status(status: ApiKeyStatus, now: u64, grace: u64) -> Result<u64, &'st
         ApiKeyStatus::Active { .. } => Ok(now.saturating_add(grace)),
     }
 }
-
 let active = rotate_status(ApiKeyStatus::Active { expires_at_unix: None }, 1000, 300);
 let revoked = rotate_status(ApiKeyStatus::Revoked, 1000, 300);
 println!("{active:?} | {revoked:?}");
@@ -285,40 +298,21 @@ println!("{active:?} | {revoked:?}");
 نفحص وجود أي محرف فراغ (`char::is_whitespace`) فور نزع بادئة `Bearer ` وقبل تقسيم المفتاح أو تسجيله، حتى لا تتسلل المسافات الإضافية أو علامات الجدولة أو الأسطر الجديدة إلى محلّل الترويسة أو ملفات السجل:
 
 ```rust
-fn extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str> {
-    let token = header.strip_prefix("Bearer ").ok_or("missing Bearer scheme")?;
-    if token.chars().any(char::is_whitespace) {
-        return Err("whitespace in bearer token");
+fn redact_bearer(header: &str, env: &str) -> Result<String, &'static str> {
+    let tok = header.strip_prefix("Bearer ").ok_or("missing Bearer")?;
+    if tok.chars().any(char::is_whitespace) {
+        return Err("whitespace in token");
     }
-    let expected_prefix = format!("{expected_env}_");
-    let rest = token.strip_prefix(&expected_prefix).ok_or("environment prefix mismatch")?;
-    let (key_id, secret) = rest.split_once('_').ok_or("malformed API key structure")?;
-    if key_id.is_empty() || secret.len() < 16 {
-        return Err("invalid key_id or short secret");
+    let rest = tok.strip_prefix(&format!("{env}_")).ok_or("env mismatch")?;
+    let (id, sec) = rest.split_once('_').ok_or("malformed key")?;
+    if id.is_empty() || sec.len() < 16 {
+        return Err("short secret");
     }
-    Ok(format!("{expected_env}_{key_id}_***"))
+    Ok(format!("{env}_{id}_***"))
 }
-
-let ok = extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit_secret", "sk_live");
-assert_eq!(ok, Ok(String::from("sk_live_k01_***")));
-assert_eq!(
-    extract_and_redact_bearer("Bearer sk_test_k01_entropy256bit_secret", "sk_live"),
-    Err("environment prefix mismatch")
-);
-assert_eq!(
-    extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit secret", "sk_live"),
-    Err("whitespace in bearer token")
-);
-assert_eq!(
-    extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit\tsecret\n", "sk_live"),
-    Err("whitespace in bearer token")
-);
-assert_eq!(
-    extract_and_redact_bearer("Basic abc", "sk_live"),
-    Err("missing Bearer scheme")
-);
-println!("API key header extractor & redactor verified");
-// API key header extractor & redactor verified
+let ok = redact_bearer("Bearer sk_live_k01_entropy256bit_sec", "sk_live");
+assert_eq!(ok, Ok("sk_live_k01_***".into()));
+assert_eq!(redact_bearer("Bearer sk_live_k01_a\tb", "sk_live"), Err("whitespace in token"));
 ```
 
 </details>
@@ -331,7 +325,9 @@ println!("API key header extractor & redactor verified");
 
 ### 1. تأطير `PAE` والمقارنة ثابتة الزمن ورفض النطاق بصفر تخصيص
 
-لمنع تصادم حدود الحقول بين `(env_prefix, key_id, secret)` (مثل `"k01" + "sec"` مقابل `"k0" + "1sec"`)، نُؤطّر القطع الثلاث بترميز **`PAE`** المسبوق بالطول (`u64::to_le_bytes`) ثم نحسب `compute_hs256_mac_pae` فوقه، ونقارن البصمة بزمن ثابت (مع مقارنة وهمية عند غياب `key_id` لإخفاء وجوده). كما نعرّف **`ApiKeyError::MissingScope`** كمتغيّر وحدة (`1` بايت، صفر تخصيص كومة) بدل `MissingScope(String)` لمنع تضخيم الكومة تحت هجمات فحص الصلاحيات:
+لمنع تصادم حدود الحقول بين `(env_prefix, key_id, secret)` (مثل `"k01" + "sec"` مقابل `"k0" + "1sec"`)، نُؤطّر القطع الثلاث بترميز **التأطير المسبوق بالطول (`PAE` — Pre-Authentication Encoding)** (`u64::to_le_bytes`) ثم نحسب `compute_hs256_mac_pae` فوقه، ونقارن البصمة بزمن ثابت (مع مقارنة وهمية عند غياب `key_id`).
+
+كما نعرّف **`ApiKeyError::MissingScope`** كمتغيّر وحدة (`1` بايت، صفر تخصيص كومة) بدل `MissingScope(String)` لمنع تضخيم الكومة تحت هجمات فحص الصلاحيات:
 
 ```rust
 use std::hint::black_box;
@@ -375,13 +371,13 @@ println!("PAE constant-time MAC verifier ok");
 - **حقول خاصة وتعداد حالة مغلق:** جميع حقول السجل والهوية في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ParsedApiKey` و `ApiKeyRecord` و `VerifiedApiKey`) خاصة مع دوال قراءة فقط (getters)، ودورة الحياة ممثَّلة بتعداد مغلق `ApiKeyStatus` (`Active { expires_at_unix: Option<u64> }` أو `Revoked`) فلا يمكن لمفتاح أن يكون نشطًا وملغًى معًا.
 - **تصفير الذاكرة (`ZeroizeOnDrop`):** يطبّق `IssuedApiKey` و `ApiKeyPepper` و `CtDigest32` و `ApiKeyRecord` تصفيرًا حتميًا للذاكرة عند الإسقاط حتى لا تبقى الأسرار أو البصمات عالقة في الكومة.
 
-### 3. المخزن محدود السعة ومُعمّى المفاتيح (`KeyedTtlStore` + `BlindedKey` + `prune_expired`)
+### 3. المخزن محدود السعة وحماية معرّفات المفاتيح بالتعتيم التشفيري (`KeyedTtlStore` + `BlindedKey` + `prune_expired`)
 
 تخزين السجلات في `HashMap` غير محدود السعة يفتح ثغرة استنزاف ذاكرة (`Memory DoS`) تحت تدوير المفاتيح الكثيف، ويُبقي `key_id` الخام مكشوفًا داخل جدول التجزئة.
 
-في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) نعتمد **`KeyedTtlStore<ApiKeyDomain, ApiKeyRecord>`** مع سياسة `OverflowPolicy::RejectOnFull` وسقف `DEFAULT_MAX_API_KEYS` ومنشئات قابلة للفشل (`try_new` و `try_with_capacity`) تعيد `CapacityExceeded` أو `RngUnavailable` دون `panic!`.
+في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) نعتمد **`KeyedTtlStore<ApiKeyDomain, ApiKeyRecord>`** (حيث **TTL** هي مدة الصلاحية — *Time-To-Live*) مع سياسة `OverflowPolicy::RejectOnFull` وسقف `DEFAULT_MAX_API_KEYS` ومنشئات قابلة للفشل (`try_new` و `try_with_capacity`) تعيد `CapacityExceeded` أو `RngUnavailable` دون `panic!`.
 
-يُعمّي المخزن كل `key_id` على المكدس عبر **`BlindedKey<ApiKeyDomain>`** بصفر تخصيص، ويقلّم المفاتيح المنتهية عبر **`prune_expired(now_unix)`** بزمن $O(k \log n)$. وفي النموذج المصغّر التالي نحاكي السقف والتقليم بـ `std` فقط:
+يُخفي المخزن كل `key_id` بتعتيم تشفيري على المكدس عبر **`BlindedKey<ApiKeyDomain>`** بصفر تخصيص، ويقلّم المفاتيح المنتهية عبر **`prune_expired(now_unix)`** بزمن $O(k \log n)$. وفي النموذج المصغّر التالي نحاكي السقف والتقليم بـ `std` فقط:
 
 ```rust
 mod vault {
