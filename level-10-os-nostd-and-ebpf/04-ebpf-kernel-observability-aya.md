@@ -252,7 +252,7 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
 
 يحمّل فضاء المستخدم كائن `ELF` عبر `Ebpf::load_file` (أو مضمّنًا عبر `aya::include_bytes_aligned!`)، ويفرض وضع **`XdpFlags::DRV_MODE`** لمنع التراجع الصامت إلى `SKB`، ثم يُعيد ملكية الكائن **`Ebpf`** إلى المستدعي:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب Linux + حزمة aya في فضاء المستخدم]
 use aya::{maps::HashMap, programs::{Xdp, XdpFlags}, Ebpf};
 
@@ -279,7 +279,7 @@ pub fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Err
 - فكّ ربط برنامج `XDP` تلقائيًا (`RAII`) تحكمه **ملكية الكائن `Ebpf` (`Drop`)** لا الاستعارة: لو استقبلت `watch_drop_events` استعارةً مثل `ebpf: &mut Ebpf` فلن يُسقَط `Ebpf` عند خروجها بل يبقى مربوطًا حتى يُسقطه المستدعي!
 - لذلك ننقل **ملكية `mut ebpf: Ebpf`** إلى `watch_drop_events`، ونأخذ خريطة `DROP_EVENTS` ونغلّفها بـ `AsyncFd`؛ وعند وصول `Ctrl+C` وخروج الدالة تُسقَط `async_fd` ثم `ebpf` المملوك، فينفصل `XDP` عن الواجهة تلقائيًا:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب Linux + حزم aya و tokio في فضاء المستخدم]
 use aya::{maps::RingBuf, Ebpf};
 use tokio::io::unix::AsyncFd;
@@ -289,7 +289,8 @@ pub async fn watch_drop_events(
     iface: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ring = RingBuf::try_from(ebpf.take_map("DROP_EVENTS").ok_or("ringbuf not found")?)?;
-    let mut async_fd = AsyncFd::new(ring)?;
+    // SAFETY: `ring` يملك واصف خريطة eBPF صالحًا وثابتًا طوال عمر `AsyncFd`.
+    let mut async_fd = unsafe { AsyncFd::register(ring) }?;
 
     loop {
         tokio::select! {
@@ -390,7 +391,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 
 وفي محمّل `aya` بفضاء المستخدم نربط نقطة التتبع ونستهلك أحداث `ExecEvent`:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب Linux + حزمة aya؛ يُستدعى داخل محمّل فضاء المستخدم]
 use aya::{maps::RingBuf, programs::TracePoint, Ebpf};
 

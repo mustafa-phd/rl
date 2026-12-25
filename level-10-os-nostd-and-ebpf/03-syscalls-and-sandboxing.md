@@ -123,7 +123,7 @@ println!("Read={r:?} | Execve={e:?}");
 
 تُنشئ الشيفرة التالية مرشّح `seccomp-bpf` عبر حزمة **`seccompiler`** التي تتحقق تلقائيًا من معمارية المعالج (`TargetArch::x86_64`) وتطبّق قائمة بيضاء صارمة مع قتل العملية افتراضيًا عند أي مخالفة:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب هدف Linux + حزمة `seccompiler`]
 use std::collections::BTreeMap;
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
@@ -158,7 +158,7 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 - **مقاطعة الإشارة (`EINTR`):** قد تقاطع إشارة نظام استدعاء `write` قبل إتمامه فتعيد النواة الخطأ `EINTR`؛ تتكفّل الدالة المساعدة **`retry_on_intr`** بإعادة المحاولة بأمان.
 - **الكتابة الجزئية (`Short Write`):** لا تضمن نواة Linux كتابة كامل المخزن في نداء واحد (خصوصًا مع الأنابيب والمقابس)، لذا نُكرّر الكتابة في حلقة حتى يفرغ المخزن مع رفض العودة بـ `0` لمنع حلقة لا نهائية:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب هدف Linux + حزمة `rustix`]
 use std::os::fd::AsFd;
 use rustix::io::{retry_on_intr, write, Errno};
@@ -208,7 +208,7 @@ fn announce_sandbox() -> Result<(), Errno> {
 
 تتيح وحدة **`Landlock LSM`** (منذ Linux 5.13) لأي عملية عادية تقييد نفسها بمجلد محدد عبر 3 استدعاءات نظام: **`landlock_create_ruleset`** (تحديد الحقوق الخاضعة للرقابة `handled_access_fs`)، و **`landlock_add_rule`** (ربط واصف المجلد بالصلاحيات المسموحة)، و **`landlock_restrict_self`** (فرض القواعد بلا تراجع):
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
 use landlock::{
     Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
@@ -243,7 +243,7 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 
 لإغلاق هذه الثغرة جذريًا داخل طبقة **`VFS`** في النواة، نستخدم استدعاء **`openat2`** مع العلم **`RESOLVE_BENEATH`** الذي يفرض بقاء كل مكوّن مسار تحت واصف المجلد **`dirfd`** ويرفض أي هروب بـ **`EXDEV`**، وهو ما تغلّفه حزمة **`cap-std::fs::Dir`** بواجهة Rust آمنة:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب حزمة cap-std]
 use std::io;
 use std::path::Path;

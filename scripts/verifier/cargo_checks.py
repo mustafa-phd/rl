@@ -268,20 +268,23 @@ LEVEL10_HOST_EXTERNAL_CRATES: frozenset[str] = frozenset(
     }
 )
 
+# Internal host-only verifier harness crate(s) under `examples/` that are not
+# learner-facing example crates listed in `examples/README.md`.
+INTERNAL_VERIFIER_HARNESS_CRATES: frozenset[str] = frozenset({"rl-snippet-externs"})
+
 # Non-workspace crates, codegen/build-script macros, and platform/prover crates that
 # cannot be compiled against `examples/Cargo.toml` alone.
 NON_WORKSPACE_EXTERNAL_CRATE_RE = re.compile(
     r"\b(?:"
-    r"async_graphql|async_graphql_axum|sqlx|diesel|reqwest|"
+    r"async_graphql|async_graphql_axum|sqlx|diesel|"
     r"kani|vstd|verus|creusot_contracts|creusot|prusti_contracts|"
-    r"aya|aya_ebpf|tonic_build|include_proto|libfuzzer_sys|embedded_hal|embedded_hal_mock|"
-    r"rustls|quinn|io_uring|tokio_uring|opentelemetry|opentelemetry_sdk|"
-    r"tss_esapi|cryptoki|seccompiler|landlock|cap_std|critical_section|"
-    r"jsonwebtoken|argon2|pasetors|"
+    r"aya_ebpf|tonic_build|include_proto|libfuzzer_sys|"
+    r"quinn|io_uring|tokio_uring|"
+    r"tss_esapi|cryptoki|pasetors|"
     r"rusty_paseto|oauth2|openidconnect|tower_cookies|axum_extra|sled|"
     r"cookie|ipnet|x25519_dalek|hkdf|cortex_m|rtic|embassy|esp_hal|"
-    r"defmt|probe_rs|cargo_fuzz|bolero|shuttle|loom|miette|color_eyre|"
-    r"turmoil|compact_str|stm32f4|bindgen|tonic::transport|crate::pb"
+    r"defmt|probe_rs|cargo_fuzz|bolero|shuttle|loom|"
+    r"bindgen|tonic::transport|crate::pb"
     r")\b"
 )
 
@@ -388,10 +391,6 @@ def classify_external_rust_block(
     if _EXT_NIGHTLY_FEATURE_RE.search(masked):
         return None
     if _has_unavailable_external_crate(masked, available_externs):
-        return None
-    if first_nonempty.startswith("// [خارجي:") and _has_unavailable_external_crate(
-        first_nonempty.replace("-", "_"), available_externs
-    ):
         return None
 
     if "ignore" in tokens:
@@ -4524,7 +4523,7 @@ def verify_examples_readme_inventory(
     workspace_members = {
         member.strip().rstrip("/")
         for member in _parse_workspace_members(manifest_path)
-        if member.strip()
+        if member.strip() and member.strip().rstrip("/") not in INTERNAL_VERIFIER_HARNESS_CRATES
     }
     if not workspace_members:
         return
