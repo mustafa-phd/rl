@@ -231,10 +231,12 @@ println!("flags={updated:#06b}");
 
 ### 1. بوابات التدقيق الست ومخطط مساحة التدقيق
 
+تفرض كل بوابة في **Rust 2024** وسم `unsafe` صريحًا في نقطة الخطر نفسها — بدءًا من حدود `C ABI` وأقسام **Linux ELF** لدى الرابط، وحتى سباقات `environ` في POSIX وارتداد النوع `Never` (`!`) — كما يلخّص الجدول التالي:
+
 | البوابة في Rust 2024 | الصيغة الإلزامية | ما الذي يُرفَض؟ | الخطر الأمني المُغلَق |
 | --- | --- | --- | --- |
 | **`unsafe extern "C"`** | `unsafe extern "C"` مع `safe fn`/`unsafe fn` | `extern "C"` بلا `unsafe` | توثيق صحة ABI وإخضاعها لـ `#![deny(unsafe_code)]` |
-| **سمات الرابط `#[unsafe(...)]`** | `#[unsafe(no_mangle)]` / `export_name` / `link_section` | سمات رابط عارية بلا `unsafe(...)` | منع تصادم الرموز (`ODR`) وأخطاء أقسام ELF/Mach-O |
+| **سمات الرابط `#[unsafe(...)]`** | `#[unsafe(no_mangle)]` / `export_name` / `link_section` | سمات رابط عارية بلا `unsafe(...)` | منع تصادم الرموز (`ODR`) وفساد أقسام Linux ELF |
 | **`unsafe_op_in_unsafe_fn`** | حصر العمليات الخطرة داخل `unsafe { ... }` | عمليات خطرة مباشرة في جسم `unsafe fn` | تقليص مساحة التدقيق وفصل عقد `# Safety` |
 | **`static_mut_refs` و`&raw`** | `Atomic*`/`Mutex`/`OnceLock` أو `&raw` | `&`/`&mut` لمتغيّر `static mut` | منع انتهاك `noalias` العالمي على `static mut` |
 | **`std::env::set_var`/`remove_var`** | `unsafe { ... }` قبل الخيوط أو `Command::env` | استدعاؤهما كدوال آمنة | منع سباق البيانات على `environ` في POSIX |
