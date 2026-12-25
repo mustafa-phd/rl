@@ -171,7 +171,11 @@ fn decode_header_meta(raw: &[u8]) -> Result<ByteOrder, ManifestError> {
         return Err(ManifestError::BadSchema(hdr[5]));
     }
     let len_b: [u8; 2] = hdr[8..10].try_into().map_err(|_| ManifestError::Truncated)?;
-    let header_len = if order == ByteOrder::Little { u16::from_le_bytes(len_b) } else { u16::from_be_bytes(len_b) };
+    let header_len = if order == ByteOrder::Little {
+        u16::from_le_bytes(len_b)
+    } else {
+        u16::from_be_bytes(len_b)
+    };
     if usize::from(header_len) != HEADER_LEN {
         return Err(ManifestError::BadHeaderLen(header_len));
     }
@@ -210,7 +214,11 @@ fn decode_fields(hdr: &[u8; HEADER_LEN], order: ByteOrder) -> FirmwareHeader {
     };
     let mut off_b = [0u8; 8];
     off_b.copy_from_slice(&hdr[16..24]);
-    let seg_table_off = if order == ByteOrder::Little { u64::from_le_bytes(off_b) } else { u64::from_be_bytes(off_b) };
+    let seg_table_off = if order == ByteOrder::Little {
+        u64::from_le_bytes(off_b)
+    } else {
+        u64::from_be_bytes(off_b)
+    };
     FirmwareHeader {
         order, flags: u16_at(6), board_id: u16_at(10),
         seg_table_off, seg_desc_size: u16_at(24), seg_count: u16_at(26),
@@ -243,7 +251,12 @@ const MIN_DESC_LEN: u16 = 24;
 #[derive(Debug, PartialEq, Eq)]
 enum TableError { OverlapHeader, SmallDescriptor, Overflow, OutOfBounds }
 
-fn validate_segment_table(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Result<&[u8], TableError> {
+fn validate_segment_table(
+    raw: &[u8],
+    off: u64,
+    desc_size: u16,
+    count: u16,
+) -> Result<&[u8], TableError> {
     if count == 0 {
         return Ok(&[]);
     }
@@ -373,12 +386,12 @@ impl<'a> VerifiedProgram<'a> {
         let (mut valid, mut targets, mut ip) = ([0u64; 4], [0u64; 4], 0usize);
         while let Some(&op) = code.get(ip) {
             if ip < 256 { valid[ip >> 6] |= 1u64 << (ip & 63); }
-            let arg = || ip.checked_add(1).and_then(|i| code.get(i)).copied().ok_or(VmError::BadOpcode);
+            let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied());
             let width = match op {
                 OP_HALT | OP_HOST_EMIT => 1,
                 OP_PUSH_U8 => 2,
                 OP_JMP | OP_JZ => {
-                    let t = usize::from(arg()?);
+                    let t = usize::from(arg().ok_or(VmError::BadOpcode)?);
                     targets[t >> 6] |= 1u64 << (t & 63);
                     2
                 }
@@ -393,10 +406,10 @@ impl<'a> VerifiedProgram<'a> {
     }
     const fn as_bytes(&self) -> &'a [u8] { self.code }
 }
-
 let valid = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HOST_EMIT, OP_HALT];
 assert_eq!(VerifiedProgram::verify(&valid).unwrap().as_bytes(), &valid);
-assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 0, OP_JZ, 1, OP_HALT]), Err(VmError::InvalidJumpTarget));
+let bad_jmp = [OP_PUSH_U8, 0, OP_JZ, 1, OP_HALT];
+assert_eq!(VerifiedProgram::verify(&bad_jmp), Err(VmError::InvalidJumpTarget));
 assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmError::CodeTooLarge));
 ```
 
@@ -494,50 +507,49 @@ assert_eq!(&*out, &[42][..]);
 
 ```rust
 #![forbid(unsafe_code)]
-
 const OP_HALT: u8 = 0;
 const OP_PUSH_U8: u8 = 1;
 const OP_ADD: u8 = 2;
 const OP_DIV: u8 = 12;
-
 #[derive(Debug, PartialEq, Eq)]
 enum ArithErr {
     OutOfFuel, StackOverflow, Underflow, DivisionByZero, IntOverflow, BadOpcode, MissingHalt,
 }
-
 fn run_arith(code: &[u8], mut fuel: u32) -> Result<i64, ArithErr> {
-    let (mut slots, mut sp, mut ip) = ([0i64; 4], 0usize, 0usize);
+    use ArithErr::*;
+    let (mut st, mut sp, mut ip) = ([0i64; 4], 0usize, 0usize);
     while let Some(&op) = code.get(ip) {
-        fuel = fuel.checked_sub(1).ok_or(ArithErr::OutOfFuel)?;
+        fuel = fuel.checked_sub(1).ok_or(OutOfFuel)?;
         match op {
-            OP_HALT => return sp.checked_sub(1).and_then(|i| slots.get(i).copied()).ok_or(ArithErr::Underflow),
+            OP_HALT => return sp.checked_sub(1).and_then(|i| st.get(i).copied()).ok_or(Underflow),
             OP_PUSH_U8 => {
-                let imm = ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(ArithErr::BadOpcode)?;
-                *slots.get_mut(sp).ok_or(ArithErr::StackOverflow)? = i64::from(imm);
-                sp = sp.checked_add(1).ok_or(ArithErr::StackOverflow)?;
-                ip = ip.checked_add(2).ok_or(ArithErr::BadOpcode)?;
+                let imm = ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(BadOpcode)?;
+                *st.get_mut(sp).ok_or(StackOverflow)? = i64::from(imm);
+                sp = sp.checked_add(1).ok_or(StackOverflow)?;
+                ip = ip.checked_add(2).ok_or(BadOpcode)?;
             }
             OP_ADD | OP_DIV => {
-                let base = sp.checked_sub(2).ok_or(ArithErr::Underflow)?;
-                let a = *slots.get(base).ok_or(ArithErr::Underflow)?;
-                let b = *slots.get(base + 1).ok_or(ArithErr::Underflow)?;
+                let base = sp.checked_sub(2).ok_or(Underflow)?;
+                let a = *st.get(base).ok_or(Underflow)?;
+                let b = *st.get(base + 1).ok_or(Underflow)?;
                 if op == OP_DIV && b == 0 {
-                    return Err(ArithErr::DivisionByZero);
+                    return Err(DivisionByZero);
                 }
                 let res = if op == OP_ADD { a.checked_add(b) } else { a.checked_div(b) };
-                *slots.get_mut(base).ok_or(ArithErr::Underflow)? = res.ok_or(ArithErr::IntOverflow)?;
+                *st.get_mut(base).ok_or(Underflow)? = res.ok_or(IntOverflow)?;
                 sp = base + 1;
-                ip = ip.checked_add(1).ok_or(ArithErr::BadOpcode)?;
+                ip = ip.checked_add(1).ok_or(BadOpcode)?;
             }
-            _ => return Err(ArithErr::BadOpcode),
+            _ => return Err(BadOpcode),
         }
     }
-    Err(ArithErr::MissingHalt)
+    Err(MissingHalt)
 }
-
+let div0 = [OP_PUSH_U8, 10, OP_PUSH_U8, 0, OP_DIV, OP_HALT];
+let ovf = [OP_PUSH_U8, 1, OP_PUSH_U8, 2, OP_PUSH_U8, 3, OP_PUSH_U8, 4, OP_PUSH_U8, 5];
 assert_eq!(run_arith(&[OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_HALT], 10), Ok(42));
-assert_eq!(run_arith(&[OP_PUSH_U8, 10, OP_PUSH_U8, 0, OP_DIV, OP_HALT], 10), Err(ArithErr::DivisionByZero));
-assert_eq!(run_arith(&[OP_PUSH_U8, 1, OP_PUSH_U8, 2, OP_PUSH_U8, 3, OP_PUSH_U8, 4, OP_PUSH_U8, 5], 10), Err(ArithErr::StackOverflow));
+assert_eq!(run_arith(&div0, 10), Err(ArithErr::DivisionByZero));
+assert_eq!(run_arith(&ovf, 10), Err(ArithErr::StackOverflow));
 ```
 
 #### 3د. الذاكرة الخطية المقيَّدة، صلاحية المضيف (`CAP_EMIT`)، والقفز تحت سقف الوقود
@@ -592,12 +604,13 @@ assert_eq!((out, olen, sp), ([42, 20], 2, 1));
 const CAP_EMIT: u32 = 1 << 0;
 #[derive(Debug, PartialEq, Eq)]
 enum ExecErr {
-    OutOfFuel, StackOverflow, Underflow, MemOob, OutputFull, CapabilityDenied, BadOpcode, MissingHalt,
+    OutOfFuel, StackOverflow, Underflow, MemOob,
+    OutputFull, CapabilityDenied, BadOpcode, MissingHalt,
 }
-
+use ExecErr::*;
 fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 2], usize), ExecErr> {
-    use ExecErr::*;
-    let (mut st, mut sp, mut mem, mut out, mut olen, mut ip) = ([0i64; 4], 0, [0i64; 4], [0i64; 2], 0, 0);
+    let (mut st, mut mem, mut out) = ([0i64; 4], [0i64; 4], [0i64; 2]);
+    let (mut sp, mut olen, mut ip) = (0usize, 0usize, 0usize);
     let pop = |st: &[i64], s: &mut usize| -> Result<i64, ExecErr> {
         *s = s.checked_sub(1).ok_or(Underflow)?;
         st.get(*s).copied().ok_or(Underflow)
@@ -609,7 +622,8 @@ fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 2], 
         match op {
             0 => return Ok((pop(&st, &mut sp)?, out, olen)),
             1 | 8 => {
-                let v = if op == 1 { i64::from(arg()?) } else { *mem.get(usize::from(arg()?)).ok_or(MemOob)? };
+                let a = arg()?;
+                let v = if op == 1 { i64::from(a) } else { *mem.get(a as usize).ok_or(MemOob)? };
                 *st.get_mut(sp).ok_or(StackOverflow)? = v;
                 (sp, ip) = (sp + 1, adv(2)?);
             }
@@ -628,10 +642,9 @@ fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 2], 
     }
     Err(MissingHalt)
 }
-
-let p = [1, 42, 7, 0, 8, 0, 9, 8, 0, 0]; // PUSH 42, STORE 0, LOAD 0, EMIT, LOAD 0, HALT
-assert_eq!((run_sandbox(&p, 50, 0), run_sandbox(&p, 50, CAP_EMIT)), (Err(ExecErr::CapabilityDenied), Ok((42, [42, 0], 1))));
-assert_eq!((run_sandbox(&[1, 7, 7, 4, 0], 50, 0), run_sandbox(&[1, 1, 11, 0], 10, 0)), (Err(ExecErr::MemOob), Err(ExecErr::OutOfFuel)));
+let (r, p) = (run_sandbox, [1, 42, 7, 0, 8, 0, 9, 8, 0, 0]);
+assert_eq!((r(&p, 50, CAP_EMIT), r(&[1, 1, 11, 0], 10, 0)), (Ok((42, [42, 0], 1)), Err(OutOfFuel)));
+assert_eq!((r(&p, 50, 0), r(&[1, 7, 7, 4, 0], 50, 0)), (Err(CapabilityDenied), Err(MemOob)));
 ```
 
 - **تطبيق عملي قابل للتشغيل:** استعرض محلّل `ELF64` الصفري النسخ وآلة البايت كود تحت `#![forbid(unsafe_code)]` في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و[`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
@@ -737,15 +750,16 @@ println!("fuel=2 -> {:?} | fuel=4 -> {:?}", run_vm(&prog, 2), run_vm(&prog, 4));
 
 ```rust
 #![forbid(unsafe_code)]
-fn le_u16(b: &[u8], i: usize) -> Option<u16> { Some(u16::from_le_bytes(b.get(i..i.checked_add(2)?)?.try_into().ok()?)) }
-fn le_u32(b: &[u8], i: usize) -> Option<u32> { Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?)) }
-fn le_u64(b: &[u8], i: usize) -> Option<u64> { Some(u64::from_le_bytes(b.get(i..i.checked_add(8)?)?.try_into().ok()?)) }
+fn le<const N: usize>(b: &[u8], i: usize) -> Option<[u8; N]> {
+    b.get(i..i.checked_add(N)?)?.try_into().ok()
+}
 fn parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)> {
     let hdr = raw.get(..64)?;
-    if &hdr[0..7] != b"\x7fELF\x02\x01\x01" || le_u16(hdr, 52)? != 64 {
+    if &hdr[0..7] != b"\x7fELF\x02\x01\x01" || u16::from_le_bytes(le(hdr, 52)?) != 64 {
         return None;
     }
-    let (phoff, entsz, phnum) = (le_u64(hdr, 32)?, le_u16(hdr, 54)?, le_u16(hdr, 56)?);
+    let phoff = u64::from_le_bytes(le(hdr, 32)?);
+    let (entsz, phnum) = (u16::from_le_bytes(le(hdr, 54)?), u16::from_le_bytes(le(hdr, 56)?));
     if phnum > 0 && (phoff < 64 || entsz != 56) {
         return None;
     }
@@ -753,10 +767,9 @@ fn parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)> {
     let table = raw.get(usize::try_from(phoff).ok()?..usize::try_from(end).ok()?)?;
     let (mut loads, mut total_filesz) = (0usize, 0u64);
     for e in table.chunks_exact(56) {
-        if le_u32(e, 0)? != 1 {
-            continue;
-        }
-        let (flags, off, fsz, msz) = (le_u32(e, 4)?, le_u64(e, 8)?, le_u64(e, 32)?, le_u64(e, 40)?);
+        if u32::from_le_bytes(le(e, 0)?) != 1 { continue; }
+        let (flags, off) = (u32::from_le_bytes(le(e, 4)?), u64::from_le_bytes(le(e, 8)?));
+        let (fsz, msz) = (u64::from_le_bytes(le(e, 32)?), u64::from_le_bytes(le(e, 40)?));
         let seg_end = usize::try_from(off.checked_add(fsz)?).ok()?;
         if (flags & 0x3) == 0x3 || fsz > msz || seg_end > raw.len() {
             return None;
@@ -766,7 +779,6 @@ fn parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)> {
     }
     Some((loads, total_filesz))
 }
-
 let mut elf = vec![0u8; 256];
 elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
 elf[32..40].copy_from_slice(&64u64.to_le_bytes());
@@ -785,7 +797,7 @@ println!("ELF64 PT_LOAD summary: {:?}", parse_elf64_load_summary(&elf));
 
 </details>
 
-## ملحق تحصين الإنتاج: فحوصات `ELF64` المتقدّمة وإعادة استخدام المخازن
+## ملحق: تحصين الإنتاج — فحوصات `ELF64` المتقدّمة وإعادة استخدام المخازن
 
 بعد إتقان الفحص الأساسي لترويسة `ELF64` وشرائح `PT_LOAD`، يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة لحالات الحافة ومسارات الأداء العالي:
 
