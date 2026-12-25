@@ -32,7 +32,11 @@ assert!(is_expired(100, &FakeClock(100)));
 
 ## مثال عملي: تسجيل اختبارات الوحدة (`#[test]` و `#[cfg(test)]`)
 
-السمة `#[test]` تُسجّل الدالة في `cargo test`، بينما تضمن `#[cfg(test)]` عدم ترجمة وحدات الاختبار داخل ثنائي `--release`:
+**المشكلة في جملة:** كيف نُشغّل اختبارات الوحدة تلقائيًا عبر `cargo test` دون أن يتضخم حجم الثنائي النهائي بكود الاختبارات؟
+
+**تشبيه حسي واضح:** السمة **`#[cfg(test)]`** تشبه **جهاز فحص جودة يُركَّب في المصنع فقط** ويُفك قبل شحن المنتج للعميل، بينما **`#[test]`** تضع علامة على كل فحص ليشغّله Cargo تلقائيًا.
+
+**كود قصير:** نُسجّل اختبارين يتحققان من الحد الدقيق لانتهاء الصلاحية واستمراريته عبر `FakeClock`:
 
 ```rust
 trait Clock { fn now_secs(&self) -> u64; }
@@ -50,6 +54,11 @@ fn property_monotonic_expiration() {
     for t in [100, 101, 500, u64::MAX] { assert!(is_expired(100, &FakeClock(t))); }
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يختبر `token_expires_at_boundary` القيمة الحدّية `99` مقابل `100` للتأكد من صحة المقارنة `>=`.
+2. يختبر `property_monotonic_expiration` خاصية الرتابة: أي وقت أكبر من `100` حتى `u64::MAX` يبقى منتهي الصلاحية.
+3. عند وضع هذه الاختبارات داخل `#[cfg(test)] mod tests` لا تُترجم أبدًا في بناء `--release`.
 
 ### خطأ قريب (Near-Miss): نسيان `use super::*;` داخل `mod tests`
 
@@ -74,7 +83,7 @@ mod tests {
 
 ## 2. اختبارات التوثيق (`rustdoc`، `compile_fail`، `no_run`، و `# `)
 
-يترجم `cargo test --doc` كل مثال داخل تعليقات `///` وينفّذه (مع دمج الاختبارات المتوافقة في Edition 2024 لتسريع البناء). كما يتيح `compile_fail` إثبات رفض سوء الاستخدام وقت الترجمة، و `no_run` ترجمة أمثلة الشبكة دون تشغيلها، والبادئة `# ` إخفاء أسطر التجهيز من HTML مع ترجمتها:
+يترجم `cargo test --doc` كل مثال داخل تعليقات `///` وينفّذه (مع دمج الاختبارات المتوافقة في Edition 2024 لتسريع البناء). كما يتيح `compile_fail` إثبات رفض سوء الاستخدام وقت الترجمة، و `no_run` ترجمة أمثلة الشبكة دون تشغيلها، والبادئة `# ` إخفاء أسطر التجهيز من صفحات التوثيق (`HTML`) مع ترجمتها:
 
 ````rust
 /// يحسب النسبة المئوية الصحيحة بدقة دون فيضان.
@@ -93,7 +102,7 @@ assert_eq!(percent(u64::MAX, u64::MAX), Some(100));
 assert_eq!(percent(1, 0), None);
 ````
 
-وهكذا نستخدم `compile_fail` لإثبات منع البناء الحرفي لنوع بحقل خاص (مع ملاحظة أن `compile_fail` على `rustc` المستقرة يفحص فشل الترجمة فقط؛ وللتحقق من رمز الخطأ الدقيق في CI استخدم `trybuild` كما في [`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
+وهكذا نستخدم `compile_fail` لإثبات منع البناء الحرفي لنوع بحقل خاص (مع ملاحظة أن `compile_fail` على `rustc` المستقرة يفحص فشل الترجمة فقط؛ وللتحقق من رمز الخطأ الدقيق في التكامل المستمر CI استخدم `trybuild` كما في [`ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
 
 ````rust
 /// # إثبات منع البناء المباشر
@@ -110,11 +119,19 @@ assert_eq!(SessionToken::new("sec-token-1").unwrap().as_str(), "sec-token-1");
 assert!(SessionToken::new("short").is_none());
 ````
 
+**ما يحدث خطوة خطوة:**
+1. الحقل الداخلي لـ `SessionToken` خاص، لذا يفشل البناء المباشر في مثال `compile_fail` وينجح اختبار التوثيق.
+2. يُنشئ المستدعي القيمة عبر `SessionToken::new(...)` فقط، فيُرفض أي رمز أقصر من 8 أحرف بـ `None`.
+
 ---
 
 ## 3. اختبارات التكامل (`tests/*.rs` و `tests/common/mod.rs`)
 
-يترجم Cargo كل ملف مباشر في `tests/*.rs` كحزمة خارجية مستقلة لا ترى إلا العناصر العامة (`pub`) في `src/lib.rs` (ولا ترى `#[cfg(test)]` إلا بتصدير مساعدات الاختبار خلف ميزة `test-util`). وللمساعدات المشتركة ضعها في **`tests/common/mod.rs`** لا `tests/common.rs` حتى لا تُعامَل كملف اختبار فارغ:
+**المشكلة في جملة:** اختبارات الوحدة ترى الدوال الخاصة؛ كيف نضمن أن الواجهة العامة (`pub`) لـ `src/lib.rs` مكتملة وسهلة الاستخدام من منظور مستخدم خارجي؟
+
+**تشبيه حسي واضح:** اختبارات التكامل في مجلد **`tests/`** تشبه **مشتريًا يختبر الجهاز من واجهته الخارجية فقط** دون فتح الغطاء الداخلي، بينما يضع مجلد `tests/common/mod.rs` أدوات الفحص المشتركة في درج جانبي لا يُعامل كاختبار مستقل.
+
+**كود قصير:** يترجم Cargo كل ملف مباشر في `tests/*.rs` كحزمة خارجية مستقلة لا ترى إلا العناصر العامة (`pub`) في `src/lib.rs` (ولا ترى `#[cfg(test)]` إلا بتصدير مساعدات الاختبار خلف ميزة `test-util`):
 
 ```rust,lib
 // src/lib.rs داخل حزمة billing
@@ -136,16 +153,23 @@ fn applies_valid_discount() { assert_eq!(apply_discount(common::sample_price(), 
 fn caps_discount() { assert_eq!(apply_discount(common::sample_price(), 150), 0); }
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يستورد `tests/billing_test.rs` الدالة `billing::apply_discount` تمامًا كما يستوردها أي مشروع خارجي.
+2. يستدعي `common::sample_price()` من `tests/common/mod.rs` بدل `tests/common.rs` حتى لا يترجمه Cargo كملف اختبار فارغ.
+3. يتحقّق الاختباران من الخصم العادي وتثبيت الحد الأقصى عند `100%` دون تجاوز السعر.
+
 > **تطبيق عملي:** راجع [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و [`core_integration.rs`](../examples/level-03-core-lib/tests/core_integration.rs)، ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) و [`mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs).
 
 ## مقارنة أنواع الاختبارات في Rust
+
+يوضّح الجدول التالي الفروق العملية بين طبقات الاختبار الأربع في Cargo وحدود وصول كل منها:
 
 | نوع الاختبار | مكانه في المشروع | ما يختبره | الوصول للكود الخاص (`private`) |
 | --- | --- | --- | --- |
 | **Unit Tests** | داخل الملف نفسه (`#[cfg(test)] mod tests`) | الدوال والوحدات الداخلية والمنطق الدقيق | **نعم** |
 | **Integration Tests** | مجلد `tests/*.rs` في جذر الحزمة | الواجهة العامة (`pub`) كمستخدم خارجي | **لا** (`pub` فقط) |
 | **Doc-Tests** | تعليقات `///` فوق العناصر العامة | أمثلة التوثيق (`cargo test --doc`) | **لا** (`pub` فقط) |
-| **Property Tests & Miri** | `#[test]` / `proptest!` + `cargo +nightly miri test` | ثوابت رياضية + كشف UB في الذاكرة | حسب مكان الاختبار |
+| **Property Tests & Miri** | `#[test]` / `proptest!` + `cargo +nightly miri test` | ثوابت رياضية + كشف السلوك غير المعرّف (`UB`) في الذاكرة | حسب مكان الاختبار |
 
 ---
 
@@ -190,8 +214,8 @@ assert!(is_unprivileged_port(1024) && !mutant_port(1024));
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نفضّل الـ Fake Trait البسيط على أطر Mocking الثقيلة؟** لأن عزل I/O خلف `trait` صغير يجعل الاختبار سريعًا وحتميًا؛ ويمكن للاختبارات إرجاع `Result<(), E>` لاستخدام `?` مباشرةً، مع خيارات مثل `#[ignore]` و `--nocapture` و `--test-threads=1`.
-- **قياس المهل الزمنية (`Instant` لا `SystemTime`):** استخدم دائمًا **`std::time::Instant`** (ساعة رتيبة لا تقفز للخلف عند مزامنة NTP).
+- **لماذا نفضّل الـ Fake Trait البسيط على أطر Mocking الثقيلة؟** لأن عزل عمليات الإدخال والإخراج (`I/O`) خلف `trait` صغير يجعل الاختبار سريعًا وحتميًا؛ ويمكن للاختبارات إرجاع `Result<(), E>` لاستخدام `?` مباشرةً، مع خيارات مثل `#[ignore]` و `--nocapture` و `--test-threads=1`.
+- **قياس المهل الزمنية (`Instant` لا `SystemTime`):** استخدم دائمًا **`std::time::Instant`** (ساعة رتيبة لا تقفز للخلف عند مزامنة الوقت الشبكي عبر `NTP`).
 
 ## خطأ شائع
 

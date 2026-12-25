@@ -65,7 +65,11 @@ enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive t
 
 ## 2. `Box<[T]>` و `Box<dyn Trait>`: الشرائح المملوكة وكائنات السمات
 
-يدعم `Box` أيضًا الأنواع غير محددة الحجم (`?Sized`) مثل الشرائح الثابتة `Box<[T]>` (بحجم `16` بايت: `ptr` + `len` فقط، أصغر من `Vec<T>` بـ `8` بايت لأنها تستغني عن السعة `capacity`) وكائنات السمات المملوكة `Box<dyn Trait>`:
+**المشكلة في جملة:** أحيانًا نملك بيانات على الكومة بطول ثابت لا يحتاج لإعادة نمو (`Vec` يهدر 8 بايت للسعة)، أو نريد امتلاك كائنات سمات مختلفة داخل مجموعة واحدة.
+
+**تشبيه حسي واضح:** `Box<[T]>` مثل صندوق شحن مقصوص على مقاس البضاعة بالضبط (`ptr + len` فقط بلا مساحة احتياطية للنمو)، و`Box<dyn Trait>` مثل بطاقة ملكية كاملة لكائن سمة يعيش على الكومة — وحدود هذا التشبيه أن `Box<dyn Trait>` يُفهم افتراضيًا كـ `+ 'static` فلا يقبل مراجع مؤقتة.
+
+**كود قصير:** نقارن أحجام `Box<i32>` و`Box<[u8]>` و`Vec<u8>` على المكدّس:
 
 ```rust
 use std::mem::size_of;
@@ -78,6 +82,10 @@ println!("Box<[u8]>={}B | Vec<u8>={}B | len={}",
     size_of::<Box<[u8]>>(), size_of::<Vec<u8>>(), boxed_slice.len());
 // Box<[u8]>=16B | Vec<u8>=24B | len=4
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يحوّل `into_boxed_slice()` المتجه إلى شريحة مملوكة ثابتة الطول بحجم `16` بايت على المكدّس بدل `24` بايت لـ `Vec`.
+2. يبقى الطول (`4`) محفوظًا داخل المؤشر السمين دون حقل سعة إضافي.
 
 ولملكية كائنات سمات مختلفة داخل `Vec` واحد على الكومة، نستخدم **`Box<dyn Trait>`** (التي تُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، أي أن النوع المختبئ لا يحمل مراجع مؤقتة):
 
@@ -93,30 +101,41 @@ println!("rules={},{}", rules[0].name(), rules[1].name());
 // rules=allow,deny-root
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يغلف `Box::new(...)` نوعين مختلفين (`AllowAll` و`DenyRoot`) خلف عقد السمة الموحّد `Box<dyn Rule>`.
+2. يستدعي `rules[i].name()` التنفيذ المناسب لكل عنصر وقت التشغيل عبر جدول الدوال.
+
 ---
 
 ## 3. تحويل `Deref` / `DerefMut` وسمة `Drop` للتنظيف التلقائي
 
-تطبّق المؤشرات الذكية سمة **`Deref`** ليحوّل المترجم `&String` تلقائيًا إلى `&str` و `&Box<T>` إلى `&T` بصفر تكلفة زمنية (وكذلك `&mut T` إلى `&mut U` عبر `DerefMut`، ويُمنع العكس من `&T` إلى `&mut U`).
+**المشكلة في جملة:** كيف نجعل المؤشرات الذكية تتصرف بسلاسة كالمراجع العادية عند القراءة والتعديل، وتنظّف مواردها تلقائيًا دون استدعاء يدوي متكرّر؟
 
-أما سمة **`Drop`** فتُنفّذ تلقائيًا عند خروج القيمة من النطاق بترتيب عكسي للإنشاء (آخر ما يدخل يُحرَّر أولًا — `LIFO`). ويُمنع استدعاء `x.drop()` يدويًا (`E0040`) لتفادي التحرير المزدوج؛ وللتحرير المبكر نستخدم **`drop(x)`**:
+**تشبيه حسي واضح:** `Deref` مثل غلاف شفاف يسمح لك باستخدام القيمة الداخلية مباشرةً، و`Drop` مثل حارس يُغلق الأنوار تلقائيًا عند مغادرة الغرفة بترتيب عكسي للدخول (**`LIFO`** — *Last-In, First-Out*) — وحدود هذا التشبيه أنك لا تستطيع استدعاء `x.drop()` يدويًا (`E0040`) بل تستخدم `drop(x)` للتحرير المبكر.
+
+تطبّق المؤشرات الذكية سمة **`Deref`** ليحوّل المترجم `&String` تلقائيًا إلى `&str` و `&Box<T>` إلى `&T` بصفر تكلفة زمنية (وكذلك `&mut T` إلى `&mut U` عبر `DerefMut`، ويُمنع العكس من `&T` إلى `&mut U`):
 
 ```rust
-use std::ops::{Deref, DerefMut};
-struct Guarded<T> { name: &'static str, value: T }
-impl<T> Deref for Guarded<T> {
-    type Target = T;
-    fn deref(&self) -> &T { &self.value }
+struct Guard(&'static str, String);
+impl std::ops::Deref for Guard {
+    type Target = String;
+    fn deref(&self) -> &String { &self.1 }
 }
-impl<T> DerefMut for Guarded<T> { fn deref_mut(&mut self) -> &mut T { &mut self.value } }
-impl<T> Drop for Guarded<T> { fn drop(&mut self) { println!("drop {}", self.name); } }
-let first = Guarded { name: "first", value: String::from("rust") };
-let mut second = Guarded { name: "second", value: String::from("ok") };
+impl std::ops::DerefMut for Guard { fn deref_mut(&mut self) -> &mut String { &mut self.1 } }
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.0); } }
+let first = Guard("first", String::from("rust"));
+let mut second = Guard("second", String::from("ok"));
 second.push('!');
-assert_eq!(first.len(), 4);
-drop(first); // drop first
-println!("second={}", &*second); // second=ok!
+drop(first);
+// drop first
+println!("second={} (len={})", &*second, second.len());
+// second=ok! (len=3)
+// drop second
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يتيح `Deref`/`DerefMut` استدعاء `first.len()` و`second.push('!')` مباشرةً على الغلاف `Guarded<String>`.
+2. يحرّر `drop(first)` القيمة الأولى مبكرًا فيطبع `drop first`، ثم عند نهاية النطاق يُستدعى `Drop` تلقائيًا لـ `second`.
 
 ---
 
@@ -164,11 +183,14 @@ println!("upgraded_after_drop={}", observer.upgrade().is_some());
 
 ## مثال عملي: بناء شجرة قابلة للتعديل بـ `Rc<RefCell<T>>` و `Weak<T>`
 
-نجمع الملكية المشتركة مع التعديل الداخلي وكسر الحلقة المرجعية في شجرة عُقد:
+**المشكلة في جملة:** في بنية شجرة، يحتاج الأب إلى ملكية أبنائه وتعديل قائمتهم، ويحتاج الابن للعودة إلى أبيه دون إنشاء حلقة ملكية تسرّب الذاكرة.
+
+**تشبيه حسي واضح:** الأب يمسك بأبنائه بقبضة ملكية قوية (`Rc<Node>`) داخل درج قابل للتعديل (`RefCell`)، بينما يكتفي الابن ببطاقة عنوان مؤقتة لأبيه (`Weak<Node>`) لا تمنع إغلاق المبنى — وحدود هذا التشبيه أن كل تعديل عبر `RefCell` يُفحص وقت التشغيل وقد يطلق `panic!` إذا تداخلت استعارتان.
+
+**كود قصير:** نجمع الملكية المشتركة مع التعديل الداخلي وكسر الحلقة المرجعية في شجرة عُقد:
 
 ```rust
 use std::{cell::RefCell, rc::{Rc, Weak}};
-
 struct Node {
     name: &'static str,
     parent: RefCell<Weak<Node>>,
@@ -181,12 +203,21 @@ let child = Rc::new(Node {
     name: "leaf", parent: RefCell::new(Rc::downgrade(&parent)), children: RefCell::new(vec![]),
 });
 parent.children.borrow_mut().push(Rc::clone(&child));
-println!("up={}", child.parent.borrow().upgrade().unwrap().name); // up=root
+println!("up={}", child.parent.borrow().upgrade().unwrap().name);
+// up=root
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يشير `child.parent` إلى `parent` عبر `Rc::downgrade(&parent)` كمرجع ضعيف يكسر الحلقة المرجعية.
+2. يضيف `parent.children.borrow_mut().push(...)` الابن بملكية قوية عبر التعديل الداخلي، ثم يقرأ الابن اسم أبيه عبر `upgrade()`.
 
 ---
 
 ## 6. `OnceCell<T>` و `LazyCell<T>` و `Cow<'a, T>`
+
+**المشكلة في جملة:** أحيانًا نريد تهيئة قيمة مكلفة مرةً واحدةً فقط عند أول طلب، أو تجنّب نسخ نص/شريحة على الكومة إلا إذا احتجنا فعلًا لتعديلها.
+
+**تشبيه حسي واضح:** `OnceCell`/`LazyCell` مثل ختم يُملأ مرةً واحدةً ولا يتغيّر بعدها أبدًا، و`Cow` مثل استمارة مقروءة فقط لا تُطبع منها نسخة جديدة إلا إذا أمسكت القلم لتعديلها — وحدود هذا التشبيه أن `OnceCell`/`LazyCell` مخصّصان لخيط واحد فقط (ومقابلهما للخيوط المتعددة في المستوى 4).
 
 - **`OnceCell<T>`** (مستقرة منذ `1.70`) تُهيَّأ **مرة واحدة فقط** عند أول `get_or_init`، و **`LazyCell<T>`** (مستقرة منذ `1.80`) تُهيَّأ كسولًا عند أول قراءة عبر `*lazy` داخل خيط واحد:
 
@@ -205,6 +236,10 @@ assert_eq!(v1, v2);
 println!("once={v1} | lazy={}", *banner);
 // once=computed-once | lazy=sys-v2
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يُهيّئ أول `get_or_init` القيمة `"computed-once"`، ويتجاهل الاستدعاء الثاني دالة `compute_ignored`.
+2. تُقيّم `LazyCell` الدالة `build_banner` تلقائيًا عند أول فكّ مرجع `*banner`.
 
 - أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
 
@@ -225,9 +260,15 @@ println!("borrowed={} | clamped={clamped:?}", matches!(clean, Cow::Borrowed(_)))
 // borrowed=true | clamped=[1, 10, 3]
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تعيد `strip_cr("safe-line")` الحالة `Cow::Borrowed` دون أي تخصيص لأن النص خالٍ من `\r`.
+2. يستدعي `clamp_bytes` الدالة `out.to_mut()` فقط عند مصادفة `99 > 10` فينسخ الشريحة ويعدّل العنصر إلى `10`.
+
 ---
 
 ## مقارنة المؤشرات الذكية في الخيط الواحد
+
+يساعدك الجدول التالي على اختيار المؤشر الذكي الأنسب داخل الخيط الواحد وفق نوع الملكية وموعد فحص الاستعارة:
 
 | المؤشر | الملكية | فحص قواعد الاستعارة | متى تختاره؟ |
 | --- | --- | --- | --- |

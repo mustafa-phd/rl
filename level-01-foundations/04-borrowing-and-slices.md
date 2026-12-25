@@ -255,7 +255,7 @@ v.push(v.pop().unwrap_or(0));
 
 ### ب) كيف يستفيد LLVM من ضمان `noalias`؟
 
-لأن Rust تضمن عدم تداخل المراجع النشطة (`Aliasing XOR Mutability`)، يمرّر المترجم سمة **`noalias`** إلى محرّك التحسين **LLVM** لـ `&mut T` و`&T` (للأنواع العادية دون تعديل داخلي).
+لأن Rust تضمن عدم تداخل المراجع النشطة (`Aliasing XOR Mutability`)، يمرّر المترجم سمة **`noalias`** إلى محرّك التحسين وتوليد الشيفرة الآلية **LLVM** لـ `&mut T` و`&T` (للأنواع العادية دون تعديل داخلي).
 
 في دالة تستقبل `(src: &[u32], dst: &mut [u32])` يثق LLVM أن الكتابة في `dst` لن تغيّر `src`، فيُبقي القيم في المسجّلات ويطبّق التوجيه التلقائي (`Auto-Vectorization`). أما كسر هذه القاعدة في `unsafe` فيُعد سلوكًا غير معرّف (`UB`) وفق **Stacked/Tree Borrows** ([7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md)).
 
@@ -303,7 +303,7 @@ println!("بعد: {nums:?}");
 
 اكتب دالة `trim_bearer(s: &str) -> &str` تعيد شريحة من `s` دون البادئة `"Bearer "` إن وُجدت (باستخدام `strip_prefix("Bearer ")` مع `unwrap_or(s)`) دون أي تخصيص Heap. اختبرها مع `String::from("Bearer token123")`، وتحقق عبر `assert_eq!` أن `size_of::<&str>() == 2 * size_of::<&u8>()`.
 
-> **تنبيه أمني ومعياري (`RFC 9110`):** مخطط `Bearer` في HTTP غير حساس لحالة الأحرف (`eq_ignore_ascii_case("bearer ")` في الإنتاج)، ولا تطبع أبدًا الرمز الخام في السجلات — اكتفِ بطوله فقط.
+> **تنبيه أمني ومعياري (`RFC 9110`):** مخطط `Bearer` في بروتوكول نقل النص التشعبي (**HTTP**) غير حساس لحالة الأحرف (`eq_ignore_ascii_case("bearer ")` في الإنتاج)، ولا تطبع أبدًا الرمز الخام في السجلات — اكتفِ بطوله فقط.
 
 <details>
 <summary>الحل المقترح</summary>
