@@ -109,7 +109,9 @@ use std::collections::HashSet;
 
 #[derive(Debug, PartialEq, Eq)]
 enum WebhookReject { EmptyNonce, StaleTimestamp, InvalidMac, ReplayDetected }
-trait MacVerifier { fn verify_hmac(&self, ts: i64, nonce: &str, body: &[u8], sig: &str) -> bool; }
+trait MacVerifier {
+    fn verify_hmac(&self, ts: i64, nonce: &str, body: &[u8], sig: &str) -> bool;
+}
 struct WebhookGuard<M> { verifier: M, window_secs: u64, seen_nonces: HashSet<String> }
 
 impl<M: MacVerifier> WebhookGuard<M> {
@@ -136,6 +138,8 @@ println!("WebhookGuard replay & timestamp invariants verified");
 ```
 
 ### خطأ قريب (Near-Miss): فحص `Open Redirect` سطحي يتجاهل `%5c` (الشرطة المائلة العكسية المشفّرة)
+
+الاكتفاء بفحص السلسلة الخام عبر `!next.contains('\\')` يمرّر `%5c` الذي يفسّره المتصفح لاحقًا كشرطة مائلة فيحوّل `/%5cevil.com` إلى إعادة توجيه خارجية:
 
 ```rust
 // ❌ [runtime] فحص `!next.contains('\\')` وحده يقبل `/%5cevil.com` الذي ينقلب إلى `//evil.com`!
@@ -229,13 +233,10 @@ mod authz {
     impl sealed::Sealed for AuthIssuer {}
     impl SessionVerifier for AuthIssuer {
         fn verify_actor_at<'a>(&'a self, tok: &str, now_unix: u64) -> Result<ActorContext<'a>, &'static str> {
+            if now_unix >= self.expires_at_unix { return Err("unauthenticated"); }
             match tok {
-                "tok-alice" if now_unix < self.expires_at_unix => {
-                    Ok(ActorContext { id: "alice", role: Role::Member })
-                }
-                "tok-admin" if now_unix < self.expires_at_unix => {
-                    Ok(ActorContext { id: "root", role: Role::Admin })
-                }
+                "tok-alice" => Ok(ActorContext { id: "alice", role: Role::Member }),
+                "tok-admin" => Ok(ActorContext { id: "root", role: Role::Admin }),
                 _ => Err("unauthenticated"),
             }
         }
@@ -255,7 +256,7 @@ let issuer = authz::AuthIssuer::try_new(1_060).unwrap();
 let alice = authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_059).unwrap();
 let admin = authz::ActorContext::authenticate_at("tok-admin", &issuer, 1_059).unwrap();
 assert!(!alice.is_admin() && alice.owns("alice") && admin.is_admin());
-assert!(authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_060).is_err()); // انتهت الصلاحية عند الحد تمامًا
+assert!(authz::ActorContext::authenticate_at("tok-alice", &issuer, 1_060).is_err());
 assert!(authz::ActorContext::authenticate_at("forged", &issuer, 1_059).is_err());
 println!("Sealed ActorContext verifier with TTL verified");
 // Sealed ActorContext verifier with TTL verified

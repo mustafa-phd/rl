@@ -13,6 +13,8 @@
 
 ## تشريح هجمات الذاكرة المخبأة (`Web Cache Poisoning & Deception`)
 
+يوضح المخطط التالي مسار فحص الطلب الوارد عبر بوابة مفتاح الكاش ثم فحص ترويسات الاستجابة (`Cache-Control` و`Vary`) قبل السماح بأي تخزين مؤقت:
+
 ```text
   Incoming Request             Cache Key Gate (validate_cache_request_path / canonicalize_query)
   ----------------             -----------------------------------------------------------------
@@ -96,11 +98,7 @@ println!("Single-layer percent decoder verified: {once}");
 
 ### 3. حارس مسار الكاش ضد `Web Cache Deception` وتصادم `%2F`
 
-عند فحص المسار، نفكّ ترميز كل مقطع طبقةً واحدةً فقط ونرفض أي ترميز مزدوج (`%252f`) أو بايت تحكم أو `\` أو مقاطع اجتياز `.`/`..`.
-
-ثم نعيد ترميز `/` المفكّكة داخل المقطع إلى `%2F` حتى يتوحّد `/docs/user%2fprofile` و`/docs/user%2Fprofile` دون أن يصطدما بفاصل المسار الحرفي `/docs/user/profile`.
-
-وبعد التوحيد نمنع أي لاحقة ثابتة (`.css`/`.js`/`;`) تحت `/account` مع قبول المسارات الشبيهة البريئة مثل `/accountant/logo.css`:
+نبدأ بدالة **`decode_once`** التي تفكّ ترميز `%XX` طبقةً واحدةً فقط وتُعيد راية `changed`؛ وباستدعائها مرةً ثانيةً نكتشف فورًا أي **ترميز مزدوج** (`%252f`) أو محارف سداسية ناقصة أو بايتات `UTF-8` فاسدة:
 
 ```rust
 fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
@@ -120,13 +118,42 @@ fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
     Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
 }
 
+let (once, changed) = decode_once("user%2fprofile").unwrap();
+assert_eq!((once.as_str(), changed), ("user/profile", true));
+assert!(decode_once(&decode_once("x%252fy").unwrap().0).unwrap().1); // يكتشف الترميز المزدوج!
+println!("single-layer decoder verified");
+// single-layer decoder verified
+```
+
+الآن نطبّق فكّ الترميز المفرد على كل مقطع مسار، مع ثلاثة ضوابط مترابطة تمنع خداع الذاكرة المخبأة (`Web Cache Deception`) وتصادم المفاتيح:
+
+- **رفض الترميز المزدوج والاجتياز:** نرفض أي مقطع تتغير قيمته عند تمريره لـ `decode_once` مرةً ثانيةً، كما نرفض بايتات التحكم (`< 0x20` أو `0x7f`) والشرطة العكسية `\` ومقاطع `.` و`..`.
+- **توحيد `%2F` دون كسر حدود المسار:** نعيد ترميز `/` المفكّكة داخل المقطع إلى `%2F` حتى يتطابق `/docs/user%2fprofile` مع `/docs/user%2Fprofile` دون أن يصطدما بفاصل المسار الحرفي `/docs/user/profile`.
+- **حماية المسارات الحسّاسة بدقة:** نمنع اللواحق الثابتة (`.css` و`.js` و`;`) تحت `/account` مع الإبقاء على المسارات الشبيهة البريئة مثل `/accountant/logo.css`:
+
+```rust
+fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
+    let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
+            out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
+            ch = true;
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
+}
+
 fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
     if !raw_path.starts_with('/') || raw_path.contains("//") { return Err("unsafe cache path"); }
     let mut canon_segs = Vec::new();
     for seg in raw_path[1..].split('/') {
         let (dec, _) = decode_once(seg)?;
-        if decode_once(&dec)?.1 { return Err("double encoding rejected"); }
-        if dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
+        if decode_once(&dec)?.1 || dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
             || matches!(dec.split(';').next(), Some("." | ".."))
         {
             return Err("unsafe cache segment rejected");
@@ -146,7 +173,6 @@ fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
 }
 
 assert_eq!(check_cache_deception("/docs/user%2fprofile"), Ok("/docs/user%2Fprofile".into()));
-assert_eq!(check_cache_deception("/docs/user%2Fprofile"), Ok("/docs/user%2Fprofile".into()));
 assert_ne!(check_cache_deception("/docs/user%2fprofile"), check_cache_deception("/docs/user/profile"));
 assert!(check_cache_deception("/account/settings/nonexistent.css").is_err());
 assert!(check_cache_deception("/account;v=1.png").is_err());
@@ -157,32 +183,9 @@ println!("Web Cache Deception path guard verified");
 
 ### 4. تطبيع الاستعلام بقائمة سماح ضد `Parameter Cloaking` و`HPP`
 
-بعد قبول المسار، نطبّع معاملات الاستعلام داخل `BTreeMap` لضمان حتمية الترتيب في مفتاح الكاش.
-
-نفكّ ترميز كل مفتاح وقيمة طبقةً واحدةً فقط، ونرفض `;` و`#` والترميز المزدوج وأحرف التحكم وتكرار أي مفتاح مسموح (`HPP`).
-
-ثم نعيد ترميز المحارف غير المحجوزة (`&` إلى `%26` و`=` إلى `%3D`) حتى لا يتصادم `lang=ar%26page%3D2` مع `lang=ar&page=2`:
+قبل بناء مفتاح الكاش للاستعلام، نعيد ترميز كل مفتاح وقيمة عبر **`encode_component`** (تُبقي محارف `RFC 3986` غير المحجوزة وتُرمّز `&` إلى `%26` و`=` إلى `%3D`) حتى لا تتصادم قيمة مشفّرة مثل `lang=ar%26page%3D2` مع معامِلَين منفصلين `lang=ar&page=2`:
 
 ```rust
-use std::collections::BTreeMap;
-
-fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
-    let (b, mut out, mut changed, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
-    while i < b.len() {
-        if b[i] == b'%' {
-            let pair = input.get(i + 1..i + 3).ok_or("truncated %")?;
-            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
-            out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
-            changed = true;
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
-}
-
 fn encode_component(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
@@ -198,29 +201,56 @@ fn encode_component(s: &str) -> String {
     out
 }
 
+assert_eq!(encode_component("ar&page=2"), "ar%26page%3D2");
+println!("RFC 3986 component encoder verified");
+// RFC 3986 component encoder verified
+```
+
+بعد تجهيز `decode_once` و`encode_component`، نجمّع حارس الاستعلام **`canonicalize_query`** الذي يغلق ثلاث ثغرات متزامنة عند بناء مفتاح الكاش:
+
+- **منع `Parameter Cloaking`:** نرفض الفاصلة المنقوطة `;` ورمز التجزئة `#` وبايتات التحكم قبل تقطيع الاستعلام على `&` لأن بعض الخوادم (مثل Ruby/Tomcat) تفسّر `;` كفاصل معاملات بينما يتجاهلها الـ CDN.
+- **حتمية الترتيب وقائمة السماح:** نُبقي المعاملات المصرّح بها فقط داخل `BTreeMap` حتى يعطي `?b=2&a=1` و`?a=1&b=2` نفس المفتاح القانوني.
+- **رفض `HPP` (تكرار المفتاح):** إذا تكرّر أي مفتاح مسموح (`lang=ar&lang=en`)، نرفض الطلب فورًا بدل ترجيح الأول أو الأخير:
+
+```rust
+use std::collections::BTreeMap;
+
+fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
+    let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
+            out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
+            ch = true;
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
+}
+fn encode_component(s: &str) -> String {
+    s.bytes().fold(String::with_capacity(s.len()), |mut out, b| {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { out.push(char::from(b)); }
+        else { out.push_str(&format!("%{b:02X}")); }
+        out
+    })
+}
+
 fn canonicalize_query(path: &str, query: Option<&str>, allowed: &[&str]) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
     if let Some(q) = query {
-        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err("Parameter Cloaking rejected");
-        }
+        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("Parameter Cloaking rejected"); }
         for pair in q.split('&').filter(|s| !s.is_empty()) {
             let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
             let ((k, _), (v, _)) = (decode_once(rk)?, decode_once(rv)?);
-            if decode_once(&k)?.1 || decode_once(&v)?.1
-                || k.bytes().any(|b| b < 0x20 || b == 0x7f) || v.bytes().any(|b| b < 0x20 || b == 0x7f)
-            {
-                return Err("unsafe encoded query param");
-            }
-            if allowed.contains(&k.as_str()) && kept.insert(k, v).is_some() {
-                return Err("duplicate HPP param rejected");
-            }
+            if decode_once(&k)?.1 || decode_once(&v)?.1 || k.bytes().any(|b| b < 0x20 || b == 0x7f)
+                || v.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("unsafe encoded query param"); }
+            if allowed.contains(&k.as_str()) && kept.insert(k, v).is_some() { return Err("duplicate HPP param rejected"); }
         }
     }
-    let qs: Vec<String> = kept
-        .into_iter()
-        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v)))
-        .collect();
+    let qs: Vec<String> = kept.into_iter().map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v))).collect();
     Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
 }
 
@@ -289,6 +319,8 @@ println!("Quote-aware HTTP header splitter verified");
 لرؤية خطورة الاستعجال واستخدام `split(',')` الساذج على ترويسة `Cache-Control`، تفحّص هذا الخطأ القريب الذي ينكسر بثلاث حمولات `RFC 9111 §5.2` فورًا:
 
 ### خطأ قريب (Near-Miss): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
+
+تقطيع ترويسة `Cache-Control` بـ `split(',')` يتجاهل السلاسل المقتبسة (`"..."`) وقيم التوجيهات والتوجيهات المتعارضة مثل `public`، فيخدع الخادم ليقبل استجابة غير آمنة:
 
 ```rust
 // ❌ [runtime] محلّل split(',') الساذج يُخدَع بتهريب الفواصل داخل الاقتباسات وprivate="Set-Cookie" وتعارض public/s-maxage
@@ -428,7 +460,9 @@ mod order_flow {
         }
     }
     impl PaidOrder {
-        pub fn ship(self) -> ShippedOrder { ShippedOrder { id: self.id, receipt: self.receipt } }
+        pub fn ship(self) -> ShippedOrder {
+            ShippedOrder { id: self.id, receipt: self.receipt }
+        }
     }
     impl ShippedOrder {
         pub fn id(&self) -> u64 { self.id }

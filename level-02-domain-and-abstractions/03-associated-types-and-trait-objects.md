@@ -177,6 +177,8 @@ println!("len={} | static={} | dyn={:?}",
 
 ### خطأ قريب (Near-Miss): سمة غير متوافقة مع `dyn` (`E0038`)
 
+يحتاج الإرسال الديناميكي (`dyn Trait`) إلى مستقبل مثل `&self` للوصول إلى جدول الدوال (`vtable`)، وإلى حجم معروف للقيم المُعادة؛ لذا ترفض Rust تحويل سمة تحتوي دالة مرتبطة بلا مستقبل وتُعيد `Self` إلى `dyn`:
+
 ```rust
 trait Factory { fn create() -> Self; } // ❌ بدون &self → السمة غير متوافقة مع dyn
 fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatible

@@ -1,25 +1,26 @@
 //! تدريب 02 — حدود `#[target_feature]` و `unsafe` في Rust 2024 (`E0133`).
 //!
-//! المهمة: استدعاء دالة تحمل `#[target_feature]` من مستدعٍ عادي يتطلب فحص ميزة العتاد
-//! وقت التشغيل وكتلة `unsafe` صريحة موثّقة بـ `// SAFETY:`. أصلح `sum_u32_fast` دون
-//! إزالة `#[target_feature]`.
+//! المهمة: في Rust 2024 (`target_feature_11`) تُكتَب الدالة `sum_u32_kernel` بوصفها
+//! دالة `fn` آمنة تحمل `#[target_feature]`، لكن استدعاءها من مستدعٍ عادي لا يزال يتطلب
+//! فحص ميزة العتاد وقت التشغيل وكتلة `unsafe` صريحة موثّقة بـ `// SAFETY:`. أصلح
+//! `sum_u32_fast` دون إزالة `#[target_feature]` ودون تحويل `sum_u32_kernel` إلى `unsafe fn`.
 
 #![crate_type = "lib"]
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn sum_u32_kernel(xs: &[u32]) -> u32 {
+fn sum_u32_kernel(xs: &[u32]) -> u32 {
     xs.iter().copied().fold(0u32, u32::wrapping_add)
 }
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
-unsafe fn sum_u32_kernel(xs: &[u32]) -> u32 {
+fn sum_u32_kernel(xs: &[u32]) -> u32 {
     xs.iter().copied().fold(0u32, u32::wrapping_add)
 }
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-unsafe fn sum_u32_kernel(xs: &[u32]) -> u32 {
+fn sum_u32_kernel(xs: &[u32]) -> u32 {
     xs.iter().copied().fold(0u32, u32::wrapping_add)
 }
 

@@ -105,7 +105,8 @@ mod release_hardened {
 
 // ❌ محاولة تنفيذ السمة المختومة لنوع خارجي
 struct ForgedOverride;
-impl release_hardened::ReleaseState for ForgedOverride {} // خطأ ترجمة E0277: `ForgedOverride: Sealed` غير متحقق!
+impl release_hardened::ReleaseState for ForgedOverride {}
+// خطأ ترجمة E0277: `ForgedOverride: Sealed` غير متحقق!
 ```
 
 ثانيًا، تمنع الحقول الخاصة داخل `ReleaseGate` بناء `ReleaseGate<Approved>` حرفيًا من خارج الوحدة:
@@ -147,43 +148,24 @@ let _forged = release_hardened::ReleaseGate::<release_hardened::Approved> {
 
 ### ثغرة الانهيار بدون تحصين (كيف يُزوَّر `Typestate` عند وجود حقل `pub` أو سمة مفتوحة؟)
 
-في الكود التالي، يظن المطور أنه حمى بوابة النشر بـ `Typestate`، لكن حقلًا عامًا واحدًا (`pub`) وسمة حالة غير مختومة (`pub trait OpenState`) يسمحان لأي وحدة خارجية بتجاوز الاعتماد بالكامل:
+إذا ترك المطور حقلًا عامًا واحدًا (`pub service` أو `pub _state`) أو سمة حالة غير مختومة (`pub trait OpenState {}`), ينهار نموذج الثقة بالكامل دون أي تحذير من المترجم؛ إذ يفتح ذلك مسارَي تجاوز مباشرين:
 
-```rust
-// typestate-lint: allow (intentional unsealed bypass demo)
-mod release_vulnerable {
-    use std::marker::PhantomData;
+```text
+[ثغرة 1: حقل pub مكشوف]
+  ReleaseGate { pub service, pub _state: PhantomData }
+    --> أي مستدعٍ يبني ReleaseGate::<Approved> حرفيًا متجاوزًا approve(...)!
 
-    pub trait OpenState {} // ⚠️ سمة مفتوحة: أي وحدة خارجية تستطيع تنفيذها!
-    pub struct Approved;
-    impl OpenState for Approved {}
-
-    pub struct ReleaseGate<S: OpenState> {
-        pub service: String,                // ⚠️ حقل عام يفتح التزوير المباشر!
-        pub _state: PhantomData<fn() -> S>, // ⚠️ يسمح ببناء ReleaseGate<Approved> بلا اعتماد!
-    }
-
-    impl ReleaseGate<Approved> {
-        pub fn manifest(&self) -> String { format!("release:{}", self.service) }
-    }
-}
-
-// ⚠️ ثغرة معمارية: مستدعٍ خارجي يزوّر ReleaseGate<Approved> ويخترع حالة ForgedState!
-struct ForgedState;
-impl release_vulnerable::OpenState for ForgedState {}
-
-let forged = release_vulnerable::ReleaseGate::<release_vulnerable::Approved> {
-    service: "prod-db".into(),
-    _state: std::marker::PhantomData,
-};
-let _custom: release_vulnerable::ReleaseGate<ForgedState> = release_vulnerable::ReleaseGate {
-    service: "untrusted".into(),
-    _state: std::marker::PhantomData,
-};
-assert_eq!(forged.manifest(), "release:prod-db"); // تم تجاوز الاعتماد بالكامل!
-println!("bypassed={}", forged.manifest());
-// bypassed=release:prod-db
+[ثغرة 2: سمة حالة مفتوحة بدون mod sealed]
+  pub trait OpenState {}
+    --> أي حزمة خارجية تكتب: impl OpenState for ForgedState {}
+    --> وتحقن ReleaseGate<ForgedState> خارج آلة الحالة المعتمدة!
 ```
+
+| نقطة الانهيار بدون تحصين | النتيجة في الكود الضعيف | كيف يوقفها التحصين الرباعي (المثبت أعلاه)؟ |
+| --- | --- | --- |
+| حقول الهيكل `pub` | بناء `ReleaseGate<Approved>` مباشر بلا اعتماد | حقول خاصة تُسقط التزوير بالخطأ **`E0451`** |
+| سمة حالة غير مختومة | حقن `ForgedState` من خارج الوحدة | `mod sealed` يُسقط التنفيذ الخارجي بالخطأ **`E0277`** |
+| علامة وحدة مكشوفة `pub struct Approved;` | تمرير قيم مصطنعة لعلامات الحالة | `pub struct Approved(());` بحقل خاص وحجم `0` بايت |
 
 ---
 
@@ -263,6 +245,8 @@ println!("tls={}", cfg.endpoint());
 - **توقّع قبل القراءة:** ما نوع الباني الناتج بعد استدعاء `.host("api.internal")` فقط دون `.port(...)`، ولماذا يرفض المترجم استدعاء `.build()` عليه؟
 
 ### خطأ قريب: استدعاء `build()` قبل ضبط حقل إلزامي
+
+لأن `build()` معرَّفة حصريًا على `TlsBuilder<Set<String>, Set<u16>>`، فإن نسيان ضبط `port(...)` يُبقي النوع على `TlsBuilder<Set<String>, Unset>` فيرفض المترجم البناء قبل التشغيل:
 
 ```rust
 mod tls_builder {
@@ -475,7 +459,9 @@ mod audit_builder {
         }
     }
     impl AuditClientBuilder<Set<String>, Set<u16>> {
-        pub fn build(self) -> AuditClient { AuditClient { host: self.host.0, port: self.port.0 } }
+        pub fn build(self) -> AuditClient {
+            AuditClient { host: self.host.0, port: self.port.0 }
+        }
     }
 }
 

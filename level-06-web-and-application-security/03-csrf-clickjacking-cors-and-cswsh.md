@@ -77,7 +77,9 @@ fn frame_csrf_payload(sid: &str, nonce: &str) -> Vec<u8> {
 }
 trait MacVerifier {
     fn sign(&self, framed: &[u8]) -> String;
-    fn verify(&self, framed: &[u8], tag: &str) -> bool { ct_eq(self.sign(framed).as_bytes(), tag.as_bytes()) }
+    fn verify(&self, framed: &[u8], tag: &str) -> bool {
+        ct_eq(self.sign(framed).as_bytes(), tag.as_bytes())
+    }
 }
 struct CsrfGuard<'a, M> { verifier: M, allowed_origin: &'a str }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
@@ -157,6 +159,8 @@ fn strict_cors_layer() -> CorsLayer {
 
 ### خطأ قريب (Near-Miss): تمرير سلسلة غير موثوقة مكان أصل `TrustedSseOrigin`
 
+لأن دالة قبول القناة لا تقبل إلا النوع المُتحقَّق منه `TrustedSseOrigin`، يمنع المترجم تمرير ترويسة `Origin` النصية الخام مباشرةً قبل فحصها ضد قائمة السماح:
+
 ```rust
 struct TrustedSseOrigin(String); // يُبنى فقط عبر دالة تحقق صارمة من قائمة السماح
 
@@ -204,6 +208,8 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 ---
 
 ## مكدّس الدفاع متعدد الطبقات (`Defense-in-Depth Stack`)
+
+يمر كل طلب تعديل حسّاس عبر خمس طبقات دفاع متتابعة بحيث تسدّ كل طبقة ثغرةً لا تكفي الطبقة السابقة وحدها لإغلاقها:
 
 ```text
   Browser Request (POST /transfer)

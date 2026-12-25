@@ -173,6 +173,8 @@ fn match_linear_time(input: &str) -> bool {
 
 ### خطأ قريب (Near-Miss): تمرير اسم عمود ديناميكي (`String`) حيث يُشترط `enum` ثابت
 
+عندما تفرض دالة بناء الاستعلام نوع `SortColumn` المغلق بدل `&str`، يوقف المترجم أي محاولة لتمرير نصّ قادم من المستخدم قبل أن يصل إلى طبقة SQL:
+
 ```rust
 enum SortColumn { CreatedAt, Price }
 fn build_order_clause(col: SortColumn) -> &'static str {

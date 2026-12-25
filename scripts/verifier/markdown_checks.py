@@ -1044,10 +1044,8 @@ def verify_companion_crate_links(
 
 
 _LEGACY_RUST_BLOCK_MAX_LINES: Dict[str, int] = {
-    "level-06-web-and-application-security/01-authentication-identity-and-ato.md": 60,
-    "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 70,
-    "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 66,
-    "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md": 47,
+    "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 57,
+    "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 47,
 }
 
 
