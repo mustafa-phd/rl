@@ -2,7 +2,7 @@
 
 سرعة المعالج الحديث أسرع بـ **100 مرة** من الوصول للذاكرة الرئيسية (`DRAM`)؛ لذلك فإن تنظيم البايتات داخل الهيكل (`Alignment` و `#[repr(...)]` و `Niche Optimization`)، وتفادي **تصادمات مجموعات الكاش (`Cache-Set Conflict Misses`)** و **التشارك الزائف (`False Sharing`)**، واختيار **`SoA` مقابل `AoS`** يصنع فارقًا يصل إلى **5×–20×** في الأداء الحقيقي قبل أي تحسين خوارزمي آخر.
 
-**خريطة الدرس:** نبدأ ببرنامج عملي قصير يقيس كيف يغيّر ترتيب الحقول حجم الهيكل في الذاكرة، ثم نشرح سُلّم الكاش و `AoS` مقابل `SoA` والتشارك الزائف، فسمات `#[repr(...)]` و `Niche Optimization` في المثال العملي، ثم تصادمات مجموعات الكاش وتقطيع الكاش (`Cache Tiling`) وفصل الساخن/البارد، ونختم بملحق التحصين الإنتاجي (`Prefetcher`، `TLB`/`Huge Pages`، `NUMA`، وقنوات الكاش الجانبية).
+**خريطة الدرس:** نبدأ ببرنامج عملي قصير يقيس كيف يغيّر ترتيب الحقول حجم الهيكل في الذاكرة، ثم نشرح سُلّم الكاش وتنظيم المصفوفات والتشارك الزائف، فسمات تخطيط الذاكرة وتحسين الفراغ، ثم تصادمات مجموعات الكاش وتقطيع الكاش وفصل الحقول الساخنة عن الباردة، ونختم بملحق التحصين الإنتاجي.
 
 ## نظرة أولى عملية: كيف يغيّر ترتيب الحقول حجم الهيكل في الذاكرة؟
 
@@ -29,6 +29,12 @@ println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>(
 نفس الحقول الثلاثة (`2 + 8 + 4 = 14` بايتًا) استهلكت `24` بايتًا تحت `#[repr(C)]` بسبب `10` بايتات حشو، وتقلّصت إلى `16` بايتًا فقط في التمثيل الافتراضي — أي **50% عناصر أكثر داخل سطر الكاش الواحد**. الآن نفهم لماذا يغيّر سطر الكاش الأداء بعشرات الأضعاف.
 
 ## 1. ميكانيكا العتاد: سُلّم الذاكرة، `AoS` مقابل `SoA`، والتشارك الزائف
+
+**المشكلة:** لماذا يتضاعف زمن تنفيذ حلقة بسيطة عشر مرات بمجرد تغيير ترتيب تخزين الحقول في الذاكرة أو تجاور عدّادَي خيطين؟
+
+**التشبيه:** تخيّل المعالج كطاهٍ يعمل على طاولة صغيرة (**كاش `L1d`**) بينما المخزن الرئيسي (**`DRAM`**) في آخر الشارع؛ كل سطر كاش (**64 بايت**) يشبه صينية تُجلب كاملةً في الرحلة الواحدة.
+
+وضع الحقول المتماثلة معًا (**`SoA`** — هيكل مصفوفات، *Structure of Arrays*) يملأ الصينية بمكونات الوصفة وحدها بدل إهدارها بحقول غير مستخدمة كما في **`AoS`** (مصفوفة هياكل، *Array of Structures*)؛ ويتوقف التشبيه عند الوصول العشوائي لكائن واحد كامل حيث يتفوق `AoS`.
 
 قبل كتابة أي سمة تخطيط إضافية، تأمّل الفجوة الزمنية الهائلة بين مستويات الذاكرة على المعالج الحديث:
 
@@ -78,6 +84,10 @@ println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>(
 ```
 
 ## 2. سمات تخطيط الذاكرة (`#[repr(...)]`) وتحسين الفراغ (`Niche Optimization`)
+
+**المشكلة:** كيف نتحكم في محاذاة الهيكل أو نضمن تطابق تمثيله الثنائي مع العتاد وواجهات C دون خسارة تحسينات Rust المجانية؟
+
+**التشبيه:** سمات **`#[repr(...)]`** تشبه تعليمات التغليف على صناديق الشحن: إما أن تترك للمستودع (مترجم Rust) حرية الرصّ الأمثل، أو تفرض عليه مقاسًا أو محاذاة محددة (`align(64)` / `transparent`)؛ ويتوقف التشبيه عند استخدام `#[repr(C)]` عشوائيًا، إذ يقيّد المترجم ويزيد الحشو غالبًا.
 
 قبل المثال العملي الجامع، تعرّف على ثلاث سمات تخطيط أساسية وميزة مجانية في مترجم Rust:
 
@@ -258,6 +268,11 @@ let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرج�
 assert_eq!((footer.version, crc, std::mem::size_of::<AuditFooter>()), (1, 0xCAFE_BABE, 5));
 ```
 
+**شرح خطوةً بخطوة:**
+1. يضغط `#[repr(C, packed)]` الهيكل `AuditFooter` إلى 5 بايتات فقط دون حشو بين `u8` و`u32`.
+2. يستخرج `&raw mut footer.crc32` مؤشرًا خامًا دون إنشاء مرجع `&mut u32` غير محاذٍ، ثم تكتب `write_unaligned` القيمة بأمان.
+3. ينسخ السطر `let crc = footer.crc32;` القيمة لأنها `Copy`، ثم تتحقق `assert_eq!` من الحجم والقيم بدقة.
+
 ## خطأ شائع
 
 > **الخطأ:** افتراض أن `#[repr(C)]` يسرّع الكود تلقائيًا في Rust.
@@ -293,30 +308,15 @@ println!("Option<u32>={}, Option<NonZeroU32>={}",
 ```rust
 #![forbid(unsafe_code)]
 use std::mem::size_of;
-
 #[repr(C)]
-struct DmaDescRaw {
-    flags: u16,
-    dma_addr: u64,
-    byte_len: u32,
-    ring_slot: u16,
-}
-
+struct DmaDescRaw { flags: u16, dma_addr: u64, byte_len: u32, ring_slot: u16 }
 #[repr(C)]
-struct DmaDescCompact {
-    dma_addr: u64,
-    byte_len: u32,
-    flags: u16,
-    ring_slot: u16,
-}
-
+struct DmaDescCompact { dma_addr: u64, byte_len: u32, flags: u16, ring_slot: u16 }
 let raw = DmaDescRaw { flags: 1, dma_addr: 0x8000, byte_len: 1500, ring_slot: 3 };
 let compact = DmaDescCompact { dma_addr: 0x8000, byte_len: 1500, flags: 1, ring_slot: 3 };
-assert_eq!(raw.dma_addr, compact.dma_addr);
-assert_eq!(raw.byte_len, compact.byte_len);
+assert_eq!((raw.dma_addr, raw.byte_len), (compact.dma_addr, compact.byte_len));
 assert_eq!(raw.flags + raw.ring_slot, compact.flags + compact.ring_slot);
-assert_eq!(size_of::<DmaDescRaw>(), 24);
-assert_eq!(size_of::<DmaDescCompact>(), 16);
+assert_eq!((size_of::<DmaDescRaw>(), size_of::<DmaDescCompact>()), (24, 16));
 println!("DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)");
 // DmaDescRaw=24B -> DmaDescCompact=16B (0B padding)
 ```

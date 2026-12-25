@@ -2,7 +2,7 @@
 
 حزمة **`embedded-hal`** (الإصدار 1.0) توفّر **طبقة تجريد عتاد (`HAL` — Hardware Abstraction Layer)** من سمات `#![no_std]` تفصل منطق مشغّل المستشعر (**Driver**) عن الشريحة ونظام التشغيل؛ فيعمل المشغّل نفسه بلا تعديل على المتحكمات (**`MCU`** مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (**`SBC`** مثل `rppal`) وتختبره حتميًا في التكامل المستمر (`CI`) بمحاكيات **`Mock`**!
 
-**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط (`type Error`) ← مشغّل `PressureGauge<SPI, PIN>` مع اختبارات حقن الأعطال ← الاستخدام الحقيقي مع `embedded-hal` 1.0 ← `SpiDevice` مقابل `SpiBus` ومعاملة `transaction` ← ناقل `I2c` (`write_read`) ← سمة `DelayNs` ← ملحق التحصين (`ErrorType` و`E0437`، تعافي `I2C`، `embedded-hal-async` + `embassy`، و`embedded-hal-mock`).
+**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط للأخطاء ← مشغّل مستشعر الضغط مع اختبارات المحاكاة ← الاستخدام الحقيقي مع حزمة `embedded-hal` ← ناقلا `SPI` و`I2C` وسمة التأخير ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: مشغّل دبوس محمول يعمل بلا عتاد فعلي
 
@@ -417,31 +417,16 @@ trait OutputPin {
     fn set_high(&mut self) -> Result<(), Self::Error>;
     fn set_low(&mut self) -> Result<(), Self::Error>;
 }
-
-fn strobe_latch<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
-    pin.set_high()?;
-    pin.set_low()?;
-    pin.set_high()
-}
-
+fn strobe_latch<P: OutputPin>(p: &mut P) -> Result<(), P::Error>
+{ p.set_high().and_then(|()| p.set_low()).and_then(|()| p.set_high()) }
 struct MockPin(Vec<bool>);
 impl OutputPin for MockPin {
     type Error = ();
-    fn set_high(&mut self) -> Result<(), ()> {
-        self.0.push(true);
-        Ok(())
-    }
-    fn set_low(&mut self) -> Result<(), ()> {
-        self.0.push(false);
-        Ok(())
-    }
+    fn set_high(&mut self) -> Result<(), ()> { Ok(self.0.push(true)) }
+    fn set_low(&mut self) -> Result<(), ()> { Ok(self.0.push(false)) }
 }
-
-let mut pin = MockPin(Vec::new());
-strobe_latch(&mut pin).unwrap();
-assert_eq!(pin.0, vec![true, false, true]);
-println!("strobe={:?}", pin.0);
-// strobe=[true, false, true]
+let mut pin = MockPin(vec![]);
+assert_eq!(strobe_latch(&mut pin).map(|()| pin.0), Ok(vec![true, false, true]));
 ```
 
 </details>

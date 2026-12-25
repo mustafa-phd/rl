@@ -4,7 +4,7 @@
 
 لتحقيق **مبدأ أقل صلاحية (`Least Privilege`)**، نحاصر العملية بآليتَين داخل نواة Linux: `seccomp-bpf` (مرشّح يقيّد استدعاءات النظام بقائمة بيضاء) و`Landlock` (وحدة أمان تحصر الوصول داخل مجلد محدد).
 
-**خريطة الدرس:** قائمة بيضاء لاستدعاءات النظام ← ما هو استدعاء النظام ولماذا العزل الأمني ← `OwnedFd` و`BorrowedFd` ← سياسة العزل (`SandboxPolicy`) ← `seccomp-bpf` و`seccompiler` ← `rustix` ومعالجة `EINTR` والكتابة الجزئية ← `Landlock LSM` ← `openat2` و`cap-std` ضد `TOCTOU` ← فصل الامتيازات ← ملحق التحصين (`MSR_LSTAR`/`swapgs`/`KPTI`/`vDSO`، `AUDIT_ARCH`، `TOCTOU`، وتطوّر `Landlock ABI`).
+**خريطة الدرس:** قائمة بيضاء لاستدعاءات النظام ← ما هو استدعاء النظام ولماذا العزل الأمني ← أمان واصفات الملفات ← نمذجة سياسة العزل ← تقييد الاستدعاءات في النواة ← الاستدعاءات الآمنة وعزل نظام الملفات ← مقاومة الروابط الرمزية وفصل الامتيازات ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: قائمة بيضاء (`Default-Deny`) لاستدعاءات النظام
 
@@ -368,47 +368,21 @@ println!("{ok:?} | {bad:?}");
 <summary>الحل المقترح</summary>
 
 ```rust
-mod sandbox {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
-
-    pub struct BootstrapPolicy { allowed: &'static [Syscall] }
-    pub struct WorkerPolicy { allowed: &'static [Syscall] }
-
-    impl BootstrapPolicy {
-        pub fn new() -> Self {
-            Self {
-                allowed: &[
-                    Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit,
-                ],
-            }
-        }
-        pub fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
-        pub fn drop_privileges(self) -> WorkerPolicy {
-            WorkerPolicy { allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit] }
-        }
-    }
-
-    impl WorkerPolicy {
-        pub fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Syscall { Read, Write, Exit, OpenAt, Socket }
+use Syscall::*;
+struct BootstrapPolicy(&'static [Syscall]);
+struct WorkerPolicy(&'static [Syscall]);
+impl BootstrapPolicy {
+    fn new() -> Self { Self(&[OpenAt, Socket, Read, Write, Exit]) }
+    fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) }
+    fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&[Read, Write, Exit]) }
 }
-
-use sandbox::{BootstrapPolicy, Syscall, WorkerPolicy};
-
-fn run_worker(policy: &WorkerPolicy) {
-    assert!(!policy.is_allowed(Syscall::OpenAt) && !policy.is_allowed(Syscall::Socket));
-    assert!(policy.is_allowed(Syscall::Read) && policy.is_allowed(Syscall::Write));
-    assert!(policy.is_allowed(Syscall::Exit));
-}
-
-let bootstrap = BootstrapPolicy::new();
-assert!(bootstrap.is_allowed(Syscall::OpenAt) && bootstrap.is_allowed(Syscall::Socket));
-let worker = bootstrap.drop_privileges(); // انتقال Typestate أحادي الاتجاه
-// تمرير `bootstrap` إلى `run_worker` مستحيل: استُهلك (E0382) ونوعه مختلف (E0308)
-run_worker(&worker);
-println!("privileges dropped");
-// privileges dropped
+impl WorkerPolicy { fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } }
+fn run_worker(p: &WorkerPolicy) { assert!(!p.is_allowed(OpenAt) && p.is_allowed(Read)); }
+let b = BootstrapPolicy::new();
+assert!(b.is_allowed(OpenAt));
+run_worker(&b.drop_privileges()); // انتقال Typestate أحادي الاتجاه
 ```
 
 </details>

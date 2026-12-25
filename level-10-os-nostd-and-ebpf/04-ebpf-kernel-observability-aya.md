@@ -2,7 +2,7 @@
 
 تتيح تقنية **`eBPF` (مرشّح حزم بيركلي الموسّع — Extended Berkeley Packet Filter)** تشغيل برامج مصغّرة يفحصها **مدقّق النواة (`eBPF Verifier`)** رياضيًا، ثم تُترجَم عبر **الترجمة الفورية وقت التشغيل (`JIT` — Just-In-Time Compilation)** إلى تعليمات المعالج الأصلية داخل نواة Linux (`Ring 0`) **بسرعة خط الشبكة (`Wire Speed`)** دون وحدات نواة خطرة (**`LKM`**). وتُمكّنك **`aya`** من كتابة النواة والمحمّل معًا بلغة Rust.
 
-**خريطة الدرس:** قراءة حقل حزمة بلا `panic!` ← قواعد مدقّق `eBPF` ← بنية الآلة الافتراضية (`r0`–`r10`، `PTR_TO_PACKET`) ← مسار `XDP` ← خرائط `eBPF` و`BTF/CO-RE` ← برنامج `aya-ebpf` ومحمّل `aya` ← خطّافات `EDR/IDS` (`Tracepoints` و`BPF_LSM`) ← ملحق التحصين (`tnum`/`bpf_loop`/`Tail Calls`، تحليل RFC الكامل، `AsyncFd`، و`xdp_guard_udp_amp` ونموذج التهديد).
+**خريطة الدرس:** قراءة حقل حزمة بلا توقف فجائي ← قواعد مدقّق النواة ← بنية الآلة الافتراضية وتتبع حدود الحزم ← مسار البيانات السريع `XDP` ← خرائط النواة وقابلية النقل ← بناء برنامج النواة والمحمّل ← خطّافات الرصد الأمني ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: قراءة حقل من حزمة شبكة بلا `panic!`
 
@@ -360,35 +360,18 @@ println!("buffered={buf:?} | dropped={dropped}");
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XdpAction { Pass, Drop }
-
-const ETH_HLEN: usize = 14;
-
 fn xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction {
-    if pkt.len() < ETH_HLEN || pkt.len() > max_len {
-        return XdpAction::Drop;
-    }
-    if pkt.get(..6) == Some(&[0xFF; 6][..]) {
-        return XdpAction::Drop;
-    }
-    XdpAction::Pass
+    let drop = pkt.len() < 14 || pkt.len() > max_len || pkt.get(..6) == Some(&[0xFF; 6][..]);
+    if drop { XdpAction::Drop } else { XdpAction::Pass }
 }
-
 assert_eq!(xdp_allow_or_drop(&[], 1500), XdpAction::Drop);
-assert_eq!(xdp_allow_or_drop(&[0x00; 13], 1500), XdpAction::Drop);
-
-let mut bcast = [0u8; 64];
-bcast[..6].copy_from_slice(&[0xFF; 6]);
-assert_eq!(xdp_allow_or_drop(&bcast, 1500), XdpAction::Drop);
-
-let mut non_bcast = [0u8; 64];
-non_bcast[0] = 0xFF;
-non_bcast[1] = 0x01;
-assert_eq!(xdp_allow_or_drop(&non_bcast, 1500), XdpAction::Pass);
-
-assert_eq!(xdp_allow_or_drop(&[0x00; 2000], 1500), XdpAction::Drop);
-assert_eq!(xdp_allow_or_drop(&[0x00; 64], 1500), XdpAction::Pass);
-println!("xdp_allow_or_drop verified");
-// xdp_allow_or_drop verified
+assert_eq!(xdp_allow_or_drop(&[0; 13], 1500), XdpAction::Drop);
+assert_eq!(xdp_allow_or_drop(&[0xFF; 64], 1500), XdpAction::Drop);
+let mut ok = [0u8; 64];
+ok[0] = 0xFF;
+assert_eq!(xdp_allow_or_drop(&ok, 1500), XdpAction::Pass);
+assert_eq!(xdp_allow_or_drop(&[0; 2000], 1500), XdpAction::Drop);
+assert_eq!(xdp_allow_or_drop(&[0; 64], 1500), XdpAction::Pass);
 ```
 
 </details>

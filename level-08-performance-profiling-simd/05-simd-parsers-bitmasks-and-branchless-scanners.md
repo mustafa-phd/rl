@@ -2,9 +2,9 @@
 
 المحلّلات فائقة السرعة (`simdjson`، `gigatoken`، `simdxml`) تصل إلى **غيغابايت/ثانية** لأنها تستبدل التفرّع بايتًا تلو الآخر بخطّ أنابيب من مرحلتين.
 
-تُصنّف **المرحلة 1** كتل **64 بايت** (عبر **AVX2** وجداول Nibble) أو **8 بايت** (`SWAR`) إلى **أقنعة بتّية (`u64` Bitmasks)** مع حساب التهريب `\` وأقنعة النصوص بلا أي تفرّع، ثم تقفز **المرحلة 2** إلى البتات المضاءة فقط (`trailing_zeros` / `blsr`) لبناء **شريط مسطّح صفري النسخ (`Flat Tape`)** بدل شجرة AST/DOM مبعثرة على الـ Heap.
+تُصنّف **المرحلة 1** كتل **64 بايت** (بتعليمات متجهية) أو **8 بايت** (داخل سجل واحد) إلى **أقنعة بتّية** مع حساب التهريب وأقنعة النصوص بلا تفرّع، ثم تقفز **المرحلة 2** إلى البتات المضاءة فقط لبناء **شريط مسطّح صفري النسخ** بدل شجرة مبعثرة على الكومة.
 
-**خريطة الدرس:** نبدأ ببرنامج `SWAR` قصير يقفز على مواضع الفواصل، ثم ماسح ترويسات `HTTP/1.1` وبرهان `MASK_7F`، ثم تصنيف 64 بايت بـ **AVX2** وجدولَي Nibble، وقناع التهريب و `PCLMULQDQ`/`PMULL`، فتطبيقي `gigatoken` و `simdxml` وإعادة استخدام الشريط عبر `SpanEntry<K>`، ونختم بملحق التحصين الإنتاجي (`Keiser-Lemire 3-LUT`، تحصين `simdxml`، والمرحلة 2 في `simdjson`).
+**خريطة الدرس:** نبدأ ببرنامج قصير يقفز على مواضع الفواصل، ثم ماسح ترويسات HTTP وبرهان الصيغة الخالية من الاستلاف، ثم تصنيف 64 بايت بجدولَي النصف-بايت وقناع التهريب وقناع النصوص، فتطبيقَي تجزئة النصوص وXML وإعادة استخدام الشريط، ونختم بملحق التحصين الإنتاجي.
 
 ## نظرة أولى عملية: مطابقة 8 بايت دفعةً واحدة والقفز على البتات المضاءة
 
@@ -159,6 +159,8 @@ let w = u64::from_le_bytes(*b"[1,-2]  ");
 assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 ```
 
+**لماذا يفشل؟** طرح `0x01` من البايت المطابق `,` (الذي أصبح `0x00` بعد `XOR`) يستلف `1` من البايت المجاور `-` (الذي يساوي `0x01` لأنه `',' ^ 1`)، فيتحوّل `-` إلى صفر أيضًا ويضيء البت 3 خطأً!
+
 ---
 
 ## 1. التصنيف المتجهي لـ 64 بايت بجدولَي Nibble (`_mm256_shuffle_epi8`)
@@ -219,6 +221,10 @@ for (i, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, 
 println!("struct_mask={:#018x}", classify_struct_64_portable(&block));
 // struct_mask=0xc000000180008001
 ```
+
+**شرح خطوةً بخطوة:**
+1. تمرّ `classify_struct_64_portable` على البايتات الـ 64 وتُضيء البت `i` لكل رمز هيكلي عبر `u64::from(hit) << i`.
+2. ينتج القناع `0xc000000180008001` المطابق للبتات `0` و`15` و`31` و`32` و`62` و`63`، ونستخدمه كمرجع لاختبار تطابق نوى `AVX2` و`NEON`.
 
 ---
 
@@ -322,6 +328,10 @@ fn prefix_xor_pmull(mask: u64) -> u64 {
     std::arch::aarch64::vmull_p64(mask, !0u64) as u64
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. على `x86_64` تضرب `_mm_clmulepi64_si128` القناع في القيمة `-1` (جميع البتات `1`) بلا حمل فتنتج `prefix_xor` كاملًا في تعليمة واحدة.
+2. على `aarch64` تنفّذ `vmull_p64(mask, !0u64)` العملية نفسها في سجل `NEON` ثم تقتطع أدنى 64 بتًا.
 
 ---
 
@@ -448,14 +458,14 @@ let mut tape = Vec::with_capacity(8);
 for i in 0..3u8 {
     let f = [b'a' + i; 4];
     scan_into(&f, &mut tape);
-    assert_eq!((tape[0].kind, tape[0].slice(&f)), (1, &f[..]));
+    assert_eq!((tape[0].kind, tape[0].slice(&f), tape.capacity()), (1, &f[..], 8));
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. يخلو `SpanEntry<K>` من أي عمر `'a`، وتستعيد الدالة `slice<'a>(&self, s)` الشريحة الأصلية عند الطلب بزمن `O(1)`.
 2. تستدعي `scan_into` الدالة `out.clear()` لتصفير الطول مع إبقاء سعة المخزن المحجوزة (`capacity() == 8`).
-3. نُعيد استخدام `tape` عبر ثلاثة إطارات محلية قصيرة العمر بصفر تخصيص كومة فيطبع `reused_cap=8`.
+3. نُعيد استخدام `tape` عبر ثلاثة إطارات محلية قصيرة العمر بصفر تخصيص كومة، وتتحقّق `assert_eq!` من تطابق الشريحة وبقاء السعة عند `8` في كل دورة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -494,28 +504,20 @@ println!("first={first}, next={}", m.trailing_zeros());
 
 ```rust
 #![forbid(unsafe_code)]
-
 fn byte_lane_mask(w: u64, target: u8) -> u8 {
-    const LO: u64 = 0x0101_0101_0101_0101;
-    const MASK_7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-    let x = w ^ (LO * u64::from(target));
-    let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
+    const M7F: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+    let x = w ^ (0x0101_0101_0101_0101 * u64::from(target));
+    let z = !(((x & M7F) + M7F) | x | M7F);
     (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
-
 fn first_colon_before_cr(chunk: [u8; 8]) -> Option<usize> {
     let w = u64::from_le_bytes(chunk);
-    let colons = byte_lane_mask(w, b':');
-    let crs = byte_lane_mask(w, b'\r');
-    let before_cr = if crs == 0 { 0xFF } else { (crs & crs.wrapping_neg()) - 1 };
-    let valid_colons = colons & before_cr;
-    (valid_colons != 0).then_some(valid_colons.trailing_zeros() as usize)
+    let (colons, crs) = (byte_lane_mask(w, b':'), byte_lane_mask(w, b'\r'));
+    let valid = colons & if crs == 0 { 0xFF } else { (crs & crs.wrapping_neg()) - 1 };
+    (valid != 0).then_some(valid.trailing_zeros() as usize)
 }
-
 assert_eq!(first_colon_before_cr(*b"Host:a\r\n"), Some(4));
 assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
-println!("http_colon_ok");
-// http_colon_ok
 ```
 </details>
 

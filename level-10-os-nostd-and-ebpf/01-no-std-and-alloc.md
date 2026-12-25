@@ -2,7 +2,7 @@
 
 عندما تكتب نواة نظام تشغيل (Kernel) أو مُحمّل إقلاع (Bootloader) أو برنامجًا لمتحكم دقيق (Bare-Metal)، لا يوجد نظام تشغيل تحته يوفّر ملفات أو خيوطًا أو **ذاكرة كومة (`Heap`)** ديناميكية؛ لذلك تقسم Rust مكتبتها إلى ثلاث طبقات: **`core`** (تعمل في كل مكان بلا نظام تشغيل)، ثم **`alloc`** (تضيف `Vec`/`String`/`Box` إذا وفّرت مخصّص ذاكرة)، ثم **`std`** (تضيف خدمات نظام التشغيل الكاملة).
 
-**خريطة الدرس:** تنسيق نص على المكدّس بلا `Heap` ← مقارنة `core` و`alloc` و`std` ← السعة الثابتة (`<const N: usize>` و`const fn`) ← مكتبة `StackLog<N>` ← الملف التنفيذي المجرد (`#![no_main]` و`#[panic_handler]` و`_start`) ← الحزم مزدوجة الوضع ← استراتيجيات `panic` ومجموعات `heapless` ← ملحق التحصين (`memory.x`، `BumpAlloc`، `DSE`/`stack-buf-primitives`، و`SecureFrame`).
+**خريطة الدرس:** تنسيق نص على المكدّس بلا كومة ← مقارنة الطبقات الثلاث للغة ← السعة الثابتة وقت الترجمة ← مكتبة تسجيل آمنة ← الملف التنفيذي المجرد ونقطة الدخول ← الحزم مزدوجة الوضع ← استراتيجيات التوقف والمجموعات الثابتة ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: تنسيق نص كامل بلا ذاكرة كومة (`Heap`)
 
@@ -283,8 +283,8 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 
 ## خطأ شائع
 
-> **الخطأ:** الظن بأن `#![no_std]` يمنعك من التنسيق النصي (`write!`) أو `Iterator` أو `Result` أو `AtomicUsize` — أو الظن بأن `format!` يعمل داخل `core` وحدها.
-> **التصحيح:** كل قوة Rust الأساسية (`Option`, `Result`, `Iterator`, `core::fmt::Write` مع `write!`, `core::sync::atomic`) موجودة داخل **`core`** وتعمل في `#![no_std]` بلا OS ولا Heap؛ أما `format!` فيُخصّص `String` على الـ Heap، لذا لا يتوفر في `core` بل يتطلب حزمة **`alloc`** (`alloc::format!`) مع مخصّص `GlobalAlloc`.
+- **الخطأ:** الظن بأن `#![no_std]` يمنعك من التنسيق النصي أو المكرّرات أو الذرّيات — أو الظن بأن ماكرو `format!` يعمل داخل مكتبة `core` وحدها.
+- **التصحيح:** كل قوة Rust الأساسية (مثل `Option` و`Result` والمكرّرات و`write!` والعمليات الذرّية) موجودة في **`core`** وتعمل بلا نظام تشغيل ولا كومة؛ أما `format!` فيُخصّص نصًا على الكومة، لذا يتطلب حزمة **`alloc`** مع مخصّص ذاكرة عام.
 
 ## توقّع النتيجة
 
@@ -318,49 +318,21 @@ println!("x={x}");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct BumpSlab<const N: usize> {
-    mem: [u8; N],
-    cursor: usize,
-}
-
+struct BumpSlab<const N: usize> { mem: [u8; N], cursor: usize }
 impl<const N: usize> BumpSlab<N> {
-    const fn new() -> Self {
-        Self { mem: [0; N], cursor: 0 }
-    }
-
+    const fn new() -> Self { Self { mem: [0; N], cursor: 0 } }
     fn alloc_aligned(&mut self, len: usize, align: usize) -> Option<&mut [u8]> {
-        if !align.is_power_of_two() {
-            return None;
-        }
-        let mask = align - 1;
-        let start = self.cursor.checked_add(mask)? & !mask;
-        let end = start.checked_add(len)?;
-        if end > N {
-            return None;
-        }
+        if !align.is_power_of_two() { return None; }
+        let start = self.cursor.checked_add(align - 1)? & !(align - 1);
+        let end = start.checked_add(len).filter(|&e| e <= N)?;
         self.cursor = end;
         Some(&mut self.mem[start..end])
     }
-
-    const fn used(&self) -> usize {
-        self.cursor
-    }
 }
-
-let mut slab = BumpSlab::<16>::new();
-assert!(slab.alloc_aligned(1, 3).is_none()); // محاذاة ليست قوة للعدد 2
-let a = slab.alloc_aligned(1, 1).unwrap();
-a[0] = 0xAA;
-let b = slab.alloc_aligned(4, 4).unwrap(); // تبدأ عند الإزاحة 4 وتنتهي عند 8
-b.copy_from_slice(&[1, 2, 3, 4]);
-assert_eq!(slab.used(), 8);
-assert!(slab.alloc_aligned(10, 8).is_none()); // يتجاوز السعة 16 -> لا يتغيّر cursor
-assert_eq!(slab.used(), 8);
-let c = slab.alloc_aligned(8, 8).unwrap();
-c.fill(0xFF);
-assert_eq!(slab.used(), 16);
-println!("bump slab aligned used={}", slab.used());
-// bump slab aligned used=16
+let mut s = BumpSlab::<16>::new();
+assert!(s.alloc_aligned(1, 3).is_none() && s.alloc_aligned(1, 1).is_some());
+assert!(s.alloc_aligned(4, 4).is_some() && s.alloc_aligned(10, 8).is_none());
+assert!(s.alloc_aligned(8, 8).is_some() && s.cursor == 16);
 ```
 
 </details>

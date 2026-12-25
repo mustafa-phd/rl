@@ -2,7 +2,7 @@
 
 التخاطب مع العتاد — مثل منفذ الاتصال التسلسلي (**`UART`** — Universal Asynchronous Receiver-Transmitter) والمؤقّتات — يتم عبر **سجلات الإدخال/الإخراج المربوطة بالذاكرة (`MMIO` — Memory-Mapped I/O)**؛ حيث يمثّل عنوان ذاكرة محدد سجلًا ماديًا داخل الشريحة لا خانة `RAM` عادية. القراءة والكتابة العادية هناك خطيرة لأن **محسّن `LLVM`** (البنية الخلفية للمترجم) قد **يحذفها أو يدمجها أو يخزّنها مؤقتًا في سجل المعالج**.
 
-**خريطة الدرس:** قراءة وكتابة متطايرة لسجل `UART` ← لماذا تفشل القراءة العادية مع `MMIO` ← أعلام البتّات ← غلاف سجل متطاير (`HwReg<T>`) ← طبقة `PAC` (`svd2rust`) ← المقاطعات (`ISR`) والأقسام الحرجة (`critical-section`) ← طابور `SPSC` ومقارنة `volatile` بـ `Atomic` ← ملحق التحصين (تشارك المؤشرات `Aliasing`، `MmioReg<T: MmioWord>`، `HwCell<T, M>`، `PRIMASK`/`BASEPRI`، `Cortex-M0`، وتماسك `DMA`).
+**خريطة الدرس:** قراءة وكتابة متطايرة لسجل عتاد ← لماذا تفشل القراءة العادية مع سجلات العتاد ← أعلام البتّات ← غلاف سجل متطاير ← طبقة وصول المحيطيات المولَّدة ← المقاطعات والأقسام الحرجة ← الطابور الحلقي ومقارنة المتطاير بالذرّي ← ملحق التحصين الإنتاجي.
 
 ## مثال عملي: قراءة وكتابة متطايرة لسجل `UART`
 
@@ -112,26 +112,22 @@ impl<T: Copy> HwReg<T> {
 use core::{cell::UnsafeCell, ptr};
 #[repr(transparent)] struct HwReg<T>(UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
-    const fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
-    fn load(&self) -> T {
-        // SAFETY: `self.0.get()` محاذٍ وصالح لـ `T` بحياة `&self`.
-        unsafe { ptr::read_volatile(self.0.get()) }
+    fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
+        // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشّر `self.0.get()` محاذٍ وصالح.
+        let cur = unsafe { ptr::read_volatile(self.0.get()) };
+        // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة في السجل.
+        unsafe { ptr::write_volatile(self.0.get(), f(cur)) };
     }
-    fn store(&mut self, v: T) {
-        // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة.
-        unsafe { ptr::write_volatile(self.0.get(), v) };
-    }
-    fn update<F: FnOnce(T) -> T>(&mut self, f: F) { self.store(f(self.load())); }
 }
-let mut ctrl = HwReg::new(0b0001u32);
+let mut ctrl = HwReg(UnsafeCell::new(0b0001u32));
 ctrl.update(|v| v | 0b0110);
 ctrl.update(|v| v & !0b0010);
-println!("hw_reg = {:#06b}", ctrl.load());
+println!("hw_reg = {:#06b}", ctrl.0.into_inner());
 // hw_reg = 0b0101
 ```
 
 **شرح خطوة بخطوة:**
-1. تقرأ `update` القيمة الحالية عبر `self.load()`، وتمرّرها إلى الدالة المغلقة `f`، ثم تكتب النتيجة عبر `self.store(n)`.
+1. تقرأ `update` القيمة الحالية عبر `ptr::read_volatile`، وتمرّرها إلى الدالة المغلقة `f`، ثم تكتب النتيجة عبر `ptr::write_volatile`.
 2. يفعّل السطر الأول البتّين `1` و`2` (`0b0111`)، ثم يُطفئ السطر الثاني البت `1` فقط عبر `& !0b0010` لتبقى النتيجة `0b0101`.
 
 > **تطبيق عملي قابل للتشغيل:** اختبر غلاف `VolatileReg<T, M>` بأوضاع الوصول المختومة (`ReadOnly` / `WriteOnly` / `ReadWrite`) ودواله `set_bits` و`clear_bits` و`wait_ready` مع `dma_fence` في [`src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) ضمن [`level-10-nostd`](../examples/level-10-nostd/) عبر:
@@ -319,10 +315,38 @@ unsafe {
 
 ## تحدي
 
-ابنِ طابور تفريغ دفعي خالٍ من الأقفال `BatchRing<const N: usize>` بصفر `unsafe` يضمّ `push(&self, byte: u8) -> Result<(), u8>`، وأضف دالتَين للمستهلِك: `fn len(&self) -> usize` لحساب البايتات الجاهزة عبر `wrapping_sub` بترتيب `Acquire`، ودالة `fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت دفعةً واحدة ثم نشر `head` الجديد بترتيب `Release`؛ واختبرها عبر الالتفاف حول حدود المخزن (`N = 4`).
+ابنِ طابور تفريغ دفعي خالٍ من الأقفال `BatchRing<const N: usize>` بصفر `unsafe` يضمّ `fn len(&self) -> usize` (عبر `wrapping_sub` بترتيب `Acquire`) و`fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت ثم نشر `head` بترتيب `Release`؛ واختبره عبر الالتفاف (`N = 4` من `head = 3` إلى `tail = 7`، والنسخة الكاملة مع `push` في الملحق).
 
 <details>
 <summary>الحل المقترح</summary>
+
+```rust
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
+impl<const N: usize> BatchRing<N> {
+    fn len(&self) -> usize { self.tail.load(Acquire).wrapping_sub(self.head.load(Acquire)) }
+    fn drain_to(&self, dst: &mut [u8]) -> usize {
+        let (h, t) = (self.head.load(Relaxed), self.tail.load(Acquire));
+        let n = t.wrapping_sub(h).min(dst.len());
+        for i in 0..n { dst[i] = self.buf[h.wrapping_add(i) & (N - 1)].load(Relaxed); }
+        if n > 0 { self.head.store(h.wrapping_add(n), Release); }
+        n
+    }
+}
+let r = BatchRing { buf: b"DEFC".map(AtomicU8::new), head: 3.into(), tail: 7.into() };
+let mut out = [0u8; 4];
+assert_eq!((r.len(), r.drain_to(&mut out), &out, r.len()), (4, 4, b"CDEF", 0));
+```
+
+</details>
+
+---
+
+## ملحق: التحصين المتقدّم للإنتاج
+
+### 0. الطابور الحلقي الكامل `BatchRing<const N: usize>` مع `push` والتفريغ الدفعي
+
+يكمل هذا المقتطف بنية التحدي بدالة الإنشاء الثابتة `const fn new()` ودالة المنتج `push(&self, byte: u8)` لإتمام دورة المنتج والمستهلِك الكاملة عبر حدود الالتفاف:
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -339,9 +363,7 @@ impl<const N: usize> BatchRing<N> {
     }
     fn push(&self, byte: u8) -> Result<(), u8> {
         let (tail, head) = (self.tail.load(Ordering::Relaxed), self.head.load(Ordering::Acquire));
-        if tail.wrapping_sub(head) == N {
-            return Err(byte);
-        }
+        if tail.wrapping_sub(head) == N { return Err(byte); }
         self.buf[tail & (N - 1)].store(byte, Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Ok(())
@@ -366,15 +388,7 @@ assert_eq!(ring.drain_to(&mut first), 2);
 for &b in b"CDEF" { assert_eq!(ring.push(b), Ok(())); }
 assert_eq!(ring.drain_to(&mut wrapped), 4);
 assert_eq!((&first, &wrapped, ring.len()), (b"AB", b"CDEF", 0));
-println!("spsc drain wrapped={}", core::str::from_utf8(&wrapped).unwrap());
-// spsc drain wrapped=CDEF
 ```
-
-</details>
-
----
-
-## ملحق: التحصين المتقدّم للإنتاج
 
 ### 1. تشارك المؤشرات (`Aliasing`) وحدّ المحاكاة: `UnsafeCell<T>` مقابل `*mut T`
 
