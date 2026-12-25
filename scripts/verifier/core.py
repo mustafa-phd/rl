@@ -259,6 +259,11 @@ COURSE_FORBIDDEN_MACOS_XNU_RE = re.compile(
     re.I,
 )
 
+COURSE_FORBIDDEN_WORDPRESS_RE = re.compile(
+    r"\b(?:wordpress|wp-content|wp-admin|wp-login|wp-includes|woocommerce|wp-cli)\b",
+    re.I,
+)
+
 LESSON_FORBIDDEN_WINDOWS_PE_RE = re.compile(
     r"(?:\bPE/COFF\b|\bIMAGE_DOS_HEADER\b|\bIMAGE_NT_HEADERS\b|\bpe_parser\b|\b(?:x86_64|aarch64|i686)-pc-windows-msvc\b|\bwindows-msvc\b|\bmsvc\b)",
     re.I,
@@ -302,35 +307,6 @@ TYPESTATE_LINT_ALLOW_FILE_RE = re.compile(r"//\s*typestate-lint:\s*allow-file\b"
 
 MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{")
 
-GENERIC_STRUCT_DECL_RE = re.compile(
-    r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*<([^>]+)>\s*\{"
-)
-
-SIMPLE_STRUCT_DECL_RE = re.compile(
-    r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*\{"
-)
-
-ZST_STRUCT_DECL_RE = re.compile(
-    r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)\s*(?:;|\(\s*(?:\(\s*\))?\s*\)\s*;)"
-)
-
-PUB_UNIT_STRUCT_DECL_RE = re.compile(
-    r"\bpub(?:\([^)]*\))?\s+struct\s+([A-Z]\w*)\s*"
-    r"(?:;|\{\s*\}|\(\s*(?:pub(?:\([^)]*\))?\s+\(\s*\)\s*,?\s*)?\)\s*;)"
-)
-
-SEALED_IMPL_FOR_RE = re.compile(
-    r"\bimpl\s+(?:(?:[A-Za-z_]\w*::)*(?:sealed|private)|super)::Sealed[A-Za-z0-9_]*\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
-)
-
-UNQUALIFIED_SEALED_IMPL_FOR_RE = re.compile(
-    r"\bimpl\s+Sealed[A-Za-z0-9_]*\s+for\s+(?:[A-Za-z_]\w*::)*([A-Z]\w*)\s*\{"
-)
-
-SEALED_MOD_TRAIT_DECL_RE = re.compile(
-    r"\b(?:pub(?:\([^)]*\))?\s+)?trait\s+([A-Z][A-Za-z0-9_]*)\b"
-)
-
 WEBHOOK_NONCE_PARAM_RE = re.compile(r"\bnonce\s*:")
 
 WEBHOOK_NONCE_IDENT_RE = re.compile(r"\bnonce\b")
@@ -342,8 +318,6 @@ WEBHOOK_MAC_CALL_RE = re.compile(
 WEBHOOK_MAC_UPDATE_CALL_RE = re.compile(r"\.\s*update\s*\(")
 
 PHANTOM_DATA_START_RE = re.compile(r"\bPhantomData\s*<")
-
-PUB_FIELD_RE = re.compile(r"(?:^|[,{])\s*pub(?:\([^)]*\))?\s+[A-Za-z_]\w*\s*:", re.M)
 
 MAX_JWT_LEEWAY_SECS = 30
 
@@ -382,14 +356,6 @@ REVOCATION_STORE_TRAIT_RE = re.compile(r"\btrait\s+RevocationStore\b[^{]*\{")
 
 RETENTION_LEEWAY_FN_RE = re.compile(r"\bfn\s+retention_leeway_secs\s*\(")
 
-JWT_CLAIMS_STRUCT_RE = re.compile(r"\bstruct\s+\w*Claims\w*\s*(?:<[^>]*>)?\s*\{")
-
-JWT_CLAIMS_FIELD_RE = re.compile(r"\b(?:sub|iss|aud|exp|iat|nbf)\s*:")
-
-JWT_AUD_STRING_RE = re.compile(r"\baud\s*:\s*(?:String|&\s*(?:'[A-Za-z_]\w*\s+)?str)\b")
-
-JWT_TIMESTAMP_USIZE_RE = re.compile(r"\b(exp|iat|nbf)\s*:\s*usize\b")
-
 PASETORS_IMPLICIT_ASSERTION_RE = re.compile(
     r"\bpasetors::(?:[\w:]*\bImplicitAssertion\b|\{[^}]*\bImplicitAssertion\b)"
 )
@@ -401,50 +367,6 @@ EXTERNAL_HEADER_SERDE_RE = re.compile(r"\bserde\b", re.I)
 CT_EQ_HELPER_NAME_RE = re.compile(
     r"^(?:[A-Za-z0-9_]+_)?(?:ct_eq(?:_[A-Za-z0-9_]+)?|constant_time_eq|verify_pinned_fingerprint)$"
 )
-
-CT_SELECT_SWAP_HELPER_NAME_RE = re.compile(
-    r"^(?:ct_select|ct_swap|ct_lookup)(?:_[A-Za-z0-9_]+)?$|^array_index_mask_nospec$"
-)
-
-STD_HINT_BLACK_BOX_CALL_RE = re.compile(r"\b(?:std|core)::hint::black_box\s*\(")
-
-IMPORTED_HINT_MOD_RE = re.compile(
-    r"\buse\s+(?:std|core)::(?:"
-    r"hint\s*;"
-    r"|hint::\{[^}]*\bself\b[^}]*\}"
-    r"|\{[^}]*\bhint\b(?!\s*::)[^}]*\}"
-    r")"
-)
-
-HINT_BLACK_BOX_CALL_RE = re.compile(r"\bhint::black_box\s*\(")
-
-IMPORTED_BLACK_BOX_RE = re.compile(
-    r"\buse\s+(?:std|core)::hint::(?:\{[^}]*(?:\bblack_box\b|\*)[^}]*\}|black_box\b|\*)"
-)
-
-BARE_BLACK_BOX_CALL_RE = re.compile(r"\bblack_box\s*\(")
-
-SUBTLE_CT_EQ_RE = re.compile(r"\bsubtle::ConstantTimeEq\b")
-
-IMPORTED_SUBTLE_CT_EQ_RE = re.compile(
-    r"\buse\s+subtle::(?:\{[^}]*(?:\bConstantTimeEq\b|\*)[^}]*\}|ConstantTimeEq\b|\*)"
-)
-
-METHOD_CT_EQ_CALL_RE = re.compile(r"\.\s*ct_eq\s*\(")
-
-SUBTLE_CONDITIONAL_SELECT_RE = re.compile(
-    r"\bsubtle::(?:ConditionallySelectable|\w+::conditional_(?:select|swap))\b"
-)
-
-IMPORTED_SUBTLE_SELECT_RE = re.compile(
-    r"\buse\s+subtle::(?:\{[^}]*(?:\bConditionallySelectable\b|\*)[^}]*\}|ConditionallySelectable\b|\*)"
-)
-
-CONDITIONAL_SELECT_CALL_RE = re.compile(r"(?:\.|::)\s*conditional_(?:select|swap)\s*\(")
-
-UNIMPLEMENTED_STUB_RE = re.compile(r"\b(?:todo|unimplemented)\s*!\s*[\(\[\{]")
-
-IN_FILE_CT_DELEGATION_RE = re.compile(r"\b(?:self::)?(ct_eq|constant_time_eq)\s*\(")
 
 TEST_ATTR_NAME_RE = re.compile(r"^\s*(?:[A-Za-z_]\w*::)*test\b")
 
@@ -472,8 +394,6 @@ EX05_OIDC_AZP_TEMPORAL_VECTORS = (
     "OidcError::TokenLifetimeExceeded",
     "iat: None",
 )
-
-EX05_PUB_MOD_RE = re.compile(r"^\s*pub\s+mod\s+([A-Za-z_]\w*)\s*;", re.M)
 
 EX09_TOKEN_LIFETIME_VECTORS = (
     "DEFAULT_MAX_TOKEN_AGE_SECS",
@@ -543,10 +463,6 @@ ALLOWED_UNSAFE_CRATES = frozenset(
 )
 
 FORBID_UNSAFE_CODE_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
-
-UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
-
-SAFETY_COMMENT_RE = re.compile(r"(?://|/\*)\s*SAFETY:")
 
 ZEROIZE_REQUIRED_CRYPTO_CRATES = ("hmac", "sha2")
 
@@ -1845,13 +1761,11 @@ __all__ = [
     "ANTI_SPOILER_EXERCISE_DIR_RE",
     "ANTI_SPOILER_LEVEL_DIR_RE",
     "ARABIC_EXERCISE_COUNT_RE",
-    "BARE_BLACK_BOX_CALL_RE",
     "BLOCKQUOTE_PREFIX_RE",
     "CANONICAL_PORT_REJECTION_VECTORS",
     "CARGO_PACKAGE_ARG_RE",
     "CARGO_TOML_PACKAGE_NAME_RE",
     "CHECKED_ARITH_OPTION_ORD_RE",
-    "CONDITIONAL_SELECT_CALL_RE",
     "COURSE_FORBIDDEN_GAMEDEV_RE",
     "COURSE_FORBIDDEN_GUI_RE",
     "COURSE_FORBIDDEN_MACOS_XNU_RE",
@@ -1859,8 +1773,8 @@ __all__ = [
     "COURSE_FORBIDDEN_RUSQLITE_RE",
     "COURSE_FORBIDDEN_WASM_RE",
     "COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE",
+    "COURSE_FORBIDDEN_WORDPRESS_RE",
     "CT_EQ_HELPER_NAME_RE",
-    "CT_SELECT_SWAP_HELPER_NAME_RE",
     "CodeBlock",
     "CompileFailDoctest",
     "DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS",
@@ -1889,7 +1803,6 @@ __all__ = [
     "EX05_ALG_NONE_WHITESPACE_VECTORS",
     "EX05_JWKS_COOLDOWN_VECTORS",
     "EX05_OIDC_AZP_TEMPORAL_VECTORS",
-    "EX05_PUB_MOD_RE",
     "EX09_TOKEN_LIFETIME_VECTORS",
     "EX10_NOSTD_PARITY_VECTORS",
     "EX11_HARDENING_PARITY_VECTORS",
@@ -1900,28 +1813,17 @@ __all__ = [
     "EX_CRATE_LEVEL_RE",
     "EX_CRATE_NAME_RE",
     "FORBID_UNSAFE_CODE_RE",
-    "GENERIC_STRUCT_DECL_RE",
     "GRAPHQL_RECURSIVE_DFS_RE",
     "GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE",
-    "HINT_BLACK_BOX_CALL_RE",
     "HTML_DETAILS_SUMMARY_RE",
     "HTML_WRAPPER_LINE_RE",
     "HTTPS_MARKDOWN_LINK_RE",
-    "IMPORTED_BLACK_BOX_RE",
-    "IMPORTED_HINT_MOD_RE",
-    "IMPORTED_SUBTLE_CT_EQ_RE",
-    "IMPORTED_SUBTLE_SELECT_RE",
     "INLINE_ASM_RE",
     "INLINE_CODE_RE",
-    "IN_FILE_CT_DELEGATION_RE",
-    "JWT_AUD_STRING_RE",
     "JWT_CASE_SENSITIVE_TYP_RE",
-    "JWT_CLAIMS_FIELD_RE",
-    "JWT_CLAIMS_STRUCT_RE",
     "JWT_LEEWAY_ASSIGN_RE",
     "JWT_LIFETIME_BOUND_GUARD_RE",
     "JWT_NBF_EXP_WINDOW_GUARD_RE",
-    "JWT_TIMESTAMP_USIZE_RE",
     "JWT_VALIDATE_NBF_RE",
     "JWT_VALIDATION_NEW_RE",
     "LABELED_SUMMARY_HEADING_RE",
@@ -1935,7 +1837,6 @@ __all__ = [
     "MARKDOWN_TABLE_SEP_RE",
     "MAX_CLOSING_TAKEAWAYS",
     "MAX_JWT_LEEWAY_SECS",
-    "METHOD_CT_EQ_CALL_RE",
     "MIN_CLOSING_TAKEAWAYS",
     "MIN_LEVEL12_DOCKER_RUST_VERSION",
     "MOD_DECL_RE",
@@ -1945,8 +1846,6 @@ __all__ = [
     "PARENT_EXAMPLES_SCRIPT_RE",
     "PASETORS_IMPLICIT_ASSERTION_RE",
     "PHANTOM_DATA_START_RE",
-    "PUB_FIELD_RE",
-    "PUB_UNIT_STRUCT_DECL_RE",
     "README_OUT_OF_SCOPE_DISCLAIMER_RE",
     "README_TABLE_ROW_GUARDRAIL_PATHS",
     "REDUNDANT_BLOCK_EDITIONS",
@@ -1966,18 +1865,11 @@ __all__ = [
     "RustLexResult",
     "LEAKED_PROMPT_META_RE",
     "RUST2024_LEGACY_ADDR_OF_MACRO_RE",
-    "SAFETY_COMMENT_RE",
-    "SEALED_IMPL_FOR_RE",
-    "SEALED_MOD_TRAIT_DECL_RE",
     "SECURITY_DRIFT_LINT_ALLOW_FILE_RE",
     "SECURITY_DRIFT_LINT_ALLOW_RE",
     "SERDE_DERIVE_RE",
-    "SIMPLE_STRUCT_DECL_RE",
     "SKIP_COMMENT_PREFIXES",
     "SOURCE_BOILERPLATE_RE",
-    "STD_HINT_BLACK_BOX_CALL_RE",
-    "SUBTLE_CONDITIONAL_SELECT_RE",
-    "SUBTLE_CT_EQ_RE",
     "Stats",
     "TEST_ATTR_LINE_RE",
     "TEST_ATTR_NAME_RE",
@@ -1988,9 +1880,6 @@ __all__ = [
     "TYPESTATE_LINT_ALLOW_FILE_RE",
     "TYPESTATE_LINT_ALLOW_RE",
     "UNCODED_COMPILE_FAIL_MARKER_RE",
-    "UNIMPLEMENTED_STUB_RE",
-    "UNQUALIFIED_SEALED_IMPL_FOR_RE",
-    "UNSAFE_BLOCK_RE",
     "UNSAFE_CODE_RE",
     "WEBHOOK_MAC_CALL_RE",
     "WEBHOOK_MAC_UPDATE_CALL_RE",
@@ -2000,7 +1889,6 @@ __all__ = [
     "ZERO_DEPENDENCY_CLAIM_RE",
     "ZERO_DEP_DEFAULT_SCOPE_RE",
     "ZERO_DEP_RUNTIME_SCOPE_RE",
-    "ZST_STRUCT_DECL_RE",
     "_FENCE_OPEN_RE",
     "_FN_DECL_RE",
     "_FN_QUALIFIER_WORDS",

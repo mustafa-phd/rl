@@ -25,20 +25,7 @@ from verifier.snapshot import snapshot_read_text
 
 # Narrow allowlist of pre-existing unused module-level regexes in locked
 # modules that are outside the current refactor scope. Do NOT add new entries.
-_FROZEN_LEGACY_UNUSED_REGEXES: Dict[str, frozenset[str]] = {
-    "scripts/verifier/core.py": frozenset(
-        {
-            "GENERIC_STRUCT_DECL_RE",
-            "UNSAFE_BLOCK_RE",
-            "SAFETY_COMMENT_RE",
-        }
-    ),
-    "scripts/verifier/markdown_checks.py": frozenset(
-        {
-            "MARKDOWN_HTTP_LINK_URL_RE",
-        }
-    ),
-}
+_FROZEN_LEGACY_UNUSED_REGEXES: Dict[str, frozenset[str]] = {}
 
 _CFG_TEST_PROBE_STRINGS: Tuple[str, ...] = (
     "#[cfg(test)]",
@@ -208,11 +195,12 @@ def verify_verifier_meta_lint(
                     f"{rel_posix}: verifier-meta-lint: failed to parse Python module ({exc})"
                 )
 
-    # Collect all referenced names across scripts/ (Load names, attributes, imports).
+    # Collect all actually referenced names across scripts/ (Load names, attributes,
+    # and ImportFrom aliases whose local bound name is actually loaded in that file).
     global_refs: Set[str] = set()
-    per_file_load_refs: Dict[pathlib.Path, Set[str]] = {}
     for py_file, tree in parsed_trees.items():
         load_refs: Set[str] = set()
+        imported_aliases: List[Tuple[str, str]] = []
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 load_refs.add(node.id)
@@ -222,8 +210,11 @@ def verify_verifier_meta_lint(
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     if alias.name != "*":
-                        global_refs.add(alias.name)
-        per_file_load_refs[py_file] = load_refs
+                        local_name = alias.asname or alias.name
+                        imported_aliases.append((alias.name, local_name))
+        for orig_name, local_name in imported_aliases:
+            if local_name in load_refs:
+                global_refs.add(orig_name)
 
     for py_file in verifier_py_files:
         tree = parsed_trees.get(py_file)

@@ -6053,6 +6053,43 @@ class TestLevel04Guardrails(unittest.TestCase):
             verify_course.verify_lesson_exercise_anti_spoilers(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
+    def test_recursive_todo_collectors_discover_nested_submodule_stubs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            nested_dir = root / "exercises" / "ex-05-web-db" / "src" / "rest_patterns"
+            nested_dir.mkdir(parents=True)
+            (root / "exercises" / "ex-05-web-db" / "src" / "lib.rs").write_text(
+                "pub mod rest_patterns;\n",
+                encoding="utf-8",
+            )
+            (nested_dir / "nested.rs").write_text(
+                "pub fn nested_free_stub() -> u32 {\n"
+                "    todo!()\n"
+                "}\n\n"
+                "pub struct NestedSvc;\n"
+                "impl NestedSvc {\n"
+                "    pub fn nested_impl_stub(&self) -> bool {\n"
+                "        todo!()\n"
+                "    }\n"
+                "}\n\n"
+                "pub trait NestedTrait {\n"
+                "    fn nested_trait_stub(&self) -> usize {\n"
+                "        todo!()\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            src_dir = root / "exercises" / "ex-05-web-db" / "src"
+            free_stubs = verify_course.collect_exercise_todo_free_fns(src_dir, repo_root=root)
+            impl_stubs = verify_course.collect_exercise_todo_impl_methods(src_dir, repo_root=root)
+            trait_stubs = verify_course.collect_exercise_todo_trait_methods(src_dir, repo_root=root)
+
+            expected_rel = "exercises/ex-05-web-db/src/rest_patterns/nested.rs"
+            self.assertEqual(free_stubs.get("nested_free_stub"), expected_rel)
+            self.assertEqual(impl_stubs.get(("NestedSvc", "nested_impl_stub")), expected_rel)
+            self.assertEqual(trait_stubs.get(("NestedTrait", "nested_trait_stub")), expected_rel)
+
 
 if __name__ == "__main__":
     unittest.main()

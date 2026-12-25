@@ -5898,5 +5898,173 @@ class TestRustIgnorePositiveAstSafetyAudit(unittest.TestCase):
         )
 
 
+class TestPhase1VerifierHardening(unittest.TestCase):
+    def test_allowed_bridge_files_honored_in_cross_level_topic_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bridge = root / "level-05-web-and-databases" / "03-bridge.md"
+            non_bridge = root / "level-05-web-and-databases" / "04-other.md"
+            bridge.parent.mkdir(parents=True)
+            content = "## مقدمة عن TopicX\n\nشرح TopicX هنا.\n"
+            bridge.write_text(content, encoding="utf-8")
+            non_bridge.write_text(content, encoding="utf-8")
+
+            rule = verify_course.CrossLevelTopicOwnershipRule(
+                topic_id="demo-bridge-topic",
+                domain="auth",
+                display_name="TopicX",
+                canonical_owners=("level-06-web-and-application-security/01-auth.md",),
+                owner_labels=("Level 6.1",),
+                heading_pattern=verify_course.re.compile(r"\bTopicX\b"),
+                prose_signal_pattern=verify_course.re.compile(r"\bTopicX\b"),
+                allowed_bridge_files=("level-05-web-and-databases/03-bridge.md",),
+            )
+            with mock.patch.object(
+                verify_course._markdown_checks,
+                "CROSS_LEVEL_TOPIC_OWNERS",
+                (rule,),
+            ):
+                bridge_errors: list[str] = []
+                verify_course.verify_cross_level_topic_ownership(
+                    root, bridge_errors, lesson_files=[bridge]
+                )
+                self.assertEqual(bridge_errors, [])
+
+                non_bridge_errors: list[str] = []
+                verify_course.verify_cross_level_topic_ownership(
+                    root, non_bridge_errors, lesson_files=[non_bridge]
+                )
+                self.assertEqual(len(non_bridge_errors), 1, non_bridge_errors)
+                self.assertIn("TopicX", non_bridge_errors[0])
+
+    def test_excluded_platform_domains_scans_sources_readme_and_wordpress(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            # 1. مصادر.txt with excluded PE/COFF reference is flagged.
+            sources = root / "مصادر.txt"
+            sources.write_text("- Microsoft PE/COFF Format — https://example.com\n", encoding="utf-8")
+            src_errors: list[str] = []
+            verify_course.verify_excluded_platform_domains(
+                sources, sources.read_text(encoding="utf-8"), root, src_errors
+            )
+            self.assertEqual(len(src_errors), 1, src_errors)
+            self.assertIn("مصادر.txt:1", src_errors[0])
+
+            # 2. Root README.md allows explicit out-of-scope disclaimer line, flags leaks elsewhere.
+            readme = root / "README.md"
+            readme_text = (
+                "- **خارج النطاق (مستبعَد صراحةً):** داخليات أنظمة `Windows Internals` و`macOS XNU`.\n"
+                "- شرح `WordPress` و `wp-admin` هنا.\n"
+            )
+            readme.write_text(readme_text, encoding="utf-8")
+            readme_errors: list[str] = []
+            verify_course.verify_excluded_platform_domains(
+                readme, readme_text, root, readme_errors
+            )
+            self.assertEqual(len(readme_errors), 2, readme_errors)
+            self.assertTrue(all("README.md:2" in e for e in readme_errors), readme_errors)
+            self.assertTrue(any("WordPress" in e for e in readme_errors), readme_errors)
+            self.assertTrue(any("wp-admin" in e for e in readme_errors), readme_errors)
+
+            # 3. Level README with excluded Windows/WordPress term is flagged.
+            lvl_readme = root / "level-06-web-and-application-security" / "README.md"
+            lvl_readme.parent.mkdir(parents=True)
+            lvl_text = "# Level 6\n\nفحص `wp-login.php` على خادم ويب.\n"
+            lvl_readme.write_text(lvl_text, encoding="utf-8")
+            lvl_errors: list[str] = []
+            verify_course.verify_excluded_platform_domains(
+                lvl_readme, lvl_text, root, lvl_errors
+            )
+            self.assertEqual(len(lvl_errors), 1, lvl_errors)
+            self.assertIn("wp-login", lvl_errors[0])
+
+    def test_short_fn_main_wrapper_detected_with_three_plus_doc_or_attr_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-01-foundations" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            md = (
+                "# Demo\n\n"
+                "```rust\n"
+                "/// Doc line 1\n"
+                "/// Doc line 2\n"
+                "/// Doc line 3\n"
+                "#[allow(unused)]\n"
+                "fn main() {\n"
+                "    let x = 1;\n"
+                "    assert_eq!(x, 1);\n"
+                "}\n"
+                "```\n"
+            )
+            lesson.write_text(md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_short_fn_main_wrappers(lesson, md, root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("short-fn-main lint", errors[0])
+
+    def test_skipped_positive_external_blocks_audited_for_syntax_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # Broken syntax in skipped `// [خارجي:` block is rejected.
+            bad_syntax = (
+                "# Demo\n\n"
+                "```rust\n"
+                "// [خارجي: يتطلب aya-ebpf]\n"
+                "pub fn broken( {\n"
+                "}\n"
+                "```\n"
+            )
+            blocks = verify_course.extract_fenced_blocks(lesson, bad_syntax)
+            err_syntax: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                lesson, bad_syntax, blocks, root, err_syntax
+            )
+            self.assertTrue(
+                any("failed `syn` 2 Rust syntax audit" in e for e in err_syntax),
+                err_syntax,
+            )
+
+            # Undocumented `unsafe {` in skipped `// [خارجي:` block is rejected.
+            bad_unsafe = (
+                "# Demo\n\n"
+                "```rust\n"
+                "// [خارجي: يتطلب aya-ebpf]\n"
+                "pub fn read_ptr(p: *const u32) -> u32 {\n"
+                "    unsafe { core::ptr::read_volatile(p) }\n"
+                "}\n"
+                "```\n"
+            )
+            blocks_u = verify_course.extract_fenced_blocks(lesson, bad_unsafe)
+            err_unsafe: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                lesson, bad_unsafe, blocks_u, root, err_unsafe
+            )
+            self.assertTrue(
+                any("without a preceding '// SAFETY:' comment" in e for e in err_unsafe),
+                err_unsafe,
+            )
+
+            # Verus DSL `// [أداة: يتطلب Verus` is exempted from `syn` 2 Rust parsing.
+            verus_md = (
+                "# Demo\n\n"
+                "```rust\n"
+                "// [أداة: يتطلب Verus]\n"
+                "verus! {\n"
+                "    spec fn ok(x: int) -> bool { x >= 0 }\n"
+                "}\n"
+                "```\n"
+            )
+            blocks_v = verify_course.extract_fenced_blocks(lesson, verus_md)
+            err_verus: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                lesson, verus_md, blocks_v, root, err_verus
+            )
+            self.assertEqual(err_verus, [])
+
+
 if __name__ == "__main__":
     unittest.main()

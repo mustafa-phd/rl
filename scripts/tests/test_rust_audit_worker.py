@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -289,6 +292,69 @@ class RustAuditWorkerTests(unittest.TestCase):
                     (lesson.parent, "../examples/demo/src/lib.rs"),
                     cargo_checks._SNAPSHOT_LINK_TARGET_CACHE[snap],
                 )
+
+    def test_worker_concurrent_requests_and_close_are_thread_safe(self) -> None:
+        """Concurrent `_AuditWorker.request()` calls and snapshot worker teardown do not corrupt NDJSON I/O or race."""
+        bin_path = rust_audit.resolve_ex_guard_audit_bin(_REPO_ROOT)
+        worker = rust_audit._AuditWorker(bin_path)
+        barrier = threading.Barrier(6)
+
+        def call_worker(idx: int) -> str:
+            barrier.wait(timeout=5.0)
+            req_id = f"concurrent:{idx}"
+            raw = worker.request(
+                json.dumps(
+                    {
+                        "requests": [
+                            {
+                                "id": req_id,
+                                "source": f"pub fn f_{idx}() -> u32 {{ {idx} }}\n",
+                                "checks": ["lex"],
+                            }
+                        ]
+                    }
+                )
+            )
+            parsed = json.loads(raw)
+            results_map = {item["id"]: item for item in parsed["results"]}
+            self.assertIn(req_id, results_map)
+            self.assertIn(f"f_{idx}", results_map[req_id]["lex"]["masked_code"])
+            return req_id
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                futs = [pool.submit(call_worker, i) for i in range(6)]
+                results = [f.result(timeout=15.0) for f in futs]
+            self.assertEqual(len(set(results)), 6)
+
+            # Exercise concurrent close + request recovery without raising or deadlocking.
+            def close_and_call(idx: int) -> None:
+                if idx % 2 == 0:
+                    worker.close()
+                req_id = f"rec:{idx}"
+                raw = worker.request(
+                    json.dumps(
+                        {
+                            "requests": [
+                                {
+                                    "id": req_id,
+                                    "source": f"fn r_{idx}() {{}}\n",
+                                    "checks": ["lex"],
+                                }
+                            ]
+                        }
+                    )
+                )
+                parsed = json.loads(raw)
+                ids = {item["id"] for item in parsed["results"]}
+                self.assertIn(req_id, ids)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(close_and_call, i) for i in range(4)]
+                for f in futs:
+                    f.result(timeout=15.0)
+        finally:
+            worker.close()
 
 
 if __name__ == "__main__":

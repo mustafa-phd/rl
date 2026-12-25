@@ -101,6 +101,7 @@ from verifier.markdown_checks import (
     verify_concept_first_opening,
     verify_consecutive_rust_block_walls,
     verify_course_exclusions,
+    verify_excluded_platform_domains,
     verify_curriculum_pedagogy,
     verify_external_snippet_hygiene,
     verify_heading_table_spacing,
@@ -441,6 +442,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         heading_cache=heading_cache,
                     )
                     verify_course_exclusions(md_file, text, repo_root, errors)
+                    verify_excluded_platform_domains(md_file, text, repo_root, errors)
                     verify_bincode_ban_markdown(md_file, text, repo_root, errors)
                     verify_clippy_lint_group_accuracy(md_file, text, repo_root, errors)
                     verify_let_underscore_drop_myth(md_file, text, repo_root, errors)
@@ -699,6 +701,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for extra_file in policy_extra_files:
                     extra_text = snapshot_read_text(extra_file)
                     verify_course_exclusions(extra_file, extra_text, repo_root, errors)
+                    if extra_file.name == "مصادر.txt":
+                        verify_excluded_platform_domains(
+                            extra_file, extra_text, repo_root, errors
+                        )
                     if extra_file.suffix == ".rs":
                         verify_let_underscore_drop_myth(
                             extra_file, extra_text, repo_root, errors

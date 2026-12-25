@@ -92,6 +92,34 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertIn("_mask_rust_strings_and_comments", errors[0])
             self.assertIn("extract_fns_by_regex", errors[0])
 
+    def test_unused_regex_flagged_even_when_imported_without_load_and_allows_loaded_alias(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            (vdir / "core.py").write_text(
+                "import re\n\n"
+                "_DEAD_IMPORTED_RE = re.compile(r'dead')\n"
+                "_USED_ALIASED_RE = re.compile(r'live')\n",
+                encoding="utf-8",
+            )
+            (vdir / "consumer.py").write_text(
+                "from verifier.core import (\n"
+                "    _DEAD_IMPORTED_RE,\n"
+                "    _USED_ALIASED_RE as _LIVE_RE,\n"
+                ")\n\n"
+                "def check(s: str) -> bool:\n"
+                "    return bool(_LIVE_RE.search(s))\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("_DEAD_IMPORTED_RE", errors[0])
+            self.assertNotIn("_USED_ALIASED_RE", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

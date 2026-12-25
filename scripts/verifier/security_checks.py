@@ -65,12 +65,9 @@ from verifier.snapshot import (  # noqa: E402
 )
 from verifier.core import (  # noqa: E402
     ALLOWED_UNSAFE_CRATES,
-    BARE_BLACK_BOX_CALL_RE,
     CANONICAL_PORT_REJECTION_VECTORS,
     CHECKED_ARITH_OPTION_ORD_RE,
-    CONDITIONAL_SELECT_CALL_RE,
     CT_EQ_HELPER_NAME_RE,
-    CT_SELECT_SWAP_HELPER_NAME_RE,
     CodeBlock,
     EX05_ALG_NONE_WHITESPACE_VECTORS,
     EX05_JWKS_COOLDOWN_VECTORS,
@@ -82,48 +79,26 @@ from verifier.core import (  # noqa: E402
     FORBID_UNSAFE_CODE_RE,
     GRAPHQL_RECURSIVE_DFS_RE,
     GRAPHQL_VALIDATE_FRAGMENT_GRAPH_RE,
-    HINT_BLACK_BOX_CALL_RE,
-    IMPORTED_BLACK_BOX_RE,
-    IMPORTED_HINT_MOD_RE,
-    IMPORTED_SUBTLE_CT_EQ_RE,
-    IMPORTED_SUBTLE_SELECT_RE,
-    IN_FILE_CT_DELEGATION_RE,
-    JWT_AUD_STRING_RE,
     JWT_CASE_SENSITIVE_TYP_RE,
-    JWT_CLAIMS_FIELD_RE,
-    JWT_CLAIMS_STRUCT_RE,
     JWT_LEEWAY_ASSIGN_RE,
     RUST2024_LEGACY_ADDR_OF_MACRO_RE,
     JWT_LIFETIME_BOUND_GUARD_RE,
     JWT_NBF_EXP_WINDOW_GUARD_RE,
-    JWT_TIMESTAMP_USIZE_RE,
     JWT_VALIDATE_NBF_RE,
     JWT_VALIDATION_NEW_RE,
     MAX_JWT_LEEWAY_SECS,
-    METHOD_CT_EQ_CALL_RE,
     PASETORS_IMPLICIT_ASSERTION_RE,
-    PUB_FIELD_RE,
-    PUB_UNIT_STRUCT_DECL_RE,
     RETENTION_LEEWAY_FN_RE,
     REVOCATION_STORE_TRAIT_RE,
-    SEALED_IMPL_FOR_RE,
-    SEALED_MOD_TRAIT_DECL_RE,
     SECURITY_DRIFT_LINT_ALLOW_FILE_RE,
     SECURITY_DRIFT_LINT_ALLOW_RE,
     SERDE_DERIVE_RE,
-    SIMPLE_STRUCT_DECL_RE,
-    STD_HINT_BLACK_BOX_CALL_RE,
-    SUBTLE_CONDITIONAL_SELECT_RE,
-    SUBTLE_CT_EQ_RE,
     TYPESTATE_LINT_ALLOW_FILE_RE,
     TYPESTATE_LINT_ALLOW_RE,
-    UNIMPLEMENTED_STUB_RE,
-    UNQUALIFIED_SEALED_IMPL_FOR_RE,
     WEBHOOK_MAC_CALL_RE,
     WEBHOOK_MAC_UPDATE_CALL_RE,
     WEBHOOK_NONCE_IDENT_RE,
     WEBHOOK_NONCE_PARAM_RE,
-    ZST_STRUCT_DECL_RE,
     _WAVE2_STATE_BOUND_RE,
     _collect_rust_literal_ranges,
     _enclosing_non_sealed_mod,
@@ -691,9 +666,10 @@ _SSRF_HTTP_CLIENT_CTX_RE = re.compile(
     r"\b(?:reqwest|Client\s*::\s*builder|ClientBuilder|SocketAddr|pinned)\b"
 )
 _SSRF_NUMERIC_IP_GUARD_RE = re.compile(
-    r"(?:\bparse\s*::\s*<\s*(?:(?:std|core)::net::)?IpAddr\s*>"
-    r"|\bIpAddr\s*::\s*(?:from_str|V4|V6)\b"
-    r"|\b(?:is_public_ip|is_global_ip|validate_ip|validate_public_ip|is_non_public_ip|reject_ip_literal)\b)"
+    r"(?:\bparse\s*::\s*<\s*(?:(?:std|core)::net::)?(?:IpAddr|Ipv4Addr|Ipv6Addr)\s*>"
+    r"|\b(?:IpAddr|Ipv4Addr|Ipv6Addr)\s*::\s*from_str\b"
+    r"|\bHost\s*::\s*Ipv[46]\b"
+    r"|\breject_ip_literal\b)"
 )
 
 _CVE_2026_28363_RE = re.compile(r"\bCVE-2026-28363\b")
@@ -875,17 +851,56 @@ def _strip_rust_file_exemptions(
 
 
 
+_EXTRA_SECURITY_STRUCT_NAMES: frozenset[str] = frozenset(
+    {
+        "AuthSession",
+        "PinnedWebhookTarget",
+        "ScopedToken",
+        "StoredPasskey",
+        "TenantScoped",
+    }
+)
+
+_EXTRA_AUTH_BOOL_BYPASS_FNS: frozenset[str] = frozenset(
+    {
+        "verify_password",
+        "verify_credentials",
+        "verify_totp",
+        "verify_passkey",
+    }
+)
+
+
 def verify_auth_extractor_encapsulation_guardrails(
     code: str,
     loc: str,
     errors: List[str],
 ) -> None:
     """Reject `pub` fields on `FromRequestParts` extractors and all public security-prefixed structs
-    (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`), both tuple and named-field."""
+    (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`) plus security-critical domain structs."""
+    already_reported: Set[str] = set()
     for finding in audit_ast_checks_via_audit(code, ["auth_extractor"]):
         detail = str(finding.get("detail", ""))
+        item_name = str(finding.get("item_name", ""))
         if detail:
             errors.append(f"{loc}: {detail}")
+            if item_name:
+                already_reported.add(item_name)
+
+    sym_idx = symbol_index_via_audit(code)
+    if sym_idx.parse_ok:
+        for st in sym_idx.structs:
+            if (
+                st.in_cfg_test
+                or st.name in already_reported
+                or st.name not in _EXTRA_SECURITY_STRUCT_NAMES
+            ):
+                continue
+            if any(f.visibility != "private" for f in st.fields):
+                errors.append(
+                    f"{loc}: security-drift lint: public security struct `{st.name}` must not "
+                    "expose `pub` fields; keep inner fields private to prevent external forgery"
+                )
 
 
 def verify_session_auth_security_drift_guardrails(
@@ -893,12 +908,53 @@ def verify_session_auth_security_drift_guardrails(
     loc: str,
     errors: List[str],
 ) -> None:
-    """Detect raw-bool auth/MFA transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
+    """Detect raw-bool auth/MFA/password transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
     on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
+    already_reported_bool_fns: Set[str] = set()
     for finding in audit_ast_checks_via_audit(code, ["session_auth"]):
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")
+            if finding.get("kind") == "auth_raw_bool_transition":
+                already_reported_bool_fns.add(str(finding.get("item_name", "")))
+
+    sym_idx = symbol_index_via_audit(code)
+    if sym_idx.parse_ok:
+        targets = [
+            fn
+            for fn in sym_idx.functions
+            if not fn.in_cfg_test
+            and fn.name not in already_reported_bool_fns
+            and (
+                fn.name in _EXTRA_AUTH_BOOL_BYPASS_FNS
+                or fn.name.startswith("verify_password_")
+            )
+        ]
+        if targets:
+            lex = lex_rust2024_via_audit(code)
+            masked = lex.masked_code
+            line_ranges = lex.line_ranges
+            for fn in targets:
+                start_off = (
+                    line_ranges[fn.start_line - 1][0]
+                    if 1 <= fn.start_line <= len(line_ranges)
+                    else 0
+                )
+                fn_match = re.search(rf"\bfn\s+{re.escape(fn.name)}\b", masked[start_off:])
+                if fn_match is None:
+                    continue
+                open_paren = _find_masked_params_open_paren(
+                    masked, start_off + fn_match.end()
+                )
+                if open_paren is None:
+                    continue
+                params = _extract_paren_args(masked, open_paren)
+                if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                    errors.append(
+                        f"{loc}: security-drift lint: auth/MFA transition `{fn.name}` must not "
+                        "accept raw `bool` parameter; require a sealed cryptographic verifier "
+                        "or capability token instead"
+                    )
 
 
 def verify_no_self_attesting_provenance_structs(

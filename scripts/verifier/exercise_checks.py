@@ -66,7 +66,6 @@ from verifier.core import (  # noqa: E402
     BLOCKQUOTE_PREFIX_RE,
     CARGO_TOML_PACKAGE_NAME_RE,
     CompileFailDoctest,
-    EX05_PUB_MOD_RE,
     EX_CRATE_LEVEL_RE,
     EX_CRATE_NAME_RE,
     HTML_DETAILS_SUMMARY_RE,
@@ -1108,7 +1107,7 @@ def collect_exercise_todo_free_fns(
     exercise_src_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
 ) -> Dict[str, str]:
-    """Collect top-level free `pub fn` stubs from `exercise_src_dir/*.rs`.
+    """Collect top-level free `pub fn` stubs from `exercise_src_dir/**/*.rs`.
 
     Matches functions whose body contains `todo!(` or an explicit broken-stub comment marker.
     Ignores methods inside `impl`, `trait`, or nested `mod` blocks as well as helper
@@ -1119,7 +1118,7 @@ def collect_exercise_todo_free_fns(
     if not exercise_src_dir.is_dir():
         return stubs
 
-    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
         if not rs_file.is_file():
             continue
         rel = (
@@ -1226,7 +1225,7 @@ def collect_exercise_todo_impl_methods(
     exercise_src_dir: pathlib.Path,
     repo_root: Optional[pathlib.Path] = None,
 ) -> Dict[Tuple[str, str], str]:
-    """Collect top-level `impl` method stubs containing `todo!(` or a broken-stub marker from `exercise_src_dir/*.rs`.
+    """Collect top-level `impl` method stubs containing `todo!(` or a broken-stub marker from `exercise_src_dir/**/*.rs`.
 
     Covers both inherent `impl Type` and trait `impl Trait for Type` blocks at top level.
     Returns a mapping of `{(TypeName, method_name): source_path_str}`.
@@ -1235,7 +1234,7 @@ def collect_exercise_todo_impl_methods(
     if not exercise_src_dir.is_dir():
         return stubs
 
-    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
         if not rs_file.is_file():
             continue
         rel = (
@@ -1284,7 +1283,7 @@ def collect_exercise_todo_trait_methods(
     if not exercise_src_dir.is_dir():
         return stubs
 
-    for rs_file in sorted(exercise_src_dir.glob("*.rs")):
+    for rs_file in snapshot_iter_rs_files(exercise_src_dir):
         if not rs_file.is_file():
             continue
         rel = (

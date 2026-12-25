@@ -257,8 +257,8 @@
 - cargo-vet (Supply-Chain Audit Verification for Rust Dependencies) — https://mozilla.github.io/cargo-vet/
 - cargo-auditable (Embed Dependency Trees into Compiled Rust Binaries) — https://github.com/rust-secure-code/cargo-auditable
 - Reproducible Builds — https://reproducible-builds.org/
-- object (Unified ELF/PE/Mach-O Binary Parsing in Rust) — https://docs.rs/object/
-- goblin (ELF, Mach-O, and PE Binary Parser in Rust) — https://docs.rs/goblin/
+- object (Safe ELF Binary Parsing in Rust) — https://docs.rs/object/
+- goblin (ELF Binary Parser in Rust) — https://docs.rs/goblin/
 - rustls — https://docs.rs/rustls/
 - quinn — https://docs.rs/quinn/
 - zerocopy — https://docs.rs/zerocopy/
@@ -275,7 +275,7 @@
 - slh-dsa — https://docs.rs/slh-dsa/
 - cargo-afl / AFL++ — https://rust-fuzz.github.io/book/afl.html
 - مواصفات ELF64 (TIS) — https://refspecs.linuxfoundation.org/elf/elf.pdf
-- Microsoft PE/COFF Format — https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
+- Linux elf(5) Manual Page — https://man7.org/linux/man-pages/man5/elf.5.html
 
 ## المستوى 10: أنظمة التشغيل، no_std، و eBPF
 - The Embedded Rust Book — https://docs.rust-embedded.org/book/
