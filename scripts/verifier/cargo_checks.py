@@ -242,6 +242,335 @@ def verify_rust_block(
         print(f"  [OK {compile_mode}] {loc}")
 
 
+# Non-workspace crates, codegen/build-script macros, and platform/prover crates that
+# cannot be compiled against `examples/Cargo.toml` alone.
+NON_WORKSPACE_EXTERNAL_CRATE_RE = re.compile(
+    r"\b(?:"
+    r"async_graphql|async_graphql_axum|sqlx|diesel|reqwest|"
+    r"kani|vstd|verus|creusot_contracts|creusot|prusti_contracts|"
+    r"aya|aya_ebpf|tonic_build|include_proto|libfuzzer_sys|embedded_hal|"
+    r"rustls|quinn|io_uring|tokio_uring|opentelemetry|opentelemetry_sdk|"
+    r"tss_esapi|cryptoki|seccompiler|jsonwebtoken|argon2|pasetors|"
+    r"rusty_paseto|oauth2|openidconnect|tower_cookies|axum_extra|sled|"
+    r"cookie|ipnet|x25519_dalek|hkdf|cortex_m|rtic|embassy|esp_hal|"
+    r"defmt|probe_rs|cargo_fuzz|bolero|shuttle|loom|miette|color_eyre|"
+    r"turmoil|compact_str|stm32f4|bindgen|tonic::transport|crate::pb"
+    r")\b"
+)
+
+_EXT_NIGHTLY_FEATURE_RE = re.compile(r"^\s*#!\[feature\(", re.M)
+_EXT_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+_EXT_PROC_MACRO_RE = re.compile(
+    r"#\[\s*proc_macro(?:_derive|_attribute)?\b|\buse\s+proc_macro\b"
+)
+_EXT_TOP_LEVEL_ITEM_RE = re.compile(
+    r"\b(?:fn|struct|enum|trait|impl|const|static|type|mod|macro_rules!)\b"
+)
+_EXT_IDENT_RE = re.compile(r"\b([a-z][a-z0-9_]*)\b")
+_EXT_PKG_VER_RE = re.compile(r"@(\d+)\.(\d+)\.(\d+)")
+
+# Minimal, documented baseline allowlist of pre-existing external-crate snippets that
+# fail real as-shown compilation on `main`. Keyed by `(rel_posix, sha256_prefix_16)`
+# so ANY new broken external-crate snippet across all 12 levels is immediately caught.
+# TODO(Phase 2B): Fix each allowlisted lesson snippet and delete its entry below.
+PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST: frozenset[Tuple[str, str]] = frozenset(
+    {
+        # TODO(Phase 2B): L265 [proc-macro] missing `validate_audit_target` helper in scope.
+        ("level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md", "5ac479cea8fc27cc"),
+        # TODO(Phase 2B): L344 [proc-macro] missing `RouteTable` type in scope.
+        ("level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md", "5fc926277a4139ea"),
+        # TODO(Phase 2B): L151 [lib] missing `std::pin::Pin` import.
+        ("level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md", "0ecc99b688b54ea9"),
+        # TODO(Phase 2B): L235 [bin] real Axum 0.8 E0283 on `app.into_make_service()` (needs `axum::ServiceExt::<axum::extract::Request>::into_make_service(app)`).
+        ("level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md", "dd4d66da7549a120"),
+        # TODO(Phase 2B): L288 [lib] continuation chunk referencing `OutboundNonce` from earlier block.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "301c9414c91e78de"),
+        # TODO(Phase 2B): L326 [lib] continuation chunk importing `crate::NonceSequence`.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "33e0435cd38f6adb"),
+        # TODO(Phase 2B): L363 [lib] continuation chunk referencing `AeadSealer` from earlier block.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "16555eaabf399082"),
+        # TODO(Phase 2B): L416 [lib] continuation chunk calling `AeadOpener::accept_seq`.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "c0ed92894d4eebe0"),
+        # TODO(Phase 2B): L462 [lib] continuation chunk referencing `AeadOpener` from earlier block.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "cf7d27f08b89127a"),
+        # TODO(Phase 2B): L752 [lib] continuation chunk referencing `SealedEnvelope` from earlier block.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "a564e65d6fc94340"),
+        # TODO(Phase 2B): L799 [lib] continuation chunk importing `crate::envelope_aad_len`.
+        ("level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md", "7648b1456cdc29c0"),
+        # TODO(Phase 2B): L377 [lib] `use super::*;` at crate root (`E0433`).
+        ("level-12-formal-verification-and-capstone/01-property-based-testing-proptest.md", "5766f41d654edf5a"),
+    }
+)
+
+_EXAMPLES_EXTERNS_CACHE_LOCK = threading.Lock()
+_EXAMPLES_EXTERNS_CACHE: Dict[
+    Tuple[str, int], Tuple[Dict[str, str], Tuple[str, ...]]
+] = {}
+
+
+def _snippet_sha256_prefix(body: str) -> str:
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+
+
+def classify_external_rust_block(block: CodeBlock) -> Optional[str]:
+    """Return `'bin'`, `'lib'`, or `'proc-macro'` if a skipped Rust block should be
+    compiled against the `examples/` workspace, or `None` if genuinely non-compilable.
+    """
+    tokens = block.info_tokens
+    if not tokens or tokens[0] != "rust":
+        return None
+    if should_skip_block(block) is None:
+        return None
+    if "ignore" in tokens or "compile_fail" in tokens or "// ❌" in block.body:
+        return None
+
+    first_nonempty = next(
+        (line.strip() for line in block.body.splitlines() if line.strip()), ""
+    )
+    if first_nonempty.startswith(("// [أداة:", "// [ليلي:", "// [no_std:")):
+        return None
+
+    code_no_comments = strip_line_comments(block.body)
+    if not code_no_comments.strip():
+        return None
+    if _EXT_NIGHTLY_FEATURE_RE.search(code_no_comments):
+        return None
+    if NON_WORKSPACE_EXTERNAL_CRATE_RE.search(code_no_comments):
+        return None
+    if first_nonempty.startswith("// [خارجي:") and NON_WORKSPACE_EXTERNAL_CRATE_RE.search(
+        first_nonempty.replace("-", "_")
+    ):
+        return None
+
+    masked = _mask_rust_strings_and_comments(block.body)
+    if _EXT_FN_MAIN_RE.search(masked):
+        return "bin"
+    if _EXT_PROC_MACRO_RE.search(masked):
+        return "proc-macro"
+    if _EXT_TOP_LEVEL_ITEM_RE.search(masked):
+        return "lib"
+    return None
+
+
+def resolve_examples_workspace_externs(
+    repo_root: pathlib.Path,
+) -> Tuple[Dict[str, str], Tuple[str, ...]]:
+    """Build/check `examples/` workspace artifacts once and return `(extern_map, dep_dirs)`.
+
+    Results are cached per `(examples/Cargo.toml, examples/Cargo.lock mtime)` so repeated
+    invocations within the same process incur zero extra Cargo overhead.
+    """
+    manifest = (repo_root / "examples" / "Cargo.toml").resolve()
+    lockfile = manifest.parent / "Cargo.lock"
+    lock_mtime = lockfile.stat().st_mtime_ns if lockfile.is_file() else 0
+    cache_key = (str(manifest), lock_mtime)
+
+    with _EXAMPLES_EXTERNS_CACHE_LOCK:
+        cached = _EXAMPLES_EXTERNS_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    ws_dep_versions: Dict[str, Tuple[int, ...]] = {}
+    try:
+        ws_data = tomllib.loads(snapshot_read_text(manifest))
+        for dep_name, dep_spec in (
+            ws_data.get("workspace", {}).get("dependencies", {}).items()
+        ):
+            cname = dep_name.replace("-", "_")
+            ver_str = (
+                dep_spec
+                if isinstance(dep_spec, str)
+                else (dep_spec.get("version") if isinstance(dep_spec, dict) else None)
+            )
+            if isinstance(ver_str, str):
+                parts = tuple(int(p) for p in re.findall(r"\d+", ver_str))
+                if parts:
+                    ws_dep_versions[cname] = parts
+    except (OSError, tomllib.TOMLDecodeError):
+        pass
+
+    cmd = [
+        "cargo",
+        "check",
+        "--locked",
+        "--manifest-path",
+        str(manifest),
+        "--all-targets",
+        "--message-format=json",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if res.returncode != 0:
+        detail = first_diagnostic_line(res.stderr or res.stdout)
+        raise RuntimeError(f"failed to build examples/ workspace artifacts: {detail}")
+
+    dep_dirs: Set[str] = set()
+    candidates: Dict[str, List[Tuple[Tuple[int, int, int], bool, str]]] = {}
+    for line in res.stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        target = msg.get("target") or {}
+        kinds = target.get("kind") or []
+        if not any(k in ("lib", "rlib", "proc-macro") for k in kinds):
+            continue
+        raw_name = target.get("name")
+        if not isinstance(raw_name, str):
+            continue
+        crate_name = raw_name.replace("-", "_")
+        filenames = [
+            fn
+            for fn in (msg.get("filenames") or [])
+            if isinstance(fn, str) and fn.endswith((".rmeta", ".rlib", ".so", ".dylib"))
+        ]
+        if not filenames:
+            continue
+        artifact_path = filenames[0]
+        dep_dirs.add(str(pathlib.Path(artifact_path).parent))
+        ver_match = _EXT_PKG_VER_RE.search(str(msg.get("package_id") or ""))
+        ver_tuple = (
+            (int(ver_match.group(1)), int(ver_match.group(2)), int(ver_match.group(3)))
+            if ver_match
+            else (0, 0, 0)
+        )
+        candidates.setdefault(crate_name, []).append(
+            (ver_tuple, artifact_path.endswith(".rmeta"), artifact_path)
+        )
+
+    extern_map: Dict[str, str] = {}
+    for crate_name, cands in candidates.items():
+        pref = ws_dep_versions.get(crate_name)
+
+        def _sort_key(
+            item: Tuple[Tuple[int, int, int], bool, str],
+            _pref: Optional[Tuple[int, ...]] = pref,
+        ) -> Tuple[int, Tuple[int, int, int], int]:
+            vt, is_rmeta, _ = item
+            matches_pref = 1 if (_pref is not None and vt[: len(_pref)] == _pref) else 0
+            return (matches_pref, vt, 1 if is_rmeta else 0)
+
+        cands.sort(key=_sort_key, reverse=True)
+        extern_map[crate_name] = cands[0][2]
+
+    result = (extern_map, tuple(sorted(dep_dirs)))
+    with _EXAMPLES_EXTERNS_CACHE_LOCK:
+        _EXAMPLES_EXTERNS_CACHE[cache_key] = result
+    return result
+
+
+def verify_external_rust_blocks(
+    blocks: Sequence[CodeBlock],
+    repo_root: pathlib.Path,
+    tmp_dir: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    verbose: bool = False,
+) -> None:
+    """Compile workspace-eligible external-crate Rust blocks as the reader sees them
+    (zero hidden wrapping) using `rustc --edition 2024 --emit=metadata` in parallel.
+    """
+    manifest = repo_root / "examples" / "Cargo.toml"
+    if not manifest.is_file():
+        return
+
+    eligible: List[Tuple[CodeBlock, str]] = []
+    for block in blocks:
+        crate_type = classify_external_rust_block(block)
+        if crate_type is not None:
+            eligible.append((block, crate_type))
+    if not eligible:
+        return
+
+    try:
+        extern_map, dep_dirs = resolve_examples_workspace_externs(repo_root)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
+        errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
+        return
+
+    dep_flags: List[str] = []
+    for dep_dir in dep_dirs:
+        dep_flags.extend(["-L", f"dependency={dep_dir}"])
+
+    base_env = dict(os.environ)
+    base_env.setdefault("CARGO_PKG_VERSION", "0.1.0")
+    base_env.setdefault("CARGO_PKG_NAME", "snippet")
+
+    def _compile_one(
+        task: Tuple[int, Tuple[CodeBlock, str]],
+    ) -> Tuple[int, Optional[str], Optional[str]]:
+        idx, (block, crate_type) = task
+        rel = block.file_path.relative_to(repo_root)
+        rel_posix = rel.as_posix()
+        loc = f"{rel}:{block.line_no}"
+        block_tmp = tmp_dir / f"ext_snippet_{idx}"
+        block_tmp.mkdir(parents=True, exist_ok=True)
+        src_path = block_tmp / "snippet.rs"
+        out_path = block_tmp / "libsnippet.rmeta"
+        src_path.write_text(block.body, encoding="utf-8")
+
+        cmd = [
+            "rustc",
+            "--edition",
+            REQUIRED_WORKSPACE_EDITION,
+            "--crate-type",
+            crate_type,
+            "--emit=metadata",
+            "-o",
+            str(out_path),
+            str(src_path),
+        ]
+        if crate_type == "proc-macro":
+            cmd.extend(["--extern", "proc_macro"])
+        cmd.extend(dep_flags)
+
+        masked = _mask_rust_strings_and_comments(block.body)
+        for ident in sorted(set(_EXT_IDENT_RE.findall(masked))):
+            if ident in extern_map:
+                cmd.extend(["--extern", f"{ident}={extern_map[ident]}"])
+
+        try:
+            comp = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=30, env=base_env
+            )
+        except subprocess.TimeoutExpired:
+            return 0, f"{loc}: external-crate rustc timed out after 30s", None
+
+        if comp.returncode == 0:
+            note = f"  [OK external:{crate_type}] {loc}" if verbose else None
+            return 1, None, note
+
+        snippet_hash = _snippet_sha256_prefix(block.body)
+        if (rel_posix, snippet_hash) in PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST:
+            note = (
+                f"  [ALLOWLIST external:{crate_type}] {loc} ({snippet_hash})"
+                if verbose
+                else None
+            )
+            return 0, None, note
+
+        detail = first_diagnostic_line(comp.stderr)
+        return (
+            0,
+            f"{loc}: external-crate compilation failed ({crate_type}): {detail}",
+            None,
+        )
+
+    workers = min(_rustc_worker_count(), len(eligible))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        for ok_inc, err_msg, verbose_note in executor.map(
+            _compile_one, enumerate(eligible)
+        ):
+            stats.external_ok += ok_inc
+            if err_msg is not None:
+                errors.append(err_msg)
+            if verbose_note is not None:
+                print(verbose_note)
+
+
 
 def verify_root_manifest_paths(
     file_path: pathlib.Path,

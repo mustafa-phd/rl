@@ -3444,5 +3444,122 @@ class TestWorkspaceFormatting(unittest.TestCase):
             self.assertIn("timed out", errors[0])
 
 
+class TestExternalCrateCompilation(unittest.TestCase):
+    REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+    def _make_block(
+        self,
+        body: str,
+        rel_path: str = "level-05-web-and-databases/99-test-ext.md",
+        info: str = "rust",
+        line_no: int = 10,
+    ) -> verify_course.CodeBlock:
+        return verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / rel_path,
+            line_no=line_no,
+            fence_len=3,
+            info=info,
+            body=body,
+        )
+
+    def test_positive_bin_with_tokio_main_compiles_as_shown(self) -> None:
+        code = (
+            '// [خارجي: يتطلب axum = "0.8" و tokio = "1"]\n'
+            "use axum::{routing::get, Router};\n"
+            "#[tokio::main]\n"
+            "async fn main() {\n"
+            '    let _app: Router = Router::new().route("/health", get(|| async { "ok" }));\n'
+            "}\n"
+        )
+        block = self._make_block(code)
+        self.assertEqual(verify_course.classify_external_rust_block(block), "bin")
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [block], self.REPO_ROOT, pathlib.Path(tmp), stats, errors
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 1)
+
+    def test_positive_lib_with_axum_and_serde_compiles_as_shown(self) -> None:
+        code = (
+            '// [خارجي: يتطلب axum = "0.8" و serde = "1"]\n'
+            "use axum::Json;\n"
+            "use serde::Deserialize;\n"
+            "#[derive(Deserialize)]\n"
+            "pub struct CreateItem { pub name: String }\n"
+            "pub async fn create(Json(item): Json<CreateItem>) -> String {\n"
+            "    item.name\n"
+            "}\n"
+        )
+        block = self._make_block(code)
+        self.assertEqual(verify_course.classify_external_rust_block(block), "lib")
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [block], self.REPO_ROOT, pathlib.Path(tmp), stats, errors
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 1)
+
+    def test_failing_external_snippet_caught_with_real_rustc_error(self) -> None:
+        broken_code = (
+            '// [خارجي: يتطلب axum = "0.8"]\n'
+            "use axum::Router;\n"
+            "pub fn broken() -> Router {\n"
+            "    let x: u32 = Router::new();\n"
+            "    let _ = x;\n"
+            "    Router::new()\n"
+            "}\n"
+        )
+        block = self._make_block(broken_code)
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [block], self.REPO_ROOT, pathlib.Path(tmp), stats, errors
+            )
+        self.assertEqual(stats.external_ok, 0)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("external-crate compilation failed (lib)", errors[0])
+        self.assertIn("E0308", errors[0])
+
+    def test_non_workspace_crates_and_ignored_blocks_cleanly_skipped(self) -> None:
+        skipped_samples = [
+            ('// [خارجي: يتطلب async-graphql = "7"]\nuse async_graphql::Object;\nstruct Q;\n', "rust"),
+            ('// [خارجي: يتطلب sqlx]\nuse sqlx::PgPool;\nasync fn q(_p: &PgPool) {}\n', "rust"),
+            ('// [خارجي: يتطلب reqwest]\nasync fn f() -> reqwest::Result<()> { Ok(()) }\n', "rust"),
+            ('// [أداة: kani]\n#[kani::proof]\nfn p() {}\n', "rust"),
+            ('// [ليلي: nightly]\n#![feature(never_type)]\nfn f() {}\n', "rust"),
+            ('// [خارجي: يتطلب axum]\nuse axum::Router;\nfn f() -> Router { Router::new() }\n', "rust,ignore"),
+        ]
+        blocks = [self._make_block(body, info=info) for body, info in skipped_samples]
+        for blk in blocks:
+            self.assertIsNone(verify_course.classify_external_rust_block(blk))
+        stats = verify_course.Stats()
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                blocks, self.REPO_ROOT, pathlib.Path(tmp), stats, errors
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 0)
+
+    def test_skip_external_compile_cli_flag_skips_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            readme = root / "README.md"
+            readme.write_text("# Course\n\n```rust\nfn main() {}\n```\n", encoding="utf-8")
+            with mock.patch("verifier.cli.verify_external_rust_blocks") as mock_ext:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    verify_course.main(
+                        ["--root", str(root), "--no-check-starter-fail", "--skip-external-compile"]
+                    )
+                mock_ext.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

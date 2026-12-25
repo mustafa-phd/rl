@@ -4231,6 +4231,10 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
                 verify_course.verify_rust_block_line_length(clean_block, root, clean_errors)
                 self.assertEqual(clean_errors, [], (rel_str, clean_errors))
 
+            self.assertFalse(
+                hasattr(verify_course, "TEMP_SKIP_SINGLE_LINE_RETURN_GUARD_FILES"),
+                "TEMP_SKIP_SINGLE_LINE_RETURN_GUARD_FILES must be removed after Level 5 rebuild",
+            )
             l5_path = root / "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md"
             l5_path.parent.mkdir(parents=True, exist_ok=True)
             l5_block = verify_course.CodeBlock(
@@ -4243,7 +4247,8 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             )
             l5_errors: list[str] = []
             verify_course.verify_rust_block_line_length(l5_block, root, l5_errors)
-            self.assertEqual(l5_errors, [], l5_errors)
+            self.assertEqual(len(l5_errors), 1, l5_errors)
+            self.assertIn("single-line `if ... { return ... }`", l5_errors[0])
 
     def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
         self.assertFalse(
