@@ -529,7 +529,7 @@ pub fn append_safe(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), TryReserveErro
 
 - **مقاومة حذف الكتابة الميتة (`DSE` — Dead Store Elimination):** قد يحذف محسّن `LLVM` كتابة الأصفار فوق مخزن سري إذا رأى أنه لن يُقرأ بعد ذلك؛ لذلك يمسح `volatile_zeroize` (`write_volatile` + `compiler_fence(Ordering::SeqCst)`) كامل `[0..N]` لمنع الحذف.
 - **عزل `unsafe` في ميكرو-كريت مستقل (`stack-buf-primitives`):** تُعيد حزمة `level-10-nostd` تصدير مخازنها المكدّسية المحدودة من `stack-buf-primitives`، فتعمل القراءة النصية بزمن $O(1)$ بلا `panic!` عبر حدّ `unsafe` واحد مدقّق بـ `Miri` مع إبقاء بقية الحزمة تحت `#[forbid(unsafe_code)]`.
-- **تهريب محارف عكس الاتجاه (`Bidi`) في `InlineLabel`:** يوفّر `stack-buf-primitives` كذلك `InlineLabel` (`Copy` على المكدّس بلا `unsafe` ولا `Heap`) لرسائل الأخطاء، ويجب عند عرض أي ملصق خارجي في السجلات تهريب محارف التحكم ومحارف عكس الاتجاه البصري (**`Bidi`**: `U+202A..=U+202E` و`U+2066..=U+2069`) لمنع تزوير السجلات (`Log Injection`).
+- **تهريب محارف عكس الاتجاه (`Bidi`) في `InlineLabel`:** يوفّر `stack-buf-primitives` كذلك `InlineLabel` (`Copy` على المكدّس بلا `unsafe` ولا `Heap`) لرسائل الأخطاء، ويجب عند عرض أي ملصق خارجي في السجلات تهريب محارف التحكم ومحارف عكس الاتجاه البصري (**`Bidi`**: `U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`) لمنع تزوير السجلات (`Log Injection`).
 
 ### 4. آلة الحالة المختومة في `#![no_std]`: `SecureFrame` و`PhantomData<fn() -> State>`
 

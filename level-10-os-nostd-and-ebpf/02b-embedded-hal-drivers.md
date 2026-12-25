@@ -136,29 +136,28 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 
 ### ب) حقن الأعطال عبر `MockSpi` و`MockValve`
 
-نبني محاكيَين بسيطَين يحقنان `BusFault` و`PinFault` للتحقّق من المسار السليم ومسارَي العطل حتميًا على المضيف:
+نبني محاكيَين فعليَين (`MockSpi` يطبّق `SpiDevice` و`MockValve` يطبّق `OutputPin`) لحقن عطل الناقل (`"bus"`) وعطل الصمّام (`"pin"`) حتميًا على المضيف دون أي عتاد:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)] struct BusFault;
-#[derive(Debug, PartialEq, Eq)] struct PinFault;
-#[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
-fn sample(spi: Result<u8, BusFault>, pin_fail: bool, max_kpa: u8)
-    -> Result<(u8, bool), GaugeError<BusFault, PinFault>>
-{
-    let kpa = spi.map_err(GaugeError::Spi)?;
-    if pin_fail { return Err(GaugeError::Pin(PinFault)); }
-    Ok((kpa, kpa > max_kpa))
+trait SpiDevice { fn read(&mut self) -> Result<u8, &'static str>; }
+trait OutputPin { fn set_high(&mut self) -> Result<(), &'static str>; }
+struct MockSpi(Result<u8, &'static str>);
+struct MockValve(Result<(), &'static str>);
+impl SpiDevice for MockSpi { fn read(&mut self) -> Result<u8, &'static str> { self.0 } }
+impl OutputPin for MockValve { fn set_high(&mut self) -> Result<(), &'static str> { self.0 } }
+fn probe(s: &mut impl SpiDevice, v: &mut impl OutputPin, max: u8) -> Result<bool, &'static str> {
+    if s.read()? > max { v.set_high().map(|()| true) } else { Ok(false) }
 }
-assert_eq!(sample(Ok(95), false, 80), Ok((95, true)));
-assert_eq!(sample(Err(BusFault), false, 80), Err(GaugeError::Spi(BusFault)));
-assert_eq!(sample(Ok(95), true, 80), Err(GaugeError::Pin(PinFault)));
-println!("pressure gauge mock checks passed");
-// pressure gauge mock checks passed
+assert_eq!(probe(&mut MockSpi(Ok(95)), &mut MockValve(Ok(())), 80), Ok(true));
+assert_eq!(probe(&mut MockSpi(Err("bus")), &mut MockValve(Ok(())), 80), Err("bus"));
+assert_eq!(probe(&mut MockSpi(Ok(95)), &mut MockValve(Err("pin")), 80), Err("pin"));
+println!("mock spi & valve fault injection passed");
+// mock spi & valve fault injection passed
 ```
 
 **شرح خطوة بخطوة:**
-1. يثبت الفحص الأول أن قراءة `95 > 80` تُعيد القيمة وتفتح الصمّام (`true`).
-2. يثبت الفحصان الثاني والثالث أن عطل الناقل يرجع `GaugeError::Spi(BusFault)` وعطل الدبوس يرجع `GaugeError::Pin(PinFault)` بدقة.
+1. يطبّق `MockSpi` السمة `SpiDevice` ويطبّق `MockValve` السمة `OutputPin`، فتقبل الدالة العامة `probe` المحاكيات والعتاد الحقيقي بالواجهة نفسها.
+2. يثبت الفحص الأول أن قراءة `95 > 80` تفتح الصمّام وتُعيد `Ok(true)`، بينما يثبت الفحصان الثاني والثالث أن حقن `Err("bus")` أو `Err("pin")` يوقف العملية ويعيد الخطأ بدقة.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
