@@ -69,7 +69,6 @@ impl CrateTypestateContext {
 
         // Pass 2: collect imported sealed traits per file and propagate outer sealed traits to fixed point.
         let mut per_file_imported: Vec<HashSet<String>> = Vec::with_capacity(parsed_files.len());
-        let mut sealed_traits_owned: HashSet<String> = HashSet::new();
 
         for parsed in &parsed_files {
             let mut imported = Vec::new();
@@ -98,31 +97,37 @@ impl CrateTypestateContext {
             false
         };
 
+        let mut is_sealed = vec![false; outer_traits.len()];
+        let mut sealed_traits_borrowed: HashSet<&str> = HashSet::new();
         let mut changed = true;
         while changed {
             changed = false;
-            let borrowed: HashSet<&str> = sealed_traits_owned.iter().map(String::as_str).collect();
-            let mut newly_added: Vec<String> = Vec::new();
-            for (tname, tr, aliases) in &outer_traits {
-                if !borrowed.contains(tname.as_str())
-                    && trait_refs_any(tr, &bound_is_direct_sealed, &borrowed, aliases)
+            for (idx, (tname, tr, aliases)) in outer_traits.iter().enumerate() {
+                if !is_sealed[idx]
+                    && trait_refs_any(
+                        tr,
+                        &bound_is_direct_sealed,
+                        &sealed_traits_borrowed,
+                        aliases,
+                    )
                 {
-                    newly_added.push(tname.clone());
-                }
-            }
-            if !newly_added.is_empty() {
-                for name in newly_added {
-                    if sealed_traits_owned.insert(name) {
-                        changed = true;
-                    }
+                    is_sealed[idx] = true;
+                    sealed_traits_borrowed.insert(tname.as_str());
+                    changed = true;
                 }
             }
         }
+        drop(sealed_traits_borrowed);
+        let sealed_traits_owned: HashSet<String> = outer_traits
+            .into_iter()
+            .zip(is_sealed)
+            .filter_map(|((tname, _, _), matched)| matched.then_some(tname))
+            .collect();
 
         // Pass 3: collect all types implementing a sealed trait across all files in the crate.
-        let all_inner_sealed: HashSet<String> = sealed_pairs
+        let all_inner_sealed: HashSet<&str> = sealed_pairs
             .values()
-            .flat_map(|s| s.iter().cloned())
+            .flat_map(|s| s.iter().map(String::as_str))
             .collect();
         let mut sealed_impl_types: HashSet<String> = HashSet::new();
         for (parsed, imported) in parsed_files.iter().zip(per_file_imported.iter()) {
@@ -145,12 +150,9 @@ impl CrateTypestateContext {
         }
     }
 
-    /// يعيد جميع أسماء السمات المعرَّفة داخل `mod sealed` / `mod private` عبر الحزمة.
-    pub(super) fn inner_sealed_trait_names(&self) -> HashSet<String> {
-        self.sealed_pairs
-            .values()
-            .flat_map(|s| s.iter().cloned())
-            .collect()
+    /// يتحقق مما إذا كانت السمة معرَّفة داخل `mod sealed` / `mod private` في أي ملف بالحزمة.
+    pub(super) fn contains_inner_sealed_trait(&self, name: &str) -> bool {
+        self.sealed_pairs.values().any(|s| s.contains(name))
     }
 }
 
@@ -206,7 +208,7 @@ fn collect_all_imported_sealed(
     for &item in items {
         match item {
             Item::Use(u) => {
-                collect_imported_sealed_traits(&u.tree, None, sealed_pairs, out);
+                collect_imported_sealed_traits(&u.tree, None, sealed_pairs, None, out);
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
@@ -228,7 +230,7 @@ fn collect_all_imported_sealed(
 fn collect_crate_sealed_impls(
     items: &[&Item],
     in_sealed_mod: bool,
-    all_inner_sealed: &HashSet<String>,
+    all_inner_sealed: &HashSet<&str>,
     imported_sealed: &HashSet<String>,
     aliases: &HashMap<String, Vec<String>>,
     sealed_impl_types: &mut HashSet<String>,
@@ -278,14 +280,16 @@ fn collect_crate_sealed_impls(
                             segs[segs.len() - 2].as_str(),
                             "sealed" | "private" | "super"
                         )
-                        && (tname.starts_with("Sealed") || all_inner_sealed.contains(&tname));
+                        && (tname.starts_with("Sealed")
+                            || all_inner_sealed.contains(tname.as_str()));
                     let is_unqualified_in_sealed = in_sealed_mod
-                        && (tname.starts_with("Sealed") || all_inner_sealed.contains(&tname));
+                        && (tname.starts_with("Sealed")
+                            || all_inner_sealed.contains(tname.as_str()));
                     let is_imported = segs.len() == 1
                         && (imported_sealed.contains(&tname)
                             || all_inner_sealed
                                 .iter()
-                                .any(|st| crate::ast::alias_resolves_to(&tname, st, aliases)));
+                                .any(|&st| crate::ast::alias_resolves_to(&tname, st, aliases)));
                     if (is_qualified_sealed || is_unqualified_in_sealed || is_imported)
                         && let Type::Path(tp) = imp.self_ty.as_ref()
                         && let Some(self_last) = tp.path.segments.last()

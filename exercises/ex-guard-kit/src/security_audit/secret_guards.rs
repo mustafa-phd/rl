@@ -97,10 +97,67 @@ fn is_token_issuer_method_name(name: &str) -> bool {
         .any(|p| name == *p || name.starts_with(&format!("{p}_")))
 }
 
-fn unwrap_result_ok_type<'a>(
+#[derive(Default)]
+struct TypeAliasScope<'a> {
+    frames: Vec<HashMap<String, &'a Type>>,
+}
+
+impl<'a> TypeAliasScope<'a> {
+    fn get(&self, name: &str) -> Option<(&str, &'a Type)> {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.get_key_value(name).map(|(k, &v)| (k.as_str(), v)))
+    }
+
+    fn push_items(&mut self, items: &'a [Item]) -> bool {
+        let mut frame: Option<HashMap<String, &'a Type>> = None;
+        for item in items {
+            if item_has_cfg_test(item) {
+                continue;
+            }
+            if let Item::Type(ty_item) = item {
+                frame
+                    .get_or_insert_with(HashMap::new)
+                    .insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
+            }
+        }
+        if let Some(f) = frame {
+            self.frames.push(f);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn push_block_stmts(&mut self, stmts: &'a [Stmt]) -> bool {
+        let mut frame: Option<HashMap<String, &'a Type>> = None;
+        for stmt in stmts {
+            if let Stmt::Item(Item::Type(ty_item)) = stmt {
+                frame
+                    .get_or_insert_with(HashMap::new)
+                    .insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
+            }
+        }
+        if let Some(f) = frame {
+            self.frames.push(f);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn pop_if(&mut self, pushed: bool) {
+        if pushed {
+            self.frames.pop();
+        }
+    }
+}
+
+fn unwrap_result_ok_type<'a, 'b>(
     ty: &'a Type,
-    type_aliases: &HashMap<String, &'a Type>,
-    visiting: &mut HashSet<String>,
+    type_aliases: &'b TypeAliasScope<'a>,
+    visiting: &mut HashSet<&'b str>,
 ) -> &'a Type {
     match ty {
         Type::Group(g) => unwrap_result_ok_type(&g.elem, type_aliases, visiting),
@@ -115,11 +172,11 @@ fn unwrap_result_ok_type<'a>(
                 }
                 if tp.path.segments.len() == 1 {
                     let name = last.ident.to_string();
-                    if let Some(&target) = type_aliases.get(&name)
-                        && visiting.insert(name.clone())
+                    if let Some((alias_key, target)) = type_aliases.get(&name)
+                        && visiting.insert(alias_key)
                     {
                         let res = unwrap_result_ok_type(target, type_aliases, visiting);
-                        visiting.remove(&name);
+                        visiting.remove(alias_key);
                         return res;
                     }
                 }
@@ -130,11 +187,11 @@ fn unwrap_result_ok_type<'a>(
     }
 }
 
-fn type_contains_raw_string(
-    ty: &Type,
+fn type_contains_raw_string<'a, 'b>(
+    ty: &'a Type,
     aliases: &HashMap<String, Vec<String>>,
-    type_aliases: &HashMap<String, &Type>,
-    visiting: &mut HashSet<String>,
+    type_aliases: &'b TypeAliasScope<'a>,
+    visiting: &mut HashSet<&'b str>,
 ) -> bool {
     match ty {
         Type::Group(g) => type_contains_raw_string(&g.elem, aliases, type_aliases, visiting),
@@ -155,11 +212,11 @@ fn type_contains_raw_string(
                     return true;
                 }
                 if tp.path.segments.len() == 1
-                    && let Some(&target) = type_aliases.get(&name)
-                    && visiting.insert(name.clone())
+                    && let Some((alias_key, target)) = type_aliases.get(&name)
+                    && visiting.insert(alias_key)
                 {
                     let hit = type_contains_raw_string(target, aliases, type_aliases, visiting);
-                    visiting.remove(&name);
+                    visiting.remove(alias_key);
                     if hit {
                         return true;
                     }
@@ -186,9 +243,9 @@ fn compact_type_display(ty: &Type) -> String {
         .replace(" )", ")")
 }
 
-struct IssuerAliasCtx<'a> {
-    use_aliases: &'a HashMap<String, Vec<String>>,
-    type_aliases: &'a HashMap<String, &'a Type>,
+struct IssuerAliasCtx<'a, 'b> {
+    use_aliases: &'b HashMap<String, Vec<String>>,
+    type_aliases: &'b TypeAliasScope<'a>,
 }
 
 fn check_issuer_fn(
@@ -197,7 +254,7 @@ fn check_issuer_fn(
     sig: &syn::Signature,
     enclosing_impl: Option<&str>,
     enclosing_trait: Option<&str>,
-    ctx: &IssuerAliasCtx<'_>,
+    ctx: &IssuerAliasCtx<'_, '_>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     if !allow_inherited_vis && matches!(vis, Visibility::Inherited) {
@@ -228,41 +285,26 @@ fn check_issuer_fn(
             None => fn_name,
         };
         let ret_compact = compact_type_display(ret_ty);
+        let detail = format!(
+            "token-issuer-secret-string lint: public issuer `{qual_name}` returns raw `String` (`{ret_compact}`); wrap issued credentials in `SecretString` (or an explicit `SecretString` newtype such as `IssuedApiKey`)"
+        );
         findings.push(SecurityAuditFinding {
             audit: "security",
             kind: "token_issuer_secret",
             line: sig.ident.span().start().line,
-            item_name: qual_name.clone(),
-            detail: format!(
-                "token-issuer-secret-string lint: public issuer `{qual_name}` returns raw `String` (`{ret_compact}`); wrap issued credentials in `SecretString` (or an explicit `SecretString` newtype such as `IssuedApiKey`)"
-            ),
+            item_name: qual_name,
+            detail,
         });
-    }
-}
-
-fn collect_local_type_aliases<'a>(items: &'a [Item], out: &mut HashMap<String, &'a Type>) {
-    for item in items {
-        if item_has_cfg_test(item) {
-            continue;
-        }
-        if let Item::Type(ty_item) = item {
-            out.insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
-        }
     }
 }
 
 fn scan_token_issuers_in_items<'a>(
     items: &'a [Item],
     aliases: &HashMap<String, Vec<String>>,
-    enclosing_type_aliases: &HashMap<String, &'a Type>,
+    type_aliases: &mut TypeAliasScope<'a>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    let mut type_aliases = enclosing_type_aliases.clone();
-    collect_local_type_aliases(items, &mut type_aliases);
-    let ctx = IssuerAliasCtx {
-        use_aliases: aliases,
-        type_aliases: &type_aliases,
-    };
+    let pushed_scope = type_aliases.push_items(items);
 
     for item in items {
         if item_has_cfg_test(item) {
@@ -270,25 +312,29 @@ fn scan_token_issuers_in_items<'a>(
         }
         match item {
             Item::Fn(f) => {
+                let ctx = IssuerAliasCtx {
+                    use_aliases: aliases,
+                    type_aliases,
+                };
                 check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, findings);
-                let mut block_type_aliases = type_aliases.clone();
-                for stmt in &f.block.stmts {
-                    if let Stmt::Item(Item::Type(ty_item)) = stmt {
-                        block_type_aliases.insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
-                    }
-                }
+                let pushed_block = type_aliases.push_block_stmts(&f.block.stmts);
                 for stmt in &f.block.stmts {
                     if let Stmt::Item(it) = stmt {
                         scan_token_issuers_in_items(
                             std::slice::from_ref(it),
                             aliases,
-                            &block_type_aliases,
+                            type_aliases,
                             findings,
                         );
                     }
                 }
+                type_aliases.pop_if(pushed_block);
             }
             Item::Impl(imp) => {
+                let ctx = IssuerAliasCtx {
+                    use_aliases: aliases,
+                    type_aliases,
+                };
                 let impl_ty = last_type_ident(&imp.self_ty);
                 let trait_name = imp
                     .trait_
@@ -314,6 +360,10 @@ fn scan_token_issuers_in_items<'a>(
             }
             Item::Trait(tr) => {
                 if !matches!(tr.vis, Visibility::Inherited) {
+                    let ctx = IssuerAliasCtx {
+                        use_aliases: aliases,
+                        type_aliases,
+                    };
                     let trait_name = tr.ident.to_string();
                     for ti in &tr.items {
                         if let TraitItem::Fn(m) = ti {
@@ -335,23 +385,25 @@ fn scan_token_issuers_in_items<'a>(
             }
             Item::Mod(m) => {
                 if let Some((_, inner)) = &m.content {
-                    scan_token_issuers_in_items(inner, aliases, &type_aliases, findings);
+                    scan_token_issuers_in_items(inner, aliases, type_aliases, findings);
                 }
             }
             _ => {}
         }
     }
+
+    type_aliases.pop_if(pushed_scope);
 }
 
 /// يرصد دوال إصدار الرموز وملفات الارتباط وCSRF العامة التي تُرجع `String` خامًا بدل `SecretString`.
 #[must_use]
 pub fn audit_token_issuer_secret(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let empty_type_aliases = HashMap::new();
+    let mut type_aliases = TypeAliasScope::default();
     scan_token_issuers_in_items(
         &parsed.file().items,
         parsed.use_aliases(),
-        &empty_type_aliases,
+        &mut type_aliases,
         &mut findings,
     );
     findings
@@ -394,14 +446,15 @@ fn scan_invariant_zeroize_in_items(
                         && let Some(type_name) = last_type_ident(&imp.self_ty)
                         && PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
                     {
+                        let detail = format!(
+                            "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
+                        );
                         findings.push(SecurityAuditFinding {
                             audit: "security",
                             kind: "invariant_zeroize_impl",
                             line: imp.impl_token.span.start().line,
-                            item_name: type_name.clone(),
-                            detail: format!(
-                                "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not implement `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
-                            ),
+                            item_name: type_name,
+                            detail,
                         });
                     }
                 }
@@ -411,14 +464,15 @@ fn scan_invariant_zeroize_in_items(
                 if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
                     && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases)
                 {
+                    let detail = format!(
+                        "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
+                    );
                     findings.push(SecurityAuditFinding {
                         audit: "security",
                         kind: "invariant_zeroize_derive",
                         line: ident.span().start().line,
-                        item_name: type_name.clone(),
-                        detail: format!(
-                            "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
-                        ),
+                        item_name: type_name,
+                        detail,
                     });
                 }
             }
@@ -427,14 +481,15 @@ fn scan_invariant_zeroize_in_items(
                 if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
                     && attrs_may_have_derive_with_aliases(&en.attrs, "Zeroize", aliases)
                 {
+                    let detail = format!(
+                        "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
+                    );
                     findings.push(SecurityAuditFinding {
                         audit: "security",
                         kind: "invariant_zeroize_derive",
                         line: en.ident.span().start().line,
-                        item_name: type_name.clone(),
-                        detail: format!(
-                            "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
-                        ),
+                        item_name: type_name,
+                        detail,
                     });
                 }
             }

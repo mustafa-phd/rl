@@ -3,6 +3,7 @@
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use syn::{Attribute, Expr, ForeignItem, ImplItem, Item, ItemImpl, Stmt, TraitItem};
 
@@ -10,7 +11,7 @@ use super::super::type_root_ident;
 use super::{CfgOutcome, eval_attrs_cfg};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct OwnedPair(pub(super) String, pub(super) String);
+pub(super) struct OwnedPair(pub(super) Rc<str>, pub(super) Box<str>);
 
 trait PairKey {
     fn as_pair(&self) -> (&str, &str);
@@ -18,7 +19,7 @@ trait PairKey {
 
 impl PairKey for OwnedPair {
     fn as_pair(&self) -> (&str, &str) {
-        (self.0.as_str(), self.1.as_str())
+        (&self.0, &self.1)
     }
 }
 
@@ -75,12 +76,16 @@ pub(super) fn collect_prod_impl_methods(
         if let Item::Impl(imp) = item
             && let Some((_, self_ty)) = impl_trait_and_self_key(imp)
         {
+            let shared_self_ty: Rc<str> = Rc::from(self_ty);
             for ii in &imp.items {
                 if let Ok(ii_outcome) = eval_attrs_cfg(impl_item_attrs(ii))
                     && !ii_outcome.is_false_in_prod()
                     && let ImplItem::Fn(m) = ii
                 {
-                    prod_methods.insert(OwnedPair(self_ty.clone(), m.sig.ident.to_string()));
+                    prod_methods.insert(OwnedPair(
+                        Rc::clone(&shared_self_ty),
+                        m.sig.ident.to_string().into_boxed_str(),
+                    ));
                 }
             }
         }

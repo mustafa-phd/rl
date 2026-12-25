@@ -2,6 +2,7 @@
 
 use authority_primitives::{AuthorityHost, HostHeader, ValidatedAuthority};
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use thiserror::Error;
 
@@ -92,13 +93,6 @@ impl<'a> InlineQueryParams<'a> {
             if self.inline_len >= max_allowed {
                 return Err(CacheError::CachePolicyViolation);
             }
-            if self.inline[..self.inline_len].iter().any(|entry| {
-                entry
-                    .as_ref()
-                    .is_some_and(|(k, _)| k.as_ref() == key.as_ref())
-            }) {
-                return Err(CacheError::CachePolicyViolation);
-            }
             if self.inline_len < INLINE_QUERY_PARAM_CAP {
                 self.inline[self.inline_len] = Some((key, value));
                 self.inline_len += 1;
@@ -115,9 +109,7 @@ impl<'a> InlineQueryParams<'a> {
             self.heap.push((key, value));
             Ok(())
         } else {
-            if self.heap.len() >= max_allowed
-                || self.heap.iter().any(|(k, _)| k.as_ref() == key.as_ref())
-            {
+            if self.heap.len() >= max_allowed {
                 return Err(CacheError::CachePolicyViolation);
             }
             self.heap.push((key, value));
@@ -372,7 +364,11 @@ pub fn canonicalize_cache_key(
         if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
             return Err(CacheError::CachePolicyViolation);
         }
+        const ALLOWED_SET_THRESHOLD: usize = 16;
+        let mut allowed_set: Option<HashSet<&str>> = None;
+        let mut seen_pairs = 0usize;
         for pair in q.split('&').filter(|s| !s.is_empty()) {
+            seen_pairs += 1;
             let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
             let (decoded_k, k_changed) =
                 strict_percent_decode_once(raw_k).ok_or(CacheError::CachePolicyViolation)?;
@@ -401,7 +397,16 @@ pub fn canonicalize_cache_key(
             {
                 return Err(CacheError::CachePolicyViolation);
             }
-            if policy.allowed_query_params.contains(&decoded_k.as_ref()) {
+            let is_allowed = if policy.allowed_query_params.len() > ALLOWED_SET_THRESHOLD
+                && seen_pairs > ALLOWED_SET_THRESHOLD
+            {
+                allowed_set
+                    .get_or_insert_with(|| policy.allowed_query_params.iter().copied().collect())
+                    .contains(decoded_k.as_ref())
+            } else {
+                policy.allowed_query_params.contains(&decoded_k.as_ref())
+            };
+            if is_allowed {
                 canonical_params.push(decoded_k, decoded_v, policy.allowed_query_params.len())?;
             }
         }

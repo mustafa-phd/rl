@@ -246,17 +246,16 @@ fn check_generic_typestate_struct(
 
     // Collect type parameters and their bounds (inline + where clause).
     let mut type_params: Vec<(String, Vec<&TypeParamBound>)> = Vec::new();
-    let mut all_param_names: HashSet<String> = HashSet::new();
+    let mut const_param_names: Vec<String> = Vec::new();
     for param in &st.generics.params {
         match param {
             GenericParam::Type(tp) => {
                 let name = tp.ident.to_string();
-                all_param_names.insert(name.clone());
                 let bounds: Vec<&TypeParamBound> = tp.bounds.iter().collect();
                 type_params.push((name, bounds));
             }
             GenericParam::Const(cp) => {
-                all_param_names.insert(cp.ident.to_string());
+                const_param_names.push(cp.ident.to_string());
             }
             GenericParam::Lifetime(_) => {}
         }
@@ -274,6 +273,8 @@ fn check_generic_typestate_struct(
     if type_params.is_empty() {
         return;
     }
+    let mut all_param_names: HashSet<&str> = type_params.iter().map(|(n, _)| n.as_str()).collect();
+    all_param_names.extend(const_param_names.iter().map(String::as_str));
 
     let phantom_params: Vec<&str> = type_params
         .iter()
@@ -315,15 +316,27 @@ fn check_generic_typestate_struct(
 
     *has_generic_typestate = true;
 
-    if require_inline_mod && !in_non_sealed_mod {
+    let push_finding = |findings: &mut Vec<TypestateAuditFinding>,
+                        kind: TypestateAuditKind,
+                        finding_line: usize,
+                        detail: String| {
         findings.push(TypestateAuditFinding {
-            kind: TypestateAuditKind::UnencapsulatedStruct,
+            kind,
+            line: finding_line,
+            item_name: struct_name.to_owned(),
+            detail,
+        });
+    };
+
+    if require_inline_mod && !in_non_sealed_mod {
+        push_finding(
+            findings,
+            TypestateAuditKind::UnencapsulatedStruct,
             line,
-            item_name: struct_name.clone(),
-            detail: format!(
+            format!(
                 "typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary (or tag intentional demos with `// typestate-lint: allow`)"
             ),
-        });
+        );
     }
 
     if named
@@ -331,14 +344,14 @@ fn check_generic_typestate_struct(
         .iter()
         .any(|f| !matches!(f.vis, Visibility::Inherited))
     {
-        findings.push(TypestateAuditFinding {
-            kind: TypestateAuditKind::PublicField,
+        push_finding(
+            findings,
+            TypestateAuditKind::PublicField,
             line,
-            item_name: struct_name.clone(),
-            detail: format!(
+            format!(
                 "typestate struct '{struct_name}' must not expose `pub` fields (or tag intentional demos with `// typestate-lint: allow`)"
             ),
-        });
+        );
     }
 
     for inner in &phantom_inners {
@@ -348,14 +361,14 @@ fn check_generic_typestate_struct(
             && !is_bare_fn_type(inner)
         {
             let inner_str = compact_type_display(inner);
-            findings.push(TypestateAuditFinding {
-                kind: TypestateAuditKind::CovariantPhantomData,
-                line: inner.span().start().line,
-                item_name: struct_name.clone(),
-                detail: format!(
+            push_finding(
+                findings,
+                TypestateAuditKind::CovariantPhantomData,
+                inner.span().start().line,
+                format!(
                     "typestate struct '{struct_name}' uses `PhantomData<{inner_str}>` instead of `PhantomData<fn() -> ...>` (or tag intentional demos with `// typestate-lint: allow`)"
                 ),
-            });
+            );
         }
     }
 
@@ -369,14 +382,14 @@ fn check_generic_typestate_struct(
         );
 
     if !has_resolved_sealed_bound {
+        let detail = format!(
+            "typestate struct '{struct_name}' must bind its state parameter to a `mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)"
+        );
         findings.push(TypestateAuditFinding {
             kind: TypestateAuditKind::UnsealedStateBound,
             line,
             item_name: struct_name,
-            detail: format!(
-                "typestate struct '{}' must bind its state parameter to a `mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)",
-                st.ident
-            ),
+            detail,
         });
     }
 }
@@ -525,7 +538,7 @@ pub(super) fn collect_zst_structs(items: &[&Item]) -> HashSet<String> {
 fn items_have_concrete_state_impl(
     items: &[&Item],
     struct_name: &str,
-    all_param_names: &HashSet<String>,
+    all_param_names: &HashSet<&str>,
 ) -> bool {
     for &item in items {
         match item {
@@ -559,7 +572,7 @@ fn items_have_concrete_state_impl(
 fn impl_has_concrete_arg_for(
     imp: &ItemImpl,
     struct_name: &str,
-    all_param_names: &HashSet<String>,
+    all_param_names: &HashSet<&str>,
 ) -> bool {
     let Type::Path(tp) = imp.self_ty.as_ref() else {
         return false;
@@ -587,7 +600,7 @@ fn impl_has_concrete_arg_for(
         if let GenericArgument::Type(inner) = arg
             && let Some(ident) = simple_type_ident(inner)
             && ident.starts_with(|c: char| c.is_ascii_uppercase())
-            && !all_param_names.contains(&ident)
+            && !all_param_names.contains(ident.as_str())
             && !impl_params.contains(&ident)
         {
             return true;
@@ -659,16 +672,9 @@ fn has_sealed_trait_bound(
     crate_ctx: Option<&CrateTypestateContext>,
 ) -> bool {
     // Discover all (mod_name, trait_name) inside `mod sealed` / `mod private` in scope_items,
-    // augmented with crate-scoped sibling `mod sealed` / `mod private` traits when provided.
+    // querying crate-scoped sibling `mod sealed` / `mod private` traits by reference when provided.
     let mut sealed_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
-    if let Some(ctx) = crate_ctx {
-        for (&mkey, traits) in &ctx.sealed_pairs {
-            sealed_pairs
-                .entry(mkey)
-                .or_default()
-                .extend(traits.iter().cloned());
-        }
-    }
+    let crate_pairs = crate_ctx.map(|c| &c.sealed_pairs);
     let mut outer_traits: Vec<(String, &ItemTrait)> = Vec::new();
     let mut imported_sealed: Vec<String> = Vec::new();
 
@@ -699,15 +705,25 @@ fn has_sealed_trait_bound(
             _ => {}
         }
     }
+    let has_crate_sealed_pairs = crate_pairs.is_some_and(|cp| cp.values().any(|s| !s.is_empty()));
     let has_crate_sealed_traits = crate_ctx.is_some_and(|c| !c.sealed_traits.is_empty());
-    if sealed_pairs.values().all(HashSet::is_empty) && !has_crate_sealed_traits {
+    if sealed_pairs.values().all(HashSet::is_empty)
+        && !has_crate_sealed_pairs
+        && !has_crate_sealed_traits
+    {
         return false;
     }
 
     // Direct `use sealed::Trait` or `use sealed::*` in scope_items.
     for &item in scope_items {
         if let Item::Use(u) = item {
-            collect_imported_sealed_traits(&u.tree, None, &sealed_pairs, &mut imported_sealed);
+            collect_imported_sealed_traits(
+                &u.tree,
+                None,
+                &sealed_pairs,
+                crate_pairs,
+                &mut imported_sealed,
+            );
         }
     }
 
@@ -730,7 +746,10 @@ fn has_sealed_trait_bound(
             };
             return sealed_pairs
                 .get(mod_key)
-                .is_some_and(|set| set.contains(&tr_seg));
+                .is_some_and(|set| set.contains(&tr_seg))
+                || crate_pairs
+                    .and_then(|cp| cp.get(mod_key))
+                    .is_some_and(|set| set.contains(&tr_seg));
         }
         false
     };
@@ -785,42 +804,51 @@ pub(super) fn collect_imported_sealed_traits(
     tree: &UseTree,
     parent_mod: Option<&str>,
     sealed_pairs: &HashMap<&'static str, HashSet<String>>,
+    crate_pairs: Option<&HashMap<&'static str, HashSet<String>>>,
     out: &mut Vec<String>,
 ) {
+    let has_trait = |pm: &str, name: &str| {
+        sealed_pairs
+            .get(pm)
+            .is_some_and(|traits| traits.contains(name))
+            || crate_pairs
+                .and_then(|cp| cp.get(pm))
+                .is_some_and(|traits| traits.contains(name))
+    };
     match tree {
         UseTree::Path(p) => {
             let seg = p.ident.to_string();
-            collect_imported_sealed_traits(&p.tree, Some(&seg), sealed_pairs, out);
+            collect_imported_sealed_traits(&p.tree, Some(&seg), sealed_pairs, crate_pairs, out);
         }
         UseTree::Group(g) => {
             for item in &g.items {
-                collect_imported_sealed_traits(item, parent_mod, sealed_pairs, out);
+                collect_imported_sealed_traits(item, parent_mod, sealed_pairs, crate_pairs, out);
             }
         }
         UseTree::Name(n) => {
-            if let Some(pm) = parent_mod
-                && let Some(traits) = sealed_pairs.get(pm)
-            {
+            if let Some(pm) = parent_mod {
                 let name = n.ident.to_string();
-                if traits.contains(&name) {
+                if has_trait(pm, &name) {
                     out.push(name);
                 }
             }
         }
         UseTree::Rename(r) => {
             if let Some(pm) = parent_mod
-                && let Some(traits) = sealed_pairs.get(pm)
-                && traits.contains(&r.ident.to_string())
+                && has_trait(pm, &r.ident.to_string())
                 && r.rename != "_"
             {
                 out.push(r.rename.to_string());
             }
         }
         UseTree::Glob(_) => {
-            if let Some(pm) = parent_mod
-                && let Some(traits) = sealed_pairs.get(pm)
-            {
-                out.extend(traits.iter().cloned());
+            if let Some(pm) = parent_mod {
+                if let Some(traits) = sealed_pairs.get(pm) {
+                    out.extend(traits.iter().cloned());
+                }
+                if let Some(traits) = crate_pairs.and_then(|cp| cp.get(pm)) {
+                    out.extend(traits.iter().cloned());
+                }
             }
         }
     }

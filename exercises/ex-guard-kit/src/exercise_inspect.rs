@@ -73,19 +73,18 @@ pub fn inspect_exercise_ast(raw_src: &str, parsed: &ParsedSource) -> ExerciseIns
                         if let ImplItem::Fn(m) = ii
                             && block_is_unsolved_stub(&m.block, raw_src, &line_starts)
                         {
-                            todo_impl.insert((target.clone(), m.sig.ident.to_string()));
+                            todo_impl.insert((target.to_string(), m.sig.ident.to_string()));
                         }
                     }
                 }
             }
             Item::Trait(tr) => {
-                let tname = tr.ident.to_string();
                 for ti in &tr.items {
                     if let TraitItem::Fn(m) = ti
                         && let Some(blk) = &m.default
                         && block_is_unsolved_stub(blk, raw_src, &line_starts)
                     {
-                        todo_trait.insert((tname.clone(), m.sig.ident.to_string()));
+                        todo_trait.insert((tr.ident.to_string(), m.sig.ident.to_string()));
                     }
                 }
             }
@@ -187,7 +186,7 @@ fn collect_recursive(
                 let trait_opt = imp
                     .trait_
                     .as_ref()
-                    .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string()));
+                    .and_then(|(_, p, _)| p.segments.last().map(|s| &s.ident));
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {
                         let mname = m.sig.ident.to_string();
@@ -199,16 +198,16 @@ fn collect_recursive(
                             ct_eq_defs
                                 .push((m.sig.ident.to_string(), m.sig.ident.span().start().line));
                         }
-                        if let Some(target) = &target_opt {
+                        if let Some(target) = target_opt {
                             let m = if trait_opt.is_some() {
                                 m.sig.ident.to_string()
                             } else {
                                 mname.to_owned()
                             };
-                            impl_methods.insert((target.to_owned(), m));
+                            impl_methods.insert((target.to_string(), m));
                         }
-                        if let Some(tname) = &trait_opt {
-                            trait_methods.insert((tname.to_owned(), mname));
+                        if let Some(tname) = trait_opt {
+                            trait_methods.insert((tname.to_string(), mname));
                         }
                         collect_block_items_and_strings(
                             &m.block,
@@ -672,12 +671,12 @@ fn pat_binding_name(pat: &Pat) -> Option<String> {
     }
 }
 
-fn extract_type_ident(ty: &Type) -> Option<String> {
+fn extract_type_ident(ty: &Type) -> Option<&syn::Ident> {
     match ty {
         Type::Group(g) => extract_type_ident(&g.elem),
         Type::Paren(p) => extract_type_ident(&p.elem),
         Type::Reference(r) => extract_type_ident(&r.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        Type::Path(tp) => tp.path.segments.last().map(|s| &s.ident),
         _ => None,
     }
 }

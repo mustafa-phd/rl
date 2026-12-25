@@ -1017,7 +1017,10 @@ fn rejects_rfc5095_rh0_and_rfc8200_misplaced_hop_by_hop() {
     let rh0_zero = [0u8, 0, 0, 0, 0, 0, 0, 0];
     let (pkt_rh0_zero, len_rh0_z) =
         build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh0_zero)], IPPROTO_TCP, 50000, 443);
-    assert_eq!(xdp_filter_packet(&pkt_rh0_zero[..len_rh0_z]), XdpAction::Pass);
+    assert_eq!(
+        xdp_filter_packet(&pkt_rh0_zero[..len_rh0_z]),
+        XdpAction::Pass
+    );
 
     // نوع توجيه آخر (routing_type = 2، مثل Mobile IPv6) مع segments_left = 1 يمرّ لمنفذ آمن
     let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];
