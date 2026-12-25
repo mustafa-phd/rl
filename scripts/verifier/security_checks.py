@@ -804,13 +804,25 @@ def _strip_rust_file_exemptions(
     ):
         return text
 
+    raw_lines = text.splitlines()
+    masked_lines = lex_rust2024_via_audit(text).masked_code.splitlines()
     out_lines: List[str] = []
     stripped_any = False
     in_compile_fail_doc = False
     doc_fence_char = ""
     doc_fence_len = 0
+    skip_brace_depth = 0
 
-    for line in text.splitlines():
+    for idx, line in enumerate(raw_lines):
+        masked_line = masked_lines[idx] if idx < len(masked_lines) else line
+        if skip_brace_depth > 0:
+            stripped_any = True
+            skip_brace_depth += masked_line.count("{") - masked_line.count("}")
+            if skip_brace_depth < 0:
+                skip_brace_depth = 0
+            out_lines.append("")
+            continue
+
         stripped = line.lstrip()
         doc_match = re.match(r"^(///|//!)(.*)$", stripped)
         if in_compile_fail_doc:
@@ -819,6 +831,7 @@ def _strip_rust_file_exemptions(
                 doc_body = doc_match.group(2)
                 if _is_fence_close(doc_body, doc_fence_char, doc_fence_len):
                     in_compile_fail_doc = False
+                out_lines.append("")
                 continue
             in_compile_fail_doc = False
 
@@ -837,10 +850,15 @@ def _strip_rust_file_exemptions(
                     doc_fence_char = f_char
                     doc_fence_len = f_len
                     stripped_any = True
+                    out_lines.append("")
                     continue
 
         if "// ❌" in line or allow_re.search(line):
             stripped_any = True
+            brace_delta = masked_line.count("{") - masked_line.count("}")
+            if brace_delta > 0:
+                skip_brace_depth = brace_delta
+            out_lines.append("")
             continue
 
         out_lines.append(line)

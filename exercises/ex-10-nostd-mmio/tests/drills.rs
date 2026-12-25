@@ -349,20 +349,20 @@ pub fn launch_isolated_worker(id: u16,) -> u16 {
 "#;
     let drill04_pub_sealed = drill04_sandbox_fragment.replace("mod sealed {", "pub mod sealed {");
     let drill04_pub_use_sealed_trait = drill04_sandbox_fragment.replace(
-        "mod sealed { pub trait Sealed {} }",
-        "mod sealed { pub trait Sealed {} }\n    pub use sealed::Sealed;",
+        "    pub trait SandboxState:",
+        "    pub use sealed::Sealed;\n    pub trait SandboxState:",
     );
     let drill04_pub_use_sealed_glob = drill04_sandbox_fragment.replace(
-        "mod sealed { pub trait Sealed {} }",
-        "mod sealed { pub trait Sealed {} }\n    pub use sealed::*;",
+        "    pub trait SandboxState:",
+        "    pub use sealed::*;\n    pub trait SandboxState:",
     );
     let drill04_pub_use_sealed_mod = drill04_sandbox_fragment.replace(
-        "mod sealed { pub trait Sealed {} }",
-        "mod sealed { pub trait Sealed {} }\n    pub use sealed;",
+        "    pub trait SandboxState:",
+        "    pub use sealed;\n    pub trait SandboxState:",
     );
     let drill04_pub_use_sealed_alias = drill04_sandbox_fragment.replace(
-        "mod sealed { pub trait Sealed {} }",
-        "mod sealed { pub trait Sealed {} }\n    pub use self::sealed::Sealed as Exposed;",
+        "    pub trait SandboxState:",
+        "    pub use self::sealed::Sealed as Exposed;\n    pub trait SandboxState:",
     );
     let drill04_private_launch = drill04_sandbox_fragment
         .replace("pub fn launch_isolated_worker", "fn launch_isolated_worker");
