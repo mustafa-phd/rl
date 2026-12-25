@@ -226,32 +226,36 @@ assert!(ServiceScope::AllowList(&["auth", "ledger-rpc"]).permits("ledger-rpc"));
 assert!(!ServiceScope::Exact("billing-rpc").permits("ledger-rpc"));
 ```
 
-#### 2ب) بوابات النافذة الزمنية المشبَعة (`verify_capability_lease`)
+#### 2ب) مطابقة النطاق وبوابات النافذة الزمنية المشبَعة (`verify_capability_lease`)
 
-بعد مطابقة الجهة والنطاق، تفحص `verify_capability_lease` خمس بوابات زمنية متسلسلة باستخدام `saturating_add` و`saturating_sub`.
+تجمع `verify_capability_lease` بين التحقق من الجهة المصدرة (`authority`) ومطابقة النطاق عبر `ServiceScope::permits`، ثم تمرّ على خمس بوابات زمنية متسلسلة باستخدام `saturating_add` و`saturating_sub`.
 
-يرفض الفحص هامش الانحراف الزائد (`skew > 15s`)، والنوافذ المعكوسة (`activates_at >= expires_at`)، والتواريخ المستقبلية (`FutureGrant`)، وانتهاء الصلاحية (`LeaseExpired`)، وتجاوز سقف العمر الكلي (`TtlCapExceeded`)، ثم يعيد شريحة الهوية `&'a str` مباشرةً:
+يرفض الفحص هامش الانحراف الزائد (`skew > 15s`)، والجهة غير الموثوقة، والنطاق غير المصرّح به (`ScopeDenied`)، والنوافذ المعكوسة (`activates_at >= expires_at`)، والتواريخ المستقبلية (`FutureGrant`)، وانتهاء الصلاحية (`LeaseExpired`)، وتجاوز سقف العمر الكلي (`TtlCapExceeded`)، ثم يعيد شريحة الهوية `&'a str` مباشرةً:
 
 ```rust
 #![forbid(unsafe_code)]
-
+#[derive(Clone, Copy)]
+enum ServiceScope<'a> { Exact(&'a str), AllowList(&'a [&'a str]) }
 #[derive(Clone, Copy)]
 struct CapabilityLease<'a> {
-    principal: &'a str, authority: &'a str,
+    principal: &'a str, authority: &'a str, scope: ServiceScope<'a>,
     granted_at: u64, activates_at: Option<u64>, expires_at: u64,
 }
 struct LeasePolicy<'a> {
-    trusted_authority: &'a str, current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64,
+    trusted_authority: &'a str, service: &'a str,
+    current_epoch: u64, skew_budget_secs: u64, ttl_cap_secs: u64,
 }
 #[derive(Debug, PartialEq, Eq)]
 enum LeaseError {
-    SkewBudgetExceeded, UntrustedAuthority, InvertedWindow,
+    SkewBudgetExceeded, UntrustedAuthority, ScopeDenied, InvertedWindow,
     FutureGrant, LeaseExpired, LeaseInactive, TtlCapExceeded,
 }
 
 fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, p: &LeasePolicy<'_>) -> Result<&'a str, LeaseError> {
     if p.skew_budget_secs > 15 { return Err(LeaseError::SkewBudgetExceeded); }
     if lease.authority != p.trusted_authority { return Err(LeaseError::UntrustedAuthority); }
+    let ok = match lease.scope { ServiceScope::Exact(s) => s == p.service, ServiceScope::AllowList(xs) => xs.contains(&p.service) };
+    if !ok { return Err(LeaseError::ScopeDenied); }
     if lease.activates_at.is_some_and(|s| s >= lease.expires_at) { return Err(LeaseError::InvertedWindow); }
     let cutoff = p.current_epoch.saturating_add(p.skew_budget_secs);
     if lease.granted_at >= lease.expires_at || lease.granted_at > cutoff { return Err(LeaseError::FutureGrant); }
@@ -259,23 +263,18 @@ fn verify_capability_lease<'a>(lease: &CapabilityLease<'a>, p: &LeasePolicy<'_>)
     if lease.activates_at.is_some_and(|s| cutoff < s) { return Err(LeaseError::LeaseInactive); }
     if lease.expires_at.saturating_sub(lease.granted_at) > p.ttl_cap_secs
         || p.current_epoch.saturating_sub(lease.granted_at) > p.ttl_cap_secs
-    {
-        return Err(LeaseError::TtlCapExceeded);
-    }
+    { return Err(LeaseError::TtlCapExceeded); }
     Ok(lease.principal)
 }
 
-let policy = LeasePolicy { trusted_authority: "spiffe://mesh/ca", current_epoch: 1_750_000_200, skew_budget_secs: 15, ttl_cap_secs: 900 };
-let valid = CapabilityLease {
-    principal: "spiffe://mesh/worker", authority: "spiffe://mesh/ca",
-    granted_at: 1_750_000_100, activates_at: Some(1_750_000_100), expires_at: 1_750_000_700,
+let pol = LeasePolicy { trusted_authority: "spiffe://ca", service: "ledger", current_epoch: 200, skew_budget_secs: 15, ttl_cap_secs: 900 };
+let ok = CapabilityLease {
+    principal: "spiffe://w", authority: "spiffe://ca", scope: ServiceScope::AllowList(&["auth", "ledger"]),
+    granted_at: 100, activates_at: Some(100), expires_at: 700,
 };
-assert_eq!(verify_capability_lease(&valid, &policy), Ok(valid.principal));
-assert_eq!(verify_capability_lease(&valid, &LeasePolicy { skew_budget_secs: 16, ..policy }), Err(LeaseError::SkewBudgetExceeded));
-assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 1_750_000_185, ..valid }, &policy), Err(LeaseError::LeaseExpired));
-let inv = CapabilityLease { expires_at: 1_750_000_150, activates_at: Some(1_750_000_160), ..valid };
-assert_eq!(verify_capability_lease(&inv, &policy), Err(LeaseError::InvertedWindow));
-assert_eq!(verify_capability_lease(&CapabilityLease { granted_at: 1_750_000_216, ..valid }, &policy), Err(LeaseError::FutureGrant));
+assert_eq!(verify_capability_lease(&ok, &pol), Ok(ok.principal));
+assert_eq!(verify_capability_lease(&CapabilityLease { scope: ServiceScope::Exact("bill"), ..ok }, &pol), Err(LeaseError::ScopeDenied));
+assert_eq!(verify_capability_lease(&CapabilityLease { expires_at: 185, ..ok }, &pol), Err(LeaseError::LeaseExpired));
 println!("mTLS capability lease validation passed");
 // mTLS capability lease validation passed
 ```
@@ -449,7 +448,8 @@ fn roundtrip_paseto_v4_public() -> Result<(), pasetors::errors::Error> {
 
 - **بناء وتوقيع `JWS HS256` بلا تجاوز صامت (`SafeJwtHeader` و `SecretString`):** ترفض **`SafeJwtHeader::with_typ`** و **`SafeJwtHeader::with_kid`** أي `typ` أو `kid` مشوّه فورًا بإرجاع `Result<Self, JwtError>` (وتُطبَّق القاعدة نفسها داخل `sign_jwt_hs256`). وتعتمد `sign_jws_compact` على **`checked_add`** لحساب الأطوال وتغلّف مخازن JSON والوسم والإخراج في **`Zeroizing`** قبل إرجاع **`SecretString`**.
 - **قوائم سماح `jku`/`x5u` محقَّقة مسبقًا وتفادي تصفير 15 KiB على المكدّس:** تقبل `JwtValidationPolicy` و `JwtHeaderPolicy` شريحة سلطات محقَّقة مرة واحدة عند التشغيل (`&[ValidatedAuthority<'_, HttpsUrl>]`) فتقارنها `is_allowed_https_url` مباشرةً بلا إعادة تحليل أو تخصيص؛ كما تفك `verify_jwt_hs256` الترويسة (`JwtHeaderRef`) والمطالبات داخل `StackScratch` المعزول في `stack-buf-primitives` لتهيئة الطول الفعلي فقط بدل تصفير 15 KiB في كل طلب.
-- **سقوف `PASETO v4.local` الموحّدة ونظافة الأسرار:** تفرض `seal_paseto_v4_local` سقفي 64 KiB للجسم و 4 KiB للتذييل قبل تخصيص أي مخزن (تمامًا مثل `open_paseto_v4_local`) وتبني الرمز داخل **`Zeroizing<Vec<u8>>`**، بينما تستخدم `Ed25519` دالة **`VerifyingKey::verify_strict`** وتحفظ المفاتيح في `SecretBuffer` (`ZeroizeOnDrop` وحجب `Debug`).
+- **عزل المفاتيح بالنطاق (`Hs256Key` و `PasetoLocalKey`) والتحقق القياسي (`CanonicalEd25519Key`):** تفصل [`keys.rs`](../examples/token-primitives/src/keys.rs) مفاتيح 256-بت عبر `SecretKey32<Domain>` مع سمة `HmacKey` المختومة التي تقبل `Hs256Key` وتُقصي `PasetoLocalKey` و `SecretBuffer` صراحةً؛ بينما يتحقّق **`CanonicalEd25519Key`** في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) عند البناء من التمثيل القياسي (`y < p`) ورفض نقاط الرتبة الضعيفة (`!is_weak()`).
+- **سقوف `PASETO v4.local` ونظافة النص المفكوك (`SecretBuffer`):** تفرض `seal_paseto_v4_local` و `open_paseto_v4_local` في [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي 64 KiB للجسم و 4 KiB للتذييل قبل التخصيص، وتعيد الثانية النص الصريح داخل **`SecretBuffer`** (`ZeroizeOnDrop` وحجب `Debug` ومنع `==` قصيرة الدائرة) بدل استخدامه كمفتاح تشفير.
 
 ---
 

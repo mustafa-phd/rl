@@ -321,7 +321,7 @@ impl NonceSequence {
 
 قبل قراءة شيفرة الختّام، افهم آليتين نوعيتين تمنعان التحايل على تدوير المفتاح أو تمرير `Nonce` خام وقت الترجمة:
 - **الوحدة الخاصة `mod sealed { pub trait Sealed {} }`:** تجعل سمة `SessionState: sealed::Sealed` **مختومة**؛ أي لا يستطيع أي كود خارج الوحدة اختراع حالة مخصّصة غير `Active` أو `RekeyNeeded`.
-- **الحقل الوهمي `_state: PhantomData<fn() -> S>`:** لا يشغل `0` بايت في الذاكرة، لكنه يربط `AeadSealer<S>` بمعامل الحالة `S` بصيغة دالة لا تمتلك `S` (فلا تقيّد `Send`/`Sync` ولا تستدعي `Drop` على `S`):
+- **الحقل الوهمي `_state: PhantomData<fn() -> S>`:** يشغل `0` بايت في الذاكرة (نوع صفري الحجم لا يضيف أي عبء ذاكري)، لكنه يربط `AeadSealer<S>` بمعامل الحالة `S` بصيغة دالة لا تمتلك `S` (فلا تقيّد `Send`/`Sync` ولا تستدعي `Drop` على `S`):
 
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (0.11 مع zeroize) و zeroize (1.9 مع derive)]
@@ -411,13 +411,13 @@ impl AeadSealer<Active> {
 
 > **ملاحظة صياغية (`let`-Chains في Rust 2024):** تتيح صياغة **`if let Some(hi) = self.highest_seq && seq <= hi`** دمج مطابقة النمط مع شرط منطقي إضافي في عبارة `if` واحدة بدل التداخل الهرمي لكتلتَي `if`، ولا يُقيَّم الشرط `seq <= hi` إلا إذا نجحت مطابقة `Some(hi)` أولًا.
 
-تتحقق `open_in_place` أولًا من نافذة منع إعادة التشغيل (64 بت) ومن وجود وسم المصادقة (`AES_GCM_TAG_LEN = 16` بايت) قبل اشتقاق الـ `Nonce` وفك التشفير، ولا تحرّك `replay_bitmap` إلا **بعد** نجاح مصادقة `AES-256-GCM`:
+تتحقق `open_in_place` أولًا من نافذة منع إعادة التشغيل (64 بت) ومن وجود وسم المصادقة (`AES_GCM_TAG_LEN = 16` بايت)، ثم تشتق الـ `Nonce` الوارد داخل غلاف `Zeroizing<[u8; 12]>` (أو `derive_inbound_nonce` في حزمة المثال) حتى تُصفَّر نسخة `static_iv` المشتقة تلقائيًا عند الخروج من الدالة، ولا تحرّك `replay_bitmap` إلا **بعد** نجاح مصادقة `AES-256-GCM`:
 
 ```rust
 // [خارجي: يتطلب حزمتي aes-gcm (0.11 مع zeroize) و zeroize (1.9)]
 use aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce};
 use secret_primitives::SecretKeyBytes;
-use zeroize::ZeroizeOnDrop;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 const AES_GCM_TAG_LEN: usize = 16;
 
@@ -446,11 +446,11 @@ impl AeadOpener {
         if buf.len() < AES_GCM_TAG_LEN {
             return Err("ciphertext too short");
         }
-        let mut nonce = *self.static_iv.as_bytes();
-        for (dst, src) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+        let mut inbound = Zeroizing::new(*self.static_iv.as_bytes());
+        for (dst, src) in inbound[4..].iter_mut().zip(seq.to_be_bytes()) {
             *dst ^= src;
         }
-        self.cipher.decrypt_in_place(&Nonce::from(nonce), aad, buf).map_err(|_| "auth failed")?;
+        self.cipher.decrypt_in_place(&Nonce::from(*inbound), aad, buf).map_err(|_| "auth failed")?;
         self.accept_seq(seq); // تحدّث highest_seq و replay_bitmap بعد نجاح المصادقة فقط
         Ok(())
     }
@@ -790,25 +790,22 @@ impl SealedEnvelope {
 }
 ```
 
-**5. الفتح (`open_record`) والتحقق من `key_commitment` بزمن ثابت قبل فكّ التشفير:** تبدأ الدالة بفحص تطابق `KekHandle` والتحقق من سقوف الأطوال (`wrapped_dek` و `ciphertext`) قبل أي نداء إلى `KMS` لمنع استنزاف الموارد أو قبول أغلفة مبتورة.
+**5. الفتح (`open_record`) وفحص `envelope_aad_len` قبل نداء `KMS` ثم التحقق من `key_commitment` بزمن ثابت:** تبدأ الدالة بفحص تطابق `KekHandle` وسقوف الأطوال (`wrapped_dek` و `ciphertext`)، ثم تتحقّق فورًا من `envelope_aad_len(record_id.len(), self.wrapped_dek.len())?` **قبل** أي نداء شبكي إلى `KMS` حتى لا يُهدَر طلب `unwrap_dek` على مظروف يفيض طول الـ `AAD` الخاص به.
 
-بعد استعادة `dek`، تعيد الدالة اشتقاق `enc_key` و `expected` ثم تقارن الالتزام بـ `CtDigest32::ct_eq` في زمن ثابت قبل استدعاء `Aes256Gcm::decrypt` حتى تُغلق هجمات المفاتيح المتعددة (`Invisible Salamanders`).
+بعد استعادة `dek`، تغلّف الدالة الـ `Nonce` الوارد وتعيد اشتقاق `enc_key` و `expected` ثم تقارن الالتزام بـ `CtDigest32::ct_eq` في زمن ثابت قبل استدعاء `Aes256Gcm::decrypt` حتى تُغلق هجمات المفاتيح المتعددة (`Invisible Salamanders`).
 
 وفي النهاية يُعاد النص الأصلي داخل `Zeroizing<Vec<u8>>` كي تُصفَّر بايتاته تلقائيًا عند انتهاء عمره في الذاكرة:
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11) و subtle و zeroize (1.9) و secret-primitives]
-use secret_primitives::CtDigest32;
+use crate::envelope_aad_len;
+use secret_primitives::{AesGcmInboundNonce, CtDigest32};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 impl SealedEnvelope {
     fn open_record(
-        &self,
-        kms: &impl KekProvider,
-        kek: &KekHandle,
-        record_id: &[u8],
-        max_pt: usize,
+        &self, kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], max_pt: usize,
     ) -> Result<Zeroizing<Vec<u8>>, EnvelopeError> {
         if kek.slot_id != self.slot_id || kek.key_version != self.key_version {
             return Err(EnvelopeError::KekMismatch);
@@ -820,9 +817,12 @@ impl SealedEnvelope {
         {
             return Err(EnvelopeError::InvalidEnvelopeLen);
         }
+        envelope_aad_len(record_id.len(), self.wrapped_dek.len())?;
+
         let dek = kms.unwrap_dek(kek, &self.wrapped_dek).map_err(EnvelopeError::KmsFailed)?;
+        let inbound_nonce = AesGcmInboundNonce::from_bytes(self.nonce);
         let (enc_key, expected) = derive_envelope_keys(
-            &dek, &self.nonce, self.slot_id, self.key_version, record_id, &self.wrapped_dek,
+            &dek, inbound_nonce.as_bytes(), self.slot_id, self.key_version, record_id, &self.wrapped_dek,
         );
         if !bool::from(expected.ct_eq(&CtDigest32::new(self.key_commitment))) {
             return Err(EnvelopeError::AuthenticationFailed);
@@ -832,11 +832,10 @@ impl SealedEnvelope {
             self.slot_id, self.key_version, &self.key_commitment, record_id, &self.wrapped_dek,
             |aad| {
                 cipher
-                    .decrypt(&Nonce::from(self.nonce), Payload { msg: &self.ciphertext, aad })
+                    .decrypt(&Nonce::from(*inbound_nonce.as_bytes()), Payload { msg: &self.ciphertext, aad })
                     .map_err(|_| EnvelopeError::AuthenticationFailed)
             },
-        )
-        .map_err(|_| EnvelopeError::AadLengthOverflow)??;
+        )??;
         Ok(Zeroizing::new(pt))
     }
 }
