@@ -1497,6 +1497,40 @@ class TestIndexAndManifestParity(unittest.TestCase):
             self.assertTrue(any("ex-02-missing" in e and "exercises/README.md" in e for e in errors))
             self.assertTrue(any("declared crate count (99)" in e for e in errors))
 
+    def test_index_parity_excludes_internal_verifier_harness_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_valid_repo(root)
+            (root / "examples" / "rl-snippet-externs").mkdir(parents=True)
+            (root / "examples" / "rl-snippet-externs" / "Cargo.toml").write_text(
+                '[package]\nname = "rl-snippet-externs"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = [\n    "demo-crate",\n    "rl-snippet-externs",\n]\n',
+                encoding="utf-8",
+            )
+            # examples/README.md lists only the 1 learner-facing crate (`demo-crate`).
+            (root / "examples" / "README.md").write_text(
+                "## محتوى مساحة العمل (1 حزمة)\n\n| **`demo-crate`** |\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, errors)
+            self.assertEqual(errors, [])
+
+            # Wrong declared count (e.g. counting the internal harness crate) is still flagged.
+            (root / "examples" / "README.md").write_text(
+                "## محتوى مساحة العمل (2 حزمة)\n\n| **`demo-crate`** |\n",
+                encoding="utf-8",
+            )
+            count_errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, count_errors)
+            self.assertTrue(
+                any("declared crate count (2)" in e and "(1)" in e for e in count_errors),
+                count_errors,
+            )
+
     def test_valid_sources_txt_header_and_level_headings_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -5524,7 +5558,7 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
                 ("rust", "// [ليلي: يتطلب nightly]\n#![feature(portable_simd)]\nfn main() {}"),
                 ("rust", "// [no_std: مثال توضيحي]\nfn init() {}"),
                 ("rust", "// فقط تعليق بلا شيفرة"),
-                ("rust", "// [خارجي: يتطلب tonic-build]\nfn broken( {"),
+                ("rust", "// [خارجي: يتطلب tonic-build]\nuse tonic_build::Builder;\nfn broken( {"),
             ]
             for fence, body in rejected_cases:
                 md = _make_md(fence, body)
