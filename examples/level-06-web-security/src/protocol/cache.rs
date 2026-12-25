@@ -196,15 +196,18 @@ fn ends_with_ascii_ignore_case(s: &str, suffix: &str) -> bool {
     sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
 }
 
-/// يبني مفتاح كاش معياريًا مسبوقًا بطريقة HTTP (`GET`/`HEAD`) ويصدّ متجهات **Web Cache Poisoning** و **Web Cache Deception**:
-/// 1. يقيّد الكاش بالطرق القابلة للتخزين المؤقت (`GET` و `HEAD` فقط) ويرفض الطرق الأخرى و **Fat GET/HEAD**.
-/// 2. يرفض الترويسات غير المفهرَسة (`X-Forwarded-Host`, `X-Original-URL`, `X-Forwarded-Scheme`) من عملاء غير موثوقين.
-/// 3. يرفض **Path Confusion / Cache Deception** (مثل `/account/settings/nonexistent.css` أو `.css%20` أو `;v=1.js` أو `%2f` على المسارات الحساسة).
-/// 4. يرفض **Parameter Cloaking** (`;` داخل الاستعلام مثل `?utm=1;callback=evil`) ويفلتر ويرتّب معاملات السماح فقط.
-pub fn canonicalize_cache_key(
-    req: &CacheKeyRequest<'_>,
+struct ValidatedCacheHead<'a> {
+    method_upper: &'static str,
+    scheme_lower: &'static str,
+    default_port: u16,
+    host: ValidatedAuthority<'a, HostHeader>,
+}
+
+/// المرحلة 1: التحقق من الطريقة (`GET`/`HEAD` فقط)، رفض Fat GET/HEAD، المخطط، المضيف، والترويسات غير المفهرَسة.
+fn validate_cache_request_head<'a>(
+    req: &'a CacheKeyRequest<'a>,
     policy: &CacheKeyPolicy<'_>,
-) -> Result<String, CacheError> {
+) -> Result<ValidatedCacheHead<'a>, CacheError> {
     let method_upper = if req.method.eq_ignore_ascii_case("GET") {
         "GET"
     } else if req.method.eq_ignore_ascii_case("HEAD") {
@@ -224,7 +227,7 @@ pub fn canonicalize_cache_key(
     } else {
         return Err(CacheError::CachePolicyViolation);
     };
-    let Ok(validated_host) = ValidatedAuthority::<HostHeader>::parse(req.canonical_host) else {
+    let Ok(host) = ValidatedAuthority::<HostHeader>::parse(req.canonical_host) else {
         return Err(CacheError::CachePolicyViolation);
     };
 
@@ -239,15 +242,24 @@ pub fn canonicalize_cache_key(
         }
     }
 
-    if !req.path.starts_with('/')
-        || req.path.contains('\\')
-        || req.path.contains('#')
-        || req.path.contains('?')
-        || req.path.contains(';')
-        || req.path.contains("//")
-        || req.path.bytes().any(|b| b <= 0x20 || b == 0x7f)
-        || req
-            .path
+    Ok(ValidatedCacheHead {
+        method_upper,
+        scheme_lower,
+        default_port,
+        host,
+    })
+}
+
+/// المرحلة 2: فحص المسار الخام وفك الترميز النسبي أحادي الطبقة مع حفظ `%2F` داخل المقاطع.
+fn canonicalize_cache_path(raw_path: &str) -> Result<(Cow<'_, str>, Cow<'_, str>), CacheError> {
+    if !raw_path.starts_with('/')
+        || raw_path.contains('\\')
+        || raw_path.contains('#')
+        || raw_path.contains('?')
+        || raw_path.contains(';')
+        || raw_path.contains("//")
+        || raw_path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || raw_path
             .split('/')
             .map(|seg| seg.split(';').next().unwrap_or(""))
             .any(|seg| seg == "." || seg == "..")
@@ -255,82 +267,82 @@ pub fn canonicalize_cache_key(
         return Err(CacheError::CachePolicyViolation);
     }
 
-    let (decoded_path, canonical_path): (Cow<'_, str>, Cow<'_, str>) = if !req.path.contains('%') {
-        (Cow::Borrowed(req.path), Cow::Borrowed(req.path))
-    } else {
-        let mut decoded_buf = String::with_capacity(req.path.len());
-        let mut canonical_buf: Option<String> = None;
-        for (idx, raw_seg) in req.path.split('/').enumerate() {
-            let (decoded_seg, seg_changed) =
-                strict_percent_decode_once(raw_seg).ok_or(CacheError::CachePolicyViolation)?;
-            if seg_changed {
-                // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
-                let (_, second_changed) = strict_percent_decode_once(&decoded_seg)
-                    .ok_or(CacheError::CachePolicyViolation)?;
-                if second_changed {
-                    return Err(CacheError::CachePolicyViolation);
-                }
-            }
-            if decoded_seg.contains('\\')
-                || decoded_seg.contains('#')
-                || decoded_seg.contains('?')
-                || decoded_seg.contains(';')
-                || decoded_seg.contains("//")
-                || decoded_seg.bytes().any(|b| b <= 0x20 || b == 0x7f)
-                || decoded_seg == "."
-                || decoded_seg == ".."
-                || decoded_seg
-                    .split('/')
-                    .map(|sub| sub.split(';').next().unwrap_or(""))
-                    .any(|sub| sub == "." || sub == "..")
-            {
+    if !raw_path.contains('%') {
+        return Ok((Cow::Borrowed(raw_path), Cow::Borrowed(raw_path)));
+    }
+
+    let mut decoded_buf = String::with_capacity(raw_path.len());
+    let mut canonical_buf: Option<String> = None;
+    for (idx, raw_seg) in raw_path.split('/').enumerate() {
+        let (decoded_seg, seg_changed) =
+            strict_percent_decode_once(raw_seg).ok_or(CacheError::CachePolicyViolation)?;
+        if seg_changed {
+            // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
+            let (_, second_changed) =
+                strict_percent_decode_once(&decoded_seg).ok_or(CacheError::CachePolicyViolation)?;
+            if second_changed {
                 return Err(CacheError::CachePolicyViolation);
             }
-
-            if idx > 0 {
-                decoded_buf.push('/');
-                if let Some(canon) = &mut canonical_buf {
-                    canon.push('/');
-                }
-            }
-
-            if decoded_seg.contains('/') {
-                let canon = canonical_buf.get_or_insert_with(|| {
-                    let mut buf = String::with_capacity(req.path.len() + 4);
-                    buf.push_str(&decoded_buf);
-                    buf
-                });
-                for ch in decoded_seg.chars() {
-                    if ch == '/' {
-                        canon.push_str("%2F");
-                    } else {
-                        canon.push(ch);
-                    }
-                }
-            } else if let Some(canon) = &mut canonical_buf {
-                canon.push_str(&decoded_seg);
-            }
-            decoded_buf.push_str(&decoded_seg);
         }
-
-        if !decoded_buf.starts_with('/') || decoded_buf.contains("//") {
+        if decoded_seg.contains('\\')
+            || decoded_seg.contains('#')
+            || decoded_seg.contains('?')
+            || decoded_seg.contains(';')
+            || decoded_seg.contains("//")
+            || decoded_seg.bytes().any(|b| b <= 0x20 || b == 0x7f)
+            || decoded_seg == "."
+            || decoded_seg == ".."
+            || decoded_seg
+                .split('/')
+                .map(|sub| sub.split(';').next().unwrap_or(""))
+                .any(|sub| sub == "." || sub == "..")
+        {
             return Err(CacheError::CachePolicyViolation);
         }
-        match canonical_buf {
-            Some(canon) => (Cow::Owned(decoded_buf), Cow::Owned(canon)),
-            None => (Cow::Owned(decoded_buf), Cow::Borrowed("")),
-        }
-    };
-    let canonical_path_str: &str = if canonical_path.is_empty() {
-        &decoded_path
-    } else {
-        &canonical_path
-    };
 
+        if idx > 0 {
+            decoded_buf.push('/');
+            if let Some(canon) = &mut canonical_buf {
+                canon.push('/');
+            }
+        }
+
+        if decoded_seg.contains('/') {
+            let canon = canonical_buf.get_or_insert_with(|| {
+                let mut buf = String::with_capacity(raw_path.len() + 4);
+                buf.push_str(&decoded_buf);
+                buf
+            });
+            for ch in decoded_seg.chars() {
+                if ch == '/' {
+                    canon.push_str("%2F");
+                } else {
+                    canon.push(ch);
+                }
+            }
+        } else if let Some(canon) = &mut canonical_buf {
+            canon.push_str(&decoded_seg);
+        }
+        decoded_buf.push_str(&decoded_seg);
+    }
+
+    if !decoded_buf.starts_with('/') || decoded_buf.contains("//") {
+        return Err(CacheError::CachePolicyViolation);
+    }
+    match canonical_buf {
+        Some(canon) => Ok((Cow::Owned(decoded_buf), Cow::Owned(canon))),
+        None => Ok((Cow::Owned(decoded_buf), Cow::Borrowed(""))),
+    }
+}
+
+/// المرحلة 3: منع خداع الكاش (Web Cache Deception) برفض الامتدادات الثابتة أو `;` تحت بادئات حساسة.
+fn reject_cache_deception(
+    decoded_path: &str,
+    sensitive_prefixes: &[&str],
+) -> Result<(), CacheError> {
     let trimmed_path = decoded_path.trim_end_matches(|c: char| c == '/' || c.is_whitespace());
 
-    // منع خداع الكاش (Web Cache Deception): رفض امتدادات ثابتة أو فواصل `;` تحت بادئات حساسة
-    for prefix in policy.sensitive_prefixes {
+    for prefix in sensitive_prefixes {
         if prefix.is_empty() {
             continue;
         }
@@ -350,16 +362,23 @@ pub fn canonicalize_cache_key(
         if matches_prefix
             && (decoded_path.contains(';')
                 || STATIC_DECEPTION_EXTENSIONS.iter().any(|ext| {
-                    ends_with_ascii_ignore_case(&decoded_path, ext)
+                    ends_with_ascii_ignore_case(decoded_path, ext)
                         || ends_with_ascii_ignore_case(trimmed_path, ext)
                 }))
         {
             return Err(CacheError::CachePolicyViolation);
         }
     }
+    Ok(())
+}
 
+/// المرحلة 4: رفض Parameter Cloaking، فك ترميز معاملات الاستعلام، فلترة قائمة السماح، وترتيب/رفض HPP.
+fn collect_canonical_query_params<'a>(
+    query: Option<&'a str>,
+    policy: &CacheKeyPolicy<'_>,
+) -> Result<InlineQueryParams<'a>, CacheError> {
     let mut canonical_params = InlineQueryParams::new();
-    if let Some(q) = req.query {
+    if let Some(q) = query {
         // منع Parameter Cloaking عبر الفاصلة المنقوطة `;` أو حقن `#` وأحرف التحكم
         if q.contains(';') || q.contains('#') || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
             return Err(CacheError::CachePolicyViolation);
@@ -413,7 +432,15 @@ pub fn canonicalize_cache_key(
     }
     // ترتيب المعاملات ورفض تكرار نفس المفتاح بعد فك الترميز (HTTP Parameter Pollution)
     canonical_params.sort_and_reject_duplicates()?;
+    Ok(canonical_params)
+}
 
+/// المرحلة 5: تطبيع المضيف والمنفذ وتجميع مفتاح الكاش القياسي بتخصيص مسبق دقيق.
+fn format_canonical_cache_key(
+    head: &ValidatedCacheHead<'_>,
+    canonical_path_str: &str,
+    canonical_params: &InlineQueryParams<'_>,
+) -> String {
     let query_len = if canonical_params.is_empty() {
         0
     } else {
@@ -428,10 +455,11 @@ pub fn canonicalize_cache_key(
             })
             .sum::<usize>()
     };
-    let canonical_port = validated_host
+    let canonical_port = head
+        .host
         .explicit_port()
-        .filter(|&port| port != default_port);
-    let host_capacity = match validated_host.host() {
+        .filter(|&port| port != head.default_port);
+    let host_capacity = match head.host.host() {
         AuthorityHost::DnsName(name) => name.len(),
         // Canonical dotted-quad IPv4 literal ("255.255.255.255") fits within 15 bytes
         AuthorityHost::Ipv4(_) => 15,
@@ -451,9 +479,9 @@ pub fn canonicalize_cache_key(
             1
         }
     });
-    let total_len = method_upper.len()
+    let total_len = head.method_upper.len()
         + 1
-        + scheme_lower.len()
+        + head.scheme_lower.len()
         + 3
         + host_capacity
         + port_capacity
@@ -461,11 +489,11 @@ pub fn canonicalize_cache_key(
         + query_len;
 
     let mut out = String::with_capacity(total_len);
-    out.push_str(method_upper);
+    out.push_str(head.method_upper);
     out.push(' ');
-    out.push_str(scheme_lower);
+    out.push_str(head.scheme_lower);
     out.push_str("://");
-    match validated_host.host() {
+    match head.host.host() {
         AuthorityHost::DnsName(name) => {
             for ch in name.chars() {
                 out.push(ch.to_ascii_lowercase());
@@ -495,7 +523,32 @@ pub fn canonicalize_cache_key(
         }
     }
 
-    Ok(out)
+    out
+}
+
+/// يبني مفتاح كاش معياريًا وآمنًا ضد **Cache Poisoning** و **Cache Deception**:
+/// 1. يقيّد الكاش بالطرق القابلة للتخزين المؤقت (`GET` و `HEAD` فقط) ويرفض الطرق الأخرى و **Fat GET/HEAD**.
+/// 2. يرفض الترويسات غير المفهرَسة (`X-Forwarded-Host`, `X-Original-URL`, `X-Forwarded-Scheme`) من عملاء غير موثوقين.
+/// 3. يرفض **Path Confusion / Cache Deception** (مثل `/account/settings/nonexistent.css` أو `.css%20` أو `;v=1.js` أو `%2f` على المسارات الحساسة).
+/// 4. يرفض **Parameter Cloaking** (`;` داخل الاستعلام مثل `?utm=1;callback=evil`) ويفلتر ويرتّب معاملات السماح فقط.
+pub fn canonicalize_cache_key(
+    req: &CacheKeyRequest<'_>,
+    policy: &CacheKeyPolicy<'_>,
+) -> Result<String, CacheError> {
+    let head = validate_cache_request_head(req, policy)?;
+    let (decoded_path, canonical_path) = canonicalize_cache_path(req.path)?;
+    let canonical_path_str: &str = if canonical_path.is_empty() {
+        &decoded_path
+    } else {
+        &canonical_path
+    };
+    reject_cache_deception(&decoded_path, policy.sensitive_prefixes)?;
+    let canonical_params = collect_canonical_query_params(req.query, policy)?;
+    Ok(format_canonical_cache_key(
+        &head,
+        canonical_path_str,
+        &canonical_params,
+    ))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

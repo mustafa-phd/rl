@@ -405,6 +405,174 @@ impl<'a, S: crate::SpanSink<XmlTokenKind>> XmlScanState<'a, S> {
     }
 
     #[inline(always)]
+    fn step_text_mode(
+        &mut self,
+        text_start: usize,
+        active_lt: u64,
+        base: usize,
+        input: &[u8],
+    ) -> Result<bool, XmlScanError> {
+        if active_lt == 0 {
+            self.cursor = base + 64;
+            return Ok(true);
+        }
+        let pos = base + active_lt.trailing_zeros() as usize;
+        if text_start < pos {
+            self.out
+                .push_span(XmlTokenKind::Text, text_start, pos - text_start);
+        }
+
+        if input[pos..].starts_with(b"<![CDATA[") {
+            let content_start = pos + 9;
+            self.mode = ScanMode::CData {
+                open_pos: pos,
+                content_start,
+            };
+            // `]]>` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2`
+            self.cursor = content_start + 2;
+        } else if input[pos..].starts_with(b"<!--") {
+            let content_start = pos + 4;
+            self.mode = ScanMode::Comment {
+                open_pos: pos,
+                content_start,
+            };
+            // `-->` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2` (يمنع `<!-->`)
+            self.cursor = content_start + 2;
+        } else if input.get(pos + 1) == Some(&b'!') && is_forbidden_dtd_decl(&input[pos..]) {
+            self.out.clear();
+            return Err(XmlScanError::ForbiddenDoctypeOrEntity { pos });
+        } else if input.get(pos + 1) == Some(&b'/') {
+            self.mode = ScanMode::Tag {
+                open_pos: pos,
+                is_end: true,
+                active_quote: None,
+            };
+            self.cursor = pos + 2;
+        } else {
+            self.mode = ScanMode::Tag {
+                open_pos: pos,
+                is_end: false,
+                active_quote: None,
+            };
+            self.cursor = pos + 1;
+        }
+        Ok(false)
+    }
+
+    #[inline(always)]
+    fn step_delimited_mode(
+        &mut self,
+        kind: XmlTokenKind,
+        open_pos: usize,
+        content_start: usize,
+        active_end: u64,
+        base: usize,
+    ) -> bool {
+        if active_end == 0 {
+            self.cursor = base + 64;
+            return true;
+        }
+        let end_pos = base + active_end.trailing_zeros() as usize;
+        self.out
+            .push_span(kind, open_pos, (end_pos - 2) - content_start);
+        self.mode = ScanMode::Text {
+            text_start: end_pos + 1,
+        };
+        self.cursor = end_pos + 1;
+        false
+    }
+
+    #[inline(always)]
+    fn step_tag_single_quote<F>(
+        &mut self,
+        open_pos: usize,
+        is_end: bool,
+        active_quote: Option<u8>,
+        (dq, sq, gt_rem): (u64, u64, u64),
+        base: usize,
+        prefix_xor_fn: &mut F,
+    ) -> bool
+    where
+        F: FnMut(u64) -> u64,
+    {
+        let (q_mask, q_byte, init_in_q) =
+            if active_quote == Some(b'\'') || (active_quote.is_none() && dq == 0 && sq != 0) {
+                (
+                    sq,
+                    b'\'',
+                    if active_quote == Some(b'\'') {
+                        u64::MAX
+                    } else {
+                        0
+                    },
+                )
+            } else {
+                (
+                    dq,
+                    b'"',
+                    if active_quote == Some(b'"') {
+                        u64::MAX
+                    } else {
+                        0
+                    },
+                )
+            };
+
+        let in_quote = prefix_xor_fn(q_mask) ^ init_in_q;
+        let unquoted_gt = gt_rem & !in_quote;
+        if unquoted_gt != 0 {
+            let close_pos = base + unquoted_gt.trailing_zeros() as usize;
+            self.emit_tag(open_pos, close_pos, is_end);
+            false
+        } else {
+            // ترحيل حالة الاقتباس للكتلة التالية عبر فحص البت 63 من `in_quote`
+            let still_in_quote = (in_quote as i64) < 0;
+            self.mode = ScanMode::Tag {
+                open_pos,
+                is_end,
+                active_quote: if still_in_quote { Some(q_byte) } else { None },
+            };
+            self.cursor = base + 64;
+            true
+        }
+    }
+
+    #[inline(always)]
+    fn step_tag_mixed_quotes(
+        &mut self,
+        open_pos: usize,
+        is_end: bool,
+        mut active_quote: Option<u8>,
+        mut events: u64,
+        base: usize,
+        input: &[u8],
+    ) -> bool {
+        while events != 0 {
+            let bit = events.trailing_zeros() as usize;
+            events &= events - 1;
+            let pos = base + bit;
+            let b = input[pos];
+            match active_quote {
+                Some(q) if b == q => active_quote = None,
+                Some(_) => {}
+                None if b == b'"' || b == b'\'' => active_quote = Some(b),
+                None if b == b'>' => {
+                    self.emit_tag(open_pos, pos, is_end);
+                    return false;
+                }
+                None => {}
+            }
+        }
+        self.mode = ScanMode::Tag {
+            open_pos,
+            is_end,
+            active_quote,
+        };
+        self.cursor = base + 64;
+        true
+    }
+
+    #[inline(always)]
     fn process_block_with<F>(
         &mut self,
         raw: XmlBlockMasks,
@@ -442,186 +610,67 @@ impl<'a, S: crate::SpanSink<XmlTokenKind>> XmlScanState<'a, S> {
                 break;
             }
 
-            match self.mode {
+            let done = match self.mode {
                 ScanMode::Text { text_start } => {
-                    let active_lt = lt & rem_mask;
-                    if active_lt == 0 {
-                        self.cursor = block_end;
-                        break;
-                    }
-                    let pos = base + active_lt.trailing_zeros() as usize;
-                    if text_start < pos {
-                        self.out
-                            .push_span(XmlTokenKind::Text, text_start, pos - text_start);
-                    }
-
-                    if input[pos..].starts_with(b"<![CDATA[") {
-                        let content_start = pos + 9;
-                        self.mode = ScanMode::CData {
-                            open_pos: pos,
-                            content_start,
-                        };
-                        // `]]>` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2`
-                        self.cursor = content_start + 2;
-                    } else if input[pos..].starts_with(b"<!--") {
-                        let content_start = pos + 4;
-                        self.mode = ScanMode::Comment {
-                            open_pos: pos,
-                            content_start,
-                        };
-                        // `-->` يتكون من 3 بايتات؛ أول نهاية صالحة عند `content_start + 2` (يمنع `<!-->`)
-                        self.cursor = content_start + 2;
-                    } else if input.get(pos + 1) == Some(&b'!')
-                        && is_forbidden_dtd_decl(&input[pos..])
-                    {
-                        self.out.clear();
-                        return Err(XmlScanError::ForbiddenDoctypeOrEntity { pos });
-                    } else if input.get(pos + 1) == Some(&b'/') {
-                        self.mode = ScanMode::Tag {
-                            open_pos: pos,
-                            is_end: true,
-                            active_quote: None,
-                        };
-                        self.cursor = pos + 2;
-                    } else {
-                        self.mode = ScanMode::Tag {
-                            open_pos: pos,
-                            is_end: false,
-                            active_quote: None,
-                        };
-                        self.cursor = pos + 1;
-                    }
+                    self.step_text_mode(text_start, lt & rem_mask, base, input)?
                 }
                 ScanMode::CData {
                     open_pos,
                     content_start,
-                } => {
-                    let active_end = delims.cdata_end & rem_mask;
-                    if active_end == 0 {
-                        self.cursor = block_end;
-                        break;
-                    }
-                    let end_pos = base + active_end.trailing_zeros() as usize;
-                    self.out.push_span(
-                        XmlTokenKind::CData,
-                        open_pos,
-                        (end_pos - 2) - content_start,
-                    );
-                    self.mode = ScanMode::Text {
-                        text_start: end_pos + 1,
-                    };
-                    self.cursor = end_pos + 1;
-                }
+                } => self.step_delimited_mode(
+                    XmlTokenKind::CData,
+                    open_pos,
+                    content_start,
+                    delims.cdata_end & rem_mask,
+                    base,
+                ),
                 ScanMode::Comment {
                     open_pos,
                     content_start,
-                } => {
-                    let active_end = delims.comment_end & rem_mask;
-                    if active_end == 0 {
-                        self.cursor = block_end;
-                        break;
-                    }
-                    let end_pos = base + active_end.trailing_zeros() as usize;
-                    self.out.push_span(
-                        XmlTokenKind::Comment,
-                        open_pos,
-                        (end_pos - 2) - content_start,
-                    );
-                    self.mode = ScanMode::Text {
-                        text_start: end_pos + 1,
-                    };
-                    self.cursor = end_pos + 1;
-                }
+                } => self.step_delimited_mode(
+                    XmlTokenKind::Comment,
+                    open_pos,
+                    content_start,
+                    delims.comment_end & rem_mask,
+                    base,
+                ),
                 ScanMode::Tag {
                     open_pos,
                     is_end,
-                    mut active_quote,
+                    active_quote,
                 } => {
                     let dq = dquote & rem_mask;
                     let sq = squote & rem_mask;
                     let gt_rem = gt & rem_mask;
-
-                    // المسار السريع بـ `prefix_xor` بلا تفرّع (عتاديًا بـ PCLMULQDQ/PMULL أو قياسيًا)
                     let single_quote_kind = match active_quote {
                         None => dq == 0 || sq == 0,
                         Some(b'"') => sq == 0,
                         Some(b'\'') => dq == 0,
                         _ => false,
                     };
-
                     if single_quote_kind {
-                        let (q_mask, q_byte, init_in_q) = if active_quote == Some(b'\'')
-                            || (active_quote.is_none() && dq == 0 && sq != 0)
-                        {
-                            (
-                                sq,
-                                b'\'',
-                                if active_quote == Some(b'\'') {
-                                    u64::MAX
-                                } else {
-                                    0
-                                },
-                            )
-                        } else {
-                            (
-                                dq,
-                                b'"',
-                                if active_quote == Some(b'"') {
-                                    u64::MAX
-                                } else {
-                                    0
-                                },
-                            )
-                        };
-
-                        let in_quote = prefix_xor_fn(q_mask) ^ init_in_q;
-                        let unquoted_gt = gt_rem & !in_quote;
-                        if unquoted_gt != 0 {
-                            let close_pos = base + unquoted_gt.trailing_zeros() as usize;
-                            self.emit_tag(open_pos, close_pos, is_end);
-                        } else {
-                            // ترحيل حالة الاقتباس للكتلة التالية عبر فحص البت 63 من `in_quote`
-                            let still_in_quote = (in_quote as i64) < 0;
-                            self.mode = ScanMode::Tag {
-                                open_pos,
-                                is_end,
-                                active_quote: if still_in_quote { Some(q_byte) } else { None },
-                            };
-                            self.cursor = block_end;
-                            break;
-                        }
+                        self.step_tag_single_quote(
+                            open_pos,
+                            is_end,
+                            active_quote,
+                            (dq, sq, gt_rem),
+                            base,
+                            &mut prefix_xor_fn,
+                        )
                     } else {
-                        // مسار احتياطي للسمات المختلطة (`"it's > ok"` مع `'say "hi"'` في نفس الكتلة) عبر `blsr`
-                        let mut events = dq | sq | gt_rem;
-                        let mut closed = false;
-                        while events != 0 {
-                            let bit = events.trailing_zeros() as usize;
-                            events &= events - 1;
-                            let pos = base + bit;
-                            let b = input[pos];
-                            match active_quote {
-                                Some(q) if b == q => active_quote = None,
-                                Some(_) => {}
-                                None if b == b'"' || b == b'\'' => active_quote = Some(b),
-                                None if b == b'>' => {
-                                    self.emit_tag(open_pos, pos, is_end);
-                                    closed = true;
-                                    break;
-                                }
-                                None => {}
-                            }
-                        }
-                        if !closed {
-                            self.mode = ScanMode::Tag {
-                                open_pos,
-                                is_end,
-                                active_quote,
-                            };
-                            self.cursor = block_end;
-                            break;
-                        }
+                        self.step_tag_mixed_quotes(
+                            open_pos,
+                            is_end,
+                            active_quote,
+                            dq | sq | gt_rem,
+                            base,
+                            input,
+                        )
                     }
                 }
+            };
+            if done {
+                break;
             }
         }
         Ok(())

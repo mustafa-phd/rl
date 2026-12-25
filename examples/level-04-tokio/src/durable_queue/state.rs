@@ -95,6 +95,178 @@ impl StoreInner {
         Ok(())
     }
 
+    fn apply_enqueue(
+        &mut self,
+        id: JobId,
+        idempotency_key: Arc<str>,
+        payload: Arc<str>,
+        max_attempts: NonZeroU32,
+        run_at: Instant,
+    ) -> Result<(), StoreError> {
+        self.advance_next_id_past(id)?;
+        self.by_idempotency_key
+            .insert(Arc::clone(&idempotency_key), id);
+        let record = JobRecord {
+            id,
+            idempotency_key,
+            payload,
+            status: JobStatus::Queued,
+            attempts: 0,
+            max_attempts,
+            run_at,
+        };
+        self.jobs.insert(id, record);
+        self.queued_index.insert((run_at, id));
+        Ok(())
+    }
+
+    fn apply_claim(
+        &mut self,
+        id: JobId,
+        owner: Arc<str>,
+        lease_token: LeaseToken,
+        attempts: u32,
+        locked_until: Instant,
+    ) -> Result<(), StoreError> {
+        self.advance_next_lease_token_past(lease_token)?;
+        if let Some(job) = self.jobs.get_mut(&id) {
+            match job.status {
+                JobStatus::Queued => {
+                    self.queued_index.remove(&(job.run_at, id));
+                }
+                JobStatus::Leased {
+                    locked_until: prev_locked,
+                    ..
+                } => {
+                    self.leased_index.remove(&(prev_locked, id));
+                }
+                JobStatus::Completed | JobStatus::DeadLetter { .. } => {}
+            }
+            job.attempts = attempts;
+            job.status = JobStatus::Leased {
+                owner,
+                lease_token,
+                locked_until,
+            };
+            self.leased_index.insert((locked_until, id));
+        }
+        Ok(())
+    }
+
+    fn apply_renew_lease(&mut self, id: JobId, lease_token: LeaseToken, new_locked_until: Instant) {
+        let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
+            if let JobStatus::Leased {
+                lease_token: active,
+                locked_until,
+                ..
+            } = &mut job.status
+                && *active == lease_token
+            {
+                let old = *locked_until;
+                *locked_until = new_locked_until;
+                Some(old)
+            } else {
+                None
+            }
+        });
+        if let Some(old_ts) = old_locked_until {
+            self.leased_index.remove(&(old_ts, id));
+            self.leased_index.insert((new_locked_until, id));
+        }
+    }
+
+    fn apply_ack_completed(&mut self, id: JobId, lease_token: LeaseToken) {
+        let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
+            if let JobStatus::Leased {
+                lease_token: active,
+                locked_until,
+                ..
+            } = &job.status
+                && *active == lease_token
+            {
+                let old = *locked_until;
+                job.status = JobStatus::Completed;
+                Some(old)
+            } else {
+                None
+            }
+        });
+        if let Some(old_ts) = old_locked_until {
+            self.leased_index.remove(&(old_ts, id));
+            self.terminal_order.push_back(id);
+        }
+    }
+
+    fn apply_requeue(
+        &mut self,
+        id: JobId,
+        lease_token: LeaseToken,
+        run_at: Instant,
+        decrement_attempts: bool,
+    ) {
+        let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
+            if let JobStatus::Leased {
+                lease_token: active,
+                locked_until,
+                ..
+            } = &job.status
+                && *active == lease_token
+            {
+                let old = *locked_until;
+                if decrement_attempts {
+                    job.attempts = job.attempts.saturating_sub(1);
+                }
+                job.status = JobStatus::Queued;
+                job.run_at = run_at;
+                Some(old)
+            } else {
+                None
+            }
+        });
+        if let Some(old_ts) = old_locked_until {
+            self.leased_index.remove(&(old_ts, id));
+            self.queued_index.insert((run_at, id));
+        }
+    }
+
+    fn apply_dead_letter(
+        &mut self,
+        id: JobId,
+        lease_token: Option<LeaseToken>,
+        last_error: String,
+    ) {
+        let removed = self.jobs.get_mut(&id).and_then(|job| {
+            let allowed = match (&job.status, lease_token) {
+                (
+                    JobStatus::Leased {
+                        lease_token: active,
+                        locked_until,
+                        ..
+                    },
+                    Some(expected),
+                ) if *active == expected => Some(Some(*locked_until)),
+                (JobStatus::Leased { locked_until, .. }, None) => Some(Some(*locked_until)),
+                (JobStatus::Queued, None) => Some(None),
+                _ => None,
+            };
+            if let Some(old_locked) = allowed {
+                let old_run_at = job.run_at;
+                job.status = JobStatus::DeadLetter { last_error };
+                Some((old_locked, old_run_at))
+            } else {
+                None
+            }
+        });
+        if let Some((old_locked, old_run_at)) = removed {
+            if let Some(ts) = old_locked {
+                self.leased_index.remove(&(ts, id));
+            } else {
+                self.queued_index.remove(&(old_run_at, id));
+            }
+            self.terminal_order.push_back(id);
+        }
+    }
+
     /// تطبيق سجل WAL واحد على الحالة في الذاكرة (يُستخدم موحَّدًا في التشغيل الحي وعند الاسترداد من القرص).
     pub(super) fn apply_wal_entry(
         &mut self,
@@ -103,6 +275,8 @@ impl StoreInner {
         now_instant: Instant,
         now_ms: u64,
     ) -> Result<(), StoreError> {
+        let resolve =
+            |ms: u64| live_instant.unwrap_or_else(|| epoch_ms_to_instant(ms, now_instant, now_ms));
         match entry {
             WalEntry::Enqueue {
                 id,
@@ -110,197 +284,43 @@ impl StoreInner {
                 payload,
                 max_attempts,
                 run_at_ms,
-            } => {
-                self.advance_next_id_past(id)?;
-                let run_at = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(run_at_ms, now_instant, now_ms));
-                self.by_idempotency_key
-                    .insert(Arc::clone(&idempotency_key), id);
-                let record = JobRecord {
-                    id,
-                    idempotency_key,
-                    payload,
-                    status: JobStatus::Queued,
-                    attempts: 0,
-                    max_attempts,
-                    run_at,
-                };
-                self.jobs.insert(id, record);
-                self.queued_index.insert((run_at, id));
-            }
+            } => self.apply_enqueue(
+                id,
+                idempotency_key,
+                payload,
+                max_attempts,
+                resolve(run_at_ms),
+            )?,
             WalEntry::Claim {
                 id,
                 owner,
                 lease_token,
                 locked_until_ms,
                 attempts,
-            } => {
-                self.advance_next_lease_token_past(lease_token)?;
-                let locked_until = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(locked_until_ms, now_instant, now_ms));
-                if let Some(job) = self.jobs.get_mut(&id) {
-                    match job.status {
-                        JobStatus::Queued => {
-                            self.queued_index.remove(&(job.run_at, id));
-                        }
-                        JobStatus::Leased {
-                            locked_until: prev_locked,
-                            ..
-                        } => {
-                            self.leased_index.remove(&(prev_locked, id));
-                        }
-                        JobStatus::Completed | JobStatus::DeadLetter { .. } => {}
-                    }
-                    job.attempts = attempts;
-                    job.status = JobStatus::Leased {
-                        owner,
-                        lease_token,
-                        locked_until,
-                    };
-                    self.leased_index.insert((locked_until, id));
-                }
-            }
+            } => self.apply_claim(id, owner, lease_token, attempts, resolve(locked_until_ms))?,
             WalEntry::RenewLease {
                 id,
                 lease_token,
                 locked_until_ms,
-            } => {
-                let new_locked_until = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(locked_until_ms, now_instant, now_ms));
-                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
-                    if let JobStatus::Leased {
-                        lease_token: active,
-                        locked_until,
-                        ..
-                    } = &mut job.status
-                        && *active == lease_token
-                    {
-                        let old = *locked_until;
-                        *locked_until = new_locked_until;
-                        Some(old)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, id));
-                    self.leased_index.insert((new_locked_until, id));
-                }
-            }
+            } => self.apply_renew_lease(id, lease_token, resolve(locked_until_ms)),
             WalEntry::AckCompleted { id, lease_token } => {
-                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
-                    if let JobStatus::Leased {
-                        lease_token: active,
-                        locked_until,
-                        ..
-                    } = &job.status
-                        && *active == lease_token
-                    {
-                        let old = *locked_until;
-                        job.status = JobStatus::Completed;
-                        Some(old)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, id));
-                    self.terminal_order.push_back(id);
-                }
+                self.apply_ack_completed(id, lease_token);
             }
             WalEntry::Requeue {
                 id,
                 lease_token,
                 run_at_ms,
-            } => {
-                let run_at = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(run_at_ms, now_instant, now_ms));
-                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
-                    if let JobStatus::Leased {
-                        lease_token: active,
-                        locked_until,
-                        ..
-                    } = &job.status
-                        && *active == lease_token
-                    {
-                        let old = *locked_until;
-                        job.status = JobStatus::Queued;
-                        job.run_at = run_at;
-                        Some(old)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, id));
-                    self.queued_index.insert((run_at, id));
-                }
-            }
+            } => self.apply_requeue(id, lease_token, resolve(run_at_ms), false),
             WalEntry::DeadLetter {
                 id,
                 lease_token,
                 last_error,
-            } => {
-                let removed = self.jobs.get_mut(&id).and_then(|job| {
-                    let allowed = match (&job.status, lease_token) {
-                        (
-                            JobStatus::Leased {
-                                lease_token: active,
-                                locked_until,
-                                ..
-                            },
-                            Some(expected),
-                        ) if *active == expected => Some(Some(*locked_until)),
-                        (JobStatus::Leased { locked_until, .. }, None) => Some(Some(*locked_until)),
-                        (JobStatus::Queued, None) => Some(None),
-                        _ => None,
-                    };
-                    if let Some(old_locked) = allowed {
-                        let old_run_at = job.run_at;
-                        job.status = JobStatus::DeadLetter { last_error };
-                        Some((old_locked, old_run_at))
-                    } else {
-                        None
-                    }
-                });
-                if let Some((old_locked, old_run_at)) = removed {
-                    if let Some(ts) = old_locked {
-                        self.leased_index.remove(&(ts, id));
-                    } else {
-                        self.queued_index.remove(&(old_run_at, id));
-                    }
-                    self.terminal_order.push_back(id);
-                }
-            }
+            } => self.apply_dead_letter(id, lease_token, last_error),
             WalEntry::ReleaseLease {
                 id,
                 lease_token,
                 run_at_ms,
-            } => {
-                let run_at = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(run_at_ms, now_instant, now_ms));
-                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
-                    if let JobStatus::Leased {
-                        lease_token: active,
-                        locked_until,
-                        ..
-                    } = &job.status
-                        && *active == lease_token
-                    {
-                        let old = *locked_until;
-                        job.attempts = job.attempts.saturating_sub(1);
-                        job.status = JobStatus::Queued;
-                        job.run_at = run_at;
-                        Some(old)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, id));
-                    self.queued_index.insert((run_at, id));
-                }
-            }
+            } => self.apply_requeue(id, lease_token, resolve(run_at_ms), true),
         }
         Ok(())
     }

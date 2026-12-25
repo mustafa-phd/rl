@@ -302,145 +302,142 @@ pub fn validate_chunked_body(raw_body: &[u8]) -> Result<Vec<u8>, SmugglingError>
     validate_chunked_body_with_limits(raw_body, ChunkedDecodeLimits::default())
 }
 
-/// يتحقق من ترويسات `HTTP/2` قبل أي خفض (`Downgrade`) إلى `HTTP/1.1` لمنع `H2.CL` و `H2.TE`:
-/// - يفرض مرحلة الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) قبل أي ترويسة
-///   عادية وفق `RFC 9113 §8.3`، ويرفض تكرارها أو أي ترويسة زائفة مجهولة/استجابية مثل `:status`.
-/// - يفرض قواعد `RFC 9113 §8.5` لطلبات `CONNECT` (إلزام `:authority` وحظر `:scheme` و`:path`
-///   وأي `content-length` أو جسم غير فارغ)، وقواعد `RFC 9113 §8.3.1` لبقية الطلبات (إلزام `:method`
-///   و`:scheme` الحصري على `http`/`https` و`:path` خالٍ من `#` والبايتات غير ASCII ويبدأ بـ `/`
-///   أو يساوي `*` حصريًا مع `OPTIONS`).
-/// - يتحقق من `:authority` و `host` عبر `ValidatedAuthority::<HostHeader>::parse`، ويفرض وجود
-///   أحدهما على الأقل وتطابقهما القياسي عند اجتماعهما (`RFC 9113 §8.3.1`).
-/// - يرفض الترويسات المحظورة في RFC 9113 (`transfer-encoding`, `connection`, `keep-alive`, `upgrade`).
-/// - يرفض أحرف `\r` أو `\n` أو `\0` داخل الأسماء أو القيم (حقن CRLF عبر HTTP/2).
-/// - يرفض الأسماء المحتوية على أحرف كبيرة (RFC 9113 §8.2.1).
-/// - يفرض تطابق `content-length` المصرَّح به مع الطول الفعلي للجسم `actual_body_len`.
-pub fn validate_h2_downgrade_headers(
-    headers: &[(&str, &str)],
-    actual_body_len: usize,
+#[derive(Default)]
+struct H2DowngradeState<'a> {
+    regular_header_seen: bool,
+    method: Option<&'a str>,
+    scheme: Option<&'a str>,
+    path: Option<&'a str>,
+    authority: Option<ValidatedAuthority<'a, HostHeader>>,
+    host: Option<ValidatedAuthority<'a, HostHeader>>,
+    declared_cl: Option<usize>,
+}
+
+fn validate_h2_header_value(val: &str) -> Result<(), SmugglingError> {
+    // RFC 9113 §8.2.1: رفض أحرف التحكم وكذلك المسافات/الجدولة البادئة أو اللاحقة (OWS) في القيم
+    if val.starts_with([' ', '\t'])
+        || val.ends_with([' ', '\t'])
+        || val.bytes().any(|b| {
+            b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7f
+        })
+    {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+    Ok(())
+}
+
+fn process_h2_pseudo_header<'a>(
+    name: &str,
+    val: &'a str,
+    state: &mut H2DowngradeState<'a>,
 ) -> Result<(), SmugglingError> {
-    let mut regular_header_seen = false;
-    let mut method: Option<&str> = None;
-    let mut scheme: Option<&str> = None;
-    let mut path: Option<&str> = None;
-    let mut authority: Option<ValidatedAuthority<'_, HostHeader>> = None;
-    let mut host: Option<ValidatedAuthority<'_, HostHeader>> = None;
-    let mut declared_cl: Option<usize> = None;
-
-    for &(name, val) in headers {
-        if name.is_empty() {
-            return Err(SmugglingError::HttpSmugglingRejected);
-        }
-        // RFC 9113 §8.2.1: رفض أحرف التحكم وكذلك المسافات/الجدولة البادئة أو اللاحقة (OWS) في القيم
-        if val.starts_with([' ', '\t'])
-            || val.ends_with([' ', '\t'])
-            || val.bytes().any(|b| {
-                b == b'\r' || b == b'\n' || b == b'\0' || (b < 0x20 && b != b'\t') || b == 0x7f
-            })
-        {
-            return Err(SmugglingError::HttpSmugglingRejected);
-        }
-
-        if name.starts_with(':') {
-            // RFC 9113 §8.3: يجب أن تظهر جميع الترويسات الزائفة قبل أي ترويسة عادية
-            if regular_header_seen {
+    // RFC 9113 §8.3: يجب أن تظهر جميع الترويسات الزائفة قبل أي ترويسة عادية
+    if state.regular_header_seen {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    }
+    match name {
+        ":method" => {
+            if state.method.is_some()
+                || val.is_empty()
+                || !val.bytes().all(is_valid_http_token_byte)
+            {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
-            match name {
-                ":method" => {
-                    if method.is_some()
-                        || val.is_empty()
-                        || !val.bytes().all(is_valid_http_token_byte)
-                    {
-                        return Err(SmugglingError::HttpSmugglingRejected);
-                    }
-                    method = Some(val);
-                }
-                ":scheme" => {
-                    // رفض فوري مغلق الفشل لأي مخطط غير `http` أو `https` عند التخفيض إلى HTTP/1.1
-                    if scheme.is_some() || !matches!(val, "http" | "https") {
-                        return Err(SmugglingError::HttpSmugglingRejected);
-                    }
-                    scheme = Some(val);
-                }
-                ":authority" => {
-                    if authority.is_some() {
-                        return Err(SmugglingError::HttpSmugglingRejected);
-                    }
-                    let parsed = ValidatedAuthority::<HostHeader>::parse(val)
-                        .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
-                    authority = Some(parsed);
-                }
-                ":path" => {
-                    // RFC 9112/9113: رفض القيمة الفارغة وأحرف التحكم والمسافات و`#` والبايتات غير ASCII
-                    if path.is_some()
-                        || val.is_empty()
-                        || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#')
-                    {
-                        return Err(SmugglingError::HttpSmugglingRejected);
-                    }
-                    path = Some(val);
-                }
-                _ => return Err(SmugglingError::HttpSmugglingRejected),
-            }
-            continue;
+            state.method = Some(val);
         }
-
-        regular_header_seen = true;
-        if name.bytes().any(|b| b.is_ascii_uppercase())
-            || !name.bytes().all(is_valid_http_token_byte)
-        {
-            return Err(SmugglingError::HttpSmugglingRejected);
-        }
-
-        match name {
-            "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
+        ":scheme" => {
+            // رفض فوري مغلق الفشل لأي مخطط غير `http` أو `https` عند التخفيض إلى HTTP/1.1
+            if state.scheme.is_some() || !matches!(val, "http" | "https") {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
-            "te" if !val.eq_ignore_ascii_case("trailers") => {
+            state.scheme = Some(val);
+        }
+        ":authority" => {
+            if state.authority.is_some() {
                 return Err(SmugglingError::HttpSmugglingRejected);
             }
-            "host" => {
-                if host.is_some() {
-                    return Err(SmugglingError::HttpSmugglingRejected);
-                }
-                let parsed = ValidatedAuthority::<HostHeader>::parse(val)
-                    .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
-                host = Some(parsed);
-            }
-            "content-length" => {
-                if declared_cl.is_some()
-                    || val.is_empty()
-                    || !val.bytes().all(|b| b.is_ascii_digit())
-                {
-                    return Err(SmugglingError::HttpSmugglingRejected);
-                }
-                let parsed = val
-                    .parse::<usize>()
-                    .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
-                declared_cl = Some(parsed);
-            }
-            _ => {}
+            let parsed = ValidatedAuthority::<HostHeader>::parse(val)
+                .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+            state.authority = Some(parsed);
         }
+        ":path" => {
+            // RFC 9112/9113: رفض القيمة الفارغة وأحرف التحكم والمسافات و`#` والبايتات غير ASCII
+            if state.path.is_some()
+                || val.is_empty()
+                || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#')
+            {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            state.path = Some(val);
+        }
+        _ => return Err(SmugglingError::HttpSmugglingRejected),
+    }
+    Ok(())
+}
+
+fn process_h2_regular_header<'a>(
+    name: &str,
+    val: &'a str,
+    state: &mut H2DowngradeState<'a>,
+) -> Result<(), SmugglingError> {
+    state.regular_header_seen = true;
+    if name.bytes().any(|b| b.is_ascii_uppercase()) || !name.bytes().all(is_valid_http_token_byte) {
+        return Err(SmugglingError::HttpSmugglingRejected);
     }
 
-    let Some(method) = method else {
+    match name {
+        "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        "te" if !val.eq_ignore_ascii_case("trailers") => {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        "host" => {
+            if state.host.is_some() {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            let parsed = ValidatedAuthority::<HostHeader>::parse(val)
+                .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+            state.host = Some(parsed);
+        }
+        "content-length" => {
+            if state.declared_cl.is_some()
+                || val.is_empty()
+                || !val.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
+            let parsed = val
+                .parse::<usize>()
+                .map_err(|_| SmugglingError::HttpSmugglingRejected)?;
+            state.declared_cl = Some(parsed);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_h2_downgrade_completeness(
+    state: &H2DowngradeState<'_>,
+    actual_body_len: usize,
+) -> Result<(), SmugglingError> {
+    let Some(method) = state.method else {
         return Err(SmugglingError::HttpSmugglingRejected);
     };
 
     if method == "CONNECT" {
         // RFC 9113 §8.5: طلب CONNECT يتطلب :authority ويحظر :scheme و :path وأي content-length أو جسم
-        if authority.is_none()
-            || scheme.is_some()
-            || path.is_some()
-            || declared_cl.is_some()
+        if state.authority.is_none()
+            || state.scheme.is_some()
+            || state.path.is_some()
+            || state.declared_cl.is_some()
             || actual_body_len > 0
         {
             return Err(SmugglingError::HttpSmugglingRejected);
         }
     } else {
         // RFC 9113 §8.3.1: جميع الطلبات غير CONNECT تتطلب :method و :scheme (`http`/`https`) و :path
-        let (Some(scheme), Some(path)) = (scheme, path) else {
+        let (Some(scheme), Some(path)) = (state.scheme, state.path) else {
             return Err(SmugglingError::HttpSmugglingRejected);
         };
         if !matches!(scheme, "http" | "https") {
@@ -453,7 +450,7 @@ pub fn validate_h2_downgrade_headers(
     }
 
     // RFC 9113 §8.3.1: يجب حضور :authority أو host على الأقل، وتطابقهما القياسي عند اجتماعهما
-    match (authority, host) {
+    match (&state.authority, &state.host) {
         (None, None) => return Err(SmugglingError::HttpSmugglingRejected),
         (Some(auth), Some(h)) if auth != h => {
             return Err(SmugglingError::HttpSmugglingRejected);
@@ -461,11 +458,40 @@ pub fn validate_h2_downgrade_headers(
         _ => {}
     }
 
-    match declared_cl {
-        Some(cl) if cl != actual_body_len => return Err(SmugglingError::HttpSmugglingRejected),
-        None if actual_body_len > 0 => return Err(SmugglingError::HttpSmugglingRejected),
-        _ => {}
+    match state.declared_cl {
+        Some(cl) if cl != actual_body_len => Err(SmugglingError::HttpSmugglingRejected),
+        None if actual_body_len > 0 => Err(SmugglingError::HttpSmugglingRejected),
+        _ => Ok(()),
+    }
+}
+
+/// يتحقق من ترويسات `HTTP/2` قبل أي خفض (`Downgrade`) إلى `HTTP/1.1` لمنع `H2.CL` و `H2.TE`:
+/// - يفرض مرحلة الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) قبل أي ترويسة
+///   عادية وفق `RFC 9113 §8.3`، ويرفض تكرارها أو أي ترويسة زائفة مجهولة/استجابية مثل `:status`.
+/// - يفرض قواعد `RFC 9113 §8.5` لطلبات `CONNECT` (إلزام `:authority` وحظر `:scheme` و`:path`
+///   وأي `content-length` أو جسم غير فارغ)، وقواعد `RFC 9113 §8.3.1` لبقية الطلبات (إلزام `:method`
+///   و`:scheme` الحصري على `http`/`https` و`:path` خالٍ من `#` والبايتات غير ASCII ويبدأ بـ `/`
+///   أو يساوي `*` حصريًا مع `OPTIONS`).
+/// - يرفض أحرف `\r` أو `\n` أو `\0` داخل الأسماء أو القيم (حقن CRLF عبر HTTP/2).
+/// - يرفض الأسماء المحتوية على أحرف كبيرة (RFC 9113 §8.2.1).
+/// - يفرض تطابق `content-length` المصرَّح به مع الطول الفعلي للجسم `actual_body_len`.
+pub fn validate_h2_downgrade_headers(
+    headers: &[(&str, &str)],
+    actual_body_len: usize,
+) -> Result<(), SmugglingError> {
+    let mut state = H2DowngradeState::default();
+
+    for &(name, val) in headers {
+        if name.is_empty() {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+        validate_h2_header_value(val)?;
+        if name.starts_with(':') {
+            process_h2_pseudo_header(name, val, &mut state)?;
+        } else {
+            process_h2_regular_header(name, val, &mut state)?;
+        }
     }
 
-    Ok(())
+    validate_h2_downgrade_completeness(&state, actual_body_len)
 }

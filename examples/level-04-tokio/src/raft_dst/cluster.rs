@@ -298,11 +298,8 @@ impl SimCluster {
         }
     }
 
-    /// يتحقق من ثوابت Raft الأساسية: أمان الانتخاب، تطابق اللقطات والسجلات، أمان آلة الحالات،
-    /// تسييج القراءة الخطّية (`ReadIndex`)، واكتمال القائد (`Leader Completeness`)، ويعيد
-    /// `Err(InvariantViolation)` مكتوب النوع بدل إطلاق `panic!`.
-    pub fn verify_invariants(&self) -> Result<(), InvariantViolation> {
-        // 1) Election Safety: قائد واحد على الأكثر في كل دورة (تاريخيًا ولحظيًا)
+    /// 1) Election Safety: قائد واحد على الأكثر في كل دورة (تاريخيًا ولحظيًا).
+    fn verify_election_safety(&self) -> Result<(), InvariantViolation> {
         if let Some((term, first_leader, second_leader)) = self.election_safety_violation {
             return Err(InvariantViolation::ElectionSafety {
                 term,
@@ -324,8 +321,11 @@ impl SimCluster {
                 }
             }
         }
+        Ok(())
+    }
 
-        // 2) Snapshot Term Mismatch & Log Matching (Offset-Aware)
+    /// 2) Snapshot Term Mismatch & Log Matching (Offset-Aware).
+    fn verify_log_matching(&self) -> Result<(), InvariantViolation> {
         for (i, a) in self.nodes.iter().enumerate() {
             for b in &self.nodes[(i + 1)..] {
                 let overlap_start = a.snapshot_index().max(b.snapshot_index()) + 1;
@@ -360,76 +360,15 @@ impl SimCluster {
                 }
             }
         }
+        Ok(())
+    }
 
-        // 3) State Machine Safety & Log-to-Applied Consistency (Compacted + Uncompacted)
+    /// 3) State Machine Safety & Log-to-Applied Consistency (Compacted + Uncompacted)
+    ///    بصفر تخصيصات كومة عبر إرجاع أطول شريحة `applied` للتحقق من اكتمال القائد.
+    fn verify_state_machine_and_read_fences(&self) -> Result<&[LogEntry], InvariantViolation> {
         let mut longest_applied: &[LogEntry] = &[];
         for node in &self.nodes {
-            if node.snapshot_index() > node.last_applied() {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: format!(
-                        "snapshot_index {} exceeds last_applied {}",
-                        node.snapshot_index(),
-                        node.last_applied()
-                    ),
-                });
-            }
-            if node.commit_index() > node.last_log_index() {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: format!(
-                        "commit_index {} exceeds last_log_index {}",
-                        node.commit_index(),
-                        node.last_log_index()
-                    ),
-                });
-            }
-            if node.last_applied() > node.commit_index() {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: format!(
-                        "last_applied {} exceeds commit_index {}",
-                        node.last_applied(),
-                        node.commit_index()
-                    ),
-                });
-            }
-            if node.applied().len() != node.last_applied() {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: format!(
-                        "applied len {} != last_applied {}",
-                        node.applied().len(),
-                        node.last_applied()
-                    ),
-                });
-            }
-            if node.snapshot_data().len() != node.snapshot_index() {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: format!(
-                        "snapshot_data len {} != snapshot_index {}",
-                        node.snapshot_data().len(),
-                        node.snapshot_index()
-                    ),
-                });
-            }
-            if &node.applied()[..node.snapshot_index()] != node.snapshot_data() {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: "snapshot_data diverged from applied prefix".to_string(),
-                });
-            }
-            let uncompacted_applied = node.last_applied() - node.snapshot_index();
-            if !node.applied()[node.snapshot_index()..]
-                .iter()
-                .eq(node.log().iter().take(uncompacted_applied))
-            {
-                return Err(InvariantViolation::StateMachineSafety {
-                    node: node.id(),
-                    reason: "applied entries diverged from uncompacted log suffix".to_string(),
-                });
-            }
+            Self::verify_node_log_and_snapshot_bounds(node)?;
             let applied = node.applied();
             let shared_len = longest_applied.len().min(applied.len());
             if longest_applied[..shared_len] != applied[..shared_len]
@@ -447,46 +386,127 @@ impl SimCluster {
             if applied.len() > longest_applied.len() {
                 longest_applied = applied;
             }
-
-            // 4) ReadIndex Linearizability (القائد فقط؛ غير القادة لا يملكون حقول ReadIndex أصلًا في RoleState)
-            if let Some((confirmed_round, confirmed_term, read_index)) = node.leader_read_fence() {
-                if confirmed_term != node.current_term() {
-                    return Err(InvariantViolation::ReadIndexLinearizability {
-                        leader: node.id(),
-                        confirmed_round,
-                        term: node.current_term(),
-                        reason: "confirmed read term does not match current term",
-                    });
-                }
-                if !node.has_committed_in_current_term() {
-                    return Err(InvariantViolation::ReadIndexLinearizability {
-                        leader: node.id(),
-                        confirmed_round,
-                        term: node.current_term(),
-                        reason: "confirmed read without committing an entry in current term",
-                    });
-                }
-                if node.last_applied() < read_index {
-                    return Err(InvariantViolation::ReadIndexLinearizability {
-                        leader: node.id(),
-                        confirmed_round,
-                        term: node.current_term(),
-                        reason: "last_applied is behind confirmed read_index",
-                    });
-                }
-                if !node.is_read_fence_confirmed(confirmed_round) {
-                    return Err(InvariantViolation::ReadIndexLinearizability {
-                        leader: node.id(),
-                        confirmed_round,
-                        term: node.current_term(),
-                        reason: "is_read_fence_confirmed returned false for confirmed round",
-                    });
-                }
-            }
+            Self::verify_read_index_linearizability(node)?;
         }
+        Ok(longest_applied)
+    }
 
-        // 5) Leader Completeness: كل مدخل مُلتزَم به في دورة يجب أن يكون حاضرًا في سجل كل قائد
-        // يُنتخَب في دورة أعلى (أو في الدورة نفسها)، مع مراعاة المداخل المضغوطة داخل اللقطة.
+    fn verify_node_log_and_snapshot_bounds(node: &RaftNode) -> Result<(), InvariantViolation> {
+        if node.snapshot_index() > node.last_applied() {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: format!(
+                    "snapshot_index {} exceeds last_applied {}",
+                    node.snapshot_index(),
+                    node.last_applied()
+                ),
+            });
+        }
+        if node.commit_index() > node.last_log_index() {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: format!(
+                    "commit_index {} exceeds last_log_index {}",
+                    node.commit_index(),
+                    node.last_log_index()
+                ),
+            });
+        }
+        if node.last_applied() > node.commit_index() {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: format!(
+                    "last_applied {} exceeds commit_index {}",
+                    node.last_applied(),
+                    node.commit_index()
+                ),
+            });
+        }
+        if node.applied().len() != node.last_applied() {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: format!(
+                    "applied len {} != last_applied {}",
+                    node.applied().len(),
+                    node.last_applied()
+                ),
+            });
+        }
+        if node.snapshot_data().len() != node.snapshot_index() {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: format!(
+                    "snapshot_data len {} != snapshot_index {}",
+                    node.snapshot_data().len(),
+                    node.snapshot_index()
+                ),
+            });
+        }
+        if &node.applied()[..node.snapshot_index()] != node.snapshot_data() {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: "snapshot_data diverged from applied prefix".to_string(),
+            });
+        }
+        let uncompacted_applied = node.last_applied() - node.snapshot_index();
+        if !node.applied()[node.snapshot_index()..]
+            .iter()
+            .eq(node.log().iter().take(uncompacted_applied))
+        {
+            return Err(InvariantViolation::StateMachineSafety {
+                node: node.id(),
+                reason: "applied entries diverged from uncompacted log suffix".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 4) ReadIndex Linearizability (القائد فقط؛ غير القادة لا يملكون حقول ReadIndex أصلًا في RoleState).
+    fn verify_read_index_linearizability(node: &RaftNode) -> Result<(), InvariantViolation> {
+        let Some((confirmed_round, confirmed_term, read_index)) = node.leader_read_fence() else {
+            return Ok(());
+        };
+        if confirmed_term != node.current_term() {
+            return Err(InvariantViolation::ReadIndexLinearizability {
+                leader: node.id(),
+                confirmed_round,
+                term: node.current_term(),
+                reason: "confirmed read term does not match current term",
+            });
+        }
+        if !node.has_committed_in_current_term() {
+            return Err(InvariantViolation::ReadIndexLinearizability {
+                leader: node.id(),
+                confirmed_round,
+                term: node.current_term(),
+                reason: "confirmed read without committing an entry in current term",
+            });
+        }
+        if node.last_applied() < read_index {
+            return Err(InvariantViolation::ReadIndexLinearizability {
+                leader: node.id(),
+                confirmed_round,
+                term: node.current_term(),
+                reason: "last_applied is behind confirmed read_index",
+            });
+        }
+        if !node.is_read_fence_confirmed(confirmed_round) {
+            return Err(InvariantViolation::ReadIndexLinearizability {
+                leader: node.id(),
+                confirmed_round,
+                term: node.current_term(),
+                reason: "is_read_fence_confirmed returned false for confirmed round",
+            });
+        }
+        Ok(())
+    }
+
+    /// 5) Leader Completeness: كل مدخل مُلتزَم به في دورة يجب أن يكون حاضرًا في سجل كل قائد
+    ///    يُنتخَب في دورة أعلى (أو في الدورة نفسها)، مع مراعاة المداخل المضغوطة داخل اللقطة.
+    fn verify_leader_completeness(
+        &self,
+        longest_applied: &[LogEntry],
+    ) -> Result<(), InvariantViolation> {
         for leader in self.nodes.iter().filter(|n| n.role() == Role::Leader) {
             for (i, entry) in longest_applied.iter().enumerate() {
                 let raft_idx = i + 1;
@@ -512,8 +532,17 @@ impl SimCluster {
                 }
             }
         }
-
         Ok(())
+    }
+
+    /// يتحقق من ثوابت Raft الأساسية: أمان الانتخاب، تطابق اللقطات والسجلات، أمان آلة الحالات،
+    /// تسييج القراءة الخطّية (`ReadIndex`)، واكتمال القائد (`Leader Completeness`)، ويعيد
+    /// `Err(InvariantViolation)` مكتوب النوع بدل إطلاق `panic!`.
+    pub fn verify_invariants(&self) -> Result<(), InvariantViolation> {
+        self.verify_election_safety()?;
+        self.verify_log_matching()?;
+        let longest_applied = self.verify_state_machine_and_read_fences()?;
+        self.verify_leader_completeness(longest_applied)
     }
 }
 

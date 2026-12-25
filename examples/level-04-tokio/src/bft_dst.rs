@@ -770,6 +770,131 @@ impl BftCluster {
         self.run_equivocating_proposals(&proposal_a, &proposal_b, honest_split_a, honest_split_b)
     }
 
+    /// المرحلة 1 (Prepare): الصادقة تصوّت لكتلة واحدة فقط؛ البيزنطية تصوّت لكلا الكتلتين.
+    fn run_equivocating_prepare_phase(
+        &mut self,
+        proposals: [&Proposal; 2],
+        honest_splits: [&[ReplicaId]; 2],
+        new_equivocations: &mut Vec<EquivocationEvidence>,
+    ) -> Result<Vec<QuorumCertificate>, BftError> {
+        let view = proposals[0].view;
+        let mut prepare_votes = [SignerSet::new(); 2];
+        let node_count = self.replicas.len();
+
+        for (slot, (&proposal, &targets)) in proposals.iter().zip(honest_splits.iter()).enumerate()
+        {
+            for &id in targets {
+                if let Some(replica) = self.replicas.get_mut(id.get())
+                    && let Some(vote) =
+                        replica.vote_prepare(view, proposal.block_id, proposal.justify_qc.as_ref())
+                {
+                    Self::record_vote(
+                        &mut self.detector,
+                        &mut prepare_votes[slot],
+                        new_equivocations,
+                        &vote,
+                    );
+                }
+            }
+        }
+
+        for replica in &mut self.replicas {
+            if replica.behavior == ReplicaBehavior::ByzantineEquivocator {
+                for (slot, proposal) in proposals.iter().enumerate() {
+                    if let Some(vote) =
+                        replica.vote_prepare(view, proposal.block_id, proposal.justify_qc.as_ref())
+                    {
+                        Self::record_vote(
+                            &mut self.detector,
+                            &mut prepare_votes[slot],
+                            new_equivocations,
+                            &vote,
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut prepare_qcs = Vec::new();
+        for (slot, proposal) in proposals.iter().enumerate() {
+            let signers = prepare_votes[slot];
+            if signers.len() >= self.quorum_size {
+                prepare_qcs.push(QuorumCertificate::try_new(
+                    view,
+                    Phase::Prepare,
+                    proposal.block_id,
+                    signers,
+                    self.quorum_size,
+                    node_count,
+                )?);
+            }
+        }
+        Ok(prepare_qcs)
+    }
+
+    /// المرحلة 2 (Commit): كل مجموعة صادقة تستلم Prepare QC الخاص بها وتصوّت Commit ثم تلاحظ Commit QC.
+    fn run_equivocating_commit_phase(
+        &mut self,
+        view: View,
+        blocks: [BlockId; 2],
+        honest_splits: [&[ReplicaId]; 2],
+        prepare_qcs: &[QuorumCertificate],
+        new_equivocations: &mut Vec<EquivocationEvidence>,
+    ) -> Result<Vec<QuorumCertificate>, BftError> {
+        let node_count = self.replicas.len();
+        let mut commit_votes = [SignerSet::new(); 2];
+
+        for qc in prepare_qcs {
+            let slot = usize::from(qc.block_id != blocks[0]);
+            for &id in honest_splits[slot] {
+                if let Some(replica) = self.replicas.get_mut(id.get())
+                    && let Some(vote) = replica.vote_commit(qc)
+                {
+                    Self::record_vote(
+                        &mut self.detector,
+                        &mut commit_votes[slot],
+                        new_equivocations,
+                        &vote,
+                    );
+                }
+            }
+            for replica in &mut self.replicas {
+                if replica.behavior == ReplicaBehavior::ByzantineEquivocator
+                    && let Some(vote) = replica.vote_commit(qc)
+                {
+                    Self::record_vote(
+                        &mut self.detector,
+                        &mut commit_votes[slot],
+                        new_equivocations,
+                        &vote,
+                    );
+                }
+            }
+        }
+
+        let mut commit_qcs = Vec::new();
+        for (slot, &block_id) in blocks.iter().enumerate() {
+            let signers = commit_votes[slot];
+            if signers.len() >= self.quorum_size {
+                let qc = QuorumCertificate::try_new(
+                    view,
+                    Phase::Commit,
+                    block_id,
+                    signers,
+                    self.quorum_size,
+                    node_count,
+                )?;
+                for &id in honest_splits[slot] {
+                    if let Some(replica) = self.replicas.get_mut(id.get()) {
+                        replica.observe_commit_qc(&qc);
+                    }
+                }
+                commit_qcs.push(qc);
+            }
+        }
+        Ok(commit_qcs)
+    }
+
     /// يُحاكي هجوم ازدواجية بمقترحَين كاملَين (مع `justify_qc` اختياري لكل فرع) في نفس الجولة.
     pub fn run_equivocating_proposals(
         &mut self,
@@ -792,130 +917,20 @@ impl BftCluster {
             });
         }
 
-        let mut prepare_votes = [SignerSet::new(); 2];
+        let honest_splits = [honest_split_a, honest_split_b];
         let mut new_equivocations = Vec::new();
-        let node_count = self.replicas.len();
-
-        // المرحلة 1 (Prepare): الصادقة تصوّت لكتلة واحدة فقط؛ البيزنطية تصوّت لكلا الكتلتين
-        for &id in honest_split_a {
-            if let Some(replica) = self.replicas.get_mut(id.get())
-                && let Some(vote) =
-                    replica.vote_prepare(view, blocks[0], proposal_a.justify_qc.as_ref())
-            {
-                Self::record_vote(
-                    &mut self.detector,
-                    &mut prepare_votes[0],
-                    &mut new_equivocations,
-                    &vote,
-                );
-            }
-        }
-        for &id in honest_split_b {
-            if let Some(replica) = self.replicas.get_mut(id.get())
-                && let Some(vote) =
-                    replica.vote_prepare(view, blocks[1], proposal_b.justify_qc.as_ref())
-            {
-                Self::record_vote(
-                    &mut self.detector,
-                    &mut prepare_votes[1],
-                    &mut new_equivocations,
-                    &vote,
-                );
-            }
-        }
-
-        let proposals = [proposal_a, proposal_b];
-        for replica in &mut self.replicas {
-            if replica.behavior == ReplicaBehavior::ByzantineEquivocator {
-                for (slot, proposal) in proposals.iter().enumerate() {
-                    if let Some(vote) =
-                        replica.vote_prepare(view, proposal.block_id, proposal.justify_qc.as_ref())
-                    {
-                        Self::record_vote(
-                            &mut self.detector,
-                            &mut prepare_votes[slot],
-                            &mut new_equivocations,
-                            &vote,
-                        );
-                    }
-                }
-            }
-        }
-
-        let mut prepare_qcs = Vec::new();
-        for (slot, &block_id) in blocks.iter().enumerate() {
-            let signers = prepare_votes[slot];
-            if signers.len() >= self.quorum_size {
-                prepare_qcs.push(QuorumCertificate::try_new(
-                    view,
-                    Phase::Prepare,
-                    block_id,
-                    signers,
-                    self.quorum_size,
-                    node_count,
-                )?);
-            }
-        }
-
-        // المرحلة 2 (Commit): كل مجموعة صادقة تستلم Prepare QC الخاص بها وتصوّت Commit
-        let mut commit_votes = [SignerSet::new(); 2];
-        for qc in &prepare_qcs {
-            let (slot, targets) = if qc.block_id == blocks[0] {
-                (0, honest_split_a)
-            } else {
-                (1, honest_split_b)
-            };
-            for &id in targets {
-                if let Some(replica) = self.replicas.get_mut(id.get())
-                    && let Some(vote) = replica.vote_commit(qc)
-                {
-                    Self::record_vote(
-                        &mut self.detector,
-                        &mut commit_votes[slot],
-                        &mut new_equivocations,
-                        &vote,
-                    );
-                }
-            }
-            for replica in &mut self.replicas {
-                if replica.behavior == ReplicaBehavior::ByzantineEquivocator
-                    && let Some(vote) = replica.vote_commit(qc)
-                {
-                    Self::record_vote(
-                        &mut self.detector,
-                        &mut commit_votes[slot],
-                        &mut new_equivocations,
-                        &vote,
-                    );
-                }
-            }
-        }
-
-        let mut commit_qcs = Vec::new();
-        for (slot, &block_id) in blocks.iter().enumerate() {
-            let signers = commit_votes[slot];
-            if signers.len() >= self.quorum_size {
-                let qc = QuorumCertificate::try_new(
-                    view,
-                    Phase::Commit,
-                    block_id,
-                    signers,
-                    self.quorum_size,
-                    node_count,
-                )?;
-                let targets = if slot == 0 {
-                    honest_split_a
-                } else {
-                    honest_split_b
-                };
-                for &id in targets {
-                    if let Some(replica) = self.replicas.get_mut(id.get()) {
-                        replica.observe_commit_qc(&qc);
-                    }
-                }
-                commit_qcs.push(qc);
-            }
-        }
+        let prepare_qcs = self.run_equivocating_prepare_phase(
+            [proposal_a, proposal_b],
+            honest_splits,
+            &mut new_equivocations,
+        )?;
+        let commit_qcs = self.run_equivocating_commit_phase(
+            view,
+            blocks,
+            honest_splits,
+            &prepare_qcs,
+            &mut new_equivocations,
+        )?;
 
         let safety_preserved = self.check_safety(&commit_qcs);
         Ok(ViewOutcome {

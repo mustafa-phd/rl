@@ -314,6 +314,161 @@ fn charge_running_cost(
     Ok(())
 }
 
+fn close_selection_frame<'a>(
+    stack: &mut HybridStack<SelectionFrame, 16>,
+    pos: &mut usize,
+    arena: &mut DocumentArena<'a>,
+    running_op_cost: &mut Option<&mut usize>,
+    max_cost: usize,
+) -> Result<Option<SelectionSummary>, GraphQlGuardError> {
+    let frame = stack.pop().ok_or(GraphQlGuardError::Malformed)?;
+    if !frame.has_selection {
+        return Err(GraphQlGuardError::Malformed);
+    }
+    *pos += 1;
+    if let Some(parent) = stack.last_mut() {
+        if let Some(FieldMultiplier::Static(static_min)) = frame.parent_field_multiplier {
+            let extra_factor = static_min.max(1).saturating_sub(1);
+            if extra_factor > 0 {
+                let extra_cost = frame.summary.field_cost.saturating_mul(extra_factor);
+                charge_running_cost(running_op_cost, extra_cost, max_cost)?;
+            }
+        }
+        parent
+            .summary
+            .merge_child(frame.summary, frame.parent_field_multiplier, arena)?;
+        Ok(None)
+    } else {
+        Ok(Some(frame.summary))
+    }
+}
+
+fn parse_selection_spread<'a>(
+    tokens: &CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>,
+    pos: &mut usize,
+    stack: &mut HybridStack<SelectionFrame, 16>,
+    arena: &mut DocumentArena<'a>,
+) -> Result<(), GraphQlGuardError> {
+    let frame = stack.last_mut().ok_or(GraphQlGuardError::Malformed)?;
+    frame.has_selection = true;
+    let frame_base_depth = frame.base_depth;
+    *pos += 1;
+    match tokens.get(*pos) {
+        Some(GqlToken::Ident("on")) => {
+            *pos += 1;
+            if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
+                return Err(GraphQlGuardError::Malformed);
+            }
+            *pos += 1;
+            skip_directives(tokens, pos)?;
+            if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
+                return Err(GraphQlGuardError::Malformed);
+            }
+            *pos += 1;
+            let next_depth = frame_base_depth.saturating_add(1);
+            stack.push(SelectionFrame {
+                base_depth: frame_base_depth,
+                current_depth: next_depth,
+                has_selection: false,
+                parent_field_multiplier: None,
+                summary: SelectionSummary::with_depth(next_depth, arena)?,
+            });
+        }
+        Some(GqlToken::At) | Some(GqlToken::LBrace) => {
+            skip_directives(tokens, pos)?;
+            if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
+                return Err(GraphQlGuardError::Malformed);
+            }
+            *pos += 1;
+            let next_depth = frame_base_depth.saturating_add(1);
+            stack.push(SelectionFrame {
+                base_depth: frame_base_depth,
+                current_depth: next_depth,
+                has_selection: false,
+                parent_field_multiplier: None,
+                summary: SelectionSummary::with_depth(next_depth, arena)?,
+            });
+        }
+        Some(GqlToken::Ident(frag_name)) => {
+            arena.push_spread(
+                &mut frame.summary.spreads,
+                FragmentSpread {
+                    name: frag_name,
+                    depth_offset: frame_base_depth,
+                    static_mult: 1,
+                    var_mults: None,
+                },
+            )?;
+            *pos += 1;
+            skip_directives(tokens, pos)?;
+        }
+        _ => return Err(GraphQlGuardError::Malformed),
+    }
+    Ok(())
+}
+
+fn parse_selection_field<'a>(
+    tokens: &CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>,
+    pos: &mut usize,
+    stack: &mut HybridStack<SelectionFrame, 16>,
+    arena: &mut DocumentArena<'a>,
+    running_op_cost: &mut Option<&mut usize>,
+    max_cost: usize,
+) -> Result<(), GraphQlGuardError> {
+    let frame = stack.last_mut().ok_or(GraphQlGuardError::Malformed)?;
+    frame.has_selection = true;
+    let frame_current_depth = frame.current_depth;
+    *pos += 1;
+    if matches!(tokens.get(*pos), Some(GqlToken::Colon)) {
+        frame.summary.aliases = frame.summary.aliases.saturating_add(1);
+        *pos += 1;
+        if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
+            return Err(GraphQlGuardError::Malformed);
+        }
+        *pos += 1;
+    }
+
+    let field_multiplier = if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
+        parse_field_args_multiplier(tokens, pos, arena)?
+    } else {
+        FieldMultiplier::one()
+    };
+    skip_directives(tokens, pos)?;
+
+    if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
+        frame.summary.field_cost = frame.summary.field_cost.saturating_add(1);
+        charge_running_cost(running_op_cost, 1, max_cost)?;
+        *pos += 1;
+        let next_depth = frame_current_depth.saturating_add(1);
+        stack.push(SelectionFrame {
+            base_depth: frame_current_depth,
+            current_depth: next_depth,
+            has_selection: false,
+            parent_field_multiplier: Some(field_multiplier),
+            summary: SelectionSummary::with_depth(next_depth, arena)?,
+        });
+    } else {
+        match field_multiplier {
+            FieldMultiplier::Static(static_min) => {
+                frame.summary.field_cost = frame.summary.field_cost.saturating_add(static_min);
+                charge_running_cost(running_op_cost, static_min, max_cost)?;
+            }
+            FieldMultiplier::Dynamic(mult_id) => {
+                charge_running_cost(running_op_cost, 1, max_cost)?;
+                let factors = arena.push_factor(mult_id, None)?;
+                arena.push_var_cost_term(
+                    &mut frame.summary.var_cost_terms,
+                    VarCostTerm {
+                        static_cost: 1,
+                        factors: Some(factors),
+                    },
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// محلّل تكراري صريح لمجموعات الاختيار (`Selection Sets`) على [`HybridStack`] بصفر استدعاءات عودية،
 /// ويُنهي التحليل مبكّرًا عند تجاوز التكلفة الجارية للعمليات (`running_op_cost > max_cost`).
 fn parse_selection_set<'a>(
@@ -342,140 +497,21 @@ fn parse_selection_set<'a>(
     while let Some(tok) = tokens.get(*pos) {
         match tok {
             GqlToken::RBrace => {
-                let frame = stack.pop().ok_or(GraphQlGuardError::Malformed)?;
-                if !frame.has_selection {
-                    return Err(GraphQlGuardError::Malformed);
-                }
-                *pos += 1;
-                if let Some(parent) = stack.last_mut() {
-                    if let Some(FieldMultiplier::Static(static_min)) = frame.parent_field_multiplier
-                    {
-                        let extra_factor = static_min.max(1).saturating_sub(1);
-                        if extra_factor > 0 {
-                            let extra_cost = frame.summary.field_cost.saturating_mul(extra_factor);
-                            charge_running_cost(&mut running_op_cost, extra_cost, max_cost)?;
-                        }
-                    }
-                    parent.summary.merge_child(
-                        frame.summary,
-                        frame.parent_field_multiplier,
-                        arena,
-                    )?;
-                } else {
-                    return Ok(frame.summary);
+                if let Some(root_summary) =
+                    close_selection_frame(&mut stack, pos, arena, &mut running_op_cost, max_cost)?
+                {
+                    return Ok(root_summary);
                 }
             }
-            GqlToken::Spread => {
-                let frame = stack.last_mut().ok_or(GraphQlGuardError::Malformed)?;
-                frame.has_selection = true;
-                let frame_base_depth = frame.base_depth;
-                *pos += 1;
-                match tokens.get(*pos) {
-                    Some(GqlToken::Ident("on")) => {
-                        *pos += 1;
-                        if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-                            return Err(GraphQlGuardError::Malformed);
-                        }
-                        *pos += 1;
-                        skip_directives(tokens, pos)?;
-                        if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
-                            return Err(GraphQlGuardError::Malformed);
-                        }
-                        *pos += 1;
-                        let next_depth = frame_base_depth.saturating_add(1);
-                        stack.push(SelectionFrame {
-                            base_depth: frame_base_depth,
-                            current_depth: next_depth,
-                            has_selection: false,
-                            parent_field_multiplier: None,
-                            summary: SelectionSummary::with_depth(next_depth, arena)?,
-                        });
-                    }
-                    Some(GqlToken::At) | Some(GqlToken::LBrace) => {
-                        skip_directives(tokens, pos)?;
-                        if !matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
-                            return Err(GraphQlGuardError::Malformed);
-                        }
-                        *pos += 1;
-                        let next_depth = frame_base_depth.saturating_add(1);
-                        stack.push(SelectionFrame {
-                            base_depth: frame_base_depth,
-                            current_depth: next_depth,
-                            has_selection: false,
-                            parent_field_multiplier: None,
-                            summary: SelectionSummary::with_depth(next_depth, arena)?,
-                        });
-                    }
-                    Some(GqlToken::Ident(frag_name)) => {
-                        arena.push_spread(
-                            &mut frame.summary.spreads,
-                            FragmentSpread {
-                                name: frag_name,
-                                depth_offset: frame_base_depth,
-                                static_mult: 1,
-                                var_mults: None,
-                            },
-                        )?;
-                        *pos += 1;
-                        skip_directives(tokens, pos)?;
-                    }
-                    _ => return Err(GraphQlGuardError::Malformed),
-                }
-            }
-            GqlToken::Ident(_) => {
-                let frame = stack.last_mut().ok_or(GraphQlGuardError::Malformed)?;
-                frame.has_selection = true;
-                let frame_current_depth = frame.current_depth;
-                *pos += 1;
-                if matches!(tokens.get(*pos), Some(GqlToken::Colon)) {
-                    frame.summary.aliases = frame.summary.aliases.saturating_add(1);
-                    *pos += 1;
-                    if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
-                        return Err(GraphQlGuardError::Malformed);
-                    }
-                    *pos += 1;
-                }
-
-                let field_multiplier = if matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
-                    parse_field_args_multiplier(tokens, pos, arena)?
-                } else {
-                    FieldMultiplier::one()
-                };
-                skip_directives(tokens, pos)?;
-
-                if matches!(tokens.get(*pos), Some(GqlToken::LBrace)) {
-                    frame.summary.field_cost = frame.summary.field_cost.saturating_add(1);
-                    charge_running_cost(&mut running_op_cost, 1, max_cost)?;
-                    *pos += 1;
-                    let next_depth = frame_current_depth.saturating_add(1);
-                    stack.push(SelectionFrame {
-                        base_depth: frame_current_depth,
-                        current_depth: next_depth,
-                        has_selection: false,
-                        parent_field_multiplier: Some(field_multiplier),
-                        summary: SelectionSummary::with_depth(next_depth, arena)?,
-                    });
-                } else {
-                    match field_multiplier {
-                        FieldMultiplier::Static(static_min) => {
-                            frame.summary.field_cost =
-                                frame.summary.field_cost.saturating_add(static_min);
-                            charge_running_cost(&mut running_op_cost, static_min, max_cost)?;
-                        }
-                        FieldMultiplier::Dynamic(mult_id) => {
-                            charge_running_cost(&mut running_op_cost, 1, max_cost)?;
-                            let factors = arena.push_factor(mult_id, None)?;
-                            arena.push_var_cost_term(
-                                &mut frame.summary.var_cost_terms,
-                                VarCostTerm {
-                                    static_cost: 1,
-                                    factors: Some(factors),
-                                },
-                            )?;
-                        }
-                    }
-                }
-            }
+            GqlToken::Spread => parse_selection_spread(tokens, pos, &mut stack, arena)?,
+            GqlToken::Ident(_) => parse_selection_field(
+                tokens,
+                pos,
+                &mut stack,
+                arena,
+                &mut running_op_cost,
+                max_cost,
+            )?,
             _ => return Err(GraphQlGuardError::Malformed),
         }
     }
