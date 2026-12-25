@@ -115,37 +115,77 @@ pub mod hw_types {
 - **كتلة الكتابة (`M: CanWrite`):** تُتيح `store(&mut self, val)` عبر `ptr::write_volatile` لسجلّي `WoCell` و `RwCell` فقط، فتمنع تعديل `RoCell`.
 - **كتلة التحديث (`M: CanRead + CanWrite`):** تحصر `update()` في `RwCell` وحده لتنفيذ دورة `Read-Modify-Write` (كتفعيل `ENABLE_IRQ` دون مسح `TX_READY`).
 
+#### 2أ) تقييد القراءة والكتابة المتطايرة (`RoCell` و`WoCell` عبر `CanRead`/`CanWrite`)
+
+في المقطع الأول نبني وحدة `mod hw` التي تحصر `load()` في `CanRead` و`store()` في `CanWrite`، فيرفض المترجم تلقائيًا الكتابة في سجل الحالة `RoCell` أو قراءة سجل الأوامر `WoCell`:
+
 ```rust
 mod hw {
-    use core::cell::UnsafeCell;
-    use core::marker::PhantomData;
-    use core::ptr;
-
+    use core::{cell::UnsafeCell, marker::PhantomData, ptr};
     mod sealed { pub trait Sealed {} }
     pub trait CellMode: sealed::Sealed {}
     pub trait CanRead: CellMode {}
     pub trait CanWrite: CellMode {}
-
     pub struct RoCell(());
     pub struct WoCell(());
-    pub struct RwCell(());
     impl sealed::Sealed for RoCell {}
     impl sealed::Sealed for WoCell {}
-    impl sealed::Sealed for RwCell {}
     impl CellMode for RoCell {}
     impl CellMode for WoCell {}
-    impl CellMode for RwCell {}
     impl CanRead for RoCell {}
-    impl CanRead for RwCell {}
     impl CanWrite for WoCell {}
-    impl CanWrite for RwCell {}
 
+    #[repr(transparent)]
+    pub struct HwCell<T, M: CellMode> {
+        inner: UnsafeCell<T>,
+        _mode: PhantomData<fn() -> M>,
+    }
+    impl<T: Copy, M: CellMode> HwCell<T, M> {
+        pub const fn with_mode(init: T) -> Self {
+            Self { inner: UnsafeCell::new(init), _mode: PhantomData }
+        }
+    }
+    impl<T: Copy, M: CanRead> HwCell<T, M> {
+        pub fn load(&self) -> T {
+            // SAFETY: `UnsafeCell<T>` يوفّر مؤشرًا محاذى وصالحًا للقراءة المتطايرة لـ `T: Copy`.
+            unsafe { ptr::read_volatile(self.inner.get()) }
+        }
+    }
+    impl<T: Copy, M: CanWrite> HwCell<T, M> {
+        pub fn store(&mut self, val: T) {
+            // SAFETY: `&mut self` يضمن وصولًا حصريًا ومؤشر `UnsafeCell<T>` محاذى وصالح للكتابة.
+            unsafe { ptr::write_volatile(self.inner.get(), val) };
+        }
+    }
+}
+
+let status = hw::HwCell::<u32, hw::RoCell>::with_mode(1 << 0);
+let mut tx_cmd = hw::HwCell::<u32, hw::WoCell>::with_mode(0);
+assert_eq!(status.load(), 1);
+tx_cmd.store(0x55);
+```
+
+#### 2ب) دورة القراءة-التعديل-الكتابة (`update`) على سجل `RwCell`
+
+أمّا سجل التحكم `RwCell` فيجمع `CanRead + CanWrite` معًا؛ لذا نضيف كتلة `impl` ثالثة تتيح `update()` لتفعيل بتّات المقاطعة (`ENABLE_IRQ`) دون مسح `TX_READY`:
+
+```rust
+mod hw {
+    use core::{cell::UnsafeCell, marker::PhantomData, ptr};
+    mod sealed { pub trait Sealed {} }
+    pub trait CellMode: sealed::Sealed {}
+    pub trait CanRead: CellMode {}
+    pub trait CanWrite: CellMode {}
+    pub struct RwCell(());
+    impl sealed::Sealed for RwCell {}
+    impl CellMode for RwCell {}
+    impl CanRead for RwCell {}
+    impl CanWrite for RwCell {}
     #[repr(transparent)]
     pub struct HwCell<T, M: CellMode = RwCell> {
         inner: UnsafeCell<T>,
         _mode: PhantomData<fn() -> M>,
     }
-
     impl<T: Copy, M: CellMode> HwCell<T, M> {
         pub const fn with_mode(init: T) -> Self {
             Self { inner: UnsafeCell::new(init), _mode: PhantomData }
@@ -165,27 +205,16 @@ mod hw {
     }
     impl<T: Copy, M: CanRead + CanWrite> HwCell<T, M> {
         pub fn update<F: FnOnce(T) -> T>(&mut self, f: F) {
-            let next = f(self.load());
-            self.store(next);
+            self.store(f(self.load()));
         }
     }
 }
-
-use hw::{HwCell, RoCell, RwCell, WoCell};
-
-fn main() {
-    const TX_READY: u32 = 1 << 0;
-    const ENABLE_IRQ: u32 = 1 << 1;
-
-    let status = HwCell::<u32, RoCell>::with_mode(TX_READY); // للقراءة فقط (`store` يُرفض وقت الترجمة)
-    let mut tx_cmd = HwCell::<u32, WoCell>::with_mode(0);    // للكتابة فقط (`load` يُرفض وقت الترجمة)
-    let mut ctrl = HwCell::<u32, RwCell>::with_mode(status.load());
-    assert_ne!(ctrl.load() & TX_READY, 0);
-    ctrl.update(|v| v | ENABLE_IRQ); // تفعيل المقاطعات دون مسح البتات الأخرى
-    tx_cmd.store(0x55);
-    println!("UART CTRL = {:#06b}", ctrl.load());
-    // UART CTRL = 0b0011
-}
+const TX_READY: u32 = 1 << 0;
+const ENABLE_IRQ: u32 = 1 << 1;
+let mut ctrl = hw::HwCell::<u32>::with_mode(TX_READY);
+ctrl.update(|v| v | ENABLE_IRQ);
+println!("UART CTRL = {:#06b}", ctrl.load());
+// UART CTRL = 0b0011
 ```
 
 **لماذا تعمل وحدة `mod hw` نفسها مباشرةً في مكتبة `#![no_std]`؟**
@@ -249,28 +278,21 @@ impl MmioWord for u32 {}
 impl MmioWord for u64 {}
 
 #[repr(transparent)]
-pub struct MmioReg<T: MmioWord> {
-    ptr: *mut T,
-}
+pub struct MmioReg<T: MmioWord> { ptr: *mut T }
 
 impl<T: MmioWord> MmioReg<T> {
     /// # Safety
     /// - يجب أن يكون `addr` عنوان MMIO فيزيائيًا صالحًا ومحاذى لـ `T` وحصري الملكية لهذا الغلاف.
-    /// - يجب أن يدعم السجل العتادي كلاً من القراءة المتطايرة (`read_volatile`) والكتابة المتطايرة
-    ///   (`write_volatile`) بعرض `core::mem::size_of::<T>()` دون آثار جانبية غير مرغوبة.
-    pub const unsafe fn from_addr(addr: usize) -> Self {
-        Self { ptr: addr as *mut T }
-    }
+    /// - يجب أن يدعم السجل العتادي القراءة والكتابة المتطايرة بعرض `size_of::<T>()` دون آثار جانبية غير مرغوبة.
+    pub const unsafe fn from_addr(addr: usize) -> Self { Self { ptr: addr as *mut T } }
 
     pub fn read(&self) -> T {
-        // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.ptr` ودعم السجل للقراءة المتطايرة بعرض
-        // `size_of::<T>()`؛ وتضمن `MmioWord` أن كل نمط بتّات مقروء صالح لـ `T` بلا `&T`.
+        // SAFETY: يضمن `from_addr` صلاحية ومحاذاة `self.ptr`، وتضمن `MmioWord` صلاحية كل نمط بتّات بلا `&T`.
         unsafe { ptr::read_volatile(self.ptr) }
     }
 
     pub fn write(&mut self, val: T) {
-        // SAFETY: `&mut self` يمنع التداخل البرمجي، ويضمن `from_addr` دعم السجل للكتابة المتطايرة
-        // بعرض `size_of::<T>()` عبر مؤشر خام `*mut T` لا `&mut T`.
+        // SAFETY: `&mut self` يمنع التداخل البرمجي، ويضمن `from_addr` دعم السجل للكتابة المتطايرة عبر `*mut T`.
         unsafe { ptr::write_volatile(self.ptr, val) }
     }
 
@@ -338,8 +360,11 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 - **الحلقة الرئيسية وحدها تكتب `head`** (بترتيب **`Release`** بعد قراءة البايت) وتقرأ `tail` (بترتيب **`Acquire`**).
 - سعة المخزن قوة للعدد 2 (`N = 4`) فيصبح الالتفاف عملية قناع بتّي رخيصة (`& (N - 1)`) بلا قسمة عتادية (`%`).
 
+### أ) البنية الساكنة في `.bss` عبر `const fn` و`[const { AtomicU8::new(0) }; N]`
+
+بفضل تهيئة المصفوفات الذرّية داخل `const fn` نُخصّص الطابور ساكنًا في `.bss` وقت الترجمة مع فرض شرط أن تكون السعة `N` قوةً للعدد 2 (`assert!(N.is_power_of_two())`):
+
 ```rust
-// طابور حلقي SPSC خالٍ من الأقفال (صفر unsafe): ينقل البايتات من ISR إلى الحلقة الرئيسية دون تعطيل المقاطعات
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 struct SpscRing<const N: usize> {
@@ -351,55 +376,59 @@ struct SpscRing<const N: usize> {
 impl<const N: usize> SpscRing<N> {
     const fn new() -> Self {
         assert!(N.is_power_of_two(), "السعة يجب أن تكون قوة للعدد 2");
-        Self {
-            buf: [const { AtomicU8::new(0) }; N],
-            head: AtomicUsize::new(0),
-            tail: AtomicUsize::new(0),
-        }
+        Self { buf: [const { AtomicU8::new(0) }; N], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
     }
+}
 
-    // يستدعيها معالج المقاطعة (ISR) فقط: لا تنتظر ولا تقفل أبدًا
+static RX_QUEUE: SpscRing<4> = SpscRing::new();
+assert_eq!(RX_QUEUE.buf.len(), 4);
+assert_eq!((RX_QUEUE.head.load(Ordering::Relaxed), RX_QUEUE.tail.load(Ordering::Relaxed)), (0, 0));
+```
+
+### ب) منتِج `ISR` (`push_from_isr`) ومستهلِك الحلقة الرئيسية (`pop_in_main`)
+
+ينشر `ISR` البايت ثم يحدّث `tail` بترتيب `Release`، وتقرأ الحلقة الرئيسية `tail` بترتيب `Acquire` فتضمن رؤية البايت قبل تحرير الخانة عبر `head.store(..., Release)` بصفر `unsafe` وصفر أقفال:
+
+```rust
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
+}
+
+impl<const N: usize> SpscRing<N> {
+    const fn new() -> Self {
+        assert!(N.is_power_of_two());
+        Self { buf: [const { AtomicU8::new(0) }; N], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+    }
     fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) == N {
-            return Err(byte); // الطابور ممتلئ: نُفشل فورًا بدل التعليق داخل ISR
-        }
+        if tail.wrapping_sub(head) == N { return Err(byte); }
         self.buf[tail & (N - 1)].store(byte, Ordering::Relaxed);
-        self.tail.store(tail.wrapping_add(1), Ordering::Release); // ينشر البايت للمستهلك
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Ok(())
     }
-
-    // تستدعيها الحلقة الرئيسية فقط
     fn pop_in_main(&self) -> Option<u8> {
         let head = self.head.load(Ordering::Relaxed);
-        let tail = self.tail.load(Ordering::Acquire); // يضمن رؤية البايت المكتوب قبل تحديث tail
-        if head == tail {
-            return None;
-        }
+        let tail = self.tail.load(Ordering::Acquire);
+        if head == tail { return None; }
         let byte = self.buf[head & (N - 1)].load(Ordering::Relaxed);
-        self.head.store(head.wrapping_add(1), Ordering::Release); // يحرّر الخانة لـ ISR
+        self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(byte)
     }
 }
 
-// بفضل `const fn` مع `[const { AtomicU8::new(0) }; N]` يُخصّص الطابور ساكنًا في `.bss` لمشاركته مع ISR!
 static RX_QUEUE: SpscRing<4> = SpscRing::new();
-
-fn main() {
-    for &b in b"UART" {
-        assert_eq!(RX_QUEUE.push_from_isr(b), Ok(()));
-    }
-    assert_eq!(RX_QUEUE.push_from_isr(b'!'), Err(b'!')); // حماية حتمية من الامتلاء
-    let mut out = [0u8; 4];
-    for slot in &mut out {
-        *slot = RX_QUEUE.pop_in_main().unwrap();
-    }
-    assert_eq!(&out, b"UART");
-    assert_eq!(RX_QUEUE.pop_in_main(), None);
-    println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
-    // spsc isr->main ok: UART
-}
+for &b in b"UART" { assert_eq!(RX_QUEUE.push_from_isr(b), Ok(())); }
+assert_eq!(RX_QUEUE.push_from_isr(b'!'), Err(b'!'));
+let mut out = [0u8; 4];
+for slot in &mut out { *slot = RX_QUEUE.pop_in_main().unwrap(); }
+assert_eq!((&out, RX_QUEUE.pop_in_main()), (b"UART", None));
+println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
+// spsc isr->main ok: UART
 ```
 
 - **فرض قيد منتِج واحد ومستهلِك واحد وقت الترجمة (`split() -> (Producer, Consumer)`):** في المثال المبسط أعلاه تعتمد سلامة SPSC على انضباط المبرمج بألّا يستدعي `push_from_isr` إلا من منتِج واحد. أما في حزم الإنتاج مثل `heapless::spsc::Queue`، فتوفّر دالة `queue.split() -> (Producer<'_, T, N>, Consumer<'_, T, N>)` تقسّم الملكية الحصرية `&mut self` إلى مقبضين غير قابلين للنسخ (`!Clone`)؛ فيمنع مدقّق الاستعارة (Borrow Checker) إنشاء منتِجين أو مستهلِكين في آن واحد **وقت الترجمة**.
@@ -475,60 +504,46 @@ unsafe {
 
 ## تحدي
 
-ابنِ غلاف سجل مصغّر `CtrlReg(UnsafeCell<u32>)` بدوال `load` و`store` و`update` عبر `read_volatile`/`write_volatile`، ثم أضف دالتين آمنتين لتعديل بتّات التحكم: `enable_mask(&mut self, mask: u32)` لتفعيل البتّات بـ `|`، و`disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس ببقية البتّات، وتحقق منهما في `main`.
+ابنِ غلاف سجل مصغّر `CtrlReg(UnsafeCell<u32>)` بدوال `load` و`store` و`update` عبر `read_volatile`/`write_volatile`، ثم أضف دالتين آمنتين لتعديل بتّات التحكم: `enable_mask(&mut self, mask: u32)` لتفعيل البتّات بـ `|`، و`disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس ببقية البتّات، وتحقق منهما باختبار مصغّر.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use core::cell::UnsafeCell;
-use core::ptr;
+use core::{cell::UnsafeCell, ptr};
 
 #[repr(transparent)]
 struct CtrlReg(UnsafeCell<u32>);
 
 impl CtrlReg {
-    const fn new(init: u32) -> Self {
-        Self(UnsafeCell::new(init))
-    }
-
+    const fn new(init: u32) -> Self { Self(UnsafeCell::new(init)) }
     fn load(&self) -> u32 {
         // SAFETY: `self.0.get()` مؤشر محاذى وصالح لـ `u32` طوال مدة `&self`.
         unsafe { ptr::read_volatile(self.0.get()) }
     }
-
     fn store(&mut self, val: u32) {
         // SAFETY: `&mut self` يضمن ملكية حصرية لمؤشر `u32` محاذى وصالح.
         unsafe { ptr::write_volatile(self.0.get(), val) };
     }
-
     fn update<F: FnOnce(u32) -> u32>(&mut self, f: F) {
         let next = f(self.load());
         self.store(next);
     }
-
-    fn enable_mask(&mut self, mask: u32) {
-        self.update(|val| val | mask);
-    }
-
-    fn disable_mask(&mut self, mask: u32) {
-        self.update(|val| val & !mask);
-    }
+    fn enable_mask(&mut self, mask: u32) { self.update(|val| val | mask); }
+    fn disable_mask(&mut self, mask: u32) { self.update(|val| val & !mask); }
 }
 
-fn main() {
-    const TX_READY: u32 = 1 << 0;
-    const ENABLE_IRQ: u32 = 1 << 1;
-    const DMA_EN: u32 = 1 << 2;
+const TX_READY: u32 = 1 << 0;
+const ENABLE_IRQ: u32 = 1 << 1;
+const DMA_EN: u32 = 1 << 2;
 
-    let mut ctrl = CtrlReg::new(TX_READY);
-    ctrl.enable_mask(ENABLE_IRQ | DMA_EN);
-    assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
-    ctrl.disable_mask(ENABLE_IRQ);
-    assert_eq!(ctrl.load(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
-    println!("mmio bits = {:#06b}", ctrl.load());
-    // mmio bits = 0b0101
-}
+let mut ctrl = CtrlReg::new(TX_READY);
+ctrl.enable_mask(ENABLE_IRQ | DMA_EN);
+assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
+ctrl.disable_mask(ENABLE_IRQ);
+assert_eq!(ctrl.load(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
+println!("mmio bits = {:#06b}", ctrl.load());
+// mmio bits = 0b0101
 ```
 
 </details>

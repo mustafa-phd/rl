@@ -116,6 +116,10 @@ impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
 - **حقن عطل الناقل (`BusFault`):** نُعيد `Err(BusFault)` من `MockSpi` فنتحقّق من تغليفه داخل `GaugeError::Spi(BusFault)` دون لمس الصمّام.
 - **حقن عطل الطرفية (`PinFault`):** نُفعّل `fail: true` في `MockValve` فنتحقّق من وصول `GaugeError::Pin(PinFault)` بوضوح للمستدعي.
 
+#### 2أ) اختبار المسار السليم عبر `MockSpi` و`MockValve`
+
+نبني محاكيين صغيرين يطبّقان `SpiDevice` و`OutputPin` للتحقق أولًا من المسار السليم: قراءة `120kPa` تتجاوز الحدّ `100` فتفتح الصمّام (`open == true`):
+
 ```rust
 trait OutputPin {
     type Error;
@@ -128,7 +132,6 @@ trait SpiDevice {
 }
 #[derive(Debug, PartialEq, Eq)]
 enum GaugeError<S, P> { Spi(S), Pin(P) }
-
 struct PressureGauge<SPI, PIN> { spi: SPI, valve_pin: PIN }
 impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
     fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<SPI::Error, PIN::Error>> {
@@ -139,14 +142,55 @@ impl<SPI: SpiDevice, PIN: OutputPin> PressureGauge<SPI, PIN> {
         Ok(rx[1])
     }
 }
+struct MockSpi(u8);
+impl SpiDevice for MockSpi {
+    type Error = ();
+    fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), ()> {
+        r[1] = self.0;
+        Ok(())
+    }
+}
+struct MockValve { open: bool }
+impl OutputPin for MockValve {
+    type Error = ();
+    fn set_high(&mut self) -> Result<(), ()> {
+        self.open = true;
+        Ok(())
+    }
+    fn set_low(&mut self) -> Result<(), ()> {
+        self.open = false;
+        Ok(())
+    }
+}
+let mut g = PressureGauge { spi: MockSpi(120), valve_pin: MockValve { open: false } };
+assert_eq!((g.sample_and_flag(100), g.valve_pin.open), (Ok(120), true));
+println!("pressure=120kPa | valve_open={}", g.valve_pin.open);
+// pressure=120kPa | valve_open=true
+```
+
+#### 2ب) حقن الأعطال الحتمي (`BusFault` و`PinFault`) دون محو نوع الخطأ
+
+بعد تثبيت المسار السليم، نُدخل خطأَين ملموسَين (`BusFault` للناقل و`PinFault` للدبوس) لنتحقّق أن `GaugeError<S, P>` يمرّر كل عطل بنوعه الدقيق دون لمس الصمّام عند تعطل الناقل:
+
+```rust
+trait OutputPin {
+    type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>;
+}
+trait SpiDevice {
+    type Error;
+    fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BusFault;
 #[derive(Debug, PartialEq, Eq)]
 struct PinFault;
+#[derive(Debug, PartialEq, Eq)]
+enum GaugeError<S, P> { Spi(S), Pin(P) }
 
-struct MockSpi(Result<u8, BusFault>);
-impl SpiDevice for MockSpi {
+struct FaultySpi(Result<u8, BusFault>);
+impl SpiDevice for FaultySpi {
     type Error = BusFault;
     fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> {
         r[1] = self.0?;
@@ -154,43 +198,25 @@ impl SpiDevice for MockSpi {
     }
 }
 
-struct MockValve { open: bool, fail: bool }
-impl OutputPin for MockValve {
+struct FaultyValve { fail: bool }
+impl OutputPin for FaultyValve {
     type Error = PinFault;
     fn set_high(&mut self) -> Result<(), PinFault> {
-        if self.fail { return Err(PinFault); }
-        self.open = true;
-        Ok(())
-    }
-    fn set_low(&mut self) -> Result<(), PinFault> {
-        if self.fail { return Err(PinFault); }
-        self.open = false;
-        Ok(())
+        if self.fail { Err(PinFault) } else { Ok(()) }
     }
 }
 
-fn main() {
-    let mut g = PressureGauge {
-        spi: MockSpi(Ok(120)),
-        valve_pin: MockValve { open: false, fail: false },
-    };
-    assert_eq!((g.sample_and_flag(100), g.valve_pin.open), (Ok(120), true));
-
-    let mut bus_err = PressureGauge {
-        spi: MockSpi(Err(BusFault)),
-        valve_pin: MockValve { open: false, fail: false },
-    };
-    assert_eq!(bus_err.sample_and_flag(100), Err(GaugeError::Spi(BusFault)));
-
-    let mut pin_err = PressureGauge {
-        spi: MockSpi(Ok(120)),
-        valve_pin: MockValve { open: false, fail: true },
-    };
-    assert_eq!(pin_err.sample_and_flag(100), Err(GaugeError::Pin(PinFault)));
-
-    println!("pressure=120kPa | valve_open={} | faults=ok", g.valve_pin.open);
-    // pressure=120kPa | valve_open=true | faults=ok
+fn trigger<S: SpiDevice, P: OutputPin>(spi: &mut S, pin: &mut P) -> Result<u8, GaugeError<S::Error, P::Error>> {
+    let mut rx = [0u8; 2];
+    spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
+    pin.set_high().map_err(GaugeError::Pin)?;
+    Ok(rx[1])
 }
+
+assert_eq!(trigger(&mut FaultySpi(Err(BusFault)), &mut FaultyValve { fail: false }), Err(GaugeError::Spi(BusFault)));
+assert_eq!(trigger(&mut FaultySpi(Ok(120)), &mut FaultyValve { fail: true }), Err(GaugeError::Pin(PinFault)));
+println!("fault injection verified: BusFault & PinFault");
+// fault injection verified: BusFault & PinFault
 ```
 
 **ملاحظة معمارية (`embedded-hal` 1.0):**
@@ -289,30 +315,18 @@ assert_eq!(rx, [0x12, 0x34]);
 الآن نبني المحاكي **`SharedSpiMock`** الذي يطبّق `SpiDeviceTx::transaction`: يفعّل خط `CS` (`cs_low`) قبل أول خطوة، ثم ينفّذ كل `Operation` بالترتيب ويسجّل أحداث الناقل، ثم يحرّر `CS` (`cs_high`) تلقائيًا فور انتهاء المعاملة:
 
 ```rust
-// محاكي ذاتي لمعاملة SpiDevice::transaction ذرّية تُبقي خط CS نشطًا عبر عدة خطوات
-enum Operation<'a> {
-    Write(&'a [u8]),
-    Read(&'a mut [u8]),
-    DelayNs(u32),
-}
-
+enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
 trait SpiDeviceTx {
     type Error;
     fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), Self::Error>;
 }
-
+#[derive(Default)]
 struct SharedSpiMock {
-    cs_asserted: bool,
-    events: Vec<&'static str>,
-    last_tx: Vec<u8>,
-    total_delay_ns: u32,
-    response: [u8; 2],
+    events: Vec<&'static str>, last_tx: Vec<u8>, total_delay_ns: u32, response: [u8; 2],
 }
-
 impl SpiDeviceTx for SharedSpiMock {
     type Error = ();
     fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), ()> {
-        self.cs_asserted = true;
         self.events.push("cs_low");
         for op in ops {
             match op {
@@ -330,38 +344,21 @@ impl SpiDeviceTx for SharedSpiMock {
                 }
             }
         }
-        self.cs_asserted = false;
         self.events.push("cs_high");
         Ok(())
     }
 }
-
 fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> {
     let mut rx = [0u8; 2];
-    spi.transaction(&mut [
-        Operation::Write(&[reg]),
-        Operation::DelayNs(500),
-        Operation::Read(&mut rx),
-    ])?;
+    spi.transaction(&mut [Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(&mut rx)])?;
     Ok(rx)
 }
-
-fn main() {
-    let mut dev = SharedSpiMock {
-        cs_asserted: false,
-        events: Vec::new(),
-        last_tx: Vec::new(),
-        total_delay_ns: 0,
-        response: [0x12, 0x34],
-    };
-    assert_eq!(read_sensor_reg(&mut dev, 0x0F).unwrap(), [0x12, 0x34]);
-    assert!(!dev.cs_asserted);
-    assert_eq!(dev.last_tx, vec![0x0F]);
-    assert_eq!(dev.total_delay_ns, 500);
-    assert_eq!(dev.events, vec!["cs_low", "write", "delay", "read", "cs_high"]);
-    println!("spi transaction ok: {:?}", dev.events);
-    // spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
-}
+let mut dev = SharedSpiMock { response: [0x12, 0x34], ..Default::default() };
+assert_eq!(read_sensor_reg(&mut dev, 0x0F).unwrap(), [0x12, 0x34]);
+assert!(dev.last_tx == [0x0F] && dev.total_delay_ns == 500);
+assert_eq!(dev.events, vec!["cs_low", "write", "delay", "read", "cs_high"]);
+println!("spi transaction ok: {:?}", dev.events);
+// spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
 ```
 
 ### 2. ناقل `I2c` (عنونة 7-بت و`Repeated Start` عبر `write_read`) وسمة `DelayNs`
@@ -487,13 +484,11 @@ impl OutputPin for MockPin {
     }
 }
 
-fn main() {
-    let mut pin = MockPin(Vec::new());
-    strobe_latch(&mut pin).unwrap();
-    assert_eq!(pin.0, vec![true, false, true]);
-    println!("strobe={:?}", pin.0);
-    // strobe=[true, false, true]
-}
+let mut pin = MockPin(Vec::new());
+strobe_latch(&mut pin).unwrap();
+assert_eq!(pin.0, vec![true, false, true]);
+println!("strobe={:?}", pin.0);
+// strobe=[true, false, true]
 ```
 
 </details>

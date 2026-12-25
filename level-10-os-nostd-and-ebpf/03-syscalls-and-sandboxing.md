@@ -82,15 +82,13 @@ impl SandboxPolicy {
     }
 }
 
-fn main() {
-    let policy = SandboxPolicy::WORKER_STRICT;
-    assert!(policy.check(Syscall::Read).is_ok());
-    assert!(policy.check(Syscall::OpenAt).is_err());
-    assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل شِل (RCE -> Blocked!)
-    assert!(policy.check(Syscall::Socket).is_err());
-    println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
-    // Read=Ok(()) | Execve=Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
-}
+let policy = SandboxPolicy::WORKER_STRICT;
+assert!(policy.check(Syscall::Read).is_ok());
+assert!(policy.check(Syscall::OpenAt).is_err());
+assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل شِل (RCE -> Blocked!)
+assert!(policy.check(Syscall::Socket).is_err());
+println!("Read={:?} | Execve={:?}", policy.check(Syscall::Read), policy.check(Syscall::Execve));
+// Read=Ok(()) | Execve=Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
 ```
 
 ## التعمّق في `seccomp-bpf` وتفادي ثغرات تجاوز العزل
@@ -232,16 +230,14 @@ fn check_aarch64_policy(evt: SyscallEvent) -> FilterAction {
     }
 }
 
-fn main() {
-    // على AArch64 الرقم 64 هو write (مسموح)
-    assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 64 }), FilterAction::Allow);
-    // على Arm32Compat رقم مختلف الدلالة يُقتل فورًا بفضل فحص AUDIT_ARCH أولًا:
-    assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::Arm32Compat, nr: 64 }), FilterAction::KillProcess);
-    // محاولة استدعاء execve(221) على AArch64 تُقتل فورًا:
-    assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 221 }), FilterAction::KillProcess);
-    println!("aarch64 seccomp arch+allowlist guard verified");
-    // aarch64 seccomp arch+allowlist guard verified
-}
+// على AArch64 الرقم 64 هو write (مسموح)
+assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 64 }), FilterAction::Allow);
+// على Arm32Compat رقم مختلف الدلالة يُقتل فورًا بفضل فحص AUDIT_ARCH أولًا:
+assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::Arm32Compat, nr: 64 }), FilterAction::KillProcess);
+// محاولة استدعاء execve(221) على AArch64 تُقتل فورًا:
+assert_eq!(check_aarch64_policy(SyscallEvent { arch: CpuArch::AArch64, nr: 221 }), FilterAction::KillProcess);
+println!("aarch64 seccomp arch+allowlist guard verified");
+// aarch64 seccomp arch+allowlist guard verified
 ```
 
 ## عزل نظام الملفات: Landlock LSM و `openat2` + `RESOLVE_BENEATH` وفصل الامتيازات
@@ -379,7 +375,7 @@ println!("{:?} | {:?}", safe_relative_join("/srv/pub", "a.txt"), safe_relative_j
 
 لضمان استحالة استخدام صلاحيات الإقلاع بعد التحوّل إلى عامل معزول، نستفيد من نمط **`Typestate`** بانتقال أحادي الاتجاه يستهلك الملكية بالقيمة (`self`) فيمنع المترجم إعادة استخدام الحالة القديمة (`E0382`).
 
-طبّق هذا النمط بنوعَين منفصلَين: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) يملك دالة `drop_privileges(self) -> WorkerPolicy` تستهلك `self` وتعيد `WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط)، ثم أضف دالة `fn run_worker(policy: &WorkerPolicy)` بحيث يرفض المترجم تمرير `BootstrapPolicy` إلى كود العامل، واختبر الانتقال في `main`.
+طبّق هذا النمط بنوعَين منفصلَين: `BootstrapPolicy` (يسمح بـ `OpenAt` و`Socket` و`Read` و`Write` و`Exit`) يملك دالة `drop_privileges(self) -> WorkerPolicy` تستهلك `self` وتعيد `WorkerPolicy` (يسمح بـ `Read` و`Write` و`Exit` فقط)، ثم أضف دالة `fn run_worker(policy: &WorkerPolicy)` بحيث يرفض المترجم تمرير `BootstrapPolicy` إلى كود العامل، واختبر الانتقال مباشرةً.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -394,17 +390,11 @@ mod sandbox {
 
     impl BootstrapPolicy {
         pub fn new() -> Self {
-            Self {
-                allowed: &[Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit],
-            }
+            Self { allowed: &[Syscall::OpenAt, Syscall::Socket, Syscall::Read, Syscall::Write, Syscall::Exit] }
         }
-
         pub fn is_allowed(&self, s: Syscall) -> bool { self.allowed.contains(&s) }
-
         pub fn drop_privileges(self) -> WorkerPolicy {
-            WorkerPolicy {
-                allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
-            }
+            WorkerPolicy { allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit] }
         }
     }
 
@@ -416,23 +406,17 @@ mod sandbox {
 use sandbox::{BootstrapPolicy, Syscall, WorkerPolicy};
 
 fn run_worker(policy: &WorkerPolicy) {
-    assert!(!policy.is_allowed(Syscall::OpenAt));
-    assert!(!policy.is_allowed(Syscall::Socket));
-    assert!(policy.is_allowed(Syscall::Read));
-    assert!(policy.is_allowed(Syscall::Write));
-    assert!(policy.is_allowed(Syscall::Exit));
+    assert!(!policy.is_allowed(Syscall::OpenAt) && !policy.is_allowed(Syscall::Socket));
+    assert!(policy.is_allowed(Syscall::Read) && policy.is_allowed(Syscall::Write) && policy.is_allowed(Syscall::Exit));
 }
 
-fn main() {
-    let bootstrap = BootstrapPolicy::new();
-    assert!(bootstrap.is_allowed(Syscall::OpenAt));
-    assert!(bootstrap.is_allowed(Syscall::Socket));
-    let worker = bootstrap.drop_privileges(); // انتقال Typestate أحادي الاتجاه
-    // تمرير `bootstrap` إلى `run_worker` مستحيل: استُهلك (E0382) ونوعه مختلف (E0308)
-    run_worker(&worker);
-    println!("privileges dropped");
-    // privileges dropped
-}
+let bootstrap = BootstrapPolicy::new();
+assert!(bootstrap.is_allowed(Syscall::OpenAt) && bootstrap.is_allowed(Syscall::Socket));
+let worker = bootstrap.drop_privileges(); // انتقال Typestate أحادي الاتجاه
+// تمرير `bootstrap` إلى `run_worker` مستحيل: استُهلك (E0382) ونوعه مختلف (E0308)
+run_worker(&worker);
+println!("privileges dropped");
+// privileges dropped
 ```
 
 </details>
