@@ -4,7 +4,9 @@
 
 use super::DurableJobStore;
 use super::checkpoint::{
-    SNAPSHOT_CHECKSUM_LEN, SNAPSHOT_MAGIC, TMP_FILE_COUNTER, decode_snapshot, encode_snapshot,
+    MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_JOBS, SNAPSHOT_CHECKSUM_LEN, SNAPSHOT_MAGIC, TMP_FILE_COUNTER,
+    checkpoint_encode_capacity, decode_snapshot, decode_snapshot_with_limits, encode_snapshot,
+    open_store_blocking_with_limits,
 };
 use super::state::StoreInner;
 use super::types::{
@@ -12,8 +14,9 @@ use super::types::{
 };
 use super::wal::{
     SequencedWalEntry, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WAL_PARENT_DIR_SYNC_COUNT,
-    WalEntry, append_wal_bytes_blocking, crc32_ieee, decode_wal_body, encode_wal_frames,
-    now_epoch_ms, wal_path_for,
+    WAL_REMOVE_PARENT_DIR_SYNC_COUNT, WalEntry, append_wal_bytes_blocking, crc32_ieee,
+    decode_wal_body, encode_wal_frames, now_epoch_ms, parent_dir_or_current,
+    remove_wal_after_checkpoint, wal_path_for,
 };
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -556,4 +559,137 @@ async fn post_rename_dir_sync_failure_keeps_memory_consistent_and_preserves_wal_
         assert_eq!(s.get_job(j2).unwrap().status, JobStatus::Completed);
         assert_eq!(s.get_job(j3_active).unwrap().status, JobStatus::Queued);
     }
+}
+
+#[test]
+fn checkpoint_encode_capacity_is_overflow_safe() {
+    assert_eq!(checkpoint_encode_capacity(0), 64);
+    assert_eq!(checkpoint_encode_capacity(10), 704);
+    assert_eq!(checkpoint_encode_capacity(usize::MAX), usize::MAX);
+    assert_eq!(checkpoint_encode_capacity(usize::MAX / 64 + 1), usize::MAX);
+}
+
+#[test]
+fn decode_snapshot_rejects_oversized_bytes_and_excessive_job_count() {
+    let now = Instant::now();
+    let now_ms = now_epoch_ms();
+    let inner = StoreInner::default();
+    let valid = encode_snapshot(&inner, now, now_ms);
+
+    // 1) رفض لقطة يتجاوز طولها بالبايت الحد الأقصى المصرّح به
+    let err_bytes =
+        decode_snapshot_with_limits(&valid, now, now_ms, valid.len() - 1, MAX_SNAPSHOT_JOBS)
+            .err()
+            .expect("snapshot exceeding max_snapshot_bytes must fail closed");
+    assert!(matches!(err_bytes, StoreError::Persistence(_)));
+
+    // 2) رفض لقطة صالحة التوقيع (CRC32 سليم) لكنها تدّعي job_count يتجاوز MAX_SNAPSHOT_JOBS
+    let mut forged = Vec::new();
+    forged.extend_from_slice(SNAPSHOT_MAGIC);
+    forged.extend_from_slice(&1u64.to_le_bytes()); // next_id
+    forged.extend_from_slice(&1u64.to_le_bytes()); // next_lease_token
+    forged.extend_from_slice(&0u64.to_le_bytes()); // checkpoint_wal_seq
+    forged.extend_from_slice(&((MAX_SNAPSHOT_JOBS as u64) + 1).to_le_bytes()); // job_count
+    let crc = crc32_ieee(&forged);
+    forged.extend_from_slice(&crc.to_le_bytes());
+
+    let err_jobs = decode_snapshot(&forged, now, now_ms)
+        .err()
+        .expect("snapshot claiming job_count > MAX_SNAPSHOT_JOBS must fail closed");
+    assert!(matches!(err_jobs, StoreError::Persistence(_)));
+}
+
+#[test]
+fn open_store_blocking_enforces_snapshot_and_wal_byte_caps() {
+    let dir = TempDirGuard::new("bounded_recovery_caps");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal_path_for(&db_path);
+    let now = Instant::now();
+    let now_ms = now_epoch_ms();
+
+    let empty = StoreInner::default();
+    let snapshot_bytes = encode_snapshot(&empty, now, now_ms);
+    std::fs::write(&db_path, &snapshot_bytes).unwrap();
+
+    // 1) رفض نقطة التحقّق عند تجاوز سقف البايتات أثناء القراءة المقيّدة
+    let err_snap = open_store_blocking_with_limits(
+        &db_path,
+        now,
+        now_ms,
+        snapshot_bytes.len() - 1,
+        MAX_SNAPSHOT_JOBS,
+        1024,
+    )
+    .err()
+    .expect("oversized snapshot file must fail closed");
+    assert!(matches!(err_snap, StoreError::Persistence(_)));
+
+    // 2) كتابة إطار WAL صالح ثم التحقّق من رفضه عند تجاوز سقف WAL
+    let entry = SequencedWalEntry {
+        wal_seq: 1,
+        entry: WalEntry::Enqueue {
+            id: jid(1),
+            idempotency_key: Arc::from("bounded:1"),
+            payload: Arc::from("payload-1"),
+            max_attempts: ATTEMPTS_2,
+            run_at_ms: now_ms,
+        },
+    };
+    let frames = encode_wal_frames([&entry]).unwrap();
+    let wal_len = append_wal_bytes_blocking(&wal_path, &frames).unwrap();
+
+    let err_wal = open_store_blocking_with_limits(
+        &db_path,
+        now,
+        now_ms,
+        MAX_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_JOBS,
+        wal_len - 1,
+    )
+    .err()
+    .expect("oversized WAL file must fail closed");
+    assert!(matches!(err_wal, StoreError::Persistence(_)));
+
+    // 3) عند السقف المطابق بالضبط يُعاد تشغيل الإطار بنجاح
+    let recovered = open_store_blocking_with_limits(
+        &db_path,
+        now,
+        now_ms,
+        MAX_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_JOBS,
+        wal_len,
+    )
+    .unwrap();
+    assert_eq!(recovered.wal_entries, 1);
+    assert_eq!(recovered.wal_bytes, wal_len);
+    assert!(recovered.inner.jobs.contains_key(&jid(1)));
+}
+
+#[test]
+fn parent_dir_or_current_resolves_bare_path_and_remove_wal_syncs_parent() {
+    assert_eq!(
+        parent_dir_or_current(Path::new("jobs.snapshot.wal")),
+        Path::new(".")
+    );
+    assert_eq!(
+        parent_dir_or_current(Path::new("sub/jobs.snapshot.wal")),
+        Path::new("sub")
+    );
+    assert_eq!(
+        parent_dir_or_current(Path::new("/tmp/jobs.snapshot.wal")),
+        Path::new("/tmp")
+    );
+
+    let dir = TempDirGuard::new("remove_wal_sync");
+    let wal_path = dir.join("jobs.snapshot.wal");
+    std::fs::write(&wal_path, b"dummy").unwrap();
+
+    let before = WAL_REMOVE_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
+    remove_wal_after_checkpoint(&wal_path);
+    let after = WAL_REMOVE_PARENT_DIR_SYNC_COUNT.load(AtomicOrdering::Relaxed);
+    assert!(!wal_path.exists());
+    assert!(
+        after > before,
+        "remove_wal_after_checkpoint must fsync parent directory after removing WAL"
+    );
 }

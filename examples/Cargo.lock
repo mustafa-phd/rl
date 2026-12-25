@@ -2179,6 +2179,7 @@ dependencies = [
 name = "level-04-tokio"
 version = "0.1.0"
 dependencies = [
+ "bounded-io-primitives",
  "bytes",
  "checksum-primitives",
  "rl-alloc-counter",

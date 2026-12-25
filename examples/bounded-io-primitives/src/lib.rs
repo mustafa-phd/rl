@@ -69,10 +69,41 @@ where
     Ok(())
 }
 
+/// يقرأ تدفق `Read` بالكامل في `Vec<u8>` بسقف بايتات صارم (`max_bytes`) دون الاعتماد على حجم
+/// بيانات وصفية مسبقة، ويفشل بإغلاق آمن ([`io::ErrorKind::InvalidData`]) فور تجاوز السقف
+/// بعد قراءة `max_bytes + 1` بايت على الأكثر لمنع استنفاد الذاكرة (`OOM DoS`).
+pub fn read_to_end_bounded<R: Read>(mut reader: R, max_bytes: usize) -> io::Result<Vec<u8>> {
+    let read_limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    (&mut reader).take(read_limit).read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("تجاوز التدفق الحد الأقصى المسموح به ({max_bytes} بايت)"),
+        ));
+    }
+    Ok(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::BufReader;
+
+    struct CountingRepeat {
+        byte: u8,
+        bytes_read: usize,
+    }
+
+    impl Read for CountingRepeat {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            buf.fill(self.byte);
+            self.bytes_read = self.bytes_read.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+    }
 
     fn collect_lines(input: &[u8], max_line_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
         let mut lines = Vec::new();
@@ -139,5 +170,36 @@ mod tests {
     fn passes_non_utf8_bytes_through_without_error() {
         let lines = collect_lines(b"\xff\xfe\r\n\x80\x81", 4).unwrap();
         assert_eq!(lines, vec![b"\xff\xfe".to_vec(), b"\x80\x81".to_vec()]);
+    }
+
+    #[test]
+    fn read_to_end_bounded_accepts_empty_and_exact_limit() {
+        assert_eq!(read_to_end_bounded(b"".as_slice(), 0).unwrap(), b"");
+        assert_eq!(read_to_end_bounded(b"".as_slice(), 5).unwrap(), b"");
+        assert_eq!(
+            read_to_end_bounded(b"12345".as_slice(), 5).unwrap(),
+            b"12345"
+        );
+    }
+
+    #[test]
+    fn read_to_end_bounded_rejects_over_limit_without_unbounded_reads() {
+        let err_zero = read_to_end_bounded(b"x".as_slice(), 0).unwrap_err();
+        assert_eq!(err_zero.kind(), io::ErrorKind::InvalidData);
+
+        let err_over = read_to_end_bounded(b"123456".as_slice(), 5).unwrap_err();
+        assert_eq!(err_over.kind(), io::ErrorKind::InvalidData);
+
+        let mut infinite = CountingRepeat {
+            byte: b'A',
+            bytes_read: 0,
+        };
+        let err_inf = read_to_end_bounded(&mut infinite, 16).unwrap_err();
+        assert_eq!(err_inf.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            infinite.bytes_read <= 17,
+            "must stop reading immediately after max_bytes + 1, read {} bytes",
+            infinite.bytes_read
+        );
     }
 }

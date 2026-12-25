@@ -1842,3 +1842,84 @@ async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_prese
     assert_eq!(next_claim.id, j7_queued);
     assert!(next_claim.lease_token > j6_token);
 }
+
+#[tokio::test]
+async fn durable_store_open_rejects_oversized_snapshot_file() {
+    let dir = TempDirGuard::new("oversized_snapshot");
+    let db_path = dir.join("huge.snapshot");
+    let path_clone = db_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::create(&path_clone).unwrap();
+        // ملف متناثر بحجم 64 MiB + 1 بايت يتجاوز MAX_SNAPSHOT_BYTES دون استهلاك مساحة قرص فعلية
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    })
+    .await
+    .unwrap();
+
+    let err = DurableJobStore::open(&db_path)
+        .await
+        .err()
+        .expect("oversized snapshot must fail closed with StoreError::Persistence");
+    assert!(matches!(err, StoreError::Persistence(_)));
+}
+
+#[tokio::test]
+async fn durable_store_open_rejects_oversized_wal_file() {
+    let dir = TempDirGuard::new("oversized_wal");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal_path_for(&db_path);
+    {
+        let store = DurableJobStore::open_with_policy(&db_path, NO_COMPACTION_POLICY)
+            .await
+            .unwrap();
+        enqueue_fresh(&store, "huge-wal:1", "p1", ATTEMPTS_2, Instant::now()).await;
+    }
+
+    let wal_clone = wal_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&wal_clone)
+            .unwrap();
+        // تمديد متناثر إلى 128 MiB + 1 بايت يتجاوز MAX_WAL_BYTES
+        file.set_len(128 * 1024 * 1024 + 1).unwrap();
+    })
+    .await
+    .unwrap();
+
+    let err = DurableJobStore::open_with_policy(&db_path, NO_COMPACTION_POLICY)
+        .await
+        .err()
+        .expect("oversized WAL must fail closed with StoreError::Persistence");
+    assert!(matches!(err, StoreError::Persistence(_)));
+}
+
+#[tokio::test]
+async fn streaming_wal_recovery_truncates_oversized_frame_len_claim_and_preserves_valid_prefix() {
+    let dir = TempDirGuard::new("wal_streaming_torn_claim");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal_path_for(&db_path);
+    let now = Instant::now();
+
+    let (id1, id2) = {
+        let store = DurableJobStore::open_with_policy(&db_path, NO_COMPACTION_POLICY)
+            .await
+            .unwrap();
+        let id1 = enqueue_fresh(&store, "stream:1", "p1", ATTEMPTS_2, now).await;
+        let id2 = enqueue_fresh(&store, "stream:2", "p2", ATTEMPTS_2, now).await;
+        (id1, id2)
+    };
+
+    let valid_wal_len = wal_file_len(&wal_path).await;
+    // إلحاق ذيل ممزّق يدّعي طول إطار ضخمًا (u32::MAX) مع 5 بايتات فقط
+    let mut bad_claim = u32::MAX.to_le_bytes().to_vec();
+    bad_claim.extend_from_slice(b"short");
+    append_wal_raw(&wal_path, bad_claim).await;
+
+    let recovered = DurableJobStore::open_with_policy(&db_path, NO_COMPACTION_POLICY)
+        .await
+        .unwrap();
+    assert_eq!(wal_file_len(&wal_path).await, valid_wal_len);
+    assert_status(&recovered, id1, JobStatus::Queued);
+    assert_status(&recovered, id2, JobStatus::Queued);
+}

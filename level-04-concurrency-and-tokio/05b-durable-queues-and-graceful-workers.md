@@ -105,36 +105,35 @@ async fn worker_pool(max: usize, accept_cancel: tokio_util::sync::CancellationTo
 
 ---
 
-## 4. سجلّ الكتابة المسبقة (`WAL`) وقطع الذيل الممزّق
+## 4. سجلّ الكتابة المسبقة (`WAL`) والاسترداد التدفّقي المقيَّد
 
-**المشكلة في جملة:** إعادة كتابة ملف الطابور بالكامل عند كل مهمة بطيئة جدًا، وإذا انقطع التيار أثناء كتابة السطر الأخير سيبقى إطار ناقص يفسد قراءة الملف عند إعادة التشغيل.
+**المشكلة في جملة:** إعادة كتابة ملف الطابور بالكامل عند كل مهمة بطيئة، وانقطاع التيار يترك ذيلًا ممزّقًا، وتحميل ملفات الاسترداد كاملةً في الذاكرة بلا سقف (`std::fs::read`) يعرّض الخادم لنفاد الذاكرة (`OOM`) أمام ملفات تالفة أو ضخمة.
 
-**تشبيه حسي واضح:** تخيّل دفتر يومية يُكتب في آخره فقط (إلحاق سريع)، ويُختم كل سطر بطوله ورمز تدقيق (`CRC32`). إذا انقطع النور في منتصف سطر، يقرأ الموظف صباحًا كل السطور السليمة حتى آخر ختم صحيح، ثم يقصّ الجزء الناقص من آخر سطر (`truncate`) ويكمل عمله بأمان.
+**تشبيه حسي واضح:** تخيّل دفتر يومية يُكتب في آخره فقط ويُختم كل سطر بطوله ورمز تدقيق (`CRC32`). عند الاسترداد لا يفرغ الموظف الأرشيف كله فوق مكتبه دفعةً واحدة؛ بل يقرأ سطرًا فسطرًا ضمن سقف حجم صارم، ويتوقف فور مصادفة سطر ناقص ليقصّه (`truncate`) ويكمل بأمان.
 
-**كود قصير (فكّ إطارات `WAL` وقطع الذيل الممزّق):**
+**كود قصير (استرداد تدفّقي مقيَّد لإطارات `WAL` مع كشف الذيل الممزّق):**
 
 ```rust
-fn replay_and_truncate(wal: &mut Vec<u8>, ckpt_seq: u64) -> Vec<u64> {
-    let (mut off, mut applied) = (0usize, Vec::new());
-    while off + 4 <= wal.len() {
-        let len = u32::from_le_bytes(wal[off..off + 4].try_into().unwrap()) as usize;
-        let end = off.saturating_add(4 + len);
-        if len < 8 || end > wal.len() { break; }
-        let seq = u64::from_le_bytes(wal[off + 4..off + 12].try_into().unwrap());
-        if seq > ckpt_seq { applied.push(seq); }
-        off = end;
+use std::io::Read;
+fn replay_stream<R: Read>(mut r: R, ckpt_seq: u64, cap: usize) -> (Vec<u64>, usize) {
+    let (mut off, mut out, mut h, mut b) = (0usize, Vec::new(), [0u8; 4], [0u8; 8]);
+    while off + 12 <= cap && r.read_exact(&mut h).is_ok() {
+        let len = u32::from_le_bytes(h) as usize;
+        if len != 8 || off + 12 > cap || r.read_exact(&mut b).is_err() { break; }
+        let seq = u64::from_le_bytes(b);
+        if seq > ckpt_seq { out.push(seq); }
+        off += 12;
     }
-    wal.truncate(off); // قطع الذيل الممزّق عند آخر إطار سليم
-    applied
+    (out, off)
 }
-let mut wal = [8u32.to_le_bytes().as_slice(), &2u64.to_le_bytes(), &[99, 0]].concat();
-assert_eq!((replay_and_truncate(&mut wal, 1), wal.len()), (vec![2], 12));
+let data = [8u32.to_le_bytes().as_slice(), &2u64.to_le_bytes(), &[99, 0]].concat();
+assert_eq!(replay_stream(data.as_slice(), 1, 64), (vec![2], 12));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقرأ الحلقة طول الإطار (`4` بايت) وتتحقق أن الإطار كامل داخل الملف دون تجاوز.
+1. تقرأ الحلقة الإطارات تدفّقيًا عبر `Read` دون تحميل الملف كاملًا في الذاكرة، وتتحقق قبل كل قراءة من عدم تجاوز السقف `cap`.
 2. تستخرج رقم التسلسل `seq` ولا تعيد تطبيق إلا الإطارات الأحدث من آخر نقطة تحقّق `ckpt_seq`.
-3. فور مصادفة ذيل ناقص (`[99, 0]`) تتوقف الحلقة وتقصّ الملف عند `off` (وفي الإنتاج يُضاف فحص `CRC32` على جسم كل إطار).
+3. فور مصادفة ذيل ناقص (`[99, 0]`) تتوقف الحلقة وتعيد آخر إزاحة سليمة `off` لبتر الملف عندها (وفي الإنتاج يُضاف فحص `CRC32` على كل إطار).
 
 ---
 
@@ -173,8 +172,11 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 ### ب) العقود الإنتاجية الأربعة وتفاصيل `DurableJobStore`
 
 - **العقود الأربعة:** (1) تسليم مرة واحدة على الأقل مع `UNIQUE(idempotency_key)`، (2) عقد إيجار مع نبض قلب (`Heartbeat` بـ `MissedTickBehavior::Delay`) وتسييج `lease_token`، (3) تراجع أُسّي مع تشتيت كامل (`Full Jitter`)، (4) طابور رسائل ميتة (`DLQ`) عند استنفاد المحاولات.
-- **بنية المخزن المرجعي:** قُسّم [`examples/level-04-tokio/src/durable_queue/`](../examples/level-04-tokio/src/durable_queue/mod.rs) إلى `types.rs` و `state.rs` و `wal.rs` و `checkpoint.rs` و `store.rs` و `worker.rs` و [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs)؛ يعتمد تدقيق IEEE CRC32 (`0xEDB8_8320`) وإلحاقًا عبر `spawn_blocking` مع مزامنة الدليل الأب `dir.sync_all()` عند إنشاء `.wal` جديد.
+- **بنية المخزن المرجعي:** قُسّم [`examples/level-04-tokio/src/durable_queue/`](../examples/level-04-tokio/src/durable_queue/mod.rs) إلى `types.rs` و `state.rs` و `wal.rs` و `checkpoint.rs` و `store.rs` و `worker.rs` و [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs)؛ يعتمد تدقيق IEEE CRC32 (`0xEDB8_8320`) وإلحاقًا عبر `spawn_blocking` مع مزامنة الدليل الأب `dir.sync_all()` عند إنشاء `.wal` جديد وحذفه بعد الضغط (بما في ذلك المسارات العارية عبر `.`).
+- **الاسترداد المقيَّد وسقوف الموارد (`Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
 - **فصل الأخطاء ومنع انقسام الحالة (`Split-Brain`):** افصل `StoreError` (أعطال القرص) عن `JobError` (فشل منطق المهمة) كي لا تُنقل مهام سليمة إلى `DLQ`. وأثناء الضغط الذرّي (`write_tmp` ← `rename` ← `dir.sync_all`)، إذا فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`)، فالملف الجديد أصبح مرئيًا بالفعل فتُحدَّث الذاكرة لتطابقه.
+
+> **مختبر بداية عملي (`Starter Lab`):** طبّق أنماط مجمّع العمّال المحدود والعزل غير المحجوب والتسييج في حزمة [`exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 

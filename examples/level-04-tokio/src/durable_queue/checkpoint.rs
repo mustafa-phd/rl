@@ -6,12 +6,13 @@ use super::types::{CompactionPolicy, JobId, JobRecord, JobStatus, StoreError};
 use super::wal::{
     BinaryReader, MAX_WAL_FRAME_LEN, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WAL_MAGIC,
     crc32_ieee, decode_wal_body, epoch_ms_to_instant, instant_to_epoch_ms, now_epoch_ms,
-    persistence_err, push_len_prefixed_str, remove_wal_after_checkpoint, truncate_wal_file,
-    wal_path_for,
+    parent_dir_or_current, persistence_err, push_len_prefixed_str, remove_wal_after_checkpoint,
+    truncate_wal_file, wal_path_for,
 };
+use bounded_io_primitives::read_to_end_bounded;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -20,6 +21,12 @@ use tokio::time::Instant;
 
 pub(super) const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0003";
 pub(super) const SNAPSHOT_CHECKSUM_LEN: usize = 4;
+/// الحد الأقصى لحجم ملف نقطة التحقّق عند الاسترداد (64 MiB).
+pub(super) const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
+/// الحد الأقصى لعدد المهام داخل نقطة تحقّق واحدة.
+pub(super) const MAX_SNAPSHOT_JOBS: usize = 1_000_000;
+/// الحد الأقصى لحجم ملف سجل الكتابة المسبقة (`WAL`) عند الاسترداد (128 MiB).
+pub(super) const MAX_WAL_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -103,13 +110,18 @@ pub(super) fn extract_checkpoint_data(
     }
 }
 
+/// حساب السعة الأولية لمخزن ترميز نقطة التحقّق بحساب مشبَّع آمن من الفيضان.
+pub(super) const fn checkpoint_encode_capacity(job_count: usize) -> usize {
+    64usize.saturating_add(job_count.saturating_mul(64))
+}
+
 /// ترميز بيانات نقطة التحقّق `DJOB0003` المحمية بـ `CRC32` (تُستدعى خارج قفل `Mutex` داخل `spawn_blocking`).
 pub(super) fn encode_checkpoint_data(
     data: &mut CheckpointData,
     now_instant: Instant,
     now_ms: u64,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + data.jobs.len() * 64);
+    let mut out = Vec::with_capacity(checkpoint_encode_capacity(data.jobs.len()));
     out.extend_from_slice(SNAPSHOT_MAGIC);
     out.extend_from_slice(&data.next_id.get().to_le_bytes());
     out.extend_from_slice(&data.next_lease_token.get().to_le_bytes());
@@ -158,11 +170,34 @@ pub(super) fn encode_snapshot(inner: &StoreInner, now_instant: Instant, now_ms: 
     encode_checkpoint_data(&mut data, now_instant, now_ms)
 }
 
+#[cfg(test)]
 pub(super) fn decode_snapshot(
     bytes: &[u8],
     now_instant: Instant,
     now_ms: u64,
 ) -> Result<StoreInner, StoreError> {
+    decode_snapshot_with_limits(
+        bytes,
+        now_instant,
+        now_ms,
+        MAX_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_JOBS,
+    )
+}
+
+pub(super) fn decode_snapshot_with_limits(
+    bytes: &[u8],
+    now_instant: Instant,
+    now_ms: u64,
+    max_snapshot_bytes: usize,
+    max_snapshot_jobs: usize,
+) -> Result<StoreInner, StoreError> {
+    if bytes.len() > max_snapshot_bytes {
+        return Err(persistence_err(format!(
+            "snapshot size ({} bytes) exceeds maximum allowed ({max_snapshot_bytes} bytes)",
+            bytes.len()
+        )));
+    }
     if bytes.len() < SNAPSHOT_MAGIC.len() + SNAPSHOT_CHECKSUM_LEN {
         return Err(persistence_err(
             "snapshot too short to contain header and checksum",
@@ -193,6 +228,11 @@ pub(super) fn decode_snapshot(
     let checkpoint_wal_seq = reader.read_u64()?;
     let job_count = usize::try_from(reader.read_u64()?)
         .map_err(|_| persistence_err("job_count exceeds usize"))?;
+    if job_count > max_snapshot_jobs {
+        return Err(persistence_err(format!(
+            "snapshot job_count ({job_count}) exceeds maximum allowed ({max_snapshot_jobs})"
+        )));
+    }
 
     let mut inner = StoreInner {
         next_id,
@@ -293,10 +333,7 @@ pub(super) fn persist_checkpoint_atomic(
     payload: &[u8],
     #[cfg(test)] faults: Option<&FaultInjector>,
 ) -> Result<(), CheckpointWriteError> {
-    let parent = match target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
+    let parent = parent_dir_or_current(target);
     let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
@@ -419,10 +456,41 @@ pub(super) struct RecoveredStore {
     pub(super) wal_bytes: u64,
 }
 
+fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(filled)
+}
+
 pub(super) fn open_store_blocking(
     checkpoint_path: &Path,
     now_instant: Instant,
     now_ms: u64,
+) -> Result<RecoveredStore, StoreError> {
+    open_store_blocking_with_limits(
+        checkpoint_path,
+        now_instant,
+        now_ms,
+        MAX_SNAPSHOT_BYTES,
+        MAX_SNAPSHOT_JOBS,
+        MAX_WAL_BYTES,
+    )
+}
+
+pub(super) fn open_store_blocking_with_limits(
+    checkpoint_path: &Path,
+    now_instant: Instant,
+    now_ms: u64,
+    max_snapshot_bytes: usize,
+    max_snapshot_jobs: usize,
+    max_wal_bytes: u64,
 ) -> Result<RecoveredStore, StoreError> {
     if let Some(parent) = checkpoint_path.parent()
         && !parent.as_os_str().is_empty()
@@ -435,8 +503,22 @@ pub(super) fn open_store_blocking(
         })?;
     }
 
-    let mut inner = match std::fs::read(checkpoint_path) {
-        Ok(bytes) => decode_snapshot(&bytes, now_instant, now_ms)?,
+    let mut inner = match File::open(checkpoint_path) {
+        Ok(file) => {
+            let bytes = read_to_end_bounded(file, max_snapshot_bytes).map_err(|err| {
+                persistence_err(format!(
+                    "failed reading checkpoint {}: {err}",
+                    checkpoint_path.display()
+                ))
+            })?;
+            decode_snapshot_with_limits(
+                &bytes,
+                now_instant,
+                now_ms,
+                max_snapshot_bytes,
+                max_snapshot_jobs,
+            )?
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let empty = StoreInner::default();
             let mut data = extract_checkpoint_data(&empty, usize::MAX);
@@ -455,15 +537,15 @@ pub(super) fn open_store_blocking(
         }
         Err(err) => {
             return Err(persistence_err(format!(
-                "failed reading checkpoint {}: {err}",
+                "failed opening checkpoint {}: {err}",
                 checkpoint_path.display()
             )));
         }
     };
 
     let wal_path = wal_path_for(checkpoint_path);
-    let wal_bytes = match std::fs::read(&wal_path) {
-        Ok(bytes) => bytes,
+    let wal_file = match File::open(&wal_path) {
+        Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Ok(RecoveredStore {
                 inner,
@@ -473,13 +555,34 @@ pub(super) fn open_store_blocking(
         }
         Err(err) => {
             return Err(persistence_err(format!(
-                "failed reading WAL {}: {err}",
+                "failed opening WAL {}: {err}",
                 wal_path.display()
             )));
         }
     };
 
-    if wal_bytes.is_empty() {
+    // فحص سريع لحجم البيانات الوصفية، متبوعًا بإنفاذ تدفّقي صارم على البايتات المقروءة فعلًا
+    // حتى لا نعتمد على `metadata().len()` وحده عند تغيّر الملف أثناء القراءة.
+    if wal_file
+        .metadata()
+        .is_ok_and(|meta| meta.len() > max_wal_bytes)
+    {
+        return Err(persistence_err(format!(
+            "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
+            wal_path.display()
+        )));
+    }
+
+    let mut reader = BufReader::new(wal_file);
+    let mut magic_buf = [0u8; WAL_MAGIC.len()];
+    let magic_read = read_exact_or_eof(&mut reader, &mut magic_buf).map_err(|err| {
+        persistence_err(format!(
+            "failed reading WAL header {}: {err}",
+            wal_path.display()
+        ))
+    })?;
+
+    if magic_read == 0 {
         return Ok(RecoveredStore {
             inner,
             wal_entries: 0,
@@ -487,7 +590,15 @@ pub(super) fn open_store_blocking(
         });
     }
 
-    if wal_bytes.len() < WAL_MAGIC.len() {
+    if (magic_read as u64) > max_wal_bytes {
+        return Err(persistence_err(format!(
+            "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
+            wal_path.display()
+        )));
+    }
+
+    if magic_read < WAL_MAGIC.len() {
+        drop(reader);
         truncate_wal_file(&wal_path, 0)?;
         return Ok(RecoveredStore {
             inner,
@@ -496,55 +607,103 @@ pub(super) fn open_store_blocking(
         });
     }
 
-    if &wal_bytes[..WAL_MAGIC.len()] != WAL_MAGIC {
+    if &magic_buf != WAL_MAGIC {
         return Err(persistence_err(
             "invalid durable job store WAL magic header",
         ));
     }
 
-    let mut offset = WAL_MAGIC.len();
+    let mut offset = WAL_MAGIC.len() as u64;
     let mut replayed_entries = 0usize;
     let mut truncated = false;
+    let mut frame_buf = Vec::new();
 
-    while offset < wal_bytes.len() {
-        let remaining = wal_bytes.len() - offset;
-        if remaining < WAL_FRAME_LEN_BYTES {
+    loop {
+        let mut len_bytes = [0u8; WAL_FRAME_LEN_BYTES];
+        let len_read = read_exact_or_eof(&mut reader, &mut len_bytes).map_err(|err| {
+            persistence_err(format!(
+                "failed reading WAL frame length from {}: {err}",
+                wal_path.display()
+            ))
+        })?;
+        if len_read == 0 {
+            break;
+        }
+        let Some(bytes_after_len) = offset.checked_add(len_read as u64) else {
+            return Err(persistence_err(format!(
+                "WAL {} offset overflow exceeding maximum allowed size ({max_wal_bytes} bytes)",
+                wal_path.display()
+            )));
+        };
+        if bytes_after_len > max_wal_bytes {
+            return Err(persistence_err(format!(
+                "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
+                wal_path.display()
+            )));
+        }
+        if len_read < WAL_FRAME_LEN_BYTES {
             truncated = true;
             break;
         }
-        let len_bytes: [u8; 4] = wal_bytes[offset..offset + WAL_FRAME_LEN_BYTES]
-            .try_into()
-            .map_err(|_| persistence_err("failed reading WAL frame length"))?;
+
         let frame_len = u32::from_le_bytes(len_bytes) as usize;
         if frame_len == 0 || frame_len > MAX_WAL_FRAME_LEN {
             truncated = true;
             break;
         }
-        let total_frame_bytes = match WAL_FRAME_LEN_BYTES
-            .checked_add(frame_len)
-            .and_then(|v| v.checked_add(WAL_FRAME_CRC_BYTES))
-        {
-            Some(total) if total <= remaining => total,
-            _ => {
-                truncated = true;
-                break;
-            }
+        let Some(rest_expected) = frame_len.checked_add(WAL_FRAME_CRC_BYTES) else {
+            truncated = true;
+            break;
+        };
+        let Some(total_frame_bytes) = WAL_FRAME_LEN_BYTES.checked_add(rest_expected) else {
+            truncated = true;
+            break;
+        };
+        let Some(frame_end) = offset.checked_add(total_frame_bytes as u64) else {
+            return Err(persistence_err(format!(
+                "WAL {} offset overflow exceeding maximum allowed size ({max_wal_bytes} bytes)",
+                wal_path.display()
+            )));
         };
 
-        let frame_end = offset + total_frame_bytes;
-        let body_start = offset + WAL_FRAME_LEN_BYTES;
+        let remaining_budget = max_wal_bytes.saturating_sub(bytes_after_len);
+        let read_cap = (rest_expected as u64).min(remaining_budget.saturating_add(1));
+
+        frame_buf.clear();
+        frame_buf.extend_from_slice(&len_bytes);
+        let rest_read = (&mut reader)
+            .take(read_cap)
+            .read_to_end(&mut frame_buf)
+            .map_err(|err| {
+                persistence_err(format!(
+                    "failed reading WAL frame from {}: {err}",
+                    wal_path.display()
+                ))
+            })?;
+        if (rest_read as u64) > remaining_budget {
+            return Err(persistence_err(format!(
+                "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
+                wal_path.display()
+            )));
+        }
+        if rest_read < rest_expected {
+            truncated = true;
+            break;
+        }
+
+        let body_start = WAL_FRAME_LEN_BYTES;
         let body_end = body_start + frame_len;
-        let crc_bytes: [u8; 4] = wal_bytes[body_end..frame_end]
+        let crc_bytes: [u8; 4] = frame_buf[body_end..body_end + WAL_FRAME_CRC_BYTES]
             .try_into()
             .map_err(|_| persistence_err("failed reading WAL frame crc32"))?;
         let stored_crc = u32::from_le_bytes(crc_bytes);
-        let computed_crc = crc32_ieee(&wal_bytes[offset..body_end]);
+        let computed_crc = crc32_ieee(&frame_buf[..body_end]);
         if stored_crc != computed_crc {
             truncated = true;
             break;
         }
 
-        let sequenced = decode_wal_body(&wal_bytes[body_start..body_end])?;
+        let sequenced = decode_wal_body(&frame_buf[body_start..body_end])?;
         if sequenced.wal_seq > inner.wal_seq {
             inner.apply_wal_entry(sequenced.entry, None, now_instant, now_ms)?;
             inner.wal_seq = sequenced.wal_seq;
@@ -553,13 +712,14 @@ pub(super) fn open_store_blocking(
         offset = frame_end;
     }
 
+    drop(reader);
     if truncated {
-        truncate_wal_file(&wal_path, offset as u64)?;
+        truncate_wal_file(&wal_path, offset)?;
     }
 
     Ok(RecoveredStore {
         inner,
         wal_entries: replayed_entries,
-        wal_bytes: offset as u64,
+        wal_bytes: offset,
     })
 }

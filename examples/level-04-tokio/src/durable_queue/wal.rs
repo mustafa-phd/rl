@@ -25,6 +25,9 @@ pub(super) const MAX_WAL_FRAME_LEN: usize = 16 * 1024 * 1024;
 #[cfg(test)]
 pub(super) static WAL_PARENT_DIR_SYNC_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(test)]
+pub(super) static WAL_REMOVE_PARENT_DIR_SYNC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
 /// انتقال واحد مضغوط ومُصدَّر بنسخة (`v1`) يُلحق بملف WAL قبل تثبيته في الذاكرة.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WalEntry {
@@ -102,6 +105,13 @@ pub(super) fn wal_path_for(checkpoint_path: &Path) -> PathBuf {
     let mut os: OsString = checkpoint_path.as_os_str().to_os_string();
     os.push(".wal");
     PathBuf::from(os)
+}
+
+pub(super) fn parent_dir_or_current(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
 }
 
 pub(super) fn now_epoch_ms() -> u64 {
@@ -455,10 +465,7 @@ pub(super) fn append_wal_bytes_blocking(wal_path: &Path, frames: &[u8]) -> Resul
     })?;
 
     if current_len == 0 {
-        let parent = match wal_path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
+        let parent = parent_dir_or_current(wal_path);
         let dir = File::open(parent).map_err(|err| {
             persistence_err(format!(
                 "failed opening parent directory {} for new WAL fsync: {err}",
@@ -506,10 +513,10 @@ pub(super) fn truncate_wal_file(wal_path: &Path, valid_len: u64) -> Result<(), S
 /// حذف ملف WAL القديم بعد نجاح ضغط نقطة التحقّق الجديدة ومزامنة المجلد الأب.
 pub(super) fn remove_wal_after_checkpoint(wal_path: &Path) {
     if std::fs::remove_file(wal_path).is_ok()
-        && let Some(parent) = wal_path.parent()
-        && !parent.as_os_str().is_empty()
-        && let Ok(dir) = File::open(parent)
+        && let Ok(dir) = File::open(parent_dir_or_current(wal_path))
     {
         let _ = dir.sync_all();
+        #[cfg(test)]
+        WAL_REMOVE_PARENT_DIR_SYNC_COUNT.fetch_add(1, AtomicOrdering::Relaxed);
     }
 }
