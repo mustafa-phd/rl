@@ -943,109 +943,50 @@ fn lesson_6_2_jpeg_exif_stripper_matches_companion_crate_on_real_jpeg() {
 fn lesson_6_3_csrf_guard_mac_binding_and_cors_delegation_parity() {
     use authority_primitives::CorsCredentialsMode;
     use level_06_web_security::csrf::{
-        CsrfError, validate_cors_policy, validate_cors_policy_with_mode,
+        CsrfError, CsrfTokenManager, validate_cors_policy, validate_cors_policy_with_mode,
     };
+    use secret_primitives::MinLenSecret;
     use std::path::Path;
+    use token_primitives::compute_hs256_mac_length_prefixed;
 
-    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-        let diff = a
-            .iter()
-            .zip(b)
-            .fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y));
-        a.len() == b.len() && std::hint::black_box(diff) == 0
-    }
+    let secret_bytes = b"k_prod_32byte_csrf_hmac_secret!!".to_vec();
+    let hmac_key = MinLenSecret::<32>::try_new(secret_bytes.clone())
+        .expect("32-byte CSRF key must satisfy MinLenSecret<32>");
 
-    fn compute_mac(secret: &[u8], session_id: &str, nonce: &str) -> u64 {
-        let sl = (session_id.len() as u64).to_be_bytes();
-        let nl = (nonce.len() as u64).to_be_bytes();
-        [secret, &sl, session_id.as_bytes(), &nl, nonce.as_bytes()]
-            .into_iter()
-            .flatten()
-            .fold(0xcbf29ce484222325u64, |acc, &b| {
-                (acc ^ u64::from(b)).wrapping_mul(0x100000001b3)
-            })
-    }
+    // Length-prefixed HMAC-SHA256 prevents delimiter ambiguity across fields
+    let mac_a = compute_hs256_mac_length_prefixed(&hmac_key, &[b"a|b", b"c"]);
+    let mac_b = compute_hs256_mac_length_prefixed(&hmac_key, &[b"a", b"b|c"]);
+    assert_ne!(mac_a, mac_b);
 
-    struct CsrfGuard<'a> {
-        server_secret: &'a [u8],
-        allowed_origin: &'a str,
-    }
-
-    impl<'a> CsrfGuard<'a> {
-        fn issue(&self, session_id: &str, nonce: &str) -> String {
-            let mac = compute_mac(self.server_secret, session_id, nonce);
-            format!("{nonce}.{mac:016x}")
-        }
-
-        fn verify(
-            &self,
-            site: Option<&str>,
-            origin: Option<&str>,
-            session_id: &str,
-            cookie_tok: &str,
-            hdr_tok: &str,
-        ) -> Result<(), &'static str> {
-            if matches!(site, Some("cross-site" | "same-site")) {
-                return Err("blocked site");
-            }
-            if origin != Some(self.allowed_origin) {
-                return Err("origin mismatch");
-            }
-            if !ct_eq(cookie_tok.as_bytes(), hdr_tok.as_bytes()) {
-                return Err("token mismatch");
-            }
-            let (nonce, mac_hex) = hdr_tok.split_once('.').ok_or("malformed token")?;
-            if nonce.is_empty() || mac_hex.len() != 16 {
-                return Err("malformed token");
-            }
-            let expected = format!(
-                "{:016x}",
-                compute_mac(self.server_secret, session_id, nonce)
-            );
-            if !ct_eq(expected.as_bytes(), mac_hex.as_bytes()) {
-                return Err("invalid MAC");
-            }
-            Ok(())
-        }
-    }
-
-    let guard = CsrfGuard {
-        server_secret: b"k_prod_32byte_secret_key",
-        allowed_origin: "https://app.example.com",
-    };
-    let valid = guard.issue("sess-victim", "n123");
+    // Production CsrfTokenManager parity: session-bound HMAC-SHA256 double-submit verification
+    let manager =
+        CsrfTokenManager::try_new(secret_bytes).expect("CsrfTokenManager must accept 32-byte key");
+    let valid = manager
+        .issue_token("sess-victim")
+        .expect("issue_token must succeed");
+    let valid_str = valid.as_str();
     assert_eq!(
-        guard.verify(
-            Some("same-origin"),
-            Some("https://app.example.com"),
-            "sess-victim",
-            &valid,
-            &valid
-        ),
+        manager.verify_double_submit("sess-victim", valid_str, valid_str),
         Ok(())
     );
-    // Subdomain Cookie Tossing: forged matching cookie + header must fail MAC verification
-    let tossed = "evil.0000000000000000";
+
+    // Subdomain Cookie Tossing: forged matching cookie + header must fail HMAC verification
+    let tossed = format!("{}.{}", "a".repeat(32), "0".repeat(64));
     assert_eq!(
-        guard.verify(
-            Some("same-origin"),
-            Some("https://app.example.com"),
-            "sess-victim",
-            tossed,
-            tossed
-        ),
-        Err("invalid MAC")
+        manager.verify_double_submit("sess-victim", &tossed, &tossed),
+        Err(CsrfError::InvalidSignature)
     );
-    // Cross-session replay must fail MAC verification
+
+    // Cross-session replay must fail HMAC verification
     assert_eq!(
-        guard.verify(
-            Some("same-origin"),
-            Some("https://app.example.com"),
-            "sess-other",
-            &valid,
-            &valid
-        ),
-        Err("invalid MAC")
+        manager.verify_double_submit("sess-other", valid_str, valid_str),
+        Err(CsrfError::InvalidSignature)
+    );
+
+    // Mismatched cookie and header tokens must fail constant-time comparison
+    assert_eq!(
+        manager.verify_double_submit("sess-victim", valid_str, &tossed),
+        Err(CsrfError::TokenMismatch)
     );
 
     // Companion crate CORS delegation parity
@@ -1063,10 +1004,15 @@ fn lesson_6_3_csrf_guard_mac_binding_and_cors_delegation_parity() {
         .join("../../level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md");
     let lesson_src = std::fs::read_to_string(&lesson_path).expect("Lesson 6.3 must exist");
     assert!(
-        lesson_src.contains("server_secret: &'a [u8]")
+        lesson_src.contains("frame_csrf_payload")
+            && lesson_src.contains("MacVerifier")
             && lesson_src.contains("allowed_origin: &'a str")
             && lesson_src.contains("CorsCredentialsMode"),
-        "Lesson 6.3 must define session-bound CsrfGuard<'a> and teach CorsCredentialsMode"
+        "Lesson 6.3 must define length-prefixed framing, MacVerifier CsrfGuard<'a, M>, and CorsCredentialsMode"
+    );
+    assert!(
+        !lesson_src.contains("compute_mac"),
+        "Lesson 6.3 must not define legacy FNV-1a compute_mac"
     );
 }
 

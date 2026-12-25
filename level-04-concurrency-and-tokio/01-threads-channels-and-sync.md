@@ -109,6 +109,65 @@ thread::scope(|s| {
 | **`Arc<RwLock<T>>`** | قراء متعددون معًا أو كاتب واحد حصري (`RwLock<T>: Sync` بشرط **`T: Send + Sync`**) | بيانات تُقرأ كثيرًا ونادرًا ما تتعدل (مثل جداول توجيه) |
 | **`Condvar` (مع `Mutex<T>`)** | متغير شرطي يُنيم الخيط مع تحرير القفل ذرّيًا حتى يتغير شرط ما ويوقظه `notify_one`/`notify_all` | انتظار حدث أو حالة مشتركة دون دوران نشط (Busy-Waiting) مثل طوابير المنتِج/المستهلك |
 
+## تسمّم الأقفال (`Mutex Poisoning`) وقياس الذعر متعدد الخيوط (`panic::set_hook`)
+
+بعد أن رأينا احتواء الذعر المتزامن في [الدرس 3.2](../level-03-tooling-errors-testing-macros/02-error-engineering.md)، يظهر سؤال حاسم عند العمل بعدة خيوط: **ماذا يحدث إذا انهار خيط بـ `panic!` وهو ممسك بقفل `Mutex`، وكيف نسجّل قياسات الانهيار المشتركة دون الوقوع في `Deadlock`؟**
+
+### 1) تسميم `Mutex` تلقائيًا عند الذعر والاسترداد المنضبط
+
+عندما يذعر خيط أثناء حيازة `MutexGuard`، يقوم `Drop` للحارس بوسم القفل كـ **مسموم (`Poisoned`)** قبل تحريره؛ لأن البيانات المشتركة قد تكون نصف محدّثة. عندها تعيد كل استدعاءة `.lock()` لاحقة `Err(PoisonError)` كإنذار صريح يمنعك من قراءة حالة فاسدة بصمت — ولا تستعيد الحارس عبر `into_inner()` إلا بعد التحقق من الثوابت أو إعادة تهيئتها:
+
+```rust
+use std::panic;
+use std::sync::{Arc, Mutex};
+
+let shared = Arc::new(Mutex::new(vec![10u32, 20]));
+let worker = Arc::clone(&shared);
+
+let caught = panic::catch_unwind(move || {
+    let mut guard = worker.lock().expect("القفل سليم قبل الذعر");
+    guard.push(30);
+    panic!("فشل أثناء تحديث السجل المشترك");
+});
+
+assert!(caught.is_err() && shared.is_poisoned());
+let recovered = shared.lock().unwrap_or_else(|poison| poison.into_inner());
+assert_eq!(*recovered, vec![10, 20, 30]);
+println!("poisoned={} | recovered_len={}", shared.is_poisoned(), recovered.len());
+// poisoned=true | recovered_len=3
+```
+
+### 2) قياس الانهيارات المشترك عبر `take_hook` و `set_hook` باستخدام `try_lock()`
+
+خطّاف الذعر (`panic::set_hook`) حالة عالمية تُستدعى من أي خيط ينهار؛ لذا يحتاج السجل المشترك إلى `Arc<Mutex<Vec<String>>>`. القاعدة الذهبية داخل الـ hook هي استخدام **`try_lock()`** بدل `.lock()` الحاجب: فلو كان الخيط المنهار يحوز القفل نفسه أصلًا، سيؤدي `.lock()` إلى **توقف دائم (`Deadlock`)** يمنع خروج العملية، بينما يتخطى `try_lock()` الكتابة بأمان مع إمكانية سلسلة الخطّاف السابق `prev_hook(info)` في الإنتاج:
+
+```rust
+use std::panic;
+use std::sync::{Arc, Mutex};
+
+let prev_hook = panic::take_hook();
+let telemetry = Arc::new(Mutex::new(Vec::<String>::new()));
+let sink = Arc::clone(&telemetry);
+
+panic::set_hook(Box::new(move |info| {
+    let loc = info
+        .location()
+        .map(|l| format!("{}:{}", l.file(), l.line()))
+        .unwrap_or_else(|| "<unknown>".into());
+    let msg = info.payload().downcast_ref::<&str>().copied().unwrap_or("<non-str>");
+    if let Ok(mut guard) = sink.try_lock() {
+        guard.push(format!("{loc} | {msg}"));
+    }
+    let _ = &prev_hook; // في الإنتاج نستدعي prev_hook(info) للحفاظ على السلوك الافتراضي
+}));
+
+assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
+let records = telemetry.lock().expect("القفل سليم");
+assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
+println!("mt_hook={}", records[0]);
+// mt_hook=<file>:<line> | فشل فحص التوقيع
+```
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 ### قيود `Send`/`Sync` و `'static` ونطاقات الخيوط

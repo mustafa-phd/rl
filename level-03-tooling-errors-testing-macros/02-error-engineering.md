@@ -229,31 +229,27 @@ load_timeout_ms();
 
 ### ج) سمات `UnwindSafe` و `RefUnwindSafe` و `AssertUnwindSafe` و `resume_unwind`
 
-توقيع الدالة القياسية هو:
-
-```rust
-// [خارجي: توقيع مرجعي من std::panic للتوضيح النحوي]
-pub fn catch_unwind<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> std::thread::Result<R>
-// حيث std::thread::Result<R> = Result<R, Box<dyn Any + Send + 'static>>
-```
+تقبل `std::panic::catch_unwind` إغلاقًا يحقق القيد `FnOnce() -> R + UnwindSafe` وتُعيد `Result` إمّا بالقيمة `Ok(R)` أو بحمولة الذعر المعبّأة ديناميكيًا (`Box<dyn std::any::Any + ...>`) عند حدوث ذعر. لفهم هذا التصميم من المبادئ الأولى، تذكّر دور كل لبنة في الجدول التالي:
 
 | العنصر / القيد | المعنى الدقيق من المبادئ الأولى | لماذا صُمِّم هكذا، وما عقده الدقيق؟ |
 | --- | --- | --- |
 | **`UnwindSafe`** | سمة تلقائية (Auto-Trait) تعني أن القيمة **لا تتيح ملاحظة حالة متمزقة** بعد عبور حاجز `catch_unwind` | **مطبّ أمان منطقي (Lint) لا سمة `unsafe` لسلامة الذاكرة**؛ الأنواع المرجعية القابلة للتعديل **`&mut T`** هي **`!UnwindSafe`** لأن الإغلاق قد يعدّل `*r` جزئيًا ثم يذعر ويبقى المرجع `r` حيًا لدى المستدعي |
-| **`RefUnwindSafe`** | سمة تلقائية تعني أن المرجع المشترك **`&T`** آمن عبر حاجز الذعر (`&T: UnwindSafe` فقط إذا كان `T: RefUnwindSafe`) | أنواع التعديل الداخلي بلا تسميم مثل **`Cell<T>`** و **`RefCell<T>`** و **`UnsafeCell<T>`** هي **`!RefUnwindSafe`**؛ أما **`Mutex<T>`** و **`RwLock<T>`** فهي **`RefUnwindSafe`** لأن آلية التسميم تعترض القراءات اللاحقة تلقائيًا |
-| **`AssertUnwindSafe<T>`** | غلاف صفري التكلفة (`struct AssertUnwindSafe<T>(pub T)`) يطبّق `UnwindSafe` و `RefUnwindSafe` بلا شروط | كود آمن (`safe Rust`) لا يسبّب UB بمفرده، لكنه **ينقل مسؤولية الثوابت المنطقية إليك**: عند عودة `Err` يجب أن **تتلف الكائن** أو **تعيده لحالة متسقة** أو تسمّمه، ولا تواصل استخدامه وكأن شيئًا لم يحدث |
-| **`std::panic::resume_unwind`** | يستأنف تفكيك المكدّس بالحمولة الملتقطة `Box<dyn Any + Send>` (`-> !`) | **لا يُعيد استدعاء `panic_hook` مرة ثانية** (بخلاف `panic!()`)؛ مثالي عندما تلتقط الذعر لتسجيل قياس أو تنظيف مورد عند حدٍّ وسيط ثم تريد تمرير الذعر الأصلي نظيفًا للحد الأعلى |
+| **`RefUnwindSafe`** | سمة تلقائية تعني أن المرجع المشترك **`&T`** آمن عبر حاجز الذعر (`&T: UnwindSafe` فقط إذا كان `T: RefUnwindSafe`) | أنواع التعديل الداخلي أحادية الخيط مثل **`Cell<T>`** و **`RefCell<T>`** هي **`!RefUnwindSafe`** لأنها لا تكتشف تلقائيًا تمزّق الحالة بعد الذعر (أما تسميم الأقفال متعددة الخيوط مثل `Mutex` فندرسه في [4.1 الخيوط والقنوات](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)) |
+| **`AssertUnwindSafe<T>`** | غلاف صفري التكلفة (`struct AssertUnwindSafe<T>(pub T)`) يطبّق `UnwindSafe` و `RefUnwindSafe` بلا شروط | كود آمن لا يسبّب فساد ذاكرة بمفرده، لكنه **ينقل مسؤولية الثوابت المنطقية إليك**: عند عودة `Err` يجب أن **تتلف الكائن** أو **تعيده لحالة متسقة**، ولا تواصل استخدامه وكأن شيئًا لم يحدث |
+| **`std::panic::resume_unwind`** | يستأنف تفكيك المكدّس بالحمولة الملتقطة (`-> !`) | **لا يُعيد استدعاء `panic_hook` مرة ثانية** (بخلاف `panic!()`)؛ مثالي عندما تلتقط الذعر لتسجيل قياس أو تنظيف مورد عند حدٍّ وسيط ثم تريد تمرير الذعر الأصلي نظيفًا للحد الأعلى |
 
-### د) مثال عملي: `catch_unwind`، تسميم `Mutex`، واستئناف الذعر عبر `resume_unwind`
+### د) مثال عملي: `catch_unwind` مع `Cell`/`RefCell` واستئناف الذعر عبر `resume_unwind`
 
-في الجزء الثاني من المثال نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** (الذي درسناه في [2.5 المؤشرات الذكية](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md))؛ ولأن `Cell<T>` من الأنواع **`!RefUnwindSafe`** كما يوضّح الجدول أعلاه، نغلّف الإغلاق بـ **`AssertUnwindSafe`** لأن زيادة عدّاد تشخيصي بسيط قبل `resume_unwind` لا تُخلّ بأي ثابت منطقي:
+نبني المثال على مرحلتين متزامنتين بالكامل دون أي تزامن متعدد الخيوط:
+1. نلتقط ذعرًا معزولًا بـ `catch_unwind` ونستخرج رسالته من الحمولة الديناميكية (`&dyn std::any::Any`) عبر `downcast_ref`.
+2. نستخدم عدّادًا أحادي الخيط **`Cell<usize>`** وسجل تدقيق **`RefCell<Vec<String>>`** (من [2.5 المؤشرات الذكية](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md)) عند حدٍّ وسيط؛ ولأن كليهما **`!RefUnwindSafe`**، نغلّف الإغلاق بـ **`AssertUnwindSafe`** مع استخدام `try_borrow_mut()` لتفادي أي استعارة متداخلة، ثم نستأنف الذعر الأصلي نظيفًا عبر **`resume_unwind`**:
 
 ```rust
-use std::cell::Cell;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
 
-fn extract_panic_msg(payload: &(dyn std::any::Any + Send)) -> String {
+fn extract_panic_msg(payload: &dyn Any) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -263,33 +259,33 @@ fn extract_panic_msg(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-// 1) تسميم Mutex تلقائيًا عند الذعر أثناء حيازة القفل
-let shared = Arc::new(Mutex::new(vec![10u32, 20]));
-let shared_ref = Arc::clone(&shared);
-let caught = panic::catch_unwind(move || {
-    let mut guard = shared_ref.lock().expect("القفل سليم قبل الذعر");
-    guard.push(30);
-    panic!("فشل أثناء تحديث السجل");
-});
-assert!(caught.is_err() && shared.is_poisoned() && shared.lock().is_err());
+// 1) احتواء ذعر متزامن عند حدٍّ معزول واستخراج رسالته بأمان
+let isolated = panic::catch_unwind(|| -> u32 { panic!("فشل معالجة مدخل شاذ") });
+let msg = extract_panic_msg(isolated.unwrap_err().as_ref());
+assert_eq!(msg, "فشل معالجة مدخل شاذ");
 
-// 2) التقاط الذعر عند حدٍّ وسيط لتحديث عدّاد أحادي الخيط ثم إعادة إطلاقه نظيفًا بـ resume_unwind
-let panic_counter = Cell::new(0usize);
+// 2) عدّاد وسجل أحاديا الخيط عند حدٍّ وسيط ثم إعادة نشر الذعر نظيفًا بـ resume_unwind
+let panic_count = Cell::new(0usize);
+let audit_log = RefCell::new(Vec::<String>::new());
 let outer = panic::catch_unwind(AssertUnwindSafe(|| {
-    let inner: std::thread::Result<()> = panic::catch_unwind(|| {
+    let inner: Result<(), _> = panic::catch_unwind(|| {
         panic!("خطأ معالج طلب");
     });
     if let Err(payload) = inner {
-        panic_counter.set(panic_counter.get() + 1);
+        panic_count.set(panic_count.get() + 1);
+        if let Ok(mut log) = audit_log.try_borrow_mut() {
+            log.push(extract_panic_msg(payload.as_ref()));
+        }
         panic::resume_unwind(payload); // لا يُعيد تشغيل panic hook كما يفعل panic!()
     }
 }));
 
 let err_payload = outer.expect_err("يجب أن يصل الذعر المُستأنف إلى الحد الخارجي");
-assert_eq!(panic_counter.get(), 1);
+assert_eq!(panic_count.get(), 1);
+assert_eq!(audit_log.borrow().as_slice(), ["خطأ معالج طلب"]);
 assert_eq!(extract_panic_msg(err_payload.as_ref()), "خطأ معالج طلب");
-println!("catch_unwind + poisoning + resume_unwind ok");
-// catch_unwind + poisoning + resume_unwind ok
+println!("catch_unwind + Cell/RefCell + resume_unwind ok");
+// catch_unwind + Cell/RefCell + resume_unwind ok
 ```
 
 ### هـ) أخطاء قريبة (`Near-Miss`) مع `UnwindSafe` و `AssertUnwindSafe`
@@ -403,30 +399,38 @@ println!("chain={} | backtrace={bt_state}", chain.len());
 
 ### مثال عملي (2): ربط `take_hook` و `set_hook` لقياس الانهيارات بأمان
 
-يسجّل خطّاف الذعر المُسلسَل موقع الانهيار وحمولته باستخدام `try_lock()` لتفادي التوقف الدائم (`Deadlock`)، مع الاحتفاظ بالخطّاف السابق `prev_hook` لسلسلته في الإنتاج:
+يسجّل خطّاف الذعر المتزامن موقع الانهيار وحمولته في سجل محلي (`thread_local!` + `RefCell`) باستخدام **`try_borrow_mut()`** لتفادي أي ذعر مزدوج إذا كان الكود المنهار يحوز استعارةً سابقة، مع الاحتفاظ بالخطّاف السابق `prev_hook` لسلسلته في الإنتاج (وللتسجيل المشترك بين عدة خيوط راجع [الدرس 4.1](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)):
 
 ```rust
+use std::cell::RefCell;
 use std::panic;
-use std::sync::{Arc, Mutex};
+
+thread_local! {
+    static CRASH_LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
 
 let prev_hook = panic::take_hook();
-let telemetry = Arc::new(Mutex::new(Vec::<String>::new()));
-let sink = Arc::clone(&telemetry);
-
 panic::set_hook(Box::new(move |info| {
-    let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_else(|| "<unknown>".into());
+    let loc = info
+        .location()
+        .map(|l| format!("{}:{}", l.file(), l.line()))
+        .unwrap_or_else(|| "<unknown>".into());
     let msg = info.payload().downcast_ref::<&str>().copied().unwrap_or("<non-str>");
-    if let Ok(mut guard) = sink.try_lock() {
-        guard.push(format!("{loc} | {msg}"));
-    }
+    CRASH_LOG.with(|cell| {
+        if let Ok(mut log) = cell.try_borrow_mut() {
+            log.push(format!("{loc} | {msg}"));
+        }
+    });
     let _ = &prev_hook; // في الإنتاج نستدعي prev_hook(info) للحفاظ على السلوك الافتراضي
 }));
 
 assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
-let records = telemetry.lock().expect("القفل سليم");
-assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
-println!("hook={}", records[0]);
-// hook=<file>:<line> | فشل فحص التوقيع
+CRASH_LOG.with(|cell| {
+    let records = cell.borrow();
+    assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
+    println!("hook={}", records[0]);
+    // hook=<file>:<line> | فشل فحص التوقيع
+});
 ```
 
 ### د) تشخيصات النطاق المصدري للمترجمات والمحلّلات (`miette` و `ariadne`)
@@ -455,33 +459,26 @@ struct PolicyPortError {
 }
 ```
 
-### هـ) التشخيص في الأنظمة غير المتزامنة والموزَّعة (`eyre` / `color-eyre` + `tracing-error` `SpanTrace`)
+### هـ) تقارير الأخطاء الغنية للتطبيقات وأدوات CLI (`eyre` / `color-eyre`)
 
-في الكود غير المتزامن (`async`) يفقد `std::backtrace::Backtrace` سياقه المنطقي: عند كل نقطة `.await` يُفرَّغ إطار الدالة من مكدّس الخيط الفيزيائي ويُحفظ داخل آلة حالة `Future` على الكومة (`Heap`). فإذا فشل التنفيذ لاحقًا داخل `Tokio`، لا يعرض مكدّس النظام سوى حلقة المُجدوِل (`tokio::runtime::task::raw::poll`) بدل المسار المنطقي للطلب (`handle_request` ← `load_tenant` ← `query_db`).
+عندما تبني أداة سطر أوامر (`CLI`) أو تطبيقًا متزامنًا وتريد تقارير فشل أوضح من `anyhow` الافتراضي، تجمع **`color-eyre`** بين سلسلة أسباب `Error::source()` والتقاط `Backtrace` وخطّاف ذعر منسّق، مع إرفاق سياق ديناميكي عبر **`.wrap_err_with(...)`** ومقترح إصلاح عملي عبر **`.suggestion(...)`** في تقرير واحد.
 
-- **استعادة المسار المنطقي (`SpanTrace` + `color-eyre`):** يلتقط **`tracing-error::SpanTrace`** شجرة الـ Spans النشطة (الموسومة بـ `#[tracing::instrument]`) عبر نقاط `.await` وتنقّل المهمة بين الخيوط مع الحقول المهيكلة (`request_id`, `tenant_id`)؛ وتدمجه **`eyre` / `color-eyre`** تلقائيًا مع `Backtrace` وخطّاف الذعر ومقترحات الإصلاح (`.suggestion(...)`) في تقرير واحد.
-- **انضباط I/O غير الحاجز داخل `async fn`:** لاحظ أن دالة `load_policy` أدناه تستخدم **`tokio::fs::read_to_string`** بدل `std::fs::read_to_string`؛ لأن استدعاء القرص الحاجز داخل `async fn` يجمّد **خيط العامل في المُجدوِل (`Executor Worker Thread`)** ويُعطّل مئات المهام الأخرى حتى يكتمل القرص — فإمّا أن تستخدم `tokio::fs` أو `tokio::task::spawn_blocking`، أو تجعل الدالة متزامنة (`fn`) إن لم تحتج `async`.
+وعندما ننتقل إلى البرمجة غير المتزامنة (`Tokio`) في [الدرس 4.5](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)، نرى كيف نربط `color-eyre` بـ **`tracing-error` (`SpanTrace`)** لاستعادة المسار المنطقي عبر نقاط التعليق:
 
 ```rust
-// [خارجي: يتطلب حزم tokio و color-eyre و tracing و tracing-subscriber و tracing-error]
+// [خارجي: يتطلب حزمة color-eyre]
 use color_eyre::eyre::{Result, WrapErr};
-use tracing_error::ErrorLayer;
-use tracing_subscriber::prelude::*;
+use color_eyre::Section;
 
 fn init_diagnostics() -> Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(ErrorLayer::default()) // يلتقط SpanTrace تلقائيًا عبر نقاط .await
-        .init();
-    color_eyre::install()?; // يثبّت منسّق التقارير وخطّاف الذعر مع Backtrace + SpanTrace
+    color_eyre::install()?; // يثبّت منسّق التقارير وخطّاف الذعر مع Backtrace
     Ok(())
 }
 
-#[tracing::instrument(fields(tenant_id = %tenant))]
-async fn load_policy(tenant: &str) -> Result<String> {
-    tokio::fs::read_to_string("policy.toml")
-        .await
-        .wrap_err("تعذّر قراءة ملف السياسة")
+fn load_policy(path: &str) -> Result<String> {
+    std::fs::read_to_string(path)
+        .wrap_err_with(|| format!("تعذّر قراءة ملف السياسة: {path}"))
+        .suggestion("تحقّق من وجود الملف وصلاحيات القراءة قبل تشغيل الخدمة")
 }
 ```
 
@@ -490,10 +487,10 @@ async fn load_policy(tenant: &str) -> Result<String> {
 | الأداة / الآلية | ما الذي تلتقطه؟ | متى تستخدمها؟ | القيد أو التكلفة الأبرز |
 | --- | --- | --- | --- |
 | **`Error::source()`** | سلسلة الأسباب المهيكلة برمجيًا | **دائمًا** في كل مكتبة وخدمة إنتاجية | لا تحمل أرقام أسطر أو إطارات مكدّس تلقائيًا |
-| **`std::backtrace::Backtrace`** | إطارات مكدّس الخيط الفيزيائي (OS Stack) | أخطاء البنية التحتية النادرة والانهيارات المتزامنة | مكلفة (`DWARF` + تخصيص) وتفقد السياق المنطقي عبر `.await` |
-| **`panic::set_hook` / `take_hook`** | موقع الذعر، الحمولة، والخيط عند لحظة الانهيار | تسجيل قياسات الانهيار (Crash Telemetry) قبل الخروج | حالة عالمية؛ ممنوع الذعر أو Deadlock داخلها |
+| **`std::backtrace::Backtrace`** | إطارات مكدّس الخيط الفيزيائي (OS Stack) | أخطاء البنية التحتية النادرة والانهيارات المتزامنة | مكلفة (`DWARF` + تخصيص) وتفقد السياق المنطقي في الكود غير المتزامن |
+| **`panic::set_hook` / `take_hook`** | موقع الذعر، الحمولة، والخيط عند لحظة الانهيار | تسجيل قياسات الانهيار (Crash Telemetry) قبل الخروج | حالة عالمية؛ ممنوع الذعر أو التعليق داخلها |
 | **`miette` / `ariadne`** | نطاقات مصدرية ملوَّنة (`SourceSpan`) + `code` + `help` | المترجمات، محلّلات الإعدادات، ومحركات السياسات والـ DSL | مصمّمة لتقارير المستخدم/المطوّر لا لسجلات الـ RPC الداخلية |
-| **`color-eyre` + `tracing-error`** | `Backtrace` + **`SpanTrace`** المنطقي عبر `.await` | خدمات `async`/Tokio والتطبيقات الموزَّعة و CLI | تتطلب تهيئة `tracing_subscriber` + `ErrorLayer` |
+| **`color-eyre`** | سلسلة السياق + `Backtrace` + مقترحات الإصلاح (ومع `SpanTrace` في المستوى 4) | تطبيقات CLI والخدمات المتزامنة (وغير المتزامنة مع `tracing-error`) | تتطلب استدعاء `color_eyre::install()?` عند بدء التشغيل |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
