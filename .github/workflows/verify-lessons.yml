@@ -105,6 +105,9 @@ jobs:
       - name: Run level-04-tokio async_internals_and_cancel_safety example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety
 
+      - name: Run level-05-web-db hello_server example
+        run: cargo run --locked --manifest-path examples/Cargo.toml -p level-05-web-db --example hello_server
+
       - name: Run level-06-web-security web_security_demo example
         run: cargo run --locked --manifest-path examples/Cargo.toml -p level-06-web-security --example web_security_demo
 

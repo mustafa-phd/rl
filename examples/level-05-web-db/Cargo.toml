@@ -20,7 +20,7 @@ serde_json = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 token-primitives = { path = "../token-primitives" }
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tonic = { version = "0.12", default-features = false, features = ["codegen", "prost"] }
 tower = { version = "0.5", features = ["buffer", "limit", "load-shed", "retry", "timeout", "util"] }
 tracing = "0.1"

@@ -23,6 +23,21 @@ pub struct Item {
     pub role: String,
 }
 
+/// سجل مستخدم في جدول `users` للعلاقات المرجعية (`JOIN`) وإثبات حقن SQL العملي.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserRow {
+    pub id: i64,
+    pub username: String,
+    pub role: String,
+}
+
+/// صف ناتج عن ربط `LEFT JOIN` بين جدولَي `users` و`orders`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserOrderRow {
+    pub username: String,
+    pub order_total_cents: Option<i64>,
+}
+
 /// أخطاء طبقة التخزين العلائقي عبر `libsql`.
 #[derive(Debug, Error)]
 pub enum LibsqlError {
@@ -306,6 +321,26 @@ impl LibsqlStore {
         .await
     }
 
+    fn row_to_item(row: libsql::Row) -> Result<Item, LibsqlError> {
+        Ok(Item {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            role: row.get(2)?,
+        })
+    }
+
+    async fn query_optional_item(
+        &self,
+        sql: &str,
+        params: impl libsql::params::IntoParams,
+    ) -> Result<Option<Item>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn.query(sql, params).await?;
+            rows.next().await?.map(Self::row_to_item).transpose()
+        })
+        .await
+    }
+
     /// إدراج عنصر جديد وإعادة السجل الكامل ([`Item`]) في استعلام ذرّي واحد عبر
     /// `INSERT ... RETURNING id, name, role` دون رحلة قراءة ثانية (`get_by_id`).
     pub async fn insert_item_returning(&self, name: &str, role: &str) -> Result<Item, LibsqlError> {
@@ -320,11 +355,7 @@ impl LibsqlStore {
                 .next()
                 .await?
                 .ok_or(libsql::Error::QueryReturnedNoRows)?;
-            Ok(Item {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                role: row.get(2)?,
-            })
+            Self::row_to_item(row)
         })
         .await
     }
@@ -352,22 +383,10 @@ impl LibsqlStore {
 
     /// جلب عنصر بالمعرّف باستخدام استعلام معلَّم.
     pub async fn get_by_id(&self, id: i64) -> Result<Option<Item>, LibsqlError> {
-        self.with_connection(async |conn| {
-            let mut rows = conn
-                .query(
-                    "SELECT id, name, role FROM items WHERE id = ?1",
-                    params![id],
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Ok(Some(Item {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                })),
-                None => Ok(None),
-            }
-        })
+        self.query_optional_item(
+            "SELECT id, name, role FROM items WHERE id = ?1",
+            params![id],
+        )
         .await
     }
 
@@ -377,22 +396,10 @@ impl LibsqlStore {
         id: i64,
         owner: &str,
     ) -> Result<Option<Item>, LibsqlError> {
-        self.with_connection(async |conn| {
-            let mut rows = conn
-                .query(
-                    "SELECT id, name, role FROM items WHERE id = ?1 AND role = ?2",
-                    params![id, owner],
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Ok(Some(Item {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                })),
-                None => Ok(None),
-            }
-        })
+        self.query_optional_item(
+            "SELECT id, name, role FROM items WHERE id = ?1 AND role = ?2",
+            params![id, owner],
+        )
         .await
     }
 
@@ -408,22 +415,10 @@ impl LibsqlStore {
 
     /// البحث بالاسم باستخدام استعلام معلَّم آمن ضد حقن SQL.
     pub async fn find_by_name(&self, name: &str) -> Result<Option<Item>, LibsqlError> {
-        self.with_connection(async |conn| {
-            let mut rows = conn
-                .query(
-                    "SELECT id, name, role FROM items WHERE name = ?1",
-                    params![name],
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Ok(Some(Item {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                })),
-                None => Ok(None),
-            }
-        })
+        self.query_optional_item(
+            "SELECT id, name, role FROM items WHERE name = ?1",
+            params![name],
+        )
         .await
     }
 
@@ -439,11 +434,285 @@ impl LibsqlStore {
         })
         .await
     }
+
+    /// ينشئ جدولَي `users` و`orders` المرتبطَين بمفتاح أجنبي (`FOREIGN KEY`) لتجارب
+    /// `INNER JOIN` و`LEFT JOIN` والفهارس B-Tree وإثبات حقن SQL الحقيقي.
+    pub async fn init_users_and_orders_schema(&self) -> Result<(), LibsqlError> {
+        self.with_connection(async |conn| {
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    role TEXT NOT NULL
+                )",
+                (),
+            )
+            .await?;
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    total_cents INTEGER NOT NULL CHECK (total_cents > 0)
+                )",
+                (),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// يدرج مستخدمًا في جدول `users` باستخدام استعلام معلَّم ويعيد معرّفه.
+    pub async fn insert_user(&self, username: &str, role: &str) -> Result<i64, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "INSERT INTO users (username, role) VALUES (?1, ?2) RETURNING id",
+                    params![username, role],
+                )
+                .await?;
+            let row = rows
+                .next()
+                .await?
+                .ok_or(libsql::Error::QueryReturnedNoRows)?;
+            Ok(row.get(0)?)
+        })
+        .await
+    }
+
+    /// يدرج طلبًا في جدول `orders` مرتبطًا بمستخدم موجود عبر `FOREIGN KEY`.
+    pub async fn insert_order(&self, user_id: i64, total_cents: i64) -> Result<i64, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "INSERT INTO orders (user_id, total_cents) VALUES (?1, ?2) RETURNING id",
+                    params![user_id, total_cents],
+                )
+                .await?;
+            let row = rows
+                .next()
+                .await?
+                .ok_or(libsql::Error::QueryReturnedNoRows)?;
+            Ok(row.get(0)?)
+        })
+        .await
+    }
+
+    /// يبحث عن المستخدمين بالاسم باستخدام استعلام معلَّم (`?1`) مقاوم لحقن SQL.
+    pub async fn find_users_by_username_safe(
+        &self,
+        username: &str,
+    ) -> Result<Vec<UserRow>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT id, username, role FROM users WHERE username = ?1 ORDER BY id",
+                    params![username],
+                )
+                .await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(UserRow {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    role: row.get(2)?,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// ينفّذ `INNER JOIN` بين `users` و`orders` لإرجاع المستخدمين الذين لديهم طلبات فقط.
+    pub async fn query_user_orders_inner_join(&self) -> Result<Vec<(String, i64)>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT u.username, o.total_cents
+                     FROM users u
+                     INNER JOIN orders o ON o.user_id = u.id
+                     ORDER BY u.id, o.id",
+                    (),
+                )
+                .await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push((row.get(0)?, row.get(1)?));
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// ينفّذ `LEFT JOIN` بين `users` و`orders` لإرجاع جميع المستخدمين مع `None` لمن لا طلبات لديه.
+    pub async fn query_user_orders_left_join(&self) -> Result<Vec<UserOrderRow>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "SELECT u.username, o.total_cents
+                     FROM users u
+                     LEFT JOIN orders o ON o.user_id = u.id
+                     ORDER BY u.id, o.id",
+                    (),
+                )
+                .await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(UserOrderRow {
+                    username: row.get(0)?,
+                    order_total_cents: row.get(1)?,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// ينشئ فهرس B-Tree على عمود `orders(user_id)` لتحويل المسح الكامل (`SCAN`) إلى بحث بالفهرس (`SEARCH`).
+    pub async fn create_orders_user_index(&self) -> Result<(), LibsqlError> {
+        self.with_connection(async |conn| {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id)",
+                (),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// يعيد تفاصيل خطة التنفيذ (`EXPLAIN QUERY PLAN`) لاستعلام البحث عن طلبات مستخدم عبر `user_id`.
+    pub async fn explain_orders_by_user_plan(&self) -> Result<Vec<String>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn
+                .query(
+                    "EXPLAIN QUERY PLAN SELECT id, total_cents FROM orders WHERE user_id = ?1",
+                    params![1i64],
+                )
+                .await?;
+            let mut details = Vec::new();
+            while let Some(row) = rows.next().await? {
+                details.push(row.get::<String>(3)?);
+            }
+            Ok(details)
+        })
+        .await
+    }
+
+    /// يدرج مستخدمًا وطلبًا أوليًا في معاملة ذرّية واحدة (`BEGIN` / `COMMIT` أو `ROLLBACK` عند الفشل).
+    pub async fn create_user_with_order_atomic(
+        &self,
+        username: &str,
+        role: &str,
+        total_cents: i64,
+    ) -> Result<(i64, i64), LibsqlError> {
+        self.with_connection(async |conn| {
+            let tx = conn.transaction().await?;
+            let user_id: i64 = match tx
+                .query(
+                    "INSERT INTO users (username, role) VALUES (?1, ?2) RETURNING id",
+                    params![username, role],
+                )
+                .await
+            {
+                Ok(mut rows) => match rows.next().await? {
+                    Some(row) => row.get(0)?,
+                    None => {
+                        let _ = tx.rollback().await;
+                        return Err(libsql::Error::QueryReturnedNoRows.into());
+                    }
+                },
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err.into());
+                }
+            };
+
+            let order_id: i64 = match tx
+                .query(
+                    "INSERT INTO orders (user_id, total_cents) VALUES (?1, ?2) RETURNING id",
+                    params![user_id, total_cents],
+                )
+                .await
+            {
+                Ok(mut rows) => match rows.next().await? {
+                    Some(row) => row.get(0)?,
+                    None => {
+                        let _ = tx.rollback().await;
+                        return Err(libsql::Error::QueryReturnedNoRows.into());
+                    }
+                },
+                Err(err) => {
+                    let _ = tx.rollback().await;
+                    return Err(err.into());
+                }
+            };
+
+            tx.commit().await?;
+            Ok((user_id, order_id))
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    async fn open_temp_file_store(
+        file_name: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, LibsqlStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(file_name);
+        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        (dir, db_path, store)
+    }
+
+    async fn assert_wal_pragmas(store: &LibsqlStore) {
+        assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
+        assert_eq!(store.busy_timeout_ms().await.unwrap(), 5000);
+    }
+
+    fn file_pool(store: &LibsqlStore) -> &FilePool {
+        match &store.backend {
+            StoreBackend::File(pool) => pool,
+            StoreBackend::InMemory(_) => unreachable!(),
+        }
+    }
+
+    async fn run_failing_anchor_batches(
+        store: &LibsqlStore,
+        worker: usize,
+        rounds: usize,
+        batch_len: usize,
+        prefix: &str,
+        role: &str,
+        anchor: &str,
+    ) {
+        for round in 0..rounds {
+            let mut owned: Vec<(String, String)> = (0..batch_len)
+                .map(|i| {
+                    (
+                        format!("{prefix}_w{worker}_r{round}_i{i}"),
+                        role.to_string(),
+                    )
+                })
+                .collect();
+            owned.push((anchor.to_string(), "duplicate".to_string()));
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(n, r)| (n.as_str(), r.as_str()))
+                .collect();
+            let res = if (worker + round).is_multiple_of(2) {
+                store.insert_batch_immediate(&refs).await
+            } else {
+                store.insert_batch_atomic(&refs).await
+            };
+            assert!(res.is_err(), "failing batch must roll back on UNIQUE clash");
+        }
+    }
 
     #[tokio::test]
     async fn insert_item_returning_fetches_full_row_in_single_query() {
@@ -526,16 +795,14 @@ mod tests {
 
         {
             let store = LibsqlStore::open_file(&db_path).await.unwrap();
-            assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
-            assert_eq!(store.busy_timeout_ms().await.unwrap(), 5000);
+            assert_wal_pragmas(&store).await;
             store.insert_item("layla", "sre").await.unwrap();
             assert_eq!(store.count_items().await.unwrap(), 1);
         }
 
         // إعادة فتح نفس الملف تثبت بقاء البيانات ونمط WAL على القرص.
         let reopened = LibsqlStore::open_file(&db_path).await.unwrap();
-        assert_eq!(reopened.journal_mode().await.unwrap().to_lowercase(), "wal");
-        assert_eq!(reopened.busy_timeout_ms().await.unwrap(), 5000);
+        assert_wal_pragmas(&reopened).await;
         let item = reopened.find_by_name("layla").await.unwrap().unwrap();
         assert_eq!(item.role, "sre");
         assert_eq!(reopened.count_items().await.unwrap(), 1);
@@ -543,10 +810,7 @@ mod tests {
 
     #[tokio::test]
     async fn wal_mode_allows_concurrent_readers_during_active_write_transaction() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_concurrent.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, _db_path, store) = open_temp_file_store("level05_concurrent.db").await;
         store.insert_item("initial", "admin").await.unwrap();
 
         let writer_conn = store.open_connection().await.unwrap();
@@ -564,34 +828,25 @@ mod tests {
         .await
         .unwrap();
 
-        // أثناء احتفاظ الكاتب بقفل الكتابة، يقرأ القارئ المتزامن اللقطة المعتمدة فورًا دون حجب!
-        let count_during_write: i64 = {
+        let read_count = async || -> i64 {
             let mut rows = reader_conn
                 .query("SELECT COUNT(*) FROM items", ())
                 .await
                 .unwrap();
             rows.next().await.unwrap().unwrap().get(0).unwrap()
         };
-        assert_eq!(count_during_write, 1);
+
+        // أثناء احتفاظ الكاتب بقفل الكتابة، يقرأ القارئ المتزامن اللقطة المعتمدة فورًا دون حجب!
+        assert_eq!(read_count().await, 1);
 
         // بعد الاعتماد (commit) يرى القارئ الصف الجديد.
         tx.commit().await.unwrap();
-        let count_after_commit: i64 = {
-            let mut rows_after = reader_conn
-                .query("SELECT COUNT(*) FROM items", ())
-                .await
-                .unwrap();
-            rows_after.next().await.unwrap().unwrap().get(0).unwrap()
-        };
-        assert_eq!(count_after_commit, 2);
+        assert_eq!(read_count().await, 2);
     }
 
     #[tokio::test]
     async fn begin_immediate_batch_commits_and_rolls_back_atomically() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_immediate.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, _db_path, store) = open_temp_file_store("level05_immediate.db").await;
 
         // 1. اعتماد ناجح لدفعة داخل BEGIN IMMEDIATE
         store
@@ -614,9 +869,7 @@ mod tests {
         let mem_store = LibsqlStore::open_in_memory().await.unwrap();
         assert!(mem_store.foreign_keys_enabled().await.unwrap());
 
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_fk.db");
-        let file_store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, _db_path, file_store) = open_temp_file_store("level05_fk.db").await;
         assert!(file_store.foreign_keys_enabled().await.unwrap());
 
         let extra_conn = file_store.open_connection().await.unwrap();
@@ -636,12 +889,7 @@ mod tests {
         assert!(err.to_string().contains(":memory:"));
     }
 
-    async fn assert_concurrent_batches_have_zero_nested_begin_errors(
-        store: std::sync::Arc<LibsqlStore>,
-    ) {
-        use std::sync::Arc;
-        use tokio::sync::Barrier;
-
+    async fn assert_concurrent_batches_have_zero_nested_begin_errors(store: Arc<LibsqlStore>) {
         const TASKS: usize = 12;
         const ITEMS_PER_BATCH: usize = 5;
 
@@ -688,12 +936,8 @@ mod tests {
         );
     }
 
-    async fn assert_zero_dirty_reads_during_failing_batches(store: std::sync::Arc<LibsqlStore>) {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        };
-        use tokio::sync::Barrier;
+    async fn assert_zero_dirty_reads_during_failing_batches(store: Arc<LibsqlStore>) {
+        use std::sync::atomic::AtomicBool;
 
         store.insert_item("seed_row", "owner").await.unwrap();
 
@@ -711,28 +955,16 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             writer_handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                for round in 0..ROUNDS {
-                    let mut owned: Vec<(String, String)> = (0..12)
-                        .map(|i| {
-                            (
-                                format!("uncommitted_w{w}_r{round}_i{i}"),
-                                "temp".to_string(),
-                            )
-                        })
-                        .collect();
-                    owned.push(("seed_row".to_string(), "duplicate".to_string()));
-                    let refs: Vec<(&str, &str)> = owned
-                        .iter()
-                        .map(|(n, r)| (n.as_str(), r.as_str()))
-                        .collect();
-
-                    let res = if (w + round) % 2 == 0 {
-                        store.insert_batch_immediate(&refs).await
-                    } else {
-                        store.insert_batch_atomic(&refs).await
-                    };
-                    assert!(res.is_err(), "failing batch must roll back on UNIQUE clash");
-                }
+                run_failing_anchor_batches(
+                    &store,
+                    w,
+                    ROUNDS,
+                    12,
+                    "uncommitted",
+                    "temp",
+                    "seed_row",
+                )
+                .await;
             }));
         }
 
@@ -745,8 +977,7 @@ mod tests {
             reader_handles.push(tokio::spawn(async move {
                 barrier.wait().await;
                 while !done.load(Ordering::Acquire) {
-                    let count = store.count_items().await.unwrap();
-                    if count != 1 {
+                    if store.count_items().await.unwrap() != 1 {
                         dirty_reads.fetch_add(1, Ordering::Relaxed);
                     }
                     tokio::task::yield_now().await;
@@ -766,12 +997,7 @@ mod tests {
         assert_eq!(store.count_items().await.unwrap(), 1);
     }
 
-    async fn assert_acknowledged_inserts_survive_concurrent_rollbacks(
-        store: std::sync::Arc<LibsqlStore>,
-    ) {
-        use std::sync::Arc;
-        use tokio::sync::Barrier;
-
+    async fn assert_acknowledged_inserts_survive_concurrent_rollbacks(store: Arc<LibsqlStore>) {
         store.insert_item("conflict_anchor", "owner").await.unwrap();
 
         const INSERTERS: usize = 24;
@@ -798,23 +1024,16 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             rollback_handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                for round in 0..ROLLBACK_ROUNDS {
-                    let mut owned: Vec<(String, String)> = (0..10)
-                        .map(|i| (format!("rb_w{w}_r{round}_i{i}"), "ephemeral".to_string()))
-                        .collect();
-                    owned.push(("conflict_anchor".to_string(), "duplicate".to_string()));
-                    let refs: Vec<(&str, &str)> = owned
-                        .iter()
-                        .map(|(n, r)| (n.as_str(), r.as_str()))
-                        .collect();
-
-                    let res = if (w + round) % 2 == 0 {
-                        store.insert_batch_immediate(&refs).await
-                    } else {
-                        store.insert_batch_atomic(&refs).await
-                    };
-                    assert!(res.is_err(), "batch with duplicate anchor must fail");
-                }
+                run_failing_anchor_batches(
+                    &store,
+                    w,
+                    ROLLBACK_ROUNDS,
+                    10,
+                    "rb",
+                    "ephemeral",
+                    "conflict_anchor",
+                )
+                .await;
             }));
         }
 
@@ -839,43 +1058,23 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn file_store_concurrent_transactions_are_isolated() {
-        use std::sync::Arc;
-
         // 1. Concurrent batches with zero nested-BEGIN errors + active WAL/FK/busy_timeout
-        let dir1 = tempfile::tempdir().unwrap();
-        let store1 = Arc::new(
-            LibsqlStore::open_file(dir1.path().join("batches.db"))
-                .await
-                .unwrap(),
-        );
-        assert_eq!(store1.journal_mode().await.unwrap().to_lowercase(), "wal");
+        let (_dir1, _, store1) = open_temp_file_store("batches.db").await;
+        assert_wal_pragmas(&store1).await;
         assert!(store1.foreign_keys_enabled().await.unwrap());
-        assert_eq!(store1.busy_timeout_ms().await.unwrap(), 5000);
-        assert_concurrent_batches_have_zero_nested_begin_errors(store1).await;
+        assert_concurrent_batches_have_zero_nested_begin_errors(Arc::new(store1)).await;
 
         // 2. Zero dirty reads during failing write batches
-        let dir2 = tempfile::tempdir().unwrap();
-        let store2 = Arc::new(
-            LibsqlStore::open_file(dir2.path().join("dirty_reads.db"))
-                .await
-                .unwrap(),
-        );
-        assert_zero_dirty_reads_during_failing_batches(store2).await;
+        let (_dir2, _, store2) = open_temp_file_store("dirty_reads.db").await;
+        assert_zero_dirty_reads_during_failing_batches(Arc::new(store2)).await;
 
         // 3. Zero lost acknowledged insert_item writes on concurrent batch rollback
-        let dir3 = tempfile::tempdir().unwrap();
-        let store3 = Arc::new(
-            LibsqlStore::open_file(dir3.path().join("rollback_loss.db"))
-                .await
-                .unwrap(),
-        );
-        assert_acknowledged_inserts_survive_concurrent_rollbacks(store3).await;
+        let (_dir3, _, store3) = open_temp_file_store("rollback_loss.db").await;
+        assert_acknowledged_inserts_survive_concurrent_rollbacks(Arc::new(store3)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn in_memory_store_concurrent_transactions_are_serialized() {
-        use std::sync::Arc;
-
         // 1. Concurrent batches with zero nested-BEGIN errors
         let store1 = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
         assert!(store1.foreign_keys_enabled().await.unwrap());
@@ -896,10 +1095,8 @@ mod tests {
         use std::time::Duration;
         use tokio::sync::oneshot;
 
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_open_file_busy_timeout.db");
-
-        let initial_store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, db_path, initial_store) =
+            open_temp_file_store("level05_open_file_busy_timeout.db").await;
         let writer_conn = initial_store.open_connection().await.unwrap();
 
         let (lock_acquired_tx, lock_acquired_rx) = oneshot::channel();
@@ -926,8 +1123,7 @@ mod tests {
             .expect("open_file must wait for active write lock via busy_timeout instead of failing with SQLITE_BUSY");
         writer_handle.await.unwrap();
 
-        assert_eq!(reopened.journal_mode().await.unwrap().to_lowercase(), "wal");
-        assert_eq!(reopened.busy_timeout_ms().await.unwrap(), 5000);
+        assert_wal_pragmas(&reopened).await;
         assert!(reopened.foreign_keys_enabled().await.unwrap());
         let item = reopened
             .find_by_name("concurrent_writer_row")
@@ -939,14 +1135,8 @@ mod tests {
 
     #[tokio::test]
     async fn file_pool_reuses_preconfigured_connections_and_discards_failed_tx_connections() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_pool_reuse.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
-        let pool = match &store.backend {
-            StoreBackend::File(pool) => pool,
-            StoreBackend::InMemory(_) => unreachable!(),
-        };
+        let (_dir, _db_path, store) = open_temp_file_store("level05_pool_reuse.db").await;
+        let pool = file_pool(&store);
 
         // الاتصال المبدئي من open_file مهيأ مسبقًا ومحفوظ داخل المجمّع (PRAGMA مرة واحدة فقط)
         assert_eq!(pool.pragma_setup_count(), 1);
@@ -994,14 +1184,8 @@ mod tests {
 
     #[tokio::test]
     async fn file_pool_returns_pool_closed_error_when_semaphore_is_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_pool_closed.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
-        let pool = match &store.backend {
-            StoreBackend::File(pool) => pool,
-            StoreBackend::InMemory(_) => unreachable!(),
-        };
+        let (_dir, _db_path, store) = open_temp_file_store("level05_pool_closed.db").await;
+        let pool = file_pool(&store);
 
         pool.semaphore.close();
 
@@ -1045,7 +1229,7 @@ mod tests {
             .get_by_id_for_owner(alice_item.id, "alice")
             .await
             .unwrap();
-        assert_eq!(owner_hit, Some(alice_item.clone()));
+        assert_eq!(owner_hit.as_ref(), Some(&alice_item));
 
         let foreign_miss = store
             .get_by_id_for_owner(alice_item.id, "bob")
@@ -1055,5 +1239,178 @@ mod tests {
 
         let missing_id = store.get_by_id_for_owner(999_999, "alice").await.unwrap();
         assert_eq!(missing_id, None);
+    }
+
+    #[tokio::test]
+    async fn real_sql_injection_leaks_rows_with_format_and_returns_zero_with_params() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        store.init_users_and_orders_schema().await.unwrap();
+
+        store.insert_user("alice", "member").await.unwrap();
+        store.insert_user("bob", "member").await.unwrap();
+        store.insert_user("admin", "superadmin").await.unwrap();
+
+        let payload = "' OR '1'='1";
+
+        // 1. الاستعلام المصاب بدمج النص (`format!`) يسرّب فعلًا جميع الصفوف بما فيها حساب admin!
+        let leaked_rows: Vec<(String, String)> = store
+            .with_connection(async |conn| {
+                let vulnerable_sql =
+                    format!("SELECT username, role FROM users WHERE username = '{payload}'");
+                let mut rows = conn.query(&vulnerable_sql, ()).await?;
+                let mut leaked = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    leaked.push((row.get(0)?, row.get(1)?));
+                }
+                Ok(leaked)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            leaked_rows.len(),
+            3,
+            "vulnerable string-formatted SQL must actually leak all 3 rows"
+        );
+        assert!(
+            leaked_rows
+                .iter()
+                .any(|(u, r)| u == "admin" && r == "superadmin"),
+            "vulnerable SQL must leak the admin row, got: {leaked_rows:?}"
+        );
+
+        // 2. الاستعلام المعلَّم (`params![payload]`) بالحمولة نفسها يعيد 0 صفوف!
+        let safe_rows = store.find_users_by_username_safe(payload).await.unwrap();
+        assert!(
+            safe_rows.is_empty(),
+            "parameterized query must return 0 rows for SQLi payload, got: {safe_rows:?}"
+        );
+
+        // 3. الاستعلام المعلَّم لاسم مستخدم شرعي يعيد صفّه فقط.
+        let alice_rows = store.find_users_by_username_safe("alice").await.unwrap();
+        assert_eq!(alice_rows.len(), 1);
+        assert_eq!(alice_rows[0].username, "alice");
+        assert_eq!(alice_rows[0].role, "member");
+    }
+
+    #[tokio::test]
+    async fn relational_inner_join_left_join_and_foreign_key_enforcement() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        store.init_users_and_orders_schema().await.unwrap();
+
+        let alice_id = store.insert_user("alice", "member").await.unwrap();
+        let bob_id = store.insert_user("bob", "member").await.unwrap();
+        let _charlie_id = store.insert_user("charlie", "member").await.unwrap();
+
+        store.insert_order(alice_id, 1500).await.unwrap();
+        store.insert_order(alice_id, 2500).await.unwrap();
+        store.insert_order(bob_id, 900).await.unwrap();
+
+        // خرق المفتاح الأجنبي (`FOREIGN KEY`) لـ user_id غير موجود يُرفض صراحةً.
+        assert!(store.insert_order(999_999, 500).await.is_err());
+
+        // INNER JOIN يعيد المستخدمين الذين لديهم طلبات فقط (يستبعد charlie).
+        let inner = store.query_user_orders_inner_join().await.unwrap();
+        assert_eq!(
+            inner,
+            vec![
+                ("alice".to_string(), 1500),
+                ("alice".to_string(), 2500),
+                ("bob".to_string(), 900),
+            ]
+        );
+
+        // LEFT JOIN يعيد جميع المستخدمين بمن فيهم charlie بقيمة None.
+        let left = store.query_user_orders_left_join().await.unwrap();
+        assert_eq!(
+            left,
+            vec![
+                UserOrderRow {
+                    username: "alice".to_string(),
+                    order_total_cents: Some(1500),
+                },
+                UserOrderRow {
+                    username: "alice".to_string(),
+                    order_total_cents: Some(2500),
+                },
+                UserOrderRow {
+                    username: "bob".to_string(),
+                    order_total_cents: Some(900),
+                },
+                UserOrderRow {
+                    username: "charlie".to_string(),
+                    order_total_cents: None,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn btree_index_changes_explain_query_plan_from_scan_to_search_using_index() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        store.init_users_and_orders_schema().await.unwrap();
+
+        let alice_id = store.insert_user("alice", "member").await.unwrap();
+        store.insert_order(alice_id, 1000).await.unwrap();
+
+        // قبل إنشاء الفهرس: مسح كامل للجدول (SCAN orders).
+        let before_plan = store.explain_orders_by_user_plan().await.unwrap();
+        let before_joined = before_plan.join(" | ");
+        assert!(
+            before_joined.contains("SCAN orders"),
+            "expected full table SCAN before index, got: {before_joined}"
+        );
+        assert!(
+            !before_joined.contains("USING INDEX"),
+            "did not expect USING INDEX before CREATE INDEX, got: {before_joined}"
+        );
+
+        // بعد إنشاء فهرس B-Tree: بحث مفهرس (SEARCH orders USING INDEX idx_orders_user_id).
+        store.create_orders_user_index().await.unwrap();
+        let after_plan = store.explain_orders_by_user_plan().await.unwrap();
+        let after_joined = after_plan.join(" | ");
+        assert!(
+            after_joined.contains("SEARCH orders USING INDEX idx_orders_user_id"),
+            "expected SEARCH ... USING INDEX idx_orders_user_id after CREATE INDEX, got: {after_joined}"
+        );
+    }
+
+    #[tokio::test]
+    async fn atomic_user_and_order_transaction_commits_and_rolls_back_on_error() {
+        let store = LibsqlStore::open_in_memory().await.unwrap();
+        store.init_users_and_orders_schema().await.unwrap();
+
+        // 1. BEGIN / COMMIT ناجح يحفظ المستخدم والطلب معًا.
+        let (uid, oid) = store
+            .create_user_with_order_atomic("dina", "customer", 4200)
+            .await
+            .unwrap();
+        assert!(uid > 0 && oid > 0);
+        assert_eq!(
+            store
+                .find_users_by_username_safe("dina")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.query_user_orders_inner_join().await.unwrap(),
+            vec![("dina".to_string(), 4200)]
+        );
+
+        // 2. فشل قيد CHECK (total_cents <= 0) يؤدي إلى ROLLBACK كامل فلا يُحفظ المستخدم "eve".
+        let err = store
+            .create_user_with_order_atomic("eve", "customer", -100)
+            .await;
+        assert!(err.is_err());
+        assert!(
+            store
+                .find_users_by_username_safe("eve")
+                .await
+                .unwrap()
+                .is_empty(),
+            "rolled-back user must not persist after order CHECK failure"
+        );
     }
 }
