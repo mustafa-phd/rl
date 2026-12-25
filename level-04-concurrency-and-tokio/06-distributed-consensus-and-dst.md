@@ -1,385 +1,164 @@
 # 4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)
 
-تفشل الأنظمة الموزَّعة بطرق نادرة يصعب تكرارها (انقسام شبكة، تأخير وإعادة ترتيب رسائل، توقّف عقد)؛ لذلك تجمع هندسة النظم عالية الموثوقية بين **خوارزميات الإجماع** (**Raft** للأعطال غير الخبيثة و **BFT** للأعطال البيزنطية) و **اختبار المحاكاة الحتمية (`Deterministic Simulation Testing` - DST)**.
+**لديك 5 خوادم تخزّن بيانات مهمة؛ كيف تتفق كلها على الترتيب نفسه لكل عملية كتابة حتى لو انقطعت الشبكة فجأةً أو تعطّل أحد الخوادم؟** هذه هي مشكلة **الإجماع الموزَّع** التي تحلّها خوارزميات مثل **`Raft`** (للأعطال العادية) و **`BFT`** (للعقد الخبيثة). ولأن أعطال الشبكة نادرة ويصعب تكرارها، نختبرها بـ **المحاكاة الحتمية (`DST`)** داخل خيط واحد ببذرة ثابتة.
 
-يعزل **DST** الساعة والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`) ويُشغّل النظام في **بيئة محاكاة أحادية الخيط** تحكمها بذرة واحدة (`seed`)، مما يضمن إعادة إنتاج حتمية داخل المحاكي.
+**خريطة الدرس:** نبدأ من جذر المشكلة بتعريف ثلاث ركائز أساسية قبل أي قاعدة معقّدة: **القائد (`Leader`)**، **الدورة (`Term`)**، و **النصاب (`Quorum`)**. ثم نطبّق قواعد **Raft** الأساسية، ثم نبني نواة المحاكاة الحتمية بأسلوب الخطوات الأربع. ونختم بقسم متقدم اختياري لـ `ReadIndex` و `Pre-Vote` و `InstallSnapshot` و `HotStuff BFT`.
 
-**خريطة الدرس:** نبدأ بلبنات المحاكاة الحتمية (`DST`) وكيف نعزل الزمن والعشوائية والشبكة في Rust، ثم نبني محاكاة **Raft** المتدرّجة في 3 خطوات، ثم نعالج تسييج القراءات (`Read Fencing`) و`Pre-Vote` و`InstallSnapshot`، ثم نعرض إجماع **HotStuff** البيزنطي وكشف الازدواجية وخصائص أمان Raft ومقارنتها بـ Paxos وBFT.
+---
 
-## لماذا تفشل اختبارات الشبكة الحقيقية؟ (مدخل إلى المحاكاة الحتمية `DST`)
+## مثال عملي: جذر الإجماع الموزَّع — القائد (`Leader`)، الدورة (`Term`)، والنصاب (`Quorum`)
 
-تخيّل عنقودًا من 3 عقد: تتأخر نبضة القائد 12 مللي ثانية بسبب اختناق عابر، فتصل حزمة متأخرة بعد حزمة أحدث ويظهر تعارض قيادة مرةً واحدة كل 10,000 تشغيل. لو حاولت إعادة إنتاج هذا العطل على شبكة حقيقية سيفشل التتبّع؛ لأن ساعة النظام والعشوائية وترتيب وصول الحزم تتغيّر في كل محاولة.
+**المشكلة في جملة:** إذا سمحت لكل خادم بقبول أوامر الكتابة بمفرده، فستختلف السجلات بين الخوادم عند انقطاع الشبكة وتفسد البيانات (**Split-Brain**).
 
-الفكرة الأولى في **المحاكاة الحتمية (`DST`)** بسيطة جدًا: بدل انتظار الساعة الحقيقية، نضع كل حزمة في **طابور أحداث مرتَّب زمنيًا** يحمل `(at, seq, tag)` — الطابع الزمني المنطقي `at` أولًا، ثم رقم التسلسل `seq` لفكّ التعادل حتميًا. وبما أن `BinaryHeap` في Rust يُخرج الأكبر أولًا (**Max-Heap**)، نغلّف الحدث بـ **`std::cmp::Reverse`** ليصبح **Min-Heap** يُخرج الحدث الأقرب زمنيًا أولًا بالترتيب نفسه دائمًا:
+**تشبيه حسي واضح:** تخيّل مجلس إدارة من 5 أعضاء يصوّتون على قرارات الشركة:
+- **القائد (`Leader`):** رئيس جلسة واحد فقط يرتّب القرارات ويمليها على البقية؛ فيختفي التضارب ما دام هناك رئيس واحد.
+- **الدورة (`Term`):** رقم انتخابي متزايد (`1، 2، 3...`) يعمل كساعة منطقية؛ إذا وصلتك رسالة من رئيس يحمل رقم دورة أقدم تتجاهلها فورًا لأن فترته انتهت.
+- **النصاب (`Quorum`):** أغلبية صارمة (`n / 2 + 1`، أي 3 من 5). أي أغلبيتين في المجلس تتقاطعان حتمًا في عضو واحد على الأقل، فيستحيل انتخاب رئيسين في الدورة نفسها.
 
-```rust
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
-let mut q = BinaryHeap::new();
-q.push(Reverse((20u64, 1u64, "late")));
-q.push(Reverse((10u64, 2u64, "second")));
-q.push(Reverse((10u64, 1u64, "first")));
-assert_eq!(q.pop().unwrap().0.2, "first");
-assert_eq!(q.pop().unwrap().0.2, "second");
-println!("delivered_first=first");
-// delivered_first=first
-```
-
-### عزل عدم الحتمية خلف السمات (`Clock` / `Rng` / `Network`) و`BTreeMap`
-
-بعد ضبط ترتيب الأحداث، نعزل المصادر الثلاثة لعدم الحتمية (الساعة، العشوائية، الشبكة) خلف سمات تمرَّر بـ **`impl Trait`** (`clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network`)، وهو اختصار لتعميم ثابت الإرسال (`Monomorphization`) بصفر كلفة `vtable`؛ وبذلك يعمل **نفس كود البروتوكول** في الإنتاج وفي محاكي أحادي الخيط.
-
-كما نعتمد **`BTreeMap` / `BTreeSet`** بدل **`HashMap` / `HashSet`** داخل أي محاكي؛ لأن `HashMap` يستخدم بذرة عشوائية لـ `SipHash` في كل تشغيل فيتغيّر ترتيب التكرار، بينما يضمن `BTreeMap` ترتيبًا حتميًا بالمفتاح بتًّا لبت.
-
-## مثال عملي متدرّج: محاكاة **Raft** الحتمية (`DST`) في 3 خطوات
-
-نبني نواة المحاكاة الحتمية تدريجيًا من الأسفل للأعلى، بحيث تتحقّق من كل طبقة وحدها قبل دمجها في عنقود متعدد الدورات (وللمختبر الكامل مع `Pre-Vote` و`InstallSnapshot` و`ReadIndex` راجع الواجهة [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) ووحداتها `src/raft_dst/{cluster,node,sim_kernel}.rs`):
-
-### الخطوة 1: مولّد عشوائي حتمي ثم جدولة الحزم وإسقاطها ببذرة ثابتة
-
-نبدأ باللبنة الأولى: مولّد **`SplitMix64`** خالص يعتمد فقط على بذرة `u64` واحدة؛ أي نسختين بالبذرة `42` تُنتجان التسلسل نفسه بتًّا لبت (للمحرك الكامل راجع [`src/raft_dst/sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs)):
+**كود قصير (حساب النصاب وتثبيت قاعدة قائد واحد لكل دورة):**
 
 ```rust
-struct SimRng(u64);
-impl SimRng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn range(&mut self, lo: u64, hi: u64) -> u64 {
-        lo + (self.next_u64() % (hi - lo))
-    }
+use std::collections::BTreeMap;
+
+const fn majority_size(nodes: usize) -> usize { nodes / 2 + 1 }
+
+fn record_leader(leaders: &mut BTreeMap<u64, usize>, term: u64, leader: usize) -> bool {
+    let first = *leaders.entry(term).or_insert(leader);
+    first == leader
 }
 
-let (mut a, mut b) = (SimRng(42), SimRng(42));
-assert_eq!([a.range(1, 5), a.range(1, 5)], [b.range(1, 5), b.range(1, 5)]);
+assert_eq!((majority_size(3), majority_size(5)), (2, 3));
+let mut leaders = BTreeMap::new();
+assert!(record_leader(&mut leaders, 1, 0));
+assert!(!record_leader(&mut leaders, 1, 2)); // رفض قائد ثانٍ في الدورة 1 نفسها
+println!("quorum_5={}", majority_size(5));
+// quorum_5=3
 ```
 
-الآن نركّب فوق نفس البذرة طابور الأولوية `BinaryHeap<Reverse<_>>` لحقن إسقاط حزم بنسبة 20% وتأخير عشوائي حتمي؛ لاحظ تطابق التشغيلين `run_a == run_b` وترتيب أزمنة التسليم تصاعديًا:
+**ما يحدث خطوة خطوة:**
+1. تحسب `majority_size(nodes)` الأغلبية الصارمة `nodes / 2 + 1` لضمان تقاطع أي نصابين (`2 * quorum > nodes`).
+2. تسجّل `record_leader` أول قائد لكل دورة `term` داخل `BTreeMap` مرتّبة.
+3. أي محاولة لتسجيل قائد مختلف في الدورة نفسها تعيد `false`، وهو ما يكشف انتهاك **أمان الانتخاب (`Election Safety`)**.
+
+### خطأ قريب (Near-Miss): تعريف النصاب بـ `n / 2` في عنقود زوجي
+
+في عنقود من 4 عقد، النصاب `4 / 2 = 2` يسمح لنصفي الشبكة المنقسمة بانتخاب قائدين في الدورة نفسها:
 
 ```rust
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
-fn step_seed(s: &mut u64) -> u64 {
-    *s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
-    *s >> 32
+// ❌ [runtime] النصاب n / 2 في عنقود من 4 عقد يسمح بانقسام القيادة (Split-Brain)
+let (n_nodes, broken_quorum) = (4usize, 4usize / 2);
+let partitions = [vec![0usize, 1], vec![2, 3]];
+let mut leaders_in_term_1 = 0;
+for part in &partitions {
+    if part.len() >= broken_quorum { leaders_in_term_1 += 1; }
 }
-fn run_schedule(mut seed: u64) -> Vec<(u64, u64, &'static str)> {
-    let (mut q, mut seq) = (BinaryHeap::new(), 0u64);
-    for tag in ["vote", "hb", "append", "ack", "sync"] {
-        if step_seed(&mut seed) % 100 < 20 { continue; } // إسقاط حزم بنسبة 20%
-        seq += 1;
-        q.push(Reverse((10 + step_seed(&mut seed) % 4, seq, tag)));
-    }
-    std::iter::from_fn(|| q.pop().map(|Reverse(ev)| ev)).collect()
-}
-
-let (run_a, run_b) = (run_schedule(42), run_schedule(42));
-assert_eq!(run_a, run_b);
-assert!(run_a.windows(2).all(|w| w[0].0 <= w[1].0));
+assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 ```
 
-### الخطوة 2: آلة حالة عقدة `Raft` (ثوابت Fig.2 وقاعدة الالتزام §5.4.2)
+---
 
-فوق طبقة المحاكاة، نطبّق قواعد **Raft Fig.2** عبر ثلاث ثوابت أمنية تمنع تباعد السجلات (للتنفيذ الكامل للعقدة مع `Pre-Vote` و`InstallSnapshot` راجع [`src/raft_dst/node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs)):
+## 2. قواعد `Raft` الأساسية (رفض القديم، تنحية المرشّح، والالتزام الآمن)
 
-- **رفض الدورات المتأخرة (`term < self.term`):** أي طلب `AppendReq` يحمل دورةً أقدم من دورة العقدة الحالية يُرفض فورًا دون تعديل السجل أو تصفير مهلة الانتخاب.
-- **تنحية `Candidate` في نفس الدورة (`Fig.2`):** عند استلام `AppendReq` في نفس الدورة يتحوّل `Candidate` إلى `Follower` ويُصفّر مهلة الانتخاب حتى لو تعارض `prev_idx`، مما يمنع انقسام التصويت المستمر.
-- **قاعدة الالتزام الآمن (`§5.4.2`):** لا يرفع القائد مؤشّر `commit` إلا لمدخل كُتب في **دورته الحالية** وتكرّر لدى أغلبية العقد (`n / 2 + 1`).
+**المشكلة في جملة:** كيف تتعامل العقدة مع رسائل متأخرة من دورة قديمة، ومتى يعتبر القائد أن مدخلًا في السجل أصبح نهائيًا (`Committed`) لا يمكن التراجع عنه؟
 
-**أ) رفض الدورة المتأخرة (`req_term < self.term`) دون المساس بالمهلة:**
+**تشبيه حسي واضح:** مثل حكم مباراة يرفض أي بطاقة من شوط سابق (رفض الدورة الأقدم)، وإذا ظهر رئيس الجلسة الشرعي يتنحّى المرشّح المنافس فورًا. ولا يُعتمد القرار رسميًا إلا بعد أن يوقّع عليه النصاب **في الدورة الحالية** (قاعدة `Raft §5.4.2`).
 
-```rust
-struct StaleGuard { term: u64, deadline: u64 }
-
-impl StaleGuard {
-    fn accept_term(&mut self, req_term: u64, now: u64) -> bool {
-        if req_term < self.term { return false; } // رفض فوري بلا تصفير للمهلة
-        self.term = req_term;
-        self.deadline = now + 15;
-        true
-    }
-}
-
-let mut node = StaleGuard { term: 3, deadline: 50 };
-assert!(!node.accept_term(2, 50));
-assert_eq!((node.term, node.deadline), (3, 50));
-```
-
-**ب) تنحية `Candidate` في نفس الدورة (`Raft Fig.2`) حتى عند فشل `prev_ok`:**
+**كود قصير (رفض الدورة المتأخرة وتنحية `Candidate` في الدورة نفسها):**
 
 ```rust
-use std::collections::BTreeSet;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Follower, Candidate }
-struct Node { term: u64, role: Role, votes: BTreeSet<usize>, deadline: u64 }
+struct Node { term: u64, role: Role, deadline: u64 }
 
 impl Node {
     fn on_append_req(&mut self, req_term: u64, prev_ok: bool, now: u64) -> bool {
-        if req_term < self.term { return false; }
+        if req_term < self.term { return false; } // رفض دورة قديمة بلا تصفير للمهلة
         self.term = req_term;
-        self.role = Role::Follower; // Raft Fig.2: تنحية Candidate حتى لو فشل prev_ok
-        self.votes.clear();
+        self.role = Role::Follower; // Raft Fig.2: تنحية المرشّح حتى لو فشل prev_ok
         self.deadline = now + 15;
         prev_ok
     }
 }
-
-let mut c = Node { term: 3, role: Role::Candidate, votes: BTreeSet::from([1]), deadline: 50 };
-assert!(!c.on_append_req(3, false, 50));
-assert!(c.role == Role::Follower && c.votes.is_empty() && c.deadline > 50);
+let mut c = Node { term: 3, role: Role::Candidate, deadline: 50 };
+assert!(!c.on_append_req(2, true, 50) && c.role == Role::Candidate);
+assert!(!c.on_append_req(3, false, 50) && c.role == Role::Follower);
 ```
 
-**ج) قاعدة الالتزام `Raft §5.4.2` (التزام مداخل الدورة الحالية فقط عند تحقق النصاب):**
+**ما يحدث خطوة خطوة:**
+1. إذا وصلت رسالة تحمل `req_term < self.term` تُرفض فورًا دون المساس بدور العقدة أو مهلتها.
+2. إذا وصلت `AppendEntries` في الدورة نفسها (`req_term == 3`)، يتنحّى `Candidate` فورًا إلى `Follower` ويصفّر مهلة الانتخاب حتى لو فشل تطابق المدخل السابق `prev_ok`.
+3. لرفع مؤشّر الالتزام `commit_index`، يشترط القائد أن يكون المدخل من **دورته الحالية** وتكرّر لدى أغلبية العقد (`>= quorum`).
+
+---
+
+## 3. المحاكاة الحتمية (`DST`): اختبار آلاف الأعطال في ملي ثوانٍ
+
+**المشكلة في جملة:** اختبارات الشبكة الحقيقية بطيئة وغير متكررة؛ لو ظهر خطأ نادر عند تأخر حزمة 12 مللي ثانية، لن تستطيع إعادة إنتاجه لتصحيحه.
+
+**تشبيه حسي واضح:** بدل اختبار الطائرة في عاصفة حقيقية لا تتكرر، يضعها المهندسون في جهاز محاكاة رقمي تحكمه بذرة واحدة (`seed = 42`). كلما أعدت تشغيل البذرة `42` تتكرر العاصفة نفسها بالترتيب نفسه بالضبط، فتصلح العطل وتتحقق منه بثقة.
+
+**كود قصير (طابور أحداث زمني مرتّب + مولّد حتمي ببذرة ثابتة):**
 
 ```rust
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
-fn advance_commit(
-    term: u64, n: usize, log_terms: &[u64], matched: &BTreeMap<usize, usize>, commit: usize,
-) -> usize {
-    let quorum = n / 2 + 1;
-    for idx in (commit + 1..=log_terms.len()).rev() {
-        let rep = 1 + matched.values().filter(|&&m| m >= idx).count();
-        if log_terms[idx - 1] == term && rep >= quorum {
-            return idx;
-        }
+fn run_schedule(mut seed: u64) -> Vec<(u64, u64, &'static str)> {
+    let (mut q, mut seq) = (BinaryHeap::new(), 0u64);
+    for tag in ["vote", "hb", "append", "ack"] {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let r = seed >> 32;
+        if r % 100 < 20 { continue; }
+        seq += 1;
+        q.push(Reverse((10 + r % 4, seq, tag)));
     }
-    commit
+    std::iter::from_fn(|| q.pop().map(|Reverse(ev)| ev)).collect()
 }
-
-let mut matched = BTreeMap::from([(1, 1)]);
-assert_eq!(advance_commit(4, 5, &[4], &matched, 0), 0); // 2 من 5: دون النصاب
-matched.insert(2, 1);
-assert_eq!(advance_commit(4, 5, &[4], &matched, 0), 1); // 3 من 5 في الدورة الحالية
-assert_eq!(advance_commit(4, 5, &[3], &matched, 0), 0); // دورة سابقة (3 != 4)
+assert_eq!(run_schedule(42), run_schedule(42));
 ```
 
-> **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في `src/raft_dst/node.rs` (المُعاد تصديرها عبر [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
+**ما يحدث خطوة خطوة:**
+1. نستخدم `BinaryHeap<Reverse<(at, seq, tag)>>` لفرز الأحداث من الأقرب زمنيًا أولًا، مع `seq` لفكّ التعادل حتميًا.
+2. تحقن البذرة الثابتة `42` إسقاط حزم بنسبة 20% وتأخيرًا عشوائيًا مطابقًا تمامًا في كل تشغيل.
+3. نعزل الساعة والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`) ونستبدل `HashMap` بـ **`BTreeMap`** (لأن `HashMap` يغيّر بذرة `SipHash` في كل تشغيل)، فيعمل كود البروتوكول نفسه في الإنتاج والمحاكاة.
 
-- **`next_index[peer]` و `match_index[peer]`:** يبدأ `next_index` عند `log.len() + 1` ويرسل الشريحة الناقصة فقط `self.log[next - 1..]` مع `prev_idx`/`prev_term` الحقيقيين، بينما يسجّل `match_index` أعلى فهرس مؤكَّد.
-- **التقدّم الرتيب وبوابة `InstallSnapshot`:** تحوّل `.copied()` المرجع `Option<&usize>` إلى `Option<usize>` لحماية `matched` من الردود المتأخرة، وتُعيد `entry(from).or_insert(floor)` مرجعًا `&mut usize` لتقليص `*next` دون النزول أسفل `floor = match_index + 1`؛ وعندما يصبح `next_index <= snapshot_index` ينتقل القائد تلقائيًا إلى **`InstallSnapshot`**.
+> **مختبر عملي كامل:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) و [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) و [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`.
 
-### الخطوة 3: التحقق المستمر من `Election Safety` و `State Machine Safety` عبر بذور متعددة
-
-في محاكاة عنقود من 5 عقد (مع إسقاط الحزم وإعادة ترتيبها والعزل الشبكي) نُشغّل مدقّق ثوابت في **كل نبضة ساعة** لالتقاط أي قائدَين متعارضَين في الدورة نفسها (`Election Safety`) أو أي تباعد في الأوامر الملتزَم بها (`State Machine Safety`).
-
-يوضح المقطع التالي قلب هذا المدقّق الحتمي، بينما يضم [`src/raft_dst/cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) واختبار التكامل `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio --test raft_dst_integration` محاكاة العنقود الكاملة متعددة البذور:
-
-```rust
-use std::collections::BTreeMap;
-
-fn check_election_safety(leaders: &mut BTreeMap<u64, usize>, term: u64, leader: usize) {
-    let first = *leaders.entry(term).or_insert(leader);
-    assert_eq!(first, leader, "Election Safety violated in term {term}");
-}
-
-fn check_state_machine_safety(cmds: &[u64]) {
-    assert!(!cmds.is_empty() && cmds.windows(2).all(|w| w[0] == w[1]));
-}
-
-let mut leaders = BTreeMap::new();
-for seed in 1u64..=40 {
-    check_election_safety(&mut leaders, seed, (seed % 5) as usize);
-    check_state_machine_safety(&[seed, seed, seed]);
-}
-println!("DST invariants verified across {} deterministic seeds", leaders.len());
-// DST invariants verified across 40 deterministic seeds
-```
-
-### محاكاة شبكة ووقت في Tokio (`turmoil`) ومختبر Cargo القابل للتشغيل
-
-**ماذا أثبتت محاكاة الـ 40 بذرة وكيف نرفعها إلى `Tokio` الإنتاجي؟**
-- **حتمية بتًّا لبت (`Bit-for-Bit Reproducibility`):** الاعتماد على مولّد `SplitMix64` و`BinaryHeap<Reverse<Ev>>` و`BTreeMap`/`BTreeSet` يعني أن أي بذرة تفشل في CI يمكن إعادة تشغيلها محليًا بالترتيب نفسه تمامًا.
-- **فحص الثوابت في كل نبضة ساعة:** التحقق المستمر من `leaders.entry(n.term)` و`c.windows(2).all(|w| w[0] == w[1])` يلتقط انتهاك `Election Safety` أو `State Machine Safety` في لحظة وقوعه.
-- **التوسّع نحو `turmoil`:** عند اختبار مهام `async` حقيقية فوق `Tokio`، يقدّم `turmoil` طبقة شبكة افتراضية مع عزل أقسام (`partition`) وإسقاط حزم (`fail_rate`) داخل خيط واحد.
-
-```rust
-// [خارجي: يتطلب turmoil = "0.6" أو tokio مع ميزة test-util]
-use std::time::Duration;
-
-fn build_sim() -> turmoil::Sim<'static> {
-    turmoil::Builder::new()
-        .simulation_duration(Duration::from_secs(60))
-        .fail_rate(0.1) // إسقاط 10% من الحزم أو عزل عقدة بـ sim.partition("node-a", "node-b")
-        .build()
-}
-// يعمل المحاكي في خيط واحد وبساعة افتراضية: ساعات من الزمن المحاكى تُختبر في ملي ثوانٍ
-```
-
-> **مختبر عملي كامل بصفر تبعيات إضافية:** جرّب [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) (`SplitMix64` و`NodeSet`) ووحدتَي [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (`SimCluster::try_new` و`Pre-Vote` و`InstallSnapshot` و`ReadIndex`) و[`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) (`BftCluster::try_with_standard_quorum` و`SignerSet`) عبر:
-> `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_dst_sim`
-
-### عقود الأخطاء المكتوبة بدل الذعر (`Typed Error Contracts over Panics`)
-
-في محاكاة الأعطال الحتمية (**DST**)، إطلاق `assert_eq!` أو `.expect()` داخل كود الإنتاج يُسقط أداة التشغيل فجأة قبل أن يتمكّن المحاكي من تسجيل البذرة الفاشلة أو تقليصها (**Shrinking**) أو فحص نوع الانتهاك برمجيًا. لذلك يعتمد المختبر المرجعي في `examples/level-04-tokio` قاعدة صارمة: **صفر `panic!` في مسارات الإنتاج، وكل انتهاك أو استنفاد يُعاد قيمةً مكتوبة النوع عبر `Result`**:
-
-```rust
-let next_id = u64::MAX.checked_add(1).ok_or("JobIdExhausted");
-assert_eq!(next_id, Err("JobIdExhausted"));
-```
-
-- **أوليّات حتمية مشتركة:** يجمع [`dst_primitives.rs`](../examples/level-04-tokio/src/dst_primitives.rs) مولّد `SplitMix64` وقناع `NodeSet` (`u128` بقدرة 128 عقدة وسمة `Copy`) ويُعاد تصديره كـ `SignerSet` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) بلا تكرار.
-- **رصد أمان Raft بلا ذعر:** يسجّل `SimCluster::tick` أي تعارض في القادة داخل حالة العنقود بدل إطلاق `assert_eq!`، فتعيد `SimCluster::verify_invariants` و `SimCluster::try_run_ticks` الخطأ `Err(InvariantViolation::ElectionSafety { .. })` حتميًا مع حماية `NodeId` وتهيئة `RaftNode::try_new` عبر `SimConfigError`.
-- **تمرير أخطاء BFT عبر `Result`:** تمنع `ReplicaId` و `View` و `BlockId` في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) الخلط الصامت، وتعيد `BftCluster::run_honest_view` و `run_view_sequence` النوع `Result<_, BftError>` لتمرير أخطاء `QuorumCertificate::try_new` عبر `?` دون `.expect()` تمامًا مثل `run_equivocating_view`.
-- **فصل حدود الأخطاء والحفظ قبل الالتزام في الطابور الدائم:** يفصل [`durable_queue`](../examples/level-04-tokio/src/durable_queue/mod.rs) أخطاء البنية التحتية في `StoreError` (`JobIdExhausted` و `LeaseTokenExhausted` و `Persistence`) عن أخطاء المعالج في `JobError`؛ وتُطبِّق `enqueue` و `claim_next` وانتقالات العقود الخمسة الحفظ الذرّي عبر `spawn_blocking` قبل الالتزام في الذاكرة لتبقى الفهارس والعدّادات مطابقةً لآخر لقطة دائمة عند أي عطل دون ذعر.
-
-**توقّع الخطأ القريب قبل القراءة:** في عنقود زوجي مكوَّن من `4` عقد، ماذا يحدث لثابت `Election Safety` إذا عرّفت النصاب بـ `n / 2` بدلًا من `n / 2 + 1` عند انقسام الشبكة إلى نصفين؟
-
-### خطأ قريب (Near-Miss)
-
-في العناقيد ذات العدد الزوجي من العقد، يبدو النصاب `n / 2` كافيًا للوهلة الأولى لكنه يفشل في ضمان تقاطع أي نصابين في عقدة مشتركة. يوضّح المثال التالي كيف يسمح هذا الخطأ بانتخاب قائدين متزامنين في نفس الدورة (**Split-Brain**):
-
-```rust
-// ❌ [runtime] استخدام نصاب n / 2 بدل n / 2 + 1 يسمح بانقسام القيادة (Split-Brain) في نفس الدورة!
-let n_nodes = 4usize;
-let broken_quorum = n_nodes / 2; // خطأ إجماع: 2 لا يضمن تقاطع الأغلبية في عنقود من 4 عقد!
-// انقسام شبكة إلى نصفين متكافئين: [0, 1] و [2, 3]
-let partitions = [vec![0usize, 1], vec![2, 3]];
-let mut leaders_in_term_1 = 0;
-
-for part in &partitions {
-    let votes = part.len(); // كل نصف يحصل على صوتين في نفس الدورة 1
-    if votes >= broken_quorum {
-        leaders_in_term_1 += 1;
-    }
-}
-
-// ينهار وقت التشغيل: قائدان في الدورة 1 (انتهاك Election Safety)!
-assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
-```
-
-**لماذا يفشل؟** يشترط أمان الإجماع تقاطع أي نصابين في عقدة واحدة على الأقل (`2 * quorum > n`)؛ عندما يكون النصاب `n / 2` في عنقود زوجي (`4 / 2 = 2`)، ينجح كل جانب من الانقسام في انتخاب قائد مستقل في نفس الدورة، فتنقسم الحالة (`Split-Brain`).
-
-## تسييج القراءات من القائد القديم (Stale-Leader Read Fencing)
-
-عند انقسام الشبكة، قد يظن **القائد القديم المعزول** أنه ما زال قائدًا بينما انتخبت الأغلبية قائدًا جديدًا والتزمت بكتابات أحدث؛ لو أجاب القائد القديم من ذاكرته المحلية مباشرةً لخرق **الخطّية (Linearizability)** وأرجع بيانات متقادمة.
-
-لكن **نبضة النصاب وحدها لا تكفي لقائد منتخب حديثًا**: وفق قاعدة Raft §5.4.2 / §8، لا يلتزم القائد الجديد مباشرةً بمداخل دورات سابقة قبل أن يلتزم بمدخل من دورته الحالية؛ لذلك قد تكون قيمة `commit_index` لديه متأخرة عن آخر كتابة ملتزَم بها في العنقود حتى لو ردّت عليه الأغلبية. لتحقيق **`ReadIndex` خطّي آمن** يلزم اجتماع ثلاثة شروط:
-
-1. **مدخل `No-Op` عند الانتخاب (شرط الالتزام في الدورة الحالية — Raft §8):** يلحق القائد فور انتخابه مدخلًا داخليًا فارغًا (`No-Op`) بدورته الحالية ويلتزم به عبر نصاب؛ بذلك يُثبِّت ضمنيًا جميع المداخل السابقة ويُحدِّث `commit_index` على عنقود خامل دون انتظار كتابة عميل جديدة (مع فصله عن مخرجات أوامر العملاء).
-2. **تأكيد النصاب في نفس الدورة (`ReadIndex`):** يسجّل القائد `read_index = commit_index` ويرسل نبضة `AppendEntries` لتأكيد قيادته من أغلبية في **نفس الدورة** — القائد المعزول لن يحصل على النصاب فيتوقف تلقائيًا، وتُصفَّر حالة التأكيد فور التنازل أو الانتقال لدورة جديدة لمنع تسرب جولات قديمة.
-3. **انتظار التطبيق المحلي (`last_applied >= read_index`):** لا يخدم القائد القراءة إلا بعد أن تطبّق آلة الحالات المحلية جميع المداخل حتى `read_index`.
-
-- **عقود التأجير (`Leader Leases`):** تتجنّب جولة الشبكة عبر نافذة زمنية محلية، لكنها تفترض **انحراف ساعة محدودًا (Bounded Clock Drift)**؛ أي توقف GC طويل أو قفزة ساعة قد يكسر أمانها.
-
-## تحصين **Raft** الإنتاجي: التصويت المسبق (`Pre-Vote`) وضغط السجل (`InstallSnapshot`)
-
-تُضيف بيئات الإنتاج (مثل `etcd` و`TiKV`) آليتين جوهريتين فوق نواة **Raft** الأساسية لمنع انهيار التوفر ونفاد الذاكرة:
-
-### 1) التصويت المسبق (`Pre-Vote` — Raft PhD §9.6)
-
-تُدخل آلية **`Pre-Vote`** مرحلةً استطلاعيةً وسطى (`PreCandidate`) بين التابع والمرشح، فتتحقق العقدة من وجود أغلبية جاهزة للتصويت لها **قبل** أن ترفع رقم الدورة `term` وتُزعزع استقرار قائد حيّ في العنقود. تتبّع مسار الانتقال بين الأدوار في المخطط التالي:
-
-```text
-              انتهاء المهلة               نصاب PreVote               نصاب RequestVote
-  ┌──────────┐ (بلا رفع term) ┌──────────────┐ (term += 1) ┌───────────┐ ───────────────► ┌────────┐
-  │ Follower ├───────────────►│ PreCandidate ├────────────►│ Candidate │                  │ Leader │
-  └────▲─────┘                └──────┬───────┘             └─────┬─────┘                  └───┬────┘
-       └─────────────────────────────┴───────────────────────────┴────────────────────────────┘
-                    استلام دورة أعلى أو نبضة AppendEntries من قائد صالح في نفس الدورة
-```
-
-- **المشكلة بدون `Pre-Vote`:** عندما ينفصل تابع وحيد عن العنقود، تنتهي مهلة انتخابه مرارًا فيرفع `current_term` إلى أرقام ضخمة؛ وعند التئام الانقسام يُرسل `RequestVote` بدورة أعلى فيُجبر القائد السليم على التنحّي ويُعطّل الكتابة رغم أن التابع المعزول يملك سجلًا متأخرًا لن يفوز أصلًا.
-- **الآلية (`Role::PreCandidate`):**
-  - عند انتهاء المهلة تدخل العقدة **`PreCandidate`** وتبث **`PreVoteRequest { next_term: current_term + 1, .. }`** **دون رفع `current_term` ودون تعديل `voted_for`**.
-  - يرفض القرين الطلب إن سمع من قائد حي خلال **`ELECTION_TIMEOUT_MIN`** (`last_leader_contact`)، ويُعيد صدى `next_term` في **`PreVoteResponse`**؛ ولا يُحتسب أي صوت إلا بمطابقة **`next_term == current_term + 1`** (لتجاهل الردود المتأخرة) قبل الانتقال إلى `Candidate` ورفع `current_term`.
-- **متى يتوقف أثرها؟** إذا فُصل القائد الفعلي عن الأغلبية وتجاوزت الأغلبية `ELECTION_TIMEOUT_MIN` بلا نبضات، تمنح الأغلبية `PreVote` فورًا وتنتخب قائدًا جديدًا بلا تأخير إضافي يُذكر.
-
-### 2) ضغط السجل ولقطات الحالة (`Log Compaction` و `InstallSnapshot` — Raft §7)
-
-- **المشكلة:** نمو `Vec<Entry>` إلى الأبد يستنفد الذاكرة والقرص ويُبطئ تعافي العقد.
-- **الفهرسة المُزاحة (`Offset-Aware Indexing`):** تحتفظ العقدة بحدّ اللقطة **`(snapshot_index, snapshot_term)`** مع لقطة حالة آلة الحالات؛ فيصبح الفهرس الفعلي في المتجه `local_idx = raft_index - snapshot_index - 1`، ويُحسب `last_log_index() = snapshot_index + log.len()`. عند استدعاء **`compact_log(up_to_index)`** تُزال المداخل المطبَّقة `..=up_to_index` من `log` وتُحفظ في `snapshot_data`.
-- **التحويل التلقائي إلى `InstallSnapshot`:** في `broadcast_append_entries`، إذا تراجع **`next_index[peer] <= snapshot_index`** (لأن التابع معزول منذ ما قبل الضغط)، يُرسل القائد **`Rpc::InstallSnapshot`** ببيانات اللقطة دفعة واحدة؛ فيُحدِّث التابع حالته (`snapshot_index` و`commit_index` و`last_applied`) ويردّ بـ `InstallSnapshotReply` ليواصل القائد بعدها نسخ المداخل اللاحقة بـ `AppendEntries` المعتاد دون خرق **Log Matching** أو **State Machine Safety**.
-
-## الإجماع البيزنطي بأسلوب **HotStuff** المبسّط (ذي المرحلتين) وكشف الازدواجية (`Equivocation`)
-
-> **تنبيه معماري دقيق (3 مراحل في الورقة الأصلية مقابل مرحلتين في المحاكي):** بروتوكول **HotStuff الأساسي** (Yin et al., PODC 2019) **ثلاثي المراحل (`Prepare` ← `Pre-Commit` ← `Commit` ثم `Decide`)** لتحقيق استجابة خطّية ($O(n)$) عند `View Change`.
-
-- **نطاق المحاكي التعليمي ([`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs)):** نسخة مبسّطة **ثنائية المرحلة (`Prepare` ← `Commit`)** تركز على توضيح القفل العابر للجولات (`locked_qc`)، وقاعدة **`safeNode`**، وتقاطع النصاب البيزنطي (`2q - n >= f + 1`).
-
-في نموذج **BFT** قد يرسل قائد خبيث كتلتين متعارضتين (`block_a` و`block_b`) إلى مجموعتين من النسخ الصادقة في نفس الجولة (`View`) أو يحاول في جولة أعلى الكتابة فوق كتلة مقفولة، بينما تصوّت النسخ البيزنطية لكلا الكتلتين معًا (**Equivocation**). يعالج محاكي [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) هذا الهجوم عبر ثلاث ركائز:
-
-| المرحلة / المكون | القاعدة الصارمة | لماذا تمنع التفرّع (`Split-Brain`) عند `f < n / 3`؟ |
-| --- | --- | --- |
-| **1. `Prepare` + `QuorumCertificate`** | تصوّت النسخة الصادقة لكتلة واحدة على الأكثر في `(view, Prepare)`، وتُشكَّل شهادة **`Prepare QC`** عند جمع `quorum = n - f` صوتًا متميزًا. | أي شهادتَي نصاب تتقاطعان في `2q - n >= f + 1` نسخة؛ لذا توجد **نسخة صادقة واحدة على الأقل** في التقاطع ترفض التصويت لكتلتين. |
-| **2أ. القفل العابر للجولات في `vote_commit`** | تتحقق النسخة من `Phase::Prepare` والنصاب، وترفض فورًا (`None`) قبل تعديل `voted_in` أو `locked_qc` أي شهادة أقدم من القفل (`prepare_qc.view < locked_qc.view`) أو لكتلة مخالفة في نفس جولته (`prepare_qc.view == locked_qc.view && prepare_qc.block_id != locked_qc.block_id`)، وتُحدّث `locked_qc` رتيبًا فقط عند `prepare_qc.view > locked_qc.view`؛ ولا التزام إلا بـ **`Commit QC`**. | يمنع أصوات `Commit` المتأخرة أو المتعارضة ويحفظ الأمان (Safety) عبر الجولات. |
-| **2ب. شرط `safeNode` في `vote_prepare`** | ترفض النسخة الجولات الأقدم (`view < locked_qc.view`) وأي كتلة مخالفة في `view >= locked_qc.view` **إلا إذا حمل المقترح `justify_qc` صالحة من نوع `Prepare`** بنصاب مكتمل و `justify_qc.view > locked_qc.view`. | يسمح بفكّ القفل (الحيوية / Liveness) فقط بشهادة نصاب أعلى دون تمكين قائد منفرد من تجاوز القفل. |
-| **3. كاشف الازدواجية (`EquivocationDetector`)** | يسجّل `(replica, view, phase) -> block_id` ويرصد فورًا أي تصويت ثانٍ بكتلة مختلفة (`EquivocationEvidence`). | يكشف العقد البيزنطية حتميًا (ومصدرًا لـ Slashing/العزل)؛ لكنه **لا يمنع كسر الأمان إذا وصل `f >= n / 3`** لأن العقد البيزنطية تكفي وحدها لإكمال نصابين متعارضين (`{0,2,3}` و`{1,2,3}` في `n=4, f=2`). |
-
-## خصائص أمان **Raft** الخمس وتغيير العضوية (`Joint Consensus` §6)
-
-يُبنى برهان سلامة **Raft** (ورقة Raft، الشكل 3) على خمس خصائص مترابطة:
-
-1. **Election Safety (أمان الانتخاب):** يُنتخب قائد واحد على الأكثر في أي دورة (`term`).
-2. **Leader Append-Only (إلحاق القائد فقط):** لا يحذف القائد ولا يستبدل أي مدخل في سجله؛ يلحق مداخل جديدة فقط.
-3. **Log Matching (تطابق السجلات):** إذا اشترك سجلان في مدخل له نفس الفهرس ونفس الدورة، فهما متطابقان في جميع المداخل السابقة حتى ذلك الفهرس.
-4. **Leader Completeness (اكتمال القائد):** أي مدخل مُلتزَم به في دورة ما سيكون موجودًا حتمًا في سجلات جميع القادة لكل دورة أعلى.
-5. **State Machine Safety (أمان آلة الحالات):** إذا طبّقت عقدة مدخلًا عند فهرس معيّن، فلن تطبّق أي عقدة أخرى أمرًا مختلفًا عند ذلك الفهرس.
-
-### تغيير عضوية العنقود عبر الإجماع المشترك (`Joint Consensus` — Raft §6)
-
-لا يمكن تبديل تكوين العنقود مباشرةً من `C_old` إلى `C_new`؛ لأن العقد تستلم التكوين الجديد في لحظات مختلفة، مما يسمح بانبثاق أغلبيتين منفصلتين متزامنتين (`C_old` و`C_new`) وحدوث **Split-Brain**. يحلّ **Joint Consensus (§6)** المشكلة عبر مرحلتين تُنسخان في السجل مثل أي مدخل آخر:
-
-1. **مرحلة الانتقال (`C_old,new`):** يلحق القائد مدخل التكوين المشترك **`C_old,new`**؛ وبمجرد إلحاقه تتطلب كل القرارات (الانتخاب والالتزام) **أغلبية في `C_old` وأغلبية في `C_new` معًا**، مما يستحيل معه انتخاب قائدين.
-2. **مرحلة التثبيت (`C_new`):** بعد الالتزام بـ `C_old,new` يلحق القائد مدخل **`C_new`**؛ وبمجرد الالتزام به تُسحب عضوية العقد القديمة بأمان (ويتنحّى القائد نفسه إذا لم يكن ضمن `C_new`). *(في الإنتاج يُستخدم أيضًا التغيير بعقدة واحدة في كل مرة `Single-Server Membership Change` كتحسين أبسط يضمن تقاطع الأغلبيات تلقائيًا).*
-
-## مقارنة: **Raft** مقابل **Paxos/Multi-Paxos** و**BFT**، ونماذج الاتساق، ودور **DST** و**Jepsen**
-
-| المعيار | **Raft** (مثل etcd / TiKV) | **BFT** (مثل PBFT / HotStuff) |
-| --- | --- | --- |
-| **نموذج الأعطال** | **Crash-Fault Tolerant (CFT):** العقد تتعطل أو تنفصل لكنها لا تزوّر الرسائل | **Byzantine Fault Tolerant:** العقد المخترَقة قد ترسل رسائل متناقضة أو مزوّرة |
-| **الحد الأدنى لتحمّل `f` عطلًا** | **`2f + 1`** (3 عقد لتحمّل عطل 1، و5 لتحمّل 2) | **`3f + 1`** (4 عقد لتحمّل عقدة خبيثة واحدة) |
-| **التكلفة والاستخدام** | أسرع وأبسط — قواعد البيانات وأنظمة التخزين الداخلية | جولات تواقيع تشفيرية أكثر — الشبكات المفتوحة وبيئات انعدام الثقة |
-
-### **Raft** مقابل **Paxos / Multi-Paxos**
-
-| المعيار | **Raft** | **Paxos / Multi-Paxos** |
-| --- | --- | --- |
-| **البنية والفهم** | مُقسّم صراحةً (انتخاب قائد، نسخ سجل، أمان) لتسهيل التنفيذ | Basic Paxos لقرار واحد؛ Multi-Paxos يترك تفاصيل كثيرة للتطبيق |
-| **السجل والفجوات** | **قائد قوي وسجل متصل بلا فجوات**؛ البيانات تتدفق من القائد للتابعين فقط | يسمح بقبول قيم خارج الترتيب مع فجوات تُملأ لاحقًا |
-| **تغيير العضوية** | محدّد صراحةً في الورقة عبر **`Joint Consensus` (§6)** | غير محدّد في البروتوكول الأساسي ويتطلب امتدادات مخصّصة |
-| **أمثلة إنتاجية** | `etcd`، `TiKV`، `CockroachDB`، `Consul` | Google `Chubby`/`Spanner`، `Cassandra` LWT |
-
-### مقارنة نماذج الاتساق (Consistency Models)
-
-| نموذج الاتساق | الترتيب الزمني الحقيقي (Real-Time) | الترتيب الكلي العام (Total Order) | التكلفة والتوفر | مثال عملي |
-| --- | --- | --- | --- | --- |
-| **الخطّية (`Linearizability`)** | **نعم** — كل قراءة ترى أحدث كتابة مكتملة زمنيًا | **نعم** | أعلى زمن استجابة؛ يتوقف الجانب المعزول عند الانقسام (CP) | قراءات `ReadIndex` في **Raft** / `etcd` |
-| **التسلسلي (`Sequential Consistency`)** | **لا** — لا يلتزم بساعة الجدار بين العملاء | **نعم** — جميع العقد ترى نفس الترتيب مع حفظ ترتيب كل عميل | أقل تقييدًا من الخطّية لكنه ما زال يتطلب تنسيقًا عامًا | عملاء قراءة فقط يقرؤون رتيبًا (Monotonically) من تابع متأخر قليلًا يطبّق السجل بالترتيب دون خرق ترتيب برنامج كل عميل |
-| **السببي (`Causal Consistency`)** | **لا** | **لا** — يحفظ فقط ترتيب السبب والنتيجة (الأحداث المتزامنة قد تُرى بترتيب مختلف) | **أقوى نموذج متوفر تحت الانقسام (AP)** | ساعات المتجهات (Vector Clocks) و **CRDTs** |
-
-- **قاعدة DST الذهبية (FoundationDB / TigerBeetle):** اعزل الوقت والشبكة والعشوائية خلف سمات (`Clock`/`Network`/`Rng`)؛ هكذا يعمل **نفس كود آلة الحالات** في الإنتاج وفي محاكي أحادي الخيط دون تعديل.
-- **تكامل DST (الصندوق الأبيض) مع Jepsen (الصندوق الأسود):**
-  - **دور DST:** يختبر منطق البروتوكول داخل العملية بسرعة وحتمية كاملة (ملايين الجداول ببذرة قابلة للتكرار)، لكنه يعتمد على شبكة وقرص مُحاكَيَين.
-  - **دور Jepsen المكمّل:** يشغّل الثنائيات الحقيقية على شبكة ونظام تشغيل وقرص فعليين، ويحقن أعطالًا واقعية (انقسامات `iptables`، قتل عمليات `SIGKILL`، انحراف الساعة)، ثم يتحقّق من السجل التاريخي للعملاء عبر مدقّقات متخصّصة مثل **Knossos** (لفحص خطّية كائن واحد — Single-Object Linearizability) و **Elle** (لفحص عزل المعاملات والتسلسلية الصارمة — Transactional Isolation & Strict Serializability) لكشف علل التسلسل ونظام الملفات والنشر التي قد لا تظهر داخل المحاكي.
+---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا يتفوق DST على اختبارات التكامل بالشبكة الحقيقية؟** اختبار الشبكة الحقيقي بطيء وغير متكرر؛ أما DST فيضغط ساعات من الانقسامات وإعادة الترتيب في ملي ثوانٍ، وعند فشل ثابت أمان عند `seed=2026` تعيد تشغيل نفس البذرة حتميًا حتى إصلاح العلة.
-- **حدود الحتمية بصراحة:** تكون إعادة الإنتاج حتمية **فقط داخل بيئة المحاكاة أحادية الخيط**؛ تنكسر الحتمية فورًا إذا تسرّب أي مصدر عشوائية خارجي مثل `SystemTime::now()` أو `thread::spawn` غير المُجدوَل أو التكرار على **`HashMap`** (بسبب بذرة `SipHash` العشوائية في كل تشغيل) أو إدخال/إخراج حقيقي من نظام التشغيل.
-- **ديمومة الحالة الدائمة (`current_term`، `voted_for`، `log`) وحقن الأعطال متعدد البذور (`Crash / Restart` + `Partitions`):**
-  - **لماذا الحفظ قبل الردّ على أي RPC إلزامي؟** تفرض ورقة Raft تثبيت الثلاثية الدائمة (`current_term` و `voted_for` و `log`) على التخزين المستقر (عبر `fsync` في الإنتاج) **قبل** إرسال أي ردّ على `RequestVote` أو `AppendEntries`. نسيان حفظ `voted_for` قبل الردّ يسمح لعقدة تنهار وتُعيد التشغيل بنسيان صوتها والتصويت لمرشّح ثانٍ في **نفس الدورة (`term`)**، فيُخرق **Election Safety**؛ ونسيان حفظ `log` قد يُفقد مداخل ملتزَم بها بعد إعادة التشغيل فيُخرق **State Machine Safety**.
-  - **حقن الأعطال الحتمي متعدد البذور:** يختبر الـ DST الإنتاجي العنقود عبر عشرات البذور بحقن متزامن لانقسامات الشبكة (`Partitions`)، وإسقاط الرسائل وتكرارها وإعادة ترتيبها، وتعطّل العقد وإعادة تشغيلها مع إسقاط الحالة المتطايرة واستعادة الحالة الدائمة فقط.
-  - **حدود المحاكي المرجعي مقابل مختبر التدريب:** يركّز [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) (ووحداته `src/raft_dst/{cluster,node,sim_kernel}.rs`) على محاكاة أعطال الشبكة في الذاكرة مع `Pre-Vote` و `InstallSnapshot` و `ReadIndex` دون محاكاة قرص دائم؛ أمّا مختبر التنفيذ العملي في [`ex-04-atomics/src/raft.rs`](../exercises/ex-04-atomics/src/raft.rs) فيُدرّبك مباشرةً على ديمومة الحالة الدائمة وتعطّل العقد وإعادة تشغيلها تحت محاكي أعطال حتمي متعدد البذور.
+| المعيار | **Raft** (`etcd` / `TiKV`) | **BFT** (`PBFT` / `HotStuff`) |
+| --- | --- | --- |
+| **نموذج الأعطال** | أعطال توقّف وانقطاع شبكة فقط (`CFT`) | عقد خبيثة قد تزوّر أو تناقض رسائلها |
+| **الحد الأدنى لتحمّل `f` عطلًا** | `2f + 1` (3 لتحمّل 1، و 5 لتحمّل 2) | `3f + 1` (4 لتحمّل عقدة خبيثة واحدة) |
+| **الاستخدام الأنسب** | قواعد البيانات والتنسيق الداخلي الموثوق | الشبكات المفتوحة وبيئات انعدام الثقة |
+
+---
+
+## قسم متقدم يمكن تخطيه: `ReadIndex`، `Pre-Vote`، `InstallSnapshot`، و `HotStuff BFT`
+
+> هذا القسم يجمع التحصينات الإنتاجية العميقة لـ Raft و BFT؛ يمكنك تخطيه في القراءة الأولى والعودة إليه عند بناء عنقود حقيقي.
+
+- **تسييج القراءات (`ReadIndex`):** قد يظن قائد معزول أنه ما زال قائدًا ويعيد بيانات قديمة. لضمان **الخطّية (`Linearizability`)** يلزم: (1) إلحاق مدخل `No-Op` عند الانتخاب وتأكيده بنصاب، (2) تأكيد القيادة بنبضة `AppendEntries` من أغلبية في الدورة نفسها، (3) انتظار تطبيق آلة الحالات حتى `read_index`.
+- **التصويت المسبق (`Pre-Vote`):** يمنع تابعًا معزولًا من رفع `term` مرارًا وإجبار قائد سليم على التنحّي عند التئام الشبكة؛ يدخل التابع حالة `PreCandidate` ويستطلع الأغلبية قبل رفع `term`.
+- **ضغط السجل (`InstallSnapshot`):** يقصّ السجل عند `(snapshot_index, snapshot_term)`؛ وإذا تأخر تابع لما قبل اللقطة يرسل القائد اللقطة دفعة واحدة ثم يواصل بـ `AppendEntries`.
+- **ديمومة الحالة وتغيير العضوية:** يجب تثبيت `(current_term, voted_for, log)` على القرص (`fsync`) قبل الردّ على أي `RPC`؛ ولتغيير عضوية العنقود نستخدم `Joint Consensus` (`C_old,new` ثم `C_new`) أو تغيير عقدة واحدة كل مرة.
+- **الإجماع البيزنطي (HotStuff وكشف الازدواجية):** النسخة المبسّطة في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) توضّح مرحلتي `Prepare` ← `Commit` وقفل `locked_qc` وقاعدة `safeNode` وتقاطع النصاب البيزنطي `2q - n >= f + 1` وكاشف الازدواجية `EquivocationDetector` (بينما HotStuff الأصلي ثلاثي المراحل لاستجابة خطّية عند تبديل الجولة).
+- **تكامل `DST` مع `turmoil` و `Jepsen`:** استخدم `turmoil` لمحاكاة مهام `Tokio` الحقيقية، و `Jepsen` (`Knossos`/`Elle`) لاختبار الثنائيات على شبكة وقرص حقيقيين؛ وتذكّر إعادة الأخطاء كقيم `Result` مكتوبة بدل `panic!` ليتمكن المحاكي من تسجيل البذرة الفاشلة.
+
+---
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `HashMap` للتكرار على العقد أو الرسائل داخل محاكي DST مع افتراض أن التشغيل سيبقى حتميًا.
-> **التصحيح:** يولّد `HashMap` في Rust بذرة `SipHash` عشوائية في كل تشغيل، مما يغيّر ترتيب إرسال الرسائل ويكسر مطابقة البذرة؛ استخدم **`BTreeMap`** و **`BTreeSet`** و **`BinaryHeap`** و **`Vec`** في كل كود محاكاة حتمي.
+> **الخطأ:** استخدام `HashMap` للتكرار على العقد أو الرسائل داخل محاكي `DST` مع افتراض أن التشغيل سيبقى حتميًا.
+> **التصحيح:** يولّد `HashMap` بذرة `SipHash` مختلفة في كل تشغيل فتكسر الحتمية؛ استخدم `BTreeMap` و `BTreeSet` و `BinaryHeap` و `Vec` في كل محاكاة حتمية.
 
 ## توقّع النتيجة
 
-وفق قيد الانتخاب في **Raft §5.4.1 (`Election Restriction`)**، إذا تقدّم مرشّح بسجل أقصر لكنه يحمل دورة أحدث `(term=3, idx=2)` أمام ناخب بسجل أطول في دورة أقدم `(term=2, idx=10)`، هل يمنحه الناخب صوته؟ وما ناتج الدالة التالية للحالات الثلاث؟
+وفق قيد الانتخاب في **Raft §5.4.1**، إذا تقدّم مرشّح بسجل أقصر لكنه يحمل دورة أحدث `(term=3, idx=2)` أمام ناخب بسجل أطول في دورة أقدم `(term=2, idx=10)`، ما ناتج الدالة التالية للحالات الثلاث؟
 
 ```rust
-// Raft §5.4.1: سجل المرشّح محدَّث على الأقل مثل الناخب إذا كانت دورته الأخيرة أكبر،
-// أو تساوت الدورتان وكان فهرسه الأخير أكبر أو مساويًا.
 fn is_log_up_to_date(cand: (u64, u64), voter: (u64, u64)) -> bool {
     cand >= voter
 }
@@ -397,47 +176,34 @@ for (label, cand, voter) in cases {
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع: **`shorter_newer_term -> true`** ثم **`same_term_shorter -> false`** ثم **`same_term_equal -> true`**.
-تقارن الـ Tuple في Rust الحقل الأول (`last_term`) قبل الثاني (`last_idx`) معجميًا؛ لذا تغلب الدورة الأحدث طولَ السجل الأقدم، وعند تساوي الدورة يشترط Raft §5.4.1 أن يكون الفهرس مساويًا أو أكبر لضمان **Leader Completeness**.
+سيطبع **`shorter_newer_term -> true`** ثم **`same_term_shorter -> false`** ثم **`same_term_equal -> true`**.
+تقارن الـ Tuple في Rust الحقل الأول (`last_term`) قبل الثاني (`last_idx`)؛ لذا تغلب الدورة الأحدث طولَ السجل الأقدم، وعند تساوي الدورة يشترط Raft أن يكون الفهرس مساويًا أو أكبر.
 
 </details>
 
 ## تحدي
 
-اكتب دالة `honest_overlap(nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize) -> Option<usize>` تفحص سلامة تقاطع نصابين (قد يكونان غير متساويين) داخل عنقود من `nodes` عقدة بوجود ما يصل إلى `byzantine` عقدة خبيثة:
-
-- احسب حجم التقاطع الإجباري بمبدأ برج الحمام: `(quorum_a + quorum_b).saturating_sub(nodes)`.
-- إذا تجاوز التقاطع `byzantine`، أعد `Some(overlap - byzantine)` كحدّ أدنى مضمون للعقد الصادقة المشتركة؛ وإلّا أعد `None` لاحتمال Split-Brain.
-- اختبرها على عنقود من `6` عقد مع `byzantine = 1` للأزواج `(3, 3)` و `(4, 4)` و `(5, 5)` و `(5, 4)`.
+اكتب دالة `honest_overlap(nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize) -> Option<usize>` تحسب الحدّ الأدنى المضمون للعقد الصادقة المشتركة بين نصابين داخل عنقود من `nodes` عقدة بوجود `byzantine` عقدة خبيثة (`overlap = (quorum_a + quorum_b).saturating_sub(nodes)`، ثم طرح `byzantine` وإرجاع `Some` فقط إن بقي `>= 1`). اختبرها على عنقود من `6` عقد مع `byzantine = 1`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 fn honest_overlap(
-    nodes: usize,
-    quorum_a: usize,
-    quorum_b: usize,
-    byzantine: usize,
+    nodes: usize, quorum_a: usize, quorum_b: usize, byzantine: usize,
 ) -> Option<usize> {
-    if quorum_a > nodes || quorum_b > nodes {
-        return None;
-    }
+    if quorum_a > nodes || quorum_b > nodes { return None; }
     let overlap = (quorum_a + quorum_b).saturating_sub(nodes);
     overlap.checked_sub(byzantine).filter(|&honest| honest >= 1)
 }
 
-// عنقود من 6 عقد يتحمّل عقدة بيزنطية واحدة (byzantine = 1):
-assert_eq!(honest_overlap(6, 3, 3, 1), None); // تقاطع 0 -> Split-Brain فوري
-assert_eq!(honest_overlap(6, 4, 4, 1), Some(1)); // تقاطع 2 -> عقدة صادقة واحدة على الأقل
-assert_eq!(honest_overlap(6, 5, 5, 1), Some(3)); // نصاب PBFT/HotStuff (n - f = 5)
-assert_eq!(honest_overlap(6, 5, 4, 1), Some(2)); // انقسام غير متماثل آمن
-println!("honest_overlap verified: (6, 5, 5, 1) -> {:?}", honest_overlap(6, 5, 5, 1));
-// honest_overlap verified: (6, 5, 5, 1) -> Some(3)
+assert_eq!(honest_overlap(6, 3, 3, 1), None);
+assert_eq!(honest_overlap(6, 4, 4, 1), Some(1));
+assert_eq!(honest_overlap(6, 5, 5, 1), Some(3));
+assert_eq!(honest_overlap(6, 5, 4, 1), Some(2));
+println!("honest_overlap=(6,5,5,1)->{:?}", honest_overlap(6, 5, 5, 1));
+// honest_overlap=(6,5,5,1)->Some(3)
 ```
-
-- **قاعدة الأمان (Safety):** أي نصابين `q_a` و `q_b` يضمنان عدم تضارب القرارات فقط عندما يحققان `q_a + q_b - n >= f + 1`، لأن طرح `f` عقدة بيزنطية يُبقي عقدة صادقة واحدة على الأقل تشهد على القرار السابق.
-- **الموازنة مع الحيوية (Liveness):** رفع النصاب يزيد عدد العقد الصادقة في التقاطع، لكن أي نصاب يتجاوز `n - f` سيتوقف عن التقدم إذا صمتت `f` عقدة في وقت واحد.
 
 </details>
 
@@ -446,8 +212,8 @@ println!("honest_overlap verified: (6, 5, 5, 1) -> {:?}", honest_overlap(6, 5, 5
 
 ---
 
-- يضمن **Raft (`2f+1`)** سلامة الإجماع عبر تزايد الدورات (`term`)، وحداثة السجل في `RequestVote`، وقاعدة الالتزام في الدورة الحالية (§5.4.2)، وتسييج قراءات القائد (`ReadIndex`).
+- يقوم **Raft (`2f+1`)** على ثلاث ركائز: قائد واحد لكل دورة (`Term`)، أغلبية متقاطعة (`Quorum = n/2 + 1`)، والالتزام الآمن في الدورة الحالية.
 - اختر **BFT (`3f+1`)** عندما لا تثق بصدق العقد المشاركة.
-- طبّق **DST** بعزل `Clock`/`Network`/`Rng` واستخدام `BinaryHeap` و`BTreeMap` داخل محاكي أحادي الخيط لإعادة إنتاج أعطال التزامن حتميًا ضمن حدود بيئة المحاكاة.
+- طبّق **DST** بعزل الساعة والشبكة والعشوائية واستخدام `BinaryHeap` و `BTreeMap` لإعادة إنتاج أعطال التزامن حتميًا ببذرة واحدة.
 
-**المصادر:** [ورقة Raft (Ongaro & Ousterhout)](https://raft.github.io/raft.pdf)، [أطروحة Raft للدكتوراه — `Pre-Vote` و`InstallSnapshot` (Ongaro)](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf)، [ورقة HotStuff BFT (Yin et al.)](https://arxiv.org/abs/1803.05069)، [DDIA Ch. 8–9 (Kleppmann)](https://dataintensive.net/)، [ورقة PBFT (Castro & Liskov)](https://pmg.csail.mit.edu/papers/osdi99.pdf)، [Database Internals (Petrov)](https://www.databass.dev/)، [FoundationDB Simulation & Testing](https://apple.github.io/foundationdb/testing.html)، [TigerBeetle DST (VOPR)](https://docs.tigerbeetle.com/about/vopr/)، [توثيق `turmoil`](https://docs.rs/turmoil) | **السابق:** [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](05b-durable-queues-and-graceful-workers.md) | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [ورقة Raft (Ongaro & Ousterhout)](https://raft.github.io/raft.pdf)، [أطروحة Raft للدكتوراه — `Pre-Vote` و `InstallSnapshot` (Ongaro)](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf)، [ورقة HotStuff BFT (Yin et al.)](https://arxiv.org/abs/1803.05069)، [DDIA Ch. 8–9 (Kleppmann)](https://dataintensive.net/)، [ورقة PBFT (Castro & Liskov)](https://pmg.csail.mit.edu/papers/osdi99.pdf)، [Database Internals (Petrov)](https://www.databass.dev/)، [FoundationDB Simulation & Testing](https://apple.github.io/foundationdb/testing.html)، [TigerBeetle DST (VOPR)](https://docs.tigerbeetle.com/about/vopr/)، [توثيق `turmoil`](https://docs.rs/turmoil) | **السابق:** [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و `WAL`)](05b-durable-queues-and-graceful-workers.md) | **التالي:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) | **الدليل:** [دليل المستوى](./README.md)
