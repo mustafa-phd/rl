@@ -1,48 +1,39 @@
 # 2.1 الهياكل، التعدادات، والأنواع الجبرية (ADTs & Pattern Matching)
 
-تجمع Rust بين **الأنواع الجُدائية (`Product Types` — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (`Sum Types` — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة، وتخطيط ذاكرة مضغوط يستغل **تحسين الفجوات (`Niche Optimization`)** لإلغاء وسم التعداد عند الإمكان.
+في كثير من البرامج نحتاج إلى تمثيل شيئين أساسيين: بيانات تجتمع حقولها معًا دائمًا (مثل عنوان خادم ورقم منفذه)، أو حالة واحدة بالضبط من عدة احتمالات (مثل زائر أو مستخدم مسجّل أو حساب موقوف). في Rust، يبني الهيكل **`struct`** البيانات المجتمعة، ويبني التعداد **`enum`** الحالات المتبادلة، وتجبرك **`match`** على تغطية كل حالة دون نسيان.
 
-**خريطة الدرس:** نبدأ ببناء الهياكل (`struct` المسمّاة والصفّية `Tuple Structs`) وماكرو **`format!`** ودوال `impl` (`&self` مقابل `self`)، ثم التعدادات (`enum`) والمطابقة الشاملة وحارسها (`Match Guard`) و**مثال عملي** جامع، ثم **تخطيط الذاكرة والحشو** و**تحسين الفجوات (`Niche Optimization`)**، ثم روابط الأنماط (`ref` / `@`) وتحديث الهياكل و`#[non_exhaustive]`، وأخيرًا **تمرير الأخطاء بـ `?`**.
+**خريطة الدرس:** نبدأ ببناء الهياكل (`struct` المسمّاة والصفّية `Tuple Structs`) وماكرو **`format!`** ودوال `impl` (`&self` مقابل `self`)، ثم التعدادات (`enum`) والمطابقة الشاملة وحارسها (`Match Guard`) و **مثال عملي** جامع، ثم روابط الأنماط (`ref` / `@`) وتحديث الهياكل و `#[non_exhaustive]`، ثم تمرير الأخطاء بـ **`?`**، ونختم بقسم متقدم اختياري حول تخطيط الذاكرة وتحسين الفجوات.
 
 ## 1. بناء الهيكل (`struct`): الحقول المسمّاة والهياكل الصفّية (`Tuple Structs`)
 
-عندما تحتاج إلى تمثيل كيان يتكوّن من عدة بيانات متلازمة — مثل نقطة اتصال شبكية تجمع عنوان الخادم `host` ورقم المنفذ `port` — يجمع الهيكل **`struct`** (نوع جُدائي: *AND*) هذه الحقول تحت اسم نوع واحد واضح بدل تمرير متغيرات متفرقة.
+**المشكلة في جملة:** كيف تجمع عدة بيانات متلازمة في كيان واحد بدل تمرير متغيرات متفرقة يسهل الخلط بينها؟
 
-ننشئ نسخة من الهيكل بذكر اسم كل حقل وقيمته، ونقرأ الحقول بالنقطة (`ep.host` و `ep.port`):
+**تشبيه حسي واضح:** فكّر في الهيكل **`struct`** مثل بطاقة هوية رسمية تحتوي على حقول ثابتة يجب وجودها معًا في كل بطاقة: الاسم والرقم وتاريخ الانتهاء.
+
+**كود قصير:** ننشئ هيكل `Endpoint` بحقول مسمّاة، وهيكلًا صفيًا `Port(u16)` لإعطاء رقم المنفذ نوعًا مستقلًا:
 
 ```rust
 struct Endpoint { host: String, port: u16 }
-
-let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
-println!("{}:{}", ep.host, ep.port);
-// 127.0.0.1:443
-```
-
-وأحيانًا تريد إعطاء **اسم نوع مستقل** لقيمة واحدة أو بضع قيم دون الحاجة إلى تسمية كل حقل (مثل تمييز رقم منفذ `Port` عن أي `u16` عادي كي لا تختلط المعاني). هنا نستخدم **الهيكل الصفي (`Tuple Struct`)** مثل `struct Port(u16);`: يُبنى باستدعاء اسمه مع القيم بين قوسين، وتُقرأ حقوله بالفهرسة النقطية **`.0` و `.1`** تمامًا مثل الصفوف (`Tuples`) التي درسناها في المستوى الأول:
-
-```rust
 struct Port(u16);
 
+let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
 let https = Port(443);
-println!("port={}", https.0);
-// port=443
+println!("{}:{} | port={}", ep.host, ep.port, https.0);
+// 127.0.0.1:443 | port=443
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يجمع `Endpoint` حقلين (`host` و `port`) في نوع واحد؛ فيُعرف هذا النمط بالأنواع التركيبية (`Product Types` — الحقل الأول **و** الثاني معًا).
+2. نقرأ حقول الهيكل المسمّى بالنقطة (`ep.host` و `ep.port`).
+3. يعطي الهيكل الصفي (`Tuple Struct`) مثل `struct Port(u16);` اسم نوع مستقلًا يمنع خلط المنفذ بأي `u16` عادي، وتُقرأ قيمته بـ **`.0`** تمامًا مثل الصفوف (`Tuples`).
 
 ## 2. ماكرو `format!` وبناء الدوال داخل `impl` (`Self`، `&self`، و `self`)
 
-قبل كتابة دوال تُعيد نصوصًا منسّقة، تعرّف على ماكرو **`format!`**: يعمل تمامًا مثل `println!` بالصيغة نفسها (`"{}:{}"` أو `"{x}"`)، لكنه بدل الطباعة على الشاشة **يُعيد نصًا مملوكًا من النوع `String`** يمكنك حفظه أو إرجاعه من دالة:
+**المشكلة في جملة:** كيف تربط السلوك بالهيكل، ومتى تقرأ بياناته دون أن تستهلكه؟
 
-```rust
-let host = "127.0.0.1";
-let port = 443u16;
-let addr: String = format!("{host}:{port}");
-println!("{addr}");
-// 127.0.0.1:443
-```
+**تشبيه حسي واضح:** **`&self`** مثل موظف يقرأ بطاقتك ويعيدها إليك، أما **`self`** فمثل تسليم البطاقة نهائيًا لإتلافها واستخراج شريحتها.
 
-لربط الدوال بهيكل `Endpoint`، نضعها داخل كتلة **`impl Endpoint`**. تشير **`Self`** داخل `impl` إلى النوع نفسه (`Endpoint`)، وكتابة `port` تختصر `port: port`، بينما تنشئ **`String::from(host)`** نصًا مملوكًا من الشريحة `&str`. أما الفرق بين **`&self`** و **`self`** فحاسم في الملكية:
-- **`&self` (استعارة للقراءة):** تقرأ الدالة الحقول وتُبقي النسخة صالحة للاستخدام بعدها.
-- **`self` (استهلاك الملكية):** تنقل الدالة ملكية الهيكل كاملًا لتُخرج حقله دون نسخ، ويُبطَل المتغير الأصلي بعدها.
+**كود قصير:** ماكرو **`format!`** يعمل مثل `println!` لكنه يعيد `String` مملوكًا، وكتلة **`impl`** تربط الدوال بالهيكل:
 
 ```rust
 struct Endpoint { host: String, port: u16 }
@@ -58,11 +49,18 @@ println!("{} -> {}", ep.describe(), ep.into_host());
 // 127.0.0.1:443 -> 127.0.0.1
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تشير **`Self`** داخل `impl Endpoint` إلى النوع نفسه، وكتابة `port` تختصر `port: port`.
+2. تقرأ `describe(&self)` الحقول بالاستعارة فتبقى `ep` صالحة بعدها، وتبني النص عبر **`format!`**.
+3. تستهلك `into_host(self)` ملكية `ep` لتُخرج `self.host` دون نسخ، ويُبطَل المتغير `ep` بعدها مباشرةً.
+
 ## 3. التعدادات (`enum`)، المطابقة الشاملة، وحارس المطابقة (`Match Guard`)
 
-التعداد **`enum`** (نوع مجموعي: *OR*) يمثّل **حالة واحدة بالضبط** من عدة احتمالات، ويمكن لكل متغيّر أن يحمل شكله الخاص: حالة وحدة بلا بيانات (`Anonymous`)، حالة هيكلية بحقول مسمّاة (`Token { user_id, scope }`)، أو حالة صفّية (`Revoked(u64)`).
+**المشكلة في جملة:** كيف تمثّل قيمة تكون في حالة واحدة فقط من عدة حالات، لكل حالة منها بياناتها الخاصة؟
 
-عند تفريغ `ev: &AuthEvent` عبر **`match`**، يمكنك إضافة **حارس مطابقة (`Match Guard`)** مثل `if *scope == "admin"` (حيث يفكّ `*scope` طبقة المرجع لأن `ev` مرجع)، وإذا فشل الشرط ينتقل التنفيذ إلى الذراع التالي:
+**تشبيه حسي واضح:** فكّر في التعداد **`enum`** مثل إشارة مرور أو تذكرة دخول: إما أنك زائر بلا تذكرة، أو حامل تذكرة برقم وصلاحية، أو حساب موقوف — يستحيل أن تكون حالتين معًا في اللحظة نفسها.
+
+**كود قصير:** يجمع `enum` الحالات المتبادلة (`Sum Types` — حالة **أو** أخرى)، ويضيف حارس المطابقة (`if *scope == "admin"`) شرطًا إضافيًا:
 
 ```rust
 enum AuthEvent { Anonymous, Token { user_id: u64, scope: &'static str }, Revoked(u64) }
@@ -80,6 +78,11 @@ assert_eq!(audit(&AuthEvent::Token { user_id: 7, scope: "admin" }), "مشرف #7
 println!("{} | {}", audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
 // زائر | موقوف #9
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يحمل كل متغيّر في `AuthEvent` شكله الخاص: بلا بيانات (`Anonymous`)، أو بحقول مسمّاة (`Token`), أو صفيًا (`Revoked(u64)`).
+2. يختبر `match` الأذرع بالترتيب؛ وإذا فشل شرط الحارس `if *scope == "admin"` ينتقل للذراع التالي.
+3. يجبرك المترجم على تغطية جميع الحالات دون نسيان أي متغيّر.
 
 ### خطأ قريب (Near-Miss): نسيان حالة في `match`
 
@@ -101,139 +104,34 @@ println!("{}", label(State::HalfOpen));
 
 ## مثال عملي: دمج `Endpoint` و `AuthEvent` في سجل تدقيق واحد
 
-بعد بناء الهيكل والتعداد والمطابقة وحارسها على حدة، نجمعها معًا لطباعة نقطة الاتصال مع سلسلة أحداث المصادقة:
+نجمع الهيكل والتعداد والمطابقة وحارسها معًا لطباعة نقطة الاتصال مع سلسلة أحداث المصادقة:
 
 ```rust
 struct Endpoint { host: String, port: u16 }
-impl Endpoint {
-    fn new(host: &str, port: u16) -> Self { Self { host: String::from(host), port } }
-    fn describe(&self) -> String { format!("{}:{}", self.host, self.port) }
-    fn into_host(self) -> String { self.host }
-}
-
-enum AuthEvent { Anonymous, Token { user_id: u64, scope: &'static str }, Revoked(u64) }
+impl Endpoint { fn describe(&self) -> String { format!("{}:{}", self.host, self.port) } }
+enum AuthEvent { Anonymous, Token { id: u64, admin: bool }, Revoked(u64) }
 fn audit(ev: &AuthEvent) -> String {
     match ev {
         AuthEvent::Anonymous => String::from("زائر"),
-        AuthEvent::Token { user_id, scope } if *scope == "admin" => format!("مشرف #{user_id}"),
-        AuthEvent::Token { user_id, scope } => format!("مستخدم #{user_id} ({scope})"),
+        AuthEvent::Token { id, admin } if *admin => format!("مشرف #{id}"),
+        AuthEvent::Token { id, .. } => format!("مستخدم #{id}"),
         AuthEvent::Revoked(id) => format!("موقوف #{id}"),
     }
 }
-
-let ep = Endpoint::new("127.0.0.1", 443);
-println!("{} -> host={}", ep.describe(), ep.into_host());
-// 127.0.0.1:443 -> host=127.0.0.1
-let events = [
-    AuthEvent::Anonymous,
-    AuthEvent::Token { user_id: 7, scope: "admin" },
-    AuthEvent::Revoked(9),
-];
-for ev in events {
-    println!("{}", audit(&ev));
-    // زائر
-    // مشرف #7
-    // موقوف #9
-}
+let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
+let _ = (audit(&AuthEvent::Anonymous), audit(&AuthEvent::Revoked(9)));
+println!("{} | {}", ep.describe(), audit(&AuthEvent::Token { id: 7, admin: true }));
+// 127.0.0.1:443 | مشرف #7
 ```
 
 ---
 
-## تخطيط الذاكرة، تحسين الفجوات (`Niche Optimization`)، وحشو الهياكل
+## 4. روابط الأنماط المتقدمة: `ref` / `ref mut`، `@`، أنماط الشرائح، وتحديث الهياكل
 
-### 1. تحسين الفجوات وإلغاء الوسم (`Discriminant Elision`)
+عند مطابقة قيمة مملوكة (`match pkt`)، ينقل النمط الافتراضي ملكية الحقول غير الـ `Copy` (مثل `String`) إلى متغير الذراع — ما يُسبّب **نقلًا جزئيًا (`Partial Move`)** يمنع استخدام الهيكل الأصلي بعدها.
 
-في الأصل، يشغل `enum` في الذاكرة حجم **أكبر حالة + وسم التمييز (`Discriminant`) + الحشو (`Padding`)** لمواءمة المحاذاة (`Alignment`). لذلك فإن `Option<u64>` يشغل **16 بايت** على معماريات 64-بت (8 بايت للـ `u64` + 1 بايت للوسم + 7 بايت حشو؛ بينما قد يصبح 12 بايت على معماريات 32-بت)؛ لأن جميع أنماط البتات `2^64` صالحة كقيم لـ `u64`.
-
-لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (`Niche`)** — مثل القيمة `0` في المراجع غير الفارغة (`&T`) والأعداد غير الصفرية (`NonZeroU64`, `NonZeroUsize`) أو القيم `2..=255` في `bool` — يُخزّن مترجم Rust حالة `None` داخل تلك الفجوة مباشرةً **ويلغي بايت الوسم بالكامل (0 بايت إضافية)** (وينطبق المبدأ نفسه على المؤشرات الذكية التي سندرسها في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md)).
-
-ويعمل هذا التحسين عبر **عدة مستويات متداخلة**؛ فيظل **`Option<Option<bool>>`** بحجم **1 بايت فقط**. لكن **قيم الوسم الخام غير مضمونة (`Unspecified`)** بين إصدارات المترجم (تجريبيًا على `rustc 1.100.1`: `Some(Some(false))=0`، `Some(Some(true))=1`، `Some(None)=2`، و`None=255`). لذا لا تعتمد على البايتات الخام بـ `transmute` دون `#[repr(u8)]`؛ الضمان المستقر هو `size_of` فقط:
-
-```text
-Option<u64> (16 بايت — لا توجد فجوة):
-┌─────────┬───────────────┬──────────────────────┐
-│ tag (1B)│ padding (7B)  │   u64 payload (8B)   │
-└─────────┴───────────────┴──────────────────────┘
-
-Option<NonZeroU64> أو Option<&T> (8 بايت — فجوة الصفر تمثّل None):
-┌────────────────────────────────────────────────┐
-│  0x0000_0000_0000_0000 => None                 │
-│  أي قيمة غير صفرية     => Some(val)            │
-└────────────────────────────────────────────────┘
-```
-
-لاحظ في المقطع التالي كيف يثبت `size_of` إلغاء الوسم على `NonZeroU64` والمراجع وحتى `Option<Option<bool>>`:
-
-```rust
-use std::mem::size_of;
-use std::num::{NonZeroU64, NonZeroUsize};
-
-assert_eq!(size_of::<Option<u64>>(), 16);
-assert_eq!(size_of::<Option<NonZeroU64>>(), 8);
-assert_eq!(size_of::<Option<NonZeroUsize>>(), size_of::<usize>());
-assert_eq!(size_of::<Option<&u64>>(), size_of::<usize>());
-assert_eq!(size_of::<Option<Option<bool>>>(), 1);
-println!("niche ok: Option<NonZeroU64>={}B", size_of::<Option<NonZeroU64>>());
-// niche ok: Option<NonZeroU64>=8B
-```
-
-### 2. حشو الهياكل (`#[repr(Rust)]` مقابل `#[repr(C)]`) وتمثيل الوسم (`#[repr(u8)]`)
-
-يعيد `rustc` تلقائيًا في **`#[repr(Rust)]`** ترتيب حقول الهياكل لتقليل بايتات الحشو، بينما يُجبر **`#[repr(C)]`** المترجم على إبقاء ترتيب الحقول كما كُتبت (ضروري لحدود FFI). فلهيكل حقوله `(u8, u64, u8)`:
-- بـ **`#[repr(Rust)]`** يعيد المترجم ترتيبها إلى `(u64, u8, u8)` ← **16 بايت** فقط (8 + 1 + 1 + 6 حشو).
-- بـ **`#[repr(C)]`** تبقى بالترتيب `(u8, 7B pad, u64, u8, 7B pad)` ← **24 بايت**!
-- أما للتعدادات الخالية من البيانات (رموز البروتوكولات السلكية)، فيفرض **`#[repr(u8)]`** حجم بايت واحد بالضبط للوسم مع قيم صريحة:
-
-```rust
-use std::mem::size_of;
-
-struct RustLayout { a: u8, b: u64, c: u8 }
-#[repr(C)]
-struct CLayout { a: u8, b: u64, c: u8 }
-#[repr(u8)]
-enum WireStatus { Ok = 0, Denied = 1 }
-
-let r = RustLayout { a: 1, b: 2, c: 3 };
-let c = CLayout { a: 1, b: 2, c: 3 };
-assert_eq!((r.a, r.b, r.c), (c.a, c.b, c.c));
-assert_eq!(
-    (size_of::<RustLayout>(), size_of::<CLayout>(), size_of::<WireStatus>()),
-    (16, 24, 1),
-);
-assert_eq!((WireStatus::Ok as u8, WireStatus::Denied as u8), (0, 1));
-println!("Rust={}B vs C={}B", size_of::<RustLayout>(), size_of::<CLayout>());
-// Rust=16B vs C=24B
-```
-
-### 3. قيد الحجم الثابت وقت الترجمة (`E0072`) والحالات الضخمة في `enum`
-
-لأن كل `enum` يُحجز على المكدس بحجم أكبر حالة فيه، تبرز حالتان هندسيتان مهمتان:
-- **الحالة النادرة الضخمة:** إذا جمع `enum` بين حالة صغيرة (`Ping(u8)`) وحالة نادرة ضخمة (`Payload([u8; 256])`)، فستدفع **كل قيمة** من التعداد 257 بايت على المكدس مما يُضعف محلية الكاش (`Cache Locality`).
-- **التعداد التكراري المباشر (`Recursive ADT`):** إذا احتوى `enum` نفسه مباشرةً (مثل شجرة تعبير `Expr::Add(Expr, Expr)`), ينتج حجم لا نهائي وقت الترجمة فيرفضه `rustc` بالخطأ **`E0072`**.
-
-### خطأ قريب: تعداد تكراري بلا توجيه غير مباشر (`E0072`)
-
-عندما يحتوي التعداد قيمة من نوعه مباشرةً دون مؤشر ثابت الحجم، يعجز المترجم عن حساب حجمه على المكدس ويرفض التعريف فورًا:
-
-```rust
-// ❌ نوع تكراري بحجم لا نهائي وقت الترجمة
-enum BadExpr {
-    Val(i32),
-    Add(BadExpr, BadExpr), // خطأ ترجمة E0072: recursive type `BadExpr` has infinite size
-}
-let _ = BadExpr::Val(1);
-```
-
-**لماذا يفشل وما الحل؟** يحتاج المترجم إلى معرفة الحجم الدقيق لكل نوع بالبايت وقت الترجمة لحجزه على المكدس. وسنتعلّم في [الدرس 2.4 (المؤشرات الذكية)](04-smart-pointers-and-interior-mutability.md) كيف نكسر اللانهاية ونقلّص الحالات الضخمة بتخزين الابن أو المخزن المؤقت خلف مؤشر مالك ثابت الحجم على الكومة (`Heap`).
-
----
-
-## روابط الأنماط المتقدمة: `ref` / `ref mut`، `@`، أنماط الشرائح، وتحديث الهياكل
-
-عند مطابقة قيمة مملوكة (`match packet`)، ينقل النمط الافتراضي ملكية الحقول غير الـ `Copy` (مثل `String`) إلى متغير الذراع — ما يُسبّب **نقلًا جزئيًا (`Partial Move`)** يمنعك من استخدام الهيكل الأصلي بعدها.
-
-- **`ref` و `ref mut`:** بدل نقل الحقل من الهيكل، تنشئان مرجعًا (`&T` أو `&mut T`) إلى الحقل في مكانه مع إبقاء الملكية سليمة.
-- **رابط `@` (`name @ pattern`):** يتحقق من نمط فرعي (مثل مجال `400..=499`) **ويربط القيمة المطابقة باسم متغير في الوقت نفسه**:
+- **`ref` و `ref mut`:** بدل نقل الحقل، تنشئان مرجعًا (`&T` أو `&mut T`) إلى الحقل في مكانه مع إبقاء الملكية سليمة.
+- **رابط `@` (`name @ pattern`):** يتحقق من نمط فرعي (مثل `400..=499`) ويربط القيمة المطابقة باسم متغير في الوقت نفسه:
 
 ```rust
 struct Packet { id: u16, payload: String }
@@ -251,7 +149,7 @@ println!("updated={}", pkt.payload);
 // updated=not-found!
 ```
 
-وبالمثل، تتيح **أنماط الشرائح (`Slice Patterns`)** تفكيك الشرائح بلا فهرسة يدوية (`[]`، `[only]`، `[first, .., last]`)، بينما يبني **تحديث الهياكل الوظيفي (`..base`)** نسخة معدّلة مع نقل بقية الحقول غير الـ `Copy` من `base`:
+وتتيح **أنماط الشرائح (`Slice Patterns`)** تفكيك الشرائح بلا فهرسة يدوية (`[]`، `[only]`، `[first, .., last]`)، بينما يبني **تحديث الهياكل (`..base`)** نسخة معدّلة بنقل بقية الحقول:
 
 ```rust
 struct Packet { id: u16, payload: String }
@@ -289,84 +187,57 @@ println!("{}", pkt.payload); // خطأ ترجمة E0382: borrow of partially mov
 
 ---
 
-## تطوّر واجهات البرمجة بأمان مع `#[non_exhaustive]`
+## 5. تطوّر واجهات البرمجة بأمان مع `#[non_exhaustive]`
 
-شمولية `match` سيف ذو حدّين في المكتبات العامة (`Public Crates`): إذا أضفتَ حالة جديدة إلى `pub enum ApiError` في إصدار ثانوي (`1.1.0`)، فستنكسر كل المشاريع المستهلكة التي تكتب `match err` بلا ذراع افتراضية — ما يفرض كسر التوافق الدلالي (**SemVer Breaking Change**).
+شمولية `match` سيف ذو حدّين في المكتبات العامة: إذا أضفتَ حالة جديدة إلى `pub enum ApiError` في إصدار ثانوي (`1.1.0`)، فستنكسر المشاريع المستهلكة التي تكتب `match err` بلا ذراع افتراضية.
 
 تُحلّ هذه المعضلة بالسمة **`#[non_exhaustive]`**:
-- **على `pub enum`:** تُلزم المستهلكين **خارج الحزمة (`Downstream Crates`)** بإضافة ذراع `_ => ...` في كل `match`، مما يسمح لمؤلف المكتبة بإضافة حالات جديدة مستقبلًا دون كسر التوافق.
-- **على `pub struct`:** تمنع المستهلك الخارجي من إنشاء الهيكل مباشرةً بالصيغة الحرفية `Config { ... }` أو فكّه دون `..`، مما يسمح بإضافة حقول جديدة مستقبلًا بأمان.
-- **ملاحظة مهمة:** داخل الحزمة نفسها يظل `match` شاملًا ليُذكّرك المترجم بحالاتك الجديدة، بينما يُفرض `_` تلقائيًا على كل مستهلك خارجي.
+- **على `pub enum`:** تُلزم المستهلكين خارج الحزمة بإضافة ذراع `_ => ...` في كل `match`، ما يتيح إضافة حالات جديدة لاحقًا دون كسر التوافق.
+- **على `pub struct`:** تمنع المستهلك الخارجي من بناء الهيكل حرفيًا `Config { ... }` أو فكّه دون `..`، ما يسمح بإضافة حقول جديدة بأمان.
+- داخل الحزمة نفسها يظل `match` شاملًا ليُذكّرك المترجم بحالاتك الجديدة:
 
 ```rust
 mod api {
     #[non_exhaustive]
-    pub enum ApiError { Timeout, RateLimited { retry_after_secs: u64 }, Internal }
+    pub enum ApiError { Timeout, RateLimited(u64), Internal }
 }
-
 fn handle(err: &api::ApiError) -> String {
     match err {
-        api::ApiError::Timeout => String::from("أعد المحاولة لاحقًا"),
-        api::ApiError::RateLimited { retry_after_secs } => format!("انتظر {retry_after_secs}ث"),
-        // إلزامية للمستهلكين الخارجيين بفضل #[non_exhaustive]
-        _ => String::from("خطأ جديد غير معروف"),
+        api::ApiError::Timeout => String::from("أعد المحاولة"),
+        api::ApiError::RateLimited(s) => format!("انتظر {s}ث"),
+        _ => String::from("خطأ جديد"), // إلزامية خارج الحزمة بفضل #[non_exhaustive]
     }
 }
-
-assert_eq!(handle(&api::ApiError::Timeout), "أعد المحاولة لاحقًا");
-let rate_msg = handle(&api::ApiError::RateLimited { retry_after_secs: 30 });
-println!("{rate_msg} | {}", handle(&api::ApiError::Internal));
-// انتظر 30ث | خطأ جديد غير معروف
+assert_eq!(handle(&api::ApiError::Timeout), "أعد المحاولة");
+println!("{} | {}", handle(&api::ApiError::RateLimited(30)), handle(&api::ApiError::Internal));
+// انتظر 30ث | خطأ جديد
 ```
 
 ---
 
-## تمرير الأخطاء بالمعامل `?` مع `Result` و `Option`
+## 6. تمرير الأخطاء بالمعامل `?` مع `Result` و `Option`
 
-بدل تكديس كتل `match` المتداخلة لفحص كل `Result` أو `Option`، يفكّ المعامل **`?`** قيمة `Ok(v)` (أو `Some(v)`) مباشرةً ويُكمل التنفيذ، أو يُرجع `Err(e)` (أو `None`) **مبكرًا من الدالة** إذا فشل التعبير.
-
-في المثال التالي نعرّف تعداد خطأ ملموسًا `ConfigError` بحالتين ودالة وصف عادية داخل `impl ConfigError`. لاحظ كيف تحوّل `.ok_or(ConfigError::MissingDelimiter)?` قيمة `Option` إلى `Result` وتخرج مبكرًا عند غياب النقطتين `:`، وكيف نعيد `Err(ConfigError::BadPort)` عند فشل تحليل رقم المنفذ:
+بدل تكديس كتل `match` المتداخلة لفحص كل `Result` أو `Option`، يفكّ المعامل **`?`** قيمة `Ok(v)` (أو `Some(v)`) مباشرةً ويُكمل التنفيذ، أو يُرجع `Err(e)` (أو `None`) **مبكرًا من الدالة** عند الفشل:
 
 ```rust
-enum ConfigError { MissingDelimiter, BadPort }
-
-impl ConfigError {
-    fn describe(&self) -> &'static str {
-        match self {
-            Self::MissingDelimiter => "missing ':' delimiter",
-            Self::BadPort => "invalid u16 port",
-        }
-    }
-}
-
-fn parse_port(raw: &str) -> Result<u16, ConfigError> {
-    match raw.parse::<u16>() {
-        Ok(port) => Ok(port),
-        Err(_) => Err(ConfigError::BadPort),
-    }
-}
-
+enum ConfigError { MissingColon, BadPort }
 fn parse_bind_addr(raw: &str) -> Result<(String, u16), ConfigError> {
-    let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingDelimiter)?;
-    let port = parse_port(port_str)?;
+    let (host, port_str) = raw.split_once(':').ok_or(ConfigError::MissingColon)?;
+    let port = match port_str.parse::<u16>() {
+        Ok(p) => p,
+        Err(_) => return Err(ConfigError::BadPort),
+    };
     Ok((String::from(host), port))
 }
-
-match parse_bind_addr("localhost:8080") {
-    Ok((host, port)) => {
-        println!("parsed={host}:{port}");
-        // parsed=localhost:8080
-    }
-    Err(e) => println!("err={}", e.describe()),
+if let Ok((h, p)) = parse_bind_addr("localhost:8080") {
+    println!("parsed={h}:{p}");
+    // parsed=localhost:8080
 }
-if let Err(e) = parse_bind_addr("no-port") {
-    println!("err={}", e.describe());
-    // err=missing ':' delimiter
-}
+assert!(matches!(parse_bind_addr("no-port"), Err(ConfigError::MissingColon)));
 ```
 
 - يعمل `?` أيضًا داخل دوال تُعيد `Option<T>` للخروج المبكر عند `None`.
-- **جسر إلى الدرس التالي:** لاحظ أننا كتبنا دالة `parse_port` يدويًا لتحويل خطأ `parse::<u16>()` إلى `ConfigError::BadPort`. في [الدرس 2.2 (التعميم وقيود السمات)](02-generics-and-trait-bounds.md)، بعد تعلّم السمات (`Traits`) وسمة **`From`**، سيتولّى المعامل `?` هذا التحويل تلقائيًا دون دالة وسيطة!
+- **جسر إلى الدرس التالي:** في [الدرس 2.2 (التعميم وقيود السمات)](02-generics-and-trait-bounds.md)، بعد تعلّم السمات وسمة **`From`**، سيتولّى المعامل `?` تحويل الخطأ تلقائيًا دون `match` يدوي.
 
 ---
 
@@ -379,9 +250,71 @@ if let Err(e) = parse_bind_addr("no-port") {
 | **`let ... else`** | فك نمط إجباري أو خروج مبكر (`return`/`break`) | يبقي الكود مسطحًا دون تداخل |
 | **`matches!(expr, pat)`** | اختبار منطقي سريع يعيد `bool` (يدعم Match Guards) | أنظف من `match` طويل داخل `assert!` والشروط |
 
+---
+
+## قسم متقدم يمكن تخطيه: تخطيط الذاكرة، تحسين الفجوات (`Niche Optimization`)، وحشو الهياكل
+
+> يمكنك تخطي هذا القسم في القراءة الأولى والعودة إليه عند الحاجة لفهم أحجام الأنواع في الذاكرة وربط C (`FFI`).
+
+### 1. تحسين الفجوات وإلغاء الوسم (`Discriminant Elision`)
+
+في الأصل يشغل `enum` حجم أكبر حالة + بايت للوسم (`Discriminant`) + الحشو (`Padding`) لمواءمة المحاذاة؛ لذا يشغل `Option<u64>` **16 بايت** على معمارية 64-بت لأن كل قيم `u64` صالحة.
+
+لكن إذا امتلك النوع الداخلي **نمط بتات غير صالح (`Niche`)** — مثل الصفر في المراجع `&T` و `NonZeroU64` أو القيم `2..=255` في `bool` — يخزّن المترجم حالة `None` في تلك الفجوة بـ **0 بايت إضافية**، حتى عبر عدة مستويات مثل `Option<Option<bool>>` (`1` بايت):
+
+```rust
+use std::mem::size_of;
+use std::num::{NonZeroU64, NonZeroUsize};
+
+assert_eq!(size_of::<Option<u64>>(), 16);
+assert_eq!(size_of::<Option<NonZeroU64>>(), 8);
+assert_eq!(size_of::<Option<NonZeroUsize>>(), size_of::<usize>());
+assert_eq!(size_of::<Option<&u64>>(), size_of::<usize>());
+assert_eq!(size_of::<Option<Option<bool>>>(), 1);
+println!("niche ok: Option<NonZeroU64>={}B", size_of::<Option<NonZeroU64>>());
+// niche ok: Option<NonZeroU64>=8B
+```
+
+### 2. حشو الهياكل (`#[repr(Rust)]` مقابل `#[repr(C)]`) و `#[repr(u8)]`
+
+يعيد `rustc` تلقائيًا في **`#[repr(Rust)]`** ترتيب حقول الهياكل لتقليل الحشو (`16` بايت)، بينما يُبقي **`#[repr(C)]`** الترتيب كما كُتب لأغراض FFI (`24` بايت)، ويفرض **`#[repr(u8)]`** حجم بايت واحد بالضبط لرموز البروتوكول:
+
+```rust
+use std::mem::size_of;
+
+struct RustLayout { _a: u8, _b: u64, _c: u8 }
+#[repr(C)]
+struct CLayout { _a: u8, _b: u64, _c: u8 }
+#[repr(u8)]
+enum WireStatus { Ok = 0, Denied = 1 }
+
+assert_eq!(
+    (size_of::<RustLayout>(), size_of::<CLayout>(), size_of::<WireStatus>()),
+    (16, 24, 1),
+);
+assert_eq!((WireStatus::Ok as u8, WireStatus::Denied as u8), (0, 1));
+println!("Rust={}B vs C={}B", size_of::<RustLayout>(), size_of::<CLayout>());
+// Rust=16B vs C=24B
+```
+
+### 3. التعداد التكراري المباشر (`E0072`) والحالات الضخمة
+
+لأن كل `enum` يُحجز على المكدس بحجم أكبر حالة فيه، فإن احتواء `enum` لنفسه مباشرةً ينتج حجمًا لا نهائيًا وقت الترجمة فيرفضه `rustc` بـ **`E0072`** (ونحلّه بـ `Box` في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md)):
+
+```rust
+// ❌ نوع تكراري بحجم لا نهائي وقت الترجمة
+enum BadExpr {
+    Val(i32),
+    Add(BadExpr, BadExpr), // خطأ ترجمة E0072: recursive type `BadExpr` has infinite size
+}
+let _ = BadExpr::Val(1);
+```
+
+---
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا ADTs أقوى من الوراثة في نمذجة النطاق؟** بدل وضع حقلين متعارضين `token: Option<String>` و `revoked_reason: Option<String>` داخل `struct` واحد، يفرض `enum` أن تكون القيمة في **حالة واحدة فقط** صالحة في كل لحظة، كما يستغل تحسين الفجوات (`Niche Optimization`) لتخزين الحالات الفارغة بـ 0 بايت إضافية.
+- **لماذا ADTs أقوى من الوراثة في نمذجة النطاق؟** بدل وضع حقلين متعارضين `token: Option<String>` و `revoked_reason: Option<String>` داخل `struct` واحد، يفرض `enum` أن تكون القيمة في **حالة واحدة فقط** صالحة في كل لحظة، مع توفير الذاكرة عبر تحسين الفجوات.
 - **متى يتوقف `enum` عن كونه الخيار المثالي؟** عندما تحتاج مجموعة حالات **مفتوحة** يستطيع مستخدم خارجي توسيعها بأنواعه الخاصة دون تعديل التعداد الأصلي؛ هنا ينتقل التصميم إلى السمات (`Traits` في [الدرس 2.2](02-generics-and-trait-bounds.md) وكائنات السمات في [الدرس 2.3](03-associated-types-and-trait-objects.md)).
 
 ## خطأ شائع
@@ -420,7 +353,6 @@ println!("{}", classify(443));
 
 ```rust
 enum Command { Ping, Set { key: String, value: i32 }, Quit }
-
 fn execute(cmd: &Command) -> String {
     match cmd {
         Command::Ping => String::from("PONG"),
@@ -428,24 +360,19 @@ fn execute(cmd: &Command) -> String {
         Command::Quit => String::from("BYE"),
     }
 }
-
 let cmd = Command::Set { key: String::from("ttl"), value: 60 };
-for c in [&Command::Ping, &cmd, &Command::Quit] {
-    println!("{}", execute(c));
-    // PONG
-    // SET ttl=60
-    // BYE
-}
+println!("{} | {}", execute(&Command::Ping), execute(&cmd));
+// PONG | SET ttl=60
 let Command::Set { value, .. } = &cmd else { return; };
-println!("value={value}");
-// value=60
+println!("value={value} | {}", execute(&Command::Quit));
+// value=60 | BYE
 ```
 </details>
 
 ---
 
 - `struct` يجمع الحقول معًا (AND)، و `enum` يفرض حالة واحدة حصرية (OR) — معًا يبنيان نموذج نطاق دقيقًا بلا حالات متناقضة؛ وماكرو `format!` يبني نصوص `String` مملوكة بصيغة `println!` نفسها.
-- تحسين الفجوات (`Niche Optimization`) يجعل `Option<NonZeroU64>` و `Option<&T>` بحجم 8 بايت فقط؛ والأنواع التكرارية المباشرة ترفضها Rust بـ `E0072` (وسنحلّها بالمؤشرات الذكية في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md)).
-- استخدم `ref`/`ref mut` لمنع النقل الجزئي، و`@` لربط القيمة مع فحص نمطها، والمعامل `?` لتمرير أخطاء `Result`/`Option` بوضوح، و`#[non_exhaustive]` لتطور المكتبات دون كسر SemVer؛ وطبّقها في [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- استخدم `ref`/`ref mut` لمنع النقل الجزئي، و `@` لربط القيمة مع فحص نمطها، والمعامل `?` لتمرير أخطاء `Result`/`Option` بوضوح، و `#[non_exhaustive]` لتطور المكتبات دون كسر التوافق.
+- تحسين الفجوات يجعل `Option<NonZeroU64>` و `Option<&T>` بحجم 8 بايت فقط؛ وطبّق هذه المفاهيم في [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rust Programming Language (Ch. 5–6, 19)](https://doc.rust-lang.org/book/)، [The Rust Reference — Type Layout & Attributes](https://doc.rust-lang.org/reference/type-layout.html)، [Effective Rust](https://effective-rust.com/) | **السابق:** [1.8 التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](../level-01-foundations/08-lifetime-variance.md) | **التالي:** [2.2 التعميم، قيود السمات، والعموميات الثابتة](02-generics-and-trait-bounds.md) | **الدليل:** [دليل المستوى](./README.md)

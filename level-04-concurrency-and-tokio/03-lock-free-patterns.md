@@ -20,9 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 fn atomic_max(target: &AtomicU64, candidate: u64) {
     let mut cur = target.load(Ordering::Relaxed);
     while candidate > cur {
-        match target.compare_exchange_weak(
-            cur, candidate, Ordering::Relaxed, Ordering::Relaxed,
-        ) {
+        match target.compare_exchange_weak(cur, candidate, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => break,
             Err(actual) => cur = actual,
         }
@@ -248,22 +246,18 @@ println!("res={res:?}, now={}", x.load(Ordering::Relaxed));
 ```rust
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-
 fn try_debit(balance: &AtomicU64, amount: u64) -> bool {
     balance
         .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| cur.checked_sub(amount))
         .is_ok()
 }
-
 let balance = AtomicU64::new(100);
 let successes: usize = thread::scope(|s| {
     let hs: Vec<_> = (0..4).map(|_| s.spawn(|| try_debit(&balance, 30))).collect();
     hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count()
 });
-assert_eq!(successes, 3);
-assert_eq!(balance.load(Ordering::Relaxed), 10);
-println!("successes={successes}, remaining={}", balance.load(Ordering::Relaxed));
-// successes=3, remaining=10
+assert_eq!((successes, balance.load(Ordering::Relaxed)), (3, 10));
+println!("ok={successes}, rem={}", balance.load(Ordering::Relaxed)); // ok=3, rem=10
 ```
 
 </details>

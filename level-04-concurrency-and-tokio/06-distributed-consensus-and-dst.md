@@ -69,7 +69,6 @@ assert!(leaders_in_term_1 <= 1, "Split-Brain: leaders={leaders_in_term_1}");
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Follower, Candidate }
 struct Node { term: u64, role: Role, deadline: u64 }
-
 impl Node {
     fn on_append_req(&mut self, req_term: u64, prev_ok: bool, now: u64) -> bool {
         if req_term < self.term { return false; } // رفض دورة قديمة بلا تصفير للمهلة

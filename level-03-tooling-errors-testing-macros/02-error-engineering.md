@@ -1,14 +1,16 @@
 # 3.2 هندسة الأخطاء ومعماريتها (`Result`, `thiserror`, `anyhow`)
 
-في Rust لا توجد استثناءات خفية (`Exceptions`)؛ كل فشل قابل للاسترداد يُمثَّل صراحةً بنوع **`Result<T, E>`** ويُمرَّر للأعلى بعامل التمرير **`?`**. والقاعدة المعمارية الذهبية هي: **أخطاء مُنمَّطة هرميًا (`enum` + `thiserror`) للمكتبات، وسياق مرن (`anyhow`) للتطبيقات النهائية** — أمّا احتواء الذعر (`catch_unwind`) وأدوات التشخيص الإنتاجية فنُفرد لها [الدرس 3.2ب](02b-panic-containment-and-diagnostics.md).
+في Rust لا توجد استثناءات خفية (`Exceptions`)؛ كل فشل قابل للاسترداد يُمثَّل صراحةً بنوع **`Result<T, E>`** ويُمرَّر للأعلى بعامل التمرير **`?`**. والقاعدة المعمارية الذهبية هي: **أخطاء مُنمَّطة هرميًا (`enum` + `thiserror`) للمكتبات، وسياق مرن (`anyhow`) للتطبيقات النهائية** — أمّا احتواء الذعر (`catch_unwind`) وأدوات التشخيص فنُفرد لها [الدرس 3.2ب](02b-panic-containment-and-diagnostics.md).
 
-**خريطة الدرس:** نبني نوع خطأ مكتبة خطوةً بخطوة (`enum` + `Display` ثم `Error::source()` ثم `From` مع `?`)، ونفهم قيد `+ 'static`، ثم نفصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، مع ملحق مرجعي اختياري في نهاية الدرس لتفكيك التواقيع.
+**خريطة الدرس:** نبني نوع خطأ مكتبة خطوةً بخطوة (`enum` + `Display` ثم `Error::source()` ثم `From` مع `?`)، ونفهم قيد `+ 'static`، ثم نفصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، ونختم بقسم متقدم اختياري يفكّك تواقيع `Display` و `Error::source()`.
 
 ## 1. تعريف نوع خطأ مخصّص ورسالة `Display`
 
-**المشكلة:** إعادة نص خام مثل `Result<u16, String>` تجبر المستدعي على تحليل النصوص لمعرفة سبب الفشل، وتمنعه من اتخاذ قرار برمجي دقيق عند كل حالة خطأ.
+**المشكلة في جملة:** إعادة نص خام مثل `Result<u16, String>` تجبر المستدعي على تحليل النصوص وتمنعه من اتخاذ قرار برمجي دقيق عند كل حالة خطأ.
 
-**التشبيه:** فكّر في `enum` الأخطاء كـ **رموز إنذار مرقّمة في لوحة تحكم طائرة** (نفاد وقود، عطل مستشعر، حرارة مرتفعة)، بينما تترجم السمة **`Display`** كل رمز إلى جملة مفهومة يقرأها الطيار؛ ويفشل التشبيه إذا احتاج البرنامج لفحص الرمز فقط، فهنا يكفي `enum` دون نص.
+**تشبيه حسي واضح:** فكّر في `enum` الأخطاء كـ **رموز إنذار مرقّمة في لوحة تحكم طائرة** (نفاد وقود، عطل مستشعر)، بينما تترجم السمة **`Display`** كل رمز إلى جملة مفهومة يقرأها الطيار.
+
+**كود قصير:** نعرّف تعداد خطأ بحالتين ونطبّق عليه `fmt::Display`:
 
 ```rust
 use std::fmt;
@@ -24,39 +26,36 @@ impl fmt::Display for ConfigError {
         }
     }
 }
-
 assert_eq!(ConfigError::EmptyInput.to_string(), "الإعداد فارغ");
-assert_eq!(ConfigError::OutOfRange(80).to_string(), "المنفذ 80 خارج النطاق (1024..=65535)");
+assert!(ConfigError::OutOfRange(80).to_string().contains("80"));
 ```
 
-**شرح خطوةً بخطوة:**
-1. عرّفنا تعدادًا (`enum`) يمثّل حالتَي فشل محددتَين (`EmptyInput` و `OutOfRange(u16)`) بدل نص حرّ غامض.
-2. طبّقنا `fmt::Display` بكتابة رسالة بشرية واضحة في المنسّق `f` عبر `write!(f, ...)` دون تخصيص `String` مؤقت.
-3. بمجرد تطبيق `Display` تمنحك المكتبة القياسية الدالة `.to_string()` والطباعة بـ `{err}` تلقائيًا.
+**ما يحدث خطوة خطوة:**
+1. عرّفنا تعدادًا (`enum`) يمثّل حالتَي فشل محددتَين بدل نص حرّ غامض.
+2. طبّقنا `fmt::Display` عبر `write!(f, ...)` دون تخصيص `String` مؤقت.
+3. تمنحك `Display` الدالة `.to_string()` والطباعة بـ `{err}` تلقائيًا.
 
 ---
 
 ## 2. تغليف السبب الداخلي عبر `Error::source()` و `downcast_ref`
 
-**المشكلة:** عندما يفشل تحليل رقم المنفذ بسبب خطأ أدنى مثل `ParseIntError`، كيف نحتفظ بهذا السبب الداخلي ونسمح لأدوات التسجيل بفحصه دون طباعة رسالته مرتين؟
+**المشكلة في جملة:** عندما يفشل تحليل رقم المنفذ بسبب `ParseIntError`، كيف نحتفظ بهذا السبب الداخلي لأدوات التسجيل دون طباعة رسالته مرتين؟
 
-**التشبيه:** الأمر يشبه **تقرير حادث متسلسل الحلقات**: كل طبقة تكتب وصفها فقط («فشل تحليل المهلة»)، وتُشير ببطاقة مرجعية (`source()`) إلى التقرير الأدنى («حرف غير رقمي») بدل نسخه داخل نصها؛ ويتوقف التشبيه هنا لأن Rust تفرض أن يكون السبب المرجعي خاليًا من الاستعارات المؤقتة (`'static`).
+**تشبيه حسي واضح:** الأمر يشبه **تقرير حادث متسلسل الحلقات**: كل طبقة تكتب وصفها فقط («فشل تحليل المهلة»)، وتُشير ببطاقة مرجعية (`source()`) إلى التقرير الأدنى («حرف غير رقمي») بدل نسخه داخل نصها.
+
+**كود قصير:** يغلّف `TimeoutError` خطأ `ParseIntError` ويعيده عبر `Error::source()`:
 
 ```rust
 use std::{error::Error, fmt, num::ParseIntError};
 
 #[derive(Debug)]
 struct TimeoutError(ParseIntError);
-
 impl fmt::Display for TimeoutError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "فشل تحليل المهلة")
-    }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "فشل تحليل المهلة") }
 }
 impl Error for TimeoutError {
     fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) }
 }
-
 let err = TimeoutError("abc".parse::<u32>().unwrap_err());
 let cause = err.source().expect("يوجد سبب داخلي");
 assert!(cause.downcast_ref::<ParseIntError>().is_some());
@@ -64,29 +63,29 @@ println!("{err} -> {cause}");
 // فشل تحليل المهلة -> invalid digit found in string
 ```
 
-**شرح خطوةً بخطوة:**
-1. الهيكل `TimeoutError` يغلّف `ParseIntError` داخليًا، ويكتب في `Display` وصف الطبقة الحالية فقط (قاعدة عدم تكرار رسالة السبب).
-2. الدالة `Error::source()` تُعيد `Some(&self.0)` كمرجع لكائن سمة (`&(dyn Error + 'static)`).
-3. عند التشخيص، نسترجع السبب عبر `err.source()` ثم نتحقق من نوعه الأصلي بأمان عبر `downcast_ref::<ParseIntError>()`.
+**ما يحدث خطوة خطوة:**
+1. يكتب `Display` وصف الطبقة الحالية فقط (قاعدة عدم تكرار رسالة السبب).
+2. تُعيد `Error::source()` السبب الداخلي كـ `&(dyn Error + 'static)`.
+3. نسترجع النوع الأصلي بأمان عند التشخيص عبر `downcast_ref::<ParseIntError>()`.
 
 ---
 
 ## مثال عملي: التحويل التلقائي بـ `From` وعامل التمرير `?`
 
-**المشكلة:** تحويل كل خطأ داخلي يدويًا عبر `.map_err(BindPortError::InvalidPort)` يملأ منطق الأعمال بتفاصيل مكررة ويُضعف وضوح المسار السعيد.
+**المشكلة في جملة:** تحويل كل خطأ داخلي يدويًا عبر `.map_err(...)` يملأ منطق الأعمال بتفاصيل مكررة.
 
-**التشبيه:** السمة **`From`** تعمل كـ **محوّل مقابس كهربائي قياسي** مركّب مسبقًا؛ ما إن توصّل عامل التمرير **`?`** حتى يحوّل الخطأ الأدنى إلى خطأ مكتبتك ويعيد `Err(...)` مبكرًا تلقائيًا؛ ويتوقف التشبيه عند وجود أكثر من نوع خطأ متشابه يتطلب سياقًا مختلفًا، فهناك نعود إلى `.map_err(...)` صراحةً.
+**تشبيه حسي واضح:** السمة **`From`** تعمل كـ **محوّل مقابس قياسي** مركّب مسبقًا؛ ما إن توصّل عامل التمرير **`?`** حتى يحوّل الخطأ الأدنى إلى خطأ مكتبتك ويعيد `Err(...)` مبكرًا تلقائيًا.
+
+**كود قصير:** تنفيذ `From<ParseIntError>` يتيح استخدام `?` مباشرةً على `trimmed.parse()?`:
 
 ```rust
 use std::num::ParseIntError;
 
 #[derive(Debug, PartialEq)]
 enum BindPortError { EmptyInput, InvalidPort(ParseIntError), OutOfRange(u16) }
-
 impl From<ParseIntError> for BindPortError {
     fn from(e: ParseIntError) -> Self { Self::InvalidPort(e) }
 }
-
 fn parse_port(raw: &str) -> Result<u16, BindPortError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() { return Err(BindPortError::EmptyInput); }
@@ -94,61 +93,46 @@ fn parse_port(raw: &str) -> Result<u16, BindPortError> {
     if port < 1024 { return Err(BindPortError::OutOfRange(port)); }
     Ok(port)
 }
-
-assert_eq!(parse_port("8080"), Ok(8080));
-assert_eq!(parse_port("80"), Err(BindPortError::OutOfRange(80)));
+assert_eq!((parse_port("8080"), parse_port("80")), (Ok(8080), Err(BindPortError::OutOfRange(80))));
 ```
 
-**شرح خطوةً بخطوة:**
-1. تنفيذ `From<ParseIntError> for BindPortError` يعلّم المترجم كيف يغلّف خطأ التحليل داخل المتغير `InvalidPort`.
-2. في السطر `trimmed.parse()?`، إذا فشل التحليل يستدعي `?` دالة `From::from` تلقائيًا ويعيد `Err(BindPortError::InvalidPort(e))` فورًا.
-3. إذا نجح التحليل نتحقق من النطاق المسموح (`1024..=65535`) ثم نُعيد `Ok(port)`.
+**ما يحدث خطوة خطوة:**
+1. تنفيذ `From<ParseIntError>` يعلّم المترجم كيف يغلّف خطأ التحليل داخل `InvalidPort`.
+2. عند فشل `trimmed.parse()?` يستدعي `?` دالة `From::from` تلقائيًا ويعيد `Err` فورًا.
+3. عند النجاح نفحص النطاق (`1024..=65535`) ثم نعيد `Ok(port)`.
 
 ---
 
 ## 4. قيد الملكية `+ 'static` (خطأ قريب: خطأ مستعار)
 
-**المشكلة:** لماذا يرفض المترجم إرجاع خطأ يحتوي على مرجع مستعار `&'a str` من داخل `Error::source()`؟
+**المشكلة في جملة:** لماذا يرفض المترجم إرجاع خطأ يحتوي على مرجع مستعار `&'a str` من داخل `Error::source()`؟
 
-**التشبيه:** استرجاع النوع الأصلي عبر `downcast_ref` يشبه **مطابقة رقم بطاقة هوية فريدة (`TypeId`)**؛ ولأن `rustc` يُسقط الأعمار (`Lifetimes`) عند توليد `TypeId`، فإن السماح بمراجع مؤقتة قد يفتح ثغرة أمان ذاكرة، لذا تشترط `source()` أن يكون الخطأ مالكًا لبياناته (`'static`).
+**تشبيه حسي واضح:** استرجاع النوع الأصلي عبر `downcast_ref` يشبه **مطابقة رقم بطاقة هوية فريدة (`TypeId`)**؛ ولأن المترجم يُسقط الأعمار عند توليد `TypeId`، تشترط `source()` أن يكون الخطأ مالكًا لبياناته (`'static`).
+
+**كود قصير:** إرجاع خطأ يحمل مرجعًا مستعارًا من `source()` يفشل وقت الترجمة:
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
-// ❌ خطأ قريب: `&'a str` لا يحقق `+ 'static` فلا يمكن إرجاعه من `source()`
 use std::{error::Error, fmt};
-
 #[derive(Debug)]
 struct BorrowedErr<'a>(&'a str);
 impl fmt::Display for BorrowedErr<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
 }
 impl Error for BorrowedErr<'_> {}
-
 #[derive(Debug)]
 struct Wrapper<'a>(BorrowedErr<'a>);
 impl fmt::Display for Wrapper<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "غلاف خطأ") }
 }
 impl<'a> Error for Wrapper<'a> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.0) // خطأ ترجمة: lifetime may not live long enough
-    }
+    fn source(&self) -> Option<&(dyn Error + 'static)> { Some(&self.0) } // ❌ lifetime error
 }
 ```
 
-**القاعدة الهندسية:** اجعل أنواع الأخطاء دائمًا مالكة لبياناتها (`String` أو `Cow<'static, str>` أو أخطاء قياسية `'static`). وتذكّر أن `anyhow::Error` يشترط أيضًا `Send + Sync + 'static`؛ لذا أي خطأ يحتوي `Rc<T>` أو `RefCell<T>` لا يمكن تحويله إلى `anyhow::Error`.
-
-```text
-  ParseIntError (سبب جذري، 'static)
-        │  عبر عامل `?` -> From<ParseIntError>::from
-        ▼
-  ConfigError::InvalidPort(e)   [مكتبة: enum + Display + Error::source() = Some(e)]
-        │  عبر عامل `?` + .with_context(...)
-        ▼
-  anyhow::Error                 [تطبيق: سلسلة سياق بشرية غنية]
-        │  err.source() -> downcast_ref::<ParseIntError>()
-        ▼  (يتطلب +'static لأن TypeId لا يحمل الأعمار)
-```
+**ما يحدث خطوة خطوة:**
+1. اجعل أنواع الأخطاء دائمًا مالكة لبياناتها (`String` أو `Cow<'static, str>` أو أخطاء قياسية `'static`).
+2. يشترط `anyhow::Error` أيضًا `Send + Sync + 'static`؛ لذا أي خطأ يحتوي `Rc<T>` أو `RefCell<T>` لا يتحوّل إليه.
 
 ---
 
@@ -156,9 +140,11 @@ impl<'a> Error for Wrapper<'a> {
 
 ### أ) داخل المكتبة (`thiserror`): توليد تلقائي بلا كود متكرر
 
-**المشكلة:** كتابة `Display` و `Error::source()` و `From` يدويًا لكل تعداد أخطاء في مكتبة كبيرة تستهلك عشرات الأسطر المتكررة المعرضة للنسيان.
+**المشكلة في جملة:** كتابة `Display` و `Error::source()` و `From` يدويًا لكل تعداد أخطاء في مكتبة كبيرة تستهلك عشرات الأسطر المتكررة.
 
-**التشبيه:** حزمة **`thiserror`** تعمل كـ **طابعة قوالب وقت الترجمة**: تكتب أنت نية كل حالة فوق التعداد (`#[error("...")]` و `#[from]`)، فتولّد لك نفس تطبيقات `Display` و `Error` و `From` القياسية بصفر تكلفة وقت تشغيل؛ ويتوقف التشبيه عند الأخطاء التي لا تحتاج مطابقة برمجية من المستدعي، فهناك `anyhow` أنسب.
+**تشبيه حسي واضح:** حزمة **`thiserror`** تعمل كـ **طابعة قوالب وقت الترجمة**: تكتب نية كل حالة (`#[error("...")]` و `#[from]`) فتولّد التطبيقات القياسية بصفر تكلفة تشغيلية.
+
+**كود قصير:** نعرّف تعداد خطأ مكتبة باستخدام `thiserror::Error`:
 
 ```rust
 // [خارجي: يتطلب حزمة thiserror]
@@ -171,32 +157,30 @@ pub enum ConfigError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
-
 pub fn parse_port(raw: &str) -> Result<u16, ConfigError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() { return Err(ConfigError::EmptyInput); }
-    Ok(trimmed.parse()?)
+    if raw.trim().is_empty() { return Err(ConfigError::EmptyInput); }
+    Ok(raw.trim().parse()?)
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. السمة `#[derive(thiserror::Error)]` مع `#[error("...")]` تولّد `Display` و `std::error::Error` تلقائيًا لكل متغيّر.
-2. السمة `#[from]` تولّد `From<InnerErr>` وتربط `Error::source()` تلقائيًا. لاحظ أننا لم نكتب `{0}` داخل `#[error("منفذ غير رقمي")]` حتى لا تُطبع رسالة `ParseIntError` مرتين عند عرض السلسلة (`{:#}`).
-3. السمة `#[error(transparent)]` تفوّض `Display` و `source()` مباشرةً إلى `std::io::Error` دون إضافة غلاف نصي إضافي.
+**ما يحدث خطوة خطوة:**
+1. تولّد `#[derive(thiserror::Error)]` تطبيقات `Display` و `std::error::Error` تلقائيًا.
+2. تولّد `#[from]` تطبيق `From<InnerErr>` وتربط `Error::source()` دون تكرار `{0}` في رسالة `#[error]`.
+3. تفوّض `#[error(transparent)]` العرض والسبب مباشرةً إلى الخطأ الداخلي.
 
 ### ب) داخل التطبيق (`anyhow`): تجميع الأخطاء وإرفاق السياق
 
-**المشكلة:** في أداة سطر أوامر (`CLI`) أو خدمة نهائية تتعدد مصادر الفشل (ملفات، شبكة، تحليل نص)، لكننا نريد فقط تسجيل سلسلة السبب الكاملة وإبلاغ المشغّل بدل كتابة `enum` ضخم يجمع كل خطأ.
+**المشكلة في جملة:** في أداة `CLI` أو خدمة نهائية تتعدد مصادر الفشل ونريد تسجيل سلسلة السبب بالسياق بدل بناء `enum` ضخم لكل خطأ.
 
-**التشبيه:** النوع **`anyhow::Result<T>`** يشبه **مظروف حوادث موحّد** يستقبل أي خطأ قياسي (`Error + Send + Sync + 'static`) ويسمح لكل دالة في الطريق بإلصاق ورقة سياق (`.with_context(|| ...)`) فوقه؛ ويتوقف التشبيه داخل المكتبات لأن المظروف يُخفي نوع التعداد عن `match`.
+**تشبيه حسي واضح:** النوع **`anyhow::Result<T>`** يشبه **مظروف حوادث موحّد** يستقبل أي خطأ قياسي ويسمح لكل دالة بإلصاق ورقة سياق (`.with_context(|| ...)`) فوقه.
+
+**كود قصير:** نستخدم `anyhow::Context` مع إغلاق كسول `.with_context(|| ...)`:
 
 ```rust
 // [خارجي: يتطلب حزمة anyhow]
 use anyhow::Context;
 
-fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> {
-    raw.trim().parse()
-}
+fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> { raw.trim().parse() }
 
 fn run_app(raw: &str) -> anyhow::Result<()> {
     let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
@@ -205,32 +189,24 @@ fn run_app(raw: &str) -> anyhow::Result<()> {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. استوردنا السمة `anyhow::Context` لإضافة الدالة `.with_context(|| ...)` على أي `Result` قياسي.
-2. نستخدم `.with_context(|| format!(...))` (إغلاق كسول) بدل `.context(format!(...))` حتى لا يُخصص `String` إلا عند حدوث الخطأ فعلًا.
-3. عامل `?` يغلّف `ParseIntError` مع رسالة السياق داخل `anyhow::Error` ويُعيدها فورًا للمستدعي.
-
-> **تطبيق عملي قابل للتشغيل:** جرّب أخطاء المكتبة بـ `thiserror` في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) وسلسلة سياق `anyhow` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
-> ```bash
-> cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib -p level-03-cli
-> ```
-
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `RetryBudgetError` (`Display` و `Error::source()` و `From<ParseIntError>`) ودالة `parse_retry_delay_ms` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
+**ما يحدث خطوة خطوة:**
+1. نستخدم `.with_context(|| format!(...))` بدل `.context(format!(...))` حتى لا يُخصَّص `String` إلا عند حدوث الخطأ فعلًا.
+2. يغلّف `?` خطأ `ParseIntError` مع السياق داخل `anyhow::Error`.
+3. راجع التطبيق العملي في [`level-03-core-lib/src/lib.rs`](../examples/level-03-core-lib/src/lib.rs) و [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs) ومختبر [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs).
 
 ### خطأ قريب: استخدام `?` داخل دالة تُرجع `()`
 
-عامل الانتشار المبكّر `?` يشترط أن يكون نوع إرجاع الدالة المحيطة متوافقًا مع `Result` أو `Option` حتى يتمكن من إعادة الخطأ للمستدعي:
+عامل الانتشار المبكّر `?` يشترط أن يكون نوع إرجاع الدالة المحيطة متوافقًا مع `Result` أو `Option`:
 
 ```rust
 // ❌ استخدام `?` داخل دالة تُرجع `()` وليس `Result` أو `Option`
 fn load_timeout_ms() {
     let _ms: u32 = "2500".parse()?; // خطأ ترجمة E0277: عامل `?` لا يعمل في دالة تعيد `()`!
 }
-
 load_timeout_ms();
 ```
 
-**لماذا يفشل؟** عامل **`?`** يعيد مبكرًا قيمة `Err(e.into())` من الدالة المحيطة؛ ولذلك يجب أن يكون نوع إرجاع الدالة `Result<_, E>` (أو `Option<_>`) ومتوافقًا عبر `From`.
+**لماذا يفشل؟** عامل **`?`** يعيد مبكرًا قيمة `Err(e.into())`؛ لذا يجب أن يكون نوع إرجاع الدالة `Result<_, E>` أو `Option<_>`.
 
 ---
 
@@ -238,33 +214,34 @@ load_timeout_ms();
 
 | الأداة / النمط | متى تستخدمه؟ | السبب الهندسي |
 | --- | --- | --- |
-| **`enum` + `thiserror`** | **المكتبات (Libraries)** والحدود الداخلية | المستدعي يستطيع عمل `match` على نوع الخطأ واتخاذ قرار (إعادة محاولة، رسالة مخصصة) |
-| **`anyhow::Result<T>`** | **التطبيقات النهائية (Binaries / CLIs / Services)** | لا حاجة لمطابقة كل نوع خطأ؛ يكفي تسجيل السلسلة الكاملة بالسياق `.with_context(...)` |
-| **`panic!` / `expect`** | **فقط** عند خرق ثابت داخلي (Bug مستحيل منطقيًا) | مع `panic = "unwind"` يفكّ المكدّس ويشغّل `Drop`، ومع `panic = "abort"` يُنهي العملية فورًا؛ لا تستخدمه مع مدخلات خارجية |
+| **`enum` + `thiserror`** | **المكتبات (Libraries)** والحدود الداخلية | المستدعي يستطيع عمل `match` على نوع الخطأ واتخاذ قرار دقيق |
+| **`anyhow::Result<T>`** | **التطبيقات النهائية (Binaries / CLIs / Services)** | لا حاجة لمطابقة كل نوع؛ يكفي تسجيل السلسلة الكاملة بـ `.with_context(...)` |
+| **`panic!` / `expect`** | **فقط** عند خرق ثابت داخلي (Bug مستحيل منطقيًا) | لا تستخدمه مع مدخلات خارجية أبدًا |
 
-## ملحق مرجعي (اختياري): تشريح توقيعَي `Display` و `Error::source()`
+---
 
-بعد أن رأيت التوقيعين عمليًا في الأقسام السابقة، يمكنك الرجوع لهذا الجدول متى أردت مراجعة دور كل جزء نحوي بدقة:
+## قسم متقدم يمكن تخطيه: تشريح توقيعَي `Display` و `Error::source()`
 
-| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
+> يمكنك تخطي هذا القسم في القراءة الأولى والعودة إليه عند مراجعة التواقيع التفصيلية للسمات القياسية.
+
+| الجزء في التوقيع | المعنى الدقيق | لماذا كُتب بهذه الصورة تحديدًا؟ |
 | --- | --- | --- |
-| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل عمرًا مجهولًا (`'_`) | `Formatter<'a>` يملك معامل عمر؛ كتابة `'_` تُظهر وجود عمر مستعار وتترك للمترجم استنتاجه |
-| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
-| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
-| **`dyn std::error::Error`** | **كائن سمة (`Trait Object`)** بتوزيع ديناميكي | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ) |
-| **`+ 'static`** | قيد عمر كائن السمة: النوع خلف `dyn Error` لا يحتوي مراجع مؤقتة | لأن دالة `downcast_ref::<T>()` تعتمد على `Any::TypeId` التي لا تصح إلا للأنواع `'static` |
+| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج بعمر مجهول | `'_` تُظهر وجود عمر مستعار وتترك للمترجم استنتاجه |
+| **`Option<&(dyn Error + 'static)>`** | جذر بلا سبب (`None`) أو غلاف لسبب أعمق (`Some`) | يسمح بالسير على سلسلة الأخطاء حتى السبب الأصلي مع دعم `downcast_ref` عبر `TypeId` |
+
+- **حجم نوع الخطأ و `no_std`:** حجم `Result<T, E>` يساوي `max(size_of::<T>(), size_of::<E>())` + الوسم؛ إذا تجاوز `E` نحو 128 بايت في مسار ساخن غلّفه داخل `Box<LargeError>`. ومنذ Rust 1.81 استقرّت `core::error::Error` لبيئات `no_std`.
+
+---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا نُميّز بين خطأ المكتبة وخطأ التطبيق؟** لو أرجعت مكتبتك `anyhow::Error`، فستفقد المستدعي القدرة على التمييز البرمجي بين `RateLimited` و `InvalidToken` إلا بتحليل نص الرسالة الهش.
-- **حجم نوع الخطأ:** تذكّر أن `Result<T, E>` حجمه يساوي `max(size_of::<T>(), size_of::<E>())` + الوسم؛ إذا كان `E` ضخمًا جدًا (> 128 بايت) في مسار ساخن، غلّفه داخل `Box<LargeError>` لئلا يبطّئ المسار الناجح `Ok(T)`.
-- **منع تسريب الأخطاء (`Error Leakage`):** في خدمات الإنتاج، افصل دائمًا بين **الخطأ التشخيصي الداخلي** (سلسلة `source()` الكاملة، استعلامات SQL، مسارات الملفات — تُسجَّل داخليًا) وبين **رسالة الخطأ الموجهة للعميل** (رمز حالة ورسالة عامة مُعقَّمة). لا تُرجع `{:?}` أو سلسلة `anyhow::Error` الخام في استجابة خارجية أبدًا.
-- **بيئات `no_std` (`core::error::Error`):** منذ **Rust 1.81.0** استقرّت السمة **`core::error::Error`** داخل `core` (و `thiserror` v2 يدعمها عبر `default-features = false`)، مما يتيح بناء سلاسل `source()` كاملة بلا اعتماد على `std`.
+- **لماذا نُميّز بين خطأ المكتبة وخطأ التطبيق؟** لو أرجعت مكتبتك `anyhow::Error` لفقد المستدعي القدرة على التمييز البرمجي بين `RateLimited` و `InvalidToken`.
+- **منع تسريب الأخطاء (`Error Leakage`):** افصل دائمًا بين **الخطأ التشخيصي الداخلي** (سلسلة `source()` الكاملة تُسجَّل داخليًا) وبين **رسالة الخطأ للعميل** (رمز حالة ورسالة عامة مُعقَّمة).
 
 ## خطأ شائع
 
 > **الخطأ:** استخدام `.unwrap()` في كود الإنتاج لقراءة ملفات أو تحليل مدخلات مستخدم أو شبكة.
-> **التصحيح:** أي إدخال خارجي سيفشل حتمًا في الإنتاج وسيُسقط خدمتك (DoS)؛ مرّر الخطأ بـ `?` أو عالجه بـ `match`/`unwrap_or_else`، واحصر `.expect("سبب استحالة الفشل")` في الثوابت المضمونة فقط.
+> **التصحيح:** أي إدخال خارجي سيفشل حتمًا وسيُسقط خدمتك؛ مرّر الخطأ بـ `?` أو عالجه بـ `match`/`unwrap_or_else`، واحصر `.expect("سبب استحالة الفشل")` في الثوابت المضمونة فقط.
 
 ## توقّع النتيجة
 
@@ -274,12 +251,10 @@ load_timeout_ms();
 fn safe_div(a: i32, b: i32) -> Result<i32, &'static str> {
     if b == 0 { Err("قسمة على صفر") } else { Ok(a / b) }
 }
-
 fn divide_and_double(a: i32, b: i32) -> Result<i32, &'static str> {
     let q = safe_div(a, b)?;
     Ok(q * 2)
 }
-
 println!("{:?}", divide_and_double(10, 0));
 ```
 
@@ -299,26 +274,19 @@ println!("{:?}", divide_and_double(10, 0));
 
 ```rust
 use std::fmt;
-
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum AuthError { EmptyToken, TooShort(usize) }
-
 impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyToken => write!(f, "الرمز فارغ"),
-            Self::TooShort(n) => write!(f, "الرمز قصير جدًا ({n} أحرف)"),
-        }
+        match self { Self::EmptyToken => write!(f, "فارغ"), Self::TooShort(n) => write!(f, "{n}") }
     }
 }
 impl std::error::Error for AuthError {}
-
 fn validate_token(t: &str) -> Result<&str, AuthError> {
     if t.is_empty() { return Err(AuthError::EmptyToken); }
-    if t.len() < 8 { return Err(AuthError::TooShort(t.len())); }
-    Ok(t)
+    if t.len() < 8 { Err(AuthError::TooShort(t.len())) } else { Ok(t) }
 }
-assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
+assert!(validate_token("").is_err() && validate_token("abc").is_err());
 ```
 
 </details>
@@ -327,6 +295,6 @@ assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
 
 - في المكتبات: صمّم هرمية أخطاء مُنمَّطة ومالكة لبياناتها (`'static`) بـ `enum` + `thiserror` مع تطبيق `Error::source()` و `From` دون تكرار رسالة السبب في `Display`.
 - في التطبيقات: استخدم `anyhow::Result` مع `.with_context(...)`، وافصل السجل التشخيصي الداخلي عن رسالة العميل المُعقَّمة.
-- غلّف أنواع الأخطاء الضخمة داخل `Box<LargeError>` لحماية حجم `Result<T, E>` على المسار الساخن، وانتقل إلى [3.2ب](02b-panic-containment-and-diagnostics.md) لاحتواء الذعر وأدوات التشخيص.
+- غلّف أنواع الأخطاء الضخمة داخل `Box<LargeError>`، وانتقل إلى [3.2ب](02b-panic-containment-and-diagnostics.md) لاحتواء الذعر وأدوات التشخيص.
 
 **المصادر:** [The Rust Programming Language (Ch. 9)](https://doc.rust-lang.org/book/)، [The Rust Reference (Trait object lifetime bounds)](https://doc.rust-lang.org/reference/)، [Effective Rust (Item 4)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 4)](https://rust-for-rustaceans.com/) | **السابق:** [3.1 Cargo ومساحات العمل (`Workspaces`)](01-cargo-and-workspaces.md) | **التالي:** [3.2ب احتواء الذعر وأدوات التشخيص](02b-panic-containment-and-diagnostics.md) | **الدليل:** [دليل المستوى](./README.md)

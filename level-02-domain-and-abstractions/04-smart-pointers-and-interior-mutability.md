@@ -1,14 +1,16 @@
-# 2.4 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`, `Weak`, `Cell`/`RefCell`, `OnceCell`/`LazyCell`, `Cow`, `UnsafeCell`)
+# 2.4 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`, `Weak`, `Cell`/`RefCell`, `OnceCell`/`LazyCell`, `Cow`)
 
-المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box` للأنواع العودية وكائنات السمات المملوكة `Box<dyn Trait>`)، والملكية المشتركة أحادية الخيط وكسر الحلقات (`Rc` و `Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceCell`/`LazyCell` فوق **`UnsafeCell`**)، وتجنّب النسخ غير الضروري (`Cow`).
+في المستوى الأول تعلمنا أن لكل قيمة مالكًا واحدًا على المكدس أو الكومة، وأن التعديل يتطلب مرجعًا حصريًا `&mut`. لكن ماذا لو احتجت إلى شجرة تحتوي نفسها، أو بيانات يشاركها أكثر من مالك في خيط واحد، أو تعديل عدّاد داخلي عبر مرجع قراءة `&self`؟ هنا تأتي **المؤشرات الذكية** في Rust: هياكل تملك بيانات وتنظّفها تلقائيًا عند انتهاء نطاقها وتسمح باستخدامها كأنها مراجع عادية.
 
-**خريطة الدرس:** نبني كل مؤشر ذكي مرةً واحدة بوضوح كامل داخل نطاق الخيط الواحد: نبدأ بـ **`Box<T>`** و **`Box<[T]>`** و **`Box<dyn Trait>`**، ثم **`Deref`/`DerefMut`** و **`Drop` (RAII بترتيب LIFO)**، ثم **`Rc<T>`** و **`Weak<T>`**، تليهما **`Cell<T>`** مقابل **`RefCell<T>`** و **`OnceCell`/`LazyCell`**، ثم **`Cow<'a, str>`** و **`Cow<'a, [T]>`**، ونختم بـ **`UnsafeCell<T>`** بوصفه الأساس السليم الوحيد للتعديل الداخلي.
+**خريطة الدرس:** نبني كل مؤشر ذكي داخل نطاق الخيط الواحد: نبدأ بـ **`Box<T>`** و **`Box<[T]>`** و **`Box<dyn Trait>`**، ثم **`Deref`/`DerefMut`** و **`Drop`**، ثم **`Rc<T>`** و **`Weak<T>`**، تليهما **`Cell<T>`** مقابل **`RefCell<T>`** في **مثال عملي** لشجرة، ثم **`OnceCell`/`LazyCell`** و **`Cow`**، ونختم بقسم متقدم اختياري يشرح الأساس الداخلي للتعديل الداخلي (`UnsafeCell<T>`).
 
-## `Box<T>`: التخصيص الفردي على الكومة، الأنواع العودية، وتقليص الحالات الضخمة
+## 1. `Box<T>`: التخصيص الفردي على الكومة، الأنواع العودية، وتقليص الحالات الضخمة
 
-يخصّص **`Box<T>`** قيمةً واحدةً على الـ `Heap` ويخزّن على الـ `Stack` مؤشرًا مالكًا وحيدًا ثابت الحجم (8 بايت على 64-بت). ويحلّ ذلك مشكلتين واجهناهما في [الدرس 2.1](01-structs-enums-and-adts.md):
-1. **الأنواع العودية (`Recursive ADTs`):** مثل أشجار التعبير `Expr` حيث يرفض المترجم التضمين المباشر بالخطأ `E0072` لأن حجم النوع يصبح لا نهائيًا؛ تغليف الأبناء بـ `Box<Expr>` يكسر اللانهاية بمؤشر ثابت الحجم.
-2. **تقليص الحالات الضخمة في `enum`:** تغليف حالة نادرة ضخمة (`[u8; 256]`) بـ `Box<[u8; 256]>` يقلّص حجم التعداد على المكدس من `257` بايت إلى `16` بايت فقط.
+**المشكلة في جملة:** كيف تبني نوعًا يحتوي نفسه (مثل شجرة حسابية) دون أن يصبح حجمه لا نهائيًا وقت الترجمة؟
+
+**تشبيه حسي واضح:** بدل أن تضع صندوقًا داخل نفسه إلى ما لا نهاية، تضع داخل الصندوق **بطاقة عنوان صغيرة ثابتة الحجم** تشير إلى الصندوق التالي في المستودع (`Heap`).
+
+**كود قصير:** يضع `Box<Expr>` العُقد الفرعية على الكومة بمؤشر ثابت الحجم (`8` بايت) على المكدس:
 
 ```rust
 enum Expr {
@@ -28,31 +30,27 @@ println!("eval={}", ast.eval());
 // eval=42
 ```
 
-وبالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
+**ما يحدث خطوة خطوة:**
+1. لو كتبنا `Add(Expr, Expr)` مباشرةً لرفضه المترجم بالخطأ **`E0072`** لأن حجمه لا نهائي.
+2. تغليف الأبناء بـ `Box<Expr>` يجعل حجم كل فرع مؤشرًا ثابتًا (`8` بايت) يحرّر ذاكرته تلقائيًا عند الخروج من النطاق.
+3. بالمثل، يقلّص تغليف حالة نادرة ضخمة داخل `Box` حجم التعداد كله على المكدس من `257` بايت إلى `16` بايت فقط:
 
 ```rust
 use std::mem::size_of;
 
+#[allow(dead_code)]
 enum FatEvent { Ping(u8), Payload([u8; 256]) }
+#[allow(dead_code)]
 enum LeanEvent { Ping(u8), Payload(Box<[u8; 256]>) }
 
-let fat = [FatEvent::Ping(1), FatEvent::Payload([7u8; 256])];
-let lean = [LeanEvent::Ping(1), LeanEvent::Payload(Box::new([7u8; 256]))];
-let mut checksum = 0u8;
-for e in &fat {
-    checksum += match e { FatEvent::Ping(id) => *id, FatEvent::Payload(b) => b[0] };
-}
-for e in &lean {
-    checksum += match e { LeanEvent::Ping(id) => *id, LeanEvent::Payload(b) => b[0] };
-}
-assert_eq!((checksum, size_of::<FatEvent>(), size_of::<LeanEvent>()), (16, 257, 16));
+assert_eq!((size_of::<FatEvent>(), size_of::<LeanEvent>()), (257, 16));
 println!("Fat={}B | Lean={}B", size_of::<FatEvent>(), size_of::<LeanEvent>());
 // Fat=257B | Lean=16B
 ```
 
-> **تحذير أمني وهندسي (`Stack Overflow DoS` من الإسقاط العودي التلقائي):** عند إسقاط شجرة `Expr` أو قائمة `List` عميقة جدًا بعشرات الآلاف من العُقد، يستدعي `Drop` التلقائي نفسه عوديًا حتى يفيض مكدس التنفيذ (**Stack Overflow — DoS**). في المحلّلات والمفسّرات نفّذ **إسقاطًا تكراريًا (`Iterative Drop`)** بمكدس صريح على الكومة (`Vec<Expr>`) أو حلقة `while let` مع حد أقصى للعمق.
+> **تنبيه للشجر العميقة جدًا:** إسقاط شجرة عميقة بعشرات الآلاف من العُقد يستدعي `Drop` عوديًا وقد يفيض مكدس التنفيذ؛ في المحلّلات الإنتاجية يُفضّل تنفيذ إسقاط تكراري بحلقة `while let`.
 
-### خطأ قريب (Near-Miss)
+### خطأ قريب (Near-Miss): نوع عودي بلا `Box`
 
 عندما يحتوي التعداد نفسه مباشرةً دون مؤشر ثابت الحجم مثل `Box<T>`، يصبح حجمه على المكدس غير محدود فيرفضه المترجم فورًا:
 
@@ -61,43 +59,27 @@ println!("Fat={}B | Lean={}B", size_of::<FatEvent>(), size_of::<LeanEvent>());
 enum BadList { Cons(i32, BadList), Nil } // خطأ ترجمة E0072: recursive type has infinite size
 ```
 
-**لماذا يفشل؟** يجب أن يعرف المترجم حجم كل نوع بالبايت وقت الترجمة لحجزه على المكدس؛ `BadList` يحتوي نفسه مباشرةً فحجمه ∞، وتغليفه بـ `Box<BadList>` يحوّله لمؤشر ثابت الحجم (8 بايت) فيُحلّ الخطأ **`E0072`**.
+**لماذا يفشل؟** يحتاج المترجم لمعرفة حجم كل نوع بالبايت وقت الترجمة؛ تغليف الابن بـ `Box<BadList>` يحلّ الخطأ **`E0072`**.
 
 ---
 
-## `Box<[T]>` و `Box<dyn Trait>`: الشرائح المملوكة وكائنات السمات
+## 2. `Box<[T]>` و `Box<dyn Trait>`: الشرائح المملوكة وكائنات السمات
 
-لا يقتصر `Box` على نوع واحد ثابت الحجم؛ بل يدعم أيضًا الأنواع غير محددة الحجم (`?Sized`) مثل الشرائح الثابتة `Box<[T]>` و `Box<str>` وكائنات السمات المملوكة `Box<dyn Trait>`.
-
-- **`Box<i32>` = `8` بايت (مؤشر نحيف):** عنوان واحد على الـ Heap لأن حجم `i32` معروف وقت الترجمة.
-- **`Box<[i32]>` / `Box<str>` = `16` بايت (مؤشر سمين):** `(ptr, len)` فقط — أصغر من `Vec<i32>` / `String` (**`24` بايت**: `ptr, len, cap`) لأننا نستغني عن حقل `capacity` بمجرد أن يصبح الطول ثابتًا.
-- **انتبه لإعادة التخصيص في `vec.into_boxed_slice()`:** إذا كانت `vec.len() == vec.capacity()` فإن التحويل **صفري النسخ**؛ أما إذا كانت **`len < capacity`** فتعيد `into_boxed_slice()` تخصيص الذاكرة (`realloc`) لتقليص الحجز إلى المقاس الدقيق `len` قبل إسقاط حقل السعة.
+يدعم `Box` أيضًا الأنواع غير محددة الحجم (`?Sized`) مثل الشرائح الثابتة `Box<[T]>` (بحجم `16` بايت: `ptr` + `len` فقط، أصغر من `Vec<T>` بـ `8` بايت لأنها تستغني عن السعة `capacity`) وكائنات السمات المملوكة `Box<dyn Trait>`:
 
 ```rust
 use std::mem::size_of;
 
 let boxed_slice: Box<[u8]> = vec![1, 2, 3, 4].into_boxed_slice();
-assert_eq!(size_of::<Box<i32>>(), size_of::<usize>());         // 8B (نحيف)
-assert_eq!(size_of::<Box<[u8]>>(), 2 * size_of::<usize>());    // 16B (سمين: ptr + len)
-assert_eq!(size_of::<Vec<u8>>(), 3 * size_of::<usize>());      // 24B (ptr + len + cap)
-println!(
-    "Box<i32>={}B | Box<[u8]>={}B | Vec<u8>={}B | len={}",
-    size_of::<Box<i32>>(), size_of::<Box<[u8]>>(), size_of::<Vec<u8>>(), boxed_slice.len()
-);
-// Box<i32>=8B | Box<[u8]>=16B | Vec<u8>=24B | len=4
+assert_eq!(size_of::<Box<i32>>(), size_of::<usize>());         // 8B
+assert_eq!(size_of::<Box<[u8]>>(), 2 * size_of::<usize>());    // 16B
+assert_eq!(size_of::<Vec<u8>>(), 3 * size_of::<usize>());      // 24B
+println!("Box<[u8]>={}B | Vec<u8>={}B | len={}",
+    size_of::<Box<[u8]>>(), size_of::<Vec<u8>>(), boxed_slice.len());
+// Box<[u8]>=16B | Vec<u8>=24B | len=4
 ```
 
-### كائنات السمات المملوكة على الكومة (`Box<dyn Trait + 'static>`)
-
-في [الدرس 2.3](03-associated-types-and-trait-objects.md) استعرضنا كائنات السمات المستعارة (`&dyn Trait`). عندما تحتاج **ملكية كاملة** لكائن سمة على الـ Heap (لتخزين أنواع غير متجانسة داخل `Vec<Box<dyn Trait>>` أو إرجاعها من دالة)، نغلفه داخل `Box<dyn Trait>`:
-
-| القطعة | ماذا تعني بالضبط؟ | لماذا نحتاجها؟ |
-| --- | --- | --- |
-| **`Box<...>`** | ملكية وحيدة على `Heap` بمؤشر سمين (16 بايت) | لأن `dyn Trait` نوع `?Sized` لا يمكن تخزينه بالقيمة على المكدس أو في `Vec` مباشرة |
-| **`dyn Trait`** | محو النوع الملموس واستبداله بمؤشر `vtable` | السماح بتخزين أنواع ملموسة مختلفة خلف نوع موحّد وقت التشغيل |
-| **`+ 'static`** | قيد عمر كائن السمة الافتراضي داخل `Box<dyn Trait>` | **لا تعني «يعيش للأبد»!** بل تعني أن النوع المختبئ **لا يحتوي مراجع مؤقتة غير `'static`** |
-
-> **فارق العمر الافتراضي:** `Box<dyn Trait>` يُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، بينما المرجع `&'a dyn Trait` يُفهم كـ `&'a (dyn Trait + 'a)` — فإذا كان النوع المختبئ يستعير بيانات بعمر `'a`، يمكنك وضعه في `Box<dyn Trait + 'a>`.
+ولملكية كائنات سمات مختلفة داخل `Vec` واحد على الكومة، نستخدم **`Box<dyn Trait>`** (التي تُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، أي أن النوع المختبئ لا يحمل مراجع مؤقتة):
 
 ```rust
 trait Rule { fn name(&self) -> &'static str; }
@@ -113,66 +95,38 @@ println!("rules={},{}", rules[0].name(), rules[1].name());
 
 ---
 
-## قواعد تحويل `Deref` و `DerefMut` وسمة `Drop` (RAII بترتيب LIFO)
+## 3. تحويل `Deref` / `DerefMut` وسمة `Drop` للتنظيف التلقائي
 
-لماذا تقبل دالة `fn len_of(s: &str)` تمرير `&String` أو `&Box<String>` دون كتابة `&**b`؟ لأن المترجم يطبّق **تحويل `Deref` التلقائي (`Deref Coercion`)** وقت الترجمة بصفر تكلفة زمنية في ثلاث حالات بالضبط:
+تطبّق المؤشرات الذكية سمة **`Deref`** ليحوّل المترجم `&String` تلقائيًا إلى `&str` و `&Box<T>` إلى `&T` بصفر تكلفة زمنية (وكذلك `&mut T` إلى `&mut U` عبر `DerefMut`، ويُمنع العكس من `&T` إلى `&mut U`).
 
-1. **`&T` ← `&U`** عندما `T: Deref<Target = U>` (مثل `&String` ← `&str`، و `&Vec<T>` ← `&[T]`).
-2. **`&mut T` ← `&mut U`** عندما `T: DerefMut<Target = U>` (مثل `&mut String` ← `&mut str`).
-3. **`&mut T` ← `&U`** عندما `T: Deref<Target = U>` (يخفض المرجع القابل للتعديل إلى مرجع مشترك بأمان).
-
-> **لماذا يُمنع العكس (`&T` ← `&mut U`)؟** لأن تحويل مرجع مشترك إلى مرجع حصري قابل للتعديل يخرق قاعدة الاستعارة الأساسية (قد توجد مراجع `&T` أخرى حيّة في الوقت نفسه). ولا تطبّق `Deref` إلا على المؤشرات الذكية؛ أما التحويلات الصريحة فاستخدم لها `AsRef<U>`.
-
-أما سمة **`Drop`** فتُنفّذ دالتها `Drop::drop(&mut self)` تلقائيًا وحتميًا عند خروج القيمة من النطاق **بترتيب عكسي للإنشاء (LIFO)**، ما يضمن إغلاق الموارد دون جامع قمامة. ويمنع المترجم استدعاء `x.drop()` مباشرةً (**`E0040`**) لأنه سيُعيد استدعاء `Drop` عند نهاية النطاق مسبّبًا تحريرًا مزدوجًا (**Double Free**)؛ لتحرير مورد مبكرًا استدعِ **`std::mem::drop(x)`** التي تستهلك `x` بالملكية وتُسقطه فورًا:
+أما سمة **`Drop`** فتُنفّذ تلقائيًا عند خروج القيمة من النطاق بترتيب عكسي للإنشاء (آخر ما يدخل يُحرَّر أولًا — `LIFO`). ويُمنع استدعاء `x.drop()` يدويًا (`E0040`) لتفادي التحرير المزدوج؛ وللتحرير المبكر نستخدم **`drop(x)`**:
 
 ```rust
 use std::ops::{Deref, DerefMut};
-
 struct Guarded<T> { name: &'static str, value: T }
-
 impl<T> Deref for Guarded<T> {
     type Target = T;
     fn deref(&self) -> &T { &self.value }
 }
-impl<T> DerefMut for Guarded<T> {
-    fn deref_mut(&mut self) -> &mut T { &mut self.value }
-}
-impl<T> Drop for Guarded<T> {
-    fn drop(&mut self) { println!("drop {}", self.name); }
-}
-
-fn len_of(s: &str) -> usize { s.len() }
-
+impl<T> DerefMut for Guarded<T> { fn deref_mut(&mut self) -> &mut T { &mut self.value } }
+impl<T> Drop for Guarded<T> { fn drop(&mut self) { println!("drop {}", self.name); } }
 let first = Guarded { name: "first", value: String::from("rust") };
 let mut second = Guarded { name: "second", value: String::from("ok") };
-second.push('!'); // DerefMut: &mut Guarded<String> -> &mut String
-assert_eq!(len_of(&first), 4); // Deref Coercion: &Guarded<String> -> &String -> &str
-drop(first); // تحرير مبكر آمن بدل first.drop() الممنوعة (E0040)
-// drop first
-println!("second={}", &*second);
-// second=ok!
-// drop second
+second.push('!');
+assert_eq!(first.len(), 4);
+drop(first); // drop first
+println!("second={}", &*second); // second=ok!
 ```
 
 ---
 
-## `Rc<T>` و `Weak<T>`: الملكية المشتركة في خيط واحد وكسر الحلقات
+## 4. `Rc<T>` و `Weak<T>`: الملكية المشتركة في خيط واحد وكسر الحلقات
 
-عندما تشترك عدة أجزاء من البرنامج في ملكية بيانات واحدة للقراءة فقط داخل خيط واحد، يحتفظ **`Rc<T>`** (*Reference Counted*) ببنية تحكّم على الـ Heap تضم **عدّادين**:
+**المشكلة في جملة:** كيف تشترك عدة أجزاء من البرنامج في قراءة نفس البيانات داخل خيط واحد دون نسخها ودون أن تُحرَّر قبل أن ينتهي الجميع منها؟
 
-```text
-  Rc<T> (ملكية مشتركة في خيط واحد)
-  ┌──────────────────────────────┐
-  │ strong: Cell<usize>          │  ← عدد المالكين الأقوياء
-  │ weak:   Cell<usize>          │  ← عدد المراقبين الضعفاء
-  │ value:  T                    │  ← البيانات المشتركة
-  └──────────────────────────────┘
-```
+**تشبيه حسي واضح:** **`Rc<T>`** مثل مصباح في غرفة مشتركة له عدّاد للأشخاص داخلها: كل من يدخل (`Rc::clone`) يزيد العدّاد بـ 1، وآخر شخص يخرج يطفئ المصباح تلقائيًا. أما **`Weak<T>`** فمثل شخص ينظر من النافذة فقط؛ لا يُبقي المصباح مضاءً، ويتحقق أولًا عبر `upgrade()` هل ما زال مضاءً.
 
-- **لماذا نفضّل `Rc::clone(&x)` على `x.clone()`؟** كلاهما ينفّذ الدالة نفسها، لكن `Rc::clone(&x)` يوضّح للقارئ فورًا أن العملية **زيادة رخيصة `O(1)` لعدّاد المراجع فقط** وليست نسخًا عميقًا مكلفًا للبيانات `T`.
-- **الحلقات المرجعية (`Reference Cycles`) وتسرب الذاكرة:** أمان الذاكرة في Rust يضمن انعدام السلوك غير المعرّف (No UB)، لكنه **لا يمنع تسرب الذاكرة**. إذا حمل الأب `Rc<Child>` وحمل الابن `Rc<Parent>`، فلن يصل `strong_count` إلى `0` أبدًا ولن يُستدعى `Drop`.
-- **الحل (`Weak<T>`):** أنشئ مرجعًا ضعيفًا للاتجاه الثانوي (إشارة الابن للأب) عبر **`Rc::downgrade`**. لا يمنع `Weak<T>` تحرير الأصل، وعند القراءة استدعِ **`weak.upgrade() -> Option<Rc<T>>`** التي تُعيد `None` بمجرد إسقاط جميع المالكين الأقوياء.
-- **حجز كتلة التحكم (`Control Block Pinning`):** عند وصول `strong_count == 0` يُستدعى `Drop::drop` لقيمة `T` فورًا، لكن كتلة التحكم على الـ Heap لا تُحرَّر إلا عند `weak_count == 0`؛ لذا يُبقي احتفاظك بـ `Weak<T>` طويل العمر مساحة الكتلة محجوزة حتى تسقط كل المراجع الضعيفة.
+**كود قصير:** ننشئ مالكَين قويّين ومراقبًا ضعيفًا، ثم نسقط المالكين فنرى `upgrade()` تعيد `None`:
 
 ```rust
 use std::rc::{Rc, Weak};
@@ -190,173 +144,88 @@ println!("upgraded_after_drop={}", observer.upgrade().is_some());
 // upgraded_after_drop=false
 ```
 
+**ما يحدث خطوة خطوة:**
+1. نفضّل `Rc::clone(&root)` على `root.clone()` لتوضيح أن العملية زيادة رخيصة `O(1)` للعدّاد وليست نسخًا عميقًا.
+2. إذا حمل الأب `Rc<Child>` والابن `Rc<Parent>` تنشأ **حلقة مرجعية** تسرب الذاكرة؛ لذا نستخدم `Weak<Parent>` للاتجاه العكسي.
+3. عند وصول `strong_count == 0` تُسقط القيمة `T` فورًا، وتُحرَّر كتلة التحكم على الكومة عند وصول `weak_count == 0`.
+
 ---
 
-## `Cell<T>` مقابل `RefCell<T>`: التعديل الداخلي في خيط واحد
+## 5. `Cell<T>` مقابل `RefCell<T>`: التعديل الداخلي في خيط واحد
 
-يسمح **التعديل الداخلي (`Interior Mutability`)** بتعديل بيانات داخلية عبر مرجع مشترك `&self` مع الحفاظ على سلامة الذاكرة، لكن بأسلوبين مختلفين جذريًا داخل الخيط الواحد:
+يسمح **التعديل الداخلي (`Interior Mutability`)** بتعديل بيانات داخلية عبر مرجع مشترك `&self` داخل الخيط الواحد بأسلوبين:
 
 | المعيار | **`Cell<T>`** | **`RefCell<T>`** |
 | --- | --- | --- |
-| **آلية العمل** | **تحريك/استبدال كامل للداخل (`Move-in / Move-out`)**: الدوال `set` و `replace` و `swap` و `take` تعمل حتى مع الأنواع غير الـ `Copy` (`take` تتطلب `T: Default` فقط)، بينما **`get()` وحدها تتطلب `T: Copy`** | **فحص استعارة ديناميكي** عبر عدّاد `borrow_state: Cell<isize>` (`0` فارغ، `>0` قراءة، `-1` كتابة) |
-| **هل يعيد مرجعًا `&T` أو `&mut T` للداخل؟** | **أبدًا** — لذلك يستحيل حدوث تداخل مراجع (Aliasing) | **نعم** — عبر حراس RAII (`Ref<T>` و `RefMut<T>`) تُنقص العدّاد عند `Drop` |
-| **خطر `panic!` وقت التشغيل** | **صفر (مستحيل أن يُحدث `panic!`)** | **ممكن** إذا طلبت `borrow_mut()` أثناء وجود أي `borrow()` أو `borrow_mut()` حيّ (استخدم `try_borrow_mut()` لتفادي الـ `panic!`) |
-| **أفضل استخدام** | عدّادات وأعلام `Copy` (`u32`, `bool`)، أو تبديل/استخراج قيم غير `Copy` (`String`/`Vec`) عبر `set`/`replace`/`take` بلا `panic!` | تعديل هياكل غير `Copy` في مكانها (`Vec::push`, `HashMap::insert`) عبر `&mut T` في خيط واحد مثل سجل التدقيق في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) |
+| **آلية العمل** | **استبدال كامل للداخل (`Move-in / Move-out`)**: `set`/`replace`/`take` تعمل حتى مع غير `Copy`، بينما `get()` تتطلب `T: Copy` | **فحص استعارة وقت التشغيل** عبر حراس `Ref<T>` و `RefMut<T>` |
+| **هل يعيد مرجعًا للداخل؟** | **أبدًا** — لذا يستحيل تداخل المراجع | **نعم** — عبر `borrow()` و `borrow_mut()` |
+| **خطر `panic!` وقت التشغيل** | **صفر (مستحيل)** | **ممكن** عند تداخل `borrow_mut()` مع استعارة أخرى (استخدم `try_borrow_mut()` لتفاديه) |
+| **أفضل استخدام** | عدّادات وأعلام `Copy`، أو تبديل قيم كاملة بلا `panic!` | تعديل هياكل مثل `Vec` في مكانها عبر `&mut T` في خيط واحد |
 
 ## مثال عملي: بناء شجرة قابلة للتعديل بـ `Rc<RefCell<T>>` و `Weak<T>`
 
-عندما تريد ملكية مشتركة **و**تعديلًا داخليًا معًا في خيط واحد (مثل شجرة عُقد يملك فيها الأب أبناءه ويُشير الابن إلى أبيه بمرجع ضعيف)، تجمع بين **`Rc<RefCell<T>>`** و **`Weak<T>`**:
+نجمع الملكية المشتركة مع التعديل الداخلي وكسر الحلقة المرجعية في شجرة عُقد:
 
 ```rust
 use std::{cell::RefCell, rc::{Rc, Weak}};
 
 struct Node {
     name: &'static str,
-    parent: RefCell<Weak<Node>>,      // مرجع ضعيف يكسر الحلقة
-    children: RefCell<Vec<Rc<Node>>>, // الأب يملك الأبناء بملكية قوية
+    parent: RefCell<Weak<Node>>,
+    children: RefCell<Vec<Rc<Node>>>,
 }
-
 let parent = Rc::new(Node {
-    name: "root",
-    parent: RefCell::new(Weak::new()),
-    children: RefCell::new(vec![]),
+    name: "root", parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]),
 });
 let child = Rc::new(Node {
-    name: "leaf",
-    parent: RefCell::new(Rc::downgrade(&parent)),
-    children: RefCell::new(vec![]),
+    name: "leaf", parent: RefCell::new(Rc::downgrade(&parent)), children: RefCell::new(vec![]),
 });
 parent.children.borrow_mut().push(Rc::clone(&child));
-
-println!(
-    "parent strong={} weak={} | child->parent={}",
-    Rc::strong_count(&parent),
-    Rc::weak_count(&parent),
-    child.parent.borrow().upgrade().unwrap().name
-);
-// parent strong=1 weak=1 | child->parent=root
+println!("up={}", child.parent.borrow().upgrade().unwrap().name); // up=root
 ```
 
 ---
 
-## `OnceCell<T>` و `LazyCell<T>`: التهيئة لمرة واحدة والتهيئة الكسولة
+## 6. `OnceCell<T>` و `LazyCell<T>` و `Cow<'a, T>`
 
-كثيرًا ما تحتاج قيمة تُحسَب أو تُهيَّأ **مرة واحدة فقط** عند الحاجة الأولى إليها، ثم تُقرأ عبر مرجع مشترك `&T` طوال عمرها دون `RefCell` ولا إعادة حساب متكررة. وفّرت المكتبة القياسية أداتين مخصّصتين للخيط الواحد داخل `std::cell`:
-
-| الأداة | متى تُهيَّأ القيمة؟ | إصدار الاستقرار | متى تختارها؟ |
-| --- | --- | --- | --- |
-| **`std::cell::OnceCell<T>`** | عند أول استدعاء لـ `get_or_init` أو `set` | Rust `1.70.0` | خلية تكتبها مرة واحدة فقط بقيمة تعتمد على سياق لحظي |
-| **`std::cell::LazyCell<T>`** | كسولًا عند أول وصول عبر `Deref` (`*lazy`) | Rust `1.80.0` | قيمة تُهيَّأ تلقائيًا بدالة ثابتة عند أول قراءة فقط |
+- **`OnceCell<T>`** (مستقرة منذ `1.70`) تُهيَّأ **مرة واحدة فقط** عند أول `get_or_init`، و **`LazyCell<T>`** (مستقرة منذ `1.80`) تُهيَّأ كسولًا عند أول قراءة عبر `*lazy` داخل خيط واحد:
 
 ```rust
 use std::cell::{LazyCell, OnceCell};
 
-fn build_banner() -> String {
-    format!("sys-v{}", 2)
-}
-
-fn compute_once() -> String {
-    String::from("computed-once")
-}
-
-fn compute_ignored() -> String {
-    String::from("ignored")
-}
+fn build_banner() -> String { format!("sys-v{}", 2) }
+fn compute_once() -> String { String::from("computed-once") }
+fn compute_ignored() -> String { String::from("ignored") }
 
 let banner: LazyCell<String> = LazyCell::new(build_banner);
 let cached: OnceCell<String> = OnceCell::new();
 let v1 = cached.get_or_init(compute_once);
 let v2 = cached.get_or_init(compute_ignored); // لا يُعاد التقييم
-assert_eq!(v1, "computed-once");
 assert_eq!(v1, v2);
-assert_eq!(*banner, "sys-v2");
 println!("once={v1} | lazy={}", *banner);
 // once=computed-once | lazy=sys-v2
 ```
 
----
-
-## `Cow<'a, str>` و `Cow<'a, [T]>`: النسخ عند الكتابة فقط
-
-تعداد **`Cow`** (*Clone-on-Write*) قياسي بسيط وقوي:
-`enum Cow<'a, B: ToOwned + ?Sized> { Borrowed(&'a B), Owned(B::Owned) }`.
-يمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت البيانات سليمة، ويخصّص `Cow::Owned` **فقط** عند الحاجة إلى تعديل فعلي (عبر بناء قيمة مملوكة أو استدعاء **`to_mut()`** على الشرائح):
+- أما تعداد **`Cow<'a, T>`** (*Clone-on-Write*) فيمرّر القيمة المستعارة `Cow::Borrowed` بصفر تخصيص ما دامت سليمة، ولا يخصّص `Cow::Owned` إلا عند الحاجة لتعديل فعلي (أو عند أول استدعاء لـ `to_mut()`):
 
 ```rust
 use std::borrow::Cow;
 
 fn strip_cr<'a>(s: &'a str) -> Cow<'a, str> {
-    if s.contains('\r') {
-        Cow::Owned(s.replace('\r', ""))
-    } else {
-        Cow::Borrowed(s)
-    }
+    if s.contains('\r') { Cow::Owned(s.replace('\r', "")) } else { Cow::Borrowed(s) }
 }
-
 fn clamp_bytes<'a>(buf: &'a [u8], max: u8) -> Cow<'a, [u8]> {
     let mut out = Cow::Borrowed(buf);
-    for i in 0..buf.len() {
-        if buf[i] > max {
-            out.to_mut()[i] = max; // أول تعديل يحوّلها إلى Cow::Owned مرة واحدة فقط
-        }
-    }
+    for i in 0..buf.len() { if buf[i] > max { out.to_mut()[i] = max; } }
     out
 }
-
 let clean = strip_cr("safe-line");
 let clamped = clamp_bytes(&[1, 99, 3], 10);
-assert!(matches!(clean, Cow::Borrowed(_)));
-assert_eq!(clamped.as_ref(), &[1, 10, 3]);
-println!("clean_borrowed={} | clamped={:?}", matches!(clean, Cow::Borrowed(_)), clamped);
-// clean_borrowed=true | clamped=[1, 10, 3]
+println!("borrowed={} | clamped={clamped:?}", matches!(clean, Cow::Borrowed(_)));
+// borrowed=true | clamped=[1, 10, 3]
 ```
 
 ---
-
-## `UnsafeCell<T>`: الأساس السليم الوحيد للتعديل الداخلي في Rust
-
-سؤال مهندس أنظمة جوهري: **كيف تستطيع `Cell` و `RefCell` و `OnceCell` تعديل قيمة خلف مرجع مشترك `&self` دون أن يفسد محوّل LLVM الكود؟**
-
-في Rust، يحمل المرجع المشترك `&T` عقدًا صارمًا أمام المترجم و LLVM: «الذاكرة المشار إليها **لن تُكتب أبدًا** طوال عمر هذا المرجع»، مما يتيح لـ LLVM حفظ القيمة في سجل معالج وإزالة القراءات المتكررة. لذلك لا يمكن لأي كود تعديل بايتات خلف `&T` إلا عبر بوابة واحدة يعترف بها المترجم صراحةً: **`std::cell::UnsafeCell<T>`** (بنية لغة خاصة — `lang item` — بصفر تكلفة حجمية `#[repr(transparent)]`).
-
-- وجود **`UnsafeCell<T>`** يخبر المترجم و LLVM بإيقاف افتراض «القراءة فقط» لبايتات `T` الداخلية، فكل أدوات التعديل الداخلي في المكتبة القياسية (`Cell` و `RefCell` و `OnceCell` و `LazyCell`) مبنية فوقه داخليًا.
-- **لماذا نستخدم `Cell<T>` الآمنة هنا بدل التعامل المباشر مع `UnsafeCell<T>`؟** لأن `Cell<T>` تغلّف `UnsafeCell<T>` بواجهة آمنة تمامًا تمنع تسليم أي مرجع `&T` للداخل، فتُتيح القراءة والتبديل عبر `get` و `set` و `replace` و `take` بلا أي خطر `panic!` وبصفر كود غير آمن (أما بناء بدائيات فوق `UnsafeCell<T>` وإثبات سلامتها مع Miri فندرسه في [المستوى 7](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md)).
-
-```rust
-use std::cell::Cell;
-
-struct RetryBudget {
-    remaining: Cell<u32>,
-    last_reason: Cell<String>,
-}
-
-impl RetryBudget {
-    fn new(limit: u32) -> Self {
-        Self {
-            remaining: Cell::new(limit),
-            last_reason: Cell::new(String::new()),
-        }
-    }
-
-    fn record_attempt(&self, reason: &str) -> u32 {
-        let next = self.remaining.get().saturating_sub(1);
-        self.remaining.set(next);
-        self.last_reason.set(reason.to_string());
-        next
-    }
-
-    fn take_last_reason(&self) -> String {
-        self.last_reason.take() // يستبدل القيمة بـ String فارغ دون حاجة إلى Copy
-    }
-}
-
-let budget = RetryBudget::new(3);
-assert_eq!(budget.record_attempt("timeout"), 2);
-assert_eq!(budget.take_last_reason(), "timeout");
-assert_eq!(budget.take_last_reason(), "");
-println!("remaining={}", budget.remaining.get());
-// remaining=2
-```
 
 ## مقارنة المؤشرات الذكية في الخيط الواحد
 
@@ -368,10 +237,40 @@ println!("remaining={}", budget.remaining.get());
 | **`RefCell<T>`** | مالك وحيد | **وقت التشغيل** (يُحدث `panic!` عند التداخل) | تعديل داخلي لأنواع غير `Copy` مثل `Vec` أو سجل تدقيق في خيط واحد |
 | **`Cow<'a, T>`** | مستعارة أو مملوكة | وقت الترجمة | دوال تعدّل البيانات نادرًا وتريد صفر نسخ في المسار الشائع (`str` أو `[T]`) |
 
+---
+
+## قسم متقدم يمكن تخطيه: كيف يعمل التعديل الداخلي تحت الغطاء (`UnsafeCell<T>`)
+
+> يمكنك تخطي هذا القسم في القراءة الأولى والعودة إليه عند دراسة المستوى 7.
+
+في Rust يحمل المرجع المشترك `&T` عقدًا أمام المترجم: «الذاكرة المشار إليها لن تتغير طوال عمر المرجع». لذا فإن البوابة الوحيدة السليمة لإيقاف هذا الافتراض هي **`std::cell::UnsafeCell<T>`** (`lang item` بصفر تكلفة حجمية)، وعليها تُبنى `Cell` و `RefCell` و `OnceCell` و `LazyCell` داخليًا.
+
+في كود التطبيقات اليومي نستخدم **`Cell<T>`** الآمنة بدل التعامل المباشر مع `UnsafeCell<T>`، فحتى الأنواع غير الـ `Copy` مثل `String` يمكن استبدالها واستخراجها بـ `set` و `take` بلا أي خطر `panic!`:
+
+```rust
+use std::cell::Cell;
+struct RetryBudget { remaining: Cell<u32>, last_reason: Cell<String> }
+impl RetryBudget {
+    fn new(limit: u32) -> Self {
+        Self { remaining: Cell::new(limit), last_reason: Cell::new(String::new()) }
+    }
+    fn record(&self, reason: &str) -> u32 {
+        let next = self.remaining.get().saturating_sub(1);
+        self.remaining.set(next);
+        self.last_reason.set(reason.to_string());
+        next
+    }
+}
+let b = RetryBudget::new(3);
+assert_eq!((b.record("timeout"), b.last_reason.take()), (2, String::from("timeout")));
+```
+
+---
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **`Cell` مقابل `RefCell`:** اختر `Cell<T>` لقيم `Copy` (مع `get`) أو لاستبدال قيم غير `Copy` بالكامل (`set`/`replace`/`swap`/`take` دون حراس استعارة أو `panic!`)، و `RefCell<T>` عندما تحتاج استعارة داخلية `&T`/`&mut T` لتعديل هيكل كبير في مكانه حيث يُنقل فحص الاستعارة لوقت التشغيل، و `OnceCell`/`LazyCell` للتهيئة لمرة واحدة.
-- **حدود الخيط الواحد (متى تنتقل إلى المستوى 4؟):** جميع الأدوات `Rc<T>` و `Cell<T>` و `RefCell<T>` و `OnceCell<T>` و `LazyCell<T>` مصمّمة للعمل **داخل خيط واحد فقط** بأقل تكلفة ممكنة؛ وعندما تحتاج مشاركة الملكية أو التعديل عبر عدة خيوط متزامنة فستدرس نظائرها الآمنة للتزامن في [المستوى 4: الخيوط والقنوات](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md).
+- **`Cell` مقابل `RefCell`:** اختر `Cell<T>` لقيم `Copy` أو لاستبدال قيم غير `Copy` بالكامل (`set`/`replace`/`take` دون حراس استعارة أو `panic!`)، و `RefCell<T>` عندما تحتاج استعارة داخلية `&mut T` لتعديل هيكل كبير في مكانه، و `OnceCell`/`LazyCell` للتهيئة لمرة واحدة.
+- **حدود الخيط الواحد (متى تنتقل إلى المستوى 4؟):** جميع الأدوات `Rc<T>` و `Cell<T>` و `RefCell<T>` و `OnceCell<T>` و `LazyCell<T>` مصمّمة للعمل **داخل خيط واحد فقط** بأقل تكلفة ممكنة؛ ولمشاركة الملكية أو التعديل عبر عدة خيوط ستدرس نظائرها في [المستوى 4: الخيوط والقنوات](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md).
 
 ## خطأ شائع
 
@@ -413,45 +312,27 @@ println!("3) {}", Rc::strong_count(&a));
 ```rust
 use std::borrow::Cow;
 
-// ملاحظة: استخدام `line.replace('\n', " ")` وحده خطأ شائع
-// لأنه يترك `\r` و `\0` وتسلسلات ANSI مثل `\x1b`!
-// الفحص عبر `is_ascii_control()` يغطي جميع محارف التحكم (0x00..=0x1F و 0x7F) بمرور خطي واحد O(n):
 fn sanitize_log_line(line: &str) -> Cow<'_, str> {
-    let mut has_ctrl = false;
+    let mut dirty = false;
     for b in line.bytes() {
-        if b.is_ascii_control() {
-            has_ctrl = true;
-            break;
-        }
+        if b.is_ascii_control() { dirty = true; }
     }
-    if !has_ctrl {
-        return Cow::Borrowed(line);
-    }
+    if !dirty { return Cow::Borrowed(line); }
     let mut out = String::with_capacity(line.len());
-    for ch in line.chars() {
-        out.push(if ch.is_ascii_control() { ' ' } else { ch });
-    }
+    for ch in line.chars() { out.push(if ch.is_ascii_control() { ' ' } else { ch }); }
     Cow::Owned(out)
 }
-
 let clean = sanitize_log_line("GET /health 200 OK");
 let dirty = sanitize_log_line("user=alice\r\nFAKE=admin\x1b[31m");
-assert!(matches!(clean, Cow::Borrowed("GET /health 200 OK")));
-assert!(matches!(dirty, Cow::Owned(_)));
-assert_eq!(dirty.as_ref(), "user=alice  FAKE=admin [31m");
-println!(
-    "clean_borrowed={} | dirty={dirty}",
-    matches!(clean, Cow::Borrowed(_))
-);
-// clean_borrowed=true | dirty=user=alice  FAKE=admin [31m
+assert!(matches!(clean, Cow::Borrowed(_)) && dirty.as_ref() == "user=alice  FAKE=admin [31m");
 ```
 
 </details>
 
 ---
 
-- `Box<T>` للأنواع العودية وتقليص الحالات الضخمة، و `Box<[T]>` يوفّر 8 بايت عن `Vec<T>`، و `Deref`/`Drop` يمنحان التحويل التلقائي والتنظيف الحتمي بترتيب LIFO.
+- `Box<T>` للأنواع العودية وتقليص الحالات الضخمة، و `Box<[T]>` يوفّر 8 بايت عن `Vec<T>`، و `Deref`/`Drop` يمنحان التحويل التلقائي والتنظيف الحتمي بترتيب عكسي للإنشاء.
 - `Rc<T>` للملكية المشتركة في خيط واحد و `Weak<T>` يكسر الحلقات المرجعية؛ و `Cow<'a, str>` / `Cow<'a, [T]>` يوفّران صفر نسخ حتى أول تعديل.
-- `Cell<T>` للتعديل الداخلي بلا `panic!` و `RefCell<T>` بفحص استعارة وقت التشغيل — وكلاهما مبني حصرًا على **`UnsafeCell<T>`**؛ جرّب `Cow` و `RefCell` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- `Cell<T>` للتعديل الداخلي بلا `panic!` و `RefCell<T>` بفحص استعارة وقت التشغيل؛ جرّب `Cow` و `RefCell` عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rust Programming Language (Ch. 15)](https://doc.rust-lang.org/book/)، [std::cell::UnsafeCell Documentation](https://doc.rust-lang.org/std/cell/struct.UnsafeCell.html)، [Too Many Linked Lists](https://rust-unofficial.github.io/too-many-lists/index.html)، [The Rust Performance Book](https://nnethercote.github.io/perf-book/) | **السابق:** [2.3 الأنواع المرتبطة وكائنات السمات](03-associated-types-and-trait-objects.md) | **التالي:** [2.5 المكررات والدوال المغلقة](05-iterators-and-closures.md) | **الدليل:** [دليل المستوى](./README.md)
