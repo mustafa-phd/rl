@@ -103,12 +103,14 @@ use cryptoki::{
     session::Session,
 };
 use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
+
 // مقبض معتم فقط — بلا مفتاح في RAM
 #[derive(Debug)]
 struct Pkcs11Key {
     session: Arc<Mutex<Session>>,
     key: ObjectHandle,
 }
+
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         let session = self.session.lock().map_err(|_| rustls::Error::General("PKCS#11 session lock failed".into()))?;
@@ -116,8 +118,12 @@ impl Signer for Pkcs11Key {
             .sign(&Mechanism::Eddsa(EddsaParams::new(EddsaSignatureScheme::Pure)), self.key, msg)
             .map_err(|_| rustls::Error::General("PKCS#11 sign failed".into()))
     }
-    fn scheme(&self) -> SignatureScheme { SignatureScheme::ED25519 }
+
+    fn scheme(&self) -> SignatureScheme {
+        SignatureScheme::ED25519
+    }
 }
+
 impl SigningKey for Pkcs11Key {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
         offered.contains(&SignatureScheme::ED25519).then(|| {
@@ -127,7 +133,10 @@ impl SigningKey for Pkcs11Key {
             }) as Box<dyn Signer>
         })
     }
-    fn algorithm(&self) -> SignatureAlgorithm { SignatureAlgorithm::ED25519 }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ED25519
+    }
 }
 ```
 
@@ -136,6 +145,8 @@ impl SigningKey for Pkcs11Key {
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `verify_pinned_fingerprint` وحارس الأسرار `SecretBuf` (بتفويض التصفير المتطاير إلى حزمة `stack-buf-primitives`) في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ### خطأ قريب (Near-Miss)
+
+بما أن مقبض المفتاح العتادي `VaultKeyRef` لا يشتق `Copy` ولا `Clone`، فإن محاولة تمريره مرتين في نفس التعبير تصطدم بقواعد الملكية الحصرية:
 
 ```rust
 struct VaultKeyRef { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)

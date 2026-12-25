@@ -243,9 +243,9 @@ fn deploy_release(name: &str, secret: &str) {
 - **حزمة عملية:** جرّب سقف `MAX_PROVENANCE_PAYLOAD_BYTES` (64 KiB) وتوقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و `SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و `deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs)، ومحلّل `traceparent` (`parse_traceparent` و `child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
-بعد ربط النشر بـ `OpenTelemetry`، انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة قبل وصول أي ثنائي غير موثّق إلى مرحلة النشر:
-
 ### خطأ قريب (Near-Miss)
+
+بعد ربط النشر بـ `OpenTelemetry`، انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة عند محاولة نشر حزمة ما زالت في حالة `PendingCheck` قبل التحقق من مصدرها:
 
 ```rust
 mod release_gate {

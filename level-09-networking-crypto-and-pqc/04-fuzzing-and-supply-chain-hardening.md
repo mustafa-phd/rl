@@ -62,6 +62,8 @@
 
 ### سياسات `deny.toml` و `cargo-vet` العملية (`Policy-as-Code`)
 
+لتحويل قواعد أمان سلسلة التوريد إلى بوابات آلية تمنع دمج أي تبعية مخالفة في `CI`، نعرّف أولًا سياسة `deny.toml` التي ترفض الحزم المسحوبة (`yanked`) وتُقيّد التراخيص والمصادر المسموح بها:
+
 ```toml
 # deny.toml — بوابات CI الإلزامية بصيغة cargo-deny v2 (cargo deny check advisories bans licenses sources)
 version = 2
@@ -310,6 +312,8 @@ afl::fuzz!(|data: &[u8]| {
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
+
+قد يظن المبرمج أن وسم دالة واحدة بـ `#[allow(unsafe_code)]` يسمح بتجاوز السمة `#![forbid(unsafe_code)]` المفروضة على مستوى الحزمة، لكن المترجم يرفض ذلك بصرامة:
 
 ```rust
 #![forbid(unsafe_code)]
