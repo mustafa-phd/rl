@@ -28,44 +28,96 @@ assert_eq!(svc.call("users.Get"), "users.Get");
 
 ## مثال عملي: نمذجة `tower::Service` + طبقات `Layer` (Rate Limit, Timeout, Retry, Tracing)
 
-نوسّع الغلاف السابق الآن ليشمل أربع وظائف إنتاجية متكاملة (حدّ المعدّل `tokens`، التتبع `traces`، إعادة المحاولة للأخطاء المؤقتة `Unavailable` فقط، وفحص مهلة الميزانية `budget_ms`):
+نوسّع الغلاف السابق الآن على خطوتين واضحتين. أولًا نُعرّف عقد الخدمة الأساسية **`UserRpc`** مع نموذج الطلب **`GrpcReq`** وحالات الاستجابة **`GrpcStatus`** التي تحاكي الفشل المؤقت (`Unavailable`) وانتهاء المهلة (`DeadlineExceeded`):
 
 ```rust
 #[derive(Clone)]
-struct GrpcReq { method: &'static str, budget_ms: u64 }
-#[derive(Debug, PartialEq, Eq)]
-enum GrpcStatus { Ok(&'static str), ResourceExhausted, DeadlineExceeded, Unavailable }
+struct GrpcReq {
+    method: &'static str,
+    budget_ms: u64,
+}
 
-trait Service { fn call(&mut self, req: GrpcReq) -> GrpcStatus; }
-struct UserRpc { fail_first: bool }
+#[derive(Debug, PartialEq, Eq)]
+enum GrpcStatus {
+    Ok(&'static str),
+    DeadlineExceeded,
+    Unavailable,
+}
+
+trait Service {
+    fn call(&mut self, req: GrpcReq) -> GrpcStatus;
+}
+
+struct UserRpc {
+    fail_first: bool,
+}
+
 impl Service for UserRpc {
     fn call(&mut self, r: GrpcReq) -> GrpcStatus {
         if self.fail_first {
             self.fail_first = false;
             return GrpcStatus::Unavailable;
         }
+        if r.budget_ms < 50 {
+            GrpcStatus::DeadlineExceeded
+        } else {
+            GrpcStatus::Ok(r.method)
+        }
+    }
+}
+
+let mut rpc = UserRpc { fail_first: true };
+assert_eq!(rpc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::Unavailable);
+assert_eq!(rpc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::Ok("users.Get"));
+```
+
+الآن نُغلّف أي خدمة تطبّق `Service` بطبقة **`Middleware<S>`** التي تجمع ثلاث مسؤوليات متتابعة على نمط `tower::Layer` دون تعديل كود `UserRpc` نفسه:
+
+- **تحديد المعدّل (`tokens`):** يرفض الطلب فورًا بـ `ResourceExhausted` عند نفاد الحصة قبل استدعاء الخدمة الداخلية.
+- **التتبّع (`traces`):** يسجّل كل محاولة في سجل المراقبة قبل التفويض للداخل.
+- **إعادة المحاولة الانتقائية (`max_retries`):** يعيد المحاولة فقط عند الفشل المؤقت `Unavailable`، بينما يُمرّر `DeadlineExceeded` أو `Ok` فورًا.
+
+```rust
+#[derive(Clone)]
+struct GrpcReq { method: &'static str, budget_ms: u64 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum GrpcStatus { Ok(&'static str), ResourceExhausted, DeadlineExceeded, Unavailable }
+
+trait Service { fn call(&mut self, req: GrpcReq) -> GrpcStatus; }
+
+struct UserRpc(bool);
+impl Service for UserRpc {
+    fn call(&mut self, r: GrpcReq) -> GrpcStatus {
+        if self.0 {
+            self.0 = false;
+            return GrpcStatus::Unavailable;
+        }
         if r.budget_ms < 50 { GrpcStatus::DeadlineExceeded } else { GrpcStatus::Ok(r.method) }
     }
 }
-struct Middleware<S> { // نمط tower::Layer
+
+struct Middleware<S> {
     inner: S,
     tokens: usize,
     max_retries: usize,
     traces: Vec<&'static str>,
 }
+
 impl<S: Service> Service for Middleware<S> {
     fn call(&mut self, req: GrpcReq) -> GrpcStatus {
-        if self.tokens == 0 { return GrpcStatus::ResourceExhausted; } // Rate Limiting
+        if self.tokens == 0 { return GrpcStatus::ResourceExhausted; }
         self.tokens -= 1;
         for _ in 0..=self.max_retries {
-            self.traces.push(req.method); // Tracing
+            self.traces.push(req.method);
             let res = self.inner.call(req.clone());
-            if res != GrpcStatus::Unavailable { return res; } // Retry للأخطاء المؤقتة فقط
+            if res != GrpcStatus::Unavailable { return res; }
         }
         GrpcStatus::Unavailable
     }
 }
-let mut svc = Middleware { inner: UserRpc { fail_first: true }, tokens: 2, max_retries: 1, traces: vec![] };
+
+let mut svc = Middleware { inner: UserRpc(true), tokens: 2, max_retries: 1, traces: vec![] };
 assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::Ok("users.Get"));
 assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 10 }), GrpcStatus::DeadlineExceeded);
 assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::ResourceExhausted);

@@ -198,6 +198,8 @@ let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
 
 ### خطأ قريب إضافي (Near-Miss): استدعاء `std::env::set_var` بلا `unsafe` في Rust 2024
 
+تعديل متغيرات البيئة أثناء تشغيل خيوط أخرى قد يسبّب سباق بيانات في مؤشّر `environ` على أنظمة POSIX، لذلك أصبحت `std::env::set_var` في Rust 2024 دالة `unsafe fn` يرفض المترجم استدعاءها مباشرةً (`E0133`):
+
 ```rust
 // ❌ في Rust 2024 أصبحت std::env::set_var و std::env::remove_var دوال unsafe fn!
 std::env::set_var("APP_MODE", "prod"); // خطأ ترجمة E0133: call to unsafe function `std::env::set_var` is unsafe

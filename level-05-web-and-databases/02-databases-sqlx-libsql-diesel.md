@@ -176,6 +176,8 @@ fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 
 ### خطأ قريب (Near-Miss)
 
+قد يبدو بناء استعلام SQL ديناميكي عبر `format!` اختصارًا مريحًا، لكن اشتراط `&'static str` لقالب الاستعلام يصدّ هذه المحاولة وقت الترجمة بخطأ مدة صلاحية (`E0597`):
+
 ```rust
 fn prepare(sql: &'static str) -> &'static str { sql }
 
@@ -235,6 +237,8 @@ assert_eq!(tx.insert(AUDIT_TABLE, 1u64, "user.created"), "inserted");
 
 #### خطأ قريب: خرق شاهد `PhantomData` في `TableDefinition`
 
+عندما تحاول إدراج مفتاح نصي `&str` داخل جدول معرَّف بشاهد الأنواع `TableDef<'static, u64, &str>`، يتدخّل المترجم قبل التشغيل ويمنع هذا التبديل بخطأ نوع (`E0308`):
+
 ```rust
 use std::marker::PhantomData;
 struct TableDef<'a, K, V>(&'a str, PhantomData<fn() -> (K, V)>);
@@ -284,6 +288,8 @@ assert_eq!(h, Some(HeaderName { value: "acme".into() }));
 ```
 
 #### خطأ قريب: استبدال `for<'r>` بمدة صلاحية `'a` يختارها المتصل
+
+إذا استبدلت القيد عالي الرتبة `for<'r>` بمدة صلاحية `'a` يحدّدها المستدعي خارج الدالة، فلن يسمح المترجم باستعارة المخزن المؤقت `local_buf` الذي يُسقط عند نهاية الدالة (`E0597`):
 
 ```rust
 trait DecodeHeader<'r>: Sized { fn decode(raw: &'r str) -> Option<Self>; }
