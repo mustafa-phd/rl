@@ -829,3 +829,60 @@ fn run_honest_view_propagates_typed_bft_error_without_panicking() {
         Err(BftError::SignerOutOfRange { node_count: 4 })
     );
 }
+
+#[test]
+fn honest_view_safety_check_detects_injected_conflicting_decision_and_qcs() {
+    let mut cluster =
+        BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).expect("valid cluster");
+
+    // 1) جولة صادقة سليمة: يجب أن يجتاز فحص الأمان الحقيقي
+    let out_v1 = cluster
+        .run_honest_view(&Proposal {
+            view: v(1),
+            block_id: b(0xAA),
+            payload: Arc::from("tx:honest:v1"),
+            justify_qc: None,
+        })
+        .expect("v1 honest view must succeed");
+    assert!(
+        out_v1.safety_preserved,
+        "honest round with agreeing replicas must preserve safety"
+    );
+    assert!(cluster.check_safety(&out_v1.commit_qcs));
+
+    // 2) تمرير شهادتَي التزام متعارضتين لنفس الجولة مباشرةً إلى `check_safety` يجب أن يعيد `false`
+    let conflicting_commit_qc = QuorumCertificate::try_new(
+        v(1),
+        Phase::Commit,
+        b(0xBB),
+        SignerSet::try_from([r(0), r(1), r(3)]).unwrap(),
+        3,
+        4,
+    )
+    .expect("valid conflicting commit QC");
+    assert!(
+        !cluster.check_safety(&[out_v1.commit_qcs[0], conflicting_commit_qc]),
+        "conflicting Commit QCs for the same view must fail check_safety"
+    );
+
+    // 3) حقن التزام متعارض على النسخة الصادقة 0 في الجولة 1: يجب أن يكشفه `check_safety`
+    //    وأن تعيد جولة `run_honest_view` اللاحقة `safety_preserved == false` (إثبات عدم التثبيت على true)
+    cluster.replicas[0].observe_commit_qc(&conflicting_commit_qc);
+    assert!(
+        !cluster.check_safety(&[]),
+        "disagreement among honest replicas on view 1 must fail check_safety"
+    );
+
+    let out_v2 = cluster
+        .run_honest_view(&Proposal {
+            view: v(2),
+            block_id: b(0xAA),
+            payload: Arc::from("tx:honest:v2"),
+            justify_qc: None,
+        })
+        .expect("v2 honest view must succeed");
+    assert!(
+        !out_v2.safety_preserved,
+        "run_honest_view must report safety_preserved == false once a safety violation exists across honest replicas"
+    );
+}

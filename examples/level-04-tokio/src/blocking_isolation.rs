@@ -91,8 +91,11 @@ impl BoundedBlockingPool {
 
         tokio::task::spawn_blocking(move || {
             // نقل `OwnedSemaphorePermit` إلى داخل إغلاق `spawn_blocking` هو ما يحمي سلامة الإلغاء:
-            // لو أُلغي المستقبل الخارجي أثناء عمل الخيط الحاجب، يبقى التصريح محجوزًا حتى ينتهي الإغلاق
-            // (ملاحظة: `let _ = permit;` لا تُسقط `permit` فورًا؛ لتحرير فوري استدعِ `drop(permit)`).
+            // لو أُلغي المستقبل الخارجي أثناء عمل الخيط الحاجب، يبقى التصريح محجوزًا حتى ينتهي الإغلاق.
+            // تمييز مهم بين ثلاث صور:
+            // 1) `let _ = permit;` يُبقي المتغير المحلي `permit` حيًا حتى نهاية النطاق (لا يُسقطه فورًا).
+            // 2) `let _ = semaphore.acquire().await;` يُسقط القيمة المؤقتة غير المسمّاة فورًا عند الفاصلة المنقوطة.
+            // 3) `drop(permit);` يُسقط `permit` صراحةً وفورًا في موضعه.
             let _permit = permit;
             let _slot = ActiveCountGuard::enter(active, &peak);
             f()
@@ -559,7 +562,7 @@ mod tests {
         let permit = Arc::clone(&semaphore).acquire_owned().await.unwrap();
         assert_eq!(semaphore.available_permits(), 0);
 
-        // النمط `_` في `let _ = permit;` لا ينقل ملكية `permit` ولا يُسقطه فورًا؛
+        // 1) النمط `_` في `let _ = permit;` لا ينقل ملكية `permit` ولا يُسقطه فورًا؛
         // بل يظل التصريح حيًا في النطاق الحالي حتى نهايته.
         #[allow(clippy::let_underscore_untyped)]
         let _ = permit;
@@ -569,12 +572,21 @@ mod tests {
             "`let _ = permit;` must NOT release the semaphore permit immediately"
         );
 
-        // للتحرير الفوري قبل نهاية النطاق يجب استدعاء `drop(permit)` صراحةً.
+        // 2) للتحرير الفوري قبل نهاية النطاق يجب استدعاء `drop(permit)` صراحةً.
         drop(permit);
         assert_eq!(
             semaphore.available_permits(),
             1,
             "`drop(permit)` must release the semaphore permit immediately"
+        );
+
+        // 3) بخلاف المتغير المحلي، فإن القيمة المؤقتة غير المسمّاة في `let _ = semaphore.acquire().await;`
+        // تُسقط فورًا عند نهاية العبارة (الفاصلة المنقوطة).
+        let _ = semaphore.acquire().await.unwrap();
+        assert_eq!(
+            semaphore.available_permits(),
+            1,
+            "`let _ = semaphore.acquire().await;` must drop the unnamed temporary permit at the semicolon"
         );
     }
 

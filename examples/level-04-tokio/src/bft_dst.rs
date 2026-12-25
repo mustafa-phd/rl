@@ -582,6 +582,65 @@ impl BftCluster {
         &self.detector
     }
 
+    /// يتحقّق من ثوابت أمان BFT فعليًا عبر جميع الجولات والنسخ الصادقة وشهادات الالتزام:
+    /// 1. كل شهادة في `commit_qcs` صالحة لمرحلة `Commit` وتطابق نصاب وحدود العنقود.
+    /// 2. لا يوجد تعارض بين أي شهادتَي التزام في نفس الجولة، وتتقاطع كل شهادتَي التزام في نسخة صادقة واحدة على الأقل.
+    /// 3. اتفاق تام (`Agreement`) عبر جميع النسخ الصادقة في كل جولة مُلتزَم بها سابقًا أو حاليًا،
+    ///    وتطابق كل شهادة في `commit_qcs` مع قرارات النسخ الصادقة في تلك الجولة.
+    pub fn check_safety(&self, commit_qcs: &[QuorumCertificate]) -> bool {
+        let node_count = self.replicas.len();
+
+        // 1) التحقق من صلاحية كل شهادة التزام، ومن عدم وجود كتلتين متعارضتين في نفس الجولة،
+        //    ومن تقاطع كل زوج من شهادات الالتزام في نسخة صادقة واحدة على الأقل (Quorum Intersection).
+        for (i, qc_a) in commit_qcs.iter().enumerate() {
+            if !qc_a.matches_cluster(Phase::Commit, self.quorum_size, node_count) {
+                return false;
+            }
+            for qc_b in &commit_qcs[(i + 1)..] {
+                if qc_a.view() == qc_b.view() && qc_a.block_id() != qc_b.block_id() {
+                    return false;
+                }
+                let has_honest_intersection = self.replicas.iter().any(|replica| {
+                    let id = replica.id().get();
+                    replica.behavior() == ReplicaBehavior::Honest
+                        && qc_a.signers().contains(id)
+                        && qc_b.signers().contains(id)
+                });
+                if !has_honest_intersection {
+                    return false;
+                }
+            }
+        }
+
+        // 2) التحقق من الاتفاق عبر جميع النسخ الصادقة في جميع الجولات المسجّلة (Agreement).
+        let mut honest_committed_by_view: BTreeMap<View, BlockId> = BTreeMap::new();
+        for replica in &self.replicas {
+            if replica.behavior() != ReplicaBehavior::Honest {
+                continue;
+            }
+            for (&view, &block_id) in replica.committed() {
+                if let Some(&existing) = honest_committed_by_view.get(&view) {
+                    if existing != block_id {
+                        return false;
+                    }
+                } else {
+                    honest_committed_by_view.insert(view, block_id);
+                }
+            }
+        }
+
+        // 3) التأكد من عدم تعارض أي شهادة في `commit_qcs` مع ما التزمت به النسخ الصادقة في تلك الجولة.
+        for qc in commit_qcs {
+            if let Some(&committed_block) = honest_committed_by_view.get(&qc.view())
+                && committed_block != qc.block_id()
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+
     fn record_vote(
         detector: &mut EquivocationDetector,
         signers: &mut SignerSet,
@@ -660,12 +719,13 @@ impl BftCluster {
             }
         }
 
+        let safety_preserved = self.check_safety(&commit_qcs);
         Ok(ViewOutcome {
             view: proposal.view,
             prepare_qcs,
             commit_qcs,
             equivocations: new_equivocations,
-            safety_preserved: true,
+            safety_preserved,
         })
     }
 
@@ -853,7 +913,7 @@ impl BftCluster {
             }
         }
 
-        let safety_preserved = commit_qcs.len() <= 1;
+        let safety_preserved = self.check_safety(&commit_qcs);
         Ok(ViewOutcome {
             view,
             prepare_qcs,

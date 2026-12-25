@@ -11,7 +11,8 @@
 //! cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics consensus::
 //! ```
 
-use std::collections::BTreeMap;
+use crate::raft::{NodeId, RequestVoteArgs, RequestVoteReply, Role};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// احسب `(quorum, max_crash_faults)` لعنقود Raft من `_nodes` عقدة.
 ///
@@ -73,22 +74,120 @@ impl ElectionSafetyTracker {
     }
 }
 
-/// محاكاة انتخاب حتمية ببذرة `_seed` عبر `_rounds` دورات لعنقود من `_nodes` عقدة.
+/// ناخب/مرشّح Raft يطبّق قواعد انتخاب القائد الحقيقية (Figure 2 و §5.4.1) بدل التصويت العشوائي:
+/// 1. **مقارنة الدورة (`term`):** رفض الطلبات ذات الدورة الأقدم (`args.term < current_term`)،
+///    والتنحّي إلى `Role::Follower` مع تحديث `current_term` وتصفير `voted_for` عند رؤية دورة أعلى.
+/// 2. **فحص حداثة السجل (§5.4.1):** قبول التصويت فقط إذا كان سجل المرشّح أحدث أو مساويًا
+///    (`args.last_log_term > self.last_log_term || (args.last_log_term == self.last_log_term && args.last_log_index >= self.last_log_index)`).
+/// 3. **صوت واحد لكل دورة:** لا يجوز التصويت لمرشّحَين مختلفَين في نفس الدورة
+///    (`voted_for.is_none() || voted_for == Some(args.candidate_id)`).
+/// 4. **نصاب الأغلبية الصارم (`> N / 2`):** لا يتحوّل المرشّح إلى `Role::Leader` إلا عند بلوغ
+///    `votes_received.len() > cluster_size / 2`، أما التصويت المنقسم فيُبقيه `Candidate` (أو يتنحّى إلى `Follower`).
+#[derive(Debug, Clone)]
+pub struct ElectionVoter {
+    id: NodeId,
+    cluster_size: usize,
+    current_term: u64,
+    voted_for: Option<NodeId>,
+    last_log_term: u64,
+    last_log_index: u64,
+    role: Role,
+    votes_received: BTreeSet<NodeId>,
+}
+
+impl ElectionVoter {
+    /// أنشئ عقدة ناخبة جديدة في الحالة `Role::Follower` بسجل آخره `(last_log_term, last_log_index)`.
+    pub fn new(id: NodeId, cluster_size: usize, last_log_term: u64, last_log_index: u64) -> Self {
+        Self {
+            id,
+            cluster_size,
+            current_term: 0,
+            voted_for: None,
+            last_log_term,
+            last_log_index,
+            role: Role::Follower,
+            votes_received: BTreeSet::new(),
+        }
+    }
+
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn current_term(&self) -> u64 {
+        self.current_term
+    }
+
+    pub fn voted_for(&self) -> Option<NodeId> {
+        self.voted_for
+    }
+
+    pub fn votes_received(&self) -> usize {
+        self.votes_received.len()
+    }
+
+    /// ابدأ جولة انتخاب جديدة وفق Raft Fig. 2:
+    /// - ارفع `current_term` بمقدار 1، انتقل إلى `Role::Candidate`، صوّت لنفسك (`voted_for = Some(self.id)`),
+    ///   وهيّئ `votes_received` لتحتوي على `self.id` فقط (وإن كان `cluster_size == 1` انتقل إلى `Role::Leader`).
+    /// - أعد `RequestVoteArgs` الحامل لـ `(current_term, id, last_log_index, last_log_term)`.
+    pub fn start_election(&mut self) -> RequestVoteArgs {
+        let _ = (
+            self.id,
+            self.cluster_size,
+            self.current_term,
+            self.voted_for,
+            self.last_log_term,
+            self.last_log_index,
+            self.role,
+            &self.votes_received,
+        );
+        todo!("ارفع الدورة وانتقل إلى Candidate وصوّت لنفسك وأعد RequestVoteArgs")
+    }
+
+    /// عالج طلب `RequestVoteArgs` وفق قواعد Raft Fig. 2:
+    /// - إذا كان `args.term < self.current_term`: ارفض التصويت وأعد `current_term`.
+    /// - إذا كان `args.term > self.current_term`: حدّث `current_term`، صفّر `voted_for` و`votes_received`،
+    ///   وتنحَّ إلى `Role::Follower`.
+    /// - امنح الصوت فقط إذا تحقق شرط الصوت الواحد في الدورة (`voted_for.is_none() || voted_for == Some(args.candidate_id)`)
+    ///   وشرط حداثة السجل (`last_log_term` ثم `last_log_index`).
+    pub fn handle_request_vote(&mut self, _args: &RequestVoteArgs) -> RequestVoteReply {
+        todo!("نفّذ قواعد RequestVote (مقارنة الدورة، حداثة السجل، وصوت واحد لكل دورة)")
+    }
+
+    /// عالج رد `RequestVoteReply` من العقدة `from`:
+    /// - إذا كان `reply.term > self.current_term`: تنحَّ إلى `Role::Follower` وحدّث الدورة وصفّر `voted_for`
+    ///   و`votes_received` وأعد `false`.
+    /// - إذا لم تعد العقدة `Role::Candidate` أو كان `reply.term != self.current_term`: أعد `false`.
+    /// - إذا كان `reply.vote_granted`: أضف `from` إلى `votes_received`.
+    /// - لا تتحوّل إلى `Role::Leader` إلا عند بلوغ الأغلبية الصارمة (`votes_received.len() > cluster_size / 2`).
+    pub fn handle_request_vote_reply(&mut self, _from: NodeId, _reply: &RequestVoteReply) -> bool {
+        todo!("تحقّق من الدورة واجمع الأصوات ولا تترقَّ إلى Leader إلا بأغلبية صارمة > N/2")
+    }
+}
+
+/// محاكاة انتخاب Raft حتمية ببذرة `_seed` عبر `_rounds` جولات لعنقود من `_nodes` عقدة باستخدام [`ElectionVoter`].
 ///
 /// - إذا كان `_nodes < 3` أو `_rounds == 0`، أعد `Vec::new()`.
-/// - في كل دورة `term` ضمن `1..=(_rounds as u64)`:
-///   - تصوّت كل عقدة `0.._nodes` لمرشّح `(next_splitmix64(&mut rng) as usize) % _nodes`
-///     مع تجميع الأصوات حتميًا دون `HashMap`.
-///   - إذا بلغ مرشّح نصاب الأغلبية، سجّله عبر `ElectionSafetyTracker` وأضف `(term, winner)` للأثر.
-/// - أعد متجه `(term, leader_id)` بترتيب الدورات الحتمي.
+/// - أنشئ `_nodes` من [`ElectionVoter`] و[`ElectionSafetyTracker`].
+/// - في كل جولة (`0.._rounds`):
+///   - اختر مرشّحًا أو مرشّحَين متنافسَين حتميًا عبر `next_splitmix64(&mut rng)` (لإنتاج حالات فوز بالأغلبية
+///     وحالات تصويت منقسم `Split Vote`).
+///   - يبدأ كل مرشّح جولة عبر `start_election()` ويُرسل `RequestVoteArgs` إلى الأقران عبر `handle_request_vote`
+///     ثم يستقبل الردود عبر `handle_request_vote_reply`.
+///   - إذا بلغ مرشّح الأغلبية الصارمة (`> _nodes / 2`) وأصبح `Role::Leader`، سجّله في `ElectionSafetyTracker`
+///     وأضف `(term, leader_id)` إلى الأثر (أما في حالة التصويت المنقسم فلا يُنتخَب قائد).
+/// - أعد متجه `(term, leader_id)` بترتيب تصاعدي صارم للدورات.
 pub fn seeded_dst_election_trace(_seed: u64, _nodes: usize, _rounds: usize) -> Vec<(u64, usize)> {
-    todo!("نفّذ محاكاة الانتخاب الحتمية بالبذرة مع فرض Election Safety")
+    todo!("نفّذ محاكاة انتخاب Raft الحتمية عبر ElectionVoter و ElectionSafetyTracker")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
     fn raft_quorum_calculates_majority_and_fault_tolerance() {
@@ -132,65 +231,170 @@ mod tests {
 
     #[test]
     fn seeded_dst_election_trace_is_deterministic_and_preserves_election_safety() {
+        // 1) قاعدة مقارنة الدورة (رفض الدورة المتقادمة + التنحّي عند دورة أعلى)
+        let mut voter = ElectionVoter::new(0, 5, 2, 4);
+        let first_req = voter.start_election();
+        assert_eq!(first_req.term, 1);
+        assert_eq!(voter.role(), Role::Candidate);
+        assert_eq!(voter.voted_for(), Some(0));
+
+        // ترقية لدورة 3 عبر طلب من مرشّح أحدث سجلًا ثم اختبار رفض دورة 2 المتقادمة
+        let higher_req = RequestVoteArgs {
+            term: 3,
+            candidate_id: 1,
+            last_log_term: 2,
+            last_log_index: 4,
+        };
+        let higher_reply = voter.handle_request_vote(&higher_req);
+        assert!(
+            higher_reply.vote_granted,
+            "المرشّح بدورة أعلى وسجل محدّث يجب أن يحصل على الصوت"
+        );
+        assert_eq!(voter.current_term(), 3);
+        assert_eq!(voter.role(), Role::Follower);
+        assert_eq!(voter.voted_for(), Some(1));
+
+        let stale_reply = voter.handle_request_vote(&RequestVoteArgs {
+            term: 2,
+            candidate_id: 2,
+            last_log_term: 9,
+            last_log_index: 99,
+        });
+        assert!(
+            !stale_reply.vote_granted,
+            "يجب رفض طلب التصويت ذي الدورة الأقدم (term 2 < 3)"
+        );
+        assert_eq!(stale_reply.term, 3);
+
+        // 2) قاعدة الصوت الواحد لكل دورة (رفض مرشّح ثانٍ في نفس الدورة، وقبول إعادة المحاولة لنفس المرشّح)
+        let second_cand_same_term = voter.handle_request_vote(&RequestVoteArgs {
+            term: 3,
+            candidate_id: 2,
+            last_log_term: 5,
+            last_log_index: 10,
+        });
+        assert!(
+            !second_cand_same_term.vote_granted,
+            "لا يجوز منح صوتين لمرشّحَين مختلفَين في نفس الدورة 3"
+        );
+        let idempotent_retry = voter.handle_request_vote(&higher_req);
+        assert!(
+            idempotent_retry.vote_granted,
+            "إعادة إرسال RequestVote لنفس المرشّح في نفس الدورة تبقى مقبولة"
+        );
+
+        // 3) قاعدة حداثة السجل (§5.4.1: last_log_term أولًا ثم last_log_index)
+        let stale_term_log = voter.handle_request_vote(&RequestVoteArgs {
+            term: 4,
+            candidate_id: 3,
+            last_log_term: 1,
+            last_log_index: 100,
+        });
+        assert!(
+            !stale_term_log.vote_granted,
+            "يجب رفض مرشّح ذي last_log_term أقدم (1 < 2) حتى لو كان سجله أطول"
+        );
+        assert_eq!(
+            voter.current_term(),
+            4,
+            "رغم رفض الصوت بسبب السجل، يجب ترقية current_term والتنحّي عند رؤية دورة أعلى"
+        );
+        assert_eq!(voter.voted_for(), None);
+
+        let shorter_same_term_log = voter.handle_request_vote(&RequestVoteArgs {
+            term: 4,
+            candidate_id: 3,
+            last_log_term: 2,
+            last_log_index: 3,
+        });
+        assert!(
+            !shorter_same_term_log.vote_granted,
+            "يجب رفض مرشّح بنفس last_log_term لكن last_log_index أقصر (3 < 4)"
+        );
+
+        let up_to_date_log = voter.handle_request_vote(&RequestVoteArgs {
+            term: 4,
+            candidate_id: 4,
+            last_log_term: 3,
+            last_log_index: 1,
+        });
+        assert!(
+            up_to_date_log.vote_granted,
+            "مرشّح ذو last_log_term أعلى (3 > 2) يُعدّ أحدث سجلًا حتى لو كان الفهرس أصغر"
+        );
+
+        // 4) قاعدة الأغلبية الصارمة (> N/2) والتصويت المنقسم (Split Vote) + التنحّي عند رد بدورة أعلى
+        let mut c0 = ElectionVoter::new(0, 4, 0, 0);
+        let req0 = c0.start_election();
+        assert_eq!(req0.term, 1);
+        assert_eq!(c0.role(), Role::Candidate);
+        // في عنقود من 4 عقد، الأغلبية الصارمة = 3؛ صوتان (الذاتي + 1) لا يكفيان للقيادة
+        assert!(!c0.handle_request_vote_reply(
+            1,
+            &RequestVoteReply {
+                term: 1,
+                vote_granted: true,
+            }
+        ));
+        assert_eq!(
+            c0.role(),
+            Role::Candidate,
+            "نصف العنقود (2 من 4) ليس أغلبية صارمة ولا يجوز التحوّل إلى Leader"
+        );
+        // الصوت الثالث يبلّغ الأغلبية الصارمة (3 > 2) فيتحوّل إلى Leader
+        assert!(c0.handle_request_vote_reply(
+            2,
+            &RequestVoteReply {
+                term: 1,
+                vote_granted: true,
+            }
+        ));
+        assert_eq!(c0.role(), Role::Leader);
+
+        // رد بدورة أعلى يُجبر المرشّح على التنحّي إلى Follower
+        let mut split_cand = ElectionVoter::new(1, 4, 0, 0);
+        let _ = split_cand.start_election();
+        assert!(!split_cand.handle_request_vote_reply(
+            0,
+            &RequestVoteReply {
+                term: 5,
+                vote_granted: false,
+            }
+        ));
+        assert_eq!(split_cand.role(), Role::Follower);
+        assert_eq!(split_cand.current_term(), 5);
+        assert_eq!(split_cand.voted_for(), None);
+
+        // 5) التحقق من الحتمية وثابت Election Safety في `seeded_dst_election_trace`
         assert!(seeded_dst_election_trace(7, 2, 10).is_empty());
         assert!(seeded_dst_election_trace(7, 5, 0).is_empty());
 
-        let first = seeded_dst_election_trace(2026, 3, 16);
-        let second = seeded_dst_election_trace(2026, 3, 16);
+        let first = seeded_dst_election_trace(2026, 5, 16);
+        let second = seeded_dst_election_trace(2026, 5, 16);
         assert_eq!(first, second, "نفس البذرة يجب أن تنتج نفس الأثر بتًّا لبت");
         assert!(
-            first.len() > 1,
-            "يجب أن ينجح أكثر من انتخاب واحد عبر 16 دورة لـ 3 عقد"
+            !first.is_empty(),
+            "يجب أن ينجح انتخاب قائد واحد على الأقل عبر 16 جولة لـ 5 عقد"
         );
 
         let mut seen_terms = BTreeSet::new();
         let mut prev_term = 0_u64;
         for &(term, leader) in &first {
-            assert!(
-                (1..=16).contains(&term),
-                "رقم الدورة {term} يجب أن يكون ضمن النطاق 1..=16"
-            );
-            assert!(
-                term > prev_term,
-                "يجب أن تكون أرقام الدورات مرتّبة تصاعديًا بحتمية"
-            );
+            assert!(term > prev_term, "يجب أن تكون أرقام الدورات مرتّبة تصاعديًا");
             prev_term = term;
-            assert!(leader < 3);
-            assert!(seen_terms.insert(term), "لا يجوز وجود قائدين في نفس الدورة");
+            assert!(leader < 5, "معرّف القائد {leader} خارج نطاق العنقود 0..5");
+            assert!(
+                seen_terms.insert(term),
+                "لا يجوز وجود قائدين في نفس الدورة {term}"
+            );
         }
 
-        const EXPECTED_SEED_2026_3_16: &[(u64, usize)] = &[
-            (1, 2),
-            (2, 0),
-            (4, 1),
-            (5, 2),
-            (6, 1),
-            (8, 1),
-            (9, 2),
-            (12, 2),
-            (13, 2),
-            (14, 1),
-            (15, 1),
-        ];
-        assert_eq!(
-            first.as_slice(),
-            EXPECTED_SEED_2026_3_16,
-            "الأثر الناتج يجب أن يطابق المتجه المرجعي الحتمي للبذرة 2026"
-        );
-
-        const EXPECTED_SEED_42_5_10: &[(u64, usize)] = &[(8, 3), (10, 0)];
-        assert_eq!(
-            seeded_dst_election_trace(42, 5, 10).as_slice(),
-            EXPECTED_SEED_42_5_10,
-            "الأثر الناتج يجب أن يطابق المتجه المرجعي الحتمي للبذرة 42 مع 5 عقد"
-        );
-
         let distinct_traces: BTreeSet<Vec<(u64, usize)>> = (1..=8)
-            .map(|seed| seeded_dst_election_trace(seed, 3, 12))
+            .map(|seed| seeded_dst_election_trace(seed, 5, 12))
             .collect();
         assert!(
             distinct_traces.len() > 1,
-            "البذور المختلفة يجب أن تستكشف مسارات مختلفة"
+            "البذور المختلفة يجب أن تستكشف مسارات انتخاب مختلفة"
         );
     }
 }

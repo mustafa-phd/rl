@@ -52,6 +52,15 @@ struct PoolContext<H> {
     config: WorkerPoolConfig,
 }
 
+enum NextJob {
+    Leased {
+        permit: tokio::sync::OwnedSemaphorePermit,
+        job: LeasedJob,
+    },
+    Stop,
+    StoreFailed(StoreError),
+}
+
 /// تشغيل مجمّع عمّال محدود (`Arc<Semaphore>` + `JoinSet` + `CancellationToken`) فوق `DurableJobStore`.
 ///
 /// يضمن:
@@ -82,17 +91,41 @@ where
 
     // المرحلة 1: حلقة السحب المقيّدة بتصاريح Semaphore وإشارة الإيقاف
     loop {
-        // حصد أي مهام مكتملة أو متعثرة حتى لا ينمو JoinSet بلا حدود
         while let Some(joined) = join_set.try_join_next() {
             record_join_result(&mut report, joined);
         }
 
+        match acquire_next_job_or_stop(&ctx, &semaphore).await {
+            NextJob::Leased { permit, job } => {
+                let task_ctx = Arc::clone(&ctx);
+                join_set.spawn(async move {
+                    let _permit = permit; // يتحرر تلقائيًا عند اكتمال المهمة أو إلغائها
+                    run_job_with_heartbeat(task_ctx, job).await
+                });
+            }
+            NextJob::Stop => break,
+            NextJob::StoreFailed(err) => {
+                report.store_errors += 1;
+                report.last_task_store_error = None;
+                report.termination = PoolTermination::StoreError(err);
+                break;
+            }
+        }
+    }
+
+    // المرحلة 2: تصريف المهام الجارية ضمن مهلة الإيقاف الآمن (Shutdown Grace Window)
+    drain_inflight_jobs(&mut join_set, ctx.config.shutdown_grace(), &mut report).await;
+    report
+}
+
+async fn acquire_next_job_or_stop<H>(ctx: &PoolContext<H>, semaphore: &Arc<Semaphore>) -> NextJob {
+    loop {
         let permit = tokio::select! {
             biased;
-            _ = ctx.cancel.cancelled() => break,
-            acquired = Arc::clone(&semaphore).acquire_owned() => match acquired {
+            _ = ctx.cancel.cancelled() => return NextJob::Stop,
+            acquired = Arc::clone(semaphore).acquire_owned() => match acquired {
                 Ok(p) => p,
-                Err(_) => break,
+                Err(_) => return NextJob::Stop,
             },
         };
 
@@ -101,7 +134,7 @@ where
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        let job = match ctx
+        match ctx
             .store
             .claim_next(
                 Arc::clone(ctx.config.worker_id()),
@@ -110,153 +143,183 @@ where
             )
             .await
         {
-            Ok(Some(job)) => job,
+            Ok(Some(job)) => return NextJob::Leased { permit, job },
             Ok(None) => {
-                // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق دون polling ثابت
+                // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق
                 drop(permit);
-                match ctx.store.next_wake_deadline() {
-                    Some(deadline) => {
-                        tokio::select! {
-                            biased;
-                            _ = ctx.cancel.cancelled() => break,
-                            _ = &mut notified => continue,
-                            _ = tokio::time::sleep_until(deadline) => continue,
-                        }
-                    }
-                    None => {
-                        tokio::select! {
-                            biased;
-                            _ = ctx.cancel.cancelled() => break,
-                            _ = &mut notified => continue,
-                        }
-                    }
+                if wait_for_wakeup_or_cancel(ctx, notified).await {
+                    return NextJob::Stop;
                 }
             }
             Err(err) => {
-                // فشل الحفظ أو استنفاد حيّز رموز التسييج: نوقف سحب عقود جديدة وننقل الخطأ مباشرةً دون clone
                 drop(permit);
-                report.store_errors += 1;
-                report.last_task_store_error = None;
-                report.termination = PoolTermination::StoreError(err);
-                break;
+                return NextJob::StoreFailed(err);
             }
-        };
-
-        let ctx = Arc::clone(&ctx);
-
-        join_set.spawn(async move {
-            let _permit = permit; // يتحرر تلقائيًا عند اكتمال المهمة أو إلغائها
-            let job_id = job.id;
-            let lease_token = job.lease_token;
-            let attempt = job.attempt;
-            let job_cancel = ctx.cancel.child_token();
-
-            // تمديد الإيجار المضمّن (Structured Inline Heartbeat) داخل نفس مهمة JoinSet دون مهام منفصلة
-            let handler_fut = (ctx.handler)(job, job_cancel.child_token());
-            tokio::pin!(handler_fut);
-
-            let hb_interval = ctx.config.heartbeat_interval().get();
-            let mut heartbeat = tokio::time::interval_at(Instant::now() + hb_interval, hb_interval);
-            heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
-            let mut lease_lost = false;
-            let mut heartbeat_store_error: Option<StoreError> = None;
-            let result = loop {
-                tokio::select! {
-                    biased;
-                    res = &mut handler_fut => break res,
-                    _ = heartbeat.tick(), if !lease_lost && heartbeat_store_error.is_none() => {
-                        match ctx
-                            .store
-                            .renew_lease(
-                                job_id,
-                                lease_token,
-                                ctx.config.lease_duration().get(),
-                                Instant::now(),
-                            )
-                            .await
-                        {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                // فقدان الإيجار يُلغي الرمز الفرعي لهذه المهمة فقط دون التأثير في المهام الشقيقة
-                                lease_lost = true;
-                                job_cancel.cancel();
-                            }
-                            Err(err) => {
-                                heartbeat_store_error = Some(err);
-                                job_cancel.cancel();
-                            }
-                        }
-                    }
-                }
-            };
-
-            match result {
-                Ok(()) => match ctx.store.ack_completed(job_id, lease_token).await {
-                    Ok(true) => TaskOutcome::Completed,
-                    Ok(false) => TaskOutcome::FencedStaleLease,
-                    Err(err) => TaskOutcome::StoreError(err),
-                },
-                Err(job_err) => {
-                    if let Some(store_err) = heartbeat_store_error {
-                        TaskOutcome::StoreError(store_err)
-                    } else if lease_lost {
-                        TaskOutcome::FencedStaleLease
-                    } else {
-                        match job_err {
-                            JobError::CancelledForShutdown if ctx.cancel.is_cancelled() => {
-                                match ctx
-                                    .store
-                                    .release_lease(job_id, lease_token, Instant::now())
-                                    .await
-                                {
-                                    Ok(true) => TaskOutcome::ReleasedOnShutdown,
-                                    Ok(false) => TaskOutcome::FencedStaleLease,
-                                    Err(err) => TaskOutcome::StoreError(err),
-                                }
-                            }
-                            JobError::CancelledForShutdown => {
-                                handle_transient_failure(
-                                    &ctx.store,
-                                    &ctx.config,
-                                    job_id,
-                                    lease_token,
-                                    attempt,
-                                    JobError::CancelledForShutdown.to_string(),
-                                )
-                                .await
-                            }
-                            JobError::Permanent(err) => {
-                                match ctx.store.dead_letter(job_id, lease_token, err).await {
-                                    Ok(DeadLetterOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
-                                    Ok(DeadLetterOutcome::StaleLeaseIgnored) => {
-                                        TaskOutcome::FencedStaleLease
-                                    }
-                                    Err(store_err) => TaskOutcome::StoreError(store_err),
-                                }
-                            }
-                            JobError::Transient(err) => {
-                                handle_transient_failure(
-                                    &ctx.store,
-                                    &ctx.config,
-                                    job_id,
-                                    lease_token,
-                                    attempt,
-                                    err,
-                                )
-                                .await
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        }
     }
+}
 
-    // المرحلة 2: تصريف المهام الجارية ضمن مهلة الإيقاف الآمن (Shutdown Grace Window)
-    let _ = tokio::time::timeout(ctx.config.shutdown_grace(), async {
+async fn wait_for_wakeup_or_cancel<H>(
+    ctx: &PoolContext<H>,
+    mut notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>,
+) -> bool {
+    match ctx.store.next_wake_deadline() {
+        Some(deadline) => {
+            tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => true,
+                _ = &mut notified => false,
+                _ = tokio::time::sleep_until(deadline) => false,
+            }
+        }
+        None => {
+            tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => true,
+                _ = &mut notified => false,
+            }
+        }
+    }
+}
+
+async fn run_job_with_heartbeat<H, Fut>(ctx: Arc<PoolContext<H>>, job: LeasedJob) -> TaskOutcome
+where
+    H: Fn(LeasedJob, CancellationToken) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<(), JobError>> + Send + 'static,
+{
+    let job_id = job.id;
+    let lease_token = job.lease_token;
+    let attempt = job.attempt;
+    let job_cancel = ctx.cancel.child_token();
+
+    // تمديد الإيجار المضمّن (Structured Inline Heartbeat) داخل نفس مهمة JoinSet دون مهام منفصلة
+    let handler_fut = (ctx.handler)(job, job_cancel.child_token());
+    tokio::pin!(handler_fut);
+
+    let hb_interval = ctx.config.heartbeat_interval().get();
+    let mut heartbeat = tokio::time::interval_at(Instant::now() + hb_interval, hb_interval);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let mut lease_lost = false;
+    let mut heartbeat_store_error: Option<StoreError> = None;
+    let result = loop {
+        tokio::select! {
+            biased;
+            res = &mut handler_fut => break res,
+            _ = heartbeat.tick(), if !lease_lost && heartbeat_store_error.is_none() => {
+                match ctx
+                    .store
+                    .renew_lease(
+                        job_id,
+                        lease_token,
+                        ctx.config.lease_duration().get(),
+                        Instant::now(),
+                    )
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // فقدان الإيجار يُلغي الرمز الفرعي لهذه المهمة فقط دون التأثير في المهام الشقيقة
+                        lease_lost = true;
+                        job_cancel.cancel();
+                    }
+                    Err(err) => {
+                        heartbeat_store_error = Some(err);
+                        job_cancel.cancel();
+                    }
+                }
+            }
+        }
+    };
+
+    finalize_job_outcome(
+        &ctx,
+        job_id,
+        lease_token,
+        attempt,
+        result,
+        lease_lost,
+        heartbeat_store_error,
+    )
+    .await
+}
+
+async fn finalize_job_outcome<H>(
+    ctx: &PoolContext<H>,
+    job_id: JobId,
+    lease_token: LeaseToken,
+    attempt: u32,
+    result: Result<(), JobError>,
+    lease_lost: bool,
+    heartbeat_store_error: Option<StoreError>,
+) -> TaskOutcome {
+    match result {
+        Ok(()) => match ctx.store.ack_completed(job_id, lease_token).await {
+            Ok(true) => TaskOutcome::Completed,
+            Ok(false) => TaskOutcome::FencedStaleLease,
+            Err(err) => TaskOutcome::StoreError(err),
+        },
+        Err(job_err) => {
+            if let Some(store_err) = heartbeat_store_error {
+                return TaskOutcome::StoreError(store_err);
+            }
+            if lease_lost {
+                return TaskOutcome::FencedStaleLease;
+            }
+            match job_err {
+                JobError::CancelledForShutdown if ctx.cancel.is_cancelled() => {
+                    match ctx
+                        .store
+                        .release_lease(job_id, lease_token, Instant::now())
+                        .await
+                    {
+                        Ok(true) => TaskOutcome::ReleasedOnShutdown,
+                        Ok(false) => TaskOutcome::FencedStaleLease,
+                        Err(err) => TaskOutcome::StoreError(err),
+                    }
+                }
+                JobError::CancelledForShutdown => {
+                    handle_transient_failure(
+                        &ctx.store,
+                        &ctx.config,
+                        job_id,
+                        lease_token,
+                        attempt,
+                        JobError::CancelledForShutdown.to_string(),
+                    )
+                    .await
+                }
+                JobError::Permanent(err) => {
+                    match ctx.store.dead_letter(job_id, lease_token, err).await {
+                        Ok(DeadLetterOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
+                        Ok(DeadLetterOutcome::StaleLeaseIgnored) => TaskOutcome::FencedStaleLease,
+                        Err(store_err) => TaskOutcome::StoreError(store_err),
+                    }
+                }
+                JobError::Transient(err) => {
+                    handle_transient_failure(
+                        &ctx.store,
+                        &ctx.config,
+                        job_id,
+                        lease_token,
+                        attempt,
+                        err,
+                    )
+                    .await
+                }
+            }
+        }
+    }
+}
+
+async fn drain_inflight_jobs(
+    join_set: &mut JoinSet<TaskOutcome>,
+    shutdown_grace: Duration,
+    report: &mut WorkerRunReport,
+) {
+    let _ = tokio::time::timeout(shutdown_grace, async {
         while let Some(joined) = join_set.join_next().await {
-            record_join_result(&mut report, joined);
+            record_join_result(report, joined);
         }
     })
     .await;
@@ -264,10 +327,8 @@ where
     // إذا تجاوزت مهمة مهلة الإيقاف نوقفها ونحصي كل النتائج (وعقد إيجارها سينتهي تلقائيًا بعد locked_until)
     join_set.abort_all();
     while let Some(joined) = join_set.join_next().await {
-        record_join_result(&mut report, joined);
+        record_join_result(report, joined);
     }
-
-    report
 }
 
 async fn handle_transient_failure(
