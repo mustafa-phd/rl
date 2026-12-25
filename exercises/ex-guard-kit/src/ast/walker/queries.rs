@@ -17,11 +17,7 @@ fn bool_to_action(matched: bool) -> WalkAction {
 
 /// يجتاز ملفًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية (`WalkAction::SkipChildren`)
 /// والإيقاف المبكر (`WalkAction::Break`).
-pub fn walk_file_prunable<F>(
-    file: &File,
-    skip_non_executing_macros: bool,
-    predicate: F,
-) -> bool
+pub fn walk_file_prunable<F>(file: &File, skip_non_executing_macros: bool, predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
@@ -37,11 +33,7 @@ where
 
 /// يجتاز كتلة عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية (`WalkAction::SkipChildren`)
 /// والإيقاف المبكر (`WalkAction::Break`).
-pub fn walk_block_prunable<F>(
-    block: &Block,
-    skip_non_executing_macros: bool,
-    predicate: F,
-) -> bool
+pub fn walk_block_prunable<F>(block: &Block, skip_non_executing_macros: bool, predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {
@@ -70,11 +62,7 @@ where
 }
 
 /// يجتاز تعبيرًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية والإيقاف المبكر.
-pub fn walk_expr_prunable<F>(
-    expr: &Expr,
-    skip_non_executing_macros: bool,
-    predicate: F,
-) -> bool
+pub fn walk_expr_prunable<F>(expr: &Expr, skip_non_executing_macros: bool, predicate: F) -> bool
 where
     F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 {

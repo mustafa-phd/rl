@@ -171,11 +171,182 @@ pub(super) fn items_instantiate_struct_with_zst(
     found
 }
 
+pub(super) struct BoundPathSummary {
+    pub(super) direct_mod: Option<&'static str>,
+    pub(super) last_ident: String,
+    pub(super) alias_targets: Vec<String>,
+}
+
+pub(super) enum SealedUseImport {
+    Named(&'static str, String),
+    Renamed(&'static str, String, String),
+    Glob(&'static str),
+}
+
+pub(super) fn collect_sealed_use_imports(
+    tree: &UseTree,
+    parent_mod: Option<&'static str>,
+    out: &mut Vec<SealedUseImport>,
+) {
+    match tree {
+        UseTree::Path(p) => {
+            let next_mod = if p.ident == "sealed" {
+                Some("sealed")
+            } else if p.ident == "private" {
+                Some("private")
+            } else {
+                None
+            };
+            collect_sealed_use_imports(&p.tree, next_mod, out);
+        }
+        UseTree::Group(g) => {
+            for item in &g.items {
+                collect_sealed_use_imports(item, parent_mod, out);
+            }
+        }
+        UseTree::Name(n) => {
+            if let Some(mk) = parent_mod {
+                out.push(SealedUseImport::Named(mk, n.ident.to_string()));
+            }
+        }
+        UseTree::Rename(r) => {
+            if let Some(mk) = parent_mod
+                && r.rename != "_"
+            {
+                out.push(SealedUseImport::Renamed(
+                    mk,
+                    r.ident.to_string(),
+                    r.rename.to_string(),
+                ));
+            }
+        }
+        UseTree::Glob(_) => {
+            if let Some(mk) = parent_mod {
+                out.push(SealedUseImport::Glob(mk));
+            }
+        }
+    }
+}
+
+pub(super) fn extend_imported_sealed_traits<'a>(
+    imports: &'a [SealedUseImport],
+    sealed_pairs: &'a HashMap<&'static str, HashSet<String>>,
+    crate_pairs: Option<&'a HashMap<&'static str, HashSet<String>>>,
+    out: &mut HashSet<&'a str>,
+) {
+    let has_trait = |mk: &str, name: &str| {
+        sealed_pairs.get(mk).is_some_and(|s| s.contains(name))
+            || crate_pairs
+                .and_then(|cp| cp.get(mk))
+                .is_some_and(|s| s.contains(name))
+    };
+    for imp in imports {
+        match imp {
+            SealedUseImport::Named(mk, name) if has_trait(mk, name) => {
+                out.insert(name.as_str());
+            }
+            SealedUseImport::Renamed(mk, orig, local) if has_trait(mk, orig) => {
+                out.insert(local.as_str());
+            }
+            SealedUseImport::Glob(mk) => {
+                if let Some(traits) = sealed_pairs.get(mk) {
+                    out.extend(traits.iter().map(String::as_str));
+                }
+                if let Some(traits) = crate_pairs.and_then(|cp| cp.get(mk)) {
+                    out.extend(traits.iter().map(String::as_str));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn extract_trait_bound_summaries(
+    tr: &ItemTrait,
+    aliases: &HashMap<String, Vec<String>>,
+) -> Vec<BoundPathSummary> {
+    let mut out = Vec::new();
+    let mut push_bound = |b: &TypeParamBound| {
+        if let TypeParamBound::Trait(tb) = b
+            && let Some(last) = tb.path.segments.last()
+        {
+            let len = tb.path.segments.len();
+            let direct_mod = if len >= 2 {
+                let mod_ident = &tb.path.segments[len - 2].ident;
+                if mod_ident == "sealed" {
+                    Some("sealed")
+                } else if mod_ident == "private" {
+                    Some("private")
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let last_ident = last.ident.to_string();
+            let alias_targets = if aliases.contains_key(&last_ident) {
+                ex_guard_kit::ast::collect_alias_candidates(&last_ident, aliases)
+                    .into_iter()
+                    .skip(1)
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            out.push(BoundPathSummary {
+                direct_mod,
+                last_ident,
+                alias_targets,
+            });
+        }
+    };
+    for b in &tr.supertraits {
+        push_bound(b);
+    }
+    if let Some(wc) = &tr.generics.where_clause {
+        for pred in &wc.predicates {
+            if let WherePredicate::Type(pt) = pred {
+                for b in &pt.bounds {
+                    push_bound(b);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn bounds_ref_any(
+    bounds: &[BoundPathSummary],
+    is_direct: &dyn Fn(&'static str, &str) -> bool,
+    sealed_traits: &HashSet<&str>,
+    extra_aliases: Option<&HashMap<String, Vec<String>>>,
+) -> bool {
+    bounds.iter().any(|b| {
+        if b.direct_mod
+            .is_some_and(|mk| is_direct(mk, b.last_ident.as_str()))
+        {
+            return true;
+        }
+        if sealed_traits.contains(b.last_ident.as_str())
+            || b.alias_targets
+                .iter()
+                .any(|t| sealed_traits.contains(t.as_str()))
+        {
+            return true;
+        }
+        extra_aliases.is_some_and(|aliases| {
+            sealed_traits
+                .iter()
+                .any(|&st| ex_guard_kit::ast::alias_resolves_to(&b.last_ident, st, aliases))
+        })
+    })
+}
+
 #[derive(Default)]
 pub(super) struct ScopeSealedData {
     sealed_pairs: HashMap<&'static str, HashSet<String>>,
-    outer_traits: Vec<(String, ItemTrait)>,
-    uses: Vec<UseTree>,
+    outer_traits: Vec<(String, Vec<BoundPathSummary>)>,
+    sealed_uses: Vec<SealedUseImport>,
 }
 
 #[derive(Default)]
@@ -203,21 +374,26 @@ impl ScopeSealedIndex {
                             .or_default()
                             .insert(tr.ident.to_string());
                     } else if !ctx.in_sealed_mod {
+                        let bounds = extract_trait_bound_summaries(tr, ctx.aliases);
                         index
                             .scopes
                             .entry(ctx.scope_id)
                             .or_default()
                             .outer_traits
-                            .push((tr.ident.to_string(), tr.clone()));
+                            .push((tr.ident.to_string(), bounds));
                     }
                 }
                 Item::Use(u) => {
-                    index
-                        .scopes
-                        .entry(ctx.scope_id)
-                        .or_default()
-                        .uses
-                        .push(u.tree.clone());
+                    let mut imports = Vec::new();
+                    collect_sealed_use_imports(&u.tree, None, &mut imports);
+                    if !imports.is_empty() {
+                        index
+                            .scopes
+                            .entry(ctx.scope_id)
+                            .or_default()
+                            .sealed_uses
+                            .extend(imports);
+                    }
                 }
                 _ => {}
             },
@@ -248,22 +424,41 @@ pub(super) fn has_sealed_trait_bound(
         return false;
     }
 
-    let mut imported_sealed: Vec<String> = Vec::new();
-    if let Some(data) = scope_data {
-        for tree in &data.uses {
-            collect_imported_sealed_traits(
-                tree,
-                None,
-                sealed_pairs,
-                crate_pairs,
-                &mut imported_sealed,
-            );
-        }
-    }
+    let is_direct_sealed = |mod_key: &'static str, tr_seg: &str| -> bool {
+        sealed_pairs
+            .get(mod_key)
+            .is_some_and(|set| set.contains(tr_seg))
+            || crate_pairs
+                .and_then(|cp| cp.get(mod_key))
+                .is_some_and(|set| set.contains(tr_seg))
+    };
 
-    let mut sealed_traits: HashSet<&str> = imported_sealed.iter().map(String::as_str).collect();
+    let mut sealed_traits: HashSet<&str> = HashSet::new();
+    if let Some(data) = scope_data {
+        extend_imported_sealed_traits(
+            &data.sealed_uses,
+            sealed_pairs,
+            crate_pairs,
+            &mut sealed_traits,
+        );
+    }
     if let Some(ctx) = crate_ctx {
         sealed_traits.extend(ctx.sealed_traits.iter().map(String::as_str));
+    }
+
+    if let Some(data) = scope_data {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (tname, bounds) in &data.outer_traits {
+                if !sealed_traits.contains(tname.as_str())
+                    && bounds_ref_any(bounds, &is_direct_sealed, &sealed_traits, Some(aliases))
+                {
+                    sealed_traits.insert(tname.as_str());
+                    changed = true;
+                }
+            }
+        }
     }
 
     let bound_is_direct_sealed = |path: &Path| -> bool {
@@ -278,36 +473,10 @@ pub(super) fn has_sealed_trait_bound(
             } else {
                 return false;
             };
-            return sealed_pairs
-                .get(mod_key)
-                .is_some_and(|set| set.contains(&tr_seg))
-                || crate_pairs
-                    .and_then(|cp| cp.get(mod_key))
-                    .is_some_and(|set| set.contains(&tr_seg));
+            return is_direct_sealed(mod_key, &tr_seg);
         }
         false
     };
-
-    if let Some(data) = scope_data {
-        for (tname, tr) in &data.outer_traits {
-            if trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases) {
-                sealed_traits.insert(tname.as_str());
-            }
-        }
-
-        let mut changed = true;
-        while changed && !sealed_traits.is_empty() {
-            changed = false;
-            for (tname, tr) in &data.outer_traits {
-                if !sealed_traits.contains(tname.as_str())
-                    && trait_refs_any(tr, &bound_is_direct_sealed, &sealed_traits, aliases)
-                {
-                    sealed_traits.insert(tname.as_str());
-                    changed = true;
-                }
-            }
-        }
-    }
 
     for &p in phantom_params {
         let Some((_, bounds)) = type_params.iter().find(|(n, _)| n == p) else {
@@ -332,93 +501,4 @@ pub(super) fn has_sealed_trait_bound(
         }
     }
     false
-}
-
-pub(super) fn collect_imported_sealed_traits(
-    tree: &UseTree,
-    parent_mod: Option<&str>,
-    sealed_pairs: &HashMap<&'static str, HashSet<String>>,
-    crate_pairs: Option<&HashMap<&'static str, HashSet<String>>>,
-    out: &mut Vec<String>,
-) {
-    let has_trait = |pm: &str, name: &str| {
-        sealed_pairs
-            .get(pm)
-            .is_some_and(|traits| traits.contains(name))
-            || crate_pairs
-                .and_then(|cp| cp.get(pm))
-                .is_some_and(|traits| traits.contains(name))
-    };
-    match tree {
-        UseTree::Path(p) => {
-            let seg = p.ident.to_string();
-            collect_imported_sealed_traits(&p.tree, Some(&seg), sealed_pairs, crate_pairs, out);
-        }
-        UseTree::Group(g) => {
-            for item in &g.items {
-                collect_imported_sealed_traits(item, parent_mod, sealed_pairs, crate_pairs, out);
-            }
-        }
-        UseTree::Name(n) => {
-            if let Some(pm) = parent_mod {
-                let name = n.ident.to_string();
-                if has_trait(pm, &name) {
-                    out.push(name);
-                }
-            }
-        }
-        UseTree::Rename(r) => {
-            if let Some(pm) = parent_mod
-                && has_trait(pm, &r.ident.to_string())
-                && r.rename != "_"
-            {
-                out.push(r.rename.to_string());
-            }
-        }
-        UseTree::Glob(_) => {
-            if let Some(pm) = parent_mod {
-                if let Some(traits) = sealed_pairs.get(pm) {
-                    out.extend(traits.iter().cloned());
-                }
-                if let Some(traits) = crate_pairs.and_then(|cp| cp.get(pm)) {
-                    out.extend(traits.iter().cloned());
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn trait_refs_any(
-    tr: &ItemTrait,
-    is_direct: &dyn Fn(&Path) -> bool,
-    sealed_traits: &HashSet<&str>,
-    aliases: &HashMap<String, Vec<String>>,
-) -> bool {
-    let check_bound = |b: &TypeParamBound| -> bool {
-        if let TypeParamBound::Trait(tb) = b {
-            if is_direct(&tb.path) {
-                return true;
-            }
-            if let Some(last) = tb.path.segments.last() {
-                let lname = last.ident.to_string();
-                if sealed_traits.contains(lname.as_str())
-                    || sealed_traits
-                        .iter()
-                        .any(|&st| ex_guard_kit::ast::alias_resolves_to(&lname, st, aliases))
-                {
-                    return true;
-                }
-            }
-        }
-        false
-    };
-    if tr.supertraits.iter().any(check_bound) {
-        return true;
-    }
-    tr.generics.where_clause.as_ref().is_some_and(|wc| {
-        wc.predicates.iter().any(|pred| match pred {
-            WherePredicate::Type(pt) => pt.bounds.iter().any(check_bound),
-            _ => false,
-        })
-    })
 }

@@ -195,7 +195,7 @@ pub(super) fn check_sealed_markers(
         return;
     }
 
-    let mut reported: HashSet<String> = HashSet::new();
+    let findings_start = findings.len();
     walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
         if let Item::Struct(st) = item {
             if matches!(st.vis, Visibility::Inherited) {
@@ -204,7 +204,11 @@ pub(super) fn check_sealed_markers(
             let name = st.ident.to_string();
             let is_marker = local_sealed_impl_types.contains(&name)
                 || crate_ctx.is_some_and(|c| c.sealed_impl_types.contains(&name));
-            if !is_marker || reported.contains(&name) {
+            if !is_marker
+                || findings[findings_start..]
+                    .iter()
+                    .any(|f| f.item_name == name)
+            {
                 return;
             }
             let publicly_constructible = match &st.fields {
@@ -221,7 +225,6 @@ pub(super) fn check_sealed_markers(
                 let detail = format!(
                     "sealed typestate marker '{name}' uses a publicly constructible marker struct instead of a private-field zero-byte tuple struct (`pub struct {name}(());`) (or tag intentional demos with `// typestate-lint: allow`)"
                 );
-                reported.insert(name.clone());
                 findings.push(TypestateAuditFinding {
                     kind: TypestateAuditKind::PubliclyConstructibleMarker,
                     line: st.ident.span().start().line,
