@@ -1,18 +1,28 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 
+use http_body_util::{BodyExt, Full};
 use level_05_web_db::api_keys::{
     ApiKeyError, ApiKeyId, ApiKeyPepper, ApiKeyStore, EnvPrefix, OwnerId, ParsedApiKey,
     compute_api_key_mac,
 };
 use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
-    DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, JwkEntry,
-    JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy, RevocationList,
-    SystemMonotonicClock, sign_jwt_eddsa,
+    DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, Hs256Key,
+    JwkEntry, JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy,
+    RevocationList, SystemMonotonicClock, sign_jwt_eddsa, sign_jwt_hs256,
 };
+use level_05_web_db::bearer_auth::{AuthenticatedUser, BearerAuthenticator, DEFAULT_AUTH_NOW_UNIX};
 use level_05_web_db::graphql_guard::{
     GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy, RequestBatchLoader, SelectionNode,
     validate_graphql_document_with_variables, validate_selection_tree,
+};
+use level_05_web_db::grpc::{
+    GET_ITEM_PATH, GetItemRequest, GetItemResponse, ItemsServer, ItemsService,
 };
 use level_05_web_db::grpc_web::{
     GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
@@ -26,6 +36,12 @@ use level_05_web_db::rest_patterns::{
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::JwtError;
+use tonic::body::BoxBody;
+use tonic::codec::ProstCodec;
+use tonic::codegen::{Bytes, http};
+use tonic::server::{Grpc as ServerGrpc, UnaryService};
+use tonic::{Code, Request, Response, Status};
+use tower::Service;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -827,6 +843,187 @@ fn assert_eddsa_oversized_rejects_with_zero_allocs() {
     assert_eq!(huge_delta, AllocDelta::ZERO);
 }
 
+fn assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch() {
+    struct StaticZeroAllocItemsService;
+
+    impl ItemsService for StaticZeroAllocItemsService {
+        async fn get_item(
+            &self,
+            _user: AuthenticatedUser,
+            request: Request<GetItemRequest>,
+        ) -> Result<Response<GetItemResponse>, Status> {
+            Ok(Response::new(GetItemResponse {
+                id: request.into_inner().id,
+                name: String::new(),
+                role: String::new(),
+            }))
+        }
+    }
+
+    // Reference double-boxed unary adapter mirroring the previous nested Box::pin dispatch.
+    struct DoubleBoxedUnarySvc<T>(Arc<T>, Option<AuthenticatedUser>);
+
+    impl<T: ItemsService> UnaryService<GetItemRequest> for DoubleBoxedUnarySvc<T> {
+        type Response = GetItemResponse;
+        type Future =
+            Pin<Box<dyn Future<Output = Result<Response<Self::Response>, Status>> + Send>>;
+
+        fn call(&mut self, request: Request<GetItemRequest>) -> Self::Future {
+            let inner = Arc::clone(&self.0);
+            let user = self.1.take().expect("called once");
+            Box::pin(async move { inner.get_item(user, request).await })
+        }
+    }
+
+    struct DoubleBoxedItemsServer<T> {
+        inner: Arc<T>,
+        auth: Arc<BearerAuthenticator>,
+    }
+
+    impl<T: ItemsService> Service<http::Request<BoxBody>> for DoubleBoxedItemsServer<T> {
+        type Response = http::Response<BoxBody>;
+        type Error = Infallible;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, req: http::Request<BoxBody>) -> Self::Future {
+            let auth_header = req
+                .headers()
+                .get(http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .expect("auth header");
+            let user = self
+                .auth
+                .authenticate_header(auth_header)
+                .expect("valid jwt");
+            let inner = Arc::clone(&self.inner);
+            Box::pin(async move {
+                let method = DoubleBoxedUnarySvc(inner, Some(user));
+                let codec = ProstCodec::<GetItemResponse, GetItemRequest>::default();
+                let mut grpc = ServerGrpc::new(codec);
+                Ok(grpc.unary(method, req).await)
+            })
+        }
+    }
+
+    let key = Hs256Key::new([0x5A; 32]);
+    let auth = Arc::new(BearerAuthenticator::with_fixed_clock(
+        Hs256Key::new([0x5A; 32]),
+        "https://auth.example.test",
+        "level-05-api",
+        RevocationList::try_new().unwrap(),
+        DEFAULT_AUTH_NOW_UNIX,
+    ));
+    let claims = JwtClaims {
+        sub: "alice".to_string(),
+        iss: auth.auth_issuer().to_string(),
+        aud: Audience::Single(auth.auth_audience().to_string()),
+        jti: Some("jti-grpc-alloc".to_string()),
+        iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+        exp: DEFAULT_AUTH_NOW_UNIX + 300,
+        nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+    };
+    let token = sign_jwt_hs256(&key, &claims).unwrap();
+    let bearer_header = format!("Bearer {}", token.as_str());
+
+    let mut server = ItemsServer::new(StaticZeroAllocItemsService, Arc::clone(&auth));
+    let mut double_boxed = DoubleBoxedItemsServer {
+        inner: Arc::new(StaticZeroAllocItemsService),
+        auth: Arc::clone(&auth),
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    // 1. Unknown gRPC path dispatch performs zero heap allocations (AllocDelta::ZERO)
+    //    and polling allocates identically regardless of untrusted path length.
+    let short_unknown_req = http::Request::builder()
+        .uri("/unknown.Svc/Op")
+        .body(tonic::body::empty_body())
+        .unwrap();
+    let long_unknown_uri = format!("/evil.Probe/{}", "a".repeat(2048));
+    let long_unknown_req = http::Request::builder()
+        .uri(long_unknown_uri)
+        .body(tonic::body::empty_body())
+        .unwrap();
+
+    let (short_fut, short_call_delta) = measure_allocs(|| server.call(short_unknown_req));
+    assert_eq!(
+        short_call_delta,
+        AllocDelta::ZERO,
+        "ItemsServer::call on unknown path must perform zero heap allocations: {short_call_delta:?}"
+    );
+    let (long_fut, long_call_delta) = measure_allocs(|| server.call(long_unknown_req));
+    assert_eq!(
+        long_call_delta,
+        AllocDelta::ZERO,
+        "ItemsServer::call on long untrusted path must perform zero heap allocations: {long_call_delta:?}"
+    );
+
+    let (short_resp, short_poll_delta) = measure_allocs(|| rt.block_on(short_fut).unwrap());
+    let (long_resp, long_poll_delta) = measure_allocs(|| rt.block_on(long_fut).unwrap());
+    assert_eq!(
+        short_poll_delta, long_poll_delta,
+        "unknown-path response allocations must be independent of untrusted path length"
+    );
+    let short_status = Status::from_header_map(short_resp.headers()).unwrap();
+    let long_status = Status::from_header_map(long_resp.headers()).unwrap();
+    assert_eq!(short_status.code(), Code::Unimplemented);
+    assert_eq!(long_status.code(), Code::Unimplemented);
+    assert_eq!(long_status.message(), "unimplemented gRPC method");
+    assert!(!long_status.message().contains("evil"));
+
+    // 2. Missing authorization header dispatch performs zero heap allocations (AllocDelta::ZERO).
+    let missing_auth_req = http::Request::builder()
+        .uri(GET_ITEM_PATH)
+        .body(tonic::body::empty_body())
+        .unwrap();
+    let (unauth_fut, unauth_call_delta) = measure_allocs(|| server.call(missing_auth_req));
+    assert_eq!(
+        unauth_call_delta,
+        AllocDelta::ZERO,
+        "ItemsServer::call on missing auth header must perform zero heap allocations: {unauth_call_delta:?}"
+    );
+    let unauth_resp = rt.block_on(unauth_fut).unwrap();
+    let unauth_status = Status::from_header_map(unauth_resp.headers()).unwrap();
+    assert_eq!(unauth_status.code(), Code::Unauthenticated);
+    assert_eq!(unauth_status.message(), "unauthenticated");
+
+    // 3. Valid unary call eliminates the inner Box::pin allocation compared to double-boxed dispatch.
+    let make_valid_req = || {
+        // gRPC frame: compressed=0, len=2, protobuf GetItemRequest { id: 7 } (tag 1 varint = 0x08, 0x07)
+        let body = Full::new(Bytes::from_static(&[0, 0, 0, 0, 2, 0x08, 0x07]))
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        http::Request::builder()
+            .method(http::Method::POST)
+            .uri(GET_ITEM_PATH)
+            .header(http::header::CONTENT_TYPE, "application/grpc")
+            .header(http::header::AUTHORIZATION, &bearer_header)
+            .body(body)
+            .unwrap()
+    };
+
+    let single_req = make_valid_req();
+    let double_req = make_valid_req();
+
+    let (single_resp, single_delta) =
+        measure_allocs(|| rt.block_on(server.call(single_req)).unwrap());
+    let (double_resp, double_delta) =
+        measure_allocs(|| rt.block_on(double_boxed.call(double_req)).unwrap());
+
+    assert_eq!(single_resp.status(), http::StatusCode::OK);
+    assert_eq!(double_resp.status(), http::StatusCode::OK);
+    assert!(
+        single_delta.allocs < double_delta.allocs,
+        "single-concrete unary dispatch must allocate strictly less than double-boxed dispatch: single={single_delta:?}, double={double_delta:?}"
+    );
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -844,4 +1041,5 @@ fn grpc_web_allocation_budgets() {
     assert_graphql_nested_variable_document_budget();
     assert_etag_cursor_and_api_key_zero_allocs();
     assert_eddsa_oversized_rejects_with_zero_allocs();
+    assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch();
 }
