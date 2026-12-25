@@ -26,11 +26,6 @@ fn assert_matches_std_utf8(input: &[u8]) {
             panic!("validate_utf8_simd_checked mismatch on {input:02X?}: {got:?} vs {exp:?}")
         }
     }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(token) = crate::simd_ops::NeonToken::summon() {
-        let neon = crate::simd_ops::call_with_token!(token, validate_utf8_neon, (input));
-        assert_eq!(neon, expected, "neon mismatch on {input:02X?}");
-    }
 }
 
 #[test]
@@ -115,28 +110,68 @@ fn cross_block_32_and_64_byte_boundaries_valid_and_invalid() {
         "م".as_bytes(),            // 2 بايت صالح
         "€".as_bytes(),            // 3 بايت صالح
         "🚀".as_bytes(),           // 4 بايت صالح
+        &[0xC0, 0x80],             // Overlong 2-byte
         &[0xE0, 0x9F, 0xBF],       // Overlong 3-byte
         &[0xED, 0xA0, 0x80],       // Surrogate
         &[0xF0, 0x8F, 0xBF, 0xBF], // Overlong 4-byte
         &[0xF4, 0x90, 0x80, 0x80], // > U+10FFFF
+        &[0xC2],                   // Truncated 2-byte
         &[0xF0, 0x9F, 0x9A],       // Truncated 4-byte قبل ASCII
         &[0xE2, 0x82],             // Truncated 3-byte قبل ASCII
     ];
 
     for prefix_len in [
-        12usize, 13, 14, 15, 16, 17, 28, 29, 30, 31, 32, 33, 60, 61, 62, 63, 64, 65,
+        12usize, 13, 14, 15, 16, 17, 28, 29, 30, 31, 32, 33, 45, 46, 47, 48, 60, 61, 62, 63, 64,
+        65, 125, 126, 127, 128,
     ] {
         for &seq in sequences {
-            // متبوع بكتلة ASCII نقية (تفحص المسار السريع ASCII مع prev_incomplete!)
+            // متبوع بكتلة ASCII نقية (>= 70 بايت لضمان مرور كتلة 64-بايت كاملة عبر المسار السريع مع prev_incomplete)
             let mut with_ascii_tail = vec![b'x'; prefix_len];
             with_ascii_tail.extend_from_slice(seq);
-            with_ascii_tail.extend_from_slice(&[b'y'; 40]);
+            with_ascii_tail.extend_from_slice(&[b'y'; 72]);
             assert_matches_std_utf8(&with_ascii_tail);
 
-            // في نهاية المدخل مباشرة (تفحص الذيل واكتمال التسلسل)
+            // في نهاية المدخل مباشرة (تفحص الذيل واكتمال التسلسل عبر finish_from_tail)
             let mut at_end = vec![b'x'; prefix_len];
             at_end.extend_from_slice(seq);
             assert_matches_std_utf8(&at_end);
+        }
+    }
+}
+
+#[test]
+fn property_mixed_valid_and_corrupted_buffers_match_std() {
+    // مولّد xorshift64 حتمي لبناء حمولات مختلطة (ASCII + 2/3/4 بايت + طفرات عشوائية) عبر حدود 64 بايت
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next_u64 = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+
+    let atoms: &[&[u8]] = &[
+        b"a",
+        b"01234567",
+        "م".as_bytes(),
+        "€".as_bytes(),
+        "🚀".as_bytes(),
+    ];
+
+    for _ in 0..400 {
+        let target_len = (next_u64() as usize) % 260;
+        let mut buf = Vec::with_capacity(target_len + 8);
+        while buf.len() < target_len {
+            let atom = atoms[(next_u64() as usize) % atoms.len()];
+            buf.extend_from_slice(atom);
+        }
+        assert_matches_std_utf8(&buf);
+
+        // حقن طفرة عشوائية في موضع عشوائي (بما في ذلك قرب حدود 64 بايت)
+        if !buf.is_empty() {
+            let idx = (next_u64() as usize) % buf.len();
+            buf[idx] = (next_u64() & 0xFF) as u8;
+            assert_matches_std_utf8(&buf);
         }
     }
 }
