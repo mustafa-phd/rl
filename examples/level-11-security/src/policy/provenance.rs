@@ -251,8 +251,8 @@ impl SignedSlsaProvenance {
     }
 
     /// يوقّع إثبات مصدر `SLSA` بمفتاح `Ed25519` خاص عبر ترميز `DSSE PAE`.
-    pub fn sign(provenance: SlsaProvenance, signing_key: &SigningKey) -> Self {
-        let payload_bytes = Self::canonical_payload_bytes(&provenance);
+    pub fn sign(provenance: &SlsaProvenance, signing_key: &SigningKey) -> Self {
+        let payload_bytes = Self::canonical_payload_bytes(provenance);
         let mut pae = Vec::with_capacity(DSSE_SLSA_PAYLOAD_TYPE.len() + payload_bytes.len() + 48);
         let Ok(()) = encode_dsse_pae(DSSE_SLSA_PAYLOAD_TYPE, &payload_bytes, &mut pae);
         let signature = signing_key.sign(&pae).to_bytes();
@@ -702,7 +702,7 @@ pub(super) mod test_helpers {
     ) -> SignedSlsaProvenance {
         let mut prov = sample_provenance(binary);
         mutate(&mut prov);
-        SignedSlsaProvenance::sign(prov, signing_key)
+        SignedSlsaProvenance::sign(&prov, signing_key)
     }
 }
 
@@ -716,7 +716,7 @@ mod tests {
     fn slsa_provenance_verifies_ed25519_signature_digest_builder_and_sbom() {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
-        let signed = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let signed = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
 
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &signed, &policy),
@@ -773,9 +773,9 @@ mod tests {
     fn slsa_provenance_rejects_forged_signature_swapped_key_and_tampered_payload() {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
-        let signed = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let signed = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
         let sign_tampered = |mutate: fn(&mut SignedSlsaProvenance)| {
-            let mut tampered = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+            let mut tampered = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
             mutate(&mut tampered);
             tampered
         };
@@ -842,7 +842,7 @@ mod tests {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
         let original = sample_provenance(SAMPLE_BINARY);
-        let signed = SignedSlsaProvenance::sign(original.clone(), &key);
+        let signed = SignedSlsaProvenance::sign(&original, &key);
         let json = serde_json::to_string(&signed).expect("serialize signed provenance");
         let parsed: SignedSlsaProvenance =
             serde_json::from_str(&json).expect("deserialize signed provenance");
@@ -978,7 +978,7 @@ mod tests {
     fn canonical_decoder_rejects_trailing_and_truncated_bytes_even_when_signed() {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
-        let mut with_trailing = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let mut with_trailing = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
         with_trailing.payload_bytes.push(0x00);
         // عبث بدون إعادة توقيع -> فشل التوقيع قبل فك الترميز
         assert_eq!(
@@ -998,7 +998,7 @@ mod tests {
             Err(PolicyViolation::InvalidSignature)
         );
 
-        let mut truncated = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let mut truncated = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
         truncated.payload_bytes.pop();
         let mut trunc_pae = Vec::new();
         let Ok(()) = encode_dsse_pae(

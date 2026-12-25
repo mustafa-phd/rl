@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use secret_primitives::SecretKeyBytes;
 use zeroize::ZeroizeOnDrop;
@@ -7,6 +8,12 @@ use zeroize::ZeroizeOnDrop;
 use crate::keyed::blinder::KeyDomain;
 use crate::keyed::store::KeyedTtlStore;
 use crate::{FutureDeadline, OverflowPolicy, TtlEntry};
+
+/// السقف الافتراضي لعدد الجلسات النشطة في [`BlindedSessionRegistry`].
+pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
+
+/// المهلة الافتراضية لصلاحية الجلسة بالثواني (`1` ساعة).
+pub const DEFAULT_SESSION_TTL_SECS: u64 = 3_600;
 
 /// أخطاء سجل الجلسات المُعمّى ([`BlindedSessionRegistry`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +28,8 @@ pub enum SessionRegistryError {
     CapacityExceeded,
     /// تعذّر الوصول إلى مولّد العشوائية الآمن في نظام التشغيل (`getrandom`).
     RngUnavailable,
+    /// تعذّر قراءة وقت الساعة الجدارية من نظام التشغيل (مثل ساعة تسبق حقبة Unix).
+    ClockUnavailable,
 }
 
 impl fmt::Display for SessionRegistryError {
@@ -31,11 +40,23 @@ impl fmt::Display for SessionRegistryError {
             Self::DuplicateToken => f.write_str("session token is already registered and live"),
             Self::CapacityExceeded => f.write_str("session registry capacity exceeded"),
             Self::RngUnavailable => f.write_str("OS CSPRNG unavailable for session registry"),
+            Self::ClockUnavailable => {
+                f.write_str("system wall clock unavailable for session registry")
+            }
         }
     }
 }
 
 impl Error for SessionRegistryError {}
+
+/// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني ويفشل مغلقًا عند خطأ ساعة النظام.
+#[inline]
+pub fn current_unix_timestamp() -> Result<u64, SessionRegistryError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| SessionRegistryError::ClockUnavailable)
+}
 
 /// سجل جلسات مُعمّى عام ومحدود السعة (`BlindedSessionRegistry<D, C>`) فوق [`KeyedTtlStore<D, C>`].
 ///
@@ -68,6 +89,20 @@ impl<D: KeyDomain, C> fmt::Debug for BlindedSessionRegistry<D, C> {
 }
 
 impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
+    /// ينشئ سجل جلسات مُعمّى بالسعة والمهلة الافتراضيتين ([`DEFAULT_MAX_SESSIONS`]،
+    /// [`DEFAULT_SESSION_TTL_SECS`]) وسياسة [`OverflowPolicy::RejectOnFull`] دون `panic!`.
+    pub fn try_with_defaults() -> Result<Self, SessionRegistryError> {
+        Self::try_with_capacity(DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS)
+    }
+
+    /// ينشئ سجل جلسات مُعمّى بسقف سعة ومهلة `TTL` صريحين وسياسة [`OverflowPolicy::RejectOnFull`] دون `panic!`.
+    pub fn try_with_capacity(
+        max_entries: usize,
+        default_ttl_secs: u64,
+    ) -> Result<Self, SessionRegistryError> {
+        Self::try_new(max_entries, OverflowPolicy::RejectOnFull, default_ttl_secs)
+    }
+
     /// ينشئ سجل جلسات مُعمّى بمفتاح `HMAC-SHA256` عشوائي من نظام التشغيل دون `panic!`.
     pub fn try_new(
         max_entries: usize,
@@ -99,6 +134,12 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
             store: KeyedTtlStore::from_key(hmac_key, max_entries, overflow_policy),
             default_ttl_secs,
         })
+    }
+
+    /// يسجّل جلسة جديدة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي (فشل مغلق عند خطأ الساعة).
+    pub fn register_now(&mut self, token: &str, claims: C) -> Result<(), SessionRegistryError> {
+        let now_unix = current_unix_timestamp()?;
+        self.register(token, claims, now_unix)
     }
 
     /// يسجّل جلسة جديدة بمهلة الصلاحية الافتراضية عند اللحظة `now_unix` مع فشل مغلق ضد الرموز
@@ -133,6 +174,14 @@ impl<D: KeyDomain, C> BlindedSessionRegistry<D, C> {
                 Ok(())
             }
         }
+    }
+
+    /// يتحقق من رمز الجلسة مقابل وقت الساعة الجدارية الحالي ويعيد مرجعًا للمطالبات `C` إذا كانت حية
+    /// (فشل مغلق عند خطأ ساعة النظام، بزمن `O(1)` وبصفر تخصيصات كومة).
+    #[inline]
+    pub fn verify_now(&self, token: &str) -> Result<Option<&C>, SessionRegistryError> {
+        let now_unix = current_unix_timestamp()?;
+        Ok(self.verify(token, now_unix))
     }
 
     /// يتحقق من رمز الجلسة ويعيد مرجعًا للمطالبات `C` فقط إذا كانت الجلسة حية عند `now_unix`

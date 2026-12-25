@@ -246,6 +246,22 @@ impl GraphQlGuardError {
     }
 }
 
+impl From<ttl_store::keyed::SessionRegistryError> for GraphQlGuardError {
+    #[inline]
+    fn from(err: ttl_store::keyed::SessionRegistryError) -> Self {
+        match err {
+            ttl_store::keyed::SessionRegistryError::InvalidTtl => Self::InvalidSessionTtl,
+            ttl_store::keyed::SessionRegistryError::CapacityExceeded => {
+                Self::SessionCapacityExceeded
+            }
+            ttl_store::keyed::SessionRegistryError::RngUnavailable => Self::RngUnavailable,
+            ttl_store::keyed::SessionRegistryError::EmptyToken
+            | ttl_store::keyed::SessionRegistryError::DuplicateToken
+            | ttl_store::keyed::SessionRegistryError::ClockUnavailable => Self::FieldUnauthorized,
+        }
+    }
+}
+
 /// سياسة السماح باستعلامات استكشاف المخطط (`__schema` / `__type`) في `GraphQL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntrospectionPolicy {

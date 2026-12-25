@@ -167,7 +167,7 @@ mod tests {
         let policy = sample_policy(&key);
         let expected_digest: [u8; 32] = Sha256::digest(SAMPLE_BINARY).into();
         let expected_sha = compute_sha256_hex(SAMPLE_BINARY);
-        let signed = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let signed = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
 
         let verified = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec())
             .verify(&signed, &policy)
@@ -205,7 +205,7 @@ mod tests {
     fn artifact_verify_rejects_mismatched_artifact_name_even_when_digest_matches() {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
-        let signed = SignedSlsaProvenance::sign(sample_provenance(SAMPLE_BINARY), &key);
+        let signed = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
 
         let mismatched = Artifact::new("other-service", SAMPLE_BINARY.to_vec());
         assert_eq!(

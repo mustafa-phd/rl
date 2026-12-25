@@ -41,12 +41,31 @@ pub struct PersistentState {
     pub log: Vec<LogEntry>,
 }
 
+/// مرجع مستعار للحالة الدائمة يُمرَّر إلى [`RaftStorage::save_state`] دون تخصيص مؤقت لسجل `Vec<LogEntry>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PersistentStateRef<'a> {
+    pub current_term: u64,
+    pub voted_for: Option<NodeId>,
+    pub log: &'a [LogEntry],
+}
+
+impl PersistentStateRef<'_> {
+    /// ينشئ نسخة مملوكة ([`PersistentState`]) بنسخة واحدة فقط لشريحة السجل.
+    pub fn to_owned_state(&self) -> PersistentState {
+        PersistentState {
+            current_term: self.current_term,
+            voted_for: self.voted_for,
+            log: self.log.to_vec(),
+        }
+    }
+}
+
 /// واجهة التخزين الدائم لعقدة Raft (تُستخدم لمحاكاة التعطّل وإعادة التشغيل).
 pub trait RaftStorage {
     /// حمّل آخر حالة دائمة محفوظة (أو `None` عند أول إقلاع لعقدة جديدة).
     fn load_state(&self) -> Option<PersistentState>;
-    /// احفظ الحالة الدائمة الحالية على نحو ذرّي قبل إرسال أي رد RPC.
-    fn save_state(&mut self, state: &PersistentState);
+    /// احفظ الحالة الدائمة الحالية على نحو ذرّي قبل إرسال أي رد RPC دون نسخ مؤقت من المتصل.
+    fn save_state(&mut self, state: PersistentStateRef<'_>);
 }
 
 /// مخزن دائم في الذاكرة لمحاكاة القرص المستقر عبر دورات التعطّل وإعادة التشغيل.
@@ -73,8 +92,18 @@ impl RaftStorage for InMemoryStorage {
         self.state.clone()
     }
 
-    fn save_state(&mut self, state: &PersistentState) {
-        self.state = Some(state.clone());
+    fn save_state(&mut self, state: PersistentStateRef<'_>) {
+        match &mut self.state {
+            Some(existing) => {
+                existing.current_term = state.current_term;
+                existing.voted_for = state.voted_for;
+                existing.log.clear();
+                existing.log.extend_from_slice(state.log);
+            }
+            None => {
+                self.state = Some(state.to_owned_state());
+            }
+        }
         self.save_count += 1;
     }
 }
@@ -223,12 +252,11 @@ impl<S: RaftStorage> RaftNode<S> {
 
     #[allow(dead_code)]
     fn persist(&mut self) {
-        let state = PersistentState {
+        self.storage.save_state(PersistentStateRef {
             current_term: self.current_term,
             voted_for: self.voted_for,
-            log: self.log.clone(),
-        };
-        self.storage.save_state(&state);
+            log: &self.log,
+        });
     }
 
     #[allow(dead_code)]

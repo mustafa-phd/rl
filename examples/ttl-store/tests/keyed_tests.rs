@@ -4,8 +4,9 @@ use rl_test_utils::{assert_send_sync, assert_zeroize_on_drop};
 use secret_primitives::hmac_framing::compute_hs256_mac_length_prefixed;
 use secret_primitives::{CtDigest32, SecretKeyBytes};
 use ttl_store::keyed::{
-    BlindedKey, BlindedSessionRegistry, KeyBlinder, KeyDomain, KeyedTtlStore, SessionRegistryError,
-    ZeroizeOnDrop, define_key_domains,
+    BlindedKey, BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS, KeyBlinder,
+    KeyDomain, KeyedTtlStore, SessionRegistryError, ZeroizeOnDrop, current_unix_timestamp,
+    define_key_domains,
 };
 use ttl_store::{CapacityExceeded, OverflowPolicy, TtlEntry};
 use zeroize::Zeroizing;
@@ -283,4 +284,75 @@ fn blinded_session_registry_rejects_u64_max_deadline_overflow_without_evicting_l
         Some(42)
     );
     assert!(registry.verify("overflow-session", 1_100).is_none());
+}
+
+#[test]
+fn blinded_session_registry_defaults_and_wall_clock_helpers_work_and_fail_closed() {
+    assert_eq!(DEFAULT_MAX_SESSIONS, 10_000);
+    assert_eq!(DEFAULT_SESSION_TTL_SECS, 3_600);
+    assert!(
+        current_unix_timestamp().expect("system wall clock must be available") > 0,
+        "unix timestamp must be positive"
+    );
+    assert!(
+        SessionRegistryError::ClockUnavailable
+            .to_string()
+            .contains("wall clock"),
+        "ClockUnavailable display message must mention wall clock"
+    );
+
+    let mut default_reg =
+        BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_with_defaults()
+            .expect("OS CSPRNG available");
+    assert_eq!(default_reg.max_entries(), DEFAULT_MAX_SESSIONS);
+    assert_eq!(default_reg.default_ttl_secs(), DEFAULT_SESSION_TTL_SECS);
+
+    default_reg
+        .register_now("tok-live-now", Zeroizing::new(77))
+        .expect("register_now must succeed");
+    assert_eq!(
+        default_reg
+            .verify_now("tok-live-now")
+            .expect("verify_now must succeed")
+            .map(|v| **v),
+        Some(77)
+    );
+    assert_eq!(
+        default_reg.register_now("tok-live-now", Zeroizing::new(88)),
+        Err(SessionRegistryError::DuplicateToken)
+    );
+    assert!(default_reg.revoke("tok-live-now"));
+    assert_eq!(
+        default_reg
+            .verify_now("tok-live-now")
+            .expect("verify_now after revoke must succeed"),
+        None
+    );
+
+    // Session registered in the distant past must be rejected by verify_now.
+    default_reg
+        .register_with_ttl("tok-past", Zeroizing::new(99), 1_000, 60)
+        .expect("historical registration must succeed");
+    assert_eq!(
+        default_reg
+            .verify_now("tok-past")
+            .expect("verify_now on expired session must succeed"),
+        None
+    );
+
+    assert_eq!(
+        BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_with_capacity(2, 0)
+            .unwrap_err(),
+        SessionRegistryError::InvalidTtl
+    );
+    let mut cap_reg =
+        BlindedSessionRegistry::<TestSessionDomain, Zeroizing<u64>>::try_with_capacity(1, 60)
+            .expect("OS CSPRNG available");
+    cap_reg
+        .register_now("tok-cap-1", Zeroizing::new(1))
+        .unwrap();
+    assert_eq!(
+        cap_reg.register_now("tok-cap-2", Zeroizing::new(2)),
+        Err(SessionRegistryError::CapacityExceeded)
+    );
 }

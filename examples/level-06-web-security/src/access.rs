@@ -9,20 +9,13 @@
 use crate::key_domains::AccessSessionDomain;
 use std::borrow::Cow;
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{BlindedSessionRegistry, SessionRegistryError};
+pub use ttl_store::keyed::{DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// الحد الأقصى المسموح به لعدد العناصر في الصفحة الواحدة.
 pub const MAX_PAGE_SIZE: usize = 100;
-
-/// السقف الافتراضي لعدد جلسات الفاعلين النشطة في [`AuthIssuer`].
-pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
-
-/// المهلة الافتراضية لصلاحية جلسة الفاعل بالثواني (`1` ساعة).
-pub const DEFAULT_SESSION_TTL_SECS: u64 = 3_600;
 
 /// أخطاء التحكم بالوصول والتفويض.
 ///
@@ -72,6 +65,20 @@ impl AccessError {
     }
 }
 
+impl From<SessionRegistryError> for AccessError {
+    #[inline]
+    fn from(err: SessionRegistryError) -> Self {
+        match err {
+            SessionRegistryError::InvalidTtl => Self::InvalidSessionTtl,
+            SessionRegistryError::CapacityExceeded => Self::SessionCapacityExceeded,
+            SessionRegistryError::RngUnavailable => Self::RngUnavailable,
+            SessionRegistryError::EmptyToken
+            | SessionRegistryError::DuplicateToken
+            | SessionRegistryError::ClockUnavailable => Self::InvalidCredentials,
+        }
+    }
+}
+
 /// دور المستخدم داخل المستأجر.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -91,15 +98,6 @@ fn mint_actor(tenant_id: u64, user_id: u64, role: Role) -> Actor {
         user_id,
         role,
     }
-}
-
-/// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني ويفشل مغلقًا عند خطأ ساعة النظام.
-#[inline]
-fn current_unix_timestamp() -> Result<u64, AccessError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .map_err(|_| AccessError::InvalidCredentials)
 }
 
 /// سمة مختومة (`Sealed Trait`) للتحقق من الجلسة وإصدار رمز قدرة [`Actor`] موثَّق.
@@ -160,7 +158,9 @@ impl fmt::Debug for AuthIssuer {
 impl AuthIssuer {
     /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
     pub fn try_new() -> Result<Self, AccessError> {
-        Self::try_with_capacity(DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS)
+        Ok(Self {
+            sessions: BlindedSessionRegistry::try_with_defaults()?,
+        })
     }
 
     /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
@@ -168,20 +168,9 @@ impl AuthIssuer {
         max_sessions: usize,
         default_ttl_secs: u64,
     ) -> Result<Self, AccessError> {
-        let sessions = BlindedSessionRegistry::try_new(
-            max_sessions,
-            OverflowPolicy::RejectOnFull,
-            default_ttl_secs,
-        )
-        .map_err(|err| match err {
-            SessionRegistryError::InvalidTtl => AccessError::InvalidSessionTtl,
-            SessionRegistryError::RngUnavailable => AccessError::RngUnavailable,
-            SessionRegistryError::CapacityExceeded => AccessError::SessionCapacityExceeded,
-            SessionRegistryError::EmptyToken | SessionRegistryError::DuplicateToken => {
-                AccessError::InvalidCredentials
-            }
-        })?;
-        Ok(Self { sessions })
+        Ok(Self {
+            sessions: BlindedSessionRegistry::try_with_capacity(max_sessions, default_ttl_secs)?,
+        })
     }
 
     /// يسجّل جلسة موثوقة في سلطة المصادقة الخادمية بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي (فشل مغلق عند خطأ الساعة).
@@ -192,9 +181,15 @@ impl AuthIssuer {
         user_id: u64,
         role: Role,
     ) -> Result<(), AccessError> {
-        let now_unix = current_unix_timestamp()?;
-        let ttl_secs = self.sessions.default_ttl_secs();
-        self.register_session_at(session_token, tenant_id, user_id, role, now_unix, ttl_secs)
+        self.sessions.register_now(
+            session_token.as_ref(),
+            StoredActorSession {
+                tenant_id,
+                user_id,
+                role,
+            },
+        )?;
+        Ok(())
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix`.
@@ -207,25 +202,17 @@ impl AuthIssuer {
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), AccessError> {
-        self.sessions
-            .register_with_ttl(
-                session_token.as_ref(),
-                StoredActorSession {
-                    tenant_id,
-                    user_id,
-                    role,
-                },
-                now_unix,
-                ttl_secs,
-            )
-            .map_err(|err| match err {
-                SessionRegistryError::InvalidTtl => AccessError::InvalidSessionTtl,
-                SessionRegistryError::CapacityExceeded => AccessError::SessionCapacityExceeded,
-                SessionRegistryError::RngUnavailable => AccessError::RngUnavailable,
-                SessionRegistryError::EmptyToken | SessionRegistryError::DuplicateToken => {
-                    AccessError::InvalidCredentials
-                }
-            })
+        self.sessions.register_with_ttl(
+            session_token.as_ref(),
+            StoredActorSession {
+                tenant_id,
+                user_id,
+                role,
+            },
+            now_unix,
+            ttl_secs,
+        )?;
+        Ok(())
     }
 
     /// يتحقق من رمز الجلسة عند اللحظة `now_unix` بزمن `O(1)` وبصفر تخصيصات كومة.
@@ -272,8 +259,10 @@ impl SessionVerifier for AuthIssuer {
 
     #[inline]
     fn verify_session(&self, session_token: &str) -> Result<Actor, AccessError> {
-        let now_unix = current_unix_timestamp()?;
-        AuthIssuer::verify_session_at(self, session_token, now_unix)
+        let Some(entry) = self.sessions.verify_now(session_token)? else {
+            return Err(AccessError::InvalidCredentials);
+        };
+        Ok(mint_actor(entry.tenant_id, entry.user_id, entry.role))
     }
 }
 
@@ -639,64 +628,51 @@ mod tests {
     }
 
     #[test]
-    fn auth_issuer_enforces_capacity_ttl_revocation_redaction_and_zeroize() {
+    fn auth_issuer_adapter_preserves_traits_error_mapping_and_redaction() {
         rl_test_utils::assert_send_sync::<AuthIssuer>();
         rl_test_utils::assert_zeroize_on_drop::<AuthIssuer>();
+        assert_eq!(DEFAULT_MAX_SESSIONS, ttl_store::keyed::DEFAULT_MAX_SESSIONS);
+        assert_eq!(
+            DEFAULT_SESSION_TTL_SECS,
+            ttl_store::keyed::DEFAULT_SESSION_TTL_SECS
+        );
 
         assert_eq!(
-            AuthIssuer::try_with_capacity(2, 0).unwrap_err(),
+            AccessError::from(SessionRegistryError::InvalidTtl),
             AccessError::InvalidSessionTtl
+        );
+        assert_eq!(
+            AccessError::from(SessionRegistryError::CapacityExceeded),
+            AccessError::SessionCapacityExceeded
+        );
+        assert_eq!(
+            AccessError::from(SessionRegistryError::RngUnavailable),
+            AccessError::RngUnavailable
+        );
+        assert_eq!(
+            AccessError::from(SessionRegistryError::EmptyToken),
+            AccessError::InvalidCredentials
+        );
+        assert_eq!(
+            AccessError::from(SessionRegistryError::DuplicateToken),
+            AccessError::InvalidCredentials
+        );
+        assert_eq!(
+            AccessError::from(SessionRegistryError::ClockUnavailable),
+            AccessError::InvalidCredentials
         );
 
         let mut issuer = AuthIssuer::try_with_capacity(2, 60).unwrap();
-        assert_eq!(
-            issuer.register_session_at("tok-zero", 10, 1, Role::Member, 1_000, 0),
-            Err(AccessError::InvalidSessionTtl)
-        );
-
         issuer
             .register_session_at("tok-1", 10, 1001, Role::Member, 1_000, 60)
             .unwrap();
-        assert_eq!(
-            issuer.register_session_at("tok-1", 10, 1002, Role::Admin, 1_010, 60),
-            Err(AccessError::InvalidCredentials)
-        );
-        issuer
-            .register_session_at("tok-2", 10, 1002, Role::Admin, 1_000, 120)
-            .unwrap();
-        assert_eq!(
-            issuer.register_session_at("tok-3", 10, 1003, Role::Member, 1_010, 60),
-            Err(AccessError::SessionCapacityExceeded)
-        );
-
-        let actor_1 = issuer.verify_session_at("tok-1", 1_059).unwrap();
-        assert_eq!(actor_1.user_id(), 1001);
-        assert_eq!(
-            issuer.verify_session_at("tok-1", 1_060),
-            Err(AccessError::InvalidCredentials)
-        );
-
         let debug_str = format!("{issuer:?}");
         assert!(debug_str.contains("[REDACTED]"));
         assert!(!debug_str.contains("tok-1"));
-        assert!(!debug_str.contains("tok-2"));
-
-        // Expired tok-1 is pruned on next insert, allowing tok-3
-        issuer
-            .register_session_at("tok-3", 10, 1003, Role::Member, 1_060, 60)
-            .unwrap();
-        assert_eq!(
-            issuer.verify_session_at("tok-3", 1_060).unwrap().user_id(),
-            1003
-        );
-        assert!(issuer.revoke_session("tok-2"));
-        assert!(!issuer.revoke_session("tok-2"));
-        assert_eq!(
-            issuer.verify_session_at("tok-2", 1_060),
-            Err(AccessError::InvalidCredentials)
-        );
-        assert_eq!(issuer.prune_expired_sessions(1_200), 1);
+        assert_eq!(issuer.len(), 1);
+        assert!(issuer.revoke_session("tok-1"));
         assert!(issuer.is_empty());
+        assert_eq!(issuer.prune_expired_sessions(1_200), 0);
     }
 
     #[test]
@@ -706,23 +682,15 @@ mod tests {
             .register_session_at("tok-expiring", 10, 1001, Role::Member, 1_000, 60)
             .unwrap();
 
-        // Valid strictly before expires_at_unix (1_000 + 60 = 1_060)
         let live = Actor::authenticate_at("tok-expiring", &issuer, 1_059).unwrap();
         assert_eq!(live.tenant_id(), 10);
         assert_eq!(live.user_id(), 1001);
         assert_eq!(live.role(), Role::Member);
 
-        // Expired at exact boundary (now_unix == expires_at_unix) and afterwards
         assert_eq!(
             Actor::authenticate_at("tok-expiring", &issuer, 1_060),
             Err(AccessError::InvalidCredentials)
         );
-        assert_eq!(
-            Actor::authenticate_at("tok-expiring", &issuer, 1_061),
-            Err(AccessError::InvalidCredentials)
-        );
-
-        // Default wall-clock authenticate must also reject sessions expired in the past
         assert_eq!(
             Actor::authenticate("tok-expiring", &issuer),
             Err(AccessError::InvalidCredentials)
