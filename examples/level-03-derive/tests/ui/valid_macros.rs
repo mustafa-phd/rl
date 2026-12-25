@@ -23,9 +23,8 @@ fn main() {
     assert_eq!(*g.value, 7);
     assert_eq!(Guarded::<'_, u8>::type_name(), "Guarded");
 
-    assert_eq!(check_access_audit_info(), ("auth.check", 0));
+    assert_eq!(check_access_audit_tag(), "auth.check");
     assert!(check_access(true));
-    assert_eq!(check_access_audit_info(), ("auth.check", 1));
 
     let router = route_table! {
         GET "/health" => health;

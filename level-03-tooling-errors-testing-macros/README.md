@@ -87,7 +87,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 - [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
 - [ ] تكتب مجموعة اختبارات تقتل جميع الطفرات المعيبة في `exercises/ex-03-errors-and-macros/src/mutation_lab.rs` (`verify_record_parser` و `MUTANT_PARSERS`).
 - [ ] تكتب ماكرو تصريحيًا نظيف المسارات (`$crate::`) وبلا تقييم مزدوج، وتُكمل الماكروز الإجرائية في `ex-03-proc-macro` (`#[derive(AuditFields)]` و `#[trace_tag]`) مع تشخيصات دقيقة واختبارات `compile_fail`/`trybuild`.
-- [ ] تفهم قواعد التغييرات الكاسرة في `SemVer`، و `#[non_exhaustive]`، وقاعدة اليتيم (`Orphan Rule`)، وحارس `Send + Sync`.
+- [ ] تفهم قواعد التغييرات الكاسرة في `SemVer`، و `#[non_exhaustive]`، وقاعدة اليتيم (`Orphan Rule`)، وحارس عقود السمات (`Copy + Clone`).
 
 ---
 

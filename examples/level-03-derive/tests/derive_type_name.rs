@@ -82,20 +82,17 @@ fn derives_type_name_for_struct_enum_and_generic() {
 }
 
 #[test]
-fn audit_call_attribute_preserves_signature_and_records_tag_and_count() {
-    assert_eq!(verify_token_audit_info(), ("auth.login", 0));
+fn audit_call_attribute_preserves_signature_and_exposes_const_tag() {
+    const TAG: &str = verify_token_audit_tag();
+    assert_eq!(TAG, "auth.login");
     assert!(verify_token("s3cr3t"));
-    assert_eq!(verify_token_audit_info(), ("auth.login", 1));
     assert!(!verify_token("wrong"));
-    assert_eq!(verify_token_audit_info(), ("auth.login", 2));
 }
 
 #[test]
-fn audit_call_propagates_cfg_attributes_without_counter_sharing() {
-    // كل اختبار يستخدم دالته الخاصة لتفادي تسابق العدّاد العام أثناء التشغيل المتوازي للاختبارات.
-    assert_eq!(cfg_enabled_op_audit_info(), ("cfg.enabled", 0));
+fn audit_call_propagates_cfg_attributes_to_tag_helper() {
+    assert_eq!(cfg_enabled_op_audit_tag(), "cfg.enabled");
     assert_eq!(cfg_enabled_op(), 7);
-    assert_eq!(cfg_enabled_op_audit_info(), ("cfg.enabled", 1));
 }
 
 #[test]

@@ -302,6 +302,8 @@ let _ = panic::catch_unwind(|| {
 
 **لماذا يفشل؟** المترجم يمنع التقاط `&mut items` داخل `catch_unwind` تلقائيًا لأن الذعر في منتصف التعديل قد يترك `items` في حالة غير متسقة بعد عودة التحكم إلى `main`.
 
+بالمقابل، حتى لو أسكتَّ فحص المترجم باستعمال `AssertUnwindSafe` فهذا لا يوفّر تراجعًا تلقائيًا (`Rollback`)؛ شاهد كيف يتمزّق الثابت المحاسبي وقت التشغيل عند حدوث ذعر بين خطوتَين مقترنتَين:
+
 ```rust
 // ❌ [runtime] خطأ قريب (وقت التشغيل): إساءة استخدام `AssertUnwindSafe` لإسكات المترجم فوق ثابت مقترن (Coupled Invariant)
 use std::panic::{self, AssertUnwindSafe};
@@ -309,12 +311,14 @@ use std::panic::{self, AssertUnwindSafe};
 struct Ledger { from_balance: u64, to_balance: u64, expected_total: u64 }
 
 let mut ledger = Ledger { from_balance: 100, to_balance: 50, expected_total: 150 };
+let fail_before_credit = true;
 // إسكات تحذير UnwindSafe عبر AssertUnwindSafe دون خطة استرداد/تراجع للثابت!
 let res = panic::catch_unwind(AssertUnwindSafe(|| {
     ledger.from_balance -= 40; // الخطوة 1: خُصم المبلغ
-    panic!("انقطاع قبل إتمام الإيداع"); // ذعر قبل الخطوة 2!
-    #[allow(unreachable_code)]
-    { ledger.to_balance += 40; }
+    if fail_before_credit {
+        panic!("انقطاع قبل إتمام الإيداع"); // ذعر قبل الخطوة 2!
+    }
+    ledger.to_balance += 40;
 }));
 assert!(res.is_err());
 // الكارثة الصامتة: المتغير ما زال مستخدمًا لكن الثابت المحاسبي (150 == 60 + 50) تمزّق!
@@ -402,38 +406,29 @@ println!("chain={} | backtrace={bt_state}", chain.len());
 
 ### مثال عملي (2): ربط `take_hook` و `set_hook` لقياس الانهيارات بأمان
 
-يسجّل خطّاف الذعر المتزامن موقع الانهيار وحمولته في سجل محلي (`thread_local!` + `RefCell`) باستخدام **`try_borrow_mut()`** لتفادي أي ذعر مزدوج إذا كان الكود المنهار يحوز استعارةً سابقة، مع الاحتفاظ بالخطّاف السابق `prev_hook` لسلسلته في الإنتاج (وللتسجيل المشترك بين عدة خيوط راجع [الدرس 4.1](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)):
+لكي تسجّل تفاصيل الانهيار دون حجز أقفال أو الاعتماد على حالة عالمية متغيرة، التقط الخطّاف السابق أولًا عبر **`panic::take_hook()`**، ثم ثبّت خطّافًا مؤقتًا يستخرج موقع الذعر (`info.location()`) ورسالته (`info.payload().downcast_ref::<&str>()`) ويطبع سطر قياس مُهيكلًا مباشرةً إلى **`stderr`** عبر `eprintln!`.
+
+وبعد انتهاء النطاق المحمي بـ `catch_unwind`، أعد الخطّاف السابق عبر **`panic::set_hook(prev_hook)`** حتى لا يتأثر بقية البرنامج (أما في خدمات الإنتاج طويلة التشغيل فاستدعِ `prev_hook(info)` داخل الخطّاف الجديد للحفاظ على سلسلته):
 
 ```rust
-use std::cell::RefCell;
 use std::panic;
 
-thread_local! {
-    static CRASH_LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
 let prev_hook = panic::take_hook();
-panic::set_hook(Box::new(move |info| {
+panic::set_hook(Box::new(|info| {
     let loc = info
         .location()
         .map(|l| format!("{}:{}", l.file(), l.line()))
         .unwrap_or_else(|| "<unknown>".into());
     let msg = info.payload().downcast_ref::<&str>().copied().unwrap_or("<non-str>");
-    CRASH_LOG.with(|cell| {
-        if let Ok(mut log) = cell.try_borrow_mut() {
-            log.push(format!("{loc} | {msg}"));
-        }
-    });
-    let _ = &prev_hook; // في الإنتاج نستدعي prev_hook(info) للحفاظ على السلوك الافتراضي
+    eprintln!("[crash] {loc} | {msg}");
+    // [crash] <file>:<line> | فشل فحص التوقيع
 }));
 
-assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
-CRASH_LOG.with(|cell| {
-    let records = cell.borrow();
-    assert!(records.len() == 1 && records[0].contains("فشل فحص التوقيع"));
-    println!("hook={}", records[0]);
-    // hook=<file>:<line> | فشل فحص التوقيع
-});
+let caught = panic::catch_unwind(|| panic!("فشل فحص التوقيع"));
+panic::set_hook(prev_hook);
+assert!(caught.is_err());
+println!("hook_restored={}", caught.is_err());
+// hook_restored=true
 ```
 
 ### د) تشخيصات النطاق المصدري للمترجمات والمحلّلات (`miette` و `ariadne`)

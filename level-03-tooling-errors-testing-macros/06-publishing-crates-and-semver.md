@@ -7,7 +7,7 @@
 - **تحصين سلسلة التوريد وقت البناء (`Cargo.lock --locked`، `build.rs`، `cargo-audit`/`cargo-deny`/`cargo-vet`):** راجع [9.4 الاختبار العشوائي وتحصين سلسلة التوريد](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md).
 - **توثيق الإصدارات بعد البناء (`SBOM`، `SLSA Level 3`، `Sigstore`):** راجع [11.5 أمن سلسلة التوريد المتقدم والمراقبة الموزَّعة](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
-**خريطة الدرس:** نبدأ من الصفر بلبنات التوافق الدلالي (`#[non_exhaustive]` وقواعد `SemVer`) ثم نطبّقها في **مثال عملي**، ثم نعرض مصفوفة توافق `SemVer`، ونشرح السمة المختومة (`Sealed Trait`) ومخاطر السمات التلقائية (`Auto-Trait SemVer`) مع حارس `assert_send_sync::<T>()`.
+**خريطة الدرس:** نبدأ من الصفر بلبنات التوافق الدلالي (`#[non_exhaustive]` وقواعد `SemVer`) ثم نطبّقها في **مثال عملي**، ثم نعرض مصفوفة توافق `SemVer`، ونشرح السمة المختومة (`Sealed Trait`) وحراس عقود السمات (`Trait-Contract Guards`) مع `assert_copy_clone::<T>()`.
 
 ## حماية الواجهة العامة (`#[non_exhaustive]`، `Self`، و `private::Sealed`)
 
@@ -99,7 +99,7 @@ let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
 | إصلاح خطأ داخلي دون تغيير التوقيعات | **لا** | `PATCH` (`1.2.0` → `1.2.1`) |
 | إضافة دالة `pub` أو حالة لـ `#[non_exhaustive] enum` أو دالة لـ **Sealed Trait** | **لا** | `MINOR` (`1.2.0` → `1.3.0`) |
 | حذف/إعادة تسمية دالة `pub` أو إضافة حقل `pub` لهيكل عادي | **نعم (كسر!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
-| إسقاط سمة تلقائية (`Send`/`Sync`) بإضافة حقل خاص مثل `Rc` أو `RefCell` | **نعم (كسر صامت!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
+| إسقاط سمة في عقد الواجهة العامة (مثل `Copy`) بإضافة حقل خاص غير قابل للنسخ مثل `String` | **نعم (كسر صامت!)** | `MAJOR` (`1.2.0` → `2.0.0`) |
 | تغيير كاسر في `0.x.y` (`0.2` → `0.3`) أو رفع `MSRV` (`rust-version`) | **نعم** في `0.x`؛ ورفع `MSRV` عادةً **`MINOR`** | `MINOR` في `0.x`؛ ومع `rust-version` ومحلّل Cargo الواعي بـ MSRV (`resolver = "3"`) يُعامل رفع `MSRV` غالبًا كـ `MINOR` لا `MAJOR` حتمًا |
 
 ## 1. نمط السمة المختومة (`Sealed Trait Pattern`) وأثره على `SemVer`
@@ -287,6 +287,6 @@ println!("{}", describe(api::Status::Ok));
 
 - جهّز `Cargo.toml` بـ `description`, `license`, `repository`, `readme`, و `[package.metadata.docs.rs]`، وشغّل `cargo package --list` و `cargo publish --dry-run` و `cargo semver-checks` قبل كل نشر.
 - احمِ قابلية تطور واجهتك بـ `#[non_exhaustive]` وبنمط **Sealed Trait** (`mod private { pub trait Sealed {} }`) لمنع التطبيقات الخارجية غير المقصودة.
-- احذر الكسر الصامت للسمات التلقائية (`Send`/`Sync`) عند إضافة حقول خاصة، وثبّتها بحارس وقت ترجمة **`assert_send_sync::<T>()`** في اختبارات CI.
+- احذر الكسر الصامت لعقود السمات (`Copy`/`Clone`) عند إضافة حقول خاصة، وثبّتها بحارس وقت ترجمة **`assert_copy_clone::<T>()`** في اختبارات CI.
 
 **المصادر:** [The Cargo Book (Publishing on crates.io, SemVer Compatibility)](https://doc.rust-lang.org/cargo/)، [Rust API Guidelines (`C-SEALED`)](https://rust-lang.github.io/api-guidelines/about.html)، [Rust for Rustaceans (Ch. 3)](https://rust-for-rustaceans.com/)، [Effective Rust (Item 21, 24)](https://effective-rust.com/)، [`docs.rs` Metadata Docs](https://docs.rs/about/metadata) | **السابق:** [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](05-cli-streams-files-and-processes.md) | **التالي:** [4.1 الخيوط، القنوات، وسمتا `Send`/`Sync`](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md) | **الدليل:** [دليل المستوى](./README.md)
