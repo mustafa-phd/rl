@@ -142,8 +142,8 @@ cargo doc --no-deps --open      # يبني توثيق HTML ويخفي الأسط
 
 **`src/lib.rs`** (واجهة حزمة مكتبة باسم `billing` في `Cargo.toml`):
 
-```rust
-// [أداة: ملف src/lib.rs داخل حزمة مكتبة باسم billing — يُختبر عبر cargo test]
+```rust,lib
+// ملف src/lib.rs داخل حزمة مكتبة باسم billing — يُختبر عبر cargo test
 pub fn apply_discount(price: u64, percent: u64) -> u64 {
     let pct = clamp_percent(percent); // دالة خاصة لا تُرى من tests/
     price - (price * pct) / 100
@@ -156,8 +156,8 @@ fn clamp_percent(p: u64) -> u64 {
 
 **`tests/common/mod.rs`** (دالة مساعدة مشتركة بين ملفات التكامل):
 
-```rust
-// [أداة: ملف مساعد مشترك tests/common/mod.rs — لا يُترجم كاختبار مستقل]
+```rust,lib
+// ملف مساعد مشترك tests/common/mod.rs — لا يُترجم كاختبار مستقل
 pub fn sample_price() -> u64 {
     200
 }
@@ -386,4 +386,4 @@ fn returns_zero_when_missing() {
 - استخدم `compile_fail` لإثبات رفض سوء الاستخدام وقت الترجمة، و`no_run` لأمثلة الشبكة/الملفات، والبادئة `# ` لإخفاء أسطر التجهيز في `rustdoc`.
 - اعزل I/O والوقت خلف Traits صغيرة (`&dyn Clock`) لكتابة اختبارات سريعة وحتمية، واستخدم `Drop` لتنظيف الـ Fixtures.
 
-**المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 12)](https://rust-for-rustaceans.com/)، [Miri](https://github.com/rust-lang/miri)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html) | **السابق:** [3.2 هندسة الأخطاء ومعماريتها](02-error-engineering.md) | **التالي:** [3.4 الماكروز التصريحية والإجرائية](04-macros-declarative-and-procedural.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 11)](https://doc.rust-lang.org/book/)، [The rustdoc Book](https://doc.rust-lang.org/rustdoc/)، [Effective Rust (Item 30)](https://effective-rust.com/)، [Rust for Rustaceans (Ch. 12)](https://rust-for-rustaceans.com/)، [Miri](https://github.com/rust-lang/miri)، [Proptest Book](https://proptest-rs.github.io/proptest/intro.html) | **السابق:** [3.2ب احتواء الذعر وأدوات التشخيص](02b-panic-containment-and-diagnostics.md) | **التالي:** [3.4 الماكروز التصريحية (`macro_rules!` وبناء لغات `DSLs`)](04-declarative-macros.md) | **الدليل:** [دليل المستوى](./README.md)

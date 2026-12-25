@@ -18,18 +18,20 @@
 
 - **لمن هذا الكورس؟** لمهندسي Rust القادرين على كتابة هياكل وسمات ومكررات ويريدون بناء مشاريع إنتاجية متعددة الحزم وماكروز ومكتبات قابلة للنشر.
 - **المتطلبات المسبقة:** إتقان الهياكل والتعدادات والسمات الأساسية (مراجعة اختيارية: [المستوى 2: نمذجة النطاق والتجريد](../level-02-domain-and-abstractions/README.md)).
-- **كيف تدرسه مستقلًا؟** اقرأ الدروس الـ 6 بالترتيب، نفّذ مختبر `ex-03-errors-and-macros` (بالميزات الافتراضية وبـ `--all-features`)، ثم افحص الترابط بين حزم مساحة العمل الثلاث في `examples/level-03-*`.
+- **كيف تدرسه مستقلًا؟** اقرأ الدروس الـ 8 بالترتيب، نفّذ مختبر `ex-03-errors-and-macros` (بالميزات الافتراضية وبـ `--all-features`)، ثم افحص الترابط بين حزم مساحة العمل الثلاث في `examples/level-03-*`.
 
 ---
 
-## المنهج المرتّب (6 دروس)
+## المنهج المرتّب (8 دروس)
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
 | 3.1 | [Cargo ومساحات العمل (`Workspaces`)](./01-cargo-and-workspaces.md) | توحيد التبعيات، `Feature Flags` الإضافية، `Profiles`، `Cargo.lock`، ووراثة إعدادات Workspace. |
 | 3.2 | [هندسة الأخطاء ومعماريتها](./02-error-engineering.md) | عامل `?`، سمة `Error`، والفصل المعماري بين `thiserror` للمكتبات و `anyhow` للتطبيقات. |
+| 3.2ب | [احتواء الذعر وأدوات التشخيص](./02b-panic-containment-and-diagnostics.md) | `catch_unwind`، `UnwindSafe`/`AssertUnwindSafe`، `resume_unwind`، `Backtrace`، `set_hook`، و `miette`/`ariadne`/`color-eyre`. |
 | 3.3 | [الاختبارات، المحاكاة (`Mocking`)، والتوثيق](./03-testing-and-documentation.md) | اختبارات الوحدة والتكامل و `rustdoc`، حقن الاعتماديات عبر السمات (`Clock` وغيرها)، اختبار الطفرات (`mutation_lab.rs`)، وبناء `Fixtures`. |
-| 3.4 | [الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](./04-macros-declarative-and-procedural.md) | `macro_rules!` و `Hygiene`، وبناء `Derive`/`Attribute`/`Function-Like` عبر `proc_macro::TokenTree` (`ex-03-proc-macro`) و`syn`/`quote`. |
+| 3.4 | [الماكروز التصريحية (`macro_rules!` وبناء لغات `DSLs`)](./04-declarative-macros.md) | نحو التكرار، النظافة النطاقية (`Hygiene`)، `$crate::`، قواعد التصدير، و `TT-Muncher`. |
+| 3.4ب | [الماكروز الإجرائية (`Procedural Macros`)](./04b-procedural-macros.md) | `Derive` (`split_for_impl`)، `Attribute` (`ItemFn`)، `Function-Like` (`syn::parse::Parse`)، تشخيصات `syn::Error::new_spanned`، و `trybuild`. |
 | 3.5 | [سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](./05-cli-streams-files-and-processes.md) | `BufReader`/`BufWriter`، `std::fs`/`Command` والأنابيب، `clap`، والتسلسل الآمن عبر `serde`. |
 | 3.6 | [النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](./06-publishing-crates-and-semver.md) | تجهيز `Cargo.toml`، التحقق بـ `cargo publish --dry-run`، حماية التوافق بـ `#[non_exhaustive]`، و `docs.rs`. |
 

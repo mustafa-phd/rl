@@ -294,7 +294,9 @@ let _cfg = tls_builder::TlsConfigBuilder::new()
 ```rust
 // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() { return false; }
+    if a.len() != b.len() {
+        return false;
+    }
     let mut diff = 0u8;
     for i in 0..a.len() {
         diff |= std::hint::black_box(a[i] ^ b[i]);
@@ -437,25 +439,27 @@ mod audit_builder {
     impl<T> sealed::Sealed for Set<T> {}
     impl FieldState for Unset {}
     impl<T> FieldState for Set<T> {}
-
     pub struct AuditClient { host: String, port: u16 }
     impl AuditClient {
         pub fn summary(&self) -> String { format!("audit://{}:{}", self.host, self.port) }
     }
-
     pub struct AuditClientBuilder<H: FieldState, P: FieldState> { host: H, port: P }
     impl AuditClientBuilder<Unset, Unset> {
         pub fn new() -> Self { Self { host: Unset(()), port: Unset(()) } }
     }
     impl<P: FieldState> AuditClientBuilder<Unset, P> {
         pub fn host(self, host: &str) -> Result<AuditClientBuilder<Set<String>, P>, &'static str> {
-            if host.trim().is_empty() { return Err("empty host"); }
+            if host.trim().is_empty() {
+                return Err("empty host");
+            }
             Ok(AuditClientBuilder { host: Set(host.into()), port: self.port })
         }
     }
     impl<H: FieldState> AuditClientBuilder<H, Unset> {
         pub fn port(self, port: u16) -> Result<AuditClientBuilder<H, Set<u16>>, &'static str> {
-            if port == 0 { return Err("port must be non-zero"); }
+            if port == 0 {
+                return Err("port must be non-zero");
+            }
             Ok(AuditClientBuilder { host: self.host, port: Set(port) })
         }
     }
@@ -465,11 +469,8 @@ mod audit_builder {
         }
     }
 }
-
 let client = audit_builder::AuditClientBuilder::new()
-    .host("siem.corp").unwrap()
-    .port(8443).unwrap()
-    .build();
+    .host("siem.corp").unwrap().port(8443).unwrap().build();
 assert_eq!(client.summary(), "audit://siem.corp:8443");
 println!("{}", client.summary());
 // audit://siem.corp:8443
