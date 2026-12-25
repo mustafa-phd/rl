@@ -52,6 +52,11 @@ impl SecretKey {
     pub fn as_bytes(&self) -> &[u8; 32] {
         self.0.as_bytes()
     }
+
+    /// يعير الغلاف الداخلي [`SecretKeyBytes<32>`] لتمريره إلى واجهات اشتقاق المفاتيح المحصَّنة دون نسخ.
+    pub const fn as_secret_bytes(&self) -> &SecretKeyBytes<32> {
+        &self.0
+    }
 }
 
 impl ConstantTimeEq for SecretKey {

@@ -725,7 +725,17 @@ impl<D: NonceDomain> OutboundNonce<D> {
 /// بترتيب Big-Endian على البايتات الثمانية الأخيرة).
 ///
 /// يوفّر المسار الإنتاجي الوحيد لبناء `AesGcmOutboundNonce` حتمي دون كشف `from_bytes`
-/// أو `try_from_writer` في بناء الإنتاج؛ لا يطبّق `Clone` ويرفض الالتفاف بعد `u64::MAX`.
+/// أو `try_from_writer` أو بايتات `static_iv` الخام في بناء الإنتاج؛ لا يطبّق `Clone` ويرفض الالتفاف بعد `u64::MAX`.
+///
+/// # منع استخراج بايتات `static_iv` الخام وقت الترجمة (`E0599`)
+///
+/// ```compile_fail,E0599
+/// use secret_primitives::AesGcmNonceCounter;
+///
+/// let counter = AesGcmNonceCounter::new([0x42u8; 12]);
+/// // ❌ خطأ ترجمة E0599: لا يكشف AesGcmNonceCounter بايتات static_iv الخام لمنع إعادة بناء العدّاد وتكرار Nonce
+/// let _raw_iv = counter.static_iv();
+/// ```
 #[derive(ZeroizeOnDrop)]
 pub struct AesGcmNonceCounter {
     static_iv: SecretKeyBytes<12>,
@@ -763,11 +773,6 @@ impl AesGcmNonceCounter {
     /// يعيد رقم التسلسل القادم أو `None` عند استنفاد `u64::MAX`.
     pub fn next_seq(&self) -> Option<u64> {
         self.next_seq
-    }
-
-    /// يعيد مرجعًا إلى `static_iv` المحمي بـ [`SecretKeyBytes`].
-    pub fn static_iv(&self) -> &[u8; 12] {
-        self.static_iv.as_bytes()
     }
 
     /// يشتق قيمة [`AesGcmOutboundNonce`] التالية مع رقم تسلسلها `seq`،

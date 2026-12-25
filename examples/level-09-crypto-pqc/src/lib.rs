@@ -26,21 +26,22 @@
 //!
 //! ```
 //! use level_09_crypto_pqc::{
-//!     HybridKeyBinding, MlKem768Ciphertext, aead, derive_hybrid_session_key_with_roles, framing, pqc,
+//!     HybridKeyBinding, MlKem768Ciphertext, SecretKeyBytes, X25519PublicKey, aead,
+//!     derive_hybrid_session_key_with_roles, framing, pqc,
 //! };
 //!
 //! // 1) تغليف مفتاح كمي بـ ML-KEM-768 واشتقاق مفتاح جلسة هجين مربوط بـ HybridKeyBinding والأدوار
 //! let (pqc_ss, kem_ct) = pqc::ml_kem_768_roundtrip().unwrap();
-//! let classical_ss = [0x11u8; 32];
-//! let init_pk = [0xA1u8; 32];
-//! let resp_pk = [0xB2u8; 32];
+//! let classical_ss = SecretKeyBytes::new([0x11u8; 32]);
+//! let init_pk_raw = [0xA1u8; 32];
+//! let resp_pk_raw = [0xB2u8; 32];
 //! let session_key = derive_hybrid_session_key_with_roles(
 //!     &classical_ss,
-//!     pqc_ss.as_bytes(),
+//!     pqc_ss.as_secret_bytes(),
 //!     b"X25519-MLKEM768-v1",
 //!     HybridKeyBinding::X25519MlKem768 {
-//!         initiator_public: &init_pk,
-//!         responder_public: &resp_pk,
+//!         initiator_public: X25519PublicKey::try_from_array(&init_pk_raw).unwrap(),
+//!         responder_public: X25519PublicKey::try_from_array(&resp_pk_raw).unwrap(),
 //!         kem_ciphertext: MlKem768Ciphertext::try_from_bytes(&kem_ct).unwrap(),
 //!         transcript_context: b"session-key",
 //!     },
@@ -125,7 +126,7 @@ pub mod tokens;
 pub use aead::SealerStep;
 pub use pqc::{
     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, SecP256r1PublicKey,
-    derive_hybrid_session_key_with_roles,
+    X25519PublicKey, derive_hybrid_session_key_with_roles,
 };
 pub use secret_primitives::{
     AesGcmInboundNonce, AesGcmOutboundNonce, CtDigest32, InboundNonce, OutboundNonce, SecretBuffer,

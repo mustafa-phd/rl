@@ -187,112 +187,146 @@ fn secp256r1_public_key_validates_sec1_framing_and_curve_membership() {
 }
 
 #[test]
-fn x25519_rejects_all_zero_shared_secret_and_public_keys_per_rfc7748() {
-    let zero = [0u8; 32];
-    let nonzero_ss = [0x42u8; 32];
-    let pqc_ss = [0x22u8; 32];
-    let init_pk = [0xA1u8; 32];
-    let resp_pk = [0xB2u8; 32];
-    let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
-    let kem_ct_typed = MlKem768Ciphertext::from_array(&kem_ct);
+fn x25519_public_key_rejects_all_rfc7748_low_order_points_and_bad_lengths() {
+    let valid_raw = [0xA1u8; 32];
+    let valid_pk = X25519PublicKey::try_from_array(&valid_raw).unwrap();
+    assert_eq!(valid_pk.as_bytes(), &valid_raw);
+    assert_eq!(
+        X25519PublicKey::try_from_bytes(&valid_raw).unwrap(),
+        valid_pk
+    );
 
-    // derive_hybrid_session_key_with_roles يرفض السرّ المشترك الصفري أو أي مفتاح عام صفري لـ X25519
-    for (ss, init, resp) in [
-        (&zero, &init_pk, &resp_pk),
-        (&nonzero_ss, &zero, &resp_pk),
-        (&nonzero_ss, &init_pk, &zero),
-    ] {
+    // رفض جميع نقاط الرتبة المنخفضة الـ 7 (بما فيها النقطة الصفرية) وكذلك نظائرها ذات البت 255 = 1 (14 تمثيلًا)
+    for point in &X25519_LOW_ORDER_POINTS {
         assert_eq!(
-            derive_hybrid_session_key_with_roles(
-                ss,
-                &pqc_ss,
-                b"X25519-MLKEM768-v1",
-                HybridKeyBinding::X25519MlKem768 {
-                    initiator_public: init,
-                    responder_public: resp,
-                    kem_ciphertext: kem_ct_typed,
-                    transcript_context: b"ctx",
-                },
-            )
-            .unwrap_err(),
-            PqcError::AllZeroX25519Input
+            X25519PublicKey::try_from_array(point).unwrap_err(),
+            PqcError::InvalidX25519PublicKey
+        );
+        assert_eq!(
+            X25519PublicKey::try_from_bytes(point).unwrap_err(),
+            PqcError::InvalidX25519PublicKey
+        );
+
+        let mut with_msb = *point;
+        with_msb[31] |= 0x80;
+        assert_eq!(
+            X25519PublicKey::try_from_array(&with_msb).unwrap_err(),
+            PqcError::InvalidX25519PublicKey
         );
     }
 
-    // مع SecP256r1MlKem768 يبقى فحص RFC 7748 خاصًا بـ X25519 فقط
+    // أطوال غير صالحة تُرفض بـ InvalidX25519PublicKey
+    for bad_len in [0usize, 1, 31, 33, 64] {
+        let bad = vec![0xA1u8; bad_len];
+        assert_eq!(
+            X25519PublicKey::try_from_bytes(&bad).unwrap_err(),
+            PqcError::InvalidX25519PublicKey
+        );
+    }
+}
+
+#[test]
+fn derive_hybrid_session_key_rejects_all_zero_classical_and_pqc_secrets_for_both_suites() {
+    let zero = SecretKeyBytes::new([0u8; 32]);
+    let nonzero_classical = SecretKeyBytes::new([0x42u8; 32]);
+    let nonzero_pqc = SecretKeyBytes::new([0x22u8; 32]);
+    let init_pk_raw = [0xA1u8; 32];
+    let resp_pk_raw = [0xB2u8; 32];
+    let init_x25519 = X25519PublicKey::try_from_array(&init_pk_raw).unwrap();
+    let resp_x25519 = X25519PublicKey::try_from_array(&resp_pk_raw).unwrap();
+    let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
+    let kem_ct_typed = MlKem768Ciphertext::from_array(&kem_ct);
+
     let p256_init_raw = p256_compressed_point(0x02, &P256_GX);
     let p256_resp_raw = p256_compressed_point(0x03, &P256_2GX);
     let p256_init = SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_raw).unwrap();
     let p256_resp = SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_raw).unwrap();
-    assert!(
-        derive_hybrid_session_key_with_roles(
-            &zero,
-            &pqc_ss,
-            b"SecP256r1-MLKEM768-v1",
-            HybridKeyBinding::SecP256r1MlKem768 {
-                initiator_public: p256_init,
-                responder_public: p256_resp,
-                kem_ciphertext: kem_ct_typed,
-                transcript_context: b"ctx",
-            },
-        )
-        .is_ok()
-    );
+
+    let x25519_binding = HybridKeyBinding::X25519MlKem768 {
+        initiator_public: init_x25519,
+        responder_public: resp_x25519,
+        kem_ciphertext: kem_ct_typed,
+        transcript_context: b"ctx",
+    };
+    let p256_binding = HybridKeyBinding::SecP256r1MlKem768 {
+        initiator_public: p256_init,
+        responder_public: p256_resp,
+        kem_ciphertext: kem_ct_typed,
+        transcript_context: b"ctx",
+    };
+
+    for (binding, domain) in [
+        (x25519_binding, b"X25519-MLKEM768-v1".as_slice()),
+        (p256_binding, b"SecP256r1-MLKEM768-v1".as_slice()),
+    ] {
+        for (classical, pqc) in [
+            (&zero, &nonzero_pqc),
+            (&nonzero_classical, &zero),
+            (&zero, &zero),
+        ] {
+            assert_eq!(
+                derive_hybrid_session_key_with_roles(classical, pqc, domain, binding).unwrap_err(),
+                PqcError::AllZeroSharedSecret
+            );
+        }
+        assert!(
+            derive_hybrid_session_key_with_roles(&nonzero_classical, &nonzero_pqc, domain, binding)
+                .is_ok()
+        );
+    }
 }
 
 #[test]
 fn hybrid_role_pinned_hkdf_agrees_between_initiator_and_responder() {
     let (responder_dk, responder_ek) = MlKem768::generate_keypair();
     let (kem_ct, initiator_pqc_ss) = responder_ek.encapsulate();
-    let initiator_pqc_ss = Zeroizing::new(initiator_pqc_ss);
-    let responder_pqc_ss = Zeroizing::new(responder_dk.decapsulate(&kem_ct));
+    let initiator_pqc_ss =
+        SecretKeyBytes::from_writer(|out| out.copy_from_slice(initiator_pqc_ss.as_slice()));
+    let responder_pqc_ss = SecretKeyBytes::from_writer(|out| {
+        out.copy_from_slice(Zeroizing::new(responder_dk.decapsulate(&kem_ct)).as_slice())
+    });
 
     // سرّ X25519 المشترك تبديلي بين الطرفين، بينما المفتاحان العامّان مميَّزان بالدور (ct_X, pk_X).
-    let x25519_shared = [0x42u8; 32];
+    let x25519_shared = SecretKeyBytes::new([0x42u8; 32]);
     let initiator_x25519_pub = [0xA1u8; 32];
     let responder_x25519_pub = [0xB2u8; 32];
     let domain = b"X25519-MLKEM768-v1";
     let transcript = b"handshake-transcript-v1";
 
     let binding = HybridKeyBinding::X25519MlKem768 {
-        initiator_public: &initiator_x25519_pub,
-        responder_public: &responder_x25519_pub,
+        initiator_public: X25519PublicKey::try_from_array(&initiator_x25519_pub).unwrap(),
+        responder_public: X25519PublicKey::try_from_array(&responder_x25519_pub).unwrap(),
         kem_ciphertext: MlKem768Ciphertext::try_from_bytes(kem_ct.as_slice()).unwrap(),
         transcript_context: transcript,
     };
     assert_eq!(binding.suite_id(), SuiteId::X25519MlKem768);
 
-    let initiator_key = derive_hybrid_session_key_with_roles(
-        &x25519_shared,
-        initiator_pqc_ss.as_slice().try_into().unwrap(),
-        domain,
-        binding,
-    )
-    .unwrap();
+    let initiator_key =
+        derive_hybrid_session_key_with_roles(&x25519_shared, &initiator_pqc_ss, domain, binding)
+            .unwrap();
 
-    let responder_key = derive_hybrid_session_key_with_roles(
-        &x25519_shared,
-        responder_pqc_ss.as_slice().try_into().unwrap(),
-        domain,
-        binding,
-    )
-    .unwrap();
+    let responder_key =
+        derive_hybrid_session_key_with_roles(&x25519_shared, &responder_pqc_ss, domain, binding)
+            .unwrap();
 
     assert!(constant_time_eq(
         initiator_key.as_bytes(),
         responder_key.as_bytes()
     ));
-    assert!(!constant_time_eq(initiator_key.as_bytes(), &x25519_shared));
     assert!(!constant_time_eq(
         initiator_key.as_bytes(),
-        initiator_pqc_ss.as_slice()
+        x25519_shared.as_bytes()
+    ));
+    assert!(!constant_time_eq(
+        initiator_key.as_bytes(),
+        initiator_pqc_ss.as_bytes()
     ));
 }
 
 #[test]
 fn hybrid_role_pinned_hkdf_supports_secp256r1_compressed_and_uncompressed() {
     let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
-    let p256_shared = [0x55u8; 32];
+    let p256_shared = SecretKeyBytes::new([0x55u8; 32]);
     let init_compressed_raw = p256_compressed_point(0x02, &P256_GX);
     let resp_uncompressed_raw = p256_uncompressed_point(&P256_2GX, &P256_2GY);
 
@@ -310,21 +344,21 @@ fn hybrid_role_pinned_hkdf_supports_secp256r1_compressed_and_uncompressed() {
 
     let key_init = derive_hybrid_session_key_with_roles(
         &p256_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"SecP256r1-MLKEM768-v1",
         canonical_binding,
     )
     .unwrap();
     let key_resp = derive_hybrid_session_key_with_roles(
         &p256_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"SecP256r1-MLKEM768-v1",
         canonical_binding,
     )
     .unwrap();
     let swapped_key = derive_hybrid_session_key_with_roles(
         &p256_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"SecP256r1-MLKEM768-v1",
         HybridKeyBinding::SecP256r1MlKem768 {
             initiator_public: resp_pk,
@@ -345,20 +379,22 @@ fn hybrid_role_pinned_hkdf_supports_secp256r1_compressed_and_uncompressed() {
 #[test]
 fn hybrid_role_pinned_hkdf_rejects_swapped_roles() {
     let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
-    let x25519_shared = [0x42u8; 32];
+    let x25519_shared = SecretKeyBytes::new([0x42u8; 32]);
     let initiator_x25519_pub = [0xA1u8; 32];
     let responder_x25519_pub = [0xB2u8; 32];
+    let init_pk = X25519PublicKey::try_from_array(&initiator_x25519_pub).unwrap();
+    let resp_pk = X25519PublicKey::try_from_array(&responder_x25519_pub).unwrap();
     let domain = b"X25519-MLKEM768-v1";
     let transcript = b"handshake-transcript-v1";
 
     let kem_ct_typed = MlKem768Ciphertext::try_from_bytes(&kem_ct).unwrap();
     let canonical_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         domain,
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &initiator_x25519_pub,
-            responder_public: &responder_x25519_pub,
+            initiator_public: init_pk,
+            responder_public: resp_pk,
             kem_ciphertext: kem_ct_typed,
             transcript_context: transcript,
         },
@@ -368,11 +404,11 @@ fn hybrid_role_pinned_hkdf_rejects_swapped_roles() {
     // محاكاة الخطأ النسبي (peer || our) بعكس دورَي المبادر والمستجيب.
     let swapped_roles_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         domain,
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &responder_x25519_pub,
-            responder_public: &initiator_x25519_pub,
+            initiator_public: resp_pk,
+            responder_public: init_pk,
             kem_ciphertext: kem_ct_typed,
             transcript_context: transcript,
         },
@@ -388,7 +424,7 @@ fn hybrid_role_pinned_hkdf_rejects_swapped_roles() {
 #[test]
 fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     let (pqc_ss, kem_ct) = ml_kem_768_roundtrip().unwrap();
-    let x25519_shared = [0x42u8; 32];
+    let x25519_shared = SecretKeyBytes::new([0x42u8; 32]);
     let initiator_x25519_pub = [0xA1u8; 32];
     let responder_x25519_pub = [0xB2u8; 32];
     let mut substituted_initiator = initiator_x25519_pub;
@@ -397,6 +433,11 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     substituted_responder[31] ^= 0x80;
     let mut altered_ct = kem_ct;
     altered_ct[0] ^= 0x01;
+
+    let init_pk = X25519PublicKey::try_from_array(&initiator_x25519_pub).unwrap();
+    let resp_pk = X25519PublicKey::try_from_array(&responder_x25519_pub).unwrap();
+    let sub_init_pk = X25519PublicKey::try_from_array(&substituted_initiator).unwrap();
+    let sub_resp_pk = X25519PublicKey::try_from_array(&substituted_responder).unwrap();
 
     let p256_init_raw = p256_compressed_point(0x02, &P256_GX);
     let p256_resp_raw = p256_compressed_point(0x03, &P256_2GX);
@@ -407,14 +448,14 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     let altered_ct_typed = MlKem768Ciphertext::try_from_bytes(&altered_ct).unwrap();
 
     let base_binding = HybridKeyBinding::X25519MlKem768 {
-        initiator_public: &initiator_x25519_pub,
-        responder_public: &responder_x25519_pub,
+        initiator_public: init_pk,
+        responder_public: resp_pk,
         kem_ciphertext: kem_ct_typed,
         transcript_context: b"handshake-transcript-v1",
     };
     let base_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"X25519-MLKEM768-v1",
         base_binding,
     )
@@ -422,11 +463,11 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
 
     let sub_init_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"X25519-MLKEM768-v1",
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &substituted_initiator,
-            responder_public: &responder_x25519_pub,
+            initiator_public: sub_init_pk,
+            responder_public: resp_pk,
             kem_ciphertext: kem_ct_typed,
             transcript_context: b"handshake-transcript-v1",
         },
@@ -434,11 +475,11 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     .unwrap();
     let sub_resp_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"X25519-MLKEM768-v1",
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &initiator_x25519_pub,
-            responder_public: &substituted_responder,
+            initiator_public: init_pk,
+            responder_public: sub_resp_pk,
             kem_ciphertext: kem_ct_typed,
             transcript_context: b"handshake-transcript-v1",
         },
@@ -446,7 +487,7 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     .unwrap();
     let other_suite_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"X25519-MLKEM768-v1",
         HybridKeyBinding::SecP256r1MlKem768 {
             initiator_public: p256_init,
@@ -458,11 +499,11 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     .unwrap();
     let other_ct_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"X25519-MLKEM768-v1",
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &initiator_x25519_pub,
-            responder_public: &responder_x25519_pub,
+            initiator_public: init_pk,
+            responder_public: resp_pk,
             kem_ciphertext: altered_ct_typed,
             transcript_context: b"handshake-transcript-v1",
         },
@@ -470,11 +511,11 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     .unwrap();
     let other_ctx_key = derive_hybrid_session_key_with_roles(
         &x25519_shared,
-        pqc_ss.as_bytes(),
+        pqc_ss.as_secret_bytes(),
         b"X25519-MLKEM768-v1",
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &initiator_x25519_pub,
-            responder_public: &responder_x25519_pub,
+            initiator_public: init_pk,
+            responder_public: resp_pk,
             kem_ciphertext: kem_ct_typed,
             transcript_context: b"handshake-transcript-v2",
         },
@@ -503,8 +544,13 @@ fn hybrid_role_pinned_hkdf_detects_key_substitution_and_context_changes() {
     ));
 
     assert_eq!(
-        derive_hybrid_session_key_with_roles(&x25519_shared, pqc_ss.as_bytes(), b"", base_binding,)
-            .unwrap_err(),
+        derive_hybrid_session_key_with_roles(
+            &x25519_shared,
+            pqc_ss.as_secret_bytes(),
+            b"",
+            base_binding,
+        )
+        .unwrap_err(),
         PqcError::EmptyDomainLabel
     );
 }
@@ -514,8 +560,8 @@ fn hybrid_role_pinned_hkdf_matches_lesson_9_3_expand_sequence() {
     use hmac::{Hmac, KeyInit, Mac, digest::FixedOutput};
     use sha2::Sha256;
 
-    let classical_shared = [0x11u8; 32];
-    let pqc_shared = [0x22u8; 32];
+    let classical_shared = SecretKeyBytes::new([0x11u8; 32]);
+    let pqc_shared = SecretKeyBytes::new([0x22u8; 32]);
     let initiator_x25519_public = [0xA1u8; 32];
     let responder_x25519_public = [0xB2u8; 32];
     let kem_ct = [0x44u8; ML_KEM_768_CIPHERTEXT_LEN];
@@ -524,8 +570,8 @@ fn hybrid_role_pinned_hkdf_matches_lesson_9_3_expand_sequence() {
 
     // التسلسل المطابق حرفيًا لمقطع الدرس 9.3 (Extract + Expand بتأطير الطول u64 BE).
     let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(&classical_shared);
-    ikm[32..].copy_from_slice(&pqc_shared);
+    ikm[..32].copy_from_slice(classical_shared.as_bytes());
+    ikm[32..].copy_from_slice(pqc_shared.as_bytes());
 
     let mut prk = Zeroizing::new([0u8; 32]);
     let mut extract = Hmac::<Sha256>::new_from_slice(domain_label).expect("valid salt");
@@ -553,8 +599,8 @@ fn hybrid_role_pinned_hkdf_matches_lesson_9_3_expand_sequence() {
         &pqc_shared,
         domain_label,
         HybridKeyBinding::X25519MlKem768 {
-            initiator_public: &initiator_x25519_public,
-            responder_public: &responder_x25519_public,
+            initiator_public: X25519PublicKey::try_from_array(&initiator_x25519_public).unwrap(),
+            responder_public: X25519PublicKey::try_from_array(&responder_x25519_public).unwrap(),
             kem_ciphertext: MlKem768Ciphertext::from_array(&kem_ct),
             transcript_context,
         },

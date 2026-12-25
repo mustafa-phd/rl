@@ -633,7 +633,7 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             );
         }
     }
-    // تمرين AeadSealer::with_limit مع NonZeroU64 واستدعاءات AeadSealer::seal المتكررة بعد بلوغ max_messages
+    // تمرين AeadSealer::with_limit مع NonZeroU64 والانتقال الأفيني الإلزامي إلى SealerStep::RekeyNeeded
     let nonzero_limit =
         NonZeroU64::new(u64::from((key_bytes[0] % 4) + 1)).expect("1..=4 is always non-zero");
     let mut limited_sealer = aead::AeadSealer::with_limit(
@@ -646,7 +646,7 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         aead::SecretKeyBytes::new(static_iv),
     );
     for expected_seq in 0..nonzero_limit.get() {
-        let (ct, s) = limited_sealer
+        let (ct, s, step) = limited_sealer
             .seal(aad, plaintext)
             .expect("AeadSealer::seal below NonZeroU64 limit must succeed");
         assert_eq!(s, expected_seq);
@@ -654,17 +654,21 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
             .open(s, aad, &ct)
             .expect("sealed frame below NonZeroU64 limit must open");
         assert_eq!(pt.as_slice(), plaintext);
-    }
-    assert!(limited_sealer.needs_rekey());
-    for _ in 0..2 {
-        assert_eq!(
-            limited_sealer.seal(aad, plaintext).unwrap_err(),
-            aead::AeadError::RekeyRequired
-        );
+        if expected_seq + 1 == nonzero_limit.get() {
+            assert!(step.is_rekey_needed());
+            let locked = step
+                .into_rekey_needed()
+                .expect("sealer reaching NonZeroU64 limit must transition to RekeyNeeded");
+            assert!(locked.needs_rekey());
+            break;
+        }
+        limited_sealer = step
+            .into_active()
+            .expect("sealer below NonZeroU64 limit must remain Active");
     }
 
     // تمرين AeadOpener::open_bounded (حدود CiphertextTooShort و CiphertextTooLarge وسقف usize::MAX المشبع)
-    let mut bounded_sealer = aead::AeadSealer::new(
+    let bounded_sealer = aead::AeadSealer::new(
         aead::SecretKey::new(key_bytes),
         aead::SecretKeyBytes::new(static_iv),
     );
@@ -672,7 +676,7 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
         aead::SecretKey::new(key_bytes),
         aead::SecretKeyBytes::new(static_iv),
     );
-    let (sample_ct, sample_seq) = bounded_sealer
+    let (sample_ct, sample_seq, _step) = bounded_sealer
         .seal(aad, plaintext)
         .expect("fresh sealer must seal sample frame");
     assert_eq!(
@@ -717,9 +721,12 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
     let mut sealed_frames: Vec<(u64, Vec<u8>)> = Vec::with_capacity(70);
     for idx in 0u64..70u64 {
         let msg = idx.to_le_bytes();
-        let (ct, s) = win_sealer
+        let (ct, s, step) = win_sealer
             .seal(aad, &msg)
             .expect("sealing 70 frames must succeed");
+        win_sealer = step
+            .into_active()
+            .expect("sealing 70 frames under default limit must remain Active");
         assert_eq!(s, idx);
         sealed_frames.push((s, ct));
     }

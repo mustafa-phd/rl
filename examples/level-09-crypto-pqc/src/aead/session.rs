@@ -126,10 +126,10 @@ pub struct RekeyNeeded(());
 impl sealed::SealedSessionState for RekeyNeeded {}
 impl SessionState for RekeyNeeded {}
 
-/// نتيجة خطوة ختم أفينية (`Affine Transition`) من [`AeadSealer<Active>::seal_in_place`]:
-/// تعيد [`SealerStep::Active`] طالما بقيت رسائل متاحة تحت المفتاح الحالي، وتنتقل تلقائيًا
-/// إلى [`SealerStep::RekeyNeeded`] فور بلوغ `max_messages` أو استنفاد `u64::MAX` بحيث يمنع
-/// المترجم أي ختم إضافي قبل استدعاء [`AeadSealer::rekey`].
+/// نتيجة خطوة ختم أفينية (`Affine Transition`) من [`AeadSealer<Active>::seal_in_place`]
+/// و[`AeadSealer<Active>::seal`]: تعيد [`SealerStep::Active`] طالما بقيت رسائل متاحة تحت
+/// المفتاح الحالي، وتنتقل تلقائيًا إلى [`SealerStep::RekeyNeeded`] فور بلوغ `max_messages`
+/// أو استنفاد `u64::MAX` بحيث يمنع المترجم أي ختم إضافي قبل استدعاء [`AeadSealer::rekey`].
 #[derive(Debug)]
 pub enum SealerStep {
     /// القناة لا تزال نشطة ويمكن متابعة الختم بها.
@@ -214,16 +214,28 @@ impl SealerStep {
 ///
 /// ```compile_fail,E0599
 /// use std::num::NonZeroU64;
-/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey, SecretKeyBytes};
+/// use level_09_crypto_pqc::aead::{AeadSealer, SealerStep, SecretKey, SecretKeyBytes};
 ///
 /// let sealer = AeadSealer::with_limit(
 ///     SecretKey::new([0x42u8; 32]),
 ///     SecretKeyBytes::new([0x01u8; 12]),
 ///     NonZeroU64::new(1).unwrap(),
 /// );
-/// let mut locked = sealer.into_rekey_needed();
+/// let (_ct, _seq, step) = sealer.seal(b"aad", b"msg-1").unwrap();
+/// let SealerStep::RekeyNeeded(locked) = step else { unreachable!() };
 /// // ❌ خطأ ترجمة E0599: AeadSealer<RekeyNeeded> لا يملك دالة seal قبل استدعاء rekey()
-/// let _ = locked.seal(b"aad", b"plaintext");
+/// let _ = locked.seal(b"aad", b"msg-2");
+/// ```
+///
+/// # منع إعادة استخدام `AeadSealer` بعد استهلاكه في `seal` وقت الترجمة (`E0382`)
+///
+/// ```compile_fail,E0382
+/// use level_09_crypto_pqc::aead::{AeadSealer, SecretKey, SecretKeyBytes};
+///
+/// let sealer = AeadSealer::new(SecretKey::new([0x42u8; 32]), SecretKeyBytes::new([0x01u8; 12]));
+/// let _ = sealer.seal(b"aad", b"msg-1").unwrap();
+/// // ❌ خطأ ترجمة E0382: استُهلك sealer بالملكية في seal() ويجب مطابقة SealerStep لإكمال الختم
+/// let _ = sealer.seal(b"aad", b"msg-2");
 /// ```
 ///
 /// # منع تمرير سقف صفري (`0`) إلى `AeadSealer::with_limit` وقت الترجمة (`E0308`)
@@ -343,17 +355,27 @@ impl AeadSealer<Active> {
         Ok((seq, step))
     }
 
-    /// غلاف مريح يتحقق من حدود إعادة التوليد وفيضان العداد عبر إصدار `Nonce` أولًا قبل أي تخصيص، ثم يغلّف المخزن الوسيط
-    /// بـ [`Zeroizing`] ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_in_place`) ويعيد `(ciphertext, seq)`.
-    /// لمسارات الأداء الحرجة والانتقال الأفيني الإلزامي إلى [`RekeyNeeded`] استخدم [`Self::seal_in_place`].
-    pub fn seal(&mut self, aad: &[u8], plaintext: &[u8]) -> Result<(Vec<u8>, u64), AeadError> {
+    /// غلاف مريح أفيني (`Affine Typestate`) يتحقق من حدود إعادة التوليد وفيضان العداد عبر إصدار `Nonce` أولًا قبل أي تخصيص،
+    /// ثم يغلّف المخزن الوسيط بـ [`Zeroizing`] ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_in_place`)،
+    /// ويعيد `(ciphertext, seq, SealerStep)` بحيث يُجبر المترجم المستدعي على مطابقة [`SealerStep::Active`]
+    /// أو [`SealerStep::RekeyNeeded`] بعد كل عملية ختم تمامًا مثل [`Self::seal_in_place`].
+    pub fn seal(
+        mut self,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<(Vec<u8>, u64, SealerStep), AeadError> {
         let (nonce, seq) = self.nonces.next_nonce()?;
         let mut buf = Zeroizing::new(Vec::with_capacity(
             plaintext.len().saturating_add(AES_GCM_TAG_LEN),
         ));
         buf.extend_from_slice(plaintext);
         self.encrypt_in_place_with_nonce(nonce, aad, &mut *buf)?;
-        Ok((std::mem::take(&mut *buf), seq))
+        let step = if self.needs_rekey() || self.nonces.next_seq().is_none() {
+            SealerStep::RekeyNeeded(self.into_rekey_needed())
+        } else {
+            SealerStep::Active(self)
+        };
+        Ok((std::mem::take(&mut *buf), seq, step))
     }
 
     /// ينقل القناة صراحةً إلى حالة [`RekeyNeeded`] التي تمنع الختم وقت الترجمة حتى استدعاء [`Self::rekey`].

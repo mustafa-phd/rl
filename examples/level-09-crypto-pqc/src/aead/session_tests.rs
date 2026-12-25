@@ -3,13 +3,13 @@ use super::*;
 #[test]
 fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() {
     let master = [0x55u8; 32];
-    let (mut init_sealer, mut init_opener) = derive_directional_channels_with_limit(
+    let (init_sealer, mut init_opener) = derive_directional_channels_with_limit(
         SecretKey::new(master),
         PeerRole::Initiator,
         NonZeroU64::new(2).unwrap(),
     )
     .unwrap();
-    let (mut resp_sealer, mut resp_opener) = derive_directional_channels_with_limit(
+    let (resp_sealer, mut resp_opener) = derive_directional_channels_with_limit(
         SecretKey::new(master),
         PeerRole::Responder,
         NonZeroU64::new(2).unwrap(),
@@ -29,14 +29,18 @@ fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() 
     assert!(rendered_opener.contains("AeadOpener"));
     assert!(rendered_opener.contains("[REDACTED]"));
 
-    // تبادل ثنائي الاتجاه بين المبادر والمستجيب
-    let (ct_i0, seq_i0) = init_sealer.seal(b"hdr-i0", b"from-init-0").unwrap();
-    let (ct_i1, seq_i1) = init_sealer.seal(b"hdr-i1", b"from-init-1").unwrap();
+    // تبادل ثنائي الاتجاه بين المبادر والمستجيب مع الانتقال الأفيني الإلزامي إلى RekeyNeeded عند بلوغ السقف
+    let (ct_i0, seq_i0, step_i0) = init_sealer.seal(b"hdr-i0", b"from-init-0").unwrap();
+    let init_sealer = step_i0.into_active().unwrap();
+    let (ct_i1, seq_i1, step_i1) = init_sealer.seal(b"hdr-i1", b"from-init-1").unwrap();
     assert_eq!((seq_i0, seq_i1), (0, 1));
-    assert!(init_sealer.needs_rekey());
+    assert!(step_i1.is_rekey_needed());
+    let locked = step_i1.into_rekey_needed().unwrap();
+    assert!(locked.needs_rekey());
 
-    let (ct_r0, seq_r0) = resp_sealer.seal(b"hdr-r0", b"from-resp-0").unwrap();
+    let (ct_r0, seq_r0, step_r0) = resp_sealer.seal(b"hdr-r0", b"from-resp-0").unwrap();
     assert_eq!(seq_r0, 0);
+    assert!(!step_r0.is_rekey_needed());
 
     // انعكاس النص المشفّر (Reflection) على نفس الطرف يفشل بـ AuthenticationFailed ولا يحرّك النافذة
     assert_eq!(
@@ -80,15 +84,9 @@ fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() 
         AeadError::ReplayDetected
     );
 
-    // بعد بلوغ max_messages يُرفض الختم بـ RekeyRequired
-    assert_eq!(
-        init_sealer.seal(b"hdr-i2", b"msg-2").unwrap_err(),
-        AeadError::RekeyRequired
-    );
-
-    // الانتقال الصريح إلى RekeyNeeded ثم rekey (يحفظ max_messages = 2)
-    let locked = init_sealer.into_rekey_needed();
-    let mut rotated_sealer = locked.rekey(
+    // بعد بلوغ max_messages انتقلت القناة تلقائيًا إلى AeadSealer<RekeyNeeded>؛
+    // نُدوّر المفتاح عبر rekey (يحفظ max_messages = 2)
+    let rotated_sealer = locked.rekey(
         SecretKey::new([0x66u8; 32]),
         SecretKeyBytes::new([0x44u8; 12]),
     );
@@ -101,7 +99,8 @@ fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() 
     );
     assert_eq!(rotated_opener.highest_seq(), None);
 
-    let (ct_new, seq_new) = rotated_sealer.seal(b"hdr-new", b"fresh-epoch").unwrap();
+    let (ct_new, seq_new, step_new) = rotated_sealer.seal(b"hdr-new", b"fresh-epoch").unwrap();
+    let rotated_sealer = step_new.into_active().unwrap();
     assert_eq!(seq_new, 0);
     assert_eq!(
         rotated_opener
@@ -124,26 +123,25 @@ fn directional_sealer_and_opener_enforce_roles_rekey_overflow_and_anti_replay() 
     );
     assert_eq!(rotated_custom.max_messages(), 10);
 
-    // رفض فيضان u64::MAX في AeadSealer
+    // استنفاد u64::MAX في AeadSealer::seal ينقل القناة تلقائيًا إلى SealerStep::RekeyNeeded
     let iv = [0x33u8; 12];
-    let mut at_max = AeadSealer::starting_at(
+    let at_max = AeadSealer::starting_at(
         SecretKey::new([0x77u8; 32]),
         SecretKeyBytes::new(iv),
         u64::MAX,
     );
     let mut at_max_opener = AeadOpener::new(SecretKey::new([0x77u8; 32]), SecretKeyBytes::new(iv));
-    let (ct_max, s_max) = at_max.seal(b"max", b"last").unwrap();
+    let (ct_max, s_max, step_max) = at_max.seal(b"max", b"last").unwrap();
     assert_eq!(s_max, u64::MAX);
+    assert!(step_max.is_rekey_needed());
+    let locked_max = step_max.into_rekey_needed().unwrap();
+    assert_eq!(locked_max.next_seq(), None);
     assert_eq!(
         at_max_opener
             .open(s_max, b"max", &ct_max)
             .unwrap()
             .as_slice(),
         b"last"
-    );
-    assert_eq!(
-        at_max.seal(b"wrap", b"nope").unwrap_err(),
-        AeadError::NonceOverflow
     );
 }
 
@@ -230,7 +228,8 @@ fn opener_anti_replay_window_rejects_too_old_and_ignores_unauthenticated_forgeri
 
     let mut frames = Vec::new();
     for i in 0..70u64 {
-        let (ct, seq) = sealer.seal(b"win", &i.to_be_bytes()).unwrap();
+        let (ct, seq, step) = sealer.seal(b"win", &i.to_be_bytes()).unwrap();
+        sealer = step.into_active().unwrap();
         assert_eq!(seq, i);
         frames.push((seq, ct));
     }
@@ -269,14 +268,16 @@ fn opener_anti_replay_window_rejects_too_old_and_ignores_unauthenticated_forgeri
 fn opener_enforces_ciphertext_bounds_saturation_and_mismatched_aad_without_advancing_window() {
     let key_bytes = [0x99u8; 32];
     let iv = [0x44u8; 12];
-    let mut sealer = AeadSealer::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
+    let sealer = AeadSealer::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
     let mut opener = AeadOpener::new(SecretKey::new(key_bytes), SecretKeyBytes::new(iv));
 
     let plaintext0 = b"bounded-msg0";
-    let (ct0, seq0) = sealer.seal(b"aad-0", plaintext0).unwrap();
-    let (ct_empty, seq_empty) = sealer.seal(b"aad-empty", b"").unwrap();
+    let (ct0, seq0, step) = sealer.seal(b"aad-0", plaintext0).unwrap();
+    let sealer = step.into_active().unwrap();
+    let (ct_empty, seq_empty, step) = sealer.seal(b"aad-empty", b"").unwrap();
+    let sealer = step.into_active().unwrap();
     let plaintext2 = b"exact-cap-payload";
-    let (ct2, seq2) = sealer.seal(b"aad-2", plaintext2).unwrap();
+    let (ct2, seq2, _step) = sealer.seal(b"aad-2", plaintext2).unwrap();
 
     // 1) نصوص مبتورة (0 و 15 بايت) تُرفض في open و open_bounded و open_in_place دون تحريك النافذة
     for bad_len in [0usize, AES_GCM_TAG_LEN - 1] {
