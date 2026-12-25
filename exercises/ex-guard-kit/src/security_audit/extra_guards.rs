@@ -257,4 +257,3 @@ fn walk_prod_fn_blocks(items: &[Item], f: &mut impl FnMut(&Block)) {
         _ => {}
     });
 }
-

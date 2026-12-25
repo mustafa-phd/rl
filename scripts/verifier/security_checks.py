@@ -56,6 +56,7 @@ from verifier.snapshot import (  # noqa: E402
     snapshot_iter_rs_files,
     snapshot_iter_sh_files,
     snapshot_read_text,
+    snapshot_rel_posix,
     use_snapshot,
 )
 from verifier.core import (  # noqa: E402
@@ -217,12 +218,41 @@ def verify_typestate_compliance(
 
 
 
+_SNAPSHOT_CRATE_TYPESTATE_SOURCES_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Tuple[Tuple[str, str], ...]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def _collect_crate_typestate_siblings(
     rs_file: pathlib.Path,
     crate_id: str,
     repo_root: pathlib.Path,
 ) -> List[Tuple[str, str]]:
     """Collect sibling `.rs` sources in the same crate for standalone/filtered typestate audits."""
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        crate_cache = _SNAPSHOT_CRATE_TYPESTATE_SOURCES_CACHE.setdefault(snap, {})
+        crate_entries = crate_cache.get(crate_id)
+        if crate_entries is None:
+            crate_src = snap.resolved_root / crate_id / "src"
+            if not crate_src.is_dir():
+                crate_entries = ()
+            else:
+                built: List[Tuple[str, str]] = []
+                for sib in snap.rs_files_under(crate_src):
+                    rel_sib = snap._rel_posix(sib) or sib.name
+                    built.append((rel_sib, snapshot_read_text(sib)))
+                crate_entries = tuple(built)
+            crate_cache[crate_id] = crate_entries
+        if not crate_entries:
+            return []
+        target_rel = snap._rel_posix(rs_file)
+        return [
+            (rel_sib, text)
+            for rel_sib, text in crate_entries
+            if rel_sib != target_rel
+        ]
+
     crate_src = repo_root / crate_id / "src"
     if not crate_src.is_dir():
         return []
@@ -254,8 +284,9 @@ def verify_rust_file_typestate_compliance(
     fixtures, `compile_fail` doctests, `// typestate-lint: allow`, and
     `// typestate-lint: allow-file`.
     """
-    rel = rs_file.relative_to(repo_root)
-    if "tests" in rel.parts and "ui" in rel.parts:
+    rel_posix = snapshot_rel_posix(rs_file, repo_root)
+    rel_parts = rel_posix.split("/")
+    if "tests" in rel_parts and "ui" in rel_parts:
         return
     if TYPESTATE_LINT_ALLOW_FILE_RE.search(text):
         return
@@ -266,7 +297,7 @@ def verify_rust_file_typestate_compliance(
         siblings = _collect_crate_typestate_siblings(rs_file, cid, repo_root)
     _verify_typestate_code(
         filtered_raw,
-        rel.as_posix(),
+        rel_posix,
         errors,
         require_inline_mod=False,
         check_sealed_unit_markers=True,
@@ -750,8 +781,8 @@ def verify_security_drift_guardrails(
     if _is_vulnerable_demo_block(block):
         return
 
-    rel = block.file_path.relative_to(repo_root)
-    loc = f"{rel}:{block.line_no}"
+    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    loc = f"{rel_posix}:{block.line_no}"
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_blocking_in_async_guardrails(block.body, loc, errors)
@@ -760,7 +791,7 @@ def verify_security_drift_guardrails(
     verify_session_auth_security_drift_guardrails(block.body, loc, errors)
     verify_ssrf_numeric_ip_pinning_guardrails(block.body, loc, errors)
     verify_level09_security_parity(block, repo_root, errors)
-    if rel.parts and rel.parts[0] == "level-06-web-and-application-security":
+    if rel_posix.startswith("level-06-web-and-application-security/"):
         masked_l6 = _mask_rust_strings_and_comments(block.body)
         if _DRIFTED_L6_AUTH_ISSUER_NEW_RE.search(masked_l6):
             errors.append(
@@ -786,7 +817,15 @@ def _strip_rust_file_exemptions(
     - Fenced `compile_fail` doctest blocks inside `///` or `//!` doc comments.
     - Individual lines tagged with `// ❌` or matching `allow_re`.
     """
+    if (
+        "compile_fail" not in text
+        and "// ❌" not in text
+        and not allow_re.search(text)
+    ):
+        return text
+
     out_lines: List[str] = []
+    stripped_any = False
     in_compile_fail_doc = False
     doc_fence_char = ""
     doc_fence_len = 0
@@ -795,6 +834,7 @@ def _strip_rust_file_exemptions(
         stripped = line.lstrip()
         doc_match = re.match(r"^(///|//!)(.*)$", stripped)
         if in_compile_fail_doc:
+            stripped_any = True
             if doc_match:
                 doc_body = doc_match.group(2)
                 if _is_fence_close(doc_body, doc_fence_char, doc_fence_len):
@@ -816,13 +856,17 @@ def _strip_rust_file_exemptions(
                     in_compile_fail_doc = True
                     doc_fence_char = f_char
                     doc_fence_len = f_len
+                    stripped_any = True
                     continue
 
         if "// ❌" in line or allow_re.search(line):
+            stripped_any = True
             continue
 
         out_lines.append(line)
 
+    if not stripped_any:
+        return text
     return "\n".join(out_lines)
 
 
@@ -1886,8 +1930,8 @@ def _collect_safety_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]:
         if not ws_dir.is_dir():
             continue
         for rs_file in snapshot_iter_rs_files(ws_dir):
-            rel_path = rs_file.relative_to(repo_root)
-            if any(part in (".git", "target", "drills") for part in rel_path.parts):
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            if any(part in (".git", "target", "drills") for part in rel_posix.split("/")):
                 continue
             raw = snapshot_read_text(rs_file)
             if "unsafe" not in raw:
@@ -1903,11 +1947,13 @@ def _collect_verifier_audit_files(repo_root: pathlib.Path) -> List[pathlib.Path]
         ws_dir = repo_root / ws_name
         if not ws_dir.is_dir():
             continue
+        ws_prefix = f"{ws_name}/"
         for rs_file in snapshot_iter_rs_files(ws_dir):
-            rel_in_ws = rs_file.relative_to(ws_dir)
+            rel_posix = snapshot_rel_posix(rs_file, repo_root)
+            rel_in_ws = rel_posix[len(ws_prefix) :] if rel_posix.startswith(ws_prefix) else rel_posix
             if any(
                 part in ("target", ".git", "drills", "tests", "benches", "examples")
-                for part in rel_in_ws.parts
+                for part in rel_in_ws.split("/")
             ):
                 continue
             audit_files.append(rs_file)
@@ -2525,7 +2571,7 @@ def verify_level09_security_parity(
     ):
         return
 
-    rel_posix = block.file_path.relative_to(repo_root).as_posix()
+    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
     if rel_posix not in (_L09_VM_LESSON_REL, _L09_AEAD_LESSON_REL):
         return
 
@@ -2606,8 +2652,10 @@ def verify_no_hardcoded_past_clock_timestamps(
     """Flag hardcoded 2023/past-clock Unix timestamps (`1_700_000_...` / `1700000...`)
     as current time in `level-*/*.md` auth/token code blocks outside deterministic tests.
     """
-    rel = block.file_path.relative_to(repo_root)
-    if not rel.parts or not rel.parts[0].startswith("level-") or rel.name == "README.md":
+    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_parts = rel_posix.split("/")
+    rel_name = rel_parts[-1]
+    if not rel_parts or not rel_parts[0].startswith("level-") or rel_name == "README.md":
         return
 
     tokens = block.info_tokens
@@ -2623,14 +2671,14 @@ def verify_no_hardcoded_past_clock_timestamps(
         return
 
     is_auth_file = any(
-        kw in rel.name.lower() for kw in ("auth", "token", "jwt", "paseto", "oauth", "api-key")
+        kw in rel_name.lower() for kw in ("auth", "token", "jwt", "paseto", "oauth", "api-key")
     )
     if not is_auth_file and not _AUTH_TOKEN_CONTEXT_RE.search(code_no_comments):
         return
 
     match = _HARDCODED_2023_TIMESTAMP_RE.search(code_no_comments)
     if match is not None:
-        loc = f"{rel}:{block.line_no}"
+        loc = f"{rel_posix}:{block.line_no}"
         errors.append(
             f"{loc}: hardcoded-past-clock lint: hardcoded 2023 Unix timestamp "
             f"`{match.group(0)}` found in auth/token lesson block; use "
@@ -2663,8 +2711,9 @@ def verify_concurrency_limit_per_route_guardrail(
     """Flag multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)`
     in non-near-miss lesson blocks unless explicitly contrasting per-route vs server-wide behavior.
     """
-    rel = block.file_path.relative_to(repo_root)
-    if not rel.parts or not rel.parts[0].startswith("level-") or rel.name == "README.md":
+    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_parts = rel_posix.split("/")
+    if not rel_parts or not rel_parts[0].startswith("level-") or rel_parts[-1] == "README.md":
         return
 
     tokens = block.info_tokens
@@ -2685,7 +2734,7 @@ def verify_concurrency_limit_per_route_guardrail(
         if len(_ROUTER_ROUTE_CALL_RE.findall(stmt)) < 2:
             continue
         if _ROUTER_LAYER_CONCURRENCY_RE.search(stmt):
-            loc = f"{rel}:{block.line_no}"
+            loc = f"{rel_posix}:{block.line_no}"
             errors.append(
                 f"{loc}: concurrency-limit-per-route lint: multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
                 "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "

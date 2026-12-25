@@ -22,10 +22,10 @@ use super::pat_expr::{
 use super::source::ParsedSource;
 use super::taint::{
     block_contains_all_reachable_calls_in_same_loop, block_contains_reachable_call,
-    block_contains_reachable_call_with_source, block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
-    block_has_loop_ptr_call_with_tainted_arg, block_has_non_volatile_write_to_buf,
-    block_has_unsafe_call_with_all_tainted_args, has_short_circuit_on_secret_bindings,
-    has_short_circuit_on_tainted_bindings,
+    block_contains_reachable_call_with_source, block_has_call_with_secret_arg,
+    block_has_call_with_tainted_arg, block_has_loop_ptr_call_with_tainted_arg,
+    block_has_non_volatile_write_to_buf, block_has_unsafe_call_with_all_tainted_args,
+    has_short_circuit_on_secret_bindings, has_short_circuit_on_tainted_bindings,
 };
 use super::walker::{
     AstEvent, any_in_block, any_in_signature, count_calls_in_block, expr_contains_ident,
@@ -448,5 +448,4 @@ impl<'a> FnBody<'a> {
     pub fn has_index_expr(&self) -> bool {
         any_in_block(self.block, |ev| matches!(ev, AstEvent::ExprIndex(_)))
     }
-
 }

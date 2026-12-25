@@ -47,7 +47,6 @@ const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
     "as_mut_unchecked",
 ];
 
-
 /// قائمة السماح المغلقة فشلًا (fail-closed) للبدائيات الفورية (eager) المعروفة باستدعاء الإغلاق الممرَّر إليها مباشرةً.
 /// أي غلاف لا يستدعي الإغلاق (`ManuallyDrop::new`, `Box::new`, `Arc::new`, `Cell::new`,
 /// `RefCell::new`, `drop`, `forget`, `Some`, `Ok`, `Err`, `black_box` أو أي دالة خارجية مجهولة)
@@ -177,7 +176,6 @@ pub(super) const EMPTY_PRUNABLE_ITER_METHODS: &[&str] = &[
     "map_while",
     "scan",
 ];
-
 
 pub(super) fn block_has_non_volatile_ptr_access_in_unsafe(block: &Block, in_unsafe: bool) -> bool {
     let initial_ctx = WalkContext {
@@ -357,7 +355,6 @@ pub(super) fn expr_is_unconditional_terminator(expr: &Expr) -> bool {
     }
 }
 
-
 fn expr_contains_all_calls_in_same_loop(
     expr: &Expr,
     callees: &[&str],
@@ -416,7 +413,12 @@ fn expr_contains_all_calls_in_same_loop(
                 }) {
                     return true;
                 }
-                return expr_contains_all_calls_in_same_loop(&closure.body, callees, local_fns, ctx);
+                return expr_contains_all_calls_in_same_loop(
+                    &closure.body,
+                    callees,
+                    local_fns,
+                    ctx,
+                );
             }
             expr_contains_all_calls_in_same_loop(&mc.receiver, callees, local_fns, ctx)
                 || mc
@@ -443,8 +445,12 @@ fn expr_contains_all_calls_in_same_loop(
                 }
             }
         }
-        Expr::Block(eb) => block_contains_all_calls_in_same_loop(&eb.block, callees, local_fns, ctx),
-        Expr::Unsafe(eu) => block_contains_all_calls_in_same_loop(&eu.block, callees, local_fns, ctx),
+        Expr::Block(eb) => {
+            block_contains_all_calls_in_same_loop(&eb.block, callees, local_fns, ctx)
+        }
+        Expr::Unsafe(eu) => {
+            block_contains_all_calls_in_same_loop(&eu.block, callees, local_fns, ctx)
+        }
         Expr::Match(em) => {
             expr_contains_all_calls_in_same_loop(&em.expr, callees, local_fns, ctx)
                 || em.arms.iter().any(|arm| {
@@ -523,7 +529,6 @@ fn block_contains_all_calls_in_same_loop(
     }
     false
 }
-
 
 /// يتحقق من وجود حلقة نشطة وقابلة للوصول تحتوي معًا على جميع الاستدعاءات المطلوبة في `callees`.
 pub(in crate::ast) fn block_contains_all_reachable_calls_in_same_loop(

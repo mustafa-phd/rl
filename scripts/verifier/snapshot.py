@@ -16,7 +16,7 @@ import dataclasses
 import os
 import pathlib
 from types import MappingProxyType
-from typing import Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 _SKIP_DIR_NAMES = frozenset({".git", "target", "__pycache__", ".pytest_cache"})
 _CACHED_SUFFIXES = frozenset({".md", ".rs", ".sh", ".yml", ".yaml"})
@@ -75,12 +75,17 @@ class RepoSnapshot:
     _manifest_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
     _sh_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
     _md_entries: Tuple[Tuple[str, pathlib.Path], ...] = dataclasses.field(repr=False)
+    path_to_rel: Mapping[pathlib.Path, str] = dataclasses.field(repr=False)
+    _root_str: str = dataclasses.field(repr=False)
+    _root_prefix: str = dataclasses.field(repr=False)
+    _all_files_set: frozenset[str] = dataclasses.field(repr=False)
 
     @classmethod
     def build(cls, repo_root: pathlib.Path) -> RepoSnapshot:
         """Walk `repo_root` once and cache all relevant repository files."""
         root = repo_root.resolve()
         text_map: Dict[str, str] = {}
+        path_to_rel: Dict[pathlib.Path, str] = {root: "."}
         all_rels: List[str] = []
         rs_rels: List[str] = []
         manifest_rels: List[str] = []
@@ -92,12 +97,14 @@ class RepoSnapshot:
             dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIR_NAMES)
             dir_p = pathlib.Path(dirpath)
             rel_dir = dir_p.relative_to(root)
+            path_to_rel[dir_p] = "." if rel_dir == pathlib.Path(".") else rel_dir.as_posix()
             for fname in sorted(filenames):
                 full_p = dir_p / fname
                 if not full_p.is_file():
                     continue
                 rel_p = rel_dir / fname if rel_dir != pathlib.Path(".") else pathlib.Path(fname)
                 rel_posix = rel_p.as_posix()
+                path_to_rel[full_p] = rel_posix
                 all_rels.append(rel_posix)
 
                 suffix_lower = full_p.suffix.lower()
@@ -171,6 +178,9 @@ class RepoSnapshot:
         sh_entries = tuple((r, root / r) for r in sh_rels)
         md_entries = tuple((r, root / r) for r in md_rels)
 
+        root_str = str(root)
+        root_prefix = root_str if root_str.endswith(os.sep) else root_str + os.sep
+
         return cls(
             repo_root=root,
             resolved_root=root,
@@ -188,17 +198,43 @@ class RepoSnapshot:
             _manifest_entries=manifest_entries,
             _sh_entries=sh_entries,
             _md_entries=md_entries,
+            path_to_rel=MappingProxyType(path_to_rel),
+            _root_str=root_str,
+            _root_prefix=root_prefix,
+            _all_files_set=frozenset(all_rels),
         )
 
     def _rel_posix(self, path: pathlib.Path) -> Optional[str]:
+        cached = self.path_to_rel.get(path)
+        if cached is not None:
+            return cached
+        if path.is_absolute():
+            path_str = str(path)
+            if path_str == self._root_str:
+                return "."
+            if path_str.startswith(self._root_prefix):
+                tail = path_str[len(self._root_prefix) :]
+                if ".." not in tail.split(os.sep):
+                    return tail.replace("\\", "/") if os.sep != "/" else tail
         try:
-            resolved = path.resolve() if not path.is_absolute() else path
+            resolved = path.resolve()
+        except OSError:
+            return None
+        cached = self.path_to_rel.get(resolved)
+        if cached is not None:
+            return cached
+        res_str = str(resolved)
+        if res_str == self._root_str:
+            return "."
+        if res_str.startswith(self._root_prefix):
+            tail = res_str[len(self._root_prefix) :]
+            return tail.replace("\\", "/") if os.sep != "/" else tail
+        if os.name != "nt":
+            return None
+        try:
             return resolved.relative_to(self.repo_root).as_posix()
         except ValueError:
-            try:
-                return path.resolve().relative_to(self.repo_root).as_posix()
-            except ValueError:
-                return None
+            return None
 
     def read_text(
         self,
@@ -217,7 +253,7 @@ class RepoSnapshot:
     def has_file(self, path: pathlib.Path) -> bool:
         rel = self._rel_posix(path)
         if rel is not None:
-            return rel in self.text_by_rel or rel in self.all_files_rel
+            return rel in self._all_files_set
         return path.is_file()
 
     def _rs_files_under_rel(self, rel: str) -> Tuple[pathlib.Path, ...]:
@@ -260,6 +296,13 @@ class RepoSnapshot:
 _ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[RepoSnapshot]] = contextvars.ContextVar(
     "verify_course_active_snapshot", default=None
 )
+_SNAPSHOT_CLOSE_HOOKS: List[Callable[[RepoSnapshot], None]] = []
+
+
+def register_snapshot_close_hook(hook: Callable[[RepoSnapshot], None]) -> None:
+    """Register a teardown callback invoked when `use_snapshot` exits for a snapshot."""
+    if hook not in _SNAPSHOT_CLOSE_HOOKS:
+        _SNAPSHOT_CLOSE_HOOKS.append(hook)
 
 
 @contextlib.contextmanager
@@ -270,6 +313,9 @@ def use_snapshot(snapshot: RepoSnapshot) -> Iterator[RepoSnapshot]:
         yield snapshot
     finally:
         _ACTIVE_SNAPSHOT.reset(token)
+        if _ACTIVE_SNAPSHOT.get() is not snapshot:
+            for hook in list(_SNAPSHOT_CLOSE_HOOKS):
+                hook(snapshot)
 
 
 def get_active_snapshot(repo_root: Optional[pathlib.Path] = None) -> Optional[RepoSnapshot]:
@@ -294,6 +340,16 @@ def snapshot_resolved_root(repo_root: pathlib.Path) -> pathlib.Path:
     if snap is not None and repo_root == snap.resolved_root:
         return snap.resolved_root
     return repo_root.resolve()
+
+
+def snapshot_rel_posix(path: pathlib.Path, repo_root: pathlib.Path) -> str:
+    """Return POSIX path of `path` relative to `repo_root`, reusing `RepoSnapshot.path_to_rel`."""
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        rel = snap._rel_posix(path)
+        if rel is not None:
+            return rel
+    return path.relative_to(repo_root).as_posix()
 
 
 def snapshot_read_text(

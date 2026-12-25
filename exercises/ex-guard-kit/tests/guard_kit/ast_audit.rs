@@ -1242,6 +1242,82 @@ pub struct VerifiedToken { subject: String }
     );
 }
 
+fn test_serve_ndjson_persistent_worker() {
+    let mut child = Command::new(ex_guard_audit_bin())
+        .arg("--serve-ndjson")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ex-guard-audit --serve-ndjson");
+
+    let req1 = "{\"requests\":[{\"id\":\"m1.rs\",\"source\":\"fn main() {\\n    // تعليق عربي\\n    unsafe { core::ptr::read(1 as *const u8); }\\n}\\n\",\"checks\":[\"safety\",\"lex\"]}]}";
+    let req2 = "{\"requests\":[{\"id\":\"m2.rs\",\"source\":\"pub trait BadVerifier {}\\n\",\"checks\":[\"verifier\"]},{\"id\":\"m3.rs\",\"source\":\"fn ok() { let _ = 42; }\\n\",\"checks\":[\"safety\",\"exercise_inspect\"]}]}";
+    let req3 =
+        "{\"requests\":[{\"id\":\"m4.rs\",\"source\":\"fn clean() {}\\n\",\"checks\":[\"lex\"]}]}";
+
+    {
+        let mut stdin = child.stdin.take().expect("take worker stdin");
+        writeln!(stdin, "{req1}").expect("write req1");
+        writeln!(stdin).expect("write blank separator line");
+        writeln!(stdin, "{req2}").expect("write req2");
+        writeln!(stdin, "{req3}").expect("write req3");
+        stdin.flush().expect("flush worker stdin");
+        // Dropping `stdin` sends EOF so the worker must exit cleanly with status 0.
+    }
+
+    let out = child
+        .wait_with_output()
+        .expect("wait ex-guard-audit --serve-ndjson");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "ex-guard-audit --serve-ndjson must exit 0 on EOF: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "expected strictly one JSON response line per manifest, got {} lines: {stdout}",
+        lines.len()
+    );
+
+    let v1 = parse_json(lines[0]).expect("parse ndjson line 1");
+    let r1 = v1.get("results").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r1[0].get("id").and_then(JsonValue::as_str), Some("m1.rs"));
+    let f1 = r1[0].get("findings").and_then(JsonValue::as_array).unwrap();
+    assert!(
+        f1.iter()
+            .any(|f| f.get("kind").and_then(JsonValue::as_str) == Some("missing_safety_comment")),
+        "expected missing_safety_comment on line 1: {}",
+        lines[0]
+    );
+    assert!(
+        r1[0].get("lex").is_some(),
+        "expected lex export on line 1: {}",
+        lines[0]
+    );
+
+    let v2 = parse_json(lines[1]).expect("parse ndjson line 2");
+    let r2 = v2.get("results").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(r2.len(), 2);
+    let f2 = r2[0].get("findings").and_then(JsonValue::as_array).unwrap();
+    assert!(
+        f2.iter()
+            .any(|f| f.get("kind").and_then(JsonValue::as_str) == Some("unsealed_verifier_trait")),
+        "expected unsealed_verifier_trait on line 2: {}",
+        lines[1]
+    );
+
+    let v3 = parse_json(lines[2]).expect("parse ndjson line 3");
+    let r3 = v3.get("results").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(r3.len(), 1);
+    assert_eq!(r3[0].get("id").and_then(JsonValue::as_str), Some("m4.rs"));
+}
+
 pub fn run() {
     test_pass_attribution_and_independent_parse_errors();
     test_aliased_phantom_data_typestate_bypasses();
@@ -1253,4 +1329,5 @@ pub fn run() {
     test_crate_aware_typestate_and_security_bypass_fixes();
     test_unified_walker_anti_bypass_regressions();
     test_anti_regression_bool_auth_and_security_struct_pub_fields();
+    test_serve_ndjson_persistent_worker();
 }

@@ -1264,8 +1264,8 @@ mod tests {
 }
 
 fn test_aliased_and_glob_file_inclusion_directives() {
-    let contract = ex_guard_kit::DrillContract::new("aliased_include_drill.rs")
-        .require_pub_fn("entry");
+    let contract =
+        ex_guard_kit::DrillContract::new("aliased_include_drill.rs").require_pub_fn("entry");
 
     let forbidden_cases = [
         (

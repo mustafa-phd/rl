@@ -503,5 +503,4 @@ impl DrillContract {
         });
         self
     }
-
 }

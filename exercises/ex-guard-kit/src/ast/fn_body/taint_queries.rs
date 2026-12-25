@@ -195,7 +195,6 @@ impl<'a> FnBody<'a> {
         has_call_in_unsafe_block(self.block, callee)
     }
 
-
     /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` خارج الفروع الميتة ساكنًا
     /// (مثل `if false` و`while false` و`for _ in 0..0` وما بعد `return`/`break`).
     pub fn contains_reachable_call(&self, callee: &str) -> bool {

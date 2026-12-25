@@ -8,13 +8,10 @@ use syn::{BinOp, Block, Expr, Member, Stmt};
 
 use super::super::ParsedSource;
 use super::super::unwrap_transparent_expr;
-use super::super::walker::{
-    AstEvent, ScopeStack, WalkAction, any_in_expr, walk_expr_prunable,
-};
+use super::super::walker::{AstEvent, ScopeStack, WalkAction, any_in_expr, walk_expr_prunable};
 use super::expr_taint::{
-    TaintKind, TaintScope, bind_pat_taint, expr_call_last_ident_in,
-    expr_contains_bitwise_accum_op, expr_is_black_box_arg, expr_is_direct_safe_ct_call,
-    expr_is_len_call, expr_referenced_taint,
+    TaintKind, TaintScope, bind_pat_taint, expr_call_last_ident_in, expr_contains_bitwise_accum_op,
+    expr_is_black_box_arg, expr_is_direct_safe_ct_call, expr_is_len_call, expr_referenced_taint,
     is_short_circuit_qualified_path_with_aliases, is_transparent_slice_method,
     unwrap_expr_and_single_tail_block,
 };
@@ -440,4 +437,3 @@ impl<'a> TaintAnalyzer<'a> {
         }
     }
 }
-

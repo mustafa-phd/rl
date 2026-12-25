@@ -3384,6 +3384,14 @@ _NON_CRATE_EXAMPLE_PROSE_SYMBOLS = frozenset(
 )
 
 
+_SNAPSHOT_WORKSPACE_RESOLVER_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, CargoWorkspaceResolver]" = (
+    weakref.WeakKeyDictionary()
+)
+_SNAPSHOT_PATH_DEPS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, bool], Tuple[pathlib.Path, ...]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def _iter_local_workspace_path_deps(
     crate_dir: pathlib.Path,
     repo_root: pathlib.Path,
@@ -3391,16 +3399,38 @@ def _iter_local_workspace_path_deps(
     include_dev: bool = True,
 ) -> List[pathlib.Path]:
     """Return resolved directories for sibling `examples/*` path and `workspace = true` deps."""
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        deps_cache = _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})
+        cache_key = (crate_dir, include_dev)
+        cached = deps_cache.get(cache_key)
+        if cached is not None:
+            return list(cached)
+
     manifest = crate_dir / "Cargo.toml"
-    if not manifest.is_file():
+    if snap is not None:
+        if not snap.has_file(manifest):
+            _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[(crate_dir, include_dev)] = ()
+            return []
+    elif not manifest.is_file():
         return []
     try:
         data = tomllib.loads(snapshot_read_text(manifest))
     except (tomllib.TOMLDecodeError, OSError):
         return []
 
-    examples_root = (repo_root / "examples").resolve()
-    resolver = CargoWorkspaceResolver(repo_root)
+    examples_root = (
+        snap.resolved_root / "examples"
+        if snap is not None
+        else (repo_root / "examples").resolve()
+    )
+    if snap is not None:
+        resolver = _SNAPSHOT_WORKSPACE_RESOLVER_CACHE.get(snap)
+        if resolver is None:
+            resolver = CargoWorkspaceResolver(snap.resolved_root)
+            _SNAPSHOT_WORKSPACE_RESOLVER_CACHE[snap] = resolver
+    else:
+        resolver = CargoWorkspaceResolver(repo_root)
     ws_ctx = resolver.get_workspace_context(manifest)
     dep_tables = resolver.iter_dep_tables(
         data,
@@ -3420,12 +3450,21 @@ def _iter_local_workspace_path_deps(
             dep_dir = dep_manifest.parent.resolve()
             if not dep_dir.is_dir() or dep_dir in seen:
                 continue
-            try:
-                dep_dir.relative_to(examples_root)
-            except ValueError:
-                continue
+            if snap is not None:
+                dep_rel = snap._rel_posix(dep_dir)
+                if not dep_rel or not (dep_rel == "examples" or dep_rel.startswith("examples/")):
+                    continue
+            else:
+                try:
+                    dep_dir.relative_to(examples_root)
+                except ValueError:
+                    continue
             seen.add(dep_dir)
             resolved_deps.append(dep_dir)
+    if snap is not None:
+        _SNAPSHOT_PATH_DEPS_CACHE.setdefault(snap, {})[(crate_dir, include_dev)] = tuple(
+            resolved_deps
+        )
     return resolved_deps
 
 
@@ -3923,20 +3962,86 @@ def _symbol_exists_in_crate(
 
 
 
-def _extract_linked_exercise_crates(
+_SNAPSHOT_LINK_TARGET_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, str], Optional[Tuple[pathlib.Path, Tuple[str, ...]]]]]" = (
+    weakref.WeakKeyDictionary()
+)
+_SNAPSHOT_CRATE_DIR_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, str], bool]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _resolve_markdown_link_target(
+    parent_dir: pathlib.Path,
+    target_path: str,
+    resolved_root: pathlib.Path,
+    snap: Optional[RepoSnapshot],
+) -> Optional[Tuple[pathlib.Path, Tuple[str, ...]]]:
+    """Resolve `(parent_dir, target_path)` to `(resolved_path, rel_parts)`, memoized per snapshot."""
+    if snap is not None:
+        cache = _SNAPSHOT_LINK_TARGET_CACHE.setdefault(snap, {})
+        key = (parent_dir, target_path)
+        if key in cache:
+            return cache[key]
+        resolved = (parent_dir / target_path).resolve()
+        rel_posix = snap._rel_posix(resolved)
+        entry: Optional[Tuple[pathlib.Path, Tuple[str, ...]]] = (
+            (resolved, tuple(rel_posix.split("/")))
+            if rel_posix and rel_posix != "."
+            else None
+        )
+        cache[key] = entry
+        return entry
+    resolved = (parent_dir / target_path).resolve()
+    try:
+        rel_parts = resolved.relative_to(resolved_root).parts
+    except ValueError:
+        return None
+    return (resolved, rel_parts) if rel_parts else None
+
+
+def _crate_dir_exists(
+    repo_root: pathlib.Path,
+    workspace_dir: str,
+    crate_name: str,
+    snap: Optional[RepoSnapshot],
+) -> bool:
+    if snap is not None:
+        cache = _SNAPSHOT_CRATE_DIR_CACHE.setdefault(snap, {})
+        key = (workspace_dir, crate_name)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        exists = (snap.resolved_root / workspace_dir / crate_name).is_dir()
+        cache[key] = exists
+        return exists
+    return (repo_root / workspace_dir / crate_name).is_dir()
+
+
+def _extract_line_linked_targets(
     line: str,
     file_path: pathlib.Path,
     repo_root: pathlib.Path,
     *,
     resolved_root: Optional[pathlib.Path] = None,
-) -> Tuple[List[str], bool]:
-    """Return `(exercise_crate_names, has_examples_link)` for relative links on `line`."""
+    snap: Optional[RepoSnapshot] = None,
+) -> Tuple[List[pathlib.Path], List[str], List[str], bool]:
+    """Single-pass Markdown link target extractor for a line.
+
+    Returns `(formal_files, example_crates, exercise_crates, has_examples_link)`.
+    """
     if "](" not in line:
-        return [], False
+        return [], [], [], False
+    if snap is None:
+        snap = get_active_snapshot(repo_root)
     if resolved_root is None:
-        resolved_root = snapshot_resolved_root(repo_root)
-    crates: List[str] = []
+        resolved_root = snap.resolved_root if snap is not None else snapshot_resolved_root(repo_root)
+
+    parent_dir = file_path.parent
+    formal_files: List[pathlib.Path] = []
+    example_crates: List[str] = []
+    exercise_crates: List[str] = []
     has_examples = False
+
     for m in LINK_RE.finditer(line):
         raw_target = m.group(1).strip()
         if not raw_target:
@@ -3948,24 +4053,54 @@ def _extract_linked_exercise_crates(
         target_path = urllib.parse.unquote(raw_path)
         if not target_path:
             continue
-        resolved = (file_path.parent / target_path).resolve()
-        try:
-            resolved_rel = resolved.relative_to(resolved_root)
-        except ValueError:
+        resolved_entry = _resolve_markdown_link_target(
+            parent_dir, target_path, resolved_root, snap
+        )
+        if resolved_entry is None:
             continue
-        if not resolved_rel.parts:
-            continue
-        if resolved_rel.parts[0] == "examples":
+        resolved, rel_parts = resolved_entry
+        top = rel_parts[0]
+        if top == "examples":
             has_examples = True
+            if len(rel_parts) >= 2:
+                crate_name = rel_parts[1]
+                if (
+                    crate_name not in example_crates
+                    and _crate_dir_exists(repo_root, "examples", crate_name, snap)
+                ):
+                    example_crates.append(crate_name)
+                if (
+                    len(rel_parts) >= 4
+                    and rel_parts[2] == "formal"
+                    and resolved.suffix == ".rs"
+                    and (snap.has_file(resolved) if snap is not None else resolved.is_file())
+                    and resolved not in formal_files
+                ):
+                    formal_files.append(resolved)
         elif (
-            resolved_rel.parts[0] == "exercises"
-            and len(resolved_rel.parts) >= 2
-            and (repo_root / "exercises" / resolved_rel.parts[1]).is_dir()
+            top == "exercises"
+            and len(rel_parts) >= 2
+            and _crate_dir_exists(repo_root, "exercises", rel_parts[1], snap)
         ):
-            crate_name = resolved_rel.parts[1]
-            if crate_name not in crates:
-                crates.append(crate_name)
-    return crates, has_examples
+            crate_name = rel_parts[1]
+            if crate_name not in exercise_crates:
+                exercise_crates.append(crate_name)
+
+    return formal_files, example_crates, exercise_crates, has_examples
+
+
+def _extract_linked_exercise_crates(
+    line: str,
+    file_path: pathlib.Path,
+    repo_root: pathlib.Path,
+    *,
+    resolved_root: Optional[pathlib.Path] = None,
+) -> Tuple[List[str], bool]:
+    """Return `(exercise_crate_names, has_examples_link)` for relative links on `line`."""
+    _, _, exercise_crates, has_examples = _extract_line_linked_targets(
+        line, file_path, repo_root, resolved_root=resolved_root
+    )
+    return exercise_crates, has_examples
 
 
 
@@ -4102,36 +4237,10 @@ def _extract_linked_example_crates(
     resolved_root: Optional[pathlib.Path] = None,
 ) -> List[str]:
     """Return `examples/<crate>` directory names linked via relative Markdown links on `line`."""
-    if "](" not in line:
-        return []
-    if resolved_root is None:
-        resolved_root = snapshot_resolved_root(repo_root)
-    crates: List[str] = []
-    for m in LINK_RE.finditer(line):
-        raw_target = m.group(1).strip()
-        if not raw_target:
-            continue
-        target = raw_target.split()[0].strip("<>")
-        if target.startswith(("http://", "https://", "mailto:")):
-            continue
-        raw_path = target.split("#", 1)[0]
-        target_path = urllib.parse.unquote(raw_path)
-        if not target_path:
-            continue
-        resolved = (file_path.parent / target_path).resolve()
-        try:
-            resolved_rel = resolved.relative_to(resolved_root)
-        except ValueError:
-            continue
-        if (
-            len(resolved_rel.parts) >= 2
-            and resolved_rel.parts[0] == "examples"
-            and (repo_root / "examples" / resolved_rel.parts[1]).is_dir()
-        ):
-            crate_name = resolved_rel.parts[1]
-            if crate_name not in crates:
-                crates.append(crate_name)
-    return crates
+    _, example_crates, _, _ = _extract_line_linked_targets(
+        line, file_path, repo_root, resolved_root=resolved_root
+    )
+    return example_crates
 
 
 
@@ -4174,36 +4283,9 @@ def _extract_linked_example_formal_files(
     resolved_root: Optional[pathlib.Path] = None,
 ) -> List[pathlib.Path]:
     """Return resolved `examples/<crate>/formal/*.rs` file paths linked via Markdown links on `line`."""
-    if "](" not in line:
-        return []
-    if resolved_root is None:
-        resolved_root = snapshot_resolved_root(repo_root)
-    formal_files: List[pathlib.Path] = []
-    for m in LINK_RE.finditer(line):
-        raw_target = m.group(1).strip()
-        if not raw_target:
-            continue
-        target = raw_target.split()[0].strip("<>")
-        if target.startswith(("http://", "https://", "mailto:")):
-            continue
-        raw_path = target.split("#", 1)[0]
-        target_path = urllib.parse.unquote(raw_path)
-        if not target_path:
-            continue
-        resolved = (file_path.parent / target_path).resolve()
-        try:
-            resolved_rel = resolved.relative_to(resolved_root)
-        except ValueError:
-            continue
-        if (
-            len(resolved_rel.parts) >= 4
-            and resolved_rel.parts[0] == "examples"
-            and resolved_rel.parts[2] == "formal"
-            and resolved.suffix == ".rs"
-            and resolved.is_file()
-            and resolved not in formal_files
-        ):
-            formal_files.append(resolved)
+    formal_files, _, _, _ = _extract_line_linked_targets(
+        line, file_path, repo_root, resolved_root=resolved_root
+    )
     return formal_files
 
 
@@ -4257,18 +4339,21 @@ def verify_example_link_symbol_parity(
 
     lesson_rust_syms = _collect_lesson_rust_block_symbols(text)
     formal_file_cache: Dict[pathlib.Path, CrateSymbolIndex] = {}
-    resolved_root = snapshot_resolved_root(repo_root)
+    snap = get_active_snapshot(repo_root)
+    resolved_root = snap.resolved_root if snap is not None else snapshot_resolved_root(repo_root)
 
     for line_no, line in strip_fenced_blocks_for_links(text):
-        formal_files = _extract_linked_example_formal_files(
-            line, file_path, repo_root, resolved_root=resolved_root
+        formal_files, example_crates, exercise_crates, _ = _extract_line_linked_targets(
+            line, file_path, repo_root, resolved_root=resolved_root, snap=snap
         )
         if formal_files:
             formal_syms = CrateSymbolIndex()
             for fpath in formal_files:
                 formal_syms.merge(_collect_formal_file_symbols(fpath, formal_file_cache))
             formal_label = ", ".join(
-                f.relative_to(resolved_root).as_posix() for f in formal_files
+                (snap._rel_posix(f) if snap is not None else None)
+                or f.relative_to(resolved_root).as_posix()
+                for f in formal_files
             )
             for sym in _extract_candidate_rust_symbols(
                 line, extra_non_crate=_NON_CRATE_EXAMPLE_PROSE_SYMBOLS
@@ -4290,9 +4375,6 @@ def verify_example_link_symbol_parity(
                         )
             continue
 
-        example_crates = _extract_linked_example_crates(
-            line, file_path, repo_root, resolved_root=resolved_root
-        )
         if not example_crates:
             continue
         allowed_syms = CrateSymbolIndex()
@@ -4300,9 +4382,6 @@ def verify_example_link_symbol_parity(
             allowed_syms.merge(
                 _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)
             )
-        exercise_crates, _ = _extract_linked_exercise_crates(
-            line, file_path, repo_root, resolved_root=resolved_root
-        )
         for ex_crate in exercise_crates:
             allowed_syms.merge(
                 _get_exercise_crate_symbols(repo_root, ex_crate, exercise_symbols_cache)

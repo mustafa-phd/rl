@@ -306,8 +306,10 @@ pub(super) fn token_stream_contains_sequence(mac: &syn::Macro, expected: &[&str]
     if expected.is_empty() || mac.tokens.is_empty() {
         return false;
     }
-    mac.parse_body_with(|input: ParseStream<'_>| Ok(parse_stream_contains_sequence(input, expected)))
-        .unwrap_or(false)
+    mac.parse_body_with(|input: ParseStream<'_>| {
+        Ok(parse_stream_contains_sequence(input, expected))
+    })
+    .unwrap_or(false)
 }
 
 fn parse_stream_contains_sequence(input: ParseStream<'_>, expected: &[&str]) -> bool {

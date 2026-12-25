@@ -321,7 +321,10 @@ pub(super) fn collect_destructured_secret_idents(
     }
 }
 
-pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(node: &ItemImpl, info: &GuardedStructInfo) -> bool {
+pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(
+    node: &ItemImpl,
+    info: &GuardedStructInfo,
+) -> bool {
     node.items.iter().any(|item| {
         let ImplItem::Fn(m) = item else { return false };
         let mut params = HashSet::from(["self".to_owned()]);
@@ -338,7 +341,10 @@ pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(node: &ItemImpl, info
     })
 }
 
-pub(super) fn struct_raw_secret_info(node: &ItemStruct, is_verifier_impl: bool) -> GuardedStructInfo {
+pub(super) fn struct_raw_secret_info(
+    node: &ItemStruct,
+    is_verifier_impl: bool,
+) -> GuardedStructInfo {
     let name = node.ident.to_string();
     let looks_secret = SECRET_STRUCT_KEYWORDS
         .iter()

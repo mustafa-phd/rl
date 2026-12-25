@@ -391,4 +391,3 @@ fn collect_block_strings(
         _ => WalkAction::Continue,
     });
 }
-

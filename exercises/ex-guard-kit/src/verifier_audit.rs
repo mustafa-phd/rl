@@ -434,4 +434,3 @@ struct GuardedStructInfo {
     /// أسماء الحقول السرية الخام أو فهارسها النصية لبنى الصفوف (`"0"`, `"1"`).
     secret_fields: HashSet<String>,
 }
-

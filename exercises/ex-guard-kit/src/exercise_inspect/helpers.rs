@@ -190,7 +190,11 @@ pub(super) fn compute_line_starts(src: &str) -> Vec<usize> {
     starts
 }
 
-pub(super) fn line_col_to_byte(src: &str, line_starts: &[usize], lc: proc_macro2::LineColumn) -> usize {
+pub(super) fn line_col_to_byte(
+    src: &str,
+    line_starts: &[usize],
+    lc: proc_macro2::LineColumn,
+) -> usize {
     let line_idx = lc.line.saturating_sub(1);
     let Some(&base) = line_starts.get(line_idx) else {
         return src.len();

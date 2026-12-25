@@ -390,4 +390,3 @@ fn expr_is_spawn_blocking_callee(expr: &Expr) -> bool {
         _ => false,
     }
 }
-

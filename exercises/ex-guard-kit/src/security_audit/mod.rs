@@ -526,4 +526,3 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
     });
     findings
 }
-
