@@ -1,0 +1,295 @@
+//! اختبارات `symbol_index` البنيوية وخرج JSON الحتمي وثابت التحليل الوحيد لـ `ex-guard-audit`.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use ex_guard_kit::json_mini::{JsonValue, parse_json};
+use ex_guard_kit::{ParsedSource, extract_symbol_index};
+
+fn test_complex_rust2024_symbol_index_facts() {
+    let src = r#"
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(feature = "strict", forbid(unsafe_code))]
+#![deny(missing_docs, clippy::unwrap_used)]
+#![allow(dead_code)]
+
+pub mod inner {
+    #[derive(Debug, Clone)]
+    #[serde(deny_unknown_fields)]
+    #[repr(C)]
+    #[non_exhaustive]
+    pub struct ProtocolFrame<T>
+    where
+        T: for<'a> Fn(&'a [u8]) -> bool,
+    {
+        pub header: u32,
+        pub(crate) payload: T,
+        secret: [u8; 32],
+    }
+
+    pub struct Wrapper(pub u64, u32);
+    pub struct Marker;
+
+    #[non_exhaustive]
+    pub enum ParseError {
+        Truncated,
+        ControlChar,
+    }
+
+    pub trait Codec {
+        type Output;
+        const VERSION: u8 = 1;
+        fn decode(&self) -> Self::Output;
+        fn default_stub(&self) {
+            todo!()
+        }
+    }
+
+    impl Codec for Marker {
+        type Output = usize;
+        const VERSION: u8 = 2;
+        fn decode(&self) -> Self::Output {
+            42
+        }
+    }
+
+    pub type FrameAlias = Wrapper;
+    pub const MAX_LEN: usize = 64;
+    pub static GLOBAL_TAG: u8 = 7;
+
+    #[macro_export]
+    macro_rules! make_frame {
+        () => {};
+    }
+}
+
+pub use inner::{MAX_LEN, ProtocolFrame as Frame};
+
+pub async fn fetch_one<T: for<'r> Fn(&'r str) -> bool>(
+    _pred: T,
+) -> usize {
+    todo!("implement later")
+}
+
+pub fn empty_stub() {}
+
+#[target_feature(enable = "avx2")]
+pub fn simd_kernel() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[deny(improper_ctypes_definitions)]
+    extern "C" fn abi_proof() {}
+}
+"#;
+
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("valid Rust 2024 source");
+    let idx = extract_symbol_index(&parsed, 0);
+    assert!(idx.parse_ok);
+
+    // Crate inner attributes
+    assert!(idx.crate_attrs.forbid_unsafe_code);
+    assert!(!idx.crate_attrs.no_std);
+    assert!(idx.crate_attrs.cfg_attr_no_std);
+    assert_eq!(
+        idx.crate_attrs.cfg_attr_forbid_unsafe_code,
+        vec!["feature = \"strict\""]
+    );
+    assert!(idx.crate_attrs.forbid.contains(&"unsafe_code".to_owned()));
+    assert!(idx.crate_attrs.deny.contains(&"missing_docs".to_owned()));
+    assert!(idx.crate_attrs.allow.contains(&"dead_code".to_owned()));
+
+    // Structs and fields
+    let frame = idx
+        .structs
+        .iter()
+        .find(|s| s.name == "ProtocolFrame")
+        .expect("ProtocolFrame struct");
+    assert_eq!(frame.visibility, "pub");
+    assert_eq!(frame.kind, "named");
+    assert!(frame.is_non_exhaustive);
+    assert_eq!(frame.derives, vec!["Debug", "Clone"]);
+    assert_eq!(frame.serde_attrs, vec!["deny_unknown_fields"]);
+    assert_eq!(frame.reprs, vec!["C"]);
+    assert_eq!(frame.fields.len(), 3);
+    assert_eq!(frame.fields[0].name.as_deref(), Some("header"));
+    assert_eq!(frame.fields[0].visibility, "pub");
+    assert_eq!(frame.fields[0].ty, "u32");
+    assert_eq!(frame.fields[1].visibility, "pub(crate)");
+    assert_eq!(frame.fields[2].visibility, "private");
+    assert_eq!(frame.fields[2].ty, "[u8; 32]");
+
+    let wrapper = idx
+        .structs
+        .iter()
+        .find(|s| s.name == "Wrapper")
+        .expect("Wrapper");
+    assert_eq!(wrapper.kind, "tuple");
+    assert_eq!(wrapper.fields[0].visibility, "pub");
+    assert_eq!(wrapper.fields[1].visibility, "private");
+
+    let marker = idx
+        .structs
+        .iter()
+        .find(|s| s.name == "Marker")
+        .expect("Marker");
+    assert_eq!(marker.kind, "unit");
+
+    // Enums
+    let err_enum = idx
+        .enums
+        .iter()
+        .find(|e| e.name == "ParseError")
+        .expect("ParseError");
+    assert!(err_enum.is_non_exhaustive);
+    assert_eq!(err_enum.variants, vec!["Truncated", "ControlChar"]);
+
+    // Traits, impls, type aliases, consts, mods, uses, macros
+    assert!(
+        idx.traits
+            .iter()
+            .any(|t| t.name == "Codec" && t.visibility == "pub")
+    );
+    assert!(
+        idx.impls
+            .iter()
+            .any(|i| i.self_ty == "Marker" && i.trait_name.as_deref() == Some("Codec"))
+    );
+    assert!(idx.type_aliases.iter().any(|t| t.name == "FrameAlias"));
+    assert!(
+        idx.consts
+            .iter()
+            .any(|c| c.name == "MAX_LEN" && c.kind == "const" && c.ty == "usize" && c.expr == "64")
+    );
+    assert!(
+        idx.consts
+            .iter()
+            .any(|c| c.name == "GLOBAL_TAG" && c.kind == "static")
+    );
+    assert!(
+        idx.mods
+            .iter()
+            .any(|m| m.name == "inner" && m.visibility == "pub" && m.is_inline)
+    );
+    let pub_use = idx
+        .uses
+        .iter()
+        .find(|u| u.visibility == "pub")
+        .expect("pub use");
+    assert_eq!(pub_use.imported_names, vec!["MAX_LEN", "Frame"]);
+    assert!(
+        idx.macros
+            .iter()
+            .any(|m| m.name == "make_frame" && m.is_exported)
+    );
+
+    // Functions: HRTB, async, stub, target_feature, cfg(test) + extern "C"
+    let fetch = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "fetch_one")
+        .expect("fetch_one");
+    assert!(fetch.is_async);
+    assert!(fetch.has_hrtb);
+    assert!(fetch.has_todo_or_unimplemented);
+    assert!(fetch.is_stub_body);
+    assert_eq!(fetch.generics, vec!["T"]);
+
+    let empty = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "empty_stub")
+        .expect("empty_stub");
+    assert!(empty.is_empty_body);
+    assert!(!empty.has_todo_or_unimplemented);
+    assert!(empty.is_stub_body);
+
+    let simd = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "simd_kernel")
+        .expect("simd_kernel");
+    assert!(simd.has_target_feature);
+
+    let abi = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "abi_proof")
+        .expect("abi_proof");
+    assert!(abi.in_cfg_test);
+    assert!(abi.is_test);
+    assert!(abi.is_extern);
+    assert_eq!(abi.abi.as_deref(), Some("C"));
+    assert!(abi.has_deny_improper_ctypes);
+}
+
+fn test_batch_stdin_symbol_index_deterministic_and_single_parse() {
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let manifest = r##"{"requests":[{"id":"demo.rs","source":"#![forbid(unsafe_code)]\npub struct Key { secret: [u8; 32] }\npub fn fetch<T: for<'a> Fn(&'a str)>(_f: T) { todo!() }\n","checks":["lex","exercise_inspect","symbol_index","safety","verifier"]}]}"##;
+
+    let run_once = || -> String {
+        let mut child = Command::new(bin)
+            .arg("--batch-stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ex-guard-audit");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(manifest.as_bytes())
+            .expect("write manifest");
+        let output = child.wait_with_output().expect("wait ex-guard-audit");
+        assert!(
+            output.status.success(),
+            "ex-guard-audit failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf8 stdout")
+    };
+
+    let out1 = run_once();
+    let out2 = run_once();
+    assert_eq!(out1, out2, "symbol_index JSON output must be deterministic");
+
+    let parsed = parse_json(out1.trim()).expect("valid JSON output");
+    assert_eq!(
+        parsed.get("parse_calls"),
+        Some(&JsonValue::Number(1)),
+        "single-parse invariant violated when combining symbol_index with other AST checks"
+    );
+    let results = parsed
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .expect("results array");
+    assert_eq!(results.len(), 1);
+    let sym = results[0]
+        .get("symbol_index")
+        .expect("symbol_index present in batch output");
+    assert_eq!(sym.get("parse_ok"), Some(&JsonValue::Bool(true)));
+    let crate_attrs = sym.get("crate_attrs").expect("crate_attrs");
+    assert_eq!(
+        crate_attrs.get("forbid_unsafe_code"),
+        Some(&JsonValue::Bool(true))
+    );
+    let funcs = sym
+        .get("functions")
+        .and_then(JsonValue::as_array)
+        .expect("functions array");
+    assert_eq!(funcs.len(), 1);
+    assert_eq!(
+        funcs[0].get("name").and_then(JsonValue::as_str),
+        Some("fetch")
+    );
+    assert_eq!(funcs[0].get("has_hrtb"), Some(&JsonValue::Bool(true)));
+    assert_eq!(funcs[0].get("is_stub_body"), Some(&JsonValue::Bool(true)));
+}
+
+pub fn run() {
+    test_complex_rust2024_symbol_index_facts();
+    test_batch_stdin_symbol_index_deterministic_and_single_parse();
+}

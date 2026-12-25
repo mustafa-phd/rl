@@ -6,6 +6,7 @@ mod contracts_and_drills;
 mod hygiene;
 mod lifetime_audit;
 mod mmio_guard;
+mod symbol_index;
 mod taint_and_branchless;
 
 pub fn run_all() {
@@ -15,6 +16,7 @@ pub fn run_all() {
     cfg_and_safety::run();
     lifetime_audit::run();
     mmio_guard::run();
+    symbol_index::run();
     taint_and_branchless::run();
     contracts_and_drills::run();
     hygiene::run();

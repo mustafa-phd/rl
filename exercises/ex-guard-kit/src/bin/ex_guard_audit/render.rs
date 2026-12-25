@@ -161,6 +161,9 @@ pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u6
             }
             out.push_str("]}");
         }
+        if let Some(sym) = &item.symbol_index {
+            render_symbol_index::push_symbol_index_json(&mut out, sym);
+        }
         out.push('}');
     }
     out.push_str("]}");
