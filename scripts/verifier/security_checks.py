@@ -1161,6 +1161,143 @@ def verify_primitive_security_policy_enums_and_issuer_guardrails(
                 )
 
 
+_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
+    "examples/token-primitives/src/",
+    "examples/graphql-guard-primitives/src/",
+    "examples/level-05-web-db/src/",
+    "examples/level-06-web-security/src/",
+)
+
+# Pre-existing error enums on `main` not yet migrated in PR #959; do NOT add new entries.
+_PREAUTH_LEGACY_STRING_ERROR_ENUM_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "OidcError",
+        "OAuthMixUpError",
+    }
+)
+
+
+def _find_string_payload_offset_in_enum(enum_code: str) -> Optional[int]:
+    """Return the offset of the first `String` type token inside an enum's variant payloads."""
+    n = len(enum_code)
+    idx = 0
+    angle_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    body_open = -1
+    while idx < n:
+        ch = enum_code[idx]
+        if ch == "(":
+            paren_depth += 1
+        elif ch == ")" and paren_depth > 0:
+            paren_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "<" and paren_depth == 0 and bracket_depth == 0:
+            angle_depth += 1
+        elif ch == ">" and paren_depth == 0 and bracket_depth == 0:
+            if not (idx > 0 and enum_code[idx - 1] == "-") and angle_depth > 0:
+                angle_depth -= 1
+        elif ch == "{" and paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+            body_open = idx
+            break
+        idx += 1
+    if body_open == -1:
+        return None
+
+    brace_depth = 1
+    paren_depth = 0
+    idx = body_open + 1
+    while idx < n and brace_depth > 0:
+        ch = enum_code[idx]
+        if ch == "{":
+            brace_depth += 1
+            idx += 1
+        elif ch == "}":
+            brace_depth -= 1
+            idx += 1
+        elif ch == "(":
+            paren_depth += 1
+            idx += 1
+        elif ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+            idx += 1
+        elif ch.isalpha() or ch == "_":
+            ident_start = idx
+            idx += 1
+            while idx < n and (enum_code[idx].isalnum() or enum_code[idx] == "_"):
+                idx += 1
+            in_variant_payload = paren_depth >= 1 or brace_depth >= 2
+            if in_variant_payload and enum_code[ident_start:idx] == "String":
+                look = idx
+                while look < n and enum_code[look].isspace():
+                    look += 1
+                is_struct_field_name = (
+                    brace_depth >= 2
+                    and paren_depth == 0
+                    and look < n
+                    and enum_code[look] == ":"
+                    and not (look + 1 < n and enum_code[look + 1] == ":")
+                )
+                if not is_struct_field_name:
+                    return ident_start
+        else:
+            idx += 1
+    return None
+
+
+def verify_preauth_error_zero_alloc_guardrails(
+    filtered_raw: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Reject heap-allocated `String` payloads in pre-auth/untrusted-input error enums.
+
+    Uses `ex-guard-audit` (`symbol_index_via_audit` + `lex_rust2024_via_audit`) so
+    `#[cfg(test)]` enums, comments, string literals, and `#[error(...)]` attributes
+    never produce false positives.
+    """
+    if not rel_posix.startswith(_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES):
+        return
+    if "enum" not in filtered_raw or "String" not in filtered_raw:
+        return
+
+    sym_idx = symbol_index_via_audit(filtered_raw)
+    candidate_enums = [
+        en
+        for en in sym_idx.enums
+        if not en.in_cfg_test
+        and not en.in_fn_body
+        and en.name.endswith("Error")
+        and en.name not in _PREAUTH_LEGACY_STRING_ERROR_ENUM_ALLOWLIST
+    ]
+    if not candidate_enums:
+        return
+
+    lex = lex_rust2024_via_audit(filtered_raw)
+    code_no_attrs = _mask_spans(lex.masked_code, lex.attr_spans)
+    line_ranges = lex.line_ranges
+    num_lines = len(line_ranges)
+
+    for en in candidate_enums:
+        if en.start_line < 1 or en.end_line > num_lines or en.start_line > en.end_line:
+            continue
+        enum_start_off = line_ranges[en.start_line - 1][0]
+        enum_end_off = line_ranges[en.end_line - 1][1]
+        enum_slice = code_no_attrs[enum_start_off:enum_end_off]
+        rel_hit = _find_string_payload_offset_in_enum(enum_slice)
+        if rel_hit is not None:
+            line_no = filtered_raw.count("\n", 0, enum_start_off + rel_hit) + 1
+            errors.append(
+                f"{rel_posix}:{line_no}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "
+                f"error enum `{en.name}` must not carry heap-allocated `String` payloads in "
+                "variants; use fixed-capacity `stack_buf_primitives::InlineLabel` instead"
+            )
+
+
 def verify_rust_file_security_drift_guardrails(
     rs_file: pathlib.Path,
     text: str,
@@ -1219,6 +1356,9 @@ def verify_rust_file_security_drift_guardrails(
         )
         verify_primitive_security_policy_enums_and_issuer_guardrails(
             code, rel.as_posix(), errors
+        )
+        verify_preauth_error_zero_alloc_guardrails(
+            filtered_raw, rel.as_posix(), errors
         )
 
 

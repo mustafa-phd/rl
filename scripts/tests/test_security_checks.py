@@ -7620,5 +7620,120 @@ class TestAntiRegressionGatesRulesAToD(unittest.TestCase):
         self.assertEqual(ok_errors, [])
 
 
+class TestPreAuthErrorZeroAllocGuardrails(unittest.TestCase):
+    def test_rejects_string_payloads_in_preauth_error_enums(self) -> None:
+        cases = (
+            (
+                "examples/token-primitives/src/jwt/mod.rs",
+                "JwtError",
+                "pub enum JwtError {\n    AlgNoneForbidden(String),\n}\n",
+            ),
+            (
+                "examples/token-primitives/src/jwt/mod.rs",
+                "JwtError",
+                "pub enum JwtError {\n    UnsupportedCriticalHeader(Vec<String>),\n}\n",
+            ),
+            (
+                "examples/token-primitives/src/jwt/mod.rs",
+                "JwtError",
+                "pub enum JwtError {\n    InvalidTokenType { expected: InlineLabel, actual: Option<std::string::String> },\n}\n",
+            ),
+            (
+                "examples/level-05-web-db/src/auth/jwks.rs",
+                "JwksError",
+                "pub enum JwksError {\n    UnknownKeyId(String),\n}\n",
+            ),
+            (
+                "examples/level-05-web-db/src/auth/revocation.rs",
+                "RevocationError",
+                "pub enum RevocationError {\n    TokenRevoked(String),\n}\n",
+            ),
+            (
+                "examples/level-05-web-db/src/grpc_web.rs",
+                "GrpcWebError",
+                "pub enum GrpcWebError {\n    MalformedTrailerLine(String),\n}\n",
+            ),
+            (
+                "examples/graphql-guard-primitives/src/policy.rs",
+                "GraphQlGuardError",
+                "pub enum GraphQlGuardError {\n    CyclicFragment(String),\n}\n",
+            ),
+            (
+                "examples/level-06-web-security/src/auth.rs",
+                "CookieAuthError",
+                "pub enum CookieAuthError {\n    InvalidCookie { reason: String },\n}\n",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel_path, enum_name, code in cases:
+                rs_file = root / rel_path
+                rs_file.parent.mkdir(parents=True, exist_ok=True)
+                rs_file.write_text(code, encoding="utf-8")
+                errors: list[str] = []
+                verify_course.verify_rust_file_security_drift_guardrails(
+                    rs_file, code, root, errors
+                )
+                self.assertTrue(
+                    any(
+                        "preauth-error-zero-alloc lint" in e and f"`{enum_name}`" in e
+                        for e in errors
+                    ),
+                    f"expected preauth-error-zero-alloc lint for {rel_path} ({enum_name}), got {errors}",
+                )
+
+    def test_allows_inline_label_comments_attributes_and_cfg_test_enums(self) -> None:
+        good_code = (
+            "use stack_buf_primitives::InlineLabel;\n"
+            "/// Never allocates a `String` on untrusted input.\n"
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n"
+            "pub enum JwtError {\n"
+            '    #[error("JWT algorithm String forbidden: {0}")]\n'
+            "    AlgNoneForbidden(InlineLabel),\n"
+            "    // String in comment must not trigger\n"
+            "    InvalidTokenType {\n"
+            "        expected: InlineLabel,\n"
+            "        actual: Option<InlineLabel>,\n"
+            "    },\n"
+            "    ExcessiveLeeway { leeway_secs: u64 },\n"
+            "    InvalidSignature,\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    enum TestHelperError {\n"
+            "        Message(String),\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rs_file = root / "examples" / "token-primitives" / "src" / "jwt" / "mod.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            rs_file.write_text(good_code, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_rust_file_security_drift_guardrails(
+                rs_file, good_code, root, errors
+            )
+            self.assertEqual(errors, [])
+
+    def test_real_workspace_preauth_error_crates_pass(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        crate_dirs = (
+            repo_root / "examples" / "token-primitives" / "src",
+            repo_root / "examples" / "graphql-guard-primitives" / "src",
+            repo_root / "examples" / "level-05-web-db" / "src",
+            repo_root / "examples" / "level-06-web-security" / "src",
+        )
+        errors: list[str] = []
+        for src_dir in crate_dirs:
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                rel_posix = rs_file.relative_to(repo_root).as_posix()
+                text = rs_file.read_text(encoding="utf-8")
+                verify_course.verify_preauth_error_zero_alloc_guardrails(
+                    text, rel_posix, errors
+                )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

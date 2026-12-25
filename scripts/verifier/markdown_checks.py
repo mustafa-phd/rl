@@ -235,7 +235,17 @@ def verify_index_and_manifest_parity(
         if ws_readme.is_file():
             ws_readme_rel = f"{ws_name}/README.md"
             ws_readme_text = snapshot_read_text(ws_readme)
-            for member in members:
+            if ws_name == "examples":
+                from verifier.cargo_checks import INTERNAL_VERIFIER_HARNESS_CRATES
+
+                readme_members = [
+                    member
+                    for member in members
+                    if member.strip().rstrip("/") not in INTERNAL_VERIFIER_HARNESS_CRATES
+                ]
+            else:
+                readme_members = members
+            for member in readme_members:
                 if not re.search(rf"\b{re.escape(member)}\b", ws_readme_text):
                     errors.append(
                         f"{ws_readme_rel}: index-parity lint: workspace member '{member}' "
@@ -247,10 +257,10 @@ def verify_index_and_manifest_parity(
             )
             if count_m:
                 declared_crates = int(count_m.group(1) or count_m.group(2))
-                if declared_crates != len(members):
+                if declared_crates != len(readme_members):
                     errors.append(
                         f"{ws_readme_rel}: index-parity lint: declared crate count ({declared_crates}) "
-                        f"does not match [workspace] members in {manifest_rel} ({len(members)})"
+                        f"does not match [workspace] members in {manifest_rel} ({len(readme_members)})"
                     )
 
     # 3. مصادر.txt header counts and level headings vs disk level-* dirs and lessons
