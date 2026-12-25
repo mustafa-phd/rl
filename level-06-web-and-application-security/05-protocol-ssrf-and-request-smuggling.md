@@ -235,7 +235,14 @@ fn is_valid_http_port(p: &str) -> bool {
 }
 
 fn is_valid_http_host_header(val: &str) -> bool {
-    if val.is_empty() || !val.is_ascii() || val.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')) {
+    if val.is_empty()
+        || !val.is_ascii()
+        || val.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#')
+        })
+    {
         return false;
     }
     if let Some(rest_v6) = val.strip_prefix('[') {
@@ -244,7 +251,13 @@ fn is_valid_http_host_header(val: &str) -> bool {
     }
     let host = match val.split_once(':') { Some((h, p)) if is_valid_http_port(p) => h, Some(_) => return false, None => val };
     !host.is_empty() && host.len() <= 253 && !host.starts_with('.') && !host.ends_with('.') && !host.contains("..")
-        && host.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        && host.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 assert!(is_valid_http_host_header("api.example.com:443") && is_valid_http_host_header("[::1]:8080"));

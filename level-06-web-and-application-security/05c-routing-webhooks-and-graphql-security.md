@@ -123,7 +123,11 @@ impl<M: MacVerifier> WebhookGuard<M> {
 }
 
 struct StubHmac; // في الإنتاج: WebhookVerifier (HMAC-SHA256 + subtle)
-impl MacVerifier for StubHmac { fn verify_hmac(&self, _t: i64, n: &str, _b: &[u8], s: &str) -> bool { s == format!("hmac:{n}") } }
+impl MacVerifier for StubHmac {
+    fn verify_hmac(&self, _t: i64, n: &str, _b: &[u8], s: &str) -> bool {
+        s == format!("hmac:{n}")
+    }
+}
 let mut g = WebhookGuard { verifier: StubHmac, window_secs: 300, seen_nonces: HashSet::new() };
 assert_eq!(g.verify_webhook(1020, 1000, "evt_1", b"{}", "hmac:evt_1"), Ok(()));
 assert_eq!(g.verify_webhook(1025, 1000, "evt_1", b"{}", "hmac:evt_1"), Err(WebhookReject::ReplayDetected));
