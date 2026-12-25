@@ -69,15 +69,19 @@ pub fn hex_decode_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-/// يحسب الطول الدقيق بالبايتات لترميز `Base64url` غير المبطَّن (RFC 4648 §5) لمدخل بطول `input_len`.
-pub const fn base64url_encoded_len(input_len: usize) -> usize {
+/// يحسب الطول الدقيق بالبايتات لترميز `Base64url` غير المبطَّن (RFC 4648 §5) لمدخل بطول `input_len`،
+/// أو يعيد `None` عند فيضان الحساب ضمن `usize`.
+pub const fn base64url_encoded_len(input_len: usize) -> Option<usize> {
     let full_chunks = input_len / 3;
     let rem_len = match input_len % 3 {
         0 => 0,
         1 => 2,
         _ => 3,
     };
-    full_chunks * 4 + rem_len
+    match full_chunks.checked_mul(4) {
+        Some(base) => base.checked_add(rem_len),
+        None => None,
+    }
 }
 
 /// يحسب الطول المفكوك الدقيق بالبايتات لسلسلة `Base64url` غير مبطَّنة بطول `b64_len`،
@@ -155,7 +159,7 @@ pub fn base64url_decoded_len_validated(input: &str) -> Result<usize, PrimitiveEr
 
 /// يفك ترميز نص `Base64url` غير مبطَّن بطول ثابت `N` على المكدس دون أي تخصيص كومة وبزمن `O(1)` عند رفض الطول.
 ///
-/// - عند تطابق الطول (`input.len() == base64url_encoded_len(N)`): يفك الترميز بصرامة عبر `base64ct`
+/// - عند تطابق الطول (`base64url_encoded_len(N) == Some(input.len())`): يفك الترميز بصرامة عبر `base64ct`
 ///   ويرفض الأحرف غير القياسية أو الحشو أو البتات الزائدة غير الصفرية بـ [`PrimitiveError::InvalidBase64Url`].
 /// - عند عدم تطابق الطول: يرفض فورًا بزمن `O(1)` دون مسح المدخل، فيعيد
 ///   [`PrimitiveError::InvalidBase64Url`] عندما يكون `input.len() % 4 == 1` (طول مستحيل في Base64url)،
@@ -163,8 +167,7 @@ pub fn base64url_decoded_len_validated(input: &str) -> Result<usize, PrimitiveEr
 ///   (لذلك فإن `"AB"` بطول `2` مع `N = 32` يعيد `InvalidBase64UrlLength { expected: 32, actual: 1 }`
 ///   عمدًا دون مسح محتوى السلسلة).
 pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], PrimitiveError> {
-    let expected_b64_len = base64url_encoded_len(N);
-    if input.len() == expected_b64_len {
+    if base64url_encoded_len(N) == Some(input.len()) {
         let mut out = [0u8; N];
         let decoded = Base64UrlUnpadded::decode(input, &mut out)
             .map_err(|_| PrimitiveError::InvalidBase64Url)?;
@@ -187,4 +190,25 @@ pub fn base64url_decode_fixed<const N: usize>(input: &str) -> Result<[u8; N], Pr
         expected: N,
         actual,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64url_encoded_len_handles_normal_sizes_and_overflow() {
+        assert_eq!(base64url_encoded_len(0), Some(0));
+        assert_eq!(base64url_encoded_len(1), Some(2));
+        assert_eq!(base64url_encoded_len(2), Some(3));
+        assert_eq!(base64url_encoded_len(3), Some(4));
+        assert_eq!(base64url_encoded_len(32), Some(43));
+        assert_eq!(base64url_encoded_len(64), Some(86));
+
+        // حدود الفيضان: القيمة القصوى الممكنة وما بعدها مباشرةً بالإضافة إلى usize::MAX
+        let max_safe = (usize::MAX / 4) * 3;
+        assert!(base64url_encoded_len(max_safe).is_some());
+        assert_eq!(base64url_encoded_len(max_safe + 3), None);
+        assert_eq!(base64url_encoded_len(usize::MAX), None);
+    }
 }

@@ -23,7 +23,7 @@ pub mod tokens;
 
 pub use aead::{
     AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
-    fuzz_envelope_encryption, fuzz_nonce_sequence,
+    fuzz_directional_and_in_place_aead, fuzz_envelope_encryption, fuzz_nonce_sequence,
 };
 pub use binary_vm::{
     Elf64PhdrMutation, PeSectionMutation, VmInsn, encode_vm_program, fuzz_differential_binary,
@@ -35,7 +35,9 @@ pub use framing::{
     fuzz_frame_decoder, fuzz_parse_raw, fuzz_protocol_msg, fuzz_read_bounded_frame,
     handle_protocol_msg,
 };
-pub use pqc::{fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_pqc_kdf};
+pub use pqc::{
+    fuzz_hkdf_sha256, fuzz_hmac_framing, fuzz_ml_dsa_65, fuzz_ml_kem_768_decapsulate, fuzz_pqc_kdf,
+};
 pub use tokens::fuzz_tokens;
 
 pub(crate) fn take_bounded_bytes<'a>(

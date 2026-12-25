@@ -1,6 +1,8 @@
 //! الدرس 9.3: تغليف المفاتيح ما بعد الكمّي (`ML-KEM-768` — FIPS 203) واشتقاق مفتاح الجلسة الهجين
 //! بـ `HKDF-SHA256` مع ربط الأدوار (`HybridKeyBinding`) والتحقق من نقاط `NIST P-256`.
 
+use std::fmt;
+
 use crate::aead::{SecretKey, SecretKeyBytes, constant_time_eq};
 use crate::hkdf::Prk;
 use ml_kem::{
@@ -8,7 +10,7 @@ use ml_kem::{
     kem::{Decapsulate, Encapsulate, Kem},
 };
 use subtle::{Choice, ConstantTimeEq};
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use super::p256_field;
 
@@ -78,6 +80,8 @@ pub enum SuiteId {
 pub enum PqcError {
     #[error("HKDF domain separation label must not be empty")]
     EmptyDomainLabel,
+    #[error("transcript context must not be empty")]
+    EmptyTranscriptContext,
     #[error("classical and PQC shared secrets must not be all-zero")]
     AllZeroSharedSecret,
     #[error("X25519 public key must be 32 bytes and not a low-order RFC 7748 point")]
@@ -98,27 +102,99 @@ pub enum PqcError {
     SigningFailed,
 }
 
+/// مفتاح فك التغليف السري لـ `ML-KEM-768` (FIPS 203) يُصفَّر تلقائيًا عند الإسقاط ([`ZeroizeOnDrop`])
+/// ويحجب مادته السرية في [`fmt::Debug`]، ولا يطبّق `Clone` أو `Copy` لمنع نسخ الأسرار في الذاكرة:
+///
+/// ```compile_fail,E0599
+/// use level_09_crypto_pqc::pqc::ml_kem_768_generate_keypair;
+///
+/// let (dk, _ek) = ml_kem_768_generate_keypair();
+/// // ❌ خطأ ترجمة E0599: MlKem768DecapsulationKey لا يطبّق Clone لمنع نسخ مفتاح فك التغليف السري
+/// let _dup = dk.clone();
+/// ```
+#[derive(ZeroizeOnDrop)]
+pub struct MlKem768DecapsulationKey {
+    inner: ml_kem::ml_kem_768::DecapsulationKey,
+}
+
+impl fmt::Debug for MlKem768DecapsulationKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MlKem768DecapsulationKey([REDACTED])")
+    }
+}
+
+impl MlKem768DecapsulationKey {
+    /// يفك تغليف نص مغلّف لـ `ML-KEM-768` (`1088` بايت) ويعيد السرّ المشترك داخل [`SecretKey`].
+    ///
+    /// وفق مواصفة FIPS 203 (تحويل Fujisaki-Okamoto)، أي تعديل في النص المغلّف يُفعّل الرفض الضمني
+    /// الحتمي (`Implicit Rejection`) فيعيد سرًّا زائفًا حتميًا بطول `32` بايت دون كشف أوراكل خطأ.
+    #[must_use]
+    pub fn decapsulate(&self, ciphertext: MlKem768Ciphertext<'_>) -> SecretKey {
+        let ct: ml_kem::ml_kem_768::Ciphertext = (*ciphertext.as_bytes()).into();
+        let shared_raw = Zeroizing::new(self.inner.decapsulate(&ct));
+        SecretKey::from_writer(|out| out.copy_from_slice(shared_raw.as_slice()))
+    }
+}
+
+/// مفتاح التغليف العام لـ `ML-KEM-768` (FIPS 203).
+#[derive(Debug, PartialEq, Eq)]
+pub struct MlKem768EncapsulationKey {
+    inner: ml_kem::ml_kem_768::EncapsulationKey,
+}
+
+impl MlKem768EncapsulationKey {
+    /// يغلّف سرًّا مشتركًا عشوائيًا (`32` بايت) ويعيد `(shared_secret, ciphertext_bytes)` بطول `1088` بايت.
+    #[must_use]
+    pub fn encapsulate(&self) -> (SecretKey, [u8; ML_KEM_768_CIPHERTEXT_LEN]) {
+        let (ct, sender_ss) = self.inner.encapsulate();
+        let sender_ss = Zeroizing::new(sender_ss);
+        let shared = SecretKey::from_writer(|out| out.copy_from_slice(sender_ss.as_slice()));
+        let ct_bytes: [u8; ML_KEM_768_CIPHERTEXT_LEN] = ct.into();
+        (shared, ct_bytes)
+    }
+}
+
+/// يولّد زوج مفاتيح `ML-KEM-768` (FIPS 203): `(decapsulation_key, encapsulation_key)`.
+#[must_use]
+pub fn ml_kem_768_generate_keypair() -> (MlKem768DecapsulationKey, MlKem768EncapsulationKey) {
+    let (dk, ek) = MlKem768::generate_keypair();
+    (
+        MlKem768DecapsulationKey { inner: dk },
+        MlKem768EncapsulationKey { inner: ek },
+    )
+}
+
+/// يغلّف سرًّا مشتركًا باستخدام مفتاح التغليف العام [`MlKem768EncapsulationKey`]
+/// ويعيد `(shared_secret, ciphertext_bytes)` (`1088` بايت).
+#[must_use]
+pub fn ml_kem_768_encapsulate(
+    ek: &MlKem768EncapsulationKey,
+) -> (SecretKey, [u8; ML_KEM_768_CIPHERTEXT_LEN]) {
+    ek.encapsulate()
+}
+
+/// يفك تغليف نص مغلّف [`MlKem768Ciphertext`] (`1088` بايت) باستخدام [`MlKem768DecapsulationKey`]
+/// مع الرفض الضمني الحتمي (`Implicit Rejection`) وفق FIPS 203 عند العبث بالنص المغلّف.
+#[must_use]
+pub fn ml_kem_768_decapsulate(
+    dk: &MlKem768DecapsulationKey,
+    ciphertext: MlKem768Ciphertext<'_>,
+) -> SecretKey {
+    dk.decapsulate(ciphertext)
+}
+
 /// يُجري دورة تغليف وفك تغليف كاملة بـ `ML-KEM-768` (FIPS 203) ويتحقق بمقارنة ثابتة الزمن
 /// من تطابق السرّ المشترك بين المُرسِل والمستقبِل، ويعيد `(shared_secret, ciphertext_bytes)`.
 pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, [u8; ML_KEM_768_CIPHERTEXT_LEN]), PqcError> {
-    let (dk, ek) = MlKem768::generate_keypair();
-    let (ct, sender_ss) = ek.encapsulate();
-    let sender_ss = Zeroizing::new(sender_ss);
-    let receiver_ss = Zeroizing::new(dk.decapsulate(&ct));
+    let (dk, ek) = ml_kem_768_generate_keypair();
+    let (sender_ss, ct_bytes) = ml_kem_768_encapsulate(&ek);
+    let receiver_ss = ml_kem_768_decapsulate(&dk, MlKem768Ciphertext::from_array(&ct_bytes));
 
-    if !constant_time_eq(sender_ss.as_slice(), receiver_ss.as_slice()) {
+    if !constant_time_eq(sender_ss.as_bytes(), receiver_ss.as_bytes()) {
         return Err(PqcError::SharedSecretMismatch);
     }
 
-    let ct_bytes: [u8; ML_KEM_768_CIPHERTEXT_LEN] =
-        ct.as_slice()
-            .try_into()
-            .map_err(|_| PqcError::InvalidCiphertextLength {
-                expected: ML_KEM_768_CIPHERTEXT_LEN,
-                actual: ct.as_slice().len(),
-            })?;
-    let shared = SecretKey::from_writer(|out| out.copy_from_slice(sender_ss.as_slice()));
-    Ok((shared, ct_bytes))
+    Ok((sender_ss, ct_bytes))
 }
 
 /// مفتاح عام لـ `X25519` (`32` بايت) مُتحقَّق منه في زمن ثابت ضد النقطة الصفرية وجميع نقاط
@@ -444,6 +520,11 @@ pub fn derive_hybrid_session_key_with_roles(
         return Err(PqcError::EmptyDomainLabel);
     }
 
+    let (initiator_public, responder_public, kem_ct_bytes, transcript_context) = binding.parts();
+    if transcript_context.is_empty() {
+        return Err(PqcError::EmptyTranscriptContext);
+    }
+
     let zero = [0u8; 32];
     let any_zero_secret =
         classical_shared.as_bytes().ct_eq(&zero) | pqc_shared.as_bytes().ct_eq(&zero);
@@ -451,7 +532,6 @@ pub fn derive_hybrid_session_key_with_roles(
         return Err(PqcError::AllZeroSharedSecret);
     }
 
-    let (initiator_public, responder_public, kem_ct_bytes, transcript_context) = binding.parts();
     let prk = Prk::extract(
         domain_label,
         &[classical_shared.as_bytes(), pqc_shared.as_bytes()],

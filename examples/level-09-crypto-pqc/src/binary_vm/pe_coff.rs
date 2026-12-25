@@ -380,7 +380,8 @@ impl From<PageIntervalError> for PeSectionError {
 ///    وأن نطاق `pointer_to_raw_data..pointer_to_raw_data + size_of_raw_data` يقع بالكامل داخل `raw`
 ///    بلا فيضان عندما يكون `size_of_raw_data > 0`،
 /// 5) حجز صفحات ترويسات `PE` الافتراضية `[0, align_up_4k(max(section_table_end, SizeOfHeaders)))`
-///    ورفض أي مقطع ذي `mapped_size > 0` يتداخل نطاق صفحاته الافتراضية مع صفحات الترويسات،
+///    ورفض أي مقطع يبدأ ضمن صفحات الترويسات (`page_start < header_pages_end`) دون استثناء
+///    (حتى عندما يكون `mapped_size == 0`)،
 /// 6) عدم تداخل المقاطع ذات الحجم الافتراضي الفعلي `mapped_size > 0` على نفس صفحة 4 KiB الافتراضية
 ///    (لمنع كسر `W^X` الصفحي حتى عندما يكون `virtual_size == 0` و `size_of_raw_data > 0`).
 pub fn parse_pe_section_headers_into(

@@ -204,3 +204,15 @@ fn fuzz_hkdf_sha256_and_hmac_framing_match_rfc5869_and_rfc2104_oracles() {
         fuzz_hmac_framing(&case);
     }
 }
+
+#[test]
+fn fuzz_ml_kem_768_decapsulate_covers_valid_mutated_and_arbitrary_1088_byte_ciphertexts() {
+    fuzz_ml_kem_768_decapsulate(&[]);
+    fuzz_ml_kem_768_decapsulate(&[0x00, 0x00, 0x01, 0x5A, 0xA5]);
+
+    let mut full = Vec::with_capacity(3 + pqc::ML_KEM_768_CIPHERTEXT_LEN);
+    full.extend_from_slice(&512u16.to_le_bytes()); // flip_idx
+    full.push(0x80); // flip_mask
+    full.extend((0..pqc::ML_KEM_768_CIPHERTEXT_LEN).map(|i| (i & 0xFF) as u8));
+    fuzz_ml_kem_768_decapsulate(&full);
+}

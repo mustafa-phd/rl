@@ -614,6 +614,87 @@ fn hybrid_role_pinned_hkdf_matches_lesson_9_3_expand_sequence() {
 }
 
 #[test]
+fn ml_kem_768_composable_apis_encapsulate_decapsulate_and_implicitly_reject_mutations() {
+    use rl_test_utils::assert_zeroize_on_drop;
+
+    assert_zeroize_on_drop::<MlKem768DecapsulationKey>();
+
+    let (dk, ek) = ml_kem_768_generate_keypair();
+    assert_eq!(format!("{dk:?}"), "MlKem768DecapsulationKey([REDACTED])");
+
+    let (sender_ss, ct_bytes) = ml_kem_768_encapsulate(&ek);
+    assert_eq!(ct_bytes.len(), ML_KEM_768_CIPHERTEXT_LEN);
+    assert_eq!(sender_ss.as_bytes().len(), 32);
+
+    let receiver_ss = ml_kem_768_decapsulate(&dk, MlKem768Ciphertext::from_array(&ct_bytes));
+    assert!(constant_time_eq(
+        sender_ss.as_bytes(),
+        receiver_ss.as_bytes()
+    ));
+
+    // العبث بأي بايت في النص المغلّف بطول 1088 بايت يفعّل الرفض الضمني الحتمي (FIPS 203)
+    let mut mutated = ct_bytes;
+    mutated[0] ^= 0x01;
+    let rejected_1 = ml_kem_768_decapsulate(&dk, MlKem768Ciphertext::from_array(&mutated));
+    let rejected_2 = dk.decapsulate(MlKem768Ciphertext::from_array(&mutated));
+    assert_eq!(rejected_1.as_bytes().len(), 32);
+    assert!(!constant_time_eq(
+        sender_ss.as_bytes(),
+        rejected_1.as_bytes()
+    ));
+    assert!(constant_time_eq(
+        rejected_1.as_bytes(),
+        rejected_2.as_bytes()
+    ));
+}
+
+#[test]
+fn derive_hybrid_session_key_rejects_empty_transcript_context_for_both_suites() {
+    let classical = SecretKeyBytes::new([0x42u8; 32]);
+    let pqc = SecretKeyBytes::new([0x22u8; 32]);
+    let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
+    let kem_ct_typed = MlKem768Ciphertext::from_array(&kem_ct);
+
+    let init_x25519 = X25519PublicKey::try_from_array(&[0xA1u8; 32]).unwrap();
+    let resp_x25519 = X25519PublicKey::try_from_array(&[0xB2u8; 32]).unwrap();
+    assert_eq!(
+        derive_hybrid_session_key_with_roles(
+            &classical,
+            &pqc,
+            b"X25519-MLKEM768-v1",
+            HybridKeyBinding::X25519MlKem768 {
+                initiator_public: init_x25519,
+                responder_public: resp_x25519,
+                kem_ciphertext: kem_ct_typed,
+                transcript_context: b"",
+            },
+        )
+        .unwrap_err(),
+        PqcError::EmptyTranscriptContext
+    );
+
+    let p256_init_raw = p256_compressed_point(0x02, &P256_GX);
+    let p256_resp_raw = p256_compressed_point(0x03, &P256_2GX);
+    let p256_init = SecP256r1PublicKey::try_from_sec1_bytes(&p256_init_raw).unwrap();
+    let p256_resp = SecP256r1PublicKey::try_from_sec1_bytes(&p256_resp_raw).unwrap();
+    assert_eq!(
+        derive_hybrid_session_key_with_roles(
+            &classical,
+            &pqc,
+            b"SecP256r1-MLKEM768-v1",
+            HybridKeyBinding::SecP256r1MlKem768 {
+                initiator_public: p256_init,
+                responder_public: p256_resp,
+                kem_ciphertext: kem_ct_typed,
+                transcript_context: b"",
+            },
+        )
+        .unwrap_err(),
+        PqcError::EmptyTranscriptContext
+    );
+}
+
+#[test]
 fn hmac_and_sha256_zeroize_on_drop_components() {
     use hmac::{
         Hmac,

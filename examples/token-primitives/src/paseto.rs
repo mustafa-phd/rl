@@ -145,7 +145,10 @@ pub fn seal_paseto_v4_local(
             max: DEFAULT_MAX_PASETO_BODY_BYTES,
         });
     }
-    let body_b64_len = base64url_encoded_len(body_len);
+    let body_b64_len = base64url_encoded_len(body_len).ok_or(PrimitiveError::TokenTooLarge {
+        actual: usize::MAX,
+        max: DEFAULT_MAX_PASETO_BODY_BYTES,
+    })?;
     if body_b64_len > DEFAULT_MAX_PASETO_BODY_BYTES {
         return Err(PrimitiveError::TokenTooLarge {
             actual: body_b64_len,
@@ -161,7 +164,11 @@ pub fn seal_paseto_v4_local(
                 max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
             });
         }
-        let encoded_len = base64url_encoded_len(footer.len());
+        let encoded_len =
+            base64url_encoded_len(footer.len()).ok_or(PrimitiveError::TokenTooLarge {
+                actual: usize::MAX,
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+            })?;
         if encoded_len > DEFAULT_MAX_PASETO_FOOTER_BYTES {
             return Err(PrimitiveError::TokenTooLarge {
                 actual: encoded_len,

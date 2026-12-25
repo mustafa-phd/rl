@@ -298,6 +298,15 @@ pub fn fuzz_pqc_kdf(data: &[u8]) {
             pqc::PqcError::EmptyDomainLabel
         );
         assert_eq!(role_p256_res.unwrap_err(), pqc::PqcError::EmptyDomainLabel);
+    } else if info.is_empty() {
+        assert_eq!(
+            role_x25519_res.unwrap_err(),
+            pqc::PqcError::EmptyTranscriptContext
+        );
+        assert_eq!(
+            role_p256_res.unwrap_err(),
+            pqc::PqcError::EmptyTranscriptContext
+        );
     } else if any_zero_secret {
         assert_eq!(
             role_x25519_res.unwrap_err(),
@@ -370,7 +379,7 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
         return;
     };
 
-    if context.len() > 255 {
+    let overlong_context = if context.len() > 255 {
         assert_eq!(
             signer.sign_with_context(message, context).unwrap_err(),
             pqc::PqcError::InvalidContextLength
@@ -381,25 +390,35 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
                 .unwrap_err(),
             pqc::PqcError::InvalidContextLength
         );
-        return;
-    }
+        Some(context)
+    } else {
+        None
+    };
 
+    let valid_context = &context[..context.len().min(255)];
     let sig = if deterministic {
         let sig1 = signer
-            .sign_deterministic_with_context(message, context)
+            .sign_deterministic_with_context(message, valid_context)
             .expect("valid ML-DSA-65 deterministic signing must succeed");
         let sig2 = signer
-            .sign_deterministic_with_context(message, context)
+            .sign_deterministic_with_context(message, valid_context)
             .expect("repeated ML-DSA-65 deterministic signing must succeed");
         assert_eq!(sig1.encode(), sig2.encode());
         sig1
     } else {
         signer
-            .sign_with_context(message, context)
+            .sign_with_context(message, valid_context)
             .expect("valid ML-DSA-65 hedged signing must succeed")
     };
 
-    assert!(pqc::verify_ml_dsa_65(vk, message, context, &sig));
+    if let Some(long_ctx) = overlong_context {
+        assert!(
+            !pqc::verify_ml_dsa_65(vk, message, long_ctx, &sig),
+            "verify_ml_dsa_65 must reject contexts longer than 255 bytes"
+        );
+    }
+
+    assert!(pqc::verify_ml_dsa_65(vk, message, valid_context, &sig));
 
     let mut tampered_msg = message.to_vec();
     if let Some(first) = tampered_msg.first_mut() {
@@ -407,9 +426,14 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
     } else {
         tampered_msg.push(0x01);
     }
-    assert!(!pqc::verify_ml_dsa_65(vk, &tampered_msg, context, &sig));
+    assert!(!pqc::verify_ml_dsa_65(
+        vk,
+        &tampered_msg,
+        valid_context,
+        &sig
+    ));
 
-    let mut tampered_ctx = context.to_vec();
+    let mut tampered_ctx = valid_context.to_vec();
     if tampered_ctx.len() < 255 {
         tampered_ctx.push(0x01);
     } else {
@@ -421,7 +445,12 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
     let encoded = sig.encode();
     let decoded_valid = pqc::Signature::<pqc::MlDsa65>::decode(&encoded)
         .expect("valid encoded ML-DSA-65 signature must decode cleanly");
-    assert!(pqc::verify_ml_dsa_65(vk, message, context, &decoded_valid));
+    assert!(pqc::verify_ml_dsa_65(
+        vk,
+        message,
+        valid_context,
+        &decoded_valid
+    ));
 
     let mut mutated_encoded = encoded;
     let sig_len = mutated_encoded.len();
@@ -431,7 +460,7 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
     mutated_encoded[flip_idx] ^= flip_mask;
     if let Some(corrupted_sig) = pqc::Signature::<pqc::MlDsa65>::decode(&mutated_encoded) {
         assert!(
-            !pqc::verify_ml_dsa_65(vk, message, context, &corrupted_sig),
+            !pqc::verify_ml_dsa_65(vk, message, valid_context, &corrupted_sig),
             "corrupted decoded ML-DSA-65 signature must fail verification"
         );
     }
@@ -452,10 +481,61 @@ pub fn fuzz_ml_dsa_65(data: &[u8]) {
         && raw_enc != encoded
     {
         assert!(
-            !pqc::verify_ml_dsa_65(vk, message, context, &decoded_raw),
+            !pqc::verify_ml_dsa_65(vk, message, valid_context, &decoded_raw),
             "fuzzed raw bytes decoded as ML-DSA-65 signature must not verify"
         );
     }
+}
+
+/// دالة هدف Fuzzing لفك تغليف `ML-KEM-768` ([`pqc::ml_kem_768_decapsulate`]) على نصوص مغلّفة
+/// عشوائية ومعدَّلة بطول `1088` بايت للتحقق من الرفض الضمني الحتمي (`FIPS 203 Implicit Rejection`)
+/// وتطابق جولة التغليف الصالحة دون أي `panic!`.
+pub fn fuzz_ml_kem_768_decapsulate(data: &[u8]) {
+    static KEYPAIR: OnceLock<(pqc::MlKem768DecapsulationKey, pqc::MlKem768EncapsulationKey)> =
+        OnceLock::new();
+    let (dk, ek) = KEYPAIR.get_or_init(pqc::ml_kem_768_generate_keypair);
+
+    let mut u = Unstructured::new(data);
+    let flip_idx = u
+        .int_in_range(0..=pqc::ML_KEM_768_CIPHERTEXT_LEN - 1)
+        .unwrap_or(0);
+    let flip_mask = u.arbitrary::<u8>().unwrap_or(0x01) | 0x01;
+
+    // 1) جولة تغليف وفك تغليف صالحة ثم عبث ببت واحد للتحقق من الرفض الضمني الحتمي
+    let (sender_ss, valid_ct) = pqc::ml_kem_768_encapsulate(ek);
+    let receiver_ss =
+        pqc::ml_kem_768_decapsulate(dk, pqc::MlKem768Ciphertext::from_array(&valid_ct));
+    assert!(aead::constant_time_eq(
+        sender_ss.as_bytes(),
+        receiver_ss.as_bytes()
+    ));
+
+    let mut mutated_ct = valid_ct;
+    mutated_ct[flip_idx] ^= flip_mask;
+    let rej_a = pqc::ml_kem_768_decapsulate(dk, pqc::MlKem768Ciphertext::from_array(&mutated_ct));
+    let rej_b = dk.decapsulate(pqc::MlKem768Ciphertext::from_array(&mutated_ct));
+    assert!(!aead::constant_time_eq(
+        sender_ss.as_bytes(),
+        rej_a.as_bytes()
+    ));
+    assert!(aead::constant_time_eq(rej_a.as_bytes(), rej_b.as_bytes()));
+
+    // 2) نص مغلّف خام غير موثوق بطول 1088 بايت مبني مباشرةً من مدخلات الاختبار العشوائي
+    let mut arbitrary_ct = [0u8; pqc::ML_KEM_768_CIPHERTEXT_LEN];
+    let rest = u.take_rest();
+    if !rest.is_empty() {
+        for (i, dst) in arbitrary_ct.iter_mut().enumerate() {
+            *dst = rest[i % rest.len()] ^ flip_mask.wrapping_add(i as u8);
+        }
+    }
+    let arb_ct_typed = pqc::MlKem768Ciphertext::try_from_bytes(&arbitrary_ct)
+        .expect("1088-byte array must construct MlKem768Ciphertext");
+    let arb_ss_1 = pqc::ml_kem_768_decapsulate(dk, arb_ct_typed);
+    let arb_ss_2 = pqc::ml_kem_768_decapsulate(dk, arb_ct_typed);
+    assert!(aead::constant_time_eq(
+        arb_ss_1.as_bytes(),
+        arb_ss_2.as_bytes()
+    ));
 }
 
 /// دالة هدف Fuzzing تفاضلية لوحدة `level_09_crypto_pqc::hkdf` (RFC 5869 `HKDF-SHA256`)

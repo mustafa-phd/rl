@@ -13,7 +13,10 @@ use super::AuthError;
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
 /// السقف الأقصى الافتراضي لطول توقيع `JWT EdDSA` (`Ed25519`) المرمَّز بـ `Base64url` (64 بايت = 86 حرفًا).
-pub const DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES: usize = base64url_encoded_len(64);
+pub const DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES: usize = match base64url_encoded_len(64) {
+    Some(len) => len,
+    None => panic!("64-byte Ed25519 signature Base64url length fits in usize"),
+};
 
 /// السقف الأقصى الافتراضي لطول رمز `JWT EdDSA` (`Ed25519`) كاملًا قبل التقسيم (`header.claims.sig`).
 pub const DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
