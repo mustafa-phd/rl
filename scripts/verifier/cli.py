@@ -136,6 +136,7 @@ from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.security_checks import (
     verify_canonical_encoder_no_panics,
     verify_concurrency_limit_per_route_guardrail,
+    verify_cve_factual_guardrails,
     verify_durable_persistent_honesty,
     verify_duplicate_ct_eq_definitions,
     verify_examples_target_feature_safety,
@@ -444,6 +445,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_clippy_lint_group_accuracy(md_file, text, repo_root, errors)
                     verify_let_underscore_drop_myth(md_file, text, repo_root, errors)
                     verify_scientific_claims(md_file, text, repo_root, errors)
+                    verify_cve_factual_guardrails(md_file, text, repo_root, errors)
                     verify_standalone_framing(md_file, text, repo_root, errors)
                     verify_toolchain_policy_prose(md_file, text, repo_root, errors)
                     verify_markdown_bold_delimiters(md_file, text, repo_root, errors)

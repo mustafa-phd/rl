@@ -1139,6 +1139,109 @@ impl<S> FromRequestParts<S> for Auth {
     );
 }
 
+fn test_anti_regression_bool_auth_and_security_struct_pub_fields() {
+    let bad_bool_src = r#"
+pub struct Session;
+impl Session {
+    pub fn pass_primary(self, ok: bool) -> Result<Self, ()> {
+        if ok { Ok(self) } else { Err(()) }
+    }
+    pub fn elevate(self, mfa_ok: bool) -> Result<Self, ()> {
+        if mfa_ok { Ok(self) } else { Err(()) }
+    }
+    pub fn verify_mfa(&self, passed: bool) -> bool { passed }
+    pub fn grant_admin(&mut self, allow: bool) { let _ = allow; }
+    pub fn authenticate(self, ok: bool) -> Result<Self, ()> {
+        if ok { Ok(self) } else { Err(()) }
+    }
+}
+"#;
+    let parsed_bad_bool =
+        ParsedSource::parse_preserving_tests(bad_bool_src).expect("parse bad bool auth");
+    let bool_findings = audit_session_auth_drift(&parsed_bad_bool);
+    for expected_fn in [
+        "pass_primary",
+        "elevate",
+        "verify_mfa",
+        "grant_admin",
+        "authenticate",
+    ] {
+        assert!(
+            bool_findings
+                .iter()
+                .any(|f| f.kind == "auth_raw_bool_transition" && f.item_name == expected_fn),
+            "expected auth_raw_bool_transition for `{expected_fn}`, got: {bool_findings:?}"
+        );
+    }
+
+    let good_auth_src = r#"
+pub struct Session;
+pub struct VerifiedCredential;
+impl Session {
+    pub fn pass_primary(self, _cred: VerifiedCredential) -> Result<Self, ()> { Ok(self) }
+    pub fn elevate(self, _otp: &str) -> Result<Self, ()> { Ok(self) }
+    pub fn verify_mfa(&self, _otp: &str) -> bool { true }
+    pub fn authenticate(self, _token: &str) -> Result<Self, ()> { Ok(self) }
+}
+"#;
+    let parsed_good_auth =
+        ParsedSource::parse_preserving_tests(good_auth_src).expect("parse good auth");
+    let good_auth_findings = audit_session_auth_drift(&parsed_good_auth);
+    assert!(
+        good_auth_findings.is_empty(),
+        "expected zero findings for non-bool auth transitions, got: {good_auth_findings:?}"
+    );
+
+    let bad_structs_src = r#"
+pub struct HardenedRelease { pub uid: u32 }
+pub struct LaunchGate { pub approved: bool }
+pub struct NonRootContainer(pub u32);
+pub struct AuthIssuer { pub secret: [u8; 32] }
+pub struct SessionIssuer { pub(crate) key: [u8; 32] }
+pub struct ElevatedSession { pub role: u8 }
+pub struct MfaSession { pub verified: bool }
+struct VerifiedToken { pub subject: String }
+"#;
+    let parsed_bad_structs =
+        ParsedSource::parse_preserving_tests(bad_structs_src).expect("parse bad security structs");
+    let struct_findings = audit_auth_extractor_encapsulation(&parsed_bad_structs);
+    for expected_struct in [
+        "HardenedRelease",
+        "LaunchGate",
+        "NonRootContainer",
+        "AuthIssuer",
+        "SessionIssuer",
+        "ElevatedSession",
+        "MfaSession",
+        "VerifiedToken",
+    ] {
+        assert!(
+            struct_findings
+                .iter()
+                .any(|f| f.kind == "security_struct_pub_field" && f.item_name == expected_struct),
+            "expected security_struct_pub_field for `{expected_struct}`, got: {struct_findings:?}"
+        );
+    }
+
+    let good_structs_src = r#"
+pub struct HardenedRelease { uid: u32 }
+pub struct LaunchGate { approved: bool }
+pub struct NonRootContainer(u32);
+pub struct AuthIssuer { secret: [u8; 32] }
+pub struct SessionIssuer { key: [u8; 32] }
+pub struct ElevatedSession { role: u8 }
+pub struct MfaSession { verified: bool }
+pub struct VerifiedToken { subject: String }
+"#;
+    let parsed_good_structs = ParsedSource::parse_preserving_tests(good_structs_src)
+        .expect("parse good security structs");
+    let good_struct_findings = audit_auth_extractor_encapsulation(&parsed_good_structs);
+    assert!(
+        good_struct_findings.is_empty(),
+        "expected zero findings for private security struct fields, got: {good_struct_findings:?}"
+    );
+}
+
 pub fn run() {
     test_pass_attribution_and_independent_parse_errors();
     test_aliased_phantom_data_typestate_bypasses();
@@ -1149,4 +1252,5 @@ pub fn run() {
     test_migrated_four_security_ast_checks_and_single_parse();
     test_crate_aware_typestate_and_security_bypass_fixes();
     test_unified_walker_anti_bypass_regressions();
+    test_anti_regression_bool_auth_and_security_struct_pub_fields();
 }

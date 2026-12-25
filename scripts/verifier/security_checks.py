@@ -645,6 +645,117 @@ def verify_blocking_in_async_guardrails(
 
 _DRIFTED_L6_AUTH_ISSUER_NEW_RE = re.compile(r"\bAuthIssuer\s*::\s*new\s*\(")
 _DRIFTED_L6_STORED_PASSKEY_LITERAL_RE = re.compile(r"\bStoredPasskey\s*\{")
+_VULNERABLE_DEMO_MARKER_RE = re.compile(
+    r"//\s*(?:\[(?:vulnerable|before-fix)\]|vulnerable-demo\b)",
+    re.IGNORECASE,
+)
+
+# Minimal temporary allowlist for in-flight Level 6 files owned by a parallel PR
+# (outside this task's strict file scope). Remove each entry once that PR lands.
+_TEMP_INFLIGHT_RULE_A_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
+    }
+)
+_TEMP_INFLIGHT_RULE_C_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
+    }
+)
+_TEMP_INFLIGHT_RULE_D_ALLOWLIST: frozenset[str] = frozenset(
+    {
+        "level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md",
+        "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
+    }
+)
+
+_SSRF_FETCH_WEBHOOK_FN_RE = re.compile(r"\bfn\s+fetch_webhook_safely\b")
+_SSRF_RESOLVE_CALL_RE = re.compile(r"\.\s*resolve\s*\(")
+_SSRF_HTTP_CLIENT_CTX_RE = re.compile(
+    r"\b(?:reqwest|Client\s*::\s*builder|ClientBuilder|SocketAddr|pinned)\b"
+)
+_SSRF_NUMERIC_IP_GUARD_RE = re.compile(
+    r"(?:\bparse\s*::\s*<\s*(?:(?:std|core)::net::)?IpAddr\s*>"
+    r"|\bIpAddr\s*::\s*(?:from_str|V4|V6)\b"
+    r"|\b(?:is_public_ip|is_global_ip|validate_ip|validate_public_ip|is_non_public_ip|reject_ip_literal)\b)"
+)
+
+_CVE_2026_28363_RE = re.compile(r"\bCVE-2026-28363\b")
+_CLAWJACKED_RE = re.compile(r"\bClawJacked\b", re.IGNORECASE)
+_CVE_2026_55075_RE = re.compile(r"\bCVE-2026-55075\b")
+_CVE_55075_FALSE_DESC_RE = re.compile(
+    r'(?:permissive\s+type\s+conversion|\btruthy\b|متساهل|type\s+coercion|"false")',
+    re.IGNORECASE,
+)
+
+
+def _is_vulnerable_demo_block(block: CodeBlock) -> bool:
+    """Return True for Near-Miss (`// ❌` / `compile_fail`) or explicitly marked vulnerable demos."""
+    return (
+        ("// ❌" in block.body)
+        or ("compile_fail" in {tok.lower() for tok in block.info_tokens})
+        or bool(_VULNERABLE_DEMO_MARKER_RE.search(block.body))
+        or bool(SECURITY_DRIFT_LINT_ALLOW_RE.search(block.body))
+    )
+
+
+def verify_ssrf_numeric_ip_pinning_guardrails(
+    raw_code: str,
+    loc: str,
+    errors: List[str],
+    *,
+    skip_cfg_test: bool = False,
+) -> None:
+    """Require explicit numeric-IP literal validation in `fetch_webhook_safely` or HTTP `.resolve(...)` pinning."""
+    effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
+    masked = _mask_rust_strings_and_comments(effective)
+    has_fetch_webhook = bool(_SSRF_FETCH_WEBHOOK_FN_RE.search(masked))
+    has_ssrf_resolve = bool(
+        _SSRF_RESOLVE_CALL_RE.search(masked) and _SSRF_HTTP_CLIENT_CTX_RE.search(masked)
+    )
+    if not (has_fetch_webhook or has_ssrf_resolve):
+        return
+    if not _SSRF_NUMERIC_IP_GUARD_RE.search(masked):
+        errors.append(
+            f"{loc}: security-drift lint: SSRF pinning (`fetch_webhook_safely` / `.resolve(...)`) "
+            "must explicitly reject or validate numeric IP literal hosts (e.g., "
+            "`host.parse::<IpAddr>()` + `is_public_ip` / `validate_ip`) because numeric IP "
+            "literals bypass DNS `.resolve()` pinning"
+        )
+
+
+def verify_cve_factual_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject known factual CVE misattributions across all course Markdown files."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    if rel in _TEMP_INFLIGHT_RULE_D_ALLOWLIST:
+        return
+
+    m_28363 = _CVE_2026_28363_RE.search(text)
+    if m_28363 and _CLAWJACKED_RE.search(text):
+        line_no = text.count("\n", 0, m_28363.start()) + 1
+        errors.append(
+            f"{rel}:{line_no}: cve-factual lint: known CVE misattribution — do not pair "
+            "`CVE-2026-28363` with `ClawJacked`"
+        )
+
+    if _CVE_2026_55075_RE.search(text):
+        lines = text.splitlines()
+        for idx, line in enumerate(lines):
+            if not _CVE_2026_55075_RE.search(line):
+                continue
+            window = "\n".join(lines[max(0, idx - 1) : min(len(lines), idx + 2)])
+            if _CVE_55075_FALSE_DESC_RE.search(window):
+                errors.append(
+                    f"{rel}:{idx + 1}: cve-factual lint: known CVE misattribution — "
+                    "`CVE-2026-55075` is missing/non-boolean `email_verified` + email-based "
+                    "account linking, not permissive type conversion / `truthy` string coercion"
+                )
+                break
 
 
 def verify_security_drift_guardrails(
@@ -652,22 +763,30 @@ def verify_security_drift_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject known auth/JWT, GraphQL, async blocking-I/O, and constant-time regressions in positive lesson blocks.
+    """Reject known auth/JWT, GraphQL, SSRF, async blocking-I/O, and constant-time regressions in positive lesson blocks.
 
     Intentional negative demos tagged as near-miss blocks (`// ❌` or `compile_fail`)
-    are exempt.
+    or vulnerable demos (`// [vulnerable]`) are exempt.
     """
-    if ("// ❌" in block.body) or ("compile_fail" in block.info_tokens):
+    if _is_vulnerable_demo_block(block):
         return
 
     rel = block.file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
     loc = f"{rel}:{block.line_no}"
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_blocking_in_async_guardrails(block.body, loc, errors)
     verify_constant_time_helper_guardrails(block.body, loc, errors)
     verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
-    verify_session_auth_security_drift_guardrails(block.body, loc, errors)
+    verify_session_auth_security_drift_guardrails(
+        block.body,
+        loc,
+        errors,
+        allow_raw_bool_transition=rel_posix in _TEMP_INFLIGHT_RULE_A_ALLOWLIST,
+    )
+    if rel_posix not in _TEMP_INFLIGHT_RULE_C_ALLOWLIST:
+        verify_ssrf_numeric_ip_pinning_guardrails(block.body, loc, errors)
     verify_level09_security_parity(block, repo_root, errors)
     if rel.parts and rel.parts[0] == "level-06-web-and-application-security":
         masked_l6 = _mask_rust_strings_and_comments(block.body)
@@ -753,10 +872,14 @@ def verify_session_auth_security_drift_guardrails(
     code: str,
     loc: str,
     errors: List[str],
+    *,
+    allow_raw_bool_transition: bool = False,
 ) -> None:
-    """Detect caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
+    """Detect raw-bool auth/MFA transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
     on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
     for finding in audit_ast_checks_via_audit(code, ["session_auth"]):
+        if allow_raw_bool_transition and finding.get("kind") == "auth_raw_bool_transition":
+            continue
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")
@@ -988,6 +1111,9 @@ def verify_rust_file_security_drift_guardrails(
         )
         verify_no_self_attesting_provenance_structs(filtered_raw, rel.as_posix(), errors)
         verify_blocking_in_async_guardrails(
+            filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
+        )
+        verify_ssrf_numeric_ip_pinning_guardrails(
             filtered_raw, rel.as_posix(), errors, skip_cfg_test=True
         )
         if rel.as_posix().startswith("examples/level-04-tokio/src/"):

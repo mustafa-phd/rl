@@ -154,9 +154,26 @@ pub fn audit_jwt_claims(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
 // 3. Auth extractor & security struct encapsulation
 // ---------------------------------------------------------------------------
 
-const SECURITY_STRUCT_PREFIXES: &[&str] = &["Authenticated", "Verified", "Validated", "Authorized"];
+const SECURITY_STRUCT_PREFIXES: &[&str] = &[
+    "Authenticated",
+    "Verified",
+    "Validated",
+    "Authorized",
+    "Elevated",
+];
 
-/// يرفض الحقول العامة على مستخرجات `FromRequestParts` والبنى الأمنية العامة.
+const SECURITY_STRUCT_NAMES: &[&str] = &[
+    "Actor",
+    "ActorContext",
+    "HardenedRelease",
+    "LaunchGate",
+    "NonRootContainer",
+    "AuthIssuer",
+    "SessionIssuer",
+    "MfaSession",
+];
+
+/// يرفض الحقول العامة على مستخرجات `FromRequestParts` والبنى الأمنية الحرجة.
 #[must_use]
 pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut extractors: HashSet<String> = HashSet::new();
@@ -172,12 +189,9 @@ pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<Security
     visit_structs_in_items(&parsed.file().items, &mut |st| {
         let name = st.ident.to_string();
         let is_extractor = extractors.contains(&name);
-        let is_pub = matches!(st.vis, Visibility::Public(_));
-        let is_sec_pub = is_pub
-            && (SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
-                || name == "Actor"
-                || name == "ActorContext");
-        if !is_extractor && !is_sec_pub {
+        let is_sec_struct = SECURITY_STRUCT_PREFIXES.iter().any(|p| name.starts_with(p))
+            || SECURITY_STRUCT_NAMES.contains(&name.as_str());
+        if !is_extractor && !is_sec_struct {
             return;
         }
         let has_pub_field = match &st.fields {
@@ -297,6 +311,25 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                         });
                         break;
                     }
+                }
+            }
+        }
+        if is_auth_transition_fn_name(&fn_name) {
+            for arg in &sig.inputs {
+                if let FnArg::Typed(pt) = arg
+                    && type_is_ident_resolved(&pt.ty, "bool", aliases)
+                {
+                    let pname = pat_simple_ident(&pt.pat).unwrap_or_else(|| "flag".to_owned());
+                    findings.push(SecurityAuditFinding {
+                        audit: "security",
+                        kind: "auth_raw_bool_transition",
+                        line,
+                        item_name: sig.ident.to_string(),
+                        detail: format!(
+                            "security-drift lint: auth/MFA transition `{fn_name}` must not accept raw `bool` parameter `{pname}: bool`; require a sealed cryptographic verifier or capability token instead"
+                        ),
+                    });
+                    break;
                 }
             }
         }
