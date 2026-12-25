@@ -32,9 +32,9 @@ fn derive_type_name_compiles_without_implicit_prelude() {
 
 #[::core::prelude::v1::test]
 fn audit_call_compiles_without_implicit_prelude() {
-    ::core::assert_eq!(guarded_op_audit_info(), ("hygiene.check", 0));
+    const TAG: &str = guarded_op_audit_tag();
+    ::core::assert_eq!(TAG, "hygiene.check");
     ::core::assert_eq!(guarded_op(41), 42);
-    ::core::assert_eq!(guarded_op_audit_info(), ("hygiene.check", 1));
 }
 
 #[::core::prelude::v1::test]

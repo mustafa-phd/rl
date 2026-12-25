@@ -1,6 +1,6 @@
 //! حزمة الماكروز الإجرائية (`proc-macro = true`) للمستوى 3 (درس 3.4):
 //! - `#[derive(TypeName)]`: ماكرو اشتقاق يحافظ على الـ Generics عبر `split_for_impl()` ويرفض `union` بـ `syn::Error::new_spanned`.
-//! - `#[audit_call("tag")]`: ماكرو سمة (`#[proc_macro_attribute]`) يتحقق من الوسم بـ `syn::Error::new_spanned` ويزوّد الدالة بعدّاد ذري (`AtomicUsize`) ودالة استعلام مرافقة `<fn>_audit_info()`.
+//! - `#[audit_call("tag")]`: ماكرو سمة (`#[proc_macro_attribute]`) يتحقق من الوسم بـ `syn::Error::new_spanned` ويولّد دالة ثابتة مرافقة `<fn>_audit_tag() -> &'static str` ويحقن `::std::eprintln!` قبل جسم الدالة.
 //! - `route_table! { ... }`: ماكرو دالّي (`#[proc_macro]`) بمحلّل `syn::parse::Parse` مخصّص يولّد موجّه `match` صفري التكلفة.
 //!
 //! # رفض وسم فارغ في `#[audit_call]` بتشخيص دقيق الموضع
@@ -77,14 +77,14 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// ماكرو سمة (`#[proc_macro_attribute]`) يزوّد الدالة الحرّة بعدّاد استدعاءات ذري (`AtomicUsize`)
-/// ودالة استعلام مرافقة `<fn_name>_audit_info() -> (&'static str, usize)` مع الحفاظ على توقيع الدالة الكامل
-/// وتمرير سمات `#[cfg(...)]`.
+/// ماكرو سمة (`#[proc_macro_attribute]`) عديم الحالة يولّد دالة ثابتة مرافقة
+/// `<fn_name>_audit_tag() -> &'static str` ويحقن سطر تدقيق عبر `::std::eprintln!`
+/// قبل جسم الدالة الأصلي، مع الحفاظ على توقيع الدالة الكامل وتمرير سمات `#[cfg(...)]`.
 ///
 /// ملاحظات:
 /// - مخصّص للدوال الحرّة (وليس لتوابع `impl`) لأنه يولّد دالة مرافقة في نفس النطاق.
-/// - يرفض `const fn` لأن العدّاد الذري يعمل وقت التشغيل فقط.
-/// - مع `async fn` يزداد العدّاد عند أول استدعاء لـ `poll` على الـ `Future` المُعاد.
+/// - يرفض `const fn` لأن التسجيل عبر `::std::eprintln!` يعمل وقت التشغيل فقط.
+/// - مع `async fn` يُطبع سطر التدقيق عند أول استدعاء لـ `poll` على الـ `Future` المُعاد.
 #[proc_macro_attribute]
 pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let tag = parse_macro_input!(attr as LitStr);
@@ -98,7 +98,7 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     if let Some(constness) = &func.sig.constness {
         return syn::Error::new_spanned(
             constness,
-            "audit_call لا يدعم الدوال الثابتة (const fn) لأن العدّاد الذري يعمل وقت التشغيل فقط",
+            "audit_call لا يدعم الدوال الثابتة (const fn) لأن التسجيل عبر ::std::eprintln! يعمل وقت التشغيل فقط",
         )
         .to_compile_error()
         .into();
@@ -114,31 +114,19 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
     let block = &func.block;
     let fn_name = &sig.ident;
     let raw_fn_name = fn_name.to_string();
-    let clean_fn_name = raw_fn_name.trim_start_matches("r#");
-    let audit_mod = format_ident!("__audit_call_state_{}", clean_fn_name);
-    let info_fn = format_ident!("{}_audit_info", clean_fn_name);
+    let clean_fn_name = raw_fn_name.strip_prefix("r#").unwrap_or(&raw_fn_name);
+    let tag_fn = format_ident!("{}_audit_tag", clean_fn_name);
 
     quote! {
         #(#cfg_attrs)*
-        #[doc(hidden)]
-        #[allow(non_snake_case)]
-        mod #audit_mod {
-            pub(super) static COUNT: ::core::sync::atomic::AtomicUsize =
-                ::core::sync::atomic::AtomicUsize::new(0);
-        }
-
-        #(#cfg_attrs)*
         #[allow(dead_code)]
-        #vis fn #info_fn() -> (&'static str, usize) {
-            (
-                #tag,
-                #audit_mod::COUNT.load(::core::sync::atomic::Ordering::Relaxed),
-            )
+        #vis const fn #tag_fn() -> &'static str {
+            #tag
         }
 
         #(#attrs)*
         #vis #sig {
-            #audit_mod::COUNT.fetch_add(1, ::core::sync::atomic::Ordering::Relaxed);
+            ::std::eprintln!("[audit:{}]", #tag);
             #block
         }
     }

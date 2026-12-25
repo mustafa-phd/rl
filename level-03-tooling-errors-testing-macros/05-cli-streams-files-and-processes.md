@@ -9,7 +9,7 @@
 لماذا نصمّم دوال معالجة السجلات في Rust فوق سمتَي **`BufRead`** و **`Write`** بدل ربطها مباشرةً بـ `File` أو `stdin`؟ لأن السمات تفصل منطق المعالجة عن مصدر البايتات، فتعمل الدالة نفسها في الإنتاج على ملفات جيجابايت دون تحميلها في الذاكرة، وتُختبَر في ثوانٍ على شريحة بايتات محلية بلا ملفات مؤقتة. ثبّت هذه القواعد الأربع قبل المثال العملي:
 
 - **`fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) -> io::Result<usize>`:** معاملا نوع عامّان بقيود سمات I/O: يقبل `R` أي قارئ مخزَّن (`BufReader<File>` أو `BufReader<&[u8]>`) ويقبل `W` أي كاتب (`BufWriter<Vec<u8>>` أو `stdout`)؛ وكلمة `mut writer` محلية لجسم الدالة ولا تغيّر التوقيع الخارجي.
-- **`io::Result<usize>` و `fn main() -> io::Result<()>`:** اسم بديل (Type Alias) لـ `std::result::Result<T, std::io::Error>`؛ إرجاعه من `main` يسمح باستعمال `?` مباشرةً لانتشار أخطاء الإدخال/الإخراج والعمليات الفرعية.
+- **`io::Result<T>` (مثل `io::Result<usize>`):** اسم بديل (Type Alias) لـ `std::result::Result<T, std::io::Error>`؛ إرجاعه من دوال التدفقات مثل `filter_lines` يسمح باستعمال `?` مباشرةً لانتشار أخطاء الإدخال/الإخراج والعمليات الفرعية إلى المستدعي.
 - **`BufReader::new(&input[..])`:** `input` نوعه `&[u8; N]` (مرجع مصفوفة ثابتة لا يطبّق `Read` مباشرةً)، بينما الشريحة **`&[u8]`** تطبّق `Read`؛ اللاحقة `[..]` تحوّله إلى شريحة `&[u8]` جاهزة للاختبار في الذاكرة.
 - **`let line = line?;` و `writeln!(writer, "{line}")?;`:** المكرّر `reader.lines()` يُنتج `io::Result<String>` لكل سطر (لأن قراءة I/O قد تفشل بأي لحظة)؛ يُفكّ `?` القيمة أو يُعيد الخطأ، وتعمل `writeln!` مع أي نوع يطبّق `std::io::Write`.
 
@@ -51,15 +51,13 @@ fn filter_lines<R: BufRead, W: Write>(reader: R, mut writer: W, needle: &str) ->
     Ok(count)
 }
 
-fn main() -> io::Result<()> {
-    let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
-    let mut out = Vec::new();
-    let matched = filter_lines(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")?;
-    assert_eq!(matched, 2);
-    println!("matched={matched}");
-    // matched=2
-    Ok(())
-}
+let input = b"INFO ok\nERROR disk full\nERROR timeout\n";
+let mut out = Vec::new();
+let matched = filter_lines(BufReader::new(&input[..]), BufWriter::new(&mut out), "ERROR")
+    .expect("تصفية التدفق في الذاكرة لا تفشل");
+assert_eq!(matched, 2);
+println!("matched={matched}");
+// matched=2
 ```
 
 ## مثال عملي (2): تشغيل عملية فرعية بأمان عبر `Command`
@@ -285,6 +283,7 @@ assert!(payload.starts_with('{'), "انكسر محلّل JSON/jq بسبب طبا
 
 - **منع OS Command Injection و Argument Injection:** استخدام `Command::new("grep").arg(user_input)` بدل `sh -c` يمنع حقن أوامر الصدفة (`; rm -rf /`)، لكنه **لا يمنع وحده ثغرة حقن الوسيطات (`Argument Injection`)** إذا مرّر المهاجم قيمة تبدأ بشرطة مثل `"--file=/etc/passwd"` أو `"-f"`! القاعدة الأمنية الإلزامية: مرّر دائمًا الفاصل **`"--"`** قبل أي وسيط موضعي غير موثوق (`Command::new("grep").arg("--").arg(user_pattern).arg(user_path)`).
 - **ثغرة ملفات `.bat`/`.cmd` على Windows (`CVE-2024-24576` — BatBadBut):** على Windows يستدعي تشغيل ملفات `.bat`/`.cmd` مترجم `cmd.exe` ضمنيًا مما أتاح حقن أوامر عبر الوسيطات؛ عالجتها Rust بتشديد الهروب والرفض في **Rust 1.77.2** ثم تحصين إضافي في **Rust 1.81.0** — ومع ذلك تجنّب تشغيل سكربتات batch بمدخلات غير موثوقة.
+
 ### تفادي الـ Deadlock في الأنابيب (`Stdio::piped()` مقابل إعادة التوجيه عبر ملف)
 
 مخزن أنبوب النواة محدود (~64 KiB). فإذا كتبت حمولة ضخمة (مثل 256 KiB إلى `cat`) في `child.stdin` *قبل* استدعاء `child.wait_with_output()`، سيعلق الأب والابن في **Deadlock**؛ لأن `wait_with_output()` لا يبدأ تفريغ `stdout`/`stderr` إلا بعد انتهاء الكتابة بينما تمتلئ قناة المخرجات وتوقف العملية الفرعية.
