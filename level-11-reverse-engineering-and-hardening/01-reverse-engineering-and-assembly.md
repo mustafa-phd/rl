@@ -15,6 +15,7 @@ trait Verifier { fn ok(&self, x: u64) -> bool; }
 struct Gate(u64);
 impl Verifier for Gate { fn ok(&self, x: u64) -> bool { (x ^ self.0) == 0 } }
 
+// SAFETY: اسم الرمز `fast_xor` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub extern "C" fn fast_xor(a: u64, b: u64) -> u64 { a ^ b }
 
@@ -76,6 +77,7 @@ ret                        ; سحب عنوان العودة
 #[repr(C)]
 struct Packet { tag: u8, len: u32 } // يثبّت ترتيب الحقول كما كُتبت مع حشو متوقع
 
+// SAFETY: اسم الرمز `add_len` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub extern "C" fn add_len(p: &Packet, extra: u32) -> u32 {
     p.len.wrapping_add(extra)
@@ -243,6 +245,7 @@ println!("&u8={}B | &[u8]={}B", size_of::<&u8>(), size_of::<&[u8]>());
 <summary>الحل المقترح</summary>
 
 ```rust
+// SAFETY: اسم الرمز `bswap_and_rotr64` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub extern "C" fn bswap_and_rotr64(x: u64, n: u32) -> u64 {
     x.swap_bytes().rotate_right(n)

@@ -3578,10 +3578,12 @@ def verify_exercise_zero_dependency_claims(
         return
 
     members = _parse_workspace_members(exercises_dir / "Cargo.toml")
+    helper_crates = discover_helper_exercise_crates(repo_root)
     workspace_pkgs: Set[str] = set()
     crates_with_any_deps: Set[str] = set()
     crates_with_unconditional_deps: Set[str] = set()
     crates_with_runtime_deps: Set[str] = set()
+    exercise_crates_with_runtime_deps: Set[str] = set()
     crates_with_direct_deps: Set[str] = set()
 
     for member in members:
@@ -3627,6 +3629,12 @@ def verify_exercise_zero_dependency_claims(
         if runtime_ext:
             crates_with_runtime_deps.add(member)
             crates_with_runtime_deps.add(pkg_name)
+            if (
+                EX_CRATE_LEVEL_RE.match(member)
+                and member not in helper_crates
+                and pkg_name not in helper_crates
+            ):
+                exercise_crates_with_runtime_deps.add(pkg_name)
         direct_ext = _crate_external_dependency_names(
             manifest,
             workspace_pkgs,
@@ -3671,16 +3679,22 @@ def verify_exercise_zero_dependency_claims(
                 continue
 
             if applies_to_dep_crate and (mentioned_crates & crates_with_runtime_deps):
-                if not (
-                    rel.as_posix() in ("examples/README.md", "exercises/README.md")
-                    and ZERO_DEP_RUNTIME_SCOPE_RE.search(line)
-                ):
-                    bad_crates = ", ".join(sorted(mentioned_crates & crates_with_runtime_deps))
-                    errors.append(
-                        f"{rel.as_posix()}:{line_no}: exercise-deps lint: false zero-dependency claim "
-                        f"for crate(s) with unconditional runtime `[dependencies]` ({bad_crates})"
-                    )
-                    continue
+                bad_crates = ", ".join(sorted(mentioned_crates & crates_with_runtime_deps))
+                errors.append(
+                    f"{rel.as_posix()}:{line_no}: exercise-deps lint: false zero-dependency claim "
+                    f"for crate(s) with unconditional runtime `[dependencies]` ({bad_crates})"
+                )
+                continue
+
+            if applies_to_workspace and exercise_crates_with_runtime_deps:
+                bad_crates = ", ".join(sorted(exercise_crates_with_runtime_deps))
+                errors.append(
+                    f"{rel.as_posix()}:{line_no}: exercise-deps lint: false workspace-wide "
+                    "zero-dependency claim for `exercises/` while exercise crate(s) declare "
+                    f"unconditional runtime `[dependencies]` ({bad_crates}); describe per-crate "
+                    "dependencies accurately instead"
+                )
+                continue
 
             requires_runtime_scope = (
                 bool(mentioned_crates & crates_with_unconditional_deps)
@@ -4841,8 +4855,14 @@ def verify_ex10_nostd_mmio_parity(
             continue
         rel_posix = rs_file.relative_to(repo_root).as_posix()
         raw = snapshot_read_text(rs_file)
-        masked = _mask_rust_strings_and_comments(raw)
+        masked = lex_rust2024_via_audit(raw).masked_code
         sym_idx = get_rust_symbol_index(rs_file)
+
+        prod_impl_traits: Dict[str, Set[str]] = {}
+        for imp in sym_idx.impls:
+            if imp.in_cfg_test or imp.in_fn_body or not imp.trait_name or not imp.self_ty:
+                continue
+            prod_impl_traits.setdefault(imp.self_ty, set()).add(imp.trait_name)
 
         for en in sym_idx.enums:
             if (
@@ -4858,6 +4878,17 @@ def verify_ex10_nostd_mmio_parity(
                 errors.append(
                     f"{rel_posix}:{en.start_line}: ex10-parity lint: public error enum "
                     f"`{en.name}` in `ex-10-nostd-mmio` must retain `#[non_exhaustive]`"
+                )
+            impl_traits = prod_impl_traits.get(en.name, set())
+            if "Display" not in impl_traits:
+                errors.append(
+                    f"{rel_posix}:{en.start_line}: ex10-parity lint: public error enum "
+                    f"`{en.name}` in `ex-10-nostd-mmio` must implement `core::fmt::Display`"
+                )
+            if "Error" not in impl_traits:
+                errors.append(
+                    f"{rel_posix}:{en.start_line}: ex10-parity lint: public error enum "
+                    f"`{en.name}` in `ex-10-nostd-mmio` must implement `core::error::Error`"
                 )
 
         # Reject inline AST guard self-tests inside starter crate src/ modules so unmodified
@@ -4908,7 +4939,7 @@ def verify_ex10_nostd_mmio_parity(
         )
     else:
         fb_raw = snapshot_read_text(fixed_buf_path)
-        fb_masked = _mask_rust_strings_and_comments(fb_raw)
+        fb_masked = lex_rust2024_via_audit(fb_raw).masked_code
         fb_sym = get_rust_symbol_index(fixed_buf_path)
         fn_defs = [
             fn
@@ -4960,7 +4991,7 @@ def verify_ex10_nostd_mmio_parity(
     milestone_path = ex10_src / "milestone.rs"
     if milestone_path.is_file():
         ms_raw = snapshot_read_text(milestone_path)
-        ms_masked = _mask_rust_strings_and_comments(ms_raw)
+        ms_masked = lex_rust2024_via_audit(ms_raw).masked_code
         for fm in _EX10_BUILDER_FN_RE.finditer(ms_masked):
             fn_name = fm.group(1)
             body = _extract_braced_fn_body(ms_masked, fm.start())
@@ -5037,7 +5068,7 @@ def verify_ex10_nostd_mmio_parity(
     sandbox_path = ex10_src / "sandbox.rs"
     if sandbox_path.is_file():
         sb_raw = snapshot_read_text(sandbox_path)
-        sb_masked = _mask_rust_strings_and_comments(sb_raw)
+        sb_masked = lex_rust2024_via_audit(sb_raw).masked_code
         sb_sym = get_rust_symbol_index(sandbox_path)
         has_control_char = any(
             en.name == "PathError"
@@ -5060,7 +5091,7 @@ def verify_ex10_nostd_mmio_parity(
     xdp_path = ex10_src / "xdp.rs"
     if xdp_path.is_file():
         xdp_raw = snapshot_read_text(xdp_path)
-        xdp_masked = _mask_rust_strings_and_comments(xdp_raw)
+        xdp_masked = lex_rust2024_via_audit(xdp_raw).masked_code
         xdp_sym = get_rust_symbol_index(xdp_path)
         for const_name, const_val in _EX10_REQUIRED_XDP_CONSTS:
             if not any(
@@ -5149,6 +5180,29 @@ def verify_ex10_nostd_mmio_parity(
                     "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
                     "RFC 8200 out-of-order `IPPROTO_HOPOPTS` test coverage in `xdp.rs`"
                 )
+            xdp_test = _extract_cfg_test_for_ex10(xdp_raw, xdp_masked)
+            if not (
+                re.search(r"\+\s*12\s*\]\s*=\s*[^;\n]*<<\s*4", xdp_test)
+                and "XdpAction::Drop" in xdp_test
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 9293 §3.1 TCP `data_offset` (`byte[+12] = doff << 4` -> `Drop`) "
+                    "test coverage inside `#[cfg(test)]` in `xdp.rs`"
+                )
+            if not (
+                re.search(
+                    r"\+\s*4\s*\.\.[^\]]*\+\s*6\s*\]\s*\.\s*copy_from_slice",
+                    xdp_test,
+                )
+                and "IPPROTO_UDP" in xdp_test
+                and "XdpAction::Drop" in xdp_test
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 768 UDP `udp_len` (`[+4..+6].copy_from_slice(...)` -> `Drop`) "
+                    "test coverage inside `#[cfg(test)]` in `xdp.rs`"
+                )
 
     example_lib_path = repo_root / "examples" / "level-10-nostd" / "src" / "lib.rs"
     if example_lib_path.is_file():
@@ -5180,6 +5234,16 @@ _MAX_INLINE_CFG_TEST_RATIO_PCT: int = 15
 
 _MAX_SRC_FILE_SLOC_BUDGET: int = 600
 
+_MAX_NON_TEST_FN_LINES: int = 150
+
+# Strict monotonic ratchet for pre-existing >150-line functions in locked `examples/` crates.
+# Do NOT add new entries; remove an entry as soon as the function is refactored to <= 150 lines.
+_MAX_NON_TEST_FN_LINES_RATCHET: Dict[Tuple[str, str], int] = {
+    ("examples/level-04-tokio/src/durable_queue/checkpoint.rs", "open_store_blocking_with_limits"): 239,
+    ("examples/level-04-tokio/examples/raft_dst_sim.rs", "main"): 165,
+    ("examples/level-06-web-security/examples/web_security_demo.rs", "main"): 256,
+}
+
 _SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
     "exercises/ex-05-web-db/src",
     "exercises/ex-06-web-security/src",
@@ -5199,14 +5263,17 @@ def verify_sloc_and_inline_test_guardrails(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce permanent SLOC and inline `#[cfg(test)]` anti-regression budgets:
+    """Enforce permanent SLOC, inline `#[cfg(test)]`, and per-function size guardrails:
 
     1. Inline `#[cfg(test)]` ratio strictly `< 15%` of production `src/` SLOC across each of
        the 5 upper-level example crates (`level-08-performance`, `level-09-crypto-pqc`,
        `level-09-fuzz`, `level-10-nostd`, `level-12-verification`).
     2. Maximum `<= 600` SLOC per `src/**/*.rs` file in `exercises/ex-05-web-db/src/`,
-       `exercises/ex-06-web-security/src/`, `examples/authority-primitives/src/`,
-       `examples/token-primitives/src/`, and `examples/ttl-store/src/`.
+       `exercises/ex-06-web-security/src/`, `exercises/ex-guard-kit/src/`,
+       `examples/authority-primitives/src/`, `examples/token-primitives/src/`, and
+       `examples/ttl-store/src/`.
+    3. AST-backed `<= 150` lines per non-test Rust function across `examples/` and
+       `exercises/` (with a strict monotonic ratchet for pre-existing oversized functions).
     """
     for crate_rel in _INLINE_CFG_TEST_UPPER_EXAMPLE_CRATES:
         src_dir = repo_root / crate_rel / "src"
@@ -5247,6 +5314,52 @@ def verify_sloc_and_inline_test_guardrails(
                     f"{rel_posix}:1: src-sloc-budget lint: file has {line_count} SLOC "
                     f"(max <= {_MAX_SRC_FILE_SLOC_BUDGET}); split into focused submodules"
                 )
+
+    seen_ratchet_max: Dict[Tuple[str, str], int] = {}
+    for ws_name in ("examples", "exercises"):
+        ws_dir = repo_root / ws_name
+        if not ws_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(ws_dir):
+            if not rs_file.is_file() or _is_dedicated_test_submodule_file(rs_file):
+                continue
+            rel_ws = rs_file.relative_to(ws_dir)
+            if "tests" in rel_ws.parts:
+                continue
+            rel_posix = rs_file.relative_to(repo_root).as_posix()
+            sym_idx = get_rust_symbol_index(rs_file)
+            for fn in sym_idx.functions:
+                if fn.in_cfg_test or fn.is_test or not fn.has_body:
+                    continue
+                fn_lines = fn.end_line - fn.start_line + 1
+                key = (rel_posix, fn.name)
+                if key in _MAX_NON_TEST_FN_LINES_RATCHET:
+                    budget = _MAX_NON_TEST_FN_LINES_RATCHET[key]
+                    if fn_lines > seen_ratchet_max.get(key, 0):
+                        seen_ratchet_max[key] = fn_lines
+                    if fn_lines > budget:
+                        errors.append(
+                            f"{rel_posix}:{fn.start_line}: fn-sloc-budget lint: non-test function "
+                            f"`{fn.name}` has {fn_lines} lines (exceeds frozen ratchet {budget}; "
+                            f"target <= {_MAX_NON_TEST_FN_LINES}); split into focused helpers"
+                        )
+                elif fn_lines > _MAX_NON_TEST_FN_LINES:
+                    errors.append(
+                        f"{rel_posix}:{fn.start_line}: fn-sloc-budget lint: non-test function "
+                        f"`{fn.name}` has {fn_lines} lines (max <= {_MAX_NON_TEST_FN_LINES}); "
+                        "split into focused helpers"
+                    )
+
+    for (ratchet_rel, ratchet_fn), budget in sorted(_MAX_NON_TEST_FN_LINES_RATCHET.items()):
+        if not (repo_root / ratchet_rel).is_file():
+            continue
+        observed = seen_ratchet_max.get((ratchet_rel, ratchet_fn), 0)
+        if observed <= _MAX_NON_TEST_FN_LINES:
+            errors.append(
+                f"{ratchet_rel}:1: fn-sloc-budget lint: stale ratchet entry for `{ratchet_fn}` "
+                f"(budget {budget}, now {observed} <= {_MAX_NON_TEST_FN_LINES}); remove it from "
+                "`_MAX_NON_TEST_FN_LINES_RATCHET`"
+            )
 
 
 _EX04_MULTI_SEED_RE = re.compile(

@@ -4570,6 +4570,7 @@ class TestSingleGlobalAllocHarness(unittest.TestCase):
                 "#![deny(unsafe_op_in_unsafe_fn)]\n"
                 "use std::alloc::{GlobalAlloc, Layout, System};\n"
                 "pub struct CountingAllocator;\n"
+                "// SAFETY: delegates all allocations and deallocations directly to std::alloc::System.\n"
                 "unsafe impl GlobalAlloc for CountingAllocator {\n"
                 "    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {\n"
                 "        // SAFETY: delegated to System.\n"
@@ -7831,6 +7832,67 @@ class TestBftNoHardcodedSafetyPreservedGuardrail(unittest.TestCase):
         errors: list[str] = []
         verify_course.verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
         self.assertEqual(errors, [])
+
+
+class TestWave2B1SecurityGuardrails(unittest.TestCase):
+    def test_cache_key_policy_rejects_raw_bool_field(self) -> None:
+        code = (
+            "pub struct CacheKeyPolicy {\n"
+            "    pub trust_proxy: bool,\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_primitive_security_policy_enums_and_issuer_guardrails(
+            code, "examples/level-06-web-security/src/cache_poisoning.rs", errors
+        )
+        self.assertTrue(
+            any("CacheKeyPolicy" in e and "ProxyTrust" in e for e in errors),
+            errors,
+        )
+
+    def test_preauth_zero_alloc_rejects_oidc_string_and_expanded_crates(self) -> None:
+        samples = [
+            (
+                "examples/level-06-web-security/src/oidc.rs",
+                "pub enum OidcError { BadIssuer(String) }\n",
+            ),
+            (
+                "examples/authority-primitives/src/lib.rs",
+                "pub enum HostRejection { Bad(Box<str>) }\n",
+            ),
+            (
+                "examples/ttl-store/src/lib.rs",
+                "pub enum QuotaViolation { Full(Vec<u8>) }\n",
+            ),
+        ]
+        errors: list[str] = []
+        for rel_posix, code in samples:
+            verify_course.verify_preauth_error_zero_alloc_guardrails(
+                code, rel_posix, errors
+            )
+        self.assertTrue(any("OidcError" in e for e in errors), errors)
+        self.assertTrue(any("HostRejection" in e for e in errors), errors)
+        self.assertTrue(any("QuotaViolation" in e for e in errors), errors)
+
+    def test_ssrf_validate_pinned_webhook_target_requires_legacy_numeric_ipv4_check(self) -> None:
+        code = (
+            "pub fn validate_pinned_webhook_target(url: &str) -> Result<(), ()> {\n"
+            "    let _ = url;\n"
+            "    Ok(())\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_ssrf_numeric_ip_pinning_guardrails(
+            code, "examples/level-06-web-security/src/ssrf.rs", errors
+        )
+        self.assertTrue(
+            any(
+                "validate_pinned_webhook_target" in e
+                and "looks_like_legacy_numeric_ipv4" in e
+                for e in errors
+            ),
+            errors,
+        )
 
 
 if __name__ == "__main__":

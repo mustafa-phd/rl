@@ -704,10 +704,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for extra_file in policy_extra_files:
                     extra_text = snapshot_read_text(extra_file)
                     verify_course_exclusions(extra_file, extra_text, repo_root, errors)
-                    if extra_file.name == "مصادر.txt":
-                        verify_excluded_platform_domains(
-                            extra_file, extra_text, repo_root, errors
-                        )
+                    verify_excluded_platform_domains(
+                        extra_file, extra_text, repo_root, errors
+                    )
                     if extra_file.suffix == ".rs":
                         verify_let_underscore_drop_myth(
                             extra_file, extra_text, repo_root, errors

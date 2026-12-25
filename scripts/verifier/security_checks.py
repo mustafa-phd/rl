@@ -661,6 +661,7 @@ _VULNERABLE_DEMO_MARKER_RE = re.compile(
 )
 
 _SSRF_FETCH_WEBHOOK_FN_RE = re.compile(r"\bfn\s+fetch_webhook_safely\b")
+_SSRF_VALIDATE_PINNED_FN_RE = re.compile(r"\bfn\s+validate_pinned_webhook_target\b")
 _SSRF_RESOLVE_CALL_RE = re.compile(r"\.\s*resolve\s*\(")
 _SSRF_HTTP_CLIENT_CTX_RE = re.compile(
     r"\b(?:reqwest|Client\s*::\s*builder|ClientBuilder|SocketAddr|pinned)\b"
@@ -671,6 +672,8 @@ _SSRF_NUMERIC_IP_GUARD_RE = re.compile(
     r"|\bHost\s*::\s*Ipv[46]\b"
     r"|\breject_ip_literal\b)"
 )
+_SSRF_LEGACY_IPV4_GUARD_RE = re.compile(r"\blooks_like_legacy_numeric_ipv4\b")
+_SSRF_TODO_STUB_RE = re.compile(r"\btodo\s*!")
 
 _CVE_2026_28363_RE = re.compile(r"\bCVE-2026-28363\b")
 _CLAWJACKED_RE = re.compile(r"\bClawJacked\b", re.IGNORECASE)
@@ -698,21 +701,30 @@ def verify_ssrf_numeric_ip_pinning_guardrails(
     *,
     skip_cfg_test: bool = False,
 ) -> None:
-    """Require explicit numeric-IP literal validation in `fetch_webhook_safely` or HTTP `.resolve(...)` pinning."""
+    """Require explicit numeric-IP literal and legacy IPv4 validation in SSRF pinning helpers."""
     effective = strip_cfg_test_via_audit(raw_code) if skip_cfg_test else raw_code
-    masked = _mask_rust_strings_and_comments(effective)
+    masked = lex_rust2024_via_audit(effective).masked_code
     has_fetch_webhook = bool(_SSRF_FETCH_WEBHOOK_FN_RE.search(masked))
     has_ssrf_resolve = bool(
         _SSRF_RESOLVE_CALL_RE.search(masked) and _SSRF_HTTP_CLIENT_CTX_RE.search(masked)
     )
-    if not (has_fetch_webhook or has_ssrf_resolve):
+    has_validate_pinned = bool(_SSRF_VALIDATE_PINNED_FN_RE.search(masked)) and not (
+        loc.startswith("exercises/") and bool(_SSRF_TODO_STUB_RE.search(masked))
+    )
+    if not (has_fetch_webhook or has_ssrf_resolve or has_validate_pinned):
         return
     if not _SSRF_NUMERIC_IP_GUARD_RE.search(masked):
         errors.append(
-            f"{loc}: security-drift lint: SSRF pinning (`fetch_webhook_safely` / `.resolve(...)`) "
-            "must explicitly reject or validate numeric IP literal hosts (e.g., "
-            "`host.parse::<IpAddr>()` + `is_public_ip` / `validate_ip`) because numeric IP "
-            "literals bypass DNS `.resolve()` pinning"
+            f"{loc}: security-drift lint: SSRF pinning (`fetch_webhook_safely` / "
+            "`validate_pinned_webhook_target` / `.resolve(...)`) must explicitly reject or "
+            "validate numeric IP literal hosts (e.g., `host.parse::<IpAddr>()` + "
+            "`is_public_ip` / `validate_ip`) because numeric IP literals bypass DNS `.resolve()` pinning"
+        )
+    if has_validate_pinned and not _SSRF_LEGACY_IPV4_GUARD_RE.search(masked):
+        errors.append(
+            f"{loc}: security-drift lint: host-level SSRF pinning (`validate_pinned_webhook_target`) "
+            "must also reject legacy numeric IPv4 encodings (`looks_like_legacy_numeric_ipv4`, "
+            "e.g. hex `0x7f000001`, octal `0177.0.0.1`, or integer `2130706433`)"
         )
 
 
@@ -1078,19 +1090,35 @@ def _find_masked_params_open_paren(masked: str, start_idx: int) -> Optional[int]
     return None
 
 
+_CACHE_KEY_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+CacheKeyPolicy\b")
+
+
 def verify_primitive_security_policy_enums_and_issuer_guardrails(
     code: str,
     loc: str,
     errors: List[str],
 ) -> None:
-    """Reject raw `bool` policy fields/params on the 5 targeted primitive APIs and `.expect(` in `HttpsIssuer`."""
+    """Reject raw `bool` policy fields/params on the targeted primitive and Level 6 policy APIs and `.expect(` in `HttpsIssuer`."""
     is_token_src = loc.startswith("examples/token-primitives/src/")
     is_authority_src = loc.startswith("examples/authority-primitives/src/")
     is_graphql_src = loc.startswith("examples/graphql-guard-primitives/src/")
-    if not (is_token_src or is_authority_src or is_graphql_src):
+    is_level06_src = loc.startswith("examples/level-06-web-security/src/")
+    if not (is_token_src or is_authority_src or is_graphql_src or is_level06_src):
         return
 
     non_test = strip_cfg_test_via_audit(code)
+
+    if is_level06_src:
+        for m in _CACHE_KEY_POLICY_STRUCT_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct CacheKeyPolicy` must not declare raw "
+                    "`bool` policy fields; use explicit `ProxyTrust` enum instead"
+                )
 
     if is_token_src:
         for m in _TOKEN_POLICY_STRUCT_RE.finditer(non_test):
@@ -1166,19 +1194,38 @@ _PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
     "examples/graphql-guard-primitives/src/",
     "examples/level-05-web-db/src/",
     "examples/level-06-web-security/src/",
+    "examples/authority-primitives/src/",
+    "examples/ttl-store/src/",
+    "examples/secret-primitives/src/",
 )
 
-# Pre-existing error enums on `main` not yet migrated in PR #959; do NOT add new entries.
-_PREAUTH_LEGACY_STRING_ERROR_ENUM_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "OidcError",
-        "OAuthMixUpError",
-    }
-)
+_PREAUTH_ERROR_ENUM_SUFFIXES: Tuple[str, ...] = ("Error", "Rejection", "Violation")
 
 
-def _find_string_payload_offset_in_enum(enum_code: str) -> Optional[int]:
-    """Return the offset of the first `String` type token inside an enum's variant payloads."""
+def _match_generic_arg(enum_code: str, start_idx: int, expected_arg: str) -> bool:
+    """Return True if `enum_code[start_idx:]` begins with `< expected_arg >` (ignoring whitespace)."""
+    n = len(enum_code)
+    k = start_idx
+    while k < n and enum_code[k].isspace():
+        k += 1
+    if k >= n or enum_code[k] != "<":
+        return False
+    k += 1
+    while k < n and enum_code[k].isspace():
+        k += 1
+    if not enum_code.startswith(expected_arg, k):
+        return False
+    k += len(expected_arg)
+    if k < n and (enum_code[k].isalnum() or enum_code[k] == "_"):
+        return False
+    while k < n and enum_code[k].isspace():
+        k += 1
+    return k < n and enum_code[k] == ">"
+
+
+def _find_heap_payload_offset_in_enum(enum_code: str) -> Optional[Tuple[int, str]]:
+    """Return `(offset, type_label)` of the first heap-allocated payload (`String`, `Box<str>`,
+    `Cow`, `Vec<u8>`) inside an enum's variant payloads."""
     n = len(enum_code)
     idx = 0
     angle_depth = 0
@@ -1231,7 +1278,8 @@ def _find_string_payload_offset_in_enum(enum_code: str) -> Optional[int]:
             while idx < n and (enum_code[idx].isalnum() or enum_code[idx] == "_"):
                 idx += 1
             in_variant_payload = paren_depth >= 1 or brace_depth >= 2
-            if in_variant_payload and enum_code[ident_start:idx] == "String":
+            if in_variant_payload:
+                ident = enum_code[ident_start:idx]
                 look = idx
                 while look < n and enum_code[look].isspace():
                     look += 1
@@ -1243,7 +1291,14 @@ def _find_string_payload_offset_in_enum(enum_code: str) -> Optional[int]:
                     and not (look + 1 < n and enum_code[look + 1] == ":")
                 )
                 if not is_struct_field_name:
-                    return ident_start
+                    if ident == "String":
+                        return (ident_start, "String")
+                    if ident == "Cow":
+                        return (ident_start, "Cow")
+                    if ident == "Box" and _match_generic_arg(enum_code, idx, "str"):
+                        return (ident_start, "Box<str>")
+                    if ident == "Vec" and _match_generic_arg(enum_code, idx, "u8"):
+                        return (ident_start, "Vec<u8>")
         else:
             idx += 1
     return None
@@ -1254,7 +1309,8 @@ def verify_preauth_error_zero_alloc_guardrails(
     rel_posix: str,
     errors: List[str],
 ) -> None:
-    """Reject heap-allocated `String` payloads in pre-auth/untrusted-input error enums.
+    """Reject heap-allocated payloads (`String`, `Box<str>`, `Cow`, `Vec<u8>`) in pre-auth/untrusted-input
+    `*Error`, `*Rejection`, and `*Violation` enums.
 
     Uses `ex-guard-audit` (`symbol_index_via_audit` + `lex_rust2024_via_audit`) so
     `#[cfg(test)]` enums, comments, string literals, and `#[error(...)]` attributes
@@ -1262,7 +1318,9 @@ def verify_preauth_error_zero_alloc_guardrails(
     """
     if not rel_posix.startswith(_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES):
         return
-    if "enum" not in filtered_raw or "String" not in filtered_raw:
+    if "enum" not in filtered_raw or not any(
+        tok in filtered_raw for tok in ("String", "Box", "Cow", "Vec")
+    ):
         return
 
     sym_idx = symbol_index_via_audit(filtered_raw)
@@ -1271,8 +1329,7 @@ def verify_preauth_error_zero_alloc_guardrails(
         for en in sym_idx.enums
         if not en.in_cfg_test
         and not en.in_fn_body
-        and en.name.endswith("Error")
-        and en.name not in _PREAUTH_LEGACY_STRING_ERROR_ENUM_ALLOWLIST
+        and en.name.endswith(_PREAUTH_ERROR_ENUM_SUFFIXES)
     ]
     if not candidate_enums:
         return
@@ -1288,12 +1345,13 @@ def verify_preauth_error_zero_alloc_guardrails(
         enum_start_off = line_ranges[en.start_line - 1][0]
         enum_end_off = line_ranges[en.end_line - 1][1]
         enum_slice = code_no_attrs[enum_start_off:enum_end_off]
-        rel_hit = _find_string_payload_offset_in_enum(enum_slice)
-        if rel_hit is not None:
+        hit = _find_heap_payload_offset_in_enum(enum_slice)
+        if hit is not None:
+            rel_hit, payload_ty = hit
             line_no = filtered_raw.count("\n", 0, enum_start_off + rel_hit) + 1
             errors.append(
                 f"{rel_posix}:{line_no}: preauth-error-zero-alloc lint: pre-auth/untrusted-input "
-                f"error enum `{en.name}` must not carry heap-allocated `String` payloads in "
+                f"error enum `{en.name}` must not carry heap-allocated `{payload_ty}` payloads in "
                 "variants; use fixed-capacity `stack_buf_primitives::InlineLabel` instead"
             )
 

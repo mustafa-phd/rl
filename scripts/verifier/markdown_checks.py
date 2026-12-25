@@ -2377,6 +2377,14 @@ def verify_markdown_bold_delimiters(
                     else:
                         if right_flanking:
                             in_bold = False
+                        elif prev_punct and (not next_ws) and (not next_punct):
+                            snippet = line[max(0, i - 16) : min(n, j + 6)]
+                            errors.append(
+                                f"{rel}:{line_no}: glued closing bold delimiter '{snippet}' "
+                                "cannot close strong emphasis under CommonMark 0.31.2 §6.2 "
+                                "(insert a space after '**')"
+                            )
+                            in_bold = False
                         elif left_flanking:
                             in_bold = True
                 i = j
@@ -2606,6 +2614,17 @@ def verify_lesson_code_block_governance(
                                     f"declares `unsafe fn {fn_sym.name}` without a preceding "
                                     "'/// # Safety' or '// SAFETY:' comment"
                                 )
+            elif (
+                (expectation == "compile_fail" or "❌" in block.body)
+                and strip_line_comments(block.body).strip()
+            ):
+                sym_idx = symbol_index_via_audit(block.body)
+                if not sym_idx.parse_ok:
+                    errors.append(
+                        f"{rel}:{block.line_no}: lesson-governance lint: near-miss `rust,ignore` "
+                        "block with `// ❌` failed `syn` 2 Rust syntax audit; fix syntax errors so "
+                        "ignored near-miss examples remain valid Rust 2024 syntax"
+                    )
             continue
 
         skip_reason = should_skip_block(block)
@@ -2687,6 +2706,21 @@ def verify_lesson_code_block_governance(
                             "lesson-governance lint: compiled positive Rust block "
                             f"failed safety audit ({kind}: {detail})"
                         )
+                sym_idx = symbol_index_via_audit(block.body)
+                if sym_idx.parse_ok:
+                    body_lines = block.body.splitlines()
+                    for fn_sym in sym_idx.functions:
+                        if (
+                            fn_sym.is_unsafe
+                            and not fn_sym.in_trait_impl
+                            and not _unsafe_fn_has_safety_doc(body_lines, fn_sym.start_line)
+                        ):
+                            errors.append(
+                                f"{rel}:{block.line_no} (block line {fn_sym.start_line}): "
+                                "lesson-governance lint: compiled positive Rust block "
+                                f"declares `unsafe fn {fn_sym.name}` without a preceding "
+                                "'/// # Safety' or '// SAFETY:' comment"
+                            )
 
         if expectation == "compile_fail":
             expected_codes = extract_block_expected_error_codes(block)
@@ -2774,6 +2808,12 @@ def _check_balanced_delimiters(masked: str) -> Optional[str]:
     return None
 
 
+_EXTERNAL_SAFE_GLOB_USE_RE = re.compile(
+    r"(?:::prelude::\*|Error::\{[^}]*\*\})"
+)
+_EXTERNAL_MULTIPART_CHUNK_RE = re.compile(r"الجزء\s+\d+/\d+")
+
+
 def verify_external_snippet_hygiene(
     md_file: pathlib.Path,
     rust_blocks: Sequence[CodeBlock],
@@ -2786,22 +2826,22 @@ def verify_external_snippet_hygiene(
     1. Balanced `()`, `[]`, and `{}` delimiters.
     2. No bare executable top-level statements outside a `fn`/item/macro block
        (exempting pure short `rust,ignore` inline excerpts tagged `مقتطف` with no item declarations).
-    3. No undefined local `snake_case` helper function calls (accounting for sibling
-       chunks in the same lesson, `use` imports, local bindings, and std prelude).
+    3. No undefined local `snake_case` helper function calls within each block's own scope
+       (only explicitly tagged multi-part file chunks `الجزء N/M` share sibling definitions, and
+       only known safe prelude/enum-variant glob imports bypass undefined-helper checks).
     """
     rel = md_file.relative_to(repo_root)
     if not (rel.parts and rel.parts[0].startswith("level-") and rel.suffix == ".md"):
         return
 
-    lesson_fn_defs: Set[str] = set()
+    multipart_fn_defs: Set[str] = set()
     for blk in rust_blocks:
         sym_idx = symbol_index_via_audit(blk.body)
         if sym_idx.parse_ok:
-            lesson_fn_defs.update(fn.name for fn in sym_idx.functions)
-        else:
-            blk_masked = _mask_rust_strings_and_comments(blk.body)
-            for fm in _EXTERNAL_FN_DEF_RE.finditer(blk_masked):
-                lesson_fn_defs.add(fm.group(1))
+            multipart_fn_defs.update(fn.name for fn in sym_idx.functions)
+        blk_masked = _mask_rust_strings_and_comments(blk.body)
+        for fm in _EXTERNAL_FN_DEF_RE.finditer(blk_masked):
+            multipart_fn_defs.add(fm.group(1))
 
     for block in rust_blocks:
         if "// [خارجي:" not in block.body:
@@ -2869,17 +2909,31 @@ def verify_external_snippet_hygiene(
                     elif ch == ";" and depth == 0:
                         in_item_header = False
 
-        # 3. No undefined local helper calls
-        has_glob_use = False
-        defined: Set[str] = set(_EXTERNAL_RUST_KEYWORDS) | set(_EXTERNAL_STD_PRELUDE_FNS) | lesson_fn_defs
+        # 3. No undefined local helper calls (block-local scope; narrowed glob exemption)
+        block_fn_defs: Set[str] = set()
+        sym_idx = symbol_index_via_audit(block.body)
+        if sym_idx.parse_ok:
+            block_fn_defs.update(fn.name for fn in sym_idx.functions)
+        for fm in _EXTERNAL_FN_DEF_RE.finditer(masked):
+            block_fn_defs.add(fm.group(1))
+
+        defined: Set[str] = set(_EXTERNAL_RUST_KEYWORDS) | set(_EXTERNAL_STD_PRELUDE_FNS) | block_fn_defs
+        if _EXTERNAL_MULTIPART_CHUNK_RE.search(first_comment):
+            defined |= multipart_fn_defs
+
+        has_safe_glob_use = False
+        has_unsafe_glob_use = False
         for um in _EXTERNAL_USE_STMT_RE.finditer(masked):
             utext = um.group(0)
             if "*" in utext:
-                has_glob_use = True
+                if _EXTERNAL_SAFE_GLOB_USE_RE.search(utext):
+                    has_safe_glob_use = True
+                else:
+                    has_unsafe_glob_use = True
             for ident in re.findall(r"\b([a-z_][a-z0-9_]*)\b", utext):
                 defined.add(ident)
 
-        if has_glob_use:
+        if has_safe_glob_use and not has_unsafe_glob_use:
             continue
 
         cleaned = _EXTERNAL_ATTR_RE.sub(" ", _strip_macro_rules_bodies(masked))
@@ -4434,13 +4488,19 @@ def verify_rebuilt_non_rust_line_lengths(
                 )
 
 
+_REBUILT_OPENING_MAX_NON_EMPTY_LINES = 15
+_DEFERRED_WAVE2C_OPENING_CRATES_RE = re.compile(
+    r"\b(?:tonic|async_graphql|async-graphql)\b"
+)
+
+
 def verify_rebuilt_level_guardrails(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce rebuilt-level structural guardrails (working opening, appendix, non-Rust line width).
+    """Enforce rebuilt-level structural guardrails (working opening <= 15 lines, 4-step flow, appendix, non-Rust line width).
 
     Scoped to `REBUILT_WORKING_OPENING_LEVELS`, `REBUILT_APPENDIX_LEVELS`, and
     `REBUILT_STRICT_NON_RUST_LINE_LEVELS` across rebuilt applied levels.
@@ -4450,6 +4510,15 @@ def verify_rebuilt_level_guardrails(
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
     level_dir = rel.parts[0]
+    prose_lines = list(strip_fenced_blocks_for_links(text))
+    appendix_line_no: Optional[int] = next(
+        (
+            line_no
+            for line_no, raw_line in prose_lines
+            if HARDENING_APPENDIX_HEADING_RE.match(raw_line)
+        ),
+        None,
+    )
 
     if level_dir in REBUILT_WORKING_OPENING_LEVELS:
         rust_blocks = [
@@ -4462,6 +4531,33 @@ def verify_rebuilt_level_guardrails(
             )
         else:
             first_block = rust_blocks[0]
+            non_empty_lines = [ln for ln in first_block.body.splitlines() if ln.strip()]
+            if len(non_empty_lines) > _REBUILT_OPENING_MAX_NON_EMPTY_LINES:
+                errors.append(
+                    f"{rel_posix}:{first_block.line_no}: working-opening lint: opening Rust block "
+                    f"has {len(non_empty_lines)} non-empty lines (exceeds strict limit of "
+                    f"{_REBUILT_OPENING_MAX_NON_EMPTY_LINES} lines); tighten the opening program"
+                )
+            if rel.name != "99-ext-typestate.md":
+                # 4-step structure guard: concept-first prose before opening block, opening block
+                # before hardening appendix.
+                has_pre_opening_prose = any(
+                    line_no < first_block.line_no
+                    and raw_line.strip()
+                    and not raw_line.lstrip().startswith("#")
+                    for line_no, raw_line in prose_lines
+                )
+                if not has_pre_opening_prose:
+                    errors.append(
+                        f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: rebuilt lesson "
+                        "must introduce the concept/mental model in Arabic prose before the "
+                        "opening Rust block"
+                    )
+                if appendix_line_no is not None and first_block.line_no > appendix_line_no:
+                    errors.append(
+                        f"{rel_posix}:{first_block.line_no}: rebuilt-4step lint: opening Rust "
+                        "block must appear before the `## ملحق:` hardening appendix"
+                    )
             lowered_tokens = {tok.lower() for tok in first_block.info_tokens}
             expectation, _ = classify_block(first_block)
             if "ignore" in lowered_tokens:
@@ -4505,10 +4601,15 @@ def verify_rebuilt_level_guardrails(
                                 fn.name == "main" and not fn.in_fn_body
                                 for fn in sym_idx.functions
                             )
-                            if not (
-                                first_nonempty.startswith("// [خارجي:")
+                            is_deferred_l05_extern = (
+                                level_dir == "level-05-web-and-databases"
+                                and first_nonempty.startswith("// [خارجي:")
                                 and has_top_main
-                            ):
+                                and bool(
+                                    _DEFERRED_WAVE2C_OPENING_CRATES_RE.search(first_block.body)
+                                )
+                            )
+                            if not is_deferred_l05_extern:
                                 errors.append(
                                     f"{rel_posix}:{first_block.line_no}: working-opening lint: "
                                     f"opening Rust block is silently uncompiled/skipped ({skip_reason}); "
@@ -4516,11 +4617,7 @@ def verify_rebuilt_level_guardrails(
                                 )
 
     if level_dir in REBUILT_APPENDIX_LEVELS and rel.name != "99-ext-typestate.md":
-        has_appendix = any(
-            HARDENING_APPENDIX_HEADING_RE.match(raw_line)
-            for _, raw_line in strip_fenced_blocks_for_links(text)
-        )
-        if not has_appendix:
+        if appendix_line_no is None:
             errors.append(
                 f"{rel_posix}:1: hardening-appendix lint: rebuilt lesson is missing a dedicated "
                 "`## ملحق:` hardening appendix heading for advanced internals"
@@ -4854,7 +4951,7 @@ def verify_let_underscore_drop_myth(
             )
 
 
-_GARBLED_ARABIC_RANDOMIZE_RE = re.compile(r"[يت]ُ?عشوائي")
+_GARBLED_ARABIC_RANDOMIZE_RE = re.compile(r"[يتم]ُ?عشوائي")
 _ARABIC_REACTOR_TERM_RE = re.compile(
     r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?مفاعل(?:ه|ها|ات)?(?=$|[^\u0621-\u064A])"
 )
@@ -4866,16 +4963,12 @@ def verify_arabic_terminology_hygiene(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Flag garbled Arabic `يُعشوائي` and confusing `مفاعل` (use `Reactor`) in `level-*/**/*.md`."""
+    """Flag garbled Arabic `يُعشوائي`/`تُعشوائي`/`مُعشوائي` and confusing `مفاعل` (use `Reactor`) across all repo `.md` files (skipping fenced code blocks)."""
     rel = file_path.relative_to(repo_root)
-    if (
-        not rel.parts
-        or not rel.parts[0].startswith("level-")
-        or rel.suffix.lower() != ".md"
-    ):
+    if rel.suffix.lower() != ".md":
         return
     rel_posix = rel.as_posix()
-    for line_no, line in enumerate(text.splitlines(), 1):
+    for line_no, line in strip_fenced_blocks_for_links(text):
         m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(line)
         if m_rand:
             errors.append(

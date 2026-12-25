@@ -56,7 +56,6 @@ _FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
             "_check_repeated_uncached_include_str_parses",
             "verify_drill_harness_guard_coverage",
             "verify_embedded_drill_solutions_and_l05_anti_spoilers",
-            "verify_ex10_nostd_mmio_parity",
             "verify_exercise_guard_anti_regression",
             "verify_exercise_structural_and_level3_parity",
             "verify_level09_structural_anti_spoilers",
@@ -84,7 +83,6 @@ _FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
             "verify_level09_security_parity",
             "verify_rust_file_security_drift_guardrails",
             "verify_security_drift_guardrails",
-            "verify_ssrf_numeric_ip_pinning_guardrails",
             "verify_stack_buf_and_zeroization_guardrails",
             "verify_ttl_store_consumer_hygiene",
         }
@@ -290,13 +288,13 @@ def verify_verifier_meta_lint(
                         "`ex-guard-audit` via `verifier.rust_audit`"
                     )
 
-        # 3) Forbid new `_mask_rust_strings_and_comments`-based Rust syntax parsers.
+        # 3) Forbid new `_mask_rust_strings_and_comments`-based Rust syntax parsers
+        #    and ratchet `_FROZEN_MASK_RUST_CALLERS` downward when callers migrate off it.
         allowed_mask_callers = _FROZEN_MASK_RUST_CALLERS.get(rel_posix, frozenset())
+        active_allowed_mask_callers: Set[str] = set()
         for stmt in tree.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if stmt.name == "_mask_rust_strings_and_comments":
-                    continue
-                if stmt.name in allowed_mask_callers:
                     continue
                 for sub in ast.walk(stmt):
                     if (
@@ -304,33 +302,39 @@ def verify_verifier_meta_lint(
                         and isinstance(sub.ctx, ast.Load)
                         and sub.id == "_mask_rust_strings_and_comments"
                     ):
-                        errors.append(
-                            f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden new "
-                            f"`_mask_rust_strings_and_comments` caller in `{stmt.name}`; "
-                            "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
-                            "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
-                            "of hand-rolled regex Rust syntax parsing"
-                        )
+                        if stmt.name in allowed_mask_callers:
+                            active_allowed_mask_callers.add(stmt.name)
+                        else:
+                            errors.append(
+                                f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden new "
+                                f"`_mask_rust_strings_and_comments` caller in `{stmt.name}`; "
+                                "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
+                                "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
+                                "of hand-rolled regex Rust syntax parsing"
+                            )
                         break
             elif isinstance(stmt, ast.ClassDef):
                 for item in stmt.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         qual = f"{stmt.name}.{item.name}"
-                        if qual in allowed_mask_callers or item.name in allowed_mask_callers:
-                            continue
                         for sub in ast.walk(item):
                             if (
                                 isinstance(sub, ast.Name)
                                 and isinstance(sub.ctx, ast.Load)
                                 and sub.id == "_mask_rust_strings_and_comments"
                             ):
-                                errors.append(
-                                    f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden new "
-                                    f"`_mask_rust_strings_and_comments` caller in `{qual}`; "
-                                    "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
-                                    "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
-                                    "of hand-rolled regex Rust syntax parsing"
-                                )
+                                if qual in allowed_mask_callers:
+                                    active_allowed_mask_callers.add(qual)
+                                elif item.name in allowed_mask_callers:
+                                    active_allowed_mask_callers.add(item.name)
+                                else:
+                                    errors.append(
+                                        f"{rel_posix}:{sub.lineno}: verifier-meta-lint: forbidden new "
+                                        f"`_mask_rust_strings_and_comments` caller in `{qual}`; "
+                                        "use cached `symbol_index_via_audit` / `get_rust_symbol_index` / "
+                                        "`audit_ast_checks_via_audit` via `verifier.rust_audit` instead "
+                                        "of hand-rolled regex Rust syntax parsing"
+                                    )
                                 break
             elif not isinstance(stmt, (ast.Import, ast.ImportFrom)):
                 for sub in ast.walk(stmt):
@@ -345,3 +349,10 @@ def verify_verifier_meta_lint(
                             "to `ex-guard-audit` via `verifier.rust_audit`"
                         )
                         break
+
+        for stale_caller in sorted(allowed_mask_callers - active_allowed_mask_callers):
+            errors.append(
+                f"{rel_posix}:1: verifier-meta-lint: stale `_FROZEN_MASK_RUST_CALLERS` entry "
+                f"`{stale_caller}` no longer references `_mask_rust_strings_and_comments`; "
+                "remove it from `_FROZEN_MASK_RUST_CALLERS` to ratchet the ceiling downward"
+            )

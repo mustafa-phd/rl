@@ -68,10 +68,10 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 42 اختبارًا: 35 قياسيًا و`Tokio` + 7 `loom`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 45 اختبارًا: 38 قياسيًا و`Tokio` + 7 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **42 اختبارًا** (بمجموع 34 اختبار وحدة تشمل 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
-  - **الاختبارات القياسية و `Tokio` (35 اختبارًا: 34 اختبار وحدة تشمل 3 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` الآمن بـ `Release`/`Acquire` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، وعقدة `RaftNode<S>` ومحاكي `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **45 اختبارًا** (بمجموع 37 اختبار وحدة تشمل 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
+  - **الاختبارات القياسية و `Tokio` (38 اختبارًا: 37 اختبار وحدة تشمل 3 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` الآمن بـ `Release`/`Acquire` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، وعقدة `RaftNode<S>` ومحاكي `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
   - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و `OnceSignal` و `DropBarrier`، والطابور الحلقي MPMC في `src/lock_free.rs`، واختبار سباق check-then-act في `BoundedPermitPool` ضمن `src/milestone.rs`:
 
 ```bash
@@ -94,7 +94,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 42 في `ex-04-atomics` (35 قياسيًا تشمل اختبارات `tokio_patterns::*` الثلاثة و`drills_compile_and_pass` و`raft::tests::*` و`milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 45 في `ex-04-atomics` (38 قياسيًا تشمل اختبارات `tokio_patterns::*` الثلاثة و`drills_compile_and_pass` و`raft::tests::*` و`milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 6 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.

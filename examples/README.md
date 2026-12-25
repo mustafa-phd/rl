@@ -4,7 +4,7 @@
 
 يوضّح الجدول أدناه الحزم الـ 28 (المستويات 1–12 بما فيها `level-09-fuzz` والحزم المشتركة `authority-primitives` و`bounded-io-primitives` و`checksum-primitives` و`redact-primitives` و`secret-primitives` و`stack-buf-primitives` و`token-primitives` و`ttl-store` و`graphql-guard-primitives` و`rl-alloc-counter` و`rl-test-utils`) وأمر التحقق لكل منها.
 
-> **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (بصفر تبعيات خارجية وقت التشغيل، مع `ex-guard-kit` الذي يسحب `proc-macro2`/`quote`/`syn` و`rl-test-utils` في `[dev-dependencies]`، و`loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`) في [`../exercises/README.md`](../exercises/README.md).
+> **تبحث عن تمارين غير محلولة بأسلوب Rustlings؟** تصفّح مساحة عمل مختبرات البداية ذات الاختبارات الفاشلة عمدًا (8 مختبرات بـ `[dependencies]` فارغ، و3 بتبعيات مسار محلية، و`ex-04-atomics` مع `tokio`، إضافةً إلى `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]` و`loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`../exercises/README.md`](../exercises/README.md).
 
 ## محتوى مساحة العمل (28 حزمة)
 

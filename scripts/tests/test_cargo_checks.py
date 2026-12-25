@@ -3908,5 +3908,123 @@ class TestExternalCrateCompilation(unittest.TestCase):
             self.assertEqual(errors, [])
 
 
+class TestWave2B1ExternalExecutionAndCompileFail(unittest.TestCase):
+    REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+    def test_external_test_executes_assertions_and_decrements_skipped(self) -> None:
+        pass_block = verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / "level-08-performance-simd-and-profiling" / "05-demo.md",
+            line_no=10,
+            fence_len=3,
+            info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n\n"
+                "#[test]\n"
+                "fn compact_inline_ok() {\n"
+                '    let s = CompactString::new("rust");\n'
+                "    assert_eq!(s.len(), 4);\n"
+                "}\n"
+            ),
+        )
+        fail_block = verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / "level-08-performance-simd-and-profiling" / "05-demo.md",
+            line_no=25,
+            fence_len=3,
+            info="rust",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "use compact_str::CompactString;\n\n"
+                "#[test]\n"
+                "fn compact_assertion_fails() {\n"
+                '    let s = CompactString::new("rust");\n'
+                "    assert_eq!(s.len(), 999);\n"
+                "}\n"
+            ),
+        )
+        stats = verify_course.Stats(skipped=1)
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [pass_block],
+                self.REPO_ROOT,
+                pathlib.Path(tmp),
+                stats,
+                errors,
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 1)
+        self.assertEqual(stats.skipped, 0)
+
+        fail_stats = verify_course.Stats(skipped=1)
+        fail_errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [fail_block],
+                self.REPO_ROOT,
+                pathlib.Path(tmp),
+                fail_stats,
+                fail_errors,
+            )
+        self.assertTrue(
+            any("test execution failed" in e for e in fail_errors),
+            fail_errors,
+        )
+
+    def test_external_compile_fail_enforces_expected_error_code(self) -> None:
+        good_cf = verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / "level-08-performance-simd-and-profiling" / "05-demo.md",
+            line_no=40,
+            fence_len=3,
+            info="rust,compile_fail",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "// ❌ E0308\n"
+                "use compact_str::CompactString;\n"
+                'pub fn bad() -> u32 { CompactString::new("x") }\n'
+            ),
+        )
+        bad_cf = verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / "level-08-performance-simd-and-profiling" / "05-demo.md",
+            line_no=50,
+            fence_len=3,
+            info="rust,compile_fail",
+            body=(
+                "// [خارجي: يتطلب compact_str]\n"
+                "// ❌ E0308\n"
+                "use compact_str::CompactString;\n"
+                'pub fn actually_ok() -> usize { CompactString::new("x").len() }\n'
+            ),
+        )
+        stats = verify_course.Stats(skipped=1)
+        errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [good_cf],
+                self.REPO_ROOT,
+                pathlib.Path(tmp),
+                stats,
+                errors,
+            )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats.external_ok, 1)
+        self.assertEqual(stats.skipped, 0)
+
+        bad_stats = verify_course.Stats(skipped=1)
+        bad_errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [bad_cf],
+                self.REPO_ROOT,
+                pathlib.Path(tmp),
+                bad_stats,
+                bad_errors,
+            )
+        self.assertTrue(
+            any("unexpectedly compiled" in e for e in bad_errors),
+            bad_errors,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
