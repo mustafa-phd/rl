@@ -14,6 +14,7 @@ import json
 import os
 import pathlib
 import subprocess
+import threading
 import weakref
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
@@ -398,6 +399,7 @@ class _AuditWorker:
     def __init__(self, bin_path: pathlib.Path) -> None:
         self.bin_path = bin_path
         self.proc: Optional[subprocess.Popen[str]] = None
+        self._lock = threading.Lock()
 
     def _start(self) -> subprocess.Popen[str]:
         proc = subprocess.Popen(
@@ -412,7 +414,7 @@ class _AuditWorker:
         self.proc = proc
         return proc
 
-    def close(self) -> None:
+    def _close_unlocked(self) -> None:
         proc = self.proc
         self.proc = None
         if proc is None:
@@ -443,6 +445,10 @@ class _AuditWorker:
                     except OSError:
                         pass
 
+    def close(self) -> None:
+        with self._lock:
+            self._close_unlocked()
+
     def _read_stderr_snippet(self, proc: subprocess.Popen[str]) -> str:
         if proc.stderr is None:
             return ""
@@ -454,44 +460,46 @@ class _AuditWorker:
         return ""
 
     def request(self, payload_str: str) -> str:
-        last_error = ""
-        for attempt in range(2):
-            proc = self.proc
-            if proc is None or proc.poll() is not None:
-                self.close()
-                proc = self._start()
-            assert proc.stdin is not None and proc.stdout is not None
-            try:
-                proc.stdin.write(payload_str + "\n")
-                proc.stdin.flush()
-                line = proc.stdout.readline()
-            except (BrokenPipeError, OSError) as exc:
-                last_error = f"{type(exc).__name__}: {exc}"
-                stderr_text = self._read_stderr_snippet(proc)
-                if stderr_text:
-                    last_error = f"{last_error}; stderr: {stderr_text}"
-                self.close()
-                if attempt == 0:
-                    continue
-                raise RuntimeError(
-                    f"ex-guard-audit --serve-ndjson pipe failed after retry: {last_error}"
-                ) from exc
-            if not line:
-                rc = proc.poll()
-                stderr_text = self._read_stderr_snippet(proc)
-                last_error = f"unexpected EOF (exit {rc})"
-                if stderr_text:
-                    last_error = f"{last_error}: {stderr_text}"
-                self.close()
-                if attempt == 0:
-                    continue
-                raise RuntimeError(
-                    f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
-                )
-            return line
-        raise RuntimeError(f"ex-guard-audit --serve-ndjson failed: {last_error}")
+        with self._lock:
+            last_error = ""
+            for attempt in range(2):
+                proc = self.proc
+                if proc is None or proc.poll() is not None:
+                    self._close_unlocked()
+                    proc = self._start()
+                assert proc.stdin is not None and proc.stdout is not None
+                try:
+                    proc.stdin.write(payload_str + "\n")
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                except (BrokenPipeError, OSError) as exc:
+                    last_error = f"{type(exc).__name__}: {exc}"
+                    stderr_text = self._read_stderr_snippet(proc)
+                    if stderr_text:
+                        last_error = f"{last_error}; stderr: {stderr_text}"
+                    self._close_unlocked()
+                    if attempt == 0:
+                        continue
+                    raise RuntimeError(
+                        f"ex-guard-audit --serve-ndjson pipe failed after retry: {last_error}"
+                    ) from exc
+                if not line:
+                    rc = proc.poll()
+                    stderr_text = self._read_stderr_snippet(proc)
+                    last_error = f"unexpected EOF (exit {rc})"
+                    if stderr_text:
+                        last_error = f"{last_error}: {stderr_text}"
+                    self._close_unlocked()
+                    if attempt == 0:
+                        continue
+                    raise RuntimeError(
+                        f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
+                    )
+                return line
+            raise RuntimeError(f"ex-guard-audit --serve-ndjson failed: {last_error}")
 
 
+_WORKERS_LOCK = threading.Lock()
 _SNAPSHOT_WORKERS: "weakref.WeakKeyDictionary[RepoSnapshot, _AuditWorker]" = (
     weakref.WeakKeyDictionary()
 )
@@ -500,18 +508,22 @@ _LIVE_WORKERS: Set[_AuditWorker] = set()
 
 def close_snapshot_audit_worker(snap: RepoSnapshot) -> None:
     """Close any persistent `ex-guard-audit --serve-ndjson` worker bound to `snap`."""
-    worker = _SNAPSHOT_WORKERS.pop(snap, None)
+    with _WORKERS_LOCK:
+        worker = _SNAPSHOT_WORKERS.pop(snap, None)
+        if worker is not None:
+            _LIVE_WORKERS.discard(worker)
     if worker is not None:
-        _LIVE_WORKERS.discard(worker)
         worker.close()
 
 
 def close_all_audit_workers() -> None:
     """Close all active persistent `ex-guard-audit` workers (invoked on process exit)."""
-    for worker in list(_LIVE_WORKERS):
-        _LIVE_WORKERS.discard(worker)
+    with _WORKERS_LOCK:
+        workers = list(_LIVE_WORKERS)
+        _LIVE_WORKERS.clear()
+        _SNAPSHOT_WORKERS.clear()
+    for worker in workers:
         worker.close()
-    _SNAPSHOT_WORKERS.clear()
 
 
 register_snapshot_close_hook(close_snapshot_audit_worker)
@@ -519,14 +531,20 @@ atexit.register(close_all_audit_workers)
 
 
 def _get_snapshot_worker(snap: RepoSnapshot, bin_path: pathlib.Path) -> _AuditWorker:
-    worker = _SNAPSHOT_WORKERS.get(snap)
-    if worker is not None and worker.bin_path != bin_path:
-        close_snapshot_audit_worker(snap)
-        worker = None
-    if worker is None:
-        worker = _AuditWorker(bin_path)
-        _SNAPSHOT_WORKERS[snap] = worker
-        _LIVE_WORKERS.add(worker)
+    stale_worker: Optional[_AuditWorker] = None
+    with _WORKERS_LOCK:
+        worker = _SNAPSHOT_WORKERS.get(snap)
+        if worker is not None and worker.bin_path != bin_path:
+            stale_worker = _SNAPSHOT_WORKERS.pop(snap, None)
+            if stale_worker is not None:
+                _LIVE_WORKERS.discard(stale_worker)
+            worker = None
+        if worker is None:
+            worker = _AuditWorker(bin_path)
+            _SNAPSHOT_WORKERS[snap] = worker
+            _LIVE_WORKERS.add(worker)
+    if stale_worker is not None:
+        stale_worker.close()
     return worker
 
 

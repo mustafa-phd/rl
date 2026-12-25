@@ -327,12 +327,41 @@ def _has_unavailable_external_crate(
     return False
 
 
+def _collect_declared_examples_deps(repo_root: pathlib.Path) -> Set[str]:
+    """Return normalized crate names declared directly in `examples/Cargo.toml` or member manifests."""
+    declared: Set[str] = set()
+    examples_dir = repo_root / "examples"
+    root_manifest = examples_dir / "Cargo.toml"
+    if not root_manifest.is_file():
+        return declared
+    manifests = [root_manifest]
+    for member in _parse_workspace_members(root_manifest):
+        m_path = examples_dir / member / "Cargo.toml"
+        if m_path.is_file():
+            manifests.append(m_path)
+    for manifest in manifests:
+        try:
+            data = tomllib.loads(snapshot_read_text(manifest))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for section in (
+            data.get("workspace", {}).get("dependencies", {}),
+            data.get("dependencies", {}),
+            data.get("dev-dependencies", {}),
+            data.get("build-dependencies", {}),
+        ):
+            if isinstance(section, dict):
+                for dep_name in section:
+                    declared.add(str(dep_name).replace("-", "_"))
+    return declared
+
+
 def classify_external_rust_block(
     block: CodeBlock,
     *,
     available_externs: Optional[Set[str]] = None,
 ) -> Optional[str]:
-    """Return `'bin'`, `'lib'`, or `'proc-macro'` if a skipped Rust block should be
+    """Return `'test'`, `'bin'`, `'lib'`, or `'proc-macro'` if a skipped Rust block should be
     compiled against the `examples/` workspace, or `None` if genuinely non-compilable.
 
     When `available_externs` is supplied (from `resolve_examples_workspace_externs`),
@@ -344,7 +373,7 @@ def classify_external_rust_block(
         return None
     if should_skip_block(block) is None:
         return None
-    if "ignore" in tokens or "compile_fail" in tokens or "// ❌" in block.body:
+    if "compile_fail" in tokens or "// ❌" in block.body:
         return None
 
     first_nonempty = next(
@@ -353,20 +382,31 @@ def classify_external_rust_block(
     if first_nonempty.startswith(("// [أداة:", "// [ليلي:", "// [no_std:")):
         return None
 
-    code_no_comments = strip_line_comments(block.body)
-    if not code_no_comments.strip():
+    masked = _mask_rust_strings_and_comments(block.body)
+    if not masked.strip():
         return None
-    if _EXT_NIGHTLY_FEATURE_RE.search(code_no_comments):
+    if _EXT_NIGHTLY_FEATURE_RE.search(masked):
         return None
-    if _has_unavailable_external_crate(code_no_comments, available_externs):
+    if _has_unavailable_external_crate(masked, available_externs):
         return None
     if first_nonempty.startswith("// [خارجي:") and _has_unavailable_external_crate(
         first_nonempty.replace("-", "_"), available_externs
     ):
         return None
 
+    if "ignore" in tokens:
+        # Allow host-compilable Level 10 external blocks tagged `rust,ignore` when their
+        # Level 10 host crate(s) are explicitly present in `available_externs`.
+        if available_externs is None or not first_nonempty.startswith("// [خارجي:"):
+            return None
+        masked_idents = set(_EXT_IDENT_RE.findall(masked))
+        if not (masked_idents & (LEVEL10_HOST_EXTERNAL_CRATES & available_externs)):
+            return None
+
     sym_idx = symbol_index_via_audit(block.body)
     if sym_idx.parse_ok:
+        if any(fn.is_test for fn in sym_idx.functions):
+            return "test"
         if any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
             return "bin"
         if any(fn.is_proc_macro for fn in sym_idx.functions):
@@ -386,7 +426,8 @@ def classify_external_rust_block(
             return "lib"
         return None
 
-    masked = _mask_rust_strings_and_comments(block.body)
+    if "#[test]" in masked or "::test]" in masked:
+        return "test"
     if _EXT_FN_MAIN_RE.search(masked):
         return "bin"
     if _EXT_PROC_MACRO_RE.search(masked):
@@ -536,7 +577,10 @@ def verify_external_rust_blocks(
         errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
         return
 
-    available_externs = set(extern_map.keys())
+    declared_deps = _collect_declared_examples_deps(repo_root)
+    available_externs = set(extern_map.keys()) - (
+        LEVEL10_HOST_EXTERNAL_CRATES - declared_deps
+    )
     eligible: List[Tuple[CodeBlock, str]] = []
     for block in prospective:
         crate_type = classify_external_rust_block(
@@ -572,15 +616,23 @@ def verify_external_rust_blocks(
             "rustc",
             "--edition",
             REQUIRED_WORKSPACE_EDITION,
-            "--crate-type",
-            crate_type,
             "--emit=metadata",
+            "-W",
+            "unsafe_op_in_unsafe_fn",
+            "-A",
+            "dead_code",
+            "-D",
+            "warnings",
             "-o",
             str(out_path),
             str(src_path),
         ]
-        if crate_type == "proc-macro":
-            cmd.extend(["--extern", "proc_macro"])
+        if crate_type == "test":
+            cmd.append("--test")
+        else:
+            cmd.extend(["--crate-type", crate_type])
+            if crate_type == "proc-macro":
+                cmd.extend(["--extern", "proc_macro"])
         cmd.extend(dep_flags)
 
         masked = _mask_rust_strings_and_comments(block.body)

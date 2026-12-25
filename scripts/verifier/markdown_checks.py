@@ -63,6 +63,7 @@ from verifier.core import (  # noqa: E402
     COURSE_FORBIDDEN_RUSQLITE_RE,
     COURSE_FORBIDDEN_WASM_RE,
     COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE,
+    COURSE_FORBIDDEN_WORDPRESS_RE,
     CROSS_LEVEL_TOPIC_OWNERS,
     CodeBlock,
     CrossLevelTopicOwnershipRule,
@@ -319,8 +320,6 @@ def verify_index_and_manifest_parity(
 UNTRUSTED_MIRROR_DOMAINS: frozenset[str] = frozenset({"practice-rust.beatai.org"})
 
 PLAIN_HTTP_URL_RE = re.compile(r"https?://[^\s<>)\]]+")
-
-MARKDOWN_HTTP_LINK_URL_RE = re.compile(r"\[[^\]]+\]\((https?://[^)\s]+)\)")
 
 
 
@@ -794,7 +793,11 @@ def _check_domain_topic_ownership(
     rule: CrossLevelTopicOwnershipRule,
     errors: List[str],
 ) -> None:
-    if level_num < rule.min_enforced_level or rel in rule.canonical_owners:
+    if (
+        level_num < rule.min_enforced_level
+        or rel in rule.canonical_owners
+        or rel in rule.allowed_bridge_files
+    ):
         return
 
     owners_desc = _format_topic_owners(rule.canonical_owners, rule.owner_labels)
@@ -2437,7 +2440,6 @@ def verify_len_structure(
         enforced_levels=source_url_levels,
     )
     verify_lesson_line_count(file_path, text, repo_root, errors)
-    verify_excluded_platform_domains(file_path, text, repo_root, errors)
     verify_level05_03_regression_guards(file_path, text, repo_root, errors)
     verify_level08_regression_guards(file_path, text, repo_root, errors)
 
@@ -2606,11 +2608,28 @@ def verify_lesson_code_block_governance(
                 (line.strip() for line in block.body.splitlines() if line.strip()),
                 "",
             )
-            if first_nonempty.startswith("// [no_std:") and expectation in (
-                "positive",
-                "positive_norun",
+            if (
+                expectation in ("positive", "positive_norun")
+                and "❌" not in block.body
+                and strip_line_comments(block.body).strip()
             ):
-                if "unsafe" in block.body:
+                is_verus_or_nightly_dsl = first_nonempty.startswith("// [ليلي:") or (
+                    first_nonempty.startswith("// [أداة:")
+                    and "verus" in first_nonempty.lower()
+                )
+                sym_idx = symbol_index_via_audit(block.body)
+                if not is_verus_or_nightly_dsl and not sym_idx.parse_ok:
+                    errors.append(
+                        f"{rel}:{block.line_no}: lesson-governance lint: skipped positive "
+                        "Rust block failed `syn` 2 Rust syntax audit (parse_error); fix syntax errors so "
+                        "skipped positive examples remain valid Rust 2024"
+                    )
+                elif sym_idx.parse_ok and "unsafe" in block.body:
+                    label = (
+                        "conceptual `no_std` positive Rust block"
+                        if first_nonempty.startswith("// [no_std:")
+                        else "skipped positive Rust block"
+                    )
                     for finding in audit_ast_checks_via_audit(
                         block.body, ["safety"], repo_root=repo_root
                     ):
@@ -2618,7 +2637,7 @@ def verify_lesson_code_block_governance(
                         if finding.get("kind") == "missing_safety_comment":
                             errors.append(
                                 f"{rel}:{block.line_no} (block line {inner_line}): "
-                                "lesson-governance lint: conceptual `no_std` positive Rust block "
+                                f"lesson-governance lint: {label} "
                                 "contains `unsafe {` without a preceding '// SAFETY:' comment"
                             )
                         else:
@@ -2626,8 +2645,19 @@ def verify_lesson_code_block_governance(
                             detail = finding.get("detail", "audit error")
                             errors.append(
                                 f"{rel}:{block.line_no} (block line {inner_line}): "
-                                "lesson-governance lint: conceptual `no_std` positive Rust block "
+                                f"lesson-governance lint: {label} "
                                 f"failed safety audit ({kind}: {detail})"
+                            )
+                    body_lines = block.body.splitlines()
+                    for fn_sym in sym_idx.functions:
+                        if fn_sym.is_unsafe and not _unsafe_fn_has_safety_doc(
+                            body_lines, fn_sym.start_line
+                        ):
+                            errors.append(
+                                f"{rel}:{block.line_no} (block line {fn_sym.start_line}): "
+                                f"lesson-governance lint: {label} "
+                                f"declares `unsafe fn {fn_sym.name}` without a preceding "
+                                "'/// # Safety' or '// SAFETY:' comment"
                             )
             continue
 
@@ -4193,8 +4223,15 @@ def verify_short_fn_main_wrappers(
             raw_lines = block.body.splitlines()
             has_plain_unit_main = False
             for fn in main_fns:
+                fn_start = max(0, fn.start_line - 1)
+                fn_end = min(len(raw_lines), max(fn.end_line, fn.start_line + 2))
+                sig_start = fn_start
+                for idx in range(fn_start, fn_end):
+                    if "fn" in raw_lines[idx] and "main" in raw_lines[idx]:
+                        sig_start = idx
+                        break
                 decl_window = "\n".join(
-                    raw_lines[max(0, fn.start_line - 1) : min(len(raw_lines), fn.start_line + 2)]
+                    raw_lines[sig_start : min(fn_end, sig_start + 3)]
                 )
                 if _PEDAGOGICAL_SHORT_FN_MAIN_RE.search(decl_window):
                     has_plain_unit_main = True
@@ -4771,11 +4808,10 @@ def verify_excluded_platform_domains(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Reject excluded Windows PE/COFF & MSVC and macOS/XNU/apple-darwin/Mach-O teaching across all 12 levels."""
+    """Reject excluded Windows PE/COFF & MSVC, macOS/XNU/apple-darwin/Mach-O, and WordPress terms across lessons, READMEs, and مصادر.txt."""
     rel = file_path.relative_to(repo_root)
-    if not _is_lesson_file(rel):
-        return
     rel_posix = rel.as_posix()
+    is_root_readme = rel == pathlib.Path("README.md")
 
     in_fence = False
     fence_char = ""
@@ -4791,16 +4827,22 @@ def verify_excluded_platform_domains(
             in_fence = False
             continue
 
+        allow_readme_out_of_scope_disclaimer = is_root_readme and bool(
+            README_OUT_OF_SCOPE_DISCLAIMER_RE.match(line)
+        )
+
         for m_win in LESSON_FORBIDDEN_WINDOWS_PE_RE.finditer(line):
             errors.append(
                 f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden Windows "
-                f"PE/COFF or MSVC reference `{m_win.group(0)}` in lesson; keep binary analysis "
+                f"PE/COFF or MSVC reference `{m_win.group(0)}` in {rel_posix}; keep binary analysis "
                 "focused on Linux ELF / portable Rust"
             )
         for m_mac in LESSON_FORBIDDEN_MACOS_DARWIN_RE.finditer(line):
+            if allow_readme_out_of_scope_disclaimer and m_mac.group(0).lower() == "xnu":
+                continue
             errors.append(
                 f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden macOS/XNU/Darwin "
-                f"reference `{m_mac.group(0)}` in lesson"
+                f"reference `{m_mac.group(0)}` in {rel_posix}"
             )
         if LESSON_MACHO_TERM_RE.search(line):
             stripped = line.strip()
@@ -4812,8 +4854,13 @@ def verify_excluded_platform_domains(
             if not is_incidental:
                 errors.append(
                     f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden Mach-O "
-                    "teaching content in lesson; keep binary format instruction focused on Linux ELF"
+                    f"teaching content in {rel_posix}; keep binary format instruction focused on Linux ELF"
                 )
+        for m_wp in COURSE_FORBIDDEN_WORDPRESS_RE.finditer(line):
+            errors.append(
+                f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden WordPress "
+                f"reference `{m_wp.group(0)}` in {rel_posix}"
+            )
 
 
 def verify_level05_03_regression_guards(

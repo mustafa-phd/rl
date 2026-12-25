@@ -3671,6 +3671,130 @@ class TestExternalCrateCompilation(unittest.TestCase):
             "lib",
         )
 
+    def test_classify_masks_string_literals_supports_test_and_l10_host_ignore(self) -> None:
+        # String literal "cookie" must not trigger unavailable-crate skipping for `cookie`.
+        axum_with_cookie_str = self._make_block(
+            '// [خارجي: يتطلب axum = "0.8"]\n'
+            "use axum::http::header;\n"
+            'pub fn header_name() -> &\'static str { let _ = header::COOKIE; "cookie" }\n',
+            rel_path="level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
+        )
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                axum_with_cookie_str, available_externs={"axum"}
+            ),
+            "lib",
+        )
+
+        # `#[test]` external block must classify as `"test"` so rustc uses `--test`.
+        test_block = self._make_block(
+            '// [خارجي: يتطلب serde = "1"]\n'
+            "#[test]\n"
+            "fn checks_serde_roundtrip() {\n"
+            "    assert_eq!(1 + 1, 2);\n"
+            "}\n",
+            rel_path="level-06-web-and-application-security/01-authentication-identity-and-ato.md",
+        )
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                test_block, available_externs={"serde"}
+            ),
+            "test",
+        )
+
+        # Level 10 `rust,ignore` block with `// [خارجي:` compiles when its crate is available.
+        l10_ignore_host = verify_course.CodeBlock(
+            file_path=pathlib.Path("level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md"),
+            line_no=161,
+            fence_len=3,
+            info="rust,ignore",
+            body=(
+                '// [خارجي: يتطلب rustix = "1"]\n'
+                "fn main() {\n"
+                "    let _ = rustix::process::getpid();\n"
+                "}\n"
+            ),
+        )
+        self.assertEqual(
+            verify_course.classify_external_rust_block(
+                l10_ignore_host, available_externs={"rustix"}
+            ),
+            "bin",
+        )
+        self.assertIsNone(
+            verify_course.classify_external_rust_block(
+                l10_ignore_host, available_externs={"tokio"}
+            )
+        )
+
+    def test_verify_external_rust_blocks_enforces_test_and_warning_lints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web-and-application-security" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+
+            # 1. Broken `#[test]` body must fail compilation under `--test`.
+            broken_test_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=10,
+                fence_len=3,
+                info="rust",
+                body=(
+                    '// [خارجي: يتطلب serde = "1"]\n'
+                    "#[test]\n"
+                    "fn broken_test() {\n"
+                    '    let x: u32 = "not_a_u32";\n'
+                    "    assert_eq!(x, 1);\n"
+                    "}\n"
+                ),
+            )
+            # 2. Unused variable warning in `lib` block must fail under `-D warnings`.
+            warning_lib_block = verify_course.CodeBlock(
+                file_path=lesson,
+                line_no=30,
+                fence_len=3,
+                info="rust",
+                body=(
+                    '// [خارجي: يتطلب serde = "1"]\n'
+                    "pub fn has_unused_var() -> u32 {\n"
+                    "    let unused_val = 42;\n"
+                    "    1\n"
+                    "}\n"
+                ),
+            )
+
+            (root / "examples").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\nmembers = []\n', encoding="utf-8"
+            )
+            tmp_dir = root / "tmp_build"
+            tmp_dir.mkdir(parents=True)
+
+            stats = verify_course.Stats()
+            errors: list[str] = []
+            with mock.patch.object(
+                verify_course._cargo_checks,
+                "resolve_examples_workspace_externs",
+                return_value=({"serde": root / "libserde.rlib"}, []),
+            ):
+                verify_course.verify_external_rust_blocks(
+                    [broken_test_block, warning_lib_block],
+                    root,
+                    tmp_dir,
+                    stats,
+                    errors,
+                )
+
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("01-demo.md:10" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("01-demo.md:30" in e for e in errors),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

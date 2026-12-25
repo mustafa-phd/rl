@@ -7504,6 +7504,117 @@ class TestAntiRegressionGatesRulesAToD(unittest.TestCase):
             )
             self.assertEqual(errors, [])
 
+    def test_rule_a_catches_raw_bool_auth_verifier_bypass(self) -> None:
+        bad_code = (
+            "pub fn verify_password(_user: &str, ok: bool) -> bool {\n"
+            "    ok\n"
+            "}\n"
+            "pub fn verify_totp(_code: &str, valid: bool) -> bool {\n"
+            "    valid\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_session_auth_security_drift_guardrails(
+            bad_code, "exercises/ex-06-web-security/src/auth.rs", errors
+        )
+        self.assertTrue(
+            any("verify_password" in e and "raw `bool`" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("verify_totp" in e and "raw `bool`" in e for e in errors),
+            errors,
+        )
+
+        # Replacing with real credential inputs passes cleanly.
+        good_code = (
+            "pub fn verify_password(_hash: &str, _password: &str) -> bool {\n"
+            "    false\n"
+            "}\n"
+        )
+        ok_errors: list[str] = []
+        verify_course.verify_session_auth_security_drift_guardrails(
+            good_code, "exercises/ex-06-web-security/src/auth.rs", ok_errors
+        )
+        self.assertEqual(ok_errors, [])
+
+    def test_rule_b_rejects_pinned_ip_only_ssrf_and_accepts_host_literal_check(self) -> None:
+        bad_code = (
+            "pub fn fetch_webhook_safely(raw: &str, pinned: std::net::SocketAddr) -> Result<(), ()> {\n"
+            "    if !raw.starts_with(\"https://\") || raw.contains('@') {\n"
+            "        return Err(());\n"
+            "    }\n"
+            "    if !is_public_ip(pinned.ip()) {\n"
+            "        return Err(());\n"
+            "    }\n"
+            "    Ok(())\n"
+            "}\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_ssrf_numeric_ip_pinning_guardrails(
+            bad_code, "exercises/ex-06-web-security/src/ssrf.rs", errors
+        )
+        self.assertTrue(
+            any("numeric IP literal" in e for e in errors),
+            errors,
+        )
+
+        # Adding explicit host-literal IP parsing passes cleanly.
+        good_code = (
+            "use std::net::IpAddr;\n"
+            "pub fn fetch_webhook_safely(raw: &str) -> Result<(), ()> {\n"
+            "    if !raw.starts_with(\"https://\") || raw.contains('@') {\n"
+            "        return Err(());\n"
+            "    }\n"
+            "    if raw.parse::<IpAddr>().is_ok() {\n"
+            "        return Err(());\n"
+            "    }\n"
+            "    Ok(())\n"
+            "}\n"
+        )
+        ok_errors: list[str] = []
+        verify_course.verify_ssrf_numeric_ip_pinning_guardrails(
+            good_code, "exercises/ex-06-web-security/src/ssrf.rs", ok_errors
+        )
+        self.assertEqual(ok_errors, [])
+
+    def test_rule_c_catches_pub_fields_on_added_security_structs(self) -> None:
+        struct_names = (
+            "AuthSession",
+            "PinnedWebhookTarget",
+            "ScopedToken",
+            "StoredPasskey",
+            "TenantScoped",
+        )
+        bad_code = (
+            "\n".join(
+                f"pub struct {name} {{ pub raw: String }}" for name in struct_names
+            )
+            + "\n"
+        )
+        errors: list[str] = []
+        verify_course.verify_auth_extractor_encapsulation_guardrails(
+            bad_code, "exercises/ex-06-web-security/src/models.rs", errors
+        )
+        for name in struct_names:
+            self.assertTrue(
+                any(name in e and "pub` fields" in e for e in errors),
+                f"expected pub-field error for {name}, got {errors}",
+            )
+
+        # Private fields pass cleanly.
+        good_code = (
+            "\n".join(
+                f"pub struct {name} {{ raw: String }}" for name in struct_names
+            )
+            + "\n"
+        )
+        ok_errors: list[str] = []
+        verify_course.verify_auth_extractor_encapsulation_guardrails(
+            good_code, "exercises/ex-06-web-security/src/models.rs", ok_errors
+        )
+        self.assertEqual(ok_errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()
