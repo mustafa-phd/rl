@@ -292,7 +292,7 @@ where
                 if let Some(attr) = try_parse_attr_from_stream(input) {
                     let _ = self.check(AstEvent::Attribute(&attr));
                 }
-            } else if input.peek(syn::Token![unsafe]) && input.peek2(syn::token::Brace) {
+            } else if input.peek(syn::token::Unsafe) && input.peek2(syn::token::Brace) {
                 let unsafe_span = input.span();
                 let _ = self.check(AstEvent::ExprUnsafe(unsafe_span));
             } else if input.peek(proc_macro2::Ident::peek_any) && input.peek2(syn::Token![!]) {

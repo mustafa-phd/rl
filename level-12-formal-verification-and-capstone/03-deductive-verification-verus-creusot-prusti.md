@@ -266,30 +266,34 @@ pub mod ring_buffer {
 
 ```rust
 // [أداة: يتطلب Verus — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
-pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
-    requires cap > 0,
-    ensures
-        res.0.well_formed(),
-        res.0.view() == Seq::<u64>::empty(),
-        res.0.cap_spec() == cap as nat,
-        res.0.next_seq_spec() == 0,
-        res.1@.id() == res.0.id_spec(),
-{
-    let mut buf: Vec<u64> = Vec::new();
-    let mut i: usize = 0;
-    while i < cap
-        invariant i <= cap, buf@.len() == i as int,
-        decreases cap - i,
+verus! {
+impl BoundedRingBuffer {
+    pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
+        requires cap > 0,
+        ensures
+            res.0.well_formed(),
+            res.0.view() == Seq::<u64>::empty(),
+            res.0.cap_spec() == cap as nat,
+            res.0.next_seq_spec() == 0,
+            res.1@.id() == res.0.id_spec(),
     {
-        buf.push(0u64);
-        i += 1;
+        let mut buf: Vec<u64> = Vec::new();
+        let mut i: usize = 0;
+        while i < cap
+            invariant i <= cap, buf@.len() == i as int,
+            decreases cap - i,
+        {
+            buf.push(0u64);
+            i += 1;
+        }
+        let tracked (auth, permit_token) = GhostVarAuth::new(());
+        let rb = BoundedRingBuffer {
+            buf, cap, head: 0, len: 0, next_seq: 0,
+            model: Ghost(Seq::empty()), auth: Tracked(auth),
+        };
+        (rb, Tracked(WritePermit { token: permit_token }))
     }
-    let tracked (auth, permit_token) = GhostVarAuth::new(());
-    let rb = BoundedRingBuffer {
-        buf, cap, head: 0, len: 0, next_seq: 0,
-        model: Ghost(Seq::empty()), auth: Tracked(auth),
-    };
-    (rb, Tracked(WritePermit { token: permit_token }))
+}
 }
 ```
 
@@ -301,27 +305,31 @@ pub fn new(cap: usize) -> (res: (Self, Tracked<WritePermit>))
 
 ```rust
 // [أداة: يتطلب Verus — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
-proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
-    requires
-        self.well_formed(),
-        self.len < self.cap,
-        0 <= i < self.len as int,
-    ensures
-        self.slot_index(i) != self.slot_index(self.len as int),
-{
-    let (h, c, l) = (self.head as int, self.cap as int, self.len as int);
-    assert(0 < l - i < c);
-    if h + i < c && h + l < c {
-        assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
-        assert((h + l) % c == h + l) by (nonlinear_arith) requires 0 <= h + l < c;
-    } else if h + i < c && h + l >= c {
-        assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
-        assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
-        assert(h + l - c < h + i);
-    } else {
-        assert((h + i) % c == h + i - c) by (nonlinear_arith) requires c <= h + i < 2 * c;
-        assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
+verus! {
+impl BoundedRingBuffer {
+    proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
+        requires
+            self.well_formed(),
+            self.len < self.cap,
+            0 <= i < self.len as int,
+        ensures
+            self.slot_index(i) != self.slot_index(self.len as int),
+    {
+        let (h, c, l) = (self.head as int, self.cap as int, self.len as int);
+        assert(0 < l - i < c);
+        if h + i < c && h + l < c {
+            assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
+            assert((h + l) % c == h + l) by (nonlinear_arith) requires 0 <= h + l < c;
+        } else if h + i < c && h + l >= c {
+            assert((h + i) % c == h + i) by (nonlinear_arith) requires 0 <= h + i < c;
+            assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
+            assert(h + l - c < h + i);
+        } else {
+            assert((h + i) % c == h + i - c) by (nonlinear_arith) requires c <= h + i < 2 * c;
+            assert((h + l) % c == h + l - c) by (nonlinear_arith) requires c <= h + l < 2 * c;
+        }
     }
+}
 }
 ```
 
@@ -333,29 +341,33 @@ proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
 
 ```rust
 // [أداة: يتطلب Verus — تكملة impl BoundedRingBuffer في formal/verus_ring_buffer.rs]
-pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
-    requires
-        old(self).well_formed(),
-        permit.id() == old(self).id_spec(),
-    ensures
-        final(self).well_formed(),
-        final(self).cap_spec() == old(self).cap_spec(),
-        final(self).id_spec() == old(self).id_spec(),
-        final(self).view() == old(self).view(),
-        match res {
-            Some(seq) => seq as nat == old(self).next_seq_spec()
-                      && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
-            None      => old(self).next_seq_spec() == u64::MAX as nat
-                      && final(self).next_seq_spec() == old(self).next_seq_spec(),
-        },
-{
-    if self.next_seq == u64::MAX {
-        None
-    } else {
-        let current = self.next_seq;
-        self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
-        Some(current)
+verus! {
+impl BoundedRingBuffer {
+    pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
+        requires
+            old(self).well_formed(),
+            permit.id() == old(self).id_spec(),
+        ensures
+            final(self).well_formed(),
+            final(self).cap_spec() == old(self).cap_spec(),
+            final(self).id_spec() == old(self).id_spec(),
+            final(self).view() == old(self).view(),
+            match res {
+                Some(seq) => seq as nat == old(self).next_seq_spec()
+                          && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
+                None      => old(self).next_seq_spec() == u64::MAX as nat
+                          && final(self).next_seq_spec() == old(self).next_seq_spec(),
+            },
+    {
+        if self.next_seq == u64::MAX {
+            None
+        } else {
+            let current = self.next_seq;
+            self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
+            Some(current)
+        }
     }
+}
 }
 ```
 
