@@ -273,7 +273,7 @@ println!("env={active}");
 > **تطبيق عملي:** جرّب الشرائح ومدد الصلاحية (`EventView<'a>` و `ParserCursor<'a>` و `AuditSession<'a>`) عبر المشاريع والمختبرات التالية:
 
 - **المشاريع المرجعية:** [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و [`session.rs`](../examples/level-01-borrow-lab/src/session.rs))، وماسح السجلات [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/).
-- **مختبر البدء:** [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه تحديات `longest_slice` و `take_field` و `measure_transformed_local` و `IndexArena`).
+- **مختبر البدء:** [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بما فيه تحديات `longest_slice` و `take_field` و `measure_transformed_local` و `push_indexed_node` و `collect_index_chain`).
 
 ---
 

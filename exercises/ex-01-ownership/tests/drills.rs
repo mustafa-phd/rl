@@ -52,24 +52,30 @@ fn drill_contract(file_name: &str) -> DrillContract {
         }),
         "03_write_lifetimes.rs" => {
             DrillContract::new("03_write_lifetimes.rs").custom(|parsed, _raw| {
-                if !parsed.struct_has_borrowed_fields_with_lifetime(
-                    "HeaderView",
-                    &["key", "value"],
-                    "str",
-                ) {
-                    return Err(
-                        "انتهاك مدد الصلاحية في التدريب 03: يجب أن تعلن البنية `HeaderView` معامل مدة صلاحية صريحًا (مثل `<'a>`) وأن يكون الحقلان `key` و`value` مرجعين مستعارين (`&'a str`) دون استخدام `String` أو `'static`."
-                            .to_string(),
-                    );
-                }
                 let pick_fn = parsed.unique_fn_body("03_write_lifetimes.rs", "pick_longer")?;
                 let pick_sig = pick_fn.sig_compact();
                 if !pick_sig.contains('\'')
                     || !pick_sig.contains("->&'")
+                    || pick_sig.contains("'static")
                     || pick_fn.sig_contains_ident("String")
                 {
                     return Err(
-                        "انتهاك مدد الصلاحية في التدريب 03: يجب كتابة مدة صلاحية صريحة في `pick_longer` تُعيد مرجعًا (`&'a str`) دون تخصيص `String`."
+                        "انتهاك مدد الصلاحية في التدريب 03: يجب كتابة مدة صلاحية صريحة في `pick_longer` تُعيد مرجعًا (`&'a str`) دون تخصيص `String` أو `'static`."
+                            .to_string(),
+                    );
+                }
+
+                let take_fn = parsed.unique_fn_body("03_write_lifetimes.rs", "take_prefix")?;
+                let take_sig = take_fn.sig_compact();
+                let has_explicit_inner_lifetime = take_sig.contains("mut&'");
+                if !take_sig.contains('\'')
+                    || !has_explicit_inner_lifetime
+                    || !take_sig.contains("->&'")
+                    || take_sig.contains("'static")
+                    || take_fn.sig_contains_ident("String")
+                {
+                    return Err(
+                        "انتهاك مدد الصلاحية في التدريب 03: يجب كتابة مدة صلاحية صريحة في `take_prefix` (`input: &mut &'a str` -> `&'a str`) دون تخصيص `String` أو `'static`."
                             .to_string(),
                     );
                 }
@@ -77,20 +83,19 @@ fn drill_contract(file_name: &str) -> DrillContract {
             })
         }
         "04_reborrow_and_nll.rs" => DrillContract::new("04_reborrow_and_nll.rs")
-            .require_fn_calls("append_audit_log", &["apply_generic", "push_str"])
+            .require_fn_calls("append_audit_log", &["push_str"])
             .custom(|parsed, _raw| {
-                let apply_fn = parsed.unique_fn_body("04_reborrow_and_nll.rs", "apply_generic")?;
-                if !apply_fn.sig_contains_ident("FnOnce") || apply_fn.sig_contains_ident("String") {
-                    return Err(
-                        "انتهاك توقيع التدريب 04: يجب أن تبقى `apply_generic<T, F: FnOnce(T)>` عامة دون تخصيصها لـ `String`."
-                            .to_string(),
-                    );
-                }
                 let append_fn =
                     parsed.unique_fn_body("04_reborrow_and_nll.rs", "append_audit_log")?;
                 if !append_fn.has_any_mut_reborrow() {
                     return Err(
-                        "انتهاك إعادة الاستعارة في التدريب 04: يجب تمرير إعادة استعارة متغيرة صريحة (`&mut *r` أو ما يعادلها) إلى `apply_generic` بدل استهلاك المرجع."
+                        "انتهاك إعادة الاستعارة في التدريب 04: يجب استخدام إعادة استعارة متغيرة صريحة (`&mut *r`) في `let moved = &mut *r;` بدل استهلاك المرجع."
+                            .to_string(),
+                    );
+                }
+                if !append_fn.contains_ident("moved") {
+                    return Err(
+                        "انتهاك إعادة الاستعارة في التدريب 04: يجب الإبقاء على الربط `moved` مع إعادة الاستعارة الصريحة `&mut *r`."
                             .to_string(),
                     );
                 }
@@ -107,10 +112,9 @@ fn drill_contract(file_name: &str) -> DrillContract {
             .custom(|parsed, _raw| {
                 let measure_fn =
                     parsed.unique_fn_body("05_variance_and_hrtb.rs", "measure_local")?;
-                if !measure_fn.has_hrtb_trait_bound("Fn") || !measure_fn.contains_call("transform")
-                {
+                if !measure_fn.has_hrtb_fn_pointer() || !measure_fn.contains_call("transform") {
                     return Err(
-                        "انتهاك HRTB في التدريب 05: يجب تقييد `measure_local` بـ `for<'a> Fn(&'a str) -> &'a str` واستدعاء `transform`."
+                        "انتهاك HRTB في التدريب 05: يجب تقييد `measure_local` بمؤشّر الدالة `for<'a> fn(&'a str) -> &'a str` واستدعاء `transform`."
                             .to_string(),
                     );
                 }
@@ -163,20 +167,27 @@ fn main() {
 
 const DRILL03_DRIVER: &str = r#"
 extern crate ex01_drill_03;
-use ex01_drill_03::{HeaderView, pick_longer};
+use ex01_drill_03::{pick_longer, take_prefix};
 
 fn main() {
     let raw = String::from("authorization=bearer_xyz");
-    let (k, v) = raw.split_once('=').expect("valid header");
-    let view = HeaderView { key: k, value: v };
-    assert_eq!(view.key, "authorization");
-    assert_eq!(view.value, "bearer_xyz");
-    assert_eq!(pick_longer(view.key, view.value), "authorization");
+    let head;
+    let tail;
+    {
+        let mut cursor = raw.as_str();
+        head = take_prefix(&mut cursor, '=');
+        tail = take_prefix(&mut cursor, '=');
+        assert_eq!(cursor, "");
+    }
+    assert_eq!(head, "authorization");
+    assert_eq!(tail, "bearer_xyz");
+    assert_eq!(pick_longer(head, tail), "authorization");
 
     let raw2 = String::from("id=very_long_trace_token");
-    let (k2, v2) = raw2.split_once('=').expect("valid header");
-    let view2 = HeaderView { key: k2, value: v2 };
-    assert_eq!(pick_longer(view2.key, view2.value), "very_long_trace_token");
+    let mut c2 = raw2.as_str();
+    let k2 = take_prefix(&mut c2, '=');
+    let v2 = take_prefix(&mut c2, '=');
+    assert_eq!(pick_longer(k2, v2), "very_long_trace_token");
     assert_eq!(pick_longer("same", "size"), "same");
 }
 "#;
@@ -198,13 +209,23 @@ fn main() {
 const DRILL05_DRIVER: &str = r#"
 extern crate ex01_drill_05;
 
+fn trim_slice(s: &str) -> &str {
+    s.trim()
+}
+
+fn after_colon(s: &str) -> &str {
+    if let Some((_, rhs)) = s.split_once(':') {
+        rhs
+    } else {
+        s
+    }
+}
+
 fn main() {
-    let len = ex01_drill_05::measure_local("  srv", "ready  ", |s| s.trim());
+    let len = ex01_drill_05::measure_local("  srv", "ready  ", trim_slice);
     assert_eq!(len, "srv:ready".len());
 
-    let rhs_len = ex01_drill_05::measure_local("svc", "hrtb-edge", |s| {
-        s.split_once(':').map_or(s, |(_, rhs)| rhs)
-    });
+    let rhs_len = ex01_drill_05::measure_local("svc", "hrtb-edge", after_colon);
     assert_eq!(rhs_len, "hrtb-edge".len());
 
     let mut slot = "initial";
@@ -246,47 +267,57 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         ),
         (
             "03_write_lifetimes.rs",
-            "owned String HeaderView bypass",
-            "pub struct HeaderView { pub key: String, pub value: String } pub fn pick_longer(_a: &str, _b: &str) -> String { todo!() }",
+            "owned String return bypass",
+            "pub fn pick_longer(_a: &str, _b: &str) -> String { todo!() } pub fn take_prefix(_input: &mut &str, _sep: char) -> String { todo!() }",
         ),
         (
             "03_write_lifetimes.rs",
-            "static field lifetime bypass",
-            "pub struct HeaderView<'a> { pub key: &'static str, pub value: &'a str } pub fn pick_longer<'a>(_a: &'a str, _b: &'a str) -> &'a str { todo!() }",
+            "static lifetime bypass",
+            "pub fn pick_longer(_a: &'static str, _b: &'static str) -> &'static str { todo!() } pub fn take_prefix(_input: &mut &'static str, _sep: char) -> &'static str { todo!() }",
+        ),
+        (
+            "03_write_lifetimes.rs",
+            "missing inner lifetime on take_prefix bypass",
+            "pub fn pick_longer<'a>(_a: &'a str, _b: &'a str) -> &'a str { todo!() } pub fn take_prefix(_input: &mut &str, _sep: char) -> &str { todo!() }",
         ),
         (
             "04_reborrow_and_nll.rs",
-            "specialized String apply_generic bypass",
-            "pub fn apply_generic<F: FnOnce(&mut String)>(val: &mut String, f: F) { f(val); todo!() } pub fn append_audit_log(mut r: String) -> (String, String) { apply_generic(&mut r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); todo!() }",
+            "missing explicit reborrow bypass",
+            "pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; let moved: &mut String = r; moved.push_str(\":ok\"); let prefix = &r[..4]; let _ = prefix; r.push_str(\":done\"); todo!() }",
         ),
         (
             "04_reborrow_and_nll.rs",
             "missing prefix NLL block bypass",
-            "pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); todo!() } pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); r.push_str(\":done\"); todo!() }",
+            "pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; let moved = &mut *r; moved.push_str(\":ok\"); r.push_str(\":done\"); todo!() }",
         ),
         (
             "05_variance_and_hrtb.rs",
-            "early-bound lifetime instead of HRTB bypass",
-            "pub fn measure_local<'a, F: Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { let _ = transform(\"srv:ready\"); todo!() } pub fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; todo!() } pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }",
+            "early-bound lifetime fn pointer instead of HRTB bypass",
+            "pub fn measure_local<'a>(_: &str, _: &str, transform: fn(&'a str) -> &'a str) -> usize { let _ = transform(\"srv:ready\"); todo!() } pub fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; todo!() } pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }",
+        ),
+        (
+            "05_variance_and_hrtb.rs",
+            "Fn trait bound instead of fn pointer bypass",
+            "pub fn measure_local<F: for<'a> Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { let _ = transform(\"srv:ready\"); todo!() } pub fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; todo!() } pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }",
         ),
     ]);
 
-    // التحقق من قبول البنى النحوية الصالحة للتدريبات 02 و03 و04 (مقاطع AST تركيبية)
-    for header_lt_fragment in [
-        "pub struct HeaderView<'a> { pub key: &'a str, pub value: &'a str } pub fn pick_longer<'a>(_a: &'a str, _b: &'a str) -> &'a str { todo!() }",
-        "pub struct HeaderView<'hdr> { pub key: &'hdr str, pub value: &'hdr str } pub fn pick_longer<'a>(_a: &'a str, _b: &'a str) -> &'a str { todo!() }",
+    // التحقق من قبول البنى النحوية الصالحة للتدريبات 02 و03 و04 و05 (مقاطع AST تركيبية)
+    for lifetime_fn_fragment in [
+        "pub fn pick_longer<'a>(_a: &'a str, _b: &'a str) -> &'a str { todo!() } pub fn take_prefix<'a>(_input: &mut &'a str, _sep: char) -> &'a str { todo!() }",
+        "pub fn pick_longer<'s>(_a: &'s str, _b: &'s str) -> &'s str { todo!() } pub fn take_prefix<'a, 'b>(_input: &'b mut &'a str, _sep: char) -> &'a str { todo!() }",
     ] {
         assert!(
             drill_contract("03_write_lifetimes.rs")
-                .verify(header_lt_fragment)
+                .verify(lifetime_fn_fragment)
                 .is_ok(),
-            "self-check: valid HeaderView lifetime fragment must be accepted: {header_lt_fragment}"
+            "self-check: valid lifetime fn fragment must be accepted: {lifetime_fn_fragment}"
         );
     }
 
     for reborrow_fragment in [
-        "pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); todo!() } pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; apply_generic(&mut *r, |s| s.push_str(\":ok\")); let prefix = &r[..4]; let _ = prefix; r.push_str(\":done\"); todo!() }",
-        "pub fn apply_generic<T, F: FnOnce(T)>(val: T, f: F) { f(val); todo!() } pub fn append_audit_log(mut log: String) -> (String, String) { let log_ref: &mut String = &mut log; apply_generic(&mut *log_ref, |s| s.push_str(\":ok\")); let prefix = &log_ref[0..4]; let _ = prefix; log_ref.push_str(\":done\"); todo!() }",
+        "pub fn append_audit_log(mut log: String) -> (String, String) { let r: &mut String = &mut log; let moved = &mut *r; moved.push_str(\":ok\"); let prefix = &r[..4]; let _ = prefix; r.push_str(\":done\"); todo!() }",
+        "pub fn append_audit_log(mut log: String) -> (String, String) { let log_ref: &mut String = &mut log; let moved = &mut *log_ref; moved.push_str(\":ok\"); let prefix = &log_ref[0..4]; let _ = prefix; log_ref.push_str(\":done\"); todo!() }",
     ] {
         assert!(
             drill_contract("04_reborrow_and_nll.rs")
@@ -295,6 +326,18 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "self-check: valid NLL reborrow fragment must be accepted: {reborrow_fragment}"
         );
     }
+
+    let valid_hrtb_fn_ptr = concat!(
+        "pub fn measure_local(_prefix: &str, _body: &str, transform: for<'a> fn(&'a str) -> &'a str) -> usize { let _ = transform(\"x\"); todo!() }\n",
+        "pub fn replace_if_nonempty<'a>(_slot: &mut &'a str, _c: &'a str) { todo!() }\n",
+        "pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }\n",
+    );
+    assert!(
+        drill_contract("05_variance_and_hrtb.rs")
+            .verify(valid_hrtb_fn_ptr)
+            .is_ok(),
+        "self-check: valid HRTB fn pointer fragment must be accepted"
+    );
 
     let split_borrow_fragments = [
         "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let [a, b, c, d] = &mut scores; let _ = (a, b, c, d); todo!() }",

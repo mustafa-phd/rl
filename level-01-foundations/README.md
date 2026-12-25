@@ -43,9 +43,9 @@ cargo --version
 | --- | --- | --- |
 | **`1.1 – 1.3`** | `append_without_cloning` + `drills/01_move_and_borrow.rs` | `examples/level-01-log-scanner/` |
 | **`1.4`** | `split_key_value`, `parse_kv_records`, `split_borrow_add` + `drills/02_split_borrow.rs` | `examples/level-01-borrow-lab/` (`parser.rs`) |
-| **`1.5`** | `longest_slice`, `take_field`, `measure_transformed_local`, `IndexArena` + `drills/03_write_lifetimes.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
-| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record`, `redact_stream` + مشروع المرحلة `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
-| **`1.8`** | `push_ref`, `QueryCounter`, `reborrow_through_generic` + `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
+| **`1.5`** | `longest_slice`, `take_field`, `measure_transformed_local`, `push_indexed_node`, `collect_index_chain` + `drills/03_write_lifetimes.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
+| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record`, `redact_lines_into` + مشروع المرحلة `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
+| **`1.8`** | `push_ref`, `reborrow_and_append` + `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
 
 ---
 
@@ -75,7 +75,7 @@ cargo --version
 - بدائية قراءة الأسطر المقيَّدة الحجم والآمنة لـ `CRLF` بصفر تبعيات (`bounded-io-primitives` — مرجع مقارنة): [`../examples/bounded-io-primitives/`](../examples/bounded-io-primitives/)
 - بدائيات حجب الأسرار وتحليل السجلات المشتركة بصفر تبعيات (`redact-primitives` — مرجع مقارنة): [`../examples/redact-primitives/`](../examples/redact-primitives/)
 - ماسح السجلات الصفري التبعيات (مرجع مقارنة): [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
-- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow` بحقول حجب خاصة، `Cell` لعدّادات `Copy`، مُكرّرات استعلام صفرية التخصيص، تقسيم الشرائح، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
+- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow` لحجب الأسرار، تقسيم الشرائح المتغيرة، السلاسل الفهرسية، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p bounded-io-primitives
@@ -86,9 +86,10 @@ cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 15 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 14 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **15 اختبارًا فاشلًا عمدًا بالإجمال** (12 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs` لـ **5 تمارين تشخيص أخطاء المترجم** في `drills/`) تغطي **16 تمرينًا أساسيًا**: الملكية، الاستعارة، قصّ `UTF-8`، `safe_join`، `take_field`، الماسح المعجمي لحجب الأسرار `redact_secret_cow`، `parse_and_redact_record`، `redact_stream`، `RefCell`، `for<'a>`، و`IndexArena`.
+- **الحزمة:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 اختبارًا فاشلًا عمدًا بالإجمال** (11 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs` لـ **5 تمارين تشخيص أخطاء المترجم** في `drills/`).
+- **التغطية (16 تمرينًا أساسيًا بصياغة المستوى الأول فقط):** الملكية، الاستعارة، قصّ `UTF-8`، `safe_join`، `take_field`، `redact_secret_cow`، `parse_and_redact_record`، `redact_lines_into`، `reborrow_and_append`، `for<'a> fn(...)`، و`push_indexed_node`/`collect_index_chain`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
@@ -110,15 +111,15 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
 
 ### تحدي التصميم المعماري والمفاضلات (Principal Design Challenge — مفتوح النهاية)
 
-قبل الانتقال إلى المستوى 2، صمّم من الصفر — **دون أي تواقيع دوال جاهزة** — وحدة مكتبة مستقلة لمعالجة وحجب تدفّق سجلات متعددة الصيغ (`LEVEL|SERVICE|MESSAGE`، وأزواج `key=value`، وكائنات JSON، وترويسات `Authorization: Bearer`) تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية:
+قبل الانتقال إلى المستوى 2، صمّم من الصفر — **دون أي تواقيع دوال جاهزة وببدائيات المستوى الأول فقط** — وحدة مكتبة مستقلة لمعالجة وحجب سجلات متعددة الصيغ (`LEVEL|SERVICE|MESSAGE`، وأزواج `key=value`، وكائنات JSON، وترويسات `Authorization: Bearer`) تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية:
 
-- **تصميم الأنواع وحدود الملكية:** حدّد بنفسك البنى (`structs`)، مدد الصلاحية (`'a`)، وأين تستعير `&'a str` مقابل امتلاك `String` أو استخدام `Cow<'a, str>`؛ واختر نموذج معالجة الأخطاء (هل يتعافى المحلّل من السطور التالفة ويُسجّل أرقامها أم يفشل فورًا؟).
-- **الدفاع عن المفاضلات المعمارية:** وثّق في تعليق أعلى الوحدة متى تتفوّق `Cow<'a, str>` على `String` المملوك، ومتى يُفضَّل التمرير المتدفّق عبر `io::Write` على تجميع السجل كاملًا في الذاكرة، وما كلفة التجزئة والتخصيص في `HashMap` مقارنةً بفرز شرائح مستعارة.
+- **تصميم العقود وحدود الملكية:** حدّد بنفسك تواقيع الدوال والصفوف (`tuples`) ومدد الصلاحية (`'a`)، وأين تستعير `&'a str` مقابل امتلاك `String` أو استخدام `Cow<'a, str>`؛ واختر نموذج معالجة الأخطاء عبر `Option` و`Result<..., std::io::Error>` (هل يتعافى المحلّل من السطور التالفة ويُسجّل أرقامها أم يفشل فورًا؟).
+- **الدفاع عن المفاضلات المعمارية:** وثّق في تعليق أعلى الوحدة متى تتفوّق `Cow<'a, str>` على `String` المملوك، ومتى يُفضَّل إعادة استخدام مخزن نصي `&mut String` عبر الكتابة الموضعية على تخصيص سلسلة جديدة لكل سطر، وما كلفة التجزئة والتخصيص في `HashMap` مقارنةً بفرز شرائح مستعارة.
 - **التحقق السلوكي والخصائصي:** اكتب اختبارات `#[test]` تُثبت: صفر تخصيص على الأسطر النظيفة (`Cow::Borrowed`)، إخراج JSON صالح بعد الحجب حتى مع `\"` و`\\`، عدم تسريب أي جزء بعد الفواصل (`secret=ab,cd`) أو مفاتيح مركّبة (`AWS_SECRET_ACCESS_KEY`)، سلامة الاقتطاع عند حدود `UTF-8`، ورفض أي مسار يحاول `Path Traversal`.
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 15 في `ex-01-ownership` (12 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 14 في `ex-01-ownership` (11 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
 - [ ] تستطيع شرح لماذا يرفض المترجم `&mut` مزدوجًا، ولماذا `&'a mut T` ثابت (`Invariant`) في `T`.
 - [ ] تكتب ماسحًا معجميًا يحجب الأسرار دون إفساد JSON أو تسريب القيم، ويقصّ `UTF-8` ويفحص المسارات دون `panic!` أو `Path Traversal`.

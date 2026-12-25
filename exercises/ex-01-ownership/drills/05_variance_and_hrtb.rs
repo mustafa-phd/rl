@@ -1,14 +1,11 @@
-//! تدريب 05 — التباين (`Variance`) والقيود عالية الرتبة (`HRTB` / `E0597`).
+//! تدريب 05 — التباين (`Variance`) ومؤشرات الدوال عالية الرتبة (`HRTB` / `E0597`).
 //!
 //! المهمة:
-//! 1. أصلح توقيع `measure_local` بحيث يقبل `transform` استعارة المخزن المحلي لأي مدة صلاحية محلية (`E0597`).
+//! 1. أصلح توقيع `measure_local` بحيث يقبل مؤشّر الدالة `transform` استعارة المخزن المحلي لأي مدة صلاحية محلية (تكميم كلي عالي الرتبة على مؤشّر الدالة).
 //! 2. أصلح خطأ الثبات (`Invariance`) في `resolve_version` بحيث تعيد `"v2"`.
 #![crate_type = "lib"]
 
-pub fn measure_local<'a, F>(prefix: &str, body: &str, transform: F) -> usize
-where
-    F: Fn(&'a str) -> &'a str,
-{
+pub fn measure_local<'a>(prefix: &str, body: &str, transform: fn(&'a str) -> &'a str) -> usize {
     let local = format!("{prefix}:{body}");
     transform(&local).len()
 }

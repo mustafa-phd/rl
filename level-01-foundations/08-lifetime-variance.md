@@ -40,7 +40,7 @@ let g: fn(&str) = accept_any;
 demonstrate_contravariance(g);
 ```
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` (`&'b mut Vec<&'a str>`) و `reborrow_through_generic` (إعادة الاستعارة الصريحة `&mut *r`) و `measure_transformed_local` (`for<'a>` HRTB) و `split_borrow_add` (تقسيم الاستعارات المتغيرة دون `unsafe`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` (`&'b mut Vec<&'a str>`) و `reborrow_and_append` (إعادة الاستعارة الصريحة `&mut *r`) و `measure_transformed_local` (`for<'a> fn(...)`) و `split_borrow_add` (تقسيم الاستعارات المتغيرة دون `unsafe`) في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
 ### خطأ قريب (Near-Miss): ثبات `&'a mut T` في `T` (`E0597`)
 
@@ -285,7 +285,7 @@ println!("{chosen}");
 > **تطبيق عملي:** راجع التعايش بين الاستعارة المتغيرة والعروض المستعارة `'a` عبر المشاريع والمختبرات التالية:
 
 - **المشاريع المرجعية:** [`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`session.rs`](../examples/level-01-borrow-lab/src/session.rs)) و [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/).
-- **مختبر البدء:** [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (تحديات `push_ref` و `QueryCounter` و `parse_kv_records` و `split_borrow_add` و `reborrow_through_generic` و `measure_transformed_local`).
+- **مختبر البدء:** [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (تحديات `push_ref` و `parse_kv_records` و `split_borrow_add` و `reborrow_and_append` و `measure_transformed_local`).
 
 ---
 

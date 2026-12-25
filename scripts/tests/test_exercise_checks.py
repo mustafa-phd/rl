@@ -4948,6 +4948,61 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
         verify_course.verify_exercise_structural_and_level3_parity(repo_root, errors)
         self.assertEqual(errors, [])
 
+    def test_ex01_level1_syntax_gate_rejects_synthetic_injections(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        verify_course.verify_ex01_level1_syntax_only(repo_root, real_errors)
+        self.assertEqual(real_errors, [])
+
+        # Valid Level 1 syntax (lifetimes, HRTB fn pointers, logical OR, comments, #[cfg(test)])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src_dir = root / "exercises" / "ex-01-ownership" / "src"
+            drills_dir = root / "exercises" / "ex-01-ownership" / "drills"
+            src_dir.mkdir(parents=True)
+            drills_dir.mkdir(parents=True)
+            (src_dir / "lib.rs").write_text(
+                "// struct Foo {} enum Bar {} RefCell Cell\n"
+                "pub fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n"
+                "    if a.is_empty() || b.is_empty() || matches!(a, \"x\" | \"y\" | \"z\") { a } else { b }\n"
+                "}\n"
+                "pub fn apply(f: for<'a> fn(&'a str) -> &'a str) -> usize { f(\"ok\").len() }\n"
+                "#[cfg(test)]\n"
+                "mod tests { #[test] fn t() { let _ = \"struct enum impl trait\"; } }\n",
+                encoding="utf-8",
+            )
+            (drills_dir / "01.rs").write_text(
+                "pub fn pick<'a>(a: &'a str, b: &'a str) -> &'a str { if a.len() >= b.len() { a } else { b } }\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_ex01_level1_syntax_only(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+        # Synthetic injections into src/ and drills/ must each be rejected
+        injections = [
+            ("src/lib.rs", "pub struct Leaked { pub x: usize }\n", "struct"),
+            ("src/milestone.rs", "pub enum LeakedErr { Bad }\n", "enum"),
+            ("src/lib.rs", "impl Foo { pub fn bar() {} }\n", "impl"),
+            ("src/lib.rs", "pub trait LeakedTrait { fn f(&self); }\n", "trait"),
+            ("src/lib.rs", "pub fn generic_fn<T>(x: T) -> T { x }\n", "generic type/const"),
+            ("drills/04.rs", "pub fn with_closure() { let f = |x: i32| x + 1; let _ = f(1); }\n", "closure"),
+            ("src/lib.rs", "use std::cell::RefCell;\npub fn f() { let _ = RefCell::new(0usize); }\n", "RefCell"),
+            ("drills/05.rs", "use std::cell::Cell;\npub fn f() { let _ = Cell::new(0usize); }\n", "Cell"),
+        ]
+        for rel_file, snippet, expected_substr in injections:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                target = root / "exercises" / "ex-01-ownership" / rel_file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(snippet, encoding="utf-8")
+                inj_errors: list[str] = []
+                verify_course.verify_ex01_level1_syntax_only(root, inj_errors)
+                self.assertTrue(
+                    any(expected_substr in e for e in inj_errors),
+                    f"Expected {expected_substr!r} rejection for {rel_file}, got: {inj_errors}",
+                )
+
     def test_detects_missing_level3_parity_and_cross_level_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
