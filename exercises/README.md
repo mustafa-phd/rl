@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(15 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، مع حزمة الماكروز الإجرائية المساعدة **`ex-03-errors-and-macros/ex-03-proc-macro`** وحزمتَي **`ex-guard-kit`** و**`ex-guard-audit`**.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(15 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، مع حزمة الماكروز الإجرائية المساعدة **`ex-03-errors-and-macros/ex-03-proc-macro`** وحزمتَي **`ex-guard-kit`** و **`ex-guard-audit`**.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-test-utils`، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
