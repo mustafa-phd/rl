@@ -274,11 +274,8 @@ pub(crate) fn eval_gateway_ct_flows(
     }
     let ct_eq_calls = body.count_calls("ct_eq") + body.count_calls("constant_time_eq");
     let pkce_ct_calls = body.count_calls("ct_verify_pkce_s256_digest");
-    let mac_flows = body.has_call_with_secret_arg(
-        &["ct_eq", "constant_time_eq"],
-        &[mac_producer],
-        &[],
-    );
+    let mac_flows =
+        body.has_call_with_secret_arg(&["ct_eq", "constant_time_eq"], &[mac_producer], &[]);
     let pkce_flows = body.has_call_with_secret_arg(&safe_ct_calls, &[], &[pkce_field]);
     if !(ct_eq_calls >= 1 && (ct_eq_calls >= 2 || pkce_ct_calls >= 1) && mac_flows && pkce_flows) {
         return Err(format!(

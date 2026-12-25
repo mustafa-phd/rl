@@ -358,8 +358,8 @@ fn anti_shortcut_invariants_hold() {
     assert_contract_self_checks();
 
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lib_raw =
-        fs::read_to_string(manifest_dir.join("src/lib.rs")).expect("قراءة src/lib.rs للفحص البنيوي");
+    let lib_raw = fs::read_to_string(manifest_dir.join("src/lib.rs"))
+        .expect("قراءة src/lib.rs للفحص البنيوي");
     lib_contract()
         .verify(&lib_raw)
         .unwrap_or_else(|err| panic!("{err}"));

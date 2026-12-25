@@ -396,7 +396,8 @@ impl CfgValidator {
             Fields::Named(n) => self.validate_named_fields(&n.named),
             Fields::Unnamed(u) => {
                 for field in &u.unnamed {
-                    if self.check_and_decide_keep(&field.attrs, "على حقل بنية صفّية") {
+                    if self.check_and_decide_keep(&field.attrs, "على حقل بنية صفّية")
+                    {
                         self.check_attrs(&field.attrs);
                     }
                 }
@@ -405,7 +406,10 @@ impl CfgValidator {
         }
     }
 
-    fn validate_named_fields(&mut self, fields: &syn::punctuated::Punctuated<Field, syn::Token![,]>) {
+    fn validate_named_fields(
+        &mut self,
+        fields: &syn::punctuated::Punctuated<Field, syn::Token![,]>,
+    ) {
         for field in fields {
             if self.check_and_decide_keep(&field.attrs, "على حقل بنية") {
                 self.check_attrs(&field.attrs);
@@ -476,7 +480,8 @@ impl CfgValidator {
             if self.error.is_some() {
                 return;
             }
-            if !self.check_and_decide_keep(stmt_attrs(stmt), "داخل جسم دالة أو كتلة") {
+            if !self.check_and_decide_keep(stmt_attrs(stmt), "داخل جسم دالة أو كتلة")
+            {
                 continue;
             }
             match stmt {

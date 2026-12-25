@@ -3340,5 +3340,109 @@ class TestRustSnippetAutoWrap(unittest.TestCase):
             self.assertEqual(stats.nearmiss_ok, 1)
 
 
+class TestWorkspaceFormatting(unittest.TestCase):
+    def test_verify_workspace_formatting_passes_on_clean_workspaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for ws in ("examples", "exercises"):
+                manifest = root / ws / "Cargo.toml"
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=fake_run):
+                verify_course.verify_workspace_formatting(root, errors)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(
+                calls[0],
+                [
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    str(root / "examples" / "Cargo.toml"),
+                    "--all",
+                    "--",
+                    "--check",
+                ],
+            )
+            self.assertEqual(
+                calls[1],
+                [
+                    "cargo",
+                    "fmt",
+                    "--manifest-path",
+                    str(root / "exercises" / "Cargo.toml"),
+                    "--all",
+                    "--",
+                    "--check",
+                ],
+            )
+
+    def test_verify_workspace_formatting_reports_manifest_and_diff_summary_on_failure(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for ws in ("examples", "exercises"):
+                manifest = root / ws / "Cargo.toml"
+                manifest.parent.mkdir(parents=True, exist_ok=True)
+                manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if "exercises/Cargo.toml" in cmd[3]:
+                    diff_out = (
+                        f"Diff in {root.resolve()}/exercises/ex-guard-kit/src/lib.rs:59:\n"
+                        "-    a, b,\n"
+                        "+    a,\n"
+                        f"Diff in {root.resolve()}/exercises/ex-09-constant-time/tests/tlv_differential.rs:358:\n"
+                    )
+                    return subprocess.CompletedProcess(cmd, 1, stdout=diff_out, stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.subprocess.run", side_effect=fake_run):
+                verify_course.verify_workspace_formatting(root, errors)
+
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("exercises/Cargo.toml", errors[0])
+            self.assertIn("workspace-fmt lint", errors[0])
+            self.assertIn("2 diff(s)", errors[0])
+            self.assertIn("exercises/ex-guard-kit/src/lib.rs:59:", errors[0])
+            self.assertIn("cargo fmt --manifest-path exercises/Cargo.toml --all", errors[0])
+
+    def test_verify_workspace_formatting_handles_timeout_and_skips_missing_manifests(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            errors: list[str] = []
+            with mock.patch("verifier.cargo_checks.subprocess.run") as mock_run:
+                verify_course.verify_workspace_formatting(root, errors)
+                self.assertEqual(errors, [])
+                mock_run.assert_not_called()
+
+            manifest = root / "examples" / "Cargo.toml"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+
+            with mock.patch(
+                "verifier.cargo_checks.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd=["cargo", "fmt"], timeout=60),
+            ):
+                verify_course.verify_workspace_formatting(root, errors)
+
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("examples/Cargo.toml", errors[0])
+            self.assertIn("timed out", errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
