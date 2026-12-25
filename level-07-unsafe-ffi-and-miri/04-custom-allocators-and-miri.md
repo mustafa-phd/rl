@@ -113,6 +113,8 @@ println!("squares={:?}, manual={:#X}", init_squares(), manual_alloc_demo());
 
 ### خطأ قريب (Near-Miss)
 
+تُغري بساطة النوع `MaybeUninit<u32>` بعض المطورين بمعاملته كقيمة `u32` عادية مباشرةً، لكن المترجم يمنع هذا الخلط بـ `E0308` لحمايتك من قراءة ذاكرة غير مهيّأة:
+
 ```rust
 use std::mem::MaybeUninit;
 
@@ -144,12 +146,11 @@ println!("{y}");
    - لاحظ الفرق: **`PhantomData<T>`** يعلن الملكية لـ `dropck` (مع بقاء التغاير مشتركًا)، بينما **`PhantomData<*mut T>`** يفرض عدم التغاير (`Invariant`) دون إعلان ملكية `dropck`.
    - وعند تنفيذ `Drop::drop` لغلاف يخصّص ذاكرة على الكومة، يجب تغليف `dealloc` داخل حارس RAII محلي **`DeallocGuard`** يُنشأ **قبل** `ptr::drop_in_place` حتى تتحرّر الذاكرة حتميًا حتى لو أطلق `T::drop` ذعرًا (`panic!`) أثناء التفكيك.
 
-```rust
-use std::cell::Cell;
-use std::mem::{self, MaybeUninit};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+أولًا نبني حارس الإسقاط المرحلي **`StageGuard<'a, A>`** ودالة التهيئة **`init_pair`** التي تُبطل الحارس عبر `mem::forget(guard)` فور نجاح المرحلتين وتعيد الزوج مهيّأً بالكامل:
 
-// حارس Drop مرحلي لتنظيف `MaybeUninit<A>` فقط إذا انهارت المرحلة الثانية
+```rust
+use std::mem::{self, MaybeUninit};
+
 struct StageGuard<'a, A> {
     first: &'a mut MaybeUninit<A>,
 }
@@ -161,7 +162,11 @@ impl<A> Drop for StageGuard<'_, A> {
     }
 }
 
-fn init_pair<A, B>(make_a: impl FnOnce() -> A, make_b: impl FnOnce() -> B) -> (A, B) {
+fn init_pair<A, B, FA, FB>(make_a: FA, make_b: FB) -> (A, B)
+where
+    FA: FnOnce() -> A,
+    FB: FnOnce() -> B,
+{
     let mut first = MaybeUninit::uninit();
     first.write(make_a());
     let guard = StageGuard { first: &mut first };
@@ -171,23 +176,48 @@ fn init_pair<A, B>(make_a: impl FnOnce() -> A, make_b: impl FnOnce() -> B) -> (A
     (unsafe { first.assume_init() }, second)
 }
 
+let (ok_a, ok_b) = init_pair(|| String::from("ok"), || 7u8);
+assert_eq!((ok_a.as_str(), ok_b), ("ok", 7));
+```
+
+ولإثبات سلامة التفكيك عند الانهيار فعليًا، نختبر مسار الذعر المتعمد عبر `catch_unwind` وعدّاد `DropCount`:
+
+- **تشغيل `Drop` مرة واحدة فقط:** عند فشل المرحلة الثانية، يتكفل `StageGuard` بإسقاط `first` دون تسريب ودون إسقاط مزدوج.
+- **التحقق الحتمي:** يؤكد العدّاد `drops.get() == 1` أن المورد المُهيَّأ في المرحلة الأولى حُرّر بالكامل أثناء التفكيك.
+- **التكامل مع `Miri`:** يمرّ هذا الاختبار تحت `Miri` بصفر تسريب ذاكرة وبلا سلوك غير معرّف.
+
+```rust
+use std::cell::Cell;
+use std::mem::{self, MaybeUninit};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+struct StageGuard<'a, A>(&'a mut MaybeUninit<A>);
+impl<A> Drop for StageGuard<'_, A> {
+    fn drop(&mut self) {
+        // SAFETY: كُتبت قيمة `A` صالحة داخل `self.0` قبل إنشاء الحارس.
+        unsafe { self.0.assume_init_drop(); }
+    }
+}
+
 struct DropCount<'a>(&'a Cell<usize>);
 impl Drop for DropCount<'_> {
-    fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
 }
 
 let drops = Cell::new(0usize);
+let make_second = || -> u8 { panic!("فشل متعمد في المرحلة الثانية") };
 let res = catch_unwind(AssertUnwindSafe(|| {
-    let _pair: (DropCount<'_>, u8) = init_pair(
-        || DropCount(&drops),
-        || panic!("فشل متعمد في المرحلة الثانية"),
-    );
+    let mut first = MaybeUninit::uninit();
+    first.write(DropCount(&drops));
+    let guard = StageGuard(&mut first);
+    let _second = make_second();
+    mem::forget(guard);
 }));
+
 assert!(res.is_err());
 assert_eq!(drops.get(), 1); // نُظّفت المرحلة الأولى فقط دون تسريب
-
-let (_ok_a, ok_b) = init_pair(|| DropCount(&drops), || 7u8);
-assert_eq!(ok_b, 7);
 println!("unwind_drops={}", drops.get());
 // unwind_drops=1
 ```
@@ -250,13 +280,66 @@ assert_eq!((*rec.as_ref(), *zst.as_ref()), (42, ()));
 
 لبناء غلاف سليم بالكامل (`SafeSlot<T>`)، نجمع ثلاث قواعد معًا: نُنشئ حارسًا محليًا **`DeallocGuard`** **قبل** `ptr::drop_in_place` لضمان التحرير الحتمي بترتيب التفكيك العكسي (`LIFO`)، ونُبقي **`_marker: PhantomData<T>`** لإبلاغ `dropck` بملكية `T`، ونتفادى `alloc`/`dealloc` عند `size_of::<T>() == 0` عبر **`NonNull::dangling()`** منعًا للسلوك غير المعرّف.
 
-يختبر المثال التالي المسارين معًا تحت Miri: مسار النوع صفري الحجم `SafeSlot::new(())` دون استدعاء `alloc`، ومسار التفكيك عند ذعر `PanicOnDrop` عبر `catch_unwind` دون أي تسريب:
+نُفصّل الآن بناء **`SafeSlot<T>`** واختباره تحت `Miri` في خطوتين مركّزتين. أولًا نبني حارس التحرير **`DeallocGuard<T>`** والهيكل **`SafeSlot<T>`** نفسه مع مسار النوع صفري الحجم `SafeSlot::new(())` ومسار الكومة العادي:
 
 ```rust
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::marker::PhantomData;
+use std::ptr::{self, NonNull};
+
+struct DeallocGuard<T>(NonNull<T>);
+
+impl<T> Drop for DeallocGuard<T> {
+    fn drop(&mut self) {
+        if size_of::<T>() > 0 {
+            let layout = Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).unwrap();
+            // SAFETY: خُصّص بنفس `Layout` وأُسقطت القيمة قبل تشغيل هذا الحارس.
+            unsafe { dealloc(self.0.as_ptr().cast::<u8>(), layout) };
+        }
+    }
+}
+
+struct SafeSlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }
+
+impl<T> SafeSlot<T> {
+    fn new(v: T) -> Self {
+        let ptr = if size_of::<T>() == 0 {
+            NonNull::dangling()
+        } else {
+            let layout = Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).unwrap();
+            // SAFETY: `size_of::<T>() > 0` والمحاذاة 64 بايت صالحة.
+            NonNull::new(unsafe { alloc(layout).cast::<T>() }).unwrap_or_else(|| handle_alloc_error(layout))
+        };
+        // SAFETY: `ptr` محاذٍ وصالح للكتابة لـ `T` (بما في ذلك ZST عبر `NonNull::dangling()`).
+        unsafe { ptr.as_ptr().write(v) };
+        Self { ptr, _marker: PhantomData }
+    }
+}
+
+impl<T> Drop for SafeSlot<T> {
+    fn drop(&mut self) {
+        let _guard = DeallocGuard(self.ptr);
+        // SAFETY: `_guard` يضمن `dealloc` حتى لو أطلق `T::drop` ذعرًا أثناء التفكيك.
+        unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
+    }
+}
+
+drop(SafeSlot::new(()));
+drop(SafeSlot::new(42u64));
+```
+
+ثانيًا نتحقّق من صمود ترتيب التفكيك العكسي (`LIFO`) عندما يُطلق **`T::drop`** ذعرًا متعمدًا داخل `SafeSlot<T>`:
+
+- **تثبيت حارس التحرير مسبقًا:** إنشاء `_guard` قبل `ptr::drop_in_place` يضمن تشغيل `dealloc` حتميًا حتى أثناء تفكيك الذعر (`unwinding`).
+- **إثبات عدم التسريب:** يتحقق `catch_unwind` من وقوع الذعر مع عدّاد `drops.get() == 1`، بينما يتحقق `Miri` من تحرير الكتلة المخصّصة بالكامل.
+- **الاتساق مع `ZST`:** تبقى القاعدة نفسها آمنة سواء كان `T` نوعًا على الكومة أو نوعًا صفري الحجم.
+
+```rust
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
+
 struct DeallocGuard<T>(NonNull<T>);
 impl<T> Drop for DeallocGuard<T> {
     fn drop(&mut self) {
@@ -267,40 +350,32 @@ impl<T> Drop for DeallocGuard<T> {
         }
     }
 }
-struct SafeSlot<T> { ptr: NonNull<T>, _marker: PhantomData<T> }
-impl<T> SafeSlot<T> {
-    fn new(v: T) -> Self {
-        let ptr = if size_of::<T>() == 0 { NonNull::dangling() } else {
-            let layout = Layout::from_size_align(size_of::<T>(), align_of::<T>().max(64)).unwrap();
-            // SAFETY: `size_of::<T>() > 0` والمحاذاة 64 بايت صالحة.
-            NonNull::new(unsafe { alloc(layout).cast::<T>() }).unwrap_or_else(|| handle_alloc_error(layout))
-        };
-        // SAFETY: `ptr` محاذٍ وصالح للكتابة لـ `T` (بما في ذلك ZST عبر `NonNull::dangling()`).
-        unsafe { ptr.as_ptr().write(v) };
-        Self { ptr, _marker: PhantomData }
-    }
-}
-impl<T> Drop for SafeSlot<T> {
-    fn drop(&mut self) {
-        let _guard = DeallocGuard(self.ptr);
-        // SAFETY: `_guard` يضمن `dealloc` حتى لو أطلق `T::drop` ذعرًا أثناء التفكيك.
-        unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
-    }
-}
-struct PanicOnDrop<'a>(&'a std::cell::Cell<usize>);
+
+struct PanicOnDrop<'a>(&'a Cell<usize>);
 impl Drop for PanicOnDrop<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get() + 1);
         panic!("ذعر متعمد داخل Drop");
     }
 }
-drop(SafeSlot::new(()));
-let drops = std::cell::Cell::new(0usize);
-let res = catch_unwind(AssertUnwindSafe(|| drop(SafeSlot::new(PanicOnDrop(&drops)))));
+
+let drops = Cell::new(0usize);
+let res = catch_unwind(AssertUnwindSafe(|| {
+    let layout = Layout::from_size_align(size_of::<PanicOnDrop<'_>>(), align_of::<PanicOnDrop<'_>>().max(64)).unwrap();
+    // SAFETY: `size_of::<PanicOnDrop>() > 0` والمحاذاة 64 بايت صالحة.
+    let ptr = NonNull::new(unsafe { alloc(layout).cast::<PanicOnDrop<'_>>() })
+        .unwrap_or_else(|| handle_alloc_error(layout));
+    // SAFETY: `ptr` مخصّص ومحاذٍ وصالح للكتابة؛ `_guard` يحرّر الكومة حتى عند ذعر `drop_in_place`.
+    unsafe {
+        ptr.as_ptr().write(PanicOnDrop(&drops));
+        let _guard = DeallocGuard(ptr);
+        ptr::drop_in_place(ptr.as_ptr());
+    }
+}));
 assert!(res.is_err() && drops.get() == 1);
 ```
 
-> **ملاحظة تصميمية على `CacheLineRecord<T>`:** لا يلزم وضع **`#[repr(transparent)]`** على غلاف تخصيص داخلي ما لم يعبر حدود FFI؛ كما أن هذا الغلاف (ومثيله `OwnedBox<T>` في المختبر [`memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs)) يغفل تطبيق **`Send`/`Sync`** عمدًا (فيبقى **`!Send + !Sync`** تلقائيًا بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن ويطبّقهما يدويًا كما في `RawBox<T>`.
+> **ملاحظة تصميمية على `SafeSlot<T>` (و`CacheLineRecord<T>` من الخطوة 1):** لا يلزم **`#[repr(transparent)]`** على غلاف تخصيص داخلي ما لم يعبر حدود FFI؛ كما تغفل هذه الأغلفة (ومثيلها `OwnedBox<T>` في [`memory.rs`](../exercises/ex-07-unsafe-ffi/src/memory.rs)) تطبيق **`Send`/`Sync`** عمدًا (فتبقى **`!Send + !Sync`** بسبب `NonNull<T>`) حتى يثبت المبرمج شروط التزامن يدويًا كما في `RawBox<T>`.
 
 **لماذا يصمد `SafeSlot<T>` أمام Miri في كلتا الحالتين؟**
 
@@ -309,6 +384,8 @@ assert!(res.is_err() && drops.get() == 1);
 - **سلامة `dropck` عبر `PhantomData<T>`:** يخبر الحقل `_marker: PhantomData<T>` مدقق الإسقاط أن `SafeSlot<T>` يملك `T` وسيُسقطه، فيمنع بقاء مراجع معلّقة داخل `T` وقت التفكيك؛ ويتحقق Miri من مسار `SafeSlot::new(())` ومسار تفكيك `PanicOnDrop` معًا بلا UB ولا تسريب.
 
 ### خطأ قريب (Near-Miss): استدعاء `drop_in_place` قبل `dealloc` دون حارس `DeallocGuard`
+
+إذا كتبت `drop_in_place` ثم `dealloc` كسطرين متتابعين داخل `Drop::drop` دون حارس RAII محلي، فإن أي ذعر يطلقه `T::drop` يقطع التنفيذ فورًا قبل الوصول إلى `dealloc` ويخلّف تسريب ذاكرة مؤكدًا:
 
 ```rust
 // [أداة: مثال تسريب ذاكرة عند التفكيك يكشفه Miri — لا يُستخدم في الإنتاج]

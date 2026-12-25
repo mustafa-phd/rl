@@ -130,6 +130,8 @@ println!("status={}, digits={}, abs={positive}", audit.status, audit.ascii_digit
 
 ### خطأ قريب (Near-Miss)
 
+حتى لو كانت دالة C الخارجية تبدو بسيطة مثل `abs`، فإن استدعاء أي دالة مصرَّح عنها داخل `unsafe extern "C"` من دون كتلة `unsafe` يفشل وقت الترجمة (`E0133`):
+
 ```rust
 use std::ffi::c_int;
 

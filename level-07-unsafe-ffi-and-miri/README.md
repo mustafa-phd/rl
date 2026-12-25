@@ -59,6 +59,8 @@ cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example 
 
 ### التحقق الصارم عبر `Miri` (يتطلب `nightly` + مكونَي `miri` و `rust-src`)
 
+لتدقيق جميع أمثلة المؤشرات الخام والتخصيص اليدوي تحت نموذج الترادف الافتراضي وكذلك تحت `Tree Borrows` و`Strict Provenance`، نفّذ الأمرين التاليين من جذر المستودع:
+
 ```bash
 cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \

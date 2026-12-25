@@ -127,6 +127,8 @@ match checked_ffi_extent(packet.len(), 1, 2) {
 
 ### تشغيل معقّمات LLVM و `tracing` و `Core Dumps` عمليًا
 
+تجمع الأوامر التالية سير العمل العملي لتشغيل معقّمات الذاكرة والخيوط (على `nightly` مع `--target`)، وتفعيل `UBSan` عبر حدود C FFI، ثم ضبط تفريغات الذاكرة (`Core Dumps`) وفصل رموز التنقيح أو تعطيلها في الخدمات الحساسة:
+
 ```bash
 # 1) معقّمات LLVM (على nightly — تكشف أخطاء unsafe و C FFI بسرعة قريبة من الأصلية):
 # يتطلب -Z build-std تثبيت rust-src أولًا: rustup +nightly component add rust-src
@@ -178,6 +180,8 @@ async fn handle_request(id: u64, secret_key: &[u8]) {
 > `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
 
 ### خطأ قريب (Near-Miss)
+
+في Safe Rust لا تحتاج إلى `TSan` لاكتشاف سباق بيانات بسيط، لأن محاولة مشاركة نوع غير `Sync` مثل `RefCell<u32>` عبر `Arc` بين خيطين تُرفض فورًا وقت الترجمة (`E0277`):
 
 ```rust
 use std::cell::RefCell;

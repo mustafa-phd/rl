@@ -98,6 +98,8 @@ println!("arr={arr:?}");
 
 ### خطأ قريب (Near-Miss)
 
+لأن `UnsafeCell<T>` يسمح بالتعديل الداخلي عبر مرجع مشترك، يسحب المترجم منه سمة `Sync` تلقائيًا ويرفض مشاركته بين الخيوط دون مزامنة صريحة (`E0277`):
+
 ```rust
 // ❌ محاولة تمرير UnsafeCell إلى خيط آخر دون مزامنة (UnsafeCell يُلغي Sync تلقائيًا!)
 use std::cell::UnsafeCell;
@@ -410,6 +412,8 @@ Stack (المكدّس — يتحرّك بأمان)           Heap (الكومة 
 بفضل عدم تطبيق `Rc<T>` لسمة `DerefMut` مع إسقاط `Unpin` عبر `PhantomPinned`، لا يظهر أي `&mut Self` بعد التخصيص ولا تنكسر صلاحيات `peak_ptr` تحت Miri.
 
 ### خطأ قريب إضافي: محاولة استدعاء `as_mut()` على `Pin<Rc<SensorFrame>>` (`E0599`)
+
+عند محاولة الحصول على مرجع قابل للتعديل `Pin<&mut SensorFrame>` من غلاف مشترك `Pin<Rc<SensorFrame>>`، يصدّك المترجم بخطأ `E0599` لأن `Rc<T>` لا يطبّق `DerefMut`:
 
 ```rust
 // ❌ Rc<T> لا يطبّق DerefMut، فيرفض المترجم Pin<Rc<SensorFrame>>::as_mut() لمنع أي &mut Self مبطل للمؤشّر الذاتي

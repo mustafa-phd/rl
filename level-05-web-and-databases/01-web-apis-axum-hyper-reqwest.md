@@ -197,6 +197,8 @@ fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
 
 ### خطأ قريب (Near-Miss)
 
+يفترض البعض أن أي مؤشّر مشاركة مرجعي يكفي لتمرير الحالة إلى موجّه `Axum`، لكن `Rc<T>` غير آمن للمشاركة عبر خيوط `Tokio` المتعددة، فيرفضه المترجم فورًا عند فحص قيد `Send + Sync`:
+
 ```rust
 use std::rc::Rc;
 
@@ -276,6 +278,8 @@ assert_eq!((uid, tok.as_str(), body.as_str()), (7, "tok_abc", r#"{"role":"admin"
 
 #### خطأ قريب: استهلاك جسم الطلب مرتين (`FromRequest` قبل مستخرج آخر)
 
+إذا وضعت مستخرجَين يستهلكان جسم الطلب معًا، فإن المستخرج الأول ينقل ملكية `Request` كاملةً ولا يترك للثاني شيئًا يقرؤه، مما يطلق خطأ استخدام قيمة منقولة (`E0382`):
+
 ```rust
 struct HttpRequest { body: Vec<u8> }
 fn extract_body(req: HttpRequest) -> Vec<u8> { req.body }
@@ -320,6 +324,8 @@ assert_eq!(create_handler(false).into_resp(), HttpResp { status: 400, body: "inv
 ```
 
 #### خطأ قريب: إرجاع نوعين مختلفين تحت `impl IntoResponse`
+
+قد يبدو توقيع `-> impl IntoResponse` وكأنه يسمح لكل فرع بإرجاع نوع مختلف يطبّق السمة، لكنه يفرض نوعًا ملموسًا واحدًا لجميع الفروع وقت الترجمة (`E0308`):
 
 ```rust
 struct HttpResp(u16);
@@ -492,14 +498,12 @@ println!("zero-clone page => {}:{}", page[0].id, page[0].title);
 - **منع `Mass Assignment` بـ DTOs صريحة:** لا تفك تسلسل جسم HTTP مباشرةً إلى نموذج قاعدة البيانات! أنشئ هيكل إدخال منفصل (`CreateOrderDto`) محصَّنًا بـ **`#[serde(deny_unknown_fields)]`** حتى يرفض المترجم/المحلّل حقولًا غير مصرح بها مثل `is_admin` أو `role` أو `balance`.
 - **أساسيات الأمن الأخرى:** سقف حجم الجسم (`DefaultBodyLimit`)، تقييد المعدل (`Rate Limiting`) لكل مفتاح/مستأجر، وتحقق صارم من طول السلاسل ونطاق الأرقام قبل بلوغ طبقة التخزين.
 
-نجسّد الآن هاتين الآليتين في مقطعين مركّزين بـ `std` فقط: أولًا سجل التكافؤ المعزول بالمستأجر ومحدود السعة (`DedupJournal`) الذي يُؤطّر الحمولة ببادئة طول (`Length-Prefixed Framing`) ويفوّض حساب البصمة التشفيرية إلى سمة `PayloadFingerprinter` (تجنّبًا لأي تجزئة غير تشفيرية).
+نجسّد الآن آليتي التكافؤ و`If-Match` في خطوات مركّزة بـ `std` فقط. أولًا نبني طبقة التأطير المسبوق بالطول (`Length-Prefixed Framing`) مع سمة `PayloadFingerprinter` التي تعزل حساب البصمة التشفيرية عن منطق التخزين:
 
-وفي الإنتاج تحسبها `IdempotencyStore` بـ `HMAC-SHA256` و `CtDigest32` داخل [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs)، ثم نعرض بعدها مقارنة `If-Match` القوية وفق `RFC 9110 §8.8.3`:
+- **تأطير غير غامض (`Length-Prefixed Framing`):** نكتب طول `tenant` ثم بايتاته، يليه طول `body` ثم بايتاته، حتى لا تتصادم الأزواج الملتصقة مثل `("ab", "c")` و`("a", "bc")`.
+- **تفويض البصمة عبر سمة:** في الإنتاج تحسبها `IdempotencyStore` بـ `HMAC-SHA256` و`CtDigest32` داخل [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs).
 
 ```rust
-use std::collections::HashMap;
-#[derive(Debug, PartialEq, Eq, Clone)]
-enum IdemOutcome { Proceed, Replay(u16, &'static str), ConflictPayloadMismatch, CapacityExceeded }
 fn frame_idempotency_payload(tenant: &str, body: &[u8]) -> Vec<u8> {
     let mut framed = Vec::with_capacity(16 + tenant.len() + body.len());
     framed.extend_from_slice(&(tenant.len() as u64).to_be_bytes());
@@ -508,32 +512,65 @@ fn frame_idempotency_payload(tenant: &str, body: &[u8]) -> Vec<u8> {
     framed.extend_from_slice(body);
     framed
 }
+
 trait PayloadFingerprinter {
     type Digest: Eq;
     fn fingerprint(&self, framed_payload: &[u8]) -> Self::Digest;
 }
+
 struct CanonicalFrameCheck; // في الإنتاج: HMAC-SHA256 + CtDigest32 (rest_patterns.rs)
+
 impl PayloadFingerprinter for CanonicalFrameCheck {
     type Digest = Vec<u8>;
-    fn fingerprint(&self, framed_payload: &[u8]) -> Self::Digest { framed_payload.to_vec() }
+    fn fingerprint(&self, framed_payload: &[u8]) -> Self::Digest {
+        framed_payload.to_vec()
+    }
 }
-struct DedupJournal<F: PayloadFingerprinter> {
-    hasher: F,
+
+let fp = CanonicalFrameCheck;
+assert_ne!(
+    fp.fingerprint(&frame_idempotency_payload("ab", b"c")),
+    fp.fingerprint(&frame_idempotency_payload("a", b"bc")),
+);
+```
+
+بناءً على هذا التأطير غير الغامض، نبني سجل التكافؤ **`DedupJournal`** المعزول بالمستأجر ومحدود السعة ليتعامل مع ثلاث حالات إنتاجية متميزة:
+
+- **إعادة الطلب المطابق (`Replay`):** إذا تكرّر الزوج `(tenant, key)` بنفس البصمة نعيد الاستجابة المحفوظة دون إعادة تنفيذ العملية المالية.
+- **تضارب الحمولة (`ConflictPayloadMismatch`):** إذا أُعيد استخدام المفتاح نفسه بحمولة مختلفة نرفض الطلب فورًا بدل التنفيذ الصامت.
+- **سقف السعة (`CapacityExceeded`):** عند بلوغ الحد الأقصى نرفض الإدراج الجديد بفشل مغلق لحماية الذاكرة من استنزاف المفاتيح العشوائية.
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, PartialEq, Eq, Clone)]
+enum IdemOutcome { Proceed, Replay(u16, &'static str), ConflictPayloadMismatch, CapacityExceeded }
+
+struct DedupJournal {
     max_entries: usize,
-    map: HashMap<(&'static str, &'static str), (F::Digest, u16, &'static str)>,
+    map: HashMap<(&'static str, &'static str), (Vec<u8>, u16, &'static str)>,
 }
-impl<F: PayloadFingerprinter> DedupJournal<F> {
+
+impl DedupJournal {
     fn check_or_store(&mut self, t: &'static str, k: &'static str, body: &[u8], s: u16, r: &'static str) -> IdemOutcome {
-        let fp = self.hasher.fingerprint(&frame_idempotency_payload(t, body));
+        let mut fp = Vec::with_capacity(16 + t.len() + body.len());
+        fp.extend_from_slice(&(t.len() as u64).to_be_bytes());
+        fp.extend_from_slice(t.as_bytes());
+        fp.extend_from_slice(&(body.len() as u64).to_be_bytes());
+        fp.extend_from_slice(body);
+
         if let Some((saved, st, resp)) = self.map.get(&(t, k)) {
             return if *saved == fp { IdemOutcome::Replay(*st, *resp) } else { IdemOutcome::ConflictPayloadMismatch };
         }
-        if self.map.len() >= self.max_entries { return IdemOutcome::CapacityExceeded; }
+        if self.map.len() >= self.max_entries {
+            return IdemOutcome::CapacityExceeded;
+        }
         self.map.insert((t, k), (fp, s, r));
         IdemOutcome::Proceed
     }
 }
-let mut store = DedupJournal { hasher: CanonicalFrameCheck, max_entries: 2, map: HashMap::new() };
+
+let mut store = DedupJournal { max_entries: 2, map: HashMap::new() };
 assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
 assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
 assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":999}"#, 201, "pay_x"), IdemOutcome::ConflictPayloadMismatch);
@@ -581,6 +618,8 @@ println!("RFC 9110 quote-aware If-Match verified");
 ```
 
 #### خطأ قريب: السماح لـ `If-Match` بقبول `ETag` ضعيف أو تجاهل اختلاف حمولة `Idempotency-Key`
+
+يُخطئ البعض بتجريد البادئة `W/` قبل المقارنة في `If-Match`، ظنًا أن الوسم الضعيف يكافئ الوسم القوي، وهو ما يكسر التزامن التفاؤلي ويسمح بتحديثات متعارضة بالمرور:
 
 ```rust
 // ❌ [runtime] قبول W/"v2" في If-Match يكسر التزامن التفاؤلي القوي (RFC 9110 §8.8.3.2)
@@ -644,6 +683,8 @@ assert_eq!(secret.len(), 22);
 ```
 
 #### خطأ قريب (Near-Miss): قيمة احتياطية ثابتة (`from_env_or("dev-secret")`) أو تمرير نص خام
+
+عند غياب متغير البيئة، يميل البعض إلى توفير قيمة افتراضية لتسهيل التشغيل المحلي، لكن هذا الفشل المفتوح يُشغّل بيئة الإنتاج بسرّ ثابت قابل للتخمين (`CWE-798`):
 
 ```rust
 // ❌ [runtime] فشل مفتوح (Fail-Open / CWE-798): غياب المتغير يُشغّل الإنتاج بسر ثابت قابل للتخمين!
