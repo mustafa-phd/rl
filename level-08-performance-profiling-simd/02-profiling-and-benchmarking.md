@@ -2,9 +2,32 @@
 
 قاعدة الأداء الأولى هي **"قِس أولًا، لا تُخمّن أبدًا"**: تحسين دالة لا تستهلك إلا 2% من وقت المعالج مضيعة للوقت؛ استخدم منهجية **التحليل المعماري من الأعلى للأسفل (`Top-Down Microarchitecture Analysis`)** مع **`perf`** و **Flamegraphs** لتحديد سبب توقف خط الأنابيب في وضع `--release`، ثم استخدم **`criterion`** مع **`std::hint::black_box`** وضبط الضوضاء لإثبات التحسّن إحصائيًا بلا خداع من محسّن LLVM.
 
-**خريطة الدرس:** نبدأ بمنهجية **Top-Down (TMA)** لفهم أين يضيع وقت المعالج، ثم نبني تدريجيًا حاجز `black_box` والحساب الالتفافي وإغلاقات `FnOnce`/`FnMut`/`Fn`، ثم نطبّقها في المثال العملي مع `criterion` و `perf`، ونختم بضبط الضوضاء ومقارنة أدوات التحليل في Rust.
+**خريطة الدرس:** نبدأ ببرنامج عملي قصير يقيس زمن حساب مجموع المربعات مع حاجز `std::hint::black_box`، ثم نشرح منهجية **Top-Down (TMA)** لفهم أين يضيع وقت المعالج، ثم إغلاقات `FnOnce`/`FnMut`/`Fn` والتعميم الساكن `<F: FnMut()>`, فالمثال العملي لقياس الوسيط مضبوط الضوضاء مع `criterion` وأدوات التحليل على Linux (`perf`, `samply`, `valgrind`, `llvm-mca`)، ونختم بملحق التحصين الإنتاجي (`Off-CPU`, `PEBS`/`LBR`, `dhat-rs`, `p99`, `PGO`/`BOLT`, `dudect`).
 
-## منهجية Top-Down (`TMA`): كيف يضيع وقت المعالج؟
+## نظرة أولى عملية: قياس دالة بدقة ومنع المحسّن من خداعك
+
+عند قياس دالة على مدخلات ثابتة في وضع `--release`، قد يحسبها محسّن LLVM وقت الترجمة (**Constant Folding**) أو يحذفها تمامًا (**Dead-Code Elimination**). الدالة **`std::hint::black_box`** تُدخل حاجز تحسين مبهمًا يمنع المترجم من حذف الحساب (وهي حاجز للمترجم فقط، وليست `Memory Fence` للعتاد ولا تُفرّغ الكاش). ونستخدم **`wrapping_mul`/`wrapping_add`** لتجنب `panic!` الفيضان في وضع `debug`:
+
+```rust
+#![forbid(unsafe_code)]
+use std::hint::black_box;
+use std::time::Instant;
+
+let data: Vec<u64> = (1..=10_000).collect();
+let start = Instant::now();
+let total = black_box(&data)
+    .iter()
+    .map(|&x| x.wrapping_mul(x))
+    .fold(0u64, u64::wrapping_add);
+let result = black_box(total);
+let elapsed = start.elapsed();
+println!("result={result}, elapsed={elapsed:?}");
+// result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
+```
+
+بفضل `black_box` على المدخل (`&data`) والمخرج (`total`)، يظل الحساب حيًا في كود الآلة المولّد عند كل تشغيل. لكن قبل أن تحاول تسريع أي حلقة، عليك أولًا أن تعرف *لماذا* هي بطيئة على المعالج الفعلي.
+
+## 1. منهجية Top-Down (`TMA`): كيف يضيع وقت المعالج؟
 
 في كل دورة ساعة يملك المعالج عددًا ثابتًا من **خانات خط الأنابيب (`Pipeline Slots`، مثلًا 4–6 خانات/دورة)**؛ تقسّم منهجية **Intel TMA** كل خانة ضائعة أو مستغلّة إلى أربع فئات رئيسية متكاملة (مجموعها 100%):
 
@@ -13,11 +36,9 @@
 | **1. Retiring** | عمليات دقيقة (`uOps`) نُفّذت وأُغلقت بنجاح | `IPC` مرتفع (`> 2.5`) مع قلة الإخفاقات | الهدف الأعلى؛ إن ظل الكود بطيئًا فقلّل عدد التعليمات بـ **SIMD** أو خوارزمية أفضل |
 | **2. Bad Speculation** | خانات أُهدرت بسبب تنبؤ تفرّع خاطئ أو مسح خط الأنابيب (`Machine Clear`) | ارتفاع `branch-misses` (`> 2–5%`) | استبدال التفرّع بكود بلا تفرّع (`Branchless` / `CMOV` / LUT / Bitmasks) أو فرز المدخلات |
 | **3. Frontend Bound** | الواجهة الأمامية عاجزة عن تزويد الواجهة الخلفية بالتعليمات | إخفاقات `L1-icache-load-misses` و `iTLB-load-misses` | وسم مسارات الأخطاء بـ `#[cold]`، تجنّب الإفراط في `#[inline(always)]`، واستخدام **PGO** |
-| **4. Backend Bound** | الواجهة الخلفية مسدودة: إما **Memory Bound** (انتظار L1/L2/L3/DRAM/TLB) أو **Core Bound** (ازدحام وحدات التنفيذ/سلاسل التبعية) | `IPC` منخفض (`< 1.0`) + ارتفاع `LLC-load-misses` أو `dTLB-load-misses` | لـ **Memory Bound**: `SoA`، تقليص الهياكل، تجنّب خطوات قوى 2؛ لـ **Core Bound**: كسر سلاسل التبعية بمجمّعات متعددة (`ILP`) |
+| **4. Backend Bound** | الواجهة الخلفية مسدودة: **Memory Bound** (انتظار L1/L2/L3/DRAM/TLB) أو **Core Bound** (ازدحام وحدات التنفيذ) | `IPC` منخفض (`< 1.0`) + ارتفاع `LLC-load-misses` أو `dTLB-load-misses` | لـ **Memory Bound**: `SoA` وتقليص الهياكل؛ لـ **Core Bound**: كسر سلاسل التبعية بمجمّعات متعددة (`ILP`) |
 
-#### مخطط معماري: شجرة فرز خانات خط الأنابيب (`Top-Down TMA`) وحاجز `black_box`
-
-تفرز الشجرة التالية كل خانة في خط أنابيب المعالج إلى فئات `Top-Down TMA` الأربع لتحديد موضع الاختناق بدقة، ثم تُبيّن أين يقف حاجز `std::hint::black_box` لحماية القياس من اختزال المترجم:
+تفرز الشجرة التالية كل خانة في خط أنابيب المعالج إلى فئات `Top-Down TMA` الأربع، ثم تُبيّن أين يقف حاجز `std::hint::black_box`:
 
 ```text
                       Pipeline Slots (4-6 uOps / Cycle)
@@ -38,78 +59,55 @@
   input --> black_box(&data) --> [LLVM Optimizer يمنع Constant Folding & DCE] --> sum_squares() --> black_box(res)
 ```
 
-## البناء المتدرّج: حاجز `black_box` وإغلاقات `FnOnce`/`FnMut`/`Fn`
+## 2. إغلاقات `FnOnce`/`FnMut`/`Fn` والتعميم الساكن `<F: FnMut()>`
 
-قبل كتابة قياس كامل، نفهم الآليتين اللغويتين اللتين تضمنان دقة القياس دون خداع المحسّن.
+عند كتابة دالة قياس تستقبل إغلاقًا (`Closure`)، يولّد المترجم لكل إغلاق نوعًا فريدًا يحمل المتغيرات الملتقَطة ويطبّق أوسع سمة من **`Fn: FnMut: FnOnce`**:
 
-### الخطوة 1: حاجز `std::hint::black_box` والحساب الالتفافي (`wrapping_*`)
-
-عند قياس دالة على مدخلات ثابتة في وضع `--release`، قد يحسبها محسّن LLVM وقت الترجمة (**Constant Folding**) أو يحذفها تمامًا (**Dead-Code Elimination**). تُدخل **`std::hint::black_box`** حاجز تحسين مبهمًا يمنع ذلك (وتذكّر **أين ينكسر التشبيه**: هي حاجز للمترجم فقط، وليست `Memory Fence` للعتاد ولا تُفرّغ الكاش). ونستخدم **`wrapping_mul`/`wrapping_add`** لتجنب `panic!` الفيضان في وضع `debug`:
-
-```rust
-use std::hint::black_box;
-
-let x = black_box(1_000_000u64);
-let sq = black_box(x.wrapping_mul(x));
-assert!(sq > 0);
-```
-
-بذلك يظل الحساب حيًا في كود الآلة المولّد عند كل تشغيل دون أن يحذفه المحسّن.
-
-### الخطوة 2: إغلاقات `FnOnce`/`FnMut`/`Fn` والتعميم الساكن `<F: FnMut()>`
-
-يولّد المترجم لكل إغلاق (`Closure`) نوعًا فريدًا يحمل المتغيرات الملتقَطة ويطبّق أوسع سمة من **`Fn: FnMut: FnOnce`**:
 - **`FnOnce` (`self`):** يستهلك متغيرًا بالملكية فلا يُستدعى إلا مرة واحدة.
 - **`FnMut` (`&mut self`):** يلتقط `&mut T` ويُستدعى مرارًا مثل حلقة `b.iter(...)`، لكنه يمنع قراءة المتغير الملتقَط أثناء حياة الإغلاق (`E0502`).
 - **`Fn` (`&self`):** يلتقط `&T` فقط ويُستدعى مرارًا وحتى بالتوازي.
 
-ولذلك تكتب دوال القياس **`fn sample_loop<F: FnMut() -> u64>(mut f: F)`** بالتعميم الساكن (**Static Dispatch & Monomorphization**) لتضمين الإغلاق داخل الحلقة بدل **`&mut dyn FnMut()`** الذي يضيف قفزة `vtable` غير مباشرة تشوّه القياس الميكروي:
+ولذلك نكتب دوال القياس بالتعميم الساكن **`fn median_ns<F: FnMut()>(...)`** (**Static Dispatch & Monomorphization**) لتضمين الإغلاق داخل الحلقة بدل `&mut dyn FnMut()` الذي يضيف قفزة `vtable` غير مباشرة تشوّه القياس الميكروي.
+
+## مثال عملي: قياس مضبوط الضوضاء بالوسيط (`Median`) والتسخين (`Warmup`)
+
+قياس تشغيل واحد بـ `Instant` قد يخدعك بسبب ضوضاء المجدوِل وتبدّل تردد المعالج؛ لذا يُجري هذا المثال مرحلة تسخين (`Warmup`) ثم يجمع عينات متعددة ويعيد **الوسيط (`Median`)** بدل المتوسط الحسابي الذي تشوّهه مقاطعات النظام:
 
 ```rust
-fn run_twice<F: FnMut() -> u64>(mut f: F) -> u64 {
-    f() + f()
-}
-
-let mut counter = 0u64;
-let total = run_twice(|| {
-    counter += 1;
-    counter
-});
-assert_eq!(total, 3);
-```
-
-الآن نجمع `black_box` والحساب الالتفافي و`Instant` و`criterion`/`perf` في المثال العملي الكامل.
-
-## مثال عملي: قياس دقيق يتجنب خداع Dead-Code Elimination عبر `black_box`
-
-يمرّر المثال المدخلات والمخرجات عبر `std::hint::black_box` لمنع المترجم من حذف الحساب أثناء القياس بـ `Instant::now()`:
-
-```rust
+#![forbid(unsafe_code)]
 use std::hint::black_box;
 use std::time::Instant;
 
-fn sum_squares(xs: &[u64]) -> u64 {
-    // نستخدم fold مع wrapping_add بدل .sum() لأن .sum() يطلق panic! عند الفيضان في وضع debug
-    xs.iter()
-        .map(|&x| x.wrapping_mul(x))
-        .fold(0u64, u64::wrapping_add)
+fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
+    for _ in 0..warmup {
+        f();
+    }
+    let mut times = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let t0 = Instant::now();
+        f();
+        times.push(t0.elapsed().as_nanos());
+    }
+    times.sort_unstable();
+    times[times.len() / 2]
 }
 
-let data: Vec<u64> = (1..=10_000).collect();
-
-let start = Instant::now();
-// black_box يمنع المترجم من حذف الحساب أو حسابه مسبقًا وقت الترجمة (Constant Folding)
-let result = black_box(sum_squares(black_box(&data)));
-let elapsed = start.elapsed();
-
-assert!(result > 0);
-println!("result={result}, elapsed={elapsed:?}");
-// result=333383335000, elapsed=... (يعتمد على العتاد ووضع البناء)
+let data: Vec<u64> = (1..=4_096).collect();
+let med = median_ns(5, 15, || {
+    let s: u64 = black_box(&data)
+        .iter()
+        .map(|&x| x.wrapping_mul(x))
+        .fold(0u64, u64::wrapping_add);
+    black_box(s);
+});
+assert!(med < 10_000_000);
+println!("median = {med} ns");
+// median = ... ns (تعتمد على العتاد ووضع البناء)
 ```
 
-### قياس إحصائي احترافي بـ `criterion` وتوليد Flamegraph بـ `perf`
+### قياس إحصائي احترافي بـ `criterion` وأدوات التحليل على Linux
 
-قياس زمن تشغيل واحد بـ `Instant` قد يخدعك بسبب ضوضاء المجدوِل وتبدّل تردد المعالج؛ لذلك يُجري **`criterion`** مرحلة تسخين (`Warmup`) ثم يجمع عشرات العينات ويقارن توزيعها إحصائيًا لاكتشاف أي تراجع أو تحسّن حقيقي مع إبقاء المدخلات والمخرجات خلف `black_box`:
+في المشاريع الحقيقية تتولى حزمة **`criterion`** التسخين وجمع العينات ومقارنة التوزيعات إحصائيًا لاكتشاف أي تراجع أو تحسّن حقيقي:
 
 ```rust
 // [خارجي: يتطلب حزمة criterion في dev-dependencies]
@@ -130,7 +128,7 @@ criterion_group!(benches, bench_sum);
 criterion_main!(benches);
 ```
 
-وبعد تثبيت القياس الميكروي عبر `criterion`، تشخّص الأوامر التالية اختناقات العتاد وخرائط اللهب وتجميع الدوال المولَّدة على مستوى النظام:
+وبعد تثبيت القياس الميكروي عبر `criterion`، تشخّص أوامر Linux التالية اختناقات العتاد وخرائط اللهب وتجميع الدوال المولَّدة:
 
 ```bash
 # تفعيل رموز التصحيح داخل release (debug = true) وفصلها في أرشيف .dwp مستقل دون تضخيم الثنائي:
@@ -144,7 +142,7 @@ cargo flamegraph --profile profiling --bin my-service
 perf stat -e cycles,instructions,branches,branch-misses,L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses \
   ./target/profiling/my-service
 
-# على معالجات Intel الحديثة: فرز Top-Down المستوى الأول مباشرة:
+# على معالجات Intel الحديثة على Linux: فرز Top-Down المستوى الأول مباشرة:
 perf stat -M TopdownL1 ./target/profiling/my-service
 
 # للتحليل المستمر في الإنتاج (Continuous Profiling) بدون DWARF ثقيل، أبقِ مؤشر الإطار (Frame Pointer):
@@ -156,10 +154,10 @@ cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_
 # تحليل معماري ساكن للتجميع (Port Pressure والإنتاجية وسلاسل التبعية) دون تشغيل المعالج الهدف:
 cargo asm --manifest-path examples/Cargo.toml --lib -p level-08-performance sum_squares | llvm-mca -mcpu=znver4
 
-# بديل حديث لـ cargo-flamegraph يعمل بسلاسة على Linux و macOS مع واجهة Firefox Profiler:
+# بديل حديث لـ cargo-flamegraph على Linux يفتح العينات تفاعليًا في واجهة Firefox Profiler:
 samply record ./target/profiling/my-service
 
-# محاكاة حتمية لإخفاقات الكاش والتعليمات (مناسبة لبوابات CI الخالية من ضوضاء العتاد):
+# محاكاة حتمية لإخفاقات الكاش والتعليمات (مناسبة لبوابات CI على Linux الخالية من ضوضاء العتاد):
 valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 ```
 
@@ -186,169 +184,36 @@ record(145);
 
 **لماذا يفشل؟** إغلاق `FnMut` الذي يعدّل `latencies` يحتجز استعارةً حصريةً `&mut latencies` طوال فترة حياته (حتى آخر استدعاء لـ `record`)؛ لذا تمنع قواعد الاستعارة قراءة `latencies.len()` بين استدعاءَين (`E0502`).
 
-**التصحيح:** أتمّ جميع استدعاءات `record(...)` قبل فحص `latencies`، أو مرّر `&mut latencies` كمعامل صريح إلى الإغلاق بدل التقاطه (`|buf: &mut Vec<u64>, ns: u64| buf.push(ns)`). وتذكّر عند قياس دوال تستهلك المدخلات في `criterion` استخدام **`Bencher::iter_batched`** لفصل التهيئة عن القياس بدل نسخ البيانات داخل الحلقة.
+**التصحيح:** أتمّ جميع استدعاءات `record(...)` قبل فحص `latencies`، أو مرّر `&mut latencies` كمعامل صريح إلى الإغلاق بدل التقاطه (`|buf: &mut Vec<u64>, ns: u64| buf.push(ns)`).
 
 ---
 
-## فرز `perf` وضبط الضوضاء
+## 3. ضبط الضوضاء ومقارنة أدوات التحليل على Linux
 
-### 2. ضبط الضوضاء وقابلية التكرار (`Benchmark Noise Control`)
+قبل اعتماد أي نتيجة `criterion` بفارق ±5%، ثبّت بيئة Linux بأربع خطوات:
 
-قياس ميكروي بفارق ±5% يصبح عديم القيمة إذا غطّته ضوضاء النظام. قبل اعتماد أي نتيجة `criterion`، ثبّت البيئة بأربع خطوات:
-
-1. **تثبيت التردد ومنع Turbo Boost:** تقلّب التردد الديناميكي يغيّر الزمن بنسبة 20–40%؛ اضبط الحاكم على `performance` وعطّل Turbo Boost مؤقتًا على Linux (`cpupower frequency-set -g performance` و `echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo`).
-2. **تثبيت النواة (`Core Pinning`) وعزل SMT:** ثبّت العملية على نواة فيزيائية محددة عبر **`taskset -c 2 cargo bench ...`** لمنع ترحيل الخيط بين الأنوية وفقدان الكاش الساخن، وتجنّب تشغيل أعباء ثقيلة على الخيط الشقيق (Hyper-Threading / SMT).
-3. **التسخين (`Warmup`) وتوزيع الإحصاءات:** تجاهل الدورات الأولى قبل استقرار الكاش ومتنبّئ التفرّعات، واعتمد **الوسيط (`Median`) والمدى الربيعي (`IQR`)** بدل المتوسط الحسابي الذي تشوّهه قفزات مقاطعات النظام (`OS Interrupts`).
+1. **تثبيت التردد ومنع Turbo Boost:** اضبط الحاكم على `performance` وعطّل Turbo Boost مؤقتًا (`cpupower frequency-set -g performance` و `echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo`).
+2. **تثبيت النواة (`Core Pinning`) وعزل SMT:** ثبّت العملية على نواة فيزيائية محددة عبر **`taskset -c 2 cargo bench ...`** لمنع ترحيل الخيط بين الأنوية وفقدان الكاش الساخن.
+3. **التسخين (`Warmup`) والوسيط (`Median`) والمدى الربيعي (`IQR`):** تجاهل الدورات الأولى قبل استقرار الكاش ومتنبّئ التفرّعات، وتجنّب المتوسط الحسابي الذي تشوّهه مقاطعات النظام.
 4. **فحص التجميع لا الزمن وحده:** تغيير بسيط في تخطيط الكود قد يزيح محاذاة حلقة (`32B Loop Alignment`) فيغيّر السرعة بـ 5% دون تحسين خوارزمي؛ تحقّق دائمًا بـ `cargo-show-asm` و `perf stat`.
 
-```rust
-use std::hint::black_box;
-use std::time::Instant;
-
-// نموذج مبسّط لقياس مضبوط الضوضاء: تسخين (Warmup) ثم حساب الوسيط (Median) بدل المتوسط
-fn median_ns<F: FnMut()>(warmup: u32, samples: usize, mut f: F) -> u128 {
-    for _ in 0..warmup {
-        f();
-    }
-    let mut times = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let t0 = Instant::now();
-        f();
-        times.push(t0.elapsed().as_nanos());
-    }
-    times.sort_unstable();
-    times[times.len() / 2]
-}
-
-let data: Vec<u64> = (1..=4_096).collect();
-let med = median_ns(5, 15, || {
-    let s: u64 = black_box(&data)
-        .iter()
-        .map(|&x| x.wrapping_mul(x))
-        .fold(0u64, u64::wrapping_add);
-    black_box(s);
-});
-assert!(med < 10_000_000); // أقل من 10ms حتى في وضع debug
-println!("median = {med} ns");
-// median = ... ns (تعتمد على العتاد ووضع البناء)
-```
-
-## مقارنة أدوات القياس والتحليل في Rust
-
-| الأداة / الميزة | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
+| الأداة / الميزة (Linux) | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
 | --- | --- | --- |
-| **`cargo flamegraph` (`perf`)** | استهلاك المعالج (On-CPU Hotspots) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
-| **`samply`** | بديل حديث لـ `cargo-flamegraph` على **macOS و Linux** | يسجّل عينات منخفضة العبء ويفتحها تفاعليًا في **Firefox Profiler** (يدعم خرائط اللهب، الجداول الزمنية، والخيوط المتعددة) |
+| **`cargo flamegraph` (`perf`)** | استهلاك المعالج (`On-CPU Hotspots`) | كلما كان الشريط **أعرض أفقيًا** استهلكت الدالة وقتًا أطول (الارتفاع = عمق الاستدعاء فقط) |
+| **`samply`** | بديل حديث لـ `cargo-flamegraph` على **Linux** | يسجّل عينات منخفضة العبء عبر `perf_event_open` ويفتحها تفاعليًا في **Firefox Profiler** (خرائط اللهب، الجداول الزمنية، والخيوط المتعددة) |
 | **`perf stat`** | اختناقات العتاد (`TMA`, `IPC`, `cache-misses`, `branch-misses`) | `IPC < 1` + `LLC-load-misses` مرتفع = **Memory Bound**؛ `branch-misses` مرتفع = **Bad Speculation** |
-| **`perf record` + `perf annotate` (`PEBS`/`LBR`)** | إسناد دقيق لتعليمة التجميع المسبّبة للإخفاق | يزيل انزلاق المؤشر (`Skid`) عبر `:pp`/`:ppp` ويكشف المسار الفعلي عبر LBR |
-| **`llvm-mca`** | تحليل معماري ساكن للتجميع (**`Port Pressure`** وسلاسل التبعية) | يحسب الإنتاجية النظرية (`RThroughput`) وضغط منافذ التنفيذ لأي معمارية (`-mcpu=...`) دون الحاجة لامتلاك المعالج الهدف |
-| **`valgrind --tool=cachegrind`** | محاكاة **حتمية** للتعليمات وإخفاقات L1/LL Cache (`Ir`, `D1mr`, `LLmr`) | نتائج متطابقة 100% بلا ضوضاء تردد أو جدولة — مثالي لبوابات **CI** لرصد تراجع الأداء والكاش |
+| **`perf record` + `perf annotate`** | إسناد دقيق لتعليمة التجميع المسبّبة للإخفاق (`PEBS`/`LBR`) | يزيل انزلاق المؤشر (`Skid`) عبر `:pp`/`:ppp` ويكشف المسار الفعلي عبر LBR |
+| **`llvm-mca`** | تحليل معماري ساكن للتجميع (**`Port Pressure`** وسلاسل التبعية) | يحسب الإنتاجية النظرية (`RThroughput`) وضغط منافذ التنفيذ لأي معمارية (`-mcpu=...`) |
+| **`valgrind --tool=cachegrind`** | محاكاة **حتمية** للتعليمات وإخفاقات L1/LL Cache (`Ir`, `D1mr`, `LLmr`) | نتائج متطابقة 100% بلا ضوضاء تردد أو جدولة — مثالي لبوابات **CI** على Linux |
 | **`offcputime` (eBPF) / `perf sched`** | زمن الانتظار خارج المعالج (`Off-CPU`: `futex`، I/O، جدولة) | يكشف لماذا يبلغ الكمون 200ms بينما استهلاك CPU لا يتجاوز 5% |
-| **`criterion`** (`Throughput::Bytes` / `iter_batched`) | قياس زمن وإنتاجية دالة واحدة (Microbenchmark) | يقيس `ns/iter` و `GiB/s` (مع `Throughput::Bytes`) ويعزل زمن التهيئة عبر `iter_batched` |
+| **`criterion`** (`Throughput::Bytes` / `iter_batched`) | قياس زمن وإنتاجية دالة واحدة (Microbenchmark) | يقيس `ns/iter` و `GiB/s` ويعزل زمن التهيئة عبر `iter_batched` |
 | **`cargo-show-asm`** | فحص التجميع المولّد (LLVM Assembly / IR) | يتحقق فعليًا هل نجح الـ Inlining أو Auto-Vectorization دون تخمين |
 | **`dhat-rs` / `heaptrack`** | عدد وحجم التخصيصات في الـ Heap وذروتها | يكشف الدوال التي تخصّص `String`/`Vec` داخل الحلقات الساخنة (`t-gmax` و `t-end`) |
 
-## التحليل المتقدم للإنتاج: `Off-CPU`، `PEBS`/`LBR`، `dhat-rs`، كمون الذيل، و `PGO` + `BOLT`
-
-### 1. التحليل خارج المعالج (`Off-CPU Profiling`)
-
-محلّل On-CPU التقليدي لا يأخذ عينات إلا من الخيوط الجارية على نواة؛ إذا توقّفت خدمة عن الاستجابة بسبب **تنازع قفل (`futex` / `Mutex`)** أو **انتظار إدخال/إخراج (`epoll`/`read`)** أو **طابور المجدوِل (`Scheduler Runqueue`)** فستظهر Flamegraph شبه فارغة!
-
-```bash
-# تتبّع أين تنام الخيوط خارج المعالج بـ eBPF (حزمة bcc / bpftrace):
-sudo offcputime-bpfcc -df -p $(pgrep my-service) 10 | flamegraph.pl --color=io --title="Off-CPU" > offcpu.svg
-
-# أو عبر perf sched لقياس تأخير المجدوِل (Scheduler Wait Latency) دون eBPF:
-sudo perf sched record -p $(pgrep my-service) -- sleep 10
-sudo perf sched latency
-```
-
-### 2. الإسناد الدقيق للتعليمات: `perf record` و `perf annotate` مع `PEBS` و `LBR`
-
-في أخذ العينات العادي، يتأخر إشعار المقاطعة عدة تعليمات بعد التعليمة التي سبّبت الإخفاق (**Instruction Skid**)، فيُنسَب إخفاق الكاش للسطر التالي خطأً! الحل هو تفعيل **PEBS** (أخذ عينات دقيق على Intel عبر `:pp` أو `:ppp`) و **LBR** (سجل آخر الفروع العتادي `-b` / `--call-graph lbr` لتسجيل مكدس الاستدعاءات بتكلفة شبه صفرية):
-
-```bash
-# تسجيل عينات دقيقة (PEBS :ppp) مع سجل الفروع الأخير (LBR):
-perf record -e cycles:ppp,LLC-load-misses:pp --call-graph lbr ./target/profiling/my-service
-
-# عرض نسب الإخفاق ملتصقة مباشرةً بكل تعليمة تجميع وسطر Rust:
-perf annotate --stdio -s sum_squares
-```
-
-### 3. تحليل تخصيصات الكومة بدقة عبر `dhat-rs`
-
-لمعرفة **عدد** التخصيصات وحجمها التراكمي والذروة اللحظية (`t-gmax`) ومكان كل تخصيص في الكومة، غلّف المخصّص العام بـ **`dhat`** خلف ميزة اختيارية (`--features dhat-heap`)، ثم أنشئ حارس التنميط **`dhat::Profiler::new_heap()`** في بداية نطاق التشغيل ليسجّل كل التخصيصات ويكتب `dhat-heap.json` تلقائيًا عند سقوطه (`Drop`)؛ بعدها افتح الملف في عارض DHAT:
-
-```rust
-// [خارجي: يتطلب حزمة dhat في Cargo.toml تحت ميزة اختيارية مثل dhat-heap]
-#[cfg(feature = "dhat-heap")]
-#[global_allocator]
-static ALLOC: dhat::Alloc = dhat::Alloc;
-
-fn profile_heap_allocations() {
-    #[cfg(feature = "dhat-heap")]
-    let _profiler = dhat::Profiler::new_heap();
-
-    let mut out = Vec::new();
-    for i in 0..10_000u32 {
-        out.push(format!("req-{i}")); // سيُظهر dhat هنا 10,000 تخصيص Heap بدقة السطر!
-    }
-    std::hint::black_box(&out);
-}
-```
-
-### 4. كمون الذيل (`p99` / `p999`) وفخّ الإغفال المنسّق (`Coordinated Omission`)
-
-في الخوادم الإنتاجية، متوسط الزمن (`Mean`) عديم الفائدة: إذا كان 99% من الطلبات يستغرق `1ms` و 1% يستغرق `500ms` (بسبب توقّف `fsync` أو تنازع قفل)، فالمتوسط يبدو مقبولًا (`~6ms`) بينما **`p99 = 500ms`** يدمّر تجربة المستخدم!
-
-- **فخّ الإغفال المنسّق (`Coordinated Omission`):** يحدث عندما يستخدم مولّد الحمل **حلقة مغلقة (`Closed-Loop`)** لا تُرسل الطلب التالي إلا بعد وصول رد الطلب السابق. إذا تجمّد الخادم لثانية واحدة، يتوقف مولّد الحمل أيضًا عن الإرسال، فيُسجّل **طلبًا واحدًا بطيئًا فقط** بدل مئات الطلبات التي كانت ستنتظر في الطابور في الواقع — فتُخفي الأداة أسوأ انقطاعات `p999`!
-- **الحل الهندسي:** استخدم **جدول وصول مفتوح الحلقة (`Open-Loop Arrival Schedule`)** يقيس زمن الاستجابة بدءًا من **موعد الإرسال المجدوَل** لا موعد البدء الفعلي، وسجّل التوزيع داخل **`HdrHistogram`** لحساب `p50`/`p99`/`p999`/`p9999` بدقة ثابتة وذاكرة محدودة.
-
-### 5. التحسين الموجَّه بالملف الشخصي (`PGO`) وإعادة التخطيط بعد الربط (`BOLT`)
-
-بعد استنفاد تحسينات الخوارزميات والذاكرة، يرفع **`PGO`** و **`BOLT`** أداء الثنائيات الضخمة (المحلّلات، المترجمات، قواعد البيانات) بنسبة **10%–25%** عبر تحسين `L1 I-Cache` و `iTLB` ومتنبّئ التفرعات:
-
-```bash
-# 1) PGO (Profile-Guided Optimization): بناء مُراقَب -> تشغيل حمل واقعي -> دمج -> إعادة بناء
-RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data" cargo build --release
-./target/release/my-service --realistic-workload
-llvm-profdata merge -o /tmp/pgo-data/merged.profdata /tmp/pgo-data
-RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata" cargo build --release
-
-# 2) BOLT (Post-Link Binary Layout Optimization): إعادة ترتيب الكتل الأساسية على الثنائي النهائي باستخدام LBR
-RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata -Clink-arg=-Wl,--emit-relocs" cargo build --release
-perf record -e cycles:u -j any,u -o /tmp/perf.data -- ./target/release/my-service --realistic-workload
-perf2bolt -p /tmp/perf.data -o /tmp/perf.fdata ./target/release/my-service
-llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
-  -data=/tmp/perf.fdata -reorder-blocks=ext-tsp -reorder-functions=hfsort -split-functions
-```
-
-### 6. الجسر الأمني: من القياس الإحصائي إلى كشف تسريب التوقيت التشفيري (`dudect`)
-
-نفس الانضباط الإحصائي الذي نطبّقه هنا لعزل ضوضاء القياس في `criterion` (مقارنة توزيعَين، قصّ القيم الشاذة، واختبار الفرضيات) هو بالضبط الأساس الذي تبني عليه أداة **`dudect`** (وحزمة **`dudect-bencher`** في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
-
-- **كيف تعمل `dudect`؟** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مثلًا مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
-- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (احتمال الصدفة `< 0.001%`) وجود **تسرّب توقيت يعتمد على السر** بسبب تفرّع خفي أو إخفاق كاش أو تحويل LLVM لقناع إلى فرع. راجع [9.2 التشفير الثابت الزمن](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2 تخفيفات الذاكرة](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
-
-### 7. «ماذا تتوقّع أن ترى» — جدول مرجعي توضيحي لقياسات المستوى 8
-
-عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية محددة (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.100.1+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
-
-| ملف القياس (`cargo bench`) | المجموعة / الحالة | النتيجة المرجعية التقريبية (Zen 4) | نسبة التسريع / الدلالة الهندسية |
-| --- | --- | --- | --- |
-| `layout_and_hot_path` | `particle_layout_16k` (`aos_update` مقابل `soa_update`) | `~14–22 µs` ← **`~5–8 µs`** | **~2.5×–3.5×** بفضل استبعاد `mass` من سطور L1d وتمكين Auto-Vectorization |
-| `layout_and_hot_path` | `hot_path_formatting_1k` (`format_alloc_each_iter` مقابل `string_clear_reuse`) | `~28–45 µs` ← **`~11–16 µs`** | **~2.5×–3.0×** بإزالة 1,000 استدعاء `malloc`/`free` من الحلقة |
-| `layout_and_hot_path` | `false_sharing_atomics` (`unpadded_atomics` مقابل `cache_padded_atomics`) | `~700–1,400 µs` ← **`~180–260 µs`** | **~4×–6×** بالقضاء على ارتداد سطر الكاش (`MESI Bouncing`) عبر `align(128)` |
-| `scanner_benchmarks` | `structural_scanner_tape` (`naive` ← `swar_u64` ← `simd_64b`) | `~0.45 GiB/s` ← `~1.1 GiB/s` ← **`~2.5–3.8 GiB/s`** | **~5×–8×** بتحويل الفروع البايتية إلى أقنعة `u64` و `PCLMULQDQ` |
-| `scanner_benchmarks` | `gigatoken_pretokenizer` (`naive` مقابل `simd_64b`) | `~0.35 GiB/s` ← **`~1.6–2.4 GiB/s`** | **~4.5×–6.5×** عبر تصنيف 64 بايت بجدولَي Nibble وقناع استمرار UTF-8 |
-| `scanner_benchmarks` | `simdxml_flat_tape` (`naive` مقابل `simd_64b`) | `~0.40 GiB/s` ← **`~1.8–2.8 GiB/s`** | **~4.5×–7×** عبر أقنعة الوسوم والمحدّدات المزاحة وشريط `Flat Tape` |
-
-> **تنبيه منهجي مهم:** هذه الأرقام **توضيحية مرجعية فقط** لإعطائك حسًّا بمرتبة المقدار (`Order of Magnitude`) ونسب التسريع المتوقعة؛ الأرقام الفعلية تختلف حتمًا باختلاف المعالج (`Zen 4` مقابل `Intel` مقابل `Apple M3` / `AWS Graviton3`)، التردد والحرارة، نظام التشغيل، وإصدار `rustc`/LLVM. اعتمد دائمًا قياسك المحلي تحت نفس بيئة التثبيت.
-
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `Throughput::Bytes` و `Bencher::iter_batched` في `criterion`؟** ضبط `group.throughput(Throughput::Bytes(payload.len() as u64))` يحوّل الزمن الخام إلى سرعة تدفّق (`MiB/s` / `GiB/s`) قابلة للمقارنة عبر أحجام مدخلات مختلفة؛ أما `b.iter_batched(|| setup(), |input| work(input), BatchSize::SmallInput)` فيفصل زمن بناء/نسخ البيانات (`setup`) عن زمن القياس الفعلي (`work`).
-- **لماذا `debug = true` و `RUSTFLAGS="-C force-frame-pointers=yes"`؟** بدون رموز التصحيح (DWARF) ستظهر Flamegraph عناوين سداسية عشرية غامضة بدل أسماء الدوال؛ وفي بيئات الإنتاج (Continuous Profiling عبر `perf` أو eBPF) يتيح `-C force-frame-pointers=yes` تتبّع مكدس الاستدعاءات بتكلفة شبه صفرية (~1%) دون الحاجة لفك DWARF الثقيل.
+- **لماذا `Throughput::Bytes` و `Bencher::iter_batched` في `criterion`؟** ضبط `group.throughput(Throughput::Bytes(payload.len() as u64))` يحوّل الزمن الخام إلى سرعة تدفّق (`MiB/s` / `GiB/s`) قابلة للمقارنة عبر أحجام مدخلات مختلفة؛ أما `b.iter_batched(|| setup(), |input| work(input), BatchSize::SmallInput)` فيفصل زمن بناء/نسخ البيانات عن زمن القياس الفعلي.
+- **لماذا `debug = true` و `RUSTFLAGS="-C force-frame-pointers=yes"`؟** بدون رموز التصحيح (`DWARF`) ستظهر Flamegraph عناوين سداسية عشرية غامضة بدل أسماء الدوال؛ وفي بيئات الإنتاج (`Continuous Profiling` عبر `perf` أو `eBPF`) يتيح `-C force-frame-pointers=yes` تتبّع مكدس الاستدعاءات بتكلفة شبه صفرية (~1%) دون الحاجة لفك DWARF الثقيل.
 - **متى يُضلّلك Microbenchmark؟** قياس دالة على بيانات صغيرة ملائمة لـ L1 Cache (مثلًا 1 KiB) قد يعطي نتائج مثالية تنهار تمامًا في الإنتاج على 100 MiB عندما تضرب `DRAM`؛ قِس دائمًا على أحجام بيانات واقعية وتحقق من التجميع بـ `cargo-show-asm`.
 
 ## خطأ شائع
@@ -389,6 +254,8 @@ println!("measured acc={acc}");
 <summary>الحل المقترح</summary>
 
 ```rust
+#![forbid(unsafe_code)]
+
 fn p99_latency_ns(samples: &mut [u64]) -> Option<u64> {
     if samples.is_empty() {
         return None;
@@ -413,9 +280,108 @@ println!("mean={mean} ns, p99={p99} ns");
 
 </details>
 
+## ملحق التحصين الإنتاجي: التحليل المعماري الدقيق (`PEBS`/`LBR`، `Off-CPU`، `PGO`/`BOLT`، و `dudect`)
+
+بعد إتقان القياس بـ `criterion` والتحليل الأساسي بـ `perf`، يغطي هذا الملحق تقنيات التشخيص والتحسين المتقدمة لخدمات Linux الإنتاجية.
+
+### 1. التحليل خارج المعالج (`Off-CPU Profiling`)
+
+محلّل On-CPU التقليدي لا يأخذ عينات إلا من الخيوط الجارية على نواة؛ إذا توقّفت خدمة عن الاستجابة بسبب تنازع قفل (`futex` / `Mutex`) أو انتظار إدخال/إخراج (`epoll`/`read`) أو طابور المجدوِل فستظهر Flamegraph شبه فارغة:
+
+```bash
+# تتبّع أين تنام الخيوط خارج المعالج بـ eBPF (حزمة bcc / bpftrace):
+sudo offcputime-bpfcc -df -p $(pgrep my-service) 10 | flamegraph.pl --color=io --title="Off-CPU" > offcpu.svg
+
+# أو عبر perf sched لقياس تأخير المجدوِل (Scheduler Wait Latency) دون eBPF:
+sudo perf sched record -p $(pgrep my-service) -- sleep 10
+sudo perf sched latency
+```
+
+### 2. الإسناد الدقيق للتعليمات: `perf record` و `perf annotate` مع `PEBS` و `LBR`
+
+في أخذ العينات العادي يتأخر إشعار المقاطعة عدة تعليمات بعد التعليمة التي سبّبت الإخفاق (**Instruction Skid**)، فيُنسَب إخفاق الكاش للسطر التالي خطأً. فعّل **PEBS** (`:pp` أو `:ppp`) و **LBR** (`--call-graph lbr`) لإسناد الإخفاقات بدقة التعليمة:
+
+```bash
+# تسجيل عينات دقيقة (PEBS :ppp) مع سجل الفروع الأخير (LBR):
+perf record -e cycles:ppp,LLC-load-misses:pp --call-graph lbr ./target/profiling/my-service
+
+# عرض نسب الإخفاق ملتصقة مباشرةً بكل تعليمة تجميع وسطر Rust:
+perf annotate --stdio -s sum_squares
+```
+
+### 3. تحليل تخصيصات الكومة بدقة عبر `dhat-rs`
+
+لمعرفة عدد التخصيصات وحجمها التراكمي والذروة اللحظية (`t-gmax`) ومكان كل تخصيص في الكومة، غلّف المخصّص العام بـ `dhat` خلف ميزة اختيارية (`--features dhat-heap`)، ثم أنشئ حارس التنميط `dhat::Profiler::new_heap()` ليكتب `dhat-heap.json` تلقائيًا عند سقوطه (`Drop`):
+
+```rust
+// [خارجي: يتطلب حزمة dhat في Cargo.toml تحت ميزة اختيارية مثل dhat-heap]
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
+
+fn profile_heap_allocations() {
+    #[cfg(feature = "dhat-heap")]
+    let _profiler = dhat::Profiler::new_heap();
+
+    let mut out = Vec::new();
+    for i in 0..10_000u32 {
+        out.push(format!("req-{i}")); // سيُظهر dhat هنا 10,000 تخصيص Heap بدقة السطر!
+    }
+    std::hint::black_box(&out);
+}
+```
+
+### 4. كمون الذيل (`p99` / `p999`) وفخّ الإغفال المنسّق (`Coordinated Omission`)
+
+في الخوادم الإنتاجية، متوسط الزمن (`Mean`) عديم الفائدة: إذا كان 99% من الطلبات يستغرق `1ms` و 1% يستغرق `500ms` فالمتوسط يبدو مقبولًا (`~6ms`) بينما `p99 = 500ms` يدمّر تجربة المستخدم.
+
+- **فخّ الإغفال المنسّق (`Coordinated Omission`):** يحدث عندما يستخدم مولّد الحمل حلقة مغلقة (`Closed-Loop`) لا تُرسل الطلب التالي إلا بعد وصول رد الطلب السابق؛ فإذا تجمّد الخادم لثانية واحدة، يسجّل مولّد الحمل طلبًا واحدًا بطيئًا فقط بدل مئات الطلبات التي كانت ستنتظر في الطابور!
+- **الحل الهندسي:** استخدم جدول وصول مفتوح الحلقة (`Open-Loop Arrival Schedule`) يقيس زمن الاستجابة بدءًا من موعد الإرسال المجدوَل، وسجّل التوزيع داخل **`HdrHistogram`** لحساب `p50`/`p99`/`p999`/`p9999` بدقة ثابتة وذاكرة محدودة.
+
+### 5. التحسين الموجَّه بالملف الشخصي (`PGO`) وإعادة التخطيط بعد الربط (`BOLT`)
+
+بعد استنفاد تحسينات الخوارزميات والذاكرة، يرفع **`PGO`** و **`BOLT`** أداء الثنائيات الضخمة (المحلّلات، المترجمات، قواعد البيانات) بنسبة **10%–25%** عبر تحسين `L1 I-Cache` و `iTLB` ومتنبّئ التفرعات:
+
+```bash
+# 1) PGO (Profile-Guided Optimization): بناء مُراقَب -> تشغيل حمل واقعي -> دمج -> إعادة بناء
+RUSTFLAGS="-Cprofile-generate=/tmp/pgo-data" cargo build --release
+./target/release/my-service --realistic-workload
+llvm-profdata merge -o /tmp/pgo-data/merged.profdata /tmp/pgo-data
+RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata" cargo build --release
+
+# 2) BOLT (Post-Link Binary Layout Optimization): إعادة ترتيب الكتل الأساسية على الثنائي النهائي باستخدام LBR
+RUSTFLAGS="-Cprofile-use=/tmp/pgo-data/merged.profdata -Clink-arg=-Wl,--emit-relocs" cargo build --release
+perf record -e cycles:u -j any,u -o /tmp/perf.data -- ./target/release/my-service --realistic-workload
+perf2bolt -p /tmp/perf.data -o /tmp/perf.fdata ./target/release/my-service
+llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
+  -data=/tmp/perf.fdata -reorder-blocks=ext-tsp -reorder-functions=hfsort -split-functions
+```
+
+### 6. الجسر الأمني: من القياس الإحصائي إلى كشف تسريب التوقيت التشفيري (`dudect`)
+
+نفس الانضباط الإحصائي الذي نطبّقه لعزل ضوضاء القياس في `criterion` هو الأساس الذي تبني عليه أداة **`dudect`** (وحزمة `dudect-bencher` في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
+
+- **الآلية:** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
+- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (`p < 0.001%`) وجود تسرّب توقيت يعتمد على السر بسبب تفرّع خفي أو إخفاق كاش أو تحويل LLVM لقناع إلى فرع. راجع [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
+
+### 7. جدول مرجعي توضيحي لقياسات المستوى 8 (Linux / AMD Zen 4)
+
+عند تشغيل قياسات `criterion` المرفقة في `examples/level-08-performance` على معمارية مرجعية (**AMD Ryzen / EPYC Zen 4 (`x86_64`، `AVX2 + PCLMULQDQ`، Linux 6.x، `rustc 1.100.1+ --release`)**)، تعكس النطاقات التالية الترتيب النسبي المتوقع للتحسّن:
+
+| ملف القياس (`cargo bench`) | المجموعة / الحالة | النتيجة المرجعية التقريبية (Zen 4) | نسبة التسريع / الدلالة الهندسية |
+| --- | --- | --- | --- |
+| `layout_and_hot_path` | `particle_layout_16k` (`aos_update` مقابل `soa_update`) | `~14–22 µs` ← **`~5–8 µs`** | **~2.5×–3.5×** بفضل استبعاد `mass` من سطور L1d وتمكين Auto-Vectorization |
+| `layout_and_hot_path` | `hot_path_formatting_1k` (`format_alloc_each_iter` مقابل `string_clear_reuse`) | `~28–45 µs` ← **`~11–16 µs`** | **~2.5×–3.0×** بإزالة 1,000 استدعاء `malloc`/`free` من الحلقة |
+| `layout_and_hot_path` | `false_sharing_atomics` (`unpadded_atomics` مقابل `cache_padded_atomics`) | `~700–1,400 µs` ← **`~180–260 µs`** | **~4×–6×** بالقضاء على ارتداد سطر الكاش (`MESI Bouncing`) عبر `align(128)` |
+| `scanner_benchmarks` | `structural_scanner_tape` (`naive` ← `swar_u64` ← `simd_64b`) | `~0.45 GiB/s` ← `~1.1 GiB/s` ← **`~2.5–3.8 GiB/s`** | **~5×–8×** بتحويل الفروع البايتية إلى أقنعة `u64` و `PCLMULQDQ` |
+| `scanner_benchmarks` | `gigatoken_pretokenizer` (`naive` مقابل `simd_64b`) | `~0.35 GiB/s` ← **`~1.6–2.4 GiB/s`** | **~4.5×–6.5×** عبر تصنيف 64 بايت بجدولَي Nibble وقناع استمرار UTF-8 |
+| `scanner_benchmarks` | `simdxml_flat_tape` (`naive` مقابل `simd_64b`) | `~0.40 GiB/s` ← **`~1.8–2.8 GiB/s`** | **~4.5×–7×** عبر أقنعة الوسوم والمحدّدات المزاحة وشريط `Flat Tape` |
+
+> **تنبيه منهجي:** هذه الأرقام توضيحية مرجعية فقط لإعطائك حسًّا بمرتبة المقدار (`Order of Magnitude`)؛ الأرقام الفعلية تختلف باختلاف المعالج (`Zen 4` مقابل `Intel Xeon` مقابل خوادم `Linux ARM64 / AWS Graviton3`)، التردد والحرارة، وإصدار `rustc`/LLVM. اعتمد دائمًا قياسك المحلي تحت نفس بيئة التثبيت.
+
 ---
 
-- قِس دائمًا بـ `--release` (أو `--profile profiling` مع `debug = true` و `force-frame-pointers=yes`) وثبّت التردد والنواة (`taskset`) قبل المقارنة.
+- قِس دائمًا بـ `--release` (أو `--profile profiling` مع `debug = true` و `force-frame-pointers=yes`) وثبّت التردد والنواة (`taskset`) على Linux قبل المقارنة.
 - طبّق **Top-Down (`TMA`)** عبر `perf stat` لتمييز **Bad Speculation** و **Frontend Bound** و **Backend (Memory/Core) Bound** بدل التخمين.
 - افهم حدود التقاط **`FnMut`** لتجنب تعارض الاستعارة أو التخصيص داخل حلقات القياس، واستخدم **`std::hint::black_box`** كحاجز تحسين لا كحاجز ذاكرة عتادي.
 
