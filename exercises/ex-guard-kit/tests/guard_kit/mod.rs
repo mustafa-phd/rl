@@ -8,6 +8,7 @@ mod lifetime_audit;
 mod mmio_guard;
 mod symbol_index;
 mod taint_and_branchless;
+mod unified_walker;
 
 pub fn run_all() {
     ast_audit::run();
@@ -18,6 +19,7 @@ pub fn run_all() {
     mmio_guard::run();
     symbol_index::run();
     taint_and_branchless::run();
+    unified_walker::run();
     contracts_and_drills::run();
     hygiene::run();
 }

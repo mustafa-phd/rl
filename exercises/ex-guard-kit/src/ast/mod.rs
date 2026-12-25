@@ -8,6 +8,8 @@ mod cfg;
 mod fn_body;
 mod generics;
 mod impl_query;
+pub(crate) mod item_walker;
+mod item_walker_helpers;
 pub(crate) mod macros;
 mod pat_expr;
 mod scope;
@@ -24,6 +26,7 @@ pub(crate) use attrs::attrs_may_have_derive_with_aliases;
 pub(crate) use cfg::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
 pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;
+pub(crate) use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 
 use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};

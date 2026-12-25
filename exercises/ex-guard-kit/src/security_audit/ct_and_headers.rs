@@ -2,13 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, UseTree};
+use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem, UseTree};
 
-use super::{
-    SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls_in_items,
-};
+use super::{SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls};
 use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use crate::ast::{ParsedSource, alias_resolves_to};
+use crate::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails
@@ -50,36 +48,6 @@ struct CtImports {
     black_box: bool,
     subtle_ct_eq: bool,
     subtle_select: bool,
-}
-
-fn collect_ct_imports(items: &[Item], out: &mut CtImports) {
-    for item in items {
-        match item {
-            Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), out),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_ct_imports(inner, out);
-                }
-            }
-            Item::Fn(f) => collect_ct_imports_in_block(&f.block, out),
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        collect_ct_imports_in_block(&m.block, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_ct_imports_in_block(block: &Block, out: &mut CtImports) {
-    for stmt in &block.stmts {
-        if let Stmt::Item(item) = stmt {
-            collect_ct_imports(std::slice::from_ref(item), out);
-        }
-    }
 }
 
 fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut CtImports) {
@@ -134,71 +102,6 @@ fn classify_ct_import(prefix: &[String], leaf: &str, out: &mut CtImports) {
             out.subtle_ct_eq = true;
         } else if leaf == "ConditionallySelectable" {
             out.subtle_select = true;
-        }
-    }
-}
-
-struct FnEntry<'a> {
-    name: String,
-    line: usize,
-    is_test: bool,
-    block: &'a Block,
-}
-
-fn collect_all_fns<'a>(items: &'a [Item], out: &mut Vec<FnEntry<'a>>) {
-    for item in items {
-        match item {
-            Item::Fn(f) => {
-                out.push(FnEntry {
-                    name: f.sig.ident.to_string(),
-                    line: f.sig.ident.span().start().line,
-                    is_test: attrs_have_test(&f.attrs),
-                    block: &f.block,
-                });
-                collect_nested_fns_in_block(&f.block, out);
-            }
-            Item::Impl(imp) => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        out.push(FnEntry {
-                            name: m.sig.ident.to_string(),
-                            line: m.sig.ident.span().start().line,
-                            is_test: attrs_have_test(&m.attrs),
-                            block: &m.block,
-                        });
-                        collect_nested_fns_in_block(&m.block, out);
-                    }
-                }
-            }
-            Item::Trait(tr) => {
-                for ti in &tr.items {
-                    if let syn::TraitItem::Fn(m) = ti
-                        && let Some(blk) = &m.default
-                    {
-                        out.push(FnEntry {
-                            name: m.sig.ident.to_string(),
-                            line: m.sig.ident.span().start().line,
-                            is_test: attrs_have_test(&m.attrs),
-                            block: blk,
-                        });
-                        collect_nested_fns_in_block(blk, out);
-                    }
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_all_fns(inner, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_nested_fns_in_block<'a>(block: &'a Block, out: &mut Vec<FnEntry<'a>>) {
-    for stmt in &block.stmts {
-        if let Stmt::Item(item) = stmt {
-            collect_all_fns(std::slice::from_ref(item), out);
         }
     }
 }
@@ -299,7 +202,10 @@ fn classify_ct_call_path(
         && segs[segs.len() - 1] == "black_box"
     {
         sig.has_std_hint_black_box = true;
-    } else if segs.len() == 2 && segs[0] == "hint" && segs[1] == "black_box" {
+    } else if segs.len() == 2
+        && (segs[0] == "hint" || alias_resolves_to(&segs[0], "hint", aliases))
+        && segs[1] == "black_box"
+    {
         sig.has_hint_black_box = true;
     } else if segs.len() == 1
         && (segs[0] == "black_box" || alias_resolves_to(&segs[0], "black_box", aliases))
@@ -324,91 +230,195 @@ fn classify_ct_call_path(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_ct_fn(
+    name: String,
+    line: usize,
+    is_test: bool,
+    block: &Block,
+    aliases: &HashMap<String, Vec<String>>,
+    imports: &CtImports,
+    ct_eq_count: usize,
+    constant_time_eq_count: usize,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    if is_test {
+        return;
+    }
+    let is_ct_eq = is_ct_equality_helper_name(&name);
+    let is_ct_select = is_ct_select_swap_helper_name(&name);
+    if !is_ct_eq && !is_ct_select {
+        return;
+    }
+
+    let mut sig = CtBodySignals::default();
+    scan_ct_block(block, aliases, &mut sig);
+    if sig.is_stub {
+        return;
+    }
+
+    let uses_black_box = sig.has_std_hint_black_box
+        || (imports.hint_mod && sig.has_hint_black_box)
+        || (imports.black_box && sig.has_bare_black_box);
+
+    if is_ct_eq {
+        let uses_subtle =
+            sig.has_subtle_ct_eq_path || (imports.subtle_ct_eq && sig.has_method_ct_eq);
+        let delegates = !sig.has_xor
+            && sig.direct_ct_calls.iter().any(|&target| {
+                let count = if target == "ct_eq" {
+                    ct_eq_count
+                } else {
+                    constant_time_eq_count
+                };
+                (target != name && count >= 1) || (target == name && count >= 2)
+            });
+        if !(uses_black_box || uses_subtle || delegates) {
+            let detail = format!(
+                "security-drift lint: constant-time helper `fn {name}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`"
+            );
+            findings.push(SecurityAuditFinding {
+                audit: "security",
+                kind: "ct_eq_unhardened",
+                line,
+                item_name: name,
+                detail,
+            });
+        }
+    } else {
+        let uses_subtle_select = sig.has_subtle_select_path
+            || (imports.subtle_select && sig.has_conditional_select_call);
+        if !(uses_black_box || uses_subtle_select) {
+            let detail = format!(
+                "security-drift lint: constant-time helper `fn {name}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`"
+            );
+            findings.push(SecurityAuditFinding {
+                audit: "security",
+                kind: "ct_select_unhardened",
+                line,
+                item_name: name,
+                detail,
+            });
+        }
+    }
+}
+
 /// يدقّق دوال الزمن الثابت (`ct_eq*`, `constant_time_eq`, `ct_select*`, `ct_swap*`, `ct_lookup*`).
 #[must_use]
 pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut imports = CtImports::default();
-    collect_ct_imports(&parsed.file().items, &mut imports);
-    let mut fns = Vec::new();
-    collect_all_fns(&parsed.file().items, &mut fns);
-
     let mut ct_eq_count = 0usize;
     let mut constant_time_eq_count = 0usize;
-    for f in &fns {
-        if !f.is_test {
-            if f.name == "ct_eq" {
-                ct_eq_count += 1;
-            } else if f.name == "constant_time_eq" {
-                constant_time_eq_count += 1;
+
+    let count_fn = |ident: &syn::Ident,
+                    attrs: &[Attribute],
+                    ct_eq_count: &mut usize,
+                    constant_time_eq_count: &mut usize| {
+        if !attrs_have_test(attrs) {
+            if ident == "ct_eq" {
+                *ct_eq_count += 1;
+            } else if ident == "constant_time_eq" {
+                *constant_time_eq_count += 1;
             }
         }
-    }
+    };
 
-    let aliases = parsed.use_aliases();
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default(),
+        &mut |item, _ctx| match item {
+            Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), &mut imports),
+            Item::Fn(f) => count_fn(
+                &f.sig.ident,
+                &f.attrs,
+                &mut ct_eq_count,
+                &mut constant_time_eq_count,
+            ),
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii {
+                        count_fn(
+                            &m.sig.ident,
+                            &m.attrs,
+                            &mut ct_eq_count,
+                            &mut constant_time_eq_count,
+                        );
+                    }
+                }
+            }
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    if let TraitItem::Fn(m) = ti
+                        && m.default.is_some()
+                    {
+                        count_fn(
+                            &m.sig.ident,
+                            &m.attrs,
+                            &mut ct_eq_count,
+                            &mut constant_time_eq_count,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        },
+    );
+
     let mut findings = Vec::new();
-    for f in fns {
-        if f.is_test {
-            continue;
-        }
-        let is_ct_eq = is_ct_equality_helper_name(&f.name);
-        let is_ct_select = is_ct_select_swap_helper_name(&f.name);
-        if !is_ct_eq && !is_ct_select {
-            continue;
-        }
-
-        let mut sig = CtBodySignals::default();
-        scan_ct_block(f.block, aliases, &mut sig);
-        if sig.is_stub {
-            continue;
-        }
-
-        let uses_black_box = sig.has_std_hint_black_box
-            || (imports.hint_mod && sig.has_hint_black_box)
-            || (imports.black_box && sig.has_bare_black_box);
-
-        if is_ct_eq {
-            let uses_subtle =
-                sig.has_subtle_ct_eq_path || (imports.subtle_ct_eq && sig.has_method_ct_eq);
-            let delegates = !sig.has_xor
-                && sig.direct_ct_calls.iter().any(|&target| {
-                    let count = if target == "ct_eq" {
-                        ct_eq_count
-                    } else {
-                        constant_time_eq_count
-                    };
-                    (target != f.name && count >= 1) || (target == f.name && count >= 2)
-                });
-            if !(uses_black_box || uses_subtle || delegates) {
-                let detail = format!(
-                    "security-drift lint: constant-time helper `fn {}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConstantTimeEq`",
-                    f.name
-                );
-                findings.push(SecurityAuditFinding {
-                    audit: "security",
-                    kind: "ct_eq_unhardened",
-                    line: f.line,
-                    item_name: f.name,
-                    detail,
-                });
+    walk_expanded_items(
+        parsed,
+        ItemWalkOptions::default(),
+        &mut |item, ctx| match item {
+            Item::Fn(f) => check_ct_fn(
+                f.sig.ident.to_string(),
+                f.sig.ident.span().start().line,
+                attrs_have_test(&f.attrs),
+                &f.block,
+                ctx.aliases,
+                &imports,
+                ct_eq_count,
+                constant_time_eq_count,
+                &mut findings,
+            ),
+            Item::Impl(imp) => {
+                for ii in &imp.items {
+                    if let ImplItem::Fn(m) = ii {
+                        check_ct_fn(
+                            m.sig.ident.to_string(),
+                            m.sig.ident.span().start().line,
+                            attrs_have_test(&m.attrs),
+                            &m.block,
+                            ctx.aliases,
+                            &imports,
+                            ct_eq_count,
+                            constant_time_eq_count,
+                            &mut findings,
+                        );
+                    }
+                }
             }
-        } else {
-            let uses_subtle_select = sig.has_subtle_select_path
-                || (imports.subtle_select && sig.has_conditional_select_call);
-            if !(uses_black_box || uses_subtle_select) {
-                let detail = format!(
-                    "security-drift lint: constant-time helper `fn {}` must use `std::hint::black_box` (Lesson 9.2 pattern) or `subtle::ConditionallySelectable`",
-                    f.name
-                );
-                findings.push(SecurityAuditFinding {
-                    audit: "security",
-                    kind: "ct_select_unhardened",
-                    line: f.line,
-                    item_name: f.name,
-                    detail,
-                });
+            Item::Trait(tr) => {
+                for ti in &tr.items {
+                    if let TraitItem::Fn(m) = ti
+                        && let Some(blk) = &m.default
+                    {
+                        check_ct_fn(
+                            m.sig.ident.to_string(),
+                            m.sig.ident.span().start().line,
+                            attrs_have_test(&m.attrs),
+                            blk,
+                            ctx.aliases,
+                            &imports,
+                            ct_eq_count,
+                            constant_time_eq_count,
+                            &mut findings,
+                        );
+                    }
+                }
             }
-        }
-    }
+            _ => {}
+        },
+    );
     findings
 }
 
@@ -422,8 +432,8 @@ const RAW_IDENTITY_HEADERS: &[&str] = &["x-user-id", "x-tenant-id", "x-role"];
 #[must_use]
 pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    visit_impls_in_items(&parsed.file().items, &mut |imp| {
-        if !impl_is_from_request_parts(imp) {
+    visit_impls(parsed, &mut |imp, ctx| {
+        if !impl_is_from_request_parts(imp, ctx.aliases) {
             return;
         }
         let Some(extractor_name) = last_type_ident(&imp.self_ty) else {
@@ -433,7 +443,12 @@ pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<Securi
         let mut has_auth_call = false;
         for ii in &imp.items {
             if let ImplItem::Fn(m) = ii {
-                scan_from_request_parts_block(&m.block, &mut found_headers, &mut has_auth_call);
+                scan_from_request_parts_block(
+                    &m.block,
+                    ctx.aliases,
+                    &mut found_headers,
+                    &mut has_auth_call,
+                );
             }
         }
         if !found_headers.is_empty() && !has_auth_call {
@@ -461,6 +476,7 @@ pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<Securi
 
 fn scan_from_request_parts_block(
     block: &Block,
+    aliases: &HashMap<String, Vec<String>>,
     found_headers: &mut HashSet<&'static str>,
     has_auth_call: &mut bool,
 ) {
@@ -498,13 +514,18 @@ fn scan_from_request_parts_block(
         }
         AstEvent::ExprPath(ep) => {
             let len = ep.path.segments.len();
-            if len >= 2
-                && ((ep.path.segments[len - 2].ident == "Actor"
-                    && (ep.path.segments[len - 1].ident == "authenticate"
-                        || ep.path.segments[len - 1].ident == "authenticate_at"))
-                    || ep.path.segments.iter().any(|s| s.ident == "AuthIssuer"))
-            {
-                *has_auth_call = true;
+            if len >= 2 {
+                let prev = ep.path.segments[len - 2].ident.to_string();
+                let last = &ep.path.segments[len - 1].ident;
+                let is_actor = prev == "Actor" || alias_resolves_to(&prev, "Actor", aliases);
+                let is_issuer = ep.path.segments.iter().any(|s| {
+                    let name = s.ident.to_string();
+                    name == "AuthIssuer" || alias_resolves_to(&name, "AuthIssuer", aliases)
+                });
+                if (is_actor && (last == "authenticate" || last == "authenticate_at")) || is_issuer
+                {
+                    *has_auth_call = true;
+                }
             }
             WalkAction::Continue
         }

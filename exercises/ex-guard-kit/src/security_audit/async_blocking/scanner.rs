@@ -270,12 +270,16 @@ pub fn audit_blocking_in_async(
 // 8. Generic `*Builder<...>` with `Option<...>` + `fn build` `.unwrap_or_default()`
 // ---------------------------------------------------------------------------
 
-pub(super) fn type_is_option(ty: &Type) -> bool {
+pub(super) fn type_is_option(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
     match ty {
-        Type::Group(g) => type_is_option(&g.elem),
-        Type::Paren(p) => type_is_option(&p.elem),
+        Type::Group(g) => type_is_option(&g.elem, aliases),
+        Type::Paren(p) => type_is_option(&p.elem, aliases),
         Type::Path(tp) => tp.path.segments.last().is_some_and(|seg| {
-            seg.ident == "Option" && matches!(seg.arguments, PathArguments::AngleBracketed(_))
+            let ident = seg.ident.to_string();
+            let is_option = ident == "Option"
+                || (tp.path.segments.len() == 1
+                    && crate::ast::alias_resolves_to(&ident, "Option", aliases));
+            is_option && matches!(seg.arguments, PathArguments::AngleBracketed(_))
         }),
         _ => false,
     }
@@ -294,47 +298,32 @@ pub(super) fn find_unwrap_or_default_line_in_block(block: &Block) -> Option<usiz
     found
 }
 
-pub(super) fn collect_option_builders(items: &[Item], out: &mut HashMap<String, usize>) {
-    for item in items {
-        match item {
-            Item::Struct(st) => {
-                let name = st.ident.to_string();
-                let has_type_param = st
-                    .generics
-                    .params
-                    .iter()
-                    .any(|p| matches!(p, GenericParam::Type(_)));
-                if name.ends_with("Builder")
-                    && has_type_param
-                    && let Fields::Named(named) = &st.fields
-                    && named.named.iter().any(|f| type_is_option(&f.ty))
-                {
-                    out.insert(name, st.ident.span().start().line);
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_option_builders(inner, out);
-                }
-            }
-            Item::Fn(f) => {
-                for stmt in &f.block.stmts {
-                    if let Stmt::Item(it) = stmt {
-                        collect_option_builders(std::slice::from_ref(it), out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 /// يرصد بناة آلات الحالة العامة `*Builder<...>` التي تخزّن حقولًا في `Option<...>`
 /// وتستدعي `.unwrap_or_default()` داخل `fn build`.
 #[must_use]
 pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut option_builders: HashMap<String, usize> = HashMap::new();
-    collect_option_builders(&parsed.file().items, &mut option_builders);
+    let opts = crate::ast::ItemWalkOptions::default().with_fn_blocks(true);
+    crate::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| {
+        if let Item::Struct(st) = item {
+            let name = st.ident.to_string();
+            let has_type_param = st
+                .generics
+                .params
+                .iter()
+                .any(|p| matches!(p, GenericParam::Type(_)));
+            if name.ends_with("Builder")
+                && has_type_param
+                && let Fields::Named(named) = &st.fields
+                && named
+                    .named
+                    .iter()
+                    .any(|f| type_is_option(&f.ty, ctx.aliases))
+            {
+                option_builders.insert(name, st.ident.span().start().line);
+            }
+        }
+    });
     if option_builders.is_empty() {
         return Vec::new();
     }
@@ -342,7 +331,7 @@ pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAudi
     let mut reported: HashSet<&str> = HashSet::new();
     let mut findings = Vec::new();
 
-    super::super::visit_impls_in_items(&parsed.file().items, &mut |imp: &ItemImpl| {
+    super::super::visit_impls(parsed, &mut |imp: &ItemImpl, _ctx| {
         let Some(builder_name) = last_type_ident(&imp.self_ty) else {
             return;
         };

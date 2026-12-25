@@ -12,14 +12,14 @@ use std::collections::{HashMap, HashSet};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{
-    Fields, GenericArgument, GenericParam, Item, ItemFn, ItemImpl, ItemStruct, ItemTrait, Path,
-    PathArguments, ReturnType, Stmt, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
+    Fields, GenericArgument, GenericParam, Item, ItemImpl, ItemStruct, ItemTrait, Path,
+    PathArguments, ReturnType, Type, TypeParamBound, UseTree, Visibility, WherePredicate,
 };
 
 mod crate_context;
 mod paired_and_markers;
 
-use crate::ast::ParsedSource;
+use crate::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 pub use crate_context::CrateTypestateContext;
 use paired_and_markers::{check_paired_transitions, check_sealed_markers};
 
@@ -86,145 +86,80 @@ pub fn audit_typestate_with_context(
     check_sealed_unit_markers: bool,
     crate_ctx: Option<&CrateTypestateContext>,
 ) -> Vec<TypestateAuditFinding> {
-    let aliases = parsed.use_aliases();
-    let file_items: Vec<&Item> = parsed.file().items.iter().collect();
-    let zst_structs = collect_zst_structs(&file_items);
+    let zst_structs = collect_zst_structs(parsed);
+    let sealed_index = ScopeSealedIndex::from_parsed(parsed);
     let mut findings = Vec::new();
     let mut has_generic_typestate = false;
 
-    check_scope_items(
-        &file_items,
-        &file_items,
-        false,
-        aliases,
-        &zst_structs,
-        require_inline_mod,
-        crate_ctx,
-        &mut has_generic_typestate,
-        &mut findings,
-    );
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+        if let Item::Struct(st) = item {
+            check_generic_typestate_struct(
+                st,
+                parsed,
+                ctx.scope_id,
+                ctx.in_non_sealed_mod,
+                ctx.aliases,
+                &zst_structs,
+                &sealed_index,
+                require_inline_mod,
+                crate_ctx,
+                &mut has_generic_typestate,
+                &mut findings,
+            );
+        }
+    });
 
     // 2. Non-generic paired typestate transitions (Src::fn(self) -> Dst)
-    check_paired_transitions(&file_items, require_inline_mod, &mut findings);
+    check_paired_transitions(parsed, require_inline_mod, &mut findings);
 
     // 3. Sealed typestate markers must use `pub struct Name(());`
     let crate_has_typestate = crate_ctx.is_some_and(|c| c.has_generic_typestate);
     if check_sealed_unit_markers && (has_generic_typestate || crate_has_typestate) {
-        check_sealed_markers(&file_items, crate_ctx, &mut findings);
+        check_sealed_markers(parsed, crate_ctx, &mut findings);
     }
 
     findings
 }
 
-pub(super) fn has_generic_typestate_in_items(
-    scope_items: &[&Item],
-    all_items: &[&Item],
-    aliases: &HashMap<String, Vec<String>>,
+pub(super) fn has_generic_typestate_in_parsed(
+    parsed: &ParsedSource,
     zst_structs: &HashSet<String>,
 ) -> bool {
+    let sealed_index = ScopeSealedIndex::from_parsed(parsed);
     let mut dummy_findings = Vec::new();
     let mut found = false;
-    check_scope_items(
-        scope_items,
-        all_items,
-        true,
-        aliases,
-        zst_structs,
-        false,
-        None,
-        &mut found,
-        &mut dummy_findings,
-    );
-    found
-}
-
-pub(super) fn fn_block_items(func: &ItemFn) -> Vec<&Item> {
-    func.block
-        .stmts
-        .iter()
-        .filter_map(|stmt| match stmt {
-            Stmt::Item(item) => Some(item),
-            _ => None,
-        })
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_scope_items(
-    scope_items: &[&Item],
-    all_items: &[&Item],
-    in_non_sealed_mod: bool,
-    aliases: &HashMap<String, Vec<String>>,
-    zst_structs: &HashSet<String>,
-    require_inline_mod: bool,
-    crate_ctx: Option<&CrateTypestateContext>,
-    has_generic_typestate: &mut bool,
-    findings: &mut Vec<TypestateAuditFinding>,
-) {
-    for &item in scope_items {
-        match item {
-            Item::Struct(st) => {
-                check_generic_typestate_struct(
-                    st,
-                    scope_items,
-                    all_items,
-                    in_non_sealed_mod,
-                    aliases,
-                    zst_structs,
-                    require_inline_mod,
-                    crate_ctx,
-                    has_generic_typestate,
-                    findings,
-                );
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner_items)) = &m.content {
-                    let mod_name = m.ident.to_string();
-                    let next_in_mod =
-                        in_non_sealed_mod || (mod_name != "sealed" && mod_name != "private");
-                    let inner_refs: Vec<&Item> = inner_items.iter().collect();
-                    check_scope_items(
-                        &inner_refs,
-                        all_items,
-                        next_in_mod,
-                        aliases,
-                        zst_structs,
-                        require_inline_mod,
-                        crate_ctx,
-                        has_generic_typestate,
-                        findings,
-                    );
-                }
-            }
-            Item::Fn(func) => {
-                let inner_refs = fn_block_items(func);
-                if !inner_refs.is_empty() {
-                    check_scope_items(
-                        &inner_refs,
-                        all_items,
-                        in_non_sealed_mod,
-                        aliases,
-                        zst_structs,
-                        require_inline_mod,
-                        crate_ctx,
-                        has_generic_typestate,
-                        findings,
-                    );
-                }
-            }
-            _ => {}
+    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
+        if found {
+            return;
         }
-    }
+        if let Item::Struct(st) = item {
+            check_generic_typestate_struct(
+                st,
+                parsed,
+                ctx.scope_id,
+                true,
+                ctx.aliases,
+                zst_structs,
+                &sealed_index,
+                false,
+                None,
+                &mut found,
+                &mut dummy_findings,
+            );
+        }
+    });
+    found
 }
 
 #[allow(clippy::too_many_arguments)]
 fn check_generic_typestate_struct(
     st: &ItemStruct,
-    scope_items: &[&Item],
-    all_items: &[&Item],
+    parsed: &ParsedSource,
+    scope_id: usize,
     in_non_sealed_mod: bool,
     aliases: &HashMap<String, Vec<String>>,
     zst_structs: &HashSet<String>,
+    sealed_index: &ScopeSealedIndex,
     require_inline_mod: bool,
     crate_ctx: Option<&CrateTypestateContext>,
     has_generic_typestate: &mut bool,
@@ -293,7 +228,7 @@ fn check_generic_typestate_struct(
 
     // Detect whether this generic struct is a typestate machine.
     let has_concrete_state_impl =
-        items_have_concrete_state_impl(all_items, &struct_name, &all_param_names);
+        items_have_concrete_state_impl(parsed, &struct_name, &all_param_names);
     let has_trait_bound = phantom_params.iter().any(|&p| {
         type_params
             .iter()
@@ -310,7 +245,7 @@ fn check_generic_typestate_struct(
         {
             return true;
         }
-        items_instantiate_struct_with_zst(all_items, &struct_name, zst_structs)
+        items_instantiate_struct_with_zst(parsed, &struct_name, zst_structs)
     });
 
     if !(has_concrete_state_impl || has_trait_bound || has_state_param_signal) {
@@ -377,7 +312,8 @@ fn check_generic_typestate_struct(
 
     let has_resolved_sealed_bound = has_trait_bound
         && has_sealed_trait_bound(
-            scope_items,
+            scope_id,
+            sealed_index,
             &type_params,
             &phantom_params,
             aliases,
