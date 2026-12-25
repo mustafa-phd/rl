@@ -234,11 +234,7 @@ fn http1_and_h2_smuggling_guards_enforce_rfc_9112_9113() {
 
 #[test]
 fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &["lang", "page"],
-        sensitive_prefixes: &["/account", "/api/private"],
-        trusted_proxy: false,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(&["lang", "page"], &["/account", "/api/private"]);
 
     // طلب سليم: يُرتّب معاملات السماح فقط ويتجاهل utm_source غير المسموح
     let ok_req = CacheKeyRequest {
@@ -1038,11 +1034,7 @@ fn graphql_hardening_blocks_dag_bomb_duplicate_fragments_and_handles_directives(
 
 #[test]
 fn cache_key_hardening_blocks_dot_segments_double_encoding_cloaking_and_poison_headers() {
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &["lang", "page"],
-        sensitive_prefixes: &["/account", "/api/private"],
-        trusted_proxy: false,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(&["lang", "page"], &["/account", "/api/private"]);
     let base_req = CacheKeyRequest {
         method: "GET",
         scheme: "https",
@@ -1962,11 +1954,7 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
 
 #[test]
 fn cache_key_preserves_encoded_slash_distinct_from_path_delimiter() {
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &["lang"],
-        sensitive_prefixes: &["/account", "/api/private"],
-        trusted_proxy: false,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(&["lang"], &["/account", "/api/private"]);
     let base_req = CacheKeyRequest {
         method: "GET",
         scheme: "https",
@@ -2124,11 +2112,7 @@ fn open_redirect_enforces_port_allowlist() {
 
 #[test]
 fn cache_key_isolates_methods_rejects_non_cacheable_and_blocks_trailing_space_deception() {
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &["lang"],
-        sensitive_prefixes: &["/account"],
-        trusted_proxy: false,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(&["lang"], &["/account"]);
     let get_req = CacheKeyRequest {
         method: "get",
         scheme: "https",
@@ -2328,11 +2312,7 @@ fn http_host_and_cache_key_enforce_strict_ports_and_segment_boundary_prefixes() 
 
     // Segment-boundary prefix matching: sibling paths like /accountant/logo.css and /admin-public/app.js
     // must be allowed while /account/logo.css and /admin/panel.js remain blocked.
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &[],
-        sensitive_prefixes: &["/account", "/admin", ""],
-        trusted_proxy: false,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(&[], &["/account", "/admin", ""]);
     let base = CacheKeyRequest {
         method: "GET",
         scheme: "https",
@@ -2385,11 +2365,7 @@ fn http_host_and_cache_key_enforce_strict_ports_and_segment_boundary_prefixes() 
     }
 
     // Root sensitive prefix "/" must match all rooted paths
-    let root_policy = CacheKeyPolicy {
-        allowed_query_params: &[],
-        sensitive_prefixes: &["/"],
-        trusted_proxy: false,
-    };
+    let root_policy = CacheKeyPolicy::untrusted_edge(&[], &["/"]);
     let public_asset = CacheKeyRequest {
         path: "/public/logo.css",
         ..base

@@ -70,6 +70,7 @@ pub use protocol_dos::{
     CacheKeyPolicy, CacheKeyRequest, DosError, GraphQlLimits, GraphQlStats,
     IdempotentReservationGuard, ProtocolError, ProxyTrust, ReservationOutcome, ResponseAuthState,
     canonicalize_cache_key, check_decompression_budget, check_graphql_budget,
-    detect_dangling_cname, is_admin_path, is_safe_ssrf_ip, parse_bounded_header,
-    validate_cache_response_headers, validate_safe_redirect,
+    detect_dangling_cname, is_admin_path, is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4,
+    parse_bounded_header, validate_cache_response_headers, validate_pinned_webhook_target,
+    validate_safe_redirect,
 };

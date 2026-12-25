@@ -12,8 +12,9 @@ pub mod provenance;
 
 pub use artifact::{Artifact, ArtifactState, ProvenanceVerified, Unverified, deploy_verified};
 pub use isolation::{
-    IsolationPolicy, MAX_ALLOWED_SYSCALLS, MAX_PROVENANCE_PAYLOAD_BYTES, MAX_SYSCALL_NAME_LEN,
-    PolicyState, PolicyViolation, Unvalidated, Validated, is_valid_syscall_name,
+    CapabilityPolicy, IsolationPolicy, MAX_ALLOWED_SYSCALLS, MAX_PROVENANCE_PAYLOAD_BYTES,
+    MAX_SYSCALL_NAME_LEN, PolicyState, PolicyViolation, RootfsMode, Unvalidated, Validated,
+    is_valid_syscall_name,
 };
 pub use provenance::{
     DSSE_SLSA_PAYLOAD_TYPE, MAX_PROVENANCE_FIELD_LEN, MAX_SBOM_COMPONENTS, SbomComponent,

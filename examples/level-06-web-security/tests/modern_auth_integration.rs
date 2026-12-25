@@ -1096,8 +1096,8 @@ fn oauth_mixup_guard_enforces_rfc9207_session_binding_and_single_use_state() {
             Some("https://idp-evil.example.com")
         ),
         Err(OAuthMixUpError::IssuerMismatch {
-            expected: "https://idp-a.example.com".to_string(),
-            received: "https://idp-evil.example.com".to_string(),
+            expected: "https://idp-a.example.com".into(),
+            received: "https://idp-evil.example.com".into(),
         })
     );
     assert_eq!(
@@ -1128,8 +1128,8 @@ fn oauth_mixup_guard_enforces_rfc9207_session_binding_and_single_use_state() {
             Some("https://idp-a.example.com/")
         ),
         Err(OAuthMixUpError::IssuerMismatch {
-            expected: "https://idp-a.example.com".to_string(),
-            received: "https://idp-a.example.com/".to_string(),
+            expected: "https://idp-a.example.com".into(),
+            received: "https://idp-a.example.com/".into(),
         })
     );
     assert_eq!(

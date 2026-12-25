@@ -233,11 +233,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .is_err());
 
     // Web Cache Poisoning & Deception
-    let cache_policy = CacheKeyPolicy {
-        allowed_query_params: &["lang"],
-        sensitive_prefixes: &["/account"],
-        trusted_proxy: false,
-    };
+    let cache_policy = CacheKeyPolicy::untrusted_edge(&["lang"], &["/account"]);
     let cache_key = canonicalize_cache_key(
         &CacheKeyRequest {
             method: "GET",

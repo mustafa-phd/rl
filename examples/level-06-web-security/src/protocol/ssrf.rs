@@ -137,25 +137,38 @@ fn parse_canonical_port(raw: &str) -> Result<u16, SsrfError> {
     Ok(port)
 }
 
-fn looks_like_legacy_numeric_ipv4(host: &str) -> bool {
+/// يتحقق بصفر تخصيص ما إذا كان اسم المضيف يمثّل صيغة `IPv4` رقمية قديمة
+/// (عشرية، ست عشرية `0x...`، ثمانية بادئة بصفر، أو مختصرة من 1–4 مقاطع).
+pub fn looks_like_legacy_numeric_ipv4(host: &str) -> bool {
     let trimmed = host.trim_end_matches('.');
     if trimmed.is_empty() {
         return false;
     }
-    let parts: Vec<&str> = trimmed.split('.').collect();
-    if parts.is_empty() || parts.len() > 4 {
-        return false;
-    }
-    parts.iter().all(|part| {
-        if part.is_empty() {
+    let mut parts = 0usize;
+    for part in trimmed.split('.') {
+        parts += 1;
+        if parts > 4 || part.is_empty() {
             return false;
         }
         if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
-            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        } else {
-            part.bytes().all(|b| b.is_ascii_digit())
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return false;
+            }
+        } else if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
         }
-    })
+    }
+    parts > 0
+}
+
+fn is_localhost_name(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    const SUFFIX: &[u8] = b".localhost";
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= SUFFIX.len() && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
 }
 
 /// يتحقق من رابط `Webhook` ومقبس `pinned` المثبَّت بحيث:
@@ -212,7 +225,7 @@ pub fn validate_pinned_webhook_target(
             }
             if let Ok(v4) = raw_host.parse::<Ipv4Addr>() {
                 (raw_host, port, Some(IpAddr::V4(v4)))
-            } else if looks_like_legacy_numeric_ipv4(raw_host) {
+            } else if looks_like_legacy_numeric_ipv4(raw_host) || is_localhost_name(raw_host) {
                 return Err(SsrfError::BlockedIp);
             } else if !authority_primitives::is_valid_dns_name(raw_host) {
                 return Err(SsrfError::InvalidUrl);
@@ -236,10 +249,6 @@ pub fn validate_pinned_webhook_target(
             return Err(SsrfError::PinnedIpMismatch);
         }
     } else {
-        let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-        if host_lower == "localhost" || host_lower.ends_with(".localhost") {
-            return Err(SsrfError::BlockedIp);
-        }
         if !is_safe_ssrf_ip(pinned.ip()) {
             return Err(SsrfError::BlockedIp);
         }

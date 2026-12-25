@@ -1,5 +1,5 @@
 use super::*;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::thread;
@@ -70,6 +70,85 @@ fn test_is_safe_ssrf_ip() {
         let ip = IpAddr::from_str(raw).expect("valid test IP");
         assert!(is_safe_ssrf_ip(ip), "must allow {raw}");
     }
+
+    assert_host_level_numeric_ip_ssrf_pinning();
+}
+
+fn assert_host_level_numeric_ip_ssrf_pinning() {
+    for legacy_numeric in [
+        "2130706433",
+        "2130706433.",
+        "0x7f000001",
+        "0X7F.0.0.1",
+        "0177.0.0.1",
+        "127.1",
+        "127.0.1",
+    ] {
+        assert!(
+            looks_like_legacy_numeric_ipv4(legacy_numeric),
+            "must detect legacy numeric IPv4 host: {legacy_numeric}"
+        );
+    }
+    for non_numeric in ["hooks.example.com", "", "1.2.3.4.5", "0x", "127..1"] {
+        assert!(
+            !looks_like_legacy_numeric_ipv4(non_numeric),
+            "must not misclassify non-numeric host: {non_numeric}"
+        );
+    }
+
+    let public_pin_80 = SocketAddr::from_str("93.184.216.34:80").expect("valid socket addr");
+    let public_pin_443 = SocketAddr::from_str("93.184.216.34:443").expect("valid socket addr");
+    let private_pin_443 = SocketAddr::from_str("127.0.0.1:443").expect("valid socket addr");
+
+    for blocked_url in [
+        "http://2130706433/int-loopback",
+        "http://0x7f000001/hex-loopback",
+        "http://0177.0.0.1/octal-loopback",
+        "http://127.1/short-loopback",
+        "http://localhost/admin",
+        "http://LOCALHOST./admin",
+        "http://api.localhost/admin",
+        "http://api.LocalHost./admin",
+        "http://127.0.0.1/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/admin",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+    ] {
+        assert_eq!(
+            validate_pinned_webhook_target(blocked_url, public_pin_80),
+            Err(ProtocolError::SsrfBlockedIp),
+            "must block numeric/localhost SSRF URL even with public pin: {blocked_url}"
+        );
+    }
+
+    assert_eq!(
+        validate_pinned_webhook_target("https://hooks.example.com/events", private_pin_443),
+        Err(ProtocolError::SsrfBlockedIp)
+    );
+    assert_eq!(
+        validate_pinned_webhook_target("https://1.1.1.1/hook", public_pin_443),
+        Err(ProtocolError::SsrfPinnedIpMismatch)
+    );
+    for invalid_url in [
+        "ftp://hooks.example.com/events",
+        "https://user@hooks.example.com/events",
+        "http://hooks.example.com/events",
+    ] {
+        assert_eq!(
+            validate_pinned_webhook_target(invalid_url, public_pin_443),
+            Err(ProtocolError::SsrfInvalidUrl),
+            "must reject invalid scheme/userinfo/port mismatch: {invalid_url}"
+        );
+    }
+
+    assert_eq!(
+        validate_pinned_webhook_target("https://93.184.216.34/hook", public_pin_443),
+        Ok(public_pin_443)
+    );
+    assert_eq!(
+        validate_pinned_webhook_target("https://hooks.example.com/events", public_pin_443),
+        Ok(public_pin_443)
+    );
 }
 
 #[test]

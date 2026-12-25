@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
 // ============================================================================
@@ -29,6 +29,37 @@ use std::sync::Mutex;
 ///     (`2001:10::/28` و `2001:20::/28`)، التوثيق (`2001:db8::/32` و `3fff::/20`)، و 6to4 (`2002::/16`).
 pub fn is_safe_ssrf_ip(_ip: IpAddr) -> bool {
     todo!("أكمل is_safe_ssrf_ip وفق المواصفة")
+}
+
+/// يكشف صيغ `IPv4` الرقمية القديمة التي تُمرَّر كاسم مضيف للالتفاف على فلاتر `SSRF`
+/// (مثل العشري المفرد `2130706433`، والست عشري `0x7f000001` أو `0X7F.0.0.1`،
+/// والثماني البادئ بصفر `0177.0.0.1`، والمختصر `127.1` أو `127.0.1`، مع أو بدون نقطة ختامية `.`).
+///
+/// القواعد المطلوبة:
+/// - أزل النقاط الختامية (`trim_end_matches('.')`) وأعد `false` إذا بقي النص فارغًا.
+/// - قسّم على `.` دون تخصيص `Vec`: يجب أن يكون عدد المقاطع بين `1` و `4` وألا يكون أي مقطع فارغًا.
+/// - كل مقطع يجب أن يكون إما أرقامًا ست عشرية غير فارغة بعد بادئة `0x`/`0X` أو أرقامًا عشرية ASCII فقط.
+pub fn looks_like_legacy_numeric_ipv4(_host: &str) -> bool {
+    todo!("أكمل looks_like_legacy_numeric_ipv4 وفق المواصفة")
+}
+
+/// يتحقق من رابط `Webhook` ومقبس `pinned` المثبَّت بعد حل DNS ضد تجاوز `SSRF` على مستوى اسم المضيف:
+/// - اقبل مخطط `http://` (منفذ افتراضي `80`) أو `https://` (منفذ افتراضي `443`) فقط،
+///   وارفض بـ [`ProtocolError::SsrfInvalidUrl`] عند الفراغ أو أحرف التحكم/المسافات أو `@` أو `\`.
+/// - ارفض بـ [`ProtocolError::SsrfBlockedIp`] مضيفات `localhost` و `*.localhost` (دون حساسية لحالة الأحرف
+///   ومع أو بدون نقطة ختامية مثل `LOCALHOST.` و `api.LocalHost.`) حتى لو كان `pinned` عنوانًا عامًا.
+/// - ارفض بـ [`ProtocolError::SsrfBlockedIp`] صيغ `IPv4` الرقمية القديمة عبر [`looks_like_legacy_numeric_ipv4`]
+///   (مثل `2130706433` و `0x7f000001` و `0177.0.0.1` و `127.1`) حتى لو كان `pinned` عنوانًا عامًا.
+/// - إذا كان مضيف الرابط عنوان `IP` حرفيًا (`127.0.0.1`، `169.254.169.254`، `[::1]`، `[::ffff:169.254.169.254]`):
+///   - افحصه عبر [`is_safe_ssrf_ip`] وارفض غير العام بـ [`ProtocolError::SsrfBlockedIp`].
+///   - تحقّق من [`is_safe_ssrf_ip`]`(pinned.ip())` ومطابقة المنفذ (`pinned.port() == url_port && pinned.port() != 0`).
+///   - إذا اختلف العنوان الحرفي العام عن `pinned.ip()` أعد [`ProtocolError::SsrfPinnedIpMismatch`].
+/// - للمضيفات النصية الصالحة: تحقّق من [`is_safe_ssrf_ip`]`(pinned.ip())` ومطابقة المنفذ وأعد `Ok(pinned)`.
+pub fn validate_pinned_webhook_target(
+    _raw_url: &str,
+    _pinned: SocketAddr,
+) -> Result<SocketAddr, ProtocolError> {
+    todo!("أكمل validate_pinned_webhook_target وفق المواصفة")
 }
 
 // ============================================================================
@@ -92,6 +123,12 @@ pub enum ProtocolError {
     StatePoisoned,
     /// مخالفة سياسة الذاكرة المخبأة (تسميم/خداع الكاش أو ترويسة `Cache-Control`/`Vary` غير صالحة).
     CachePolicyViolation,
+    /// عنوان IP مستهدف محظور ضمن نطاق خاص أو محلي أو سحابي أو صيغة رقمية قديمة لـ SSRF.
+    SsrfBlockedIp,
+    /// رابط Webhook مشوّه أو بمخطط أو منفذ غير مسموح.
+    SsrfInvalidUrl,
+    /// عنوان IP الحرفي في الرابط لا يطابق عنوان المقبس المثبَّت (`pinned`).
+    SsrfPinnedIpMismatch,
 }
 
 impl fmt::Display for ProtocolError {
@@ -120,6 +157,15 @@ impl fmt::Display for ProtocolError {
             Self::StatePoisoned => f.write_str("reservation state lock poisoned"),
             Self::CachePolicyViolation => {
                 f.write_str("cache key or Cache-Control/Vary response policy violation")
+            }
+            Self::SsrfBlockedIp => {
+                f.write_str("SSRF target IP or host is blocked (private, local, or legacy numeric)")
+            }
+            Self::SsrfInvalidUrl => {
+                f.write_str("SSRF webhook URL is malformed or uses a disallowed scheme/port")
+            }
+            Self::SsrfPinnedIpMismatch => {
+                f.write_str("SSRF numeric IP literal in URL does not match pinned socket address")
             }
         }
     }

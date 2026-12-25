@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::str::FromStr;
 
 use ed25519_dalek::{Signer, SigningKey};
 use level_06_web_security::access::{
@@ -15,20 +17,21 @@ use level_06_web_security::injection::{
     validate_image_upload,
 };
 use level_06_web_security::modern_auth::{
-    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, PasskeySyncState, RememberMeStore,
-    StoredPasskey, UserVerificationRequirement, WebAuthnVerifier, build_authenticator_data,
-    compute_rp_id_hash,
+    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpError, OAuthMixUpGuard, PasskeySyncState,
+    RememberMeStore, StoredPasskey, UserVerificationRequirement, WebAuthnVerifier,
+    build_authenticator_data, compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AuthIssuer as GraphQlAuthIssuer, CacheError, CacheKeyPolicy,
     CacheKeyRequest, CacheVisibility, ChunkedBodyIter, ChunkedDecodeLimits, FieldAuthzPolicy,
     FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy,
-    IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome, SmugglingError,
+    IdempotentReservationGuard, IntrospectionPolicy, ReservationOutcome, SmugglingError, SsrfError,
     WebhookError, WebhookVerifier, canonicalize_cache_key, check_graphql_budget,
-    detect_cyclic_fragments, require_field_scope, sanitize_graphql_error,
-    validate_cache_response_headers, validate_chunked_body, validate_chunked_body_with_limits,
-    validate_fragment_graph, validate_graphql_document, validate_graphql_document_with_variables,
-    validate_h2_downgrade_headers, validate_safe_redirect,
+    detect_cyclic_fragments, looks_like_legacy_numeric_ipv4, require_field_scope,
+    sanitize_graphql_error, validate_cache_response_headers, validate_chunked_body,
+    validate_chunked_body_with_limits, validate_fragment_graph, validate_graphql_document,
+    validate_graphql_document_with_variables, validate_h2_downgrade_headers,
+    validate_pinned_webhook_target, validate_safe_redirect,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use sha2::{Digest, Sha256};
@@ -137,11 +140,10 @@ fn assert_safe_redirect_unencoded_zero_allocs() {
 }
 
 fn assert_canonicalize_cache_key_budget() {
-    let policy = CacheKeyPolicy {
-        allowed_query_params: &["a", "b", "c", "d", "e", "f", "lang", "page"],
-        sensitive_prefixes: &["/Account", "/Admin/", "/Billing"],
-        trusted_proxy: false,
-    };
+    let policy = CacheKeyPolicy::untrusted_edge(
+        &["a", "b", "c", "d", "e", "f", "lang", "page"],
+        &["/Account", "/Admin/", "/Billing"],
+    );
 
     let req_no_query = CacheKeyRequest {
         method: "get",
@@ -233,16 +235,8 @@ fn assert_canonicalize_cache_key_budget() {
     let (keys_large, query_large) = build_spilled_case(1_024);
     let refs_small: Vec<&str> = keys_small.iter().map(String::as_str).collect();
     let refs_large: Vec<&str> = keys_large.iter().map(String::as_str).collect();
-    let policy_small = CacheKeyPolicy {
-        allowed_query_params: &refs_small,
-        sensitive_prefixes: &[],
-        trusted_proxy: false,
-    };
-    let policy_large = CacheKeyPolicy {
-        allowed_query_params: &refs_large,
-        sensitive_prefixes: &[],
-        trusted_proxy: false,
-    };
+    let policy_small = CacheKeyPolicy::untrusted_edge(&refs_small, &[]);
+    let policy_large = CacheKeyPolicy::untrusted_edge(&refs_large, &[]);
     let req_small = CacheKeyRequest {
         query: Some(&query_small),
         ..req_no_query
@@ -881,6 +875,117 @@ fn assert_oauth_mixup_verify_callback_zero_allocs() {
         AllocDelta::ZERO,
         "OAuthMixUpGuard::verify_callback_at must perform zero heap allocations on success: {delta:?}"
     );
+
+    // Mismatched `iss` rejection (pure verifier & stateful callback) must perform zero heap allocations.
+    let (pure_err, pure_err_delta) = measure_allocs(|| {
+        OAuthMixUpGuard::verify_issuer(
+            "https://idp.example.com",
+            Some("https://idp-evil.example.com"),
+        )
+    });
+    assert_eq!(
+        pure_err,
+        Err(OAuthMixUpError::IssuerMismatch {
+            expected: "https://idp.example.com".into(),
+            received: "https://idp-evil.example.com".into(),
+        })
+    );
+    assert_eq!(
+        pure_err_delta,
+        AllocDelta::ZERO,
+        "OAuthMixUpGuard::verify_issuer mismatch must perform zero heap allocations: {pure_err_delta:?}"
+    );
+
+    guard
+        .start_flow_at(
+            "state-mismatch-zero-alloc",
+            "sess-zero-alloc",
+            "https://idp.example.com",
+            1_000,
+            600,
+        )
+        .unwrap();
+    let (cb_err, cb_err_delta) = measure_allocs(|| {
+        guard.verify_callback_at(
+            "state-mismatch-zero-alloc",
+            "sess-zero-alloc",
+            Some("https://idp-evil.example.com"),
+            1_005,
+        )
+    });
+    assert_eq!(
+        cb_err,
+        Err(OAuthMixUpError::IssuerMismatch {
+            expected: "https://idp.example.com".into(),
+            received: "https://idp-evil.example.com".into(),
+        })
+    );
+    assert_eq!(
+        cb_err_delta,
+        AllocDelta::ZERO,
+        "OAuthMixUpGuard::verify_callback_at issuer mismatch must perform zero heap allocations: {cb_err_delta:?}"
+    );
+}
+
+fn assert_ssrf_host_checks_zero_allocs() {
+    for (host, expected) in [
+        ("2130706433", true),
+        ("0x7f000001", true),
+        ("0X7F.0.0.1", true),
+        ("0177.0.0.1", true),
+        ("127.1", true),
+        ("2130706433.", true),
+        ("hooks.example.com", false),
+        ("1.2.3.4.5", false),
+        ("", false),
+    ] {
+        let (matched, delta) = measure_allocs(|| looks_like_legacy_numeric_ipv4(host));
+        assert_eq!(
+            matched, expected,
+            "unexpected numeric-IP result for {host:?}"
+        );
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "looks_like_legacy_numeric_ipv4({host:?}) must perform zero heap allocations: {delta:?}"
+        );
+    }
+
+    let public_pin_80 = SocketAddr::from_str("93.184.216.34:80").unwrap();
+    let public_pin_443 = SocketAddr::from_str("93.184.216.34:443").unwrap();
+    for blocked_url in [
+        "http://LOCALHOST./admin",
+        "http://api.LocalHost./admin",
+        "http://localhost/admin",
+        "http://2130706433/admin",
+        "http://0x7f000001/admin",
+        "http://0177.0.0.1/admin",
+        "http://127.1/admin",
+        "http://127.0.0.1/admin",
+        "http://[::1]/admin",
+    ] {
+        let (res, delta) =
+            measure_allocs(|| validate_pinned_webhook_target(blocked_url, public_pin_80));
+        assert_eq!(
+            res,
+            Err(SsrfError::BlockedIp),
+            "expected {blocked_url:?} to be blocked"
+        );
+        assert_eq!(
+            delta,
+            AllocDelta::ZERO,
+            "validate_pinned_webhook_target({blocked_url:?}) rejection must perform zero heap allocations: {delta:?}"
+        );
+    }
+
+    let (mismatch_res, mismatch_delta) =
+        measure_allocs(|| validate_pinned_webhook_target("https://1.1.1.1/hook", public_pin_443));
+    assert_eq!(mismatch_res, Err(SsrfError::PinnedIpMismatch));
+    assert_eq!(
+        mismatch_delta,
+        AllocDelta::ZERO,
+        "validate_pinned_webhook_target pinned IP mismatch must perform zero heap allocations: {mismatch_delta:?}"
+    );
 }
 
 fn assert_remember_me_store_zero_alloc_hot_paths() {
@@ -1244,6 +1349,7 @@ fn protocol_allocation_budgets() {
     assert_canonical_email_single_allocation_budget();
     assert_csrf_and_security_headers_allocation_budgets();
     assert_oauth_mixup_verify_callback_zero_allocs();
+    assert_ssrf_host_checks_zero_allocs();
     assert_remember_me_store_zero_alloc_hot_paths();
     assert_injection_and_csv_zero_allocs();
     assert_webauthn_verify_assertion_zero_allocs();

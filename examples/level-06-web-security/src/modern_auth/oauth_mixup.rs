@@ -6,6 +6,7 @@ use secret_primitives::SecretString;
 use std::fmt;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use token_primitives::InlineLabel;
 use ttl_store::keyed::KeyedTtlStore;
 use ttl_store::{FutureDeadline, OverflowPolicy, TtlEntry};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -42,7 +43,10 @@ pub enum OAuthMixUpError {
     CapacityExceeded,
     /// عدم تطابق معرّف المصدِر `iss` مع المصدِر المتوقَّع (`OAuth Mix-Up Attack`).
     #[error("OAuth issuer mismatch (expected '{expected}', received '{received}')")]
-    IssuerMismatch { expected: String, received: String },
+    IssuerMismatch {
+        expected: InlineLabel,
+        received: InlineLabel,
+    },
     /// مهلة الصلاحية (`ttl_secs`) صفرية غير صالحة (فشل مغلق).
     #[error("OAuth state TTL must be greater than zero")]
     InvalidTtl,
@@ -111,8 +115,8 @@ impl OAuthMixUpGuard {
         HttpsIssuer::validate_str(received).map_err(|_| OAuthMixUpError::InvalidIssuer)?;
         if received != expected_issuer {
             return Err(OAuthMixUpError::IssuerMismatch {
-                expected: expected_issuer.to_string(),
-                received: received.to_string(),
+                expected: InlineLabel::from_str_trunc(expected_issuer),
+                received: InlineLabel::from_str_trunc(received),
             });
         }
         Ok(())

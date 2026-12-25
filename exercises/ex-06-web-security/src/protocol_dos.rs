@@ -27,5 +27,6 @@ pub use parsing_cache::{
 };
 pub use ssrf_graphql::{
     GraphQlLimits, GraphQlStats, IdempotentReservationGuard, ProtocolError, ReservationOutcome,
-    check_graphql_budget, is_safe_ssrf_ip, validate_safe_redirect,
+    check_graphql_budget, is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4,
+    validate_pinned_webhook_target, validate_safe_redirect,
 };
