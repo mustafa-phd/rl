@@ -1754,12 +1754,15 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
     assert!(!l63.contains("CVE-2026-28363"));
     assert!(!l63.contains("ClawJacked"));
 
-    // 5) Lesson 6.4: runnable parameterized SQL + HTML escaping, no rust,ignore
+    // 5) Lesson 6.4: runnable parameterized SQL (libsql::params! + ?1) + HTML escaping, no rust,ignore
     let l64 =
         std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md"))
             .expect("Lesson 6.4 must exist");
     assert!(!l64.contains("rust,ignore"));
-    assert!(l64.contains("query_param") && l64.contains("' OR '1'='1"));
+    assert!(
+        l64.contains("libsql::params!") && l64.contains("?1") && l64.contains("' OR '1'='1"),
+        "Lesson 6.4 must demonstrate real libsql parameterized SQL with ?1 and ' OR '1'='1"
+    );
     assert!(l64.contains("escape_html_text") && l64.contains("&amp;") && l64.contains("&#x27;"));
 }
 
@@ -2007,5 +2010,78 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
     assert!(
         !l67.contains("---\n\n---"),
         "Lesson 6.7 must not contain duplicate --- horizontal dividers"
+    );
+}
+
+#[test]
+fn level_06_rebuilt_l65_to_l67_bypass_regressions() {
+    let level_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../level-06-web-and-application-security");
+
+    // 1) Lesson 6.5: SSRF (CGNAT, 6to4, Teredo, 0x7f000001, IPv6 public allowed, pin mismatch)
+    //    + chunked EOF error + HTTP/2 CRLF & +5 Content-Length rejection
+    let l65 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
+        .expect("Lesson 6.5 must exist");
+    assert!(!l65.contains("rust,ignore"));
+    assert!(
+        l65.contains("100.64.0.1")
+            && l65.contains("2002::1")
+            && l65.contains("2001::1")
+            && l65.contains("0x7f000001")
+            && l65.contains("2606:4700:4700::1111"),
+        "Lesson 6.5 must cover CGNAT, 6to4, Teredo, 0x7f000001 rejection and public IPv6 allowance"
+    );
+    assert!(
+        l65.contains("pin.port() != p") && l65.contains("x != pin.ip()"),
+        "Lesson 6.5 must reject numeric IP/port mismatches against the pinned SocketAddr"
+    );
+    assert!(
+        l65.contains("truncated chunked") && l65.contains("\"+5\""),
+        "Lesson 6.5 must return Err on truncated chunked EOF and reject +5 Content-Length"
+    );
+
+    // 2) Lesson 6.5b: query values not double-encoded + empty/whitespace idempotency keys rejected
+    let l65b = std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md"))
+        .expect("Lesson 6.5b must exist");
+    assert!(!l65b.contains("rust,ignore"));
+    assert!(
+        l65b.contains("lang=a%20b") && l65b.contains("/docs?lang=a%20b"),
+        "Lesson 6.5b must preserve single-encoded query values without double-encoding"
+    );
+    assert!(
+        l65b.contains(r#"redeem("")"#) && l65b.contains(r#"redeem("   ")"#),
+        "Lesson 6.5b must reject empty and whitespace-only idempotency keys"
+    );
+
+    // 3) Lesson 6.5c: token-aware GraphQL scanner + safe_relative_redirect + ActorContext/FieldAuthzPolicy
+    let l65c =
+        std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md"))
+            .expect("Lesson 6.5c must exist");
+    assert!(!l65c.contains("rust,ignore"));
+    assert!(
+        l65c.contains("UnterminatedString")
+            && l65c.contains("IntrospectionDisabled")
+            && l65c.contains("FieldAuthzPolicy")
+            && l65c.contains("ActorContext"),
+        "Lesson 6.5c must include token-aware GraphQL scanner and ActorContext/FieldAuthzPolicy"
+    );
+    assert!(
+        l65c.contains("/%09evil.com") && l65c.contains("/%255cevil.com"),
+        "Lesson 6.5c must test tab (%09) and double-encoded backslash (%255c) redirect bypasses"
+    );
+
+    // 4) Lesson 6.6: classify_route rejects /%6detrics & fullwidth /ｍｅｔｒｉｃｓ; cites CVE-2024-28182/RUSTSEC-2024-0332
+    let l66 = std::fs::read_to_string(level_dir.join("06-infrastructure-dos-and-patch-bypass.md"))
+        .expect("Lesson 6.6 must exist");
+    assert!(!l66.contains("rust,ignore"));
+    assert!(
+        l66.contains("/%6detrics") && l66.contains("ｍｅｔｒｉｃｓ"),
+        "Lesson 6.6 must test percent-encoded and fullwidth route bypasses"
+    );
+    assert!(
+        l66.contains("CVE-2024-28182")
+            && l66.contains("RUSTSEC-2024-0332")
+            && !l66.contains("CVE-2024-27316"),
+        "Lesson 6.6 must cite CVE-2024-28182 / RUSTSEC-2024-0332 instead of CVE-2024-27316"
     );
 }

@@ -14,7 +14,7 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{extract::Path, http::{HeaderMap, StatusCode}, routing::get, Router};
+use axum::{Router, extract::Path, http::{HeaderMap, StatusCode}, routing::get};
 async fn get_invoice(Path(id): Path<u64>, h: HeaderMap) -> Result<&'static str, StatusCode> {
     let sess = h.get("x-session").and_then(|v| v.to_str().ok());
     if !matches!(sess, Some("sess-tenant-1" | "sess-tenant-2")) {
@@ -46,7 +46,12 @@ curl -i -H "x-session: sess-tenant-2" http://127.0.0.1:3000/invoices/101
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{extract::Path, http::{HeaderMap, StatusCode}, routing::get, Router};
+use axum::{
+    Router,
+    extract::Path,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
 
 async fn get_invoice(Path(id): Path<u64>, h: HeaderMap) -> Result<&'static str, StatusCode> {
     let tid = match h.get("x-session").and_then(|v| v.to_str().ok()) {
@@ -54,7 +59,11 @@ async fn get_invoice(Path(id): Path<u64>, h: HeaderMap) -> Result<&'static str, 
         Some("sess-tenant-2") => 2u64,
         _ => return Err(StatusCode::UNAUTHORIZED),
     };
-    if (id, tid) == (101, 1) { Ok("invoice #101: Q4-Report") } else { Err(StatusCode::NOT_FOUND) }
+    if (id, tid) == (101, 1) {
+        Ok("invoice #101: Q4-Report")
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }
 
 #[tokio::main]
@@ -83,55 +92,90 @@ curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
 
 ---
 
-## مثال عملي: رمز القدرة المختوم (`Actor`) ومُصدِر `AuthIssuer::try_new`
+## 1. رمز القدرة المختوم (`Actor`) ومُصدِر `AuthIssuer::try_new`
 
 إذا مرّرنا `tenant_id: u64` خامًا إلى دوال التفويض، فقد تقرأ شيفرة أخرى رقمًا غير موثوق من جسم الطلب. كما أن مُصدِر الجلسات الإنتاجي (**`AuthIssuer`**) يولّد مفتاح تعمية من مولّد النظام (`CSPRNG`) الذي قد يفشل، لذلك يُبنى عبر باني قابل للفشل **`AuthIssuer::try_new()`**.
 
-نغلق إذن `Actor` داخل وحدة `mod auth` بحقول خاصة وبسمة مختومة (`mod sealed`) حتى لا يستطيع أي مستدعٍ خارجي تزوير `Actor` أو تنفيذ `SessionVerifier` مزيّف، وتعيد **`Actor::authenticate_at`** النوع **`Result<Self, &'static str>`** برفض مغلق للجلسات المنتهية (`now_unix >= exp`):
+**التشبيه:** `Actor` مثل بطاقة موظف مختومة برقم الشركة والإدارة يصدرها مكتب الأمن وحده؛ لا يستطيع أي موظف كتابة رقم شركة أخرى بقلم رصاص على ورقة بيضاء. **حدّ التشبيه:** إغلاق البناء يحمي داخل التطبيق، أما التحقق من التوقيع أو المخزن فيتم على حدود `HTTP`.
+
+أولًا، نختم سمة **`SessionVerifier`** ونُبقي حقول **`Actor`** خاصة داخل `mod auth` مع قراءة فقط:
 
 ```rust
 mod auth {
-    use std::collections::HashMap;
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait SessionVerifier: sealed::Sealed {
-        fn verify_session_at(&self, tok: &str, now_unix: u64) -> Result<Actor, &'static str>;
+        fn verify(&self, t: &str) -> Result<Actor, &'static str>;
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Role { Member, Admin }
-    #[derive(Clone, Copy)]
-    pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
-    impl Actor {
-        pub fn authenticate_at<V: SessionVerifier>(
-            tok: &str, v: &V, now: u64,
-        ) -> Result<Self, &'static str> { v.verify_session_at(tok, now) }
-        pub const fn tenant_id(&self) -> u64 { self.tenant_id }
-        pub const fn user_id(&self) -> u64 { self.user_id }
-        pub const fn role(&self) -> Role { self.role }
+    pub enum Role {
+        Member,
+        Admin,
     }
-    pub struct AuthIssuer { sessions: HashMap<&'static str, (u64, u64, Role, u64)> }
-    impl AuthIssuer {
-        pub fn try_new() -> Result<Self, &'static str> { Ok(Self { sessions: HashMap::new() }) }
-        pub fn register(&mut self, tok: &'static str, tid: u64, uid: u64, role: Role, exp: u64) {
-            self.sessions.insert(tok, (tid, uid, role, exp));
+    #[derive(Clone, Copy)]
+    pub struct Actor {
+        tenant_id: u64,
+        user_id: u64,
+        role: Role,
+    }
+    impl Actor {
+        pub fn authenticate<V: SessionVerifier>(
+            t: &str,
+            v: &V,
+        ) -> Result<Self, &'static str> {
+            v.verify(t)
         }
     }
-    impl sealed::Sealed for AuthIssuer {}
-    impl SessionVerifier for AuthIssuer {
-        fn verify_session_at(&self, tok: &str, now_unix: u64) -> Result<Actor, &'static str> {
-            let &(tenant_id, user_id, role, exp) = self.sessions.get(tok).ok_or("unknown")?;
-            (now_unix < exp).then_some(Actor { tenant_id, user_id, role }).ok_or("session expired")
+    impl Actor {
+        pub const fn ids(&self) -> (u64, u64, Role) {
+            (self.tenant_id, self.user_id, self.role)
+        }
+    }
+    pub struct Demo;
+    impl sealed::Sealed for Demo {}
+    impl SessionVerifier for Demo {
+        fn verify(&self, t: &str) -> Result<Actor, &'static str> {
+            let r = if t == "a" { Role::Admin } else { Role::Member };
+            (t == "a" || t == "m")
+                .then_some(Actor { tenant_id: 1, user_id: 1, role: r })
+                .ok_or("bad")
         }
     }
 }
-let mut issuer = auth::AuthIssuer::try_new().unwrap();
-issuer.register("tok-u10", 1, 10, auth::Role::Member, 1_060);
-let actor = auth::Actor::authenticate_at("tok-u10", &issuer, 1_059).unwrap();
-assert!(actor.role() == auth::Role::Member && actor.role() != auth::Role::Admin);
-assert!(auth::Actor::authenticate_at("tok-u10", &issuer, 1_060).is_err());
-assert!(auth::Actor::authenticate_at("forged", &issuer, 1_059).is_err());
-println!("sealed actor: tenant={} user={}", actor.tenant_id(), actor.user_id());
-// sealed actor: tenant=1 user=10
+assert!(auth::Actor::authenticate("a", &auth::Demo).unwrap().ids().2 == auth::Role::Admin);
 ```
+
+**تتبّع السطور:** لا توجد دالة بناء عامة لـ `Actor`، ولا يمكن تنفيذ `SessionVerifier` من خارج `mod auth` بفضل `mod sealed`.
+
+ثانيًا، ننفّذ **`AuthIssuer::try_new`** بحيث يرفض الجلسات المنتهية (`now_unix >= exp`) بفشل مغلق:
+
+```rust
+use std::collections::HashMap;
+struct AuthIssuer {
+    sessions: HashMap<&'static str, (u64, u64, u64)>,
+}
+impl AuthIssuer {
+    fn try_new() -> Result<Self, &'static str> {
+        Ok(Self { sessions: HashMap::new() })
+    }
+    fn register(&mut self, token: &'static str, tenant_id: u64, user_id: u64, exp: u64) {
+        self.sessions.insert(token, (tenant_id, user_id, exp));
+    }
+    fn verify_at(&self, token: &str, now_unix: u64) -> Result<(u64, u64), &'static str> {
+        let &(tenant_id, user_id, exp) = self.sessions.get(token).ok_or("unknown")?;
+        (now_unix < exp).then_some((tenant_id, user_id)).ok_or("session expired")
+    }
+}
+let mut issuer = AuthIssuer::try_new().unwrap();
+issuer.register("tok-u10", 1, 10, 1_060);
+assert_eq!(
+    (issuer.verify_at("tok-u10", 1_059), issuer.verify_at("tok-u10", 1_060)),
+    (Ok((1, 10)), Err("session expired"))
+);
+```
+
+**تتبّع السطور:** تنجح المصادقة عند `1_059` وتفشل فورًا عند `1_060` (`now_unix < exp`)، كما يُرفض أي رمز غير مسجَّل.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `Actor` بحقوله مباشرة من خارج الوحدة
 
@@ -139,7 +183,10 @@ println!("sealed actor: tenant={} user={}", actor.tenant_id(), actor.user_id());
 
 ```rust
 mod auth {
-    pub struct Actor { tenant_id: u64, user_id: u64 }
+    pub struct Actor {
+        tenant_id: u64,
+        user_id: u64,
+    }
 }
 
 // ❌ محاولة تزوير Actor من خارج الوحدة مباشرةً دون AuthIssuer!
@@ -152,57 +199,102 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 ---
 
-## 2. عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
+## مثال عملي: عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
 
 قبل كتابة دالة الجلب، انتبه إلى معامل **مدة الحياة `'a`** في `fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], ...) -> Option<&'a Invoice>`: إنه يخبر المترجم أن المرجع المعاد `&'a Invoice` مستعار من المصفوفة `db` ولا يمكن أن يعيش بعدها — وبذلك نحصل على استرجاع صفري النسخ (`Zero-Copy`) بأمان كامل للذاكرة.
 
-الآن نغلّف كل سجل داخل **`TenantScoped<T>`** مع `Actor` مختوم داخل الوحدة نفسها بحيث لا يُخرج مرجعًا إلا بعد تطابق المستأجر والمالك (أو `Admin` داخل المستأجر نفسه فقط):
+**التشبيه:** `TenantScoped<T>` مثل خزنة أمانات في فندق لا تُفتح إلا ببطاقة الغرفة المطابقة لرقم الطابق (`tenant_id`)؛ حتى مدير الطابق لا يفتح خزائن طابق آخر. **حدّ التشبيه:** في قاعدة البيانات نُردف هذا العزل بسياسة **PostgreSQL `RLS`**.
+
+أولًا، نعرّف غلاف **`TenantScoped<T>`** الذي لا يكشف `&T` إلا إذا طابق `self.tenant_id == actor.tenant_id`:
 
 ```rust
 mod vault {
     #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Role { Member, Admin }
-    pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
+    enum Role {
+        Member,
+        Admin,
+    }
+    pub struct Actor {
+        tenant_id: u64,
+        user_id: u64,
+        role: Role,
+    }
     impl Actor {
         pub fn verify_demo(tok: &str) -> Option<Self> {
-            match tok {
-                "tok-t1-u10" => Some(Self { tenant_id: 1, user_id: 10, role: Role::Member }),
-                "tok-t1-adm" => Some(Self { tenant_id: 1, user_id: 1, role: Role::Admin }),
-                _ => None,
-            }
+            let (uid, role) = match tok {
+                "tok-t1-u10" => (10, Role::Member),
+                "tok-t1-adm" => (1, Role::Admin),
+                _ => return None,
+            };
+            Some(Self { tenant_id: 1, user_id: uid, role })
         }
-        pub fn user_id(&self) -> u64 { self.user_id }
-        pub fn is_admin(&self) -> bool { self.role == Role::Admin }
+        pub fn user_id(&self) -> u64 {
+            self.user_id
+        }
+        pub fn is_admin(&self) -> bool {
+            self.role == Role::Admin
+        }
     }
-    pub struct TenantScoped<T> { tenant_id: u64, inner: T }
+    pub struct TenantScoped<T> {
+        tenant_id: u64,
+        inner: T,
+    }
     impl<T> TenantScoped<T> {
-        pub fn new(tenant_id: u64, inner: T) -> Self { Self { tenant_id, inner } }
-        pub fn get_for(&self, actor: &Actor) -> Option<&T> {
-            (self.tenant_id == actor.tenant_id).then_some(&self.inner)
+        pub fn new(tenant_id: u64, inner: T) -> Self {
+            Self { tenant_id, inner }
+        }
+        pub fn get_for(&self, a: &Actor) -> Option<&T> {
+            (self.tenant_id == a.tenant_id).then_some(&self.inner)
         }
     }
 }
-struct Invoice { id: u64, owner_id: u64, memo: &'static str }
+let u = vault::Actor::verify_demo("tok-t1-u10").unwrap();
+let a = vault::Actor::verify_demo("tok-t1-adm").unwrap();
+assert!(u.user_id() == 10 && a.is_admin());
+assert_eq!(vault::TenantScoped::new(1, "inv").get_for(&u), Some(&"inv"));
+```
 
-fn fetch_invoice<'a>(
-    db: &'a [vault::TenantScoped<Invoice>], a: &vault::Actor, id: u64,
-) -> Option<&'a Invoice> {
-    db.iter().find_map(|s| {
-        s.get_for(a).filter(|i| i.id == id && (i.owner_id == a.user_id() || a.is_admin()))
+**تتبّع السطور:** لا يُسمح بقراءة `inner` مباشرة لأن الحقل خاص، بل عبر `get_for(&actor)` فقط.
+
+ثانيًا، نستخدم `fetch_invoice<'a>` للتحقق من ملكية الفاتورة أو صلاحية `Admin` داخل المستأجر نفسه فقط:
+
+```rust
+struct Actor {
+    tenant_id: u64,
+    user_id: u64,
+    admin: bool,
+}
+impl Actor {
+    fn is_admin(&self) -> bool {
+        self.admin
+    }
+}
+struct Invoice {
+    id: u64,
+    tenant_id: u64,
+    owner_id: u64,
+    memo: &'static str,
+}
+fn fetch_invoice<'a>(db: &'a [Invoice], actor: &Actor, id: u64) -> Option<&'a Invoice> {
+    db.iter().find(|inv| {
+        inv.tenant_id == actor.tenant_id
+            && inv.id == id
+            && (inv.owner_id == actor.user_id || actor.is_admin())
     })
 }
-
-let member = vault::Actor::verify_demo("tok-t1-u10").unwrap();
-let admin = vault::Actor::verify_demo("tok-t1-adm").unwrap();
+let member = Actor { tenant_id: 1, user_id: 10, admin: false };
+let admin = Actor { tenant_id: 1, user_id: 1, admin: true };
 let db = [
-    vault::TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
-    vault::TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
+    Invoice { id: 101, tenant_id: 1, owner_id: 10, memo: "Q4" },
+    Invoice { id: 102, tenant_id: 2, owner_id: 20, memo: "Private" },
 ];
-assert!(fetch_invoice(&db, &member, 102).is_none());
-assert!(fetch_invoice(&db, &admin, 101).is_some() && fetch_invoice(&db, &admin, 102).is_none());
-println!("authorized invoice: {}", fetch_invoice(&db, &member, 101).unwrap().memo);
-// authorized invoice: Q4
+assert!(
+    fetch_invoice(&db, &member, 102).is_none() && fetch_invoice(&db, &admin, 102).is_none()
+);
+assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
 ```
+
+**تتبّع السطور:** حتى `admin` من المستأجر `#1` لا يرى الفاتورة `#102` التابعة للمستأجر `#2`، بينما يرى الفاتورة `#101` داخل مستأجره.
 
 ---
 
@@ -210,32 +302,56 @@ println!("authorized invoice: {}", fetch_invoice(&db, &member, 101).unwrap().mem
 
 فكّ تسلسل `JSON` القادم من العميل مباشرةً إلى نموذج قاعدة البيانات (`UserModel`) يفتح ثغرة **الإسناد الجماعي (`Mass Assignment`)**: يضيف المهاجم `{"role":"admin","tenant_id":1}` ليصعّد صلاحياته!
 
-لذلك نفصل مدخلات العميل في **كائن نقل بيانات (`DTO` — Data Transfer Object)** ضيّق مزوَّد بسمة **`#[serde(deny_unknown_fields)]`** بحيث يرفض `Axum` أي حقل إضافي تلقائيًا بـ `422`. ونستخرج هوية `AuthenticatedUser` عبر **`FromRequestParts<Arc<AuthIssuer>>`** مع فشل مغلق عند أي خطأ في ساعة النظام (`SystemTime::now()`):
+**التشبيه:** كائن النقل (`DTO`) مع `#[serde(deny_unknown_fields)]` مثل استمارة بنكية مطبوعة بخانتين فقط؛ إذا حاول العميل كتابة سطر إضافي بقلمه يقول «اجعلني مديرًا»، يرفض الموظف الاستمارة بالكامل (`422`). **حدّ التشبيه:** قد يكسر رفض الحقول المجهولة التوافق مع عملاء قدامى إن لم تُدر النسخ بعناية.
+
+الخطوة الأولى: تعريف `UpdateProfileRequest` المقيّد ومعالج `update_profile`:
 
 ```rust
-// [خارجي: يتطلب axum و serde و level_06_web_security]
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use axum::{Json, extract::FromRequestParts, http::{StatusCode, header, request::Parts}};
-use level_06_web_security::access::{Actor, AuthIssuer};
+// [خارجي: يتطلب axum و serde]
+use axum::{Json, http::StatusCode};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UpdateProfileRequest { display_name: String, bio: Option<String> }
-
-struct AuthenticatedUser { actor: Actor }
-impl AuthenticatedUser {
-    const fn user_id(&self) -> u64 { self.actor.user_id() }
-    const fn tenant_id(&self) -> u64 { self.actor.tenant_id() }
+struct UpdateProfileRequest {
+    display_name: String,
+    bio: Option<String>,
 }
 
+async fn update_profile(Json(req): Json<UpdateProfileRequest>) -> StatusCode {
+    let _ = (req.display_name, req.bio);
+    StatusCode::NO_CONTENT
+}
+```
+
+**تتبّع السطور:** أي حقل غير `display_name` و`bio` (مثل `role`) يُرفض تلقائيًا قبل دخول الدالة.
+
+الخطوة الثانية: استخراج هوية `AuthenticatedUser` عبر **`FromRequestParts<Arc<AuthIssuer>>`** مع فشل مغلق عند خطأ ساعة النظام:
+
+```rust
+// [خارجي: يتطلب axum و level_06_web_security]
+use axum::{
+    extract::FromRequestParts,
+    http::{StatusCode, header, request::Parts},
+};
+use level_06_web_security::access::{Actor, AuthIssuer};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+struct AuthenticatedUser {
+    actor: Actor,
+}
 impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
     type Rejection = StatusCode;
     async fn from_request_parts(
-        parts: &mut Parts, state: &Arc<AuthIssuer>,
+        parts: &mut Parts,
+        state: &Arc<AuthIssuer>,
     ) -> Result<Self, StatusCode> {
-        let token = parts.headers.get(header::AUTHORIZATION)
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -248,14 +364,9 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
         Ok(Self { actor })
     }
 }
-
-async fn update_profile(
-    actor: AuthenticatedUser, Json(req): Json<UpdateProfileRequest>,
-) -> StatusCode {
-    let _ = (actor.user_id(), actor.tenant_id(), req.display_name, req.bio);
-    StatusCode::NO_CONTENT
-}
 ```
+
+**تتبّع السطور:** يُستخرج رمز `Bearer` وتوقيت الخادم ويُصادَق عبر `Actor::authenticate_at`؛ أي خلل يُعيد `401 Unauthorized` قبل وصول الطلب إلى المعالج.
 
 ### خطأ قريب (`Near-Miss`): كشف الأسرار تلقائيًا عبر `#[derive(Debug)]`
 
@@ -281,7 +392,9 @@ println!("{cfg:?}");
 
 حتى بعد نجاح التفويض، يمثّل تصدير البيانات إلى `CSV`/`TSV` سطح هجوم عند فتح الملف في Excel أو LibreOffice: إذا حقن مستخدم اسمًا يبدأ بـ `=` أو `+` أو `-` أو `@` (أو سبقه بمحارف خفية مثل `BOM` `\u{FEFF}` أو `ZWSP` `\u{200B}` لتجاوز الفحص الساذج)، نفّذ برنامج الجداول الصيغة!
 
-نفحص أولًا محارف التحكم البادئة (`\t`/`\r`/`\n`) ثم نزيل البادئات غير المرئية عبر `trim_start_matches` لكشف محفّزات الصيغ (وفي الإنتاج نضيف بادئة `'` ونمرّر الصفوف لمكتبة **`csv`** المتوافقة مع `RFC 4180`):
+**التشبيه:** المحارف الخفية مثل `BOM` (`\u{FEFF}`) تشبه كتابة صيغة خبيثة بحبر شفاف قبل علامة `=`؛ الفاحص الساذج ينظر لأول حرف فقط فيظن الخلية آمنة، بينما يتجاهل Excel الحبر الشفاف وينفّذ الصيغة. **حدّ التشبيه:** في الإنتاج نضيف بادئة `'` ونترك اقتباس `RFC 4180` لمكتبة `csv`.
+
+أولًا، نعرّف دالة كشف البادئات غير المرئية (`is_invisible_prefix`) ثم نصنّف الخلية في دالة **`classify_tsv_audit_cell`**:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -290,34 +403,30 @@ enum AuditCellRisk {
     ControlPrefix(char),
     FormulaTrigger(char),
 }
-
-fn is_invisible_prefix(c: char) -> bool {
-    c.is_whitespace()
-        || c.is_control()
+fn is_invisible_prefix(ch: char) -> bool {
+    ch.is_whitespace()
+        || ch.is_control()
         || matches!(
-            c,
-            '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            ch,
+            '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
         )
 }
-
 fn classify_tsv_audit_cell(raw: &str) -> AuditCellRisk {
-    if let Some(c @ ('\t' | '\r' | '\n')) = raw.chars().next() {
-        return AuditCellRisk::ControlPrefix(c);
+    if let Some(ctrl @ ('\t' | '\r' | '\n')) = raw.chars().next() {
+        return AuditCellRisk::ControlPrefix(ctrl);
     }
-    let first = raw.trim_start_matches(is_invisible_prefix).chars().next();
-    match first {
-        Some(t @ ('=' | '+' | '-' | '@')) => AuditCellRisk::FormulaTrigger(t),
+    match raw.trim_start_matches(is_invisible_prefix).chars().next() {
+        Some(trigger @ ('=' | '+' | '-' | '@')) => AuditCellRisk::FormulaTrigger(trigger),
         _ => AuditCellRisk::Safe,
     }
 }
-
 assert_eq!(classify_tsv_audit_cell("\u{FEFF}=1+1"), AuditCellRisk::FormulaTrigger('='));
 assert_eq!(classify_tsv_audit_cell("\t1+1"), AuditCellRisk::ControlPrefix('\t'));
 assert_eq!(classify_tsv_audit_cell("\u{200F}مرحبا"), AuditCellRisk::Safe);
-println!("TSV formula classifier verified");
-// TSV formula classifier verified
 ```
+
+**تتبّع السطور:** نزيل كل البادئات غير المرئية عبر `trim_start_matches` قبل فحص الحرف الفعلي الأول، فلا يتسلل `\u{FEFF}=1+1` بينما تبقى النصوص العربية البريئة آمنة.
 
 ---
 
@@ -330,6 +439,42 @@ println!("TSV formula classifier verified");
 | **ترتيب الوسطاء (`Middleware`)** | الوصول لـ `/admin` بسبب إضافة طبقة المصادقة قبل المسارات الإدارية | تجميع المسارات في `Router::new().nest("/admin", admin_routes.layer(require_admin))` لأن `layer` تغطي المسارات السابقة لها فقط |
 | **عزل المستأجرين (`Multi-Tenant`)** | تسريب بيانات منظمة أخرى عند نسيان فلتر `tenant_id` | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` + `TenantScoped<T>` + إرجاع `404 Not Found` خارجيًا |
 | **منطق العمل (`Business Logic`)** | تمرير كمية سالبة (`qty = -5`) أو تكرار قسيمة خصم | استخدام أنواع نطاق مقيدة (`NonZeroU64`, `PositiveAmount::try_from`) ترفض الصفر والسالب والفيضان |
+
+---
+
+## 6. بنية `JPEG` الثنائية وتجريد بيانات `EXIF`/`GPS` قبل النشر
+
+تحمل صور الهواتف الذكية إحداثيات `GPS` وبيانات الكاميرا داخل مقطع **`APP1/EXIF`** (`0xFF 0xE1`). لفهم كيفية تجريده بأمان دون إتلاف الصورة، يتكوّن ملف `JPEG` من مقاطع تبدأ ببايت `0xFF`:
+- `SOI` (`0xFF 0xD8`) في البداية، و`EOI` (`0xFF 0xD9`) في النهاية (ونرفض أي بايتات زائدة بعده).
+- **علامات مستقلة بلا طول:** `TEM` (`0x01`) و`RST0..=RST7` (`0xD0..=0xD7`).
+- **مقطع المسح `SOS` (`0xFF 0xDA`):** تتبعه بيانات البكسلات المضغوطة، وفيها تُهرَّب كل بايت `0xFF` بـ **`0xFF 0x00`** (Byte Stuffing) حتى لا تلتبس بعلامة مقطع جديدة.
+
+**التشبيه:** ملف `JPEG` يشبه قطار شحن بعربات مرقَّمة؛ عربة `APP1` تحمل عنوان منزلك (`GPS`)، فنفصل تلك العربة فقط مع ترك عربة البكسلات (`SOS`) سليمة. **حدّ التشبيه:** في الإنتاج نُعيد ترميز الصورة عبر حزمة `image` لتدمير `EXIF` وملفات `Polyglot` معًا.
+
+إليك ماسح بيانات المسح بعد `SOS` (`scan_jpeg_entropy`) الذي يتجاوز حشو `0xFF 0x00` وعلامات `RST0..=RST7` (`0xD0..=0xD7`) حتى يصل للعلامة التالية:
+
+```rust
+fn scan_jpeg_entropy(data: &[u8], mut index: usize) -> Result<usize, &'static str> {
+    while let Some(&byte) = data.get(index) {
+        if byte == 0xFF {
+            let marker_start = index;
+            while data.get(index) == Some(&0xFF) {
+                index += 1;
+            }
+            let next = *data.get(index).ok_or("truncated scan data")?;
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
+                return Ok(marker_start);
+            }
+        }
+        index += 1;
+    }
+    Err("missing marker after SOS")
+}
+let scan = [0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xD9];
+assert_eq!(scan_jpeg_entropy(&scan, 0), Ok(7));
+```
+
+**تتبّع السطور:** يتخطى الماسح الزوج `0xFF 0x00` وعلامة `0xFF 0xD0` داخل بيانات المسح ولا يتوقف إلا عند `0xFF 0xD9` (`EOI`) في الفهرس `7`.
 
 ---
 
@@ -384,75 +529,22 @@ println!(
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 struct PageLimit(usize);
-
 impl PageLimit {
     const MAX: usize = 50;
-    fn try_new(n: usize) -> Result<Self, &'static str> {
-        if n == 0 {
-            Err("limit must be >= 1")
-        } else {
-            Ok(Self(n.min(Self::MAX)))
-        }
+    fn try_new(limit: usize) -> Result<Self, &'static str> {
+        (limit > 0).then(|| Self(limit.min(Self::MAX))).ok_or("limit must be >= 1")
     }
     fn get(&self) -> usize {
         self.0
     }
 }
-
 assert!(PageLimit::try_new(0).is_err());
 assert_eq!(PageLimit::try_new(10_000).unwrap().get(), 50);
 println!("PageLimit verified");
 // PageLimit verified
 ```
 
-2) مُجرّد `strip_jpeg_app1_segments` مع ماسح `scan_jpeg_entropy` واحد (بلا تكرار):
-
-```rust
-fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
-    while let Some(&b) = data.get(i) {
-        if b == 0xFF {
-            let ff = i;
-            while data.get(i) == Some(&0xFF) { i += 1; }
-            let next = *data.get(i).ok_or("truncated scan data")?;
-            if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
-                return Ok(ff);
-            }
-        }
-        i += 1;
-    }
-    Err("missing marker after SOS")
-}
-fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.len() < 4 || &data[..2] != [0xFF, 0xD8] {
-        return Err("not a JPEG");
-    }
-    let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
-    while pos < data.len() {
-        let start = pos;
-        let _ = (data[pos] == 0xFF).then_some(()).ok_or("corrupt marker")?;
-        while data.get(pos) == Some(&0xFF) { pos += 1; }
-        let m = *data.get(pos).ok_or("truncated marker")?;
-        pos += 1;
-        let bad = matches!(m, 0x00 | 0xD8) || (m == 0xD9 && pos != data.len());
-        let _ = (!bad).then_some(()).ok_or("invalid marker or trailing bytes")?;
-        if !matches!(m, 0x01 | 0xD0..=0xD7 | 0xD9) {
-            let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
-            let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
-            let end = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len())
-                .ok_or("corrupt segment length")?;
-            pos = if m == 0xDA { scan_jpeg_entropy(data, end)? } else { end };
-        }
-        if m != 0xE1 { out.extend_from_slice(&data[start..pos]); }
-        if m == 0xD9 {
-            return Ok(out);
-        }
-    }
-    Err("missing EOI")
-}
-let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 10, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', 0xFF, 0xD9];
-assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
-assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
-```
+2) مُجرّد `strip_jpeg_app1_segments` الكامل (مع `SOS` `0xDA` و`RST0..=RST7` `0xD0..=0xD7` وحشو `0xFF 0x00`) مُدرَج بالكامل في القسم 2 من **الملحق** أدناه للمقارنة والتشغيل.
 
 </details>
 
@@ -471,7 +563,48 @@ assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 
 - **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/` والنسخ الاحتياطية داخل بناء `multi-stage Docker`.
 - **بنية `JPEG` وتجريد `EXIF`:** تحمل صور الهواتف إحداثيات `GPS` داخل مقطع `APP1` (`0xFF 0xE1`). يبدأ الملف بـ `SOI` (`0xFF 0xD8`) وينتهي بـ `EOI` (`0xFF 0xD9`)، وبعد مقطع `SOS` (`0xFF 0xDA`) تُهرَّب كل بايت `0xFF` داخل البكسلات بـ `0xFF 0x00` مع علامات `RST0..=RST7`. وفي الإنتاج، أعد ترميز البكسلات عبر حزمة `image` لتدمير `EXIF` و`Polyglot` معًا.
-- **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs).
+- **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs)، وإليك النسخة المدمجة القابلة للتشغيل للتحدي 2:
+
+```rust
+fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
+    while let Some(&b) = data.get(i) {
+        if b == 0xFF {
+            let ff = i;
+            while data.get(i) == Some(&0xFF) { i += 1; }
+            let next = *data.get(i).ok_or("truncated scan data")?;
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) { return Ok(ff); }
+        }
+        i += 1;
+    }
+    Err("missing marker after SOS")
+}
+fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
+    let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
+    while pos < data.len() {
+        let start = pos;
+        let _ = (data[pos] == 0xFF).then_some(()).ok_or("corrupt marker")?;
+        while data.get(pos) == Some(&0xFF) { pos += 1; }
+        let marker = *data.get(pos).ok_or("truncated marker")?;
+        pos += 1;
+        let bad = matches!(marker, 0x00 | 0xD8) || (marker == 0xD9 && pos != data.len());
+        let _ = (!bad).then_some(()).ok_or("invalid marker or trailing bytes")?;
+        if !matches!(marker, 0x01 | 0xD0..=0xD7 | 0xD9) {
+            let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
+            let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
+            let end = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len())
+                .ok_or("corrupt segment length")?;
+            pos = if marker == 0xDA { scan_jpeg_entropy(data, end)? } else { end };
+        }
+        if marker != 0xE1 { out.extend_from_slice(&data[start..pos]); }
+        if marker == 0xD9 { return Ok(out); }
+    }
+    Err("missing EOI")
+}
+let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 10, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', 0xFF, 0xD9];
+assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
+assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
+```
 
 ### 3. أنماط الفشل الإنتاجية في عزل المستأجرين (`PostgreSQL RLS` ومجمّعات الاتصالات)
 

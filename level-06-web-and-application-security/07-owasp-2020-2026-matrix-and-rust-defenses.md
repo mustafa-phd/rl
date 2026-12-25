@@ -19,11 +19,13 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::HeaderMap, routing::get, Router};
-
+use axum::{Router, http::HeaderMap, routing::get};
 async fn vuln_tenant_gate(h: HeaderMap) -> String {
-    let tid = h.get("x-tenant-id").and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok()).filter(|&id| id > 0).unwrap_or(1);
+    let tid = h.get("x-tenant-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&id| id > 0)
+        .unwrap_or(1);
     format!("authorized tenant={tid}")
 }
 #[tokio::main]
@@ -49,11 +51,18 @@ curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+use axum::{
+    Router,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
 
 async fn safe_tenant_gate(h: HeaderMap) -> Result<String, StatusCode> {
-    let tid = h.get("x-tenant-id").and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok()).filter(|&id| id > 0)
+    let tid = h
+        .get("x-tenant-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&id| id > 0)
         .ok_or(StatusCode::FORBIDDEN)?;
     Ok(format!("authorized tenant={tid}"))
 }
@@ -85,81 +94,126 @@ curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
 
 ## 1. تحويل قوائم `OWASP` إلى براهين نوعية (`Domain Proof Types`)
 
-مراجعة قوائم `OWASP` يدويًا قبل النشر تفشل مع أول تعديل عاجل، كما أن جمع أعلام `bool` أو حقول `pub` خام داخل هيكل واحد يظل هشًّا لأن أي مستدعٍ يستطيع تمرير `uid: 0` مباشرةً وتجاوز التحقق. الحل المعماري في Rust هو **أنواع الإثبات (`Domain Proof Types`)** ذات الحقول الخاصة: لا يُصكّ البرهان `NonRootContainer` إلا عبر `verify(...)` بعد التأكد من `uid != 0` ونظام ملفات للقراءة فقط:
+مراجعة قوائم `OWASP` يدويًا قبل النشر تفشل مع أول تعديل عاجل، كما أن كشف حقول `pub` خام (مثل `pub uid: u32`) يسمح لأي مستدعٍ بتزوير `uid: 0`. الحل المعماري في Rust هو **أنواع الإثبات (`Domain Proof Types`)** ذات الحقول الخاصة: لا يُصكّ البرهان `NonRootContainer` إلا عبر `verify(...)` بعد التأكد من `uid != 0` ونظام ملفات للقراءة فقط.
+
+**التشبيه:** `NonRootContainer` يشبه شهادة فحص سلامة مختومة لا تصدر إلا من مكتب الفحص (`verify`)؛ فلا يمكن لأي مقاول طباعة شهادة برقم `uid: 0` في بيته. **حدّ التشبيه:** البرهان يحمي منطق Rust عند بناء الإعدادات، ولا بد معه من فرض `Pod Security Standards` على مستوى العنقود.
 
 ```rust
 mod container_proof {
-    pub struct NonRootContainer { uid: u32 }
+    pub struct NonRootContainer {
+        uid: u32,
+    }
     impl NonRootContainer {
         pub fn verify(uid: u32, ro_fs: bool) -> Result<Self, &'static str> {
-            if uid == 0 || !ro_fs {
-                return Err("K01: root or writable rootfs forbidden");
-            }
-            Ok(Self { uid })
+            (uid != 0 && ro_fs)
+                .then_some(Self { uid })
+                .ok_or("K01: root or writable rootfs forbidden")
         }
-        pub const fn uid(&self) -> u32 { self.uid }
+        pub const fn uid(&self) -> u32 {
+            self.uid
+        }
     }
 }
-
 assert!(container_proof::NonRootContainer::verify(0, true).is_err());
 let proof = container_proof::NonRootContainer::verify(1000, true).unwrap();
-println!("Typed NonRootContainer proof verified: uid={}", proof.uid());
-// Typed NonRootContainer proof verified: uid=1000
+assert_eq!(proof.uid(), 1000);
 ```
+
+**تتبّع السطور:** يرفض `verify(0, true)` التشغيل كجذر ويُعيد `Err`، بينما يمرّر `uid = 1000` مع نظام ملفات للقراءة فقط.
 
 ---
 
 ## مثال عملي: بوابة إطلاق `HardenedRelease` بحقول خاصة مدعومة بـ `NonRootContainer`
 
-في بوابة الإطلاق التالية، جميع حقول `HardenedRelease` **خاصة** (`tenant` و`lock_sha` و`container: NonRootContainer`) وتُقرأ عبر دوال وصول فقط؛ فلا يستطيع أي مستدعٍ خارجي تزوير `uid: 0` أو تجاوز `approve(...)`:
+في بوابة الإطلاق، نُصكّ أولًا برهانَي المستأجر وسلسلة التوريد (`TenantProof` و`SupplyChainProof` ببصمة `SHA-256` من 64 خانة ست‌عشرية):
 
 ```rust
-mod release_gate {
+mod proofs {
     pub struct TenantProof(u64);
     pub struct SupplyChainProof(String);
-    pub struct NonRootContainer(u32);
-    pub struct HardenedRelease {
-        tenant: TenantProof, lock_sha: SupplyChainProof, container: NonRootContainer,
-    }
     impl TenantProof {
         pub fn verify(id: u64) -> Result<Self, &'static str> {
-            (id > 0).then_some(Self(id)).ok_or("A01: missing tenant")
+            (id > 0).then_some(Self(id)).ok_or("A01")
         }
-        pub const fn id(&self) -> u64 { self.0 }
+        pub const fn id(&self) -> u64 {
+            self.0
+        }
     }
     impl SupplyChainProof {
         pub fn verify(sha: &str) -> Result<Self, &'static str> {
-            let ok = sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit());
-            ok.then(|| Self(sha.to_string())).ok_or("A03: bad SHA-256 hex digest")
+            (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| Self(sha.into()))
+                .ok_or("A03: bad SHA-256")
         }
-        pub fn as_str(&self) -> &str { &self.0 }
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+}
+assert!(
+    proofs::TenantProof::verify(0).is_err()
+        && proofs::SupplyChainProof::verify(&"z".repeat(64)).is_err()
+);
+assert_eq!(
+    (
+        proofs::TenantProof::verify(7).unwrap().id(),
+        proofs::SupplyChainProof::verify(&"a".repeat(64)).unwrap().as_str().len()
+    ),
+    (7, 64)
+);
+```
+
+**تتبّع السطور:** ترفض `SupplyChainProof::verify` أي نص لا يطابق 64 خانة ست‌عشرية صالحة (`"z".repeat(64)` يُرفض فورًا).
+وترفض `TenantProof::verify(0)` أي معرّف مستأجر صفري قبل وصوله إلى منطق الإطلاق.
+بهذا الفصل الواضح، يتحوّل كل ضابط أمني من مجرد تعليق في التوثيق إلى نوع ملموس يفرضه المترجم.
+
+ثم نجمع البراهين الثلاثة داخل `HardenedRelease` بحقول خاصة ودالة `approve(...)` وحدها:
+
+```rust
+mod release_gate {
+    pub struct NonRootContainer(u32);
+    pub struct HardenedRelease {
+        tenant_id: u64,
+        lock_sha: String,
+        container: NonRootContainer,
     }
     impl NonRootContainer {
         pub fn verify(uid: u32, ro_fs: bool) -> Result<Self, &'static str> {
-            (uid != 0 && ro_fs).then_some(Self(uid)).ok_or("K01: root or writable rootfs forbidden")
+            (uid != 0 && ro_fs).then_some(Self(uid)).ok_or("K01")
         }
-        pub const fn uid(&self) -> u32 { self.0 }
+        pub const fn uid(&self) -> u32 {
+            self.0
+        }
     }
     impl HardenedRelease {
-        pub fn approve(t: TenantProof, s: SupplyChainProof, c: NonRootContainer) -> Self {
-            Self { tenant: t, lock_sha: s, container: c }
+        pub fn approve(
+            tenant_id: u64,
+            lock_sha: &str,
+            c: NonRootContainer,
+        ) -> Result<Self, &'static str> {
+            let ok = tenant_id > 0
+                && lock_sha.len() == 64
+                && lock_sha.bytes().all(|b| b.is_ascii_hexdigit());
+            ok.then(|| Self { tenant_id, lock_sha: lock_sha.into(), container: c })
+                .ok_or("policy violated")
         }
-        pub const fn tenant_id(&self) -> u64 { self.tenant.id() }
-        pub fn lock_sha(&self) -> &str { self.lock_sha.as_str() }
-        pub const fn uid(&self) -> u32 { self.container.uid() }
+        pub fn summary(&self) -> (u64, usize, u32) {
+            (self.tenant_id, self.lock_sha.len(), self.container.uid())
+        }
     }
 }
-
-assert!(release_gate::NonRootContainer::verify(0, true).is_err());
-assert!(release_gate::TenantProof::verify(0).is_err());
-assert!(release_gate::SupplyChainProof::verify(&"z".repeat(64)).is_err());
-let t = release_gate::TenantProof::verify(7).unwrap();
-let s = release_gate::SupplyChainProof::verify(&"a".repeat(64)).unwrap();
-let c = release_gate::NonRootContainer::verify(1000, true).unwrap();
-let rel = release_gate::HardenedRelease::approve(t, s, c);
-assert_eq!((rel.tenant_id(), rel.lock_sha().len(), rel.uid()), (7, 64, 1000));
+let rel = release_gate::HardenedRelease::approve(
+    7,
+    &"a".repeat(64),
+    release_gate::NonRootContainer::verify(1000, true).unwrap(),
+)
+.unwrap();
+assert_eq!(rel.summary(), (7, 64, 1000));
 ```
 
+**تتبّع السطور:** لا توجد أي حقول `pub` في `HardenedRelease` أو `NonRootContainer`؛ فالمرور عبر `approve` و`verify` إلزامي وقت الترجمة.
+لاحظ أن دالة `approve` تقبل `NonRootContainer` كمعامل مُبرهَن مسبقًا فلا تكرر فحص الحاوية، بل تتحقق من `tenant_id` وبصمة `lock_sha`.
+والآن لنختبر كيف يوقف مترجم Rust محاولة تزوير `uid: 0` قبل تشغيل البرنامج أصلًا.
 
 ### خطأ قريب (Near-Miss): محاولة بناء `NonRootContainer` مباشرةً بـ `uid: 0`
 
@@ -167,7 +221,9 @@ assert_eq!((rel.tenant_id(), rel.lock_sha().len(), rel.uid()), (7, 64, 1000));
 
 ```rust
 mod container_proof {
-    pub struct NonRootContainer { uid: u32 }
+    pub struct NonRootContainer {
+        uid: u32,
+    }
 }
 
 // ❌ محاولة تجاوز verify(...) وبناء حاوية جذرية uid: 0 مباشرةً!
@@ -182,7 +238,14 @@ let _root = container_proof::NonRootContainer { uid: 0 };
 تفرض المطابقة الشاملة (`Exhaustive match`) في Rust تغطية كل فرع من فروع `RiskDomain`؛ وعند إضافة فئة خطر جديدة يرفض المترجم الكود حتى تُربط بضابطها الأمني:
 
 ```rust
-enum RiskDomain { Web2021, CiCd, Kubernetes, Api2023, LlmGenAi, Web2025 }
+enum RiskDomain {
+    Web2021,
+    CiCd,
+    Kubernetes,
+    Api2023,
+    LlmGenAi,
+    Web2025,
+}
 
 fn primary_rust_control(d: RiskDomain) -> &'static str {
     // ❌ تجاهل RiskDomain::Web2025 يوقف الترجمة بفضل Exhaustive Pattern Matching في Rust!
@@ -203,48 +266,51 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 
 ---
 
-## 2. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
+## 3. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
 
-تتركز مخاطر خوادم **`MCP`** في أربعة متجهات: **تسميم الأدوات (`Tool Poisoning`)** داخل حقل `description`، و**سحب البساط (`Rug Pulls`)** بتعديل وصف الأداة بعد الموافقة الأولى، و**الوكيل المرتبك (`Confused Deputy`)**، و**الحقن غير المباشر (`Indirect Prompt Injection`)**.
+تتركز مخاطر خوادم **بروتوكول سياق النموذج (`MCP` — Model Context Protocol)** في أربعة متجهات: **تسميم الأدوات (`Tool Poisoning`)** داخل حقل `description`، و**سحب البساط (`Rug Pulls`)** بتعديل وصف الأداة بعد الموافقة الأولى، و**الوكيل المرتبك (`Confused Deputy`)**، و**الحقن غير المباشر (`Indirect Prompt Injection`)**.
 
-لصدّ **سحب البساط (`Rug Pulls`)** بأمان تام، نثبّت بصمة **`Sha256Digest([u8; 32])`** (محسوبة في الإنتاج بـ `sha2::Sha256::digest(canonical_schema)`) داخل سجل `McpToolRegistry` فنرفض التنفيذ فور تغيّر حرف واحد:
+**التشبيه:** تثبيت بصمة `SHA-256` لوصف أداة `MCP` يشبه أخذ بصمة شمعية لعقد موقّع؛ إذا غيّر الطرف الآخر كلمة واحدة بعد التوقيع (`Rug Pull`) ينكسر الختم ويُرفض التنفيذ فورًا. **حدّ التشبيه:** التثبيت يحمي من التعديل اللاحق، لكنه لا يغني عن مراجعة الأداة قبل الموافقة الأولى وحصر صلاحياتها.
 
 ```rust
 use std::collections::HashMap;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Sha256Digest([u8; 32]); // في الإنتاج: sha2::Sha256::digest(canonical_schema).into()
-
-struct McpToolRegistry { pinned_digests: HashMap<String, Sha256Digest> }
-
+struct Sha256Digest([u8; 32]);
+struct McpToolRegistry {
+    pinned_digests: HashMap<String, Sha256Digest>,
+}
 impl McpToolRegistry {
     fn approve_tool(&mut self, name: &str, digest: Sha256Digest) {
-        self.pinned_digests.insert(name.to_string(), digest);
+        self.pinned_digests.insert(name.into(), digest);
     }
-    fn verify_before_invoke(&self, name: &str, current: Sha256Digest) -> Result<(), &'static str> {
+    fn verify_before_invoke(
+        &self,
+        name: &str,
+        current: Sha256Digest,
+    ) -> Result<(), &'static str> {
         let pinned = self.pinned_digests.get(name).ok_or("MCP blocked: unapproved tool")?;
-        if *pinned != current {
-            return Err("MCP Rug Pull detected: tool schema mutated");
-        }
-        Ok(())
+        (*pinned == current).then_some(()).ok_or("MCP Rug Pull detected: tool schema mutated")
     }
 }
-
-let mut reg = McpToolRegistry { pinned_digests: HashMap::new() };
-let approved_digest = Sha256Digest([0x42; 32]);
-let tampered_digest = Sha256Digest([0x99; 32]);
-reg.approve_tool("add", approved_digest);
-assert!(reg.verify_before_invoke("add", approved_digest).is_ok());
-assert!(reg.verify_before_invoke("add", tampered_digest).is_err());
-println!("MCP SHA-256 digest pinning (Rug Pull defense) verified");
-// MCP SHA-256 digest pinning (Rug Pull defense) verified
+let (mut reg, ok, bad) = (
+    McpToolRegistry { pinned_digests: HashMap::new() },
+    Sha256Digest([0x42; 32]),
+    Sha256Digest([0x99; 32]),
+);
+reg.approve_tool("add", ok);
+assert!(
+    reg.verify_before_invoke("add", ok).is_ok()
+        && reg.verify_before_invoke("add", bad).is_err()
+);
 ```
 
-- **دراسة حالة واقعية — ثغرة `EchoLeak` (`CVE-2025-32711`):** في سلسلة هجوم **بدون نقرة (`Zero-Click Indirect Prompt Injection`)**، أرسل المهاجم بريدًا إلكترونيًا يحوي تعليمات خفية؛ استرجعه محرك `RAG` عند سؤال روتيني من الضحية، فنفّذ النموذج التعليمات وهرّب بيانات حساسة عبر **رابط صورة Markdown** استغلّ نطاقًا مسموحًا في `CSP` بلا نقرة. **الدروس المعمارية:** عدم ترقية محتوى `RAG` لتعليمات تحكّم، تعطيل الجلب التلقائي للصور والروابط المولَّدة، وفرض أقل صلاحية في `RAG` مع فحص خروج (`Egress DLP`).
+**تتبّع السطور:** تقبل `verify_before_invoke` الأداة المعتمدة بنفس البصمة فقط وترفض أي أداة غير مسجّلة أو معدَّلة (`Rug Pull`).
+
+- **دراسة حالة واقعية — ثغرة `EchoLeak` (`CVE-2025-32711`):** في هجوم بدون نقرة (**`Zero-Click Indirect Prompt Injection`**)، أرسل المهاجم بريدًا يحوي تعليمات خفية؛ استرجعه محرك **التوليد المعزَّز بالاسترجاع (`RAG`)** عند سؤال روتيني، فنفّذ النموذج التعليمات وهرّب بيانات حساسة عبر رابط صورة Markdown. **الدروس المعمارية:** عدم ترقية محتوى `RAG` لتعليمات تحكّم، تعطيل الجلب التلقائي للصور والروابط المولَّدة، وفحص خروج (**منع تسرب البيانات `Egress DLP`**).
 
 ---
 
-## 3. خلاصة المحاور الأربعة لخريطة `OWASP (2020–2026)`
+## 4. خلاصة المحاور الأربعة لخريطة `OWASP (2020–2026)`
 
 بدل إغراق صلب الدرس بسبعة جداول متتالية، جُمِعت **المصفوفة الكاملة للثغرات السبعين** في الملحق الختامي كمرجع تدقيق سريع؛ أما القاعدة الهندسية الجامعة فتتلخص في أربع ركائز تطبقها Rust عبر جميع القوائم:
 
@@ -271,7 +337,10 @@ println!("MCP SHA-256 digest pinning (Rug Pull defense) verified");
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum AuthDecision { Allow, Deny }
+enum AuthDecision {
+    Allow,
+    Deny,
+}
 
 fn check_policy(db_lookup: Result<bool, &'static str>) -> AuthDecision {
     // Fail-Closed: أي خطأ في قاعدة البيانات أو مهلة شبكة يعيد Deny دائمًا!
@@ -302,45 +371,37 @@ println!(
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum LlmToolCall { SearchDocs { query: String }, GetOrderStatus { order_id: u64 } }
-
-impl LlmToolCall {
-    fn parse(raw_name: &str, raw_arg: &str) -> Result<Self, &'static str> {
-        match raw_name {
-            "search_docs" => {
-                let q = raw_arg.trim();
-                if q.is_empty() {
-                    return Err("LLM06 blocked: empty search query");
-                }
-                Ok(Self::SearchDocs { query: q.to_string() })
-            }
-            "get_order_status" => {
-                let id = raw_arg.trim().parse::<u64>().map_err(|_| "invalid order_id")?;
-                Ok(Self::GetOrderStatus { order_id: id })
-            }
-            _ => Err("LLM06 blocked: tool not in allowlist"),
+enum LlmToolCall {
+    SearchDocs(String),
+    GetOrderStatus(u64),
+}
+fn parse_llm_tool(name: &str, arg: &str) -> Result<LlmToolCall, &'static str> {
+    match name {
+        "search_docs" if !arg.trim().is_empty() => {
+            Ok(LlmToolCall::SearchDocs(arg.trim().into()))
         }
+        "get_order_status" => {
+            Ok(LlmToolCall::GetOrderStatus(arg.trim().parse().map_err(|_| "bad id")?))
+        }
+        _ => Err("LLM06 blocked: tool or arg rejected"),
     }
 }
-
-fn dispatch_llm_tool(raw_name: &str, raw_arg: &str, tid: u64) -> Result<String, &'static str> {
+fn dispatch_llm_tool(name: &str, arg: &str, tid: u64) -> Result<String, &'static str> {
     if tid == 0 {
         return Err("API1/LLM08 blocked: missing tenant_id");
     }
-    match LlmToolCall::parse(raw_name, raw_arg)? {
-        LlmToolCall::SearchDocs { query } => Ok(format!("scoped_docs(t={tid}, q={query})")),
-        LlmToolCall::GetOrderStatus { order_id: id } => {
-            Ok(format!("scoped_order(t={tid}, id={id})"))
-        }
+    match parse_llm_tool(name, arg)? {
+        LlmToolCall::SearchDocs(q) => Ok(format!("scoped_docs(t={tid}, q={q})")),
+        LlmToolCall::GetOrderStatus(id) => Ok(format!("scoped_order(t={tid}, id={id})")),
     }
 }
-
-assert_eq!(dispatch_llm_tool("search_docs", "rust", 7), Ok("scoped_docs(t=7, q=rust)".into()));
-assert_eq!(dispatch_llm_tool("get_order_status", "42", 7), Ok("scoped_order(t=7, id=42)".into()));
-assert!(dispatch_llm_tool("run_shell", "id", 7).is_err());
-assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
-println!("LLM06 & LLM08 typed tool gate verified");
-// LLM06 & LLM08 typed tool gate verified
+assert_eq!(
+    (
+        dispatch_llm_tool("search_docs", "rust", 7),
+        dispatch_llm_tool("get_order_status", "42", 7)
+    ),
+    (Ok("scoped_docs(t=7, q=rust)".into()), Ok("scoped_order(t=7, id=42)".into()))
+);
 ```
 
 </details>
