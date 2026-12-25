@@ -376,7 +376,11 @@ struct SpscRing<const N: usize> {
 impl<const N: usize> SpscRing<N> {
     const fn new() -> Self {
         assert!(N.is_power_of_two(), "السعة يجب أن تكون قوة للعدد 2");
-        Self { buf: [const { AtomicU8::new(0) }; N], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+        Self {
+            buf: [const { AtomicU8::new(0) }; N],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -401,7 +405,11 @@ struct SpscRing<const N: usize> {
 impl<const N: usize> SpscRing<N> {
     const fn new() -> Self {
         assert!(N.is_power_of_two());
-        Self { buf: [const { AtomicU8::new(0) }; N], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+        Self {
+            buf: [const { AtomicU8::new(0) }; N],
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
     }
     fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
         let tail = self.tail.load(Ordering::Relaxed);
@@ -436,6 +444,8 @@ println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
 
 ## تماسك `DMA` وحواجز الذاكرة العتادية (`DMA Coherency`)
 
+تنقل وحدة **DMA (Direct Memory Access)** البيانات مباشرةً بين المحيطيات و`RAM` دون المرور بنواة المعالج — وغالبًا **دون المرور بكاش البيانات (`D-Cache`)** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الكاش، كما يوضّح المسار التالي:
+
 ```text
   CPU Core (Rust)                 D-Cache / Store Buffer              RAM / Peripheral
   ───────────────                 ──────────────────────              ────────────────
@@ -445,8 +455,6 @@ println!("spsc isr->main ok: {}", core::str::from_utf8(&out).unwrap());
                                          ▼
                                     RAM (مُحدَّث) ◄────────────────── DMA Engine يقرأ البيانات
 ```
-
-وحدة **DMA (Direct Memory Access)** تنقل البيانات مباشرةً بين المحيطيات و`RAM` دون المرور بنواة المعالج — وغالبًا **دون المرور بكاش البيانات (`D-Cache`)** على المتحكمات مثل **ARM Cortex-M7** والأنظمة غير المتماسكة مع الكاش.
 
 لذلك فإن `core::sync::atomic::fence(Ordering::SeqCst)` (المُستخدم في [`examples/level-10-nostd/src/mmio.rs`](../examples/level-10-nostd/src/mmio.rs) كبديل تمثيلي للمحاكاة في RAM فقط) **لا يكفي أبدًا** على عتاد DMA حقيقي؛ لأنه يرتّب الذرّيات داخل نطاق النوى فقط (مثل `dmb ish` على AArch64):
 

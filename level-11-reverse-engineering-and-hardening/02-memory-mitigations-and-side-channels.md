@@ -234,6 +234,8 @@ corrupt_rodata(b"CONST");
 
 ### 3. أوامر البناء (Stable مقابل Nightly) وأوامر التحقق الثنائي (`readelf`, `checksec`, `objdump`)
 
+للتثبّت من تفعيل دفاعات الذاكرة وتدفق التحكم عمليًا على الثنائي الناتج، قارن بين أعلام `stable` و`nightly` ثم افحص الترويسات بالأوامر التالية:
+
 ```bash
 # [Stable] تحصين ثنائي قياسي على x86_64 (PIE + Full RELRO + NX):
 RUSTFLAGS="-C relocation-model=pic -C link-arg=-Wl,-z,relro,-z,now -C link-arg=-Wl,-z,noexecstack" \

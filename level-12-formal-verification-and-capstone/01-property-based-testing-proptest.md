@@ -160,11 +160,18 @@ enum RleDecodeError { OutputTooLarge { max_output: usize }, LengthOverflow }
 fn checked_decoded_len(runs: &[(u8, u8)], max_output: usize) -> Result<usize, RleDecodeError> {
     runs.iter().try_fold(0usize, |acc, &(_, cnt)| {
         let next = acc.checked_add(usize::from(cnt)).ok_or(RleDecodeError::LengthOverflow)?;
-        if next > max_output { Err(RleDecodeError::OutputTooLarge { max_output }) } else { Ok(next) }
+        if next > max_output {
+            Err(RleDecodeError::OutputTooLarge { max_output })
+        } else {
+            Ok(next)
+        }
     })
 }
 
-assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), Err(RleDecodeError::OutputTooLarge { max_output: 256 }));
+assert_eq!(
+    checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256),
+    Err(RleDecodeError::OutputTooLarge { max_output: 256 }),
+);
 ```
 
 - **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، و `rle_encode`/`rle_decode` مع `RleDecodeError` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)) ضمن [`level-12-verification`](../examples/level-12-verification/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-12-verification`.
@@ -175,7 +182,10 @@ assert_eq!(checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256), Err(RleDecodeE
 ```rust
 // ❌ [runtime] خلط ترتيب البايتات يكسر خاصية Roundtrip؛ ينجح الصفر ويفشل أصغر مثال مضاد (1)
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
-fn decode_u32_buggy(b: [u8; 4]) -> u32 { u32::from_le_bytes(b) } // خطأ: Little-Endian بدل Big-Endian!
+// خطأ: Little-Endian بدل Big-Endian!
+fn decode_u32_buggy(b: [u8; 4]) -> u32 {
+    u32::from_le_bytes(b)
+}
 
 assert_eq!(decode_u32_buggy(encode_u32(0)), 0); // مثال ساذج ينجح لأن [0, 0, 0, 0] متماثل!
 assert_eq!(decode_u32_buggy(encode_u32(1)), 1); // يفشل وقت التشغيل: يعيد 16_777_216 بدل 1

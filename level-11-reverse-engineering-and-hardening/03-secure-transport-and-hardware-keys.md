@@ -53,12 +53,30 @@ assert_eq!((handle.slot_id, handle.key_label), (1, "tls-server-ed25519"));
 يحاكي المثال التالي وحدة `MockVault` تحتفظ بالمفتاح داخلها دون أي دالة `export_key()`، ولا تسمح لبرنامج Rust إلا بطلب التوقيع عبر المقبض المعتم `VaultKeyRef`:
 
 ```rust
-struct VaultKeyRef { slot_id: u32, key_label: &'static str } // مقبض معتم — بلا بايتات سرية ولا Clone/Copy
-trait HardwareSigner { fn attest_digest(&self, handle: &VaultKeyRef, digest: &[u8; 32]) -> Result<[u8; 8], &'static str>; }
-struct MockVault { internal_secret: u64 } // محاكاة HSM/TPM: لا توجد دالة export_key()
+// مقبض معتم — بلا بايتات سرية ولا Clone/Copy
+struct VaultKeyRef {
+    slot_id: u32,
+    key_label: &'static str,
+}
+
+trait HardwareSigner {
+    fn attest_digest(
+        &self,
+        handle: &VaultKeyRef,
+        digest: &[u8; 32],
+    ) -> Result<[u8; 8], &'static str>;
+}
+
+// محاكاة HSM/TPM: لا توجد دالة export_key()
+struct MockVault {
+    internal_secret: u64,
+}
+
 impl HardwareSigner for MockVault {
     fn attest_digest(&self, handle: &VaultKeyRef, digest: &[u8; 32]) -> Result<[u8; 8], &'static str> {
-        if handle.slot_id != 1 || handle.key_label.is_empty() { return Err("unknown vault slot"); }
+        if handle.slot_id != 1 || handle.key_label.is_empty() {
+            return Err("unknown vault slot");
+        }
         let acc = digest.iter().fold(self.internal_secret ^ handle.slot_id as u64, |a, &b| a.rotate_left(5) ^ b as u64);
         Ok(acc.to_be_bytes())
     }
@@ -85,8 +103,12 @@ use cryptoki::{
     session::Session,
 };
 use rustls::{sign::{Signer, SigningKey}, SignatureAlgorithm, SignatureScheme};
+// مقبض معتم فقط — بلا مفتاح في RAM
 #[derive(Debug)]
-struct Pkcs11Key { session: Arc<Mutex<Session>>, key: ObjectHandle } // مقبض معتم فقط — بلا مفتاح في RAM
+struct Pkcs11Key {
+    session: Arc<Mutex<Session>>,
+    key: ObjectHandle,
+}
 impl Signer for Pkcs11Key {
     fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         let session = self.session.lock().map_err(|_| rustls::Error::General("PKCS#11 session lock failed".into()))?;
@@ -117,8 +139,10 @@ impl SigningKey for Pkcs11Key {
 
 ```rust
 struct VaultKeyRef { slot_id: u32 } // غير قابل للاستنساخ (No Clone/Copy)
-// ❌ محاولة استنساخ مقبض المفتاح العتادي أو نقله مرتين
-fn duplicate_key(h: VaultKeyRef) -> (VaultKeyRef, VaultKeyRef) { (h, h) } // E0382: use of moved value
+// ❌ محاولة استنساخ مقبض المفتاح العتادي أو نقله مرتين (E0382: use of moved value)
+fn duplicate_key(h: VaultKeyRef) -> (VaultKeyRef, VaultKeyRef) {
+    (h, h)
+}
 let _ = duplicate_key(VaultKeyRef { slot_id: 1 });
 ```
 
