@@ -1,29 +1,29 @@
 # 9.2ب أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)
 
-أمان رموز المصادقة لا يتحقّق بمجرّد توقيع حزمة `JSON`؛ بل يرتكز على **الصيغة السلكية الصارمة وتثبيت الخوارزمية خارج الترويسة**، و**التأطير المسبوق بالطول (`PAE`)** للقضاء على غموض اللصق، و**المقارنة ثابتة الزمن** لبصمات **`PKCE S256`** والتوقيعات، والتحقق الإلزامي من المطالبات الزمنية (`exp`/`nbf`/`iat`).
+أمان رموز المصادقة لا يتحقّق بمجرّد توقيع حزمة `JSON`؛ بل يرتكز على **الصيغة السلكية الصارمة وتثبيت الخوارزمية خارج الترويسة**، و**التأطير المسبوق بالطول (`PAE`)** للقضاء على غموض اللصق، و**المقارنة ثابتة الزمن** لبصمات **مفتاح إثبات لتبادل الشيفرة (`PKCE S256` — Proof Key for Code Exchange)** والتوقيعات، والتحقق الإلزامي من المطالبات الزمنية (`exp`/`nbf`/`iat`).
 
-**خريطة الدرس:** إصدار وتحقق رمز `PASETO v4.public` في 15 سطرًا ← البنية السلكية لـ `JOSE` (`JWS`/`JWE`) ← تثبيت الخوارزمية بـ `jsonwebtoken` ← مثال عملي لـ `KeyMaterial` و `KeyResolver` ← `PASETO v4` وتأطير `PAE` ومقارنته بـ `JWT` ← `PKCE S256` و `OIDC` وربط المرسل (`DPoP`/`mTLS`) ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** ختم وفتح رمز `PASETO v4.local` في 14 سطرًا ← البنية السلكية لـ `JOSE` (`JWS`/`JWE`) ← تثبيت الخوارزمية بـ `jsonwebtoken` ← مثال عملي لـ `KeyMaterial` و `KeyResolver` ← `PASETO v4` وتأطير `PAE` ومقارنته بـ `JWT` ← `PKCE S256` وبصمات `OIDC` ← الرموز المقيَّدة بالمرسل (**إثبات الحيازة على مستوى التطبيق `DPoP`** و `mTLS` و `at+jwt`) ← ملحق التحصين المتقدّم للإنتاج.
 
-## برنامجك الأول: إصدار رمز موقَّع والتحقق منه ورفض التلاعب
+## برنامجك الأول: ختم رمز `PASETO v4.local` وفتحه ورفض التلاعب
 
-قبل تشريح الصيغ السلكية، لنشاهد جولة كاملة لإصدار **رمز مصادقة موقَّع (`PASETO v4.public`)** يحمل مطالبة هوية المستخدم (`sub = "user-42"`) ومرتبطًا بسياق مستأجر خفي (**`Implicit Assertion`** لا يُرسَل على السلك لكنه يدخل في التوقيع). لاحظ كيف يفرض المترجم عبر **`UntrustedToken::<Public, V4>`** (`Phantom Typestate`) عدم الثقة بالرمز قبل التحقق، وكيف يُرفَض فورًا عند تغيير السياق:
+قبل تشريح الصيغ السلكية، لنشاهد جولة كاملة لختم وفتح **رمز مصادقة مشفَّر ومصادَق (`PASETO v4.local`)** عبر حزمة مساحة العمل **`token_primitives`**. يحمل الرمز هوية المستخدم (`"user-42"`) وتذييلًا مصادَقًا (`"k1"`) ويرتبط بسياق مستأجر خفي (**`Implicit Assertion`** لا يُرسَل على السلك لكنه يدخل في المصادقة). لاحظ كيف يُستهلك الـ `nonce` أفينيًا بالنقل (`move`) وكيف يُرفَض الرمز فورًا عند تغيير السياق:
 
 ```rust
-// [خارجي: يتطلب حزمة pasetors = "0.7" (الميزات الافتراضية)]
-use pasetors::{Public, claims::{Claims, ClaimsValidationRules}, public, version4::V4};
-use pasetors::{keys::{AsymmetricKeyPair, Generate}, token::UntrustedToken};
+// [خارجي: يتطلب حزمة token-primitives في مساحة العمل]
+use token_primitives as tp;
 
-fn demo_paseto() {
-    let (kp, mut claims) = (AsymmetricKeyPair::<V4>::generate().unwrap(), Claims::new().unwrap());
-    claims.subject("user-42").unwrap();
-    let tok = public::sign(&kp.secret, &claims, None, Some(b"tenant:acme".as_slice())).unwrap();
-    let raw = UntrustedToken::<Public, V4>::try_from(&tok).unwrap();
-    let r = ClaimsValidationRules::new();
-    let ok = public::verify(&kp.public, &raw, &r, None, Some(b"tenant:acme".as_slice()));
-    println!("sub={:?}", ok.unwrap().payload_claims().unwrap().get_claim("sub"));
-    // sub=Some(String("user-42"))
-    let bad = public::verify(&kp.public, &raw, &r, None, Some(b"tenant:evil".as_slice()));
-    println!("tampered_rejected={}", bad.is_err()); // tampered_rejected=true
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let key = tp::PasetoLocalKey::new([0x42u8; 32]); // في الإنتاج: OsRng
+    let nonce = tp::PasetoLocalOutboundNonce::generate()?;
+    let tok = tp::seal_paseto_v4_local(&key, nonce, b"user-42", b"k1", b"acme")?;
+    let (pt, ftr) = tp::open_paseto_v4_local(&key, tok.as_str(), b"acme")?;
+    let (sub, kid) = (str::from_utf8(pt.as_slice())?, str::from_utf8(&ftr)?);
+    println!("sub={sub} kid={kid}");
+    // sub=user-42 kid=k1
+    let bad = tp::open_paseto_v4_local(&key, tok.as_str(), b"evil");
+    println!("tampered_rejected={}", bad.is_err());
+    // tampered_rejected=true
+    Ok(())
 }
 ```
 
@@ -104,7 +104,9 @@ fn verify_eddsa_jwt(
 
 ### الخطوة 1أ: تغليف مادة المفتاح (`KeyMaterial` مع التصفير وحجب `Debug`)
 
-تمثيل المفاتيح كشرائح `&[u8]` خام هو جذر هجمات الخلط (`RS256 -> HS256`). التعداد `KeyMaterial` يربط كل مفتاح بنوعه التشفيري، ويصفّر `HmacSecret` عند `Drop` عبر `ptr::write_volatile` + `compiler_fence` ويحجبه في `Debug`:
+تمثيل المفاتيح كشرائح `&[u8]` خام هو جذر هجمات الخلط (`RS256 -> HS256`).
+يعزل التعداد `KeyMaterial` كل مفتاح داخل نوعه التشفيري الصريح، فلا يلتبس مفتاح `Ed25519` العام بمفتاح `HMAC` السري.
+كما يصفّر `HmacSecret` عند `Drop` عبر `ptr::write_volatile` + `compiler_fence` ويحجب بايتاته في `Debug`:
 
 ```rust
 use std::{fmt, ptr};
@@ -139,8 +141,7 @@ impl KeyMaterial {
 }
 let pub_key = KeyMaterial::Ed25519Public([0x11; 32]);
 let hmac_key = KeyMaterial::HmacSecret([0x22; 32]);
-assert_eq!(pub_key.expected_alg(), PinnedAlg::EdDsa);
-assert_eq!(hmac_key.expected_alg(), PinnedAlg::Hs256);
+assert_eq!((pub_key.expected_alg(), hmac_key.expected_alg()), (PinnedAlg::EdDsa, PinnedAlg::Hs256));
 assert_eq!(format!("{hmac_key:?}"), "HmacSecret([REDACTED])");
 println!("key material redaction & zeroize-on-drop verified");
 // key material redaction & zeroize-on-drop verified
@@ -148,17 +149,15 @@ println!("key material redaction & zeroize-on-drop verified");
 
 ### الخطوة 1ب: تثبيت الخوارزمية عبر `KeyResolver` (`<'a, R: KeyResolver>`)
 
-بعد عزل مادة المفتاح داخل `KeyMaterial`، ننتقل إلى خطوة حلّ المفتاح عبر معرّف `kid`.
-
-يربط القيد العام `<'a, R: KeyResolver>` مرجع المفتاح بعمر المخزن `resolver: &'a R` لا بعمر الترويسة.
-
-وهكذا يرفض المحلّل أي تعارض بين `header.alg` ونوع المفتاح المرتبط بـ `kid` قبل لمس أي خوارزمية تحقق:
+بعد عزل مادة المفتاح داخل `KeyMaterial`، يربط القيد العام `<'a, R: KeyResolver>` مرجع المفتاح بعمر المخزن `resolver: &'a R` لا بعمر الترويسة.
+تفحص الدالة أولًا تطابق `header.alg` مع السياسة المثبّتة (`pinned_alg`) وترفض `none` فورًا.
+ثم تبحث عن `kid` في المخزن الموثوق وترفض أي تعارض بين نوع المفتاح المخزَّن والخوارزمية المثبّتة قبل لمس أي توقيع:
 
 ```rust
 use std::collections::HashMap;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct PinnedKeyEntry { alg: PinnedAlg, byte_len: usize }
 struct JwtHeaderView<'a> { alg: &'a str, kid: &'a str }
 #[derive(Debug, PartialEq, Eq)]
@@ -190,11 +189,9 @@ let store = JwksStore(HashMap::from([
 let ok = JwtHeaderView { alg: "EdDSA", kid: "ed-2026-01" };
 assert_eq!(resolve_pinned_key(&ok, PinnedAlg::EdDsa, &store).unwrap().byte_len, 32);
 let none_h = JwtHeaderView { alg: "none", kid: "ed-2026-01" };
-assert_eq!(resolve_pinned_key(&none_h, PinnedAlg::EdDsa, &store).unwrap_err(),
-    KeyError::AlgorithmMismatch);
-let conflict = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
-assert_eq!(resolve_pinned_key(&conflict, PinnedAlg::EdDsa, &store).unwrap_err(),
-    KeyError::KeyAlgorithmConflict);
+assert_eq!(resolve_pinned_key(&none_h, PinnedAlg::EdDsa, &store), Err(KeyError::AlgorithmMismatch));
+let bad = JwtHeaderView { alg: "EdDSA", kid: "hs-legacy" };
+assert_eq!(resolve_pinned_key(&bad, PinnedAlg::EdDsa, &store), Err(KeyError::KeyAlgorithmConflict));
 println!("key pinning resolver verified");
 // key pinning resolver verified
 ```
@@ -215,7 +212,7 @@ let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]);
 
 ---
 
-## 4. `PASETO v4` وتأطير `PAE` القياسي مقابل `JWT`
+## 3. `PASETO v4` وتأطير `PAE` القياسي مقابل `JWT`
 
 وُلد **`PASETO`** (*Platform-Agnostic Security Tokens*) لإلغاء **مرونة التفاوض الخوارزمي** من جذورها؛ إذ تحدّد البادئة الثابتة بدائية واحدة غير قابلة للتفاوض:
 - **`v4.local` (تشفير متماثل مصادَق):** يولّد `nonce` بطول `32B` من `OsRng`، ويشتق عبر `BLAKE2b` المفتاحي مفتاح `XChaCha20` (`Ek`, `n2`) ومفتاح المصادقة `Ak`، ثم يشفّر ويحسب وسم `BLAKE2b-256` فوق `PAE([h, n, c, f, i])`.
@@ -292,8 +289,9 @@ assert_ne!(msg_a, msg_b, "تصادم اللصق الساذج: الناتج مت�
 
 ---
 
-## 5. `PKCE S256` و `OIDC` وربط المرسل (`DPoP` / `mTLS` / `at+jwt`)
+## 4. `PKCE S256` وبصمات `OIDC` (`at_hash` / `c_hash`)
 
+لربط تبادل شيفرة التفويض (`authorization_code`) بالعميل الذي بدأه ومنع اعتراضها، نتحقّق من بصمات التجزئة بزمن ثابت:
 - **`PKCE S256` (`RFC 7636`):** يحسب الخادم `BASE64URL-UNPADDED(SHA256(ASCII(code_verifier)))` داخل مخازن `Zeroizing` ويقارنها **بزمن ثابت (`subtle::ConstantTimeEq`)** مع **رفض `plain`** نهائيًا.
 - **بصمات `OIDC` (`at_hash`/`c_hash`):** خذ النصف الأيسر (`128-bit` لـ `SHA-256` أو `256-bit` لـ `SHA-512`) بترميز `Base64URL` وقارنه بزمن ثابت؛ وعند تعدد الجمهور في `aud` تحقق من `azp == client_id`.
 - **مرساة `JWKS`:** تصفّي بوابة ما قبل الكاش أي `alg` غير مسموح أو `kid` غير آمن قبل لمس مفاتيح `JWKS` العامة؛ للتدفق التشغيلي الكامل وتدوير `JWKS` راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md).
@@ -311,11 +309,15 @@ println!("128-bit digest constant-time check passed");
 // 128-bit digest constant-time check passed
 ```
 
-**الرموز المقيَّدة بالمرسل (`Sender-Constrained Tokens`):** لأن رمز `Bearer` المسروق يعمل من أي جهاز، تربطه المعايير الحديثة بمفتاح خاص لا يغادر العميل:
+---
+
+## 5. الرموز المقيَّدة بالمرسل (`DPoP` / `mTLS` / `at+jwt`)
+
+لأن رمز `Bearer` المسروق يعمل من أي جهاز، تربطه المعايير الحديثة بمفتاح خاص لا يغادر العميل:
 
 | المعيار | آلية ربط المرسل التشفيرية | ما الذي يتحقق منه الخادم؟ |
 | --- | --- | --- |
-| **`DPoP` (`RFC 9449`)** | ترويسة `DPoP: <JWT>` موقَّعة بمفتاح العميل العابر مع بصمته في **`cnf.jkt`** | مطابقة `cnf.jkt` و `htm` و `htu` و `ath` ومنع الإعادة بـ `iat`/`jti` |
+| **إثبات الحيازة على مستوى التطبيق (`DPoP` — `RFC 9449`)** | ترويسة `DPoP: <JWT>` موقَّعة بمفتاح العميل العابر مع بصمته في **`cnf.jkt`** | مطابقة `cnf.jkt` و `htm` و `htu` و `ath` ومنع الإعادة بـ `iat`/`jti` |
 | **`mTLS` (`RFC 8705`)** | ربط الرمز ببصمة شهادة `X.509` للعميل في **`cnf.x5t#S256`** | مقارنة بصمة شهادة النقل بـ `cnf.x5t#S256` بزمن ثابت (راجع [11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md)) |
 | **ملف `at+jwt` (`RFC 9068`)** | ضبط `"typ": "at+jwt"` مع إلزام `iss`/`exp`/`aud`/`sub`/`client_id`/`iat`/`jti` | رفض أي `JWT` يحمل `typ` مختلفًا لمنع **خلط أنواع الرموز** |
 
@@ -394,9 +396,9 @@ println!("frame_aad_envelope len = {}", m1.len());
 - **المفاتيح المكررة (`Duplicate JSON Keys`):** ترفض هياكل `#[derive(Deserialize)]` ذات الحقول الصريحة (`JwtHeader`/`JwtClaims`) التكرار تلقائيًا (`duplicate_field`)، بينما تقبل `serde_json::Value` والخرائط (`HashMap`/`BTreeMap`) و `#[serde(flatten)]` آخر مفتاح بصمت (`Last-Wins` مثل `{"alg":"HS256","alg":"none"}`) مسبّبةً `Parser Differentials`. طبّق `#[serde(deny_unknown_fields)]` على **ترويسات `JOSE` فقط** دون `JwtClaims` (لقبول امتدادات `RFC 7519`).
 - **فشل `crit` المغلق وتطبيع `typ`:** ارفض القيم الصريحة `null` (`typ`/`kid`/`crit`/`nbf`)، وارفض `crit: []` أو أي امتداد `crit` غير مدعوم بفشل مغلق وفق **`RFC 7515 §4.1.11`**، وطبّع `header.typ` بإزالة بادئة `application/` وفق `RFC 9068`.
 
-### 2. بوابات النطاق والنافذة الزمنية الخمس (`CapabilityLease<'a>`)
+### 2. بوابات النطاق والنافذة الزمنية الخمس (`LeaseWindow<'a>`)
 
-بعد التحقق التشفيري، تفرض البوابات الخمس في `verify_lease_window` (`CapabilityLease<'a>` بصفر تخصيص) سقف الانحراف (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وسقف العمر (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`) بالحساب المشبَع لمنع ثغرة `2 * leeway` وفيضان `u64::MAX`:
+بعد التحقق التشفيري، تفرض البوابات الخمس في `verify_lease_window` (`LeaseWindow<'a>` بصفر تخصيص) سقف الانحراف (`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`) وسقف العمر (`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`) بالحساب المشبَع لمنع ثغرة `2 * leeway` وفيضان `u64::MAX`:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -433,17 +435,22 @@ let ok = LeaseWindow {
     principal: "spiffe://w", granted_at: 100, activates_at: Some(100), expires_at: 700,
 };
 assert_eq!(verify_lease_window(&ok, &pol), Ok(ok.principal));
-assert_eq!(verify_lease_window(&LeaseWindow { expires_at: 185, ..ok }, &pol),
-    Err(TimeError::LeaseExpired));
-assert_eq!(verify_lease_window(&LeaseWindow { activates_at: Some(700), ..ok }, &pol),
-    Err(TimeError::InvertedWindow));
+assert_eq!(
+    verify_lease_window(&LeaseWindow { expires_at: 185, ..ok }, &pol),
+    Err(TimeError::LeaseExpired),
+);
+assert_eq!(
+    verify_lease_window(&LeaseWindow { activates_at: Some(700), ..ok }, &pol),
+    Err(TimeError::InvertedWindow),
+);
 println!("5-gate temporal lease validation passed");
 // 5-gate temporal lease validation passed
 ```
 
 ### 3. سقوف `PASETO` ضد هجمات حجب الخدمة وبناء `token-primitives` بصفر تخصيص قبل المصادقة
 
-- **رفض حجب الخدمة قبل المصادقة (`open_paseto_v4_local`):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي `64 KiB` (للرمز) و `4 KiB` (للتذييل) وطول `base64url_decoded_len_exact` بزمن `O(1)` (برفض `< 64B`)، ثم تفك داخل `StackScratch` (`MaybeUninit<u8>` حتى `52 KiB`، ملائم للمكدّسات القياسية لا لمكدّسات دون `64 KiB`) وتطابق `BLAKE2b-256` بـ `ct_eq` بصفر تخصيص كومة؛ ولا تخصّص `SecretBuffer` إلا بعد نجاح المصادقة.
+- **سقوف الحجم قبل المصادقة (`open_paseto_v4_local`):** تفحص [`paseto.rs`](../examples/token-primitives/src/paseto.rs) سقفي **`DEFAULT_MAX_PASETO_BODY_BYTES`** (`64 KiB` لجسم الرمز المرمَّز بـ `Base64url`) و **`DEFAULT_MAX_PASETO_FOOTER_BYTES`** (`4 KiB` للتذييل المرمَّز) وطول `base64url_decoded_len_exact` بزمن `O(1)` (برفض `< 64B`).
+- **فكّ الترميز والمصادقة على المكدس (`StackScratch`):** تفك الدالة داخل **`StackScratch`** بسعة **`51 KiB`** إجمالًا (`48 KiB` للجسم بعد فك الترميز + `3 KiB` للتذييل = `52,224` بايتًا) وتطابق `BLAKE2b-256` بـ `ct_eq` بصفر تخصيص كومة؛ ولا تخصّص `SecretBuffer` إلا بعد نجاح المصادقة.
 - **عزل المفاتيح والـ `SafeJwtHeader`:** تفصل [`keys.rs`](../examples/token-primitives/src/keys.rs) `Hs256Key` عن `PasetoLocalKey` بسمة `HmacKey` المختومة، ويتحقّق `CanonicalEd25519Key` في [`ed25519.rs`](../examples/token-primitives/src/ed25519.rs) من `y < p` و `!is_weak()`، وتفرض `SafeJwtHeader::with_typ`/`with_kid` و `ValidatedAuthority<'_, HttpsUrl>` التحقق المسبق بلا إعادة تخصيص، مع تغليف `sign_jws_compact` بـ `Zeroizing` و `SecretString`.
 
 ---
