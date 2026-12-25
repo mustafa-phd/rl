@@ -165,15 +165,12 @@ fn check_generic_typestate_struct(
     has_generic_typestate: &mut bool,
     findings: &mut Vec<TypestateAuditFinding>,
 ) {
-    let Fields::Named(named) = &st.fields else {
-        return;
-    };
-    if st.generics.params.is_empty() {
+    if matches!(st.fields, Fields::Unit) || st.generics.params.is_empty() {
         return;
     }
 
     let mut phantom_inners: Vec<&Type> = Vec::new();
-    for field in &named.named {
+    for field in &st.fields {
         if let Some(inner) = extract_phantom_data_inner(&field.ty, aliases) {
             phantom_inners.push(inner);
         }
@@ -277,8 +274,8 @@ fn check_generic_typestate_struct(
         );
     }
 
-    if named
-        .named
+    if st
+        .fields
         .iter()
         .any(|f| !matches!(f.vis, Visibility::Inherited))
     {

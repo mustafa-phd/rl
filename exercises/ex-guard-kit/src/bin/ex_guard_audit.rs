@@ -350,6 +350,23 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         let mut symbol_index_out = None;
 
         if let Some(parse_res) = item.parsed {
+            type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
+            const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
+                ("jwt", audit_jwt_claims),
+                ("ct_helpers", audit_constant_time_helpers),
+                ("auth_extractor", audit_auth_extractor_encapsulation),
+                ("session_auth", audit_session_auth_drift),
+                ("provenance", audit_provenance_structs),
+                ("from_request_parts", audit_from_request_parts_raw_headers),
+                ("typestate_builder_option", audit_typestate_builder_option),
+                ("token_issuer_secret", audit_token_issuer_secret),
+                ("app_state_and_order_by", audit_app_state_and_order_by),
+                ("primitive_policy_enums", audit_primitive_policy_enums),
+                ("ttl_store_hygiene", audit_ttl_store_hygiene),
+                ("prod_panics", audit_prod_panics),
+                ("stack_buf_zeroize", audit_stack_buf_zeroize),
+            ];
+
             match parse_res {
                 Ok((effective_src, line_offset, parsed)) => {
                     if want("safety") {
@@ -423,22 +440,6 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             });
                         }
                     }
-                    type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
-                    const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
-                        ("jwt", audit_jwt_claims),
-                        ("ct_helpers", audit_constant_time_helpers),
-                        ("auth_extractor", audit_auth_extractor_encapsulation),
-                        ("session_auth", audit_session_auth_drift),
-                        ("provenance", audit_provenance_structs),
-                        ("from_request_parts", audit_from_request_parts_raw_headers),
-                        ("typestate_builder_option", audit_typestate_builder_option),
-                        ("token_issuer_secret", audit_token_issuer_secret),
-                        ("app_state_and_order_by", audit_app_state_and_order_by),
-                        ("primitive_policy_enums", audit_primitive_policy_enums),
-                        ("ttl_store_hygiene", audit_ttl_store_hygiene),
-                        ("prod_panics", audit_prod_panics),
-                        ("stack_buf_zeroize", audit_stack_buf_zeroize),
-                    ];
                     for &(check_name, audit_fn) in SIMPLE_SECURITY_AUDITS {
                         if want(check_name) {
                             push_security_findings(
@@ -490,7 +491,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                     }
                 }
                 Err(err) => {
-                    if want("safety") {
+                    let mut push_parse_err = |audit: &'static str| {
                         findings.push(JsonFinding {
                             file: id,
                             line: 1,
@@ -498,19 +499,28 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             item_name: String::new(),
                             forbidden_derives: Vec::new(),
                             detail: err.clone(),
-                            audit: "safety",
+                            audit,
                         });
+                    };
+                    if want("safety") {
+                        push_parse_err("safety");
                     }
                     if want("verifier") {
-                        findings.push(JsonFinding {
-                            file: id,
-                            line: 1,
-                            kind: "parse_error",
-                            item_name: String::new(),
-                            forbidden_derives: Vec::new(),
-                            detail: err,
-                            audit: "verifier",
-                        });
+                        push_parse_err("verifier");
+                    }
+                    if want("typestate") {
+                        push_parse_err("typestate");
+                    }
+                    for &(check_name, _) in SIMPLE_SECURITY_AUDITS {
+                        if want(check_name) {
+                            push_parse_err(check_name);
+                        }
+                    }
+                    if want("blocking_in_async") {
+                        push_parse_err("blocking_in_async");
+                    }
+                    if want("invariant_zeroize_guard") {
+                        push_parse_err("invariant_zeroize_guard");
                     }
                     if want("exercise_inspect") {
                         exercise_out = Some(ExerciseInspection::default());

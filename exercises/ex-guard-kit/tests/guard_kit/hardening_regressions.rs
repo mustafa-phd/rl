@@ -6,10 +6,15 @@
 //! 5. تشديد فاحص `SAFETY:` ضد تهريب الماكرو والتعليقات الفارغة وقبول أنماط `rustfmt` الصالحة.
 //! 6. توسعة القاعدتين A وB في `security_audit`.
 
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use ex_guard_kit::json_mini::{JsonValue, parse_json};
 use ex_guard_kit::{
-    DrillContract, ParsedSource, assert_guard_rejects_bypasses, audit_auth_extractor_encapsulation,
-    audit_session_auth_drift, check_safety_comments_for_unsafe_blocks,
-    verify_volatile_read_write_guard, verify_volatile_wait_ready_guard,
+    DrillContract, ParsedSource, TypestateAuditKind, assert_guard_rejects_bypasses,
+    audit_app_state_and_order_by, audit_auth_extractor_encapsulation, audit_session_auth_drift,
+    audit_typestate, check_safety_comments_for_unsafe_blocks, verify_volatile_read_write_guard,
+    verify_volatile_wait_ready_guard,
 };
 
 fn test_strict_provenance_allowlist() {
@@ -717,6 +722,244 @@ fn test_security_audit_rule_a_and_rule_b_expansions() {
     }
 }
 
+fn test_batch_parse_error_fail_closed_all_audits() {
+    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
+    let manifest = r#"{"requests":[{"id":"broken.rs","source":"fn broken( { invalid syntax","checks":["safety","verifier","typestate","jwt","ct_helpers","auth_extractor","session_auth","provenance","from_request_parts","typestate_builder_option","token_issuer_secret","app_state_and_order_by","primitive_policy_enums","ttl_store_hygiene","prod_panics","stack_buf_zeroize","blocking_in_async","invariant_zeroize_guard"]}]}"#;
+    let mut child = Command::new(bin)
+        .arg("--batch-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ex-guard-audit");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(manifest.as_bytes())
+        .expect("write manifest");
+    let out = child.wait_with_output().expect("wait ex-guard-audit");
+    assert!(
+        out.status.success(),
+        "ex-guard-audit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf-8 stdout");
+    let parsed = parse_json(stdout.trim()).expect("valid JSON");
+    let findings = parsed
+        .get("results")
+        .and_then(JsonValue::as_array)
+        .expect("results")[0]
+        .get("findings")
+        .and_then(JsonValue::as_array)
+        .expect("findings");
+
+    let audits: Vec<&str> = findings
+        .iter()
+        .map(|f| {
+            assert_eq!(
+                f.get("kind").and_then(JsonValue::as_str),
+                Some("parse_error"),
+                "expected parse_error finding: {f:?}"
+            );
+            f.get("audit")
+                .and_then(JsonValue::as_str)
+                .expect("audit tag")
+        })
+        .collect();
+
+    for expected in [
+        "safety",
+        "verifier",
+        "typestate",
+        "jwt",
+        "ct_helpers",
+        "auth_extractor",
+        "session_auth",
+        "provenance",
+        "from_request_parts",
+        "typestate_builder_option",
+        "token_issuer_secret",
+        "app_state_and_order_by",
+        "primitive_policy_enums",
+        "ttl_store_hygiene",
+        "prod_panics",
+        "stack_buf_zeroize",
+        "blocking_in_async",
+        "invariant_zeroize_guard",
+    ] {
+        assert!(
+            audits.contains(&expected),
+            "batch parse_error must be emitted for requested audit `{expected}`; got {audits:?}"
+        );
+    }
+}
+
+fn test_tuple_typestate_public_field_bypass() {
+    let src = r#"
+mod token {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait State: sealed::Sealed {}
+    pub struct Unverified(());
+    impl sealed::Sealed for Unverified {}
+    impl State for Unverified {}
+    pub struct Token<S: State>(pub String, PhantomData<S>);
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("parse tuple typestate");
+    let findings = audit_typestate(&parsed, true, true);
+    let kinds: Vec<TypestateAuditKind> = findings.iter().map(|f| f.kind).collect();
+    assert!(
+        kinds.contains(&TypestateAuditKind::PublicField),
+        "tuple typestate struct with `pub` field must emit PublicField: {findings:?}"
+    );
+    assert!(
+        kinds.contains(&TypestateAuditKind::CovariantPhantomData),
+        "tuple typestate struct with covariant PhantomData<S> must emit CovariantPhantomData: {findings:?}"
+    );
+}
+
+fn test_app_state_recursive_secret_unwrapping_and_pub_crate() {
+    let bypasses = [
+        (
+            "Arc<String>",
+            "pub struct AppState { hmac_secret: std::sync::Arc<String> }",
+        ),
+        (
+            "Box<alloc::vec::Vec<u8>>",
+            "pub struct AppState { signing_key: Box<alloc::vec::Vec<u8>> }",
+        ),
+        (
+            "Option<RwLock<std::string::String>>",
+            "pub struct AppState { api_key: Option<tokio::sync::RwLock<std::string::String>> }",
+        ),
+        (
+            "Mutex<[u8; 32]>",
+            "pub struct AppState { pepper: std::sync::Mutex<[u8; 32]> }",
+        ),
+        (
+            "reference &std::string::String",
+            "pub struct AppState<'a> { password: &'a std::string::String }",
+        ),
+    ];
+    for (label, src) in bypasses {
+        let parsed = ParsedSource::parse_or_panic(src);
+        let findings = audit_app_state_and_order_by(&parsed);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "app_state_raw_secret_field"),
+            "AppState raw secret bypass ({label}) must be flagged: {findings:?}"
+        );
+    }
+
+    let pub_crate_src = "pub struct AppState { pub(crate) db: usize }";
+    let parsed_pc = ParsedSource::parse_or_panic(pub_crate_src);
+    let pc_findings = audit_app_state_and_order_by(&parsed_pc);
+    assert!(
+        pc_findings.iter().any(|f| f.kind == "app_state_pub_fields"),
+        "AppState with `pub(crate)` field must emit app_state_pub_fields: {pc_findings:?}"
+    );
+
+    let clean_src = "pub struct AppState { signing_key: std::sync::Arc<zeroize::Zeroizing<Vec<u8>>>, db: usize }";
+    let parsed_clean = ParsedSource::parse_or_panic(clean_src);
+    let clean_findings = audit_app_state_and_order_by(&parsed_clean);
+    assert!(
+        clean_findings.is_empty(),
+        "AppState with private Arc<Zeroizing<Vec<u8>>> must have 0 findings: {clean_findings:?}"
+    );
+}
+
+fn test_session_auth_suffix_trait_impls_and_pub_crate_ctors() {
+    // 1. Suffix secret matching (e.g. client_expected_token)
+    let suffix_src = "pub fn verify_session(token: &str, client_expected_token: &str) -> bool { token == client_expected_token }";
+    let suffix_findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(suffix_src));
+    assert!(
+        suffix_findings
+            .iter()
+            .any(|f| f.kind == "caller_expected_secret_param"),
+        "must catch suffix-matched `client_expected_token`: {suffix_findings:?}"
+    );
+
+    // 2. From / TryFrom / Default trait impls on Session, Actor, ActorContext
+    let trait_bypasses = [
+        (
+            "From<Role> for Session<Unauthenticated>",
+            "impl From<Role> for Session<Unauthenticated> { fn from(_r: Role) -> Self { todo!() } }",
+            "unauthenticated_session_role_ctor",
+        ),
+        (
+            "TryFrom<Role> for Session<Unauthenticated>",
+            "impl TryFrom<Role> for Session<Unauthenticated> { type Error = (); fn try_from(_r: Role) -> Result<Self, ()> { todo!() } }",
+            "unauthenticated_session_role_ctor",
+        ),
+        (
+            "From<Role> for Actor",
+            "impl From<Role> for Actor { fn from(_r: Role) -> Self { todo!() } }",
+            "unauthenticated_actor_role_mint",
+        ),
+        (
+            "TryFrom<String> for ActorContext",
+            "impl TryFrom<String> for ActorContext { type Error = (); fn try_from(_s: String) -> Result<Self, ()> { todo!() } }",
+            "unauthenticated_actor_role_mint",
+        ),
+        (
+            "Default for Actor",
+            "impl Default for Actor { fn default() -> Self { todo!() } }",
+            "unauthenticated_actor_role_mint",
+        ),
+        (
+            "Default for ActorContext",
+            "impl Default for ActorContext { fn default() -> Self { todo!() } }",
+            "unauthenticated_actor_role_mint",
+        ),
+    ];
+    for (label, src, expected_kind) in trait_bypasses {
+        let findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(src));
+        assert!(
+            findings.iter().any(|f| f.kind == expected_kind),
+            "trait impl bypass ({label}) must emit `{expected_kind}`: {findings:?}"
+        );
+    }
+
+    // 3. pub(crate) privileged constructors on Actor / ActorContext
+    let pub_crate_bypasses = [
+        "impl Actor { pub(crate) fn admin() -> Self { todo!() } }",
+        "impl ActorContext { pub(crate) fn with_role(_r: Role) -> Self { todo!() } }",
+        "impl Actor { pub(crate) fn new(_r: Role) -> Self { todo!() } }",
+    ];
+    for src in pub_crate_bypasses {
+        let findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(src));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == "unauthenticated_actor_role_mint"),
+            "pub(crate) privileged constructor must be flagged: {src} -> {findings:?}"
+        );
+    }
+
+    // 4. Legitimate internal helper trait and crate-internal non-privileged builders must NOT false-positive
+    let clean_src = r#"
+        impl core::fmt::Debug for Actor {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) }
+        }
+        impl InternalHelper for ActorContext {
+            fn with_role(&self, _r: Role) {}
+        }
+        impl ActorContext {
+            pub(crate) fn verified(_r: Role, _s: &AuthSession) -> Self { todo!() }
+            pub(crate) fn pending_mfa(_r: Role) -> Self { todo!() }
+            fn private_builder(_r: Role) -> Self { todo!() }
+        }
+    "#;
+    let clean_findings = audit_session_auth_drift(&ParsedSource::parse_or_panic(clean_src));
+    assert!(
+        clean_findings.is_empty(),
+        "legitimate internal helper trait / builders must not trigger false positives: {clean_findings:?}"
+    );
+}
+
 pub fn run() {
     test_strict_provenance_allowlist();
     test_nested_and_sibling_unsafe_helpers_and_local_bool_reachability();
@@ -724,4 +967,8 @@ pub fn run() {
     test_sealed_typestate_pub_use_reexport_rejection();
     test_safety_hardening_and_rustfmt_patterns();
     test_security_audit_rule_a_and_rule_b_expansions();
+    test_batch_parse_error_fail_closed_all_audits();
+    test_tuple_typestate_public_field_bypass();
+    test_app_state_recursive_secret_unwrapping_and_pub_crate();
+    test_session_auth_suffix_trait_impls_and_pub_crate_ctors();
 }

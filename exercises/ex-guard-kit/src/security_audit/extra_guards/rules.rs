@@ -2,6 +2,54 @@
 
 use super::*;
 
+fn is_u8_type(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => is_u8_type(&g.elem),
+        Type::Paren(p) => is_u8_type(&p.elem),
+        Type::Path(tp) => tp.path.segments.last().is_some_and(|s| s.ident == "u8"),
+        _ => false,
+    }
+}
+
+fn is_raw_secret_type(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => is_raw_secret_type(&g.elem),
+        Type::Paren(p) => is_raw_secret_type(&p.elem),
+        Type::Reference(r) => is_raw_secret_type(&r.elem),
+        Type::Array(arr) => is_u8_type(&arr.elem),
+        Type::Slice(s) => is_u8_type(&s.elem),
+        Type::Path(tp) => {
+            let Some(last) = tp.path.segments.last() else {
+                return false;
+            };
+            let ident = last.ident.to_string();
+            match ident.as_str() {
+                "String" | "str" => true,
+                "Vec" => {
+                    if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
+                        ab.args.iter().any(|arg| {
+                            matches!(arg, syn::GenericArgument::Type(inner) if is_u8_type(inner))
+                        })
+                    } else {
+                        false
+                    }
+                }
+                "Arc" | "Box" | "Option" | "RwLock" | "Mutex" => {
+                    if let syn::PathArguments::AngleBracketed(ab) = &last.arguments {
+                        ab.args.iter().any(|arg| {
+                            matches!(arg, syn::GenericArgument::Type(inner) if is_raw_secret_type(inner))
+                        })
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
 pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
@@ -12,42 +60,34 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
             let name = node.ident.to_string();
             if name == "AppState" || name.ends_with("AppState") {
                 let mut has_pub_field = false;
-                if let syn::Fields::Named(named) = &node.fields {
-                    for f in &named.named {
-                        if matches!(f.vis, syn::Visibility::Public(_)) {
-                            has_pub_field = true;
-                        }
-                        if let Some(ident) = &f.ident {
-                            let fname = ident.to_string();
-                            let is_secret_name = [
-                                "secret",
-                                "hmac",
-                                "signing",
-                                "private_key",
-                                "api_key",
-                                "pepper",
-                                "password",
-                            ]
-                            .iter()
-                            .any(|kw| fname.contains(kw));
-                            if is_secret_name {
-                                let ty_str = f.ty.to_token_stream().to_string();
-                                let is_raw = matches!(
-                                    ty_str.as_str(),
-                                    "String" | "Vec < u8 >" | "& 'static str" | "& 'static [u8]"
-                                ) || ty_str.starts_with("[u8 ;");
-                                if is_raw {
-                                    findings.push(SecurityAuditFinding {
-                                        line: line_of(f.span()),
-                                        kind: "app_state_raw_secret_field",
-                                        item_name: format!("{name}::{fname}"),
-                                        detail: format!(
-                                            "`{name}::{fname}` stores secret material in raw `{ty_str}`"
-                                        ),
-                                        audit: "app_state_and_order_by",
-                                    });
-                                }
-                            }
+                for f in &node.fields {
+                    if !matches!(f.vis, syn::Visibility::Inherited) {
+                        has_pub_field = true;
+                    }
+                    if let Some(ident) = &f.ident {
+                        let fname = ident.to_string();
+                        let is_secret_name = [
+                            "secret",
+                            "hmac",
+                            "signing",
+                            "private_key",
+                            "api_key",
+                            "pepper",
+                            "password",
+                        ]
+                        .iter()
+                        .any(|kw| fname.contains(kw));
+                        if is_secret_name && is_raw_secret_type(&f.ty) {
+                            let ty_str = f.ty.to_token_stream().to_string();
+                            findings.push(SecurityAuditFinding {
+                                line: line_of(f.span()),
+                                kind: "app_state_raw_secret_field",
+                                item_name: format!("{name}::{fname}"),
+                                detail: format!(
+                                    "`{name}::{fname}` stores secret material in raw `{ty_str}`"
+                                ),
+                                audit: "app_state_and_order_by",
+                            });
                         }
                     }
                 }

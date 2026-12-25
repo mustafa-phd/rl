@@ -6,6 +6,8 @@ mod types;
 use helpers::*;
 pub use types::*;
 
+use std::sync::Arc;
+
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{AttrStyle, Attribute, Block, Fields, ImplItem, Item, Stmt, TraitItem};
@@ -29,10 +31,15 @@ pub fn extract_symbol_index(parsed: &ParsedSource, line_offset: usize) -> Symbol
         && wrapper.sig.ident == "__ex_guard_audit_snippet"
     {
         for stmt in &wrapper.block.stmts {
-            if let Stmt::Item(item) = stmt {
-                collect_item(item, false, false, line_offset, &mut out);
-            } else if let Stmt::Expr(expr, _) = stmt {
-                collect_nested_items_in_expr(expr, false, line_offset, &mut out);
+            match stmt {
+                Stmt::Item(item) => collect_item(item, false, false, line_offset, &mut out),
+                Stmt::Expr(expr, _) => {
+                    collect_nested_items_in_expr(expr, false, line_offset, &mut out);
+                }
+                Stmt::Local(local) => {
+                    collect_nested_items_in_local(local, false, line_offset, &mut out);
+                }
+                Stmt::Macro(_) => {}
             }
         }
         return out;
@@ -89,12 +96,12 @@ fn inspect_cfg_attr_inner(attr: &Attribute, ca: &mut CrateAttrs) {
         if input.peek(syn::Token![,]) {
             let _ = input.parse::<syn::Token![,]>()?;
         }
-        let pred_str = normalize_tokens(
+        let pred_str: Arc<str> = Arc::from(normalize_tokens(
             &pred_tokens
                 .into_iter()
                 .collect::<proc_macro2::TokenStream>()
                 .to_string(),
-        );
+        ));
         while !input.is_empty() {
             let meta = input.parse::<syn::Meta>()?;
             if meta.path().is_ident("no_std") {
@@ -110,7 +117,7 @@ fn inspect_cfg_attr_inner(attr: &Attribute, ca: &mut CrateAttrs) {
                     Ok(())
                 });
                 if has_unsafe_code {
-                    ca.cfg_attr_forbid_unsafe_code.push(pred_str.clone());
+                    ca.cfg_attr_forbid_unsafe_code.push(Arc::clone(&pred_str));
                 }
             }
             if input.peek(syn::Token![,]) {
@@ -128,7 +135,7 @@ fn build_fn_symbol(
     sig: &syn::Signature,
     block: Option<&Block>,
     kind: &'static str,
-    owner: Option<String>,
+    owner: Option<Arc<str>>,
     in_trait_impl: bool,
     in_cfg_test: bool,
     in_fn_body: bool,
@@ -260,10 +267,10 @@ fn collect_item(
         Item::Trait(tr) => {
             let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&tr.attrs);
             let span = tr.span();
-            let tr_name = tr.ident.to_string();
+            let tr_name: Arc<str> = Arc::from(tr.ident.to_string());
             let tr_is_pub = matches!(tr.vis, syn::Visibility::Public(_));
             out.traits.push(TraitSymbol {
-                name: tr_name.clone(),
+                name: Arc::clone(&tr_name),
                 visibility: format_visibility(&tr.vis),
                 start_line: adjust_line(span.start().line, line_offset),
                 end_line: adjust_line(span.end().line, line_offset),
@@ -283,7 +290,7 @@ fn collect_item(
                             &m.sig,
                             m.default.as_ref(),
                             "trait",
-                            Some(tr_name.clone()),
+                            Some(Arc::clone(&tr_name)),
                             tr_is_pub,
                             m_cfg,
                             in_fn_body,
@@ -334,14 +341,14 @@ fn collect_item(
         Item::Impl(imp) => {
             let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&imp.attrs);
             let span = imp.span();
-            let self_ty = extract_type_name(&imp.self_ty);
+            let self_ty: Arc<str> = Arc::from(extract_type_name(&imp.self_ty));
             let trait_name = imp
                 .trait_
                 .as_ref()
                 .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string()));
             let is_trait_impl = trait_name.is_some();
             out.impls.push(ImplSymbol {
-                self_ty: self_ty.clone(),
+                self_ty: Arc::clone(&self_ty),
                 trait_name,
                 is_unsafe: imp.unsafety.is_some(),
                 start_line: adjust_line(span.start().line, line_offset),
@@ -360,7 +367,7 @@ fn collect_item(
                             &m.sig,
                             Some(&m.block),
                             "impl",
-                            Some(self_ty.clone()),
+                            Some(Arc::clone(&self_ty)),
                             is_trait_impl,
                             m_cfg,
                             in_fn_body,
@@ -518,7 +525,24 @@ fn collect_block_nested_items(
             Stmt::Expr(expr, _) => {
                 collect_nested_items_in_expr(expr, in_cfg_test, line_offset, out);
             }
-            _ => {}
+            Stmt::Local(local) => {
+                collect_nested_items_in_local(local, in_cfg_test, line_offset, out);
+            }
+            Stmt::Macro(_) => {}
+        }
+    }
+}
+
+fn collect_nested_items_in_local(
+    local: &syn::Local,
+    in_cfg_test: bool,
+    line_offset: usize,
+    out: &mut SymbolIndex,
+) {
+    if let Some(init) = &local.init {
+        collect_nested_items_in_expr(&init.expr, in_cfg_test, line_offset, out);
+        if let Some((_, diverge)) = &init.diverge {
+            collect_nested_items_in_expr(diverge, in_cfg_test, line_offset, out);
         }
     }
 }

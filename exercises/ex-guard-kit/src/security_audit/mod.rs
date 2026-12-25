@@ -307,7 +307,7 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                     && let Some(pname) = pat_simple_ident(&pt.pat)
                 {
                     let stripped = pname.strip_prefix('_').unwrap_or(&pname);
-                    if CALLER_EXPECTED_SECRET_SUFFIXES.contains(&stripped) {
+                    if matches_expected_secret_suffix(stripped) {
                         findings.push(SecurityAuditFinding {
                             audit: "security",
                             kind: "caller_expected_secret_param",
@@ -365,78 +365,9 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
         }
     });
 
-    // 2 & 4: `impl Session` & `impl Actor`/`ActorContext`
+    // 2 & 4: `impl Session` & `impl Actor`/`ActorContext` (inherent + From/TryFrom/Default)
     visit_impls(parsed, &mut |imp, ctx| {
-        let aliases = ctx.aliases;
-        if imp.trait_.is_some() {
-            return;
-        }
-        let Some(raw_self_name) = last_type_ident(&imp.self_ty) else {
-            return;
-        };
-        let is_session =
-            raw_self_name == "Session" || alias_resolves_to(&raw_self_name, "Session", aliases);
-        if is_session {
-            let state_is_authenticated = impl_self_type_args_mention(&imp.self_ty, "Authenticated")
-                && !impl_self_type_args_mention(&imp.self_ty, "Unauthenticated");
-            if !state_is_authenticated {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        let cname = m.sig.ident.to_string();
-                        if matches!(
-                            cname.as_str(),
-                            "new" | "new_unauthenticated" | "unauthenticated"
-                        ) && fn_params_have_role(&m.sig.inputs, aliases)
-                        {
-                            findings.push(SecurityAuditFinding {
-                                audit: "security",
-                                kind: "unauthenticated_session_role_ctor",
-                                line: m.sig.ident.span().start().line,
-                                item_name: format!("Session::{cname}"),
-                                detail: format!(
-                                    "security-drift lint: unauthenticated `Session::{cname}` must not accept caller-supplied `Role`; assign authoritative roles only after credential verification"
-                                ),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        let resolved_actor =
-            if raw_self_name == "Actor" || alias_resolves_to(&raw_self_name, "Actor", aliases) {
-                Some("Actor")
-            } else if raw_self_name == "ActorContext"
-                || alias_resolves_to(&raw_self_name, "ActorContext", aliases)
-            {
-                Some("ActorContext")
-            } else {
-                None
-            };
-        if let Some(self_name) = resolved_actor {
-            for ii in &imp.items {
-                if let ImplItem::Fn(m) = ii
-                    && matches!(m.vis, Visibility::Public(_))
-                {
-                    let fname = m.sig.ident.to_string();
-                    if fn_params_have_verifier(&m.sig.inputs, aliases) {
-                        continue;
-                    }
-                    if fn_params_have_role(&m.sig.inputs, aliases)
-                        || ACTOR_PRIVILEGED_CTORS.contains(&fname.as_str())
-                    {
-                        findings.push(SecurityAuditFinding {
-                            audit: "security",
-                            kind: "unauthenticated_actor_role_mint",
-                            line: m.sig.ident.span().start().line,
-                            item_name: format!("{self_name}::{fname}"),
-                            detail: format!(
-                                "security-drift lint: unauthenticated `{self_name}::{fname}` must not mint `Role`/`ActorRole` privileges publicly; mint authenticated actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
-                            ),
-                        });
-                    }
-                }
-            }
-        }
+        audit_session_and_actor_impl(imp, ctx.aliases, &mut findings);
     });
 
     // 3: Ephemeral `RefCell<Vec<String>>` inside `*Session` structs

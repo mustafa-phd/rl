@@ -94,7 +94,11 @@ mod tests {
     assert!(!idx.crate_attrs.no_std);
     assert!(idx.crate_attrs.cfg_attr_no_std);
     assert_eq!(
-        idx.crate_attrs.cfg_attr_forbid_unsafe_code,
+        idx.crate_attrs
+            .cfg_attr_forbid_unsafe_code
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>(),
         vec!["feature = \"strict\""]
     );
     assert!(idx.crate_attrs.forbid.contains(&"unsafe_code".to_owned()));
@@ -150,12 +154,12 @@ mod tests {
     assert!(
         idx.traits
             .iter()
-            .any(|t| t.name == "Codec" && t.visibility == "pub")
+            .any(|t| t.name.as_ref() == "Codec" && t.visibility == "pub")
     );
     assert!(
         idx.impls
             .iter()
-            .any(|i| i.self_ty == "Marker" && i.trait_name.as_deref() == Some("Codec"))
+            .any(|i| i.self_ty.as_ref() == "Marker" && i.trait_name.as_deref() == Some("Codec"))
     );
     assert!(idx.type_aliases.iter().any(|t| t.name == "FrameAlias"));
     assert!(
@@ -289,7 +293,47 @@ fn test_batch_stdin_symbol_index_deterministic_and_single_parse() {
     assert_eq!(funcs[0].get("is_stub_body"), Some(&JsonValue::Bool(true)));
 }
 
+fn test_stmt_local_nested_items_indexed() {
+    let src = r#"
+pub fn outer(opt: Option<u32>) -> u32 {
+    let x = {
+        fn inner_init() -> u32 { 1 }
+        inner_init()
+    };
+    let Some(y) = opt else {
+        fn inner_diverge() -> u32 { 2 }
+        return inner_diverge();
+    };
+    x + y
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(src).expect("valid Rust 2024 source");
+    let idx = extract_symbol_index(&parsed, 0);
+    let fn_names: Vec<&str> = idx.functions.iter().map(|f| f.name.as_str()).collect();
+    assert!(
+        fn_names.contains(&"inner_init"),
+        "nested fn inside Stmt::Local initializer must be indexed: {fn_names:?}"
+    );
+    assert!(
+        fn_names.contains(&"inner_diverge"),
+        "nested fn inside Stmt::Local diverge block must be indexed: {fn_names:?}"
+    );
+    let init_fn = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "inner_init")
+        .expect("inner_init");
+    assert!(init_fn.in_fn_body);
+    let diverge_fn = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "inner_diverge")
+        .expect("inner_diverge");
+    assert!(diverge_fn.in_fn_body);
+}
+
 pub fn run() {
     test_complex_rust2024_symbol_index_facts();
     test_batch_stdin_symbol_index_deterministic_and_single_parse();
+    test_stmt_local_nested_items_indexed();
 }

@@ -25,13 +25,13 @@ pub(super) fn push_json_finding(out: &mut String, f: &JsonFinding<'_>) {
     out.push('}');
 }
 
-pub(super) fn push_str_array(out: &mut String, items: &[String]) {
+pub(super) fn push_str_array<S: AsRef<str>>(out: &mut String, items: &[S]) {
     out.push('[');
     for (i, s) in items.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        push_json_str(out, s);
+        push_json_str(out, s.as_ref());
     }
     out.push(']');
 }
