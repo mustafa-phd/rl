@@ -115,3 +115,37 @@ fn fuzz_envelope_aead_mutation_vm_structured_and_jti_regressions() {
         }
     }
 }
+
+#[test]
+fn fuzz_tokens_covers_hex_base64url_and_safe_jwt_header_regressions() {
+    // 1) نص ست عشري صالح بطول 32 حرفًا (16 بايت) و64 حرفًا (32 بايت) + حروف غير ست عشرية
+    fuzz_tokens(b"00112233445566778899aabbccddeeff");
+    fuzz_tokens(b"00112233445566778899AABBCCDDEEFF0123456789abcdef0123456789ABCDEF");
+    fuzz_tokens(b"not-hex-!@#$%^&*()");
+
+    // 2) نص Base64url صالح ومشوَّه (مع حشو '=')
+    fuzz_tokens(b"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImtleS0xIn0");
+    fuzz_tokens(b"YWJj=");
+
+    // 3) مدخلات مهيكَلة (>= 36 بايت) تمرّن SafeJwtHeader::{with_typ, with_kid, try_from_header}
+    //    بكل من المسارات الصالحة (HS256 + kid/typ صالحين) والمرفوضة (alg=none وjku/x5u/crit)
+    for (alg_sel, flags) in [
+        (0u8, 0x03u8), // HS256 + kid + typ
+        (2u8, 0x03u8), // none + kid + typ
+        (0u8, 0x07u8), // HS256 + jku
+        (0u8, 0x1Fu8), // HS256 + kid + typ + jku + x5u + crit
+    ] {
+        let mut seed = vec![alg_sel, flags];
+        // typ = "at+jwt", kid = "key-2026-01"
+        seed.push(6);
+        seed.extend_from_slice(b"at+jwt");
+        seed.push(11);
+        seed.extend_from_slice(b"key-2026-01");
+        seed.extend_from_slice(&[b'a'; 32]);
+        fuzz_tokens(&seed);
+    }
+
+    // 4) مسار ترويسة JSON مشفّرة بـ Base64url تفك عبر decode_jwt_header وتمرّر إلى try_from_header
+    fuzz_tokens(b"{\"alg\":\"HS256\",\"kid\":\"key-01\",\"typ\":\"JWT\"}");
+    fuzz_tokens(b"{\"alg\":\"none\",\"kid\":\"../../etc/passwd\"}");
+}

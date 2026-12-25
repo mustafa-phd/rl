@@ -817,6 +817,122 @@ fn fuzz_jws_signing_roundtrip(data: &[u8], policy: &tokens::JwtValidationPolicy<
     }
 }
 
+fn fuzz_encoding_and_safe_header(data: &[u8], text: &str) {
+    // 1) hex_digit_value على البايتات الخام (مقيد بـ 64 بايت وبصفر تخصيصات)
+    for &b in data.iter().take(64) {
+        match token_primitives::hex_digit_value(b) {
+            Some(v) => {
+                assert!(v < 16);
+                assert!(b.is_ascii_hexdigit());
+            }
+            None => assert!(!b.is_ascii_hexdigit()),
+        }
+    }
+
+    // 2) hex_decode_fixed على النص الخام (بصفر تخصيصات)
+    if let Some(decoded16) = token_primitives::hex_decode_fixed::<16>(text) {
+        let mut buf = [0u8; 32];
+        let reencoded = token_primitives::hex_encode_into(&decoded16, &mut buf)
+            .expect("32-byte buffer must fit 16-byte lowercase hex");
+        assert!(reencoded.eq_ignore_ascii_case(text));
+    }
+    if let Some(decoded32) = token_primitives::hex_decode_fixed::<32>(text) {
+        let mut buf = [0u8; 64];
+        let reencoded = token_primitives::hex_encode_into(&decoded32, &mut buf)
+            .expect("64-byte buffer must fit 32-byte lowercase hex");
+        assert!(reencoded.eq_ignore_ascii_case(text));
+    }
+
+    // 3) hex_encode_into و hex_decode_fixed على بايتات مقيدة عبر Unstructured
+    let mut u = Unstructured::new(data);
+    if let Ok(raw_bytes) = take_bounded_bytes(&mut u, 64) {
+        let mut hex_dst = [0u8; 128];
+        let encoded = token_primitives::hex_encode_into(raw_bytes, &mut hex_dst)
+            .expect("128-byte stack buffer must fit up to 64 encoded bytes");
+        assert_eq!(encoded.len(), raw_bytes.len() * 2);
+        if !raw_bytes.is_empty() {
+            let mut short_dst = [0u8; 127];
+            assert_eq!(
+                token_primitives::hex_encode_into(raw_bytes, &mut short_dst[..encoded.len() - 1]),
+                Err(tokens::PrimitiveError::MalformedToken)
+            );
+        }
+        if raw_bytes.len() == 16 {
+            assert_eq!(
+                token_primitives::hex_decode_fixed::<16>(encoded)
+                    .as_ref()
+                    .map(<[u8; 16]>::as_slice),
+                Some(raw_bytes)
+            );
+        } else if raw_bytes.len() == 32 {
+            assert_eq!(
+                token_primitives::hex_decode_fixed::<32>(encoded)
+                    .as_ref()
+                    .map(<[u8; 32]>::as_slice),
+                Some(raw_bytes)
+            );
+        }
+    }
+
+    // 4) base64url_decode على النص الخام والتحقق من دورة الذهاب والإياب
+    if let Ok(decoded_b64) = token_primitives::base64url_decode(text) {
+        assert_eq!(token_primitives::base64url_encode(&decoded_b64), text);
+    }
+
+    // 5) SafeJwtHeader::{with_typ, with_kid, try_from_header} على مدخلات مهيكَلة مقيدة
+    if data.len() < 36 {
+        return;
+    }
+    let mut u_hdr = Unstructured::new(data);
+    let (Ok(alg_sel), Ok(flags)) = (u_hdr.arbitrary::<u8>(), u_hdr.arbitrary::<u8>()) else {
+        return;
+    };
+    let fuzzed_typ = take_str(&mut u_hdr, 32);
+    let fuzzed_kid = take_str(&mut u_hdr, 64);
+
+    let typ_res = tokens::SafeJwtHeader::hs256().with_typ(fuzzed_typ.as_str());
+    if token_primitives::jwt::normalize_jwt_typ(&fuzzed_typ).is_some() {
+        assert_eq!(typ_res.unwrap().typ(), Some(fuzzed_typ.as_str()));
+    } else {
+        assert!(matches!(
+            typ_res.unwrap_err(),
+            tokens::JwtError::InvalidTokenType { .. }
+        ));
+    }
+
+    let kid_res = tokens::SafeJwtHeader::hs256().with_kid(fuzzed_kid.as_str());
+    if token_primitives::validate_safe_kid(&fuzzed_kid).is_ok() {
+        assert_eq!(kid_res.unwrap().kid(), Some(fuzzed_kid.as_str()));
+    } else {
+        assert_eq!(kid_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+    }
+
+    let alg = match alg_sel % 4 {
+        0 | 1 => "HS256".to_string(),
+        2 => "none".to_string(),
+        _ => take_str(&mut u_hdr, 16),
+    };
+    let hdr = token_primitives::JwtHeader {
+        alg,
+        kid: (flags & 0x01 != 0).then_some(fuzzed_kid),
+        typ: (flags & 0x02 != 0).then_some(fuzzed_typ),
+        jku: (flags & 0x04 != 0).then(|| take_str(&mut u_hdr, 48)),
+        x5u: (flags & 0x08 != 0).then(|| take_str(&mut u_hdr, 48)),
+        crit: (flags & 0x10 != 0).then(|| vec![take_str(&mut u_hdr, 16)]),
+    };
+    let no_forbidden_fields = hdr.jku.is_none() && hdr.x5u.is_none() && hdr.crit.is_none();
+    if let Ok(safe) = tokens::SafeJwtHeader::try_from_header(hdr) {
+        assert_eq!(safe.alg(), "HS256");
+        assert!(no_forbidden_fields);
+        if let Some(k) = safe.kid() {
+            assert!(token_primitives::validate_safe_kid(k).is_ok());
+        }
+        if let Some(t) = safe.typ() {
+            assert!(token_primitives::jwt::normalize_jwt_typ(t).is_some());
+        }
+    }
+}
+
 fn fuzz_tokens_with_scratch(
     data: &[u8],
     scratch: &mut TokenFuzzScratch,
@@ -922,9 +1038,13 @@ fn fuzz_tokens_with_scratch(
                 assert!(!hdr.alg.chars().any(|c| c.is_whitespace() || c.is_control()));
                 assert!(hdr.crit.is_none());
             }
+            if let Ok(safe) = tokens::SafeJwtHeader::try_from_header(hdr) {
+                assert_eq!(safe.alg(), "HS256");
+            }
         }
     }
 
+    fuzz_encoding_and_safe_header(data, text);
     let structured_jws_outcome = fuzz_structured_jws(data, &jws_key, &policy, scratch);
     fuzz_structured_paseto(data, &paseto_key, scratch);
     fuzz_pae_and_revocation(data);

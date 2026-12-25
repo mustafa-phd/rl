@@ -36,7 +36,8 @@ pub use ed25519::{CanonicalEd25519Key, Ed25519KeyError};
 pub use encoding::{
     base64_decode_into, base64_encode, base64url_decode, base64url_decode_fixed,
     base64url_decode_into, base64url_decoded_len_validated, base64url_encode,
-    base64url_encoded_len, hex_decode_fixed, hex_digit_value, hex_encode, hex_encode_into,
+    base64url_encode_into, base64url_encoded_len, hex_decode_fixed, hex_digit_value, hex_encode,
+    hex_encode_into,
 };
 pub use error::PrimitiveError;
 pub use hmac::{
@@ -78,3 +79,4 @@ pub use secret_primitives::{
     PasetoLocalInboundNonce, PasetoLocalNonceDomain, PasetoLocalOutboundNonce, SecretBuffer,
     SecretKeyBytes, SecretString, constant_time_eq,
 };
+pub use stack_buf_primitives::StackScratch;

@@ -34,7 +34,11 @@ pub fn hex_encode_into<'a>(bytes: &[u8], dst: &'a mut [u8]) -> Result<&'a str, P
 /// يرمّز شريحة بايتات إلى سلسلة ست عشرية صغيرة الأحرف (`lowercase hex`).
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
+    let cap = bytes
+        .len()
+        .checked_mul(2)
+        .expect("hex-encoded byte slice length exceeds usize::MAX");
+    let mut out = String::with_capacity(cap);
     for &b in bytes {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0F) as usize] as char);
@@ -54,8 +58,9 @@ pub const fn hex_digit_value(b: u8) -> Option<u8> {
 
 /// يفك ترميز سلسلة ست عشرية بطول دقيق `2 * N` إلى مصفوفة ثابتة `[u8; N]`.
 pub fn hex_decode_fixed<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    let expected_len = N.checked_mul(2)?;
     let bytes = hex.as_bytes();
-    if bytes.len() != N * 2 {
+    if bytes.len() != expected_len {
         return None;
     }
     let (pairs, remainder) = bytes.as_chunks::<2>();
@@ -100,7 +105,7 @@ pub(crate) const fn base64url_decoded_len_exact(b64_len: usize) -> Option<usize>
 }
 
 /// يرمّز شريحة بايتات بترميز `Base64url` غير مبطَّن (RFC 4648 §5) مباشرةً إلى المخزن `dst` دون تخصيص.
-pub(crate) fn base64url_encode_into<'a>(
+pub fn base64url_encode_into<'a>(
     input: &[u8],
     dst: &'a mut [u8],
 ) -> Result<&'a str, PrimitiveError> {
@@ -210,5 +215,48 @@ mod tests {
         assert!(base64url_encoded_len(max_safe).is_some());
         assert_eq!(base64url_encoded_len(max_safe + 3), None);
         assert_eq!(base64url_encoded_len(usize::MAX), None);
+    }
+
+    #[test]
+    fn hex_encode_and_decode_fixed_cover_boundaries_and_invalid_inputs() {
+        assert_eq!(hex_encode(&[]), "");
+        assert_eq!(hex_encode(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
+
+        assert_eq!(hex_decode_fixed::<0>(""), Some([]));
+        assert_eq!(hex_decode_fixed::<0>("00"), None);
+        assert_eq!(
+            hex_decode_fixed::<4>("000fA5Ff"),
+            Some([0x00, 0x0f, 0xa5, 0xff])
+        );
+        assert_eq!(hex_decode_fixed::<4>("000fa5f"), None);
+        assert_eq!(hex_decode_fixed::<4>("000fa5ff00"), None);
+        assert_eq!(hex_decode_fixed::<4>("000fa5fg"), None);
+
+        let mut dst = [0u8; 8];
+        assert_eq!(
+            hex_encode_into(&[0xde, 0xad, 0xbe, 0xef], &mut dst),
+            Ok("deadbeef")
+        );
+        let mut short_dst = [0u8; 7];
+        assert_eq!(
+            hex_encode_into(&[0xde, 0xad, 0xbe, 0xef], &mut short_dst),
+            Err(PrimitiveError::MalformedToken)
+        );
+    }
+
+    #[test]
+    fn base64url_encode_into_writes_without_padding_and_rejects_short_dst() {
+        let input = b"typestate-token";
+        let needed = base64url_encoded_len(input.len()).unwrap();
+        let mut buf = [0u8; 64];
+        let encoded = base64url_encode_into(input, &mut buf[..needed]).unwrap();
+        assert_eq!(encoded, base64url_encode(input));
+        assert!(!encoded.contains('='));
+
+        let mut short_buf = [0u8; 4];
+        assert_eq!(
+            base64url_encode_into(input, &mut short_buf),
+            Err(PrimitiveError::InvalidBase64Url)
+        );
     }
 }
