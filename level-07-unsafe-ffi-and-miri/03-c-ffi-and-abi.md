@@ -1,6 +1,6 @@
 # 7.3 التكامل مع C و ABI (`extern "C"`, `#[repr(C)]`, `CStr`, `catch_unwind`)
 
-للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع التقاط **`panic!`** بـ **`catch_unwind`** لأن تفريغ الذعر عبر `extern "C"` يجهض العملية (وتفريغ C الأجنبي يسبّب **UB**).
+للتخاطب الثنائي الآمن مع مكتبات C (أو تصدير دوال Rust إلى C/Python/Go)، يجب توحيد **تخطيط البيانات (`#[repr(C)]`)** و**اتفاقية الاستدعاء (`extern "C"`)** وتحويل النصوص عبر **`CStr`/`CString`**، مع التقاط **`panic!`** بـ **`catch_unwind`** لأن تفريغ الذعر عبر `extern "C"` يجهض العملية (وتفريغ C الأجنبي يسبّب **سلوكًا غير معرّفًا (`UB`)**).
 
 **خريطة الدرس:** برنامج عملي قصير يمرّر هيكل `#[repr(C)]` ونص `CStr` ← الفروق الثنائية بين Rust وC ← `#[repr(C)]` و`CString`/`CStr` ← `unsafe extern "C"` و`catch_unwind` ← مثال عملي جامع مع `libc::abs` ← ملحق التحصين (`#[repr(transparent)]` و`for<'a>` و`bindgen`/`cbindgen` والأفخاخ الخمسة).
 
@@ -104,8 +104,7 @@ println!("abs={positive}");
 
 ```rust
 use std::ffi::{CStr, CString, c_char, c_int};
-/// # Safety
-/// إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
+/// # Safety: إذا لم يكن `ptr` صفريًا، يجب أن يشير إلى نص C صالح ومنتهٍ بـ NUL.
 // SAFETY: اسم الرمز `rust_count_digits` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_count_digits(ptr: *const c_char) -> c_int {
@@ -189,7 +188,7 @@ println!("{v}");
 ## خطأ شائع
 
 > **الخطأ:** كتابة `let ptr = CString::new("hi").unwrap().as_ptr();` ثم تمرير `ptr` لدالة C.
-> **التصحيح:** `CString` المؤقت يُحرَّر بنهاية السطر فيصبح `ptr` مؤشّرًا معلّقًا (**UAF**)؛ اربطه بمتغيّر محلي (`let s = ...;`) يبقى حيًا طوال الاستدعاء.
+> **التصحيح:** `CString` المؤقت يُحرَّر بنهاية السطر فيصبح `ptr` مؤشّرًا معلّقًا (**استخدام بعد التحرير — `UAF`**)؛ اربطه بمتغيّر محلي (`let s = ...;`) يبقى حيًا طوال الاستدعاء.
 
 ## توقّع النتيجة
 
@@ -216,34 +215,20 @@ println!("{:?}", CString::new("abc\0def").is_err());
 
 ```rust
 use std::ffi::c_int;
-
-/// # Safety
-/// إذا لم يكن `out` صفريًا، يجب أن يكون محاذًى وصالحًا للكتابة لـ `c_int`.
+/// # Safety: إن لم يكن `out` صفريًا، يجب أن يكون محاذًى وصالحًا للكتابة لـ `c_int`.
 // SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    if out.is_null() {
-        return -1;
-    }
-    match a.checked_add(b) {
-        Some(sum) => {
-            // SAFETY: `out` غير صفري وعقد `# Safety` يضمن صلاحيته ومحاذاة `c_int`.
-            // `out.write` تتفادى تشغيل `Drop` على ذاكرة C غير مهيّأة.
-            unsafe { out.write(sum); }
-            0
-        }
-        None => -1,
-    }
+    let (false, Some(sum)) = (out.is_null(), a.checked_add(b)) else { return -1; };
+    // SAFETY: `out` غير صفري وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
+    unsafe { out.write(sum) };
+    0
 }
-
 let mut res: c_int = 0;
-// SAFETY: `&mut res` مؤشّر صالح ومحاذًى لـ `c_int` حيّ.
-assert_eq!(unsafe { rust_add_checked(10, 32, &mut res) }, 0);
-assert_eq!(res, 42);
-// SAFETY: `&mut res` مؤشّر صالح ومحاذًى لـ `c_int` حيّ.
-assert_eq!(unsafe { rust_add_checked(c_int::MAX, 1, &mut res) }, -1);
-println!("res={res}");
-// res=42
+// SAFETY: `&raw mut res` مؤشّر صالح ومحاذًى لـ `c_int` حيّ.
+let ok = unsafe { rust_add_checked(10, 32, &raw mut res) };
+println!("ok={ok}, res={res}");
+// ok=0, res=42
 ```
 
 </details>
@@ -309,7 +294,7 @@ println!("flag={}", 2u8 != 0);
 // flag=true
 ```
 
-3. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` و`NPO` و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
+3. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
 4. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`):** تطابق مؤشّر دالة C قابل للفراغ عبر **NPO** (`NULL` ↔ `None`).
 5. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
 

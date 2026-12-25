@@ -1,6 +1,6 @@
 # 7.2 الترادف ونموذج Stacked/Tree Borrows و `UnsafeCell`
 
-يمرّر مترجم Rust لمحسّن LLVM عقدًا صارمًا للترادف (**`Aliasing`**): كل مرجع `&mut T` حصري لا يشير إليه مؤشّر نشط آخر، وكل `&T` ثابت لا يتغيّر ما لم يُغلَّف داخل **`UnsafeCell<T>`** — وخرق هذا العقد عبر المؤشّرات الخام يُعدّ **UB فوريًا** حتى في خيط واحد!
+يمرّر مترجم Rust لمحسّن LLVM عقدًا صارمًا للترادف (**`Aliasing`**): كل مرجع `&mut T` حصري لا يشير إليه مؤشّر نشط آخر، وكل `&T` ثابت لا يتغيّر ما لم يُغلَّف داخل **`UnsafeCell<T>`** — وخرق هذا العقد عبر المؤشّرات الخام يُعدّ **سلوكًا غير معرّفًا (`UB`) فوريًا** حتى في خيط واحد!
 
 **خريطة الدرس:** برنامج عملي قصير يعدّل قيمة عبر `UnsafeCell<T>` ← قواعد `Stacked`/`Tree Borrows` الثلاث ← أصل المؤشّر (`Provenance`) و`Strict Provenance` ← وسم المؤشّرات و`TaggedRef<'a, T>` ← تتبّع مكدّس الاستعارة ومخرج Miri ← ملحق التحصين (`LLVM noalias` و`PhantomPinned` و`UnsafePinned<T>`).
 
@@ -179,25 +179,24 @@ println!("tag={:#b}, value={val:#X}", tagged.addr() & TAG_MASK);
 
 ```rust
 use std::{marker::PhantomData, ptr::NonNull, thread};
-#[derive(Clone, Copy)]
 struct SharedView<'a, T>(NonNull<T>, PhantomData<&'a T>);
 // SAFETY: يطابق `&'a T` فالنقل آمن عبر الخيوط عند `T: Sync`.
 unsafe impl<T: Sync> Send for SharedView<'_, T> {}
 // SAFETY: المشاركة عبر الخيوط آمنة عند `T: Sync` دون تعديل داخلي.
 unsafe impl<T: Sync> Sync for SharedView<'_, T> {}
-impl<T: Copy> SharedView<'_, T> {
-    fn read(&self) -> T {
-        // SAFETY: `'a` يضمن حياة القيمة وعدم وجود كتابة متداخلة.
-        unsafe { *self.0.as_ref() }
-    }
+fn read<T: Copy>(v: &SharedView<'_, T>) -> T {
+    // SAFETY: `'a` يضمن حياة القيمة وعدم وجود كتابة متداخلة.
+    unsafe { *v.0.as_ref() }
 }
 let v = SharedView(NonNull::from(&42u64), PhantomData);
-let (a, b) = thread::scope(|s| (s.spawn(move || v.read()).join(), s.spawn(|| v.read()).join()));
-assert_eq!((a.unwrap(), b.unwrap()), (42, 42));
+let b = thread::scope(|s| s.spawn(|| read(&v)).join().unwrap());
+let a = thread::scope(|s| s.spawn(move || read(&v)).join().unwrap());
+println!("send={a}, sync={b}");
+// send=42, sync=42
 ```
 
 **شرح خطوةً بخطوة:**
-1. يربط `PhantomData<&'a T>` عمر `SharedView<'a, T>` بعمر `value` دون زيادة حجمه فوق حجم مؤشّر واحد.
+1. يربط `PhantomData<&'a T>` عمر `SharedView<'a, T>` بعمر القيمة `42u64` دون زيادة حجمه فوق حجم مؤشّر واحد.
 2. نقيد كلًا من `Send` و`Sync` بشرط `T: Sync`؛ فلو مرّرت `Cell<u64>` لرفضه المترجم فورًا.
 3. داخل `thread::scope` نختبر النقل (`move ||` عبر `Send`) والمشاركة (`||` عبر `Sync`) فيطبع `send=42, sync=42`. *(التنفيذ الكامل لـ `TaggedRef<'a, T>` بجميع دواله موجود في الملحق وفي [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)).*
 
@@ -236,6 +235,8 @@ help: <2842> was created by a SharedReadWrite retag at `let p: *mut i32 = r1;`
 help: <2842> was later invalidated by a Unique read access at `let _v = x;`
 ```
 
+بذلك يحدّد Miri بدقة لحظة اشتقاق الوسم `<2842>` ولحظة إبطاله عند قراءة `x` قبل أن يتحوّل الترادف إلى خطأ صامت في الإنتاج.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -254,19 +255,13 @@ help: <2842> was later invalidated by a Unique read access at `let _v = x;`
 
 ```rust
 use std::ptr;
-
 #[repr(C, packed)]
-struct Header {
-    tag: u8,
-    len: u32,
-}
+struct Header { tag: u8, len: u32 }
 
 let mut h = Header { tag: 1, len: 100 };
 let p_mut: *mut u32 = &raw mut h.len;
 // SAFETY: `p_mut` يشير إلى `h.len` الحيّ؛ و`write_unaligned` لا يشترط محاذاة.
-unsafe {
-    p_mut.write_unaligned(200);
-}
+unsafe { p_mut.write_unaligned(200); }
 let p_const: *const u32 = &raw const h.len;
 // SAFETY: `p_const` يشير إلى `h.len` المهيّأ؛ و`read_unaligned` لا يشترط محاذاة.
 let val = unsafe { ptr::read_unaligned(p_const) };
@@ -288,23 +283,16 @@ println!("tag={tag}, len={val}");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct RawPair {
-    a: i32,
-    b: i32,
-}
-
+struct RawPair { a: i32, b: i32 }
 impl RawPair {
     fn swap_fields(&mut self) {
         let base: *mut Self = self;
         // SAFETY: `a` و`b` حقلان متباعدان داخل نفس الكائن الصالح والمحاذى `self`.
         unsafe {
-            let pa = &raw mut (*base).a;
-            let pb = &raw mut (*base).b;
-            std::ptr::swap(pa, pb);
+            std::ptr::swap(&raw mut (*base).a, &raw mut (*base).b);
         }
     }
 }
-
 let mut p = RawPair { a: 1, b: 9 };
 p.swap_fields();
 assert_eq!((p.a, p.b), (9, 1));
@@ -363,7 +351,7 @@ define noundef i64 @update_and_read(
 
 ### 2. `PhantomPinned` والأنواع ذاتية الإشارة (`Pin<Rc<Self>>`)
 
-النوع ذو الإشارة الذاتية يحمل مؤشّرًا لحقل داخل نفسه؛ نقله بـ `mem::swap` يترك المؤشّر معلّقًا (**UAF**). إضافة **`PhantomPinned`** تُسقط سمة `Unpin` (`!Unpin`)، وإرجاع **`Pin<Rc<Self>>`** يمنع `DerefMut` (`&mut Self`) وإعادة وسم `Unique` الخاصة بـ `Box`:
+النوع ذو الإشارة الذاتية يحمل مؤشّرًا لحقل داخل نفسه؛ نقله بـ `mem::swap` يترك المؤشّر معلّقًا (**استخدام بعد التحرير — `UAF`**). إضافة **`PhantomPinned`** تُسقط سمة `Unpin` (`!Unpin`)، وإرجاع **`Pin<Rc<Self>>`** يمنع `DerefMut` (`&mut Self`) وإعادة وسم `Unique` الخاصة بـ `Box`:
 
 ```rust
 use std::cell::{Cell, UnsafeCell};
@@ -463,9 +451,9 @@ impl IntrusiveNode {
 }
 ```
 
-### 4. التنفيذ الكامل لـ `TaggedRef<'a, T>` (`Strict Provenance` + `T: Sync`)
+### 4. التنفيذ الكامل لـ `TaggedRef<'a, T>` (`Strict Provenance` الآمن + `T: Sync`)
 
-يجمع هذا الملحق تطبيق `TaggedRef<'a, T>` كاملًا بدوال `from_ref` و`tag` و`get` مع اختبار النقل والمشاركة عبر الخيوط (التنفيذ المرجعي الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)):
+يجمع هذا الملحق تطبيق `TaggedRef<'a, T>` كاملًا باستخدام واجهة **`NonNull::from(target).map_addr(|a| a | tag)`** الآمنة تمامًا دون أي حاجة إلى `unsafe { NonNull::new_unchecked(...) }`، مع اختبار النقل والمشاركة عبر الخيوط (التنفيذ المرجعي الكامل في [`tagged_ptr.rs`](../examples/level-07-unsafe-miri/src/tagged_ptr.rs)):
 
 ```rust
 use std::{marker::PhantomData, ptr::NonNull, thread};
@@ -483,9 +471,7 @@ impl<'a, T> TaggedRef<'a, T> {
     fn from_ref(target: &'a T, tag: usize) -> Self {
         let mask = align_of::<T>() - 1;
         assert!(tag <= mask);
-        let tagged = (target as *const T).map_addr(|a| a | tag).cast_mut();
-        // SAFETY: `target` مرجع حيّ غير صفري ومحاذٍ، لذا `a | tag` غير صفري.
-        let ptr = unsafe { NonNull::new_unchecked(tagged) };
+        let ptr = NonNull::from(target).map_addr(|a| a | tag);
         Self { inner: TaggedPtr(ptr), _marker: PhantomData }
     }
     fn tag(self) -> usize {

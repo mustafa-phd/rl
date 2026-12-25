@@ -1,6 +1,6 @@
 # 7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة (`Core Dumps`)
 
-بينما يفحص **Miri** كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **عبر حدود FFI**؛ وفي الإنتاج يوفّر **`tracing`** تتبّعًا مهيكَلًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة لحظة الانهيار.
+بينما يفحص **Miri** كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **عبر حدود واجهة الدوال الأجنبية (`FFI`)**؛ وفي الإنتاج يوفّر **`tracing`** تتبّعًا مهيكَلًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة لحظة الانهيار.
 
 > **حدود الملكية والترابط المنهجي:** هذا الدرس (**7.5**) هو المرجع الأساسي لمعقّمات LLVM عبر FFI، وتأسيس `tracing` (`Span`/`Event`)، وتحليل تفريغات النواة. لدمج المعقّمات مع `cargo-fuzz`/`AFL++` راجع [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير `tracing` عبر `OpenTelemetry`/`OTLP` راجع [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
@@ -156,6 +156,8 @@ thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` is not `Sync`
 [4. الإنتاج]      tracing (JSON Spans + skip للأسرار) + Core Dumps (split-debuginfo)
 ```
 
+بدمج هذه الطبقات الأربع، يُكشَف الخطأ في أبكر مرحلة ممكنة وتُختصر ساعات التشخيص الإنتاجي إلى دقائق معدودة.
+
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -194,28 +196,20 @@ println!("wrapped_ok={wrapped_ok}, checked_ok={checked_ok}");
 <summary>الحل المقترح</summary>
 
 ```rust
-struct AuditSpan<'a> {
-    op: &'a str,
-    id: u64,
-}
-
+struct AuditSpan<'a> { op: &'a str, id: u64 }
 impl<'a> AuditSpan<'a> {
     fn record(&self, ok: bool, detail: &str) -> String {
-        // تنبيه أمني: `format!` هنا للتبسيط التعليمي بصفر تبعيات فقط؛
-        // في الإنتاج استخدم `serde_json` أو `tracing-subscriber` لمنع حقن JSON.
-        format!(
-            "{{\"op\":\"{}\",\"id\":{},\"ok\":{},\"detail\":\"{}\"}}",
-            self.op, self.id, ok, detail
-        )
+        let (op, id) = (self.op, self.id);
+        // للتبسيط التعليمي فقط؛ في الإنتاج استخدم `serde_json` أو `tracing-subscriber`.
+        format!("{{\"op\":\"{op}\",\"id\":{id},\"ok\":{ok},\"detail\":\"{detail}\"}}")
     }
 }
-
 let span = AuditSpan { op: "verify_sig", id: 77 };
-let ok_log = span.record(true, "valid");
-let err_log = span.record(false, "bad_mac");
+let (ok_log, err_log) = (span.record(true, "valid"), span.record(false, "bad_mac"));
 assert!(ok_log.contains("\"ok\":true") && err_log.contains("\"ok\":false"));
-println!("{ok_log}\n{err_log}");
+println!("{ok_log}");
 // {"op":"verify_sig","id":77,"ok":true,"detail":"valid"}
+println!("{err_log}");
 // {"op":"verify_sig","id":77,"ok":false,"detail":"bad_mac"}
 ```
 
@@ -231,7 +225,7 @@ println!("{ok_log}\n{err_log}");
 
 | الأداة | ماذا تكتشف؟ | عبر C FFI؟ | التكلفة |
 | --- | --- | --- | --- |
-| **Miri** | كل UB في Rust (الترادف، Uninit، تسريب) | **لا** | بطيء (10×–100×) — لاختبارات الوحدة |
+| **Miri** | كل سلوك غير معرّف (`UB`) في Rust (الترادف، Uninit، تسريب) | **لا** | بطيء (10×–100×) — لاختبارات الوحدة |
 | **ASan** (`AddressSanitizer`) | Use-after-free، Buffer overflow، تسريب | **نعم** | ~2× — ممتاز لـ `unsafe` وFFI وFuzzing |
 | **LSan** (`LeakSanitizer`) | تسريب الذاكرة دون تتبّع كل قراءة/كتابة | **نعم** | شبه صفري — يفحص عند خروج العملية |
 | **HWASan** (`HWAddressSanitizer`) | UAF وOverflow بوسوم عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل من ASan |

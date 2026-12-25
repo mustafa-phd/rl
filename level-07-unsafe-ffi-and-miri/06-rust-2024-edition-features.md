@@ -10,7 +10,6 @@
 
 ```rust
 use std::ffi::c_int;
-
 // SAFETY: اسم الرمز `rl_clamp_pct` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub extern "C" fn rl_clamp_pct(v: c_int) -> c_int { v.clamp(0, 100) }
@@ -19,7 +18,6 @@ mod ffi {
     // SAFETY: يطابق التوقيع الدالة المصدَّرة `rl_clamp_pct` وهي كلية بلا شروط مسبقة.
     unsafe extern "C" { pub safe fn rl_clamp_pct(v: c_int) -> c_int; }
 }
-
 let raw_input: c_int = 140;
 let ptr: *const c_int = &raw const raw_input;
 // SAFETY: `raw_input` حيّ على المكدس والمؤشّر محاذٍ وصالح للقراءة.
@@ -34,43 +32,39 @@ println!("input={raw_input}, clamped={clamped}");
 
 ## 1. حدود FFI والرابط: `unsafe extern "C"`، `#[unsafe(...)]`، وحرفيات `c"..."`
 
-- **سمات الرابط `#[unsafe(...)]`:** سمات مثل **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`** قد تسبّب تصادم رموز الرابط (`ODR`) أو وضع بيانات في قسم غير متوافق (**UB صامت**)، لذا أصبحت تتطلب غلاف `unsafe(...)`.
-- **`unsafe extern "C"` والتمييز بين `safe fn` و`unsafe fn`:** إعلان كتلة `extern` نفسها يتطلب `unsafe` لأن خطأ توقيع ABI يسبّب UB؛ داخلها نُعلّم الدوال الكلّية الخالية من الشروط المسبقة بـ **`safe fn`** (فتُستدعى بلا `unsafe`) بينما تبقى الدوال المشروطة مثل `libc::abs` و`strlen` بصيغة **`unsafe fn`**.
+- **سمات الرابط `#[unsafe(...)]`:** سمات مثل **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`** قد تسبّب تصادم رموز الرابط (قاعدة التعريف الواحد — `ODR`) أو وضع بيانات في قسم غير متوافق (**UB صامت**)، لذا أصبحت تتطلب غلاف `unsafe(...)`.
+- **`unsafe extern "C"` والتمييز بين `safe fn` و`unsafe fn`:** إعلان كتلة `extern` نفسها يتطلب `unsafe` لأن خطأ توقيع الواجهة الثنائية للتطبيق (`ABI`) يسبّب UB؛ داخلها نُعلّم الدوال الكلّية الخالية من الشروط المسبقة بـ **`safe fn`** (فتُستدعى بلا `unsafe`) بينما تبقى الدوال المشروطة مثل `libc::abs` و`strlen` بصيغة **`unsafe fn`**.
 - **حرفيات نصوص C (`c"rust2024"`):** تُنتج مرجع **`&'static CStr`** منتهيًا ببايت `\0` وقت الترجمة بصفر تخصيص.
 
 ## مثال عملي: تصدير واستيراد دوال C ABI وحرفيات `c"..."` في Rust 2024
 
-### أ. التصدير بـ `#[unsafe(no_mangle)]` / `#[unsafe(export_name)]` واستيراد `safe fn`
+### أ. التصدير بـ `#[unsafe(export_name)]` واستيراد `safe fn`
 
-**المشكلة:** كيف نفرّق في Rust 2024 بين دالة C كلّية خالية من الشروط المسبقة (`safe fn`) وبين تصدير رمز رابط قد يتصادم اسمه (`#[unsafe(export_name)]`)؟
+**المشكلة:** كيف نفرّق في Rust 2024 بين دالة C كلّية خالية من الشروط المسبقة (`safe fn`) وبين تصدير رمز رابط باسم مخصّص قد يتصادم مع رموز أخرى (`#[unsafe(export_name)]`)؟
 
-**التشبيه:** تخيّل **سجّل أسماء تجارية موحّدًا**: تسجيل اسم عام (`#[unsafe(no_mangle)]` أو `export_name`) مسؤولية خطرة لأن تكرار الاسم يفسد الرابط، أما دالة كلّية مثل `clamp_percent_c` فتعمل كـ **آلة حاسبة لا تقبل أي مدخل غير صالح** فيجوز استيرادها كـ `safe fn` داخل `unsafe extern "C"`؛ ويتوقف التشبيه عند أي دالة قد تسبّب فيضانًا أو تتوقع مؤشّرًا غير صفري.
+**التشبيه:** تخيّل **سجّل أسماء تجارية موحّدًا**: تسجيل اسم عام (`#[unsafe(no_mangle)]` أو `export_name`) مسؤولية خطرة لأن تكرار الاسم يفسد الرابط، أما دالة كلّية مثل `add_sat` فتعمل كـ **آلة حاسبة لا تقبل أي مدخل غير صالح** فيجوز استيرادها كـ `safe fn` داخل `unsafe extern "C"`؛ ويتوقف التشبيه عند أي دالة قد تسبّب فيضانًا أو تتوقع مؤشّرًا غير صفري.
 
 ```rust
 use std::ffi::c_int;
 mod c_abi {
     use std::ffi::c_int;
-    // SAFETY: اسم الرمز `clamp_percent_c` فريد ولا يتصادم مع رموز الرابط.
-    #[unsafe(no_mangle)]
-    pub extern "C" fn clamp_percent_c(v: c_int) -> c_int { v.clamp(0, 100) }
     // SAFETY: اسم الرمز `rl_add_saturating_c` فريد ولا يتصادم مع رموز الرابط.
     #[unsafe(export_name = "rl_add_saturating_c")]
     pub extern "C" fn add_sat(a: c_int, b: c_int) -> c_int { a.saturating_add(b) }
 }
-// SAFETY: تطابق التوقيعات الدوال المصدَّرة أعلاه وكلتاهما كليتان بلا شروط مسبقة.
+// SAFETY: يطابق التوقيع الدالة المصدَّرة أعلاه وهي كلية بلا شروط مسبقة.
 unsafe extern "C" {
-    safe fn clamp_percent_c(v: c_int) -> c_int;
     #[link_name = "rl_add_saturating_c"]
     safe fn add_saturating_c(a: c_int, b: c_int) -> c_int;
 }
-println!("pct={}, sat={}", clamp_percent_c(180), add_saturating_c(c_int::MAX, 10));
-// pct=100, sat=2147483647
+println!("sat={}", add_saturating_c(c_int::MAX, 10));
+// sat=2147483647
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُصدّر الوحدة `c_abi` دالتين بسمتَي `#[unsafe(no_mangle)]` و`#[unsafe(export_name = "...")]` الإلزاميتين في Rust 2024.
-2. تُستورَدان داخل `unsafe extern "C"` كـ `safe fn` لأنهما كليتان لا تملكان أي شرط مسبق.
-3. نستدعيهما مباشرةً في كود آمن دون كتلة `unsafe` فيطبع `pct=100, sat=2147483647`.
+1. تُصدّر الوحدة `c_abi` الدالة بسمة `#[unsafe(export_name = "rl_add_saturating_c")]` الإلزامية في Rust 2024.
+2. تُستورَد داخل `unsafe extern "C"` بسمة `#[link_name = ...]` كـ `safe fn` لأنها كلية بلا أي شرط مسبق.
+3. نستدعيها مباشرةً في كود آمن دون كتلة `unsafe` فيطبع `sat=2147483647`.
 
 ### ب. دوال `unsafe fn` المشروطة وحرفيات نصوص C (`c"..."`)
 
@@ -80,7 +74,6 @@ println!("pct={}, sat={}", clamp_percent_c(180), add_saturating_c(c_int::MAX, 10
 
 ```rust
 use std::ffi::{c_char, c_int};
-
 // SAFETY: تطابق التوقيعات دوال `abs` و`strlen` القياسية في `libc` وفق `C ABI`.
 unsafe extern "C" {
     // تبقى unsafe لأن abs(c_int::MIN) يسبّب فيضان عدد صحيح بإشارة (UB) في ISO C
@@ -88,7 +81,6 @@ unsafe extern "C" {
     // تبقى unsafe لأن strlen تشترط نصًا منتهيًا بـ NUL
     unsafe fn strlen(s: *const c_char) -> usize;
 }
-
 // SAFETY: `-9 != c_int::MIN` لذا لا يقع فيضان إشارة في `libc::abs`.
 let mag = unsafe { abs(-9) };
 // SAFETY: `c"rust2024"` نص C ثابت ومنتهٍ بـ NUL طوال استدعاء `strlen`.
@@ -214,8 +206,7 @@ println!("v={v}");
 <details><summary>الحل المقترح</summary>
 
 ```rust
-/// # Safety
-/// يجب أن يكون `flags` محاذًى وصالحًا للقراءة والكتابة لـ `u32` مهيّأ دون ترادف نشط.
+/// # Safety: يجب أن يكون `flags` محاذًى وصالحًا للقراءة والكتابة لـ `u32` دون ترادف.
 unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32 {
     // SAFETY: يضمن عقد `# Safety` صلاحية ومحاذاة `flags` وعدم ترادفه.
     unsafe {
@@ -223,18 +214,13 @@ unsafe fn toggle_flag_bit(flags: *mut u32, mask: u32) -> u32 {
         *flags
     }
 }
-
 let mut reg = 0b0101u32;
-let p_mut: *mut u32 = &raw mut reg;
-// SAFETY: `p_mut` مشتق من `reg` الحيّ والمحاذى دون مراجع متداخلة.
-let updated = unsafe { toggle_flag_bit(p_mut, 0b0011) };
-
-let p_const: *const u32 = &raw const reg;
-// SAFETY: انتهى استخدام `p_mut` قبل اشتقاق `p_const`، و`reg` حيّ ومهيّأ.
-let observed = unsafe { *p_const };
-assert_eq!((updated, observed), (0b0110, 0b0110));
-println!("flags={updated:#06b}");
-// flags=0b0110
+// SAFETY: `&raw mut reg` يشير إلى `reg` الحيّ والمحاذى دون مراجع متداخلة.
+let updated = unsafe { toggle_flag_bit(&raw mut reg, 0b0011) };
+// SAFETY: انتهى التعديل و`reg` حيّ ومهيّأ.
+let observed = unsafe { *(&raw const reg) };
+println!("updated={updated:#06b}, observed={observed:#06b}");
+// updated=0b0110, observed=0b0110
 ```
 
 </details>
