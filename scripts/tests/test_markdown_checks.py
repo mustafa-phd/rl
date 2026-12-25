@@ -4231,6 +4231,20 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
                 verify_course.verify_rust_block_line_length(clean_block, root, clean_errors)
                 self.assertEqual(clean_errors, [], (rel_str, clean_errors))
 
+            l5_path = root / "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md"
+            l5_path.parent.mkdir(parents=True, exist_ok=True)
+            l5_block = verify_course.CodeBlock(
+                file_path=l5_path,
+                line_no=30,
+                info="rust",
+                body=long_guard,
+                fence_len=3,
+                end_line=32,
+            )
+            l5_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(l5_block, root, l5_errors)
+            self.assertEqual(l5_errors, [], l5_errors)
+
     def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
         self.assertFalse(
             hasattr(verify_course, "JAMMED_RUST_LINE_RATCHET"),
