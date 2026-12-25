@@ -457,7 +457,10 @@ make_fn!(hello);
 ```rust
 macro_rules! twice_sum { ($x:expr) => { $x + $x }; }
 let mut n = 0;
-let mut inc = || { n += 1; n };
+let mut inc = || {
+    n += 1;
+    n
+};
 let res = twice_sum!(inc());
 println!("res={res}, n={n}");
 ```

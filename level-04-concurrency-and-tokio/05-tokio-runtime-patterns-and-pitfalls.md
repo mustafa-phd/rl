@@ -97,7 +97,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }}
     });
     tx.send("طلب-1".into()).await?;
-    tokio::signal::ctrl_c().await?; cancel.cancel(); handle.await?; Ok(())
+    tokio::signal::ctrl_c().await?;
+    cancel.cancel();
+    handle.await?;
+    Ok(())
 }
 ```
 
@@ -110,11 +113,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 > ```
 
 ### محاكاة محلية (بـ `std` فقط) للضغط العكسي والإيقاف النظيف
+
+قبل ربط `tokio` في مشروعك، يمكنك التحقق من آلية الضغط العكسي والإيقاف النظيف بالمكتبة القياسية وحدها عبر `std::sync::mpsc::sync_channel`: ترفض القناة المحدودة الطلبات الزائدة بدل استنزاف الذاكرة، وفور إسقاط المرسل (`drop(tx)`) يستنزف المستقبِل ما تبقى في المخزن المؤقت ثم ينهي الحلقة بأمان:
+
 ```rust
 use std::sync::mpsc;
 
 let (tx, rx) = mpsc::sync_channel::<&str>(2); // سعة 2 تفرض Backpressure
-tx.try_send("req-1").unwrap(); tx.try_send("req-2").unwrap();
+tx.try_send("req-1").unwrap();
+tx.try_send("req-2").unwrap();
 assert!(tx.try_send("req-3").is_err()); // القناة ممتلئة: لا تخصيص غير محدود!
 drop(tx); // إغلاق المرسل يُنهي حلقة المستقبِل بنظافة (Graceful Drain)
 let drained: Vec<_> = rx.iter().collect();
@@ -323,6 +330,8 @@ async fn shutdown_and_drain(tx: mpsc::Sender<String>, mut rx: mpsc::Receiver<Str
 | **`tokio::task::block_in_place`** | استدعاء حاجب نادر يحتاج استعارة مراجع غير `'static` على `multi_thread` فقط | يحوّل العامل الحالي مؤقتًا إلى خيط حاجب ويهجّر طابوره | **ينهار بـ `panic!`** على `current_thread` ويجمّد الفروع الشقيقة في `select!` |
 
 ### 3. تقييد `spawn_blocking` بـ `Arc<Semaphore>` وعزل `rayon::ThreadPool` عبر `oneshot`
+
+لحماية مجمّع `spawn_blocking` من تضخم الخيوط عند الضغط، نغلفه بتصريح **`OwnedSemaphorePermit`** يدخل بالملكية إلى داخل الإغلاق الحاجب (إما بإسقاط حمل فوري عبر `try_acquire_owned` أو ضغط عكسي عبر `acquire_owned`)، بينما نُرحّل الحسابات الكثيفة على المعالج إلى **`rayon::ThreadPool`** ونعيد نتيجتها عبر قناة **`oneshot`** حتى لا تتنافس الحوسبة مع مفاعِل I/O:
 
 ```rust
 // [خارجي: يتطلب حزم tokio و rayon] تقييد spawn_blocking بـ Semaphore + عزل CPU في rayon
@@ -550,6 +559,8 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts, j.max_a
 
 ### 4. مجمّع العمّال المحدود والإيقاف الآمن (`Semaphore` + `JoinSet` + `CancellationToken`)
 
+في مجمّع العمّال الإنتاجي نرتّب الحماية بثلاث خطوات مترابطة: نحجز تصريح **`Semaphore`** أولًا *قبل* سحب أي عقد إيجار من قاعدة البيانات حتى لا تتراكم مهام محجوزة بلا عامل، ونُطلق كل عامل داخل **`JoinSet`** مع رمز إلغاء فرعي (`child_token`)، وعند وصول `SIGTERM` نوقف السحب فورًا ثم نُصرّف المهام الجارية ضمن مهلة **`shutdown_grace`**:
+
 ```rust
 // [خارجي: يتطلب حزم tokio و tokio-util] مجمّع عمّال محدود لطابور دائم مع إيقاف آمن
 use std::sync::Arc;
@@ -730,7 +741,10 @@ fn assert_send<F: std::future::Future + Send>(_f: F) {}
 let counter = Arc::new(Mutex::new(0u32));
 let c = Arc::clone(&counter);
 assert_send(async move {
-    { let mut guard = c.lock().unwrap(); *guard += 1; }
+    {
+        let mut guard = c.lock().unwrap();
+        *guard += 1;
+    }
     std::future::ready(()).await;
 });
 println!("Send future verified");

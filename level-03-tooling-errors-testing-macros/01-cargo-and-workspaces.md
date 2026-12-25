@@ -133,15 +133,20 @@ use std::{env, fs, path::PathBuf};
 
 // 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة `cargo::` منذ Rust 1.77.0)
 println!("cargo::rerun-if-changed=build.rs");
+// cargo::rerun-if-changed=build.rs
 println!("cargo::rerun-if-changed=schema/protocol.txt");
+// cargo::rerun-if-changed=schema/protocol.txt
 println!("cargo::rerun-if-env-changed=BUILD_PROFILE_TAG");
+// cargo::rerun-if-env-changed=BUILD_PROFILE_TAG
 // 2) تسجيل علم cfg مخصّص حتى لا يُطلق rustc تحذير unexpected_cfgs (منذ Rust 1.80.0)
 println!("cargo::rustc-check-cfg=cfg(strict_audit)");
+// cargo::rustc-check-cfg=cfg(strict_audit)
 
 let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
 if tag.trim().is_empty() {
     // 3) خطأ بناء منظّم إلى Cargo بدل panic! (استقرّ في Rust 1.84.0)
     println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
+    // cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا
     std::process::exit(1);
 }
 

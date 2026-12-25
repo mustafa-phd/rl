@@ -80,7 +80,11 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 
 ```rust
 mod lib_v1 {
-    pub struct Config { pub port: u16, pub tls: bool } // إضافة حقل pub جديد تكسر البناء الحرفي!
+    // إضافة حقل pub جديد تكسر البناء الحرفي لدى المستخدمين!
+    pub struct Config {
+        pub port: u16,
+        pub tls: bool,
+    }
 }
 // ❌ مستخدم المكتبة يبني Config { port: 8080 } بعد إضافة حقل pub في v1.1 (كسر SemVer!)
 let _c = lib_v1::Config { port: 8080 }; // E0063: missing field `tls`
