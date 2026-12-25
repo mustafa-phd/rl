@@ -44,7 +44,7 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - فحص التداخلات الشامل بالذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **111 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` المقاوم للانهيار على القرص بلقطة `DJOB0001` واختبارات نقل `OwnedSemaphorePermit`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **115 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0002` محمية بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom

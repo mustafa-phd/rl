@@ -6,7 +6,8 @@
 
 use level_04_tokio::blocking_isolation::{BoundedBlockingPool, DedicatedCpuPool};
 use level_04_tokio::durable_queue::{
-    DurableJobStore, EnqueueOutcome, JobError, JobStatus, WorkerPoolConfig, run_bounded_worker_pool,
+    DurableJobStore, EnqueueOutcome, JobError, JobStatus, PoolTermination, WorkerPoolConfig,
+    run_bounded_worker_pool,
 };
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -38,23 +39,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Dedicated CPU pool (oneshot): digest={hash_like:#x}");
     cpu_pool.shutdown().await;
 
-    // 3) طابور مهام دائم على القرص (temp file + sync_all + atomic rename + dir fsync)
+    // 3) طابور مهام دائم على القرص عبر spawn_blocking (DJOB0002 + CRC32 + Persist-Before-Commit)
     let tmp_dir =
         std::env::temp_dir().join(format!("level_04_tokio_example_{}", std::process::id()));
     let snapshot_path = tmp_dir.join("jobs.snapshot");
-    let store = DurableJobStore::open(&snapshot_path)?;
+    let store = DurableJobStore::open(&snapshot_path).await?;
     let now = Instant::now();
     let three_attempts = const { NonZeroU32::new(3).unwrap() };
     let two_attempts = const { NonZeroU32::new(2).unwrap() };
-    let EnqueueOutcome::Enqueued(first_id) =
-        store.enqueue("order:101:email", "send-receipt", three_attempts, now)?
+    let EnqueueOutcome::Enqueued(first_id) = store
+        .enqueue("order:101:email", "send-receipt", three_attempts, now)
+        .await?
     else {
         unreachable!("first enqueue must succeed");
     };
     // إدراج مكرر بنفس مفتاح عدم التكرار يُتجاهل بأمان
-    let dup = store.enqueue("order:101:email", "send-receipt", three_attempts, now)?;
-    let EnqueueOutcome::Enqueued(second_id) =
-        store.enqueue("order:102:poison", "poison-payload", two_attempts, now)?
+    let dup = store
+        .enqueue("order:101:email", "send-receipt", three_attempts, now)
+        .await?;
+    let EnqueueOutcome::Enqueued(second_id) = store
+        .enqueue("order:102:poison", "poison-payload", two_attempts, now)
+        .await?
     else {
         unreachable!("second enqueue must succeed");
     };
@@ -106,10 +111,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let report = worker.await?;
     println!("تقرير مجمّع العمّال: {report:?}");
+    assert_eq!(report.termination, PoolTermination::GracefulShutdown);
+    assert_eq!(report.store_errors, 0);
     drop(store);
 
     // محاكاة إعادة التشغيل: إعادة فتح المخزن من القرص والتحقق من استرداد الحالات
-    let recovered = DurableJobStore::open(&snapshot_path)?;
+    let recovered = DurableJobStore::open(&snapshot_path).await?;
     println!(
         "بعد إعادة الفتح من القرص — المهمة 1: {:?} | المهمة 2: {:?}",
         recovered.get_job(first_id).map(|j| j.status),
