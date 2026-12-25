@@ -28,15 +28,75 @@ pub struct CacheKeyRequest<'a> {
     pub headers: &'a [(&'a str, &'a str)],
 }
 
-/// سياسة تطبيع مفتاح الكاش ومنع التسميم والخداع.
-#[derive(Debug, Clone, Copy)]
+/// مستوى الثقة بالوكيل العكسي عند تطبيع مفتاح الكاش.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyTrust {
+    /// اتصال مباشر من حافة غير موثوقة: تُرفض ترويسات التسميم غير المفهرَسة (`X-Forwarded-*`، `Forwarded`، ...).
+    Untrusted,
+    /// اتصال عبر وكيل عكسي موثوق: تُقبل ترويسات الوكيل دون إدخالها في مفتاح الكاش المعياري.
+    TrustedReverseProxy,
+}
+
+/// سياسة تطبيع مفتاح الكاش ومنع التسميم والخداع (بحقول خاصة لمنع تجاوز الفشل المغلق).
+///
+/// محاولة إنشاء السياسة بحقولها مباشرةً من خارج الوحدة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use level_06_web_security::protocol::{CacheKeyPolicy, ProxyTrust};
+///
+/// let _raw = CacheKeyPolicy {
+///     allowed_query_params: &["lang"],
+///     sensitive_prefixes: &["/account"],
+///     proxy_trust: ProxyTrust::TrustedReverseProxy,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheKeyPolicy<'a> {
     /// أسماء معاملات الاستعلام المسموح بدخولها في مفتاح الكاش فقط.
-    pub allowed_query_params: &'a [&'a str],
+    allowed_query_params: &'a [&'a str],
     /// بادئات المسارات الحساسة/المصادَق عليها التي يُمنع خلطها بامتدادات ثابتة (Cache Deception).
-    pub sensitive_prefixes: &'a [&'a str],
-    /// هل الطلب قادم عبر وكيل عكسي موثوق؟ إذا `false` تُرفض ترويسات `X-Forwarded-*`/`X-Original-URL`.
-    pub trusted_proxy: bool,
+    sensitive_prefixes: &'a [&'a str],
+    /// مستوى الثقة بالوكيل العكسي: عند [`ProxyTrust::Untrusted`] تُرفض ترويسات التسميم غير المفهرَسة.
+    proxy_trust: ProxyTrust,
+}
+
+impl<'a> CacheKeyPolicy<'a> {
+    /// ينشئ سياسة كاش بفشل مغلق لحافة غير موثوقة ([`ProxyTrust::Untrusted`]).
+    #[inline]
+    pub const fn untrusted_edge(
+        allowed_query_params: &'a [&'a str],
+        sensitive_prefixes: &'a [&'a str],
+    ) -> Self {
+        Self {
+            allowed_query_params,
+            sensitive_prefixes,
+            proxy_trust: ProxyTrust::Untrusted,
+        }
+    }
+
+    /// يضبط مستوى الثقة بالوكيل العكسي صراحةً عبر [`ProxyTrust`].
+    #[inline]
+    pub const fn with_proxy_trust(mut self, proxy_trust: ProxyTrust) -> Self {
+        self.proxy_trust = proxy_trust;
+        self
+    }
+
+    /// يعيد قائمة معاملات الاستعلام المسموح بها للقراءة فقط.
+    #[inline]
+    pub const fn allowed_query_params(&self) -> &'a [&'a str] {
+        self.allowed_query_params
+    }
+
+    /// يعيد قائمة بادئات المسارات الحساسة للقراءة فقط.
+    #[inline]
+    pub const fn sensitive_prefixes(&self) -> &'a [&'a str] {
+        self.sensitive_prefixes
+    }
+
+    /// يعيد مستوى الثقة بالوكيل العكسي للقراءة فقط.
+    #[inline]
+    pub const fn proxy_trust(&self) -> ProxyTrust {
+        self.proxy_trust
+    }
 }
 
 const UNKEYED_POISON_HEADERS: &[&str] = &[
@@ -231,15 +291,18 @@ fn validate_cache_request_head<'a>(
         return Err(CacheError::CachePolicyViolation);
     };
 
-    if !policy.trusted_proxy {
-        for &(hdr, _) in req.headers {
-            if UNKEYED_POISON_HEADERS
-                .iter()
-                .any(|unkeyed| hdr.eq_ignore_ascii_case(unkeyed))
-            {
-                return Err(CacheError::CachePolicyViolation);
+    match policy.proxy_trust {
+        ProxyTrust::Untrusted => {
+            for &(hdr, _) in req.headers {
+                if UNKEYED_POISON_HEADERS
+                    .iter()
+                    .any(|unkeyed| hdr.eq_ignore_ascii_case(unkeyed))
+                {
+                    return Err(CacheError::CachePolicyViolation);
+                }
             }
         }
+        ProxyTrust::TrustedReverseProxy => {}
     }
 
     Ok(ValidatedCacheHead {
@@ -276,13 +339,9 @@ fn canonicalize_cache_path(raw_path: &str) -> Result<(Cow<'_, str>, Cow<'_, str>
     for (idx, raw_seg) in raw_path.split('/').enumerate() {
         let (decoded_seg, seg_changed) =
             strict_percent_decode_once(raw_seg).ok_or(CacheError::CachePolicyViolation)?;
-        if seg_changed {
-            // رفض الترميز النسبي متعدد الطبقات (مثل %252ecss أو %252F)
-            let (_, second_changed) =
-                strict_percent_decode_once(&decoded_seg).ok_or(CacheError::CachePolicyViolation)?;
-            if second_changed {
-                return Err(CacheError::CachePolicyViolation);
-            }
+        if seg_changed && decoded_seg.as_bytes().contains(&b'%') {
+            // رفض الترميز النسبي متعدد الطبقات أو '%' متبقٍ بصفر تخصيص (مثل %252ecss أو %252F)
+            return Err(CacheError::CachePolicyViolation);
         }
         if decoded_seg.contains('\\')
             || decoded_seg.contains('#')
@@ -393,19 +452,10 @@ fn collect_canonical_query_params<'a>(
                 strict_percent_decode_once(raw_k).ok_or(CacheError::CachePolicyViolation)?;
             let (decoded_v, v_changed) =
                 strict_percent_decode_once(raw_v).ok_or(CacheError::CachePolicyViolation)?;
-            if k_changed {
-                let (_, k_second) = strict_percent_decode_once(&decoded_k)
-                    .ok_or(CacheError::CachePolicyViolation)?;
-                if k_second {
-                    return Err(CacheError::CachePolicyViolation);
-                }
-            }
-            if v_changed {
-                let (_, v_second) = strict_percent_decode_once(&decoded_v)
-                    .ok_or(CacheError::CachePolicyViolation)?;
-                if v_second {
-                    return Err(CacheError::CachePolicyViolation);
-                }
+            if (k_changed && decoded_k.as_bytes().contains(&b'%'))
+                || (v_changed && decoded_v.as_bytes().contains(&b'%'))
+            {
+                return Err(CacheError::CachePolicyViolation);
             }
             if decoded_k.contains(';')
                 || decoded_v.contains(';')
@@ -780,11 +830,10 @@ mod tests {
 
     #[test]
     fn canonicalize_cache_key_validates_scheme_and_host_strictly() {
-        let policy = CacheKeyPolicy {
-            allowed_query_params: &[],
-            sensitive_prefixes: &[],
-            trusted_proxy: false,
-        };
+        let policy = CacheKeyPolicy::untrusted_edge(&[], &[]);
+        assert_eq!(policy.proxy_trust(), ProxyTrust::Untrusted);
+        assert!(policy.allowed_query_params().is_empty());
+        assert!(policy.sensitive_prefixes().is_empty());
         let base = CacheKeyRequest {
             method: "GET",
             scheme: "HTTPS",
@@ -850,11 +899,7 @@ mod tests {
 
     #[test]
     fn canonicalize_cache_key_normalizes_ipv6_and_elides_default_ports() {
-        let policy = CacheKeyPolicy {
-            allowed_query_params: &[],
-            sensitive_prefixes: &[],
-            trusted_proxy: false,
-        };
+        let policy = CacheKeyPolicy::untrusted_edge(&[], &[]);
         let base = CacheKeyRequest {
             method: "GET",
             scheme: "https",
@@ -940,11 +985,10 @@ mod tests {
 
     #[test]
     fn canonicalize_cache_key_spills_above_inline_cap_and_rejects_hpp_duplicates() {
-        let policy = CacheKeyPolicy {
-            allowed_query_params: &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
-            sensitive_prefixes: &[],
-            trusted_proxy: false,
-        };
+        let policy = CacheKeyPolicy::untrusted_edge(
+            &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
+            &[],
+        );
         let base = CacheKeyRequest {
             method: "GET",
             scheme: "https",
@@ -1004,6 +1048,34 @@ mod tests {
                 &policy,
             ),
             Err(CacheError::CachePolicyViolation)
+        );
+    }
+
+    #[test]
+    fn cache_key_policy_proxy_trust_enforces_unkeyed_header_boundary() {
+        let untrusted = CacheKeyPolicy::untrusted_edge(&["lang"], &["/account"]);
+        let trusted = untrusted.with_proxy_trust(ProxyTrust::TrustedReverseProxy);
+        assert_eq!(untrusted.proxy_trust(), ProxyTrust::Untrusted);
+        assert_eq!(trusted.proxy_trust(), ProxyTrust::TrustedReverseProxy);
+        assert_eq!(trusted.allowed_query_params(), &["lang"]);
+        assert_eq!(trusted.sensitive_prefixes(), &["/account"]);
+
+        let proxied_req = CacheKeyRequest {
+            method: "GET",
+            scheme: "https",
+            canonical_host: "api.example.com",
+            path: "/docs",
+            query: Some("lang=ar"),
+            body_len: 0,
+            headers: &[("X-Forwarded-Host", "edge.internal")],
+        };
+        assert_eq!(
+            canonicalize_cache_key(&proxied_req, &untrusted),
+            Err(CacheError::CachePolicyViolation)
+        );
+        assert_eq!(
+            canonicalize_cache_key(&proxied_req, &trusted),
+            Ok("GET https://api.example.com/docs?lang=ar".to_string())
         );
     }
 }

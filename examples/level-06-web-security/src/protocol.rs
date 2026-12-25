@@ -37,8 +37,8 @@ pub mod webhook;
 use thiserror::Error;
 
 pub use cache::{
-    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, canonicalize_cache_key,
-    validate_cache_response_headers,
+    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, ProxyTrust,
+    canonicalize_cache_key, validate_cache_response_headers,
 };
 pub use concurrency::{
     AtomicQuotaGuard, IdempotentReservationGuard, ReservationError, ReservationOutcome,
@@ -56,8 +56,8 @@ pub use smuggling::{
     validate_chunked_body, validate_chunked_body_with_limits, validate_h2_downgrade_headers,
 };
 pub use ssrf::{
-    PinnedWebhookTarget, SsrfError, is_safe_ssrf_ip, validate_pinned_webhook_target,
-    validate_ssrf_socket_addr,
+    PinnedWebhookTarget, SsrfError, is_safe_ssrf_ip, looks_like_legacy_numeric_ipv4,
+    validate_pinned_webhook_target, validate_ssrf_socket_addr,
 };
 pub use webhook::{WebhookError, WebhookVerifier};
 

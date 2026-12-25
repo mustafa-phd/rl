@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 mod sealed {
@@ -152,6 +152,38 @@ impl sealed::Sealed for Validated {}
 impl PolicyState for Unvalidated {}
 impl PolicyState for Validated {}
 
+/// سياسة قدرات Linux (`Capabilities`) لعملية الحاوية المعزولة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityPolicy {
+    /// إسقاط جميع قدرات Linux (`CAP_*`) قبل تشغيل الحمل غير الموثوق (الافتراضي المحصَّن).
+    DropAll,
+    /// الإبقاء على القدرات الافتراضية (يُرفض عند التحقق من خط الأساس).
+    RetainDefault,
+}
+
+/// وضع تثبيت نظام الملفات الجذري (`rootfs`) داخل الحاوية المعزولة.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootfsMode {
+    /// تثبيت نظام الملفات الجذري للقراءة فقط (`read-only rootfs`) (الافتراضي المحصَّن).
+    ReadOnly,
+    /// تثبيت نظام الملفات الجذري قابلًا للكتابة (يُرفض عند التحقق من خط الأساس).
+    Writable,
+}
+
+fn serialize_capability_policy<S: Serializer>(
+    policy: &CapabilityPolicy,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(matches!(policy, CapabilityPolicy::DropAll))
+}
+
+fn serialize_rootfs_mode<S: Serializer>(
+    mode: &RootfsMode,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(matches!(mode, RootfsMode::ReadOnly))
+}
+
 /// سياسة عزل لحاوية/عملية Linux تجمع بين `seccomp` و `Capabilities` و `Cgroups v2`
 /// بآلة حالة مختومة (`Unvalidated` -> `Validated`) تمنع فحص `seccomp` قبل التحقق من خط الأساس.
 ///
@@ -172,8 +204,13 @@ impl PolicyState for Validated {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IsolationPolicy<State: PolicyState = Unvalidated> {
     allowed_syscalls: BTreeSet<Cow<'static, str>>,
-    drop_all_caps: bool,
-    read_only_rootfs: bool,
+    #[serde(
+        rename = "drop_all_caps",
+        serialize_with = "serialize_capability_policy"
+    )]
+    capabilities: CapabilityPolicy,
+    #[serde(rename = "read_only_rootfs", serialize_with = "serialize_rootfs_mode")]
+    rootfs_mode: RootfsMode,
     memory_limit_bytes: u64,
     pids_limit: u32,
     #[serde(skip)]
@@ -187,27 +224,39 @@ impl<State: PolicyState> IsolationPolicy<State> {
         &self.allowed_syscalls
     }
 
+    /// سياسة قدرات Linux (`Capabilities`) المضبوطة على السياسة.
+    #[inline]
+    pub const fn capability_policy(&self) -> CapabilityPolicy {
+        self.capabilities
+    }
+
     /// هل تم إسقاط جميع قدرات Linux (`Capabilities`) أم لا.
     #[inline]
-    pub fn drop_all_caps(&self) -> bool {
-        self.drop_all_caps
+    pub const fn drop_all_caps(&self) -> bool {
+        matches!(self.capabilities, CapabilityPolicy::DropAll)
+    }
+
+    /// وضع تثبيت نظام الملفات الجذري (`rootfs`) المضبوط على السياسة.
+    #[inline]
+    pub const fn rootfs_mode(&self) -> RootfsMode {
+        self.rootfs_mode
     }
 
     /// هل نظام الملفات الجذري مثبّت للقراءة فقط (`read-only rootfs`) أم لا.
     #[inline]
-    pub fn read_only_rootfs(&self) -> bool {
-        self.read_only_rootfs
+    pub const fn read_only_rootfs(&self) -> bool {
+        matches!(self.rootfs_mode, RootfsMode::ReadOnly)
     }
 
     /// سقف ذاكرة `Cgroups v2` بالبايت.
     #[inline]
-    pub fn memory_limit_bytes(&self) -> u64 {
+    pub const fn memory_limit_bytes(&self) -> u64 {
         self.memory_limit_bytes
     }
 
     /// سقف عدد العمليات/الخيوط (`pids.max`).
     #[inline]
-    pub fn pids_limit(&self) -> u32 {
+    pub const fn pids_limit(&self) -> u32 {
         self.pids_limit
     }
 }
@@ -310,8 +359,16 @@ impl<'de> Deserialize<'de> for IsolationPolicy<Unvalidated> {
         let wire = IsolationPolicyWire::deserialize(deserializer)?;
         Ok(Self {
             allowed_syscalls: wire.allowed_syscalls.0,
-            drop_all_caps: wire.drop_all_caps,
-            read_only_rootfs: wire.read_only_rootfs,
+            capabilities: if wire.drop_all_caps {
+                CapabilityPolicy::DropAll
+            } else {
+                CapabilityPolicy::RetainDefault
+            },
+            rootfs_mode: if wire.read_only_rootfs {
+                RootfsMode::ReadOnly
+            } else {
+                RootfsMode::Writable
+            },
             memory_limit_bytes: wire.memory_limit_bytes,
             pids_limit: wire.pids_limit,
             _state: PhantomData,
@@ -337,8 +394,8 @@ impl IsolationPolicy<Unvalidated> {
 
         Self {
             allowed_syscalls,
-            drop_all_caps: true,
-            read_only_rootfs: true,
+            capabilities: CapabilityPolicy::DropAll,
+            rootfs_mode: RootfsMode::ReadOnly,
             memory_limit_bytes: 256 * 1024 * 1024,
             pids_limit: 64,
             _state: PhantomData,
@@ -351,15 +408,15 @@ impl IsolationPolicy<Unvalidated> {
         self
     }
 
-    /// يضبط خيار إسقاط قدرات Linux قبل التحقق من خط الأساس.
-    pub fn with_drop_all_caps(mut self, drop_all_caps: bool) -> Self {
-        self.drop_all_caps = drop_all_caps;
+    /// يضبط سياسة قدرات Linux (`Capabilities`) قبل التحقق من خط الأساس.
+    pub fn with_capability_policy(mut self, capabilities: CapabilityPolicy) -> Self {
+        self.capabilities = capabilities;
         self
     }
 
-    /// يضبط خيار تثبيت نظام الملفات الجذري للقراءة فقط قبل التحقق من خط الأساس.
-    pub fn with_read_only_rootfs(mut self, read_only_rootfs: bool) -> Self {
-        self.read_only_rootfs = read_only_rootfs;
+    /// يضبط وضع تثبيت نظام الملفات الجذري (`rootfs`) قبل التحقق من خط الأساس.
+    pub fn with_rootfs_mode(mut self, rootfs_mode: RootfsMode) -> Self {
+        self.rootfs_mode = rootfs_mode;
         self
     }
 
@@ -380,11 +437,17 @@ impl IsolationPolicy<Unvalidated> {
     pub fn validate_baseline(
         mut self,
     ) -> Result<IsolationPolicy<Validated>, PolicyViolation<'static>> {
-        if !self.drop_all_caps {
-            return Err(PolicyViolation::CapabilitiesNotDropped);
+        match self.capabilities {
+            CapabilityPolicy::DropAll => {}
+            CapabilityPolicy::RetainDefault => {
+                return Err(PolicyViolation::CapabilitiesNotDropped);
+            }
         }
-        if !self.read_only_rootfs {
-            return Err(PolicyViolation::WritableRootfs);
+        match self.rootfs_mode {
+            RootfsMode::ReadOnly => {}
+            RootfsMode::Writable => {
+                return Err(PolicyViolation::WritableRootfs);
+            }
         }
         if self.memory_limit_bytes == 0 {
             return Err(PolicyViolation::UnboundedMemory);
@@ -410,8 +473,8 @@ impl IsolationPolicy<Unvalidated> {
         }
         Ok(IsolationPolicy {
             allowed_syscalls: self.allowed_syscalls,
-            drop_all_caps: self.drop_all_caps,
-            read_only_rootfs: self.read_only_rootfs,
+            capabilities: self.capabilities,
+            rootfs_mode: self.rootfs_mode,
             memory_limit_bytes: self.memory_limit_bytes,
             pids_limit: self.pids_limit,
             _state: PhantomData,
@@ -484,36 +547,40 @@ mod tests {
 
     #[test]
     fn isolation_policy_rejects_missing_hardening_controls() {
-        let mut no_cap_drop = IsolationPolicy::hardened_default();
-        no_cap_drop.drop_all_caps = false;
+        let no_cap_drop = IsolationPolicy::hardened_default()
+            .with_capability_policy(CapabilityPolicy::RetainDefault);
+        assert_eq!(
+            no_cap_drop.capability_policy(),
+            CapabilityPolicy::RetainDefault
+        );
+        assert!(!no_cap_drop.drop_all_caps());
         assert_eq!(
             no_cap_drop.validate_baseline(),
             Err(PolicyViolation::CapabilitiesNotDropped)
         );
 
-        let mut writable = IsolationPolicy::hardened_default();
-        writable.read_only_rootfs = false;
+        let writable = IsolationPolicy::hardened_default().with_rootfs_mode(RootfsMode::Writable);
+        assert_eq!(writable.rootfs_mode(), RootfsMode::Writable);
+        assert!(!writable.read_only_rootfs());
         assert_eq!(
             writable.validate_baseline(),
             Err(PolicyViolation::WritableRootfs)
         );
 
-        let mut unbounded_mem = IsolationPolicy::hardened_default();
-        unbounded_mem.memory_limit_bytes = 0;
+        let unbounded_mem = IsolationPolicy::hardened_default().with_memory_limit_bytes(0);
         assert_eq!(
             unbounded_mem.validate_baseline(),
             Err(PolicyViolation::UnboundedMemory)
         );
 
-        let mut unbounded_pids = IsolationPolicy::hardened_default();
-        unbounded_pids.pids_limit = 0;
+        let unbounded_pids = IsolationPolicy::hardened_default().with_pids_limit(0);
         assert_eq!(
             unbounded_pids.validate_baseline(),
             Err(PolicyViolation::UnboundedPids)
         );
 
-        let mut empty_seccomp = IsolationPolicy::hardened_default();
-        empty_seccomp.allowed_syscalls.clear();
+        let empty_seccomp =
+            IsolationPolicy::hardened_default().with_allowed_syscalls(BTreeSet::new());
         assert_eq!(
             empty_seccomp.validate_baseline(),
             Err(PolicyViolation::EmptySyscallAllowlist)
