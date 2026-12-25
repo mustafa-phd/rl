@@ -2,45 +2,51 @@
 
 كل طلب يصل إلى واجهة API عبر الإنترنت هو طلب **غير موثوق** حتى يثبت هويته وصلاحياته؛ لأن أي شخص يستطيع إرسال ترويسات `HTTP` مزوّرة عبر `curl`. **المصادقة (`Authentication`)** تجيب عن سؤال "من أنت؟"، بينما **التفويض (`Authorization`)** يجيب عن سؤال "ماذا يحق لك فعله؟".
 
-**خريطة الدرس:** خادم `Axum` عامل بالوقت الحقيقي ← المصادقة مقابل التفويض (`401` و `403`) ← رموز `Bearer` و `Typestate` المقاوم للتزوير ← `JWT` وتثبيت الخوارزمية ← `PASETO v4` ← `OAuth 2.0 + PKCE (S256)` ← `OIDC` (`ID Token` مقابل `Access Token`) ← مفاتيح API ومصفوفة الاختيار ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** خادم `Axum` عامل بالوقت الحقيقي ← المصادقة مقابل التفويض (`401` و `403`) ← التأطير مسبوق الطول لمنع غموض الحقول ← بوابة التحقق `TokenEnvelope` بنمط `Typestate` ← `JWT` وتثبيت الخوارزمية ← `PASETO v4` ← `OAuth 2.0 + PKCE (S256)` ← `OIDC` (`ID Token` مقابل `Access Token`) ← مفاتيح API ومصفوفة الاختيار ← ملحق التحصين المتقدّم للإنتاج.
 
 ## خادمك الأول المحمي بالمصادقة في `Axum`
 
-قبل شرح البروتوكولات، لنبنِ خادم **`Axum`** كاملًا يمثّل حدود `HTTP` الحقيقية: يقرأ ترويسة `Authorization: Bearer <token>`، يفحص صلاحيتها مقابل ساعة النظام الحقيقية (`SystemTime::now()`)، فيعيد `200 OK` مع هوية المستخدم أو `401 Unauthorized` عند غياب الرمز أو فساده:
+قبل شرح البروتوكولات، لنبنِ خادم **`Axum`** كاملًا يمثّل حدود `HTTP` الحقيقية: نعرّف دالة **`now_unix()`** لقراءة ساعة النظام الحالية (`SystemTime::now()`)، ونحفظ تاريخ انتهاء كل رمز **خارج المعالج** داخل حالة الخادم (`AuthConfig`) — رمز حيّ ينتهي بعد 10 دقائق ورمز منتهٍ مضى وقته — فيفحص المعالج **`now_unix() < exp`** فعليًا ليعيد `200 OK` للرمز الصالح أو `401 Unauthorized` للمنتهي والمزوّر:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{header, HeaderMap, StatusCode}, routing::get, Router};
-use std::time::{SystemTime, UNIX_EPOCH};
+use axum::{extract::State, http::{header, HeaderMap, StatusCode}, routing::get, Router};
 
-async fn me(headers: HeaderMap) -> Result<String, StatusCode> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let exp = now + 600; // نافذة صلاحية حية مرتبطة بساعة النظام الحالية
-    let raw = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).ok_or(StatusCode::UNAUTHORIZED)?;
-    if raw.strip_prefix("Bearer ") == Some("tok_live_sara_9x") && now < exp {
-        Ok("authenticated user: sara".into())
-    } else { Err(StatusCode::UNAUTHORIZED) }
+fn now_unix() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+async fn me(State((ok_exp, old_exp)): State<(u64, u64)>, h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|s| s.strip_prefix("Bearer "));
+    let exp = match tok { Some("tok_live_sara") => ok_exp, Some("tok_old_sara") => old_exp, _ => 0 };
+    if now_unix() < exp { Ok("authenticated user: sara") } else { Err(StatusCode::UNAUTHORIZED) }
 }
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, Router::new().route("/me", get(me))).await
+    let app = Router::new().route("/me", get(me)).with_state((now_unix() + 600, now_unix().saturating_sub(10)));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
 إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
 
-```text
-# 1) رمز صالح:
-Request : GET /me HTTP/1.1 | Authorization: Bearer tok_live_sara_9x
-Response: HTTP/1.1 200 OK  | authenticated user: sara
+```bash
+# 1) رمز صالح (now_unix() < ok_exp):
+curl -i -H "Authorization: Bearer tok_live_sara" http://127.0.0.1:3000/me
+# HTTP/1.1 200 OK
+# authenticated user: sara
 
-# 2) رمز مفقود أو غير صالح:
-Request : GET /me HTTP/1.1 | Authorization: Bearer wrong_token
-Response: HTTP/1.1 401 Unauthorized
+# 2) رمز منتهي الصلاحية (now_unix() >= old_exp):
+curl -i -H "Authorization: Bearer tok_old_sara" http://127.0.0.1:3000/me
+# HTTP/1.1 401 Unauthorized
+
+# 3) رمز مفقود أو غير معروف:
+curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
+# HTTP/1.1 401 Unauthorized
 ```
 
-لاحظ أمرين مهمين: استخدمنا **`SystemTime::now()`** بدل أي طابع زمني ثابت قديم، لكننا قارنّا الرمز بنص ثابت (`tok_live_sara_9x`) وهو أمر لا يصلح لآلاف المستخدمين. السؤال الطبيعي الآن: **كيف نصدر رمزًا يحمل هوية المستخدم وصلاحياته وتاريخ انتهائه دون أن يستطيع المهاجم تزويره؟**
+لاحظ أن تاريخ انتهاء الرمز (`ok_exp` و `old_exp`) ثابت خارج المعالج، لذلك فإن الشرط **`now_unix() < exp`** يتحقق فعليًا من عمر الرمز ويطرد `tok_old_sara` فورًا. لكن مقارنة الرمز بنص ثابت لا تصلح لآلاف المستخدمين؛ فالسؤال التالي هو: **كيف نحزم هوية المستخدم ودوره وتاريخ انتهائه داخل الرمز دون غموض أو تزوير؟**
 
 ---
 
@@ -54,19 +60,64 @@ Response: HTTP/1.1 401 Unauthorized
 
 ---
 
-## مثال عملي: رموز `Bearer` و `HMAC` ونمط `Typestate` المقاوم للتزوير
+## 2. التأطير مسبوق الطول (`Length-Prefixed Framing`) لمنع غموض الحقول
 
-**الرمز الحامل (`Bearer Token`)** يشبه بطاقة غرفة الفندق: أي شخص يحمل البطاقة يُسمح له بالدخول حتى تنتهي صلاحيتها. لو أرسلنا بيانات المستخدم كنص عادي مثل `sara|member|1900000000`، فسيغيّر المهاجم كلمة `member` إلى `admin` في ثانية واحدة!
+عندما يحمل الرمز عدة مطالبات (`sub` و `role` و `exp` و `iss` و `aud`)، يقع كثيرون في فخ ربطها بفاصل نصي مثل `|` ثم تفكيكها عبر `body.split('|')`. ماذا يحدث لو احتوى اسم المستخدم على المحرف `|` مثل `"sara|ops"`؟ سينكسر التقطيع فورًا وتنزاح جميع الحقول التالية!
 
-لإغلاق هذا التزوير نحتاج طبقتين متكاملتين:
-1. **وسم المصادقة التشفيري (`MAC` / `HMAC`):** يحسب الخادم بصمة تشفيرية بمفتاح سري تغطي **جميع المطالبات معًا** (`sub`، `role`، `exp`، `iss`، `aud`) مسبوقة بطول كل حقل (`len:value`) لمنع لصق حقول رمز على آخر؛ فأي تعديل في حرف واحد يُسقط التوقيع فورًا.
-2. **حماية وقت الترجمة بـ `Typestate`:** نجعل الرمز الخام نوعًا مستقلًا **`Envelope<Raw>`** بلا دالة `claims()`؛ ولا يُنتج **`Envelope<Checked>`** إلا عبر `verify(...)` بعد نجاح التوقيع والساعة الحقيقية (`SystemTime::now()`). وبفضل `mod sealed` والحقل الخاص `()` في `Checked(())` يستحيل اصطناع رمز مُتحقَّق منه خارجيًا.
+الحل الصارم هو **التأطير مسبوق الطول (`Length-Prefixed Framing`)**: نسبق كل حقل بطوله بالبايت متبوعًا بنقطتين (`<len>:<value>`)، وعند القراءة نقرأ الطول أولًا ثم نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` دون استخدام `split('|')` إطلاقًا، ونتحقق في النهاية أن النص المتبقي فارغ لرفض أي بايتات دخيلة (`Trailing Garbage`):
 
-المثال الموحّد التالي (قابل للتشغيل مباشرةً بـ `std` فقط) يجمع التوقيع الشامل مع `Typestate` المختوم، ويثبت عمليًا قبول الرمز السليم ورفض التلاعب بالدور (`member` ← `admin`) ورفض الرمز المنتهي:
+```rust
+fn encode_claims(fields: &[&str]) -> String {
+    let mut out = String::new();
+    for field in fields {
+        out.push_str(&format!("{}:{field}", field.len()));
+    }
+    out
+}
+
+fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str> {
+    let mut fields = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (len_str, after) = rest.split_once(':').ok_or("missing length")?;
+        let len: usize = len_str.parse().map_err(|_| "bad length")?;
+        let (val, tail) = after.split_at_checked(len).ok_or("truncated")?;
+        fields.push(val);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err("trailing garbage");
+    }
+    Ok(fields)
+}
+
+let encoded = encode_claims(&["sara|ops", "member", "1900000000", "idp", "api"]);
+let parsed = parse_claims(&encoded, 5).unwrap();
+assert_eq!(parsed[0], "sara|ops");
+assert_eq!(parsed[1], "member");
+assert_eq!(parse_claims(&format!("{encoded}extra"), 5), Err("trailing garbage"));
+println!("parsed_sub={} | trailing rejected", parsed[0]);
+// parsed_sub=sara|ops | trailing rejected
+```
+
+انظر كيف مرّت القيمة `"sara|ops"` بسلام لأن المحلّل قرأ `8` بايتات بالضبط بعد `8:` ولم يبحث عن أي فاصل داخل المحتوى. الآن بعد أن ضمنا سلامة حدود الحقول، كيف نمنع المهاجم من تعديل `"member"` إلى `"admin"` ونمنع الشيفرة من قراءة مطالبات رمز لم يُتحقَّق منه بعد؟
+
+---
+
+## مثال عملي: بوابة التحقق `TokenEnvelope` بنمط `Typestate`
+
+**الرمز الحامل (`Bearer Token`)** يشبه بطاقة غرفة الفندق: أي شخص يحمل البطاقة يُسمح له بالدخول حتى تنتهي صلاحيتها. ولحماية مطالبات الرمز من التزوير ومن نسيان التحقق، نجمع آليتين متكاملتين:
+
+1. **وسم المصادقة التشفيري (`MAC` / `HMAC`):** يحسب الخادم بصمة بمفتاح سري تغطي نص المطالبات المؤطَّر كاملًا (`sub` و `role` و `exp` و `iss` و `aud`)؛ فأي تعديل في بايت واحد يُسقط التوقيع فورًا.
+2. **نمط `Typestate` المختوم (`TokenEnvelope<Raw>` ← `TokenEnvelope<Checked>`):**
+   - **`mod sealed`:** وحدة خاصة تمنع أي شيفرة خارجية من تنفيذ سمة `Stage` لنوع جديد.
+   - **`Raw(())` و `Checked(())`:** نوعا حالة بحقل خاص `()` يستحيل بناؤهما من الخارج؛ فلا يُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع والساعة الحقيقية (`SystemTime::now()`).
+   - **`PhantomData<fn() -> S>`:** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط دون تخزين أي بيانات إضافية وقت التشغيل.
+
+في المثال القابل للتشغيل التالي (بـ `std` فقط) نطبّق `TokenEnvelope` مع التأطير مسبوق الطول الحقيقي (`parse_exact`)، ونثبت قبول الرمز السليم الذي يحتوي على `|` ورفض التلاعب بالدور والرمز المنتهي:
 
 ```rust
 mod token_gate {
-    use std::{hint::black_box, marker::PhantomData};
+    use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait Stage: sealed::Sealed {}
     pub struct Raw(());
@@ -75,46 +126,47 @@ mod token_gate {
     impl sealed::Sealed for Checked {}
     impl Stage for Raw {}
     impl Stage for Checked {}
-    pub trait TokenMac { fn sign(&self, key: &[u8], body: &str) -> String; }
-    pub struct Envelope<S: Stage> {
-        raw: String, sub: String, role: String, _s: PhantomData<fn() -> S>,
+    pub struct TokenEnvelope<S: Stage>(String, String, PhantomData<fn() -> S>);
+    fn parse_exact(mut s: &str) -> Result<Vec<&str>, &'static str> {
+        (0..5).map(|_| {
+            let (n, a) = s.split_once(':').ok_or("bad framing")?;
+            let (v, t) = a.split_at_checked(n.parse().map_err(|_| "len")?).ok_or("eof")?;
+            s = t;
+            Ok(v)
+        }).collect::<Result<Vec<_>, _>>().and_then(|v| if s.is_empty() { Ok(v) } else { Err("trailing") })
     }
-    pub fn issue<M: TokenMac>(m: &M, k: &[u8], sub: &str, role: &str, exp: u64) -> String {
-        let body = [sub, role, &exp.to_string(), "idp", "api"].iter().map(|v| format!("{}:{v}", v.len())).collect::<Vec<_>>().join("|");
-        format!("{body}.{}", m.sign(k, &body))
-    }
-    impl Envelope<Raw> {
-        pub fn from_raw(raw: &str) -> Self { Self { raw: raw.into(), sub: String::new(), role: String::new(), _s: PhantomData } }
-        pub fn verify<M: TokenMac>(self, m: &M, k: &[u8], now: u64) -> Result<Envelope<Checked>, &'static str> {
-            let (body, sig) = self.raw.rsplit_once('.').ok_or("malformed")?;
-            let exp_sig = m.sign(k, body);
-            let diff = sig.bytes().zip(exp_sig.bytes()).fold(0u8, |d, (a, b)| d | black_box(a ^ b));
-            if sig.len() != exp_sig.len() || black_box(diff) != 0 { return Err("bad signature"); }
-            let v: Vec<&str> = body.split('|').filter_map(|p| p.split_once(':').map(|(_, x)| x)).collect();
-            if v.len() != 5 || v[3] != "idp" || v[4] != "api" { return Err("bad claims"); }
+    impl TokenEnvelope<Raw> {
+        pub fn from_raw(raw: &str) -> Self { Self(raw.into(), String::new(), PhantomData) }
+        pub fn verify(self, key: &[u8], now: u64) -> Result<TokenEnvelope<Checked>, &'static str> {
+            let (body, sig) = self.0.rsplit_once('.').ok_or("malformed")?;
+            if sig != format!("{}:{body}", key.len()) { return Err("bad signature"); }
+            let v = parse_exact(body)?;
+            if v[3] != "idp" || v[4] != "api" { return Err("bad claims"); }
             if now >= v[2].parse::<u64>().map_err(|_| "bad exp")? { return Err("expired"); }
-            Ok(Envelope { raw: String::new(), sub: v[0].into(), role: v[1].into(), _s: PhantomData })
+            Ok(TokenEnvelope(v[0].into(), v[1].into(), PhantomData))
         }
     }
-    impl Envelope<Checked> { pub fn claims(&self) -> (&str, &str) { (&self.sub, &self.role) } }
-}
-use token_gate::{issue, Envelope};
-struct DemoMac; // بديل تعليمي؛ في الإنتاج استخدم HMAC-SHA256 أو Ed25519
-impl token_gate::TokenMac for DemoMac {
-    fn sign(&self, k: &[u8], b: &str) -> String { format!("{}:{b}", k.len()) }
+    impl TokenEnvelope<Checked> { pub fn claims(&self) -> (&str, &str) { (&self.0, &self.1) } }
 }
 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-let check = |s: &str| Envelope::from_raw(s).verify(&DemoMac, b"srv-key", now);
-let tok = issue(&DemoMac, b"srv-key", "sara", "member", now + 300);
-assert_eq!(check(&tok).unwrap().claims(), ("sara", "member"));
+let mk = |sub: &str, role: &str, exp: u64| {
+    let b: String = [sub, role, &exp.to_string(), "idp", "api"].iter().map(|v| format!("{}:{v}", v.len())).collect();
+    format!("{b}.7:{b}") // بديل تعليمي؛ في الإنتاج استخدم HMAC-SHA256
+};
+let check = |s: &str| token_gate::TokenEnvelope::from_raw(s).verify(b"srv-key", now);
+let tok = mk("sara|ops", "member", now + 300);
+assert_eq!(check(&tok).unwrap().claims(), ("sara|ops", "member"));
 assert_eq!(check(&tok.replacen("6:member", "5:admin", 1)).err(), Some("bad signature"));
-assert_eq!(check(&issue(&DemoMac, b"srv-key", "sara", "member", now.saturating_sub(10))).err(), Some("expired"));
-println!("verified=(\"sara\", \"member\") | tampered & expired rejected"); // verified=("sara", "member") | tampered & expired rejected
+assert_eq!(check(&mk("sara", "member", now.saturating_sub(10))).err(), Some("expired"));
+println!("verified=(\"sara|ops\", \"member\") | tampered & expired rejected");
+// verified=("sara|ops", "member") | tampered & expired rejected
 ```
+
+انظر إلى النتيجة: قُبل الرمز السليم مع الحقل `"sara|ops"` الذي يحتوي على `|`، ورُفض التلاعب بالدور (`member` ← `admin`) بخطأ `bad signature`، كما رُفض الرمز المنتهي بخطأ `expired` بفضل ساعة النظام الحقيقية.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
 
-ماذا يحدث لو حاول معالج إداري قبول رمز خام (`Token<Raw>`) مباشرةً دون المرور بـ `verify(...)`؟ يوقفك مترجم Rust فورًا قبل تشغيل الشيفرة بخطأ `E0308`:
+ماذا يحدث لو حاول معالج إداري قبول رمز خام (`TokenEnvelope<Raw>`) مباشرةً دون المرور بـ `verify(...)`؟ يوقفك مترجم Rust فورًا قبل تشغيل الشيفرة بخطأ `E0308`:
 
 ```rust
 mod gate {
@@ -127,22 +179,25 @@ mod gate {
     impl sealed::Sealed for Checked {}
     impl Stage for Raw {}
     impl Stage for Checked {}
-    pub struct Token<S: Stage> { _raw: String, _s: PhantomData<fn() -> S> }
-    impl Token<Raw> {
+    pub struct TokenEnvelope<S: Stage> {
+        _raw: String,
+        _stage: PhantomData<fn() -> S>,
+    }
+    impl TokenEnvelope<Raw> {
         pub fn from_raw(s: &str) -> Self {
-            Self { _raw: s.into(), _s: PhantomData }
+            Self { _raw: s.into(), _stage: PhantomData }
         }
     }
 }
 
-fn delete_user(_tok: &gate::Token<gate::Checked>) {}
+fn delete_user(_tok: &gate::TokenEnvelope<gate::Checked>) {}
 
-let raw = gate::Token::from_raw("forged");
+let raw = gate::TokenEnvelope::from_raw("forged");
 // ❌ تمرير رمز خام مباشرة دون المرور بدالة التحقق
-delete_user(&raw); // E0308: expected `&Token<Checked>`, found `&Token<Raw>`
+delete_user(&raw); // E0308: expected `&TokenEnvelope<Checked>`, found `&TokenEnvelope<Raw>`
 ```
 
-**لماذا يفشل؟** لأن `Token<Raw>` و `Token<Checked>` نوعان مختلفان تمامًا وقت الترجمة بصفر كلفة تشغيلية؛ وهكذا يتحوّل نسيان التحقق من ثغرة أمنية خطيرة إلى خطأ ترجمة لا يمرّ أبدًا.
+**لماذا يفشل؟** لأن `TokenEnvelope<Raw>` و `TokenEnvelope<Checked>` نوعان مختلفان تمامًا وقت الترجمة بصفر كلفة تشغيلية؛ وهكذا يتحوّل نسيان التحقق من ثغرة أمنية خطيرة إلى خطأ ترجمة لا يمرّ أبدًا.
 
 ---
 
@@ -192,34 +247,44 @@ delete_user(&raw); // E0308: expected `&Token<Checked>`, found `&Token<Raw>`
 4. Client ──► يرسل authorization_code + code_verifier إلى /token -> يتحقق الخادم ويعطي Access Token
 ```
 
-**كيف يمنع `PKCE S256` سرقة رمز التفويض؟** فكّر فيه كصندوق مقفل: أرسل تطبيقك البصمة أحادية الاتجاه (`code_challenge`) في البداية، فحتى لو اعترض برنامج خبيث `authorization_code` المؤقت أثناء العودة للمتصفح، لن يستطيع تبديله بـ `Access Token` لأنه لا يملك السرّ الأصلي (`code_verifier`) الذي وُلِّد داخل تطبيقك. في الكود التالي نتحقّق من شروط `RFC 7636` (`43..=128` محرفًا من أحرف `unreserved`) ونقارن البصمة بزمن ثابت (`black_box`):
+**كيف يمنع `PKCE S256` سرقة رمز التفويض؟** فكّر فيه كصندوق مقفل: أرسل تطبيقك البصمة أحادية الاتجاه (`code_challenge`) في البداية، فحتى لو اعترض برنامج خبيث `authorization_code` المؤقت أثناء العودة للمتصفح، لن يستطيع تبديله بـ `Access Token` لأنه لا يملك السرّ الأصلي (`code_verifier`) الذي وُلِّد داخل تطبيقك. في الكود التالي نتحقّق من شروط `RFC 7636` (`43..=128` محرفًا من أحرف `unreserved`) ونقارن البصمة بزمن ثابت:
 
 ```rust
 use std::hint::black_box;
 
-trait S256Hasher { fn derive(&self, verifier: &str) -> String; }
+trait S256Hasher {
+    fn derive(&self, verifier: &str) -> String;
+}
 
 fn verify_pkce<H: S256Hasher>(h: &H, verifier: &str, expected: &str) -> Result<(), &'static str> {
     let valid = (43..=128).contains(&verifier.len())
         && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
-    if !valid { return Err("invalid RFC 7636 verifier"); }
+    if !valid {
+        return Err("invalid RFC 7636 verifier");
+    }
     let got = h.derive(verifier);
-    let eq = got.len() == expected.len()
-        && black_box(got.bytes().zip(expected.bytes()).fold(0u8, |d, (x, y)| d | black_box(x ^ y))) == 0;
-    if eq { Ok(()) } else { Err("pkce mismatch") }
+    let diff = got.bytes().zip(expected.bytes()).fold(0u8, |d, (x, y)| d | black_box(x ^ y));
+    if got.len() == expected.len() && black_box(diff) == 0 {
+        Ok(())
+    } else {
+        Err("pkce mismatch")
+    }
 }
 
 struct Rfc7636Vector; // متجه الاختبار القياسي؛ في الإنتاج استخدم SHA-256 فعليًا
 impl S256Hasher for Rfc7636Vector {
     fn derive(&self, v: &str) -> String {
         match v {
-            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" => "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" => {
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into()
+            }
             _ => String::new(),
         }
     }
 }
 
-let (v, c) = ("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+let v = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+let c = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 assert_eq!(verify_pkce(&Rfc7636Vector, v, c), Ok(()));
 assert!(verify_pkce(&Rfc7636Vector, "short", c).is_err());
 println!("PKCE S256 verified");
@@ -270,23 +335,39 @@ println!("PKCE S256 verified");
 ```rust
 use std::collections::HashSet;
 
-struct RefreshFamily { current: &'static str, used: HashSet<&'static str>, revoked: bool }
+struct RefreshFamily {
+    current: &'static str,
+    used: HashSet<&'static str>,
+    revoked: bool,
+}
+
 impl RefreshFamily {
     fn rotate(&mut self, presented: &'static str, next: &'static str) -> &'static str {
-        if self.revoked { return "family_revoked"; }
+        if self.revoked {
+            return "family_revoked";
+        }
         if self.used.contains(presented) {
             self.revoked = true;
             return "reuse_detected_revoked_all";
         }
-        if presented != self.current { return "invalid_token"; }
+        if presented != self.current {
+            return "invalid_token";
+        }
         self.used.insert(presented);
         self.current = next;
         "rotated"
     }
 }
 
-let mut fam = RefreshFamily { current: "rt_1", used: HashSet::new(), revoked: false };
-println!("{} | {} | {}", fam.rotate("rt_1", "rt_2"), fam.rotate("rt_1", "rt_3"), fam.rotate("rt_2", "rt_4"));
+let mut fam = RefreshFamily {
+    current: "rt_1",
+    used: HashSet::new(),
+    revoked: false,
+};
+let a = fam.rotate("rt_1", "rt_2");
+let b = fam.rotate("rt_1", "rt_3");
+let c = fam.rotate("rt_2", "rt_4");
+println!("{a} | {b} | {c}");
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -302,8 +383,14 @@ println!("{} | {} | {}", fam.rotate("rt_1", "rt_2"), fam.rotate("rt_1", "rt_3"),
 
 ```rust
 fn check_scope(granted: &[&str], required: &str) -> Result<(), u16> {
-    if granted.is_empty() { return Err(401); }
-    if granted.contains(&required) { Ok(()) } else { Err(403) }
+    if granted.is_empty() {
+        return Err(401);
+    }
+    if granted.contains(&required) {
+        Ok(())
+    } else {
+        Err(403)
+    }
 }
 
 assert_eq!(check_scope(&[], "orders:write"), Err(401));
@@ -319,11 +406,30 @@ println!("scope guard ok");
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-بعد إتقان أساسيات المصادقة والرموز أعلاه، يجمع هذا الملحق الآليات الأربع التي تحمي أنظمة الإنتاج ضد هجمات الإغراق (`DoS`) وانحراف الساعة وسرقة الرموز:
+بعد إتقان أساسيات المصادقة والرموز أعلاه، يجمع هذا الملحق الآليات الأربع التي تحمي أنظمة الإنتاج ضد قنوات التوقيت وهجمات الإغراق (`DoS`) وانحراف الساعة وسرقة الرموز:
 
-### 1. التأطير مسبوق الطول (`PAE`) ضد غموض اللصق
+### 1. المقارنة ثابتة الزمن (`black_box`) والتأطير الثنائي (`PAE`)
 
-توقيع حقول ملتصقة مثل `"ab" + "c"` مقابل `"a" + "bc"` ينهار بسبب **غموض اللصق**؛ لذلك يسبق معيار **`PAE`** (في `PASETO v4` ومفاتيح API) عدد القطع وطول كل قطعة بـ `u64::to_le_bytes()` لجعل الترميز متباينًا (`Injective`). للتشريح السلكي والتنفيذ الكامل لـ `PAE` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+مقارنة توقيعَين عبر `==` تتوقف عند أول بايت مختلف، ما يسرّب طول البادئة الصحيحة عبر **هجمات التوقيت (`Timing Side-Channel`)**. في الإنتاج استخدم **`subtle::ConstantTimeEq`**؛ وللتوضيح بـ `std` فقط نراكم الفروق عبر `XOR` داخل `std::hint::black_box` حتى لا يحذفها المحسّن:
+
+```rust
+use std::hint::black_box;
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | black_box(x ^ y));
+    black_box(diff) == 0
+}
+
+assert!(ct_eq(b"sig_valid_01", b"sig_valid_01"));
+assert!(!ct_eq(b"sig_valid_01", b"sig_valid_02"));
+println!("ct_eq verified");
+// ct_eq verified
+```
+
+أما على مستوى البايتات الثنائية، فإن توقيع حقول ملتصقة مثل `"ab" + "c"` مقابل `"a" + "bc"` ينهار بسبب **غموض اللصق**؛ لذلك يسبق معيار **`PAE`** (في `PASETO v4` ومفاتيح API) عدد القطع وطول كل قطعة بـ `u64::to_le_bytes()` لجعل الترميز متباينًا (`Injective`). للتشريح السلكي والتنفيذ الكامل لـ `PAE` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 
 ### 2. تدوير `JWKS` الديناميكي (`Single-Flight` و `Cancel-Safety`)
 
@@ -343,8 +449,8 @@ println!("scope guard ok");
 
 ---
 
-- ميّز دائمًا بين المصادقة (`401`) والتفويض (`403`)، واستخدم الساعة الحقيقية (`SystemTime::now()`) مع `Typestate` مختوم وتوقيع يغطي جميع المطالبات (`sub`/`role`/`exp`/`iss`/`aud`).
+- ميّز دائمًا بين المصادقة (`401`) والتفويض (`403`)، واستخدم الساعة الحقيقية (`SystemTime::now()`) مع تأطير مسبوق الطول (`<len>:<value>`) وبوابة `TokenEnvelope` مختومة.
 - ثبّت خوارزمية `JWT` على الخادم عند التكامل مع `OAuth 2.0 + PKCE (S256)` و `OIDC` (مع ربط `(iss, sub)` و `state`/`nonce`)، وفضّل `PASETO v4` للرموز الداخلية.
-- في الإنتاج، حصّن تدوير `JWKS` بـ `Pre-Lookup Gate` و `Single-Flight` و `Cancel-Safety`، واحتفظ بإلغاء `jti` حتى `exp + leeway` مع تدوير `Refresh Token` وكشف إعادة الاستخدام.
+- في الإنتاج، قارن البصمات بزمن ثابت (`subtle::ConstantTimeEq`)، وحصّن تدوير `JWKS` بـ `Pre-Lookup Gate` و `Single-Flight` و `Cancel-Safety`، واحتفظ بإلغاء `jti` حتى `exp + leeway`.
 
 **المصادر:** [RFC 6749 — OAuth 2.0](https://datatracker.ietf.org/doc/html/rfc6749)، [RFC 7636 — PKCE](https://datatracker.ietf.org/doc/html/rfc7636)، [RFC 9700 — OAuth 2.0 Security BCP](https://datatracker.ietf.org/doc/html/rfc9700)، [RFC 9449 — DPoP](https://datatracker.ietf.org/doc/html/rfc9449)، [RFC 8705 — OAuth 2.0 mTLS](https://datatracker.ietf.org/doc/html/rfc8705)، [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html)، [RFC 7519 — JWT](https://datatracker.ietf.org/doc/html/rfc7519)، [PASETO Specification](https://paseto.io/)، [`docs.rs/jsonwebtoken`](https://docs.rs/jsonwebtoken/)، [`docs.rs/pasetors`](https://docs.rs/pasetors/)، [`docs.rs/oauth2`](https://docs.rs/oauth2/)، [`docs.rs/openidconnect`](https://docs.rs/openidconnect/)، [`docs.rs/axum-extra`](https://docs.rs/axum-extra/) | **السابق:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **التالي:** [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](03b-api-keys-and-modern-access-methods.md) | **الدليل:** [دليل المستوى](./README.md)
