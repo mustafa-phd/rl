@@ -1,0 +1,76 @@
+"""Unit tests for `verifier.meta_lint.verify_verifier_meta_lint`."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+_SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from verifier.meta_lint import verify_verifier_meta_lint  # noqa: E402
+
+
+class VerifierMetaLintTests(unittest.TestCase):
+    def test_real_repo_passes_verifier_meta_lint(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_verifier_meta_lint(repo_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_rejects_unused_module_level_re_compile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            (vdir / "sample_check.py").write_text(
+                "import re\n\n"
+                "_USED_RE = re.compile(r'foo')\n"
+                "_DEAD_REGEX_RE = re.compile(r'bar')\n\n"
+                "def run(s: str) -> bool:\n"
+                "    return bool(_USED_RE.search(s))\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("_DEAD_REGEX_RE", errors[0])
+            self.assertIn("verifier-meta-lint", errors[0])
+
+    def test_rejects_python_cfg_test_regex_and_brace_scanner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            (vdir / "bad_stripper.py").write_text(
+                "import re\n\n"
+                "_CFG_TEST_RE = re.compile(r'#\\s*\\[\\s*cfg\\s*\\(\\s*test\\s*\\)\\s*\\]')\n\n"
+                "def _strip_cfg_test_items(src: str) -> str:\n"
+                "    depth = 0\n"
+                "    for m in _CFG_TEST_RE.finditer(src):\n"
+                "        for ch in src[m.end():]:\n"
+                "            if ch == '{':\n"
+                "                depth += 1\n"
+                "            elif ch == '}':\n"
+                "                depth -= 1\n"
+                "    return src\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertGreaterEqual(len(errors), 2, errors)
+            self.assertTrue(
+                any("regex scanner" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("brace-scanning helper" in e for e in errors),
+                errors,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

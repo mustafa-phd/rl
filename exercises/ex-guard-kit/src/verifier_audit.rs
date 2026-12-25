@@ -18,8 +18,8 @@ use syn::{
 };
 
 use crate::ast::{
-    ParsedSource, attrs_may_have_derive_with_aliases, collect_pat_idents,
-    ident_matches_with_aliases,
+    FilteredAstView, ParsedSource, attrs_is_false_in_prod, attrs_may_have_derive_with_aliases,
+    collect_pat_idents, ident_matches_with_aliases, visit_prod_items,
 };
 
 /// السمات المحظور اشتقاقها تلقائيًا على البنى الحاملة لمواد سرية خام مملوكة أو بنى التحقق.
@@ -48,58 +48,22 @@ const REDACTED_SECRET_WRAPPERS: &[&str] = &[
 
 /// لواحق أسماء بنى الصفوف غير الحاملة لأسرار (مثل `PublicKey` و`TokenError`).
 const NON_SECRET_STRUCT_SUFFIXES: &[&str] = &[
-    "PublicKey",
-    "Error",
-    "Scope",
-    "Policy",
-    "ParamSizes",
-    "AuditFinding",
-    "Verified",
-    "ReplayGuard",
-    "KeyId",
-    "LevelToken",
+    "PublicKey", "Error", "Scope", "Policy", "ParamSizes",
+    "AuditFinding", "Verified", "ReplayGuard", "KeyId", "LevelToken",
 ];
 
-/// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة على حقول مثل `key_id` أو `allow_credentials` أو `max_keys`).
+/// أسماء الحقول الحاملة لمواد سرية خام (مطابقة دقيقة لمنع الإنذارات الكاذبة).
 const RAW_SECRET_FIELD_NAMES: &[&str] = &[
-    "secret",
-    "secret_key",
-    "private_key",
-    "signing_key",
-    "hmac_key",
-    "mac_key",
-    "master_key",
-    "session_secret",
-    "password",
-    "passwd",
-    "passphrase",
-    "pepper",
-    "shared_secret",
-    "bearer_token",
-    "raw_secret",
-    "key_bytes",
-    "secret_bytes",
-    "expected_password",
-    "expected_otp",
-    "expected_mac",
-    "api_secret",
-    "token_secret",
-    "signing_secret",
-    "digest",
-    "hmac",
-    "salt",
-    "seed",
+    "secret", "secret_key", "private_key", "signing_key", "hmac_key", "mac_key",
+    "master_key", "session_secret", "password", "passwd", "passphrase", "pepper",
+    "shared_secret", "bearer_token", "raw_secret", "key_bytes", "secret_bytes",
+    "expected_password", "expected_otp", "expected_mac", "api_secret", "token_secret",
+    "signing_secret", "digest", "hmac", "salt", "seed",
 ];
 
 /// مؤشرات أسماء البنى الحاملة للأسرار (تُستخدم خاصةً لبنى الصفوف بلا أسماء حقول).
 const SECRET_STRUCT_KEYWORDS: &[&str] = &[
-    "verifier",
-    "secret",
-    "key",
-    "token",
-    "credential",
-    "signer",
-    "hmac",
+    "verifier", "secret", "key", "token", "credential", "signer", "hmac",
 ];
 
 /// نوع المخالفة التي يرصدها مدقّق سمات التحقق واشتقاقات الأسرار.
@@ -131,17 +95,24 @@ pub struct VerifierAuditFinding {
 /// يفحص شجرة [`ParsedSource`] ويعيد جميع مخالفات ختم `*Verifier` واشتقاقات الأسرار المحظورة.
 #[must_use]
 pub fn audit_parsed_verifiers(parsed: &ParsedSource) -> Vec<VerifierAuditFinding> {
-    let verifier_impl_structs = collect_verifier_impl_structs(parsed.file());
-    let guarded_structs = collect_guarded_structs(parsed.file(), &verifier_impl_structs);
+    audit_filtered_verifiers(&FilteredAstView::from_normalized(parsed))
+}
+
+/// يفحص عرضًا قرائيًا صفري النسخ ([`FilteredAstView`]) ويعيد جميع مخالفات ختم `*Verifier`
+/// واشتقاقات الأسرار المحظورة مع تخطي عناصر `#[cfg(test)]` دون استنساخ `syn::File`.
+#[must_use]
+pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAuditFinding> {
+    let verifier_impl_structs = collect_verifier_impl_structs(view.file());
+    let guarded_structs = collect_guarded_structs(view.file(), &verifier_impl_structs);
     let safe_partial_eq_structs =
-        collect_safe_partial_eq_structs(parsed.file(), &guarded_structs, parsed.use_aliases());
+        collect_safe_partial_eq_structs(view.file(), &guarded_structs, view.use_aliases());
     let mut visitor = VerifierAuditVisitor {
-        parsed,
+        view,
         guarded_structs,
         safe_partial_eq_structs,
         findings: Vec::new(),
     };
-    visitor.visit_file(parsed.file());
+    visitor.visit_file(view.file());
     visitor.findings
 }
 
@@ -167,8 +138,8 @@ pub fn check_verifier_sealing(raw_src: &str) -> Result<(), String> {
 
 fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
     let mut structs = HashSet::new();
-    crate::ast::walker::any_in_file(file, |ev| {
-        if let crate::ast::walker::AstEvent::ItemImpl(node) = ev
+    visit_prod_items(&file.items, &mut |item| {
+        if let Item::Impl(node) = item
             && let Some((_, trait_path, _)) = &node.trait_
             && let Some(last) = trait_path.segments.last()
             && last.ident.to_string().ends_with("Verifier")
@@ -176,7 +147,6 @@ fn collect_verifier_impl_structs(file: &syn::File) -> HashSet<String> {
         {
             structs.insert(self_name);
         }
-        false
     });
     structs
 }
@@ -199,18 +169,35 @@ fn extract_type_ident(ty: &Type) -> Option<String> {
 }
 
 struct VerifierAuditVisitor<'a> {
-    parsed: &'a ParsedSource,
+    view: &'a FilteredAstView<'a>,
     guarded_structs: HashMap<String, GuardedStructInfo>,
     safe_partial_eq_structs: HashSet<String>,
     findings: Vec<VerifierAuditFinding>,
 }
 
 impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if !self.view.is_prod_item(&node.attrs) {
+            return;
+        }
+        visit::visit_item_mod(self, node);
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        if !self.view.is_prod_item(&node.attrs) {
+            return;
+        }
+        visit::visit_item_fn(self, node);
+    }
+
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
+        if !self.view.is_prod_item(&node.attrs) {
+            return;
+        }
         let name = node.ident.to_string();
         if matches!(node.vis, Visibility::Public(_))
             && name.ends_with("Verifier")
-            && !trait_has_private_sealed_supertrait(self.parsed, node)
+            && !trait_has_private_sealed_supertrait(self.view, node)
         {
             let detail = format!(
                 "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
@@ -227,6 +214,9 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
+        if !self.view.is_prod_item(&node.attrs) {
+            return;
+        }
         let name = node.ident.to_string();
         let line = node.ident.span().start().line;
         let secret_kind = self
@@ -244,7 +234,7 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
         let mut forbidden: Vec<String> = check_derives
             .iter()
             .filter(|&&tr| {
-                attrs_may_have_derive_with_aliases(&node.attrs, tr, self.parsed.use_aliases())
+                attrs_may_have_derive_with_aliases(&node.attrs, tr, self.view.use_aliases())
             })
             .map(|&tr| tr.to_owned())
             .collect();
@@ -268,10 +258,13 @@ impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        if !self.view.is_prod_item(&node.attrs) {
+            return;
+        }
         if let Some((None, trait_path, _)) = &node.trait_
             && let Some(struct_name) = extract_type_ident(&node.self_ty)
             && let Some(info) = self.guarded_structs.get(&struct_name)
-            && let Some(tr) = resolve_audited_secret_trait(trait_path, self.parsed.use_aliases())
+            && let Some(tr) = resolve_audited_secret_trait(trait_path, self.view.use_aliases())
         {
             let detail = match tr {
                 "Copy" | "Clone" if info.secret_kind.has_owned => Some(format!(
@@ -310,17 +303,17 @@ fn type_is_self(ty: &Type) -> bool {
 
 fn bare_sealed_is_valid(file: &syn::File) -> bool {
     let has_outer = file.items.iter().any(|i| {
-        matches!(i, Item::Trait(tr) if tr.ident == "Sealed" && !matches!(tr.vis, Visibility::Inherited))
+        matches!(i, Item::Trait(tr) if !attrs_is_false_in_prod(&tr.attrs) && tr.ident == "Sealed" && !matches!(tr.vis, Visibility::Inherited))
     });
     if has_outer {
         return false;
     }
     let (mut private_mods, mut found_non_private) = (Vec::new(), false);
-    crate::ast::walker::any_in_file(file, |ev| {
-        if let crate::ast::walker::AstEvent::ItemMod(node) = ev
+    visit_prod_items(&file.items, &mut |item| {
+        if let Item::Mod(node) = item
             && let Some((_, items)) = &node.content
             && items.iter().any(|i| {
-                matches!(i, Item::Trait(tr) if tr.ident == "Sealed" && matches!(tr.vis, Visibility::Public(_)))
+                matches!(i, Item::Trait(tr) if !attrs_is_false_in_prod(&tr.attrs) && tr.ident == "Sealed" && matches!(tr.vis, Visibility::Public(_)))
             })
         {
             if matches!(node.vis, Visibility::Inherited) {
@@ -329,14 +322,13 @@ fn bare_sealed_is_valid(file: &syn::File) -> bool {
                 found_non_private = true;
             }
         }
-        false
     });
     !private_mods.is_empty()
         && !found_non_private
         && !file_publicly_reexports_sealed(&file.items, &private_mods, "Sealed")
 }
 
-fn bound_is_private_sealed(parsed: &ParsedSource, bound: &syn::TypeParamBound) -> bool {
+fn bound_is_private_sealed(view: &FilteredAstView<'_>, bound: &syn::TypeParamBound) -> bool {
     let mod_opt: Option<Option<String>> = if let syn::TypeParamBound::Trait(tb) = bound {
         if tb.path.segments.last().is_none_or(|s| s.ident != "Sealed") {
             None
@@ -363,22 +355,22 @@ fn bound_is_private_sealed(parsed: &ParsedSource, bound: &syn::TypeParamBound) -
     };
     match mod_opt {
         None => false,
-        Some(None) => bare_sealed_is_valid(parsed.file()),
+        Some(None) => bare_sealed_is_valid(view.file()),
         Some(Some(m)) => {
-            parsed.has_private_mod_with_pub_trait(&m, "Sealed")
-                && !file_publicly_reexports_sealed(&parsed.file().items, &[m], "Sealed")
+            view.has_private_mod_with_pub_trait(&m, "Sealed")
+                && !file_publicly_reexports_sealed(&view.file().items, &[m], "Sealed")
         }
     }
 }
 
-fn trait_has_private_sealed_supertrait(parsed: &ParsedSource, node: &ItemTrait) -> bool {
+fn trait_has_private_sealed_supertrait(view: &FilteredAstView<'_>, node: &ItemTrait) -> bool {
     node.supertraits
         .iter()
-        .any(|b| bound_is_private_sealed(parsed, b))
+        .any(|b| bound_is_private_sealed(view, b))
         || node.generics.where_clause.as_ref().is_some_and(|wc| {
             wc.predicates.iter().any(|p| {
                 matches!(p, syn::WherePredicate::Type(pt) if type_is_self(&pt.bounded_ty)
-                    && pt.bounds.iter().any(|b| bound_is_private_sealed(parsed, b)))
+                    && pt.bounds.iter().any(|b| bound_is_private_sealed(view, b)))
             })
         })
 }
@@ -413,13 +405,18 @@ fn file_publicly_reexports_sealed(
     trait_name: &str,
 ) -> bool {
     items.iter().any(|item| match item {
-        Item::Use(u) if !matches!(u.vis, Visibility::Inherited) => {
+        Item::Use(u)
+            if !attrs_is_false_in_prod(&u.attrs) && !matches!(u.vis, Visibility::Inherited) =>
+        {
             use_tree_leaks_sealed(&u.tree, target_mods, trait_name, false)
         }
-        Item::Mod(m) if !matches!(m.vis, Visibility::Inherited) => m
-            .content
-            .as_ref()
-            .is_some_and(|(_, sub)| file_publicly_reexports_sealed(sub, target_mods, trait_name)),
+        Item::Mod(m)
+            if !attrs_is_false_in_prod(&m.attrs) && !matches!(m.vis, Visibility::Inherited) =>
+        {
+            m.content
+                .as_ref()
+                .is_some_and(|(_, sub)| file_publicly_reexports_sealed(sub, target_mods, trait_name))
+        }
         _ => false,
     })
 }
@@ -462,8 +459,8 @@ fn collect_guarded_structs(
     verifier_impl_structs: &HashSet<String>,
 ) -> HashMap<String, GuardedStructInfo> {
     let mut guarded: HashMap<String, GuardedStructInfo> = HashMap::new();
-    crate::ast::walker::any_in_file(file, |ev| {
-        if let crate::ast::walker::AstEvent::ItemStruct(node) = ev {
+    visit_prod_items(&file.items, &mut |item| {
+        if let Item::Struct(node) = item {
             let name = node.ident.to_string();
             let info = struct_raw_secret_info(node, verifier_impl_structs.contains(&name));
             if info.secret_kind.is_guarded() {
@@ -476,7 +473,6 @@ fn collect_guarded_structs(
                 }
             }
         }
-        false
     });
     guarded
 }
@@ -507,8 +503,8 @@ fn collect_safe_partial_eq_structs(
     aliases: &HashMap<String, Vec<String>>,
 ) -> HashSet<String> {
     let (mut safe, mut unsafe_set) = (HashSet::new(), HashSet::new());
-    crate::ast::walker::any_in_file(file, |ev| {
-        if let crate::ast::walker::AstEvent::ItemImpl(node) = ev
+    visit_prod_items(&file.items, &mut |item| {
+        if let Item::Impl(node) = item
             && let Some((None, trait_path, _)) = &node.trait_
             && resolve_audited_secret_trait(trait_path, aliases) == Some("PartialEq")
             && let Some(name) = extract_type_ident(&node.self_ty)
@@ -521,7 +517,6 @@ fn collect_safe_partial_eq_structs(
                 safe.insert(name);
             }
         }
-        false
     });
     safe.retain(|name| !unsafe_set.contains(name));
     safe

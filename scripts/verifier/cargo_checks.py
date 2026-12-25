@@ -41,6 +41,7 @@ from verifier.parsers import (  # noqa: E402
     parse_fence_info_tokens,
     parse_yaml_workflow,
 )
+from verifier.rust_audit import get_cfg_test_spans_via_audit  # noqa: E402
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
     get_active_snapshot,
@@ -3168,10 +3169,6 @@ _RUST_TRAIT_OR_TRAIT_IMPL_HEADER_RE = re.compile(
     r"(?:\bpub\s+(?:unsafe\s+)?trait\s+[A-Z][A-Za-z0-9_]*[^{;]*\{|\b(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+[^{;]*?\bfor\s+[^{;]*\{)"
 )
 
-_RUST_CFG_TEST_MOD_RE = re.compile(
-    r"#\s*\[\s*cfg\s*\(\s*(?:test|kani)\s*\)\s*\]\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{"
-)
-
 _RUST_DEPRECATED_ATTR_RE = re.compile(r"#\s*\[\s*deprecated\b")
 
 _RUST_TARGET_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*target_feature\b")
@@ -3231,6 +3228,9 @@ def _extract_pub_use_names(tree: str) -> Set[str]:
 
 
 
+_INDEX_RAW_SOURCE_TLS = threading.local()
+
+
 def _index_rust_source_into(
     masked: str,
     index: CrateSymbolIndex,
@@ -3274,12 +3274,12 @@ def _index_rust_source_into(
         return
 
     # Find spans that should not contribute private-only items:
-    # `#[cfg(test)] mod ... { ... }` and `pub trait ... { ... }` / `impl ... for ... { ... }`
-    cfg_test_spans: List[Tuple[int, int]] = []
-    for tm in _RUST_CFG_TEST_MOD_RE.finditer(masked):
-        bstart = tm.end() - 1
-        bend = _extract_brace_span(masked, bstart)
-        cfg_test_spans.append((bstart, bend))
+    # `#[cfg(test)]`/`#[cfg(kani)]` items (via `ex-guard-audit` AST spans) and
+    # `pub trait ... { ... }` / `impl ... for ... { ... }`
+    raw_source = getattr(_INDEX_RAW_SOURCE_TLS, "raw_source", None)
+    cfg_test_spans: List[Tuple[int, int]] = list(
+        get_cfg_test_spans_via_audit(raw_source if raw_source is not None else masked)
+    )
 
     trait_impl_spans: List[Tuple[int, int]] = []
     for tim in _RUST_TRAIT_OR_TRAIT_IMPL_HEADER_RE.finditer(masked):
@@ -3363,7 +3363,12 @@ def _build_rust_file_symbol_index(
         if track_visibility:
             file_index.public_items.add(rs_file.stem)
     masked = _mask_rust_strings_and_comments(source)
-    _index_rust_source_into(masked, file_index, track_visibility=track_visibility)
+    prev_raw = getattr(_INDEX_RAW_SOURCE_TLS, "raw_source", None)
+    _INDEX_RAW_SOURCE_TLS.raw_source = source
+    try:
+        _index_rust_source_into(masked, file_index, track_visibility=track_visibility)
+    finally:
+        _INDEX_RAW_SOURCE_TLS.raw_source = prev_raw
     return file_index
 
 
@@ -4079,6 +4084,78 @@ def _crate_optional_non_default_features(crate_dir: pathlib.Path) -> List[str]:
         and not feat.startswith("test-")
     ]
 
+
+
+_EXAMPLES_README_COUNT_HEADING_RE = re.compile(r"\(\s*(\d+)\s*حزمة\s*\)")
+_EXAMPLES_README_COUNT_PROSE_RE = re.compile(r"الحزم\s+الـ\s*(\d+)")
+
+
+def verify_examples_readme_inventory(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify exact 1-to-1 membership parity and crate count parity between `examples/Cargo.toml`
+    and the inventory table / prose in `examples/README.md`."""
+    manifest_path = repo_root / "examples" / "Cargo.toml"
+    readme_path = repo_root / "examples" / "README.md"
+    if not manifest_path.is_file() or not readme_path.is_file():
+        return
+
+    workspace_members = {
+        member.strip().rstrip("/")
+        for member in _parse_workspace_members(manifest_path)
+        if member.strip()
+    }
+    if not workspace_members:
+        return
+
+    text = snapshot_read_text(readme_path)
+    readme_crates: Set[str] = set()
+    seen_crates: Dict[str, int] = {}
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        stripped = line.strip()
+        if stripped.startswith("|") and not MARKDOWN_TABLE_SEP_RE.match(stripped):
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            if len(cells) >= 3:
+                crate_m = _EXAMPLE_README_ROW_CRATE_RE.search(cells[0])
+                if crate_m is not None:
+                    crate_name = crate_m.group(1)
+                    if crate_name in seen_crates:
+                        errors.append(
+                            f"examples/README.md:{line_no}: examples-readme-inventory lint: "
+                            f"duplicate table row for crate `{crate_name}` "
+                            f"(first listed at line {seen_crates[crate_name]})"
+                        )
+                    else:
+                        seen_crates[crate_name] = line_no
+                    readme_crates.add(crate_name)
+
+        for count_re in (
+            _EXAMPLES_README_COUNT_HEADING_RE,
+            _EXAMPLES_README_COUNT_PROSE_RE,
+        ):
+            for cm in count_re.finditer(line):
+                claimed = int(cm.group(1))
+                actual = len(workspace_members)
+                if claimed != actual:
+                    errors.append(
+                        f"examples/README.md:{line_no}: examples-readme-inventory lint: "
+                        f"README claims {claimed} example crates, but `examples/Cargo.toml` "
+                        f"declares {actual} workspace member(s)"
+                    )
+
+    for missing in sorted(workspace_members - readme_crates):
+        errors.append(
+            f"examples/README.md: examples-readme-inventory lint: workspace member "
+            f"`{missing}` from `examples/Cargo.toml` is missing from the inventory table"
+        )
+    for phantom in sorted(readme_crates - workspace_members):
+        line_no = seen_crates.get(phantom, 1)
+        errors.append(
+            f"examples/README.md:{line_no}: examples-readme-inventory lint: table lists "
+            f"phantom crate `{phantom}` which is not a member of `examples/Cargo.toml`"
+        )
 
 
 def verify_examples_readme_symbol_parity(

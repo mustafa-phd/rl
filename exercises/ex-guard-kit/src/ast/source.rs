@@ -11,15 +11,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use syn::{Block, File, ForeignItem, ImplItem, Item, Meta, Visibility};
 
 use super::aliases::{
-    collect_use_aliases, collect_use_tree_aliases_for_path, walk_use_tree_glob,
-    walk_use_tree_prefix,
+    collect_prod_use_aliases, collect_use_aliases, collect_use_tree_aliases_for_path,
+    walk_use_tree_glob, walk_use_tree_prefix,
 };
 use super::attrs::{
     attr_matches_unsafe, attr_structurally_eq, foreign_verbatim_is_safe_fn, meta_allows_lint,
     meta_structurally_eq, parse_expected_inner_attr, parse_expected_outer_attr,
 };
 use super::cfg::{
-    CfgPolarity, any_effective_meta_with_polarity, normalize_block_cfg, normalize_file_cfg,
+    CfgPolarity, any_effective_meta_with_polarity, attrs_is_false_in_prod, normalize_block_cfg,
+    normalize_file_cfg, validate_file_cfg,
 };
 use super::fn_body::FnBody;
 use super::impl_query::ImplQuery;
@@ -35,6 +36,7 @@ use super::walker::{
 };
 
 static PARSE_CALL_COUNT: AtomicU64 = AtomicU64::new(0);
+static FILE_CLONE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// الحد الأقصى لعدد المصادر المخبّأة محليًا للخيط داخل `PARSED_SOURCE_CACHE`.
 pub const MAX_CACHED_SOURCES: usize = 64;
@@ -124,6 +126,76 @@ pub struct ParsedSource {
     inner: Rc<ParsedSourceInner>,
 }
 
+/// عرض قرائي صفري النسخ لشجرة `syn::File` يتخطى عناصر `#[cfg(test)]` ويرفض `#[cfg(not(test))]`
+/// دون استنساخ شجرة `syn::File`.
+pub struct FilteredAstView<'a> {
+    file: &'a File,
+    use_aliases: HashMap<String, Vec<String>>,
+}
+
+impl<'a> FilteredAstView<'a> {
+    /// ينشئ عرضًا صفري النسخ من مصدر مُطبَّع مسبقًا عبر [`ParsedSource::parse`].
+    #[must_use]
+    pub fn from_normalized(parsed: &'a ParsedSource) -> Self {
+        Self {
+            file: parsed.file(),
+            use_aliases: parsed.use_aliases().clone(),
+        }
+    }
+
+    /// يعيد مرجعًا إلى عقدة `syn::File` الأصلية دون نسخ.
+    #[must_use]
+    pub fn file(&self) -> &'a File {
+        self.file
+    }
+
+    /// يعيد خريطة الأسماء المستعارة (`use ... as Alias`) الإنتاجية فقط.
+    pub(crate) fn use_aliases(&self) -> &HashMap<String, Vec<String>> {
+        &self.use_aliases
+    }
+
+    /// يعيد `true` إذا كانت سمات العنصر تجعله نشطًا في الإنتاج (وليس `#[cfg(test)]` أو كاذبًا دائمًا).
+    #[must_use]
+    pub fn is_prod_item(&self, attrs: &[syn::Attribute]) -> bool {
+        !attrs_is_false_in_prod(attrs)
+    }
+
+    /// يتحقق مما إذا كانت هناك وحدة خاصة `mod <mod_name>` إنتاجية تحتوي سمة عامة `pub trait <trait_name>`.
+    #[must_use]
+    pub fn has_private_mod_with_pub_trait(&self, mod_name: &str, trait_name: &str) -> bool {
+        fn search_items(items: &[Item], mod_name: &str, trait_name: &str) -> bool {
+            for item in items {
+                if let Item::Mod(m) = item {
+                    if attrs_is_false_in_prod(&m.attrs) {
+                        continue;
+                    }
+                    if let Some((_, sub)) = &m.content {
+                        if m.ident == mod_name
+                            && matches!(m.vis, Visibility::Inherited)
+                            && sub.iter().any(|i| {
+                                matches!(
+                                    i,
+                                    Item::Trait(tr)
+                                        if !attrs_is_false_in_prod(&tr.attrs)
+                                            && tr.ident == trait_name
+                                            && matches!(tr.vis, Visibility::Public(_))
+                                )
+                            })
+                        {
+                            return true;
+                        }
+                        if search_items(sub, mod_name, trait_name) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        search_items(&self.file.items, mod_name, trait_name)
+    }
+}
+
 /// غلاف مالك لمقطع جمل أو كتلة `{ ... }` مستقلة (مفيد للاختبارات الذاتية للعيّنات الجزئية).
 pub struct ParsedBlock {
     block: Block,
@@ -211,11 +283,23 @@ impl ParsedSource {
     /// يشتق نسخة مجرّدة من عناصر `#[cfg(test)]` من مصدر مُحلَّل مسبقًا دون إعادة استدعاء
     /// `syn::parse_file`، مع تطبيق سياسة رفض `#[cfg(not(test))]` ومنع تظليل الرموز الإنتاجية.
     pub fn strip_cfg_tests(&self) -> Result<Self, String> {
+        FILE_CLONE_COUNT.fetch_add(1, Ordering::Relaxed);
         let mut file = self.inner.file.clone();
         normalize_file_cfg(&mut file, false)?;
         let use_aliases = collect_use_aliases(&file);
         Ok(Self {
             inner: Rc::new(ParsedSourceInner { file, use_aliases }),
+        })
+    }
+
+    /// يبني عرضًا قرائيًا صفري النسخ ([`FilteredAstView`]) فوق الشجرة المحلَّلة مسبقًا،
+    /// يتحقق من سياسة رفض `#[cfg(not(test))]` ومنع تظليل الرموز الإنتاجية دون استنساخ `syn::File`.
+    pub fn filtered_prod_view(&self) -> Result<FilteredAstView<'_>, String> {
+        validate_file_cfg(&self.inner.file, false)?;
+        let use_aliases = collect_prod_use_aliases(&self.inner.file);
+        Ok(FilteredAstView {
+            file: &self.inner.file,
+            use_aliases,
         })
     }
 
@@ -234,6 +318,12 @@ impl ParsedSource {
     #[doc(hidden)]
     pub fn __parse_call_count() -> u64 {
         PARSE_CALL_COUNT.load(Ordering::Relaxed)
+    }
+
+    /// يعيد عدد مرات استنساخ `syn::File` التراكمي عبر `strip_cfg_tests` (مخصص لاختبارات الانحدار).
+    #[doc(hidden)]
+    pub fn __file_clone_count() -> u64 {
+        FILE_CLONE_COUNT.load(Ordering::Relaxed)
     }
 
     /// يعيد عدد الإدخالات الحالية في ذاكرة التخبئة المحلية للخيط (مخصص لاختبارات الانحدار).

@@ -25,6 +25,7 @@ from verifier.cargo_checks import (
     verify_ci_shared_crate_parity,
     verify_compile_fail_doctests,
     verify_example_link_symbol_parity,
+    verify_examples_readme_inventory,
     verify_examples_readme_symbol_parity,
     verify_exercise_readme_symbol_parity,
     verify_manifest_split_debuginfo,
@@ -122,6 +123,7 @@ from verifier.markdown_checks import (
     verify_standalone_framing,
     verify_toolchain_policy_prose,
 )
+from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.security_checks import (
@@ -712,6 +714,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     errors,
                     crate_symbols_cache=exercise_symbol_cache,
                 )
+                verify_examples_readme_inventory(repo_root, errors)
                 verify_examples_readme_symbol_parity(
                     repo_root,
                     errors,
@@ -742,6 +745,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_ttl_store_consumer_hygiene(repo_root, errors)
                 verify_invariant_secret_zeroize_guard(repo_root, errors)
                 verify_no_verifier_wildcard_imports(repo_root, errors)
+                verify_verifier_meta_lint(repo_root, errors)
                 verify_stack_buf_and_zeroization_guardrails(repo_root, errors)
                 verify_protocol_struct_encapsulation(repo_root, errors)
                 verify_canonical_encoder_no_panics(repo_root, errors)

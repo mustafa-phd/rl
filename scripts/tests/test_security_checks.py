@@ -6619,6 +6619,59 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
         verify_course.verify_durable_persistent_honesty(repo_root, errors)
         self.assertEqual(errors, [])
 
+    def test_examples_readme_inventory_detects_missing_phantom_and_stale_count(self) -> None:
+        from verifier.cargo_checks import verify_examples_readme_inventory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            examples_dir = root / "examples"
+            examples_dir.mkdir(parents=True)
+            (examples_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crate-a", "crate-b"]\n',
+                encoding="utf-8",
+            )
+
+            # 1) Valid 1-to-1 inventory and matching counts passes cleanly.
+            (examples_dir / "README.md").write_text(
+                "# مساحة العمل\n\n"
+                "يوضّح الجدول أدناه الحزم الـ 2 وأمر التحقق.\n\n"
+                "## محتوى مساحة العمل (2 حزمة)\n\n"
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`crate-a`** | 1 | وصف أ | `cargo test -p crate-a` |\n"
+                "| **`crate-b`** | 2 | وصف ب | `cargo test -p crate-b` |\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_examples_readme_inventory(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # 2) Missing crate row + phantom crate row + stale counts all fail.
+            (examples_dir / "README.md").write_text(
+                "# مساحة العمل\n\n"
+                "يوضّح الجدول أدناه الحزم الـ 9 وأمر التحقق.\n\n"
+                "## محتوى مساحة العمل (8 حزمة)\n\n"
+                "| الحزمة | المستوى | الوصف | الأمر |\n"
+                "| --- | --- | --- | --- |\n"
+                "| **`crate-a`** | 1 | وصف أ | `cargo test -p crate-a` |\n"
+                "| **`phantom-z`** | 3 | وهمي | `cargo test -p phantom-z` |\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_examples_readme_inventory(root, bad_errors)
+            self.assertTrue(any("crate-b" in e and "missing" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("phantom-z" in e and "phantom" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("claims 9" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("claims 8" in e for e in bad_errors), bad_errors)
+
+    def test_real_repo_passes_examples_readme_inventory(self) -> None:
+        from verifier.cargo_checks import verify_examples_readme_inventory
+
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_examples_readme_inventory(repo_root, errors)
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,13 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 | **`ex-11-hardening`** | المستوى 11 | الهندسة العكسية وبصمات ABI، تحصين الذاكرة ونظافة المفاتيح، عزل Linux (`Cgroups v2`/`seccomp`)، وإثبات `SLSA` مع `traceparent` (22 اختبارًا: 15 وحدة و7 تكامل، تشمل 5 `drills/` و`milestone`) | `rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، `traceparent`، 5 ملفات في `drills/`، وتحدي `milestone::HardenedReleaseGate` | `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening` |
 | **`ex-12-invariants`** | المستوى 12 | الاختبار الخصائصي، الحساب المحدود، العقود، الثوابت المحروسة و`Sealed Typestate`، ونواة التخرج (16 تمرينًا تشمل 4 `drills/` و`milestone`) | `rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted`، `BoundedIndex<N>`/`PositiveBalance`/`ValidRange`، `SealedTx<S>`، `RingQueue`/`parse_frame_header`، 4 `drills/`، وتحدي `milestone` (`Ledger`/`DrainQueue`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants` |
 
+## كيف تعمل حراسة العقود والتدقيق (`ex-guard-kit`)؟
+
+عندما تشغّل اختبارات أي مختبر، لا يكتفي سائق الاختبار بفحص المخرجات؛ بل يتحقّق أيضًا من أن حلّك يلتزم بالبنية الهندسية المطلوبة (مثل الزمن الثابت، القراءة المتطايرة لـ MMIO، أو منع التظليل بـ `#[cfg(test)]`) دون أن يفرض تبعيات وقت تشغيل على مختبرك.
+
+- **تحليل أحادي صفري النسخ (`ex-guard-audit` و `FilteredAstView`):** يُحلَّل كل ملف `.rs` مرة واحدة بشجرة `syn::File`، ثم تمرّ عليه نافذة قرائية `FilteredAstView` تتجاهل `#[cfg(test)]` دون استنساخ الشجرة، وتُصدِّر نطاقات `cfg_test_spans` ونتائج الفحص إلى مدقّق المسار في `scripts/verifier/`.
+- **عقود تصريحية (`DrillContract`):** بدل تكرار مئات الأسطر من متجوّلات AST اليدوية في كل مختبر (مثل `ex-09-constant-time` و `ex-10-nostd-mmio`)، تعلن اختبارات التكامل قواعدها التصريحية (كمنع التفرّع على السر، إلزام `write_volatile`/`read_volatile`، وفحص الفائض) في عقد موحّد يرفض التحايل تلقائيًا.
+
 ## أخطاء شائعة تجنّبها
 
 - **تعديل الاختبارات بدل إصلاح الكود:** الاختبارات تمثّل المواصفة المطلوبة؛ أصلح الدوال فقط حتى تمرّ جميعها.
