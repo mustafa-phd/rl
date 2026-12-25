@@ -4407,17 +4407,155 @@ class TestLetUnderscoreDropMythGuardrail(unittest.TestCase):
             verify_course.verify_let_underscore_drop_myth(rs, rs_text, root, rs_errors)
             self.assertEqual(rs_errors, [])
 
+    def test_catches_previously_missed_level4_phrasings_and_multiline_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-04-concurrency-and-tokio" / "missed.md"
+            md.parent.mkdir(parents=True)
+            md_text = (
+                "# Missed Phrasings\n\n"
+                "- **الفارق القاتل بين `let _permit = permit;` و `let _ = permit;`:** "
+                "الربط باسمٍ (`_permit`) يبقي القيمة حيةً حتى نهاية النطاق، "
+                "أمّا النمط المهمل `_` فيُسقط التصريح **فورًا عند الفاصلة المنقوطة** قبل بدء العمل الحاجب أصلًا!\n"
+                "### خطأ قريب (Near-Miss): إسقاط التصريح (`let _ = permit;`) قبل بدء العمل الحاجب يكسر سقف التزامن\n"
+                "**لماذا يفشل وقت التشغيل؟** النمط `let _ = permit;` لا ينشئ متغيرًا حيًا؛ "
+                "بل ينقل `permit` ويُسقطه فورًا في نفس السطر قبل بدء العمل الحاجب.\n"
+                "`let _ = permit;` تُسقط التصريح فورًا قبل تشغيل العمل.\n"
+                "`let _ = tx;` releases the sender on the same line at the semicolon.\n\n"
+                "```rust\n"
+                "let _ = permit; // ❌ سقط التصريح هنا فورًا قبل الدخول إلى العمل الحاجب!\n"
+                "// تجنّب كتابة `let _ = guard;` لأنه\n"
+                "// يُسقط الحارس فورًا قبل بدء العمل\n"
+                "```\n"
+            )
+            md.write_text(md_text, encoding="utf-8")
+            md_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(md, md_text, root, md_errors)
+            self.assertEqual(len(md_errors), 7, md_errors)
+            self.assertTrue(all("let-underscore-drop-myth lint" in e for e in md_errors), md_errors)
+
+            rs = root / "examples" / "level-04-tokio" / "src" / "missed.rs"
+            rs.parent.mkdir(parents=True)
+            rs_text = (
+                "// إبقاء التصريح حيًا طوال مدة التنفيذ الحاجب (وليس `let _ = permit;` الذي يُسقطه فورًا!)\n"
+                "/// احذر من `let _ = permit;` لأنه\n"
+                "/// يُسقط التصريح فورًا قبل تشغيل `work`.\n"
+                "/* Writing `let _ = lock;`\n"
+                " * unlocks the mutex immediately at the semicolon. */\n"
+            )
+            rs.write_text(rs_text, encoding="utf-8")
+            rs_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(rs, rs_text, root, rs_errors)
+            self.assertEqual(len(rs_errors), 3, rs_errors)
+            self.assertTrue(all("let-underscore-drop-myth lint" in e for e in rs_errors), rs_errors)
+
+    def test_allows_accurate_three_way_contrast_prose_and_multiline_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-04-concurrency-and-tokio" / "contrast.md"
+            md.parent.mkdir(parents=True)
+            md_text = (
+                "# Contrast\n\n"
+                "> **التصحيح:** احفظ تصريح `Semaphore` في متغير مسمّى (`let _permit = permit;`) "
+                "لأن `let _ = expr;` يُسقط القيمة المؤقتة فورًا عند `;` "
+                "بينما `let _ = permit;` لا يُسقط المتغير المحلي أصلًا!\n"
+                "- ميّز بدقة بين `let _permit = permit;` (نقل وبقاء حتى نهاية المهمة) "
+                "و `let _ = permit;` (لا يُسقط فورًا) "
+                "و `let _ = sem.acquire().await;` (إسقاط فوري للمؤقت) "
+                "و `drop(permit);` (إسقاط صريح فوري).\n"
+                "1. وتذكّر أن `let _ = permit;` لا يُسقطه فورًا ولا ينقله للداخل، "
+                "بينما `let _ = sem.acquire().await;` يُسقط المؤقت فورًا، و `drop(permit);` يحرّره صراحةً.\n"
+                "Note: `let _ = permit;` does NOT drop immediately, whereas `let _ = sem.acquire().await;` "
+                "drops the unnamed temporary immediately and `drop(permit);` drops immediately.\n"
+            )
+            md.write_text(md_text, encoding="utf-8")
+            md_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(md, md_text, root, md_errors)
+            self.assertEqual(md_errors, [])
+
+            rs = root / "exercises" / "ex-04-atomics" / "src" / "contrast.rs"
+            rs.parent.mkdir(parents=True)
+            rs_text = (
+                "/// - انتبه للتمييز الدقيق بين ثلاث صور:\n"
+                "///   1. `let _ = permit;` في النطاق الخارجي **لا** تُسقط `permit` فورًا (بل تُبقيه حيًا حتى خروج\n"
+                "///      النطاق الخارجي).\n"
+                "///   2. `let _ = semaphore.acquire().await;` تُسقط القيمة المؤقتة غير المسمّاة فورًا عند الفاصلة المنقوطة.\n"
+                "///   3. `drop(permit);` تُحرّره صراحةً وفورًا قبل تشغيل `work`.\n"
+            )
+            rs.write_text(rs_text, encoding="utf-8")
+            rs_errors: list[str] = []
+            verify_course.verify_let_underscore_drop_myth(rs, rs_text, root, rs_errors)
+            self.assertEqual(rs_errors, [])
+
     def test_real_repo_passes_let_underscore_drop_myth(self) -> None:
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         errors: list[str] = []
         for target in (
             repo_root / "level-04-concurrency-and-tokio" / "05-tokio-runtime-patterns-and-pitfalls.md",
+            repo_root / "level-04-concurrency-and-tokio" / "05b-durable-queues-and-graceful-workers.md",
             repo_root / "examples" / "level-04-tokio" / "src" / "blocking_isolation.rs",
             repo_root / "exercises" / "ex-04-atomics" / "src" / "tokio_patterns.rs",
         ):
             verify_course.verify_let_underscore_drop_myth(
                 target, target.read_text(encoding="utf-8"), repo_root, errors
             )
+        self.assertEqual(errors, [])
+
+
+class TestArabicTerminologyHygieneGuardrail(unittest.TestCase):
+    def test_flags_garbled_randomize_and_arabic_reactor_in_level_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-04-concurrency-and-tokio" / "05-demo.md"
+            md.parent.mkdir(parents=True)
+            md_text = (
+                "# Demo\n\n"
+                "افتراضيًا يُعشوائي `select!` ترتيب استطلاع الفروع.\n"
+                "كما قد يعشوائي المجدول الاختيار.\n"
+                "يشغّل وقت التشغيل مفاعل أحداث فوق epoll.\n"
+                "لا تحجب المفاعل أثناء الإغلاق.\n"
+                "كل وقت تشغيل يربط مهامه بمفاعله الخاص.\n"
+            )
+            md.write_text(md_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_arabic_terminology_hygiene(md, md_text, root, errors)
+            self.assertEqual(len(errors), 5, errors)
+            self.assertTrue(all("arabic-terminology lint" in e for e in errors), errors)
+
+    def test_allows_reactor_english_term_and_ignores_non_level_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-04-concurrency-and-tokio" / "05-clean.md"
+            md.parent.mkdir(parents=True)
+            md_text = (
+                "# Clean\n\n"
+                "افتراضيًا يختار `select!` ترتيب استطلاع الفروع عشوائيًا.\n"
+                "يتعاون `Executor` و `Reactor` عبر `Waker` دون حجب الـ `Reactor`.\n"
+            )
+            md.write_text(md_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_arabic_terminology_hygiene(md, md_text, root, errors)
+            self.assertEqual(errors, [])
+
+            non_level = root / "README.md"
+            non_level_text = "مفاعل ويُعشوائي خارج مجلدات المستويات.\n"
+            non_level.write_text(non_level_text, encoding="utf-8")
+            non_level_errors: list[str] = []
+            verify_course.verify_arabic_terminology_hygiene(
+                non_level, non_level_text, root, non_level_errors
+            )
+            self.assertEqual(non_level_errors, [])
+
+    def test_real_repo_levels_pass_arabic_terminology_hygiene(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        for level_dir in sorted(repo_root.glob("level-*")):
+            if not level_dir.is_dir():
+                continue
+            for md_file in sorted(level_dir.rglob("*.md")):
+                verify_course.verify_arabic_terminology_hygiene(
+                    md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
+                )
         self.assertEqual(errors, [])
 
 

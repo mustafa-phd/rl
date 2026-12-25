@@ -92,6 +92,7 @@ from verifier.exercise_checks import (
 from verifier.markdown_checks import (
     parse_source_url_levels,
     verify_adjacent_fenced_blocks,
+    verify_arabic_terminology_hygiene,
     verify_bibliography_parity,
     verify_bincode_ban_markdown,
     verify_blockquote_length,
@@ -135,6 +136,7 @@ from verifier.meta_lint import verify_verifier_meta_lint
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import prewarm_snapshot_snippets
 from verifier.security_checks import (
+    verify_bft_no_hardcoded_safety_preserved,
     verify_canonical_encoder_no_panics,
     verify_concurrency_limit_per_route_guardrail,
     verify_cve_factual_guardrails,
@@ -446,6 +448,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     verify_bincode_ban_markdown(md_file, text, repo_root, errors)
                     verify_clippy_lint_group_accuracy(md_file, text, repo_root, errors)
                     verify_let_underscore_drop_myth(md_file, text, repo_root, errors)
+                    verify_arabic_terminology_hygiene(md_file, text, repo_root, errors)
                     verify_scientific_claims(md_file, text, repo_root, errors)
                     verify_cve_factual_guardrails(md_file, text, repo_root, errors)
                     verify_standalone_framing(md_file, text, repo_root, errors)
@@ -805,6 +808,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify_protocol_struct_encapsulation(repo_root, errors)
                 verify_canonical_encoder_no_panics(repo_root, errors)
                 verify_durable_persistent_honesty(repo_root, errors)
+                verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
                 verify_ci_example_parity(repo_root, errors)
                 verify_ci_exercise_loom_parity(repo_root, errors)
                 verify_ci_shared_crate_parity(repo_root, errors)

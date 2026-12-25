@@ -4631,39 +4631,155 @@ def verify_l10_l12_no_typestate_allow_pragmas(
 
 
 _LET_UNDERSCORE_IDENT_RE = re.compile(
-    r"\blet\s+_\s*=\s*(?!true\b|false\b)([A-Za-z_][A-Za-z0-9_]*)"
+    r"\blet\s+_\s*=\s*(?!true\b|false\b|expr\b)([A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\s*;|\s*(?=`|[\s،,؛)\]\}]|$)(?!\s*(?:\(|::|\.|!|\[|\+|-|\*|/|==|!=|<=|>=|&&|\|\|)))"
 )
 
-_LET_UNDERSCORE_DROP_CLAIM_RE = re.compile(
+_LET_UNDERSCORE_OTHER_DROP_CONSTRUCT_RE = re.compile(
+    r"(?:\bdrop\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s*\)"
+    r"|\blet\s+_\s*=\s*(?:expr\b|[A-Za-z_][A-Za-z0-9_]*\s*(?:\(|::|\.|!)))"
+)
+
+_LET_UNDERSCORE_PURPOSE_SPLIT_RE = re.compile(
+    r"\s+(?:حتى|كي)\s+لا\b|\s+لئلا\b"
+)
+
+_LET_UNDERSCORE_CONTRAST_SPLIT_RE = re.compile(
+    r"(?:[؛.]\s+|\s+(?:بينما|أم[ّ]?ا|بخلاف|مقابل|whereas|while|unlike)\s+"
+    r"|\s+و\s+(?=`?(?:drop\s*\(|let\s+_\s*=)))",
+    re.IGNORECASE,
+)
+
+_AR_DROP_VERB_PAT = (
     r"(?:"
-    r"(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|إسقاط|يحر[ّ]?ر|تحر[ّ]?ر|تحرير|يفك[ّ]?|تدمير|يدم[ّ]?ر)"
-    r"[^\n]{0,60}"
-    r"(?:فور[ً]?ا|مباشرة[ً]?|مبكر[ً]?ا|لحظي[ً]?ا|قبل\s+تشغيل|على\s+الفور)"
-    r"|(?:فور[ً]?ا|مباشرة[ً]?|مبكر[ً]?ا|على\s+الفور)"
-    r"[^\n]{0,40}"
-    r"(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|إسقاط|يحر[ّ]?ر|تحر[ّ]?ر|تحرير|يفك[ّ]?)"
-    r"|(?:drops?|releases?|unlocks?|frees?)\b[^\n]{0,45}\b"
-    r"(?:immediately|right\s+away|early|at\s+once|on\s+that\s+line)\b"
-    r"|\b(?:immediately|eagerly)\s+(?:drops?|releases?|unlocks?|frees?)\b"
-    r")",
+    r"[يتأ][ُ]?سق[َِ]?ط|سقط|سقوط|إسقاط"
+    r"|[يت]?تحر[ّ]?ر|[يت]حر[ّ]?ر|حر[ّ]?ر|تحرير"
+    r"|[يت]فك[ّ]?|ينفك[ّ]?|فك[ّ]?"
+    r"|[يت]دم[ّ]?ر|تدمير"
+    r"|[يت][ُ]?طلق|إطلاق"
+    r"|[يت][ُ]?نهي|ينتهي|تنتهي"
+    r"|[يت][ُ]?لغي|[يت][ُ]?فرغ"
+    r")"
+)
+
+_AR_IMMEDIATE_TIMING_PAT = (
+    r"(?:"
+    r"فور[ً]?ا|فوري[ً]?ا|فوري|مباشرة[ً]?|مبكر[ً]?ا|لحظي[ً]?ا"
+    r"|على\s+الفور|في\s+الحال|حال[ً]?ا"
+    r"|قبل\s+(?:تشغيل|بدء|الدخول|التنفيذ|العمل|اكتمال|انتهاء|نهاية)"
+    r"|عند\s+(?:الفاصلة|نهاية\s+السطر|نهاية\s+العبارة|هذا\s+السطر|السطر)"
+    r"|في\s+(?:نفس\s+السطر|السطر\s+نفسه|موضعه|مكانه)"
+    r")"
+)
+
+_EN_DROP_VERB_PAT = (
+    r"\b(?:drop(?:s|ped|ping)?|release(?:s|d|ing)?|unlock(?:s|ed|ing)?"
+    r"|free(?:s|d|ing)?|destroy(?:s|ed|ing)?)\b"
+)
+
+_EN_IMMEDIATE_TIMING_PAT = (
+    r"\b(?:"
+    r"immediately|right\s+away|straight\s+away|early|prematurely"
+    r"|at\s+once|instantly|eagerly"
+    r"|on\s+(?:that|the\s+same)\s+line|at\s+the\s+semicolon"
+    r"|before\s+(?:running|starting|entering|executing|work|the\s+work|end\s+of\s+scope)"
+    r")\b"
+)
+
+_LET_UNDERSCORE_DROP_CLAIM_RE = re.compile(
+    rf"(?:"
+    rf"{_AR_DROP_VERB_PAT}[^\n]{{0,80}}{_AR_IMMEDIATE_TIMING_PAT}"
+    rf"|{_AR_IMMEDIATE_TIMING_PAT}[^\n]{{0,60}}{_AR_DROP_VERB_PAT}"
+    rf"|{_EN_DROP_VERB_PAT}[^\n]{{0,65}}{_EN_IMMEDIATE_TIMING_PAT}"
+    rf"|{_EN_IMMEDIATE_TIMING_PAT}[^\n]{{0,45}}{_EN_DROP_VERB_PAT}"
+    rf")",
     re.IGNORECASE,
 )
 
 _LET_UNDERSCORE_DROP_NEGATION_RE = re.compile(
     r"(?:"
-    r"(?<!حتى\s)(?:لا|لم|لن)\s+(?:\*\*)?(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|ينقل|تنقل|يحر[ّ]?ر|تحر[ّ]?ر|يفك[ّ]?|يدم[ّ]?ر)"
-    r"|(?<!حتى\s)(?:\*\*)?لا(?:\*\*)?\s+(?:ي[ُ]?سق[ِ]?ط|تسق[ِ]?ط|ينقل|يحر[ّ]?ر|تحر[ّ]?ر)"
-    r"|خرافة|ليس\s+صحيح[ً]?ا|ليست\s+إسقاط[ً]?ا|دون\s+إسقاط|بلا\s+إسقاط"
-    r"|ي[ُ]?خطئ|يظن[ّ]?ون|يعتقدون|اعتقاد\s+خاطئ"
+    r"(?<!حتى\s)(?<!كي\s)(?:\*\*)?(?:لا|لم|لن)(?:\*\*)?\s+(?:\*\*)?"
+    r"(?:ي[ُ]?سق[َِ]?ط|ت[ُ]?سق[َِ]?ط|ينقل|تنقل|ي[ُ]?حر[ّ]?ر|ت[ُ]?حر[ّ]?ر|يتحر[ّ]?ر|تتحر[ّ]?ر|يفك[ّ]?|يدم[ّ]?ر)"
+    r"|خرافة|ليس\s+صحيح[ً]?ا|ليست\s+إسقاط[ً]?ا|دون\s+إسقاط|بلا\s+إسقاط|عدم\s+إسقاط"
+    r"|ي[ُ]?خطئ|يظن[ّ]?ون|ظن[ّ]?[ً]?ا|يعتقدون|اعتقاد\s+خاطئ"
     r"|\b(?:does\s+not|doesn't|do\s+not|don't|must\s+not|will\s+not|won't|never|cannot|can't)\s+"
-    r"(?:immediately\s+|eagerly\s+)?(?:drop|release|unlock|free|move)\b"
-    r"|\b(?:not|never)\s+(?:drop|release|unlock|free)(?:s|ped|d|ing)?\s+"
-    r"(?:immediately|early|right\s+away)\b"
+    r"(?:immediately\s+|eagerly\s+)?(?:drop|release|unlock|free|destroy|move)\b"
+    r"|\b(?:not|never)\s+(?:drop|release|unlock|free|destroy)(?:s|ped|d|ing)?\s+"
+    r"(?:immediately|early|right\s+away|at\s+the\s+semicolon)\b"
     r"|\b(?:myth|misconception|mistakenly)\b"
     r")",
     re.IGNORECASE,
 )
+
+_RUST_LINE_COMMENT_RE = re.compile(r"^\s*(///|//!|//)(.*)$")
+_RUST_COMMENT_BULLET_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s")
+
+
+def _iter_rust_comment_units(
+    lines: List[str],
+    start_line_no: int = 1,
+) -> List[Tuple[int, str]]:
+    """Group wrapped Rust line/doc/block comments into logical units while preserving line numbers."""
+    units: List[Tuple[int, str]] = []
+    buf_prefix: Optional[str] = None
+    buf_start_line = start_line_no
+    buf_parts: List[str] = []
+    in_block = False
+    block_start_line = start_line_no
+    block_parts: List[str] = []
+
+    def _flush_line_buf() -> None:
+        nonlocal buf_prefix, buf_parts
+        if buf_parts:
+            units.append((buf_start_line, " ".join(buf_parts)))
+            buf_parts = []
+            buf_prefix = None
+
+    for idx, line in enumerate(lines):
+        line_no = start_line_no + idx
+        if in_block:
+            block_parts.append(line.strip())
+            if "*/" in line:
+                units.append((block_start_line, " ".join(block_parts)))
+                block_parts = []
+                in_block = False
+            continue
+
+        m = _RUST_LINE_COMMENT_RE.match(line)
+        if m:
+            prefix, body = m.group(1), m.group(2)
+            stripped_body = body.strip()
+            if not stripped_body:
+                _flush_line_buf()
+                continue
+            if (
+                buf_prefix != prefix
+                or _RUST_COMMENT_BULLET_RE.match(stripped_body)
+            ):
+                _flush_line_buf()
+                buf_prefix = prefix
+                buf_start_line = line_no
+            buf_parts.append(stripped_body)
+            continue
+
+        _flush_line_buf()
+
+        if "/*" in line:
+            if "*/" in line[line.index("/*") + 2 :]:
+                units.append((line_no, line))
+            else:
+                in_block = True
+                block_start_line = line_no
+                block_parts = [line.strip()]
+            continue
+
+        if "//" in line or "let _ =" in line:
+            units.append((line_no, line))
+
+    _flush_line_buf()
+    if in_block and block_parts:
+        units.append((block_start_line, " ".join(block_parts)))
+    return units
 
 
 def _check_let_underscore_drop_myth_line(
@@ -4675,11 +4791,22 @@ def _check_let_underscore_drop_myth_line(
     ident_m = _LET_UNDERSCORE_IDENT_RE.search(text_line)
     if not ident_m:
         return
-    # Evaluate negation/claim on the clause containing `let _ = <ident>` so an unrelated
-    # purpose clause (e.g. `حتى لا يتحرّر ...`) does not mask a drop-myth claim.
-    clauses = re.split(r"[،؛]|\s+حتى\s+", text_line)
-    matching_clauses = [c for c in clauses if _LET_UNDERSCORE_IDENT_RE.search(c)]
-    target_clause = matching_clauses[0] if matching_clauses else text_line
+    # Strip trailing purpose clauses (e.g. `حتى لا يتحرّر ...`) after `let _ = <ident>`
+    # so they do not mask a preceding drop-myth claim.
+    purpose_parts = _LET_UNDERSCORE_PURPOSE_SPLIT_RE.split(text_line)
+    matching_purpose = [p for p in purpose_parts if _LET_UNDERSCORE_IDENT_RE.search(p)]
+    scoped_text = matching_purpose[0] if matching_purpose else text_line
+
+    # Only split at contrastive boundaries when the line also references a distinct
+    # immediate-drop construct (`drop(permit)` or `let _ = sem.acquire().await;` / `expr`).
+    # Otherwise inspect the entire scoped sentence so claims after `؛` or `، أمّا ...` are caught.
+    if _LET_UNDERSCORE_OTHER_DROP_CONSTRUCT_RE.search(scoped_text):
+        contrast_parts = _LET_UNDERSCORE_CONTRAST_SPLIT_RE.split(scoped_text)
+        matching_parts = [c for c in contrast_parts if _LET_UNDERSCORE_IDENT_RE.search(c)]
+        target_clause = matching_parts[0] if matching_parts else scoped_text
+    else:
+        target_clause = scoped_text
+
     if not _LET_UNDERSCORE_DROP_CLAIM_RE.search(target_clause):
         return
     if _LET_UNDERSCORE_DROP_NEGATION_RE.search(target_clause):
@@ -4701,7 +4828,7 @@ def verify_let_underscore_drop_myth(
     """Reject claims in `.md` lessons/READMEs or `.rs` comments that `let _ = <ident>;` drops `<ident>` immediately.
 
     Distinguishes:
-    - Bare local bindings (`let _ = permit;`) from temporary expressions (`let _ = expr();`).
+    - Bare local bindings (`let _ = permit;`) from temporary expressions (`let _ = expr();` / `let _ = sem.acquire().await;`).
     - Accurate myth-busting explanations that explicitly state `let _ = <ident>;` does NOT drop immediately.
     """
     rel_posix = file_path.relative_to(repo_root).as_posix()
@@ -4712,15 +4839,56 @@ def verify_let_underscore_drop_myth(
         for block in extract_fenced_blocks(file_path, text):
             if not is_rust_fence_info(block.info):
                 continue
-            for offset, code_line in enumerate(block.body.splitlines(), 1):
-                if "//" in code_line or "/*" in code_line:
-                    _check_let_underscore_drop_myth_line(
-                        rel_posix, block.line_no + offset, code_line, errors
-                    )
+            for unit_line_no, unit_text in _iter_rust_comment_units(
+                block.body.splitlines(), start_line_no=block.line_no + 1
+            ):
+                _check_let_underscore_drop_myth_line(
+                    rel_posix, unit_line_no, unit_text, errors
+                )
     elif suffix == ".rs":
-        for line_no, line in enumerate(text.splitlines(), 1):
-            if "//" in line or "/*" in line or 'let _ =' in line:
-                _check_let_underscore_drop_myth_line(rel_posix, line_no, line, errors)
+        for unit_line_no, unit_text in _iter_rust_comment_units(
+            text.splitlines(), start_line_no=1
+        ):
+            _check_let_underscore_drop_myth_line(
+                rel_posix, unit_line_no, unit_text, errors
+            )
+
+
+_GARBLED_ARABIC_RANDOMIZE_RE = re.compile(r"[يت]ُ?عشوائي")
+_ARABIC_REACTOR_TERM_RE = re.compile(
+    r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?مفاعل(?:ه|ها|ات)?(?=$|[^\u0621-\u064A])"
+)
+
+
+def verify_arabic_terminology_hygiene(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag garbled Arabic `يُعشوائي` and confusing `مفاعل` (use `Reactor`) in `level-*/**/*.md`."""
+    rel = file_path.relative_to(repo_root)
+    if (
+        not rel.parts
+        or not rel.parts[0].startswith("level-")
+        or rel.suffix.lower() != ".md"
+    ):
+        return
+    rel_posix = rel.as_posix()
+    for line_no, line in enumerate(text.splitlines(), 1):
+        m_rand = _GARBLED_ARABIC_RANDOMIZE_RE.search(line)
+        if m_rand:
+            errors.append(
+                f"{rel_posix}:{line_no}: arabic-terminology lint: garbled Arabic term "
+                f"`{m_rand.group(0)}`; use natural Arabic phrasing (e.g. `يختار عشوائيًا`)"
+            )
+        m_reactor = _ARABIC_REACTOR_TERM_RE.search(line)
+        if m_reactor:
+            term = m_reactor.group(0).strip()
+            errors.append(
+                f"{rel_posix}:{line_no}: arabic-terminology lint: confusing Arabic term "
+                f"`{term}`; use the English technical term `Reactor` instead"
+            )
 
 
 _LEVEL_09_DIR_NAME = "level-09-networking-crypto-and-pqc"
