@@ -2,15 +2,53 @@
 
 تنشأ جميع ثغرات **الحقن (`Injection`)** من خلل معماري واحد: **دمج البيانات غير الموثوقة مع بنية التعليمات (`SQL`/مسار/قالب/أمر)** في سلسلة نصية واحدة قبل تحليلها.
 
-والحل الجذري في Rust هو فصل البيانات عن البنية بالأنواع الصارمة: استعلامات معلَّمة (`sqlx::query!`)، قوائم سماح مغلقة (`enum`)، تمرير وسائط العمليات كمصفوفة (`Command::arg`)، ترميز سياقي وتعقيم (`ammonia`)، وفحص **البايتات السحرية (`Magic Bytes`)** وحدود الأبعاد للصور المرفوعة.
+والحل الجذري في Rust هو فصل البيانات عن البنية بالأنواع الصارمة: استعلامات معلَّمة (`Parameterized SQL`)، قوائم سماح مغلقة (`enum`)، تمرير وسائط العمليات كمصفوفة (`Command::arg`)، ترميز `HTML`/`JS` سياقي وتعقيم (`ammonia`)، وفحص **البايتات السحرية (`Magic Bytes`)** وحدود الأبعاد للصور المرفوعة.
 
-**خريطة الدرس:** خادم `Axum` عامل للتحقق من معامل الترتيب والبايتات السحرية عند الرفع ← قوائم سماح `enum` لمعرّفات `SQL` (`const fn`) ← احتواء المسارات ضد `Path Traversal` و`Zip Slip` ← فحص `Magic Bytes` وحدود `Pixel Flood` لـ `PNG` و`JPEG` ← الترميز السياقي ضد `XSS` والحزم الإنتاجية (`Command`، `ammonia`، `regex`) ← ملحق التحصين المتقدّم للتحليل ومعالجة الوسائط.
+**خريطة الدرس:** هجوم `SQLi` ورفع `SVG` عمليًا على خادم `Axum` وإغلاقهما ← الاستعلامات المعلَّمة (`Parameterized SQL`) مقابل الدمج النصي ← قوائم سماح `enum` لمعرّفات `SQL` (`const fn`) ← احتواء المسارات ضد `Path Traversal` و`Zip Slip` ← ترميز `HTML` (`escape_html_text`) و`JS` ضد `XSS` والحزم الإنتاجية ← فحص `Magic Bytes` و`Pixel Flood` ← ملحق التحصين المتقدّم للتحليل ومعالجة الوسائط.
 
 - **الحزمة المرجعية والمختبر:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميم `HTML` وفحص `Magic Bytes` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، `validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
-## خادمك الأول للتحقق من المدخلات ورفع الملفات في `Axum`
+## 0. الهجوم أولًا: استغلال `SQLi` ورفع `SVG` ثم إغلاقهما في `Axum`
 
-قبل تفكيك كل سطح هجوم، لنشغّل خادم **`Axum`** بمسارَين يطبّقان قاعدة الفصل بالأنواع عند حدود `HTTP`: يقبل `GET /items/{sort}` قيمتَي ترتيب ثابتتَين فقط (`asc`/`desc`) لمنع **`SQLi`**، ويفحص `POST /upload` البايتات السحرية لقبول `PNG` أو `JPEG` فقط ورفض ملفات **`SVG`** الخبيثة بـ `400 Bad Request`:
+### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+تخيّل خادم **`Axum`** بمسارَين شائعين: يدمج `GET /items/{dir}` مدخل المستخدم مباشرةً في جملة `ORDER BY`، ويقبل `POST /upload` أي بايتات مرفوعة دون فحص البايتات السحرية:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{body::Bytes, extract::Path, http::StatusCode, routing::{get, post}, Router};
+
+async fn list_items(Path(dir): Path<String>) -> String {
+    format!("SELECT id FROM items ORDER BY created_at {dir}") // ثغرة: حقن SQL مباشر!
+}
+async fn upload(b: Bytes) -> StatusCode {
+    if !b.is_empty() { StatusCode::OK } else { StatusCode::BAD_REQUEST } // ثغرة: يقبل SVG!
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/items/{dir}", get(list_items)).route("/upload", post(upload));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2 — الاستغلال الفعلي (`curl`)
+
+يحقن المهاجم شيفرة SQL داخل معامل الترتيب، ويرفع ملف `SVG` محمّلًا بـ `XSS` إلى نقطة رفع الصور — وينجح الهجومان بـ `200 OK`:
+
+```bash
+# 1) حقن SQL مباشر في جملة ORDER BY:
+curl -i "http://127.0.0.1:3000/items/asc;DROP"
+# HTTP/1.1 200 OK
+# SELECT id FROM items ORDER BY created_at asc;DROP
+
+# 2) رفع SVG خبيث كصورة:
+curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/upload
+# HTTP/1.1 200 OK
+```
+
+### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+نجح الهجومان لأن الخادم عامل مدخل المستخدم كـ «جزء من بنية `SQL`» ووثق بمحتوى الرفع دون تحقق ثنائي. نُغلق المسارَين بقائمة سماح مغلقة لاتجاه الفرز (`asc`/`desc` فقط) وفحص **البايتات السحرية (`Magic Bytes`)** لقبول `PNG` أو `JPEG` فقط:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -25,30 +63,71 @@ async fn upload(b: Bytes) -> StatusCode {
     let ok = b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]);
     if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }
 }
-#[tokio::main] async fn main() -> std::io::Result<()> {
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/items/{dir}", get(list_items)).route("/upload", post(upload));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4 — إثبات الصدّ بالطلبات نفسها (`curl`)
+
+نعيد إرسال **نفس** هجومَي الحقن ورفع `SVG` ضد الخادم المُصلَح، فيُرفضان فورًا بـ `400 Bad Request`:
 
 ```bash
-# 1) ترتيب مسموح من قائمة السماح:
-curl -i http://127.0.0.1:3000/items/desc
-# HTTP/1.1 200 OK
-# ORDER BY created_at DESC
-
-# 2) محاولة حقن SQL في معامل الترتيب:
+# 1) نفس محاولة حقن SQL -> مرفوضة الآن!
 curl -i "http://127.0.0.1:3000/items/asc;DROP"
 # HTTP/1.1 400 Bad Request
 
-# 3) محاولة رفع SVG خبيث كصورة:
+# 2) نفس محاولة رفع SVG -> مرفوضة الآن!
 curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/upload
 # HTTP/1.1 400 Bad Request
+
+# 3) ترتيب شرعي من قائمة السماح ينجح:
+curl -i http://127.0.0.1:3000/items/desc
+# HTTP/1.1 200 OK
+# ORDER BY created_at DESC
 ```
 
 رأينا الفصل بالأنواع على حدود الشبكة؛ الآن لنبنِ كل بوابة دفاعية بعمق ومفهوم واحد لكل قسم.
+
+---
+
+## 1. الاستعلامات المعلَّمة (`Parameterized SQL`) مقابل الدمج النصي
+
+قبل الحديث عن `ORDER BY`، تذكّر القاعدة الأساسية لكل قيم `WHERE` و`INSERT` و`UPDATE`: **لا تدمج قيمة مستخدم داخل نص `SQL` عبر `format!` أبدًا!**
+
+في **الاستعلام المعلَّم (`Parameterized Query`)** (مثل `sqlx::query!` و`libsql::params!`)، يُرسل قالب `SQL` (`WHERE email = $1`) إلى محرك قاعدة البيانات **منفصلًا** عن قيمة المعامل؛ فيُحلّل المحرك البنية أولًا ثم يربط القيمة كبيانات خام فقط، فلا تستطيع `' OR '1'='1` تغيير بنية الاستعلام أبدًا:
+
+```rust
+struct User { email: &'static str, role: &'static str }
+
+// محاكاة دمج نصي مصاب: يسمح للشرط المزروع بتطابق كل الصفوف!
+fn query_vuln<'a>(users: &'a [User], raw_email: &str) -> Vec<&'a str> {
+    let sql = format!("SELECT role FROM users WHERE email = '{raw_email}'");
+    if sql.contains("' OR '1'='1") {
+        return users.iter().map(|u| u.role).collect(); // سقوط كامل لشرط WHERE
+    }
+    users.iter().filter(|u| u.email == raw_email).map(|u| u.role).collect()
+}
+
+// استعلام معلَّم: القالب ثابت والقيمة مربوطة كمعامل بيانات فقط (مثل $1 في sqlx)
+fn query_param<'a>(users: &'a [User], email_param: &str) -> Vec<&'a str> {
+    const _SQL: &str = "SELECT role FROM users WHERE email = $1";
+    users.iter().filter(|u| u.email == email_param).map(|u| u.role).collect()
+}
+
+let users = [
+    User { email: "alice@example.com", role: "admin" },
+    User { email: "bob@example.com", role: "member" },
+];
+let payload = "' OR '1'='1";
+assert_eq!(query_vuln(&users, payload), vec!["admin", "member"]);
+assert!(query_param(&users, payload).is_empty());
+assert_eq!(query_param(&users, "bob@example.com"), vec!["member"]);
+println!("parameterized SQL blocked payload: rows={}", query_param(&users, payload).len());
+// parameterized SQL blocked payload: rows=0
+```
 
 ---
 
@@ -128,9 +207,7 @@ let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `S
 
 عند فك ضغط أرشيف أو قراءة مسار نسبي من المستخدم، قد يحقن المهاجم `../../etc/passwd` (**`Path Traversal`**) أو يضع داخل ملف `.zip` مسارًا يخرج عن دليل الاستخراج (**`Zip Slip`**).
 
-تكمن الخطورة في أن دمج مسار نسبي غير مفحوص مع مجلد الرفع يسمح بالكتابة فوق ملفات النظام أو قراءة الأسرار.
-
-لذلك نرفض أحرف التحكم والشرطات العكسية (`\`) والمسارات المطلقة (`/`) وبادئات الأقراص (`C:`) ومكوّن `..` (`Component::ParentDir`) قبل ضمّ المسار إلى الدليل الأساسي:
+تكمن الخطورة في أن دمج مسار نسبي غير مفحوص مع مجلد الرفع يسمح بالكتابة فوق ملفات النظام أو قراءة الأسرار. لذلك نرفض أحرف التحكم والشرطات العكسية (`\`) والمسارات المطلقة (`/`) وبادئات الأقراص (`C:`) ومكوّن `..` (`Component::ParentDir`) قبل ضمّ المسار إلى الدليل الأساسي:
 
 ```rust
 use std::path::{Component, Path, PathBuf};
@@ -173,13 +250,36 @@ println!("Zip Slip guard verified");
 
 ---
 
-## 3. الترميز السياقي ضد `XSS` والحزم الإنتاجية (`Command`, `ammonia`, `regex`)
+## 3. ترميز `HTML` (`escape_html_text`) والترميز السياقي لـ `JS` ضد `XSS`
 
-تقع ثغرة **البرمجة النصية عبر المواقع (`XSS` — Cross-Site Scripting)** عند حقن مدخل المستخدم داخل `HTML` أو `JavaScript` دون ترميز يناسب السياق.
+تقع ثغرة **البرمجة النصية عبر المواقع (`XSS` — Cross-Site Scripting)** عند إدراج مدخل مستخدم داخل صفحة `HTML` دون تحويل المحارف الخمسة الحساسة (`&`, `<`, `>`, `"`, `'`) إلى كيانات `HTML`؛ فيفسّرها المتصفح كوسوم شيفرة قابلة للتنفيذ.
 
-في كثير من التطبيقات يُطبَّق ترميز `HTML` وحده على نصّ يُدرج داخل وسم `<script>`، وهو ما ينهار فورًا أمام تسلسل `</script>`.
+إليك دالة **`escape_html_text`** الكاملة التي تحوّل حمولة `XSS` حقيقية إلى نص خام غير قابل للتنفيذ (وستطبّق نظيرتها الإنتاجية في التمرين التطبيقي):
 
-لذلك نُرمّز داخل سلاسل `JavaScript` كلًا من `\` والاقتباسات و`<`/`>` (`\u003C`/`\u003E`) وفاصلَي الأسطر `\u{2028}`/`\u{2029}`:
+```rust
+fn escape_html_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+let xss = r#"<script>alert("xss" & '1')</script>"#;
+let safe = escape_html_text(xss);
+assert_eq!(safe, "&lt;script&gt;alert(&quot;xss&quot; &amp; &#x27;1&#x27;)&lt;/script&gt;");
+println!("HTML escaped => {safe}");
+// HTML escaped => &lt;script&gt;alert(&quot;xss&quot; &amp; &#x27;1&#x27;)&lt;/script&gt;
+```
+
+لكن انتبه: **ترميز `HTML` وحده ينهار داخل وسم `<script>`** أمام تسلسل `</script>`؛ لذلك نُرمّز داخل سلاسل `JavaScript` كلًا من `\` والاقتباسات و`<`/`>` (`\u003C`/`\u003E`) وفاصلَي الأسطر `\u{2028}`/`\u{2029}`:
 
 ```rust
 fn escape_js_script_string(input: &str) -> String {
@@ -210,7 +310,7 @@ println!("JS escaped => {escaped}");
 
 ولإغلاق ثلاث ثغرات شقيقة في الإنتاج — **حقن الأوامر (`Command Injection`)**، و **`Stored XSS`** في `HTML` الغني، و **رفض الخدمة بالتعبيرات النمطية (`ReDoS`)** — نمرّر الوسائط مباشرةً لـ `Command::arg` مع `--` بلا `sh -c`، ونعقّم `HTML` عبر **`ammonia`** المبنية على `html5ever`، ونعتمد محرك **`regex`** الخطي `O(n)` بلا تراجع (`No Backtracking`):
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب ammonia و regex]
 use std::process::Command;
 
@@ -231,9 +331,7 @@ fn match_linear_time(input: &str) -> bool {
 
 ## 4. فحص `Magic Bytes` ومنع فيضان البكسلات (`Pixel Flood`)
 
-لا يجوز الوثوق بامتداد الملف أو `Content-Type` لأن المهاجم يسمّي ملف `SVG` باسم `avatar.png`.
-
-كما أن صورة `PNG` أو `JPEG` بحجم `50 KiB` قد تعلن أبعادًا ضخمة (`65535 × 65535` ≈ `16 GiB` في الذاكرة) فتسقط الخادم بـ `OOMKilled` (**`Pixel Flood` / Decompression Bomb**)!
+لا يجوز الوثوق بامتداد الملف أو `Content-Type` لأن المهاجم يسمّي ملف `SVG` باسم `avatar.png`. كما أن صورة `PNG` أو `JPEG` بحجم `50 KiB` قد تعلن أبعادًا ضخمة (`65535 × 65535` ≈ `16 GiB` في الذاكرة) فتسقط الخادم بـ `OOMKilled` (**`Pixel Flood` / Decompression Bomb**)!
 
 لذلك نفحص `Magic Bytes` **وأبعاد الصورة قبل فك الترميز**: في `PNG` نقرأ مقطع **`IHDR`** (`bytes[16..24]`)، وفي `JPEG` نبحث عن علامات بداية الإطار **`SOF`** (`0xC0..=0xC3` وغيرها) ونرفض الصفر أو تجاوز `max_pixels`:
 
@@ -413,7 +511,7 @@ println!("sanitized: {clean}");
 ---
 
 - افصل البيانات عن التعليمات دائمًا: استعلامات معلَّمة + `enum` لمعرّفات `SQL`، و`Command::new().arg("--")` بلا `sh -c`، ومحلّلات `XML` آمنة افتراضيًا (`quick-xml`/`roxmltree`).
-- قاوم **`XSS`** بالترميز السياقي + فحص بروتوكول الروابط + **`ammonia`** + **`Strict Nonce-based CSP`**، واعزل الملفات المرفوعة على نطاق منفصل مع `Magic Bytes` وفحص أبعاد `PNG IHDR` و`JPEG SOF` و`attachment` و`nosniff`.
+- قاوم **`XSS`** بترميز `HTML` (`escape_html_text`) والترميز السياقي لـ `JS` + فحص بروتوكول الروابط + **`ammonia`** + **`Strict Nonce-based CSP`**، واعزل الملفات المرفوعة مع `Magic Bytes` و`PNG IHDR`/`JPEG SOF` و`attachment`/`nosniff`.
 - امنع `Path Traversal`/`Zip Slip` عبر فحص مكونات المسار و`cap-std`، وسلسِل معرّفات `u64` الكبيرة كسلاسل في `JSON`، واهزم `ReDoS` بالزمن الخطي `O(n)` في حزمة **`regex`**.
 
 **المصادر:** [OWASP Injection & XSS Prevention Cheat Sheets](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)، [OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)، [PortSwigger SQLi, SSTI, XSS, XXE & Path Traversal Labs](https://portswigger.net/web-security/all-labs)، [Bishop Fox — An Exploration of JSON Interoperability Vulnerabilities](https://bishopfox.com/blog/json-interoperability-vulnerabilities)، [MDN Subresource Integrity (`SRI`)](https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity)، [W3C Content Security Policy Level 3](https://www.w3.org/TR/CSP3/)، [`docs.rs/ammonia`](https://docs.rs/ammonia/)، [`docs.rs/regex`](https://docs.rs/regex/) | **السابق:** [6.3 تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات](03-csrf-clickjacking-cors-and-cswsh.md) | **التالي:** [6.5 هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](05-protocol-ssrf-and-request-smuggling.md) | **الدليل:** [دليل المستوى](./README.md)

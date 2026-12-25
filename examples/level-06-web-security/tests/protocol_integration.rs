@@ -2522,3 +2522,52 @@ fn protocol_guards_implement_zeroize_on_drop() {
     rl_test_utils::assert_zeroize_on_drop::<WebhookVerifier>();
     rl_test_utils::assert_zeroize_on_drop::<IdempotentReservationGuard>();
 }
+
+#[test]
+fn ssrf_pinned_webhook_target_blocks_numeric_ip_pinning_bypasses() {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let public_pinned = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 443);
+
+    // Valid domain URL bound to validated public IP
+    let domain_ok =
+        validate_pinned_webhook_target("https://hooks.example.com/events", public_pinned)
+            .expect("public domain with matching pinned public IP must succeed");
+    assert_eq!(domain_ok.host(), "hooks.example.com");
+    assert_eq!(domain_ok.pinned_addr(), public_pinned);
+
+    // Valid public IP literal matching pinned IP and port
+    let ip_ok = validate_pinned_webhook_target("https://93.184.216.34/events", public_pinned)
+        .expect("matching public IP literal must succeed");
+    assert_eq!(ip_ok.pinned_addr(), public_pinned);
+
+    // Numeric IP literals pointing to loopback/IMDS/private/CGNAT/IPv6/legacy-IPv4 must fail
+    // even when caller supplies a safe pinned public SocketAddr (reqwest::ClientBuilder::resolve
+    // ignores overrides for numeric IP URLs).
+    for bypass_url in [
+        "http://127.0.0.1/admin",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://10.0.0.1/internal",
+        "https://100.64.0.1/cgnat",
+        "https://[::1]/admin",
+        "https://[::ffff:127.0.0.1]/admin",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
+        "https://2130706433/admin",
+        "https://0x7f000001/admin",
+        "https://0177.0.0.1/admin",
+        "https://localhost/admin",
+        "https://1.1.1.1/different-public-ip",
+    ] {
+        assert!(
+            validate_pinned_webhook_target(bypass_url, public_pinned).is_err(),
+            "validate_pinned_webhook_target must reject bypass URL {bypass_url}"
+        );
+    }
+
+    // Unsafe pinned SocketAddr must always be rejected even for a domain URL
+    let loopback_pinned = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443);
+    assert_eq!(
+        validate_pinned_webhook_target("https://hooks.example.com/events", loopback_pinned),
+        Err(SsrfError::BlockedIp)
+    );
+}

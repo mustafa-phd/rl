@@ -4,13 +4,47 @@
 
 لذلك نعتمد على **مكدّس دفاع متعدد الطبقات**: ترويسة `Sec-Fetch-Site` بقائمة سماح مغلقة + مطابقة `Origin` + رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + سمة `SameSite` + سياسة **`CORS` (`Cross-Origin Resource Sharing`)** صارمة + حظر التأطير (**`Clickjacking`**).
 
-**خريطة الدرس:** خادم `Axum` عامل لحماية `POST /transfer` بـ `Sec-Fetch-Site` و`Origin` ← بوابة `Fetch Metadata` المغلقة ← حارس `CsrfGuard<'a, M: MacVerifier>` مع التأطير المسبوق بالطول (`frame_csrf_payload`) ← التنفيذ الإنتاجي (`Hmac<Sha256>` و`CorsLayer`) ← أنماط هجوم `CSRF` السبعة و`CSWSH` ← أنماط الرموز و`CorsCredentialsMode` ← ملحق التحصين المتقدّم ضد هجمات المتصفح العابرة للأصول.
+**خريطة الدرس:** هجوم `CSRF` عمليًا على خادم `Axum` وإغلاقه بـ `Sec-Fetch-Site` و`Origin` ← بوابة `Fetch Metadata` المغلقة ← مدة الحياة `'a` وحارس `CsrfGuard<'a, M: MacVerifier>` مع `frame_csrf_payload` ← التنفيذ الإنتاجي (`Hmac<Sha256>` و`CorsLayer`) ← أنماط هجوم `CSRF` السبعة و`CSWSH` ← أنماط الرموز و`CorsCredentialsMode` ← ملحق التحصين المتقدّم ضد هجمات المتصفح العابرة للأصول.
 
 - **الحزمة المرجعية والمختبر:** راجع `CsrfTokenManager` وسياسة `Fetch Metadata` و`CORS` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) و[`authority-primitives`](../examples/authority-primitives/)، وطبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
-## خادمك الأول المحمي ضد `CSRF` في `Axum`
+## 0. الهجوم أولًا: تنفيذ `CSRF` عابر للمواقع ثم إغلاقه في `Axum`
 
-قبل تفكيك كل طبقة على حدة، لنشغّل خادم **`Axum`** يحمي المسار المغيّر للحالة `POST /transfer` عبر ترويستَي المتصفح **`Sec-Fetch-Site`** و **`Origin`**: نسمح فقط بـ `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` (النطاقات الفرعية) فورًا بـ `403 Forbidden`:
+### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+تخيّل خادم **`Axum`** ينفّذ تحويلًا ماليًا على `POST /transfer` اعتمادًا على وجود كوكي الجلسة فقط، دون فحص ترويسة `Sec-Fetch-Site` أو `Origin`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::{HeaderMap, StatusCode}, routing::post, Router};
+
+async fn transfer(h: HeaderMap) -> StatusCode {
+    let has_cookie = h.get("cookie").is_some();
+    if has_cookie { StatusCode::OK } else { StatusCode::UNAUTHORIZED } // ثغرة: يقبل cross-site!
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/transfer", post(transfer));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2 — الاستغلال الفعلي (`curl`)
+
+يرسل موقع خبيث (`https://evil.example`) نموذج `POST` مخفيًا من متصفح الضحية، فيرفق المتصفح الكوكي تلقائيًا وترويسة `Sec-Fetch-Site: cross-site`. الخادم المصاب ينفّذ التحويل بـ `200 OK`:
+
+```bash
+# طلب مزوّر قادم من https://evil.example مع كوكي الضحية -> ينجح التحويل!
+curl -i -X POST -H "Cookie: sid=victim-1" \
+  -H "Sec-Fetch-Site: cross-site" -H "Origin: https://evil.example" \
+  http://127.0.0.1:3000/transfer
+# HTTP/1.1 200 OK
+```
+
+### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+نجح الهجوم لأن المتصفح يرسل الكوكي مع الطلبات العابرة للمواقع افتراضيًا، والخادم لم يتحقق من مصدر الطلب. نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -32,22 +66,21 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
+
+نعيد إرسال **نفس** الطلب العابر للمواقع ضد الخادم المُصلَح، فيُرفض فورًا بـ `403 Forbidden`، ولا يُقبل إلا الطلب القادم من نفس الأصل:
 
 ```bash
-# 1) طلب شرعي من نفس الأصل:
+# نفس الهجوم السابق (cross-site من evil.example) -> مرفوض الآن بـ 403!
+curl -i -X POST -H "Cookie: sid=victim-1" \
+  -H "Sec-Fetch-Site: cross-site" -H "Origin: https://evil.example" \
+  http://127.0.0.1:3000/transfer
+# HTTP/1.1 403 Forbidden
+
+# الطلب الشرعي من نفس الأصل يمرّ بنجاح:
 curl -i -X POST -H "Sec-Fetch-Site: same-origin" -H "Origin: https://app.example.com" \
   http://127.0.0.1:3000/transfer
 # HTTP/1.1 200 OK
-
-# 2) طلب عابر للمواقع (CSRF) أو من نطاق فرعي (same-site):
-curl -i -X POST -H "Sec-Fetch-Site: cross-site" -H "Origin: https://evil.example" \
-  http://127.0.0.1:3000/transfer
-# HTTP/1.1 403 Forbidden
-
-# 3) غياب Sec-Fetch-Site بلا Origin مطابق (فشل مغلق):
-curl -i -X POST http://127.0.0.1:3000/transfer
-# HTTP/1.1 403 Forbidden
 ```
 
 الآن وقد رأينا البوابة الأولى عاملةً على `HTTP`، لنختبرها كدالة صافية ثم نضيف طبقة التوقيع التشفيري المربوط بالجلسة ضد اختطاف النطاقات الفرعية.
@@ -82,10 +115,10 @@ println!("Fetch Metadata fail-closed gate verified");
 
 المقارنة الساذجة بين الكوكي وترويسة `X-CSRF-Token` تسقط أمام **`Subdomain Cookie Tossing`**: يستطيع نطاق فرعي مخترَق (`blog.example.com`) زرع كوكي متطابق مع الترويسة (`evil.00`) وتجاوز التحقق!
 
-لإغلاق هذه الثغرة في الخدمات عديمة الحالة، نبني ثلاث لبنات متكاملة:
-1. **`frame_csrf_payload`:** يسبق طول كل من `session_id` و`nonce` بـ `8` بايت (`u64::to_be_bytes`) فيمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`.
-2. **سمة `MacVerifier`:** تفصل منطق البوابات عن محرك التوقيع (نستخدم `StubHmac` في الاختبار المستقل، و`Hmac<Sha256>` في الإنتاج).
-3. **`CsrfGuard<'a, M: MacVerifier>`:** يستعير `allowed_origin: &'a str` دون نسخ، ويحمل `mac: M` ويستدعيه للتحقق من التوقيع المربوط بـ `sid` بعد فرض **قائمة السماح المغلقة لـ `Sec-Fetch-Site`** ومطابقة `Origin` والمقارنة ثابتة الزمن (`ct_eq`):
+قبل قراءة الهيكل التالي، لاحظ معامِلَي النوع في **`CsrfGuard<'a, M: MacVerifier>`**:
+- **مدة الحياة `'a`:** تعني أن الحقل `allowed_origin: &'a str` يستعير النص المسموح به دون نسخ (`Zero-Copy`) ويضمن المترجم بقاء الأصل حيًّا طوال عمر الحارس.
+- **المعامل العام `M: MacVerifier`:** يفصل منطق البوابات عن محرك التوقيع (نستخدم `StubHmac` في الاختبار المستقل، و`Hmac<Sha256>` في الإنتاج).
+- **`frame_csrf_payload`:** يسبق طول كل من `session_id` و`nonce` بـ `8` بايت (`u64::to_be_bytes`) فيمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`.
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -140,7 +173,7 @@ println!("CsrfGuard<'a, M> fail-closed & session-bound MAC verified");
 
 في الإنتاج، نُثبّت توقيع **`Hmac<Sha256>`** المسبوق بالطول (`u64::to_be_bytes`) مع مقارنة ثابتة الزمن عبر **`subtle::ConstantTimeEq`** (كما في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب hmac و sha2 و subtle]
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -164,8 +197,8 @@ fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {
 
 وعلى طبقة **`CORS`** في `tower-http`، القاعدة الحاسمة مع `allow_credentials(true)` هي تثبيت أصل صريح واحد — لا عكس ديناميكي لـ `Origin` ولا قبول لـ `"null"` أبدًا:
 
-```rust,ignore
-// [خارجي: يتطلب axum و tower_http]
+```rust
+// [خارجي: يتطلب axum و tower_http = { version = "0.6", features = ["cors"] }]
 use axum::http::{HeaderValue, Method, header};
 use tower_http::cors::CorsLayer;
 
@@ -333,7 +366,7 @@ println!("CSRF/CSWSH/JSON-CSRF guard verified");
 
 - **`XS-Leaks` وترويسات العزل:** فعّل ثلاثية **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)**، و **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)**، و **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** لمنع تسريب المعلومات عبر القنوات الجانبية.
 - **`postMessage` و`Reverse Tabnabbing`:** مرّر أصلًا صريحًا في `targetOrigin` وافحص `event.origin` حرفيًا في أول سطر؛ وأضف `rel="noopener noreferrer"` على كل رابط `target="_blank"` مع `COOP: same-origin`.
-- **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH` — `CVE-2026-28363`):** لا تثق بـ `127.0.0.1` وحده؛ افرض فحص `Origin` و`Host` الصارم ورمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
+- **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH`):** لا تثق بالاستماع على `127.0.0.1` وحده؛ فأي صفحة ويب يزورها المستخدم تستطيع فتح اتصال `WebSocket` نحو `ws://127.0.0.1` (لأن المتصفح لا يفرض `Same-Origin` على مصافحة `WebSocket`). افرض فحص `Origin` و`Host` الصارم مع رمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
 
 ---
 
@@ -341,4 +374,4 @@ println!("CSRF/CSWSH/JSON-CSRF guard verified");
 - طبّق **قائمة سماح مغلقة** لـ `Sec-Fetch-Site` + مطابقة حرفية لـ `Origin` + اشتراط `Content-Type: application/json` (ضد `JSON CSRF`) + فحص `Origin` عند مصافحة `WebSocket` (ضد `CSWSH`).
 - احمِ ضد **Clickjacking** بـ `CSP: frame-ancestors 'none'` و`X-Frame-Options: DENY`، ولا تعكس `Origin` مع `Allow-Credentials: true`، وارفض `Origin: null` دائمًا.
 
-**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html)، [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf)، [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/)، [XS-Leaks Wiki](https://xsleaks.dev/)، [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy)، [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns)، [NVD `CVE-2026-28363` (`ClawJacked`)](https://nvd.nist.gov/vuln/detail/CVE-2026-28363)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html)، [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf)، [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/)، [XS-Leaks Wiki](https://xsleaks.dev/)، [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy)، [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **الدليل:** [دليل المستوى](./README.md)

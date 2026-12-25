@@ -55,7 +55,10 @@ pub use smuggling::{
     ChunkedBodyIter, ChunkedDecodeLimits, Http1Framing, SmugglingError, parse_http1_framing,
     validate_chunked_body, validate_chunked_body_with_limits, validate_h2_downgrade_headers,
 };
-pub use ssrf::{SsrfError, is_safe_ssrf_ip, validate_ssrf_socket_addr};
+pub use ssrf::{
+    PinnedWebhookTarget, SsrfError, is_safe_ssrf_ip, validate_pinned_webhook_target,
+    validate_ssrf_socket_addr,
+};
 pub use webhook::{WebhookError, WebhookVerifier};
 
 /// أخطاء أمن البروتوكولات والذاكرة المخبأة و GraphQL والتزامن المجمَّعة عبر `#[from]`.
