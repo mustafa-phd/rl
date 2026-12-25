@@ -4556,10 +4556,26 @@ _EX10_CLEAR_ZEROIZE_FN_RE = re.compile(
 
 _EX10_CLEAR_ZEROIZE_CALL_RE = re.compile(r"\.\s*clear_zeroize\s*\(\s*\)")
 
-_EX10_LIB_ARP_REEXPORT_RE = re.compile(
-    r"\bpub\s+use\s+(?:(?:self|crate)\s*::\s*)?xdp\s*::\s*"
-    r"(?:ARP_MIN_HLEN\b|\*|\{[^}]*\bARP_MIN_HLEN\b[^}]*\})"
+_EX10_LIB_REQUIRED_XDP_REEXPORTS: Tuple[str, ...] = (
+    "ARP_MIN_HLEN",
+    "TCP_MIN_HLEN",
+    "UDP_MIN_HLEN",
 )
+
+_EX10_REQUIRED_XDP_CONSTS: Tuple[Tuple[str, int], ...] = (
+    ("ARP_MIN_HLEN", 28),
+    ("TCP_MIN_HLEN", 20),
+    ("UDP_MIN_HLEN", 8),
+)
+
+
+def _has_ex10_lib_xdp_reexport(lib_prod: str, const_name: str) -> bool:
+    """Return True if `lib_prod` re-exports `const_name` from `xdp` at the crate root."""
+    pat = re.compile(
+        rf"\bpub\s+use\s+(?:(?:self|crate)\s*::\s*)?xdp\s*::\s*"
+        rf"(?:{re.escape(const_name)}\b|\*|\{{[^}}]*\b{re.escape(const_name)}\b[^}}]*\}})"
+    )
+    return bool(pat.search(lib_prod))
 
 _EX10_VLAN_ETHERTYPE_RE = re.compile(r"\b(?:ETH_P_8021Q|ETH_P_8021AD|ETH_P_QINQ1)\b")
 
@@ -4654,13 +4670,22 @@ def _extract_braced_fn_body(text: str, fn_start: int) -> Optional[str]:
     return None
 
 
-def _has_nonzero_be16_slice_write(body: str, start_idx: int, end_idx: int) -> bool:
-    """Return True if `body` writes a non-zero big-endian u16 into `[start_idx..end_idx]`."""
+def _extract_be16_slice_write_value(body: str, start_idx: int, end_idx: int) -> Optional[int]:
+    """Return the integer u16 literal written via big-endian slice copy into `[start_idx..end_idx]`, or None."""
     be_re = re.compile(
         rf"\[\s*{start_idx}\s*\.\.\s*{end_idx}\s*\]\s*\.\s*copy_from_slice\s*\(\s*&\s*\(?\s*"
-        r"(?:0x[0-9A-Fa-f]*[1-9A-Fa-f][0-9A-Fa-f_]*|[1-9][0-9_]*)\s*(?:u16)?\s*\)?\s*\.\s*to_be_bytes\s*\(\s*\)\s*\)"
+        r"(0x[0-9A-Fa-f_]+|[0-9][0-9_]*)\s*(?:u16)?\s*\)?\s*\.\s*to_be_bytes\s*\(\s*\)\s*\)"
     )
-    if be_re.search(body):
+    m = be_re.search(body)
+    if m is not None:
+        return int(m.group(1).replace("_", ""), 0)
+    return None
+
+
+def _has_nonzero_be16_slice_write(body: str, start_idx: int, end_idx: int) -> bool:
+    """Return True if `body` writes a non-zero big-endian u16 into `[start_idx..end_idx]`."""
+    val = _extract_be16_slice_write_value(body, start_idx, end_idx)
+    if val is not None and val > 0:
         return True
     byte_re = re.compile(
         rf"\[\s*(?:{start_idx}|{start_idx + 1})\s*\]\s*=\s*"
@@ -4765,11 +4790,12 @@ def verify_ex10_nostd_mmio_parity(
         lib_raw = snapshot_read_text(lib_path)
         lib_masked = _mask_rust_strings_and_comments(lib_raw)
         lib_prod = _mask_cfg_test_for_ex10(lib_raw, lib_masked)
-        if not _EX10_LIB_ARP_REEXPORT_RE.search(lib_prod):
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/lib.rs: ex10-parity lint: crate root must "
-                "re-export `ARP_MIN_HLEN` from `xdp` via `pub use xdp::{..., ARP_MIN_HLEN, ...};`"
-            )
+        for const_name in _EX10_LIB_REQUIRED_XDP_REEXPORTS:
+            if not _has_ex10_lib_xdp_reexport(lib_prod, const_name):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/lib.rs: ex10-parity lint: crate root must "
+                    f"re-export `{const_name}` from `xdp` via `pub use xdp::{{..., {const_name}, ...}};`"
+                )
 
     milestone_path = ex10_src / "milestone.rs"
     if milestone_path.is_file():
@@ -4790,6 +4816,21 @@ def verify_ex10_nostd_mmio_parity(
                         f"packet builder `{fn_name}` must populate a non-zero IPv4 `total_length` "
                         f"at bytes `[{lo}..{hi}]`"
                     )
+                else:
+                    tot_len = _extract_be16_slice_write_value(body, lo, hi)
+                    if tot_len is not None:
+                        if "IPPROTO_TCP" in body and tot_len < 40:
+                            errors.append(
+                                f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
+                                f"IPv4 TCP packet builder `{fn_name}` must set `total_length >= 40` "
+                                f"(IPV4_MIN_HLEN + TCP_MIN_HLEN), found {tot_len}"
+                            )
+                        elif "IPPROTO_UDP" in body and tot_len < 28:
+                            errors.append(
+                                f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
+                                f"IPv4 UDP packet builder `{fn_name}` must set `total_length >= 28` "
+                                f"(IPV4_MIN_HLEN + UDP_MIN_HLEN), found {tot_len}"
+                            )
             elif "ETH_P_IPV6" in body:
                 l3_off = _resolve_ex10_builder_l3_offset(body, "ETH_P_IPV6")
                 lo, hi = l3_off + 4, l3_off + 6
@@ -4799,6 +4840,34 @@ def verify_ex10_nostd_mmio_parity(
                         f"packet builder `{fn_name}` must populate a non-zero IPv6 `payload_length` "
                         f"at bytes `[{lo}..{hi}]`"
                     )
+                else:
+                    pay_len = _extract_be16_slice_write_value(body, lo, hi)
+                    if pay_len is not None:
+                        ext_min = (
+                            8
+                            if any(
+                                ext in body
+                                for ext in (
+                                    "IPPROTO_HOPOPTS",
+                                    "IPPROTO_ROUTING",
+                                    "IPPROTO_DSTOPTS",
+                                    "IPPROTO_FRAGMENT",
+                                )
+                            )
+                            else 0
+                        )
+                        if "IPPROTO_TCP" in body and pay_len < 20 + ext_min:
+                            errors.append(
+                                f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
+                                f"IPv6 TCP packet builder `{fn_name}` must set `payload_length >= {20 + ext_min}` "
+                                f"(TCP_MIN_HLEN{' + ext' if ext_min else ''}), found {pay_len}"
+                            )
+                        elif "IPPROTO_UDP" in body and pay_len < 8 + ext_min:
+                            errors.append(
+                                f"exercises/ex-10-nostd-mmio/src/milestone.rs:{line_no}: ex10-parity lint: "
+                                f"IPv6 UDP packet builder `{fn_name}` must set `payload_length >= {8 + ext_min}` "
+                                f"(UDP_MIN_HLEN{' + ext' if ext_min else ''}), found {pay_len}"
+                            )
         if "#[cfg(test)]" in ms_masked and "PathError::ControlChar" not in ms_masked:
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/milestone.rs: ex10-parity lint: missing "
@@ -4826,16 +4895,49 @@ def verify_ex10_nostd_mmio_parity(
         xdp_raw = snapshot_read_text(xdp_path)
         xdp_masked = _mask_rust_strings_and_comments(xdp_raw)
         xdp_prod = _mask_cfg_test_for_ex10(xdp_raw, xdp_masked)
-        if not re.search(r"\bpub\s+const\s+ARP_MIN_HLEN\s*:\s*usize\s*=\s*28\s*;", xdp_prod):
-            errors.append(
-                "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
-                "`pub const ARP_MIN_HLEN: usize = 28;` in `xdp.rs`"
-            )
+        for const_name, const_val in _EX10_REQUIRED_XDP_CONSTS:
+            if not re.search(
+                rf"\bpub\s+const\s+{re.escape(const_name)}\s*:\s*usize\s*=\s*{const_val}\s*;",
+                xdp_prod,
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    f"`pub const {const_name}: usize = {const_val};` in `xdp.rs`"
+                )
         if "#[cfg(test)]" in xdp_masked:
             if not re.search(r"ARP_MIN_HLEN\s*-\s*1", xdp_masked):
                 errors.append(
                     "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
                     "truncated ARP (`ARP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+                )
+            if not re.search(r"\bTCP_MIN_HLEN\s*-\s*1\b", xdp_masked):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "truncated TCP (`TCP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+                )
+            if not re.search(r"\bUDP_MIN_HLEN\s*-\s*1\b", xdp_masked):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "truncated UDP (`UDP_MIN_HLEN - 1`) test coverage in `xdp.rs`"
+                )
+            if not re.search(
+                r"443\b[^;]{0,60};[^;]{0,200}0x2000(?:u16)?[^;]{0,80};[^;]{0,200}XdpAction\s*::\s*Drop",
+                xdp_masked,
+                re.DOTALL,
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 791 unaligned IPv4 initial-fragment (`0x2000` -> `Drop`) test coverage in `xdp.rs`"
+                )
+            if not re.search(
+                r"IPPROTO_FRAGMENT\b[^;]{0,240};[^;]{0,240}443\b[^;]{0,200};[^;]{0,200}XdpAction\s*::\s*Drop",
+                xdp_masked,
+                re.DOTALL,
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 8200 §4.5 unaligned IPv6 initial-fragment (`IPPROTO_FRAGMENT` -> `Drop`) "
+                    "test coverage in `xdp.rs`"
                 )
             if not re.search(r"\bIPPROTO_ROUTING\b", xdp_masked) or not re.search(
                 r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*0\s*,\s*1\b", xdp_masked
@@ -4843,6 +4945,28 @@ def verify_ex10_nostd_mmio_parity(
                 errors.append(
                     "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
                     "RFC 5095 RH0 (`routing_type == 0, segments_left > 0`) test coverage in `xdp.rs`"
+                )
+            if not re.search(
+                r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*[1-9]\d*\b[^;]*;"
+                r"[^;]*\bIPPROTO_ROUTING\b[^;]*;[^;]*XdpAction\s*::\s*Drop",
+                xdp_masked,
+                re.DOTALL,
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 8200 §4.4 active non-RH0 routing header (`routing_type > 0, segments_left > 0` -> `Drop`) "
+                    "test coverage in `xdp.rs`"
+                )
+            if not re.search(
+                r"\[\s*0(?:u8)?\s*,\s*0\s*,\s*[1-9]\d*\s*,\s*0\b[^;]*;"
+                r"[^;]*\bIPPROTO_ROUTING\b[^;]*;[^;]*XdpAction\s*::\s*Pass",
+                xdp_masked,
+                re.DOTALL,
+            ):
+                errors.append(
+                    "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
+                    "RFC 8200 §4.4 inactive non-RH0 routing header (`routing_type > 0, segments_left == 0` -> `Pass`) "
+                    "test coverage in `xdp.rs`"
                 )
             if not re.search(
                 r"\(\s*IPPROTO_DSTOPTS\s*,[^)]*\)\s*,\s*\(\s*IPPROTO_HOPOPTS\b",

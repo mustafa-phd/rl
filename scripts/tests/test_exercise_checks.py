@@ -5092,11 +5092,25 @@ class TestWave3ExerciseStructuralAndLevel3Parity(unittest.TestCase):
             )
             (ex10_src / "xdp.rs").write_text(
                 "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
                 "#[cfg(test)]\nmod tests {\n"
                 "    #[test] fn t() {\n"
-                "        let _ = ARP_MIN_HLEN - 1;\n"
+                "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
+                "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
+                "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
+                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+                "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
+                "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
                 "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
                 "        let _ = (IPPROTO_ROUTING, rh0);\n"
+                "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
+                "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
+                "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
+                "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
                 "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
                 "    }\n"
                 "}\n",
@@ -5541,7 +5555,7 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             )
             (ex10_src / "lib.rs").write_text(
                 "pub mod xdp;\n"
-                "pub use xdp::{ARP_MIN_HLEN, ETH_HLEN};\n",
+                "pub use xdp::{ARP_MIN_HLEN, ETH_HLEN, TCP_MIN_HLEN, UDP_MIN_HLEN};\n",
                 encoding="utf-8",
             )
             (ex10_src / "fixed_buf.rs").write_text(
@@ -5646,6 +5660,174 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
                 any("build_qinq_ipv6_tcp" in e and "[26..28]" in e for e in bad_errors),
                 bad_errors,
             )
+
+    def test_ex10_hardened_xdp_l4_lengths_fragments_and_rh2_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10_src.mkdir(parents=True)
+
+            (ex10_src / "sandbox.rs").write_text(
+                "#[non_exhaustive]\npub enum PathError { Empty, ControlChar }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "hal.rs").write_text(
+                "#[non_exhaustive]\npub enum DriverError<SpiE, PinE> { Spi(SpiE), Pin(PinE) }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "fixed_buf.rs").write_text(
+                "impl FixedBuf { pub fn clear_zeroize(&mut self) { todo!() } }\n"
+                "impl FixedStr { pub fn clear_zeroize(&mut self) { todo!() } }\n"
+                "#[cfg(test)] mod tests { fn t() { b.clear_zeroize(); } }\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "lib.rs").write_text(
+                "pub mod xdp;\n"
+                "pub use xdp::{ARP_MIN_HLEN, TCP_MIN_HLEN, UDP_MIN_HLEN};\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "milestone.rs").write_text(
+                "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "#[cfg(test)] mod tests {\n"
+                "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
+                "    fn build_vlan_ipv4_tcp() -> [u8; 58] {\n"
+                "        let mut pkt = [0u8; 58];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());\n"
+                "        pkt[20..22].copy_from_slice(&40u16.to_be_bytes());\n"
+                "        pkt[27] = IPPROTO_TCP;\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_ipv4_udp() -> [u8; 42] {\n"
+                "        let mut pkt = [0u8; 42];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&28u16.to_be_bytes());\n"
+                "        pkt[23] = IPPROTO_UDP;\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_ipv6_tcp() -> [u8; 74] {\n"
+                "        let mut pkt = [0u8; 74];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());\n"
+                "        pkt[18..20].copy_from_slice(&20u16.to_be_bytes());\n"
+                "        pkt[20] = IPPROTO_TCP;\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_ipv6_hopopts_tcp() -> [u8; 82] {\n"
+                "        let mut pkt = [0u8; 82];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());\n"
+                "        pkt[18..20].copy_from_slice(&28u16.to_be_bytes());\n"
+                "        pkt[20] = IPPROTO_HOPOPTS;\n"
+                "        pkt[54] = IPPROTO_TCP;\n"
+                "        pkt\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "xdp.rs").write_text(
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "pub const TCP_MIN_HLEN: usize = 20;\n"
+                "pub const UDP_MIN_HLEN: usize = 8;\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test] fn t() {\n"
+                "        let _ = (ARP_MIN_HLEN - 1, TCP_MIN_HLEN - 1, UDP_MIN_HLEN - 1);\n"
+                "        let (mut p, l) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);\n"
+                "        p[20..22].copy_from_slice(&0x2000u16.to_be_bytes());\n"
+                "        assert_eq!(xdp_filter_packet(&p[..l]), XdpAction::Drop);\n"
+                "        let chain = [(IPPROTO_FRAGMENT, &f)];\n"
+                "        let (u, lu) = build_ipv6_with_exts(&chain, IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&u[..lu]), XdpAction::Drop);\n"
+                "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
+                "        let _ = (IPPROTO_ROUTING, rh0);\n"
+                "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
+                "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Drop);\n"
+                "        let rh2_done = [0u8, 0, 2, 0, 0, 0, 0, 0];\n"
+                "        let (p2d, l2d) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_done)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2d[..l2d]), XdpAction::Pass);\n"
+                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative: omit TCP_MIN_HLEN/UDP_MIN_HLEN re-exports, shrink milestone builders to 4B L4,
+            # omit TCP/UDP truncation & fragment alignment tests, and regress active RH2 to XdpAction::Pass.
+            (ex10_src / "lib.rs").write_text(
+                "pub mod xdp;\n"
+                "pub use xdp::{ARP_MIN_HLEN};\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "milestone.rs").write_text(
+                "#[non_exhaustive]\npub enum GateError { Denied }\n"
+                "#[cfg(test)] mod tests {\n"
+                "    fn _ctrl() { let _ = PathError::ControlChar; }\n"
+                "    fn build_vlan_ipv4_tcp() -> [u8; 42] {\n"
+                "        let mut pkt = [0u8; 42];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&ETH_P_IPV4.to_be_bytes());\n"
+                "        pkt[20..22].copy_from_slice(&24u16.to_be_bytes());\n"
+                "        pkt[27] = IPPROTO_TCP;\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_ipv4_udp() -> [u8; 38] {\n"
+                "        let mut pkt = [0u8; 38];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());\n"
+                "        pkt[16..18].copy_from_slice(&24u16.to_be_bytes());\n"
+                "        pkt[23] = IPPROTO_UDP;\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_ipv6_tcp() -> [u8; 58] {\n"
+                "        let mut pkt = [0u8; 58];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());\n"
+                "        pkt[18..20].copy_from_slice(&4u16.to_be_bytes());\n"
+                "        pkt[20] = IPPROTO_TCP;\n"
+                "        pkt\n"
+                "    }\n"
+                "    fn build_ipv6_hopopts_tcp() -> [u8; 66] {\n"
+                "        let mut pkt = [0u8; 66];\n"
+                "        pkt[12..14].copy_from_slice(&ETH_P_IPV6.to_be_bytes());\n"
+                "        pkt[18..20].copy_from_slice(&12u16.to_be_bytes());\n"
+                "        pkt[20] = IPPROTO_HOPOPTS;\n"
+                "        pkt[54] = IPPROTO_TCP;\n"
+                "        pkt\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (ex10_src / "xdp.rs").write_text(
+                "pub const ARP_MIN_HLEN: usize = 28;\n"
+                "#[cfg(test)]\nmod tests {\n"
+                "    #[test] fn t() {\n"
+                "        let _ = ARP_MIN_HLEN - 1;\n"
+                "        let rh0 = [0u8, 0, 0, 1, 0, 0, 0, 0];\n"
+                "        let _ = (IPPROTO_ROUTING, rh0);\n"
+                "        let rh2_active = [0u8, 0, 2, 1, 0, 0, 0, 0];\n"
+                "        let (p2, l2) = build_ipv6_with_exts(&[(IPPROTO_ROUTING, &rh2_active)], IPPROTO_TCP, 50000, 443);\n"
+                "        assert_eq!(xdp_filter_packet(&p2[..l2]), XdpAction::Pass);\n"
+                "        let _ = [(IPPROTO_DSTOPTS, &ext8), (IPPROTO_HOPOPTS, &ext8)];\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_ex10_nostd_mmio_parity(root, bad_errors)
+            self.assertTrue(any("lib.rs" in e and "TCP_MIN_HLEN" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("lib.rs" in e and "UDP_MIN_HLEN" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("build_vlan_ipv4_tcp" in e and "total_length >= 40" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("build_ipv4_udp" in e and "total_length >= 28" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("build_ipv6_tcp" in e and "payload_length >= 20" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("build_ipv6_hopopts_tcp" in e and "payload_length >= 28" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "TCP_MIN_HLEN: usize = 20" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "UDP_MIN_HLEN: usize = 8" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "TCP_MIN_HLEN - 1" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "UDP_MIN_HLEN - 1" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "RFC 791" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "RFC 8200 §4.5" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "active non-RH0" in e for e in bad_errors), bad_errors)
+            self.assertTrue(any("xdp.rs" in e and "inactive non-RH0" in e for e in bad_errors), bad_errors)
 
 
 class TestCrossLevelChallengeAntiSpoilers(unittest.TestCase):

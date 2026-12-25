@@ -58,7 +58,7 @@ pub use xdp::{
     ETH_P_IPV6, ETH_P_QINQ1, ICMP_MIN_HLEN, IPPROTO_AH, IPPROTO_DSTOPTS, IPPROTO_ESP,
     IPPROTO_FRAGMENT, IPPROTO_HOPOPTS, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_ROUTING, IPPROTO_TCP,
     IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_FRAG_HLEN, IPV6_HLEN, L4_PORTS_LEN, MAX_IPV6_EXT_HEADERS,
-    MAX_VLAN_TAGS, VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
+    MAX_VLAN_TAGS, TCP_MIN_HLEN, UDP_MIN_HLEN, VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
 };
 
 /// يتحقق من الحفاظ على `#![cfg_attr(not(test), no_std)]` و`#[forbid(unsafe_code)]`
