@@ -32,9 +32,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 1) إرسال إطارات صالحة عبر البروتوكول المؤطَّر
     let frames = [
-        Frame::new(FrameKind::Telemetry, 1, b"cpu=34%".to_vec())?,
-        Frame::new(FrameKind::Command, 2, b"set-window=64".to_vec())?,
-        Frame::new(FrameKind::Heartbeat, 3, Vec::new())?,
+        Frame::new(FrameKind::Telemetry, 1, b"cpu=34%")?,
+        Frame::new(FrameKind::Command, 2, b"set-window=64")?,
+        Frame::new(FrameKind::Heartbeat, 3, [])?,
     ];
 
     for frame in &frames {

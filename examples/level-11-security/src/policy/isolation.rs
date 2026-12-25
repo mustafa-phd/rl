@@ -377,7 +377,9 @@ impl IsolationPolicy<Unvalidated> {
 
     /// يستهلك السياسة غير المتحقق منها ويتحقق من استيفاء الحد الأدنى لمتطلبات العزل
     /// للانتقال إلى [`IsolationPolicy<Validated>`].
-    pub fn validate_baseline(self) -> Result<IsolationPolicy<Validated>, PolicyViolation<'static>> {
+    pub fn validate_baseline(
+        mut self,
+    ) -> Result<IsolationPolicy<Validated>, PolicyViolation<'static>> {
         if !self.drop_all_caps {
             return Err(PolicyViolation::CapabilitiesNotDropped);
         }
@@ -399,16 +401,11 @@ impl IsolationPolicy<Unvalidated> {
                 max: MAX_ALLOWED_SYSCALLS,
             });
         }
-        if self
+        if let Some(bad) = self
             .allowed_syscalls
-            .iter()
-            .any(|s| !is_valid_syscall_name(s))
+            .extract_if(.., |s| !is_valid_syscall_name(s))
+            .next()
         {
-            let bad = self
-                .allowed_syscalls
-                .into_iter()
-                .find(|s| !is_valid_syscall_name(s))
-                .expect("invalid syscall was just detected");
             return Err(PolicyViolation::InvalidSyscallName(bad));
         }
         Ok(IsolationPolicy {

@@ -70,7 +70,14 @@ fn assert_policy_zero_allocs() {
             sha256_hex: expected_sha,
         }],
     };
-    let signed = SignedSlsaProvenance::sign(&prov, &signing_key);
+    let (signed, sign_delta) =
+        ALLOC.measure_allocs(|| SignedSlsaProvenance::sign(&prov, &signing_key));
+    let (_canonical, canonical_delta) =
+        ALLOC.measure_allocs(|| SignedSlsaProvenance::canonical_payload_bytes(&prov));
+    assert_eq!(
+        sign_delta, canonical_delta,
+        "SignedSlsaProvenance::sign must encode DSSE PAE on the stack without extra heap allocations beyond canonical_payload_bytes: sign={sign_delta:?}, canonical={canonical_delta:?}"
+    );
 
     prov.expected_sha256_hex.make_ascii_uppercase();
     let upper_signed = SignedSlsaProvenance::sign(&prov, &signing_key);

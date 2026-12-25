@@ -209,7 +209,7 @@ println!("SLSA attested bundle={}", signed.name());
 // SLSA attested bundle=edge-gw
 ```
 
-> **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) و`TrustedRootPolicy` ومحلّل `traceparent` في [`examples/level-11-security/src/policy/provenance.rs`](../examples/level-11-security/src/policy/provenance.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` أولًا في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
+> **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) و`TrustedRootPolicy` ومحلّل `traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` أولًا في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
 لاحظ أن `BuildPolicy` مثبَّتة على الخادم وليست مقروءة من ملف الإثبات القادم من الشبكة.
 وبما أن الحقول الخاصة داخل `release_gate` مخفية عن المستدعي، لا يوجد أي مسار قانوني لإنشاء `ReleaseBundle<SignedBundle>` إلا عبر `attest`.
@@ -331,9 +331,9 @@ println!("structured span link parser verified");
 
 لو اشتقّت `SlsaProvenance` أو `SbomComponent` السمة `Deserialize` مباشرةً، لاستطاع أي مستدعٍ تمرير JSON غير موقَّع إلى `serde_json::from_str` متجاوزًا فحص التوقيع وفاتحًا باب هجمات `OOM DoS`. يغلق التصميم الجذري هذا الحدّ عبر ثلاث طبقات:
 
-1. **الإلزام وقت الترجمة (`E0277`):** إزالة `Deserialize` عن `SlsaProvenance` و`SbomComponent` تُجبر كل مدخل خارجي على المرور عبر ظرف **`SignedSlsaProvenance`** فقط.
-2. **الظرف التدفّقي المغلق (`SignedSlsaProvenanceWire`):** يفرض `#[serde(deny_unknown_fields)]` ويستخدم `BoundedPayloadBytes` لفرض سقف **`MAX_PROVENANCE_PAYLOAD_BYTES` (`64 KiB`)** تدفّقيًا أثناء القراءة قبل حجز ذاكرة غير مقيّدة.
-3. **التحقق التشفيري ثم فك الترميز المقيَّد:** يتحقق من توقيع `Ed25519` فوق ترويسة **`DSSE PAE`** أمام **`TrustedRootPolicy`** (بلا `Deserialize`)، ثم يفكّ الحقول القانونية بالاستعارة مع سقفَي **`MAX_SBOM_COMPONENTS` (`256`)** و **`MAX_PROVENANCE_FIELD_LEN` (`256` بايت)** وبدائيات `FixedBuf`/`FixedAscii` من `stack-buf-primitives` (بلا `panic!` وتحت `#![forbid(unsafe_code)]`).
+1. **الإلزام وقت الترجمة (`E0277`) والتقسيم الوحداتي (`provenance/`):** إزالة `Deserialize` عن `SlsaProvenance` و`SbomComponent` تُجبر كل مدخل خارجي على المرور عبر **`SignedSlsaProvenance`** فقط؛ وتفصل الحزمة المسؤوليات إلى أربع وحدات متخصّصة تحت `src/policy/provenance/`: `types.rs` للأنواع والظرف، `codec.rs` للترميز القانوني الثنائي والعرض المستعار، `pae.rs` لترميز `DSSE PAE`، و`verify.rs` للتحقق التشفيري (مع اختبارات تكامل مستقلة في `tests/provenance.rs`).
+2. **الظرف التدفّقي المغلق وتوحيد فكّ الترميز الست عشري:** يفرض الظرف `#[serde(deny_unknown_fields)]` وسقف **`MAX_PROVENANCE_PAYLOAD_BYTES` (`64 KiB`)** تدفّقيًا أثناء `Deserialize` قبل حجز ذاكرة غير مقيّدة، ويعيد استخدام `hex_decode_fixed` من `token-primitives` لفك توقيع `Ed25519` (`64` بايت) وبصمة `SHA-256` (`32` بايت) دون تكرار.
+3. **مسار `DSSE PAE` المكدّس أولًا في التوقيع والتحقق:** يشترك `SignedSlsaProvenance::sign` والتحقق التشفيري في مسار **`FixedBuf`** على المكدّس أولًا (من `stack-buf-primitives`) بلا تخصيص كومة للحمولات المعتادة، مع مسار كومة احتياطي مقفول السقف للحمولات الأكبر، ثم فكّ الحقول القانونية بالاستعارة مع سقفَي **`MAX_SBOM_COMPONENTS` (`256`)** و **`MAX_PROVENANCE_FIELD_LEN` (`256` بايت)** تحت `#![forbid(unsafe_code)]`.
 
 ### 2. خطّ سلسلة التوريد الإنتاجي (`cargo-auditable` و`cosign`)
 

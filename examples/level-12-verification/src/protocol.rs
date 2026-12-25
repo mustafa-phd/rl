@@ -9,6 +9,8 @@
 //! - `[10..12]`: مجموع تحقق `Fletcher-16` بترتيب Big-Endian على الترويسة `[0..10]` والحمولة
 //! - `[12..12 + payload_len]`: بايتات الحمولة
 
+use stack_buf_primitives::{BufFull, FixedBuf};
+
 /// الرقم السحري المميّز لإطارات مشروع التخرج (`"RL"`).
 pub const MAGIC: [u8; 2] = *b"RL";
 /// القيمة العددية للرقم السحري بترتيب Big-Endian.
@@ -69,7 +71,8 @@ pub enum ProtocolError {
     BufferTooSmall { required: usize, available: usize },
 }
 
-/// إطار مملوك (`Owned`) جاهز للتمرير عبر الطابور الحلقي وخدمة Tokio.
+/// إطار مملوك (`Owned`) بحمولة مكدّسة ثابتة السعة (`FixedBuf<MAX_PAYLOAD_LEN>`) جاهز للتمرير
+/// عبر الطابور الحلقي وخدمة Tokio بصفر تخصيص على الكومة داخل القسم الحرج للقفل.
 ///
 /// حقوله خاصة بحيث لا يمكن إنشاؤه أو تعديله خارج الوحدة دون المرور عبر [`Frame::new`]
 /// الذي يفرض الثابت `payload.len() <= MAX_PAYLOAD_LEN`:
@@ -86,29 +89,38 @@ pub enum ProtocolError {
 /// ```
 ///
 /// ```compile_fail,E0616
-/// use level_12_verification::protocol::{Frame, FrameKind, MAX_PAYLOAD_LEN};
+/// use level_12_verification::protocol::{Frame, FrameKind};
 ///
-/// let mut frame = Frame::new(FrameKind::Telemetry, 1, vec![]).unwrap();
+/// let mut frame = Frame::new(FrameKind::Telemetry, 1, []).unwrap();
 /// // ❌ خطأ ترجمة E0616: لا يمكن تعديل الحمولة مباشرةً وكسر ثابت الطول الأقصى
-/// frame.payload.resize(MAX_PAYLOAD_LEN + 1, 0);
+/// frame.payload.clear();
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     kind: FrameKind,
     seq: u32,
-    payload: Vec<u8>,
+    payload: FixedBuf<MAX_PAYLOAD_LEN>,
 }
 
 impl Frame {
-    /// إنشاء إطار جديد مع التحقق من حد طول الحمولة.
-    pub fn new(kind: FrameKind, seq: u32, payload: Vec<u8>) -> Result<Self, ProtocolError> {
-        if payload.len() > MAX_PAYLOAD_LEN {
-            return Err(ProtocolError::PayloadTooLarge {
-                declared: payload.len(),
+    /// إنشاء إطار جديد مع نسخ الحمولة داخل [`FixedBuf<MAX_PAYLOAD_LEN>`] والتحقق من حد الطول.
+    pub fn new(
+        kind: FrameKind,
+        seq: u32,
+        payload: impl AsRef<[u8]>,
+    ) -> Result<Self, ProtocolError> {
+        let bytes = payload.as_ref();
+        let mut buf = FixedBuf::<MAX_PAYLOAD_LEN>::new();
+        buf.push_slice(bytes)
+            .map_err(|BufFull| ProtocolError::PayloadTooLarge {
+                declared: bytes.len(),
                 max: MAX_PAYLOAD_LEN,
-            });
-        }
-        Ok(Self { kind, seq, payload })
+            })?;
+        Ok(Self {
+            kind,
+            seq,
+            payload: buf,
+        })
     }
 
     /// نوع الإطار.
@@ -123,12 +135,12 @@ impl Frame {
 
     /// استعارة شريحة الحمولة للقراءة فقط (مضمونة الطول `<= MAX_PAYLOAD_LEN`).
     pub fn payload(&self) -> &[u8] {
-        &self.payload
+        self.payload.as_bytes()
     }
 
     /// استهلاك الإطار واسترداد متجه الحمولة المملوك.
     pub fn into_payload(self) -> Vec<u8> {
-        self.payload
+        self.payload.as_bytes().to_vec()
     }
 
     /// استعارة عرض صفري النسخ (`Zero-Copy`) لهذا الإطار.
@@ -136,7 +148,7 @@ impl Frame {
         FrameRef {
             kind: self.kind,
             seq: self.seq,
-            payload: &self.payload,
+            payload: self.payload.as_bytes(),
         }
     }
 
@@ -204,12 +216,15 @@ impl<'a> FrameRef<'a> {
         self.payload
     }
 
-    /// تحويل العرض الصفري النسخ إلى `Frame` مملوك.
+    /// تحويل العرض الصفري النسخ إلى `Frame` مملوك عبر [`FixedBuf<MAX_PAYLOAD_LEN>`] بصفر تخصيص على الكومة.
     pub fn to_owned_frame(self) -> Frame {
+        let mut payload = FixedBuf::<MAX_PAYLOAD_LEN>::new();
+        // يضمن `FrameRef` منذ لحظة الإنشاء أن `self.payload.len() <= MAX_PAYLOAD_LEN`.
+        let _ = payload.push_slice(self.payload);
         Frame {
             kind: self.kind,
             seq: self.seq,
-            payload: self.payload.to_vec(),
+            payload,
         }
     }
 }

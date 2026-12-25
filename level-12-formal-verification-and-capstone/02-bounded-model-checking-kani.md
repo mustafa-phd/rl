@@ -83,7 +83,8 @@ mod verification {
 }
 ```
 
-- **حزمة مرجعية للمقارنة بعد الحل:** حزم `#[kani::proof]` وعقود `kani::requires`/`kani::ensures` لدوال `safe_midpoint` و `clamp_u32` جاهزة في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، وحزم `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs) ضمن [`level-12-verification`](../examples/level-12-verification/).
+- **حزمة مرجعية للمقارنة بعد الحل ([`level-12-verification`](../examples/level-12-verification/)):** دوال `safe_midpoint` و `clamp_u32` في [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، وآلة الحالة `VerifiedTx` في [`src/tx.rs`](../examples/level-12-verification/src/tx.rs) (مع إعادة التصدير في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)).
+- **براهين Kani المرجعية:** حزم `#[kani::proof]` وعقود الدوال في [`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs) و[`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
 - **أوامر التحقق المرجعية:** `cargo test --manifest-path examples/Cargo.toml -p level-12-verification` أو `cargo kani -Z function-contracts -Z stubbing` (مطابقًا لـ [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)).
 - **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `safe_midpoint` و `clamp_u32` في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
 
@@ -332,7 +333,7 @@ fn verify_caller_using_contract() {
 # على حزمة الدرس داخل مشروعك:
 cargo kani --harness prove_ceil_div_all_u32 -Z concrete-playback --concrete-playback=print
 
-# على الحزمة المرجعية في المستودع (examples/level-12-verification/src/lib.rs):
+# على الحزمة المرجعية في المستودع (examples/level-12-verification/src/kani_proofs.rs):
 cargo kani --manifest-path examples/Cargo.toml -p level-12-verification \
   --harness prove_safe_midpoint_all_u32 -Z concrete-playback --concrete-playback=print
 

@@ -6,7 +6,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 fn encode_test_frame(kind: FrameKind, seq: u32, payload: &[u8]) -> Vec<u8> {
-    Frame::new(kind, seq, payload.to_vec()).unwrap().encode()
+    Frame::new(kind, seq, payload).unwrap().encode()
 }
 
 fn spawn_gated_service<const N: usize>(

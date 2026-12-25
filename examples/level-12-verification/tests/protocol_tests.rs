@@ -68,7 +68,7 @@ fn rejects_truncated_header_and_bad_fields() {
         );
     }
 
-    let valid = Frame::new(FrameKind::Telemetry, 7, b"ok".to_vec())
+    let valid = Frame::new(FrameKind::Telemetry, 7, b"ok")
         .expect("valid")
         .encode();
     let mutate_bytes = |f: fn(&mut Vec<u8>)| {
@@ -123,8 +123,8 @@ fn rejects_truncated_header_and_bad_fields() {
 
 #[test]
 fn stream_decode_handles_concatenated_frames_and_buffer_bounds() {
-    let f1 = Frame::new(FrameKind::Heartbeat, 1, vec![]).expect("f1");
-    let f2 = Frame::new(FrameKind::Command, 2, b"drain".to_vec()).expect("f2");
+    let f1 = Frame::new(FrameKind::Heartbeat, 1, []).expect("f1");
+    let f2 = Frame::new(FrameKind::Command, 2, b"drain").expect("f2");
 
     let mut stream = f1.encode();
     stream.extend_from_slice(&f2.encode());

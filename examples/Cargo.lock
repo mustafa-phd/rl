@@ -1682,6 +1682,7 @@ dependencies = [
  "stack-buf-primitives",
  "subtle",
  "thiserror 2.0.21",
+ "token-primitives",
  "zeroize",
 ]
 
@@ -1690,8 +1691,10 @@ name = "level-12-verification"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rl-alloc-counter",
  "rl-test-utils",
  "secret-primitives",
+ "stack-buf-primitives",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",

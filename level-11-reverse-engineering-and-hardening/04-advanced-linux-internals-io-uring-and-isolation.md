@@ -313,7 +313,8 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 
 1. **الزائر التدفّقي (`BoundedSyscallSet` عبر `serde::de::Visitor`):** يعترض كل عنصر *أثناء* القراءة؛ يرفض أي نص يتجاوز `MAX_SYSCALL_NAME_LEN` (`64` بايت) في `visit_str` قبل نسخه للكومة، ويرفض المصفوفة فور تجاوز عدّاد العناصر المقروءة `MAX_ALLOWED_SYSCALLS` (`64` عنصرًا — شاملةً المكررات لمنع استنزاف المعالج).
 2. **الفشل المغلق بـ `#[serde(deny_unknown_fields)]`:** افتراضيًا يتجاهل `serde` المفاتيح غير المعروفة بصمت؛ لو كتب مشغّل `drop_all_cap` بدل `drop_all_caps` لظن أن الضابط مُفعَّل! فرض `#[serde(deny_unknown_fields)]` يرفض أي مفتاح غير معرَّف فورًا.
-3. **قاعدة معرّفات Linux الصارمة `[a-z_][a-z0-9_]*`:** تمنع تمرير نصوص فاسدة مثل `""` أو `"read\0"` أو `"READ"` أو `"../read"` إلى مولّد قواعد `seccomp` أو سجلات التدقيق:
+3. **قاعدة معرّفات Linux الصارمة `[a-z_][a-z0-9_]*`:** تمنع تمرير نصوص فاسدة مثل `""` أو `"read\0"` أو `"READ"` أو `"../read"` إلى مولّد قواعد `seccomp` أو سجلات التدقيق.
+4. **التحقق أحادي المرور بلا `panic!` (`validate_baseline`):** عند ترقية `IsolationPolicy<Unvalidated>` إلى `IsolationPolicy<Validated>` في [`examples/level-11-security/src/policy/isolation.rs`](../examples/level-11-security/src/policy/isolation.rs)، يفحص `extract_if` قائمة `allowed_syscalls` **مرةً واحدةً فقط** وينتزع أول معرّف مخالف ويعيده في `PolicyViolation::InvalidSyscallName` بصفر تخصيص كومة وبلا مسح مزدوج أو `.expect()`:
 
 | المقارنة | الفحص بعد فك التسلسل (`Post-Parse`) | الزائر التدفّقي (`BoundedSyscallSet`) |
 | --- | --- | --- |
@@ -349,6 +350,6 @@ println!("strict Linux syscall validator verified");
 
 - اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع `Use-After-Free` عند إلغاء الـ `Future`، واحظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة.
 - اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/`Landlock`**.
-- احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` وحصّن تحميل سياسات العزل بـ `BoundedSyscallSet` و`#[serde(deny_unknown_fields)]` وقاعدة `[a-z_][a-z0-9_]*`.
+- احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` وحصّن سياسات العزل بـ `BoundedSyscallSet` و`#[serde(deny_unknown_fields)]` وفحص `validate_baseline` أحادي المرور بلا `.expect()`.
 
 **المصادر:** [Efficient IO with `io_uring`](https://kernel.dk/io_uring.pdf)، [`tokio-uring`](https://docs.rs/tokio-uring/)، Linux [`namespaces(7)`](https://man7.org/linux/man-pages/man7/namespaces.7.html)، [`pivot_root(2)`](https://man7.org/linux/man-pages/man2/pivot_root.2.html)، [`capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)، [`prctl(2)`](https://man7.org/linux/man-pages/man2/prctl.2.html) و [`cgroups(7)`](https://man7.org/linux/man-pages/man7/cgroups.7.html) ([cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | **السابق:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [11.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md) | **الدليل:** [دليل المستوى](./README.md)
