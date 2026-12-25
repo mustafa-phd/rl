@@ -187,12 +187,29 @@ fn http1_and_h2_smuggling_guards_enforce_rfc_9112_9113() {
     // H2.CL / H2.TE / H2.0 downgrade validation
     assert!(
         validate_h2_downgrade_headers(
-            &[(":authority", "app.example.com"), ("content-length", "5")],
+            &[
+                (":method", "POST"),
+                (":scheme", "https"),
+                (":authority", "app.example.com"),
+                (":path", "/submit"),
+                ("content-length", "5"),
+            ],
             5
         )
         .is_ok()
     );
-    assert!(validate_h2_downgrade_headers(&[("host", "app.example.com")], 0).is_ok());
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":path", "/"),
+                ("host", "app.example.com"),
+            ],
+            0
+        )
+        .is_ok()
+    );
     assert_eq!(
         validate_h2_downgrade_headers(&[("host", "app.example.com")], 12),
         Err(SmugglingError::HttpSmugglingRejected)
@@ -1111,9 +1128,12 @@ fn http1_and_h2_hardening_enforces_host_termination_http10_te_and_ows() {
     assert!(
         validate_h2_downgrade_headers(
             &[
+                (":method", "POST"),
+                (":scheme", "https"),
+                (":path", "/upload"),
                 ("host", "app.example.com"),
                 ("te", "trailers"),
-                ("content-length", "4")
+                ("content-length", "4"),
             ],
             4
         )
@@ -1155,7 +1175,7 @@ fn http1_and_h2_hardening_enforces_host_termination_http10_te_and_ows() {
 fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parity() {
     type HeaderSlice<'a> = &'a [(&'a str, &'a str)];
 
-    // 1. Valid :authority-only, host-only, and full RFC 9113 request pseudo-header sets
+    // 1. Valid RFC 9113 §8.3.1 & §8.5 request pseudo-header sets
     let valid_cases: &[(HeaderSlice<'_>, usize)] = &[
         (
             &[
@@ -1176,8 +1196,52 @@ fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parit
             ],
             5,
         ),
-        (&[(":authority", "api.example.com")], 0),
-        (&[("host", "api.example.com")], 0),
+        // Valid host-only (without :authority) carrying complete §8.3.1 pseudo-headers
+        (
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":path", "/health"),
+                ("host", "api.example.com"),
+            ],
+            0,
+        ),
+        // Valid OPTIONS * under http and https (RFC 9113 §8.3.1)
+        (
+            &[
+                (":method", "OPTIONS"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+        (
+            &[
+                (":method", "OPTIONS"),
+                (":scheme", "http"),
+                (":authority", "api.example.com:8080"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+        // Valid CONNECT with :authority only and omitted :scheme / :path (RFC 9113 §8.5)
+        (
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+            ],
+            0,
+        ),
+        // Valid CONNECT with canonically matching :authority and host
+        (
+            &[
+                (":method", "CONNECT"),
+                (":authority", "Proxy.Example.com:443"),
+                ("host", "proxy.example.com:443"),
+            ],
+            0,
+        ),
         // Case-insensitive DNS parity between :authority and host
         (
             &[
@@ -1231,6 +1295,129 @@ fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parit
         (
             "pseudo-headers without :authority or host",
             &[(":method", "GET"), (":scheme", "https"), (":path", "/")],
+            0,
+        ),
+        // Missing mandatory pseudo-headers (RFC 9113 §8.3.1)
+        (
+            ":authority-only without :method/:scheme/:path",
+            &[(":authority", "api.example.com")],
+            0,
+        ),
+        (
+            "host-only without :method/:scheme/:path",
+            &[("host", "api.example.com")],
+            0,
+        ),
+        (
+            "missing :method",
+            &[
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "/"),
+            ],
+            0,
+        ),
+        (
+            "missing :scheme",
+            &[
+                (":method", "GET"),
+                (":authority", "api.example.com"),
+                (":path", "/"),
+            ],
+            0,
+        ),
+        (
+            "missing :path",
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+            ],
+            0,
+        ),
+        // RFC 9113 §8.3.1 http/https :path rules
+        (
+            "http :path without leading slash",
+            &[
+                (":method", "GET"),
+                (":scheme", "http"),
+                (":authority", "api.example.com"),
+                (":path", "relative/path"),
+            ],
+            0,
+        ),
+        (
+            "https :path without leading slash",
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "api/v1"),
+            ],
+            0,
+        ),
+        (
+            "GET * under https rejected",
+            &[
+                (":method", "GET"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+        (
+            "GET * under http rejected",
+            &[
+                (":method", "GET"),
+                (":scheme", "http"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+        (
+            "POST * under https rejected",
+            &[
+                (":method", "POST"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0,
+        ),
+        // RFC 9113 §8.5 CONNECT rules
+        (
+            "CONNECT missing :authority (even with host)",
+            &[(":method", "CONNECT"), ("host", "proxy.example.com:443")],
+            0,
+        ),
+        (
+            "CONNECT with :scheme rejected",
+            &[
+                (":method", "CONNECT"),
+                (":scheme", "https"),
+                (":authority", "proxy.example.com:443"),
+            ],
+            0,
+        ),
+        (
+            "CONNECT with :path rejected",
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+                (":path", "/"),
+            ],
+            0,
+        ),
+        (
+            "CONNECT with both :scheme and :path rejected",
+            &[
+                (":method", "CONNECT"),
+                (":scheme", "https"),
+                (":authority", "proxy.example.com:443"),
+                (":path", "/"),
+            ],
             0,
         ),
         // Pseudo-header after regular header (RFC 9113 §8.3)
@@ -1828,7 +2015,16 @@ fn http1_and_h2_reject_malformed_host_headers_and_redirect_blocks_unicode_contro
             "expected valid HTTP/1.1 Host to pass: {valid_host:?}"
         );
         assert!(
-            validate_h2_downgrade_headers(&[("host", valid_host)], 0).is_ok(),
+            validate_h2_downgrade_headers(
+                &[
+                    (":method", "GET"),
+                    (":scheme", "https"),
+                    (":path", "/"),
+                    ("host", valid_host),
+                ],
+                0
+            )
+            .is_ok(),
             "expected valid HTTP/2 Host to pass: {valid_host:?}"
         );
     }
@@ -1861,7 +2057,15 @@ fn http1_and_h2_reject_malformed_host_headers_and_redirect_blocks_unicode_contro
             "expected HTTP/1.1 Host to be rejected: {bad_host:?}"
         );
         assert_eq!(
-            validate_h2_downgrade_headers(&[("host", bad_host)], 0),
+            validate_h2_downgrade_headers(
+                &[
+                    (":method", "GET"),
+                    (":scheme", "https"),
+                    (":path", "/"),
+                    ("host", bad_host),
+                ],
+                0
+            ),
             Err(SmugglingError::HttpSmugglingRejected),
             "expected HTTP/2 Host to be rejected: {bad_host:?}"
         );
@@ -1905,7 +2109,15 @@ fn http_host_and_cache_key_enforce_strict_ports_and_segment_boundary_prefixes() 
             "expected leading-zero/signed HTTP/1.1 Host to be rejected: {bad_host:?}"
         );
         assert_eq!(
-            validate_h2_downgrade_headers(&[("host", bad_host)], 0),
+            validate_h2_downgrade_headers(
+                &[
+                    (":method", "GET"),
+                    (":scheme", "https"),
+                    (":path", "/"),
+                    ("host", bad_host),
+                ],
+                0
+            ),
             Err(SmugglingError::HttpSmugglingRejected),
             "expected leading-zero/signed HTTP/2 Host to be rejected: {bad_host:?}"
         );

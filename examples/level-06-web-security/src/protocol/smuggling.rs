@@ -213,6 +213,9 @@ fn is_valid_h2_scheme(val: &str) -> bool {
 /// يتحقق من ترويسات `HTTP/2` قبل أي خفض (`Downgrade`) إلى `HTTP/1.1` لمنع `H2.CL` و `H2.TE`:
 /// - يفرض مرحلة الترويسات الزائفة (`:method`، `:scheme`، `:authority`، `:path`) قبل أي ترويسة
 ///   عادية وفق `RFC 9113 §8.3`، ويرفض تكرارها أو أي ترويسة زائفة مجهولة/استجابية مثل `:status`.
+/// - يفرض قواعد `RFC 9113 §8.5` لطلبات `CONNECT` (إلزام `:authority` وحظر `:scheme` و`:path`)،
+///   وقواعد `RFC 9113 §8.3.1` لبقية الطلبات (إلزام `:method` و`:scheme` و`:path`، واشتراط بدء
+///   `:path` بـ `/` لمخططَي `http`/`https` أو مساواته `*` حصريًا مع `OPTIONS`).
 /// - يتحقق من `:authority` و `host` عبر `ValidatedAuthority::<HostHeader>::parse`، ويفرض وجود
 ///   أحدهما على الأقل وتطابقهما القياسي عند اجتماعهما (`RFC 9113 §8.3.1`).
 /// - يرفض الترويسات المحظورة في RFC 9113 (`transfer-encoding`, `connection`, `keep-alive`, `upgrade`).
@@ -224,9 +227,9 @@ pub fn validate_h2_downgrade_headers(
     actual_body_len: usize,
 ) -> Result<(), SmugglingError> {
     let mut regular_header_seen = false;
-    let mut method_seen = false;
-    let mut scheme_seen = false;
-    let mut path_seen = false;
+    let mut method: Option<&str> = None;
+    let mut scheme: Option<&str> = None;
+    let mut path: Option<&str> = None;
     let mut authority: Option<ValidatedAuthority<'_, HostHeader>> = None;
     let mut host: Option<ValidatedAuthority<'_, HostHeader>> = None;
     let mut declared_cl: Option<usize> = None;
@@ -252,16 +255,19 @@ pub fn validate_h2_downgrade_headers(
             }
             match name {
                 ":method" => {
-                    if method_seen || val.is_empty() || !val.bytes().all(is_valid_http_token_byte) {
+                    if method.is_some()
+                        || val.is_empty()
+                        || !val.bytes().all(is_valid_http_token_byte)
+                    {
                         return Err(SmugglingError::HttpSmugglingRejected);
                     }
-                    method_seen = true;
+                    method = Some(val);
                 }
                 ":scheme" => {
-                    if scheme_seen || !is_valid_h2_scheme(val) {
+                    if scheme.is_some() || !is_valid_h2_scheme(val) {
                         return Err(SmugglingError::HttpSmugglingRejected);
                     }
-                    scheme_seen = true;
+                    scheme = Some(val);
                 }
                 ":authority" => {
                     if authority.is_some() {
@@ -272,7 +278,7 @@ pub fn validate_h2_downgrade_headers(
                     authority = Some(parsed);
                 }
                 ":path" => {
-                    if path_seen
+                    if path.is_some()
                         || val.is_empty()
                         || val
                             .bytes()
@@ -280,7 +286,7 @@ pub fn validate_h2_downgrade_headers(
                     {
                         return Err(SmugglingError::HttpSmugglingRejected);
                     }
-                    path_seen = true;
+                    path = Some(val);
                 }
                 _ => return Err(SmugglingError::HttpSmugglingRejected),
             }
@@ -322,6 +328,28 @@ pub fn validate_h2_downgrade_headers(
                 declared_cl = Some(parsed);
             }
             _ => {}
+        }
+    }
+
+    let Some(method) = method else {
+        return Err(SmugglingError::HttpSmugglingRejected);
+    };
+
+    if method == "CONNECT" {
+        // RFC 9113 §8.5: طلب CONNECT يتطلب :authority ويحظر :scheme و :path
+        if authority.is_none() || scheme.is_some() || path.is_some() {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        }
+    } else {
+        // RFC 9113 §8.3.1: جميع الطلبات غير CONNECT تتطلب :method و :scheme و :path
+        let (Some(scheme), Some(path)) = (scheme, path) else {
+            return Err(SmugglingError::HttpSmugglingRejected);
+        };
+        if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+            let valid_path = path.starts_with('/') || (method == "OPTIONS" && path == "*");
+            if !valid_path {
+                return Err(SmugglingError::HttpSmugglingRejected);
+            }
         }
     }
 
