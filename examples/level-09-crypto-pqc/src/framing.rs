@@ -158,6 +158,9 @@ pub const MAX_FRAME_LEN: usize = HEADER_LEN + (MAX_PAYLOAD as usize);
 /// السقف الافتراضي لمخزن آلة الحالة [`FrameDecoder`] لاستيعاب إطارين كاملين ملتصقين على الأقل.
 pub const DEFAULT_DECODER_MAX_BUF: usize = 2 * MAX_FRAME_LEN;
 
+/// السقف الأعلى الصارم المسموح به لسعة مخزن [`FrameDecoder`] (64 KiB) لمنع تخصيصات OOM غير المحصورة.
+pub const MAX_DECODER_MAX_BUF: usize = 64 * 1024;
+
 /// أقصى قيمة صالحة في ترميز `QUIC Varint` ذي 62 بتًا وفق RFC 9000 القسم 16 (`2^62 - 1`).
 pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
 
@@ -397,6 +400,10 @@ impl From<Frame<'_>> for OwnedFrame {
 pub enum DecodeError {
     #[error("incremental decoder buffer exceeded configured capacity limit")]
     BufferOverflow,
+    #[error("requested decoder capacity {requested} exceeds MAX_DECODER_MAX_BUF ({max})")]
+    CapacityLimitExceeded { requested: usize, max: usize },
+    #[error("decoder buffer reservation failed due to memory exhaustion")]
+    AllocationFailed,
     #[error("unsupported protocol version: {0}")]
     UnsupportedVersion(u8),
     #[error("invalid reserved flags: 0x{0:02x}")]
@@ -441,21 +448,38 @@ impl FrameDecoder {
     /// ينشئ محلّلًا تراكميًا بسقف تخزين افتراضي يساوي [`DEFAULT_DECODER_MAX_BUF`] (`2 * MAX_FRAME_LEN`)
     /// وسقف إطارات فارغة متتالية يساوي [`DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES`].
     pub fn new() -> Self {
-        Self::with_capacity(DEFAULT_DECODER_MAX_BUF)
+        Self::try_with_capacity(DEFAULT_DECODER_MAX_BUF).unwrap_or_else(|_| Self {
+            buf: Vec::new(),
+            read_pos: 0,
+            state: DecoderState::ReadingHeader,
+            max_buf: DEFAULT_DECODER_MAX_BUF,
+            consecutive_empty_frames: 0,
+            max_consecutive_empty_frames: DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES,
+        })
     }
 
-    /// ينشئ محلّلًا تراكميًا بسقف تخزين مخصّص لا يقل عن [`MAX_FRAME_LEN`]،
-    /// مع تخصيص مسبق لسعة `max_buf` لعدم إجراء أي تخصيص كومة إضافي في الحالة المستقرة.
-    pub fn with_capacity(max_buf: usize) -> Self {
+    /// ينشئ محلّلًا تراكميًا بسقف تخزين مخصّص محصور ضمن `[MAX_FRAME_LEN, MAX_DECODER_MAX_BUF]`،
+    /// مع حجز مسبق قابل للفشل (`Vec::try_reserve_exact`) يمنع إنهاء العملية عند نفاد الذاكرة
+    /// أو تمرير سعات مفرطة.
+    pub fn try_with_capacity(max_buf: usize) -> Result<Self, DecodeError> {
+        if max_buf > MAX_DECODER_MAX_BUF {
+            return Err(DecodeError::CapacityLimitExceeded {
+                requested: max_buf,
+                max: MAX_DECODER_MAX_BUF,
+            });
+        }
         let max_buf = max_buf.max(MAX_FRAME_LEN);
-        Self {
-            buf: Vec::with_capacity(max_buf),
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(max_buf)
+            .map_err(|_| DecodeError::AllocationFailed)?;
+        Ok(Self {
+            buf,
             read_pos: 0,
             state: DecoderState::ReadingHeader,
             max_buf,
             consecutive_empty_frames: 0,
             max_consecutive_empty_frames: DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES,
-        }
+        })
     }
 
     /// يضبط السقف الأقصى لعدد الإطارات الفارغة (`len == 0`) المتتالية قبل تسميم المحلّل بـ [`DecodeError::EmptyFrameFlood`].

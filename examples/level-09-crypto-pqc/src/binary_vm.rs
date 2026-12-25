@@ -11,7 +11,7 @@ pub mod bounds;
 pub mod elf64;
 pub mod vm;
 
-pub use bounds::{BinaryParseError, HeaderParseScratch, slice_checked_region};
+pub use bounds::{BinaryParseError, Endianness, HeaderParseScratch, slice_checked_region};
 pub use elf64::{
     ELF64_HEADER_LEN, ELF64_PAGE_SIZE, ELF64_PHDR_MIN_SIZE, ELF64_SHDR_MIN_SIZE, Elf64Header,
     Elf64ProgramHeader, PF_R, PF_W, PF_X, PN_XNUM, PT_GNU_RELRO, PT_GNU_STACK, PT_LOAD, PhdrError,

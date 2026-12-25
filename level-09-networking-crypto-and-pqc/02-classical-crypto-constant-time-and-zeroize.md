@@ -412,9 +412,9 @@ impl NonceSequence {
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
-وعلى الطرف المقابل، تتحقّق **`AeadOpener`** من نافذة منع الإعادة المنزلقة (`replay_bitmap: u64`) قبل فكّ التشفير لتفادي معالجة الحزم المكرّرة.
+وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة.
 
-ولا تُحدَّث `highest_seq` ولا `replay_bitmap` إلا **بعد** نجاح مصادقة `AES-256-GCM` لمنع تسميم النافذة بحزم مزوّرة:
+ولا تُحدَّث `ReplayWindow` إلا **بعد** نجاح مصادقة `AES-256-GCM` لمنع تسميم النافذة بحزم مزوّرة:
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و secret-primitives]
@@ -422,43 +422,43 @@ use aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce};
 use secret_primitives::SecretKeyBytes;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 pub const AES_GCM_TAG_LEN: usize = 16;
-pub struct AeadOpener {
-    cipher: Aes256Gcm, static_iv: SecretKeyBytes<12>,
-    highest_seq: Option<u64>, replay_bitmap: u64,
-}
-impl ZeroizeOnDrop for AeadOpener {}
-impl AeadOpener {
-    fn check_replay(&self, seq: u64) -> Result<(), &'static str> {
-        if let Some(hi) = self.highest_seq && seq <= hi {
+#[derive(Default)]
+enum ReplayWindow { #[default] Empty, Active { highest_seq: u64, bitmap: u64 } }
+impl ReplayWindow {
+    fn check(&self, seq: u64) -> Result<(), &'static str> {
+        if let Self::Active { highest_seq: hi, bitmap: bm } = *self && seq <= hi {
             let d = hi - seq;
-            if d >= 64 || (self.replay_bitmap & (1u64 << d)) != 0 {
-                return Err("replay detected");
-            }
+            (d < 64 && (bm & (1u64 << d)) == 0).then_some(()).ok_or("replay detected")?;
         }
         Ok(())
     }
-    fn accept_seq(&mut self, seq: u64) {
-        match self.highest_seq {
-            None => (self.highest_seq, self.replay_bitmap) = (Some(seq), 1),
-            Some(hi) if seq > hi => {
-                let b = &mut self.replay_bitmap;
-                *b = b.checked_shl((seq - hi).min(64) as u32).unwrap_or(0) | 1;
-                self.highest_seq = Some(seq);
+    fn accept(&mut self, seq: u64) {
+        *self = match *self {
+            Self::Empty => Self::Active { highest_seq: seq, bitmap: 1 },
+            Self::Active { highest_seq: hi, bitmap: bm } if seq > hi => {
+                let s = (seq - hi).min(64) as u32;
+                Self::Active { highest_seq: seq, bitmap: bm.checked_shl(s).unwrap_or(0) | 1 }
             }
-            Some(hi) => self.replay_bitmap |= 1u64 << (hi - seq),
-        }
+            Self::Active { highest_seq: hi, bitmap: bm } => {
+                Self::Active { highest_seq: hi, bitmap: bm | (1u64 << (hi - seq)) }
+            }
+        };
     }
+}
+pub struct AeadOpener {
+    cipher: Aes256Gcm, static_iv: SecretKeyBytes<12>, replay_window: ReplayWindow,
+}
+impl ZeroizeOnDrop for AeadOpener {}
+impl AeadOpener {
     pub fn open_in_place(
         &mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
-        self.check_replay(seq)?;
-        if buf.len() < AES_GCM_TAG_LEN {
-            return Err("ciphertext too short");
-        }
+        self.replay_window.check(seq)?;
+        (buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("ciphertext too short")?;
         let mut iv = Zeroizing::new(*self.static_iv.as_bytes());
         for (d, s) in iv[4..].iter_mut().zip(seq.to_be_bytes()) { *d ^= s; }
         self.cipher.decrypt_in_place(&Nonce::from(*iv), aad, buf).map_err(|_| "auth failed")?;
-        self.accept_seq(seq);
+        self.replay_window.accept(seq);
         Ok(())
     }
 }
@@ -470,7 +470,7 @@ impl AeadOpener {
 
 وفق **Bellare & Hoang (EUROCRYPT 2022)**، نحقّق الالتزام الرباعي **`CMT-4`** باشتقاق `enc_key` ووسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)`.
 
-كما نعزل `SecretKey` كـ `Newtype` محمي بـ `ZeroizeOnDrop` مطابقةً للعقد في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) و [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
+كما نعزل `SecretKey` كـ `Newtype` محمي بـ `ZeroizeOnDrop` ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) و [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
 // [خارجي: يتطلب secret-primitives و stack-buf-primitives و zeroize]
@@ -496,7 +496,7 @@ pub enum KmsError {
     BackendUnavailable,
 }
 
-pub trait KekProvider {
+pub trait KekProvider: Send + Sync {
     fn wrap_dek_into(
         &self, kek: &KekHandle, dek: &SecretKey, out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
     ) -> Result<(), KmsError>;

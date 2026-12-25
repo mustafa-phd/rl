@@ -37,7 +37,7 @@ use level_05_web_db::rest_patterns::{
     MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, TimelineEvent, enforce_if_match,
     is_not_modified, paginate_keyset,
 };
-use level_05_web_db::web::{PrefixError, PrefixLayer};
+use level_05_web_db::web::{MAX_REWRITTEN_URI_LEN, PrefixError, PrefixLayer};
 use rl_alloc_counter::{AllocDelta, CountingAllocator, assert_zero_allocs};
 use token_primitives::{InlineLabel, JwtError};
 use tonic::body::BoxBody;
@@ -174,6 +174,46 @@ fn assert_encode_grpc_web_frames_single_buffer() {
         ]
     );
     assert!(!large_wire.is_empty());
+
+    // Invalid frame order or trailer syntax must reject with zero heap allocations.
+    let trailing_data = [
+        GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]),
+        GrpcWebFrame::Data(vec![0xaa; 64]),
+    ];
+    let (res, delta) = measure_allocs(|| encode_grpc_web_frames(&trailing_data));
+    assert_eq!(res, Err(GrpcWebError::FrameAfterTrailers));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "encode_grpc_web_frames must allocate zero bytes when rejecting trailing data: {delta:?}"
+    );
+
+    let duplicate_trailers = [
+        GrpcWebFrame::Trailers(vec![("grpc-status".into(), "0".into())]),
+        GrpcWebFrame::Trailers(vec![("grpc-message".into(), "dup".into())]),
+    ];
+    let (res, delta) = measure_allocs(|| encode_grpc_web_frames(&duplicate_trailers));
+    assert_eq!(res, Err(GrpcWebError::DuplicateTrailers));
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "encode_grpc_web_frames must allocate zero bytes when rejecting duplicate trailers: {delta:?}"
+    );
+
+    let bad_trailer_value = [GrpcWebFrame::Trailers(vec![(
+        "grpc-message".into(),
+        "bad\r\nvalue".into(),
+    )])];
+    let (res, delta) = measure_allocs(|| encode_grpc_web_frames(&bad_trailer_value));
+    assert_eq!(
+        res,
+        Err(GrpcWebError::InvalidTrailerValue("grpc-message".into()))
+    );
+    assert_eq!(
+        delta,
+        AllocDelta::ZERO,
+        "encode_grpc_web_frames must allocate zero bytes when rejecting invalid trailer value: {delta:?}"
+    );
 }
 
 fn assert_grpc_web_frame_iter_zero_allocs() {
@@ -1311,6 +1351,22 @@ fn assert_prefix_service_bounded_single_buffer_allocs() {
     );
     let fail_resp = rt.block_on(fail_fut).unwrap();
     assert_eq!(fail_resp.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 5. Oversized URI exceeding MAX_REWRITTEN_URI_LEN rejects with 400 Bad Request and zero heap allocations.
+    let oversized_path = format!("/{}", "a".repeat(MAX_REWRITTEN_URI_LEN));
+    let oversized_req = axum::http::Request::builder()
+        .uri(oversized_path)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (oversized_fut, oversized_delta) = measure_allocs(|| svc.call(oversized_req));
+    assert_eq!(
+        oversized_delta,
+        AllocDelta::ZERO,
+        "PrefixService::call must allocate zero bytes when rejecting oversized URI: {oversized_delta:?}"
+    );
+    let oversized_resp = rt.block_on(oversized_fut).unwrap();
+    assert_eq!(oversized_resp.status(), axum::http::StatusCode::BAD_REQUEST);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 

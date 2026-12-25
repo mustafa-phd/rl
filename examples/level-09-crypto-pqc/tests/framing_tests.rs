@@ -213,8 +213,8 @@ fn frame_decoder_accepts_two_coalesced_frames_exceeding_single_max_frame_len() {
     assert!(dec.next_frame().unwrap().is_none());
     assert_eq!(dec.buffered_len(), 0);
 
-    // with_capacity يرفع أي قيمة أصغر من MAX_FRAME_LEN إلى MAX_FRAME_LEN تلقائيًا
-    let clamped = FrameDecoder::with_capacity(16);
+    // try_with_capacity يرفع أي قيمة أصغر من MAX_FRAME_LEN إلى MAX_FRAME_LEN تلقائيًا
+    let clamped = FrameDecoder::try_with_capacity(16).unwrap();
     assert_eq!(clamped.max_buf(), MAX_FRAME_LEN);
 }
 
@@ -386,7 +386,7 @@ fn frame_decoder_decodes_many_coalesced_small_frames_in_large_buffer() {
         wire.extend_from_slice(&encode_frame(PROTOCOL_VERSION, flags, &payload).unwrap());
     }
 
-    let mut dec = FrameDecoder::with_capacity(wire.len() + MAX_FRAME_LEN);
+    let mut dec = FrameDecoder::try_with_capacity(wire.len() + MAX_FRAME_LEN).unwrap();
     dec.push(&wire).unwrap();
     assert_eq!(dec.buffered_len(), wire.len());
 

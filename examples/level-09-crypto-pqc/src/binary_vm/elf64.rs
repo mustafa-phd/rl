@@ -1,7 +1,7 @@
 //! محلّل صيغة `ELF64` الصفري النسخ (ترويسة `Elf64_Ehdr`، جدول ترويسات البرنامج `Elf64_Phdr`،
 //! وجدول المقاطع `Elf64_Shdr`) مع فحص ثوابت المحاذاة، وعدم التداخل، وسياسة `W^X`.
 
-pub use super::bounds::BinaryParseError;
+pub use super::bounds::{BinaryParseError, Endianness};
 use super::bounds::{
     ClearOnDropVec, HeaderParseScratch, PAGE_SIZE_4K, PageIntervalError, page_interval_4k,
     read_u16_endian, read_u32_endian, read_u64_endian, slice_checked_region,
@@ -50,7 +50,7 @@ pub const PF_R: u32 = 4;
 /// حقول أساسية مستخرجة صفري النسخ من ترويسة `ELF64` شاملةً `Program Headers` (رؤية المحمّل).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elf64Header {
-    pub is_little_endian: bool,
+    pub endianness: Endianness,
     pub e_type: u16,
     pub machine: u16,
     pub entry_point: u64,
@@ -107,16 +107,16 @@ impl Elf64Header {
 
         let phnum = if self.e_phnum == PN_XNUM {
             let sh0 = shdr0.ok_or(BinaryParseError::OverlappingHeaderRegion)?;
-            u64::from(read_u32_endian(sh0, 44, self.is_little_endian)?)
+            u64::from(read_u32_endian(sh0, 44, self.endianness)?)
         } else {
             u64::from(self.e_phnum)
         };
 
         let (shnum, shstrndx) = if self.e_shnum == 0 {
             if let Some(sh0) = shdr0 {
-                let ext_shnum = read_u64_endian(sh0, 32, self.is_little_endian)?;
+                let ext_shnum = read_u64_endian(sh0, 32, self.endianness)?;
                 let resolved_shstrndx = if self.e_shstrndx == SHN_XINDEX {
-                    let ext_shstrndx = read_u32_endian(sh0, 40, self.is_little_endian)?;
+                    let ext_shstrndx = read_u32_endian(sh0, 40, self.endianness)?;
                     if ext_shstrndx == 0 || u64::from(ext_shstrndx) >= ext_shnum {
                         return Err(BinaryParseError::InvalidSectionStringIndex {
                             shstrndx: self.e_shstrndx,
@@ -220,36 +220,36 @@ pub fn parse_elf64_header(raw: &[u8]) -> Result<Elf64Header, BinaryParseError> {
     if hdr[4] != 2 {
         return Err(BinaryParseError::UnsupportedClass(hdr[4]));
     }
-    let is_little_endian = match hdr[5] {
-        1 => true,
-        2 => false,
+    let endianness = match hdr[5] {
+        1 => Endianness::Little,
+        2 => Endianness::Big,
         other => return Err(BinaryParseError::InvalidEndianness(other)),
     };
     if hdr[6] != 1 {
         return Err(BinaryParseError::UnsupportedVersion(hdr[6]));
     }
 
-    let e_version = read_u32_endian(hdr, 20, is_little_endian)?;
+    let e_version = read_u32_endian(hdr, 20, endianness)?;
     if e_version != 1 {
         return Err(BinaryParseError::UnsupportedHeaderVersion(e_version));
     }
-    let e_ehsize = read_u16_endian(hdr, 52, is_little_endian)?;
+    let e_ehsize = read_u16_endian(hdr, 52, endianness)?;
     if e_ehsize != ELF64_HEADER_LEN as u16 {
         return Err(BinaryParseError::InvalidHeaderSize(e_ehsize));
     }
 
     let parsed = Elf64Header {
-        is_little_endian,
-        e_type: read_u16_endian(hdr, 16, is_little_endian)?,
-        machine: read_u16_endian(hdr, 18, is_little_endian)?,
-        entry_point: read_u64_endian(hdr, 24, is_little_endian)?,
-        e_phoff: read_u64_endian(hdr, 32, is_little_endian)?,
-        e_phentsize: read_u16_endian(hdr, 54, is_little_endian)?,
-        e_phnum: read_u16_endian(hdr, 56, is_little_endian)?,
-        e_shoff: read_u64_endian(hdr, 40, is_little_endian)?,
-        e_shentsize: read_u16_endian(hdr, 58, is_little_endian)?,
-        e_shnum: read_u16_endian(hdr, 60, is_little_endian)?,
-        e_shstrndx: read_u16_endian(hdr, 62, is_little_endian)?,
+        endianness,
+        e_type: read_u16_endian(hdr, 16, endianness)?,
+        machine: read_u16_endian(hdr, 18, endianness)?,
+        entry_point: read_u64_endian(hdr, 24, endianness)?,
+        e_phoff: read_u64_endian(hdr, 32, endianness)?,
+        e_phentsize: read_u16_endian(hdr, 54, endianness)?,
+        e_phnum: read_u16_endian(hdr, 56, endianness)?,
+        e_shoff: read_u64_endian(hdr, 40, endianness)?,
+        e_shentsize: read_u16_endian(hdr, 58, endianness)?,
+        e_shnum: read_u16_endian(hdr, 60, endianness)?,
+        e_shstrndx: read_u16_endian(hdr, 62, endianness)?,
     };
 
     // حلّ موحّد للترقيم الموسَّع (PN_XNUM و e_shnum == 0 و SHN_XINDEX) بقراءة واحدة لـ shdr[0]
@@ -357,19 +357,19 @@ pub fn parse_elf64_program_headers_into(
         return Ok(());
     }
     let entry_size = usize::from(hdr.e_phentsize);
-    let is_le = hdr.is_little_endian;
+    let endianness = hdr.endianness;
 
     out_guard.reserve(table.len() / entry_size);
     for (index, entry) in table.chunks_exact(entry_size).enumerate() {
         let phdr = Elf64ProgramHeader {
-            p_type: read_u32_endian(entry, 0, is_le)?,
-            p_flags: read_u32_endian(entry, 4, is_le)?,
-            p_offset: read_u64_endian(entry, 8, is_le)?,
-            p_vaddr: read_u64_endian(entry, 16, is_le)?,
-            p_paddr: read_u64_endian(entry, 24, is_le)?,
-            p_filesz: read_u64_endian(entry, 32, is_le)?,
-            p_memsz: read_u64_endian(entry, 40, is_le)?,
-            p_align: read_u64_endian(entry, 48, is_le)?,
+            p_type: read_u32_endian(entry, 0, endianness)?,
+            p_flags: read_u32_endian(entry, 4, endianness)?,
+            p_offset: read_u64_endian(entry, 8, endianness)?,
+            p_vaddr: read_u64_endian(entry, 16, endianness)?,
+            p_paddr: read_u64_endian(entry, 24, endianness)?,
+            p_filesz: read_u64_endian(entry, 32, endianness)?,
+            p_memsz: read_u64_endian(entry, 40, endianness)?,
+            p_align: read_u64_endian(entry, 48, endianness)?,
         };
 
         if phdr.p_filesz > phdr.p_memsz {

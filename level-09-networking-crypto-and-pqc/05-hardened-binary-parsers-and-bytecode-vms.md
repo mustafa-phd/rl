@@ -55,7 +55,7 @@ ELF64 File (&'a [u8]):
 
 | الإزاحة | الحقل | النوع | الدلالة الأمنية والتحقق الإجباري |
 | --- | --- | --- | --- |
-| `0..16` | `e_ident` | `[u8; 16]` | `\x7FELF` + `EI_CLASS=2` (64-bit) + `EI_DATA` (`1`=LE، `2`=BE) + `EI_VERSION=1` |
+| `0..16` | `e_ident` | `[u8; 16]` | `\x7FELF` + `EI_CLASS=2` (64-bit) + `EI_DATA` (`1`=`Endianness::Little`، `2`=`Endianness::Big`) + `EI_VERSION=1` |
 | `16..18` | `e_type` | `u16` | `2` = **`ET_EXEC`** (تنفيذي ثابت العنوان)، `3` = **`ET_DYN`** (**ملف مستقل عن الموضع `PIE`**)، `1` = **`ET_REL`** (ملف كائني) |
 | `18..20` | `e_machine` | `u16` | المعمارية (`0x3E` = `x86_64`، `0xB7` = `AArch64`) |
 | `20..24` | `e_version` | `u32` | نسخة ELF — تحقق إلزامي **`e_version == 1`** |
@@ -395,7 +395,7 @@ assert_eq!(parse_elf64_load_summary(&elf), Some((1, 64)));
 2. **تطابق محاذاة `PT_LOAD` على صفحة `4 KiB`:** التحقق دائمًا من `p_offset % 0x1000 == p_vaddr % 0x1000` ومن أن `p_align > 1` قوة للعدد `2`.
 3. **منع فيضان العناوين الافتراضية:** التحقق عبر `p_vaddr.checked_add(p_memsz)`.
 4. **عزل صفحات `4 KiB` ومنع تداخل الترويسة:** تقريب كل شريحة `PT_LOAD` غير فارغة إلى حدود `4 KiB` لرفض أي تداخل صفحي يكسر `W^X`.
-5. **إعادة استخدام المخزن بأمان (`ClearOnDropVec`):** حارس **إدارة الموارد عبر الاقتران بالعمر (`RAII` — Resource Acquisition Is Initialization)** في `bounds.rs` يفرّغ المخزن عند أي خطأ ما لم يُستدعَ `commit()`.
+5. **إعادة استخدام المخزن بأمان (`ClearOnDropVec`) وترتيب البايتات الصريح (`Endianness`):** يفرّغ حارس **إدارة الموارد عبر الاقتران بالعمر (`RAII` — Resource Acquisition Is Initialization)** في `bounds.rs` المخزن عند أي خطأ ما لم يُستدعَ `commit()`، ويمثّل `Elf64Header::endianness` ترتيب البايتات بتعداد **`Endianness::{Little, Big}`** بدل `bool` خام عبر جميع دوال القراءة (`read_u16_endian`/`read_u32_endian`/`read_u64_endian`).
 
 ---
 

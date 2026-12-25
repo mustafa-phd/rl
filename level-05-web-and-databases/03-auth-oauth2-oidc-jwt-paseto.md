@@ -54,7 +54,7 @@ curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
 
 **حدود الملكية في مسار المصادقة والرموز:**
 - **هذا الدرس (`5.3`):** يمتلك **تدفقات مصادقة الويب ودورة حياة الرموز** (`OAuth 2.0 + PKCE`، `OIDC`، تدوير `JWKS`، وإلغاء `jti` في `Axum`).
-- **الدروس المكملة:** يمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) هجمات `ATO` ومصفوفة هجمات `JWT`، ويمتلك [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) التشفير السلكي (`JWS`/`JWE`) وتأطير `PAE` ومقارنة `PASETO v4`.
+- **الدروس المكملة:** يمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) هجمات **الاستيلاء على الحسابات (`ATO` — Account Takeover)** ومصفوفة هجمات `JWT`، ويمتلك [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) التشفير السلكي (`JWS`/`JWE`) و**تأطير التشفير المسبق (`PAE` — Pre-Authentication Encoding)** ومقارنة `PASETO v4`.
 
 لكن لحظة: هذا الخادم الصغير يقارن الرمز بنص ثابت (`"tok_live_sara"`). ماذا لو كان لديك 100 ألف مستخدم، ولكل واحد منهم دور مختلف ووقت انتهاء مختلف؟ لا يمكننا كتابة `match` لكل مستخدم! قبل أن نبني رموزًا تحمل بيانات المستخدم داخلها، لنوضّح أولًا الفرق الدقيق بين سؤال الهوية وسؤال الصلاحية.
 
@@ -355,40 +355,19 @@ println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
 ماذا يطبع البرنامج التالي عند محاولة إعادة استخدام `Refresh Token` قديم (`rt_1`) بعد تدويره؟
 
 ```rust
-use std::collections::HashSet;
-
-struct RefreshFamily {
-    current: &'static str,
-    used: HashSet<&'static str>,
-    revoked: bool,
-}
-
-impl RefreshFamily {
-    fn rotate(&mut self, presented: &'static str, next: &'static str) -> &'static str {
-        if self.revoked {
-            return "family_revoked";
-        }
-        if self.used.contains(presented) {
-            self.revoked = true;
-            return "reuse_detected_revoked_all";
-        }
-        if presented != self.current {
-            return "invalid_token";
-        }
-        self.used.insert(presented);
-        self.current = next;
-        "rotated"
+let (mut cur, mut used, mut revoked) = ("rt_1", std::collections::HashSet::new(), false);
+let mut rotate = |presented, next| {
+    if revoked { return "family_revoked"; }
+    if used.contains(presented) {
+        revoked = true;
+        return "reuse_detected_revoked_all";
     }
-}
-
-let mut fam = RefreshFamily {
-    current: "rt_1",
-    used: HashSet::new(),
-    revoked: false,
+    if presented != cur { return "invalid_token"; }
+    used.insert(presented);
+    cur = next;
+    "rotated"
 };
-let a = fam.rotate("rt_1", "rt_2");
-let b = fam.rotate("rt_1", "rt_3");
-let c = fam.rotate("rt_2", "rt_4");
+let (a, b, c) = (rotate("rt_1", "rt_2"), rotate("rt_1", "rt_3"), rotate("rt_2", "rt_4"));
 println!("{a} | {b} | {c}");
 ```
 
@@ -462,7 +441,9 @@ println!("ct_eq verified");
 
 ### 3. إلغاء `jti` وأخطاء الرفض الصفرية التخصيص والمسارات بلا استنساخ
 
-تطبّق [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`**. لأن الرمز يظل مقبولًا حتى `exp + leeway`، يجب أن يحتفظ مخزن إلغاء `jti` بالقيد حتى `claims.exp + leeway` (مع فشل مغلق إذا كان `retention_leeway_secs < val.leeway`) حتى لا يعود رمز ملغًى للحياة («Zombie Token»)، وأن يقلّم القيود المنتهية دوريًا لمنع استنزاف الذاكرة.
+تطبّق [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`** عبر سياسة **`JwtTemporalPolicy`** ذات الحقول الخاصة وبناة متحقَّق منهم (`new`، `with_uniform_leeway`، `strict_exp_nbf`) ترفض `leeway > 30s` أو `max_token_age_secs == Some(0)` وقت البناء وتمنع التهيئة المباشرة وقت الترجمة.
+
+ولأن الرمز يظل مقبولًا حتى `exp + leeway`، يحتفظ مخزن إلغاء `jti` بالقيد حتى `claims.exp + leeway` (مع فشل مغلق إذا كان `retention_leeway_secs < val.leeway`) لمنع عودة رمز ملغًى للحياة («Zombie Token»). ويمثّل [`revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) حالة الإشباع بفشل مغلق عبر تعداد ثلاثي الحالات (طبيعي، إشباع مؤقت حتى مهلة محددة، وإشباع دائم) لمنع أي تداخل بين الإشباع المؤقت والدائم.
 
 لحماية مسارات التحقق من إغراق الطلبات غير الموثوقة (**تضخيم الذاكرة / DoS**) ومن النسخ الزائد على الكومة، تعتمد الحزم المرجعية ثلاث ركائز متكاملة:
 - **أخطاء `Copy` بصفر تخصيص (`JwtError` و `JwksError` و `RevocationError`):** تخزّن أخطاء الرفض قبل المصادقة في [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) و [`jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) و [`revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) الملصقات غير الموثوقة داخل **`InlineLabel`** (`Copy`، مخزن مكدس بسعة 48 بايتًا من `stack-buf-primitives` ببتر UTF-8 آمن) بدل `String`، فلا يخصّص الرفض أي بايت على الكومة.

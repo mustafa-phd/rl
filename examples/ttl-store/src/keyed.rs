@@ -85,6 +85,8 @@ mod blinder;
 mod session;
 mod store;
 
+#[doc(hidden)]
+pub use self::blinder::KeyDomainSeal;
 pub use self::blinder::{BlindedKey, DomainTag, KeyBlinder, KeyDomain, KeyInput, domain_bytes_eq};
 pub use self::session::{
     AuthIssuer, BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,

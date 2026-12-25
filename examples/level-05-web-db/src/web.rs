@@ -21,7 +21,6 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use prost::bytes::{BufMut as _, BytesMut};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tower::{
@@ -412,6 +411,10 @@ where
     }
 }
 
+/// السقف الأقصى لطول `PathAndQuery` المعاد كتابته داخل [`PrefixService`] (8 KiB)
+/// لمنع تخصيصات الذاكرة غير المحصورة أو فيضان الحساب عند معالجة عناوين URI غير موثوقة.
+pub const MAX_REWRITTEN_URI_LEN: usize = 8 * 1024;
+
 fn rewrite_uri_with_prefix(uri: &Uri, prefix: &str) -> Result<Uri, ()> {
     // Authority-form URIs (e.g. `CONNECT host:443`) have an authority without a scheme,
     // so attaching a `PathAndQuery` cannot produce a valid `Uri` via `Uri::from_parts`.
@@ -423,23 +426,35 @@ fn rewrite_uri_with_prefix(uri: &Uri, prefix: &str) -> Result<Uri, ()> {
     let orig_query = uri.query();
     let needs_sep = !orig_path.starts_with('/');
 
-    let total_len = prefix.len()
-        + usize::from(needs_sep)
-        + orig_path.len()
-        + orig_query.map_or(0, |q| 1 + q.len());
+    let query_len = match orig_query {
+        Some(q) => q.len().checked_add(1).ok_or(())?,
+        None => 0,
+    };
+    let total_len = prefix
+        .len()
+        .checked_add(usize::from(needs_sep))
+        .and_then(|n| n.checked_add(orig_path.len()))
+        .and_then(|n| n.checked_add(query_len))
+        .ok_or(())?;
 
-    let mut buf = BytesMut::with_capacity(total_len);
-    buf.put_slice(prefix.as_bytes());
+    if total_len > MAX_REWRITTEN_URI_LEN {
+        return Err(());
+    }
+
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(total_len).map_err(|_| ())?;
+    raw.extend_from_slice(prefix.as_bytes());
     if needs_sep {
-        buf.put_u8(b'/');
+        raw.push(b'/');
     }
-    buf.put_slice(orig_path.as_bytes());
+    raw.extend_from_slice(orig_path.as_bytes());
     if let Some(q) = orig_query {
-        buf.put_u8(b'?');
-        buf.put_slice(q.as_bytes());
+        raw.push(b'?');
+        raw.extend_from_slice(q.as_bytes());
     }
 
-    let parsed_pq = PathAndQuery::from_maybe_shared(buf.freeze()).map_err(|_| ())?;
+    let parsed_pq =
+        PathAndQuery::from_maybe_shared(axum::body::Bytes::from(raw)).map_err(|_| ())?;
     let mut parts = axum::http::uri::Parts::default();
     parts.scheme = uri.scheme().cloned();
     parts.authority = uri.authority().cloned();

@@ -13,23 +13,32 @@ fn checked_slice_and_endian_readers_handle_bounds_and_overflow() {
         Err(BinaryParseError::OutOfBounds)
     );
 
-    assert_eq!(read_u16_endian(&data, 0, true), Ok(0x0201));
-    assert_eq!(read_u16_endian(&data, 0, false), Ok(0x0102));
-    assert_eq!(read_u32_endian(&data, 0, true), Ok(0x0403_0201));
-    assert_eq!(read_u32_endian(&data, 0, false), Ok(0x0102_0304));
-    assert_eq!(read_u64_endian(&data, 0, true), Ok(0x0807_0605_0403_0201));
-    assert_eq!(read_u64_endian(&data, 0, false), Ok(0x0102_0304_0506_0708));
+    assert_eq!(read_u16_endian(&data, 0, Endianness::Little), Ok(0x0201));
+    assert_eq!(read_u16_endian(&data, 0, Endianness::Big), Ok(0x0102));
+    assert_eq!(
+        read_u32_endian(&data, 0, Endianness::Little),
+        Ok(0x0403_0201)
+    );
+    assert_eq!(read_u32_endian(&data, 0, Endianness::Big), Ok(0x0102_0304));
+    assert_eq!(
+        read_u64_endian(&data, 0, Endianness::Little),
+        Ok(0x0807_0605_0403_0201)
+    );
+    assert_eq!(
+        read_u64_endian(&data, 0, Endianness::Big),
+        Ok(0x0102_0304_0506_0708)
+    );
 
     assert_eq!(
-        read_u16_endian(&data, 7, true),
+        read_u16_endian(&data, 7, Endianness::Little),
         Err(BinaryParseError::Truncated)
     );
     assert_eq!(
-        read_u32_endian(&data, usize::MAX, true),
+        read_u32_endian(&data, usize::MAX, Endianness::Little),
         Err(BinaryParseError::Truncated)
     );
     assert_eq!(
-        read_u64_endian(&data, 1, false),
+        read_u64_endian(&data, 1, Endianness::Big),
         Err(BinaryParseError::Truncated)
     );
 }

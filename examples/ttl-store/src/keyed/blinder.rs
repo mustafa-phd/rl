@@ -35,13 +35,40 @@ impl DomainTag {
     }
 }
 
-/// سمة تفصل نطاق مفاتيح [`KeyBlinder`] و[`crate::keyed::KeyedTtlStore`] وقت الترجمة وداخل مدخل `HMAC-SHA256`.
+/// شاهد خفي يُصدره ماكرو [`crate::define_key_domains!`] فقط لختم سمة [`KeyDomain`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyDomainSeal(());
+
+impl KeyDomainSeal {
+    #[doc(hidden)]
+    pub const fn __private_macro_witness() -> Self {
+        Self(())
+    }
+}
+
+/// سمة مختومة تفصل نطاق مفاتيح [`KeyBlinder`] و[`crate::keyed::KeyedTtlStore`] وقت الترجمة
+/// وداخل مدخل `HMAC-SHA256`.
 ///
-/// يمكن لأي حزمة مستهلكة تعريف نطاقاتها المحلية مع فحص الفرادة الثنائية وقت الترجمة عبر الماكرو
-/// [`crate::define_key_domains!`].
+/// لا يمكن تنفيذ هذه السمة يدويًا؛ يجب تعريف كل نطاق عبر الماكرو [`crate::define_key_domains!`]
+/// الذي يتحقق وقت الترجمة من عدم فراغ الوسوم وملاءمتها للمكدس وفرادتها الثنائية:
+///
+/// ```compile_fail,E0046
+/// use ttl_store::keyed::{DomainTag, KeyDomain};
+///
+/// struct ManualDomain;
+///
+/// // ❌ خطأ ترجمة E0046: KeyDomain مختومة بشاهد لا يُصدره إلا define_key_domains!
+/// impl KeyDomain for ManualDomain {
+///     const DOMAIN: DomainTag = DomainTag::new(b"manual.bypass");
+/// }
+/// ```
 pub trait KeyDomain {
     /// وسم النطاق المحقَّق وقت الترجمة والمسبوق بالطول داخل حساب `HMAC-SHA256`.
     const DOMAIN: DomainTag;
+
+    #[doc(hidden)]
+    const __SEAL: KeyDomainSeal;
 }
 
 /// أداة مساعدة داخلية لمقارنة شرائح البايتات وقت الترجمة داخل [`crate::define_key_domains!`].
@@ -76,6 +103,8 @@ macro_rules! define_key_domains {
 
             impl $crate::keyed::KeyDomain for $name {
                 const DOMAIN: $crate::keyed::DomainTag = $crate::keyed::DomainTag::new($tag);
+                const __SEAL: $crate::keyed::KeyDomainSeal =
+                    $crate::keyed::KeyDomainSeal::__private_macro_witness();
             }
         )+
 

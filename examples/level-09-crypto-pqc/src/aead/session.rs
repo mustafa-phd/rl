@@ -445,41 +445,60 @@ impl<S: SessionState> AeadSealer<S> {
 
 /// نافذة منزلقة مضادة لإعادة التشغيل (64-bit bitmap فوق `highest_seq`) لا تتقدّم إلا بعد نجاح مصادقة AEAD.
 #[derive(Debug, Default)]
-struct ReplayWindow {
-    initialized: bool,
-    highest_seq: u64,
-    bitmap: u64,
+enum ReplayWindow {
+    #[default]
+    Empty,
+    Active {
+        highest_seq: u64,
+        bitmap: u64,
+    },
 }
 
 impl ReplayWindow {
     fn check(&self, seq: u64) -> Result<(), AeadError> {
-        if !self.initialized || seq > self.highest_seq {
+        let Self::Active {
+            highest_seq,
+            bitmap,
+        } = *self
+        else {
+            return Ok(());
+        };
+        if seq > highest_seq {
             return Ok(());
         }
-        let delta = self.highest_seq - seq;
-        if delta >= 64 || (self.bitmap & (1u64 << delta)) != 0 {
+        let delta = highest_seq - seq;
+        if delta >= 64 || (bitmap & (1u64 << delta)) != 0 {
             return Err(AeadError::ReplayDetected);
         }
         Ok(())
     }
 
     fn accept(&mut self, seq: u64) {
-        if !self.initialized {
-            self.initialized = true;
-            self.highest_seq = seq;
-            self.bitmap = 1u64;
-        } else if seq > self.highest_seq {
-            let shift = seq - self.highest_seq;
-            if shift >= 64 {
-                self.bitmap = 1u64;
-            } else {
-                self.bitmap = (self.bitmap << shift) | 1u64;
+        match self {
+            Self::Empty => {
+                *self = Self::Active {
+                    highest_seq: seq,
+                    bitmap: 1u64,
+                };
             }
-            self.highest_seq = seq;
-        } else {
-            let delta = self.highest_seq - seq;
-            debug_assert!(delta < 64);
-            self.bitmap |= 1u64 << delta;
+            Self::Active {
+                highest_seq,
+                bitmap,
+            } => {
+                if seq > *highest_seq {
+                    let shift = seq - *highest_seq;
+                    if shift >= 64 {
+                        *bitmap = 1u64;
+                    } else {
+                        *bitmap = (*bitmap << shift) | 1u64;
+                    }
+                    *highest_seq = seq;
+                } else {
+                    let delta = *highest_seq - seq;
+                    debug_assert!(delta < 64);
+                    *bitmap |= 1u64 << delta;
+                }
+            }
         }
     }
 }
@@ -546,9 +565,10 @@ impl AeadOpener {
 
     /// يعيد أعلى رقم تسلسل مُصادَق استُلم حتى الآن، أو `None` قبل استلام أي إطار صالح.
     pub fn highest_seq(&self) -> Option<u64> {
-        self.replay_window
-            .initialized
-            .then_some(self.replay_window.highest_seq)
+        match self.replay_window {
+            ReplayWindow::Empty => None,
+            ReplayWindow::Active { highest_seq, .. } => Some(highest_seq),
+        }
     }
 
     /// يفك التشفير ويصادق على `AAD` في الموضع (`In-Place`) داخل مخزن يملكه المستدعي بصفر تخصيص على الكومة؛

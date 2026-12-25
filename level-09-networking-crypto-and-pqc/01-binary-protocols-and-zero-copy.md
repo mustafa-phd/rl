@@ -347,7 +347,7 @@ println!("ipv4_mss={} ipv6_mss={}", effective_mss(1500, 20, 20).unwrap(), 1440);
 
 - **لماذا `from_be_bytes` بدل `from_ne_bytes`؟** بروتوكولات الشبكة تعتمد `Big-Endian`؛ استخدام `from_ne_bytes` يكسر التوافق فورًا بين معالجات `Little-Endian` و `Big-Endian`.
 - **متى يتوقف التحليل الصفري النسخ؟** عندما تكون الحمولة **مضغوطة** (`zstd`/`gzip`) أو **مشفّرة** (ما لم تُفكّ موضعيًا `in-place` داخل `&mut [u8]`)، أو عند الحاجة للاحتفاظ بالبيانات بعد إعادة استخدام المخزن.
-- **قاعدة التحليل الأمني (`Bounds + Caps + Deadlines`):** لا تُخصّص أبدًا `Vec::with_capacity(len_from_network)` قبل التحقق من `version` و `len <= MAX_PAYLOAD`، ولا تقبل اتصالًا بلا مهلة إجمالية.
+- **قاعدة التحليل الأمني (`Bounds + Caps + Deadlines`):** لا تُخصّص أبدًا `Vec::with_capacity(len_from_network)` قبل التحقق من `version` و `len <= MAX_PAYLOAD`، واحجز مخزن مفكّك التدفق عبر `try_reserve_exact` ضمن سقف صريح (`MAX_DECODER_MAX_BUF`)، ولا تقبل اتصالًا بلا مهلة إجمالية.
 
 ## خطأ شائع
 
@@ -462,9 +462,11 @@ fn try_decode_zero_copy(
 }
 ```
 
-### 3. آلة الحالة المسمّمة (`State::Poisoned`) وصدّ `EmptyFrameFlood`
+### 3. الحجز المحدود القابل للفشل (`try_reserve_exact`)، التسمّم (`State::Poisoned`)، وصدّ `EmptyFrameFlood`
 
-بعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة بـ `Poisoned` (كما في `FrameDecoder` بملف `framing.rs`):
+في [`FrameDecoder`](../examples/level-09-crypto-pqc/src/framing.rs)، نرفض أي سعة مبدئية تتجاوز السقف الصريح **`MAX_DECODER_MAX_BUF`** (`64 KiB`) عبر **`FrameDecoder::try_with_capacity`** ونحجز المخزن عبر **`Vec::try_reserve_exact`**؛ فيعيد خطأً مهيكلًا من نوع `Copy` (`DecodeError::CapacityLimitExceeded` أو `DecodeError::AllocationFailed`) بدل إجهاض العملية عند نفاد الذاكرة (OOM).
+
+وبعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة بـ `Poisoned`:
 
 ```rust
 const MAX_PAYLOAD: usize = 1024;
@@ -517,7 +519,7 @@ assert_eq!(d.finish(), Ok(()));
 
 | الهجوم | الآلية العدوانية | الدفاع الهندسي الإلزامي |
 | --- | --- | --- |
-| **تضخيم الذاكرة (`OOM DoS`)** | ترويسة تدّعي `len = 4 GiB` قبل تخصيص `Vec` | افحص `version` و `len <= MAX_PAYLOAD` قبل أي تخصيص؛ أعد استخدام المخزن |
+| **تضخيم الذاكرة (`OOM DoS`)** | ترويسة تدّعي `len = 4 GiB` أو سعة مخزن غير محدودة | افحص `version` و `len <= MAX_PAYLOAD`، واستخدم `FrameDecoder::try_with_capacity` (`MAX_DECODER_MAX_BUF` + `try_reserve_exact`) |
 | **التباطؤ (`Slowloris`)** | إرسال بايت واحد قبل انتهاء مهلة كل `read` | افرض **مهلة إجمالية للإطار (`Total Frame Deadline`)** عبر `Instant::now()` |
 | **تهريب الإطارات (`Smuggling`)** | تعدد حقول الطول أو إعادة ضبط المحلّل بعد خطأ | حقل طول وحيد، رفض الأعلام المحجوزة، وتسميم الحالة (`Poisoned`) |
 | **إغراق الإطارات الفارغة** | ضخّ آلاف إطارات `len == 0` دون تجاوز `MAX_PAYLOAD` | سقف `DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES` + تقييد معدل الإطارات |

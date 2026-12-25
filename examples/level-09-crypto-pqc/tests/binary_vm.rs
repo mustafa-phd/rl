@@ -53,7 +53,7 @@ fn elf64_parses_valid_le_and_be_headers_program_and_section_tables() {
     assert_eq!(
         parsed,
         Elf64Header {
-            is_little_endian: true,
+            endianness: level_09_crypto_pqc::binary_vm::Endianness::Little,
             e_type: 3,
             machine: 0x3E,
             entry_point: 0x40_1000,
@@ -81,7 +81,10 @@ fn elf64_parses_valid_le_and_be_headers_program_and_section_tables() {
     elf_be[24..32].copy_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
     elf_be[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_be_bytes()); // e_ehsize = 64
     let parsed_be = parse_elf64_header(&elf_be).unwrap();
-    assert!(!parsed_be.is_little_endian);
+    assert_eq!(
+        parsed_be.endianness,
+        level_09_crypto_pqc::binary_vm::Endianness::Big
+    );
     assert_eq!(parsed_be.e_type, 2);
     assert_eq!(parsed_be.machine, 0x16);
     assert_eq!(parsed_be.entry_point, 0x0102_0304_0506_0708);
