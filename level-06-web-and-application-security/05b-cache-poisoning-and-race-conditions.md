@@ -2,23 +2,54 @@
 
 تستغل هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال ثلاث ثغرات بنيوية لا يوقفها جدار حماية سطحي: **تفاوت التفسير بين الـ CDN والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن (`TOCTOU` و`Single-Packet Attack`)**، و**خرق ثوابت منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`)**.
 
-**خريطة الدرس:** خادم `Axum` محمي لترويسات الكاش ← هجمات الكاش الخمس ← مثال عملي: حارس الطريقة وفك الترميز المفرد وخداع الكاش وتطبيع الاستعلام ← شروط السباق والتكافؤ (`AtomicU64` CAS و`Idempotency`) ← ثغرات منطق الأعمال ودفاعاتها النوعية ← ملحق التحصين المتقدّم للإنتاج (تحليل `RFC 9111 §5.2` المقتبس وتدافع الكاش والتكافؤ الموزّع).
+**خريطة الدرس:** مختبر هجوم ودفاع تسميم الكاش في `Axum` ← هجمات الكاش الخمس ← مثال عملي: حارس الطريقة وفك الترميز المفرد وخداع الكاش وتطبيع الاستعلام ← شروط السباق والتكافؤ (`AtomicU64` CAS و`Idempotency`) ← ثغرات منطق الأعمال ودفاعاتها النوعية ← ملحق التحصين المتقدّم للإنتاج (تحليل `RFC 9111 §5.2` المقتبس وتدافع الكاش والتكافؤ الموزّع).
 
 > **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **الكاش وسباقات التزامن ومنطق الأعمال**؛ بينما تغطّي هجمات التوجيه و`Webhooks` و`GraphQL` [الدرس 6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
 - **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (يستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) و`AtomicQuotaGuard` في [`src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs) و`IdempotentReservationGuard` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`.
 
-## خادمك الأول المحمي ضد تسميم وخداع الكاش في `Axum`
+## مختبر الهجوم أولًا: تسميم وخداع الكاش وإغلاقهما في `Axum` (4 خطوات)
 
-قبل تفكيك هجمات الـ CDN، لنبنِ خادم **`Axum`** مصغّرًا يرفض ترويسة التسميم غير المفهرَسة `X-Forwarded-Host` بـ `400 Bad Request`، ويُعيد لاستجابة الحساب الخاصة ترويسة **`Cache-Control: no-store, private`** الصارمة حتى لا يخزّنها أي وكيل وسيط:
+### الخطوة 1: الخادم المُصاب — يعكس `X-Forwarded-Host` بلا ترويسة منع تخزين
+
+لنشغّل أولًا خادم **`Axum`** مُصابًا يبني رابط السكربت من ترويسة `X-Forwarded-Host` القادمة من الطلب ويعيد صفحة حساب خاصة دون إرسال `Cache-Control: no-store, private`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::HeaderMap, routing::get, Router};
+
+async fn vuln_account(h: HeaderMap) -> String {
+    let host = h.get("x-forwarded-host").and_then(|v| v.to_str().ok()).unwrap_or("app.example");
+    format!("<script src='https://{host}/app.js'></script> private: sara")
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/account", get(vuln_account));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2: تنفيذ الهجوم (`curl`) — تسميم الاستجابة ينجح بـ `200 OK`
+
+يرسل المهاجم ترويسة غير مفهرَسة (`X-Forwarded-Host: evil.com`)، فيعكسها الخادم في ردّ قابل للتخزين (`200 OK` بلا `Cache-Control: no-store, private`):
+
+```bash
+curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
+# HTTP/1.1 200 OK
+# <script src='https://evil.com/app.js'></script> private: sara
+```
+
+### الخطوة 3: الشرح المعماري والإصلاح الجذري في `Axum`
+
+لماذا نجح التسميم؟ لأن ترويسة `X-Forwarded-Host` لا تدخل عادةً في مفتاح التخزين (`Cache Key`) لدى الـ `CDN`، بينما عكسها الخادم في المحتوى وترك الردّ الخاص بلا ترويسة منع تخزين. في الإصلاح التالي نرفض ترويسات التسميم غير الموثوقة بـ `400 Bad Request` ونُلزم الاستجابة الخاصة بـ **`Cache-Control: no-store, private`**:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{http::{header, HeaderMap, StatusCode}, response::IntoResponse, routing::get, Router};
 
-async fn account_profile(h: HeaderMap) -> Result<impl IntoResponse, StatusCode> {
-    if h.contains_key("x-forwarded-host") {
+async fn safe_account(h: HeaderMap) -> Result<impl IntoResponse, StatusCode> {
+    if h.contains_key("x-forwarded-host") || h.contains_key("x-original-url") {
         return Err(StatusCode::BAD_REQUEST);
     }
     let mut out = HeaderMap::new();
@@ -27,26 +58,28 @@ async fn account_profile(h: HeaderMap) -> Result<impl IntoResponse, StatusCode> 
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/account", get(account_profile));
+    let app = Router::new().route("/account", get(safe_account));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4: إعادة الهجوم نفسه (`curl`) — الآن يُرفَض بـ `400 Bad Request`
+
+عند إرسال **نفس طلب الهجوم بالضبط** إلى الخادم المحصَّن يُرفَض فورًا، بينما يحصل الطلب النظيف على ترويسة `Cache-Control: no-store, private`:
 
 ```bash
-# 1) طلب نظيف يحصل على ترويسة منع التخزين الصارمة:
+# 1) نفس محاولة تسميم الكاش تُرفَض الآن:
+curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
+# HTTP/1.1 400 Bad Request
+
+# 2) طلب نظيف يحصل على ترويسة منع التخزين الصارمة:
 curl -i http://127.0.0.1:3000/account
 # HTTP/1.1 200 OK
 # cache-control: no-store, private
 # private account data: sara
-
-# 2) محاولة تسميم الكاش عبر ترويسة غير مفهرَسة:
-curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
-# HTTP/1.1 400 Bad Request
 ```
 
-رؤية `cache-control: no-store, private` ورفض `X-Forwarded-Host` في معالج واحد توضّح الفكرة المركزية؛ الآن لنفصّل كل ثغرة كاش وسباق ومنطق أعمال في قسم مستقل.
+رؤية التسميم ينجح ثم يسقط مع `cache-control: no-store, private` توضّح الفكرة المركزية؛ الآن لنفصّل كل ثغرة كاش وسباق ومنطق أعمال في قسم مستقل.
 
 ---
 

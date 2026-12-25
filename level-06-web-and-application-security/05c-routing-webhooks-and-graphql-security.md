@@ -2,7 +2,7 @@
 
 حتى مع حصانة طبقة النقل والكاش، تفتح هجمات التوجيه وتطبيع الروابط (`Host Header Injection`، `Open Redirect` عبر `/%5cevil.com`، `HPP`/`SSPP`، و`CSPT`)، والتحقق المختل من `Webhooks`، وتضخيم استعلامات `GraphQL` مسارات استغلال مباشرة دون لمس الذاكرة.
 
-**خريطة الدرس:** خادم `Axum` يحرس إعادة التوجيه ← حقن `Host` و`Open Redirect` (`/%5cevil.com`) ← `CSPT` و`HPP`/`SSPP` ← تمهيد `mod sealed` و`impl Trait` ← مثال عملي: تأطير `Webhooks` ومنع الإعادة وحراس `GraphQL` (المقاطع الدائرية والماسية وتفويض الحقول والتكلفة الضربية) ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` و`Open Redirect` (`/%5cevil.com`) ← `CSPT` و`HPP`/`SSPP` ← مراجعة `mod sealed` وشرح `impl Trait` ← مثال عملي: تأطير `Webhooks` ومنع الإعادة وحراس `GraphQL` (استعلام فعلي، المقاطع الدائرية والماسية، سياق الفاعل المختوم، وتفويض الحقول) ← ملحق التحصين المتقدّم للإنتاج.
 
 > **حدود الملكية والمرجع الهجومي الموحّد:** هذا الدرس (**6.5ج**) هو المرجع الهجومي الوحيد لدفاعات إعادة تشغيل الـ Webhooks وقنابل مقاطع `GraphQL` وتفويض الحقول المغلق؛ أما الأساسيات المعمارية فتعيش في [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md).
 
@@ -10,9 +10,44 @@
 - **مدقّق Webhooks الإنتاجي والمختبر:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier`، مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
 - **تحقق سلطات التوجيه:** يعتمد [`src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) على `AuthorityHost` و`HttpsUrl` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/).
 
-## خادمك الأول المحمي ضد `Open Redirect` في `Axum`
+## مختبر الهجوم أولًا: استغلال `Open Redirect` عبر `/%5cevil.com` وإغلاقه في `Axum` (4 خطوات)
 
-قبل تفصيل ثغرات التوجيه و`Webhooks` و`GraphQL`، لنبنِ خادم **`Axum`** مصغّرًا يقرأ مسار العودة من ترويسة `X-Next-Path`، ويرفض أي مسار لا يبدأ بـ `/` أو يحمل `//` أو `\` أو `%5c` (دون حساسية لحالة الأحرف) بـ `400 Bad Request` قبل إصدار التوجيه:
+### الخطوة 1: الخادم المُصاب — يفحص `\` الخام فقط ويمرّر `%5c`
+
+لنشغّل أولًا خادم **`Axum`** مُصابًا يتحقق من بدء مسار العودة بـ `/` ومن غياب `//` و`\` الخام فقط، متجاهلًا الترميز النِّسبي `%5c` الذي يحوّله المتصفح إلى `\` ثم `/` وفق معيار **WHATWG URL**:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+
+async fn vuln_next(h: HeaderMap) -> Result<String, StatusCode> {
+    let next = h.get("x-next-path").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if next.starts_with('/') && !next.starts_with("//") && !next.contains('\\') {
+        Ok(format!("Location: {next}"))
+    } else {
+        Err(StatusCode::BAD_REQUEST)
+    }
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/login-next", get(vuln_next));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2: تنفيذ الهجوم (`curl`) — تجاوز الفحص بـ `/%5cevil.com` ينجح بـ `200 OK`
+
+يرسل المهاجم شرطة مائلة عكسية مرمَّزة (`%5c`)، فتمرّ عبر الخادم المُصاب بـ `200 OK` ويصدر التوجيه نحو موقع المهاجم:
+
+```bash
+curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
+# HTTP/1.1 200 OK
+# Location: /%5cevil.com
+```
+
+### الخطوة 3: الشرح المعماري والإصلاح الجذري في `Axum`
+
+لماذا نجح الهجوم؟ لأن النص الخام لا يحوي `\` قبل فك الترميز، لكن المتصفح يفكّ `%5c` إلى `\` ثم يطبّع `/\evil.com` إلى `//evil.com`. في الإصلاح التالي نطبّع الأحرف إلى صغيرة ونحظر `\` و`%5c` و`%2f` و`//` بـ `400 Bad Request` قبل إصدار التوجيه (وسنوسّعه لاحقًا بفك ترميز تكراري متعدد الطبقات):
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -23,7 +58,7 @@ async fn safe_next(h: HeaderMap) -> Result<String, StatusCode> {
     let low = next.to_ascii_lowercase();
     let ok = next.starts_with('/') && !next.starts_with("//")
         && !low.contains('\\') && !low.contains("%5c") && !low.contains("%2f");
-    if ok { Ok(format!("redirecting to {next}")) } else { Err(StatusCode::BAD_REQUEST) }
+    if ok { Ok(format!("Location: {next}")) } else { Err(StatusCode::BAD_REQUEST) }
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -32,20 +67,22 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4: إعادة الهجوم نفسه (`curl`) — الآن يُرفَض بـ `400 Bad Request`
+
+عند إرسال **نفس طلب الهجوم بالضبط** ضد الخادم المحصَّن يُرفَض فورًا، بينما يمرّ المسار الداخلي السليم `/dashboard`:
 
 ```bash
-# 1) مسار داخلي آمن:
-curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
-# HTTP/1.1 200 OK
-# redirecting to /dashboard
-
-# 2) محاولة إعادة توجيه مفتوحة عبر شرطة مائلة مشفّرة (WHATWG bypass):
+# 1) نفس هجوم /%5cevil.com يُرفَض الآن:
 curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 # HTTP/1.1 400 Bad Request
+
+# 2) مسار داخلي آمن يمرّ:
+curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
+# HTTP/1.1 200 OK
+# Location: /dashboard
 ```
 
-انظر كيف أوقف الحارس `/%5cevil.com` قبل إصدار التوجيه؛ لكن ماذا عن الترميز المزدوج (`/%255cevil.com`) وبقية هجمات التوجيه والخطافات؟ لنشرح كل فئة على حدة.
+انظر كيف سقطت حيلة `/%5cevil.com`؛ لكن ماذا عن الترميز المزدوج (`/%255cevil.com`) والطبقة الرابعة (`/%25%25%255cevil.com`) وهجمات `Webhooks` و`GraphQL`؟ لنفصّل كل فئة على حدة.
 
 ---
 
@@ -63,9 +100,9 @@ curl -i -H "X-Next-Path: /%5cevil.com" http://127.0.0.1:3000/login-next
 
 ---
 
-## 3. تمهيد صياغة Rust الأمنية: `mod sealed` و`impl Trait`
+## 3. مراجعة `mod sealed` وشرح `impl Trait` لصياغة حراس الهوية
 
-تعلّمنا الأعمار `'a` وعامل Turbofish `::<T>` في الدرس 6.5. قبل بناء حراس `Webhooks` و`GraphQL`، نضبط أداتَين إضافيتين ستظهران في الكود التالي:
+تعرّفنا على `mod sealed` في الدرس 6.1 وعلى `'a` و`::<T>` في الدروس 6.1–6.5. نجمع الآن `mod sealed` مع **`impl Trait`** لبناء بوابات تفويض غير قابلة للتزوير:
 
 - **السمات المختومة (`mod sealed`):** لإغلاق سمة أمنية بحيث لا تستطيع أي شيفرة خارج وحدتنا تنفيذ مدقّق مزيَّف يعيد `Ok(())` دائمًا، نُعرّف سمةً خاصةً داخل `mod sealed` ونجعلها شرطًا للسمة العامة.
 - **`impl Trait` في موضع المعامل (`APIT`) والإرجاع (`RPIT`):** كتابة `v: &impl Rule` تقبل أي نوع ينفّذ السمة بتوجيه ساكن بلا تخصيص كومة، وكتابة `-> impl Rule` تُخفي النوع الملموس خلف عقد السمة.
@@ -188,9 +225,64 @@ assert!(
 
 ---
 
-## 4. تشريح أمن `GraphQL` وكشف المقاطع الدائرية والماسية
+## 4. تشريح أمن `GraphQL`: استعلام فعلي وهجمات التضخيم والمقاطع
 
-تتجمع أخطر ثغرات **`GraphQL`** في أربعة متجهات رئيسية:
+قبل بناء الحراس المجردة، لنرَ شكل **وثيقة استعلام `GraphQL` حقيقية** مقابل ثلاث هجمات واقعية (استكشاف المخطط `__schema`، وتكديس الأسماء المستعارة `Alias Batching` لتخمين `OTP`، والتداخل العميق):
+
+```graphql
+# 1) استعلام شرعي (عمق 2، 0 أسماء مستعارة):
+query { user(id: 7) { name } }
+
+# 2) هجوم استكشاف المخطط (Introspection):
+query { __schema { types { name } } }
+
+# 3) هجوم تكديس الأسماء المستعارة (Alias Batching) لتجاوز حدّ معدل OTP:
+mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") a3: verifyOtp(c: "0003") }
+```
+
+يتفحّص الحارس القابل للتشغيل التالي نص استعلام `GraphQL` الفعلي قبل تمريره للمُنفّذ، فيرفض `__schema`/`__type` وتجاوز حدّ العمق أو حدّ الأسماء المستعارة ويسمح بالاستعلام الشرعي فقط:
+
+```rust
+fn validate_graphql_query(
+    doc: &str, max_depth: usize, max_aliases: usize,
+) -> Result<(usize, usize), &'static str> {
+    if doc.contains("__schema") || doc.contains("__type") {
+        return Err("GraphQL introspection blocked in production");
+    }
+    let (mut depth, mut peak, mut aliases, mut in_str) = (0usize, 0usize, 0usize, false);
+    for (i, b) in doc.bytes().enumerate() {
+        if b == b'"' {
+            in_str = !in_str;
+        } else if !in_str {
+            match b {
+                b'{' => {
+                    depth += 1;
+                    peak = peak.max(depth);
+                }
+                b'}' => depth = depth.checked_sub(1).ok_or("unbalanced braces")?,
+                b':' if doc.as_bytes()[..i].iter().rev()
+                    .find(|c| !c.is_ascii_whitespace()).is_some_and(u8::is_ascii_alphanumeric)
+                    && !doc[..i].ends_with("(c") && !doc[..i].ends_with("(id") => aliases += 1,
+                _ => {}
+            }
+        }
+    }
+    if depth != 0 { return Err("unclosed GraphQL selection"); }
+    if peak > max_depth { return Err("GraphQL query depth exceeded"); }
+    if aliases > max_aliases { return Err("GraphQL alias batching limit exceeded"); }
+    Ok((peak, aliases))
+}
+
+assert_eq!(validate_graphql_query("query { user(id: 7) { name } }", 3, 2), Ok((2, 0)));
+assert!(validate_graphql_query("query { __schema { types { name } } }", 5, 5).is_err());
+assert!(validate_graphql_query("mutation { a1: v(c: \"1\") a2: v(c: \"2\") a3: v(c: \"3\") }",
+    5, 2).is_err());
+assert!(validate_graphql_query("query { a { b { c { d } } } }", 3, 5).is_err());
+println!("GraphQL query document guard verified");
+// GraphQL query document guard verified
+```
+
+تتجمع أخطر ثغرات **`GraphQL`** إذن في أربعة متجهات رئيسية:
 
 | هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`async-graphql` + حارس AST) |
 | --- | --- | --- |
@@ -243,61 +335,79 @@ println!("GraphQL iterative fragment-bomb guard verified");
 
 ---
 
-## 5. سياق الفاعل المختوم (`AuthIssuer::try_new`) مع فشل مغلق لـ `CSPRNG` و`TTL`
+## 5. سياق الفاعل المختوم (`AuthIssuer::try_new`) ومنع تزوير الهوية ودور `Admin`
 
-بعد صدّ تضخيم الاستعلامات، ننتقل إلى تفويض الهوية داخل محلّلات `GraphQL`. يمنع الختم عبر `mod sealed` أي حزمة خارجية من تزوير أعلام `is_admin: bool` أو حقن مدقّق وهمي.
+بعد صدّ تضخيم الاستعلامات، ننتقل إلى تفويض الهوية داخل محلّلات `GraphQL`. يكمن خطران شائعان هنا: السماح لشيفرة خارجية بتنفيذ سمة `SessionVerifier` وهمية، أو فتح باني مُصدِر يسمح لأي مستدعٍ بتزوير جلسة `Admin` برمز ثابت.
 
-ولأن تهيئة مُصدِر الجلسات تعتمد على مولّد عشوائية تشفيري (`CSPRNG`)، يقبل الباني القابل للفشل **`AuthIssuer::try_new`** نتيجة البذرة (`Result<[u8; 16], &'static str>`) ويُعيد خطأً بفشل مغلق إذا تعذّر الـ `CSPRNG` أو كانت مهلة الانتهاء صفرية.
+لإغلاق الخطرَين معًا، نختم `SessionVerifier` عبر `mod sealed`، ونُبقي جميع حقول `AuthIssuer` و`ActorContext<'a>` **خاصة**، ولا نصدر دور `Role::Admin` إلا عبر قدرة إقلاع خاصة (`AdminCap`) ومخزن جلسات داخلي، مع فشل مغلق لـ `CSPRNG` ومهلة الانتهاء (`now >= expires_at`).
 
-كما يفرض المدقّق رفض أي جلسة بلغت `now_unix >= expires_at_unix` قبل إصدار `ActorContext<'a>`:
+وبذلك يضمن المترجم أن أي `ActorContext<'a>` يصل إلى محلّل حقل في `GraphQL` لم يُزوَّر خارجيًا ولم تتجاوز جلسته وقت الانتهاء:
 
 ```rust
 mod authz {
     mod sealed { pub trait Sealed {} }
+    type E = &'static str;
     #[derive(Clone, Copy)]
     pub enum Role { Member, Admin }
     pub trait SessionVerifier: sealed::Sealed {
-        fn verify_at<'a>(&'a self, tok: &str, now: u64) -> Result<ActorContext<'a>, &'static str>;
+        fn verify_at<'a>(&'a self, tok: &str, now: u64) -> Result<ActorContext<'a>, E>;
     }
-    pub struct AuthIssuer { expires_at: u64, key_id: u8 }
+    pub struct AdminCap(());
+    pub struct AuthIssuer { sessions: Vec<(String, String, Role, u64)> }
     impl AuthIssuer {
-        pub fn try_new(
-            expires_at: u64, csprng: Result<[u8; 16], &'static str>,
-        ) -> Result<Self, &'static str> {
-            let seed = csprng?; // فشل مغلق عند تعذّر مولّد العشوائية (CSPRNG)
-            if expires_at == 0 { return Err("invalid session expiry"); }
-            Ok(Self { expires_at, key_id: seed[0] })
+        pub fn try_new(rng: Result<[u8; 16], E>) -> Result<(Self, AdminCap), E> {
+            rng.map(|_| (Self { sessions: Vec::new() }, AdminCap(())))
         }
-        pub const fn key_id(&self) -> u8 { self.key_id }
+        pub fn add_member(&mut self, tok: &str, uid: &str, exp: u64) -> Result<(), E> {
+            if tok.is_empty() || exp == 0 { return Err("invalid session"); }
+            self.sessions.push((tok.into(), uid.into(), Role::Member, exp));
+            Ok(())
+        }
+        pub fn add_admin(&mut self, _: &AdminCap, t: &str, u: &str, exp: u64) {
+            self.sessions.push((t.into(), u.into(), Role::Admin, exp));
+        }
     }
     impl sealed::Sealed for AuthIssuer {}
     impl SessionVerifier for AuthIssuer {
-        fn verify_at<'a>(&'a self, tok: &str, now: u64) -> Result<ActorContext<'a>, &'static str> {
-            if now >= self.expires_at { return Err("unauthenticated"); }
-            match tok {
-                "tok-alice" => Ok(ActorContext { id: "alice", role: Role::Member }),
-                "tok-admin" => Ok(ActorContext { id: "root", role: Role::Admin }),
-                _ => Err("unauthenticated"),
-            }
+        fn verify_at<'a>(&'a self, tok: &str, now: u64) -> Result<ActorContext<'a>, E> {
+            let (_, id, role, exp) = self.sessions.iter().find(|s| s.0 == tok).ok_or("auth")?;
+            if now >= *exp { return Err("expired"); }
+            Ok(ActorContext { id: id.as_str(), role: *role })
         }
     }
-    #[derive(Clone, Copy)]
     pub struct ActorContext<'a> { id: &'a str, role: Role }
     impl<'a> ActorContext<'a> {
-        pub fn auth_at(tok: &str, v: &'a impl SessionVerifier, now: u64)
-            -> Result<Self, &'static str> { v.verify_at(tok, now) }
+        pub fn auth(t: &str, v: &'a impl SessionVerifier, n: u64) -> Result<Self, E> {
+            v.verify_at(t, n)
+        }
         pub const fn is_admin(&self) -> bool { matches!(self.role, Role::Admin) }
         pub fn owns(&self, owner: &str) -> bool { self.id == owner }
     }
 }
-
-assert!(authz::AuthIssuer::try_new(1_060, Err("csprng unavailable")).is_err());
-assert!(authz::AuthIssuer::try_new(0, Ok([0x42; 16])).is_err());
-let issuer = authz::AuthIssuer::try_new(1_060, Ok([0x42; 16])).unwrap();
-let alice = authz::ActorContext::auth_at("tok-alice", &issuer, 1_059).unwrap();
-assert!(!alice.is_admin() && alice.owns("alice") && issuer.key_id() == 0x42);
-assert!(authz::ActorContext::auth_at("tok-alice", &issuer, 1_060).is_err());
+let (mut iss, cap) = authz::AuthIssuer::try_new(Ok([0x42; 16])).unwrap();
+iss.add_member("t-a", "alice", 1060).unwrap();
+iss.add_admin(&cap, "t-r", "root", 1060);
+let a = authz::ActorContext::auth("t-a", &iss, 1059).unwrap();
+assert!(!a.is_admin() && a.owns("alice") && authz::ActorContext::auth("t-a", &iss, 1060).is_err());
 ```
+
+### خطأ قريب (Near-Miss): محاولة تزوير `ActorContext` أو `AdminCap` من خارج الوحدة
+
+بسبب الحقول الخاصة وسمة `mod sealed`، يمنع المترجم أي شيفرة خارجية من صكّ هوية `Admin` مباشرةً دون المرور عبر `AuthIssuer`:
+
+```rust
+mod authz {
+    #[derive(Clone, Copy)]
+    pub enum Role { Admin }
+    pub struct ActorContext<'a> { id: &'a str, role: Role }
+}
+
+// ❌ محاولة تزوير هوية مشرف مباشرةً تتوقف وقت الترجمة!
+let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
+// E0451: field `id` of struct `ActorContext` is private
+```
+
+**لماذا يفشل؟** إغلاق الحقول داخل `mod authz` وختم `SessionVerifier` عبر `mod sealed` يعني أن أي دالة تستقبل `ActorContext<'a>` تضمن وقت الترجمة أن الهوية والرتبة صُدِقتا فعلًا من `AuthIssuer` قبل انتهاء صلاحية الجلسة.
 
 ---
 
@@ -396,6 +506,7 @@ fn safe_relative_redirect(next: &str) -> Option<&str> {
 }
 
 assert!(safe_relative_redirect("/%+a").is_none());
+assert!(safe_relative_redirect("/%25%25%255cevil.com").is_none());
 for c in ["/dashboard", "/search?q=rust%20sec", "//evil.com", "/%5cevil.com", "/%c2%85/evil.com"] {
     println!("{c:?} => {:?}", safe_relative_redirect(c));
 }

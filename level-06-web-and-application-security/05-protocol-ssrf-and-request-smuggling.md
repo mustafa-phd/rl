@@ -2,54 +2,91 @@
 
 تستغل أخطر ثغرات طبقة الشبكة **اختلاف التفسير بين طبقات البروتوكول وحلّ الأسماء (`DNS`)**: خادم يُخدع لجلب عنوان داخلي أو بيانات السحابة (**`SSRF` — Server-Side Request Forgery**)، أو وكيل عكسي وخادم خلفي يختلفان على حدود طلب `HTTP` عبر اتصال مشترك (**`HTTP Request Smuggling`**) فيُسمّم المهاجم طلب المستخدم التالي.
 
-**خريطة الدرس:** خادم `Axum` يحرس روابط الويب هوك ← `SSRF` وبيانات السحابة (`IMDSv2`) ← `DNS Rebinding` وتثبيت `PinnedPublicEndpoint` ← تهريب `HTTP/1.1` (`CL.TE`/`TE.CL`/`TE.TE`) ← تمهيد الأعمار `'a` و`::<T>` ← مثال عملي: حراس `IP` و`Host` وتأطير `HTTP/1.1` ← ملحق التحصين المتقدّم للإنتاج (`ChunkedBodyIter` وتخفيض `HTTP/2` و`HTTP/3`).
+**خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← `SSRF` وبيانات السحابة (`IMDSv2`) ← `DNS Rebinding` وفخّ العناوين الرقمية في `reqwest` ← تهريب `HTTP/1.1` (`CL.TE`/`TE.CL`/`TE.TE`) ← مراجعة الأعمار `'a` و`::<T>` ← مثال عملي: حراس `IP` و`Host` وتأطير `HTTP/1.1` ← ملحق التحصين المتقدّم للإنتاج (`ChunkedBodyIter` وتخفيض `HTTP/2` و`HTTP/3`).
 
 > **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
 
 - **التطبيق المرجعي المرافق:** راجع حراس `SSRF` في [`src/protocol/ssrf.rs`](../examples/level-06-web-security/src/protocol/ssrf.rs) وتهريب `HTTP` (`RFC 9112/9113`) في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) (تستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 1 (`is_safe_ssrf_ip`) وبقية تمارين البروتوكولات في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
-## خادمك الأول المحمي ضد `SSRF` في `Axum`
+## مختبر الهجوم أولًا: استغلال `SSRF` وإغلاقه في `Axum` (4 خطوات)
 
-قبل تفصيل هجمات البروتوكولات، لنبنِ خادم **`Axum`** مصغّرًا يستقبل عنوان `IP` مستهدفًا لطلب ويب هوك عبر ترويسة `X-Target-Ip`، ويحوّله إلى **`std::net::IpAddr`** ليرفض العناوين الخاصة وعنوان بيانات السحابة (`169.254.169.254`) بـ `403 Forbidden`، ويقبل العناوين العامة فقط بـ `200 OK`:
+### الخطوة 1: الخادم المُصاب — يقبل أي عنوان `IP` من المستخدم دون فحص النطاقات الداخلية
+
+قبل كتابة أي دفاع، لنشغّل خادم **`Axum`** مصغّرًا يقرأ هدف الويب هوك من ترويسة `X-Target-Ip` ويتحقق فقط من أنه نص غير فارغ ثم يوافق على إرسال الطلب إليه. لاحظ غياب أي فحص لعناوين الشبكة الداخلية أو خدمة بيانات السحابة (`169.254.169.254`):
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
-use std::net::IpAddr;
 
-async fn check_target(h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let raw = h.get("x-target-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
-    match raw.parse::<IpAddr>().map_err(|_| StatusCode::BAD_REQUEST)? {
-        IpAddr::V4(v) if !(v.is_private() || v.is_loopback() || v.is_link_local()) => Ok("public"),
-        _ => Err(StatusCode::FORBIDDEN),
-    }
+async fn vuln_webhook(h: HeaderMap) -> Result<String, StatusCode> {
+    let target = h.get("x-target-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if target.is_empty() { return Err(StatusCode::BAD_REQUEST); }
+    Ok(format!("fetching internal metadata from http://{target}/latest/meta-data/"))
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/webhook-check", get(check_target));
+    let app = Router::new().route("/webhook-check", get(vuln_webhook));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 2: تنفيذ الهجوم (`curl`) — استغلال `SSRF` ينجح على الخادم المُصاب
+
+يُرسل المهاجم عنوان خدمة بيانات السحابة الداخلية (`169.254.169.254`) داخل ترويسة `X-Target-Ip`، فيقبله الخادم المُصاب بـ `200 OK` ويشرع في جلبه نيابةً عن المهاجم:
 
 ```bash
-# 1) عنوان عام صالح:
-curl -i -H "X-Target-Ip: 93.184.216.34" http://127.0.0.1:3000/webhook-check
+curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 # HTTP/1.1 200 OK
-# public
+# fetching internal metadata from http://169.254.169.254/latest/meta-data/
+```
 
-# 2) عنوان بيانات السحابة (AWS/GCP/Azure Metadata — 169.254.169.254):
+### الخطوة 3: الشرح المعماري والإصلاح الجذري في `Axum`
+
+لماذا نجح الهجوم؟ لأن الخادم تعامل مع عنوان الشبكة كنص خام (`&str`) ولم يحوّله إلى بنية عنوان حقيقية (**`std::net::IpAddr`**) ولم يطبّق قاعدة «السماح للعناوين العامة فقط». في الإصلاح التالي نُحلّل النص إلى `IpAddr`، ونفكّ تغليف `IPv4-mapped IPv6`، ونرفض فورًا النطاقات الخاصة (`RFC 1918`)، والمحلية (`127.0.0.0/8`)، و`Link-Local` (`169.254.0.0/16`)، و`CGNAT` (`100.64.0.0/10`) بـ `403 Forbidden`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+use std::net::{IpAddr, Ipv4Addr};
+
+fn is_public_v4(v: Ipv4Addr) -> bool {
+    let [a, b, ..] = v.octets();
+    !(v.is_private() || v.is_loopback() || v.is_link_local()
+        || v.is_unspecified() || a == 0 || (a == 100 && (64..=127).contains(&b)))
+}
+async fn safe_webhook(h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let raw = h.get("x-target-ip").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let ip: IpAddr = raw.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let ok = match ip {
+        IpAddr::V4(v) => is_public_v4(v),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(is_public_v4),
+    };
+    if ok { Ok("public target allowed") } else { Err(StatusCode::FORBIDDEN) }
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/webhook-check", get(safe_webhook));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 4: إعادة الهجوم نفسه (`curl`) — الآن يُرفَض بـ `403 Forbidden`
+
+عند إعادة تشغيل **نفس أمر الهجوم بالضبط** ضد الخادم المحصَّن، يُرفَض العنوان الداخلي فورًا بينما يمرّ العنوان العام الصالح:
+
+```bash
+# 1) نفس هجوم SSRF ضد 169.254.169.254 يُرفَض الآن:
 curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 # HTTP/1.1 403 Forbidden
 
-# 3) مدخل غير صالح لا يمثّل عنوان IP:
-curl -i -H "X-Target-Ip: not-an-ip" http://127.0.0.1:3000/webhook-check
-# HTTP/1.1 400 Bad Request
+# 2) عنوان عام صالح يمرّ بأمان:
+curl -i -H "X-Target-Ip: 93.184.216.34" http://127.0.0.1:3000/webhook-check
+# HTTP/1.1 200 OK
+# public target allowed
 ```
 
-انظر كيف أوقف تحويل النص إلى `IpAddr` طلب `169.254.169.254` فورًا. لكن هذا الحارس البسيط لا يكفي وحده في الإنتاج: ماذا عن عناوين `CGNAT` و`IPv4-mapped IPv6` وهجوم تبديل `DNS` لحظة الاتصال؟ لنبنِ الصورة الكاملة خطوةً واحدةً في كل قسم.
+رأينا الهجوم ينجح ثم يسقط عمليًا؛ لكن في الإنتاج لا يكفي فحص العنوان الأولي وحده — ماذا عن `DNS Rebinding` وفخّ عناوين الـ `IP` الرقمية الحرفية في `reqwest::ClientBuilder::resolve`؟ لنفصّل كل طبقة خطوةً بخطوة.
 
 ---
 
@@ -109,9 +146,9 @@ curl -i -H "X-Target-Ip: not-an-ip" http://127.0.0.1:3000/webhook-check
 
 ---
 
-## 4. تمهيد صياغة Rust قبل التنفيذ: الأعمار `'a` وعامل Turbofish `::<T>`
+## 4. مراجعة سريعة لصياغة Rust قبل التنفيذ: الأعمار `'a` وعامل Turbofish `::<T>`
 
-قبل بناء حراس الشبكة والبروتوكول بصفر نسخ، نضبط أداتَي صياغة في Rust ستتكرران في هذا الدرس والدروس التالية:
+تعرّفنا على `::<T>` في الدرس 6.1 والأعمار `'a` في الدرس 6.2؛ وهنا نراجع دورهما السريع في حراس البروتوكول بصفر نسخ قبل كتابة الشيفرة:
 
 - **الأعمار (`'a` — Lifetimes):** عندما يخزّن هيكلٌ شريحةً مستعارةً (`&str` أو `&[u8]`) بدل نسخها إلى `String` على الكومة، نكتب معامل عمر `<'a>` على الهيكل لنُثبت للمترجم أن الهيكل لن يعيش أطول من المخزن الأصلي الذي يستعير منه.
 - **عامل Turbofish (`::<T>`):** عندما تعيد دالةٌ نوعًا عامًا مثل `.parse()` ولا يستطيع المترجم تخمينه من السياق، نكتب النوع صراحةً بين `::<` و`>` مثل `parse::<u16>()`.
@@ -272,53 +309,107 @@ println!("Pinned bracketed IPv6 host verified: {}", ep.addr);
 // Pinned bracketed IPv6 host verified: [2606:4700:4700::1111]:443
 ```
 
-وعند تمرير المضيف والعنوان المثبّت إلى عميل `reqwest` في الإنتاج، نتحقق من `host` (مع السماح بـ `IPv6` الحرفي داخل `[...]`) ومن `path` قبل بناء الرابط، ثم نثبّت `SocketAddr` عبر `.resolve(host, pinned)` ونعطّل إعادة التوجيه بـ `Policy::none()`:
+**تحذير حرج — فخّ عناوين `IP` الرقمية في `reqwest::ClientBuilder::resolve`:** دالة `.resolve(host, pinned)` في `reqwest` تتجاوز محلّل `DNS` **لأسماء النطاقات فقط**، لكنها **لا تتجاوز عناوين `IP` الرقمية الحرفية** مثل `127.0.0.1` أو `169.254.169.254` أو `[::1]` أو `[::ffff:127.0.0.1]`! إذا مرّرت `host = "127.0.0.1"` مع `pinned = 93.184.216.34:443`، يتجاهل `reqwest` التثبيت ويتصل مباشرةً بـ `127.0.0.1`، مما ينسف الحماية بالكامل.
+
+لإغلاق هذه الثغرة جذريًا، نفحص `pinned.ip()` بـ `is_public_ip`، ثم نحلّل الرابط بـ `reqwest::Url::parse` ونفحص `parsed.host()` (`Host::Ipv4` و`Host::Ipv6`): أي عنوان `IP` رقمي حرفي يجب أن يجتاز `is_public_ip` **ويطابق `pinned.ip()`**، وإلا يُرفض فورًا قبل بناء العميل أو فتح أي مقبس:
 
 ```rust
-// [خارجي: يتطلب reqwest و tokio]
-use reqwest::{redirect::Policy, Client};
-use std::net::{Ipv6Addr, SocketAddr};
+// [خارجي: يتطلب reqwest = "0.12" و tokio = { version = "1", features = ["full"] }]
+use reqwest::{redirect::Policy, Client, Url};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-fn is_safe_webhook_host(host: &str) -> bool {
-    if host.is_empty() || !host.is_ascii() {
-        return false;
-    }
-    if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return v6.parse::<Ipv6Addr>().is_ok();
-    }
-    !host.bytes().any(|b| {
-        b.is_ascii_control()
-            || b.is_ascii_whitespace()
-            || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#' | b':' | b'[' | b']')
-    })
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    let res = a == 0 || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast()
+        || ip.is_documentation() || ip.is_unspecified() || ip.is_multicast() || res)
 }
-
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || (v6.segments()[0] & 0xe000) == 0x2000 && v6.segments()[0] != 0x2002,
+            is_public_ipv4,
+        ),
+    }
+}
 async fn fetch_webhook_safely(
-    host: &str,
-    pinned: SocketAddr,
-    path: &str,
+    host: &str, pinned: SocketAddr, path: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    if !is_safe_webhook_host(host) {
-        return Err("invalid webhook host".into());
+    if !is_public_ip(pinned.ip()) { return Err("SSRF: non-public pinned IP".into()); }
+    let bad_path = !path.starts_with('/') || path.starts_with("//")
+        || path.contains(['@', '\\']) || path.bytes().any(|b| b <= 0x20 || b == 0x7f);
+    if bad_path { return Err("invalid webhook path".into()); }
+    let parsed = Url::parse(&format!("https://{host}{path}"))?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some(host) {
+        return Err("URL scheme or host mismatch".into());
     }
-    let bad_path = !path.starts_with('/')
-        || path.starts_with("//")
-        || path.contains(['@', '\\'])
-        || path.bytes().any(|b| b <= 0x20 || b == 0x7f);
-    if bad_path {
-        return Err("invalid webhook path".into());
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) if !is_public_ipv4(v4) || IpAddr::V4(v4) != pinned.ip() =>
+            return Err("SSRF: numeric IPv4 literal bypass blocked".into()),
+        Some(url::Host::Ipv6(v6)) if !is_public_ip(IpAddr::V6(v6))
+            || IpAddr::V6(v6) != pinned.ip() =>
+            return Err("SSRF: numeric IPv6 literal bypass blocked".into()),
+        Some(_) => {}
+        None => return Err("missing host".into()),
     }
-    let parsed = reqwest::Url::parse(&format!("https://{host}{path}"))?;
-    if parsed.host_str() != Some(host) {
-        return Err("parsed URL host mismatch".into());
-    }
-    let client = Client::builder()
-        .resolve(host, pinned)
-        .redirect(Policy::none())
-        .timeout(std::time::Duration::from_secs(5))
-        .build()?;
+    let client = Client::builder().resolve(host, pinned).redirect(Policy::none())
+        .timeout(std::time::Duration::from_secs(5)).build()?;
     Ok(client.get(parsed).send().await?.text().await?)
 }
+```
+
+والبرهان القابل للتشغيل التالي بـ `std` فقط يثبت أن أي رابط يحمل عنوان `IP` رقمي غير عام (مثل `http://127.0.0.1/admin` أو `169.254.169.254` أو `[::1]` أو `[::ffff:127.0.0.1]` أو `100.64.0.1` أو `[fc00::1]`) يُرفَض دائمًا **حتى لو مرّر المستدعي عنوانًا عامًا مثبّتًا (`93.184.216.34:443`)**.
+
+لماذا نتحقق من مطابقة `lit_ip != pinned.ip()` أيضًا؟ لأن قبول أي عنوان `IP` حرفي مختلف عن العنوان المثبّت يفتح ثغرة التفاف صامتة يتصل فيها العميل بهدف غير الذي اعتمدته بوابة الفحص.
+
+وباختبار الحالات السبع الخبيثة مع حالتَين صالحتَين نتحقق عمليًا من أن تثبيت `SocketAddr` لا يمكن تجاوزه بعناوين رقمية:
+
+```rust
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    let res = a == 0 || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast()
+        || ip.is_documentation() || ip.is_unspecified() || ip.is_multicast() || res)
+}
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || (v6.segments()[0] & 0xe000) == 0x2000 && v6.segments()[0] != 0x2002,
+            is_public_v4,
+        ),
+    }
+}
+fn validate_webhook_target(url: &str, pinned: SocketAddr) -> Result<(), &'static str> {
+    if !is_public_ip(pinned.ip()) { return Err("non-public pinned IP"); }
+    let rest = url.strip_prefix("https://").ok_or("https scheme required")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let raw_ip = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
+    if let Ok(lit_ip) = raw_ip.parse::<IpAddr>() {
+        if !is_public_ip(lit_ip) || lit_ip != pinned.ip() {
+            return Err("SSRF blocked: numeric IP literal cannot bypass pinning");
+        }
+    }
+    Ok(())
+}
+
+let pub_pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
+for evil in [
+    "http://127.0.0.1/admin", "https://127.0.0.1/admin",
+    "https://169.254.169.254/latest/meta-data/", "https://[::1]/admin",
+    "https://[::ffff:127.0.0.1]/admin", "https://100.64.0.1/x", "https://[fc00::1]/ula",
+] {
+    assert!(validate_webhook_target(evil, pub_pin).is_err(), "must reject {evil}");
+}
+assert!(validate_webhook_target("https://hooks.example.com/v1", pub_pin).is_ok());
+assert!(validate_webhook_target("https://93.184.216.34/v1", pub_pin).is_ok());
+println!("Numeric-IP pinning bypass guard verified");
+// Numeric-IP pinning bypass guard verified
 ```
 
 الخطأ المعماري الشائع هنا هو الاكتفاء بفحص نصي جانبي ثم ترك دالة الإرسال تقبل `&str` خامًا؛ لاحظ كيف يمنع المترجم ذلك فورًا عندما نربط الإرسال بنوع `PinnedPublicEndpoint`:
@@ -637,34 +728,50 @@ println!("RFC 9113 strict :scheme & authority gate verified");
 // RFC 9113 strict :scheme & authority gate verified
 ```
 
-وتُكمل المرحلة الثانية (`validate_h2_final`) فحص استثناء CONNECT (`§8.5`) وحصر `:scheme` و`:path` ومطابقة `content-length` مع الطول الفعلي للجسم (والتنفيذ الموحّد الكامل في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs)):
+وتُكمل المرحلة الثانية (`validate_h2_final`) فحص ترتيب الترويسات الزائفة قبل الترويسات العادية (`regular_seen`)، واستثناء CONNECT (`§8.5`)، وحصر `:scheme` و`:path` (بما فيها OPTIONS `*`)، ومطابقة `content-length` مع `actual_body_len` (والتنفيذ الموحّد الكامل في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs)):
 
 ```rust
 fn validate_h2_final(
-    method: Option<&str>, scheme: Option<&str>, path: Option<&str>,
-    has_auth: bool, cl: Option<usize>, body_len: usize,
+    headers: &[(&str, &str)], actual_body_len: usize,
 ) -> Result<(), &'static str> {
+    let (mut regular_seen, mut method, mut scheme, mut path) = (false, None, None, None);
+    let (mut has_auth, mut cl) = (false, None::<usize>);
+    for &(k, v) in headers {
+        if k.starts_with(':') {
+            if regular_seen { return Err("pseudo-header after regular header"); }
+            match k {
+                ":method" if method.is_none() => method = Some(v),
+                ":scheme" if scheme.is_none() => scheme = Some(v),
+                ":path" if path.is_none() => path = Some(v),
+                ":authority" if !has_auth => has_auth = true,
+                _ => return Err("duplicate or unknown pseudo-header"),
+            }
+        } else {
+            regular_seen = true;
+            if k == "content-length" { cl = Some(v.parse::<usize>().map_err(|_| "bad CL")?); }
+        }
+    }
     let m = method.ok_or("missing :method")?;
     if m == "CONNECT" {
-        if !has_auth || scheme.is_some() || path.is_some() || cl.is_some() || body_len > 0 {
-            return Err("bad CONNECT");
-        }
+        if !has_auth || scheme.is_some() || path.is_some() || cl.is_some() { return Err("bad"); }
     } else {
         let (sc, pa) = (scheme.ok_or("missing :scheme")?, path.ok_or("missing :path")?);
         let ok_path = pa.starts_with('/') || (m == "OPTIONS" && pa == "*");
-        if !matches!(sc, "http" | "https") || !ok_path {
-            return Err("bad :scheme or :path");
-        }
-        if !has_auth { return Err("missing authority"); }
+        if !matches!(sc, "http" | "https") || !ok_path || !has_auth { return Err("bad h2 req"); }
     }
-    if cl.map_or(body_len > 0, |n| n != body_len) { return Err("CL mismatch"); }
-    Ok(())
+    match cl {
+        Some(n) if n != actual_body_len => Err("CL mismatch"),
+        None if actual_body_len > 0 => Err("missing CL for non-empty body"),
+        _ => Ok(()),
+    }
 }
-
-assert!(validate_h2_final(Some("GET"), Some("https"), Some("/"), true, None, 0).is_ok());
-assert!(validate_h2_final(Some("GET"), Some("urn"), Some("isbn:1"), true, None, 0).is_err());
-assert!(validate_h2_final(Some("CONNECT"), None, None, true, Some(0), 0).is_err());
-assert!(validate_h2_final(Some("GET"), Some("https"), Some("/"), true, None, 5).is_err());
+assert!(validate_h2_final(&[(":method", "GET"), (":scheme", "https"),
+    (":authority", "api.ex"), (":path", "/")], 0).is_ok());
+assert!(validate_h2_final(&[("host", "api.ex"), (":method", "GET")], 0).is_err());
+assert!(validate_h2_final(&[(":method", "CONNECT"), (":authority", "p:443"),
+    ("content-length", "0")], 0).is_err());
+assert!(validate_h2_final(&[(":method", "GET"), (":scheme", "https"),
+    (":authority", "api.ex"), (":path", "/")], 5).is_err());
 println!("RFC 9113 §8.3.1 & §8.5 final state-machine verified");
 // RFC 9113 §8.3.1 & §8.5 final state-machine verified
 ```
