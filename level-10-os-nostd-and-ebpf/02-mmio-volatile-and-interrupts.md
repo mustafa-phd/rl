@@ -512,46 +512,57 @@ unsafe {
 
 ## تحدي
 
-ابنِ غلاف سجل مصغّر `CtrlReg(UnsafeCell<u32>)` بدوال `load` و`store` و`update` عبر `read_volatile`/`write_volatile`، ثم أضف دالتين آمنتين لتعديل بتّات التحكم: `enable_mask(&mut self, mask: u32)` لتفعيل البتّات بـ `|`، و`disable_mask(&mut self, mask: u32)` لتصفيرها بـ `& !mask` دون المساس ببقية البتّات، وتحقق منهما باختبار مصغّر.
+وسّع طابور المقاطعات الخالي من الأقفال `SpscRing<const N: usize>` بدالتين للمستهلِك في الحلقة الرئيسية دون تعطيل المقاطعات وبصفر `unsafe`: `fn len(&self) -> usize` لحساب عدد البايتات الجاهزة عبر `wrapping_sub` بترتيب `Acquire`، ودالة `fn drain_to(&self, dst: &mut [u8]) -> usize` لتفريغ دفعة تصل إلى `dst.len()` بايت دفعةً واحدة ثم نشر `head` الجديد بترتيب `Release`؛ واختبرها عبر الالتفاف حول حدود المخزن (`N = 4`).
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use core::{cell::UnsafeCell, ptr};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-#[repr(transparent)]
-struct CtrlReg(UnsafeCell<u32>);
-
-impl CtrlReg {
-    const fn new(init: u32) -> Self { Self(UnsafeCell::new(init)) }
-    fn load(&self) -> u32 {
-        // SAFETY: `self.0.get()` مؤشر محاذى وصالح لـ `u32` طوال مدة `&self`.
-        unsafe { ptr::read_volatile(self.0.get()) }
-    }
-    fn store(&mut self, val: u32) {
-        // SAFETY: `&mut self` يضمن ملكية حصرية لمؤشر `u32` محاذى وصالح.
-        unsafe { ptr::write_volatile(self.0.get(), val) };
-    }
-    fn update<F: FnOnce(u32) -> u32>(&mut self, f: F) {
-        let next = f(self.load());
-        self.store(next);
-    }
-    fn enable_mask(&mut self, mask: u32) { self.update(|val| val | mask); }
-    fn disable_mask(&mut self, mask: u32) { self.update(|val| val & !mask); }
+struct SpscRing<const N: usize> {
+    buf: [AtomicU8; N],
+    head: AtomicUsize,
+    tail: AtomicUsize,
 }
 
-const TX_READY: u32 = 1 << 0;
-const ENABLE_IRQ: u32 = 1 << 1;
-const DMA_EN: u32 = 1 << 2;
+impl<const N: usize> SpscRing<N> {
+    const fn new() -> Self {
+        assert!(N.is_power_of_two());
+        Self { buf: [const { AtomicU8::new(0) }; N], head: AtomicUsize::new(0), tail: AtomicUsize::new(0) }
+    }
+    fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
+        let (tail, head) = (self.tail.load(Ordering::Relaxed), self.head.load(Ordering::Acquire));
+        if tail.wrapping_sub(head) == N { return Err(byte); }
+        self.buf[tail & (N - 1)].store(byte, Ordering::Relaxed);
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Ok(())
+    }
+    fn len(&self) -> usize {
+        self.tail.load(Ordering::Acquire).wrapping_sub(self.head.load(Ordering::Acquire))
+    }
+    fn drain_to(&self, dst: &mut [u8]) -> usize {
+        let (head, tail) = (self.head.load(Ordering::Relaxed), self.tail.load(Ordering::Acquire));
+        let count = tail.wrapping_sub(head).min(dst.len());
+        for (i, slot) in dst[..count].iter_mut().enumerate() {
+            *slot = self.buf[head.wrapping_add(i) & (N - 1)].load(Ordering::Relaxed);
+        }
+        if count > 0 { self.head.store(head.wrapping_add(count), Ordering::Release); }
+        count
+    }
+}
 
-let mut ctrl = CtrlReg::new(TX_READY);
-ctrl.enable_mask(ENABLE_IRQ | DMA_EN);
-assert_eq!(ctrl.load(), TX_READY | ENABLE_IRQ | DMA_EN);
-ctrl.disable_mask(ENABLE_IRQ);
-assert_eq!(ctrl.load(), TX_READY | DMA_EN); // بقيت البتات الأخرى سليمة
-println!("mmio bits = {:#06b}", ctrl.load());
-// mmio bits = 0b0101
+let ring = SpscRing::<4>::new();
+for &b in b"AB" { assert_eq!(ring.push_from_isr(b), Ok(())); }
+let mut first = [0u8; 2];
+assert_eq!(ring.drain_to(&mut first), 2);
+for &b in b"CDEF" { assert_eq!(ring.push_from_isr(b), Ok(())); } // يلتفّ عبر حدود N=4
+assert_eq!(ring.len(), 4);
+let mut wrapped = [0u8; 4];
+assert_eq!(ring.drain_to(&mut wrapped), 4);
+assert_eq!((&first, &wrapped, ring.len()), (b"AB", b"CDEF", 0));
+println!("spsc drain wrapped={}", core::str::from_utf8(&wrapped).unwrap());
+// spsc drain wrapped=CDEF
 ```
 
 </details>

@@ -51,6 +51,8 @@ cargo test --manifest-path examples/Cargo.toml -p level-10-nostd
 
 ### التحقق من خلوّ شيفرة `no_std` من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
 
+تُشغّل الأوامر التالية مفسّر `Miri` على الحزمة المرجعية `level-10-nostd` للتحقّق من سلامة المؤشرات المتطايرة في `VolatileReg` وأصل المؤشّر (`Strict Provenance`) تحت نموذجَي `Stacked Borrows` و `Tree Borrows`:
+
 ```bash
 cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-10-nostd
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
