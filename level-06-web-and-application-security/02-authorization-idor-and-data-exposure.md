@@ -420,55 +420,42 @@ println!("SOS entropy scanner verified");
 // SOS entropy scanner verified
 ```
 
-ثانيًا، نبني مُجرّد **`strip_jpeg_app1_segments`** الذي يسقط مقاطع `APP1/EXIF` (`0xE1`) ويحافظ على مقاطع الصورة وبيانات `SOS` مع رفض أي بايتات زائدة بعد `EOI` (`0xD9`):
+ثانيًا، نبني مُجرّد **`strip_jpeg_app1_segments`** الذي يتحقق من ترويسة `SOI` (`0xFF 0xD8`)، ثم يحسب نهاية كل مقطع (بما في ذلك استدعاء `skip_sos` بعد `SOS` `0xDA`، وترك العلامات المستقلة `0x01`/`RST` كما هي، ورفض أي بايتات زائدة بعد `EOI` `0xD9`)، ثم ينسخ كل المقاطع إلى المخرج باستثناء `APP1/EXIF` (`0xE1`):
 
 ```rust
+fn skip_sos(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
+    while let Some(&b) = data.get(i) {
+        if b == 0xFF {
+            let ff = i;
+            while data.get(i) == Some(&0xFF) { i += 1; }
+            let next = *data.get(i).ok_or("truncated scan data")?;
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) { return Ok(ff); }
+        }
+        i += 1;
+    }
+    Err("missing marker after SOS")
+}
+
 fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
     let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
     while pos < data.len() {
         let start = pos;
         if data[pos] != 0xFF { return Err("corrupt marker"); }
-        while pos < data.len() && data[pos] == 0xFF { pos += 1; }
-        let marker = *data.get(pos).ok_or("truncated marker")?;
+        while data.get(pos) == Some(&0xFF) { pos += 1; }
+        let m = *data.get(pos).ok_or("truncated marker")?;
         pos += 1;
-        if marker == 0x00 || marker == 0xD8 { return Err("invalid marker"); }
-        if marker == 0xD9 {
-            if pos != data.len() { return Err("trailing bytes after EOI"); }
-            out.extend_from_slice(&data[start..pos]);
-            return Ok(out);
+        if matches!(m, 0x00 | 0xD8) { return Err("invalid marker"); }
+        if m == 0xD9 && pos != data.len() { return Err("trailing bytes after EOI"); }
+        if !matches!(m, 0x01 | 0xD0..=0xD7 | 0xD9) {
+            let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
+            let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
+            let end = pos.checked_add(len).ok_or("length overflow")?;
+            if len < 2 || end > data.len() { return Err("corrupt segment length"); }
+            pos = if m == 0xDA { skip_sos(data, end)? } else { end };
         }
-        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
-            out.extend_from_slice(&data[start..pos]);
-            continue;
-        }
-        if pos + 2 > data.len() { return Err("truncated segment"); }
-        let len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
-        let end = pos.checked_add(len).ok_or("length overflow")?;
-        if len < 2 || end > data.len() { return Err("corrupt segment length"); }
-        if marker == 0xDA {
-            let mut i = end;
-            let next_pos = loop {
-                if i >= data.len() { return Err("missing marker after SOS"); }
-                if data[i] != 0xFF {
-                    i += 1;
-                    continue;
-                }
-                let ff = i;
-                while i < data.len() && data[i] == 0xFF { i += 1; }
-                let next = *data.get(i).ok_or("truncated scan data")?;
-                if next == 0x00 || (0xD0..=0xD7).contains(&next) {
-                    i += 1;
-                    continue;
-                }
-                break ff;
-            };
-            out.extend_from_slice(&data[start..next_pos]);
-            pos = next_pos;
-            continue;
-        }
-        if marker != 0xE1 { out.extend_from_slice(&data[start..end]); }
-        pos = end;
+        if m != 0xE1 { out.extend_from_slice(&data[start..pos]); }
+        if m == 0xD9 { return Ok(out); }
     }
     Err("missing EOI")
 }

@@ -9,11 +9,11 @@
 > **حدود الملكية والترابط المنهجي:** يُكمِّل هذا الدرس [الدرس 6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md) بتغطية **الكاش وسباقات التزامن ومنطق الأعمال**؛ بينما تغطّي هجمات التوجيه (`Open Redirect`/`HPP`/`SSPP`) و`Webhooks` و`GraphQL` [الدرس 6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
 - **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) (يستخدم `HostHeader` و`ValidatedAuthority` من [`authority-primitives`](../examples/authority-primitives/)) و`AtomicQuotaGuard` في [`src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs).
-- **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` و`IdempotentReservationGuard` في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`.
+- **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs) و`IdempotentReservationGuard` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security protocol_dos`.
 
 ## تشريح هجمات الذاكرة المخبأة (`Web Cache Poisoning & Deception`)
 
-يوضح المخطط التالي مسار فحص الطلب الوارد عبر بوابة مفتاح الكاش ثم فحص ترويسات الاستجابة (`Cache-Control` و`Vary`) قبل السماح بأي تخزين مؤقت:
+تنشأ هجمات تسميم وخداع الذاكرة المخبأة حين يُدرج الخادم الخلفي مدخلًا في الاستجابة بينما يستبعده الـ CDN من مفتاح الكاش؛ لذلك يقف الدفاع المعماري على بوابتين متتاليتين: بوابة **تطبيع مفتاح الطلب (`Cache Key Gate`)** قبل وصول الطلب للخادم، وبوابة **ترويسات الاستجابة (`Cache-Control` و`Vary`)** قبل السماح بأي تخزين مؤقت:
 
 ```text
   Incoming Request             Cache Key Gate (validate_cache_request_path / canonicalize_query)
@@ -70,27 +70,27 @@ println!("Cache method, Fat GET & poison-header gate verified");
 
 ### 2. فك الترميز المفرد (`percent_decode_once`) ومنع الترميز متعدد الطبقات
 
-بعد قبول الطريقة والترويسات، نحتاج دالة فك ترميز واحدة صارمة (`percent_decode_once`) تفكّ `%XX` لطبقة واحدة فقط وتخبرنا هل تغيّر النص (`changed`) حتى نرفض الترميز المزدوج (`%252f`). نعرّفها هنا مرة واحدة ونعيد الإشارة إليها في الخطوتين التاليتين (والتنفيذ الموحّد موجود في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs)):
+بعد قبول الطريقة والترويسات، نحتاج دالة فك ترميز واحدة صارمة (`percent_decode_once`) تفكّ `%XX` لطبقة واحدة فقط وتتحقق من صلاحية المحارف السداسية و`UTF-8` وتُعيد راية `changed`؛ وباستدعائها مرةً ثانيةً على الناتج نكتشف فورًا أي **ترميز مزدوج** (`%252f`) (والتنفيذ الموحّد موجود في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs)):
 
 ```rust
 fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
     let b = input.as_bytes();
     let (mut out, mut changed, mut i) = (Vec::with_capacity(b.len()), false, 0);
     while i < b.len() {
-        if b[i] == b'%' {
+        let (byte, step) = if b[i] == b'%' {
             let pair = input.get(i + 1..i + 3).ok_or("malformed %")?;
-            out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
+            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
             changed = true;
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+            (u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?, 3)
+        } else { (b[i], 1) };
+        out.push(byte);
+        i += step;
     }
     Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
 }
 
 let (once, ch) = percent_decode_once("/%61ccount/x%252f").unwrap();
+assert_eq!(percent_decode_once("user%2fprofile").unwrap(), ("user/profile".into(), true));
 assert!(ch && percent_decode_once(&once).unwrap().1); // يكشف الترميز المزدوج!
 println!("Single-layer percent decoder verified: {once}");
 // Single-layer percent decoder verified: /account/x%2f
@@ -98,34 +98,7 @@ println!("Single-layer percent decoder verified: {once}");
 
 ### 3. حارس مسار الكاش ضد `Web Cache Deception` وتصادم `%2F`
 
-نبدأ بدالة **`decode_once`** التي تفكّ ترميز `%XX` طبقةً واحدةً فقط وتُعيد راية `changed`؛ وباستدعائها مرةً ثانيةً نكتشف فورًا أي **ترميز مزدوج** (`%252f`) أو محارف سداسية ناقصة أو بايتات `UTF-8` فاسدة:
-
-```rust
-fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
-    let (b, mut out, mut changed, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
-    while i < b.len() {
-        if b[i] == b'%' {
-            let pair = input.get(i + 1..i + 3).ok_or("truncated %")?;
-            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
-            out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
-            changed = true;
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
-}
-
-let (once, changed) = decode_once("user%2fprofile").unwrap();
-assert_eq!((once.as_str(), changed), ("user/profile", true));
-assert!(decode_once(&decode_once("x%252fy").unwrap().0).unwrap().1); // يكتشف الترميز المزدوج!
-println!("single-layer decoder verified");
-// single-layer decoder verified
-```
-
-الآن نطبّق فكّ الترميز المفرد على كل مقطع مسار، مع ثلاثة ضوابط مترابطة تمنع خداع الذاكرة المخبأة (`Web Cache Deception`) وتصادم المفاتيح:
+نطبّق فكّ الترميز المفرد على كل مقطع مسار، مع ثلاثة ضوابط مترابطة تمنع خداع الذاكرة المخبأة (`Web Cache Deception`) وتصادم المفاتيح:
 
 - **رفض الترميز المزدوج والاجتياز:** نرفض أي مقطع تتغير قيمته عند تمريره لـ `decode_once` مرةً ثانيةً، كما نرفض بايتات التحكم (`< 0x20` أو `0x7f`) والشرطة العكسية `\` ومقاطع `.` و`..`.
 - **توحيد `%2F` دون كسر حدود المسار:** نعيد ترميز `/` المفكّكة داخل المقطع إلى `%2F` حتى يتطابق `/docs/user%2fprofile` مع `/docs/user%2Fprofile` دون أن يصطدما بفاصل المسار الحرفي `/docs/user/profile`.
@@ -135,15 +108,13 @@ println!("single-layer decoder verified");
 fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
     let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
-        if b[i] == b'%' {
+        let (byte, step) = if b[i] == b'%' {
             let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
-            out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
             ch = true;
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
+        } else { (b[i], 1) };
+        out.push(byte);
+        i += step;
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
@@ -153,11 +124,10 @@ fn check_cache_deception(raw_path: &str) -> Result<String, &'static str> {
     let mut canon_segs = Vec::new();
     for seg in raw_path[1..].split('/') {
         let (dec, _) = decode_once(seg)?;
-        if decode_once(&dec)?.1 || dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
-            || matches!(dec.split(';').next(), Some("." | ".."))
-        {
-            return Err("unsafe cache segment rejected");
-        }
+        let bad_seg = decode_once(&dec)?.1
+            || dec.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
+            || matches!(dec.split(';').next(), Some("." | ".."));
+        if bad_seg { return Err("unsafe cache segment rejected"); }
         canon_segs.push(dec.replace('/', "%2F"));
     }
     let canonical = format!("/{}", canon_segs.join("/"));
@@ -218,15 +188,13 @@ use std::collections::BTreeMap;
 fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
     let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
-        if b[i] == b'%' {
+        let (byte, step) = if b[i] == b'%' {
             let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
-            out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
             ch = true;
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
+        } else { (b[i], 1) };
+        out.push(byte);
+        i += step;
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }

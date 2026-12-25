@@ -5,7 +5,7 @@
 **خريطة الدرس:** نبدأ بتشريح ثغرات البنية التحتية (`Subdomain Takeover` وسجلات **`DNS CAA — RFC 8659`** و`IIS Tilde`)، ومصفوفة هجمات التوافر (`Panics`، `HashDoS`، `Zip Bombs`، `Slowloris`، `HTTP/2 Rapid Reset`)، وتطبيع `Nginx`/`Envoy` ومنع `Patch Bypass`؛ ثم نبني تدريجيًا محلّل `TLV` بلا `panic!`، وحارس `Zip Bomb`، ومصنّف مسار صارم بـ `NFKC` ورفض `..`، وحارس `CAA`، وطبقات `tower_http`.
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## تشريح ثغرات البنية التحتية، توافر الخدمة، وتجاوز الترقيعات
 

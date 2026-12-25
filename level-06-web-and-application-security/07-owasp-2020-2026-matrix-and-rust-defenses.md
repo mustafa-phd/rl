@@ -6,8 +6,13 @@
 
 **خريطة الدرس:** نبدأ بفلسفة تحويل قوائم `OWASP` إلى براهين نوعية (`Domain Proofs`) بدل أعلام `bool` ساذجة، ثم نبني بوابة الإطلاق المطبّعة بالأنواع مع خطأ قريب لـ `match` الشامل، بعدها نستعرض **الجداول السبعة الكاملة (70 ثغرة)** وتثبيت مخطط أدوات `MCP` ضد `Rug Pulls` ودراسة حالة `EchoLeak`، ونختم بالمعايير المرجعية وسؤال توقّع وتحدٍ عملي.
 
-- **الحزمة المرجعية لضوابط `OWASP` (للمقارنة بعد الحل فقط):** راجع [`src/lib.rs`](../examples/level-06-web-security/src/lib.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
-- **مختبر البداية (`Starter Lab` — 32 `#[test]`):** طبّق الوحدات الأربع (27 تمرينًا في [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، و[`protocol_dos.rs`](../exercises/ex-06-web-security/src/protocol_dos.rs)).
+- **الحزمة المرجعية لضوابط `OWASP` (للمقارنة بعد الحل فقط)** عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`:
+  - **المصادقة والوصول:** [`auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs)، [`modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)، و[`access.rs`](../examples/level-06-web-security/src/access.rs).
+  - **الويب والبروتوكول:** [`csrf.rs`](../examples/level-06-web-security/src/csrf.rs)، [`injection.rs`](../examples/level-06-web-security/src/injection.rs)، و[`protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs).
+- **مختبر البداية (`Starter Lab` — 32 `#[test]`، 27 تمرينًا):**
+  - **الوصول والحقن:** [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs) و[`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
+  - **المصادقة الحديثة (`modern_auth`):** [`webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)، [`scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs)، و[`session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
+  - **البروتوكول وتوافر الخدمة (`protocol_dos`):** [`parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs) و[`ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
 - **ملفات التشخيص ومشروع المرحلة:** أصلح 4 ملفات في `drills/` وأكمل [`milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
 ## تحويل قوائم `OWASP` إلى براهين نوعية (`Security-by-Construction`)
