@@ -22,7 +22,7 @@ pub enum RateLimitError {
     RngUnavailable,
 }
 
-#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Debug, Zeroize, ZeroizeOnDrop)]
 struct FailureState {
     window_start: u64,
     failures: u32,
@@ -400,12 +400,23 @@ impl LoginRateLimiter {
                     self.lockout_secs,
                 );
                 let exp = Self::entry_expires_at(&state, self.window_secs);
-                if vac.insert(state.clone(), exp).is_err() {
+                let (window_start, failures, locked_until) =
+                    (state.window_start, state.failures, state.locked_until);
+                if vac.insert(state, exp).is_err() {
                     self.prune_expired(now_unix);
                     if let Some(unlock_at) = self.saturated_unlock_at(now_unix) {
                         return Err(RateLimitError::AccountLocked { unlock_at });
                     }
-                    if self.records.insert(&blinded, state, exp, now_unix).is_err() {
+                    let retry_state = FailureState {
+                        window_start,
+                        failures,
+                        locked_until,
+                    };
+                    if self
+                        .records
+                        .insert(&blinded, retry_state, exp, now_unix)
+                        .is_err()
+                    {
                         let unlock_at = self
                             .saturated_unlock_at(now_unix)
                             .unwrap_or_else(|| now_unix.saturating_add(self.lockout_secs));

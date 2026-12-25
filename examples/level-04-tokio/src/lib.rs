@@ -228,13 +228,12 @@ fn map_bounded_join<T>(
     match joined {
         Ok(item) => Ok(item),
         Err(err) if err.is_panic() => {
-            let payload = err.into_panic();
-            let message = if let Some(s) = payload.downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = payload.downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "non-string panic payload".to_string()
+            let message = match err.into_panic().downcast::<String>() {
+                Ok(s) => *s,
+                Err(payload) => payload.downcast_ref::<&str>().map_or_else(
+                    || "non-string panic payload".to_string(),
+                    |s| (*s).to_string(),
+                ),
             };
             Err(BoundedRunError::TaskPanicked { message })
         }

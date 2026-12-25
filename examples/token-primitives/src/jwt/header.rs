@@ -273,11 +273,15 @@ impl SafeJwtHeader {
         Ok(self)
     }
 
+    fn validate_hs256_policy(header: &JwtHeader) -> Result<(), JwtError> {
+        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
+        validate_jwt_header(header, &policy)
+    }
+
     /// يحوّل [`JwtHeader`] عامًا إلى [`SafeJwtHeader`] بعد التحقق من تثبيت `alg == "HS256"`
     /// ورفض `jku` و`x5u` و`crit` وفحص أمان `kid` وصلاحية `typ`.
     pub fn try_from_header(header: &JwtHeader) -> Result<Self, JwtError> {
-        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
-        validate_jwt_header(header, &policy)?;
+        Self::validate_hs256_policy(header)?;
         if let Some(ref typ) = header.typ
             && normalize_jwt_typ(typ).is_none()
         {
@@ -321,8 +325,7 @@ impl TryFrom<JwtHeader> for SafeJwtHeader {
     type Error = JwtError;
 
     fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
-        let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
-        validate_jwt_header(&header, &policy)?;
+        Self::validate_hs256_policy(&header)?;
         if header
             .typ
             .as_deref()

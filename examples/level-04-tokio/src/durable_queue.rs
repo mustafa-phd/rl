@@ -27,69 +27,52 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
-/// معرّف مهمّة فريد وغير صفري ومكتوب النوع يمنع الخلط الصامت مع [`LeaseToken`] عند وقت الترجمة
-/// ويفعّل تحسين الفجوة (`Niche Optimization`) ليبقى `Option<JobId>` بحجم `u64` واحد (8 بايت).
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct JobId(NonZeroU64);
+macro_rules! define_non_zero_u64_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(NonZeroU64);
 
-impl JobId {
-    /// بناء معرّف مهمّة غير صفري من قيمة رقمية خام، أو إرجاع `None` عند `0`.
-    pub const fn new(raw: u64) -> Option<Self> {
-        match NonZeroU64::new(raw) {
-            Some(nz) => Some(Self(nz)),
-            None => None,
+        impl $name {
+            /// بناء قيمة غير صفرية من رقم خام، أو إرجاع `None` عند `0`.
+            pub const fn new(raw: u64) -> Option<Self> {
+                match NonZeroU64::new(raw) {
+                    Some(nz) => Some(Self(nz)),
+                    None => None,
+                }
+            }
+
+            /// بناء القيمة مباشرةً من [`NonZeroU64`].
+            pub const fn from_non_zero(raw: NonZeroU64) -> Self {
+                Self(raw)
+            }
+
+            /// استخراج القيمة الرقمية الخام.
+            pub const fn get(self) -> u64 {
+                self.0.get()
+            }
         }
-    }
 
-    /// بناء معرّف مهمّة مباشرةً من [`NonZeroU64`].
-    pub const fn from_non_zero(raw: NonZeroU64) -> Self {
-        Self(raw)
-    }
-
-    /// استخراج القيمة الرقمية الخام لمعرّف المهمّة.
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
-impl fmt::Display for JobId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-/// رمز تسييج (`Fencing Token`) غير صفري لعقد إيجار مهمّة يمنع الخلط الصامت مع [`JobId`]
-/// عند وقت الترجمة ويفعّل تحسين الفجوة (`Option<LeaseToken>` بحجم 8 بايت).
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct LeaseToken(NonZeroU64);
-
-impl LeaseToken {
-    /// بناء رمز تسييج غير صفري من قيمة رقمية خام، أو إرجاع `None` عند `0`.
-    pub const fn new(raw: u64) -> Option<Self> {
-        match NonZeroU64::new(raw) {
-            Some(nz) => Some(Self(nz)),
-            None => None,
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0)
+            }
         }
-    }
-
-    /// بناء رمز تسييج مباشرةً من [`NonZeroU64`].
-    pub const fn from_non_zero(raw: NonZeroU64) -> Self {
-        Self(raw)
-    }
-
-    /// استخراج القيمة الرقمية الخام لرمز التسييج.
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
+    };
 }
 
-impl fmt::Display for LeaseToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
+define_non_zero_u64_id!(
+    /// معرّف مهمّة فريد وغير صفري ومكتوب النوع يمنع الخلط الصامت مع [`LeaseToken`] عند وقت الترجمة
+    /// ويفعّل تحسين الفجوة (`Niche Optimization`) ليبقى `Option<JobId>` بحجم `u64` واحد (8 بايت).
+    JobId
+);
+
+define_non_zero_u64_id!(
+    /// رمز تسييج (`Fencing Token`) غير صفري لعقد إيجار مهمّة يمنع الخلط الصامت مع [`JobId`]
+    /// عند وقت الترجمة ويفعّل تحسين الفجوة (`Option<LeaseToken>` بحجم 8 بايت).
+    LeaseToken
+);
 
 const _: () = {
     assert!(std::mem::size_of::<Option<JobId>>() == std::mem::size_of::<u64>());
