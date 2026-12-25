@@ -198,31 +198,35 @@ impl ParsedSource {
     }
 
     /// يتحقق بشكل كليّ عبر `AstWalker` من وجود وحدة ختم خاصة تمامًا `mod <mod_name> { pub trait <trait_name> ... }`
-    /// برؤية موروثة (`Visibility::Inherited`) في جميع تعريفات `mod <mod_name>`.
+    /// برؤية موروثة (`Visibility::Inherited`) في جميع تعريفات `mod <mod_name>`،
+    /// مع رفض أي إعادة تصدير عامة (`pub use`) لوحدة الختم أو للسمة المختومة.
     pub fn has_private_mod_with_pub_trait(&self, mod_name: &str, trait_name: &str) -> bool {
         let mut found_any = false;
-        let failed = any_in_file(self.file(), |ev| {
-            let AstEvent::ItemMod(node) = ev else {
-                return false;
-            };
-            if node.ident != mod_name {
-                return false;
+        let failed = any_in_file(self.file(), |ev| match ev {
+            AstEvent::ItemUse(u) => {
+                crate::ast::source::item_use_reexports_sealed(u, mod_name, trait_name)
             }
-            found_any = true;
-            if !matches!(node.vis, Visibility::Inherited) {
-                return true;
+            AstEvent::ItemMod(node) => {
+                if node.ident != mod_name {
+                    return false;
+                }
+                found_any = true;
+                if !matches!(node.vis, Visibility::Inherited) {
+                    return true;
+                }
+                let has_pub_trait = node.content.as_ref().is_some_and(|(_, items)| {
+                    items.iter().any(|item| {
+                        matches!(
+                            item,
+                            Item::Trait(tr)
+                                if tr.ident == trait_name
+                                    && matches!(tr.vis, Visibility::Public(_))
+                        )
+                    })
+                });
+                !has_pub_trait
             }
-            let has_pub_trait = node.content.as_ref().is_some_and(|(_, items)| {
-                items.iter().any(|item| {
-                    matches!(
-                        item,
-                        Item::Trait(tr)
-                            if tr.ident == trait_name
-                                && matches!(tr.vis, Visibility::Public(_))
-                    )
-                })
-            });
-            !has_pub_trait
+            _ => false,
         });
         found_any && !failed
     }

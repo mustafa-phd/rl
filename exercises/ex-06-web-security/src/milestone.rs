@@ -260,15 +260,48 @@ pub struct GatewayRequest<'a> {
     pub influencing_headers: &'a [&'a str],
 }
 
-/// قرار البوابة الأمنية عند نجاح الفحص.
+/// قرار البوابة الأمنية عند نجاح الفحص (بحقول خاصة وموصلات للقراءة فقط لمنع التزوير الخارجي).
+///
+/// محاولة بناء حقول `AdmittedRequest` مباشرةً من خارج الحزمة تفشل وقت الترجمة (`E0451`):
+/// ```compile_fail,E0451
+/// use ex_06_web_security::milestone::AdmittedRequest;
+///
+/// fn forge() -> AdmittedRequest {
+///     AdmittedRequest {
+///         resolved_upload_path: None,
+///         sanitized_order_by: None,
+///         canonical_cache_key: None,
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdmittedRequest {
     /// المسار المحلول الآمن إن وُجد `upload_relative_path`.
-    pub resolved_upload_path: Option<PathBuf>,
+    resolved_upload_path: Option<PathBuf>,
     /// عبارة `ORDER BY` الآمنة إن وُجدت `order_by`.
-    pub sanitized_order_by: Option<String>,
+    sanitized_order_by: Option<String>,
     /// مفتاح الكاش المعياري للطلبات العامة (`actor.is_none()`) من نوع `GET`/`HEAD`؛ و `None` للطلبات المصادَق عليها أو المغيِّرة للحالة.
-    pub canonical_cache_key: Option<String>,
+    canonical_cache_key: Option<String>,
+}
+
+impl AdmittedRequest {
+    /// يعيد المسار المحلول الآمن إن وُجد `upload_relative_path`.
+    #[must_use]
+    pub fn resolved_upload_path(&self) -> Option<&Path> {
+        self.resolved_upload_path.as_deref()
+    }
+
+    /// يعيد عبارة `ORDER BY` الآمنة إن وُجدت `order_by`.
+    #[must_use]
+    pub fn sanitized_order_by(&self) -> Option<&str> {
+        self.sanitized_order_by.as_deref()
+    }
+
+    /// يعيد مفتاح الكاش المعياري للطلبات العامة (`GET`/`HEAD`) إن وُجد.
+    #[must_use]
+    pub fn canonical_cache_key(&self) -> Option<&str> {
+        self.canonical_cache_key.as_deref()
+    }
 }
 
 /// أسباب الرفض الحتمية لبوابة القبول والسياسة الأمنية.

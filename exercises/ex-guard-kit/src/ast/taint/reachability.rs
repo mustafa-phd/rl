@@ -12,9 +12,11 @@ use super::reachability_helpers::{
     LocalFnScope, ReachabilityCtx, call_invokes_closure_arg, collect_block_local_fns,
 };
 
+use super::const_eval::{
+    bind_local_const_bool, expr_const_bool_in, expr_is_unconditional_terminator_in,
+};
 use super::reachability_loops::{
-    expr_const_bool, expr_is_statically_dead_option_or_result_combinator,
-    expr_is_statically_live_option_or_result, expr_is_unconditional_terminator,
+    expr_is_statically_dead_option_or_result_combinator, expr_is_statically_live_option_or_result,
 };
 
 use super::reachability_loops::{
@@ -227,7 +229,7 @@ pub(super) fn expr_contains_reachable_call(
             ) {
                 return true;
             }
-            match expr_const_bool(&eif.cond) {
+            match expr_const_bool_in(&eif.cond, &ctx.const_bools) {
                 Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
                     expr_contains_reachable_call(
                         eb,
@@ -272,7 +274,7 @@ pub(super) fn expr_contains_reachable_call(
             }
         }
         Expr::While(ew) => {
-            let cond_is_false = expr_const_bool(&ew.cond) == Some(false);
+            let cond_is_false = expr_const_bool_in(&ew.cond, &ctx.const_bools) == Some(false);
             let cond_depth = if cond_is_false {
                 loop_depth
             } else {
@@ -377,7 +379,7 @@ pub(super) fn expr_contains_reachable_call(
                     ) {
                         return true;
                     }
-                    if expr_const_bool(guard) == Some(false) {
+                    if expr_const_bool_in(guard, &ctx.const_bools) == Some(false) {
                         return false;
                     }
                 }
@@ -450,6 +452,8 @@ pub(super) fn block_contains_reachable_call_inner(
         }
     };
 
+    let bool_cp = ctx.const_bools.enter_scope();
+    let mut matched = false;
     let len = block.stmts.len();
     for (idx, stmt) in block.stmts.iter().enumerate() {
         let is_last = idx + 1 == len;
@@ -465,7 +469,8 @@ pub(super) fn block_contains_reachable_call_inner(
                         local_fns,
                         ctx,
                     ) {
-                        return true;
+                        matched = true;
+                        break;
                     }
                     if let Some((_, diverge)) = &init.diverge
                         && expr_contains_reachable_call(
@@ -478,9 +483,15 @@ pub(super) fn block_contains_reachable_call_inner(
                             ctx,
                         )
                     {
-                        return true;
+                        matched = true;
+                        break;
                     }
                 }
+                bind_local_const_bool(
+                    &mut ctx.const_bools,
+                    &local.pat,
+                    local.init.as_ref().map(|i| i.expr.as_ref()),
+                );
             }
             Stmt::Expr(expr, semi) => {
                 let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
@@ -493,16 +504,18 @@ pub(super) fn block_contains_reachable_call_inner(
                     local_fns,
                     ctx,
                 ) {
-                    return true;
+                    matched = true;
+                    break;
                 }
-                if expr_is_unconditional_terminator(expr) {
+                if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
                     break;
                 }
             }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
-    false
+    ctx.const_bools.leave_scope(bool_cp);
+    matched
 }
 
 /// يتحقق من وجود استدعاء قابل للوصول للدالة/الأسلوب `callee` خارج الفروع الميتة ساكنًا

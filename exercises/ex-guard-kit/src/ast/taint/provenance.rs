@@ -1,0 +1,145 @@
+//! قائمة السماح الصارمة لتتبّع أصل المؤشّر (`strict_pointer_provenance`).
+//!
+//! في وضع تتبّع أصل المؤشّر الصارم يُسمح فقط بانتقال التلوّث عبر:
+//! - المعرّفات البذرية والمتغيّرات المحلية الملوَّثة (`Expr::Path`).
+//! - التحويلات الشفافة (`Expr::Paren`، `Expr::Group`، `Expr::Cast`).
+//! - الكتل وتدفق التحكم المحكوم بجميع الفروع الحيّة (`Expr::Block`، `Expr::Unsafe`، `Expr::If`، `Expr::Match`، `Expr::Loop`).
+//! - المراجع والعناوين الخام المتجذّرة مباشرةً في بذرة (`&self.inner`، `&raw const self.inner`).
+//! - حقول البنى وإسقاط الصفوف المُتتبَّعة مباشرةً (`(p, decoy).0` أو `self.0`).
+//! - `with_addr` و`map_addr` بهوية عنوان غير مُعدَّلة، وأساليب تحويل/استخراج المؤشّر الآمنة (`get`, `cast`, `cast_const`, `cast_mut`, `as_ptr`, `as_mut_ptr`, `as_non_null_ptr`).
+//!
+//! تُرفض افتراضيًا أي استدعاءات دوال اعتباطية (`Expr::Call`) أو فهرسة (`Expr::Index`)
+//! أو صفوف مربوطة بـ `let` غير متتبَّعة أو عمليات حسابية/بتّية أو فك مرجعية خام `*ptr`.
+
+use syn::{Expr, Member};
+
+use super::expr_taint::{TaintKind, expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
+use super::value_taint::{
+    TaintLookup, TaintQueryConfig, combine_taint_kinds, eval_block_tail_taint, eval_if_taint,
+    expr_root_is_seed_ident,
+};
+use super::value_taint_control::{
+    eval_loop_taint, eval_map_addr_taint, eval_match_taint, expr_is_unmodified_provenance_addr,
+};
+
+const SAFE_PTR_CAST_METHODS: &[&str] = &[
+    "get",
+    "cast",
+    "cast_const",
+    "cast_mut",
+    "as_ptr",
+    "as_mut_ptr",
+    "as_non_null_ptr",
+];
+
+const SAFE_PTR_FREE_ACCESSORS: &[&str] = &["get", "as_ptr", "as_mut_ptr", "as_non_null_ptr"];
+const SAFE_PTR_FREE_REF_CONSTRUCTORS: &[&str] = &["from_ref", "from_mut"];
+
+pub(super) fn eval_strict_pointer_provenance(
+    expr: &Expr,
+    locals: &TaintLookup<'_>,
+    cfg: &TaintQueryConfig<'_>,
+) -> Option<TaintKind> {
+    match expr {
+        Expr::Paren(ep) => eval_strict_pointer_provenance(&ep.expr, locals, cfg),
+        Expr::Group(eg) => eval_strict_pointer_provenance(&eg.expr, locals, cfg),
+        Expr::Cast(ec) => eval_strict_pointer_provenance(&ec.expr, locals, cfg),
+        Expr::Block(eb) => eval_block_tail_taint(&eb.block, locals, None, cfg),
+        Expr::Unsafe(eu) => eval_block_tail_taint(&eu.block, locals, None, cfg),
+        Expr::If(eif) => eval_if_taint(eif, locals, cfg),
+        Expr::Match(em) => eval_match_taint(em, locals, cfg),
+        Expr::Loop(el) => eval_loop_taint(el, locals, cfg),
+        Expr::Path(ep) => ep
+            .path
+            .get_ident()
+            .and_then(|id| locals.lookup(id).flatten()),
+        Expr::Reference(er) => {
+            if expr_root_is_seed_ident(&er.expr, cfg.seed_idents) {
+                eval_strict_pointer_provenance(&er.expr, locals, cfg)
+            } else {
+                None
+            }
+        }
+        Expr::RawAddr(er) => {
+            if expr_root_is_seed_ident(&er.expr, cfg.seed_idents) {
+                eval_strict_pointer_provenance(&er.expr, locals, cfg)
+            } else {
+                None
+            }
+        }
+        Expr::Field(ef) => match &ef.member {
+            Member::Named(id) => {
+                if cfg.source_fields.iter().any(|&f| id == f) {
+                    Some(TaintKind::SecretSlice)
+                } else {
+                    eval_strict_pointer_provenance(&ef.base, locals, cfg)
+                }
+            }
+            Member::Unnamed(idx) => {
+                if let Expr::Tuple(tuple) = unwrap_expr_and_single_tail_block(&ef.base) {
+                    return tuple
+                        .elems
+                        .iter()
+                        .nth(idx.index as usize)
+                        .and_then(|elem| eval_strict_pointer_provenance(elem, locals, cfg));
+                }
+                if expr_root_is_seed_ident(&ef.base, cfg.seed_idents) {
+                    return eval_strict_pointer_provenance(&ef.base, locals, cfg);
+                }
+                None
+            }
+        },
+        Expr::MethodCall(mc) => {
+            if mc.method == "with_addr" {
+                if mc.args.len() == 1
+                    && let Some(recv_kind) =
+                        eval_strict_pointer_provenance(&mc.receiver, locals, cfg)
+                    && let Some(addr_kind) =
+                        expr_is_unmodified_provenance_addr(&mc.args[0], locals, cfg)
+                {
+                    return Some(combine_taint_kinds(recv_kind, addr_kind));
+                }
+                return None;
+            }
+            if mc.method == "map_addr" {
+                if mc.args.len() == 1 {
+                    return eval_map_addr_taint(&mc.receiver, &mc.args[0], locals, cfg);
+                }
+                return None;
+            }
+            if mc.args.is_empty() && SAFE_PTR_CAST_METHODS.iter().any(|&m| mc.method == m) {
+                return eval_strict_pointer_provenance(&mc.receiver, locals, cfg);
+            }
+            None
+        }
+        Expr::Call(ec) => {
+            if expr_call_last_ident_in(ec, &["with_addr"]) {
+                if ec.args.len() == 2
+                    && let Some(ptr_kind) = eval_strict_pointer_provenance(&ec.args[0], locals, cfg)
+                    && let Some(addr_kind) =
+                        expr_is_unmodified_provenance_addr(&ec.args[1], locals, cfg)
+                {
+                    return Some(combine_taint_kinds(ptr_kind, addr_kind));
+                }
+                return None;
+            }
+            if expr_call_last_ident_in(ec, &["map_addr"]) {
+                if ec.args.len() == 2 {
+                    return eval_map_addr_taint(&ec.args[0], &ec.args[1], locals, cfg);
+                }
+                return None;
+            }
+            if ec.args.len() == 1 && expr_call_last_ident_in(ec, SAFE_PTR_FREE_ACCESSORS) {
+                return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
+            }
+            if ec.args.len() == 1
+                && expr_call_last_ident_in(ec, SAFE_PTR_FREE_REF_CONSTRUCTORS)
+                && expr_root_is_seed_ident(&ec.args[0], cfg.seed_idents)
+            {
+                return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
+            }
+            None
+        }
+        _ => None,
+    }
+}

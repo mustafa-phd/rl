@@ -149,6 +149,16 @@ impl ParsedSource {
         )
     }
 
+    /// يتحقق من وجود تعريف `const <name>` أو `static <name>` إنتاجي في أي موضع بالملف
+    /// (بما في ذلك داخل الوحدات المتداخلة وأجسام الدوال).
+    pub fn has_const_or_static_item(&self, name: &str) -> bool {
+        any_in_file(self.file(), |ev| match ev {
+            AstEvent::ItemConst(node) => node.ident == name,
+            AstEvent::ItemStatic(node) => node.ident == name,
+            _ => false,
+        })
+    }
+
     /// يتحقق من وجود `extern "<abi>" fn <fn_name>` (مع خيار اشتراط `pub`).
     pub fn has_extern_fn(&self, abi: &str, fn_name: &str, require_pub: bool) -> bool {
         any_in_file(self.file(), |ev| {

@@ -42,7 +42,7 @@ impl DrillContract {
                 } => {
                     if !parsed.has_private_mod_with_pub_trait(mod_name, trait_name) {
                         return Err(format!(
-                            "انتهاك خصوصية وحدة الختم في `{label}`: يجب تعريف `mod {mod_name}` خاصة تمامًا (بلا `pub` أو `pub(crate)`) مع `pub trait {trait_name}` بداخلها."
+                            "انتهاك خصوصية وحدة الختم في `{label}`: يجب تعريف `mod {mod_name}` خاصة تمامًا (بلا `pub` أو `pub(crate)`) مع `pub trait {trait_name}` بداخلها دون أي إعادة تصدير عامة (`pub use`) للوحدة أو السمة."
                         ));
                     }
                 }

@@ -222,7 +222,8 @@ impl DrillContract {
     /// يضيف ملف تعريف متكامل لآلة حالة مختومة (`Sealed Typestate`):
     /// - يتحقق من `pub struct <State>(());` لكل حالة في `states`
     /// - يتحقق اختياريًا من `pub trait <Trait>: <Supertrait>` ومن خصوصية وحدة الختم (`mod sealed`
-    ///   برؤية موروثة `Visibility::Inherited` مع `pub trait Sealed`) عند تمرير مسار مؤهّل مثل `sealed::Sealed`
+    ///   برؤية موروثة `Visibility::Inherited` مع `pub trait Sealed` ودون أي `pub use` يعيد تصديرها)
+    ///   عند تمرير مسار مؤهّل مثل `sealed::Sealed`
     /// - يفرض خصوصية جميع حقول البنية المغلّفة `wrapper_struct`
     /// - يفرض اختياريًا عزل `wrapper_struct` داخل وحدة متداخلة (`mod`) بعيدًا عن `main`.
     #[must_use]

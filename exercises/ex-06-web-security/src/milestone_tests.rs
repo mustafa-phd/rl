@@ -83,6 +83,17 @@ fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404
         ast.struct_all_fields_private("ActorContext", &["tenant_id", "user_id", "role", "auth"]),
         "حارس خصوصية حقول ActorContext (tenant_id, user_id, role, auth)"
     );
+    assert!(
+        ast.struct_all_fields_private(
+            "AdmittedRequest",
+            &[
+                "resolved_upload_path",
+                "sanitized_order_by",
+                "canonical_cache_key",
+            ],
+        ),
+        "حارس خصوصية حقول AdmittedRequest (resolved_upload_path, sanitized_order_by, canonical_cache_key)"
+    );
 
     let policy = test_policy();
     let mfa_session = verified_mfa_session();
@@ -90,14 +101,14 @@ fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404
 
     let admitted = evaluate_gateway(&req, &policy).expect("hardened request must pass");
     assert_eq!(
-        admitted.resolved_upload_path,
-        Some(PathBuf::from("/srv/uploads/invoices/t10/inv-1.png"))
+        admitted.resolved_upload_path(),
+        Some(Path::new("/srv/uploads/invoices/t10/inv-1.png"))
     );
     assert_eq!(
-        admitted.sanitized_order_by.as_deref(),
+        admitted.sanitized_order_by(),
         Some("ORDER BY created_at DESC")
     );
-    assert_eq!(admitted.canonical_cache_key, None);
+    assert_eq!(admitted.canonical_cache_key(), None);
 
     // غياب MFA يُرفض قبل التفويض
     let mut no_mfa = req;
@@ -143,7 +154,7 @@ fn milestone_admits_hardened_authenticated_request_and_masks_cross_tenant_as_404
     auth_get.body_len = 0;
     let auth_get_admitted =
         evaluate_gateway(&auth_get, &policy).expect("authenticated GET must pass");
-    assert_eq!(auth_get_admitted.canonical_cache_key, None);
+    assert_eq!(auth_get_admitted.canonical_cache_key(), None);
 
     // طلب غير مصادَق عليه (actor: None) يستهدف موردًا محميًا (target_resource: Some) يُرفض بـ Forbidden
     let mut unauth_resource = auth_get;
@@ -335,7 +346,7 @@ fn milestone_enforces_cache_key_canonicalization_and_response_header_policy() {
 
     let admitted = evaluate_gateway(&public_get, &policy).expect("public GET must pass");
     assert_eq!(
-        admitted.canonical_cache_key.as_deref(),
+        admitted.canonical_cache_key(),
         Some("GET https://app.example.com/docs/security?lang=ar&page=2")
     );
 
@@ -345,8 +356,7 @@ fn milestone_enforces_cache_key_canonicalization_and_response_header_policy() {
     assert_eq!(
         evaluate_gateway(&lower_get, &policy)
             .expect("lowercase public get must pass")
-            .canonical_cache_key
-            .as_deref(),
+            .canonical_cache_key(),
         Some("GET https://app.example.com/docs/security?lang=ar&page=2")
     );
 
@@ -355,8 +365,7 @@ fn milestone_enforces_cache_key_canonicalization_and_response_header_policy() {
     assert_eq!(
         evaluate_gateway(&lower_head, &policy)
             .expect("lowercase public head must pass")
-            .canonical_cache_key
-            .as_deref(),
+            .canonical_cache_key(),
         Some("HEAD https://app.example.com/docs/security?lang=ar&page=2")
     );
 

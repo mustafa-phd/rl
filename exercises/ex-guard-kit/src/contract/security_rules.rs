@@ -24,6 +24,13 @@ pub(crate) fn eval_volatile_mmio_fn(
             "انتهاك التظليل في `{label}`: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
         ));
     }
+    if parsed.has_const_or_static_item("read_volatile")
+        || parsed.has_const_or_static_item("write_volatile")
+    {
+        return Err(format!(
+            "انتهاك التظليل في `{label}`: يُمنع تعريف ثابت (`const`) أو متغير ساكن (`static`) باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
+        ));
+    }
     let body = parsed.unique_fn_body(label, fn_name)?;
     if body.has_local_binding("read_volatile") || body.has_local_binding("write_volatile") {
         return Err(format!(
@@ -61,7 +68,7 @@ pub(crate) fn eval_volatile_mmio_fn(
         .map(|p| [p.as_str()])
         .collect();
     let group_slices: Vec<&[&str]> = required_groups.iter().map(|g| g.as_slice()).collect();
-    if !body.has_unsafe_call_with_all_tainted_args(&[intrinsic], &group_slices) {
+    if !body.has_unsafe_call_with_all_tainted_args_in_source(parsed, &[intrinsic], &group_slices) {
         return Err(format!(
             "انتهاك تدفّق MMIO في `{label}`: يجب أن تتدفّق المعاملات المطلوبة معًا إلى استدعاء `{intrinsic}` واحد داخل كتلة `unsafe {{ ... }}` في `{fn_name}`."
         ));

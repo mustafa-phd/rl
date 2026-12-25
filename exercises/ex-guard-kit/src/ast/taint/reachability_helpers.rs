@@ -9,15 +9,17 @@ use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::super::{
     ParsedSource, collect_alias_candidates, collect_pat_idents, unwrap_transparent_expr,
 };
+use super::const_eval::{
+    ConstBoolScope, bind_local_const_bool, expr_const_bool_in, expr_is_unconditional_terminator_in,
+};
 use super::expr_taint::{
     MAX_HELPER_DEPTH, expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
 };
 use super::flow::expr_is_statically_empty_range;
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
-    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS, expr_const_bool,
+    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS,
     expr_is_statically_dead_option_or_result_combinator, expr_is_statically_live_option_or_result,
-    expr_is_unconditional_terminator,
 };
 
 const FN_TRAIT_CALL_METHODS: &[&str] = &["call_once", "call_mut", "call"];
@@ -26,6 +28,7 @@ pub(super) struct ReachabilityCtx<'src> {
     file_source: Option<&'src ParsedSource>,
     visited: HashSet<usize>,
     helper_depth: usize,
+    pub(super) const_bools: ConstBoolScope,
 }
 
 impl<'src> ReachabilityCtx<'src> {
@@ -36,6 +39,7 @@ impl<'src> ReachabilityCtx<'src> {
             file_source,
             visited,
             helper_depth: 0,
+            const_bools: ConstBoolScope::new(),
         }
     }
 }
@@ -244,7 +248,7 @@ fn expr_invokes_param_reachably(
             if expr_invokes_param_reachably(&eif.cond, param_names, false, local_fns, ctx) {
                 return true;
             }
-            match expr_const_bool(&eif.cond) {
+            match expr_const_bool_in(&eif.cond, &ctx.const_bools) {
                 Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
                     expr_invokes_param_reachably(eb, param_names, iter_consumed, local_fns, ctx)
                 }),
@@ -272,7 +276,7 @@ fn expr_invokes_param_reachably(
             if expr_invokes_param_reachably(&ew.cond, param_names, false, local_fns, ctx) {
                 return true;
             }
-            if expr_const_bool(&ew.cond) == Some(false) {
+            if expr_const_bool_in(&ew.cond, &ctx.const_bools) == Some(false) {
                 return false;
             }
             block_invokes_param_reachably(&ew.body, param_names, false, local_fns, ctx)
@@ -303,7 +307,7 @@ fn expr_invokes_param_reachably(
                         if expr_invokes_param_reachably(guard, param_names, false, local_fns, ctx) {
                             return true;
                         }
-                        if expr_const_bool(guard) == Some(false) {
+                        if expr_const_bool_in(guard, &ctx.const_bools) == Some(false) {
                             return false;
                         }
                     }
@@ -355,7 +359,9 @@ fn block_invokes_param_reachably(
         }
     };
 
+    let bool_cp = ctx.const_bools.enter_scope();
     let mut active_names: Vec<String> = param_names.to_vec();
+    let mut matched = false;
     let len = block.stmts.len();
     for (idx, stmt) in block.stmts.iter().enumerate() {
         let is_last = idx + 1 == len;
@@ -369,7 +375,8 @@ fn block_invokes_param_reachably(
                         local_fns,
                         ctx,
                     ) {
-                        return true;
+                        matched = true;
+                        break;
                     }
                     if let Some((_, diverge)) = &init.diverge
                         && expr_invokes_param_reachably(
@@ -380,7 +387,8 @@ fn block_invokes_param_reachably(
                             ctx,
                         )
                     {
-                        return true;
+                        matched = true;
+                        break;
                     }
                     let mut bound = Vec::new();
                     collect_pat_idents(&local.pat, &mut bound);
@@ -390,21 +398,28 @@ fn block_invokes_param_reachably(
                         active_names.retain(|name| !bound.iter().any(|b| b == name));
                     }
                 }
+                bind_local_const_bool(
+                    &mut ctx.const_bools,
+                    &local.pat,
+                    local.init.as_ref().map(|i| i.expr.as_ref()),
+                );
             }
             Stmt::Expr(expr, semi) => {
                 let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
                 if expr_invokes_param_reachably(expr, &active_names, expr_consumed, local_fns, ctx)
                 {
-                    return true;
+                    matched = true;
+                    break;
                 }
-                if expr_is_unconditional_terminator(expr) {
+                if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
                     break;
                 }
             }
             Stmt::Item(_) | Stmt::Macro(_) => {}
         }
     }
-    false
+    ctx.const_bools.leave_scope(bool_cp);
+    matched
 }
 
 fn helper_body_invokes_param_at(
@@ -425,8 +440,10 @@ fn helper_body_invokes_param_at(
         return false;
     }
     ctx.helper_depth += 1;
+    let saved_bools = std::mem::take(&mut ctx.const_bools);
     let invoked =
         block_invokes_param_reachably(block, &param_names, false, &LocalFnScope::Empty, ctx);
+    ctx.const_bools = saved_bools;
     ctx.helper_depth -= 1;
     ctx.visited.remove(&block_id);
     invoked

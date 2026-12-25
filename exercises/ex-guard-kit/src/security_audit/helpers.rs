@@ -191,9 +191,19 @@ pub(super) fn is_auth_fn_name(name: &str) -> bool {
 pub(super) fn is_auth_transition_fn_name(name: &str) -> bool {
     matches!(
         name,
-        "pass_primary" | "elevate" | "verify_mfa" | "grant_admin" | "authenticate"
+        "pass_primary"
+            | "elevate"
+            | "verify_mfa"
+            | "verify_password"
+            | "verify_totp"
+            | "verify_otp"
+            | "complete_mfa"
+            | "grant_admin"
+            | "authenticate"
     ) || name.starts_with("pass_primary_")
         || name.starts_with("elevate_")
+        || name.starts_with("verify_password_")
+        || name.starts_with("verify_mfa_")
         || name.starts_with("grant_admin_")
 }
 

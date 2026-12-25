@@ -3,7 +3,7 @@
 
 use std::ops::ControlFlow;
 
-use proc_macro2::{Delimiter, Ident, Literal, TokenStream, TokenTree};
+use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{Block, Expr, File, Stmt, Token};
@@ -242,21 +242,24 @@ where
     ControlFlow::Continue(())
 }
 
-/// يتحقق مما إذا كان العنصر عند `idx` يبدأ كتلة `unsafe { ... }` ويعيد معرّف `unsafe` للحفاظ على موقعه.
+/// يتحقق مما إذا كان العنصر عند `idx` يبدأ كتلة `unsafe { ... }` أو يهرّب رمز `unsafe`
+/// داخل استدعاء ماكرو (مثل `run_u!(unsafe, *p)`) ويعيد معرّف `unsafe` للحفاظ على موقعه،
+/// مع استثناء تعريفات `unsafe fn`/`unsafe trait`/`unsafe impl`/`unsafe extern`.
 pub(crate) fn unsafe_block_start_ident(trees: &[TokenTree], idx: usize) -> Option<&Ident> {
     let TokenTree::Ident(id) = trees.get(idx)? else {
         return None;
     };
-    if id == "unsafe"
-        && matches!(
-            trees.get(idx + 1),
-            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace
-        )
-    {
-        Some(id)
-    } else {
-        None
+    if id != "unsafe" {
+        return None;
     }
+    if matches!(
+        trees.get(idx + 1),
+        Some(TokenTree::Ident(next))
+            if next == "fn" || next == "trait" || next == "impl" || next == "extern"
+    ) {
+        return None;
+    }
+    Some(id)
 }
 
 /// يحاول تحليل تحويل `as <Type>` ابتداءً من موضع الكلمة المفتاحية `as` داخل شريحة `TokenTree` خام.

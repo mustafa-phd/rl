@@ -177,7 +177,7 @@ pub(crate) fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usi
         }
     }
 
-    // سلسلة C `c"..."` أو خام `cr#"..."#` (Rust 2021/2024)
+    // سلسلة C `c"..."` أو خام `cr#"..."#` (Rust 2024)
     if b[i] == b'c' {
         if i + 1 < len && b[i + 1] == b'"' {
             return Some(scan_quoted(b, i + 2, b'"'));
