@@ -5821,5 +5821,82 @@ class TestCrossLevelTopicOwnership(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestRustIgnorePositiveAstSafetyAudit(unittest.TestCase):
+    """Verify AST-backed syntax & safety auditing for positive `rust,ignore` blocks."""
+
+    def _run_governance(self, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-10-os-nostd-and-ebpf" / "04-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lesson.write_text(md_body, encoding="utf-8")
+            rust_blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(lesson, md_body)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_lesson_code_block_governance(
+                lesson, md_body, rust_blocks, root, errors
+            )
+            return errors
+
+    def test_rejects_undocumented_unsafe_block_and_unsafe_fn_in_rust_ignore(self) -> None:
+        md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "// [خارجي: يتطلب aya-ebpf]\n"
+            "pub unsafe fn read_reg(p: *const u32) -> u32 {\n"
+            "    unsafe { core::ptr::read_volatile(p) }\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_governance(md)
+        self.assertTrue(
+            any("positive `rust,ignore` block contains `unsafe {`" in e for e in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("declares `unsafe fn read_reg`" in e for e in errors),
+            errors,
+        )
+
+    def test_accepts_documented_unsafe_block_and_if_unsafe_and_unsafe_fn_in_rust_ignore(
+        self,
+    ) -> None:
+        md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "// [خارجي: يتطلب aya-ebpf]\n"
+            "/// # Safety\n"
+            "/// Caller guarantees `p` is valid and aligned.\n"
+            "pub unsafe fn check_reg(p: *const u32) -> bool {\n"
+            "    // SAFETY: pointer validity is guaranteed by the function's safety contract.\n"
+            "    if unsafe { core::ptr::read_volatile(p) } != 0 {\n"
+            "        return true;\n"
+            "    }\n"
+            "    false\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_governance(md)
+        self.assertEqual(errors, [])
+
+    def test_rejects_invalid_rust_syntax_in_positive_rust_ignore(self) -> None:
+        md = (
+            "# Demo\n\n"
+            "```rust,ignore\n"
+            "// [خارجي: يتطلب aya-ebpf]\n"
+            "pub fn broken( {\n"
+            "}\n"
+            "```\n"
+        )
+        errors = self._run_governance(md)
+        self.assertTrue(
+            any("failed `syn` 2 Rust syntax audit" in e for e in errors),
+            errors,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,27 @@ class VerifierMetaLintTests(unittest.TestCase):
                 errors,
             )
 
+    def test_rejects_new_mask_rust_strings_and_comments_syntax_parser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            vdir = root / "scripts" / "verifier"
+            vdir.mkdir(parents=True)
+            (vdir / "new_parser.py").write_text(
+                "import re\n"
+                "from verifier.core import _mask_rust_strings_and_comments\n\n"
+                "_FN_RE = re.compile(r'\\bfn\\s+([a-z_][a-z0-9_]*)\\b')\n\n"
+                "def extract_fns_by_regex(src: str) -> list[str]:\n"
+                "    masked = _mask_rust_strings_and_comments(src)\n"
+                "    return _FN_RE.findall(masked)\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_verifier_meta_lint(root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("verifier-meta-lint", errors[0])
+            self.assertIn("_mask_rust_strings_and_comments", errors[0])
+            self.assertIn("extract_fns_by_regex", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()
