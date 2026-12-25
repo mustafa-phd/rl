@@ -88,12 +88,10 @@ impl<const N: usize> Write for StackLog<N> {
     }
 }
 
-fn main() {
-    let mut log = StackLog::<32>::new();
-    write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
-    println!("{}", log.try_as_str().unwrap());
-    // boot: cpu=0 ok
-}
+let mut log = StackLog::<32>::new();
+write!(&mut log, "boot: cpu={} ok", 0).unwrap(); // تنسيق نصي كامل بدون Heap!
+println!("{}", log.try_as_str().unwrap());
+// boot: cpu=0 ok
 ```
 
 ### نسخة مكتبة `#![no_std]` حقيقية (تُترجَم بـ `--crate-type lib` بلا `std`)
@@ -302,6 +300,27 @@ impl BumpAlloc {
 - **حساب المحاذاة بلا فيضان (`checked_add`):** نُحاذي العنوان وفق `layout.align()` ونجمع `layout.size()` بحساب مفحوص، ونعيد `null_mut()` فور تجاوز `HEAP_SIZE`.
 - **الحفاظ على أصل المؤشّر (`Provenance`):** نشتقّ المؤشّر العائد عبر `base_ptr.add(offset)` من `self.heap.get()` لا بتحويل عدد صحيح خام إلى مؤشّر.
 
+#### 2أ) حساب الإزاحة المحاذاة بلا فيضان (`align_up_checked`)
+
+قبل كتابة حلقة `CAS` الذرّية، نعزل حساب المحاذاة وفحص سقف `HEAP_SIZE` في دالة نقية تستخدم `checked_add` لتفادي أي التفاف عددي عند طلبات ضخمة:
+
+```rust
+fn align_up_checked(base: usize, cur: usize, size: usize, align: usize, cap: usize) -> Option<(usize, usize)> {
+    let mask = align - 1; // align مضمون كقوة للعدد 2
+    let aligned = base.checked_add(cur)?.checked_add(mask)? & !mask;
+    let offset = aligned - base;
+    let new_next = offset.checked_add(size)?;
+    (new_next <= cap).then_some((offset, new_next))
+}
+
+assert_eq!(align_up_checked(0x1000, 3, 8, 8, 64), Some((8, 16)));
+assert_eq!(align_up_checked(0x1000, 60, 8, 8, 64), None);
+```
+
+#### 2ب) تنفيذ `GlobalAlloc` الذرّي عبر `compare_exchange_weak` وأصل المؤشّر
+
+الآن نربط هذا الحساب داخل `BumpAlloc` في `#![no_std]` مع `compare_exchange_weak(Ordering::AcqRel, Ordering::Relaxed)` واشتقاق المؤشّر العائد من `base_ptr.add(offset)` لحفظ `Provenance`:
+
 ```rust
 // [no_std: المرحلة 2 — تنفيذ GlobalAlloc::alloc و dealloc بالمحاذاة وفحص OOM]
 #![no_std]
@@ -314,10 +333,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 const HEAP_SIZE: usize = 64 * 1024;
 
 #[repr(align(16))]
-struct BumpAlloc {
-    heap: UnsafeCell<[u8; HEAP_SIZE]>,
-    next: AtomicUsize,
-}
+struct BumpAlloc { heap: UnsafeCell<[u8; HEAP_SIZE]>, next: AtomicUsize }
 
 // SAFETY: الحجز الذرّي عبر compare_exchange_weak يمنع أي تداخل بين المتزامنين.
 unsafe impl Sync for BumpAlloc {}
@@ -327,35 +343,23 @@ unsafe impl GlobalAlloc for BumpAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         debug_assert!(layout.size() > 0, "GlobalAlloc::alloc forbids zero-sized layouts (UB)");
         let base_ptr = self.heap.get().cast::<u8>();
-        let base = base_ptr as usize;
-        let mask = layout.align() - 1; // layout.align() مضمون كقوة للعدد 2
+        let (base, mask) = (base_ptr as usize, layout.align() - 1);
         loop {
             let cur = self.next.load(Ordering::Relaxed);
-            let Some(raw) = base.checked_add(cur) else { return ptr::null_mut(); };
-            let Some(aligned) = raw.checked_add(mask).map(|a| a & !mask) else {
+            let Some(aligned) = base.checked_add(cur).and_then(|r| r.checked_add(mask)).map(|a| a & !mask) else {
                 return ptr::null_mut();
             };
             let offset = aligned - base;
-            let Some(new_next) = offset.checked_add(layout.size()) else {
-                return ptr::null_mut();
-            };
-            if new_next > HEAP_SIZE {
+            let Some(new_next) = offset.checked_add(layout.size()).filter(|&n| n <= HEAP_SIZE) else {
                 return ptr::null_mut(); // OOM: يتعامل معه try_reserve أو معالج OOM الافتراضي
-            }
-            if self
-                .next
-                .compare_exchange_weak(cur, new_next, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-            {
+            };
+            if self.next.compare_exchange_weak(cur, new_next, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                 // SAFETY: `offset + layout.size() <= HEAP_SIZE` محقّق أعلاه، والمؤشر مشتق من `base_ptr` بمحاذاة `layout.align()`.
                 return unsafe { base_ptr.add(offset) };
             }
         }
     }
-
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        // BumpAlloc لا يستعيد الكتل الفردية؛ في الإنتاج استخدم embedded-alloc (TlsfHeap) أو linked_list_allocator
-    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
 }
 ```
 
@@ -446,21 +450,52 @@ alloc = []      # يسمح بـ Vec/String في بيئات no_std التي تم�
 | **السمات التلقائية (`Send`/`Sync`)** | يسرّب `!Send`/`!Sync` إذا كان `State` غير آمن بين الخيوط | **محايد دائمًا** لأن مؤشّر الدالة `fn() -> State` هو `Send + Sync` دومًا |
 | **التباين (`Variance`)** | متغيّر طرديًا (`Covariant`) مع `State` | متغيّر طرديًا (واستخدم `fn(State) -> State` عند الحاجة إلى **Invariance** صارمة) |
 
-يوضّح المثال القابل للتشغيل التالي النمط نفسه كما في [`examples/level-10-nostd/src/frame.rs`](../examples/level-10-nostd/src/frame.rs):
+### 1. ختم السمة والحالات الصفرية (`mod sealed` و`PhantomData<fn() -> State>`)
+
+نبدأ بتعريف وحدة `mod frame` التي تختم سمة `FrameState` بـ `mod sealed` وتغلق بنّاءَي `Unverified(())` و`Verified(())`، ثم نتحقّق أن حجم علامة الحالة صفر بايت وأن `SecureFrame` يحتفظ بـ `Send + Sync`:
 
 ```rust
 mod frame {
     use core::marker::PhantomData;
-
-    mod sealed {
-        pub trait Sealed {}
-    }
-
+    mod sealed { pub trait Sealed {} }
     pub trait FrameState: sealed::Sealed {}
-
     pub struct Unverified(());
     pub struct Verified(());
+    impl sealed::Sealed for Unverified {}
+    impl sealed::Sealed for Verified {}
+    impl FrameState for Unverified {}
+    impl FrameState for Verified {}
+    pub struct SecureFrame<'a, State: FrameState> {
+        payload: &'a [u8],
+        _state: PhantomData<fn() -> State>,
+    }
+    impl<'a> SecureFrame<'a, Unverified> {
+        pub const fn parse(payload: &'a [u8]) -> Self { Self { payload, _state: PhantomData } }
+        pub const fn len(&self) -> usize { self.payload.len() }
+    }
+}
 
+use core::{marker::PhantomData, mem::size_of};
+fn assert_send_sync<T: Send + Sync>() {}
+
+let raw = frame::SecureFrame::parse(&[0x10u8, 0x20]);
+assert_eq!(raw.len(), 2);
+assert_eq!(size_of::<PhantomData<fn() -> frame::Verified>>(), 0);
+assert_eq!(size_of::<frame::Verified>(), 0);
+assert_send_sync::<frame::SecureFrame<'_, frame::Verified>>();
+```
+
+### 2. انتقال الحالة باستهلاك الملكية (`parse` ← `verify` ← `payload`)
+
+لأن `verify(self, expected_xor)` تستهلك `SecureFrame<'a, Unverified>` بالملكية، لا يمكن إعادة استخدام الإطار غير الموثّق بعد التحقق، ولا تتاح `payload()` إلا بعد استلام `SecureFrame<'a, Verified>` (كما في [`examples/level-10-nostd/src/frame.rs`](../examples/level-10-nostd/src/frame.rs)):
+
+```rust
+mod frame {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait FrameState: sealed::Sealed {}
+    pub struct Unverified(());
+    pub struct Verified(());
     impl sealed::Sealed for Unverified {}
     impl sealed::Sealed for Verified {}
     impl FrameState for Unverified {}
@@ -470,12 +505,8 @@ mod frame {
         payload: &'a [u8],
         _state: PhantomData<fn() -> State>,
     }
-
     impl<'a> SecureFrame<'a, Unverified> {
-        pub const fn parse(payload: &'a [u8]) -> Self {
-            Self { payload, _state: PhantomData }
-        }
-
+        pub const fn parse(payload: &'a [u8]) -> Self { Self { payload, _state: PhantomData } }
         pub fn verify(self, expected_xor: u8) -> Result<SecureFrame<'a, Verified>, ()> {
             let tag = self.payload.iter().fold(0u8, |acc, &b| acc ^ b);
             if tag == expected_xor {
@@ -485,30 +516,16 @@ mod frame {
             }
         }
     }
-
     impl<'a> SecureFrame<'a, Verified> {
-        pub const fn payload(&self) -> &'a [u8] {
-            self.payload
-        }
+        pub const fn payload(&self) -> &'a [u8] { self.payload }
     }
 }
 
-use core::marker::PhantomData;
-use core::mem::size_of;
-use frame::{SecureFrame, Verified};
-
-fn assert_send_sync<T: Send + Sync>() {}
-
-fn main() {
-    let raw = [0x10u8, 0x20];
-    let verified = SecureFrame::parse(&raw).verify(0x30).unwrap();
-    assert_eq!(verified.payload(), &[0x10, 0x20]);
-    assert_eq!(size_of::<PhantomData<fn() -> Verified>>(), 0);
-    assert_eq!(size_of::<Verified>(), 0);
-    assert_send_sync::<SecureFrame<'_, Verified>>();
-    println!("sealed typestate ok");
-    // sealed typestate ok
-}
+let raw = [0x10u8, 0x20];
+let verified = frame::SecureFrame::parse(&raw).verify(0x30).unwrap();
+assert_eq!(verified.payload(), &[0x10, 0x20]);
+println!("sealed typestate ok");
+// sealed typestate ok
 ```
 
 > **لماذا لا تكفي سمة عامة بلا `mod sealed`؟** لو كانت `FrameState` مفتوحة لأمكن لحزمة خارجية تعريف `struct Fake; impl FrameState for Fake {}`، وبتنفيذ `payload()` على `SecureFrame<'a, Verified>` فقط مع حقل خاص `Verified(())` يصبح الطريق الوحيد للوصول إلى الحمولة هو المرور عبر `verify()`.
@@ -550,7 +567,7 @@ println!("x={x}");
 
 ## تحدي
 
-أضف إلى `StackLog<N>` دالتين: `fn append_slice(&mut self, bytes: &[u8]) -> Result<(), ()>` تتحقق من `bytes.len() > N - self.used` قبل أي تعديل لرفض الإدخال الزائد بـ `Err(())` دون كتابة جزئية أو فيضان، ودالة `fn reset(&mut self)` لتفريغ المخزن وإعادة استخدامه؛ ثم اختبرهما بسعة `4` عبر تعبئة جزء من المخزن ورفض شريحة زائدة مع بقاء المحتوى سليمًا، ثم التفريغ وإعادة الكتابة في `main`.
+أضف إلى `StackLog<N>` دالتين: `fn append_slice(&mut self, bytes: &[u8]) -> Result<(), ()>` تتحقق من `bytes.len() > N - self.used` قبل أي تعديل لرفض الإدخال الزائد بـ `Err(())` دون كتابة جزئية أو فيضان، ودالة `fn reset(&mut self)` لتفريغ المخزن وإعادة استخدامه؛ ثم اختبرهما بسعة `4` عبر تعبئة جزء من المخزن ورفض شريحة زائدة مع بقاء المحتوى سليمًا، ثم التفريغ وإعادة الكتابة.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -573,25 +590,20 @@ impl<const N: usize> StackLog<N> {
         Ok(())
     }
 
-    fn reset(&mut self) {
-        self.used = 0;
-    }
-
+    fn reset(&mut self) { self.used = 0; }
     fn as_bytes(&self) -> &[u8] { &self.buf[..self.used] }
 }
 
-fn main() {
-    let mut log = StackLog::<4>::new();
-    assert!(log.append_slice(&[0x10, 0x20]).is_ok());
-    assert!(log.append_slice(&[0x30, 0x40, 0x50]).is_err()); // لا كتابة جزئية عند تجاوز السعة
-    assert_eq!(log.as_bytes(), &[0x10, 0x20]);
-    log.reset();
-    assert_eq!(log.as_bytes(), &[]);
-    assert!(log.append_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
-    assert_eq!(log.as_bytes(), &[0xAA, 0xBB, 0xCC, 0xDD]);
-    println!("stack log slice/reset ok");
-    // stack log slice/reset ok
-}
+let mut log = StackLog::<4>::new();
+assert!(log.append_slice(&[0x10, 0x20]).is_ok());
+assert!(log.append_slice(&[0x30, 0x40, 0x50]).is_err()); // لا كتابة جزئية عند تجاوز السعة
+assert_eq!(log.as_bytes(), &[0x10, 0x20]);
+log.reset();
+assert_eq!(log.as_bytes(), &[]);
+assert!(log.append_slice(&[0xAA, 0xBB, 0xCC, 0xDD]).is_ok());
+assert_eq!(log.as_bytes(), &[0xAA, 0xBB, 0xCC, 0xDD]);
+println!("stack log slice/reset ok");
+// stack log slice/reset ok
 ```
 
 </details>

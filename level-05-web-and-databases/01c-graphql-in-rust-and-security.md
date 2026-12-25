@@ -179,7 +179,7 @@ impl async_graphql::Guard for ScopeGuard {
 
 > **أين تعيش محرّكات الحماية الهجومية الكاملة؟** لتجنّب تضخيم درس المعمارية بمحرّكات تحليل طويلة، فُصلت محرّكات الفحص الهجومي وتفويض الحقول في حزمة مساحة العمل المشتركة والدرس 6.5ج:
 
-- **الحزمة المشتركة:** راجع [`examples/graphql-guard-primitives/src/lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`validate_fragment_graph`، `validate_selection_tree`، `FieldAuthzPolicy`، و`ActorContext`) بجانب `RequestBatchLoader` في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
+- **الحزمة المشتركة:** راجع [`examples/graphql-guard-primitives/src/lib.rs`](../examples/graphql-guard-primitives/src/lib.rs) (`validate_fragment_graph`، `validate_selection_tree`، `FieldAuthzPolicy`، و`ActorContext`) بجانب `RequestBatchLoader` (بحدّ السعة `DEFAULT_MAX_CACHE_ENTRIES` و`with_max_cache_entries` وخطأ `BatchLoaderError::CacheCapacityExceeded`) في [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs).
 - **التشريح الهجومي العميق:** لقنابل المقاطع الماسية وهجمات الأسماء المستعارة وتفويض كل محلّل، راجع المرجع الموحّد في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
 ### خطأ قريب (Near-Miss): مشاركة كاش `DataLoader` واحد عبر مستخدمين مختلفين (تسريب بيانات عبر الجلسات!)
@@ -203,7 +203,7 @@ let _ = fetch_for_user(&mut shared, "tenant-a", 10);
 assert_eq!(fetch_for_user(&mut shared, "tenant-b", 10), "denied", "cross-tenant cache leak!");
 ```
 
-**لماذا يفشل؟** يجب إنشاء مثيل **`DataLoader` جديد لكل طلب HTTP/GraphQL** داخل معالج `Axum` (وإدراجه في `req.data(DataLoader::new(...))`) وليس في حالة التطبيق المشتركة `Arc<AppState>`، وإلا تحوّل كاش التجميع إلى ثغرة **Cross-Tenant Data Leak** وتسريب ذاكرة غير محدود!
+**لماذا يفشل؟** يجب إنشاء مثيل **`DataLoader` جديد لكل طلب HTTP/GraphQL** داخل معالج `Axum` (وإدراجه في `req.data(DataLoader::new(...))`) وليس في `Arc<AppState>`، مع سقف سعة صريح للكاش يرفض الامتلاء بخطأ سعة فوري بدل التخصيص المفتوح، وإلا تحوّل الكاش إلى ثغرة **Cross-Tenant Data Leak** أو استنزاف ذاكرة (`OOM`)!
 
 ---
 
