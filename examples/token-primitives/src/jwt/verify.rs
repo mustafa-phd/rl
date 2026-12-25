@@ -83,18 +83,82 @@ struct BorrowedJwtHeader<'a> {
     kid: Option<&'a str>,
 }
 
+const JWS_SIGN_STACK_SCRATCH_BYTES: usize = 2048;
+
+enum JsonScratchBuf<'a> {
+    Stack { buf: &'a mut [u8], len: usize },
+    Heap(Zeroizing<Vec<u8>>),
+}
+
+impl<'a> JsonScratchBuf<'a> {
+    fn new(stack: &'a mut [u8]) -> Self {
+        Self::Stack { buf: stack, len: 0 }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Stack { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Stack { buf, len } => &buf[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl std::io::Write for JsonScratchBuf<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Stack { buf, len } => {
+                if let Some(end) = len.checked_add(data.len())
+                    && end <= buf.len()
+                {
+                    buf[*len..end].copy_from_slice(data);
+                    *len = end;
+                    return Ok(data.len());
+                }
+                let cap = len
+                    .saturating_add(data.len())
+                    .max(buf.len().saturating_mul(2));
+                let mut heap = Zeroizing::new(Vec::with_capacity(cap));
+                heap.extend_from_slice(&buf[..*len]);
+                heap.extend_from_slice(data);
+                *self = Self::Heap(heap);
+                Ok(data.len())
+            }
+            Self::Heap(vec) => {
+                vec.extend_from_slice(data);
+                Ok(data.len())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn sign_jws_compact_with_writer<const SIG_LEN: usize, H: Serialize, C: Serialize>(
     header: &H,
     claims: &C,
     write_sig: impl FnOnce(&[u8], &mut [u8; SIG_LEN]),
 ) -> Result<SecretString, JwtError> {
-    let mut json_buf = Zeroizing::new(Vec::with_capacity(512));
-    serde_json::to_writer(&mut *json_buf, header).map_err(|_| JwtError::InvalidJson)?;
+    let mut stack_scratch = StackScratch::<JWS_SIGN_STACK_SCRATCH_BYTES>::new();
+    let stack_buf = stack_scratch
+        .init_prefix_zeroed(JWS_SIGN_STACK_SCRATCH_BYTES)
+        .map_err(|_| JwtError::MalformedToken)?;
+    let mut json_buf = JsonScratchBuf::new(stack_buf);
+    serde_json::to_writer(&mut json_buf, header).map_err(|_| JwtError::InvalidJson)?;
     let header_json_end = json_buf.len();
-    serde_json::to_writer(&mut *json_buf, claims).map_err(|_| JwtError::InvalidJson)?;
+    serde_json::to_writer(&mut json_buf, claims).map_err(|_| JwtError::InvalidJson)?;
 
-    let header_json = &json_buf[..header_json_end];
-    let claims_json = &json_buf[header_json_end..];
+    let all_json = json_buf.as_slice();
+    let header_json = &all_json[..header_json_end];
+    let claims_json = &all_json[header_json_end..];
     let header_b64_len =
         base64url_encoded_len(header_json.len()).ok_or(JwtError::MalformedToken)?;
     let claims_b64_len =
@@ -415,5 +479,27 @@ mod tests {
             sign_jws_compact::<64, _, _>(&header, &claims, |_| [0xCDu8; 64]).unwrap();
         assert_eq!(format!("{token:?}"), "SecretString([REDACTED])");
         assert!(!format!("{token:?}").contains(token.as_str()));
+    }
+
+    #[test]
+    fn sign_jws_compact_spills_to_zeroized_heap_when_payload_exceeds_stack_scratch() {
+        let key = Hs256Key::new([0x5Au8; 32]);
+        let mut claims = sample_hs256_claims();
+        claims.sub = "u".repeat(JWS_SIGN_STACK_SCRATCH_BYTES + 512);
+        let policy = JwtValidationPolicy::strict(
+            "https://auth.example.test",
+            "api.example.test",
+            Some("JWT"),
+            1_700_000_100,
+            0,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        )
+        .with_pinned_kid("k-big");
+
+        let token = sign_jwt_hs256(&key, Some("k-big"), Some("JWT"), &claims)
+            .expect("oversized claims should succeed via zeroized heap fallback");
+        let verified = verify_jwt_hs256(token.as_str(), &key, &policy)
+            .expect("oversized signed token should verify cleanly");
+        assert_eq!(verified, claims);
     }
 }

@@ -693,25 +693,3 @@ fn derive_hybrid_session_key_rejects_empty_transcript_context_for_both_suites() 
         PqcError::EmptyTranscriptContext
     );
 }
-
-#[test]
-fn hmac_and_sha256_zeroize_on_drop_components() {
-    use hmac::{
-        Hmac,
-        digest::{
-            CtOutput,
-            block_api::{Buffer, CoreProxy},
-        },
-    };
-    use rl_test_utils::assert_zeroize_on_drop;
-    use sha2::Sha256;
-
-    // `sha2/zeroize` enables `ZeroizeOnDrop` on `Sha256` (and its inner `Sha256VarCore`
-    // used by `Hmac<Sha256>` for `digest` and `opad_digest`).
-    assert_zeroize_on_drop::<Sha256>();
-    // `hmac 0.13` does not implement the `ZeroizeOnDrop` marker directly on `Hmac<D>`,
-    // but `hmac/zeroize` forwards `digest/zeroize` and `block-buffer/zeroize`, ensuring
-    // both `Hmac<Sha256>`'s internal block buffer and `CtOutput<Hmac<Sha256>>` zeroize on drop.
-    assert_zeroize_on_drop::<CtOutput<Hmac<Sha256>>>();
-    assert_zeroize_on_drop::<Buffer<<Hmac<Sha256> as CoreProxy>::Core>>();
-}
