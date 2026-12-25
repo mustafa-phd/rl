@@ -140,5 +140,11 @@ pub fn verify_volatile_wait_ready_guard(
                 .to_string(),
         );
     }
+    if !body.contains_all_reachable_calls_in_same_loop(&["read", "spin_loop"]) {
+        return Err(
+            "انتهاك الانتظار النشط: يجب أن تستدعي `VolatileReg::wait_ready` كلًا من `self.read()` و`core::hint::spin_loop()` داخل نفس الحلقة النشطة القابلة للوصول (وليس في حلقتين منفصلتين)."
+                .to_string(),
+        );
+    }
     Ok(())
 }

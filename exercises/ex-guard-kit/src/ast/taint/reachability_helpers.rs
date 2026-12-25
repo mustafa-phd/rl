@@ -13,9 +13,11 @@ use super::expr_taint::{
     MAX_HELPER_DEPTH, expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
 };
 use super::flow::expr_is_statically_empty_range;
-use super::reachability::{
-    EMPTY_PRUNABLE_ITER_METHODS, INVOKING_CLOSURE_PRIMITIVES, expr_const_bool,
-    expr_is_unconditional_terminator,
+use super::reachability_loops::{
+    CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
+    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS,
+    expr_const_bool, expr_is_statically_dead_option_or_result_combinator,
+    expr_is_statically_live_option_or_result, expr_is_unconditional_terminator,
 };
 
 const FN_TRAIT_CALL_METHODS: &[&str] = &["call_once", "call_mut", "call"];
@@ -122,10 +124,17 @@ fn helper_sig_param_names_at(sig: &Signature, arg_idx: usize) -> Vec<String> {
 fn expr_invokes_param_reachably(
     expr: &Expr,
     param_names: &[String],
+    iter_consumed: bool,
     local_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
 ) -> bool {
     match expr {
+        Expr::Paren(ep) => {
+            expr_invokes_param_reachably(&ep.expr, param_names, iter_consumed, local_fns, ctx)
+        }
+        Expr::Group(eg) => {
+            expr_invokes_param_reachably(&eg.expr, param_names, iter_consumed, local_fns, ctx)
+        }
         Expr::Call(ec) => {
             if expr_matches_param_ident(&ec.func, param_names) {
                 return true;
@@ -139,37 +148,43 @@ fn expr_invokes_param_reachably(
                 return true;
             }
             if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
-                return ec
-                    .args
-                    .iter()
-                    .any(|arg| expr_invokes_param_reachably(arg, param_names, local_fns, ctx))
-                    || expr_invokes_param_reachably(&closure.body, param_names, local_fns, ctx);
+                return ec.args.iter().any(|arg| {
+                    expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx)
+                }) || expr_invokes_param_reachably(
+                    &closure.body,
+                    param_names,
+                    false,
+                    local_fns,
+                    ctx,
+                );
             }
-            let is_allowlisted = expr_call_last_ident_in(ec, INVOKING_CLOSURE_PRIMITIVES);
-            if is_allowlisted
-                && ec
-                    .args
-                    .iter()
-                    .any(|arg| expr_matches_param_ident(arg, param_names))
-            {
-                return true;
-            }
-            if expr_invokes_param_reachably(&ec.func, param_names, local_fns, ctx) {
+            let allow_primitive = expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
+                || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS));
+            if expr_invokes_param_reachably(&ec.func, param_names, false, local_fns, ctx) {
                 return true;
             }
             for (idx, arg) in ec.args.iter().enumerate() {
-                if expr_matches_param_ident(arg, param_names)
-                    && call_invokes_closure_arg(ec, idx, local_fns, ctx)
-                {
+                let invoked_by_callee =
+                    match call_invokes_closure_arg(ec, idx, local_fns, ctx) {
+                        Some(invoked) => invoked,
+                        None => allow_primitive,
+                    };
+                if expr_matches_param_ident(arg, param_names) && invoked_by_callee {
                     return true;
                 }
                 if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-                    && (is_allowlisted || call_invokes_closure_arg(ec, idx, local_fns, ctx))
-                    && expr_invokes_param_reachably(&closure.body, param_names, local_fns, ctx)
+                    && invoked_by_callee
+                    && expr_invokes_param_reachably(
+                        &closure.body,
+                        param_names,
+                        false,
+                        local_fns,
+                        ctx,
+                    )
                 {
                     return true;
                 }
-                if expr_invokes_param_reachably(arg, param_names, local_fns, ctx) {
+                if expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx) {
                     return true;
                 }
             }
@@ -181,19 +196,42 @@ fn expr_invokes_param_reachably(
             {
                 return true;
             }
-            if expr_invokes_param_reachably(&mc.receiver, param_names, local_fns, ctx) {
+            let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
+            let receiver_consumed =
+                (iter_consumed || is_consuming) && !expr_is_statically_empty_range(&mc.receiver);
+            if expr_invokes_param_reachably(
+                &mc.receiver,
+                param_names,
+                receiver_consumed,
+                local_fns,
+                ctx,
+            ) {
                 return true;
             }
-            let is_allowlisted = INVOKING_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+            let method_name = mc.method.to_string();
+            let dead_combinator =
+                expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name);
+            let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+            let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
+            let is_invoking = is_eager
+                || (is_lazy_adapter
+                    && (iter_consumed
+                        || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
             let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
                 && expr_is_statically_empty_range(&mc.receiver);
-            if is_allowlisted && !empty_iter {
+            if is_invoking && !empty_iter && !dead_combinator {
                 for arg in &mc.args {
                     if expr_matches_param_ident(arg, param_names) {
                         return true;
                     }
                     if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-                        && expr_invokes_param_reachably(&closure.body, param_names, local_fns, ctx)
+                        && expr_invokes_param_reachably(
+                            &closure.body,
+                            param_names,
+                            false,
+                            local_fns,
+                            ctx,
+                        )
                     {
                         return true;
                     }
@@ -201,73 +239,95 @@ fn expr_invokes_param_reachably(
             }
             mc.args
                 .iter()
-                .any(|arg| expr_invokes_param_reachably(arg, param_names, local_fns, ctx))
+                .any(|arg| expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx))
         }
         Expr::If(eif) => {
-            if expr_invokes_param_reachably(&eif.cond, param_names, local_fns, ctx) {
+            if expr_invokes_param_reachably(&eif.cond, param_names, false, local_fns, ctx) {
                 return true;
             }
             match expr_const_bool(&eif.cond) {
                 Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-                    expr_invokes_param_reachably(eb, param_names, local_fns, ctx)
+                    expr_invokes_param_reachably(eb, param_names, iter_consumed, local_fns, ctx)
                 }),
-                Some(true) => {
-                    block_invokes_param_reachably(&eif.then_branch, param_names, local_fns, ctx)
-                }
+                Some(true) => block_invokes_param_reachably(
+                    &eif.then_branch,
+                    param_names,
+                    iter_consumed,
+                    local_fns,
+                    ctx,
+                ),
                 None => {
-                    block_invokes_param_reachably(&eif.then_branch, param_names, local_fns, ctx)
-                        || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-                            expr_invokes_param_reachably(eb, param_names, local_fns, ctx)
-                        })
+                    block_invokes_param_reachably(
+                        &eif.then_branch,
+                        param_names,
+                        iter_consumed,
+                        local_fns,
+                        ctx,
+                    ) || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
+                        expr_invokes_param_reachably(eb, param_names, iter_consumed, local_fns, ctx)
+                    })
                 }
             }
         }
         Expr::While(ew) => {
-            if expr_invokes_param_reachably(&ew.cond, param_names, local_fns, ctx) {
+            if expr_invokes_param_reachably(&ew.cond, param_names, false, local_fns, ctx) {
                 return true;
             }
             if expr_const_bool(&ew.cond) == Some(false) {
                 return false;
             }
-            block_invokes_param_reachably(&ew.body, param_names, local_fns, ctx)
+            block_invokes_param_reachably(&ew.body, param_names, false, local_fns, ctx)
         }
         Expr::ForLoop(ef) => {
-            if expr_invokes_param_reachably(&ef.expr, param_names, local_fns, ctx) {
+            let non_empty = !expr_is_statically_empty_range(&ef.expr);
+            if expr_invokes_param_reachably(&ef.expr, param_names, non_empty, local_fns, ctx) {
                 return true;
             }
-            if expr_is_statically_empty_range(&ef.expr) {
+            if !non_empty {
                 return false;
             }
-            block_invokes_param_reachably(&ef.body, param_names, local_fns, ctx)
+            block_invokes_param_reachably(&ef.body, param_names, false, local_fns, ctx)
         }
-        Expr::Loop(el) => block_invokes_param_reachably(&el.body, param_names, local_fns, ctx),
-        Expr::Block(eb) => block_invokes_param_reachably(&eb.block, param_names, local_fns, ctx),
-        Expr::Unsafe(eu) => block_invokes_param_reachably(&eu.block, param_names, local_fns, ctx),
+        Expr::Loop(el) => {
+            block_invokes_param_reachably(&el.body, param_names, false, local_fns, ctx)
+        }
+        Expr::Block(eb) => {
+            block_invokes_param_reachably(&eb.block, param_names, iter_consumed, local_fns, ctx)
+        }
+        Expr::Unsafe(eu) => {
+            block_invokes_param_reachably(&eu.block, param_names, iter_consumed, local_fns, ctx)
+        }
         Expr::Match(em) => {
-            expr_invokes_param_reachably(&em.expr, param_names, local_fns, ctx)
+            expr_invokes_param_reachably(&em.expr, param_names, false, local_fns, ctx)
                 || em.arms.iter().any(|arm| {
                     if let Some((_, guard)) = &arm.guard {
-                        if expr_invokes_param_reachably(guard, param_names, local_fns, ctx) {
+                        if expr_invokes_param_reachably(guard, param_names, false, local_fns, ctx) {
                             return true;
                         }
                         if expr_const_bool(guard) == Some(false) {
                             return false;
                         }
                     }
-                    expr_invokes_param_reachably(&arm.body, param_names, local_fns, ctx)
+                    expr_invokes_param_reachably(
+                        &arm.body,
+                        param_names,
+                        iter_consumed,
+                        local_fns,
+                        ctx,
+                    )
                 })
         }
         Expr::Closure(_) => false,
         _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
             AstEvent::Expr(child) => {
-                if expr_invokes_param_reachably(child, param_names, local_fns, ctx) {
+                if expr_invokes_param_reachably(child, param_names, false, local_fns, ctx) {
                     WalkAction::Break
                 } else {
                     WalkAction::SkipChildren
                 }
             }
             AstEvent::Block(b) => {
-                if block_invokes_param_reachably(b, param_names, local_fns, ctx) {
+                if block_invokes_param_reachably(b, param_names, false, local_fns, ctx) {
                     WalkAction::Break
                 } else {
                     WalkAction::SkipChildren
@@ -282,6 +342,7 @@ fn expr_invokes_param_reachably(
 fn block_invokes_param_reachably(
     block: &Block,
     param_names: &[String],
+    tail_iter_consumed: bool,
     parent_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
 ) -> bool {
@@ -296,15 +357,23 @@ fn block_invokes_param_reachably(
     };
 
     let mut active_names: Vec<String> = param_names.to_vec();
-    for stmt in &block.stmts {
+    let len = block.stmts.len();
+    for (idx, stmt) in block.stmts.iter().enumerate() {
+        let is_last = idx + 1 == len;
         match stmt {
             Stmt::Local(local) => {
                 if let Some(init) = &local.init {
-                    if expr_invokes_param_reachably(&init.expr, &active_names, local_fns, ctx) {
+                    if expr_invokes_param_reachably(
+                        &init.expr,
+                        &active_names,
+                        false,
+                        local_fns,
+                        ctx,
+                    ) {
                         return true;
                     }
                     if let Some((_, diverge)) = &init.diverge
-                        && expr_invokes_param_reachably(diverge, &active_names, local_fns, ctx)
+                        && expr_invokes_param_reachably(diverge, &active_names, false, local_fns, ctx)
                     {
                         return true;
                     }
@@ -317,8 +386,10 @@ fn block_invokes_param_reachably(
                     }
                 }
             }
-            Stmt::Expr(expr, _) => {
-                if expr_invokes_param_reachably(expr, &active_names, local_fns, ctx) {
+            Stmt::Expr(expr, semi) => {
+                let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
+                if expr_invokes_param_reachably(expr, &active_names, expr_consumed, local_fns, ctx)
+                {
                     return true;
                 }
                 if expr_is_unconditional_terminator(expr) {
@@ -349,32 +420,30 @@ fn helper_body_invokes_param_at(
         return false;
     }
     ctx.helper_depth += 1;
-    let invoked = block_invokes_param_reachably(block, &param_names, &LocalFnScope::Empty, ctx);
+    let invoked =
+        block_invokes_param_reachably(block, &param_names, false, &LocalFnScope::Empty, ctx);
     ctx.helper_depth -= 1;
     ctx.visited.remove(&block_id);
     invoked
 }
 
+/// يحلّ أولًا الدالة المساعدة محليًا أو داخل نفس الملف:
+/// - `Some(true)`: وُجد تعريف محلي/في الملف وثبت استدعاؤه لمعامل الإغلاق.
+/// - `Some(false)`: وُجد تعريف محلي/في الملف ولم يثبت استدعاؤه (يُمنع الرجوع إلى قائمة السماح).
+/// - `None`: لم يوجد تعريف محلي/في الملف (يجوز الرجوع إلى قائمة السماح القياسية).
 pub(super) fn call_invokes_closure_arg(
     ec: &ExprCall,
     arg_idx: usize,
     local_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    if ctx.helper_depth >= MAX_HELPER_DEPTH {
-        return false;
-    }
-    let Some(callee_ident) = resolve_helper_callee_name(ec) else {
-        return false;
-    };
+) -> Option<bool> {
+    let callee_ident = resolve_helper_callee_name(ec)?;
 
     if let Some((sig, block)) = local_fns.find(callee_ident) {
-        return helper_body_invokes_param_at(sig, block, arg_idx, ctx);
+        return Some(helper_body_invokes_param_at(sig, block, arg_idx, ctx));
     }
 
-    let Some(parsed) = ctx.file_source else {
-        return false;
-    };
+    let parsed = ctx.file_source?;
     let callee_name = callee_ident.to_string();
     let candidates = collect_alias_candidates(&callee_name, parsed.use_aliases());
     let mut matched_bodies = Vec::new();
@@ -386,9 +455,11 @@ pub(super) fn call_invokes_closure_arg(
         }
     }
     if matched_bodies.is_empty() {
-        return false;
+        return None;
     }
-    matched_bodies
-        .into_iter()
-        .all(|(sig, block)| helper_body_invokes_param_at(sig, block, arg_idx, ctx))
+    Some(
+        matched_bodies
+            .into_iter()
+            .all(|(sig, block)| helper_body_invokes_param_at(sig, block, arg_idx, ctx)),
+    )
 }

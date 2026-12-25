@@ -5010,6 +5010,7 @@ _MAX_SRC_FILE_SLOC_BUDGET: int = 600
 _SLOC_GUARDED_SRC_DIRS: Tuple[str, ...] = (
     "exercises/ex-05-web-db/src",
     "exercises/ex-06-web-security/src",
+    "exercises/ex-guard-kit/src",
     "examples/authority-primitives/src",
     "examples/token-primitives/src",
     "examples/ttl-store/src",

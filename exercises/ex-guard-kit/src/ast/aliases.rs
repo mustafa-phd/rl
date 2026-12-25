@@ -279,6 +279,58 @@ pub(super) fn walk_use_tree_glob<'ast>(
     }
 }
 
+/// يتحقق مما إذا كانت شجرة `use` تستورد أيًا من ماكروات تضمين الملفات المحظورة
+/// (`include`, `include_str`, `include_bytes`) مباشرةً أو تحت اسم مستعار أو عبر `core::*` / `std::*`.
+pub(super) fn use_tree_imports_forbidden_file_inclusion(
+    tree: &UseTree,
+    prefix: &mut Vec<String>,
+) -> Option<&'static str> {
+    const FORBIDDEN: &[(&str, &str)] = &[
+        ("include", "include!"),
+        ("include_str", "include_str!"),
+        ("include_bytes", "include_bytes!"),
+    ];
+    let match_name = |name: &str| {
+        FORBIDDEN
+            .iter()
+            .find_map(|&(id, label)| (name == id).then_some(label))
+    };
+
+    match tree {
+        UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            let found = use_tree_imports_forbidden_file_inclusion(&p.tree, prefix);
+            prefix.pop();
+            found
+        }
+        UseTree::Group(g) => g
+            .items
+            .iter()
+            .find_map(|item| use_tree_imports_forbidden_file_inclusion(item, prefix)),
+        UseTree::Name(n) => {
+            if n.ident == "self" {
+                prefix.last().and_then(|last| match_name(last))
+            } else {
+                match_name(&n.ident.to_string())
+            }
+        }
+        UseTree::Rename(r) => {
+            if r.ident == "self" {
+                prefix.last().and_then(|last| match_name(last))
+            } else {
+                match_name(&r.ident.to_string())
+            }
+        }
+        UseTree::Glob(_) => {
+            if prefix.len() == 1 && (prefix[0] == "core" || prefix[0] == "std") {
+                Some("include! (via glob import)")
+            } else {
+                None
+            }
+        }
+    }
+}
+
 pub(super) fn collect_use_tree_aliases_for_path<'ast>(
     tree: &'ast UseTree,
     target_path: &[&str],

@@ -1,0 +1,429 @@
+//! استعلامات الاستدعاءات والماكروز والسمات وتوجيهات التضمين على `ParsedSource`.
+
+use super::*;
+
+impl ParsedSource {
+    /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة داخل `body` أو داخل الدوال
+    /// المساعدة المعرَّفة في الملف نفسه التي تستقبل قيمًا ملوَّثة (مع حماية من الدورات وعمق محدود).
+    pub fn fn_has_short_circuit_with_helpers(
+        &self,
+        body: &FnBody<'_>,
+        seed_idents: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+        safe_ct_calls: &[&str],
+    ) -> bool {
+        has_short_circuit_on_tainted_bindings_with_source(
+            body.block,
+            Some(self),
+            seed_idents,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        )
+    }
+
+    /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة على معاملات الدالة (بما في ذلك `self`)
+    /// سواءً مباشرةً داخل `body` أو عبر دوال مساعدة في الملف نفسه.
+    pub fn fn_params_have_short_circuit_with_helpers(
+        &self,
+        body: &FnBody<'_>,
+        safe_ct_calls: &[&str],
+    ) -> bool {
+        let mut params = body.param_names();
+        if body.has_receiver_param() && !params.iter().any(|p| p == "self") {
+            params.push("self".to_string());
+        }
+        let param_refs: Vec<&str> = params.iter().map(String::as_str).collect();
+        self.fn_has_short_circuit_with_helpers(body, &param_refs, &[], &[], safe_ct_calls)
+    }
+
+    /// يستخرج جميع كتل التطبيق الذاتي `impl<...> TypeName<...> { ... }` دون تطبيقات السمات.
+    pub fn inherent_impls(&self, type_name: &str) -> Vec<ImplQuery<'_>> {
+        collect_inherent_impls_in_file(self.file(), type_name)
+    }
+
+    /// يستخرج جسم `Drop::drop` للنوع المحدد `type_name`.
+    pub fn drop_impl_body(&self, type_name: &str) -> Option<FnBody<'_>> {
+        find_drop_impl_in_file(self.file(), type_name)
+    }
+
+    /// يتحقق من وجود تطبيق `impl Drop for <OtherType>` لأي نوع آخر غير `excluded_type`.
+    pub fn has_custom_drop_excluding(&self, excluded_type: &str) -> bool {
+        has_other_drop_impl_in_file(self.file(), excluded_type)
+    }
+
+    /// يتحقق بنيويًا من وجود سمة داخلية على مستوى الحزمة (مثل `#![no_std]` أو `#![cfg_attr(not(test), no_std)]`).
+    ///
+    /// عند البحث عن سمة مباشرة مثل `#![no_std]` أو `#![forbid(unsafe_code)]`، تُفكّ طبقات
+    /// `#![cfg_attr(...)]` بقطبية `MustHold` فقط (أي يجب أن يتحقق الشرط في الإنتاج والاختبار معًا).
+    pub fn has_inner_attr(&self, expected_attr: &str) -> bool {
+        let Some(expected) = parse_expected_inner_attr(expected_attr) else {
+            return false;
+        };
+        let expected_is_cfg_attr = expected.path().is_ident("cfg_attr");
+        self.file().attrs.iter().any(|attr| {
+            if attr_structurally_eq(attr, &expected) {
+                return true;
+            }
+            if !expected_is_cfg_attr {
+                return any_effective_meta_with_polarity(
+                    &attr.meta,
+                    CfgPolarity::MustHold,
+                    &mut |meta| meta_structurally_eq(meta, &expected.meta),
+                );
+            }
+            false
+        })
+    }
+
+    /// يتحقق بنيويًا من وجود سمة محددة (مثل `#[forbid(unsafe_code)]`) مباشرةً فوق `pub mod <mod_name>;`.
+    pub fn mod_has_attr(&self, mod_name: &str, expected_attr: &str) -> bool {
+        let Some(expected) = parse_expected_outer_attr(expected_attr) else {
+            return false;
+        };
+        self.file().items.iter().any(|item| {
+            if let Item::Mod(m) = item
+                && m.ident == mod_name
+            {
+                m.attrs
+                    .iter()
+                    .any(|attr| attr_structurally_eq(attr, &expected))
+            } else {
+                false
+            }
+        })
+    }
+
+    /// يتحقق من وجود تسلسل الرموز `expected_tokens` داخل تعريف `macro_rules! <macro_name> { ... }`
+    /// على مستوى `proc_macro2::TokenTree` (فلا ينخدع بالتعليقات أو السلاسل النصية).
+    pub fn macro_rules_contains_tokens(&self, macro_name: &str, expected_tokens: &[&str]) -> bool {
+        if expected_tokens.is_empty() {
+            return false;
+        }
+        any_in_file(self.file(), |ev| {
+            let AstEvent::ItemMacro(node) = ev else {
+                return false;
+            };
+            node.mac.path.is_ident("macro_rules")
+                && node.ident.as_ref().is_some_and(|id| id == macro_name)
+                && token_stream_contains_sequence(&node.mac, expected_tokens)
+        })
+    }
+
+    /// يتحقق من أن جميع تعريفات `macro_rules! <macro_name>` الإنتاجية تضع كل ذراع يطابق
+    /// نمطها التسلسل `required_matcher_tokens` (مثل `&["@", "munch"]`) قبل أول ذراع شاملة
+    /// (`$($t:tt)*` أو `$($t:tt)+`)، وتحتوي `required_transcriber_tokens` (مثل `&["stringify", "!"]`)
+    /// داخل جسم التحويل لإحدى تلك الأذرع.
+    pub fn macro_rules_arm_precedes_catchall(
+        &self,
+        macro_name: &str,
+        required_matcher_tokens: &[&str],
+        required_transcriber_tokens: &[&str],
+    ) -> bool {
+        let mut found_any = false;
+        let failed = any_in_file(self.file(), |ev| {
+            let AstEvent::ItemMacro(node) = ev else {
+                return false;
+            };
+            if !node.mac.path.is_ident("macro_rules")
+                || !node.ident.as_ref().is_some_and(|id| id == macro_name)
+            {
+                return false;
+            }
+            found_any = true;
+            !macro_rules_tokens_arm_precedes_catchall(
+                &node.mac,
+                required_matcher_tokens,
+                required_transcriber_tokens,
+            )
+        });
+        found_any && !failed
+    }
+
+    /// يتحقق من وجود سمة Rust 2024 `#[unsafe(<name>)]` أو `#[unsafe(<name> = "<value>")]`.
+    pub fn has_unsafe_attr(&self, attr_name: &str, expected_value: Option<&str>) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::Attribute(attr) if attr_matches_unsafe(attr, attr_name, expected_value)),
+        )
+    }
+
+    /// يتحقق من وجود `extern "<abi>" fn <fn_name>` (مع خيار اشتراط `pub`).
+    pub fn has_extern_fn(&self, abi: &str, fn_name: &str, require_pub: bool) -> bool {
+        any_in_file(self.file(), |ev| {
+            let AstEvent::ItemFn(node) = ev else {
+                return false;
+            };
+            let vis_ok = !require_pub || matches!(node.vis, Visibility::Public(_));
+            let abi_ok = node
+                .sig
+                .abi
+                .as_ref()
+                .and_then(|a| a.name.as_ref())
+                .is_some_and(|lit| lit.value() == abi);
+            vis_ok && abi_ok && node.sig.ident == fn_name
+        })
+    }
+
+    /// يتحقق من وجود كتلة خارجية `unsafe extern "<abi>" { ... }` (Rust 2024) تُعلن
+    /// `safe fn <fn_name>(...);` (غير موسومة بـ `#[cfg(test)]`)، ويرفض `fn` العادية و`unsafe fn`
+    /// وكتل `extern` غير الموسومة بـ `unsafe`.
+    pub fn has_unsafe_extern_safe_fn(&self, abi: &str, fn_name: &str) -> bool {
+        any_in_file(self.file(), |ev| {
+            let AstEvent::ItemForeignMod(node) = ev else {
+                return false;
+            };
+            if node.unsafety.is_none() {
+                return false;
+            }
+            let abi_ok = node.abi.name.as_ref().is_some_and(|lit| lit.value() == abi);
+            if !abi_ok {
+                return false;
+            }
+            node.items.iter().any(|item| match item {
+                ForeignItem::Verbatim(ts) => foreign_verbatim_is_safe_fn(ts, fn_name),
+                _ => false,
+            })
+        })
+    }
+
+    /// يتحقق من وجود `#[allow(<lint_name>)]` أو `#![allow(<lint_name>)]`
+    /// أو سمة Rust 2024 `#[expect(<lint_name>)]` أو `#![expect(<lint_name>)]`،
+    /// بما في ذلك الصور المتداخلة داخل `#[cfg_attr(..., allow/expect(...))]` أو داخل `macro_rules!`.
+    pub fn has_allow_lint(&self, lint_name: &str) -> bool {
+        any_in_file(self.file(), |ev| {
+            let AstEvent::Attribute(attr) = ev else {
+                return false;
+            };
+            meta_allows_lint(&attr.meta, lint_name)
+        })
+    }
+
+    /// يتحقق من وجود توجيهات تضمين ملفات خارجية محظورة في ملفات التدريبات
+    /// (`include!`, `include_str!`, `include_bytes!` مباشرةً أو عبر أسماء مستعارة `use ... as ...`
+    /// أو استيرادها عبر `use` / `core::*` / `std::*`، أو سمة `#[path = ...]`).
+    pub fn forbidden_file_inclusion_directive(&self) -> Option<&'static str> {
+        const FORBIDDEN: &[(&str, &str)] = &[
+            ("include", "include!"),
+            ("include_str", "include_str!"),
+            ("include_bytes", "include_bytes!"),
+        ];
+        let aliases = self.use_aliases();
+        let mut found: Option<&'static str> = None;
+        let _ = any_in_file(self.file(), |ev| match ev {
+            AstEvent::Macro(mac) => {
+                found = mac.path.segments.last().and_then(|last| {
+                    FORBIDDEN.iter().find_map(|&(id, label)| {
+                        ident_matches_with_aliases(&last.ident, id, aliases).then_some(label)
+                    })
+                });
+                found.is_some()
+            }
+            AstEvent::ItemUse(item_use) => {
+                let mut prefix = Vec::new();
+                found = use_tree_imports_forbidden_file_inclusion(&item_use.tree, &mut prefix);
+                found.is_some()
+            }
+            AstEvent::Attribute(attr) => {
+                let has_path = any_effective_meta_with_polarity(
+                    &attr.meta,
+                    CfgPolarity::MayHold,
+                    &mut |meta| matches!(meta, Meta::NameValue(nv) if nv.path.is_ident("path")),
+                );
+                if has_path {
+                    found = Some("#[path = ...]");
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        });
+        found
+    }
+
+    /// يتحقق من وجود معرّف مستقل في شجرة الـ AST (دون التطابق مع التعليقات أو السلاسل النصية).
+    pub fn contains_ident(&self, ident: &str) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::Ident(id) if id == ident),
+        )
+    }
+
+    /// يتحقق من وجود مسار يطابق المقاطع المعطاة متتاليةً (مثل `&["core", "fmt"]` أو `&["Box", "leak"]`).
+    pub fn contains_path(&self, segments: &[&str]) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::Path(path) if path_ends_with(path, segments)),
+        )
+    }
+
+    /// يتحقق من وجود جملة `use` تبدأ أو تطابق المقاطع المعطاة (مثل `&["crate", "render_metric"]`).
+    pub fn has_use_path(&self, segments: &[&str]) -> bool {
+        if segments.is_empty() {
+            return false;
+        }
+        any_in_file(self.file(), |ev| {
+            let AstEvent::ItemUse(node) = ev else {
+                return false;
+            };
+            let mut current = Vec::new();
+            walk_use_tree_prefix(&node.tree, segments, &mut current)
+        })
+    }
+
+    /// يتحقق من وجود بادئة مسار متتالية (مثل `&["core", "fmt"]`) داخل شجرة `use`
+    /// (`Path`, `Group`, `Name`, `Rename`, `Glob`) أو في بداية أي مسار `syn::Path`.
+    pub fn contains_use_or_path_prefix(&self, prefix: &[&str]) -> bool {
+        if prefix.is_empty() {
+            return false;
+        }
+        any_in_file(self.file(), |ev| match ev {
+            AstEvent::Path(node) => path_starts_with(node, prefix),
+            AstEvent::ItemUse(node) => {
+                let mut current = Vec::new();
+                walk_use_tree_prefix(&node.tree, prefix, &mut current)
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود تصريح `extern crate <crate_name>` (بما في ذلك `extern crate <crate_name> as ...;`)
+    /// في شيفرة الإنتاج.
+    pub fn has_extern_crate(&self, crate_name: &str) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::ItemExternCrate(node) if node.ident == crate_name),
+        )
+    }
+
+    /// يتحقق من وجود استيراد شامل `use <prefix>::*;` (بما في ذلك داخل مجموعات `use` المتداخلة).
+    pub fn has_use_glob(&self, prefix: &[&str]) -> bool {
+        if prefix.is_empty() {
+            return false;
+        }
+        any_in_file(self.file(), |ev| {
+            let AstEvent::ItemUse(node) = ev else {
+                return false;
+            };
+            let mut current = Vec::new();
+            walk_use_tree_glob(&node.tree, prefix, &mut current)
+        })
+    }
+
+    /// يعيد جميع الأسماء المحلية المرتبطة بالمسار `target_path` عبر جمل `use`
+    /// (مثل `"ptr"` عند `use core::ptr;` أو `"p"` عند `use core::ptr as p;` أو `use core::ptr::{self as p};`)
+    /// مع تجاهل إعادة التسمية المهملة `as _`.
+    pub fn use_aliases_for_path(&self, target_path: &[&str]) -> Vec<String> {
+        if target_path.is_empty() {
+            return Vec::new();
+        }
+        let mut aliases = Vec::new();
+        let _ = any_in_file(self.file(), |ev| {
+            if let AstEvent::ItemUse(node) = ev {
+                let mut current = Vec::new();
+                collect_use_tree_aliases_for_path(
+                    &node.tree,
+                    target_path,
+                    &mut current,
+                    &mut aliases,
+                );
+            }
+            false
+        });
+        aliases
+    }
+
+    /// يتحقق من وجود تعبير استدعاء دالة أو أسلوب حقيقي باسم `callee`.
+    pub fn contains_call(&self, callee: &str) -> bool {
+        self.count_calls(callee) > 0
+    }
+
+    /// يحسب عدد استدعاءات الدالة أو الأسلوب `callee` في شيفرة الإنتاج.
+    pub fn count_calls(&self, callee: &str) -> usize {
+        count_calls_in_file(self.file(), callee)
+    }
+
+    /// يتحقق من وجود تعبير `match` يحتوي ذراعًا شاملة (`_`) أو ربطًا عامًا.
+    pub fn has_wildcard_match_arm(&self) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::ExprMatch(node) if node.arms.iter().any(|arm| pat_is_wildcard(&arm.pat))),
+        )
+    }
+
+    /// يتحقق من وجود تعبير `match` يفحص المعرّف `ident`.
+    pub fn has_match_on_ident(&self, ident: &str) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::ExprMatch(node) if expr_contains_ident(&node.expr, ident)),
+        )
+    }
+
+    /// يتحقق من وجود سلسلة نصية حرفية تساوي `expected` بالضبط.
+    pub fn has_string_literal(&self, expected: &str) -> bool {
+        any_in_file(self.file(), |ev| match ev {
+            AstEvent::LitStr(node) => node.value() == expected,
+            AstEvent::Macro(node) => tokens_contain_lit_str(node, expected),
+            _ => false,
+        })
+    }
+
+    /// يتحقق من وجود عنصر `static` أو مدة صلاحية `'static`.
+    pub fn has_static_or_static_lifetime(&self) -> bool {
+        any_in_file(self.file(), |ev| match ev {
+            AstEvent::ItemStatic(_) => true,
+            AstEvent::Lifetime(lt) => lt.ident == "static",
+            _ => false,
+        })
+    }
+
+    /// يتحقق من التزام التطبيق الذاتي للنوع `type_name` بقواعد **Strict Provenance**:
+    /// يرفض `as usize` / `as isize` / `as *const` / `as *mut` و`expose_provenance` / `with_exposed_provenance`
+    /// ويُلزم باستخدام `addr` و(`with_addr` أو `map_addr`).
+    pub fn assert_strict_provenance(&self, type_name: &str) {
+        let impls = self.inherent_impls(type_name);
+        assert!(
+            !impls.is_empty(),
+            "يجب أن يبقى التطبيق الذاتي `impl {type_name}` معرّفًا في الشيفرة الإنتاجية"
+        );
+
+        let forbidden = [
+            ("as usize", impls.iter().any(|i| i.has_as_cast_to("usize"))),
+            ("as isize", impls.iter().any(|i| i.has_as_cast_to("isize"))),
+            (
+                "as *const",
+                impls.iter().any(|i| i.has_as_cast_to("*const")),
+            ),
+            ("as *mut", impls.iter().any(|i| i.has_as_cast_to("*mut"))),
+            (
+                "expose_provenance",
+                impls.iter().any(|i| i.contains_ident("expose_provenance")),
+            ),
+            (
+                "with_exposed_provenance",
+                impls
+                    .iter()
+                    .any(|i| i.contains_ident("with_exposed_provenance")),
+            ),
+        ];
+
+        for (token, found) in forbidden {
+            assert!(
+                !found,
+                "يُحظر استخدام `{token}` داخل `impl {type_name}`؛ التزم بواجهات Strict Provenance (`addr` و `with_addr` أو `map_addr`)"
+            );
+        }
+
+        assert!(
+            impls.iter().any(|i| i.contains_call("addr")),
+            "يجب أن يستخدم `impl {type_name}` واجهة Strict Provenance `addr()` لاستخراج العنوان دون كشف Provenance"
+        );
+        assert!(
+            impls
+                .iter()
+                .any(|i| i.contains_call("with_addr") || i.contains_call("map_addr")),
+            "يجب أن يستخدم `impl {type_name}` واجهة Strict Provenance `with_addr` أو `map_addr` لتعديل العنوان مع حفظ Provenance"
+        );
+    }
+}

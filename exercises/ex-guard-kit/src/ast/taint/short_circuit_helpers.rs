@@ -3,10 +3,9 @@
 
 use std::collections::HashSet;
 
-use syn::visit::{self, Visit};
-use syn::{Block, Expr, ExprCall, Item, Stmt};
+use syn::{Block, Expr, Item, Stmt};
 
-use super::super::walker::ScopeStack;
+use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
 use super::super::{collect_pat_idents, unwrap_transparent_expr};
 use super::expr_taint::{
     MAX_HELPER_DEPTH, TaintKind, TaintScope, bind_pat_taint, collect_assign_lhs_idents,
@@ -65,129 +64,127 @@ fn stmt_invokes_local_closure_with_taint<'ast>(
     stmt: &'ast Stmt,
     local_closures: &mut Vec<(Vec<String>, Vec<&'ast syn::ExprClosure>)>,
 ) -> bool {
-    struct ClosureCallScanner<'a, 'b, 'c, 'ast> {
-        analyzer: &'a mut TaintAnalyzer<'b>,
-        env: &'a mut WalkEnv<'c>,
-        closures: &'a mut Vec<(Vec<String>, Vec<&'ast syn::ExprClosure>)>,
-        hit: bool,
-    }
-
-    impl<'ast> Visit<'ast> for ClosureCallScanner<'_, '_, '_, 'ast> {
-        fn visit_block(&mut self, node: &'ast Block) {
-            if self.hit {
-                return;
+    fn scan_expr<'a>(
+        analyzer: &mut TaintAnalyzer<'_>,
+        env: &mut WalkEnv<'_>,
+        expr: &'a Expr,
+        closures: &[(Vec<String>, Vec<&'a syn::ExprClosure>)],
+    ) -> bool {
+        let mut hit = false;
+        let _ = walk_expr_prunable(expr, false, |ev, _| {
+            if hit {
+                return WalkAction::Break;
             }
-            let checkpoint = self.closures.len();
-            visit::visit_block(self, node);
-            self.closures.truncate(checkpoint);
-        }
-
-        fn visit_local(&mut self, node: &'ast syn::Local) {
-            if self.hit {
-                return;
-            }
-            visit::visit_local(self, node);
-            if self.hit {
-                return;
-            }
-            let mut extracted = Vec::new();
-            if let Some(init) = &node.init {
-                collect_expr_closures(&init.expr, self.closures, &mut extracted);
-            }
-            let mut bound_names = Vec::new();
-            collect_pat_idents(&node.pat, &mut bound_names);
-            if !bound_names.is_empty() {
-                self.closures.push((bound_names, extracted));
-            }
-        }
-
-        fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
-            if self.hit {
-                return;
-            }
-            visit::visit_expr_assign(self, node);
-            if self.hit {
-                return;
-            }
-            let mut extracted = Vec::new();
-            collect_expr_closures(&node.right, self.closures, &mut extracted);
-            let mut lhs_names = Vec::new();
-            collect_assign_lhs_idents(&node.left, &mut lhs_names);
-            if !lhs_names.is_empty() {
-                self.closures.push((lhs_names, extracted));
-            }
-        }
-
-        fn visit_expr_call(&mut self, ec: &'ast ExprCall) {
-            if self.hit {
-                return;
-            }
-            let mut candidate_closures = Vec::new();
-            collect_expr_closures(&ec.func, self.closures, &mut candidate_closures);
-            if !candidate_closures.is_empty() {
-                let arg_kinds: Vec<Option<TaintKind>> = ec
-                    .args
-                    .iter()
-                    .map(|arg| self.analyzer.classify_expr(arg, self.env.taint))
-                    .collect();
-                if arg_kinds.iter().any(Option::is_some) {
-                    let mut seen_ptrs = HashSet::new();
-                    for closure in candidate_closures {
-                        let ptr = std::ptr::from_ref(closure) as usize;
-                        if !seen_ptrs.insert(ptr) {
-                            continue;
+            match ev {
+                AstEvent::Block(block) => {
+                    let mut scoped: Vec<(Vec<String>, Vec<&syn::ExprClosure>)> = closures.to_vec();
+                    for stmt in &block.stmts {
+                        match stmt {
+                            Stmt::Local(local) => {
+                                if let Some(init) = &local.init {
+                                    if scan_expr(analyzer, env, &init.expr, &scoped) {
+                                        hit = true;
+                                        break;
+                                    }
+                                    if let Some((_, diverge)) = &init.diverge
+                                        && scan_expr(analyzer, env, diverge, &scoped)
+                                    {
+                                        hit = true;
+                                        break;
+                                    }
+                                }
+                                let mut extracted = Vec::new();
+                                if let Some(init) = &local.init {
+                                    collect_expr_closures(&init.expr, &scoped, &mut extracted);
+                                }
+                                let mut bound_names = Vec::new();
+                                collect_pat_idents(&local.pat, &mut bound_names);
+                                if !bound_names.is_empty() {
+                                    scoped.push((bound_names, extracted));
+                                }
+                            }
+                            Stmt::Expr(e, _) => {
+                                if scan_expr(analyzer, env, e, &scoped) {
+                                    hit = true;
+                                    break;
+                                }
+                                if let Expr::Assign(assign) = unwrap_transparent_expr(e) {
+                                    let mut extracted = Vec::new();
+                                    collect_expr_closures(&assign.right, &scoped, &mut extracted);
+                                    let mut lhs_names = Vec::new();
+                                    collect_assign_lhs_idents(&assign.left, &mut lhs_names);
+                                    if !lhs_names.is_empty() {
+                                        scoped.push((lhs_names, extracted));
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
-                        let mut closure_taint = self.env.taint.push_scope();
-                        let mut closure_aux = self.env.aux.push_scope();
-                        for (idx, pat) in closure.inputs.iter().enumerate() {
-                            let kind = arg_kinds.get(idx).copied().flatten();
-                            bind_pat_taint(
-                                &mut closure_taint,
-                                pat,
-                                kind,
-                                self.analyzer.source_fields,
-                            );
-                        }
-                        let mut closure_env = WalkEnv {
-                            taint: &mut closure_taint,
-                            aux: &mut closure_aux,
-                            loop_depth: self.env.loop_depth,
-                        };
-                        if walk_expr(self.analyzer, &mut closure_env, &closure.body) {
-                            self.hit = true;
-                            return;
+                    }
+                    return if hit {
+                        WalkAction::Break
+                    } else {
+                        WalkAction::SkipChildren
+                    };
+                }
+                AstEvent::ExprCall(ec) => {
+                    let mut candidate_closures = Vec::new();
+                    collect_expr_closures(&ec.func, closures, &mut candidate_closures);
+                    if !candidate_closures.is_empty() {
+                        let arg_kinds: Vec<Option<TaintKind>> = ec
+                            .args
+                            .iter()
+                            .map(|arg| analyzer.classify_expr(arg, env.taint))
+                            .collect();
+                        if arg_kinds.iter().any(Option::is_some) {
+                            let mut seen_ptrs = HashSet::new();
+                            for closure in candidate_closures {
+                                let ptr = std::ptr::from_ref(closure) as usize;
+                                if !seen_ptrs.insert(ptr) {
+                                    continue;
+                                }
+                                let mut closure_taint = env.taint.push_scope();
+                                let mut closure_aux = env.aux.push_scope();
+                                for (idx, pat) in closure.inputs.iter().enumerate() {
+                                    let kind = arg_kinds.get(idx).copied().flatten();
+                                    bind_pat_taint(
+                                        &mut closure_taint,
+                                        pat,
+                                        kind,
+                                        analyzer.source_fields,
+                                    );
+                                }
+                                let mut closure_env = WalkEnv {
+                                    taint: &mut closure_taint,
+                                    aux: &mut closure_aux,
+                                    loop_depth: env.loop_depth,
+                                };
+                                if walk_expr(analyzer, &mut closure_env, &closure.body) {
+                                    hit = true;
+                                    return WalkAction::Break;
+                                }
+                            }
                         }
                     }
                 }
+                _ => {}
             }
-            visit::visit_expr_call(self, ec);
-        }
+            WalkAction::Continue
+        });
+        hit
     }
 
-    let checkpoint = local_closures.len();
-    let mut scanner = ClosureCallScanner {
-        analyzer,
-        env,
-        closures: local_closures,
-        hit: false,
-    };
     match stmt {
-        Stmt::Local(local) => {
-            if let Some(init) = &local.init {
-                scanner.visit_expr(&init.expr);
-                if !scanner.hit
-                    && let Some((_, diverge)) = &init.diverge
-                {
-                    scanner.visit_expr(diverge);
-                }
-            }
-        }
-        Stmt::Expr(expr, _) => scanner.visit_expr(expr),
-        _ => {}
+        Stmt::Local(local) => local.init.as_ref().is_some_and(|init| {
+            scan_expr(analyzer, env, &init.expr, local_closures)
+                || init
+                    .diverge
+                    .as_ref()
+                    .is_some_and(|(_, diverge)| scan_expr(analyzer, env, diverge, local_closures))
+        }),
+        Stmt::Expr(expr, _) => scan_expr(analyzer, env, expr, local_closures),
+        _ => false,
     }
-    let hit = scanner.hit;
-    scanner.closures.truncate(checkpoint);
-    hit
 }
 
 fn check_nested_fn_block(
@@ -236,9 +233,7 @@ pub(super) fn item_has_short_circuit(
                             return true;
                         }
                     }
-                    syn::ImplItem::Macro(m)
-                        if walk_macro_tokens_scoped(analyzer, env, &m.mac.tokens) =>
-                    {
+                    syn::ImplItem::Macro(m) if walk_macro_tokens_scoped(analyzer, env, &m.mac) => {
                         return true;
                     }
                     _ => {}
@@ -266,9 +261,7 @@ pub(super) fn item_has_short_circuit(
                             return true;
                         }
                     }
-                    syn::TraitItem::Macro(m)
-                        if walk_macro_tokens_scoped(analyzer, env, &m.mac.tokens) =>
-                    {
+                    syn::TraitItem::Macro(m) if walk_macro_tokens_scoped(analyzer, env, &m.mac) => {
                         return true;
                     }
                     _ => {}
@@ -276,7 +269,7 @@ pub(super) fn item_has_short_circuit(
             }
             false
         }
-        Item::Macro(item_macro) => walk_macro_tokens_scoped(analyzer, env, &item_macro.mac.tokens),
+        Item::Macro(item_macro) => walk_macro_tokens_scoped(analyzer, env, &item_macro.mac),
         _ => false,
     }
 }

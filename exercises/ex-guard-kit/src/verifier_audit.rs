@@ -7,16 +7,20 @@
 //!    على بنية حاملة للأسرار أو بنية تحقق تحتوي حقول أسرار خام غير مغلَّفة بأنواع `secret-primitives`
 //!    المحجوبة (`Secret`, `SecretKeyBytes`, `SecretBuffer`, `MinLenSecret`, `SecretString`, `CtDigest32`).
 
+mod helpers;
+use helpers::*;
+
 use std::collections::{HashMap, HashSet};
 
 use quote::ToTokens;
-use syn::punctuated::Punctuated;
-use syn::visit::{self, Visit};
 use syn::{
-    BinOp, Expr, GenericArgument, ImplItem, Item, ItemImpl, ItemStruct, ItemTrait, Local, Member,
-    Pat, Path, PathArguments, Token, Type, UnOp, UseName, UseRename, UseTree, Visibility,
+    BinOp, Expr, GenericArgument, ImplItem, Item, ItemImpl, ItemStruct, ItemTrait, Member, Pat,
+    Path, PathArguments, Type, UnOp, UseName, UseRename, UseTree, Visibility,
 };
 
+use crate::ast::walker::{
+    AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable, walk_file_prunable,
+};
 use crate::ast::{
     FilteredAstView, ParsedSource, attrs_is_false_in_prod, attrs_may_have_derive_with_aliases,
     collect_pat_idents, ident_matches_with_aliases, visit_prod_items,
@@ -109,14 +113,127 @@ pub fn audit_filtered_verifiers(view: &FilteredAstView<'_>) -> Vec<VerifierAudit
     let guarded_structs = collect_guarded_structs(view.file(), &verifier_impl_structs);
     let safe_partial_eq_structs =
         collect_safe_partial_eq_structs(view.file(), &guarded_structs, view.use_aliases());
-    let mut visitor = VerifierAuditVisitor {
-        view,
-        guarded_structs,
-        safe_partial_eq_structs,
-        findings: Vec::new(),
-    };
-    visitor.visit_file(view.file());
-    visitor.findings
+    let mut findings = Vec::new();
+    let _ = walk_file_prunable(view.file(), false, |ev, _| match ev {
+        AstEvent::ItemMod(node) => {
+            if view.is_prod_item(&node.attrs) {
+                WalkAction::Continue
+            } else {
+                WalkAction::SkipChildren
+            }
+        }
+        AstEvent::ItemFn(node) => {
+            if view.is_prod_item(&node.attrs) {
+                WalkAction::Continue
+            } else {
+                WalkAction::SkipChildren
+            }
+        }
+        AstEvent::ItemTrait(node) => {
+            if !view.is_prod_item(&node.attrs) {
+                return WalkAction::SkipChildren;
+            }
+            let name = node.ident.to_string();
+            if matches!(node.vis, Visibility::Public(_))
+                && name.ends_with("Verifier")
+                && !trait_has_private_sealed_supertrait(view, node)
+            {
+                let detail = format!(
+                    "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
+                );
+                findings.push(VerifierAuditFinding {
+                    kind: VerifierAuditKind::UnsealedVerifierTrait,
+                    line: node.ident.span().start().line,
+                    item_name: name,
+                    forbidden_derives: Vec::new(),
+                    detail,
+                });
+            }
+            WalkAction::Continue
+        }
+        AstEvent::ItemStruct(node) => {
+            if !view.is_prod_item(&node.attrs) {
+                return WalkAction::SkipChildren;
+            }
+            let name = node.ident.to_string();
+            let line = node.ident.span().start().line;
+            let secret_kind = guarded_structs
+                .get(&name)
+                .map_or_else(RawSecretKind::default, |info| info.secret_kind);
+
+            let check_derives = if secret_kind.has_owned {
+                FORBIDDEN_SECRET_DERIVES
+            } else if secret_kind.has_borrowed {
+                BORROWED_SECRET_FORBIDDEN_DERIVES
+            } else {
+                &[]
+            };
+            let mut forbidden: Vec<String> = check_derives
+                .iter()
+                .filter(|&&tr| {
+                    attrs_may_have_derive_with_aliases(&node.attrs, tr, view.use_aliases())
+                })
+                .map(|&tr| tr.to_owned())
+                .collect();
+
+            if !forbidden.is_empty() {
+                forbidden.sort();
+                forbidden.dedup();
+                let detail = format!(
+                    "البنية الحاملة للأسرار `{name}` تشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
+                    forbidden.join(", ")
+                );
+                findings.push(VerifierAuditFinding {
+                    kind: VerifierAuditKind::ForbiddenSecretDerive,
+                    line,
+                    item_name: name,
+                    detail,
+                    forbidden_derives: forbidden,
+                });
+            }
+            WalkAction::Continue
+        }
+        AstEvent::ItemImpl(node) => {
+            if !view.is_prod_item(&node.attrs) {
+                return WalkAction::SkipChildren;
+            }
+            if let Some((None, trait_path, _)) = &node.trait_
+                && let Some(struct_name) = extract_type_ident(&node.self_ty)
+                && let Some(info) = guarded_structs.get(&struct_name)
+                && let Some(tr) = resolve_audited_secret_trait(trait_path, view.use_aliases())
+            {
+                let detail = match tr {
+                    "Copy" | "Clone" if info.secret_kind.has_owned => Some(format!(
+                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `{tr}` يدويًا مع حقل سري خام؛ يؤدي النسخ إلى مضاعفة المادة السرية في الذاكرة وإفشال التصفير الحتمي."
+                    )),
+                    "Debug" if debug_impl_reads_secret_field(node, info) => Some(format!(
+                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Debug` يدويًا مع قراءة حقل سري خام داخل `fmt`؛ احجب الحقول السرية بـ `\"[REDACTED]\"` دون قراءة قيمتها."
+                    )),
+                    "PartialEq" if partial_eq_impl_has_short_circuit_secret_cmp(node, info) => {
+                        Some(format!(
+                            "البنية الحاملة للأسرار `{struct_name}` تنفّذ `PartialEq` يدويًا بمقارنة غير ثابتة الزمن (`==`/`!=`/`.eq`/`.ne`) على حقل سري خام؛ استخدم دالة مقارنة ثابتة الزمن."
+                        ))
+                    }
+                    "Eq" if !safe_partial_eq_structs.contains(&struct_name) => Some(format!(
+                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Eq` يدويًا دون تنفيذ `PartialEq` ثابت الزمن وآمن في نفس الملف."
+                    )),
+                    _ => None,
+                };
+                if let Some(detail) = detail {
+                    findings.push(VerifierAuditFinding {
+                        kind: VerifierAuditKind::ForbiddenSecretTraitImpl,
+                        line: node.impl_token.span.start().line,
+                        item_name: struct_name,
+                        forbidden_derives: vec![tr.to_owned()],
+                        detail,
+                    });
+                }
+            }
+            WalkAction::Continue
+        }
+        _ => WalkAction::Continue,
+    });
+    findings
 }
 
 /// يحلّل شيفرة Rust 2024 ثم يعيد قائمة مخالفات ختم `*Verifier` واشتقاقات الأسرار المحظورة.
@@ -168,135 +285,6 @@ fn extract_type_ident(ty: &Type) -> Option<String> {
     match unwrap_type(ty) {
         Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
         _ => None,
-    }
-}
-
-struct VerifierAuditVisitor<'a> {
-    view: &'a FilteredAstView<'a>,
-    guarded_structs: HashMap<String, GuardedStructInfo>,
-    safe_partial_eq_structs: HashSet<String>,
-    findings: Vec<VerifierAuditFinding>,
-}
-
-impl<'ast> Visit<'ast> for VerifierAuditVisitor<'_> {
-    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
-        if !self.view.is_prod_item(&node.attrs) {
-            return;
-        }
-        visit::visit_item_mod(self, node);
-    }
-
-    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
-        if !self.view.is_prod_item(&node.attrs) {
-            return;
-        }
-        visit::visit_item_fn(self, node);
-    }
-
-    fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
-        if !self.view.is_prod_item(&node.attrs) {
-            return;
-        }
-        let name = node.ident.to_string();
-        if matches!(node.vis, Visibility::Public(_))
-            && name.ends_with("Verifier")
-            && !trait_has_private_sealed_supertrait(self.view, node)
-        {
-            let detail = format!(
-                "السمة العامة `pub trait {name}` غير مختومة بوحدة خاصة؛ أضف قيد سمة أب مختومة مثل `sealed::Sealed` داخل وحدة `mod sealed` خاصة تمامًا (دون `pub` أو `pub(crate)`) لمنع التزوير الخارجي."
-            );
-            self.findings.push(VerifierAuditFinding {
-                kind: VerifierAuditKind::UnsealedVerifierTrait,
-                line: node.ident.span().start().line,
-                item_name: name,
-                forbidden_derives: Vec::new(),
-                detail,
-            });
-        }
-        visit::visit_item_trait(self, node);
-    }
-
-    fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
-        if !self.view.is_prod_item(&node.attrs) {
-            return;
-        }
-        let name = node.ident.to_string();
-        let line = node.ident.span().start().line;
-        let secret_kind = self
-            .guarded_structs
-            .get(&name)
-            .map_or_else(RawSecretKind::default, |info| info.secret_kind);
-
-        let check_derives = if secret_kind.has_owned {
-            FORBIDDEN_SECRET_DERIVES
-        } else if secret_kind.has_borrowed {
-            BORROWED_SECRET_FORBIDDEN_DERIVES
-        } else {
-            &[]
-        };
-        let mut forbidden: Vec<String> = check_derives
-            .iter()
-            .filter(|&&tr| {
-                attrs_may_have_derive_with_aliases(&node.attrs, tr, self.view.use_aliases())
-            })
-            .map(|&tr| tr.to_owned())
-            .collect();
-
-        if !forbidden.is_empty() {
-            forbidden.sort();
-            forbidden.dedup();
-            let detail = format!(
-                "البنية الحاملة للأسرار `{name}` تشتق سمات محظورة ({}) مع حقل سري خام غير مغلَّف بنوع محجوب من `secret-primitives`.",
-                forbidden.join(", ")
-            );
-            self.findings.push(VerifierAuditFinding {
-                kind: VerifierAuditKind::ForbiddenSecretDerive,
-                line,
-                item_name: name,
-                detail,
-                forbidden_derives: forbidden,
-            });
-        }
-        visit::visit_item_struct(self, node);
-    }
-
-    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        if !self.view.is_prod_item(&node.attrs) {
-            return;
-        }
-        if let Some((None, trait_path, _)) = &node.trait_
-            && let Some(struct_name) = extract_type_ident(&node.self_ty)
-            && let Some(info) = self.guarded_structs.get(&struct_name)
-            && let Some(tr) = resolve_audited_secret_trait(trait_path, self.view.use_aliases())
-        {
-            let detail = match tr {
-                "Copy" | "Clone" if info.secret_kind.has_owned => Some(format!(
-                    "البنية الحاملة للأسرار `{struct_name}` تنفّذ `{tr}` يدويًا مع حقل سري خام؛ يؤدي النسخ إلى مضاعفة المادة السرية في الذاكرة وإفشال التصفير الحتمي."
-                )),
-                "Debug" if debug_impl_reads_secret_field(node, info) => Some(format!(
-                    "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Debug` يدويًا مع قراءة حقل سري خام داخل `fmt`؛ احجب الحقول السرية بـ `\"[REDACTED]\"` دون قراءة قيمتها."
-                )),
-                "PartialEq" if partial_eq_impl_has_short_circuit_secret_cmp(node, info) => {
-                    Some(format!(
-                        "البنية الحاملة للأسرار `{struct_name}` تنفّذ `PartialEq` يدويًا بمقارنة غير ثابتة الزمن (`==`/`!=`/`.eq`/`.ne`) على حقل سري خام؛ استخدم دالة مقارنة ثابتة الزمن."
-                    ))
-                }
-                "Eq" if !self.safe_partial_eq_structs.contains(&struct_name) => Some(format!(
-                    "البنية الحاملة للأسرار `{struct_name}` تنفّذ `Eq` يدويًا دون تنفيذ `PartialEq` ثابت الزمن وآمن في نفس الملف."
-                )),
-                _ => None,
-            };
-            if let Some(detail) = detail {
-                self.findings.push(VerifierAuditFinding {
-                    kind: VerifierAuditKind::ForbiddenSecretTraitImpl,
-                    line: node.impl_token.span.start().line,
-                    item_name: struct_name,
-                    forbidden_derives: vec![tr.to_owned()],
-                    detail,
-                });
-            }
-        }
-        visit::visit_item_impl(self, node);
     }
 }
 
@@ -447,451 +435,3 @@ struct GuardedStructInfo {
     secret_fields: HashSet<String>,
 }
 
-fn resolve_audited_secret_trait(
-    trait_path: &Path,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Option<&'static str> {
-    let ident = &trait_path.segments.last()?.ident;
-    ["Copy", "Clone", "Debug", "PartialEq", "Eq"]
-        .into_iter()
-        .find(|&tr| ident_matches_with_aliases(ident, tr, aliases))
-}
-
-fn collect_guarded_structs(
-    file: &syn::File,
-    verifier_impl_structs: &HashSet<String>,
-) -> HashMap<String, GuardedStructInfo> {
-    let mut guarded: HashMap<String, GuardedStructInfo> = HashMap::new();
-    visit_prod_items(&file.items, &mut |item| {
-        if let Item::Struct(node) = item {
-            let name = node.ident.to_string();
-            let info = struct_raw_secret_info(node, verifier_impl_structs.contains(&name));
-            if info.secret_kind.is_guarded() {
-                if let Some(e) = guarded.get_mut(&name) {
-                    e.secret_kind.has_owned |= info.secret_kind.has_owned;
-                    e.secret_kind.has_borrowed |= info.secret_kind.has_borrowed;
-                    e.secret_fields.extend(info.secret_fields);
-                } else {
-                    guarded.insert(name, info);
-                }
-            }
-        }
-    });
-    guarded
-}
-
-fn partial_eq_is_for_self(trait_path: &Path, struct_name: &str) -> bool {
-    match trait_path.segments.last().map(|s| &s.arguments) {
-        Some(PathArguments::None) => true,
-        Some(PathArguments::AngleBracketed(ab)) => {
-            let mut tys = ab.args.iter().filter_map(|a| match a {
-                GenericArgument::Type(ty) => Some(ty),
-                _ => None,
-            });
-            match (tys.next(), tys.next()) {
-                (None, _) => true,
-                (Some(ty), None) => {
-                    type_is_self(ty) || extract_type_ident(ty).is_some_and(|id| id == struct_name)
-                }
-                _ => false,
-            }
-        }
-        _ => false,
-    }
-}
-
-fn collect_safe_partial_eq_structs(
-    file: &syn::File,
-    guarded_structs: &HashMap<String, GuardedStructInfo>,
-    aliases: &HashMap<String, Vec<String>>,
-) -> HashSet<String> {
-    let (mut safe, mut unsafe_set) = (HashSet::new(), HashSet::new());
-    visit_prod_items(&file.items, &mut |item| {
-        if let Item::Impl(node) = item
-            && let Some((None, trait_path, _)) = &node.trait_
-            && resolve_audited_secret_trait(trait_path, aliases) == Some("PartialEq")
-            && let Some(name) = extract_type_ident(&node.self_ty)
-            && let Some(info) = guarded_structs.get(&name)
-            && partial_eq_is_for_self(trait_path, &name)
-        {
-            if partial_eq_impl_has_short_circuit_secret_cmp(node, info) {
-                unsafe_set.insert(name);
-            } else {
-                safe.insert(name);
-            }
-        }
-    });
-    safe.retain(|name| !unsafe_set.contains(name));
-    safe
-}
-
-fn unwrap_expr(mut expr: &Expr) -> &Expr {
-    loop {
-        match expr {
-            Expr::Group(g) => expr = &g.expr,
-            Expr::Paren(p) => expr = &p.expr,
-            Expr::Reference(r) => expr = &r.expr,
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => expr = &u.expr,
-            _ => return expr,
-        }
-    }
-}
-
-fn expr_root_ident(expr: &Expr) -> Option<String> {
-    match unwrap_expr(expr) {
-        Expr::Path(ep) if ep.qself.is_none() => ep.path.get_ident().map(ToString::to_string),
-        _ => None,
-    }
-}
-
-fn field_access_is_secret(
-    ef: &syn::ExprField,
-    info: &GuardedStructInfo,
-    allowed_bases: Option<&HashSet<String>>,
-) -> bool {
-    let base_ok = allowed_bases
-        .is_none_or(|bases| expr_root_ident(&ef.base).is_some_and(|id| bases.contains(&id)));
-    base_ok
-        && match &ef.member {
-            Member::Named(id) => info.secret_fields.contains(&id.to_string()),
-            Member::Unnamed(idx) => info.secret_fields.contains(&idx.index.to_string()),
-        }
-}
-
-fn extend_pat_idents(pat: &Pat, out: &mut HashSet<String>) {
-    let mut bound = Vec::new();
-    collect_pat_idents(pat, &mut bound);
-    out.extend(bound);
-}
-
-enum ScanMode<'a> {
-    DebugRead(HashSet<String>),
-    SecretRef(&'a HashSet<String>, &'a HashSet<String>),
-    ShortCircuitCmp(HashSet<String>, HashSet<String>),
-}
-
-struct SecretBodyScan<'a> {
-    info: &'a GuardedStructInfo,
-    mode: ScanMode<'a>,
-    found: bool,
-}
-
-impl SecretBodyScan<'_> {
-    fn visit_mac(&mut self, mac: &syn::Macro) {
-        if !self.found
-            && matches!(self.mode, ScanMode::DebugRead(_))
-            && let Ok(es) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
-        {
-            es.iter().for_each(|e| self.visit_expr(e));
-        }
-    }
-    fn run_block(info: &GuardedStructInfo, mode: ScanMode<'_>, block: &syn::Block) -> bool {
-        let mut s = SecretBodyScan {
-            info,
-            mode,
-            found: false,
-        };
-        s.visit_block(block);
-        s.found
-    }
-}
-
-impl<'ast> Visit<'ast> for SecretBodyScan<'_> {
-    fn visit_local(&mut self, local: &'ast Local) {
-        if !self.found {
-            match &mut self.mode {
-                ScanMode::DebugRead(aliases) => {
-                    if local.init.as_ref().is_some_and(|i| {
-                        expr_root_ident(&i.expr).is_some_and(|id| aliases.contains(&id))
-                    }) {
-                        extend_pat_idents(&local.pat, aliases);
-                    }
-                }
-                ScanMode::ShortCircuitCmp(params, tainted) => {
-                    collect_destructured_secret_idents(&local.pat, self.info, tainted);
-                    if local.init.as_ref().is_some_and(|i| {
-                        expr_references_secret(&i.expr, self.info, params, tainted)
-                    }) {
-                        extend_pat_idents(&local.pat, tainted);
-                    }
-                }
-                ScanMode::SecretRef(_, _) => {}
-            }
-            visit::visit_local(self, local);
-        }
-    }
-    fn visit_arm(&mut self, arm: &'ast syn::Arm) {
-        if !self.found {
-            if let ScanMode::ShortCircuitCmp(_, tainted) = &mut self.mode {
-                collect_destructured_secret_idents(&arm.pat, self.info, tainted);
-            }
-            visit::visit_arm(self, arm);
-        }
-    }
-    fn visit_expr_method_call(&mut self, mc: &'ast syn::ExprMethodCall) {
-        if !self.found
-            && !(matches!(self.mode, ScanMode::DebugRead(_))
-                && matches!(
-                    mc.method.to_string().as_str(),
-                    "len" | "is_empty" | "capacity"
-                )
-                && mc.args.is_empty())
-        {
-            visit::visit_expr_method_call(self, mc);
-        }
-    }
-    fn visit_expr_field(&mut self, ef: &'ast syn::ExprField) {
-        if !self.found {
-            let hit = match &self.mode {
-                ScanMode::DebugRead(a) => field_access_is_secret(ef, self.info, Some(a)),
-                ScanMode::SecretRef(p, _) => field_access_is_secret(
-                    ef,
-                    self.info,
-                    matches!(ef.member, Member::Unnamed(_)).then_some(*p),
-                ),
-                ScanMode::ShortCircuitCmp(_, _) => false,
-            };
-            if hit {
-                self.found = true;
-            } else {
-                visit::visit_expr_field(self, ef);
-            }
-        }
-    }
-    fn visit_expr_path(&mut self, ep: &'ast syn::ExprPath) {
-        if !self.found
-            && let ScanMode::SecretRef(_, tainted) = &self.mode
-            && ep.qself.is_none()
-            && ep
-                .path
-                .get_ident()
-                .is_some_and(|id| tainted.contains(&id.to_string()))
-        {
-            self.found = true;
-        }
-    }
-    fn visit_pat(&mut self, pat: &'ast Pat) {
-        if !self.found {
-            let hit = matches!(self.mode, ScanMode::DebugRead(_))
-                && match pat {
-                    Pat::Struct(ps) => ps.fields.iter().any(|fp| {
-                        matches!(&fp.member, Member::Named(id) if self.info.secret_fields.contains(&id.to_string()))
-                            && !matches!(fp.pat.as_ref(), Pat::Wild(_))
-                    }),
-                    Pat::TupleStruct(pts) => pts.elems.iter().enumerate().any(|(i, e)| {
-                        self.info.secret_fields.contains(&i.to_string())
-                            && !matches!(e, Pat::Wild(_) | Pat::Rest(_))
-                    }),
-                    _ => false,
-                };
-            if hit {
-                self.found = true;
-            } else {
-                visit::visit_pat(self, pat);
-            }
-        }
-    }
-    fn visit_expr_macro(&mut self, em: &'ast syn::ExprMacro) {
-        self.visit_mac(&em.mac);
-    }
-    fn visit_stmt_macro(&mut self, sm: &'ast syn::StmtMacro) {
-        self.visit_mac(&sm.mac);
-    }
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        if !self.found {
-            if let ScanMode::ShortCircuitCmp(params, tainted) = &self.mode {
-                let has = |e: &Expr| expr_references_secret(e, self.info, params, tainted);
-                let is_unsafe = match expr {
-                    Expr::Binary(eb) if matches!(eb.op, BinOp::Eq(_) | BinOp::Ne(_)) => {
-                        has(&eb.left) || has(&eb.right)
-                    }
-                    Expr::MethodCall(mc) if mc.method == "eq" || mc.method == "ne" => {
-                        has(&mc.receiver) || mc.args.iter().any(has)
-                    }
-                    Expr::Call(ec) => {
-                        matches!(unwrap_expr(&ec.func), Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "eq" || s.ident == "ne"))
-                            && ec.args.iter().any(has)
-                    }
-                    _ => false,
-                };
-                if is_unsafe {
-                    self.found = true;
-                    return;
-                }
-            }
-            visit::visit_expr(self, expr);
-        }
-    }
-}
-
-fn debug_impl_reads_secret_field(node: &ItemImpl, info: &GuardedStructInfo) -> bool {
-    node.items.iter().any(|item| {
-        matches!(item, ImplItem::Fn(m) if SecretBodyScan::run_block(info, ScanMode::DebugRead(HashSet::from(["self".to_owned()])), &m.block))
-    })
-}
-
-fn expr_references_secret(
-    expr: &Expr,
-    info: &GuardedStructInfo,
-    params: &HashSet<String>,
-    tainted: &HashSet<String>,
-) -> bool {
-    let mut s = SecretBodyScan {
-        info,
-        mode: ScanMode::SecretRef(params, tainted),
-        found: false,
-    };
-    s.visit_expr(expr);
-    s.found
-}
-
-fn collect_destructured_secret_idents(
-    pat: &Pat,
-    info: &GuardedStructInfo,
-    out: &mut HashSet<String>,
-) {
-    match pat {
-        Pat::Reference(p) => collect_destructured_secret_idents(&p.pat, info, out),
-        Pat::Paren(p) => collect_destructured_secret_idents(&p.pat, info, out),
-        Pat::Type(p) => collect_destructured_secret_idents(&p.pat, info, out),
-        Pat::Tuple(p) => p
-            .elems
-            .iter()
-            .for_each(|e| collect_destructured_secret_idents(e, info, out)),
-        Pat::Struct(ps) => ps.fields.iter().for_each(|fp| {
-            if matches!(&fp.member, Member::Named(id) if info.secret_fields.contains(&id.to_string()))
-            {
-                extend_pat_idents(&fp.pat, out);
-            }
-        }),
-        Pat::TupleStruct(pts) => pts.elems.iter().enumerate().for_each(|(i, e)| {
-            if info.secret_fields.contains(&i.to_string()) {
-                extend_pat_idents(e, out);
-            }
-        }),
-        _ => {}
-    }
-}
-
-fn partial_eq_impl_has_short_circuit_secret_cmp(node: &ItemImpl, info: &GuardedStructInfo) -> bool {
-    node.items.iter().any(|item| {
-        let ImplItem::Fn(m) = item else { return false };
-        let mut params = HashSet::from(["self".to_owned()]);
-        m.sig.inputs.iter().for_each(|i| {
-            if let syn::FnArg::Typed(pt) = i {
-                extend_pat_idents(&pt.pat, &mut params);
-            }
-        });
-        SecretBodyScan::run_block(
-            info,
-            ScanMode::ShortCircuitCmp(params, HashSet::new()),
-            &m.block,
-        )
-    })
-}
-
-fn struct_raw_secret_info(node: &ItemStruct, is_verifier_impl: bool) -> GuardedStructInfo {
-    let name = node.ident.to_string();
-    let looks_secret = SECRET_STRUCT_KEYWORDS
-        .iter()
-        .any(|kw| crate::security_audit::contains_ascii_case_insensitive(&name, kw))
-        && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s));
-    let field_key = |i: usize, f: &syn::Field| {
-        f.ident
-            .as_ref()
-            .map_or_else(|| i.to_string(), ToString::to_string)
-    };
-    let is_plain =
-        |f: &syn::Field| !type_is_phantom_data(&f.ty) && !type_is_redacted_wrapper(&f.ty);
-    let mut info = GuardedStructInfo::default();
-    for (idx, field) in node.fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
-        let check = field.ident.as_ref().map_or(looks_secret, |id| {
-            let id_str = id.to_string();
-            RAW_SECRET_FIELD_NAMES
-                .iter()
-                .any(|kw| id_str.eq_ignore_ascii_case(kw))
-        });
-        let mut fk = RawSecretKind::default();
-        if check {
-            classify_raw_secret_type(&field.ty, false, &mut fk);
-        }
-        if fk.is_guarded() {
-            info.secret_kind.has_owned |= fk.has_owned;
-            info.secret_kind.has_borrowed |= fk.has_borrowed;
-            info.secret_fields.insert(field_key(idx, field));
-        }
-    }
-    if is_verifier_impl {
-        info.secret_kind.has_owned = true;
-        if info.secret_fields.is_empty() {
-            info.secret_fields.extend(
-                node.fields
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, f)| is_plain(f))
-                    .map(|(i, f)| field_key(i, f)),
-            );
-        }
-    }
-    info
-}
-
-fn classify_raw_secret_type(ty: &Type, under_ref: bool, out: &mut RawSecretKind) {
-    match unwrap_type(ty) {
-        Type::Reference(tr) => classify_raw_secret_type(&tr.elem, true, out),
-        Type::Slice(ts) if type_is_u8(&ts.elem) => out.record(under_ref),
-        Type::Array(ta) if type_is_u8(&ta.elem) => out.record(under_ref),
-        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            match last.ident.to_string().as_str() {
-                "str" | "String" => out.record(under_ref),
-                "Vec" => {
-                    if let PathArguments::AngleBracketed(ab) = &last.arguments
-                        && ab
-                            .args
-                            .iter()
-                            .any(|a| matches!(a, GenericArgument::Type(i) if type_is_u8(i)))
-                    {
-                        out.record(under_ref);
-                    }
-                }
-                "Option" | "Box" | "Arc" | "Rc" => {
-                    if let PathArguments::AngleBracketed(ab) = &last.arguments {
-                        for arg in &ab.args {
-                            if let GenericArgument::Type(inner) = arg {
-                                classify_raw_secret_type(inner, under_ref, out);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        _ => {}
-    }
-}
-
-fn type_is_u8(ty: &Type) -> bool {
-    matches!(unwrap_type(ty), Type::Path(tp) if tp.path.is_ident("u8"))
-}
-
-fn type_is_phantom_data(ty: &Type) -> bool {
-    matches!(unwrap_type(ty), Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "PhantomData"))
-}
-
-fn type_is_redacted_wrapper(ty: &Type) -> bool {
-    match unwrap_type(ty) {
-        Type::Reference(tr) => type_is_redacted_wrapper(&tr.elem),
-        Type::Path(tp) if let Some(last) = tp.path.segments.last() => {
-            REDACTED_SECRET_WRAPPERS.iter().any(|&w| last.ident == w)
-                || (matches!(
-                    last.ident.to_string().as_str(),
-                    "Option" | "Box" | "Arc" | "Rc"
-                ) && matches!(
-                    &last.arguments,
-                    PathArguments::AngleBracketed(ab)
-                        if ab.args.iter().any(|a| matches!(a, GenericArgument::Type(i) if type_is_redacted_wrapper(i)))
-                ))
-        }
-        _ => false,
-    }
-}

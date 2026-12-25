@@ -1263,10 +1263,87 @@ mod tests {
     );
 }
 
+fn test_aliased_and_glob_file_inclusion_directives() {
+    let contract = ex_guard_kit::DrillContract::new("aliased_include_drill.rs")
+        .require_pub_fn("entry");
+
+    let forbidden_cases = [
+        (
+            "aliased core::include",
+            r#"
+            use core::include as inc;
+            pub fn entry() { inc!("payload.rs"); }
+            "#,
+        ),
+        (
+            "aliased std::include_str",
+            r#"
+            use std::include_str as s;
+            pub fn entry() -> &'static str { s!("payload.txt") }
+            "#,
+        ),
+        (
+            "aliased core::include_bytes",
+            r#"
+            use core::include_bytes as b;
+            pub fn entry() -> &'static [u8] { b!("payload.bin") }
+            "#,
+        ),
+        (
+            "nested use tree importing include",
+            r#"
+            use core::{mem, include as inc};
+            pub fn entry() { let _ = mem::size_of::<u8>(); inc!("payload.rs"); }
+            "#,
+        ),
+        (
+            "core::* glob import",
+            r#"
+            use core::*;
+            pub fn entry() {}
+            "#,
+        ),
+        (
+            "std::* glob import",
+            r#"
+            use std::*;
+            pub fn entry() {}
+            "#,
+        ),
+    ];
+
+    for (label, src) in forbidden_cases {
+        let parsed = ParsedSource::parse(src).expect("parse forbidden case");
+        assert!(
+            parsed.forbidden_file_inclusion_directive().is_some(),
+            "forbidden_file_inclusion_directive must reject `{label}`"
+        );
+        assert!(
+            contract.verify(src).is_err(),
+            "DrillContract::verify must reject `{label}`"
+        );
+    }
+
+    let valid_src = r#"
+        use core::mem;
+        pub fn entry() -> usize { mem::size_of::<u32>() }
+    "#;
+    let parsed_valid = ParsedSource::parse(valid_src).expect("parse valid");
+    assert!(
+        parsed_valid.forbidden_file_inclusion_directive().is_none(),
+        "valid core::mem import must not trigger forbidden_file_inclusion_directive"
+    );
+    assert!(
+        contract.verify(valid_src).is_ok(),
+        "valid drill file without file-inclusion imports must pass"
+    );
+}
+
 pub fn run() {
     test_safety_comments_and_cfg_test_spoofing();
     test_lexical_safety_comment_bypasses();
     test_part2_cfg_spoofing_use_aliases_and_negative_trait_proof();
     test_kleene_cfg_and_polarity_cfg_attr_normalization();
     test_unified_visit_taint_shadowing_sealed_reexport_and_cfg_agnostic_safety();
+    test_aliased_and_glob_file_inclusion_directives();
 }

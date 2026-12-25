@@ -15,6 +15,26 @@ fn bool_to_action(matched: bool) -> WalkAction {
     }
 }
 
+/// يجتاز ملفًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية (`WalkAction::SkipChildren`)
+/// والإيقاف المبكر (`WalkAction::Break`).
+pub(crate) fn walk_file_prunable<F>(
+    file: &File,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    let mut walker = AstWalker::new_prunable(
+        predicate,
+        WalkContext::default(),
+        true,
+        skip_non_executing_macros,
+    );
+    walker.visit_file(file);
+    walker.matched
+}
+
 /// يجتاز كتلة عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية (`WalkAction::SkipChildren`)
 /// والإيقاف المبكر (`WalkAction::Break`).
 pub(crate) fn walk_block_prunable<F>(
