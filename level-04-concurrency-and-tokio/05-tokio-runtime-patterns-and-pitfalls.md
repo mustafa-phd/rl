@@ -577,8 +577,9 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
         let job_cancel = cancel.child_token(); // رمز فرعي للمهمة: يُلغى مع إيقاف المجمّع أو عند فقدان الإيجار وحده
         join_set.spawn(async move {
             let _permit = permit;
-            // نفّذ المهمة مع نبض Heartbeat مضمّن عبر tokio::select! داخل نفس مهمة JoinSet لتمديد locked_until (وعند renew_lease == false يُلغي job_cancel فقط)؛
-            // عند النجاح -> ACK بعد الحفظ؛ عند إلغاء إيقاف المجمّع -> release_lease()؛ وأي رفض تسييج يُسجّل في fenced_stale_lease
+            // نفّذ المهمة مع نبض Heartbeat مضمّن عبر tokio::select! لتمديد locked_until؛
+            // عند Ok(false) من renew_lease يُلغى job_cancel وحده، وعند النجاح -> ack_completed().await؛
+            // أما أخطاء القرص StoreError فتُسجّل في WorkerRunReport بدل نقل المهمة إلى DLQ
             let _ = job_cancel.is_cancelled();
         });
     }
@@ -596,9 +597,9 @@ async fn worker_loop_skeleton(max_workers: usize, cancel: CancellationToken, shu
 
 - **`tokio::task::JoinSet<T>`:** مجموعة مهام متزامنة مملوكة تسمح بإطلاق العمّال عبر `join_set.spawn(...)`، وحصد المكتملين دوريًا دون حجب عبر `try_join_next()`، ثم انتظار كل المهام الجارية عند الإيقاف عبر `while let Some(res) = join_set.join_next().await`، وإلغاء المتأخرين قسرًا بـ `abort_all()` (بل وتُلغي تلقائيًا جميع المهام عند `drop(join_set)`).
 - **`CancellationToken`، الرموز الفرعية (`child_token`)، ونبض القلب المضمّن (`Inline Heartbeat`):**
-  - **الإلغاء المتدرّج بـ `child_token()`:** رمز إلغاء آمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease` القيمة `false` (فقدان العقد لعامل آخر) فيستدعي فرع النبض المضمّن **`job_cancel.cancel()`** لإلغاء **الرمز الفرعي لتلك المهمة وحدها** ليتوقف المعالج مبكرًا دون المساس بالمهام الشقيقة.
-  - **نبض القلب المضمّن داخل `JoinSet`:** ثبّت المعالج بـ **`tokio::pin!(handler_fut)`** وراوح بينه وبين `heartbeat.tick()` داخل **`tokio::select!`** بـ **`biased;`** وحارس **`if !lease_lost`** (لإيقاف التجديد فور فقدان العقد أثناء تصفية المعالج)، مع **`MissedTickBehavior::Delay`** لمنع رشقات التجديد عند بطء الاستطلاع. وبما أنه داخل نفس مهمة `JoinSet`، يتوقف النبض تلقائيًا عند الاكتمال أو `panic!` أو `join_set.abort_all()` دون مهام يتيمة.
-- **محاسبة النتائج المسيَّجة (`Fenced Outcome Accounting`):** لا تُهمِل القيم المرتجعة من عمليات المخزن؛ أي رفض بسبب رمز تسييج قديم (`ack_completed == false`، أو `release_lease == false`، أو `FailOutcome::StaleLeaseIgnored`) يُحتسب في عدّاد مستقل (`fenced_stale_lease`) بدل تضخيم `completed` أو `retried`، ولا تُسجَّل المهمة في `released_on_shutdown` إلا إذا كان رمز المجمّع العام `cancel` مُلغًى **ونجح** `release_lease == true`.
+  - **الإلغاء المتدرّج بـ `child_token()`:** رمز إلغاء آمن للنسخ (`Clone + Send + Sync`) يُنهي حلقة السحب فورًا عند `cancel.cancel()`. لكل عقد مسحوب، أنشئ رمزًا فرعيًا عبر **`cancel.child_token()`** ومرّره للمعالج: فإيقاف المجمّع العام يُلغي جميع الرموز الفرعية تلقائيًا، أمّا إذا أعاد `renew_lease().await` القيمة `Ok(false)` (فقدان العقد لعامل آخر) أو `Err(StoreError)` فيستدعي فرع النبض **`job_cancel.cancel()`** لإيقاف تلك المهمة وحدها دون المساس بالمهام الشقيقة.
+  - **نبض القلب المضمّن داخل `JoinSet`:** ثبّت المعالج بـ **`tokio::pin!(handler_fut)`** وراوح بينه وبين `heartbeat.tick()` داخل **`tokio::select!`** بـ **`biased;`** مع إيقاف التجديد فور فقدان العقد أو فشل القرص، و **`MissedTickBehavior::Delay`** لمنع رشقات التجديد عند بطء الاستطلاع. وبما أنه داخل نفس مهمة `JoinSet`، يتوقف النبض تلقائيًا عند الاكتمال أو `panic!` أو `join_set.abort_all()` دون مهام يتيمة.
+- **محاسبة النتائج المسيَّجة وأعطال المخزن (`WorkerRunReport`):** لا تُهمِل القيم المرتجعة من عمليات المخزن؛ أي رفض بسبب رمز تسييج قديم (`Ok(false)` أو `StaleLeaseIgnored`) يُحتسب في `fenced_stale_lease`، أمّا أخطاء القرص واستنفاد العدّادات (`StoreError`) فتُسجَّل صراحةً في `store_errors` و `last_store_error` و `termination` بدل إسقاطها بصمت أو نقل المهام السليمة إلى `DLQ`.
 
 ### خطأ قريب (Near-Miss): الحذف عند السحب (`ACK-before-commit`) يسبّب فقدانًا صامتًا دائمًا عند الانهيار
 
@@ -633,12 +634,42 @@ assert_eq!(
 
 الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي.
 
-### 5. الحفظ الفعلي المقاوم للانهيار على القرص في `DurableJobStore`
+### 5. الحفظ غير الحاجب والحفظ قبل الالتزام في `DurableJobStore`
 
-لمحاكاة الديمومة الحقيقية بعد الانهيار المفاجئ دون خادم قاعدة بيانات خارجي، يوفّر المخزن المرجعي [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) وضعَي تشغيل متكاملين:
+كتابة لقطة الطابور على القرص عبر `sync_all()` أثناء إمساك `std::sync::Mutex` على خيط عامل في Tokio تسبّب مشكلتَين خطيرتين معًا: تجميد المُجدوِل عن بقية المهام، وخطر **انقسام الحالة (`Split-Brain`)** إذا تغيّرت الذاكرة قبل نجاح القرص أو أُهمِل خطأ الكتابة. لذلك يبني المخزن المرجعي [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) ديمومته على ثلاث ركائز:
 
-- **وضع القرص المقاوم للانهيار (`DurableJobStore::open(path)`):** يُشفّر الطابور في لقطة ثنائية بترويسة **`DJOB0001`** ويثبّتها ذرّيًا بأربع خطوات: ملف مؤقت شقيق فريد (`create_new(true)`) ← `file.sync_all()` ← **`std::fs::rename`** الذرّي ← `dir.sync_all()` للمجلد الأب؛ وعند إعادة التشغيل يستعيد `open(path)` اللقطة ويعيد بناء الفهارس تلقائيًا.
-- **وضع الذاكرة السريع (`DurableJobStore::new()`):** يعمل بالذاكرة الخالصة بلا مسار قرص لتسريع اختبارات الوحدة، مع الاحتفاظ بنفس آلة الحالات الكاملة (التسييج، `Heartbeat` المضمّن عبر `select!`، أخطاء `JobError` المُنمَّطة، `DLQ`، والإيقاف الآمن).
+- **عزل القرص والتسلسل الرتيب (`spawn_blocking` + `OwnedMutexGuard`):** في وضع القرص (`DurableJobStore::open(path).await`) تُسلسَل جميع كتابات اللقطة عبر قفل معاملة غير متزامن (`tokio::sync::Mutex`) يُنقَل حارسه المملوك (`OwnedMutexGuard`) إلى داخل `tokio::task::spawn_blocking`؛ فلا يُمسَك `std::sync::Mutex` أثناء `fsync` أبدًا، ولا تكتب معاملة أبطأ لقطة قديمة فوق لقطة أحدث حتى لو أُلغي مستقبل المستدعي.
+- **الحفظ قبل الالتزام (`Persist-Before-Commit`) ولقطة `DJOB0002` المحمية بـ `CRC32`:** يُطبَّق كل انتقال (`enqueue`، `claim_next`، وتمديد/تأكيد/فشل/نقل/تحرير العقد) على نسخة مرحلية أولًا ثم يُثبَّت ذرّيًا على القرص (ملف مؤقت `create_new(true)` ← `sync_all` ← `rename` ← `dir.sync_all`) بذيل تحقق `CRC32`؛ ولا تُستبدل حالة الذاكرة إلا بعد نجاح القرص. وعند إعادة الفتح تتحقّق `decode_snapshot` من الـ `CRC32` ومن أن `next_id` و `next_lease_token` أكبر قطعيًا من كل سجل محفوظ.
+- **فصل `StoreError` عن `JobError` ووضع الذاكرة السريع:** يختص `JobError` بنتائج المعالج (`Transient`، `Permanent`، `CancelledForShutdown`) بينما يختص `StoreError` بأعطال المخزن (`JobIdExhausted`، `LeaseTokenExhausted`، `Persistence`) ويُبلَّغ في `WorkerRunReport` دون نقل المهام السليمة إلى `DLQ`. أمّا `DurableJobStore::new()` فيعمل بالذاكرة الخالصة بزمن `O(log M)` وبلا أي تكلفة قرص لاختبارات الوحدة.
+
+يُلخّص المقطع التالي جوهر قاعدة **الحفظ قبل الالتزام** التي تضمن تطابق الذاكرة مع آخر لقطة دائمة عند أي فشل كتابة دون الحاجة لترقيع التراجع يدويًا:
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DiskErr {
+    WriteFailed,
+}
+
+fn commit_after_persist(
+    state: &mut Vec<&'static str>,
+    job: &'static str,
+    disk_ok: bool,
+) -> Result<(), DiskErr> {
+    let mut staged = state.clone();
+    staged.push(job);
+    if !disk_ok {
+        return Err(DiskErr::WriteFailed);
+    }
+    *state = staged;
+    Ok(())
+}
+
+let mut durable_jobs = vec!["job-1"];
+assert_eq!(commit_after_persist(&mut durable_jobs, "job-2", false), Err(DiskErr::WriteFailed));
+assert_eq!(durable_jobs, vec!["job-1"]);
+println!("state after failed disk write: {durable_jobs:?}");
+// state after failed disk write: ["job-1"]
+```
 
 ---
 

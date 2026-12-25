@@ -211,17 +211,23 @@ pub enum JobError {
     /// إلغاء تعاوني استجابةً لإيقاف المجمّع الآمن (`Graceful Shutdown`) لتحرير عقد الإيجار مبكرًا.
     #[error("job cancelled for graceful shutdown")]
     CancelledForShutdown,
+}
+
+/// أخطاء البنية التحتية لمخزن الطابور الدائم (معزولة صراحةً عن أخطاء منطق المعالج [`JobError`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
     /// استنفاد حيّز معرّفات المهام (`JobId` بلغ `u64::MAX`).
     #[error("job id space exhausted (u64::MAX)")]
     JobIdExhausted,
     /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
     #[error("lease token space exhausted (u64::MAX)")]
     LeaseTokenExhausted,
-    /// فشل في الحفظ الدائم على القرص أو استرداد اللقطة المحفوظة.
+    /// فشل في الحفظ الدائم على القرص أو التحقق من سلامة اللقطة المستردّة.
     #[error("durable store persistence error: {0}")]
     Persistence(String),
 }
 
+#[derive(Clone)]
 struct StoreInner {
     next_id: NonZeroU64,
     next_lease_token: NonZeroU64,
@@ -245,21 +251,21 @@ impl Default for StoreInner {
 }
 
 impl StoreInner {
-    fn mint_job_id(&mut self) -> Result<JobId, JobError> {
+    fn mint_job_id(&mut self) -> Result<JobId, StoreError> {
         let next = self
             .next_id
             .checked_add(1)
-            .ok_or(JobError::JobIdExhausted)?;
+            .ok_or(StoreError::JobIdExhausted)?;
         let id = JobId::from_non_zero(self.next_id);
         self.next_id = next;
         Ok(id)
     }
 
-    fn mint_lease_token(&mut self) -> Result<LeaseToken, JobError> {
+    fn mint_lease_token(&mut self) -> Result<LeaseToken, StoreError> {
         let next = self
             .next_lease_token
             .checked_add(1)
-            .ok_or(JobError::LeaseTokenExhausted)?;
+            .ok_or(StoreError::LeaseTokenExhausted)?;
         let token = LeaseToken::from_non_zero(self.next_lease_token);
         self.next_lease_token = next;
         Ok(token)
@@ -272,8 +278,41 @@ enum IndexUpdate {
     RenewLease(Instant),
 }
 
-const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0001";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0002";
+const SNAPSHOT_CHECKSUM_LEN: usize = 4;
+const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const fn make_crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ CRC32_IEEE_POLY;
+            } else {
+                crc >>= 1;
+            }
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
+const CRC32_TABLE: [u32; 256] = make_crc32_table();
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in bytes {
+        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+    }
+    !crc
+}
 
 fn now_epoch_ms() -> u64 {
     let millis = SystemTime::now()
@@ -347,6 +386,8 @@ fn encode_snapshot(inner: &StoreInner, now_instant: Instant, now_ms: u64) -> Vec
             }
         }
     }
+    let checksum = crc32_ieee(&out);
+    out.extend_from_slice(&checksum.to_le_bytes());
     out
 }
 
@@ -360,13 +401,13 @@ impl<'a> SnapshotReader<'a> {
         Self { bytes, pos: 0 }
     }
 
-    fn take(&mut self, len: usize) -> Result<&'a [u8], JobError> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], StoreError> {
         let end = self
             .pos
             .checked_add(len)
-            .ok_or_else(|| JobError::Persistence("snapshot length overflow".to_string()))?;
+            .ok_or_else(|| StoreError::Persistence("snapshot length overflow".to_string()))?;
         if end > self.bytes.len() {
-            return Err(JobError::Persistence(
+            return Err(StoreError::Persistence(
                 "unexpected EOF while decoding snapshot".to_string(),
             ));
         }
@@ -375,35 +416,42 @@ impl<'a> SnapshotReader<'a> {
         Ok(slice)
     }
 
-    fn read_u8(&mut self) -> Result<u8, JobError> {
+    fn read_u8(&mut self) -> Result<u8, StoreError> {
         let slice = self.take(1)?;
         Ok(slice[0])
     }
 
-    fn read_u32(&mut self) -> Result<u32, JobError> {
+    fn read_u32(&mut self) -> Result<u32, StoreError> {
         let slice = self.take(4)?;
         let arr: [u8; 4] = slice
             .try_into()
-            .map_err(|_| JobError::Persistence("failed decoding u32".to_string()))?;
+            .map_err(|_| StoreError::Persistence("failed decoding u32".to_string()))?;
         Ok(u32::from_le_bytes(arr))
     }
 
-    fn read_u64(&mut self) -> Result<u64, JobError> {
+    fn read_u64(&mut self) -> Result<u64, StoreError> {
         let slice = self.take(8)?;
         let arr: [u8; 8] = slice
             .try_into()
-            .map_err(|_| JobError::Persistence("failed decoding u64".to_string()))?;
+            .map_err(|_| StoreError::Persistence("failed decoding u64".to_string()))?;
         Ok(u64::from_le_bytes(arr))
     }
 
-    fn read_str(&mut self) -> Result<String, JobError> {
+    fn read_str_slice(&mut self) -> Result<&'a str, StoreError> {
         let len_u64 = self.read_u64()?;
         let len = usize::try_from(len_u64)
-            .map_err(|_| JobError::Persistence("string length exceeds usize".to_string()))?;
+            .map_err(|_| StoreError::Persistence("string length exceeds usize".to_string()))?;
         let slice = self.take(len)?;
-        let text = std::str::from_utf8(slice)
-            .map_err(|err| JobError::Persistence(format!("invalid UTF-8 in snapshot: {err}")))?;
-        Ok(text.to_string())
+        std::str::from_utf8(slice)
+            .map_err(|err| StoreError::Persistence(format!("invalid UTF-8 in snapshot: {err}")))
+    }
+
+    fn read_arc_str(&mut self) -> Result<Arc<str>, StoreError> {
+        Ok(Arc::from(self.read_str_slice()?))
+    }
+
+    fn read_string(&mut self) -> Result<String, StoreError> {
+        Ok(self.read_str_slice()?.to_owned())
     }
 }
 
@@ -411,23 +459,41 @@ fn decode_snapshot(
     bytes: &[u8],
     now_instant: Instant,
     now_ms: u64,
-) -> Result<StoreInner, JobError> {
-    let mut reader = SnapshotReader::new(bytes);
+) -> Result<StoreInner, StoreError> {
+    if bytes.len() < SNAPSHOT_MAGIC.len() + SNAPSHOT_CHECKSUM_LEN {
+        return Err(StoreError::Persistence(
+            "snapshot too short to contain header and checksum".to_string(),
+        ));
+    }
+
+    let (payload, checksum_tail) = bytes.split_at(bytes.len() - SNAPSHOT_CHECKSUM_LEN);
+    let checksum_arr: [u8; 4] = checksum_tail
+        .try_into()
+        .map_err(|_| StoreError::Persistence("failed reading snapshot checksum".to_string()))?;
+    let stored_checksum = u32::from_le_bytes(checksum_arr);
+    let computed_checksum = crc32_ieee(payload);
+    if stored_checksum != computed_checksum {
+        return Err(StoreError::Persistence(format!(
+            "snapshot checksum mismatch: expected {stored_checksum:#010x}, computed {computed_checksum:#010x}"
+        )));
+    }
+
+    let mut reader = SnapshotReader::new(payload);
     let magic = reader.take(SNAPSHOT_MAGIC.len())?;
     if magic != SNAPSHOT_MAGIC {
-        return Err(JobError::Persistence(
+        return Err(StoreError::Persistence(
             "invalid durable job store snapshot magic header".to_string(),
         ));
     }
 
     let next_id = NonZeroU64::new(reader.read_u64()?)
-        .ok_or_else(|| JobError::Persistence("snapshot next_id must be non-zero".to_string()))?;
+        .ok_or_else(|| StoreError::Persistence("snapshot next_id must be non-zero".to_string()))?;
     let next_lease_token = NonZeroU64::new(reader.read_u64()?).ok_or_else(|| {
-        JobError::Persistence("snapshot next_lease_token must be non-zero".to_string())
+        StoreError::Persistence("snapshot next_lease_token must be non-zero".to_string())
     })?;
     let job_count_u64 = reader.read_u64()?;
     let job_count = usize::try_from(job_count_u64)
-        .map_err(|_| JobError::Persistence("job_count exceeds usize".to_string()))?;
+        .map_err(|_| StoreError::Persistence("job_count exceeds usize".to_string()))?;
 
     let mut inner = StoreInner {
         next_id,
@@ -436,13 +502,19 @@ fn decode_snapshot(
     };
 
     for _ in 0..job_count {
-        let id = JobId::new(reader.read_u64()?)
-            .ok_or_else(|| JobError::Persistence("snapshot job id must be non-zero".to_string()))?;
-        let idempotency_key: Arc<str> = reader.read_str()?.into();
-        let payload: Arc<str> = reader.read_str()?.into();
+        let id = JobId::new(reader.read_u64()?).ok_or_else(|| {
+            StoreError::Persistence("snapshot job id must be non-zero".to_string())
+        })?;
+        if id.get() >= next_id.get() {
+            return Err(StoreError::Persistence(format!(
+                "snapshot next_id ({next_id}) must exceed job id ({id})"
+            )));
+        }
+        let idempotency_key = reader.read_arc_str()?;
+        let payload_str = reader.read_arc_str()?;
         let attempts = reader.read_u32()?;
         let max_attempts = NonZeroU32::new(reader.read_u32()?).ok_or_else(|| {
-            JobError::Persistence("snapshot max_attempts must be non-zero".to_string())
+            StoreError::Persistence("snapshot max_attempts must be non-zero".to_string())
         })?;
         let run_at_ms = reader.read_u64()?;
         let run_at = epoch_ms_to_instant(run_at_ms, now_instant, now_ms);
@@ -453,10 +525,15 @@ fn decode_snapshot(
                 JobStatus::Queued
             }
             1 => {
-                let owner: Arc<str> = reader.read_str()?.into();
+                let owner = reader.read_arc_str()?;
                 let lease_token = LeaseToken::new(reader.read_u64()?).ok_or_else(|| {
-                    JobError::Persistence("snapshot lease_token must be non-zero".to_string())
+                    StoreError::Persistence("snapshot lease_token must be non-zero".to_string())
                 })?;
+                if lease_token.get() >= next_lease_token.get() {
+                    return Err(StoreError::Persistence(format!(
+                        "snapshot next_lease_token ({next_lease_token}) must exceed lease_token ({lease_token})"
+                    )));
+                }
                 let locked_until_ms = reader.read_u64()?;
                 let locked_until = epoch_ms_to_instant(locked_until_ms, now_instant, now_ms);
                 inner.leased_index.insert((locked_until, id));
@@ -468,11 +545,11 @@ fn decode_snapshot(
             }
             2 => JobStatus::Completed,
             3 => {
-                let last_error = reader.read_str()?;
+                let last_error = reader.read_string()?;
                 JobStatus::DeadLetter { last_error }
             }
             tag => {
-                return Err(JobError::Persistence(format!(
+                return Err(StoreError::Persistence(format!(
                     "unknown job status tag {tag} in snapshot"
                 )));
             }
@@ -483,28 +560,28 @@ fn decode_snapshot(
             .insert(Arc::clone(&idempotency_key), id)
             .is_some()
         {
-            return Err(JobError::Persistence(format!(
+            return Err(StoreError::Persistence(format!(
                 "duplicate idempotency_key in snapshot: {idempotency_key}"
             )));
         }
         let record = JobRecord {
             id,
             idempotency_key,
-            payload,
+            payload: payload_str,
             status,
             attempts,
             max_attempts,
             run_at,
         };
         if inner.jobs.insert(id, record).is_some() {
-            return Err(JobError::Persistence(format!(
+            return Err(StoreError::Persistence(format!(
                 "duplicate job id in snapshot: {id}"
             )));
         }
     }
 
-    if reader.pos != bytes.len() {
-        return Err(JobError::Persistence(
+    if reader.pos != payload.len() {
+        return Err(StoreError::Persistence(
             "unexpected trailing bytes in snapshot".to_string(),
         ));
     }
@@ -513,7 +590,9 @@ fn decode_snapshot(
 }
 
 /// حفظ ذرّي مقاوم للانهيار: كتابة ملف مؤقت شقيق في نفس المجلد → `sync_all()` → `rename` ذرّي → `fsync` للمجلد الأب.
-fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), JobError> {
+///
+/// يُستدعى حصريًا من داخل `tokio::task::spawn_blocking` دون إمساك `std::sync::Mutex`.
+fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), StoreError> {
     let parent = match target.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -538,7 +617,7 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), JobError
 
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(JobError::Persistence(format!(
+        return Err(StoreError::Persistence(format!(
             "failed writing temp snapshot {}: {err}",
             tmp_path.display()
         )));
@@ -546,7 +625,7 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), JobError
 
     if let Err(err) = std::fs::rename(&tmp_path, target) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(JobError::Persistence(format!(
+        return Err(StoreError::Persistence(format!(
             "failed atomic rename {} -> {}: {err}",
             tmp_path.display(),
             target.display()
@@ -554,13 +633,13 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), JobError
     }
 
     let dir = File::open(parent).map_err(|err| {
-        JobError::Persistence(format!(
+        StoreError::Persistence(format!(
             "failed opening parent directory {} for fsync: {err}",
             parent.display()
         ))
     })?;
     dir.sync_all().map_err(|err| {
-        JobError::Persistence(format!(
+        StoreError::Persistence(format!(
             "failed fsyncing parent directory {}: {err}",
             parent.display()
         ))
@@ -569,13 +648,55 @@ fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), JobError
     Ok(())
 }
 
+fn open_snapshot_blocking(
+    path: &Path,
+    now_instant: Instant,
+    now_ms: u64,
+) -> Result<StoreInner, StoreError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            StoreError::Persistence(format!(
+                "failed creating parent directory {}: {err}",
+                parent.display()
+            ))
+        })?;
+    }
+
+    match std::fs::read(path) {
+        Ok(bytes) => decode_snapshot(&bytes, now_instant, now_ms),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let empty = StoreInner::default();
+            let bytes = encode_snapshot(&empty, now_instant, now_ms);
+            persist_snapshot_atomic(path, &bytes)?;
+            Ok(empty)
+        }
+        Err(err) => Err(StoreError::Persistence(format!(
+            "failed reading snapshot {}: {err}",
+            path.display()
+        ))),
+    }
+}
+
+#[derive(Clone, Default)]
+enum PersistenceBackend {
+    #[default]
+    InMemory,
+    Disk {
+        path: Arc<PathBuf>,
+        /// قفل معاملة غير متزامن يسلسل كتابات القرص بترتيب رتيب صارم دون حمل `std::sync::Mutex` عبر `.await`.
+        commit_lock: Arc<tokio::sync::Mutex<()>>,
+    },
+}
+
 /// مخزن طابور مهام دائم يدعم الحفظ الفعلي المقاوم للانهيار على القرص عبر [`DurableJobStore::open`]
-/// (ملف مؤقت شقيق + `sync_all()` + `rename` ذرّي + `fsync` للمجلد الأب)،
+/// (بالتزام مسبق قبل التثبيت في الذاكرة وعزل I/O عبر `spawn_blocking` بلقطة `DJOB0002` محمية بـ CRC32)،
 /// أو وضع الذاكرة الخالصة عبر [`DurableJobStore::new`] لاختبارات الوحدة السريعة.
 #[derive(Clone, Default)]
 pub struct DurableJobStore {
     inner: Arc<Mutex<StoreInner>>,
-    storage_path: Option<Arc<PathBuf>>,
+    backend: PersistenceBackend,
     notify: Arc<Notify>,
     #[cfg(test)]
     completion_notify: Arc<Notify>,
@@ -590,42 +711,27 @@ impl DurableJobStore {
 
     /// فتح أو إنشاء مخزن دائم مدعوم بملف حقيقي على القرص مع استرداد الحالة السابقة عند إعادة التشغيل.
     ///
-    /// إذا كان الملف موجودًا يُحمَّل ويُعاد بناء الفهارس النشطة؛ وإذا لم يكن موجودًا يُنشأ ملف أولي
-    /// عبر البروتوكول الذرّي (`temp file` → `sync_all` → `rename` → `fsync` للمجلد الأب).
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self, JobError> {
-        let path = path.into();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                JobError::Persistence(format!(
-                    "failed creating parent directory {}: {err}",
-                    parent.display()
-                ))
-            })?;
-        }
-
+    /// تُنقل جميع عمليات القرص إلى `tokio::task::spawn_blocking` حتى لا تُحجب خيوط منفّذ Tokio.
+    /// إذا كان الملف موجودًا يُتحقّق من checksum الـ CRC32 وحدود العدّادات الرتيبة ثم يُعاد بناء الفهارس؛
+    /// وإذا لم يكن موجودًا يُنشأ ملف أولي عبر البروتوكول الذرّي (`temp file` → `sync_all` → `rename` → `fsync`).
+    pub async fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        let path = Arc::new(path.into());
         let now_instant = Instant::now();
         let now_ms = now_epoch_ms();
-        let inner = match std::fs::read(&path) {
-            Ok(bytes) => decode_snapshot(&bytes, now_instant, now_ms)?,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                let empty = StoreInner::default();
-                let bytes = encode_snapshot(&empty, now_instant, now_ms);
-                persist_snapshot_atomic(&path, &bytes)?;
-                empty
-            }
-            Err(err) => {
-                return Err(JobError::Persistence(format!(
-                    "failed reading snapshot {}: {err}",
-                    path.display()
-                )));
-            }
-        };
+        let path_for_open = Arc::clone(&path);
+
+        let inner = tokio::task::spawn_blocking(move || {
+            open_snapshot_blocking(&path_for_open, now_instant, now_ms)
+        })
+        .await
+        .map_err(|err| StoreError::Persistence(format!("open persistence task failed: {err}")))??;
 
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
-            storage_path: Some(Arc::new(path)),
+            backend: PersistenceBackend::Disk {
+                path,
+                commit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            },
             notify: Arc::new(Notify::new()),
             #[cfg(test)]
             completion_notify: Arc::new(Notify::new()),
@@ -634,209 +740,278 @@ impl DurableJobStore {
 
     /// مسار ملف الحفظ على القرص إن فُتح المخزن عبر [`DurableJobStore::open`].
     pub fn storage_path(&self) -> Option<&Path> {
-        self.storage_path.as_deref().map(PathBuf::as_path)
+        match &self.backend {
+            PersistenceBackend::InMemory => None,
+            PersistenceBackend::Disk { path, .. } => Some(path.as_path()),
+        }
     }
 
-    /// مزامنة فورية للقطة الحالية على القرص عبر البروتوكول الذرّي (لا أثر في وضع الذاكرة فقط).
-    pub fn sync_to_disk(&self) -> Result<(), JobError> {
-        let Some(path) = self.storage_path.as_deref() else {
+    /// مزامنة فورية للقطة الحالية على القرص عبر `spawn_blocking` (لا أثر في وضع الذاكرة فقط).
+    pub async fn sync_to_disk(&self) -> Result<(), StoreError> {
+        let PersistenceBackend::Disk { path, commit_lock } = &self.backend else {
             return Ok(());
         };
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let bytes = encode_snapshot(&inner, Instant::now(), now_epoch_ms());
-        persist_snapshot_atomic(path, &bytes)
+        let tx_guard = Arc::clone(commit_lock).lock_owned().await;
+        let bytes = {
+            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            encode_snapshot(&inner, Instant::now(), now_epoch_ms())
+        };
+        let path = Arc::clone(path);
+        tokio::task::spawn_blocking(move || {
+            let _hold = tx_guard;
+            persist_snapshot_atomic(&path, &bytes)
+        })
+        .await
+        .map_err(|err| StoreError::Persistence(format!("sync persistence task failed: {err}")))?
     }
 
-    fn persist_locked(&self, inner: &StoreInner, now_instant: Instant) -> Result<(), JobError> {
-        let Some(path) = self.storage_path.as_deref() else {
-            return Ok(());
-        };
-        let bytes = encode_snapshot(inner, now_instant, now_epoch_ms());
-        persist_snapshot_atomic(path, &bytes)
+    /// تنفيذ انتقال ذرّي بسياسة **الحفظ قبل الالتزام (`Persist-Before-Commit`)**:
+    /// - في وضع الذاكرة: يُطبَّق الانتقال مباشرةً بزمن `O(log M)` دون نسخ أو حجز خيوط حاجبة.
+    /// - في وضع القرص: يُحجز `OwnedMutexGuard` لتسلسل الكتابات بترتيب رتيب صارم، ويُطبَّق الانتقال
+    ///   على نسخة مرحلية (`staged`) ثم يُكتب الملف الذرّي داخل `spawn_blocking` دون حمل `std::sync::Mutex`،
+    ///   ولا تُستبدل الذاكرة إلّا بعد نجاح `fsync` و`rename`، فيبقى المخزن مطابقًا تمامًا لآخر لقطة دائمة عند أي فشل.
+    async fn commit_mutation<R, F>(&self, now: Instant, mutate: F) -> Result<(R, bool), StoreError>
+    where
+        F: FnOnce(&mut StoreInner) -> Result<(R, bool), StoreError>,
+    {
+        match &self.backend {
+            PersistenceBackend::InMemory => {
+                let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                mutate(&mut inner)
+            }
+            PersistenceBackend::Disk { path, commit_lock } => {
+                let tx_guard = Arc::clone(commit_lock).lock_owned().await;
+                let (staged, outcome, bytes) = {
+                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut staged = inner.clone();
+                    let (outcome, dirty) = mutate(&mut staged)?;
+                    if !dirty {
+                        return Ok((outcome, false));
+                    }
+                    let bytes = encode_snapshot(&staged, now, now_epoch_ms());
+                    (staged, outcome, bytes)
+                };
+                let path = Arc::clone(path);
+                let inner_arc = Arc::clone(&self.inner);
+                tokio::task::spawn_blocking(move || {
+                    let _hold = tx_guard;
+                    persist_snapshot_atomic(&path, &bytes)?;
+                    let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    *inner = staged;
+                    Ok(())
+                })
+                .await
+                .map_err(|err| {
+                    StoreError::Persistence(format!("persistence task join error: {err}"))
+                })??;
+                Ok((outcome, true))
+            }
+        }
     }
 
     /// إدراج مهمة جديدة مع فرض فهرس فريد على `idempotency_key` (كالكتابة داخل نفس معاملة Outbox).
     ///
     /// يتحقّق من التكرار تحت القفل عبر `idempotency_key.as_ref()` قبل تحويل `idempotency_key`
     /// أو `payload` إلى `Arc<str>` لتفادي أي تخصيص كومة على الإدراجات المكررة.
-    pub fn enqueue(
+    pub async fn enqueue(
         &self,
         idempotency_key: impl AsRef<str> + Into<Arc<str>>,
         payload: impl Into<Arc<str>>,
         max_attempts: NonZeroU32,
         now: Instant,
-    ) -> Result<EnqueueOutcome, JobError> {
-        let id = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    ) -> Result<EnqueueOutcome, StoreError> {
+        let (outcome, dirty) = self
+            .commit_mutation(now, |inner| {
+                if let Some(&existing_id) = inner.by_idempotency_key.get(idempotency_key.as_ref()) {
+                    return Ok((EnqueueOutcome::Duplicate(existing_id), false));
+                }
 
-            if let Some(&existing_id) = inner.by_idempotency_key.get(idempotency_key.as_ref()) {
-                return Ok(EnqueueOutcome::Duplicate(existing_id));
-            }
+                let id = inner.mint_job_id()?;
+                let key: Arc<str> = idempotency_key.into();
+                let payload: Arc<str> = payload.into();
+                let record = JobRecord {
+                    id,
+                    idempotency_key: Arc::clone(&key),
+                    payload,
+                    status: JobStatus::Queued,
+                    attempts: 0,
+                    max_attempts,
+                    run_at: now,
+                };
+                inner.by_idempotency_key.insert(Arc::clone(&key), id);
+                inner.jobs.insert(id, record);
+                inner.queued_index.insert((now, id));
+                Ok((EnqueueOutcome::Enqueued(id), true))
+            })
+            .await?;
 
-            let prev_next_id = inner.next_id;
-            let id = inner.mint_job_id()?;
-            let key: Arc<str> = idempotency_key.into();
-            let payload: Arc<str> = payload.into();
-            let record = JobRecord {
-                id,
-                idempotency_key: Arc::clone(&key),
-                payload,
-                status: JobStatus::Queued,
-                attempts: 0,
-                max_attempts,
-                run_at: now,
-            };
-            inner.by_idempotency_key.insert(Arc::clone(&key), id);
-            inner.jobs.insert(id, record);
-            inner.queued_index.insert((now, id));
-            if let Err(err) = self.persist_locked(&inner, now) {
-                inner.queued_index.remove(&(now, id));
-                inner.jobs.remove(&id);
-                inner.by_idempotency_key.remove(&key);
-                inner.next_id = prev_next_id;
-                return Err(err);
-            }
-            id
-        };
-        self.notify.notify_one();
-        Ok(EnqueueOutcome::Enqueued(id))
+        if dirty {
+            self.notify.notify_one();
+        }
+        Ok(outcome)
     }
 
     /// سحب ذرّي للمهمة التالية الجاهزة (`Queued` مع `run_at <= now` أو `Leased` منتهي الإيجار `locked_until <= now`
     /// بشرط `attempts < max_attempts`؛ أمّا العقود المنتهية التي استنفدت محاولاتها فتنتقل مباشرةً إلى `DeadLetter`).
     ///
-    /// يعمل بزمن `O(log M)` فوق الفهارس النشطة فقط (`queued_index` و`leased_index`) دون مسح السجلات المكتملة أو الميتة.
-    pub fn claim_next(
+    /// يضمن عند أي فشل في القرص أو استنفاد رموز التسييج إبقاء جميع السجلات والعدّادات والفهارس
+    /// مطابقةً تمامًا لآخر لقطة دائمة دون أي تعديل جزئي.
+    pub async fn claim_next(
         &self,
         worker_id: impl Into<Arc<str>>,
         lease_duration: Duration,
         now: Instant,
-    ) -> Result<Option<LeasedJob>, JobError> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut candidate: Option<(bool, JobId)> = None;
-        let mut mutated_dlq = false;
+    ) -> Result<Option<LeasedJob>, StoreError> {
+        let (claimed, _) = self
+            .commit_mutation(now, |inner| {
+                let mut expired_dlq: Vec<(Instant, JobId)> = Vec::new();
+                let mut orphaned_leased: Vec<(Instant, JobId)> = Vec::new();
+                let mut candidate: Option<(bool, Instant, JobId)> = None;
 
-        // 1) فحص العقود النشطة المنتهية أولًا (تُسترد أو تُنقل نهائيًا إلى DLQ وتُزال من الفهرس النشط)
-        while let Some(&(locked_until, id)) = inner.leased_index.first() {
-            if locked_until > now {
-                break;
-            }
-            let Some(job) = inner.jobs.get_mut(&id) else {
-                inner.leased_index.pop_first();
-                continue;
-            };
-            if job.attempts >= job.max_attempts.get() {
-                job.status = JobStatus::DeadLetter {
-                    last_error: format!(
-                        "lease expired after exhausting max_attempts ({})",
-                        job.max_attempts
-                    ),
+                // 1) فحص العقود النشطة المنتهية قراءةً أولًا قبل أي تعديل لضمان ذرّية كاملة عند الأخطاء
+                for &(locked_until, id) in &inner.leased_index {
+                    if locked_until > now {
+                        break;
+                    }
+                    let Some(job) = inner.jobs.get(&id) else {
+                        orphaned_leased.push((locked_until, id));
+                        continue;
+                    };
+                    if job.attempts >= job.max_attempts.get() {
+                        expired_dlq.push((locked_until, id));
+                    } else {
+                        candidate = Some((true, locked_until, id));
+                        break;
+                    }
+                }
+
+                // 2) إذا لم يوجد عقد منتهٍ قابل للاسترداد، نعاين أقرب مهمة جاهزة من الفهرس النشط للطابور
+                if candidate.is_none()
+                    && let Some(&(run_at, id)) = inner.queued_index.first()
+                    && run_at <= now
+                {
+                    candidate = Some((false, run_at, id));
+                }
+
+                // 3) التحقق المسبق من توفّر رمز تسييج قبل تعديل أي سجل أو فهرس
+                if candidate.is_some() && inner.next_lease_token.checked_add(1).is_none() {
+                    return Err(StoreError::LeaseTokenExhausted);
+                }
+
+                let mut mutated = false;
+                for entry in orphaned_leased {
+                    inner.leased_index.remove(&entry);
+                }
+                for (locked_until, id) in expired_dlq {
+                    if let Some(job) = inner.jobs.get_mut(&id) {
+                        job.status = JobStatus::DeadLetter {
+                            last_error: format!(
+                                "lease expired after exhausting max_attempts ({})",
+                                job.max_attempts
+                            ),
+                        };
+                    }
+                    inner.leased_index.remove(&(locked_until, id));
+                    mutated = true;
+                }
+
+                let Some((from_leased, index_ts, candidate_id)) = candidate else {
+                    return Ok((None, mutated));
                 };
-                inner.leased_index.pop_first();
-                mutated_dlq = true;
-            } else {
-                candidate = Some((true, id));
-                break;
-            }
-        }
 
-        // 2) إذا لم يوجد عقد منتهٍ قابل للاسترداد، نعاين أقرب مهمة جاهزة من الفهرس النشط للطابور
-        if candidate.is_none()
-            && let Some(&(run_at, id)) = inner.queued_index.first()
-            && run_at <= now
-        {
-            candidate = Some((false, id));
-        }
+                let lease_token = inner.mint_lease_token()?;
+                if from_leased {
+                    inner.leased_index.remove(&(index_ts, candidate_id));
+                } else {
+                    inner.queued_index.remove(&(index_ts, candidate_id));
+                }
+                let locked_until = now + lease_duration;
+                let Some(leased_job) = inner.jobs.get_mut(&candidate_id).map(|job| {
+                    job.attempts += 1;
+                    job.status = JobStatus::Leased {
+                        owner: worker_id.into(),
+                        lease_token,
+                        locked_until,
+                    };
+                    LeasedJob {
+                        id: job.id,
+                        idempotency_key: Arc::clone(&job.idempotency_key),
+                        payload: Arc::clone(&job.payload),
+                        lease_token,
+                        attempt: job.attempts,
+                        max_attempts: job.max_attempts,
+                    }
+                }) else {
+                    return Ok((None, mutated));
+                };
+                inner.leased_index.insert((locked_until, candidate_id));
+                Ok((Some(leased_job), true))
+            })
+            .await?;
 
-        let Some((from_leased, candidate_id)) = candidate else {
-            if mutated_dlq {
-                self.persist_locked(&inner, now)?;
-            }
-            return Ok(None);
-        };
-        let lease_token = inner.mint_lease_token()?;
-        if from_leased {
-            inner.leased_index.pop_first();
-        } else {
-            inner.queued_index.pop_first();
-        }
-        let locked_until = now + lease_duration;
-        let Some(leased_job) = inner.jobs.get_mut(&candidate_id).map(|job| {
-            job.attempts += 1;
-            job.status = JobStatus::Leased {
-                owner: worker_id.into(),
-                lease_token,
-                locked_until,
-            };
-            LeasedJob {
-                id: job.id,
-                idempotency_key: Arc::clone(&job.idempotency_key),
-                payload: Arc::clone(&job.payload),
-                lease_token,
-                attempt: job.attempts,
-                max_attempts: job.max_attempts,
-            }
-        }) else {
-            return Ok(None);
-        };
-        inner.leased_index.insert((locked_until, candidate_id));
-        self.persist_locked(&inner, now)?;
-
-        Ok(Some(leased_job))
+        Ok(claimed)
     }
 
-    /// دالة انتقال موحّدة تحت القفل تفحص ملكية العقد عبر `lease_token` ببحث واحد في `inner.jobs`
-    /// وتحدّث فهارس العقود والطابور ذرّيًا.
-    fn transition_leased<R>(
+    /// دالة انتقال موحّدة تفحص ملكية العقد عبر `lease_token` وتحدّث فهارس العقود والطابور
+    /// بسياسة الحفظ قبل الالتزام (`Persist-Before-Commit`) دون إسقاط أي خطأ قرص.
+    async fn transition_leased<R>(
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
+        now: Instant,
         on_match: impl FnOnce(&mut JobRecord) -> (R, IndexUpdate),
-    ) -> Option<R> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let (old_locked_until, outcome, index_update) = {
-            let job = inner.jobs.get_mut(&job_id)?;
-            let old_locked_until = match &job.status {
-                JobStatus::Leased {
-                    lease_token: active_token,
-                    locked_until,
-                    ..
-                } if *active_token == lease_token => *locked_until,
-                _ => return None,
-            };
-            let (outcome, index_update) = on_match(job);
-            (old_locked_until, outcome, index_update)
-        };
-        inner.leased_index.remove(&(old_locked_until, job_id));
-        match index_update {
-            IndexUpdate::None => {}
-            IndexUpdate::Requeue(run_at) => {
-                inner.queued_index.insert((run_at, job_id));
-            }
-            IndexUpdate::RenewLease(new_locked_until) => {
-                inner.leased_index.insert((new_locked_until, job_id));
-            }
-        }
-        let _ = self.persist_locked(&inner, Instant::now());
-        Some(outcome)
+    ) -> Result<Option<R>, StoreError> {
+        let (outcome, _) = self
+            .commit_mutation(now, |inner| {
+                let (old_locked_until, outcome, index_update) = {
+                    let Some(job) = inner.jobs.get_mut(&job_id) else {
+                        return Ok((None, false));
+                    };
+                    let old_locked_until = match &job.status {
+                        JobStatus::Leased {
+                            lease_token: active_token,
+                            locked_until,
+                            ..
+                        } if *active_token == lease_token => *locked_until,
+                        _ => return Ok((None, false)),
+                    };
+                    let (outcome, index_update) = on_match(job);
+                    (old_locked_until, outcome, index_update)
+                };
+                inner.leased_index.remove(&(old_locked_until, job_id));
+                match index_update {
+                    IndexUpdate::None => {}
+                    IndexUpdate::Requeue(run_at) => {
+                        inner.queued_index.insert((run_at, job_id));
+                    }
+                    IndexUpdate::RenewLease(new_locked_until) => {
+                        inner.leased_index.insert((new_locked_until, job_id));
+                    }
+                }
+                Ok((Some(outcome), true))
+            })
+            .await?;
+        Ok(outcome)
     }
 
     /// تمديد إيجار مهمة جارية (`Heartbeat`) بشرط تطابق رمز التسييج `lease_token`.
-    pub fn renew_lease(
+    pub async fn renew_lease(
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
         lease_duration: Duration,
         now: Instant,
-    ) -> bool {
+    ) -> Result<bool, StoreError> {
         let new_locked_until = now + lease_duration;
-        self.transition_leased(job_id, lease_token, |job| {
-            if let JobStatus::Leased { locked_until, .. } = &mut job.status {
-                *locked_until = new_locked_until;
-            }
-            ((), IndexUpdate::RenewLease(new_locked_until))
-        })
-        .is_some()
+        Ok(self
+            .transition_leased(job_id, lease_token, now, |job| {
+                if let JobStatus::Leased { locked_until, .. } = &mut job.status {
+                    *locked_until = new_locked_until;
+                }
+                ((), IndexUpdate::RenewLease(new_locked_until))
+            })
+            .await?
+            .is_some())
     }
 
     /// تأكيد اكتمال المهمة بعد حفظ الأثر الجانبي (`ACK after commit`) مع تسييج `lease_token`.
@@ -845,6 +1020,7 @@ impl DurableJobStore {
     /// [`JobId`] و[`LeaseToken`]:
     ///
     /// ```compile_fail,E0308
+    /// # async fn demo() {
     /// use level_04_tokio::durable_queue::DurableJobStore;
     /// use std::num::NonZeroU32;
     /// use std::time::Duration;
@@ -852,93 +1028,108 @@ impl DurableJobStore {
     ///
     /// let store = DurableJobStore::new();
     /// let now = Instant::now();
-    /// store.enqueue("k", "p", const { NonZeroU32::new(1).unwrap() }, now).unwrap();
-    /// let leased = store.claim_next("w", Duration::from_secs(5), now).unwrap().unwrap();
-    /// let _ = store.ack_completed(leased.lease_token, leased.id);
+    /// store.enqueue("k", "p", const { NonZeroU32::new(1).unwrap() }, now).await.unwrap();
+    /// let leased = store.claim_next("w", Duration::from_secs(5), now).await.unwrap().unwrap();
+    /// let _ = store.ack_completed(leased.lease_token, leased.id).await;
+    /// # }
     /// ```
-    pub fn ack_completed(&self, job_id: JobId, lease_token: LeaseToken) -> bool {
+    pub async fn ack_completed(
+        &self,
+        job_id: JobId,
+        lease_token: LeaseToken,
+    ) -> Result<bool, StoreError> {
         let completed = self
-            .transition_leased(job_id, lease_token, |job| {
+            .transition_leased(job_id, lease_token, Instant::now(), |job| {
                 job.status = JobStatus::Completed;
                 ((), IndexUpdate::None)
             })
+            .await?
             .is_some();
         #[cfg(test)]
         if completed {
             self.completion_notify.notify_waiters();
         }
-        completed
+        Ok(completed)
     }
 
     /// تسجيل فشل محاولة: إعادة الجدولة بتراجع أُسّي أو النقل إلى DLQ عند بلوغ `max_attempts`.
-    pub fn fail_or_dlq(
+    pub async fn fail_or_dlq(
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
         error_msg: impl Into<String>,
         backoff_delay: Duration,
         now: Instant,
-    ) -> FailOutcome {
-        let outcome = self.transition_leased(job_id, lease_token, |job| {
-            if job.attempts >= job.max_attempts.get() {
-                job.status = JobStatus::DeadLetter {
-                    last_error: error_msg.into(),
-                };
-                (FailOutcome::MovedToDlq, IndexUpdate::None)
-            } else {
-                let run_at = now + backoff_delay;
-                job.status = JobStatus::Queued;
-                job.run_at = run_at;
-                (FailOutcome::Rescheduled, IndexUpdate::Requeue(run_at))
-            }
-        });
+    ) -> Result<FailOutcome, StoreError> {
+        let outcome = self
+            .transition_leased(job_id, lease_token, now, |job| {
+                if job.attempts >= job.max_attempts.get() {
+                    job.status = JobStatus::DeadLetter {
+                        last_error: error_msg.into(),
+                    };
+                    (FailOutcome::MovedToDlq, IndexUpdate::None)
+                } else {
+                    let run_at = now + backoff_delay;
+                    job.status = JobStatus::Queued;
+                    job.run_at = run_at;
+                    (FailOutcome::Rescheduled, IndexUpdate::Requeue(run_at))
+                }
+            })
+            .await?;
         match outcome {
             Some(res) => {
                 self.notify.notify_one();
-                res
+                Ok(res)
             }
-            None => FailOutcome::StaleLeaseIgnored,
+            None => Ok(FailOutcome::StaleLeaseIgnored),
         }
     }
 
     /// نقل فوري لمهمة إلى طابور الرسائل الميتة (`DLQ`) عند خطأ دائم دون استهلاك المحاولات المتبقية،
     /// مع فرض تسييج `lease_token`.
-    pub fn dead_letter(
+    pub async fn dead_letter(
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
         error_msg: impl Into<String>,
-    ) -> DeadLetterOutcome {
+    ) -> Result<DeadLetterOutcome, StoreError> {
         let moved = self
-            .transition_leased(job_id, lease_token, |job| {
+            .transition_leased(job_id, lease_token, Instant::now(), |job| {
                 job.status = JobStatus::DeadLetter {
                     last_error: error_msg.into(),
                 };
                 ((), IndexUpdate::None)
             })
+            .await?
             .is_some();
         if moved {
             self.notify.notify_one();
-            DeadLetterOutcome::MovedToDlq
+            Ok(DeadLetterOutcome::MovedToDlq)
         } else {
-            DeadLetterOutcome::StaleLeaseIgnored
+            Ok(DeadLetterOutcome::StaleLeaseIgnored)
         }
     }
 
     /// تحرير مبكر لعقد الإيجار عند الإيقاف الآمن (`Graceful Shutdown`) دون احتساب محاولة فاشلة جديدة.
-    pub fn release_lease(&self, job_id: JobId, lease_token: LeaseToken, now: Instant) -> bool {
+    pub async fn release_lease(
+        &self,
+        job_id: JobId,
+        lease_token: LeaseToken,
+        now: Instant,
+    ) -> Result<bool, StoreError> {
         let released = self
-            .transition_leased(job_id, lease_token, |job| {
+            .transition_leased(job_id, lease_token, now, |job| {
                 job.attempts = job.attempts.saturating_sub(1);
                 job.status = JobStatus::Queued;
                 job.run_at = now;
                 ((), IndexUpdate::Requeue(now))
             })
+            .await?
             .is_some();
         if released {
             self.notify.notify_one();
         }
-        released
+        Ok(released)
     }
 
     /// أقرب موعد استحقاق في الفهارس النشطة (`run_at` لمهمة مجدولة أو `locked_until` لعقد نشط).
@@ -1113,25 +1304,39 @@ impl WorkerPoolConfig {
     }
 }
 
-/// نتيجة تشغيل مجمّع العمّال حتى الإيقاف الآمن.
-#[derive(Debug, Default, PartialEq, Eq)]
+/// سبب إنهاء حلقة السحب في [`run_bounded_worker_pool`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum PoolTermination {
+    /// إيقاف آمن استجابةً لإلغاء `CancellationToken` أو إغلاق `Semaphore`.
+    #[default]
+    GracefulShutdown,
+    /// توقّف سحب المهام الجديدة بسبب خطأ في المخزن الدائم أثناء `claim_next`.
+    StoreError(StoreError),
+}
+
+/// نتيجة تشغيل مجمّع العمّال حتى الإيقاف الآمن أو توقّف المخزن.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WorkerRunReport {
     pub completed: usize,
     pub retried: usize,
     pub dead_lettered: usize,
     pub released_on_shutdown: usize,
     pub fenced_stale_lease: usize,
+    pub store_errors: usize,
     pub panicked: usize,
     pub aborted: usize,
+    pub termination: PoolTermination,
+    pub last_store_error: Option<StoreError>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum TaskOutcome {
     Completed,
     Retried,
     DeadLettered,
     ReleasedOnShutdown,
     FencedStaleLease,
+    StoreError(StoreError),
 }
 
 struct PoolContext<H> {
@@ -1147,8 +1352,8 @@ struct PoolContext<H> {
 /// 1. عدم سحب أي عقد إيجار قبل حيازة تصريح `OwnedSemaphorePermit` (لا تراكم عقود بلا عمّال).
 /// 2. تمديد إيجار المهمة دوريًا (`heartbeat_interval`) داخل نفس مهمة `JoinSet` عبر `tokio::select!`
 ///    المهيكل دون مهام خلفية منفصلة، فيتوقف تلقائيًا عند الاكتمال أو الإلغاء أو `panic`.
-/// 3. تصنيف أخطاء المعالج صراحةً عبر [`JobError`]، وعند تفعيل `cancel` (`SIGTERM`): التوقف فورًا
-///    عن سحب عقود جديدة وانتظار المهام الجارية ضمن `shutdown_grace` أو تحرير عقودها صراحةً.
+/// 3. فصلًا صارمًا بين أخطاء المعالج ([`JobError`]) وأخطاء المخزن ([`StoreError`]): تُسجَّل أخطاء
+///    المخزن وسبب إنهاء المجمّع صراحةً في [`WorkerRunReport`] بدل إسقاطها أو نقل المهام السليمة إلى `DLQ`.
 pub async fn run_bounded_worker_pool<H, Fut>(
     store: DurableJobStore,
     config: WorkerPoolConfig,
@@ -1190,11 +1395,15 @@ where
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        let job = match ctx.store.claim_next(
-            Arc::clone(&ctx.config.worker_id),
-            ctx.config.lease_duration.get(),
-            Instant::now(),
-        ) {
+        let job = match ctx
+            .store
+            .claim_next(
+                Arc::clone(&ctx.config.worker_id),
+                ctx.config.lease_duration.get(),
+                Instant::now(),
+            )
+            .await
+        {
             Ok(Some(job)) => job,
             Ok(None) => {
                 // لا توجد مهام جاهزة الآن: نحرّر التصريح فورًا وننتظر Notify أو أقرب موعد استحقاق دون polling ثابت
@@ -1217,9 +1426,12 @@ where
                     }
                 }
             }
-            Err(_) => {
-                // استنفاد حيّز رموز التسييج: نوقف سحب عقود جديدة بنظافة دون ذعر
+            Err(err) => {
+                // فشل الحفظ أو استنفاد حيّز رموز التسييج: نوقف سحب عقود جديدة ونسجّل السبب صراحةً في التقرير
                 drop(permit);
+                report.store_errors += 1;
+                report.last_store_error = Some(err.clone());
+                report.termination = PoolTermination::StoreError(err);
                 break;
             }
         };
@@ -1242,41 +1454,57 @@ where
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
             let mut lease_lost = false;
+            let mut heartbeat_store_error: Option<StoreError> = None;
             let result = loop {
                 tokio::select! {
                     biased;
                     res = &mut handler_fut => break res,
-                    _ = heartbeat.tick(), if !lease_lost => {
-                        if !ctx.store.renew_lease(
-                            job_id,
-                            lease_token,
-                            ctx.config.lease_duration.get(),
-                            Instant::now(),
-                        ) {
-                            // فقدان الإيجار يُلغي الرمز الفرعي لهذه المهمة فقط دون التأثير في المهام الشقيقة
-                            lease_lost = true;
-                            job_cancel.cancel();
+                    _ = heartbeat.tick(), if !lease_lost && heartbeat_store_error.is_none() => {
+                        match ctx
+                            .store
+                            .renew_lease(
+                                job_id,
+                                lease_token,
+                                ctx.config.lease_duration.get(),
+                                Instant::now(),
+                            )
+                            .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                // فقدان الإيجار يُلغي الرمز الفرعي لهذه المهمة فقط دون التأثير في المهام الشقيقة
+                                lease_lost = true;
+                                job_cancel.cancel();
+                            }
+                            Err(err) => {
+                                heartbeat_store_error = Some(err);
+                                job_cancel.cancel();
+                            }
                         }
                     }
                 }
             };
 
             match result {
-                Ok(()) => {
-                    if ctx.store.ack_completed(job_id, lease_token) {
-                        TaskOutcome::Completed
-                    } else {
-                        TaskOutcome::FencedStaleLease
-                    }
-                }
+                Ok(()) => match ctx.store.ack_completed(job_id, lease_token).await {
+                    Ok(true) => TaskOutcome::Completed,
+                    Ok(false) => TaskOutcome::FencedStaleLease,
+                    Err(err) => TaskOutcome::StoreError(err),
+                },
                 Err(JobError::CancelledForShutdown) => {
-                    if lease_lost {
+                    if let Some(err) = heartbeat_store_error {
+                        TaskOutcome::StoreError(err)
+                    } else if lease_lost {
                         TaskOutcome::FencedStaleLease
                     } else if ctx.cancel.is_cancelled() {
-                        if ctx.store.release_lease(job_id, lease_token, Instant::now()) {
-                            TaskOutcome::ReleasedOnShutdown
-                        } else {
-                            TaskOutcome::FencedStaleLease
+                        match ctx
+                            .store
+                            .release_lease(job_id, lease_token, Instant::now())
+                            .await
+                        {
+                            Ok(true) => TaskOutcome::ReleasedOnShutdown,
+                            Ok(false) => TaskOutcome::FencedStaleLease,
+                            Err(err) => TaskOutcome::StoreError(err),
                         }
                     } else {
                         // إعادة CancelledForShutdown خارج إيقاف المجمّع تُعامَل كفشل مؤقت لمنع التكرار بلا محاولات
@@ -1286,45 +1514,43 @@ where
                             attempt,
                             job_id.get().wrapping_mul(31) ^ u64::from(attempt),
                         );
-                        match ctx.store.fail_or_dlq(
-                            job_id,
-                            lease_token,
-                            JobError::CancelledForShutdown.to_string(),
-                            delay,
-                            Instant::now(),
-                        ) {
-                            FailOutcome::MovedToDlq => TaskOutcome::DeadLettered,
-                            FailOutcome::Rescheduled => TaskOutcome::Retried,
-                            FailOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
+                        match ctx
+                            .store
+                            .fail_or_dlq(
+                                job_id,
+                                lease_token,
+                                JobError::CancelledForShutdown.to_string(),
+                                delay,
+                                Instant::now(),
+                            )
+                            .await
+                        {
+                            Ok(FailOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
+                            Ok(FailOutcome::Rescheduled) => TaskOutcome::Retried,
+                            Ok(FailOutcome::StaleLeaseIgnored) => TaskOutcome::FencedStaleLease,
+                            Err(err) => TaskOutcome::StoreError(err),
                         }
                     }
                 }
                 Err(JobError::Permanent(err)) => {
-                    if lease_lost {
+                    if let Some(store_err) = heartbeat_store_error {
+                        TaskOutcome::StoreError(store_err)
+                    } else if lease_lost {
                         TaskOutcome::FencedStaleLease
                     } else {
-                        match ctx.store.dead_letter(job_id, lease_token, err) {
-                            DeadLetterOutcome::MovedToDlq => TaskOutcome::DeadLettered,
-                            DeadLetterOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
-                        }
-                    }
-                }
-                Err(
-                    err @ (JobError::JobIdExhausted
-                    | JobError::LeaseTokenExhausted
-                    | JobError::Persistence(_)),
-                ) => {
-                    if lease_lost {
-                        TaskOutcome::FencedStaleLease
-                    } else {
-                        match ctx.store.dead_letter(job_id, lease_token, err.to_string()) {
-                            DeadLetterOutcome::MovedToDlq => TaskOutcome::DeadLettered,
-                            DeadLetterOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
+                        match ctx.store.dead_letter(job_id, lease_token, err).await {
+                            Ok(DeadLetterOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
+                            Ok(DeadLetterOutcome::StaleLeaseIgnored) => {
+                                TaskOutcome::FencedStaleLease
+                            }
+                            Err(store_err) => TaskOutcome::StoreError(store_err),
                         }
                     }
                 }
                 Err(JobError::Transient(err)) => {
-                    if lease_lost {
+                    if let Some(store_err) = heartbeat_store_error {
+                        TaskOutcome::StoreError(store_err)
+                    } else if lease_lost {
                         TaskOutcome::FencedStaleLease
                     } else {
                         let delay = full_jitter_backoff(
@@ -1336,10 +1562,12 @@ where
                         match ctx
                             .store
                             .fail_or_dlq(job_id, lease_token, err, delay, Instant::now())
+                            .await
                         {
-                            FailOutcome::MovedToDlq => TaskOutcome::DeadLettered,
-                            FailOutcome::Rescheduled => TaskOutcome::Retried,
-                            FailOutcome::StaleLeaseIgnored => TaskOutcome::FencedStaleLease,
+                            Ok(FailOutcome::MovedToDlq) => TaskOutcome::DeadLettered,
+                            Ok(FailOutcome::Rescheduled) => TaskOutcome::Retried,
+                            Ok(FailOutcome::StaleLeaseIgnored) => TaskOutcome::FencedStaleLease,
+                            Err(store_err) => TaskOutcome::StoreError(store_err),
                         }
                     }
                 }
@@ -1371,6 +1599,10 @@ fn record_join_result(report: &mut WorkerRunReport, joined: Result<TaskOutcome, 
         Ok(TaskOutcome::DeadLettered) => report.dead_lettered += 1,
         Ok(TaskOutcome::ReleasedOnShutdown) => report.released_on_shutdown += 1,
         Ok(TaskOutcome::FencedStaleLease) => report.fenced_stale_lease += 1,
+        Ok(TaskOutcome::StoreError(err)) => {
+            report.store_errors += 1;
+            report.last_store_error = Some(err);
+        }
         Err(err) if err.is_panic() => report.panicked += 1,
         Err(err) if err.is_cancelled() => report.aborted += 1,
         Err(_) => report.aborted += 1,
