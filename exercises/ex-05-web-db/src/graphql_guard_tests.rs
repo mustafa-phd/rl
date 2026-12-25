@@ -77,7 +77,7 @@ fn guard_enforces_introspection_typename_depth_aliases_and_scalar_list_complexit
 
 #[test]
 fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
-    // دورة صريحة A -> B -> A
+    // 1) دورة صريحة: fragment FragA on User { ...FragB } و fragment FragB on User { ...FragA }
     let cyclic = HashMap::from([
         ("FragA".to_string(), vec!["FragB".to_string()]),
         ("FragB".to_string(), vec!["FragA".to_string()]),
@@ -87,7 +87,25 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
         Err(GraphqlGuardError::CyclicFragment(_))
     ));
 
-    // مخطط ماسي صالح: Root -> [Left, Right], Left -> [Shared], Right -> [Shared]
+    // 2) دورة ذاتية: fragment SelfLoop on User { ...SelfLoop }
+    let self_cycle = HashMap::from([("SelfLoop".to_string(), vec!["SelfLoop".to_string()])]);
+    assert_eq!(
+        detect_cyclic_fragments(&self_cycle),
+        Err(GraphqlGuardError::CyclicFragment("SelfLoop".to_string()))
+    );
+
+    // 3) دورة ثلاثية (A -> B -> C -> A) ودورة معزولة داخل مخطط يحتوي أيضًا ماسة صالحة
+    let three_cycle = HashMap::from([
+        ("A".to_string(), vec!["B".to_string()]),
+        ("B".to_string(), vec!["C".to_string()]),
+        ("C".to_string(), vec!["A".to_string()]),
+    ]);
+    assert!(matches!(
+        detect_cyclic_fragments(&three_cycle),
+        Err(GraphqlGuardError::CyclicFragment(_))
+    ));
+
+    // 4) مخطط ماسي صالح: Root -> [Left, Right], Left -> [Shared], Right -> [Shared]
     let diamond = HashMap::from([
         (
             "Root".to_string(),
@@ -98,6 +116,19 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
         ("Shared".to_string(), vec![]),
     ]);
     assert_eq!(detect_cyclic_fragments(&diamond), Ok(()));
+
+    let mut disconnected_with_cycle = diamond;
+    disconnected_with_cycle.insert("X".to_string(), vec!["Y".to_string()]);
+    disconnected_with_cycle.insert("Y".to_string(), vec!["X".to_string()]);
+    assert!(matches!(
+        detect_cyclic_fragments(&disconnected_with_cycle),
+        Err(GraphqlGuardError::CyclicFragment(_))
+    ));
+
+    // 5) مخطط فارغ صالح
+    let empty: HashMap<String, Vec<String>> = HashMap::new();
+    assert_eq!(detect_cyclic_fragments(&empty), Ok(()));
+    assert_eq!(validate_fragment_graph(&empty, 10), Ok(0));
 
     // تفويض الحقول عبر ActorContext المختوم ونطاقات صادرة عن الخادم
     let mut issuer = AuthIssuer::new();
@@ -148,16 +179,24 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
     );
 }
 
+fn build_diamond_graph(prefix: &str, levels: usize) -> HashMap<String, Vec<String>> {
+    let mut graph = HashMap::with_capacity(levels + 1);
+    for level in 1..=levels {
+        let next = level + 1;
+        graph.insert(
+            format!("{prefix}{level}"),
+            vec![format!("{prefix}{next}"), format!("{prefix}{next}")],
+        );
+    }
+    graph.insert(format!("{prefix}{}", levels + 1), vec![]);
+    graph
+}
+
 #[test]
 fn acyclic_diamond_fragment_bomb_is_rejected_in_linear_time() {
     // قنبلة مقاطع ماسية من 20 مستوى (F1 -> [F2, F2] ... F20 -> [F21, F21]):
     // لا توجد أي دورة، لكن التوسع يبلغ 2^21 - 1 = 2,097,151 عقدة!
-    let mut diamond_20 = HashMap::new();
-    for level in 1..=20 {
-        let next = format!("F{}", level + 1);
-        diamond_20.insert(format!("F{level}"), vec![next.clone(), next]);
-    }
-    diamond_20.insert("F21".into(), vec![]);
+    let diamond_20 = build_diamond_graph("F", 20);
 
     let err = validate_fragment_graph(&diamond_20, 1_000).unwrap_err();
     assert!(
@@ -172,12 +211,7 @@ fn acyclic_diamond_fragment_bomb_is_rejected_in_linear_time() {
     );
 
     // قنبلة ماسية من 64 مستوى لا تسبّب تجاوز عدد صحيح ولا وقتًا أسيًا بفضل memoization + saturating_add
-    let mut diamond_64 = HashMap::new();
-    for level in 1..=64 {
-        let next = format!("D{}", level + 1);
-        diamond_64.insert(format!("D{level}"), vec![next.clone(), next]);
-    }
-    diamond_64.insert("D65".into(), vec![]);
+    let diamond_64 = build_diamond_graph("D", 64);
     assert!(matches!(
         validate_fragment_graph(&diamond_64, 10_000),
         Err(GraphqlGuardError::FragmentExpansionExceeded { max: 10_000, .. })
@@ -278,15 +312,11 @@ fn deep_linear_fragment_chain_is_stack_safe_on_small_thread_stack() {
 
 #[test]
 fn request_batch_loader_batches_deduplicates_and_caches_per_request() {
-    let db: HashMap<u64, String> = HashMap::from([
-        (1, "Alice".to_string()),
-        (2, "Bob".to_string()),
-        (3, "Carol".to_string()),
-    ]);
+    let db: HashMap<u64, &'static str> = HashMap::from([(1, "Alice"), (2, "Bob"), (3, "Carol")]);
 
     let mut loader = RequestBatchLoader::new(|ids: &[u64]| {
         ids.iter()
-            .filter_map(|id| db.get(id).map(|name| (*id, name.clone())))
+            .filter_map(|id| db.get(id).map(|&name| (*id, name)))
             .collect()
     });
 
@@ -295,21 +325,18 @@ fn request_batch_loader_batches_deduplicates_and_caches_per_request() {
     assert_eq!(
         authors,
         vec![
-            Some("Alice".into()),
-            Some("Bob".into()),
-            Some("Alice".into()),
+            Some("Alice"),
+            Some("Bob"),
+            Some("Alice"),
             None,
-            Some("Carol".into()),
-            Some("Bob".into()),
+            Some("Carol"),
+            Some("Bob"),
         ]
     );
     assert_eq!(loader.batch_calls(), 1);
 
     // استدعاء لاحق للمفاتيح نفسها (بما فيها المفتاح الغائب 99) -> 0 استدعاءات إضافية
     let cached = loader.load_many(&[1, 99, 3]);
-    assert_eq!(
-        cached,
-        vec![Some("Alice".into()), None, Some("Carol".into())]
-    );
+    assert_eq!(cached, vec![Some("Alice"), None, Some("Carol")]);
     assert_eq!(loader.batch_calls(), 1);
 }

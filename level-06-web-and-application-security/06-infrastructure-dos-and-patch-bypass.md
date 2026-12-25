@@ -107,7 +107,9 @@ impl StreamingInflationGuard {
         let next_exp = self.expanded.saturating_add(exp);
         if next_exp > self.max_bytes { return Err(InflationError::ByteCeilingExceeded); }
         let next_comp = self.compressed.saturating_add(comp);
-        if next_exp > next_comp.max(1).saturating_mul(self.max_ratio) { return Err(InflationError::RatioCeilingExceeded); }
+        if next_exp > next_comp.max(1).saturating_mul(self.max_ratio) {
+            return Err(InflationError::RatioCeilingExceeded);
+        }
         (self.compressed, self.expanded) = (next_comp, next_exp);
         Ok(())
     }

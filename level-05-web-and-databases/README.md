@@ -2,25 +2,35 @@
 
 **يؤهّلك هذا الكورس المستقل لبناء خدمات خلفية إنتاجية عالية الموثوقية بلغة Rust عبر `Axum` و `tonic` (`gRPC`/`gRPC-Web`) و `async-graphql` (`DataLoader`)، مع طبقات `tower` للضغط العكسي، وقواعد بيانات موثوقة (`sqlx`، `libsql`/Turso، `Diesel`، `redb`)، ومصادقة حديثة (`OAuth 2.0`/`PKCE`/`OIDC`/`JWT`/`PASETO`/مفاتيح API).**
 
-> **كورس مستقل بذاته:** يمكنك البدء مباشرةً من هذا المستوى لبناء واجهات `REST`/`gRPC`/`GraphQL` وقواعد بيانات ومصادقة إنتاجية بمعايير سحابية صارمة؛ يتضمّن المستوى تمهيدات ذاتية مدمجة داخل الدروس لكل سمة Rust لازمة (`Drop`، `From`، `FnMut`/`FnOnce`، `mod sealed`، `PhantomData<fn() -> State>`، وتأطير `PAE`).
+> **كورس مستقل بذاته:** صُمّم هذا المستوى ليبدأ من المبادئ الأولى ببرنامج عملي قصير في كل درس (مع طلبات واستجابات حقيقية)، ثم يشرح *لماذا* و *كيف* يعمل كل مفهوم بلغة عربية واضحة وبفكرة واحدة في كل قسم، قبل الانتقال إلى ملحق التحصين الإنتاجي المتقدّم في نهاية الدرس.
 
 ## الكفاءات الهندسية المكتسبة بعد الإتمام
 
 - بناء خدمات `HTTP`/`REST` إنتاجية بـ `Axum` و `hyper` و `reqwest` مع مستخرجات (`FromRequestParts`)، `Idempotency-Key`، `ETag`/`If-Match`، ترقيم المؤشر (`Keyset`)، `RFC 9457`، وفحوصات `/healthz`/`/readyz`.
 - تصميم خدمات `gRPC` بـ `tonic` و `Protobuf` فوق `HTTP/2`، ودعم تأطير `gRPC-Web` و `CORS`، وتركيب طبقات وسيط `tower` (`Timeout`، `ConcurrencyLimit`، `LoadShed`).
 - بناء واجهات `GraphQL` محصَّنة بـ `async-graphql` تحلّ مشكلة `N+1` عبر `DataLoader` على نطاق الطلب وتفرض سقوف العمق والتعقيد والأسماء المستعارة و `Persisted Queries`.
-- المفاضلة والتنفيذ العملي بين `sqlx` (فحص SQL وقت الترجمة)، `libsql`/Turso (`WAL` و `BEGIN IMMEDIATE`)، `Diesel`، والتخزين المدمج `redb` (ACID بلغة Rust نقية) مع منع حقن SQL هيكليًا.
-- تنفيذ تدفقات `OAuth 2.0` + `PKCE (S256)` و `OIDC` (`JWKS` مع `kid` و `state`/`nonce`)، والمفاضلة بين `JWT` و `PASETO v4` ومعمارية مفاتيح API والتدوير بلا توقف.
+- إتقان أساسيات قواعد البيانات (`PRIMARY`/`FOREIGN KEY`، إثبات حقن SQL، `INNER`/`LEFT JOIN`، فهارس `B-Tree` و `EXPLAIN QUERY PLAN`، مستويات عزل `ACID` و `WAL` و `BEGIN IMMEDIATE`) وتطبيقها عبر `sqlx` و `libsql`/Turso و `Diesel` و `redb`.
+- بناء مصادقة وتفويض خاليين من الثغرات بـ `Typestate` المختوم والساعة الحقيقية، وإتقان `JWT` المثبَّت و `PASETO v4` و `OAuth 2.0 + PKCE (S256)` و `OIDC` ومفاتيح API والتدوير بلا توقف.
 
 ---
 
-## الدخول المستقل والتمهيد الذاتي
+## المرجعية التعليمية وتدرّج التعلّم
 
-- **لمن هذا الكورس؟** لمهندسي الخوادم والخدمات المصغرة الذين يريدون مرجعًا عمليًا مستقلًا للويب وقواعد البيانات والمصادقة بلغة Rust دون الحاجة لإتمام مستويات سابقة أولًا.
+بُنيت دروس هذا المستوى بمعايير جامعية وصناعية واضحة بحيث يفهمها المتعلّم لأول مرة دون طلاسم، مع إبقاء تفاصيل التحصين المتقدّم في ملاحق الإنتاج:
+
+| المعيار المرجعي | كيف ينعكس في دروس المستوى 5 | الدروس المقابلة |
+| --- | --- | --- |
+| **CS50 (Harvard)** | البدء بأصغر برنامج يعمل فعليًا مع طلب واستجابة حقيقيين، وتبسيط المفاهيم خطوة بخطوة بلا مصطلحات غير معرَّفة | 5.1، 5.2، 5.3 |
+| ***Zero To Production in Rust*** | بناء خدمات `Axum`/`tower` حقيقية، مسابير الصحة، `Idempotency`، مجمّعات الاتصالات، والمصادقة الإنتاجية | 5.1، 5.1ب، 5.2، 5.3، 5.3ب |
+| **CMU 15-445 (Database Systems)** | الجداول والمفاتيح، `INNER`/`LEFT JOIN`، فهارس `B-Tree` و `EXPLAIN QUERY PLAN`، ومعاملات ومستويات عزل `ACID`/`MVCC`/`WAL` | 5.2 |
+
+### الدخول المستقل والتمهيد الذاتي
+
+- **لمن هذا الكورس؟** لمهندسي الخوادم والمتعلّمين الذين يريدون مرجعًا عمليًا متدرّجًا للويب وقواعد البيانات والمصادقة بلغة Rust دون الحاجة لإتمام مستويات سابقة أولًا.
 - **الاكتفاء الذاتي (قراءة تعمّقية اختيارية فقط):**
-  - يشرح هذا المستوى داخل دروسه مباشرةً دلالات `Drop` للتراجع الذرّي (`5.2`)، وتحويلات `From` وحدود الإغلاقات `FnMut`/`FnOnce` (`5.1ج`)، وحالة النوع المختومة `mod sealed` و `PhantomData<fn() -> State>` وتأطير `PAE` مسبوق الطول (`5.3`).
+  - يشرح كل درس المصطلحات اللازمة قبل استخدامها مباشرةً، بما في ذلك التراجع التلقائي عبر `Drop` (`5.2`)، وتحويلات `From` وحدود الإغلاقات (`5.1ج`)، وحالة النوع المختومة `mod sealed` و `PhantomData<fn() -> State>` (`5.3`).
   - للتوسّع الاختياري لاحقًا راجع [المستوى 2](../level-02-domain-and-abstractions/README.md) أو [المستوى 3](../level-03-tooling-errors-testing-macros/README.md) أو [المستوى 4](../level-04-concurrency-and-tokio/README.md) أو [المستوى 9](../level-09-networking-crypto-and-pqc/README.md).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالتسلسل (REST → gRPC/tower → GraphQL → قواعد البيانات → المصادقة والرموز → مفاتيح API وأساليب الوصول)، ثم طبّق تمارين `ex-05-web-db` واختبر كل وحدة إنتاجية داخل `level-05-web-db`.
+- **مسار الدراسة المقترح:** ادرس الدروس الـ 6 بالتسلسل (REST ← gRPC/tower ← GraphQL ← قواعد البيانات ← المصادقة والرموز ← مفاتيح API)، ثم طبّق تمارين `ex-05-web-db` واختبر المرجع داخل `level-05-web-db`.
 
 ---
 
@@ -31,8 +41,8 @@
 | 5.1 | [واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](./01-web-apis-axum-hyper-reqwest.md) | التوجيه غير المتزامن، المستخرجات، `Idempotency-Key`، `ETag`/`If-Match`، ترقيم `Keyset`، و `RFC 9457`. |
 | 5.1ب | [خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](./01b-grpc-tonic-and-tower-middleware.md) | صيغة `Protobuf` السلكية، أنماط `gRPC` الأربعة، تأطير `gRPC-Web` و `CORS`، وتركيب طبقات `tower`. |
 | 5.1ج | [`GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](./01c-graphql-in-rust-and-security.md) | `async-graphql`، حل `N+1` بـ `DataLoader`، وسقوف العمق/التعقيد/المقاطع الدائرية و `Persisted Queries`. |
-| 5.2 | [قواعد البيانات و `ORM` والتخزين المدمج: `sqlx`, `libsql`, `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الاستعلامات المعلَّمة، مجمّعات الاتصالات، `Migrations`، معاملات `libsql`/Turso (`WAL`)، وتخزين `redb` ACID. |
-| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` مقابل `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | تدفقات `PKCE S256` و `OIDC`/`JWKS`، مقارنة `JWT` و `PASETO v4`، ومستخرجات `Axum`/`Tower`. |
+| 5.2 | [قواعد البيانات والتخزين الموثوق: `sqlx`, `libsql` (Turso), `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الجداول والمفاتيح، إثبات حقن SQL، `JOIN`، فهارس `B-Tree`، معاملات وعزل `ACID`/`WAL`، ومنظومة `sqlx`/`libsql`/`Diesel`/`redb`. |
+| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بالوقت الحقيقي، `Typestate` مقاوم للتزوير، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، و `OIDC`/`JWKS`. |
 | 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية وبصمة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
 
 ---
@@ -43,24 +53,24 @@
 
 ### مختبر البداية العملي (`exercises` — 50 اختبارًا فاشلًا عمدًا)
 
-الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و`rl-test-utils` في `[dev-dependencies]`) وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
+الحزمة: [`../exercises/ex-05-web-db/`](../exercises/ex-05-web-db/) — تبدأ فاشلة عمدًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتضم **50 اختبارًا** (`44` تمرينًا أساسيًا + اختبار `drills_compile_and_pass` + `5` اختبارات في `milestone`):
 
 #### التمارين الأساسية (1–11)
 
 قُسِّمت التمارين إلى وحدات مركّزة تحت `src/` (مع إعادة تصدير الواجهات العامة من [`src/lib.rs`](../exercises/ex-05-web-db/src/lib.rs)) لتقرأ كل مفهوم وتختبره بمعزل دون تشويش:
 
-- **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (مستخرجات المسار والضغط العكسي و`/healthz`/`/readyz` و`EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي وإعادة المحاولة المتكافئة)، و[`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و`Pool`).
-- **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و`OIDC`) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (حارس `JWT`، تدوير التحديث، إلغاء `jti`، `JWKS`، و`AuthToken<State>`).
-- **التمرين 7 (`rest_patterns/`):** [`../exercises/ex-05-web-db/src/rest_patterns/`](../exercises/ex-05-web-db/src/rest_patterns/) — `idempotency.rs` (`IdempotencyStore`) و`etag_cursor.rs` (`ETag` وترقيم `KeysetCursor`).
+- **التمارين 1–5 (الويب وإعادة المحاولة وقواعد البيانات):** [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs) (مستخرجات المسار والضغط العكسي و `/healthz`/`/readyz` و `EnvSecret`)، [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs) (التراجع الأسي وإعادة المحاولة المتكافئة)، و [`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) (`PreparedQuery` و `Pool`).
+- **التمرين 6 (المصادقة والرموز):** [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) (`PKCE S256` و `OIDC`) و [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs) (حارس `JWT`، تدوير التحديث، إلغاء `jti`، `JWKS`، و `AuthToken<State>`).
+- **التمرين 7 (`rest_patterns/`):** [`../exercises/ex-05-web-db/src/rest_patterns/`](../exercises/ex-05-web-db/src/rest_patterns/) — `idempotency.rs` (`IdempotencyStore`) و `etag_cursor.rs` (`ETag` وترقيم `KeysetCursor`).
 - **التمرين 8 (`grpc_web`):** [`../exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs) — تأطير `gRPC-Web` الطرفي وفحص `tchar`/حقن التذييلات وسياسة `CORS` الكاملة.
-- **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و`RequestBatchLoader`.
+- **التمرين 9 (`graphql_guard`):** [`../exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) — حارس العمق والأسماء المستعارة والتعقيد الموزون والمقاطع الدائرية و `RequestBatchLoader`.
 - **التمرين 10 (`api_keys`):** [`../exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) — بصمة `PAE`، والتحقق **MAC-first** بزمن ثابت (`InvalidKey`)، وتدوير `rotate_with_grace`.
 - **التمرين 11 (`db_tx`):** [`../exercises/ex-05-web-db/src/db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs) — ربط معاملات `libsql` الموضعية (`?1`/`?2`)، ترتيب `PRAGMA busy_timeout` قبل `WAL`، `BEGIN IMMEDIATE` مقابل `BEGIN DEFERRED`، وسجل `ACID` في الذاكرة بالتراجع التلقائي.
 
 #### التدريبات التشخيصية ومشروع المرحلة
 
-- **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و`E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
-- **مشروع المرحلة الابتدائي (`milestone` — 5 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و`ApiKeyStore` (`MAC-First`)، و`IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
+- **تدريبات إصلاح أخطاء المترجم (`drills/` — 4 ملفات):** [`../exercises/ex-05-web-db/drills/`](../exercises/ex-05-web-db/drills/) — أربعة ملفات تفشل عند الترجمة عمدًا (`E0308` لـ `AuthToken<State>`، `E0277` لـ `Send + Sync + 'static`، `E0382` لعقد `IdempotencyLease` الأحادي، و `E0597` لـ `HRTB for<'r>`) يتحقق منها الاختبار `drills_compile_and_pass`.
+- **مشروع المرحلة الابتدائي (`milestone` — 5 اختبارات):** [`../exercises/ex-05-web-db/src/milestone.rs`](../exercises/ex-05-web-db/src/milestone.rs) — تحدي `HardenedGateway` الذي يدمج حارس الضغط العكسي ومسابير `/healthz`/`/readyz`، و `ApiKeyStore` (`MAC-First`)، و `IdempotencyStore`، ومعاملات `AcidKvLog` الذرّية.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db
@@ -76,9 +86,9 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db milestone
 
 ### الحزمة المرجعية المحلولة (`examples` — للمقارنة بعد الحل فقط)
 
-> **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs` ووحداتها `auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs`، `api_keys.rs`، `libsql_store.rs`، و`redb`). أكمِل حلول `ex-05-web-db` أولًا قبل الاطلاع عليها حتى لا تحرق عملية التفكير الهندسي.
+> **تنبيه منهجي:** حزمة [`../examples/level-05-web-db/`](../examples/level-05-web-db/) هي **مرجع محلول للمقارنة بعد الحل فقط** (`web.rs`، `rest_patterns.rs`، `grpc.rs`، `grpc_web.rs`، `graphql_guard.rs`، `auth.rs` ووحداتها `auth/{jwks,jwt,oidc,paseto,pkce,revocation,typestate}.rs`، `api_keys.rs`، `libsql_store.rs`، و `redb`). أكمِل حلول `ex-05-web-db` أولًا قبل الاطلاع عليها حتى لا تحرق عملية التفكير الهندسي.
 
-- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`authority-primitives`](../examples/authority-primitives/) (التحقق الموحَّد من أصول `CORS` عبر `CorsAllowOrigin` و`ValidatedAuthority`) و [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و [`ttl-store`](../examples/ttl-store/) (مخزن TTL بمفاتيح معماة `KeyedTtlStore`) و [`secret-primitives`](../examples/secret-primitives/) و [`token-primitives`](../examples/token-primitives/).
+- **حزم مساحة العمل المشتركة:** تعتمد `level-05-web-db` على [`authority-primitives`](../examples/authority-primitives/) (التحقق الموحَّد من أصول `CORS` عبر `CorsAllowOrigin` و `ValidatedAuthority`) و [`graphql-guard-primitives`](../examples/graphql-guard-primitives/) و [`ttl-store`](../examples/ttl-store/) (مخزن TTL بمفاتيح معماة `KeyedTtlStore`) و [`secret-primitives`](../examples/secret-primitives/) و [`token-primitives`](../examples/token-primitives/).
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-05-web-db
@@ -99,8 +109,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db \
 ### قائمة الإتقان الذاتي
 
 - [ ] تجتاز جميع اختبارات `ex-05-web-db` و `level-05-web-db` دون أي استعلام SQL مبني بدمج نصي (`format!`).
-- [ ] تشرح متى تختار `REST` مقابل `gRPC` مقابل `GraphQL`، وكيف تمنع `N+1` وهجمات استنزاف الاستعلامات.
-- [ ] تطبّق تحقق `PKCE S256` بزمن ثابت، وترفض ترويسات `JWT` غير المثبّتة (`alg: none` أو خلط الخوارزميات).
+- [ ] تشرح الفرق بين `INNER JOIN` و `LEFT JOIN`، وتفسّر مخرجات `EXPLAIN QUERY PLAN` (`SCAN` مقابل `SEARCH USING INDEX`)، وتختار مستوى العزل المناسب.
+- [ ] تطبّق تحقق `PKCE S256` بزمن ثابت، وترفض ترويسات `JWT` غير المثبّتة (`alg: none` أو خلط الخوارزميات)، وتستخدم `Typestate` مع الساعة الحقيقية.
 - [ ] تفرض حدود التزامن والمهل عبر طبقات `tower` قبل وصول الطلب إلى المعالج.
 
 ---

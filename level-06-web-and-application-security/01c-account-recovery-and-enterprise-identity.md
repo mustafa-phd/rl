@@ -291,7 +291,6 @@ use std::hash::{BuildHasher, Hasher};
 
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-
 struct DeviceTokenVault {
     // في الإنتاج استخدم SHA-256 / HMAC-SHA256؛ هنا نستخدم SipHash-1-3 بمفتاح عشوائي من std للتوضيح
     hasher_state: RandomState,
@@ -306,7 +305,9 @@ impl DeviceTokenVault {
         h.finish()
     }
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
-        if sel.is_empty() || sel.contains(':') || val.is_empty() || self.entries.contains_key(sel) { return Err("invalid"); }
+        if sel.is_empty() || sel.contains(':') || val.is_empty() || self.entries.contains_key(sel) {
+            return Err("invalid");
+        }
         self.entries.insert(sel.into(), (uid, self.digest(val)));
         Ok(())
     }

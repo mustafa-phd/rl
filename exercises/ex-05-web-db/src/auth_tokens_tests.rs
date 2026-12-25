@@ -439,12 +439,24 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     use rl_test_utils::assert_send_sync;
     assert_send_sync::<AuthToken<Unverified>>();
     assert_send_sync::<AuthToken<Verified>>();
+    assert_send_sync::<SignedAuthToken<Unverified>>();
+    assert_send_sync::<SignedAuthToken<Verified>>();
     assert_eq!(std::mem::size_of::<Unverified>(), 0);
     assert_eq!(std::mem::size_of::<Verified>(), 0);
 
+    let ast = ex_guard_kit::ParsedSource::parse(include_str!("auth_tokens.rs"))
+        .expect("auth_tokens.rs must parse cleanly");
+    assert!(
+        ast.struct_all_fields_private("SignedAuthToken", &["claims", "mac", "_state"]),
+        "يجب أن تبقى جميع حقول SignedAuthToken خاصة لمنع تزوير المطالبات أو تبديلها"
+    );
+
+    // ساعة اختبار حتمية محقونة صراحةً (لا نستخدم ساعة حقيقية ولا طابع 2023 ثابتًا)
+    let injected_now_unix: u64 = 1_500;
+
     let mut store = JtiRevocationStore::new();
     let verified = AuthToken::from_raw("alice", "jti-good")
-        .verify(&store, 1_000, DEFAULT_JWT_MAX_LEEWAY_SECS)
+        .verify(&store, injected_now_unix, DEFAULT_JWT_MAX_LEEWAY_SECS)
         .expect("valid unrevoked token must transition to Verified");
     assert_eq!(verified.subject(), "alice");
     assert_eq!(verified.jti(), "jti-good");
@@ -461,10 +473,126 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
 
     let short_store = JtiRevocationStore::with_max_leeway(5).unwrap();
     assert_eq!(
-        AuthToken::from_raw("alice", "jti-good").verify(&short_store, 1_000, 15),
+        AuthToken::from_raw("alice", "jti-good").verify(&short_store, injected_now_unix, 15),
         Err(JtiRevocationError::LeewayMismatch {
             store_leeway_secs: 5,
             policy_leeway_secs: 15,
         })
+    );
+
+    // --- تحقق SignedAuthToken: MAC يغطي جميع المطالبات (sub, jti, roles, exp) ويربط Verified بالحمولة ---
+    let signing_key = [0x5Au8; 32];
+    let wrong_key = [0xA5u8; 32];
+    let alice_claims = TokenClaims {
+        sub: "alice".into(),
+        jti: "jti-alice-1".into(),
+        roles: vec!["reader".into()],
+        exp: 2_000,
+    };
+    let alice_mac = compute_claims_mac(&signing_key, &alice_claims);
+
+    // 1) نجاح التحقق لرمز سليم مع ربط Verified مباشرةً بمطالبات alice فقط
+    let alice_verified = SignedAuthToken::issue(&signing_key, alice_claims.clone())
+        .verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        )
+        .expect("valid signed token must verify");
+    assert_eq!(alice_verified.sub(), "alice");
+    assert_eq!(alice_verified.jti(), "jti-alice-1");
+    assert_eq!(alice_verified.roles(), &["reader".to_string()]);
+    assert_eq!(alice_verified.exp(), 2_000);
+    assert!(alice_verified.has_role("reader"));
+    assert!(!alice_verified.has_role("admin"));
+    assert!(format!("{alice_verified:?}").contains("[REDACTED]"));
+
+    // 2) رفض العبث بالأدوار (Role Tampering): إضافة "admin" مع MAC رمز alice الأصلي
+    let mut role_tampered = alice_claims.clone();
+    role_tampered.roles.push("admin".into());
+    assert_eq!(
+        SignedAuthToken::from_signed_parts(role_tampered, alice_mac).verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::InvalidMac)
+    );
+
+    // 3) رفض العبث بالهوية (sub) أو تاريخ الانتهاء (exp) أو مفتاح التوقيع
+    let mut sub_tampered = alice_claims.clone();
+    sub_tampered.sub = "admin".into();
+    assert_eq!(
+        SignedAuthToken::from_signed_parts(sub_tampered, alice_mac).verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::InvalidMac)
+    );
+    let mut exp_tampered = alice_claims.clone();
+    exp_tampered.exp = 9_999;
+    assert_eq!(
+        SignedAuthToken::from_signed_parts(exp_tampered, alice_mac).verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::InvalidMac)
+    );
+    assert_eq!(
+        SignedAuthToken::from_signed_parts(alice_claims.clone(), alice_mac).verify(
+            &wrong_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::InvalidMac)
+    );
+
+    // 4) رفض تبديل المطالبات عبر الرموز (Cross-Token Claim Substitution):
+    //    لا يمكن استخدام MAC رمز alice الصالح مع مطالبات رمز admin غير موقَّع
+    let unsigned_admin_claims = TokenClaims {
+        sub: "admin".into(),
+        jti: "jti-admin-forged".into(),
+        roles: vec!["admin".into()],
+        exp: 2_000,
+    };
+    assert_eq!(
+        SignedAuthToken::from_signed_parts(unsigned_admin_claims, alice_mac).verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::InvalidMac)
+    );
+
+    // 5) رفض الرمز المنتهي الصلاحية (now_unix >= exp) والملغى في قائمة jti
+    assert_eq!(
+        SignedAuthToken::issue(&signing_key, alice_claims.clone()).verify(
+            &signing_key,
+            &store,
+            2_000,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::Expired)
+    );
+    let revoked_claims = TokenClaims {
+        jti: "jti-revoked".into(),
+        ..alice_claims
+    };
+    assert_eq!(
+        SignedAuthToken::issue(&signing_key, revoked_claims).verify(
+            &signing_key,
+            &store,
+            injected_now_unix,
+            DEFAULT_JWT_MAX_LEEWAY_SECS,
+        ),
+        Err(SignedTokenError::Revoked(JtiRevocationError::Revoked))
     );
 }

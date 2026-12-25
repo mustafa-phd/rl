@@ -2,17 +2,19 @@
 //!
 //! الهدف: بناء نواة نقية خالية من `unsafe` وبصفر تبعيات خارجية تُجسّد مبادئ المستوى 5:
 //! 1. **التمرين 1 (درس 5.1):** استخراج المعرّف بالأنواع (`parse_user_id`)، الضغط العكسي (`admit_request`)،
-//!    وفحوصات `/healthz` مقابل `/readyz` (`probe_status`).
+//!    محدد التزامن على مستوى الخادم (`ServerConcurrencyLimiter`)، وفحوصات `/healthz` مقابل `/readyz` (`probe_status`).
 //! 2. **التمرين 2 (درس 5.1 — الجاهزية السحابية):** حارس الأسرار `EnvSecret::from_non_empty` لرفض القيم الفارغة.
-//! 3. **التمرين 3 (درس 5.1ب):** التراجع الأسي الآمن من الفيضان (`backoff_ms`) وسياسة الإعادة للمتكافئ فقط (`retry_idempotent`).
-//! 4. **التمرين 4 (درس 5.2):** استعلام معلَّم آمن ضد حقن SQL (`PreparedQuery`) وباني `WHERE` (`build_where_filter`).
+//! 3. **التمرين 3 (درس 5.1ب):** التراجع الأسي الآمن من الفيضان (`backoff_ms`) وسياسة الإعادة للمتكافئ فقط (`retry_idempotent`)،
+//!    وطبقة الوسيط الحقيقية (`PrefixLayer` فوق `MiniService`).
+//! 4. **التمرين 4 (درس 5.2):** استعلام معلَّم آمن ضد حقن SQL (`PreparedQuery`) وباني `WHERE` (`build_where_filter`)
+//!    وربط `INNER JOIN` بـ Hash Join (`hash_inner_join_orders`).
 //! 5. **التمرين 5 (درس 5.2):** مجمّع اتصالات محدود السعة (`Pool::acquire` و `Pool::release`).
 //! 6. **التمرين 6 (درس 5.3 — المصادقة والرموز):** قواعد `PKCE S256` (`validate_pkce_verifier` و `verify_pkce_challenge_ct`)،
 //!    التحقق من `OIDC` (`validate_oidc_callback`)، حارس ترويسة `JWT` وتثبيت الخوارزمية (`guard_jwt_header`)،
 //!    إلغاء/تدوير رموز التحديث مع كشف إعادة الاستخدام (`RefreshTokenStore`)،
 //!    قائمة إلغاء `jti` محدودة بـ `TTL` (`JtiRevocationStore`)،
 //!    تحديث `JWKS` الديناميكي مع حارس التبريد (`JwksCache`)،
-//!    ونمط `Typestate` المختوم (`AuthToken<State>`) بـ `PhantomData<fn() -> State>`.
+//!    ونمطي `Typestate` المختومَين (`AuthToken<State>` و`SignedAuthToken<State>` ببصمة MAC فوق جميع المطالبات).
 //! 7. **التمرين 7 (درس 5.1 — `rest_patterns`):** مخزن `Idempotency-Key` معزول بالمستأجر مع كشف تعارض الحمولة والطلب الجاري وتقليم `TTL`/السعة (`IdempotencyStore`)،
 //!    وفحص `ETag` بوعي علامات الاقتباس وبايتات RFC 9110 `etagc` (`If-None-Match` 304 و`If-Match` 412)، وترقيم المؤشر المحدود (`KeysetCursor`/`paginate_keyset`).
 //! 8. **التمرين 8 (درس 5.1ب — `grpc_web`):** ترميز وفك إطارات `gRPC-Web` (`0x00` و`0x80` الطرفي) بحدود `GrpcWebDecodeLimits` (`max_frame_bytes` و`max_frames` و`max_total_bytes`) والتحقق الصارم من مفاتيح `tchar` وقيم التذييلات،
@@ -61,8 +63,8 @@ pub use api_keys::{
 pub use auth_tokens::{
     AuthToken, DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, JtiRevocationError,
     JtiRevocationStore, JwksCache, JwksResolveError, JwtHeaderError, RefreshTokenStore,
-    RotationError, SUPPORTED_JWKS_ALGORITHMS, TokenState, Unverified, Verified, guard_jwt_header,
-    validate_safe_kid,
+    RotationError, SUPPORTED_JWKS_ALGORITHMS, SignedAuthToken, SignedTokenError, TokenClaims,
+    TokenState, Unverified, Verified, compute_claims_mac, guard_jwt_header, validate_safe_kid,
 };
 pub use db_tx::{
     AcidKvLog, AcidWriteTx, DbTxError, LibsqlParam, LibsqlPositionalQuery, LockCoordinator,
@@ -79,7 +81,10 @@ pub use grpc_web::{
     GrpcWebDecodeLimits, GrpcWebError, GrpcWebFrame, decode_grpc_web_frames,
     encode_grpc_web_frames, validate_grpc_web_cors,
 };
-pub use http_probes::{EnvSecret, admit_request, parse_user_id, probe_status};
+pub use http_probes::{
+    ConcurrencyPermit, EnvSecret, ServerConcurrencyLimiter, admit_request, parse_user_id,
+    probe_status,
+};
 pub use pkce_oidc::{
     OidcAudience, OidcClaims, OidcError, OidcValidationPolicy, PkceError, validate_oidc_callback,
     validate_pkce_verifier, verify_pkce_challenge_ct,
@@ -89,5 +94,8 @@ pub use rest_patterns::{
     KeysetCursor, RestPatternError, TimelineEvent, enforce_if_match, is_not_modified,
     paginate_keyset,
 };
-pub use retry::{RpcError, backoff_ms, retry_idempotent};
-pub use sql_pool::{Pool, PoolError, PreparedQuery, SqlParam, build_where_filter};
+pub use retry::{EchoService, MiniService, PrefixLayer, RpcError, backoff_ms, retry_idempotent};
+pub use sql_pool::{
+    CustomerRecord, JoinedOrderRecord, OrderRecord, Pool, PoolError, PreparedQuery, SqlParam,
+    build_where_filter, hash_inner_join_orders,
+};

@@ -108,6 +108,52 @@ async fn reclaim_for_test(
         .expect(expect_msg)
 }
 
+async fn assert_none_claimable(
+    store: &DurableJobStore,
+    worker: &str,
+    lease: Duration,
+    now: Instant,
+) {
+    assert!(
+        store
+            .claim_next(worker, lease, now)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn ack_ok(store: &DurableJobStore, lease: &LeasedJob) {
+    assert!(
+        store
+            .ack_completed(lease.id, lease.lease_token)
+            .await
+            .unwrap()
+    );
+}
+
+fn assert_leased_by(
+    store: &DurableJobStore,
+    job_id: JobId,
+    expected_owner: &str,
+    expected_token: LeaseToken,
+) {
+    assert!(matches!(
+        store.get_job(job_id).unwrap().status,
+        JobStatus::Leased { ref owner, lease_token, .. }
+            if owner.as_ref() == expected_owner && lease_token == expected_token
+    ));
+}
+
+fn assert_dead_letter(store: &DurableJobStore, job_id: JobId, expected_error: &str) {
+    assert_eq!(
+        store.get_job(job_id).unwrap().status,
+        JobStatus::DeadLetter {
+            last_error: expected_error.to_string()
+        }
+    );
+}
+
 fn assert_fenced_reclaimed(
     report: WorkerRunReport,
     store: &DurableJobStore,
@@ -121,11 +167,7 @@ fn assert_fenced_reclaimed(
             ..WorkerRunReport::default()
         }
     );
-    assert!(matches!(
-        store.get_job(job_id).unwrap().status,
-        JobStatus::Leased { ref owner, lease_token, .. }
-            if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
-    ));
+    assert_leased_by(store, job_id, "node-reclaimer", reclaimed.lease_token);
 }
 
 async fn run_stale_lease_fence_case(
@@ -259,84 +301,68 @@ fn job_id_and_lease_token_reject_zero_and_preserve_niche_size() {
 
 #[test]
 fn worker_pool_config_try_new_rejects_invalid_durations() {
+    let (s, ms) = (Duration::from_secs, Duration::from_millis);
     let invalid_cases = [
         (
             Duration::ZERO,
-            Duration::from_millis(50),
-            Duration::from_millis(10),
-            Duration::from_millis(50),
+            ms(50),
+            ms(10),
+            ms(50),
             WorkerPoolConfigError::ZeroLeaseDuration,
         ),
         (
-            Duration::from_secs(5),
+            s(5),
             Duration::ZERO,
-            Duration::from_millis(10),
-            Duration::from_millis(50),
+            ms(10),
+            ms(50),
             WorkerPoolConfigError::ZeroHeartbeatInterval,
         ),
         (
-            Duration::from_secs(5),
-            Duration::from_secs(5),
-            Duration::from_millis(10),
-            Duration::from_millis(50),
+            s(5),
+            s(5),
+            ms(10),
+            ms(50),
             WorkerPoolConfigError::HeartbeatNotShorterThanLease {
-                heartbeat_interval: Duration::from_secs(5),
-                lease_duration: Duration::from_secs(5),
+                heartbeat_interval: s(5),
+                lease_duration: s(5),
             },
         ),
         (
-            Duration::from_secs(5),
-            Duration::from_secs(10),
-            Duration::from_millis(10),
-            Duration::from_millis(50),
+            s(5),
+            s(10),
+            ms(10),
+            ms(50),
             WorkerPoolConfigError::HeartbeatNotShorterThanLease {
-                heartbeat_interval: Duration::from_secs(10),
-                lease_duration: Duration::from_secs(5),
+                heartbeat_interval: s(10),
+                lease_duration: s(5),
             },
         ),
         (
-            Duration::from_secs(5),
-            Duration::from_secs(1),
-            Duration::from_millis(100),
-            Duration::from_millis(50),
+            s(5),
+            s(1),
+            ms(100),
+            ms(50),
             WorkerPoolConfigError::BaseBackoffExceedsMax {
-                base_backoff: Duration::from_millis(100),
-                max_backoff: Duration::from_millis(50),
+                base_backoff: ms(100),
+                max_backoff: ms(50),
             },
         ),
     ];
     for (lease, hb, base, max, expected) in invalid_cases {
         assert_eq!(
-            WorkerPoolConfig::try_new(
-                "w",
-                CONCURRENCY_1,
-                lease,
-                hb,
-                base,
-                max,
-                Duration::from_secs(1),
-            )
-            .unwrap_err(),
+            WorkerPoolConfig::try_new("w", CONCURRENCY_1, lease, hb, base, max, s(1)).unwrap_err(),
             expected
         );
     }
 
-    let valid = worker_config(
-        "w-valid",
-        CONCURRENCY_2,
-        Duration::from_secs(5),
-        Duration::from_secs(1),
-        Duration::from_millis(10),
-        Duration::from_millis(50),
-        Duration::from_secs(2),
-    );
+    let valid = worker_config("w-valid", CONCURRENCY_2, s(5), s(1), ms(10), ms(50), s(2));
     assert_eq!(valid.worker_id().as_ref(), "w-valid");
     assert_eq!(valid.max_concurrency(), CONCURRENCY_2);
-    assert_eq!(valid.lease_duration().get(), Duration::from_secs(5));
-    assert_eq!(valid.heartbeat_interval().get(), Duration::from_secs(1));
-    assert_eq!(valid.base_backoff(), Duration::from_millis(10));
-    assert_eq!(valid.max_backoff(), Duration::from_millis(50));
-    assert_eq!(valid.shutdown_grace(), Duration::from_secs(2));
+    assert_eq!(valid.lease_duration().get(), s(5));
+    assert_eq!(valid.heartbeat_interval().get(), s(1));
+    assert_eq!(valid.base_backoff(), ms(10));
+    assert_eq!(valid.max_backoff(), ms(50));
+    assert_eq!(valid.shutdown_grace(), s(2));
 }
 
 #[tokio::test]
@@ -417,13 +443,7 @@ async fn expired_lease_is_reclaimed_and_stale_worker_ack_is_fenced() {
 
     let lease1 = claim_some(&store, "worker-a", lease, t0).await;
     assert_eq!(lease1.attempt, 1);
-    assert!(
-        store
-            .claim_next("worker-b", lease, t0 + Duration::from_secs(5))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_none_claimable(&store, "worker-b", lease, t0 + Duration::from_secs(5)).await;
 
     let t_reclaim = t0 + Duration::from_secs(11);
     let lease2 = claim_some(&store, "worker-b", lease, t_reclaim).await;
@@ -443,12 +463,7 @@ async fn expired_lease_is_reclaimed_and_stale_worker_ack_is_fenced() {
             .await
             .unwrap()
     );
-    assert!(
-        store
-            .ack_completed(lease2.id, lease2.lease_token)
-            .await
-            .unwrap()
-    );
+    ack_ok(&store, &lease2).await;
     assert_eq!(
         store.get_job(lease2.id).unwrap().status,
         JobStatus::Completed
@@ -474,13 +489,7 @@ async fn heartbeat_renewal_prevents_premature_reclaim_of_slow_job() {
             .await
             .unwrap()
     );
-    assert!(
-        store
-            .claim_next("worker-other", lease, t0 + Duration::from_secs(12))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_none_claimable(&store, "worker-other", lease, t0 + Duration::from_secs(12)).await;
 }
 
 #[tokio::test]
@@ -522,19 +531,8 @@ async fn transient_failures_retry_with_backoff_then_move_to_dlq_after_max_attemp
             .unwrap(),
         FailOutcome::MovedToDlq
     );
-    assert_eq!(
-        store.get_job(j2.id).unwrap().status,
-        JobStatus::DeadLetter {
-            last_error: "invalid schema".to_string()
-        }
-    );
-    assert!(
-        store
-            .claim_next("worker-1", lease, t_retry + Duration::from_secs(60))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_dead_letter(&store, j2.id, "invalid schema");
+    assert_none_claimable(&store, "worker-1", lease, t_retry + Duration::from_secs(60)).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -576,14 +574,7 @@ async fn paused_clock_heartbeat_renewal_keeps_slow_job_alive_past_initial_lease(
     started.notified().await;
     for _ in 0..5 {
         tokio::time::advance(Duration::from_millis(35)).await;
-        assert!(
-            store
-                .claim_next("node-other", Duration::from_secs(5), Instant::now())
-                .await
-                .unwrap()
-                .is_none(),
-            "active heartbeat must keep lease renewed past initial lease_duration"
-        );
+        assert_none_claimable(&store, "node-other", Duration::from_secs(5), Instant::now()).await;
     }
 
     finish.notify_one();
@@ -735,19 +726,8 @@ async fn expired_lease_moves_to_dlq_at_max_attempts_instead_of_reclaiming_foreve
         poison.status,
         JobStatus::DeadLetter { ref last_error } if !last_error.is_empty()
     ));
-    assert!(
-        store
-            .ack_completed(next.id, next.lease_token)
-            .await
-            .unwrap()
-    );
-    assert!(
-        store
-            .claim_next("worker-3", lease, t2 + Duration::from_secs(60))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    ack_ok(&store, &next).await;
+    assert_none_claimable(&store, "worker-3", lease, t2 + Duration::from_secs(60)).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -836,11 +816,7 @@ async fn lease_loss_cancels_only_affected_job_child_token_not_siblings() {
         }
     );
     assert_eq!(store.get_job(jid(2)).unwrap().status, JobStatus::Completed);
-    assert!(matches!(
-        store.get_job(jid(1)).unwrap().status,
-        JobStatus::Leased { ref owner, lease_token, .. }
-            if owner.as_ref() == "node-reclaimer" && lease_token == reclaimed.lease_token
-    ));
+    assert_leased_by(&store, jid(1), "node-reclaimer", reclaimed.lease_token);
 }
 
 #[tokio::test(start_paused = true)]
@@ -927,12 +903,7 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
         );
         let claimed = claim_some(&store, "worker-hist", lease, t0).await;
         assert_eq!(claimed.id, expected_id);
-        assert!(
-            store
-                .ack_completed(claimed.id, claimed.lease_token)
-                .await
-                .unwrap()
-        );
+        ack_ok(&store, &claimed).await;
     }
 
     {
@@ -972,13 +943,25 @@ async fn claim_next_stays_constant_work_after_10000_completed_jobs() {
         assert!(inner.queued_index.is_empty());
         assert_eq!(inner.leased_index.len(), 1);
     }
-    assert!(
-        store
-            .ack_completed(claimed.id, claimed.lease_token)
-            .await
-            .unwrap()
-    );
+    ack_ok(&store, &claimed).await;
     assert_eq!(store.next_wake_deadline(), None);
+}
+
+async fn assert_wakes_and_completes(
+    store: &DurableJobStore,
+    processed_tx: &Notify,
+    processed_count: &AtomicUsize,
+    expected_count: usize,
+    job_id: JobId,
+    expect_msg: &str,
+) {
+    tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
+        .await
+        .expect(expect_msg);
+    assert_eq!(processed_count.load(Ordering::Acquire), expected_count);
+    store
+        .wait_for_completed(job_id, Duration::from_secs(1))
+        .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1013,13 +996,15 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
 
     // 1) الإيقاظ الفوري عند enqueue
     enqueue_fresh(&store, "wake:enqueue", "p1", ATTEMPTS_3, Instant::now()).await;
-    tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
-        .await
-        .expect("idle worker must wake immediately on enqueue");
-    assert_eq!(processed_count.load(Ordering::Acquire), 1);
-    store
-        .wait_for_completed(jid(1), Duration::from_secs(1))
-        .await;
+    assert_wakes_and_completes(
+        &store,
+        &processed_tx,
+        &processed_count,
+        1,
+        jid(1),
+        "idle worker must wake immediately on enqueue",
+    )
+    .await;
 
     // 2) الإيقاظ الفوري عند release_lease
     let future = Instant::now() + Duration::from_secs(60);
@@ -1032,13 +1017,15 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
             .await
             .unwrap()
     );
-    tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
-        .await
-        .expect("idle worker must wake immediately on release_lease");
-    assert_eq!(processed_count.load(Ordering::Acquire), 2);
-    store
-        .wait_for_completed(jid(2), Duration::from_secs(1))
-        .await;
+    assert_wakes_and_completes(
+        &store,
+        &processed_tx,
+        &processed_count,
+        2,
+        jid(2),
+        "idle worker must wake immediately on release_lease",
+    )
+    .await;
 
     // 3) الإيقاظ الفوري عند fail_or_dlq
     let future2 = Instant::now() + Duration::from_secs(60);
@@ -1058,13 +1045,15 @@ async fn idle_worker_pool_wakes_immediately_on_enqueue_release_and_fail_without_
             .unwrap(),
         FailOutcome::Rescheduled
     );
-    tokio::time::timeout(Duration::from_secs(1), processed_tx.notified())
-        .await
-        .expect("idle worker must wake immediately on fail_or_dlq");
-    assert_eq!(processed_count.load(Ordering::Acquire), 3);
-    store
-        .wait_for_completed(jid(3), Duration::from_secs(1))
-        .await;
+    assert_wakes_and_completes(
+        &store,
+        &processed_tx,
+        &processed_count,
+        3,
+        jid(3),
+        "idle worker must wake immediately on fail_or_dlq",
+    )
+    .await;
 
     cancel.cancel();
     assert_eq!(worker_task.await.unwrap().completed, 3);
@@ -1090,12 +1079,7 @@ async fn worker_id_arc_str_is_shared_without_allocation_across_claims() {
         Arc::ptr_eq(&owner1, &worker_id),
         "claim_next must store Arc<str> without reallocating"
     );
-    assert!(
-        store
-            .ack_completed(lease1.id, lease1.lease_token)
-            .await
-            .unwrap()
-    );
+    ack_ok(&store, &lease1).await;
 
     let cancel = CancellationToken::new();
     let checked = Arc::new(Notify::new());
@@ -1154,25 +1138,15 @@ async fn permanent_job_error_moves_directly_to_dlq_and_fences_stale_leases() {
             .unwrap(),
         DeadLetterOutcome::MovedToDlq
     );
-    let rec = store.get_job(lease.id).unwrap();
-    assert_eq!(rec.attempts, 1);
-    assert_eq!(
-        rec.status,
-        JobStatus::DeadLetter {
-            last_error: "invalid schema".to_string()
-        }
-    );
-    assert!(
-        store
-            .claim_next(
-                "worker-2",
-                Duration::from_secs(5),
-                t0 + Duration::from_secs(60)
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_eq!(store.get_job(lease.id).unwrap().attempts, 1);
+    assert_dead_letter(&store, lease.id, "invalid schema");
+    assert_none_claimable(
+        &store,
+        "worker-2",
+        Duration::from_secs(5),
+        t0 + Duration::from_secs(60),
+    )
+    .await;
 
     // 2) اختبار عبر مجمّع العمّال
     let pool_store = DurableJobStore::new();
@@ -1209,14 +1183,8 @@ async fn permanent_job_error_moves_directly_to_dlq_and_fences_stale_leases() {
             ..WorkerRunReport::default()
         }
     );
-    let pool_job = pool_store.get_job(jid(1)).unwrap();
-    assert_eq!(pool_job.attempts, 1);
-    assert_eq!(
-        pool_job.status,
-        JobStatus::DeadLetter {
-            last_error: "invalid json payload".to_string()
-        }
-    );
+    assert_eq!(pool_store.get_job(jid(1)).unwrap().attempts, 1);
+    assert_dead_letter(&pool_store, jid(1), "invalid json payload");
 
     // 3) تسييج JobError::Permanent عند استرداد العقد من عامل آخر قبل عودة المعالج
     run_stale_lease_fence_case(
@@ -1486,17 +1454,8 @@ async fn durable_store_persists_and_reloads_across_simulated_restart() {
     let rec_completed = reopened.get_job(completed_id).unwrap();
     assert_eq!(rec_completed.status, JobStatus::Completed);
     assert_eq!(rec_completed.payload.as_ref(), "إيصال\nمتعدد السطور");
-    assert_eq!(
-        reopened.get_job(dlq_id).unwrap().status,
-        JobStatus::DeadLetter {
-            last_error: "schema error".to_string()
-        }
-    );
-    assert!(matches!(
-        reopened.get_job(leased_id).unwrap().status,
-        JobStatus::Leased { ref owner, lease_token, .. }
-            if owner.as_ref() == "worker-a" && lease_token == leased_token
-    ));
+    assert_dead_letter(&reopened, dlq_id, "schema error");
+    assert_leased_by(&reopened, leased_id, "worker-a", leased_token);
     assert_eq!(
         reopened.get_job(queued_id).unwrap().status,
         JobStatus::Queued
@@ -1591,12 +1550,27 @@ async fn snapshot_rejects_bit_rot_old_magic_and_non_monotonic_counters() {
     tamper_and_resign(&|buf| buf[16..24].copy_from_slice(&claimed.lease_token.get().to_le_bytes()));
 }
 
+async fn open_temp_store(prefix: &str) -> (TempDirGuard, PathBuf, DurableJobStore) {
+    let dir = TempDirGuard::new(prefix);
+    let db_path = dir.join("jobs.snapshot");
+    let store = DurableJobStore::open(&db_path).await.unwrap();
+    (dir, db_path, store)
+}
+
+#[cfg(unix)]
+fn assert_persistence_err_unchanged<T>(
+    store: &DurableJobStore,
+    durable_before: &str,
+    result: Result<T, StoreError>,
+) {
+    assert!(matches!(result, Err(StoreError::Persistence(_))));
+    assert_eq!(snapshot_fingerprint(store), durable_before);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitions() {
-    let dir = TempDirGuard::new("durable_rollback");
-    let db_path = dir.join("jobs.snapshot");
-    let store = DurableJobStore::open(&db_path).await.unwrap();
+    let (dir, db_path, store) = open_temp_store("durable_rollback").await;
     let t0 = Instant::now();
     let lease_dur = Duration::from_secs(5);
 
@@ -1615,118 +1589,93 @@ async fn disk_write_failure_preserves_last_durable_snapshot_across_all_transitio
     let durable_before = snapshot_fingerprint(&store);
     dir.set_readonly(true).await;
 
-    assert!(matches!(
+    let (id, tok) = (leased.id, leased.lease_token);
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
         store.enqueue("rb:new", "p3", ATTEMPTS_2, t0).await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
-
-    assert!(matches!(
+    );
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
         store
             .claim_next("worker-2", lease_dur, t0 + Duration::from_secs(10))
             .await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
-
-    assert!(matches!(
+    );
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
         store
-            .renew_lease(
-                leased.id,
-                leased.lease_token,
-                lease_dur,
-                t0 + Duration::from_secs(2)
-            )
+            .renew_lease(id, tok, lease_dur, t0 + Duration::from_secs(2))
             .await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
-
-    assert!(matches!(
-        store.ack_completed(leased.id, leased.lease_token).await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
-
-    assert!(matches!(
+    );
+    assert_persistence_err_unchanged(&store, &durable_before, store.ack_completed(id, tok).await);
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
         store
-            .fail_or_dlq(
-                leased.id,
-                leased.lease_token,
-                "err",
-                Duration::from_secs(1),
-                t0
-            )
+            .fail_or_dlq(id, tok, "err", Duration::from_secs(1), t0)
             .await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
-
-    assert!(matches!(
-        store
-            .dead_letter(leased.id, leased.lease_token, "permanent")
-            .await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
-
-    assert!(matches!(
-        store.release_lease(leased.id, leased.lease_token, t0).await,
-        Err(StoreError::Persistence(_))
-    ));
-    assert_eq!(snapshot_fingerprint(&store), durable_before);
+    );
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
+        store.dead_letter(id, tok, "permanent").await,
+    );
+    assert_persistence_err_unchanged(
+        &store,
+        &durable_before,
+        store.release_lease(id, tok, t0).await,
+    );
 
     dir.set_readonly(false).await;
     let reopened = DurableJobStore::open(&db_path).await.unwrap();
     assert!(matches!(
         reopened.get_job(jid(1)).unwrap().status,
-        JobStatus::Leased { lease_token, .. } if lease_token == leased.lease_token
+        JobStatus::Leased { lease_token, .. } if lease_token == tok
     ));
     assert_eq!(reopened.get_job(jid(2)).unwrap().status, JobStatus::Queued);
+}
+
+#[cfg(unix)]
+fn assert_single_persistence_error(report: &WorkerRunReport) {
+    assert_eq!(
+        (report.store_errors, report.completed, report.dead_lettered),
+        (1, 0, 0)
+    );
+    assert!(matches!(
+        report.last_store_error,
+        Some(StoreError::Persistence(_))
+    ));
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn worker_pool_reports_store_errors_on_claim_and_ack_without_dead_lettering() {
     // 1) فشل القرص أثناء claim_next
-    let dir1 = TempDirGuard::new("pool_claim_err");
-    let store1 = DurableJobStore::open(&dir1.join("jobs.snapshot"))
-        .await
-        .unwrap();
+    let (dir1, _, store1) = open_temp_store("pool_claim_err").await;
     enqueue_fresh(&store1, "pool:err:1", "p1", ATTEMPTS_3, Instant::now()).await;
     dir1.set_readonly(true).await;
 
-    let report1 = run_bounded_worker_pool(
-        store1.clone(),
+    let cancel1 = CancellationToken::new();
+    let report1 = spawn_test_worker(
+        &store1,
         test_worker_config("node-claim-err"),
-        CancellationToken::new(),
+        &cancel1,
         |_job, _stop| async { Ok(()) },
     )
-    .await;
-    assert_eq!(
-        (
-            report1.store_errors,
-            report1.completed,
-            report1.dead_lettered
-        ),
-        (1, 0, 0)
-    );
+    .await
+    .unwrap();
+    assert_single_persistence_error(&report1);
     assert!(matches!(
         report1.termination,
         PoolTermination::StoreError(StoreError::Persistence(_))
-    ));
-    assert!(matches!(
-        report1.last_store_error,
-        Some(StoreError::Persistence(_))
     ));
     assert_eq!(store1.get_job(jid(1)).unwrap().status, JobStatus::Queued);
     dir1.set_readonly(false).await;
 
     // 2) فشل القرص أثناء ack_completed
-    let dir2 = TempDirGuard::new("pool_ack_err");
-    let store2 = DurableJobStore::open(&dir2.join("jobs.snapshot"))
-        .await
-        .unwrap();
+    let (dir2, _, store2) = open_temp_store("pool_ack_err").await;
     enqueue_fresh(&store2, "pool:err:2", "p2", ATTEMPTS_3, Instant::now()).await;
 
     let cancel2 = CancellationToken::new();
@@ -1755,18 +1704,7 @@ async fn worker_pool_reports_store_errors_on_claim_and_ack_without_dead_letterin
     cancel2.cancel();
 
     let report2 = worker_task.await.unwrap();
-    assert_eq!(
-        (
-            report2.store_errors,
-            report2.completed,
-            report2.dead_lettered
-        ),
-        (1, 0, 0)
-    );
-    assert!(matches!(
-        report2.last_store_error,
-        Some(StoreError::Persistence(_))
-    ));
+    assert_single_persistence_error(&report2);
     assert!(matches!(
         store2.get_job(jid(1)).unwrap().status,
         JobStatus::Leased { .. }
@@ -1776,10 +1714,7 @@ async fn worker_pool_reports_store_errors_on_claim_and_ack_without_dead_letterin
 
 #[tokio::test]
 async fn disk_backed_worker_pool_keeps_single_tokio_worker_responsive() {
-    let dir = TempDirGuard::new("durable_nonblocking");
-    let store = DurableJobStore::open(&dir.join("jobs.snapshot"))
-        .await
-        .unwrap();
+    let (_dir, _, store) = open_temp_store("durable_nonblocking").await;
     let now = Instant::now();
     for i in 0..8u32 {
         store

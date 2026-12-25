@@ -467,13 +467,17 @@ println!("RFC 9113 §8.3.1 & §8.5 pseudo-header rules verified");
 
 #### ثالثًا: تجميع آلة الحالة الكاملة لتخفيض `HTTP/2` (`validate_h2_downgrade`)
 
-نجمع الآن القطع السابقة في دالة واحدة `validate_h2_downgrade(headers, actual_body_len)` تطبّق آلة الحالة ثنائية المراحل وتُطابق سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs):
+نُقسّم التحقق الكامل لتخفيض `HTTP/2` إلى مرحلتين متسلسلتين تطابقان سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs).
 
-- **أثناء قراءة الترويسات:** تبدأ الحلقة في طور الترويسات الزائفة، وفور ظهور أول ترويسة عادية يتحوّل `regular_seen` إلى `true` فتُرفَض أي ترويسة زائفة لاحقة، وتُحظَر ترويسات `H2.TE` وتكرار `host` أو `content-length`، بينما يُحلَّل كل من `:authority` و`host` عبر `parse_authority` لتطبيع `IPv6` وتوحيد أحرف `DNS`.
-- **بعد انتهاء الحلقة:** نُنفّذ استثناء `CONNECT` (`§8.5`) وإلزام ثلاثية `§8.3.1` (`OPTIONS *` أو مسار يبدأ بـ `'/'`)، ثم نتحقق من حضور السلطة وتطابقها القياسي، وأخيرًا نُطابق `content-length` مع الطول الفعلي للجسم `actual_body_len` مع رفض أي جسم غير فارغ بلا `content-length`:
+في المرحلة الأولى (`collect_h2_headers`)، تفحص الحلقة كل ترويسة واردة، وتثبّت علم `regular_seen` فور ظهور أول ترويسة عادية لمنع أي ترويسة زائفة لاحقة، وتحظر ترويسات `H2.TE` وتكرار `host`/`content-length` مع تطبيع `:authority` و`host` عبر `parse_authority`:
 
 ```rust
-fn parse_authority(v: &str) -> Option<(Result<std::net::Ipv6Addr, String>, Option<u16>)> {
+type Authority = (Result<std::net::Ipv6Addr, String>, Option<u16>);
+struct H2Parts<'a> {
+    m: Option<&'a str>, s: Option<&'a str>, p: Option<&'a str>,
+    auth: Option<Authority>, host: Option<Authority>, cl: Option<usize>,
+}
+fn parse_authority(v: &str) -> Option<Authority> {
     let port = |p: &str| p.starts_with(|c: char| ('1'..='9').contains(&c)).then(|| p.parse().ok()).flatten();
     if let Some((ip, r)) = v.strip_prefix('[').and_then(|s| s.split_once(']')) {
         return Some((Ok(ip.parse().ok()?), if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) }));
@@ -481,43 +485,85 @@ fn parse_authority(v: &str) -> Option<(Result<std::net::Ipv6Addr, String>, Optio
     let (h, p) = v.split_once(':').map_or(Some((v, None)), |(h, p)| Some((h, Some(port(p)?))))?;
     (!h.is_empty() && !h.contains(['@', '/', ' '])).then(|| (Err(h.to_ascii_lowercase()), p))
 }
-fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
+fn collect_h2_headers<'a>(headers: &[(&'a str, &'a str)]) -> Result<H2Parts<'a>, &'static str> {
     let tok = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-    let (mut regular_seen, mut m, mut s, mut p, mut auth, mut host, mut cl) = (false, None, None, None, None, None, None::<usize>);
+    let (mut out, mut regular_seen) = (H2Parts { m: None, s: None, p: None, auth: None, host: None, cl: None }, false);
     for &(name, val) in headers {
         if name.is_empty() || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t'])
             || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("OWS/CRLF"); }
-        if name.starts_with(':') { if regular_seen { return Err("pseudo after regular"); } }
-        else if !name.bytes().all(|b| !b.is_ascii_uppercase() && tok(b)) { return Err("name"); }
-        else { regular_seen = true; }
+        if name.starts_with(':') {
+            if regular_seen { return Err("pseudo after regular"); }
+        } else if !name.bytes().all(|b| !b.is_ascii_uppercase() && tok(b)) {
+            return Err("name");
+        } else { regular_seen = true; }
         match name {
-            ":method" if m.is_none() && !val.is_empty() && val.bytes().all(tok) => m = Some(val),
-            ":scheme" if s.is_none() && val.starts_with(|c: char| c.is_ascii_lowercase()) => s = Some(val),
-            ":authority" if auth.is_none() => auth = Some(parse_authority(val).ok_or("bad :authority")?),
-            ":path" if p.is_none() && !val.is_empty() && !val.bytes().any(|b| b <= 0x20 || b == 0x7f) => p = Some(val),
+            ":method" if out.m.is_none() && !val.is_empty() && val.bytes().all(tok) => out.m = Some(val),
+            ":scheme" if out.s.is_none() && val.starts_with(|c: char| c.is_ascii_lowercase()) => out.s = Some(val),
+            ":authority" if out.auth.is_none() => out.auth = Some(parse_authority(val).ok_or("bad :authority")?),
+            ":path" if out.p.is_none() && !val.is_empty() && !val.bytes().any(|b| b <= 0x20 || b == 0x7f) => out.p = Some(val),
             n if n.starts_with(':') => return Err("bad pseudo-header"),
             "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => return Err("H2.TE"),
             "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
-            "host" if host.is_none() => host = Some(parse_authority(val).ok_or("bad host")?),
-            "content-length" if cl.is_none() && val.bytes().all(|b| b.is_ascii_digit()) => cl = Some(val.parse().map_err(|_| "CL")?),
+            "host" if out.host.is_none() => out.host = Some(parse_authority(val).ok_or("bad host")?),
+            "content-length" if out.cl.is_none() && val.bytes().all(|b| b.is_ascii_digit()) => {
+                out.cl = Some(val.parse().map_err(|_| "CL")?);
+            }
             "host" | "content-length" => return Err("bad or duplicate host/CL"),
             _ => {}
         }
     }
-    let m = m.ok_or("missing :method")?;
-    if m == "CONNECT" { if auth.is_none() || s.is_some() || p.is_some() { return Err("bad CONNECT"); } } else {
-        let (s, p) = (s.ok_or("missing :scheme")?, p.ok_or("missing :path")?);
-        if matches!(s, "http" | "https") && !(p.starts_with('/') || (m == "OPTIONS" && p == "*")) { return Err("bad :path"); }
+    Ok(out)
+}
+let p = collect_h2_headers(&[(":method", "GET"), (":authority", "[2001:0db8::0001]:443"), ("host", "[2001:db8::1]:443")]).unwrap();
+assert_eq!(p.auth, p.host);
+assert!(collect_h2_headers(&[("host", "a.ex"), (":method", "GET")]).is_err());
+```
+
+بعد اكتمال قراءة الترويسات، تنتقل المرحلة الثانية (`validate_h2_final`) إلى فحص القواعد الدلالية لـ `RFC 9113` على الحقول المستخلَصة.
+
+نفرض هنا استثناء `CONNECT` (`§8.5`) الذي يشترط حضور `:authority` وغياب `:scheme` و`:path`، بينما نُلزم الطلبات الأخرى بثلاثية `§8.3.1` (`OPTIONS *` أو مسار يبدأ بـ `'/'`).
+
+أخيرًا، نتحقّق من حضور السلطة وتطابق `:authority` مع `host` بعد التطبيع، ثم نُطابق `content-length` مع `actual_body_len` مع رفض أي جسم غير فارغ يفتقر إلى `content-length`:
+
+```rust
+type Authority = (Result<std::net::Ipv6Addr, String>, Option<u16>);
+struct H2Parts<'a> {
+    m: Option<&'a str>, s: Option<&'a str>, p: Option<&'a str>,
+    auth: Option<Authority>, host: Option<Authority>, cl: Option<usize>,
+}
+fn validate_h2_final(parts: &H2Parts<'_>, actual_body_len: usize) -> Result<(), &'static str> {
+    let m = parts.m.ok_or("missing :method")?;
+    if m == "CONNECT" {
+        if parts.auth.is_none() || parts.s.is_some() || parts.p.is_some() {
+            return Err("bad CONNECT");
+        }
+    } else {
+        let (s, p) = (parts.s.ok_or("missing :scheme")?, parts.p.ok_or("missing :path")?);
+        if matches!(s, "http" | "https") && !(p.starts_with('/') || (m == "OPTIONS" && p == "*")) {
+            return Err("bad :path");
+        }
     }
-    if auth.is_none() && host.is_none() || matches!((&auth, &host), (Some(a), Some(h)) if a != h) { return Err("host"); }
-    match cl { Some(n) if n != actual_body_len => Err("CL"), None if actual_body_len > 0 => Err("CL"), _ => Ok(()) }
+    if parts.auth.is_none() && parts.host.is_none()
+        || matches!((&parts.auth, &parts.host), (Some(a), Some(h)) if a != h)
+    {
+        return Err("host");
+    }
+    match parts.cl {
+        Some(n) if n != actual_body_len => Err("CL"),
+        None if actual_body_len > 0 => Err("CL"),
+        _ => Ok(()),
+    }
 }
 
-let v6 = [
-    (":method", "GET"), (":scheme", "https"), (":authority", "[2001:0db8::0001]:443"), (":path", "/"), ("host", "[2001:db8::1]:443"),
-];
-assert!(validate_h2_downgrade(&v6, 0).is_ok() && validate_h2_downgrade(&[(":method", "CONNECT"), (":authority", "p.ex:443")], 0).is_ok());
-assert!(validate_h2_downgrade(&[(":method", "GET"), (":scheme", "https"), (":authority", "a.ex"), (":path", "*")], 0).is_err());
+let ip = Ok("2001:db8::1".parse().unwrap());
+let ok = H2Parts {
+    m: Some("GET"), s: Some("https"), p: Some("/"),
+    auth: Some((ip.clone(), Some(443))), host: Some((ip, Some(443))), cl: None,
+};
+let conn = H2Parts { m: Some("CONNECT"), s: None, p: None, auth: Some((Err("p.ex".into()), Some(443))), host: None, cl: None };
+let bad = H2Parts { m: Some("GET"), s: Some("https"), p: Some("*"), auth: Some((Err("a.ex".into()), None)), host: None, cl: None };
+assert!(validate_h2_final(&ok, 0).is_ok() && validate_h2_final(&conn, 0).is_ok());
+assert!(validate_h2_final(&bad, 0).is_err() && validate_h2_final(&ok, 5).is_err());
 ```
 
 ---

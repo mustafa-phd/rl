@@ -350,7 +350,15 @@ pub fn validate_selection_tree(
 /// وضد قنابل المقاطع الماسية اللا دائرية (`FragmentExpansionExceeded`) بزمن خطي `O(V + E)`
 /// وبعمق مكدس خيط ثابت `O(1)` (دون استدعاء عودي يهدّد بـ Stack Overflow على السلاسل الطويلة):
 ///
-/// - أي دورة (`A -> B -> A` أو `A -> A`) تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
+/// يمثّل `graph` خريطة التجاور لتعريفات المقاطع في `GraphQL` (كما في درس 5.1ج):
+/// ```text
+/// fragment A on User { ...B }
+/// fragment B on User { ...A }
+/// // => {"A": ["B"], "B": ["A"]}
+/// ```
+///
+/// - أي دورة (`fragment A on User { ...B }` مع `fragment B on User { ...A }`، أو دورة ذاتية
+///   `fragment A on User { ...A }`) تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
 /// - عدد العقد المتوسّعة لكل مقطع هو `1` مضافًا إليه مجموع العقد المتوسّعة لأبنائه بحساب مشبَع؛
 ///   عند تجاوز `max_expanded_nodes` في أي خطوة أعد `Err(GraphqlGuardError::FragmentExpansionExceeded { expanded, max: max_expanded_nodes })`.
 /// - أعد `Ok(max_seen)` وهو أكبر عدد عقد متوسّعة عبر جميع جذور `graph` (أو `0` للمخطط الفارغ).
@@ -364,8 +372,14 @@ pub fn validate_fragment_graph(
 /// يكشف الدورات في مخطط انتشار المقاطع (`Fragment Spreads`) بعمق مكدس خيط ثابت `O(1)`
 /// لمنع تجاوز المكدس (`Stack Overflow`) على السلاسل الخطية العميقة:
 ///
-/// - **الدورة (`Cycle`)** مثل `A -> B -> A` أو `A -> A` تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
-/// - **المخطط الماسي (`Diamond DAG`)** مثل `A -> [B, C]` و `B -> [D]` و `C -> [D]` صالح ويجب أن يعيد `Ok(())`.
+/// يمثّل كل مدخل `(name, spreads)` تعريف مقطع في `GraphQL` من الشكل:
+/// `fragment A on User { ...B }` -> `"A" => vec!["B"]`.
+///
+/// - **الدورة (`Cycle`)** مثل `fragment A on User { ...B }` مع `fragment B on User { ...A }`
+///   أو الدورة الذاتية `fragment A on User { ...A }` أو دورة ثلاثية `A -> B -> C -> A`
+///   تُرفض بـ `Err(GraphqlGuardError::CyclicFragment(name))`.
+/// - **المخطط الماسي (`Diamond DAG`)** مثل `fragment Root on Query { ...Left ...Right }`
+///   حيث ينشر كل من `Left` و `Right` المقطع `...Shared` صالح ويجب أن يعيد `Ok(())`.
 pub fn detect_cyclic_fragments(
     _graph: &HashMap<String, Vec<String>>,
 ) -> Result<(), GraphqlGuardError> {

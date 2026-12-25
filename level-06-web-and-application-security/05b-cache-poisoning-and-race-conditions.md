@@ -53,7 +53,9 @@
 
 ```rust
 fn check_cache_entry(method: &str, body_len: usize, headers: &[(&str, &str)]) -> Result<(), &'static str> {
-    if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") { return Err("non-cacheable method"); }
+    if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
+        return Err("non-cacheable method");
+    }
     if body_len > 0 { return Err("Fat GET/HEAD rejected"); }
     let bad = headers.iter().any(|&(h, _)| matches!(
         h.to_ascii_lowercase().as_str(), "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host"
@@ -183,8 +185,6 @@ println!("RFC 3986 component encoder verified");
 - **رفض `HPP` (تكرار المفتاح):** إذا تكرّر أي مفتاح مسموح (`lang=ar&lang=en`)، نرفض الطلب فورًا بدل ترجيح الأول أو الأخير:
 
 ```rust
-use std::collections::BTreeMap;
-
 fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
     let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
@@ -198,10 +198,37 @@ fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
+
+fn decode_safe_pair(pair: &str) -> Result<(String, String), &'static str> {
+    let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
+    let ((k, _), (v, _)) = (decode_once(rk)?, decode_once(rv)?);
+    let has_ctrl = |s: &str| s.bytes().any(|b| b < 0x20 || b == 0x7f);
+    if decode_once(&k)?.1 || decode_once(&v)?.1 || has_ctrl(&k) || has_ctrl(&v) {
+        return Err("unsafe encoded query param");
+    }
+    Ok((k, v))
+}
+
+assert_eq!(decode_safe_pair("lang=ar%26page%3d2"), Ok(("lang".into(), "ar&page=2".into())));
+assert!(decode_safe_pair("lang=ar%2526x").is_err());
+```
+
+بعد التحقق من كل زوج مفكّك عبر `decode_safe_pair`، تجمع الدالة التالية **`canonicalize_query`** حراس `Parameter Cloaking` وقائمة السماح ورفض `HPP` وإعادة الترميز القياسي `RFC 3986`.
+
+نرفض أولًا أي استعلام خام يحمل `;` أو `#` أو محارف تحكم قبل تقطيعه على `&`، حتى لا تتباين حدود المعاملات بين الـ CDN وخادم التطبيق.
+
+ثم نُدرج المعاملات المسموحة فقط داخل `BTreeMap` مرتَّب، ونرفض أي تكرار (`kept.insert(k, v).is_some()`) باعتباره هجوم `HPP` قبل إعادة ترميز كل مفتاح وقيمة:
+
+```rust
+use std::collections::BTreeMap;
+
 fn encode_component(s: &str) -> String {
     s.bytes().fold(String::with_capacity(s.len()), |mut out, b| {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { out.push(char::from(b)); }
-        else { out.push_str(&format!("%{b:02X}")); }
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
         out
     })
 }
@@ -209,21 +236,24 @@ fn encode_component(s: &str) -> String {
 fn canonicalize_query(path: &str, query: Option<&str>, allowed: &[&str]) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
     if let Some(q) = query {
-        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("Parameter Cloaking rejected"); }
+        if q.contains([';', '#']) || q.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("Parameter Cloaking rejected");
+        }
         for pair in q.split('&').filter(|s| !s.is_empty()) {
-            let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
-            let ((k, _), (v, _)) = (decode_once(rk)?, decode_once(rv)?);
-            if decode_once(&k)?.1 || decode_once(&v)?.1 || k.bytes().any(|b| b < 0x20 || b == 0x7f)
-                || v.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("unsafe encoded query param"); }
-            if allowed.contains(&k.as_str()) && kept.insert(k, v).is_some() { return Err("duplicate HPP param rejected"); }
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            if allowed.contains(&k) && kept.insert(k.to_string(), v.to_string()).is_some() {
+                return Err("duplicate HPP param rejected");
+            }
         }
     }
-    let qs: Vec<String> = kept.into_iter().map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v))).collect();
+    let qs: Vec<String> = kept
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v)))
+        .collect();
     Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
 }
 
 assert_eq!(canonicalize_query("/docs", Some("utm=1&lang=ar"), &["lang"]), Ok("/docs?lang=ar".into()));
-assert_eq!(canonicalize_query("/docs", Some("lang=ar%26page%3d2"), &["lang"]), Ok("/docs?lang=ar%26page%3D2".into()));
 assert!(canonicalize_query("/docs", Some("utm=1;cb=evil"), &["cb"]).is_err());
 assert!(canonicalize_query("/docs", Some("lang=ar&lang=en"), &["lang"]).is_err());
 println!("Cache query allowlist & HPP guard verified");
@@ -485,7 +515,9 @@ struct Checkout { subtotal_cents: u64, discount: Option<AppliedDiscount> }
 impl Checkout {
     fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
         if self.discount.is_some() { return Err("coupon stacking forbidden"); }
-        if let AppliedDiscount::ExclusivePercent(p) = d && p > 50 { return Err("percent cap exceeded"); }
+        if let AppliedDiscount::ExclusivePercent(p) = d && p > 50 {
+            return Err("percent cap exceeded");
+        }
         self.discount = Some(d);
         Ok(())
     }

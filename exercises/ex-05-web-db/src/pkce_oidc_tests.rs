@@ -44,12 +44,14 @@ fn oidc_callback_validates_state_nonce_and_time_claims() {
         ..base_claims()
     };
     let claims = base_claims();
+    // ساعة اختبار حتمية محقونة صراحةً عبر now_unix (لا نستخدم ساعة حقيقية ولا طابع 2023 ثابتًا)
+    let injected_now_unix: u64 = 1_500;
     let policy = OidcValidationPolicy::new(
         "state-ok",
         "nonce-123",
         "https://idp.example.test",
         "client-1",
-        1_500,
+        injected_now_unix,
     );
     assert_eq!(policy.max_token_age_secs, DEFAULT_JWT_MAX_TOKEN_AGE_SECS);
     assert_eq!(claims.aud.len(), 1);

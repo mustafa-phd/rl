@@ -375,10 +375,14 @@ fn validate_upload(
         }
         let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        if w == 0 || h == 0 || u64::from(w).saturating_mul(u64::from(h)) > max_pixels { return Err("pixel flood"); }
+        if w == 0 || h == 0 || u64::from(w).saturating_mul(u64::from(h)) > max_pixels {
+            return Err("pixel flood");
+        }
         return Ok(("image/png", "attachment", "nosniff"));
     }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Ok(("image/jpeg", "attachment", "nosniff")); }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Ok(("image/jpeg", "attachment", "nosniff"));
+    }
     Err("disallowed magic bytes")
 }
 
