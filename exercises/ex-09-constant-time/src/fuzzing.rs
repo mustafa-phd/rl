@@ -117,18 +117,19 @@ mod tests {
         }
         assert_eq!(fuzz_parse_tlv(&ok_64).unwrap().len(), MAX_TLV_RECORDS);
 
+        let base_len = ok_64.len();
+
         // السجل 65 يُرفض بسقف TooManyRecords لمنع استنزاف الذاكرة
-        let mut too_many = ok_64.clone();
-        too_many.extend_from_slice(&[0xFF, 0x00, 0x00]);
-        assert_eq!(fuzz_parse_tlv(&too_many), Err(TlvError::TooManyRecords));
+        ok_64.extend_from_slice(&[0xFF, 0x00, 0x00]);
+        assert_eq!(fuzz_parse_tlv(&ok_64), Err(TlvError::TooManyRecords));
+        ok_64.truncate(base_len);
 
         // حتى مع ترويسة ناقصة (1 أو 2 بايت) بعد 64 سجلًا سليمًا، يسبق TooManyRecords خطأ Truncated
-        let mut trailing_one = ok_64.clone();
-        trailing_one.push(0xFF);
-        assert_eq!(fuzz_parse_tlv(&trailing_one), Err(TlvError::TooManyRecords));
+        ok_64.push(0xFF);
+        assert_eq!(fuzz_parse_tlv(&ok_64), Err(TlvError::TooManyRecords));
+        ok_64.truncate(base_len);
 
-        let mut trailing_two = ok_64;
-        trailing_two.extend_from_slice(&[0xFF, 0x00]);
-        assert_eq!(fuzz_parse_tlv(&trailing_two), Err(TlvError::TooManyRecords));
+        ok_64.extend_from_slice(&[0xFF, 0x00]);
+        assert_eq!(fuzz_parse_tlv(&ok_64), Err(TlvError::TooManyRecords));
     }
 }

@@ -843,9 +843,10 @@ mod tests {
         // 4. استبدال payload_bytes بحمولة معدَّلة مع إبقاء التوقيع القديم يفشل في verify_strict
         let mut attacker_prov = sample_provenance(b"attacker-binary");
         attacker_prov.expected_sha256_hex = compute_sha256_hex(b"attacker-binary");
-        let mut swapped_payload = signed.clone();
-        swapped_payload.payload_bytes =
-            SignedSlsaProvenance::canonical_payload_bytes(&attacker_prov);
+        let swapped_payload = SignedSlsaProvenance {
+            payload_bytes: SignedSlsaProvenance::canonical_payload_bytes(&attacker_prov),
+            signature: signed.signature,
+        };
         assert_eq!(
             verify_artifact_provenance(b"attacker-binary", &swapped_payload, &policy),
             Err(PolicyViolation::InvalidSignature)
@@ -967,19 +968,29 @@ mod tests {
         }
     }
 
+    fn push_sbom_components(
+        sbom: &mut Vec<SbomComponent>,
+        count: usize,
+        name_prefix: &str,
+        version: &str,
+        digest: &str,
+    ) {
+        for i in 0..count {
+            sbom.push(SbomComponent {
+                name: format!("{name_prefix}{i:03}"),
+                version: version.into(),
+                sha256_hex: digest.into(),
+            });
+        }
+    }
+
     #[test]
     fn bytesink_verifies_oversized_sbom_via_bounded_heap_fallback_and_rejects_above_max() {
         let key = sample_signing_key();
         let policy = sample_policy(&key);
         let digest = compute_sha256_hex(SAMPLE_BINARY);
         let oversized = sample_signed_with(SAMPLE_BINARY, &key, |p| {
-            for i in 0..80 {
-                p.sbom.push(SbomComponent {
-                    name: format!("crate-{i:03}"),
-                    version: "1.0.0".into(),
-                    sha256_hex: digest.clone(),
-                });
-            }
+            push_sbom_components(&mut p.sbom, 80, "crate-", "1.0.0", &digest);
         });
         assert!(
             oversized.payload_bytes.len() > STACK_PAE_CAPACITY,
@@ -1052,13 +1063,7 @@ mod tests {
         // تجاوز MAX_SBOM_COMPONENTS ضمن حمولة أقل من 64 KiB يُرفض بـ SbomTooLarge
         let too_many_sbom = sample_signed_with(SAMPLE_BINARY, &key, |p| {
             p.sbom.clear();
-            for i in 0..=MAX_SBOM_COMPONENTS {
-                p.sbom.push(SbomComponent {
-                    name: format!("c{i}"),
-                    version: "1".into(),
-                    sha256_hex: digest.clone(),
-                });
-            }
+            push_sbom_components(&mut p.sbom, MAX_SBOM_COMPONENTS + 1, "c", "1", &digest);
         });
         assert!(too_many_sbom.payload_bytes.len() <= MAX_PROVENANCE_PAYLOAD_BYTES);
         assert_eq!(

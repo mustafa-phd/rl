@@ -604,7 +604,7 @@ mod tests {
         let hybrid = fixture_context(&classical, &pqc, ct, &key);
         let policy = fixture_policy(&pkce);
 
-        let valid_wire = build_valid_packet(
+        let mut valid_wire = build_valid_packet(
             0x01,
             "HS256",
             "gw-key-2026.v1",
@@ -634,13 +634,13 @@ mod tests {
         ] {
             let (val_start, val_end) = find_tlv_value_range(&valid_wire, tag);
             assert!(val_start < val_end, "tag 0x{tag:02X} must be non-empty");
-            let mut tampered = valid_wire.clone();
-            tampered[val_start] ^= 0x01;
+            valid_wire[val_start] ^= 0x01;
             assert_eq!(
-                verify_gateway_packet(&tampered, &hybrid, &policy),
+                verify_gateway_packet(&valid_wire, &hybrid, &policy),
                 Err(GatewayError::AuthenticationFailed),
                 "tampering with TLV tag 0x{tag:02X} must fail MAC verification before downstream checks"
             );
+            valid_wire[val_start] ^= 0x01;
         }
 
         // التحقق من عدم تصادم nbf = Some(0) (قطعة PAE بطول 8 بايتات) مع nbf = None (قطعة فارغة)

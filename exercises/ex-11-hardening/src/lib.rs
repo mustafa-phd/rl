@@ -1057,7 +1057,7 @@ mod tests {
 
         let overlong = "a".repeat(MAX_SYSCALL_NAME_LEN + 1);
         let mut overlong_set = BTreeSet::new();
-        overlong_set.insert(Cow::Owned(overlong.clone()));
+        overlong_set.insert(Cow::Owned("a".repeat(MAX_SYSCALL_NAME_LEN + 1)));
         assert_eq!(
             IsolationPolicy::hardened_default()
                 .with_allowed_syscalls(overlong_set)
@@ -1083,7 +1083,7 @@ mod tests {
         let mut exact_set: BTreeSet<Cow<'static, str>> = (0..(MAX_ALLOWED_SYSCALLS - 1))
             .map(|i| Cow::Owned(format!("sys_{i}")))
             .collect();
-        exact_set.insert(Cow::Owned(max_len_name.clone()));
+        exact_set.insert(Cow::Owned("a".repeat(MAX_SYSCALL_NAME_LEN)));
         let exact_validated = IsolationPolicy::hardened_default()
             .with_allowed_syscalls(exact_set)
             .validate_baseline()

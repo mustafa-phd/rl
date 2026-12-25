@@ -573,8 +573,10 @@ mod tests {
         let limit = const { NonZeroUsize::new(2).unwrap() };
         let (started_tx, mut started_rx) = mpsc::channel::<()>(2);
         let (drop_tx, mut drop_rx) = mpsc::channel::<()>(2);
+        let started_tx = Arc::new(started_tx);
+        let drop_tx = Arc::new(drop_tx);
 
-        struct DropSignal(Option<mpsc::Sender<()>>);
+        struct DropSignal(Option<Arc<mpsc::Sender<()>>>);
         impl Drop for DropSignal {
             fn drop(&mut self) {
                 if let Some(tx) = self.0.take() {
@@ -585,8 +587,8 @@ mod tests {
 
         {
             let fut = run_with_semaphore_limit([0u32, 1u32], limit, move |_| {
-                let started_tx = started_tx.clone();
-                let drop_tx = drop_tx.clone();
+                let started_tx = Arc::clone(&started_tx);
+                let drop_tx = Arc::clone(&drop_tx);
                 async move {
                     let _signal = DropSignal(Some(drop_tx));
                     let _ = started_tx.send(()).await;

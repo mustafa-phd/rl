@@ -290,6 +290,130 @@ fn assert_durable_job_store_disk_and_memory_noops_zero_allocs() {
             assert_eq!(rel_res, Poll::Ready(Ok(false)));
             assert_eq!(rel_delta, AllocDelta::ZERO);
         }
+
+        // 5) إثبات 0 تخصيصات كومة على المسار الساخن لسحب/استرداد/تمديد/تحرير/تأكيد المهام في الذاكرة
+        //    (يثبت أن `apply_wal_entry(WalEntry::Claim)` لا ينسخ `JobStatus` ولا يخصّص على الكومة)
+        let hot_store = DurableJobStore::new();
+        let worker_id: Arc<str> = Arc::from("worker-hot");
+        let t_hot = Instant::now();
+        // تسخين فهارس BTreeSet و VecDeque بمهام تمهيدية حتى لا تخصّص العقد الجذرية أثناء القياس
+        let EnqueueOutcome::Enqueued(warm_done) = hot_store
+            .enqueue("hot:warm-done", "p", attempts, t_hot)
+            .await
+            .expect("enqueue warm_done")
+        else {
+            panic!("expected fresh enqueue");
+        };
+        let warm_leased = hot_store
+            .claim_next(Arc::clone(&worker_id), Duration::from_secs(60), t_hot)
+            .await
+            .expect("claim warm_done")
+            .expect("warm_done leased");
+        assert_eq!(warm_leased.id, warm_done);
+        assert!(
+            hot_store
+                .ack_completed(warm_leased.id, warm_leased.lease_token)
+                .await
+                .expect("ack warm_done")
+        );
+
+        // إبقاء مهمة مستأجَرة وأخرى مؤجّلة في الفهارس للحفاظ على العقد الجذرية مخصّصة مسبقًا
+        hot_store
+            .enqueue("hot:anchor-leased", "p", attempts, t_hot)
+            .await
+            .expect("enqueue anchor leased");
+        let _anchor_leased = hot_store
+            .claim_next(Arc::clone(&worker_id), Duration::from_secs(600), t_hot)
+            .await
+            .expect("claim anchor leased")
+            .expect("anchor leased");
+        hot_store
+            .enqueue(
+                "hot:anchor-queued",
+                "p",
+                attempts,
+                t_hot + Duration::from_secs(600),
+            )
+            .await
+            .expect("enqueue anchor queued");
+
+        let EnqueueOutcome::Enqueued(target_id) = hot_store
+            .enqueue("hot:target", "payload-hot", attempts, t_hot)
+            .await
+            .expect("enqueue target")
+        else {
+            panic!("expected fresh enqueue");
+        };
+
+        let (claim_res, claim_delta) = measure_allocs(|| {
+            let mut fut = std::pin::pin!(hot_store.claim_next(
+                Arc::clone(&worker_id),
+                Duration::from_secs(10),
+                t_hot,
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            fut.as_mut().poll(&mut cx)
+        });
+        let leased = match claim_res {
+            Poll::Ready(Ok(Some(job))) => job,
+            other => panic!("expected claimed target job, got {other:?}"),
+        };
+        assert_eq!(leased.id, target_id);
+        assert_eq!(
+            claim_delta,
+            AllocDelta::ZERO,
+            "hot-path claim_next / apply_wal_entry(Claim) must perform zero heap allocations"
+        );
+
+        let (renew_ok_res, renew_ok_delta) = measure_allocs(|| {
+            let mut fut = std::pin::pin!(hot_store.renew_lease(
+                leased.id,
+                leased.lease_token,
+                Duration::from_secs(10),
+                t_hot + Duration::from_secs(1),
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            fut.as_mut().poll(&mut cx)
+        });
+        assert_eq!(renew_ok_res, Poll::Ready(Ok(true)));
+        assert_eq!(
+            renew_ok_delta,
+            AllocDelta::ZERO,
+            "hot-path renew_lease must perform zero heap allocations"
+        );
+
+        let (reclaim_res, reclaim_delta) = measure_allocs(|| {
+            let mut fut = std::pin::pin!(hot_store.claim_next(
+                Arc::clone(&worker_id),
+                Duration::from_secs(10),
+                t_hot + Duration::from_secs(20),
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            fut.as_mut().poll(&mut cx)
+        });
+        let reclaimed = match reclaim_res {
+            Poll::Ready(Ok(Some(job))) => job,
+            other => panic!("expected reclaimed target job, got {other:?}"),
+        };
+        assert_eq!(reclaimed.id, target_id);
+        assert_eq!(
+            reclaim_delta,
+            AllocDelta::ZERO,
+            "hot-path expired-lease reclaim must perform zero heap allocations"
+        );
+
+        let (ack_ok_res, ack_ok_delta) = measure_allocs(|| {
+            let mut fut =
+                std::pin::pin!(hot_store.ack_completed(reclaimed.id, reclaimed.lease_token));
+            let mut cx = Context::from_waker(Waker::noop());
+            fut.as_mut().poll(&mut cx)
+        });
+        assert_eq!(ack_ok_res, Poll::Ready(Ok(true)));
+        assert_eq!(
+            ack_ok_delta,
+            AllocDelta::ZERO,
+            "hot-path ack_completed must perform zero heap allocations"
+        );
     });
 
     let _ = std::fs::remove_dir_all(&temp_dir);
