@@ -17,7 +17,7 @@ use tonic::server::{Grpc as ServerGrpc, NamedService, UnaryService};
 use tonic::{IntoRequest, Request, Response, Status};
 use tower::{BoxError, Layer, Service};
 
-use crate::bearer_auth::BearerAuthenticator;
+use crate::bearer_auth::{AuthenticatedUser, BearerAuthenticator};
 use crate::libsql_store::LibsqlStore;
 
 /// المسار القياسي لنداء `gRPC` الأحادي لجلب عنصر بالمعرّف.
@@ -42,52 +42,61 @@ pub struct GetItemResponse {
 }
 
 /// سمة خدمة `Items` الأحادية عبر `tonic`.
+///
+/// يفرض التوقيع استلام [`AuthenticatedUser`] الذي لا يُبنى إلا عبر [`BearerAuthenticator`]
+/// عند حدّ [`ItemsServer`]، مما يمنع تنفيذ أي معالج `gRPC` غير مصادق عليه وقت الترجمة:
+///
+/// ```compile_fail,E0050
+/// use level_05_web_db::grpc::{GetItemRequest, GetItemResponse, ItemsService};
+/// use tonic::{Request, Response, Status};
+///
+/// struct UnauthenticatedSvc;
+///
+/// impl ItemsService for UnauthenticatedSvc {
+///     // ❌ خطأ ترجمة E0050: لا يمكن إغفال معامل `user: AuthenticatedUser`
+///     async fn get_item(
+///         &self,
+///         _request: Request<GetItemRequest>,
+///     ) -> Result<Response<GetItemResponse>, Status> {
+///         Err(Status::unimplemented("unimplemented"))
+///     }
+/// }
+/// ```
 pub trait ItemsService: Send + Sync + 'static {
     fn get_item(
         &self,
+        user: AuthenticatedUser,
         request: Request<GetItemRequest>,
     ) -> impl Future<Output = Result<Response<GetItemResponse>, Status>> + Send;
 }
 
-/// تنفيذ خدمة `Items` فوق مخزن [`LibsqlStore`] مع مصادقة `Bearer` موحّدة
-/// وعزل ملكية (`BOLA`) على مستوى SQL ومنع تعداد المعرّفات (`Code::NotFound` موحّدة).
+/// تنفيذ خدمة `Items` فوق مخزن [`LibsqlStore`] مع عزل ملكية (`BOLA`) على مستوى SQL
+/// ومنع تعداد المعرّفات (`Code::NotFound` موحّدة)، مع الاعتماد على [`AuthenticatedUser`]
+/// الموثَّق عند حدّ [`ItemsServer`].
 #[derive(Clone)]
 pub struct LibsqlItemsService {
     store: Arc<LibsqlStore>,
-    auth: Arc<BearerAuthenticator>,
 }
 
 impl fmt::Debug for LibsqlItemsService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LibsqlItemsService")
-            .field("auth", &self.auth)
-            .finish()
+        f.debug_struct("LibsqlItemsService").finish_non_exhaustive()
     }
 }
 
 impl LibsqlItemsService {
-    /// ينشئ خدمة `gRPC` مربوطة بمخزن `libsql` ومحقّق [`BearerAuthenticator`] المشترك.
-    pub fn new(store: Arc<LibsqlStore>, auth: Arc<BearerAuthenticator>) -> Self {
-        Self { store, auth }
+    /// ينشئ خدمة `gRPC` مربوطة بمخزن `libsql`.
+    pub fn new(store: Arc<LibsqlStore>) -> Self {
+        Self { store }
     }
 }
 
 impl ItemsService for LibsqlItemsService {
     async fn get_item(
         &self,
+        user: AuthenticatedUser,
         request: Request<GetItemRequest>,
     ) -> Result<Response<GetItemResponse>, Status> {
-        let auth_header = request
-            .metadata()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| Status::unauthenticated("unauthenticated"))?;
-
-        let user = self
-            .auth
-            .authenticate_header(auth_header)
-            .map_err(|_| Status::unauthenticated("unauthenticated"))?;
-
         let actor = user
             .subject()
             .ok_or_else(|| Status::unauthenticated("unauthenticated"))?;
@@ -115,36 +124,110 @@ impl ItemsService for LibsqlItemsService {
     }
 }
 
-struct GetItemUnarySvc<T>(Arc<T>);
+/// محوّل أحادي بمستقبل ملموس واحد (دون `Box::pin` داخلي ودون استنساخ ثانٍ لـ `Arc`).
+struct GetItemUnarySvc<F>(Option<F>);
 
-impl<T: ItemsService> UnaryService<GetItemRequest> for GetItemUnarySvc<T> {
+impl<F, Fut> UnaryService<GetItemRequest> for GetItemUnarySvc<F>
+where
+    F: FnOnce(Request<GetItemRequest>) -> Fut,
+    Fut: Future<Output = Result<Response<GetItemResponse>, Status>> + Send,
+{
     type Response = GetItemResponse;
-    type Future = Pin<Box<dyn Future<Output = Result<Response<Self::Response>, Status>> + Send>>;
+    type Future = Fut;
 
     fn call(&mut self, request: Request<GetItemRequest>) -> Self::Future {
-        let inner = Arc::clone(&self.0);
-        Box::pin(async move { inner.get_item(request).await })
+        let call_fn = self
+            .0
+            .take()
+            .expect("GetItemUnarySvc::call invoked more than once");
+        call_fn(request)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StaticGrpcRejection {
+    Unauthenticated,
+    Unimplemented,
+}
+
+impl StaticGrpcRejection {
+    fn into_http(self) -> http::Response<BoxBody> {
+        match self {
+            Self::Unauthenticated => Status::unauthenticated("unauthenticated").into_http(),
+            Self::Unimplemented => Status::unimplemented("unimplemented gRPC method").into_http(),
+        }
+    }
+}
+
+enum ItemsServerFutureInner {
+    Ready(Option<StaticGrpcRejection>),
+    Unary(Pin<Box<dyn Future<Output = Result<http::Response<BoxBody>, Infallible>> + Send>>),
+}
+
+/// مستقبل خادم [`ItemsServer`]: يرفض المسارات غير المعروفة والمصادقة الفاشلة فورًا
+/// دون تخصيص `Box::pin`، وينفّذ النداء الأحادي الصالح بصندوق واحد فقط دون تغليف مزدوج.
+pub struct ItemsServerFuture(ItemsServerFutureInner);
+
+impl Future for ItemsServerFuture {
+    type Output = Result<http::Response<BoxBody>, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match &mut self.get_mut().0 {
+            ItemsServerFutureInner::Ready(rejection) => {
+                let status = rejection
+                    .take()
+                    .expect("ItemsServerFuture polled after completion");
+                Poll::Ready(Ok(status.into_http()))
+            }
+            ItemsServerFutureInner::Unary(fut) => fut.as_mut().poll(cx),
+        }
     }
 }
 
 /// خادم `tonic` مبني يدويًا بـ `ProstCodec` و `tonic::server::Grpc` دون الحاجة إلى `protoc`.
+///
+/// يملك الخادم حدّ المصادقة (`BearerAuthenticator`) بحيث لا يمكن إنشاء خادم أو تنفيذ
+/// أي خدمة [`ItemsService`] دون التحقق المسبق من رمز `Bearer`:
+///
+/// ```compile_fail,E0061
+/// use std::sync::Arc;
+/// use level_05_web_db::grpc::{ItemsServer, LibsqlItemsService};
+/// use level_05_web_db::libsql_store::LibsqlStore;
+///
+/// fn build_without_auth(store: Arc<LibsqlStore>) {
+///     // ❌ خطأ ترجمة E0061: يتطلب ItemsServer::new محقّق Arc<BearerAuthenticator> صراحةً
+///     let _server = ItemsServer::new(LibsqlItemsService::new(store));
+/// }
+/// ```
 pub struct ItemsServer<T> {
     inner: Arc<T>,
+    auth: Arc<BearerAuthenticator>,
+}
+
+impl<T> fmt::Debug for ItemsServer<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ItemsServer")
+            .field("auth", &self.auth)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T> Clone for ItemsServer<T> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            auth: Arc::clone(&self.auth),
         }
     }
 }
 
 impl<T: ItemsService> ItemsServer<T> {
-    /// يغلّف أي تنفيذ لـ [`ItemsService`] في خدمة `tower::Service` متوافقة مع `tonic`.
-    pub fn new(inner: T) -> Self {
+    /// يغلّف أي تنفيذ لـ [`ItemsService`] مع محقّق [`BearerAuthenticator`] في خدمة `tower::Service`
+    /// متوافقة مع `tonic` تفرض المصادقة عند حدّ الخادم قبل استدعاء منطق الخدمة.
+    pub fn new(inner: T, auth: Arc<BearerAuthenticator>) -> Self {
         Self {
             inner: Arc::new(inner),
+            auth,
         }
     }
 }
@@ -156,27 +239,63 @@ impl<T> NamedService for ItemsServer<T> {
 impl<T: ItemsService> Service<http::Request<BoxBody>> for ItemsServer<T> {
     type Response = http::Response<BoxBody>;
     type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+    type Future = ItemsServerFuture;
 
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
 
     fn call(&mut self, req: http::Request<BoxBody>) -> Self::Future {
+        if req.uri().path() != GET_ITEM_PATH {
+            return ItemsServerFuture(ItemsServerFutureInner::Ready(Some(
+                StaticGrpcRejection::Unimplemented,
+            )));
+        }
+
+        let Some(auth_header) = req
+            .headers()
+            .get(http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+        else {
+            return ItemsServerFuture(ItemsServerFutureInner::Ready(Some(
+                StaticGrpcRejection::Unauthenticated,
+            )));
+        };
+
+        let Ok(user) = self.auth.authenticate_header(auth_header) else {
+            return ItemsServerFuture(ItemsServerFutureInner::Ready(Some(
+                StaticGrpcRejection::Unauthenticated,
+            )));
+        };
+
         let inner = Arc::clone(&self.inner);
-        match req.uri().path() {
-            GET_ITEM_PATH => Box::pin(async move {
-                let method = GetItemUnarySvc(inner);
-                let codec = ProstCodec::<GetItemResponse, GetItemRequest>::default();
-                let mut grpc = ServerGrpc::new(codec);
-                Ok(grpc.unary(method, req).await)
-            }),
-            path => {
-                let status = Status::unimplemented(format!("unknown gRPC path: {path}"));
-                Box::pin(async move { Ok(status.into_http()) })
-            }
+        ItemsServerFuture(ItemsServerFutureInner::Unary(Box::pin(run_get_item_unary(
+            inner, user, req,
+        ))))
+    }
+}
+
+async fn run_get_item_unary<T: ItemsService>(
+    inner: Arc<T>,
+    user: AuthenticatedUser,
+    req: http::Request<BoxBody>,
+) -> Result<http::Response<BoxBody>, Infallible> {
+    // نُصرّح بـ `+ Send + 'a` بدل `async fn` لتثبيت عمر الاستعارة قبل `Box::pin`.
+    #[allow(clippy::manual_async_fn)]
+    fn dispatch<'a, T: ItemsService>(
+        inner: &'a T,
+        user: AuthenticatedUser,
+        req: http::Request<BoxBody>,
+    ) -> impl Future<Output = http::Response<BoxBody>> + Send + 'a {
+        async move {
+            let method = GetItemUnarySvc(Some(move |request| inner.get_item(user, request)));
+            let codec = ProstCodec::<GetItemResponse, GetItemRequest>::default();
+            let mut grpc = ServerGrpc::new(codec);
+            grpc.unary(method, req).await
         }
     }
+
+    Ok(dispatch(&*inner, user, req).await)
 }
 
 /// عميل `tonic` يستخدم `tonic::client::Grpc` و `ProstCodec` دون توليد شيفرة `protoc`.
@@ -364,7 +483,7 @@ mod tests {
         let id = store.insert_item("nadia", "architect").await.unwrap();
         let owner_token = signed_bearer_for(&auth, "architect", "jti-grpc-roundtrip");
 
-        let server = ItemsServer::new(LibsqlItemsService::new(store, auth));
+        let server = ItemsServer::new(LibsqlItemsService::new(store), auth);
         let mut client = ItemsClient::new(server);
 
         // 1. نداء أحادي ناجح للمالك الموثَّق عبر ProstCodec + tonic::server::Grpc + tonic::client::Grpc
@@ -408,10 +527,10 @@ mod tests {
         let bob_token = signed_bearer_for(&auth, "bob", "jti-grpc-bob");
         let blank_sub_token = signed_bearer_for(&auth, "   ", "jti-grpc-blank-sub");
 
-        let server = ItemsServer::new(LibsqlItemsService::new(
-            Arc::clone(&store),
+        let server = ItemsServer::new(
+            LibsqlItemsService::new(Arc::clone(&store)),
             Arc::clone(&auth),
-        ));
+        );
         let mut client = ItemsClient::new(server);
 
         let queries_before_unauth = store.query_count();
@@ -508,6 +627,7 @@ mod tests {
         impl ItemsService for GatedItemsService {
             async fn get_item(
                 &self,
+                _user: AuthenticatedUser,
                 request: Request<GetItemRequest>,
             ) -> Result<Response<GetItemResponse>, Status> {
                 self.entered.notify_one();
@@ -520,19 +640,25 @@ mod tests {
             }
         }
 
+        let auth = Arc::new(BearerAuthenticator::for_tests());
+        let worker_token = signed_bearer_for(&auth, "worker", "jti-grpc-gated");
+
         // 1. اختبار TimeoutLayer -> Code::DeadlineExceeded
         let slow_entered = Arc::new(Notify::new());
         let slow_release = Arc::new(Notify::new());
         let timeout_svc = ServiceBuilder::new()
             .layer(GrpcStatusErrorLayer)
             .layer(TimeoutLayer::new(Duration::from_millis(25)))
-            .service(ItemsServer::new(GatedItemsService {
-                entered: Arc::clone(&slow_entered),
-                release: Arc::clone(&slow_release),
-            }));
+            .service(ItemsServer::new(
+                GatedItemsService {
+                    entered: Arc::clone(&slow_entered),
+                    release: Arc::clone(&slow_release),
+                },
+                Arc::clone(&auth),
+            ));
         let mut timeout_client = ItemsClient::new(timeout_svc);
         let timed_out = timeout_client
-            .get_item(GetItemRequest { id: 1 })
+            .get_item(request_with_bearer(1, &worker_token))
             .await
             .unwrap_err();
         assert_eq!(timed_out.code(), Code::DeadlineExceeded);
@@ -545,13 +671,18 @@ mod tests {
             .layer(LoadShedLayer::new())
             .layer(ConcurrencyLimitLayer::new(1))
             .layer(TimeoutLayer::new(Duration::from_secs(5)))
-            .service(ItemsServer::new(GatedItemsService {
-                entered: Arc::clone(&entered),
-                release: Arc::clone(&release),
-            }));
+            .service(ItemsServer::new(
+                GatedItemsService {
+                    entered: Arc::clone(&entered),
+                    release: Arc::clone(&release),
+                },
+                Arc::clone(&auth),
+            ));
 
         let mut client1 = ItemsClient::new(limited_svc.clone());
-        let req1 = tokio::spawn(async move { client1.get_item(GetItemRequest { id: 7 }).await });
+        let tok1 = worker_token.clone();
+        let req1 =
+            tokio::spawn(async move { client1.get_item(request_with_bearer(7, &tok1)).await });
 
         // انتظر حتى يحجز الطلب الأول التصريح الوحيد في ConcurrencyLimitLayer.
         entered.notified().await;
@@ -559,7 +690,7 @@ mod tests {
         // الطلب الثاني يُرفَض فورًا عبر LoadShedLayer بـ ResourceExhausted دون انتظار الأول.
         let mut client2 = ItemsClient::new(limited_svc);
         let shed_err = client2
-            .get_item(GetItemRequest { id: 8 })
+            .get_item(request_with_bearer(8, &worker_token))
             .await
             .unwrap_err();
         assert_eq!(shed_err.code(), Code::ResourceExhausted);
@@ -588,7 +719,7 @@ mod tests {
         let auth = Arc::new(BearerAuthenticator::for_tests());
         let id = store.insert_item("salma", "engineer").await.unwrap();
         let owner_token = signed_bearer_for(&auth, "engineer", "jti-grpc-buffered");
-        let server = ItemsServer::new(LibsqlItemsService::new(store, auth));
+        let server = ItemsServer::new(LibsqlItemsService::new(store), auth);
 
         // يجب تشغيل هذا داخل وقت تشغيل Tokio لأن tower::buffer::Buffer يستدعي tokio::spawn.
         let layers = ServiceBuilder::new()
@@ -653,16 +784,119 @@ mod tests {
 
         let auth = Arc::new(BearerAuthenticator::for_tests());
         let owner_token = signed_bearer_for(&auth, "alice", "jti-grpc-db-err");
-        let svc = LibsqlItemsService::new(store, auth);
-        let debug_repr = format!("{svc:?}");
+        let server = ItemsServer::new(LibsqlItemsService::new(store), Arc::clone(&auth));
+        let debug_repr = format!("{server:?}");
         assert!(debug_repr.contains("[REDACTED]"));
         assert!(!debug_repr.contains("90, 90, 90"));
 
-        let db_err = svc
+        let mut db_client = ItemsClient::new(server);
+        let db_err = db_client
             .get_item(request_with_bearer(1, &owner_token))
             .await
             .unwrap_err();
         assert_redacted_internal(&db_err, &["items", "no such table"]);
+    }
+
+    #[tokio::test]
+    async fn mock_items_service_rejects_missing_expired_and_revoked_tokens_at_server_boundary() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct StaticMockItemsService {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl ItemsService for StaticMockItemsService {
+            async fn get_item(
+                &self,
+                user: AuthenticatedUser,
+                request: Request<GetItemRequest>,
+            ) -> Result<Response<GetItemResponse>, Status> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Response::new(GetItemResponse {
+                    id: request.into_inner().id,
+                    name: "static-item".to_string(),
+                    role: user.subject().unwrap_or_default().to_string(),
+                }))
+            }
+        }
+
+        let auth = Arc::new(BearerAuthenticator::for_tests());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = ItemsServer::new(
+            StaticMockItemsService {
+                calls: Arc::clone(&calls),
+            },
+            Arc::clone(&auth),
+        );
+        let mut client = ItemsClient::new(server);
+
+        // 1. غياب الترويسة ورمز غير صالح
+        assert_unauthenticated(&mut client, GetItemRequest { id: 42 }).await;
+        assert_unauthenticated(&mut client, request_with_auth(42, "Bearer not-a-jwt")).await;
+
+        // 2. رمز منتهي الصلاحية
+        let expired_claims = JwtClaims {
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            exp: DEFAULT_AUTH_NOW_UNIX - 1,
+            ..test_claims(&auth, "carol", "jti-mock-expired")
+        };
+        let expired_token = sign_jwt_hs256(auth.auth_key_for_tests(), &expired_claims).unwrap();
+        assert_unauthenticated(&mut client, request_with_bearer(42, expired_token.as_str())).await;
+
+        // 3. رمز مُلغى في قائمة RevocationList
+        let revoked_claims = test_claims(&auth, "carol", "jti-mock-revoked");
+        let revoked_token = sign_jwt_hs256(auth.auth_key_for_tests(), &revoked_claims).unwrap();
+        auth.revocations()
+            .revoke_until("jti-mock-revoked", revoked_claims.exp);
+        assert_unauthenticated(&mut client, request_with_bearer(42, revoked_token.as_str())).await;
+
+        // لم تُستدعَ الخدمة الوهمية إطلاقًا قبل نجاح المصادقة عند حدّ ItemsServer.
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // 4. رمز صالح يمرّر AuthenticatedUser الموثَّق مباشرةً إلى الخدمة
+        let valid_token = signed_bearer_for(&auth, "carol", "jti-mock-valid");
+        let resp = client
+            .get_item(request_with_bearer(42, &valid_token))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resp.id, 42);
+        assert_eq!(resp.name, "static-item");
+        assert_eq!(resp.role, "carol");
+    }
+
+    #[tokio::test]
+    async fn unknown_grpc_path_returns_static_unimplemented_without_reflecting_path() {
+        use tower::ServiceExt;
+
+        struct NoopItemsService;
+        impl ItemsService for NoopItemsService {
+            async fn get_item(
+                &self,
+                _user: AuthenticatedUser,
+                _request: Request<GetItemRequest>,
+            ) -> Result<Response<GetItemResponse>, Status> {
+                unreachable!("unknown path must never invoke ItemsService")
+            }
+        }
+
+        let auth = Arc::new(BearerAuthenticator::for_tests());
+        let server = ItemsServer::new(NoopItemsService, auth);
+
+        let untrusted_path = "/evil.Probe/LeakSecretPath";
+        let req = http::Request::builder()
+            .uri(untrusted_path)
+            .body(tonic::body::empty_body())
+            .unwrap();
+        let resp = server.oneshot(req).await.unwrap();
+        let status = Status::from_header_map(resp.headers()).expect("grpc-status header");
+
+        assert_eq!(status.code(), Code::Unimplemented);
+        assert_eq!(status.message(), "unimplemented gRPC method");
+        assert!(!status.message().contains("evil"));
+        assert!(!status.message().contains("LeakSecretPath"));
     }
 
     #[tokio::test]

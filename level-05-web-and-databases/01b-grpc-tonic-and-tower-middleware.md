@@ -463,14 +463,19 @@ println!("budget ok");
 
 بعد أن أتقنت بناء خدمات `tonic` وطبقات `tower`، يتناول هذا الملحق التفاصيل العميقة التي ستحتاجها عند كتابة طبقة `tower` غير متزامنة مخصّصة، أو ربط خادم `gRPC` بمتصفح ويب عبر `gRPC-Web`، أو توحيد المصادقة وعزل الملكية (`BOLA`) في الإنتاج.
 
-### أ) الضغط العكسي (`poll_ready`)، `BoxFuture` (`Pin<Box<dyn Future>>`)، و `HandleErrorLayer`
+### أ) الضغط العكسي (`poll_ready`)، تفادي التغليف المزدوج (`Double-Boxing`)، و `HandleErrorLayer`
 
-لماذا تفصل `tower::Service` بين `poll_ready` و `call`؟ تخيّل خدمة تتصل بقاعدة بيانات ممتلئة: بدل أن تستقبل الطلب وتحجز له ذاكرة ثم ترميه في طابور طويل، تقول `poll_ready` للمتصل أولًا: «انتظر (`Poll::Pending`)، لستُ جاهزة بعد». هذا هو **الضغط العكسي (`Backpressure`)** الذي يمنع اختناق الذاكرة. وعند كتابة `Service` مخصّص ستتعامل مع ثلاثة مفاهيم:
+لماذا تفصل `tower::Service` بين `poll_ready` و `call`؟ تخيّل خدمة تتصل بقاعدة بيانات ممتلئة: بدل أن تستقبل الطلب وتحجز له ذاكرة ثم ترميه في طابور طويل، تقول `poll_ready` للمتصل أولًا: «انتظر (`Poll::Pending`)، لستُ جاهزة بعد». هذا هو **الضغط العكسي (`Backpressure`)** الذي يمنع اختناق الذاكرة.
 
-- **`BoxFuture<T>` (`Pin<Box<dyn Future<Output = T> + Send + 'static>>`):** لأن النوع المرتبط `type Future` في السمة يحتاج اسمًا صريحًا بينما كتلة `async move` نوع مجهول، نغلّفها بـ `Box::pin(...)` لتثبيتها في الذاكرة (`Pin`) والسماح بنقلها بين خيوط `Tokio` (`+ Send`). ولا تلتقط `&mut self` داخل `async move` بل استنسخ الخدمة الداخلية قبل `Box::pin`.
-- **`BoxError` (`Box<dyn Error + Send + Sync + 'static>`):** يوحّد أخطاء الطبقات المتباينة (`Elapsed` من المهلة، `Overloaded` من إسقاط الحمل) داخل `ServiceBuilder` كي تفحصها لاحقًا عبر `err.is::<T>()`.
-- **`HandleErrorLayer` وشرط `Error = Infallible`:** يشترط `axum::Router` خدمة لا تفشل أبدًا (`Error = Infallible`) لأن كل شيء يجب أن يتحوّل إلى استجابة `HTTP`؛ لذا غلّف الطبقات القابلة للفشل (`TimeoutLayer`، `LoadShedLayer`) بـ `HandleErrorLayer` لتحويل `BoxError` إلى `StatusCode`.
-  - نظيرها في `tonic` هو `GrpcStatusErrorLayer` في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs)، وتذكّر تغليف `.rate_limit(...)` بـ `.buffer(1024)` في `tonic` لأن طبقة تحديد المعدّل لا تطبّق `Clone`.
+عند كتابة خادم `tower::Service` يدويًا فوق `tonic`، يقع كثير من المطورين في فخّين مكلفين في الأداء والأمان:
+- **التغليف المزدوج (`Double-Boxing`):** إذا غلّفت `ItemsServer::call` الاستدعاء بـ `Box::pin(...)` ثم غلّفت الخدمة الأحادية الداخلية (`GetItemUnarySvc::call`) النداء بـ `Box::pin(...)` ثانيةً مع استنساخ ثانٍ لـ `Arc`، فأنت تدفع تخصيصين على الكومة وزيادتين ذريّتين لعدّاد المراجع في كل طلب أحادي دون فائدة.
+- **عكس المسار غير الموثوق (`Untrusted Path Reflection`):** إذا رفضت المسار المجهول بـ `format!("unknown gRPC path: {path}")` داخل `Box::pin`، فأي مهاجم يرسل مسارات عشوائية طويلة يجبر الخادم على تخصيص `String` وصندوق `Box` لكل طلب مرفوض ويعكس مدخلاته في رسالة الخطأ.
+
+**الحل الجذري في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs):** نستبدل المستقبل المعبّأ عشوائيًا (`Pin<Box<dyn Future>>`) بنوع مستقبل ملموس (`ItemsServerFuture`) مبني على `enum` بحالتين:
+- **مسار جاهز بصفر تخصيص (`Ready`):** لرفض المسارات غير المعروفة برسالة ساكنة `Status::unimplemented("unimplemented gRPC method")` ورفض المصادقة الفاشلة برسالة ساكنة `Status::unauthenticated("unauthenticated")` دون `Box::pin` أو `format!` أو لمس الخدمة الداخلية.
+- **مسار أحادي بصندوق واحد فقط (`Unary`):** يستنسخ `Arc::clone(&self.inner)` مرة واحدة فقط، ثم يستعير `&*inner` داخل المحوّل الأحادي ليعيد المستقبل الملموس للخدمة مباشرةً دون `Box::pin` داخلي.
+
+أما عند تركيب الطبقات القابلة للفشل (`TimeoutLayer` و `LoadShedLayer`)، فتوحّد `tower` أخطاءها في **`BoxError`** (`Box<dyn Error + Send + Sync + 'static>`) كي تفحصها بـ `err.is::<T>()`، ثم تحوّلها إلى استجابات لا تفشل (`Error = Infallible`) عبر `HandleErrorLayer` في `Axum` أو `GrpcStatusErrorLayer` في `tonic` (مع تغليف `.rate_limit(...)` بـ `.buffer(1024)` لأن محدّد المعدّل لا يطبّق `Clone`).
 
 يُظهر الخطأ القريب التالي لماذا يرفض المترجم تركيب خدمة قابلة للفشل على موجّه يشترط `Error = Infallible` (`E0271`):
 
@@ -510,17 +515,63 @@ println!("grpc-web frame bytes={}", wire.len());
 // grpc-web frame bytes=29
 ```
 
-### ج) مصادقة `MetadataMap` وتكافؤ عزل الملكية (`BOLA`) وضوابط الخادم
+### ج) حدّ المصادقة وقت الترجمة في `ItemsServer` وتكافؤ عزل الملكية (`BOLA`)
 
-عندما تشترك واجهة `Axum` وخدمة `tonic` في قاعدة البيانات نفسها، لا تكتب منطقي مصادقة منفصلين قد يتباينان أمنيًا؛ بل شارك محقّق `BearerAuthenticator` واحدًا ([`examples/level-05-web-db/src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs)) يستخرج ترويسة `"authorization"` من `tonic::metadata::MetadataMap` ويتحقق من التوقيع وقائمة إلغاء `jti` قبل أي استعلام SQL:
+عندما تشترك واجهة `Axum` وخدمة `tonic` في قاعدة البيانات نفسها، لا يكفي أن يستدعي كل معالج `gRPC` محقّق `BearerAuthenticator` يدويًا «بالاتفاق العُرفي»؛ لأن أي تنفيذ جديد لسمة الخدمة (أو خدمة اختبارية) قد ينسى فحص الرمز فينجح الترجمة وتنفتح ثغرة تجاوز مصادقة أو `BOLA` بصمت.
 
-- **منع تعداد المعرّفات (`BOLA`):** أرجع **`Code::Unauthenticated`** عند فشل المصادقة، وأرجع **`Code::NotFound`** الموحّدة لكلٍ من السجل غير الموجود والسجل المملوك لمستخدم آخر (إرجاع `Code::PermissionDenied` يكشف للمهاجم أن المعرّف موجود فعلًا لعميل آخر).
+قارن بين النهجين:
+- **المصادقة العُرفية داخل الخدمة:** تقبل `ItemsService::get_item` طلبًا خامًا فقط؛ فيبقى التحقق مسؤولية كل مطوّر يضيف تنفيذًا جديدًا، ويتكرر حقل `BearerAuthenticator` داخل طبقة البيانات (`LibsqlItemsService`).
+- **حدّ المصادقة المملوك للخادم (`ItemsServer`):** يشترط `ItemsServer::new(inner, auth)` محقّق `Arc<BearerAuthenticator>` صراحةً، ويتحقق من ترويسة `"authorization"` داخل `ItemsServer::call` **قبل** فك ترميز الرسالة أو استدعاء منطق الخدمة، ثم يمرّر **`user: AuthenticatedUser`** إلى `ItemsService::get_item(&self, user, request)`.
+  - **حماية وقت الترجمة:** لأن الحقل الداخلي لـ `AuthenticatedUser` خاص داخل [`bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs)، يستحيل تزويره أو تشغيل معالج `gRPC` غير مصادق عليه — تمامًا كمستخرج `FromRequestParts` في `Axum`.
+
+يوضّح النموذج التالي كيف يفرض حدّ الخادم توثيق الهوية ورفض المسار المجهول برسالة ساكنة قبل لمس الخدمة الداخلية:
+
+```rust
+mod auth_boundary {
+    pub struct AuthenticatedUser(String);
+    impl AuthenticatedUser {
+        pub fn subject(&self) -> &str { &self.0 }
+    }
+    pub fn verify_bearer(hdr: Option<&str>) -> Option<AuthenticatedUser> {
+        let token = hdr?.strip_prefix("Bearer ")?;
+        (token == "valid-jwt").then(|| AuthenticatedUser("alice".into()))
+    }
+}
+
+use auth_boundary::{AuthenticatedUser, verify_bearer};
+
+trait ItemsSvc {
+    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String;
+}
+
+struct StaticItems;
+impl ItemsSvc for StaticItems {
+    fn get_item(&self, user: AuthenticatedUser, id: i64) -> String {
+        format!("owner={} item={id}", user.subject())
+    }
+}
+
+fn dispatch<T: ItemsSvc>(svc: &T, path: &str, auth: Option<&str>, id: i64) -> Result<String, &'static str> {
+    if path != "/level05.Items/GetItem" { return Err("unimplemented gRPC method"); }
+    let user = verify_bearer(auth).ok_or("unauthenticated")?;
+    Ok(svc.get_item(user, id))
+}
+
+assert_eq!(dispatch(&StaticItems, "/evil/Probe", None, 1), Err("unimplemented gRPC method"));
+assert_eq!(dispatch(&StaticItems, "/level05.Items/GetItem", None, 1), Err("unauthenticated"));
+let reply = dispatch(&StaticItems, "/level05.Items/GetItem", Some("Bearer valid-jwt"), 7).unwrap();
+println!("{reply}");
+// owner=alice item=7
+```
+
+مع تثبيت هذا الحدّ، استكمل ضوابط الإنتاج التالية:
+- **منع تعداد المعرّفات (`BOLA`):** أرجع **`Code::Unauthenticated`** برسالة ساكنة `"unauthenticated"` عند فشل المصادقة، وأرجع **`Code::NotFound`** الموحّدة لكلٍ من السجل غير الموجود والسجل المملوك لمستخدم آخر (إرجاع `Code::PermissionDenied` يكشف للمهاجم أن المعرّف موجود فعلًا لعميل آخر).
 - **ضوابط الخادم الإنتاجي:** شدّد `.max_decoding_message_size(64 * 1024)` (بدل الافتراضي `4 MiB`)، فعّل `mTLS` بين الخدمات الداخلية، عطّل `Server Reflection` في الإنتاج، ولا تُرجع `Status::internal(err.to_string())` للعميل أبدًا بل سجّل الخطأ داخليًا بـ `tracing::error!` وأعد `Status::internal("internal error")`.
 
 ---
 
 - ابدأ دائمًا بعقد **`.proto`** واضح يولّد أنواع Rust عبر **`tonic-build`**، واحجز أرقام الحقول المحذوفة بـ `reserved`.
 - توحّد سمتا **`tower::Service`** و **`tower::Layer<S>`** طبقات الوسيط بين `Axum` و `tonic`؛ وتذكّر تغليف **`Router` كاملًا من الخارج** لفرض `ConcurrencyLimitLayer` على مستوى الخادم لا لكل مسار على حدة.
-- عند الانتقال للإنتاج، التزم بعقد **`poll_ready` ثم `call`**، واستخدم **`HandleErrorLayer`** و `max_decoding_message_size`، ووحّد مصادقة `MetadataMap` وعزل `BOLA` (`Code::NotFound` الموحّدة) مع كشف `grpc-status` في `CORS` لـ `gRPC-Web`.
+- في الإنتاج، انقل `BearerAuthenticator` إلى حدّ **`ItemsServer`** وافرض **`AuthenticatedUser`** في توقيع الخدمة، واستبدل التغليف المزدوج بمستقبل `enum` ملموس يرفض المسارات المجهولة والمصادقة الفاشلة برسائل ساكنة وبصفر تخصيص مع `Code::NotFound` الموحّدة لعزل `BOLA`.
 
 **المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic)، [`docs.rs/tonic-web`](https://docs.rs/tonic-web)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [`docs.rs/axum`](https://docs.rs/axum)، [Protobuf Encoding Spec](https://protobuf.dev/programming-guides/encoding/)، [gRPC-Web Protocol Spec](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)، [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **الدليل:** [دليل المستوى](./README.md)
