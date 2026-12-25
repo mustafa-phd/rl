@@ -106,6 +106,16 @@ DEFAULT_MAX_RUST_BLOCK_LINES = 45
 
 DEFAULT_MAX_RUST_LINE_CHARS = 140
 
+STRICT_MAX_RUST_LINE_CHARS = 100
+
+REBUILT_WORKING_OPENING_LEVELS = frozenset({"level-07-unsafe-ffi-and-miri"})
+
+REBUILT_APPENDIX_LEVELS = frozenset({"level-07-unsafe-ffi-and-miri"})
+
+REBUILT_STRICT_RUST_LINE_LEVELS = frozenset({"level-07-unsafe-ffi-and-miri"})
+
+HARDENING_APPENDIX_HEADING_RE = re.compile(r"^##\s+ملحق\s*:", re.M)
+
 DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS = 95
 
 DEFAULT_MAX_CONSECUTIVE_RUST_LINES = 100

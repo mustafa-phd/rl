@@ -79,6 +79,7 @@ from verifier.core import (  # noqa: E402
     DEFAULT_POST_TABLE_MIN_SHARED_TOKENS,
     DEFAULT_POST_TABLE_OVERLAP_THRESHOLD,
     DEFAULT_SOURCE_URL_LEVELS,
+    HARDENING_APPENDIX_HEADING_RE,
     HTML_DETAILS_SUMMARY_RE,
     HTML_WRAPPER_LINE_RE,
     HTTPS_MARKDOWN_LINK_RE,
@@ -97,10 +98,14 @@ from verifier.core import (  # noqa: E402
     OVERLAP_TOKEN_RE,
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
     README_TABLE_ROW_GUARDRAIL_PATHS,
+    REBUILT_APPENDIX_LEVELS,
+    REBUILT_STRICT_RUST_LINE_LEVELS,
+    REBUILT_WORKING_OPENING_LEVELS,
     REQUIRED_LEN_PATTERNS,
     RUST2024_LEGACY_ADDR_OF_MACRO_RE,
     SKIP_COMMENT_PREFIXES,
     SOURCE_BOILERPLATE_RE,
+    STRICT_MAX_RUST_LINE_CHARS,
     Stats,
     TOOLCHAIN_POLICY_PROSE_RULES,
     UNCODED_COMPILE_FAIL_MARKER_RE,
@@ -1242,11 +1247,25 @@ def verify_rust_block_line_length(
     if max_chars <= 0 and max_single_line_item_chars <= 0:
         return
     rel = block.file_path.relative_to(repo_root)
+    is_strict_line_level = bool(rel.parts and rel.parts[0] in REBUILT_STRICT_RUST_LINE_LEVELS)
+    strict_max_chars = (
+        min(max_chars, STRICT_MAX_RUST_LINE_CHARS)
+        if (is_strict_line_level and max_chars > 0)
+        else 0
+    )
     raw_lines = block.body.splitlines()
     masked_lines = _mask_rust_strings_and_comments(block.body).splitlines()
     for offset, raw_line in enumerate(raw_lines, start=1):
         code = _strip_trailing_rust_line_comment(raw_line)
         line_no = block.line_no + offset
+        full_line_len = len(raw_line.rstrip())
+        if strict_max_chars > 0 and full_line_len > strict_max_chars:
+            errors.append(
+                f"{rel}:{line_no}: jammed-rust-line lint: Rust line has {full_line_len} chars "
+                f"(exceeds strict rebuilt-level guardrail limit of {strict_max_chars} chars); "
+                "wrap code and comments to <= 100 chars"
+            )
+            continue
         if max_chars > 0 and len(code) > max_chars:
             errors.append(
                 f"{rel}:{line_no}: jammed-rust-line lint: Rust code line has {len(code)} chars "
@@ -3547,6 +3566,7 @@ def verify_concept_first_opening(
     is_readme = rel.name == "README.md"
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
+    enforce_working_opening = (not is_readme) and (level_dir in REBUILT_WORKING_OPENING_LEVELS)
     enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
     max_first_lines = 10 if is_l1_1 else 15
 
@@ -3561,6 +3581,8 @@ def verify_concept_first_opening(
     counting_first_rust = False
     arabic_prose_since_heading = 0
     seen_any_heading = False
+    reported_pre_rust_table = False
+    reported_pre_rust_fence = False
     cargo_closing_line: Optional[int] = None
     clean_cast_line: Optional[int] = None
     cast_pitfall_line: Optional[int] = None
@@ -3585,13 +3607,26 @@ def verify_concept_first_opening(
                             "appears immediately after a heading with zero preceding explanation; "
                             "explain the concept in plain Arabic BEFORE showing code"
                         )
-                elif seen_any_heading and arabic_prose_since_heading == 0:
-                    fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
-                    errors.append(
-                        f"{rel_posix}:{line_no}: concept-first lint: fenced `{fence_kind}` block "
-                        "appears immediately after a heading with zero preceding Arabic prose; "
-                        "introduce the concept in plain Arabic BEFORE showing code or diagrams"
-                    )
+                else:
+                    if (
+                        enforce_working_opening
+                        and first_rust_start is None
+                        and not reported_pre_rust_fence
+                    ):
+                        reported_pre_rust_fence = True
+                        fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
+                        errors.append(
+                            f"{rel_posix}:{line_no}: working-opening lint: fenced `{fence_kind}` "
+                            "block appears before the opening Rust program; open with a short "
+                            "working Rust program (<= 15 lines) before any table or diagram"
+                        )
+                    if seen_any_heading and arabic_prose_since_heading == 0:
+                        fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
+                        errors.append(
+                            f"{rel_posix}:{line_no}: concept-first lint: fenced `{fence_kind}` block "
+                            "appears immediately after a heading with zero preceding Arabic prose; "
+                            "introduce the concept in plain Arabic BEFORE showing code or diagrams"
+                        )
                 continue
 
             if in_html_comment:
@@ -3607,6 +3642,18 @@ def verify_concept_first_opening(
                 in_html_comment = True
 
             stripped = visible_line.strip()
+            if (
+                enforce_working_opening
+                and first_rust_start is None
+                and not reported_pre_rust_table
+                and MARKDOWN_TABLE_SEP_RE.match(stripped)
+            ):
+                reported_pre_rust_table = True
+                errors.append(
+                    f"{rel_posix}:{line_no}: working-opening lint: Markdown table appears before "
+                    "the opening Rust program; open with a short working Rust program (<= 15 lines) "
+                    "before any table or diagram"
+                )
             if visible_line.startswith("#"):
                 seen_any_heading = True
                 arabic_prose_since_heading = 0
@@ -3955,6 +4002,53 @@ def verify_level_quality_guardrails(
                 )
 
 
+def verify_rebuilt_level_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce rebuilt-level structural guardrails (working opening + hardening appendix).
+
+    Scoped strictly to `REBUILT_WORKING_OPENING_LEVELS` and `REBUILT_APPENDIX_LEVELS`
+    (starting with `level-07-unsafe-ffi-and-miri`) so untouched levels do not fail.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    level_dir = rel.parts[0]
+
+    if level_dir in REBUILT_WORKING_OPENING_LEVELS:
+        rust_blocks = [
+            b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)
+        ]
+        if not rust_blocks:
+            errors.append(
+                f"{rel_posix}:1: working-opening lint: rebuilt lesson has no opening Rust program; "
+                "add a short runnable Rust program (<= 15 lines) before any table or diagram"
+            )
+        else:
+            first_block = rust_blocks[0]
+            expectation, _ = classify_block(first_block)
+            if expectation != "positive":
+                errors.append(
+                    f"{rel_posix}:{first_block.line_no}: working-opening lint: opening Rust block "
+                    "must be a runnable positive program, not a compile-fail or runtime-fail snippet"
+                )
+
+    if level_dir in REBUILT_APPENDIX_LEVELS:
+        has_appendix = any(
+            HARDENING_APPENDIX_HEADING_RE.match(raw_line)
+            for _, raw_line in strip_fenced_blocks_for_links(text)
+        )
+        if not has_appendix:
+            errors.append(
+                f"{rel_posix}:1: hardening-appendix lint: rebuilt lesson is missing a dedicated "
+                "`## ملحق:` hardening appendix heading for advanced internals"
+            )
+
+
 def verify_curriculum_pedagogy(
     file_path: pathlib.Path,
     text: str,
@@ -3990,6 +4084,7 @@ def verify_curriculum_pedagogy(
         max_lines=max_short_fn_main_lines,
     )
     verify_level_quality_guardrails(file_path, text, repo_root, pedagogy_violations)
+    verify_rebuilt_level_guardrails(file_path, text, repo_root, pedagogy_violations)
 
     if strict_all:
         errors.extend(pedagogy_violations)

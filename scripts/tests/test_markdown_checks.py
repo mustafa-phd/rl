@@ -5018,5 +5018,164 @@ class TestLevel09CrateSymbolParity(unittest.TestCase):
             )
 
 
+class TestLevel07RebuiltGuardrails(unittest.TestCase):
+    def test_level07_rejects_table_or_diagram_before_opening_rust_program(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l7_dir = root / "level-07-unsafe-ffi-and-miri"
+            l7_dir.mkdir(parents=True)
+            lesson = l7_dir / "01-demo.md"
+
+            table_first = (
+                "# 7.1 عنوان تجريبي\n\n"
+                "مقدمة عربية مختصرة.\n\n"
+                "## مقارنة قبل الكود\n\n"
+                "شرح تمهيدي للجدول.\n\n"
+                "| العمود 1 | العمود 2 |\n"
+                "| --- | --- |\n"
+                "| أ | ب |\n\n"
+                "## برنامج\n\n"
+                "شرح قبل الكود.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                'println!("{x}");\n'
+                "// 1\n"
+                "```\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل متقدمة.\n"
+            )
+            lesson.write_text(table_first, encoding="utf-8")
+            table_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(lesson, table_first, root, table_errors)
+            self.assertTrue(
+                any("working-opening lint" in e and "Markdown table" in e for e in table_errors),
+                table_errors,
+            )
+
+            diagram_first = (
+                "# 7.1 عنوان تجريبي\n\n"
+                "مقدمة عربية مختصرة.\n\n"
+                "## مخطط قبل الكود\n\n"
+                "شرح للمخطط.\n\n"
+                "```text\n"
+                "[A] -> [B]\n"
+                "```\n\n"
+                "## برنامج\n\n"
+                "شرح قبل الكود.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                'println!("{x}");\n'
+                "// 1\n"
+                "```\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل متقدمة.\n"
+            )
+            lesson.write_text(diagram_first, encoding="utf-8")
+            diagram_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(lesson, diagram_first, root, diagram_errors)
+            self.assertTrue(
+                any("working-opening lint" in e and "fenced `text`" in e for e in diagram_errors),
+                diagram_errors,
+            )
+
+            # Untouched level (e.g. Level 8) is NOT forced into the rebuilt working-opening rule
+            l8_dir = root / "level-08-performance-profiling-simd"
+            l8_dir.mkdir(parents=True)
+            l8_lesson = l8_dir / "01-demo.md"
+            l8_lesson.write_text(table_first, encoding="utf-8")
+            l8_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(l8_lesson, table_first, root, l8_errors)
+            self.assertEqual(l8_errors, [])
+
+    def test_level07_requires_hardening_appendix_and_positive_opening_program(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l7_dir = root / "level-07-unsafe-ffi-and-miri"
+            l7_dir.mkdir(parents=True)
+            lesson = l7_dir / "02-demo.md"
+
+            missing_appendix = (
+                "# 7.2 عنوان تجريبي\n\n"
+                "## برنامجك الأول\n\n"
+                "شرح تمهيدي قبل البرنامج.\n\n"
+                "```rust\n"
+                "let x = 10;\n"
+                'println!("x={x}");\n'
+                "// x=10\n"
+                "```\n"
+            )
+            lesson.write_text(missing_appendix, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(lesson, missing_appendix, root, errors)
+            self.assertTrue(
+                any("hardening-appendix lint" in e for e in errors),
+                errors,
+            )
+
+            good_lesson = missing_appendix + "\n## ملحق: التحصين المتقدّم\n\nتفاصيل متقدّمة.\n"
+            lesson.write_text(good_lesson, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(lesson, good_lesson, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_level07_enforces_100_char_limit_on_rust_code_and_safety_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l7_dir = root / "level-07-unsafe-ffi-and-miri"
+            l7_dir.mkdir(parents=True)
+            lesson = l7_dir / "04-demo.md"
+
+            long_comment = "// SAFETY: " + ("أ" * 95)
+            long_code = "let very_long_identifier_name = " + ("1 + " * 20) + "0;"
+            md_body = (
+                "# 7.4\n\n"
+                "```rust\n"
+                f"{long_comment}\n"
+                f"{long_code}\n"
+                "```\n"
+            )
+            lesson.write_text(md_body, encoding="utf-8")
+            blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(lesson, md_body)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            errors: list[str] = []
+            verify_course.verify_lesson_rust_line_lengths(lesson, blocks, root, errors)
+            self.assertEqual(len(errors), 2, errors)
+            self.assertTrue(all("<= 100 chars" in e for e in errors), errors)
+
+            # Untouched level keeps the 140-char default (so a 110-char comment/code passes)
+            l8_dir = root / "level-08-performance-profiling-simd"
+            l8_dir.mkdir(parents=True)
+            l8_lesson = l8_dir / "01-demo.md"
+            l8_lesson.write_text(md_body, encoding="utf-8")
+            l8_blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(l8_lesson, md_body)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            l8_errors: list[str] = []
+            verify_course.verify_lesson_rust_line_lengths(l8_lesson, l8_blocks, root, l8_errors)
+            self.assertEqual(l8_errors, [])
+
+    def test_real_level07_lessons_pass_all_rebuilt_guardrails(self) -> None:
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        l7_dir = real_root / "level-07-unsafe-ffi-and-miri"
+        lessons = sorted(p for p in l7_dir.glob("0*.md"))
+        self.assertEqual(len(lessons), 6)
+        errors: list[str] = []
+        for lesson in lessons:
+            text = lesson.read_text(encoding="utf-8")
+            verify_course.verify_curriculum_pedagogy(lesson, text, real_root, errors)
+            rust_blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(lesson, text)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            verify_course.verify_lesson_rust_line_lengths(lesson, rust_blocks, real_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
