@@ -8,19 +8,19 @@ publish.workspace = true
 
 [dependencies]
 ed25519-dalek = { workspace = true }
-secret-primitives = { path = "../secret-primitives" }
+secret-primitives = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
 snow = "0.9"
 stack-buf-primitives = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
-token-primitives = { path = "../token-primitives" }
+token-primitives = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-rl-alloc-counter = { path = "../rl-alloc-counter" }
-rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+rl-alloc-counter = { workspace = true }
+rl-test-utils = { workspace = true, features = ["zeroize"] }
 serde_json = { workspace = true }
 
 [lints]

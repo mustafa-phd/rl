@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dev-dependencies]
 ex-guard-kit.workspace = true
-rl-test-utils = { path = "../../examples/rl-test-utils" }
+rl-test-utils = { workspace = true }
 
 [lints]
 workspace = true

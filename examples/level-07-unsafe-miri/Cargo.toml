@@ -7,9 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
-rl-alloc-counter = { path = "../rl-alloc-counter" }
-rl-test-utils = { path = "../rl-test-utils" }
-tracing = "0.1"
+rl-alloc-counter = { workspace = true }
+rl-test-utils = { workspace = true }
+tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [lints]

@@ -20,9 +20,9 @@ name = "guard_kit_tests"
 harness = false
 
 [dependencies]
-proc-macro2 = { version = "1", features = ["span-locations"] }
-quote = "1"
-syn = { version = "2", features = ["full", "visit", "visit-mut", "extra-traits"] }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote = { workspace = true }
+syn = { workspace = true, features = ["full", "visit", "visit-mut", "extra-traits"] }
 
 [lints]
 workspace = true

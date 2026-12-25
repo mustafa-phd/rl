@@ -16,13 +16,13 @@ keyed = [
 ]
 
 [dependencies]
-getrandom = { version = "0.4", optional = true }
+getrandom = { workspace = true, optional = true }
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
-secret-primitives = { path = "../secret-primitives", optional = true }
+secret-primitives = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
-rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
+rl-test-utils = { workspace = true, features = ["zeroize"] }
 
 [lints]
 workspace = true
