@@ -1,17 +1,19 @@
 //! محلّل وميزانية وسياسة أمان وثيقة `GraphQL` النصية بتمريرة معجمية موحّدة وتحليل تكراري
-//! بتمثيل وسيط (`SelectionSummary<'a>`) على [`HybridStack`] دون أي استدعاء عودي أو إعادة تحليل للمقاطع.
+//! بتمثيل وسيط (`SelectionSummary<'a>`) ومخطط مقاطع مفهرَس أحادي التمريرة على [`HybridStack`]
+//! و[`CopyHybridVec`] دون أي استدعاء عودي أو إعادة تحليل للمقاطع أو تخصيصات كومة على المسار الساخن.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 
-use crate::fragment_graph::validate_fragment_graph_with;
 use crate::is_blocked_introspection_field;
 use crate::policy::{
-    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy,
+    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, InlineLabel, IntrospectionPolicy,
 };
-use crate::stack::HybridStack;
+use crate::stack::{CopyHybridVec, HybridStack, HybridVec};
 
 const MAX_FRAGMENT_CHAIN_DEPTH: usize = 64;
+const INLINE_TOKEN_CAP: usize = 128;
+const INLINE_FRAG_LOOKUP_THRESHOLD: usize = 32;
 
 /// ملخص قياسات استعلام GraphQL بعد الفحص المعجمي السريع.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,14 +75,15 @@ enum GqlToken<'a> {
 }
 
 /// تمريرة مسح بايت واحدة تدمج فحص الميزانية (`check_graphql_budget`) وفحص الاستكشاف
-/// (`Introspection`) والتقطيع المعجمي (`tokenize`) بلا تمريرات مكرّرة.
+/// (`Introspection`) والتقطيع المعجمي (`tokenize`) داخل مخزن [`CopyHybridVec`] المضمَّن على المكدس
+/// بصفر تخصيصات كومة للاستعلامات الاعتيادية ومسارات الرفض المبكر.
 fn scan_and_tokenize<'a>(
     query: &'a str,
     policy: &GraphQlGuardPolicy,
     collect_tokens: bool,
-) -> Result<(GraphQlStats, Vec<GqlToken<'a>>), GraphQlGuardError> {
+) -> Result<(GraphQlStats, CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>), GraphQlGuardError> {
     let bytes = query.as_bytes();
-    let mut tokens = Vec::new();
+    let mut tokens = CopyHybridVec::new(GqlToken::LBrace);
     let mut depth: usize = 0;
     let mut max_depth_seen: usize = 0;
     let mut aliases_seen: usize = 0;
@@ -312,13 +315,68 @@ struct FactorNode {
     next: Option<FactorListId>,
 }
 
-/// ساحة مسطّحة على نطاق الوثيقة لتخزين أسماء المتغيّرات ومعاملات الترقيم وسلاسل العوامل
-/// بصفر استنساخ متجهات أثناء `SelectionSummary::merge_child` وصفر تخصيص عند غياب المتغيّرات.
-#[derive(Debug, Default)]
+/// جدول قيم افتراضية مضغوط على المكدس لمتغيّرات العملية (`$var: Int = 10`) بصفر تخصيصات حتى 8 متغيّرات.
+struct VarDefaults<'a> {
+    entries: CopyHybridVec<(&'a str, usize), 8>,
+}
+
+impl<'a> VarDefaults<'a> {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            entries: CopyHybridVec::new(("", 0)),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, name: &'a str, value: usize) {
+        for idx in 0..self.entries.len() {
+            if let Some(entry) = self.entries.get_mut(idx)
+                && entry.0 == name
+            {
+                entry.1 = value;
+                return;
+            }
+        }
+        self.entries.push((name, value));
+    }
+
+    #[inline]
+    fn get(&self, name: &str) -> Option<usize> {
+        for idx in 0..self.entries.len() {
+            if let Some((k, v)) = self.entries.get(idx)
+                && k == name
+            {
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
+/// ساحة مسطّحة مضمَّنة على المكدس على نطاق الوثيقة لتخزين أسماء المتغيّرات ومعاملات الترقيم
+/// وسلاسل العوامل بصفر استنساخ متجهات وصفر تخصيصات كومة للاستعلامات الاعتيادية.
 struct MultiplierArena<'a> {
-    var_names: Vec<&'a str>,
-    multipliers: Vec<FieldMultiplierEntry>,
-    factor_nodes: Vec<FactorNode>,
+    var_names: CopyHybridVec<&'a str, 16>,
+    multipliers: CopyHybridVec<FieldMultiplierEntry, 16>,
+    factor_nodes: CopyHybridVec<FactorNode, 32>,
+}
+
+impl Default for MultiplierArena<'_> {
+    fn default() -> Self {
+        Self {
+            var_names: CopyHybridVec::new(""),
+            multipliers: CopyHybridVec::new(FieldMultiplierEntry {
+                static_min: 1,
+                vars_start: 0,
+                vars_len: 0,
+            }),
+            factor_nodes: CopyHybridVec::new(FactorNode {
+                mult: MultiplierId(0),
+                next: None,
+            }),
+        }
+    }
 }
 
 impl<'a> MultiplierArena<'a> {
@@ -356,20 +414,25 @@ impl<'a> MultiplierArena<'a> {
     fn resolve_multiplier(
         &self,
         id: MultiplierId,
-        var_defaults: Option<&HashMap<&'a str, usize>>,
+        var_defaults: Option<&VarDefaults<'a>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
-        let entry = self.multipliers[id.0 as usize];
+        let Some(entry) = self.multipliers.get(id.0 as usize) else {
+            return unbounded_var_multiplier;
+        };
         let start = entry.vars_start as usize;
         let end = start + entry.vars_len as usize;
         let mut mult = entry.static_min.max(1);
-        for &var_name in &self.var_names[start..end] {
+        for idx in start..end {
+            let Some(var_name) = self.var_names.get(idx) else {
+                break;
+            };
             let resolved = match runtime_vars {
                 Some(vars) => vars
                     .get(var_name)
-                    .or_else(|| var_defaults.and_then(|d| d.get(var_name)))
                     .copied()
+                    .or_else(|| var_defaults.and_then(|d| d.get(var_name)))
                     .unwrap_or(unbounded_var_multiplier),
                 None => unbounded_var_multiplier,
             };
@@ -382,13 +445,15 @@ impl<'a> MultiplierArena<'a> {
         &self,
         initial: usize,
         mut factors: Option<FactorListId>,
-        var_defaults: Option<&HashMap<&'a str, usize>>,
+        var_defaults: Option<&VarDefaults<'a>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
         let mut total = initial;
         while let Some(node_id) = factors {
-            let node = self.factor_nodes[node_id.index()];
+            let Some(node) = self.factor_nodes.get(node_id.index()) else {
+                break;
+            };
             let m = self.resolve_multiplier(
                 node.mult,
                 var_defaults,
@@ -428,7 +493,7 @@ impl VarCostTerm {
     fn eval<'a>(
         &self,
         arena: &MultiplierArena<'a>,
-        var_defaults: Option<&HashMap<&'a str, usize>>,
+        var_defaults: Option<&VarDefaults<'a>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
@@ -454,7 +519,7 @@ impl<'a> FragmentSpread<'a> {
     fn eval_multiplier(
         &self,
         arena: &MultiplierArena<'a>,
-        var_defaults: Option<&HashMap<&'a str, usize>>,
+        var_defaults: Option<&VarDefaults<'a>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
@@ -468,13 +533,80 @@ impl<'a> FragmentSpread<'a> {
     }
 }
 
+/// قائمة انتشار مقاطع مضغوطة: صفر تخصيصات كومة لـ 0 أو 1 انتشار مقطع (المسار السائد في الاستعلامات
+/// وسلاسل الدورات) مع انسكاب إلى `Vec` فقط عند وجود انتشارين فأكثر داخل مجموعة الاختيار نفسها.
+#[derive(Debug, Default)]
+enum SpreadList<'a> {
+    #[default]
+    Empty,
+    One(FragmentSpread<'a>),
+    Many(Vec<FragmentSpread<'a>>),
+}
+
+impl<'a> SpreadList<'a> {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[FragmentSpread<'a>] {
+        match self {
+            Self::Empty => &[],
+            Self::One(sp) => std::slice::from_ref(sp),
+            Self::Many(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [FragmentSpread<'a>] {
+        match self {
+            Self::Empty => &mut [],
+            Self::One(sp) => std::slice::from_mut(sp),
+            Self::Many(vec) => vec.as_mut_slice(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, spread: FragmentSpread<'a>) {
+        match self {
+            Self::Empty => *self = Self::One(spread),
+            Self::One(existing) => {
+                let first = *existing;
+                *self = Self::Many(vec![first, spread]);
+            }
+            Self::Many(vec) => vec.push(spread),
+        }
+    }
+
+    fn extend_from(&mut self, other: Self) {
+        match (std::mem::take(self), other) {
+            (Self::Empty, right) => *self = right,
+            (left, Self::Empty) => *self = left,
+            (Self::One(a), Self::One(b)) => *self = Self::Many(vec![a, b]),
+            (Self::One(a), Self::Many(mut vec)) => {
+                vec.insert(0, a);
+                *self = Self::Many(vec);
+            }
+            (Self::Many(mut vec), Self::One(b)) => {
+                vec.push(b);
+                *self = Self::Many(vec);
+            }
+            (Self::Many(mut a), Self::Many(b)) => {
+                a.extend(b);
+                *self = Self::Many(a);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct SelectionSummary<'a> {
     local_depth: usize,
     field_cost: usize,
     var_cost_terms: Vec<VarCostTerm>,
     aliases: usize,
-    spreads: Vec<FragmentSpread<'a>>,
+    spreads: SpreadList<'a>,
 }
 
 impl<'a> SelectionSummary<'a> {
@@ -484,14 +616,14 @@ impl<'a> SelectionSummary<'a> {
             field_cost: 0,
             var_cost_terms: Vec::new(),
             aliases: 0,
-            spreads: Vec::new(),
+            spreads: SpreadList::Empty,
         }
     }
 
     fn eval_cost(
         &self,
         arena: &MultiplierArena<'a>,
-        var_defaults: Option<&HashMap<&'a str, usize>>,
+        var_defaults: Option<&VarDefaults<'a>>,
         runtime_vars: Option<&HashMap<String, usize>>,
         unbounded_var_multiplier: usize,
     ) -> usize {
@@ -509,7 +641,7 @@ impl<'a> SelectionSummary<'a> {
 
     fn merge_child(
         &mut self,
-        child: SelectionSummary<'a>,
+        mut child: SelectionSummary<'a>,
         multiplier: Option<FieldMultiplier>,
         arena: &mut MultiplierArena<'a>,
     ) -> Result<(), GraphQlGuardError> {
@@ -524,11 +656,7 @@ impl<'a> SelectionSummary<'a> {
                 } else {
                     self.var_cost_terms.extend(child.var_cost_terms);
                 }
-                if self.spreads.is_empty() {
-                    self.spreads = child.spreads;
-                } else {
-                    self.spreads.extend(child.spreads);
-                }
+                self.spreads.extend_from(child.spreads);
             }
             Some(FieldMultiplier::Static(static_min)) => {
                 let factor = static_min.max(1);
@@ -549,20 +677,12 @@ impl<'a> SelectionSummary<'a> {
                         self.var_cost_terms.push(term);
                     }
                 }
-                if self.spreads.is_empty() {
-                    let mut spreads = child.spreads;
-                    if factor != 1 {
-                        for sp in &mut spreads {
-                            sp.static_mult = sp.static_mult.saturating_mul(factor);
-                        }
-                    }
-                    self.spreads = spreads;
-                } else {
-                    for mut sp in child.spreads {
+                if factor != 1 {
+                    for sp in child.spreads.as_mut_slice() {
                         sp.static_mult = sp.static_mult.saturating_mul(factor);
-                        self.spreads.push(sp);
                     }
                 }
+                self.spreads.extend_from(child.spreads);
             }
             Some(FieldMultiplier::Dynamic(mult_id)) => {
                 if self.var_cost_terms.is_empty() {
@@ -584,31 +704,26 @@ impl<'a> SelectionSummary<'a> {
                         factors: Some(factors),
                     });
                 }
-                if self.spreads.is_empty() {
-                    let mut spreads = child.spreads;
-                    for sp in &mut spreads {
-                        sp.var_mults = Some(arena.push_factor(mult_id, sp.var_mults)?);
-                    }
-                    self.spreads = spreads;
-                } else {
-                    for mut sp in child.spreads {
-                        sp.var_mults = Some(arena.push_factor(mult_id, sp.var_mults)?);
-                        self.spreads.push(sp);
-                    }
+                for sp in child.spreads.as_mut_slice() {
+                    sp.var_mults = Some(arena.push_factor(mult_id, sp.var_mults)?);
                 }
+                self.spreads.extend_from(child.spreads);
             }
         }
         Ok(())
     }
 }
 
-fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), GraphQlGuardError> {
+fn skip_paren_group(
+    tokens: &CopyHybridVec<GqlToken<'_>, INLINE_TOKEN_CAP>,
+    pos: &mut usize,
+) -> Result<(), GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(());
     }
     let mut pdepth = 0usize;
-    while *pos < tokens.len() {
-        match tokens[*pos] {
+    while let Some(tok) = tokens.get(*pos) {
+        match tok {
             GqlToken::LParen => pdepth += 1,
             GqlToken::RParen => {
                 pdepth -= 1;
@@ -626,23 +741,23 @@ fn skip_paren_group(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), Grap
 }
 
 /// يستخرج القيم الافتراضية الصحيحة لتعريفات متغيرات عملية GraphQL مثل `($n: Int = 10000)`
-/// بتخصيص كسول لا يُنشئ خريطة إلا عند وجود قيمة افتراضية صحيحة فعلية.
+/// داخل مخزن [`VarDefaults`] المضمَّن على المكدس بصفر تخصيصات كومة حتى 8 متغيّرات.
 fn parse_operation_variable_defaults<'a>(
-    tokens: &[GqlToken<'a>],
+    tokens: &CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>,
     pos: &mut usize,
-) -> Result<Option<HashMap<&'a str, usize>>, GraphQlGuardError> {
+) -> Result<Option<VarDefaults<'a>>, GraphQlGuardError> {
     if !matches!(tokens.get(*pos), Some(GqlToken::LParen)) {
         return Ok(None);
     }
 
-    let mut defaults: Option<HashMap<&'a str, usize>> = None;
+    let mut defaults: Option<VarDefaults<'a>> = None;
     let mut pdepth = 0usize;
     let mut brace_depth = 0usize;
     let mut current_var: Option<&'a str> = None;
     let mut expect_default = false;
 
-    while *pos < tokens.len() {
-        match tokens[*pos] {
+    while let Some(tok) = tokens.get(*pos) {
+        match tok {
             GqlToken::LParen => {
                 pdepth += 1;
                 expect_default = false;
@@ -669,7 +784,7 @@ fn parse_operation_variable_defaults<'a>(
             GqlToken::Dollar if pdepth == 1 && brace_depth == 0 => {
                 expect_default = false;
                 if let Some(GqlToken::Ident(name)) = tokens.get(*pos + 1) {
-                    current_var = Some(*name);
+                    current_var = Some(name);
                     *pos += 2;
                     continue;
                 }
@@ -682,7 +797,7 @@ fn parse_operation_variable_defaults<'a>(
             GqlToken::Int(n) if pdepth == 1 && brace_depth == 0 && expect_default => {
                 if let Some(var_name) = current_var.take() {
                     defaults
-                        .get_or_insert_with(HashMap::new)
+                        .get_or_insert_with(VarDefaults::new)
                         .insert(var_name, n);
                 }
                 expect_default = false;
@@ -702,7 +817,7 @@ fn parse_operation_variable_defaults<'a>(
 /// يستخرج معامل مضاعفة القوائم/الترقيم (`first` / `last` / `limit`) من وسائط حقل GraphQL
 /// بصيغة وسيطة مضغوطة (`FieldMultiplier`) داخل [`MultiplierArena`] دون تخصيص عند غياب المتغيّرات.
 fn parse_field_args_multiplier<'a>(
-    tokens: &[GqlToken<'a>],
+    tokens: &CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>,
     pos: &mut usize,
     arena: &mut MultiplierArena<'a>,
 ) -> Result<FieldMultiplier, GraphQlGuardError> {
@@ -714,8 +829,8 @@ fn parse_field_args_multiplier<'a>(
     let mut static_min = 1usize;
     let vars_start = arena.var_names.len();
 
-    while *pos < tokens.len() {
-        match tokens[*pos] {
+    while let Some(tok) = tokens.get(*pos) {
+        match tok {
             GqlToken::LParen => {
                 pdepth += 1;
                 *pos += 1;
@@ -748,13 +863,13 @@ fn parse_field_args_multiplier<'a>(
                 if matches!(tokens.get(*pos + 1), Some(GqlToken::Colon)) {
                     match tokens.get(*pos + 2) {
                         Some(GqlToken::Int(n)) => {
-                            static_min = static_min.max((*n).max(1));
+                            static_min = static_min.max(n.max(1));
                             *pos += 3;
                             continue;
                         }
                         Some(GqlToken::Dollar) => {
                             if let Some(GqlToken::Ident(var_name)) = tokens.get(*pos + 3) {
-                                arena.var_names.push(*var_name);
+                                arena.var_names.push(var_name);
                                 *pos += 4;
                                 continue;
                             }
@@ -773,7 +888,10 @@ fn parse_field_args_multiplier<'a>(
     Err(GraphQlGuardError::Malformed)
 }
 
-fn skip_directives(tokens: &[GqlToken<'_>], pos: &mut usize) -> Result<(), GraphQlGuardError> {
+fn skip_directives(
+    tokens: &CopyHybridVec<GqlToken<'_>, INLINE_TOKEN_CAP>,
+    pos: &mut usize,
+) -> Result<(), GraphQlGuardError> {
     while matches!(tokens.get(*pos), Some(GqlToken::At)) {
         *pos += 1;
         if !matches!(tokens.get(*pos), Some(GqlToken::Ident(_))) {
@@ -797,7 +915,7 @@ struct SelectionFrame<'a> {
 
 /// محلّل تكراري صريح لمجموعات الاختيار (`Selection Sets`) على [`HybridStack`] بصفر استدعاءات عودية.
 fn parse_selection_set<'a>(
-    tokens: &[GqlToken<'a>],
+    tokens: &CopyHybridVec<GqlToken<'a>, INLINE_TOKEN_CAP>,
     pos: &mut usize,
     base_depth: usize,
     arena: &mut MultiplierArena<'a>,
@@ -817,8 +935,8 @@ fn parse_selection_set<'a>(
         summary: SelectionSummary::with_depth(initial_depth),
     });
 
-    while *pos < tokens.len() {
-        match tokens[*pos] {
+    while let Some(tok) = tokens.get(*pos) {
+        match tok {
             GqlToken::RBrace => {
                 let frame = stack.pop().ok_or(GraphQlGuardError::Malformed)?;
                 if !frame.has_selection {
@@ -956,49 +1074,162 @@ struct FragmentMetrics {
     chain_depth: usize,
 }
 
-/// تقييم تكراري لمقاييس المقاطع على [`HybridStack`] دون إعادة تحليل أي مقطع أو أي استدعاء عودي.
+struct FragmentEntry<'a> {
+    name: &'a str,
+    summary: SelectionSummary<'a>,
+}
+
+/// سجل مقاطع مفهرَس بكثافة (`0..N`) يعمل بصفر تخصيصات كومة حتى 16 مقطعًا وبحث خطي سريع
+/// حتى 32 مقطعًا، ثم يبني فهرس `HashMap` كسولًا للمستندات الضخمة لضمان زمن خطي `O(V + E)`.
+struct FragmentRegistry<'a> {
+    entries: HybridVec<FragmentEntry<'a>, 16>,
+    index_map: Option<HashMap<&'a str, usize>>,
+}
+
+impl<'a> FragmentRegistry<'a> {
+    fn new() -> Self {
+        Self {
+            entries: HybridVec::new(),
+            index_map: None,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[inline]
+    fn get(&self, id: usize) -> Option<&FragmentEntry<'a>> {
+        self.entries.get(id)
+    }
+
+    #[inline]
+    fn find_id(&self, name: &str) -> Option<usize> {
+        if let Some(map) = &self.index_map {
+            map.get(name).copied()
+        } else {
+            self.entries.iter().position(|entry| entry.name == name)
+        }
+    }
+
+    fn insert(
+        &mut self,
+        name: &'a str,
+        summary: SelectionSummary<'a>,
+    ) -> Result<(), GraphQlGuardError> {
+        if let Some(map) = &mut self.index_map {
+            let id = self.entries.len();
+            if map.insert(name, id).is_some() {
+                return Err(GraphQlGuardError::Malformed);
+            }
+            self.entries.push(FragmentEntry { name, summary });
+            return Ok(());
+        }
+
+        if self.entries.iter().any(|entry| entry.name == name) {
+            return Err(GraphQlGuardError::Malformed);
+        }
+        self.entries.push(FragmentEntry { name, summary });
+        if self.entries.len() == INLINE_FRAG_LOOKUP_THRESHOLD {
+            let mut map = HashMap::with_capacity(INLINE_FRAG_LOOKUP_THRESHOLD * 2);
+            for (idx, entry) in self.entries.iter().enumerate() {
+                map.insert(entry.name, idx);
+            }
+            self.index_map = Some(map);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FragVisitState {
+    Unvisited,
+    Visiting,
+    ExpandedOnly(usize),
+    Evaluated(FragmentMetrics),
+}
+
+struct ParsedOperation<'a> {
+    summary: SelectionSummary<'a>,
+    var_defaults: Option<VarDefaults<'a>>,
+}
+
+/// تقييم أحادي التمريرة ومفهرَس لمخطط المقاطع على [`HybridStack`] يدمج:
+/// 1) التحقق من تعريف كل انتشار مقطع (`Malformed`)،
+/// 2) كشف الدورات (`CyclicFragment`) بصفر تخصيصات،
+/// 3) كشف قنابل التوسعة الماسية (`FragmentExpansionExceeded`)،
+/// 4) حساب مقاييس العمق والتكلفة والأسماء المستعارة (`FragmentMetrics`)،
+///    في تمريرة خطية واحدة دون `HashMap`/`HashSet` للزيارة أو التخزين المؤقت.
 #[allow(clippy::too_many_arguments)]
-fn evaluate_fragment_metrics_iterative<'a>(
-    root: &'a str,
-    fragments: &HashMap<&'a str, SelectionSummary<'a>>,
+fn evaluate_fragment_indexed<'a>(
+    root_id: usize,
+    fragments: &FragmentRegistry<'a>,
     arena: &MultiplierArena<'a>,
-    var_defaults: Option<&HashMap<&'a str, usize>>,
+    var_defaults: Option<&VarDefaults<'a>>,
     runtime_vars: Option<&HashMap<String, usize>>,
     unbounded_var_multiplier: usize,
     policy: &GraphQlGuardPolicy,
-    memo: &mut HashMap<&'a str, FragmentMetrics>,
+    states: &mut CopyHybridVec<FragVisitState, 32>,
+    first_budget_err: &mut Option<GraphQlGuardError>,
 ) -> Result<FragmentMetrics, GraphQlGuardError> {
-    if let Some(&cached) = memo.get(root) {
+    if let Some(FragVisitState::Evaluated(cached)) = states.get(root_id) {
         return Ok(cached);
     }
 
-    enum EvalFrame<'a> {
-        Enter(&'a str),
-        Exit(&'a str),
+    enum EvalFrame {
+        Enter(usize),
+        Exit(usize),
     }
 
-    let mut stack: HybridStack<EvalFrame<'a>, 16> = HybridStack::new();
-    stack.push(EvalFrame::Enter(root));
+    let mut stack: HybridStack<EvalFrame, 32> = HybridStack::new();
+    stack.push(EvalFrame::Enter(root_id));
 
     while let Some(frame) = stack.pop() {
         match frame {
-            EvalFrame::Enter(name) => {
-                if memo.contains_key(name) {
-                    continue;
+            EvalFrame::Enter(id) => match states.get(id).unwrap_or(FragVisitState::Unvisited) {
+                FragVisitState::Evaluated(_) => continue,
+                FragVisitState::Visiting => {
+                    let name = fragments.get(id).map_or("", |e| e.name);
+                    return Err(GraphQlGuardError::CyclicFragment(
+                        InlineLabel::from_str_trunc(name),
+                    ));
                 }
-                let frag = fragments.get(name).ok_or(GraphQlGuardError::Malformed)?;
-                stack.push(EvalFrame::Exit(name));
-                for sp in frag.spreads.iter().rev() {
-                    if !memo.contains_key(sp.name) {
-                        stack.push(EvalFrame::Enter(sp.name));
+                FragVisitState::Unvisited | FragVisitState::ExpandedOnly(_) => {
+                    let entry = fragments.get(id).ok_or(GraphQlGuardError::Malformed)?;
+                    if let Some(slot) = states.get_mut(id) {
+                        *slot = FragVisitState::Visiting;
+                    }
+                    stack.push(EvalFrame::Exit(id));
+                    for sp in entry.summary.spreads.as_slice().iter().rev() {
+                        let child_id = fragments
+                            .find_id(sp.name)
+                            .ok_or(GraphQlGuardError::Malformed)?;
+                        match states.get(child_id).unwrap_or(FragVisitState::Unvisited) {
+                            FragVisitState::Visiting => {
+                                return Err(GraphQlGuardError::CyclicFragment(
+                                    InlineLabel::from_str_trunc(sp.name),
+                                ));
+                            }
+                            FragVisitState::Evaluated(_) => {}
+                            FragVisitState::Unvisited | FragVisitState::ExpandedOnly(_) => {
+                                stack.push(EvalFrame::Enter(child_id));
+                            }
+                        }
                     }
                 }
-            }
-            EvalFrame::Exit(name) => {
-                if memo.contains_key(name) {
+            },
+            EvalFrame::Exit(id) => {
+                if matches!(states.get(id), Some(FragVisitState::Evaluated(_))) {
                     continue;
                 }
-                let frag = fragments.get(name).ok_or(GraphQlGuardError::Malformed)?;
+                let entry = fragments.get(id).ok_or(GraphQlGuardError::Malformed)?;
+                let frag = &entry.summary;
                 let mut rel_depth = frag.local_depth;
                 let mut cost =
                     frag.eval_cost(arena, var_defaults, runtime_vars, unbounded_var_multiplier);
@@ -1006,8 +1237,13 @@ fn evaluate_fragment_metrics_iterative<'a>(
                 let mut expanded_nodes = 1usize;
                 let mut chain_depth = 1usize;
 
-                for sp in &frag.spreads {
-                    let child = memo.get(sp.name).ok_or(GraphQlGuardError::Malformed)?;
+                for sp in frag.spreads.as_slice() {
+                    let child_id = fragments
+                        .find_id(sp.name)
+                        .ok_or(GraphQlGuardError::Malformed)?;
+                    let Some(FragVisitState::Evaluated(child)) = states.get(child_id) else {
+                        return Err(GraphQlGuardError::Malformed);
+                    };
                     rel_depth = rel_depth.max(sp.depth_offset.saturating_add(child.rel_depth));
                     let mult = sp.eval_multiplier(
                         arena,
@@ -1020,72 +1256,173 @@ fn evaluate_fragment_metrics_iterative<'a>(
                     expanded_nodes = expanded_nodes.saturating_add(child.expanded_nodes);
                     chain_depth = chain_depth.max(child.chain_depth.saturating_add(1));
 
-                    if chain_depth > MAX_FRAGMENT_CHAIN_DEPTH {
-                        return Err(GraphQlGuardError::DepthExceeded {
-                            depth: chain_depth,
-                            max: policy.max_depth,
-                        });
-                    }
                     if expanded_nodes > policy.max_fragment_expansions {
                         return Err(GraphQlGuardError::FragmentExpansionExceeded {
                             expanded: expanded_nodes,
                             max: policy.max_fragment_expansions,
                         });
                     }
-                    if cost > policy.max_cost {
-                        return Err(GraphQlGuardError::CostExceeded {
+                    if first_budget_err.is_none() {
+                        if chain_depth > MAX_FRAGMENT_CHAIN_DEPTH {
+                            *first_budget_err = Some(GraphQlGuardError::DepthExceeded {
+                                depth: chain_depth,
+                                max: policy.max_depth,
+                            });
+                        } else if cost > policy.max_cost {
+                            *first_budget_err = Some(GraphQlGuardError::CostExceeded {
+                                cost,
+                                max: policy.max_cost,
+                            });
+                        } else if aliases > policy.max_aliases {
+                            *first_budget_err = Some(GraphQlGuardError::AliasLimitExceeded {
+                                aliases,
+                                max: policy.max_aliases,
+                            });
+                        }
+                    }
+                }
+
+                if expanded_nodes > policy.max_fragment_expansions {
+                    return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                        expanded: expanded_nodes,
+                        max: policy.max_fragment_expansions,
+                    });
+                }
+                if first_budget_err.is_none() {
+                    if rel_depth > policy.max_depth {
+                        *first_budget_err = Some(GraphQlGuardError::DepthExceeded {
+                            depth: rel_depth,
+                            max: policy.max_depth,
+                        });
+                    } else if cost > policy.max_cost {
+                        *first_budget_err = Some(GraphQlGuardError::CostExceeded {
                             cost,
                             max: policy.max_cost,
                         });
-                    }
-                    if aliases > policy.max_aliases {
-                        return Err(GraphQlGuardError::AliasLimitExceeded {
+                    } else if aliases > policy.max_aliases {
+                        *first_budget_err = Some(GraphQlGuardError::AliasLimitExceeded {
                             aliases,
                             max: policy.max_aliases,
                         });
                     }
                 }
 
-                if rel_depth > policy.max_depth {
-                    return Err(GraphQlGuardError::DepthExceeded {
-                        depth: rel_depth,
-                        max: policy.max_depth,
-                    });
-                }
-                if cost > policy.max_cost {
-                    return Err(GraphQlGuardError::CostExceeded {
-                        cost,
-                        max: policy.max_cost,
-                    });
-                }
-                if aliases > policy.max_aliases {
-                    return Err(GraphQlGuardError::AliasLimitExceeded {
-                        aliases,
-                        max: policy.max_aliases,
-                    });
-                }
-
-                memo.insert(
-                    name,
-                    FragmentMetrics {
+                if let Some(slot) = states.get_mut(id) {
+                    *slot = FragVisitState::Evaluated(FragmentMetrics {
                         rel_depth,
                         cost,
                         aliases,
                         expanded_nodes,
                         chain_depth,
-                    },
-                );
+                    });
+                }
             }
         }
     }
 
-    memo.get(root).copied().ok_or(GraphQlGuardError::Malformed)
+    match states.get(root_id) {
+        Some(FragVisitState::Evaluated(metrics)) => Ok(metrics),
+        _ => Err(GraphQlGuardError::Malformed),
+    }
+}
+
+/// فحص هيكلي مفهرَس لأي مقاطع غير مُشار إليها من العمليات (كشف الدورات والانتشارات غير المعرَّفة
+/// وقنابل المقاطع الماسية) على المصفوفة نفسها دون أي تخصيصات إضافية.
+fn validate_unvisited_fragment_indexed(
+    root_id: usize,
+    fragments: &FragmentRegistry<'_>,
+    max_fragment_expansions: usize,
+    states: &mut CopyHybridVec<FragVisitState, 32>,
+) -> Result<(), GraphQlGuardError> {
+    enum CheckFrame {
+        Enter(usize),
+        Exit(usize),
+    }
+
+    let mut stack: HybridStack<CheckFrame, 32> = HybridStack::new();
+    stack.push(CheckFrame::Enter(root_id));
+
+    while let Some(frame) = stack.pop() {
+        match frame {
+            CheckFrame::Enter(id) => match states.get(id).unwrap_or(FragVisitState::Unvisited) {
+                FragVisitState::Evaluated(_) | FragVisitState::ExpandedOnly(_) => continue,
+                FragVisitState::Visiting => {
+                    let name = fragments.get(id).map_or("", |e| e.name);
+                    return Err(GraphQlGuardError::CyclicFragment(
+                        InlineLabel::from_str_trunc(name),
+                    ));
+                }
+                FragVisitState::Unvisited => {
+                    let entry = fragments.get(id).ok_or(GraphQlGuardError::Malformed)?;
+                    if let Some(slot) = states.get_mut(id) {
+                        *slot = FragVisitState::Visiting;
+                    }
+                    stack.push(CheckFrame::Exit(id));
+                    for sp in entry.summary.spreads.as_slice().iter().rev() {
+                        let child_id = fragments
+                            .find_id(sp.name)
+                            .ok_or(GraphQlGuardError::Malformed)?;
+                        match states.get(child_id).unwrap_or(FragVisitState::Unvisited) {
+                            FragVisitState::Visiting => {
+                                return Err(GraphQlGuardError::CyclicFragment(
+                                    InlineLabel::from_str_trunc(sp.name),
+                                ));
+                            }
+                            FragVisitState::Evaluated(_) | FragVisitState::ExpandedOnly(_) => {}
+                            FragVisitState::Unvisited => {
+                                stack.push(CheckFrame::Enter(child_id));
+                            }
+                        }
+                    }
+                }
+            },
+            CheckFrame::Exit(id) => {
+                if matches!(
+                    states.get(id),
+                    Some(FragVisitState::Evaluated(_) | FragVisitState::ExpandedOnly(_))
+                ) {
+                    continue;
+                }
+                let entry = fragments.get(id).ok_or(GraphQlGuardError::Malformed)?;
+                let mut expanded = 1usize;
+                for sp in entry.summary.spreads.as_slice() {
+                    let child_id = fragments
+                        .find_id(sp.name)
+                        .ok_or(GraphQlGuardError::Malformed)?;
+                    let child_expanded = match states.get(child_id) {
+                        Some(FragVisitState::Evaluated(m)) => m.expanded_nodes,
+                        Some(FragVisitState::ExpandedOnly(n)) => n,
+                        _ => return Err(GraphQlGuardError::Malformed),
+                    };
+                    expanded = expanded.saturating_add(child_expanded);
+                    if expanded > max_fragment_expansions {
+                        return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                            expanded,
+                            max: max_fragment_expansions,
+                        });
+                    }
+                }
+                if expanded > max_fragment_expansions {
+                    return Err(GraphQlGuardError::FragmentExpansionExceeded {
+                        expanded,
+                        max: max_fragment_expansions,
+                    });
+                }
+                if let Some(slot) = states.get_mut(id) {
+                    *slot = FragVisitState::ExpandedOnly(expanded);
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// يفحص وثيقة `GraphQL` كاملة وفق سياسة الإنتاج (تحليل ثابت بلا متغيرات وقت تشغيل):
 /// - يفرض حدود العمق والأسماء المستعارة وكائنات الإدخال وحجب `Introspection` في تمريرة معجمية واحدة.
 /// - يحلّل كل مقطع (`Fragment`) مرّة واحدة فقط على [`HybridStack`] دون استدعاء عودي.
-/// - يكتشف **المقاطع الدائرية (`Cyclic Fragments`)** وقنابل المقاطع الماسية عبر محرّك المخطط المشترك.
+/// - يكتشف **المقاطع الدائرية (`Cyclic Fragments`)** وقنابل المقاطع الماسية ويقيّم العمق والتكلفة
+///   في تمريرة خطية مفهرَسة واحدة بصفر تخصيصات كومة للمسار الساخن ومسارات الرفض.
 /// - يفشل بشكل مغلق على كل متغير ترقيم (`first` / `last` / `limit: $var`).
 pub fn validate_graphql_document(
     query: &str,
@@ -1111,16 +1448,16 @@ fn validate_graphql_document_inner(
     let (base_stats, tokens) = scan_and_tokenize(query, policy, true)?;
 
     let mut arena = MultiplierArena::default();
-    let mut fragments: HashMap<&str, SelectionSummary<'_>> = HashMap::new();
-    let mut operations: Vec<(SelectionSummary<'_>, Option<HashMap<&str, usize>>)> = Vec::new();
+    let mut fragments = FragmentRegistry::new();
+    let mut operations: HybridVec<ParsedOperation<'_>, 4> = HybridVec::new();
     let unbounded_var_multiplier = policy.max_cost.saturating_add(1);
     let mut pos = 0usize;
 
-    while pos < tokens.len() {
-        match tokens[pos] {
+    while let Some(tok) = tokens.get(pos) {
+        match tok {
             GqlToken::Ident("fragment") => {
                 pos += 1;
-                let Some(GqlToken::Ident(frag_name)) = tokens.get(pos).copied() else {
+                let Some(GqlToken::Ident(frag_name)) = tokens.get(pos) else {
                     return Err(GraphQlGuardError::Malformed);
                 };
                 if frag_name == "on" {
@@ -1137,9 +1474,7 @@ fn validate_graphql_document_inner(
                 pos += 1;
                 skip_directives(&tokens, &mut pos)?;
                 let summary = parse_selection_set(&tokens, &mut pos, 0, &mut arena)?;
-                if fragments.insert(frag_name, summary).is_some() {
-                    return Err(GraphQlGuardError::Malformed);
-                }
+                fragments.insert(frag_name, summary)?;
             }
             GqlToken::Ident("query" | "mutation" | "subscription") => {
                 pos += 1;
@@ -1153,11 +1488,17 @@ fn validate_graphql_document_inner(
                 };
                 skip_directives(&tokens, &mut pos)?;
                 let summary = parse_selection_set(&tokens, &mut pos, 0, &mut arena)?;
-                operations.push((summary, var_defaults));
+                operations.push(ParsedOperation {
+                    summary,
+                    var_defaults,
+                });
             }
             GqlToken::LBrace => {
                 let summary = parse_selection_set(&tokens, &mut pos, 0, &mut arena)?;
-                operations.push((summary, None));
+                operations.push(ParsedOperation {
+                    summary,
+                    var_defaults: None,
+                });
             }
             _ => return Err(GraphQlGuardError::Malformed),
         }
@@ -1167,59 +1508,52 @@ fn validate_graphql_document_inner(
         return Err(GraphQlGuardError::Malformed);
     }
 
-    // التحقق من مخطط جميع المقاطع (بما فيها غير المستخدَمة) عبر المحرّك المشترك الصفرِيّ النسخ
-    if !fragments.is_empty() {
-        for summary in fragments.values() {
-            for sp in &summary.spreads {
-                if !fragments.contains_key(sp.name) {
-                    return Err(GraphQlGuardError::Malformed);
-                }
-            }
-        }
-        validate_fragment_graph_with(
-            fragments.keys().copied(),
-            |name| {
-                fragments
-                    .get(name)
-                    .map(|summary| summary.spreads.iter().map(|sp| sp.name))
-            },
-            policy.max_fragment_expansions,
-        )?;
-    }
-
     let mut max_depth_seen = base_stats.max_depth_seen;
     let mut aliases_seen = 0usize;
     let mut estimated_cost = 0usize;
     let mut total_expanded_nodes = 0usize;
-    let mut op_memo: HashMap<&str, FragmentMetrics> = HashMap::new();
+    let mut first_budget_err: Option<GraphQlGuardError> = None;
 
-    for (op, var_defaults) in &operations {
-        let var_defaults_ref = var_defaults.as_ref();
-        max_depth_seen = max_depth_seen.max(op.local_depth);
-        aliases_seen = aliases_seen.saturating_add(op.aliases);
-        estimated_cost = estimated_cost.saturating_add(op.eval_cost(
+    let mut frag_states: CopyHybridVec<FragVisitState, 32> =
+        CopyHybridVec::new(FragVisitState::Unvisited);
+    if !fragments.is_empty() {
+        frag_states.resize(fragments.len(), FragVisitState::Unvisited);
+    }
+    let mut evaluated_with_op_defaults = false;
+
+    for (op_idx, op) in operations.iter().enumerate() {
+        let var_defaults_ref = op.var_defaults.as_ref();
+        max_depth_seen = max_depth_seen.max(op.summary.local_depth);
+        aliases_seen = aliases_seen.saturating_add(op.summary.aliases);
+        estimated_cost = estimated_cost.saturating_add(op.summary.eval_cost(
             &arena,
             var_defaults_ref,
             runtime_vars,
             unbounded_var_multiplier,
         ));
 
-        if !op.spreads.is_empty() {
-            op_memo.clear();
-            for sp in &op.spreads {
-                let m = evaluate_fragment_metrics_iterative(
-                    sp.name,
+        if !op.summary.spreads.is_empty() {
+            if op_idx > 0 && (var_defaults_ref.is_some() || evaluated_with_op_defaults) {
+                frag_states.fill_all(FragVisitState::Unvisited);
+            }
+            for sp in op.summary.spreads.as_slice() {
+                let root_id = fragments
+                    .find_id(sp.name)
+                    .ok_or(GraphQlGuardError::Malformed)?;
+                let m = evaluate_fragment_indexed(
+                    root_id,
                     &fragments,
                     &arena,
                     var_defaults_ref,
                     runtime_vars,
                     unbounded_var_multiplier,
                     policy,
-                    &mut op_memo,
+                    &mut frag_states,
+                    &mut first_budget_err,
                 )?;
                 let spread_depth = sp.depth_offset.saturating_add(m.rel_depth);
-                if spread_depth > policy.max_depth {
-                    return Err(GraphQlGuardError::DepthExceeded {
+                if spread_depth > policy.max_depth && first_budget_err.is_none() {
+                    first_budget_err = Some(GraphQlGuardError::DepthExceeded {
                         depth: spread_depth,
                         max: policy.max_depth,
                     });
@@ -1241,7 +1575,26 @@ fn validate_graphql_document_inner(
                     });
                 }
             }
+            evaluated_with_op_defaults = var_defaults_ref.is_some();
         }
+    }
+
+    // فحص أي مقاطع غير مستخدَمة من العمليات ضد الدورات والانتشارات غير المعرَّفة وقنابل التوسعة
+    if !fragments.is_empty() {
+        for frag_id in 0..fragments.len() {
+            if matches!(frag_states.get(frag_id), Some(FragVisitState::Unvisited)) {
+                validate_unvisited_fragment_indexed(
+                    frag_id,
+                    &fragments,
+                    policy.max_fragment_expansions,
+                    &mut frag_states,
+                )?;
+            }
+        }
+    }
+
+    if let Some(err) = first_budget_err {
+        return Err(err);
     }
 
     if max_depth_seen > policy.max_depth {

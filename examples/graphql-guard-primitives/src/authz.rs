@@ -10,7 +10,7 @@ use ttl_store::OverflowPolicy;
 use ttl_store::keyed::{BlindedSessionRegistry, SessionRegistryError};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::policy::GraphQlGuardError;
+use crate::policy::{GraphQlGuardError, InlineLabel};
 
 ttl_store::define_key_domains! {
     /// نطاق جلسات تفويض حقول `GraphQL` في `graphql-guard-primitives::authz`.
@@ -514,8 +514,8 @@ impl FieldAuthzPolicy {
                     Ok(())
                 } else {
                     Err(GraphQlGuardError::FieldScopeUnauthorized {
-                        field: format!("{type_name}.{field_name}"),
-                        required_scope: required_scope.to_string(),
+                        field: InlineLabel::from_qualified(type_name, '.', field_name),
+                        required_scope: InlineLabel::from_str_trunc(required_scope),
                     })
                 }
             }
@@ -536,8 +536,8 @@ pub fn require_field_scope(
         Ok(())
     } else {
         Err(GraphQlGuardError::FieldScopeUnauthorized {
-            field: field.to_string(),
-            required_scope: required_scope.to_string(),
+            field: InlineLabel::from_str_trunc(field),
+            required_scope: InlineLabel::from_str_trunc(required_scope),
         })
     }
 }
@@ -746,7 +746,7 @@ mod tests {
             policy.authorize_field("User", "emptyScope", &pii_reader, None),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.emptyScope".into(),
-                required_scope: String::new(),
+                required_scope: "".into(),
             })
         );
         assert_eq!(
@@ -760,7 +760,7 @@ mod tests {
             require_field_scope("User.ssn", "", &pii_reader),
             Err(GraphQlGuardError::FieldScopeUnauthorized {
                 field: "User.ssn".into(),
-                required_scope: String::new(),
+                required_scope: "".into(),
             })
         );
         assert_eq!(
