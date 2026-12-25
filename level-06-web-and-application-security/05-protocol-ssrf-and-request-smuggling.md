@@ -161,9 +161,7 @@ println!("IPv4/IPv6 allowlist & mapped-v4 guard verified");
 ```rust
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 fn is_valid_webhook_host(host: &str) -> bool {
-    if host.is_empty() || !host.is_ascii() {
-        return false;
-    }
+    if host.is_empty() || !host.is_ascii() { return false; }
     if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         return v6.parse::<Ipv6Addr>().is_ok();
     }
@@ -172,7 +170,6 @@ fn is_valid_webhook_host(host: &str) -> bool {
             || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#' | b':' | b'[' | b']')
     })
 }
-
 fn is_public_ip(ip: IpAddr) -> bool {
     let pub_v4 = |v: std::net::Ipv4Addr| {
         !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified())
@@ -182,19 +179,19 @@ fn is_public_ip(ip: IpAddr) -> bool {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or((v6.segments()[0] & 0xe000) == 0x2000, pub_v4),
     }
 }
-
 struct PinnedPublicEndpoint { host: String, addr: SocketAddr }
 impl PinnedPublicEndpoint {
     fn from_resolved(host: &str, addr: SocketAddr) -> Result<Self, &'static str> {
-        if !is_valid_webhook_host(host) {
-            return Err("invalid webhook host");
-        }
-        if !is_public_ip(addr.ip()) {
-            return Err("SSRF blocked: non-public IP");
-        }
+        if !is_valid_webhook_host(host) { return Err("invalid webhook host"); }
+        if !is_public_ip(addr.ip()) { return Err("SSRF blocked: non-public IP"); }
         Ok(Self { host: host.to_string(), addr })
     }
 }
+let addr: SocketAddr = "[2606:4700:4700::1111]:443".parse().unwrap();
+let ep = PinnedPublicEndpoint::from_resolved("[2606:4700:4700::1111]", addr).unwrap();
+assert_eq!((ep.host.as_str(), ep.addr), ("[2606:4700:4700::1111]", addr));
+assert!(PinnedPublicEndpoint::from_resolved("u@evil.ex", addr).is_err());
+assert!(PinnedPublicEndpoint::from_resolved("ok.ex", "127.0.0.1:443".parse().unwrap()).is_err());
 ```
 
 ### 3. فخّ عناوين `IP` الرقمية في `reqwest::ClientBuilder::resolve` وبرهان الصادر
@@ -551,9 +548,7 @@ impl<'a> ChunkedBodyIter<'a> {
 impl<'a> Iterator for ChunkedBodyIter<'a> {
     type Item = Result<&'a [u8], &'static str>;
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
+        if self.done { return None; }
         let c = self.rem.windows(2).position(|w| w == b"\r\n")?;
         let (line, rest) = (&self.rem[..c], &self.rem[c + 2..]);
         if line.is_empty() || line.len() > 16 || !line.iter().all(u8::is_ascii_hexdigit) {
@@ -566,9 +561,7 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
             self.done = true;
             return (rest != b"\r\n").then_some(Err("trailing smuggled bytes"));
         }
-        if self.chunks >= self.lim.max_n || sz > self.lim.max_c {
-            return self.fail("limit");
-        }
+        if self.chunks >= self.lim.max_n || sz > self.lim.max_c { return self.fail("limit"); }
         let Some(nt) = self.total.checked_add(sz).filter(|&t| t <= self.lim.max_tot) else {
             return self.fail("total limit");
         };
@@ -578,6 +571,10 @@ impl<'a> Iterator for ChunkedBodyIter<'a> {
         Some(Ok(d))
     }
 }
+let lim = ChunkedLimits { max_tot: 16, max_n: 4, max_c: 8 };
+let ok: Result<Vec<_>, _> = ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", lim).collect();
+assert_eq!(ok, Ok(vec![&b"Rust"[..]]));
+assert!(ChunkedBodyIter::new(b"0\r\n\r\nG", lim).collect::<Result<Vec<_>, _>>().is_err());
 ```
 
 ### 2. آلة الحالة المغلقة لتخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113`) على `AuthorityHost<'a>`
@@ -664,8 +661,7 @@ fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'sta
                 "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection"
                 | "upgrade" => return Err("hop-by-hop forbidden"),
                 "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
-                "host" if host.is_none() => host = Some(v),
-                "host" => return Err("dup host"),
+                "host" => if host.replace(v).is_some() { return Err("dup host"); },
                 "content-length" if cl.is_none() => cl = Some(v.parse().map_err(|_| "bad CL")?),
                 "content-length" => return Err("dup CL"),
                 _ => {}
@@ -682,13 +678,14 @@ fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'sta
             return Err("bad h2 request");
         }
     }
-    let bad_cl = cl.map_or(body_len > 0, |n| n != body_len);
+    let bad = (auth.is_none() && host.is_none()) || cl.map_or(body_len > 0, |n| n != body_len);
     let mismatch = auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h));
-    if (auth.is_none() && host.is_none()) || mismatch || bad_cl {
-        return Err("authority or CL invariant violated");
-    }
-    Ok(())
+    if bad || mismatch { Err("authority or CL invariant violated") } else { Ok(()) }
 }
+let ok = [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority", "a.ex")];
+assert!(validate_h2_final(&ok, 0).is_ok());
+let bad = [(":method", "GET"), (":scheme", "https"), (":path", "/"), ("upgrade", "h2c")];
+assert!(validate_h2_final(&bad, 0).is_err());
 ```
 
 ---

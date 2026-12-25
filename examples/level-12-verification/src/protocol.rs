@@ -78,13 +78,13 @@ pub enum ProtocolError {
 /// الذي يفرض الثابت `payload.len() <= MAX_PAYLOAD_LEN`:
 ///
 /// ```compile_fail,E0451
-/// use level_12_verification::protocol::{Frame, FrameKind, MAX_PAYLOAD_LEN};
+/// use level_12_verification::protocol::{Frame, FrameKind};
 ///
-/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع تجاوز حد MAX_PAYLOAD_LEN عند الإنشاء المباشر
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع إنشاء Frame مباشرةً خارج Frame::new
 /// let _forged = Frame {
 ///     kind: FrameKind::Telemetry,
 ///     seq: 1,
-///     payload: vec![0u8; MAX_PAYLOAD_LEN + 1],
+///     payload: Default::default(),
 /// };
 /// ```
 ///
