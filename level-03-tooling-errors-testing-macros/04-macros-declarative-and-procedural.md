@@ -241,11 +241,14 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 
 يتلقى ماكرو السمة معاملَين: `attr: TokenStream` (مثل `"auth.login"` داخل `#[audit_call("auth.login")]`) و `item: TokenStream` (العنصر المُعلَّم مثل دالة `syn::ItemFn` بميزة `"full"` في `syn`). نبني هذا التحويل عديم الحالة (`Stateless`) على خطوتين واضحتين.
 
-**الخطوة 1 — التحقق الدلالي المبكّر:** نُحلّل الوسم والدالة، ونرفض الوسم الفارغ أو `const fn` فورًا عبر `syn::Error::new_spanned` حتى يظهر خطأ الترجمة تحت الرمز المخالف بدقة:
+**الخطوة 1 — التحقق الدلالي المبكّر:** نُحلّل الوسم والدالة، ونرفض الوسم الفارغ أو `const fn` فورًا عبر `syn::Error::new_spanned` حتى يظهر خطأ الترجمة تحت الرمز المخالف بدقة.
+
+**الخطوة 2 — توليد الدالة المرافقة وحقن سطر التدقيق:** نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `<fn_name>_audit_tag()` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة، ونُجرّد بادئة المعرّفات الخام `r#`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل جسم الدالة الأصلي:
 
 ```rust
-// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
+// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
 use proc_macro::TokenStream;
+use quote::{format_ident, quote};
 use syn::{parse_macro_input, ItemFn, LitStr};
 
 fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
@@ -258,15 +261,6 @@ fn validate_audit_target(tag: &LitStr, func: &ItemFn) -> syn::Result<()> {
     }
     Ok(())
 }
-```
-
-**الخطوة 2 — توليد الدالة المرافقة وحقن سطر التدقيق:** نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `<fn_name>_audit_tag()` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة، ونُجرّد بادئة المعرّفات الخام `r#`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل جسم الدالة الأصلي:
-
-```rust
-// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
-use proc_macro::TokenStream;
-use quote::{format_ident, quote};
-use syn::{parse_macro_input, ItemFn, LitStr};
 
 #[proc_macro_attribute]
 pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -304,40 +298,7 @@ pub fn audit_call(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 يحلّل الماكرو الدالّي لغة DSL مخصصة بالكامل عبر خطوتين مستقلتين: بناء شجرة AST وتنفيذ `syn::parse::Parse` أولًا، ثم التحقق الدلالي وتوليد كود Rust النهائي.
 
-**الخطوة 1 — تحليل قواعد DSL إلى شجرة AST:** يقرأ `RouteEntry` طريقة HTTP ثم المسار النصي ثم الرمز `=>` ثم اسم المعالج، ويجمع `RouteTable` قائمةً مفصولةً بـ `;` عبر `Punctuated::parse_terminated`:
-
-```rust
-// [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] }]
-use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
-use syn::{Ident, LitStr, Token};
-
-struct RouteEntry {
-    method: Ident,
-    path: LitStr,
-    handler: Ident,
-}
-
-impl Parse for RouteEntry {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let method: Ident = input.parse()?;
-        let path: LitStr = input.parse()?;
-        input.parse::<Token![=>]>()?;
-        let handler: Ident = input.parse()?;
-        Ok(Self { method, path, handler })
-    }
-}
-
-struct RouteTable {
-    entries: Punctuated<RouteEntry, Token![;]>,
-}
-
-impl Parse for RouteTable {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        Ok(Self { entries: Punctuated::parse_terminated(input)? })
-    }
-}
-```
+**الخطوة 1 — تحليل قواعد DSL إلى شجرة AST:** يقرأ `RouteEntry` طريقة HTTP ثم المسار النصي ثم الرمز `=>` ثم اسم المعالج، ويجمع `RouteTable` قائمةً مفصولةً بـ `;` عبر `Punctuated::parse_terminated`.
 
 **الخطوة 2 — التحقق من المسارات وتوليد موجه `match`:** نتحقّق وقت الترجمة من أن طريقة HTTP مسموح بها وأن المسار يبدأ بـ `'/'`، وإلا نُعيد خطأً محدد الموضع عبر `syn::Error::new_spanned`، ثم نُنتج إغلاق التوجيه بـ `quote!` (للمشروع الكامل القابل للتشغيل والتوسيع عبر `cargo expand` راجع [`examples/level-03-derive`](../examples/level-03-derive/src/lib.rs)):
 
@@ -345,26 +306,37 @@ impl Parse for RouteTable {
 // [خارجي: proc-macro = true مع syn = { version = "2", features = ["full"] } و quote = "1"]
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::parse_macro_input;
+use syn::parse::{Parse, ParseStream};
+use syn::{parse_macro_input, punctuated::Punctuated, Ident, LitStr, Token};
+
+struct RouteEntry { method: Ident, path: LitStr, handler: Ident }
+impl Parse for RouteEntry {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let (method, path) = (input.parse()?, input.parse()?);
+        input.parse::<Token![=>]>()?;
+        Ok(Self { method, path, handler: input.parse()? })
+    }
+}
+struct RouteTable(Punctuated<RouteEntry, Token![;]>);
+impl Parse for RouteTable {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        Ok(Self(Punctuated::parse_terminated(input)?))
+    }
+}
 
 #[proc_macro]
 pub fn route_table(input: TokenStream) -> TokenStream {
     let table = parse_macro_input!(input as RouteTable);
     let mut arms = Vec::new();
-    for entry in &table.entries {
+    for entry in &table.0 {
         let m = entry.method.to_string();
         if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-            return syn::Error::new_spanned(&entry.method, "طريقة HTTP غير مدعومة")
-                .to_compile_error()
-                .into();
+            return syn::Error::new_spanned(&entry.method, "طريقة HTTP غير مدعومة").to_compile_error().into();
         }
         if !entry.path.value().starts_with('/') {
-            return syn::Error::new_spanned(&entry.path, "مسار التوجيه يجب أن يبدأ بـ '/'")
-                .to_compile_error()
-                .into();
+            return syn::Error::new_spanned(&entry.path, "مسار التوجيه يجب أن يبدأ بـ '/'").to_compile_error().into();
         }
-        let path = &entry.path;
-        let handler = &entry.handler;
+        let (path, handler) = (&entry.path, &entry.handler);
         arms.push(quote! { (#m, #path) => ::core::option::Option::Some(#handler()), });
     }
     quote! {

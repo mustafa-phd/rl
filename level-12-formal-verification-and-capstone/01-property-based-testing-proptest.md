@@ -376,20 +376,23 @@ verify_trace::<3>(&trace);
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
-use super::{verify_trace, Op}; // مُعرَّفان في مثال آلة الحالات أعلاه داخل نفس الوحدة
-use proptest::prelude::*;
+#[cfg(test)]
+mod tests {
+    use super::{verify_trace, Op}; // مُعرَّفان في مثال آلة الحالات أعلاه داخل نفس الوحدة
+    use proptest::prelude::*;
 
-fn op_strategy() -> impl Strategy<Value = Op> {
-    prop_oneof![
-        3 => any::<u8>().prop_map(Op::Push),
-        2 => Just(Op::Pop),
-    ]
-}
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => any::<u8>().prop_map(Op::Push),
+            2 => Just(Op::Pop),
+        ]
+    }
 
-proptest! {
-    #[test]
-    fn ring_buffer_matches_vecdeque_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
-        verify_trace::<4>(&ops);
+    proptest! {
+        #[test]
+        fn ring_buffer_matches_vecdeque_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
+            verify_trace::<4>(&ops);
+        }
     }
 }
 ```

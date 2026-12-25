@@ -150,6 +150,9 @@ println!("handshake state machine size={} bytes", std::mem::size_of_val(&*fut));
 
 ```rust
 // [خارجي: توقيع السمة القياسية std::future::Future للتشريح]
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 pub trait Future {
     type Output;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;
