@@ -177,6 +177,8 @@ fn main() -> ExitCode {
 
 ### أ) أوامر `rust-lldb` و`rust-gdb` (مع Pretty-Printers لـ Rust)
 
+يجمع الجدول التالي الأوامر التفاعلية الأكثر استخدامًا عند تتبّع المتغيرات ونقاط التوقف داخل منقّحي `rust-lldb` و`rust-gdb`:
+
 | الأمر (`lldb`) | المعادل في `gdb` | الوظيفة أثناء الجلسة التفاعلية |
 | --- | --- | --- |
 | **`b <fn\|file:line>`** | `break` | وضع نقطة توقف عند دالة أو سطر محدد |
@@ -188,14 +190,14 @@ fn main() -> ExitCode {
 ### ب) تنقيح `--release` وخريطة الأدوات المتقدمة
 
 - أضف `debug = "line-tables-only"` تحت `[profile.release]` في `Cargo.toml` للحصول على أرقام الأسطر في Backtraces و`perf` و`lldb` دون إبطاء الأداء.
-- لتجاوز `dbg!`: استخدم **Miri** لكشف UB في `unsafe` (المستوى 7)، و**Sanitizers** (`ASan`/`TSan`) مع FFI، و **`rr`** للتنقيح العكسي، و **`perf`** / **`cargo-show-asm`** لتحليل الأداء والتجميع.
+- لتجاوز `dbg!`: استخدم **Miri** لكشف السلوك غير المعرّف (`UB`) في `unsafe` (المستوى 7)، وفاحصات الذاكرة والخيوط (**Sanitizers**: `ASan` للذاكرة و`TSan` للسباقات) عند ربط اللغات الأجنبية (**FFI** — *Foreign Function Interface*)، و **`rr`** للتنقيح العكسي، و **`perf`** / **`cargo-show-asm`** لتحليل الأداء والتجميع.
 
 ---
 
 ## خطأ شائع
 
 - **الخطأ 1:** ترك `dbg!(secret_token)` في الإنتاج أو الاعتماد على `debug_assert!` للتحقق من مدخلات المستخدم.
-  - **التصحيح:** `dbg!` تطبع حتى في `release` و`debug_assert!` تُحذف تمامًا في `release`؛ استخدم `Result`/`assert!` وفعّل `clippy::dbg_macro` في CI.
+  - **التصحيح:** `dbg!` تطبع حتى في `release` و`debug_assert!` تُحذف تمامًا في `release`؛ استخدم `Result`/`assert!` وفعّل `clippy::dbg_macro` في خطوط التكامل المستمر (**CI** — *Continuous Integration*).
 - **الخطأ 2:** استدعاء `std::process::exit(1)` داخل دالة تملك مخازن مؤقتة أو أسرارًا.
   - **التصحيح:** أعد `Result` إلى `main` واجعل `main` تُرجع `ExitCode` لضمان تشغيل كل دوال `Drop`.
 

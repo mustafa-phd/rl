@@ -1,6 +1,6 @@
 # 3.4ب الماكروز الإجرائية (`Procedural Macros`: `Derive`, `Attribute`, `Function-Like`)
 
-عندما يعجز `macro_rules!` عن فحص حقول هيكل (`struct`) أو تحويل دالة كاملة أو تحليل لغة `DSL` معقّدة برسائل خطأ دقيقة الموضع، تمنحك Rust **الماكروز الإجرائية (`Procedural Macros`)**: دوال Rust كاملة تُترجَم داخل حزمة مستقلة (`proc-macro = true`) لتستقبل تيار رموز (`TokenStream`) وتُعيد `TokenStream` جديدًا يفحصه المترجم كاملًا.
+عندما يعجز `macro_rules!` عن فحص حقول هيكل (`struct`) أو تحويل دالة كاملة أو تحليل لغة خاصة بالمجال (`DSL`) معقّدة برسائل خطأ دقيقة الموضع، تمنحك Rust **الماكروز الإجرائية (`Procedural Macros`)**: دوال Rust كاملة تُترجَم داخل حزمة مستقلة (`proc-macro = true`) لتستقبل تيار رموز (`TokenStream`) وتُعيد `TokenStream` جديدًا يفحصه المترجم كاملًا.
 
 **خريطة الدرس:** نبدأ بمعمارية حزمة `proc-macro = true` وتجريد المعرّفات الخام، ثم نبني تدريجيًا الأنواع الثلاثة — **الاشتقاق (`Derive`)**، **السمة (`Attribute`)**، و**الدالّي (`Function-Like`)** — ثم ندرس تشخيصات `syn::Error::new_spanned` وأدوات `cargo expand` و `trybuild`، ونختم بملحق مرجعي اختياري.
 
@@ -171,7 +171,7 @@ pub fn audit_call(attr: Ts, item: Ts) -> Ts {
 
 ## 4. الماكرو الدالّي (`#[proc_macro]`) وتنفيذ `syn::parse::Parse`
 
-### أ) الخطوة 1: تحليل قواعد `DSL` إلى شجرة `AST` عبر `Parse`
+### أ) الخطوة 1: تحليل قواعد `DSL` إلى شجرة النحو المجردة (`AST`) عبر `Parse`
 
 **المشكلة في جملة:** نريد تحليل جدول مسارات `GET "/health" => ok;` بصياغة مخصصة ليست كود Rust قياسيًا.
 
@@ -266,12 +266,18 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 
 ## 6. تنقيح الماكروز واختبارات فشل الترجمة (`cargo expand` و `trybuild`)
 
+**المشكلة في جملة:** عندما يولّد الماكرو كودًا خاطئًا أو رسالة خطأ غامضة، كيف نرى الكود الموسّع فعليًا ونثبّت نصوص أخطاء الترجمة ضد التراجع مستقبلًا؟
+
+**تشبيه حسي واضح:** أداة **`cargo expand`** تشبه **أشعة إكس تكشف الكود المولَّد بعد التوسعة**، بينما تشبه **`trybuild`** **دفتر لقطات مرجعية** يتحقق تلقائيًا من أن كل حالة فشل لا تزال تنتج رسالة الخطأ والموضع نفسيهما؛ ويتوقف التشبيه عند تغيّر صياغة رسائل `rustc` بين الإصدارات، فحينها تحتاج تحديث اللقطات ومراجعتها.
+
 - **رؤية الكود المُولَّد بـ `cargo expand`:** قبل مطاردة خطأ غامض في ماكرو، ثبّت `cargo-expand` وشغّله لعرض كود Rust النهائي بعد التوسعة:
   ```bash
   cargo expand --manifest-path examples/Cargo.toml -p level-03-derive --test derive_type_name
   ```
 - **اختبارات `compile_fail` المدمجة في `rustdoc`:** بصفر تبعيات خارجية، ضع مثالًا غير صالح داخل تعليق توثيق مع وسم `compile_fail` كي يتحقق `cargo test --doc` من أن `compile_error!` يوقف الترجمة فعلًا.
-- **اختبارات UI الذهبية بـ `trybuild`:** لتثبيت نص الخطأ وموضعه الدقيق عبر ملفات `.stderr` مرجعية، أضف `trybuild` تحت `[dev-dependencies]` (كما في [`tests/ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
+- **اختبارات واجهة التشخيصات (UI) الذهبية بـ `trybuild`:** لتثبيت نص الخطأ وموضعه الدقيق عبر ملفات `.stderr` مرجعية، أضف `trybuild` تحت `[dev-dependencies]` (كما في [`tests/ui_diagnostics.rs`](../examples/level-03-derive/tests/ui_diagnostics.rs)):
+
+**كود قصير:**
 
 ```rust
 // [خارجي: يتطلب trybuild تحت dev-dependencies وملفات tests/ui/*.rs + *.stderr]
@@ -288,7 +294,9 @@ fn proc_macro_ui_diagnostics() {
 }
 ```
 
-عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
+**ما يحدث خطوة خطوة:**
+1. يتحقّق `t.pass(...)` من نجاح ترجمة الحالات السليمة، بينما يؤكّد `t.compile_fail(...)` فشل الحالات المرفوضة بمطابقة ملفات `.stderr` حرفيًا.
+2. عند تغيّر تنسيق تشخيصات `rustc` بين إصدارات المترجم، حدّث لقطات `.stderr` عبر `TRYBUILD=overwrite cargo test --manifest-path examples/Cargo.toml -p level-03-derive --test ui_diagnostics` ثم راجع الفروق قبل الاعتماد.
 
 > **مختبر بداية عملي (`Starter Lab`):** نفّذ الماكروز الإجرائية في [`ex-03-proc-macro/src/lib.rs`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs): أكمل **`#[derive(AuditFields)]`** لاستخراج أسماء الحقول وعددها، و **`#[trace_tag]`** للتحقق من الوسم النصي وتوليد الدالة المرافقة، ثم شغّل `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.
 
@@ -303,6 +311,8 @@ fn proc_macro_ui_diagnostics() {
 
 ### أ) أجزاء `ast.generics.split_for_impl()`
 
+يلخّص الجدول التالي المخرجات الثلاثة لدالة `split_for_impl()` وموضع كل منها داخل كتلة `impl`:
+
 | المكوّن المُعاد من `split_for_impl()` | ما يولّده لمثال `struct Cache<'a, T: Clone> where T: Eq` | موضعه في كتلة `impl` |
 | --- | --- | --- |
 | **`impl_generics`** | `<'a, T: Clone>` (المعاملات مع قيودها المضمّنة) | مباشرةً بعد `impl` |
@@ -310,6 +320,8 @@ fn proc_macro_ui_diagnostics() {
 | **`where_clause`** | `where T: Eq` (جملة القيود الإضافية إن وُجدت) | قبل قوس الكتلة `{` |
 
 ### ب) مقارنة أنواع الماكروز في Rust
+
+يجمع الجدول التالي الأنواع الأربعة للماكروز في Rust ومتى نختار كل نوع:
 
 | النوع | الصيغة | أين يُعرَّف؟ | أبرز استخداماته |
 | --- | --- | --- | --- |
