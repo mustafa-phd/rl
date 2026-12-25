@@ -60,6 +60,7 @@ const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
     "from_raw_parts_mut",
     "slice_from_raw_parts",
     "slice_from_raw_parts_mut",
+    "from_ptr",
     "transmute",
     "transmute_copy",
 ];
@@ -249,6 +250,50 @@ pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBo
                         .is_some_and(|(_, eb)| expr_is_unconditional_terminator_in(eb, env))
             }
         },
+        Expr::Match(em) => {
+            if expr_is_unconditional_terminator_in(&em.expr, env) {
+                return true;
+            }
+            let scrutinee_val = super::const_pat::expr_const_val_in(&em.expr, env);
+            let mut any_reachable = false;
+            for arm in &em.arms {
+                if let Some(ref sv) = scrutinee_val
+                    && super::const_pat::pat_matches_const_val(&arm.pat, sv) == Some(false)
+                {
+                    continue;
+                }
+                let cp = env.enter_scope();
+                let mut bound_names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut bound_names);
+                for name in bound_names {
+                    env.bind(name, None);
+                }
+                if let Some((_, guard)) = &arm.guard {
+                    if expr_is_unconditional_terminator_in(guard, env) {
+                        any_reachable = true;
+                        env.leave_scope(cp);
+                        continue;
+                    }
+                    if expr_const_bool_in(guard, env) == Some(false) {
+                        env.leave_scope(cp);
+                        continue;
+                    }
+                }
+                any_reachable = true;
+                let arm_terminates = expr_is_unconditional_terminator_in(&arm.body, env);
+                env.leave_scope(cp);
+                if !arm_terminates {
+                    return false;
+                }
+                if let Some(ref sv) = scrutinee_val
+                    && arm.guard.is_none()
+                    && super::const_pat::pat_matches_const_val(&arm.pat, sv) == Some(true)
+                {
+                    break;
+                }
+            }
+            any_reachable
+        }
         _ => false,
     }
 }

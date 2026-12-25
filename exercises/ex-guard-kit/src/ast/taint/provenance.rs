@@ -35,6 +35,17 @@ const SAFE_PTR_CAST_METHODS: &[&str] = &[
 const SAFE_PTR_FREE_ACCESSORS: &[&str] = &["get", "as_ptr", "as_mut_ptr", "as_non_null_ptr"];
 const SAFE_PTR_FREE_REF_CONSTRUCTORS: &[&str] = &["from_ref", "from_mut"];
 
+fn is_pointer_cast_type(mut ty: &syn::Type) -> bool {
+    loop {
+        match ty {
+            syn::Type::Ptr(_) => return true,
+            syn::Type::Paren(p) => ty = &p.elem,
+            syn::Type::Group(g) => ty = &g.elem,
+            _ => return false,
+        }
+    }
+}
+
 pub(super) fn eval_strict_pointer_provenance(
     expr: &Expr,
     locals: &TaintLookup<'_>,
@@ -43,7 +54,13 @@ pub(super) fn eval_strict_pointer_provenance(
     match expr {
         Expr::Paren(ep) => eval_strict_pointer_provenance(&ep.expr, locals, cfg),
         Expr::Group(eg) => eval_strict_pointer_provenance(&eg.expr, locals, cfg),
-        Expr::Cast(ec) => eval_strict_pointer_provenance(&ec.expr, locals, cfg),
+        Expr::Cast(ec) => {
+            if is_pointer_cast_type(&ec.ty) {
+                eval_strict_pointer_provenance(&ec.expr, locals, cfg)
+            } else {
+                None
+            }
+        }
         Expr::Try(et) => eval_strict_pointer_provenance(&et.expr, locals, cfg),
         Expr::Block(eb) => eval_block_tail_taint(&eb.block, locals, None, cfg),
         Expr::Unsafe(eu) => eval_block_tail_taint(&eu.block, locals, None, cfg),

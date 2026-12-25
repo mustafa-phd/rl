@@ -60,6 +60,20 @@ pub(super) fn expr_is_statically_empty_range(expr: &Expr) -> bool {
         Expr::Array(arr) => arr.elems.is_empty(),
         Expr::Repeat(rep) => expr_int_lit_u128(&rep.len) == Some(0),
         Expr::Call(ec) => ec.args.is_empty() && expr_call_last_ident_in(ec, &["empty"]),
+        Expr::Path(ep)
+            if ep.qself.is_none()
+                && ep.path.segments.last().is_some_and(|s| s.ident == "None")
+                && (ep.path.segments.len() == 1
+                    || ep
+                        .path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|s| s.ident == "Option")) =>
+        {
+            true
+        }
         Expr::Reference(er) => expr_is_statically_empty_range(&er.expr),
         Expr::MethodCall(mc) => expr_is_statically_empty_range(&mc.receiver),
         _ => false,
@@ -230,9 +244,19 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
         if loop_ok && unsafe_ok && expr_call_last_ident_in(ec, self.target_calls) {
             if self.matched_call_slots.is_some() {
                 let mut slots = Vec::new();
-                for (idx, arg) in ec.args.iter().enumerate() {
-                    if self.expr_is_secret(arg, env.taint) {
-                        slots.push(idx);
+                if self.first_arg_or_receiver_only {
+                    if ec
+                        .args
+                        .first()
+                        .is_some_and(|arg| self.expr_is_secret(arg, env.taint))
+                    {
+                        slots.push(0);
+                    }
+                } else {
+                    for (idx, arg) in ec.args.iter().enumerate() {
+                        if self.expr_is_secret(arg, env.taint) {
+                            slots.push(idx);
+                        }
                     }
                 }
                 if !slots.is_empty()
@@ -293,9 +317,11 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 if self.expr_is_secret(&mc.receiver, env.taint) {
                     slots.push(0);
                 }
-                for (idx, arg) in mc.args.iter().enumerate() {
-                    if self.expr_is_secret(arg, env.taint) {
-                        slots.push(idx + 1);
+                if !self.first_arg_or_receiver_only {
+                    for (idx, arg) in mc.args.iter().enumerate() {
+                        if self.expr_is_secret(arg, env.taint) {
+                            slots.push(idx + 1);
+                        }
                     }
                 }
                 if !slots.is_empty()

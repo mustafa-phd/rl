@@ -31,10 +31,49 @@ impl UnsafeSiteKind {
     }
 }
 
-fn collect_unsafe_sites(file: &syn::File) -> Vec<(usize, usize, UnsafeSiteKind)> {
+type UnsafeSite = (usize, usize, UnsafeSiteKind);
+type ScopeRange = (usize, usize);
+
+fn record_brace_scope(
+    brace: &syn::token::Brace,
+    raw_src: &str,
+    line_ranges: &[(usize, usize)],
+    scopes: &mut Vec<ScopeRange>,
+) {
+    let open_end = brace.span.open().end();
+    let close_start = brace.span.close().start();
+    if let (Some(start_byte), Some(end_byte)) = (
+        line_col_to_byte(raw_src, line_ranges, open_end.line, open_end.column),
+        line_col_to_byte(raw_src, line_ranges, close_start.line, close_start.column),
+    ) && start_byte <= end_byte
+    {
+        scopes.push((start_byte, end_byte));
+    }
+}
+
+fn collect_unsafe_sites_and_scopes(
+    file: &syn::File,
+    raw_src: &str,
+    line_ranges: &[(usize, usize)],
+) -> (Vec<UnsafeSite>, Vec<ScopeRange>) {
     let mut sites = Vec::new();
+    let mut scopes = Vec::new();
     let _ = any_in_file(file, |ev| {
         match ev {
+            AstEvent::Block(block) => {
+                record_brace_scope(&block.brace_token, raw_src, line_ranges, &mut scopes);
+            }
+            AstEvent::ExprMatch(em) => {
+                record_brace_scope(&em.brace_token, raw_src, line_ranges, &mut scopes);
+            }
+            AstEvent::ItemMod(m) => {
+                if let Some((brace, _)) = &m.content {
+                    record_brace_scope(brace, raw_src, line_ranges, &mut scopes);
+                }
+            }
+            AstEvent::ItemTrait(tr) => {
+                record_brace_scope(&tr.brace_token, raw_src, line_ranges, &mut scopes);
+            }
             AstEvent::ExprUnsafe(span) => {
                 let start = span.start();
                 sites.push((start.line, start.column, UnsafeSiteKind::Block));
@@ -44,12 +83,14 @@ fn collect_unsafe_sites(file: &syn::File) -> Vec<(usize, usize, UnsafeSiteKind)>
                 sites.push((start.line, start.column, UnsafeSiteKind::Attr));
             }
             AstEvent::ItemForeignMod(fm) => {
+                record_brace_scope(&fm.brace_token, raw_src, line_ranges, &mut scopes);
                 if let Some(unsafety) = fm.unsafety {
                     let start = unsafety.span.start();
                     sites.push((start.line, start.column, UnsafeSiteKind::Extern));
                 }
             }
             AstEvent::ItemImpl(imp) => {
+                record_brace_scope(&imp.brace_token, raw_src, line_ranges, &mut scopes);
                 if let Some(unsafety) = imp.unsafety {
                     let start = unsafety.span.start();
                     sites.push((start.line, start.column, UnsafeSiteKind::Impl));
@@ -67,7 +108,16 @@ fn collect_unsafe_sites(file: &syn::File) -> Vec<(usize, usize, UnsafeSiteKind)>
         }
         false
     });
-    sites
+    (sites, scopes)
+}
+
+fn innermost_scope_min_byte(scopes: &[(usize, usize)], byte: usize) -> usize {
+    scopes
+        .iter()
+        .filter(|&&(open_end, close_start)| open_end <= byte && byte <= close_start)
+        .map(|&(open_end, _)| open_end)
+        .max()
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +200,8 @@ pub fn audit_safety_comments_for_parsed(
     raw_src: &str,
     parsed: &ParsedSource,
 ) -> Vec<SafetyAuditFinding> {
-    let mut sites = collect_unsafe_sites(parsed.file());
+    let line_ranges = compute_line_ranges(raw_src);
+    let (mut sites, scopes) = collect_unsafe_sites_and_scopes(parsed.file(), raw_src, &line_ranges);
 
     if sites.is_empty() {
         return Vec::new();
@@ -159,12 +210,11 @@ pub fn audit_safety_comments_for_parsed(
     sites.sort_unstable();
     sites.dedup();
 
-    let line_ranges = compute_line_ranges(raw_src);
     let spans = lex_rust2024(raw_src);
     let mut findings = Vec::new();
 
     for (line_no, col_no, kind) in sites {
-        if !has_preceding_safety_comment(raw_src, &line_ranges, &spans, line_no, col_no) {
+        if !has_preceding_safety_comment(raw_src, &line_ranges, &spans, &scopes, line_no, col_no) {
             findings.push(SafetyAuditFinding {
                 line: line_no,
                 column: col_no,
@@ -219,6 +269,7 @@ fn has_preceding_safety_comment(
     raw_src: &str,
     line_ranges: &[(usize, usize)],
     spans: &[LexSpan],
+    scopes: &[(usize, usize)],
     unsafe_line_1based: usize,
     unsafe_col_0based: usize,
 ) -> bool {
@@ -228,7 +279,9 @@ fn has_preceding_safety_comment(
         return false;
     };
 
+    let scope_min_byte = innermost_scope_min_byte(scopes, unsafe_byte);
     let (cur_line_start, _) = line_ranges[unsafe_line_1based - 1];
+    let same_line_floor = cur_line_start.max(scope_min_byte);
 
     // 1) تحقق من وجود تعليق SAFETY حقيقي يسبق `unsafe` مباشرةً على السطر نفسه
     //    (مثل `/* SAFETY: ... */ unsafe { ... }` أو `let x = /* SAFETY: ... */ unsafe { ... }`).
@@ -236,7 +289,7 @@ fn has_preceding_safety_comment(
     while same_line_idx > 0 {
         same_line_idx -= 1;
         let span = spans[same_line_idx];
-        if span.end <= cur_line_start {
+        if span.end <= same_line_floor || span.start < scope_min_byte {
             break;
         }
         match span.kind {
@@ -249,8 +302,8 @@ fn has_preceding_safety_comment(
             LexKind::Literal | LexKind::Code => {
                 // عند وجود شيفرة أو قيمة حرفية قبل `unsafe` على السطر نفسه، نسمح فقط بالانتقال
                 // إلى الأسطر السابقة إذا كانت البادئة عبارة عن فتحة تعبير نظيفة (مثل `let a =`,
-                // `return`, `Ok(`, إلخ) دون قيم حرفية أو `;` أو `}` أو `unsafe` سابقة.
-                if !same_line_prefix_is_clean_opening(raw_src, spans, cur_line_start, span.end) {
+                // `return`, `Ok(`, `("value",`, إلخ) دون `;` أو `}` أو `{` أو `unsafe` سابقة.
+                if !same_line_prefix_is_clean_opening(raw_src, spans, same_line_floor, span.end) {
                     return false;
                 }
                 break;
@@ -258,27 +311,39 @@ fn has_preceding_safety_comment(
         }
     }
 
-    // 2) تحقق من الأسطر المتصلة السابقة مباشرةً لسطر `unsafe`:
-    //    يُسمح فقط بالتعليقات الحقيقية والسمات `#[...]`، أو سطر إسناد واحد ينتهي بـ `=`
+    // إذا فُتح النطاق المحيط (`{`) على السطر نفسه الذي يحتوي `unsafe` فلا يجوز تسرّب تعليق من الأسطر السابقة.
+    if scope_min_byte > cur_line_start {
+        return false;
+    }
+
+    // 2) تحقق من الأسطر المتصلة السابقة مباشرةً لسطر `unsafe` ضمن حدود النطاق AST المحيط:
+    //    يُسمح فقط بالتعليقات الحقيقية والسمات `#[...]`، أو سطر فتحة تعبير نظيفة
     //    مباشرةً قبل سطر `unsafe` (مثل `// SAFETY: ...\nlet e =\n    unsafe { *p };`).
     let mut idx = unsafe_line_1based - 1;
     while idx > 0 {
         idx -= 1;
         let (line_start, line_end) = line_ranges[idx];
+        if line_end <= scope_min_byte {
+            return false;
+        }
         if line_start == line_end {
             return false;
         }
 
+        let effective_start = line_start.max(scope_min_byte);
         let mut saw_any = false;
         let mut saw_safety_comment = false;
-        let mut saw_literal = false;
-        let mut code_parts: Vec<&str> = Vec::new();
+        let mut code_prefix = String::new();
+        let mut prev_code_end: Option<usize> = None;
 
-        // جميع القطع المعجمية التي تتقاطع مع هذا السطر
-        let first = spans.partition_point(|s| s.end <= line_start);
+        // جميع القطع المعجمية التي تتقاطع مع هذا السطر ضمن حدود النطاق المحيط
+        let first = spans.partition_point(|s| s.end <= effective_start);
         for span in &spans[first..] {
             if span.start >= line_end {
                 break;
+            }
+            if span.start < scope_min_byte {
+                continue;
             }
             saw_any = true;
             match span.kind {
@@ -289,27 +354,37 @@ fn has_preceding_safety_comment(
                 }
                 LexKind::Attr => {}
                 LexKind::Literal => {
-                    saw_literal = true;
+                    if !code_prefix.is_empty() {
+                        code_prefix.push(' ');
+                    }
+                    code_prefix.push('_');
+                    prev_code_end = None;
                 }
                 LexKind::Code => {
-                    let s = span.start.max(line_start);
+                    let s = span.start.max(effective_start);
                     let e = span.end.min(line_end);
                     if s < e {
-                        code_parts.push(&raw_src[s..e]);
+                        if !code_prefix.is_empty() && prev_code_end.is_none_or(|pe| pe < s) {
+                            code_prefix.push(' ');
+                        }
+                        code_prefix.push_str(&raw_src[s..e]);
+                        prev_code_end = Some(e);
                     }
                 }
             }
         }
 
-        if !saw_any || saw_literal {
+        if !saw_any {
             return false;
         }
-        if !code_parts.is_empty() {
-            let joined = code_parts.join(" ");
-            let trimmed = joined.trim();
+        if !code_prefix.is_empty() {
+            let trimmed = code_prefix.trim();
             if code_prefix_is_clean_opening(trimmed) {
                 if saw_safety_comment {
                     return true;
+                }
+                if line_start < scope_min_byte {
+                    return false;
                 }
                 continue;
             }
@@ -317,6 +392,9 @@ fn has_preceding_safety_comment(
         }
         if saw_safety_comment {
             return true;
+        }
+        if line_start < scope_min_byte {
+            return false;
         }
     }
 
@@ -329,33 +407,43 @@ fn same_line_prefix_is_clean_opening(
     line_start: usize,
     prefix_end: usize,
 ) -> bool {
-    let mut code_parts: Vec<&str> = Vec::new();
+    let mut code_prefix = String::new();
+    let mut prev_code_end: Option<usize> = None;
     let first = spans.partition_point(|s| s.end <= line_start);
     for span in &spans[first..] {
         if span.start >= prefix_end {
             break;
         }
         match span.kind {
-            LexKind::Literal => return false,
+            LexKind::Literal => {
+                if !code_prefix.is_empty() {
+                    code_prefix.push(' ');
+                }
+                code_prefix.push('_');
+                prev_code_end = None;
+            }
             LexKind::Code => {
                 let s = span.start.max(line_start);
                 let e = span.end.min(prefix_end);
                 if s < e {
-                    code_parts.push(&raw_src[s..e]);
+                    if !code_prefix.is_empty() && prev_code_end.is_none_or(|pe| pe < s) {
+                        code_prefix.push(' ');
+                    }
+                    code_prefix.push_str(&raw_src[s..e]);
+                    prev_code_end = Some(e);
                 }
             }
             LexKind::Comment | LexKind::Attr => {}
         }
     }
-    let joined = code_parts.join(" ");
-    code_prefix_is_clean_opening(joined.trim())
+    code_prefix_is_clean_opening(code_prefix.trim())
 }
 
 fn code_prefix_is_clean_opening(trimmed: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if trimmed.contains(';') || trimmed.contains('}') {
+    if trimmed.contains(';') || trimmed.contains('}') || trimmed.contains('{') {
         return false;
     }
     if trimmed
@@ -366,7 +454,6 @@ fn code_prefix_is_clean_opening(trimmed: &str) -> bool {
     }
     if trimmed.ends_with('(')
         || trimmed.ends_with('[')
-        || trimmed.ends_with('{')
         || trimmed.ends_with('|')
         || trimmed.ends_with('&')
         || trimmed.ends_with('^')
