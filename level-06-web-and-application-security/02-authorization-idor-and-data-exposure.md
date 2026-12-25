@@ -104,8 +104,8 @@ mod auth {
     #[derive(Clone, Copy)]
     pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
     impl Actor {
-        pub fn authenticate_at(
-            tok: &str, v: &impl SessionVerifier, now_unix: u64,
+        pub fn authenticate_at<V: SessionVerifier>(
+            tok: &str, v: &V, now_unix: u64,
         ) -> Result<Self, &'static str> {
             v.verify_session_at(tok, now_unix)
         }
@@ -165,12 +165,19 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 ```rust
 mod vault {
-    pub struct Actor { tenant_id: u64, user_id: u64 }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Role { Member, Admin }
+    pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
     impl Actor {
         pub fn verify_demo(tok: &str) -> Option<Self> {
-            (tok == "tok-t1-u10").then_some(Self { tenant_id: 1, user_id: 10 })
+            match tok {
+                "tok-t1-u10" => Some(Self { tenant_id: 1, user_id: 10, role: Role::Member }),
+                "tok-t1-adm" => Some(Self { tenant_id: 1, user_id: 1, role: Role::Admin }),
+                _ => None,
+            }
         }
         pub fn user_id(&self) -> u64 { self.user_id }
+        pub fn is_admin(&self) -> bool { self.role == Role::Admin }
     }
     pub struct TenantScoped<T> { tenant_id: u64, inner: T }
     impl<T> TenantScoped<T> {
@@ -185,16 +192,20 @@ struct Invoice { id: u64, owner_id: u64, memo: &'static str }
 fn fetch_invoice<'a>(
     db: &'a [vault::TenantScoped<Invoice>], a: &vault::Actor, id: u64,
 ) -> Option<&'a Invoice> {
-    db.iter().find_map(|s| s.get_for(a).filter(|i| i.id == id && i.owner_id == a.user_id()))
+    db.iter().find_map(|s| {
+        s.get_for(a).filter(|i| i.id == id && (i.owner_id == a.user_id() || a.is_admin()))
+    })
 }
 
-let actor = vault::Actor::verify_demo("tok-t1-u10").unwrap();
+let member = vault::Actor::verify_demo("tok-t1-u10").unwrap();
+let admin = vault::Actor::verify_demo("tok-t1-adm").unwrap();
 let db = [
     vault::TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
     vault::TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
 ];
-assert!(fetch_invoice(&db, &actor, 102).is_none());
-println!("authorized invoice: {}", fetch_invoice(&db, &actor, 101).unwrap().memo);
+assert!(fetch_invoice(&db, &member, 102).is_none());
+assert!(fetch_invoice(&db, &admin, 101).is_some() && fetch_invoice(&db, &admin, 102).is_none());
+println!("authorized invoice: {}", fetch_invoice(&db, &member, 101).unwrap().memo);
 // authorized invoice: Q4
 ```
 

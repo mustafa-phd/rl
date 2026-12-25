@@ -44,13 +44,16 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
 
-نجح الهجوم لأن المتصفح يرسل الكوكي مع الطلبات العابرة للمواقع افتراضيًا، والخادم لم يتحقق من مصدر الطلب. نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
+نجح الهجوم لأن المتصفح يرسل الكوكي مع الطلبات العابرة للمواقع افتراضيًا، والخادم لم يتحقق من مصدر الطلب. نحافظ أولًا على فحص وجود كوكي الجلسة (`401 Unauthorized` عند غيابه)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{http::{HeaderMap, StatusCode}, routing::post, Router};
 
 async fn transfer(h: HeaderMap) -> StatusCode {
+    if h.get("cookie").is_none() {
+        return StatusCode::UNAUTHORIZED;
+    }
     let get = |k| h.get(k).and_then(|v| v.to_str().ok());
     match (get("sec-fetch-site"), get("origin")) {
         (Some("same-origin"), None | Some("https://app.example.com"))
@@ -68,7 +71,7 @@ async fn main() -> std::io::Result<()> {
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
-نعيد إرسال **نفس** الطلب العابر للمواقع ضد الخادم المُصلَح، فيُرفض فورًا بـ `403 Forbidden`، ولا يُقبل إلا الطلب القادم من نفس الأصل:
+نعيد إرسال **نفس** الطلب العابر للمواقع ضد الخادم المُصلَح، فيُرفض فورًا بـ `403 Forbidden`، ولا يُقبل إلا الطلب المصادَق بكوكي الجلسة والقادم من نفس الأصل:
 
 ```bash
 # نفس الهجوم السابق (cross-site من evil.example) -> مرفوض الآن بـ 403!
@@ -77,8 +80,9 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
   http://127.0.0.1:3000/transfer
 # HTTP/1.1 403 Forbidden
 
-# الطلب الشرعي من نفس الأصل يمرّ بنجاح:
-curl -i -X POST -H "Sec-Fetch-Site: same-origin" -H "Origin: https://app.example.com" \
+# الطلب الشرعي بكوكي الجلسة ومن نفس الأصل يمرّ بنجاح:
+curl -i -X POST -H "Cookie: sid=victim-1" \
+  -H "Sec-Fetch-Site: same-origin" -H "Origin: https://app.example.com" \
   http://127.0.0.1:3000/transfer
 # HTTP/1.1 200 OK
 ```
@@ -126,8 +130,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && std::hint::black_box(diff) == 0
 }
 fn frame_csrf_payload(sid: &str, nonce: &str) -> Vec<u8> {
-    let sl = (sid.len() as u64).to_be_bytes();
-    let nl = (nonce.len() as u64).to_be_bytes();
+    let (sl, nl) = ((sid.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
     [&sl[..], sid.as_bytes(), &nl[..], nonce.as_bytes()].concat()
 }
 trait MacVerifier { fn sign(&self, framed: &[u8]) -> String; }
@@ -137,8 +140,9 @@ impl MacVerifier for StubHmac {
 }
 struct CsrfGuard<'a, M: MacVerifier> { allowed_origin: &'a str, mac: M }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
-    fn issue(&self, sid: &str, nonce: &str) -> String {
-        format!("{nonce}.{}", self.mac.sign(&frame_csrf_payload(sid, nonce)))
+    fn issue(&self, sid: &str, nonce: &str) -> Result<String, &'static str> {
+        if nonce.is_empty() || nonce.contains('.') { return Err("invalid nonce"); }
+        Ok(format!("{nonce}.{}", self.mac.sign(&frame_csrf_payload(sid, nonce))))
     }
     fn verify(
         &self, site: Option<&str>, origin: Option<&str>, sid: &str, cookie: &str, hdr: &str,
@@ -158,7 +162,8 @@ impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
 }
 let app = "https://app.example.com";
 let g = CsrfGuard { allowed_origin: app, mac: StubHmac };
-let tok = g.issue("sess-victim", "n123");
+assert!(g.issue("sess-victim", "").is_err() && g.issue("sess-victim", "a.b").is_err());
+let tok = g.issue("sess-victim", "n123").unwrap();
 assert_eq!(g.verify(Some("same-origin"), Some(app), "sess-victim", &tok, &tok), Ok(()));
 assert!(g.verify(Some("unknown"), Some(app), "sess-victim", &tok, &tok).is_err());
 assert_eq!(g.verify(Some("same-origin"), Some(app), "sess-v", "e.0", "e.0"), Err("invalid MAC"));

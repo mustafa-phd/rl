@@ -170,8 +170,11 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
 
-assert!(verify_otp_ct(b"482910", b"482910"));
-assert!(!verify_otp_ct(b"482910", b"482911"));
+#[test]
+fn verify_otp_ct_checks_equality_in_constant_time() {
+    assert!(verify_otp_ct(b"482910", b"482910"));
+    assert!(!verify_otp_ct(b"482910", b"482911"));
+}
 ```
 
 الآن وقد أحكمنا المقارنة نفسها، كيف نحمي معرّفات الجلسة والأسرار من التسرّب العرضي إلى السجلات (`Logs`)؟
@@ -238,59 +241,59 @@ println!("logged token={tok}");
 
 لإغلاق الثغرتين معًا، نبني وحدة `mod step_up` تجمع أربع لبنات:
 1. **حالات مختومة (`mod sealed` + `Guest(())`):** تمنع اختراع حالات أو إنشاءها من الخارج، بحجم `0` بايت.
-2. **مدقّقات مختومة (`PrimaryVerifier` و`StepUpVerifier`):** لا تقبل أبدًا `bool` خامًا، بل تجري مقارنة ثابتة الزمن داخل الوحدة فقط.
+2. **مدقّقات مختومة بحقول خاصة (`PwdCheck` و`OtpCheck`):** لا تُنشَأ من الخارج ولا تقبل `bool` خامًا، بل تُسترجع من مخزن داخلي داخل الوحدة وتجري مقارنة ثابتة الزمن فقط.
 3. **`PhantomData<fn() -> T>`:** علامة صفرية الحجم تحمل نوع الحالة وقت الترجمة دون امتلاك قيمة.
-4. **استهلاك `self` بالقيمة (`Move`) وتدوير المعرّف:** الإنتاج في `src/auth/session.rs` يولّد `256-bit CSPRNG` عبر `getrandom::fill`، وهنا نستخدم مولّدًا تجريبيًا للعرض فقط:
+4. **استهلاك `self` بالقيمة (`Move`) وتدوير المعرّف بصرامة:** يرفض كل انتقال أي معرّف فارغ أو مطابق للمعرّف السابق (في الإنتاج عبر `256-bit CSPRNG` في `src/auth/session.rs`، وهنا بمولّد تجريبي للعرض):
 
 ```rust
 mod step_up {
     use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait Tier: sealed::Sealed {}
-    pub trait PrimaryVerifier: sealed::Sealed { fn expected(&self) -> &[u8]; }
-    pub trait StepUpVerifier: sealed::Sealed { fn expected(&self) -> &[u8]; }
-    pub struct Guest(());
-    pub struct Primary(());
-    pub struct StepUp(());
-    pub struct PwdCheck<'a>(pub &'a str);
-    pub struct OtpCheck<'a>(pub &'a str);
-    impl sealed::Sealed for Guest {}
-    impl Tier for Guest {}
-    impl sealed::Sealed for Primary {}
-    impl Tier for Primary {}
-    impl sealed::Sealed for StepUp {}
-    impl Tier for StepUp {}
-    impl sealed::Sealed for PwdCheck<'_> {}
-    impl sealed::Sealed for OtpCheck<'_> {}
-    impl PrimaryVerifier for PwdCheck<'_> { fn expected(&self) -> &[u8] { self.0.as_bytes() } }
-    impl StepUpVerifier for OtpCheck<'_> { fn expected(&self) -> &[u8] { self.0.as_bytes() } }
+    pub struct Guest;
+    pub struct Primary;
+    pub struct StepUp;
+    pub struct PwdCheck(&'static str);
+    pub struct OtpCheck(&'static str);
+    macro_rules! seal { ($($t:ty),*) => { $(impl sealed::Sealed for $t {}
+        impl Tier for $t {})* }; }
+    seal!(Guest, Primary, StepUp);
+    type Gen = fn() -> String;
+    pub fn lookup_verifiers(user: &str) -> Option<(PwdCheck, OtpCheck)> {
+        (user == "alice").then_some((PwdCheck("pw-9f"), OtpCheck("482910")))
+    }
     pub struct Session<T: Tier> { tok: String, _t: PhantomData<fn() -> T> }
     fn eq_ct(a: &[u8], b: &[u8]) -> bool {
         let d = a.iter().zip(b).fold(0u8, |c, (&x, &y)| c | std::hint::black_box(x ^ y));
         !a.is_empty() && a.len() == b.len() && std::hint::black_box(d) == 0
     }
+    fn rotate<T: Tier>(old: &str, next: String) -> Option<Session<T>> {
+        (!next.trim().is_empty() && next != old).then(|| Session { tok: next, _t: PhantomData })
+    }
     impl Session<Guest> {
-        pub fn start(tok: &str) -> Self { Self { tok: tok.into(), _t: PhantomData } }
-        pub fn verify_primary(self, p: &str, v: &impl PrimaryVerifier, r: fn() -> String)
-            -> Option<Session<Primary>> {
-            eq_ct(v.expected(), p.as_bytes()).then(|| Session { tok: r(), _t: PhantomData })
+        pub fn start(t: &str) -> Option<Self> {
+            (!t.trim().is_empty()).then(|| Self { tok: t.into(), _t: PhantomData })
+        }
+        pub fn verify_primary(self, p: &str, v: &PwdCheck, r: Gen) -> Option<Session<Primary>> {
+            eq_ct(v.0.as_bytes(), p.as_bytes()).then(|| rotate(&self.tok, r())).flatten()
         }
     }
     impl Session<Primary> {
-        pub fn verify_step_up(self, c: &str, v: &impl StepUpVerifier, r: fn() -> String)
-            -> Option<Session<StepUp>> {
-            eq_ct(v.expected(), c.as_bytes()).then(|| Session { tok: r(), _t: PhantomData })
+        pub fn verify_step_up(self, c: &str, v: &OtpCheck, r: Gen) -> Option<Session<StepUp>> {
+            eq_ct(v.0.as_bytes(), c.as_bytes()).then(|| rotate(&self.tok, r())).flatten()
         }
     }
     impl<T: Tier> Session<T> { pub fn differs_from(&self, old: &str) -> bool { self.tok != old } }
 }
-use step_up::{OtpCheck, PwdCheck, Session};
-let p = Session::start("pre-01").verify_primary("pw", &PwdCheck("pw"), || "s2".into()).unwrap();
-let su = p.verify_step_up("482910", &OtpCheck("482910"), || "s3".into()).unwrap();
-assert!(su.differs_from("pre-01") && su.differs_from("s2"));
+use step_up::{Session, lookup_verifiers};
+let (pv, ov) = lookup_verifiers("alice").unwrap();
+assert!(Session::start("pre").unwrap().verify_primary("pw-9f", &pv, || "pre".into()).is_none());
+let p = Session::start("pre").unwrap().verify_primary("pw-9f", &pv, || "s2".into()).unwrap();
+let su = p.verify_step_up("482910", &ov, || "s3".into()).unwrap();
+assert!(su.differs_from("pre") && su.differs_from("s2"));
 ```
 
-لاحظ أننا لم نطبع قيمة المعرّف الخام في `println!`، ولا توجد أي دالة تقبل `bool` خامًا لترقية الجلسة، ولا يمكن لأي وحدة خارجية تزوير مدقّق `PrimaryVerifier` أو `StepUpVerifier`.
+لاحظ أننا لم نطبع قيمة المعرّف الخام في `println!`، وحقول `PwdCheck` و`OtpCheck` خاصة داخل `mod step_up` فلا يمكن تزويرها من الخارج، كما يرفض كل انتقال أي معرّف جلسة فارغ أو غير مُدوَّر.
 
 ### خطأ قريب (`Near-Miss`): تمرير جلسة `Primary` إلى مسار يشترط `StepUp`
 

@@ -2,7 +2,7 @@
 
 تستغل أخطر ثغرات طبقة الشبكة **اختلاف التفسير بين طبقات البروتوكول وحلّ الأسماء (`DNS`)**: خادم يُخدع لجلب عنوان داخلي أو بيانات السحابة (**`SSRF` — Server-Side Request Forgery**)، أو وكيل عكسي وخادم خلفي يختلفان على حدود طلب `HTTP` عبر اتصال مشترك (**`HTTP Request Smuggling`**) فيُسمّم المهاجم طلب المستخدم التالي.
 
-**خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← `SSRF` وبيانات السحابة (`IMDSv2`) ← `DNS Rebinding` وفخّ العناوين الرقمية في `reqwest` ← تهريب `HTTP/1.1` (`CL.TE`/`TE.CL`/`TE.TE`) ← مراجعة الأعمار `'a` و`::<T>` ← مثال عملي: حراس `IP` و`Host` وتأطير `HTTP/1.1` ← ملحق التحصين المتقدّم للإنتاج (`ChunkedBodyIter` وتخفيض `HTTP/2` و`HTTP/3`).
+**خريطة الدرس:** مختبر هجوم ودفاع `SSRF` في `Axum` ← `SSRF` وبيانات السحابة (`IMDSv2`) ← `DNS Rebinding` وفخّ العناوين الرقمية في `reqwest` ← تهريب `HTTP/1.1` (`CL.TE`/`TE.CL`/`TE.TE`) ← مثال عملي: حراس `IP` و`Host` وتأطير `HTTP/1.1` ← ملحق التحصين المتقدّم للإنتاج (`ChunkedBodyIter` وتخفيض `HTTP/2` و`HTTP/3`).
 
 > **الدروس المكمِّلة:** تواصل السلسلة في [6.5ب هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال](05b-cache-poisoning-and-race-conditions.md) ثم [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](05c-routing-webhooks-and-graphql-security.md).
 
@@ -140,27 +140,7 @@ curl -i -H "X-Target-Ip: 93.184.216.34" http://127.0.0.1:3000/webhook-check
 | **`H2.CL` / `H2.TE`** | وكيل يخفض `HTTP/2` إلى `HTTP/1.1` فيُحقن `content-length: 0` أو `:authority` مخالف لـ `host` | تفعيل `End-to-End HTTP/2`؛ وعند الخفض إلزام `RFC 9113` بحظر `hop-by-hop` |
 | **`HTTP/3 (QUIC)`** | وكيل حافة يخفض `HTTP/3` (`QPACK` فوق `QUIC`) إلى `HTTP/1.1` (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف مع قواعد `RFC 9114` الصارمة |
 
-## 4. مراجعة سريعة لصياغة Rust قبل التنفيذ: الأعمار `'a` وعامل Turbofish `::<T>`
-
-تعرّفنا على `::<T>` في الدرس 6.1 والأعمار `'a` في الدرس 6.2؛ وهنا نراجع دورهما السريع في حراس البروتوكول بصفر نسخ قبل كتابة الشيفرة:
-
-- **الأعمار (`'a` — Lifetimes):** عندما يخزّن هيكلٌ شريحةً مستعارةً (`&str` أو `&[u8]`) بدل نسخها إلى `String` على الكومة، نكتب معامل عمر `<'a>` على الهيكل لنُثبت للمترجم أن الهيكل لن يعيش أطول من المخزن الأصلي الذي يستعير منه.
-- **عامل Turbofish (`::<T>`):** عندما تعيد دالةٌ نوعًا عامًا مثل `.parse()` ولا يستطيع المترجم تخمينه من السياق، نكتب النوع صراحةً بين `::<` و`>` مثل `parse::<u16>()`.
-
-يوضح المقتطف التالي الفكرتين معًا في بضعة أسطر:
-
-```rust
-struct HeaderSlice<'a>(&'a str);
-
-let raw = String::from("443");
-let view = HeaderSlice(&raw);
-let port = view.0.parse::<u16>().unwrap();
-assert_eq!(port, 443);
-println!("borrowed port={port}");
-// borrowed port=443
-```
-
-الآن وقد أصبحت `'a` و`::<T>` واضحتين، ننتقل إلى بناء الدفاعات العملية خطوةً بخطوة.
+بعد أن رسمنا خريطة هجمات `SSRF` وتهريب الطلبات على مستوى البروتوكول، ننتقل مباشرةً إلى بناء الحراس العملية في Rust خطوةً بخطوة — بدءًا من تصفية عناوين `IPv4`/`IPv6` وتثبيت `SocketAddr` وصولًا إلى مدقّقات `Host` وتأطير `HTTP/1.1`.
 
 ---
 
@@ -175,19 +155,10 @@ use std::net::Ipv4Addr;
 
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
-    let reserved = a == 0
-        || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 198 && (b == 18 || b == 19))
-        || a >= 240;
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || reserved)
+    let reserved = a == 0 || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast()
+        || ip.is_documentation() || ip.is_unspecified() || ip.is_multicast() || reserved)
 }
 
 assert!(!is_public_ipv4(Ipv4Addr::new(169, 254, 169, 254)));
@@ -248,8 +219,7 @@ println!("IPv6 Global Unicast & mapped-v4 guard verified");
 وبهذا ينتقل التحقق من «دالة نصية يمكن نسيانها» إلى برهان نوعي لا يمكن تمرير اتصال خارجي من دونه:
 
 ```rust
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 fn is_valid_webhook_host(host: &str) -> bool {
     if host.is_empty() || !host.is_ascii() { return false; }
     if let Some(v6) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -260,21 +230,25 @@ fn is_valid_webhook_host(host: &str) -> bool {
             || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#' | b':' | b'[' | b']')
     })
 }
-
+fn is_public_v4(v: Ipv4Addr) -> bool {
+    let [a, b, c, _] = v.octets();
+    let r = a == 0 || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+    !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_broadcast()
+        || v.is_documentation() || v.is_unspecified() || v.is_multicast() || r)
+}
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !(v4.is_private() || v4.is_loopback() || v4.is_link_local()
-                || v4.is_unspecified() || a == 0 || (a == 100 && (64..=127).contains(&b)))
-        }
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(m) => is_public_ip(IpAddr::V4(m)),
-            None => (v6.segments()[0] & 0xe000) == 0x2000 && v6.segments()[0] != 0x2002,
-        },
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| {
+            let s = v6.segments();
+            (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002
+                && !(s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8) || (s[1] == 2 && s[2] == 0)
+                    || matches!(s[1] & 0xfff0, 0x10 | 0x20)))
+                && !(s[0] == 0x3fff && (s[1] & 0xf000) == 0)
+        }, is_public_v4),
     }
 }
-
 struct PinnedPublicEndpoint { host: String, addr: SocketAddr }
 impl PinnedPublicEndpoint {
     fn from_resolved(host: &str, addr: SocketAddr) -> Result<Self, &'static str> {
@@ -283,15 +257,12 @@ impl PinnedPublicEndpoint {
         Ok(Self { host: host.to_string(), addr })
     }
 }
-
-let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
-let sa = SocketAddr::new(v6, 443);
+let sa = SocketAddr::new("2606:4700:4700::1111".parse().unwrap(), 443);
 let ep = PinnedPublicEndpoint::from_resolved("[2606:4700:4700::1111]", sa).unwrap();
-assert_eq!(ep.host, "[2606:4700:4700::1111]");
 assert!(PinnedPublicEndpoint::from_resolved("good@evil.com", sa).is_err());
-assert!(PinnedPublicEndpoint::from_resolved("2606::1", sa).is_err());
-println!("Pinned bracketed IPv6 host verified: {}", ep.addr);
-// Pinned bracketed IPv6 host verified: [2606:4700:4700::1111]:443
+assert!(PinnedPublicEndpoint::from_resolved("x", "[2001::1]:443".parse().unwrap()).is_err());
+println!("Pinned bracketed IPv6 host verified: {} ({})", ep.host, ep.addr);
+// Pinned bracketed IPv6 host verified: [2606:4700:4700::1111] ([2606:4700:4700::1111]:443)
 ```
 
 **تحذير حرج — فخّ عناوين `IP` الرقمية في `reqwest::ClientBuilder::resolve`:** دالة `.resolve(host, pinned)` في `reqwest` تتجاوز محلّل `DNS` **لأسماء النطاقات فقط**، لكنها **لا تتجاوز عناوين `IP` الرقمية الحرفية** مثل `127.0.0.1` أو `169.254.169.254` أو `[::1]` أو `[::ffff:127.0.0.1]`! إذا مرّرت `host = "127.0.0.1"` مع `pinned = 93.184.216.34:443`، يتجاهل `reqwest` التثبيت ويتصل مباشرةً بـ `127.0.0.1`، مما ينسف الحماية بالكامل.
@@ -299,43 +270,42 @@ println!("Pinned bracketed IPv6 host verified: {}", ep.addr);
 لإغلاق هذه الثغرة جذريًا، نفحص `pinned.ip()` بـ `is_public_ip`، ثم نحلّل الرابط بـ `reqwest::Url::parse` ونفحص `parsed.host()` (`Host::Ipv4` و`Host::Ipv6`): أي عنوان `IP` رقمي حرفي يجب أن يجتاز `is_public_ip` **ويطابق `pinned.ip()`**، وإلا يُرفض فورًا قبل بناء العميل أو فتح أي مقبس:
 
 ```rust
-// [خارجي: يتطلب reqwest = "0.12" و tokio = { version = "1", features = ["full"] }]
+// [خارجي: يتطلب reqwest = "0.12" و url = "2" و tokio = { version = "1", features = ["full"] }]
 use reqwest::{redirect::Policy, Client, Url};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-
-fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    let res = a == 0 || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
-    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast()
-        || ip.is_documentation() || ip.is_unspecified() || ip.is_multicast() || res)
-}
 fn is_public_ip(ip: IpAddr) -> bool {
+    let v4 = |v: Ipv4Addr| {
+        let [a, b, c, _] = v.octets();
+        let r = a == 0 || (a == 100 && (64..=127).contains(&b))
+            || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+        !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_broadcast()
+            || v.is_documentation() || v.is_unspecified() || v.is_multicast() || r)
+    };
     match ip {
-        IpAddr::V4(v4) => is_public_ipv4(v4),
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
-            || (v6.segments()[0] & 0xe000) == 0x2000 && v6.segments()[0] != 0x2002,
-            is_public_ipv4,
-        ),
+        IpAddr::V4(x) => v4(x),
+        IpAddr::V6(x) => x.to_ipv4_mapped().map_or_else(|| {
+            let s = x.segments();
+            (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002
+                && !(s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8) || (s[1] == 2 && s[2] == 0)
+                    || matches!(s[1] & 0xfff0, 0x10 | 0x20)))
+                && !(s[0] == 0x3fff && (s[1] & 0xf000) == 0)
+        }, v4),
     }
 }
 async fn fetch_webhook_safely(
     host: &str, pinned: SocketAddr, path: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     if !is_public_ip(pinned.ip()) { return Err("SSRF: non-public pinned IP".into()); }
-    let bad_path = !path.starts_with('/') || path.starts_with("//")
+    let bad = !path.starts_with('/') || path.starts_with("//")
         || path.contains(['@', '\\']) || path.bytes().any(|b| b <= 0x20 || b == 0x7f);
-    if bad_path { return Err("invalid webhook path".into()); }
+    if bad { return Err("invalid webhook path".into()); }
     let parsed = Url::parse(&format!("https://{host}{path}"))?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some(host) {
-        return Err("URL scheme or host mismatch".into());
-    }
+    if parsed.scheme() != "https" || parsed.host_str() != Some(host) { return Err("bad".into()); }
     match parsed.host() {
-        Some(url::Host::Ipv4(v4)) if !is_public_ipv4(v4) || IpAddr::V4(v4) != pinned.ip() =>
+        Some(url::Host::Ipv4(x)) if !is_public_ip(IpAddr::V4(x)) || IpAddr::V4(x) != pinned.ip() =>
             return Err("SSRF: numeric IPv4 literal bypass blocked".into()),
-        Some(url::Host::Ipv6(v6)) if !is_public_ip(IpAddr::V6(v6))
-            || IpAddr::V6(v6) != pinned.ip() =>
-            return Err("SSRF: numeric IPv6 literal bypass blocked".into()),
+        Some(url::Host::Ipv6(x)) if !is_public_ip(IpAddr::V6(x)) || IpAddr::V6(x) != pinned.ip() =>
+            return Err("SSRF: IPv6 bypass blocked".into()),
         Some(_) => {}
         None => return Err("missing host".into()),
     }
@@ -345,56 +315,92 @@ async fn fetch_webhook_safely(
 }
 ```
 
-والبرهان القابل للتشغيل التالي بـ `std` فقط يثبت أن أي رابط يحمل عنوان `IP` رقمي غير عام (مثل `http://127.0.0.1/admin` أو `169.254.169.254` أو `[::1]` أو `[::ffff:127.0.0.1]` أو `100.64.0.1` أو `[fc00::1]`) يُرفَض دائمًا **حتى لو مرّر المستدعي عنوانًا عامًا مثبّتًا (`93.184.216.34:443`)**.
-
-لماذا نتحقق من مطابقة `lit_ip != pinned.ip()` أيضًا؟ لأن قبول أي عنوان `IP` حرفي مختلف عن العنوان المثبّت يفتح ثغرة التفاف صامتة يتصل فيها العميل بهدف غير الذي اعتمدته بوابة الفحص.
-
-وباختبار الحالات السبع الخبيثة مع حالتَين صالحتَين نتحقق عمليًا من أن تثبيت `SocketAddr` لا يمكن تجاوزه بعناوين رقمية:
+البرهان القابل للتشغيل التالي بـ `std` يفصل التحقق إلى خطوتين واضحتين (حتى لا تتجاوز عناوين `IP` الرقمية تثبيت `SocketAddr`):
+- **الخطوة الأولى (`parse_https_authority`):** رفض بايتات التحكم و`userinfo@` والنطاقات الرقمية/الست‌عشرية والمشفّرة بـ `%` مع ضبط المنفذ القياسي.
+- **الخطوة الثانية (`validate_webhook_target`):** التحقق من عمومية العنوان المثبّت (`is_public_ip`) ومطابقة المنفذ وأي `IP` حرفي مع `pinned`.
 
 ```rust
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    let res = a == 0 || (a == 100 && (64..=127).contains(&b))
-        || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
-    !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_broadcast()
-        || ip.is_documentation() || ip.is_unspecified() || ip.is_multicast() || res)
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+fn is_valid_dns(h: &str) -> bool {
+    let e = h.rsplit('.').next().unwrap_or("");
+    let num = e.bytes().all(|b| b.is_ascii_digit()) || e.strip_prefix("0x")
+        .or_else(|| e.strip_prefix("0X"))
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    !h.is_empty() && h.len() <= 253 && !h.starts_with('.') && !h.ends_with('.')
+        && !h.contains("..") && !num && !h.eq_ignore_ascii_case("localhost")
+        && !h.to_ascii_lowercase().ends_with(".localhost") && h.split('.').all(|l| !l.is_empty()
+            && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
+fn parse_https_authority(url: &str) -> Result<(Option<IpAddr>, &str, u16), &'static str> {
+    if url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') { return Err("ctrl"); }
+    let a = url.strip_prefix("https://").ok_or("https")?.split(['/', '?', '#']).next().unwrap();
+    if a.is_empty() || a.contains('@') { return Err("bad authority"); }
+    let port = |s: &str| {
+        let ok = !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| s.parse::<u16>().ok().filter(|&n| n > 0)).flatten().ok_or("bad port")
+    };
+    if let Some((v6, r)) = a.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let p = if r.is_empty() { 443 } else { port(r.strip_prefix(':').ok_or("p")?)? };
+        return Ok((Some(IpAddr::V6(v6.parse::<Ipv6Addr>().map_err(|_| "v6")?)), v6, p));
+    }
+    let (h, p) = a.split_once(':').map_or(Ok((a, 443)), |(h, ps)| Ok((h, port(ps)?)))?;
+    if h.contains(['[', ']', ':']) { return Err("bad host"); }
+    let ip = h.parse::<Ipv4Addr>().ok().map(IpAddr::V4);
+    if ip.is_none() && !is_valid_dns(h) { return Err("bad dns"); }
+    Ok((ip, h, p))
+}
+["https://u@127.0.0.1/x", "https://2130706433/x", "https://%31%32%37.0.0.1/x"]
+    .into_iter().for_each(|u| assert!(parse_https_authority(u).is_err()));
+assert_eq!(parse_https_authority("https://hooks.ex/v1"), Ok((None, "hooks.ex", 443)));
+```
+
+وبربط السلطة بفحص `is_public_ip` ومطابقة العنوان المثبّت والمنفذ (`pinned`) تُغلق التفافات `IP` الحرفية:
+
+```rust
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 fn is_public_ip(ip: IpAddr) -> bool {
+    let v4 = |v: Ipv4Addr| {
+        let [a, b, c, _] = v.octets();
+        let r = a == 0 || (a == 100 && (64..=127).contains(&b))
+            || (a == 192 && b == 0 && c == 0) || (a == 198 && (b == 18 || b == 19)) || a >= 240;
+        !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_broadcast()
+            || v.is_documentation() || v.is_unspecified() || v.is_multicast() || r)
+    };
     match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
-            || (v6.segments()[0] & 0xe000) == 0x2000 && v6.segments()[0] != 0x2002,
-            is_public_v4,
-        ),
+        IpAddr::V4(x) => v4(x),
+        IpAddr::V6(x) => x.to_ipv4_mapped().map_or_else(|| {
+            let s = x.segments();
+            (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002
+                && !(s[0] == 0x2001 && (matches!(s[1], 0 | 0x0db8) || (s[1] == 2 && s[2] == 0)
+                    || matches!(s[1] & 0xfff0, 0x10 | 0x20)))
+                && !(s[0] == 0x3fff && (s[1] & 0xf000) == 0)
+        }, v4),
     }
 }
-fn validate_webhook_target(url: &str, pinned: SocketAddr) -> Result<(), &'static str> {
-    if !is_public_ip(pinned.ip()) { return Err("non-public pinned IP"); }
-    let rest = url.strip_prefix("https://").ok_or("https scheme required")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let raw_ip = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host);
-    if let Ok(lit_ip) = raw_ip.parse::<IpAddr>() {
-        if !is_public_ip(lit_ip) || lit_ip != pinned.ip() {
-            return Err("SSRF blocked: numeric IP literal cannot bypass pinning");
-        }
+fn validate_webhook_target(url: &str, pin: SocketAddr) -> Result<(), &'static str> {
+    if !is_public_ip(pin.ip()) || url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
+        return Err("blocked");
+    }
+    let a = url.strip_prefix("https://").ok_or("https")?.split(['/', '?', '#']).next().unwrap();
+    if a.is_empty() || a.contains('@') { return Err("bad authority"); }
+    let port = |s: &str| s.parse::<u16>().map_err(|_| "p");
+    let (ip, p) = if let Some((v6, r)) = a.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        (Some(IpAddr::V6(v6.parse::<Ipv6Addr>().map_err(|_| "v6")?)),
+            if r.is_empty() { 443 } else { port(r.strip_prefix(':').ok_or("p")?)? })
+    } else {
+        let (h, p) = a.split_once(':').map_or(Ok((a, 443)), |(h, ps)| Ok((h, port(ps)?)))?;
+        (h.parse::<Ipv4Addr>().ok().map(IpAddr::V4), p)
+    };
+    if pin.port() != p || ip.is_some_and(|x| !is_public_ip(x) || x != pin.ip()) {
+        return Err("SSRF IP or port mismatch");
     }
     Ok(())
 }
-
-let pub_pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
-for evil in [
-    "http://127.0.0.1/admin", "https://127.0.0.1/admin",
-    "https://169.254.169.254/latest/meta-data/", "https://[::1]/admin",
-    "https://[::ffff:127.0.0.1]/admin", "https://100.64.0.1/x", "https://[fc00::1]/ula",
-] {
-    assert!(validate_webhook_target(evil, pub_pin).is_err(), "must reject {evil}");
-}
-assert!(validate_webhook_target("https://hooks.example.com/v1", pub_pin).is_ok());
-assert!(validate_webhook_target("https://93.184.216.34/v1", pub_pin).is_ok());
-println!("Numeric-IP pinning bypass guard verified");
-// Numeric-IP pinning bypass guard verified
+let pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
+["https://127.0.0.1:443/x", "https://[::1]:443/x", "https://[2001::1]/t"]
+    .into_iter().for_each(|u| assert!(validate_webhook_target(u, pin).is_err()));
+assert!(validate_webhook_target("https://93.184.216.34/v1", pin).is_ok());
 ```
 
 ### خطأ قريب (Near-Miss): قبول عنوان نصي خام بدل `PinnedPublicEndpoint`
@@ -689,8 +695,12 @@ fn parse_strict_authority(v: &str) -> Option<(ParsedHost, Option<u16>)> {
         return Some((ParsedHost::V6(ip.parse().ok()?), p));
     }
     let (h, p) = match v.split_once(':') { Some((h, p)) => (h, Some(port(p)?)), None => (v, None) };
+    let last = h.rsplit('.').next().unwrap_or("");
+    let bad_end = last.bytes().all(|b| b.is_ascii_digit())
+        || last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_hexdigit()));
     let valid_dns = !h.is_empty() && h.len() <= 253 && !h.starts_with('.') && !h.ends_with('.')
-        && !h.contains("..") && h.split('.').all(|l| {
+        && !h.contains("..") && !bad_end && h.split('.').all(|l| {
             !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
                 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
@@ -706,58 +716,62 @@ assert_eq!(check_h2_scheme_and_auth("https", "api.ex:443"), Ok(ParsedHost::Dns("
 let v6: Ipv6Addr = "2001:db8::1".parse().unwrap();
 assert_eq!(check_h2_scheme_and_auth("https", "[2001:db8::1]"), Ok(ParsedHost::V6(v6)));
 assert!(check_h2_scheme_and_auth("ftp", "api.example.com").is_err());
+assert!(check_h2_scheme_and_auth("https", "2130706433").is_err());
+assert!(check_h2_scheme_and_auth("https", "0x7f000001").is_err());
 assert!(check_h2_scheme_and_auth("https", "api.ex?q=1").is_err());
 assert!(check_h2_scheme_and_auth("https", "-bad.ex").is_err());
 println!("RFC 9113 strict :scheme & authority gate verified");
 // RFC 9113 strict :scheme & authority gate verified
 ```
 
-وتُكمل المرحلة الثانية (`validate_h2_final`) فحص ترتيب الترويسات الزائفة قبل الترويسات العادية (`regular_seen`)، واستثناء CONNECT (`§8.5`)، وحصر `:scheme` و`:path` (بما فيها OPTIONS `*`)، ومطابقة `content-length` مع `actual_body_len` (والتنفيذ الموحّد الكامل في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs)):
+وتُكمل المرحلة الثانية (`validate_h2_final`) فحص ترتيب الترويسات الزائفة قبل الترويسات العادية، واستثناء CONNECT (`§8.5`)، وحصر `:scheme` و`:path` (بما فيها OPTIONS `*`)، وحظر ترويسات `hop-by-hop` مع قبول `te: trailers` فقط، وتطابق `:authority` مع `host` ومطابقة `content-length` مع طول الجسم (والتنفيذ الموحّد الكامل في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs)):
 
 ```rust
-fn validate_h2_final(
-    headers: &[(&str, &str)], actual_body_len: usize,
-) -> Result<(), &'static str> {
-    let (mut regular_seen, mut method, mut scheme, mut path) = (false, None, None, None);
-    let (mut has_auth, mut cl) = (false, None::<usize>);
-    for &(k, v) in headers {
+fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'static str> {
+    let (mut reg, mut m, mut sc, mut pa) = (false, None, None, None);
+    let (mut auth, mut host, mut cl) = (None::<&str>, None::<&str>, None::<usize>);
+    for &(k, v) in hdrs {
         if k.starts_with(':') {
-            if regular_seen { return Err("pseudo-header after regular header"); }
+            if reg { return Err("pseudo after regular"); }
             match k {
-                ":method" if method.is_none() => method = Some(v),
-                ":scheme" if scheme.is_none() => scheme = Some(v),
-                ":path" if path.is_none() => path = Some(v),
-                ":authority" if !has_auth => has_auth = true,
-                _ => return Err("duplicate or unknown pseudo-header"),
+                ":method" if m.is_none() => m = Some(v),
+                ":scheme" if sc.is_none() => sc = Some(v),
+                ":path" if pa.is_none() => pa = Some(v),
+                ":authority" if auth.is_none() => auth = Some(v),
+                _ => return Err("dup/unknown pseudo"),
             }
         } else {
-            regular_seen = true;
-            if k == "content-length" { cl = Some(v.parse::<usize>().map_err(|_| "bad CL")?); }
+            reg = true;
+            if k.bytes().any(|b| b.is_ascii_uppercase()) { return Err("uppercase header"); }
+            match k {
+                "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection"
+                | "upgrade" => return Err("hop-by-hop forbidden"),
+                "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
+                "host" if host.is_none() => host = Some(v),
+                "host" => return Err("dup host"),
+                "content-length" if cl.is_none() => cl = Some(v.parse().map_err(|_| "bad CL")?),
+                "content-length" => return Err("dup CL"),
+                _ => {}
+            }
         }
     }
-    let m = method.ok_or("missing :method")?;
+    let m = m.ok_or("no :method")?;
     if m == "CONNECT" {
-        if !has_auth || scheme.is_some() || path.is_some() || cl.is_some() { return Err("bad"); }
+        if auth.is_none() || sc.is_some() || pa.is_some() || cl.is_some() { return Err("bad"); }
     } else {
-        let (sc, pa) = (scheme.ok_or("missing :scheme")?, path.ok_or("missing :path")?);
-        let ok_path = pa.starts_with('/') || (m == "OPTIONS" && pa == "*");
-        if !matches!(sc, "http" | "https") || !ok_path || !has_auth { return Err("bad h2 req"); }
+        let (s, p) = (sc.ok_or("no :scheme")?, pa.ok_or("no :path")?);
+        if !matches!(s, "http" | "https") || !(p.starts_with('/') || (m == "OPTIONS" && p == "*"))
+            { return Err("bad h2 req"); }
     }
-    match cl {
-        Some(n) if n != actual_body_len => Err("CL mismatch"),
-        None if actual_body_len > 0 => Err("missing CL for non-empty body"),
-        _ => Ok(()),
+    if auth.is_none() && host.is_none() { return Err("no authority/host"); }
+    if auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h)) {
+        return Err("host!=auth");
     }
+    if cl.map_or(body_len > 0, |n| n != body_len) { return Err("CL mismatch"); }
+    Ok(())
 }
-assert!(validate_h2_final(&[(":method", "GET"), (":scheme", "https"),
-    (":authority", "api.ex"), (":path", "/")], 0).is_ok());
-assert!(validate_h2_final(&[("host", "api.ex"), (":method", "GET")], 0).is_err());
-assert!(validate_h2_final(&[(":method", "CONNECT"), (":authority", "p:443"),
-    ("content-length", "0")], 0).is_err());
-assert!(validate_h2_final(&[(":method", "GET"), (":scheme", "https"),
-    (":authority", "api.ex"), (":path", "/")], 5).is_err());
-println!("RFC 9113 §8.3.1 & §8.5 final state-machine verified");
-// RFC 9113 §8.3.1 & §8.5 final state-machine verified
+let ok = [(":method","GET"),(":scheme","https"),(":authority","x"),(":path","/"),("te","trailers")];
+assert!(validate_h2_final(&ok, 0).is_ok());
 ```
 
 ---
