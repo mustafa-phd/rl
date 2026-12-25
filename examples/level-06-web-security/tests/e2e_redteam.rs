@@ -460,7 +460,7 @@ async fn redteam_01_alg_none_jwt_bypass_is_rejected() {
     let signed_none_token = format!("{signing_input}.{valid_mac}");
     assert_eq!(
         validate_jwt_hs256(&signed_none_token, &state.jwt_key, &policy),
-        Err(JwtError::AlgNoneForbidden("none".to_string()))
+        Err(JwtError::AlgNoneForbidden("none".into()))
     );
     let req_signed_none = Request::builder()
         .uri("/invoices/9001")

@@ -2,12 +2,14 @@
 
 use super::{
     DEFAULT_JWT_MAX_LEEWAY_SECS, DEFAULT_JWT_MAX_TOKEN_AGE_SECS, DEFAULT_MAX_JWT_CLAIMS_BYTES,
-    JwtError, MAX_DECODED_JWT_CLAIMS_BYTES, deserialize_non_null_string, deserialize_non_null_u64,
+    InlineLabel, JwtError, MAX_DECODED_JWT_CLAIMS_BYTES, deserialize_non_null_string,
+    deserialize_non_null_u64,
 };
 use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use authority_primitives::{HttpsUrl, ValidatedAuthority};
 use serde::{Deserialize, Serialize};
 use stack_buf_primitives::StackScratch;
+use std::borrow::Cow;
 
 /// مطالبة الجمهور (`aud`) وفق RFC 7519 §4.1.3: تدعم نصًا واحدًا أو مصفوفة نصوص (`["api-a", "api-b"]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,11 +44,19 @@ impl JwtAudience {
         }
     }
 
-    /// تمثيل نصي موحّد للعرض في الاستجابات ورسائل الخطأ.
-    pub fn as_display_string(&self) -> String {
+    /// تمثيل نصي موحّد للعرض في الاستجابات ورسائل الخطأ مع استعارة [`Self::Single`] دون نسخ.
+    pub fn as_display_string(&self) -> Cow<'_, str> {
         match self {
-            Self::Single(aud) => aud.clone(),
-            Self::Multiple(auds) => auds.join(","),
+            Self::Single(aud) => Cow::Borrowed(aud.as_str()),
+            Self::Multiple(auds) => Cow::Owned(auds.join(",")),
+        }
+    }
+
+    /// يبني ملصقًا مضمَّنًا على المكدّس ([`InlineLabel`]) بصفر تخصيصات كومة لرسائل الخطأ.
+    pub fn to_inline_label(&self) -> InlineLabel {
+        match self {
+            Self::Single(aud) => InlineLabel::from_str_trunc(aud),
+            Self::Multiple(auds) => InlineLabel::from_joined(auds, ","),
         }
     }
 }
@@ -338,15 +348,15 @@ pub fn decode_and_validate_jwt_claims(
 
     if claims.iss != policy.expected_iss {
         return Err(JwtError::InvalidIssuer {
-            expected: policy.expected_iss.to_string(),
-            actual: claims.iss,
+            expected: InlineLabel::from_str_trunc(policy.expected_iss),
+            actual: InlineLabel::from_str_trunc(&claims.iss),
         });
     }
 
     if !claims.aud.contains(policy.expected_aud) {
         return Err(JwtError::InvalidAudience {
-            expected: policy.expected_aud.to_string(),
-            actual: claims.aud.as_display_string(),
+            expected: InlineLabel::from_str_trunc(policy.expected_aud),
+            actual: claims.aud.to_inline_label(),
         });
     }
 

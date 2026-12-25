@@ -207,7 +207,7 @@ async fn me(user: AuthenticatedUser) -> Json<MeResponse> {
     Json(MeResponse {
         sub: claims.sub,
         iss: claims.iss,
-        aud: claims.aud.as_display_string(),
+        aud: claims.aud.as_display_string().into_owned(),
         jti: claims.jti.unwrap_or_default(),
     })
 }

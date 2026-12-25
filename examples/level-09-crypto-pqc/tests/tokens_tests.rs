@@ -59,8 +59,8 @@ fn jws_hs256_rejects_unpinned_kid() {
     assert_eq!(
         verify_jws_hs256(token.as_str(), &key, &policy),
         Err(TokenError::Jwt(JwtError::UnpinnedKeyId {
-            expected: PINNED_KID.to_string(),
-            actual: "../../etc/passwd".to_string(),
+            expected: PINNED_KID.into(),
+            actual: "../../etc/passwd".into(),
         }))
     );
 }
@@ -89,8 +89,8 @@ fn jws_hs256_with_typ_validates_matching_and_rejects_mismatching_or_missing_typ(
     assert_eq!(
         verify_jws_hs256_with_typ(jwt_token.as_str(), &key, &policy, Some("at+jwt")),
         Err(TokenError::Jwt(JwtError::InvalidTokenType {
-            expected: "at+jwt".to_string(),
-            actual: Some("JWT".to_string()),
+            expected: "at+jwt".into(),
+            actual: Some("JWT".into()),
         }))
     );
 
@@ -99,7 +99,7 @@ fn jws_hs256_with_typ_validates_matching_and_rejects_mismatching_or_missing_typ(
     assert_eq!(
         verify_jws_hs256_with_typ(no_typ_token.as_str(), &key, &policy, Some("at+jwt")),
         Err(TokenError::Jwt(JwtError::InvalidTokenType {
-            expected: "at+jwt".to_string(),
+            expected: "at+jwt".into(),
             actual: None,
         }))
     );

@@ -1112,6 +1112,7 @@ name = "graphql-guard-primitives"
 version = "0.1.0"
 dependencies = [
  "rl-test-utils",
+ "stack-buf-primitives",
  "thiserror 2.0.21",
  "ttl-store",
  "zeroize",

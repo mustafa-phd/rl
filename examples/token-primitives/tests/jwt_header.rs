@@ -45,7 +45,7 @@ fn decode_and_validate_rejects_crit_null_and_empty_crit() {
     let policy = JwtHeaderPolicy::strict_single_alg(&["HS256"], Some("JWT"));
     assert_eq!(
         validate_jwt_header(&empty_hdr, &policy),
-        Err(JwtError::UnsupportedCriticalHeader(vec![]))
+        Err(JwtError::UnsupportedCriticalHeader("".into()))
     );
 
     // Unsupported `crit` extension must fail closed
@@ -53,7 +53,7 @@ fn decode_and_validate_rejects_crit_null_and_empty_crit() {
     let b64_hdr = decode_jwt_header(&b64_crit_b64).unwrap();
     assert_eq!(
         validate_jwt_header(&b64_hdr, &policy),
-        Err(JwtError::UnsupportedCriticalHeader(vec!["b64".to_string()]))
+        Err(JwtError::UnsupportedCriticalHeader("b64".into()))
     );
 
     // Absent `crit` deserializes to None and passes
@@ -77,8 +77,8 @@ fn validate_typ_is_case_insensitive_at_jwt() {
     assert_eq!(
         validate_jwt_header(&wrong_hdr, &policy),
         Err(JwtError::InvalidTokenType {
-            expected: "at+jwt".to_string(),
-            actual: Some("id_token".to_string()),
+            expected: "at+jwt".into(),
+            actual: Some("id_token".into()),
         })
     );
 }
@@ -132,14 +132,14 @@ fn algorithm_policy_empty_allowlist_fails_closed_and_blocks_none_first() {
         let hdr = decode_jwt_header(&base64url_encode(hdr_json.as_bytes())).unwrap();
         assert_eq!(
             validate_jwt_header(&hdr, &empty_policy),
-            Err(JwtError::DisallowedAlgorithm(alg.to_string()))
+            Err(JwtError::DisallowedAlgorithm(alg.into()))
         );
     }
 
     let none_hdr = decode_jwt_header(&base64url_encode(br#"{"alg":"none","typ":"JWT"}"#)).unwrap();
     assert_eq!(
         validate_jwt_header(&none_hdr, &empty_policy),
-        Err(JwtError::AlgNoneForbidden("none".to_string()))
+        Err(JwtError::AlgNoneForbidden("none".into()))
     );
 }
 
@@ -174,8 +174,8 @@ fn validate_typ_normalizes_application_media_type_prefix() {
         assert_eq!(
             validate_jwt_header(&hdr, &policy),
             Err(JwtError::InvalidTokenType {
-                expected: "at+jwt".to_string(),
-                actual: Some(bad_typ.to_string()),
+                expected: "at+jwt".into(),
+                actual: Some(bad_typ.into()),
             }),
             "expected typ '{bad_typ}' to be rejected"
         );
@@ -402,12 +402,12 @@ fn validate_jwt_header_rejects_trimmed_none_empty_whitespace_and_control_alg() {
         };
         assert_eq!(
             validate_jwt_header(&hdr, &empty_allowlist),
-            Err(JwtError::AlgNoneForbidden(none_variant.to_string())),
+            Err(JwtError::AlgNoneForbidden(none_variant.into())),
             "expected empty AllowList to reject '{none_variant:?}' as AlgNoneForbidden"
         );
         assert_eq!(
             validate_jwt_header(&hdr, &allowlist),
-            Err(JwtError::AlgNoneForbidden(none_variant.to_string())),
+            Err(JwtError::AlgNoneForbidden(none_variant.into())),
             "expected AllowList to reject '{none_variant:?}' as AlgNoneForbidden"
         );
     }
@@ -434,12 +434,12 @@ fn validate_jwt_header_rejects_trimmed_none_empty_whitespace_and_control_alg() {
         };
         assert_eq!(
             validate_jwt_header(&hdr, &empty_allowlist),
-            Err(JwtError::DisallowedAlgorithm(bad_alg.to_string())),
+            Err(JwtError::DisallowedAlgorithm(bad_alg.into())),
             "expected empty AllowList to reject malformed alg '{bad_alg:?}'"
         );
         assert_eq!(
             validate_jwt_header(&hdr, &allowlist),
-            Err(JwtError::DisallowedAlgorithm(bad_alg.to_string())),
+            Err(JwtError::DisallowedAlgorithm(bad_alg.into())),
             "expected AllowList to reject malformed alg '{bad_alg:?}'"
         );
     }
@@ -519,8 +519,8 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
         crit: None,
     };
     assert_eq!(
-        SafeJwtHeader::try_from_header(&alg_none),
-        Err(JwtError::AlgNoneForbidden("none".to_string()))
+        SafeJwtHeader::try_from_header(alg_none),
+        Err(JwtError::AlgNoneForbidden("none".into()))
     );
 
     let rs256 = JwtHeader {
@@ -532,8 +532,8 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
         crit: None,
     };
     assert_eq!(
-        SafeJwtHeader::try_from_header(&rs256),
-        Err(JwtError::DisallowedAlgorithm("RS256".to_string()))
+        SafeJwtHeader::try_from_header(rs256),
+        Err(JwtError::DisallowedAlgorithm("RS256".into()))
     );
 
     // jku / x5u / crit rejected
@@ -546,7 +546,7 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
         crit: None,
     };
     assert_eq!(
-        SafeJwtHeader::try_from_header(&with_jku),
+        SafeJwtHeader::try_from_header(with_jku),
         Err(JwtError::UntrustedKeyUrl)
     );
 
@@ -559,7 +559,7 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
         crit: None,
     };
     assert_eq!(
-        SafeJwtHeader::try_from_header(&with_x5u),
+        SafeJwtHeader::try_from_header(with_x5u),
         Err(JwtError::UntrustedKeyUrl)
     );
 
@@ -572,8 +572,8 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
         crit: Some(vec!["b64".to_string()]),
     };
     assert_eq!(
-        SafeJwtHeader::try_from_header(&with_crit),
-        Err(JwtError::UnsupportedCriticalHeader(vec!["b64".to_string()]))
+        SafeJwtHeader::try_from_header(with_crit),
+        Err(JwtError::UnsupportedCriticalHeader("b64".into()))
     );
 
     let with_bad_kid = JwtHeader {
@@ -585,7 +585,7 @@ fn safe_jwt_header_pins_hs256_and_rejects_unsafe_fields() {
         crit: None,
     };
     assert_eq!(
-        SafeJwtHeader::try_from_header(&with_bad_kid),
+        SafeJwtHeader::try_from_header(with_bad_kid),
         Err(JwtError::UnsafeKid)
     );
 }

@@ -5,10 +5,10 @@ use super::JwtHeader;
 use super::{
     AlgorithmPolicy, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
-    DEFAULT_MAX_JWT_TOKEN_BYTES, JwtClaims, JwtError, JwtHeaderPolicy, JwtValidationPolicy,
-    KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader, decode_and_validate_jwt_claims,
-    decode_jwt_header_into, normalize_jwt_typ, validate_jwt_header_ref, validate_jwt_leeway,
-    validate_safe_kid,
+    DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtClaims, JwtError, JwtHeaderPolicy,
+    JwtValidationPolicy, KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
+    decode_and_validate_jwt_claims, decode_jwt_header_into, normalize_jwt_typ,
+    validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
 };
 use crate::encoding::{
     base64url_decode_fixed, base64url_decoded_len_exact, base64url_encode_into,
@@ -192,8 +192,8 @@ pub fn sign_jwt_hs256(
         && normalize_jwt_typ(typ).is_none()
     {
         return Err(JwtError::InvalidTokenType {
-            expected: "valid RFC 7515/9068 typ".to_owned(),
-            actual: Some(typ.to_owned()),
+            expected: InlineLabel::from_str_trunc("valid RFC 7515/9068 typ"),
+            actual: Some(InlineLabel::from_str_trunc(typ)),
         });
     }
     let header = BorrowedJwtHeader {
@@ -280,8 +280,8 @@ pub fn verify_jwt_hs256(
         let actual_kid = header.kid().ok_or(JwtError::MissingKeyId)?;
         if actual_kid != pinned_kid {
             return Err(JwtError::UnpinnedKeyId {
-                expected: pinned_kid.to_string(),
-                actual: actual_kid.to_string(),
+                expected: InlineLabel::from_str_trunc(pinned_kid),
+                actual: InlineLabel::from_str_trunc(actual_kid),
             });
         }
         validate_safe_kid(actual_kid)?;
@@ -349,7 +349,7 @@ mod tests {
             let signed_none = sign_jwt_hs256_with_unvalidated_header(&key, &hdr, &claims).unwrap();
             assert_eq!(
                 verify_jwt_hs256(signed_none.as_str(), &key, &policy),
-                Err(JwtError::AlgNoneForbidden(none_alg.to_string()))
+                Err(JwtError::AlgNoneForbidden(none_alg.into()))
             );
         }
 
@@ -366,7 +366,7 @@ mod tests {
             let forged = sign_jwt_hs256_with_unvalidated_header(&key, &hdr, &claims).unwrap();
             assert_eq!(
                 verify_jwt_hs256(forged.as_str(), &key, &policy),
-                Err(JwtError::DisallowedAlgorithm(bad_alg.to_string()))
+                Err(JwtError::DisallowedAlgorithm(bad_alg.into()))
             );
         }
 
@@ -375,8 +375,8 @@ mod tests {
         assert_eq!(
             verify_jwt_hs256(wrong_kid_tok.as_str(), &key, &policy),
             Err(JwtError::UnpinnedKeyId {
-                expected: "k-2026-01".to_string(),
-                actual: "k-other".to_string(),
+                expected: "k-2026-01".into(),
+                actual: "k-other".into(),
             })
         );
         let no_kid_tok = sign_jwt_hs256(&key, None, Some("JWT"), &claims).unwrap();

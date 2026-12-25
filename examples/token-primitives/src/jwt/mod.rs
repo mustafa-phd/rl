@@ -44,6 +44,7 @@ pub use verify::{
 };
 
 use crate::encoding::base64url_encoded_len;
+pub use stack_buf_primitives::InlineLabel;
 
 /// السقف الأقصى الافتراضي الموحّد لهامش انحراف الساعة في التحقق من `JWT`/`OIDC` (30 ثانية).
 pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;
@@ -90,8 +91,8 @@ pub const DEFAULT_MAX_JWT_TOKEN_BYTES: usize = DEFAULT_MAX_JWT_HEADER_BYTES
     + 1
     + DEFAULT_MAX_JWT_SIGNATURE_BYTES;
 
-/// أخطاء التحقق الموحّد من ترويسة `JWT` وسياستها.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// أخطاء التحقق الموحّد من ترويسة `JWT` وسياستها بصفر تخصيصات كومة (`Copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum JwtError {
     #[error("malformed JWT structure")]
     MalformedToken,
@@ -102,11 +103,11 @@ pub enum JwtError {
     #[error("invalid JSON in JWT header")]
     InvalidJson,
     #[error("JWT algorithm '{0}' is explicitly forbidden")]
-    AlgNoneForbidden(String),
+    AlgNoneForbidden(InlineLabel),
     #[error("JWT algorithm '{0}' is not in the expected allowlist")]
-    DisallowedAlgorithm(String),
-    #[error("unsupported JWT critical header(s): {0:?}")]
-    UnsupportedCriticalHeader(Vec<String>),
+    DisallowedAlgorithm(InlineLabel),
+    #[error("unsupported JWT critical header(s): {0}")]
+    UnsupportedCriticalHeader(InlineLabel),
     #[error("unsafe JWT kid header value")]
     UnsafeKid,
     #[error("untrusted JWT jku/x5u URL")]
@@ -114,17 +115,26 @@ pub enum JwtError {
     #[error("JWT header is missing required 'kid'")]
     MissingKeyId,
     #[error("unpinned JWT kid '{actual}' (expected '{expected}')")]
-    UnpinnedKeyId { expected: String, actual: String },
+    UnpinnedKeyId {
+        expected: InlineLabel,
+        actual: InlineLabel,
+    },
     #[error("JWT signature verification failed")]
     InvalidSignature,
     #[error("JWT issuer mismatch: expected '{expected}', got '{actual}'")]
-    InvalidIssuer { expected: String, actual: String },
+    InvalidIssuer {
+        expected: InlineLabel,
+        actual: InlineLabel,
+    },
     #[error("JWT audience mismatch: expected '{expected}', got '{actual}'")]
-    InvalidAudience { expected: String, actual: String },
+    InvalidAudience {
+        expected: InlineLabel,
+        actual: InlineLabel,
+    },
     #[error("invalid JWT typ header: expected '{expected}', got {actual:?}")]
     InvalidTokenType {
-        expected: String,
-        actual: Option<String>,
+        expected: InlineLabel,
+        actual: Option<InlineLabel>,
     },
     #[error("JWT clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
     ExcessiveLeeway {

@@ -12,6 +12,13 @@
 //!    (`from_lower_hex` / `try_encode_lower_hex`) وشرائح فرعية مفحوصة `slice` وقراءة `as_str` في `O(1)`.
 //! 4. [`StackScratch`]: مخزن مكدّس غير مهيّأ (`MaybeUninit<u8>`) بسعة ثابتة `N` يهيّئ البادئة
 //!    المطلوبة فقط بدل تصفير `[0u8; N]` بالكامل، ويصفّر الجزء المهيّأ فقط بـ [`volatile_zeroize`] عند الإسقاط.
+//! 5. [`InlineLabel`]: ملصق نصي `UTF-8` مضغوط على المكدّس (`Copy`، 48 بايتًا) بلا أي شيفرة `unsafe`
+//!    بقصّ آمن على حدود `UTF-8` لأخطاء ما قبل المصادقة بصفر تخصيصات كومة.
+
+#[forbid(unsafe_code)]
+mod inline_label;
+
+pub use inline_label::{INLINE_LABEL_CAP, InlineLabel};
 
 use core::error::Error;
 use core::fmt::{self, Write};

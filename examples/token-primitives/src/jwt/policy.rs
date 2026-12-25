@@ -1,6 +1,6 @@
 //! سياسات التحقق من ترويسات `JWT`، فحص `kid`، تطبيع `typ`، وقائمة سماح روابط `jku`/`x5u`.
 
-use super::{JwtError, JwtHeader, JwtHeaderRef};
+use super::{InlineLabel, JwtError, JwtHeader, JwtHeaderRef};
 use authority_primitives::{AuthorityHost, HttpsUrl, ValidatedAuthority};
 
 /// سياسة التحقق من خوارزمية التوقيع `alg` في ترويسة `JWT`.
@@ -129,24 +129,24 @@ pub fn normalize_jwt_typ(typ: &str) -> Option<&str> {
 
 #[cold]
 fn alg_none_error(alg: &str) -> JwtError {
-    JwtError::AlgNoneForbidden(alg.to_owned())
+    JwtError::AlgNoneForbidden(InlineLabel::from_str_trunc(alg))
 }
 
 #[cold]
 fn disallowed_alg_error(alg: &str) -> JwtError {
-    JwtError::DisallowedAlgorithm(alg.to_owned())
+    JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(alg))
 }
 
 #[cold]
 fn unsupported_crit_error(crit: &[impl AsRef<str>]) -> JwtError {
-    JwtError::UnsupportedCriticalHeader(crit.iter().map(|s| s.as_ref().to_owned()).collect())
+    JwtError::UnsupportedCriticalHeader(InlineLabel::from_joined(crit, ", "))
 }
 
 #[cold]
 fn invalid_typ_error(expected: &str, actual: Option<&str>) -> JwtError {
     JwtError::InvalidTokenType {
-        expected: expected.to_owned(),
-        actual: actual.map(str::to_owned),
+        expected: InlineLabel::from_str_trunc(expected),
+        actual: actual.map(InlineLabel::from_str_trunc),
     }
 }
 

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use token_primitives::InlineLabel;
 use token_primitives::{JwtAudience as Audience, JwtError, constant_time_eq};
 
 use super::jwt::validate_temporal_and_max_ttl;
@@ -122,15 +123,15 @@ pub fn validate_oidc_claims(
 
     if claims.iss != policy.expected_iss {
         return Err(OidcError::Jwt(JwtError::InvalidIssuer {
-            expected: policy.expected_iss.to_owned(),
-            actual: claims.iss.to_owned(),
+            expected: InlineLabel::from_str_trunc(policy.expected_iss),
+            actual: InlineLabel::from_str_trunc(&claims.iss),
         }));
     }
 
     if !claims.aud.contains(policy.expected_aud) {
         return Err(OidcError::Jwt(JwtError::InvalidAudience {
-            expected: policy.expected_aud.to_owned(),
-            actual: claims.aud.as_display_string(),
+            expected: InlineLabel::from_str_trunc(policy.expected_aud),
+            actual: claims.aud.to_inline_label(),
         }));
     }
 

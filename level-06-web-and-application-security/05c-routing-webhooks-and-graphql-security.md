@@ -421,7 +421,7 @@ let _forged = authz::ActorContext { id: "root", role: authz::Role::Admin };
 // E0451: field `id` of struct `ActorContext` is private
 ```
 
-**لماذا يفشل؟** إغلاق الحقول داخل `mod authz` وختم `SessionVerifier` عبر `mod sealed` يعني أن أي دالة تستقبل `ActorContext<'a>` تضمن وقت الترجمة أن الهوية والرتبة صُدِقتا فعلًا من `AuthIssuer` قبل انتهاء صلاحية الجلسة.
+**لماذا يفشل؟** إغلاق الحقول داخل `mod authz` وختم `SessionVerifier` عبر `mod sealed` يعني أن أي دالة تستقبل `ActorContext<'a>` تضمن وقت الترجمة أن الهوية والرتبة صُدِقتا فعلًا من `AuthIssuer` قبل انتهاء صلاحية الجلسة؛ وفي حزم الإنتاج تُوحَّد هذه البنية عبر `ttl_store::SessionVerifier` و`ttl_store::AuthIssuer` فوق `BlindedSessionRegistry` مع البناء الآمن `AuthIssuer::try_new()`.
 
 ---
 
@@ -583,7 +583,9 @@ println!("GraphQL depth & alias limits verified");
 2. **الساحات المسطّحة على المكدس (`arena.rs`):** تستبدل `DocumentArena` كل `Vec` داخل العقدة بـ `CopyHybridVec` متجاور لحدود التكلفة المتغيّرة (`var_cost_terms`) وانتشارات المقاطع (`spreads`)، بينما يحتفظ كل `SelectionSummary` (من نوع `Copy`) بشريحتين مضغوطتين فقط `ArenaSlice { start: u32, len: u32 }`. وبسبب ترتيب التحليل البعدي على مكدس صريح، يتم دمج الأبناء في موضعهم داخل الساحة بزمن `O(1)` وبصفر تخصيصات كومة.
 3. **الإنهاء المبكّر أثناء التحليل (`parser.rs`):** يرفض `parse_document` فورًا عند تجاوز `max_operations` (`OperationLimitExceeded`) أو `max_fragments` (`FragmentLimitExceeded`)، ويراكم التكلفة الساكنة الجارية للعمليات ليقطع الاستعلام المتضخم مبكّرًا بـ `CostExceeded` قبل إتمام تحليل بقية المستند.
 4. **طوبولوجيا خطية `O(V + E)` مرّة واحدة (`eval.rs`):** تفصل `analyze_fragment_topology` التحقق الهيكلي (الدورات، الانتشارات المفقودة، قنابل المقاطع الماسية، العمق، الأسماء المستعارة، والتكلفة الساكنة) وتُجريه **مرّة واحدة للوثيقة كاملة**؛ أما العمليات التي تحوي قيمًا افتراضية مختلفة للمتغيرات فتقيّم المقاطع المعتمدة على المتغيرات فقط (`has_var_cost`) عبر ذاكرة مؤقتة موسومة بجيل العملية (`op_gen: u32`) دون إعادة تصفير `frag_states` بين العمليات.
-5. **خرائط متغيرات مستعارة وأخطاء `Copy` (`mod.rs` و`policy.rs`):** تقبل `validate_graphql_document_with_variables<K, S>` أي مفتاح يحقّق `K: Borrow<str> + Eq + Hash` مع أي `S: BuildHasher` (مثل `&HashMap<&str, usize>`)، وتُعيد أخطاء `GraphQlGuardError` من نوع `Copy` مع `InlineLabel` مضمَّن على المكدس، بالإضافة إلى `sanitize_graphql_error` التي تحجب تلميحات `Did you mean ...` بشريحة مستعارة `&str` وحجب أي حقل يبدأ بـ `__` عدا `__typename`.
+5. **خرائط مستعارة وأخطاء `Copy` (`mod.rs` و`policy.rs`):** تقبل `validate_graphql_document_with_variables<K, S>` مفاتيح `K: Borrow<str> + Eq + Hash`، وتُعيد `GraphQlGuardError` من نوع `Copy` مع `InlineLabel` الموحّد من `stack-buf-primitives` (`#![no_std]` بسعة 48 بايتًا وبتر `UTF-8` آمن)، كما تحجب `sanitize_graphql_error` تلميحات `Did you mean ...` وحقول `__*` عدا `__typename`.
+
+أما مصدّر الجلسات المختوم في `authz.rs` (ونظيره في `level-06-web-security`) فيفوّض مباشرة إلى `ttl_store::AuthIssuer` و`ttl_store::SessionVerifier` (خلف ميزة `keyed`) فوق `BlindedSessionRegistry` عبر `try_new()` دون تكرار شيفرة التسجيل والتحقق والتصفير.
 
 ---
 

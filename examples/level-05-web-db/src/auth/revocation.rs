@@ -4,18 +4,19 @@ use crate::key_domains::JwtRevocationDomain;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use thiserror::Error;
+use token_primitives::InlineLabel;
 use token_primitives::{DEFAULT_JWT_MAX_LEEWAY_SECS, JwtError};
 use ttl_store::keyed::{BlindedKey, KeyBlinder};
 use ttl_store::{BoundedTtlStore, OverflowPolicy, TtlEntry};
 use zeroize::ZeroizeOnDrop;
 
-/// أخطاء قائمة إلغاء الرموز (`jti` Denylist).
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// أخطاء قائمة إلغاء الرموز (`jti` Denylist) بصفر تخصيصات كومة (`Copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum RevocationError {
     #[error(transparent)]
     InvalidLeeway(#[from] JwtError),
     #[error("token jti '{0}' has been revoked")]
-    TokenRevoked(String),
+    TokenRevoked(InlineLabel),
     #[error("token jti claim is missing or empty")]
     MissingJti,
     #[error(
@@ -46,7 +47,9 @@ pub(super) fn enforce_jti_revocation(
         return Err(RevocationError::MissingJti);
     }
     if revocations.is_revoked_at(jti, now_unix.saturating_sub(leeway_secs)) {
-        return Err(RevocationError::TokenRevoked(jti.to_string()));
+        return Err(RevocationError::TokenRevoked(InlineLabel::from_str_trunc(
+            jti,
+        )));
     }
     Ok(())
 }

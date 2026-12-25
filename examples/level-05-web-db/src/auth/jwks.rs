@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use ed25519_dalek::VerifyingKey;
 use thiserror::Error;
 use token_primitives::{
-    CanonicalEd25519Key, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, JwtClaims,
-    JwtError, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
+    CanonicalEd25519Key, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel,
+    JwtClaims, JwtError, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -20,23 +20,23 @@ use super::jwt::{
 };
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
-/// أخطاء مخزن ومحقّق مفاتيح `JWKS`.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// أخطاء مخزن ومحقّق مفاتيح `JWKS` بصفر تخصيصات كومة (`Copy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum JwksError {
     #[error(transparent)]
     InvalidKeyId(#[from] JwtError),
     #[error("JWT header is missing required 'kid'")]
     MissingKeyId,
     #[error("unknown JWT key id '{0}'")]
-    UnknownKeyId(String),
+    UnknownKeyId(InlineLabel),
     #[error("JWKS refresh returned an empty key set")]
     EmptyJwks,
     #[error("JWKS refresh contains duplicate key id '{0}'")]
-    DuplicateKeyId(String),
+    DuplicateKeyId(InlineLabel),
     #[error("JWKS entry contains a weak or non-canonical Ed25519 public key")]
     InvalidPublicKey,
     #[error("JWKS refresh failed: {0}")]
-    RefreshFailed(String),
+    RefreshFailed(InlineLabel),
 }
 
 /// الخوارزمية غير المتماثلة المثبّتة لمفتاح داخل مجموعة `JWKS` (تُقرأ من المفتاح الموثوق لا من ترويسة الرمز).
@@ -194,7 +194,9 @@ fn build_validated_jwks_map(
     let mut keys = HashMap::with_capacity(entries.len());
     for entry in entries {
         if keys.contains_key(&entry.kid) {
-            return Err(JwksError::DuplicateKeyId(entry.kid));
+            return Err(JwksError::DuplicateKeyId(InlineLabel::from_str_trunc(
+                &entry.kid,
+            )));
         }
         let material = JwkKeyMaterial {
             alg: entry.alg,
@@ -297,7 +299,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
                 max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
             }));
         }
-        let (kid, alg) = {
+        let (kid_buf, kid_len, alg_buf, alg_len) = {
             let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
             let header =
                 token_primitives::decode_jwt_header_into(parts.header_b64, &mut header_buf)?;
@@ -312,8 +314,8 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             if let Some(pinned_kid) = policy.pinned_kid {
                 if kid != pinned_kid {
                     return Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
-                        expected: pinned_kid.to_string(),
-                        actual: kid.to_string(),
+                        expected: InlineLabel::from_str_trunc(pinned_kid),
+                        actual: InlineLabel::from_str_trunc(kid),
                     }));
                 }
                 token_primitives::validate_safe_kid(kid)?;
@@ -325,22 +327,42 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
                 return Self::verify_with_entry(parts, header.alg(), entry, policy, revocations);
             }
 
-            (kid.to_owned(), header.alg().to_owned())
+            let kid_bytes = kid.as_bytes();
+            if kid_bytes.len() > 128 {
+                return Err(JwtError::UnsafeKid.into());
+            }
+            let mut kid_buf = [0u8; 128];
+            kid_buf[..kid_bytes.len()].copy_from_slice(kid_bytes);
+
+            let alg_bytes = header.alg().as_bytes();
+            if alg_bytes.len() > 16 {
+                return Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
+                    header.alg(),
+                ))
+                .into());
+            }
+            let mut alg_buf = [0u8; 16];
+            alg_buf[..alg_bytes.len()].copy_from_slice(alg_bytes);
+            (kid_buf, kid_bytes.len(), alg_buf, alg_bytes.len())
         };
+        let kid = std::str::from_utf8(&kid_buf[..kid_len]).map_err(|_| JwtError::UnsafeKid)?;
+        let alg = std::str::from_utf8(&alg_buf[..alg_len]).map_err(|_| JwtError::InvalidJson)?;
 
         // المسار البطيء (kid مجهول): تسلسل أحادي الرحلة عبر tokio::sync::Mutex دون حجب القارئين.
         let mut last_refresh = self.refresh_gate.lock().await;
 
         let latest = Arc::clone(&*self.keys_tx.borrow());
-        if let Some(entry) = latest.get(&kid) {
+        if let Some(entry) = latest.get(kid) {
             drop(last_refresh);
-            return Self::verify_with_entry(parts, &alg, entry, policy, revocations);
+            return Self::verify_with_entry(parts, alg, entry, policy, revocations);
         }
 
         if let Some(last_ts) = *last_refresh
             && self.clock.now().saturating_duration_since(last_ts) < self.cooldown
         {
-            return Err(AuthError::Jwks(JwksError::UnknownKeyId(kid)));
+            return Err(AuthError::Jwks(JwksError::UnknownKeyId(
+                InlineLabel::from_str_trunc(kid),
+            )));
         }
 
         // أمان ضد الإلغاء مقابل تضخيم الفشل: لا نسجّل وقت التبريد قبل `.await` (فإلغاء المستقبل
@@ -359,11 +381,11 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         self.keys_tx.send_replace(Arc::clone(&new_snapshot));
         drop(last_refresh);
 
-        let entry = new_snapshot
-            .get(&kid)
-            .ok_or(AuthError::Jwks(JwksError::UnknownKeyId(kid)))?;
+        let entry = new_snapshot.get(kid).ok_or_else(|| {
+            AuthError::Jwks(JwksError::UnknownKeyId(InlineLabel::from_str_trunc(kid)))
+        })?;
 
-        Self::verify_with_entry(parts, &alg, entry, policy, revocations)
+        Self::verify_with_entry(parts, alg, entry, policy, revocations)
     }
 
     fn verify_with_entry(
@@ -376,7 +398,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
         if header_alg != entry.alg.as_str() {
             return Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
-                header_alg.to_owned(),
+                InlineLabel::from_str_trunc(header_alg),
             )));
         }
 

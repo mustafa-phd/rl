@@ -1,9 +1,11 @@
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use std::borrow::Cow;
+
+use rl_alloc_counter::{AllocDelta, CountingAllocator, assert_zero_allocs};
 use token_primitives::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
-    Hs256Key, HttpsUrl, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy,
+    Hs256Key, HttpsUrl, InlineLabel, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy,
     JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER,
     PasetoLocalKey, PrimitiveError, SafeJwtHeader, SignatureRequirement, ValidatedAuthority,
     base64url_decode_fixed, base64url_decoded_len_validated, base64url_encode, compute_hs256_mac,
@@ -11,7 +13,8 @@ use token_primitives::{
     decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
     derive_pkce_s256_challenge, hex_encode_into, is_allowed_https_url,
     is_allowed_https_url_with_ports, open_paseto_v4_local, seal_paseto_v4_local, sign_jwt_hs256,
-    split_jwt_parts, validate_jwt_header_ref, verify_jwt_hs256, verify_pkce_s256,
+    split_jwt_parts, validate_jwt_header, validate_jwt_header_ref, verify_jwt_hs256,
+    verify_pkce_s256,
 };
 
 #[global_allocator]
@@ -763,15 +766,165 @@ fn assert_safe_jwt_header_try_from_owned_zero_allocs() {
         x5u: None,
         crit: None,
     };
-    let (safe_res, delta) = measure_allocs(|| SafeJwtHeader::try_from(header));
-    let safe = safe_res.expect("valid owned JwtHeader should convert to SafeJwtHeader");
+    let safe = assert_zero_allocs(&ALLOC, "SafeJwtHeader::try_from_header owned move", || {
+        SafeJwtHeader::try_from_header(header)
+    })
+    .expect("valid owned JwtHeader should convert to SafeJwtHeader");
     assert_eq!(safe.alg(), "HS256");
     assert_eq!(safe.typ(), Some("JWT"));
     assert_eq!(safe.kid(), Some("hs256-k1"));
+
+    let single_aud = JwtAudience::from("billing-api");
+    let display = assert_zero_allocs(&ALLOC, "JwtAudience::Single as_display_string", || {
+        single_aud.as_display_string()
+    });
+    assert!(matches!(display, Cow::Borrowed("billing-api")));
+}
+
+fn assert_jwt_preauth_error_rejections_zero_allocs() {
+    fn assert_copy_error<E: Copy + Send + Sync + std::error::Error + 'static>() {}
+    assert_copy_error::<JwtError>();
+
+    let header_policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
+    let mut stack_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
+
+    // 1. alg:none rejection
+    let alg_none_b64 = base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
+    let err = assert_zero_allocs(&ALLOC, "jwt preauth AlgNoneForbidden", || {
+        let hdr = decode_jwt_header_into(&alg_none_b64, &mut stack_buf)?;
+        validate_jwt_header_ref(&hdr, &header_policy)
+    });
+    assert_eq!(err, Err(JwtError::AlgNoneForbidden("none".into())));
+
+    // 2. DisallowedAlgorithm with >48-byte attacker label truncates on the stack with 0 allocs
+    let long_alg = "A".repeat(80);
+    let long_alg_json = format!(r#"{{"alg":"{long_alg}","typ":"JWT"}}"#);
+    let long_alg_b64 = base64url_encode(long_alg_json.as_bytes());
+    let err = assert_zero_allocs(&ALLOC, "jwt preauth DisallowedAlgorithm long", || {
+        let hdr = decode_jwt_header_into(&long_alg_b64, &mut stack_buf)?;
+        validate_jwt_header_ref(&hdr, &header_policy)
+    });
     assert_eq!(
-        delta,
-        AllocDelta::ZERO,
-        "TryFrom<JwtHeader> for SafeJwtHeader must move typ/kid with 0 heap allocations: {delta:?}"
+        err,
+        Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
+            &long_alg
+        )))
+    );
+
+    // 3. InvalidTokenType rejection
+    let bad_typ_b64 = base64url_encode(br#"{"alg":"HS256","typ":"id_token"}"#);
+    let err = assert_zero_allocs(&ALLOC, "jwt preauth InvalidTokenType", || {
+        let hdr = decode_jwt_header_into(&bad_typ_b64, &mut stack_buf)?;
+        validate_jwt_header_ref(&hdr, &header_policy)
+    });
+    assert_eq!(
+        err,
+        Err(JwtError::InvalidTokenType {
+            expected: "JWT".into(),
+            actual: Some("id_token".into()),
+        })
+    );
+
+    // 4. UnsupportedCriticalHeader rejection (no Vec<String> allocation)
+    let crit_b64 = base64url_encode(br#"{"alg":"HS256","typ":"JWT","crit":["b64","exp"]}"#);
+    let crit_hdr = decode_jwt_header(&crit_b64).unwrap();
+    let err = assert_zero_allocs(&ALLOC, "jwt preauth UnsupportedCriticalHeader", || {
+        validate_jwt_header(&crit_hdr, &header_policy)
+    });
+    assert_eq!(
+        err,
+        Err(JwtError::UnsupportedCriticalHeader("b64, exp".into()))
+    );
+
+    // 5. UnpinnedKeyId via verify_jwt_hs256 rejects with 0 allocs (stack header decode + InlineLabel)
+    let key = Hs256Key::new([0x5Au8; 32]);
+    let base_claims = JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: JwtAudience::from("billing-api"),
+        jti: Some("jti-1".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+    let pinned_policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    )
+    .with_pinned_kid("hs256-k1");
+    let unpinned_tok = sign_jwt_hs256(&key, Some("hs256-other"), Some("JWT"), &base_claims)
+        .expect("sign should succeed");
+    let err = assert_zero_allocs(&ALLOC, "jwt preauth UnpinnedKeyId", || {
+        verify_jwt_hs256(unpinned_tok.as_str(), &key, &pinned_policy)
+    });
+    assert_eq!(
+        err,
+        Err(JwtError::UnpinnedKeyId {
+            expected: "hs256-k1".into(),
+            actual: "hs256-other".into(),
+        })
+    );
+
+    // 6. Multi-audience InlineLabel formatting performs 0 allocs, and InvalidIssuer /
+    //    InvalidAudience rejections allocate 0 bytes for the error payloads themselves.
+    let multi_aud = JwtAudience::Multiple(vec!["svc-a".to_string(), "svc-b".to_string()]);
+    let label = assert_zero_allocs(&ALLOC, "JwtAudience::Multiple to_inline_label", || {
+        multi_aud.to_inline_label()
+    });
+    assert_eq!(label.as_str(), "svc-a,svc-b");
+
+    let claims_policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    );
+    let bad_iss_b64 = base64url_encode(
+        br#"{"sub":"u1","iss":"https://attacker.example","aud":"billing-api","iat":1750000000,"exp":1750000600}"#,
+    );
+    let (iss_err, iss_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims(&bad_iss_b64, &claims_policy));
+    assert_eq!(
+        iss_err,
+        Err(JwtError::InvalidIssuer {
+            expected: "https://auth.example.internal".into(),
+            actual: "https://attacker.example".into(),
+        })
+    );
+    assert_eq!(
+        iss_delta,
+        AllocDelta::new(3, 0),
+        "InvalidIssuer must not allocate beyond the 3 JwtClaims strings: {iss_delta:?}"
+    );
+
+    let ok_multi_aud_b64 = base64url_encode(
+        br#"{"sub":"u1","iss":"https://auth.example.internal","aud":["svc-a","billing-api"],"iat":1750000000,"exp":1750000600}"#,
+    );
+    let (ok_aud, ok_aud_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims(&ok_multi_aud_b64, &claims_policy));
+    assert!(ok_aud.is_ok());
+
+    let bad_aud_b64 = base64url_encode(
+        br#"{"sub":"u1","iss":"https://auth.example.internal","aud":["svc-a","svc-b"],"iat":1750000000,"exp":1750000600}"#,
+    );
+    let (aud_err, aud_delta) =
+        measure_allocs(|| decode_and_validate_jwt_claims(&bad_aud_b64, &claims_policy));
+    assert_eq!(
+        aud_err,
+        Err(JwtError::InvalidAudience {
+            expected: "billing-api".into(),
+            actual: "svc-a,svc-b".into(),
+        })
+    );
+    assert_eq!(
+        aud_delta, ok_aud_delta,
+        "InvalidAudience must allocate 0 bytes beyond deserialized claims: err={aud_delta:?}, ok={ok_aud_delta:?}"
     );
 }
 
@@ -788,6 +941,7 @@ fn token_primitives_allocation_budgets() {
     assert_verify_jwt_hs256_mac_first_and_valid_budgets();
     assert_decode_and_validate_jwt_claims_stack_decode_budget();
     assert_safe_jwt_header_try_from_owned_zero_allocs();
+    assert_jwt_preauth_error_rejections_zero_allocs();
     assert_https_url_allowlist_zero_allocs();
     assert_pkce_hex_and_base64url_len_zero_allocs();
 }

@@ -292,15 +292,15 @@ impl UnverifiedToken {
         }
         if claims.iss != expected_iss {
             return Err(JwtError::InvalidIssuer {
-                expected: expected_iss.to_string(),
-                actual: claims.iss,
+                expected: token_primitives::InlineLabel::from_str_trunc(expected_iss),
+                actual: token_primitives::InlineLabel::from_str_trunc(&claims.iss),
             }
             .into());
         }
         if !claims.aud.contains(expected_aud) {
             return Err(JwtError::InvalidAudience {
-                expected: expected_aud.to_string(),
-                actual: claims.aud.as_display_string(),
+                expected: token_primitives::InlineLabel::from_str_trunc(expected_aud),
+                actual: claims.aud.to_inline_label(),
             }
             .into());
         }

@@ -14,7 +14,8 @@ use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
     DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, Hs256Key,
     JwkEntry, JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy,
-    RevocationList, SystemMonotonicClock, sign_jwt_eddsa, sign_jwt_hs256,
+    RevocationError, RevocationList, SystemMonotonicClock, sign_jwt_eddsa, sign_jwt_eddsa_with_kid,
+    sign_jwt_hs256, verify_jwt_hs256_with_revocation,
 };
 use level_05_web_db::bearer_auth::{AuthenticatedUser, BearerAuthenticator, DEFAULT_AUTH_NOW_UNIX};
 use level_05_web_db::graphql_guard::{
@@ -26,8 +27,8 @@ use level_05_web_db::grpc::{
 };
 use level_05_web_db::grpc_web::{
     CorsCredentialsMode, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy,
-    GrpcWebDecodeLimits, GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef, decode_grpc_web_frames,
-    encode_grpc_web_frames, validate_grpc_web_cors,
+    GrpcWebDecodeLimits, GrpcWebError, GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef,
+    decode_grpc_web_frames, encode_grpc_web_frames, validate_grpc_web_cors,
 };
 use level_05_web_db::rest_patterns::{
     CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, IdempotencyStore, KeysetCursor,
@@ -35,8 +36,8 @@ use level_05_web_db::rest_patterns::{
     is_not_modified, paginate_keyset,
 };
 use level_05_web_db::web::{PrefixError, PrefixLayer};
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
-use token_primitives::JwtError;
+use rl_alloc_counter::{AllocDelta, CountingAllocator, assert_zero_allocs};
+use token_primitives::{InlineLabel, JwtError};
 use tonic::body::BoxBody;
 use tonic::codec::ProstCodec;
 use tonic::codegen::{Bytes, http};
@@ -1253,6 +1254,183 @@ fn assert_prefix_service_bounded_single_buffer_allocs() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+fn assert_preauth_error_rejections_zero_allocs() {
+    fn assert_copy_error<E: Copy + Send + Sync + std::error::Error + 'static>() {}
+    assert_copy_error::<GrpcWebError>();
+    assert_copy_error::<JwksError>();
+    assert_copy_error::<RevocationError>();
+
+    // 1. Invalid gRPC-Web content-type, trailer line/key/value, and CORS origin reject with 0 allocs.
+    let ct_err = assert_zero_allocs(&ALLOC, "grpc-web unsupported content-type", || {
+        GrpcWebContentType::parse("application/json; charset=utf-8")
+    });
+    assert_eq!(
+        ct_err,
+        Err(GrpcWebError::UnsupportedContentType(
+            "application/json; charset=utf-8".into()
+        ))
+    );
+
+    let limits = GrpcWebDecodeLimits::default();
+    let mut bad_line_wire = vec![GRPC_WEB_TRAILER_FLAG];
+    let bad_line = b"malformed-no-colon\r\n";
+    bad_line_wire.extend_from_slice(&(bad_line.len() as u32).to_be_bytes());
+    bad_line_wire.extend_from_slice(bad_line);
+    let line_err = assert_zero_allocs(&ALLOC, "grpc-web malformed trailer line", || {
+        GrpcWebFrameIter::new(&bad_line_wire, limits)
+            .unwrap()
+            .next()
+            .unwrap()
+    });
+    assert_eq!(
+        line_err.unwrap_err(),
+        GrpcWebError::MalformedTrailerLine("malformed-no-colon".into())
+    );
+
+    let mut bad_key_wire = vec![GRPC_WEB_TRAILER_FLAG];
+    let bad_key = b"Bad Key: 0\r\n";
+    bad_key_wire.extend_from_slice(&(bad_key.len() as u32).to_be_bytes());
+    bad_key_wire.extend_from_slice(bad_key);
+    let key_err = assert_zero_allocs(&ALLOC, "grpc-web invalid trailer key", || {
+        GrpcWebFrameIter::new(&bad_key_wire, limits)
+            .unwrap()
+            .next()
+            .unwrap()
+    });
+    assert_eq!(
+        key_err.unwrap_err(),
+        GrpcWebError::InvalidTrailerKey("Bad Key".into())
+    );
+
+    let mut bad_val_wire = vec![GRPC_WEB_TRAILER_FLAG];
+    let bad_val = b"grpc-message: ok\x07bell\r\n";
+    bad_val_wire.extend_from_slice(&(bad_val.len() as u32).to_be_bytes());
+    bad_val_wire.extend_from_slice(bad_val);
+    let val_err = assert_zero_allocs(&ALLOC, "grpc-web invalid trailer value", || {
+        GrpcWebFrameIter::new(&bad_val_wire, limits)
+            .unwrap()
+            .next()
+            .unwrap()
+    });
+    assert_eq!(
+        val_err.unwrap_err(),
+        GrpcWebError::InvalidTrailerValue("grpc-message".into())
+    );
+
+    let cors_err = assert_zero_allocs(&ALLOC, "grpc-web invalid allow-origin", || {
+        GrpcWebCorsPolicy::try_new(
+            "http://evil.example/path",
+            CorsCredentialsMode::AllowCredentials,
+            &["POST"],
+            &["content-type"],
+            &["grpc-status"],
+        )
+    });
+    assert_eq!(
+        cors_err.unwrap_err(),
+        GrpcWebError::InvalidAllowOrigin("http://evil.example/path".into())
+    );
+
+    // 2. Invalid JWKS rejections (unpinned kid, disallowed alg, and cooldown unknown kid) => 0 allocs.
+    let signing_key = Ed25519SigningKey::from_bytes(&[0x33u8; 32]);
+    let entry = JwkEntry::try_ed25519("ed-k1", signing_key.verifying_key()).unwrap();
+    let verifier =
+        JwksVerifier::with_clock(vec![entry], 60, DummyJwksProvider, SystemMonotonicClock).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    let claims = JwtClaims {
+        sub: "user-42".to_string(),
+        iss: "https://auth.example.internal".to_string(),
+        aud: Audience::from("billing-api"),
+        jti: Some("jti-jwks-preauth".to_string()),
+        iat: Some(1_750_000_000),
+        exp: 1_750_000_600,
+        nbf: Some(1_750_000_000),
+    };
+    let policy = JwtValidationPolicy::strict(
+        "https://auth.example.internal",
+        "billing-api",
+        Some("JWT"),
+        1_750_000_100,
+        0,
+        Some(3_600),
+    );
+    let pinned_policy = policy.with_pinned_kid("ed-k1");
+
+    let other_kid_tok = sign_jwt_eddsa_with_kid(&signing_key, "ed-other", &claims).unwrap();
+    let unpinned_err = assert_zero_allocs(&ALLOC, "jwks preauth UnpinnedKeyId", || {
+        rt.block_on(verifier.verify_jwt(other_kid_tok.as_str(), &pinned_policy, None))
+    });
+    assert_eq!(
+        unpinned_err,
+        Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
+            expected: "ed-k1".into(),
+            actual: "ed-other".into(),
+        }))
+    );
+
+    // Prime the cooldown once (returns EmptyJwks from DummyJwksProvider), then verify cooldown
+    // rejection for an unknown kid performs zero heap allocations.
+    let unknown_tok = sign_jwt_eddsa_with_kid(&signing_key, "ed-unknown-flood", &claims).unwrap();
+    assert_eq!(
+        rt.block_on(verifier.verify_jwt(unknown_tok.as_str(), &policy, None)),
+        Err(AuthError::Jwks(JwksError::EmptyJwks))
+    );
+    let cooldown_err = assert_zero_allocs(&ALLOC, "jwks preauth cooldown UnknownKeyId", || {
+        rt.block_on(verifier.verify_jwt(unknown_tok.as_str(), &policy, None))
+    });
+    assert_eq!(
+        cooldown_err,
+        Err(AuthError::Jwks(JwksError::UnknownKeyId(
+            "ed-unknown-flood".into()
+        )))
+    );
+
+    // 3. Revocation check + RevocationError::TokenRevoked performs zero extra heap allocations.
+    let revocations = RevocationList::try_with_max_entries(16).unwrap();
+    revocations.revoke_until("jti-revoked-zero-alloc", 1_750_000_600);
+    let rev_err: Result<(), RevocationError> =
+        assert_zero_allocs(&ALLOC, "revocation lookup + TokenRevoked error", || {
+            if revocations.is_revoked_at("jti-revoked-zero-alloc", 1_750_000_100) {
+                Err(RevocationError::TokenRevoked(InlineLabel::from_str_trunc(
+                    "jti-revoked-zero-alloc",
+                )))
+            } else {
+                Ok(())
+            }
+        });
+    assert_eq!(
+        rev_err,
+        Err(RevocationError::TokenRevoked(
+            "jti-revoked-zero-alloc".into()
+        ))
+    );
+
+    // End-to-end verify_jwt_hs256_with_revocation on a revoked token must not allocate beyond
+    // the 4 owned String fields of JwtClaims (0 extra allocations for TokenRevoked).
+    let hs_key = Hs256Key::new([0x5Au8; 32]);
+    let revoked_claims = JwtClaims {
+        jti: Some("jti-revoked-zero-alloc".to_string()),
+        ..claims
+    };
+    let revoked_tok = sign_jwt_hs256(&hs_key, &revoked_claims).unwrap();
+    let (e2e_res, e2e_delta) = measure_allocs(|| {
+        verify_jwt_hs256_with_revocation(revoked_tok.as_str(), &hs_key, &policy, &revocations)
+    });
+    assert_eq!(
+        e2e_res,
+        Err(AuthError::Revocation(RevocationError::TokenRevoked(
+            "jti-revoked-zero-alloc".into()
+        )))
+    );
+    assert!(
+        e2e_delta.allocs <= 4 && e2e_delta.reallocs == 0,
+        "revoked JWT rejection must not allocate beyond JwtClaims fields: {e2e_delta:?}"
+    );
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -1270,6 +1448,7 @@ fn grpc_web_allocation_budgets() {
     assert_graphql_nested_variable_document_budget();
     assert_etag_cursor_and_api_key_zero_allocs();
     assert_eddsa_oversized_rejects_with_zero_allocs();
+    assert_preauth_error_rejections_zero_allocs();
     assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch();
     assert_grpc_status_error_zero_allocs();
     assert_prefix_service_bounded_single_buffer_allocs();

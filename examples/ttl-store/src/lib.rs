@@ -21,4 +21,6 @@ mod store_ops;
 pub use crate::entry::{
     FutureDeadline, OccupiedTtlEntry, TtlEntry, TtlEntryRef, VacantTtlEntry, VacantTtlEntryRef,
 };
+#[cfg(feature = "keyed")]
+pub use crate::keyed::{AuthIssuer, SessionVerifier};
 pub use crate::store::{BoundedTtlStore, CapacityExceeded, OverflowPolicy};

@@ -87,8 +87,8 @@ mod store;
 
 pub use self::blinder::{BlindedKey, DomainTag, KeyBlinder, KeyDomain, KeyInput, domain_bytes_eq};
 pub use self::session::{
-    BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS, SessionRegistryError,
-    current_unix_timestamp,
+    AuthIssuer, BlindedSessionRegistry, DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS,
+    SessionRegistryError, SessionVerifier, current_unix_timestamp,
 };
 pub use self::store::KeyedTtlStore;
 pub use crate::define_key_domains;

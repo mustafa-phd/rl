@@ -146,8 +146,8 @@ fn verify_jwt_hs256_rejects_duplicate_json_keys_explicit_nulls_and_claim_mismatc
     assert_eq!(
         verify_jwt_hs256(bad_iss_tok.as_str(), &key, &policy),
         Err(JwtError::InvalidIssuer {
-            expected: "https://auth.example.test".to_string(),
-            actual: "https://evil.example".to_string(),
+            expected: "https://auth.example.test".into(),
+            actual: "https://evil.example".into(),
         })
     );
 
@@ -157,8 +157,8 @@ fn verify_jwt_hs256_rejects_duplicate_json_keys_explicit_nulls_and_claim_mismatc
     assert_eq!(
         verify_jwt_hs256(bad_aud_tok.as_str(), &key, &policy),
         Err(JwtError::InvalidAudience {
-            expected: "api.example.test".to_string(),
-            actual: "other-api".to_string(),
+            expected: "api.example.test".into(),
+            actual: "other-api".into(),
         })
     );
 
