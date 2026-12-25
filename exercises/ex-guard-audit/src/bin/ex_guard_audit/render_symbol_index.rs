@@ -35,8 +35,17 @@ pub(super) fn push_symbol_index_json(out: &mut String, sym: &SymbolIndex) {
     push_str_array(out, &ca.deny);
     out.push_str(",\"allow\":");
     push_str_array(out, &ca.allow);
+    out.push('}');
 
-    out.push_str("},\"functions\":[");
+    push_functions_json(out, sym);
+    push_structs_json(out, sym);
+    push_enums_traits_impls_json(out, sym);
+    push_aliases_consts_mods_uses_macros_json(out, sym);
+    out.push('}');
+}
+
+fn push_functions_json(out: &mut String, sym: &SymbolIndex) {
+    out.push_str(",\"functions\":[");
     for (i, f) in sym.functions.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -93,8 +102,11 @@ pub(super) fn push_symbol_index_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, f.in_fn_body);
         out.push('}');
     }
+    out.push(']');
+}
 
-    out.push_str("],\"structs\":[");
+fn push_structs_json(out: &mut String, sym: &SymbolIndex) {
+    out.push_str(",\"structs\":[");
     for (i, st) in sym.structs.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -138,8 +150,11 @@ pub(super) fn push_symbol_index_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, st.in_fn_body);
         out.push('}');
     }
+    out.push(']');
+}
 
-    out.push_str("],\"enums\":[");
+fn push_enums_traits_impls_json(out: &mut String, sym: &SymbolIndex) {
+    out.push_str(",\"enums\":[");
     for (i, en) in sym.enums.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -210,8 +225,11 @@ pub(super) fn push_symbol_index_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, imp.in_fn_body);
         out.push('}');
     }
+    out.push(']');
+}
 
-    out.push_str("],\"type_aliases\":[");
+fn push_aliases_consts_mods_uses_macros_json(out: &mut String, sym: &SymbolIndex) {
+    out.push_str(",\"type_aliases\":[");
     for (i, ta) in sym.type_aliases.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -340,5 +358,5 @@ pub(super) fn push_symbol_index_json(out: &mut String, sym: &SymbolIndex) {
         push_bool(out, mc.in_fn_body);
         out.push('}');
     }
-    out.push_str("]}");
+    out.push(']');
 }

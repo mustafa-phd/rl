@@ -254,6 +254,150 @@ pub(super) fn walk_stmt<P: ScopedExprPolicy>(
     }
 }
 
+fn walk_expr_if<P: ScopedExprPolicy>(
+    policy: &mut P,
+    env: &mut WalkEnv<'_>,
+    eif: &syn::ExprIf,
+) -> bool {
+    {
+        let mut cond_taint = env.taint.push_scope();
+        let mut cond_aux = env.aux.push_scope();
+        let mut cond_env = WalkEnv {
+            taint: &mut cond_taint,
+            aux: &mut cond_aux,
+            loop_depth: env.loop_depth,
+        };
+        if policy.on_if_cond(&eif.cond, cond_env.taint, cond_env.loop_depth)
+            || walk_expr(policy, &mut cond_env, &eif.cond)
+            || policy.walk_block(&mut cond_env, &eif.then_branch)
+        {
+            return true;
+        }
+    }
+    if let Some((_, else_branch)) = &eif.else_branch {
+        let mut else_taint = env.taint.push_scope();
+        let mut else_aux = env.aux.push_scope();
+        let mut else_env = WalkEnv {
+            taint: &mut else_taint,
+            aux: &mut else_aux,
+            loop_depth: env.loop_depth,
+        };
+        return walk_expr(policy, &mut else_env, else_branch);
+    }
+    false
+}
+
+fn walk_expr_match<P: ScopedExprPolicy>(
+    policy: &mut P,
+    env: &mut WalkEnv<'_>,
+    em: &syn::ExprMatch,
+) -> bool {
+    if policy.on_match_scrutinee(&em.expr, env.taint, env.loop_depth)
+        || walk_expr(policy, env, &em.expr)
+    {
+        return true;
+    }
+    let scrutinee_kind = policy.classify_taint(&em.expr, env.taint);
+    let aux_val =
+        policy.tracks_aux_on_let_match() && policy.classify_aux(&em.expr, env.taint, env.aux);
+    for arm in &em.arms {
+        let mut arm_taint = env.taint.push_scope();
+        let mut arm_aux = env.aux.push_scope();
+        bind_pat_taint(
+            &mut arm_taint,
+            &arm.pat,
+            scrutinee_kind,
+            policy.source_fields(),
+        );
+        if policy.tracks_aux_on_let_match() {
+            let mut bound_names = Vec::new();
+            collect_pat_idents(&arm.pat, &mut bound_names);
+            for name in bound_names {
+                arm_aux.bind(name, aux_val);
+            }
+        }
+        let mut arm_env = WalkEnv {
+            taint: &mut arm_taint,
+            aux: &mut arm_aux,
+            loop_depth: env.loop_depth,
+        };
+        if let Some((_, guard)) = &arm.guard
+            && (policy.on_match_guard(guard, arm_env.taint, arm_env.loop_depth)
+                || walk_expr(policy, &mut arm_env, guard))
+        {
+            return true;
+        }
+        if walk_expr(policy, &mut arm_env, &arm.body) {
+            return true;
+        }
+    }
+    false
+}
+
+fn walk_expr_assign<P: ScopedExprPolicy>(
+    policy: &mut P,
+    env: &mut WalkEnv<'_>,
+    assign: &syn::ExprAssign,
+) -> bool {
+    if policy.on_assign_pre(assign, env.taint, env.loop_depth)
+        || walk_expr(policy, env, &assign.left)
+        || walk_expr(policy, env, &assign.right)
+    {
+        return true;
+    }
+    let rhs_kind = policy.classify_assign_rhs(assign, env.taint, env.loop_depth);
+    let aux_val = policy.tracks_aux() && policy.classify_aux(&assign.right, env.taint, env.aux);
+    apply_assign_lhs_taint(env.taint, &assign.left, rhs_kind);
+    if policy.tracks_aux() {
+        let mut lhs_names = Vec::new();
+        collect_assign_lhs_idents(&assign.left, &mut lhs_names);
+        for name in lhs_names {
+            env.aux.assign(&name, aux_val);
+        }
+    }
+    false
+}
+
+fn walk_expr_while<P: ScopedExprPolicy>(
+    policy: &mut P,
+    env: &mut WalkEnv<'_>,
+    ew: &syn::ExprWhile,
+) -> bool {
+    let mut cond_taint = env.taint.push_scope();
+    let mut cond_aux = env.aux.push_scope();
+    if policy.on_while_cond(&ew.cond, &cond_taint, env.loop_depth) {
+        return true;
+    }
+    let next_depth = policy.next_depth_while(&ew.cond, &cond_taint, &cond_aux, env.loop_depth);
+    let mut cond_env = WalkEnv {
+        taint: &mut cond_taint,
+        aux: &mut cond_aux,
+        loop_depth: next_depth,
+    };
+    walk_expr(policy, &mut cond_env, &ew.cond) || policy.walk_block(&mut cond_env, &ew.body)
+}
+
+fn walk_expr_for_loop<P: ScopedExprPolicy>(
+    policy: &mut P,
+    env: &mut WalkEnv<'_>,
+    ef: &syn::ExprForLoop,
+) -> bool {
+    if policy.on_for_iter(&ef.expr, env.taint, env.loop_depth) || walk_expr(policy, env, &ef.expr) {
+        return true;
+    }
+    let iter_kind = policy.classify_taint(&ef.expr, env.taint);
+    let next_depth = policy.next_depth_for(&ef.expr, env.taint, env.aux, env.loop_depth);
+    let mut body_taint = env.taint.push_scope();
+    let mut body_aux = env.aux.push_scope();
+    bind_pat_taint(&mut body_taint, &ef.pat, iter_kind, policy.source_fields());
+    let mut body_env = WalkEnv {
+        taint: &mut body_taint,
+        aux: &mut body_aux,
+        loop_depth: next_depth,
+    };
+    policy.walk_block(&mut body_env, &ef.body)
+}
+
 pub(super) fn walk_expr<P: ScopedExprPolicy>(
     policy: &mut P,
     env: &mut WalkEnv<'_>,
@@ -271,39 +415,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             policy.walk_block(&mut inner_env, &eb.block)
         }
         Expr::Unsafe(eu) => policy.on_unsafe_block(env, &eu.block),
-        Expr::If(eif) => {
-            {
-                let mut cond_taint = env.taint.push_scope();
-                let mut cond_aux = env.aux.push_scope();
-                let mut cond_env = WalkEnv {
-                    taint: &mut cond_taint,
-                    aux: &mut cond_aux,
-                    loop_depth: env.loop_depth,
-                };
-                if policy.on_if_cond(&eif.cond, cond_env.taint, cond_env.loop_depth) {
-                    return true;
-                }
-                if walk_expr(policy, &mut cond_env, &eif.cond) {
-                    return true;
-                }
-                if policy.walk_block(&mut cond_env, &eif.then_branch) {
-                    return true;
-                }
-            }
-            if let Some((_, else_branch)) = &eif.else_branch {
-                let mut else_taint = env.taint.push_scope();
-                let mut else_aux = env.aux.push_scope();
-                let mut else_env = WalkEnv {
-                    taint: &mut else_taint,
-                    aux: &mut else_aux,
-                    loop_depth: env.loop_depth,
-                };
-                if walk_expr(policy, &mut else_env, else_branch) {
-                    return true;
-                }
-            }
-            false
-        }
+        Expr::If(eif) => walk_expr_if(policy, env, eif),
         Expr::Let(el) => {
             if walk_expr(policy, env, &el.expr) {
                 return true;
@@ -321,51 +433,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             }
             false
         }
-        Expr::Match(em) => {
-            if policy.on_match_scrutinee(&em.expr, env.taint, env.loop_depth) {
-                return true;
-            }
-            if walk_expr(policy, env, &em.expr) {
-                return true;
-            }
-            let scrutinee_kind = policy.classify_taint(&em.expr, env.taint);
-            let aux_val = policy.tracks_aux_on_let_match()
-                && policy.classify_aux(&em.expr, env.taint, env.aux);
-            for arm in &em.arms {
-                let mut arm_taint = env.taint.push_scope();
-                let mut arm_aux = env.aux.push_scope();
-                bind_pat_taint(
-                    &mut arm_taint,
-                    &arm.pat,
-                    scrutinee_kind,
-                    policy.source_fields(),
-                );
-                if policy.tracks_aux_on_let_match() {
-                    let mut bound_names = Vec::new();
-                    collect_pat_idents(&arm.pat, &mut bound_names);
-                    for name in bound_names {
-                        arm_aux.bind(name, aux_val);
-                    }
-                }
-                let mut arm_env = WalkEnv {
-                    taint: &mut arm_taint,
-                    aux: &mut arm_aux,
-                    loop_depth: env.loop_depth,
-                };
-                if let Some((_, guard)) = &arm.guard {
-                    if policy.on_match_guard(guard, arm_env.taint, arm_env.loop_depth) {
-                        return true;
-                    }
-                    if walk_expr(policy, &mut arm_env, guard) {
-                        return true;
-                    }
-                }
-                if walk_expr(policy, &mut arm_env, &arm.body) {
-                    return true;
-                }
-            }
-            false
-        }
+        Expr::Match(em) => walk_expr_match(policy, env, em),
         Expr::Loop(el) => {
             let mut loop_taint = env.taint.push_scope();
             let mut loop_aux = env.aux.push_scope();
@@ -378,43 +446,8 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             };
             policy.walk_block(&mut loop_env, &el.body)
         }
-        Expr::While(ew) => {
-            let mut cond_taint = env.taint.push_scope();
-            let mut cond_aux = env.aux.push_scope();
-            if policy.on_while_cond(&ew.cond, &cond_taint, env.loop_depth) {
-                return true;
-            }
-            let next_depth =
-                policy.next_depth_while(&ew.cond, &cond_taint, &cond_aux, env.loop_depth);
-            let mut cond_env = WalkEnv {
-                taint: &mut cond_taint,
-                aux: &mut cond_aux,
-                loop_depth: next_depth,
-            };
-            if walk_expr(policy, &mut cond_env, &ew.cond) {
-                return true;
-            }
-            policy.walk_block(&mut cond_env, &ew.body)
-        }
-        Expr::ForLoop(ef) => {
-            if policy.on_for_iter(&ef.expr, env.taint, env.loop_depth) {
-                return true;
-            }
-            if walk_expr(policy, env, &ef.expr) {
-                return true;
-            }
-            let iter_kind = policy.classify_taint(&ef.expr, env.taint);
-            let next_depth = policy.next_depth_for(&ef.expr, env.taint, env.aux, env.loop_depth);
-            let mut body_taint = env.taint.push_scope();
-            let mut body_aux = env.aux.push_scope();
-            bind_pat_taint(&mut body_taint, &ef.pat, iter_kind, policy.source_fields());
-            let mut body_env = WalkEnv {
-                taint: &mut body_taint,
-                aux: &mut body_aux,
-                loop_depth: next_depth,
-            };
-            policy.walk_block(&mut body_env, &ef.body)
-        }
+        Expr::While(ew) => walk_expr_while(policy, env, ew),
+        Expr::ForLoop(ef) => walk_expr_for_loop(policy, env, ef),
         Expr::Closure(ec) => {
             let mut closure_taint = env.taint.push_scope();
             let mut closure_aux = env.aux.push_scope();
@@ -429,31 +462,12 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             };
             policy.on_closure_body(&mut closure_env, &ec.body)
         }
-        Expr::Assign(assign) => {
-            if policy.on_assign_pre(assign, env.taint, env.loop_depth) {
-                return true;
-            }
-            if walk_expr(policy, env, &assign.left) || walk_expr(policy, env, &assign.right) {
-                return true;
-            }
-            let rhs_kind = policy.classify_assign_rhs(assign, env.taint, env.loop_depth);
-            let aux_val =
-                policy.tracks_aux() && policy.classify_aux(&assign.right, env.taint, env.aux);
-            apply_assign_lhs_taint(env.taint, &assign.left, rhs_kind);
-            if policy.tracks_aux() {
-                let mut lhs_names = Vec::new();
-                collect_assign_lhs_idents(&assign.left, &mut lhs_names);
-                for name in lhs_names {
-                    env.aux.assign(&name, aux_val);
-                }
-            }
-            false
-        }
+        Expr::Assign(assign) => walk_expr_assign(policy, env, assign),
         Expr::Binary(bin) => {
-            if policy.on_binary_pre(bin, env.taint, env.loop_depth) {
-                return true;
-            }
-            if walk_expr(policy, env, &bin.left) || walk_expr(policy, env, &bin.right) {
+            if policy.on_binary_pre(bin, env.taint, env.loop_depth)
+                || walk_expr(policy, env, &bin.left)
+                || walk_expr(policy, env, &bin.right)
+            {
                 return true;
             }
             policy.on_binary_post(bin, env.taint, env.loop_depth);
@@ -462,16 +476,12 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
         Expr::Call(ec) => policy.on_call(env, ec),
         Expr::MethodCall(mc) => policy.on_method_call(env, mc),
         Expr::Try(et) => {
-            if policy.on_try_pre(et, env.taint, env.loop_depth) {
-                return true;
-            }
-            walk_expr(policy, env, &et.expr)
+            policy.on_try_pre(et, env.taint, env.loop_depth) || walk_expr(policy, env, &et.expr)
         }
         Expr::Index(ei) => {
-            if policy.on_index_pre(ei, env.taint, env.loop_depth) {
-                return true;
-            }
-            walk_expr(policy, env, &ei.expr) || walk_expr(policy, env, &ei.index)
+            policy.on_index_pre(ei, env.taint, env.loop_depth)
+                || walk_expr(policy, env, &ei.expr)
+                || walk_expr(policy, env, &ei.index)
         }
         Expr::Macro(em) => walk_macro_tokens_scoped(policy, env, &em.mac),
         _ => walk_expr_children_prunable(expr, false, |ev, _| match ev {

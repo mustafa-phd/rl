@@ -145,102 +145,123 @@ pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditF
         "SessionPolicy",
     ];
 
-    walk_items_prod(&parsed.file().items, &mut |item| match item {
-        Item::Enum(node) => {
-            let name = node.ident.to_string();
-            if POLICY_ENUMS.contains(&name.as_str()) {
-                let missing_ne = !node
-                    .attrs
-                    .iter()
-                    .any(|a| a.path().is_ident("non_exhaustive"));
-                let derives_de = has_derive_ident(&node.attrs, "Deserialize");
-                match (missing_ne, derives_de) {
-                    (true, true) => {
-                        let detail = format!("policy enum `{name}` missing `#[non_exhaustive]`");
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "policy_enum_missing_non_exhaustive",
-                            item_name: node.ident.to_string(),
-                            detail,
-                            audit: "primitive_policy_enums",
-                        });
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "policy_enum_derives_deserialize",
-                            item_name: name,
-                            detail: "policy enum derives `Deserialize`".to_owned(),
-                            audit: "primitive_policy_enums",
-                        });
+    ex_guard_kit::ast::walk_expanded_items(
+        parsed,
+        ex_guard_kit::ast::ItemWalkOptions::default(),
+        &mut |item, ctx| {
+            let aliases = ctx.aliases;
+            match item {
+                Item::Enum(node) => {
+                    let name = node.ident.to_string();
+                    if POLICY_ENUMS.contains(&name.as_str()) {
+                        let missing_ne = !node
+                            .attrs
+                            .iter()
+                            .any(|a| a.path().is_ident("non_exhaustive"));
+                        let derives_de = ex_guard_kit::ast::attrs_may_have_derive_with_aliases(
+                            &node.attrs,
+                            "Deserialize",
+                            aliases,
+                        );
+                        match (missing_ne, derives_de) {
+                            (true, true) => {
+                                let detail =
+                                    format!("policy enum `{name}` missing `#[non_exhaustive]`");
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "policy_enum_missing_non_exhaustive",
+                                    item_name: node.ident.to_string(),
+                                    detail,
+                                    audit: "primitive_policy_enums",
+                                });
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "policy_enum_derives_deserialize",
+                                    item_name: name,
+                                    detail: "policy enum derives `Deserialize`".to_owned(),
+                                    audit: "primitive_policy_enums",
+                                });
+                            }
+                            (true, false) => {
+                                let detail =
+                                    format!("policy enum `{name}` missing `#[non_exhaustive]`");
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "policy_enum_missing_non_exhaustive",
+                                    item_name: name,
+                                    detail,
+                                    audit: "primitive_policy_enums",
+                                });
+                            }
+                            (false, true) => {
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "policy_enum_derives_deserialize",
+                                    item_name: name,
+                                    detail: "policy enum derives `Deserialize`".to_owned(),
+                                    audit: "primitive_policy_enums",
+                                });
+                            }
+                            (false, false) => {}
+                        }
                     }
-                    (true, false) => {
-                        let detail = format!("policy enum `{name}` missing `#[non_exhaustive]`");
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "policy_enum_missing_non_exhaustive",
-                            item_name: name,
-                            detail,
-                            audit: "primitive_policy_enums",
-                        });
-                    }
-                    (false, true) => {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "policy_enum_derives_deserialize",
-                            item_name: name,
-                            detail: "policy enum derives `Deserialize`".to_owned(),
-                            audit: "primitive_policy_enums",
-                        });
-                    }
-                    (false, false) => {}
                 }
-            }
-        }
-        Item::Struct(node) => {
-            let name = node.ident.to_string();
-            if name.ends_with("Issuer") {
-                let derives_debug = has_derive_ident(&node.attrs, "Debug");
-                let derives_clone = has_derive_ident(&node.attrs, "Clone");
-                match (derives_debug, derives_clone) {
-                    (true, true) => {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "issuer_derives_debug",
-                            item_name: node.ident.to_string(),
-                            detail: "Issuer struct derives `Debug`".to_owned(),
-                            audit: "primitive_policy_enums",
-                        });
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "issuer_derives_clone",
-                            item_name: name,
-                            detail: "Issuer struct derives `Clone`".to_owned(),
-                            audit: "primitive_policy_enums",
-                        });
+                Item::Struct(node) => {
+                    let name = node.ident.to_string();
+                    if name.ends_with("Issuer") {
+                        let derives_debug = ex_guard_kit::ast::attrs_may_have_derive_with_aliases(
+                            &node.attrs,
+                            "Debug",
+                            aliases,
+                        );
+                        let derives_clone = ex_guard_kit::ast::attrs_may_have_derive_with_aliases(
+                            &node.attrs,
+                            "Clone",
+                            aliases,
+                        );
+                        match (derives_debug, derives_clone) {
+                            (true, true) => {
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "issuer_derives_debug",
+                                    item_name: node.ident.to_string(),
+                                    detail: "Issuer struct derives `Debug`".to_owned(),
+                                    audit: "primitive_policy_enums",
+                                });
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "issuer_derives_clone",
+                                    item_name: name,
+                                    detail: "Issuer struct derives `Clone`".to_owned(),
+                                    audit: "primitive_policy_enums",
+                                });
+                            }
+                            (true, false) => {
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "issuer_derives_debug",
+                                    item_name: name,
+                                    detail: "Issuer struct derives `Debug`".to_owned(),
+                                    audit: "primitive_policy_enums",
+                                });
+                            }
+                            (false, true) => {
+                                findings.push(SecurityAuditFinding {
+                                    line: line_of(node.ident.span()),
+                                    kind: "issuer_derives_clone",
+                                    item_name: name,
+                                    detail: "Issuer struct derives `Clone`".to_owned(),
+                                    audit: "primitive_policy_enums",
+                                });
+                            }
+                            (false, false) => {}
+                        }
                     }
-                    (true, false) => {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "issuer_derives_debug",
-                            item_name: name,
-                            detail: "Issuer struct derives `Debug`".to_owned(),
-                            audit: "primitive_policy_enums",
-                        });
-                    }
-                    (false, true) => {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(node.ident.span()),
-                            kind: "issuer_derives_clone",
-                            item_name: name,
-                            detail: "Issuer struct derives `Clone`".to_owned(),
-                            audit: "primitive_policy_enums",
-                        });
-                    }
-                    (false, false) => {}
                 }
+                _ => {}
             }
-        }
-        _ => {}
-    });
+        },
+    );
 
     findings
 }
@@ -288,35 +309,43 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
             let name = node.ident.to_string();
             let has_zeroize_on_drop =
                 has_derive_ident(&node.attrs, "ZeroizeOnDrop") || manual_drop_types.contains(&name);
-            if let syn::Fields::Named(named) = &node.fields {
-                for f in &named.named {
-                    let Some(ident) = &f.ident else {
-                        continue;
-                    };
-                    let fname = ident.to_string();
-                    let ty_str = f.ty.to_token_stream().to_string();
-                    if ty_str.contains("KeyBlinder") && !has_zeroize_on_drop {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(f.span()),
-                            kind: "ttl_key_blinder_missing_zeroize_on_drop",
-                            item_name: format!("{name}::{fname}"),
-                            detail: format!(
-                                "struct `{name}` holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`"
-                            ),
-                            audit: "ttl_store_hygiene",
-                        });
-                    }
-                    if matches!(f.vis, syn::Visibility::Public(_))
-                        && (ty_str.contains("KeyedTtlStore") || ty_str.contains("KeyBlinder"))
-                    {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(f.span()),
-                            kind: "ttl_store_pub_field",
-                            item_name: format!("{name}::{fname}"),
-                            detail: format!("`{name}::{fname}` exposes TTL store field publicly"),
-                            audit: "ttl_store_hygiene",
-                        });
-                    }
+            let fields_iter: Vec<(String, &syn::Field)> = match &node.fields {
+                syn::Fields::Named(named) => named
+                    .named
+                    .iter()
+                    .filter_map(|f| f.ident.as_ref().map(|id| (id.to_string(), f)))
+                    .collect(),
+                syn::Fields::Unnamed(unnamed) => unnamed
+                    .unnamed
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, f)| (idx.to_string(), f))
+                    .collect(),
+                syn::Fields::Unit => Vec::new(),
+            };
+            for (fname, f) in fields_iter {
+                let ty_str = f.ty.to_token_stream().to_string();
+                if ty_str.contains("KeyBlinder") && !has_zeroize_on_drop {
+                    findings.push(SecurityAuditFinding {
+                        line: line_of(f.span()),
+                        kind: "ttl_key_blinder_missing_zeroize_on_drop",
+                        item_name: format!("{name}::{fname}"),
+                        detail: format!(
+                            "struct `{name}` holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`"
+                        ),
+                        audit: "ttl_store_hygiene",
+                    });
+                }
+                if matches!(f.vis, syn::Visibility::Public(_))
+                    && (ty_str.contains("KeyedTtlStore") || ty_str.contains("KeyBlinder"))
+                {
+                    findings.push(SecurityAuditFinding {
+                        line: line_of(f.span()),
+                        kind: "ttl_store_pub_field",
+                        item_name: format!("{name}::{fname}"),
+                        detail: format!("`{name}::{fname}` exposes TTL store field publicly"),
+                        audit: "ttl_store_hygiene",
+                    });
                 }
             }
         }
@@ -352,7 +381,13 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
                     let name = last.ident.to_string();
                     if matches!(
                         name.as_str(),
-                        "panic" | "todo" | "unimplemented" | "unreachable" | "assert_eq"
+                        "panic"
+                            | "todo"
+                            | "unimplemented"
+                            | "unreachable"
+                            | "assert"
+                            | "assert_eq"
+                            | "assert_ne"
                     ) {
                         findings.push(SecurityAuditFinding {
                             line: line_of(last.ident.span()),

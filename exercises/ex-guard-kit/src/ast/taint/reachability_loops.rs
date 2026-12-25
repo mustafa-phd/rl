@@ -8,6 +8,7 @@ use super::super::{ParsedSource, unwrap_transparent_expr};
 use super::const_eval::{
     bind_local_const_bool, expr_const_bool_in, expr_is_unconditional_terminator_in,
 };
+use super::const_pat::{expr_const_val_in, pat_matches_const_val};
 use super::expr_taint::unwrap_expr_and_single_tail_block;
 use super::flow::expr_is_statically_empty_range;
 use super::reachability::{block_contains_reachable_call_inner, expr_contains_reachable_call};
@@ -199,6 +200,41 @@ pub(super) fn expr_is_statically_live_option_or_result(receiver: &Expr, method: 
     )
 }
 
+/// يرجع `(init_arg_opt, closure)` عندما يمثّل استدعاء الأسلوب حلقة مكرّر مستهلِكة
+/// مثل `.for_each(...)`, `.try_for_each(...)`, `.any(...)`, `.find(...)`, `.fold(...)`.
+pub(super) fn iter_loop_closure_arg(
+    mc: &syn::ExprMethodCall,
+) -> Option<(Option<&Expr>, &syn::ExprClosure)> {
+    const ONE_ARG_ITER_LOOPS: &[&str] = &[
+        "for_each",
+        "try_for_each",
+        "any",
+        "all",
+        "find",
+        "find_map",
+        "try_find",
+        "position",
+        "rposition",
+        "reduce",
+        "try_reduce",
+    ];
+    const TWO_ARG_ITER_LOOPS: &[&str] = &["fold", "try_fold", "rfold", "try_rfold"];
+
+    if mc.args.len() == 1
+        && ONE_ARG_ITER_LOOPS.iter().any(|&m| mc.method == m)
+        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
+    {
+        return Some((None, closure));
+    }
+    if mc.args.len() == 2
+        && TWO_ARG_ITER_LOOPS.iter().any(|&m| mc.method == m)
+        && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[1])
+    {
+        return Some((Some(&mc.args[0]), closure));
+    }
+    None
+}
+
 fn expr_contains_all_calls_in_same_loop(
     expr: &Expr,
     callees: &[&str],
@@ -242,11 +278,13 @@ fn expr_contains_all_calls_in_same_loop(
                 || block_contains_all_calls_in_same_loop(&ef.body, callees, local_fns, ctx)
         }
         Expr::MethodCall(mc) => {
-            if (mc.method == "for_each" || mc.method == "try_for_each")
-                && mc.args.len() == 1
-                && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
-            {
+            if let Some((init_arg, closure)) = iter_loop_closure_arg(mc) {
                 if expr_contains_all_calls_in_same_loop(&mc.receiver, callees, local_fns, ctx) {
+                    return true;
+                }
+                if let Some(init) = init_arg
+                    && expr_contains_all_calls_in_same_loop(init, callees, local_fns, ctx)
+                {
                     return true;
                 }
                 if expr_is_statically_empty_range(&mc.receiver) {
@@ -296,18 +334,35 @@ fn expr_contains_all_calls_in_same_loop(
             block_contains_all_calls_in_same_loop(&eu.block, callees, local_fns, ctx)
         }
         Expr::Match(em) => {
-            expr_contains_all_calls_in_same_loop(&em.expr, callees, local_fns, ctx)
-                || em.arms.iter().any(|arm| {
-                    if let Some((_, guard)) = &arm.guard {
-                        if expr_contains_all_calls_in_same_loop(guard, callees, local_fns, ctx) {
-                            return true;
-                        }
-                        if expr_const_bool_in(guard, &ctx.const_bools) == Some(false) {
-                            return false;
-                        }
+            if expr_contains_all_calls_in_same_loop(&em.expr, callees, local_fns, ctx) {
+                return true;
+            }
+            let scrutinee_val = expr_const_val_in(&em.expr, &ctx.const_bools);
+            for arm in &em.arms {
+                if let Some(ref sv) = scrutinee_val
+                    && pat_matches_const_val(&arm.pat, sv) == Some(false)
+                {
+                    continue;
+                }
+                if let Some((_, guard)) = &arm.guard {
+                    if expr_contains_all_calls_in_same_loop(guard, callees, local_fns, ctx) {
+                        return true;
                     }
-                    expr_contains_all_calls_in_same_loop(&arm.body, callees, local_fns, ctx)
-                })
+                    if expr_const_bool_in(guard, &ctx.const_bools) == Some(false) {
+                        continue;
+                    }
+                }
+                if expr_contains_all_calls_in_same_loop(&arm.body, callees, local_fns, ctx) {
+                    return true;
+                }
+                if let Some(ref sv) = scrutinee_val
+                    && arm.guard.is_none()
+                    && pat_matches_const_val(&arm.pat, sv) == Some(true)
+                {
+                    break;
+                }
+            }
+            false
         }
         Expr::Closure(_) => false,
         _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
@@ -396,4 +451,122 @@ pub(in crate::ast) fn block_contains_all_reachable_calls_in_same_loop(
     }
     let mut ctx = ReachabilityCtx::new(file_source, block);
     block_contains_all_calls_in_same_loop(block, callees, &LocalFnScope::Empty, &mut ctx)
+}
+
+fn macro_is_diverging(mac: &syn::Macro) -> bool {
+    mac.path.segments.last().is_some_and(|seg| {
+        matches!(
+            seg.ident.to_string().as_str(),
+            "panic" | "unreachable" | "todo" | "unimplemented"
+        )
+    })
+}
+
+fn expr_is_diverging_guard(expr: &Expr) -> bool {
+    match unwrap_transparent_expr(expr) {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Macro(em) => macro_is_diverging(&em.mac),
+        Expr::Call(ec) => matches!(
+            unwrap_transparent_expr(&ec.func),
+            Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "abort" || s.ident == "exit")
+        ),
+        Expr::Block(eb) => block_is_diverging_guard(&eb.block),
+        Expr::Unsafe(eu) => block_is_diverging_guard(&eu.block),
+        _ => false,
+    }
+}
+
+fn block_is_diverging_guard(block: &Block) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Expr(expr, _) => expr_is_diverging_guard(expr),
+        Stmt::Macro(sm) => macro_is_diverging(&sm.mac),
+        Stmt::Local(_) | Stmt::Item(_) => false,
+    })
+}
+
+fn block_mentions_callee(block: &Block, callee: &str) -> bool {
+    super::super::walker::any_in_block(block, |ev| match ev {
+        AstEvent::ExprCall(ec) => matches!(
+            unwrap_transparent_expr(&ec.func),
+            Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == callee)
+        ),
+        AstEvent::ExprMethodCall(mc) => mc.method == callee,
+        _ => false,
+    })
+}
+
+fn expr_mentions_callee(expr: &Expr, callee: &str) -> bool {
+    walk_expr_children_prunable(expr, true, |ev, _| match ev {
+        AstEvent::ExprCall(ec)
+            if matches!(
+                unwrap_transparent_expr(&ec.func),
+                Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == callee)
+            ) =>
+        {
+            WalkAction::Break
+        }
+        AstEvent::ExprMethodCall(mc) if mc.method == callee => WalkAction::Break,
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        _ => WalkAction::Continue,
+    })
+}
+
+fn expr_has_only_diverging_preconditions(expr: &Expr, callee: &str) -> bool {
+    match unwrap_transparent_expr(expr) {
+        Expr::If(eif) => {
+            eif.else_branch.is_none()
+                && expr_has_only_diverging_preconditions(&eif.cond, callee)
+                && block_is_diverging_guard(&eif.then_branch)
+                && !block_mentions_callee(&eif.then_branch, callee)
+        }
+        Expr::Match(_) => false,
+        Expr::Block(eb) => block_has_only_diverging_preconditions(&eb.block, callee),
+        Expr::Unsafe(eu) => block_has_only_diverging_preconditions(&eu.block, callee),
+        _ => !walk_expr_children_prunable(expr, true, |ev, _| match ev {
+            AstEvent::Expr(child) => {
+                if expr_has_only_diverging_preconditions(child, callee) {
+                    WalkAction::SkipChildren
+                } else {
+                    WalkAction::Break
+                }
+            }
+            AstEvent::Block(b) => {
+                if block_has_only_diverging_preconditions(b, callee) {
+                    WalkAction::SkipChildren
+                } else {
+                    WalkAction::Break
+                }
+            }
+            AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+            _ => WalkAction::Continue,
+        }),
+    }
+}
+
+/// يتحقق من أن أي تفرّع داخل الكتلة يقتصر على حراس شرطيّين مُتباعدين (diverging preconditions)
+/// لا تُخفي استدعاء `callee` داخل فرع شرطي.
+pub(in crate::ast) fn block_has_only_diverging_preconditions(block: &Block, callee: &str) -> bool {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    if !expr_has_only_diverging_preconditions(&init.expr, callee) {
+                        return false;
+                    }
+                    if let Some((_, diverge)) = &init.diverge
+                        && expr_mentions_callee(diverge, callee)
+                    {
+                        return false;
+                    }
+                }
+            }
+            Stmt::Expr(expr, _) => {
+                if !expr_has_only_diverging_preconditions(expr, callee) {
+                    return false;
+                }
+            }
+            Stmt::Item(_) | Stmt::Macro(_) => {}
+        }
+    }
+    true
 }

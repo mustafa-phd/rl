@@ -101,55 +101,56 @@ pub(super) fn check_item_slice_shadowing(
     check_item_ref_slice_shadowing(&refs, outcomes)
 }
 
-pub(super) fn check_item_ref_slice_shadowing(
-    items: &[&Item],
-    outcomes: &[CfgOutcome],
-) -> Result<(), String> {
-    let mut prod_fns = HashSet::new();
-    let mut prod_values = HashSet::new();
-    let mut prod_types = HashSet::new();
-    let mut prod_traits = HashSet::new();
-    let mut prod_mods = HashSet::new();
-    let mut prod_impls: HashMap<String, (HashSet<String>, HashSet<String>)> = HashMap::new();
+#[derive(Default)]
+struct ProdSymbolSets {
+    fns: HashSet<String>,
+    values: HashSet<String>,
+    types: HashSet<String>,
+    traits: HashSet<String>,
+    mods: HashSet<String>,
+    impls: HashMap<String, (HashSet<String>, HashSet<String>)>,
+}
 
+fn collect_prod_symbols(items: &[&Item], outcomes: &[CfgOutcome]) -> ProdSymbolSets {
+    let mut prod = ProdSymbolSets::default();
     for (&item, outcome) in items.iter().zip(outcomes) {
         if outcome.is_false_in_prod() {
             continue;
         }
         match item {
             Item::Fn(f) => {
-                prod_fns.insert(f.sig.ident.to_string());
+                prod.fns.insert(f.sig.ident.to_string());
             }
             Item::Const(c) => {
-                prod_values.insert(c.ident.to_string());
+                prod.values.insert(c.ident.to_string());
             }
             Item::Static(s) => {
-                prod_values.insert(s.ident.to_string());
+                prod.values.insert(s.ident.to_string());
             }
             Item::Struct(s) => {
-                prod_types.insert(s.ident.to_string());
+                prod.types.insert(s.ident.to_string());
             }
             Item::Enum(e) => {
-                prod_types.insert(e.ident.to_string());
+                prod.types.insert(e.ident.to_string());
             }
             Item::Union(u) => {
-                prod_types.insert(u.ident.to_string());
+                prod.types.insert(u.ident.to_string());
             }
             Item::Type(t) => {
-                prod_types.insert(t.ident.to_string());
+                prod.types.insert(t.ident.to_string());
             }
             Item::Trait(tr) => {
-                prod_traits.insert(tr.ident.to_string());
+                prod.traits.insert(tr.ident.to_string());
             }
             Item::TraitAlias(ta) => {
-                prod_traits.insert(ta.ident.to_string());
+                prod.traits.insert(ta.ident.to_string());
             }
             Item::Mod(m) => {
-                prod_mods.insert(m.ident.to_string());
+                prod.mods.insert(m.ident.to_string());
             }
             Item::Impl(imp) => {
                 if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp) {
-                    let (traits, methods) = prod_impls.entry(self_ty).or_default();
+                    let (traits, methods) = prod.impls.entry(self_ty).or_default();
                     if let Some(tr) = trait_opt {
                         traits.insert(tr);
                     }
@@ -166,143 +167,134 @@ pub(super) fn check_item_ref_slice_shadowing(
             _ => {}
         }
     }
+    prod
+}
 
-    for (&item, outcome) in items.iter().zip(outcomes) {
-        if !outcome.is_test_only() {
-            continue;
+fn check_test_item_shadowing(item: &Item, prod: &ProdSymbolSets) -> Result<(), String> {
+    match item {
+        Item::Fn(f) => {
+            let name = f.sig.ident.to_string();
+            if prod.fns.contains(&name) || prod.values.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف دالة `#[cfg(test)] fn {name}` تظلّل الدالة الإنتاجية بالاسم نفسه."
+                ));
+            }
         }
-        match item {
-            Item::Fn(f) => {
-                let name = f.sig.ident.to_string();
-                if prod_fns.contains(&name) || prod_values.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف دالة `#[cfg(test)] fn {name}` تظلّل الدالة الإنتاجية بالاسم نفسه."
-                    ));
-                }
+        Item::Const(c) => {
+            let name = c.ident.to_string();
+            if prod.values.contains(&name) || prod.fns.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {name}` يظلّل رمزًا إنتاجيًا بالاسم نفسه."
+                ));
             }
-            Item::Const(c) => {
-                let name = c.ident.to_string();
-                if prod_values.contains(&name) || prod_fns.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف ثابت `#[cfg(test)] const {name}` يظلّل رمزًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Static(s) => {
+            let name = s.ident.to_string();
+            if prod.values.contains(&name) || prod.fns.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف عنصر `#[cfg(test)] static {name}` يظلّل رمزًا إنتاجيًا بالاسم نفسه."
+                ));
             }
-            Item::Static(s) => {
-                let name = s.ident.to_string();
-                if prod_values.contains(&name) || prod_fns.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف عنصر `#[cfg(test)] static {name}` يظلّل رمزًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Struct(s) => {
+            let name = s.ident.to_string();
+            if prod.types.contains(&name) || prod.traits.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف بنية `#[cfg(test)] struct {name}` تظلّل نوعًا إنتاجيًا بالاسم نفسه."
+                ));
             }
-            Item::Struct(s) => {
-                let name = s.ident.to_string();
-                if prod_types.contains(&name) || prod_traits.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف بنية `#[cfg(test)] struct {name}` تظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Enum(e) => {
+            let name = e.ident.to_string();
+            if prod.types.contains(&name) || prod.traits.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف تعداد `#[cfg(test)] enum {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
+                ));
             }
-            Item::Enum(e) => {
-                let name = e.ident.to_string();
-                if prod_types.contains(&name) || prod_traits.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف تعداد `#[cfg(test)] enum {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Union(u) => {
+            let name = u.ident.to_string();
+            if prod.types.contains(&name) || prod.traits.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اتحاد `#[cfg(test)] union {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
+                ));
             }
-            Item::Union(u) => {
-                let name = u.ident.to_string();
-                if prod_types.contains(&name) || prod_traits.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اتحاد `#[cfg(test)] union {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Type(t) => {
+            let name = t.ident.to_string();
+            if prod.types.contains(&name) || prod.traits.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اسم بديل `#[cfg(test)] type {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
+                ));
             }
-            Item::Type(t) => {
-                let name = t.ident.to_string();
-                if prod_types.contains(&name) || prod_traits.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف اسم بديل `#[cfg(test)] type {name}` يظلّل نوعًا إنتاجيًا بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Trait(tr) => {
+            let name = tr.ident.to_string();
+            if prod.traits.contains(&name) || prod.types.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف سمة `#[cfg(test)] trait {name}` تظلّل سمة إنتاجية بالاسم نفسه."
+                ));
             }
-            Item::Trait(tr) => {
-                let name = tr.ident.to_string();
-                if prod_traits.contains(&name) || prod_types.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف سمة `#[cfg(test)] trait {name}` تظلّل سمة إنتاجية بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::TraitAlias(ta) => {
+            let name = ta.ident.to_string();
+            if prod.traits.contains(&name) || prod.types.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف سمة بديلة `#[cfg(test)] trait {name}` تظلّل سمة إنتاجية بالاسم نفسه."
+                ));
             }
-            Item::TraitAlias(ta) => {
-                let name = ta.ident.to_string();
-                if prod_traits.contains(&name) || prod_types.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف سمة بديلة `#[cfg(test)] trait {name}` تظلّل سمة إنتاجية بالاسم نفسه."
-                    ));
-                }
+        }
+        Item::Mod(m) => {
+            let name = m.ident.to_string();
+            if prod.mods.contains(&name) {
+                return Err(format!(
+                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف وحدة `#[cfg(test)] mod {name}` تظلّل وحدة إنتاجية بالاسم نفسه."
+                ));
             }
-            Item::Mod(m) => {
-                let name = m.ident.to_string();
-                if prod_mods.contains(&name) {
-                    return Err(format!(
-                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف وحدة `#[cfg(test)] mod {name}` تظلّل وحدة إنتاجية بالاسم نفسه."
-                    ));
-                }
-            }
-            Item::Impl(imp) => {
-                if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp)
-                    && let Some((traits, methods)) = prod_impls.get(&self_ty)
-                {
-                    if let Some(tr) = trait_opt {
-                        if traits.contains(&tr) {
-                            return Err(format!(
-                                "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف `#[cfg(test)] impl {tr} for {self_ty}` يظلّل تطبيقًا إنتاجيًا."
-                            ));
-                        }
-                    } else {
-                        for ii in &imp.items {
-                            if let ImplItem::Fn(m) = ii {
-                                let mname = m.sig.ident.to_string();
-                                if methods.contains(&mname) {
-                                    return Err(format!(
-                                        "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {self_ty}::{mname}` يظلّل أسلوبًا إنتاجيًا."
-                                    ));
-                                }
+        }
+        Item::Impl(imp) => {
+            if let Some((trait_opt, self_ty)) = impl_trait_and_self_key(imp)
+                && let Some((traits, methods)) = prod.impls.get(&self_ty)
+            {
+                if let Some(tr) = trait_opt {
+                    if traits.contains(&tr) {
+                        return Err(format!(
+                            "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف `#[cfg(test)] impl {tr} for {self_ty}` يظلّل تطبيقًا إنتاجيًا."
+                        ));
+                    }
+                } else {
+                    for ii in &imp.items {
+                        if let ImplItem::Fn(m) = ii {
+                            let mname = m.sig.ident.to_string();
+                            if methods.contains(&mname) {
+                                return Err(format!(
+                                    "انتهاك تظليل `#[cfg(test)]`: يُمنع تعريف أسلوب `#[cfg(test)] fn {self_ty}::{mname}` يظلّل أسلوبًا إنتاجيًا."
+                                ));
                             }
                         }
                     }
                 }
             }
-            _ => {}
         }
+        _ => {}
     }
-
     Ok(())
 }
 
-pub(in crate::ast) fn item_attrs(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(i) => &i.attrs,
-        Item::Enum(i) => &i.attrs,
-        Item::ExternCrate(i) => &i.attrs,
-        Item::Fn(i) => &i.attrs,
-        Item::ForeignMod(i) => &i.attrs,
-        Item::Impl(i) => &i.attrs,
-        Item::Macro(i) => &i.attrs,
-        Item::Mod(i) => &i.attrs,
-        Item::Static(i) => &i.attrs,
-        Item::Struct(i) => &i.attrs,
-        Item::Trait(i) => &i.attrs,
-        Item::TraitAlias(i) => &i.attrs,
-        Item::Type(i) => &i.attrs,
-        Item::Union(i) => &i.attrs,
-        Item::Use(i) => &i.attrs,
-        _ => &[],
+pub(super) fn check_item_ref_slice_shadowing(
+    items: &[&Item],
+    outcomes: &[CfgOutcome],
+) -> Result<(), String> {
+    let prod = collect_prod_symbols(items, outcomes);
+    for (&item, outcome) in items.iter().zip(outcomes) {
+        if outcome.is_test_only() {
+            check_test_item_shadowing(item, &prod)?;
+        }
     }
+    Ok(())
 }
+
+pub(in crate::ast) use crate::shared::item_attrs;
 
 pub(super) fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
     match item {

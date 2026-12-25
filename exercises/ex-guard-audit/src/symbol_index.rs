@@ -205,52 +205,233 @@ fn collect_item(
             ));
             collect_block_nested_items(&f.block, cfg_test, line_offset, out);
         }
-        Item::Struct(st) => {
-            let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&st.attrs);
-            let span = st.span();
-            let (kind, fields) = match &st.fields {
-                Fields::Named(nf) => (
-                    "named",
-                    nf.named
-                        .iter()
-                        .map(|f| StructFieldSymbol {
-                            name: f.ident.as_ref().map(ToString::to_string),
-                            visibility: format_visibility(&f.vis),
-                            ty: format_type(&f.ty),
-                        })
-                        .collect(),
-                ),
-                Fields::Unnamed(uf) => (
-                    "tuple",
-                    uf.unnamed
-                        .iter()
-                        .map(|f| StructFieldSymbol {
-                            name: None,
-                            visibility: format_visibility(&f.vis),
-                            ty: format_type(&f.ty),
-                        })
-                        .collect(),
-                ),
-                Fields::Unit => ("unit", Vec::new()),
-            };
-            out.structs.push(StructSymbol {
-                name: st.ident.to_string(),
-                visibility: format_visibility(&st.vis),
-                start_line: adjust_line(span.start().line, line_offset),
-                end_line: adjust_line(span.end().line, line_offset),
-                kind,
-                fields,
-                derives: attrs_extract_list_idents(&st.attrs, "derive"),
-                serde_attrs: attrs_extract_list_idents(&st.attrs, "serde"),
-                reprs: attrs_extract_list_idents(&st.attrs, "repr"),
-                is_non_exhaustive: attrs_has_ident(&st.attrs, "non_exhaustive"),
-                is_deprecated: attrs_has_ident(&st.attrs, "deprecated"),
-                in_cfg_test: cfg_test,
-                in_fn_body,
-            });
+        Item::Struct(st) => collect_struct_item(st, in_cfg_test, in_fn_body, line_offset, out),
+        Item::Trait(tr) => collect_trait_item(tr, in_cfg_test, in_fn_body, line_offset, out),
+        Item::Impl(imp) => collect_impl_item(imp, in_cfg_test, in_fn_body, line_offset, out),
+        other => collect_misc_item(other, in_cfg_test, in_fn_body, line_offset, out),
+    }
+}
+
+fn collect_struct_item(
+    st: &syn::ItemStruct,
+    in_cfg_test: bool,
+    in_fn_body: bool,
+    line_offset: usize,
+    out: &mut SymbolIndex,
+) {
+    let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&st.attrs);
+    let span = st.span();
+    let (kind, fields) = match &st.fields {
+        Fields::Named(nf) => (
+            "named",
+            nf.named
+                .iter()
+                .map(|f| StructFieldSymbol {
+                    name: f.ident.as_ref().map(ToString::to_string),
+                    visibility: format_visibility(&f.vis),
+                    ty: format_type(&f.ty),
+                })
+                .collect(),
+        ),
+        Fields::Unnamed(uf) => (
+            "tuple",
+            uf.unnamed
+                .iter()
+                .map(|f| StructFieldSymbol {
+                    name: None,
+                    visibility: format_visibility(&f.vis),
+                    ty: format_type(&f.ty),
+                })
+                .collect(),
+        ),
+        Fields::Unit => ("unit", Vec::new()),
+    };
+    out.structs.push(StructSymbol {
+        name: st.ident.to_string(),
+        visibility: format_visibility(&st.vis),
+        start_line: adjust_line(span.start().line, line_offset),
+        end_line: adjust_line(span.end().line, line_offset),
+        kind,
+        fields,
+        derives: attrs_extract_list_idents(&st.attrs, "derive"),
+        serde_attrs: attrs_extract_list_idents(&st.attrs, "serde"),
+        reprs: attrs_extract_list_idents(&st.attrs, "repr"),
+        is_non_exhaustive: attrs_has_ident(&st.attrs, "non_exhaustive"),
+        is_deprecated: attrs_has_ident(&st.attrs, "deprecated"),
+        in_cfg_test: cfg_test,
+        in_fn_body,
+    });
+}
+
+fn collect_trait_item(
+    tr: &syn::ItemTrait,
+    in_cfg_test: bool,
+    in_fn_body: bool,
+    line_offset: usize,
+    out: &mut SymbolIndex,
+) {
+    let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&tr.attrs);
+    let span = tr.span();
+    let tr_name: Arc<str> = Arc::from(tr.ident.to_string());
+    let tr_is_pub = matches!(tr.vis, syn::Visibility::Public(_));
+    out.traits.push(TraitSymbol {
+        name: Arc::clone(&tr_name),
+        visibility: format_visibility(&tr.vis),
+        start_line: adjust_line(span.start().line, line_offset),
+        end_line: adjust_line(span.end().line, line_offset),
+        is_unsafe: tr.unsafety.is_some(),
+        is_deprecated: attrs_has_ident(&tr.attrs, "deprecated"),
+        in_cfg_test: cfg_test,
+        in_fn_body,
+    });
+    for ti in &tr.items {
+        match ti {
+            TraitItem::Fn(m) => {
+                let m_cfg = cfg_test || attrs_is_cfg_test_or_kani(&m.attrs);
+                let ms = m.span();
+                out.functions.push(build_fn_symbol(
+                    &m.attrs,
+                    &syn::Visibility::Inherited,
+                    &m.sig,
+                    m.default.as_ref(),
+                    "trait",
+                    Some(Arc::clone(&tr_name)),
+                    tr_is_pub,
+                    m_cfg,
+                    in_fn_body,
+                    adjust_line(ms.start().line, line_offset),
+                    adjust_line(ms.end().line, line_offset),
+                ));
+                if let Some(blk) = &m.default {
+                    collect_block_nested_items(blk, m_cfg, line_offset, out);
+                }
+            }
+            TraitItem::Type(t) => {
+                let ts = t.span();
+                out.type_aliases.push(TypeAliasSymbol {
+                    name: t.ident.to_string(),
+                    visibility: "private".to_owned(),
+                    start_line: adjust_line(ts.start().line, line_offset),
+                    end_line: adjust_line(ts.end().line, line_offset),
+                    is_deprecated: attrs_has_ident(&t.attrs, "deprecated"),
+                    in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&t.attrs),
+                    in_fn_body,
+                    in_trait_or_trait_impl: tr_is_pub,
+                });
+            }
+            TraitItem::Const(c) => {
+                let cs = c.span();
+                out.consts.push(ConstSymbol {
+                    name: c.ident.to_string(),
+                    kind: "const",
+                    visibility: "private".to_owned(),
+                    ty: format_type(&c.ty),
+                    expr: c
+                        .default
+                        .as_ref()
+                        .map_or_else(String::new, |(_, e)| format_expr(e)),
+                    start_line: adjust_line(cs.start().line, line_offset),
+                    end_line: adjust_line(cs.end().line, line_offset),
+                    is_deprecated: attrs_has_ident(&c.attrs, "deprecated"),
+                    has_global_allocator: false,
+                    in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&c.attrs),
+                    in_fn_body,
+                    in_trait_or_trait_impl: tr_is_pub,
+                });
+            }
+            _ => {}
         }
+    }
+}
+
+fn collect_impl_item(
+    imp: &syn::ItemImpl,
+    in_cfg_test: bool,
+    in_fn_body: bool,
+    line_offset: usize,
+    out: &mut SymbolIndex,
+) {
+    let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&imp.attrs);
+    let span = imp.span();
+    let self_ty: Arc<str> = Arc::from(extract_type_name(&imp.self_ty));
+    let trait_name = imp
+        .trait_
+        .as_ref()
+        .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string()));
+    let is_trait_impl = trait_name.is_some();
+    out.impls.push(ImplSymbol {
+        self_ty: Arc::clone(&self_ty),
+        trait_name,
+        is_unsafe: imp.unsafety.is_some(),
+        start_line: adjust_line(span.start().line, line_offset),
+        end_line: adjust_line(span.end().line, line_offset),
+        in_cfg_test: cfg_test,
+        in_fn_body,
+    });
+    for ii in &imp.items {
+        match ii {
+            ImplItem::Fn(m) => {
+                let m_cfg = cfg_test || attrs_is_cfg_test_or_kani(&m.attrs);
+                let ms = m.span();
+                out.functions.push(build_fn_symbol(
+                    &m.attrs,
+                    &m.vis,
+                    &m.sig,
+                    Some(&m.block),
+                    "impl",
+                    Some(Arc::clone(&self_ty)),
+                    is_trait_impl,
+                    m_cfg,
+                    in_fn_body,
+                    adjust_line(ms.start().line, line_offset),
+                    adjust_line(ms.end().line, line_offset),
+                ));
+                collect_block_nested_items(&m.block, m_cfg, line_offset, out);
+            }
+            ImplItem::Type(t) => {
+                let ts = t.span();
+                out.type_aliases.push(TypeAliasSymbol {
+                    name: t.ident.to_string(),
+                    visibility: format_visibility(&t.vis),
+                    start_line: adjust_line(ts.start().line, line_offset),
+                    end_line: adjust_line(ts.end().line, line_offset),
+                    is_deprecated: attrs_has_ident(&t.attrs, "deprecated"),
+                    in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&t.attrs),
+                    in_fn_body,
+                    in_trait_or_trait_impl: is_trait_impl,
+                });
+            }
+            ImplItem::Const(c) => {
+                let cs = c.span();
+                out.consts.push(ConstSymbol {
+                    name: c.ident.to_string(),
+                    kind: "const",
+                    visibility: format_visibility(&c.vis),
+                    ty: format_type(&c.ty),
+                    expr: format_expr(&c.expr),
+                    start_line: adjust_line(cs.start().line, line_offset),
+                    end_line: adjust_line(cs.end().line, line_offset),
+                    is_deprecated: attrs_has_ident(&c.attrs, "deprecated"),
+                    has_global_allocator: false,
+                    in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&c.attrs),
+                    in_fn_body,
+                    in_trait_or_trait_impl: is_trait_impl,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_misc_item(
+    item: &Item,
+    in_cfg_test: bool,
+    in_fn_body: bool,
+    line_offset: usize,
+    out: &mut SymbolIndex,
+) {
+    match item {
         Item::Enum(en) => {
-            let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&en.attrs);
             let span = en.span();
             out.enums.push(EnumSymbol {
                 name: en.ident.to_string(),
@@ -260,155 +441,9 @@ fn collect_item(
                 variants: en.variants.iter().map(|v| v.ident.to_string()).collect(),
                 is_non_exhaustive: attrs_has_ident(&en.attrs, "non_exhaustive"),
                 is_deprecated: attrs_has_ident(&en.attrs, "deprecated"),
-                in_cfg_test: cfg_test,
+                in_cfg_test: in_cfg_test || attrs_is_cfg_test_or_kani(&en.attrs),
                 in_fn_body,
             });
-        }
-        Item::Trait(tr) => {
-            let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&tr.attrs);
-            let span = tr.span();
-            let tr_name: Arc<str> = Arc::from(tr.ident.to_string());
-            let tr_is_pub = matches!(tr.vis, syn::Visibility::Public(_));
-            out.traits.push(TraitSymbol {
-                name: Arc::clone(&tr_name),
-                visibility: format_visibility(&tr.vis),
-                start_line: adjust_line(span.start().line, line_offset),
-                end_line: adjust_line(span.end().line, line_offset),
-                is_unsafe: tr.unsafety.is_some(),
-                is_deprecated: attrs_has_ident(&tr.attrs, "deprecated"),
-                in_cfg_test: cfg_test,
-                in_fn_body,
-            });
-            for ti in &tr.items {
-                match ti {
-                    TraitItem::Fn(m) => {
-                        let m_cfg = cfg_test || attrs_is_cfg_test_or_kani(&m.attrs);
-                        let ms = m.span();
-                        out.functions.push(build_fn_symbol(
-                            &m.attrs,
-                            &syn::Visibility::Inherited,
-                            &m.sig,
-                            m.default.as_ref(),
-                            "trait",
-                            Some(Arc::clone(&tr_name)),
-                            tr_is_pub,
-                            m_cfg,
-                            in_fn_body,
-                            adjust_line(ms.start().line, line_offset),
-                            adjust_line(ms.end().line, line_offset),
-                        ));
-                        if let Some(blk) = &m.default {
-                            collect_block_nested_items(blk, m_cfg, line_offset, out);
-                        }
-                    }
-                    TraitItem::Type(t) => {
-                        let ts = t.span();
-                        out.type_aliases.push(TypeAliasSymbol {
-                            name: t.ident.to_string(),
-                            visibility: "private".to_owned(),
-                            start_line: adjust_line(ts.start().line, line_offset),
-                            end_line: adjust_line(ts.end().line, line_offset),
-                            is_deprecated: attrs_has_ident(&t.attrs, "deprecated"),
-                            in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&t.attrs),
-                            in_fn_body,
-                            in_trait_or_trait_impl: tr_is_pub,
-                        });
-                    }
-                    TraitItem::Const(c) => {
-                        let cs = c.span();
-                        out.consts.push(ConstSymbol {
-                            name: c.ident.to_string(),
-                            kind: "const",
-                            visibility: "private".to_owned(),
-                            ty: format_type(&c.ty),
-                            expr: c
-                                .default
-                                .as_ref()
-                                .map_or_else(String::new, |(_, e)| format_expr(e)),
-                            start_line: adjust_line(cs.start().line, line_offset),
-                            end_line: adjust_line(cs.end().line, line_offset),
-                            is_deprecated: attrs_has_ident(&c.attrs, "deprecated"),
-                            has_global_allocator: false,
-                            in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&c.attrs),
-                            in_fn_body,
-                            in_trait_or_trait_impl: tr_is_pub,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Item::Impl(imp) => {
-            let cfg_test = in_cfg_test || attrs_is_cfg_test_or_kani(&imp.attrs);
-            let span = imp.span();
-            let self_ty: Arc<str> = Arc::from(extract_type_name(&imp.self_ty));
-            let trait_name = imp
-                .trait_
-                .as_ref()
-                .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string()));
-            let is_trait_impl = trait_name.is_some();
-            out.impls.push(ImplSymbol {
-                self_ty: Arc::clone(&self_ty),
-                trait_name,
-                is_unsafe: imp.unsafety.is_some(),
-                start_line: adjust_line(span.start().line, line_offset),
-                end_line: adjust_line(span.end().line, line_offset),
-                in_cfg_test: cfg_test,
-                in_fn_body,
-            });
-            for ii in &imp.items {
-                match ii {
-                    ImplItem::Fn(m) => {
-                        let m_cfg = cfg_test || attrs_is_cfg_test_or_kani(&m.attrs);
-                        let ms = m.span();
-                        out.functions.push(build_fn_symbol(
-                            &m.attrs,
-                            &m.vis,
-                            &m.sig,
-                            Some(&m.block),
-                            "impl",
-                            Some(Arc::clone(&self_ty)),
-                            is_trait_impl,
-                            m_cfg,
-                            in_fn_body,
-                            adjust_line(ms.start().line, line_offset),
-                            adjust_line(ms.end().line, line_offset),
-                        ));
-                        collect_block_nested_items(&m.block, m_cfg, line_offset, out);
-                    }
-                    ImplItem::Type(t) => {
-                        let ts = t.span();
-                        out.type_aliases.push(TypeAliasSymbol {
-                            name: t.ident.to_string(),
-                            visibility: format_visibility(&t.vis),
-                            start_line: adjust_line(ts.start().line, line_offset),
-                            end_line: adjust_line(ts.end().line, line_offset),
-                            is_deprecated: attrs_has_ident(&t.attrs, "deprecated"),
-                            in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&t.attrs),
-                            in_fn_body,
-                            in_trait_or_trait_impl: is_trait_impl,
-                        });
-                    }
-                    ImplItem::Const(c) => {
-                        let cs = c.span();
-                        out.consts.push(ConstSymbol {
-                            name: c.ident.to_string(),
-                            kind: "const",
-                            visibility: format_visibility(&c.vis),
-                            ty: format_type(&c.ty),
-                            expr: format_expr(&c.expr),
-                            start_line: adjust_line(cs.start().line, line_offset),
-                            end_line: adjust_line(cs.end().line, line_offset),
-                            is_deprecated: attrs_has_ident(&c.attrs, "deprecated"),
-                            has_global_allocator: false,
-                            in_cfg_test: cfg_test || attrs_is_cfg_test_or_kani(&c.attrs),
-                            in_fn_body,
-                            in_trait_or_trait_impl: is_trait_impl,
-                        });
-                    }
-                    _ => {}
-                }
-            }
         }
         Item::Type(t) => {
             let span = t.span();

@@ -32,26 +32,7 @@ fn line_col_to_char_offset(
     base.saturating_add(col_0based).min(total_chars)
 }
 
-fn item_attrs_slice(item: &Item) -> &[syn::Attribute] {
-    match item {
-        Item::Const(i) => &i.attrs,
-        Item::Enum(i) => &i.attrs,
-        Item::ExternCrate(i) => &i.attrs,
-        Item::Fn(i) => &i.attrs,
-        Item::ForeignMod(i) => &i.attrs,
-        Item::Impl(i) => &i.attrs,
-        Item::Macro(i) => &i.attrs,
-        Item::Mod(i) => &i.attrs,
-        Item::Static(i) => &i.attrs,
-        Item::Struct(i) => &i.attrs,
-        Item::Trait(i) => &i.attrs,
-        Item::TraitAlias(i) => &i.attrs,
-        Item::Type(i) => &i.attrs,
-        Item::Union(i) => &i.attrs,
-        Item::Use(i) => &i.attrs,
-        _ => &[],
-    }
-}
+use ex_guard_kit::shared::item_attrs as item_attrs_slice;
 
 fn attrs_is_cfg_kani(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {

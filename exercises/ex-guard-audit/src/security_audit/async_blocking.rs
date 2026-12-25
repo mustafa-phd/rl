@@ -44,25 +44,7 @@ pub(super) fn attrs_have_cfg_test(attrs: &[Attribute]) -> bool {
 }
 
 pub(super) fn item_has_cfg_test(item: &Item) -> bool {
-    let attrs = match item {
-        Item::Const(x) => &x.attrs,
-        Item::Enum(x) => &x.attrs,
-        Item::ExternCrate(x) => &x.attrs,
-        Item::Fn(x) => &x.attrs,
-        Item::ForeignMod(x) => &x.attrs,
-        Item::Impl(x) => &x.attrs,
-        Item::Macro(x) => &x.attrs,
-        Item::Mod(x) => &x.attrs,
-        Item::Static(x) => &x.attrs,
-        Item::Struct(x) => &x.attrs,
-        Item::Trait(x) => &x.attrs,
-        Item::TraitAlias(x) => &x.attrs,
-        Item::Type(x) => &x.attrs,
-        Item::Union(x) => &x.attrs,
-        Item::Use(x) => &x.attrs,
-        _ => return false,
-    };
-    attrs_have_cfg_test(attrs)
+    attrs_have_cfg_test(ex_guard_kit::shared::item_attrs(item))
 }
 
 // ---------------------------------------------------------------------------
@@ -90,9 +72,13 @@ struct AsyncBlockingScope<'a> {
     parent: Option<&'a AsyncBlockingScope<'a>>,
     mod_bindings: HashMap<String, BlockingModTarget>,
     leaf_bindings: HashMap<String, BlockingLeafTarget>,
+    tokio_root_aliases: HashMap<String, bool>,
+    tokio_task_aliases: HashMap<String, bool>,
+    spawn_blocking_aliases: HashMap<String, bool>,
     glob_std_fs: bool,
     glob_std_thread: bool,
     glob_std_net: bool,
+    glob_tokio_task: bool,
 }
 
 impl<'a> AsyncBlockingScope<'a> {
@@ -117,6 +103,27 @@ impl<'a> AsyncBlockingScope<'a> {
             .or_else(|| self.parent.and_then(|p| p.lookup_leaf(name)))
     }
 
+    fn lookup_tokio_root(&self, name: &str) -> Option<bool> {
+        self.tokio_root_aliases
+            .get(name)
+            .copied()
+            .or_else(|| self.parent.and_then(|p| p.lookup_tokio_root(name)))
+    }
+
+    fn lookup_tokio_task(&self, name: &str) -> Option<bool> {
+        self.tokio_task_aliases
+            .get(name)
+            .copied()
+            .or_else(|| self.parent.and_then(|p| p.lookup_tokio_task(name)))
+    }
+
+    fn lookup_spawn_blocking(&self, name: &str) -> Option<bool> {
+        self.spawn_blocking_aliases
+            .get(name)
+            .copied()
+            .or_else(|| self.parent.and_then(|p| p.lookup_spawn_blocking(name)))
+    }
+
     fn any_in_chain(&self, pred: fn(&Self) -> bool) -> bool {
         pred(self) || self.parent.is_some_and(|p| p.any_in_chain(pred))
     }
@@ -126,7 +133,7 @@ fn block_has_local_use(block: &Block) -> bool {
     block
         .stmts
         .iter()
-        .any(|s| matches!(s, Stmt::Item(Item::Use(_))))
+        .any(|s| matches!(s, Stmt::Item(Item::Use(_) | Item::Fn(_))))
 }
 
 const STD_FS_GLOB_SYMBOLS: &[&str] = &[
@@ -153,6 +160,30 @@ const STD_FS_GLOB_SYMBOLS: &[&str] = &[
 ];
 
 fn bind_async_blocking_import(full_path: &[String], alias: &str, out: &mut AsyncBlockingScope<'_>) {
+    let is_tokio_root = full_path.len() == 1 && full_path[0] == "tokio";
+    let is_tokio_task = full_path.len() == 2 && full_path[0] == "tokio" && full_path[1] == "task";
+    let is_tokio_spawn_blocking = (full_path.len() == 3
+        && full_path[0] == "tokio"
+        && full_path[1] == "task"
+        && full_path[2] == "spawn_blocking")
+        || (full_path.len() == 2 && full_path[0] == "tokio" && full_path[1] == "spawn_blocking");
+
+    if is_tokio_root {
+        out.tokio_root_aliases.insert(alias.to_owned(), true);
+    } else if alias == "tokio" {
+        out.tokio_root_aliases.insert(alias.to_owned(), false);
+    }
+    if is_tokio_task {
+        out.tokio_task_aliases.insert(alias.to_owned(), true);
+    } else if alias == "task" {
+        out.tokio_task_aliases.insert(alias.to_owned(), false);
+    }
+    if is_tokio_spawn_blocking {
+        out.spawn_blocking_aliases.insert(alias.to_owned(), true);
+    } else if alias == "spawn_blocking" {
+        out.spawn_blocking_aliases.insert(alias.to_owned(), false);
+    }
+
     if full_path.len() == 2 {
         if full_path[0] == "std" {
             match full_path[1].as_str() {
@@ -247,6 +278,8 @@ fn walk_async_blocking_use(
                     "net" => out.glob_std_net = true,
                     _ => {}
                 }
+            } else if prefix.len() == 2 && prefix[0] == "tokio" && prefix[1] == "task" {
+                out.glob_tokio_task = true;
             }
         }
     }
@@ -263,8 +296,15 @@ fn scope_for_items<'a>(
         if skip_cfg_test && item_has_cfg_test(item) {
             continue;
         }
-        if let Item::Use(u) = item {
-            walk_async_blocking_use(&u.tree, &mut prefix, &mut scope);
+        match item {
+            Item::Use(u) => walk_async_blocking_use(&u.tree, &mut prefix, &mut scope),
+            Item::Fn(f) => {
+                let name = f.sig.ident.to_string();
+                if name == "spawn_blocking" || scope.lookup_spawn_blocking(&name) == Some(true) {
+                    scope.spawn_blocking_aliases.insert(name, false);
+                }
+            }
+            _ => {}
         }
     }
     scope
@@ -274,8 +314,15 @@ fn scope_for_block<'a>(block: &Block, outer: &'a AsyncBlockingScope<'a>) -> Asyn
     let mut local = AsyncBlockingScope::with_parent(outer);
     let mut prefix = Vec::new();
     for stmt in &block.stmts {
-        if let Stmt::Item(Item::Use(u)) = stmt {
-            walk_async_blocking_use(&u.tree, &mut prefix, &mut local);
+        match stmt {
+            Stmt::Item(Item::Use(u)) => walk_async_blocking_use(&u.tree, &mut prefix, &mut local),
+            Stmt::Item(Item::Fn(f)) => {
+                let name = f.sig.ident.to_string();
+                if name == "spawn_blocking" || local.lookup_spawn_blocking(&name) == Some(true) {
+                    local.spawn_blocking_aliases.insert(name, false);
+                }
+            }
+            _ => {}
         }
     }
     local
@@ -378,15 +425,38 @@ fn check_blocking_path(
     }
 }
 
-fn expr_is_spawn_blocking_callee(expr: &Expr) -> bool {
+fn expr_is_spawn_blocking_callee(expr: &Expr, scope: &AsyncBlockingScope<'_>) -> bool {
     match expr {
-        Expr::Path(ep) => ep
-            .path
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "spawn_blocking"),
-        Expr::Paren(p) => expr_is_spawn_blocking_callee(&p.expr),
-        Expr::Group(g) => expr_is_spawn_blocking_callee(&g.expr),
+        Expr::Path(ep) => {
+            if ep.qself.is_some() {
+                return false;
+            }
+            let segs: Vec<String> = ep
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            match segs.as_slice() {
+                [root, mid, leaf] if mid == "task" && leaf == "spawn_blocking" => {
+                    (root == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
+                        || scope.lookup_tokio_root(root) == Some(true)
+                }
+                [first, leaf] if leaf == "spawn_blocking" => {
+                    scope.lookup_tokio_task(first) == Some(true)
+                        || (first == "tokio" && scope.lookup_tokio_root("tokio") != Some(false))
+                        || scope.lookup_tokio_root(first) == Some(true)
+                }
+                [leaf] => match scope.lookup_spawn_blocking(leaf) {
+                    Some(true) => true,
+                    Some(false) => false,
+                    None => leaf == "spawn_blocking" && scope.any_in_chain(|s| s.glob_tokio_task),
+                },
+                _ => false,
+            }
+        }
+        Expr::Paren(p) => expr_is_spawn_blocking_callee(&p.expr, scope),
+        Expr::Group(g) => expr_is_spawn_blocking_callee(&g.expr, scope),
         _ => false,
     }
 }

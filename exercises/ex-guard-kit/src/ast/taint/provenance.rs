@@ -44,6 +44,7 @@ pub(super) fn eval_strict_pointer_provenance(
         Expr::Paren(ep) => eval_strict_pointer_provenance(&ep.expr, locals, cfg),
         Expr::Group(eg) => eval_strict_pointer_provenance(&eg.expr, locals, cfg),
         Expr::Cast(ec) => eval_strict_pointer_provenance(&ec.expr, locals, cfg),
+        Expr::Try(et) => eval_strict_pointer_provenance(&et.expr, locals, cfg),
         Expr::Block(eb) => eval_block_tail_taint(&eb.block, locals, None, cfg),
         Expr::Unsafe(eu) => eval_block_tail_taint(&eu.block, locals, None, cfg),
         Expr::If(eif) => eval_if_taint(eif, locals, cfg),
@@ -110,6 +111,11 @@ pub(super) fn eval_strict_pointer_provenance(
             if mc.args.is_empty() && SAFE_PTR_CAST_METHODS.iter().any(|&m| mc.method == m) {
                 return eval_strict_pointer_provenance(&mc.receiver, locals, cfg);
             }
+            if (mc.method == "unwrap" && mc.args.is_empty())
+                || (mc.method == "expect" && mc.args.len() == 1)
+            {
+                return eval_strict_pointer_provenance(&mc.receiver, locals, cfg);
+            }
             None
         }
         Expr::Call(ec) => {
@@ -128,6 +134,19 @@ pub(super) fn eval_strict_pointer_provenance(
                     return eval_map_addr_taint(&ec.args[0], &ec.args[1], locals, cfg);
                 }
                 return None;
+            }
+            if ec.args.len() == 1
+                && let Expr::Path(ep) = unwrap_expr_and_single_tail_block(&ec.func)
+                && ep.qself.is_none()
+                && ep.path.segments.len() >= 2
+                && ep.path.segments[ep.path.segments.len() - 2].ident == "NonNull"
+                && ep
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "new_unchecked" || s.ident == "new")
+            {
+                return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);
             }
             if ec.args.len() == 1 && expr_call_last_ident_in(ec, SAFE_PTR_FREE_ACCESSORS) {
                 return eval_strict_pointer_provenance(&ec.args[0], locals, cfg);

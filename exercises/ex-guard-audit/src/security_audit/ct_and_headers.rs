@@ -1,8 +1,14 @@
 //! مدقّق دوال الزمن الثابت (`ct_eq*`, `ct_select*`, `ct_swap*`) وترويسات الهوية الخام في `FromRequestParts`.
 
+mod scan_helpers;
+use scan_helpers::{
+    CtImports, block_is_pure_stub, ct_const_bool, ct_pat_matches_bool, item_shadows_black_box,
+    pat_binds_ident, walk_ct_use,
+};
+
 use std::collections::{HashMap, HashSet};
 
-use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem, UseTree};
+use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 
 use super::{SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls};
 use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
@@ -42,70 +48,6 @@ pub fn is_ct_select_swap_helper_name(name: &str) -> bool {
         || name.starts_with("ct_lookup_")
 }
 
-#[derive(Default)]
-struct CtImports {
-    hint_mod: bool,
-    black_box: bool,
-    subtle_ct_eq: bool,
-    subtle_select: bool,
-}
-
-fn walk_ct_use(tree: &UseTree, prefix: &mut Vec<String>, out: &mut CtImports) {
-    match tree {
-        UseTree::Path(p) => {
-            prefix.push(p.ident.to_string());
-            walk_ct_use(&p.tree, prefix, out);
-            prefix.pop();
-        }
-        UseTree::Group(g) => {
-            for item in &g.items {
-                walk_ct_use(item, prefix, out);
-            }
-        }
-        UseTree::Name(n) => {
-            let name = n.ident.to_string();
-            classify_ct_import(prefix, &name, out);
-        }
-        UseTree::Rename(r) => {
-            if r.rename != "_" {
-                let name = r.ident.to_string();
-                classify_ct_import(prefix, &name, out);
-            }
-        }
-        UseTree::Glob(_) => {
-            if is_std_or_core_hint(prefix) {
-                out.black_box = true;
-            }
-            if prefix.first().map(String::as_str) == Some("subtle") {
-                out.subtle_ct_eq = true;
-                out.subtle_select = true;
-            }
-        }
-    }
-}
-
-fn is_std_or_core_hint(prefix: &[String]) -> bool {
-    prefix.len() == 2 && matches!(prefix[0].as_str(), "std" | "core") && prefix[1] == "hint"
-}
-
-fn classify_ct_import(prefix: &[String], leaf: &str, out: &mut CtImports) {
-    if prefix.len() == 1 && matches!(prefix[0].as_str(), "std" | "core") && leaf == "hint" {
-        out.hint_mod = true;
-    } else if is_std_or_core_hint(prefix) {
-        if leaf == "self" {
-            out.hint_mod = true;
-        } else if leaf == "black_box" {
-            out.black_box = true;
-        }
-    } else if prefix.first().map(String::as_str) == Some("subtle") {
-        if leaf == "ConstantTimeEq" {
-            out.subtle_ct_eq = true;
-        } else if leaf == "ConditionallySelectable" {
-            out.subtle_select = true;
-        }
-    }
-}
-
 fn attrs_have_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path()
@@ -118,6 +60,7 @@ fn attrs_have_test(attrs: &[Attribute]) -> bool {
 #[derive(Default)]
 struct CtBodySignals {
     is_stub: bool,
+    local_black_box_shadowed: bool,
     has_std_hint_black_box: bool,
     has_hint_black_box: bool,
     has_bare_black_box: bool,
@@ -131,11 +74,69 @@ struct CtBodySignals {
 
 fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
     let _ = walk_block_prunable(block, true, |ev, _| match ev {
-        // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened outer helper.
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-        AstEvent::Macro(m) => {
-            check_ct_macro(&m.path, sig);
+        // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened outer helper,
+        // but detect local items that shadow `black_box`.
+        AstEvent::Stmt(Stmt::Item(item)) => {
+            if item_shadows_black_box(item) {
+                sig.local_black_box_shadowed = true;
+            }
+            WalkAction::SkipChildren
+        }
+        AstEvent::Local(loc) => {
+            if pat_binds_ident(&loc.pat, "black_box") {
+                sig.local_black_box_shadowed = true;
+            }
             WalkAction::Continue
+        }
+        AstEvent::Expr(Expr::If(eif)) => {
+            scan_ct_expr(&eif.cond, aliases, sig);
+            match ct_const_bool(&eif.cond) {
+                Some(true) => scan_ct_block(&eif.then_branch, aliases, sig),
+                Some(false) => {
+                    if let Some((_, eb)) = &eif.else_branch {
+                        scan_ct_expr(eb, aliases, sig);
+                    }
+                }
+                None => {
+                    scan_ct_block(&eif.then_branch, aliases, sig);
+                    if let Some((_, eb)) = &eif.else_branch {
+                        scan_ct_expr(eb, aliases, sig);
+                    }
+                }
+            }
+            WalkAction::SkipChildren
+        }
+        AstEvent::Expr(Expr::While(ew)) => {
+            scan_ct_expr(&ew.cond, aliases, sig);
+            if ct_const_bool(&ew.cond) != Some(false) {
+                scan_ct_block(&ew.body, aliases, sig);
+            }
+            WalkAction::SkipChildren
+        }
+        AstEvent::Expr(Expr::Match(em)) => {
+            scan_ct_expr(&em.expr, aliases, sig);
+            let scrutinee_bool = ct_const_bool(&em.expr);
+            for arm in &em.arms {
+                if let Some(sb) = scrutinee_bool
+                    && ct_pat_matches_bool(&arm.pat, sb) == Some(false)
+                {
+                    continue;
+                }
+                if let Some((_, guard)) = &arm.guard {
+                    scan_ct_expr(guard, aliases, sig);
+                    if ct_const_bool(guard) == Some(false) {
+                        continue;
+                    }
+                }
+                scan_ct_expr(&arm.body, aliases, sig);
+                if let Some(sb) = scrutinee_bool
+                    && arm.guard.is_none()
+                    && ct_pat_matches_bool(&arm.pat, sb) == Some(true)
+                {
+                    break;
+                }
+            }
+            WalkAction::SkipChildren
         }
         AstEvent::ExprBinary(b) => {
             if matches!(b.op, BinOp::BitXor(_) | BinOp::BitXorAssign(_)) {
@@ -182,12 +183,12 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
     });
 }
 
-fn check_ct_macro(path: &Path, sig: &mut CtBodySignals) {
-    if let Some(last) = path.segments.last()
-        && matches!(last.ident.to_string().as_str(), "todo" | "unimplemented")
-    {
-        sig.is_stub = true;
-    }
+fn scan_ct_expr(expr: &Expr, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
+    let synthetic = Block {
+        brace_token: syn::token::Brace::default(),
+        stmts: vec![Stmt::Expr(expr.clone(), None)],
+    };
+    scan_ct_block(&synthetic, aliases, sig);
 }
 
 fn classify_ct_call_path(
@@ -251,15 +252,20 @@ fn check_ct_fn(
         return;
     }
 
+    if block_is_pure_stub(block) {
+        return;
+    }
     let mut sig = CtBodySignals::default();
     scan_ct_block(block, aliases, &mut sig);
     if sig.is_stub {
         return;
     }
 
+    let bare_black_box_valid =
+        imports.black_box && !imports.black_box_shadowed && !sig.local_black_box_shadowed;
     let uses_black_box = sig.has_std_hint_black_box
         || (imports.hint_mod && sig.has_hint_black_box)
-        || (imports.black_box && sig.has_bare_black_box);
+        || (bare_black_box_valid && sig.has_bare_black_box);
 
     if is_ct_eq {
         let uses_subtle =
@@ -328,12 +334,20 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
         ItemWalkOptions::default(),
         &mut |item, _ctx| match item {
             Item::Use(u) => walk_ct_use(&u.tree, &mut Vec::new(), &mut imports),
-            Item::Fn(f) => count_fn(
-                &f.sig.ident,
-                &f.attrs,
-                &mut ct_eq_count,
-                &mut constant_time_eq_count,
-            ),
+            Item::Fn(f) => {
+                if f.sig.ident == "black_box" {
+                    imports.black_box_shadowed = true;
+                }
+                count_fn(
+                    &f.sig.ident,
+                    &f.attrs,
+                    &mut ct_eq_count,
+                    &mut constant_time_eq_count,
+                );
+            }
+            other if item_shadows_black_box(other) => {
+                imports.black_box_shadowed = true;
+            }
             Item::Impl(imp) => {
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii {

@@ -305,7 +305,9 @@ pub(super) fn extract_trait_bound_summaries(
     }
     if let Some(wc) = &tr.generics.where_clause {
         for pred in &wc.predicates {
-            if let WherePredicate::Type(pt) = pred {
+            if let WherePredicate::Type(pt) = pred
+                && bounded_ty_is_self(&pt.bounded_ty)
+            {
                 for b in &pt.bounds {
                     push_bound(b);
                 }
@@ -313,6 +315,17 @@ pub(super) fn extract_trait_bound_summaries(
         }
     }
     out
+}
+
+fn bounded_ty_is_self(mut ty: &Type) -> bool {
+    loop {
+        match ty {
+            Type::Group(g) => ty = &g.elem,
+            Type::Paren(p) => ty = &p.elem,
+            Type::Path(tp) => return tp.qself.is_none() && tp.path.is_ident("Self"),
+            _ => return false,
+        }
+    }
 }
 
 pub(super) fn bounds_ref_any(

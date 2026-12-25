@@ -49,6 +49,106 @@ impl<'a> TaintAnalyzer<'a> {
         }
     }
 
+    fn classify_method_call(
+        &self,
+        mc: &syn::ExprMethodCall,
+        unwrapped: &Expr,
+        secret_locals: &TaintScope,
+    ) -> Option<TaintKind> {
+        if (mc.method == "len" || mc.method == "is_empty") && mc.args.is_empty() {
+            return None;
+        }
+        if is_transparent_slice_method(&mc.method) {
+            return self.classify_expr(&mc.receiver, secret_locals);
+        }
+        if (mc.method == "fold" || mc.method == "rfold") && mc.args.len() == 2 {
+            let touches_taint = self.expr_references_taint(&mc.receiver, secret_locals)
+                || self.expr_references_taint(&mc.args[0], secret_locals)
+                || self.expr_references_taint(&mc.args[1], secret_locals);
+            return touches_taint.then(|| {
+                if expr_contains_bitwise_accum_op(&mc.args[1]) {
+                    TaintKind::BitwiseAccumulator
+                } else {
+                    TaintKind::SecretSlice
+                }
+            });
+        }
+        if mc.method == "reduce" && mc.args.len() == 1 {
+            let touches_taint = self.expr_references_taint(&mc.receiver, secret_locals)
+                || self.expr_references_taint(&mc.args[0], secret_locals);
+            return touches_taint.then(|| {
+                if expr_contains_bitwise_accum_op(&mc.args[0]) {
+                    TaintKind::BitwiseAccumulator
+                } else {
+                    TaintKind::SecretSlice
+                }
+            });
+        }
+        if (mc.method == "unwrap_or" && mc.args.len() == 1)
+            || (mc.method == "unwrap_or_default" && mc.args.is_empty())
+            || (mc.method == "unwrap_or_else" && mc.args.len() == 1)
+        {
+            let recv_kind = self.classify_expr(&mc.receiver, secret_locals);
+            let default_is_secret = mc.args.first().is_some_and(|arg| {
+                self.classify_expr(arg, secret_locals) == Some(TaintKind::SecretSlice)
+            });
+            if recv_kind == Some(TaintKind::BitwiseAccumulator) && !default_is_secret {
+                return Some(TaintKind::BitwiseAccumulator);
+            }
+        }
+        if self.source_calls.iter().any(|&c| mc.method == c) {
+            return Some(TaintKind::SecretSlice);
+        }
+        expr_referenced_taint(
+            unwrapped,
+            secret_locals,
+            self.source_calls,
+            self.source_fields,
+            self.safe_ct_calls,
+        )
+    }
+
+    fn classify_call(
+        &self,
+        ec: &syn::ExprCall,
+        unwrapped: &Expr,
+        secret_locals: &TaintScope,
+    ) -> Option<TaintKind> {
+        if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
+            let touches_taint = self.expr_references_taint(&ec.args[0], secret_locals)
+                || self.expr_references_taint(&ec.args[1], secret_locals)
+                || self.expr_references_taint(&ec.args[2], secret_locals);
+            return touches_taint.then(|| {
+                if expr_contains_bitwise_accum_op(&ec.args[2]) {
+                    TaintKind::BitwiseAccumulator
+                } else {
+                    TaintKind::SecretSlice
+                }
+            });
+        }
+        if expr_call_last_ident_in(ec, &["reduce"]) && ec.args.len() == 2 {
+            let touches_taint = self.expr_references_taint(&ec.args[0], secret_locals)
+                || self.expr_references_taint(&ec.args[1], secret_locals);
+            return touches_taint.then(|| {
+                if expr_contains_bitwise_accum_op(&ec.args[1]) {
+                    TaintKind::BitwiseAccumulator
+                } else {
+                    TaintKind::SecretSlice
+                }
+            });
+        }
+        if expr_call_last_ident_in(ec, self.source_calls) {
+            return Some(TaintKind::SecretSlice);
+        }
+        expr_referenced_taint(
+            unwrapped,
+            secret_locals,
+            self.source_calls,
+            self.source_fields,
+            self.safe_ct_calls,
+        )
+    }
+
     pub(super) fn classify_expr(
         &self,
         expr: &Expr,
@@ -77,98 +177,8 @@ impl<'a> TaintAnalyzer<'a> {
                 }
             }
             Expr::Cast(ec) => self.classify_expr(&ec.expr, secret_locals),
-            Expr::MethodCall(mc) => {
-                if (mc.method == "len" || mc.method == "is_empty") && mc.args.is_empty() {
-                    return None;
-                }
-                if is_transparent_slice_method(&mc.method) {
-                    return self.classify_expr(&mc.receiver, secret_locals);
-                }
-                if (mc.method == "fold" || mc.method == "rfold") && mc.args.len() == 2 {
-                    let touches_taint = self.expr_references_taint(&mc.receiver, secret_locals)
-                        || self.expr_references_taint(&mc.args[0], secret_locals)
-                        || self.expr_references_taint(&mc.args[1], secret_locals);
-                    if touches_taint {
-                        return if expr_contains_bitwise_accum_op(&mc.args[1]) {
-                            Some(TaintKind::BitwiseAccumulator)
-                        } else {
-                            Some(TaintKind::SecretSlice)
-                        };
-                    }
-                    return None;
-                }
-                if mc.method == "reduce" && mc.args.len() == 1 {
-                    let touches_taint = self.expr_references_taint(&mc.receiver, secret_locals)
-                        || self.expr_references_taint(&mc.args[0], secret_locals);
-                    if touches_taint {
-                        return if expr_contains_bitwise_accum_op(&mc.args[0]) {
-                            Some(TaintKind::BitwiseAccumulator)
-                        } else {
-                            Some(TaintKind::SecretSlice)
-                        };
-                    }
-                    return None;
-                }
-                if (mc.method == "unwrap_or" && mc.args.len() == 1)
-                    || (mc.method == "unwrap_or_default" && mc.args.is_empty())
-                    || (mc.method == "unwrap_or_else" && mc.args.len() == 1)
-                {
-                    let recv_kind = self.classify_expr(&mc.receiver, secret_locals);
-                    let default_is_secret = mc.args.first().is_some_and(|arg| {
-                        self.classify_expr(arg, secret_locals) == Some(TaintKind::SecretSlice)
-                    });
-                    if recv_kind == Some(TaintKind::BitwiseAccumulator) && !default_is_secret {
-                        return Some(TaintKind::BitwiseAccumulator);
-                    }
-                }
-                if self.source_calls.iter().any(|&c| mc.method == c) {
-                    return Some(TaintKind::SecretSlice);
-                }
-                expr_referenced_taint(
-                    unwrapped,
-                    secret_locals,
-                    self.source_calls,
-                    self.source_fields,
-                    self.safe_ct_calls,
-                )
-            }
-            Expr::Call(ec) => {
-                if expr_call_last_ident_in(ec, &["fold", "rfold"]) && ec.args.len() == 3 {
-                    let touches_taint = self.expr_references_taint(&ec.args[0], secret_locals)
-                        || self.expr_references_taint(&ec.args[1], secret_locals)
-                        || self.expr_references_taint(&ec.args[2], secret_locals);
-                    if touches_taint {
-                        return if expr_contains_bitwise_accum_op(&ec.args[2]) {
-                            Some(TaintKind::BitwiseAccumulator)
-                        } else {
-                            Some(TaintKind::SecretSlice)
-                        };
-                    }
-                    return None;
-                }
-                if expr_call_last_ident_in(ec, &["reduce"]) && ec.args.len() == 2 {
-                    let touches_taint = self.expr_references_taint(&ec.args[0], secret_locals)
-                        || self.expr_references_taint(&ec.args[1], secret_locals);
-                    if touches_taint {
-                        return if expr_contains_bitwise_accum_op(&ec.args[1]) {
-                            Some(TaintKind::BitwiseAccumulator)
-                        } else {
-                            Some(TaintKind::SecretSlice)
-                        };
-                    }
-                    return None;
-                }
-                if expr_call_last_ident_in(ec, self.source_calls) {
-                    return Some(TaintKind::SecretSlice);
-                }
-                expr_referenced_taint(
-                    unwrapped,
-                    secret_locals,
-                    self.source_calls,
-                    self.source_fields,
-                    self.safe_ct_calls,
-                )
-            }
+            Expr::MethodCall(mc) => self.classify_method_call(mc, unwrapped, secret_locals),
+            Expr::Call(ec) => self.classify_call(ec, unwrapped, secret_locals),
             Expr::Binary(bin)
                 if matches!(
                     bin.op,

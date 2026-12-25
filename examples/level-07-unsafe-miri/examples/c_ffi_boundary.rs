@@ -19,6 +19,7 @@ use level_07_unsafe_miri::{
 };
 
 // إعلان دالة من مكتبة C القياسية (libc) بصيغة Rust 2024 الصريحة `unsafe extern "C"`.
+// SAFETY: توقيع `abs(c_int) -> c_int` يطابق واجهة libc القياسية لـ C ABI.
 unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }

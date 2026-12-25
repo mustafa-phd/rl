@@ -83,12 +83,7 @@ pub(super) fn impl_is_from_request_parts(
 }
 
 pub(super) fn last_type_ident(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Group(g) => last_type_ident(&g.elem),
-        Type::Paren(p) => last_type_ident(&p.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
-    }
+    ex_guard_kit::shared::last_type_ident(ty).map(ToString::to_string)
 }
 
 pub(super) fn type_is_ident_resolved(
@@ -356,61 +351,7 @@ pub(super) fn audit_session_and_actor_impl(
     let is_session =
         raw_self_name == "Session" || alias_resolves_to(&raw_self_name, "Session", aliases);
     if is_session {
-        let state_is_authenticated = impl_self_type_args_mention(&imp.self_ty, "Authenticated")
-            && !impl_self_type_args_mention(&imp.self_ty, "Unauthenticated");
-        if !state_is_authenticated {
-            match trait_kind {
-                None => {
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            let cname = m.sig.ident.to_string();
-                            if matches!(
-                                cname.as_str(),
-                                "new" | "new_unauthenticated" | "unauthenticated"
-                            ) && fn_params_have_role(&m.sig.inputs, aliases)
-                            {
-                                findings.push(SecurityAuditFinding {
-                                    audit: "security",
-                                    kind: "unauthenticated_session_role_ctor",
-                                    line: m.sig.ident.span().start().line,
-                                    item_name: format!("Session::{cname}"),
-                                    detail: format!(
-                                        "security-drift lint: unauthenticated `Session::{cname}` must not accept caller-supplied `Role`; assign authoritative roles only after credential verification"
-                                    ),
-                                });
-                            }
-                        }
-                    }
-                }
-                Some(Some((tname @ ("from" | "try_from"), tpath))) => {
-                    let args_have_role =
-                        trait_path_args_mention_any(tpath, &["Role", "ActorRole"], aliases);
-                    let args_have_verifier =
-                        trait_path_args_mention_any(tpath, VERIFIER_PARAM_TYPES, aliases);
-                    for ii in &imp.items {
-                        if let ImplItem::Fn(m) = ii {
-                            let cname = m.sig.ident.to_string();
-                            if cname == tname
-                                && !args_have_verifier
-                                && !fn_params_have_verifier(&m.sig.inputs, aliases)
-                                && (args_have_role || fn_params_have_role(&m.sig.inputs, aliases))
-                            {
-                                findings.push(SecurityAuditFinding {
-                                    audit: "security",
-                                    kind: "unauthenticated_session_role_ctor",
-                                    line: m.sig.ident.span().start().line,
-                                    item_name: format!("Session::{cname}"),
-                                    detail: format!(
-                                        "security-drift lint: unauthenticated `Session::{cname}` must not accept caller-supplied `Role`; assign authoritative roles only after credential verification"
-                                    ),
-                                });
-                            }
-                        }
-                    }
-                }
-                Some(_) => {}
-            }
-        }
+        audit_session_impl(imp, trait_kind, aliases, findings);
     }
     let resolved_actor =
         if raw_self_name == "Actor" || alias_resolves_to(&raw_self_name, "Actor", aliases) {
@@ -423,64 +364,137 @@ pub(super) fn audit_session_and_actor_impl(
             None
         };
     if let Some(self_name) = resolved_actor {
-        match trait_kind {
-            None => {
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        let fname = m.sig.ident.to_string();
-                        if fn_params_have_verifier(&m.sig.inputs, aliases) {
-                            continue;
-                        }
-                        let is_flagged = match &m.vis {
-                            Visibility::Public(_) => {
-                                fn_params_have_role(&m.sig.inputs, aliases)
-                                    || ACTOR_PRIVILEGED_CTORS.contains(&fname.as_str())
-                            }
-                            Visibility::Restricted(_) => {
-                                ACTOR_PRIVILEGED_CTORS.contains(&fname.as_str())
-                                    || (fname == "new"
-                                        && fn_params_have_role(&m.sig.inputs, aliases))
-                            }
-                            Visibility::Inherited => false,
-                        };
-                        if is_flagged {
-                            findings.push(SecurityAuditFinding {
-                                audit: "security",
-                                kind: "unauthenticated_actor_role_mint",
-                                line: m.sig.ident.span().start().line,
-                                item_name: format!("{self_name}::{fname}"),
-                                detail: format!(
-                                    "security-drift lint: unauthenticated `{self_name}::{fname}` must not mint `Role`/`ActorRole` privileges publicly; mint authenticated actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
-                                ),
-                            });
-                        }
+        audit_actor_impl(imp, self_name, trait_kind, aliases, findings);
+    }
+}
+
+fn audit_session_impl(
+    imp: &ItemImpl,
+    trait_kind: Option<Option<(&'static str, &syn::Path)>>,
+    aliases: &HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let state_is_authenticated = impl_self_type_args_mention(&imp.self_ty, "Authenticated")
+        && !impl_self_type_args_mention(&imp.self_ty, "Unauthenticated");
+    if state_is_authenticated {
+        return;
+    }
+    match trait_kind {
+        None => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii {
+                    let cname = m.sig.ident.to_string();
+                    if matches!(
+                        cname.as_str(),
+                        "new" | "new_unauthenticated" | "unauthenticated"
+                    ) && fn_params_have_role(&m.sig.inputs, aliases)
+                    {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security",
+                            kind: "unauthenticated_session_role_ctor",
+                            line: m.sig.ident.span().start().line,
+                            item_name: format!("Session::{cname}"),
+                            detail: format!(
+                                "security-drift lint: unauthenticated `Session::{cname}` must not accept caller-supplied `Role`; assign authoritative roles only after credential verification"
+                            ),
+                        });
                     }
                 }
             }
-            Some(Some((tname, tpath))) => {
-                let args_have_verifier =
-                    trait_path_args_mention_any(tpath, VERIFIER_PARAM_TYPES, aliases);
-                for ii in &imp.items {
-                    if let ImplItem::Fn(m) = ii {
-                        let fname = m.sig.ident.to_string();
-                        if fname == tname
-                            && !args_have_verifier
-                            && !fn_params_have_verifier(&m.sig.inputs, aliases)
-                        {
-                            findings.push(SecurityAuditFinding {
-                                audit: "security",
-                                kind: "unauthenticated_actor_role_mint",
-                                line: m.sig.ident.span().start().line,
-                                item_name: format!("{self_name}::{fname}"),
-                                detail: format!(
-                                    "security-drift lint: unauthenticated `{self_name}::{fname}` must not mint `Role`/`ActorRole` privileges via `{tname}`; mint authenticated actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
-                                ),
-                            });
-                        }
-                    }
-                }
-            }
-            Some(None) => {}
         }
+        Some(Some((tname @ ("from" | "try_from"), tpath))) => {
+            let args_have_role =
+                trait_path_args_mention_any(tpath, &["Role", "ActorRole"], aliases);
+            let args_have_verifier =
+                trait_path_args_mention_any(tpath, VERIFIER_PARAM_TYPES, aliases);
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii {
+                    let cname = m.sig.ident.to_string();
+                    if cname == tname
+                        && !args_have_verifier
+                        && !fn_params_have_verifier(&m.sig.inputs, aliases)
+                        && (args_have_role || fn_params_have_role(&m.sig.inputs, aliases))
+                    {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security",
+                            kind: "unauthenticated_session_role_ctor",
+                            line: m.sig.ident.span().start().line,
+                            item_name: format!("Session::{cname}"),
+                            detail: format!(
+                                "security-drift lint: unauthenticated `Session::{cname}` must not accept caller-supplied `Role`; assign authoritative roles only after credential verification"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Some(_) => {}
+    }
+}
+
+fn audit_actor_impl(
+    imp: &ItemImpl,
+    self_name: &str,
+    trait_kind: Option<Option<(&'static str, &syn::Path)>>,
+    aliases: &HashMap<String, Vec<String>>,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    match trait_kind {
+        None => {
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii {
+                    let fname = m.sig.ident.to_string();
+                    if fn_params_have_verifier(&m.sig.inputs, aliases) {
+                        continue;
+                    }
+                    let is_flagged = match &m.vis {
+                        Visibility::Public(_) => {
+                            fn_params_have_role(&m.sig.inputs, aliases)
+                                || ACTOR_PRIVILEGED_CTORS.contains(&fname.as_str())
+                        }
+                        Visibility::Restricted(_) => {
+                            ACTOR_PRIVILEGED_CTORS.contains(&fname.as_str())
+                                || (fname == "new" && fn_params_have_role(&m.sig.inputs, aliases))
+                        }
+                        Visibility::Inherited => false,
+                    };
+                    if is_flagged {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security",
+                            kind: "unauthenticated_actor_role_mint",
+                            line: m.sig.ident.span().start().line,
+                            item_name: format!("{self_name}::{fname}"),
+                            detail: format!(
+                                "security-drift lint: unauthenticated `{self_name}::{fname}` must not mint `Role`/`ActorRole` privileges publicly; mint authenticated actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Some(Some((tname, tpath))) => {
+            let args_have_verifier =
+                trait_path_args_mention_any(tpath, VERIFIER_PARAM_TYPES, aliases);
+            for ii in &imp.items {
+                if let ImplItem::Fn(m) = ii {
+                    let fname = m.sig.ident.to_string();
+                    if fname == tname
+                        && !args_have_verifier
+                        && !fn_params_have_verifier(&m.sig.inputs, aliases)
+                    {
+                        findings.push(SecurityAuditFinding {
+                            audit: "security",
+                            kind: "unauthenticated_actor_role_mint",
+                            line: m.sig.ident.span().start().line,
+                            item_name: format!("{self_name}::{fname}"),
+                            detail: format!(
+                                "security-drift lint: unauthenticated `{self_name}::{fname}` must not mint `Role`/`ActorRole` privileges via `{tname}`; mint authenticated actors only through a sealed `SessionVerifier` or `AuthIssuer` boundary"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Some(None) => {}
     }
 }

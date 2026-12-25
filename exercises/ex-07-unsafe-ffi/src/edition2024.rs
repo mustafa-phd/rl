@@ -71,6 +71,7 @@ pub unsafe fn bump_static_mut_counter(delta: u64) -> u64 {
 ///
 /// العقد المطلوب:
 /// أعد ضعف `x` بالضرب الملتفّ حتى تبقى الدالة كليّة (`Total`) بلا فيضان غير معرّف أو `panic!`.
+// SAFETY: اسم الرمز `rl_ed2024_double_wrapping` فريد ضمن التمرين ومطابق لتوقيع `extern "C"` المعلن.
 #[unsafe(no_mangle)]
 #[expect(unused_variables, reason = "غير مستخدم حتى إكمال التمرين")]
 pub extern "C" fn rl_ed2024_double_wrapping(x: c_int) -> c_int {
@@ -81,6 +82,7 @@ pub extern "C" fn rl_ed2024_double_wrapping(x: c_int) -> c_int {
 mod ffi_bindings {
     use std::ffi::c_int;
 
+    // SAFETY: التوقيع يطابق الدالة المصدَّرة `rl_ed2024_double_wrapping` الكليّة بـ C ABI دون شروط مسبقة غير آمنة.
     unsafe extern "C" {
         pub(super) safe fn rl_ed2024_double_wrapping(x: c_int) -> c_int;
     }

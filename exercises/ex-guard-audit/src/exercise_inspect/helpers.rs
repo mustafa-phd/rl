@@ -166,49 +166,9 @@ pub(super) fn pat_binding_name(pat: &Pat) -> Option<String> {
     }
 }
 
-pub(super) fn extract_type_ident(ty: &Type) -> Option<&syn::Ident> {
-    match ty {
-        Type::Group(g) => extract_type_ident(&g.elem),
-        Type::Paren(p) => extract_type_ident(&p.elem),
-        Type::Reference(r) => extract_type_ident(&r.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| &s.ident),
-        _ => None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Unsolved stub detection
-// ---------------------------------------------------------------------------
-
-pub(super) fn compute_line_starts(src: &str) -> Vec<usize> {
-    let mut starts = vec![0usize];
-    for (idx, b) in src.bytes().enumerate() {
-        if b == b'\n' {
-            starts.push(idx + 1);
-        }
-    }
-    starts
-}
-
-pub(super) fn line_col_to_byte(
-    src: &str,
-    line_starts: &[usize],
-    lc: proc_macro2::LineColumn,
-) -> usize {
-    let line_idx = lc.line.saturating_sub(1);
-    let Some(&base) = line_starts.get(line_idx) else {
-        return src.len();
-    };
-    let rest = &src[base..];
-    let mut offset = 0usize;
-    for (ci, ch) in rest.chars().enumerate() {
-        if ci >= lc.column {
-            break;
-        }
-        offset += ch.len_utf8();
-    }
-    (base + offset).min(src.len())
-}
+pub(super) use ex_guard_kit::shared::{
+    compute_line_starts, extract_type_ident, line_col_to_byte_clamped as line_col_to_byte,
+};
 
 pub(super) fn block_is_unsolved_stub(block: &Block, raw_src: &str, line_starts: &[usize]) -> bool {
     if block_has_stub_macro(block) {

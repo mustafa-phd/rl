@@ -124,6 +124,7 @@ pub struct PacketStat {
 /// let null_stat = unsafe { ffi_inspect_cstr(std::ptr::null()) };
 /// assert_eq!(null_stat.code, FFI_ERR_NULL);
 /// ```
+// SAFETY: اسم الرمز `ffi_inspect_cstr` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_inspect_cstr(ptr: *const c_char) -> PacketStat {
     if ptr.is_null() {
@@ -170,6 +171,7 @@ pub unsafe extern "C" fn ffi_inspect_cstr(ptr: *const c_char) -> PacketStat {
 /// assert_eq!(unsafe { ffi_add_checked(c_int::MAX, 1, &mut out) }, FFI_ERR_OVERFLOW);
 /// assert_eq!(out, 42);
 /// ```
+// SAFETY: اسم الرمز `ffi_add_checked` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
     if out.is_null() {
@@ -208,6 +210,7 @@ pub unsafe extern "C" fn ffi_add_checked(a: c_int, b: c_int, out: *mut c_int) ->
 /// assert_eq!(unsafe { ffi_guarded_div(84, 0, &mut out) }, FFI_ERR_PANIC);
 /// assert_eq!(out, 42);
 /// ```
+// SAFETY: اسم الرمز `ffi_guarded_div` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_guarded_div(
     numerator: c_int,
@@ -370,6 +373,7 @@ static FFI_CTX_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
 ///
 /// في الإنتاج تُستبدل هذه الدالة باستدعاء `unsafe extern "C"` لمكتبة C الحقيقية؛
 /// لكننا نبقيها مكتوبة بـ Rust خالص حتى تعمل جميع اختبارات `OpaqueHandle` بنظافة تحت **Miri**.
+// SAFETY: اسم الرمز `ffi_ctx_create` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub extern "C" fn ffi_ctx_create() -> *mut OpaqueCContext {
     Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>()
@@ -382,6 +386,7 @@ pub extern "C" fn ffi_ctx_create() -> *mut OpaqueCContext {
 /// # Safety
 /// إذا لم يكن `raw` صفريًا، يجب أن يكون مؤشرًا مملوكًا وحصريًا أُنشئ عبر [`ffi_ctx_create`]
 /// ولم يُحرَّر من قبل.
+// SAFETY: اسم الرمز `ffi_ctx_destroy` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ffi_ctx_destroy(raw: *mut OpaqueCContext) {
     if !raw.is_null() {
@@ -481,6 +486,7 @@ pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
 /// assert_eq!(ffi_invoke_callback(Some(double_val), 21), 42);
 /// assert_eq!(ffi_invoke_callback(None, 21), FFI_ERR_NULL);
 /// ```
+// SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
 #[unsafe(no_mangle)]
 pub extern "C" fn ffi_invoke_callback(cb: FfiCallback, value: c_int) -> c_int {
     let Some(func) = cb else {

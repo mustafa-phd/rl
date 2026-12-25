@@ -484,10 +484,5 @@ fn collect_return_path_args(
 }
 
 fn last_type_ident(ty: &Type) -> Option<String> {
-    match ty {
-        Type::Group(g) => last_type_ident(&g.elem),
-        Type::Paren(p) => last_type_ident(&p.elem),
-        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
-    }
+    crate::shared::last_type_ident(ty).map(ToString::to_string)
 }
