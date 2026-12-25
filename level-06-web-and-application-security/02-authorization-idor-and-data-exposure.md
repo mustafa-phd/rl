@@ -148,6 +148,8 @@ let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant
 
 **لماذا يفشل؟** إخفاء حقول `Actor` وختم `SessionVerifier` يجعلان الطريق الوحيد لامتلاك `Actor` هو التحقق الفعلي من جلسة مسجّلة.
 
+في [`level-06-web-security::access`](../examples/level-06-web-security/src/access.rs)، لا نكرّر شيفرة التعمية ومهلة الصلاحية في كل حزمة؛ بل يغلّف `AuthIssuer` و `SessionVerifier` النظيرَين المشترَكَين **`ttl_store::AuthIssuer`** و **`ttl_store::SessionVerifier`** (ميزة `keyed` في [`examples/ttl-store`](../examples/ttl-store/src/keyed/session.rs) فوق `BlindedSessionRegistry`) مع تحويل `SessionRegistryError` إلى `AccessError`.
+
 ---
 
 ## 2. عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
