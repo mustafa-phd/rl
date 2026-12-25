@@ -70,7 +70,9 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 
 ## 2. طبقة الطابور المحدود (`queue`): `Const Generics` و `core::array::from_fn`
 
-بدل استخدام قناة غير محدودة تنمو حتى نفاد الذاكرة (`OOM`)، نحجز مخزنًا ثابت السعة على المكدس عبر `const N: usize`. لكن لماذا نستخدم **`core::array::from_fn(|_| None)`** بدل `[None; N]`؟ لأن `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية تملك `Vec<u8>` أو `String` (ليست `Copy`). الدالة `from_fn` تبني كل خانة مستقلة دون اشتراط `Copy` وتعمل حتى عند `N == 0`:
+بدل استخدام قناة غير محدودة تنمو حتى نفاد الذاكرة (`OOM`)، نحجز مخزنًا ثابت السعة على المكدس عبر `const N: usize`. لكن لماذا نستخدم **`core::array::from_fn(|_| None)`** بدل `[None; N]`؟
+
+لأن `[None; N]` تنسخ القيمة الأولى `N` مرة وتشترط `Option<T>: Copy`، بينما الإطارات الإنتاجية ليست `Copy` (سواء حملت `String` أم `FixedBuf<MAX_PAYLOAD_LEN>` من `stack-buf-primitives` في `examples/level-12-verification`). تبني `from_fn` كل خانة مستقلة وتعمل حتى عند `N == 0`:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -126,9 +128,10 @@ println!("bounded stack backpressure verified");
 
 **الحزمة المرجعية القابلة للتشغيل (للمقارنة بعد إكمال `ex-12-invariants`):** استعرض الوحدات الكاملة في [`level-12-verification`](../examples/level-12-verification/):
 
-- البروتوكول المؤطَّر ومجموع `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
+- البروتوكول المؤطَّر بحمولة مكدّسة `FixedBuf<MAX_PAYLOAD_LEN>` (من `stack-buf-primitives`) ومجموع `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
 - الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
-- خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم: [`src/service.rs`](../examples/level-12-verification/src/service.rs)
+- خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم وصفر تخصيص كومة داخل قفل `submit_raw`: [`src/service.rs`](../examples/level-12-verification/src/service.rs) و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
+- نواة الحساب وضغط RLE وآلة الحالة `VerifiedTx` وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
 - محرك الـ Fuzzing الحتمي وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
 - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
 - مواصفات التحقق الاستنتاجي وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
@@ -154,7 +157,9 @@ let frame = {
 println!("seq={} payload={:?}", frame.seq, frame.payload);
 ```
 
-**لماذا يفشل؟** `decode_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير — ولذلك تحوّل `capstone_system` (في `examples/level-12-verification`) الإطار إلى `Frame` مملوك (`Vec<u8>`) قبل إدراجه في `RingQueue` أو نقله لمهام `Tokio`.
+**لماذا يفشل؟** `decode_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
+
+لذلك تحوّل `capstone_system` (في `examples/level-12-verification`) الإطار إلى `Frame` مملوك يخزّن الحمولة داخل `FixedBuf<MAX_PAYLOAD_LEN>` على المكدّس ويعرضها عبر `payload(&self) -> &[u8]`، فيتجنّب `ServiceHandle::submit_raw` أي تخصيص كومة أثناء حيازة قفل الطابور `MutexGuard`.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -265,9 +270,9 @@ println!("capstone admission invariants verified");
 
 | المستوى | المكوّن في `capstone_system` | القرار الهندسي المطبَّق |
 | --- | --- | --- |
-| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `Frame` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن الملكية وتمثيل الأخطاء بـ `enum` |
-| **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`protocol`/`queue`/`service`/`fuzz`) |
-| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير غير عابر لـ `.await` مع `Notify` وضغط عكسي وإغلاق منظّم |
+| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `Frame` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن الملكية المكدّسة (`FixedBuf<MAX_PAYLOAD_LEN>`) وتمثيل الأخطاء بـ `enum` |
+| **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`service`/`fuzz`) |
+| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير غير عابر لـ `.await` بصفر تخصيص كومة داخل `submit_raw` مع `Notify` وضغط عكسي وإغلاق منظّم |
 | **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
 | **L7–L8 السلامة والأداء** | `RingQueue<T, N>` (`examples/level-12-verification`) و `encode_into` | تخزين ثابت السعة على المكدس تحت `#![forbid(unsafe_code)]` |
 | **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ AEAD/PQC في الإنتاج |

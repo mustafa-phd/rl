@@ -8,12 +8,14 @@ publish.workspace = true
 
 [dependencies]
 secret-primitives = { path = "../secret-primitives", features = ["hmac-framing"] }
+stack-buf-primitives = { workspace = true }
 thiserror = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
+rl-alloc-counter = { path = "../rl-alloc-counter" }
 rl-test-utils = { path = "../rl-test-utils", features = ["zeroize"] }
 
 [lints]

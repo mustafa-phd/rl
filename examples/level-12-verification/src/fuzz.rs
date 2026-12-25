@@ -129,9 +129,8 @@ fn edge_case_seeds() -> Vec<Vec<u8>> {
         vec![b'R', b'L', 1, 1, 0, 0, 0, 1, 0xFF, 0xFF, 0, 0], // طول مبالغ فيه
     ];
 
-    if let Ok(f1) = Frame::new(FrameKind::Telemetry, 1, b"temp=42".to_vec()).map(|f| f.encode()) {
-        if let Ok(f2) = Frame::new(FrameKind::Command, 2, b"throttle".to_vec()).map(|f| f.encode())
-        {
+    if let Ok(f1) = Frame::new(FrameKind::Telemetry, 1, b"temp=42").map(|f| f.encode()) {
+        if let Ok(f2) = Frame::new(FrameKind::Command, 2, b"throttle").map(|f| f.encode()) {
             let mut concat = Vec::with_capacity(f1.len() + f2.len());
             concat.extend_from_slice(&f1);
             concat.extend_from_slice(&f2);
