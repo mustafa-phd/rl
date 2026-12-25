@@ -3588,6 +3588,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "# 9.4 التشويش\n\n"
             "> **خريطة الدرس:** خريطة موجزة.\n\n"
             "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
+            "## 1. تمهيد\n\n"
             "## مثال عملي\n\n"
             "شرح قبل الكود.\n\n"
             "```rust\n"
@@ -5705,7 +5706,7 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
                 ("rust", "// [ليلي: يتطلب nightly]\n#![feature(portable_simd)]\nfn main() {}"),
                 ("rust", "// [no_std: مثال توضيحي]\nfn init() {}"),
                 ("rust", "// فقط تعليق بلا شيفرة"),
-                ("rust", "// [خارجي: يتطلب tonic-build]\nuse tonic_build::Builder;\nfn broken( {"),
+                ("rust", "// [خارجي: يتطلب aya-ebpf]\nuse aya_ebpf::programs::XdpContext;\nfn broken( {"),
             ]
             for fence, body in rejected_cases:
                 md = _make_md(fence, body)
@@ -6559,6 +6560,185 @@ class TestWave2B1MarkdownGuardrails(unittest.TestCase):
             )
             self.assertGreaterEqual(len(errors), 1, errors)
             self.assertTrue(any("apple-darwin" in e or "Mach-O" in e for e in errors), errors)
+
+
+class TestWave2DPermanentRatchets(unittest.TestCase):
+    REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+    def test_level09_no_single_line_guard_covers_all_six_lessons(self) -> None:
+        from verifier.markdown_checks import LEVEL_09_NO_SINGLE_LINE_GUARD_FILES
+
+        expected = {
+            "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+            "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+            "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+            "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md",
+            "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md",
+            "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+        }
+        self.assertTrue(expected.issubset(LEVEL_09_NO_SINGLE_LINE_GUARD_FILES))
+
+    def test_level09_crate_ref_re_covers_secret_primitives_and_level09_fuzz(self) -> None:
+        from verifier.markdown_checks import _LEVEL_09_CRATE_REF_RE
+
+        for crate in ("level-09-crypto-pqc", "token-primitives", "secret-primitives", "level-09-fuzz"):
+            self.assertIsNotNone(_LEVEL_09_CRATE_REF_RE.search(f"examples/{crate}"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for crate in ("secret-primitives", "level-09-fuzz"):
+                src = root / "examples" / crate / "src"
+                src.mkdir(parents=True)
+                (src / "lib.rs").write_text("pub fn real_api() {}\n", encoding="utf-8")
+            lesson = root / "level-09-networking-crypto-and-pqc" / "04-demo.md"
+            lesson.parent.mkdir(parents=True)
+            bad_md = (
+                "راجع `NonExistentSecretType` في `examples/secret-primitives`.\n"
+                "راجع `NonExistentFuzzHarness` في `examples/level-09-fuzz`.\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_level09_crate_symbol_parity(lesson, bad_md, root, errs)
+            self.assertTrue(any("NonExistentSecretType" in e for e in errs), errs)
+            self.assertTrue(any("NonExistentFuzzHarness" in e for e in errs), errs)
+
+    def test_level06_core_rust_block_15_line_budget_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-06-web-and-application-security" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            lines_16 = "\n".join(f"let x{i} = {i};" for i in range(16))
+            lines_15 = "\n".join(f"let x{i} = {i};" for i in range(15))
+            bad_md = (
+                "# 6.1 Demo\n\nشرح.\n\n"
+                "```rust\nlet ok = 1;\n```\n\n"
+                "## 1. مثال\n\nشرح.\n\n"
+                f"```rust\n{lines_16}\n```\n\n"
+                "## ملحق: تحصين\n\nتفاصيل.\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            bad_errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(lesson, bad_md, root, bad_errs)
+            self.assertTrue(any("level06-core-budget lint" in e for e in bad_errs), bad_errs)
+
+            good_md = (
+                "# 6.1 Demo\n\nشرح.\n\n"
+                f"```rust\n{lines_15}\n```\n\n"
+                "## ملحق: تحصين\n\n"
+                f"```rust\n{lines_16}\n```\n"
+            )
+            lesson.write_text(good_md, encoding="utf-8")
+            good_errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(lesson, good_md, root, good_errs)
+            self.assertFalse(any("level06-core-budget lint" in e for e in good_errs), good_errs)
+
+    def test_level09_structure_sequential_headings_and_anti_stub_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-09-networking-crypto-and-pqc" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            bad_md = (
+                "# 9.1 Demo\n\n"
+                "## 1. أول\n\n"
+                "```rust\nfn demo() { todo!() }\n```\n\n"
+                "## 3. ثالث مفقود الثاني\n\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            errs: list[str] = []
+            verify_course.verify_level09_structure_and_anti_stub_guardrails(
+                lesson, bad_md, root, errs
+            )
+            self.assertTrue(any("level09-heading-sequence lint" in e for e in errs), errs)
+            self.assertTrue(any("level09-4step-structure lint" in e for e in errs), errs)
+            self.assertTrue(any("level09-anti-stub lint" in e for e in errs), errs)
+
+            good_md = (
+                "# 9.1 Demo\n\n"
+                "## 1. أول\n\n"
+                "```rust\nlet x = 1;\n```\n\n"
+                "## 2. ثانٍ\n\n"
+                "## مثال عملي: تجربة\n\n"
+                "## لماذا يعمل هكذا ومتى يتوقف؟\n\n"
+                "## خطأ شائع\n\n"
+                "## توقّع النتيجة\n\n"
+                "## تحدي\n\n"
+                "## ملحق: تحصين\n"
+            )
+            lesson.write_text(good_md, encoding="utf-8")
+            ok_errs: list[str] = []
+            verify_course.verify_level09_structure_and_anti_stub_guardrails(
+                lesson, good_md, root, ok_errs
+            )
+            self.assertEqual(ok_errs, [])
+
+    def test_level10_bidi_xdp_readme_doctest_and_rust2024_safety_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l10_dir = root / "level-10-os-nostd-and-ebpf"
+            l10_dir.mkdir(parents=True)
+
+            # 1) Bidi parity
+            l10_01 = l10_dir / "01-no-std-and-alloc.md"
+            bad_bidi = "تهريب Bidi: `U+202A..=U+202E` و`U+2066..=U+2069` فقط.\n"
+            l10_01.write_text(bad_bidi, encoding="utf-8")
+            bidi_errs: list[str] = []
+            verify_course.verify_level10_parity_guardrails(l10_01, bad_bidi, root, bidi_errs)
+            self.assertTrue(any("level10-bidi-parity lint" in e and "U+061C" in e for e in bidi_errs), bidi_errs)
+
+            good_bidi = "تهريب Bidi: `U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`.\n"
+            ok_bidi_errs: list[str] = []
+            verify_course.verify_level10_parity_guardrails(l10_01, good_bidi, root, ok_bidi_errs)
+            self.assertEqual(ok_bidi_errs, [])
+
+            # 2) XDP parity
+            l10_04 = l10_dir / "04-ebpf-kernel-observability-aya.md"
+            bad_xdp = "ICMP_MIN_HLEN = 4 و (8B/20B/4B) و l4.len() >= 4\n"
+            xdp_errs: list[str] = []
+            verify_course.verify_level10_parity_guardrails(l10_04, bad_xdp, root, xdp_errs)
+            self.assertTrue(any("ICMP_MIN_HLEN = 8" in e for e in xdp_errs), xdp_errs)
+            self.assertTrue(any("seen_fragment" in e for e in xdp_errs), xdp_errs)
+            self.assertTrue(any("ICMP_MIN_HLEN = 4" in e for e in xdp_errs), xdp_errs)
+
+            good_xdp = "ICMP_MIN_HLEN = 8 و seen_fragment و is_more_fragments\n"
+            ok_xdp_errs: list[str] = []
+            verify_course.verify_level10_parity_guardrails(l10_04, good_xdp, root, ok_xdp_errs)
+            self.assertEqual(ok_xdp_errs, [])
+
+            # 3) README compile_fail doctest count parity
+            ex10_src = root / "exercises" / "ex-10-nostd-mmio" / "src"
+            ex10_src.mkdir(parents=True)
+            (ex10_src / "lib.rs").write_text(
+                "/// ```compile_fail,E0451\n/// let _ = 1;\n/// ```\n"
+                "/// ```rust,compile_fail\n/// let _ = 2;\n/// ```\n",
+                encoding="utf-8",
+            )
+            readme = l10_dir / "README.md"
+            bad_readme = "- **16 اختبار توثيق `compile_fail`**.\n"
+            readme_errs: list[str] = []
+            verify_course.verify_level10_parity_guardrails(readme, bad_readme, root, readme_errs)
+            self.assertTrue(any("level10-readme-doctest-parity lint" in e for e in readme_errs), readme_errs)
+
+            good_readme = "- **2 اختبار توثيق `compile_fail`**.\n"
+            ok_readme_errs: list[str] = []
+            verify_course.verify_level10_parity_guardrails(readme, good_readme, root, ok_readme_errs)
+            self.assertEqual(ok_readme_errs, [])
+
+            # 4) Accurate Rust 2024 #[unsafe(no_mangle)] and unsafe extern "C" SAFETY diagnostics
+            r24_md = (
+                "# Demo\n\n"
+                "```rust\n"
+                "#[unsafe(no_mangle)]\n"
+                'pub extern "C" fn exported() {}\n'
+                'unsafe extern "C" { fn ext_fn(); }\n'
+                "```\n"
+            )
+            l10_02 = l10_dir / "02-mmio-volatile-and-interrupts.md"
+            blocks = verify_course.extract_fenced_blocks(l10_02, r24_md)
+            gov_errs: list[str] = []
+            verify_course.verify_lesson_code_block_governance(l10_02, r24_md, blocks, root, gov_errs)
+            self.assertTrue(any("`#[unsafe(...)]` attribute" in e for e in gov_errs), gov_errs)
+            self.assertTrue(any("`unsafe extern` block" in e for e in gov_errs), gov_errs)
+            self.assertFalse(any("`unsafe {`" in e for e in gov_errs), gov_errs)
 
 
 if __name__ == "__main__":

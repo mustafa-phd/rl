@@ -570,6 +570,29 @@ def resolve_examples_workspace_externs(
     return result
 
 
+_EXTERNAL_BIN_BLOCKING_RE = re.compile(
+    r"\b(?:TcpListener|UdpSocket|UnixListener|axum::serve|Server::builder|"
+    r"hyper::server|tonic::transport::Server)\b|\.serve\s*\(|\.bind\s*\(|std::io::stdin"
+)
+
+
+def _should_execute_external_bin(
+    block: CodeBlock,
+    rel_posix: str,
+    masked: str,
+    used_idents: Set[str],
+) -> bool:
+    """Return True when an external `bin` snippet is safe to link and run (not allowlisted,
+    not `trybuild`, and not a blocking network server/listener or stdin reader)."""
+    if (rel_posix, _snippet_sha256_prefix(block.body)) in PREEXISTING_EXTERNAL_COMPILE_ALLOWLIST:
+        return False
+    if "trybuild" in used_idents:
+        return False
+    if _EXTERNAL_BIN_BLOCKING_RE.search(masked):
+        return False
+    return True
+
+
 def verify_external_rust_blocks(
     blocks: Sequence[CodeBlock],
     repo_root: pathlib.Path,
@@ -579,9 +602,9 @@ def verify_external_rust_blocks(
     verbose: bool = False,
 ) -> None:
     """Compile workspace-eligible external-crate Rust blocks as the reader sees them
-    (zero hidden wrapping): executes `#[test]` binaries against `.rlib` artifacts,
-    verifies host-crate `compile_fail` blocks fail with expected codes, and decrements
-    `stats.skipped` for every external block that succeeds.
+    (zero hidden wrapping): executes `#[test]` and runnable `EXT:bin` binaries against
+    `.rlib` artifacts, verifies host-crate `compile_fail` blocks fail with expected codes,
+    and decrements `stats.skipped` for every external block that succeeds.
     """
     manifest = repo_root / "examples" / "Cargo.toml"
     if not manifest.is_file():
@@ -600,10 +623,21 @@ def verify_external_rust_blocks(
     if not prospective_with_types:
         return
 
-    has_test_blocks = any(ctype == "test" for _, ctype in prospective_with_types)
+    has_runnable_blocks = False
+    for block, ctype in prospective_with_types:
+        if ctype == "test":
+            has_runnable_blocks = True
+            break
+        if ctype == "bin":
+            rel_posix = block.file_path.relative_to(repo_root).as_posix()
+            masked = _mask_rust_strings_and_comments(block.body)
+            used_idents = set(_EXT_IDENT_RE.findall(masked))
+            if _should_execute_external_bin(block, rel_posix, masked, used_idents):
+                has_runnable_blocks = True
+                break
     try:
         extern_map, dep_dirs = resolve_examples_workspace_externs(
-            repo_root, need_rlib=has_test_blocks
+            repo_root, need_rlib=has_runnable_blocks
         )
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         errors.append(f"examples/Cargo.toml: external-crate compile setup failed: {exc}")
@@ -652,6 +686,9 @@ def verify_external_rust_blocks(
         # `trybuild` invokes `cargo` in cwd looking for a package `Cargo.toml`,
         # so standalone snippet binaries using `trybuild` are compile-checked only.
         run_test_binary = crate_type == "test" and "trybuild" not in used_idents
+        run_bin_binary = crate_type == "bin" and _should_execute_external_bin(
+            block, rel_posix, masked, used_idents
+        )
 
         if run_test_binary:
             out_path = block_tmp / "snippet_test_bin"
@@ -660,6 +697,24 @@ def verify_external_rust_blocks(
                 "--edition",
                 REQUIRED_WORKSPACE_EDITION,
                 "--test",
+                "-W",
+                "unsafe_op_in_unsafe_fn",
+                "-A",
+                "dead_code",
+                "-D",
+                "warnings",
+                "-o",
+                str(out_path),
+                str(src_path),
+            ]
+        elif run_bin_binary:
+            out_path = block_tmp / "snippet_bin"
+            cmd = [
+                "rustc",
+                "--edition",
+                REQUIRED_WORKSPACE_EDITION,
+                "--crate-type",
+                "bin",
                 "-W",
                 "unsafe_op_in_unsafe_fn",
                 "-A",
@@ -761,22 +816,28 @@ def verify_external_rust_blocks(
             return 1, None, note
 
         if comp.returncode == 0:
-            if run_test_binary:
+            if run_test_binary or run_bin_binary:
+                exec_timeout = 30 if run_test_binary else 15
+                exec_kind = "test" if run_test_binary else "bin"
                 try:
                     run_res = subprocess.run(
                         [str(out_path)],
                         capture_output=True,
                         text=True,
-                        timeout=30,
+                        timeout=exec_timeout,
                         env=base_env,
                     )
                 except subprocess.TimeoutExpired:
-                    return 0, f"{loc}: external-crate test binary timed out after 30s", None
+                    return (
+                        0,
+                        f"{loc}: external-crate {exec_kind} binary timed out after {exec_timeout}s",
+                        None,
+                    )
                 if run_res.returncode != 0:
                     detail = first_diagnostic_line(run_res.stderr or run_res.stdout)
                     return (
                         0,
-                        f"{loc}: external-crate test execution failed: {detail}",
+                        f"{loc}: external-crate {exec_kind} execution failed: {detail}",
                         None,
                     )
             note = f"  [OK external:{crate_type}] {loc}" if verbose else None
@@ -5274,27 +5335,39 @@ def verify_canonical_auth_ownership(
                 )
 
     # 6. `token-primitives` constant parity across L5.3, L6.1, L9.2b.
-    jwt_rs = repo_root / "examples" / "token-primitives" / "src" / "jwt.rs"
-    if jwt_rs.is_file():
-        jwt_src = snapshot_read_text(jwt_rs)
-        expected_consts: Dict[str, int] = {
-            m.group(1): int(m.group(2).replace("_", ""))
-            for m in _TOKEN_PRIM_CONST_RE.finditer(jwt_src)
-        }
-        for path, txt in ((l53, t53), (l61, t61), (l92b, t92b)):
-            rel = path.relative_to(repo_root)
-            for line_no, line in enumerate(txt.splitlines(), 1):
-                for m in _LESSON_CONST_VAL_RE.finditer(line):
-                    cname = m.group(1)
-                    if cname not in expected_consts:
-                        continue
-                    got_val = int(m.group(2).replace("_", ""))
-                    if got_val != expected_consts[cname]:
-                        errors.append(
-                            f"{rel}:{line_no}: auth-ownership lint: `{cname} = {m.group(2)}` "
-                            f"drifts from examples/token-primitives/src/jwt.rs "
-                            f"(expected {expected_consts[cname]})"
-                        )
+    jwt_dir = repo_root / "examples" / "token-primitives" / "src" / "jwt"
+    if not jwt_dir.is_dir():
+        errors.append(
+            "examples/token-primitives/src/jwt: auth-ownership lint: missing directory "
+            "required for `token-primitives` constant-parity checks"
+        )
+        return
+    jwt_rs_files = sorted(jwt_dir.glob("*.rs"))
+    expected_consts: Dict[str, int] = {}
+    for rs_file in jwt_rs_files:
+        jwt_src = snapshot_read_text(rs_file)
+        for m in _TOKEN_PRIM_CONST_RE.finditer(jwt_src):
+            expected_consts[m.group(1)] = int(m.group(2).replace("_", ""))
+    if not expected_consts:
+        errors.append(
+            "examples/token-primitives/src/jwt: auth-ownership lint: zero constants matched "
+            "`_TOKEN_PRIM_CONST_RE` across `examples/token-primitives/src/jwt/*.rs`"
+        )
+        return
+    for path, txt in ((l53, t53), (l61, t61), (l92b, t92b)):
+        rel = path.relative_to(repo_root)
+        for line_no, line in enumerate(txt.splitlines(), 1):
+            for m in _LESSON_CONST_VAL_RE.finditer(line):
+                cname = m.group(1)
+                if cname not in expected_consts:
+                    continue
+                got_val = int(m.group(2).replace("_", ""))
+                if got_val != expected_consts[cname]:
+                    errors.append(
+                        f"{rel}:{line_no}: auth-ownership lint: `{cname} = {m.group(2)}` "
+                        f"drifts from examples/token-primitives/src/jwt/ "
+                        f"(expected {expected_consts[cname]})"
+                    )
 
 
 

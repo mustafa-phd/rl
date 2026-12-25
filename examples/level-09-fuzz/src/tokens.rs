@@ -1108,10 +1108,31 @@ fn fuzz_token_primitives_extended(
     policy: &tokens::JwtValidationPolicy<'_>,
     allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
 ) {
+    let bounded = &data[..data.len().min(64)];
+    let (pae_mac, pae_sha, pieces) = fuzz_token_primitives_zero_alloc(data, text, bounded, jws_key);
+    fuzz_token_primitives_jwt_and_temporal(
+        data,
+        text,
+        raw_b64,
+        first_part,
+        jws_key,
+        policy,
+        allowlist_policy,
+    );
+    if data.len() >= 36 {
+        fuzz_token_primitives_roundtrips(bounded, &pieces, pae_mac, pae_sha, jws_key, policy);
+    }
+}
+
+fn fuzz_token_primitives_zero_alloc<'a>(
+    data: &[u8],
+    text: &str,
+    bounded: &'a [u8],
+    jws_key: &tokens::Hs256Key,
+) -> (token_primitives::CtDigest32, [u8; 32], [&'a [u8]; 2]) {
     use sha2::Digest;
 
     // 1) Zero-allocation base64_decode_into & base64url_decode_fixed on raw input
-    let bounded = &data[..data.len().min(64)];
     let mut raw_b64_dec_buf = [0u8; 128];
     if let Ok(decoded_raw) = token_primitives::base64_decode_into(data, &mut raw_b64_dec_buf) {
         assert_eq!(
@@ -1156,7 +1177,7 @@ fn fuzz_token_primitives_extended(
     let pae_mac = token_primitives::compute_hs256_mac_pae(jws_key, &pieces);
     let mut sha = sha2::Sha256::new();
     token_primitives::pae_update(&mut sha, &pieces);
-    let pae_sha = sha.finalize();
+    let pae_sha: [u8; 32] = sha.finalize().into();
 
     // 3) constant_time_dummy_work & constant_time_dummy_digest_eq
     assert!(!token_primitives::constant_time_dummy_work(part_a));
@@ -1176,6 +1197,18 @@ fn fuzz_token_primitives_extended(
         token_primitives::derive_pkce_s256_challenge(text).is_ok()
     );
 
+    (pae_mac, pae_sha, pieces)
+}
+
+fn fuzz_token_primitives_jwt_and_temporal(
+    data: &[u8],
+    text: &str,
+    raw_b64: &str,
+    first_part: Option<&str>,
+    jws_key: &tokens::Hs256Key,
+    policy: &tokens::JwtValidationPolicy<'_>,
+    allowlist_policy: &token_primitives::JwtHeaderPolicy<'_>,
+) {
     // 5) decode_jwt_header_into & validate_jwt_header_ref parity with owned decode/validate
     for candidate in [Some(text), Some(raw_b64), first_part]
         .into_iter()
@@ -1234,11 +1267,17 @@ fn fuzz_token_primitives_extended(
     if let Ok(claims) = token_primitives::verify_jwt_hs256(text, jws_key, policy) {
         assert_verified_jwt_claims(&claims, policy);
     }
+}
 
-    // 7) Heap-allocating encoding/PAE/signing roundtrips (gated on data.len() >= 36)
-    if data.len() < 36 {
-        return;
-    }
+fn fuzz_token_primitives_roundtrips(
+    bounded: &[u8],
+    pieces: &[&[u8]; 2],
+    pae_mac: token_primitives::CtDigest32,
+    pae_sha: [u8; 32],
+    jws_key: &tokens::Hs256Key,
+    policy: &tokens::JwtValidationPolicy<'_>,
+) {
+    use sha2::Digest;
 
     let b64_std = token_primitives::base64_encode(bounded);
     let mut b64_dec_buf = [0u8; 64];
@@ -1254,7 +1293,7 @@ fn fuzz_token_primitives_extended(
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
 
-    let pae_bytes = token_primitives::pae_encode(&pieces).expect("bounded PAE fits in usize");
+    let pae_bytes = token_primitives::pae_encode(pieces).expect("bounded PAE fits in usize");
     assert_eq!(
         pae_mac,
         token_primitives::compute_hs256_mac(jws_key, &pae_bytes)

@@ -220,7 +220,9 @@ println!("{:?}", parse_tlv_fast(&[0x01, 200, 0xAA]));
 fn parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])> {
     let (hdr, rest) = raw.split_at_checked(2)?;
     let len = u16::from_be_bytes([hdr[0], hdr[1]]);
-    if len > 1024 { return None; }
+    if len > 1024 {
+        return None;
+    }
     Some((len, rest.split_at_checked(usize::from(len))?.0))
 }
 assert_eq!(parse_frame_safe(&[0x00, 0x05, 1, 2]), None);

@@ -4323,9 +4323,9 @@ class TestUnsafeCodeGovernance(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            jwt_dir = root / "examples" / "token-primitives" / "src"
+            jwt_dir = root / "examples" / "token-primitives" / "src" / "jwt"
             jwt_dir.mkdir(parents=True)
-            (jwt_dir / "jwt.rs").write_text(
+            (jwt_dir / "mod.rs").write_text(
                 "pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;\n"
                 "pub const DEFAULT_JWT_MAX_TOKEN_AGE_SECS: u64 = 3_600;\n",
                 encoding="utf-8",

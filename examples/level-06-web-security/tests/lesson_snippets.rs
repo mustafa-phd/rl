@@ -2176,8 +2176,8 @@ fn level_06_wave5_l61_to_l67_anti_regression_invariants() {
             pub trait Tier {}
             pub trait Sealed {}
         }
-        pub struct Primary;
-        pub struct StepUp;
+        pub struct Primary(());
+        pub struct StepUp(());
         impl sealed::Tier for Primary {}
         impl sealed::Tier for StepUp {}
         pub trait Tier: sealed::Tier {}

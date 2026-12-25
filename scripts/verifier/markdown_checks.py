@@ -452,6 +452,42 @@ _LESSON_INLINE_UNCODED_MARKER_RE = re.compile(
 
 
 
+def _format_missing_safety_site(detail: str) -> str:
+    """Return an accurate Rust 2024 site label for a missing `// SAFETY:` diagnostic."""
+    if "#[unsafe(" in detail:
+        return "`#[unsafe(...)]` attribute"
+    if "unsafe extern" in detail:
+        return "`unsafe extern` block"
+    if "unsafe impl" in detail:
+        return "`unsafe impl`"
+    return "`unsafe {`"
+
+
+def _append_lesson_safety_finding(
+    errors: List[str],
+    rel: pathlib.Path,
+    block_line_no: int,
+    label: str,
+    finding: Dict[str, object],
+) -> None:
+    inner_line = finding.get("line", 1)
+    if finding.get("kind") == "missing_safety_comment":
+        site_desc = _format_missing_safety_site(str(finding.get("detail", "")))
+        errors.append(
+            f"{rel}:{block_line_no} (block line {inner_line}): "
+            f"lesson-governance lint: {label} contains "
+            f"{site_desc} without a preceding '// SAFETY:' comment"
+        )
+    else:
+        kind = finding.get("kind", "audit_error")
+        detail = finding.get("detail", "audit error")
+        errors.append(
+            f"{rel}:{block_line_no} (block line {inner_line}): "
+            f"lesson-governance lint: {label} "
+            f"failed safety audit ({kind}: {detail})"
+        )
+
+
 def _has_lesson_uncoded_compile_fail_marker(
     text_lines: Sequence[str],
     block: CodeBlock,
@@ -1424,7 +1460,10 @@ SINGLE_LINE_RETURN_GUARD_RE = re.compile(
 LEVEL_09_NO_SINGLE_LINE_GUARD_FILES = frozenset(
     {
         "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+        "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
         "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+        "level-09-networking-crypto-and-pqc/03-quantum-threats-and-post-quantum-crypto.md",
+        "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md",
         "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
     }
 )
@@ -2658,21 +2697,9 @@ def verify_lesson_code_block_governance(
                     for finding in audit_ast_checks_via_audit(
                         block.body, ["safety"], repo_root=repo_root
                     ):
-                        inner_line = finding.get("line", 1)
-                        if finding.get("kind") == "missing_safety_comment":
-                            errors.append(
-                                f"{rel}:{block.line_no} (block line {inner_line}): "
-                                f"lesson-governance lint: {label} "
-                                "contains `unsafe {` without a preceding '// SAFETY:' comment"
-                            )
-                        else:
-                            kind = finding.get("kind", "audit_error")
-                            detail = finding.get("detail", "audit error")
-                            errors.append(
-                                f"{rel}:{block.line_no} (block line {inner_line}): "
-                                f"lesson-governance lint: {label} "
-                                f"failed safety audit ({kind}: {detail})"
-                            )
+                        _append_lesson_safety_finding(
+                            errors, rel, block.line_no, label, finding
+                        )
                     body_lines = block.body.splitlines()
                     for fn_sym in sym_idx.functions:
                         if fn_sym.is_unsafe and not _unsafe_fn_has_safety_doc(
@@ -2691,21 +2718,9 @@ def verify_lesson_code_block_governance(
                 for finding in audit_ast_checks_via_audit(
                     block.body, ["safety"], repo_root=repo_root
                 ):
-                    inner_line = finding.get("line", 1)
-                    if finding.get("kind") == "missing_safety_comment":
-                        errors.append(
-                            f"{rel}:{block.line_no} (block line {inner_line}): "
-                            "lesson-governance lint: compiled positive Rust block contains "
-                            "`unsafe {` without a preceding '// SAFETY:' comment"
-                        )
-                    else:
-                        kind = finding.get("kind", "audit_error")
-                        detail = finding.get("detail", "audit error")
-                        errors.append(
-                            f"{rel}:{block.line_no} (block line {inner_line}): "
-                            "lesson-governance lint: compiled positive Rust block "
-                            f"failed safety audit ({kind}: {detail})"
-                        )
+                    _append_lesson_safety_finding(
+                        errors, rel, block.line_no, "compiled positive Rust block", finding
+                    )
                 sym_idx = symbol_index_via_audit(block.body)
                 if sym_idx.parse_ok:
                     body_lines = block.body.splitlines()
@@ -4626,6 +4641,23 @@ def verify_rebuilt_level_guardrails(
     if level_dir in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
         verify_rebuilt_non_rust_line_lengths(file_path, text, repo_root, errors)
 
+    if (
+        level_dir == "level-06-web-and-application-security"
+        and re.match(r"^0\d", rel.name)
+    ):
+        for block in extract_fenced_blocks(file_path, text):
+            if not is_rust_fence_info(block.info):
+                continue
+            if appendix_line_no is not None and block.line_no >= appendix_line_no:
+                continue
+            line_count = len(block.body.splitlines())
+            if line_count > _REBUILT_OPENING_MAX_NON_EMPTY_LINES:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level06-core-budget lint: core Rust block "
+                    f"before `## ملحق:` has {line_count} lines (exceeds Level 6 budget of "
+                    f"<= {_REBUILT_OPENING_MAX_NON_EMPTY_LINES} lines)"
+                )
+
 
 def verify_curriculum_pedagogy(
     file_path: pathlib.Path,
@@ -4986,13 +5018,14 @@ def verify_arabic_terminology_hygiene(
 
 _LEVEL_09_DIR_NAME = "level-09-networking-crypto-and-pqc"
 _LEVEL_09_CRATE_REF_RE = re.compile(
-    r"(?:examples/)?(level-09-crypto-pqc|token-primitives)\b"
+    r"(?:examples/)?(level-09-crypto-pqc|token-primitives|secret-primitives|level-09-fuzz)\b"
 )
 _LEVEL_09_EXTERNAL_MARKER_RE = re.compile(r"//\s*\[خارجي:")
 _LEVEL_09_NON_CRATE_PROSE_SYMBOLS = frozenset(
     {
         # Standard JOSE/JWT/PASETO/serde/CPU terms appearing alongside crate citations.
         "JOSE",
+        "MAC",
         "Claims",
         "maps_duplicate_key_is_error",
         "Ak",
@@ -5085,6 +5118,157 @@ def verify_level09_crate_symbol_parity(
                     f"{rel_posix}:{line_no}: level09-crate-symbol-parity lint: prose cites "
                     f"`{sym}` alongside `{crate_label}`, but that symbol is missing, private-only, "
                     "deprecated, or has an invalid enum variant in the companion crate"
+                )
+
+
+_LEVEL_09_NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
+_LEVEL_09_STUB_IN_RUST_RE = re.compile(
+    r"\b(?:todo|unimplemented)!\s*\(|//\s*TODO\b|/\*\s*TODO\b"
+)
+_LEVEL_09_REQUIRED_SECTIONS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("## مثال عملي", re.compile(r"^##\s+(?:\d+\.\s+)?مثال عملي", re.M)),
+    ("## لماذا يعمل هكذا ومتى يتوقف؟", re.compile(r"^##\s+لماذا يعمل هكذا ومتى يتوقف؟", re.M)),
+    ("## خطأ شائع", re.compile(r"^##\s+خطأ شائع", re.M)),
+    ("## توقّع النتيجة", re.compile(r"^##\s+توقّع النتيجة", re.M)),
+    ("## تحدي", re.compile(r"^##\s+تحدي", re.M)),
+    ("## ملحق", HARDENING_APPENDIX_HEADING_RE),
+)
+
+
+def verify_level09_structure_and_anti_stub_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 9 sequential `## N.` headings, 4-step section structure, and anti-stub guards."""
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if (
+        len(rel.parts) != 2
+        or rel.parts[0] != _LEVEL_09_DIR_NAME
+        or not re.match(r"^0\d", rel.name)
+        or rel.suffix != ".md"
+    ):
+        return
+
+    # 1. Sequential `## N.` heading numbering (`1, 2, 3, ...`).
+    numbered_headings: List[Tuple[int, int, str]] = []
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        m = _LEVEL_09_NUMBERED_H2_RE.match(raw_line.strip())
+        if m:
+            numbered_headings.append((line_no, int(m.group(1)), raw_line.strip()))
+    if not numbered_headings:
+        errors.append(
+            f"{rel_posix}:1: level09-heading-sequence lint: lesson has no numbered `## N.` sections"
+        )
+    else:
+        for expected_num, (line_no, actual_num, heading_text) in enumerate(numbered_headings, 1):
+            if actual_num != expected_num:
+                errors.append(
+                    f"{rel_posix}:{line_no}: level09-heading-sequence lint: expected "
+                    f"`## {expected_num}.` but found `{heading_text}`"
+                )
+                break
+
+    # 2. 4-step section structure (all required pedagogical sections + hardening appendix).
+    for label, pattern in _LEVEL_09_REQUIRED_SECTIONS:
+        if not pattern.search(text):
+            errors.append(
+                f"{rel_posix}:1: level09-4step-structure lint: missing required Level 9 "
+                f"section `{label}`"
+            )
+
+    # 3. Anti-stub guards in compiled positive Rust blocks.
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        expectation, _ = classify_block(block)
+        if expectation != "positive" or should_skip_block(block) is not None:
+            continue
+        m_stub = _LEVEL_09_STUB_IN_RUST_RE.search(block.body)
+        if m_stub:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level09-anti-stub lint: compiled positive Rust "
+                f"block contains stub placeholder `{m_stub.group(0).strip()}`"
+            )
+
+
+_LEVEL_10_DIR_NAME = "level-10-os-nostd-and-ebpf"
+_LEVEL_10_BIDI_RANGE_RE = re.compile(r"U\+202A\.\.=U\+202E|U\+2066\.\.=U\+2069")
+_LEVEL_10_REQUIRED_BIDI_TOKENS = ("U+061C", "U+200E", "U+200F")
+_LEVEL_10_README_DOCTEST_COUNT_RE = re.compile(
+    r"(?:\*\*\s*(\d+)\s+اختبار\s+توثيق|اختبارات\s+التوثيق\s+الـ\s*(\d+))"
+)
+_LEVEL_10_COMPILE_FAIL_DOC_RE = re.compile(r"^\s*///\s*```(?:rust,)?compile_fail\b", re.M)
+
+
+def verify_level10_parity_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 10 Bidi list parity, XDP parity (`ICMP_MIN_HLEN = 8`, `seen_fragment`),
+    and `level-10-os-nostd-and-ebpf/README.md` doc-test count parity."""
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if len(rel.parts) != 2 or rel.parts[0] != _LEVEL_10_DIR_NAME or rel.suffix != ".md":
+        return
+
+    if rel.name == "README.md":
+        ex10_src = repo_root / "exercises" / "ex-10-nostd-mmio" / "src"
+        if ex10_src.is_dir():
+            actual_doctests = 0
+            for rs_file in sorted(ex10_src.glob("*.rs")):
+                actual_doctests += len(
+                    _LEVEL_10_COMPILE_FAIL_DOC_RE.findall(snapshot_read_text(rs_file))
+                )
+            for line_no, raw_line in strip_fenced_blocks_for_links(text):
+                for m in _LEVEL_10_README_DOCTEST_COUNT_RE.finditer(raw_line):
+                    claimed = int(m.group(1) or m.group(2))
+                    if claimed != actual_doctests:
+                        errors.append(
+                            f"{rel_posix}:{line_no}: level10-readme-doctest-parity lint: "
+                            f"README claims {claimed} compile_fail doctests, but "
+                            f"exercises/ex-10-nostd-mmio/src/ has {actual_doctests}"
+                        )
+        return
+
+    # 1. Bidi control-character list parity (`U+061C`, `U+200E`, `U+200F`).
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        if _LEVEL_10_BIDI_RANGE_RE.search(raw_line):
+            missing_bidi = [
+                tok for tok in _LEVEL_10_REQUIRED_BIDI_TOKENS if tok not in raw_line
+            ]
+            if missing_bidi:
+                errors.append(
+                    f"{rel_posix}:{line_no}: level10-bidi-parity lint: Bidi control-character "
+                    f"list omits {', '.join(missing_bidi)}"
+                )
+
+    # 2. XDP parity in Lesson 10.4 (`ICMP_MIN_HLEN = 8`, `seen_fragment`, `is_more_fragments`).
+    if rel.name == "04-ebpf-kernel-observability-aya.md":
+        if "ICMP_MIN_HLEN = 8" not in text and "ICMP_MIN_HLEN: usize = 8" not in text:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-parity lint: missing `ICMP_MIN_HLEN = 8` parity"
+            )
+        if "seen_fragment" not in text:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-parity lint: missing `seen_fragment` duplicate-fragment guard"
+            )
+        if "is_more_fragments" not in text:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-parity lint: missing `is_more_fragments` UDP length guard"
+            )
+        for stale, label in (
+            ("ICMP_MIN_HLEN = 4", "stale `ICMP_MIN_HLEN = 4`"),
+            ("(8B/20B/4B)", "stale `(8B/20B/4B)` ICMP header size in diagram"),
+            ("l4.len() >= 4", "stale `l4.len() >= 4` ICMP check"),
+        ):
+            if stale in text:
+                errors.append(
+                    f"{rel_posix}:1: level10-xdp-parity lint: contains {label} (expected 8 bytes)"
                 )
 
 

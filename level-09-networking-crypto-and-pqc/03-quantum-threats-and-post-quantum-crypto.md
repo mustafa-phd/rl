@@ -168,7 +168,9 @@ const CT_LEN: usize = 1088;
 #[derive(Clone, Copy)] struct MlKem768Ciphertext<'a>(&'a [u8; CT_LEN]);
 #[repr(u16)] #[derive(Clone, Copy)] enum KemSuite { X25519MlKem768 = 0x11EC }
 fn build_public_info(suite: KemSuite, ct: MlKem768Ciphertext<'_>, ctx: &[u8]) -> Option<Vec<u8>> {
-    if ctx.is_empty() { return None; }
+    if ctx.is_empty() {
+        return None;
+    }
     let mut info = Vec::with_capacity(40 + ctx.len() + CT_LEN);
     info.extend_from_slice(&(suite as u16).to_be_bytes());
     for part in [ctx, ct.0.as_slice()] {
