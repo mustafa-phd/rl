@@ -1,6 +1,9 @@
 //! التمرين 4 (درس 10.3): عزل `seccomp-bpf` (فحص `AUDIT_ARCH` أولًا) واحتواء مسارات Landlock
 //! عبر نوع المسار المُثبَت [`LandlockRelPath`].
 
+use core::error::Error;
+use core::fmt;
+
 /// معمارية استدعاء النظام المسجّلة في `seccomp_data.arch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditArch {
@@ -67,6 +70,21 @@ pub enum PathError {
     /// المسار يحتوي على شرطة مائلة عكسية داخلية `\` قد تسبّب التباسًا في فواصل المسار بين المنصات.
     Backslash,
 }
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("المسار النسبي فارغ"),
+            Self::NulByte => f.write_str("المسار يحتوي على بايت صفري NUL"),
+            Self::ControlChar => f.write_str("المسار يحتوي على محرف تحكّم أو توجيه Bidi"),
+            Self::AbsolutePath => f.write_str("المسار مطلق ومرفوض داخل نطاق الاحتواء"),
+            Self::ParentTraversal => f.write_str("المسار يحتوي على مكوّن صعود محظور (..)"),
+            Self::Backslash => f.write_str("المسار يحتوي على شرطة مائلة عكسية محظورة"),
+        }
+    }
+}
+
+impl Error for PathError {}
 
 /// مسار نسبي مُتحقَّق منه للاحتواء داخل مجلد جذري بأسلوب `Landlock` / `RESOLVE_BENEATH`.
 ///
@@ -321,5 +339,25 @@ mod tests {
             validate_landlock_rel_path("pub\\secret.txt"),
             Err(PathError::Backslash)
         );
+
+        // التحقق من تنفيذ Display و core::error::Error على PathError في #![no_std] عبر FixedStr
+        fn assert_core_error<E: Error>(err: &E) {
+            assert!(err.source().is_none());
+        }
+        use core::fmt::Write as _;
+        let mut msg = crate::fixed_buf::FixedStr::<96>::new();
+        for err in [
+            PathError::Empty,
+            PathError::NulByte,
+            PathError::ControlChar,
+            PathError::AbsolutePath,
+            PathError::ParentTraversal,
+            PathError::Backslash,
+        ] {
+            assert_core_error(&err);
+            msg.clear();
+            write!(&mut msg, "{err}").unwrap();
+            assert!(!msg.as_str().is_empty());
+        }
     }
 }

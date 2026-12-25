@@ -2,7 +2,7 @@
 
 حزمة **`embedded-hal`** (الإصدار 1.0) توفّر **طبقة تجريد عتاد (`HAL` — Hardware Abstraction Layer)** مكونة من سمات (Traits) معيارية لـ `#![no_std]` تفصل منطق مشغّل المستشعر (**Driver**) عن تفاصيل الشريحة ونظام التشغيل؛ فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (**`MCU`** مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (**`SBC`** مثل `rppal` على Raspberry Pi) وتختبره حتميًا في CI بمحاكيات **`Mock`**!
 
-**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط (`type Error`) ← مشغّل `PressureGauge<SPI, PIN>` مع `Mock` ← الاستخدام الحقيقي مع `embedded-hal` 1.0 ← `SpiDevice` مقابل `SpiBus` ومعاملة `transaction` ← ناقل `I2c` و`DelayNs` ← ملحق التحصين (`ErrorType` و`E0437`، تعافي `I2C`، `embedded-hal-async` + `embassy`، و`embedded-hal-mock`).
+**خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط (`type Error`) ← مشغّل `PressureGauge<SPI, PIN>` مع اختبارات حقن الأعطال ← الاستخدام الحقيقي مع `embedded-hal` 1.0 ← `SpiDevice` مقابل `SpiBus` ومعاملة `transaction` ← ناقل `I2c` (`write_read`) ← سمة `DelayNs` ← ملحق التحصين (`ErrorType` و`E0437`، تعافي `I2C`، `embedded-hal-async` + `embassy`، و`embedded-hal-mock`).
 
 ## مثال عملي: مشغّل دبوس محمول يعمل بلا عتاد فعلي
 
@@ -103,42 +103,35 @@ println!("pin enabled={}", p.0);
 وباستخدام محاكيَين (`MockSpi` و`MockValve`) يدعمان حقن الأعطال (`BusFault` و`PinFault`)، نختبر **في الكتلة نفسها** المسار السليم ومسارَي العطل حتميًا على جهاز التطوير دون أي لوحة مادية:
 
 ```rust
-#![no_std]
-pub trait OutputPin {
+trait OutputPin {
     type Error;
     fn set_high(&mut self) -> Result<(), Self::Error>;
     fn set_low(&mut self) -> Result<(), Self::Error>;
 }
-pub trait SpiDevice {
+trait SpiDevice {
     type Error;
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
 }
-pub struct BusFault;
-pub struct PinFault;
-pub enum GaugeError<S, P> { Spi(S), Pin(P) }
-pub struct PressureGauge<S, P> {
-    pub spi: S,
-    pub valve_pin: P,
-}
+#[derive(Debug, PartialEq, Eq)] struct BusFault;
+#[derive(Debug, PartialEq, Eq)] struct PinFault;
+#[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
+struct PressureGauge<S, P> { spi: S, valve: P }
 impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-    pub fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
+    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
         let mut rx = [0u8; 2];
         self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
-        let r = if rx[1] > max_kpa { self.valve_pin.set_high() } else { self.valve_pin.set_low() };
+        let r = if rx[1] > max_kpa { self.valve.set_high() } else { self.valve.set_low() };
         r.map_err(GaugeError::Pin).map(|()| rx[1])
     }
 }
-pub struct MockSpi(pub Result<u8, BusFault>);
+struct MockSpi(Result<u8, BusFault>);
 impl SpiDevice for MockSpi {
     type Error = BusFault;
     fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> {
         self.0.as_ref().map(|&v| r[1] = v).map_err(|_| BusFault)
     }
 }
-pub struct MockValve {
-    pub open: bool,
-    pub fail: bool,
-}
+struct MockValve { open: bool, fail: bool }
 impl OutputPin for MockValve {
     type Error = PinFault;
     fn set_high(&mut self) -> Result<(), PinFault> {
@@ -148,6 +141,13 @@ impl OutputPin for MockValve {
         (!self.fail).then(|| self.open = false).ok_or(PinFault)
     }
 }
+let mk = |s, fail| PressureGauge { spi: MockSpi(s), valve: MockValve { open: false, fail } };
+let mut ok_g = mk(Ok(95), false);
+assert_eq!((ok_g.sample_and_flag(80), ok_g.valve.open), (Ok(95), true));
+assert_eq!(mk(Err(BusFault), false).sample_and_flag(80), Err(GaugeError::Spi(BusFault)));
+assert_eq!(mk(Ok(95), true).sample_and_flag(80), Err(GaugeError::Pin(PinFault)));
+println!("pressure gauge mock checks passed");
+// pressure gauge mock checks passed
 ```
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` الحافظ لأخطاء الطرفيات الملموسة و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
@@ -158,7 +158,7 @@ impl OutputPin for MockValve {
 
 ## 4. الاستخدام الحقيقي مع حزمة `embedded-hal` (الإصدار 1.0)
 
-عند ربط مشغّلك بحزمة **`embedded-hal` 1.0** الحقيقية داخل مكتبة `#![no_std]`، نحتفظ بالأخطاء الملموسة **`P::Error`** و **`S::Error`** داخل تعداد خطأ عام بدل محوها إلى `()` حتى يتمكّن المستدعي من فحص `Error::kind()` والتعافي بدقة:
+عند ربط مشغّلك بحزمة **`embedded-hal` 1.0** الحقيقية داخل مكتبة `#![no_std]`، يفرض المعيار على كل نوع خطأ عتادي تنفيذ دالة تصنيف محمولة تُسمّى **`Error::kind()`** تُعيد فئة العطل المعيارية (مثل «انشغال الناقل» أو «عدم الاستجابة») دون فقدان نوع الخطأ الأصلي للشريحة. لذلك نحتفظ بالأخطاء الملموسة **`P::Error`** و **`S::Error`** داخل تعداد خطأ عام بدل محوها إلى `()` حتى يتمكّن المستدعي من استدعاء `Error::kind()` والتعافي بدقة:
 
 ```rust
 // [خارجي: يتطلب embedded-hal = "1.0" داخل حزمة #![no_std]]
@@ -258,10 +258,74 @@ println!("spi transaction ok: {:?}", dev.events);
 
 ---
 
-## 6. ناقل `I2c` (عنونة 7-بت و`write_read`) وسمة `DelayNs`
+## 6. ناقل `I2c`: عنونة 7-بت والبدء المتكرر (`write_read`)
 
-- **ناقل `I2c` (سلكا `SDA` للبيانات و`SCL` للساعة):** يتشارك عدة مستشعرات سلكَين فقط ويُخاطَب كل مستشعر بعنوان **7-بت** (مثل `0x48`). لقراءة سجل داخل مستشعر I2C، لا تستدعِ `write()` ثم `read()` منفصلتين — لأن `write()` تصدر إشارة `STOP` فتُحرّر الناقل وقد يتدخل سيّد آخر أو يصفر المستشعر مؤشّره! استخدم دائمًا **`i2c.write_read(0x48, &[REG_TEMP], &mut rx)`** التي تصدر إشارة **بدء متكرر (`Repeated Start — Sr`)** دون تحرير الناقل.
-- **سمة `DelayNs`:** توفر تأخيرات محمولة بدقة النانوثانية والميكروثانية والمليثانية (`delay_ns`, `delay_us`, `delay_ms`) لنبضات إعادة الضبط (`Reset`) وزمن استقرار محوّل `ADC` دون كتابة حلقات انتظار تعتمد على تردد معالج معين.
+يجمع ناقل **`I2C`** عدة مستشعرات على سلكَين فقط: سلك البيانات **`SDA`** وسلك الساعة **`SCL`**، ويُخاطَب كل مستشعر بعنوان **7-بت** (مثل `0x48`).
+
+لقراءة سجل داخل مستشعر `I2C`، لا تستدعِ `write()` ثم `read()` منفصلتين — لأن `write()` تُصدر إشارة توقّف **`STOP`** فتُحرّر الناقل، ما يسمح لسيّد آخر بالتدخل أو للمستشعر بتصفير مؤشّر السجل! بدلًا من ذلك، نستخدم **`write_read(addr, &[reg], &mut rx)`** التي تُصدر إشارة **بدء متكرر (`Repeated Start — Sr`)** لتبديل اتجاه النقل دون تحرير الناقل:
+
+```rust
+trait I2c {
+    type Error;
+    fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error>;
+}
+
+struct MockI2c { expected_addr: u8, events: Vec<&'static str>, reg_val: [u8; 2] }
+impl I2c for MockI2c {
+    type Error = &'static str;
+    fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error> {
+        if addr != self.expected_addr || write.is_empty() { return Err("nack"); }
+        self.events.extend(["start", "write_reg", "repeated_start", "read", "stop"]);
+        read.copy_from_slice(&self.reg_val[..read.len()]);
+        Ok(())
+    }
+}
+
+fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
+    let mut rx = [0u8; 2];
+    bus.write_read(0x48, &[0x00], &mut rx)?;
+    Ok(u16::from_be_bytes(rx))
+}
+
+let mut bus = MockI2c { expected_addr: 0x48, events: Vec::new(), reg_val: [0x01, 0x90] };
+assert_eq!(read_temp_raw(&mut bus), Ok(400));
+assert_eq!(bus.events, ["start", "write_reg", "repeated_start", "read", "stop"]);
+println!("i2c write_read ok: {:?}", bus.events);
+// i2c write_read ok: ["start", "write_reg", "repeated_start", "read", "stop"]
+```
+
+---
+
+## 7. سمة `DelayNs`: التأخيرات المحمولة بلا حلقات انتظار
+
+تحتاج كثير من المستشعرات إلى فترة انتظار دقيقة بعد نبضة إعادة الضبط (`Reset`) أو قبل قراءة **محوّل التناظري إلى رقمي (`ADC`)**. كتابة حلقة `for _ in 0..10_000 {}` يدوية خطأ شائع؛ لأن سرعتها تتغيّر باختلاف تردد المعالج وقد يحذفها محسّن LLVM بالكامل!
+
+توفّر سمة **`DelayNs`** في `embedded-hal` 1.0 تأخيرات محمولة بدقة النانوثانية والميكروثانية والمليثانية (`delay_ns`، `delay_us`، `delay_ms`)، وتتيح اختبار أزمنة الانتظار حتميًا عبر `MockDelay` دون أي نوم فعلي في CI:
+
+```rust
+trait DelayNs {
+    fn delay_ns(&mut self, ns: u32);
+    fn delay_us(&mut self, us: u32) { self.delay_ns(us.saturating_mul(1_000)); }
+    fn delay_ms(&mut self, ms: u32) { self.delay_us(ms.saturating_mul(1_000)); }
+}
+
+#[derive(Default)]
+struct MockDelay { total_ns: u64 }
+impl DelayNs for MockDelay {
+    fn delay_ns(&mut self, ns: u32) { self.total_ns += u64::from(ns); }
+}
+
+fn stabilize_adc<D: DelayNs>(delay: &mut D) {
+    delay.delay_ms(2);
+    delay.delay_us(500);
+}
+
+let mut timer = MockDelay::default();
+stabilize_adc(&mut timer);
+assert_eq!(timer.total_ns, 2_500_000);
+println!("delay_ns total={}ns", timer.total_ns);
+// delay_ns total=2500000ns
+```
 
 ---
 

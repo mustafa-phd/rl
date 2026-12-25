@@ -13,6 +13,7 @@
 //! 5. **سجل تدقيق نصي مضمون UTF-8 بلا Heap (`FixedStr<LOG_CAP>`):** يكتب أسطر التدقيق ذرّيًا
 //!    (دون كتابة جزئية عند الامتلاء) ويعيد [`GateError::LogFull`] عند نفاد السعة.
 
+use core::error::Error;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -62,6 +63,37 @@ pub enum GateError {
 impl From<BufFull> for GateError {
     fn from(_: BufFull) -> Self {
         Self::LogFull
+    }
+}
+
+impl From<PathError> for GateError {
+    fn from(err: PathError) -> Self {
+        Self::InvalidPath(err)
+    }
+}
+
+impl fmt::Display for GateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SyscallBlocked(SeccompVerdict::KillProcess) => {
+                f.write_str("تم حظر استدعاء النظام بـ KillProcess")
+            }
+            Self::SyscallBlocked(SeccompVerdict::Errno(code)) => {
+                write!(f, "تم رفض استدعاء النظام برمز الخطأ {code}")
+            }
+            Self::SyscallBlocked(SeccompVerdict::Allow) => f.write_str("تم حظر استدعاء النظام"),
+            Self::InvalidPath(err) => write!(f, "مسار غير صالح: {err}"),
+            Self::LogFull => f.write_str("سجل التدقيق الثابت ممتلئ"),
+        }
+    }
+}
+
+impl Error for GateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidPath(err) => Some(err),
+            Self::SyscallBlocked(_) | Self::LogFull => None,
+        }
     }
 }
 
@@ -236,6 +268,7 @@ mod tests {
         pkt[20..22].copy_from_slice(&40u16.to_be_bytes());
         pkt[27] = IPPROTO_TCP;
         pkt[40..42].copy_from_slice(&dst_port.to_be_bytes());
+        pkt[50] = 5 << 4;
         pkt
     }
 
@@ -246,6 +279,7 @@ mod tests {
         pkt[18..20].copy_from_slice(&20u16.to_be_bytes());
         pkt[20] = IPPROTO_TCP;
         pkt[56..58].copy_from_slice(&dst_port.to_be_bytes());
+        pkt[66] = 5 << 4;
         pkt
     }
 
@@ -257,6 +291,7 @@ mod tests {
         pkt[20] = IPPROTO_HOPOPTS;
         pkt[54] = IPPROTO_TCP;
         pkt[64..66].copy_from_slice(&dst_port.to_be_bytes());
+        pkt[74] = 5 << 4;
         pkt
     }
 
@@ -277,6 +312,7 @@ mod tests {
         pkt[16..18].copy_from_slice(&28u16.to_be_bytes());
         pkt[23] = IPPROTO_UDP;
         pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
+        pkt[38..40].copy_from_slice(&8u16.to_be_bytes());
         pkt
     }
 
@@ -288,6 +324,7 @@ mod tests {
         pkt[20..22].copy_from_slice(&0x0001u16.to_be_bytes());
         pkt[23] = IPPROTO_TCP;
         pkt[36..38].copy_from_slice(&dst_port.to_be_bytes());
+        pkt[46] = 5 << 4;
         pkt
     }
 
@@ -469,6 +506,32 @@ mod tests {
             gate.audit_log(),
             "gate:locked\npath=ok:pub/..hidden\npath=ok:notes..\n"
         );
+
+        // التحقق من تنفيذ Display و core::error::Error (مع source()) و From<PathError> على GateError
+        let converted: GateError = PathError::ParentTraversal.into();
+        assert_eq!(
+            converted,
+            GateError::InvalidPath(PathError::ParentTraversal)
+        );
+        assert!(converted.source().is_some());
+        assert!(GateError::LogFull.source().is_none());
+        assert!(
+            GateError::SyscallBlocked(SeccompVerdict::KillProcess)
+                .source()
+                .is_none()
+        );
+        use core::fmt::Write as _;
+        let mut msg = FixedStr::<128>::new();
+        for err in [
+            converted,
+            GateError::LogFull,
+            GateError::SyscallBlocked(SeccompVerdict::KillProcess),
+            GateError::SyscallBlocked(SeccompVerdict::Errno(ENOSYS)),
+        ] {
+            msg.clear();
+            write!(&mut msg, "{err}").unwrap();
+            assert!(!msg.as_str().is_empty());
+        }
 
         // حراس منع الاختصارات: ثوابت الحزمة وتفويض `authorize_artifact_path` إلى `eval_seccomp_filter` و`validate_landlock_rel_path`
         crate::assert_crate_safety_invariants();

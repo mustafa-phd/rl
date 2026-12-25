@@ -2,7 +2,7 @@
 
 البرنامج في **فضاء المستخدم (`User-space` / `Ring 3`)** لا يملك أي وصول مباشر إلى القرص أو الشبكة أو العمليات الأخرى؛ كل تفاعل مع العالم الخارجي يعبر بوابة عتادية صارمة تُسمّى **استدعاء النظام (`Syscall`)** نحو **فضاء النواة (`Kernel-space` / `Ring 0`)**. ولتحقيق **مبدأ أقل صلاحية (`Least Privilege`)**، لا نكتفي بأمان الذاكرة في Rust، بل نحاصر العملية بقائمة بيضاء لاستدعاءات النظام وعزل صارم لنظام الملفات.
 
-**خريطة الدرس:** برنامج عملي لقائمة بيضاء لاستدعاءات النظام ← ما هو استدعاء النظام ولماذا العزل الأمني ← `OwnedFd` و`BorrowedFd` ← سياسة العزل (`SandboxPolicy`) ← `seccomp-bpf` و`seccompiler` و`rustix` ← `Landlock` و`openat2` (`cap-std`) ← فصل الامتيازات ← ملحق التحصين (`MSR_LSTAR`/`swapgs`/`KPTI`/`vDSO`، `AUDIT_ARCH`، `TOCTOU`، وتطوّر `Landlock ABI`).
+**خريطة الدرس:** برنامج عملي لقائمة بيضاء لاستدعاءات النظام ← ما هو استدعاء النظام ولماذا العزل الأمني ← `OwnedFd` و`BorrowedFd` ← سياسة العزل (`SandboxPolicy`) ← `seccomp-bpf` و`seccompiler` ← `rustix` ومعالجة `EINTR` والكتابة الجزئية ← `Landlock LSM` ← `openat2` و`cap-std` ضد `TOCTOU` ← فصل الامتيازات ← ملحق التحصين (`MSR_LSTAR`/`swapgs`/`KPTI`/`vDSO`، `AUDIT_ARCH`، `TOCTOU`، وتطوّر `Landlock ABI`).
 
 ## مثال عملي: قائمة بيضاء (`Default-Deny`) لاستدعاءات النظام
 
@@ -121,25 +121,12 @@ println!("Read={r:?} | Execve={e:?}");
 | **`SECCOMP_RET_TRAP`** | يرسل إشارة **`SIGSYS`** للخيط المخالف مع معلومات السياق (`siginfo_t`) | التصحيح/الاختبار فقط؛ **لا تستخدمه كعزل وحيد** لأن المهاجم قد يعبث بمعالج الإشارة |
 | **`SECCOMP_RET_LOG`** | يسمح بالتنفيذ ويسجّل الحدث في سجل التدقيق (`auditd`/`dmesg`) | مرحلة الاكتشاف (`Dry-Run`) قبل فرض `KILL_PROCESS` في الإنتاج |
 
-تجمع الشيفرة التالية بين تحميل مرشّح `seccomp-bpf` عبر **`seccompiler`** (التي تتحقق تلقائيًا من المعمارية عبر `TargetArch::x86_64`) وبين الكتابة الآمنة بالواصفات عبر حزمة **`rustix`** (مع `retry_on_intr` لمعالجة مقاطعة الإشارات `EINTR` والكتابة الجزئية):
+تُنشئ الشيفرة التالية مرشّح `seccomp-bpf` عبر حزمة **`seccompiler`** التي تتحقق تلقائيًا من معمارية المعالج (`TargetArch::x86_64`) وتطبّق قائمة بيضاء صارمة مع قتل العملية افتراضيًا عند أي مخالفة:
 
 ```rust,ignore
-// [خارجي: يتطلب هدف Linux + حزمتَي `rustix` و `seccompiler`]
+// [خارجي: يتطلب هدف Linux + حزمة `seccompiler`]
 use std::collections::BTreeMap;
-use std::os::fd::AsFd;
-use rustix::io::{retry_on_intr, write, Errno};
-use rustix::stdio::stdout;
 use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
-
-fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
-    while !buf.is_empty() {
-        match retry_on_intr(|| write(fd.as_fd(), buf))? {
-            0 => return Err(Errno::IO), // منع حلقة لا نهائية عند إغلاق الأنبوب
-            n => buf = &buf[n..],       // معالجة الكتابة الجزئية (Short Write)
-        }
-    }
-    Ok(())
-}
 
 fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
     // قائمة بيضاء توضيحية على x86_64: read(0), write(1), exit_group(231) فقط
@@ -155,7 +142,6 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
     // في البيئات متعددة الخيوط (مثل Tokio) استخدم:
     // seccompiler::apply_filter_all_threads(&filter)?; // يفعّل SECCOMP_FILTER_FLAG_TSYNC
     seccompiler::apply_filter(&filter)?;
-    write_all(stdout(), b"sandboxed worker active\n")?;
     Ok(())
 }
 ```
@@ -165,9 +151,47 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
 
 ---
 
-## 5. عزل نظام الملفات: `Landlock LSM` و `openat2` (`cap-std`)
+## 5. استدعاءات النظام الآمنة عبر `rustix` ومعالجة `EINTR` والكتابة الجزئية
 
-لا يستطيع `seccomp-bpf` فحص مسارات الملفات النصية بأمان (كما نثبت في ملحق التحصين). لتقييد الوصول لنظام الملفات نجمع طبقتين داخل النواة:
+بعد تفعيل `seccomp-bpf`، نحتاج إلى استدعاء `write` و`read` مباشرةً بواصفات آمنة (`impl AsFd`) دون المرور بغلاف `libc` غير الآمن. توفّر حزمة **`rustix`** واجهة Rust نقية تتعامل مع حالتين حتميتين في أنظمة Unix:
+
+- **مقاطعة الإشارة (`EINTR`):** قد تقاطع إشارة نظام استدعاء `write` قبل إتمامه فتعيد النواة الخطأ `EINTR`؛ تتكفّل الدالة المساعدة **`retry_on_intr`** بإعادة المحاولة بأمان.
+- **الكتابة الجزئية (`Short Write`):** لا تضمن نواة Linux كتابة كامل المخزن في نداء واحد (خصوصًا مع الأنابيب والمقابس)، لذا نُكرّر الكتابة في حلقة حتى يفرغ المخزن مع رفض العودة بـ `0` لمنع حلقة لا نهائية:
+
+```rust,ignore
+// [خارجي: يتطلب هدف Linux + حزمة `rustix`]
+use std::os::fd::AsFd;
+use rustix::io::{retry_on_intr, write, Errno};
+use rustix::stdio::stdout;
+
+fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
+    while !buf.is_empty() {
+        match retry_on_intr(|| write(fd.as_fd(), buf))? {
+            0 => return Err(Errno::IO), // منع حلقة لا نهائية عند إغلاق الأنبوب
+            n => buf = &buf[n..],       // معالجة الكتابة الجزئية (Short Write)
+        }
+    }
+    Ok(())
+}
+
+fn announce_sandbox() -> Result<(), Errno> {
+    write_all(stdout(), b"sandboxed worker active\n")
+}
+```
+
+---
+
+## 6. عزل نظام الملفات: وحدة الأمان `Landlock LSM`
+
+لا يستطيع `seccomp-bpf` فحص مسارات الملفات النصية بأمان (كما نثبت في ملحق التحصين). لذلك نضيف طبقة عزل ثانية داخل النواة تتكامل مع خمسة مصطلحات أساسية:
+
+- **`AUDIT_ARCH`:** معرّف المعمارية العتادية المسجّل داخل `seccomp_data.arch` للتأكد من أن أرقام الاستدعاءات تطابق المعمارية الفعلية.
+- **`LSM` (Linux Security Module):** إطار خطّافات أمنية داخل النواة يفرض سياسات التحكم بالوصول قبل تنفيذ العملية.
+- **`VFS` (Virtual File System):** طبقة نظام الملفات الافتراضي في النواة التي تحلّ المسارات والروابط الرمزية.
+- **`dirfd`:** واصف ملف مفتوح لمجلد جذري يُستخدم كنقطة ارتكاز لفتح الملفات النسبية داخله فقط.
+- **`EXDEV`:** رمز خطأ من النواة يعني أن المسار حاول عبور حدود المجلد أو الجهاز المسموح به فتمّ صده.
+
+يوضّح المخطط التالي كيف تعمل الطبقتان معًا عند عبور كل استدعاء نظام من فضاء المستخدم إلى النواة:
 
 ```text
   [Ring 3 / User-space Worker]
@@ -182,7 +206,7 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
                         └─ داخل المجلد المصرّح به ───────> OwnedFd آمن
 ```
 
-1. **وحدة الأمان `Landlock LSM` (Linux Security Module، منذ Linux 5.13):** تتيح لأي عملية عادية تقييد نفسها بمجلد محدد عبر 3 استدعاءات نظام: **`landlock_create_ruleset`** (تحديد الحقوق الخاضعة للرقابة `handled_access_fs`)، و **`landlock_add_rule`** (ربط واصف المجلد بالصلاحيات المسموحة)، و **`landlock_restrict_self`** (فرض القواعد بلا تراجع):
+تتيح وحدة **`Landlock LSM`** (منذ Linux 5.13) لأي عملية عادية تقييد نفسها بمجلد محدد عبر 3 استدعاءات نظام: **`landlock_create_ruleset`** (تحديد الحقوق الخاضعة للرقابة `handled_access_fs`)، و **`landlock_add_rule`** (ربط واصف المجلد بالصلاحيات المسموحة)، و **`landlock_restrict_self`** (فرض القواعد بلا تراجع):
 
 ```rust,ignore
 // [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
@@ -211,7 +235,13 @@ fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Err
 }
 ```
 
-2. **هزيمة الروابط الرمزية (`Symlink`) وسباقات `TOCTOU` عبر `openat2` + `RESOLVE_BENEATH` (`cap-std`):** فحص النص (`!path.contains("..")`) في فضاء المستخدم لا يمنع رابطًا رمزيًا يشير إلى `/etc/passwd` ولا تبديل المجلد لحظة الفتح (**`TOCTOU`** — Time-of-Check to Time-of-Use). يفرض استدعاء **`openat2`** مع العلم **`RESOLVE_BENEATH`** داخل طبقة **نظام الملفات الافتراضي (`VFS`)** في النواة بقاء كل مكون داخل واصف المجلد (`dirfd`)، وهو ما تغلّفه **`cap-std::fs::Dir`**:
+---
+
+## 7. هزيمة الروابط الرمزية وسباقات `TOCTOU` عبر `openat2` و `cap-std`
+
+فحص المسار النصي في فضاء المستخدم (مثل `!path.contains("..")`) لا يمنع **رابطًا رمزيًا (`Symlink`)** داخل المجلد يشير إلى `/etc/passwd`، ولا يمنع تبديل المجلد في اللحظة الفاصلة بين الفحص والفتح (**`TOCTOU`** — Time-of-Check to Time-of-Use).
+
+لإغلاق هذه الثغرة جذريًا داخل طبقة **`VFS`** في النواة، نستخدم استدعاء **`openat2`** مع العلم **`RESOLVE_BENEATH`** الذي يفرض بقاء كل مكوّن مسار تحت واصف المجلد **`dirfd`** ويرفض أي هروب بـ **`EXDEV`**، وهو ما تغلّفه حزمة **`cap-std::fs::Dir`** بواجهة Rust آمنة:
 
 ```rust,ignore
 // [خارجي: يتطلب حزمة cap-std]
@@ -232,7 +262,7 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 
 ---
 
-## 6. معمارية فصل الامتيازات (`Privilege Separation` — نموذج OpenSSH)
+## 8. معمارية فصل الامتيازات (`Privilege Separation` — نموذج OpenSSH)
 
 > **تشبيه وحدوده:** فصل الامتيازات كصندوق بريد مقفل داخل غرفة معزولة: يعمل العامل (`Worker`) بلا صلاحيات، بينما يفتح الحارس (`Monitor`) الملف المطلوب ويمرّره عبر فتحة ضيّقة. **أين ينكسر التشبيه؟** في Unix لا ينسخ الحارس محتوى الملف، بل يمرّر **واصف الملف المفتوح (`OwnedFd`)** عبر النواة بلا نسخ إضافي وتبقى `openat` محظورة كليًا على العامل.
 

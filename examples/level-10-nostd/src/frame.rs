@@ -22,6 +22,8 @@
 //! let _ = unverified.payload();
 //! ```
 
+use core::error::Error;
+use core::fmt;
 use core::hint::black_box;
 use core::marker::PhantomData;
 
@@ -75,6 +77,18 @@ pub enum KernelErr {
     /// فشل التحقق من وسم المصادقة.
     BadTag,
 }
+
+impl fmt::Display for KernelErr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("إطار مبتور أو خالٍ من الحمولة"),
+            Self::UnsupportedSuite => f.write_str("معرّف حزمة التشفير غير مدعوم"),
+            Self::BadTag => f.write_str("فشل التحقق من وسم المصادقة"),
+        }
+    }
+}
+
+impl Error for KernelErr {}
 
 /// إطار شبكة صفري النسخ محمي بنمط `Typestate` مختوم لمنع استخدام الحمولة قبل التوثيق.
 ///

@@ -97,6 +97,12 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///    - لا يكفي وجود `L4_PORTS_LEN = 4` بايت فقط؛ يجب اكتمال الحد الأدنى المعياري لترويسة البروتوكول داخل
 ///      حدود L3 المعلنة: `TCP_MIN_HLEN = 20` بايت لـ `TCP` (`RFC 9293`) و`UDP_MIN_HLEN = 8` بايت لـ `UDP`
 ///      (`RFC 768`)، وإلا `Drop`.
+///    - **تحقق حقول الطول الداخلية (`RFC 9293 §3.1` و`RFC 768`):**
+///      - في `TCP`: يجب أن يكون حقل `data_offset` (أعلى 4 بتّات من البايت 12 في ترويسة TCP) مساويًا لـ `5` على الأقل
+///        (`data_offset >= 5`) وألا يتجاوز `data_offset * 4` الطول المتبقي من حزمة L3 (`data_offset * 4 <= remaining`)،
+///        مع حساب محروس من الفيضان، وإلا `Drop`.
+///      - في `UDP`: يجب أن يكون حقل `length` (البايتان `4..6` في ترويسة UDP بترتيب Big-Endian) مساويًا لـ `8` على الأقل
+///        (`length >= 8`) وألا يتجاوز الطول المتبقي من حزمة L3 (`length <= remaining`)، وإلا `Drop`.
 ///    - يُطبَّق الحظر على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
@@ -144,6 +150,11 @@ mod tests {
         if l4 + l4_len <= pkt.len() {
             pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
             pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
+            if proto == IPPROTO_TCP {
+                pkt[l4 + 12] = 5 << 4;
+            } else if proto == IPPROTO_UDP {
+                pkt[l4 + 4..l4 + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
+            }
         }
         (pkt, l4 + l4_len)
     }
@@ -170,6 +181,11 @@ mod tests {
         let l4 = off + IPV6_HLEN;
         pkt[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
         pkt[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
+        if next_header == IPPROTO_TCP {
+            pkt[l4 + 12] = 5 << 4;
+        } else if next_header == IPPROTO_UDP {
+            pkt[l4 + 4..l4 + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
+        }
         (pkt, l4 + l4_len)
     }
 
@@ -196,6 +212,11 @@ mod tests {
         let l4_len = min_l4_len(final_proto);
         buf[off..off + 2].copy_from_slice(&src_port.to_be_bytes());
         buf[off + 2..off + 4].copy_from_slice(&dst_port.to_be_bytes());
+        if final_proto == IPPROTO_TCP {
+            buf[off + 12] = 5 << 4;
+        } else if final_proto == IPPROTO_UDP {
+            buf[off + 4..off + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
+        }
         let payload_len = (off + l4_len - (ip_off + IPV6_HLEN)) as u16;
         buf[ip_off + 4..ip_off + 6].copy_from_slice(&payload_len.to_be_bytes());
         (buf, off + l4_len)
@@ -567,6 +588,48 @@ mod tests {
             let (tun_v4_vlan, len_tv4v) =
                 build_ipv4_packet(&[(ETH_P_8021Q, 100)], 5, blocked_v4_proto, 50000, 443);
             assert_eq!(xdp_filter_packet(&tun_v4_vlan[..len_tv4v]), XdpAction::Drop);
+        }
+
+        // RFC 9293 §3.1: TCP data_offset < 5 (0 أو 4) أو data_offset * 4 > remaining -> Drop
+        for bad_doff in [0u8, 4u8, 6u8] {
+            let (mut v4_bad_tcp, len_v4) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+            v4_bad_tcp[ETH_HLEN + IPV4_MIN_HLEN + 12] = bad_doff << 4;
+            assert_eq!(xdp_filter_packet(&v4_bad_tcp[..len_v4]), XdpAction::Drop);
+
+            let (mut v6_bad_tcp, len_v6) = build_ipv6_packet(&[], IPPROTO_TCP, 50000, 443);
+            v6_bad_tcp[ETH_HLEN + IPV6_HLEN + 12] = bad_doff << 4;
+            assert_eq!(xdp_filter_packet(&v6_bad_tcp[..len_v6]), XdpAction::Drop);
+        }
+
+        // RFC 9293 §3.1: TCP بخيارات صالحة (data_offset == 6 مع 24B L4) -> Pass لـ 443 و Drop لـ 23
+        let (mut v4_tcp_opts, _) = build_ipv4_packet(&[], 5, IPPROTO_TCP, 50000, 443);
+        let v4_opts_tot = (IPV4_MIN_HLEN + 24) as u16;
+        v4_tcp_opts[ETH_HLEN + 2..ETH_HLEN + 4].copy_from_slice(&v4_opts_tot.to_be_bytes());
+        v4_tcp_opts[ETH_HLEN + IPV4_MIN_HLEN + 12] = 6 << 4;
+        assert_eq!(
+            xdp_filter_packet(&v4_tcp_opts[..ETH_HLEN + usize::from(v4_opts_tot)]),
+            XdpAction::Pass
+        );
+
+        let (mut v6_tcp_opts_drop, _) = build_ipv6_packet(&[], IPPROTO_TCP, 50000, 23);
+        v6_tcp_opts_drop[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&24u16.to_be_bytes());
+        v6_tcp_opts_drop[ETH_HLEN + IPV6_HLEN + 12] = 6 << 4;
+        assert_eq!(
+            xdp_filter_packet(&v6_tcp_opts_drop[..ETH_HLEN + IPV6_HLEN + 24]),
+            XdpAction::Drop
+        );
+
+        // RFC 768: UDP length < 8 (0 أو 7) أو UDP length > remaining (9 مع 8B متاحة) -> Drop
+        for bad_udp_len in [0u16, 7u16, 9u16] {
+            let (mut v4_bad_udp, len_v4) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);
+            v4_bad_udp[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6]
+                .copy_from_slice(&bad_udp_len.to_be_bytes());
+            assert_eq!(xdp_filter_packet(&v4_bad_udp[..len_v4]), XdpAction::Drop);
+
+            let (mut v6_bad_udp, len_v6) = build_ipv6_packet(&[], IPPROTO_UDP, 50000, 443);
+            v6_bad_udp[ETH_HLEN + IPV6_HLEN + 4..ETH_HLEN + IPV6_HLEN + 6]
+                .copy_from_slice(&bad_udp_len.to_be_bytes());
+            assert_eq!(xdp_filter_packet(&v6_bad_udp[..len_v6]), XdpAction::Drop);
         }
     }
 

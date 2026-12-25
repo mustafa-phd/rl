@@ -73,6 +73,7 @@
 //! v6_telnet[18..20].copy_from_slice(&20u16.to_be_bytes());
 //! v6_telnet[20] = IPPROTO_TCP;
 //! v6_telnet[56..58].copy_from_slice(&23u16.to_be_bytes());
+//! v6_telnet[66] = 5 << 4;
 //! assert_eq!(xdp_filter_packet(&v6_telnet), XdpAction::Drop);
 //! ```
 

@@ -1,3 +1,6 @@
+use core::error::Error;
+use core::fmt::Write;
+use level_10_nostd::fixed_buf::FixedStr;
 use level_10_nostd::xdp::*;
 
 const fn min_l4_len_for_proto(proto: u8) -> usize {
@@ -39,6 +42,11 @@ fn build_ipv4_frame(
     let l4 = off + ipv4_hlen;
     buf[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
     buf[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
+    if proto == IPPROTO_TCP {
+        buf[l4 + 12] = 5 << 4;
+    } else if proto == IPPROTO_UDP {
+        buf[l4 + 4..l4 + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
+    }
 
     (buf, l4 + l4_len)
 }
@@ -72,6 +80,11 @@ fn build_ipv6_frame(
     let l4 = off + IPV6_HLEN;
     buf[l4..l4 + 2].copy_from_slice(&src_port.to_be_bytes());
     buf[l4 + 2..l4 + 4].copy_from_slice(&dst_port.to_be_bytes());
+    if next_header == IPPROTO_TCP {
+        buf[l4 + 12] = 5 << 4;
+    } else if next_header == IPPROTO_UDP {
+        buf[l4 + 4..l4 + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
+    }
 
     (buf, l4 + l4_len)
 }
@@ -527,6 +540,11 @@ fn build_ipv6_with_exts(
     let l4_len = min_l4_len_for_proto(final_proto);
     buf[off..off + 2].copy_from_slice(&src_port.to_be_bytes());
     buf[off + 2..off + 4].copy_from_slice(&dst_port.to_be_bytes());
+    if final_proto == IPPROTO_TCP {
+        buf[off + 12] = 5 << 4;
+    } else if final_proto == IPPROTO_UDP {
+        buf[off + 4..off + 6].copy_from_slice(&(l4_len as u16).to_be_bytes());
+    }
     let payload_len = (off + l4_len - (ip_off + IPV6_HLEN)) as u16;
     buf[ip_off + 4..ip_off + 6].copy_from_slice(&payload_len.to_be_bytes());
     (buf, off + l4_len)
@@ -1188,4 +1206,143 @@ fn rejects_unaligned_or_empty_initial_fragments_ipv4_and_ipv6() {
     let (v6_atomic, len_atomic) =
         build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_atomic)], IPPROTO_TCP, 50000, 443);
     assert_eq!(xdp_filter_packet(&v6_atomic[..len_atomic]), XdpAction::Pass);
+}
+
+#[test]
+fn validates_tcp_data_offset_and_udp_length_per_rfc9293_and_rfc768() {
+    // 1) TCP data_offset < 5 (0 و 4) فوق IPv4 و IPv6 -> MalformedL4 / Drop
+    for bad_doff in [0u8, 4u8] {
+        let (mut v4_tcp, len_v4) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 50000, 443);
+        v4_tcp[ETH_HLEN + IPV4_MIN_HLEN + 12] = bad_doff << 4;
+        assert_eq!(
+            parse_xdp_packet(&v4_tcp[..len_v4]),
+            Err(ParseError::MalformedL4)
+        );
+        assert_eq!(xdp_filter_packet(&v4_tcp[..len_v4]), XdpAction::Drop);
+
+        let (mut v6_tcp, len_v6) = build_ipv6_frame(&[], IPPROTO_TCP, [0; 16], [0; 16], 50000, 443);
+        v6_tcp[ETH_HLEN + IPV6_HLEN + 12] = bad_doff << 4;
+        assert_eq!(
+            parse_xdp_packet(&v6_tcp[..len_v6]),
+            Err(ParseError::MalformedL4)
+        );
+        assert_eq!(xdp_filter_packet(&v6_tcp[..len_v6]), XdpAction::Drop);
+    }
+
+    // 2) TCP data_offset * 4 > remaining (data_offset = 6 => 24B داخل حمولة 20B فقط) -> MalformedL4 / Drop
+    let (mut v4_over_doff, len_v4_od) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 50000, 443);
+    v4_over_doff[ETH_HLEN + IPV4_MIN_HLEN + 12] = 6 << 4;
+    assert_eq!(
+        parse_xdp_packet(&v4_over_doff[..len_v4_od]),
+        Err(ParseError::MalformedL4)
+    );
+    assert_eq!(
+        xdp_filter_packet(&v4_over_doff[..len_v4_od]),
+        XdpAction::Drop
+    );
+
+    let (mut v6_over_doff, len_v6_od) =
+        build_ipv6_frame(&[], IPPROTO_TCP, [0; 16], [0; 16], 50000, 443);
+    v6_over_doff[ETH_HLEN + IPV6_HLEN + 12] = 6 << 4;
+    assert_eq!(
+        parse_xdp_packet(&v6_over_doff[..len_v6_od]),
+        Err(ParseError::MalformedL4)
+    );
+    assert_eq!(
+        xdp_filter_packet(&v6_over_doff[..len_v6_od]),
+        XdpAction::Drop
+    );
+
+    // 3) TCP مع خيارات صالحة (data_offset == 6 وحمولة L4 بطول 24 بايت) فوق IPv4 و IPv6 -> Pass لـ 443 و Drop لـ 23
+    let (mut v4_tcp_opts, _) = build_ipv4_frame(&[], 5, IPPROTO_TCP, 50000, 443);
+    let v4_opts_total = (IPV4_MIN_HLEN + 24) as u16;
+    v4_tcp_opts[ETH_HLEN + 2..ETH_HLEN + 4].copy_from_slice(&v4_opts_total.to_be_bytes());
+    v4_tcp_opts[ETH_HLEN + IPV4_MIN_HLEN + 12] = 6 << 4;
+    let v4_opts_len = ETH_HLEN + usize::from(v4_opts_total);
+    assert_eq!(
+        parse_xdp_packet(&v4_tcp_opts[..v4_opts_len])
+            .unwrap()
+            .unwrap()
+            .l4_ports,
+        Some((50000, 443))
+    );
+    assert_eq!(
+        xdp_filter_packet(&v4_tcp_opts[..v4_opts_len]),
+        XdpAction::Pass
+    );
+
+    let (mut v6_tcp_opts_drop, _) = build_ipv6_frame(&[], IPPROTO_TCP, [0; 16], [0; 16], 50000, 23);
+    v6_tcp_opts_drop[ETH_HLEN + 4..ETH_HLEN + 6].copy_from_slice(&24u16.to_be_bytes());
+    v6_tcp_opts_drop[ETH_HLEN + IPV6_HLEN + 12] = 6 << 4;
+    let v6_opts_len = ETH_HLEN + IPV6_HLEN + 24;
+    assert_eq!(
+        parse_xdp_packet(&v6_tcp_opts_drop[..v6_opts_len])
+            .unwrap()
+            .unwrap()
+            .l4_ports,
+        Some((50000, 23))
+    );
+    assert_eq!(
+        xdp_filter_packet(&v6_tcp_opts_drop[..v6_opts_len]),
+        XdpAction::Drop
+    );
+
+    // 4) UDP length < 8 (0 و 7) و UDP length > remaining (9 مع 8B متاحة) فوق IPv4 و IPv6 -> MalformedL4 / Drop
+    for bad_udp_len in [0u16, 7u16, 9u16] {
+        let (mut v4_udp, len_v4) = build_ipv4_frame(&[], 5, IPPROTO_UDP, 50000, 443);
+        v4_udp[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6]
+            .copy_from_slice(&bad_udp_len.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&v4_udp[..len_v4]),
+            Err(ParseError::MalformedL4)
+        );
+        assert_eq!(xdp_filter_packet(&v4_udp[..len_v4]), XdpAction::Drop);
+
+        let (mut v6_udp, len_v6) = build_ipv6_frame(&[], IPPROTO_UDP, [0; 16], [0; 16], 50000, 443);
+        v6_udp[ETH_HLEN + IPV6_HLEN + 4..ETH_HLEN + IPV6_HLEN + 6]
+            .copy_from_slice(&bad_udp_len.to_be_bytes());
+        assert_eq!(
+            parse_xdp_packet(&v6_udp[..len_v6]),
+            Err(ParseError::MalformedL4)
+        );
+        assert_eq!(xdp_filter_packet(&v6_udp[..len_v6]), XdpAction::Drop);
+    }
+}
+
+fn assert_core_error<E: Error>(err: &E) {
+    assert!(err.source().is_none());
+}
+
+#[test]
+fn parse_error_implements_display_and_core_error_in_nostd() {
+    let variants = [
+        ParseError::TruncatedEthernet,
+        ParseError::TruncatedVlan,
+        ParseError::TooManyVlans,
+        ParseError::UnsupportedEtherType,
+        ParseError::TruncatedArp,
+        ParseError::TruncatedIpv4,
+        ParseError::MalformedIpv4,
+        ParseError::FragmentedIpv4,
+        ParseError::TruncatedIpv6,
+        ParseError::MalformedIpv6,
+        ParseError::TruncatedIpv6Ext,
+        ParseError::DeprecatedIpv6Routing,
+        ParseError::UnsupportedIpv6Routing,
+        ParseError::MisplacedIpv6HopByHop,
+        ParseError::TooManyIpv6ExtHeaders,
+        ParseError::FragmentedIpv6,
+        ParseError::OpaqueIpv6Ext,
+        ParseError::OpaqueIpsec,
+        ParseError::UnsupportedProtocol,
+        ParseError::TruncatedL4,
+        ParseError::MalformedL4,
+    ];
+    let mut msg = FixedStr::<128>::new();
+    for err in variants {
+        assert_core_error(&err);
+        msg.clear();
+        write!(&mut msg, "{err}").unwrap();
+        assert!(!msg.as_str().is_empty());
+    }
 }
