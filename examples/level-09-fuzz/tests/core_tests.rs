@@ -29,11 +29,10 @@ const TOKEN_REGRESSION_CORPUS: &[&[u8]] = &[
     br#"{"alg":"EdDSA","typ":"at+jwt","kid":"key-1","jku":"https://[2001:db8::1]/jwks.json"}"#,
 ];
 
-/// عينات حدودية لمحلّلات ELF64/PE وآلة البايت كود (تشمل الحلقات اللانهائية والفيضان).
+/// عينات حدودية لمحلّل ELF64 وآلة البايت كود (تشمل الحلقات اللانهائية والفيضان).
 const BINARY_AND_VM_CORPUS: &[&[u8]] = &[
     &[],
     b"\x7fELF",
-    b"MZ\x00\x00",
     &[binary_vm::OP_HALT],
     &[binary_vm::OP_JMP, 0], // حلقة لا نهائية يوقفها سقف الوقود
     &[
@@ -145,7 +144,7 @@ fn raw_corpus_regression_never_panics() {
         fuzz_run_vm(sample);
     }
 
-    // عينات ELF64 و PE/COFF صالحة ومشوَّهة للتأكد من تطابق الاختبار التفاضلي
+    // عينات ELF64 صالحة ومشوَّهة للتأكد من تطابق الاختبار التفاضلي
     let mut valid_elf = vec![0u8; 120];
     valid_elf[0..4].copy_from_slice(b"\x7fELF");
     valid_elf[4] = 2;
@@ -171,27 +170,6 @@ fn raw_corpus_regression_never_panics() {
         Err(binary_vm::BinaryParseError::OverlappingHeaderRegion)
     );
     fuzz_parse_binary(&overlap_phoff_elf);
-
-    let mut valid_pe = vec![0u8; 128];
-    valid_pe[0..2].copy_from_slice(b"MZ");
-    valid_pe[60..64].copy_from_slice(&80u32.to_le_bytes());
-    valid_pe[80..84].copy_from_slice(b"PE\0\0");
-    valid_pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
-    fuzz_parse_binary(&valid_pe);
-    fuzz_parse_binary(&valid_pe[..96]); // ترويسة COFF مقطوعة
-
-    // عينة PE يتداخل فيها e_lfanew مع ترويسة DOS (< 64) يجب أن يرفضها المحلّل والمرجع معًا
-    for bad_lfanew in [16usize, 63usize] {
-        let mut overlap_pe = vec![0u8; 128];
-        overlap_pe[0..2].copy_from_slice(b"MZ");
-        overlap_pe[bad_lfanew..bad_lfanew + 4].copy_from_slice(b"PE\0\0");
-        overlap_pe[60..64].copy_from_slice(&(bad_lfanew as u32).to_le_bytes());
-        assert_eq!(
-            binary_vm::parse_pe_coff_header(&overlap_pe),
-            Err(binary_vm::BinaryParseError::OverlappingHeaderRegion)
-        );
-        fuzz_parse_binary(&overlap_pe);
-    }
 }
 
 #[test]
@@ -224,7 +202,6 @@ fn structured_arbitrary_corpus_regression_is_deterministic_and_panic_free() {
         fuzz_bounded_frame_spec(&buf[..len]);
         fuzz_parse_binary(&buf[..len]);
         fuzz_elf64_phdrs_structured(&buf[..len]);
-        fuzz_pe_sections_structured(&buf[..len]);
         fuzz_run_vm(&buf[..len]);
         fuzz_vm_structured(&buf[..len]);
     }

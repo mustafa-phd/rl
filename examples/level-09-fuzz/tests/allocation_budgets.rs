@@ -44,45 +44,6 @@ fn build_minimal_valid_elf64() -> Vec<u8> {
     elf
 }
 
-fn build_minimal_valid_pe() -> Vec<u8> {
-    let mut pe = vec![0u8; 0x3000];
-    pe[0..2].copy_from_slice(b"MZ");
-    let pe_off: usize = 0x80;
-    pe[60..64].copy_from_slice(&(pe_off as u32).to_le_bytes());
-    pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
-    let coff = pe_off + 4;
-    pe[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
-    pe[coff + 2..coff + 4].copy_from_slice(&2u16.to_le_bytes()); // 2 sections
-    pe[coff + 16..coff + 18].copy_from_slice(&112u16.to_le_bytes()); // PE32+ opt header
-
-    let opt = coff + 20;
-    pe[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
-    pe[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
-    pe[opt + 36..opt + 40].copy_from_slice(&0x0200u32.to_le_bytes()); // FileAlignment
-    pe[opt + 56..opt + 60].copy_from_slice(&0x4000u32.to_le_bytes()); // SizeOfImage
-    pe[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes()); // SizeOfHeaders
-    pe[opt + 108..opt + 112].copy_from_slice(&0u32.to_le_bytes()); // NumberOfRvaAndSizes
-
-    let sec = opt + 112;
-    // Section 0: .text (R|X)
-    pe[sec..sec + 8].copy_from_slice(b".text\0\0\0");
-    pe[sec + 8..sec + 12].copy_from_slice(&0x200u32.to_le_bytes());
-    pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
-    pe[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
-    pe[sec + 20..sec + 24].copy_from_slice(&0x0400u32.to_le_bytes());
-    pe[sec + 36..sec + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
-
-    // Section 1: .data (R|W)
-    let sec1 = sec + 40;
-    pe[sec1..sec1 + 8].copy_from_slice(b".data\0\0\0");
-    pe[sec1 + 8..sec1 + 12].copy_from_slice(&0x200u32.to_le_bytes());
-    pe[sec1 + 12..sec1 + 16].copy_from_slice(&0x2000u32.to_le_bytes());
-    pe[sec1 + 16..sec1 + 20].copy_from_slice(&0x200u32.to_le_bytes());
-    pe[sec1 + 20..sec1 + 24].copy_from_slice(&0x0600u32.to_le_bytes());
-    pe[sec1 + 36..sec1 + 40].copy_from_slice(&0xC000_0040u32.to_le_bytes());
-    pe
-}
-
 fn assert_fuzz_run_vm_zero_allocs() {
     let countdown_sum = [
         OP_PUSH_U8, 5, OP_STORE, 0, OP_PUSH_U8, 0, OP_STORE, 1, OP_LOAD, 1, OP_LOAD, 0, OP_ADD,
@@ -127,27 +88,23 @@ fn assert_fuzz_run_vm_zero_allocs() {
 
 fn assert_binary_fuzz_steady_state_zero_allocs() {
     let elf = build_minimal_valid_elf64();
-    let pe = build_minimal_valid_pe();
 
     // Warm up thread-local BinaryFuzzBuffers
     fuzz_parse_binary(&elf);
-    fuzz_parse_binary(&pe);
 
-    for (label, sample) in [("ELF64", elf.as_slice()), ("PE/COFF", pe.as_slice())] {
-        let ((), parse_delta) = ALLOC.measure_allocs(|| fuzz_parse_binary(sample));
-        assert_eq!(
-            parse_delta,
-            AllocDelta::ZERO,
-            "fuzz_parse_binary({label}) must perform zero steady-state allocations: {parse_delta:?}"
-        );
+    let ((), parse_delta) = ALLOC.measure_allocs(|| fuzz_parse_binary(&elf));
+    assert_eq!(
+        parse_delta,
+        AllocDelta::ZERO,
+        "fuzz_parse_binary(ELF64) must perform zero steady-state allocations: {parse_delta:?}"
+    );
 
-        let ((), diff_delta) = ALLOC.measure_allocs(|| fuzz_differential_binary(sample));
-        assert_eq!(
-            diff_delta,
-            AllocDelta::ZERO,
-            "fuzz_differential_binary({label}) must perform zero steady-state allocations: {diff_delta:?}"
-        );
-    }
+    let ((), diff_delta) = ALLOC.measure_allocs(|| fuzz_differential_binary(&elf));
+    assert_eq!(
+        diff_delta,
+        AllocDelta::ZERO,
+        "fuzz_differential_binary(ELF64) must perform zero steady-state allocations: {diff_delta:?}"
+    );
 }
 
 fn assert_tokens_fuzz_steady_state_bounded_allocs() {

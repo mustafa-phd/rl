@@ -1,14 +1,38 @@
-# 9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة (`Bytecode VMs`)
+# 9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة (`Bytecode VMs`)
 
-تحليل ملفات تنفيذية غير موثوقة (**ELF** على Linux/Unix أو **PE/COFF** على Windows) أو تنفيذ بايت كود خارجي هما من أخطر أسطح الهجوم في أنظمة التشغيل والخدمات السحابية؛ في Rust نحصّن المحلّلات تحت **`#![forbid(unsafe_code)]`** بالتحليل **الصفري النسخ (`&'a [u8]`)** مع `usize::try_from` و `checked_mul`/`checked_add` و `slice.get()`.
+تحليل ملفات تنفيذية غير موثوقة بصيغة **`ELF64`** على أنظمة Linux/Unix أو تنفيذ بايت كود خارجي هما من أخطر أسطح الهجوم في أنظمة التشغيل والخدمات السحابية؛ في Rust نحصّن المحلّلات تحت **`#![forbid(unsafe_code)]`** بالتحليل **الصفري النسخ (`&'a [u8]`)** مع `usize::try_from` و `checked_mul`/`checked_add` و `slice.get()`.
 
-ونحصّن **آلة البايت كود (Bytecode VM)** بستة سدود حتمية: **سقف وقود (`fuel`)**، **مكدس وذاكرة خطية ومخزن مخرجات مضمَّن محدود السقف**، **استدعاءات مضيف قائمة على الصلاحيات (`Capability-Based Hostcalls`)**، **تصنيف أخطاء مهيكل بلا `panic!` مع حسابات `checked_*`**، **اختبار ثابت الصفر انهيار (`0 Panics`)**، و **التحقق السكوني لحدود أهداف القفز المحفوظ في نوع صفري النسخ (`VerifiedProgram<'a>`)**.
+ونحصّن **آلة البايت كود (`Bytecode VM`)** بستة سدود حتمية: **سقف وقود (`fuel`)**، **مكدس وذاكرة خطية ومخزن مخرجات مضمَّن محدود السقف**، **استدعاءات مضيف قائمة على الصلاحيات (`Capability-Based Hostcalls`)**، **تصنيف أخطاء مهيكل بلا `panic!` مع حسابات `checked_*`**، **اختبار ثابت الصفر انهيار (`0 Panics`)**، و**التحقق السكوني لحدود أهداف القفز المحفوظ في نوع صفري النسخ (`VerifiedProgram<'a>`)**.
 
-**خريطة الدرس:** نبدأ بالتشريح الثنائي لملفات `ELF`/`PE` ومعمارية آلة البايت كود المحصَّنة، ثم نبني محلّل بيان برمجي ثنائي صفري النسخ (`FirmwareHeader`) وآلة بايت كود محدودة الوقود والذاكرة على 3 خطوات، ونختم بمقارنة الدفاعات والتحدي.
+**خريطة الدرس:** نبدأ بمثال عملي قصير يحلّل ترويسة `ELF64` حقيقية بلا `panic!`، ثم نستعرض تشريح `ELF64` والفرق بين `Program Headers` و`Section Headers`، فمعمارية آلة البايت كود المحصَّنة وتطبيقها المتدرّج، ثم التحدي العملي لـ `ELF64 PT_LOAD`، ونختم بملحق فحوصات تحصين الإنتاج.
 
-## 1. التشريح الثنائي على مستوى البايت (`Wire-Level Binary Anatomy`)
+## نظرة أولى عملية: تحليل ترويسة `ELF64` في 12 سطرًا
 
-### أ. تشريح ترويسة `ELF64` (64 بايت) وجداول التحميل مقابل المقاطع
+قبل الغوص في كل حقل، شاهد كيف يقرأ محلّل Rust صفري النسخ ملفًا ثنائيًا خامًا (`&[u8]`) بأمان كامل تحت `#![forbid(unsafe_code)]`. تبدأ كل ترويسة **`ELF64`** بطول `64` بايت بتوقيع سحري مكوّن من 4 بايتات (`\x7fELF`) يليه ثلاثة بايتات تعريفية: الفئة `EI_CLASS = 2` (معمارية 64-bit)، وترتيب البايتات `EI_DATA = 1` (`Little-Endian`)، والإصدار `EI_VERSION = 1`.
+
+إذا تطابقت هذه البايتات السبعة، نقرأ حقل المعمارية المستهدفة **`e_machine`** (بايتان عند الإزاحة `18..20`؛ حيث تمثّل القيمة `0x3E` معمارية `x86_64`) عبر `raw.get(..64)?` و `u16::from_le_bytes` دون أي فهرسة غير مفحوصة أو تحويل مؤشرات:
+
+```rust
+#![forbid(unsafe_code)]
+fn parse_elf64_arch(raw: &[u8]) -> Option<u16> {
+    let hdr = raw.get(..64)?;
+    if &hdr[0..7] != b"\x7fELF\x02\x01\x01" {
+        return None;
+    }
+    Some(u16::from_le_bytes([hdr[18], hdr[19]]))
+}
+let mut elf = [0u8; 64];
+elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
+println!("arch=0x{:X}, short={:?}", parse_elf64_arch(&elf).unwrap(), parse_elf64_arch(&elf[..16]));
+// arch=0x3E, short=None
+```
+
+لاحظ أن التمرير المبتور `&elf[..16]` لم يُنهِر البرنامج بل أعاد `None` فورًا. الآن ننتقل لتشريح بنية `ELF64` كاملةً وفهم أخطر فخ أمني يقع فيه محلّلو الملفات التنفيذية.
+
+## 1. تشريح ملف `ELF64` على مستوى البايت (`Wire-Level Binary Anatomy`)
+
+### أ. خريطة ترويسة `ELF64` (64 بايت) وحدود جدول التحميل
 
 ينظر المحلّل الصفري النسخ إلى ملف **`ELF64`** بوصفه شريحة بايتات خام غير موثوقة (`&'a [u8]`) تبدأ بترويسة ثابتة الطول (`[0..64)`) تحدّد الهوية والمعمارية وموقع **جدول ترويسات البرنامج (`Program Headers`)** عبر الإزاحة `e_phoff`. قبل اقتطاع هذا الجدول من الملف، نمنع تداخله مع الترويسة (`phoff >= 64`) ونحمي حساب نطاقه من الفيضان وتجاوز الحدود بـ `checked_mul` و `checked_add` و `slice.get()`:
 
@@ -38,48 +62,13 @@ ELF64 File (&'a [u8]):
 | `58..62` | `e_shentsize`, `e_shnum` | `u16`, `u16` | حجم مدخل المقطع (`64` في ELF64) وعددها؛ عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد الموسَّع من `shdr[0].sh_size` |
 | `62..64` | `e_shstrndx` | `u16` | فهرس جدول أسماء المقاطع `.shstrtab` (أو قيمة حارسة عند تجاوز سعة 16-bit) |
 
-#### الفخ الأمني الأخطر: **رؤية المحمّل (`Program Headers`) مقابل رؤية الرابط (`Section Headers`)**
+### ب. الفخ الأمني الأخطر: **رؤية المحمّل (`Program Headers`) مقابل رؤية الرابط (`Section Headers`)**
 - **نواة نظام التشغيل (`execve` / `ld.so`) لا تقرأ `Section Headers` إطلاقًا!** هي تعتمد حصريًا على **`Program Headers` (`PT_LOAD`)** لنسخ المقاطع إلى الذاكرة وتنفيذها.
-- **لماذا تُخترق المحلّلات ومضادات الفيروسات التي تثق في `Section Headers`؟** يستطيع المهاجم إنتاج ملف ELF صالح 100% للتنفيذ مع `e_shoff = 0, e_shnum = 0` (تجريد كامل)، أو كتابة **جدول `Section Headers` مزيَّف أو متداخل** يُخفي الشيفرة الخبيثة داخل جزء من شريحة `PT_LOAD` لا يغطّيه أي Section معلَن؛ فيفحص المحلّل المقاطع السليمة فقط بينما تنفّذ النواة الشيفرة المخفية! **القاعدة الذهبية:** أي أداة تحليل أمني أو فحص برمجيات يجب أن تبني رؤيتها الأساسية على **`Program Headers`** أولًا.
+- **لماذا تُخترق المحلّلات ومضادات الفيروسات التي تثق في `Section Headers`؟** يستطيع المهاجم إنتاج ملف `ELF64` صالح 100% للتنفيذ مع `e_shoff = 0, e_shnum = 0` (تجريد كامل)، أو كتابة **جدول `Section Headers` مزيَّف أو متداخل** يُخفي الشيفرة الخبيثة داخل جزء من شريحة `PT_LOAD` لا يغطّيه أي Section معلَن؛ فيفحص المحلّل المقاطع السليمة فقط بينما تنفّذ النواة الشيفرة المخفية! **القاعدة الذهبية:** أي أداة تحليل أمني أو فحص برمجيات يجب أن تبني رؤيتها الأساسية على **`Program Headers`** أولًا.
 - **ثوابت تحليل كل مدخل `Elf64_Phdr` (`56` بايت):**
   - `p_type` (`0..4`): يشمل **`PT_LOAD`** (`1`) للتحميل الفعلي، **`PT_GNU_STACK`** (`0x6474e551`) للتحقق من عدم قابلية المكدس للتنفيذ (`NX`)، و **`PT_GNU_RELRO`** (`0x6474e552`) لقفل جدول `GOT` للقراءة فقط بعد الربط.
   - `p_flags` (`4..8`): فرض سياسة **`W^X` (`Write XOR Execute`)** — رفض أي مقطع يجمع علمي الكتابة والتنفيذ معًا (`PF_W (0x2) | PF_X (0x1)`).
-  - `p_offset` (`8..16`)، `p_filesz` (`32..40`)، `p_memsz` (`40..48`): شرط إجباري **`p_filesz <= p_memsz`** (حيث يُصفَّر الفرق `p_memsz - p_filesz` في الذاكرة كـ `.bss`)، مع التحقق عبر `p_offset.checked_add(p_filesz)` أن المقطع بأكمله داخل حدود الملف (مُطبَّق في `examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`).
-
-##### فحوصات الإنتاج الإضافية في `ELF64`
-
-لأن حقول العدّ والفهرسة في ترويسة `ELF64` (`e_phnum` و `e_shnum` و `e_shstrndx`) بعرض **16 بت (`u16`)** فقط، فإن أقصى قيمة مباشرة تحملها هي `65,535` (`0xFFFF`). في الثنائيات الضخمة التي تتجاوز هذا الحد، يخصّص المعيار النطاق المحجوز بدءًا من **`SHN_LORESERVE` (`0xFF00`)** كقيمٍ حارسة، ويخزّن الأعداد الحقيقية (32/64 بت) داخل **مدخل المقطع الصفري الوهمي `shdr[0]`**.
-
-لذلك يضيف محلّل `ELF64` الإنتاجي أربع ضمانات أساسية فوق فحص الترويسة الأساسي (في المختبر المرافق):
-
-1. **الترقيم الموسَّع عبر `shdr[0]`:** نرفض أي قيمة مباشرة `>= 0xFF00` في `e_shnum` أو `e_shstrndx` باستثناء القيم الحارسة الصالحة: عند `e_shnum == 0` مع `e_shoff != 0` نقرأ العدد الحقيقي للمقاطع من `shdr[0].sh_size`، وعند `e_shstrndx == 0xFFFF` (`SHN_XINDEX`) نقرأ الفهرس الحقيقي من `shdr[0].sh_link` بشرط بقائه ضمن حدود العدد، وعند `e_phnum == 0xFFFF` (`PN_XNUM`) نقرأ عدد ترويسات البرنامج من `shdr[0].sh_info` — مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64` داخل حدود الملف.
-2. **تطابق محاذاة `PT_LOAD` على صفحة `4 KiB`:** نتحقق دائمًا من `p_offset % 0x1000 == p_vaddr % 0x1000` أيًا كانت `p_align` (فقيمتا `0` و `1` لا تُعفيان من محاذاة صفحة النظام الأساسي)، وإذا كانت `p_align > 1` نتحقق أيضًا أنها قوة لـ `2` وأن `p_offset % p_align == p_vaddr % p_align`.
-3. **منع فيضان العناوين الافتراضية:** نتحقق عبر `p_vaddr.checked_add(p_memsz)` من عدم التفاف نطاق الذاكرة الافتراضية لأي مقطع.
-4. **عزل صفحات `4 KiB` ومنع تداخل الترويسة:** نقرّب كل مقطع `PT_LOAD` غير فارغ إلى حدود صفحات **`4 KiB` (`0x1000`)** (لا إلى `p_align` التي قد تبلغ `2 MiB`) ونفرز النطاقات لرفض أي تداخل صفحي يكسر `W^X`، كما نرفض أي تداخل بين الترويسة `[0..64)` وجدولَي `e_phoff` أو `e_shoff`.
-
-### ب. تشريح `PE/COFF` (Windows) وحماية الإزاحات المتسلسلة
-
-يتكوّن ملف **PE** من سلسلة مؤشرات إزاحة متتابعة؛ أي كسر أو فيضان في حلقة واحدة يفتح ثغرة قراءة خارج الحدود أو هجوم **ملفات متعددة الوجوه (Polyglot Binaries)**. يحمي المحلّل الإنتاجي هذا المسار بستة ثوابت متتالية:
-
-1. **ترويسة DOS ومؤشّر `e_lfanew`:** تبدأ الترويسة بالبايتين `MZ` (`0..2`)، ويحمل الحقل `e_lfanew` (`u32` Little-Endian عند `60..64`) إزاحة ترويسات NT. نحوّله عبر `usize::try_from` ونرفض أي قيمة `< 64` لمنع تداخل توقيع `PE\0\0` وترويسة COFF مع ترويسة DOS، ثم نتحقق عبر `checked_add(4)` و `raw.get(...)` من تطابق `b"PE\0\0"`.
-2. **ترويسة COFF (`20` بايت بعد `PE\0\0`):** تقرأ `Machine` و `NumberOfSections` (بسقف `<= 96` مقطعًا مطابقًا لمحمّل Windows لمنع جداول وهمية ضخمة) و `SizeOfOptionalHeader`.
-3. **الترويسة الاختيارية بنهج `Fail-Closed`:** لا تغيب إلا عند `SizeOfOptionalHeader == 0`؛ وإذا وُجدت نفرض طبقتين من التحقق الصارم:
-   - **السحر والمحاذاة والأدلة:** التحقق من رقم السحر (`PE32` بحد `96` بايت أو `PE32+` بحد `112` بايت)، وكون `SectionAlignment` و `FileAlignment` قوتين لـ `2` متوافقتين، ومضاعفة `SizeOfImage` لـ `SectionAlignment`، وبقاء جدول الأدلة `NumberOfRvaAndSizes * 8` ضمن الترويسة.
-   - **حدود الترويسات مقابل الصورة الافتراضية:** نتحقق من **`SizeOfHeaders <= raw.len()`** و **`SizeOfHeaders <= SizeOfImage`** و **`header_pages_end <= SizeOfImage`** (حيث `header_pages_end` هو تقريب `SizeOfHeaders` إلى صفحة `4 KiB`). **ولا** نشترط `SizeOfImage <= raw.len()` لأن المقاطع الافتراضية المصفَّرة مثل **`.bss`** تشغل حيّزًا في الذاكرة الافتراضية دون أن توجد بايتاتها على القرص، فيتجاوز `SizeOfImage` حجم الملف الخام بصورة مشروعة.
-4. **جدول المقاطع وحجز صفحات الترويسات:** نفحص حدود جدول المقاطع و `SizeOfHeaders` قبل فحص فراغ الجدول، ونحجز نطاق العناوين الافتراضية للترويسات مقربًا إلى صفحات `4 KiB` (`checked_next_multiple_of(0x1000)`) بحيث لا يطأ أي مقطع — حتى لو كان حجمه الصفري — صفحات الترويسات أو يتجاوز `SizeOfImage` أو يُخالف محاذاة `SectionAlignment`.
-5. **حدود الملف وعزل صفحات `W^X`:** لكل مقطع يحوي بيانات خام (`SizeOfRawData > 0`) نتحقق أنه يبدأ بعد الترويسات ويقع بالكامل داخل الملف عبر `checked_add`؛ كما نرفض أي مقطع يجمع علمي الكتابة والتنفيذ معًا، ونفرز نطاقات صفحات `4 KiB` للمقاطع المعيَّنة لمنع تجاور مقطع قابل للكتابة مع مقطع قابل للتنفيذ على الصفحة نفسها.
-
-#### ترجمة العنوان النسبي الافتراضي (`RVA`) إلى إزاحة الملف (`File Offset`)
-
-للوصول إلى جدول داخل PE (مثل `Import/Export Directory`) من عنوانه `rva` دون القراءة من حشو محاذاة الملف (`File-Alignment Padding`) أو من منطقة `.bss`:
-
-- نحسب الحد القابل للقراءة من الملف `file_mapped_size = if VirtualSize > 0 { VirtualSize.min(SizeOfRawData) } else { SizeOfRawData }`.
-- نتحقق من وقوع `rva` ضمن `[VirtualAddress, VirtualAddress.checked_add(file_mapped_size)?)` ثم نحسب إزاحة الملف بـ `PointerToRawData.checked_add(rva.checked_sub(VirtualAddress)?)?`.
-- إذا كان `VirtualSize > SizeOfRawData` ووقع `rva` بينهما، فهذه منطقة **`.bss` مُصفَّرة عند التحميل** لا وجود لبايتاتها في الملف أصلًا، ويجب عدم قراءتها من الشريحة.
-
-#### إعادة استخدام المخزن بأمان (`ClearOnDropVec`)
-
-في مسارات التحليل عالية التردد، تتيح واجهات `*_into` إعادة استخدام `Vec<T>` مسبق الحجز بدل تخصيص متجه جديد لكل ملف. ولضمان عدم تسرّب بيانات جزئية قديمة عند فشل التحليل في منتصفه، نغلّف المتجه بحارس RAII (`ClearOnDropVec<'a, T>` في `bounds.rs`): يُفرّغ المتجه عند الدخول ويُفرّغه تلقائيًا في `Drop` عند أي خطأ ما لم يُستدعَ `commit()` صراحةً، فيحفظ السعة (`capacity`) بلا أي تسرّب حالة.
+  - `p_offset` (`8..16`)، `p_filesz` (`32..40`)، `p_memsz` (`40..48`): شرط إجباري **`p_filesz <= p_memsz`** (حيث يُصفَّر الفرق `p_memsz - p_filesz` في الذاكرة كـ `.bss`)، مع التحقق عبر `p_offset.checked_add(p_filesz)` أن المقطع بأكمله داخل حدود الملف (مُطبَّق في `examples/level-09-crypto-pqc/src/binary_vm/elf64.rs`، وتجد تفاصيل فحوصات الإنتاج الموسَّعة في الملحق نهاية الدرس).
 
 ---
 
@@ -416,7 +405,7 @@ assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmErro
 **نقطة فحص بين التحقق السكوني وحلقة التنفيذ:**
 - **لماذا نتخلّص من `Vec<i64>` داخل الآلة؟** ما دام المكدس محصورًا بـ `MAX_STACK = 64` والمخرجات محصورة بـ `MAX_EMIT = 16`، فإن استخدام مصفوفتين ثابتتي السعة مع عدّاد `len` يحقق **`0` تخصيصات على الكومة** (`AllocDelta::ZERO`).
 - **لا إعادة تحقق:** بما أن `execute` لا تعمل إلا على برنامج مُثبَت بـ `VerifiedProgram<'a>`، فهي تتخطى إعادة فحص حدود القفز داخل الحلقة.
-- **المرجع التنفيذي الكامل:** تجد محلّل `ELF64`/`PE` وآلة البايت كود (`VerifiedProgram` و`VmOutput`) واختبارات التراجع في وحدات `binary_vm/`: [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs)، [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)، [`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs)، و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs).
+- **المرجع التنفيذي الكامل:** تجد محلّل `ELF64` وآلة البايت كود (`VerifiedProgram` و`VmOutput`) واختبارات التراجع في وحدات `binary_vm/`: [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs)، [`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs)، و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs).
 
 #### 3أ. مكدّس التنفيذ المضمَّن `VmStack` (`const fn` وفحص الحدود)
 
@@ -645,10 +634,10 @@ assert_eq!((run_sandbox(&p, 50, 0), run_sandbox(&p, 50, CAP_EMIT)), (Err(ExecErr
 assert_eq!((run_sandbox(&[1, 7, 7, 4, 0], 50, 0), run_sandbox(&[1, 1, 11, 0], 10, 0)), (Err(ExecErr::MemOob), Err(ExecErr::OutOfFuel)));
 ```
 
-- **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود تحت `#![forbid(unsafe_code)]` في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و[`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و[`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs) و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
+- **تطبيق عملي قابل للتشغيل:** استعرض محلّل `ELF64` الصفري النسخ وآلة البايت كود تحت `#![forbid(unsafe_code)]` في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و[`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **أهداف الاختبار العشوائي والتراجع (`level-09-fuzz`):**
-  - راجع أهداف `ELF64` و`PE` و`VM` في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_pe.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_pe.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
-  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) و[`oracles_pe.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_pe.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+  - راجع أهداف `ELF64` و`VM` في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
+  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_elf64_magic_and_class` (فحص حدود `Program Headers` عبر `checked_mul`/`checked_add`/`usize::try_from`) و`Vm::exec_bounded` (سقف وقود ومكدس و`checked_add`/`checked_sub` بلا `panic!`) بصفر تبعيات في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
@@ -656,7 +645,7 @@ assert_eq!((run_sandbox(&[1, 7, 7, 4, 0], 50, 0), run_sandbox(&[1, 1, 11, 0], 10
 عند قراءة إزاحة وحجم مقطع من ترويسة `ELF64` بصيغة `u64`، قد يحاول المبرمج فهرسة شريحة الملف `&[u8]` مباشرةً باستخدام نطاق `u64..u64`، لكن نظام الأنواع يوقفه قبل الوقوع في اقتطاع الأعداد:
 
 ```rust
-// ❌ محاولة فهرسة شريحة &[u8] مباشرةً بإزاحة u64 مقروءة من ترويسة ELF/PE
+// ❌ محاولة فهرسة شريحة &[u8] مباشرةً بإزاحة u64 مقروءة من ترويسة ELF64
 fn read_section(file: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
     let end = offset + size;
     file.get(offset..end) // خطأ ترجمة E0277: فهارس الشرائح يجب أن تكون usize وليست u64!
@@ -665,24 +654,24 @@ fn read_section(file: &[u8], offset: u64, size: u64) -> Option<&[u8]> {
 
 **لماذا يفشل؟** تحويل `u64` إلى `usize` بـ `as usize` خطير على الأنظمة 32-bit لأنه يقتطع البتات العليا (**Integer Truncation**)؛ الصواب هو التحويل الآمن **`usize::try_from(offset).ok()?`** ثم **`start.checked_add(len)?`** قبل `file.get(start..end)`.
 
-## مقارنة هياكل الصيغ التنفيذية ودفاعات الـ VM
+## مقارنة طبقات تحليل `ELF64` ودفاعات آلة البايت كود
 
-| المكوّن | التوقيع السحري (Magic) والخطر الأكبر | التحصين الإجباري في Rust |
+| المكوّن | نقطة الهجوم الأخطر | التحصين الإجباري في Rust |
 | --- | --- | --- |
-| **ELF (Linux/Unix)** | `\x7FELF`؛ جداول المقاطع (`e_shoff + e_shentsize * e_shnum`) وترقيم `shdr[0]` عرضة لفيضان `u64` والتمويه عن `Program Headers` | اعتمد `Program Headers` أولًا + تحقق موحّد لـ `shdr[0]` (`SHN_XINDEX`/`PN_XNUM`) + عزل صفحات 4 KiB لشرائح `PT_LOAD` و`W^X` + `checked_*` و`usize::try_from` و`slice.get()` |
-| **PE (Windows)** | `MZ` ثم مؤشر `e_lfanew` إلى `PE\0\0`؛ ترويسات اختيارية مشوَّهة أو مقاطع تتداخل مع صفحات الترويسات أو تكسر `W^X` | فحص `e_lfanew >= 64` + تحقق Fail-Closed من `OptionalHeader` + حجز صفحات RVA للترويسات + عزل صفحات 4 KiB و`W^X` + فحص `PointerToRawData + SizeOfRawData` بـ `checked_*` |
-| **آلة البايت كود (VM)** | حلقات لا نهائية، تعمّق المكدس، تجاوز الذاكرة، استغلال استدعاءات المضيف، وفيضان حسابي | **`fuel`** + **`MAX_STACK` / `MAX_MEM`** + **صلاحيات Hostcall صريحة** + `checked_*` + `code.get(ip)` |
+| **`ELF64` — `Program Headers`** | شرائح `PT_LOAD` متداخلة على صفحة `4 KiB`، انتهاك `W^X` (`PF_W\|PF_X`)، أو فيضان `p_offset + p_filesz` | اعتمد `Program Headers` أولًا + فرض `W^X` و`p_filesz <= p_memsz` + عزل صفحات `4 KiB` + `checked_*` و`usize::try_from` |
+| **`ELF64` — `Section Headers`** | جداول مزيَّفة أو مجرَّدة (`e_shoff == 0`) أو ترقيم موسَّع مشوَّه في `shdr[0]` (`SHN_XINDEX`/`PN_XNUM`) | لا تثق بها كبديل عن `PT_LOAD` + تحقّق موحَّد من `shdr[0]` + منع تداخل `e_shoff` مع الترويسة `[0..64)` |
+| **آلة البايت كود (`VM`)** | حلقات لا نهائية، تعمّق المكدس، تجاوز الذاكرة، استغلال استدعاءات المضيف، وفيضان حسابي | **`fuel`** + **`MAX_STACK` / `MAX_MEM`** + **صلاحيات Hostcall صريحة** + `checked_*` + `code.get(ip)` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا نرفض `unsafe` وتحويل المؤشرات (`*(ptr as *const ElfHeader)`) في المحلّلات الأمنية؟** لأن الملف الخارجي قد يكون غير محاذٍ في الذاكرة (Unaligned) أو يحتوي بتّات غير صالحة لأنواع `enum`/`bool` — وهذا **سلوك غير معرّف (UB) فوري**! القراءة الصريحة بـ `from_le_bytes` يختصرها LLVM إلى تعليمة حمل واحدة، وهي آمنة 100% تحت `#![forbid(unsafe_code)]`.
 - **متى تتوقف آلة البايت كود عن كفايتها كعزل أمني؟** العزل على مستوى المفسّر يحمي من أخطاء الذاكرة والـ DoS المنطقي، لكنه لا يمنع هجمات القنوات الجانبية على مستوى العتاد (مثل Spectre عند استخدام JIT)؛ للملفات غير الموثوقة عالية الخطورة أضف طبقة عزل نظام تشغيل (`seccomp-bpf` / حاويات / عمليات منفصلة).
-- **متى تستخدم مكتبة جاهزة؟** لتحليل ELF/PE/Mach-O كامل في الإنتاج استخدم حزمًا مدقَّقة ومفحوصة بـ Fuzzing مثل **`object`** أو **`goblin`**، مع فرض سقف لحجم الملف قبل التمرير.
+- **متى تستخدم مكتبة جاهزة؟** لتحليل ملفات `ELF64` الكاملة في الإنتاج استخدم حزمًا مدقَّقة ومفحوصة بـ Fuzzing مثل **`object`** أو **`goblin`**، مع فرض سقف لحجم الملف قبل التمرير.
 
 ## خطأ شائع
 
-> **الخطأ:** حساب `let end = offset as usize + size as usize;` عند قراءة مقطع من ملف ELF أو PE، أو فحص `Section Headers` فقط في ملف ELF وتجاهل `Program Headers`.
-> **التصحيح:** التحويل بـ `as` يقتطع الأرقام الكبيرة صمتًا، والجمع العادي يفيض في `release`؛ اكتب دائمًا `let start = usize::try_from(offset).ok()?; let len = usize::try_from(size).ok()?; let end = start.checked_add(len)?;`، واعتمد في ELF على **`Program Headers` (`PT_LOAD`)** لأنها الرؤية الفعلية التي تحمّلها نواة النظام.
+> **الخطأ:** حساب `let end = offset as usize + size as usize;` عند قراءة مقطع من ملف `ELF64`، أو فحص `Section Headers` فقط وتجاهل `Program Headers`.
+> **التصحيح:** التحويل بـ `as` يقتطع الأرقام الكبيرة صمتًا، والجمع العادي يفيض في `release`؛ اكتب دائمًا `let start = usize::try_from(offset).ok()?; let len = usize::try_from(size).ok()?; let end = start.checked_add(len)?;`، واعتمد في `ELF64` على **`Program Headers` (`PT_LOAD`)** لأنها الرؤية الفعلية التي تحمّلها نواة Linux.
 
 ## توقّع النتيجة
 
@@ -736,59 +725,80 @@ println!("fuel=2 -> {:?} | fuel=4 -> {:?}", run_vm(&prog, 2), run_vm(&prog, 4));
 
 ## تحدي
 
-اكتب دالة `parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)>` محصَّنة بـ `#![forbid(unsafe_code)]`:
-1. تتحقق من وجود `b"MZ"` في البايتين `0..2`.
-2. تقرأ `e_lfanew` (`u32` Little-Endian) من البايتات `60..64`، وترفض أي تداخل مع ترويسة DOS (`e_lfanew < 64`)، ثم تتحقق بـ `usize::try_from` و `checked_add(4)` أن البايتات عند `e_lfanew` هي `b"PE\0\0"`.
-3. تقرأ من ترويسة **COFF** (الـ 20 بايت التالية مباشرة بعد `PE\0\0`) حقلي `Machine` (`u16` عند الإزاحة `+0..+2`) و `NumberOfSections` (`u16` عند الإزاحة `+2..+4`)، وتعيد `(pe_off, machine, num_sections)`.
+اكتب دالة `parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)>` محصَّنة بـ `#![forbid(unsafe_code)]` لتلخيص شرائح `PT_LOAD` في ملف `ELF64` (Little-Endian) مع فرض حدود الملف وسياسة `W^X`:
+1. تحقّق من الترويسة الثابتة (`64` بايت): البايتات `0..7` تساوي `b"\x7fELF\x02\x01\x01"` وحجم الترويسة `e_ehsize` (`52..54`) يساوي `64`.
+2. اقرأ `e_phoff` (`32..40`) و `e_phentsize` (`54..56`) و `e_phnum` (`56..58`)، وارفض أي تداخل مع الترويسة (`e_phoff < 64`) أو حجم مدخل لا يساوي `56` عند وجود مدخلات (`e_phnum > 0`)، ثم اقتطع الجدول بأمان عبر `checked_mul` و `checked_add` و `usize::try_from` و `raw.get(...)`.
+3. مرّ على كل مدخل بطول `56` بايت: لكل شريحة `PT_LOAD` (`p_type == 1`) ارفض أي انتهاك لسياسة `W^X` (`p_flags` يجمع `PF_W (2)` و `PF_X (1)` معًا)، وارفض `p_filesz > p_memsz` أو امتداد `p_offset + p_filesz` خارج طول الملف، ثم أعد `(عدد_شرائح_PT_LOAD, مجموع_p_filesz)`.
 
-اختبرها على ملف PE مصغّر صالح، وعلى ملف مقطوع عند `..64` للتأكد من عودة `None` بلا `panic!`.
+اختبرها على ملف `ELF64` مصغّر صالح، وعلى نسخة مشوَّهة تحمل شريحة `R|W|X`، وعلى ملف مبتور عند `..100` للتأكد من عودة `None` بلا `panic!`.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 #![forbid(unsafe_code)]
-
-fn parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)> {
-    if raw.get(0..2)? != b"MZ" {
+fn le_u16(b: &[u8], i: usize) -> Option<u16> { Some(u16::from_le_bytes(b.get(i..i.checked_add(2)?)?.try_into().ok()?)) }
+fn le_u32(b: &[u8], i: usize) -> Option<u32> { Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?)) }
+fn le_u64(b: &[u8], i: usize) -> Option<u64> { Some(u64::from_le_bytes(b.get(i..i.checked_add(8)?)?.try_into().ok()?)) }
+fn parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)> {
+    let hdr = raw.get(..64)?;
+    if &hdr[0..7] != b"\x7fELF\x02\x01\x01" || le_u16(hdr, 52)? != 64 {
         return None;
     }
-    let off_bytes: [u8; 4] = raw.get(60..64)?.try_into().ok()?;
-    let pe_off = usize::try_from(u32::from_le_bytes(off_bytes)).ok()?;
-    if pe_off < 64 {
-        return None; // منع تداخل توقيع PE مع ترويسة DOS
-    }
-    let pe_end = pe_off.checked_add(4)?;
-    if raw.get(pe_off..pe_end)? != b"PE\0\0" {
+    let (phoff, entsz, phnum) = (le_u64(hdr, 32)?, le_u16(hdr, 54)?, le_u16(hdr, 56)?);
+    if phnum > 0 && (phoff < 64 || entsz != 56) {
         return None;
     }
-    let coff_end = pe_end.checked_add(20)?; // ترويسة COFF = 20 بايت
-    let coff = raw.get(pe_end..coff_end)?;
-    let machine = u16::from_le_bytes(coff[0..2].try_into().ok()?);
-    let num_sections = u16::from_le_bytes(coff[2..4].try_into().ok()?);
-    Some((pe_off, machine, num_sections))
+    let end = phoff.checked_add(u64::from(phnum).checked_mul(u64::from(entsz))?)?;
+    let table = raw.get(usize::try_from(phoff).ok()?..usize::try_from(end).ok()?)?;
+    let (mut loads, mut total_filesz) = (0usize, 0u64);
+    for e in table.chunks_exact(56) {
+        if le_u32(e, 0)? != 1 {
+            continue;
+        }
+        let (flags, off, fsz, msz) = (le_u32(e, 4)?, le_u64(e, 8)?, le_u64(e, 32)?, le_u64(e, 40)?);
+        let seg_end = usize::try_from(off.checked_add(fsz)?).ok()?;
+        if (flags & 0x3) == 0x3 || fsz > msz || seg_end > raw.len() {
+            return None;
+        }
+        loads += 1;
+        total_filesz = total_filesz.checked_add(fsz)?;
+    }
+    Some((loads, total_filesz))
 }
 
-let mut pe = vec![0u8; 128];
-pe[0..2].copy_from_slice(b"MZ");
-pe[60..64].copy_from_slice(&80u32.to_le_bytes());
-pe[80..84].copy_from_slice(b"PE\0\0");
-pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
-pe[86..88].copy_from_slice(&5u16.to_le_bytes());      // 5 sections
-
-assert_eq!(parse_pe_coff_summary(&pe), Some((80, 0x8664, 5)));
-assert_eq!(parse_pe_coff_summary(&pe[..64]), None); // إزاحة خارج الملف -> None بلا panic
-assert_eq!(parse_pe_coff_summary(&pe[..90]), None); // ترويسة COFF مقطوعة -> None بلا panic
-println!("PE/COFF summary verified: {:?}", parse_pe_coff_summary(&pe));
-// PE/COFF summary verified: Some((80, 34404, 5))
+let mut elf = vec![0u8; 256];
+elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+elf[52..58].copy_from_slice(&[64, 0, 56, 0, 1, 0]);
+elf[64..72].copy_from_slice(&[1, 0, 0, 0, 5, 0, 0, 0]); // PT_LOAD, PF_R | PF_X (5)
+elf[72..80].copy_from_slice(&128u64.to_le_bytes());      // p_offset = 128
+elf[96..104].copy_from_slice(&64u64.to_le_bytes());      // p_filesz = 64
+elf[104..112].copy_from_slice(&64u64.to_le_bytes());     // p_memsz = 64
+assert_eq!(parse_elf64_load_summary(&elf), Some((1, 64)));
+let mut rwx = elf.clone();
+rwx[68] = 7; // PF_R | PF_W | PF_X -> انتهاك W^X
+assert_eq!((parse_elf64_load_summary(&rwx), parse_elf64_load_summary(&elf[..100])), (None, None));
+println!("ELF64 PT_LOAD summary: {:?}", parse_elf64_load_summary(&elf));
+// ELF64 PT_LOAD summary: Some((1, 64))
 ```
 
 </details>
 
+## ملحق تحصين الإنتاج: فحوصات `ELF64` المتقدّمة وإعادة استخدام المخازن
+
+بعد إتقان الفحص الأساسي لترويسة `ELF64` وشرائح `PT_LOAD`، يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة لحالات الحافة ومسارات الأداء العالي:
+
+1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و`PN_XNUM`):** حقول `e_phnum` و`e_shnum` و`e_shstrndx` بعرض `u16` مع قيم حارسة بدءًا من `SHN_LORESERVE` (`0xFF00`). عند `e_shnum == 0` مع `e_shoff != 0` نقرأ العدد من `shdr[0].sh_size`، وعند `e_shstrndx == 0xFFFF` (`SHN_XINDEX`) نقرأ الفهرس من `shdr[0].sh_link`، وعند `e_phnum == 0xFFFF` (`PN_XNUM`) نقرأ العدد من `shdr[0].sh_info` — مع اشتراط `e_shoff >= 64` و`e_shentsize >= 64` داخل حدود الملف.
+2. **تطابق محاذاة `PT_LOAD` على صفحة `4 KiB`:** نتحقق دائمًا من `p_offset % 0x1000 == p_vaddr % 0x1000` أيًا كانت `p_align` (فقيمتا `0` و`1` لا تُعفيان من محاذاة صفحة النظام)، وإذا كانت `p_align > 1` نتحقق أيضًا أنها قوة للعدد `2` وأن `p_offset % p_align == p_vaddr % p_align`.
+3. **منع فيضان العناوين الافتراضية:** نتحقق عبر `p_vaddr.checked_add(p_memsz)` من عدم التفاف نطاق الذاكرة الافتراضية لأي شريحة.
+4. **عزل صفحات `4 KiB` ومنع تداخل الترويسة:** نقرّب كل شريحة `PT_LOAD` غير فارغة إلى حدود صفحات `4 KiB` (`0x1000`) ونفرز النطاقات لرفض أي تداخل صفحي يكسر `W^X` بين شريحتين، كما نرفض أي تداخل بين الترويسة `[0..64)` وجدولَي `e_phoff` أو `e_shoff`.
+5. **إعادة استخدام المخزن بأمان (`ClearOnDropVec`):** تتيح واجهات `parse_elf64_program_headers_into` إعادة استخدام `Vec<T>` مسبق الحجز عبر حارس RAII (`ClearOnDropVec<'a, T>` في `bounds.rs`) يُفرّغ المخزن عند الدخول ويُفرّغه تلقائيًا في `Drop` عند أي خطأ ما لم يُستدعَ `commit()` صراحةً، فيحفظ السعة (`capacity`) بصفر تخصيصات وبلا تسرّب حالة.
+
 ---
 
-- حصّن محلّلات **ELF/PE** بـ `#![forbid(unsafe_code)]` و `usize::try_from` و `checked_mul`/`checked_add` و `slice.get()` بلا أي تحويل مؤشرات خام، واعتمد في ELF على **`Program Headers`** كرؤية التحميل الحقيقية.
-- حصّن كل **آلة بايت كود (VM)** بـ 6 سدود: **سقف وقود (`fuel`)**، **مكدس وذاكرة محدودة**، **صلاحيات Hostcall صريحة**، **تصنيف أخطاء مهيكل مع حسابات `checked_*` بلا `panic!`**، **اختبار `0 panics`**، و**التحقق السكوني من حدود أهداف القفز (`verify_jump_targets`)**.
-- اربط محلّلات الملفات والـ VMs دائمًا باختبارات **`cargo-fuzz`** والاختبار التفاضلي لضمان ثابت `0 panics` قبل الإنتاج.
+- حصّن محلّل **`ELF64`** بـ `#![forbid(unsafe_code)]` و `usize::try_from` و `checked_mul`/`checked_add` و `slice.get()` بلا أي تحويل مؤشرات خام، واعتمد على **`Program Headers` (`PT_LOAD`)** كرؤية التحميل الحقيقية مع فرض `W^X` وعزل صفحات `4 KiB`.
+- حصّن كل **آلة بايت كود (`VM`)** بـ 6 سدود: **سقف وقود (`fuel`)**، **مكدس وذاكرة محدودة**، **صلاحيات Hostcall صريحة**، **تصنيف أخطاء مهيكل مع حسابات `checked_*` بلا `panic!`**، **اختبار `0 panics`**، و**التحقق السكوني من حدود أهداف القفز (`VerifiedProgram<'a>`)**.
+- اربط محلّل `ELF64` وآلة البايت كود دائمًا باختبارات **`cargo-fuzz`** والاختبار التفاضلي (`oracles_elf64.rs`) لضمان ثابت `0 panics` قبل الإنتاج.
 
-**المصادر:** [مواصفات ELF64 (TIS)](https://refspecs.linuxfoundation.org/elf/elf.pdf)، [Microsoft PE/COFF Format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)، [High Assurance Rust](https://highassurance.rs/)، حزمتا [`object`](https://docs.rs/object/) و [`goblin`](https://docs.rs/goblin/) | **السابق:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **التالي:** [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [مواصفات ELF64 (TIS)](https://refspecs.linuxfoundation.org/elf/elf.pdf)، [High Assurance Rust](https://highassurance.rs/)، حزمتا [`object`](https://docs.rs/object/) و [`goblin`](https://docs.rs/goblin/) | **السابق:** [9.4 الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](04-fuzzing-and-supply-chain-hardening.md) | **التالي:** [10.1 البرمجة بدون مكتبة قياسية (`#![no_std]` و `alloc`)](../level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md) | **الدليل:** [دليل المستوى](./README.md)
