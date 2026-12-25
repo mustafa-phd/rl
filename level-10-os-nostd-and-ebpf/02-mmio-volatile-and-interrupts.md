@@ -113,10 +113,14 @@ use core::{cell::UnsafeCell, ptr};
 #[repr(transparent)] struct HwReg<T>(UnsafeCell<T>);
 impl<T: Copy> HwReg<T> {
     const fn new(init: T) -> Self { Self(UnsafeCell::new(init)) }
-    // SAFETY: `self.0.get()` محاذٍ وصالح لـ `T` بحياة `&self`.
-    fn load(&self) -> T { unsafe { ptr::read_volatile(self.0.get()) } }
-    // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة.
-    fn store(&mut self, v: T) { unsafe { ptr::write_volatile(self.0.get(), v) }; }
+    fn load(&self) -> T {
+        // SAFETY: `self.0.get()` محاذٍ وصالح لـ `T` بحياة `&self`.
+        unsafe { ptr::read_volatile(self.0.get()) }
+    }
+    fn store(&mut self, v: T) {
+        // SAFETY: `&mut self` يضمن حصرية الوصول للكتابة المتطايرة.
+        unsafe { ptr::write_volatile(self.0.get(), v) };
+    }
     fn update<F: FnOnce(T) -> T>(&mut self, f: F) { self.store(f(self.load())); }
 }
 let mut ctrl = HwReg::new(0b0001u32);

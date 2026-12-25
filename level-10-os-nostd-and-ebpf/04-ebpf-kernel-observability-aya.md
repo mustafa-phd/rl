@@ -401,7 +401,7 @@ println!("xdp_allow_or_drop verified");
 
 - **تتبّع النطاقات الحسابية (`tnum`):** يتتبّع المدقّق لكل سجل قيمة قياسية حدوده (`umin`/`umax`/`smin`/`smax`) مع **الأرقام الثلاثية (`tnum` — Tristate Numbers)** التي تعرف قيمة كل بتّ (صفر مؤكد، أو واحد مؤكد، أو غير معروف) لإثبات المحاذاة وحدود المؤشّرات.
 - **تجاوز سقف التعقيد (مليون تعليمة مُفحصة):** توفّر النواة **`bpf_loop`** (منذ Linux 5.17، حتى 8 ملايين تكرار مع فحص الجسم مرة واحدة) و**القفز المتسلسل بين البرامج (`Tail Calls` عبر `ProgramArray`)** للقفز حتى **33 برنامجًا متسلسلًا** بنفس إطار المكدس.
-- **تحليل `L2`/`L3` في `aya-ebpf` (`parse_l2_l3`):** يقبل في الإنتاج **بروتوكول حلّ العناوين (`ARP` = `0x0806` بـ 28 بايت)** و`IPv4` (`0x0800`) مع إثبات `total_len >= ipv4_hlen` ورفض الشظايا غير الأولية (`frag & 0x1FFF != 0`)، ثم يفحص `TCP data_offset` (`>= 5` وفق `RFC 9293 §3.1`) و`UDP length` (`>= 8` وفق `RFC 768`) و**بروتوكول رسائل التحكم (`ICMP` = `1`)**:
+- **تحليل `L2`/`L3` في `aya-ebpf` (`parse_l2_l3`):** يركّز المثال المختصر التالي على `IPv4` (`0x0800`) لبروتوكولَي `TCP` (`6`) و`UDP` (`17`) مع إثبات `total_len >= ipv4_hlen` ورفض الشظايا غير الأولية (`frag & 0x1FFF != 0`) والتحقّق من `TCP data_offset` (`>= 5` وفق `RFC 9293 §3.1`) وطول `UDP` وفق `RFC 768` (`ulen > rem` عند `MF = 1` وإلا `8 <= ulen <= rem`)؛ أما الدعم الكامل لـ `ARP` و`VLAN`/`QinQ` و`IPv6` و`ICMP` فيُفصَّل في `xdp_guard_udp_amp` أدناه:
 
 ```rust,ignore
 // [خارجي: تنفيذ parse_l2_l3 الكامل في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
@@ -417,6 +417,7 @@ fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, u16), ()> {
     let hl = ihl.checked_mul(4).ok_or(())?;
     let tot = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
     if ver != 4 || ihl < 5 || (frag & 0x1FFF) != 0 || tot < hl { return Err(()); }
+    let mf = (frag & 0x2000) != 0;
     let l4_off = 14usize.checked_add(hl).ok_or(())?;
     let ip_end = 14usize.checked_add(tot).ok_or(())?;
     ptr_at::<[u8; 0]>(ctx, ip_end)?;
@@ -435,7 +436,8 @@ fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, u16), ()> {
             // SAFETY: أثبتت `ptr_at` أن `[l4_off..l4_off + 8]` داخل الحزمة ومحاذاة `u8` تساوي 1.
             let udp = unsafe { &*ptr_at::<[u8; 8]>(ctx, l4_off)? };
             let ulen = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
-            (8..=rem).contains(&ulen).then_some(()).ok_or(())?;
+            let ok = if mf { ulen > rem } else { (8..=rem).contains(&ulen) };
+            ok.then_some(()).ok_or(())?;
             u16::from_be_bytes([udp[2], udp[3]])
         }
         _ => return Err(()),
@@ -490,7 +492,7 @@ pub async fn watch_drop_events(
   ▼                                                                                            ▼
   +----------------+-------------+---------------+-----------------+---------------+-----------+
   | Ethernet (14B) | 0..2 VLAN   | IPv4 (20..60B)| 0..4 IPv6 Ext   | UDP/TCP/ICMP  | Payload...|
-  | [12..14]: ET   | (4B × 0..2) | أو IPv6 (40B) | (Hop/Rt/Frag/Dst)| (8B/20B/4B)  |           |
+  | [12..14]: ET   | (4B × 0..2) | أو IPv6 (40B) | (Hop/Rt/Frag/Dst)| (8B/20B/8B)  |           |
   +----------------+-------------+---------------+-----------------+---------------+-----------+
 ```
 
@@ -499,31 +501,32 @@ pub async fn watch_drop_events(
 - **تقشير `VLAN`/`QinQ` بسقف ثابت (`MAX_VLAN_TAGS = 2`):** نرفض التكديس الزائد (`> 2`) بسياسة `Fail-Closed`، ولا نقبل خارج `IPv4`/`IPv6` إلا `ARP` (`0x0806`) بشرط اكتمال `ARP_MIN_HLEN = 28` بايت.
 - **تقييد الشريحة بطول `L3` المعلن:** في `IPv4` نتحقّق أن `total_length >= IHL * 4` وأن `offset + total_length <= pkt.len()`، وفي `IPv6` أن `offset + 40 + payload_length <= pkt.len()` لإسقاط حشو `Ethernet` الصفري.
 - **قواعد الشظايا وامتدادات `IPv6` (`MAX_IPV6_EXT_HEADERS = 4`):**
-  - **قواعد التجزئة (`RFC 791` و`RFC 8200 §4.5`):** نرفض الشظايا غير الأولية (`& 0x1FFF != 0` في IPv4 و`& 0xFFF8 != 0` في IPv6)، ونشترط في الشظية الأولية ذات `MF = 1`/`M = 1` أن يكون طول الحمولة المتبقية مضاعفًا موجبًا لـ `8` بايت.
+  - **قواعد التجزئة (`RFC 791` و`RFC 8200 §4.5`):** نرفض الشظايا غير الأولية (`& 0x1FFF != 0` في IPv4 و`& 0xFFF8 != 0` في IPv6)، ونرفض تكديس أكثر من ترويسة `Fragment` واحدة عبر العلم `seen_fragment`، ونشترط في الشظية الأولية ذات `MF = 1`/`M = 1` أن يكون طول الحمولة المتبقية مضاعفًا موجبًا لـ `8` بايت.
   - **قواعد امتدادات `IPv6`:** نفرض `RFC 8200 §4.1` (`Hop-by-Hop = 0` عند `ext_idx == 0` فقط) و`RFC 8200 §4.4` (رفض أي ترويسة توجيه `Routing = 43` تحمل `segments_left > 0` بما فيها `RH0` في `RFC 5095`)، ونسقط `ESP`/`AH` (`50`/`51`) والأنفاق (`4`/`41`/`47`) وامتدادات `RFC 7045` (`135`/`139`/`140`).
 - **اكتمال ترويسات `L4` وحقول الطول الداخلية (`RFC 9293 §3.1` و`RFC 768`):**
-  - **`UDP` و`TCP`:** نُلزم `UDP` بـ `UDP_MIN_HLEN = 8` بايت وصحة `length` (`8 <= length <= rem`) مع حظر منافذ التضخيم `[19, 11211]`، ونُلزم `TCP` بـ `TCP_MIN_HLEN = 20` بايت وصحة `Data Offset` (`>= 5` و`* 4 <= rem`).
-  - **`ICMPv4` / `ICMPv6`:** نُلزم `ICMPv4` (`1` فوق `IPv4`) و`ICMPv6` (`58` فوق `IPv6`) بالحد الأدنى لترويسة `ICMP` المشتركة (`ICMP_MIN_HLEN = 4` بايت، مع ملاحظة أن رسائل `Echo`/`Error` في RFC 792/4443 تضيف 4 بايتات ليبلغ طول الترويسة 8 بايتات).
+  - **`UDP` و`TCP`:** نُلزم `UDP` بـ `UDP_MIN_HLEN = 8` بايت وحظر منافذ التضخيم `[19, 11211]`، مع فحص `udp_len` بوعي الشظايا وفق `RFC 768` (`udp_len > remaining` عند `is_more_fragments = true` وإلا `8 <= udp_len <= remaining`)؛ ونُلزم `TCP` بـ `TCP_MIN_HLEN = 20` بايت وصحة `Data Offset` (`>= 5` و`* 4 <= remaining`).
+  - **`ICMPv4` / `ICMPv6`:** نُلزم `ICMPv4` (`1` فوق `IPv4`) و`ICMPv6` (`58` فوق `IPv6`) بالحد الأدنى الكامل لترويسة `ICMP` (`ICMP_MIN_HLEN = 8` بايت وفق RFC 792 وRFC 4443: النوع والرمز ومجموع التدقيق و4 بايتات بقية الترويسة)، فتُسقَط حزم `ICMP` ذات 4 بايتات فورًا.
 
-يجمع المرشّح الموحّد **`xdp_guard_udp_amp`** التالي في `#![no_std]` تقشير `VLAN`/`QinQ` وفحص `ARP`، ثم **يُفوِّض مباشرةً إلى `parse_ipv4` و`parse_ipv6`** حفاظًا على فحوصات شظايا `MF=1` وتتبّع امتدادات `IPv6` الأربعة دون تكرار:
+يجمع المرشّح الموحّد **`xdp_guard_udp_amp`** التالي في `#![no_std]` تقشير `VLAN`/`QinQ` وفحص `ARP`، ثم **يُفوِّض مباشرةً إلى `parse_ipv4` و`parse_ipv6`** حفاظًا على فحوصات `seen_fragment` و`is_more_fragments` و`ICMP_MIN_HLEN = 8` وتتبّع امتدادات `IPv6` الأربعة دون تكرار:
 
 ```rust
 #![no_std]
+pub const ICMP_MIN_HLEN: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum XdpVerdict { Pass, Drop }
 fn be16(p: &[u8], o: usize) -> Option<u16> {
     p.get(o..o.checked_add(2)?).map(|b| u16::from_be_bytes([b[0], b[1]])) }
-pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8)> {
+pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
     let h = pkt.get(off..off.checked_add(20)?)?;
     let (hl, tot) = (usize::from(h[0] & 15) * 4, usize::from(be16(h, 2)?));
     if h[0] >> 4 != 4 || hl < 20 || tot < hl { return None; }
     let ip = pkt.get(off..off.checked_add(tot)?)?;
     let (f, r) = (be16(h, 6)?, ip.len().checked_sub(hl)?);
     let ok = (f & 0x1FFF) == 0 && ((f & 0x2000) == 0 || (r > 0 && r.is_multiple_of(8)));
-    ok.then_some((ip.get(hl..)?, h[9])) }
-pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8)> {
+    ok.then_some((ip.get(hl..)?, h[9], (f & 0x2000) != 0)) }
+pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, bool)> {
     let h = pkt.get(off..off.checked_add(40)?)?;
     let end = (h[0] >> 4 == 6).then_some(off + 40)?.checked_add(usize::from(be16(h, 4)?))?;
-    let (ip, mut cur, mut nh) = (pkt.get(off..end)?, 40usize, h[6]);
+    let (ip, mut cur, mut nh, mut seen_fragment) = (pkt.get(off..end)?, 40usize, h[6], None);
     for idx in 0..4 {
         if matches!(nh, 50 | 51) || (nh == 0 && idx != 0) { return None; }
         if matches!(nh, 0 | 43 | 60) {
@@ -531,28 +534,27 @@ pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8)> {
             let len = (nh != 43 || p[3] == 0).then_some((usize::from(p[1]) + 1) * 8)?;
             (cur, nh) = (cur.checked_add(len).filter(|&n| n <= ip.len())?, p[0]);
         } else if nh == 44 {
-            let nx = cur.checked_add(8).filter(|&n| n <= ip.len())?;
+            let nx = cur.checked_add(8).filter(|&n| seen_fragment.is_none() && n <= ip.len())?;
             let (f, r) = (be16(ip, cur + 2)?, ip.len() - nx);
-            let bad = (f & 0xFFF8) != 0 || ((f & 1) != 0 && (r == 0 || !r.is_multiple_of(8)));
-            if bad { return None; } else { (nh, cur) = (ip[cur], nx); }
-        } else { return Some((ip.get(cur..)?, nh)); }
+            if (f & 0xFFF8) != 0 || (f & 1 != 0 && (r == 0 || r % 8 != 0)) { return None; }
+            (seen_fragment, nh, cur) = (Some((f & 1) != 0), ip[cur], nx);
+        } else { return Some((ip.get(cur..)?, nh, seen_fragment == Some(true))); }
     }
-    (!matches!(nh, 0 | 43 | 44 | 50 | 51 | 60)).then_some((ip.get(cur..)?, nh)) }
-pub fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
-    (|| -> Option<()> {
-        let (mut et, mut off) = (be16(pkt, 12)?, 14usize);
-        for _ in 0..2 { if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
-            (et, off) = (be16(pkt, off + 2)?, off.checked_add(4).filter(|&n| n <= pkt.len())?); }
-        let (l4, p) = match et { 0x0806 => return (off + 28 <= pkt.len()).then_some(()),
-            0x0800 => parse_ipv4(pkt, off)?, 0x86DD => parse_ipv6(pkt, off)?, _ => return None };
-        match p {
-            6 => l4.len() >= 20 && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
-            17 => l4.len() >= 8 && (8..=l4.len()).contains(&usize::from(be16(l4, 4)?))
-                && ![19, 11211].contains(&be16(l4, 2)?),
-            1 => et == 0x0800 && l4.len() >= 4, 58 => et == 0x86DD && l4.len() >= 4, _ => false,
-        }.then_some(())
-    })().map_or(XdpVerdict::Drop, |()| XdpVerdict::Pass)
-}
+    (!matches!(nh, 0|43|44|50|51|60)).then_some((ip.get(cur..)?, nh, seen_fragment == Some(true))) }
+pub fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict { (|| -> Option<()> {
+    let (mut et, mut off) = (be16(pkt, 12)?, 14usize);
+    for _ in 0..2 { if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+        (et, off) = (be16(pkt, off + 2)?, off.checked_add(4).filter(|&n| n <= pkt.len())?); }
+    let (l4, p, is_more_fragments) = match et {
+        0x0806 => return (off + 28 <= pkt.len()).then_some(()),
+        0x0800 => parse_ipv4(pkt, off)?, 0x86DD => parse_ipv6(pkt, off)?, _ => return None };
+    match p {
+        6 => l4.len() >= 20 && (20..=l4.len()).contains(&(usize::from(l4[12] >> 4) * 4)),
+        17 => l4.len() >= 8 && ![19, 11211].contains(&be16(l4, 2)?) && match usize::from(
+            be16(l4, 4)?) { udp_len if is_more_fragments => udp_len > l4.len(),
+            udp_len => (8..=l4.len()).contains(&udp_len) },
+        1 | 58 => (p == 1) == (et == 0x0800) && l4.len() >= ICMP_MIN_HLEN, _ => false,
+    }.then_some(()) })().map_or(XdpVerdict::Drop, |()| XdpVerdict::Pass) }
 ```
 
 > **النسخة المرجعية الكاملة في `#![no_std]`:** افحص `parse_xdp_packet` و`xdp_filter_packet` مع `ARP_MIN_HLEN` و`MAX_IPV6_EXT_HEADERS` في [`examples/level-10-nostd/src/xdp.rs`](../examples/level-10-nostd/src/xdp.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.

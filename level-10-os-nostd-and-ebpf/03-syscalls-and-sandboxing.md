@@ -55,6 +55,25 @@ println!("Read={can_read} | Execve={can_exec}");
 
 **تشبيه ملموس وحدوده:** الرقم الخام `RawFd` كرقم تذكرة غرفة فندق مكتوب على ورقة يمكن نسخها؛ إذا سلّم شخص التذكرة وسكنها نزيل جديد ثم جاء شخص آخر بالنسخة نفسها، فتح غرفة النزيل الجديد! أما **`OwnedFd`** فمفتاح وحيد غير قابل للنسخ (`!Copy`) يُسلَّم مرة واحدة تلقائيًا عند `Drop`. **أين ينكسر التشبيه؟** تتيح **`BorrowedFd<'a>`** إعارة المفتاح مؤقتًا بعمر مقيّد `'a`، وتوحّد سمة **`AsFd`** الدوال الآمنة في `rustix` و`landlock`.
 
+في المثال التالي نحصل على واصف مملوك **`OwnedFd`** من ملف مفتوح، ثم نُعيره عبر **`AsFd::as_fd()`** كـ **`BorrowedFd<'_>`** إلى دالة فحص دون نقل الملكية أو إغلاقه مبكرًا:
+
+```rust
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+
+fn is_valid_fd(fd: BorrowedFd<'_>) -> bool {
+    fd.as_raw_fd() >= 0
+}
+
+let owned: OwnedFd = File::open("/dev/null").expect("/dev/null").into();
+println!("fd valid = {}", is_valid_fd(owned.as_fd()));
+// fd valid = true
+```
+
+**شرح خطوة بخطوة:**
+1. يحوّل `.into()` الملف المفتوح إلى `OwnedFd` يملك الواصف حصريًا ويغلقه تلقائيًا عند خروجه من النطاق.
+2. تُنتج `owned.as_fd()` (من سمة `AsFd`) إعارة مؤقتة `BorrowedFd<'_>` لا تتجاوز عمر `owned`، فتفحصها `is_valid_fd` بأمان تام بلا `unsafe`.
+
 ### خطأ قريب (Near-Miss)
 
 لأن `OwnedFd` يفرض ملكية حصرية غير قابلة للنسخ (`!Copy`) بموجب معيار **أمان الإدخال/الإخراج (`I/O Safety` — RFC 3128)**، يوقف المترجم محاولة إغلاق الواصف مرتين قبل التشغيل:
@@ -461,7 +480,7 @@ println!("aarch64 seccomp arch+allowlist guard verified");
 ### 3. حدود `seccomp-bpf` ضد `TOCTOU` (`USER_NOTIF`) وتحصين المسارات النسبية
 
 - **لماذا يفشل فحص المسارات عبر `SECCOMP_RET_USER_NOTIF`؟** بنية `seccomp_data` تحوي قيم السجلات الخام فقط؛ وحتى لو قرأ مراقب خارجي المسار من ذاكرة العملية عبر `USER_NOTIF` ثم سمح بالاستدعاء، يستطيع خيط ثانٍ داخل العملية المخترَقة تبديل النص من `"/srv/pub/ok.txt"` إلى `"/etc/shadow"` قبل أن تنسخه النواة عبر `copy_from_user` (**ثغرة `TOCTOU`**). القاعدة الذهبية: `seccomp` لنوع الاستدعاء والوسائط العددية، و`Landlock`/`openat2` للمسارات داخل النواة.
-- **عقد `validate_landlock_rel_path` المحصَّن:** يرفض المدقّق في `examples/level-10-nostd/src/sandbox.rs` المسار الفارغ وبايتات `NUL` (`\0`) والمسارات المطلقة و`..` و`\` ومحارف التحكّم (`char::is_control()` و`U+0085`) وفواصل الأسطر (`U+2028`/`U+2029`) ومحارف عكس الاتجاه البصري (**Bidi**: `U+202A..=U+202E` و`U+2066..=U+2069`) كخط دفاع أول على Linux قبل `openat2(RESOLVE_BENEATH)` لا بديلًا عنه.
+- **عقد `validate_landlock_rel_path` المحصَّن:** يرفض المدقّق في `examples/level-10-nostd/src/sandbox.rs` المسار الفارغ وبايتات `NUL` (`\0`) والمسارات المطلقة و`..` و`\` ومحارف التحكّم (`char::is_control()` و`U+0085`) وفواصل الأسطر (`U+2028`/`U+2029`) ومحارف عكس الاتجاه البصري (**Bidi**: `U+061C` و`U+200E`/`U+200F` و`U+202A..=U+202E` و`U+2066..=U+2069`) كخط دفاع أول على Linux قبل `openat2(RESOLVE_BENEATH)` لا بديلًا عنه.
 
 ### 4. تطوّر `Landlock ABI` (`V1`–`V10`) ونظافة الواصفات عبر `execve()`
 
