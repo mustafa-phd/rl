@@ -49,7 +49,9 @@ from verifier.snapshot import (  # noqa: E402
 )
 from verifier.core import (  # noqa: E402
     ACTIVE_NO_STD_RE,
+    BASIC_SYNTAX_RETEACH_RULES,
     BLOCKQUOTE_PREFIX_RE,
+    BasicSyntaxReteachRule,
     COURSE_FORBIDDEN_GAMEDEV_RE,
     COURSE_FORBIDDEN_GUI_RE,
     COURSE_FORBIDDEN_MACOS_XNU_RE,
@@ -57,7 +59,9 @@ from verifier.core import (  # noqa: E402
     COURSE_FORBIDDEN_RUSQLITE_RE,
     COURSE_FORBIDDEN_WASM_RE,
     COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE,
+    CROSS_LEVEL_TOPIC_OWNERS,
     CodeBlock,
+    CrossLevelTopicOwnershipRule,
     DEFAULT_MAX_BLOCKQUOTE_BLOCK_CHARS,
     DEFAULT_MAX_BLOCKQUOTE_LINE_CHARS,
     DEFAULT_MAX_CLOSING_TAKEAWAY_CHARS,
@@ -665,6 +669,204 @@ def verify_no_near_duplicate_positive_blocks(
         lesson_files=resolved_lessons,
         _skip_pairs=flagged_pairs,
     )
+    verify_cross_level_topic_ownership(
+        repo_root,
+        errors,
+        lesson_files=resolved_lessons,
+    )
+
+
+def _format_topic_owners(owners: Sequence[str], labels: Sequence[str]) -> str:
+    if len(owners) == len(labels):
+        return ", ".join(f"{path} ({lbl})" for path, lbl in zip(owners, labels))
+    return ", ".join(owners)
+
+
+def _line_links_to_any_owner(line: str, owners: Sequence[str]) -> bool:
+    for owner in owners:
+        owner_name = owner.rsplit("/", 1)[-1]
+        if owner in line or owner_name in line:
+            return True
+    return False
+
+
+def _is_contextual_one_line_reminder(line: str, owners: Sequence[str]) -> bool:
+    stripped = line.strip()
+    if stripped.startswith(("*(تذكير سريع", "> **تذكير سريع", "**تذكير سريع")):
+        return True
+    return _line_links_to_any_owner(stripped, owners)
+
+
+def _split_non_fenced_sections(
+    non_fenced: Sequence[Tuple[int, str]],
+) -> List[Tuple[int, int, str, List[Tuple[int, str]]]]:
+    """Split non-fenced Markdown lines into sections delimited by headings or horizontal rules.
+
+    Returns tuples of `(heading_line_no, heading_level, heading_text, body_lines)`.
+    """
+    sections: List[Tuple[int, int, str, List[Tuple[int, str]]]] = [(0, 0, "", [])]
+    for line_no, raw_line in non_fenced:
+        stripped = raw_line.strip()
+        if MARKDOWN_HR_RE.match(stripped):
+            sections.append((line_no, 0, "", []))
+            continue
+        hm = re.match(r"^(#{1,6})\s+(.+?)\s*$", stripped)
+        if hm:
+            sections.append((line_no, len(hm.group(1)), hm.group(2), []))
+            continue
+        sections[-1][3].append((line_no, raw_line))
+    return sections
+
+
+def _check_basic_syntax_reteach(
+    rel: str,
+    level_num: int,
+    sections: Sequence[Tuple[int, int, str, List[Tuple[int, str]]]],
+    rule: BasicSyntaxReteachRule,
+    errors: List[str],
+) -> None:
+    if level_num < rule.min_enforced_level or rel in rule.canonical_owners:
+        return
+
+    owners_desc = _format_topic_owners(rule.canonical_owners, rule.owner_labels)
+    for heading_line, heading_level, heading_text, body_lines in sections:
+        is_legacy_exempt_section = any(
+            ex_rel == rel and ex_sub in heading_text
+            for ex_rel, ex_sub in rule.legacy_heading_exemptions
+        )
+        if heading_level >= 2 and rule.heading_pattern.search(heading_text):
+            if not is_legacy_exempt_section:
+                errors.append(
+                    f"{rel}:{heading_line}: cross-level-topic-ownership lint: dedicated "
+                    f"'{rule.display_name}' heading in Level {level_num} re-teaches foundational "
+                    f"syntax; replace with a concise one-line contextual reminder linking to {owners_desc}"
+                )
+            continue
+
+        if is_legacy_exempt_section:
+            continue
+
+        # Scan contiguous non-empty, non-table prose/bullet blocks for multi-line re-teaching.
+        block_lines: List[Tuple[int, str]] = []
+
+        def _flush_block(lines_buf: List[Tuple[int, str]]) -> None:
+            if len(lines_buf) < rule.multiline_teaching_min_lines:
+                return
+            non_reminder_hits = [
+                (ln, ln_text)
+                for ln, ln_text in lines_buf
+                if rule.teaching_prose_pattern.search(ln_text)
+                and not _is_contextual_one_line_reminder(ln_text, rule.canonical_owners)
+            ]
+            if not non_reminder_hits:
+                return
+            first_ln = non_reminder_hits[0][0]
+            errors.append(
+                f"{rel}:{first_ln}: cross-level-topic-ownership lint: multi-line "
+                f"'{rule.display_name}' teaching block ({len(lines_buf)} lines) in Level {level_num} "
+                f"re-teaches foundational syntax; replace with a concise one-line contextual "
+                f"reminder linking to {owners_desc}"
+            )
+
+        for ln, raw_line in body_lines:
+            stripped = raw_line.strip()
+            if (
+                not stripped
+                or stripped.startswith("|")
+                or "**خريطة الدرس:**" in stripped
+                or "**المصادر:**" in stripped
+            ):
+                _flush_block(block_lines)
+                block_lines = []
+                continue
+            block_lines.append((ln, stripped))
+        _flush_block(block_lines)
+
+
+def _check_domain_topic_ownership(
+    rel: str,
+    level_num: int,
+    sections: Sequence[Tuple[int, int, str, List[Tuple[int, str]]]],
+    rule: CrossLevelTopicOwnershipRule,
+    errors: List[str],
+) -> None:
+    if level_num < rule.min_enforced_level or rel in rule.canonical_owners:
+        return
+
+    owners_desc = _format_topic_owners(rule.canonical_owners, rule.owner_labels)
+    for heading_line, heading_level, heading_text, body_lines in sections:
+        if heading_level >= 2 and rule.heading_pattern.search(heading_text):
+            allowed_heading = any(
+                ex_rel == rel and ex_sub in heading_text
+                for ex_rel, ex_sub in rule.allowed_heading_substrings
+            )
+            if not allowed_heading:
+                errors.append(
+                    f"{rel}:{heading_line}: cross-level-topic-ownership lint: unauthorized "
+                    f"'{rule.display_name}' ({rule.domain}) subsection heading in non-owner "
+                    f"lesson; canonical owner is {owners_desc}"
+                )
+            continue
+
+        signal_lines: List[int] = []
+        for ln, raw_line in body_lines:
+            stripped = raw_line.strip()
+            if (
+                not stripped
+                or stripped.startswith("|")
+                or "**خريطة الدرس:**" in stripped
+                or "**المصادر:**" in stripped
+                or _line_links_to_any_owner(stripped, rule.canonical_owners)
+            ):
+                continue
+            if rule.prose_signal_pattern.search(stripped):
+                signal_lines.append(ln)
+
+        if len(signal_lines) >= rule.max_non_owner_section_signal_lines:
+            errors.append(
+                f"{rel}:{signal_lines[0]}: cross-level-topic-ownership lint: excessive "
+                f"non-owner prose for '{rule.display_name}' ({rule.domain}: {len(signal_lines)} "
+                f"signal lines >= {rule.max_non_owner_section_signal_lines} in one section); "
+                f"keep only a concise bridge summary linking to canonical owner {owners_desc}"
+            )
+
+
+def verify_cross_level_topic_ownership(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Enforce single-owner topic boundaries and forbid late-level basic syntax re-teaching.
+
+    Checks Levels 5–12 against `BASIC_SYNTAX_RETEACH_RULES` (e.g. `Turbofish` / `::<T>`) and
+    `CROSS_LEVEL_TOPIC_OWNERS` (GraphQL, Supply Chain/SBOM/SLSA, Linux Isolation, Tokens & Auth),
+    allowing concise one-line contextual reminders, bridge links, and summary index tables.
+    """
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel_path = md_file.relative_to(repo_root)
+        if len(rel_path.parts) != 2 or rel_path.name == "README.md":
+            continue
+        lvl_m = LEVEL_DIR_NUM_RE.match(rel_path.parts[0])
+        if not lvl_m:
+            continue
+        level_num = int(lvl_m.group(1))
+        rel = rel_path.as_posix()
+        text = snapshot_read_text(md_file)
+        non_fenced = strip_fenced_blocks_for_links(text)
+        sections = _split_non_fenced_sections(non_fenced)
+
+        for syntax_rule in BASIC_SYNTAX_RETEACH_RULES:
+            _check_basic_syntax_reteach(rel, level_num, sections, syntax_rule, errors)
+
+        for domain_rule in CROSS_LEVEL_TOPIC_OWNERS:
+            _check_domain_topic_ownership(rel, level_num, sections, domain_rule, errors)
 
 
 
