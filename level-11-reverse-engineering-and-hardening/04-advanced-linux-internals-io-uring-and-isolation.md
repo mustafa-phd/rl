@@ -232,6 +232,8 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 
 ### خطأ قريب (Near-Miss)
 
+في عمليات `io_uring` غير المتزامنة، يشكل تحرير المخزن بينما لا تزال النواة تكتب فيه خطر `Use-After-Free`؛ المقتطف التالي يوضّح كيف يرفض مدقّق الاستعارة إسقاط مخزن ما زال مستعارًا:
+
 ```rust
 // ❌ تحرير مخزن ما زالت نواة Linux تكتب فيه عبر io_uring
 fn submit_read(buf: &mut [u8]) -> &[u8] { buf }

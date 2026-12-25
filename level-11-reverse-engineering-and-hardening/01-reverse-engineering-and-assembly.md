@@ -131,6 +131,8 @@ RUSTFLAGS="-C strip=symbols -C panic=abort --remap-path-prefix=$HOME=/build --re
 
 ### خطأ قريب (Near-Miss)
 
+عند تصميم سمة لفحص البايتات عبر إرسال ديناميكي (`&dyn RawInspect`)، قد يضيف المبرمج دالة عامة `<T>` داخل السمة دون أن ينتبه إلى أن جدول `vtable` ثابت الحجم وقت الترجمة:
+
 ```rust,compile_fail,E0038
 trait RawInspect {
     fn decode<T>(&self, x: T); // دالة عامة (Generic) لا يمكن وضعها في Vtable ثابت!

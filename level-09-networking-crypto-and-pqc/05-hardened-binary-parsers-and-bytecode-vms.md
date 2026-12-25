@@ -467,17 +467,54 @@ assert_eq!(run_arith(&[OP_PUSH_U8, 10, OP_PUSH_U8, 0, OP_DIV, OP_HALT], 10), Err
 
 قبل تنفيذ أي تعليمة تتفاعل مع المضيف (`OP_HOST_EMIT`)، نفحص قناع الصلاحيات `(caps & CAP_EMIT) != 0` ونرفض التنفيذ بـ `CapabilityDenied` عند غياب التفويض.
 
-وأخيرًا يضمن خصم الوقود مع كل دورة إيقاف أي حلقة قفز لانهائية (`OP_JNZ`) حتميًا بخطأ `ExecErr::OutOfFuel`:
+نبدأ أولًا بعزل بوابة صلاحية الإخراج (`CAP_EMIT`) في دالة مساعدة محصَّنة تتحقق من التفويض وتفحص نقص المكدس (`Underflow`) قبل نسخ القيمة إلى مخزن الإخراج:
 
 ```rust
 #![forbid(unsafe_code)]
+
+const CAP_EMIT: u32 = 1 << 0;
+
+#[derive(Debug, PartialEq, Eq)]
+enum EmitErr { Underflow, CapabilityDenied }
+
+fn host_emit(
+    st: &[i64; 16],
+    sp: &mut usize,
+    out: &mut [i64; 4],
+    olen: &mut usize,
+    caps: u32,
+) -> Result<(), EmitErr> {
+    if (caps & CAP_EMIT) == 0 {
+        return Err(EmitErr::CapabilityDenied);
+    }
+    *sp = sp.checked_sub(1).ok_or(EmitErr::Underflow)?;
+    out[*olen] = st[*sp];
+    *olen += 1;
+    Ok(())
+}
+
+let (st, mut sp, mut out, mut olen) = ([42i64; 16], 1usize, [0i64; 4], 0usize);
+assert_eq!(host_emit(&st, &mut sp, &mut out, &mut olen, 0), Err(EmitErr::CapabilityDenied));
+assert_eq!(host_emit(&st, &mut sp, &mut out, &mut olen, CAP_EMIT), Ok(()));
+assert_eq!((out[0], olen), (42, 1));
+```
+
+الآن نركّب هذه البوابة داخل حلقة تنفيذ `run_sandbox` الكاملة مع خصم الوقود (`checked_sub(1)`) في كل دورة.
+كل تعليمة تتحقّق من وجود معاملها عبر `code.get` دون فهرسة غير محمية، فتتحوّل الأخطاء إلى قيم `ExecErr` حتمية بدل `panic!`.
+ونتحقّق في النهاية من رفض الإخراج بلا تفويض، ونجاحه عند منح `CAP_EMIT`، وإيقاف حلقة القفز اللانهائية `OP_JNZ` بخطأ `OutOfFuel`:
+
+```rust
+#![forbid(unsafe_code)]
+
 const CAP_EMIT: u32 = 1 << 0;
 const OP_HALT: u8 = 0;
 const OP_PUSH_U8: u8 = 1;
 const OP_HOST_EMIT: u8 = 9;
 const OP_JNZ: u8 = 11;
+
 #[derive(Debug, PartialEq, Eq)]
 enum ExecErr { OutOfFuel, Underflow, CapabilityDenied, BadOpcode, MissingHalt }
+
 fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 4], usize), ExecErr> {
     let (mut st, mut sp, mut out, mut olen, mut ip) = ([0i64; 16], 0usize, [0i64; 4], 0usize, 0usize);
     while let Some(&op) = code.get(ip) {
@@ -491,9 +528,7 @@ fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 4], 
                 ip += 2;
             }
             OP_HOST_EMIT => {
-                if (caps & CAP_EMIT) == 0 {
-                    return Err(ExecErr::CapabilityDenied);
-                }
+                if (caps & CAP_EMIT) == 0 { return Err(ExecErr::CapabilityDenied); }
                 sp = sp.checked_sub(1).ok_or(ExecErr::Underflow)?;
                 out[olen] = st[sp];
                 olen += 1;
@@ -509,6 +544,7 @@ fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 4], 
     }
     Err(ExecErr::MissingHalt)
 }
+
 let prog = [OP_PUSH_U8, 42, OP_HOST_EMIT, OP_PUSH_U8, 42, OP_HALT];
 assert_eq!(run_sandbox(&prog, 50, 0), Err(ExecErr::CapabilityDenied));
 assert_eq!(run_sandbox(&prog, 50, CAP_EMIT), Ok((42, [42, 0, 0, 0], 1)));
@@ -522,6 +558,8 @@ assert_eq!(run_sandbox(&[OP_PUSH_U8, 1, OP_JNZ, 0], 10, 0), Err(ExecErr::OutOfFu
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `parse_elf64_magic_and_class` (فحص حدود `Program Headers` عبر `checked_mul`/`checked_add`/`usize::try_from`) و`Vm::exec_bounded` (سقف وقود ومكدس و`checked_add`/`checked_sub` بلا `panic!`) بصفر تبعيات في [`ex-09-constant-time/src/binary_vm.rs`](../exercises/ex-09-constant-time/src/binary_vm.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
+
+عند قراءة إزاحة وحجم مقطع من ترويسة `ELF64` بصيغة `u64`، قد يحاول المبرمج فهرسة شريحة الملف `&[u8]` مباشرةً باستخدام نطاق `u64..u64`، لكن نظام الأنواع يوقفه قبل الوقوع في اقتطاع الأعداد:
 
 ```rust
 // ❌ محاولة فهرسة شريحة &[u8] مباشرةً بإزاحة u64 مقروءة من ترويسة ELF/PE

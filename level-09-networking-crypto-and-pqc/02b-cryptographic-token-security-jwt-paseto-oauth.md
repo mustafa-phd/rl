@@ -298,15 +298,13 @@ println!("128-bit digest constant-time check passed");
 
 ### خطأ قريب (Near-Miss): منع خلط مفاتيح `RS256 -> HS256` وقت الترجمة
 
+لتصوير كيف يمنع تغليف المفاتيح بـ `Newtype` هجوم تبديل الخوارزمية، نحاول في المقتطف التالي تمرير مفتاح `RSA` عام إلى دالة تحقق تتوقع مفتاح `HMAC` سريًا:
+
 ```rust
 // ❌ محاولة تمرير مفتاح RSA عام إلى مُحقِّق HMAC-SHA256 تفشل وقت الترجمة بفضل Newtype!
 struct RsaPublicKey([u8; 32]);
 struct HmacSecretKey([u8; 32]);
-
-fn verify_hs256(_key: &HmacSecretKey, _msg: &[u8], _mac: &[u8; 32]) -> bool {
-    true
-}
-
+fn verify_hs256(_key: &HmacSecretKey, _msg: &[u8], _mac: &[u8; 32]) -> bool { true }
 let rsa_pub = RsaPublicKey([0xAA; 32]);
 let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]); // خطأ ترجمة E0308: expected &HmacSecretKey, found &RsaPublicKey
 ```
@@ -387,6 +385,8 @@ println!("Injective length-prefixed framing verified");
 > **حدود القياس:** يبرهن `encode_kv_transcript` مبدأ التباين بأزواج `(key, value)` وبادئة `u16` (`Big-Endian`) للإيجاز؛ أما `PAE` القياسي (`token_primitives::pae_encode` في [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) فيرمّز عدد القطع وطول كل قطعة بـ `u64` (`Little-Endian`) مع فحص فيضان الطول قبل التخصيص.
 
 ### خطأ قريب: تصادم اللصق الساذج مقابل تأطير `PAE` القياسي
+
+عندما تُلصَق حقول الرمز مباشرةً دون بادئات طول، تتطابق تقسيمات مختلفة تمامًا في نفس تسلسل البايتات؛ يثبت المقتطف التالي وقوع التصادم فورًا:
 
 ```rust
 // ❌ [runtime] اللصق الساذج بدون أطوال يسبّب تصادمًا فوريًا بين تقسيمين مختلفين للحقول!

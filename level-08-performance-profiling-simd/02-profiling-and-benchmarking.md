@@ -17,6 +17,8 @@
 
 #### مخطط معماري: شجرة فرز خانات خط الأنابيب (`Top-Down TMA`) وحاجز `black_box`
 
+تفرز الشجرة التالية كل خانة في خط أنابيب المعالج إلى فئات `Top-Down TMA` الأربع لتحديد موضع الاختناق بدقة، ثم تُبيّن أين يقف حاجز `std::hint::black_box` لحماية القياس من اختزال المترجم:
+
 ```text
                       Pipeline Slots (4-6 uOps / Cycle)
                                       |
@@ -170,6 +172,8 @@ valgrind --tool=cachegrind --cache-sim=yes ./target/profiling/my-service
 - **مختبر بداية عملي (`Starter Lab`):** طبّق دالة القياس الدقيق `measure_ns_per_iter` بـ `black_box` و `Instant` في [`ex-08-perf-swar`](../exercises/ex-08-perf-swar/src/zero_copy.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
+
+عند جمع عينات زمن التنفيذ عبر إغلاق `FnMut`، من الشائع محاولة قراءة طول المتجه `latencies` بين استدعاءين للإغلاق نفسه، وهو ما يكسر قواعد الاستعارة الحصرية:
 
 ```rust
 // ❌ الإغلاق يلتقط مرجعًا متغيّرًا `&mut latencies`؛ قراءة المتجه قبل انتهاء استخدام الإغلاق مرفوضة (E0502)

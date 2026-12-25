@@ -283,6 +283,8 @@ pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: 
 
 ### خطأ قريب (Near-Miss)
 
+من أشهر أخطاء البحث الثنائي تهيئة الحد الأعلى `hi` بقيمة `slice.len() - 1` مع حلقة تعتمد نطاقًا نصف مفتوح (`while lo < hi`)، مما يكسر ثابت الحلقة ويُقصي العنصر الأخير:
+
 ```rust
 // ❌ [runtime] كسر ثابت الحلقة (invariant) بتقليص الحد الأعلى hi إلى slice.len() - 1 في نطاق نصف مفتوح
 fn binary_search_buggy(slice: &[u32], target: u32) -> Option<usize> {

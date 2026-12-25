@@ -99,6 +99,8 @@ println!("http_lines={}", lines.len());
 
 ### خطأ قريب (Near-Miss)
 
+عند دمج قناعَين بطول 32 بتًا ناتجَين عن `_mm256_movemask_epi8` في قناع واحد `u64`، يبدو التحويل المباشر `lo32 as u64` بريئًا للوهلة الأولى، لكنه يُفسد النصف العلوي بمجرد إضاءة البت 31:
+
 ```rust
 // ❌ [runtime] تحويل نتيجة movemask الموقّعة (`i32`) مباشرة إلى `u64` يمدّد بتّ الإشارة (البت 31) فيفسد البتات 32..63
 fn combine_masks_buggy(lo32: i32, hi32: i32) -> u64 {
@@ -187,13 +189,14 @@ assert_eq!(mycroft_eq_mask(w, b','), 0b0000_0100);
 - **لماذا نكتب `_mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f)`؟** لأن AVX2 لا يملك إزاحة يمنية على مستوى البايت (`srli_epi8`)، فتُزيح `_mm256_srli_epi16` كل كلمتَي بايت معًا ثم يمسح `mask_0f` (`0x0F`) البتات العليا المتسربة.
 - **تحويل النتيجة إلى قناع 64-بت:** مقارنة `(lo & hi) == 0` بـ `_mm256_cmpeq_epi8` ثم `_mm256_movemask_epi8` تعطينا `non_s0` (32 بتًا للـ 32 بايت الأولى) و `non_s1` (32 بتًا للـ 32 بايت التالية)، وعكسهما يعطي: `struct_mask = !(non_s0 | (non_s1 << 32))`.
 
-المقطع التالي يطبّق التصنيف على `x86_64` (`AVX2`) مع المسار المحمول (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و`vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
+نبدأ أولًا بنواة `AVX2` التي تقسم كتلة 64 بايت إلى نصفَين (`32B` لكل نصف)، ثم تبحث في جدولَي الأنصاف عبر `_mm256_shuffle_epi8` وتدمج القناعَين في `u64`:
 
 ```rust
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
     use std::arch::x86_64::*;
+
     let lo_tbl = _mm256_setr_epi8(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
@@ -202,7 +205,9 @@ fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
     );
-    let (mask_0f, zero, (halves, _)) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256(), block.as_chunks::<32>());
+    let (mask_0f, zero, (halves, _)) =
+        (_mm256_set1_epi8(0x0F), _mm256_setzero_si256(), block.as_chunks::<32>());
+
     let lane = |src: &[u8; 32]| {
         // SAFETY: `src` مصفوفة صالحة بطول 32B و `loadu` لا يشترط محاذاة 32B.
         let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
@@ -210,23 +215,39 @@ fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
         let hi = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f));
         _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero)) as u32 as u64
     };
+
     !(lane(&halves[0]) | (lane(&halves[1]) << 32))
 }
+
+#[cfg(target_arch = "x86_64")]
+if std::arch::is_x86_feature_detected!("avx2") {
+    let mut block = [b'x'; 64];
+    block[0] = b'{';
+    // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
+    assert_eq!(unsafe { classify_struct_64_avx2(&block) }, 1);
+}
+```
+
+للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و`vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)).
+
+نضع الرموز الهيكلية الستة في مواضع موزّعة عبر النصفَين السفلي والعلوي من الكتلة (`0, 15, 31, 32, 62, 63`) للتحقق من سلامة دمج النصفَين.
+ونقارن القناع الناتج وعدد بتاته المضاءة (`count_ones`) للتحقق من عدم وجود أي تصنيف كاذب:
+
+```rust
 fn classify_struct_64_portable(block: &[u8; 64]) -> u64 {
-    block.iter().enumerate().fold(0u64, |m, (i, &b)| m | (u64::from(matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',')) << i))
+    block.iter().enumerate().fold(0u64, |mask, (i, &b)| {
+        let is_struct = matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',');
+        mask | (u64::from(is_struct) << i)
+    })
 }
-fn classify_struct_64(block: &[u8; 64]) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل من دعم AVX2 قبل استدعاء النواة الآمنة.
-        return unsafe { classify_struct_64_avx2(block) };
-    }
-    classify_struct_64_portable(block)
-}
+
 let mut block = [b'x'; 64];
-for (idx, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] { block[idx] = ch; }
-let mask = classify_struct_64(&block);
-assert_eq!((mask, mask.count_ones()), (classify_struct_64_portable(&block), 6));
+for (idx, ch) in [(0, b'{'), (15, b':'), (31, b','), (32, b'['), (62, b']'), (63, b'}')] {
+    block[idx] = ch;
+}
+
+let mask = classify_struct_64_portable(&block);
+assert_eq!(mask.count_ones(), 6);
 println!("struct_mask={mask:#018x}");
 // struct_mask=0xc000000180008001
 ```
@@ -578,6 +599,8 @@ println!("cdata_len={}", cdata_slice.len());
 | **استرجاع `&'a [u8]`** | حقل `token.slice` مباشر | `span.slice(input)` و `span.to_token(input)` بزمن **`O(1)`** وصفر نسخ |
 
 ### خطأ قريب (`Near-Miss`): فخّ ثبات التباين في `&mut Vec<Token<'a>>`
+
+قد يبدو من الطبيعي الاحتفاظ بشريط `Vec<Token<'_>>` خارج الحلقة وتفريغه بـ `out.clear()` في كل دورة لإعادة استخدام سعته عبر إطارات محلية، لكن ثبات التباين يمنع ذلك وقت الترجمة:
 
 ```rust
 // ❌ [compile] `&mut Vec<Token<'a>>` ثابت التباين في `'a`: أول إطار محلي يُقيد عمر الشريط الخارجي فيرفضه المترجم

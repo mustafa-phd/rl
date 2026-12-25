@@ -269,19 +269,35 @@ println!(
 
 <details><summary>الحل المقترح</summary>
 
+نبدأ أولًا بفحص قائمة السماح `ok_part` وفق `RFC 6265 §4.1.1` (باستثناء `:` المستخدم كفاصل بين `selector` و`validator`) لمنع حقن الكوكي:
+
+```rust
+fn ok_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
+}
+
+assert!(ok_part("sel_1"));
+assert!(!ok_part("bad:sel") && !ok_part(""));
+```
+
+بعد ذلك نبني `DeviceTokenVault` بحيث يخزّن بصمة `validator` فقط لا النص الخام.
+وعند استدعاء `rotate_or_revoke`، إذا تطابق `selector` وفشل `validator` نُبطل جميع جلسات المستخدم ونُعيد `TheftDetected(uid)`.
+كما نرفض إعادة تدوير نفس الـ `validator` (`ValidatorReused`) قبل تحديث البصمة الجديدة:
+
 ```rust
 use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
+
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-fn ok_part(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
-}
+
 struct DeviceTokenVault {
     // في الإنتاج استخدم SHA-256 / HMAC-SHA256؛ هنا نستخدم SipHash-1-3 بمفتاح عشوائي من std للتوضيح
     hasher_state: RandomState,
     entries: HashMap<String, (u64, u64)>,
 }
+
 impl DeviceTokenVault {
     fn new() -> Self { Self { hasher_state: RandomState::new(), entries: HashMap::new() } }
     fn digest(&self, v: &str) -> u64 {
@@ -290,12 +306,11 @@ impl DeviceTokenVault {
         h.finish()
     }
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
-        if !ok_part(sel) || !ok_part(val) || self.entries.contains_key(sel) { return Err("invalid"); }
+        if sel.is_empty() || sel.contains(':') || val.is_empty() || self.entries.contains_key(sel) { return Err("invalid"); }
         self.entries.insert(sel.into(), (uid, self.digest(val)));
         Ok(())
     }
     fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
-        if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
         let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
         if std::hint::black_box(stored ^ self.digest(val)) != 0 {
             self.entries.retain(|_, (u, _)| *u != uid);
@@ -307,6 +322,7 @@ impl DeviceTokenVault {
         RotateResult::Authenticated(uid)
     }
 }
+
 let mut v = DeviceTokenVault::new();
 assert!(v.register_device(42, "bad:sel", "v1").is_err() && v.register_device(42, "s1", "v1").is_ok());
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);

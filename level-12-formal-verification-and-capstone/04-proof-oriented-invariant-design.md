@@ -99,6 +99,8 @@ cargo asm --release my_crate::load_register
 
 ### خطأ قريب (Near-Miss)
 
+عند تغليف ثابت التمثيل داخل وحدة مغلقة (`mod kernel`) بحقل داخلي خاص، يرفض المترجم أي محاولة خارجية لتجاوز دالة البناء `new` وإنشاء `NonEmptyVec` فارغ:
+
 ```rust
 mod kernel {
     pub struct NonEmptyVec<T>(Vec<T>); // الحقل خاص لحماية الثابت: !self.0.is_empty()

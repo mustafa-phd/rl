@@ -179,6 +179,8 @@ assert_eq!(
 
 ### خطأ قريب (Near-Miss)
 
+قد تنجح اختبارات الوحدة اليدوية على قيمة واحدة متماثلة مثل الصفر وتُخفي خطأً فادحًا في ترتيب البايتات (`Endianness`)، لكن اختبار الخصائص يكشفه فورًا بأصغر مثال مضاد:
+
 ```rust
 // ❌ [runtime] خلط ترتيب البايتات يكسر خاصية Roundtrip؛ ينجح الصفر ويفشل أصغر مثال مضاد (1)
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
@@ -279,14 +281,58 @@ fn distinct_sorted_pair() -> impl Strategy<Value = (u16, u16)> {
 - **لماذا `const { assert!(N > 0, ...); }` داخل `RingBuffer::new()`؟** الكتلة الثابتة المضمّنة (`Inline const block`) تُقيَّم وقت الترجمة وترفض أي محاولة لبناء `RingBuffer::<0>::new()` قبل التشغيل لأن العملية `% N` في `push` و`pop` تطلق `panic!` فوريًا (باقي القسمة على صفر) عند `N == 0`؛ وحتى لو أرجعت الشروط مبكرًا، فالاعتماد على ذلك ضمنيًا يترك الثابت هشًّا أمام أي دالة مساعدة تستخدم `% N`.
 - **النمط المكمّل بلا قسمة:** في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) ومختبر [`exercises/ex-12-invariants/src/lib.rs`](../exercises/ex-12-invariants/src/lib.rs) (المرتبط بـ [الدرس 12.5](05-capstone-principal-systems-architecture.md)) يُلغي `RingQueue` العملية `% N` تمامًا عبر الالتفاف بالمقارنة `if next == N { 0 } else { next }` لدعم حتى `N == 0` بلا مسار قسمة.
 
-```rust
-use std::collections::VecDeque;
+نبدأ أولًا ببناء الطابور الحلقي `RingBuffer<const N: usize>` على مصفوفة مكدس ثابتة السعة مع حراسة `const { assert!(N > 0, ...); }` وقت الترجمة، ونتحقّق من الالتفاف الصحيح عند الامتلاء:
 
-// النظام تحت الاختبار (SUT): طابور حلقي ثابت السعة (RingBuffer) على مصفوفة مكدس
-struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
+```rust
+struct RingBuffer<const N: usize> {
+    buf: [u8; N],
+    head: usize,
+    len: usize,
+}
+
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
         const { assert!(N > 0, "RingBuffer capacity N must be > 0"); }
+        Self { buf: [0; N], head: 0, len: 0 }
+    }
+
+    fn push(&mut self, val: u8) -> bool {
+        if self.len == N {
+            return false;
+        }
+        self.buf[(self.head + self.len) % N] = val;
+        self.len += 1;
+        true
+    }
+
+    fn pop(&mut self) -> Option<u8> {
+        if self.len == 0 {
+            return None;
+        }
+        let val = self.buf[self.head];
+        self.head = (self.head + 1) % N;
+        self.len -= 1;
+        Some(val)
+    }
+}
+
+let mut rb = RingBuffer::<2>::new();
+assert!(rb.push(10) && rb.push(20) && !rb.push(30));
+assert_eq!((rb.pop(), rb.push(30), rb.pop(), rb.pop()), (Some(10), true, Some(20), Some(30)));
+```
+
+الآن نطبّق الاختبار التفاضلي المبني على النموذج (`Model-Based Testing`) عبر نوع الأوامر `Op` ودالة `verify_trace`.
+في كل خطوة من تسلسل العمليات، نُنفّذ الأمر نفسه على الطابور الحلقي وعلى النموذج المرجعي `VecDeque` معًا.
+ثم نتحقّق بعد كل عملية من تطابق القيمة المُرجَعة وطول الطابور مع النموذج، بحيث يلتقط الاختبار أي خطأ التفاف في اللحظة التي يقع فيها:
+
+```rust
+use std::collections::VecDeque;
+
+struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
+
+impl<const N: usize> RingBuffer<N> {
+    fn new() -> Self {
+        const { assert!(N > 0, "N must be > 0"); }
         Self { buf: [0; N], head: 0, len: 0 }
     }
     fn push(&mut self, val: u8) -> bool {
@@ -303,26 +349,27 @@ impl<const N: usize> RingBuffer<N> {
         Some(val)
     }
 }
+
 #[derive(Debug, Clone, Copy)]
 enum Op { Push(u8), Pop }
+
 fn verify_trace<const N: usize>(ops: &[Op]) {
     let (mut sut, mut model) = (RingBuffer::<N>::new(), VecDeque::with_capacity(N));
     for &op in ops {
         match op {
             Op::Push(v) => {
-                let model_ok = model.len() < N;
-                if model_ok { model.push_back(v); }
-                assert_eq!(sut.push(v), model_ok, "push mismatch on {v}");
+                let ok = model.len() < N;
+                if ok { model.push_back(v); }
+                assert_eq!(sut.push(v), ok, "push mismatch on {v}");
             }
             Op::Pop => assert_eq!(sut.pop(), model.pop_front(), "pop mismatch"),
         }
         assert_eq!(sut.len, model.len(), "len invariant broken");
     }
 }
+
 let trace = [Op::Push(10), Op::Push(20), Op::Push(30), Op::Push(40), Op::Pop, Op::Push(50), Op::Pop, Op::Pop, Op::Pop, Op::Pop];
 verify_trace::<3>(&trace);
-println!("stateful model-based trace verified");
-// stateful model-based trace verified
 ```
 
 وعند ربطه بـ `proptest!`، يتحول السطر الأخير إلى استراتيجية `vec(op_strategy(), 0..100)`؛ وإذا وُجدت علة التفاف بعد 47 عملية، يُقلّصها `proptest` تلقائيًا إلى أقصر تسلسل فاشل (مثل `[Push(0), Push(0), Pop, Push(1), Pop]`)!

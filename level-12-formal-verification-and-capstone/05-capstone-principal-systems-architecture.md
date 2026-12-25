@@ -152,6 +152,8 @@ println!("bounded stack backpressure verified");
 
 ### خطأ قريب (Near-Miss)
 
+عند فك ترميز إطار شبكة صفري النسخ (`Frame<'_>`) داخل نطاق محلي ثم محاولة إخراجه بعد تحرير مخزن البايتات الأصلي `wire`، يتدخّل مدقّق الاستعارة لمنع `Use-After-Free` وقت الترجمة:
+
 ```rust
 struct Frame<'a> {
     seq: u16,

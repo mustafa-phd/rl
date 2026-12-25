@@ -92,6 +92,8 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 
 #### مخطط معماري: رفع فحص الميزة (`Dispatch Hoisting`) عبر `AVX2` و `NEON`
 
+يُظهر المخطط التالي كيف يرفع نمط `Dispatch Hoisting` فحص قدرات المعالج مرةً واحدة خارج الحلقة، فيوجّه الشريحة كلها نحو نواة `AVX2` أو `NEON` أو المسار القياسي الاحتياطي دون كلفة لكل متجه:
+
 ```text
   add_slices_i32_simd(a, b, out)  [فحص واحد خارج الحلقة — صفر تكلفة لكل متجه]
          |
@@ -110,7 +112,56 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
 - تبقى أجسام نوى **`AVX2`** و **`NEON`** خاليةً تمامًا من `unsafe`؛ فالمترجم يتحقق من الحدود عبر `as_chunks::<N>()` ويسمح باستدعاء تعليمات القيم مثل `_mm256_add_epi32` مباشرةً.
 - يُحذَف رمز القدرة (`0` بايت) تمامًا عند التوليد، فلا يضيف أي كلفة زمنية مع توثيق شرط العتاد في توقيع النواة.
 
-في المقطع التالي نطبّق النمط كاملًا على `x86_64` (`Avx2Token` + `add_slices_i32_avx2` + بوابة التوجيه المرفوع مع المسار الاحتياطي القياسي)، وتجد التوأم الكامل لمعمارية `aarch64` (`NeonToken` + `add_slices_i32_neon`) في [`examples/level-08-performance/src/simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs):
+نبدأ أولًا ببناء وحدة `avx2_ops` المعزولة على `x86_64`: تُنشئ رمز القدرة الصفري الحجم `Avx2Token` عبر فحص العتاد، وتُخفي `unsafe` التحميل غير المحاذي داخل دالة `load`، بينما تعالج `add_avx2` الكتل الثمانية عبر `as_chunks::<8>()` والذيل قياسيًا:
+
+```rust
+#[cfg(target_arch = "x86_64")]
+mod avx2_ops {
+    use std::arch::x86_64::{__m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
+
+    #[derive(Clone, Copy)]
+    pub struct Avx2Token(()); // ZST: لا يُنشأ إلا عبر `summon()`
+
+    impl Avx2Token {
+        pub fn summon() -> Option<Self> {
+            std::arch::is_x86_feature_detected!("avx2").then_some(Self(()))
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    fn load(s: &[i32; 8]) -> __m256i {
+        // SAFETY: `s` مصفوفة صالحة (32B) و `loadu` لا يشترط محاذاة 32B.
+        unsafe { _mm256_loadu_si256(s.as_ptr().cast()) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub fn add_avx2(_tok: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
+        let ((ac, ar), (bc, br), (oc, or)) =
+            (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
+
+        for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+            // SAFETY: `dst` مرجع حصري صالح (32B) و `storeu` لا يشترط محاذاة 32B.
+            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_add_epi32(load(x), load(y))) };
+        }
+        for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {
+            *dst = x.wrapping_add(y);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+if let Some(tok) = avx2_ops::Avx2Token::summon() {
+    let mut out = [0i32; 8];
+    // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+    unsafe { avx2_ops::add_avx2(tok, &[1; 8], &[2; 8], &mut out) };
+    assert_eq!(out, [3; 8]);
+}
+```
+
+الآن نربط هذه النواة بالمسار القياسي الاحتياطي داخل بوابة التوجيه المرفوع `add_slices_i32_simd`.
+تفحص البوابة العتاد مرةً واحدة قبل معالجة الشريحة، ثم تستدعي المسار المتجهي أو القياسي على الشريحة نفسها مع ضمان تطابق سلوك الفيضان عبر `wrapping_add`.
+
+ونختبرها على شرائح فرعية غير محاذية (`&a[1..]`) للتحقق من سلامة التحميل والتخزين غير المحاذيَين، بينما تجد التوأم الكامل لمعمارية `aarch64` (`NeonToken` + `add_slices_i32_neon`) في [`examples/level-08-performance/src/simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs):
 
 ```rust
 fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
@@ -119,38 +170,34 @@ fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
         *dst = x.wrapping_add(y);
     }
 }
+
 #[cfg(target_arch = "x86_64")]
-mod avx2_ops {
-    use std::arch::x86_64::{__m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
-    #[derive(Clone, Copy)]
-    pub struct Avx2Token(()); // ZST: لا يُنشأ إلا عبر `summon()`
-    impl Avx2Token {
-        pub fn summon() -> Option<Self> { std::arch::is_x86_feature_detected!("avx2").then_some(Self(())) }
-    }
-    #[target_feature(enable = "avx2")]
-    fn load(s: &[i32; 8]) -> __m256i {
-        // SAFETY: `s` مصفوفة صالحة (32B) و `loadu` لا يشترط محاذاة 32B.
-        unsafe { _mm256_loadu_si256(s.as_ptr().cast()) }
-    }
-    #[target_feature(enable = "avx2")]
-    pub fn add_avx2(_tok: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
-        let ((ac, ar), (bc, br), (oc, or)) = (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
-        for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-            // SAFETY: `dst` مرجع حصري صالح (32B) و `storeu` لا يشترط محاذاة 32B.
-            unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_add_epi32(load(x), load(y))) };
+#[target_feature(enable = "avx2")]
+fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::x86_64::{_mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
+
+    let ((ac, ar), (bc, br), (oc, or)) =
+        (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
+    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+        // SAFETY: كل مصفوفة بطول 32B صالحة و `loadu`/`storeu` لا تشترطان محاذاة 32B.
+        unsafe {
+            let sum = _mm256_add_epi32(_mm256_loadu_si256(x.as_ptr().cast()), _mm256_loadu_si256(y.as_ptr().cast()));
+            _mm256_storeu_si256(dst.as_mut_ptr().cast(), sum);
         }
-        for ((&x, &y), dst) in ar.iter().zip(br).zip(or) { *dst = x.wrapping_add(y); }
     }
+    add_slices_i32_scalar(ar, br, or);
 }
+
 fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
     #[cfg(target_arch = "x86_64")]
-    if let Some(tok) = avx2_ops::Avx2Token::summon() {
-        // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
-        return unsafe { avx2_ops::add_avx2(tok, &a[..n], &b[..n], &mut out[..n]) };
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: تحقّقنا وقت التشغيل من دعم `avx2` قبل دخول النواة.
+        return unsafe { add_slices_i32_avx2(&a[..n], &b[..n], &mut out[..n]) };
     }
     add_slices_i32_scalar(&a[..n], &b[..n], &mut out[..n]);
 }
+
 let (a, b) = ([i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
 let (mut out_simd, mut out_scalar) = ([0i32; 11], [0i32; 11]);
 add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]); // شريحة غير محاذية!
@@ -169,6 +216,8 @@ println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
 - **مختبر بداية عملي (`Starter Lab`):** طبّق مربع المسافة الإقليدية `squared_l2_distance_auto_simd` والحد الأقصى الموقَّع للشرائح `max_slices_i32_simd` (`AVX2`/`NEON`/المسار القياسي) في [`ex-08-perf-swar` (`simd.rs`)](../exercises/ex-08-perf-swar/src/simd.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-08-perf-swar`.
 
 ### خطأ قريب (Near-Miss)
+
+بما أن Rust 2024 تسمح بتعريف دالة `#[target_feature]` بوصفها `fn` آمنة دون كلمة `unsafe`، قد يتصور المبرمج إمكانية استدعائها مباشرةً من أي دالة عادية دون فحص العتاد:
 
 ```rust
 // ❌ استدعاء دالة #[target_feature] الآمنة من مستدعٍ عادي دون كتلة unsafe (قد تسبب SIGILL!)
