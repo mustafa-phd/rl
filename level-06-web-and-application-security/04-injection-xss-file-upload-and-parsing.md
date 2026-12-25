@@ -384,27 +384,27 @@ assert_eq!(check_png_ihdr(&png, 25_000_000), Ok((1920, 1080)));
 
 **تشبيه حسي واضح:** تصفّح مقاطع `JPEG` يشبه قراءة فهرس فصول كتاب بالتخطي السريع باستخدام «عدد صفحات الفصل» حتى تصل إلى فصل «الأبعاد (`SOF`)» قبل دخول النص الخام (`SOS` `0xDA`). **حدّ التشبيه:** علامات الاستعادة (`0x01` و`0xD0..=0xD7`) لا تحمل حقل طول فيجب تخطّيها دون قراءة طول.
 
-**كود قصير:** حلقة مسح المقاطع التي تقفز عبر `i = end` حتى تجد أول علامة `SOF` (وتجد النسخة الكاملة مع جميع علامات `SOF` في الملحق):
+**كود قصير:** حلقة مسح المقاطع التي تتخطى بايتات الحشو `0xFF` والعلامات المستقلة وتتوقف عند `0xDA`/`0xD9` حتى تجد أي علامة `SOF` (وتجد الدالة المجمّعة الكاملة في الملحق):
 
 ```rust
 fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
-    let (mut i, be) = (2, |k: usize| u16::from_be_bytes([b[k], b[k + 1]]) as u32);
-    while i + 3 < b.len() && b[i] == 0xFF {
+    if !b.starts_with(&[0xFF, 0xD8]) { return Err("not JPEG"); }
+    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+    while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
-        let m = *b.get(i).ok_or("eof")?;
-        let l = be(i + 1) as usize;
-        let end = (i + 1).checked_add(l).filter(|&e| l >= 2 && e <= b.len()).ok_or("len")?;
-        if matches!(m, 0xC0..=0xC3) && l >= 7 { return Ok((be(i + 6), be(i + 4))); }
-        i = end;
+        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+        if matches!(m, 0xDA | 0xD9) { break; }
+        let l = match m { 0x01 | 0xD0..=0xD7 => 0, _ => be(b.get(p..p+2).ok_or("eof")?) as usize };
+        i = p.checked_add(l).filter(|&e| (l == 0 || l >= 2) && e <= b.len()).ok_or("len")?;
+        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+        if sof && l >= 7 { return Ok((be(&b[i - l + 5..]), be(&b[i - l + 3..]))); }
     }
     Err("missing SOF")
 }
-let j = [0xFF, 0xD8, 0xFF, 0xE0, 0, 2, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
-assert_eq!(jpeg_sof_dims(&j), Ok((6, 4)));
+assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
 ```
 
-**ما يحدث خطوة خطوة:** تقفز الحلقة فوق `APP0`/`APP1` وغيرها عبر `i = end` حتى تعثر على أول `SOF` قبل `SOS` (`0xDA`) فتستخرج `(width, height)`.
+**ما يحدث خطوة خطوة:** بعد تخطّي بايتات الحشو `0xFF`، نعيد فحص حدود الشريحة عبر `b.get(p..p + 2)` لمنع أي `panic!`، ونتخطّى علامات الاستعادة المستقلة (`0x01` و`0xD0..=0xD7`)، ونتوقف قبل البيانات الخام (`0xDA`/`0xD9`) حتى نعثر على أي علامة `SOF` فنستخرج `(width, height)`.
 
 > **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا كوكيز مع `CSP: default-src 'none'; sandbox`، (5) سقف حجم ومعدل الرفع.
 
@@ -456,20 +456,20 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 
 ```rust
 fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("bad"); }
-    let (mut i, be) = (2, |k: usize| u16::from_be_bytes([b[k], b[k + 1]]) as u32);
-    while i + 3 < b.len() && b[i] == 0xFF {
+    if !b.starts_with(&[0xFF, 0xD8]) { return Err("bad"); }
+    let (mut i, be) = (2, |s: &[u8]| u16::from_be_bytes([s[0], s[1]]) as u32);
+    while b.get(i) == Some(&0xFF) {
         while b.get(i) == Some(&0xFF) { i += 1; }
-        let m = *b.get(i).ok_or("eof")?;
-        let l = be(i + 1) as usize;
-        let end = (i + 1).checked_add(l).filter(|&e| l >= 2 && e <= b.len()).ok_or("len")?;
-        if matches!(m, 0xC0..=0xC3) && l >= 7 { return Ok((be(i + 6), be(i + 4))); }
-        i = end;
+        let (m, p) = (*b.get(i).ok_or("eof")?, i + 1);
+        if matches!(m, 0xDA | 0xD9) { break; }
+        let l = match m { 0x01 | 0xD0..=0xD7 => 0, _ => be(b.get(p..p+2).ok_or("eof")?) as usize };
+        i = p.checked_add(l).filter(|&e| (l == 0 || l >= 2) && e <= b.len()).ok_or("len")?;
+        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+        if sof && l >= 7 { return Ok((be(&b[i - l + 5..]), be(&b[i - l + 3..]))); }
     }
     Err("no SOF")
 }
-let j = [0xFF, 0xD8, 0xFF, 0xE0, 0, 2, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
-assert_eq!(scan_jpeg_sof(&j), Ok((6, 4)));
+assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6, 4)));
 ```
 
 </details>

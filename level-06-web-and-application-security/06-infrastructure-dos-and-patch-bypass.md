@@ -219,29 +219,29 @@ assert!(fold_fullwidth_ascii("/ok\r\n").is_err());
 
 **المشكلة في جملة:** ترك نقطة رفع ملفات بلا سقف لحجم الجسم أو مهلة زمنية أو حدّ للتزامن يجعل خادم `Axum` عرضة لاستنزاف الذاكرة والمقابس بطلبات بطيئة أو متزامنة.
 
-**تشبيه حسي واضح:** مكدس `ServiceBuilder` يشبه بوابة مطار بثلاثة فحوص متتالية: ميزان للحقيبة (`RequestBodyLimitLayer`)، وساعة لوقت العبور (`TimeoutLayer`)، وعدّاد لعدد المسافرين داخل القاعة (`ConcurrencyLimitLayer`). **حدّ التشبيه:** في `Axum 0.8` يشترط `Router::layer(...)` خطأً من نوع `Infallible`، لذلك نغلّف الطبقات القابلة للفشل بـ **`HandleErrorLayer`**.
+**تشبيه حسي واضح:** مكدس `ServiceBuilder` يشبه بوابة مطار بأربعة فحوص: ميزان الحقيبة (`RequestBodyLimitLayer`)، وساعة العبور (`TimeoutLayer`)، وعدّاد السعة (`ConcurrencyLimitLayer`)، وحاجز الإسقاط (`LoadShedLayer`). **حدّ التشبيه:** يشترط `Axum 0.8` خطأ `Infallible` في `Router::layer`، لذا نُقرن `ConcurrencyLimitLayer` بـ **`LoadShedLayer`** + **`HandleErrorLayer`** لردّ `503 Service Unavailable`.
 
-**كود قصير:** تجميع طبقات الحجم والمهلة والتزامن مع تحويل الأخطاء إلى `503 Service Unavailable`:
+**كود قصير:** تجميع طبقات الحجم والمهلة والتزامن مع `LoadShedLayer` وتحويل حملها الزائد إلى `503 Service Unavailable`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tower_http = "0.6"]
 use axum::{Router, error_handling::HandleErrorLayer, http::StatusCode, routing::post};
 use std::time::Duration;
-use tower::{BoxError, ServiceBuilder, limit::ConcurrencyLimitLayer};
+use tower::{BoxError, ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 fn hardened_router() -> Router {
     let to = TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(10));
     Router::new().route("/api/upload", post(|| async { "ok" })).layer(
         ServiceBuilder::new()
             .layer(HandleErrorLayer::new(|_: BoxError| async { StatusCode::SERVICE_UNAVAILABLE }))
-            .map_err(BoxError::from).layer(RequestBodyLimitLayer::new(1024 * 1024))
-            .layer(to)
-            .layer(ConcurrencyLimitLayer::new(256)),
+            .layer(LoadShedLayer::new())
+            .layer(ConcurrencyLimitLayer::new(256))
+            .layer(RequestBodyLimitLayer::new(1024 * 1024)).layer(to),
     )
 }
 ```
 
-**ما يحدث خطوة خطوة:** يحدّ المكدس حجم الجسم بـ `1 MiB` والمهلة بـ `10s` والتزامن بـ `256` طلبًا متزامنًا في طبقة واحدة منظّمة.
+**ما يحدث خطوة خطوة:** عند بلوغ `256` طلبًا متزامنًا، يُرجع `ConcurrencyLimitLayer` حالة امتلاء فتُسقط `LoadShedLayer` الطلب الزائد فورًا ويحوّله `HandleErrorLayer` إلى `503 Service Unavailable`، مع حدّ `1 MiB` للجسم ومهلة `10s`.
 
 ---
 
@@ -315,11 +315,11 @@ enum RejectReason {
     NonAsciiOrControl,
 }
 fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
-    if !raw.is_ascii() || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if !raw.is_ascii() || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err(RejectReason::NonAsciiOrControl);
     }
     let lower = raw.to_ascii_lowercase();
-    if ["%25", "%00", "%3f", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lower.contains(p)) {
+    if ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lower.contains(p)) {
         return Err(RejectReason::EncodedDelimiter);
     }
     let (b, mut out, mut i) = (lower.as_bytes(), Vec::with_capacity(lower.len()), 0);
@@ -331,7 +331,7 @@ fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
             }
             let dec =
                 u8::from_str_radix(pair, 16).map_err(|_| RejectReason::EncodedDelimiter)?;
-            if dec < 0x20 || dec >= 0x7f {
+            if dec <= 0x20 || dec >= 0x7f {
                 return Err(RejectReason::NonAsciiOrControl);
             }
             out.push(dec);
@@ -350,9 +350,8 @@ assert_eq!(decode_ascii_path("/ｍｅｔｒｉｃｓ"), Err(RejectReason::NonAsc
 assert_eq!(decode_ascii_path("/health/.%2e/metrics"), Err(RejectReason::EncodedDelimiter));
 ```
 
-بعد فك الترميز المعياري، نمرّر النتيجة إلى `classify_route` التي تقسّم المسار على `/` و`\` وتجرّد معاملات المصفوفة بعد `;`.
-كما ترفض أي مقطع `..` بفشل مغلق (`TraversalSegment`) قبل فحص قائمة المسارات الداخلية المحمية (`metrics` و`debug`).
-جرّب التأكد من أن `/%6detrics` يُصنّف `Internal` وأن `/ｍｅｔｒｉｃｓ` يُرفض كـ `NonAsciiOrControl`:
+بعد فك الترميز ورفض المسافات (`<= 0x20` بما في ذلك `%20`)، تجرّد `classify_route` الاستعلام (`?`) والجزء المرجعي (`#`) ثم تقسّم المسار على `/` و`\` وتجرّد معاملات `;` وترفض `..` بفشل مغلق (`TraversalSegment`).
+تأكّد من تصنيف `/%6detrics` و`/metrics?a=1` كـ `Internal` ورفض `/metrics%20` كـ `NonAsciiOrControl`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -360,11 +359,11 @@ enum RejectReason { TraversalSegment, EncodedDelimiter, NonAsciiOrControl }
 #[derive(Debug, PartialEq, Eq)]
 enum RouteDecision { Public, Internal, Rejected(RejectReason) }
 fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
-    if !raw.is_ascii() || raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+    if !raw.is_ascii() || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err(RejectReason::NonAsciiOrControl);
     }
     let lo = raw.to_ascii_lowercase();
-    if ["%25", "%00", "%3f", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lo.contains(p)) {
+    if ["%25", "%00", "%3f", "%23", "%2e", "%2f", "%5c", "%3b"].iter().any(|p| lo.contains(p)) {
         return Err(RejectReason::EncodedDelimiter);
     }
     let (b, mut out, mut i) = (lo.as_bytes(), Vec::with_capacity(lo.len()), 0);
@@ -373,7 +372,7 @@ fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
             let p = lo.get(i + 1..i + 3).filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit()))
                 .ok_or(RejectReason::EncodedDelimiter)?;
             let d = u8::from_str_radix(p, 16).map_err(|_| RejectReason::EncodedDelimiter)?;
-            if d < 0x20 || d >= 0x7f { return Err(RejectReason::NonAsciiOrControl); }
+            if d <= 0x20 || d >= 0x7f { return Err(RejectReason::NonAsciiOrControl); }
             (d, 3)
         } else { (b[i], 1) };
         out.push(byte);
@@ -382,11 +381,12 @@ fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
     Ok(String::from_utf8(out).map_err(|_| RejectReason::NonAsciiOrControl)?.to_ascii_lowercase())
 }
 fn classify_route(norm_path: &str) -> RouteDecision {
-    let Ok(canonical) = decode_ascii_path(norm_path) else {
-        return RouteDecision::Rejected(decode_ascii_path(norm_path).unwrap_err());
+    let canonical = match decode_ascii_path(norm_path) {
+        Ok(c) => c,
+        Err(reason) => return RouteDecision::Rejected(reason),
     };
     let mut segs = Vec::new();
-    for part in canonical.split(['/', '\\']) {
+    for part in canonical.split(['?', '#']).next().unwrap_or("").split(['/', '\\']) {
         match part.split(';').next().unwrap_or("") {
             "" | "." => {}
             ".." => return RouteDecision::Rejected(RejectReason::TraversalSegment),
@@ -397,8 +397,8 @@ fn classify_route(norm_path: &str) -> RouteDecision {
         RouteDecision::Internal
     } else { RouteDecision::Public }
 }
-assert_eq!(classify_route("/%6detrics"), RouteDecision::Internal);
-assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
+assert_eq!(classify_route("/metrics?a=1"), RouteDecision::Internal);
+assert_eq!(classify_route("/metrics%20"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
 ```
 
 ### 2. مدقّق `DNS CAA` الكامل (`is_ca_authorized` — `RFC 8659`)

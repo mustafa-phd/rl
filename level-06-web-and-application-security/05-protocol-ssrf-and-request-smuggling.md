@@ -49,17 +49,17 @@ curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 use std::net::{IpAddr, Ipv4Addr};
 fn is_pub_v4(v: Ipv4Addr) -> bool { !(v.is_private() || v.is_loopback() || v.is_link_local()
-    || v.is_multicast() || matches!(v.octets(), [0 | 240.., ..] | [100, 64..=127, ..])) }
+    || v.is_multicast() || matches!(v.octets(), [0|240.., ..]|[100,64..=127,..]|[192,88,99,_])) }
+fn is_pub_ip(a: IpAddr) -> bool { match a { IpAddr::V4(v) => is_pub_v4(v),
+    IpAddr::V6(v) => v.to_ipv4_mapped().map_or_else(|| { let [a, b, ..] = v.segments();
+        a >> 13 == 1 && a != 0x2002 && !(a == 0x2001 && matches!(b, 0 | 0x0db8)) }, is_pub_v4) } }
 async fn safe_webhook(h: HeaderMap) -> StatusCode {
     let ip = h.get("x-target-ip").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
-    let ok = ip.is_some_and(|a| match a { IpAddr::V4(v) => is_pub_v4(v),
-        IpAddr::V6(v) => v.to_ipv4_mapped().map_or(v.segments()[0] >> 13 == 1, is_pub_v4) });
-    if ok { StatusCode::OK } else { StatusCode::FORBIDDEN }
+    if ip.is_some_and(is_pub_ip) { StatusCode::OK } else { StatusCode::FORBIDDEN }
 }
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?,
-        Router::new().route("/webhook-check", get(safe_webhook))).await }
+#[tokio::main] async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/webhook-check", get(safe_webhook));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await }
 ```
 
 ### الخطوة 4 — إعادة الهجوم نفسه (`curl`)
@@ -92,7 +92,7 @@ use std::net::{IpAddr, Ipv4Addr};
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
         || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast()
-        || matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..]))
+        || matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..] | [192, 88, 99, _]))
 }
 fn is_public_ip(ip: IpAddr) -> bool { match ip {
     IpAddr::V4(v) => is_public_ipv4(v),
@@ -183,16 +183,18 @@ fn verify_pinned_url(h: &str, pin: SocketAddr, p: &str, ok: fn(IpAddr) -> bool)
 // [خارجي: يتطلب reqwest = "0.12" و url = "2"]
 use reqwest::{Client, Url, redirect::Policy};
 use std::net::{IpAddr, SocketAddr};
-async fn send_pinned(
-    host: &str, pin: SocketAddr, url: Url, is_public_ip: fn(IpAddr) -> bool,
-) -> Result<String, Box<dyn std::error::Error>> {
-    if host.parse::<IpAddr>().is_ok() || !is_public_ip(pin.ip()) {
-        return Err("numeric IP literal bypass blocked".into());
-    }
-    let client = Client::builder().resolve(host, pin).redirect(Policy::none())
+async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -> bool)
+    -> Result<String, Box<dyn std::error::Error>> {
+    let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+    let num = host.starts_with('[') || host.contains(':') || host.parse::<IpAddr>().is_ok()
+        || last.bytes().all(|b| b.is_ascii_digit())
+        || last.strip_prefix("0x").or_else(|| last.strip_prefix("0X")).is_some();
+    let bad = url.scheme() != "https" || url.host_str() != Some(host)
+        || !matches!(url.host(), Some(url::Host::Domain(_))) || !pub_ip(pin.ip());
+    if num || bad { return Err("SSRF pin or numeric IP literal blocked".into()); }
+    let c = Client::builder().resolve(host, pin).redirect(Policy::none())
         .timeout(std::time::Duration::from_secs(5)).build()?;
-    Ok(client.get(url).send().await?.text().await?)
-}
+    Ok(c.get(url).send().await?.text().await?) }
 ```
 
 **ما يحدث خطوة خطوة:** يضمن تعطيل إعادة التوجيه ومهلة `5s` وتثبيت المضيف أن الطلب لا يقفز أبدًا إلى شبكة داخلية (وتجد برهان `std` الكامل لرفض `0x7f000001` و`userinfo@` في الملحق).
@@ -347,11 +349,12 @@ assert!(check_smuggling_headers(&[("Content-Length", "+5")]).is_err());
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 fn is_public_pin(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v) => !v.is_private() && !v.is_loopback() && !v.is_link_local()
-            && !v.is_multicast() && !matches!(v.octets(), [0 | 240.., ..] | [100, 64..=127, ..]),
+        IpAddr::V4(v) => !(v.is_private() || v.is_loopback() || v.is_link_local()
+            || v.is_multicast()
+            || matches!(v.octets(), [0|240.., ..]|[100,64..=127,..]|[192,88,99,_])),
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| {
             let s = v6.segments();
-            (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002
+            s[0] >> 13 == 1 && s[0] != 0x2002
                 && !(s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8))
         }, |v| is_public_pin(IpAddr::V4(v))),
     }
@@ -368,8 +371,7 @@ fn is_valid_dns(h: &str) -> bool {
 }
 fn validate_webhook_target(url: &str, pin: SocketAddr) -> Result<(), &'static str> {
     if !is_public_pin(pin.ip()) || url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
-        return Err("non-public pin or bad url");
-    }
+        return Err("non-public pin or bad url"); }
     let a = url.strip_prefix("https://").ok_or("https")?.split(['/', '?', '#']).next().unwrap();
     if a.is_empty() || a.contains('@') { return Err("bad authority"); }
     let port = |s: &str| (!s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
@@ -385,8 +387,7 @@ fn validate_webhook_target(url: &str, pin: SocketAddr) -> Result<(), &'static st
     };
     if pin.port() != p || ip.is_some_and(|x| x != pin.ip()) { Err("SSRF mismatch") } else { Ok(()) }
 }
-let pin: SocketAddr = "93.184.216.34:443".parse().unwrap();
-let mcast: SocketAddr = "224.0.0.1:443".parse().unwrap();
+let (pin, mcast) = ("93.184.216.34:443".parse().unwrap(), "224.0.0.1:443".parse().unwrap());
 assert!(validate_webhook_target("https://u@127.0.0.1/x", pin).is_err());
 assert!(validate_webhook_target("https://224.0.0.1/x", mcast).is_err());
 ```
@@ -545,15 +546,18 @@ assert!(ChunkedBodyIter::new(b"4\r\nRust\r\n", l).collect::<Result<Vec<_>, _>>()
 
 ```rust
 fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'static str> {
+    let is_tchar = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit()
+        || b"!#$%&'*+-.^_`|~".contains(&b);
     let (mut reg, mut m, mut sc, mut pa) = (false, None, None, None);
     let (mut auth, mut host, mut cl) = (None::<&str>, None::<&str>, None::<usize>);
     for &(k, v) in hdrs {
-        if k.is_empty() || k.bytes().any(|b| b < 0x21 || b == 0x7f || b.is_ascii_uppercase()) {
+        if !(k.starts_with(':') || (!k.is_empty() && k.bytes().all(is_tchar))) {
             return Err("bad header name or control byte");
         }
-        if v.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 0x7f) || (b < 0x20 && b != b'\t')) {
-            return Err("CRLF or control byte in value");
-        }
+        let bad_v = v.starts_with([' ', '\t']) || v.ends_with([' ', '\t'])
+            || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 0x7f) || (b < 0x20 && b != b'\t'));
+        if bad_v { return Err("CRLF, OWS, or control byte in value"); }
+        if !k.starts_with(':') { reg = true; }
         match k {
             _ if k.starts_with(':') && reg => return Err("pseudo after regular"),
             ":method" if m.is_none() => m = Some(v),
@@ -566,12 +570,9 @@ fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'sta
             "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
             "host" if host.replace(v).is_some() => return Err("dup host"),
             "content-length" if cl.is_none() && !v.is_empty()
-                && v.bytes().all(|b| b.is_ascii_digit()) => {
-                reg = true;
-                cl = Some(v.parse().map_err(|_| "bad CL")?);
-            }
+                && v.bytes().all(|b| b.is_ascii_digit()) => cl = Some(v.parse().map_err(|_| "cl")?),
             "content-length" => return Err("bad/dup CL"),
-            _ => reg = true,
+            _ => {}
         }
     }
     let m = m.ok_or("no :method")?;

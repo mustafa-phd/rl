@@ -205,6 +205,53 @@ fn assert_canonicalize_cache_key_budget() {
         "canonicalize_cache_key with 8 unencoded params should allocate only the output String: {delta_eight:?}"
     );
 
+    // Multi-segment percent-encoded path without %2F: single in-place decode buffer + output String, 0 reallocs.
+    let req_encoded_no_slash = CacheKeyRequest {
+        path: "/items/%61%62/%63%64/%65%66",
+        ..req_no_query
+    };
+    let (key_enc, delta_enc) =
+        measure_allocs(|| canonicalize_cache_key(&req_encoded_no_slash, &policy));
+    assert_eq!(
+        key_enc.expect("valid percent-encoded cache key"),
+        "GET https://api.example.com/items/ab/cd/ef"
+    );
+    assert!(
+        delta_enc.allocs <= 2 && delta_enc.reallocs == 0,
+        "fused percent-encoded path without %2F must use <=2 allocations and 0 reallocs: {delta_enc:?}"
+    );
+
+    // Path containing %2F preserves %2F in canonical key and still blocks cache deception under private prefixes.
+    let req_encoded_slash = CacheKeyRequest {
+        path: "/files/a%2Fb/%63%64",
+        ..req_no_query
+    };
+    let key_slash = canonicalize_cache_key(&req_encoded_slash, &policy)
+        .expect("valid cache key preserving %2F");
+    assert_eq!(key_slash, "GET https://api.example.com/files/a%2Fb/cd");
+
+    let req_cache_deception = CacheKeyRequest {
+        path: "/account/x%2Fy.css",
+        ..req_no_query
+    };
+    assert_eq!(
+        canonicalize_cache_key(&req_cache_deception, &policy),
+        Err(CacheError::CachePolicyViolation)
+    );
+
+    // Malformed percent-encoding, double-encoding, and traversal must be rejected.
+    for bad_path in ["/items/%ZZ", "/items/%252f", "/account/%2e%2e/admin"] {
+        let req_bad = CacheKeyRequest {
+            path: bad_path,
+            ..req_no_query
+        };
+        assert_eq!(
+            canonicalize_cache_key(&req_bad, &policy),
+            Err(CacheError::CachePolicyViolation),
+            "expected CachePolicyViolation for malformed/unsafe path {bad_path}"
+        );
+    }
+
     // Negative DoS test: flood of repeated allowed query params must reject eagerly with zero heap allocations.
     let hpp_flood_query = "lang=en&".repeat(1_000);
     let req_hpp_flood = CacheKeyRequest {
@@ -1284,7 +1331,7 @@ fn assert_h2_downgrade_and_chunked_budgets() {
         "ChunkedBodyIter (valid multi-chunk) must perform zero allocations: {iter_delta:?}"
     );
 
-    let tight_limits = ChunkedDecodeLimits::new(8, 2, 5);
+    let tight_limits = ChunkedDecodeLimits::try_new(8, 2, 5).unwrap();
     for bad_chunked in [
         b"5;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
         b"0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n".as_slice(),

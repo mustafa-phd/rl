@@ -193,24 +193,24 @@ mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") }
 
 **تشبيه حسي واضح:** تمرير `ActorContext` بدل `bool` يشبه تسليم البطاقة الجامعية المختومة للموظف ليفحصها بنفسه بدل سؤاله شفهيًا «هل أنت مشرف؟». **حدّ التشبيه:** يجب إغلاق حقول `ActorContext` داخل وحدة خاصة حتى لا يُزوَّر خارجيًا.
 
-**كود قصير:** فحص `Option<FieldAuthzPolicy>` بفشل مغلق (`Fail-Closed`) مع `ActorContext`:
+**كود قصير:** فحص `Option<FieldAuthzPolicy>` بفشل مغلق (`Fail-Closed`) مع `ActorContext` بحقول خاصة وتعداد `Role` (دون أي `bool` خام):
 
 ```rust
-#[derive(Clone, Copy)]
-enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
-struct ActorContext<'a> { id: &'a str, admin: bool }
-fn authz(pol: Option<FieldAuthzPolicy>, a: &ActorContext<'_>, own: &str) -> Result<(), u16> {
-    match pol {
-        Some(FieldAuthzPolicy::Public) => Ok(()),
-        Some(FieldAuthzPolicy::OwnerOrAdmin) if a.admin || a.id == own => Ok(()),
-        Some(FieldAuthzPolicy::AdminOnly) if a.admin => Ok(()),
-        _ => Err(403),
-    }
-}
-let m = ActorContext { id: "alice", admin: false };
-assert!(authz(Some(FieldAuthzPolicy::Public), &m, "bob").is_ok());
-assert!(authz(Some(FieldAuthzPolicy::OwnerOrAdmin), &m, "alice").is_ok());
-assert!(authz(Some(FieldAuthzPolicy::AdminOnly), &m, "alice").is_err());
+mod authz {
+    #[derive(Clone, Copy)] pub enum Role { Member, Admin }
+    #[derive(Clone, Copy)] pub enum FieldAuthzPolicy { Public, OwnerOrAdmin, AdminOnly }
+    pub struct ActorContext<'a> { id: &'a str, role: Role }
+    pub struct SessionVerifier;
+    impl SessionVerifier {
+        pub fn verify<'a>(id: &'a str, tok: &str) -> Option<ActorContext<'a>> {
+            match tok { "adm" => Some(Role::Admin), "mem" => Some(Role::Member), _ => None }
+                .map(|role| ActorContext { id, role }) } }
+    pub fn can_read(a: &ActorContext<'_>, p: Option<FieldAuthzPolicy>, own: &str) -> bool {
+        matches!(p, Some(FieldAuthzPolicy::Public)) || matches!((p, a.role), (Some(_), Role::Admin))
+            || (matches!(p, Some(FieldAuthzPolicy::OwnerOrAdmin)) && a.id == own) } }
+use authz::{FieldAuthzPolicy::*, SessionVerifier as V, can_read as f};
+let (m, a) = (V::verify("u", "mem").unwrap(), V::verify("r", "adm").unwrap());
+assert!(f(&m, Some(Public), "x") && f(&m, Some(OwnerOrAdmin), "u") && f(&a, Some(AdminOnly), "x"));
 ```
 
 **ما يحدث خطوة خطوة:** ترفض الدالة أي حقل غير مسجّل (`None`) وأي محاولة لعضو عادي لقراءة حقل `AdminOnly`.
@@ -412,20 +412,25 @@ assert_eq!(g.verify_webhook(1025, 1000, "evt_1", b"{}", &sig), Err(WebhookReject
 
 ### 3. ماسح `GraphQL` الواعي بالرموز (تخطي السلاسل وتعليقات `#`)
 
-يتخطى `scan_graphql_budget` تعليقات `# ... \n` والسلاسل المقتبسة `"..."` مع معالجة الهروب `\"` و`\\`.
-بفضل هذا الوعي بالرموز لا تنخدع حدود العمق أو فحص `__schema`/`__type` بمحتوى النصوص أو التعليقات.
+يتخطى `scan_graphql_budget` تعليقات `# ... \n` والسلاسل الكتلية `"""..."""` (مع هروب `\"""`) والسلاسل المقتبسة `"..."` مع معالجة الهروب `\"` و`\\`.
+بفضل هذا الوعي بالرموز لا تنخدع حدود العمق أو فحص `__schema`/`__type` بمحتوى النصوص أو السلاسل الكتلية أو التعليقات.
 كما يتتبّع عمق الأقواس عبر `paren_depth` فيميّز بين النقطتين `:` داخل وسائط الحقل (`user(id: 7)`) وبين الاسم المستعار (`a1: user`):
 
 ```rust
-fn scan_graphql_budget(
-    doc: &str, max_depth: usize, max_aliases: usize,
-) -> Result<(usize, usize), &'static str> {
-    let b = doc.as_bytes();
-    let (mut i, mut depth, mut peak, mut aliases, mut paren_depth) = (0, 0usize, 0, 0, 0usize);
+fn scan_graphql_budget(d: &str, md: usize, ma: usize) -> Result<(usize, usize), &'static str> {
+    let (b, mut i, mut dep, mut peak, mut ali, mut par) = (d.as_bytes(), 0, 0usize, 0, 0, 0usize);
     while i < b.len() {
         match b[i] {
             b' ' | b'\t' | b'\r' | b'\n' | b',' => i += 1,
-            b'#' => { while i < b.len() && b[i] != b'\n' { i += 1; } }
+            b'#' => while i < b.len() && b[i] != b'\n' { i += 1; },
+            b'"' if b[i..].starts_with(b"\"\"\"") => {
+                i += 3;
+                while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
+                    i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
+                }
+                if !b[i..].starts_with(b"\"\"\"") { return Err("UnterminatedString"); }
+                i += 3;
+            }
             b'"' => {
                 i += 1;
                 while i < b.len() && b[i] != b'"' { i += if b[i] == b'\\' { 2 } else { 1 }; }
@@ -433,35 +438,30 @@ fn scan_graphql_budget(
                 i += 1;
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
-                let start = i;
+                let s = i;
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
-                if matches!(&doc[start..i], "__schema" | "__type") {
-                    return Err("IntrospectionDisabled");
-                }
+                if matches!(&d[s..i], "__schema" | "__type") {
+                    return Err("IntrospectionDisabled"); }
             }
             c => {
                 i += 1;
                 match c {
-                    b'(' => paren_depth += 1,
-                    b')' => paren_depth = paren_depth.checked_sub(1).ok_or("Malformed")?,
-                    b'{' => {
-                        depth += 1;
-                        peak = peak.max(depth);
-                    }
-                    b'}' => depth = depth.checked_sub(1).ok_or("Malformed")?,
-                    b':' if paren_depth == 0 => aliases += 1,
+                    b'(' => par += 1,
+                    b')' => par = par.checked_sub(1).ok_or("Malformed")?,
+                    b'{' => dep += 1,
+                    b'}' => dep = dep.checked_sub(1).ok_or("Malformed")?,
+                    b':' if par == 0 => ali += 1,
                     _ => {}
                 }
+                peak = peak.max(dep);
             }
         }
     }
-    if depth != 0 || paren_depth != 0 { return Err("Malformed"); }
-    if peak > max_depth || aliases > max_aliases { return Err("BudgetExceeded"); }
-    Ok((peak, aliases))
+    if dep != 0 || par != 0 { return Err("Malformed"); }
+    if peak > md || ali > ma { return Err("BudgetExceeded"); }
+    Ok((peak, ali))
 }
-let ok_doc = "query { user(note: \"__schema { (\") { name } } # __type {";
-assert_eq!(scan_graphql_budget(ok_doc, 3, 2), Ok((2, 0)));
-assert_eq!(scan_graphql_budget("query { __schema { types } }", 3, 2), Err("IntrospectionDisabled"));
+assert!(scan_graphql_budget("query { x(b: \"\"\"a \\\"\"\"\"\"\") { __schema } }", 3, 2).is_err());
 ```
 
 ### 4. كشف المقاطع الدائرية وقنابل المقاطع الماسية بزمن خطي

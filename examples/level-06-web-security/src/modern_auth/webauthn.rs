@@ -134,6 +134,15 @@ pub enum PasskeySyncState {
     Synced,
 }
 
+/// حالة صلاحية مفتاح `Passkey` المخزَّن (نشط أم مجمَّد بسبب اشتباه استنساخ).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PasskeyStatus {
+    /// المفتاح نشط ويُسمح باستخدامه في المصادقة.
+    Active,
+    /// المفتاح مجمَّد نهائيًا بعد رصد شذوذ `signCount` (اشتباه استنساخ).
+    Frozen,
+}
+
 /// سياسة الخادم لشرط التحقق الفعلي من المستخدم (`UV` — البصمة أو `PIN`) عند إصدار التحدّي.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UserVerificationRequirement {
@@ -149,7 +158,7 @@ pub enum UserVerificationRequirement {
 /// لمنع تمرير نقاط ضعيفة الرتبة أو غير قياسية ومنع إعادة فك ضغط المفتاح في كل تأكيد:
 ///
 /// ```compile_fail,E0451
-/// use level_06_web_security::modern_auth::{PasskeySyncState, StoredPasskey};
+/// use level_06_web_security::modern_auth::{PasskeyStatus, PasskeySyncState, StoredPasskey};
 ///
 /// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة لتجاوز فحص المفتاح العام
 /// let _forged = StoredPasskey {
@@ -157,7 +166,7 @@ pub enum UserVerificationRequirement {
 ///     public_key: todo!(),
 ///     last_sign_count: 0,
 ///     sync_state: PasskeySyncState::DeviceBound,
-///     frozen: false,
+///     status: PasskeyStatus::Active,
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
@@ -172,8 +181,9 @@ pub struct StoredPasskey {
     /// يميّز مفاتيح `Passkeys` المتزامنة سحابيًا ([`PasskeySyncState::Synced`]) عن المفاتيح العتادية ([`PasskeySyncState::DeviceBound`]).
     #[zeroize(skip)]
     sync_state: PasskeySyncState,
-    /// يجمّد المفتاح نهائيًا عند كشف شذوذ `signCount` (اشتباه استنساخ) لمنع أي مصادقة لاحقة به.
-    frozen: bool,
+    /// حالة صلاحية المفتاح ([`PasskeyStatus::Active`] أو [`PasskeyStatus::Frozen`] عند كشف اشتباه استنساخ).
+    #[zeroize(skip)]
+    status: PasskeyStatus,
 }
 
 impl StoredPasskey {
@@ -192,7 +202,7 @@ impl StoredPasskey {
             public_key,
             last_sign_count,
             sync_state,
-            frozen: false,
+            status: PasskeyStatus::Active,
         })
     }
 
@@ -226,9 +236,14 @@ impl StoredPasskey {
         matches!(self.sync_state, PasskeySyncState::Synced)
     }
 
+    /// يعيد حالة صلاحية المفتاح الصريحة ([`PasskeyStatus`]).
+    pub const fn status(&self) -> PasskeyStatus {
+        self.status
+    }
+
     /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
     pub const fn is_frozen(&self) -> bool {
-        self.frozen
+        matches!(self.status, PasskeyStatus::Frozen)
     }
 }
 
@@ -441,9 +456,14 @@ impl WebAuthnVerifier {
         self.credentials.get(cred_id).map(|k| k.last_sign_count)
     }
 
+    /// يعيد حالة صلاحية المفتاح الصريحة ([`PasskeyStatus`]).
+    pub fn credential_status(&self, cred_id: &str) -> Option<PasskeyStatus> {
+        self.credentials.get(cred_id).map(|k| k.status)
+    }
+
     /// يعيد ما إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
     pub fn is_credential_frozen(&self, cred_id: &str) -> Option<bool> {
-        self.credentials.get(cred_id).map(|k| k.frozen)
+        self.credentials.get(cred_id).map(StoredPasskey::is_frozen)
     }
 
     /// يتحقق من تأكيد `WebAuthn` ويحدّث `last_sign_count` عند النجاح، أو يجمّد المفتاح عند اشتباه الاستنساخ.
@@ -536,7 +556,7 @@ impl WebAuthnVerifier {
             .credentials
             .get_mut(input.credential_id)
             .ok_or(WebAuthnError::UnknownCredential)?;
-        if stored.frozen {
+        if stored.status == PasskeyStatus::Frozen {
             return Err(WebAuthnError::CredentialFrozen);
         }
         if stored.owner_user_id != pending.expected_user_id {
@@ -577,7 +597,7 @@ impl WebAuthnVerifier {
             return Ok(());
         }
         if auth_sign_count <= stored.last_sign_count {
-            stored.frozen = true;
+            stored.status = PasskeyStatus::Frozen;
             return Err(WebAuthnError::ClonedAuthenticatorSuspected {
                 stored_count: stored.last_sign_count,
                 received_count: auth_sign_count,

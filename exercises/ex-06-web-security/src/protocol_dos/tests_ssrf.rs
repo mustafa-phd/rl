@@ -297,10 +297,24 @@ fn test_validate_safe_redirect() {
 
 #[test]
 fn test_check_graphql_budget() {
-    let limits = GraphQlLimits {
-        max_depth: 3,
-        max_aliases: 2,
-    };
+    assert_eq!(
+        GraphQlLimits::try_new(0, 2),
+        Err(ProtocolError::InvalidGraphQlLimits)
+    );
+    assert_eq!(
+        GraphQlLimits::try_new(3, 0),
+        Err(ProtocolError::InvalidGraphQlLimits)
+    );
+    assert_eq!(
+        GraphQlLimits::try_new(usize::MAX, 2),
+        Err(ProtocolError::InvalidGraphQlLimits)
+    );
+    assert_eq!(
+        GraphQlLimits::try_new(3, usize::MAX),
+        Err(ProtocolError::InvalidGraphQlLimits)
+    );
+    let limits = GraphQlLimits::try_new(3, 2).expect("valid GraphQL limits");
+    assert_eq!((limits.max_depth(), limits.max_aliases()), (3, 2));
 
     let ok_query = r#"
         # comment with {{{ and : should be ignored

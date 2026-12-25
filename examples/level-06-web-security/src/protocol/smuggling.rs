@@ -10,6 +10,8 @@ pub enum SmugglingError {
     HttpSmugglingRejected,
     #[error("malformed HTTP chunked transfer body or trailing smuggled data")]
     MalformedChunkedBody,
+    #[error("invalid HTTP chunked decode limits")]
+    InvalidDecodeLimits,
 }
 
 /// نتيجة تحديد تأطير جسم طلب HTTP/1.1 وفق قواعد RFC 9112 الصارمة.
@@ -143,24 +145,67 @@ pub fn parse_http1_framing(raw_head: &str) -> Result<Http1Framing, SmugglingErro
 }
 
 /// حدود فك ترميز جسم `Transfer-Encoding: chunked` لمنع استنزاف الذاكرة أو المعالج عبر إغراق القطع الصغيرة.
+///
+/// الحقول خاصة ويُفرض التحقق عبر [`ChunkedDecodeLimits::try_new`] لمنع الحدود الصفرية أو `usize::MAX`
+/// أو تجاوز حد القطعة الواحدة للحد الإجمالي:
+///
+/// ```compile_fail,E0451
+/// use level_06_web_security::protocol::ChunkedDecodeLimits;
+///
+/// // ❌ خطأ ترجمة E0451: حقول ChunkedDecodeLimits خاصة ولا يمكن تجاوز التحقق ببنائها مباشرة
+/// let _forged = ChunkedDecodeLimits {
+///     max_total_bytes: usize::MAX,
+///     max_chunks: usize::MAX,
+///     max_chunk_bytes: usize::MAX,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChunkedDecodeLimits {
     /// الحد الأقصى لإجمالي بايتات الحمولة المفكّكة في الجسم الواحد.
-    pub max_total_bytes: usize,
+    max_total_bytes: usize,
     /// الحد الأقصى لعدد القطع غير الفارغة في الجسم الواحد.
-    pub max_chunks: usize,
+    max_chunks: usize,
     /// الحد الأقصى لحجم قطعة واحدة بالبايت.
-    pub max_chunk_bytes: usize,
+    max_chunk_bytes: usize,
 }
 
 impl ChunkedDecodeLimits {
-    /// يُنشئ حدودًا صريحة لفك ترميز جسم `chunked`.
-    pub const fn new(max_total_bytes: usize, max_chunks: usize, max_chunk_bytes: usize) -> Self {
-        Self {
+    /// يُنشئ حدودًا صريحة ومحقَّقة لفك ترميز جسم `chunked` (يرفض القيم الصفرية و`usize::MAX` و`max_chunk_bytes > max_total_bytes`).
+    pub const fn try_new(
+        max_total_bytes: usize,
+        max_chunks: usize,
+        max_chunk_bytes: usize,
+    ) -> Result<Self, SmugglingError> {
+        if max_total_bytes == 0
+            || max_chunks == 0
+            || max_chunk_bytes == 0
+            || max_total_bytes == usize::MAX
+            || max_chunks == usize::MAX
+            || max_chunk_bytes == usize::MAX
+            || max_chunk_bytes > max_total_bytes
+        {
+            return Err(SmugglingError::InvalidDecodeLimits);
+        }
+        Ok(Self {
             max_total_bytes,
             max_chunks,
             max_chunk_bytes,
-        }
+        })
+    }
+
+    /// يعيد الحد الأقصى لإجمالي بايتات الحمولة المفكّكة.
+    pub const fn max_total_bytes(&self) -> usize {
+        self.max_total_bytes
+    }
+
+    /// يعيد الحد الأقصى لعدد القطع غير الفارغة.
+    pub const fn max_chunks(&self) -> usize {
+        self.max_chunks
+    }
+
+    /// يعيد الحد الأقصى لحجم قطعة واحدة بالبايت.
+    pub const fn max_chunk_bytes(&self) -> usize {
+        self.max_chunk_bytes
     }
 }
 
