@@ -1,10 +1,15 @@
 #![forbid(unsafe_code)]
 
+use level_09_crypto_pqc::aead::{
+    DEFAULT_MAX_WRAPPED_DEK_LEN, FixedBuf, KekHandle, KekProvider, KmsError, SecretKey,
+};
 use level_09_crypto_pqc::binary_vm::{
     ELF64_HEADER_LEN, ELF64_PHDR_MIN_SIZE, MAX_CODE_LEN, MAX_EMIT, MAX_STACK, OP_ADD, OP_HALT,
     OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_LOAD, OP_PUSH_U8, OP_STORE, OP_SUB, PF_R, PF_W, PF_X, PT_LOAD,
 };
-use level_09_fuzz::{fuzz_differential_binary, fuzz_parse_binary, fuzz_run_vm, fuzz_tokens};
+use level_09_fuzz::{
+    FuzzKms, fuzz_differential_binary, fuzz_parse_binary, fuzz_run_vm, fuzz_tokens,
+};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 
 #[global_allocator]
@@ -161,6 +166,47 @@ fn assert_tokens_fuzz_steady_state_bounded_allocs() {
     }
 }
 
+fn assert_fuzz_kms_zero_allocs() {
+    let kms = FuzzKms::new([0x5Au8; 32], false, false);
+    let kek = KekHandle::new(7, 3);
+    let dek = SecretKey::new([0x33u8; 32]);
+    let mut wrapped = FixedBuf::<DEFAULT_MAX_WRAPPED_DEK_LEN>::new();
+
+    for _ in 0..32 {
+        let (wrap_res, wrap_delta) =
+            ALLOC.measure_allocs(|| kms.wrap_dek_into(&kek, &dek, &mut wrapped));
+        wrap_res.expect("FuzzKms::wrap_dek_into must succeed");
+        assert_eq!(wrapped.len(), 60);
+        assert_eq!(
+            wrap_delta,
+            AllocDelta::ZERO,
+            "FuzzKms::wrap_dek_into must perform zero heap allocations: {wrap_delta:?}"
+        );
+
+        let (unwrap_res, unwrap_delta) =
+            ALLOC.measure_allocs(|| kms.unwrap_dek(&kek, wrapped.as_bytes()));
+        let unwrapped = unwrap_res.expect("FuzzKms::unwrap_dek must succeed");
+        assert_eq!(unwrapped.as_bytes(), dek.as_bytes());
+        assert_eq!(
+            unwrap_delta,
+            AllocDelta::ZERO,
+            "FuzzKms::unwrap_dek must perform zero heap allocations: {unwrap_delta:?}"
+        );
+    }
+
+    // Tampered wrapped DEK rejection must also perform zero heap allocations.
+    let mut tampered = [0u8; 60];
+    tampered.copy_from_slice(wrapped.as_bytes());
+    tampered[59] ^= 0x01;
+    let (bad_res, bad_delta) = ALLOC.measure_allocs(|| kms.unwrap_dek(&kek, &tampered));
+    assert_eq!(bad_res.unwrap_err(), KmsError::InvalidWrappedDek);
+    assert_eq!(
+        bad_delta,
+        AllocDelta::ZERO,
+        "FuzzKms::unwrap_dek rejecting tampered payload must perform zero heap allocations: {bad_delta:?}"
+    );
+}
+
 /// Runs all level-09-fuzz allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -168,4 +214,5 @@ fn level_09_fuzz_allocation_budgets() {
     assert_fuzz_run_vm_zero_allocs();
     assert_binary_fuzz_steady_state_zero_allocs();
     assert_tokens_fuzz_steady_state_bounded_allocs();
+    assert_fuzz_kms_zero_allocs();
 }

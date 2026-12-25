@@ -424,11 +424,15 @@ println!("gigatoken_slices={}", toks.len());
 
 > **التطبيق الكامل واختبارات حدود 64 بايت:** راجع [`gigatoken.rs`](../examples/level-08-performance/src/gigatoken.rs) (جدولَي Nibble للفئات الأربع مع ترحيل عبر الكتل ومقارنة بايتًا لبايت ضد `tokenize_naive`) وقياسات الإنتاجية في [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs).
 
-### أ.2 الأساس الأمني قبل التقطيع: التحقق المتجهي من UTF-8 بخوارزمية Keiser & Lemire (`3-LUT vpshufb`)
+### أ.2 الأساس الأمني قبل التقطيع: رمز الإثبات `ValidatedUtf8` والتحقق المتجهي (`Keiser & Lemire 3-LUT`)
 
-> **القاعدة الذهبية لـ `gigatoken.rs`:** شغّل **`utf8::validate_utf8_simd`** أولًا على **أي مدخل غير موثوق** قبل تمريره إلى `gigatoken`! لأن قناع الاستمرار `(b as i8) < -64` يطابق `0x80..=0xBF`، فإذا ورد بايت UTF-8 غير صالح مثل `0x80` مباشرةً بعد رقم ASCII (`b"42\x80"`) فإن `gigatoken` سيعتبر `0x80` بايت استمرار (`!cont_mask == 0`) ويُلصقه داخل رمز الرقم نفسه بدل فصله أو رفضه.
+قناع الاستمرار `(b as i8) < -64` في `gigatoken` يطابق `0x80..=0xBF` ويفترض أن المدخل **UTF-8 صالح مسبقًا**. لو وصل بايت غير صالح مثل `0x80` مباشرةً بعد رقم ASCII (`b"42\x80"`) فإن `!cont_mask` سيلصقه داخل الرقم نفسه، كما تفتح بايتات UTF-8 المشوّهة ثغرات تجاوز مرشّحات (مثل ترميزات **Overlong** لـ `/` أو `NUL`) أو خرق ثوابت `&str`.
 
-قناع الاستمرار `(b as i8) < -64` في `gigatoken` يفترض أن المدخل **UTF-8 صالح مسبقًا**؛ أما على مدخلات غير موثوقة، فقبول بايتات UTF-8 مشوّهة يفتح ثغرات تجاوز مرشّحات (مثل ترميزات **Overlong** لـ `/` أو `NUL`) أو خرق ثوابت `&str` في Rust! تحلّ خوارزمية **Keiser & Lemire** (المعتمدة في `simdjson` و `simdutf`) التحقق بأقل من تعليمة واحدة للبايت عبر **مسار سريع لـ ASCII (`movemask == 0`)** وثلاثة جداول بحث 16-بايت (`vpshufb` / 3-LUT):
+لتحويل هذا الشرط من «انضباط يدوي يُنسى» إلى **عقد يفرضه المترجم (`Make Illegal States Unrepresentable`)**، يكشف `utf8.rs` رمز إثبات مختومًا على مستوى الأنواع **`#[repr(transparent)] pub struct ValidatedUtf8<'a>(&'a [u8])`** بلا أي عبء وقت التشغيل.
+
+لا يُبنى هذا الرمز إلا عبر `validate_utf8_simd_checked(&[u8]) -> Result<ValidatedUtf8<'_>, Utf8Error>` أو `ValidatedUtf8::from(&str)`، بينما تطلب كل دوال `tokenize_*` في `gigatoken.rs` قيمة `ValidatedUtf8<'_>` فترفض شرائح `&[u8]` الخام وقت الترجمة (`E0308`).
+
+تحلّ خوارزمية **Keiser & Lemire** (المعتمدة في `simdjson` و `simdutf`) التحقق بأقل من تعليمة واحدة للبايت عبر **مسار سريع لـ ASCII (`movemask == 0`)** وثلاثة جداول بحث 16-بايت (`vpshufb` / 3-LUT):
 
 - **تحسين الدفعات 64-بايت في `simdutf` لإنتاجية ASCII:** في الإنتاج، تدمج **`simdutf`** متجهَين من 32 بايت (كتلة **64 بايت** كاملة) عبر عملية `OR` واحدة (`_mm256_or_si256(v0, v1)`) قبل فحص `movemask == 0`؛ وبذلك تتجاوز كتل ASCII الصرفة بعملية فحص واحدة لكل 64 بايت فتتضاعف إنتاجية التحقق على النصوص الإنجليزية/JSON/الشبكية دون دخول مسار 3-LUT إلا عند ظهور بايت غير ASCII.
 
@@ -482,7 +486,7 @@ println!("keiser_lemire_3lut_utf8_ok");
 // keiser_lemire_3lut_utf8_ok
 ```
 
-> **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd` و `validate_utf8_portable` واختبارات التطابق مع `std::str::from_utf8`).
+> **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** راجع [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) (`validate_utf8_simd_checked` و `ValidatedUtf8` و `Utf8Error` و `validate_utf8_simd` واختبارات التطابق مع `std::str::from_utf8`).
 
 - **ملاحظة معمارية (`ARM64 NEON` و `simd_ops.rs`):** توفّر الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) مسارَي **`AVX2`** و **`ARM64 NEON`** أصليَّين، وتشترك جميعها في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لرموز القدرات وبدائيات التحميل المطبّعة (`&[u8; 64]`/`&[u8; 32]`/`&[u8; 16]`) فتبقى كل دوال `classify_64` خاليةً من `unsafe`.
 
@@ -536,9 +540,8 @@ println!("cdata_len={}", cdata_slice.len());
 ```
 
 - **التطبيق الكامل وقياسات `criterion`:** راجع [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) (تصنيف AVX2 + المحمول، أقنعة `prefix_xor_u64` للاقتباسات، وترحيل `<![CDATA[`/`]]>`/`<!--`/`-->` عبر حدود 64 بايت) وشغّل [`scanner_benchmarks.rs`](../examples/level-08-performance/benches/scanner_benchmarks.rs) عبر `cargo bench --manifest-path examples/Cargo.toml -p level-08-performance --bench scanner_benchmarks`.
-- **القاعدة الأمنية لـ `simdxml` ضد `XXE` و`Billion-Laughs`:** تجاهل توسعة `DTD` والكيانات (`<!ENTITY ...>`) يمنع تنفيذ **XXE** و**Billion-Laughs** (`XML Bomb`) بالبنية نفسها (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)).
-- **حدّ `<!DOCTYPE ... [...]>` في `simdxml.rs`:** تصريح مثل `<!DOCTYPE foo [ <!ENTITY a "x"> ]>` يحتوي على `>` داخلية فتُغلِقها المرحلة 1 كـ `StartTag` وتُفسد **تأطير الشريط المسطّح (`Flat Tape Framing`)** لما بعده؛ لذا **يجب على المرحلة 2 رفض `<!DOCTYPE` و`<!ENTITY` صراحةً (`Err`)** على أي XML غير موثوق.
-- **عقد إنهاء المرحلة 2 للمدخلات المبتورة (`unclosed`/`unterminated`):** رغم إكمال المرحلة 1 بزمن خطي **`O(n)`** دون `panic!`، **يجب على المرحلة 2 إرجاع `Err`** عند بقاء أي نص أو وسم أو تعليق أو `CDATA` غير مغلق عند نهاية الملف (`prev_in_string != 0` في JSON أو `<tag`/`<!--` غير مُنهى في XML).
+- **القاعدة الأمنية لـ `simdxml` ضد XXE و Billion-Laughs وتصاريح DTD:** يرفض [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) تصاريح `<!DOCTYPE` و `<!ENTITY` (بغض النظر عن حالة أحرف ASCII) فورًا بخطأ `XmlScanError::ForbiddenDoctypeOrEntity` قبل أن تفسد `>` الداخلية تأطير الشريط المسطّح، ما يسدّ ثغرات **XXE** و **Billion-Laughs** بالبنية نفسها (راجع [6.4](../level-06-web-and-application-security/04-injection-xss-file-upload-and-parsing.md)).
+- **الإنهاء المغلق على الفشل عند نهاية الملف (Fail-Closed EOF):** تحافظ الحلقات الساخنة على تصنيف 64 بايت بلا تفرّع، ثم تتحقق خطوة الإنهاء من إغلاق كل البنى: تعيد [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) خطأ `JsonScanError::UnclosedString`، وتعيد [`simdxml.rs`](../examples/level-08-performance/src/simdxml.rs) أخطاء `XmlScanError::UnclosedTag` أو `UnclosedCData` أو `UnclosedComment` مع تفريغ الشريط وبصفر تخصيص كومة.
 
 | المحلّل | المرحلة 1 (تصنيف 64 بايت) | قناع الحالة بلا تفرّع | المرحلة 2 (مخرج `Flat Tape`) |
 | --- | --- | --- | --- |
@@ -635,8 +638,8 @@ println!("reused_cap={cap}");
 
 - **الخطأ 1 (قناع الذيل):** حشو الذيل بأصفار `[0u8; 64]` ثم نسيان تقنيع النتائج بـ `& valid` (فتُطابق الأصفار الوهمية أو تفسد ترحيل `prev_in_string`).
   - **التصحيح:** قنّع دائمًا نتائج الذيل بـ `valid = (1u64 << rem.len()) - 1` حتى لا تتسرب بتات خارج طول المدخل الفعلي.
-- **الخطأ 2 (التهريب خارج النصوص وحالة `\"` المشوّهة):** تطبيق حالة `escaped` في `scan_naive` عندما `in_string == false` يُسقط `{` في مدخل مشوّه مثل `a\{b}`، بينما تُصدره ماسحات الأقنعة لأن `active_struct = struct_mask & !string_mask` لا يُقنّع بـ `!escaped`.
-  - **التصحيح والحد المعماري:** احصر `\` داخل `in_string == true` في الماسح المرجعي. عند ورود **`\"` خارج نص** (`[b'\\', b'"', b'{']` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs))، تحسب المرحلة 1 `escaped_mask` قبل `in_string`؛ لا يؤثر ذلك على أي JSON صالح، ويؤكد القاعدة: **لا تعتمد على المرحلة 1 دون تحقق المرحلة 2 على مدخل غير موثوق**.
+- **الخطأ 2 (التهريب خارج النصوص والإنهاء الصامت لـ `EOF`):** إسقاط الرموز الهيكلية مثل `{` بعد `\` خارج نص (`a\{b}`) أو تجاهل بقاء `in_string == true` عند نهاية الملف يخلق تفاوتًا بين الماسح المرجعي وماسحات الأقنعة ويقبل مدخلات مبتورة بصمت.
+  - **التصحيح:** قنّع علامات الاقتباس وحدها بـ `!escaped` (`unescaped_quotes`) دون حجب الرموز الهيكلية (`active_struct = struct_mask & !string_mask`)، وأنهِ المسح دائمًا عبر `Result<..., JsonScanError>` في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) لرفض أي نص غير مغلق عند نهاية الملف.
 - **الخطأ 3 (صيغة Mycroft في `byte_lane_mask_u64` دون حماية الاستلاف):** استخدام `x.wrapping_sub(LO) & !x & HI`؛ فيُضيء استلاف البايت المطابق بتًا كاذبًا على `target ^ 1` المجاور (مثل `-` بعد `,` في `[1,-2]` أو `#` بعد `"` في `{"a":"#{"}`).
   - **التصحيح:** استخدم الصيغة الخالية من الاستلاف `!(((x & MASK_7F) + MASK_7F) | x | MASK_7F)`، وأعد التحقق من البايت الفعلي في المرحلة 2 (`Option<TokenKind>`) كخط دفاع ثانٍ.
 

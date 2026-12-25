@@ -40,18 +40,20 @@ fn assert_all_xml_scanners_match(input: &[u8]) {
     }
 
     // التحقق أن جميع شرائح الشريط المسطّح صفرية النسخ وتشير مباشرة إلى داخل `input`
-    let base_ptr = input.as_ptr() as usize;
-    let end_ptr = base_ptr + input.len();
-    for tok in &simd {
-        let p = tok.slice.as_ptr() as usize;
-        assert!(p >= base_ptr && p + tok.slice.len() <= end_ptr);
+    if let Ok(tape) = &simd {
+        let base_ptr = input.as_ptr() as usize;
+        let end_ptr = base_ptr + input.len();
+        for tok in tape {
+            let p = tok.slice.as_ptr() as usize;
+            assert!(p >= base_ptr && p + tok.slice.len() <= end_ptr);
+        }
     }
 }
 
 #[test]
 fn handles_empty_and_unaligned_tail_lengths() {
-    assert!(scan_xml_naive(b"").is_empty());
-    assert!(scan_xml_simd(b"").is_empty());
+    assert!(scan_xml_naive(b"").unwrap().is_empty());
+    assert!(scan_xml_simd(b"").unwrap().is_empty());
     assert_all_xml_scanners_match(b"");
 
     let samples: &[&[u8]] = &[
@@ -83,7 +85,7 @@ fn masks_out_tags_inside_cdata_comments_and_quoted_attributes() {
     let input = br#"<doc a="1>2" b='it"s>ok'><!-- <ignored> <![CDATA[no]]> -->hi<![CDATA[<fake attr="1">]]c]]>done</doc>"#;
     assert_all_xml_scanners_match(input);
 
-    let tape = scan_xml_simd(input);
+    let tape = scan_xml_simd(input).unwrap();
     let kinds_and_slices: Vec<(XmlTokenKind, &[u8])> =
         tape.iter().map(|t| (t.kind, t.slice)).collect();
     assert_eq!(
@@ -316,7 +318,7 @@ fn delimiter_carry_detects_split_comment_delimiters_across_blocks() {
 fn large_xml_payload_parity() {
     let payload = sample_xml_payload(256);
     assert_all_xml_scanners_match(&payload);
-    let tape = scan_xml_simd(&payload);
+    let tape = scan_xml_simd(&payload).unwrap();
     assert!(tape.iter().any(|t| t.kind == XmlTokenKind::StartTag));
     assert!(tape.iter().any(|t| t.kind == XmlTokenKind::EndTag));
     assert!(tape.iter().any(|t| t.kind == XmlTokenKind::Text));
@@ -353,7 +355,7 @@ fn pure_text_multiblock_fast_path_and_closing_carry_reset_parity() {
     cdata_carry.extend_from_slice(&[b'a'; 64]); // كتلة 1: structural == 0
     cdata_carry.extend_from_slice(b">still_inside_cdata]]><after/>");
     assert_all_xml_scanners_match(&cdata_carry);
-    let cdata_tape = scan_xml_simd(&cdata_carry);
+    let cdata_tape = scan_xml_simd(&cdata_carry).unwrap();
     assert_eq!(cdata_tape.len(), 2);
     assert_eq!(cdata_tape[0].kind, XmlTokenKind::CData);
     assert!(cdata_tape[0].slice.ends_with(b">still_inside_cdata"));
@@ -369,7 +371,7 @@ fn pure_text_multiblock_fast_path_and_closing_carry_reset_parity() {
     comment_carry.extend_from_slice(&[b'b'; 64]); // كتلة 1: structural == 0
     comment_carry.extend_from_slice(b">still_inside_comment--><ok/>");
     assert_all_xml_scanners_match(&comment_carry);
-    let comment_tape = scan_xml_simd(&comment_carry);
+    let comment_tape = scan_xml_simd(&comment_carry).unwrap();
     assert_eq!(comment_tape.len(), 2);
     assert_eq!(comment_tape[0].kind, XmlTokenKind::Comment);
     assert!(comment_tape[0].slice.ends_with(b">still_inside_comment"));
@@ -382,7 +384,7 @@ fn xml_span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
     assert_eq!(std::mem::size_of::<XmlTokenSpan>(), 24);
 
     let payload = sample_xml_payload(16);
-    let expected = scan_xml_naive(&payload);
+    let expected = scan_xml_naive(&payload).unwrap();
 
     let mut spans = XmlSpanTape::with_capacity(expected.len() + 16);
     let initial_cap = spans.capacity();
@@ -392,7 +394,7 @@ fn xml_span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
         scan_xml_simd_portable_into,
         scan_xml_simd_into,
     ] {
-        scan_fn(&payload, &mut spans);
+        scan_fn(&payload, &mut spans).unwrap();
         let reconstructed: XmlTape<'_> = spans
             .iter()
             .map(|s| s.to_token(&payload).expect("valid span"))
@@ -401,7 +403,7 @@ fn xml_span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
         assert_eq!(spans.capacity(), initial_cap);
     }
 
-    scan_xml_simd_into(b"", &mut spans);
+    scan_xml_simd_into(b"", &mut spans).unwrap();
     assert!(spans.is_empty());
     assert_eq!(spans.capacity(), initial_cap);
 }
@@ -410,7 +412,7 @@ fn xml_span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
 fn xml_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
     let input = b"<item><![CDATA[raw]]></item>";
     let mut spans = XmlSpanTape::new();
-    scan_xml_simd_into(input, &mut spans);
+    scan_xml_simd_into(input, &mut spans).unwrap();
     let cdata = spans[1];
     assert_eq!(cdata.slice(input), Some(&b"raw"[..]));
     // مدخل مبتور يرجع None دون panic
@@ -425,4 +427,48 @@ fn xml_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
     let overflow_len = XmlTokenSpan::new(XmlTokenKind::Comment, 0, usize::MAX);
     assert_eq!(overflow_len.slice(input), None);
     assert_eq!(overflow_len.to_token(input), None);
+}
+
+#[test]
+fn rejects_forbidden_doctype_entity_and_unclosed_constructs_across_all_paths() {
+    let dtd_cases: &[(&[u8], usize)] = &[
+        (br#"<!DOCTYPE foo [ <!ENTITY a "x"> ]><r/>"#, 0),
+        (b"<ok/><!doctype html>", 5),
+        (b"prefix<!EnTiTy x \"y\">", 6),
+        (b"<!ENTITY lol \"lol\">", 0),
+    ];
+    let mut spans = XmlSpanTape::with_capacity(8);
+    for &(input, pos) in dtd_cases {
+        let err = XmlScanError::ForbiddenDoctypeOrEntity { pos };
+        assert_eq!(scan_xml_naive(input), Err(err));
+        assert_eq!(scan_xml_simd_portable(input), Err(err));
+        assert_eq!(scan_xml_simd(input), Err(err));
+        assert_eq!(scan_xml_simd_into(input, &mut spans), Err(err));
+        assert!(spans.is_empty(), "tape must be cleared on error");
+        assert_all_xml_scanners_match(input);
+    }
+
+    let eof_cases: &[(&[u8], XmlScanError)] = &[
+        (
+            b"<ok/><unclosed attr=\"1\"",
+            XmlScanError::UnclosedTag { open_pos: 5 },
+        ),
+        (
+            b"<ok/><!-- trailing",
+            XmlScanError::UnclosedComment { open_pos: 5 },
+        ),
+        (b"<!-->", XmlScanError::UnclosedComment { open_pos: 0 }),
+        (
+            b"<ok/><![CDATA[raw",
+            XmlScanError::UnclosedCData { open_pos: 5 },
+        ),
+    ];
+    for &(input, err) in eof_cases {
+        assert_eq!(scan_xml_naive(input), Err(err));
+        assert_eq!(scan_xml_simd_portable(input), Err(err));
+        assert_eq!(scan_xml_simd(input), Err(err));
+        assert_eq!(scan_xml_simd_into(input, &mut spans), Err(err));
+        assert!(spans.is_empty(), "tape must be cleared on EOF error");
+        assert_all_xml_scanners_match(input);
+    }
 }

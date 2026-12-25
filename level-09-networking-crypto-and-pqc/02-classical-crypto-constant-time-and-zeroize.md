@@ -189,7 +189,7 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 | المقارنة ثابتة الزمن والتصفير | Constant-Time + Zeroize | **`subtle`** + **`zeroize`** (`ZeroizeOnDrop`) |
 
 - **تطبيق عملي قابل للتشغيل في [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/):**
-  - اختبر `AES-256-GCM` أحادي اللقطة في [`src/aead/oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs) وبدائيات `SecretKey`/`SecretBuffer`/المقارنة ثابتة الزمن في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs).
+  - اختبر `AES-256-GCM` أحادي اللقطة (المخصِّص والموضعي بصفر تخصيص عبر `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` و `SecretStackBuf`) في [`src/aead/oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs)، وبدائيات `SecretKey`/`SecretBuffer`/المقارنة ثابتة الزمن في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs).
   - راجع قنوات الجلسة `AeadSealer`/`AeadOpener` في [`src/aead/session.rs`](../examples/level-09-crypto-pqc/src/aead/session.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق `ct_eq` و`ct_select` و`zeroize_bytes` وحجب `Debug` في `SecretBuf<N>` بصفر تبعيات (للتدريب قبل استخدام `subtle` و`zeroize` في الإنتاج) في [`ex-09-constant-time`](../exercises/ex-09-constant-time/src/lib.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
@@ -691,7 +691,11 @@ let aad_len = with_envelope_aad(1, 2, &[0xAA; 32], b"rec-1", b"wrapped", <[u8]>:
 assert_eq!(aad_len, 19 + 56 + 5 + 7);
 ```
 
-**3. عقد `KekProvider` وهيكل الغلاف المختوم (`SealedEnvelope`):** بدل إرجاع `Vec<u8>` أو إسقاط تفاصيل فشل `KMS` في نص ثابت `&'static str`، تكتب `wrap_dek_into` المفتاح المغلَّف داخل `FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>` (1024 بايت) بصفر تخصيص كومة وتعيد `#[non_exhaustive] KmsError`.
+**3. عقد `KekProvider` والتغليف الموضعي على المكدس (`SecretStackBuf`) وهيكل الغلاف المختوم (`SealedEnvelope`):** بدل إرجاع `Vec<u8>` أو إسقاط تفاصيل فشل `KMS` في نص ثابت `&'static str`، تكتب `wrap_dek_into` المفتاح المغلَّف داخل `FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>` (1024 بايت) بصفر تخصيص كومة وتعيد `#[non_exhaustive] KmsError`.
+
+وعندما يحتاج مزوّد `KekProvider` إلى تغليف مفتاح البيانات (DEK) بطول 32 بايت محليًا عبر `AES-256-GCM` دون بناء `AeadSealer` مؤقت أو حجز `Vec<u8>` على الكومة، توفّر [`src/aead/oneshot.rs`](../examples/level-09-crypto-pqc/src/aead/oneshot.rs) دالتَي **`seal_aes_256_gcm_in_place`** و **`open_aes_256_gcm_in_place`** فوق **`SecretStackBuf<N>`**.
+
+يطبّق `SecretStackBuf` التصفير التلقائي (`ZeroizeOnDrop`) وحجب `Debug` وواجهة `aes_gcm::aead::Buffer` دون `Clone`/`PartialEq`، ليحقق صفر تخصيص كومة (`AllocDelta::ZERO`) مع استهلاك `AesGcmOutboundNonce` بالملكية وفحص `AES_GCM_TAG_LEN` المغلق على الفشل.
 
 يُمرَّر `KmsError` عبر `EnvelopeError::KmsFailed(KmsError)` دون فقدان سبب الفشل (هل المفتاح غير متاح أم أن المخزن المؤقت أصغر من المطلوب أم أن الخادم الخلفي متوقف).
 

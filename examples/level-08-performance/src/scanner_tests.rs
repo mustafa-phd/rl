@@ -87,8 +87,8 @@ fn branchless_escape_mask_u8_matches_scalar_reference_exhaustively() {
 
 #[test]
 fn handles_empty_and_unaligned_tail_lengths() {
-    assert!(scan_swar(b"").is_empty());
-    assert!(scan_simd(b"").is_empty());
+    assert!(scan_swar(b"").unwrap().is_empty());
+    assert!(scan_simd(b"").unwrap().is_empty());
     assert_all_scanners_match(b"");
 
     let samples: &[&[u8]] = &[
@@ -115,7 +115,7 @@ fn handles_empty_and_unaligned_tail_lengths() {
 fn ignores_structural_bytes_inside_strings_and_zero_copy_slices() {
     let input = br#"{"k":"{a:[1,2]:3}","x":[1,2]}"#;
     assert_all_scanners_match(input);
-    let tape = scan_simd(input);
+    let tape = scan_simd(input).unwrap();
 
     let strings: Vec<&[u8]> = tape
         .iter()
@@ -188,10 +188,10 @@ fn backslashes_outside_strings_preserve_structural_parity() {
             slice: &input[4..5],
         },
     ];
-    assert_eq!(scan_naive(input), expected);
-    assert_eq!(scan_swar(input), expected);
-    assert_eq!(scan_simd_portable(input), expected);
-    assert_eq!(scan_simd(input), expected);
+    assert_eq!(scan_naive(input).unwrap(), expected);
+    assert_eq!(scan_swar(input).unwrap(), expected);
+    assert_eq!(scan_simd_portable(input).unwrap(), expected);
+    assert_eq!(scan_simd(input).unwrap(), expected);
 
     // شرطات مائلة خارج النصوص على حدود كتل 8 بايت و 64 بايت متبوعة برموز هيكلية
     for boundary in [7usize, 8, 62, 63, 64] {
@@ -208,7 +208,7 @@ fn backslashes_outside_strings_preserve_structural_parity() {
 fn swar_and_simd_match_naive_on_large_payload() {
     let payload = sample_json_payload(256);
     assert_all_scanners_match(&payload);
-    assert!(!scan_simd(&payload).is_empty());
+    assert!(!scan_simd(&payload).unwrap().is_empty());
 }
 
 #[test]
@@ -275,10 +275,10 @@ fn handles_negative_numbers_after_commas_without_false_positive_comma() {
             slice: &input[5..6],
         },
     ];
-    assert_eq!(scan_naive(input), expected);
-    assert_eq!(scan_swar(input), expected);
-    assert_eq!(scan_simd_portable(input), expected);
-    assert_eq!(scan_simd(input), expected);
+    assert_eq!(scan_naive(input).unwrap(), expected);
+    assert_eq!(scan_swar(input).unwrap(), expected);
+    assert_eq!(scan_simd_portable(input).unwrap(), expected);
+    assert_eq!(scan_simd(input).unwrap(), expected);
 
     let more_negatives = br#"[-1,-2,-3,{"n":-42,"arr":[0,-9,-10]}]"#;
     assert_all_scanners_match(more_negatives);
@@ -317,10 +317,10 @@ fn handles_hash_after_quote_without_leaking_inner_structural_tokens() {
             slice: &input[9..10],
         },
     ];
-    assert_eq!(scan_naive(input), expected);
-    assert_eq!(scan_swar(input), expected);
-    assert_eq!(scan_simd_portable(input), expected);
-    assert_eq!(scan_simd(input), expected);
+    assert_eq!(scan_naive(input).unwrap(), expected);
+    assert_eq!(scan_swar(input).unwrap(), expected);
+    assert_eq!(scan_simd_portable(input).unwrap(), expected);
+    assert_eq!(scan_simd(input).unwrap(), expected);
 
     let more_cases: &[&[u8]] = &[
         br###"{"a":"#{,}","b":"##[]:"}"###,
@@ -339,7 +339,8 @@ fn stage2_defense_in_depth_ignores_non_structural_bytes() {
     let mut state = BlockState64::new(&mut sink);
     let bogus_struct_mask = (1u64 << 0) | (1u64 << 2) | (1u64 << 3) | (1u64 << 5);
     state.process_masks(0, 0, bogus_struct_mask, (1u64 << input.len()) - 1, 0, input);
-    assert_eq!(sink.into_tape(), scan_naive(input));
+    state.finish().unwrap();
+    assert_eq!(sink.into_tape(), scan_naive(input).unwrap());
 }
 
 #[test]
@@ -348,7 +349,7 @@ fn span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
     assert_eq!(std::mem::size_of::<TokenSpan>(), 24);
 
     let payload = sample_json_payload(16);
-    let expected = scan_naive(&payload);
+    let expected = scan_naive(&payload).unwrap();
 
     let mut spans = TokenSpanTape::with_capacity(expected.len() + 16);
     let initial_cap = spans.capacity();
@@ -359,7 +360,7 @@ fn span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
         scan_simd_portable_into,
         scan_simd_into,
     ] {
-        scan_fn(&payload, &mut spans);
+        scan_fn(&payload, &mut spans).unwrap();
         let reconstructed: Tape<'_> = spans
             .iter()
             .map(|s| s.to_token(&payload).expect("valid span"))
@@ -369,7 +370,7 @@ fn span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
     }
 
     // مسح مدخل فارغ يجب أن يفرّغ الشريط دون فقدان السعة المحجوزة
-    scan_simd_into(b"", &mut spans);
+    scan_simd_into(b"", &mut spans).unwrap();
     assert!(spans.is_empty());
     assert_eq!(spans.capacity(), initial_cap);
 }
@@ -378,7 +379,7 @@ fn span_tape_into_apis_match_scalar_oracle_and_preserve_capacity() {
 fn token_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
     let input = br#"{"key":"value"}"#;
     let mut spans = TokenSpanTape::new();
-    scan_simd_into(input, &mut spans);
+    scan_simd_into(input, &mut spans).unwrap();
     let value_span = spans[3];
     assert_eq!(value_span.slice(input), Some(&b"value"[..]));
     // مدخل مبتور أو غير مطابق يرجع None دون panic
@@ -397,6 +398,26 @@ fn token_span_checked_slice_returns_none_on_mismatched_or_overflowing_inputs() {
     let oob_struct = TokenSpan::new(TokenKind::LBrace, input.len(), 1);
     assert_eq!(oob_struct.slice(input), None);
     assert_eq!(oob_struct.to_token(input), None);
+}
+
+#[test]
+fn rejects_unclosed_trailing_json_strings_across_all_scanners() {
+    let mut spans = TokenSpanTape::with_capacity(8);
+    let cases: &[(&[u8], usize)] = &[
+        (b"\"abc", 0),
+        (br#"{"unterminated":"{,}"#, 16),
+        (br#"{"ok":"done","broken":"trailing\"quote"#, 22),
+    ];
+    for &(input, open_pos) in cases {
+        let err = JsonScanError::UnclosedString { open_pos };
+        assert_eq!(scan_naive(input), Err(err));
+        assert_eq!(scan_swar(input), Err(err));
+        assert_eq!(scan_simd_portable(input), Err(err));
+        assert_eq!(scan_simd(input), Err(err));
+        assert_eq!(scan_simd_into(input, &mut spans), Err(err));
+        assert!(spans.is_empty(), "tape must be cleared on EOF error");
+        assert_all_scanners_match(input);
+    }
 }
 
 #[test]

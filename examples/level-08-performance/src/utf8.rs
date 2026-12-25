@@ -343,6 +343,84 @@ fn validate_utf8_neon(_token: crate::simd_ops::NeonToken, input: &[u8]) -> bool 
     tail_state.finish()
 }
 
+use std::fmt;
+
+/// خطأ يفيد بأن شريحة البايتات لا تشكّل تسلسل `UTF-8` صالحًا وفق RFC 3629.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Utf8Error;
+
+impl fmt::Display for Utf8Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid UTF-8 byte sequence")
+    }
+}
+
+impl std::error::Error for Utf8Error {}
+
+/// رمز إثبات صفري الكلفة (`#[repr(transparent)]`) يشهد وقت الترجمة بأن الشريحة الداخلية
+/// هي `UTF-8` صالحة بالكامل (بُنيت عبر [`validate_utf8_simd_checked`] أو [`From<&str>`]).
+///
+/// الحقل الداخلي خاص عمدًا لمنع بناء الرمز من بايتات خام غير مفحوصة خارج وحدة `utf8`:
+///
+/// ```compile_fail,E0451
+/// use level_08_performance::utf8::ValidatedUtf8;
+///
+/// // ❌ خطأ ترجمة E0451: الحقل الداخلي خاص ولا يمكن تزوير إثبات UTF-8 من بايتات خام
+/// let _forged = ValidatedUtf8 { 0: b"123\x80" };
+/// ```
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidatedUtf8<'a>(&'a [u8]);
+
+impl<'a> ValidatedUtf8<'a> {
+    /// يعيد شريحة البايتات المحقَّقة بزمن `O(1)` دون نسخ.
+    #[inline]
+    pub const fn as_bytes(&self) -> &'a [u8] {
+        self.0
+    }
+
+    /// يعيد الشريحة كـ `&'a str` بزمن `O(1)` دون إعادة مسح، استنادًا إلى إثبات صلاحية `UTF-8`.
+    #[inline]
+    pub fn as_str(&self) -> &'a str {
+        // SAFETY: الحقل الداخلي `self.0` خاص تمامًا، ولا يمكن إنشاء `ValidatedUtf8` إلا من `&str`
+        // أو بعد نجاح `validate_utf8_simd(input)` (خوارزمية Keiser-Lemire 3-LUT المطابقة لـ `std::str::from_utf8`).
+        unsafe { std::str::from_utf8_unchecked(self.0) }
+    }
+
+    /// طول الشريحة بالبايت.
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// يعيد `true` إذا كانت الشريحة فارغة.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<'a> From<&'a str> for ValidatedUtf8<'a> {
+    #[inline]
+    fn from(value: &'a str) -> Self {
+        Self(value.as_bytes())
+    }
+}
+
+impl<'a> AsRef<[u8]> for ValidatedUtf8<'a> {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl<'a> AsRef<str> for ValidatedUtf8<'a> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 /// التحقق السريع من صلاحية UTF-8 مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
 /// أو **ARM64 NEON** (`aarch64` بـ `vqtbl1q_u8` و `vextq_u8`) وفق خوارزمية Keiser-Lemire 3-LUT،
 /// مع مسار احتياطي محمول مطابق لجميع المعماريات.
@@ -353,4 +431,23 @@ pub fn validate_utf8_simd(input: &[u8]) -> bool {
         fallback: validate_utf8_portable(input),
         args: (input)
     )
+}
+
+/// يتحقق من صلاحية `UTF-8` بمسار SIMD المتجهي ويعيد رمز الإثبات [`ValidatedUtf8`] عند النجاح
+/// أو [`Utf8Error`] عند وجود أي بايت أو تسلسل غير صالح.
+///
+/// ```
+/// use level_08_performance::utf8::{Utf8Error, validate_utf8_simd_checked};
+///
+/// let ok = validate_utf8_simd_checked("مرحبا 2026!".as_bytes()).unwrap();
+/// assert_eq!(ok.as_str(), "مرحبا 2026!");
+/// assert_eq!(validate_utf8_simd_checked(b"123\x80"), Err(Utf8Error));
+/// ```
+#[inline]
+pub fn validate_utf8_simd_checked<'a>(input: &'a [u8]) -> Result<ValidatedUtf8<'a>, Utf8Error> {
+    if validate_utf8_simd(input) {
+        Ok(ValidatedUtf8(input))
+    } else {
+        Err(Utf8Error)
+    }
 }

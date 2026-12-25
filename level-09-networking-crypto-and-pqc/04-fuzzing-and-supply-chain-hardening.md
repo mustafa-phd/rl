@@ -19,7 +19,7 @@
 عند اختبار بروتوكول معقّد (شجرة AST، آلة حالة TCP/TLS، أو أوامر قاعدة بيانات)، يضيع 99% من وقت الـ Fuzzer الخام (`&[u8]`) في بايتات ترفضها أول طبقة (Magic Bytes أو Checksum أو طول الإطار). تحوّل **`arbitrary`** تيار `libFuzzer` عبر `Unstructured` إلى أنواع Rust صالحة البنية (`struct`/`enum`) ليصل الفاحص إلى أعماق آلة الحالة، مع إبقاء هدف `&[u8]` منفصلًا لاختبار المحلّل الخام.
 - **اختراق جدار الـ MAC التشفيري (`256-bit`) بمفاتيح اختبار:**
   - **مشكلة المدخلات الخام:** في دوال التحقق المصادَق مثل `JWS HS256` (`HMAC-SHA256`) و `PASETO v4.local` (`BLAKE2b-256`)، يرفض فحص الوسم المدخلات العشوائية باحتمال فشل شبه يقيني ($1 - 2^{-256}$) قبل وصولها إلى محلّل JSON أو قواعد الصلاحية الزمنية (`exp`/`nbf`/`leeway`) أو فك تشفير `XChaCha20`.
-  - **الحل المهيكَل:** يبني الهدف الواعي بالبنية الترويسة والحمولة والسياسة من `Unstructured` ثم يوقّعها أو يختمها بمفتاح اختبار حتمي قبل استدعاء دالة التحقق؛ بذلك يختبر المسار الخام متانة الصيغة السلكية بينما يخترق المسار المهيكَل جدار الـ MAC إلى عمق المحلّل والسياسة (راجع `fuzz_tokens` و `fuzz_read_bounded_frame` و `fuzz_pqc_kdf` في حزمة `examples/level-09-fuzz`).
+  - **الحل المهيكَل بصفر تخصيص:** يبني الهدف الترويسة والحمولة من `Unstructured` ثم يوقّعها أو يختمها بمفتاح اختبار حتمي قبل التحقق. في `fuzz_envelope_encryption` يغلّف `FuzzKms` المفتاح ويفكّه موضعيًا على المكدس عبر `SecretStackBuf` و `seal_aes_256_gcm_in_place` و `open_aes_256_gcm_in_place` بصفر تخصيص (`AllocDelta::ZERO`) وتصفير تلقائي (`ZeroizeOnDrop`)؛ راجع `fuzz_tokens` و `fuzz_read_bounded_frame` في `examples/level-09-fuzz`.
 
 ### القواميس (`-dict=`)، تقليص الـ Corpus (`cmin`/`tmin`)، والاختبار التفاضلي (`Differential Fuzzing`)
 - **القواميس (`-dict=tokens.dict`):** ملف نصي يحتوي رموز البروتوكول الثابتة (مثل `"\x7fELF"`, `"GET "`, `"HTTP/1.1"`)؛ يحقنها الـ Fuzzer مباشرة أثناء التحوير لقفز عشرات الخطوات نحو المسارات العميقة.
@@ -304,7 +304,7 @@ afl::fuzz!(|data: &[u8]| {
 | **متى تختاره؟** | الخيار الافتراضي لمكتبات Rust النقية والاختبار الواعي بالبنية وCI | عند تقييد بيئتك بـ `stable` أو تشغيل حملات طويلة على محلّلات معقدة/FFI |
 
 - **تطبيق عملي قابل للتشغيل على Rust المستقر في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):**
-  - استعرض أهداف الاختبار الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) لـ `framing.rs` و`aead.rs` و`pqc.rs` و`tokens.rs`.
+  - استعرض أهداف الاختبار الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) لـ `framing.rs` و `aead.rs` (بما فيه `FuzzKms` الموضعي عديم التخصيص مع إثبات `AllocDelta::ZERO` في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs`.
   - راجع أهداف المحلّلات والـ VM في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_pe.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_pe.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
   - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) و[`oracles_pe.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_pe.rs) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.

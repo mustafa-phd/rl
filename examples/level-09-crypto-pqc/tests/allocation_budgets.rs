@@ -2,8 +2,9 @@
 
 use level_09_crypto_pqc::aead::{
     AES_GCM_TAG_LEN, AeadError, AeadSealer, DEFAULT_MAX_PLAINTEXT_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN,
-    FixedBuf, KekHandle, KekProvider, KmsError, PeerRole, SecretKey, SecretKeyBytes,
-    derive_directional_channels_with_limit, open_record, seal_record,
+    FixedBuf, KekHandle, KekProvider, KmsError, NonceSequence, PeerRole, SecretKey, SecretKeyBytes,
+    SecretStackBuf, derive_directional_channels_with_limit, derive_inbound_nonce,
+    open_aes_256_gcm_in_place, open_record, seal_aes_256_gcm_in_place, seal_record,
 };
 use level_09_crypto_pqc::binary_vm::{
     BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, ELF64_PHDR_MIN_SIZE, Elf64ProgramHeader,
@@ -760,6 +761,67 @@ fn assert_binary_header_parsers_and_display_zero_allocs() {
     );
 }
 
+fn assert_oneshot_in_place_zero_allocs() {
+    let key = SecretKey::new([0x5Au8; 32]);
+    let iv = [0x17u8; 12];
+    let aad = b"oneshot-in-place-zero-alloc-aad";
+    let plaintext = [0xC3u8; 32];
+    let mut seq = NonceSequence::new(SecretKeyBytes::new(iv));
+    let mut buf = SecretStackBuf::<{ 32 + AES_GCM_TAG_LEN }>::new();
+
+    for expected_seq in 0..32u64 {
+        let (out_nonce, s) = seq.next_nonce().expect("nonce sequence must succeed");
+        assert_eq!(s, expected_seq);
+        buf.clear();
+        buf.try_extend_from_slice(&plaintext).unwrap();
+
+        let (seal_res, seal_delta) =
+            measure_allocs(|| seal_aes_256_gcm_in_place(&key, out_nonce, aad, &mut buf));
+        seal_res.expect("seal_aes_256_gcm_in_place must succeed");
+        assert_eq!(buf.len(), 32 + AES_GCM_TAG_LEN);
+        assert_eq!(
+            seal_delta,
+            AllocDelta::ZERO,
+            "seal_aes_256_gcm_in_place must perform zero heap allocations: {seal_delta:?}"
+        );
+
+        let inbound = derive_inbound_nonce(&iv, s);
+        let (open_res, open_delta) =
+            measure_allocs(|| open_aes_256_gcm_in_place(&key, &inbound, aad, &mut buf));
+        open_res.expect("open_aes_256_gcm_in_place must succeed");
+        assert_eq!(buf.as_bytes(), plaintext.as_slice());
+        assert_eq!(
+            open_delta,
+            AllocDelta::ZERO,
+            "open_aes_256_gcm_in_place must perform zero heap allocations: {open_delta:?}"
+        );
+    }
+
+    // Fail-closed error paths (short buffer and tampered tag) must also allocate zero bytes.
+    let inbound = derive_inbound_nonce(&iv, 0);
+    buf.clear();
+    buf.try_extend_from_slice(&[0xEEu8; AES_GCM_TAG_LEN - 1])
+        .unwrap();
+    let (short_res, short_delta) =
+        measure_allocs(|| open_aes_256_gcm_in_place(&key, &inbound, aad, &mut buf));
+    assert_eq!(
+        short_res,
+        Err(AeadError::CiphertextTooShort {
+            ciphertext_len: AES_GCM_TAG_LEN - 1,
+            min_ciphertext_len: AES_GCM_TAG_LEN,
+        })
+    );
+    assert_eq!(short_delta, AllocDelta::ZERO);
+
+    buf.clear();
+    buf.try_extend_from_slice(&[0xFFu8; AES_GCM_TAG_LEN])
+        .unwrap();
+    let (auth_res, auth_delta) =
+        measure_allocs(|| open_aes_256_gcm_in_place(&key, &inbound, aad, &mut buf));
+    assert_eq!(auth_res, Err(AeadError::AuthenticationFailed));
+    assert_eq!(auth_delta, AllocDelta::ZERO);
+}
+
 /// Runs all level-09-crypto-pqc allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -769,5 +831,6 @@ fn framing_allocation_budgets() {
     assert_binary_vm_zero_allocs();
     assert_binary_header_parsers_and_display_zero_allocs();
     assert_aead_in_place_zero_allocs();
+    assert_oneshot_in_place_zero_allocs();
     assert_envelope_aad_zero_allocs();
 }

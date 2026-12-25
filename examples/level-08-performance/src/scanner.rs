@@ -2,6 +2,27 @@
 //! مع أقنعة بتّية (`Bitmasks`) وقناع تهريب بلا تفرّع (`simdjson` escape algorithm)
 //! وشريط مسطّح صفري النسخ (`Flat Tape`) — النواة الهندسية وراء `simdjson` و `gigatoken` و `simdxml`.
 
+use std::fmt;
+
+/// أخطاء ماسح JSON الهيكلي المغلق على الفشل (`Fail-Closed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonScanError {
+    /// سلسلة نصية JSON فُتحت بعلامة اقتباس `"` عند الإزاحة `open_pos` ولم تُغلق قبل نهاية المدخل.
+    UnclosedString { open_pos: usize },
+}
+
+impl fmt::Display for JsonScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::UnclosedString { open_pos } => {
+                write!(f, "unclosed JSON string opened at byte {open_pos}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for JsonScanError {}
+
 /// نوع الرمز الهيكلي في الشريط المسطّح (`Flat Tape`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -152,22 +173,28 @@ const STRUCT_KIND_LUT: [Option<TokenKind>; 256] = {
 };
 
 #[inline]
-fn scan_naive_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
+fn scan_naive_sink<S: crate::SpanSink<TokenKind>>(
+    input: &[u8],
+    out: &mut S,
+) -> Result<(), JsonScanError> {
     out.clear();
     let mut in_string = false;
     let mut escaped = false;
     let mut open_quote = 0usize;
 
     for (pos, &b) in input.iter().enumerate() {
+        if escaped {
+            escaped = false;
+            if !in_string && let Some(kind) = structural_kind(b) {
+                out.push_span(kind, pos, 1);
+            }
+            continue;
+        }
+        if b == b'\\' {
+            escaped = true;
+            continue;
+        }
         if in_string {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if b == b'\\' {
-                escaped = true;
-                continue;
-            }
             if b == b'"' {
                 out.push_span(TokenKind::String, open_quote, pos - (open_quote + 1));
                 in_string = false;
@@ -183,18 +210,25 @@ fn scan_naive_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
             out.push_span(kind, pos, 1);
         }
     }
+    if in_string {
+        out.clear();
+        return Err(JsonScanError::UnclosedString {
+            open_pos: open_quote,
+        });
+    }
+    Ok(())
 }
 
 /// خط الأساس الساذج مع إعادة استخدام شريط إزاحات [`TokenSpanTape`] دون تخصيص جديد على الكومة.
-pub fn scan_naive_into(input: &[u8], out: &mut TokenSpanTape) {
-    scan_naive_sink(input, out);
+pub fn scan_naive_into(input: &[u8], out: &mut TokenSpanTape) -> Result<(), JsonScanError> {
+    scan_naive_sink(input, out)
 }
 
 /// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
-pub fn scan_naive(input: &[u8]) -> Tape<'_> {
+pub fn scan_naive(input: &[u8]) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_naive_sink(input, &mut sink);
-    sink.into_tape()
+    scan_naive_sink(input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 /// حالة الترحيل بين كتل 8 بايت في ماسح SWAR.
@@ -258,10 +292,22 @@ impl<'a, S: crate::SpanSink<TokenKind>> SwarState<'a, S> {
             }
         }
     }
+
+    #[inline]
+    fn finish(self) -> Result<(), JsonScanError> {
+        if let Some(open_pos) = self.open_quote {
+            self.out.clear();
+            return Err(JsonScanError::UnclosedString { open_pos });
+        }
+        Ok(())
+    }
 }
 
 #[inline]
-fn scan_swar_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
+fn scan_swar_sink<S: crate::SpanSink<TokenKind>>(
+    input: &[u8],
+    out: &mut S,
+) -> Result<(), JsonScanError> {
     out.clear();
     let mut state = SwarState::new(out);
 
@@ -282,18 +328,19 @@ fn scan_swar_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
             input,
         );
     }
+    state.finish()
 }
 
 /// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع إعادة استخدام شريط إزاحات [`TokenSpanTape`].
-pub fn scan_swar_into(input: &[u8], out: &mut TokenSpanTape) {
-    scan_swar_sink(input, out);
+pub fn scan_swar_into(input: &[u8], out: &mut TokenSpanTape) -> Result<(), JsonScanError> {
+    scan_swar_sink(input, out)
 }
 
 /// الماسح الهيكلي السريع بنمط **SWAR (`u64`)** مع قناع تهريب ونصوص بلا تفرّع وشريط `Tape` مسطّح صفري النسخ.
-pub fn scan_swar(input: &[u8]) -> Tape<'_> {
+pub fn scan_swar(input: &[u8]) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_swar_sink(input, &mut sink);
-    sink.into_tape()
+    scan_swar_sink(input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 /// حالة الترحيل بين كتل 64 بايت في ماسح SIMD (AVX2 أو NEON أو المسار المحمول).
@@ -379,6 +426,15 @@ impl<'a, S: crate::SpanSink<TokenKind>> BlockState64<'a, S> {
             prefix_xor_u64,
         );
     }
+
+    #[inline]
+    fn finish(self) -> Result<(), JsonScanError> {
+        if let Some(open_pos) = self.open_quote {
+            self.out.clear();
+            return Err(JsonScanError::UnclosedString { open_pos });
+        }
+        Ok(())
+    }
 }
 
 /// تصنيف كتلة 64 بايت عبر SWAR محمول (8 كلمات `u64`) لإنتاج أقنعة 64-بت على المعماريات غير الداعمة لـ AVX2.
@@ -407,26 +463,29 @@ fn classify_block_64_portable(block: &[u8; 64]) -> (u64, u64, u64) {
 }
 
 #[inline]
-fn scan_simd_portable_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
+fn scan_simd_portable_sink<S: crate::SpanSink<TokenKind>>(
+    input: &[u8],
+    out: &mut S,
+) -> Result<(), JsonScanError> {
     out.clear();
     let mut state = BlockState64::new(out);
     crate::simd_ops::for_each_block_64!(input, |chunk, valid_mask, base| {
         let (bs_mask, quote_mask, struct_mask) = classify_block_64_portable(chunk);
         state.process_masks(bs_mask, quote_mask, struct_mask, valid_mask, base, input);
     });
+    state.finish()
 }
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) مع إعادة استخدام [`TokenSpanTape`].
-pub fn scan_simd_portable_into(input: &[u8], out: &mut TokenSpanTape) {
-    scan_simd_portable_sink(input, out);
+pub fn scan_simd_portable_into(input: &[u8], out: &mut TokenSpanTape) -> Result<(), JsonScanError> {
+    scan_simd_portable_sink(input, out)
 }
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
-#[cfg(test)]
-fn scan_simd_portable(input: &[u8]) -> Tape<'_> {
+pub fn scan_simd_portable(input: &[u8]) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_simd_portable_sink(input, &mut sink);
-    sink.into_tape()
+    scan_simd_portable_sink(input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 // جدول Nibble مشترك (16 بايت) لتصنيف الرموز الستة { } [ ] : , دفعة واحدة دون أي إيجابيات كاذبة:
@@ -448,7 +507,8 @@ fn scan_simd_avx2_with_sink<S, F>(
     input: &[u8],
     out: &mut S,
     mut prefix_xor_fn: F,
-) where
+) -> Result<(), JsonScanError>
+where
     S: crate::SpanSink<TokenKind>,
     F: FnMut(u64) -> u64,
 {
@@ -495,6 +555,7 @@ fn scan_simd_avx2_with_sink<S, F>(
             &mut prefix_xor_fn,
         );
     });
+    state.finish()
 }
 
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي داخل مصرف `SpanSink`.
@@ -504,8 +565,8 @@ fn scan_simd_avx2_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::Avx2Token,
     input: &[u8],
     out: &mut S,
-) {
-    scan_simd_avx2_with_sink(token, input, out, prefix_xor_u64);
+) -> Result<(), JsonScanError> {
+    scan_simd_avx2_with_sink(token, input, out, prefix_xor_u64)
 }
 
 /// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** داخل مصرف `SpanSink`.
@@ -515,26 +576,32 @@ fn scan_simd_avx2_pclmul_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::Avx2PclmulToken,
     input: &[u8],
     out: &mut S,
-) {
-    scan_simd_avx2_with_sink(token.avx2(), input, out, |mask| token.prefix_xor_u64(mask));
+) -> Result<(), JsonScanError> {
+    scan_simd_avx2_with_sink(token.avx2(), input, out, |mask| token.prefix_xor_u64(mask))
 }
 
 /// المرحلة 1 بـ **AVX2 (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
-fn scan_simd_avx2(token: crate::simd_ops::Avx2Token, input: &[u8]) -> Tape<'_> {
+fn scan_simd_avx2(
+    token: crate::simd_ops::Avx2Token,
+    input: &[u8],
+) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_simd_avx2_sink(token, input, &mut sink);
-    sink.into_tape()
+    scan_simd_avx2_sink(token, input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 /// المرحلة 1 بـ **AVX2 + PCLMULQDQ (`_mm_clmulepi64_si128`)** مع تضمين مباشر لـ `prefix_xor` العتادي داخل الحلقة.
 #[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2,pclmulqdq")]
-fn scan_simd_avx2_pclmul(token: crate::simd_ops::Avx2PclmulToken, input: &[u8]) -> Tape<'_> {
+fn scan_simd_avx2_pclmul(
+    token: crate::simd_ops::Avx2PclmulToken,
+    input: &[u8],
+) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_simd_avx2_pclmul_sink(token, input, &mut sink);
-    sink.into_tape()
+    scan_simd_avx2_pclmul_sink(token, input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 /// الحلقة المشتركة للمرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة عبر 4 متجهات 128-بت)** مع تخصص ثابت لدالة `prefix_xor`:
@@ -547,7 +614,8 @@ fn scan_simd_neon_with_sink<S, F>(
     input: &[u8],
     out: &mut S,
     mut prefix_xor_fn: F,
-) where
+) -> Result<(), JsonScanError>
+where
     S: crate::SpanSink<TokenKind>,
     F: FnMut(u64) -> u64,
 {
@@ -592,6 +660,7 @@ fn scan_simd_neon_with_sink<S, F>(
             &mut prefix_xor_fn,
         );
     });
+    state.finish()
 }
 
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي داخل مصرف `SpanSink`.
@@ -601,8 +670,8 @@ fn scan_simd_neon_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::NeonToken,
     input: &[u8],
     out: &mut S,
-) {
-    scan_simd_neon_with_sink(token, input, out, prefix_xor_u64);
+) -> Result<(), JsonScanError> {
+    scan_simd_neon_with_sink(token, input, out, prefix_xor_u64)
 }
 
 /// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** داخل مصرف `SpanSink`.
@@ -612,30 +681,39 @@ fn scan_simd_neon_pmull_sink<S: crate::SpanSink<TokenKind>>(
     token: crate::simd_ops::NeonPmullToken,
     input: &[u8],
     out: &mut S,
-) {
-    scan_simd_neon_with_sink(token.neon(), input, out, |mask| token.prefix_xor_u64(mask));
+) -> Result<(), JsonScanError> {
+    scan_simd_neon_with_sink(token.neon(), input, out, |mask| token.prefix_xor_u64(mask))
 }
 
 /// المرحلة 1 بـ **ARM64 NEON (64 بايت لكل دورة)** مع `prefix_xor_u64` القياسي.
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon")]
-fn scan_simd_neon(token: crate::simd_ops::NeonToken, input: &[u8]) -> Tape<'_> {
+fn scan_simd_neon(
+    token: crate::simd_ops::NeonToken,
+    input: &[u8],
+) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_simd_neon_sink(token, input, &mut sink);
-    sink.into_tape()
+    scan_simd_neon_sink(token, input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 /// المرحلة 1 بـ **ARM64 NEON + PMULL (`vmull_p64`)** مع تضمين مباشر لـ `prefix_xor` العتادي داخل الحلقة.
 #[cfg(all(test, target_arch = "aarch64"))]
 #[target_feature(enable = "neon,aes")]
-fn scan_simd_neon_pmull(token: crate::simd_ops::NeonPmullToken, input: &[u8]) -> Tape<'_> {
+fn scan_simd_neon_pmull(
+    token: crate::simd_ops::NeonPmullToken,
+    input: &[u8],
+) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_simd_neon_pmull_sink(token, input, &mut sink);
-    sink.into_tape()
+    scan_simd_neon_pmull_sink(token, input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 #[inline]
-fn scan_simd_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
+fn scan_simd_sink<S: crate::SpanSink<TokenKind>>(
+    input: &[u8],
+    out: &mut S,
+) -> Result<(), JsonScanError> {
     crate::simd_ops::dispatch_simd_clmul!(
         avx2_pclmul: scan_simd_avx2_pclmul_sink,
         avx2: scan_simd_avx2_sink,
@@ -643,21 +721,25 @@ fn scan_simd_sink<S: crate::SpanSink<TokenKind>>(input: &[u8], out: &mut S) {
         neon: scan_simd_neon_sink,
         fallback: scan_simd_portable_sink(input, out),
         args: (input, out)
-    );
+    )
 }
 
 /// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع إعادة استخدام شريط إزاحات [`TokenSpanTape`]
 /// وتوجيه تلقائي وقت التشغيل إلى **AVX2 / PCLMULQDQ** (`x86_64`) أو **NEON / PMULL** (`aarch64`).
-pub fn scan_simd_into(input: &[u8], out: &mut TokenSpanTape) {
-    scan_simd_sink(input, out);
+///
+/// مغلق على الفشل: يعيد [`JsonScanError::UnclosedString`] عند وجود سلسلة نصية غير مغلقة عند `EOF`.
+pub fn scan_simd_into(input: &[u8], out: &mut TokenSpanTape) -> Result<(), JsonScanError> {
+    scan_simd_sink(input, out)
 }
 
 /// الماسح الهيكلي فائق السرعة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2 / PCLMULQDQ** (`x86_64`)
 /// أو **NEON / PMULL** (`aarch64`) ومسار احتياطي محمول آمن.
-pub fn scan_simd(input: &[u8]) -> Tape<'_> {
+///
+/// مغلق على الفشل: يعيد [`JsonScanError::UnclosedString`] عند وجود سلسلة نصية غير مغلقة عند `EOF`.
+pub fn scan_simd(input: &[u8]) -> Result<Tape<'_>, JsonScanError> {
     let mut sink = tape_sink(input);
-    scan_simd_sink(input, &mut sink);
-    sink.into_tape()
+    scan_simd_sink(input, &mut sink)?;
+    Ok(sink.into_tape())
 }
 
 /// توليد حمولة JSON حتمية للاختبارات وقياسات الأداء (`criterion`).
