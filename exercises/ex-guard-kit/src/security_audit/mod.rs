@@ -6,6 +6,7 @@
 //! - منع البنى القابلة لإلغاء التسلسل ذات حقل `trusted_builder` (التصديق الذاتي).
 //! - منع `impl FromRequestParts` من الوثوق بترويسات الهوية الخام دون تحقق `Actor::authenticate`/`AuthIssuer`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use syn::spanned::Spanned;
@@ -424,7 +425,7 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
         }
     });
 
-    let mut manual_deserialize_types: HashSet<String> = HashSet::new();
+    let mut manual_deserialize_types: HashSet<Cow<'_, str>> = HashSet::new();
     visit_impls_in_items(&parsed.file().items, &mut |imp| {
         if let Some((None, trait_path, _)) = &imp.trait_
             && let Some(last) = trait_path.segments.last()
@@ -434,24 +435,25 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                 || (trait_path.segments.len() == 1
                     && alias_resolves_to(&tr_name, "Deserialize", aliases));
             if is_deserialize && let Some(ty_name) = last_type_ident(&imp.self_ty) {
-                let mut current = ty_name.clone();
-                manual_deserialize_types.insert(current.clone());
+                let mut current: &str = &ty_name;
                 for _ in 0..8 {
-                    if let Some(targets) = aliases.get(&current) {
+                    if let Some(targets) = aliases.get(current) {
                         for t in targets {
                             if let Some(seg) = t.rsplit("::").next() {
-                                manual_deserialize_types.insert(seg.to_owned());
+                                manual_deserialize_types.insert(Cow::Borrowed(seg));
                             }
                         }
                     }
-                    if let Some(next) = type_aliases.get(&current)
-                        && manual_deserialize_types.insert(next.clone())
+                    if let Some(next) = type_aliases.get(current)
+                        && next != &ty_name
+                        && manual_deserialize_types.insert(Cow::Borrowed(next.as_str()))
                     {
-                        current = next.clone();
+                        current = next.as_str();
                         continue;
                     }
                     break;
                 }
+                manual_deserialize_types.insert(Cow::Owned(ty_name));
             }
         }
     });
@@ -461,7 +463,7 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
         let name = st.ident.to_string();
         let is_deserializable =
             attrs_may_have_derive_with_aliases(&st.attrs, "Deserialize", aliases)
-                || manual_deserialize_types.contains(&name);
+                || manual_deserialize_types.contains(name.as_str());
         if !is_deserializable {
             return;
         }

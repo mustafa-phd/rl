@@ -85,7 +85,12 @@ fn walk_items_prod(items: &[Item], f: &mut impl FnMut(&Item)) {
     }
 }
 
-fn walk_block_exprs(block: &Block, f: &mut impl FnMut(&Expr)) {
+enum WalkNode<'a> {
+    Expr(&'a Expr),
+    Macro(&'a syn::Macro),
+}
+
+fn walk_block_nodes(block: &Block, f: &mut impl FnMut(WalkNode<'_>)) {
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(l) => {
@@ -106,35 +111,33 @@ fn walk_block_exprs(block: &Block, f: &mut impl FnMut(&Expr)) {
                     && !attrs_is_test_only(&inner.attrs)
                     && !has_test_fn_attr(&inner.attrs)
                 {
-                    walk_block_exprs(&inner.block, f);
+                    walk_block_nodes(&inner.block, f);
                 }
             }
-            Stmt::Macro(sm) => {
-                let expr_mac = Expr::Macro(syn::ExprMacro {
-                    attrs: sm.attrs.clone(),
-                    mac: sm.mac.clone(),
-                });
-                walk_expr(&expr_mac, f);
-            }
+            Stmt::Macro(sm) => f(WalkNode::Macro(&sm.mac)),
         }
     }
 }
 
-fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
-    f(expr);
+fn walk_expr(expr: &Expr, f: &mut impl FnMut(WalkNode<'_>)) {
+    if let Expr::Macro(em) = expr {
+        f(WalkNode::Macro(&em.mac));
+        return;
+    }
+    f(WalkNode::Expr(expr));
     match expr {
         Expr::Array(e) => e.elems.iter().for_each(|x| walk_expr(x, f)),
         Expr::Assign(e) => {
             walk_expr(&e.left, f);
             walk_expr(&e.right, f);
         }
-        Expr::Async(e) => walk_block_exprs(&e.block, f),
+        Expr::Async(e) => walk_block_nodes(&e.block, f),
         Expr::Await(e) => walk_expr(&e.base, f),
         Expr::Binary(e) => {
             walk_expr(&e.left, f);
             walk_expr(&e.right, f);
         }
-        Expr::Block(e) => walk_block_exprs(&e.block, f),
+        Expr::Block(e) => walk_block_nodes(&e.block, f),
         Expr::Break(e) => {
             if let Some(x) = &e.expr {
                 walk_expr(x, f);
@@ -146,16 +149,16 @@ fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
         }
         Expr::Cast(e) => walk_expr(&e.expr, f),
         Expr::Closure(e) => walk_expr(&e.body, f),
-        Expr::Const(e) => walk_block_exprs(&e.block, f),
+        Expr::Const(e) => walk_block_nodes(&e.block, f),
         Expr::Field(e) => walk_expr(&e.base, f),
         Expr::ForLoop(e) => {
             walk_expr(&e.expr, f);
-            walk_block_exprs(&e.body, f);
+            walk_block_nodes(&e.body, f);
         }
         Expr::Group(e) => walk_expr(&e.expr, f),
         Expr::If(e) => {
             walk_expr(&e.cond, f);
-            walk_block_exprs(&e.then_branch, f);
+            walk_block_nodes(&e.then_branch, f);
             if let Some((_, eb)) = &e.else_branch {
                 walk_expr(eb, f);
             }
@@ -165,7 +168,7 @@ fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
             walk_expr(&e.index, f);
         }
         Expr::Let(e) => walk_expr(&e.expr, f),
-        Expr::Loop(e) => walk_block_exprs(&e.body, f),
+        Expr::Loop(e) => walk_block_nodes(&e.body, f),
         Expr::Match(e) => {
             walk_expr(&e.expr, f);
             for arm in &e.arms {
@@ -207,13 +210,13 @@ fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
             }
         }
         Expr::Try(e) => walk_expr(&e.expr, f),
-        Expr::TryBlock(e) => walk_block_exprs(&e.block, f),
+        Expr::TryBlock(e) => walk_block_nodes(&e.block, f),
         Expr::Tuple(e) => e.elems.iter().for_each(|x| walk_expr(x, f)),
         Expr::Unary(e) => walk_expr(&e.expr, f),
-        Expr::Unsafe(e) => walk_block_exprs(&e.block, f),
+        Expr::Unsafe(e) => walk_block_nodes(&e.block, f),
         Expr::While(e) => {
             walk_expr(&e.cond, f);
-            walk_block_exprs(&e.body, f);
+            walk_block_nodes(&e.body, f);
         }
         Expr::Yield(e) => {
             if let Some(x) = &e.expr {
@@ -315,20 +318,19 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
     });
 
     walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
-        walk_block_exprs(block, &mut |expr| {
-            if let Expr::Macro(em) = expr
-                && em
-                    .mac
+        walk_block_nodes(block, &mut |node| {
+            if let WalkNode::Macro(mac) = node
+                && mac
                     .path
                     .segments
                     .last()
                     .is_some_and(|s| s.ident == "format")
             {
-                let tokens = em.mac.tokens.to_string();
+                let tokens = mac.tokens.to_string();
                 let upper = tokens.to_ascii_uppercase();
                 if upper.contains("ORDER BY") && tokens.contains('{') {
                     findings.push(SecurityAuditFinding {
-                        line: line_of(em.mac.path.span()),
+                        line: line_of(mac.path.span()),
                         kind: "order_by_format_interpolation",
                         item_name: "format!".to_owned(),
                         detail: "dynamic `ORDER BY` interpolation inside `format!`".to_owned(),
@@ -360,49 +362,94 @@ pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditF
         Item::Enum(node) => {
             let name = node.ident.to_string();
             if POLICY_ENUMS.contains(&name.as_str()) {
-                let has_ne = node
+                let missing_ne = !node
                     .attrs
                     .iter()
                     .any(|a| a.path().is_ident("non_exhaustive"));
-                if !has_ne {
-                    findings.push(SecurityAuditFinding {
-                        line: line_of(node.ident.span()),
-                        kind: "policy_enum_missing_non_exhaustive",
-                        item_name: name.clone(),
-                        detail: format!("policy enum `{name}` missing `#[non_exhaustive]`"),
-                        audit: "primitive_policy_enums",
-                    });
-                }
-                if has_derive_ident(&node.attrs, "Deserialize") {
-                    findings.push(SecurityAuditFinding {
-                        line: line_of(node.ident.span()),
-                        kind: "policy_enum_derives_deserialize",
-                        item_name: name,
-                        detail: "policy enum derives `Deserialize`".to_owned(),
-                        audit: "primitive_policy_enums",
-                    });
+                let derives_de = has_derive_ident(&node.attrs, "Deserialize");
+                match (missing_ne, derives_de) {
+                    (true, true) => {
+                        let detail = format!("policy enum `{name}` missing `#[non_exhaustive]`");
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "policy_enum_missing_non_exhaustive",
+                            item_name: node.ident.to_string(),
+                            detail,
+                            audit: "primitive_policy_enums",
+                        });
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "policy_enum_derives_deserialize",
+                            item_name: name,
+                            detail: "policy enum derives `Deserialize`".to_owned(),
+                            audit: "primitive_policy_enums",
+                        });
+                    }
+                    (true, false) => {
+                        let detail = format!("policy enum `{name}` missing `#[non_exhaustive]`");
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "policy_enum_missing_non_exhaustive",
+                            item_name: name,
+                            detail,
+                            audit: "primitive_policy_enums",
+                        });
+                    }
+                    (false, true) => {
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "policy_enum_derives_deserialize",
+                            item_name: name,
+                            detail: "policy enum derives `Deserialize`".to_owned(),
+                            audit: "primitive_policy_enums",
+                        });
+                    }
+                    (false, false) => {}
                 }
             }
         }
         Item::Struct(node) => {
             let name = node.ident.to_string();
-            if name.ends_with("Issuer") && has_derive_ident(&node.attrs, "Debug") {
-                findings.push(SecurityAuditFinding {
-                    line: line_of(node.ident.span()),
-                    kind: "issuer_derives_debug",
-                    item_name: name.clone(),
-                    detail: "Issuer struct derives `Debug`".to_owned(),
-                    audit: "primitive_policy_enums",
-                });
-            }
-            if name.ends_with("Issuer") && has_derive_ident(&node.attrs, "Clone") {
-                findings.push(SecurityAuditFinding {
-                    line: line_of(node.ident.span()),
-                    kind: "issuer_derives_clone",
-                    item_name: name,
-                    detail: "Issuer struct derives `Clone`".to_owned(),
-                    audit: "primitive_policy_enums",
-                });
+            if name.ends_with("Issuer") {
+                let derives_debug = has_derive_ident(&node.attrs, "Debug");
+                let derives_clone = has_derive_ident(&node.attrs, "Clone");
+                match (derives_debug, derives_clone) {
+                    (true, true) => {
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "issuer_derives_debug",
+                            item_name: node.ident.to_string(),
+                            detail: "Issuer struct derives `Debug`".to_owned(),
+                            audit: "primitive_policy_enums",
+                        });
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "issuer_derives_clone",
+                            item_name: name,
+                            detail: "Issuer struct derives `Clone`".to_owned(),
+                            audit: "primitive_policy_enums",
+                        });
+                    }
+                    (true, false) => {
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "issuer_derives_debug",
+                            item_name: name,
+                            detail: "Issuer struct derives `Debug`".to_owned(),
+                            audit: "primitive_policy_enums",
+                        });
+                    }
+                    (false, true) => {
+                        findings.push(SecurityAuditFinding {
+                            line: line_of(node.ident.span()),
+                            kind: "issuer_derives_clone",
+                            item_name: name,
+                            detail: "Issuer struct derives `Clone`".to_owned(),
+                            audit: "primitive_policy_enums",
+                        });
+                    }
+                    (false, false) => {}
+                }
             }
         }
         _ => {}
@@ -496,8 +543,8 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
 pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
-        walk_block_exprs(block, &mut |expr| match expr {
-            Expr::MethodCall(mc) => {
+        walk_block_nodes(block, &mut |node| match node {
+            WalkNode::Expr(Expr::MethodCall(mc)) => {
                 let m = mc.method.to_string();
                 if matches!(m.as_str(), "unwrap" | "expect") {
                     findings.push(SecurityAuditFinding {
@@ -513,8 +560,8 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
                     });
                 }
             }
-            Expr::Macro(em) => {
-                if let Some(last) = em.mac.path.segments.last() {
+            WalkNode::Macro(mac) => {
+                if let Some(last) = mac.path.segments.last() {
                     let name = last.ident.to_string();
                     if matches!(
                         name.as_str(),
@@ -541,8 +588,8 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
 pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
-        walk_block_exprs(block, &mut |expr| {
-            if let Expr::MethodCall(mc) = expr
+        walk_block_nodes(block, &mut |node| {
+            if let WalkNode::Expr(Expr::MethodCall(mc)) = node
                 && mc.method == "fill"
                 && mc.args.len() == 1
                 && let Expr::Lit(lit) = &mc.args[0]

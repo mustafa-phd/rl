@@ -323,12 +323,14 @@ impl TryFrom<JwtHeader> for SafeJwtHeader {
     fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
         let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
         validate_jwt_header(&header, &policy)?;
-        if let Some(ref typ) = header.typ
-            && normalize_jwt_typ(typ).is_none()
+        if header
+            .typ
+            .as_deref()
+            .is_some_and(|typ| normalize_jwt_typ(typ).is_none())
         {
             return Err(JwtError::InvalidTokenType {
                 expected: "valid RFC 7515/9068 typ".to_owned(),
-                actual: Some(typ.clone()),
+                actual: header.typ,
             });
         }
         Ok(Self {
