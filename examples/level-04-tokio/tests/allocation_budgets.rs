@@ -4,12 +4,16 @@
 use bytes::BytesMut;
 use level_04_tokio::async_internals::read_frame_cancel_safe;
 use level_04_tokio::blocking_isolation::{BlockingError, DedicatedCpuPool};
+use level_04_tokio::durable_queue::{
+    DeadLetterOutcome, DurableJobStore, EnqueueOutcome, FailOutcome, JobId, LeaseToken,
+};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use std::future::Future;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
+use tokio::time::Instant;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -135,4 +139,158 @@ fn overload_closed_rejection_and_ready_frame_perform_zero_heap_allocations() {
             "zero-copy Bytes framing via split_to().freeze() must not allocate"
         );
     });
+
+    assert_durable_job_store_disk_and_memory_noops_zero_allocs();
+}
+
+/// يثبت عبر `rl-alloc-counter` أن استطلاعات `claim_next` الخاملة، وإدراجات `enqueue` المكرّرة،
+/// وفحوص العقود المنتهية/القديمة على مخزن [`DurableJobStore`] المدعوم بالقرص (والذاكرة)
+/// تُنجز بصفر تخصيصات كومة (`AllocDelta::ZERO`) وصفر كتابات قرص.
+fn assert_durable_job_store_disk_and_memory_noops_zero_allocs() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current_thread tokio runtime");
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "level_04_tokio_alloc_durable_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let db_path = temp_dir.join("jobs.snapshot");
+    let attempts = const { NonZeroU32::new(3).unwrap() };
+
+    rt.block_on(async {
+        let disk_store = DurableJobStore::open(&db_path)
+            .await
+            .expect("open disk-backed durable store");
+        let mem_store = DurableJobStore::new();
+        let t0 = Instant::now();
+
+        for (label, store) in [("disk", &disk_store), ("memory", &mem_store)] {
+            // 1) تهيئة مخزن غير فارغ بمهمة مؤجَّلة ومهمة مستأجَرة
+            let EnqueueOutcome::Enqueued(dup_id) = store
+                .enqueue(
+                    "order:dup-key",
+                    "payload-1",
+                    attempts,
+                    t0 + Duration::from_secs(60),
+                )
+                .await
+                .expect("enqueue delayed job")
+            else {
+                panic!("expected fresh enqueue");
+            };
+            let EnqueueOutcome::Enqueued(leased_id) = store
+                .enqueue("order:leased", "payload-2", attempts, t0)
+                .await
+                .expect("enqueue ready job")
+            else {
+                panic!("expected fresh enqueue");
+            };
+            let leased = store
+                .claim_next("worker-1", Duration::from_secs(60), t0)
+                .await
+                .expect("claim job")
+                .expect("leased job");
+            assert_eq!(leased.id, leased_id);
+
+            let stale_token = LeaseToken::new(leased.lease_token.get() + 99).unwrap();
+            let missing_id = JobId::new(99_999).unwrap();
+
+            // 2) سحب خامل (لا مهام جاهزة ولا عقود منتهية): يجب أن يكون AllocDelta::ZERO
+            let (idle_res, idle_delta) = measure_allocs(|| {
+                let mut fut = std::pin::pin!(store.claim_next(
+                    "worker-idle",
+                    Duration::from_secs(10),
+                    t0 + Duration::from_secs(1),
+                ));
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(idle_res, Poll::Ready(Ok(None)));
+            assert_eq!(
+                idle_delta,
+                AllocDelta::ZERO,
+                "{label}: idle claim_next must perform zero heap allocations"
+            );
+
+            // 3) إدراج مكرّر بنفس مفتاح عدم التكرار: يجب أن يكون AllocDelta::ZERO
+            let (dup_res, dup_delta) = measure_allocs(|| {
+                let mut fut =
+                    std::pin::pin!(
+                        store.enqueue("order:dup-key", "ignored-payload", attempts, t0,)
+                    );
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(dup_res, Poll::Ready(Ok(EnqueueOutcome::Duplicate(dup_id))));
+            assert_eq!(
+                dup_delta,
+                AllocDelta::ZERO,
+                "{label}: duplicate enqueue must perform zero heap allocations"
+            );
+
+            // 4) انتقالات عقود قديمة/غير مطابقة (renew, ack, fail_or_dlq, dead_letter, release): AllocDelta::ZERO
+            let (renew_res, renew_delta) = measure_allocs(|| {
+                let mut fut = std::pin::pin!(store.renew_lease(
+                    leased_id,
+                    stale_token,
+                    Duration::from_secs(10),
+                    t0,
+                ));
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(renew_res, Poll::Ready(Ok(false)));
+            assert_eq!(renew_delta, AllocDelta::ZERO);
+
+            let (ack_res, ack_delta) = measure_allocs(|| {
+                let mut fut = std::pin::pin!(store.ack_completed(missing_id, stale_token));
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(ack_res, Poll::Ready(Ok(false)));
+            assert_eq!(ack_delta, AllocDelta::ZERO);
+
+            let (fail_res, fail_delta) = measure_allocs(|| {
+                let mut fut = std::pin::pin!(store.fail_or_dlq(
+                    leased_id,
+                    stale_token,
+                    "stale error must not allocate",
+                    Duration::from_secs(5),
+                    t0,
+                ));
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(fail_res, Poll::Ready(Ok(FailOutcome::StaleLeaseIgnored)));
+            assert_eq!(fail_delta, AllocDelta::ZERO);
+
+            let (dlq_res, dlq_delta) = measure_allocs(|| {
+                let mut fut = std::pin::pin!(store.dead_letter(
+                    leased_id,
+                    stale_token,
+                    "stale permanent error must not allocate",
+                ));
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(
+                dlq_res,
+                Poll::Ready(Ok(DeadLetterOutcome::StaleLeaseIgnored))
+            );
+            assert_eq!(dlq_delta, AllocDelta::ZERO);
+
+            let (rel_res, rel_delta) = measure_allocs(|| {
+                let mut fut = std::pin::pin!(store.release_lease(leased_id, stale_token, t0));
+                let mut cx = Context::from_waker(Waker::noop());
+                fut.as_mut().poll(&mut cx)
+            });
+            assert_eq!(rel_res, Poll::Ready(Ok(false)));
+            assert_eq!(rel_delta, AllocDelta::ZERO);
+        }
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

@@ -1361,9 +1361,29 @@ impl TempDirGuard {
         let dir = Arc::clone(&self.path);
         tokio::task::spawn_blocking(move || {
             use std::os::unix::fs::PermissionsExt;
-            let mode = if readonly { 0o555 } else { 0o755 };
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode))
-                .expect("update test directory permissions");
+            let dir_mode = if readonly { 0o555 } else { 0o755 };
+            let file_mode = if readonly { 0o444 } else { 0o644 };
+            if !readonly {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode))
+                    .expect("update test directory permissions");
+            }
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if let Ok(ft) = entry.file_type()
+                        && ft.is_file()
+                    {
+                        std::fs::set_permissions(
+                            entry.path(),
+                            std::fs::Permissions::from_mode(file_mode),
+                        )
+                        .expect("update test file permissions");
+                    }
+                }
+            }
+            if readonly {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(dir_mode))
+                    .expect("update test directory permissions");
+            }
         })
         .await
         .unwrap();
@@ -1376,6 +1396,18 @@ impl Drop for TempDirGuard {
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755));
+            if let Ok(entries) = std::fs::read_dir(&self.path) {
+                for entry in entries.flatten() {
+                    if let Ok(ft) = entry.file_type()
+                        && ft.is_file()
+                    {
+                        let _ = std::fs::set_permissions(
+                            entry.path(),
+                            std::fs::Permissions::from_mode(0o644),
+                        );
+                    }
+                }
+            }
         }
         let _ = std::fs::remove_dir_all(&self.path);
     }
@@ -1773,5 +1805,368 @@ async fn disk_backed_worker_pool_keeps_single_tokio_worker_responsive() {
     assert!(
         ticks.load(Ordering::Acquire) > 0,
         "concurrent async task must keep making progress on single-threaded runtime during disk persistence"
+    );
+}
+
+#[tokio::test]
+async fn crash_recovery_replays_all_wal_transitions_without_checkpoint_sync() {
+    let dir = TempDirGuard::new("wal_crash_replay");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal::wal_path_for(&db_path);
+    let now = Instant::now();
+    let policy = CompactionPolicy {
+        max_wal_entries: 1_000,
+        max_wal_bytes: 10 * 1024 * 1024,
+        max_retained_terminal_jobs: 100,
+    };
+
+    let (id_ack, id_dlq, id_requeue, id_release, id_renew, renew_token) = {
+        let store = DurableJobStore::open_with_policy(&db_path, policy)
+            .await
+            .unwrap();
+
+        let id_ack = enqueue_fresh(&store, "wal:ack", "p-ack", ATTEMPTS_3, now).await;
+        let id_dlq = enqueue_fresh(&store, "wal:dlq", "p-dlq", ATTEMPTS_2, now).await;
+        let id_requeue = enqueue_fresh(&store, "wal:requeue", "p-requeue", ATTEMPTS_3, now).await;
+        let id_release = enqueue_fresh(&store, "wal:release", "p-release", ATTEMPTS_3, now).await;
+        let id_renew = enqueue_fresh(&store, "wal:renew", "p-renew", ATTEMPTS_3, now).await;
+
+        let c_ack = claim_some(&store, "worker-1", Duration::from_secs(30), now).await;
+        assert_eq!(c_ack.id, id_ack);
+        ack_ok(&store, &c_ack).await;
+
+        let c_dlq = claim_some(&store, "worker-1", Duration::from_secs(30), now).await;
+        assert_eq!(c_dlq.id, id_dlq);
+        assert_eq!(
+            store
+                .dead_letter(c_dlq.id, c_dlq.lease_token, "permanent crash test")
+                .await
+                .unwrap(),
+            DeadLetterOutcome::MovedToDlq
+        );
+
+        let c_req = claim_some(&store, "worker-1", Duration::from_secs(30), now).await;
+        assert_eq!(c_req.id, id_requeue);
+        assert_eq!(
+            store
+                .fail_or_dlq(
+                    c_req.id,
+                    c_req.lease_token,
+                    "transient 503",
+                    Duration::from_secs(120),
+                    now,
+                )
+                .await
+                .unwrap(),
+            FailOutcome::Rescheduled
+        );
+
+        let c_rel = claim_some(&store, "worker-1", Duration::from_secs(30), now).await;
+        assert_eq!(c_rel.id, id_release);
+        assert!(
+            store
+                .release_lease(c_rel.id, c_rel.lease_token, now + Duration::from_secs(60))
+                .await
+                .unwrap()
+        );
+
+        let c_ren = claim_some(&store, "worker-1", Duration::from_secs(30), now).await;
+        assert_eq!(c_ren.id, id_renew);
+        assert!(
+            store
+                .renew_lease(
+                    c_ren.id,
+                    c_ren.lease_token,
+                    Duration::from_secs(90),
+                    now + Duration::from_secs(5),
+                )
+                .await
+                .unwrap()
+        );
+
+        // محاكاة انهيار فوري (SIGKILL) دون استدعاء sync_to_disk(): كل الانتقالات في WAL فقط
+        assert!(wal_file_len(&wal_path).await > wal::WAL_MAGIC.len() as u64);
+        (
+            id_ack,
+            id_dlq,
+            id_requeue,
+            id_release,
+            id_renew,
+            c_ren.lease_token,
+        )
+    };
+
+    let recovered = DurableJobStore::open_with_policy(&db_path, policy)
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered.get_job(id_ack).unwrap().status,
+        JobStatus::Completed
+    );
+    assert_dead_letter(&recovered, id_dlq, "permanent crash test");
+    let rec_requeue = recovered.get_job(id_requeue).unwrap();
+    assert_eq!(rec_requeue.status, JobStatus::Queued);
+    assert_eq!(rec_requeue.attempts, 1);
+    let rec_release = recovered.get_job(id_release).unwrap();
+    assert_eq!(rec_release.status, JobStatus::Queued);
+    assert_eq!(rec_release.attempts, 0);
+    assert_leased_by(&recovered, id_renew, "worker-1", renew_token);
+
+    // التحقق من ثوابت next_id و next_lease_token بعد إعادة التشغيل من WAL
+    let post_crash_id = enqueue_fresh(
+        &recovered,
+        "wal:post-crash",
+        "fresh",
+        ATTEMPTS_2,
+        Instant::now(),
+    )
+    .await;
+    assert!(post_crash_id > id_renew);
+    let reclaimed_release = claim_some(
+        &recovered,
+        "worker-2",
+        Duration::from_secs(10),
+        Instant::now(),
+    )
+    .await;
+    assert_eq!(reclaimed_release.id, id_release);
+    assert!(reclaimed_release.lease_token > renew_token);
+
+    let post_crash_claim = claim_some(
+        &recovered,
+        "worker-2",
+        Duration::from_secs(10),
+        Instant::now(),
+    )
+    .await;
+    assert_eq!(post_crash_claim.id, post_crash_id);
+    assert!(post_crash_claim.lease_token > reclaimed_release.lease_token);
+}
+
+async fn wal_file_len(path: &Path) -> u64 {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || std::fs::metadata(&path).unwrap().len())
+        .await
+        .unwrap()
+}
+
+async fn append_wal_raw(path: &Path, bytes: Vec<u8>) {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(&bytes).unwrap();
+        f.sync_data().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn torn_wal_tail_is_deterministically_truncated_on_recovery() {
+    let dir = TempDirGuard::new("wal_torn_tail");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal::wal_path_for(&db_path);
+    let now = Instant::now();
+    let policy = CompactionPolicy {
+        max_wal_entries: 1_000,
+        max_wal_bytes: 10 * 1024 * 1024,
+        max_retained_terminal_jobs: 100,
+    };
+
+    let (id1, id2, lease1_token) = {
+        let store = DurableJobStore::open_with_policy(&db_path, policy)
+            .await
+            .unwrap();
+        let id1 = enqueue_fresh(&store, "torn:1", "p1", ATTEMPTS_3, now).await;
+        let id2 = enqueue_fresh(&store, "torn:2", "p2", ATTEMPTS_3, now).await;
+        let c1 = claim_some(&store, "worker-1", Duration::from_secs(30), now).await;
+        ack_ok(&store, &c1).await;
+        (id1, id2, c1.lease_token)
+    };
+
+    let valid_wal_len = wal_file_len(&wal_path).await;
+    assert!(valid_wal_len > wal::WAL_MAGIC.len() as u64);
+
+    // الحالة 1: ذيل ممزَّق بطول ناقص (frame_len = 64 لكن كُتب 7 بايتات فقط قبل انقطاع الكهرباء)
+    let mut partial = Vec::new();
+    partial.extend_from_slice(&64u32.to_le_bytes());
+    partial.extend_from_slice(b"partial");
+    append_wal_raw(&wal_path, partial).await;
+    assert!(wal_file_len(&wal_path).await > valid_wal_len);
+
+    {
+        let recovered = DurableJobStore::open_with_policy(&db_path, policy)
+            .await
+            .unwrap();
+        assert_eq!(recovered.get_job(id1).unwrap().status, JobStatus::Completed);
+        assert_eq!(recovered.get_job(id2).unwrap().status, JobStatus::Queued);
+        assert_eq!(
+            wal_file_len(&wal_path).await,
+            valid_wal_len,
+            "torn partial tail must be truncated to exact valid prefix"
+        );
+    }
+
+    // الحالة 2: إطار ذيل مكتمل الطول لكن بـ CRC32 تالف
+    let mut bad_crc = Vec::new();
+    bad_crc.extend_from_slice(&8u32.to_le_bytes());
+    bad_crc.extend_from_slice(&[0xAB; 8]);
+    bad_crc.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    append_wal_raw(&wal_path, bad_crc).await;
+
+    let recovered = DurableJobStore::open_with_policy(&db_path, policy)
+        .await
+        .unwrap();
+    assert_eq!(wal_file_len(&wal_path).await, valid_wal_len);
+    assert_eq!(recovered.get_job(id1).unwrap().status, JobStatus::Completed);
+    assert_eq!(recovered.get_job(id2).unwrap().status, JobStatus::Queued);
+
+    // يجب أن تستمر الكتابات الجديدة بنجاح مع الحفاظ على رتابة next_id و next_lease_token
+    let id3 = enqueue_fresh(&recovered, "torn:3", "p3", ATTEMPTS_2, Instant::now()).await;
+    assert!(id3 > id2);
+    let c2 = claim_some(
+        &recovered,
+        "worker-2",
+        Duration::from_secs(10),
+        Instant::now(),
+    )
+    .await;
+    assert_eq!(c2.id, id2);
+    assert!(c2.lease_token > lease1_token);
+}
+
+#[tokio::test]
+async fn periodic_checkpoint_compaction_prunes_oldest_terminal_records_and_preserves_invariants() {
+    let dir = TempDirGuard::new("wal_compaction");
+    let db_path = dir.join("jobs.snapshot");
+    let wal_path = wal::wal_path_for(&db_path);
+    let now = Instant::now();
+    let policy = CompactionPolicy {
+        max_wal_entries: 6,
+        max_wal_bytes: 64 * 1024,
+        max_retained_terminal_jobs: 2,
+    };
+
+    let (j1, j2, j3, j4, j5_dlq, j6_leased, j7_queued, j6_token) = {
+        let store = DurableJobStore::open_with_policy(&db_path, policy)
+            .await
+            .unwrap();
+
+        let j1 = enqueue_fresh(&store, "cmp:1", "p1", ATTEMPTS_2, now).await;
+        let c1 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+        ack_ok(&store, &c1).await;
+
+        let j2 = enqueue_fresh(&store, "cmp:2", "p2", ATTEMPTS_2, now).await;
+        let c2 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+        ack_ok(&store, &c2).await; // 6 WAL entries -> يطلق ضغطًا تلقائيًا
+
+        let j3 = enqueue_fresh(&store, "cmp:3", "p3", ATTEMPTS_2, now).await;
+        let c3 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+        ack_ok(&store, &c3).await;
+
+        let j4 = enqueue_fresh(&store, "cmp:4", "p4", ATTEMPTS_2, now).await;
+        let c4 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+        ack_ok(&store, &c4).await; // ضغط تلقائي ثانٍ
+
+        let j5_dlq = enqueue_fresh(&store, "cmp:5", "p5", ATTEMPTS_2, now).await;
+        let c5 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+        assert_eq!(
+            store
+                .dead_letter(c5.id, c5.lease_token, "poison")
+                .await
+                .unwrap(),
+            DeadLetterOutcome::MovedToDlq
+        );
+
+        let j6_leased = enqueue_fresh(&store, "cmp:6", "p6", ATTEMPTS_2, now).await;
+        let c6 = claim_some(&store, "w-active", Duration::from_secs(60), now).await;
+        let j7_queued = enqueue_fresh(&store, "cmp:7", "p7", ATTEMPTS_2, now).await;
+
+        // ضغط نهائي للتأكد من تقليم السجلات النهائية الزائدة وتدوير WAL
+        store.sync_to_disk().await.unwrap();
+
+        assert!(store.get_job(j1).is_none());
+        assert!(store.get_job(j2).is_none());
+        assert!(store.get_job(j3).is_none());
+        assert_eq!(store.get_job(j4).unwrap().status, JobStatus::Completed);
+        assert_dead_letter(&store, j5_dlq, "poison");
+        assert_leased_by(&store, j6_leased, "w-active", c6.lease_token);
+        assert_eq!(store.get_job(j7_queued).unwrap().status, JobStatus::Queued);
+        assert!(!wal_path.exists());
+
+        (j1, j2, j3, j4, j5_dlq, j6_leased, j7_queued, c6.lease_token)
+    };
+
+    let reopened = DurableJobStore::open_with_policy(&db_path, policy)
+        .await
+        .unwrap();
+    assert!(reopened.get_job(j1).is_none());
+    assert!(reopened.get_job(j2).is_none());
+    assert!(reopened.get_job(j3).is_none());
+    assert_eq!(reopened.get_job(j4).unwrap().status, JobStatus::Completed);
+    assert_dead_letter(&reopened, j5_dlq, "poison");
+    assert_leased_by(&reopened, j6_leased, "w-active", j6_token);
+    assert_eq!(
+        reopened.get_job(j7_queued).unwrap().status,
+        JobStatus::Queued
+    );
+
+    let next_id = enqueue_fresh(&reopened, "cmp:8", "p8", ATTEMPTS_2, Instant::now()).await;
+    assert!(next_id > j7_queued);
+    let next_claim = claim_some(&reopened, "w2", Duration::from_secs(10), Instant::now()).await;
+    assert_eq!(next_claim.id, j7_queued);
+    assert!(next_claim.lease_token > j6_token);
+}
+
+#[tokio::test]
+async fn post_rename_dir_sync_failure_keeps_memory_consistent_with_renamed_checkpoint() {
+    let dir = TempDirGuard::new("post_rename_sync_err");
+    let db_path = dir.join("jobs.snapshot");
+    let now = Instant::now();
+    let policy = CompactionPolicy {
+        max_wal_entries: 100,
+        max_wal_bytes: 1024 * 1024,
+        max_retained_terminal_jobs: 1,
+    };
+
+    let store = DurableJobStore::open_with_policy(&db_path, policy)
+        .await
+        .unwrap();
+
+    let j1 = enqueue_fresh(&store, "pr:1", "p1", ATTEMPTS_2, now).await;
+    let c1 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+    ack_ok(&store, &c1).await;
+
+    let j2 = enqueue_fresh(&store, "pr:2", "p2", ATTEMPTS_2, now).await;
+    let c2 = claim_some(&store, "w", Duration::from_secs(30), now).await;
+    ack_ok(&store, &c2).await;
+
+    let j3_active = enqueue_fresh(&store, "pr:3", "p3", ATTEMPTS_2, now).await;
+
+    store.inject_post_rename_dir_sync_failure(true);
+    let err = store
+        .sync_to_disk()
+        .await
+        .expect_err("simulated post-rename dir.sync_all failure must return typed error");
+    assert!(matches!(err, StoreError::PostRenameDirSync(_)));
+
+    // الذاكرة يجب أن تطابق نقطة التحقّق المستبدَلة على القرص (تم تقليم j1 والإبقاء على j2 و j3_active)
+    assert!(store.get_job(j1).is_none());
+    assert_eq!(store.get_job(j2).unwrap().status, JobStatus::Completed);
+    assert_eq!(store.get_job(j3_active).unwrap().status, JobStatus::Queued);
+
+    // إعادة الفتح من القرص يجب أن تُنتج نفس الحالة بالضبط بلا انقسام (Zero Split-Brain)
+    let reopened = DurableJobStore::open_with_policy(&db_path, policy)
+        .await
+        .unwrap();
+    assert!(reopened.get_job(j1).is_none());
+    assert_eq!(reopened.get_job(j2).unwrap().status, JobStatus::Completed);
+    assert_eq!(
+        reopened.get_job(j3_active).unwrap().status,
+        JobStatus::Queued
     );
 }

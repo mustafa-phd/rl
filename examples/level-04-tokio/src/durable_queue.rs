@@ -12,20 +12,36 @@
 //! - **مجمّع عمّال محدود وإيقاف آمن (`Semaphore` + `JoinSet` + `CancellationToken`)**: إيقاف سحب
 //!   عقود جديدة عند `SIGTERM` وتصريف المهام الجارية أو تحرير عقودها صراحةً دون فقدان صامت.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::fs::{File, OpenOptions};
 use std::future::Future;
-use std::io::{ErrorKind, Write};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
+
+#[path = "durable_queue_wal.rs"]
+mod wal;
+
+pub use wal::CompactionPolicy;
+
+#[cfg(test)]
+use std::sync::atomic::Ordering as AtomicOrdering;
+use wal::{
+    CheckpointWriteError, SequencedWalEntry, WalEntry, append_wal_bytes_blocking,
+    encode_checkpoint_data, encode_wal_frames, epoch_ms_to_instant, extract_checkpoint_data,
+    instant_to_epoch_ms, now_epoch_ms, open_store_blocking, persist_checkpoint_atomic,
+    remove_wal_after_checkpoint,
+};
+#[cfg(test)]
+use wal::{
+    FaultInjector, SNAPSHOT_CHECKSUM_LEN, SNAPSHOT_MAGIC, TMP_FILE_COUNTER, crc32_ieee,
+    decode_snapshot, encode_snapshot,
+};
 
 macro_rules! define_non_zero_u64_id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -205,19 +221,23 @@ pub enum StoreError {
     /// استنفاد حيّز رموز التسييج (`LeaseToken` بلغ `u64::MAX`).
     #[error("lease token space exhausted (u64::MAX)")]
     LeaseTokenExhausted,
-    /// فشل في الحفظ الدائم على القرص أو التحقق من سلامة اللقطة المستردّة.
+    /// فشل في الحفظ الدائم على القرص (WAL أو نقطة التحقّق قبل `rename`) أو التحقق من سلامة البيانات المستردّة.
     #[error("durable store persistence error: {0}")]
     Persistence(String),
+    /// نجح استبدال ملف نقطة التحقّق ذرّيًا (`rename`) وتطابقت الذاكرة معه، لكن فشل `dir.sync_all()`.
+    #[error("checkpoint renamed and committed in memory, but parent directory sync failed: {0}")]
+    PostRenameDirSync(String),
 }
 
-#[derive(Clone)]
 struct StoreInner {
     next_id: NonZeroU64,
     next_lease_token: NonZeroU64,
+    wal_seq: u64,
     queued_index: BTreeSet<(Instant, JobId)>,
     leased_index: BTreeSet<(Instant, JobId)>,
     jobs: HashMap<JobId, JobRecord>,
     by_idempotency_key: HashMap<Arc<str>, JobId>,
+    terminal_order: VecDeque<JobId>,
 }
 
 impl Default for StoreInner {
@@ -225,15 +245,32 @@ impl Default for StoreInner {
         Self {
             next_id: NonZeroU64::MIN,
             next_lease_token: NonZeroU64::MIN,
+            wal_seq: 0,
             queued_index: BTreeSet::new(),
             leased_index: BTreeSet::new(),
             jobs: HashMap::new(),
             by_idempotency_key: HashMap::new(),
+            terminal_order: VecDeque::new(),
         }
     }
 }
 
 impl StoreInner {
+    fn peek_next_job_id(&self) -> Result<JobId, StoreError> {
+        self.next_id
+            .checked_add(1)
+            .ok_or(StoreError::JobIdExhausted)?;
+        Ok(JobId::from_non_zero(self.next_id))
+    }
+
+    fn peek_next_lease_token(&self) -> Result<LeaseToken, StoreError> {
+        self.next_lease_token
+            .checked_add(1)
+            .ok_or(StoreError::LeaseTokenExhausted)?;
+        Ok(LeaseToken::from_non_zero(self.next_lease_token))
+    }
+
+    #[cfg(test)]
     fn mint_job_id(&mut self) -> Result<JobId, StoreError> {
         let next = self
             .next_id
@@ -244,6 +281,7 @@ impl StoreInner {
         Ok(id)
     }
 
+    #[cfg(test)]
     fn mint_lease_token(&mut self) -> Result<LeaseToken, StoreError> {
         let next = self
             .next_lease_token
@@ -253,400 +291,269 @@ impl StoreInner {
         self.next_lease_token = next;
         Ok(token)
     }
-}
 
-enum IndexUpdate {
-    None,
-    Requeue(Instant),
-    RenewLease(Instant),
-}
-
-const SNAPSHOT_MAGIC: &[u8; 8] = b"DJOB0002";
-const SNAPSHOT_CHECKSUM_LEN: usize = 4;
-const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
-static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-const fn make_crc32_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ CRC32_IEEE_POLY;
-            } else {
-                crc >>= 1;
-            }
-            bit += 1;
+    fn advance_next_id_past(&mut self, id: JobId) -> Result<(), StoreError> {
+        let min_next = id
+            .get()
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(StoreError::JobIdExhausted)?;
+        if self.next_id < min_next {
+            self.next_id = min_next;
         }
-        table[i] = crc;
-        i += 1;
+        Ok(())
     }
-    table
-}
 
-const CRC32_TABLE: [u32; 256] = make_crc32_table();
-
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in bytes {
-        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
-        crc = (crc >> 8) ^ CRC32_TABLE[idx];
+    fn advance_next_lease_token_past(&mut self, token: LeaseToken) -> Result<(), StoreError> {
+        let min_next = token
+            .get()
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(StoreError::LeaseTokenExhausted)?;
+        if self.next_lease_token < min_next {
+            self.next_lease_token = min_next;
+        }
+        Ok(())
     }
-    !crc
-}
 
-fn now_epoch_ms() -> u64 {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    u64::try_from(millis).unwrap_or(u64::MAX)
-}
-
-fn instant_to_epoch_ms(target: Instant, now_instant: Instant, now_ms: u64) -> u64 {
-    if target >= now_instant {
-        let delta = u64::try_from(target.saturating_duration_since(now_instant).as_millis())
-            .unwrap_or(u64::MAX);
-        now_ms.saturating_add(delta)
-    } else {
-        let elapsed = u64::try_from(now_instant.saturating_duration_since(target).as_millis())
-            .unwrap_or(u64::MAX);
-        now_ms.saturating_sub(elapsed)
+    fn remove_active_index(&mut self, id: JobId, run_at: Instant, status: &JobStatus) {
+        match status {
+            JobStatus::Queued => {
+                self.queued_index.remove(&(run_at, id));
+            }
+            JobStatus::Leased { locked_until, .. } => {
+                self.leased_index.remove(&(*locked_until, id));
+            }
+            JobStatus::Completed | JobStatus::DeadLetter { .. } => {}
+        }
     }
-}
 
-fn epoch_ms_to_instant(target_ms: u64, now_instant: Instant, now_ms: u64) -> Instant {
-    if target_ms > now_ms {
-        now_instant + Duration::from_millis(target_ms - now_ms)
-    } else {
-        now_instant
-    }
-}
-
-fn push_len_prefixed_str(out: &mut Vec<u8>, s: &str) {
-    let bytes = s.as_bytes();
-    out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-    out.extend_from_slice(bytes);
-}
-
-fn encode_snapshot(inner: &StoreInner, now_instant: Instant, now_ms: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(64 + inner.jobs.len() * 64);
-    out.extend_from_slice(SNAPSHOT_MAGIC);
-    out.extend_from_slice(&inner.next_id.get().to_le_bytes());
-    out.extend_from_slice(&inner.next_lease_token.get().to_le_bytes());
-
-    let mut records: Vec<&JobRecord> = inner.jobs.values().collect();
-    records.sort_unstable_by_key(|r| r.id);
-    out.extend_from_slice(&(records.len() as u64).to_le_bytes());
-
-    for rec in records {
-        out.extend_from_slice(&rec.id.get().to_le_bytes());
-        push_len_prefixed_str(&mut out, rec.idempotency_key.as_ref());
-        push_len_prefixed_str(&mut out, rec.payload.as_ref());
-        out.extend_from_slice(&rec.attempts.to_le_bytes());
-        out.extend_from_slice(&rec.max_attempts.get().to_le_bytes());
-        let run_at_ms = instant_to_epoch_ms(rec.run_at, now_instant, now_ms);
-        out.extend_from_slice(&run_at_ms.to_le_bytes());
-        match &rec.status {
-            JobStatus::Queued => out.push(0),
-            JobStatus::Leased {
+    /// تطبيق سجل WAL واحد على الحالة في الذاكرة (يُستخدم موحَّدًا في التشغيل الحي وعند الاسترداد من القرص).
+    pub(super) fn apply_wal_entry(
+        &mut self,
+        entry: &WalEntry,
+        live_instant: Option<Instant>,
+        now_instant: Instant,
+        now_ms: u64,
+    ) -> Result<(), StoreError> {
+        match entry {
+            WalEntry::Enqueue {
+                id,
+                idempotency_key,
+                payload,
+                max_attempts,
+                run_at_ms,
+            } => {
+                self.advance_next_id_past(*id)?;
+                let run_at = live_instant
+                    .unwrap_or_else(|| epoch_ms_to_instant(*run_at_ms, now_instant, now_ms));
+                let record = JobRecord {
+                    id: *id,
+                    idempotency_key: Arc::clone(idempotency_key),
+                    payload: Arc::clone(payload),
+                    status: JobStatus::Queued,
+                    attempts: 0,
+                    max_attempts: *max_attempts,
+                    run_at,
+                };
+                self.by_idempotency_key
+                    .insert(Arc::clone(idempotency_key), *id);
+                self.jobs.insert(*id, record);
+                self.queued_index.insert((run_at, *id));
+            }
+            WalEntry::Claim {
+                id,
                 owner,
                 lease_token,
-                locked_until,
+                locked_until_ms,
+                attempts,
             } => {
-                out.push(1);
-                push_len_prefixed_str(&mut out, owner.as_ref());
-                out.extend_from_slice(&lease_token.get().to_le_bytes());
-                let locked_until_ms = instant_to_epoch_ms(*locked_until, now_instant, now_ms);
-                out.extend_from_slice(&locked_until_ms.to_le_bytes());
-            }
-            JobStatus::Completed => out.push(2),
-            JobStatus::DeadLetter { last_error } => {
-                out.push(3);
-                push_len_prefixed_str(&mut out, last_error);
-            }
-        }
-    }
-    let checksum = crc32_ieee(&out);
-    out.extend_from_slice(&checksum.to_le_bytes());
-    out
-}
-
-fn persistence_err(msg: impl Into<String>) -> StoreError {
-    StoreError::Persistence(msg.into())
-}
-
-struct SnapshotReader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> SnapshotReader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], StoreError> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .ok_or_else(|| persistence_err("snapshot length overflow"))?;
-        if end > self.bytes.len() {
-            return Err(persistence_err("unexpected EOF while decoding snapshot"));
-        }
-        let slice = &self.bytes[self.pos..end];
-        self.pos = end;
-        Ok(slice)
-    }
-
-    fn read_array<const N: usize>(&mut self) -> Result<[u8; N], StoreError> {
-        self.take(N)?
-            .try_into()
-            .map_err(|_| persistence_err(format!("failed decoding {N}-byte integer")))
-    }
-
-    fn read_u8(&mut self) -> Result<u8, StoreError> {
-        Ok(self.read_array::<1>()?[0])
-    }
-
-    fn read_u32(&mut self) -> Result<u32, StoreError> {
-        Ok(u32::from_le_bytes(self.read_array::<4>()?))
-    }
-
-    fn read_u64(&mut self) -> Result<u64, StoreError> {
-        Ok(u64::from_le_bytes(self.read_array::<8>()?))
-    }
-
-    fn read_str_slice(&mut self) -> Result<&'a str, StoreError> {
-        let len = usize::try_from(self.read_u64()?)
-            .map_err(|_| persistence_err("string length exceeds usize"))?;
-        let slice = self.take(len)?;
-        std::str::from_utf8(slice)
-            .map_err(|err| persistence_err(format!("invalid UTF-8 in snapshot: {err}")))
-    }
-
-    fn read_arc_str(&mut self) -> Result<Arc<str>, StoreError> {
-        Ok(Arc::from(self.read_str_slice()?))
-    }
-
-    fn read_string(&mut self) -> Result<String, StoreError> {
-        Ok(self.read_str_slice()?.to_owned())
-    }
-}
-
-fn decode_snapshot(
-    bytes: &[u8],
-    now_instant: Instant,
-    now_ms: u64,
-) -> Result<StoreInner, StoreError> {
-    if bytes.len() < SNAPSHOT_MAGIC.len() + SNAPSHOT_CHECKSUM_LEN {
-        return Err(persistence_err(
-            "snapshot too short to contain header and checksum",
-        ));
-    }
-
-    let (payload, checksum_tail) = bytes.split_at(bytes.len() - SNAPSHOT_CHECKSUM_LEN);
-    let checksum_arr: [u8; 4] = checksum_tail
-        .try_into()
-        .map_err(|_| persistence_err("failed reading snapshot checksum"))?;
-    let stored_checksum = u32::from_le_bytes(checksum_arr);
-    let computed_checksum = crc32_ieee(payload);
-    if stored_checksum != computed_checksum {
-        return Err(persistence_err(format!(
-            "snapshot checksum mismatch: expected {stored_checksum:#010x}, computed {computed_checksum:#010x}"
-        )));
-    }
-
-    let mut reader = SnapshotReader::new(payload);
-    if reader.take(SNAPSHOT_MAGIC.len())? != SNAPSHOT_MAGIC {
-        return Err(persistence_err(
-            "invalid durable job store snapshot magic header",
-        ));
-    }
-
-    let next_id = NonZeroU64::new(reader.read_u64()?)
-        .ok_or_else(|| persistence_err("snapshot next_id must be non-zero"))?;
-    let next_lease_token = NonZeroU64::new(reader.read_u64()?)
-        .ok_or_else(|| persistence_err("snapshot next_lease_token must be non-zero"))?;
-    let job_count = usize::try_from(reader.read_u64()?)
-        .map_err(|_| persistence_err("job_count exceeds usize"))?;
-
-    let mut inner = StoreInner {
-        next_id,
-        next_lease_token,
-        ..Default::default()
-    };
-
-    for _ in 0..job_count {
-        let id = JobId::new(reader.read_u64()?)
-            .ok_or_else(|| persistence_err("snapshot job id must be non-zero"))?;
-        if id.get() >= next_id.get() {
-            return Err(persistence_err(format!(
-                "snapshot next_id ({next_id}) must exceed job id ({id})"
-            )));
-        }
-        let idempotency_key = reader.read_arc_str()?;
-        let payload_str = reader.read_arc_str()?;
-        let attempts = reader.read_u32()?;
-        let max_attempts = NonZeroU32::new(reader.read_u32()?)
-            .ok_or_else(|| persistence_err("snapshot max_attempts must be non-zero"))?;
-        let run_at = epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms);
-
-        let status = match reader.read_u8()? {
-            0 => {
-                inner.queued_index.insert((run_at, id));
-                JobStatus::Queued
-            }
-            1 => {
-                let owner = reader.read_arc_str()?;
-                let lease_token = LeaseToken::new(reader.read_u64()?)
-                    .ok_or_else(|| persistence_err("snapshot lease_token must be non-zero"))?;
-                if lease_token.get() >= next_lease_token.get() {
-                    return Err(persistence_err(format!(
-                        "snapshot next_lease_token ({next_lease_token}) must exceed lease_token ({lease_token})"
-                    )));
+                self.advance_next_lease_token_past(*lease_token)?;
+                let locked_until = live_instant
+                    .unwrap_or_else(|| epoch_ms_to_instant(*locked_until_ms, now_instant, now_ms));
+                if let Some(prev) = self.jobs.get(id).map(|j| (j.run_at, j.status.clone())) {
+                    self.remove_active_index(*id, prev.0, &prev.1);
                 }
-                let locked_until = epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms);
-                inner.leased_index.insert((locked_until, id));
-                JobStatus::Leased {
-                    owner,
-                    lease_token,
-                    locked_until,
+                if let Some(job) = self.jobs.get_mut(id) {
+                    job.attempts = *attempts;
+                    job.status = JobStatus::Leased {
+                        owner: Arc::clone(owner),
+                        lease_token: *lease_token,
+                        locked_until,
+                    };
+                    self.leased_index.insert((locked_until, *id));
                 }
             }
-            2 => JobStatus::Completed,
-            3 => JobStatus::DeadLetter {
-                last_error: reader.read_string()?,
-            },
-            tag => {
-                return Err(persistence_err(format!(
-                    "unknown job status tag {tag} in snapshot"
-                )));
+            WalEntry::RenewLease {
+                id,
+                lease_token,
+                locked_until_ms,
+            } => {
+                let new_locked_until = live_instant
+                    .unwrap_or_else(|| epoch_ms_to_instant(*locked_until_ms, now_instant, now_ms));
+                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    if let JobStatus::Leased {
+                        lease_token: active,
+                        locked_until,
+                        ..
+                    } = &mut job.status
+                        && *active == *lease_token
+                    {
+                        let old = *locked_until;
+                        *locked_until = new_locked_until;
+                        Some(old)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(old_ts) = old_locked_until {
+                    self.leased_index.remove(&(old_ts, *id));
+                    self.leased_index.insert((new_locked_until, *id));
+                }
             }
-        };
-
-        if inner
-            .by_idempotency_key
-            .insert(Arc::clone(&idempotency_key), id)
-            .is_some()
-        {
-            return Err(persistence_err(format!(
-                "duplicate idempotency_key in snapshot: {idempotency_key}"
-            )));
+            WalEntry::AckCompleted { id, lease_token } => {
+                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    if let JobStatus::Leased {
+                        lease_token: active,
+                        locked_until,
+                        ..
+                    } = &job.status
+                        && *active == *lease_token
+                    {
+                        let old = *locked_until;
+                        job.status = JobStatus::Completed;
+                        Some(old)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(old_ts) = old_locked_until {
+                    self.leased_index.remove(&(old_ts, *id));
+                    self.terminal_order.push_back(*id);
+                }
+            }
+            WalEntry::Requeue {
+                id,
+                lease_token,
+                run_at_ms,
+            } => {
+                let run_at = live_instant
+                    .unwrap_or_else(|| epoch_ms_to_instant(*run_at_ms, now_instant, now_ms));
+                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    if let JobStatus::Leased {
+                        lease_token: active,
+                        locked_until,
+                        ..
+                    } = &job.status
+                        && *active == *lease_token
+                    {
+                        let old = *locked_until;
+                        job.status = JobStatus::Queued;
+                        job.run_at = run_at;
+                        Some(old)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(old_ts) = old_locked_until {
+                    self.leased_index.remove(&(old_ts, *id));
+                    self.queued_index.insert((run_at, *id));
+                }
+            }
+            WalEntry::DeadLetter {
+                id,
+                lease_token,
+                last_error,
+            } => {
+                let removed = self.jobs.get_mut(id).and_then(|job| {
+                    let allowed = match (&job.status, lease_token) {
+                        (
+                            JobStatus::Leased {
+                                lease_token: active,
+                                locked_until,
+                                ..
+                            },
+                            Some(expected),
+                        ) if *active == *expected => Some(Some(*locked_until)),
+                        (JobStatus::Leased { locked_until, .. }, None) => Some(Some(*locked_until)),
+                        (JobStatus::Queued, None) => Some(None),
+                        _ => None,
+                    };
+                    if let Some(old_locked) = allowed {
+                        let old_run_at = job.run_at;
+                        job.status = JobStatus::DeadLetter {
+                            last_error: last_error.clone(),
+                        };
+                        Some((old_locked, old_run_at))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((old_locked, old_run_at)) = removed {
+                    if let Some(ts) = old_locked {
+                        self.leased_index.remove(&(ts, *id));
+                    } else {
+                        self.queued_index.remove(&(old_run_at, *id));
+                    }
+                    self.terminal_order.push_back(*id);
+                }
+            }
+            WalEntry::ReleaseLease {
+                id,
+                lease_token,
+                run_at_ms,
+            } => {
+                let run_at = live_instant
+                    .unwrap_or_else(|| epoch_ms_to_instant(*run_at_ms, now_instant, now_ms));
+                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    if let JobStatus::Leased {
+                        lease_token: active,
+                        locked_until,
+                        ..
+                    } = &job.status
+                        && *active == *lease_token
+                    {
+                        let old = *locked_until;
+                        job.attempts = job.attempts.saturating_sub(1);
+                        job.status = JobStatus::Queued;
+                        job.run_at = run_at;
+                        Some(old)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(old_ts) = old_locked_until {
+                    self.leased_index.remove(&(old_ts, *id));
+                    self.queued_index.insert((run_at, *id));
+                }
+            }
         }
-        let record = JobRecord {
-            id,
-            idempotency_key,
-            payload: payload_str,
-            status,
-            attempts,
-            max_attempts,
-            run_at,
-        };
-        if inner.jobs.insert(id, record).is_some() {
-            return Err(persistence_err(format!(
-                "duplicate job id in snapshot: {id}"
-            )));
-        }
-    }
-
-    if reader.pos != payload.len() {
-        return Err(persistence_err("unexpected trailing bytes in snapshot"));
-    }
-
-    Ok(inner)
-}
-
-/// حفظ ذرّي مقاوم للانهيار: كتابة ملف مؤقت شقيق في نفس المجلد → `sync_all()` → `rename` ذرّي → `fsync` للمجلد الأب.
-///
-/// يُستدعى حصريًا من داخل `tokio::task::spawn_blocking` دون إمساك `std::sync::Mutex`.
-fn persist_snapshot_atomic(target: &Path, payload: &[u8]) -> Result<(), StoreError> {
-    let parent = match target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("durable_jobs.bin");
-    let seq = TMP_FILE_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-
-    let write_res: std::io::Result<()> = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(payload)?;
-        file.sync_all()?;
         Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(StoreError::Persistence(format!(
-            "failed writing temp snapshot {}: {err}",
-            tmp_path.display()
-        )));
     }
 
-    if let Err(err) = std::fs::rename(&tmp_path, target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(StoreError::Persistence(format!(
-            "failed atomic rename {} -> {}: {err}",
-            tmp_path.display(),
-            target.display()
-        )));
+    /// تقليم السجلات النهائية (`Completed`/`DeadLetter`) الأقدم التي استُبعدت في نقطة التحقّق المضغوطة.
+    fn prune_terminal_ids(&mut self, pruned_ids: &[JobId]) {
+        if pruned_ids.is_empty() {
+            return;
+        }
+        for &id in pruned_ids {
+            if let Some(rec) = self.jobs.get(&id)
+                && matches!(
+                    rec.status,
+                    JobStatus::Completed | JobStatus::DeadLetter { .. }
+                )
+                && let Some(removed) = self.jobs.remove(&id)
+            {
+                self.by_idempotency_key.remove(&removed.idempotency_key);
+            }
+        }
+        self.terminal_order.retain(|id| self.jobs.contains_key(id));
     }
-
-    let dir = File::open(parent).map_err(|err| {
-        StoreError::Persistence(format!(
-            "failed opening parent directory {} for fsync: {err}",
-            parent.display()
-        ))
-    })?;
-    dir.sync_all().map_err(|err| {
-        StoreError::Persistence(format!(
-            "failed fsyncing parent directory {}: {err}",
-            parent.display()
-        ))
-    })?;
-
-    Ok(())
 }
 
-fn open_snapshot_blocking(
-    path: &Path,
-    now_instant: Instant,
-    now_ms: u64,
-) -> Result<StoreInner, StoreError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            StoreError::Persistence(format!(
-                "failed creating parent directory {}: {err}",
-                parent.display()
-            ))
-        })?;
-    }
-
-    match std::fs::read(path) {
-        Ok(bytes) => decode_snapshot(&bytes, now_instant, now_ms),
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            let empty = StoreInner::default();
-            let bytes = encode_snapshot(&empty, now_instant, now_ms);
-            persist_snapshot_atomic(path, &bytes)?;
-            Ok(empty)
-        }
-        Err(err) => Err(StoreError::Persistence(format!(
-            "failed reading snapshot {}: {err}",
-            path.display()
-        ))),
-    }
+struct DiskCommitState {
+    wal_entries: usize,
+    wal_bytes: u64,
 }
 
 #[derive(Clone, Default)]
@@ -654,15 +561,67 @@ enum PersistenceBackend {
     #[default]
     InMemory,
     Disk {
-        path: Arc<PathBuf>,
-        /// قفل معاملة غير متزامن يسلسل كتابات القرص بترتيب رتيب صارم دون حمل `std::sync::Mutex` عبر `.await`.
-        commit_lock: Arc<tokio::sync::Mutex<()>>,
+        checkpoint_path: Arc<PathBuf>,
+        wal_path: Arc<PathBuf>,
+        policy: CompactionPolicy,
+        /// قفل معاملة غير متزامن يحمي عدّادات WAL ويسلسل الكتابات بترتيب رتيب صارم دون حمل `std::sync::Mutex` عبر `.await`.
+        commit_lock: Arc<tokio::sync::Mutex<DiskCommitState>>,
+        #[cfg(test)]
+        faults: Arc<FaultInjector>,
     },
 }
 
+/// ضغط نقطة تحقّق ذرّية داخل `spawn_blocking`:
+/// - لا يُستدعى `encode_checkpoint_data` أبدًا تحت قفل `self.inner.lock()`.
+/// - يُفصل فشل ما قبل `rename` عن فشل `dir.sync_all` بعدها لمنع انقسام الذاكرة عن القرص (`Split-Brain`).
+fn compact_checkpoint_blocking(
+    inner_arc: &Arc<Mutex<StoreInner>>,
+    checkpoint_path: &Path,
+    wal_path: &Path,
+    policy: CompactionPolicy,
+    commit_state: &mut DiskCommitState,
+    #[cfg(test)] faults: Option<&FaultInjector>,
+) -> Result<(), StoreError> {
+    let mut checkpoint_data = {
+        let inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        extract_checkpoint_data(&inner, policy.max_retained_terminal_jobs)
+    };
+    let bytes = encode_checkpoint_data(&mut checkpoint_data, Instant::now(), now_epoch_ms());
+
+    match persist_checkpoint_atomic(
+        checkpoint_path,
+        &bytes,
+        #[cfg(test)]
+        faults,
+    ) {
+        Ok(()) => {
+            {
+                let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                inner.prune_terminal_ids(&checkpoint_data.pruned_terminal_ids);
+            }
+            remove_wal_after_checkpoint(wal_path);
+            commit_state.wal_entries = 0;
+            commit_state.wal_bytes = 0;
+            Ok(())
+        }
+        Err(CheckpointWriteError::PreRename(err)) => Err(err),
+        Err(CheckpointWriteError::PostRenameDirSync(err)) => {
+            // نجح `rename` بالفعل وأصبح الملف المضغوط هو المرجع الحي على القرص؛
+            // نُطبّق التقليم نفسه على الذاكرة حتى لا تنقسم عن القرص، ثم نُعيد الخطأ المُصنَّف.
+            {
+                let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                inner.prune_terminal_ids(&checkpoint_data.pruned_terminal_ids);
+            }
+            commit_state.wal_entries = 0;
+            commit_state.wal_bytes = 0;
+            Err(err)
+        }
+    }
+}
+
 /// مخزن طابور مهام دائم يدعم الحفظ الفعلي المقاوم للانهيار على القرص عبر [`DurableJobStore::open`]
-/// (بالتزام مسبق قبل التثبيت في الذاكرة وعزل I/O عبر `spawn_blocking` بلقطة `DJOB0002` محمية بـ CRC32)،
-/// أو وضع الذاكرة الخالصة عبر [`DurableJobStore::new`] لاختبارات الوحدة السريعة.
+/// بسجل كتابة مسبقة (`Append-Only WAL`) مؤطَّر بـ `CRC32` معزول في `spawn_blocking` وضغط دوري
+/// لنقاط التحقّق الذرّية (`DJOB0003`)، أو وضع الذاكرة الخالصة عبر [`DurableJobStore::new`].
 #[derive(Clone, Default)]
 pub struct DurableJobStore {
     inner: Arc<Mutex<StoreInner>>,
@@ -679,28 +638,44 @@ impl DurableJobStore {
         Self::default()
     }
 
-    /// فتح أو إنشاء مخزن دائم مدعوم بملف حقيقي على القرص مع استرداد الحالة السابقة عند إعادة التشغيل.
+    /// فتح أو إنشاء مخزن دائم مدعوم بملف نقطة تحقّق وسجل WAL على القرص بسياسة الضغط الافتراضية.
     ///
     /// تُنقل جميع عمليات القرص إلى `tokio::task::spawn_blocking` حتى لا تُحجب خيوط منفّذ Tokio.
-    /// إذا كان الملف موجودًا يُتحقّق من checksum الـ CRC32 وحدود العدّادات الرتيبة ثم يُعاد بناء الفهارس؛
-    /// وإذا لم يكن موجودًا يُنشأ ملف أولي عبر البروتوكول الذرّي (`temp file` → `sync_all` → `rename` → `fsync`).
+    /// عند الاسترداد تُحمَّل آخر نقطة تحقّق محمية بـ `CRC32` ثم تُعاد إطارات WAL الصالحة (`wal_seq` الأحدث)
+    /// مع بتر أي ذيل ممزَّق (`Torn Tail`) حتميًا.
     pub async fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
-        let path = Arc::new(path.into());
+        Self::open_with_policy(path, CompactionPolicy::default()).await
+    }
+
+    /// فتح أو إنشاء مخزن دائم بسياسة ضغط واحتفاظ مخصّصة ([`CompactionPolicy`]).
+    pub async fn open_with_policy(
+        path: impl Into<PathBuf>,
+        policy: CompactionPolicy,
+    ) -> Result<Self, StoreError> {
+        let checkpoint_path = Arc::new(path.into());
+        let wal_path = Arc::new(wal::wal_path_for(checkpoint_path.as_path()));
         let now_instant = Instant::now();
         let now_ms = now_epoch_ms();
-        let path_for_open = Arc::clone(&path);
+        let path_for_open = Arc::clone(&checkpoint_path);
 
-        let inner = tokio::task::spawn_blocking(move || {
-            open_snapshot_blocking(&path_for_open, now_instant, now_ms)
+        let recovered = tokio::task::spawn_blocking(move || {
+            open_store_blocking(&path_for_open, now_instant, now_ms)
         })
         .await
         .map_err(|err| StoreError::Persistence(format!("open persistence task failed: {err}")))??;
 
         Ok(Self {
-            inner: Arc::new(Mutex::new(inner)),
+            inner: Arc::new(Mutex::new(recovered.inner)),
             backend: PersistenceBackend::Disk {
-                path,
-                commit_lock: Arc::new(tokio::sync::Mutex::new(())),
+                checkpoint_path,
+                wal_path,
+                policy,
+                commit_lock: Arc::new(tokio::sync::Mutex::new(DiskCommitState {
+                    wal_entries: recovered.wal_entries,
+                    wal_bytes: recovered.wal_bytes,
+                })),
+                #[cfg(test)]
+                faults: Arc::new(FaultInjector::default()),
             },
             notify: Arc::new(Notify::new()),
             #[cfg(test)]
@@ -708,81 +683,128 @@ impl DurableJobStore {
         })
     }
 
-    /// مسار ملف الحفظ على القرص إن فُتح المخزن عبر [`DurableJobStore::open`].
+    /// مسار ملف نقطة التحقّق على القرص إن فُتح المخزن عبر [`DurableJobStore::open`].
     pub fn storage_path(&self) -> Option<&Path> {
         match &self.backend {
             PersistenceBackend::InMemory => None,
-            PersistenceBackend::Disk { path, .. } => Some(path.as_path()),
+            PersistenceBackend::Disk {
+                checkpoint_path, ..
+            } => Some(checkpoint_path.as_path()),
         }
     }
 
-    /// مزامنة فورية للقطة الحالية على القرص عبر `spawn_blocking` (لا أثر في وضع الذاكرة فقط).
+    /// مزامنة وضغط فوري لنقطة التحقّق الحالية على القرص عبر `spawn_blocking` (لا أثر في وضع الذاكرة فقط).
     pub async fn sync_to_disk(&self) -> Result<(), StoreError> {
-        let PersistenceBackend::Disk { path, commit_lock } = &self.backend else {
+        let PersistenceBackend::Disk {
+            checkpoint_path,
+            wal_path,
+            policy,
+            commit_lock,
+            #[cfg(test)]
+            faults,
+        } = &self.backend
+        else {
             return Ok(());
         };
-        let tx_guard = Arc::clone(commit_lock).lock_owned().await;
-        let bytes = {
-            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            encode_snapshot(&inner, Instant::now(), now_epoch_ms())
-        };
-        let path = Arc::clone(path);
+        let mut tx_guard = Arc::clone(commit_lock).lock_owned().await;
+        let inner_arc = Arc::clone(&self.inner);
+        let checkpoint_path = Arc::clone(checkpoint_path);
+        let wal_path = Arc::clone(wal_path);
+        let policy = *policy;
+        #[cfg(test)]
+        let faults = Arc::clone(faults);
+
         tokio::task::spawn_blocking(move || {
-            let _hold = tx_guard;
-            persist_snapshot_atomic(&path, &bytes)
+            compact_checkpoint_blocking(
+                &inner_arc,
+                &checkpoint_path,
+                &wal_path,
+                policy,
+                &mut tx_guard,
+                #[cfg(test)]
+                Some(&faults),
+            )
         })
         .await
         .map_err(|err| StoreError::Persistence(format!("sync persistence task failed: {err}")))?
     }
 
-    /// تنفيذ انتقال ذرّي بسياسة **الحفظ قبل الالتزام (`Persist-Before-Commit`)**:
-    /// - في وضع الذاكرة: يُطبَّق الانتقال مباشرةً بزمن `O(log M)` دون نسخ أو حجز خيوط حاجبة.
-    /// - في وضع القرص: يُحجز `OwnedMutexGuard` لتسلسل الكتابات بترتيب رتيب صارم، ويُطبَّق الانتقال
-    ///   على نسخة مرحلية (`staged`) ثم يُكتب الملف الذرّي داخل `spawn_blocking` دون حمل `std::sync::Mutex`،
-    ///   ولا تُستبدل الذاكرة إلّا بعد نجاح `fsync` و`rename`، فيبقى المخزن مطابقًا تمامًا لآخر لقطة دائمة عند أي فشل.
-    async fn commit_mutation<R, F>(&self, now: Instant, mutate: F) -> Result<(R, bool), StoreError>
-    where
-        F: FnOnce(&mut StoreInner) -> Result<(R, bool), StoreError>,
-    {
-        match &self.backend {
-            PersistenceBackend::InMemory => {
-                let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-                mutate(&mut inner)
-            }
-            PersistenceBackend::Disk { path, commit_lock } => {
-                let tx_guard = Arc::clone(commit_lock).lock_owned().await;
-                let (staged, outcome, bytes) = {
-                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-                    let mut staged = inner.clone();
-                    let (outcome, dirty) = mutate(&mut staged)?;
-                    if !dirty {
-                        return Ok((outcome, false));
-                    }
-                    let bytes = encode_snapshot(&staged, now, now_epoch_ms());
-                    (staged, outcome, bytes)
-                };
-                let path = Arc::clone(path);
-                let inner_arc = Arc::clone(&self.inner);
-                tokio::task::spawn_blocking(move || {
-                    let _hold = tx_guard;
-                    persist_snapshot_atomic(&path, &bytes)?;
-                    let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                    *inner = staged;
-                    Ok(())
-                })
-                .await
-                .map_err(|err| {
-                    StoreError::Persistence(format!("persistence task join error: {err}"))
-                })??;
-                Ok((outcome, true))
-            }
+    /// تفعيل حقن فشل `dir.sync_all()` بعد `rename` في الاختبارات فقط.
+    #[cfg(test)]
+    fn inject_post_rename_dir_sync_failure(&self, enabled: bool) {
+        if let PersistenceBackend::Disk { faults, .. } = &self.backend {
+            faults.set_fail_post_rename_dir_sync(enabled);
         }
+    }
+
+    /// حفظ سجل WAL واحد أو دفعة صغيرة خارج `std::sync::Mutex` داخل `spawn_blocking`
+    /// تحت `OwnedMutexGuard`، ثم تطبيقها على الذاكرة فقط بعد نجاح `sync_data()`،
+    /// مع تشغيل ضغط نقطة التحقّق تلقائيًا عند تجاوز حدود [`CompactionPolicy`].
+    async fn persist_and_apply_disk(
+        &self,
+        mut tx_guard: tokio::sync::OwnedMutexGuard<DiskCommitState>,
+        entries: Vec<(SequencedWalEntry, Option<Instant>)>,
+        now: Instant,
+        now_ms: u64,
+    ) -> Result<(), StoreError> {
+        let PersistenceBackend::Disk {
+            checkpoint_path,
+            wal_path,
+            policy,
+            #[cfg(test)]
+            faults,
+            ..
+        } = &self.backend
+        else {
+            return Ok(());
+        };
+        let checkpoint_path = Arc::clone(checkpoint_path);
+        let wal_path = Arc::clone(wal_path);
+        let policy = *policy;
+        #[cfg(test)]
+        let faults = Arc::clone(faults);
+
+        let sequenced_only: Vec<SequencedWalEntry> =
+            entries.iter().map(|(seq, _)| seq.clone()).collect();
+        let encoded_frames = encode_wal_frames(&sequenced_only)?;
+        let inner_arc = Arc::clone(&self.inner);
+
+        tokio::task::spawn_blocking(move || {
+            let new_wal_bytes = append_wal_bytes_blocking(&wal_path, &encoded_frames)?;
+            let added_entries = entries.len();
+            {
+                let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                for (sequenced, live_instant) in &entries {
+                    inner.apply_wal_entry(&sequenced.entry, *live_instant, now, now_ms)?;
+                    inner.wal_seq = sequenced.wal_seq;
+                }
+            }
+            tx_guard.wal_entries = tx_guard.wal_entries.saturating_add(added_entries);
+            tx_guard.wal_bytes = new_wal_bytes;
+
+            if tx_guard.wal_entries >= policy.max_wal_entries
+                || tx_guard.wal_bytes >= policy.max_wal_bytes
+            {
+                compact_checkpoint_blocking(
+                    &inner_arc,
+                    &checkpoint_path,
+                    &wal_path,
+                    policy,
+                    &mut tx_guard,
+                    #[cfg(test)]
+                    Some(&faults),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|err| StoreError::Persistence(format!("persistence task join error: {err}")))?
     }
 
     /// إدراج مهمة جديدة مع فرض فهرس فريد على `idempotency_key` (كالكتابة داخل نفس معاملة Outbox).
     ///
-    /// يتحقّق من التكرار تحت القفل عبر `idempotency_key.as_ref()` قبل تحويل `idempotency_key`
-    /// أو `payload` إلى `Arc<str>` لتفادي أي تخصيص كومة على الإدراجات المكررة.
+    /// يتحقّق من التكرار تحت قفل قصير عبر `idempotency_key.as_ref()` قبل أي تخصيص أو كتابة قرص
+    /// لتفادي أي تخصيص كومة (`AllocDelta::ZERO`) على الإدراجات المكررة.
     pub async fn enqueue(
         &self,
         idempotency_key: impl AsRef<str> + Into<Arc<str>>,
@@ -790,181 +812,255 @@ impl DurableJobStore {
         max_attempts: NonZeroU32,
         now: Instant,
     ) -> Result<EnqueueOutcome, StoreError> {
-        let (outcome, dirty) = self
-            .commit_mutation(now, |inner| {
-                if let Some(&existing_id) = inner.by_idempotency_key.get(idempotency_key.as_ref()) {
-                    return Ok((EnqueueOutcome::Duplicate(existing_id), false));
-                }
-
-                let id = inner.mint_job_id()?;
-                let key: Arc<str> = idempotency_key.into();
-                let payload: Arc<str> = payload.into();
-                let record = JobRecord {
-                    id,
-                    idempotency_key: Arc::clone(&key),
-                    payload,
-                    status: JobStatus::Queued,
-                    attempts: 0,
-                    max_attempts,
-                    run_at: now,
+        match &self.backend {
+            PersistenceBackend::InMemory => {
+                let id = {
+                    let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(&existing_id) =
+                        inner.by_idempotency_key.get(idempotency_key.as_ref())
+                    {
+                        return Ok(EnqueueOutcome::Duplicate(existing_id));
+                    }
+                    let id = inner.peek_next_job_id()?;
+                    let entry = WalEntry::Enqueue {
+                        id,
+                        idempotency_key: idempotency_key.into(),
+                        payload: payload.into(),
+                        max_attempts,
+                        run_at_ms: 0,
+                    };
+                    inner.apply_wal_entry(&entry, Some(now), now, 0)?;
+                    id
                 };
-                inner.by_idempotency_key.insert(Arc::clone(&key), id);
-                inner.jobs.insert(id, record);
-                inner.queued_index.insert((now, id));
-                Ok((EnqueueOutcome::Enqueued(id), true))
-            })
-            .await?;
+                self.notify.notify_one();
+                Ok(EnqueueOutcome::Enqueued(id))
+            }
+            PersistenceBackend::Disk { commit_lock, .. } => {
+                let tx_guard = Arc::clone(commit_lock).lock_owned().await;
+                let now_ms = now_epoch_ms();
+                let (id, sequenced) = {
+                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(&existing_id) =
+                        inner.by_idempotency_key.get(idempotency_key.as_ref())
+                    {
+                        return Ok(EnqueueOutcome::Duplicate(existing_id));
+                    }
+                    let id = inner.peek_next_job_id()?;
+                    let wal_seq = inner.wal_seq.saturating_add(1);
+                    let entry = WalEntry::Enqueue {
+                        id,
+                        idempotency_key: idempotency_key.into(),
+                        payload: payload.into(),
+                        max_attempts,
+                        run_at_ms: now_ms,
+                    };
+                    (id, SequencedWalEntry { wal_seq, entry })
+                };
 
-        if dirty {
-            self.notify.notify_one();
+                self.persist_and_apply_disk(tx_guard, vec![(sequenced, Some(now))], now, now_ms)
+                    .await?;
+                self.notify.notify_one();
+                Ok(EnqueueOutcome::Enqueued(id))
+            }
         }
-        Ok(outcome)
     }
 
     /// سحب ذرّي للمهمة التالية الجاهزة (`Queued` مع `run_at <= now` أو `Leased` منتهي الإيجار `locked_until <= now`
     /// بشرط `attempts < max_attempts`؛ أمّا العقود المنتهية التي استنفدت محاولاتها فتنتقل مباشرةً إلى `DeadLetter`).
     ///
-    /// يضمن عند أي فشل في القرص أو استنفاد رموز التسييج إبقاء جميع السجلات والعدّادات والفهارس
-    /// مطابقةً تمامًا لآخر لقطة دائمة دون أي تعديل جزئي.
+    /// عند عدم وجود مهام جاهزة يعود فورًا بـ `Ok(None)` بصفر تخصيصات كومة (`AllocDelta::ZERO`) وصفر كتابات قرص.
     pub async fn claim_next(
         &self,
         worker_id: impl Into<Arc<str>>,
         lease_duration: Duration,
         now: Instant,
     ) -> Result<Option<LeasedJob>, StoreError> {
-        let (claimed, _) = self
-            .commit_mutation(now, |inner| {
-                let mut expired_dlq: Vec<(Instant, JobId)> = Vec::new();
-                let mut orphaned_leased: Vec<(Instant, JobId)> = Vec::new();
-                let mut candidate: Option<(bool, Instant, JobId)> = None;
-
-                // 1) فحص العقود النشطة المنتهية قراءةً أولًا قبل أي تعديل لضمان ذرّية كاملة عند الأخطاء
-                for &(locked_until, id) in &inner.leased_index {
-                    if locked_until > now {
-                        break;
-                    }
-                    let Some(job) = inner.jobs.get(&id) else {
-                        orphaned_leased.push((locked_until, id));
-                        continue;
-                    };
-                    if job.attempts >= job.max_attempts.get() {
-                        expired_dlq.push((locked_until, id));
-                    } else {
-                        candidate = Some((true, locked_until, id));
-                        break;
-                    }
+        match &self.backend {
+            PersistenceBackend::InMemory => {
+                let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                let plan = plan_claim_locked(&inner, now)?;
+                if !plan.has_work() {
+                    return Ok(None);
                 }
-
-                // 2) إذا لم يوجد عقد منتهٍ قابل للاسترداد، نعاين أقرب مهمة جاهزة من الفهرس النشط للطابور
-                if candidate.is_none()
-                    && let Some(&(run_at, id)) = inner.queued_index.first()
-                    && run_at <= now
-                {
-                    candidate = Some((false, run_at, id));
-                }
-
-                // 3) التحقق المسبق من توفّر رمز تسييج قبل تعديل أي سجل أو فهرس
-                if candidate.is_some() && inner.next_lease_token.checked_add(1).is_none() {
-                    return Err(StoreError::LeaseTokenExhausted);
-                }
-
-                let mut mutated = false;
-                for entry in orphaned_leased {
+                for entry in plan.orphaned_leased {
                     inner.leased_index.remove(&entry);
                 }
-                for (locked_until, id) in expired_dlq {
-                    if let Some(job) = inner.jobs.get_mut(&id) {
-                        job.status = JobStatus::DeadLetter {
-                            last_error: format!(
-                                "lease expired after exhausting max_attempts ({})",
-                                job.max_attempts
-                            ),
-                        };
-                    }
-                    inner.leased_index.remove(&(locked_until, id));
-                    mutated = true;
-                }
-
-                let Some((from_leased, index_ts, candidate_id)) = candidate else {
-                    return Ok((None, mutated));
-                };
-
-                let lease_token = inner.mint_lease_token()?;
-                if from_leased {
-                    inner.leased_index.remove(&(index_ts, candidate_id));
-                } else {
-                    inner.queued_index.remove(&(index_ts, candidate_id));
-                }
-                let locked_until = now + lease_duration;
-                let Some(leased_job) = inner.jobs.get_mut(&candidate_id).map(|job| {
-                    job.attempts += 1;
-                    job.status = JobStatus::Leased {
-                        owner: worker_id.into(),
-                        lease_token,
-                        locked_until,
+                for (id, max_attempts) in plan.expired_dlq {
+                    let dlq_entry = WalEntry::DeadLetter {
+                        id,
+                        lease_token: None,
+                        last_error: format!(
+                            "lease expired after exhausting max_attempts ({max_attempts})"
+                        ),
                     };
-                    LeasedJob {
-                        id: job.id,
-                        idempotency_key: Arc::clone(&job.idempotency_key),
-                        payload: Arc::clone(&job.payload),
-                        lease_token,
-                        attempt: job.attempts,
-                        max_attempts: job.max_attempts,
-                    }
-                }) else {
-                    return Ok((None, mutated));
+                    inner.apply_wal_entry(&dlq_entry, None, now, 0)?;
+                }
+                let Some(cand) = plan.candidate else {
+                    return Ok(None);
                 };
-                inner.leased_index.insert((locked_until, candidate_id));
-                Ok((Some(leased_job), true))
-            })
-            .await?;
+                let lease_token = inner.peek_next_lease_token()?;
+                let locked_until = now + lease_duration;
+                let owner: Arc<str> = worker_id.into();
+                let claim_entry = WalEntry::Claim {
+                    id: cand.id,
+                    owner,
+                    lease_token,
+                    locked_until_ms: 0,
+                    attempts: cand.next_attempt,
+                };
+                inner.apply_wal_entry(&claim_entry, Some(locked_until), now, 0)?;
+                Ok(Some(LeasedJob {
+                    id: cand.id,
+                    idempotency_key: cand.idempotency_key,
+                    payload: cand.payload,
+                    lease_token,
+                    attempt: cand.next_attempt,
+                    max_attempts: cand.max_attempts,
+                }))
+            }
+            PersistenceBackend::Disk { commit_lock, .. } => {
+                let tx_guard = Arc::clone(commit_lock).lock_owned().await;
+                let (entries, leased_job, now_ms) = {
+                    let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let plan = plan_claim_locked(&inner, now)?;
+                    if !plan.has_work() {
+                        return Ok(None);
+                    }
+                    for entry in plan.orphaned_leased {
+                        inner.leased_index.remove(&entry);
+                    }
+                    if plan.expired_dlq.is_empty() && plan.candidate.is_none() {
+                        return Ok(None);
+                    }
 
-        Ok(claimed)
+                    let now_ms = now_epoch_ms();
+                    let mut next_seq = inner.wal_seq;
+                    let mut entries = Vec::with_capacity(
+                        plan.expired_dlq.len() + usize::from(plan.candidate.is_some()),
+                    );
+
+                    for (id, max_attempts) in plan.expired_dlq {
+                        next_seq = next_seq.saturating_add(1);
+                        entries.push((
+                            SequencedWalEntry {
+                                wal_seq: next_seq,
+                                entry: WalEntry::DeadLetter {
+                                    id,
+                                    lease_token: None,
+                                    last_error: format!(
+                                        "lease expired after exhausting max_attempts ({max_attempts})"
+                                    ),
+                                },
+                            },
+                            None,
+                        ));
+                    }
+
+                    let leased_job = if let Some(cand) = plan.candidate {
+                        let lease_token = inner.peek_next_lease_token()?;
+                        let locked_until = now + lease_duration;
+                        let locked_until_ms = instant_to_epoch_ms(locked_until, now, now_ms);
+                        let owner: Arc<str> = worker_id.into();
+                        next_seq = next_seq.saturating_add(1);
+                        entries.push((
+                            SequencedWalEntry {
+                                wal_seq: next_seq,
+                                entry: WalEntry::Claim {
+                                    id: cand.id,
+                                    owner,
+                                    lease_token,
+                                    locked_until_ms,
+                                    attempts: cand.next_attempt,
+                                },
+                            },
+                            Some(locked_until),
+                        ));
+                        Some(LeasedJob {
+                            id: cand.id,
+                            idempotency_key: cand.idempotency_key,
+                            payload: cand.payload,
+                            lease_token,
+                            attempt: cand.next_attempt,
+                            max_attempts: cand.max_attempts,
+                        })
+                    } else {
+                        None
+                    };
+
+                    (entries, leased_job, now_ms)
+                };
+
+                self.persist_and_apply_disk(tx_guard, entries, now, now_ms)
+                    .await?;
+                Ok(leased_job)
+            }
+        }
     }
 
-    /// دالة انتقال موحّدة تفحص ملكية العقد عبر `lease_token` وتحدّث فهارس العقود والطابور
-    /// بسياسة الحفظ قبل الالتزام (`Persist-Before-Commit`) دون إسقاط أي خطأ قرص.
+    /// دالة انتقال موحّدة تفحص ملكية العقد عبر `lease_token` تحت قفل قصير؛
+    /// عند عدم التطابق تعود فورًا بـ `Ok(None)` بصفر تخصيصات وصفر كتابات قرص،
+    /// وإلّا فتُلحق سجل `WalEntry` واحدًا عبر `spawn_blocking` قبل التثبيت في الذاكرة.
     async fn transition_leased<R>(
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
         now: Instant,
-        on_match: impl FnOnce(&mut JobRecord) -> (R, IndexUpdate),
+        plan_entry: impl FnOnce(&JobRecord, u64) -> (R, WalEntry, Option<Instant>),
     ) -> Result<Option<R>, StoreError> {
-        let (outcome, _) = self
-            .commit_mutation(now, |inner| {
-                let (old_locked_until, outcome, index_update) = {
-                    let Some(job) = inner.jobs.get_mut(&job_id) else {
-                        return Ok((None, false));
-                    };
-                    let old_locked_until = match &job.status {
-                        JobStatus::Leased {
-                            lease_token: active_token,
-                            locked_until,
-                            ..
-                        } if *active_token == lease_token => *locked_until,
-                        _ => return Ok((None, false)),
-                    };
-                    let (outcome, index_update) = on_match(job);
-                    (old_locked_until, outcome, index_update)
+        match &self.backend {
+            PersistenceBackend::InMemory => {
+                let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(job) = inner.jobs.get(&job_id) else {
+                    return Ok(None);
                 };
-                inner.leased_index.remove(&(old_locked_until, job_id));
-                match index_update {
-                    IndexUpdate::None => {}
-                    IndexUpdate::Requeue(run_at) => {
-                        inner.queued_index.insert((run_at, job_id));
-                    }
-                    IndexUpdate::RenewLease(new_locked_until) => {
-                        inner.leased_index.insert((new_locked_until, job_id));
-                    }
+                if !matches!(
+                    job.status,
+                    JobStatus::Leased {
+                        lease_token: active,
+                        ..
+                    } if active == lease_token
+                ) {
+                    return Ok(None);
                 }
-                Ok((Some(outcome), true))
-            })
-            .await?;
-        Ok(outcome)
+                let (outcome, entry, live_instant) = plan_entry(job, 0);
+                inner.apply_wal_entry(&entry, live_instant, now, 0)?;
+                Ok(Some(outcome))
+            }
+            PersistenceBackend::Disk { commit_lock, .. } => {
+                let tx_guard = Arc::clone(commit_lock).lock_owned().await;
+                let (outcome, sequenced, live_instant, now_ms) = {
+                    let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    let Some(job) = inner.jobs.get(&job_id) else {
+                        return Ok(None);
+                    };
+                    if !matches!(
+                        job.status,
+                        JobStatus::Leased {
+                            lease_token: active,
+                            ..
+                        } if active == lease_token
+                    ) {
+                        return Ok(None);
+                    }
+                    let now_ms = now_epoch_ms();
+                    let (outcome, entry, live_instant) = plan_entry(job, now_ms);
+                    let wal_seq = inner.wal_seq.saturating_add(1);
+                    (
+                        outcome,
+                        SequencedWalEntry { wal_seq, entry },
+                        live_instant,
+                        now_ms,
+                    )
+                };
+
+                self.persist_and_apply_disk(tx_guard, vec![(sequenced, live_instant)], now, now_ms)
+                    .await?;
+                Ok(Some(outcome))
+            }
+        }
     }
 
-    /// تمديد إيجار مهمة جارية (`Heartbeat`) بشرط تطابق رمز التسييج `lease_token`.
+    /// تمديد إيجار مهمة جارية (`Heartbeat`) بشرط تطابق رمز التسييج `lease_token` بزمن `O(1)` في WAL.
     pub async fn renew_lease(
         &self,
         job_id: JobId,
@@ -974,11 +1070,17 @@ impl DurableJobStore {
     ) -> Result<bool, StoreError> {
         let new_locked_until = now + lease_duration;
         Ok(self
-            .transition_leased(job_id, lease_token, now, |job| {
-                if let JobStatus::Leased { locked_until, .. } = &mut job.status {
-                    *locked_until = new_locked_until;
-                }
-                ((), IndexUpdate::RenewLease(new_locked_until))
+            .transition_leased(job_id, lease_token, now, |_job, now_ms| {
+                let locked_until_ms = instant_to_epoch_ms(new_locked_until, now, now_ms);
+                (
+                    (),
+                    WalEntry::RenewLease {
+                        id: job_id,
+                        lease_token,
+                        locked_until_ms,
+                    },
+                    Some(new_locked_until),
+                )
             })
             .await?
             .is_some())
@@ -1009,9 +1111,15 @@ impl DurableJobStore {
         lease_token: LeaseToken,
     ) -> Result<bool, StoreError> {
         let completed = self
-            .transition_leased(job_id, lease_token, Instant::now(), |job| {
-                job.status = JobStatus::Completed;
-                ((), IndexUpdate::None)
+            .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {
+                (
+                    (),
+                    WalEntry::AckCompleted {
+                        id: job_id,
+                        lease_token,
+                    },
+                    None,
+                )
             })
             .await?
             .is_some();
@@ -1032,17 +1140,29 @@ impl DurableJobStore {
         now: Instant,
     ) -> Result<FailOutcome, StoreError> {
         let outcome = self
-            .transition_leased(job_id, lease_token, now, |job| {
+            .transition_leased(job_id, lease_token, now, |job, now_ms| {
                 if job.attempts >= job.max_attempts.get() {
-                    job.status = JobStatus::DeadLetter {
-                        last_error: error_msg.into(),
-                    };
-                    (FailOutcome::MovedToDlq, IndexUpdate::None)
+                    (
+                        FailOutcome::MovedToDlq,
+                        WalEntry::DeadLetter {
+                            id: job_id,
+                            lease_token: Some(lease_token),
+                            last_error: error_msg.into(),
+                        },
+                        None,
+                    )
                 } else {
                     let run_at = now + backoff_delay;
-                    job.status = JobStatus::Queued;
-                    job.run_at = run_at;
-                    (FailOutcome::Rescheduled, IndexUpdate::Requeue(run_at))
+                    let run_at_ms = instant_to_epoch_ms(run_at, now, now_ms);
+                    (
+                        FailOutcome::Rescheduled,
+                        WalEntry::Requeue {
+                            id: job_id,
+                            lease_token,
+                            run_at_ms,
+                        },
+                        Some(run_at),
+                    )
                 }
             })
             .await?;
@@ -1064,11 +1184,16 @@ impl DurableJobStore {
         error_msg: impl Into<String>,
     ) -> Result<DeadLetterOutcome, StoreError> {
         let moved = self
-            .transition_leased(job_id, lease_token, Instant::now(), |job| {
-                job.status = JobStatus::DeadLetter {
-                    last_error: error_msg.into(),
-                };
-                ((), IndexUpdate::None)
+            .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {
+                (
+                    (),
+                    WalEntry::DeadLetter {
+                        id: job_id,
+                        lease_token: Some(lease_token),
+                        last_error: error_msg.into(),
+                    },
+                    None,
+                )
             })
             .await?
             .is_some();
@@ -1088,11 +1213,17 @@ impl DurableJobStore {
         now: Instant,
     ) -> Result<bool, StoreError> {
         let released = self
-            .transition_leased(job_id, lease_token, now, |job| {
-                job.attempts = job.attempts.saturating_sub(1);
-                job.status = JobStatus::Queued;
-                job.run_at = now;
-                ((), IndexUpdate::Requeue(now))
+            .transition_leased(job_id, lease_token, now, |_job, now_ms| {
+                let run_at_ms = instant_to_epoch_ms(now, now, now_ms);
+                (
+                    (),
+                    WalEntry::ReleaseLease {
+                        id: job_id,
+                        lease_token,
+                        run_at_ms,
+                    },
+                    Some(now),
+                )
             })
             .await?
             .is_some();
@@ -1147,6 +1278,77 @@ impl DurableJobStore {
             panic!("job {job_id} was not acknowledged as Completed within {timeout:?}")
         });
     }
+}
+
+struct ClaimCandidate {
+    id: JobId,
+    idempotency_key: Arc<str>,
+    payload: Arc<str>,
+    next_attempt: u32,
+    max_attempts: NonZeroU32,
+}
+
+struct ClaimPlan {
+    orphaned_leased: Vec<(Instant, JobId)>,
+    expired_dlq: Vec<(JobId, NonZeroU32)>,
+    candidate: Option<ClaimCandidate>,
+}
+
+impl ClaimPlan {
+    fn has_work(&self) -> bool {
+        !self.orphaned_leased.is_empty() || !self.expired_dlq.is_empty() || self.candidate.is_some()
+    }
+}
+
+/// فحص قراءة فقط تحت قفل قصير لتحديد المهمة المرشّحة للسحب أو العقود المنتهية
+/// دون أي تخصيص على المسار الخامل (`Vec::new()` لا يخصّص على الكومة).
+fn plan_claim_locked(inner: &StoreInner, now: Instant) -> Result<ClaimPlan, StoreError> {
+    let mut orphaned_leased: Vec<(Instant, JobId)> = Vec::new();
+    let mut expired_dlq: Vec<(JobId, NonZeroU32)> = Vec::new();
+    let mut candidate_id: Option<JobId> = None;
+
+    for &(locked_until, id) in &inner.leased_index {
+        if locked_until > now {
+            break;
+        }
+        let Some(job) = inner.jobs.get(&id) else {
+            orphaned_leased.push((locked_until, id));
+            continue;
+        };
+        if job.attempts >= job.max_attempts.get() {
+            expired_dlq.push((id, job.max_attempts));
+        } else {
+            candidate_id = Some(id);
+            break;
+        }
+    }
+
+    if candidate_id.is_none()
+        && let Some(&(run_at, id)) = inner.queued_index.first()
+        && run_at <= now
+    {
+        candidate_id = Some(id);
+    }
+
+    if candidate_id.is_some() && inner.next_lease_token.checked_add(1).is_none() {
+        return Err(StoreError::LeaseTokenExhausted);
+    }
+
+    let candidate = candidate_id.and_then(|id| {
+        inner.jobs.get(&id).map(|job| ClaimCandidate {
+            id: job.id,
+            idempotency_key: Arc::clone(&job.idempotency_key),
+            payload: Arc::clone(&job.payload),
+            next_attempt: job.attempts + 1,
+            max_attempts: job.max_attempts,
+        })
+    });
+
+    Ok(ClaimPlan {
+        orphaned_leased,
+        expired_dlq,
+        candidate,
+    })
 }
 
 /// حساب التراجع الأُسّي مع التشتيت الكامل (`Exponential Backoff + Full Jitter`):
