@@ -17,7 +17,7 @@
 ## الدخول المستقل والمتطلبات المسبقة
 
 - **لمن هذا الكورس؟** لمهندسي أمن التطبيقات (`AppSec`) ومختبري الاختراق ومطوّري الويب الذين يريدون تحويل ثغرات `OWASP` إلى ضمانات معمارية في Rust.
-- **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust فقط؛ جميع بدائيات Rust الأمنية المطلوبة (`Typestate` و`PhantomData` وحجب `Secret<T>` و`Arc`/`Barrier`/`AtomicU64` CAS و`mod sealed` و`impl Trait` و`'a` و`::<T>`) مشروحة مستقلًّا داخل دروس هذا المستوى (6.1 و6.5ب و6.5ج) قبل استخدامها.
+- **المتطلبات المسبقة:** فهم عملي لـ `HTTP` وواجهات الويب وأساسيات Rust فقط؛ جميع بدائيات Rust الأمنية المطلوبة (`Typestate` و`PhantomData` وحجب `Secret<T>` و`'a` و`::<T>` و`Arc`/`Barrier`/`AtomicU64` CAS و`mod sealed` و`impl Trait`) مشروحة مستقلًّا داخل دروس هذا المستوى (6.1 و6.5 و6.5ب و6.5ج) قبل استخدامها.
 - **قراءة إضافية اختيارية للتعمّق (ليست متطلبًا مسبقًا):** [المستوى 2: تصميم النطاق و`Typestate`](../level-02-domain-and-abstractions/README.md) و[المستوى 5: الويب وقواعد البيانات](../level-05-web-and-databases/README.md).
 - **كيف تدرسه مستقلًا؟** ادرس الدروس 6.1–6.6 (بما فيها 6.1ب/6.1ج و6.5ب/6.5ج) حسب فئات الهجوم، ثم راجع الخريطة الجامعة في الدرس 6.7 (`OWASP 2020–2026`)، وطبّق وحدات مختبر `ex-06-web-security` الأربع ومثال `web_security_demo`.
 
@@ -36,7 +36,7 @@
 | 6.5 | [هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](./05-protocol-ssrf-and-request-smuggling.md) | صدّ `SSRF` و`DNS Rebinding` بـ `PinnedPublicEndpoint` و`IMDSv2`، وتهريب طلبات `HTTP` (`RFC 9112/9113/9114`). |
 | 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](./05b-cache-poisoning-and-race-conditions.md) | `Cache Poisoning/Deception` وتدافع الكاش، سباقات الحزمة الواحدة و`TOCTOU`، حرس `Idempotency` و`AtomicU64` CAS، وثغرات منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`). |
 | 6.5ج | [هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](./05c-routing-webhooks-and-graphql-security.md) | حقن `Host`، `Open Redirect` (`/%5cevil.com`)، `HPP`/`SSPP`، توقيع `Webhooks`، وأمن `GraphQL` (المقاطع وتفويض الحقول). |
-| 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | `Subdomain Takeover`، منع `panic!`/`HashDoS`/`Zip Bombs`/`Slowloris`، وهندسة الدفاع الجذري ضد `Patch Bypass`. |
+| 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | `Subdomain Takeover` و`DNS CAA` (`RFC 8659`)، منع `panic!`/`HashDoS`/`Zip Bombs`/`Slowloris`، وهندسة الدفاع الجذري ضد `Patch Bypass`. |
 | 6.7 | [مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](./07-owasp-2020-2026-matrix-and-rust-defenses.md) | ربط 70 ثغرة عبر 7 إصدارات (`Web 2021`/`2025`، `API 2023`، `CI/CD`، `Kubernetes`، `LLM`، و`Agentic 2026 ASI01–ASI10`) بدفاعات Rust المعمارية. |
 
 ---
