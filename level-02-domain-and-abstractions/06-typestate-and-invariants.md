@@ -167,49 +167,67 @@ let _ = BrokenPlan::<()> { service: "edge-api".into() };
 
 إضافة الحقل `_state: PhantomData<State>` تخبر المترجم «عامل الهيكل كأنه يحمل علاقة منطقية مع `State`» مع تكلفة **0 بايت** في الذاكرة (**ZST — Zero-Sized Type**).
 
-### 2. فخ تسرّب السمات التلقائية: `PhantomData<State>` مقابل `PhantomData<fn() -> State>`
+### 2. اختيار صيغة `PhantomData`: الملكية والتباين (`Variance`) بين `PhantomData<State>` و `PhantomData<fn() -> State>`
 
-ليست كل صيغ `PhantomData` متكافئة. ففي Rust يشتق المترجم تلقائيًا سمة علامة تُدعى **`Send`** (تُثبت أن القيمة آمنة للنقل إلى خيط آخر؛ ونفصّلها مع `Sync` في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)) لكل هيكل جميع حقوله `Send`. وتذكّر من [الدرس 2.4](04-smart-pointers-and-interior-mutability.md) أن **`Rc<T>`** مخصّص لخيط واحد فقط (**`!Send`**).
+ليست كل صيغ `PhantomData` متكافئة أمام المترجم؛ فالصيغة التي تختارها تحدّد **علاقة الملكية وفحص الإسقاط (`Drop Check`)** و **قواعد تباين الأعمار (`Lifetime Variance`)**:
 
-لذا فإن اختيار صيغة `PhantomData` الخاطئة يُقنع المترجم بأن هيكلك **يملك** قيمة من `State` ويُسرّب قيد `!Send` إلى هيكلك بالكامل:
+- **`PhantomData<State>`:** تُقنع المترجم بأن هيكلك **يملك** قيمة حقيقية من `State`، فيفعّل فحص الإسقاط (`Drop Check`) عليها، كما يُسرّب قيود `State` إلى الهياكل التي تحويه (بما في ذلك قيود التزامن التي سندرسها في [المستوى 4](../level-04-concurrency-and-tokio/01-threads-channels-and-sync.md)).
+- **`PhantomData<fn() -> State>`:** تعلن أن `State` مجرد **علامة نوع بلا ملكية** (متغيرة طرديًا — **Covariant**)، أي أن العمر الأطول (`'static`) يمكن تقليصه بأمان إلى عمر أقصر (`'a`) دون ادّعاء ملكية قيمة أو تفعيل `Drop Check`.
+- **`PhantomData<fn(State) -> State>`:** علامة نوع **ثابتة التباين (`Invariant`)** بلا ملكية؛ تمنع المترجم تمامًا من تقليص أو توسيع أي عمر داخل `State` حتى عندما يتطابق اسما النوعين!
 
-| الصيغة | الدلالة للمترجم | التباين (`Variance`) | هل يسرّب `!Send` / `!Sync` من `State`؟ |
+| الصيغة | الدلالة للمترجم | التباين (`Variance`) | متى تختارها؟ |
 | --- | --- | --- | --- |
-| `PhantomData<State>` | الهيكل **يملك** قيمة من `State` (يفعّل Drop Check) | متغير طرديًا (Covariant) | **نعم** — إذا كان `State` غير `Send` يصبح الهيكل كله `!Send` |
-| `PhantomData<fn() -> State>` | علامة نوع **فقط** بلا ملكية (دالة تُعيد `State`) | متغير طرديًا (Covariant) | **لا** — مؤشر الدالة `Send + Sync` دائمًا، مثالي لـ `Typestate` |
-| `PhantomData<fn(State) -> State>` | علامة نوع **ثابتة التباين** بلا ملكية | ثابت التباين (Invariant) | **لا** — يمنع أي تحويل ضمني للأعمار في `State` |
+| `PhantomData<State>` | الهيكل **يملك** قيمة من `State` (يفعّل Drop Check) | متغير طرديًا (Covariant) | فقط عند تمثيل ملكية فعلية لقيمة `State` |
+| `PhantomData<fn() -> State>` | علامة نوع **فقط** بلا ملكية (دالة تُعيد `State`) | متغير طرديًا (Covariant) | الخيار الافتراضي المثالي لـ `Typestate` |
+| `PhantomData<fn(State) -> State>` | علامة نوع **ثابتة التباين** بلا ملكية | ثابت التباين (Invariant) | عندما يجب منع أي تحويل ضمني للأعمار في `State` |
 
-### خطأ قريب: تسرّب `!Send` بسبب `PhantomData<State>`
+### خطأ قريب: تمرير علامة ثابتة التباين (`Invariant`) حيث يُتوقَّع تقليص العمر
+
+عندما تحمل علامة النوع عمرًا (`&'a str`) داخل `PhantomData<fn(Tag) -> Tag>`، يرفض المترجم تقليص `'static` إلى عمر محلي `'a` لأن العلامة **ثابتة التباين**:
 
 ```rust
-// typestate-lint: allow (intentional !Send variance demo)
+// typestate-lint: allow (intentional lifetime variance demo)
 use std::marker::PhantomData;
-use std::rc::Rc;
 
-struct ThreadPinned(Rc<u8>); // Rc غير آمن للنقل بين الخيوط (!Send)
-struct LeakyPlan<State> { service: String, _state: PhantomData<State> }
-fn assert_send<T: Send>(_: &T) {}
+struct InvariantPlan<Tag> {
+    service: String,
+    _tag: PhantomData<fn(Tag) -> Tag>,
+}
 
-// ❌ تسرّب !Send من العلامة الوهمية إلى خطة النشر رغم أن الحقل الوحيد هو String
-let p: LeakyPlan<ThreadPinned> = LeakyPlan { service: "edge-api".into(), _state: PhantomData };
-assert_send(&p); // خطأ ترجمة E0277: `Rc<u8>` cannot be sent between threads safely
+fn accept_short<'a>(_plan: InvariantPlan<&'a str>, _local: &'a str) {}
+
+let long_lived: InvariantPlan<&'static str> = InvariantPlan {
+    service: "edge-api".into(),
+    _tag: PhantomData,
+};
+let local = String::from("staging");
+// ❌ العلامة ثابتة التباين (Invariant): يرفض المترجم تقليص &'static str إلى &'a str
+accept_short(long_lived, &local); // خطأ ترجمة E0597: `local` does not live long enough
 ```
 
-**الإصلاح النظيف:** استبدال `PhantomData<State>` بـ **`PhantomData<fn() -> State>`** يجعل `State` **متغيرًا طرديًا (`Covariant`)** مع فصل العلامة تمامًا عن الملكية وفحص `Drop` وتسرّب السمات التلقائية (`Send`/`Sync`):
+**الإصلاح النظيف:** استخدام **`PhantomData<fn() -> Tag>`** يجعل العلامة **متغيرة طرديًا (`Covariant`)** وبلا ادّعاء ملكية، فيقبل المترجم تقليص `'static` إلى العمر المحلي `'a` بأمان تام:
 
 ```rust
 use std::marker::PhantomData;
-use std::rc::Rc;
 
-struct ThreadPinned(Rc<u8>);
-struct SafePlan<State> { service: String, _state: PhantomData<fn() -> State> }
-fn assert_send<T: Send>(_: &T) {}
+struct CovariantPlan<Tag> {
+    service: String,
+    _tag: PhantomData<fn() -> Tag>,
+}
 
-let p: SafePlan<ThreadPinned> = SafePlan { service: "edge-api".into(), _state: PhantomData };
-assert_send(&p); // ينجح! لأن fn() -> ThreadPinned يحقق Send + Sync دائمًا
-let pinned = ThreadPinned(Rc::new(1));
-println!("safe send plan for {} (pinned={})", p.service, pinned.0);
-// safe send plan for edge-api (pinned=1)
+fn accept_short<'a>(plan: CovariantPlan<&'a str>, local: &'a str) -> String {
+    format!("{}@{local}", plan.service)
+}
+
+let long_lived: CovariantPlan<&'static str> = CovariantPlan {
+    service: "edge-api".into(),
+    _tag: PhantomData,
+};
+let local = String::from("staging");
+let summary = accept_short(long_lived, &local);
+assert_eq!(summary, "edge-api@staging");
+println!("covariant plan={summary}");
+// covariant plan=edge-api@staging
 ```
 
 ---

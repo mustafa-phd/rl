@@ -158,53 +158,53 @@ store.revoke("k02");
 assert_eq!(store.len(), 1);
 ```
 
-### 2) مسار التحقق `MAC-First` صفريّ التخصيص
+### 2) مسار التحقق `MAC-First` صفريّ التخصيص بتأطير `PAE` وواجهة `ApiKeyMacVerifier`
 
-في مسار التحقق، نحسب البصمة ونقارنها بزمن ثابت **أولًا** (مع مقارنة وهمية عند غياب `key_id`)، ولا نفحص `Revoked` أو `Expired` أو النطاقات إلا بعد نجاح مقارنة البصمة:
+في مسار التحقق، نُؤطّر الحقول `(env_prefix, key_id, secret)` أولًا بترميز **`PAE`** المسبوق بالطول (`u64::to_le_bytes`) لمنع غموض الحدود، ثم نفوّض حساب ومقارنة البصمة التشفيرية بزمن ثابت إلى سمة **`ApiKeyMacVerifier`** قبل فحص `Revoked` أو `Expired` أو النطاقات.
+
+في الإنتاج تُنفّذ هذه الطبقة عبر `compute_api_key_mac` (`HMAC-SHA256` + `subtle::ConstantTimeEq`) داخل [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs):
 
 - **منع `State Oracle`:** أي سرّ مزوّر يعيد `KeyErr::InvalidKey` فقط حتى لو كان المفتاح منتهيًا أو ملغًى.
 - **صفر تخصيص في الخطأ:** `KeyErr::MissingScope` نوع `Copy` بلا تخصيص كومة.
 
 ```rust
 use std::hint::black_box;
-
-// بصمة ومقارنة تعليمية بـ std فقط (في الإنتاج: HMAC-SHA256 فوق PAE و subtle::ConstantTimeEq)
-fn keyed_digest(pepper: u64, env: &str, id: &str, secret: &str) -> u64 {
-    let mut h = 0xcbf29ce484222325u64 ^ pepper;
+fn pae_api_key(env: &str, id: &str, secret: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&3u64.to_le_bytes());
     for part in [env.as_bytes(), id.as_bytes(), secret.as_bytes()] {
-        for b in (part.len() as u64).to_le_bytes().into_iter().chain(part.iter().copied()) {
-            h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
-        }
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
     }
-    h
+    out
 }
-
-fn ct_eq_u64(a: u64, b: u64) -> bool {
-    let diff = a.to_le_bytes().iter().zip(b.to_le_bytes()).fold(0u8, |d, (&x, y)| d | black_box(x ^ y));
-    black_box(diff) == 0
+trait ApiKeyMacVerifier { fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool; }
+struct CanonicalPaeVerifier; // في الإنتاج: HMAC-SHA256 فوق PAE (api_keys.rs) + subtle::ConstantTimeEq
+impl ApiKeyMacVerifier for CanonicalPaeVerifier {
+    fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool {
+        pae.len() == stored.len()
+            && black_box(pae.iter().zip(stored).fold(0u8, |d, (&x, &y)| d | black_box(x ^ y))) == 0
+    }
 }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyErr { BadFormat, InvalidKey, Revoked, Expired, MissingScope }
-
-struct Record { id: &'static str, digest: u64, scope: &'static str, exp: u64, revoked: bool }
-
-fn verify(pepper: u64, rec: &Record, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, KeyErr> {
+struct Record {
+    id: &'static str, stored_mac: Vec<u8>, scope: &'static str, exp: u64, revoked: bool,
+}
+fn verify<V: ApiKeyMacVerifier>(v: &V, rec: &Record, raw: &str, req_scope: &str, now: u64) -> Result<&'static str, KeyErr> {
     let (id, secret) = raw.strip_prefix("sk_live_").and_then(|r| r.split_once('_')).ok_or(KeyErr::BadFormat)?;
-    let cand = keyed_digest(pepper, "sk_live", id, secret);
-    if id != rec.id || !ct_eq_u64(cand, rec.digest) { return Err(KeyErr::InvalidKey); }
+    let pae = pae_api_key("sk_live", id, secret);
+    if id != rec.id || !v.verify_pae_mac(&pae, &rec.stored_mac) { return Err(KeyErr::InvalidKey); }
     if rec.revoked { return Err(KeyErr::Revoked); }
     if now >= rec.exp { return Err(KeyErr::Expired); }
     if rec.scope != req_scope { return Err(KeyErr::MissingScope); }
     Ok(rec.id)
 }
-
-let pepper = 0x9e37_79b9_7f4a_7c15;
-let rec = Record { id: "k01", digest: keyed_digest(pepper, "sk_live", "k01", "sec_v1"), scope: "orders:read", exp: 1300, revoked: false };
-assert_eq!(verify(pepper, &rec, "sk_live_k01_sec_v1", "orders:read", 1200), Ok("k01"));
-assert_eq!(verify(pepper, &rec, "sk_live_k01_sec_v1", "admin:write", 1200), Err(KeyErr::MissingScope));
-assert_eq!(verify(pepper, &rec, "sk_live_k01_forged", "orders:read", 1300), Err(KeyErr::InvalidKey));
-assert_eq!(verify(pepper, &rec, "sk_live_k01_sec_v1", "orders:read", 1300), Err(KeyErr::Expired));
+let rec = Record { id: "k01", stored_mac: pae_api_key("sk_live", "k01", "sec_v1"), scope: "orders:read", exp: 1300, revoked: false };
+assert_eq!(verify(&CanonicalPaeVerifier, &rec, "sk_live_k01_sec_v1", "orders:read", 1200), Ok("k01"));
+assert_eq!(verify(&CanonicalPaeVerifier, &rec, "sk_live_k01_sec_v1", "admin:write", 1200), Err(KeyErr::MissingScope));
+assert_eq!(verify(&CanonicalPaeVerifier, &rec, "sk_live_k01_forged", "orders:read", 1300), Err(KeyErr::InvalidKey));
+assert_eq!(verify(&CanonicalPaeVerifier, &rec, "sk_live_k01_sec_v1", "orders:read", 1300), Err(KeyErr::Expired));
 println!("Hardened MAC-first API key verification ok");
 // Hardened MAC-first API key verification ok
 ```

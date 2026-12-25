@@ -1066,17 +1066,6 @@ SINGLE_LINE_RUST_ITEM_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|struct)\b.*\{(.+)\}\s*$"
 )
 
-# Ratchet table for pre-existing legacy lessons outside clean levels (Levels 4, 6, 9, and 10)
-# so they cannot regress while every clean lesson enforces zero jammed lines strictly.
-JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
-    "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
-    "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md": 1,
-    "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md": 13,
-    "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 2,
-    "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 1,
-    "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md": 1,
-}
-
 
 def _strip_trailing_rust_line_comment(line: str) -> str:
     """Strip a trailing `// ...` comment outside double-quoted string literals."""
@@ -1140,41 +1129,17 @@ def verify_lesson_rust_line_lengths(
     errors: List[str],
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
     max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
-    ratchet_table: Optional[Dict[str, int]] = None,
 ) -> None:
-    """Run jammed-line checks across a lesson's Rust blocks with legacy ratchet enforcement."""
+    """Run jammed-line checks across a lesson's Rust blocks unconditionally."""
     if max_chars <= 0 and max_single_line_item_chars <= 0:
         return
-    table = JAMMED_RUST_LINE_RATCHET if ratchet_table is None else ratchet_table
-    rel = file_path.relative_to(repo_root).as_posix()
-    findings: List[str] = []
     for block in rust_blocks:
         verify_rust_block_line_length(
             block,
             repo_root,
-            findings,
+            errors,
             max_chars=max_chars,
             max_single_line_item_chars=max_single_line_item_chars,
-        )
-    actual = len(findings)
-    baseline = table.get(rel, 0)
-    if actual > baseline:
-        if baseline == 0:
-            errors.extend(findings)
-        else:
-            errors.append(
-                f"{rel}: jammed-rust-line lint: {actual} violation(s) exceed ratchet baseline "
-                f"of {baseline}; first new violation: {findings[0]}"
-            )
-    elif actual < baseline and rel in table:
-        action = (
-            "remove its entry from JAMMED_RUST_LINE_RATCHET"
-            if actual == 0
-            else f"lower its baseline in JAMMED_RUST_LINE_RATCHET from {baseline} to {actual}"
-        )
-        errors.append(
-            f"{rel}: jammed-rust-line lint: violations improved to {actual} (< baseline {baseline}); "
-            f"{action}"
         )
 
 
@@ -3046,13 +3011,17 @@ def verify_pedagogical_ordering(
     - Enforces Lesson 1.1 first-block compactness and trailing `// ...` output comments
       on every non-error instructional `println!` block.
     """
+    from verifier.concept_manifest import extract_level_number, verify_cross_level_concepts
+
     rel_posix = md_file.relative_to(repo_root).as_posix()
     spec = PEDAGOGY_TABLES.get(rel_posix)
-    if spec is None:
+    level_num = extract_level_number(rel_posix)
+    is_level_lesson = level_num is not None and not rel_posix.endswith("/README.md")
+    if spec is None and not is_level_lesson:
         return
 
     lines = text.splitlines()
-    heading_lines: Dict[str, Optional[int]] = {k: None for k in spec.headings}
+    heading_lines: Dict[str, Optional[int]] = {k: None for k in (spec.headings if spec else {})}
     println_prose_line: Optional[int] = None
 
     in_fence = False
@@ -3076,21 +3045,22 @@ def verify_pedagogical_ordering(
                 fence_start_line = line_no
                 fence_body = []
                 continue
-            if line.startswith("##"):
-                if _PREDICT_OUTPUT_HEADING_RE.match(line):
-                    in_predict_section = True
-                elif line.startswith("## "):
-                    in_predict_section = False
-            if (
-                spec.require_println_prose_before_code
-                and println_prose_line is None
-                and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
-            ):
-                println_prose_line = line_no
-            for key, pattern in spec.headings.items():
-                if heading_lines[key] is None and pattern.match(line):
-                    heading_lines[key] = line_no
-            prose_lines.append((line_no, line))
+            if spec is not None:
+                if line.startswith("##"):
+                    if _PREDICT_OUTPUT_HEADING_RE.match(line):
+                        in_predict_section = True
+                    elif line.startswith("## "):
+                        in_predict_section = False
+                if (
+                    spec.require_println_prose_before_code
+                    and println_prose_line is None
+                    and _PEDAGOGICAL_L1_1_PRINTLN_RE.search(line)
+                ):
+                    println_prose_line = line_no
+                for key, pattern in spec.headings.items():
+                    if heading_lines[key] is None and pattern.match(line):
+                        heading_lines[key] = line_no
+                prose_lines.append((line_no, line))
         else:
             if _is_fence_close(line, fence_char, fence_len):
                 if fence_is_rust:
@@ -3102,6 +3072,18 @@ def verify_pedagogical_ordering(
                 fence_body = []
                 continue
             fence_body.append(line)
+
+    # 0. Cross-level concept dependency manifest (Levels 1-12)
+    if is_level_lesson:
+        verify_cross_level_concepts(
+            rel_posix,
+            [(start, body) for start, body, _ in rust_blocks],
+            _mask_rust_strings_and_comments,
+            errors,
+        )
+
+    if spec is None:
+        return
 
     # 1. Required section ordering checks
     for order_rule in spec.section_orders:
@@ -3225,10 +3207,17 @@ def verify_pedagogical_ordering(
 _POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(
     r"^#{2,3}\s+(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
 )
-_LEVEL_06_FNV1A_BAN_RE = re.compile(
-    r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|0xcbf29ce484222325|0x100000001b3)",
+_FNV1A_BAN_RE = re.compile(
+    r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|\bfnv64\b|0xcbf29ce484222325|0x100000001b3|0x811c9dc5|0x01000193)",
     re.I,
 )
+_LEVEL_06_FNV1A_BAN_RE = _FNV1A_BAN_RE
+_FNV1A_BENIGN_ALLOWLIST = frozenset(
+    {
+        "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
+    }
+)
+# Temporary coordination allowlist: L6.3 is owned by parallel PR c46a8a9a.
 _LEVEL_06_FNV1A_LEGACY_EXEMPT = frozenset(
     {
         "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
@@ -3299,8 +3288,8 @@ def verify_concept_first_opening(
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
-    enforce_l6_fnv1a_ban = (
-        level_dir.startswith("level-06-")
+    enforce_fnv1a_ban = (
+        rel_posix not in _FNV1A_BENIGN_ALLOWLIST
         and rel_posix not in _LEVEL_06_FNV1A_LEGACY_EXEMPT
     )
     max_first_lines = 10 if is_l1_1 else 15
@@ -3388,12 +3377,12 @@ def verify_concept_first_opening(
                 continue
             if counting_first_rust and line.strip():
                 first_rust_lines += 1
-            if enforce_l6_fnv1a_ban and fence_is_rust:
-                m_fnv = _LEVEL_06_FNV1A_BAN_RE.search(line)
+            if enforce_fnv1a_ban and fence_is_rust:
+                m_fnv = _FNV1A_BAN_RE.search(line)
                 if m_fnv:
                     errors.append(
                         f"{rel_posix}:{line_no}: concept-first lint: non-cryptographic FNV-1a "
-                        f"(`{m_fnv.group(0)}`) is forbidden in Level 6 security code; use a typed "
+                        f"(`{m_fnv.group(0)}`) is forbidden in lesson Rust code; use a typed "
                         "HMAC-SHA256 / SHA-256 abstraction or exact canonical matching instead"
                     )
 
