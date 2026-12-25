@@ -668,6 +668,7 @@ def verify_security_drift_guardrails(
     verify_constant_time_helper_guardrails(block.body, loc, errors)
     verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
     verify_session_auth_security_drift_guardrails(block.body, loc, errors)
+    verify_level09_security_parity(block, repo_root, errors)
     if rel.parts and rel.parts[0] == "level-06-web-and-application-security":
         masked_l6 = _mask_rust_strings_and_comments(block.body)
         if _DRIFTED_L6_AUTH_ISSUER_NEW_RE.search(masked_l6):
@@ -2380,4 +2381,115 @@ def verify_durable_persistent_honesty(
                 "implement real disk persistence, rename as an in-memory store, or annotate as a DTO "
                 "(`// verify: durable-dto`)"
             )
+
+
+_L09_VM_LESSON_REL = "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md"
+_L09_AEAD_LESSON_REL = "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md"
+_L09_VM_FN_RE = re.compile(r"\bfn\s+(?P<name>run_arith|host_emit|run_sandbox)\b")
+_L09_VM_UNCHECKED_INDEX_RE = re.compile(r"\b(?P<buf>st|stack|slots|out|mem|code)\s*\[")
+_L09_IMPL_AEAD_OPENER_RE = re.compile(r"\bimpl\b[^{;]*\bAeadOpener\b[^{;]*\{")
+_L09_IMPL_SEALED_ENVELOPE_RE = re.compile(r"\bimpl\b[^{;]*\bSealedEnvelope\b[^{;]*\{")
+_L09_FN_OPEN_IN_PLACE_RE = re.compile(r"\bfn\s+open_in_place\b")
+_L09_FN_OPEN_RECORD_RE = re.compile(r"\bfn\s+open_record\b")
+_L09_INBOUND_NONCE_ZEROIZE_RE = re.compile(
+    r"\b(?:Zeroizing|AesGcmInboundNonce|derive_inbound_nonce)\b"
+)
+_L09_ENVELOPE_AAD_LEN_CALL_RE = re.compile(r"\benvelope_aad_len\s*\(")
+_L09_UNWRAP_DEK_CALL_RE = re.compile(r"\bunwrap_dek\s*\(")
+
+
+def _extract_named_fn_body(masked_code: str, fn_match: re.Match[str]) -> Optional[str]:
+    """Extract the `{ ... }` body of a Rust function starting from its `fn <name>` match."""
+    paren_open = masked_code.find("(", fn_match.end())
+    if paren_open == -1:
+        return None
+    paren_close = _skip_balanced_delims(masked_code, paren_open, "(", ")")
+    if paren_close is None:
+        return None
+    brace_open = masked_code.find("{", paren_close)
+    semi_pos = masked_code.find(";", paren_close)
+    if brace_open == -1 or (semi_pos != -1 and semi_pos < brace_open):
+        return None
+    return _extract_brace_body(masked_code, brace_open)
+
+
+def verify_level09_security_parity(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 9 fail-closed VM indexing and AEAD hygiene invariants in positive lesson blocks.
+
+    Skips intentional near-miss blocks (`compile_fail`, `runtime_fail`, or `// ❌`).
+    """
+    if (
+        "// ❌" in block.body
+        or "compile_fail" in block.info_tokens
+        or "runtime_fail" in block.info_tokens
+    ):
+        return
+
+    rel_posix = block.file_path.relative_to(repo_root).as_posix()
+    if rel_posix not in (_L09_VM_LESSON_REL, _L09_AEAD_LESSON_REL):
+        return
+
+    loc = f"{rel_posix}:{block.line_no}"
+    masked = _mask_rust_strings_and_comments(block.body)
+
+    if rel_posix == _L09_VM_LESSON_REL:
+        for fn_match in _L09_VM_FN_RE.finditer(masked):
+            fn_name = fn_match.group("name")
+            fn_body = _extract_named_fn_body(masked, fn_match)
+            if fn_body is None:
+                continue
+            bad_bufs = sorted(
+                {m.group("buf") for m in _L09_VM_UNCHECKED_INDEX_RE.finditer(fn_body)}
+            )
+            if bad_bufs:
+                buf_list = ", ".join(f"`{b}[...]`" for b in bad_bufs)
+                errors.append(
+                    f"{loc}: level09-vm-indexing-parity lint: fail-closed VM function "
+                    f"`{fn_name}` uses unchecked direct indexing ({buf_list}); "
+                    "use `.get(...)` / `.get_mut(...)` with explicit error variants instead"
+                )
+        return
+
+    # Level 9.2 AEAD & SealedEnvelope hygiene parity checks.
+    for impl_match in _L09_IMPL_AEAD_OPENER_RE.finditer(masked):
+        impl_body = _extract_brace_body(masked, impl_match.end() - 1)
+        if impl_body is None:
+            continue
+        for fn_match in _L09_FN_OPEN_IN_PLACE_RE.finditer(impl_body):
+            fn_body = _extract_named_fn_body(impl_body, fn_match)
+            if fn_body is None:
+                continue
+            if not _L09_INBOUND_NONCE_ZEROIZE_RE.search(fn_body):
+                errors.append(
+                    f"{loc}: level09-aead-hygiene-parity lint: `AeadOpener::open_in_place` "
+                    "must wrap the derived inbound nonce in `Zeroizing` (or `AesGcmInboundNonce`) "
+                    "so the `static_iv` copy is zeroized on return"
+                )
+
+    for impl_match in _L09_IMPL_SEALED_ENVELOPE_RE.finditer(masked):
+        impl_body = _extract_brace_body(masked, impl_match.end() - 1)
+        if impl_body is None:
+            continue
+        for fn_match in _L09_FN_OPEN_RECORD_RE.finditer(impl_body):
+            fn_body = _extract_named_fn_body(impl_body, fn_match)
+            if fn_body is None:
+                continue
+            aad_match = _L09_ENVELOPE_AAD_LEN_CALL_RE.search(fn_body)
+            unwrap_match = _L09_UNWRAP_DEK_CALL_RE.search(fn_body)
+            if aad_match is None:
+                errors.append(
+                    f"{loc}: level09-aead-hygiene-parity lint: `SealedEnvelope::open_record` "
+                    "must validate `envelope_aad_len(...)` before calling KMS `unwrap_dek(...)`"
+                )
+            elif unwrap_match is not None and aad_match.start() > unwrap_match.start():
+                errors.append(
+                    f"{loc}: level09-aead-hygiene-parity lint: `SealedEnvelope::open_record` "
+                    "calls `envelope_aad_len(...)` after `unwrap_dek(...)`; validate AAD length "
+                    "before invoking KMS `unwrap_dek(...)`"
+                )
+
 

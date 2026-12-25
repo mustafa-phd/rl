@@ -6871,5 +6871,170 @@ class TestDurablePersistentHonestyGuardrail(unittest.TestCase):
             self.assertIn("verify_volatile_wait_ready_guard(...)", guard_err)
 
 
+class TestLevel09SecurityParity(unittest.TestCase):
+    def test_repo_level09_lessons_pass_security_parity(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        for name in (
+            "02-classical-crypto-constant-time-and-zeroize.md",
+            "05-hardened-binary-parsers-and-bytecode-vms.md",
+        ):
+            lesson = repo_root / "level-09-networking-crypto-and-pqc" / name
+            text = lesson.read_text(encoding="utf-8")
+            for block in verify_course.extract_fenced_blocks(lesson, text):
+                if not block.info_tokens or block.info_tokens[0] != "rust":
+                    continue
+                verify_course.verify_level09_security_parity(block, repo_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_vm_unchecked_indexing_detected_and_near_miss_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = (
+                root
+                / "level-09-networking-crypto-and-pqc"
+                / "05-hardened-binary-parsers-and-bytecode-vms.md"
+            )
+
+            good_code = (
+                "fn run_arith(code: &[u8]) -> Result<i64, ()> {\n"
+                "    let (mut slots, sp) = ([0i64; 4], 0usize);\n"
+                "    // slots[sp] in comment must not trigger false positive\n"
+                "    *slots.get_mut(sp).ok_or(())? = 1;\n"
+                "    Ok(*slots.get(sp).ok_or(())?)\n"
+                "}\n"
+            )
+            good_block = verify_course.CodeBlock(lesson, 10, 3, "rust", good_code)
+            ok_errors: list[str] = []
+            verify_course.verify_level09_security_parity(good_block, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            for fn_name, bad_expr in (
+                ("run_arith", "slots[sp] = 1;"),
+                ("host_emit", "out[*olen] = st[top];"),
+                ("run_sandbox", "st[sp] = mem[0];"),
+            ):
+                bad_code = f"fn {fn_name}() {{ {bad_expr} }}\n"
+                bad_block = verify_course.CodeBlock(lesson, 20, 3, "rust", bad_code)
+                bad_errors: list[str] = []
+                verify_course.verify_level09_security_parity(bad_block, root, bad_errors)
+                self.assertEqual(len(bad_errors), 1, (fn_name, bad_errors))
+                self.assertIn("level09-vm-indexing-parity", bad_errors[0])
+                self.assertIn(f"`{fn_name}`", bad_errors[0])
+
+                # Near-miss exemptions: compile_fail, runtime_fail, and // ❌
+                for info, body in (
+                    ("rust,compile_fail", bad_code),
+                    ("rust,runtime_fail", bad_code),
+                    ("rust", f"// ❌ intentional panic demo\n{bad_code}"),
+                ):
+                    exempt_errors: list[str] = []
+                    verify_course.verify_level09_security_parity(
+                        verify_course.CodeBlock(lesson, 30, 3, info, body),
+                        root,
+                        exempt_errors,
+                    )
+                    self.assertEqual(exempt_errors, [], (info, exempt_errors))
+
+    def test_aead_opener_nonce_zeroization_and_pre_kms_aad_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = (
+                root
+                / "level-09-networking-crypto-and-pqc"
+                / "02-classical-crypto-constant-time-and-zeroize.md"
+            )
+
+            good_opener = (
+                "use zeroize::Zeroizing;\n"
+                "impl AeadOpener {\n"
+                "    fn open_in_place(&mut self, seq: u64) -> Result<(), &'static str> {\n"
+                "        let mut inbound = Zeroizing::new(*self.static_iv.as_bytes());\n"
+                "        let _ = (seq, &mut inbound);\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n"
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_level09_security_parity(
+                verify_course.CodeBlock(lesson, 420, 3, "rust", good_opener), root, ok_errors
+            )
+            self.assertEqual(ok_errors, [])
+
+            # Negative: `Zeroizing` imported at top, but `open_in_place` copies static_iv raw
+            bad_opener = (
+                "use zeroize::Zeroizing;\n"
+                "impl AeadOpener {\n"
+                "    fn open_in_place(&mut self, seq: u64) -> Result<(), &'static str> {\n"
+                "        let mut inbound = *self.static_iv.as_bytes();\n"
+                "        let _ = (seq, &mut inbound);\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n"
+            )
+            bad_opener_errors: list[str] = []
+            verify_course.verify_level09_security_parity(
+                verify_course.CodeBlock(lesson, 444, 3, "rust", bad_opener), root, bad_opener_errors
+            )
+            self.assertEqual(len(bad_opener_errors), 1, bad_opener_errors)
+            self.assertIn("level09-aead-hygiene-parity", bad_opener_errors[0])
+            self.assertIn("AeadOpener::open_in_place", bad_opener_errors[0])
+
+            good_envelope = (
+                "use crate::envelope_aad_len;\n"
+                "impl SealedEnvelope {\n"
+                "    fn open_record(&self) -> Result<(), ()> {\n"
+                "        envelope_aad_len(record_id.len(), self.wrapped_dek.len())?;\n"
+                "        let _dek = kms.unwrap_dek(kek, &self.wrapped_dek)?;\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n"
+            )
+            ok_env_errors: list[str] = []
+            verify_course.verify_level09_security_parity(
+                verify_course.CodeBlock(lesson, 800, 3, "rust", good_envelope), root, ok_env_errors
+            )
+            self.assertEqual(ok_env_errors, [])
+
+            # Negative 1: missing envelope_aad_len call inside open_record (even if imported)
+            missing_aad_envelope = (
+                "use crate::envelope_aad_len;\n"
+                "impl SealedEnvelope {\n"
+                "    fn open_record(&self) -> Result<(), ()> {\n"
+                "        let _dek = kms.unwrap_dek(kek, &self.wrapped_dek)?;\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n"
+            )
+            missing_aad_errors: list[str] = []
+            verify_course.verify_level09_security_parity(
+                verify_course.CodeBlock(lesson, 806, 3, "rust", missing_aad_envelope),
+                root,
+                missing_aad_errors,
+            )
+            self.assertEqual(len(missing_aad_errors), 1, missing_aad_errors)
+            self.assertIn("level09-aead-hygiene-parity", missing_aad_errors[0])
+            self.assertIn("envelope_aad_len", missing_aad_errors[0])
+
+            # Negative 2: envelope_aad_len called AFTER kms.unwrap_dek
+            late_aad_envelope = (
+                "impl SealedEnvelope {\n"
+                "    fn open_record(&self) -> Result<(), ()> {\n"
+                "        let _dek = kms.unwrap_dek(kek, &self.wrapped_dek)?;\n"
+                "        envelope_aad_len(record_id.len(), self.wrapped_dek.len())?;\n"
+                "        Ok(())\n"
+                "    }\n"
+                "}\n"
+            )
+            late_aad_errors: list[str] = []
+            verify_course.verify_level09_security_parity(
+                verify_course.CodeBlock(lesson, 807, 3, "rust", late_aad_envelope),
+                root,
+                late_aad_errors,
+            )
+            self.assertEqual(len(late_aad_errors), 1, late_aad_errors)
+            self.assertIn("after `unwrap_dek(...)`", late_aad_errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
