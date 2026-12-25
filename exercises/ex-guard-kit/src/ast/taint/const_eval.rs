@@ -15,28 +15,31 @@ use super::expr_taint::{MAX_HELPER_DEPTH, expr_call_last_ident_in};
 /// مكدس خفيف لتتبّع الارتباطات المنطقية المحلية غير المتغيّرة (`let flag = false;`)
 /// بنقاط استعادة `usize` دون أي نسخ للـ `Vec`.
 #[derive(Default)]
-pub(super) struct ConstBoolScope {
+pub struct ConstBoolScope {
     entries: Vec<(String, Option<bool>)>,
 }
 
 impl ConstBoolScope {
-    pub(super) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn enter_scope(&self) -> usize {
+    #[must_use]
+    pub fn enter_scope(&self) -> usize {
         self.entries.len()
     }
 
-    pub(super) fn leave_scope(&mut self, checkpoint: usize) {
+    pub fn leave_scope(&mut self, checkpoint: usize) {
         self.entries.truncate(checkpoint);
     }
 
-    pub(super) fn bind(&mut self, name: String, value: Option<bool>) {
+    pub fn bind(&mut self, name: String, value: Option<bool>) {
         self.entries.push((name, value));
     }
 
-    pub(super) fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<bool>> {
+    #[must_use]
+    pub fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<bool>> {
         for (entry_name, value) in self.entries.iter().rev() {
             if ident == entry_name {
                 return Some(*value);
@@ -108,7 +111,7 @@ fn pat_immutable_single_ident(mut pat: &Pat) -> Option<&syn::Ident> {
     }
 }
 
-pub(super) fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
+pub fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
     if let Some(ident) = pat_immutable_single_ident(pat) {
         let val = init_expr.and_then(|e| expr_const_bool_in(e, env));
         env.bind(ident.to_string(), val);
@@ -126,7 +129,8 @@ pub(super) fn expr_const_bool(expr: &Expr) -> Option<bool> {
     expr_const_bool_in(expr, &empty)
 }
 
-pub(super) fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
+#[must_use]
+pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
     match unwrap_transparent_expr(expr) {
         Expr::Lit(el) => match &el.lit {
             syn::Lit::Bool(lb) => Some(lb.value),

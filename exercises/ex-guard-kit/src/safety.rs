@@ -78,7 +78,13 @@ fn collect_unsafe_sites_and_scopes(
                 let start = span.start();
                 sites.push((start.line, start.column, UnsafeSiteKind::Block));
             }
-            AstEvent::Attribute(attr) if attr.path().is_ident("unsafe") => {
+            AstEvent::Attribute(attr)
+                if crate::ast::cfg::any_effective_meta_with_polarity(
+                    &attr.meta,
+                    crate::ast::cfg::CfgPolarity::MayHold,
+                    &mut |meta| meta.path().is_ident("unsafe"),
+                ) =>
+            {
                 let start = attr.pound_token.span.start();
                 sites.push((start.line, start.column, UnsafeSiteKind::Attr));
             }

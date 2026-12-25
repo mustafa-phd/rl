@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use ex_guard_kit::ast::attrs_is_test_only;
+use ex_guard_kit::ast::{attrs_has_cfg_ident, attrs_is_test_only};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{ImplItem, Item};
@@ -33,22 +33,6 @@ fn line_col_to_char_offset(
 }
 
 use ex_guard_kit::shared::item_attrs as item_attrs_slice;
-
-fn attrs_is_cfg_kani(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
-            return false;
-        }
-        let mut has_kani = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("kani") {
-                has_kani = true;
-            }
-            Ok(())
-        });
-        has_kani
-    })
-}
 
 pub(crate) fn collect_cfg_test_spans_and_lines(
     raw_src: &str,
@@ -92,7 +76,7 @@ pub(crate) fn collect_cfg_test_spans_and_lines(
         fn visit_item(&mut self, item: &'ast Item) {
             let attrs = item_attrs_slice(item);
             let is_test = attrs_is_test_only(attrs);
-            if is_test || attrs_is_cfg_kani(attrs) {
+            if is_test || attrs_has_cfg_ident(attrs, "kani") {
                 self.record_span(item.span(), is_test);
                 return;
             }

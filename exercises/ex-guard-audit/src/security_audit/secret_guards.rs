@@ -11,11 +11,12 @@ use syn::{
 };
 
 use super::async_blocking::attrs_have_cfg_test;
-use super::{SecurityAuditFinding, last_type_ident};
+use super::SecurityAuditFinding;
 use ex_guard_kit::ast::{
     ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases,
     collect_alias_candidates, walk_expanded_items,
 };
+use ex_guard_kit::shared::last_type_ident;
 
 // ---------------------------------------------------------------------------
 // 9. Public token/cookie/CSRF issuers returning raw `String` (`token_issuer_secret`)
@@ -348,7 +349,7 @@ pub fn audit_token_issuer_secret(parsed: &ParsedSource) -> Vec<SecurityAuditFind
                 check_issuer_fn(&f.vis, false, &f.sig, None, None, &ctx, &mut findings);
             }
             Item::Impl(imp) => {
-                let impl_ty = last_type_ident(&imp.self_ty);
+                let impl_ty = last_type_ident(&imp.self_ty).map(ToString::to_string);
                 let trait_name = imp
                     .trait_
                     .as_ref()
@@ -430,9 +431,9 @@ pub fn audit_invariant_zeroize_guard(
                         || (trait_path.segments.len() == 1
                             && alias_resolves_to(&tr_name, "Zeroize", aliases));
                     if is_zeroize
-                        && let Some(raw_type_name) = last_type_ident(&imp.self_ty)
+                        && let Some(raw_type_ident) = last_type_ident(&imp.self_ty)
                         && let Some(protected_name) =
-                            collect_alias_candidates(&raw_type_name, aliases)
+                            collect_alias_candidates(&raw_type_ident.to_string(), aliases)
                                 .into_iter()
                                 .find(|cand| PROTECTED_INVARIANT_SECRET_TYPES.contains(cand))
                     {

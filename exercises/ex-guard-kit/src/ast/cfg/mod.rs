@@ -14,7 +14,7 @@ mod shadowing;
 mod validator;
 
 pub(crate) use normalizer::{normalize_block_cfg, normalize_file_cfg};
-pub(in crate::ast) use shadowing::item_attrs;
+pub(in crate::ast) use shadowing::{expr_attrs, item_attrs, stmt_attrs};
 pub(crate) use validator::validate_file_cfg;
 pub use validator::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
 
@@ -202,6 +202,34 @@ impl CfgExpr {
             test: self.eval(CfgEnv::Test),
         }
     }
+
+    /// يتحقق عوديًا مما إذا كان تعبير `cfg(...)` يشير إيجابيًا إلى المعرّف `target`
+    /// مباشرةً أو داخل مركّبات `all(...)` / `any(...)` (ولا يحتسب النفي `not(...)`).
+    #[must_use]
+    pub(crate) fn matches_positive_ident(&self, target: &str) -> bool {
+        match self {
+            Self::Ident(name) => name == target,
+            Self::All(items) | Self::Any(items) => {
+                items.iter().any(|item| item.matches_positive_ident(target))
+            }
+            Self::True | Self::False | Self::NameValue { .. } | Self::Not(_) => false,
+        }
+    }
+}
+
+/// يتحقق عوديًا مما إذا كانت السمات تحتوي شرط `#[cfg(...)]` يشير إيجابيًا إلى `target`
+/// (بما في ذلك المركّبات `#[cfg(all(kani, ...))]` و`#[cfg(any(kani, ...))]`).
+#[must_use]
+pub fn attrs_has_cfg_ident(attrs: &[Attribute], target: &str) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let Meta::List(list) = &attr.meta else {
+            return false;
+        };
+        CfgExpr::parse_meta_list(list).is_ok_and(|expr| expr.matches_positive_ident(target))
+    })
 }
 
 fn parse_cfg_expr_bounded(input: ParseStream<'_>, depth: usize) -> syn::Result<CfgExpr> {

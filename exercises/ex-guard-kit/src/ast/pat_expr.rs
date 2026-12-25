@@ -64,7 +64,7 @@ pub(super) fn type_root_ident(ty: &Type) -> Option<String> {
 
 /// يستخرج جميع المعرّفات المربوطة في نمط `syn::Pat` بشكل عودي
 /// (يشمل Tuple وTupleStruct وStruct وSlice وReference وType وParen وOr).
-pub(super) fn collect_pat_idents(pat: &Pat, out: &mut Vec<String>) {
+pub(crate) fn collect_pat_idents(pat: &Pat, out: &mut Vec<String>) {
     match pat {
         Pat::Ident(pi) => {
             let s = pi.ident.to_string();
@@ -129,7 +129,8 @@ pub(super) fn path_starts_with(path: &Path, prefix: &[&str]) -> bool {
         .all(|(seg, expected)| seg.ident == expected)
 }
 
-pub(super) fn pat_binds_ident(pat: &Pat, name: &str) -> bool {
+#[must_use]
+pub fn pat_binds_ident(pat: &Pat, name: &str) -> bool {
     match pat {
         Pat::Ident(pi) => {
             pi.ident == name

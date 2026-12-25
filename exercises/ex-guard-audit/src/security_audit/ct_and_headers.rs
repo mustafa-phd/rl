@@ -1,18 +1,22 @@
 //! مدقّق دوال الزمن الثابت (`ct_eq*`, `ct_select*`, `ct_swap*`) وترويسات الهوية الخام في `FromRequestParts`.
 
 mod scan_helpers;
-use scan_helpers::{
-    CtImports, block_is_pure_stub, ct_const_bool, ct_pat_matches_bool, item_shadows_black_box,
-    pat_binds_ident, walk_ct_use,
-};
+use scan_helpers::{CtImports, block_is_pure_stub, item_shadows_black_box, walk_ct_use};
 
 use std::collections::{HashMap, HashSet};
 
 use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem};
 
-use super::{SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls};
-use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
+use super::{SecurityAuditFinding, impl_is_from_request_parts, visit_impls};
+use ex_guard_kit::ast::walker::{
+    AstEvent, WalkAction, walk_block_prod_prunable, walk_block_prunable, walk_expr_prod_prunable,
+};
+use ex_guard_kit::ast::{
+    ConstBoolScope, ItemWalkOptions, ParsedSource, alias_resolves_to, bind_local_const_bool,
+    expr_const_bool_in, expr_const_val_in, pat_binds_ident, pat_matches_const_val,
+    walk_expanded_items,
+};
+use ex_guard_kit::shared::{attrs_have_test_fn_attr, last_type_ident};
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails
@@ -48,15 +52,6 @@ pub fn is_ct_select_swap_helper_name(name: &str) -> bool {
         || name.starts_with("ct_lookup_")
 }
 
-fn attrs_have_test(attrs: &[Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path()
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "test")
-    })
-}
-
 #[derive(Default)]
 struct CtBodySignals {
     is_stub: bool,
@@ -72,8 +67,13 @@ struct CtBodySignals {
     direct_ct_calls: Vec<&'static str>,
 }
 
-fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
-    let _ = walk_block_prunable(block, true, |ev, _| match ev {
+fn handle_ct_event(
+    ev: AstEvent<'_>,
+    aliases: &HashMap<String, Vec<String>>,
+    const_bools: &mut ConstBoolScope,
+    sig: &mut CtBodySignals,
+) -> WalkAction {
+    match ev {
         // Do NOT descend into nested `fn` bodies so a compliant nested fn cannot hide an unhardened outer helper,
         // but detect local items that shadow `black_box`.
         AstEvent::Stmt(Stmt::Item(item)) => {
@@ -86,52 +86,63 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
             if pat_binds_ident(&loc.pat, "black_box") {
                 sig.local_black_box_shadowed = true;
             }
-            WalkAction::Continue
+            if let Some(init) = &loc.init {
+                scan_ct_expr(&init.expr, aliases, const_bools, sig);
+                if let Some((_, diverge)) = &init.diverge {
+                    scan_ct_expr(diverge, aliases, const_bools, sig);
+                }
+            }
+            bind_local_const_bool(
+                const_bools,
+                &loc.pat,
+                loc.init.as_ref().map(|i| i.expr.as_ref()),
+            );
+            WalkAction::SkipChildren
         }
         AstEvent::Expr(Expr::If(eif)) => {
-            scan_ct_expr(&eif.cond, aliases, sig);
-            match ct_const_bool(&eif.cond) {
-                Some(true) => scan_ct_block(&eif.then_branch, aliases, sig),
+            scan_ct_expr(&eif.cond, aliases, const_bools, sig);
+            match expr_const_bool_in(&eif.cond, const_bools) {
+                Some(true) => scan_ct_block(&eif.then_branch, aliases, const_bools, sig),
                 Some(false) => {
                     if let Some((_, eb)) = &eif.else_branch {
-                        scan_ct_expr(eb, aliases, sig);
+                        scan_ct_expr(eb, aliases, const_bools, sig);
                     }
                 }
                 None => {
-                    scan_ct_block(&eif.then_branch, aliases, sig);
+                    scan_ct_block(&eif.then_branch, aliases, const_bools, sig);
                     if let Some((_, eb)) = &eif.else_branch {
-                        scan_ct_expr(eb, aliases, sig);
+                        scan_ct_expr(eb, aliases, const_bools, sig);
                     }
                 }
             }
             WalkAction::SkipChildren
         }
         AstEvent::Expr(Expr::While(ew)) => {
-            scan_ct_expr(&ew.cond, aliases, sig);
-            if ct_const_bool(&ew.cond) != Some(false) {
-                scan_ct_block(&ew.body, aliases, sig);
+            scan_ct_expr(&ew.cond, aliases, const_bools, sig);
+            if expr_const_bool_in(&ew.cond, const_bools) != Some(false) {
+                scan_ct_block(&ew.body, aliases, const_bools, sig);
             }
             WalkAction::SkipChildren
         }
         AstEvent::Expr(Expr::Match(em)) => {
-            scan_ct_expr(&em.expr, aliases, sig);
-            let scrutinee_bool = ct_const_bool(&em.expr);
+            scan_ct_expr(&em.expr, aliases, const_bools, sig);
+            let scrutinee_val = expr_const_val_in(&em.expr, const_bools);
             for arm in &em.arms {
-                if let Some(sb) = scrutinee_bool
-                    && ct_pat_matches_bool(&arm.pat, sb) == Some(false)
+                if let Some(ref sv) = scrutinee_val
+                    && pat_matches_const_val(&arm.pat, sv) == Some(false)
                 {
                     continue;
                 }
                 if let Some((_, guard)) = &arm.guard {
-                    scan_ct_expr(guard, aliases, sig);
-                    if ct_const_bool(guard) == Some(false) {
+                    scan_ct_expr(guard, aliases, const_bools, sig);
+                    if expr_const_bool_in(guard, const_bools) == Some(false) {
                         continue;
                     }
                 }
-                scan_ct_expr(&arm.body, aliases, sig);
-                if let Some(sb) = scrutinee_bool
+                scan_ct_expr(&arm.body, aliases, const_bools, sig);
+                if let Some(ref sv) = scrutinee_val
                     && arm.guard.is_none()
-                    && ct_pat_matches_bool(&arm.pat, sb) == Some(true)
+                    && pat_matches_const_val(&arm.pat, sv) == Some(true)
                 {
                     break;
                 }
@@ -180,15 +191,33 @@ fn scan_ct_block(block: &Block, aliases: &HashMap<String, Vec<String>>, sig: &mu
             WalkAction::Continue
         }
         _ => WalkAction::Continue,
-    });
+    }
 }
 
-fn scan_ct_expr(expr: &Expr, aliases: &HashMap<String, Vec<String>>, sig: &mut CtBodySignals) {
-    let synthetic = Block {
-        brace_token: syn::token::Brace::default(),
-        stmts: vec![Stmt::Expr(expr.clone(), None)],
-    };
-    scan_ct_block(&synthetic, aliases, sig);
+fn scan_ct_block(
+    block: &Block,
+    aliases: &HashMap<String, Vec<String>>,
+    const_bools: &mut ConstBoolScope,
+    sig: &mut CtBodySignals,
+) {
+    let cp = const_bools.enter_scope();
+    let _ = walk_block_prod_prunable(block, true, |ev, _| {
+        handle_ct_event(ev, aliases, const_bools, sig)
+    });
+    const_bools.leave_scope(cp);
+}
+
+fn scan_ct_expr(
+    expr: &Expr,
+    aliases: &HashMap<String, Vec<String>>,
+    const_bools: &mut ConstBoolScope,
+    sig: &mut CtBodySignals,
+) {
+    let cp = const_bools.enter_scope();
+    let _ = walk_expr_prod_prunable(expr, true, |ev, _| {
+        handle_ct_event(ev, aliases, const_bools, sig)
+    });
+    const_bools.leave_scope(cp);
 }
 
 fn classify_ct_call_path(
@@ -256,7 +285,8 @@ fn check_ct_fn(
         return;
     }
     let mut sig = CtBodySignals::default();
-    scan_ct_block(block, aliases, &mut sig);
+    let mut const_bools = ConstBoolScope::new();
+    scan_ct_block(block, aliases, &mut const_bools, &mut sig);
     if sig.is_stub {
         return;
     }
@@ -320,7 +350,7 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                     attrs: &[Attribute],
                     ct_eq_count: &mut usize,
                     constant_time_eq_count: &mut usize| {
-        if !attrs_have_test(attrs) {
+        if !attrs_have_test_fn_attr(attrs) {
             if ident == "ct_eq" {
                 *ct_eq_count += 1;
             } else if ident == "constant_time_eq" {
@@ -386,7 +416,7 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
             Item::Fn(f) => check_ct_fn(
                 f.sig.ident.to_string(),
                 f.sig.ident.span().start().line,
-                attrs_have_test(&f.attrs),
+                attrs_have_test_fn_attr(&f.attrs),
                 &f.block,
                 ctx.aliases,
                 &imports,
@@ -400,7 +430,7 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                         check_ct_fn(
                             m.sig.ident.to_string(),
                             m.sig.ident.span().start().line,
-                            attrs_have_test(&m.attrs),
+                            attrs_have_test_fn_attr(&m.attrs),
                             &m.block,
                             ctx.aliases,
                             &imports,
@@ -419,7 +449,7 @@ pub fn audit_constant_time_helpers(parsed: &ParsedSource) -> Vec<SecurityAuditFi
                         check_ct_fn(
                             m.sig.ident.to_string(),
                             m.sig.ident.span().start().line,
-                            attrs_have_test(&m.attrs),
+                            attrs_have_test_fn_attr(&m.attrs),
                             blk,
                             ctx.aliases,
                             &imports,
@@ -450,9 +480,10 @@ pub fn audit_from_request_parts_raw_headers(parsed: &ParsedSource) -> Vec<Securi
         if !impl_is_from_request_parts(imp, ctx.aliases) {
             return;
         }
-        let Some(extractor_name) = last_type_ident(&imp.self_ty) else {
+        let Some(extractor_ident) = last_type_ident(&imp.self_ty) else {
             return;
         };
+        let extractor_name = extractor_ident.to_string();
         let mut found_headers: HashSet<&'static str> = HashSet::new();
         let mut has_auth_call = false;
         for ii in &imp.items {

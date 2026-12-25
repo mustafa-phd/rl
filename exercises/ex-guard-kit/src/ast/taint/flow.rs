@@ -13,6 +13,7 @@ use super::expr_taint::{
     expr_is_len_call, expr_referenced_taint_must, expr_referenced_taint_strict_ptr,
     unwrap_expr_and_single_tail_block,
 };
+use super::reachability_loops::expr_is_statically_dead_option_or_result_combinator;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr};
 
 /// يتتبّع تدفّق الأسرار (`source_calls`, `source_fields`) عبر النطاقات المتداخلة للتحقق من
@@ -148,6 +149,14 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     }
 
     fn tracks_aux_on_let_match(&self) -> bool {
+        true
+    }
+
+    fn prune_dead_branches(&self) -> bool {
+        true
+    }
+
+    fn skip_unpolled_async(&self) -> bool {
         true
     }
 
@@ -375,6 +384,11 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
             || mc.method == "unwrap_or_else"
             || mc.method == "ok_or_else")
             && mc.args.len() == 1
+            && !expr_is_statically_dead_option_or_result_combinator(
+                &mc.receiver,
+                &mc.method.to_string(),
+                0,
+            )
             && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
         {
             if walk_expr(self, env, &mc.receiver) {

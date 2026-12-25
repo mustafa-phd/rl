@@ -61,6 +61,27 @@ where
     walker.matched
 }
 
+/// يجتاز كتلة عبر [`AstWalker`] مع تشذيب العقد المعطّلة في الإنتاج (`#[cfg(false)]` / `#[cfg(test)]`)
+/// تلقائيًا على الجمل والارتباطات والتعابير والعناصر، مع دعم التقليم والإيقاف المبكر.
+pub fn walk_block_prod_prunable<F>(
+    block: &Block,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    let mut walker = AstWalker::new_prunable(
+        predicate,
+        WalkContext::default(),
+        true,
+        skip_non_executing_macros,
+    );
+    walker.prune_disabled_prod = true;
+    walker.visit_block(block);
+    walker.matched
+}
+
 /// يجتاز تعبيرًا عبر [`AstWalker`] مع دعم تقليم الأشجار الفرعية والإيقاف المبكر.
 pub fn walk_expr_prunable<F>(expr: &Expr, skip_non_executing_macros: bool, predicate: F) -> bool
 where
@@ -72,6 +93,27 @@ where
         true,
         skip_non_executing_macros,
     );
+    walker.visit_expr(expr);
+    walker.matched
+}
+
+/// يجتاز تعبيرًا عبر [`AstWalker`] مع تشذيب العقد المعطّلة في الإنتاج (`#[cfg(false)]` / `#[cfg(test)]`)
+/// تلقائيًا على الجمل والارتباطات والتعابير والعناصر، مع دعم التقليم والإيقاف المبكر.
+pub fn walk_expr_prod_prunable<F>(
+    expr: &Expr,
+    skip_non_executing_macros: bool,
+    predicate: F,
+) -> bool
+where
+    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
+{
+    let mut walker = AstWalker::new_prunable(
+        predicate,
+        WalkContext::default(),
+        true,
+        skip_non_executing_macros,
+    );
+    walker.prune_disabled_prod = true;
     walker.visit_expr(expr);
     walker.matched
 }

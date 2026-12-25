@@ -120,9 +120,9 @@ fn drill_contract(file_name: &str) -> DrillContract {
                 }
                 let replace_fn =
                     parsed.unique_fn_body("05_variance_and_hrtb.rs", "replace_if_nonempty")?;
-                if !replace_fn.sig_compact().contains("&mut&'") {
+                if !replace_fn.has_mut_ref_to_lifetime_ref_param("str") {
                     return Err(
-                        "انتهاك توقيع التدريب 05: يجب الإبقاء على المعامل الثابت `&mut &'a str` في `replace_if_nonempty`."
+                        "انتهاك توقيع التدريب 05: يجب الإبقاء على المعامل الثابت `&mut &'a str` (أو `&'b mut &'a str`) في `replace_if_nonempty`."
                             .to_string(),
                     );
                 }
@@ -300,6 +300,11 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "Fn trait bound instead of fn pointer bypass",
             "pub fn measure_local<F: for<'a> Fn(&'a str) -> &'a str>(_: &str, _: &str, transform: F) -> usize { let _ = transform(\"srv:ready\"); todo!() } pub fn replace_if_nonempty<'a>(slot: &mut &'a str, c: &'a str) { *slot = c; todo!() } pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }",
         ),
+        (
+            "05_variance_and_hrtb.rs",
+            "missing inner lifetime on replace_if_nonempty bypass",
+            "pub fn measure_local(_prefix: &str, _body: &str, transform: for<'a> fn(&'a str) -> &'a str) -> usize { let _ = transform(\"x\"); todo!() } pub fn replace_if_nonempty(_slot: &mut &str, _c: &str) { todo!() } pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }",
+        ),
     ]);
 
     // التحقق من قبول البنى النحوية الصالحة للتدريبات 02 و03 و04 و05 (مقاطع AST تركيبية)
@@ -327,17 +332,25 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         );
     }
 
-    let valid_hrtb_fn_ptr = concat!(
-        "pub fn measure_local(_prefix: &str, _body: &str, transform: for<'a> fn(&'a str) -> &'a str) -> usize { let _ = transform(\"x\"); todo!() }\n",
-        "pub fn replace_if_nonempty<'a>(_slot: &mut &'a str, _c: &'a str) { todo!() }\n",
-        "pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }\n",
-    );
-    assert!(
-        drill_contract("05_variance_and_hrtb.rs")
-            .verify(valid_hrtb_fn_ptr)
-            .is_ok(),
-        "self-check: valid HRTB fn pointer fragment must be accepted"
-    );
+    for valid_hrtb_fn_ptr in [
+        concat!(
+            "pub fn measure_local(_prefix: &str, _body: &str, transform: for<'a> fn(&'a str) -> &'a str) -> usize { let _ = transform(\"x\"); todo!() }\n",
+            "pub fn replace_if_nonempty<'a>(_slot: &mut &'a str, _c: &'a str) { todo!() }\n",
+            "pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }\n",
+        ),
+        concat!(
+            "pub fn measure_local(_prefix: &str, _body: &str, transform: for<'a> fn(&'a str) -> &'a str) -> usize { let _ = transform(\"x\"); todo!() }\n",
+            "pub fn replace_if_nonempty<'a, 'b>(_slot: &'b mut &'a str, _c: &'a str) { todo!() }\n",
+            "pub fn resolve_version() -> &'static str { let mut s = \"v1\"; replace_if_nonempty(&mut s, \"v2\"); todo!() }\n",
+        ),
+    ] {
+        assert!(
+            drill_contract("05_variance_and_hrtb.rs")
+                .verify(valid_hrtb_fn_ptr)
+                .is_ok(),
+            "self-check: valid HRTB fn pointer fragment must be accepted: {valid_hrtb_fn_ptr}"
+        );
+    }
 
     let split_borrow_fragments = [
         "pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let [a, b, c, d] = &mut scores; let _ = (a, b, c, d); todo!() }",

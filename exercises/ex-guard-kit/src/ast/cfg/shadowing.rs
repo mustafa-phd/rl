@@ -465,7 +465,7 @@ pub(super) fn foreign_item_attrs(item: &ForeignItem) -> &[Attribute] {
     }
 }
 
-pub(super) fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
+pub(in crate::ast) fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
     match stmt {
         Stmt::Local(l) => &l.attrs,
         Stmt::Item(item) => item_attrs(item),
@@ -474,7 +474,7 @@ pub(super) fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
     }
 }
 
-pub(super) fn expr_attrs(expr: &Expr) -> &[Attribute] {
+pub(in crate::ast) fn expr_attrs(expr: &Expr) -> &[Attribute] {
     match expr {
         Expr::Array(e) => &e.attrs,
         Expr::Assign(e) => &e.attrs,

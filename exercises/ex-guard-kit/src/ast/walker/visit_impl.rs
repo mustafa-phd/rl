@@ -21,6 +21,9 @@ where
     }
 
     fn visit_stmt(&mut self, node: &'ast Stmt) {
+        if self.is_disabled_in_prod(stmt_attrs(node)) {
+            return;
+        }
         if self.check(AstEvent::Stmt(node)) != WalkAction::Continue {
             return;
         }
@@ -28,6 +31,9 @@ where
     }
 
     fn visit_item(&mut self, node: &'ast Item) {
+        if self.is_disabled_in_prod(item_attrs(node)) {
+            return;
+        }
         if self.check(AstEvent::Item(node)) != WalkAction::Continue {
             return;
         }
@@ -36,6 +42,9 @@ where
 
     fn visit_expr(&mut self, node: &'ast Expr) {
         if self.short_circuit && self.matched {
+            return;
+        }
+        if self.is_disabled_in_prod(expr_attrs(node)) {
             return;
         }
         if self.skip_root_expr {
@@ -109,6 +118,9 @@ where
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        if self.is_disabled_in_prod(&node.attrs) {
+            return;
+        }
         if self.check(AstEvent::ImplItemFn(node)) != WalkAction::Continue {
             return;
         }
@@ -119,6 +131,9 @@ where
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        if self.is_disabled_in_prod(&node.attrs) {
+            return;
+        }
         if self.check(AstEvent::TraitItemFn(node)) != WalkAction::Continue {
             return;
         }
@@ -223,6 +238,9 @@ where
     }
 
     fn visit_local(&mut self, node: &'ast syn::Local) {
+        if self.is_disabled_in_prod(&node.attrs) {
+            return;
+        }
         if self.check(AstEvent::Local(node)) != WalkAction::Continue {
             return;
         }
@@ -238,6 +256,9 @@ where
     }
 
     fn visit_arm(&mut self, node: &'ast Arm) {
+        if self.is_disabled_in_prod(&node.attrs) {
+            return;
+        }
         if self.check(AstEvent::Arm(node)) != WalkAction::Continue {
             return;
         }

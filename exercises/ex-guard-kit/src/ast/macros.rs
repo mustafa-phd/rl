@@ -36,7 +36,7 @@ pub(super) fn is_non_executing_builtin_macro(path: &syn::Path) -> bool {
 pub(crate) const MAX_MACRO_RECURSION_DEPTH: usize = 16;
 
 /// عنصر مستخرج أثناء اجتياز جسم ماكرو عبر [`walk_macro_tokens`].
-pub(crate) enum MacroTokenItem<'a> {
+pub enum MacroTokenItem<'a> {
     /// تعبير مفرد محلَّل ضمن قائمة تعابير مفصولة بفواصل.
     Expr(&'a Expr),
     /// كتلة مفردة محلَّلة عبر `syn::Block`.
@@ -51,7 +51,7 @@ pub(crate) enum MacroTokenItem<'a> {
 
 /// خيارات اجتياز رموز الماكرو في [`walk_macro_tokens`].
 #[derive(Clone, Copy)]
-pub(crate) struct MacroWalkOptions {
+pub struct MacroWalkOptions {
     parse_block: bool,
     parse_stmts: bool,
     parse_file: bool,
@@ -73,8 +73,8 @@ impl MacroWalkOptions {
         }
     }
 
-    pub(crate) const EXPRS_AND_STMTS: Self = Self::new(false, true, false, false);
-    pub(crate) const FULL: Self = Self::new(true, true, true, true);
+    pub const EXPRS_AND_STMTS: Self = Self::new(false, true, false, false);
+    pub const FULL: Self = Self::new(true, true, true, true);
 }
 
 fn try_fork_parse<T, P>(input: ParseStream<'_>, parser: P) -> Option<T>
@@ -89,7 +89,7 @@ where
 /// المشّاء الموحّد لرموز الماكرو: يحلّل الرموز مرة واحدة في كل خطوة عبر `syn::Macro::parse_body_with`
 /// ويوزّع التعابير أو الكتل أو الجمل أو الملفات أو شرائح `TokenTree` على المستدعي مع دعم الإيقاف المبكر
 /// عبر [`ControlFlow`] وتحديد عمق العودة بحد ثابت [`MAX_MACRO_RECURSION_DEPTH`].
-pub(crate) fn walk_macro_tokens<F>(
+pub fn walk_macro_tokens<F>(
     mac: &syn::Macro,
     options: MacroWalkOptions,
     visitor: &mut F,

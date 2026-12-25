@@ -118,6 +118,39 @@ impl<'a> FnBody<'a> {
         })
     }
 
+    /// يتحقق بنيويًا عبر الـ AST من وجود معامل من الصورة `&mut &'a <target_type>` أو
+    /// `&'b mut &'a <target_type>` بمدة صلاحية داخلية صريحة غير `'static`.
+    pub fn has_mut_ref_to_lifetime_ref_param(&self, target_type: &str) -> bool {
+        let Some(sig) = self.sig else {
+            return false;
+        };
+        sig.inputs.iter().any(|input| {
+            let FnArg::Typed(pat_ty) = input else {
+                return false;
+            };
+            let Type::Reference(outer) = unwrap_transparent_type(&pat_ty.ty) else {
+                return false;
+            };
+            if outer.mutability.is_none() {
+                return false;
+            }
+            let Type::Reference(inner) = unwrap_transparent_type(&outer.elem) else {
+                return false;
+            };
+            if !inner
+                .lifetime
+                .as_ref()
+                .is_some_and(|lt| lt.ident != "static")
+            {
+                return false;
+            }
+            matches!(
+                unwrap_transparent_type(&inner.elem),
+                Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == target_type)
+            )
+        })
+    }
+
     /// يعيد النص المرمَّز للتوقيع مضغوط المسافات (للمطابقة الدقيقة عند الحاجة).
     pub fn sig_compact(&self) -> String {
         self.sig

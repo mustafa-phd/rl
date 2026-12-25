@@ -4,7 +4,7 @@
 mod aliases;
 mod attrs;
 mod branchless;
-mod cfg;
+pub(crate) mod cfg;
 mod fn_body;
 mod generics;
 mod impl_query;
@@ -28,23 +28,24 @@ pub use aliases::{alias_resolves_to, collect_alias_candidates};
 #[doc(hidden)]
 pub use attrs::attrs_may_have_derive_with_aliases;
 #[doc(hidden)]
-pub use cfg::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
+pub use cfg::{
+    attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items,
+};
 pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;
 #[doc(hidden)]
 pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
+#[doc(hidden)]
+pub use macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+#[doc(hidden)]
+pub use pat_expr::pat_binds_ident;
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
+#[doc(hidden)]
+pub use taint::{
+    ConstBoolScope, ConstVal, bind_local_const_bool, expr_const_bool_in, expr_const_val_in,
+    pat_matches_const_val,
+};
 
+pub(crate) use aliases::ident_matches_with_aliases;
+pub(crate) use pat_expr::collect_pat_idents;
 use pat_expr::{path_ends_with, type_root_ident, unwrap_transparent_expr};
-
-pub(crate) fn ident_matches_with_aliases(
-    ident: &proc_macro2::Ident,
-    target: &str,
-    aliases: &std::collections::HashMap<String, Vec<String>>,
-) -> bool {
-    aliases::ident_matches_with_aliases(ident, target, aliases)
-}
-
-pub(crate) fn collect_pat_idents(pat: &syn::Pat, out: &mut Vec<String>) {
-    pat_expr::collect_pat_idents(pat, out);
-}

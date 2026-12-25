@@ -82,10 +82,6 @@ pub(super) fn impl_is_from_request_parts(
     })
 }
 
-pub(super) fn last_type_ident(ty: &Type) -> Option<String> {
-    ex_guard_kit::shared::last_type_ident(ty).map(ToString::to_string)
-}
-
 pub(super) fn type_is_ident_resolved(
     ty: &Type,
     target: &str,
@@ -283,7 +279,7 @@ pub(super) fn impl_self_type_args_mention(ty: &Type, needle: &str) -> bool {
         return false;
     };
     ab.args.iter().any(|arg| {
-        matches!(arg, GenericArgument::Type(inner) if last_type_ident(inner).is_some_and(|n| n.contains(needle)))
+        matches!(arg, GenericArgument::Type(inner) if ex_guard_kit::shared::last_type_ident(inner).is_some_and(|n| n.to_string().contains(needle)))
     })
 }
 
@@ -345,7 +341,7 @@ pub(super) fn audit_session_and_actor_impl(
     if matches!(trait_kind, Some(None)) {
         return;
     }
-    let Some(raw_self_name) = last_type_ident(&imp.self_ty) else {
+    let Some(raw_self_name) = ex_guard_kit::shared::last_type_ident(&imp.self_ty).map(ToString::to_string) else {
         return;
     };
     let is_session =

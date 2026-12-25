@@ -174,19 +174,34 @@ fn expr_known_option_or_result_variant(expr: &Expr) -> Option<&'static str> {
     }
 }
 
-/// يتحقق مما إذا كان مُركِّب `Option`/`Result` ميتًا ساكنًا بناءً على المُستقبِل المعروف (`None`, `Some(_)`, `Ok(_)`, `Err(_)`).
+/// يتحقق مما إذا كان وسيط مُركِّب `Option`/`Result` عند الفهرس `arg_idx` ميتًا ساكنًا
+/// بناءً على المُستقبِل المعروف (`None`, `Some(_)`, `Ok(_)`, `Err(_)`).
 pub(super) fn expr_is_statically_dead_option_or_result_combinator(
     receiver: &Expr,
     method: &str,
+    arg_idx: usize,
 ) -> bool {
     match expr_known_option_or_result_variant(receiver) {
-        Some("None") => matches!(method, "map" | "and_then" | "inspect" | "is_some_and"),
-        Some("Some") => matches!(method, "unwrap_or_else" | "or_else" | "is_none_or"),
-        Some("Ok") => matches!(
-            method,
-            "map_err" | "or_else" | "inspect_err" | "unwrap_or_else" | "is_err_and"
-        ),
-        Some("Err") => matches!(method, "map" | "and_then" | "inspect" | "is_ok_and"),
+        Some("None") => {
+            matches!(method, "map" | "and_then" | "inspect" | "is_some_and")
+                || (method == "map_or_else" && arg_idx == 1)
+        }
+        Some("Some") => {
+            matches!(
+                method,
+                "unwrap_or_else" | "or_else" | "is_none_or" | "ok_or_else" | "get_or_insert_with"
+            ) || (method == "map_or_else" && arg_idx == 0)
+        }
+        Some("Ok") => {
+            matches!(
+                method,
+                "map_err" | "or_else" | "inspect_err" | "unwrap_or_else" | "is_err_and"
+            ) || (method == "map_or_else" && arg_idx == 0)
+        }
+        Some("Err") => {
+            matches!(method, "map" | "and_then" | "inspect" | "is_ok_and")
+                || (method == "map_or_else" && arg_idx == 1)
+        }
         _ => false,
     }
 }
