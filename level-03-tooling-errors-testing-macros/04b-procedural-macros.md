@@ -188,10 +188,14 @@ pub fn route_table(input: TokenStream) -> TokenStream {
     for entry in &table.0 {
         let m = entry.method.to_string();
         if !matches!(m.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-            return syn::Error::new_spanned(&entry.method, "طريقة غير مدعومة").to_compile_error().into();
+            return syn::Error::new_spanned(&entry.method, "طريقة غير مدعومة")
+                .to_compile_error()
+                .into();
         }
         if !entry.path.value().starts_with('/') {
-            return syn::Error::new_spanned(&entry.path, "المسار يجب أن يبدأ بـ '/'").to_compile_error().into();
+            return syn::Error::new_spanned(&entry.path, "المسار يجب أن يبدأ بـ '/'")
+                .to_compile_error()
+                .into();
         }
         let (path, target) = (&entry.path, &entry.handler);
         arms.push(quote! { (#m, #path) => ::core::option::Option::Some(#target), });

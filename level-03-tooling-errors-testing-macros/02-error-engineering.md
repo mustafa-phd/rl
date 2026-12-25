@@ -4,21 +4,13 @@
 
 **خريطة الدرس:** نبدأ بتشريح لبنات نوع الخطأ القياسي (`Display` و `Error::source()` مع `+ 'static` و `From` مع `?`)، ثم نبني هرمية أخطاء مكتبة متكاملة، ثم نفصل `thiserror` للمكتبات عن `anyhow` للتطبيقات، ونختم بحدود التصميم والخطأ الشائع.
 
-## لبنات بناء الأخطاء من المبادئ الأولى: `Formatter<'_>` و `Option<&(dyn Error + 'static)>`
+## لبنات بناء الأخطاء من المبادئ الأولى: `Display` و `Error::source()`
 
-لبناء نوع خطأ قياسي في Rust، نطبّق ثلاث سمات مترابطة: **`Display`** لرسالة المستخدم، و **`std::error::Error`** لتعريض السبب الداخلي عبر `source()`، و **`From`** لتمكين التحويل التلقائي بعامل **`?`**. تفكيك التوقيعين يزيل أي التباس:
-
-| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
-| --- | --- | --- |
-| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل عمرًا مجهولًا (`'_`) | `Formatter<'a>` يملك معامل عمر؛ كتابة `'_` تُظهر وجود عمر مستعار وتترك للمترجم استنتاجه |
-| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
-| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
-| **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ) |
-| **`+ 'static`** | قيد عمر كائن السمة: النوع خلف `dyn Error` لا يحتوي مراجع مؤقتة | لأن دالة `downcast_ref::<T>()` تعتمد على `Any::TypeId` التي لا تصح إلا للأنواع `'static` |
+في Rust لا يكفي أن تُعيد نصًا خامًا عند الفشل؛ لبناء خطأ مكتبة احترافي تحتاج إلى ثلاث لبنات بسيطة تتكامل تدريجيًا: **رسالة بشرية واضحة (`Display`)**، و**كشف السبب الداخلي (`Error::source()`)**، و**تحويل تلقائي لعامل `?` (`From`)**.
 
 ### 1. تطبيق `Display`: رسالة بشرية واضحة
 
-نبدأ بأصغر خطوة: نوع خطأ يطبّق `Debug` و `Display` لكتابة رسالة واضحة عبر `write!(f, ...)`:
+نبدأ بأصغر خطوة: نوع خطأ يطبّق `Debug` و `Display` لكتابة رسالة واضحة إلى المنسّق `f: &mut fmt::Formatter<'_>` عبر `write!(f, ...)`:
 
 ```rust
 use std::fmt;
@@ -35,7 +27,7 @@ assert_eq!(EmptyInput.to_string(), "الإعداد فارغ");
 
 ### 2. تطبيق `Error::source()` وفحص السبب عبر `downcast_ref`
 
-عندما يغلّف خطؤك خطأً أدنى، تُعيد `Error::source()` مرجعًا من نوع `Option<&(dyn Error + 'static)>` يتيح السير على سلسلة الأسباب واسترجاع النوع الأصلي بأمان بفضل قيد `+ 'static`:
+عندما يغلّف خطؤك خطأً أدنى (مثل `ParseIntError`)، تُعيد **`Error::source()`** مرجعًا من نوع `Option<&(dyn Error + 'static)>` يتيح السير على سلسلة الأسباب واسترجاع النوع الأصلي بأمان عبر `downcast_ref`:
 
 ```rust
 use std::{error::Error, fmt, num::ParseIntError};
@@ -60,16 +52,22 @@ println!("{err} -> {cause}");
 // فشل تحليل المهلة -> invalid digit found in string
 ```
 
+بعد رؤية التوقيعين عمليًا، يوضح الجدول التالي دور كل جزء فيهما بدقة:
+
+| الجزء في التوقيع | المعنى الدقيق من المبادئ الأولى | لماذا كُتب بهذه الصورة تحديدًا؟ |
+| --- | --- | --- |
+| **`f: &mut fmt::Formatter<'_>`** | مرجع قابل للتعديل لمُنسّق الإخراج يحمل عمرًا مجهولًا (`'_`) | `Formatter<'a>` يملك معامل عمر؛ كتابة `'_` تُظهر وجود عمر مستعار وتترك للمترجم استنتاجه |
+| **`Option<...>`** | الخطأ قد يكون **جذرًا** بلا سبب داخلي (`None`) أو **غلافًا** لخطأ أعمق (`Some(cause)`) | يتيح السير على سلسلة الأخطاء خطوةً بخطوة حتى السبب الأصلي |
+| **`&(...)`** | مرجع مستعار مشترك لسبب الخطأ يعيش بقدر عمر `&self` | يمنع نقل ملكية الخطأ الداخلي أو نسخه عند الفحص أو التسجيل |
+| **`dyn std::error::Error`** | **كائن سمة (Trait Object)** بتوزيع ديناميكي | لأن كل متغير في `enum` قد يغلّف نوع خطأ مختلفًا (`ParseIntError`، `io::Error`، إلخ) |
+| **`+ 'static`** | قيد عمر كائن السمة: النوع خلف `dyn Error` لا يحتوي مراجع مؤقتة | لأن دالة `downcast_ref::<T>()` تعتمد على `Any::TypeId` التي لا تصح إلا للأنواع `'static` |
+
 ## مثال عملي: هرمية أخطاء مكتبة مع `From` وعامل التمرير `?`
 
-عندما يجمع تعداد أخطاء المكتبة أكثر من سبب فشل، لا يكفي تطبيق `Display` و `Error::source()` وحدها لتبسيط كود الدوال.
-
-بمجرد تطبيق السمة **`From<ParseIntError>`** على نوع خطأ المكتبة، يستطيع عامل **`?`** تحويل أخطاء الطبقة الدنيا تلقائيًا إلى المتغيّر المناسب دون تكرار `map_err` في كل سطر.
-
-لاحظ كيف يلتزم المثال التالي بقاعدة عدم تكرار رسالة الخطأ الداخلي داخل `Display` لأن `source()` يعرّضه بالفعل:
+عندما يجمع تعداد أخطاء المكتبة أكثر من سبب فشل، نطبّق أولًا `Display` و `Error::source()` على التعداد، مع الالتزام بقاعدة **عدم تكرار رسالة الخطأ الداخلي داخل `Display`** لأن `source()` يعرّضه بالفعل:
 
 ```rust
-use std::{fmt, num::ParseIntError};
+use std::{error::Error, fmt, num::ParseIntError};
 
 #[derive(Debug)]
 enum ConfigError { EmptyInput, InvalidPort(ParseIntError), OutOfRange(u16) }
@@ -83,24 +81,18 @@ impl fmt::Display for ConfigError {
         }
     }
 }
-impl std::error::Error for ConfigError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl Error for ConfigError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self { Self::InvalidPort(e) => Some(e), _ => None }
     }
 }
-impl From<ParseIntError> for ConfigError {
-    fn from(e: ParseIntError) -> Self { Self::InvalidPort(e) }
-}
-
-let err: ConfigError = "abc".parse::<u16>().unwrap_err().into();
+let err = ConfigError::InvalidPort("abc".parse::<u16>().unwrap_err());
 assert_eq!(ConfigError::EmptyInput.to_string(), "الإعداد فارغ");
 assert_eq!(ConfigError::OutOfRange(80).to_string(), "المنفذ 80 خارج النطاق (1024..=65535)");
-assert!(std::error::Error::source(&err).is_some());
-println!("{err}");
-// منفذ غير رقمي
+assert!(err.source().is_some());
 ```
 
-والآن تستفيد دالة `parse_port` من تطبيق `From<ParseIntError>` مباشرةً عبر عامل `?`:
+الآن نضيف **`From<ParseIntError>`** حتى يحوّل عامل التمرير **`?`** أخطاء التحليل تلقائيًا إلى `BindPortError::InvalidPort` داخل دالة `parse_port` دون تكرار `map_err`:
 
 ```rust
 use std::num::ParseIntError;
@@ -114,20 +106,14 @@ impl From<ParseIntError> for BindPortError {
 
 fn parse_port(raw: &str) -> Result<u16, BindPortError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(BindPortError::EmptyInput);
-    }
+    if trimmed.is_empty() { return Err(BindPortError::EmptyInput); }
     let port: u16 = trimmed.parse()?; // يستدعي From<ParseIntError> تلقائيًا
-    if port < 1024 {
-        return Err(BindPortError::OutOfRange(port));
-    }
+    if port < 1024 { return Err(BindPortError::OutOfRange(port)); }
     Ok(port)
 }
 
 assert_eq!(parse_port("8080"), Ok(8080));
 assert_eq!(parse_port("80"), Err(BindPortError::OutOfRange(80)));
-println!("port_8080={}", parse_port("8080").unwrap());
-// port_8080=8080
 ```
 
 ### خطأ قريب (Near-Miss): خطأ مستعار يخالف قيد `+ 'static`
@@ -136,9 +122,8 @@ println!("port_8080={}", parse_port("8080").unwrap());
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
-// ❌ خطأ قريب: خطأ يحمل مرجعًا مستعارًا `&'a str` لا يحقق `+ 'static` فلا يمكن إرجاعه من `source()`
-use std::error::Error;
-use std::fmt;
+// ❌ خطأ قريب: `&'a str` لا يحقق `+ 'static` فلا يمكن إرجاعه من `source()`
+use std::{error::Error, fmt};
 
 #[derive(Debug)]
 struct BorrowedErr<'a>(&'a str);
@@ -154,7 +139,7 @@ impl fmt::Display for Wrapper<'_> {
 }
 impl<'a> Error for Wrapper<'a> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&self.0) // خطأ ترجمة: lifetime may not live long enough (`'a` must outlive `'static`)
+        Some(&self.0) // خطأ ترجمة: lifetime may not live long enough
     }
 }
 ```
@@ -318,20 +303,14 @@ impl fmt::Display for AuthError {
 impl std::error::Error for AuthError {}
 
 fn validate_token(t: &str) -> Result<&str, AuthError> {
-    if t.is_empty() {
-        return Err(AuthError::EmptyToken);
-    }
-    if t.len() < 8 {
-        return Err(AuthError::TooShort(t.len()));
-    }
+    if t.is_empty() { return Err(AuthError::EmptyToken); }
+    if t.len() < 8 { return Err(AuthError::TooShort(t.len())); }
     Ok(t)
 }
 
 assert_eq!(validate_token(""), Err(AuthError::EmptyToken));
 assert_eq!(validate_token("abc"), Err(AuthError::TooShort(3)));
 assert_eq!(validate_token("token1234"), Ok("token1234"));
-println!("auth errors ok");
-// auth errors ok
 ```
 
 </details>

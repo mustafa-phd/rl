@@ -8,6 +8,22 @@
 
 الدالة **`std::panic::catch_unwind`** حاجز عزل طارئ للذعر عند حدود النظام، **وليست** آلية `try`/`catch` لمعالجة الأخطاء المتوقعة (التي تُعالَج دائمًا بـ `Result` كما في [الدرس 3.2](02-error-engineering.md)).
 
+تُعيد `catch_unwind` القيمة `Ok(R)` عند النجاح أو حمولة ذعر ديناميكية (`Box<dyn Any + ...>`) عند الفشل نستخرج نصها بأمان عبر `downcast_ref`:
+
+```rust
+use std::{any::Any, panic};
+
+fn extract_panic_msg(payload: &dyn Any) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() { s }
+    else if let Some(s) = payload.downcast_ref::<String>() { s.as_str() }
+    else { "<non-str>" }
+}
+
+let isolated = panic::catch_unwind(|| -> u32 { panic!("فشل معالجة مدخل شاذ") });
+let err = isolated.unwrap_err();
+assert_eq!(extract_panic_msg(err.as_ref()), "فشل معالجة مدخل شاذ");
+```
+
 ### متى يكون `catch_unwind` مشروعًا؟
 
 | الحد المعماري | لماذا `catch_unwind` ضروري هنا؟ | ما الذي يحدث بدونه؟ |
@@ -23,31 +39,9 @@
 2. **تمزّق الثوابت الداخلية (`Torn Invariants`):** تفكيك المكدّس يوقف التنفيذ في منتصف عملية متعددة الخطوات (مثل خصم رصيد قبل إضافته). حتى لو التقطت الذعر، تبقى الحالة المعدَّلة جزئيًا فاسدة ما لم تُرمَ أو تُعَد لحالة متسقة.
 3. **الذعر المزدوج داخل `Drop` يُجهض العملية:** إذا أطلقت `Drop::drop` ذعرًا جديدًا **أثناء تفكيك المكدّس** من ذعر سابق، تُجهض Rust العملية فورًا ولا تستطيع `catch_unwind` إنقاذها؛ تحقّق من **`std::thread::panicking()`** قبل أي عملية قابلة للذعر داخل `Drop`.
 
-## مثال عملي: احتواء الذعر واستخراج رسالته من الحمولة الديناميكية
-
-تُعيد `catch_unwind` القيمة `Ok(R)` عند النجاح أو حمولة ذعر ديناميكية (`Box<dyn Any + ...>`) عند الفشل نستخرج نصها بأمان عبر `downcast_ref`:
-
-```rust
-use std::{any::Any, panic};
-
-fn extract_panic_msg(payload: &dyn Any) -> &str {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        s
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.as_str()
-    } else {
-        "<non-str>"
-    }
-}
-
-let isolated = panic::catch_unwind(|| -> u32 { panic!("فشل معالجة مدخل شاذ") });
-let err = isolated.unwrap_err();
-assert_eq!(extract_panic_msg(err.as_ref()), "فشل معالجة مدخل شاذ");
-```
-
 ---
 
-## 2. سمات `UnwindSafe` و `AssertUnwindSafe` واستئناف الذعر بـ `resume_unwind`
+## مثال عملي: سمات `UnwindSafe` و `AssertUnwindSafe` واستئناف الذعر بـ `resume_unwind`
 
 تقبل `std::panic::catch_unwind` إغلاقًا يحقق القيد `FnOnce() -> R + UnwindSafe`. تفكيك هذه الأدوات الأربع يوضح عقدها بدقة:
 
@@ -70,18 +64,13 @@ let outer = panic::catch_unwind(AssertUnwindSafe(|| {
     let inner: Result<(), _> = panic::catch_unwind(|| panic!("خطأ معالج طلب"));
     if let Err(payload) = inner {
         panic_count.set(panic_count.get() + 1);
-        if let Ok(mut log) = audit_log.try_borrow_mut() {
-            log.push("panic-recorded");
-        }
+        if let Ok(mut log) = audit_log.try_borrow_mut() { log.push("panic-recorded"); }
         panic::resume_unwind(payload); // لا يُعيد تشغيل panic hook كما يفعل panic!()
     }
 }));
 
-assert!(outer.is_err());
-assert_eq!(panic_count.get(), 1);
+assert!(outer.is_err() && panic_count.get() == 1);
 assert_eq!(audit_log.borrow().as_slice(), ["panic-recorded"]);
-println!("count={} | resumed=true", panic_count.get());
-// count=1 | resumed=true
 ```
 
 ### خطأ قريب (1 — وقت الترجمة): تمرير `&mut T` مباشرةً إلى `catch_unwind`
@@ -89,12 +78,13 @@ println!("count={} | resumed=true", panic_count.get());
 يرفض المترجم افتراضيًا أي إغلاق يلتقط مرجعًا قابلًا للتعديل `&mut T` داخل `catch_unwind`:
 
 ```rust
-// ❌ خطأ قريب (ترجمة): تمرير `&mut Vec<u32>` مباشرةً إلى `catch_unwind` يفشل لأن `&mut T` ليس `UnwindSafe`
+// ❌ خطأ قريب (ترجمة): `&mut Vec<u32>` ليس `UnwindSafe`
 use std::panic;
 
 let mut items = vec![1u32, 2];
 let _ = panic::catch_unwind(|| {
-    items.push(3); // خطأ ترجمة E0277: `&mut Vec<u32>` may not be safely transferred across an unwind boundary
+    // خطأ ترجمة E0277: `&mut Vec<u32>` may not be safely transferred across unwind
+    items.push(3);
 });
 ```
 
@@ -136,17 +126,10 @@ assert_eq!(
 معرفة «حدوث خطأ» لا تكفي في الإنتاج؛ تحتاج أولًا إلى المشي على سلسلة `Error::source()` لتسجيل الأسباب المهيكلة برمجيًا:
 
 ```rust
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, io};
 
 #[derive(Debug)]
-struct DbError(&'static str);
-impl fmt::Display for DbError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.0) }
-}
-impl Error for DbError {}
-
-#[derive(Debug)]
-struct ServiceError { context: &'static str, source: DbError }
+struct ServiceError { context: &'static str, source: io::Error }
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", self.context) }
 }
@@ -155,19 +138,17 @@ impl Error for ServiceError {
 }
 
 fn collect_error_chain(err: &dyn Error) -> Vec<String> {
-    let mut chain = vec![err.to_string()];
-    let mut cur = err.source();
-    while let Some(cause) = cur {
-        chain.push(cause.to_string());
-        cur = cause.source();
+    let mut chain = Vec::new();
+    let mut cur: Option<&dyn Error> = Some(err);
+    while let Some(e) = cur {
+        chain.push(e.to_string());
+        cur = e.source();
     }
     chain
 }
 
-let err = ServiceError { context: "فشل تحميل المستأجر", source: DbError("انقطع الاتصال") };
+let err = ServiceError { context: "فشل تحميل المستأجر", source: io::Error::other("انقطع الاتصال") };
 assert_eq!(collect_error_chain(&err), vec!["فشل تحميل المستأجر", "انقطع الاتصال"]);
-println!("chain_len={}", collect_error_chain(&err).len());
-// chain_len=2
 ```
 
 أما **`std::backtrace::Backtrace`** فيلتقط إطارات المكدّس الفيزيائي مع تحكّم دقيق بالتكلفة:

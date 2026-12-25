@@ -416,7 +416,11 @@ impl Future for BackoffTicksFuture {
     }
 }
 let mut cx = Context::from_waker(Waker::noop());
-let mut fut = std::pin::pin!(BackoffTicksFuture { remaining: 3, next_delay_ms: 10, schedule: Vec::new() });
+let mut fut = std::pin::pin!(BackoffTicksFuture {
+    remaining: 3,
+    next_delay_ms: 10,
+    schedule: Vec::new(),
+});
 assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
 assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
 assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);

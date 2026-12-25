@@ -133,7 +133,7 @@ assert!(line.len() <= max && line == b"12345");
 بالمقابل، انتبه إلى الخطأ الشائع التالي داخل حلقة `read_line` عند نسيان تفريغ المخزن بين الأسطر:
 
 ```rust
-// ❌ [runtime] نسيان `buf.clear()` داخل حلقة `read_line` يراكم الأسطر السابقة ويُفسد المطابقة والذاكرة!
+// ❌ [runtime] نسيان `buf.clear()` في حلقة `read_line` يراكم الأسطر السابقة ويُفسد المطابقة!
 use std::io::{BufRead, BufReader};
 
 let input = b"ERROR first\nINFO second\n";
@@ -145,7 +145,7 @@ while reader.read_line(&mut buf).unwrap() > 0 {
     if buf.contains("ERROR") {
         matched += 1;
     }
-    // ❌ نسينا `buf.clear()`! في الدورة الثانية يصبح `buf` = "ERROR first\nINFO second\n" فيطابق خطأً!
+    // ❌ نسينا `buf.clear()`! في الدورة الثانية يصبح `buf` = "ERROR first\nINFO second\n"!
 }
 assert_eq!(matched, 1, "نسيان buf.clear() جعل السطر INFO يطابق ERROR أيضًا (matched={matched})!");
 ```
@@ -180,7 +180,7 @@ assert!(stdout_buf.is_empty());
 بدل تحليل معاملات سطر الأوامر يدويًا عبر `std::env::args()`، يحوّل ماكرو **`#[derive(Parser)]`** في حزمة `clap` حقول هيكل عادي إلى خيارات مُحقَّقة الأنواع مع رسالة `--help` وإصدار `--version` تلقائيًا، بينما يفصل **`serde`** (`Serialize` و `Deserialize`) بنية البيانات عن صيغة الإخراج حتى تُسلسل الهيكل نفسه إلى JSON أو TOML أو Postcard دون تكرار منطق التحويل:
 
 ```rust
-// [خارجي: يتطلب clap = { version = "4", features = ["derive"] } و serde = { version = "1", features = ["derive"] } و serde_json]
+// [خارجي: يتطلب clap (مع derive) و serde (مع derive) و serde_json]
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 
@@ -195,13 +195,14 @@ struct Cli {
 
 #[derive(Serialize, Deserialize)]
 struct Report { matched: usize, status: String }
-// نفس الهيكل يُحفظ بصيغ متعددة: serde_json::to_string(&r) أو toml::to_string(&r) أو postcard::to_allocvec(&r)
+// يُحفظ الهيكل بصيغ متعددة: serde_json::to_string أو toml::to_string أو postcard::to_allocvec
 ```
 
 > **تطبيق عملي قابل للتشغيل:** شغّل أداة CLI الكاملة بـ `clap` و `BufReader`/`BufWriter` و `serde_json` في [`level-03-cli/src/main.rs`](../examples/level-03-cli/src/main.rs):
 > ```bash
 > cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
-> printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
+> printf 'INFO ok\nERROR disk full\n' \
+>   | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 > ```
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `extract_tagged_records` مع `flush()` و `write_pipeline_summary` لفصل `stdout`/`stderr` وإرجاع `ExitCode` في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros`.

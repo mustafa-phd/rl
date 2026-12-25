@@ -44,17 +44,23 @@ struct SemVer { major: u32, minor: u32, patch: u32 }
 
 impl SemVer {
     fn compatible(self, next: Self) -> bool {
-        if self.major > 0 { next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch) }
-        else if self.minor > 0 { next.major == 0 && next.minor == self.minor && next.patch >= self.patch }
-        else { next == self }
+        if self.major > 0 {
+            next.major == self.major && (next.minor, next.patch) >= (self.minor, self.patch)
+        } else if self.minor > 0 {
+            next.major == 0 && next.minor == self.minor && next.patch >= self.patch
+        } else {
+            next == self
+        }
     }
 }
 
 let v1 = SemVer { major: 1, minor: 2, patch: 0 };
 assert!(v1.compatible(SemVer { major: 1, minor: 3, patch: 0 }));
 assert!(!v1.compatible(SemVer { major: 2, minor: 0, patch: 0 }));
-assert!(SemVer { major: 0, minor: 2, patch: 1 }.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
-assert!(!SemVer { major: 0, minor: 0, patch: 1 }.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
+let v02 = SemVer { major: 0, minor: 2, patch: 1 };
+assert!(v02.compatible(SemVer { major: 0, minor: 2, patch: 5 }));
+let v00 = SemVer { major: 0, minor: 0, patch: 1 };
+assert!(!v00.compatible(SemVer { major: 0, minor: 0, patch: 2 }));
 ```
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
@@ -143,7 +149,7 @@ assert_eq!(describe_alg(&crypto_api::Sha256), "SHA-256");
 في المقابل، يثبت الخطأ القريب التالي كيف يمنع المترجم أي حزمة أو وحدة خارجية من تطبيق `HashAlg` بسبب غياب الوصول إلى `private::Sealed`:
 
 ```rust
-// ❌ خطأ قريب (السمة المختومة تمنع التطبيق الخارجي): محاولة تنفيذ `HashAlg` من خارج الوحدة تفشل وقت الترجمة
+// ❌ خطأ قريب (السمة المختومة): محاولة تنفيذ `HashAlg` من خارج الوحدة تفشل وقت الترجمة
 mod crypto_api {
     mod private {
         pub trait Sealed {}
@@ -261,7 +267,11 @@ fn cargo_compat(old: (u32, u32, u32), new: (u32, u32, u32)) -> bool {
     else if old.1 > 0 { new.0 == 0 && new.1 == old.1 && new.2 >= old.2 }
     else { new == old }
 }
-println!("0.2.1->0.2.5: {} | 0.2.1->0.3.0: {}", cargo_compat((0,2,1),(0,2,5)), cargo_compat((0,2,1),(0,3,0)));
+println!(
+    "0.2.1->0.2.5: {} | 0.2.1->0.3.0: {}",
+    cargo_compat((0, 2, 1), (0, 2, 5)),
+    cargo_compat((0, 2, 1), (0, 3, 0)),
+);
 ```
 
 <details><summary>تحقق من توقعك</summary>
@@ -280,7 +290,8 @@ mod api { #[non_exhaustive] pub enum Status { Ok, RateLimited, Maintenance } }
 fn describe(s: api::Status) -> &'static str {
     match s { api::Status::Ok => "ok", api::Status::RateLimited => "retry", _ => "other" }
 }
-assert_eq!((describe(api::Status::RateLimited), describe(api::Status::Maintenance)), ("retry", "other"));
+assert_eq!(describe(api::Status::RateLimited), "retry");
+assert_eq!(describe(api::Status::Maintenance), "other");
 println!("{}", describe(api::Status::Ok));
 // ok
 ```
