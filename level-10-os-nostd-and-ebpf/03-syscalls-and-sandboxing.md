@@ -1,12 +1,18 @@
 # 10.3 استدعاءات النظام (`Syscalls`) وعزل العمليات (`Sandboxing`)
 
-البرنامج في **فضاء المستخدم (`User-space` / `Ring 3`)** لا يملك أي وصول مباشر إلى القرص أو الشبكة أو العمليات الأخرى؛ كل تفاعل مع العالم الخارجي يعبر بوابة عتادية صارمة تُسمّى **استدعاء النظام (`Syscall`)** نحو **فضاء النواة (`Kernel-space` / `Ring 0`)**. ولتحقيق **مبدأ أقل صلاحية (`Least Privilege`)**، لا نكتفي بأمان الذاكرة في Rust، بل نحاصر العملية بقائمة بيضاء لاستدعاءات النظام وعزل صارم لنظام الملفات.
+البرنامج في **فضاء المستخدم (`User-space` / `Ring 3`)** لا يملك أي وصول مباشر إلى القرص أو الشبكة أو العمليات الأخرى؛ كل تفاعل مع العالم الخارجي يعبر بوابة عتادية صارمة تُسمّى **استدعاء النظام (`Syscall`)** نحو **فضاء النواة (`Kernel-space` / `Ring 0`)**.
 
-**خريطة الدرس:** برنامج عملي لقائمة بيضاء لاستدعاءات النظام ← ما هو استدعاء النظام ولماذا العزل الأمني ← `OwnedFd` و`BorrowedFd` ← سياسة العزل (`SandboxPolicy`) ← `seccomp-bpf` و`seccompiler` ← `rustix` ومعالجة `EINTR` والكتابة الجزئية ← `Landlock LSM` ← `openat2` و`cap-std` ضد `TOCTOU` ← فصل الامتيازات ← ملحق التحصين (`MSR_LSTAR`/`swapgs`/`KPTI`/`vDSO`، `AUDIT_ARCH`، `TOCTOU`، وتطوّر `Landlock ABI`).
+لتحقيق **مبدأ أقل صلاحية (`Least Privilege`)**، نحاصر العملية بآليتَين داخل نواة Linux: `seccomp-bpf` (مرشّح يقيّد استدعاءات النظام بقائمة بيضاء) و`Landlock` (وحدة أمان تحصر الوصول داخل مجلد محدد).
+
+**خريطة الدرس:** قائمة بيضاء لاستدعاءات النظام ← ما هو استدعاء النظام ولماذا العزل الأمني ← `OwnedFd` و`BorrowedFd` ← سياسة العزل (`SandboxPolicy`) ← `seccomp-bpf` و`seccompiler` ← `rustix` ومعالجة `EINTR` والكتابة الجزئية ← `Landlock LSM` ← `openat2` و`cap-std` ضد `TOCTOU` ← فصل الامتيازات ← ملحق التحصين (`MSR_LSTAR`/`swapgs`/`KPTI`/`vDSO`، `AUDIT_ARCH`، `TOCTOU`، وتطوّر `Landlock ABI`).
 
 ## مثال عملي: قائمة بيضاء (`Default-Deny`) لاستدعاءات النظام
 
-قبل أي تفاصيل عن سجلات المعالج أو النواة، لنشغّل جوهر فكرة عزل العمليات في 8 أسطر: **قائمة بيضاء ثابتة في `.rodata`** تسمح فقط بالقراءة والكتابة وترفض تشغيل أي برنامج جديد (`Execve`) افتراضيًا (**`Default-Deny`**):
+المشكلة في جملة واحدة: كيف تمنع عمليةً مخترَقة من تشغيل برنامج جديد أو فتح ملفات عشوائية؟
+
+**تشبيه ملموس وحدوده:** تخيّل حارس بوابة يحمل ورقة مختومة فيها اسمان فقط مسموح لهما بالدخول؛ أي اسم غير مكتوب في الورقة يُرفض تلقائيًا (**`Default-Deny`**). **أين ينكسر التشبيه؟** هنا نحفظ القائمة ثابتةً داخل قسم **`.rodata`** (قسم الثوابت للقراءة فقط في الثنائي)، بينما تفرضها نواة Linux فعليًا عند تفعيل `seccomp-bpf` و`Landlock` قبل تنفيذ أي استدعاء.
+
+لنشغّل جوهر فكرة القائمة البيضاء في 9 أسطر تسمح بالقراءة والكتابة وترفض تشغيل البرامج (`Execve`):
 
 ```rust
 #[derive(PartialEq, Eq)]
@@ -20,36 +26,38 @@ println!("Read={can_read} | Execve={can_exec}");
 // Read=true | Execve=false
 ```
 
-هذه الفكرة البسيطة — السماح بقائمة ضيقة جدًا ورفض كل ما سواها — هي بالضبط ما تفرضه نواة Linux عند تفعيل `seccomp-bpf` و`Landlock`. الآن ننتقل إلى كل طبقة وحدها بتدرّج واضح.
+**شرح خطوة بخطوة:**
+1. يحفظ الثابت `ALLOWED` في `.rodata` الاستدعاءين المسموحين فقط (`Read` و`Write`).
+2. تتحقّق `ALLOWED.contains(...)` من كل طلب؛ فيمرّ `Read` (`true`) ويُرفض `Execve` (`false`) افتراضيًا.
 
 ---
 
 ## 1. ما هو استدعاء النظام (`Syscall`) ولماذا نحتاج العزل الأمني؟
 
-يقسم المعالج الصلاحيات إلى حلقتين: **حلقة المستخدم غير الموثوقة (`Ring 3` على `x86_64` أو `EL0` على `ARM64`)** حيث يعمل برنامجك، و**حلقة النواة (`Ring 0` / `EL1`)** التي تملك العتاد والقرص والشبكة. عندما يطلب برنامجك قراءة ملف، ينفّذ تعليمة عبور عتادية تطلب الخدمة من النواة وتعود إما بالنتيجة أو برمز خطأ سالب (`-errno`).
+المشكلة في جملة واحدة: لماذا لا يكفي أمان الذاكرة في Rust وحدها لحماية خادم شبكي من الاستغلال؟
 
-لماذا لا يكفي أمان الذاكرة في Rust وحده؟ لأن ثغرة منطقية (مثل **اجتياز المسار `Path Traversal`**) أو ثغرة في مكتبة C مربوطة عبر FFI قد تدفع الخادم لفتح `/etc/shadow` أو تشغيل صدفة عبر `execve`. لذا نطبّق **العزل الأمني (`Sandboxing`)** داخل النواة نفسها.
+**تشبيه ملموس وحدوده:** أمان الذاكرة في Rust كجدران فولاذية تمنع كسر الحائط، لكنه لا يمنع موظفًا مخدوعًا من تسليم `/etc/shadow` بسبب ثغرة منطقية (**اجتياز المسار `Path Traversal`**) أو ثغرة في مكتبة C عبر **واجهة الدوال الخارجية (`FFI` — Foreign Function Interface)** التي قد تشغّل **قشرة أوامر (`Shell`)** عبر `execve`.
+
+**أين ينكسر التشبيه؟** يقسم المعالج الصلاحيات عتاديًا بين حلقة المستخدم غير الموثوقة (`Ring 3` على `x86_64` أو `EL0` على `ARM64`) وحلقة النواة (`Ring 0` / `EL1`)، فيفرض **العزل الأمني (`Sandboxing`)** داخل النواة نفسها.
+
+عندما يطلب برنامجك قراءة ملف، ينفّذ تعليمة عبور عتادية إلى النواة وتعود إما بالنتيجة أو برمز خطأ سالب (`-errno`).
 
 **حدود الملكية والترابط المنهجي:**
 
-- **نطاق هذا الدرس (`10.3` — المرجع الأساسي):** يمتلك **`seccomp-bpf`** و **`Landlock`** (مع `OwnedFd`/`BorrowedFd` و`rustix` و`openat2`/`cap-std` وفصل الامتيازات).
-- **عزل الحاويات و`io_uring`:** يمتلك [11.4 داخليات Linux المتقدمة](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) **`io_uring`** و **`Namespaces`** الثمانية و`pivot_root` و **`Cgroups v2`** و`Capabilities`.
+- **نطاق هذا الدرس (`10.3` — المرجع الأساسي):** يمتلك `seccomp-bpf` و`Landlock` (مع `OwnedFd`/`BorrowedFd` و`rustix` و`openat2`/`cap-std` وفصل الامتيازات).
+- **عزل الحاويات و`io_uring`:** يمتلك [11.4 داخليات Linux المتقدمة](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) `io_uring` و`Namespaces` الثمانية و`pivot_root` و`Cgroups v2` و`Capabilities`.
 
 ---
 
 ## 2. أمان واصفات الملفات (`I/O Safety`: `OwnedFd` و `BorrowedFd` و `AsFd`)
 
-في أنظمة Unix، يمثّل النظام كل ملف أو مقبس مفتوح برقم صحيح يُسمّى **واصف الملف (`RawFd` من نوع `i32`)**. تمرير هذا الرقم خامًا كما في C يسمح بأخطاء قاتلة مثل إغلاق الواصف مرتين (**`Double-Close`**) أو استخدامه بعد إغلاقه (**`Use-After-Close`**) فتُغلق بالخطأ ملفًا جديدًا أعادت النواة تخصيص الرقم نفسه له في خيط آخر!
+المشكلة في جملة واحدة: يمثّل Unix كل ملف مفتوح برقم صحيح **`RawFd` (`i32`)**؛ فتمريره خامًا يسمح بإغلاقه مرتين (**`Double-Close`**) أو استخدامه بعد إغلاقه (**`Use-After-Close`**) فيُغلق بالخطأ ملفًا جديدًا أعادت النواة تخصيص الرقم نفسه له في خيط آخر!
 
-لتفادي ذلك فرضت Rust معيار **أمان الإدخال/الإخراج (`I/O Safety` — RFC 3128)** بثلاث بدائيات:
-
-- **`OwnedFd`:** يمتلك واصف الملف حصريًا (بلا `Copy`) ويغلقه تلقائيًا مرةً واحدة في `Drop`.
-- **`BorrowedFd<'a>`:** استعارة مؤقتة للواصف مقيدة بعمر المالك `'a` لمنع Use-After-Close.
-- **`impl AsFd`:** سمة تقبلها دوال `rustix` و`landlock` لتعمل مع `OwnedFd` و`BorrowedFd` بأمان دون النزول إلى `RawFd` (الذي يتطلب `unsafe` في `FromRawFd::from_raw_fd`).
+**تشبيه ملموس وحدوده:** الرقم الخام `RawFd` كرقم تذكرة غرفة فندق مكتوب على ورقة يمكن نسخها؛ إذا سلّم شخص التذكرة وسكنها نزيل جديد ثم جاء شخص آخر بالنسخة نفسها، فتح غرفة النزيل الجديد! أما **`OwnedFd`** فمفتاح وحيد غير قابل للنسخ (`!Copy`) يُسلَّم مرة واحدة تلقائيًا عند `Drop`. **أين ينكسر التشبيه؟** تتيح **`BorrowedFd<'a>`** إعارة المفتاح مؤقتًا بعمر مقيّد `'a`، وتوحّد سمة **`AsFd`** الدوال الآمنة في `rustix` و`landlock`.
 
 ### خطأ قريب (Near-Miss)
 
-لأن `OwnedFd` يفرض ملكية حصرية غير قابلة للنسخ (`!Copy`)، يوقف المترجم أي محاولة لإغلاق الواصف مرتين قبل التشغيل:
+لأن `OwnedFd` يفرض ملكية حصرية غير قابلة للنسخ (`!Copy`) بموجب معيار **أمان الإدخال/الإخراج (`I/O Safety` — RFC 3128)**، يوقف المترجم محاولة إغلاق الواصف مرتين قبل التشغيل:
 
 ```rust
 // ❌ `OwnedFd` يملك واصف الملف ويمنع Double-Close لأنه لا يطبّق Copy!
@@ -65,63 +73,79 @@ fn close_twice(fd: OwnedFd) {
 
 ---
 
-## 3. مثال عملي: نمذجة سياسة العزل الصارمة (`SandboxPolicy`)
+## 3. نمذجة سياسة العزل الصارمة (`SandboxPolicy`)
 
-بعد انتهاء مرحلة تهيئة الخادم (قراءة الإعدادات وفتح المقابس)، نُسقط صلاحيات فتح الملفات والتشغيل والشبكة ونحصر العامل في قائمة بيضاء ساكنة (`&'static [Syscall]` في `.rodata` بصفر تخصيص):
+المشكلة في جملة واحدة: بعد انتهاء تهيئة الخادم (قراءة الإعدادات وفتح المقابس)، كيف نُحكم إغلاق العامل بحيث يُرفض أي طلب لفتح ملف أو شبكة أو تشغيل **قشرة أوامر (`Shell`)** (لمنع **تنفيذ الشيفرة عن بُعد — `RCE`** عبر إشارة الحظر **`SIGSYS`**)؟
+
+**تشبيه ملموس وحدوده:** تخيّل مطبخًا يُقفَل باب مخزنه بعد إخراج المكونات اللازمة للطبخة؛ فلا يستطيع الطاهي طلب مكونات جديدة أو فتح الباب الخارجي أثناء العمل. **أين ينكسر التشبيه؟** نحاكي السياسة هنا بهيكل `SandboxPolicy` ساكن في `.rodata` بصفر تخصيص، ثم نربطه بـ `seccomp-bpf` الحقيقي في القسم التالي.
+
+### أ) تعريف `SandboxPolicy` وقائمة `WORKER_STRICT`
+
+نحصر العامل في ثلاثة استدعاءات فقط (`Read` و`Write` و`Exit`) ونرفض كل ما سواها صراحةً:
 
 ```rust
-// نمذجة سياسة عزل بقائمة بيضاء (Default-Deny Allowlist) تحاكي سلوك seccomp-bpf
+#![no_std]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
-
-struct SandboxPolicy {
-    allowed: &'static [Syscall],
-}
-
+pub enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
+pub struct SandboxPolicy { allowed: &'static [Syscall] }
 impl SandboxPolicy {
-    // بعد تحميل الإعدادات، نُسقط صلاحيات فتح الملفات والتشغيل والشبكة!
-    const WORKER_STRICT: Self = Self {
+    pub const WORKER_STRICT: Self = Self {
         allowed: &[Syscall::Read, Syscall::Write, Syscall::Exit],
     };
-
-    fn check(&self, call: Syscall) -> Result<(), &'static str> {
-        if self.allowed.contains(&call) {
-            Ok(())
-        } else {
-            Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
-        }
+    pub fn check(&self, call: Syscall) -> Result<(), &'static str> {
+        if self.allowed.contains(&call) { Ok(()) }
+        else { Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل") }
     }
 }
-
-let policy = SandboxPolicy::WORKER_STRICT;
-assert!(policy.check(Syscall::Read).is_ok());
-assert!(policy.check(Syscall::OpenAt).is_err());
-assert!(policy.check(Syscall::Execve).is_err()); // يمنع تشغيل صدفة (RCE -> Blocked!)
-assert!(policy.check(Syscall::Socket).is_err());
-let (r, e) = (policy.check(Syscall::Read), policy.check(Syscall::Execve));
-println!("Read={r:?} | Execve={e:?}");
-// Read=Ok(()) | Execve=Err("EPERM / SIGSYS: استدعاء محظور بسياسة العزل")
 ```
+
+**شرح خطوة بخطوة:**
+1. يحجز الثابت `WORKER_STRICT` القائمة البيضاء داخل `.rodata` بصفر تخصيص كومة.
+2. تُعيد `check` النتيجة `Ok(())` للاستدعاءات المسموحة فقط، وترفض أي استدعاء آخر برسالة حظر واضحة.
+
+### ب) اختبار حظر `OpenAt` و`Execve` و`Socket`
+
+نتحقّق عمليًا من تمرير `Read` ورفض تشغيل قشرة أوامر (`Execve`) وفتح الملفات (`OpenAt`):
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Syscall { Read, Write, Exit, OpenAt, Execve, Socket }
+const ALLOWED: &[Syscall] = &[Syscall::Read, Syscall::Write, Syscall::Exit];
+fn check(call: Syscall) -> Result<(), &'static str> {
+    if ALLOWED.contains(&call) { Ok(()) } else { Err("EPERM / SIGSYS") }
+}
+assert!(check(Syscall::Read).is_ok());
+assert!(check(Syscall::OpenAt).is_err());
+assert!(check(Syscall::Execve).is_err()); // يمنع تشغيل قشرة أوامر (Shell) — RCE محظور
+assert!(check(Syscall::Socket).is_err());
+println!("Read={:?} | Execve={:?}", check(Syscall::Read), check(Syscall::Execve));
+// Read=Ok(()) | Execve=Err("EPERM / SIGSYS")
+```
+
+**شرح خطوة بخطوة:**
+1. تؤكّد التأكيدات الأربع السماح بـ `Read` وحظر `OpenAt` و`Execve` و`Socket`.
+2. يطبع البرنامج النتيجة النهائية مبينًا قبول القراءة ورفض التشغيل بـ `EPERM / SIGSYS`.
 
 ---
 
 ## 4. أساسيات `seccomp-bpf`: تقييد استدعاءات النظام في النواة
 
-تتيح آلية **`seccomp-bpf`** (الحوسبة الآمنة بمرشّح حزم بيركلي الكلاسيكي **`cBPF`**) للعملية تحميل مرشّح مصغّر يُنفَّذ داخل النواة **قبل كل استدعاء نظام**. بمجرد تفعيله لا يمكن إزالته أو تخفيفه أبدًا ويُورَّث تلقائيًا لجميع العمليات الأبناء (`fork`/`clone`/`execve`).
+المشكلة في جملة واحدة: كيف تفرض القائمة البيضاء داخل نواة Linux نفسها بحيث لا يمكن للعملية أو أبنائها تخفيفها أبدًا؟
 
-يتطلب تفعيل `seccomp-bpf` لعملية غير مميزة (`non-root`) خطوتين متتابعتين:
+**تشبيه ملموس وحدوده:** تفعيل `seccomp-bpf` كإغلاق قفل أحادي الاتجاه داخل النواة: بمجرد غلقه لا توجد أداة لفتحه مجددًا، ويُورَّث القفل تلقائيًا لكل عملية ابن (`fork`/`clone`/`execve`).
 
-1. **فرض `PR_SET_NO_NEW_PRIVS` عبر `prctl`:** يمنع `execve` من منح أي امتيازات جديدة عبر ملفات **`SUID`/`SGID`** (مثل `sudo`)، فيغلق ثغرة خداع البرامج المميزة عبر تفشيل استدعاءاتها.
-2. **تحميل المرشّح عبر `seccomp(SECCOMP_SET_MODE_FILTER, ...)`:** يفحص البنية **`struct seccomp_data`** (`nr` رقم الاستدعاء، `arch` المعمارية، `instruction_pointer`، `args[6]`) ويعيد أحد الإجراءات التالية:
+**أين ينكسر التشبيه؟** لحماية البرامج المميزة ذات بتّات رفع الامتياز (**`SUID`/`SGID`** مثل `sudo`)، تشترط النواة للعمليات غير المميزة تفعيل **`PR_SET_NO_NEW_PRIVS`** أولًا قبل تحميل المرشّح (`cBPF`) الذي يفحص البنية **`struct seccomp_data`** (`nr`، `arch`، `instruction_pointer`، `args[6]`).
+
+تتيح النواة أربعة إجراءات عند مطابقة قاعدة في `seccomp-bpf` (بما فيها التعامل مع استدعاءات مكتبة C القياسية **`glibc`**):
 
 | الإجراء (`Return Action`) | سلوك النواة الفوري | الاستخدام الهندسي الموصى به |
 | --- | --- | --- |
 | **`SECCOMP_RET_KILL_PROCESS`** | يقتل **مجموعة الخيوط كاملةً** فورًا دون تشغيل أي معالج إشارة | **الخيار الافتراضي في الإنتاج**؛ يضمن عدم بقاء خيوط شقيقة حيّة بعد الاختراق |
-| **`SECCOMP_RET_ERRNO \| err`** | يرفض الاستدعاء ويعيد رمز خطأ (مثل `EPERM` أو `ENOSYS`) للتطبيق | استدعاءات اختيارية في مكتبات `std`/glibc (مثل `statx` أو `rseq`) لها مسار بديل آمن |
+| **`SECCOMP_RET_ERRNO \| err`** | يرفض الاستدعاء ويعيد رمز خطأ (مثل `EPERM` أو `ENOSYS`) للتطبيق | استدعاءات اختيارية في `std`/`glibc` (مثل `statx` أو `rseq`) لها مسار بديل آمن |
 | **`SECCOMP_RET_TRAP`** | يرسل إشارة **`SIGSYS`** للخيط المخالف مع معلومات السياق (`siginfo_t`) | التصحيح/الاختبار فقط؛ **لا تستخدمه كعزل وحيد** لأن المهاجم قد يعبث بمعالج الإشارة |
 | **`SECCOMP_RET_LOG`** | يسمح بالتنفيذ ويسجّل الحدث في سجل التدقيق (`auditd`/`dmesg`) | مرحلة الاكتشاف (`Dry-Run`) قبل فرض `KILL_PROCESS` في الإنتاج |
 
-تُنشئ الشيفرة التالية مرشّح `seccomp-bpf` عبر حزمة **`seccompiler`** التي تتحقق تلقائيًا من معمارية المعالج (`TargetArch::x86_64`) وتطبّق قائمة بيضاء صارمة مع قتل العملية افتراضيًا عند أي مخالفة:
+تُنشئ الدالة التالية مرشّح `seccomp-bpf` عبر حزمة **`seccompiler`** مع التحقّق التلقائي من المعمارية (`TargetArch::x86_64`) وقتل العملية افتراضيًا:
 
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة `seccompiler`]
@@ -132,31 +156,28 @@ fn lock_down_worker() -> Result<(), Box<dyn std::error::Error>> {
     // قائمة بيضاء توضيحية على x86_64: read(0), write(1), exit_group(231) فقط
     let rules = BTreeMap::from([(0, vec![]), (1, vec![]), (231, vec![])]);
     let filter: BpfProgram = SeccompFilter::new(
-        rules,
-        SeccompAction::KillProcess, // الافتراضي: قتل العملية فورًا
-        SeccompAction::Allow,
-        TargetArch::x86_64,
-    )?
-    .try_into()?;
-
-    // في البيئات متعددة الخيوط (مثل Tokio) استخدم:
-    // seccompiler::apply_filter_all_threads(&filter)?; // يفعّل SECCOMP_FILTER_FLAG_TSYNC
+        rules, SeccompAction::KillProcess, SeccompAction::Allow, TargetArch::x86_64,
+    )?.try_into()?;
+    // في البيئات متعددة الخيوط (مثل Tokio) استخدم `apply_filter_all_threads(&filter)?`
     seccompiler::apply_filter(&filter)?;
     Ok(())
 }
 ```
 
-- **مزامنة الخيوط (`TSYNC`):** `apply_filter` تقيّد الخيط الحالي فقط؛ في بيئات مثل Tokio استخدم **`apply_filter_all_threads`** لتمرير **`SECCOMP_FILTER_FLAG_TSYNC`** ومزامنة المرشّح عبر جميع الخيوط ذرّيًا.
-- **في ثنائيات الإنتاج (`glibc`/`std`):** القائمة `[0, 1, 231]` توضيحية؛ تحتاج البرامج الحقيقية استدعاءات إضافية (`brk`/`mmap`/`munmap`، `futex`، `rt_sigreturn`). استخرج القائمة بـ **`strace -f`** واختبرها بوضع **`SECCOMP_RET_LOG`** قبل تفعيل **`SECCOMP_RET_KILL_PROCESS`**.
+**شرح خطوة بخطوة:**
+1. يبني `SeccompFilter::new` برنامج `cBPF` يقتل العملية افتراضيًا (`KillProcess`) ويسمح فقط بـ `0` و`1` و`231` على `x86_64`.
+2. في البرامج متعددة الخيوط (مثل Tokio)، استخدم `apply_filter_all_threads` لتمرير علم **`SECCOMP_FILTER_FLAG_TSYNC`** ومزامنة المرشّح عبر جميع الخيوط ذرّيًا.
+3. في ثنائيات الإنتاج تحتاج `glibc`/`std` استدعاءات إضافية (`brk`/`mmap`/`futex`/`rt_sigreturn`)؛ استخرجها بـ `strace -f` واختبرها بـ `SECCOMP_RET_LOG` قبل `KILL_PROCESS`.
 
 ---
 
 ## 5. استدعاءات النظام الآمنة عبر `rustix` ومعالجة `EINTR` والكتابة الجزئية
 
-بعد تفعيل `seccomp-bpf`، نحتاج إلى استدعاء `write` و`read` مباشرةً بواصفات آمنة (`impl AsFd`) دون المرور بغلاف `libc` غير الآمن. توفّر حزمة **`rustix`** واجهة Rust نقية تتعامل مع حالتين حتميتين في أنظمة Unix:
+المشكلة في جملة واحدة: بعد تفعيل العزل، كيف تستدعي `write` بواصفات آمنة (`impl AsFd`) دون غلاف `libc` غير الآمن مع معالجة انقطاع الإشارات (**`EINTR`**) والكتابة الجزئية (**`Short Write`**)؟
 
-- **مقاطعة الإشارة (`EINTR`):** قد تقاطع إشارة نظام استدعاء `write` قبل إتمامه فتعيد النواة الخطأ `EINTR`؛ تتكفّل الدالة المساعدة **`retry_on_intr`** بإعادة المحاولة بأمان.
-- **الكتابة الجزئية (`Short Write`):** لا تضمن نواة Linux كتابة كامل المخزن في نداء واحد (خصوصًا مع الأنابيب والمقابس)، لذا نُكرّر الكتابة في حلقة حتى يفرغ المخزن مع رفض العودة بـ `0` لمنع حلقة لا نهائية:
+**تشبيه ملموس وحدوده:** تخيّل ضخّ ماء عبر أنبوب ضيق: قد يتوقّف الصنبور مؤقتًا لمرور إنذار (`EINTR`) فتعيد المحاولة عبر **`retry_on_intr`**، وقد يقبل الأنبوب جزءًا فقط من الدفعة (`Short Write`) فتواصل ضخّ الباقي حتى يفرغ المخزن. **أين ينكسر التشبيه؟** إذا أعاد `write` القيمة `0` (إغلاق الأنبوب)، نخرج فورًا بخطأ `Errno::IO` بدل الدوران إلى الأبد.
+
+توفّر حزمة **`rustix`** واجهة Rust نقية وآمنة فوق `impl AsFd`:
 
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة `rustix`]
@@ -173,25 +194,24 @@ fn write_all(fd: impl AsFd, mut buf: &[u8]) -> Result<(), Errno> {
     }
     Ok(())
 }
-
-fn announce_sandbox() -> Result<(), Errno> {
-    write_all(stdout(), b"sandboxed worker active\n")
-}
+fn announce_sandbox() -> Result<(), Errno> { write_all(stdout(), b"sandboxed\n") }
 ```
+
+**شرح خطوة بخطوة:**
+1. تعيد `retry_on_intr` المحاولة تلقائيًا عند وصول خطأ `EINTR` من النواة.
+2. تُقدّم `buf = &buf[n..]` الشريحة بمقدار البايتات المكتوبة فعلًا، وتقطع الحلقة بخطأ `Errno::IO` عند العودة بـ `0`.
 
 ---
 
 ## 6. عزل نظام الملفات: وحدة الأمان `Landlock LSM`
 
-لا يستطيع `seccomp-bpf` فحص مسارات الملفات النصية بأمان (كما نثبت في ملحق التحصين). لذلك نضيف طبقة عزل ثانية داخل النواة تتكامل مع خمسة مصطلحات أساسية:
+المشكلة في جملة واحدة: لا يستطيع `seccomp-bpf` فحص مسارات الملفات النصية بأمان؛ فكيف تحصر العملية داخل مجلد واحد فقط داخل النواة؟
 
-- **`AUDIT_ARCH`:** معرّف المعمارية العتادية المسجّل داخل `seccomp_data.arch` للتأكد من أن أرقام الاستدعاءات تطابق المعمارية الفعلية.
-- **`LSM` (Linux Security Module):** إطار خطّافات أمنية داخل النواة يفرض سياسات التحكم بالوصول قبل تنفيذ العملية.
-- **`VFS` (Virtual File System):** طبقة نظام الملفات الافتراضي في النواة التي تحلّ المسارات والروابط الرمزية.
-- **`dirfd`:** واصف ملف مفتوح لمجلد جذري يُستخدم كنقطة ارتكاز لفتح الملفات النسبية داخله فقط.
-- **`EXDEV`:** رمز خطأ من النواة يعني أن المسار حاول عبور حدود المجلد أو الجهاز المسموح به فتمّ صده.
+**تشبيه ملموس وحدوده:** تخيّل مفتاحًا إلكترونيًا يفتح أبواب جناح واحد فقط في المبنى دون غيره؛ حتى لو عرف العامل اسم مكتب المدير (`/etc/shadow`)، تمنعه البوابة الأمنية داخل طبقة نظام الملفات الافتراضي (**`VFS`** — Virtual File System) عبر **وحدة أمان Linux (`LSM`** — Linux Security Module).
 
-يوضّح المخطط التالي كيف تعمل الطبقتان معًا عند عبور كل استدعاء نظام من فضاء المستخدم إلى النواة:
+**أين ينكسر التشبيه؟** لا تتطلب `Landlock` صلاحيات `root`، وتُطبَّق عبر 3 استدعاءات نظام (`landlock_create_ruleset`، `landlock_add_rule`، `landlock_restrict_self`).
+
+قبل المخطط، تذكّر ثلاثة مصطلحات سريعة: `AUDIT_ARCH` (معرّف المعمارية داخل `seccomp_data.arch`)، و`dirfd` (واصف ملف مفتوح لمجلد جذري)، و`EXDEV` (خطأ من النواة عند محاولة المسار عبور حدود المجلد المسموح):
 
 ```text
   [Ring 3 / User-space Worker]
@@ -206,42 +226,39 @@ fn announce_sandbox() -> Result<(), Errno> {
                         └─ داخل المجلد المصرّح به ───────> OwnedFd آمن
 ```
 
-تتيح وحدة **`Landlock LSM`** (منذ Linux 5.13) لأي عملية عادية تقييد نفسها بمجلد محدد عبر 3 استدعاءات نظام: **`landlock_create_ruleset`** (تحديد الحقوق الخاضعة للرقابة `handled_access_fs`)، و **`landlock_add_rule`** (ربط واصف المجلد بالصلاحيات المسموحة)، و **`landlock_restrict_self`** (فرض القواعد بلا تراجع):
+تقيّد الدالة التالية العملية بالقراءة داخل مجلد `pub_dir` فقط عبر حزمة **`landlock`** (منذ Linux 5.13):
 
 ```rust
 // [خارجي: يتطلب هدف Linux >= 5.13 + حزمة `landlock`]
-use landlock::{
-    Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
-    RulesetStatus, ABI,
-};
+use landlock::{Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr,
+    RulesetCreatedAttr, RulesetStatus, ABI};
 
 fn confine_fs_with_landlock(pub_dir: &str) -> Result<(), Box<dyn std::error::Error>> {
     let abi = ABI::V5;
     let status = Ruleset::default()
-        .handle_access(AccessFs::from_all(abi))?
-        .create()?
+        .handle_access(AccessFs::from_all(abi))?.create()?
         .add_rule(PathBeneath::new(PathFd::new(pub_dir)?, AccessFs::from_read(abi)))?
         .restrict_self()?;
-
-    match status.ruleset {
-        RulesetStatus::FullyEnforced => Ok(()),
-        RulesetStatus::PartiallyEnforced => {
-            // تراجع تدريجي (Best-Effort): نواة أقدم تدعم ABI أدنى
-            eprintln!("warning: landlock partially enforced (older kernel ABI)");
-            Ok(())
-        }
-        RulesetStatus::NotEnforced => Err("landlock disabled or unsupported by kernel".into()),
+    if status.ruleset == RulesetStatus::NotEnforced {
+        return Err("landlock disabled or unsupported by kernel".into());
     }
+    Ok(())
 }
 ```
+
+**شرح خطوة بخطوة:**
+1. يحدّد `handle_access(AccessFs::from_all(abi))` الحقوق الخاضعة للرقابة (`handled_access_fs`) ثم يضيف `add_rule` صلاحية القراءة فقط لمجلد `pub_dir`.
+2. يفرض `restrict_self()` القواعد بلا تراجع؛ وإذا أعاد `NotEnforced` نُوقف التشغيل صراحةً بدل المتابعة بلا عزل (بينما يقبل `PartiallyEnforced` التراجع التدريجي على أنوية أقدم).
 
 ---
 
 ## 7. هزيمة الروابط الرمزية وسباقات `TOCTOU` عبر `openat2` و `cap-std`
 
-فحص المسار النصي في فضاء المستخدم (مثل `!path.contains("..")`) لا يمنع **رابطًا رمزيًا (`Symlink`)** داخل المجلد يشير إلى `/etc/passwd`، ولا يمنع تبديل المجلد في اللحظة الفاصلة بين الفحص والفتح (**`TOCTOU`** — Time-of-Check to Time-of-Use).
+المشكلة في جملة واحدة: فحص المسار النصي في فضاء المستخدم (`!path.contains("..")`) لا يمنع رابطًا رمزيًا (`Symlink`) يشير إلى `/etc/passwd` ولا تبديل المجلد بين الفحص والفتح (**`TOCTOU`** — Time-of-Check to Time-of-Use)؛ كيف نغلق الثغرة داخل النواة؟
 
-لإغلاق هذه الثغرة جذريًا داخل طبقة **`VFS`** في النواة، نستخدم استدعاء **`openat2`** مع العلم **`RESOLVE_BENEATH`** الذي يفرض بقاء كل مكوّن مسار تحت واصف المجلد **`dirfd`** ويرفض أي هروب بـ **`EXDEV`**، وهو ما تغلّفه حزمة **`cap-std::fs::Dir`** بواجهة Rust آمنة:
+**تشبيه ملموس وحدوده:** بدل فحص خريطة ورقية ثم المشي مغمض العينين، تُسند المرافقة إلى حارس داخل المبنى (`VFS`) يرفض كل خطوة تخرج عن حدود الجناح. **أين ينكسر التشبيه؟** استدعاء **`openat2`** مع **`RESOLVE_BENEATH`** يفحص كل مكوّن مسار ورابط رمزي ذرّيًا تحت `dirfd` ويرفض أي هروب بـ `EXDEV`.
+
+تغلّف حزمة **`cap-std::fs::Dir`** استدعاء `openat2(RESOLVE_BENEATH)` بواجهة Rust آمنة:
 
 ```rust
 // [خارجي: يتطلب حزمة cap-std]
@@ -249,14 +266,18 @@ use std::io;
 use std::path::Path;
 
 fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> {
-    // فتح المجلد الجذري بصلاحية محيطة صريحة مرة واحدة فقط عند التهيئة
+    // فتح المجلد الجذري بصلاحية الوصول المفتوحة للعملية مرة واحدة فقط عند التهيئة
     let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
     // النواة تفرض داخل VFS عبر openat2(RESOLVE_BENEATH) بقاء المسار داخل `dir`
     dir.open(rel_path)
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path` المعيدة لـ `LandlockRelPath<'a>`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+**شرح خطوة بخطوة:**
+1. يفتح `open_ambient_dir` مقبض المجلد الجذري مرة واحدة فقط عند الإقلاع.
+2. يتحقّق `dir.open(rel_path)` داخل `VFS` في النواة أن المسار وجميع روابطه الرمزية تبقى داخل `dir`.
+
+> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`AuditArch` و`SeccompVerdict` و`eval_seccomp_filter` و`validate_landlock_rel_path`) في [`examples/level-10-nostd/src/sandbox.rs`](../examples/level-10-nostd/src/sandbox.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `eval_seccomp_filter` (فحص `AUDIT_ARCH` أولًا والقتل الافتراضي `KillProcess`) ومدقّق `validate_landlock_rel_path` في [`ex-10-nostd-mmio` (`sandbox.rs`)](../exercises/ex-10-nostd-mmio/src/sandbox.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
@@ -264,15 +285,14 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 
 ## 8. معمارية فصل الامتيازات (`Privilege Separation` — نموذج OpenSSH)
 
-> **تشبيه وحدوده:** فصل الامتيازات كصندوق بريد مقفل داخل غرفة معزولة: يعمل العامل (`Worker`) بلا صلاحيات، بينما يفتح الحارس (`Monitor`) الملف المطلوب ويمرّره عبر فتحة ضيّقة. **أين ينكسر التشبيه؟** في Unix لا ينسخ الحارس محتوى الملف، بل يمرّر **واصف الملف المفتوح (`OwnedFd`)** عبر النواة بلا نسخ إضافي وتبقى `openat` محظورة كليًا على العامل.
+المشكلة في جملة واحدة: كيف يحلّل العامل مدخلات الشبكة الخطرة مع حاجته أحيانًا لملف مفتوح، دون منحه صلاحية `openat` أو وصولًا إلى أسرار الخادم؟
 
-في تصميم الإنتاج (مثل `sshd` ومتصفح Chromium):
+**تشبيه ملموس وحدوده:** فصل الامتيازات كصندوق بريد مقفل داخل غرفة معزولة: يعمل العامل (`Worker`) بلا صلاحيات، بينما يفتح الحارس (`Monitor`) الملف المطلوب ويمرّره عبر فتحة ضيّقة. **أين ينكسر التشبيه؟** في Unix لا ينسخ الحارس محتوى الملف، بل يمرّر **واصف الملف المفتوح (`OwnedFd`)** عبر النواة بلا نسخ إضافي وتبقى `openat` محظورة كليًا على العامل.
 
-1. تنشئ عملية **المراقب (`Monitor`)** الصغيرة قناة اتصال محلية عبر **`socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)`**.
-2. تتفرّع عملية **العامل (`Worker`)** لتحليل المدخلات غير الموثوقة، فتسقط صلاحياتها وتطبّق **`Landlock` + `seccomp-bpf`** فلا يبقى لها سوى `read`/`write`/`recvmsg`/`exit_group`.
-3. عندما يحتاج العامل لملف أو مقبس، يطلبه من المراقب الذي يتحقق من السياسة ويفتحه عبر `cap-std`/`openat2` ثم يمرّر الواصف عبر بيانات التحكم المساعدة **`SCM_RIGHTS`** (`sendmsg`/`recvmsg`).
-
-يختصر الجدول التالي تكامل طبقات **الدفاع بالعمق (`Defense in Depth`)**:
+في تصميم الإنتاج (مثل `sshd` وChromium):
+1. تنشئ عملية **المراقب (`Monitor`)** قناة محلية عبر `socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)`.
+2. تتفرّع عملية **العامل (`Worker`)** وتسقط صلاحياتها عبر `Landlock` + `seccomp-bpf` فلا يبقى لها سوى `read`/`write`/`recvmsg`/`exit_group`.
+3. عند الحاجة لملف، يطلبه العامل من المراقب الذي يتحقق من السياسة ويفتحه عبر `cap-std`/`openat2` ثم يمرّر الواصف عبر **`SCM_RIGHTS`** (`sendmsg`/`recvmsg`).
 
 | الطبقة | الآلية على Linux / BSD | ما الذي توقفه؟ |
 | --- | --- | --- |
@@ -292,7 +312,7 @@ fn open_confined(root: &Path, rel_path: &Path) -> io::Result<cap_std::fs::File> 
 ## خطأ شائع
 
 > **الخطأ:** الاعتقاد بأن كتابة الخادم بلغة Rust يُغني عن العزل بـ `seccomp` و`Landlock` و`cap-std`، أو كتابة مرشّح `seccomp` دون فحص `AUDIT_ARCH_X86_64` / `AUDIT_ARCH_AARCH64`.
-> **التصحيح:** Rust تحمي من ثغرات الذاكرة، لكنها لا تمنع ثغرات المنطق (مثل `Path Traversal` أو `SSRF`) ولا ثغرات مكتبات C المربوطة عبر FFI؛ العزل متعدد الطبقات مع التحقق الصارم من المعمارية إلزامي لمهندس الأمن الرئيسي.
+> **التصحيح:** Rust تحمي من ثغرات الذاكرة، لكنها لا تمنع ثغرات المنطق (مثل `Path Traversal` أو **تزوير الطلبات من جهة الخادم `SSRF`**) ولا ثغرات مكتبات C المربوطة عبر `FFI`؛ العزل متعدد الطبقات مع التحقق الصارم من المعمارية إلزامي لمهندس الأمن الرئيسي.
 
 ## توقّع النتيجة
 
@@ -457,12 +477,12 @@ println!("aarch64 seccomp arch+allowlist guard verified");
 | **`V9`** | 7.1 | تقييد حلّ مقابس Unix (**`RESOLVE_UNIX`**) |
 | **`V10`** | 7.2 | قواعد شبكة **UDP** (`bind` / `connect` / `send`) |
 
-- **نظافة الواصفات عبر `execve()` (`O_CLOEXEC` / `SOCK_CLOEXEC` / `FD_CLOEXEC`):** أي واصف مفتوح دون علامة الإغلاق عند التنفيذ يتسرّب تلقائيًا إلى أي عملية ابن تُطلَق عبر `execve()`. تضبط `std` العلم `O_CLOEXEC` افتراضيًا، لكن استدعاءات النظام الخام ونداءات FFI لا تفعّله؛ لذا مرّر **`O_CLOEXEC`** لـ `openat`/`openat2` و **`SOCK_CLOEXEC`** لـ `socket`/`socketpair` واضبط **`FD_CLOEXEC`** ذرّيًا عند الاستلام عبر **`MSG_CMSG_CLOEXEC`** في `recvmsg`.
+- **نظافة الواصفات عبر `execve()` (`O_CLOEXEC` / `SOCK_CLOEXEC` / `FD_CLOEXEC`):** أي واصف مفتوح دون علامة الإغلاق عند التنفيذ يتسرّب تلقائيًا إلى أي عملية ابن تُطلَق عبر `execve()`. تضبط `std` العلم `O_CLOEXEC` افتراضيًا، لكن استدعاءات النظام الخام ونداءات `FFI` لا تفعّله؛ لذا مرّر `O_CLOEXEC` لـ `openat`/`openat2` و`SOCK_CLOEXEC` لـ `socket`/`socketpair` واضبط `FD_CLOEXEC` ذرّيًا عند الاستلام عبر `MSG_CMSG_CLOEXEC` في `recvmsg`.
 
 ---
 
-- أمان الذاكرة لا يغني عن العزل النظمي: اجمع Rust مع **Privilege Separation** (`socketpair` + `SCM_RIGHTS`) و **`seccomp-bpf`** (قائمة بيضاء + فحص `AUDIT_ARCH` + `KILL_PROCESS`) و **`Landlock` / `openat2` (`RESOLVE_BENEATH`)**.
-- استخدم **`OwnedFd` / `BorrowedFd<'a>`** (I/O Safety) و **`rustix`** لمنع `Double-Close` و `Use-After-Close` وتفادي كلفة غلاف `libc`.
+- أمان الذاكرة لا يغني عن العزل النظمي: اجمع Rust مع **Privilege Separation** (`socketpair` + `SCM_RIGHTS`) و`seccomp-bpf` (قائمة بيضاء + فحص `AUDIT_ARCH` + `KILL_PROCESS`) و`Landlock` / `openat2` (`RESOLVE_BENEATH`).
+- استخدم `OwnedFd` / `BorrowedFd<'a>` (I/O Safety) و`rustix` لمنع `Double-Close` و`Use-After-Close` وتفادي كلفة غلاف `libc`.
 - لا تفحص المسارات النصية عبر `seccomp-bpf` بسبب ثغرة **`TOCTOU`**؛ اسقِط الصلاحيات بانتقال أحادي الاتجاه فور انتهاء التهيئة وقبل قراءة أول بايت غير موثوق.
 
 **المصادر:** [Rust I/O Safety RFC (3128)](https://rust-lang.github.io/rfcs/3128-io-safety.html)، [`seccompiler`](https://docs.rs/seccompiler/) / [`cap-std`](https://docs.rs/cap-std/) / [`rustix`](https://docs.rs/rustix/)، [Linux Kernel Seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) و [Landlock Docs](https://docs.kernel.org/userspace-api/landlock.html) | **السابق:** [10.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)](02b-embedded-hal-drivers.md) | **التالي:** [10.4 تقنية **eBPF** ومراقبة النواة والشبكة بلغة Rust (`aya`)](04-ebpf-kernel-observability-aya.md) | **الدليل:** [دليل المستوى](./README.md)
