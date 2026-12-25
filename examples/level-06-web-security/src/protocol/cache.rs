@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use thiserror::Error;
+use token_primitives::hex_digit_value;
 
 use super::encoding::strict_percent_decode_once;
 use super::smuggling::is_valid_http_token_byte;
@@ -322,85 +323,160 @@ fn validate_cache_request_head<'a>(
     })
 }
 
-/// المرحلة 2: فحص المسار الخام وفك الترميز النسبي أحادي الطبقة مع حفظ `%2F` داخل المقاطع.
+#[inline]
+fn is_forbidden_cache_path_byte(b: u8) -> bool {
+    b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'#' | b'?' | b';')
+}
+
+#[inline]
+fn is_dot_segment(seg: &[u8]) -> bool {
+    seg == b"." || seg == b".."
+}
+
+/// المرحلة 2: فحص المسار الخام وفك الترميز النسبي أحادي الطبقة في مسحة واحدة مع حفظ `%2F` داخل المقاطع.
 fn canonicalize_cache_path(raw_path: &str) -> Result<(Cow<'_, str>, Cow<'_, str>), CacheError> {
-    if raw_path.len() > DEFAULT_MAX_CACHE_PATH_BYTES
-        || !raw_path.starts_with('/')
-        || raw_path.contains('\\')
-        || raw_path.contains('#')
-        || raw_path.contains('?')
-        || raw_path.contains(';')
-        || raw_path.contains("//")
-        || raw_path.bytes().any(|b| b <= 0x20 || b == 0x7f)
-        || raw_path
-            .split('/')
-            .map(|seg| seg.split(';').next().unwrap_or(""))
-            .any(|seg| seg == "." || seg == "..")
+    let bytes = raw_path.as_bytes();
+    if bytes.len() > DEFAULT_MAX_CACHE_PATH_BYTES || bytes.first() != Some(&b'/') {
+        return Err(CacheError::CachePolicyViolation);
+    }
+
+    let mut prev_slash = true;
+    let mut seg_start = 1usize;
+    let mut first_pct_seg_start: Option<usize> = None;
+
+    for (i, &b) in bytes.iter().enumerate().skip(1) {
+        if is_forbidden_cache_path_byte(b) {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        if b == b'/' {
+            if prev_slash || is_dot_segment(&bytes[seg_start..i]) {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            prev_slash = true;
+            seg_start = i + 1;
+        } else if b == b'%' {
+            first_pct_seg_start = Some(seg_start);
+            break;
+        } else {
+            prev_slash = false;
+        }
+    }
+
+    let Some(first_seg_start) = first_pct_seg_start else {
+        if is_dot_segment(&bytes[seg_start..]) {
+            return Err(CacheError::CachePolicyViolation);
+        }
+        return Ok((Cow::Borrowed(raw_path), Cow::Borrowed(raw_path)));
+    };
+
+    let mut decoded = Vec::with_capacity(bytes.len());
+    decoded.extend_from_slice(&bytes[..first_seg_start]);
+    let mut canonical: Option<Vec<u8>> = None;
+
+    let mut i = first_seg_start;
+    let mut decoded_seg_start = decoded.len();
+    let mut decoded_sub_start = decoded.len();
+    let mut seg_has_encoded_slash = false;
+    let mut prev_was_slash = first_seg_start > 0 && bytes[first_seg_start - 1] == b'/';
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' {
+            if prev_was_slash
+                || is_dot_segment(&decoded[decoded_sub_start..])
+                || is_dot_segment(&decoded[decoded_seg_start..])
+            {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            if seg_has_encoded_slash {
+                let canon = canonical.get_or_insert_with(|| {
+                    let mut buf = Vec::with_capacity(bytes.len());
+                    buf.extend_from_slice(&decoded[..decoded_seg_start]);
+                    buf
+                });
+                for &db in &decoded[decoded_seg_start..] {
+                    if db == b'/' {
+                        canon.extend_from_slice(b"%2F");
+                    } else {
+                        canon.push(db);
+                    }
+                }
+            } else if let Some(canon) = &mut canonical {
+                canon.extend_from_slice(&decoded[decoded_seg_start..]);
+            }
+            decoded.push(b'/');
+            if let Some(canon) = &mut canonical {
+                canon.push(b'/');
+            }
+            decoded_seg_start = decoded.len();
+            decoded_sub_start = decoded.len();
+            seg_has_encoded_slash = false;
+            prev_was_slash = true;
+            i += 1;
+        } else if b == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            let hi = hex_digit_value(bytes[i + 1]).ok_or(CacheError::CachePolicyViolation)?;
+            let lo = hex_digit_value(bytes[i + 2]).ok_or(CacheError::CachePolicyViolation)?;
+            let dec = (hi << 4) | lo;
+            // رفض الترميز النسبي متعدد الطبقات أو أي بايت محظور بعد الفك
+            if dec == b'%' || is_forbidden_cache_path_byte(dec) {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            if dec == b'/' {
+                if prev_was_slash || is_dot_segment(&decoded[decoded_sub_start..]) {
+                    return Err(CacheError::CachePolicyViolation);
+                }
+                decoded.push(b'/');
+                decoded_sub_start = decoded.len();
+                seg_has_encoded_slash = true;
+                prev_was_slash = true;
+            } else {
+                decoded.push(dec);
+                prev_was_slash = false;
+            }
+            i += 3;
+        } else {
+            if is_forbidden_cache_path_byte(b) {
+                return Err(CacheError::CachePolicyViolation);
+            }
+            decoded.push(b);
+            prev_was_slash = false;
+            i += 1;
+        }
+    }
+
+    if is_dot_segment(&decoded[decoded_sub_start..])
+        || is_dot_segment(&decoded[decoded_seg_start..])
     {
         return Err(CacheError::CachePolicyViolation);
     }
-
-    if !raw_path.contains('%') {
-        return Ok((Cow::Borrowed(raw_path), Cow::Borrowed(raw_path)));
-    }
-
-    let mut decoded_buf = String::with_capacity(raw_path.len());
-    let mut canonical_buf: Option<String> = None;
-    for (idx, raw_seg) in raw_path.split('/').enumerate() {
-        let (decoded_seg, seg_changed) =
-            strict_percent_decode_once(raw_seg).ok_or(CacheError::CachePolicyViolation)?;
-        if seg_changed && decoded_seg.as_bytes().contains(&b'%') {
-            // رفض الترميز النسبي متعدد الطبقات أو '%' متبقٍ بصفر تخصيص (مثل %252ecss أو %252F)
-            return Err(CacheError::CachePolicyViolation);
-        }
-        if decoded_seg.contains('\\')
-            || decoded_seg.contains('#')
-            || decoded_seg.contains('?')
-            || decoded_seg.contains(';')
-            || decoded_seg.contains("//")
-            || decoded_seg.bytes().any(|b| b <= 0x20 || b == 0x7f)
-            || decoded_seg == "."
-            || decoded_seg == ".."
-            || decoded_seg
-                .split('/')
-                .map(|sub| sub.split(';').next().unwrap_or(""))
-                .any(|sub| sub == "." || sub == "..")
-        {
-            return Err(CacheError::CachePolicyViolation);
-        }
-
-        if idx > 0 {
-            decoded_buf.push('/');
-            if let Some(canon) = &mut canonical_buf {
-                canon.push('/');
+    if seg_has_encoded_slash {
+        let canon = canonical.get_or_insert_with(|| {
+            let mut buf = Vec::with_capacity(bytes.len());
+            buf.extend_from_slice(&decoded[..decoded_seg_start]);
+            buf
+        });
+        for &db in &decoded[decoded_seg_start..] {
+            if db == b'/' {
+                canon.extend_from_slice(b"%2F");
+            } else {
+                canon.push(db);
             }
         }
+    } else if let Some(canon) = &mut canonical {
+        canon.extend_from_slice(&decoded[decoded_seg_start..]);
+    }
 
-        if decoded_seg.contains('/') {
-            let canon = canonical_buf.get_or_insert_with(|| {
-                let mut buf = String::with_capacity(raw_path.len() + 4);
-                buf.push_str(&decoded_buf);
-                buf
-            });
-            for ch in decoded_seg.chars() {
-                if ch == '/' {
-                    canon.push_str("%2F");
-                } else {
-                    canon.push(ch);
-                }
-            }
-        } else if let Some(canon) = &mut canonical_buf {
-            canon.push_str(&decoded_seg);
+    let decoded_str = String::from_utf8(decoded).map_err(|_| CacheError::CachePolicyViolation)?;
+    match canonical {
+        Some(canon_bytes) => {
+            let canon_str =
+                String::from_utf8(canon_bytes).map_err(|_| CacheError::CachePolicyViolation)?;
+            Ok((Cow::Owned(decoded_str), Cow::Owned(canon_str)))
         }
-        decoded_buf.push_str(&decoded_seg);
-    }
-
-    if !decoded_buf.starts_with('/') || decoded_buf.contains("//") {
-        return Err(CacheError::CachePolicyViolation);
-    }
-    match canonical_buf {
-        Some(canon) => Ok((Cow::Owned(decoded_buf), Cow::Owned(canon))),
-        None => Ok((Cow::Owned(decoded_buf), Cow::Borrowed(""))),
+        None => Ok((Cow::Owned(decoded_str), Cow::Borrowed(""))),
     }
 }
 

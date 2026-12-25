@@ -39,7 +39,9 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::str::FromStr;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+type DemoResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn demo_auth_and_identity() -> DemoResult<String> {
     // 1) Auth & Identity (6.1)
     let email = CanonicalEmail::parse("  SecOps@Company.COM ")?;
     let jwt_key = Hs256Key::new(*b"demo-jwt-hmac-secret-32-bytes-ok");
@@ -83,7 +85,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         email.as_str(),
         verified.sub,
     );
+    Ok(session.session_id().to_string())
+}
 
+fn demo_modern_auth(session_id: &str) -> DemoResult {
     // 1b) Modern Auth, Recovery & Enterprise Identity (6.1b & 6.1c)
     let mut recovery = RecoveryService::try_new()?;
     let email_tok = recovery.issue_email_verify(42, "ev-demo-1")?;
@@ -141,20 +146,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_ne!(rotated_cookie.as_str(), initial_cookie.as_str());
 
     let mut mixup_guard = OAuthMixUpGuard::try_new()?;
-    mixup_guard.start_flow(
-        "state-demo-1",
-        session.session_id(),
-        "https://idp-a.example.com",
-    )?;
+    mixup_guard.start_flow("state-demo-1", session_id, "https://idp-a.example.com")?;
     let verified_iss = mixup_guard.verify_callback(
         "state-demo-1",
-        session.session_id(),
+        session_id,
         Some("https://idp-a.example.com"),
     )?;
     println!(
         "1b) Modern Auth: recovery_session_ver={session_ver}, webauthn=OK, totp_replay=BLOCKED, remember_me_rotated=OK, rfc9207_iss={verified_iss}"
     );
+    Ok(())
+}
 
+fn demo_access_control() -> DemoResult {
     // 2) Access Control & Data Exposure (6.2)
     let record = TenantScoped::new(10, 42, "invoice-9901");
     let mut actor_issuer = AuthIssuer::try_new()?;
@@ -170,15 +174,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "2) Access: tenant_record={invoice}, cross_tenant=DENIED, csv={safe_csv}, clamped_per_page={}",
         page.per_page()
     );
+    Ok(())
+}
 
+fn demo_csrf_and_headers(session_id: &str) -> DemoResult {
     // 3) Deep CSRF, Fetch Metadata, Origin & Clickjacking Headers (6.3)
     let csrf = CsrfTokenManager::try_new(b"demo-csrf-hmac-secret-32-bytes!!".to_vec())?;
-    let csrf_token = csrf.issue_token(session.session_id())?;
-    csrf.verify_double_submit(
-        session.session_id(),
-        csrf_token.as_str(),
-        csrf_token.as_str(),
-    )?;
+    let csrf_token = csrf.issue_token(session_id)?;
+    csrf.verify_double_submit(session_id, csrf_token.as_str(), csrf_token.as_str())?;
     verify_fetch_metadata("POST", Some("same-origin"), Some("cors"))?;
     let allowed_origins = AllowedOriginSet::try_new(&["https://app.example.com"])?;
     validate_origin_or_referer(Some("https://app.example.com"), None, &allowed_origins)?;
@@ -188,7 +191,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "3) CSRF: double-submit=OK, fetch-metadata=OK, security_headers={}",
         sec_headers.as_slice().len()
     );
+    Ok(())
+}
 
+fn demo_injection_and_uploads() -> DemoResult {
     // 4) Injection, Zip Slip, XSS, Magic Bytes & EXIF Strip (6.4)
     let order = OrderByClause::parse("created_at", "desc")?;
     let safe_path = safe_join_relative_path(Path::new("/srv/uploads"), "avatars/u42.png")?;
@@ -216,7 +222,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         escaped,
         stripped_jpeg.len()
     );
+    Ok(())
+}
 
+fn demo_protocol_and_concurrency() -> DemoResult {
     // 5) Protocol, SSRF, HTTP Smuggling, Cache, Open Redirect, GraphQL & Concurrency (6.5, 6.5b, 6.5c & 6.6)
     let imds_v6 = IpAddr::from_str("::ffff:169.254.169.254")?;
     let public_ip = IpAddr::from_str("93.184.216.34")?;
@@ -288,6 +297,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "5) Protocol: imds_v6_blocked=true, framing={ok_framing:?}, cache_key={cache_key}, redirect={redirect}, gql_depth={}/{}, reserve={r1:?} -> replay={r2:?}, cas_rem={cas_rem}",
         gql.max_depth_seen, gql_doc.estimated_cost
     );
+    Ok(())
+}
 
+fn main() -> DemoResult {
+    let session_id = demo_auth_and_identity()?;
+    demo_modern_auth(&session_id)?;
+    demo_access_control()?;
+    demo_csrf_and_headers(&session_id)?;
+    demo_injection_and_uploads()?;
+    demo_protocol_and_concurrency()?;
     Ok(())
 }

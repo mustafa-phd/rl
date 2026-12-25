@@ -257,7 +257,7 @@ require_tier::<tiers::Primary>();
 require_tier::<tiers::StepUp>();
 ```
 
-**ما يحدث خطوة خطوة:** الحقل `()` داخل `Guest(())` خاص فيمنع إنشاء القيمة من خارج `mod tiers`، كما تمنع وراثة `TrustTier: sealed::Sealed` أي وحدة خارجية من اختراع مستوى ثقة جديد.
+**ما يحدث خطوة خطوة:** الحقل `()` داخل `Primary(())` و`StepUp(())` خاص فيمنع إنشاء القيمة من خارج `mod tiers`، كما تمنع وراثة `TrustTier: sealed::Sealed` أي وحدة خارجية من اختراع مستوى ثقة جديد.
 
 بالمثل، نختم مدقّق العامل الثاني (**`StepUpVerifier`**) بحقل خاص (`OtpCheck`) ومقارنة ثابتة الزمن داخل وحدة خاصة بحيث يُسترجع من المخزن الداخلي فقط (تجد النسخة الكاملة مع `PrimaryVerifier` في الملحق):
 
@@ -423,7 +423,7 @@ assert!(!is_registered_redirect("https://app.example.com/callback/../open", &all
 
 **تشبيه حسي واضح:** القفل الدائم يشبه كسر المفتاح داخل قفل بيت جارك لمنعه من الدخول، بينما التأخير الأسي (`Exponential Backoff`) والقفل المؤقت القصير يشبهان بوابة تتباطأ أمام المهاجم ثم تعود لطبيعتها لصاحب البيت. **حدّ التشبيه:** في [`rate_limit.rs`](../examples/level-06-web-security/src/auth/rate_limit.rs) نمرّر تعداد **`AccountPresence::{Existing, NonExistent}`** الصريح بدل `bool` لتفادي كشف وجود الحسابات.
 
-**كود قصير:** حساب التأخير الأسي المشبَع (`saturating_mul`) مع سقف أعلى آمن لمنع الفيضان أو الشلل الدائم:
+**كود قصير:** حساب التأخير الأسي المشبَع (`saturating_sub` والإزاحة اليسارية `<<`) مع سقف أعلى آمن لمنع الفيضان أو الشلل الدائم:
 
 ```rust
 fn backoff_secs(failures: u32) -> u64 {
@@ -531,7 +531,7 @@ assert_eq!(
 
 ### 1. البنية المرجعية الكاملة لآلة حالة `MFA` مع `StepUpVerifier` وتدوير مختوم
 
-تجمع الوحدة التالية بين سمة الحالة المختومة `Tier: sealed::Tier` ومدقّق `StepUpVerifier` ثابت الزمن مع إخفاء `rotate` و`token` عن كل مستدعٍ خارجي:
+تجمع الوحدة التالية بين سمة الحالة المختومة `Tier: sealed::Sealed` ومدقّق `StepUpVerifier` ثابت الزمن مع إخفاء `rotate` و`token` عن كل مستدعٍ خارجي:
 
 ```rust
 mod auth_machine {

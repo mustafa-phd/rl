@@ -113,6 +113,8 @@ pub enum ProtocolError {
     GraphQlAliasLimitExceeded { max_aliases: usize },
     /// استعلام GraphQL غير متوازن الأقواس أو يحتوي على نص غير مغلق.
     GraphQlMalformed,
+    /// حدود ميزانية GraphQL غير صالحة (صفر أو `usize::MAX`).
+    InvalidGraphQlLimits,
     /// مفتاح التكافؤ فارغ أو المبلغ يساوي صفرًا.
     InvalidReservation,
     /// إعادة استخدام نفس مفتاح التكافؤ بمبلغ مختلف.
@@ -147,6 +149,9 @@ impl fmt::Display for ProtocolError {
                 )
             }
             Self::GraphQlMalformed => f.write_str("GraphQL query is malformed"),
+            Self::InvalidGraphQlLimits => {
+                f.write_str("GraphQL limits must be non-zero and strictly less than usize::MAX")
+            }
             Self::InvalidReservation => {
                 f.write_str("reservation requires a non-empty idempotency key and amount > 0")
             }
@@ -174,10 +179,49 @@ impl fmt::Display for ProtocolError {
 impl std::error::Error for ProtocolError {}
 
 /// حدود ميزانية استعلامات `GraphQL` ضد التداخل العميق و `Alias Batching`.
+///
+/// الحقول خاصة ويُفرض التحقق عبر [`GraphQlLimits::try_new`] لمنع الحدود الصفرية أو `usize::MAX`:
+///
+/// ```compile_fail,E0451
+/// use ex_06_web_security::protocol_dos::GraphQlLimits;
+///
+/// // ❌ خطأ ترجمة E0451: حقول GraphQlLimits خاصة ولا يمكن بناؤها مباشرة لتجاوز التحقق
+/// let _forged = GraphQlLimits {
+///     max_depth: usize::MAX,
+///     max_aliases: usize::MAX,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphQlLimits {
-    pub max_depth: usize,
-    pub max_aliases: usize,
+    max_depth: usize,
+    max_aliases: usize,
+}
+
+impl GraphQlLimits {
+    /// ينشئ حدودًا محقَّقة لميزانية `GraphQL` (يرفض الصفر و`usize::MAX`).
+    pub const fn try_new(max_depth: usize, max_aliases: usize) -> Result<Self, ProtocolError> {
+        if max_depth == 0
+            || max_aliases == 0
+            || max_depth == usize::MAX
+            || max_aliases == usize::MAX
+        {
+            return Err(ProtocolError::InvalidGraphQlLimits);
+        }
+        Ok(Self {
+            max_depth,
+            max_aliases,
+        })
+    }
+
+    /// يعيد الحد الأقصى لعمق تداخل الاستعلام.
+    pub const fn max_depth(&self) -> usize {
+        self.max_depth
+    }
+
+    /// يعيد الحد الأقصى لعدد الأسماء المستعارة (`alias: field`).
+    pub const fn max_aliases(&self) -> usize {
+        self.max_aliases
+    }
 }
 
 /// ملخص قياسات استعلام `GraphQL` بعد الفحص.

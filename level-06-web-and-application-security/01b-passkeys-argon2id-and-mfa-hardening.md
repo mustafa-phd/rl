@@ -247,24 +247,24 @@ fn register_hw_passkey(
 ثانيًا، تفحص دالة **`check_counter`** تقدّم العدّاد وتجمّد المفتاح العتادي نهائيًا عند أول تراجع أو ثبات (`incoming <= last`) مع السماح بحالة `0 -> 0` للمتزامن فقط (وتجد `CounterGuard` الكامل في الملحق):
 
 ```rust
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum SyncState { DeviceBound, Synced }
-fn check_counter(last: &mut u32, frz: &mut bool, s: SyncState, inc: u32)
-    -> Result<(), &'static str> {
-    if *frz { return Err("frozen"); }
+#[derive(PartialEq, Eq)]
+enum PasskeyStatus { Active, Frozen }
+fn check_counter(last: &mut u32, st: &mut PasskeyStatus, s: SyncState, inc: u32) -> Result<(), u8> {
+    if *st == PasskeyStatus::Frozen { return Err(1); }
     if s == SyncState::Synced && *last == 0 && inc == 0 { return Ok(()); }
     if inc <= *last {
-        *frz = true;
-        return Err("cloned");
+        *st = PasskeyStatus::Frozen;
+        return Err(2);
     }
-    *last = inc;
-    Ok(())
+    Ok(*last = inc)
 }
-let (mut l, mut f) = (10, false);
-assert!(check_counter(&mut l, &mut f, SyncState::DeviceBound, 10).is_err() && f);
+let mut st = PasskeyStatus::Active;
+assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تمرّ القفزة `10 -> 11`، ثم عند تكرار `11` يُضبط `frozen = true` فيُرفض أي طلب لاحق حتى يراجع المالك حسابه.
+**ما يحدث خطوة خطوة:** عند تراجع العدّاد أو ثباته (`10 -> 10`) على مفتاح عتادي، تتحوّل الحالة إلى `PasskeyStatus::Frozen` فيُرفض أي طلب لاحق حتى يراجع المالك حسابه.
 
 ---
 
@@ -434,27 +434,32 @@ enum PasskeySyncState {
     DeviceBound,
     Synced,
 }
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum PasskeyStatus {
+    Active,
+    Frozen,
+}
 struct CounterGuard {
     last_count: u32,
     sync_state: PasskeySyncState,
-    frozen: bool,
+    status: PasskeyStatus,
 }
 impl CounterGuard {
     fn try_new(last_count: u32, sync_state: PasskeySyncState) -> Result<Self, &'static str> {
         if sync_state == PasskeySyncState::Synced && last_count != 0 {
             return Err("synced passkey starts at 0");
         }
-        Ok(Self { last_count, sync_state, frozen: false })
+        Ok(Self { last_count, sync_state, status: PasskeyStatus::Active })
     }
     fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
-        if self.frozen {
+        if self.status == PasskeyStatus::Frozen {
             return Err("frozen");
         }
         if self.sync_state == PasskeySyncState::Synced && self.last_count == 0 && incoming == 0 {
             return Ok(());
         }
         if incoming <= self.last_count {
-            self.frozen = true;
+            self.status = PasskeyStatus::Frozen;
             return Err("cloned suspected");
         }
         self.last_count = incoming;

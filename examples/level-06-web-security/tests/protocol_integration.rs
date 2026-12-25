@@ -1725,7 +1725,39 @@ fn h2_downgrade_enforces_rfc9113_pseudo_header_state_machine_and_authority_parit
 
 #[test]
 fn chunked_body_iter_and_limits_enforce_zero_copy_bounds_and_smuggling_guards() {
-    let limits = ChunkedDecodeLimits::new(16, 3, 8);
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(0, 3, 8),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(16, 0, 8),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(16, 3, 0),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(usize::MAX, 3, 8),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(16, usize::MAX, 8),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(16, 3, usize::MAX),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+    assert_eq!(
+        ChunkedDecodeLimits::try_new(8, 3, 16),
+        Err(SmugglingError::InvalidDecodeLimits)
+    );
+
+    let limits = ChunkedDecodeLimits::try_new(16, 3, 8).unwrap();
+    assert_eq!(limits.max_total_bytes(), 16);
+    assert_eq!(limits.max_chunks(), 3);
+    assert_eq!(limits.max_chunk_bytes(), 8);
 
     // Valid multi-chunk stream (including uppercase hex)
     let raw = b"5\r\nhello\r\n1\r\n \r\n5\r\nworld\r\n0\r\n\r\n";
@@ -1742,7 +1774,8 @@ fn chunked_body_iter_and_limits_enforce_zero_copy_bounds_and_smuggling_guards() 
     );
 
     // Valid empty chunked body (`0\r\n\r\n`)
-    let mut empty_iter = ChunkedBodyIter::new(b"0\r\n\r\n", ChunkedDecodeLimits::new(0, 0, 0));
+    let mut empty_iter =
+        ChunkedBodyIter::new(b"0\r\n\r\n", ChunkedDecodeLimits::try_new(1, 1, 1).unwrap());
     assert_eq!(empty_iter.next(), None);
     assert_eq!(empty_iter.next(), None);
     assert_eq!(validate_chunked_body(b"0\r\n\r\n"), Ok(Vec::new()));
