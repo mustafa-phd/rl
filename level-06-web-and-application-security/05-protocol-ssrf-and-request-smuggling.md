@@ -467,11 +467,10 @@ println!("RFC 9113 §8.3.1 & §8.5 pseudo-header rules verified");
 
 #### ثالثًا: تجميع آلة الحالة الكاملة لتخفيض `HTTP/2` (`validate_h2_downgrade`)
 
-نركّب الآن القطع الثلاث في مدقّق واحد: تبدأ الحلقة بمرحلة الترويسات الزائفة، وبمجرد ظهور أول ترويسة عادية يتحول `regular_seen` إلى `true` فتُرفَض أي ترويسة زائفة لاحقة، كما يُحلَّل كل من `:authority` و`host` عبر `parse_authority` لمقارنة `IPv6` قياسيًا و`DNS` بلا حساسية لحالة الأحرف.
+نجمع الآن القطع السابقة في دالة واحدة `validate_h2_downgrade(headers, actual_body_len)` تطبّق آلة الحالة ثنائية المراحل وتُطابق سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs):
 
-وبعد انتهاء الحلقة نُنفّذ قواعد `CONNECT` و`§8.3.1` (`OPTIONS *` وبداية `'/'`) ثم نتحقق من حضور السلطة وتطابقها القياسي ومن تطابق `content-length` مع `actual_body_len`.
-
-نبدأ أولًا بمساعد تحليل السلطة `parse_authority` الذي يطبع عناوين `IPv6` عبر `Ipv6Addr` ويُحوّل أسماء `DNS` إلى أحرف صغيرة ويرفض أي منفذ يبدأ بصفر أو يحتوي `@`:
+- **أثناء قراءة الترويسات:** تبدأ الحلقة في طور الترويسات الزائفة، وفور ظهور أول ترويسة عادية يتحوّل `regular_seen` إلى `true` فتُرفَض أي ترويسة زائفة لاحقة، وتُحظَر ترويسات `H2.TE` وتكرار `host` أو `content-length`، بينما يُحلَّل كل من `:authority` و`host` عبر `parse_authority` لتطبيع `IPv6` وتوحيد أحرف `DNS`.
+- **بعد انتهاء الحلقة:** نُنفّذ استثناء `CONNECT` (`§8.5`) وإلزام ثلاثية `§8.3.1` (`OPTIONS *` أو مسار يبدأ بـ `'/'`)، ثم نتحقق من حضور السلطة وتطابقها القياسي، وأخيرًا نُطابق `content-length` مع الطول الفعلي للجسم `actual_body_len` مع رفض أي جسم غير فارغ بلا `content-length`:
 
 ```rust
 fn parse_authority(v: &str) -> Option<(Result<std::net::Ipv6Addr, String>, Option<u16>)> {
@@ -482,60 +481,41 @@ fn parse_authority(v: &str) -> Option<(Result<std::net::Ipv6Addr, String>, Optio
     let (h, p) = v.split_once(':').map_or(Some((v, None)), |(h, p)| Some((h, Some(port(p)?))))?;
     (!h.is_empty() && !h.contains(['@', '/', ' '])).then(|| (Err(h.to_ascii_lowercase()), p))
 }
-
-assert_eq!(parse_authority("[2001:0db8::0001]:443"), parse_authority("[2001:db8::1]:443"));
-assert_eq!(parse_authority("API.Ex:443"), parse_authority("api.ex:443"));
-assert!(parse_authority("evil@api.ex").is_none());
-```
-
-الآن نركّب آلة الحالة الكاملة `validate_h2_downgrade`: تتحقق الحلقة من ترتيب الترويسات الزائفة قبل العادية وحظر `H2.TE` وتكرار `host`/`content-length`.
-وبعد الحلقة نطبّق قواعد `CONNECT` و`§8.3.1` وتطابق السلطة وطول الجسم `actual_body_len`.
-وتُطابق التأكيدات في النهاية سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) تمامًا:
-
-```rust
-fn parse_auth(v: &str) -> Option<(Result<std::net::Ipv6Addr, String>, Option<u16>)> {
-    let port = |p: &str| p.starts_with(|c: char| ('1'..='9').contains(&c)).then(|| p.parse().ok()).flatten();
-    if let Some((ip, r)) = v.strip_prefix('[').and_then(|s| s.split_once(']')) {
-        return Some((Ok(ip.parse().ok()?), if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) }));
-    }
-    let (h, p) = v.split_once(':').map_or(Some((v, None)), |(h, p)| Some((h, Some(port(p)?))))?;
-    (!h.is_empty() && !h.contains(['@', '/', ' '])).then(|| (Err(h.to_ascii_lowercase()), p))
-}
-
-fn validate_h2_downgrade(headers: &[(&str, &str)], body_len: usize) -> Result<(), &'static str> {
+fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Result<(), &'static str> {
     let tok = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-    let (mut reg, mut m, mut s, mut p, mut auth, mut host, mut cl) = (false, None, None, None, None, None, None::<usize>);
+    let (mut regular_seen, mut m, mut s, mut p, mut auth, mut host, mut cl) = (false, None, None, None, None, None, None::<usize>);
     for &(name, val) in headers {
         if name.is_empty() || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t'])
             || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("OWS/CRLF"); }
-        if name.starts_with(':') { if reg { return Err("pseudo after regular"); } }
+        if name.starts_with(':') { if regular_seen { return Err("pseudo after regular"); } }
         else if !name.bytes().all(|b| !b.is_ascii_uppercase() && tok(b)) { return Err("name"); }
-        else { reg = true; }
+        else { regular_seen = true; }
         match name {
             ":method" if m.is_none() && !val.is_empty() && val.bytes().all(tok) => m = Some(val),
             ":scheme" if s.is_none() && val.starts_with(|c: char| c.is_ascii_lowercase()) => s = Some(val),
-            ":authority" if auth.is_none() => auth = Some(parse_auth(val).ok_or("bad :authority")?),
+            ":authority" if auth.is_none() => auth = Some(parse_authority(val).ok_or("bad :authority")?),
             ":path" if p.is_none() && !val.is_empty() && !val.bytes().any(|b| b <= 0x20 || b == 0x7f) => p = Some(val),
             n if n.starts_with(':') => return Err("bad pseudo-header"),
             "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" => return Err("H2.TE"),
             "te" if !val.eq_ignore_ascii_case("trailers") => return Err("H2.TE non-trailers"),
-            "host" if host.is_none() => host = Some(parse_auth(val).ok_or("bad host")?),
+            "host" if host.is_none() => host = Some(parse_authority(val).ok_or("bad host")?),
             "content-length" if cl.is_none() && val.bytes().all(|b| b.is_ascii_digit()) => cl = Some(val.parse().map_err(|_| "CL")?),
             "host" | "content-length" => return Err("bad or duplicate host/CL"),
             _ => {}
         }
     }
-
     let m = m.ok_or("missing :method")?;
     if m == "CONNECT" { if auth.is_none() || s.is_some() || p.is_some() { return Err("bad CONNECT"); } } else {
         let (s, p) = (s.ok_or("missing :scheme")?, p.ok_or("missing :path")?);
         if matches!(s, "http" | "https") && !(p.starts_with('/') || (m == "OPTIONS" && p == "*")) { return Err("bad :path"); }
     }
     if auth.is_none() && host.is_none() || matches!((&auth, &host), (Some(a), Some(h)) if a != h) { return Err("host"); }
-    match cl { Some(n) if n != body_len => Err("CL"), None if body_len > 0 => Err("CL"), _ => Ok(()) }
+    match cl { Some(n) if n != actual_body_len => Err("CL"), None if actual_body_len > 0 => Err("CL"), _ => Ok(()) }
 }
 
-let v6 = [(":method", "GET"), (":scheme", "https"), (":authority", "[2001:0db8::0001]:443"), (":path", "/"), ("host", "[2001:db8::1]:443")];
+let v6 = [
+    (":method", "GET"), (":scheme", "https"), (":authority", "[2001:0db8::0001]:443"), (":path", "/"), ("host", "[2001:db8::1]:443"),
+];
 assert!(validate_h2_downgrade(&v6, 0).is_ok() && validate_h2_downgrade(&[(":method", "CONNECT"), (":authority", "p.ex:443")], 0).is_ok());
 assert!(validate_h2_downgrade(&[(":method", "GET"), (":scheme", "https"), (":authority", "a.ex"), (":path", "*")], 0).is_err());
 ```
