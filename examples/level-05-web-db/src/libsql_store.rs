@@ -321,6 +321,26 @@ impl LibsqlStore {
         .await
     }
 
+    fn row_to_item(row: libsql::Row) -> Result<Item, LibsqlError> {
+        Ok(Item {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            role: row.get(2)?,
+        })
+    }
+
+    async fn query_optional_item(
+        &self,
+        sql: &str,
+        params: impl libsql::params::IntoParams,
+    ) -> Result<Option<Item>, LibsqlError> {
+        self.with_connection(async |conn| {
+            let mut rows = conn.query(sql, params).await?;
+            rows.next().await?.map(Self::row_to_item).transpose()
+        })
+        .await
+    }
+
     /// إدراج عنصر جديد وإعادة السجل الكامل ([`Item`]) في استعلام ذرّي واحد عبر
     /// `INSERT ... RETURNING id, name, role` دون رحلة قراءة ثانية (`get_by_id`).
     pub async fn insert_item_returning(&self, name: &str, role: &str) -> Result<Item, LibsqlError> {
@@ -335,11 +355,7 @@ impl LibsqlStore {
                 .next()
                 .await?
                 .ok_or(libsql::Error::QueryReturnedNoRows)?;
-            Ok(Item {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                role: row.get(2)?,
-            })
+            Self::row_to_item(row)
         })
         .await
     }
@@ -367,22 +383,10 @@ impl LibsqlStore {
 
     /// جلب عنصر بالمعرّف باستخدام استعلام معلَّم.
     pub async fn get_by_id(&self, id: i64) -> Result<Option<Item>, LibsqlError> {
-        self.with_connection(async |conn| {
-            let mut rows = conn
-                .query(
-                    "SELECT id, name, role FROM items WHERE id = ?1",
-                    params![id],
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Ok(Some(Item {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                })),
-                None => Ok(None),
-            }
-        })
+        self.query_optional_item(
+            "SELECT id, name, role FROM items WHERE id = ?1",
+            params![id],
+        )
         .await
     }
 
@@ -392,22 +396,10 @@ impl LibsqlStore {
         id: i64,
         owner: &str,
     ) -> Result<Option<Item>, LibsqlError> {
-        self.with_connection(async |conn| {
-            let mut rows = conn
-                .query(
-                    "SELECT id, name, role FROM items WHERE id = ?1 AND role = ?2",
-                    params![id, owner],
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Ok(Some(Item {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                })),
-                None => Ok(None),
-            }
-        })
+        self.query_optional_item(
+            "SELECT id, name, role FROM items WHERE id = ?1 AND role = ?2",
+            params![id, owner],
+        )
         .await
     }
 
@@ -423,22 +415,10 @@ impl LibsqlStore {
 
     /// البحث بالاسم باستخدام استعلام معلَّم آمن ضد حقن SQL.
     pub async fn find_by_name(&self, name: &str) -> Result<Option<Item>, LibsqlError> {
-        self.with_connection(async |conn| {
-            let mut rows = conn
-                .query(
-                    "SELECT id, name, role FROM items WHERE name = ?1",
-                    params![name],
-                )
-                .await?;
-            match rows.next().await? {
-                Some(row) => Ok(Some(Item {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    role: row.get(2)?,
-                })),
-                None => Ok(None),
-            }
-        })
+        self.query_optional_item(
+            "SELECT id, name, role FROM items WHERE name = ?1",
+            params![name],
+        )
         .await
     }
 
@@ -678,6 +658,61 @@ impl LibsqlStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    async fn open_temp_file_store(
+        file_name: &str,
+    ) -> (tempfile::TempDir, std::path::PathBuf, LibsqlStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join(file_name);
+        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        (dir, db_path, store)
+    }
+
+    async fn assert_wal_pragmas(store: &LibsqlStore) {
+        assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
+        assert_eq!(store.busy_timeout_ms().await.unwrap(), 5000);
+    }
+
+    fn file_pool(store: &LibsqlStore) -> &FilePool {
+        match &store.backend {
+            StoreBackend::File(pool) => pool,
+            StoreBackend::InMemory(_) => unreachable!(),
+        }
+    }
+
+    async fn run_failing_anchor_batches(
+        store: &LibsqlStore,
+        worker: usize,
+        rounds: usize,
+        batch_len: usize,
+        prefix: &str,
+        role: &str,
+        anchor: &str,
+    ) {
+        for round in 0..rounds {
+            let mut owned: Vec<(String, String)> = (0..batch_len)
+                .map(|i| {
+                    (
+                        format!("{prefix}_w{worker}_r{round}_i{i}"),
+                        role.to_string(),
+                    )
+                })
+                .collect();
+            owned.push((anchor.to_string(), "duplicate".to_string()));
+            let refs: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(n, r)| (n.as_str(), r.as_str()))
+                .collect();
+            let res = if (worker + round).is_multiple_of(2) {
+                store.insert_batch_immediate(&refs).await
+            } else {
+                store.insert_batch_atomic(&refs).await
+            };
+            assert!(res.is_err(), "failing batch must roll back on UNIQUE clash");
+        }
+    }
 
     #[tokio::test]
     async fn insert_item_returning_fetches_full_row_in_single_query() {
@@ -760,16 +795,14 @@ mod tests {
 
         {
             let store = LibsqlStore::open_file(&db_path).await.unwrap();
-            assert_eq!(store.journal_mode().await.unwrap().to_lowercase(), "wal");
-            assert_eq!(store.busy_timeout_ms().await.unwrap(), 5000);
+            assert_wal_pragmas(&store).await;
             store.insert_item("layla", "sre").await.unwrap();
             assert_eq!(store.count_items().await.unwrap(), 1);
         }
 
         // إعادة فتح نفس الملف تثبت بقاء البيانات ونمط WAL على القرص.
         let reopened = LibsqlStore::open_file(&db_path).await.unwrap();
-        assert_eq!(reopened.journal_mode().await.unwrap().to_lowercase(), "wal");
-        assert_eq!(reopened.busy_timeout_ms().await.unwrap(), 5000);
+        assert_wal_pragmas(&reopened).await;
         let item = reopened.find_by_name("layla").await.unwrap().unwrap();
         assert_eq!(item.role, "sre");
         assert_eq!(reopened.count_items().await.unwrap(), 1);
@@ -777,10 +810,7 @@ mod tests {
 
     #[tokio::test]
     async fn wal_mode_allows_concurrent_readers_during_active_write_transaction() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_concurrent.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, _db_path, store) = open_temp_file_store("level05_concurrent.db").await;
         store.insert_item("initial", "admin").await.unwrap();
 
         let writer_conn = store.open_connection().await.unwrap();
@@ -798,34 +828,25 @@ mod tests {
         .await
         .unwrap();
 
-        // أثناء احتفاظ الكاتب بقفل الكتابة، يقرأ القارئ المتزامن اللقطة المعتمدة فورًا دون حجب!
-        let count_during_write: i64 = {
+        let read_count = async || -> i64 {
             let mut rows = reader_conn
                 .query("SELECT COUNT(*) FROM items", ())
                 .await
                 .unwrap();
             rows.next().await.unwrap().unwrap().get(0).unwrap()
         };
-        assert_eq!(count_during_write, 1);
+
+        // أثناء احتفاظ الكاتب بقفل الكتابة، يقرأ القارئ المتزامن اللقطة المعتمدة فورًا دون حجب!
+        assert_eq!(read_count().await, 1);
 
         // بعد الاعتماد (commit) يرى القارئ الصف الجديد.
         tx.commit().await.unwrap();
-        let count_after_commit: i64 = {
-            let mut rows_after = reader_conn
-                .query("SELECT COUNT(*) FROM items", ())
-                .await
-                .unwrap();
-            rows_after.next().await.unwrap().unwrap().get(0).unwrap()
-        };
-        assert_eq!(count_after_commit, 2);
+        assert_eq!(read_count().await, 2);
     }
 
     #[tokio::test]
     async fn begin_immediate_batch_commits_and_rolls_back_atomically() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_immediate.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, _db_path, store) = open_temp_file_store("level05_immediate.db").await;
 
         // 1. اعتماد ناجح لدفعة داخل BEGIN IMMEDIATE
         store
@@ -848,9 +869,7 @@ mod tests {
         let mem_store = LibsqlStore::open_in_memory().await.unwrap();
         assert!(mem_store.foreign_keys_enabled().await.unwrap());
 
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_fk.db");
-        let file_store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, _db_path, file_store) = open_temp_file_store("level05_fk.db").await;
         assert!(file_store.foreign_keys_enabled().await.unwrap());
 
         let extra_conn = file_store.open_connection().await.unwrap();
@@ -870,12 +889,7 @@ mod tests {
         assert!(err.to_string().contains(":memory:"));
     }
 
-    async fn assert_concurrent_batches_have_zero_nested_begin_errors(
-        store: std::sync::Arc<LibsqlStore>,
-    ) {
-        use std::sync::Arc;
-        use tokio::sync::Barrier;
-
+    async fn assert_concurrent_batches_have_zero_nested_begin_errors(store: Arc<LibsqlStore>) {
         const TASKS: usize = 12;
         const ITEMS_PER_BATCH: usize = 5;
 
@@ -922,12 +936,8 @@ mod tests {
         );
     }
 
-    async fn assert_zero_dirty_reads_during_failing_batches(store: std::sync::Arc<LibsqlStore>) {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        };
-        use tokio::sync::Barrier;
+    async fn assert_zero_dirty_reads_during_failing_batches(store: Arc<LibsqlStore>) {
+        use std::sync::atomic::AtomicBool;
 
         store.insert_item("seed_row", "owner").await.unwrap();
 
@@ -945,28 +955,16 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             writer_handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                for round in 0..ROUNDS {
-                    let mut owned: Vec<(String, String)> = (0..12)
-                        .map(|i| {
-                            (
-                                format!("uncommitted_w{w}_r{round}_i{i}"),
-                                "temp".to_string(),
-                            )
-                        })
-                        .collect();
-                    owned.push(("seed_row".to_string(), "duplicate".to_string()));
-                    let refs: Vec<(&str, &str)> = owned
-                        .iter()
-                        .map(|(n, r)| (n.as_str(), r.as_str()))
-                        .collect();
-
-                    let res = if (w + round) % 2 == 0 {
-                        store.insert_batch_immediate(&refs).await
-                    } else {
-                        store.insert_batch_atomic(&refs).await
-                    };
-                    assert!(res.is_err(), "failing batch must roll back on UNIQUE clash");
-                }
+                run_failing_anchor_batches(
+                    &store,
+                    w,
+                    ROUNDS,
+                    12,
+                    "uncommitted",
+                    "temp",
+                    "seed_row",
+                )
+                .await;
             }));
         }
 
@@ -979,8 +977,7 @@ mod tests {
             reader_handles.push(tokio::spawn(async move {
                 barrier.wait().await;
                 while !done.load(Ordering::Acquire) {
-                    let count = store.count_items().await.unwrap();
-                    if count != 1 {
+                    if store.count_items().await.unwrap() != 1 {
                         dirty_reads.fetch_add(1, Ordering::Relaxed);
                     }
                     tokio::task::yield_now().await;
@@ -1000,12 +997,7 @@ mod tests {
         assert_eq!(store.count_items().await.unwrap(), 1);
     }
 
-    async fn assert_acknowledged_inserts_survive_concurrent_rollbacks(
-        store: std::sync::Arc<LibsqlStore>,
-    ) {
-        use std::sync::Arc;
-        use tokio::sync::Barrier;
-
+    async fn assert_acknowledged_inserts_survive_concurrent_rollbacks(store: Arc<LibsqlStore>) {
         store.insert_item("conflict_anchor", "owner").await.unwrap();
 
         const INSERTERS: usize = 24;
@@ -1032,23 +1024,16 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             rollback_handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                for round in 0..ROLLBACK_ROUNDS {
-                    let mut owned: Vec<(String, String)> = (0..10)
-                        .map(|i| (format!("rb_w{w}_r{round}_i{i}"), "ephemeral".to_string()))
-                        .collect();
-                    owned.push(("conflict_anchor".to_string(), "duplicate".to_string()));
-                    let refs: Vec<(&str, &str)> = owned
-                        .iter()
-                        .map(|(n, r)| (n.as_str(), r.as_str()))
-                        .collect();
-
-                    let res = if (w + round) % 2 == 0 {
-                        store.insert_batch_immediate(&refs).await
-                    } else {
-                        store.insert_batch_atomic(&refs).await
-                    };
-                    assert!(res.is_err(), "batch with duplicate anchor must fail");
-                }
+                run_failing_anchor_batches(
+                    &store,
+                    w,
+                    ROLLBACK_ROUNDS,
+                    10,
+                    "rb",
+                    "ephemeral",
+                    "conflict_anchor",
+                )
+                .await;
             }));
         }
 
@@ -1073,43 +1058,23 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn file_store_concurrent_transactions_are_isolated() {
-        use std::sync::Arc;
-
         // 1. Concurrent batches with zero nested-BEGIN errors + active WAL/FK/busy_timeout
-        let dir1 = tempfile::tempdir().unwrap();
-        let store1 = Arc::new(
-            LibsqlStore::open_file(dir1.path().join("batches.db"))
-                .await
-                .unwrap(),
-        );
-        assert_eq!(store1.journal_mode().await.unwrap().to_lowercase(), "wal");
+        let (_dir1, _, store1) = open_temp_file_store("batches.db").await;
+        assert_wal_pragmas(&store1).await;
         assert!(store1.foreign_keys_enabled().await.unwrap());
-        assert_eq!(store1.busy_timeout_ms().await.unwrap(), 5000);
-        assert_concurrent_batches_have_zero_nested_begin_errors(store1).await;
+        assert_concurrent_batches_have_zero_nested_begin_errors(Arc::new(store1)).await;
 
         // 2. Zero dirty reads during failing write batches
-        let dir2 = tempfile::tempdir().unwrap();
-        let store2 = Arc::new(
-            LibsqlStore::open_file(dir2.path().join("dirty_reads.db"))
-                .await
-                .unwrap(),
-        );
-        assert_zero_dirty_reads_during_failing_batches(store2).await;
+        let (_dir2, _, store2) = open_temp_file_store("dirty_reads.db").await;
+        assert_zero_dirty_reads_during_failing_batches(Arc::new(store2)).await;
 
         // 3. Zero lost acknowledged insert_item writes on concurrent batch rollback
-        let dir3 = tempfile::tempdir().unwrap();
-        let store3 = Arc::new(
-            LibsqlStore::open_file(dir3.path().join("rollback_loss.db"))
-                .await
-                .unwrap(),
-        );
-        assert_acknowledged_inserts_survive_concurrent_rollbacks(store3).await;
+        let (_dir3, _, store3) = open_temp_file_store("rollback_loss.db").await;
+        assert_acknowledged_inserts_survive_concurrent_rollbacks(Arc::new(store3)).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn in_memory_store_concurrent_transactions_are_serialized() {
-        use std::sync::Arc;
-
         // 1. Concurrent batches with zero nested-BEGIN errors
         let store1 = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
         assert!(store1.foreign_keys_enabled().await.unwrap());
@@ -1130,10 +1095,8 @@ mod tests {
         use std::time::Duration;
         use tokio::sync::oneshot;
 
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_open_file_busy_timeout.db");
-
-        let initial_store = LibsqlStore::open_file(&db_path).await.unwrap();
+        let (_dir, db_path, initial_store) =
+            open_temp_file_store("level05_open_file_busy_timeout.db").await;
         let writer_conn = initial_store.open_connection().await.unwrap();
 
         let (lock_acquired_tx, lock_acquired_rx) = oneshot::channel();
@@ -1160,8 +1123,7 @@ mod tests {
             .expect("open_file must wait for active write lock via busy_timeout instead of failing with SQLITE_BUSY");
         writer_handle.await.unwrap();
 
-        assert_eq!(reopened.journal_mode().await.unwrap().to_lowercase(), "wal");
-        assert_eq!(reopened.busy_timeout_ms().await.unwrap(), 5000);
+        assert_wal_pragmas(&reopened).await;
         assert!(reopened.foreign_keys_enabled().await.unwrap());
         let item = reopened
             .find_by_name("concurrent_writer_row")
@@ -1173,14 +1135,8 @@ mod tests {
 
     #[tokio::test]
     async fn file_pool_reuses_preconfigured_connections_and_discards_failed_tx_connections() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_pool_reuse.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
-        let pool = match &store.backend {
-            StoreBackend::File(pool) => pool,
-            StoreBackend::InMemory(_) => unreachable!(),
-        };
+        let (_dir, _db_path, store) = open_temp_file_store("level05_pool_reuse.db").await;
+        let pool = file_pool(&store);
 
         // الاتصال المبدئي من open_file مهيأ مسبقًا ومحفوظ داخل المجمّع (PRAGMA مرة واحدة فقط)
         assert_eq!(pool.pragma_setup_count(), 1);
@@ -1228,14 +1184,8 @@ mod tests {
 
     #[tokio::test]
     async fn file_pool_returns_pool_closed_error_when_semaphore_is_closed() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("level05_pool_closed.db");
-
-        let store = LibsqlStore::open_file(&db_path).await.unwrap();
-        let pool = match &store.backend {
-            StoreBackend::File(pool) => pool,
-            StoreBackend::InMemory(_) => unreachable!(),
-        };
+        let (_dir, _db_path, store) = open_temp_file_store("level05_pool_closed.db").await;
+        let pool = file_pool(&store);
 
         pool.semaphore.close();
 
@@ -1279,7 +1229,7 @@ mod tests {
             .get_by_id_for_owner(alice_item.id, "alice")
             .await
             .unwrap();
-        assert_eq!(owner_hit, Some(alice_item.clone()));
+        assert_eq!(owner_hit.as_ref(), Some(&alice_item));
 
         let foreign_miss = store
             .get_by_id_for_owner(alice_item.id, "bob")

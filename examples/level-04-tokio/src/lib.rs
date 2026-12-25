@@ -42,7 +42,7 @@ pub struct JobRequest {
 /// # async fn main() {
 /// use std::sync::{Arc, Mutex};
 /// let data = Arc::new(Mutex::new(vec![1, 2]));
-/// let len = level_04_tokio::append_without_holding_lock_across_await(data.clone(), 99).await;
+/// let len = level_04_tokio::append_without_holding_lock_across_await(data, 99).await;
 /// assert_eq!(len, 3);
 /// # }
 /// ```
@@ -401,7 +401,7 @@ mod tests {
     async fn select_with_cancellation_token_drains_cleanly() {
         let (tx, rx) = mpsc::channel::<String>(8);
         let cancel = CancellationToken::new();
-        let worker = spawn_cancellable_worker(rx, cancel.clone());
+        let worker = spawn_cancellable_worker(rx, cancel.child_token());
 
         tx.send("job-1".into()).await.unwrap();
         tx.send("job-2".into()).await.unwrap();
@@ -415,7 +415,7 @@ mod tests {
     async fn select_with_cancellation_token_exits_when_channel_closes() {
         let (tx, rx) = mpsc::channel::<String>(8);
         let cancel = CancellationToken::new();
-        let worker = spawn_cancellable_worker(rx, cancel.clone());
+        let worker = spawn_cancellable_worker(rx, cancel.child_token());
 
         tx.send("job-1".into()).await.unwrap();
         tx.send("job-2".into()).await.unwrap();
