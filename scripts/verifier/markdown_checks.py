@@ -1043,10 +1043,126 @@ def verify_companion_crate_links(
 
 
 
-_LEGACY_RUST_BLOCK_MAX_LINES: Dict[str, int] = {
-    "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 57,
-    "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 47,
-}
+_STARTER_LAB_FACADE_MARKER_RE = re.compile(r"(?:\bStarter Lab\b|مختبر)")
+_TODO_MACRO_RE = re.compile(r"\btodo!\s*\(")
+
+
+def verify_starter_lab_no_facade_links(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject Starter Lab links targeting zero-`todo!()` `exercises/.../src/*.rs` facades.
+
+    Inspects Starter Lab callouts/bullets (`Starter Lab` or `مختبر`, including multi-line
+    bullet/blockquote continuations) across all 12 levels. Explicitly allows `drills/*.rs`
+    and any `exercises/.../src/.../*.rs` file that contains at least one `todo!()` stub.
+    """
+    rel = file_path.relative_to(repo_root)
+    if (
+        len(rel.parts) != 2
+        or not rel.parts[0].startswith("level-")
+        or rel.suffix != ".md"
+        or rel.name == "README.md"
+    ):
+        return
+
+    resolved_root = repo_root.resolve()
+    lines = strip_fenced_blocks_for_links(text)
+    n = len(lines)
+    reported: Set[Tuple[int, str]] = set()
+    todo_cache: Dict[pathlib.Path, bool] = {}
+
+    def _has_todo_stub(rs_path: pathlib.Path) -> bool:
+        cached = todo_cache.get(rs_path)
+        if cached is not None:
+            return cached
+        masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_path))
+        result = bool(_TODO_MACRO_RE.search(masked))
+        todo_cache[rs_path] = result
+        return result
+
+    def _check_line(line_no: int, line_text: str) -> bool:
+        found_exercise_link = False
+        cleaned = INLINE_CODE_RE.sub("", line_text)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            target = raw_target.split()[0].strip("<>")
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            raw_path = target.split("#", 1)[0]
+            target_path = urllib.parse.unquote(raw_path)
+            if not target_path:
+                continue
+            resolved = (file_path.parent / target_path).resolve()
+            if not resolved.is_file():
+                continue
+            try:
+                resolved_rel = resolved.relative_to(resolved_root)
+            except ValueError:
+                continue
+            parts = resolved_rel.parts
+            if not parts or parts[0] != "exercises":
+                continue
+            found_exercise_link = True
+            if "drills" in parts:
+                continue
+            if len(parts) < 4 or parts[2] != "src" or resolved_rel.suffix != ".rs":
+                continue
+            if not _has_todo_stub(resolved):
+                rel_target = resolved_rel.as_posix()
+                key = (line_no, rel_target)
+                if key not in reported:
+                    reported.add(key)
+                    errors.append(
+                        f"{rel}:{line_no}: starter-lab-facade lint: Starter Lab links to "
+                        f"`{rel_target}` which contains zero `todo!()` stubs (module re-export "
+                        "facade); link directly to the concrete exercise submodule containing "
+                        "`todo!()` stubs"
+                    )
+        return found_exercise_link
+
+    for idx, (line_no, line) in enumerate(lines):
+        if not _STARTER_LAB_FACADE_MARKER_RE.search(line):
+            continue
+        has_inline_ex = _check_line(line_no, line)
+        stripped_end = line.rstrip()
+        is_multiline_header = (
+            not has_inline_ex
+            or stripped_end.endswith(":")
+            or stripped_end.endswith(":**")
+        )
+        if not is_multiline_header:
+            continue
+
+        saw_continuation = False
+        j = idx + 1
+        while j < n:
+            sub_line_no, sub_line = lines[j]
+            sub_stripped = sub_line.strip()
+            if not sub_stripped:
+                if saw_continuation:
+                    break
+                j += 1
+                continue
+            if (
+                MARKDOWN_HEADING_RE.match(sub_stripped)
+                or MARKDOWN_HR_RE.match(sub_stripped)
+                or HTML_DETAILS_SUMMARY_RE.match(sub_stripped)
+            ):
+                break
+            is_bullet_or_quote = bool(
+                MARKDOWN_LIST_ITEM_RE.match(sub_line)
+                or BLOCKQUOTE_PREFIX_RE.match(sub_line)
+            )
+            if not is_bullet_or_quote:
+                break
+            saw_continuation = True
+            _check_line(sub_line_no, sub_line)
+            j += 1
 
 
 def verify_rust_block_length(
@@ -1059,16 +1175,11 @@ def verify_rust_block_length(
     if max_lines <= 0:
         return
     rel = block.file_path.relative_to(repo_root)
-    effective_max = (
-        _LEGACY_RUST_BLOCK_MAX_LINES.get(rel.as_posix(), max_lines)
-        if max_lines == DEFAULT_MAX_RUST_BLOCK_LINES
-        else max_lines
-    )
     line_count = len(block.body.splitlines())
-    if line_count > effective_max:
+    if line_count > max_lines:
         errors.append(
             f"{rel}:{block.line_no}: rust code block has {line_count} lines "
-            f"(exceeds len guardrail limit of {effective_max} lines); split into smaller "
+            f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
             "progressive chunks interleaved with explanations"
         )
 
@@ -3231,12 +3342,6 @@ _FNV1A_BENIGN_ALLOWLIST = frozenset(
         "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
     }
 )
-# Temporary coordination allowlist for lessons still needing jammed-line / intro polish after PR #854.
-_PARALLEL_LOCKED_PEDAGOGY_EXEMPT = frozenset(
-    {
-        "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
-    }
-)
 _L1_1_PREMATURE_CARGO_RE = re.compile(
     r"(?:\bCargo\.toml\b|\bcargo\s+(?:new|run|build|check|clippy|doc|fmt|test)\b)",
     re.I,
@@ -3340,13 +3445,7 @@ def verify_concept_first_opening(
                         first_rust_start = line_no
                         first_rust_lines = 0
                         counting_first_rust = True
-                    exempt_section = (
-                        not is_first_rust
-                        and (
-                            current_heading_is_nearmiss
-                            or rel_posix in _PARALLEL_LOCKED_PEDAGOGY_EXEMPT
-                        )
-                    )
+                    exempt_section = not is_first_rust and current_heading_is_nearmiss
                     if (
                         seen_any_heading
                         and prose_since_heading == 0
@@ -3633,13 +3732,12 @@ def verify_level_quality_guardrails(
                 "`println!` Rust block must include an explicit `// ...` expected output comment"
             )
 
-        if rel_posix not in _PARALLEL_LOCKED_PEDAGOGY_EXEMPT:
-            for offset, masked_line in enumerate(masked_body.splitlines(), 1):
-                if _is_jammed_multi_statement_line(masked_line):
-                    errors.append(
-                        f"{rel_posix}:{block.line_no + offset}: jammed-line lint: multiple Rust "
-                        "statements or items jammed onto one line; format one statement/item per line"
-                    )
+        for offset, masked_line in enumerate(masked_body.splitlines(), 1):
+            if _is_jammed_multi_statement_line(masked_line):
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: jammed-line lint: multiple Rust "
+                    "statements or items jammed onto one line; format one statement/item per line"
+                )
 
 
 def verify_curriculum_pedagogy(

@@ -196,9 +196,13 @@ def verify_typestate_compliance(
         `private::Sealed` typestate markers.
 
     Intentional vulnerability or variance anti-pattern demos can opt out with
-    `// typestate-lint: allow`.
+    `// typestate-lint: allow`. Blocks tagged with `compile_fail` (which
+    intentionally demonstrate invalid typestate usage rejected by `rustc`) are
+    skipped automatically.
     """
     if TYPESTATE_LINT_ALLOW_RE.search(block.body):
+        return
+    if "compile_fail" in {tok.lower() for tok in block.info_tokens}:
         return
 
     rel = block.file_path.relative_to(repo_root)

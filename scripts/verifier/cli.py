@@ -122,6 +122,7 @@ from verifier.markdown_checks import (
     verify_rust_block_length,
     verify_scientific_claims,
     verify_standalone_framing,
+    verify_starter_lab_no_facade_links,
     verify_toolchain_policy_prose,
 )
 from verifier.meta_lint import verify_verifier_meta_lint
@@ -491,6 +492,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                             source_url_levels=source_url_levels,
                         )
                         verify_companion_crate_links(md_file, text, repo_root, errors)
+                        verify_starter_lab_no_facade_links(md_file, text, repo_root, errors)
                         verify_starter_lab_symbol_parity(
                             md_file,
                             text,
