@@ -37,9 +37,70 @@ where
     todo!("implement retry_idempotent")
 }
 
+/// سمة خدمة مصغّرة تحاكي `tower::Service` بصفر تبعيات خارجية.
+pub trait MiniService {
+    /// يعالج الطلب النصي ويعيد الاستجابة.
+    fn call(&mut self, req: &str) -> String;
+}
+
+/// خدمة صدى بسيطة تعيد الطلب كما ورد.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EchoService;
+
+impl MiniService for EchoService {
+    fn call(&mut self, req: &str) -> String {
+        req.to_string()
+    }
+}
+
+/// طبقة وسيط حقيقية تحاكي `tower::Layer` وتضيف بادئة (`prefix`) إلى الاستجابة العائدة من الخدمة الداخلية.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixLayer<S> {
+    prefix: String,
+    inner: S,
+}
+
+impl<S> PrefixLayer<S> {
+    /// يُنشئ طبقة وسيط تغلّف الخدمة الداخلية `inner` وتُضيف البادئة `prefix`.
+    pub fn new(prefix: impl Into<String>, inner: S) -> Self {
+        Self {
+            prefix: prefix.into(),
+            inner,
+        }
+    }
+
+    /// يعيد البادئة المضبوطة لهذه الطبقة.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+}
+
+impl<S: MiniService> PrefixLayer<S> {
+    /// يمرّر الطلب `req` إلى `self.inner.call(req)` ثم يُلصق `self.prefix` في بداية الاستجابة العائدة
+    /// (مثال: `PrefixLayer::new("v1/", EchoService).call("users.Get") == "v1/users.Get"`).
+    pub fn apply(&mut self, _req: &str) -> String {
+        let _ = (&self.prefix, &self.inner);
+        todo!("implement PrefixLayer::apply by delegating to self.inner and prepending self.prefix")
+    }
+}
+
+impl<S: MiniService> MiniService for PrefixLayer<S> {
+    fn call(&mut self, req: &str) -> String {
+        self.apply(req)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct UpperService;
+
+    impl MiniService for UpperService {
+        fn call(&mut self, req: &str) -> String {
+            req.to_ascii_uppercase()
+        }
+    }
 
     #[test]
     fn backoff_ms_grows_exponentially_and_caps_without_overflow() {
@@ -97,5 +158,16 @@ mod tests {
         });
         assert_eq!(invalid, Err(RpcError::InvalidArgument));
         assert_eq!(invalid_calls, 1);
+
+        // PrefixLayer يجب أن تضيف البادئة فعليًا وتفوّض للخدمة الداخلية (مفردة ومتداخلة)
+        let mut single = PrefixLayer::new("v1/", EchoService);
+        assert_eq!(single.prefix(), "v1/");
+        assert_eq!(single.call("users.Get"), "v1/users.Get");
+
+        let mut nested = PrefixLayer::new("api/", PrefixLayer::new("v1/", EchoService));
+        assert_eq!(nested.call("users.Get"), "api/v1/users.Get");
+
+        let mut transformed = PrefixLayer::new("rpc:", UpperService);
+        assert_eq!(transformed.call("orders.create"), "rpc:ORDERS.CREATE");
     }
 }
