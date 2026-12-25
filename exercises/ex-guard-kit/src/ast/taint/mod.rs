@@ -18,6 +18,8 @@ mod value_taint;
 mod value_taint_control;
 mod walker;
 
+pub use const_eval::{ConstBoolScope, bind_local_const_bool, expr_const_bool_in};
+pub use const_pat::{ConstVal, expr_const_val_in, pat_matches_const_val};
 pub(super) use flow::{
     block_has_call_with_secret_arg, block_has_call_with_tainted_arg,
     block_has_loop_ptr_call_with_tainted_arg, block_has_unsafe_call_with_all_tainted_args,

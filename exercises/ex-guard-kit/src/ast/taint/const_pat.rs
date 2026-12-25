@@ -6,7 +6,7 @@ use super::const_eval::{ConstBoolScope, expr_const_bool_in};
 
 /// قيمة ثابتة قابلة للتقييم الساكن لمطابقة الأنماط في `match` و`if let` و`while let`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConstVal {
+pub enum ConstVal {
     Bool(bool),
     Int(i128),
     None,
@@ -24,7 +24,8 @@ fn eval_int_lit(lit: &syn::LitInt) -> Option<i128> {
     lit.base10_parse::<i128>().ok()
 }
 
-pub(super) fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<ConstVal> {
+#[must_use]
+pub fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<ConstVal> {
     match expr {
         Expr::Paren(p) => expr_const_val_in(&p.expr, env),
         Expr::Group(g) => expr_const_val_in(&g.expr, env),
@@ -86,7 +87,8 @@ pub(super) fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<Con
     }
 }
 
-pub(super) fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
+#[must_use]
+pub fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
     match pat {
         Pat::Wild(_) => Some(true),
         Pat::Paren(p) => pat_matches_const_val(&p.pat, val),

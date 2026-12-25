@@ -104,9 +104,8 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
         }
     });
 
-    walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
-        walk_block_nodes(block, &mut |node| {
-            if let WalkNode::Macro(mac) = node
+    walk_prod_nodes(&parsed.file().items, &mut |node| {
+        if let WalkNode::Macro(mac) = node
                 && mac
                     .path
                     .segments
@@ -125,7 +124,6 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                     });
                 }
             }
-        });
     });
 
     findings
@@ -358,9 +356,8 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
 #[must_use]
 pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
-        walk_block_nodes(block, &mut |node| match node {
-            WalkNode::Expr(Expr::MethodCall(mc)) => {
+    walk_prod_nodes(&parsed.file().items, &mut |node| match node {
+        WalkNode::Expr(Expr::MethodCall(mc)) => {
                 let m = mc.method.to_string();
                 if matches!(m.as_str(), "unwrap" | "expect") {
                     findings.push(SecurityAuditFinding {
@@ -400,7 +397,6 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
                 }
             }
             _ => {}
-        });
     });
     findings
 }
@@ -409,9 +405,8 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
 #[must_use]
 pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    walk_prod_fn_blocks(&parsed.file().items, &mut |block| {
-        walk_block_nodes(block, &mut |node| {
-            if let WalkNode::Expr(Expr::MethodCall(mc)) = node
+    walk_prod_nodes(&parsed.file().items, &mut |node| {
+        if let WalkNode::Expr(Expr::MethodCall(mc)) = node
                 && mc.method == "fill"
                 && mc.args.len() == 1
                 && let Expr::Lit(lit) = &mc.args[0]
@@ -434,7 +429,6 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                     });
                 }
             }
-        });
     });
     findings
 }

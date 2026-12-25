@@ -1,6 +1,6 @@
 //! مساعدات فحص الكتل الميتة والتظليل والـ stubs لدوال الزمن الثابت (`ct_and_headers`).
 
-use syn::{BinOp, Block, Expr, Item, Path, Stmt, UseTree};
+use syn::{Block, Expr, Item, Path, Stmt, UseTree};
 
 #[derive(Default)]
 pub(super) struct CtImports {
@@ -104,77 +104,6 @@ pub(super) fn block_is_pure_stub(block: &Block) -> bool {
             Stmt::Local(loc) if matches!(loc.pat, syn::Pat::Wild(_))
         )
     })
-}
-
-pub(super) fn ct_const_bool(expr: &Expr) -> Option<bool> {
-    match expr {
-        Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Bool(b),
-            ..
-        }) => Some(b.value),
-        Expr::Paren(p) => ct_const_bool(&p.expr),
-        Expr::Group(g) => ct_const_bool(&g.expr),
-        Expr::Unary(u) if matches!(u.op, syn::UnOp::Not(_)) => ct_const_bool(&u.expr).map(|v| !v),
-        Expr::Binary(b) => match b.op {
-            BinOp::And(_) => match ct_const_bool(&b.left) {
-                Some(false) => Some(false),
-                Some(true) => ct_const_bool(&b.right),
-                None => None,
-            },
-            BinOp::Or(_) => match ct_const_bool(&b.left) {
-                Some(true) => Some(true),
-                Some(false) => ct_const_bool(&b.right),
-                None => None,
-            },
-            _ => None,
-        },
-        Expr::Let(el) => {
-            if let Some(v) = ct_const_bool(&el.expr) {
-                ct_pat_matches_bool(&el.pat, v)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn ct_pat_matches_bool(pat: &syn::Pat, val: bool) -> Option<bool> {
-    match pat {
-        syn::Pat::Wild(_) | syn::Pat::Ident(_) => Some(true),
-        syn::Pat::Paren(p) => ct_pat_matches_bool(&p.pat, val),
-        syn::Pat::Lit(pl) => match &pl.lit {
-            syn::Lit::Bool(b) => Some(b.value == val),
-            _ => None,
-        },
-        syn::Pat::Or(po) => {
-            let mut any_unknown = false;
-            for case in &po.cases {
-                match ct_pat_matches_bool(case, val) {
-                    Some(true) => return Some(true),
-                    Some(false) => {}
-                    None => any_unknown = true,
-                }
-            }
-            if any_unknown { None } else { Some(false) }
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn pat_binds_ident(pat: &syn::Pat, target: &str) -> bool {
-    match pat {
-        syn::Pat::Ident(pi) => pi.ident == target,
-        syn::Pat::Paren(p) => pat_binds_ident(&p.pat, target),
-        syn::Pat::Reference(r) => pat_binds_ident(&r.pat, target),
-        syn::Pat::Type(t) => pat_binds_ident(&t.pat, target),
-        syn::Pat::Tuple(t) => t.elems.iter().any(|e| pat_binds_ident(e, target)),
-        syn::Pat::Slice(s) => s.elems.iter().any(|e| pat_binds_ident(e, target)),
-        syn::Pat::Or(o) => o.cases.iter().any(|c| pat_binds_ident(c, target)),
-        syn::Pat::TupleStruct(ts) => ts.elems.iter().any(|e| pat_binds_ident(e, target)),
-        syn::Pat::Struct(st) => st.fields.iter().any(|f| pat_binds_ident(&f.pat, target)),
-        _ => false,
-    }
 }
 
 pub(super) fn item_shadows_black_box(item: &Item) -> bool {

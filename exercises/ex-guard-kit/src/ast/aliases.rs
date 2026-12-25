@@ -160,7 +160,7 @@ pub fn collect_alias_candidates<'a>(
 }
 
 /// يتحقق مما إذا كان المعرّف `ident` يطابق `target` مباشرةً أو عبر سلسلة `use ... as Alias`.
-pub(super) fn ident_matches_with_aliases(
+pub(crate) fn ident_matches_with_aliases(
     ident: &proc_macro2::Ident,
     target: &str,
     aliases: &HashMap<String, Vec<String>>,

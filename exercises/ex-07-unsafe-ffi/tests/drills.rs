@@ -47,6 +47,7 @@ fn drill_contract(file_name: &str) -> DrillContract {
         "02_rust2024_extern_and_no_mangle.rs" => {
             DrillContract::new("02_rust2024_extern_and_no_mangle.rs")
                 .require_fn_calls("call_triple_wrapping", &["rl_drill02_triple_wrapping"])
+                .require_unsafe_safety_comments()
                 .custom(|parsed, _raw| {
                     if !parsed.has_unsafe_attr("no_mangle", None) {
                         return Err(
@@ -303,11 +304,27 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "non-safe fn in unsafe extern C",
             concat!(
                 "mod abi_impl {\n",
+                "    // SAFETY: unique symbol\n",
+                "    #[unsafe(no_mangle)]\n",
+                "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
+                "}\n",
+                "// SAFETY: matches C ABI symbol\n",
+                "unsafe extern \"C\" {\n",
+                "    fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
+                "}\n",
+                "pub fn call_triple_wrapping(x: i32) -> i32 { let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
+            ),
+        ),
+        (
+            "02_rust2024_extern_and_no_mangle.rs",
+            "missing SAFETY comment on unsafe(no_mangle) and unsafe extern C",
+            concat!(
+                "mod abi_impl {\n",
                 "    #[unsafe(no_mangle)]\n",
                 "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
                 "}\n",
                 "unsafe extern \"C\" {\n",
-                "    fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
+                "    safe fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
                 "}\n",
                 "pub fn call_triple_wrapping(x: i32) -> i32 { let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
             ),

@@ -89,8 +89,6 @@ fn expr_method_call_contains_reachable_call(
         return true;
     }
     let method_name = mc.method.to_string();
-    let dead_combinator =
-        expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name);
     let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
     let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
     let is_invoking = is_eager
@@ -100,14 +98,15 @@ fn expr_method_call_contains_reachable_call(
     let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m) && receiver_empty;
     let allow_method_closures = is_invoking
         && !empty_iter
-        && !dead_combinator
         && (!require_active_loop
             || matches!(
                 method_name.as_str(),
                 "and_then" | "or_else" | "unwrap_or_else" | "ok_or_else"
             ));
-    mc.args.iter().any(|arg| {
+    mc.args.iter().enumerate().any(|(arg_idx, arg)| {
+        let dead = expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name, arg_idx);
         if allow_method_closures
+            && !dead
             && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
             && expr_contains_reachable_call(
                 &closure.body,

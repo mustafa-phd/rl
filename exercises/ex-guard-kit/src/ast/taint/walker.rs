@@ -11,7 +11,9 @@ use syn::{
 
 use super::super::collect_pat_idents;
 use super::super::macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_children_prunable};
+use super::const_eval::{ConstBoolScope, expr_const_bool_in};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, collect_assign_lhs_idents,
 };
@@ -38,6 +40,14 @@ pub(super) trait ScopedExprPolicy: Sized {
     }
 
     fn tracks_aux_on_let_match(&self) -> bool {
+        false
+    }
+
+    fn prune_dead_branches(&self) -> bool {
+        false
+    }
+
+    fn skip_unpolled_async(&self) -> bool {
         false
     }
 
@@ -259,6 +269,11 @@ fn walk_expr_if<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     eif: &syn::ExprIf,
 ) -> bool {
+    let cond_const = if policy.prune_dead_branches() {
+        expr_const_bool_in(&eif.cond, &ConstBoolScope::new())
+    } else {
+        None
+    };
     {
         let mut cond_taint = env.taint.push_scope();
         let mut cond_aux = env.aux.push_scope();
@@ -269,12 +284,14 @@ fn walk_expr_if<P: ScopedExprPolicy>(
         };
         if policy.on_if_cond(&eif.cond, cond_env.taint, cond_env.loop_depth)
             || walk_expr(policy, &mut cond_env, &eif.cond)
-            || policy.walk_block(&mut cond_env, &eif.then_branch)
+            || (cond_const != Some(false) && policy.walk_block(&mut cond_env, &eif.then_branch))
         {
             return true;
         }
     }
-    if let Some((_, else_branch)) = &eif.else_branch {
+    if cond_const != Some(true)
+        && let Some((_, else_branch)) = &eif.else_branch
+    {
         let mut else_taint = env.taint.push_scope();
         let mut else_aux = env.aux.push_scope();
         let mut else_env = WalkEnv {
@@ -363,6 +380,8 @@ fn walk_expr_while<P: ScopedExprPolicy>(
     env: &mut WalkEnv<'_>,
     ew: &syn::ExprWhile,
 ) -> bool {
+    let cond_is_false = policy.prune_dead_branches()
+        && expr_const_bool_in(&ew.cond, &ConstBoolScope::new()) == Some(false);
     let mut cond_taint = env.taint.push_scope();
     let mut cond_aux = env.aux.push_scope();
     if policy.on_while_cond(&ew.cond, &cond_taint, env.loop_depth) {
@@ -374,7 +393,8 @@ fn walk_expr_while<P: ScopedExprPolicy>(
         aux: &mut cond_aux,
         loop_depth: next_depth,
     };
-    walk_expr(policy, &mut cond_env, &ew.cond) || policy.walk_block(&mut cond_env, &ew.body)
+    walk_expr(policy, &mut cond_env, &ew.cond)
+        || (!cond_is_false && policy.walk_block(&mut cond_env, &ew.body))
 }
 
 fn walk_expr_for_loop<P: ScopedExprPolicy>(
@@ -398,23 +418,39 @@ fn walk_expr_for_loop<P: ScopedExprPolicy>(
     policy.walk_block(&mut body_env, &ef.body)
 }
 
+fn walk_scoped_block<P: ScopedExprPolicy>(
+    policy: &mut P,
+    env: &mut WalkEnv<'_>,
+    block: &Block,
+) -> bool {
+    let mut inner_taint = env.taint.push_scope();
+    let mut inner_aux = env.aux.push_scope();
+    let mut inner_env = WalkEnv {
+        taint: &mut inner_taint,
+        aux: &mut inner_aux,
+        loop_depth: env.loop_depth,
+    };
+    policy.walk_block(&mut inner_env, block)
+}
+
 pub(super) fn walk_expr<P: ScopedExprPolicy>(
     policy: &mut P,
     env: &mut WalkEnv<'_>,
     expr: &Expr,
 ) -> bool {
     match expr {
-        Expr::Block(eb) => {
-            let mut inner_taint = env.taint.push_scope();
-            let mut inner_aux = env.aux.push_scope();
-            let mut inner_env = WalkEnv {
-                taint: &mut inner_taint,
-                aux: &mut inner_aux,
-                loop_depth: env.loop_depth,
-            };
-            policy.walk_block(&mut inner_env, &eb.block)
-        }
+        Expr::Block(eb) => walk_scoped_block(policy, env, &eb.block),
         Expr::Unsafe(eu) => policy.on_unsafe_block(env, &eu.block),
+        Expr::Async(ea) => !policy.skip_unpolled_async() && walk_scoped_block(policy, env, &ea.block),
+        Expr::Await(ea) => {
+            if policy.skip_unpolled_async()
+                && let Expr::Async(async_expr) = unwrap_transparent_expr(&ea.base)
+            {
+                walk_scoped_block(policy, env, &async_expr.block)
+            } else {
+                walk_expr(policy, env, &ea.base)
+            }
+        }
         Expr::If(eif) => walk_expr_if(policy, env, eif),
         Expr::Let(el) => {
             if walk_expr(policy, env, &el.expr) {

@@ -677,6 +677,8 @@ mod tests {
             &["CgroupError", "PolicyViolation", "ProvenanceError"],
         )
         .expect("حارس #[non_exhaustive] على تعدادات أخطاء src/lib.rs");
+        ast.assert_newtype_private("src/lib.rs", "TraceparentHeader")
+            .expect("حارس تغليف Newtype على TraceparentHeader في src/lib.rs");
 
         assert_eq!(rotl32(0x8000_0001, 1), 0x0000_0003);
         assert_eq!(rotl32(0x8000_0001, 33), 0x0000_0003);

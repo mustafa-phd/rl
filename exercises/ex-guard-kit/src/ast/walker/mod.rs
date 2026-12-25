@@ -18,6 +18,9 @@ use syn::{
     TypePtr,
 };
 
+use super::cfg::{
+    attrs_is_false_in_prod, attrs_is_test_only, expr_attrs, item_attrs, stmt_attrs,
+};
 use super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, is_non_executing_builtin_macro,
     parse_macro_rules_arms_from_stream, try_parse_fallback_as_cast, walk_macro_tokens_from_depth,
@@ -33,8 +36,8 @@ pub(in crate::ast) use queries::{
     has_call_in_unsafe_block, has_loop_early_exit_in_block,
 };
 pub use queries::{
-    any_in_file, walk_block_prunable, walk_block_prunable_with_ctx, walk_expr_children_prunable,
-    walk_expr_prunable, walk_file_prunable,
+    any_in_file, walk_block_prod_prunable, walk_block_prunable, walk_block_prunable_with_ctx,
+    walk_expr_children_prunable, walk_expr_prod_prunable, walk_expr_prunable, walk_file_prunable,
 };
 
 // ============================================================================
@@ -131,6 +134,7 @@ struct AstWalker<F> {
     matched: bool,
     short_circuit: bool,
     skip_non_executing_macros: bool,
+    prune_disabled_prod: bool,
     skip_root_expr: bool,
     macro_depth: usize,
     ctx: WalkContext,
@@ -151,11 +155,17 @@ where
             matched: false,
             short_circuit,
             skip_non_executing_macros,
+            prune_disabled_prod: false,
             skip_root_expr: false,
             macro_depth: 0,
             ctx: initial_ctx,
             predicate,
         }
+    }
+
+    #[inline]
+    fn is_disabled_in_prod(&self, attrs: &[Attribute]) -> bool {
+        self.prune_disabled_prod && (attrs_is_false_in_prod(attrs) || attrs_is_test_only(attrs))
     }
 
     #[inline]

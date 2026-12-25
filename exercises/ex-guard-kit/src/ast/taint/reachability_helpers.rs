@@ -210,8 +210,6 @@ fn method_call_invokes_param_reachably(
         return true;
     }
     let method_name = mc.method.to_string();
-    let dead_combinator =
-        expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name);
     let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
     let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
     let is_invoking = is_eager
@@ -220,8 +218,15 @@ fn method_call_invokes_param_reachably(
                 || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
     let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
         && expr_is_statically_empty_range(&mc.receiver);
-    if is_invoking && !empty_iter && !dead_combinator {
-        for arg in &mc.args {
+    if is_invoking && !empty_iter {
+        for (arg_idx, arg) in mc.args.iter().enumerate() {
+            if expr_is_statically_dead_option_or_result_combinator(
+                &mc.receiver,
+                &method_name,
+                arg_idx,
+            ) {
+                continue;
+            }
             if expr_matches_param_ident(arg, param_names) {
                 return true;
             }

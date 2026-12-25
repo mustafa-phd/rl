@@ -7,6 +7,7 @@ pub(super) fn scan_block_blocking(
     in_async: bool,
     fn_name: &str,
     scope: &AsyncBlockingScope<'_>,
+    skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
@@ -17,7 +18,15 @@ pub(super) fn scan_block_blocking(
     } else {
         scope
     };
-    scan_block_stmts_blocking(block, in_async, fn_name, active, sig, findings);
+    scan_block_stmts_blocking(
+        block,
+        in_async,
+        fn_name,
+        active,
+        skip_cfg_test,
+        sig,
+        findings,
+    );
 }
 
 fn unwrap_transparent_arg(mut expr: &Expr) -> &Expr {
@@ -35,6 +44,7 @@ fn scan_spawn_blocking_arg(
     in_async: bool,
     fn_name: &str,
     scope: &AsyncBlockingScope<'_>,
+    skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
@@ -63,49 +73,108 @@ fn scan_spawn_blocking_arg(
                         Stmt::Local(loc) => {
                             if let Some(init) = &loc.init {
                                 scan_expr_blocking(
-                                    &init.expr, in_async, fn_name, active, sig, findings,
+                                    &init.expr,
+                                    in_async,
+                                    fn_name,
+                                    active,
+                                    skip_cfg_test,
+                                    sig,
+                                    findings,
                                 );
                                 if let Some((_, diverge)) = &init.diverge {
                                     scan_expr_blocking(
-                                        diverge, in_async, fn_name, active, sig, findings,
+                                        diverge,
+                                        in_async,
+                                        fn_name,
+                                        active,
+                                        skip_cfg_test,
+                                        sig,
+                                        findings,
                                     );
                                 }
                             }
                         }
                         Stmt::Expr(e, _) => {
-                            scan_expr_blocking(e, in_async, fn_name, active, sig, findings);
+                            scan_expr_blocking(
+                                e,
+                                in_async,
+                                fn_name,
+                                active,
+                                skip_cfg_test,
+                                sig,
+                                findings,
+                            );
                         }
-                        Stmt::Item(_) | Stmt::Macro(_) => {}
+                        Stmt::Item(it) => {
+                            audit_items_blocking_in_async(
+                                std::slice::from_ref(it),
+                                skip_cfg_test,
+                                active,
+                                true,
+                                findings,
+                            );
+                        }
+                        Stmt::Macro(_) => {}
                     }
                 }
             } else {
-                scan_block_stmts_blocking(&eb.block, in_async, fn_name, active, sig, findings);
+                scan_block_stmts_blocking(
+                    &eb.block,
+                    in_async,
+                    fn_name,
+                    active,
+                    skip_cfg_test,
+                    sig,
+                    findings,
+                );
             }
         }
-        other => scan_expr_blocking(other, in_async, fn_name, scope, sig, findings),
+        other => scan_expr_blocking(other, in_async, fn_name, scope, skip_cfg_test, sig, findings),
     }
 }
 
-pub(super) fn scan_block_stmts_blocking(
-    block: &Block,
+#[allow(clippy::too_many_arguments)]
+fn handle_blocking_event(
+    ev: AstEvent<'_>,
+    root_block: Option<*const Block>,
     in_async: bool,
     fn_name: &str,
-    active: &AsyncBlockingScope<'_>,
+    scope: &AsyncBlockingScope<'_>,
+    skip_cfg_test: bool,
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
-) {
-    let _ = walk_block_prunable(block, true, |ev, _| match ev {
-        AstEvent::Block(b) if !std::ptr::eq(b, block) && block_has_local_use(b) => {
-            scan_block_blocking(b, in_async, fn_name, active, sig, findings);
+) -> WalkAction {
+    match ev {
+        AstEvent::Block(b)
+            if root_block.is_none_or(|rb| !std::ptr::eq(b, rb)) && block_has_local_use(b) =>
+        {
+            scan_block_blocking(b, in_async, fn_name, scope, skip_cfg_test, sig, findings);
             WalkAction::SkipChildren
         }
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::Stmt(Stmt::Item(it)) => {
+            audit_items_blocking_in_async(
+                std::slice::from_ref(it),
+                skip_cfg_test,
+                scope,
+                true,
+                findings,
+            );
+            WalkAction::SkipChildren
+        }
         AstEvent::ExprAsync(a) => {
             if in_async {
-                scan_block_blocking(&a.block, true, fn_name, active, sig, findings);
+                scan_block_blocking(&a.block, true, fn_name, scope, skip_cfg_test, sig, findings);
             } else {
                 let mut inner_sig = BlockingSignals::default();
-                scan_block_blocking(&a.block, true, fn_name, active, &mut inner_sig, findings);
+                scan_block_blocking(
+                    &a.block,
+                    true,
+                    fn_name,
+                    scope,
+                    skip_cfg_test,
+                    &mut inner_sig,
+                    findings,
+                );
                 emit_blocking_findings(
                     fn_name,
                     a.async_token.span.start().line,
@@ -115,61 +184,25 @@ pub(super) fn scan_block_stmts_blocking(
             }
             WalkAction::SkipChildren
         }
-        AstEvent::ExprCall(c) => {
+        AstEvent::ExprClosure(cl) if cl.asyncness.is_some() => {
             if in_async {
-                if expr_is_spawn_blocking_callee(&c.func, active) {
-                    for arg in &c.args {
-                        scan_spawn_blocking_arg(arg, in_async, fn_name, active, sig, findings);
-                    }
-                    return WalkAction::SkipChildren;
-                }
-                if let Expr::Path(ep) = c.func.as_ref() {
-                    check_blocking_path(&ep.path, true, active, sig);
-                }
-            }
-            WalkAction::Continue
-        }
-        AstEvent::ExprMethodCall(mc) => {
-            if in_async && mc.method == "spawn_blocking" {
-                scan_expr_blocking(&mc.receiver, in_async, fn_name, active, sig, findings);
-                for arg in &mc.args {
-                    scan_spawn_blocking_arg(arg, in_async, fn_name, active, sig, findings);
-                }
-                return WalkAction::SkipChildren;
-            }
-            WalkAction::Continue
-        }
-        AstEvent::ExprPath(ep) if in_async => {
-            check_blocking_path(&ep.path, false, active, sig);
-            WalkAction::Continue
-        }
-        _ => WalkAction::Continue,
-    });
-}
-
-pub(super) fn scan_expr_blocking(
-    expr: &Expr,
-    in_async: bool,
-    fn_name: &str,
-    scope: &AsyncBlockingScope<'_>,
-    sig: &mut BlockingSignals,
-    findings: &mut Vec<SecurityAuditFinding>,
-) {
-    let _ = walk_expr_prunable(expr, true, |ev, _| match ev {
-        AstEvent::Block(b) if block_has_local_use(b) => {
-            scan_block_blocking(b, in_async, fn_name, scope, sig, findings);
-            WalkAction::SkipChildren
-        }
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-        AstEvent::ExprAsync(a) => {
-            if in_async {
-                scan_block_blocking(&a.block, true, fn_name, scope, sig, findings);
+                scan_expr_blocking(&cl.body, true, fn_name, scope, skip_cfg_test, sig, findings);
             } else {
                 let mut inner_sig = BlockingSignals::default();
-                scan_block_blocking(&a.block, true, fn_name, scope, &mut inner_sig, findings);
+                scan_expr_blocking(
+                    &cl.body,
+                    true,
+                    fn_name,
+                    scope,
+                    skip_cfg_test,
+                    &mut inner_sig,
+                    findings,
+                );
                 emit_blocking_findings(
                     fn_name,
-                    a.async_token.span.start().line,
+                    cl.asyncness
+                        .as_ref()
+                        .map_or_else(|| cl.or1_token.span.start().line, |a| a.span.start().line),
                     &inner_sig,
                     findings,
                 );
@@ -180,7 +213,15 @@ pub(super) fn scan_expr_blocking(
             if in_async {
                 if expr_is_spawn_blocking_callee(&c.func, scope) {
                     for arg in &c.args {
-                        scan_spawn_blocking_arg(arg, in_async, fn_name, scope, sig, findings);
+                        scan_spawn_blocking_arg(
+                            arg,
+                            in_async,
+                            fn_name,
+                            scope,
+                            skip_cfg_test,
+                            sig,
+                            findings,
+                        );
                     }
                     return WalkAction::SkipChildren;
                 }
@@ -192,9 +233,25 @@ pub(super) fn scan_expr_blocking(
         }
         AstEvent::ExprMethodCall(mc) => {
             if in_async && mc.method == "spawn_blocking" {
-                scan_expr_blocking(&mc.receiver, in_async, fn_name, scope, sig, findings);
+                scan_expr_blocking(
+                    &mc.receiver,
+                    in_async,
+                    fn_name,
+                    scope,
+                    skip_cfg_test,
+                    sig,
+                    findings,
+                );
                 for arg in &mc.args {
-                    scan_spawn_blocking_arg(arg, in_async, fn_name, scope, sig, findings);
+                    scan_spawn_blocking_arg(
+                        arg,
+                        in_async,
+                        fn_name,
+                        scope,
+                        skip_cfg_test,
+                        sig,
+                        findings,
+                    );
                 }
                 return WalkAction::SkipChildren;
             }
@@ -205,6 +262,43 @@ pub(super) fn scan_expr_blocking(
             WalkAction::Continue
         }
         _ => WalkAction::Continue,
+    }
+}
+
+pub(super) fn scan_block_stmts_blocking(
+    block: &Block,
+    in_async: bool,
+    fn_name: &str,
+    active: &AsyncBlockingScope<'_>,
+    skip_cfg_test: bool,
+    sig: &mut BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let _ = walk_block_prunable(block, true, |ev, _| {
+        handle_blocking_event(
+            ev,
+            Some(block),
+            in_async,
+            fn_name,
+            active,
+            skip_cfg_test,
+            sig,
+            findings,
+        )
+    });
+}
+
+pub(super) fn scan_expr_blocking(
+    expr: &Expr,
+    in_async: bool,
+    fn_name: &str,
+    scope: &AsyncBlockingScope<'_>,
+    skip_cfg_test: bool,
+    sig: &mut BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    let _ = walk_expr_prunable(expr, true, |ev, _| {
+        handle_blocking_event(ev, None, in_async, fn_name, scope, skip_cfg_test, sig, findings)
     });
 }
 
@@ -250,20 +344,17 @@ pub(super) fn audit_fn_body_blocking(
     let name = sig.ident.to_string();
     let is_async = sig.asyncness.is_some();
     let mut signals = BlockingSignals::default();
-    scan_block_stmts_blocking(block, is_async, &name, fn_scope, &mut signals, findings);
+    scan_block_stmts_blocking(
+        block,
+        is_async,
+        &name,
+        fn_scope,
+        skip_cfg_test,
+        &mut signals,
+        findings,
+    );
     if is_async {
         emit_blocking_findings(&name, sig.ident.span().start().line, &signals, findings);
-    }
-    for stmt in &block.stmts {
-        if let Stmt::Item(it) = stmt {
-            audit_items_blocking_in_async(
-                std::slice::from_ref(it),
-                skip_cfg_test,
-                fn_scope,
-                true,
-                findings,
-            );
-        }
     }
 }
 
@@ -409,7 +500,7 @@ pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAudi
     let mut findings = Vec::new();
 
     super::super::visit_impls(parsed, &mut |imp: &ItemImpl, _ctx| {
-        let Some(builder_name) = last_type_ident(&imp.self_ty) else {
+        let Some(builder_name) = last_type_ident(&imp.self_ty).map(ToString::to_string) else {
             return;
         };
         let Some((builder_key, &struct_line)) = option_builders.get_key_value(&builder_name) else {

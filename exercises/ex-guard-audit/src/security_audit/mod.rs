@@ -31,6 +31,7 @@ pub use ct_and_headers::{
 use ex_guard_kit::ast::{
     ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
 };
+use ex_guard_kit::shared::last_type_ident;
 pub use extra_guards::{
     audit_app_state_and_order_by, audit_primitive_policy_enums, audit_prod_panics,
     audit_stack_buf_zeroize, audit_ttl_store_hygiene,
@@ -186,8 +187,9 @@ pub fn audit_auth_extractor_encapsulation(parsed: &ParsedSource) -> Vec<Security
     let mut extractors: HashSet<String> = HashSet::new();
     visit_impls(parsed, &mut |imp, ctx| {
         if impl_is_from_request_parts(imp, ctx.aliases)
-            && let Some(name) = last_type_ident(&imp.self_ty)
+            && let Some(ident) = last_type_ident(&imp.self_ty)
         {
+            let name = ident.to_string();
             for cand in collect_alias_candidates(&name, ctx.aliases) {
                 extractors.insert(cand.to_owned());
             }
@@ -411,7 +413,7 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
     let mut type_aliases: HashMap<String, String> = HashMap::new();
     visit_type_aliases(parsed, &mut |ta, _ctx| {
         if let Some(target) = last_type_ident(&ta.ty) {
-            type_aliases.insert(ta.ident.to_string(), target);
+            type_aliases.insert(ta.ident.to_string(), target.to_string());
         }
     });
 
@@ -425,7 +427,8 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
             let is_deserialize = tr_name == "Deserialize"
                 || (trait_path.segments.len() == 1
                     && alias_resolves_to(&tr_name, "Deserialize", aliases));
-            if is_deserialize && let Some(ty_name) = last_type_ident(&imp.self_ty) {
+            if is_deserialize && let Some(ty_ident) = last_type_ident(&imp.self_ty) {
+                let ty_name = ty_ident.to_string();
                 let mut current: &str = &ty_name;
                 for _ in 0..8 {
                     if let Some(targets) = aliases.get(current) {
@@ -473,6 +476,45 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
             findings.push(SecurityAuditFinding {
                 audit: "security",
                 kind: "self_attesting_provenance_struct",
+                line: st.ident.span().start().line,
+                item_name: name,
+                detail,
+            });
+        }
+    });
+    findings
+}
+
+// ---------------------------------------------------------------------------
+// 6. Public Newtype tuple structs must keep their inner field private
+// ---------------------------------------------------------------------------
+
+/// يرفض البنى الصفّية العامة أحادية الحقل (Newtype) التي تكشف حقلها الداخلي (`pub`, `pub(crate)`, `pub(super)`).
+#[must_use]
+pub fn audit_newtype_privacy(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
+    let mut findings = Vec::new();
+    let opts = ex_guard_kit::ast::ItemWalkOptions::default().with_skip_cfg_test(true);
+    ex_guard_kit::ast::walk_expanded_items(parsed, opts, &mut |item, _ctx| {
+        let Item::Struct(st) = item else {
+            return;
+        };
+        if matches!(st.vis, Visibility::Inherited) {
+            return;
+        }
+        let Fields::Unnamed(unnamed) = &st.fields else {
+            return;
+        };
+        if unnamed.unnamed.len() != 1 {
+            return;
+        }
+        if !matches!(unnamed.unnamed[0].vis, Visibility::Inherited) {
+            let name = st.ident.to_string();
+            let detail = format!(
+                "newtype-privacy lint: public single-field tuple struct `{name}` exposes its inner field (must keep `Visibility::Inherited` so construction invariants cannot be bypassed)"
+            );
+            findings.push(SecurityAuditFinding {
+                audit: "newtype_privacy",
+                kind: "public_newtype_field",
                 line: st.ident.span().start().line,
                 item_name: name,
                 detail,

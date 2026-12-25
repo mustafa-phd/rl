@@ -12,9 +12,10 @@ use syn::{
     Stmt, Type, UseTree,
 };
 
-use super::{SecurityAuditFinding, last_type_ident};
+use super::SecurityAuditFinding;
 use ex_guard_kit::ast::ParsedSource;
 use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
+use ex_guard_kit::shared::last_type_ident;
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes
