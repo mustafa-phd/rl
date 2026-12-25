@@ -95,8 +95,8 @@ pub use frame::{
 };
 pub use hal::{DriverError, OutputPin, SpiDevice, TempSensor, pulse_reset};
 pub use mmio::{
-    AccessMode, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly, dma_fence,
-    wait_ready,
+    AccessMode, MmioWord, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly,
+    dma_fence, wait_ready,
 };
 pub use sandbox::{
     AuditArch, ENOSYS, LandlockRelPath, PathError, SYS_STATX, SeccompData, SeccompVerdict,

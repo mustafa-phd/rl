@@ -9,7 +9,31 @@ use core::marker::PhantomData;
 mod sealed {
     /// سمة داخلية خاصة تمنع أي حزمة خارجية من حقن وضع وصول مصطنع في `VolatileReg<T, M>`.
     pub trait Sealed {}
+    /// سمة داخلية خاصة تحصر عرض كلمات MMIO في الأنواع الصحيحة غير الموقّعة الصالحة لكل نمط بتّات.
+    pub trait SealedWord {}
+    impl SealedWord for u8 {}
+    impl SealedWord for u16 {}
+    impl SealedWord for u32 {}
+    impl SealedWord for u64 {}
 }
+
+/// سمة مختومة (`Sealed Trait`) تحصر أنواع كلمات السجلات في [`VolatileReg`]
+/// ضمن الأعداد الصحيحة غير الموقّعة (`u8`/`u16`/`u32`/`u64`) التي يكون كل نمط بتّات فيها صالحًا بلا فجوات قيم (`Niches`).
+///
+/// ```compile_fail,E0277
+/// use ex_10_nostd_mmio::{MmioWord, VolatileReg};
+///
+/// #[derive(Clone, Copy)]
+/// struct ForgedWord(u32);
+/// // ❌ خطأ ترجمة E0277: `MmioWord` مختومة عبر `mod sealed` الخاص ولا يمكن تنفيذها خارج الحزمة
+/// impl MmioWord for ForgedWord {}
+/// let _ = core::mem::size_of::<VolatileReg<ForgedWord>>();
+/// ```
+pub trait MmioWord: Copy + sealed::SealedWord {}
+impl MmioWord for u8 {}
+impl MmioWord for u16 {}
+impl MmioWord for u32 {}
+impl MmioWord for u64 {}
 
 /// سمة مختومة (`Sealed Trait`) تحصر أوضاع الوصول لسجلات MMIO في الأوضاع الشرعية فقط.
 ///
@@ -151,34 +175,43 @@ mod cell {
 /// // ❌ خطأ ترجمة E0599: `read` غير متاحة على سجل `WriteOnly`
 /// let _ = tx.read();
 /// ```
+///
+/// ويمنع استخدام أنواع ذات فجوات قيم (`Niches`) مثل `bool` ككلمة سجل MMIO:
+///
+/// ```compile_fail,E0277
+/// use ex_10_nostd_mmio::VolatileReg;
+///
+/// // ❌ خطأ ترجمة E0277: `bool` لا ينفّذ `MmioWord` المختومة لأن قراءة بتّات عتادية غير صالحة تُحدث UB
+/// let _bad: VolatileReg<bool> = VolatileReg::new(false);
+/// ```
 #[repr(transparent)]
-pub struct VolatileReg<T, M: AccessMode = ReadWrite> {
+pub struct VolatileReg<T: MmioWord, M: AccessMode = ReadWrite> {
     inner: cell::RegCell<T>,
     _mode: PhantomData<fn() -> M>,
 }
 
-impl<T: Copy> VolatileReg<T, ReadWrite> {
+impl<T: MmioWord> VolatileReg<T, ReadWrite> {
     /// يهيّئ سجلًا للقراءة والكتابة بقيمة ابتدائية.
     pub const fn new(init: T) -> Self {
         Self::with_mode(init)
     }
 }
 
-impl<T: Copy> VolatileReg<T, ReadOnly> {
+impl<T: MmioWord> VolatileReg<T, ReadOnly> {
     /// يهيّئ سجلًا للقراءة فقط (`ReadOnly`) بقيمة ابتدائية.
     pub const fn new_read_only(init: T) -> Self {
         Self::with_mode(init)
     }
 }
 
-impl<T: Copy> VolatileReg<T, WriteOnly> {
+impl<T: MmioWord> VolatileReg<T, WriteOnly> {
     /// يهيّئ سجلًا للكتابة فقط (`WriteOnly`) بقيمة ابتدائية.
     pub const fn new_write_only(init: T) -> Self {
         Self::with_mode(init)
     }
 }
 
-impl<T: Copy, M: AccessMode> VolatileReg<T, M> {
+impl<T: MmioWord, M: AccessMode> VolatileReg<T, M> {
     /// يهيّئ سجلًا بأي وضع وصول مختوم `M` بقيمة ابتدائية.
     pub const fn with_mode(init: T) -> Self {
         Self {
@@ -188,18 +221,18 @@ impl<T: Copy, M: AccessMode> VolatileReg<T, M> {
     }
 }
 
-impl<T: Copy, M: Readable> VolatileReg<T, M> {
+impl<T: MmioWord, M: Readable> VolatileReg<T, M> {
     /// اقرأ قيمة السجل بقراءة متطايرة (`volatile`) عبر مؤشّر `self.inner.get()`
     /// لمنع المحسّن من التخزين المؤقت أو دمج القراءات المتتالية.
     ///
-    /// عقد الأمان: `UnsafeCell<T>` يوفّر مؤشّرًا صالحًا ومُحاذًى لـ `T: Copy`
+    /// عقد الأمان: `UnsafeCell<T>` يوفّر مؤشّرًا صالحًا ومُحاذًى لـ `T: MmioWord`
     /// يجيز القراءة عبر `&self` دون سباق بيانات في الاستخدام أحادي الخيط أو المزامَن.
     pub fn read(&self) -> T {
         todo!("نفّذ القراءة المتطايرة من مؤشّر السجل داخل كتلة unsafe موثّقة بعقد SAFETY")
     }
 }
 
-impl<T: Copy, M: Writable> VolatileReg<T, M> {
+impl<T: MmioWord, M: Writable> VolatileReg<T, M> {
     /// اكتب `val` إلى السجل بكتابة متطايرة (`volatile`) عبر مؤشّر `self.inner.get()`
     /// لمنع حذف الكتابات المتكرّرة كـ Dead Store.
     ///
@@ -211,7 +244,7 @@ impl<T: Copy, M: Writable> VolatileReg<T, M> {
     }
 }
 
-impl<T: Copy, M: Readable + Writable> VolatileReg<T, M> {
+impl<T: MmioWord, M: Readable + Writable> VolatileReg<T, M> {
     /// نفّذ دورة قراءة-تعديل-كتابة (Read-Modify-Write) متطايرة دون استخدام `unsafe` مباشر:
     /// اقرأ القيمة الحالية عبر `self.read()`، مرّرها إلى `f`، ثم اكتب القيمة الناتجة عبر `self.write(...)`.
     #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]

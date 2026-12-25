@@ -23,8 +23,8 @@ pub const L4_PORTS_LEN: usize = 4;
 pub const TCP_MIN_HLEN: usize = 20;
 /// الحد الأدنى لطول ترويسة UDP بالبايت (RFC 768).
 pub const UDP_MIN_HLEN: usize = 8;
-/// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
-pub const ICMP_MIN_HLEN: usize = 4;
+/// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 بالبايت (RFC 792 / RFC 4443: 8 بايت).
+pub const ICMP_MIN_HLEN: usize = 8;
 /// الحد الأدنى لطول حمولة ARP لـ Ethernet/IPv4 (RFC 826: 28 بايت بعد ترويسة Ethernet/VLAN).
 pub const ARP_MIN_HLEN: usize = 28;
 pub const ETH_P_IPV4: u16 = 0x0800;
@@ -77,7 +77,7 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///        الشظية (`total_length - IHL * 4`) مضاعفًا موجبًا لـ `8` بايت (`> 0 && % 8 == 0`) وإلا `Drop`؛
 ///        أما `DF` (`0x4000`) والبتّ المحجوز مع `frag_offset == 0` فتُقبل طبيعيًا.
 ///      - **قائمة البروتوكولات البيضاء:** لغير `TCP`/`UDP` يُمرَّر `IPPROTO_ICMP` (`1`) فقط بشرط اكتمال
-///        `ICMP_MIN_HLEN = 4` بايت، وتُسقَط IPsec (`50`/`51`) والأنفاق (`4`/`41`/`47`) وأي بروتوكول آخر.
+///        `ICMP_MIN_HLEN = 8` بايت، وتُسقَط IPsec (`50`/`51`) والأنفاق (`4`/`41`/`47`) وأي بروتوكول آخر.
 ///    - **`ETH_P_IPV6`:** يشترط `IPV6_HLEN = 40` و`version == 6` و`offset + 40 + payload_length <= pkt.len()`،
 ///      مع قصّ تتبّع الامتدادات وتحليل L4 بهذه الشريحة فقط.
 ///      - **تتبّع الامتدادات (`MAX_IPV6_EXT_HEADERS = 4`):**
@@ -86,13 +86,14 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///          `segments_left > 0` مهما كان `routing_type` (بما يشمل `RH0` و`RH2` وأي نوع غير معروف)؛
 ///          تُمرَّر ترويسة التوجيه فقط عندما يكون `segments_left == 0`.
 ///        - `IPPROTO_DSTOPTS` (`60`): طول `(hdr_ext_len + 1) * 8`.
-///        - `IPPROTO_FRAGMENT` (`44`, طول `IPV6_FRAG_HLEN = 8`, `RFC 8200 §4.5`): تُرفَض كل شظية غير أولية
+///        - `IPPROTO_FRAGMENT` (`44`, طول `IPV6_FRAG_HLEN = 8`, `RFC 8200 §4.5`): يُسمح بترويسة `Fragment`
+///          واحدة على الأكثر في الحزمة ويُسقَط أي تكرار لها (`nh=44 -> 44`) فورًا. وتُرفَض كل شظية غير أولية
 ///          (`(frag[2..4] & 0xFFF8) != 0`). وعند الشظية الأولية مع `M = 1` (`0x0001`) يجب أن يكون طول
 ///          الحمولة المتبقية بعد ترويسة الشظية مضاعفًا موجبًا لـ `8` بايت (`> 0 && % 8 == 0`) وإلا `Drop`.
 ///        - يُسقَط أي امتداد مبتور أو تجاوز 4 ترويسات أو `ESP`/`AH` (`50`/`51`) أو امتدادات `RFC 7045`
 ///          (`135`/`139`/`140`) أو الأنفاق (`4`/`41`/`47`).
 ///      - **قائمة البروتوكولات البيضاء:** لغير `TCP`/`UDP` يُمرَّر `IPPROTO_ICMPV6` (`58`) فقط بشرط اكتمال
-///        `ICMP_MIN_HLEN = 4` بايت داخل `payload_length`.
+///        `ICMP_MIN_HLEN = 8` بايت داخل `payload_length`.
 /// 4. **الطبقة الرابعة (`L4` لـ `TCP`/`UDP`):**
 ///    - لا يكفي وجود `L4_PORTS_LEN = 4` بايت فقط؛ يجب اكتمال الحد الأدنى المعياري لترويسة البروتوكول داخل
 ///      حدود L3 المعلنة: `TCP_MIN_HLEN = 20` بايت لـ `TCP` (`RFC 9293`) و`UDP_MIN_HLEN = 8` بايت لـ `UDP`
@@ -101,8 +102,10 @@ pub const BLOCKED_PORTS: [u16; 2] = [23, 2323];
 ///      - في `TCP`: يجب أن يكون حقل `data_offset` (أعلى 4 بتّات من البايت 12 في ترويسة TCP) مساويًا لـ `5` على الأقل
 ///        (`data_offset >= 5`) وألا يتجاوز `data_offset * 4` الطول المتبقي من حزمة L3 (`data_offset * 4 <= remaining`)،
 ///        مع حساب محروس من الفيضان، وإلا `Drop`.
-///      - في `UDP`: يجب أن يكون حقل `length` (البايتان `4..6` في ترويسة UDP بترتيب Big-Endian) مساويًا لـ `8` على الأقل
-///        (`length >= 8`) وألا يتجاوز الطول المتبقي من حزمة L3 (`length <= remaining`)، وإلا `Drop`.
+///      - في `UDP`: حقل `length` (البايتان `4..6` في ترويسة UDP بترتيب Big-Endian) يعبّر عن طول رزمة UDP الكاملة:
+///        في الحزمة الكاملة أو الشظية الذرية (`MF = 0` / `M = 0`) يجب أن يحقّق `UDP_MIN_HLEN <= length <= remaining`؛
+///        أما في الشظية الأولية المتبوعة بشظايا (`MF = 1` أو `M = 1`) فيجب أن يتجاوز الطول المتبقي
+///        (`length > remaining`) وإلا `Drop`.
 ///    - يُطبَّق الحظر على منفذ الوجهة فقط (`dst_port` في البايتَين `2..4` من ترويسة L4) مقابل `BLOCKED_PORTS`.
 #[must_use = "يجب تنفيذ قرار مرشّح XDP (Pass/Drop) وعدم تجاهله"]
 #[expect(unused_variables, reason = "تمرين بداية غير محلول حتى يكمله المتعلّم")]
@@ -120,6 +123,7 @@ mod tests {
         match proto {
             IPPROTO_TCP => TCP_MIN_HLEN,
             IPPROTO_UDP => UDP_MIN_HLEN,
+            IPPROTO_ICMP | IPPROTO_ICMPV6 => ICMP_MIN_HLEN,
             _ => L4_PORTS_LEN,
         }
     }
@@ -532,11 +536,33 @@ mod tests {
             XdpAction::Drop
         );
 
-        let (mut mf_udp_aligned, len_mf_udp) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);
-        mf_udp_aligned[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        // RFC 768: الشظية الأولية لـ UDP (MF=1، remaining=8) تشترط udp_len > remaining وتطبّق BLOCKED_PORTS
+        let (mut mf_udp_pass, len_mf_udp_pass) = build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);
+        mf_udp_pass[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        mf_udp_pass[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6]
+            .copy_from_slice(&16u16.to_be_bytes());
         assert_eq!(
-            xdp_filter_packet(&mf_udp_aligned[..len_mf_udp]),
+            xdp_filter_packet(&mf_udp_pass[..len_mf_udp_pass]),
             XdpAction::Pass
+        );
+
+        let (mut mf_udp_drop, len_mf_udp_drop) =
+            build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 2323);
+        mf_udp_drop[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        mf_udp_drop[ETH_HLEN + IPV4_MIN_HLEN + 4..ETH_HLEN + IPV4_MIN_HLEN + 6]
+            .copy_from_slice(&16u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&mf_udp_drop[..len_mf_udp_drop]),
+            XdpAction::Drop
+        );
+
+        // شظية أولية شاذة لـ UDP (MF=1 لكن udp_len == remaining == 8) -> Drop
+        let (mut mf_udp_degenerate, len_mf_udp_deg) =
+            build_ipv4_packet(&[], 5, IPPROTO_UDP, 50000, 443);
+        mf_udp_degenerate[ETH_HLEN + 6..ETH_HLEN + 8].copy_from_slice(&0x2000u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&mf_udp_degenerate[..len_mf_udp_deg]),
+            XdpAction::Drop
         );
 
         // البتّ المحجوز فقط (0x8000، frag_offset == 0) لا يثير رفضًا خاطئًا
@@ -874,8 +900,8 @@ mod tests {
             assert_eq!(xdp_filter_packet(&vlan_frame), XdpAction::Drop);
         }
 
-        // 9) التحقق من الحد الأدنى لترويسة ICMP/ICMPv6 (ICMP_MIN_HLEN = 4 بايت): 0B أو 3B -> Drop
-        for short_icmp_len in [0usize, ICMP_MIN_HLEN - 1] {
+        // 9) التحقق من الحد الأدنى لترويسة ICMP/ICMPv6 (ICMP_MIN_HLEN = 8 بايت): 0B أو 4B أو 7B -> Drop
+        for short_icmp_len in [0usize, 4, ICMP_MIN_HLEN - 1] {
             let mut padded_icmpv4 = [0u8; 60];
             padded_icmpv4[12..14].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
             padded_icmpv4[14] = 0x45;
@@ -938,5 +964,59 @@ mod tests {
             443,
         );
         assert_eq!(xdp_filter_packet(&pkt_dup_hop[..len_lh2]), XdpAction::Drop);
+
+        // 12) RFC 768 + RFC 8200 §4.5: شظية IPv6 أولية لـ UDP (M=1) تقبل udp_len > remaining وترفض udp_len <= remaining
+        let frag_m1 = [0u8, 0, 0x00, 0x01, 0, 0, 0, 1];
+        let v6_udp_off = ETH_HLEN + IPV6_HLEN + IPV6_FRAG_HLEN;
+        let (mut v6_udp_mf_pass, len_v6_ump) =
+            build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_m1)], IPPROTO_UDP, 50000, 443);
+        v6_udp_mf_pass[v6_udp_off + 4..v6_udp_off + 6].copy_from_slice(&16u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&v6_udp_mf_pass[..len_v6_ump]),
+            XdpAction::Pass
+        );
+
+        let (mut v6_udp_mf_drop, len_v6_umd) =
+            build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_m1)], IPPROTO_UDP, 50000, 2323);
+        v6_udp_mf_drop[v6_udp_off + 4..v6_udp_off + 6].copy_from_slice(&16u16.to_be_bytes());
+        assert_eq!(
+            xdp_filter_packet(&v6_udp_mf_drop[..len_v6_umd]),
+            XdpAction::Drop
+        );
+
+        let (v6_udp_mf_deg, len_v6_umdeg) =
+            build_ipv6_with_exts(&[(IPPROTO_FRAGMENT, &frag_m1)], IPPROTO_UDP, 50000, 443);
+        assert_eq!(
+            xdp_filter_packet(&v6_udp_mf_deg[..len_v6_umdeg]),
+            XdpAction::Drop
+        );
+
+        // 13) RFC 8200 §4.5: رفض تكديس ترويستَي IPPROTO_FRAGMENT (nh=44 -> 44 -> 6 أو nh=44 -> 60 -> 44 -> 6)
+        let frag_atomic = [0u8, 0, 0x00, 0x00, 0, 0, 0, 1];
+        let (pkt_dup_frag, len_df1) = build_ipv6_with_exts(
+            &[
+                (IPPROTO_FRAGMENT, &frag_atomic),
+                (IPPROTO_FRAGMENT, &frag_atomic),
+            ],
+            IPPROTO_TCP,
+            50000,
+            443,
+        );
+        assert_eq!(xdp_filter_packet(&pkt_dup_frag[..len_df1]), XdpAction::Drop);
+
+        let (pkt_spaced_frag, len_df2) = build_ipv6_with_exts(
+            &[
+                (IPPROTO_FRAGMENT, &frag_atomic),
+                (IPPROTO_DSTOPTS, &ext8),
+                (IPPROTO_FRAGMENT, &frag_m1),
+            ],
+            IPPROTO_TCP,
+            50000,
+            443,
+        );
+        assert_eq!(
+            xdp_filter_packet(&pkt_spaced_frag[..len_df2]),
+            XdpAction::Drop
+        );
     }
 }
