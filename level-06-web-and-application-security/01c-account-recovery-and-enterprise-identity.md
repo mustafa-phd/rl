@@ -1,50 +1,71 @@
 # 6.1ج استرداد الحسابات والهوية المؤسسية (`Account Recovery`, `ActionTicket<K>` & `Enterprise M2M`)
 
-أقوى طبقة مصادقة (`Passkeys`/`MFA`) تسقط بالكامل إذا تركت بابًا خلفيًا ضعيفًا في **استرداد الحساب (`Account Recovery`)** أو **الروابط السحرية (`Magic Links`)** أو **خلط نطاق الرموز (`Token Purpose Confusion`)** أو **ربط الهويات المؤسسية (`mTLS`/`DPoP`/`SCIM`/`Remember-Me`/`(iss, sub)`)**؛ فالمهاجم يستهدف دائمًا أضعف مسار بديل يصل إلى الجلسة الصالحة.
+أقوى طبقة مصادقة (`Passkeys` و`MFA`) تسقط بالكامل إذا تركت بابًا خلفيًا ضعيفًا في **استرداد الحساب (`Account Recovery`)** أو **الروابط السحرية (`Magic Links`)** أو **خلط غرض الرموز (`Token Purpose Confusion`)** أو **هوية آلة-لآلة (`M2M` — Machine-to-Machine)**؛ فالمهاجم يستهدف دائمًا أضعف مسار بديل يصل إلى الجلسة.
 
-**خريطة الدرس:** نبدأ بشرح ثغرة خلط غرض الرمز (`Token Purpose Confusion`) وحلّها وقت الترجمة، ثم نبني نموذج `ActionTicket<K>` بسمة مغلقة وإبطال الجلسات، ثم نفصّل استرداد الحساب والروابط السحرية (`POST` و`CVE-2026-55075`)، ثم أنماط الهوية المؤسسية و`M2M` (`mTLS`، `DPoP`، `RFC 9207`، `Remember-Me`، `SCIM`، و`(iss, sub)`).
+**خريطة الدرس:** خادم `Axum` عامل لتأكيد الاسترداد على خطوتين (`GET` ثم `POST`) ← فصل أغراض الرموز بـ `ActionTicket<K>` وقت الترجمة ← إبطال التذكرة السابقة عند إعادة الإصدار (`Supersede`) ← استهلاك `MfaReset` ورفع `epoch` الجلسة ← ثغرات الاسترداد والروابط السحرية (`Host` و`CVE-2026-55075`) ← ملحق التحصين المتقدّم للهوية المؤسسية و`M2M`.
 
-> **حدود الملكية المعمارية في الدورة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) بتغطية **مسارات الاسترداد والدعوات والروابط السحرية وهوية `M2M`/المؤسسات**.
+- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **الحزمة المرجعية:** راجع `ScopedToken<S>` و`RecoveryService` ([`recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs)) و`RememberMeStore` ([`remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs)) و`OAuthMixUpGuard` ([`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs)).
+- **المختبر والأسرار:** راجع [`secret-primitives`](../examples/secret-primitives/src/lib.rs)، وطبّق تمارين المختبر في [`scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs) و[`session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
 
-- **الدروس المرتبطة:** مستخرجات `Axum`/`Tower` و`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API ومصفوفة أساليب الوصول السبعة في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية لـ `JOSE`/`PASETO`/`PKCE` في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
-- **الحزمة المرجعية:** راجع `ScopedToken<S>` و`RecoveryService` في [`src/modern_auth/recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs)، و`RememberMeStore` في [`src/modern_auth/remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs)، و`OAuthMixUpGuard` في [`src/modern_auth/oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs).
-- **مخزن التعمية والمختبر:** راجع `KeyedTtlStore<D, V>` (`KeyDomain` و`CtDigest32` مع `ZeroizeOnDrop`) في [`examples/ttl-store/src/keyed.rs`](../examples/ttl-store/src/keyed.rs)، وطبّق تمارين الاسترداد والجلسات في [`src/modern_auth/scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs) و[`src/modern_auth/session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
-- **نظافة الأسرار المشتركة (`secret-primitives`):** تعتمد `level-06-web-security` على [`examples/secret-primitives`](../examples/secret-primitives/src/lib.rs) لحماية رموز الاسترداد وبصماتها (`SecretString` و`CtDigest32` إلى جانب `MinLenSecret` و`SecretKeyBytes` و`SecretBuffer` و`OutboundNonce`/`InboundNonce`) بضمانات **`ZeroizeOnDrop`** وحجب `Debug` (`[REDACTED]`) والمقارنة ثابتة الزمن عبر **`ConstantTimeEq`**.
+## خادمك الأول لاسترداد الحساب بخطوتين في `Axum`
 
-## لماذا يُغلَق خلط غرض الرمز (`Token Purpose Confusion`) وقت الترجمة؟
-
-عندما يمثّل الخادم رمز الدعوة ورمز إعادة تعيين `MFA` كسلسلة نصية واحدة (`String`) داخل الجدول نفسه، يستطيع المهاجم أخذ رمز دعوة شرعي وتمريره لنقطة نهاية إعادة تعيين `MFA`. فصل الأغراض بنوعين مختلفين يمنع هذا الخلط قبل أن يعمل البرنامج أصلًا:
+بوابات أمن البريد الإلكتروني (مثل Microsoft Safe Links وProofpoint) تزور الروابط داخل الرسائل تلقائيًا بطلب `GET` لفحصها. إذا استهلك الخادم رمز الاسترداد على `GET`، أحرق الماسح الرابط قبل وصول المستخدم! لذلك يعرض `GET /recover` نموذج تأكيد فقط، بينما يستهلك `POST /recover` الرمز ذرّيًا مرة واحدة:
 
 ```rust
-struct InviteCode(u64);
-struct MfaResetCode(u64);
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use std::{collections::HashSet, sync::{Arc, Mutex}};
+use axum::{extract::State, http::{HeaderMap, StatusCode}, routing::get, Router};
 
-fn reset_mfa(code: MfaResetCode) -> u64 { code.0 }
+async fn confirm() -> &'static str { "confirm recovery via POST /recover" }
 
-let invite = InviteCode(7);
-let mfa = MfaResetCode(7);
-assert_eq!((invite.0, reset_mfa(mfa)), (7, 7)); // تمرير invite إلى reset_mfa خطأ ترجمة!
-println!("distinct token types verified: {}", invite.0);
-// distinct token types verified: 7
+async fn redeem(State(t): State<Arc<Mutex<HashSet<&'static str>>>>, h: HeaderMap) -> StatusCode {
+    let tok = h.get("x-recovery-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let ok = t.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
+    if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let st = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
+    let app = Router::new().route("/recover", get(confirm).post(redeem)).with_state(st);
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
 ```
 
-## مثال عملي
+إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
 
-قبل كتابة وحدة `ticket_auth`، ثبّت أربع قواعد معمارية وصياغية تمنع تزوير التذاكر أو إعادة استخدامها:
+```bash
+# 1) فحص بوابة البريد بطلب GET (لا يستهلك الرمز أبدًا):
+curl -i http://127.0.0.1:3000/recover
+# HTTP/1.1 200 OK
+# confirm recovery via POST /recover
 
-- **ختم الغرض (`mod sealed` + `pub struct InviteAccept(())`):** السمة المغلقة `sealed::Sealed` تمنع أي شيفرة خارجية من تعريف غرض تذكرة جديد، وحقل الوحدة الخاص `()` يمنع إنشاء `InviteAccept` أو `MfaReset` من خارج الوحدة مع بقاء الحجم `0` بايت.
-- **ربط الغرض دون ملكية (`PhantomData<fn() -> K>`):** يثبّت معامل النوع `K` داخل `ActionTicket<K>` بتباين طردي (`Covariant`) بلا `Drop Check` ودون تسريب قيود `!Send`/`!Sync`.
-- **إبطال الرمز النشط السابق (`Supersede`):** إصدار تذكرة جديدة للحساب نفسه ينقل التذكرة الحية السابقة فورًا إلى `consumed` حتى لا تتراكم روابط استرداد صالحة.
-- **رفع `epoch` الجلسة عند `MfaReset`:** زيادة `epoch` بـ `saturating_add(1)` تبطل جميع جلسات المهاجم القديمة فور إتمام الاسترداد.
+# 2) تأكيد المستخدم عبر POST (يستهلك الرمز لمرة واحدة ويُبطل الجلسات):
+curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
+# HTTP/1.1 200 OK
 
-### 1) ختم نوع التذكرة (`ActionTicket<K: TicketKind>`) داخل وحدة مغلقة
+# 3) محاولة إعادة استخدام الرمز نفسه:
+curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
+# HTTP/1.1 401 Unauthorized
+```
 
-نعرّف `ActionTicket<K>` داخل `mod ticket_auth` بحيث يفرض المترجم فصل `InviteAccept` عن `MfaReset` بصفر كلفة تشغيلية:
+الآن بعد أن حمينا مسار الاسترداد على مستوى `HTTP`، كيف نمنع مهاجمًا من أخذ رمز دعوة شرعي وتمريره إلى مسار إعادة تعيين `MFA`؟
+
+---
+
+## مثال عملي: منع خلط غرض الرمز (`Token Purpose Confusion`) عبر `ActionTicket<K>`
+
+عندما يخزّن الخادم رمز قبول الدعوة ورمز إعادة تعيين `MFA` كسلاسل نصية متشابهة (`String`) في الجدول نفسه، يستطيع المهاجم تمرير رمز الدعوة إلى نقطة نهاية إعادة تعيين `MFA` لتعطيل حماية الضحية.
+
+لإغلاق هذه الثغرة وقت الترجمة، نعرّف **`ActionTicket<K: TicketKind>`** داخل وحدة مغلقة `mod ticket_auth` بسمة مختومة (`mod sealed`)، ونوعي غرض صفريي الحجم بحقل خاص `()` (`InviteAccept(())` و`MfaReset(())`)، مع **`PhantomData<fn() -> K>`** لربط نوع الغرض بالهيكل دون ملكية:
 
 ```rust
 mod ticket_auth {
     use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
+    mod sealed {
+        pub trait Sealed {}
+    }
     pub trait TicketKind: sealed::Sealed {}
 
     pub struct InviteAccept(());
@@ -54,9 +75,14 @@ mod ticket_auth {
     impl TicketKind for InviteAccept {}
     impl TicketKind for MfaReset {}
 
-    pub struct ActionTicket<K: TicketKind> { account_id: u64, _kind: PhantomData<fn() -> K> }
+    pub struct ActionTicket<K: TicketKind> {
+        account_id: u64,
+        _kind: PhantomData<fn() -> K>,
+    }
     impl<K: TicketKind> ActionTicket<K> {
-        pub fn account_id(&self) -> u64 { self.account_id }
+        pub fn account_id(&self) -> u64 {
+            self.account_id
+        }
     }
     pub fn issue_invite(account_id: u64) -> ActionTicket<InviteAccept> {
         ActionTicket { account_id, _kind: PhantomData }
@@ -64,28 +90,62 @@ mod ticket_auth {
 }
 
 let inv = ticket_auth::issue_invite(7);
-assert_eq!((size_of::<ticket_auth::InviteAccept>(), size_of::<ticket_auth::MfaReset>()), (0, 0));
+assert_eq!(size_of::<ticket_auth::InviteAccept>(), 0);
+assert_eq!(size_of::<ticket_auth::MfaReset>(), 0);
 println!("sealed ActionTicket issued for account {}", inv.account_id());
 // sealed ActionTicket issued for account 7
 ```
 
-### 2) إبطال التذكرة السابقة تلقائيًا عند إعادة الإصدار (`Supersede`)
+### خطأ قريب (`Near-Miss`): تمرير تذكرة دعوة إلى مسار إعادة تعيين `MFA`
 
-عند طلب رابط استرداد جديد، يجب رفض أي `nonce` فارغ أو مستهلَك سابقًا أو مكرر، ثم نقل أي تذكرة نشطة سابقة للحساب نفسه إلى مجموعة `consumed` فورًا حتى لا يبقى رابط أقدم صالحًا:
+عندما يطلب مسار إعادة تعيين `MFA` النوع `ActionTicket<MfaReset>` تحديدًا، يوقف المترجم أي محاولة لتمرير `ActionTicket<InviteAccept>` بخطأ **`E0308`**:
+
+```rust
+use std::marker::PhantomData;
+
+struct InviteAccept;
+struct MfaReset;
+struct ActionTicket<K> {
+    _kind: PhantomData<fn() -> K>,
+}
+
+fn redeem_mfa_reset(_ticket: ActionTicket<MfaReset>) {}
+
+let invite_ticket: ActionTicket<InviteAccept> = ActionTicket { _kind: PhantomData };
+// ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
+redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`
+```
+
+**لماذا يفشل؟** لأن `ActionTicket<InviteAccept>` و`ActionTicket<MfaReset>` نوعان مختلفان وقت الترجمة، فيستحيل خلط أغراض الرموز داخل الشيفرة.
+
+---
+
+## 2. إبطال التذكرة النشطة السابقة عند إعادة الإصدار (`Supersede`)
+
+ماذا لو طلب مستخدم رابط استرداد مرتين متتاليتين؟ إذا بقيت التذكرة الأولى صالحة بعد إصدار الثانية، تتراكم روابط فعّالة في صندوق البريد وتتسع نافذة السرقة.
+
+لذلك ترفض دالة **`mint_ticket`** أي **`nonce`** (قيمة عشوائية فريدة لمرة واحدة) فارغ أو مستهلَك سابقًا، وتنقل أي تذكرة نشطة سابقة للحساب نفسه إلى مجموعة **`consumed`** فورًا:
 
 ```rust
 use std::collections::{HashMap, HashSet};
 
 fn mint_ticket(
-    live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>, aid: u64, nonce: &str,
+    live: &mut HashMap<u64, String>,
+    consumed: &mut HashSet<String>,
+    aid: u64,
+    nonce: &str,
 ) -> Result<String, &'static str> {
     let n = nonce.trim();
-    if n.is_empty() { return Err("empty nonce"); }
+    if n.is_empty() {
+        return Err("empty nonce");
+    }
     let id = format!("mfa:{aid}:{n}");
     if consumed.contains(&id) || live.get(&aid).is_some_and(|a| a == &id) {
         return Err("replayed or duplicate ticket");
     }
-    if let Some(prev) = live.insert(aid, id.clone()) { consumed.insert(prev); }
+    if let Some(prev) = live.insert(aid, id.clone()) {
+        consumed.insert(prev);
+    }
     Ok(id)
 }
 
@@ -97,135 +157,73 @@ println!("superseded {old} with {cur}");
 // superseded mfa:7:mfa-1 with mfa:7:mfa-2
 ```
 
-### 3) استهلاك تذكرة `MfaReset` ورفع `epoch` لإبطال الجلسات القديمة
+---
 
-عند صرف تذكرة إعادة تعيين `MFA`، نتحقق أنها ما زالت التذكرة الحية للحساب (فلا تُقبل التذاكر الملغاة أو المستبدَلة أو الأجنبية)، ثم نستهلكها ونرفع `epoch` الحساب لإسقاط جميع الجلسات السابقة:
+## 3. استهلاك تذكرة `MfaReset` ورفع `epoch` لإبطال كل الجلسات القديمة
+
+إذا غيّر الضحية كلمة مروره أو أعاد تعيين `MFA` بعد اختراق، وبقيت جلسات المهاجم القديمة أو رموز التحديث (`Refresh Tokens`) صالحة، يظل المهاجم داخل الحساب!
+
+لذلك نحتفظ لكل حساب بعدّاد جيل جلسات (**`epoch`**): عند استهلاك التذكرة الحية للحساب، نزيلها من `live` وننقلها إلى `consumed` ثم نرفع `epoch` عبر **`saturating_add(1)`** لتسقط جميع الجلسات الصادرة على الجيل السابق فورًا:
 
 ```rust
 use std::collections::{HashMap, HashSet};
 
 fn redeem_mfa(
-    live: &mut HashMap<u64, String>, consumed: &mut HashSet<String>, epoch: &mut HashMap<u64, u64>,
-    aid: u64, ticket_id: String,
+    live: &mut HashMap<u64, String>,
+    consumed: &mut HashSet<String>,
+    epoch: &mut HashMap<u64, u64>,
+    aid: u64,
+    ticket_id: String,
 ) -> Result<u64, &'static str> {
-    if !live.get(&aid).is_some_and(|cur| cur == &ticket_id) { return Err("revoked or unknown"); }
+    if !live.get(&aid).is_some_and(|cur| cur == &ticket_id) {
+        return Err("revoked or unknown");
+    }
     live.remove(&aid);
-    if !consumed.insert(ticket_id) { return Err("already redeemed"); }
+    if !consumed.insert(ticket_id) {
+        return Err("already redeemed");
+    }
     let ep = epoch.entry(aid).or_insert(1);
     *ep = ep.saturating_add(1);
     Ok(*ep)
 }
 
-let (mut live, mut consumed, mut epoch) = (HashMap::from([(7, "mfa:7:t2".into())]), HashSet::new(), HashMap::new());
-assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t1".into()), Err("revoked or unknown"));
+let mut live = HashMap::from([(7, "mfa:7:t2".into())]);
+let (mut consumed, mut epoch) = (HashSet::new(), HashMap::new());
+assert_eq!(
+    redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t1".into()),
+    Err("revoked or unknown"),
+);
 assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t2".into()), Ok(2));
 println!("session epoch bumped to {}", epoch[&7]);
 // session epoch bumped to 2
 ```
 
-**توقّع الخطأ القريب:** ماذا يحدث وقت الترجمة لو حاول مسار إعادة تعيين `MFA` قبول `ActionTicket<InviteAccept>` صادر لقبول دعوة؟
-
-### خطأ قريب (Near-Miss): خلط نطاق رموز الاسترداد (`Token Purpose Confusion`)
-
-عندما يحمل كل رمز نوع غرضه في `ActionTicket<K>`، يرفض المترجم تمرير تذكرة قبول دعوة (`InviteAccept`) إلى مسار إعادة تعيين `MFA`:
-
-```rust
-use std::marker::PhantomData;
-
-struct InviteAccept;
-struct MfaReset;
-struct ActionTicket<K> { _kind: PhantomData<fn() -> K> }
-
-fn redeem_mfa_reset(_ticket: ActionTicket<MfaReset>) {}
-
-let invite_ticket: ActionTicket<InviteAccept> = ActionTicket { _kind: PhantomData };
-// ❌ محاولة استغلال تذكرة قبول الدعوة لتنفيذ إعادة تعيين MFA!
-redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`, found `ActionTicket<InviteAccept>`
-```
-
-**لماذا يفشل؟** المترجم يرفض الكود بـ `E0308`؛ في الأنظمة التي تولّد رموزًا عشوائية أو `JWT` موحّدة وتخزّنها في جدول واحد دون حقل `purpose` مقيَّد صراحةً (أو دون فصل مفاتيح التوقيع لكل غرض)، يستطيع المهاجم أخذ رمز `Email Verification` أو `Magic Link` وتمريره إلى نقطة `/reset-password` لتغيير كلمة مرور الضحية.
-
 ---
 
-## تشريح استرداد الحسابات والروابط السحرية والهوية المؤسسية (`M2M`)
+## 4. ثغرات استرداد الحساب والروابط السحرية والدعوات
 
-### 1. استرداد الحساب وإعادة تعيين كلمة المرور (`Account Recovery`)
+إلى جانب فصل الأغراض ورفع `epoch`، تتركّز أخطر ثغرات الاسترداد في أربع نقاط محددة:
 
-- **تسميم ترويسة `Host` / `X-Forwarded-Host` (`Host Header Poisoning`):** عند توليد رابط الاسترداد ديناميكيًا من ترويسة الطلب (`format!("https://{host}/reset?token={tok}")`)، يرسل المهاجم `Host: attacker.example` لبريد الضحية؛ فور نقر الضحية، يُرسل الرمز السري مباشرة إلى خادم المهاجم. **الدفاع:** بناء الروابط حصرًا من ثابت إعدادات (`CANONICAL_PUBLIC_ORIGIN`) وتجاهل `Host`/`X-Forwarded-Host` تمامًا.
-- **رموز غير أحادية الاستخدام أو طويلة العمر:** رمز استرداد يبقى صالحًا 24 ساعة أو لا يُبطل بعد الاستخدام يوسّع نافذة الاستيلاء. **الدفاع:** إنتروبيا `256-bit` (`CSPRNG`)، تخزين تجزئة `SHA-256` للرمز في القاعدة لا النص الخام، TTL قصير (10–15 دقيقة)، إبطال فوري عند أول استخدام أو عند طلب رمز جديد.
-- **إغفال إبطال الجلسات ورموز التحديث (`Session & Refresh Token Invalidation`):** إذا غيّر الضحية كلمة مروره بعد اختراق، وبقيت جلسات المهاجم و`Refresh Tokens` صالحة، يظل المهاجم داخل الحساب! **الدفاع:** رفع `session_version` للمستخدم وإبطال كافة `Refresh Tokens` وجلسات الأجهزة النشطة ذرّيًا داخل نفس معاملة تحديث كلمة المرور.
-- **خلط غرض الرمز (`Token Purpose / Domain Confusion`):** استخدام نفس مولّد الرموز أو نفس مفتاح توقيع `JWT` لـ `email_verify` و`magic_link` و`password_reset`. **الدفاع:** فصل نطاق صريح (`purpose` / `aud` + بادئة نوعية ومفاتيح مشتقة منفصلة بـ `HKDF` + فرض `Typestate` كما في المثال العملي).
-
-### 2. الروابط السحرية، التحقق من البريد، والدعوات (`Magic Links`, `Email Verification` & `Invites`)
-
-- **استهلاك الماسحات الأمنية لروابط `GET` (`Email Scanner Pre-fetching`):**
-  - **آلية المشكلة:** بوابات أمن البريد (Microsoft Defender Safe Links، Proofpoint، Mimecast) تزور الروابط داخل الرسائل تلقائيًا بطلب `GET` لفحصها؛ إذا كان الرابط السحري أو رابط التفعيل يُنفّذ تسجيل الدخول أو يستهلك الرمز على `GET`، يُبطل الماسح الرابط قبل أن يفتحه المستخدم (أو يفتح جلسة داخل صندوق فحص).
-  - **الدفاع:** صفحة `GET` تعرض زر تأكيد فقط ولا تغيّر الحالة، وتنفيذ الاستهلاك وإنشاء الجلسة يحدث حصرًا عبر طلب **`POST`** محمي برمز `CSRF` (نموذج التفعيل ثنائي الخطوات).
-- **خطأ تفسير `email_verified` كسلسلة نصية صادقة (`CVE-2026-55075`):** عند استقبال حقل `email_verified` من مزوّد هوية خارجي أو مدخل JSON ضعيف التنميط كسلسلة `"false"` بدل `bool`، فإن التحويل المتساهل (`truthy` في لغات ديناميكية أو محلّل مخصّص) يُقيّم أي سلسلة غير فارغة — بما فيها `"false"` — على أنها `true`! **الدفاع في Rust:** تنميط صارم (`email_verified: bool` مع `serde` بدون محوّل string-to-bool، ورفض أي نوع غير `bool` صريحًا).
-- **سباق تبديل البريد الإلكتروني (`Email Swap / Race Condition`):** يبدأ المهاجم تغيير البريد إلى بريد الضحية أو يرسل طلبين متزامنين لتبديل البريد والتحقق منه فيرتبط رمز التحقق بالبريد الجديد غير المُثبت. **الدفاع:** تخزين `(pending_email, token_hash, expires_at)` مقترنًا بالبريد المستهدَف بالذات داخل معاملة `SERIALIZABLE` أو قفل صف `SELECT ... FOR UPDATE`، وإلغاء أي رمز معلّق عند بدء طلب تغيير جديد.
-- **اختطاف الدعوات (`Invite Hijacking`):**
-  1. تسجيل مسبق لبريد غير موثّق (`victim@corp.com`) قبل وصول دعوة المنظمة، ثم قبول الدعوة تلقائيًا للحساب الذي يتحكم به المهاجم.
-  2. تسريب رمز دعوة قابل للتخمين أو غير مقترن ببريد المدعو، مما يسمح لأي حساب آخر بقبولها والانضمام للمنظمة.
-  - **الدفاع:** ربط رمز الدعوة تشفيريًا ببريد المدعو المطبَّع (`CanonicalSubjectId`) و`tenant_id` والدور، واشتراط إثبات ملكية البريد (أو مصادقة `OIDC/SAML` موثّقة) قبل تفعيل العضوية.
-
-### 3. أنماط الهوية المؤسسية و`M2M` (`Enterprise & Machine-to-Machine Identity`)
-
-#### أ. مفاتيح `API Keys` والرموز المقترنة بالمرسِل (`mTLS` و`DPoP`)
-
-- **تصميم مفاتيح `API Keys` الاحترافي** (المعمارية الكاملة بست ركائز وتنفيذها في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)):
-  1. **بادئة وهيكلة ثلاثية (`sk_live_<key_id>_<secret>`):** تمكّن الماسحات الآلية (`GitHub Secret Scanning` / `gitleaks`) من كشف التسريب وإبطاله تلقائيًا، وتتيح البحث المفهرس بـ `key_id` دون كشف السرّ.
-  2. **إنتروبيا عالية:** `>= 256` بت من `CSPRNG`؛ يُعرض المفتاح الخام للمستخدم **مرة واحدة فقط عند الإنشاء**.
-  3. **تخزين مفتاحي مؤطَّر والتحقق `MAC-First`:** لا تخزّن السرّ الخام ولا تكتفِ بـ `SHA-256` عارٍ؛ خزّن **`HMAC-SHA256(server_pepper, PAE([env_prefix, key_id, secret]))`** داخل `Zeroizing<Vec<u8>>` لمنع غموض اللصق، وتحقّق من الـ **`MAC` أولًا بزمن ثابت (`subtle::ConstantTimeEq`) قبل** فحص `revoked` أو `expires_at` أو `scopes` لمنع كاشف الحالة (`State Oracle`).
-  4. **أقل صلاحية والتدوير:** ربط كل مفتاح بـ **Scopes** دقيقة وتاريخ انتهاء (`expires_at`) مع نافذة تداخل (`Dual-Active Rotation`) للتدوير بلا توقّف.
-- **رموز مقترنة بالمرسِل (`Sender-Constrained Tokens`: `mTLS` و`DPoP — RFC 9449`)** (راجع تشريح البنية السلكية والتحقق الكامل في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) ومصفوفة المقارنة والتكامل في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)):
-  - **`mTLS` (`RFC 8705`):** ربط الرمز ببصمة شهادة العميل `cnf.x5t#S256` على مستوى TLS لاتصالات خدمة-لخدمة (`M2M`).
-  - **`DPoP` (`RFC 9449`):** إثبات حيازة مفتاح خاص غير قابل للتصدير (`WebCrypto`/`TPM`) عبر ترويسة `DPoP` الموقَّعة وربطها ببصمة `cnf.jkt` داخل رمز الوصول، فلا يعمل الرمز المسروق دون المفتاح الخاص.
-
-#### ب. خلط مزوّدي `OAuth` و`Login CSRF` وآلية «تذكّرني» (`Remember-Me`)
-
-- **هجوم خلط مزوّدي `OAuth` و`Login CSRF` (`OAuth Mix-Up` و`RFC 9207`):**
-  - **آلية الهجوم:** في تطبيق يدعم عدة مزوّدي هوية (`IdP A` موثوق و`IdP B` مخترَق أو خبيث)، يخدع المهاجم العميل ليبدأ التدفق عند `IdP B` لكنه يغيّر وجهة البدء إلى `IdP A`؛ يعود الضحية بـ `authorization code` من `IdP A` فيرسله العميل بالخطأ إلى `token endpoint` الخاص بـ `IdP B` فيسرق المهاجم الرمز! ودون ربط `state` بمعرّف جلسة المتصفح، يمكن للمهاجم حقن استدعاء `callback` بحسابه في جلسة الضحية (`Login CSRF`).
-  - **الدفاع ضد خلط مزوّدي `OAuth`:** اربط `state` الفريد على الخادم بكلٍّ من `session_id` و`expected_issuer` المحقَّق وفق `RFC 8414` (رفض `http://` و`userinfo` و`?` و`#` ومحارف التحكم)، واستهلك `state` ذرّيًا لمرة واحدة **حتى عند الفشل**، ثم قارن `session_id` **بزمن ثابت (`Constant-Time`)** وطابق `iss` حرفيًا (`RFC 9207`).
-  - **تطبيق المصدِر المختوم ببيانات مخزّنة مسبقًا (`HttpsIssuer`):** يعتمد `OAuthMixUpGuard` في [`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs) على `HttpsIssuer` في [`authority-primitives`](../examples/authority-primitives/) الذي يحلّل المضيف والمنفذ والمسار **مرة واحدة عند البناء** ويخزّن حدود البايتات، فتعمل `authority()` و `path()` بزمن `O(1)` وبصفر تخصيص وبلا أي `.expect()` قد يُهلِع الخادم.
-- **آلية «تذكّرني» (`Remember-Me`: `Selector + Hashed Validator`):**
-  - تخزين كوكي بالشكل `selector:validator` (حيث `selector` عشوائي 128-bit للبحث المفهرس في القاعدة، و`validator` عشوائي 256-bit يُخزَّن في القاعدة كتجزئة `SHA-256` فقط).
-  - عند الدخول، نبحث بـ `selector` ثم نقارن `SHA-256(provided_validator)` بالمخزَّن بـ **مقارنة ثابتة الزمن (`Constant-Time`)**؛ عند النجاح نُدوّر `validator` فورًا.
-  - **كشف السرقة (`Theft Detection`):** إذا تطابق `selector` لكن `validator` لم يطابق (لأن المهاجم أو الضحية دوّره مسبقًا)، نعتبر السلسلة مخترَقة فنُبطل **كافة** جلسات «تذكّرني» لهذا المستخدم وننبهه فورًا.
-
-#### ج. التزويد المؤسسي (`SCIM 2.0`) وانتحال المدير (`Admin Impersonation`)
-
-- **أمن التزويد المؤسسي (`SCIM 2.0`):**
-  - **تأخّر إلغاء التزويد (`Deprovisioning Lag`):** بقاء جلسات الموظف المقال أو مفاتيح API الخاصة به نشطة ساعات أو أيامًا بعد تعطيله في `Okta`/`Entra ID`. **الدفاع:** معالجة `PATCH /Users/{id} {active: false}` بإبطال فوري للجلسات و`Refresh Tokens` و`API Keys` الشخصية.
-  - **تصعيد الصلاحيات عبر `SCIM`:** ثقة عمياء بحقول `roles`/`groups` أو السماح لمفتاح `SCIM` لمستأجر بتعديل مستخدمي مستأجر آخر. **الدفاع:** عزل `tenant_id` صارم لكل رمز `SCIM` ومنع `SCIM` من منح صلاحية `Platform Super-Admin`.
-- **انتحال المدير (`Admin Impersonation / Login-As`):** لدعم العملاء بأمان دون كسر المساءلة:
-  1. **سجل تدقيق ثنائي الفاعل (`Dual-Principal Audit Trail`):** تسجيل `(actor_admin_id, subject_user_id, ticket_id, reason)` في كل عملية (تُقابل `act` claim في `RFC 8693`).
-  2. **عمر قصير جدًا (`Short TTL`):** 15–30 دقيقة بلا تجديد تلقائي.
-  3. **منع تصعيد الصلاحيات (`No Privilege Escalation`):** لا يُسمح لموظف دعم بانتحال `Super-Admin` أو تعديل إعدادات `MFA`/كلمة المرور/مفاتيح API الخاصة بالضحية.
-  4. **إعادة مصادقة `MFA` حديثة (`Step-Up Auth`):** إلزام المدير بإثبات `WebAuthn/UV` حديث قبل بدء الانتحال، مع شريط مرئي واضح وزر خروج فوري.
-
-#### د. أدلّة الهوية المؤسسية (`Kerberos`, `LDAP`, `NTLM`) وربط الحسابات
-
-- **مخاطر أدلّة الهوية المؤسسية (`Kerberos`, `LDAP`, `NTLM`):**
-  - **`NTLM` (`Pass-the-Hash` و`NTLM Relay`):** `NTLM` يعتمد على تحدّي-استجابة بتجزئة `NT Hash` غير المملَّحة؛ سرقة التجزئة تكفي للمصادقة مباشرة (`Pass-the-Hash`)، وغياب توقيع القناة يسمح بإعادة توجيه المصادقة إلى خوادم أخرى (`NTLM Relay` نحو `LDAP`/`SMB`/`ADCS`). **الدفاع:** تعطيل `NTLM` لصالح `Kerberos`، وفرض `SMB Signing` و`LDAP Signing + Channel Binding (EPA)`.
-  - **`Kerberos` (`Kerberoasting` و`Golden/Silver Ticket`):** استخراج تذاكر `TGS` لحسابات خدمات ذات كلمات مرور ضعيفة وكسرها دون اتصال (`Kerberoasting`). **الدفاع:** استخدام `gMSA` (حسابات خدمات مدارة بكلمات مرور 240 بايت تدور تلقائيًا)، وتفعيل `AES-256` فقط وتعطيل `RC4`، وحماية حساب `krbtgt` وتدويره دوريًا.
-  - **`LDAP`:** فرض `LDAPS` (`TLS 1.3`) أو `StartTLS` مع التحقق من الشهادة، ورفض `Anonymous Bind` و`Unauthenticated Bind` (كلمة مرور فارغة)، وتمرير معاملات البحث عبر تهريب `RFC 4515` لمنع `LDAP Injection`.
-- **ربط الحسابات (`Account Linking`) عبر `(iss, sub)` فقط** (كما فصّلناه في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)): معرّف الهوية الوحيد الثابت في `OIDC` هو الثنائية **`(iss, sub)`** (لأن `sub` فريد داخل `iss` واحد فقط). لا تربط حسابات المستخدمين أبدًا بناءً على `email` غير موثّق أو قابل لإعادة التخصيص في المؤسسات (عند استقالة موظف وإعادة منح بريده لموظف جديد، يرث الجديد حساب القديم إذا كان الربط بالبريد!).
+- **تسميم ترويسة `Host` (`Host Header Poisoning`):** بناء رابط الاسترداد من ترويسة `Host` أو `X-Forwarded-Host` يسمح للمهاجم بإرسال `Host: attacker.example` فتصل تذكرة الضحية إلى خادمه. **الدفاع:** ابنِ الروابط حصرًا من ثابت إعدادات (`CANONICAL_PUBLIC_ORIGIN`) وتجاهل الترويسة.
+- **عمر الرمز وتخزينه:** ولّد الرمز بـ `256-bit CSPRNG`، خزّن تجزئة `SHA-256` فقط لا النص الخام، وقيّده بمهلة قصيرة (`10–15` دقيقة).
+- **خطأ تفسير `email_verified` (`CVE-2026-55075`):** إذا وصل الحقل `"false"` كسلسلة نصية إلى محلّل متساهل (`truthy`)، يُقيَّم كـ `true`! في Rust نستخدم تنميطًا صارمًا (`email_verified: bool` في `serde`) يرفض أي سلسلة نصية.
+- **سباق تبديل البريد واختطاف الدعوات (`Invite Hijacking`):** اربط رمز الدعوة تشفيريًا بـ `CanonicalSubjectId` و`tenant_id` والدور، واشترط إثبات ملكية البريد داخل معاملة مقفلة (`SELECT ... FOR UPDATE`).
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا ينهار الأمن عند ترك مسار استرداد ضعيف؟** لأن أمان المصادقة يتبع قاعدة **الحلقة الأضعف (Weakest-Link Principle)**؛ وجود `Passkeys` بأعلى معايير `FIDO2` لا يمنع الاستيلاء على الحساب إذا كان رابط إعادة تعيين كلمة المرور يسمح بـ `Host Header Poisoning` أو يستهلك الرمز على `GET` أو لا يُبطل الجلسات القائمة بعد التغيير.
-- **أين تتوقف ضمانات `Typestate` في Rust؟** تضمن Rust استحالة خلط `ActionTicket<InviteAccept>` مع `ActionTicket<MfaReset>` داخل الذاكرة، لكنها **لا تمنع** تسريب الرمز إذا سُجّل في `tracing`/Access Logs عبر معامل استعلام `GET ?token=...` أو أُرسل عبر قناة غير مشفّرة.
+- **لماذا ينهار الأمن عند ترك مسار استرداد ضعيف؟** لأن المصادقة تتبع قاعدة **الحلقة الأضعف**: أقوى `Passkeys` لا تحمي الحساب إذا سمح رابط الاسترداد بـ `Host Header Poisoning` أو استُهلك على `GET` أو لم يُبطل الجلسات القديمة.
+- **أين تتوقف ضمانات `Typestate` في Rust؟** تمنع `ActionTicket<K>` خلط الأغراض داخل الذاكرة، لكنها لا تمنع تسريب الرمز إذا أُرسل في معامل استعلام `GET ?token=...` وسُجّل في سجلات الوكيل العكسي (`Access Logs`).
 
 ## خطأ شائع
 
-> **الخطأ:** تخزين رمز `Remember-Me` و`API Key` كنص خام في قاعدة البيانات والبحث عنه بالمساواة النصية في SQL، أو ربط حسابات `OIDC` بالبريد الإلكتروني بدل الثنائية `(iss, sub)`.
-> **التصحيح:** استخدم نمط **`Selector + Hashed Validator`** مع مقارنة ثابتة الزمن وتدوير فوري وكشف سرقة لـ `Remember-Me`، وخزّن مفاتيح API ببصمة **`HMAC-SHA256(pepper, PAE(...))`** مع تحقق **`MAC-First`**، واربط الهويات المؤسسية حصرًا بثنائية `(iss, sub)`.
+> **الخطأ:** تخزين رمز `Remember-Me` أو `API Key` كنص خام في قاعدة البيانات والبحث عنه بالمساواة النصية في SQL، أو ربط حسابات `OIDC` بالبريد الإلكتروني بدل الثنائية `(iss, sub)`.
+> **التصحيح:** استخدم نمط **`Selector + Hashed Validator`** مع مقارنة ثابتة الزمن وكشف السرقة لـ `Remember-Me`، وخزّن مفاتيح API ببصمة `HMAC-SHA256(pepper, PAE(...))`، واربط الهويات بثنائية `(iss, sub)`.
 
 ## توقّع النتيجة
 
-ماذا سيحدث عند تمرير حقل `email_verified` بقيمة `"false"` (سلسلة نصية كما في `CVE-2026-55075`) إلى محلّل متساهل (`truthy`) مقابل محلّل صارم يقبل القيم المنطقية `bool` فقط؟
+ماذا يطبع البرنامج التالي عند تمرير `email_verified` كسلسلة `"false"` (كما في `CVE-2026-55075`) إلى محلّل متساهل (`truthy`) مقابل محلّل صارم يقبل `bool` فقط؟
 
 ```rust
 enum JsonVal<'a> {
@@ -236,8 +234,7 @@ enum JsonVal<'a> {
 fn is_verified_naive(val: &JsonVal<'_>) -> bool {
     match val {
         JsonVal::Bool(b) => *b,
-        // سلوك شبيه بالتقييم المتساهل (truthy): أي سلسلة غير فارغة تُعامل كـ true!
-        JsonVal::Str(s) => !s.is_empty(),
+        JsonVal::Str(s) => !s.is_empty(), // تقييم متساهل: أي سلسلة غير فارغة = true!
     }
 }
 
@@ -257,7 +254,7 @@ println!(
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`str_false: naive=true strict=false | bool_true: strict=true`**؛ لأن السلسلة `"false"` غير فارغة، فتُعامل كقيمة صادقة (`truthy`) في التحليل المتساهل، مما يسمح بربط حساب أو تجاوز التحقق من البريد لبريد غير موثّق (`CVE-2026-55075`). التحليل الصارم بـ `matches!(val, JsonVal::Bool(true))` (أو حقل `email_verified: bool` في `serde`) يرفض أي تمثيل نصي ويغلق الثغرة جذريًا.
+سيطبع **`str_false: naive=true strict=false | bool_true: strict=true`**؛ لأن السلسلة `"false"` غير فارغة فتُعامل كـ `true` في التحليل المتساهل، بينما يرفض `matches!(val, JsonVal::Bool(true))` أي تمثيل نصي ويغلق الثغرة جذريًا.
 </details>
 
 ## تحدي
@@ -265,53 +262,36 @@ println!(
 ابنِ هيكل `DeviceTokenVault` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
 1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:` (`0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E`).
 2. يرفض في `register_device` أي مكون مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
-3. في `rotate_or_revoke`: يرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
+3. في `rotate_or_revoke`: يتحقق أولًا من صلاحية `selector` و`validator` و`next_validator` عبر `ok_part`، ويرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
 
 <details><summary>الحل المقترح</summary>
-
-نبدأ أولًا بفحص قائمة السماح `ok_part` وفق `RFC 6265 §4.1.1` (باستثناء `:` المستخدم كفاصل بين `selector` و`validator`) لمنع حقن الكوكي:
-
-```rust
-fn ok_part(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
-}
-
-assert!(ok_part("sel_1"));
-assert!(!ok_part("bad:sel") && !ok_part(""));
-```
-
-بعد ذلك نبني `DeviceTokenVault` بحيث يخزّن بصمة `validator` فقط لا النص الخام.
-وعند استدعاء `rotate_or_revoke`، إذا تطابق `selector` وفشل `validator` نُبطل جميع جلسات المستخدم ونُعيد `TheftDetected(uid)`.
-كما نرفض إعادة تدوير نفس الـ `validator` (`ValidatorReused`) قبل تحديث البصمة الجديدة:
 
 ```rust
 use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
 
+fn ok_part(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| {
+        matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
+    })
+}
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-struct DeviceTokenVault {
-    // في الإنتاج استخدم SHA-256 / HMAC-SHA256؛ هنا نستخدم SipHash-1-3 بمفتاح عشوائي من std للتوضيح
-    hasher_state: RandomState,
-    entries: HashMap<String, (u64, u64)>,
-}
-
+struct DeviceTokenVault { hasher: RandomState, entries: HashMap<String, (u64, u64)> }
 impl DeviceTokenVault {
-    fn new() -> Self { Self { hasher_state: RandomState::new(), entries: HashMap::new() } }
+    fn new() -> Self { Self { hasher: RandomState::new(), entries: HashMap::new() } }
     fn digest(&self, v: &str) -> u64 {
-        let mut h = self.hasher_state.build_hasher();
+        let mut h = self.hasher.build_hasher();
         h.write(v.as_bytes());
         h.finish()
     }
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
-        if sel.is_empty() || sel.contains(':') || val.is_empty() || self.entries.contains_key(sel) {
-            return Err("invalid");
-        }
+        if !ok_part(sel) || !ok_part(val) || self.entries.contains_key(sel) { return Err("bad"); }
         self.entries.insert(sel.into(), (uid, self.digest(val)));
         Ok(())
     }
     fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
+        if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
         let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
         if std::hint::black_box(stored ^ self.digest(val)) != 0 {
             self.entries.retain(|_, (u, _)| *u != uid);
@@ -323,9 +303,10 @@ impl DeviceTokenVault {
         RotateResult::Authenticated(uid)
     }
 }
-
 let mut v = DeviceTokenVault::new();
-assert!(v.register_device(42, "bad:sel", "v1").is_err() && v.register_device(42, "s1", "v1").is_ok());
+assert!(v.register_device(42, "bad:sel", "v1").is_err());
+assert!(v.register_device(42, "s1", "b v").is_err() && v.register_device(42, "s1", "v1").is_ok());
+assert_eq!(v.rotate_or_revoke("s1", "v1", "bad;next"), RotateResult::Invalid);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
@@ -337,8 +318,30 @@ println!("DeviceTokenVault verified");
 
 ---
 
-- افصل نطاق رموز الاسترداد بالأنواع (`ActionTicket<K>`) مع إبطال أي رمز نشط سابق عند إعادة الإصدار ورفض المعرّفات المكرّرة أو المستهلَكة أو الأجنبية، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات و`Refresh Tokens` عند تغيير كلمة المرور.
-- استخدم تأكيدًا ثنائي الخطوات بـ `POST` للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool` ضد `CVE-2026-55075`، وربط الدعوات بالبريد المطبَّع (`CanonicalSubjectId`) و`tenant_id`.
-- اربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` (وربط `state` بـ `session_id` بزمن ثابت لصد `Login CSRF`)، و`Remember-Me` بقائمة سماح `cookie-octet` وكشف السرقة، وتدقيق ثنائي الفاعل لانتحال المدير (`RFC 8693`).
+## ملحق: التحصين المتقدّم للهوية المؤسسية و`M2M` (Enterprise Hardening Appendix)
+
+بعد إتقان استرداد الحساب وفصل الأغراض أعلاه، يجمع هذا الملحق ضوابط الهوية المؤسسية واتصالات خدمة-لخدمة (`M2M`) في الإنتاج:
+
+### 1. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (`mTLS` و`DPoP`)
+
+- **مفاتيح `API Keys`:** اعتمد بادئة ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وخزّن **`HMAC-SHA256(pepper, PAE(...))`** داخل `Zeroizing<Vec<u8>>` مع تحقق **`MAC-First`** قبل فحص `revoked` أو `expires_at` (راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).
+- **`mTLS` (`RFC 8705`) و`DPoP` (`RFC 9449`):** اربط رموز `M2M` ببصمة شهادة العميل (`cnf.x5t#S256`) أو بإثبات حيازة مفتاح خاص (`cnf.jkt`) فلا ينفع الرمز المسروق من جهاز آخر (راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
+
+### 2. خلط مزوّدي `OAuth` (`RFC 9207`) وآلية «تذكّرني» (`Remember-Me`)
+
+- **`OAuth Mix-Up` و`Login CSRF`:** اربط `state` الفريد بـ `session_id` وبمُصدِر موثَّق (`HttpsIssuer` في `authority-primitives`)، واستهلك `state` ذرّيًا حتى عند الفشل، وقارن `session_id` بزمن ثابت وطابق `iss` حرفيًا (`RFC 9207`).
+- **`Remember-Me` (`Selector + Hashed Validator`):** ابحث بـ `selector` (`128-bit`) وقارن `SHA-256(validator)` (`256-bit`) بزمن ثابت ودوّره فورًا؛ وإذا طابق `selector` وفشل `validator` فأبطل كل جلسات المستخدم.
+
+### 3. `SCIM 2.0` وانتحال المدير (`RFC 8693`) وأدلّة `Kerberos`/`LDAP`/`NTLM`
+
+- **`SCIM 2.0`:** عالج `PATCH /Users/{id} {active: false}` بإبطال فوري للجلسات ومفاتيح API، واعزل كل رمز `SCIM` بـ `tenant_id` ومنعه من منح `Super-Admin`.
+- **انتحال المدير (`Admin Impersonation`):** سجّل تدقيقًا ثنائي الفاعل `(actor_admin_id, subject_user_id, ticket_id, reason)` (`RFC 8693`) بعمر `15–30` دقيقة واشتراط `WebAuthn/UV` حديث ومنع تعديل `MFA` أو كلمة مرور الضحية.
+- **أدلّة المؤسسة وربط `(iss, sub)`:** عطّل `NTLM` لصالح `Kerberos` (`AES-256` و`gMSA`)، وافرض `LDAPS` (`TLS 1.3`) مع تهريب `RFC 4515`، واربط حسابات `OIDC` بثنائية **`(iss, sub)`** فقط لا بالبريد القابل لإعادة التخصيص.
+
+---
+
+- افصل نطاق رموز الاسترداد بالأنواع (`ActionTicket<K>`) مع إبطال التذكرة السابقة عند إعادة الإصدار، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات برفع `epoch` عند تغيير كلمة المرور أو `MFA`.
+- استخدم تأكيدًا ثنائي الخطوات (`GET` للعرض ثم `POST` للاستهلاك) للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool` ضد `CVE-2026-55075`.
+- اربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` و`Remember-Me` بقائمة سماح `cookie-octet` وكشف السرقة وتدقيق ثنائي الفاعل لانتحال المدير.
 
 **المصادر:** [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)، [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/)، [RFC 6265 — HTTP State Management Mechanism](https://datatracker.ietf.org/doc/html/rfc6265)، [RFC 8693 — OAuth 2.0 Token Exchange](https://datatracker.ietf.org/doc/html/rfc8693)، [RFC 8705 — OAuth 2.0 Mutual-TLS](https://datatracker.ietf.org/doc/html/rfc8705)، [RFC 9207 — OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207)، [RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP)](https://datatracker.ietf.org/doc/html/rfc9449)، [CWE Top 25](https://cwe.mitre.org/top25/) | **السابق:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **التالي:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md) | **الدليل:** [دليل المستوى](./README.md)
