@@ -40,11 +40,19 @@ trait Service { fn call(&mut self, req: GrpcReq) -> GrpcStatus; }
 struct UserRpc { fail_first: bool }
 impl Service for UserRpc {
     fn call(&mut self, r: GrpcReq) -> GrpcStatus {
-        if self.fail_first { self.fail_first = false; return GrpcStatus::Unavailable; }
+        if self.fail_first {
+            self.fail_first = false;
+            return GrpcStatus::Unavailable;
+        }
         if r.budget_ms < 50 { GrpcStatus::DeadlineExceeded } else { GrpcStatus::Ok(r.method) }
     }
 }
-struct Middleware<S> { inner: S, tokens: usize, max_retries: usize, traces: Vec<&'static str> } // نمط tower::Layer
+struct Middleware<S> { // نمط tower::Layer
+    inner: S,
+    tokens: usize,
+    max_retries: usize,
+    traces: Vec<&'static str>,
+}
 impl<S: Service> Service for Middleware<S> {
     fn call(&mut self, req: GrpcReq) -> GrpcStatus {
         if self.tokens == 0 { return GrpcStatus::ResourceExhausted; } // Rate Limiting
@@ -158,6 +166,8 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 
 ### خطأ قريب (Near-Miss)
 
+تحتاج طبقة إعادة المحاولة إلى الاحتفاظ بنسخة من الطلب لإعادة إرساله عند فشل مؤقت؛ فإذا مرّرت طلبًا لا يطبّق `Clone` يرفضه المترجم فورًا:
+
 ```rust
 struct NonCloneReq(String); // ❌ طلب بدون Clone لا يمكن إعادة محاولته في RetryLayer!
 fn retry_once<R: Clone, F: Fn(R) -> bool>(req: R, f: F) -> bool { f(req.clone()) || f(req) }
@@ -231,8 +241,10 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 #### أ) عقد `AsyncService` والضغط العكسي في `poll_ready`
 
+في الخطوة الأولى ننمذج السمة غير المتزامنة **`AsyncService`** بالأنواع المرتبطة الثلاثة و **`BoxError`** و **`BoxFuture`**. تتحقّق الخدمة الخلفية `Backend` من جاهزيتها داخل **`poll_ready`** قبل السماح بأي استدعاء: فتعترض الفشل بخطأ `Overloaded`، وتُعيد **`Poll::Pending`** كإشارة ضغط عكسي عند نفاد التصاريح (`permits == 0`)، ولا تسمح باستدعاء `call` إلا بعد حجز مقعد عبر `Poll::Ready(Ok(()))`:
+
 ```rust
-use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc, task::{Context, Poll, Wake, Waker}};
+use std::{error::Error, fmt, future::Future, pin::Pin, task::{Context, Poll, Waker}};
 
 type BoxError = Box<dyn Error + Send + Sync + 'static>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -240,7 +252,9 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 #[derive(Debug)]
 struct Overloaded;
 impl fmt::Display for Overloaded {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("service overloaded") }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("service overloaded")
+    }
 }
 impl Error for Overloaded {}
 
@@ -251,26 +265,25 @@ trait AsyncService<Request> {
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
     fn call(&mut self, req: Request) -> Self::Future;
 }
-
 struct Backend { permits: usize, fail_ready: bool }
-
 impl AsyncService<&'static str> for Backend {
     type Response = u16;
     type Error = BoxError;
     type Future = BoxFuture<Result<u16, BoxError>>;
-
     fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
-        if self.fail_ready { return Poll::Ready(Err(Box::new(Overloaded) as BoxError)); }
-        if self.permits == 0 { Poll::Pending } else { self.permits -= 1; Poll::Ready(Ok(())) }
+        if self.fail_ready {
+            return Poll::Ready(Err(Box::new(Overloaded) as BoxError));
+        }
+        if self.permits == 0 {
+            Poll::Pending
+        } else {
+            self.permits -= 1;
+            Poll::Ready(Ok(()))
+        }
     }
     fn call(&mut self, _req: &'static str) -> Self::Future { Box::pin(async { Ok(200) }) }
 }
-
-struct NoopWake;
-impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
-
-let waker: Waker = Arc::new(NoopWake).into();
-let mut cx = Context::from_waker(&waker);
+let mut cx = Context::from_waker(Waker::noop());
 let mut svc = Backend { permits: 1, fail_ready: false };
 assert!(matches!(svc.poll_ready(&mut cx), Poll::Ready(Ok(()))));
 let mut fut = svc.call("/ok");
@@ -314,7 +327,10 @@ impl HandleError {
         match self.inner.poll_ready() {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
-            Poll::Ready(Err(err)) => { self.pending_err = Some(err); Poll::Ready(Ok(())) }
+            Poll::Ready(Err(err)) => {
+                self.pending_err = Some(err);
+                Poll::Ready(Ok(()))
+            }
         }
     }
     fn call(&mut self, path: &str) -> Result<u16, Infallible> {
@@ -324,14 +340,12 @@ impl HandleError {
         Ok(self.inner.call(path).unwrap_or_else(Self::map_err))
     }
 }
-
 let mut ok_svc = HandleError { inner: Inner { fail_ready: false, calls: 0 }, pending_err: None };
 assert!(matches!(ok_svc.poll_ready(), Poll::Ready(Ok(()))));
 assert_eq!((ok_svc.call("/ok"), ok_svc.call("/slow"), ok_svc.inner.calls), (Ok(200), Ok(408), 2));
-
 let mut failing = HandleError { inner: Inner { fail_ready: true, calls: 0 }, pending_err: None };
 assert!(matches!(failing.poll_ready(), Poll::Ready(Ok(()))));
-assert_eq!((failing.call("/never"), failing.inner.calls), (Ok(503), 0)); // inner.call لم يُستدعَ إطلاقًا!
+assert_eq!((failing.call("/never"), failing.inner.calls), (Ok(503), 0)); // inner.call لم يُستدعَ!
 ```
 
 #### خطأ قريب 1: التقاط `&mut self` داخل `BoxFuture` بعمر `'static` في `Service::call`
@@ -368,6 +382,8 @@ let _ = svc.call("/grpc");
 - **الخطأ القريب الثاني:** ماذا يحدث عندما يعيش الـ `Future` بعمر `'static` بالفعل لكن `Service::Error` لا يساوي `Infallible` عند تركيبه على `Router`؟
 
 #### خطأ قريب 2: تركيب طبقة قابلة للفشل على `Router` دون `HandleErrorLayer`
+
+جرّب تمرير خدمة ذات خطأ محتمل (`Error = &'static str` نظير `BoxError`) مباشرةً إلى دالة موجّه يشترط `Error = Infallible`:
 
 ```rust
 use std::convert::Infallible;
@@ -486,6 +502,8 @@ println!("protobuf varint & gRPC-Web framing ok ({} bytes)", wire.len());
 
 #### خطأ قريب 3: نسيان كشف `grpc-status` في `Access-Control-Expose-Headers` لـ `gRPC-Web`
 
+يتحقّق الاختبار التالي من تهيئة `Access-Control-Expose-Headers`؛ ويفشل فورًا حين تغيب `grpc-status` عن القائمة المعلَنة للمتصفح:
+
 ```rust
 // ❌ [runtime] المتصفح يحجب قراءة grpc-status إن لم تكن مُعلَنة في Access-Control-Expose-Headers
 fn cors_exposes_grpc_status(exposed_headers: &[&str]) -> bool {
@@ -571,6 +589,8 @@ println!("owner_read={name}");
 
 #### خطأ قريب 4: إرجاع `PermissionDenied` عند طلب عنصر مملوك لمستخدم آخر
 
+يُثبت هذا الاختبار كيف يخلق التفريق بين `NotFound` و `PermissionDenied` فجوة تعداد تكشف للمهاجم وجود المعرّف:
+
 ```rust
 // ❌ [runtime] التمييز بين NotFound و PermissionDenied يكشف للمهاجم وجود المعرّف id=1
 #[derive(Debug, PartialEq, Eq)]
@@ -629,7 +649,12 @@ assert_eq!(leaky_get_item(Some("alice"), "bob"), leaky_get_item(None, "bob"));
 ```rust
 fn run_retries(max_retries: usize, fail_count: usize) -> usize {
     let mut calls = 0;
-    for _ in 0..=max_retries { calls += 1; if calls > fail_count { break; } }
+    for _ in 0..=max_retries {
+        calls += 1;
+        if calls > fail_count {
+            break;
+        }
+    }
     calls
 }
 
