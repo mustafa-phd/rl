@@ -98,8 +98,10 @@ println!("{y}");
 use std::mem::{self, MaybeUninit};
 struct StageGuard<'a, A>(&'a mut MaybeUninit<A>);
 impl<A> Drop for StageGuard<'_, A> {
-    // SAFETY: كُتبت قيمة `A` صالحة داخل `self.0` قبل إنشاء الحارس.
-    fn drop(&mut self) { unsafe { self.0.assume_init_drop(); } }
+    fn drop(&mut self) {
+        // SAFETY: كُتبت قيمة `A` صالحة داخل `self.0` قبل إنشاء الحارس.
+        unsafe { self.0.assume_init_drop(); }
+    }
 }
 fn init_pair<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
     let mut first = MaybeUninit::new(a());

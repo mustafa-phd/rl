@@ -295,8 +295,15 @@ where
         + Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = Infallible>,
     S::Future: Send + 'static,
 {
-    let layers = ServiceBuilder::new().layer(TraceLayer::new_for_grpc()).layer(ConcurrencyLimitLayer::new(64));
-    Server::builder().timeout(Duration::from_secs(3)).layer(layers).add_service(svc).serve(addr).await
+    let layers = ServiceBuilder::new()
+        .layer(TraceLayer::new_for_grpc())
+        .layer(ConcurrencyLimitLayer::new(64));
+    Server::builder()
+        .timeout(Duration::from_secs(3))
+        .layer(layers)
+        .add_service(svc)
+        .serve(addr)
+        .await
 }
 ```
 

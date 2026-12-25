@@ -340,8 +340,10 @@ use std::{fmt, ptr, sync::atomic::{compiler_fence, Ordering}};
 struct SecretKeyWords(Vec<u64>);
 impl Drop for SecretKeyWords {
     fn drop(&mut self) {
-        // SAFETY: كل كلمة مرجع حصري صالح؛ في الإنتاج استخدم Zeroizing<Vec<u64>>.
-        for w in &mut self.0 { unsafe { ptr::write_volatile(w, 0u64); } }
+        for w in &mut self.0 {
+            // SAFETY: كل كلمة مرجع حصري صالح؛ في الإنتاج استخدم Zeroizing<Vec<u64>>.
+            unsafe { ptr::write_volatile(w, 0u64); }
+        }
         compiler_fence(Ordering::SeqCst);
     }
 }
@@ -529,7 +531,7 @@ pub fn open_record(
     let mc = max_plaintext.saturating_add(tag);
     if ks != es { return Err(SlotIdMismatch { kek_slot: ks, envelope_slot: es }); }
     if kv != ev { return Err(KeyVersionMismatch { kek_version: kv, envelope_version: ev }); }
-    if w == 0 { return Err(EmptyWrappedDek); }
+    (w > 0).then_some(()).ok_or(EmptyWrappedDek)?;
     if w > mw { return Err(WrappedDekTooLarge { wrapped_dek_len: w, max_wrapped_dek_len: mw }); }
     if c < tag { return Err(CiphertextTooShort { ciphertext_len: c, min_ciphertext_len: tag }); }
     if c > mc { return Err(CiphertextTooLarge { ciphertext_len: c, max_ciphertext_len: mc }); }
@@ -547,7 +549,7 @@ pub fn open_record(
     prk.expand_into(&[ENVELOPE_COMMIT_LABEL_V2, &s, &v, &rl, record_id, &wl, wd], &mut cmt)
         .map_err(|_| Auth)?;
     let exp_cmt = CtDigest32::new(*cmt);
-    if !bool::from(exp_cmt.ct_eq(&CtDigest32::new(env.key_commitment))) { return Err(Auth); }
+    bool::from(exp_cmt.ct_eq(&CtDigest32::new(env.key_commitment))).then_some(()).ok_or(Auth)?;
     let parts = [ENVELOPE_AAD_DOMAIN_V2, &s, &v, &env.key_commitment, &rl, record_id, &wl, wd];
     let aad: Vec<u8> = parts.into_iter().flat_map(|p| p.iter().copied()).collect();
     let payload = Payload { msg: &env.ciphertext, aad: &aad };

@@ -409,6 +409,7 @@ fn same_line_prefix_is_clean_opening(
 ) -> bool {
     let mut code_prefix = String::new();
     let mut prev_code_end: Option<usize> = None;
+    let mut saw_literal = false;
     let first = spans.partition_point(|s| s.end <= line_start);
     for span in &spans[first..] {
         if span.start >= prefix_end {
@@ -416,6 +417,7 @@ fn same_line_prefix_is_clean_opening(
         }
         match span.kind {
             LexKind::Literal => {
+                saw_literal = true;
                 if !code_prefix.is_empty() {
                     code_prefix.push(' ');
                 }
@@ -436,7 +438,12 @@ fn same_line_prefix_is_clean_opening(
             LexKind::Comment | LexKind::Attr => {}
         }
     }
-    code_prefix_is_clean_opening(code_prefix.trim())
+    let trimmed = code_prefix.trim();
+    if saw_literal && !(trimmed.ends_with(',') || trimmed.ends_with('(') || trimmed.ends_with('['))
+    {
+        return false;
+    }
+    code_prefix_is_clean_opening(trimmed)
 }
 
 fn code_prefix_is_clean_opening(trimmed: &str) -> bool {

@@ -43,7 +43,7 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
 
-نحافظ على فحص الكوكي (`401`)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و**`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
+نحافظ على فحص الكوكي (`401`)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -265,7 +265,9 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 
 **المشكلة في جملة:** اختيار نمط `CSRF` غير موقّع يسقط أمام النطاقات الفرعية، كما أن تمرير `bool` غامض لخيار اعتماد `CORS` (`allow_credentials`) يسهّل الجمع الكارثي بين البدل `*` والاعتماد.
 
-**تشبيه حسي واضح:** استبدال `bool` بتعداد `CorsCredentialsMode::{DisallowCredentials, AllowCredentials}` يشبه استبدال مفتاح كهربائي غير موسوم بزرّين مكتوب على كل منهما وظيفته بخط عريض، فلا يضغط المهندس الزر الخطأ سهوًا. **حدّ التشبيه:** للتطبيقات ذات الجلسات الخادمية (`SSR` أو **الواجهة الخلفية المخصّصة للواجهة الأمامية `BFF` — Backend-for-Frontend**) يُفضّل **`Synchronizer Token`** المولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`256-bit CSPRNG`)**، وللخدمات عديمة الحالة يُفضّل **`HMAC-Signed Session-Bound Double-Submit`** مع بادئة `__Host-` للكوكي.
+**تشبيه حسي واضح:** استبدال `bool` بتعداد `CorsCredentialsMode::{DisallowCredentials, AllowCredentials}` يشبه استبدال مفتاح كهربائي غير موسوم بزرّين مكتوب على كل منهما وظيفته بخط عريض، فلا يضغط المهندس الزر الخطأ سهوًا.
+
+**حدّ التشبيه:** لتطبيقات الجلسات الخادمية (`SSR` أو `BFF`) يُفضّل **`Synchronizer Token`** المولّد عبر `256-bit CSPRNG`، وللخدمات عديمة الحالة يُفضّل **`HMAC-Signed Session-Bound Double-Submit`** مع بادئة `__Host-` للكوكي.
 
 **كود قصير:** استخدام التعداد الصريح **`CorsCredentialsMode`** لمنع البدل `*` مع الاعتماد (كما في `validate_cors_policy_with_mode` داخل [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
 
@@ -385,4 +387,4 @@ assert!(validate_request(a, s, Some("text/plain"), EndpointKind::JsonApi).is_err
 - طبّق **قائمة سماح مغلقة** لـ `Sec-Fetch-Site` + مطابقة حرفية لـ `Origin` + اشتراط `Content-Type: application/json` (ضد `JSON CSRF`) + فحص `Origin` عند مصافحة `WebSocket` (ضد `CSWSH`).
 - احمِ ضد **Clickjacking** بـ `CSP: frame-ancestors 'none'` و`X-Frame-Options: DENY`، ولا تعكس `Origin` مع `Allow-Credentials: true`، وارفض `Origin: null` دائمًا.
 
-**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html)، [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf)، [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/)، [XS-Leaks Wiki](https://xsleaks.dev/)، [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy)، [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html)، [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf)، [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/)، [XS-Leaks Wiki](https://xsleaks.dev/)، [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy)، [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **الدليل:** [دليل المستوى](./README.md)

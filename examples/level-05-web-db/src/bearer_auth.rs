@@ -77,7 +77,7 @@ impl std::error::Error for BearerAuthError {}
 ///     nbf: Some(1_700_000_000),
 /// };
 /// // ❌ خطأ ترجمة E0451: الحقل الداخلي `0` خاص فلا يمكن بناء AuthenticatedUser مباشرةً
-/// let _forged = AuthenticatedUser { 0: forged_claims };
+/// let _forged = AuthenticatedUser { 0: std::sync::Arc::new(forged_claims) };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedUser(Arc<JwtClaims>);

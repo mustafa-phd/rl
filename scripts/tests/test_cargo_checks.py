@@ -4070,5 +4070,155 @@ class TestWave2B1ExternalExecutionAndCompileFail(unittest.TestCase):
         )
 
 
+class TestWave2DVerifierHardening(unittest.TestCase):
+    REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+    def _seed_auth_lessons(self, root: pathlib.Path, const_val: int = 30) -> None:
+        l53 = root / "level-05-web-and-databases" / "03-auth-oauth2-oidc-jwt-paseto.md"
+        l61 = root / "level-06-web-and-application-security" / "01-authentication-identity-and-ato.md"
+        l92b = (
+            root
+            / "level-09-networking-crypto-and-pqc"
+            / "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+        )
+        for p in (l53, l61, l92b):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        l53.write_text(
+            f"Cancel-Safety + Single-Flight\nDEFAULT_JWT_MAX_LEEWAY_SECS = {const_val}\n"
+            "PAE [9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)\n"
+            "[6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)\n",
+            encoding="utf-8",
+        )
+        l61.write_text(
+            "| Attack | Mitigation |\n|---|---|\n| alg=none | pin alg |\n| kid | allowlist |\n| jku | https |\n"
+            "[5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)\n"
+            "[9.2b](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)\n",
+            encoding="utf-8",
+        )
+        l92b.write_text(
+            "| Feature | JWT | PASETO |\n|---|---|---|\n| Alg | Header | Versioned |\n"
+            "```rust,no_run\nfn encode_pae(pieces: &[&[u8]]) -> Vec<u8> { Vec::new() }\n```\n"
+            "[5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)\n"
+            "[6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md)\n",
+            encoding="utf-8",
+        )
+
+    def test_canonical_auth_ownership_scans_jwt_dir_and_fails_loud_when_missing_or_empty(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._seed_auth_lessons(root, const_val=30)
+
+            # 1) Missing examples/token-primitives/src/jwt/ fails loud.
+            missing_errs: list[str] = []
+            verify_course.verify_canonical_auth_ownership(root, missing_errs)
+            self.assertTrue(
+                any("missing directory" in e for e in missing_errs),
+                missing_errs,
+            )
+
+            # 2) Directory exists but zero constants match _TOKEN_PRIM_CONST_RE fails loud.
+            jwt_dir = root / "examples" / "token-primitives" / "src" / "jwt"
+            jwt_dir.mkdir(parents=True)
+            (jwt_dir / "mod.rs").write_text("// no constants here\n", encoding="utf-8")
+            empty_errs: list[str] = []
+            verify_course.verify_canonical_auth_ownership(root, empty_errs)
+            self.assertTrue(
+                any("zero constants matched" in e for e in empty_errs),
+                empty_errs,
+            )
+
+            # 3) Matching constant across split files passes; drifted value fails.
+            (jwt_dir / "mod.rs").write_text(
+                "pub const DEFAULT_JWT_MAX_LEEWAY_SECS: u64 = 30;\n",
+                encoding="utf-8",
+            )
+            ok_errs: list[str] = []
+            verify_course.verify_canonical_auth_ownership(root, ok_errs)
+            self.assertFalse(
+                any("drifts from" in e or "missing directory" in e or "zero constants" in e for e in ok_errs),
+                ok_errs,
+            )
+
+            self._seed_auth_lessons(root, const_val=99)
+            drift_errs: list[str] = []
+            verify_course.verify_canonical_auth_ownership(root, drift_errs)
+            self.assertTrue(
+                any("drifts from examples/token-primitives/src/jwt/" in e for e in drift_errs),
+                drift_errs,
+            )
+
+    def test_external_bin_execution_helper_skips_servers_trybuild_and_allowlist(self) -> None:
+        from verifier.cargo_checks import (
+            _EXT_IDENT_RE,
+            _mask_rust_strings_and_comments,
+            _should_execute_external_bin,
+        )
+
+        def _check(body: str) -> bool:
+            block = verify_course.CodeBlock(
+                file_path=self.REPO_ROOT / "level-09-networking-crypto-and-pqc" / "02-demo.md",
+                line_no=10,
+                fence_len=3,
+                info="rust",
+                body=body,
+            )
+            masked = _mask_rust_strings_and_comments(body)
+            idents = set(_EXT_IDENT_RE.findall(masked))
+            return _should_execute_external_bin(
+                block, "level-09-networking-crypto-and-pqc/02-demo.md", masked, idents
+            )
+
+        self.assertTrue(_check("use subtle::ConstantTimeEq;\nfn main() { assert!(bool::from(1u8.ct_eq(&1u8))); }\n"))
+        self.assertFalse(_check("fn main() { let _ = tokio::net::TcpListener::bind(\"127.0.0.1:0\"); }\n"))
+        self.assertFalse(_check("fn main() { axum::serve(listener, app); }\n"))
+        self.assertFalse(_check("fn main() { Server::builder().serve(addr); }\n"))
+        self.assertFalse(_check("use trybuild::TestCases;\nfn main() { let _ = TestCases::new(); }\n"))
+
+    def test_external_bin_execution_runs_and_catches_runtime_panic(self) -> None:
+        ok_bin = verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / "level-09-networking-crypto-and-pqc" / "02-demo.md",
+            line_no=18,
+            fence_len=3,
+            info="rust",
+            body=(
+                "// [خارجي: يتطلب subtle]\n"
+                "use subtle::ConstantTimeEq;\n"
+                "fn main() { assert!(bool::from(b\"ok\".ct_eq(b\"ok\"))); }\n"
+            ),
+        )
+        panic_bin = verify_course.CodeBlock(
+            file_path=self.REPO_ROOT / "level-09-networking-crypto-and-pqc" / "02-demo.md",
+            line_no=30,
+            fence_len=3,
+            info="rust",
+            body=(
+                "// [خارجي: يتطلب subtle]\n"
+                "use subtle::ConstantTimeEq;\n"
+                "fn main() { assert!(bool::from(b\"a\".ct_eq(b\"b\"))); }\n"
+            ),
+        )
+        ok_stats = verify_course.Stats(skipped=1)
+        ok_errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [ok_bin], self.REPO_ROOT, pathlib.Path(tmp), ok_stats, ok_errors
+            )
+        self.assertEqual(ok_errors, [])
+        self.assertEqual(ok_stats.external_ok, 1)
+
+        bad_stats = verify_course.Stats(skipped=1)
+        bad_errors: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            verify_course.verify_external_rust_blocks(
+                [panic_bin], self.REPO_ROOT, pathlib.Path(tmp), bad_stats, bad_errors
+            )
+        self.assertTrue(
+            any("external-crate bin execution failed" in e for e in bad_errors),
+            bad_errors,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

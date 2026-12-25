@@ -293,7 +293,9 @@ println!("dataloader_db_queries={queries}");
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
-use async_graphql::{dataloader::DataLoader, EmptyMutation as EM, EmptySubscription as ES, Object, Schema};
+use async_graphql::{
+    dataloader::DataLoader, EmptyMutation as EM, EmptySubscription as ES, Object, Schema,
+};
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::extract::State;
 struct QueryRoot;

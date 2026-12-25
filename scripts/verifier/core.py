@@ -76,7 +76,7 @@ EXTERNAL_CODE_PATTERNS = (
 
 REQUIRED_LEN_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("**خريطة الدرس:**", re.compile(r"\*\*خريطة الدرس:\*\*")),
-    ("## مثال عملي", re.compile(r"^##\s+مثال عملي", re.M)),
+    ("## مثال عملي", re.compile(r"^##\s+(?:\d+\.\s+)?مثال عملي", re.M)),
     ("### خطأ قريب", re.compile(r"^###\s+خطأ قريب", re.M)),
     ("## لماذا يعمل هكذا ومتى يتوقف؟", re.compile(r"^##\s+لماذا يعمل هكذا ومتى يتوقف؟", re.M)),
     ("## خطأ شائع", re.compile(r"^##\s+خطأ شائع", re.M)),
