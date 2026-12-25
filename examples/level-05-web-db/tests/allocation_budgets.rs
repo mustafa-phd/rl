@@ -255,10 +255,10 @@ fn assert_sign_jwt_eddsa_constant_allocs() {
     assert_eq!(
         delta,
         AllocDelta {
-            allocs: 2,
+            allocs: 1,
             reallocs: 0
         },
-        "sign_jwt_eddsa should use <= 2 allocations: {delta:?}"
+        "sign_jwt_eddsa should allocate only the final SecretString output (1 alloc, 0 reallocs): {delta:?}"
     );
 }
 
