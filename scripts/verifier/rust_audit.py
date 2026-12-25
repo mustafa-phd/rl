@@ -616,6 +616,7 @@ def _filter_cached_findings(
         elif c == "session_auth":
             want_kinds.update(
                 (
+                    "auth_raw_bool_transition",
                     "caller_expected_secret_param",
                     "caller_scope_slice_param",
                     "unauthenticated_session_role_ctor",

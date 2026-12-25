@@ -210,6 +210,15 @@ pub(super) fn is_auth_fn_name(name: &str) -> bool {
         || name.starts_with("authorize_")
 }
 
+pub(super) fn is_auth_transition_fn_name(name: &str) -> bool {
+    matches!(
+        name,
+        "pass_primary" | "elevate" | "verify_mfa" | "grant_admin" | "authenticate"
+    ) || name.starts_with("pass_primary_")
+        || name.starts_with("elevate_")
+        || name.starts_with("grant_admin_")
+}
+
 pub(super) fn is_scope_authz_fn_name(name: &str) -> bool {
     name == "authorize"
         || name.starts_with("authorize_")
