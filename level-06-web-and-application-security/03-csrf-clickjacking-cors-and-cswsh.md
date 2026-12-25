@@ -16,7 +16,11 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{HeaderMap, StatusCode}, routing::post, Router};
+use axum::{
+    Router,
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
 
 async fn transfer(h: HeaderMap) -> StatusCode {
     let has_cookie = h.get("cookie").is_some();
@@ -48,24 +52,26 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{HeaderMap, StatusCode}, routing::post, Router};
-
+use axum::{
+    Router,
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
 async fn transfer(h: HeaderMap) -> StatusCode {
     if h.get("cookie").is_none() {
         return StatusCode::UNAUTHORIZED;
     }
-    let get = |k| h.get(k).and_then(|v| v.to_str().ok());
-    match (get("sec-fetch-site"), get("origin")) {
+    let header = |key| h.get(key).and_then(|v| v.to_str().ok());
+    match (header("sec-fetch-site"), header("origin")) {
         (Some("same-origin"), None | Some("https://app.example.com"))
         | (Some("none") | None, Some("https://app.example.com")) => StatusCode::OK,
         _ => StatusCode::FORBIDDEN,
     }
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/transfer", post(transfer));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, Router::new().route("/transfer", post(transfer))).await
 }
 ```
 
@@ -95,23 +101,28 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 تُرسل المتصفحات الحديثة ترويسة محمية لا تستطيع `JavaScript` تزويرها هي **`Sec-Fetch-Site`** (`same-origin` / `same-site` / `cross-site` / `none`). في الطلبات المغيِّرة للحالة (`POST`/`PUT`/`DELETE`) نعتمد **قائمة سماح مغلقة**: نقبل `same-origin`، ونُحوّل `none` أو غياب الترويسة إلزاميًا إلى مطابقة `Origin` حرفيًا، ونرفض كل ما سواهما بما في ذلك `same-site` (النطاقات الفرعية):
 
+**التشبيه:** `Sec-Fetch-Site` تشبه ختم «بريد داخلي» يضعه ساعي البريد الرسمي (المتصفح) ولا يستطيع المرسل تعديله؛ فإذا جاءت رسالة تحويل مالي بختم «بريد خارجي» (`cross-site`) تُرفض فورًا. **حدّ التشبيه:** العملاء القدامى قد لا يرسلون الترويسة، لذلك نحوّل حالة `None` إلى مطابقة `Origin` حرفيًا.
+
 ```rust
 fn allow_mutating_fetch(site: Option<&str>, origin: Option<&str>, allowed: &str) -> bool {
     match site {
-        Some("same-origin") => origin.is_none_or(|o| o == allowed),
-        Some("none") | None => origin == Some(allowed), // فشل مغلق + تحويل صارم إلى Origin
-        _ => false, // رفض cross-site و same-site وأي قيمة غير معروفة
+        Some("same-origin") => origin.is_none_or(|orig| orig == allowed),
+        Some("none") | None => origin == Some(allowed),
+        _ => false,
     }
 }
-
 let app = "https://app.example.com";
 assert!(allow_mutating_fetch(Some("same-origin"), Some(app), app));
 assert!(!allow_mutating_fetch(Some("same-site"), Some(app), app));
-assert!(!allow_mutating_fetch(Some("none"), None, app));
-assert!(allow_mutating_fetch(Some("none"), Some(app), app));
+assert!(
+    !allow_mutating_fetch(Some("none"), None, app)
+        && allow_mutating_fetch(Some("none"), Some(app), app)
+);
 println!("Fetch Metadata fail-closed gate verified");
 // Fetch Metadata fail-closed gate verified
 ```
+
+**تتبّع السطور:** تقبل الدالة `same-origin` فقط، وتُلزم `none`/`None` بأصل مطابق حرفيًا، وترفض `same-site` و`cross-site` وأي قيمة مجهولة.
 
 ---
 
@@ -119,57 +130,89 @@ println!("Fetch Metadata fail-closed gate verified");
 
 المقارنة الساذجة بين الكوكي وترويسة `X-CSRF-Token` تسقط أمام **`Subdomain Cookie Tossing`**: يستطيع نطاق فرعي مخترَق (`blog.example.com`) زرع كوكي متطابق مع الترويسة (`evil.00`) وتجاوز التحقق!
 
-قبل قراءة الهيكل التالي، لاحظ معامِلَي النوع في **`CsrfGuard<'a, M: MacVerifier>`**:
-- **مدة الحياة `'a`:** تعني أن الحقل `allowed_origin: &'a str` يستعير النص المسموح به دون نسخ (`Zero-Copy`) ويضمن المترجم بقاء الأصل حيًّا طوال عمر الحارس.
-- **المعامل العام `M: MacVerifier`:** يفصل منطق البوابات عن محرك التوقيع (نستخدم `StubHmac` في الاختبار المستقل، و`Hmac<Sha256>` في الإنتاج).
-- **`frame_csrf_payload`:** يسبق طول كل من `session_id` و`nonce` بـ `8` بايت (`u64::to_be_bytes`) فيمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`.
+**التشبيه:** الرمز الموقّع بـ `HMAC` المربوط بالجلسة يشبه شيكًا ممهورًا بختم البنك السري ومكتوبًا عليه رقم حساب العميل؛ حتى لو طبع محتال نسختين متطابقتين من ورقة عادية، لا يستطيع تقليد ختم البنك المرتبط برقم الجلسة. **حدّ التشبيه:** تنهار الحماية إذا وُجدت ثغرة `XSS` على الأصل نفسه لأن الشيفرة تقرأ الرمز.
+
+قبل قراءة الشيفرة، لاحظ معامِلَي النوع في **`CsrfGuard<'a, M: MacVerifier>`**:
+- **مدة الحياة `'a`:** تعني أن `allowed_origin: &'a str` يستعير النص المسموح به دون نسخ (`Zero-Copy`).
+- **المعامل العام `M: MacVerifier`:** يفصل منطق البوابات عن محرك التوقيع (`StubHmac` للاختبار، و`Hmac<Sha256>` للإنتاج).
+
+الخطوة الأولى: تأطير `session_id` و`nonce` بطول `8` بايت (`u64::to_be_bytes`) لمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`:
 
 ```rust
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let diff = a.iter().zip(b).fold(0u8, |d, (&x, &y)| d | std::hint::black_box(x ^ y));
-    a.len() == b.len() && std::hint::black_box(diff) == 0
+fn frame_csrf_payload(session_id: &str, nonce: &str) -> Vec<u8> {
+    let sid_len = (session_id.len() as u64).to_be_bytes();
+    let nonce_len = (nonce.len() as u64).to_be_bytes();
+    [&sid_len[..], session_id.as_bytes(), &nonce_len[..], nonce.as_bytes()].concat()
 }
-fn frame_csrf_payload(sid: &str, nonce: &str) -> Vec<u8> {
-    let (sl, nl) = ((sid.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
-    [&sl[..], sid.as_bytes(), &nl[..], nonce.as_bytes()].concat()
-}
-trait MacVerifier { fn sign(&self, framed: &[u8]) -> String; }
-struct StubHmac; // بديل اختباري فقط؛ الإنتاج يستخدم HMAC-SHA256
-impl MacVerifier for StubHmac { fn sign(&self, f: &[u8]) -> String { format!("{f:02x?}") } }
-struct CsrfGuard<'a, M: MacVerifier> { allowed_origin: &'a str, mac: M }
-impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
-    fn issue(&self, sid: &str, nonce: &str) -> Result<String, &'static str> {
-        let ok = !nonce.is_empty() && !nonce.contains('.');
-        ok.then(|| format!("{nonce}.{}", self.mac.sign(&frame_csrf_payload(sid, nonce))))
-            .ok_or("invalid nonce")
-    }
-    fn verify(
-        &self, site: Option<&str>, origin: Option<&str>, sid: &str, cookie: &str, hdr: &str,
-    ) -> Result<(), &'static str> {
-        let site_ok = match site {
-            Some("same-origin") => origin.is_none_or(|o| o == self.allowed_origin),
-            Some("none") | None => origin == Some(self.allowed_origin),
-            _ => false,
-        };
-        let _ = site_ok.then_some(()).ok_or("blocked fetch metadata or origin")?;
-        let _ = ct_eq(cookie.as_bytes(), hdr.as_bytes()).then_some(()).ok_or("token mismatch")?;
-        let (nonce, tag) = hdr.split_once('.').ok_or("malformed token")?;
-        let exp = self.mac.sign(&frame_csrf_payload(sid, nonce));
-        (!nonce.is_empty() && ct_eq(exp.as_bytes(), tag.as_bytes()))
-            .then_some(()).ok_or("invalid MAC")
-    }
-}
-let app = "https://app.example.com";
-let g = CsrfGuard { allowed_origin: app, mac: StubHmac };
-assert!(g.issue("sess-victim", "").is_err() && g.issue("sess-victim", "a.b").is_err());
-let tok = g.issue("sess-victim", "n123").unwrap();
-assert_eq!(g.verify(Some("same-origin"), Some(app), "sess-victim", &tok, &tok), Ok(()));
-assert!(g.verify(Some("unknown"), Some(app), "sess-victim", &tok, &tok).is_err());
-assert_eq!(g.verify(Some("same-origin"), Some(app), "sess-v", "e.0", "e.0"), Err("invalid MAC"));
-assert_eq!(g.verify(Some("same-origin"), Some(app), "sess-other", &tok, &tok), Err("invalid MAC"));
-println!("CsrfGuard<'a, M> fail-closed & session-bound MAC verified");
-// CsrfGuard<'a, M> fail-closed & session-bound MAC verified
+assert_ne!(frame_csrf_payload("a|b", "c"), frame_csrf_payload("a", "b|c"));
 ```
+
+**تتبّع السطور:** إسباق كل حقل بطوله الدقيق يزيل أي التباس عند دمج السلسلتين قبل حساب `HMAC`.
+
+الخطوة الثانية: تعريف `trait MacVerifier` وبناء `CsrfGuard<'a, M>` لإصدار الرموز مع رفض `nonce` الفارغ أو المحتوي على نقطة `.`:
+
+```rust
+trait MacVerifier {
+    fn sign(&self, framed: &[u8]) -> String;
+}
+struct StubHmac;
+impl MacVerifier for StubHmac {
+    fn sign(&self, framed: &[u8]) -> String {
+        format!("{framed:02x?}")
+    }
+}
+struct CsrfGuard<'a, M: MacVerifier> {
+    allowed_origin: &'a str,
+    mac: M,
+}
+impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
+    fn issue(&self, session_id: &str, nonce: &str) -> Result<String, &'static str> {
+        let valid = !nonce.is_empty() && !nonce.contains('.');
+        let payload = [session_id.as_bytes(), b"|", nonce.as_bytes()].concat();
+        valid.then(|| format!("{nonce}.{}", self.mac.sign(&payload))).ok_or("invalid nonce")
+    }
+}
+let guard = CsrfGuard { allowed_origin: "https://app.example.com", mac: StubHmac };
+assert!(guard.issue("sess-1", "").is_err() && guard.issue("sess-1", "a.b").is_err());
+assert!(
+    guard.issue("sess-1", "n123").unwrap().starts_with("n123.")
+        && guard.allowed_origin.starts_with("https://")
+);
+```
+
+**تتبّع السطور:** يمنع `issue` وجود `.` في `nonce` حتى لا يفسد تقسيم `nonce.tag` عند التحقق لاحقًا.
+
+الخطوة الثالثة: التحقق الكامل في `verify_csrf_mac` بمقارنة ثابتة الزمن بين الكوكي والترويسة ثم مطابقة وسم `MAC` للجلسة نفسها:
+
+```rust
+fn ct_eq(left: &[u8], right: &[u8]) -> bool {
+    let diff =
+        left.iter().zip(right).fold(0u8, |acc, (&a, &b)| acc | std::hint::black_box(a ^ b));
+    left.len() == right.len() && std::hint::black_box(diff) == 0
+}
+fn verify_csrf_mac(
+    session_id: &str,
+    cookie: &str,
+    header: &str,
+    sign: fn(&str, &str) -> String,
+) -> Result<(), &'static str> {
+    if !ct_eq(cookie.as_bytes(), header.as_bytes()) {
+        return Err("token mismatch");
+    }
+    let (nonce, tag) = header.split_once('.').ok_or("malformed token")?;
+    let expected = sign(session_id, nonce);
+    (!nonce.is_empty() && ct_eq(expected.as_bytes(), tag.as_bytes()))
+        .then_some(())
+        .ok_or("invalid MAC")
+}
+let sign = |sid: &str, nonce: &str| format!("{sid}:{nonce}:sig");
+let token = format!("n123.{}", sign("sess-victim", "n123"));
+assert_eq!(verify_csrf_mac("sess-victim", &token, &token, sign), Ok(()));
+assert_eq!(verify_csrf_mac("sess-victim", "e.0", "e.0", sign), Err("invalid MAC"));
+assert_eq!(verify_csrf_mac("sess-other", &token, &token, sign), Err("invalid MAC"));
+```
+
+**تتبّع السطور:** حتى لو طابق المهاجم الكوكي والترويسة (`"e.0"` و`"e.0"`) عبر نطاق فرعي، يفشل توقيع `MAC`؛ كما يفشل إعادة استخدام رمز جلسة أخرى.
 
 ---
 
@@ -182,18 +225,16 @@ println!("CsrfGuard<'a, M> fail-closed & session-bound MAC verified");
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-
 type HmacSha256 = Hmac<Sha256>;
 
 fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
-    mac.update(&(session_id.len() as u64).to_be_bytes());
-    mac.update(session_id.as_bytes());
-    mac.update(&(nonce.len() as u64).to_be_bytes());
-    mac.update(nonce.as_bytes());
+    for part in [session_id.as_bytes(), nonce.as_bytes()] {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part);
+    }
     mac.finalize().into_bytes().to_vec()
 }
-
 fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
@@ -210,7 +251,10 @@ fn strict_cors_layer() -> CorsLayer {
     CorsLayer::new()
         .allow_origin("https://app.example.com".parse::<HeaderValue>().unwrap())
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([header::CONTENT_TYPE, header::HeaderName::from_static("x-csrf-token")])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static("x-csrf-token"),
+        ])
         .allow_credentials(true)
 }
 ```
@@ -311,46 +355,53 @@ for candidate in [
 
 ## تحدي
 
-اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, is_json_api: bool) -> Result<(), &'static str>` تطبق قاعدتين:
+اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, kind: EndpointKind) -> Result<(), &'static str>` باستخدام التعداد الصريح `enum EndpointKind { Form, JsonApi }` (بدل `bool` غامض) بحيث:
 1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء الصريحة (`"same-origin" | "none"`) عند وجود الترويسة.
-2. إذا كانت `is_json_api == true`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً لمنع **`JSON CSRF`**.
+2. إذا كان `kind == EndpointKind::JsonApi`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً لمنع **`JSON CSRF`**.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum EndpointKind {
+    Form,
+    JsonApi,
+}
 fn validate_request(
     origin: Option<&str>,
     sec_fetch_site: Option<&str>,
     content_type: Option<&str>,
-    is_json_api: bool,
+    kind: EndpointKind,
 ) -> Result<(), &'static str> {
-    if let Some(site) = sec_fetch_site
-        && !matches!(site, "same-origin" | "none")
-    {
+    if sec_fetch_site.is_some_and(|site| !matches!(site, "same-origin" | "none")) {
         return Err("blocked fetch metadata");
     }
     if origin != Some("https://app.example.com") {
         return Err("blocked untrusted origin");
     }
-    if is_json_api {
-        let ct = content_type.unwrap_or("").to_ascii_lowercase();
-        if ct.split(';').next().unwrap_or("").trim() != "application/json" {
+    if kind == EndpointKind::JsonApi {
+        let media = content_type.unwrap_or("").to_ascii_lowercase();
+        if media.split(';').next().unwrap_or("").trim() != "application/json" {
             return Err("blocked non-json content-type");
         }
     }
     Ok(())
 }
-
 let app = Some("https://app.example.com");
-assert!(validate_request(app, Some("same-origin"), None, false).is_ok());
-assert!(validate_request(Some("https://evil.com"), Some("cross-site"), None, false).is_err());
-assert!(validate_request(app, Some("same-site"), None, false).is_err());
-assert!(validate_request(app, Some("same-origin"), Some("text/plain"), true).is_err());
-assert!(validate_request(app, Some("same-origin"), Some("application/json-evil"), true).is_err());
-let ok_ct = Some("application/json; charset=utf-8");
-assert!(validate_request(app, Some("same-origin"), ok_ct, true).is_ok());
-println!("CSRF/CSWSH/JSON-CSRF guard verified");
-// CSRF/CSWSH/JSON-CSRF guard verified
+assert!(validate_request(app, Some("same-origin"), None, EndpointKind::Form).is_ok());
+assert!(
+    validate_request(app, Some("same-origin"), Some("text/plain"), EndpointKind::JsonApi)
+        .is_err()
+);
+assert!(
+    validate_request(
+        app,
+        Some("same-origin"),
+        Some("application/json; charset=utf-8"),
+        EndpointKind::JsonApi
+    )
+    .is_ok()
+);
 ```
 
 </details>

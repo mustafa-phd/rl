@@ -17,11 +17,11 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 
-async fn rotate_keys(h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let tok = h.get("x-session").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if tok.starts_with("primary-") || tok.starts_with("stepup-") {
+async fn rotate_keys(headers: HeaderMap) -> Result<&'static str, StatusCode> {
+    let token = headers.get("x-session").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if token.starts_with("primary-") || token.starts_with("stepup-") {
         return Ok("signing key rotated"); // ثغرة: يقبل جلسة بلا MFA!
     }
     Err(StatusCode::UNAUTHORIZED)
@@ -50,10 +50,14 @@ curl -i -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+use axum::{
+    Router,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
 
-async fn rotate_keys(h: HeaderMap) -> Result<&'static str, StatusCode> {
-    match h.get("x-session").and_then(|v| v.to_str().ok()) {
+async fn rotate_keys(headers: HeaderMap) -> Result<&'static str, StatusCode> {
+    match headers.get("x-session").and_then(|v| v.to_str().ok()) {
         Some("stepup-9f2a") => Ok("signing key rotated"),
         Some("primary-4c1b") => Err(StatusCode::FORBIDDEN),
         _ => Err(StatusCode::UNAUTHORIZED),
@@ -93,44 +97,56 @@ curl -i -H "x-session: stepup-9f2a" http://127.0.0.1:3000/admin/keys
 - **المحارف الخفية وأحرف التحكم (`Unicode`):** إدراج مسافة بعرض صفر (`\u{200B}`) أو محارف تحكم (`\r\n`) يخلق تباينًا بين ما يراه مزوّد الهوية وما تخزّنه قاعدة البيانات، ما يفتح ثغرة **الاستيلاء المسبق (`Pre-Hijacking`)**.
 - **غياب المفتاح المركّب `issuer#subject`:** وفق **`OIDC Core §5.7`**، معرّف المستخدم (`sub`) ليس فريدًا عالميًا وقد يتكرر بين مزوّدَين مختلفين؛ لذلك ندمجه مع `issuer` (المُصدِر) بعد توحيد `issuer` إلى أحرف صغيرة مع إبقاء `subject` حساسًا لحالة الأحرف.
 
-نغلف هذه القواعد داخل هيكل **`CanonicalSubjectId`** بحيث لا يولد معرّف صالح في البرنامج إلا بعد رفض أحرف التحكم ومسارات `..` وتجاوز حدود الطول (`1..=128` لـ `issuer` و`1..=192` لـ `subject`):
+**التشبيه:** تخيّل جواز سفر دولي: رقم الجواز وحده لا يكفي للتمييز لأن دولتين قد تصدران الرقم نفسه؛ لذلك ندمج «رمز الدولة (المُصدِر) + رقم الجواز (الموضوع)» مع رفض أي حبر خفي أو مسافات وهمية. **حدّ التشبيه:** هنا لا نعتمد على ثقة بصرية بل نفحص كل بايت رقميًا قبل قبول المعرّف.
+
+الخطوة الأولى هي رفض المحارف غير القياسية (`ASCII` أو التحكم أو المسافات الخفية) وتقسيم النص عند `#` وتوحيد حالة المُصدِر فقط:
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
+fn split_canonical_identity(raw: &str) -> Result<(String, String), &'static str> {
+    let trimmed = raw.trim();
+    let has_bad = |byte: u8| byte.is_ascii_control() || byte.is_ascii_whitespace();
+    if trimmed.is_empty() || !trimmed.is_ascii() || trimmed.bytes().any(has_bad) {
+        return Err("invalid chars");
+    }
+    let (raw_issuer, subject) = trimmed.split_once('#').ok_or("missing #")?;
+    let issuer = raw_issuer.trim_end_matches('/').to_ascii_lowercase();
+    Ok((issuer, subject.to_string()))
+}
+let (issuer, subject) = split_canonical_identity("  IdP.Corp.Example/#usr_9A2f  ").unwrap();
+assert_eq!((issuer.as_str(), subject.as_str()), ("idp.corp.example", "usr_9A2f"));
+assert!(split_canonical_identity("idp.example#usr\u{200B}1").is_err());
+```
+
+**تتبّع السطور:** نزيل المسافات الطرفية بـ `trim()`، ثم نرفض أي محرف غير `ASCII` (مثل `\u{200B}`) أو حرف تحكم، ثم نقسم عند `#` ونحوّل `issuer` وحده إلى أحرف صغيرة مع إبقاء `subject` حساسًا لحالة الأحرف.
+
+الخطوة الثانية هي فرض حدود الطول (`1..=128` للمُصدِر و`1..=192` للموضوع) ورفض `..` داخل المُصدِر وتغليف النتيجة في هيكل **`CanonicalSubjectId`**:
+
+```rust
 struct CanonicalSubjectId {
     composite: String,
 }
-
 impl CanonicalSubjectId {
-    fn parse(raw: &str) -> Result<Self, &'static str> {
-        let s = raw.trim();
-        let bad_char = |b: u8| b.is_ascii_control() || b.is_ascii_whitespace();
-        if s.is_empty() || !s.is_ascii() || s.bytes().any(bad_char) {
-            return Err("invalid chars");
-        }
-        let (iss, sub) = s.split_once('#').ok_or("missing #")?;
-        let iss = iss.trim_end_matches('/').to_ascii_lowercase();
-        let ok_iss = (1..=128).contains(&iss.len())
-            && !iss.contains("..")
-            && iss.bytes().all(|b| {
+    fn from_parts(issuer: &str, subject: &str) -> Result<Self, &'static str> {
+        let valid_issuer = (1..=128).contains(&issuer.len())
+            && !issuer.contains("..")
+            && issuer.bytes().all(|b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':')
             });
-        let ok_sub = (1..=192).contains(&sub.len())
-            && sub.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
-        if !ok_iss || !ok_sub {
+        let valid_subject = (1..=192).contains(&subject.len())
+            && subject.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
+        if !valid_issuer || !valid_subject {
             return Err("malformed issuer or subject");
         }
-        Ok(Self { composite: format!("{iss}#{sub}") })
+        Ok(Self { composite: format!("{issuer}#{subject}") })
     }
 }
-
-let id = CanonicalSubjectId::parse("  IdP.Corp.Example/#usr_9A2f-41  ").unwrap();
-assert_eq!(id.composite, "idp.corp.example#usr_9A2f-41");
-assert!(CanonicalSubjectId::parse("idp.example#usr\u{200B}1").is_err());
-assert!(CanonicalSubjectId::parse("idp..corp.example#usr1").is_err());
-println!("CanonicalSubjectId verified: {}", id.composite);
+let subject_id = CanonicalSubjectId::from_parts("idp.corp.example", "usr_9A2f-41").unwrap();
+assert!(CanonicalSubjectId::from_parts("idp..corp.example", "usr1").is_err());
+println!("CanonicalSubjectId verified: {}", subject_id.composite);
 // CanonicalSubjectId verified: idp.corp.example#usr_9A2f-41
 ```
+
+**تتبّع السطور:** تمنع دالة `from_parts` تسلسل `..` في المُصدِر وتقصر محارف الموضوع على محارف `ASCII` المرئية دون `#` أو `/`، فلا يخرج `CanonicalSubjectId` إلا بصيغة موثّقة واحدة.
 
 بعد أن ضمنا سلامة معرّف الهوية، ننتقل إلى مقارنة الأسرار ورموز التحقق دون تسريب معلومات عبر زمن التنفيذ.
 
@@ -140,6 +156,8 @@ println!("CanonicalSubjectId verified: {}", id.composite);
 
 المقارنة العادية (`==`) تتوقف فور العثور على أول بايت مختلف. هذا التوقف المبكر يفتح **قناة توقيت جانبية (`Timing Side-Channel`)** تسمح لمهاجم يقيس زمن الاستجابة بتخمين رمز تحقق لمرة واحدة (**`OTP` — One-Time Password**) أو وسم مصادقة بايتًا بعد بايت.
 
+**التشبيه:** قارن بين خبير أقفال يسمع «طقطقة» كل مسمار على حدة فيعرف الرقم الصحيح فورًا، وبين قفل رقمي لا يفتح ولا يصدر صوتًا إلا بعد إدخال جميع الأرقام الستة معًا. **حدّ التشبيه:** في المعالجات الحديثة قد يعيد المترجم تحسين الحلقات، لذا نستخدم `black_box` أو مكتبة `subtle` لمنع الاختصار.
+
 الحل هو فحص جميع البايتات دائمًا بتراكم عملية `XOR` (`^`) داخل **`std::hint::black_box`** (دالة تخبر المترجم بألا يختصر العملية أو يحذفها أثناء التحسين):
 
 ```rust
@@ -147,18 +165,23 @@ fn ct_eq_tag(expected: &[u8], provided: &[u8]) -> bool {
     if expected.len() != provided.len() {
         return false;
     }
-    let acc = expected
-        .iter()
-        .zip(provided)
-        .fold(0u8, |d, (&e, &p)| d | std::hint::black_box(e ^ p));
-    std::hint::black_box(acc) == 0
+    let diff = expected.iter().zip(provided).fold(0u8, |acc, (&exp_byte, &got_byte)| {
+        acc | std::hint::black_box(exp_byte ^ got_byte)
+    });
+    std::hint::black_box(diff) == 0
 }
 
-let (good, bad) = (b"otp-930174", b"otp-930175");
-assert!(ct_eq_tag(good, good) && !ct_eq_tag(good, bad));
-println!("constant-time check => ok={} bad={}", ct_eq_tag(good, good), ct_eq_tag(good, bad));
+let (valid_otp, wrong_otp) = (b"otp-930174", b"otp-930175");
+assert!(ct_eq_tag(valid_otp, valid_otp) && !ct_eq_tag(valid_otp, wrong_otp));
+println!(
+    "constant-time check => ok={} bad={}",
+    ct_eq_tag(valid_otp, valid_otp),
+    ct_eq_tag(valid_otp, wrong_otp)
+);
 // constant-time check => ok=true bad=false
 ```
+
+**تتبّع السطور:** بعد التحقق من تساوي الطول، يمرّ `fold` على كل زوج بايتات دون توقف مبكر ويجمع الاختلافات بـ `OR` (`|`)؛ إذا تطابقت جميع البايتات يظل `diff == 0`.
 
 وفي شيفرة الإنتاج، نعتمد على حزمة **`subtle`** وسمة **`ConstantTimeEq`** المختبرة ضد تحسينات المترجم بدل الحلقة اليدوية:
 
@@ -185,115 +208,187 @@ fn verify_otp_ct_checks_equality_in_constant_time() {
 
 اشتقاق السمة التلقائي **`#[derive(Debug)]`** يطبع كل حقول الهيكل بنص صريح، ما يسرّب معرّفات الجلسة ومفاتيح API مباشرة إلى سجلات `tracing` ورسائل `panic!`. كما أن قبول سلسلة فارغة (`""` أو `"   "`) كمعرّف جلسة يفتح باب قبول أسرار فارغة بصمت.
 
-الحل المزدوج هو تغليف السر داخل هيكل **`Redacted<T>`** يطبّق **`fmt::Debug`** و **`fmt::Display`** يدويًا لطباعة `"[REDACTED]"` دائمًا، مع قصر كشف القيمة على دالة صريحة واحدة (`reveal`) يسهل تدقيقها، وعدم طباعة القيمة الخام أبدًا في أي سجل:
+**التشبيه:** `Redacted<T>` مثل ظرف ورقي معتم يحمل ملصق `[REDACTED]` من الخارج؛ يمكنك تمريره بين الأقسام وتسجيله في الدفاتر دون أن يرى أحد ما بداخله، ولا يُفتح إلا بمقص صريح واحد (`reveal`) عند نقطة الاستخدام فقط. **حدّ التشبيه:** إخفاء النص في السجلات لا يمسح الذاكرة وحده؛ لذا نضيف `ZeroizeOnDrop` في الإنتاج.
+
+أولًا، نعرّف غلاف **`Redacted<T>`** ببوابة بناء (`wrap`) وبوابة قراءة صريحة (`reveal`) فقط:
 
 ```rust
-use std::fmt;
-
 struct Redacted<T>(T);
 
 impl<T> Redacted<T> {
-    fn wrap(val: T) -> Self {
-        Self(val)
+    fn wrap(secret: T) -> Self {
+        Self(secret)
     }
     fn reveal(&self) -> &T {
         &self.0
     }
 }
 
+let api_token = Redacted::wrap("sk_live_secret_token");
+assert_eq!(*api_token.reveal(), "sk_live_secret_token");
+```
+
+**تتبّع السطور:** الحقل الداخلي `0` خاص داخل الوحدة؛ فلا تصل الشيفرة الخارجية إلى السر إلا باستدعاء `reveal()` الواضح في مراجعة الكود.
+
+ثانيًا، نطبّق سمتي **`fmt::Debug`** و **`fmt::Display`** يدويًا لطباعة `"[REDACTED]"` دائمًا بدل القيمة الخام:
+
+```rust
+use std::fmt;
+struct Redacted<T>(T);
 impl<T> fmt::Debug for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
     }
 }
-
 impl<T> fmt::Display for Redacted<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("[REDACTED]")
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[REDACTED]")
     }
 }
-
-let tok = Redacted::wrap("sk_live_secret_token");
-assert_eq!(format!("{tok:?}"), "[REDACTED]");
-assert_eq!(format!("{tok}"), "[REDACTED]");
-assert_eq!(*tok.reveal(), "sk_live_secret_token");
-println!("logged token={tok}");
+let api_token = Redacted("sk_live_secret_token");
+assert_eq!(
+    (format!("{api_token:?}"), format!("{api_token}")),
+    ("[REDACTED]".into(), "[REDACTED]".into())
+);
+println!("logged token={api_token}");
 // logged token=[REDACTED]
 ```
+
+**تتبّع السطور:** سواء استُخدمت صيغة `{:?}` في سجلات التشخيص أو `{}` في الرسائل النصية، يُطبع `"[REDACTED]"` فقط ولا تتسرب القيمة الحقيقية.
 
 > **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) نُقرن حجب `Debug` بسمة **`ZeroizeOnDrop`** لمسح بايتات السرّ من الذاكرة تلقائيًا عند تحرير المتغيّر، وبنوعين يرفضان القيم الفارغة عند البناء (`SessionId` و`NonEmptySecret`).
 
 ---
 
-## 4. ما هو نمط السمة المختومة (`mod sealed`) قبل استخدامه؟
+## 4. نمط السمة المختومة (`mod sealed`) والمدقّقات المختومة
 
-قبل بناء آلة حالة `MFA`، نحتاج أداة صغيرة وحاسمة في Rust تُسمّى **السمة المختومة (`Sealed Trait`)**.
+قبل بناء آلة حالة `MFA`، نحتاج أداة صغيرة وحاسمة في Rust تُسمّى **السمة المختومة (`Sealed Trait`)**، وهي سمة عامة يراها الجميع لكن لا يستطيع أحد خارج وحدتها تنفيذها.
 
-تخيّل أنك عرّفت سمة عامة `pub trait TrustTier {}` لتمثل حالات الجلسة، أو سمة `pub trait PrimaryVerifier` للتحقق من كلمة المرور. إذا تُركت السمة مفتوحة، يستطيع أي مستدعٍ خارج وحدتك كتابة `struct AlwaysAllow; impl PrimaryVerifier for AlwaysAllow { ... }` وتزوير التحقق بالكامل!
+**التشبيه:** السمة المختومة تشبه ختم جوازات رسمي: كل موظف حدود يستطيع فحص الختم وقراءته، لكن لا يستطيع أحد خارج وزارة الداخلية طباعة ختم جديد. **حدّ التشبيه:** الختم يمنع التنفيذ الخارجي وقت الترجمة، أما حماية البيانات القادمة من الشبكة فتظل مسؤولية نقطة التحقق على حدود `HTTP`.
 
-لإغلاق هذا الباب وقت الترجمة، نضع سمة فارغة `pub trait Sealed {}` داخل **وحدة خاصة** `mod sealed` (دون `pub` قبل `mod`)، ثم نجعل السمة العامة ترث منها (`pub trait TrustTier: sealed::Sealed {}`). النتيجة: يرى الجميع `TrustTier`، لكن **لا يستطيع أحد خارج الوحدة تنفيذها** لأن `sealed::Sealed` غير مرئية من الخارج.
-
----
-
-## مثال عملي: منع تخطّي `MFA` وتثبيت الجلسة بمدقّقات مختومة والتدوير المزدوج
-
-في التطبيقات التقليدية، تُخزَّن حالة `MFA` في علم منطقي `mfa_passed: bool`، بل وتقع أخطاء أخطر حين تسمح الواجهة بترقية الجلسة عبر معامل منطقي خام مثل `elevate(true)`؛ إذ يكفي تمرير `true` عرضًا لتجاوز التحقق! وهناك خطر ثانٍ هو **تثبيت الجلسة (`Session Fixation`)**: وفق **`OWASP ASVS V3.2.1`** يجب تدوير معرّف الجلسة عند **كل** انتقال امتياز.
-
-لإغلاق الثغرتين معًا، نبني وحدة `mod step_up` تجمع أربع لبنات:
-1. **حالات مختومة (`mod sealed` + `Guest(())`):** تمنع اختراع حالات أو إنشاءها من الخارج، بحجم `0` بايت.
-2. **مدقّقات مختومة بحقول خاصة (`PwdCheck` و`OtpCheck`):** لا تُنشَأ من الخارج ولا تقبل `bool` خامًا، بل تُسترجع من مخزن داخلي داخل الوحدة وتجري مقارنة ثابتة الزمن فقط.
-3. **`PhantomData<fn() -> T>`:** علامة صفرية الحجم تحمل نوع الحالة وقت الترجمة دون امتلاك قيمة.
-4. **استهلاك `self` بالقيمة (`Move`) وتدوير المعرّف بصرامة:** يرفض كل انتقال أي معرّف فارغ أو مطابق للمعرّف السابق (في الإنتاج عبر `256-bit CSPRNG` في `src/auth/session.rs`، وهنا بمولّد تجريبي للعرض):
+لإغلاق باب التزوير وقت الترجمة، نضع سمة فارغة `pub trait Sealed {}` داخل وحدة خاصة `mod sealed`، ونجعل كل حالة وحدة ذات حقل خاص `Guest(())` و`Primary(())` و`StepUp(())` حتى لا ينشئها أحد من الخارج:
 
 ```rust
-mod step_up {
-    use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait Tier: sealed::Sealed {}
-    pub struct Guest;
-    pub struct Primary;
-    pub struct StepUp;
+mod tiers {
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait TrustTier: sealed::Sealed {}
+    pub struct Guest(());
+    pub struct Primary(());
+    pub struct StepUp(());
+    impl sealed::Sealed for Guest {}
+    impl sealed::Sealed for Primary {}
+    impl sealed::Sealed for StepUp {}
+    impl TrustTier for Guest {}
+    impl TrustTier for Primary {}
+    impl TrustTier for StepUp {}
+}
+fn require_tier<T: tiers::TrustTier>() {}
+require_tier::<tiers::Guest>();
+require_tier::<tiers::Primary>();
+require_tier::<tiers::StepUp>();
+```
+
+**تتبّع السطور:** الحقل `()` داخل `Guest(())` خاص (دون `pub`) فيمنع بناء القيمة من خارج `mod tiers`، كما أن وراثة `TrustTier: sealed::Sealed` تمنع أي وحدة خارجية من اختراع مستوى ثقة جديد.
+
+بالمثل، نختم مدقّق كلمة المرور (**`PrimaryVerifier`**) ومدقّق العامل الثاني (**`StepUpVerifier`**) بحيث تُسترجع المدقّقات بحقول خاصة (`PwdCheck` و`OtpCheck`) من مخزن داخلي (`lookup_verifiers`) فقط، دون قبول `bool` خام:
+
+```rust
+mod verifiers {
+    mod sealed {
+        pub trait Sealed {}
+    }
+    pub trait PrimaryVerifier: sealed::Sealed {
+        fn verify(&self, input: &str) -> bool;
+    }
+    pub trait StepUpVerifier: sealed::Sealed {
+        fn verify(&self, input: &str) -> bool;
+    }
     pub struct PwdCheck(&'static str);
     pub struct OtpCheck(&'static str);
-    macro_rules! seal { ($($t:ty),*) => { $(impl sealed::Sealed for $t {}
-        impl Tier for $t {})* }; }
-    seal!(Guest, Primary, StepUp);
-    type Gen = fn() -> String;
+    impl sealed::Sealed for PwdCheck {}
+    impl sealed::Sealed for OtpCheck {}
+    impl PrimaryVerifier for PwdCheck {
+        fn verify(&self, input: &str) -> bool {
+            self.0 == input
+        }
+    }
+    impl StepUpVerifier for OtpCheck {
+        fn verify(&self, input: &str) -> bool {
+            self.0 == input
+        }
+    }
     pub fn lookup_verifiers(user: &str) -> Option<(PwdCheck, OtpCheck)> {
         (user == "alice").then_some((PwdCheck("pw-9f"), OtpCheck("482910")))
     }
-    pub struct Session<T: Tier> { tok: String, _t: PhantomData<fn() -> T> }
-    fn eq_ct(a: &[u8], b: &[u8]) -> bool {
-        let d = a.iter().zip(b).fold(0u8, |c, (&x, &y)| c | std::hint::black_box(x ^ y));
-        !a.is_empty() && a.len() == b.len() && std::hint::black_box(d) == 0
-    }
-    fn rotate<T: Tier>(old: &str, next: String) -> Option<Session<T>> {
-        (!next.trim().is_empty() && next != old).then(|| Session { tok: next, _t: PhantomData })
-    }
-    impl Session<Guest> {
-        pub fn start(t: &str) -> Option<Self> {
-            (!t.trim().is_empty()).then(|| Self { tok: t.into(), _t: PhantomData })
-        }
-        pub fn verify_primary(self, p: &str, v: &PwdCheck, r: Gen) -> Option<Session<Primary>> {
-            eq_ct(v.0.as_bytes(), p.as_bytes()).then(|| rotate(&self.tok, r())).flatten()
-        }
-    }
-    impl Session<Primary> {
-        pub fn verify_step_up(self, c: &str, v: &OtpCheck, r: Gen) -> Option<Session<StepUp>> {
-            eq_ct(v.0.as_bytes(), c.as_bytes()).then(|| rotate(&self.tok, r())).flatten()
-        }
-    }
-    impl<T: Tier> Session<T> { pub fn differs_from(&self, old: &str) -> bool { self.tok != old } }
 }
-use step_up::{Session, lookup_verifiers};
-let (pv, ov) = lookup_verifiers("alice").unwrap();
-assert!(Session::start("pre").unwrap().verify_primary("pw-9f", &pv, || "pre".into()).is_none());
-let p = Session::start("pre").unwrap().verify_primary("pw-9f", &pv, || "s2".into()).unwrap();
-let su = p.verify_step_up("482910", &ov, || "s3".into()).unwrap();
-assert!(su.differs_from("pre") && su.differs_from("s2"));
+let (pwd_check, otp_check) = verifiers::lookup_verifiers("alice").unwrap();
+assert!(
+    verifiers::PrimaryVerifier::verify(&pwd_check, "pw-9f")
+        && verifiers::StepUpVerifier::verify(&otp_check, "482910")
+);
 ```
 
-لاحظ أننا لم نطبع قيمة المعرّف الخام في `println!`، وحقول `PwdCheck` و`OtpCheck` خاصة داخل `mod step_up` فلا يمكن تزويرها من الخارج، كما يرفض كل انتقال أي معرّف جلسة فارغ أو غير مُدوَّر.
+**تتبّع السطور:** لا يستطيع مستدعٍ خارجي كتابة `PwdCheck("...")` أو تنفيذ `StepUpVerifier` لمدقّق وهمي يعيد `true`؛ وفي الإنتاج تجري دالة `verify` مقارنة ثابتة الزمن كما في القسم 2.
+
+---
+
+## مثال عملي: آلة حالة `Typestate` لـ `MFA` والتدوير المزدوج للجلسة
+
+في التطبيقات التقليدية، تُخزَّن حالة `MFA` في علم منطقي `mfa_passed: bool`، بل وتقع أخطاء أخطر حين تسمح الواجهة بترقية الجلسة عبر معامل منطقي خام مثل `elevate(true)`. وهناك خطر ثانٍ هو **تثبيت الجلسة (`Session Fixation`)**: وفق **`OWASP ASVS V3.2.1`** يجب تدوير معرّف الجلسة عند **كل** انتقال امتياز.
+
+**التشبيه:** فكّر في بطاقة دخول فندق تُبطَل قديمتها وتُطبع بطاقة جديدة برقم مختلف فور ترقيتك إلى جناح خاص؛ فلا تنفع البطاقة القديمة إذا كانت منسوخة سابقًا. **حدّ التشبيه:** في Rust يُفرض هذا الإبطال بالملكية (`self` بالقيمة) فلا يمكن الاحتفاظ بنسخة من الحالة السابقة.
+
+هنا نجمع **`PhantomData<fn() -> Tier>`** (علامة صفرية الحجم تحمل نوع الحالة وقت الترجمة) مع استهلاك `self` بالقيمة وتدوير معرّف الجلسة بصرامة (`next != old`):
+
+```rust
+mod sess {
+    use std::marker::PhantomData;
+    mod sealed {
+        pub trait Tier {}
+    }
+    pub trait Tier: sealed::Tier {}
+    pub struct Primary(());
+    pub struct StepUp(());
+    impl sealed::Tier for Primary {}
+    impl sealed::Tier for StepUp {}
+    impl Tier for Primary {}
+    impl Tier for StepUp {}
+    pub struct Session<T: Tier> {
+        token: String,
+        _tier: PhantomData<fn() -> T>,
+    }
+    impl<T: Tier> Session<T> {
+        pub fn token(&self) -> &str {
+            &self.token
+        }
+    }
+    pub fn rotate<T: Tier>(old: &str, next: String) -> Option<Session<T>> {
+        (!next.trim().is_empty() && next != old)
+            .then(|| Session { token: next, _tier: PhantomData })
+    }
+    impl Session<Primary> {
+        pub fn verify_step_up(
+            self,
+            expected: &str,
+            code: &str,
+            next: String,
+        ) -> Option<Session<StepUp>> {
+            (expected == code).then(|| rotate(&self.token, next)).flatten()
+        }
+    }
+}
+let s1: sess::Session<sess::Primary> = sess::rotate("", "sess-1".into()).unwrap();
+assert!(s1.verify_step_up("482910", "482910", "sess-1".into()).is_none());
+let s2 = sess::rotate::<sess::Primary>("", "sess-1".into())
+    .unwrap()
+    .verify_step_up("482910", "482910", "sess-2".into())
+    .unwrap();
+assert_eq!(s2.token(), "sess-2");
+```
+
+**تتبّع السطور:** استدعاء `verify_step_up(self, ...)` يستهلك جلسة `Primary` فلا تعود قابلة لإعادة الاستخدام، وترفض `rotate` إعادة استخدام المعرّف `"sess-1"` (`next != old`) وتصدر `Session<StepUp>` بمعرّف جديد فقط (وفي الإنتاج يولَّد عبر `256-bit CSPRNG` في `src/auth/session.rs`، دون طباعة المعرّف الخام أبدًا).
 
 ### خطأ قريب (`Near-Miss`): تمرير جلسة `Primary` إلى مسار يشترط `StepUp`
 
@@ -389,23 +484,26 @@ println!("naive={} strict={}", is_safe_naive(evil), is_safe_strict(evil, &allow)
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum VerifyResult { Accepted, Invalid, LockedOrConsumed }
-
-struct OtpGuard { secret: [u8; 6], failed: u8, max_attempts: u8, consumed: bool }
-
+enum VerifyResult {
+    Accepted,
+    Invalid,
+    LockedOrConsumed,
+}
+struct OtpGuard {
+    secret: [u8; 6],
+    failed: u8,
+    consumed: bool,
+}
 impl OtpGuard {
-    fn new(secret: [u8; 6], max_attempts: u8) -> Self {
-        Self { secret, failed: 0, max_attempts, consumed: false }
-    }
     fn verify(&mut self, cand: &[u8]) -> VerifyResult {
-        if self.consumed || self.failed >= self.max_attempts {
+        if self.consumed || self.failed >= 3 {
             return VerifyResult::LockedOrConsumed;
         }
         let diff = self
             .secret
             .iter()
             .zip(cand)
-            .fold(0u8, |d, (&a, &b)| d | std::hint::black_box(a ^ b));
+            .fold(0u8, |acc, (&exp, &got)| acc | std::hint::black_box(exp ^ got));
         if self.secret.len() == cand.len() && std::hint::black_box(diff) == 0 {
             self.consumed = true;
             VerifyResult::Accepted
@@ -415,15 +513,9 @@ impl OtpGuard {
         }
     }
 }
-
-let mut g = OtpGuard::new(*b"930174", 3);
-assert_eq!(g.verify(b"930174"), VerifyResult::Accepted);
-assert_eq!(g.verify(b"930174"), VerifyResult::LockedOrConsumed);
-let mut locked = OtpGuard::new(*b"930174", 3);
-for _ in 0..3 { assert_eq!(locked.verify(b"000000"), VerifyResult::Invalid); }
-assert_eq!(locked.verify(b"930174"), VerifyResult::LockedOrConsumed);
-println!("OtpGuard verified");
-// OtpGuard verified
+let mut guard = OtpGuard { secret: *b"930174", failed: 0, consumed: false };
+assert_eq!(guard.verify(b"930174"), VerifyResult::Accepted);
+assert_eq!(guard.verify(b"930174"), VerifyResult::LockedOrConsumed);
 ```
 
 </details>

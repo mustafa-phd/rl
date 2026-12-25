@@ -16,20 +16,19 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{Router, extract::{Path, State}, http::StatusCode, routing::get};
 use std::{collections::HashSet, sync::{Arc, Mutex}};
-use axum::{extract::{Path, State}, http::StatusCode, routing::get, Router};
+type Tokens = Arc<Mutex<HashSet<String>>>;
 
-async fn bad_recover(
-    State(t): State<Arc<Mutex<HashSet<String>>>>, Path(tok): Path<String>,
-) -> StatusCode {
-    if t.lock().unwrap_or_else(|e| e.into_inner()).remove(&tok) { StatusCode::OK }
-    else { StatusCode::UNAUTHORIZED } // ثغرة: GET يستهلك الرمز ويسرّبه في السجلات!
+async fn bad_recover(State(tokens): State<Tokens>, Path(tok): Path<String>) -> StatusCode {
+    let ok = tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(&tok);
+    // ثغرة: GET يستهلك الرمز ويسرّبه في السجلات!
+    if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let st = Arc::new(Mutex::new(HashSet::from(["rec-7f3a".to_string()])));
-    let app = Router::new().route("/recover/{tok}", get(bad_recover)).with_state(st);
+    let state = Arc::new(Mutex::new(HashSet::from(["rec-7f3a".to_string()])));
+    let app = Router::new().route("/recover/{token}", get(bad_recover)).with_state(state);
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
@@ -50,21 +49,34 @@ curl -i http://127.0.0.1:3000/recover/rec-7f3a
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use std::{collections::HashSet, sync::{Arc, Mutex}};
-use axum::{extract::State, http::{HeaderMap, StatusCode}, routing::get, Router};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
-async fn confirm() -> &'static str { "confirm recovery via POST /recover" }
+async fn confirm() -> &'static str {
+    "confirm recovery via POST /recover"
+}
 
-async fn redeem(State(t): State<Arc<Mutex<HashSet<&'static str>>>>, h: HeaderMap) -> StatusCode {
-    let tok = h.get("x-recovery-token").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let ok = t.lock().unwrap_or_else(|e| e.into_inner()).remove(tok);
+async fn redeem(
+    State(tokens): State<Arc<Mutex<HashSet<&'static str>>>>,
+    headers: HeaderMap,
+) -> StatusCode {
+    let token = headers.get("x-recovery-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let ok = tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(token);
     if ok { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
 }
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let st = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
-    let app = Router::new().route("/recover", get(confirm).post(redeem)).with_state(st);
+    let state = Arc::new(Mutex::new(HashSet::from(["rec-7f3a"])));
+    let app = Router::new().route("/recover", get(confirm).post(redeem)).with_state(state);
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
@@ -89,32 +101,49 @@ curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
 
 ---
 
-## مثال عملي: منع خلط غرض الرمز (`Token Purpose Confusion`) عبر `ActionTicket<K>`
+## 1. منع خلط غرض الرمز (`Token Purpose Confusion`) عبر `ActionTicket<K>`
 
 عندما يخزّن الخادم رمز قبول الدعوة ورمز إعادة تعيين `MFA` كسلاسل نصية متشابهة (`String`) في الجدول نفسه، يستطيع المهاجم تمرير رمز الدعوة إلى نقطة نهاية إعادة تعيين `MFA` لتعطيل حماية الضحية.
 
-لإغلاق هذه الثغرة وقت الترجمة، نعرّف **`ActionTicket<K: TicketKind>`** داخل وحدة مغلقة `mod ticket_auth` بسمة مختومة (`mod sealed` كما تعلّمنا في [الدرس 6.1](01-authentication-identity-and-ato.md))، ونوعي غرض صفريي الحجم بحقل خاص `()` (`InviteAccept(())` و`MfaReset(())`)، مع **`PhantomData<fn() -> K>`** لربط نوع الغرض بالهيكل دون ملكية:
+**التشبيه:** الأمر يشبه وضع قسيمة خصم مقهى وقسيمة سحب نقدي في الظرف نفسه دون تمييز؛ أما `ActionTicket<K>` فيطبع نوع العملية في «لون ونوع الورقة» نفسها فلا تقبل آلة الصرف ورقة المقهى أصلًا. **حدّ التشبيه:** يمنع النظام الخلط داخل الذاكرة وقت الترجمة، لكنه لا يغني عن حفظ حقل `purpose` منفصلًا في قاعدة البيانات.
+
+الخطوة الأولى: نختم أنواع الغرض صفريّة الحجم (`InviteAccept(())` و`MfaReset(())`) داخل `mod sealed` بحيث لا يبتكر أحد غرضًا خارجيًا:
 
 ```rust
-mod ticket_auth {
-    use std::marker::PhantomData;
+mod ticket_kinds {
     mod sealed {
         pub trait Sealed {}
     }
     pub trait TicketKind: sealed::Sealed {}
-
     pub struct InviteAccept(());
     pub struct MfaReset(());
     impl sealed::Sealed for InviteAccept {}
     impl sealed::Sealed for MfaReset {}
     impl TicketKind for InviteAccept {}
     impl TicketKind for MfaReset {}
+}
+fn accept_kind<K: ticket_kinds::TicketKind>() {}
+accept_kind::<ticket_kinds::InviteAccept>();
+accept_kind::<ticket_kinds::MfaReset>();
+assert_eq!(
+    (size_of::<ticket_kinds::InviteAccept>(), size_of::<ticket_kinds::MfaReset>()),
+    (0, 0)
+);
+```
 
-    pub struct ActionTicket<K: TicketKind> {
+**تتبّع السطور:** الحجم الصفري (`0` بايت) يثبت أن النوعين لا يستهلكان أي ذاكرة وقت التشغيل، بينما يمنع الحقل الخاص `()` إنشاءهما من خارج الوحدة.
+
+الخطوة الثانية: نربط **`ActionTicket<K>`** بالغرض عبر **`PhantomData<fn() -> K>`** ونُصدر التذكرة من دالة موثَّقة داخل الوحدة:
+
+```rust
+mod ticket_auth {
+    use std::marker::PhantomData;
+    pub struct InviteAccept(());
+    pub struct ActionTicket<K> {
         account_id: u64,
         _kind: PhantomData<fn() -> K>,
     }
-    impl<K: TicketKind> ActionTicket<K> {
+    impl<K> ActionTicket<K> {
         pub fn account_id(&self) -> u64 {
             self.account_id
         }
@@ -123,13 +152,12 @@ mod ticket_auth {
         ActionTicket { account_id, _kind: PhantomData }
     }
 }
-
-let inv = ticket_auth::issue_invite(7);
-assert_eq!(size_of::<ticket_auth::InviteAccept>(), 0);
-assert_eq!(size_of::<ticket_auth::MfaReset>(), 0);
-println!("sealed ActionTicket issued for account {}", inv.account_id());
+let invite = ticket_auth::issue_invite(7);
+println!("sealed ActionTicket issued for account {}", invite.account_id());
 // sealed ActionTicket issued for account 7
 ```
+
+**تتبّع السطور:** لا توجد أي طريقة لبناء `ActionTicket<MfaReset>` من دالة `issue_invite`، وبذلك ينفصل كل غرض عن الآخر على مستوى الأنواع.
 
 ### خطأ قريب (`Near-Miss`): تمرير تذكرة دعوة إلى مسار إعادة تعيين `MFA`
 
@@ -159,79 +187,83 @@ redeem_mfa_reset(invite_ticket); // E0308: expected `ActionTicket<MfaReset>`
 
 ماذا لو طلب مستخدم رابط استرداد مرتين متتاليتين؟ إذا بقيت التذكرة الأولى صالحة بعد إصدار الثانية، تتراكم روابط فعّالة في صندوق البريد وتتسع نافذة السرقة.
 
+**التشبيه:** الأمر يشبه إصدار بطاقة بنكية بديلة: فور طباعة البطاقة الجديدة تُلغى البطاقة القديمة تلقائيًا حتى لا تتراكم بطاقات نشطة في البريد. **حدّ التشبيه:** نحتفظ بسجل للرموز المستهلَكة (`consumed`) حتى لا يُعاد إصدار التذكرة القديمة نفسها لاحقًا.
+
 لذلك ترفض دالة **`mint_ticket`** أي **`nonce`** (قيمة عشوائية فريدة لمرة واحدة) فارغ أو مستهلَك سابقًا، وتنقل أي تذكرة نشطة سابقة للحساب نفسه إلى مجموعة **`consumed`** فورًا:
 
 ```rust
 use std::collections::{HashMap, HashSet};
-
 fn mint_ticket(
     live: &mut HashMap<u64, String>,
     consumed: &mut HashSet<String>,
-    aid: u64,
+    account_id: u64,
     nonce: &str,
 ) -> Result<String, &'static str> {
-    let n = nonce.trim();
-    if n.is_empty() {
+    let clean_nonce = nonce.trim();
+    if clean_nonce.is_empty() {
         return Err("empty nonce");
     }
-    let id = format!("mfa:{aid}:{n}");
-    if consumed.contains(&id) || live.get(&aid).is_some_and(|a| a == &id) {
+    let ticket_id = format!("mfa:{account_id}:{clean_nonce}");
+    if consumed.contains(&ticket_id)
+        || live.get(&account_id).is_some_and(|active| active == &ticket_id)
+    {
         return Err("replayed or duplicate ticket");
     }
-    if let Some(prev) = live.insert(aid, id.clone()) {
+    if let Some(prev) = live.insert(account_id, ticket_id.clone()) {
         consumed.insert(prev);
     }
-    Ok(id)
+    Ok(ticket_id)
 }
-
 let (mut live, mut consumed) = (HashMap::new(), HashSet::new());
-let old = mint_ticket(&mut live, &mut consumed, 7, "mfa-1").unwrap();
-let cur = mint_ticket(&mut live, &mut consumed, 7, "mfa-2").unwrap();
-assert!(consumed.contains(&old) && live.get(&7) == Some(&cur));
-println!("superseded {old} with {cur}");
-// superseded mfa:7:mfa-1 with mfa:7:mfa-2
+let old_ticket = mint_ticket(&mut live, &mut consumed, 7, "mfa-1").unwrap();
+let current_ticket = mint_ticket(&mut live, &mut consumed, 7, "mfa-2").unwrap();
+assert!(consumed.contains(&old_ticket) && live.get(&7) == Some(&current_ticket));
 ```
+
+**تتبّع السطور:** `live.insert(...)` تعيد التذكرة النشطة السابقة للحساب `7` (`old_ticket`) فتُنقل فورًا إلى `consumed` وتُبطَل نهائيًا.
 
 ---
 
-## 3. استهلاك تذكرة `MfaReset` ورفع `epoch` لإبطال كل الجلسات القديمة
+## مثال عملي: استهلاك تذكرة `MfaReset` ورفع `epoch` لإبطال كل الجلسات القديمة
 
 إذا غيّر الضحية كلمة مروره أو أعاد تعيين `MFA` بعد اختراق، وبقيت جلسات المهاجم القديمة أو رموز التحديث (`Refresh Tokens`) صالحة، يظل المهاجم داخل الحساب!
+
+**التشبيه:** رفع `epoch` يشبه تغيير قفل الباب الرئيسي بعد فقدان مفتاح: كل نسخة قديمة في يد أي شخص تتوقف عن الفتح في اللحظة نفسها دون الحاجة لتعقّب مكان كل نسخة. **حدّ التشبيه:** إذا كنت تستخدم `JWT` عديم الحالة، يجب فحص `epoch` في كاش مركزي سريع وإلا بقيت الرموز صالحة حتى انتهاء `exp`.
 
 لذلك نحتفظ لكل حساب بعدّاد جيل جلسات (**`epoch`**): عند استهلاك التذكرة الحية للحساب، نزيلها من `live` وننقلها إلى `consumed` ثم نرفع `epoch` عبر **`saturating_add(1)`** لتسقط جميع الجلسات الصادرة على الجيل السابق فورًا:
 
 ```rust
 use std::collections::{HashMap, HashSet};
-
 fn redeem_mfa(
     live: &mut HashMap<u64, String>,
     consumed: &mut HashSet<String>,
     epoch: &mut HashMap<u64, u64>,
-    aid: u64,
+    account_id: u64,
     ticket_id: String,
 ) -> Result<u64, &'static str> {
-    if !live.get(&aid).is_some_and(|cur| cur == &ticket_id) {
+    if !live.get(&account_id).is_some_and(|cur| cur == &ticket_id) {
         return Err("revoked or unknown");
     }
-    live.remove(&aid);
+    live.remove(&account_id);
     if !consumed.insert(ticket_id) {
         return Err("already redeemed");
     }
-    let ep = epoch.entry(aid).or_insert(1);
-    *ep = ep.saturating_add(1);
-    Ok(*ep)
+    let current_epoch = epoch.entry(account_id).or_insert(1);
+    *current_epoch = current_epoch.saturating_add(1);
+    Ok(*current_epoch)
 }
-
 let mut live = HashMap::from([(7, "mfa:7:t2".into())]);
 let (mut consumed, mut epoch) = (HashSet::new(), HashMap::new());
 assert_eq!(
     redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t1".into()),
-    Err("revoked or unknown"),
+    Err("revoked or unknown")
 );
 assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "mfa:7:t2".into()), Ok(2));
 println!("session epoch bumped to {}", epoch[&7]);
 // session epoch bumped to 2
 ```
+
+**تتبّع السطور:** تُرفض التذكرة الملغاة `t1`، وتُحرق `t2` داخل `consumed` ثم يرتفع `epoch` من `1` إلى `2` بجمع مشبَع يمنع الفيضان.
 
 ---
 
@@ -243,6 +275,32 @@ println!("session epoch bumped to {}", epoch[&7]);
 - **عمر الرمز وتخزينه:** ولّد الرمز بـ `256-bit CSPRNG`، خزّن تجزئة `SHA-256` فقط لا النص الخام، وقيّده بمهلة قصيرة (`10–15` دقيقة).
 - **قبول `email_verified` المفقود أو غير المنطقي مع الربط بالبريد (`CVE-2026-55075`):** تنشأ الثغرة حين يَقبل الخادم ادعاء `email_verified` **الغائب (`None`) أو غير المنطقي** (مثل سلسلة نصية) كبريد موثَّق، ثم **يربط الحساب بالبريد الإلكتروني** تلقائيًا! **الدفاع:** اشترط `email_verified == Some(true)` صراحةً كـ `bool` واربط الحسابات بثنائية `(iss, sub)` لا بالبريد.
 - **سباق تبديل البريد واختطاف الدعوات (`Invite Hijacking`):** اربط رمز الدعوة تشفيريًا بـ `CanonicalSubjectId` و`tenant_id` والدور، واشترط إثبات ملكية البريد داخل معاملة مقفلة (`SELECT ... FOR UPDATE`).
+
+---
+
+## 5. نمط `Selector + Hashed Validator` لرموز «تذكّرني» (`Remember-Me`)
+
+تخزين رمز «تذكّرني» كنص خام في قاعدة البيانات والبحث عنه مباشرة في SQL يعرّضك لقناة توقيت وللسرقة الكاملة عند تسرّب نسخة احتياطية. بدل ذلك نقسّم الرمز في الكوكي إلى جزأين (`selector:validator`): `selector` (مُحدِّد عام للبحث السريع في الفهرس) و`validator` (سرّ لا يُخزَّن إلا مجزّأً ويُقارن بزمن ثابت ويُدوَّر عند كل دخول).
+
+**التشبيه:** الأمر يشبه بطاقة استلام المعطف: رقم العلّاقة (`selector`) يحدّد مكان المعطف بسرعة، بينما الرمز السري المطبوع خلف البطاقة (`validator`) يُثبت الملكية؛ فإذا تطابق الرقم وفشل الرمز السري نعلم فورًا أن البطاقة سُرقت ونُبطل جميع بطاقات المالك (`Theft Detection`). **حدّ التشبيه:** يجب تقييد محارف الجزأين بقائمة سماح `RFC 6265 §4.1.1` (`cookie-octet`) دون `:` لمنع حقن الكوكي.
+
+```rust
+fn ok_part(part: &str) -> bool {
+    !part.is_empty()
+        && part.bytes().all(
+            |b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E),
+        )
+}
+fn parse_remember_cookie(raw: &str) -> Option<(&str, &str)> {
+    let (selector, validator) = raw.split_once(':')?;
+    (ok_part(selector) && ok_part(validator)).then_some((selector, validator))
+}
+assert_eq!(parse_remember_cookie("sel1:val9"), Some(("sel1", "val9")));
+assert_eq!(parse_remember_cookie("sel 1:val9"), None);
+assert_eq!(parse_remember_cookie("sel1:val;9"), None);
+```
+
+**تتبّع السطور:** تقبل `ok_part` بايتات `cookie-octet` الصالحة فقط وترفض المسافات و`;` و`:` وأحرف التحكم قبل تمرير `selector` و`validator` إلى مخزن الجلسات.
 
 ---
 
@@ -265,17 +323,12 @@ enum JsonVal<'a> {
     Bool(bool),
     Str(&'a str),
 }
-
-// خلل CVE-2026-55075: قبول الغياب أو القيمة غير المنطقية كبريد موثَّق قبل الربط بالبريد!
 fn allow_link_buggy(claim: Option<&JsonVal<'_>>) -> bool {
     !matches!(claim, Some(JsonVal::Bool(false)))
 }
-
-// الدفاع: قبول Some(JsonVal::Bool(true)) فقط (فشل مغلق للغياب ولأي نوع غير منطقي)
 fn allow_link_strict(claim: Option<&JsonVal<'_>>) -> bool {
     matches!(claim, Some(JsonVal::Bool(true)))
 }
-
 let missing: Option<JsonVal<'_>> = None;
 let non_bool = Some(JsonVal::Str("false"));
 let verified = Some(JsonVal::Bool(true));
@@ -286,7 +339,7 @@ println!(
     allow_link_strict(missing.as_ref()),
     allow_link_buggy(non_bool.as_ref()),
     allow_link_strict(non_bool.as_ref()),
-    allow_link_strict(verified.as_ref()),
+    allow_link_strict(verified.as_ref())
 );
 ```
 
@@ -308,48 +361,47 @@ println!(
 use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
 fn ok_part(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| {
-        matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
-    })
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
+        })
 }
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-struct DeviceTokenVault { hasher: RandomState, entries: HashMap<String, (u64, u64)> }
-impl DeviceTokenVault {
-    fn new() -> Self { Self { hasher: RandomState::new(), entries: HashMap::new() } }
-    fn digest(&self, v: &str) -> u64 {
-        let mut h = self.hasher.build_hasher();
-        h.write(v.as_bytes());
-        h.finish()
-    }
-    fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
-        let ok = ok_part(sel) && ok_part(val) && !self.entries.contains_key(sel);
-        let _ = ok.then_some(()).ok_or("bad")?;
-        self.entries.insert(sel.into(), (uid, self.digest(val)));
-        Ok(())
-    }
-    fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
-        if !ok_part(sel) || !ok_part(val) || !ok_part(next) {
-            return RotateResult::Invalid;
-        }
-        let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
-        if std::hint::black_box(stored ^ self.digest(val)) != 0 {
-            self.entries.retain(|_, (u, _)| *u != uid);
-            return RotateResult::TheftDetected(uid);
-        }
-        let nh = self.digest(next);
-        if std::hint::black_box(stored ^ nh) == 0 {
-            return RotateResult::ValidatorReused;
-        }
-        self.entries.insert(sel.into(), (uid, nh));
-        RotateResult::Authenticated(uid)
-    }
+fn hash_val(rs: &RandomState, v: &str) -> u64 {
+    let mut h = rs.build_hasher();
+    h.write(v.as_bytes());
+    h.finish()
 }
-let mut v = DeviceTokenVault::new();
-assert!(v.register_device(42, "a b", "v1").is_err() && v.register_device(42, "s1", "v1").is_ok());
-assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
-assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
-assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
+fn rotate_or_revoke(
+    rs: &RandomState,
+    entries: &mut HashMap<String, (u64, u64)>,
+    sel: &str,
+    val: &str,
+    next: &str,
+) -> RotateResult {
+    if !ok_part(sel) || !ok_part(val) || !ok_part(next) {
+        return RotateResult::Invalid;
+    }
+    let Some(&(uid, stored)) = entries.get(sel) else {
+        return RotateResult::Invalid;
+    };
+    if std::hint::black_box(stored ^ hash_val(rs, val)) != 0 {
+        entries.retain(|_, (u, _)| *u != uid);
+        return RotateResult::TheftDetected(uid);
+    }
+    let next_hash = hash_val(rs, next);
+    if std::hint::black_box(stored ^ next_hash) == 0 {
+        return RotateResult::ValidatorReused;
+    }
+    entries.insert(sel.into(), (uid, next_hash));
+    RotateResult::Authenticated(uid)
+}
+let rs = RandomState::new();
+let mut entries = HashMap::from([("s1".into(), (42, hash_val(&rs, "v1")))]);
+assert_eq!(rotate_or_revoke(&rs, &mut entries, "s1", "v1", "v1"), RotateResult::ValidatorReused);
+assert_eq!(rotate_or_revoke(&rs, &mut entries, "s1", "v1", "v2"), RotateResult::Authenticated(42));
+assert_eq!(rotate_or_revoke(&rs, &mut entries, "s1", "v1", "x"), RotateResult::TheftDetected(42));
 ```
 
 </details>
