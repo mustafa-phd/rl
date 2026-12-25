@@ -113,6 +113,27 @@ pub(super) fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
             (Lit::Int(li), ConstVal::Int(v)) => eval_int_lit(li).map(|n| n == *v),
             _ => None,
         },
+        Pat::Range(pr) => {
+            let ConstVal::Int(v) = val else {
+                return None;
+            };
+            let start_ok = match pr.start.as_deref() {
+                None => Some(true),
+                Some(s) => super::const_eval::expr_const_int(s).map(|lo| *v >= lo),
+            };
+            let end_ok = match pr.end.as_deref() {
+                None => Some(true),
+                Some(e) => super::const_eval::expr_const_int(e).map(|hi| match pr.limits {
+                    syn::RangeLimits::Closed(_) => *v <= hi,
+                    syn::RangeLimits::HalfOpen(_) => *v < hi,
+                }),
+            };
+            match (start_ok, end_ok) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            }
+        }
         Pat::Or(po) => {
             let mut any_unknown = false;
             for case in &po.cases {

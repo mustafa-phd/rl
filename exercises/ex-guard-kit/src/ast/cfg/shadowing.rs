@@ -55,12 +55,151 @@ pub(super) fn pair_set_contains(set: &HashSet<OwnedPair>, first: &str, second: &
     set.contains(key)
 }
 
+fn format_const_expr_key(expr: &Expr, out: &mut String) {
+    match expr {
+        Expr::Paren(ep) => format_const_expr_key(&ep.expr, out),
+        Expr::Group(eg) => format_const_expr_key(&eg.expr, out),
+        Expr::Lit(el) => match &el.lit {
+            syn::Lit::Int(li) => out.push_str(li.base10_digits()),
+            syn::Lit::Bool(lb) => out.push_str(if lb.value { "true" } else { "false" }),
+            syn::Lit::Char(lc) => {
+                out.push('\'');
+                out.push(lc.value());
+                out.push('\'');
+            }
+            _ => out.push_str("_lit"),
+        },
+        Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Neg(_)) => {
+            out.push('-');
+            format_const_expr_key(&eu.expr, out);
+        }
+        Expr::Path(ep) => {
+            if let Some(seg) = ep.path.segments.last() {
+                out.push_str(&seg.ident.to_string());
+            } else {
+                out.push('_');
+            }
+        }
+        _ => out.push('_'),
+    }
+}
+
+fn format_type_key(ty: &syn::Type, out: &mut String) {
+    match ty {
+        syn::Type::Paren(p) => format_type_key(&p.elem, out),
+        syn::Type::Group(g) => format_type_key(&g.elem, out),
+        syn::Type::Path(tp) => {
+            if let Some(seg) = tp.path.segments.last() {
+                format_path_segment_key(seg, out);
+            } else {
+                out.push('_');
+            }
+        }
+        syn::Type::Reference(tr) => {
+            out.push('&');
+            if tr.mutability.is_some() {
+                out.push_str("mut ");
+            }
+            format_type_key(&tr.elem, out);
+        }
+        syn::Type::Ptr(tp) => {
+            out.push_str(if tp.mutability.is_some() {
+                "*mut "
+            } else {
+                "*const "
+            });
+            format_type_key(&tp.elem, out);
+        }
+        syn::Type::Slice(ts) => {
+            out.push('[');
+            format_type_key(&ts.elem, out);
+            out.push(']');
+        }
+        syn::Type::Array(ta) => {
+            out.push('[');
+            format_type_key(&ta.elem, out);
+            out.push(';');
+            format_const_expr_key(&ta.len, out);
+            out.push(']');
+        }
+        syn::Type::Tuple(tt) => {
+            out.push('(');
+            for (idx, elem) in tt.elems.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                format_type_key(elem, out);
+            }
+            out.push(')');
+        }
+        syn::Type::Never(_) => out.push('!'),
+        syn::Type::Infer(_) => out.push('_'),
+        _ => out.push_str("_ty"),
+    }
+}
+
+fn format_path_segment_key(seg: &syn::PathSegment, out: &mut String) {
+    out.push_str(&seg.ident.to_string());
+    match &seg.arguments {
+        syn::PathArguments::None => {}
+        syn::PathArguments::AngleBracketed(ab) => {
+            let mut wrote_any = false;
+            for arg in &ab.args {
+                if matches!(arg, syn::GenericArgument::Lifetime(_)) {
+                    continue;
+                }
+                out.push(if wrote_any { ',' } else { '<' });
+                wrote_any = true;
+                match arg {
+                    syn::GenericArgument::Type(t) => format_type_key(t, out),
+                    syn::GenericArgument::Const(c) => format_const_expr_key(c, out),
+                    syn::GenericArgument::AssocType(at) => {
+                        out.push_str(&at.ident.to_string());
+                        out.push('=');
+                        format_type_key(&at.ty, out);
+                    }
+                    syn::GenericArgument::AssocConst(ac) => {
+                        out.push_str(&ac.ident.to_string());
+                        out.push('=');
+                        format_const_expr_key(&ac.value, out);
+                    }
+                    syn::GenericArgument::Constraint(c) => {
+                        out.push_str(&c.ident.to_string());
+                    }
+                    syn::GenericArgument::Lifetime(_) => {}
+                    _ => out.push('_'),
+                }
+            }
+            if wrote_any {
+                out.push('>');
+            }
+        }
+        syn::PathArguments::Parenthesized(pa) => {
+            out.push('(');
+            for (idx, input) in pa.inputs.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                format_type_key(input, out);
+            }
+            out.push(')');
+            if let syn::ReturnType::Type(_, ret_ty) = &pa.output {
+                out.push_str("->");
+                format_type_key(ret_ty, out);
+            }
+        }
+    }
+}
+
 pub(super) fn impl_trait_and_self_key(imp: &ItemImpl) -> Option<(Option<String>, String)> {
     let self_ty = type_root_ident(&imp.self_ty)?;
-    let trait_name = imp
-        .trait_
-        .as_ref()
-        .and_then(|(_, path, _)| path.segments.last().map(|s| s.ident.to_string()));
+    let trait_name = imp.trait_.as_ref().and_then(|(_, path, _)| {
+        path.segments.last().map(|s| {
+            let mut key = String::new();
+            format_path_segment_key(s, &mut key);
+            key
+        })
+    });
     Some((trait_name, self_ty))
 }
 
