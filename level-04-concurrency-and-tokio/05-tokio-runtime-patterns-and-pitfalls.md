@@ -125,7 +125,7 @@ spawn_like(async move {
 | **`mpsc` / `oneshot`** | `mpsc` طابور محدود (`Backpressure`)؛ `oneshot` رد واحد | طوابير عمّال (`mpsc`)، أو Request/Response وإلغاء مفرد (`oneshot`) |
 | **`broadcast` / `watch`** | `broadcast` نسخة لكل مستقبِل؛ `watch` يحفظ **آخر قيمة فقط** | بث أحداث (`broadcast`)، أو إعدادات حية وإشارة إيقاف (`watch`) |
 
-- **معمارية `Work-Stealing` والميزانية التعاونية (`tokio::task::coop`):** يملك كل خيط عامل طابورًا محليًا مع خانة `LIFO` لمحلية الكاش، ويشترك العمّال في طابور عام، وعند فراغ عامل يسرق نصف طابور عامل آخر. كما تُمنح كل جولة `poll` ميزانية `128` عملية على موارد Tokio لإرجاع `Poll::Pending` دوريًا ومنع احتكار الخيط.
+- **معمارية `Work-Stealing` والميزانية التعاونية (`tokio::task::coop` و`yield_now`):** يملك كل خيط عامل طابورًا محليًا مع خانة `LIFO` لمحلية الكاش، ويشترك العمّال في طابور عام، وعند فراغ عامل يسرق نصف طابور عامل آخر. كما تُمنح كل جولة `poll` ميزانية `128` عملية على موارد Tokio لإرجاع `Poll::Pending` دوريًا ومنع احتكار الخيط، وإذا احتاجت حلقة حسابية قصيرة إلى التنازل الطوعي الصريح فتستدعي **`tokio::task::yield_now().await`** لإفساح الدور للمهام الشقيقة.
 - **`current_thread` و`LocalSet`:** يشغّل `flavor = "current_thread"` المنفّذ والمفاعل على خيط واحد (مثالي للاختبارات و`CLI`). وعند الحاجة لتشغيل `Future` يحمل أنواعًا `!Send` (مثل `Rc<RefCell<T>>`)، استخدم **`tokio::task::LocalSet`** مع **`spawn_local`**.
 - **سلوك `broadcast` و`watch`:** في `broadcast` إذا تأخّر مستقبِل وتجاوزت الرسائل السعة يتلقّى **`Err(RecvError::Lagged(n))`** ثم يقفز لأقدم رسالة متاحة (عالِجه صراحةً بدل `unwrap()`). أمّا `watch` فتدمج القيم (`Value Coalescing`) فيرى المستقبِل أحدث قيمة فقط دون `Lagged`.
 - **التشخيص الحيّ (`tokio-console` و`taskdump`):** استعمل `tokio-console` لمراقبة أزمنة `poll`، أو `Handle::dump()` لالتقاط تتبّع المكدّس غير المتزامن للمهام العالقة.
@@ -171,7 +171,7 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), Acquir
 | `AsyncReadExt::read` / `read_buf` | **نعم (`Cancel-Safe`)** | تقرأ دفعة ذرّية في مخزن خارجي (`BytesMut`) أو لا تقرأ شيئًا |
 | `read_exact` / `write_all` | **لا (غير آمن)** | قد تستهلك جزءًا من البايتات ثم تُسقَط؛ استخدم `read_buf` + `BytesMut` أو كاتبًا مستقلًا |
 
-للقراءة الآمنة للإلغاء بصفر نسخ، أبقِ `BytesMut` والمهلة المثبّتة بـ `tokio::pin!` خارج `select!`، ثم افصل الإطار عبر `buf.split_to(frame_len).freeze()`:
+للقراءة الآمنة للإلغاء بصفر نسخ، أبقِ `BytesMut` والمهلة المثبّتة على المكدّس بـ `tokio::pin!` (أو `std::pin::pin!` بصفر تخصيص كومة) خارج `select!` حتى لا تُعاد المهلة من الصفر في كل دورة، ثم افصل الإطار عبر `buf.split_to(frame_len).freeze()`:
 
 ```rust
 // [خارجي: يتطلب حزم tokio و bytes] قراءة إطار آمنة للإلغاء بصفر نسخ
@@ -213,7 +213,7 @@ async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
 
 | الأداة / النمط | العمل المناسب | الخطر الرئيسي عند سوء الاستخدام |
 | --- | --- | --- |
-| **`tokio::spawn`** | I/O غير متزامن وحسابات قصيرة (`< 100 µs`) | أي حجب متزامن يجمّد خيط العامل ويعطّل مئات الاتصالات |
+| **`tokio::spawn`** | I/O غير متزامن، `tokio::time::sleep`، وحسابات قصيرة (`< 100 µs`) | أي حجب متزامن (مثل `std::thread::sleep` أو قراءة ملف متزامنة) يجمّد خيط العامل ويعطّل مئات الاتصالات |
 | **`spawn_blocking` + `Semaphore`** | نظام الملفات المتزامن، FFI، ومشغّلات DB المتزامنة | بلا `Semaphore` ينفجر حتى 512 خيطًا وطابور غير محدود |
 | **`rayon::ThreadPool` + `oneshot`** | حسابات CPU كثيفة (ضغط، `Argon2`، معالجة صور) | تشغيلها في `spawn_blocking` يُشبع الأنوية ويُبطئ مفاعل I/O |
 | **`tokio::task::block_in_place`** | حالة نادرة تحتاج مراجع غير `'static` على `multi_thread` | **ينهار بـ `panic!`** على `current_thread` ويجمّد فروع `select!` |
