@@ -1,9 +1,12 @@
 //! محاكي إجماع بيزنطي حتمي بأسلوب **HotStuff** ذي المرحلتين (`Prepare` و `Commit`)
 //! مع شهادات النصاب (`QuorumCertificate`) وكاشف الازدواجية (`EquivocationDetector`) بصفر تبعيات خارجية.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+static EMPTY_PAYLOAD: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from(""));
 
 pub use crate::dst_primitives::{NodeSet as SignerSet, NodeSetError as SignerSetError};
 
@@ -612,29 +615,31 @@ impl BftCluster {
             }
         }
 
-        // 2) التحقق من الاتفاق عبر جميع النسخ الصادقة في جميع الجولات المسجّلة (Agreement).
-        let mut honest_committed_by_view: BTreeMap<View, BlockId> = BTreeMap::new();
-        for replica in &self.replicas {
-            if replica.behavior() != ReplicaBehavior::Honest {
+        // 2) التحقق من الاتفاق عبر جميع النسخ الصادقة في جميع الجولات المسجّلة (Agreement)
+        //    بدمج مكرّرات مرتّبة ثنائيًّا بصفر تخصيص كومة.
+        for (i, replica_a) in self.replicas.iter().enumerate() {
+            if replica_a.behavior() != ReplicaBehavior::Honest {
                 continue;
             }
-            for (&view, &block_id) in replica.committed() {
-                if let Some(&existing) = honest_committed_by_view.get(&view) {
-                    if existing != block_id {
-                        return false;
-                    }
-                } else {
-                    honest_committed_by_view.insert(view, block_id);
+            for replica_b in &self.replicas[(i + 1)..] {
+                if replica_b.behavior() != ReplicaBehavior::Honest {
+                    continue;
+                }
+                if !committed_maps_agree(replica_a.committed(), replica_b.committed()) {
+                    return false;
                 }
             }
         }
 
         // 3) التأكد من عدم تعارض أي شهادة في `commit_qcs` مع ما التزمت به النسخ الصادقة في تلك الجولة.
         for qc in commit_qcs {
-            if let Some(&committed_block) = honest_committed_by_view.get(&qc.view())
-                && committed_block != qc.block_id()
-            {
-                return false;
+            for replica in &self.replicas {
+                if replica.behavior() == ReplicaBehavior::Honest
+                    && let Some(&committed_block) = replica.committed().get(&qc.view())
+                    && committed_block != qc.block_id()
+                {
+                    return false;
+                }
             }
         }
 
@@ -750,17 +755,16 @@ impl BftCluster {
         honest_split_a: &[ReplicaId],
         honest_split_b: &[ReplicaId],
     ) -> Result<ViewOutcome, BftError> {
-        let empty_payload: Arc<str> = Arc::from("");
         let proposal_a = Proposal {
             view,
             block_id: block_a,
-            payload: Arc::clone(&empty_payload),
+            payload: Arc::clone(&EMPTY_PAYLOAD),
             justify_qc: None,
         };
         let proposal_b = Proposal {
             view,
             block_id: block_b,
-            payload: empty_payload,
+            payload: Arc::clone(&EMPTY_PAYLOAD),
             justify_qc: None,
         };
         self.run_equivocating_proposals(&proposal_a, &proposal_b, honest_split_a, honest_split_b)
@@ -922,6 +926,28 @@ impl BftCluster {
             safety_preserved,
         })
     }
+}
+
+/// يقارن خريطتَي التزام مرتّبتَين (`BTreeMap<View, BlockId>`) بدمج مكرّرَين خطّيًّا بصفر تخصيص كومة.
+fn committed_maps_agree(a: &BTreeMap<View, BlockId>, b: &BTreeMap<View, BlockId>) -> bool {
+    let mut iter_a = a.iter();
+    let mut iter_b = b.iter();
+    let mut next_a = iter_a.next();
+    let mut next_b = iter_b.next();
+    while let (Some((&view_a, &block_a)), Some((&view_b, &block_b))) = (next_a, next_b) {
+        match view_a.cmp(&view_b) {
+            Ordering::Less => next_a = iter_a.next(),
+            Ordering::Greater => next_b = iter_b.next(),
+            Ordering::Equal => {
+                if block_a != block_b {
+                    return false;
+                }
+                next_a = iter_a.next();
+                next_b = iter_b.next();
+            }
+        }
+    }
+    true
 }
 
 #[cfg(test)]
