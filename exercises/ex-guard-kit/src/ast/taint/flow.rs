@@ -508,15 +508,15 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args(
             loop_depth: 0,
         };
         let _ = analyzer.walk_block(&mut env, block);
-        let group_hits = analyzer.matched_call_slots.unwrap_or_default();
+        let mut group_hits = analyzer.matched_call_slots.unwrap_or_default();
         if group_idx == 0 {
             for (call_ptr, slots) in group_hits {
                 candidates.insert(call_ptr, vec![slots]);
             }
         } else {
             candidates.retain(|call_ptr, all_slots| {
-                if let Some(slots) = group_hits.get(call_ptr) {
-                    all_slots.push(slots.clone());
+                if let Some(slots) = group_hits.remove(call_ptr) {
+                    all_slots.push(slots);
                     true
                 } else {
                     false

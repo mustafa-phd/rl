@@ -30,6 +30,7 @@ pub use extra_guards::{
     audit_app_state_and_order_by, audit_primitive_policy_enums, audit_prod_panics,
     audit_stack_buf_zeroize, audit_ttl_store_hygiene,
 };
+pub(crate) use secret_guards::contains_ascii_case_insensitive;
 pub use secret_guards::{audit_invariant_zeroize_guard, audit_token_issuer_secret};
 
 /// نتيجة تدقيق أمني واحدة على مستوى شجرة الـ AST.

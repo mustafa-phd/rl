@@ -467,14 +467,17 @@ pub(super) fn macro_rules_tokens_arm_precedes_catchall(
     let mut matched_count = 0usize;
     let mut transcriber_ok = required_transcriber_tokens.is_empty();
 
-    for (idx, arm) in arms.iter().enumerate() {
-        if token_stream_contains_sequence(&arm.matcher, required_matcher_tokens) {
+    for (idx, arm) in arms.into_iter().enumerate() {
+        if token_stream_owned_contains_sequence(arm.matcher, required_matcher_tokens) {
             if idx >= first_catchall_idx {
                 return false;
             }
             matched_count += 1;
             if !transcriber_ok
-                && token_stream_contains_sequence(&arm.transcriber, required_transcriber_tokens)
+                && token_stream_owned_contains_sequence(
+                    arm.transcriber,
+                    required_transcriber_tokens,
+                )
             {
                 transcriber_ok = true;
             }

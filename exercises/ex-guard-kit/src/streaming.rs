@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// نوع انتهاك ميزانية البث المتدفق (`O(1)`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamingViolation {
     /// استدعى المستهلك `Read::read_to_end` أو `Read::read_to_string` لتحميل التدفق كاملًا في الذاكرة.
     ReadToEndCalled { method: &'static str },
@@ -21,7 +21,7 @@ pub enum StreamingViolation {
 }
 
 /// إحصاءات استهلاك التدفق المسجَّلة بواسطة [`StreamingBudgetReader`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamingStats {
     pub total_bytes_read: usize,
     pub total_records_emitted: usize,
@@ -229,7 +229,7 @@ impl StreamingBudgetReader {
             total_records_emitted: self.total_records_emitted,
             peak_lead_bytes: self.peak_lead_bytes,
             read_to_end_called: self.read_to_end_called,
-            violation: self.violation.clone(),
+            violation: self.violation,
         }
     }
 

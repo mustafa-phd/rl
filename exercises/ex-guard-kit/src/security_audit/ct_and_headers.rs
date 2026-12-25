@@ -475,9 +475,9 @@ fn scan_from_request_parts_block(
             WalkAction::SkipChildren
         }
         AstEvent::LitStr(ls) => {
-            let lower = ls.value().to_ascii_lowercase();
+            let val = ls.value();
             for &hdr in RAW_IDENTITY_HEADERS {
-                if lower.contains(hdr) {
+                if super::contains_ascii_case_insensitive(&val, hdr) {
                     found_headers.insert(hdr);
                 }
             }
@@ -486,9 +486,9 @@ fn scan_from_request_parts_block(
         AstEvent::TokenTrees(trees) => {
             for tt in trees {
                 if let proc_macro2::TokenTree::Literal(lit) = tt {
-                    let lower = lit.to_string().to_ascii_lowercase();
+                    let text = lit.to_string();
                     for &hdr in RAW_IDENTITY_HEADERS {
-                        if lower.contains(hdr) {
+                        if super::contains_ascii_case_insensitive(&text, hdr) {
                             found_headers.insert(hdr);
                         }
                     }
@@ -497,19 +497,12 @@ fn scan_from_request_parts_block(
             WalkAction::Continue
         }
         AstEvent::ExprPath(ep) => {
-            let segs: Vec<String> = ep
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            if segs.len() >= 2
-                && ((segs[segs.len() - 2] == "Actor"
-                    && matches!(
-                        segs[segs.len() - 1].as_str(),
-                        "authenticate" | "authenticate_at"
-                    ))
-                    || segs.iter().any(|s| s == "AuthIssuer"))
+            let len = ep.path.segments.len();
+            if len >= 2
+                && ((ep.path.segments[len - 2].ident == "Actor"
+                    && (ep.path.segments[len - 1].ident == "authenticate"
+                        || ep.path.segments[len - 1].ident == "authenticate_at"))
+                    || ep.path.segments.iter().any(|s| s.ident == "AuthIssuer"))
             {
                 *has_auth_call = true;
             }
