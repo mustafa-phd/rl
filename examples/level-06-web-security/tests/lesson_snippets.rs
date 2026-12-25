@@ -1729,8 +1729,16 @@ fn level_06_rebuilt_lessons_security_and_factual_regressions() {
     assert!(!l61c.contains("rust,ignore"));
     assert!(l61c.contains("CVE-2026-55075"));
     assert!(l61c.contains("email_verified"));
-    assert!(l61c.contains(r#"rotate_or_revoke("s1", "v1", "")"#));
-    assert!(l61c.contains(r#"a\"b"#) && l61c.contains("a:b") && l61c.contains("a;b"));
+    assert!(
+        l61c.contains("0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E")
+            && l61c.contains("if !ok_part(sel) || !ok_part(val) || !ok_part(next)"),
+        "Lesson 6.1c DeviceTokenVault must enforce strict RFC cookie-octet allowlist on sel/val/next"
+    );
+    assert!(
+        l61c.contains("RotateResult::ValidatorReused")
+            && l61c.contains("RotateResult::TheftDetected"),
+        "Lesson 6.1c DeviceTokenVault must assert validator reuse and theft detection"
+    );
 
     // 3) Lesson 6.2: sealed Actor + E0451 forgery proof, no rust,ignore
     let l62 = std::fs::read_to_string(level_dir.join("02-authorization-idor-and-data-exposure.md"))
@@ -1870,7 +1878,8 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
         .expect("Lesson 6.3 must exist");
     assert!(
         l63.contains("if h.get(\"cookie\").is_none()")
-            && l63.contains("nonce.is_empty() || nonce.contains('.')"),
+            && (l63.contains("nonce.is_empty() || nonce.contains('.')")
+                || l63.contains("!nonce.is_empty() && !nonce.contains('.')")),
         "Lesson 6.3 must enforce cookie auth in /transfer and reject empty/dot nonces"
     );
 
@@ -1886,14 +1895,14 @@ fn lesson_6_1_to_6_7_gate1_security_and_pedagogy_parity() {
         "Lesson 6.5 reqwest external block must declare url = \"2\""
     );
     assert!(
-        l65.contains("https://127.0.0.1:443/x")
-            && l65.contains("https://[::1]:443/x")
-            && l65.contains("https://u@127.0.0.1/x")
-            && l65.contains("https://[2001::1]/t"),
-        "Lesson 6.5 validate_webhook_target must block port, userinfo, and Teredo bypasses"
+        l65.contains("https://u@127.0.0.1/x")
+            && l65.contains("pin.port() != p || ip.is_some_and(|x| x != pin.ip())")
+            && l65.contains("s[0] == 0x2001 && matches!(s[1], 0x0000 | 0x0db8)"),
+        "Lesson 6.5 must block userinfo, IP/port pin mismatch, and Teredo (2001::/32) bypasses"
     );
     assert!(
-        l65.contains("hop-by-hop forbidden") && l65.contains("host!=auth"),
+        l65.contains("hop-by-hop forbidden")
+            && l65.contains("auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h))"),
         "Lesson 6.5 validate_h2_final must enforce hop-by-hop bans and :authority == host"
     );
 
