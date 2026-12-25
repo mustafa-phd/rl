@@ -1679,6 +1679,122 @@ def verify_lesson_challenge_self_spoilers(
                         )
 
 
+def _extract_lesson_challenge_spans(text: str) -> List[Tuple[int, int]]:
+    """Return `(start_line, end_line_exclusive)` spans for every `## تحدي` section.
+
+    Includes `<details>...</details>` solution blocks inside each challenge section up to
+    the next `## ` heading, horizontal rule (`---`), or EOF, while ignoring lines inside
+    fenced code blocks.
+    """
+    lines = text.splitlines()
+    spans: List[Tuple[int, int]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    current_start: Optional[int] = None
+
+    for idx, line in enumerate(lines, 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
+        else:
+            if _is_fence_close(line, fence_char, fence_len):
+                in_fence = False
+            continue
+
+        if current_start is None:
+            if _CHALLENGE_HEADING_RE.match(line):
+                current_start = idx
+        elif _CHALLENGE_NEXT_SECTION_RE.match(line):
+            spans.append((current_start, idx))
+            current_start = idx if _CHALLENGE_HEADING_RE.match(line) else None
+
+    if current_start is not None:
+        spans.append((current_start, len(lines) + 1))
+    return spans
+
+
+def _collect_all_exercise_todo_free_fns(repo_root: pathlib.Path) -> Dict[str, List[str]]:
+    """Collect all unsolved `todo!()` free `pub fn` stubs across every `exercises/ex-NN-*/src`."""
+    stubs: Dict[str, List[str]] = {}
+    exercises_root = repo_root / "exercises"
+    if not exercises_root.is_dir():
+        return stubs
+
+    for ex_dir in sorted(exercises_root.iterdir()):
+        if not ex_dir.is_dir() or ANTI_SPOILER_EXERCISE_DIR_RE.match(ex_dir.name) is None:
+            continue
+        src_dir = ex_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            if not rs_file.is_file():
+                continue
+            rel = rs_file.relative_to(repo_root).as_posix()
+            insp = inspect_exercise_via_audit(snapshot_read_text(rs_file))
+            raw_stubs = insp.get("todo_free_fns", [])
+            if isinstance(raw_stubs, list):
+                for fn_name in raw_stubs:
+                    if isinstance(fn_name, str):
+                        locs = stubs.setdefault(fn_name, [])
+                        if rel not in locs:
+                            locs.append(rel)
+    return stubs
+
+
+def verify_cross_level_challenge_anti_spoilers(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Fail if any positive Rust block inside a lesson's `## تحدي` challenge section
+    across any of the 12 levels defines an unsolved `todo!()` free function from ANY
+    `exercises/ex-NN-*/src` starter crate (e.g., leaking Level 9 `pae_encode` inside a
+    Level 5 lesson challenge).
+
+    Exempts `compile_fail` and `runtime_fail` blocks (including `ignore`/`no_run` near-miss
+    blocks classified as failing by `classify_block`).
+    """
+    all_todo_free_fns = _collect_all_exercise_todo_free_fns(repo_root)
+    if not all_todo_free_fns:
+        return
+
+    for entry in sorted(repo_root.iterdir()):
+        if not entry.is_dir() or ANTI_SPOILER_LEVEL_DIR_RE.match(entry.name) is None:
+            continue
+        for md_file in sorted(entry.glob("*.md")):
+            if not md_file.is_file() or md_file.name == "README.md":
+                continue
+            text = snapshot_read_text(md_file)
+            challenge_spans = _extract_lesson_challenge_spans(text)
+            if not challenge_spans:
+                continue
+            rel_md = md_file.relative_to(repo_root).as_posix()
+            for block in extract_fenced_blocks(md_file, text):
+                if not any(start <= block.line_no < end for start, end in challenge_spans):
+                    continue
+                tokens = block.info_tokens
+                if not tokens or tokens[0] != "rust":
+                    continue
+                expectation, _ = classify_block(block)
+                if (
+                    expectation in ("compile_fail", "runtime_fail")
+                    or "compile_fail" in tokens
+                    or "runtime_fail" in tokens
+                ):
+                    continue
+                defined_fns = extract_free_fn_definitions(block.body)
+                for fn_name in sorted(defined_fns & all_todo_free_fns.keys()):
+                    locs_str = ", ".join(all_todo_free_fns[fn_name])
+                    errors.append(
+                        f"{rel_md}:{block.line_no}: cross-level anti-spoiler lint: positive Rust "
+                        f"block in challenge section defines unsolved exercise stub 'fn {fn_name}' "
+                        f"from {locs_str}; use an abstract trait contract or orthogonal helper instead"
+                    )
+
+
 
 _CROSS_LEVEL_DRILL_IGNORED_TRAITS: frozenset[str] = frozenset({"Sealed"})
 

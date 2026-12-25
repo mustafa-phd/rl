@@ -1188,6 +1188,14 @@ SINGLE_LINE_RUST_ITEM_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|struct)\b.*\{(.+)\}\s*$"
 )
 
+_MULTI_IMPL_DECL_RE = re.compile(r"(?:^|[};\]])\s*(?:unsafe\s+)?impl\b")
+_MULTI_PUB_FIELD_RE = re.compile(
+    r"\bpub(?:\s*\([^)]*\))?\s+"
+    r"(?!const\b|static\b|fn\b|struct\b|enum\b|trait\b|type\b|mod\b|use\b|unsafe\b|async\b|extern\b)"
+    r"[a-z_][a-z0-9_]*\s*:(?!:)"
+)
+_HTML_COMMENT_INLINE_RE = re.compile(r"<!--.*?-->")
+
 
 def _strip_trailing_rust_line_comment(line: str) -> str:
     """Strip a trailing `// ...` comment outside double-quoted string literals."""
@@ -1220,17 +1228,36 @@ def verify_rust_block_line_length(
     max_chars: int = DEFAULT_MAX_RUST_LINE_CHARS,
     max_single_line_item_chars: int = DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS,
 ) -> None:
-    """Enforce jammed-line and single-line `impl`/`struct` guardrails on a Rust block."""
+    """Enforce jammed-line, multi-declaration, and single-line `impl`/`struct` guardrails."""
     if max_chars <= 0 and max_single_line_item_chars <= 0:
         return
     rel = block.file_path.relative_to(repo_root)
-    for offset, raw_line in enumerate(block.body.splitlines(), start=1):
+    raw_lines = block.body.splitlines()
+    masked_lines = _mask_rust_strings_and_comments(block.body).splitlines()
+    for offset, raw_line in enumerate(raw_lines, start=1):
         code = _strip_trailing_rust_line_comment(raw_line)
         line_no = block.line_no + offset
         if max_chars > 0 and len(code) > max_chars:
             errors.append(
                 f"{rel}:{line_no}: jammed-rust-line lint: Rust code line has {len(code)} chars "
                 f"(exceeds guardrail limit of {max_chars} chars); wrap across readable lines"
+            )
+            continue
+        masked_line = masked_lines[offset - 1] if offset - 1 < len(masked_lines) else ""
+        impl_decls = _MULTI_IMPL_DECL_RE.findall(masked_line)
+        if len(impl_decls) >= 2:
+            errors.append(
+                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line packs "
+                f"{len(impl_decls)} `impl` declarations onto one line; place each `impl` on "
+                "its own readable line"
+            )
+            continue
+        pub_fields = _MULTI_PUB_FIELD_RE.findall(masked_line)
+        if len(pub_fields) >= 2:
+            errors.append(
+                f"{rel}:{line_no}: jammed-rust-line lint: Rust code line packs "
+                f"{len(pub_fields)} `pub` struct fields onto one line; place each field on "
+                "its own readable line"
             )
             continue
         stripped = code.strip()
@@ -3329,9 +3356,6 @@ def verify_pedagogical_ordering(
 _POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(
     r"^#{2,3}\s+(?:\d+\.\s+)?(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
 )
-_NEAR_MISS_HEADING_RE = re.compile(
-    r"^#{2,4}\s+(?:(?:[أ-يـ]+\)|(?:\d+\.))\s+)?(?:خطأ قريب|أخطاء قريبة)\b"
-)
 _FNV1A_BAN_RE = re.compile(
     r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|\bfnv64\b|0xcbf29ce484222325|0x100000001b3|0x811c9dc5|0x01000193)",
     re.I,
@@ -3474,10 +3498,9 @@ def verify_concept_first_opening(
     """Enforce concept-first lesson openings across all 12 levels and anti-regression invariants.
 
     Checks:
-    1. Levels 1–12: substantive plain-Arabic explanation MUST precede the first Rust code
-       block after its heading (bans top-heavy `## مثال عملي` followed immediately by ```rust).
-    1b. Level 10 (all 6 Markdown files including `README.md`): NO heading may open directly
-        with ANY fenced code block or ASCII diagram block without introductory Arabic prose.
+    1. Levels 1–12 (all lesson files AND all `level-*/README.md`): substantive plain-Arabic
+       prose MUST precede every opening fenced code or diagram block after any heading
+       (even when separated by blank lines or HTML comments like `<!-- verify: ... -->`).
     2. Levels 1–12: no post-hoc syntax breakdown heading (`تفكيك صياغة`, `تشريح تراكيب`,
        `تشريح سمات`, `تفكيك التواقيع`) after the first Rust code block.
     3. Levels 1–12: opening Rust snippet stays focused (<=10 non-empty lines in Lesson 1.1;
@@ -3493,10 +3516,7 @@ def verify_concept_first_opening(
     level_dir = rel.parts[0]
     if not level_dir.startswith("level-"):
         return
-    is_level_10 = level_dir == _LEVEL_10_DIR_NAME
     is_readme = rel.name == "README.md"
-    if is_readme and not is_level_10:
-        return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
     enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
@@ -3504,16 +3524,15 @@ def verify_concept_first_opening(
 
     lines = text.splitlines()
     in_fence = False
+    in_html_comment = False
     fence_char = ""
     fence_len = 0
     fence_is_rust = False
     first_rust_start: Optional[int] = None
     first_rust_lines = 0
     counting_first_rust = False
-    prose_since_heading = 0
     arabic_prose_since_heading = 0
     seen_any_heading = False
-    current_heading_is_nearmiss = False
     cargo_closing_line: Optional[int] = None
     clean_cast_line: Optional[int] = None
     cast_pitfall_line: Optional[int] = None
@@ -3531,28 +3550,14 @@ def verify_concept_first_opening(
                         first_rust_start = line_no
                         first_rust_lines = 0
                         counting_first_rust = True
-                    exempt_section = (
-                        not is_level_10 and not is_first_rust and current_heading_is_nearmiss
-                    )
-                    missing_prose = (
-                        arabic_prose_since_heading == 0 if is_level_10 else prose_since_heading == 0
-                    )
-                    if (
-                        seen_any_heading
-                        and missing_prose
-                        and not exempt_section
-                        and not (
-                            level_dir.startswith("level-06-")
-                            and "ignore" in parse_fence_info_tokens(info)
-                        )
-                    ):
+                    if seen_any_heading and arabic_prose_since_heading == 0:
                         block_label = "first Rust code block" if is_first_rust else "Rust code block"
                         errors.append(
                             f"{rel_posix}:{line_no}: concept-first lint: {block_label} "
                             "appears immediately after a heading with zero preceding explanation; "
                             "explain the concept in plain Arabic BEFORE showing code"
                         )
-                elif is_level_10 and seen_any_heading and arabic_prose_since_heading == 0:
+                elif seen_any_heading and arabic_prose_since_heading == 0:
                     fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
                     errors.append(
                         f"{rel_posix}:{line_no}: concept-first lint: fenced `{fence_kind}` block "
@@ -3561,16 +3566,26 @@ def verify_concept_first_opening(
                     )
                 continue
 
-            stripped = line.strip()
-            if line.startswith("##") or (is_level_10 and line.startswith("#")):
+            if in_html_comment:
+                if "-->" in line:
+                    line = line.split("-->", 1)[1]
+                    in_html_comment = False
+                else:
+                    continue
+
+            visible_line = _HTML_COMMENT_INLINE_RE.sub("", line)
+            if "<!--" in visible_line:
+                visible_line = visible_line.split("<!--", 1)[0]
+                in_html_comment = True
+
+            stripped = visible_line.strip()
+            if visible_line.startswith("#"):
                 seen_any_heading = True
-                prose_since_heading = 0
                 arabic_prose_since_heading = 0
-                current_heading_is_nearmiss = bool(_NEAR_MISS_HEADING_RE.match(line))
                 if (
                     not is_readme
                     and first_rust_start is not None
-                    and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(line)
+                    and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(visible_line)
                 ):
                     errors.append(
                         f"{rel_posix}:{line_no}: concept-first lint: post-code syntax breakdown "
@@ -3578,14 +3593,13 @@ def verify_concept_first_opening(
                         "explain concepts BEFORE showing code"
                     )
                 if is_l1_1:
-                    if cargo_closing_line is None and _L1_1_CARGO_CLOSING_HEADING_RE.match(line):
+                    if cargo_closing_line is None and _L1_1_CARGO_CLOSING_HEADING_RE.match(visible_line):
                         cargo_closing_line = line_no
-                    if clean_cast_line is None and _L1_1_CLEAN_CAST_HEADING_RE.match(line):
+                    if clean_cast_line is None and _L1_1_CLEAN_CAST_HEADING_RE.match(visible_line):
                         clean_cast_line = line_no
-                    if cast_pitfall_line is None and _L1_1_CAST_PITFALL_HEADING_RE.match(line):
+                    if cast_pitfall_line is None and _L1_1_CAST_PITFALL_HEADING_RE.match(visible_line):
                         cast_pitfall_line = line_no
             elif stripped and not stripped.startswith("#"):
-                prose_since_heading += 1
                 if _ARABIC_PROSE_CHAR_RE.search(stripped):
                     arabic_prose_since_heading += 1
 

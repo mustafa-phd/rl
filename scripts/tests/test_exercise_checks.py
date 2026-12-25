@@ -5593,5 +5593,104 @@ class TestEx04ConcurrencyCompletenessGuardrail(unittest.TestCase):
             )
 
 
+class TestCrossLevelChallengeAntiSpoilers(unittest.TestCase):
+    def test_real_repo_passes_cross_level_challenge_anti_spoilers(self) -> None:
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        verify_course.verify_cross_level_challenge_anti_spoilers(real_root, errors)
+        self.assertEqual(errors, [])
+
+    def test_rejects_cross_level_pae_encode_leak_and_allows_abstract_trait_and_nearmiss(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex09_src = root / "exercises" / "ex-09-constant-time" / "src"
+            ex09_src.mkdir(parents=True)
+            (ex09_src / "tokens.rs").write_text(
+                "pub fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {\n"
+                "    let _ = pieces;\n"
+                "    todo!()\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            l05_dir = root / "level-05-web-and-databases"
+            l05_dir.mkdir(parents=True)
+            lesson = l05_dir / "03-auth-oauth2-oidc-jwt-paseto.md"
+
+            # Negative: Level 5 challenge leaks Level 9 `fn pae_encode` inside `<details>`
+            lesson.write_text(
+                "# 5.3 المصادقة\n\n"
+                "## تحدي عملي\n\n"
+                "طبّق حارس PASETO.\n\n"
+                "<details><summary>الحل</summary>\n\n"
+                "```rust\n"
+                "fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {\n"
+                "    let mut out = Vec::new();\n"
+                "    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());\n"
+                "    out\n"
+                "}\n"
+                "```\n\n"
+                "</details>\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_cross_level_challenge_anti_spoilers(root, bad_errors)
+            self.assertEqual(len(bad_errors), 1, bad_errors)
+            self.assertIn("cross-level anti-spoiler lint", bad_errors[0])
+            self.assertIn("fn pae_encode", bad_errors[0])
+            self.assertIn("exercises/ex-09-constant-time/src/tokens.rs", bad_errors[0])
+
+            # Positive: Level 5 challenge uses an abstract `PaeFramer` trait contract
+            lesson.write_text(
+                "# 5.3 المصادقة\n\n"
+                "## تحدي عملي\n\n"
+                "طبّق حارس PASETO عبر سمة مجرّدة.\n\n"
+                "<details><summary>الحل</summary>\n\n"
+                "```rust\n"
+                "trait PaeFramer {\n"
+                "    fn frame(&self, pieces: &[&[u8]]) -> Vec<u8>;\n"
+                "}\n"
+                "struct DummyFramer;\n"
+                "impl PaeFramer for DummyFramer {\n"
+                "    fn frame(&self, pieces: &[&[u8]]) -> Vec<u8> {\n"
+                "        vec![pieces.len() as u8]\n"
+                "    }\n"
+                "}\n"
+                "```\n\n"
+                "</details>\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_cross_level_challenge_anti_spoilers(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Exemptions: compile_fail, runtime_fail, and ignore/no_run near-miss blocks
+            lesson.write_text(
+                "# 5.3 المصادقة\n\n"
+                "## تحدي عملي\n\n"
+                "أمثلة أخطاء قريبة مقصودة:\n\n"
+                "```rust,compile_fail\n"
+                "fn pae_encode(_p: &[&[u8]]) -> Vec<u8> { Vec::new() }\n"
+                "```\n\n"
+                "```rust,runtime_fail\n"
+                "fn pae_encode(_p: &[&[u8]]) -> Vec<u8> { panic!(\"boom\") }\n"
+                "```\n\n"
+                "```rust,ignore\n"
+                "// ❌ خطأ قريب مقصود\n"
+                "fn pae_encode(_p: &[&[u8]]) -> Vec<u8> { Vec::new() }\n"
+                "```\n\n"
+                "```rust,no_run\n"
+                "// ❌ خطأ قريب مقصود\n"
+                "fn pae_encode(_p: &[&[u8]]) -> Vec<u8> { Vec::new() }\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            exempt_errors: list[str] = []
+            verify_course.verify_cross_level_challenge_anti_spoilers(root, exempt_errors)
+            self.assertEqual(exempt_errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

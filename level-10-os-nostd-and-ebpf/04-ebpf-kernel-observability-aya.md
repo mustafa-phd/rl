@@ -439,7 +439,11 @@ println!("hardened xdp_guard_udp_amp verified");
 use aya_ebpf::{bindings::xdp_action, macros::{map, xdp}, maps::{HashMap, RingBuf}, programs::XdpContext};
 
 #[repr(C)]
-pub struct DropEvent { pub dst_port: u16, pub proto: u8, pub _pad: u8 }
+pub struct DropEvent {
+    pub dst_port: u16,
+    pub proto: u8,
+    pub _pad: u8,
+}
 
 #[map]
 static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
@@ -472,6 +476,9 @@ fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 #### ب) قائمة `EtherType` المغلقة وتحليل ترويسة `IPv4` داخل النواة
 
 المرحلة التالية داخل `try_xdp_firewall` تفحص `EtherType` (`ARP` بـ `28B` أو `IPv4`) وتتحقّق من الإصدار و`IHL` والشظايا غير الأولية، ثم تثبت لمدقّق النواة أن `ip_end = 14 + total_len` يقع داخل الحزمة:
+
+- نعيد `Err(Ok(XDP_PASS))` للخروج المبكّر الآمن لحزم `ARP` الصالحة بعد إثبات `28` بايت كاملة، ونعيد `Err(Err(()))` للإسقاط الحتمي (`Fail-Closed`) عند أي نوع غير مدرَج أو شظية مقطوعة.
+- يضمن التحقّق المزدوج `total_len >= ipv4_hlen` و`ptr_at::<[u8; 0]>(ctx, ip_end)` أن كل قراءة لاحقة في الطبقة الرابعة تبقى داخل حدود الحزمة الفعلية.
 
 ```rust,ignore
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]

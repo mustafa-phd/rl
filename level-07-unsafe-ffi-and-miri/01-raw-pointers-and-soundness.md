@@ -210,6 +210,8 @@ println!("nonnull verified: num={num}, empty_len={}", empty_slice.len());
 
 ### خطأ قريب إضافي (Near-Miss): لماذا يرفض المترجم تقليص العمر في `*mut T` (عدم التغاير)؟
 
+يظنّ بعض المبرمجين أن تقليص عمر مرجع داخلي عبر `*mut &'static str` إلى `*mut &'a str` آمن مثل تقليص `&'static str`، لكنّ القابلية للتعديل تجعل ذلك ثغرة تعليق مراجع يرفضها المترجم فورًا:
+
 <!-- verify: uncoded-compile-fail -->
 ```rust
 // ❌ *mut T غير متغاير (Invariant): لا يجوز تقليص *mut &'static str إلى *mut &'a str
