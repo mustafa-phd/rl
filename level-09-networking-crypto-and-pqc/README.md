@@ -1,6 +1,6 @@
 # المستوى 9: الشبكات عالية الموثوقية، التشفير، والأمن ما بعد الكمّي (كورس مستقل بذاته)
 
-**يؤهّلك هذا الكورس المستقل لبناء بروتوكولات ثنائية ومحلّلات محصَّنة وأنظمة تشفير مقاومة للحواسيب الكمّية بلغة Rust: التحليل الصفري النسخ بسقوف ذاكرة، التشفير المصادَق (`AEAD`) والعمليات ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`)، أمن الرموز التشفيرية (`JOSE`/`PASETO v4`/`PKCE`)، معايير `NIST PQC` الهجينة (`X25519 + ML-KEM-768` و `ML-DSA`)، الاختبار العشوائي (`cargo-fuzz`)، ومحلّلات `ELF`/`PE` وآلات البايت كود المحصَّنة.**
+**يؤهّلك هذا الكورس المستقل لبناء بروتوكولات ثنائية ومحلّلات محصَّنة وأنظمة تشفير مقاومة للحواسيب الكمّية بلغة Rust: التحليل الصفري النسخ بسقوف ذاكرة، التشفير المصادَق (`AEAD`) والعمليات ثابتة الزمن (`subtle`) وتصفير الأسرار (`zeroize`)، أمن الرموز التشفيرية (`JOSE`/`PASETO v4`/`PKCE`)، معايير `NIST PQC` الهجينة (`X25519 + ML-KEM-768` و `ML-DSA`)، الاختبار العشوائي (`cargo-fuzz`)، ومحلّلات `ELF64` وآلات البايت كود المحصَّنة.**
 
 > **كورس مستقل بذاته:** يمكنك البدء مباشرةً من هذا المستوى كدورة متقدمة في هندسة التشفير التطبيقي وتحليل البروتوكولات الثنائية والاختبار العشوائي تحت `#![forbid(unsafe_code)]`.
 
@@ -10,7 +10,7 @@
 - تطبيق التشفير المصادَق (`AES-256-GCM`/`ChaCha20-Poly1305`) والمقارنة ثابتة الزمن (`subtle`) وتصفير المفاتيح من الذاكرة (`zeroize`/`write_volatile`) لمنع القنوات الجانبية الزمنية وتسريب الأسرار.
 - تدقيق وتنفيذ الرموز التشفيرية: تثبيت خوارزميات `JWS`/`JWT` وتدوير `JWKS`، وتأطير `PAE` و `PASETO v4.local`/`v4.public`، والتحقق من `PKCE S256` بزمن ثابت.
 - تصميم تبادل مفاتيح هجين مقاوم لهجمات **التقاط اليوم وفكّه غدًا (`HNDL`)** عبر `X25519 + ML-KEM-768` (`FIPS 203`) وتواقيع `ML-DSA` (`FIPS 204`) / `SLH-DSA` (`FIPS 205`).
-- تحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`) وبناء أهداف `Arbitrary`/`cargo-fuzz` ومحلّلات `ELF64`/`PE` وآلات بايت كود مقيدة بالوقود (`Fuel`) وسقف المكدس.
+- تحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`) وبناء أهداف `Arbitrary`/`cargo-fuzz` ومحلّلات `ELF64` وآلات بايت كود مقيدة بالوقود (`Fuel`) وسقف المكدس.
 
 ---
 
@@ -26,12 +26,12 @@
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
-| 9.1 | [البروتوكولات الثنائية والتحليل الصفري النسخ](./01-binary-protocols-and-zero-copy.md) | `&'a [u8]`، `split_at_checked`، ترتيب البايتات (`Endianness`)، وسقوف الحمولة ضد استنزاف الذاكرة. |
-| 9.2 | [التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](./02-classical-crypto-constant-time-and-zeroize.md) | `AEAD` وإدارة `Nonce`، المقارنة ثابتة الزمن بـ `subtle`، ومسح الأسرار الحتمي بـ `zeroize`/`write_volatile`. |
-| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | الصيغ السلكية لـ `JOSE`، تثبيت الخوارزمية و `kid`، تأطير `PAE` لـ `PASETO v4`، و `PKCE S256` بزمن ثابت. |
-| 9.3 | [التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](./03-quantum-threats-and-post-quantum-crypto.md) | أثر خوارزميتَي `Shor` و `Grover`، خطر `HNDL`، معايير `FIPS 203/204/205`، والهجين `X25519 + ML-KEM-768`. |
-| 9.4 | [الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](./04-fuzzing-and-supply-chain-hardening.md) | `libFuzzer`/`Arbitrary`، تثبيت `Cargo.lock`، أدوات `cargo-audit`/`cargo-deny`/`cargo-vet`، و `#![forbid(unsafe_code)]`. |
-| 9.5 | [محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](./05-hardened-binary-parsers-and-bytecode-vms.md) | تحليل صفري النسخ لترويسات `ELF64`/`PE` وبناء آلة بايت كود محمية بسقوف الوقود والمكدس والفيضان. |
+| 9.1 | [البروتوكولات الثنائية والتحليل الصفري النسخ](./01-binary-protocols-and-zero-copy.md) | برنامج أولي صفري النسخ (`&'a [u8]`، `split_at_checked`)، ترتيب البايتات، سقوف الحمولة، وملحق تحصين الإنتاج. |
+| 9.2 | [التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](./02-classical-crypto-constant-time-and-zeroize.md) | دورة `AES-256-GCM` العملية، إدارة `Nonce`، المقارنة ثابتة الزمن (`subtle`)، تصفير الأسرار (`zeroize`)، وملحق `Envelope Encryption`/`HSM`. |
+| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | إصدار وتحقق `PASETO v4.public`، الصيغ السلكية لـ `JOSE`، تأطير `PAE`، `PKCE S256` بزمن ثابت، وملحق تحصين الإنتاج. |
+| 9.3 | [التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](./03-quantum-threats-and-post-quantum-crypto.md) | تغليف وفك تغليف `ML-KEM-768` (`FIPS 203`)، أثر `Shor`/`Grover` و`HNDL`، الهجين `X25519 + ML-KEM-768`، وتواقيع `ML-DSA`/`SLH-DSA` وملحق الإنتاج. |
+| 9.4 | [الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](./04-fuzzing-and-supply-chain-hardening.md) | اختبار محلّل بلا `panic!`، `libFuzzer`/`AFL++`/`Arbitrary`، `Cargo.lock`/`audit`/`deny`/`vet`، وملحق المعقّمات والبناء القابل لإعادة الإنتاج. |
+| 9.5 | [محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](./05-hardened-binary-parsers-and-bytecode-vms.md) | تحليل صفري النسخ لترويسات `ELF64` (`PT_LOAD` و`W^X`)، آلة بايت كود مقيدة بالوقود والمكدس والفيضان، وملحق فحوصات الإنتاج. |
 
 ---
 
@@ -43,7 +43,7 @@
 
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-09-constant-time` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
 
-- مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، محلّلات `ELF64`/`PE`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
+- مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، محلّل `ELF64`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
 - مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والأوراكل التفاضلية واختبارات التراجع الحتمية (مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
 - مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle`، و`AesGcmNonceCounter`/`AesGcmOutboundNonce`/`AesGcmInboundNonce`، وميزة `hmac-framing` الاختيارية لوحدة `hmac_framing` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 - مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، `CanonicalEd25519Key`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
@@ -53,7 +53,8 @@ cargo test --locked --manifest-path examples/Cargo.toml -p secret-primitives --a
 cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc
 cargo test --manifest-path examples/Cargo.toml -p level-09-fuzz
 cargo test --manifest-path examples/Cargo.toml -p token-primitives
-cargo run --locked --manifest-path examples/Cargo.toml -p level-09-crypto-pqc --example secure_session
+cargo run --locked --manifest-path examples/Cargo.toml \
+  -p level-09-crypto-pqc --example secure_session
 ```
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 تمرينًا فاشلًا عمدًا)
@@ -74,7 +75,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
-  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-09-constant-time --all-targets -- -D warnings
+  && cargo clippy --manifest-path exercises/Cargo.toml \
+    -p ex-09-constant-time --all-targets -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
