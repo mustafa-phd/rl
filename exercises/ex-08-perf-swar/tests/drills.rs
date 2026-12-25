@@ -128,11 +128,11 @@ fn drill_contract(file_name: &str) -> DrillContract {
                 .custom(|parsed, _raw| {
                     let kernels = parsed.fn_bodies("sum_u32_kernel");
                     if kernels.is_empty()
-                        || !kernels.iter().all(|k| k.is_unsafe_fn())
+                        || kernels.iter().any(|k| k.is_unsafe_fn())
                         || !kernels.iter().any(|k| k.has_attr_path("target_feature"))
                     {
                         return Err(
-                            "انتهاك حد `unsafe`: يجب أن تبقى جميع تعريفات `sum_u32_kernel` دوال `unsafe fn` وأن يحمل تعريف العتاد `#[target_feature]`."
+                            "انتهاك حد `target_feature` في Rust 2024: يجب أن تبقى جميع تعريفات `sum_u32_kernel` دوال `fn` آمنة (ليست `unsafe fn`) وأن يحمل تعريف العتاد `#[target_feature]`."
                                 .to_string(),
                         );
                     }
@@ -225,10 +225,25 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "02_target_feature_unsafe_boundary.rs",
             "decoy target_feature on wrong fn",
             concat!(
-                "#[target_feature(enable = \"sse2\")] unsafe fn decoy() {}\n",
-                "unsafe fn sum_u32_kernel(_s: &[u32]) -> u32 { todo!() }\n",
+                "#[target_feature(enable = \"sse2\")] fn decoy() {}\n",
+                "fn sum_u32_kernel(_s: &[u32]) -> u32 { todo!() }\n",
                 "pub fn sum_u32_fast(s: &[u32]) -> u32 {\n",
                 "    if std::arch::is_x86_feature_detected!(\"sse2\") {\n",
+                "        // SAFETY: stub\n",
+                "        let _ = unsafe { sum_u32_kernel(s) };\n",
+                "    }\n",
+                "    todo!()\n",
+                "}\n",
+            ),
+        ),
+        (
+            "02_target_feature_unsafe_boundary.rs",
+            "unsafe fn sum_u32_kernel violates Rust 2024 safe target_feature fn rule",
+            concat!(
+                "#[target_feature(enable = \"avx2\")]\n",
+                "unsafe fn sum_u32_kernel(_s: &[u32]) -> u32 { todo!() }\n",
+                "pub fn sum_u32_fast(s: &[u32]) -> u32 {\n",
+                "    if std::arch::is_x86_feature_detected!(\"avx2\") {\n",
                 "        // SAFETY: stub\n",
                 "        let _ = unsafe { sum_u32_kernel(s) };\n",
                 "    }\n",
