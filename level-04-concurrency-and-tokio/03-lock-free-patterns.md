@@ -80,7 +80,11 @@ impl TtasFlag {
     const fn new() -> Self { Self(AtomicBool::new(false)) }
     fn lock(&self) -> FlagGuard<'_> {
         loop {
-            if self.0.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+            if self
+                .0
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
                 return FlagGuard(&self.0);
             }
             while self.0.load(Ordering::Relaxed) {
@@ -346,7 +350,7 @@ println!("successes={successes}, remaining={}", balance.load(Ordering::Relaxed))
 </details>
 
 - **حزمة عملية (`loom`):** جرّب `BoundedCounter` و `oneshot` مع فحص التداخلات الشامل في [`examples/level-04-loom/`](../examples/level-04-loom/) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom` و `RUSTFLAGS="--cfg loom" cargo test --locked --release --manifest-path examples/Cargo.toml -p level-04-loom`.
-- **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter::try_increment` عبر حلقة `compare_exchange_weak` (صفر تبعيات افتراضيًا، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
+- **مختبر بداية عملي (`Starter Lab`):** طبّق `BoundedCounter::try_increment` عبر حلقة `compare_exchange_weak` (تعتمد الحزمة على `tokio` افتراضيًا، وتفعّل `loom = "0.7"` اختياريًا تحت `cfg(loom)`) في [`ex-04-atomics/src/lib.rs`](../exercises/ex-04-atomics/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 
 ---
 

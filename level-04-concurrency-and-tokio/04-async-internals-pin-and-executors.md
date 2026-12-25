@@ -448,41 +448,58 @@ assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready("استيقظت المهمة 
 
 ## 4. التنازل التعاوني مقابل حجب خيط نظام التشغيل والضغط العكسي
 
-| المعيار | التنازل التعاوني (`tokio::time::sleep`، Async I/O) | حجب خيط OS (`std::thread::sleep`، I/O متزامن، CPU ثقيل) |
-| --- | --- | --- |
-| سلوك خيط العامل | يعيد `Poll::Pending` فورًا في < 100 µs ويخدم مئات المهام الشقيقة | **يُجمّد كامل خيط العامل في النواة** فلا يُستطلع أي `Future` شقيق |
-| أثره تحت الحمل | استجابة مستقرة لآلاف الاتصالات المتزامنة | **مجاعة المهام (`Starvation`)** وتضخم ذيل زمن الاستجابة (`Tail Latency`) |
-| أين يُنفَّذ العمل الحاجب؟ | مباشرةً داخل `tokio::spawn` | يُعزل في **`tokio::task::spawn_blocking`** (مقيّدًا بـ `Semaphore`) أو مجمّع **`rayon`** |
+**القاعدة الهندسية المباشرة:** يعمل المنفّذ غير المتزامن (**Async Executor**) بـ **التعدّد التعاوني (`Cooperative Multitasking`)**؛ أي إنه لا ينتزع الخيط من المهمة قسرًا، بل ينتظرها حتى تعيد `Poll::Pending` بسرعة (أقل من `100 µs`). إذا نفّذت مهمة واحدة عملًا حاجبًا على خيط العامل، فإنها **تُجمّد الخيط بالكامل** وتُجوّع مئات المهام الشقيقة المنتظرة على الطابور نفسه.
 
-- **الضغط العكسي (Backpressure) في الأنظمة الإنتاجية:** استخدم قنوات محدودة (`tokio::sync::mpsc::channel(cap)`) ومحدّدات تزامن (`tokio::sync::Semaphore`) مع `tokio::time::timeout` بدل إطلاق `tokio::spawn` بلا سقف لكل طلب قادم.
+| المعيار | التنازل التعاوني (`Poll::Pending` + إشعار `Waker`) | حجب خيط OS (`std::thread::sleep`، I/O متزامن، CPU ثقيل) |
+| --- | --- | --- |
+| سلوك خيط العامل | يعيد `Poll::Pending` فورًا ويُتيح للمنفّذ استطلاع المهام الشقيقة | **يُجمّد كامل خيط العامل في النواة** فلا يُستطلع أي `Future` شقيق |
+| أثره تحت الحمل | استجابة مستقرة لآلاف الاتصالات المتزامنة على عدد قليل من الخيوط | **مجاعة المهام (`Starvation`)** وتضخم ذيل زمن الاستجابة (`Tail Latency`) |
+| كيف يُعالج؟ | ينتظر حدثًا غير متزامن أو يتنازل طوعًا بإيقاظ `Waker` وإرجاع `Pending` | يُعزل على خيوط نظام تشغيل منفصلة (كما نطبّقه في [الدرس 4.5](05-tokio-runtime-patterns-and-pitfalls.md)) |
+
+### كيف نبني التنازل التعاوني والضغط العكسي (`Backpressure`) بـ `std` وحدها؟
+
+حتى قبل اختيار أي وقت تشغيل خارجي، يتكوّن الانضباط التعاوني من ركيزتين مستقلّتين عن وقت التشغيل:
+
+1. **التنازل التعاوني الصريح (`YieldOnce`):** عندما تقسّم مهمةٌ عملًا طويلًا إلى دفعات قصيرة، تعيد `Poll::Pending` بعد تسجيل إيقاظ فوري (`cx.waker().wake_by_ref()`) لتفسح الدور لبقية المهام في طابور المنفّذ ثم تُستأنف في الدورة التالية.
+2. **الضغط العكسي المحدود (`Bounded Backpressure`):** بدل إنشاء مهام بلا سقف عند تدفّق الطلبات، نُقيّد عدد الطلبات قيد التنفيذ بقناة محدودة السعة (مثل `std::sync::mpsc::sync_channel(cap)` التي درسناها في [الدرس 4.1](01-threads-channels-and-sync.md)) أو عدّاد مقاعد ذرّي؛ وعند امتلاء السقف يُرفض الحمل الزائد فورًا بدل استنزاف الذاكرة.
 
 ```rust
-// [خارجي: يتطلب حزمة tokio] نمط Backpressure إنتاجي بـ Semaphore + timeout
-use std::{future::Future, sync::Arc, time::Duration};
-use tokio::sync::{AcquireError, Semaphore};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::mpsc;
+use std::task::{Context, Poll, Waker};
 
-async fn dispatch_with_backpressure<Req, Fut>(
-    semaphore: Arc<Semaphore>,
-    req: Req,
-    handle: impl FnOnce(Req) -> Fut + Send + 'static,
-) -> Result<(), AcquireError>
-where
-    Req: Send + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
-    let permit = semaphore.acquire_owned().await?;
-    tokio::spawn(async move {
-        let _permit = permit; // يُحرّر تلقائيًا عبر RAII عند انتهاء المهمة أو إلغائها
-        let _ = tokio::time::timeout(Duration::from_secs(5), handle(req)).await;
-    });
-    Ok(())
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref(); // تنازل تعاوني صريح لإفساح الدور للمهام الشقيقة
+            Poll::Pending
+        }
+    }
 }
+
+let mut y = std::pin::pin!(YieldOnce(false));
+let mut cx = Context::from_waker(Waker::noop());
+assert_eq!(y.as_mut().poll(&mut cx), Poll::Pending);
+assert_eq!(y.as_mut().poll(&mut cx), Poll::Ready(()));
+
+// ضغط عكسي مستقل عن وقت التشغيل: سقف مقعدين فقط قبل رفض الطلب الثالث
+let (tx, rx) = mpsc::sync_channel::<&str>(2);
+tx.try_send("req-1").unwrap();
+tx.try_send("req-2").unwrap();
+assert!(tx.try_send("req-3").is_err());
+println!("yielded=ok, queued={}", rx.try_iter().count());
+// yielded=ok, queued=2
 ```
 
-> **تطبيق عملي قابل للتشغيل:** جرّب نموذج المفاعل والمستقبِل المؤقَّت (`TimerFuture`) وآلة الحالات اليدوية وضغط `Semaphore` العكسي في حزمة [`level-04-tokio`](../examples/level-04-tokio/):
-
-- **أوامر التشغيل:** `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`.
-- **تعمّق إنتاجي في الدرس التالي ([4.5](05-tokio-runtime-patterns-and-pitfalls.md)):** يفصّل جدولة `Work-Stealing`، وقيود `Send` عبر `.await` واختيار الأقفال، وسلامة الإلغاء (`Cancel Safety`) في `tokio::select!`، وعزل `spawn_blocking`/`rayon` وطوابير المهام الدائمة.
+- **الخطوة التالية في [الدرس 4.5](05-tokio-runtime-patterns-and-pitfalls.md):** ننتقل من هذه المبادئ المستقلة عن وقت التشغيل إلى بدائيات **`Tokio`** الإنتاجية (مُجدوِل `Work-Stealing`، القنوات غير المتزامنة، محدّدات `Semaphore`، سلامة الإلغاء في `select!`، وعزل `spawn_blocking`/`rayon`).
+- **تطبيق عملي قابل للتشغيل:** جرّب نموذج المفاعل والمستقبِل المؤقَّت (`TimerFuture`) وآلة الحالات اليدوية في حزمة [`level-04-tokio`](../examples/level-04-tokio/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example async_internals_and_cancel_safety`.
 
 ---
 

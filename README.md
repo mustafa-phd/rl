@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **77 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` و`Miri`).
+**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **78 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` و`Miri`).
 
 تُدرَج المراجع الأولية الرسمية (*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*، *TLPI*، ومواصفات `RFC`/`NIST`) في ذيل كل درس كمراسي توثيق وتحقق معيارية.
 
@@ -34,7 +34,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 77 درسًا)
+## خريطة المستويات (12 مستوى — 78 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -78,8 +78,9 @@
 2. [4.2 الذرّيات وترتيب الذاكرة](level-04-concurrency-and-tokio/02-atomics-and-memory-ordering.md) — `Atomic*`، و `Relaxed` / `Acquire` / `Release` / `SeqCst`
 3. [4.3 الأنماط الخالية من الأقفال (Lock-Free)](level-04-concurrency-and-tokio/03-lock-free-patterns.md) — `compare_exchange_weak`، `try_update`، Spinlock، ومشكلة ABA
 4. [4.4 داخليات `async`/`Future`، `Pin`، والضغط العكسي (Backpressure)](level-04-concurrency-and-tokio/04-async-internals-pin-and-executors.md) — `Poll`، `Waker`، `Pin`، وآلية عمل الـ Executors
-5. [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — `Tokio` vs `smol` vs `async-std`، Work-Stealing، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، Backpressure، ومزالق Async
-6. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — انتخاب متعدد الدورات، نسخ السجلات (`AppendEntries`)، تسييج القراءة، والساعات والشبكات المُحاكاة ببذرة حتمية
+5. [4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md) — `Tokio` vs `smol` vs `async-std`، Work-Stealing و`LocalSet`، قنوات `mpsc`/`oneshot`/`broadcast`/`watch`، `select!`، Backpressure، وعزل `spawn_blocking`/`rayon`
+6. [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](level-04-concurrency-and-tokio/05b-durable-queues-and-graceful-workers.md) — `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite WAL`)، عقود الإيجار والتسييج و`DLQ`، مجمّع `JoinSet`، وسجلّ `WAL` في `DurableJobStore`
+7. [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) — انتخاب متعدد الدورات، نسخ السجلات (`AppendEntries`)، تسييج القراءة، والساعات والشبكات المُحاكاة ببذرة حتمية
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 4](level-04-concurrency-and-tokio/README.md) · المشاريع المرجعية: [`examples/level-04-loom/`](examples/level-04-loom/) و[`examples/level-04-tokio/`](examples/level-04-tokio/) · مختبر البداية: [`exercises/ex-04-atomics/`](exercises/ex-04-atomics/)
 
@@ -176,7 +177,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 77 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 78 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |

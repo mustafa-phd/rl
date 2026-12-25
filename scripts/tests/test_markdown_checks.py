@@ -3607,13 +3607,13 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 self.assertEqual(rc_strict, 1)
                 self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
 
-    def test_curriculum_pedagogy_ratchet_is_empty_and_all_77_lessons_pass_strict(self) -> None:
+    def test_curriculum_pedagogy_ratchet_is_empty_and_all_78_lessons_pass_strict(self) -> None:
         self.assertEqual(verify_course.CURRICULUM_PEDAGOGY_RATCHET, {})
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         lessons = sorted(
             p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"
         )
-        self.assertEqual(len(lessons), 77)
+        self.assertEqual(len(lessons), 78)
         errors: list[str] = []
         for lesson in lessons:
             text = lesson.read_text(encoding="utf-8")
@@ -5175,6 +5175,91 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
             ]
             verify_course.verify_lesson_rust_line_lengths(lesson, rust_blocks, real_root, errors)
         self.assertEqual(errors, [])
+
+
+class TestLevel04Guardrails(unittest.TestCase):
+    """Regression tests for Level 4 intra-level tokio gating and lesson line-count cap."""
+
+    def test_intra_level_tokio_gating_rejects_lessons_01_to_04_and_allows_05_and_05b(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l4_dir = root / "level-04-concurrency-and-tokio"
+            l4_dir.mkdir(parents=True)
+
+            tokio_md = (
+                "# درس\n\n"
+                "```rust\n"
+                "async fn run() {\n"
+                "    tokio::task::yield_now().await;\n"
+                "}\n"
+                "```\n"
+            )
+            for fname in (
+                "01-threads-send-sync-and-channels.md",
+                "02-atomics-and-memory-ordering.md",
+                "03-lock-free-patterns.md",
+                "04-async-internals-pin-and-executors.md",
+            ):
+                lesson = l4_dir / fname
+                lesson.write_text(tokio_md, encoding="utf-8")
+                errs: list[str] = []
+                verify_course.verify_pedagogical_ordering(lesson, tokio_md, root, errs)
+                self.assertTrue(
+                    any("pedagogical-ordering lint" in e and "`tokio::`" in e for e in errs),
+                    (fname, errs),
+                )
+
+            for fname in (
+                "05-tokio-runtime-patterns-and-pitfalls.md",
+                "05b-durable-queues-and-graceful-workers.md",
+                "06-distributed-consensus-and-dst.md",
+            ):
+                lesson = l4_dir / fname
+                lesson.write_text(tokio_md, encoding="utf-8")
+                errs = []
+                verify_course.verify_pedagogical_ordering(lesson, tokio_md, root, errs)
+                self.assertEqual(errs, [], (fname, errs))
+
+        # Real Level 4 lessons must pass intra-level pedagogical ordering.
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        for md_file in sorted((real_root / "level-04-concurrency-and-tokio").glob("0*.md")):
+            verify_course.verify_pedagogical_ordering(
+                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
+            )
+        self.assertEqual(real_errors, [])
+
+    def test_lesson_line_count_cap_rejects_over_700_lines_and_allows_450_and_real_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l4_dir = root / "level-04-concurrency-and-tokio"
+            l4_dir.mkdir(parents=True)
+            lesson = l4_dir / "05-tokio-runtime-patterns-and-pitfalls.md"
+
+            ok_text = "\n".join(f"سطر {i}" for i in range(450)) + "\n"
+            lesson.write_text(ok_text, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_lesson_line_count(lesson, ok_text, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            bad_text = "\n".join(f"سطر {i}" for i in range(701)) + "\n"
+            lesson.write_text(bad_text, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_lesson_line_count(lesson, bad_text, root, bad_errors)
+            self.assertEqual(len(bad_errors), 1, bad_errors)
+            self.assertIn("lesson-bloat lint", bad_errors[0])
+            self.assertIn("701 lines", bad_errors[0])
+
+        # Real repository lessons must all pass the lesson line count cap / ratchet.
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        real_errors: list[str] = []
+        for md_file in sorted(real_root.glob("level-*/*.md")):
+            if md_file.name == "README.md":
+                continue
+            verify_course.verify_lesson_line_count(
+                md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
+            )
+        self.assertEqual(real_errors, [])
 
 
 if __name__ == "__main__":

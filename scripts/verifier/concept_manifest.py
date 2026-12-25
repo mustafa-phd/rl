@@ -5,6 +5,7 @@ import re
 from typing import Callable, FrozenSet, List, Optional, Sequence, Tuple
 
 _LEVEL_DIR_RE = re.compile(r"^level-(\d{2})-")
+_LESSON_FILE_ORDER_RE = re.compile(r"^(\d+)([a-z]?)-")
 
 # Pre-existing Level 4 unsafe allowlist (empty — all 3 Level 4 lessons are now 100% safe).
 LEVEL_04_UNSAFE_ALLOWLIST: FrozenSet[str] = frozenset()
@@ -19,6 +20,29 @@ class ConceptRule:
     pattern: re.Pattern[str]
     description: str
     allowlisted_files: FrozenSet[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class IntraLevelConceptRule:
+    """Maps a Rust concept regex to the lesson within a level that introduces it."""
+
+    name: str
+    level: int
+    introducing_lesson_file: str
+    pattern: re.Pattern[str]
+    description: str
+    allowlisted_files: FrozenSet[str] = frozenset()
+
+
+INTRA_LEVEL_CONCEPT_RULES: Tuple[IntraLevelConceptRule, ...] = (
+    IntraLevelConceptRule(
+        name="level-04-tokio-runtime",
+        level=4,
+        introducing_lesson_file="05-tokio-runtime-patterns-and-pitfalls.md",
+        pattern=re.compile(r"\btokio::"),
+        description="Tokio runtime API `{match}`",
+    ),
+)
 
 
 CONCEPT_MANIFEST: Tuple[ConceptRule, ...] = (
@@ -68,13 +92,21 @@ def extract_level_number(rel_posix: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
+def _lesson_order_key(filename: str) -> Optional[Tuple[int, str]]:
+    """Return a sortable `(number, suffix)` key for a lesson filename like `05b-...md`."""
+    m = _LESSON_FILE_ORDER_RE.match(filename)
+    if not m:
+        return None
+    return (int(m.group(1)), m.group(2))
+
+
 def verify_cross_level_concepts(
     rel_posix: str,
     rust_blocks: Sequence[Tuple[int, str]],
     mask_fn: Callable[[str], str],
     errors: List[str],
 ) -> None:
-    """Enforce `CONCEPT_MANIFEST` across fenced Rust blocks for all 12 levels."""
+    """Enforce `CONCEPT_MANIFEST` and `INTRA_LEVEL_CONCEPT_RULES` across fenced Rust blocks."""
     level_num = extract_level_number(rel_posix)
     if level_num is None or rel_posix.endswith("/README.md"):
         return
@@ -84,7 +116,21 @@ def verify_cross_level_concepts(
         for rule in CONCEPT_MANIFEST
         if level_num < rule.introducing_level and rel_posix not in rule.allowlisted_files
     )
-    if not applicable_rules:
+
+    lesson_filename = rel_posix.rsplit("/", 1)[-1]
+    lesson_key = _lesson_order_key(lesson_filename)
+    applicable_intra_rules: Tuple[IntraLevelConceptRule, ...] = ()
+    if lesson_key is not None:
+        applicable_intra_rules = tuple(
+            rule
+            for rule in INTRA_LEVEL_CONCEPT_RULES
+            if rule.level == level_num
+            and rel_posix not in rule.allowlisted_files
+            and (intro_key := _lesson_order_key(rule.introducing_lesson_file)) is not None
+            and lesson_key < intro_key
+        )
+
+    if not applicable_rules and not applicable_intra_rules:
         return
 
     for block_start, body in rust_blocks:
@@ -97,5 +143,13 @@ def verify_cross_level_concepts(
                     errors.append(
                         f"{rel_posix}:{abs_line}: pedagogical-ordering lint: {desc} "
                         f"used in Level {level_num} before Level {rule.introducing_level} "
+                        "introduces it"
+                    )
+            for intra_rule in applicable_intra_rules:
+                for m in intra_rule.pattern.finditer(code_line):
+                    desc = intra_rule.description.format(match=m.group(0).strip())
+                    errors.append(
+                        f"{rel_posix}:{abs_line}: pedagogical-ordering lint: {desc} "
+                        f"used in Level {level_num} before `{intra_rule.introducing_lesson_file}` "
                         "introduces it"
                     )
