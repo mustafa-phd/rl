@@ -285,15 +285,20 @@ println!("{active:?} | {revoked:?}");
 
 اكتب دالة `extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str>` تحقق الشروط التالية:
 
-- **تحليل الترويسة والبنية الثلاثية:** تقبل فقط الصيغة `Bearer <env_prefix>_<key_id>_<secret>` وتطابق `env_prefix` مع `expected_env` (`sk_live` أو `sk_test`)، وترفض الفراغات أو الحقول الفارغة.
+- **تحليل الترويسة والبنية الثلاثية:** تقبل فقط الصيغة `Bearer <env_prefix>_<key_id>_<secret>` وتطابق `env_prefix` مع `expected_env` (`sk_live` أو `sk_test`)، وترفض أي فراغات في التوكن (المسافات، علامات الجدولة `\t`، والأسطر الجديدة `\n`) أو الحقول الفارغة أو السرّ القصير.
 - **التنقيح الآمن للسجلات:** تعيد نصًا منقّحًا بصيغة `<env_prefix>_<key_id>_***` دون كشف `<secret>` أبدًا.
 - **حدود الملكية (دفاع إعادة تشغيل Webhooks):** لبناء مدقّق Webhooks هجومي كامل (`HMAC-SHA256` المسبوق بالطول، نافذة الطابع الزمني، ومخزن `nonce` المحدود)، راجع المرجع الموحّد في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) والتنفيذ الإنتاجي `WebhookVerifier` في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs).
 
 <details><summary>الحل المقترح</summary>
 
+نفحص وجود أي محرف فراغ (`char::is_whitespace`) فور نزع بادئة `Bearer ` وقبل تقسيم المفتاح أو تسجيله، حتى لا تتسلل المسافات الإضافية أو علامات الجدولة أو الأسطر الجديدة إلى محلّل الترويسة أو ملفات السجل:
+
 ```rust
 fn extract_and_redact_bearer(header: &str, expected_env: &str) -> Result<String, &'static str> {
     let token = header.strip_prefix("Bearer ").ok_or("missing Bearer scheme")?;
+    if token.chars().any(char::is_whitespace) {
+        return Err("whitespace in bearer token");
+    }
     let expected_prefix = format!("{expected_env}_");
     let rest = token.strip_prefix(&expected_prefix).ok_or("environment prefix mismatch")?;
     let (key_id, secret) = rest.split_once('_').ok_or("malformed API key structure")?;
@@ -308,6 +313,14 @@ assert_eq!(ok, Ok(String::from("sk_live_k01_***")));
 assert_eq!(
     extract_and_redact_bearer("Bearer sk_test_k01_entropy256bit_secret", "sk_live"),
     Err("environment prefix mismatch")
+);
+assert_eq!(
+    extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit secret", "sk_live"),
+    Err("whitespace in bearer token")
+);
+assert_eq!(
+    extract_and_redact_bearer("Bearer sk_live_k01_entropy256bit\tsecret\n", "sk_live"),
+    Err("whitespace in bearer token")
 );
 assert_eq!(
     extract_and_redact_bearer("Basic abc", "sk_live"),
