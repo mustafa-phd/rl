@@ -330,7 +330,10 @@ use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
 use tower_http::trace::TraceLayer;
 use crate::pb::greeter_server::{Greeter, GreeterServer};
 
-async fn serve_with_layers<T: Greeter>(addr: SocketAddr, svc: GreeterServer<T>) -> Result<(), Error> {
+async fn serve_with_layers<T: Greeter>(
+    addr: SocketAddr,
+    svc: GreeterServer<T>,
+) -> Result<(), Error> {
     let middleware = ServiceBuilder::new()
         .layer(TraceLayer::new_for_grpc())     // 1) يسجّل كل طلب وزمن تنفيذه أولًا
         .layer(ConcurrencyLimitLayer::new(64)) // 2) يحدّ الطلبات المتزامنة بـ 64
@@ -399,7 +402,9 @@ async fn main() -> std::io::Result<()> {
 struct Gate { active: usize, max: usize }
 impl Gate {
     fn try_enter(&mut self) -> bool {
-        if self.active >= self.max { return false; }
+        if self.active >= self.max {
+            return false;
+        }
         self.active += 1;
         true
     }
@@ -411,7 +416,8 @@ let per_route_admitted = usize::from(gate_a.try_enter()) + usize::from(gate_b.tr
 
 // 2) على مستوى الخادم كاملًا (تغليف Router من الخارج): بوابة واحدة مشتركة -> يمرّ 1 فقط!
 let mut server_gate = Gate { active: 0, max: 1 };
-let server_wide_admitted = usize::from(server_gate.try_enter()) + usize::from(server_gate.try_enter());
+let server_wide_admitted =
+    usize::from(server_gate.try_enter()) + usize::from(server_gate.try_enter());
 
 println!("per_route={per_route_admitted} | server_wide={server_wide_admitted}");
 // per_route=2 | server_wide=1
@@ -444,21 +450,26 @@ impl RpcService for UserRpc {
 struct Middleware<S> { inner: S, tokens: usize, max_retries: usize, traces: Vec<&'static str> }
 impl<S: RpcService> RpcService for Middleware<S> {
     fn call(&mut self, req: GrpcReq) -> GrpcStatus {
-        if self.tokens == 0 { return GrpcStatus::ResourceExhausted; }
+        if self.tokens == 0 {
+            return GrpcStatus::ResourceExhausted;
+        }
         self.tokens -= 1;
         for _ in 0..=self.max_retries {
             self.traces.push(req.method);
             let res = self.inner.call(req.clone());
-            if res != GrpcStatus::Unavailable { return res; }
+            if res != GrpcStatus::Unavailable {
+                return res;
+            }
         }
         GrpcStatus::Unavailable
     }
 }
 
 let mut svc = Middleware { inner: UserRpc(true), tokens: 2, max_retries: 1, traces: vec![] };
-assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::Ok("users.Get"));
+let req_ok = GrpcReq { method: "users.Get", budget_ms: 100 };
+assert_eq!(svc.call(req_ok.clone()), GrpcStatus::Ok("users.Get"));
 assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 10 }), GrpcStatus::DeadlineExceeded);
-assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 100 }), GrpcStatus::ResourceExhausted);
+assert_eq!(svc.call(req_ok), GrpcStatus::ResourceExhausted);
 println!("traces={} | grpc+tower ok", svc.traces.len());
 // traces=3 | grpc+tower ok
 ```
@@ -573,7 +584,7 @@ impl Svc for TimeoutSvc { type Error = &'static str; }
 fn mount_on_router<S: Svc<Error = Infallible>>(_svc: S) {}
 
 // ❌ تركيب TimeoutLayer/LoadShedLayer على Router دون تحويل الخطأ بـ HandleErrorLayer
-mount_on_router(TimeoutSvc); // E0271: type mismatch resolving `<TimeoutSvc as Svc>::Error == Infallible`
+mount_on_router(TimeoutSvc); // E0271: `<TimeoutSvc as Svc>::Error` != `Infallible`
 ```
 
 ### ب) الصيغة السلكية لـ `Protobuf` وبروتوكول `gRPC-Web` وسياسة `CORS`
@@ -636,8 +647,15 @@ impl ItemsSvc for StaticItems {
     }
 }
 
-fn dispatch<T: ItemsSvc>(svc: &T, path: &str, auth: Option<&str>, id: i64) -> Result<String, &'static str> {
-    if path != "/level05.Items/GetItem" { return Err("unimplemented gRPC method"); }
+fn dispatch<T: ItemsSvc>(
+    svc: &T,
+    path: &str,
+    auth: Option<&str>,
+    id: i64,
+) -> Result<String, &'static str> {
+    if path != "/level05.Items/GetItem" {
+        return Err("unimplemented gRPC method");
+    }
     let user = verify_bearer(auth).ok_or("unauthenticated")?;
     Ok(svc.get_item(user, id))
 }

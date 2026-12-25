@@ -18,19 +18,15 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{extract::State, http::{header, HeaderMap, StatusCode}, routing::get, Router};
-
 #[derive(Clone)] struct AuthConfig { ok_exp: u64, old_exp: u64 }
-
-fn now_unix() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() }
-
-async fn me(State(cfg): State<AuthConfig>, h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let tok = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|s| s.strip_prefix("Bearer "));
-    let exp = match tok { Some("tok_live_sara") => cfg.ok_exp, Some("tok_old_sara") => cfg.old_exp, _ => 0 };
+fn now_unix() -> u64 { std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) }
+async fn me(State(c): State<AuthConfig>, h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let exp = match h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        Some("Bearer tok_live_sara") => c.ok_exp, Some("Bearer tok_old_sara") => c.old_exp, _ => 0,
+    };
     if now_unix() < exp { Ok("authenticated user: sara") } else { Err(StatusCode::UNAUTHORIZED) }
 }
-
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
+#[tokio::main] async fn main() -> std::io::Result<()> {
     let cfg = AuthConfig { ok_exp: now_unix() + 600, old_exp: now_unix().saturating_sub(10) };
     let app = Router::new().route("/me", get(me)).with_state(cfg);
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
@@ -164,24 +160,25 @@ mod token_gate {
             let (v, t) = a.split_at_checked(n.parse().map_err(|_| "len")?).ok_or("eof")?;
             s = t;
             Ok(v)
-        }).collect::<Result<Vec<_>, _>>().and_then(|v| if s.is_empty() { Ok(v) } else { Err("trailing") })
+        }).collect::<Result<Vec<_>, _>>().and_then(|v| s.is_empty().then_some(v).ok_or("trailing"))
     }
     impl TokenEnvelope<Raw> {
         pub fn from_raw(raw: &str) -> Self { Self(raw.into(), String::new(), PhantomData) }
         pub fn verify(self, key: &[u8], now: u64) -> Result<TokenEnvelope<Checked>, &'static str> {
             let (body, sig) = self.0.rsplit_once('.').ok_or("malformed")?;
-            if sig != format!("{}:{body}", key.len()) { return Err("bad signature"); }
+            let _ = (sig == format!("{}:{body}", key.len())).then_some(()).ok_or("bad signature")?;
             let v = parse_exact(body)?;
-            if v[3] != "idp" || v[4] != "api" { return Err("bad claims"); }
-            if now >= v[2].parse::<u64>().map_err(|_| "bad exp")? { return Err("expired"); }
+            let _ = (v[3] == "idp" && v[4] == "api").then_some(()).ok_or("bad claims")?;
+            let _ = (now < v[2].parse().unwrap_or(0)).then_some(()).ok_or("expired")?;
             Ok(TokenEnvelope(v[0].into(), v[1].into(), PhantomData))
         }
     }
     impl TokenEnvelope<Checked> { pub fn claims(&self) -> (&str, &str) { (&self.0, &self.1) } }
 }
-let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
 let mk = |sub: &str, role: &str, exp: u64| {
-    let b: String = [sub, role, &exp.to_string(), "idp", "api"].iter().map(|v| format!("{}:{v}", v.len())).collect();
+    let b: String = [sub, role, &exp.to_string(), "idp", "api"]
+        .iter().map(|v| format!("{}:{v}", v.len())).collect();
     format!("{b}.7:{b}") // بديل تعليمي؛ في الإنتاج استخدم HMAC-SHA256
 };
 let check = |s: &str| token_gate::TokenEnvelope::from_raw(s).verify(b"srv-key", now);
@@ -306,7 +303,9 @@ trait S256Hasher {
 
 fn verify_pkce<H: S256Hasher>(h: &H, verifier: &str, expected: &str) -> Result<(), &'static str> {
     let valid = (43..=128).contains(&verifier.len())
-        && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
+        && verifier.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+        });
     if !valid {
         return Err("invalid RFC 7636 verifier");
     }

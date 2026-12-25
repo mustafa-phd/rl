@@ -469,9 +469,15 @@ let _second = extract_body(req); // E0382: use of moved value: `req`
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tokio = "1"]
-use axum::{error_handling::HandleErrorLayer, extract::DefaultBodyLimit, http::StatusCode, routing::get, BoxError, Router};
+use axum::{
+    error_handling::HandleErrorLayer, extract::DefaultBodyLimit, http::StatusCode,
+    routing::get, BoxError, Router,
+};
 use std::time::Duration;
-use tower::{limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder};
+use tower::{
+    limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer,
+    timeout::TimeoutLayer, ServiceBuilder,
+};
 
 async fn map_tower_err(err: BoxError) -> StatusCode {
     if err.is::<tower::load_shed::error::Overloaded>() {
@@ -528,7 +534,10 @@ enum SecretError { Missing(&'static str), Empty(&'static str) }
 
 struct EnvSecret(String);
 impl EnvSecret {
-    fn parse(var: &'static str, raw: Result<String, std::env::VarError>) -> Result<Self, SecretError> {
+    fn parse(
+        var: &'static str,
+        raw: Result<String, std::env::VarError>,
+    ) -> Result<Self, SecretError> {
         let val = raw.map_err(|_| SecretError::Missing(var))?;
         if val.trim().is_empty() {
             return Err(SecretError::Empty(var));
@@ -538,7 +547,8 @@ impl EnvSecret {
     fn len(&self) -> usize { self.0.len() }
 }
 
-assert_eq!(EnvSecret::parse("APP_KEY", Ok("   ".into())).err(), Some(SecretError::Empty("APP_KEY")));
+let blank = EnvSecret::parse("APP_KEY", Ok("   ".into())).err();
+assert_eq!(blank, Some(SecretError::Empty("APP_KEY")));
 let secret = EnvSecret::parse("APP_KEY", Ok("sk_live_injected_token".into())).unwrap();
 println!("env_secret_len={}", secret.len());
 // env_secret_len=22

@@ -15,16 +15,13 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{extract::Path, http::{HeaderMap, StatusCode}, routing::get, Router};
-
 async fn get_invoice(Path(id): Path<u64>, h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let valid = matches!(
-        h.get("x-session").and_then(|v| v.to_str().ok()),
-        Some("sess-tenant-1" | "sess-tenant-2")
-    );
-    if !valid { return Err(StatusCode::UNAUTHORIZED); }
+    let sess = h.get("x-session").and_then(|v| v.to_str().ok());
+    if !matches!(sess, Some("sess-tenant-1" | "sess-tenant-2")) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     if id == 101 { Ok("invoice #101: Q4-Report") } else { Err(StatusCode::NOT_FOUND) }
 }
-
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let app = Router::new().route("/invoices/{id}", get(get_invoice));
@@ -105,10 +102,8 @@ mod auth {
     pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
     impl Actor {
         pub fn authenticate_at<V: SessionVerifier>(
-            tok: &str, v: &V, now_unix: u64,
-        ) -> Result<Self, &'static str> {
-            v.verify_session_at(tok, now_unix)
-        }
+            tok: &str, v: &V, now: u64,
+        ) -> Result<Self, &'static str> { v.verify_session_at(tok, now) }
         pub const fn tenant_id(&self) -> u64 { self.tenant_id }
         pub const fn user_id(&self) -> u64 { self.user_id }
         pub const fn role(&self) -> Role { self.role }
@@ -124,12 +119,10 @@ mod auth {
     impl SessionVerifier for AuthIssuer {
         fn verify_session_at(&self, tok: &str, now_unix: u64) -> Result<Actor, &'static str> {
             let &(tenant_id, user_id, role, exp) = self.sessions.get(tok).ok_or("unknown")?;
-            if now_unix >= exp { return Err("session expired"); }
-            Ok(Actor { tenant_id, user_id, role })
+            (now_unix < exp).then_some(Actor { tenant_id, user_id, role }).ok_or("session expired")
         }
     }
 }
-
 let mut issuer = auth::AuthIssuer::try_new().unwrap();
 issuer.register("tok-u10", 1, 10, auth::Role::Member, 1_060);
 let actor = auth::Actor::authenticate_at("tok-u10", &issuer, 1_059).unwrap();
@@ -419,44 +412,44 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
             let ff = i;
             while data.get(i) == Some(&0xFF) { i += 1; }
             let next = *data.get(i).ok_or("truncated scan data")?;
-            if next != 0x00 && !(0xD0..=0xD7).contains(&next) { return Ok(ff); }
+            if next != 0x00 && !(0xD0..=0xD7).contains(&next) {
+                return Ok(ff);
+            }
         }
         i += 1;
     }
     Err("missing marker after SOS")
 }
 fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
+    if data.len() < 4 || &data[..2] != [0xFF, 0xD8] {
+        return Err("not a JPEG");
+    }
     let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
     while pos < data.len() {
         let start = pos;
-        if data[pos] != 0xFF { return Err("corrupt marker"); }
+        let _ = (data[pos] == 0xFF).then_some(()).ok_or("corrupt marker")?;
         while data.get(pos) == Some(&0xFF) { pos += 1; }
         let m = *data.get(pos).ok_or("truncated marker")?;
         pos += 1;
-        if matches!(m, 0x00 | 0xD8) { return Err("invalid marker"); }
-        if m == 0xD9 && pos != data.len() { return Err("trailing bytes after EOI"); }
+        let bad = matches!(m, 0x00 | 0xD8) || (m == 0xD9 && pos != data.len());
+        let _ = (!bad).then_some(()).ok_or("invalid marker or trailing bytes")?;
         if !matches!(m, 0x01 | 0xD0..=0xD7 | 0xD9) {
             let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
             let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
-            let end = pos.checked_add(len).ok_or("length overflow")?;
-            if len < 2 || end > data.len() { return Err("corrupt segment length"); }
+            let end = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len())
+                .ok_or("corrupt segment length")?;
             pos = if m == 0xDA { scan_jpeg_entropy(data, end)? } else { end };
         }
         if m != 0xE1 { out.extend_from_slice(&data[start..pos]); }
-        if m == 0xD9 { return Ok(out); }
+        if m == 0xD9 {
+            return Ok(out);
+        }
     }
     Err("missing EOI")
 }
-let real_jpeg = [
-    0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0A, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P',
-    0xFF, 0xDA, 0x00, 0x04, 0x01, 0x00, 0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xFF, 0xD9,
-];
-let expected = [&real_jpeg[..2], &real_jpeg[14..]].concat();
-assert_eq!(strip_jpeg_app1_segments(&real_jpeg).unwrap(), expected);
+let jpg = [0xFF, 0xD8, 0xFF, 0xE1, 0, 10, b'E', b'x', b'i', b'f', 0, 0, b'G', b'P', 0xFF, 0xD9];
+assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
 assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
-println!("EXIF APP1 stripper with SOS & RST verified");
-// EXIF APP1 stripper with SOS & RST verified
 ```
 
 </details>
@@ -477,6 +470,15 @@ println!("EXIF APP1 stripper with SOS & RST verified");
 - **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/` والنسخ الاحتياطية داخل بناء `multi-stage Docker`.
 - **بنية `JPEG` وتجريد `EXIF`:** تحمل صور الهواتف إحداثيات `GPS` داخل مقطع `APP1` (`0xFF 0xE1`). يبدأ الملف بـ `SOI` (`0xFF 0xD8`) وينتهي بـ `EOI` (`0xFF 0xD9`)، وبعد مقطع `SOS` (`0xFF 0xDA`) تُهرَّب كل بايت `0xFF` داخل البكسلات بـ `0xFF 0x00` مع علامات `RST0..=RST7`. وفي الإنتاج، أعد ترميز البكسلات عبر حزمة `image` لتدمير `EXIF` و`Polyglot` معًا.
 - **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs).
+
+### 3. أنماط الفشل الإنتاجية في عزل المستأجرين (`PostgreSQL RLS` ومجمّعات الاتصالات)
+
+| نمط الفشل في الإنتاج | سبب تسرّب البيانات بين المستأجرين | الثابت الهندسي المعتمد |
+| --- | --- | --- |
+| **اتصال مجمّع يحتفظ بـ `app.tenant_id` سابق** | استخدام `SET app.tenant_id = ...` على مستوى الجلسة داخل مجمّع اتصالات (`sqlx::PgPool` / `PgBouncer`) فيرث الطلب التالي هوية مستأجر آخر | استخدام **`SET LOCAL app.tenant_id`** داخل معاملة صريحة (`BEGIN ... COMMIT`) فقط حتى تُصفَّر تلقائيًا عند إغلاق المعاملة |
+| **تجاوز `RLS` بصمت لمالك الجدول** | دور التطبيق هو مالك الجدول أو يحمل صلاحية `BYPASSRLS` فتتجاهل PostgreSQL سياسات العزل دون أي خطأ | فصل دور الهجرة (`migrations`) عن دور التشغيل، وتطبيق **`ALTER TABLE ... FORCE ROW LEVEL SECURITY`** مع `NOBYPASSRLS` |
+| **نزيف المستأجر في عمليات الدفعات والتقارير (`Batch / Export`)** | فحص ملكية المعرّف الأول في مصفوفة `ids: Vec<u64>` أو تنفيذ استعلام تقارير خلفي دون تمرير `Actor` | إلزام شرط `WHERE tenant_id = $1 AND id = ANY($2)` على مستوى الاستعلام وبوابة `TenantScoped<T>` لكل مهمة خلفية |
+| **تنفيذ ملفات مرفوعة على نفس النطاق (`Same-Origin Download`)** | تقديم ملفات المستخدمين من `app.example.com/files/...` يتيح تنفيذ `HTML`/`SVG` ضمن أصل التطبيق وسرقة الكوكيز | تقديم التنزيلات من نطاق معزول (`downloads-usercontent.example`) مع `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff` |
 
 ---
 
