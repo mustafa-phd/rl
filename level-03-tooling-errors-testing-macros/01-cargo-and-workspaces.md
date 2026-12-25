@@ -88,13 +88,14 @@ serde = { workspace = true, optional = true }
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
-#![deny(private_interfaces)] // منذ Rust 1.74.0 (RFC 2145)، تحذير private_interfaces يكون warn افتراضيًا!
+// منذ Rust 1.74.0 (RFC 2145)، تحذير private_interfaces يكون warn افتراضيًا!
+#![deny(private_interfaces)]
 
 mod internal {
     struct SecretKey(u64); // خاص بالوحدة internal فقط (بدون pub)
 
     pub fn create_key() -> SecretKey {
-        // ❌ خطأ ترجمة عند تفعيل deny(private_interfaces): دالة عامة تُرجع نوعًا خاصًا غير مرئي للمستدعي!
+        // ❌ خطأ ترجمة مع deny(private_interfaces): دالة عامة تُرجع نوعًا خاصًا!
         SecretKey(42)
     }
 }
@@ -135,7 +136,7 @@ let _k = internal::create_key();
 // جسم دالة build.rs في جذر الحزمة — يُترجم ويُشغَّل على المضيف قبل src/lib.rs
 use std::{env, fs, path::PathBuf};
 
-// 1) إعادة البناء فقط عند تغيّر السكربت أو ملف المخطط أو متغير البيئة (صيغة `cargo::` منذ Rust 1.77.0)
+// 1) إعادة البناء فقط عند تغيّر السكربت أو المخطط أو متغير البيئة (`cargo::` منذ 1.77.0)
 println!("cargo::rerun-if-changed=build.rs");
 // cargo::rerun-if-changed=build.rs
 println!("cargo::rerun-if-changed=schema/protocol.txt");

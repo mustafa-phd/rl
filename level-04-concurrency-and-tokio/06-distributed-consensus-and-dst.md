@@ -6,16 +6,11 @@
 
 **خريطة الدرس:** نبدأ بلبنات المحاكاة الحتمية (`DST`) وكيف نعزل الزمن والعشوائية والشبكة في Rust، ثم نبني محاكاة **Raft** المتدرّجة في 3 خطوات، ثم نعالج تسييج القراءات (`Read Fencing`) و`Pre-Vote` و`InstallSnapshot`، ثم نعرض إجماع **HotStuff** البيزنطي وكشف الازدواجية وخصائص أمان Raft ومقارنتها بـ Paxos وBFT.
 
-## لبنات المحاكاة الحتمية (`DST`): عزل عدم الحتمية وترتيب الأحداث
+## لماذا تفشل اختبارات الشبكة الحقيقية؟ (مدخل إلى المحاكاة الحتمية `DST`)
 
-لكي يعيد المحاكي إنتاج نفس العطل الشبكي بتًّا لبت عند تمرير نفس البذرة (`seed`)، نعزل المصادر الثلاثة لعدم الحتمية (الساعة، العشوائية، الشبكة) خلف سمات، ونعتمد أربع لبنات قياسية في Rust:
+تخيّل عنقودًا من 3 عقد: تتأخر نبضة القائد 12 مللي ثانية بسبب اختناق عابر، فتصل حزمة متأخرة بعد حزمة أحدث ويظهر تعارض قيادة مرةً واحدة كل 10,000 تشغيل. لو حاولت إعادة إنتاج هذا العطل على شبكة حقيقية سيفشل التتبّع؛ لأن ساعة النظام والعشوائية وترتيب وصول الحزم تتغيّر في كل محاولة.
 
-- **`clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network`:** صياغة `impl Trait` في موضع المعاملات اختصار لـ **تعميم ثابت الإرسال (Static Dispatch)** مكافئ لـ `<C: Clock, R: Rng, N: Network>`؛ يولّد المترجم نسخة مخصّصة (`Monomorphization`) لكل بيئة (حقيقية أو محاكى DST) بصفر كلفة `vtable`.
-- **`BinaryHeap<Reverse<Event>>`:** طابور الأولوية القياسي في Rust هو **Max-Heap** (يُخرج الأكبر أولًا)؛ تغليف الحدث داخل `std::cmp::Reverse<T>` يعكس ناتج `Ord::cmp` ليحوّله إلى **Min-Heap** يُخرج الحدث الأقرب زمنيًا أولًا.
-- **مقارنة صفّية `(self.at, self.seq).cmp(&(o.at, o.seq))`:** تقارن الطابع الزمني `at` أولًا ثم تفكّ التعادل تلقائيًا برقم التسلسل `seq`، مما يضمن **ترتيبًا كليًا حتميًا** بلا أي عشوائية.
-- **`BTreeMap` / `BTreeSet` بدل `HashMap` / `HashSet`:** لأن `HashMap` يستخدم بذرة عشوائية لـ `SipHash` في كل تشغيل، يتغير ترتيب التكرار عبر التشغيلات؛ أما `BTreeMap`/`BTreeSet` فترتيبهما حتمي بالمفتاح وهو شرط أساسي لإعادة الإنتاج بتًّا لبت في DST.
-
-فيما يلي أصغر مثال يوضّح تحويل `BinaryHeap` إلى **Min-Heap** حتمي عبر `Reverse<(at, seq)>`:
+الفكرة الأولى في **المحاكاة الحتمية (`DST`)** بسيطة جدًا: بدل انتظار الساعة الحقيقية، نضع كل حزمة في **طابور أحداث مرتَّب زمنيًا** يحمل `(at, seq, tag)` — الطابع الزمني المنطقي `at` أولًا، ثم رقم التسلسل `seq` لفكّ التعادل حتميًا. وبما أن `BinaryHeap` في Rust يُخرج الأكبر أولًا (**Max-Heap**)، نغلّف الحدث بـ **`std::cmp::Reverse`** ليصبح **Min-Heap** يُخرج الحدث الأقرب زمنيًا أولًا بالترتيب نفسه دائمًا:
 
 ```rust
 use std::cmp::Reverse;
@@ -27,20 +22,25 @@ q.push(Reverse((10u64, 2u64, "second")));
 q.push(Reverse((10u64, 1u64, "first")));
 assert_eq!(q.pop().unwrap().0.2, "first");
 assert_eq!(q.pop().unwrap().0.2, "second");
+println!("delivered_first=first");
+// delivered_first=first
 ```
+
+### عزل عدم الحتمية خلف السمات (`Clock` / `Rng` / `Network`) و`BTreeMap`
+
+بعد ضبط ترتيب الأحداث، نعزل المصادر الثلاثة لعدم الحتمية (الساعة، العشوائية، الشبكة) خلف سمات تمرَّر بـ **`impl Trait`** (`clk: &impl Clock, rng: &mut impl Rng, net: &mut impl Network`)، وهو اختصار لتعميم ثابت الإرسال (`Monomorphization`) بصفر كلفة `vtable`؛ وبذلك يعمل **نفس كود البروتوكول** في الإنتاج وفي محاكي أحادي الخيط.
+
+كما نعتمد **`BTreeMap` / `BTreeSet`** بدل **`HashMap` / `HashSet`** داخل أي محاكي؛ لأن `HashMap` يستخدم بذرة عشوائية لـ `SipHash` في كل تشغيل فيتغيّر ترتيب التكرار، بينما يضمن `BTreeMap` ترتيبًا حتميًا بالمفتاح بتًّا لبت.
 
 ## مثال عملي متدرّج: محاكاة **Raft** الحتمية (`DST`) في 3 خطوات
 
 نبني نواة المحاكاة الحتمية تدريجيًا من الأسفل للأعلى، بحيث تتحقّق من كل طبقة وحدها قبل دمجها في عنقود متعدد الدورات (وللمختبر الكامل مع `Pre-Vote` و`InstallSnapshot` و`ReadIndex` راجع الواجهة [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs) ووحداتها `src/raft_dst/{cluster,node,sim_kernel}.rs`):
 
-### الخطوة 1: عزل الساعة والعشوائية وطابور الأحداث الحتمي (`Clock` / `Rng` / `BinaryHeap<Reverse<Event>>`)
+### الخطوة 1: مولّد عشوائي حتمي ثم جدولة الحزم وإسقاطها ببذرة ثابتة
 
-نجمع الآن مولّد `SplitMix64` وطابور الأولوية `BinaryHeap<Reverse<Event>>` لحقن إسقاط الحزم وإعادة الترتيب بتكرار مطابق 100% لنفس البذرة (للمحرك الكامل راجع [`src/raft_dst/sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs)):
+نبدأ باللبنة الأولى: مولّد **`SplitMix64`** خالص يعتمد فقط على بذرة `u64` واحدة؛ أي نسختين بالبذرة `42` تُنتجان التسلسل نفسه بتًّا لبت (للمحرك الكامل راجع [`src/raft_dst/sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs)):
 
 ```rust
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
 struct SimRng(u64);
 impl SimRng {
     fn next_u64(&mut self) -> u64 {
@@ -54,27 +54,33 @@ impl SimRng {
     }
 }
 
-fn run_schedule(seed: u64) -> Vec<(u64, u64, &'static str)> {
-    let (mut rng, mut q, mut seq) = (SimRng(seed), BinaryHeap::new(), 0u64);
+let (mut a, mut b) = (SimRng(42), SimRng(42));
+assert_eq!([a.range(1, 5), a.range(1, 5)], [b.range(1, 5), b.range(1, 5)]);
+```
+
+الآن نركّب فوق نفس البذرة طابور الأولوية `BinaryHeap<Reverse<_>>` لحقن إسقاط حزم بنسبة 20% وتأخير عشوائي حتمي؛ لاحظ تطابق التشغيلين `run_a == run_b` وترتيب أزمنة التسليم تصاعديًا:
+
+```rust
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+fn step_seed(s: &mut u64) -> u64 {
+    *s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+    *s >> 32
+}
+fn run_schedule(mut seed: u64) -> Vec<(u64, u64, &'static str)> {
+    let (mut q, mut seq) = (BinaryHeap::new(), 0u64);
     for tag in ["vote", "hb", "append", "ack", "sync"] {
-        if (rng.next_u64() % 100) < 20 {
-            continue; // حقن إسقاط حزم بنسبة 20%
-        }
+        if step_seed(&mut seed) % 100 < 20 { continue; } // إسقاط حزم بنسبة 20%
         seq += 1;
-        q.push(Reverse((10 + rng.range(1, 5), seq, tag)));
+        q.push(Reverse((10 + step_seed(&mut seed) % 4, seq, tag)));
     }
-    let mut delivered = Vec::new();
-    while let Some(Reverse(ev)) = q.pop() {
-        delivered.push(ev);
-    }
-    delivered
+    std::iter::from_fn(|| q.pop().map(|Reverse(ev)| ev)).collect()
 }
 
 let (run_a, run_b) = (run_schedule(42), run_schedule(42));
-assert_eq!(run_a, run_b); // إعادة إنتاج حتمية 100% لنفس البذرة
+assert_eq!(run_a, run_b);
 assert!(run_a.windows(2).all(|w| w[0].0 <= w[1].0));
-println!("DST schedule verified: delivered={}", run_a.len());
-// DST schedule verified: delivered=3
 ```
 
 ### الخطوة 2: آلة حالة عقدة `Raft` (ثوابت Fig.2 وقاعدة الالتزام §5.4.2)
@@ -85,62 +91,62 @@ println!("DST schedule verified: delivered={}", run_a.len());
 - **تنحية `Candidate` في نفس الدورة (`Fig.2`):** عند استلام `AppendReq` في نفس الدورة يتحوّل `Candidate` إلى `Follower` ويُصفّر مهلة الانتخاب حتى لو تعارض `prev_idx`، مما يمنع انقسام التصويت المستمر.
 - **قاعدة الالتزام الآمن (`§5.4.2`):** لا يرفع القائد مؤشّر `commit` إلا لمدخل كُتب في **دورته الحالية** وتكرّر لدى أغلبية العقد (`n / 2 + 1`).
 
-**أ) اختبار انحدار `Raft Fig.2` (رفض الدورة المتأخرة وتنحية `Candidate` في نفس الدورة):**
+**أ) رفض الدورة المتأخرة (`req_term < self.term`) دون المساس بالمهلة:**
+
+```rust
+struct StaleGuard { term: u64, deadline: u64 }
+
+impl StaleGuard {
+    fn accept_term(&mut self, req_term: u64, now: u64) -> bool {
+        if req_term < self.term { return false; } // رفض فوري بلا تصفير للمهلة
+        self.term = req_term;
+        self.deadline = now + 15;
+        true
+    }
+}
+
+let mut node = StaleGuard { term: 3, deadline: 50 };
+assert!(!node.accept_term(2, 50));
+assert_eq!((node.term, node.deadline), (3, 50));
+```
+
+**ب) تنحية `Candidate` في نفس الدورة (`Raft Fig.2`) حتى عند فشل `prev_ok`:**
 
 ```rust
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Follower, Candidate }
-
-struct Node {
-    term: u64,
-    role: Role,
-    votes: BTreeSet<usize>,
-    deadline: u64,
-}
+struct Node { term: u64, role: Role, votes: BTreeSet<usize>, deadline: u64 }
 
 impl Node {
     fn on_append_req(&mut self, req_term: u64, prev_ok: bool, now: u64) -> bool {
-        if req_term < self.term {
-            return false; // رفض الدورة المتأخرة دون المساس بالحالة أو المهلة
-        }
-        if req_term > self.term {
-            self.term = req_term;
-        }
-        // Raft Fig.2: تنحية Candidate وتصفير المهلة حتى لو فشل prev_idx
-        self.role = Role::Follower;
+        if req_term < self.term { return false; }
+        self.term = req_term;
+        self.role = Role::Follower; // Raft Fig.2: تنحية Candidate حتى لو فشل prev_ok
         self.votes.clear();
         self.deadline = now + 15;
         prev_ok
     }
 }
 
-let mut cand = Node { term: 3, role: Role::Candidate, votes: BTreeSet::from([1]), deadline: 50 };
-assert!(!cand.on_append_req(2, true, 50));
-assert!(cand.role == Role::Candidate && cand.votes.contains(&1) && cand.deadline == 50);
-assert!(!cand.on_append_req(3, false, 50));
-assert!(cand.role == Role::Follower && cand.votes.is_empty() && cand.deadline > 50);
-println!("Raft Fig.2 step-down verified");
-// Raft Fig.2 step-down verified
+let mut c = Node { term: 3, role: Role::Candidate, votes: BTreeSet::from([1]), deadline: 50 };
+assert!(!c.on_append_req(3, false, 50));
+assert!(c.role == Role::Follower && c.votes.is_empty() && c.deadline > 50);
 ```
 
-**ب) قاعدة الالتزام `Raft §5.4.2` (التزام مداخل الدورة الحالية فقط عند تحقق النصاب):**
+**ج) قاعدة الالتزام `Raft §5.4.2` (التزام مداخل الدورة الحالية فقط عند تحقق النصاب):**
 
 ```rust
 use std::collections::BTreeMap;
 
 fn advance_commit(
-    current_term: u64,
-    cluster_size: usize,
-    log_terms: &[u64],
-    matched: &BTreeMap<usize, usize>,
-    commit: usize,
+    term: u64, n: usize, log_terms: &[u64], matched: &BTreeMap<usize, usize>, commit: usize,
 ) -> usize {
-    let quorum = cluster_size / 2 + 1;
+    let quorum = n / 2 + 1;
     for idx in (commit + 1..=log_terms.len()).rev() {
-        let replicated = 1 + matched.values().filter(|&&m| m >= idx).count();
-        if log_terms[idx - 1] == current_term && replicated >= quorum {
+        let rep = 1 + matched.values().filter(|&&m| m >= idx).count();
+        if log_terms[idx - 1] == term && rep >= quorum {
             return idx;
         }
     }
@@ -148,15 +154,10 @@ fn advance_commit(
 }
 
 let mut matched = BTreeMap::from([(1, 1)]);
-// القائد + تابع واحد = 2 من 5 (لم يبلغ النصاب 3 بعد)
-assert_eq!(advance_commit(4, 5, &[4], &matched, 0), 0);
-// القائد + تابعان = 3 من 5 في الدورة الحالية -> يلتزم فورًا!
+assert_eq!(advance_commit(4, 5, &[4], &matched, 0), 0); // 2 من 5: دون النصاب
 matched.insert(2, 1);
-assert_eq!(advance_commit(4, 5, &[4], &matched, 0), 1);
-// مدخل من دورة سابقة (3 != 4) لا يُلتزَم به مباشرةً وحده
-assert_eq!(advance_commit(4, 5, &[3], &matched, 0), 0);
-println!("Raft §5.4.2 commit rule verified");
-// Raft §5.4.2 commit rule verified
+assert_eq!(advance_commit(4, 5, &[4], &matched, 0), 1); // 3 من 5 في الدورة الحالية
+assert_eq!(advance_commit(4, 5, &[3], &matched, 0), 0); // دورة سابقة (3 != 4)
 ```
 
 > **النسخ التدريجي (`next_index` و `match_index`) وبوابة `InstallSnapshot`:** يحتفظ القائد لكل تابع بمؤشّرين لضبط النسخ والضغط في `src/raft_dst/node.rs` (المُعاد تصديرها عبر [`raft_dst.rs`](../examples/level-04-tokio/src/raft_dst.rs)):
@@ -173,24 +174,18 @@ println!("Raft §5.4.2 commit rule verified");
 ```rust
 use std::collections::BTreeMap;
 
-fn check_election_safety(leaders_by_term: &mut BTreeMap<u64, usize>, term: u64, leader_id: usize) {
-    let first = *leaders_by_term.entry(term).or_insert(leader_id);
-    assert_eq!(first, leader_id, "Election Safety violated in term {term}");
+fn check_election_safety(leaders: &mut BTreeMap<u64, usize>, term: u64, leader: usize) {
+    let first = *leaders.entry(term).or_insert(leader);
+    assert_eq!(first, leader, "Election Safety violated in term {term}");
 }
 
-fn check_state_machine_safety(committed_cmds: &[u64]) {
-    assert!(!committed_cmds.is_empty());
-    assert!(
-        committed_cmds.windows(2).all(|w| w[0] == w[1]),
-        "State Machine Safety violated"
-    );
+fn check_state_machine_safety(cmds: &[u64]) {
+    assert!(!cmds.is_empty() && cmds.windows(2).all(|w| w[0] == w[1]));
 }
 
 let mut leaders = BTreeMap::new();
 for seed in 1u64..=40 {
-    let term = seed;
-    let elected_leader = (seed % 5) as usize;
-    check_election_safety(&mut leaders, term, elected_leader);
+    check_election_safety(&mut leaders, seed, (seed % 5) as usize);
     check_state_machine_safety(&[seed, seed, seed]);
 }
 println!("DST invariants verified across {} deterministic seeds", leaders.len());

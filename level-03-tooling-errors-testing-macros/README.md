@@ -55,7 +55,8 @@ cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --all-featur
 cargo test --manifest-path examples/Cargo.toml -p level-03-core-lib --no-default-features
 cargo test --manifest-path examples/Cargo.toml -p level-03-derive -p level-03-cli
 cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --help
-printf 'INFO ok\nERROR disk full\n' | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
+printf 'INFO ok\nERROR disk full\n' \
+  | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 25 اختبارًا فاشلًا عمدًا)
@@ -79,7 +80,8 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features \
-  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-targets --all-features -- -D warnings
+  && cargo clippy --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros \
+       --all-targets --all-features -- -D warnings
 ```
 
 ### قائمة الإتقان الذاتي
