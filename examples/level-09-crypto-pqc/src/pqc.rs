@@ -14,6 +14,6 @@ mod p256_field;
 
 pub use kem_hybrid::{
     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, PqcError, SecP256r1PublicKey,
-    SuiteId, derive_hybrid_session_key_with_roles, ml_kem_768_roundtrip,
+    SuiteId, X25519PublicKey, derive_hybrid_session_key_with_roles, ml_kem_768_roundtrip,
 };
 pub use ml_dsa::{EncodedSignature, MlDsa65, MlDsa65Signer, Signature, verify_ml_dsa_65};

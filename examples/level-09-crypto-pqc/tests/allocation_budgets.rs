@@ -502,47 +502,60 @@ fn assert_aead_in_place_zero_allocs() {
         "AeadOpener::open_bounded rejecting replayed seq must perform zero heap allocations: {replay_bounded_delta:?}"
     );
 
-    // Exhausted AeadSealer::seal must reject with RekeyRequired and perform zero heap allocations.
-    let mut exhausted_sealer = AeadSealer::with_limit(
+    // Exhausted AeadSealer::seal must transition affinely to SealerStep::RekeyNeeded with exact 1 ciphertext alloc (0 reallocs).
+    let exhausted_sealer = AeadSealer::with_limit(
         SecretKey::new([0x51u8; 32]),
         SecretKeyBytes::new([0x19u8; 12]),
         NonZeroU64::new(1).unwrap(),
     );
-    let (_ct, seq0) = exhausted_sealer
-        .seal(aad, plaintext)
-        .expect("first seal within NonZeroU64(1) must succeed");
+    let (seal_res, seal_delta) = measure_allocs(|| exhausted_sealer.seal(aad, plaintext));
+    let (_ct, seq0, step0) = seal_res.expect("first seal within NonZeroU64(1) must succeed");
     assert_eq!(seq0, 0);
-    assert!(exhausted_sealer.needs_rekey());
-
-    let (rekey_res, rekey_delta) = measure_allocs(|| exhausted_sealer.seal(aad, plaintext));
-    assert_eq!(rekey_res, Err(AeadError::RekeyRequired));
     assert_eq!(
-        rekey_delta,
+        seal_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        "AeadSealer::seal reaching max_messages must allocate only the output ciphertext buffer: {seal_delta:?}"
+    );
+    assert!(step0.is_rekey_needed());
+    let (locked, locked_delta) = measure_allocs(|| {
+        step0
+            .into_rekey_needed()
+            .expect("must transition to RekeyNeeded")
+    });
+    assert!(locked.needs_rekey());
+    assert_eq!(
+        locked_delta,
         AllocDelta::ZERO,
-        "AeadSealer::seal after reaching max_messages must perform zero heap allocations: {rekey_delta:?}"
+        "SealerStep::into_rekey_needed must perform zero heap allocations: {locked_delta:?}"
     );
 
-    // Overflowed AeadSealer::seal (u64::MAX exhausted) must reject with NonceOverflow and zero allocations.
+    // Overflowed AeadSealer::seal (u64::MAX exhausted) must transition affinely to SealerStep::RekeyNeeded with exact 1 ciphertext alloc.
     #[cfg(feature = "test-vectors")]
     {
-        let mut at_max = AeadSealer::starting_at(
+        let at_max = AeadSealer::starting_at(
             SecretKey::new([0x61u8; 32]),
             SecretKeyBytes::new([0x29u8; 12]),
             u64::MAX,
         );
-        let (_ct_max, seq_max) = at_max
-            .seal(aad, plaintext)
-            .expect("seal at u64::MAX must succeed");
+        let (max_res, max_delta) = measure_allocs(|| at_max.seal(aad, plaintext));
+        let (_ct_max, seq_max, step_max) = max_res.expect("seal at u64::MAX must succeed");
         assert_eq!(seq_max, u64::MAX);
-        assert_eq!(at_max.next_seq(), None);
-
-        let (overflow_res, overflow_delta) = measure_allocs(|| at_max.seal(aad, plaintext));
-        assert_eq!(overflow_res, Err(AeadError::NonceOverflow));
         assert_eq!(
-            overflow_delta,
-            AllocDelta::ZERO,
-            "AeadSealer::seal after u64::MAX exhaustion must perform zero heap allocations: {overflow_delta:?}"
+            max_delta,
+            AllocDelta {
+                allocs: 1,
+                reallocs: 0,
+            },
+            "AeadSealer::seal at u64::MAX must allocate only the output ciphertext buffer: {max_delta:?}"
         );
+        assert!(step_max.is_rekey_needed());
+        let locked_max = step_max
+            .into_rekey_needed()
+            .expect("u64::MAX exhaustion must transition to RekeyNeeded");
+        assert_eq!(locked_max.next_seq(), None);
     }
 }
 

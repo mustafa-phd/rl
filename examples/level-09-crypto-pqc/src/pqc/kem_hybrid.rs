@@ -1,19 +1,67 @@
 //! الدرس 9.3: تغليف المفاتيح ما بعد الكمّي (`ML-KEM-768` — FIPS 203) واشتقاق مفتاح الجلسة الهجين
 //! بـ `HKDF-SHA256` مع ربط الأدوار (`HybridKeyBinding`) والتحقق من نقاط `NIST P-256`.
 
-use crate::aead::{SecretKey, constant_time_eq};
+use crate::aead::{SecretKey, SecretKeyBytes, constant_time_eq};
 use crate::hkdf::Prk;
 use ml_kem::{
     MlKem768,
     kem::{Decapsulate, Encapsulate, Kem},
 };
-use subtle::ConstantTimeEq;
+use subtle::{Choice, ConstantTimeEq};
 use zeroize::Zeroizing;
 
 use super::p256_field;
 
 /// الطول القياسي الثابت للنص المغلّف في `ML-KEM-768` (FIPS 203 — 1088 بايت).
 pub const ML_KEM_768_CIPHERTEXT_LEN: usize = 1088;
+
+/// جميع نقاط الرتبة المنخفضة لـ `X25519` (RFC 7748) بعد قناع البت الأعلى `u[31] &= 0x7F`:
+/// تشمل النقطة الصفرية (`0`) و`1` ونقطتي الرتبة 8 على `Curve25519` و`p - 1` (رتبة 4 على المنحنى الملتوي)
+/// والتمثيلين غير القانونيين `p` و`p + 1` (`p = 2^255 - 19`). قناع البت 255 يُغطّي تلقائيًا جميع التمثيلات الـ 14.
+const X25519_LOW_ORDER_POINTS: [[u8; 32]; 7] = [
+    // 0 (order 1/2)
+    [
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+    // 1 (order 4 on Curve25519)
+    [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+    // 325606250916557431795983626356110631294008115727848805560023387167927233504 (order 8)
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ],
+    // 39382357235489614581723060781553021112529911719440698176882885853963445705823 (order 8)
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef,
+        0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f,
+        0x11, 0x57,
+    ],
+    // p - 1 = 2^255 - 20 (order 4 on twist)
+    [
+        0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    // p = 2^255 - 19 (non-canonical 0)
+    [
+        0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+    // p + 1 = 2^255 - 18 (non-canonical 1)
+    [
+        0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x7f,
+    ],
+];
 
 /// معرّف مجموعة التشفير الهجين (`Crypto-Agility`) يُربط داخل `HKDF` لمنع هجمات التخفيض والخلط.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +78,10 @@ pub enum SuiteId {
 pub enum PqcError {
     #[error("HKDF domain separation label must not be empty")]
     EmptyDomainLabel,
-    #[error("X25519 shared secret or public key must not be all-zero (RFC 7748 section 6.1)")]
-    AllZeroX25519Input,
+    #[error("classical and PQC shared secrets must not be all-zero")]
+    AllZeroSharedSecret,
+    #[error("X25519 public key must be 32 bytes and not a low-order RFC 7748 point")]
+    InvalidX25519PublicKey,
     #[error("ML-KEM-768 ciphertext must be exactly {expected} bytes (got {actual})")]
     InvalidCiphertextLength { expected: usize, actual: usize },
     #[error(
@@ -69,6 +119,48 @@ pub fn ml_kem_768_roundtrip() -> Result<(SecretKey, [u8; ML_KEM_768_CIPHERTEXT_L
             })?;
     let shared = SecretKey::from_writer(|out| out.copy_from_slice(sender_ss.as_slice()));
     Ok((shared, ct_bytes))
+}
+
+/// مفتاح عام لـ `X25519` (`32` بايت) مُتحقَّق منه في زمن ثابت ضد النقطة الصفرية وجميع نقاط
+/// الرتبة المنخفضة وفق RFC 7748 (مع قناع البت الأعلى `u[31] &= 0x7F` وفق RFC 7748 §5).
+///
+/// يمنع تمرير مصفوفات `&[u8; 32]` خام إلى [`HybridKeyBinding::X25519MlKem768`] دون فحص نقاط
+/// الرتبة المنخفضة وقت الإنشاء.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct X25519PublicKey<'a>(&'a [u8; 32]);
+
+impl<'a> X25519PublicKey<'a> {
+    /// يُنشئ [`X25519PublicKey`] صفري النسخ بعد رفض النقطة الصفرية وجميع نقاط الرتبة المنخفضة
+    /// في RFC 7748 في زمن ثابت (`subtle::ConstantTimeEq`).
+    ///
+    /// يُعيد [`PqcError::InvalidX25519PublicKey`] عند تطابق أي نقطة منخفضة الرتبة (سواء كان البت 255 صفرًا أم `1`).
+    pub fn try_from_array(bytes: &'a [u8; 32]) -> Result<Self, PqcError> {
+        let mut masked = *bytes;
+        masked[31] &= 0x7F;
+        let mut is_low_order = Choice::from(0u8);
+        for point in &X25519_LOW_ORDER_POINTS {
+            is_low_order |= masked.ct_eq(point);
+        }
+        if bool::from(is_low_order) {
+            return Err(PqcError::InvalidX25519PublicKey);
+        }
+        Ok(Self(bytes))
+    }
+
+    /// يُنشئ [`X25519PublicKey`] من شريحة خام بعد التحقق من أن طولها `32` بايت بالضبط
+    /// ومن عدم كونها نقطة منخفضة الرتبة وفق RFC 7748 في زمن ثابت.
+    pub fn try_from_bytes(bytes: &'a [u8]) -> Result<Self, PqcError> {
+        let array: &'a [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| PqcError::InvalidX25519PublicKey)?;
+        Self::try_from_array(array)
+    }
+
+    /// يُعيد مرجع المصفوفة الخام بطول `32` بايت للمفتاح العام المُتحقَّق منه.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &'a [u8; 32] {
+        self.0
+    }
 }
 
 /// مفتاح عام لـ `SecP256r1` (`P-256`) مُتحقَّق من تأطيره وفق ترميز `SEC1` القياسي ومن عضوية
@@ -159,19 +251,43 @@ impl<'a> MlKem768Ciphertext<'a> {
 /// ربط مفاتيح المصافحة الهجينة بترتيب أدوار ثابت (`ct_X || pk_X`) وموسوم بمعرّف المجموعة
 /// (`Suite-Tagged`) على مستوى النوع لمنع خلط مفاتيح مجموعة مع معرّف مجموعة أخرى وقت الترجمة،
 /// ولمنع تعارض اشتقاق المفاتيح بين الطرفين وهجمات الانعكاس واستبدال المفتاح العام،
-/// مع فرض طول النص المغلّف لـ `ML-KEM-768` (`1088` بايت) عبر [`MlKem768Ciphertext`].
+/// مع فرض التحقق من مفاتيح `X25519` ([`X25519PublicKey`]) ونقاط `P-256` ([`SecP256r1PublicKey`])
+/// وطول النص المغلّف لـ `ML-KEM-768` (`1088` بايت عبر [`MlKem768Ciphertext`]).
+///
+/// # منع تمرير شريحة خام `&[u8]` لـ `kem_ciphertext` وقت الترجمة (`E0308`)
 ///
 /// ```compile_fail,E0308
-/// use level_09_crypto_pqc::HybridKeyBinding;
+/// use level_09_crypto_pqc::{HybridKeyBinding, X25519PublicKey};
 ///
-/// let init_pk = [0xA1u8; 32];
-/// let resp_pk = [0xB2u8; 32];
+/// let init_raw = [0xA1u8; 32];
+/// let resp_raw = [0xB2u8; 32];
+/// let init_pk = X25519PublicKey::try_from_array(&init_raw).unwrap();
+/// let resp_pk = X25519PublicKey::try_from_array(&resp_raw).unwrap();
 /// let raw_ct: &[u8] = b"not-1088-bytes";
 /// // ❌ خطأ ترجمة E0308: `kem_ciphertext` يشترط `MlKem768Ciphertext` (1088 بايت) لا `&[u8]` خام
 /// let _binding = HybridKeyBinding::X25519MlKem768 {
-///     initiator_public: &init_pk,
-///     responder_public: &resp_pk,
+///     initiator_public: init_pk,
+///     responder_public: resp_pk,
 ///     kem_ciphertext: raw_ct,
+///     transcript_context: b"ctx",
+/// };
+/// ```
+///
+/// # منع تمرير مفتاح `X25519` خام `&[u8; 32]` بدلًا من `X25519PublicKey` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use level_09_crypto_pqc::{
+///     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext,
+/// };
+///
+/// let init_raw = [0xA1u8; 32];
+/// let resp_raw = [0xB2u8; 32];
+/// let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
+/// // ❌ خطأ ترجمة E0308: يجب التحقق من نقاط X25519 عبر `X25519PublicKey::try_from_array`
+/// let _binding = HybridKeyBinding::X25519MlKem768 {
+///     initiator_public: &init_raw,
+///     responder_public: &resp_raw,
+///     kem_ciphertext: MlKem768Ciphertext::from_array(&kem_ct),
 ///     transcript_context: b"ctx",
 /// };
 /// ```
@@ -179,10 +295,10 @@ impl<'a> MlKem768Ciphertext<'a> {
 pub enum HybridKeyBinding<'a> {
     /// ربط مصافحة `X25519 + ML-KEM-768` (`SuiteId::X25519MlKem768` = `0x11EC`).
     X25519MlKem768 {
-        /// المفتاح العام لـ `X25519` الخاص بالمبادر (`ct_X` — 32 بايت، الطرف الذي يُغلِّف سرّ `ML-KEM`).
-        initiator_public: &'a [u8; 32],
-        /// المفتاح العام لـ `X25519` الخاص بالمستجيب (`pk_X` — 32 بايت، صاحب مفتاح تغليف `ML-KEM`).
-        responder_public: &'a [u8; 32],
+        /// المفتاح العام لـ `X25519` الخاص بالمبادر (`ct_X` — مُتحقَّق منه ضد نقاط الرتبة المنخفضة).
+        initiator_public: X25519PublicKey<'a>,
+        /// المفتاح العام لـ `X25519` الخاص بالمستجيب (`pk_X` — مُتحقَّق منه ضد نقاط الرتبة المنخفضة).
+        responder_public: X25519PublicKey<'a>,
         /// النص المغلّف لـ `ML-KEM-768` (`1088` بايت بالضبط وفق FIPS 203).
         kem_ciphertext: MlKem768Ciphertext<'a>,
         /// سياق نص المصافحة أو وسم الغرض (`transcript_context`) لربط الجلسة ومنع الخلط.
@@ -219,8 +335,8 @@ impl<'a> HybridKeyBinding<'a> {
                 kem_ciphertext,
                 transcript_context,
             } => (
-                initiator_public.as_slice(),
-                responder_public.as_slice(),
+                initiator_public.as_bytes().as_slice(),
+                responder_public.as_bytes().as_slice(),
                 kem_ciphertext.as_bytes().as_slice(),
                 transcript_context,
             ),
@@ -244,22 +360,50 @@ impl<'a> HybridKeyBinding<'a> {
 const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
 
 /// نقطة الاشتقاق الوحيدة لمفتاح الجلسة الهجين (256-bit) عبر `HKDF-SHA256` بترتيب أدوار ثابت
-/// ومفروض بالنوع عبر [`HybridKeyBinding`]:
+/// ومفروض بالنوع عبر [`HybridKeyBinding`] وأسرار محميّة بـ [`SecretKeyBytes<32>`]:
 /// - يقرأ معرّف المجموعة مباشرةً من [`HybridKeyBinding::suite_id`].
 /// - يفرض طول النص المغلّف لـ `ML-KEM-768` (`1088` بايت) عبر [`MlKem768Ciphertext`]،
-///   وعضوية نقاط `NIST P-256` عبر [`SecP256r1PublicKey`]، وفحص RFC 7748 الصفري ثابت الزمن
-///   لـ `X25519` على السرّ المشترك وكلا المفتاحين العامّين.
+///   ومفاتيح `X25519` غير منخفضة الرتبة عبر [`X25519PublicKey`]، وعضوية نقاط `NIST P-256`
+///   عبر [`SecP256r1PublicKey`]، ويرفض أي سرّ مشترك صفري (`classical_shared` أو `pqc_shared`)
+///   في زمن ثابت لكلا المجموعتَين (`X25519MlKem768` و`SecP256r1MlKem768`).
 /// - يربط المفتاح العام للمبادر (`ct_X`) قبل المفتاح العام للمستجيب (`pk_X`) مع `kem_ciphertext`
 ///   و`transcript_context` ببادئات طول صريحة (`u64` Big-Endian)، مع تصفير `PRK` و`OKM` تلقائيًا
 ///   عبر `Prk` (`ZeroizeOnDrop`) و[`SecretKey::try_from_writer`].
 ///
+/// # منع تمرير أسرار خام `&[u8; 32]` بدلًا من `&SecretKeyBytes<32>` وقت الترجمة (`E0308`)
+///
+/// ```compile_fail,E0308
+/// use level_09_crypto_pqc::{
+///     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, X25519PublicKey,
+///     derive_hybrid_session_key_with_roles,
+/// };
+///
+/// let raw_classical = [0x11u8; 32];
+/// let raw_pqc = [0x22u8; 32];
+/// let init_raw = [0xA1u8; 32];
+/// let resp_raw = [0xB2u8; 32];
+/// let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
+/// // ❌ خطأ ترجمة E0308: الدالة لا تقبل `&[u8; 32]` خامًا للأسرار المشتركة بل تشترط `&SecretKeyBytes<32>`
+/// let _ = derive_hybrid_session_key_with_roles(
+///     &raw_classical,
+///     &raw_pqc,
+///     b"X25519-MLKEM768-v1",
+///     HybridKeyBinding::X25519MlKem768 {
+///         initiator_public: X25519PublicKey::try_from_array(&init_raw).unwrap(),
+///         responder_public: X25519PublicKey::try_from_array(&resp_raw).unwrap(),
+///         kem_ciphertext: MlKem768Ciphertext::from_array(&kem_ct),
+///         transcript_context: b"ctx",
+///     },
+/// );
+/// ```
+///
 /// # منع تمرير شريحة خام `&[u8]` بدلًا من `HybridKeyBinding` وقت الترجمة (`E0308`)
 ///
 /// ```compile_fail,E0308
-/// use level_09_crypto_pqc::pqc::derive_hybrid_session_key_with_roles;
+/// use level_09_crypto_pqc::{SecretKeyBytes, pqc::derive_hybrid_session_key_with_roles};
 ///
-/// let classical = [0x11u8; 32];
-/// let pqc = [0x22u8; 32];
+/// let classical = SecretKeyBytes::new([0x11u8; 32]);
+/// let pqc = SecretKeyBytes::new([0x22u8; 32]);
 /// let raw_ct: &[u8] = &[0x33u8; 1088];
 /// // ❌ خطأ ترجمة E0308: الدالة لا تقبل شرائح خام `&[u8]` بل تشترط `HybridKeyBinding`
 /// let _ = derive_hybrid_session_key_with_roles(&classical, &pqc, b"X25519-MLKEM768-v1", raw_ct);
@@ -269,12 +413,12 @@ const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
 ///
 /// ```compile_fail,E0308
 /// use level_09_crypto_pqc::{
-///     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext,
+///     HybridKeyBinding, ML_KEM_768_CIPHERTEXT_LEN, MlKem768Ciphertext, SecretKeyBytes,
 ///     derive_hybrid_session_key_with_roles,
 /// };
 ///
-/// let classical = [0x11u8; 32];
-/// let pqc = [0x22u8; 32];
+/// let classical = SecretKeyBytes::new([0x11u8; 32]);
+/// let pqc = SecretKeyBytes::new([0x22u8; 32]);
 /// let kem_ct = [0x33u8; ML_KEM_768_CIPHERTEXT_LEN];
 /// let raw_p256: &[u8] = &[0x04u8; 65];
 /// // ❌ خطأ ترجمة E0308: يجب التحقق من نقاط P-256 عبر `SecP256r1PublicKey::try_from_sec1_bytes`
@@ -291,8 +435,8 @@ const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
 /// );
 /// ```
 pub fn derive_hybrid_session_key_with_roles(
-    classical_shared: &[u8; 32],
-    pqc_shared: &[u8; 32],
+    classical_shared: &SecretKeyBytes<32>,
+    pqc_shared: &SecretKeyBytes<32>,
     domain_label: &[u8],
     binding: HybridKeyBinding<'_>,
 ) -> Result<SecretKey, PqcError> {
@@ -300,24 +444,19 @@ pub fn derive_hybrid_session_key_with_roles(
         return Err(PqcError::EmptyDomainLabel);
     }
 
-    if let HybridKeyBinding::X25519MlKem768 {
-        initiator_public,
-        responder_public,
-        ..
-    } = binding
-    {
-        let zero = [0u8; 32];
-        let any_zero = classical_shared.ct_eq(&zero)
-            | initiator_public.ct_eq(&zero)
-            | responder_public.ct_eq(&zero);
-        if bool::from(any_zero) {
-            return Err(PqcError::AllZeroX25519Input);
-        }
+    let zero = [0u8; 32];
+    let any_zero_secret =
+        classical_shared.as_bytes().ct_eq(&zero) | pqc_shared.as_bytes().ct_eq(&zero);
+    if bool::from(any_zero_secret) {
+        return Err(PqcError::AllZeroSharedSecret);
     }
 
     let (initiator_public, responder_public, kem_ct_bytes, transcript_context) = binding.parts();
-    let prk = Prk::extract(domain_label, &[classical_shared, pqc_shared])
-        .map_err(|_| PqcError::HkdfExpandFailed)?;
+    let prk = Prk::extract(
+        domain_label,
+        &[classical_shared.as_bytes(), pqc_shared.as_bytes()],
+    )
+    .map_err(|_| PqcError::HkdfExpandFailed)?;
 
     let suite_be = (binding.suite_id() as u16).to_be_bytes();
     let ct_x_len_be = (initiator_public.len() as u64).to_be_bytes();

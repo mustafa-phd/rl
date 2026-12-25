@@ -103,11 +103,11 @@ fn raw_corpus_regression_never_panics() {
     }
 
     // عينات AEAD صالحة ومشوَّهة لاختبار مسار النجاح والفشل في fuzz_aead_open
-    let mut aead_sealer = aead::AeadSealer::new(
+    let aead_sealer = aead::AeadSealer::new(
         aead::SecretKey::new([0x42u8; 32]),
         aead::SecretKeyBytes::new([0x01u8; 12]),
     );
-    let (valid_aead, _) = aead_sealer.seal(b"", b"hello").unwrap();
+    let (valid_aead, _, _) = aead_sealer.seal(b"", b"hello").unwrap();
     fuzz_aead_open(&valid_aead);
     let mut tampered_aead = valid_aead;
     tampered_aead[0] ^= 0x01;

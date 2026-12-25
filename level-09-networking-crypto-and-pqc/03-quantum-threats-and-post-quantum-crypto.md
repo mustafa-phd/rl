@@ -317,37 +317,28 @@ fn hash_domain_separated_transcript(
 
 ### 4. تبادل مفاتيح هجين إنتاجي (`X25519 + ML-KEM-768` + `HKDF-SHA256` بترتيب أدوار ثابت)
 
-قبل قراءة الشيفرة الإنتاجية، لاحظ ثلاث نقاط جوهرية:
+قبل قراءة الشيفرة الإنتاجية، لاحظ أربع نقاط جوهرية:
 - **صياغة Turbofish (`Hmac::<Sha256>`) وفكّ الغلاف عبر `DerefMut` (`(&mut *prk).into()`):** يحدّد `::<Sha256>` دالة التجزئة صراحةً، بينما يفكّ `*` غلاف `Zeroizing<[u8; 32]>` ليأخذ مرجعًا حصريًا `&mut [u8; 32]` يُكتب فيه الخرج مباشرةً عبر `FixedOutput::finalize_into` دون أي نسخة وسيطة غير مُصفَّرة.
 - **تثبيت الأدوار غير التبديلي (`ct_X || pk_X`):** نضع `ROLE_PINNED_EXPAND_TAG` ثم `suite_id` (`u16` Big-Endian) ثم مفتاح المبادر (`ct_X`) قبل مفتاح المستجيب (`pk_X`) ثم `ct` ثم `transcript_context`؛ لو استخدمنا الترتيب النسبي (`peer || our`) لعكس كل طرف الموقعين واشتقّ مفتاحًا مختلفًا.
-- **منع خلط المجموعات وقت الترجمة في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و[`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs):** تقرأ `derive_hybrid_session_key_with_roles` معرّف المجموعة مباشرةً من `HybridKeyBinding` (`X25519MlKem768` أو `SecP256r1MlKem768`) وتتحقق من تأطير SEC1 وعضوية نقطة `NIST P-256` (بحسابات حقل ثابتة الزمن في `p256_field.rs`) وطول `MlKem768Ciphertext` (`1088` بايت) قبل الوصول إلى `HKDF-Expand`.
+- **فرض ثوابت الأسرار بالنوع في [`src/pqc/kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs):** تشترط `derive_hybrid_session_key_with_roles` غلاف `&SecretKeyBytes<32>` لكلا السرَّين (`classical_shared` و `pqc_shared`) لا مصفوفات `&[u8; 32]` خامًا، وترفض أي سرّ مشترك صفري في زمن ثابت لكلا المجموعتَين (`X25519MlKem768` و `SecP256r1MlKem768`).
+- **التحقق بالنوع من المفاتيح العامة ونص التغليف ([`src/pqc/p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)):** يفرض `HybridKeyBinding` نوع **`X25519PublicKey`** (يرفض النقطة الصفرية وجميع نقاط الرتبة المنخفضة الـ 7 في RFC 7748 في زمن ثابت مع قناع البت 255)، و **`SecP256r1PublicKey`** (عضوية نقاط `NIST P-256`)، و **`MlKem768Ciphertext`** (`1088` بايت بالضبط) قبل الوصول إلى `HKDF-Expand`.
 
-**الخطوة 4أ: تغليف `ML-KEM-768` وفحص RFC 7748 والمقارنة ثابتة الزمن واستخلاص `PRK`:**
+**الخطوة 4أ: تغليف `ML-KEM-768` وفحص `X25519PublicKey` والأسرار الصفرية في زمن ثابت واستخلاص `PRK`:**
 
-قبل اشتقاق `PRK` نفرض قيدين تشفيريين لا يقبلان التنازل: (1) مقارنة `sender_ss` و `receiver_ss` عبر **`subtle::ConstantTimeEq`** (لا `assert_eq!` أبدًا على أسرار)، و (2) **رفض مدخلات `X25519` الصفرية بالكامل وفق RFC 7748** عبر `ct_eq(&[0u8; 32])` على السرّ المشترك والمفتاحين العامّين لمنع نقاط الرتبة الصغيرة:
+قبل اشتقاق `PRK` نفرض قيدين تشفيريين لا يقبلان التنازل: (1) مقارنة `sender_ss` و `receiver_ss` عبر **`subtle::ConstantTimeEq`** (لا `assert_eq!` أبدًا على أسرار)، و (2) تمرير المفاتيح العامة عبر **`X25519PublicKey`** لرفض جميع نقاط الرتبة المنخفضة وفق RFC 7748 ورفض أي سرّ مشترك صفري (`classical_shared` أو `pqc_shared`) محميّ بـ `SecretKeyBytes<32>` في زمن ثابت:
 
 ```rust
-// [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و x25519-dalek و hmac (0.13) و sha2 (0.11) و subtle و zeroize (1.9)]
+// [خارجي: يتطلب ml-kem (0.3 مع getrandom و zeroize) و hmac (0.13) و sha2 (0.11) و subtle و zeroize (1.9) و secret-primitives]
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use ml_kem::{kem::{Decapsulate, Encapsulate, Kem}, MlKem768};
+use secret_primitives::SecretKeyBytes;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use x25519_dalek::{PublicKey, SharedSecret};
 use zeroize::Zeroizing;
 
 fn extract_hybrid_prk(
-    x25519_shared: &SharedSecret,
-    initiator_pk: &PublicKey,
-    responder_pk: &PublicKey,
+    classical_shared: &SecretKeyBytes<32>,
 ) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), &'static str> {
-    let zero = [0u8; 32];
-    let any_zero = x25519_shared.as_bytes().ct_eq(&zero)
-        | initiator_pk.as_bytes().ct_eq(&zero)
-        | responder_pk.as_bytes().ct_eq(&zero);
-    if bool::from(any_zero) {
-        return Err("all-zero X25519 input rejected (RFC 7748)");
-    }
-
     let (dk, ek) = MlKem768::generate_keypair();
     let (ct, sender_ss) = ek.encapsulate();
     let sender_ss = Zeroizing::new(sender_ss); // SharedKey يطبّق Zeroize دون ZeroizeOnDrop
@@ -356,9 +347,15 @@ fn extract_hybrid_prk(
         return Err("ML-KEM-768 decapsulation mismatch");
     }
 
+    let pqc_shared = SecretKeyBytes::<32>::from_writer(|out| out.copy_from_slice(sender_ss.as_slice()));
+    let zero = [0u8; 32];
+    if bool::from(classical_shared.as_bytes().ct_eq(&zero) | pqc_shared.as_bytes().ct_eq(&zero)) {
+        return Err("all-zero classical or PQC shared secret rejected");
+    }
+
     let mut ikm = Zeroizing::new([0u8; 64]);
-    ikm[..32].copy_from_slice(x25519_shared.as_bytes());
-    ikm[32..].copy_from_slice(sender_ss.as_slice());
+    ikm[..32].copy_from_slice(classical_shared.as_bytes());
+    ikm[32..].copy_from_slice(pqc_shared.as_bytes());
 
     let mut prk = Zeroizing::new([0u8; 32]);
     let mut extract = Hmac::<Sha256>::new_from_slice(b"X25519-MLKEM768-v1").expect("valid salt");
@@ -368,21 +365,21 @@ fn extract_hybrid_prk(
 }
 ```
 
-**الخطوة 4ب: توسيع مفتاح الجلسة (`HKDF-Expand`) بـ `MlKem768Ciphertext<'_>` ورفض السياق الفارغ:**
+**الخطوة 4ب: توسيع مفتاح الجلسة (`HKDF-Expand`) بـ `X25519PublicKey<'_>` و`MlKem768Ciphertext<'_>` ورفض السياق الفارغ:**
 
-لإغلاق باب تمرير شرائح `&[u8]` خام غير مفحوصة الطول، تقبل `expand_role_pinned_session_key` غلاف النوع **`MlKem768Ciphertext<'_>`** من الخطوة 2 وترفض أي `transcript_context` فارغ فورًا قبل استدعاء `Hmac<Sha256>`:
+لإغلاق باب تمرير مفاتيح منخفضة الرتبة أو شرائح `&[u8]` خام غير مفحوصة الطول، تقبل `expand_role_pinned_session_key` غلافَي **`X25519PublicKey<'_>`** و **`MlKem768Ciphertext<'_>`** وترفض أي `transcript_context` فارغ فورًا قبل استدعاء `Hmac<Sha256>`:
 
 ```rust
-// [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و x25519-dalek و zeroize (1.9)]
+// [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize (1.9) و level-09-crypto-pqc]
 use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
+use level_09_crypto_pqc::{MlKem768Ciphertext, X25519PublicKey};
 use sha2::Sha256;
-use x25519_dalek::PublicKey;
 use zeroize::Zeroizing;
 
 fn expand_role_pinned_session_key(
     prk: &Zeroizing<[u8; 32]>,
-    initiator_pk: &PublicKey,
-    responder_pk: &PublicKey,
+    initiator_pk: X25519PublicKey<'_>,
+    responder_pk: X25519PublicKey<'_>,
     mlkem_ct: MlKem768Ciphertext<'_>,
     transcript_context: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, &'static str> {

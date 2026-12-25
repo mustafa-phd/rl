@@ -94,22 +94,72 @@ fn fuzz_ml_dsa_65_covers_hedged_deterministic_context_bounds_and_tamper() {
 }
 
 #[test]
-fn fuzz_pqc_kdf_covers_all_zero_x25519_and_all_p256_boundary_mutators() {
-    // 1) سرّ X25519 صفري في كلا SuiteId يختبر AllZeroX25519Input في derive_hybrid_session_key_with_roles
+fn fuzz_pqc_kdf_covers_all_zero_secrets_low_order_x25519_and_all_p256_boundary_mutators() {
+    // 1) سرّ كلاسيكي صفري أو سرّ PQC صفري يُرفض بـ AllZeroSharedSecret في كلا المجموعتَين
     for suite_bit in [0u8, 1u8] {
-        let mut zero_case = vec![suite_bit];
-        zero_case.extend_from_slice(&[0u8; 32]); // all-zero classical_shared
-        zero_case.extend_from_slice(&[0x22u8; 32]); // pqc_shared
-        zero_case.push(4); // kem_ciphertext len = 4
-        zero_case.extend_from_slice(&[0xAAu8; 4]);
-        zero_case.push(6); // domain_label len = 6
-        zero_case.extend_from_slice(b"pqc-v1");
-        zero_case.push(4); // info len = 4
-        zero_case.extend_from_slice(b"info");
-        fuzz_pqc_kdf(&zero_case);
+        for (classical, pqc_ss) in [
+            ([0u8; 32], [0x22u8; 32]),
+            ([0x11u8; 32], [0u8; 32]),
+            ([0u8; 32], [0u8; 32]),
+        ] {
+            let mut zero_case = vec![suite_bit];
+            zero_case.extend_from_slice(&classical);
+            zero_case.extend_from_slice(&pqc_ss);
+            zero_case.push(4); // kem_ciphertext len = 4
+            zero_case.extend_from_slice(&[0xAAu8; 4]);
+            zero_case.push(6); // domain_label len = 6
+            zero_case.extend_from_slice(b"pqc-v1");
+            zero_case.push(4); // info len = 4
+            zero_case.extend_from_slice(b"info");
+            fuzz_pqc_kdf(&zero_case);
+        }
     }
 
-    // 2) تغطية جميع حالات مولّد طفرات حدود منحنى P-256 (p, p-1, p+1, x=0, infinity, G, mutated G)
+    // 2) نقاط الرتبة المنخفضة لـ X25519 (RFC 7748) تُرفض في X25519PublicKey::try_from_array
+    let low_order_x25519: [[u8; 32]; 8] = [
+        [0u8; 32],
+        [
+            0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+        ],
+        [
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
+        ],
+        [
+            0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83,
+            0xef, 0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd,
+            0xd0, 0x9f, 0x11, 0x57,
+        ],
+        [
+            0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0xed, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0xee, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x7f,
+        ],
+        [
+            0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0x80,
+        ],
+    ];
+    for pt in &low_order_x25519 {
+        assert_eq!(
+            pqc::X25519PublicKey::try_from_array(pt).unwrap_err(),
+            pqc::PqcError::InvalidX25519PublicKey
+        );
+    }
+
+    // 3) تغطية جميع حالات مولّد طفرات حدود منحنى P-256 (p, p-1, p+1, x=0, infinity, G, mutated G)
     for selector in 0u8..8u8 {
         for prefix_bit in [0u8, 1u8] {
             let bytes = [selector, prefix_bit, 15, 0x04, 0x05];
