@@ -2,8 +2,10 @@
 //! مع محلّل معجمي خفيف لإصدار Rust 2024 يميّز التعليقات الحقيقية عن السلاسل النصية الحرفية.
 
 mod lexer;
-pub(crate) use lexer::{is_ident_continue, is_ident_start, scan_block_comment, try_scan_string_or_char_literal};
 use lexer::*;
+pub(crate) use lexer::{
+    is_ident_continue, is_ident_start, scan_block_comment, try_scan_string_or_char_literal,
+};
 
 use crate::ast::ParsedSource;
 use crate::ast::macros::unsafe_block_start_ident;
@@ -378,4 +380,3 @@ fn same_line_prefix_is_clean_opening(
         .unwrap_or("");
     matches!(last_word, "return" | "else")
 }
-

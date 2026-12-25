@@ -1,7 +1,9 @@
 //! الجامع المرجعي الموحّد لجمع مراجع `'ast` دون نسخ
 //! (الدوال، كتل `impl` الأصيلة، وتطبيقات `Drop`).
 
-use syn::{Block, Expr, File, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, Stmt, TraitItem, TraitItemFn};
+use syn::{
+    Block, Expr, File, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, Stmt, TraitItem, TraitItemFn,
+};
 
 use super::{FnBody, ImplQuery, type_root_ident};
 

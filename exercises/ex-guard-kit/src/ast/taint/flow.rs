@@ -8,9 +8,9 @@ use syn::{BinOp, Block, Expr, ExprBinary, ExprCall, ExprMethodCall};
 use super::super::unwrap_transparent_expr;
 use super::super::walker::{AstEvent, ScopeStack, any_in_block, any_in_expr};
 use super::expr_taint::{
-    TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint,
-    expr_call_last_ident_in, expr_is_len_call, expr_referenced_taint_must,
-    expr_referenced_taint_strict_ptr, unwrap_expr_and_single_tail_block,
+    TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
+    expr_is_len_call, expr_referenced_taint_must, expr_referenced_taint_strict_ptr,
+    unwrap_expr_and_single_tail_block,
 };
 use super::reachability_loops::block_has_non_volatile_ptr_access_in_unsafe;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr};
@@ -534,4 +534,3 @@ pub(in crate::ast) fn block_has_unsafe_call_with_all_tainted_args(
         has_distinct_slot_assignment(group_slots, 0, &mut used_slots)
     })
 }
-

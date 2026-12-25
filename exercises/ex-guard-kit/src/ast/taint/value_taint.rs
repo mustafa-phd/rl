@@ -328,7 +328,8 @@ pub(super) fn find_expr_referenced_taint_in(
                 }
             }
             AstEvent::ExprCall(node) => {
-                if cfg.strict_pointer_provenance && expr_call_last_ident_in(node, POINTER_OFFSET_OPS)
+                if cfg.strict_pointer_provenance
+                    && expr_call_last_ident_in(node, POINTER_OFFSET_OPS)
                 {
                     return WalkAction::SkipChildren;
                 }

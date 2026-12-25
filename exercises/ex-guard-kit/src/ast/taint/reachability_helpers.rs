@@ -15,9 +15,9 @@ use super::expr_taint::{
 use super::flow::expr_is_statically_empty_range;
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
-    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS,
-    expr_const_bool, expr_is_statically_dead_option_or_result_combinator,
-    expr_is_statically_live_option_or_result, expr_is_unconditional_terminator,
+    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS, expr_const_bool,
+    expr_is_statically_dead_option_or_result_combinator, expr_is_statically_live_option_or_result,
+    expr_is_unconditional_terminator,
 };
 
 const FN_TRAIT_CALL_METHODS: &[&str] = &["call_once", "call_mut", "call"];
@@ -164,11 +164,10 @@ fn expr_invokes_param_reachably(
                 return true;
             }
             for (idx, arg) in ec.args.iter().enumerate() {
-                let invoked_by_callee =
-                    match call_invokes_closure_arg(ec, idx, local_fns, ctx) {
-                        Some(invoked) => invoked,
-                        None => allow_primitive,
-                    };
+                let invoked_by_callee = match call_invokes_closure_arg(ec, idx, local_fns, ctx) {
+                    Some(invoked) => invoked,
+                    None => allow_primitive,
+                };
                 if expr_matches_param_ident(arg, param_names) && invoked_by_callee {
                     return true;
                 }
@@ -373,7 +372,13 @@ fn block_invokes_param_reachably(
                         return true;
                     }
                     if let Some((_, diverge)) = &init.diverge
-                        && expr_invokes_param_reachably(diverge, &active_names, false, local_fns, ctx)
+                        && expr_invokes_param_reachably(
+                            diverge,
+                            &active_names,
+                            false,
+                            local_fns,
+                            ctx,
+                        )
                     {
                         return true;
                     }

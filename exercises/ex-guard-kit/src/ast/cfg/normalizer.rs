@@ -252,4 +252,3 @@ impl CfgNormalizer {
         visit_mut::visit_item_impl_mut(self, imp);
     }
 }
-

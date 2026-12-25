@@ -7,6 +7,7 @@ standalone snippets so Python verifier modules contain zero hand-rolled Rust lex
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import functools
 import json
@@ -14,12 +15,21 @@ import os
 import pathlib
 import subprocess
 import weakref
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from verifier.snapshot import RepoSnapshot, get_active_snapshot
+from verifier.snapshot import (
+    RepoSnapshot,
+    get_active_snapshot,
+    register_snapshot_close_hook,
+)
 
 _EX_GUARD_AUDIT_BIN_ENV = "RL_EX_GUARD_AUDIT_BIN"
+_REAL_SUBPROCESS_RUN = subprocess.run
+_REAL_SUBPROCESS_POPEN = subprocess.Popen
 _EX_GUARD_AUDIT_BIN_CACHE: Dict[pathlib.Path, pathlib.Path] = {}
+_SNAPSHOT_AUDIT_BIN_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[pathlib.Path, str], pathlib.Path]]" = (
+    weakref.WeakKeyDictionary()
+)
 _DEFAULT_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
@@ -109,48 +119,213 @@ def resolve_ex_guard_audit_bin(
     repo_root: Optional[pathlib.Path] = None,
 ) -> pathlib.Path:
     """Return path to an up-to-date `ex-guard-audit` binary, building it if missing or stale."""
-    base_root = repo_root if repo_root is not None else _DEFAULT_REPO_ROOT
+    snap = get_active_snapshot(repo_root)
+    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
+    snap_cache_key: Optional[Tuple[pathlib.Path, str]] = None
+    if snap is not None:
+        snap_cache_key = (snap.resolved_root, env_override)
+        cached_snap_bin = _SNAPSHOT_AUDIT_BIN_CACHE.get(snap, {}).get(snap_cache_key)
+        if cached_snap_bin is not None:
+            return cached_snap_bin
+
+    base_root = (
+        snap.resolved_root
+        if (snap is not None and repo_root is None)
+        else (repo_root if repo_root is not None else _DEFAULT_REPO_ROOT)
+    )
     exercises_dir = _find_exercises_workspace_for_audit(base_root).resolve()
 
-    env_override = os.environ.get(_EX_GUARD_AUDIT_BIN_ENV, "").strip()
+    resolved_bin: Optional[pathlib.Path] = None
     if env_override:
         override_path = pathlib.Path(env_override).expanduser()
         if _is_ex_guard_audit_fresh(override_path, exercises_dir):
-            return override_path
+            resolved_bin = override_path
 
-    cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
-    if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
-        return cached
+    if resolved_bin is None:
+        cached = _EX_GUARD_AUDIT_BIN_CACHE.get(exercises_dir)
+        if cached is not None and _is_ex_guard_audit_fresh(cached, exercises_dir):
+            resolved_bin = cached
 
-    exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
-    bin_path = exercises_dir / "target" / "release" / exe_name
-    if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
-        manifest = exercises_dir / "Cargo.toml"
-        proc = subprocess.run(
-            [
-                "cargo",
-                "build",
-                "--release",
-                "--locked",
-                "--manifest-path",
-                str(manifest),
-                "-p",
-                "ex-guard-kit",
-                "--bin",
-                "ex-guard-audit",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0 or not bin_path.is_file():
-            detail = (proc.stderr or proc.stdout or "").strip()
-            raise RuntimeError(
-                f"failed to build ex-guard-audit binary (exit {proc.returncode}): {detail}"
+    if resolved_bin is None:
+        exe_name = "ex-guard-audit.exe" if os.name == "nt" else "ex-guard-audit"
+        bin_path = exercises_dir / "target" / "release" / exe_name
+        if not _is_ex_guard_audit_fresh(bin_path, exercises_dir):
+            manifest = exercises_dir / "Cargo.toml"
+            proc = subprocess.run(
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "--locked",
+                    "--manifest-path",
+                    str(manifest),
+                    "-p",
+                    "ex-guard-kit",
+                    "--bin",
+                    "ex-guard-audit",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
             )
+            if proc.returncode != 0 or not bin_path.is_file():
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"failed to build ex-guard-audit binary (exit {proc.returncode}): {detail}"
+                )
 
-    _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
-    return bin_path
+        _EX_GUARD_AUDIT_BIN_CACHE[exercises_dir] = bin_path
+        resolved_bin = bin_path
+
+    if snap is not None and snap_cache_key is not None:
+        _SNAPSHOT_AUDIT_BIN_CACHE.setdefault(snap, {})[snap_cache_key] = resolved_bin
+    return resolved_bin
+
+
+class _AuditWorker:
+    """Persistent `ex-guard-audit --serve-ndjson` subprocess scoped to a `RepoSnapshot`."""
+
+    def __init__(self, bin_path: pathlib.Path) -> None:
+        self.bin_path = bin_path
+        self.proc: Optional[subprocess.Popen[str]] = None
+
+    def _start(self) -> subprocess.Popen[str]:
+        proc = subprocess.Popen(
+            [str(self.bin_path), "--serve-ndjson"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        self.proc = proc
+        return proc
+
+    def close(self) -> None:
+        proc = self.proc
+        self.proc = None
+        if proc is None:
+            return
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+            else:
+                proc.wait()
+        finally:
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+    def _read_stderr_snippet(self, proc: subprocess.Popen[str]) -> str:
+        if proc.stderr is None:
+            return ""
+        try:
+            if proc.poll() is not None:
+                return (proc.stderr.read() or "").strip()
+        except OSError:
+            return ""
+        return ""
+
+    def request(self, payload_str: str) -> str:
+        last_error = ""
+        for attempt in range(2):
+            proc = self.proc
+            if proc is None or proc.poll() is not None:
+                self.close()
+                proc = self._start()
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                proc.stdin.write(payload_str + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+            except (BrokenPipeError, OSError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                stderr_text = self._read_stderr_snippet(proc)
+                if stderr_text:
+                    last_error = f"{last_error}; stderr: {stderr_text}"
+                self.close()
+                if attempt == 0:
+                    continue
+                raise RuntimeError(
+                    f"ex-guard-audit --serve-ndjson pipe failed after retry: {last_error}"
+                ) from exc
+            if not line:
+                rc = proc.poll()
+                stderr_text = self._read_stderr_snippet(proc)
+                last_error = f"unexpected EOF (exit {rc})"
+                if stderr_text:
+                    last_error = f"{last_error}: {stderr_text}"
+                self.close()
+                if attempt == 0:
+                    continue
+                raise RuntimeError(
+                    f"ex-guard-audit --serve-ndjson failed after retry: {last_error}"
+                )
+            return line
+        raise RuntimeError(f"ex-guard-audit --serve-ndjson failed: {last_error}")
+
+
+_SNAPSHOT_WORKERS: "weakref.WeakKeyDictionary[RepoSnapshot, _AuditWorker]" = (
+    weakref.WeakKeyDictionary()
+)
+_LIVE_WORKERS: Set[_AuditWorker] = set()
+
+
+def close_snapshot_audit_worker(snap: RepoSnapshot) -> None:
+    """Close any persistent `ex-guard-audit --serve-ndjson` worker bound to `snap`."""
+    worker = _SNAPSHOT_WORKERS.pop(snap, None)
+    if worker is not None:
+        _LIVE_WORKERS.discard(worker)
+        worker.close()
+
+
+def close_all_audit_workers() -> None:
+    """Close all active persistent `ex-guard-audit` workers (invoked on process exit)."""
+    for worker in list(_LIVE_WORKERS):
+        _LIVE_WORKERS.discard(worker)
+        worker.close()
+    _SNAPSHOT_WORKERS.clear()
+
+
+register_snapshot_close_hook(close_snapshot_audit_worker)
+atexit.register(close_all_audit_workers)
+
+
+def _get_snapshot_worker(snap: RepoSnapshot, bin_path: pathlib.Path) -> _AuditWorker:
+    worker = _SNAPSHOT_WORKERS.get(snap)
+    if worker is not None and worker.bin_path != bin_path:
+        close_snapshot_audit_worker(snap)
+        worker = None
+    if worker is None:
+        worker = _AuditWorker(bin_path)
+        _SNAPSHOT_WORKERS[snap] = worker
+        _LIVE_WORKERS.add(worker)
+    return worker
+
+
+def _should_use_persistent_worker(snap: Optional[RepoSnapshot]) -> bool:
+    if snap is None:
+        return False
+    if subprocess.run is not _REAL_SUBPROCESS_RUN and subprocess.Popen is _REAL_SUBPROCESS_POPEN:
+        return False
+    return True
 
 
 def run_ex_guard_audit_batch(
@@ -158,30 +333,48 @@ def run_ex_guard_audit_batch(
     *,
     repo_root: Optional[pathlib.Path] = None,
 ) -> Dict[str, Dict[str, object]]:
-    """Invoke `ex-guard-audit --batch-stdin` for `requests` and return `{id: result_dict}`."""
+    """Invoke `ex-guard-audit` for `requests` (persistent NDJSON worker per snapshot or `--batch-stdin`) and return `{id: result_dict}`."""
     if not requests:
         return {}
-    bin_path = resolve_ex_guard_audit_bin(repo_root)
-    payload_str = json.dumps({"requests": list(requests)}, ensure_ascii=False)
-    proc = subprocess.run(
-        [str(bin_path), "--batch-stdin"],
-        input=payload_str,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
+    snap = get_active_snapshot(repo_root)
+    bin_path = resolve_ex_guard_audit_bin(
+        snap.resolved_root if (snap is not None and repo_root is None) else repo_root
     )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(
-            f"ex-guard-audit --batch-stdin failed (exit {proc.returncode}): {detail}"
+    payload_str = json.dumps(
+        {"requests": list(requests)},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    if _should_use_persistent_worker(snap):
+        assert snap is not None
+        worker = _get_snapshot_worker(snap, bin_path)
+        raw_stdout = worker.request(payload_str)
+        try:
+            parsed = json.loads(raw_stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"ex-guard-audit --serve-ndjson emitted invalid JSON: {exc}: {raw_stdout[:500]!r}"
+            ) from exc
+    else:
+        proc = subprocess.run(
+            [str(bin_path), "--batch-stdin"],
+            input=payload_str,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         )
-    try:
-        parsed = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"ex-guard-audit --batch-stdin emitted invalid JSON: {exc}: {proc.stdout[:500]!r}"
-        ) from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(
+                f"ex-guard-audit --batch-stdin failed (exit {proc.returncode}): {detail}"
+            )
+        try:
+            parsed = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"ex-guard-audit --batch-stdin emitted invalid JSON: {exc}: {proc.stdout[:500]!r}"
+            ) from exc
     results = parsed.get("results", [])
     return {
         str(item["id"]): item
@@ -255,11 +448,38 @@ def _adapt_lex_result(cached: RustLexResult, code: str) -> RustLexResult:
     )
 
 
+_SNAPSHOT_CRATE_ID_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[pathlib.Path, Optional[str]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def crate_id_for_rs_path(
     rs_path: pathlib.Path,
     repo_root: pathlib.Path,
 ) -> Optional[str]:
     """Return the owning crate relative POSIX directory for a workspace `.rs` file, or None."""
+    snap = get_active_snapshot(repo_root)
+    if snap is not None:
+        cache = _SNAPSHOT_CRATE_ID_CACHE.setdefault(snap, {})
+        if rs_path in cache:
+            return cache[rs_path]
+        rel_posix = snap._rel_posix(rs_path)
+        if rel_posix is None:
+            cache[rs_path] = None
+            return None
+        parts = rel_posix.split("/")
+        if len(parts) < 3 or parts[0] not in ("examples", "exercises"):
+            cache[rs_path] = None
+            return None
+        for depth in range(len(parts) - 1, 1, -1):
+            candidate = "/".join(parts[:depth])
+            if f"{candidate}/Cargo.toml" in snap.text_by_rel:
+                cache[rs_path] = candidate
+                return candidate
+        fallback = f"{parts[0]}/{parts[1]}"
+        cache[rs_path] = fallback
+        return fallback
+
     try:
         resolved_root = repo_root.resolve()
         resolved_file = rs_path.resolve()
@@ -327,6 +547,11 @@ _SNIPPET_SECURITY_CHECKS: Tuple[str, ...] = (
     "typestate_builder_option",
     "token_issuer_secret",
     "invariant_zeroize_guard",
+    "app_state_and_order_by",
+    "primitive_policy_enums",
+    "ttl_store_hygiene",
+    "prod_panics",
+    "stack_buf_zeroize",
 )
 
 
@@ -678,12 +903,13 @@ def audit_ast_checks_via_audit(
                     "blocking_in_async" in checks
                     or "invariant_zeroize_guard" in checks
                 )
+                cfg_irrelevant = uses_cfg_opt and ("cfg" not in canon)
                 if "typestate" in checks:
-                    if not uses_cfg_opt:
+                    if not uses_cfg_opt or cfg_irrelevant:
                         cached = sec_cache.get(
                             (canon, require_inline_mod, check_sealed_unit_markers, not skip_cfg_test, crate_id)
                         )
-                elif uses_cfg_opt:
+                elif uses_cfg_opt and not cfg_irrelevant:
                     for rim in (False, True):
                         cached = sec_cache.get((canon, rim, True, skip_cfg_test, None))
                         if cached is not None:
@@ -698,6 +924,25 @@ def audit_ast_checks_via_audit(
                             break
             if cached is not None:
                 return _filter_cached_findings(cached, checks)
+            if (
+                crate_id is None
+                and not crate_siblings
+                and set(checks).issubset(_SNIPPET_SECURITY_CHECKS)
+            ):
+                fetched = list(
+                    _audit_ast_checks_standalone(
+                        code,
+                        _SNIPPET_SECURITY_CHECKS,
+                        require_inline_mod,
+                        check_sealed_unit_markers,
+                        skip_cfg_test,
+                        snap.resolved_root,
+                        None,
+                        (),
+                    )
+                )
+                sec_cache[key] = fetched
+                return _filter_cached_findings(fetched, checks)
     return list(
         _audit_ast_checks_standalone(
             code,
@@ -777,10 +1022,12 @@ def run_ex_guard_audit_files(
         uncached_requests: List[Dict[str, object]] = []
         base_root = snap.resolved_root
         for fpath in sorted(set(files)):
-            try:
-                rel_posix = fpath.relative_to(base_root).as_posix()
-            except ValueError:
-                rel_posix = fpath.relative_to(repo_root).as_posix()
+            rel_posix = snap._rel_posix(fpath)
+            if rel_posix is None:
+                try:
+                    rel_posix = fpath.relative_to(base_root).as_posix()
+                except ValueError:
+                    rel_posix = fpath.relative_to(repo_root).as_posix()
             try:
                 text = snap.read_text(fpath)
             except OSError:

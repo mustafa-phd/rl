@@ -564,4 +564,3 @@ impl DrillSuite {
         Ok(())
     }
 }
-

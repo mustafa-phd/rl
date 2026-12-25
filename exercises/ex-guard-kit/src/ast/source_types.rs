@@ -306,5 +306,4 @@ impl ParsedSource {
         });
         found_any && !failed
     }
-
 }

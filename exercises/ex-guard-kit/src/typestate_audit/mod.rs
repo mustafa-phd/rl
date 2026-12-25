@@ -431,4 +431,3 @@ fn extract_phantom_data_inner<'a>(
         _ => None,
     }
 }
-

@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "ex_guard_audit/ndjson.rs"]
+mod ndjson;
 #[path = "ex_guard_audit/render.rs"]
 mod render;
 use render::*;
@@ -49,33 +51,37 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
-    let mut batch_stdin = false;
+    let (mut batch_stdin, mut serve_ndjson) = (false, false);
     for arg in env::args().skip(1) {
         match arg.as_str() {
             "--batch-stdin" => batch_stdin = true,
+            "--serve-ndjson" => serve_ndjson = true,
             "--help" | "-h" => {
-                println!("Usage: ex-guard-audit --batch-stdin");
+                println!("Usage: ex-guard-audit [--batch-stdin | --serve-ndjson]");
                 return Ok(());
             }
             other => {
                 return Err(format!(
-                    "unknown argument `{other}` (expected `--batch-stdin`)"
+                    "unknown argument `{other}` (expected `--batch-stdin` or `--serve-ndjson`)"
                 ));
             }
         }
     }
-
-    if !batch_stdin {
-        return Err("missing required `--batch-stdin` flag".to_owned());
+    match (batch_stdin, serve_ndjson) {
+        (true, true) => Err("cannot pass both `--batch-stdin` and `--serve-ndjson`".to_owned()),
+        (false, false) => {
+            Err("missing required `--batch-stdin` or `--serve-ndjson` flag".to_owned())
+        }
+        (false, true) => ndjson::serve_ndjson(),
+        (true, false) => {
+            let mut raw_manifest = String::new();
+            io::stdin()
+                .read_to_string(&mut raw_manifest)
+                .map_err(|e| format!("failed reading batch manifest from stdin: {e}"))?;
+            println!("{}", run_batch_manifest(&raw_manifest)?);
+            Ok(())
+        }
     }
-
-    let mut raw_manifest = String::new();
-    io::stdin()
-        .read_to_string(&mut raw_manifest)
-        .map_err(|e| format!("failed reading batch manifest from stdin: {e}"))?;
-    let json = run_batch_manifest(&raw_manifest)?;
-    println!("{json}");
-    Ok(())
 }
 
 fn sort_findings(findings: &mut [JsonFinding<'_>]) {
@@ -582,4 +588,3 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
     let parse_calls = ParsedSource::__parse_call_count().saturating_sub(parse_calls_before);
     Ok(render_batch_json(&outputs, parse_calls))
 }
-

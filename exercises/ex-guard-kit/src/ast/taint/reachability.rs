@@ -4,10 +4,8 @@
 
 use syn::{Block, Expr, Stmt};
 
-use super::super::walker::{
-    AstEvent, WalkAction, walk_expr_children_prunable,
-};
 use super::super::ParsedSource;
+use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
 use super::expr_taint::{expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
 use super::flow::expr_is_statically_empty_range;
 use super::reachability_helpers::{
@@ -181,8 +179,8 @@ pub(super) fn expr_contains_reachable_call(
                 || (is_lazy_adapter
                     && (iter_consumed
                         || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
-            let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
-                && receiver_empty;
+            let empty_iter =
+                EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m) && receiver_empty;
             let allow_method_closures = is_invoking
                 && !empty_iter
                 && !dead_combinator
@@ -538,4 +536,3 @@ pub(in crate::ast) fn block_contains_reachable_call_with_source(
         &mut ctx,
     )
 }
-

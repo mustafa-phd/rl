@@ -109,7 +109,10 @@ fn pat_static_match_for_scrutinee(pat: &Pat, scrutinee: &Expr) -> Option<bool> {
         }
         Pat::TupleStruct(pts) if pts.qself.is_none() => {
             let last = &pts.path.segments.last()?.ident;
-            match (last.to_string().as_str(), expr_option_or_result_variant(scrutinee)) {
+            match (
+                last.to_string().as_str(),
+                expr_option_or_result_variant(scrutinee),
+            ) {
                 ("Some", Some("None")) | ("Ok", Some("Err")) | ("Err", Some("Ok")) => Some(false),
                 _ => None,
             }
@@ -194,10 +197,26 @@ fn collect_expr_loop_breaks(
             }
         }
         Expr::Block(eb) => {
-            collect_block_loop_breaks(&eb.block, loop_label, inner_loop_depth, locals, None, cfg, out);
+            collect_block_loop_breaks(
+                &eb.block,
+                loop_label,
+                inner_loop_depth,
+                locals,
+                None,
+                cfg,
+                out,
+            );
         }
         Expr::Unsafe(eu) => {
-            collect_block_loop_breaks(&eu.block, loop_label, inner_loop_depth, locals, None, cfg, out);
+            collect_block_loop_breaks(
+                &eu.block,
+                loop_label,
+                inner_loop_depth,
+                locals,
+                None,
+                cfg,
+                out,
+            );
         }
         Expr::If(eif) => match expr_const_bool(&eif.cond) {
             Some(true) => collect_block_loop_breaks(
@@ -325,7 +344,14 @@ fn collect_block_loop_breaks(
                         parent,
                         locals: &local_scope,
                     };
-                    collect_expr_loop_breaks(diverge, loop_label, inner_loop_depth, &view, cfg, out);
+                    collect_expr_loop_breaks(
+                        diverge,
+                        loop_label,
+                        inner_loop_depth,
+                        &view,
+                        cfg,
+                        out,
+                    );
                 }
                 bind_pat_taint(&mut local_scope, &local.pat, kind, cfg.source_fields);
             }
@@ -444,9 +470,7 @@ pub(super) fn expr_is_unmodified_provenance_addr(
         {
             find_expr_referenced_taint_in(&mc.receiver, locals, cfg)
         }
-        Expr::Call(ec)
-            if ec.args.len() == 1 && expr_call_last_ident_in(ec, IDENTITY_ADDR_OPS) =>
-        {
+        Expr::Call(ec) if ec.args.len() == 1 && expr_call_last_ident_in(ec, IDENTITY_ADDR_OPS) => {
             find_expr_referenced_taint_in(&ec.args[0], locals, cfg)
         }
         Expr::Block(eb) => {
@@ -507,4 +531,3 @@ pub(super) fn eval_map_addr_taint(
     let ret_kind = expr_is_unmodified_provenance_addr(&closure.body, &view, cfg)?;
     Some(combine_taint_kinds(ptr_kind, ret_kind))
 }
-

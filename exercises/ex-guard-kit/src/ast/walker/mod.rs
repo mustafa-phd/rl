@@ -11,11 +11,11 @@ use syn::{
     Arm, Attribute, Block, Expr, ExprAssign, ExprAsync, ExprBinary, ExprBlock, ExprBreak, ExprCall,
     ExprCast, ExprClosure, ExprConst, ExprContinue, ExprField, ExprForLoop, ExprIf, ExprIndex,
     ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprRange, ExprRawAddr,
-    ExprReference, ExprRepeat, ExprReturn, ExprTry, ExprTryBlock, ExprUnary, ExprUnsafe,
-    ExprWhile, ImplItemFn, Item, ItemConst, ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod,
-    ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemTraitAlias, ItemType,
-    ItemUnion, ItemUse, Lifetime, Local, Macro, Pat, Path, Stmt, TraitItemFn, TypeArray,
-    TypeParamBound, TypePtr,
+    ExprReference, ExprRepeat, ExprReturn, ExprTry, ExprTryBlock, ExprUnary, ExprUnsafe, ExprWhile,
+    ImplItemFn, Item, ItemConst, ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl,
+    ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemTraitAlias, ItemType, ItemUnion,
+    ItemUse, Lifetime, Local, Macro, Pat, Path, Stmt, TraitItemFn, TypeArray, TypeParamBound,
+    TypePtr,
 };
 
 use super::macros::{
@@ -342,4 +342,3 @@ fn is_assert_macro_path(path: &Path) -> bool {
         )
     })
 }
-

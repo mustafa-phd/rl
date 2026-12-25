@@ -123,7 +123,11 @@ pub(super) fn last_type_ident(ty: &Type) -> Option<String> {
     }
 }
 
-pub(super) fn type_is_ident_resolved(ty: &Type, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
+pub(super) fn type_is_ident_resolved(
+    ty: &Type,
+    target: &str,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     match ty {
         Type::Group(g) => type_is_ident_resolved(&g.elem, target, aliases),
         Type::Paren(p) => type_is_ident_resolved(&p.elem, target, aliases),
@@ -147,7 +151,10 @@ pub(super) fn type_is_string_or_str_ref(ty: &Type, aliases: &HashMap<String, Vec
     }
 }
 
-pub(super) fn type_is_string_slice_or_vec(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
+pub(super) fn type_is_string_slice_or_vec(
+    ty: &Type,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     match ty {
         Type::Group(g) => type_is_string_slice_or_vec(&g.elem, aliases),
         Type::Paren(p) => type_is_string_slice_or_vec(&p.elem, aliases),
@@ -172,7 +179,10 @@ pub(super) fn type_is_string_slice_or_vec(ty: &Type, aliases: &HashMap<String, V
     }
 }
 
-pub(super) fn type_is_refcell_vec_string(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> bool {
+pub(super) fn type_is_refcell_vec_string(
+    ty: &Type,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
     match ty {
         Type::Group(g) => type_is_refcell_vec_string(&g.elem, aliases),
         Type::Paren(p) => type_is_refcell_vec_string(&p.elem, aliases),
@@ -239,7 +249,9 @@ pub(super) fn fn_params_have_role(
     })
 }
 
-pub(super) fn fn_params_have_verifier(inputs: &syn::punctuated::Punctuated<FnArg, syn::token::Comma>) -> bool {
+pub(super) fn fn_params_have_verifier(
+    inputs: &syn::punctuated::Punctuated<FnArg, syn::token::Comma>,
+) -> bool {
     inputs.iter().any(|arg| {
         matches!(arg, FnArg::Typed(pt) if type_mentions_any_ident(&pt.ty, VERIFIER_PARAM_TYPES))
     })

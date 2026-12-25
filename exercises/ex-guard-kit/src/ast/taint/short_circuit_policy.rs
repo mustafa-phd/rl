@@ -9,8 +9,8 @@ use super::super::ParsedSource;
 use super::super::walker::{ScopeStack, expr_contains_ident};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
-    expr_contains_bitwise_accum_op, expr_target_plain_ident,
-    is_short_circuit_method_ident, unwrap_expr_and_single_tail_block,
+    expr_contains_bitwise_accum_op, expr_target_plain_ident, is_short_circuit_method_ident,
+    unwrap_expr_and_single_tail_block,
 };
 use super::short_circuit::TaintAnalyzer;
 use super::short_circuit_helpers::{

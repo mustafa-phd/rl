@@ -467,5 +467,4 @@ impl DrillContract {
 
         Ok(())
     }
-
 }
