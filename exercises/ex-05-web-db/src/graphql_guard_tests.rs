@@ -77,7 +77,7 @@ fn guard_enforces_introspection_typename_depth_aliases_and_scalar_list_complexit
 
 #[test]
 fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
-    // دورة صريحة A -> B -> A
+    // 1) دورة صريحة: fragment FragA on User { ...FragB } و fragment FragB on User { ...FragA }
     let cyclic = HashMap::from([
         ("FragA".to_string(), vec!["FragB".to_string()]),
         ("FragB".to_string(), vec!["FragA".to_string()]),
@@ -87,7 +87,25 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
         Err(GraphqlGuardError::CyclicFragment(_))
     ));
 
-    // مخطط ماسي صالح: Root -> [Left, Right], Left -> [Shared], Right -> [Shared]
+    // 2) دورة ذاتية: fragment SelfLoop on User { ...SelfLoop }
+    let self_cycle = HashMap::from([("SelfLoop".to_string(), vec!["SelfLoop".to_string()])]);
+    assert_eq!(
+        detect_cyclic_fragments(&self_cycle),
+        Err(GraphqlGuardError::CyclicFragment("SelfLoop".to_string()))
+    );
+
+    // 3) دورة ثلاثية (A -> B -> C -> A) ودورة معزولة داخل مخطط يحتوي أيضًا ماسة صالحة
+    let three_cycle = HashMap::from([
+        ("A".to_string(), vec!["B".to_string()]),
+        ("B".to_string(), vec!["C".to_string()]),
+        ("C".to_string(), vec!["A".to_string()]),
+    ]);
+    assert!(matches!(
+        detect_cyclic_fragments(&three_cycle),
+        Err(GraphqlGuardError::CyclicFragment(_))
+    ));
+
+    // 4) مخطط ماسي صالح: Root -> [Left, Right], Left -> [Shared], Right -> [Shared]
     let diamond = HashMap::from([
         (
             "Root".to_string(),
@@ -98,6 +116,19 @@ fn fragment_cycle_detector_rejects_cycles_and_allows_diamonds() {
         ("Shared".to_string(), vec![]),
     ]);
     assert_eq!(detect_cyclic_fragments(&diamond), Ok(()));
+
+    let mut disconnected_with_cycle = diamond;
+    disconnected_with_cycle.insert("X".to_string(), vec!["Y".to_string()]);
+    disconnected_with_cycle.insert("Y".to_string(), vec!["X".to_string()]);
+    assert!(matches!(
+        detect_cyclic_fragments(&disconnected_with_cycle),
+        Err(GraphqlGuardError::CyclicFragment(_))
+    ));
+
+    // 5) مخطط فارغ صالح
+    let empty: HashMap<String, Vec<String>> = HashMap::new();
+    assert_eq!(detect_cyclic_fragments(&empty), Ok(()));
+    assert_eq!(validate_fragment_graph(&empty, 10), Ok(0));
 
     // تفويض الحقول عبر ActorContext المختوم ونطاقات صادرة عن الخادم
     let mut issuer = AuthIssuer::new();
