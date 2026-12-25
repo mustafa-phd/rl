@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let app = Router::new().fallback_service(
         ServiceBuilder::new()
-            .layer(PrefixLayer::new("/api/v1"))
+            .layer(PrefixLayer::try_new("/api/v1")?)
             .service(router),
     );
 
