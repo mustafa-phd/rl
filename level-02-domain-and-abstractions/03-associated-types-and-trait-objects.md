@@ -335,7 +335,11 @@ impl AccessRule for ExactRule {
 }
 
 fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
-    for r in rules { if r.allows(path) { return true; } }
+    for r in rules {
+        if r.allows(path) {
+            return true;
+        }
+    }
     false
 }
 

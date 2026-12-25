@@ -1,6 +1,6 @@
 # المرجع الهندسي الشامل في هندسة الأنظمة والأمن بلغة Rust (12 مستوى)
 
-**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **78 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` و`Miri`).
+**مرجع هندسي مستقل بالعربية + مختبرات عملية ومشاريع إنتاجية (`Workspace Crates` & `Starter Labs`)** في **80 درسًا** عبر 12 مستوى على **إصدار Rust 2024 (`rustc 1.100.1+`)** وفق تصميم الشرح الصافي (`len`). يغطي المبادئ الأولى، وآليات المترجم والنواة والعتاد، وأنماط التحصين الأمني، مع شيفرات قابلة للتشغيل والتحقق الآلي (`rustc` و`clippy` و`Miri`).
 
 تُدرَج المراجع الأولية الرسمية (*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*، *TLPI*، ومواصفات `RFC`/`NIST`) في ذيل كل درس كمراسي توثيق وتحقق معيارية.
 
@@ -34,7 +34,7 @@
 
 ---
 
-## خريطة المستويات (12 مستوى — 78 درسًا)
+## خريطة المستويات (12 مستوى — 80 درسًا)
 
 ### المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة ([`level-01-foundations/`](level-01-foundations/README.md))
 
@@ -66,10 +66,12 @@
 ### المستوى 3: أدوات الهندسة، معمارية الأخطاء، الاختبارات، والماكروز ([`level-03-tooling-errors-testing-macros/`](level-03-tooling-errors-testing-macros/README.md))
 1. [3.1 Cargo ومساحات العمل (`Workspaces`)](level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md) — Feature Flags، توحيد التبعيات، Profiles، `Cargo.lock`، ووراثة Workspace
 2. [3.2 هندسة الأخطاء ومعماريتها](level-03-tooling-errors-testing-macros/02-error-engineering.md) — `Result`، `?`، هرمية الأخطاء، و `thiserror` (للمكتبات) مقابل `anyhow` (للتطبيقات)
-3. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
-4. [3.4 الماكروز التصريحية والإجرائية (`DSLs` & Proc Macros)](level-03-tooling-errors-testing-macros/04-macros-declarative-and-procedural.md) — `macro_rules!` (Hygiene وبناء `DSLs`) و Proc Macros (`Derive`, Attribute, Function-Like)
-5. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/`postcard`)
-6. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
+3. [3.2ب احتواء الذعر وأدوات التشخيص](level-03-tooling-errors-testing-macros/02b-panic-containment-and-diagnostics.md) — `catch_unwind`، `UnwindSafe`/`AssertUnwindSafe`، `resume_unwind`، `Backtrace`، `set_hook`، و `miette`/`ariadne`/`color-eyre`
+4. [3.3 الاختبارات، المحاكاة (Mocking)، والتوثيق](level-03-tooling-errors-testing-macros/03-testing-and-documentation.md) — اختبارات الوحدة والتكامل و `rustdoc`، الـ Fixtures، وتمهيد الاختبار الخصائصي
+5. [3.4 الماكروز التصريحية (`macro_rules!` وبناء لغات `DSLs`)](level-03-tooling-errors-testing-macros/04-declarative-macros.md) — نحو التكرار، `Hygiene`، `$crate::`، قواعد التصدير، و `TT-Muncher`
+6. [3.4ب الماكروز الإجرائية (`Procedural Macros`)](level-03-tooling-errors-testing-macros/04b-procedural-macros.md) — `Derive` (`split_for_impl`)، `Attribute` (`ItemFn`)، `Function-Like` (`syn::parse::Parse`)، و `syn::Error::new_spanned`
+7. [3.5 سطر الأوامر، التدفقات، الملفات، العمليات، و `Serde`](level-03-tooling-errors-testing-macros/05-cli-streams-files-and-processes.md) — `BufReader`/`BufWriter`، `std::env`/`fs`، `Command` والأنابيب، `clap`، و `serde` (JSON/TOML/`postcard`)
+8. [3.6 النشر على `Crates.io` والإصدارات الدلالية (`SemVer`)](level-03-tooling-errors-testing-macros/06-publishing-crates-and-semver.md) — بيانات `Cargo.toml`، `cargo publish --dry-run`، قواعد `SemVer` و `#[non_exhaustive]`، و `docs.rs`
 
 > **الدليل والتطبيق العملي:** [دليل المستوى 3](level-03-tooling-errors-testing-macros/README.md) · المشاريع المرجعية: [`examples/level-03-core-lib/`](examples/level-03-core-lib/) و[`examples/level-03-derive/`](examples/level-03-derive/) و[`examples/level-03-cli/`](examples/level-03-cli/) · مختبر البداية: [`exercises/ex-03-errors-and-macros/`](exercises/ex-03-errors-and-macros/)
 
@@ -177,7 +179,7 @@
 
 اعتمدت هذه الدورة على قائمة المصادر المنسّقة في ملف [`مصادر.txt`](مصادر.txt) مع مراجع هندسة النظم والأمن والتحقق الصوري الرسمية:
 
-- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 78 في هذا المستودع.
+- **خارطة طريق مطوّر Rust البصرية (دون إنترنت):** ملف [`rust.pdf`](rust.pdf) يقدّم خارطة طريق بصرية متكاملة لمطوّر Rust تعمل دون اتصال بالإنترنت وتُكمِّل الدروس العربية الـ 80 في هذا المستودع.
 
 | المستوى | أبرز المصادر للتوسع والتطبيق |
 | --- | --- |
