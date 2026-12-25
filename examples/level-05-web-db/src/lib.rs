@@ -14,9 +14,11 @@
 //! - [`rest_patterns`] (الدرس 5.1): أنماط REST الإنتاجية (`Idempotency-Key` ببصمة حمولة
 //!   `HMAC-SHA256`، الطلبات الشرطية `ETag`/`If-None-Match`/`If-Match`، وترقيم الصفحات
 //!   بالمؤشر المعتم `KeysetCursor`).
+//! - [`bearer_auth`] (دروس 5.1 و 5.1ب و 5.3): محقّق `BearerAuthenticator` ومستخدم
+//!   `AuthenticatedUser` مشترك ومحايد لطبقة النقل بين `Axum` و`tonic`.
 //! - [`grpc`] (الدرس 5.1ب): خادم وعميل `gRPC` أحادي (`tonic` + `prost` + `ProstCodec`) دون
-//!   الحاجة إلى `tonic-build` أو ثنائي `protoc`، مع تحويل أخطاء `BoxError` إلى `tonic::Status`
-//!   وطبقات `tower` (`TimeoutLayer` و`ConcurrencyLimitLayer` و`LoadShedLayer`).
+//!   الحاجة إلى `tonic-build` أو ثنائي `protoc`، مع مصادقة `MetadataMap` وعزل ملكية `BOLA`
+//!   وتحويل أخطاء `BoxError` إلى `tonic::Status` وطبقات `tower`.
 //! - [`grpc_web`] (الدرس 5.1ب): ترميز وفك ترميز إطارات `gRPC-Web` السلكية (`0x00` للبيانات
 //!   و`0x80` للتذييلات) مع سقف حجم الإطار والتحقق من ترويسات `CORS` الإلزامية.
 //! - [`graphql_guard`] (الدرس 5.1ج): حارس أمان `GraphQL` (سقف العمق، سقف الأسماء المستعارة،
@@ -54,6 +56,7 @@
 
 pub mod api_keys;
 pub mod auth;
+pub mod bearer_auth;
 pub mod graphql_guard;
 pub mod grpc;
 pub mod grpc_web;

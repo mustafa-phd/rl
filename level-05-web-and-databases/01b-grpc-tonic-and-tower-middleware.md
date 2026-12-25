@@ -6,7 +6,7 @@
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1ب**) خدمات **`gRPC`** (`tonic`) وطبقات **`tower::Service`** ويكمّل توجيه `HTTP` ومستخرجات `Axum` وعميل `reqwest` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) (قراءة تعمّقية اختيارية لأساسيات وقت التشغيل: [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)).
 
-**خريطة الدرس:** نبدأ بالفكرة الجوهرية لتغليف الخدمات عبر `tower::Service` و`Layer`، ثم نبني عليها المثال العملي (حدّ المعدّل، المهلة، إعادة المحاولة، والتتبع) وخادم `tonic`، ثم نشرح تشريح `tower::Service` من المبادئ الأولى والصيغة السلكية لـ `Protobuf` وأنماط `gRPC` الأربعة.
+**خريطة الدرس:** نبدأ بتغليف الخدمات عبر `tower::Service` و `Layer` والمثال العملي وخادم `tonic`، ثم نشرح تشريح `tower::Service` من المبادئ الأولى والصيغة السلكية لـ `Protobuf` و `gRPC-Web`، ونختم بمصادقة `MetadataMap` وتكافؤ عزل الملكية (`BOLA`) مع `Axum`.
 
 ## الفكرة الجوهرية: كيف تغلّف طبقات `tower::Layer` خدمة `tower::Service`؟
 
@@ -152,7 +152,7 @@ fn attach_to_axum(router: axum::Router) -> axum::Router {
 - **لماذا يبقى `LoadShedLayer` خارج `.buffer(1024)`:** وضعه خارجًا يرفض الطلبات الزائدة فور امتلاء سعة المخزن المؤقت؛ أما وضعه داخله فيؤخر الرفض إلى ما بعد دخول الطلبات إلى طابور `Buffer`.
 - **بديل بلا `Buffer`:** إذا أردت سقفًا لعدد الطلبات المتزامنة لا معدل الطلبات في الثانية، فإن `ConcurrencyLimitLayer` يطبّق `Clone` مباشرةً ولا يحتاج `.buffer(...)`.
 
-> **حزمة عملية:** جرّب خادم وعميل `gRPC` بـ Rust نقي (`tonic` + `prost` + `ProstCodec` دون `protoc`) في [`examples/level-05-web-db`](../examples/level-05-web-db): `HandleErrorLayer` ([`src/web.rs`](../examples/level-05-web-db/src/web.rs))، `GrpcStatusErrorLayer` ([`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs))، وتأطير `gRPC-Web`/`CORS` ([`src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)).
+> **حزمة عملية:** راجع [`examples/level-05-web-db`](../examples/level-05-web-db): `BearerAuthenticator` ([`src/bearer_auth.rs`](../examples/level-05-web-db/src/bearer_auth.rs))، `HandleErrorLayer` ([`src/web.rs`](../examples/level-05-web-db/src/web.rs))، `LibsqlItemsService` و `GrpcStatusErrorLayer` ([`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs))، و `gRPC-Web` ([`src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs)).
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `backoff_ms` و `retry_idempotent` في [`ex-05-web-db::retry`](../exercises/ex-05-web-db/src/retry.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db`.
 
@@ -450,13 +450,6 @@ gRPC-Web Response Body (HTTP/1.1 or HTTP/2):
   - **`Access-Control-Allow-Headers: x-grpc-web, content-type, x-user-agent, grpc-timeout`** (مع منع البدل `*` في `Allow-Origin` أو `Allow-Headers` عند تفعيل `Access-Control-Allow-Credentials: true`).
   - **`Access-Control-Expose-Headers: grpc-status, grpc-message, grpc-status-details-bin`** وإلا سيحجب المتصفح قراءة حالة الخطأ حتى لو نجح الاتصال!
 
-### 4. تحصين `gRPC` الإنتاجي (`Hardening`)
-
-- **التشفير والمصادقة المتبادلة (`mTLS`):** في شبكات الخدمات الداخلية (Service-to-Service)، فعّل `ServerTlsConfig::new().client_ca_root(...)` للتحقق من شهادة العميل X.509 على مستوى طبقة النقل.
-- **مصادقة لكل RPC (`Per-RPC Auth`):** اربط `MetadataMap` بمستخرج `Authorization: Bearer ...` داخل `tower::Layer` أو `Interceptor` مع فحص الصلاحيات لكل طريقة (لا تكتفِ بأمان الشبكة فقط).
-- **سقف حجم الرسائل:** اضبط `.max_decoding_message_size(...)` (مثل `64 KiB`–`1 MiB`) بدل ترك الافتراضي `4 MiB` مكشوفًا لهجمات OOM.
-- **تعطيل انعكاس الخادم (`Server Reflection`) في الإنتاج:** خدمة `tonic-reflection` مفيدة في التطوير مع `grpcurl`، لكنها في الإنتاج تكشف كامل المخطط وأسماء الطرق الداخلية للمهاجمين — احصرها في بيئة التطوير فقط.
-
 ```rust
 // ترميز Protobuf Varint + تأطير gRPC-Web السلكي (0x00 للبيانات، 0x80 للتذييلات) بـ std فقط
 fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
@@ -507,6 +500,101 @@ assert!(cors_exposes_grpc_status(&misconfigured), "browser cannot read grpc-stat
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق التمرين 8 (`encode_grpc_web_frames` و`decode_grpc_web_frames` مع حدود فك الترميز `GrpcWebDecodeLimits` وفحص `tchar` ومنع حقن التذييلات و`validate_grpc_web_cors`) في [`ex-05-web-db::grpc_web`](../exercises/ex-05-web-db/src/grpc_web.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db grpc_web`.
 
+### 4. مصادقة `gRPC` عبر `MetadataMap` وتكافؤ عزل الملكية (`BOLA`) والتحصين الإنتاجي
+
+عندما تتشارك واجهة **`Axum`** وخدمة **`tonic`** مخزن البيانات نفسه (`LibsqlStore`)، فإن أمان النظام بأكمله يُقاس بأضعف مسار نقل فيه. إذا تحقّق مسار HTTP من رمز `Bearer` وإلغاء `jti` وملكية السجل بينما يقرأ مسار `gRPC` السجل مباشرةً بالمعرّف `id` وحده، يصبح `gRPC` بابًا خلفيًا يلتفّ على كل قيود الدرس 5.1.
+
+#### أ) استخراج `Bearer` من `MetadataMap` وتوحيد المحقّق بين HTTP و `gRPC`
+
+في `tonic`، تصل ترويسات الطلب داخل **`tonic::metadata::MetadataMap`** بحروف صغيرة (`"authorization"`). بدل نسخ منطق التحقق بين HTTP و `gRPC` — ما يولّد انجرافًا أمنيًا — نفصل محقّقًا واحدًا محايدًا للنقل (`BearerAuthenticator`) ومستخدمًا موثَّقًا بحقل داخلي خاص (`AuthenticatedUser`) يستدعيه الطرفان معًا:
+
+- **استخراج آمن غير حساس لحالة المخطط:** نطابق سابقة `Bearer` بلا حساسية لحالة الأحرف (RFC 9110) ونرفض الترويسة المفقودة أو الفارغة أو أي مخطط آخر مثل `Basic`.
+- **تحقق صارم قبل لمس قاعدة البيانات (`Fail-Closed`):** يثبّت المحقّق الخوارزمية (`HS256`)، ويفحص `iss` و `aud` و `exp` و `nbf`، ويتحقّق من خلوّ `jti` من قائمة الإلغاء (`RevocationList`)، ويرفض `sub` الفارغ؛ وأي فشل يعيد **`Code::Unauthenticated`** برسالة عامة (`"unauthenticated"`) دون تنفيذ أي استعلام SQL ودون تسريب تفاصيل التوقيع أو المفتاح.
+- **تكافؤ الإلغاء الفوري:** مشاركة `Arc<BearerAuthenticator>` بين `AppState` في [`src/web.rs`](../examples/level-05-web-db/src/web.rs) و `LibsqlItemsService` في [`src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) تعني أن إلغاء `jti` واحد يبطل الرمز فورًا على HTTP و `gRPC` في اللحظة نفسها.
+
+#### ب) عزل الملكية (`BOLA`) ومنع تعداد المعرّفات (`Code::Unauthenticated` مقابل `Code::NotFound`)
+
+ثغرة **كسر تفويض مستوى الكائن (`BOLA`)** تقع عندما ينجح مستخدم موثَّق (مثل `bob`) في قراءة سجل مستخدم آخر (`alice`) بمجرّد تمرير معرّفه `id`. لمنع ذلك، نربط الاستعلام بهوية المالك في SQL مباشرةً (`WHERE id = ?1 AND role = ?2` عبر `get_by_id_for_owner`)، ونوحّد رمز الاستجابة عند الغياب أو اختلاف المالك:
+
+| الحالة | رمز `tonic::Code` الصحيح | لماذا هذا الرمز تحديدًا؟ |
+| --- | --- | --- |
+| غياب `authorization` أو توقيع فاسد أو انتهاء `exp` أو إلغاء `jti` | **`Code::Unauthenticated`** | فشل إثبات الهوية قبل لمس قاعدة البيانات |
+| المالك الموثَّق يطلب معرّفًا غير موجود أصلًا | **`Code::NotFound`** (`"item not found"`) | لا يوجد سجل مطابق للمالك والمعرّف |
+| مستخدم موثَّق آخر (`bob`) يطلب معرّفًا يملكه `alice` | **`Code::NotFound`** (`"item not found"`) | يمنع تعداد المعرّفات؛ إرجاع `PermissionDenied` يكشف وجود السجل |
+
+> **لماذا يُعدّ `Code::PermissionDenied` هنا ثغرة تعداد (`Existence Oracle`)؟** إذا أرجع `GetItem` الرمز `NotFound` للمعرّفات الغائبة و `PermissionDenied` لمعرّفات الآخرين، يستطيع المهاجم مسح المعرّفات `1..N` لمعرفة أي السجلات موجودة فعلًا. الرسالة الموحّدة **`Status::not_found("item not found")`** تجعل الحالتين متطابقتين خارجيًا.
+
+النموذج التالي بـ `std` فقط يجسّد خط الأنابيب كاملًا: استخراج `Bearer` من خريطة `metadata`، فحص قائمة إلغاء `jti`، ثم قراءة مقيّدة بالمالك تعيد `Unauthenticated` أو `NotFound` الموحّدة:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum RpcCode { Unauthenticated, NotFound }
+
+fn bearer_token<'a>(meta: &[(&str, &'a str)]) -> Option<&'a str> {
+    let val = meta.iter().find(|(k, _)| *k == "authorization")?.1;
+    let (scheme, tok) = val.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && !tok.is_empty()).then_some(tok)
+}
+
+fn get_item_rpc<'a>(
+    meta: &[(&str, &str)],
+    revoked_jtis: &[&str],
+    rows: &[(i64, &'a str, &'a str)],
+    id: i64,
+) -> Result<&'a str, RpcCode> {
+    let tok = bearer_token(meta).ok_or(RpcCode::Unauthenticated)?;
+    let (sub, jti) = tok.split_once(':').ok_or(RpcCode::Unauthenticated)?;
+    if sub.trim().is_empty() || revoked_jtis.contains(&jti) {
+        return Err(RpcCode::Unauthenticated);
+    }
+    rows.iter()
+        .find(|(row_id, _, owner)| *row_id == id && *owner == sub)
+        .map(|(_, name, _)| *name)
+        .ok_or(RpcCode::NotFound)
+}
+
+let rows = [(1, "alice-secret", "alice")];
+let revoked = ["jti-revoked"];
+assert_eq!(get_item_rpc(&[], &revoked, &rows, 1), Err(RpcCode::Unauthenticated));
+assert_eq!(
+    get_item_rpc(&[("authorization", "Bearer alice:jti-revoked")], &revoked, &rows, 1),
+    Err(RpcCode::Unauthenticated)
+);
+assert_eq!(
+    get_item_rpc(&[("authorization", "Bearer bob:jti-2")], &revoked, &rows, 1),
+    Err(RpcCode::NotFound)
+);
+let name = get_item_rpc(&[("authorization", "bearer alice:jti-1")], &revoked, &rows, 1).unwrap();
+println!("owner_read={name}");
+// owner_read=alice-secret
+```
+
+#### خطأ قريب 4: إرجاع `PermissionDenied` عند طلب عنصر مملوك لمستخدم آخر
+
+```rust
+// ❌ [runtime] التمييز بين NotFound و PermissionDenied يكشف للمهاجم وجود المعرّف id=1
+#[derive(Debug, PartialEq, Eq)]
+enum Status { NotFound, PermissionDenied }
+
+fn leaky_get_item(owner: Option<&str>, actor: &str) -> Result<(), Status> {
+    match owner {
+        None => Err(Status::NotFound),
+        Some(o) if o == actor => Ok(()),
+        Some(_) => Err(Status::PermissionDenied), // يسرّب وجود السجل!
+    }
+}
+
+assert_eq!(leaky_get_item(Some("alice"), "bob"), leaky_get_item(None, "bob"));
+```
+
+**لماذا يفشل؟** لأن استجابة `bob` على سجل `alice` (`PermissionDenied`) تختلف عن استجابته على سجل غير موجود (`NotFound`)، ما يحوّل `GetItem` إلى كاشف لوجود المعرّفات؛ الحل هو دمج شرط المالك في الاستعلام وإرجاع `NotFound` في الحالتين.
+
+#### ج) ضوابط التحصين المكمّلة لخوادم `gRPC` الإنتاجية
+
+- **التشفير والمصادقة المتبادلة (`mTLS`):** في شبكات الخدمات الداخلية، فعّل `ServerTlsConfig::new().client_ca_root(...)` للتحقق من شهادة العميل X.509 على طبقة النقل بالتوازي مع مصادقة `Bearer` لكل RPC.
+- **سقف حجم الرسائل:** اضبط `.max_decoding_message_size(...)` (مثل `64 KiB`–`1 MiB`) بدل ترك الافتراضي `4 MiB` مكشوفًا لهجمات استنزاف الذاكرة.
+- **تعطيل انعكاس الخادم (`Server Reflection`) في الإنتاج:** خدمة `tonic-reflection` مفيدة في التطوير مع `grpcurl`، لكنها في الإنتاج تكشف كامل المخطط وأسماء الطرق الداخلية — احصرها في بيئة التطوير فقط.
+
 ---
 
 ## مقارنة أدوار `tonic` و `tower::Layer`
@@ -531,8 +619,8 @@ assert!(cors_exposes_grpc_status(&misconfigured), "browser cannot read grpc-stat
 
 ## خطأ شائع
 
-- **الخطأ:** تفعيل **`RetryLayer`** على كل RPCs (كـ `CreateOrder`/`ChargeCard`) بلا **Backoff** ولا **Idempotency Key**، أو استدعاء `Service::call` مباشرةً دون `poll_ready`، أو نسيان `HandleErrorLayer` فوق `TimeoutLayer` في `Axum`، أو إرجاع **`Status::internal(err.to_string())`** للعملاء.
-- **التصحيح:** أعد المحاولة لـ `Unavailable` والعمليات المتكافئة فقط مع **Exponential Backoff + Jitter** ومهلة لكل محاولة داخل `Retry` وميزانية كلية خارجه، التزم بعقد `ready().await?.call(req)`، غلّف الطبقات القابلة للفشل بـ `HandleErrorLayer`، وسجّل الأخطاء الداخلية بـ `tracing::error!` مع إرجاع `Status::internal("internal error")` فقط.
+- **الخطأ:** الاعتماد على `get_by_id` دون مصادقة `MetadataMap` في `gRPC` أو إرجاع `Code::PermissionDenied` لطلبات الآخرين، أو تفعيل **`RetryLayer`** على عمليات غير متكافئة، أو نسيان `HandleErrorLayer`، أو إرجاع `Status::internal(err.to_string())`.
+- **التصحيح:** وحّد المصادقة في `BearerAuthenticator` مع فحص `jti` و `get_by_id_for_owner` وإرجاع `Code::Unauthenticated` أو `Code::NotFound` الموحّدة، أعد المحاولة لـ `Unavailable` المتكافئة فقط، التزم بـ `ready().await?.call(req)`، وسجّل الأخطاء داخليًا مع `Status::internal("internal error")`.
 
 ## توقّع النتيجة
 
@@ -585,7 +673,7 @@ println!("budget ok");
 
 - **`tower::Service<Request>`** يثبّت `Response`/`Error`/`Future` كأنواع مرتبطة ويفرض عقد **`poll_ready` ثم `call`** للضغط العكسي الحقيقي.
 - وحّد أخطاء الطبقات بـ **`BoxError`**، وغلّف `Future` المجهول بـ **`BoxFuture`** (`Pin<Box<dyn Future + Send>>`)، وطوِ الخطأ في `Axum` إلى `Infallible` عبر **`HandleErrorLayer`**.
-- ركّب طبقات **`tower::ServiceBuilder`** بالترتيب الواعي: **`Tracing -> HandleError -> LoadShed -> Timeout -> RateLimit/ConcurrencyLimit -> Retry`**.
-- لا تُعِد محاولة أي طلب غير متكافئ (Non-Idempotent)، وقيّد الإعادات بـ **Exponential Backoff** وسقف زمني.
+- ركّب **`tower::ServiceBuilder`** بالترتيب **`Tracing -> HandleError -> LoadShed -> Timeout -> RateLimit/ConcurrencyLimit -> Retry`** ولا تُعِد محاولة عمليات غير متكافئة.
+- شارك **`BearerAuthenticator`** واحدًا بين `Axum` و `tonic` عبر `MetadataMap` مع فحص إلغاء `jti` واستعلام المالك (`Code::Unauthenticated` و `Code::NotFound` الموحّدة بدل `PermissionDenied`).
 
 **المصادر:** [`docs.rs/tonic`](https://docs.rs/tonic)، [`docs.rs/tonic-web`](https://docs.rs/tonic-web)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [`docs.rs/axum`](https://docs.rs/axum)، [Protobuf Encoding Spec](https://protobuf.dev/programming-guides/encoding/)، [gRPC-Web Protocol Spec](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md)، [gRPC Status Codes (`tonic::Code`)](https://docs.rs/tonic/latest/tonic/enum.Code.html) | **السابق:** [5.1 واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](01-web-apis-axum-hyper-reqwest.md) | **التالي:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **الدليل:** [دليل المستوى](./README.md)
