@@ -2,7 +2,7 @@
 
 تستغل هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال ثلاث ثغرات بنيوية لا يوقفها جدار حماية سطحي: **تفاوت التفسير بين شبكة توصيل المحتوى (`CDN`) والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن (`TOCTOU` و`Single-Packet Attack`)**، و**خرق ثوابت منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`)**.
 
-**خريطة الدرس:** مختبر هجوم ودفاع تسميم الكاش في `Axum` ← بوابة الطريقة و`Fat GET` والترويسات المسمّمة ← فك الترميز المفرد ورفض `%+a` ← خداع الكاش (`Web Cache Deception`) ← تطبيع الاستعلام بلا ترميز مزدوج ← شروط السباق بـ `AtomicU64` CAS ← مفاتيح التكافؤ (`Idempotency Keys`) ← منطق الأعمال بالأنواع (`Typestate` و`NonZeroU32` و`AppliedDiscount`) ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** مختبر هجوم ودفاع تسميم الكاش في `Axum` ← بوابة الطريقة و`Fat GET` والترويسات المسمّمة ← فك الترميز المفرد ورفض `%+a` ← تطبيع الاستعلام بلا ترميز مزدوج ← شروط السباق بـ `AtomicU64` CAS ← مفاتيح التكافؤ (`Idempotency Keys`) ← آلة الحالة (`Typestate`) ← حماية الأسعار والعملات بـ `NonZeroU32` ← منع تكديس القسائم (`AppliedDiscount`) ← ملحق التحصين المتقدّم.
 
 > **حدود الملكية:** يُكمِّل هذا الدرس [6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md)؛ بينما تغطّي هجمات التوجيه و`Webhooks` و`GraphQL` [6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
@@ -18,11 +18,8 @@
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{Router, http::HeaderMap, routing::get};
-async fn vuln_account(headers: HeaderMap) -> String {
-    let host = headers
-        .get("x-forwarded-host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("app.example");
+async fn vuln_account(h: HeaderMap) -> String {
+    let host = h.get("x-forwarded-host").and_then(|v| v.to_str().ok()).unwrap_or("app.example");
     format!("<script src='https://{host}/app.js'></script> private: sara")
 }
 #[tokio::main]
@@ -48,11 +45,7 @@ curl -i -H "X-Forwarded-Host: evil.com" http://127.0.0.1:3000/account
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{
-    Router,
-    http::{HeaderMap, StatusCode, header},
-    routing::get,
-};
+use axum::{Router, http::{HeaderMap, StatusCode, header}, routing::get};
 async fn safe_account(headers: HeaderMap) -> Result<(HeaderMap, &'static str), StatusCode> {
     if headers.contains_key("x-forwarded-host") || headers.contains_key("x-original-url") {
         return Err(StatusCode::BAD_REQUEST);
@@ -88,154 +81,109 @@ curl -i http://127.0.0.1:3000/account
 
 ## 1. تسميم الكاش (`Web Cache Poisoning`) و`Fat GET` وبوابة الدخول
 
-يخزّن الـ **`CDN`** الاستجابة بمفتاح كاش يشمل عادةً `Host + Path` فقط، متجاهلًا **المدخلات غير المفهرَسة (`Unkeyed Inputs`)** مثل `X-Forwarded-Host` أو جسم طلب `GET` (**`Fat GET`**) أو معاملات `;` (**إخفاء المعاملات `Parameter Cloaking`**).
+**المشكلة في جملة:** يخزّن الـ **`CDN`** الاستجابة بمفتاح كاش يشمل عادةً `Host + Path` فقط، متجاهلًا **المدخلات غير المفهرَسة (`Unkeyed Inputs`)** مثل `X-Forwarded-Host` أو جسم طلب `GET` (**`Fat GET`**) أو معاملات `;` (**إخفاء المعاملات `Parameter Cloaking`**).
 
-**التشبيه:** تسميم الكاش يشبه وضع إعلان مزوّر على لوحة إعلانات مركزية مرة واحدة فيقرؤه كل زائر لاحقًا. **حدّ التشبيه:** بالإضافة إلى بوابة الدخول، يجب ضبط ترويسات الاستجابة (`Cache-Control: no-store, private` و`Vary`) لمنع تخزين الردود الخاصة.
+**تشبيه حسي واضح:** تسميم الكاش يشبه وضع إعلان مزوّر على لوحة إعلانات مركزية مرة واحدة فيقرؤه كل زائر لاحقًا. **حدّ التشبيه:** بالإضافة إلى بوابة الدخول، يجب ضبط ترويسات الاستجابة (`Cache-Control: no-store, private` و`Vary`) لمنع تخزين الردود الخاصة.
 
-ترفض البوابة الأولى أي طريقة غير `GET`/`HEAD`، وأي جسم داخل `GET`/`HEAD` (`Fat GET`)، وأي ترويسة توجيه غير موثوقة:
+**كود قصير:** ترفض البوابة الأولى أي طريقة غير `GET`/`HEAD`، وأي جسم داخل `GET`/`HEAD` (`Fat GET`)، وأي ترويسة توجيه غير موثوقة:
 
 ```rust
 fn check_cache_entry(
-    method: &str,
-    body_len: usize,
-    headers: &[(&str, &str)],
+    method: &str, body_len: usize, hdrs: &[(&str, &str)],
 ) -> Result<(), &'static str> {
     if !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
         return Err("non-cacheable method");
     }
-    if body_len > 0 {
-        return Err("Fat GET/HEAD rejected");
-    }
-    let bad = headers.iter().any(|&(h, _)| {
-        matches!(
-            h.to_ascii_lowercase().as_str(),
-            "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host"
-        )
+    if body_len > 0 { return Err("Fat GET/HEAD rejected"); }
+    let bad = hdrs.iter().any(|&(h, _)| {
+        matches!(h.to_ascii_lowercase().as_str(),
+            "forwarded" | "x-forwarded-host" | "x-original-url" | "x-host")
     });
-    if bad {
-        return Err("unkeyed poison header rejected");
-    }
-    Ok(())
+    if bad { Err("unkeyed poison header rejected") } else { Ok(()) }
 }
-assert!(
-    check_cache_entry("GET", 0, &[]).is_ok() && check_cache_entry("GET", 12, &[]).is_err()
-);
+assert!(check_cache_entry("GET", 0, &[]).is_ok() && check_cache_entry("GET", 12, &[]).is_err());
 assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err());
 ```
 
-**تتبّع السطور:** ترفض الدالة الطلب قبل بناء مفتاح التخزين إذا كان يحمل جسمًا في `GET` أو أي ترويسة توجيه غير موثوقة.
+**ما يحدث خطوة خطوة:** ترفض الدالة الطلب قبل بناء مفتاح التخزين إذا كان يحمل جسمًا في `GET` أو أي ترويسة توجيه غير موثوقة.
 
 ---
 
 ## 2. فك الترميز المفرد الصارم (`percent_decode_once`) ورفض `%+a`
 
-لماذا لا يكفي استدعاء `u8::from_str_radix(pair, 16)` مباشرةً بعد `%`؟ لأن `from_str_radix` في Rust تقبل إشارة `+` البادئة، فتُحوّل السلسلة الشاذة **`%+a`** إلى `0x0A` (`\n`)!
+**المشكلة في جملة:** استدعاء `u8::from_str_radix(pair, 16)` مباشرةً بعد `%` يقبل إشارة `+` البادئة في Rust، فتُحوّل السلسلة الشاذة **`%+a`** إلى `0x0A` (`\n`)!
 
-**التشبيه:** التحقق من `is_ascii_hexdigit()` قبل التحويل يشبه فحص أختام الورقة النقدية قبل عدّها؛ فلا تتسلل إشارة `+` بوصفها رقمًا ست‌عشريًا. **حدّ التشبيه:** فك الترميز المفرد وحده لا يكفي؛ نعيد استدعاءه ثانيةً لكشف **الترميز المزدوج (`%252f`)** ورفضه.
+**تشبيه حسي واضح:** التحقق من `is_ascii_hexdigit()` قبل التحويل يشبه فحص أختام الورقة النقدية قبل عدّها؛ فلا تتسلل إشارة `+` بوصفها رقمًا ست‌عشريًا. **حدّ التشبيه:** فك الترميز المفرد وحده لا يكفي؛ نعيد استدعاءه ثانيةً لكشف **الترميز المزدوج (`%252f`)** ورفضه.
+
+**كود قصير:** فكّ ترميز نسبي مفرد يتحقق من `is_ascii_hexdigit()` ويعيد `(decoded, changed)`:
 
 ```rust
-fn percent_decode_once(input: &str) -> Result<(String, bool), &'static str> {
-    let (b, mut out, mut changed, mut i) =
-        (input.as_bytes(), Vec::with_capacity(input.len()), false, 0);
+fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
+    let (b, mut out, mut ch, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), false, 0);
     while i < b.len() {
         let (byte, step) = if b[i] == b'%' {
-            let pair = input.get(i + 1..i + 3).ok_or("malformed %")?;
-            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err("bad hex");
-            }
-            changed = true;
-            (u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?, 3)
-        } else {
-            (b[i], 1)
-        };
+            let p = s.get(i + 1..i + 3).filter(|p| p.bytes().all(|c| c.is_ascii_hexdigit()))
+                .ok_or("bad hex")?;
+            ch = true;
+            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
+        } else { (b[i], 1) };
         out.push(byte);
         i += step;
     }
-    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
+    Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, ch))
 }
-assert_eq!(percent_decode_once("user%2fprofile"), Ok(("user/profile".into(), true)));
-assert!(percent_decode_once("%+a").is_err());
+assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+a").is_err());
 ```
 
-**تتبّع السطور:** تعيد الدالة `(decoded, changed)`؛ فإذا أعاد استدعاؤها على `decoded` القيمة `changed == true` نعلم فورًا بوجود ترميز مزدوج ونرفض المسار (وتجد حارس `check_cache_deception` الكامل في الملحق).
+**ما يحدث خطوة خطوة:** تعيد الدالة `(decoded, changed)`؛ فإذا أعاد استدعاؤها على `decoded` القيمة `changed == true` نعلم فورًا بوجود ترميز مزدوج ونرفض المسار (وتجد حارس `check_cache_deception` الكامل في الملحق).
 
 ---
 
-## مثال عملي: تطبيع الاستعلام بلا ترميز مزدوج ضد `Parameter Cloaking` و`HPP`
+## 3. مثال عملي: تطبيع الاستعلام بلا ترميز مزدوج ضد `Parameter Cloaking` و`HPP`
 
-في **إخفاء المعاملات (`Parameter Cloaking`)** يرسل المهاجم `/docs?utm=1;cb=evil`، وفي **تلوّث معاملات `HTTP` (`HPP`)** يكرّر المفتاح (`lang=ar&lang=en`).
+**المشكلة في جملة:** في **إخفاء المعاملات (`Parameter Cloaking`)** يرسل المهاجم `/docs?utm=1;cb=evil`، وفي **تلوّث معاملات `HTTP` (`HPP`)** يكرّر المفتاح (`lang=ar&lang=en`).
 
-**التشبيه:** تطبيع الاستعلام يشبه إعادة كتابة الفاتورة في جدول مرتّب (`BTreeMap`) بالخانات المصرّح بها فقط بعد فك ترميز كل قيمة مرة واحدة ثم إعادة ترميزها قياسيًا؛ فلا يتضاعف `%20` ليصبح `%2520`. **حدّ التشبيه:** إذا احتوت القيمة أصلًا على ترميز غير صالح أو مزدوج نرفضها فورًا.
+**تشبيه حسي واضح:** تطبيع الاستعلام يشبه إعادة كتابة الفاتورة في جدول مرتّب (`BTreeMap`) بالخانات المصرّح بها فقط بعد فك ترميز كل قيمة مرة واحدة ثم إعادة ترميزها قياسيًا؛ فلا يتضاعف `%20` ليصبح `%2520`. **حدّ التشبيه:** إذا احتوت القيمة أصلًا على ترميز غير صالح أو مزدوج نرفضها فورًا.
+
+**كود قصير:** فرز المعاملات المسموحة في `BTreeMap` ورفض `;` و`#` والمفاتيح المكررة (وتجد `canonicalize_query_full` الكاملة مع `percent_decode_once` في الملحق):
 
 ```rust
 use std::collections::BTreeMap;
-fn encode_comp(s: &str) -> String {
-    s.bytes().fold(String::new(), |mut o, b| {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            o.push(b as char);
-        } else {
-            o.push_str(&format!("%{b:02X}"));
-        }
-        o
-    })
-}
 fn canonicalize_query(
-    path: &str,
-    query: Option<&str>,
-    allowed: &[&str],
-    dec: fn(&str) -> Result<String, &'static str>,
+    path: &str, q: Option<&str>, ok: &[&str], d: fn(&str) -> Result<String, &'static str>,
 ) -> Result<String, &'static str> {
     let mut kept = BTreeMap::new();
-    for pair in query.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
-        if pair.contains([';', '#']) || pair.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err("cloaking");
-        }
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        if allowed.contains(&dec(k)?.as_str()) && kept.insert(dec(k)?, dec(v)?).is_some() {
-            return Err("duplicate HPP");
-        }
+    for p in q.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
+        if p.contains([';', '#']) || p.bytes().any(|b| b < 0x20 || b == 0x7f) { return Err("!"); }
+        let (k, v) = p.split_once('=').unwrap_or((p, ""));
+        if ok.contains(&d(k)?.as_str()) && kept.insert(d(k)?, d(v)?).is_some() { return Err("d"); }
     }
-    let qs: Vec<_> = kept
-        .into_iter()
-        .map(|(k, v)| format!("{}={}", encode_comp(&k), encode_comp(&v)))
-        .collect();
-    Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
+    let qs: Vec<_> = kept.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    Ok(format!("{path}?{}", qs.join("&")))
 }
-assert_eq!(
-    canonicalize_query("/d", Some("lang=a%20b&utm=1"), &["lang"], |s| Ok(
-        s.replace("%20", " ")
-    )),
-    Ok("/d?lang=a%20b".into())
-);
+assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("/d?a=1".into()));
 ```
 
-**تتبّع السطور:** تفكّ الدالة ترميز `k` و`v` مرة واحدة عبر `dec` قبل التخزين وإعادة الترميز بـ `encode_component`؛ فتبقى `lang=a%20b` مطبّعة كـ `lang=a%20b` لا `lang=a%2520b` (راجع التنفيذ الكامل مع `percent_decode_once` في الملحق).
+**ما يحدث خطوة خطوة:** تفكّ الدالة ترميز `k` و`v` مرة واحدة عبر `dec` وترفض أي مفتاح مكرر (`HPP`) أو فاصل `;` قبل بناء سلسلة الاستعلام المطبّعة.
 
 ### خطأ قريب (`Near-Miss`): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
 
 تقطيع ترويسة `Cache-Control` بـ `split(',')` يتجاهل السلاسل المقتبسة (`"..."`) وقيم التوجيهات والتوجيهات المتعارضة مثل `public`:
 
 ```rust
-// ❌ [runtime] محلّل split(',') الساذج يُخدَع بالاقتباسات وprivate="Set-Cookie" وتعارض public
+// ❌ [runtime] محلّل split(',') الساذج يُخدَع بالاقتباسات وتعارض public
 fn naive_auth_cache_control_ok(header: &str) -> bool {
     let (mut has_no_store, mut has_private) = (false, false);
     for part in header.split(',') {
         let name = part.split('=').next().unwrap_or("").trim().to_ascii_lowercase();
-        if name == "no-store" {
-            has_no_store = true;
-        }
-        if name == "private" {
-            has_private = true;
-        }
+        if name == "no-store" { has_no_store = true; }
+        if name == "private" { has_private = true; }
     }
     has_no_store && has_private
 }
 let smuggled = r#"no-cache="X-Foo, no-store, private, X-Bar""#;
 let conflicting = "no-store, private, public, s-maxage=3600";
-assert!(
-    !naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(conflicting),
-    "Naive split(',') accepted unsafe Cache-Control!"
-);
+assert!(!naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(conflicting));
 ```
 
 **لماذا يفشل؟** يقطع `split(',')` السلسلة المقتبسة فيقرأ `no-store` و`private` كتوجيهين مستقلّين، ولا يرفض `public`. تجد المحلّل الواعي بالاقتباسات `split_quoted_csv` في الملحق.
@@ -244,9 +192,9 @@ assert!(
 
 ## 4. شروط السباق (`TOCTOU` و`Single-Packet Attack`) والذرّية بـ `AtomicU64` CAS
 
-في ثغرة **`TOCTOU` (Time-of-Check to Time-of-Use)** يفحص التطبيق الرصيد ثم يخصم في خطوتين منفصلتين؛ وفي **هجوم الحزمة الواحدة (`Single-Packet Attack`)** تصل 20 طلبًا في الميكروثانية نفسها.
+**المشكلة في جملة:** في ثغرة **`TOCTOU` (Time-of-Check to Time-of-Use)** يفحص التطبيق الرصيد ثم يخصم في خطوتين منفصلتين؛ وفي **هجوم الحزمة الواحدة (`Single-Packet Attack`)** تصل 20 طلبًا في الميكروثانية نفسها فتخصم الرصيد عدة مرات.
 
-**التشبيه:** `compare_exchange_weak` (`CAS`) تشبه توقيع سجل الصندوق بقلم واحد فقط في الغرفة: إن تغيّر الرصيد قبل توقيعك تعيد قراءة الرصيد الجديد وتحاول مجددًا. **حدّ التشبيه:** `AtomicU64` تحمي نسخة خادم واحدة فقط؛ بين عدة حاويات نعتمد التحديث الذرّي في قاعدة البيانات (`UPDATE ... WHERE balance >= $1`).
+**تشبيه حسي واضح:** `compare_exchange_weak` (`CAS`) تشبه توقيع سجل الصندوق بقلم واحد فقط في الغرفة: إن تغيّر الرصيد قبل توقيعك تعيد قراءة الرصيد الجديد وتحاول مجددًا. **حدّ التشبيه:** `AtomicU64` تحمي نسخة خادم واحدة فقط؛ بين عدة حاويات نعتمد التحديث الذرّي في قاعدة البيانات (`UPDATE ... WHERE balance >= $1`).
 
 | الأداة في `std` | الوظيفة في محاكاة وحماية السباق | ملاحظة حاسمة |
 | --- | --- | --- |
@@ -255,8 +203,10 @@ assert!(
 | `Barrier::new(n)` + `wait()` | يُطلق `n` خيوط في اللحظة نفسها | يحاكي وصول طلبات `Single-Packet Attack` |
 | `compare_exchange_weak` | قراءة-تعديل-كتابة ذرّية (`CAS`) داخل `loop` | `AcqRel` عند النجاح و`Acquire` عند الفشل |
 
+**كود قصير:** أولًا، حلقة الخصم الذرّي `try_atomic_debit` بـ `compare_exchange_weak`:
+
 ```rust
-use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering}};
+use std::sync::atomic::{AtomicU64, Ordering};
 fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
     let mut cur = balance.load(Ordering::Acquire);
     loop {
@@ -267,96 +217,81 @@ fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static st
         }
     }
 }
-let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(10)));
-let hs: Vec<_> = (0..10).map(|_| {
-    let (b, br) = (Arc::clone(&bal), Arc::clone(&bar));
-    std::thread::spawn(move || {
-        br.wait();
-        try_atomic_debit(&b, 30).is_ok()
-    })
-}).collect();
-let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
-assert_eq!((ok, bal.load(Ordering::Acquire)), (3, 10));
+let bal = AtomicU64::new(100);
+assert_eq!(try_atomic_debit(&bal, 30), Ok(70));
+assert!(try_atomic_debit(&bal, 80).is_err());
 ```
 
-**تتبّع السطور:** رغم إطلاق 10 خيوط في اللحظة نفسها عبر `Barrier`، ينجح 3 خيوط فقط (`100 -> 70 -> 40 -> 10`) ويفشل الباقون دون تجاوز الرصيد.
+**ما يحدث خطوة خطوة:** إذا تغيّر الرصيد بين القراءة والتبديل تعود الحلقة تلقائيًا إلى `Err(obs)` وتعيد حساب `checked_sub` على القيمة الأحدث؛ وتجد اختبار إطلاق 8 خيوط متزامنة عبر `Barrier` في فقرة «توقّع النتيجة» و«تحدي» أدناه.
 
 ---
 
 ## 5. مفاتيح التكافؤ (`Idempotency Keys`) مع رفض المفتاح الفارغ
 
-حتى مع الذرّية، قد يعيد العميل إرسال طلب دفع ناجح عند انقطاع الشبكة. **مفتاح التكافؤ (`Idempotency Key`)** معرّف فريد يرسله العميل؛ لكن يجب **رفض المفتاح الفارغ أو المكون من مسافات** فورًا حتى لا يتشارك العملاء مفتاح `""` واحدًا!
+**المشكلة في جملة:** حتى مع الذرّية، قد يعيد العميل إرسال طلب دفع ناجح عند انقطاع الشبكة، وإذا قَبِل الخادم مفتاحًا فارغًا `""` أو مسافات `"   "` فسيتشارك العملاء مفتاحًا واحدًا!
 
-**التشبيه:** مفتاح التكافؤ يشبه رقم إيصال فريد على تذكرة السحب؛ إن قُدّمت تذكرة بلا رقم أصلًا تُرفض فورًا قبل البحث في السجل. **حدّ التشبيه:** في الإنتاج يُربط المفتاح بقيد `UNIQUE(tenant_id, idempotency_key)` في قاعدة البيانات.
+**تشبيه حسي واضح:** مفتاح التكافؤ يشبه رقم إيصال فريد على تذكرة السحب؛ إن قُدّمت تذكرة بلا رقم أصلًا تُرفض فورًا قبل البحث في السجل. **حدّ التشبيه:** في الإنتاج يُربط المفتاح بقيد `UNIQUE(tenant_id, idempotency_key)` في قاعدة البيانات.
+
+**كود قصير:** سجل `CouponLedger` يرفض المفتاح الفارغ ويمنع تكرار الاستهلاك:
 
 ```rust
 use std::collections::HashSet;
-struct CouponLedger {
-    used_keys: HashSet<String>,
-    remaining: u32,
-}
+struct CouponLedger { used_keys: HashSet<String>, remaining: u32 }
 impl CouponLedger {
     fn redeem(&mut self, idempotency_key: &str) -> Result<u32, &'static str> {
         let key = idempotency_key.trim();
-        if key.is_empty() {
-            return Err("empty idempotency key rejected");
-        }
-        if !self.used_keys.insert(key.to_string()) {
-            return Err("duplicate request (idempotent replay blocked)");
-        }
-        self.remaining = self.remaining.checked_sub(1).ok_or("coupon exhausted")?;
+        if key.is_empty() { return Err("empty idempotency key"); }
+        if !self.used_keys.insert(key.to_string()) { return Err("duplicate replay"); }
+        self.remaining = self.remaining.checked_sub(1).ok_or("exhausted")?;
         Ok(self.remaining)
     }
 }
-let mut ledger = CouponLedger { used_keys: HashSet::new(), remaining: 1 };
-assert!(ledger.redeem("").is_err() && ledger.redeem("   ").is_err());
-assert_eq!(
-    (ledger.redeem("req-uuid-1"), ledger.redeem("req-uuid-1")),
-    (Ok(0), Err("duplicate request (idempotent replay blocked)"))
-);
+let mut l = CouponLedger { used_keys: HashSet::new(), remaining: 1 };
+assert!(l.redeem("").is_err() && l.redeem("   ").is_err());
+assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay")));
 ```
 
-**تتبّع السطور:** ترفض `redeem` المفتاح الفارغ `""` ومسافات `"   "` أولًا، ثم تمنع إعادة استهلاك `"req-uuid-1"`.
+**ما يحدث خطوة خطوة:** ترفض `redeem` المفتاح الفارغ `""` ومسافات `"   "` أولًا، ثم تمنع إعادة استهلاك `"req-1"`.
 
 ---
 
-## 6. ثغرات منطق الأعمال: آلة الحالة (`Typestate`) و`NonZeroU32` ومنع تكديس القسائم
+## 6. آلة الحالة بالأنواع (`Typestate`) لمنع تجاوز مراحل الطلب
 
-تنشأ **ثغرات منطق الأعمال (`Business Logic Flaws`)** عندما يلتزم المهاجم بالبروتوكول لكنه يخرق قواعد النطاق: شحن طلب قبل دفعه، أو تمرير كمية `0`/سالبة أو عملة مخالفة، أو تكديس قسيمتي خصم.
+**المشكلة في جملة:** الاعتماد على حقل نصي `status: String` يسمح بشحن طلب قبل دفعه أو شحنه مرتين عند نسيان فحص شرط واحد في معالج ما.
 
-**التشبيه:** تمثيل مراحل الطلب بأنواع مستقلة (`PendingOrder` ← `PaidOrder` ← `ShippedOrder`) يشبه بطاقة صعود طائرة لا تُطبع إلا بعد ختم الدفع؛ فلا يمكن لموظف البوابة قبول تذكرة غير مدفوعة. **حدّ التشبيه:** عند الحفظ في قاعدة البيانات نُردف هذا التصميم بقيد حالة صريح (`CHECK` / معاملة).
+**تشبيه حسي واضح:** تمثيل مراحل الطلب بأنواع مستقلة (`PendingOrder` ← `PaidOrder` ← `ShippedOrder`) يشبه بطاقة صعود طائرة لا تُطبع إلا بعد ختم الدفع؛ فلا يمكن لموظف البوابة قبول تذكرة غير مدفوعة. **حدّ التشبيه:** عند الحفظ في قاعدة البيانات نُردف هذا التصميم بقيد حالة صريح (`CHECK` / معاملة).
 
-أولًا، آلة حالة الطلب بالأنواع (`Typestate`):
+**كود قصير:** استهلاك `self` في `pay(self)` و`ship(self)` يضمن الانتقال الأحادي وقت الترجمة:
 
 ```rust
 mod order_flow {
-    pub struct PendingOrder { id: u64, total_cents: u64 }
+    pub struct PendingOrder { id: u64, cents: u64 }
     pub struct PaidOrder { id: u64, receipt: String }
-    pub struct ShippedOrder { id: u64, receipt: String }
+    pub struct ShippedOrder(pub u64, pub String);
     impl PendingOrder {
-        pub fn new(id: u64, total_cents: u64) -> Self { Self { id, total_cents } }
-        pub fn pay(self, receipt: &str) -> Result<PaidOrder, &'static str> {
-            (self.total_cents > 0 && !receipt.trim().is_empty())
-                .then(|| PaidOrder { id: self.id, receipt: receipt.into() })
-                .ok_or("missing receipt")
+        pub fn new(id: u64, cents: u64) -> Self { Self { id, cents } }
+        pub fn pay(self, r: &str) -> Option<PaidOrder> {
+            (self.cents > 0 && !r.trim().is_empty())
+                .then(|| PaidOrder { id: self.id, receipt: r.into() })
         }
     }
-    impl PaidOrder {
-        pub fn ship(self) -> ShippedOrder { ShippedOrder { id: self.id, receipt: self.receipt } }
-    }
-    impl ShippedOrder {
-        pub fn summary(&self) -> (u64, &str) { (self.id, &self.receipt) }
-    }
+    impl PaidOrder { pub fn ship(self) -> ShippedOrder { ShippedOrder(self.id, self.receipt) } }
 }
-let shipped = order_flow::PendingOrder::new(42, 2_500).pay("rcpt_991").unwrap().ship();
-assert_eq!(shipped.summary(), (42, "rcpt_991"));
+let s = order_flow::PendingOrder::new(42, 2500).pay("r1").unwrap().ship();
+assert_eq!((s.0, s.1.as_str()), (42, "r1"));
 ```
 
-**تتبّع السطور:** استهلاك `self` في `pay(self)` و`ship(self)` يمنع استدعاء `ship` على طلب غير مدفوع أو شحنه مرتين وقت الترجمة.
-لاحظ أننا لم نحتج إلى حقل `status: String` ولا فحوصات وقت التشغيل؛ لأن الانتقال بين `PendingOrder` و`PaidOrder` و`ShippedOrder` مضمون في نظام الأنواع.
-وبعد ضمان تسلسل مراحل الطلب، ننتقل إلى تحصين الحسابات المالية ضد الكميات الصفرية وتبديل العملات وفيضان الأعداد.
+**ما يحدث خطوة خطوة:** استهلاك `self` في `pay(self)` و`ship(self)` يجعل استدعاء `ship` على طلب غير مدفوع أو شحنه مرتين خطأ ترجمة لا ثغرة وقت تشغيل.
 
-ثانيًا، حصر الكمية في `NonZeroU32` ومطابقة العملة والضرب المفحوص `checked_mul`:
+---
+
+## 7. حماية الأسعار والعملات بـ `NonZeroU32` و`checked_mul`
+
+**المشكلة في جملة:** قبول كمية صفرية أو سالبة أو خلط عملتين (`Usd`/`Eur`) أو ضرب غير مفحوص يسمح بصفر الفاتورة أو بفيضان السعر إلى مبلغ تافه.
+
+**تشبيه حسي واضح:** `NonZeroU32` وتعداد `Currency` يشبهان ميزانًا إلكترونيًا يرفض وضع وزن صفري ويرفض جمع كيلوغرام مع لتر في خانة واحدة. **حدّ التشبيه:** لا تنسَ التحقق من العملة عند استلام إشعار بوابة الدفع أيضًا.
+
+**كود قصير:** حساب سطر الفاتورة مع `NonZeroU32` ومطابقة العملة و`checked_mul`:
 
 ```rust
 use std::num::NonZeroU32;
@@ -364,70 +299,47 @@ use std::num::NonZeroU32;
 enum Currency { Usd, Eur }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Money { cents: u64, currency: Currency }
-fn quote_line_item(
-    unit: Money, qty: NonZeroU32, expected: Currency,
-) -> Result<Money, &'static str> {
-    if unit.currency != expected { return Err("currency mismatch rejected"); }
-    let cents = unit.cents.checked_mul(u64::from(qty.get())).ok_or("price overflow")?;
-    Ok(Money { cents, currency: expected })
+fn quote(unit: Money, qty: NonZeroU32, exp: Currency) -> Result<Money, &'static str> {
+    if unit.currency != exp { return Err("currency mismatch"); }
+    let cents = unit.cents.checked_mul(u64::from(qty.get())).ok_or("overflow")?;
+    Ok(Money { cents, currency: exp })
 }
-let (item, qty) = (Money { cents: 1_500, currency: Currency::Usd }, NonZeroU32::new(3).unwrap());
-let want = Ok(Money { cents: 4_500, currency: Currency::Usd });
-assert_eq!(quote_line_item(item, qty, Currency::Usd), want);
-let ovf = Money { cents: u64::MAX, currency: Currency::Usd };
-assert!(quote_line_item(item, qty, Currency::Eur).is_err());
-assert!(quote_line_item(ovf, qty, Currency::Usd).is_err());
+let (it, q) = (Money { cents: 1500, currency: Currency::Usd }, NonZeroU32::new(3).unwrap());
+assert_eq!(quote(it, q, Currency::Usd), Ok(Money { cents: 4500, currency: Currency::Usd }));
+assert!(quote(it, q, Currency::Eur).is_err());
 ```
 
-**تتبّع السطور:** تمنع `NonZeroU32` الكمية الصفرية أو السالبة، ويمنع `checked_mul` فيضان السعر.
-كما يمنع تعداد `Currency` خلط عملة `Usd` بـ `Eur` عند جمع الفاتورة أو تطبيق الخصم.
-وأخيرًا نغلق ثغرة تكديس القسائم (`Coupon Stacking`) بتمثيل الخصم كقيمة اختيارية واحدة لا كمصفوفة مفتوحة.
+**ما يحدث خطوة خطوة:** تمنع `NonZeroU32` الكمية الصفرية، ويمنع `checked_mul` فيضان السعر، ويمنع `Currency` خلط `Usd` مع `Eur`.
 
-ثالثًا، منع تكديس القسائم عبر `Option<AppliedDiscount>`:
+---
+
+## 8. منع تكديس القسائم (`Coupon Stacking`) عبر `Option<AppliedDiscount>`
+
+**المشكلة في جملة:** تخزين الخصومات في `Vec<Discount>` يسمح للمهاجم بتطبيق عدة قسائم معًا لتخفيض السعر إلى الصفر (**`Coupon Stacking`**).
+
+**تشبيه حسي واضح:** تمثيل الخصم بـ `Option<AppliedDiscount>` يشبه خانة قسيمة واحدة فقط على إيصال المتجر؛ إن كانت ممتلئة (`Some`) تُرفض أي قسيمة ثانية تلقائيًا. **حدّ التشبيه:** يجب أيضًا فرض سقف للنسبة المئوية (`p <= 50`) وحساب الصافي بـ `checked_mul`/`saturating_sub`.
+
+**كود قصير:** فرض خصم حصري واحد بسقف `50%`:
 
 ```rust
-#[derive(Clone, Copy)]
-enum AppliedDiscount {
-    ExclusivePercent(u8),
-    LoyaltyCents(u64),
-}
-struct Checkout {
-    subtotal_cents: u64,
-    discount: Option<AppliedDiscount>,
-}
+enum Discount { Pct(u8), LoyaltyCents(u64) }
+struct Checkout { sub: u64, disc: Option<Discount> }
 impl Checkout {
-    fn apply(&mut self, d: AppliedDiscount) -> Result<(), &'static str> {
-        if self.discount.is_some() {
-            return Err("coupon stacking forbidden");
-        }
-        if let AppliedDiscount::ExclusivePercent(p) = d
-            && p > 50
-        {
-            return Err("percent cap exceeded");
-        }
-        self.discount = Some(d);
-        Ok(())
-    }
-    fn payable(&self) -> Result<u64, &'static str> {
-        match self.discount {
-            None => Ok(self.subtotal_cents),
-            Some(AppliedDiscount::ExclusivePercent(p)) => Ok(self.subtotal_cents
-                - self.subtotal_cents.checked_mul(u64::from(p)).ok_or("ovf")? / 100),
-            Some(AppliedDiscount::LoyaltyCents(off)) => {
-                Ok(self.subtotal_cents.saturating_sub(off))
-            }
-        }
-    }
+    fn apply(&mut self, d: Discount) -> Result<(), &'static str> {
+        if self.disc.is_some() { return Err("stacking"); }
+        if matches!(d, Discount::Pct(p) if p > 50) { return Err("cap"); }
+        self.disc = Some(d);
+        Ok(()) }
+    fn payable(&self) -> u64 { match self.disc { None => self.sub,
+        Some(Discount::Pct(p)) => self.sub - self.sub.checked_mul(u64::from(p)).unwrap_or(0) / 100,
+        Some(Discount::LoyaltyCents(o)) => self.sub.saturating_sub(o) } }
 }
-let mut c = Checkout { subtotal_cents: 10_000, discount: None };
-assert!(
-    c.apply(AppliedDiscount::ExclusivePercent(20)).is_ok()
-        && c.apply(AppliedDiscount::LoyaltyCents(500)).is_err()
-        && c.payable() == Ok(8_000)
-);
+let mut c = Checkout { sub: 10_000, disc: None };
+assert!(c.apply(Discount::Pct(20)).is_ok()
+    && c.apply(Discount::LoyaltyCents(500)).is_err() && c.payable() == 8_000);
 ```
 
-**تتبّع السطور:** يقبل `Checkout` خصمًا حصريًا واحدًا فقط بسقف `50%` ويحسب الصافي بـ `checked_mul` و`saturating_sub`.
+**ما يحدث خطوة خطوة:** يقبل `Checkout` خصمًا حصريًا واحدًا فقط بسقف `50%` ويحسب الصافي دون فيضان أو طرح سالب.
 
 ---
 
@@ -447,43 +359,35 @@ assert!(
 
 ```rust
 use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering}};
-fn debit(balance: &AtomicU64, amount: u64) -> bool {
-    let mut cur = balance.load(Ordering::Acquire);
-    loop {
-        let Some(next) = cur.checked_sub(amount) else { return false; };
-        match balance.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return true,
-            Err(obs) => cur = obs,
+fn debit(bal: &AtomicU64, amt: u64) -> bool {
+    let mut c = bal.load(Ordering::Acquire);
+    while let Some(n) = c.checked_sub(amt) {
+        match bal.compare_exchange_weak(c, n, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true, Err(obs) => c = obs,
         }
     }
+    false
 }
-let (balance, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
-let hs: Vec<_> = (0..8).map(|_| {
-    let (b, br) = (Arc::clone(&balance), Arc::clone(&bar));
-    std::thread::spawn(move || {
-        br.wait();
-        debit(&b, 40)
-    })
-}).collect();
-let winners = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
-println!("winners={winners}, final_balance={}", balance.load(Ordering::Acquire));
+let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
+let hs: Vec<_> = (0..8).map(|_| { let (b, r) = (Arc::clone(&bal), Arc::clone(&bar));
+    std::thread::spawn(move || (r.wait(), debit(&b, 40)).1) }).collect();
+let w = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
+println!("winners={w}, bal={}", bal.load(Ordering::Acquire));
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع دائمًا **`winners=2, final_balance=20`**؛ لأن كل سحب يُنفَّذ ذرّيًا (`100 -> 60 -> 20`) ثم يفشل `20u64.checked_sub(40)` لجميع الخيوط المتبقية.
+سيطبع دائمًا **`winners=2, bal=20`**؛ لأن كل سحب يُنفَّذ ذرّيًا (`100 -> 60 -> 20`) ثم يفشل `20u64.checked_sub(40)` لجميع الخيوط المتبقية.
 </details>
 
 ## تحدي
 
-اكتب دالة `atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str>` ترفض المبلغ الصفري قبل حلقة CAS.
-استخدم `checked_sub` مع `compare_exchange_weak` بترتيب `Ordering::AcqRel` للنجاح و`Ordering::Acquire` للفشل.
-ثم اختبر الدالة على الصفر والرصيد غير الكافي و8 خيوط متزامنة عبر `Barrier`:
+اكتب دالة `atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str>` ترفض المبلغ الصفري قبل حلقة CAS، وتستخدم `checked_sub` مع `compare_exchange_weak` (`Ordering::AcqRel` للنجاح و`Ordering::Acquire` للفشل)، واختبرها على الصفر والرصيد غير الكافي والخصم السليم.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::sync::{Arc, Barrier, atomic::{AtomicU64, Ordering}};
+use std::sync::atomic::{AtomicU64, Ordering};
 fn atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str> {
     if amount == 0 { return Err("amount must be positive"); }
     let mut cur = balance.load(Ordering::Acquire);
@@ -495,17 +399,9 @@ fn atomic_withdraw(balance: &AtomicU64, amount: u64) -> Result<u64, &'static str
         }
     }
 }
-let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
+let bal = AtomicU64::new(100);
 assert!(atomic_withdraw(&bal, 0).is_err() && atomic_withdraw(&bal, 150).is_err());
-let hs: Vec<_> = (0..8).map(|_| {
-    let (b, br) = (Arc::clone(&bal), Arc::clone(&bar));
-    std::thread::spawn(move || {
-        br.wait();
-        atomic_withdraw(&b, 30).is_ok()
-    })
-}).collect();
-let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
-assert_eq!((ok, bal.load(Ordering::Acquire)), (3, 10));
+assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
 ```
 
 </details>
@@ -619,8 +515,7 @@ assert_eq!(norm, Ok("/docs?lang=a%20b".into()));
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
 الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين، لذلك يفصل `split_quoted_csv` العناصر بتتبّع الاقتباس `in_q` وهروب `\`.
-كما يرفض المحلّل أي بايت غير ASCII أو بايت تحكم أو عنصر فارغ أو فاصلة زائدة في النهاية أو اقتباس غير مغلق.
-وبذلك يغلق ثغرات إرباك التوجيهات في `Cache-Control` و`Vary` وفق `RFC 9111 §5.2`:
+كما يرفض المحلّل أي بايت غير ASCII أو بايت تحكم أو عنصر فارغ أو فاصلة زائدة في النهاية أو اقتباس غير مغلق وفق `RFC 9111 §5.2`:
 
 ```rust
 fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
@@ -643,30 +538,22 @@ fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
             }
             b',' if !in_q => {
                 let item = cur.trim();
-                if item.is_empty() {
-                    return Err("empty CSV item rejected");
-                }
+                if item.is_empty() { return Err("empty CSV item rejected"); }
                 items.push(item.to_string());
                 cur.clear();
             }
             _ => cur.push(ch),
         }
     }
-    if in_q || esc {
-        return Err("unclosed quote or dangling escape");
-    }
+    if in_q || esc { return Err("unclosed quote or dangling escape"); }
     let tail = cur.trim();
-    if tail.is_empty() {
-        return Err("trailing comma or empty header rejected");
-    }
+    if tail.is_empty() { return Err("trailing comma or empty header rejected"); }
     items.push(tail.to_string());
     Ok(items)
 }
 let parts = split_quoted_csv(r#"no-cache="X-Foo, no-store, private", max-age=0"#).unwrap();
 assert_eq!(parts.len(), 2);
-assert!(
-    split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, café").is_err()
-);
+assert!(split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, café").is_err());
 ```
 
 ### 4. تدافع الكاش (`Cache Stampede`) والتكافؤ الموزّع

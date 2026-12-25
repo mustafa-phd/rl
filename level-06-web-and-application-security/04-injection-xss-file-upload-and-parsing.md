@@ -4,7 +4,7 @@
 
 والحل الجذري في Rust هو فصل البيانات عن البنية بالأنواع الصارمة: استعلامات معلَّمة (`Parameterized SQL`)، وقوائم سماح مغلقة (`enum`)، وتمرير وسائط العمليات كمصفوفة (`Command::arg`)، وترميز سياقي وتعقيم (`ammonia`)، وفحص **البايتات السحرية (`Magic Bytes`)** وحدود الأبعاد للصور المرفوعة.
 
-**خريطة الدرس:** هجوم `SQLi` ورفع `SVG` عمليًا في `Axum` ← الاستعلامات المعلَّمة (`libsql`) ← قوائم سماح `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal` و`Zip Slip`) ← ترميز `HTML` (`XSS`) ← ترميز سلاسل `JavaScript` ← منع حقن الأوامر و`ammonia` و`ReDoS` ← فحص `Magic Bytes` و`PNG IHDR` و`JPEG SOF` ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** هجوم `SQLi` ورفع `SVG` في `Axum` ← الاستعلامات المعلَّمة (`libsql`) ← قوائم سماح `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal`/`Zip Slip`) ← ترميز `HTML` (`XSS`) ← ترميز سلاسل `JavaScript` ← منع حقن الأوامر ← تعقيم `HTML` بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص `Magic Bytes` و`PNG IHDR` ← قراءة أبعاد `JPEG` من `SOF` ← ملحق التحصين المتقدّم.
 
 - **الحزمة المرجعية والمختبر:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميز `HTML` وفحص `Magic Bytes` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، `validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -47,33 +47,22 @@ curl -i -X POST --data-binary '<svg onload=alert(1)>' http://127.0.0.1:3000/uplo
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
 
-نجح الهجومان لأن الخادم عامل مدخل المستخدم كجزء من بنية `SQL` ووثق بمحتوى الرفع دون تحقق ثنائي. نُغلق المسارَين بقائمة سماح مغلقة لاتجاه الفرز (`asc`/`desc` فقط) وفحص **البايتات السحرية (`Magic Bytes`)** لقبول `PNG` أو `JPEG` فقط:
+نُغلق المسارَين بقائمة سماح مغلقة لاتجاه الفرز (`asc`/`desc` فقط) وفحص **البايتات السحرية (`Magic Bytes`)** لقبول `PNG` أو `JPEG` فقط:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{
-    Router,
-    body::Bytes,
-    extract::Path,
-    http::StatusCode,
-    routing::{get, post},
-};
-async fn list_items(Path(dir): Path<String>) -> Result<&'static str, StatusCode> {
-    match dir.as_str() {
-        "asc" => Ok("ORDER BY created_at ASC"),
-        "desc" => Ok("ORDER BY created_at DESC"),
-        _ => Err(StatusCode::BAD_REQUEST),
-    }
+use axum::{Router, body::Bytes, extract::Path, http::StatusCode, routing::{get, post}};
+async fn list_items(Path(d): Path<String>) -> Result<&'static str, StatusCode> {
+    if d == "asc" { Ok("ORDER BY id ASC") } else if d == "desc" { Ok("ORDER BY id DESC") }
+    else { Err(StatusCode::BAD_REQUEST) }
 }
-async fn upload(body: Bytes) -> StatusCode {
-    let is_image =
-        body.starts_with(b"\x89PNG\r\n\x1a\n") || body.starts_with(&[0xFF, 0xD8, 0xFF]);
-    if is_image { StatusCode::OK } else { StatusCode::BAD_REQUEST }
+async fn upload(b: Bytes) -> StatusCode {
+    let ok = b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF]);
+    if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app =
-        Router::new().route("/items/{dir}", get(list_items)).route("/upload", post(upload));
+    let app = Router::new().route("/items/{dir}", get(list_items)).route("/upload", post(upload));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
@@ -97,25 +86,23 @@ curl -i http://127.0.0.1:3000/items/desc
 # ORDER BY created_at DESC
 ```
 
-رأينا الفصل بالأنواع على حدود الشبكة؛ الآن لنبنِ كل بوابة دفاعية بعمق ومفهوم واحد لكل قسم.
-
 ---
 
-## مثال عملي: الاستعلامات المعلَّمة (`Parameterized SQL`) عبر `libsql`
+## 1. مثال عملي: الاستعلامات المعلَّمة (`Parameterized SQL`) عبر `libsql`
 
-تقع ثغرة **حقن قواعد البيانات (`SQLi` — SQL Injection)** عندما ندمج قيمة مستخدم داخل نص `SQL` عبر `format!`. والقاعدة الصارمة لكل قيم `WHERE` و`INSERT` و`UPDATE` هي إرسال قالب الاستعلام منفصلًا عن القيم عبر معاملات مربوطة (`?1` في **`libsql`** و`libsql::params!`).
+**المشكلة في جملة:** دمج قيمة مستخدم داخل نص `SQL` عبر `format!` يفتح **حقن قواعد البيانات (`SQLi`)**، حيث يفسّر محرك قاعدة البيانات `' OR '1'='1` كتعليمة منطقية لا كنص.
 
-**التشبيه:** الاستعلام المعلَّم يشبه نموذج طلب ورقي مطبوع مسبقًا وفيه خانة مغلقة للاسم؛ حتى لو كتب الشخص داخل الخانة عبارة «اصرف لي مليون دينار»، يقرؤها الموظف كاسم فقط لا كتعليمة. **حدّ التشبيه:** المعاملات تحمي القيم فقط، ولا تصلح لأسماء الأعمدة أو الجداول (التي تحتاج `enum` في القسم التالي).
+**تشبيه حسي واضح:** الاستعلام المعلَّم يشبه نموذج طلب ورقي مطبوع مسبقًا وفيه خانة مغلقة للاسم؛ حتى لو كتب الشخص داخل الخانة عبارة «اصرف لي مليون دينار»، يقرؤها الموظف كاسم فقط لا كتعليمة. **حدّ التشبيه:** المعاملات تحمي القيم فقط، ولا تصلح لأسماء الأعمدة أو الجداول (التي تحتاج `enum` في القسم التالي).
 
-إليك مثالًا حقيقيًا باستخدام **`libsql`** يربط حمولة الحقن `' OR '1'='1` كمعامل بيانات خام في `?1` فلا تُعيد أي صفوف:
+**صياغة Rust قبل استخدامها — `::<T>` (Turbofish):** في السطر `row.get::<String>(0)` نحدد النوع المستهدف صراحةً عبر `::<String>` لأن العمود رقم `0` يمكن قراءته بعدة أنواع.
+
+**كود قصير:** استعلام معلَّم حقيقي بـ **`libsql`** يمرّر `raw_email` عبر `params!` كبيانات خام:
 
 ```rust
-// [خارجي: يتطلب libsql = "0.9" و tokio = { version = "1", features = ["full"] }]
-use libsql::{Builder, params};
-async fn find_role_by_email(
-    conn: &libsql::Connection,
-    raw_email: &str,
-) -> libsql::Result<Option<String>> {
+// [خارجي: يتطلب libsql = "0.9"]
+use libsql::{Connection, params};
+
+async fn find_role_by_email(conn: &Connection, raw_email: &str) -> libsql::Result<Option<String>> {
     let mut rows =
         conn.query("SELECT role FROM users WHERE email = ?1", params![raw_email]).await?;
     Ok(match rows.next().await? {
@@ -123,70 +110,41 @@ async fn find_role_by_email(
         None => None,
     })
 }
-#[tokio::main]
-async fn main() -> libsql::Result<()> {
-    let conn = Builder::new_local(":memory:").build().await?.connect()?;
-    conn.execute("CREATE TABLE users (email TEXT, role TEXT)", ()).await?;
-    conn.execute("INSERT INTO users VALUES (?1, ?2)", params!["bob@example.com", "member"])
-        .await?;
-    assert_eq!(find_role_by_email(&conn, "' OR '1'='1").await?, None);
-    assert_eq!(find_role_by_email(&conn, "bob@example.com").await?, Some("member".into()));
-    Ok(())
-}
 ```
 
-**تتبّع السطور:** يترجم محرك `libsql` عبارة `SELECT role FROM users WHERE email = ?1` أولًا، ثم يمرّر `' OR '1'='1` عبر `libsql::params!` كسلسلة نصية حرفية؛ فلا يجد بريدًا بهذا النص ويُعيد `None`.
+**ما يحدث خطوة خطوة:** يترجم محرك `libsql` عبارة `SELECT role FROM users WHERE email = ?1` أولًا، ثم يمرّر `' OR '1'='1` عبر `params!` كسلسلة حرفية فلا يُعيد أي صفوف.
 
 ---
 
 ## 2. قائمة سماح `enum` لمعرّفات `ORDER BY` ضد `SQLi` (`const fn`)
 
-تصلح المعاملات المربوطة (`?1`) للقيم فقط ولا تصلح لأسماء الأعمدة أو اتجاه الترتيب. لذلك نُحوّل مدخل المستخدم إلى نوعين مغلقين (`SortField` و`SortDir`) ونطابق أزواجهما داخل **`const fn`** تُعيد `&'static str` ثابتًا وقت الترجمة بصفر تخصيص على الكومة.
+**المشكلة في جملة:** لا تصلح المعاملات المربوطة (`?1`) لأسماء الأعمدة أو اتجاه الفرز، فدمج مدخل المستخدم في `ORDER BY` يفتح حقن `SQL` أعمى بالوقت (**`Time-based Blind SQLi`**).
 
-**التشبيه:** قائمة السماح `enum` تشبه قائمة أزرار محدودة في آلة بيع؛ لا يمكنك كتابة أمر جديد على الورق، بل تختار من الأزرار المصمَّمة مسبقًا فقط. **حدّ التشبيه:** كل عمود جديد يُضاف إلى الواجهة يتطلب توسيع الـ `enum` وإعادة الترجمة.
+**تشبيه حسي واضح:** قائمة السماح `enum` تشبه قائمة أزرار محدودة في آلة بيع؛ لا يمكنك كتابة أمر جديد على الورق، بل تختار من الأزرار المصمَّمة مسبقًا فقط. **حدّ التشبيه:** كل عمود جديد يُضاف للواجهة يتطلب توسيع التعداد وإعادة الترجمة.
 
-أولًا، نعرّف النوع المغلق ودالة `as_sql_clause` الثابتة وقت الترجمة (`const fn`):
+**كود قصير:** أولًا، تحويل التعداد المغلق إلى جملة ثابتة وقت الترجمة عبر `const fn`:
 
 ```rust
 #[derive(Clone, Copy)]
-enum SortField {
-    CreatedAt,
-    Price,
-}
+enum SortField { CreatedAt, Price }
 #[derive(Clone, Copy)]
-enum SortDir {
-    Asc,
-    Desc,
-}
-#[derive(Clone, Copy)]
-struct SortSpec {
-    field: SortField,
-    dir: SortDir,
-}
-impl SortSpec {
-    const fn as_sql_clause(self) -> &'static str {
-        match (self.field, self.dir) {
-            (SortField::CreatedAt, SortDir::Asc) => "ORDER BY created_at ASC",
-            (SortField::CreatedAt, SortDir::Desc) => "ORDER BY created_at DESC",
-            (SortField::Price, SortDir::Asc) => "ORDER BY price ASC",
-            (SortField::Price, SortDir::Desc) => "ORDER BY price DESC",
-        }
+enum SortDir { Asc, Desc }
+const fn order_sql(field: SortField, dir: SortDir) -> &'static str {
+    match (field, dir) {
+        (SortField::CreatedAt, SortDir::Asc) => "ORDER BY created_at ASC",
+        (SortField::CreatedAt, SortDir::Desc) => "ORDER BY created_at DESC",
+        (SortField::Price, SortDir::Asc) => "ORDER BY price ASC",
+        (SortField::Price, SortDir::Desc) => "ORDER BY price DESC",
     }
 }
-const DEFAULT_SORT: &str =
-    SortSpec { field: SortField::Price, dir: SortDir::Desc }.as_sql_clause();
-assert_eq!(
-    (
-        DEFAULT_SORT,
-        SortSpec { field: SortField::CreatedAt, dir: SortDir::Asc }.as_sql_clause()
-    ),
-    ("ORDER BY price DESC", "ORDER BY created_at ASC")
-);
+const DEFAULT_SORT: &str = order_sql(SortField::Price, SortDir::Desc);
+const ALT_SORT: &str = order_sql(SortField::CreatedAt, SortDir::Asc);
+assert_eq!((DEFAULT_SORT, ALT_SORT), ("ORDER BY price DESC", "ORDER BY created_at ASC"));
 ```
 
-**تتبّع السطور:** تُقيَّم `DEFAULT_SORT` أثناء الترجمة نفسها بفضل `const fn` وتُعيد نصًا ثابتًا (`&'static str`) لا يلامس مدخل المستخدم أبدًا.
+**ما يحدث خطوة خطوة:** تُقيَّم `DEFAULT_SORT` أثناء الترجمة نفسها بفضل `const fn` وتُعيد نصًا ثابتًا (`&'static str`) لا يلامس مدخل المستخدم أبدًا.
 
-ثانيًا، نربط مدخل المستخدم النصي بدالة تحويل صارمة ترفض أي قيمة خارج القائمة المغلقة:
+ثانيًا، ربط مدخل المستخدم النصي بدالة تحويل صارمة ترفض أي قيمة خارج القائمة المغلقة:
 
 ```rust
 fn parse_order_clause(field: &str, dir: &str) -> Result<&'static str, &'static str> {
@@ -202,17 +160,14 @@ assert_eq!(parse_order_clause("price", "desc"), Ok("ORDER BY price DESC"));
 assert!(parse_order_clause("price; DROP TABLE users--", "asc").is_err());
 ```
 
-**تتبّع السطور:** أي محاولة حقن مثل `price; DROP TABLE users--` تسقط في الذراع `_` وتُرفض قبل الوصول إلى قاعدة البيانات.
+**ما يحدث خطوة خطوة:** أي محاولة حقن مثل `price; DROP TABLE users--` تسقط في الذراع `_` وتُرفض قبل الوصول لقاعدة البيانات.
 
 ### خطأ قريب (`Near-Miss`): تمرير `String` ديناميكي حيث يُشترط `enum`
 
-عندما تفرض دالة بناء الاستعلام النوع المغلق `SortColumn` بدل `&str`، يوقف المترجم تمرير أي نص خام قادم من المستخدم بخطأ **`E0308`**:
+عندما تفرض دالة بناء الاستعلام النوع المغلق `SortColumn` بدل `&str`، يوقف المترجم تمرير أي نص خام بخطأ **`E0308`**:
 
 ```rust
-enum SortColumn {
-    CreatedAt,
-    Price,
-}
+enum SortColumn { CreatedAt, Price }
 fn build_order_clause(col: SortColumn) -> &'static str {
     match col {
         SortColumn::CreatedAt => "ORDER BY created_at",
@@ -224,58 +179,47 @@ let user_sort = String::from("created_at; SELECT pg_sleep(5)--");
 let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `String`
 ```
 
-**لماذا يفشل؟** حصر أسماء الأعمدة في `enum` يغلق حقن `SQL` الأعمى بالوقت (**`Time-based Blind SQLi`**) في جملة `ORDER BY` قبل تشغيل الخادم.
+**لماذا يفشل؟** حصر أسماء الأعمدة في `enum` يغلق حقن `SQL` في `ORDER BY` قبل تشغيل الخادم.
 
 ---
 
 ## 3. احتواء المسارات ضد `Path Traversal` و`Zip Slip`
 
-عند فك ضغط أرشيف أو قراءة مسار نسبي من المستخدم، قد يحقن المهاجم `../../etc/passwd` (**اجتياز المسار `Path Traversal`**) أو يضع داخل ملف `.zip` مسارًا يخرج عن دليل الاستخراج (**انزلاق الأرشيف `Zip Slip`**).
+**المشكلة في جملة:** تمرير مسار نسبي غير مفحوص مثل `../../etc/passwd` يتيح للمهاجم قراءة ملفات النظام (**`Path Traversal`**) أو الكتابة خارج دليل فك ضغط الأرشيف (**`Zip Slip`**).
 
-**التشبيه:** حارس المسار يشبه حارس مستودع يفتح كل صندوق قبل إدخاله للتأكد أنه لا يحمل عنوان «ارجع للخلف `..` واذهب إلى خزنة المدير». **حدّ التشبيه:** فحص النص يحمي قبل الفتح، أما ضد الروابط الرمزية وسباق `TOCTOU` فنعتمد في الإنتاج على `cap-std` أو `openat2(RESOLVE_BENEATH)`.
+**تشبيه حسي واضح:** حارس المسار يشبه حارس مستودع يفتح كل صندوق قبل إدخاله للتأكد أنه لا يحمل عنوان «ارجع للخلف `..` واذهب إلى خزنة المدير». **حدّ التشبيه:** فحص النص يحمي قبل الفتح، أما ضد الروابط الرمزية وسباق `TOCTOU` فنعتمد في الإنتاج على `cap-std` أو `openat2(RESOLVE_BENEATH)`.
 
-نرفض أحرف التحكم والشرطات العكسية (`\`) والمسارات المطلقة (`/`) وبادئات الأقراص (`C:`) ومكوّن `..` (`Component::ParentDir`) قبل ضمّ المسار:
+**كود قصير:** قبول `Component::Normal` فقط (بلا `:` أو `\` أو `..` أو جذر):
 
 ```rust
 use std::path::{Component, Path, PathBuf};
-fn safe_enclosed_join(base: &Path, rel: &str) -> Result<PathBuf, &'static str> {
-    if rel.is_empty()
-        || rel.chars().any(char::is_control)
-        || rel.contains('\\')
-        || rel.starts_with('/')
-    {
-        return Err("blocked");
-    }
+fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+    if rel.is_empty() || rel.chars().any(char::is_control) || rel.contains('\\')
+        || rel.starts_with('/') { return Err("blocked"); }
     let mut clean = PathBuf::new();
-    for comp in Path::new(rel).components() {
-        match comp {
+    for c in Path::new(rel).components() {
+        match c {
             Component::Normal(p) if !p.to_string_lossy().contains(':') => clean.push(p),
             Component::CurDir => {}
-            _ => return Err("path traversal blocked"),
+            _ => return Err("traversal"),
         }
     }
     (!clean.as_os_str().is_empty()).then(|| base.join(clean)).ok_or("empty")
 }
-assert_eq!(safe_enclosed_join(Path::new("/u"), "a/1.png"), Ok(PathBuf::from("/u/a/1.png")));
-assert!(
-    safe_enclosed_join(Path::new("/u"), "../../etc/passwd").is_err()
-        && safe_enclosed_join(Path::new("/u"), "C:x").is_err()
-);
+assert!(safe_join(Path::new("/u"), "../../etc/passwd").is_err());
 ```
 
-**تتبّع السطور:** تقبل الدالة `Component::Normal` فقط (بشرط خلوّه من `:`)، وتتجاهل `.`، وترفض `..` والجذر والبادئات، فتبقى النتيجة محصورة داخل `base`.
-
-> **في الإنتاج:** أضف `zip::ZipFile::enclosed_name()` ورفض الروابط الرمزية (`!file.is_symlink()`)، وافتح الملفات عبر `cap-std` أو `openat2(RESOLVE_BENEATH)`.
+**ما يحدث خطوة خطوة:** تقبل الدالة المكونات الطبيعية فقط وتتجاهل `.` وترفض `..` وبادئات الأقراص، فتبقى النتيجة محصورة داخل `base`.
 
 ---
 
 ## 4. ترميز `HTML` (`escape_html_text`) ضد `XSS`
 
-تقع ثغرة **البرمجة النصية عبر المواقع (`XSS`)** عند إدراج مدخل مستخدم داخل صفحة `HTML` دون تحويل المحارف الخمسة الحساسة (`&`, `<`, `>`, `"`, `'`) إلى كيانات `HTML`؛ فيفسّرها المتصفح كوسوم شيفرة قابلة للتنفيذ.
+**المشكلة في جملة:** إدراج مدخل مستخدم داخل صفحة `HTML` دون تحويل المحارف الخمسة (`&`, `<`, `>`, `"`, `'`) يمكّن المهاجم من حقن وسوم `<script>` (**`XSS`**).
 
-**التشبيه:** ترميز كيانات `HTML` يشبه وضع علامات تنصيص حول كلام شاهد في محضر رسمي؛ فيظهر النص كما هو للقارئ دون أن يُنفَّذ كأمر للمتصفح. **حدّ التشبيه:** يحمي داخل جسم الوسوم والسمات المقتبسة، لكنه لا يحمي داخل `<script>` ولا داخل `href="javascript:..."`.
+**تشبيه حسي واضح:** ترميز كيانات `HTML` يشبه وضع علامات تنصيص حول كلام شاهد في محضر رسمي؛ فيظهر النص كما هو للقارئ دون أن يُنفَّذ كأمر للمتصفح. **حدّ التشبيه:** يحمي داخل جسم الوسوم والسمات المقتبسة، لكنه لا يحمي داخل `<script>` ولا داخل `href="javascript:..."`.
 
-إليك دالة **`escape_html_text`** التي تحوّل حمولة `XSS` حقيقية إلى نص خام غير قابل للتنفيذ:
+**كود قصير:** تحويل المحارف الخمسة الحساسة إلى كيانات `HTML` آمنة:
 
 ```rust
 fn escape_html_text(input: &str) -> String {
@@ -292,169 +236,175 @@ fn escape_html_text(input: &str) -> String {
     }
     out
 }
-assert_eq!(
-    escape_html_text(r#"<script>alert("x" & '1')</script>"#),
-    "&lt;script&gt;alert(&quot;x&quot; &amp; &#x27;1&#x27;)&lt;/script&gt;"
-);
+assert_eq!(escape_html_text("<script>'x'</script>"), "&lt;script&gt;&#x27;x&#x27;&lt;/script&gt;");
 ```
 
-**تتبّع السطور:** يحوّل `match` كل رمز خطر إلى كيانه الآمن (`&amp;` أولًا قبل `<` و`>` و`"` و`&#x27;`) فتُعرض الشيفرة كنص بريء في الصفحة.
+**ما يحدث خطوة خطوة:** يحوّل `match` كل رمز خطر إلى كيانه الآمن فتُعرض الشيفرة كنص بريء في الصفحة.
 
 ---
 
 ## 5. الترميز السياقي لسلاسل `JavaScript` داخل `<script>`
 
-**ترميز `HTML` وحده ينهار داخل وسم `<script>`**؛ لأن محلّل `HTML` يغلق الوسم فور رؤية `</script>` حتى داخل سلسلة نصية في `JavaScript`!
+**المشكلة في جملة:** ترميز `HTML` وحده ينهار داخل `<script>` لأن محلّل `HTML` يغلق الوسم فور رؤية `</script>` حتى داخل سلسلة نصية في `JavaScript`.
 
-**التشبيه:** لكل لغة «إشارات خروج» مختلفة؛ القفل الذي يمنع فتح باب الغرفة (`HTML`) لا يمنع فتح النافذة (`<script>`). **حدّ التشبيه:** الأفضل دائمًا نقل البيانات عبر سمة `data-*` أو JSON منفصل وتجنّب دمج مدخلات المستخدم داخل `<script>` قدر الإمكان.
+**تشبيه حسي واضح:** لكل لغة «إشارات خروج» مختلفة؛ القفل الذي يمنع فتح باب الغرفة (`HTML`) لا يمنع فتح النافذة (`<script>`). **حدّ التشبيه:** الأفضل دائمًا نقل البيانات عبر سمة `data-*` أو JSON منفصل بدل دمجها داخل `<script>`.
 
-نُرمّز داخل سلاسل `JavaScript` كلًا من `\` والاقتباسات و`<`/`>` (`\u003C`/`\u003E`) وفاصلَي الأسطر `\u{2028}`/`\u{2029}`:
+**كود قصير:** ترميز `<` و`>` بـ `\u003C`/`\u003E` مع `\` والاقتباسات وفاصلَي الأسطر:
 
 ```rust
-fn escape_js_script_string(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
+fn escape_js_string(input: &str) -> String {
+    input.chars().fold(String::with_capacity(input.len()), |mut out, ch| {
         match ch {
             '\\' => out.push_str(r"\\"),
             '"' => out.push_str(r#"\""#),
             '\'' => out.push_str(r"\'"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
             '<' => out.push_str(r"\u003C"),
             '>' => out.push_str(r"\u003E"),
-            '&' => out.push_str(r"\u0026"),
-            '\u{2028}' => out.push_str(r"\u2028"),
-            '\u{2029}' => out.push_str(r"\u2029"),
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => out.push_str(r"\n"),
             _ => out.push(ch),
         }
-    }
-    out
+        out
+    })
 }
-assert_eq!(
-    escape_js_script_string("</script><script>alert('x')"),
-    r"\u003C/script\u003E\u003Cscript\u003Ealert(\'x\')"
-);
+assert_eq!(escape_js_string("</script>"), r"\u003C/script\u003E");
 ```
 
-**تتبّع السطور:** استبدال `<` و`>` بـ `\u003C` و`\u003E` يمنع محلّل `HTML` من كسر وسم `<script>` بينما يقرؤها محرك `JavaScript` كنص سليم.
+**ما يحدث خطوة خطوة:** استبدال `<` و`>` بـ `\u003C` و`\u003E` يمنع محلّل `HTML` من كسر وسم `<script>` بينما يقرؤها محرك `JavaScript` كنص سليم.
 
 ---
 
-## 6. منع حقن الأوامر وتعقيم `HTML` الغني وهزيمة `ReDoS`
+## 6. منع حقن أوامر النظام (`Command Injection`) عبر `Command::arg`
 
-تتشارك ثلاث ثغرات إنتاجية المبدأ نفسه: **حقن أوامر النظام (`Command Injection`)** عبر تمرير النص إلى صدفة `sh -c`، وثغرة `Stored XSS` في المحررات الغنية، و**رفض الخدمة بالتعبيرات النمطية (`ReDoS` — Regular Expression Denial of Service)** حيث يستهلك التراجع الأسي المعالج.
+**المشكلة في جملة:** تمرير مدخل مستخدم إلى صدفة النظام (`sh -c`) يتيح للمهاجم تنفيذ أوامر اعتباطية عبر `;` أو `$(...)`، كما أن اسم ملف يبدأ بـ `-` قد يُفسَّر كخيار للبرنامج.
 
-**التشبيه:** تمرير الوسائط عبر `Command::arg` يشبه تسليم كل قطعة لموظف الأرشيف في مظروف منفصل بدل إملائها شفهيًا على وسيط قد يفسّر الفاصلة كأمر جديد. **حدّ التشبيه:** حتى بدون `sh -c` يجب إضافة `--` قبل اسم الملف لمنع تفسير اسم يبدأ بشرطة مثل `-rf` كخيار للبرنامج.
+**تشبيه حسي واضح:** تمرير الوسائط عبر `Command::arg` يشبه تسليم كل قطعة لموظف الأرشيف في مظروف منفصل بدل إملائها شفهيًا على وسيط قد يفسّر الفاصلة كأمر جديد. **حدّ التشبيه:** حتى بدون `sh -c` يجب إضافة `--` قبل اسم الملف لمنع تفسير `-rf` كخيار.
 
-نمرّر الوسائط مباشرةً لـ `Command::arg` مع `--`، ونعقّم `HTML` الغني بحزمة **`ammonia`** المبنية على `html5ever`، ونعتمد محرك **`regex`** الخطي `O(n)` بلا تراجع (`No Backtracking`):
+**كود قصير:** استدعاء البرنامج مباشرةً بوسيط `--` ثم المسار الآمن دون صدفة:
 
 ```rust
-// [خارجي: يتطلب ammonia و regex]
 use std::process::Command;
 
-fn run_pdf_info(safe_file: &std::path::Path) -> std::io::Result<std::process::Output> {
-    Command::new("/usr/bin/pdfinfo").arg("--").arg(safe_file).output()
+fn build_pdfinfo_cmd(safe_file: &std::path::Path) -> Command {
+    let mut cmd = Command::new("/usr/bin/pdfinfo");
+    cmd.arg("--").arg(safe_file);
+    cmd
 }
-fn sanitize_user_html(dirty: &str) -> String {
-    ammonia::Builder::empty().add_tags(["b", "i", "code", "p"]).clean(dirty).to_string()
-}
-fn match_linear_time(input: &str) -> bool {
-    regex::Regex::new(r"^(a+)+$").unwrap().is_match(input) // زمن خطي O(n) بلا Backtracking
-}
+
+let cmd = build_pdfinfo_cmd(std::path::Path::new("-malicious;rm -rf /"));
+assert_eq!(cmd.get_program(), "/usr/bin/pdfinfo");
 ```
 
-**تتبّع السطور:** تفصل `Command::arg` البرنامج عن وسائطه فلا تُنفَّذ `;` أو `$(...)`، وتسمح `ammonia` بالوسوم الأربعة المصرّح بها فقط، ويضمن محرك `regex` زمنًا خطيًا أمام أي مدخل خبيث.
+**ما يحدث خطوة خطوة:** تفصل `Command::arg` البرنامج عن وسائطه كمصفوفة `argv` مباشرةً، فلا تُنفَّذ `;` أو `$(...)` ولا يُفسَّر `-malicious` كخيار بعد `--`.
 
 ---
 
-## 7. فحص `Magic Bytes` ومقطع `PNG IHDR` ضد `Pixel Flood`
+## 7. تعقيم `HTML` الغني عبر `ammonia`
 
-لا يجوز الوثوق بامتداد الملف أو `Content-Type` لأن المهاجم يسمّي ملف `SVG` باسم `avatar.png`. كما أن صورة `PNG` بحجم `50 KiB` قد تعلن أبعادًا ضخمة (`65535 × 65535` ≈ `16 GiB` في الذاكرة) فتسقط الخادم بـ `OOMKilled` (**فيضان البكسلات `Pixel Flood`**).
+**المشكلة في جملة:** السماح للمستخدم بتنسيق نص غني (`<b>`, `<code>`) وتعقيمه بـ `Regex` يسقط فورًا أمام وسوم متداخلة أو غير مغلقة.
 
-**التشبيه:** فحص أبعاد الصورة قبل فك ضغطها يشبه قراءة أبعاد الأثاث على الصندوق قبل فتحه داخل غرفة صغيرة؛ إن تجاوز السقف نرفضه قبل أن يملأ الغرفة. **حدّ التشبيه:** فحص الترويسة يحمي الذاكرة من الانفجار، لكن لا بد بعدها من إعادة ترميز الصورة بحزمة `image` لتدمير ملفات `Polyglot`.
+**تشبيه حسي واضح:** `ammonia` مثل مترجم يقرأ الرسالة كاملةً ويفهم قواعد اللغة (`html5ever`) ثم يعيد كتابة الجمل المسموحة فقط على ورقة نظيفة، لا مقصًّا أعمى يقص الكلمات. **حدّ التشبيه:** حدّد قائمة بيضاء ضيّقة للوسوم عبر `Builder::empty()`.
 
-في `PNG` نتحقق من التوقيع الثماني (`\x89PNG\r\n\x1a\n`) ومقطع **`IHDR`** (`bytes[12..16]`) وطوله (`13`) ثم نقرأ العرض والارتفاع (`bytes[16..24]`) بضرب آمن (`checked_mul`):
+**كود قصير:** تعقيم `HTML` بقائمة سماح ضيّقة لأربعة وسوم فقط عبر `ammonia`:
 
 ```rust
-fn validate_png_ihdr_dimensions(
-    bytes: &[u8],
-    max_pixels: u64,
-) -> Result<(u32, u32), &'static str> {
-    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    let u32_be =
-        |o: usize| u32::from_be_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
-    if bytes.len() < 33
-        || !bytes.starts_with(&PNG_SIG)
-        || u32_be(8) != 13
-        || &bytes[12..16] != b"IHDR"
-    {
-        return Err("invalid PNG or IHDR");
-    }
+// [خارجي: يتطلب ammonia]
+fn sanitize_user_html(dirty: &str) -> String {
+    ammonia::Builder::empty()
+        .add_tags(["b", "i", "code", "p"])
+        .clean(dirty)
+        .to_string()
+}
+
+#[test]
+fn strips_script_tags() {
+    assert_eq!(sanitize_user_html("<b>hi</b><script>alert(1)</script>"), "<b>hi</b>");
+}
+```
+
+**ما يحدث خطوة خطوة:** تحلّل `ammonia` المستند بمحلّل `HTML5` حقيقي وتسقط `<script>` بالكامل مع إبقاء `<b>hi</b>` سليمًا.
+
+---
+
+## 8. هزيمة `ReDoS` بالزمن الخطي `O(n)` في حزمة `regex`
+
+**المشكلة في جملة:** محركات التعبيرات النمطية القائمة على التراجع (`Backtracking`) تنهار بـ **رفض الخدمة بالتعبيرات النمطية (`ReDoS`)** بزمن أسي `O(2^n)` أمام أنماط متداخلة مثل `^(a+)+$`.
+
+**تشبيه حسي واضح:** محرك التراجع يشبه متاهة يعود فيها الباحث من كل طريق مسدود مرارًا وتكرارًا، بينما محرك **`regex`** في Rust يمشي في كل المسارات المتاحة بالتوازي مرة واحدة فقط (`Finite Automaton`). **حدّ التشبيه:** لذلك لا تدعم حزمة `regex` المراجع الخلفية (`\1`) عن قصد؛ لأنها تكسر ضمان الزمن الخطي.
+
+**كود قصير:** مطابقة نمط متداخل بزمن خطي مضمون `O(n)` عبر `regex`:
+
+```rust
+// [خارجي: يتطلب regex]
+fn match_linear_time(input: &str) -> bool {
+    regex::Regex::new(r"^(a+)+$").unwrap().is_match(input)
+}
+
+#[test]
+fn no_catastrophic_backtracking() {
+    let evil = format!("{}!", "a".repeat(5_000));
+    assert!(!match_linear_time(&evil));
+}
+```
+
+**ما يحدث خطوة خطوة:** يبتلع المحرك 5000 حرف `a` متبوعة بـ `!` في جزء من المللي ثانية دون أي تراجع أسي.
+
+---
+
+## 9. فحص `Magic Bytes` ومقطع `PNG IHDR` ضد `Pixel Flood`
+
+**المشكلة في جملة:** الثقة بامتداد الملف تتيح رفع `SVG` باسم `avatar.png`، كما أن صورة `PNG` صغيرة قد تعلن أبعادًا ضخمة (`65535 × 65535`) تُسقط الخادم بـ `OOMKilled` (**فيضان البكسلات `Pixel Flood`**).
+
+**تشبيه حسي واضح:** فحص أبعاد الصورة قبل فك ضغطها يشبه قراءة أبعاد الأثاث على الصندوق قبل فتحه داخل غرفة صغيرة؛ إن تجاوز السقف نرفضه قبل أن يملأ الغرفة. **حدّ التشبيه:** فحص الترويسة يحمي الذاكرة، لكن لا بد بعدها من إعادة الترميز بحزمة `image` لتدمير **الملفات متعددة الصيغ (`Polyglot` — ملف يجمع صيغة صورة وشيفرة قابلة للتنفيذ)**.
+
+**كود قصير:** التحقق من توقيع `PNG` ومقطع `IHDR` وحساب `w * h` بضرب آمن (`checked_mul`):
+
+```rust
+fn check_png_ihdr(b: &[u8], max_px: u64) -> Result<(u32, u32), &'static str> {
+    let u32_be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let ok = b.len() >= 33 && b.starts_with(b"\x89PNG\r\n\x1a\n")
+        && u32_be(8) == 13 && &b[12..16] == b"IHDR";
+    if !ok { return Err("invalid PNG"); }
     let (w, h) = (u32_be(16), u32_be(20));
-    let pixels = u64::from(w).checked_mul(u64::from(h)).ok_or("overflow")?;
-    (w > 0 && h > 0 && pixels <= max_pixels)
-        .then_some((w, h))
-        .ok_or("Pixel Flood ceiling exceeded")
+    let px = u64::from(w).checked_mul(u64::from(h)).ok_or("overflow")?;
+    (w > 0 && h > 0 && px <= max_px).then_some((w, h)).ok_or("pixel flood")
 }
 let mut png = [0u8; 33];
 png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
-png[16..24].copy_from_slice(&[0, 0, 7, 0x80, 0, 0, 4, 0x38]); // 1920x1080
-assert_eq!(validate_png_ihdr_dimensions(&png, 25_000_000), Ok((1920, 1080)));
-assert!(validate_png_ihdr_dimensions(&png, 1_000_000).is_err());
+png[16..24].copy_from_slice(&[0, 0, 7, 0x80, 0, 0, 4, 0x38]);
+assert_eq!(check_png_ihdr(&png, 25_000_000), Ok((1920, 1080)));
 ```
 
-**تتبّع السطور:** يتحقق الفحص من التوقيع وطول `IHDR` ثم يحسب `w * h` باستخدام `checked_mul` ويرفض الأبعاد الصفرية أو التي تتجاوز `max_pixels`.
+**ما يحدث خطوة خطوة:** يتحقق الفحص من التوقيع وطول `IHDR` ثم يرفض الأبعاد الصفرية أو التي تتجاوز `max_px`.
 
 ---
 
-## 8. قراءة أبعاد `JPEG` من علامات بداية الإطار (`SOF`)
+## 10. قراءة أبعاد `JPEG` من علامات بداية الإطار (`SOF`)
 
-بخلاف `PNG` الذي يضع الأبعاد في موضع ثابت، يتكوّن ملف **`JPEG`** من مقاطع متتالية تبدأ بـ **`SOI`** (`0xFF 0xD8`) وتنتهي بـ **`EOI`** (`0xFF 0xD9`). كل مقطع يبدأ بعلامة `0xFF` يليها بايت نوع العلامة ثم طوله بـ `u16` (Big-Endian)؛ وتُخزَّن الأبعاد داخل علامات **بداية الإطار (`SOF` — Start of Frame)** وهي `0xC0..=0xC3` و`0xC5..=0xC7` و`0xC9..=0xCB` و`0xCD..=0xCF` (حيث الارتفاع عند الإزاحة `i + 3` والعرض عند `i + 5`).
+**المشكلة في جملة:** بخلاف `PNG`، لا تقع أبعاد `JPEG` عند إزاحة ثابتة (`b[3]`) لأن أغلب الصور الحقيقية تبدأ بمقاطع `APP0/JFIF` (`0xE0`) أو `APP1/EXIF` (`0xE1`) قبل علامة **بداية الإطار (`SOF`)**.
 
-**التشبيه:** تصفّح مقاطع `JPEG` يشبه قراءة فهرس فصول كتاب بالتخطي السريع باستخدام «عدد صفحات الفصل» حتى تصل إلى فصل «الأبعاد (`SOF`)» قبل دخول النص الخام (`SOS` `0xDA`). **حدّ التشبيه:** علامات الاستعادة (`0x01` و`0xD0..=0xD7`) لا تحمل حقل طول، فيجب تخطّيها دون قراءة طول.
+**تشبيه حسي واضح:** تصفّح مقاطع `JPEG` يشبه قراءة فهرس فصول كتاب بالتخطي السريع باستخدام «عدد صفحات الفصل» حتى تصل إلى فصل «الأبعاد (`SOF`)» قبل دخول النص الخام (`SOS` `0xDA`). **حدّ التشبيه:** علامات الاستعادة (`0x01` و`0xD0..=0xD7`) لا تحمل حقل طول فيجب تخطّيها دون قراءة طول.
+
+**كود قصير:** حلقة مسح المقاطع التي تقفز عبر `i = end` حتى تجد أول علامة `SOF` (وتجد النسخة الكاملة مع جميع علامات `SOF` في الملحق):
 
 ```rust
-fn parse_jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
-    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] {
-        return Err("invalid JPEG");
-    }
-    let mut i = 2usize;
-    while i < b.len() && b[i] == 0xFF {
-        while b.get(i) == Some(&0xFF) {
-            i += 1;
-        }
-        let m = *b.get(i).ok_or("truncated")?;
-        i += 1;
-        if matches!(m, 0x01 | 0xD0..=0xD7) {
-            continue;
-        } else if matches!(m, 0xDA | 0xD9) {
-            return Err("no SOF");
-        }
-        let len = usize::from(u16::from_be_bytes([
-            *b.get(i).ok_or("t")?,
-            *b.get(i + 1).ok_or("t")?,
-        ]));
-        let end =
-            i.checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("bad segment")?;
-        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && len >= 7 {
-            return Ok((
-                u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32,
-                u16::from_be_bytes([b[i + 3], b[i + 4]]) as u32,
-            ));
-        }
+fn jpeg_sof_dims(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
+    let (mut i, be) = (2, |k: usize| u16::from_be_bytes([b[k], b[k + 1]]) as u32);
+    while i + 3 < b.len() && b[i] == 0xFF {
+        while b.get(i) == Some(&0xFF) { i += 1; }
+        let m = *b.get(i).ok_or("eof")?;
+        let l = be(i + 1) as usize;
+        let end = (i + 1).checked_add(l).filter(|&e| l >= 2 && e <= b.len()).ok_or("len")?;
+        if matches!(m, 0xC0..=0xC3) && l >= 7 { return Ok((be(i + 6), be(i + 4))); }
         i = end;
     }
-    Err("missing JPEG SOF")
+    Err("missing SOF")
 }
-assert_eq!(
-    parse_jpeg_sof_dims(&[
-        0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 2, 0x58, 3, 0x20, 1, 1, 0x11, 0, 0xFF, 0xD9
-    ]),
-    Ok((800, 600))
-);
+let j = [0xFF, 0xD8, 0xFF, 0xE0, 0, 2, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
+assert_eq!(jpeg_sof_dims(&j), Ok((6, 4)));
 ```
 
-**تتبّع السطور:** تقفز الحلقة فوق كل مقطع عبر `i = end` حتى تجد أول علامة `SOF` قبل `SOS` (`0xDA`)، فتستخرج `(width, height)` وترفض أي ملف مبتور أو خالٍ من `SOF`.
+**ما يحدث خطوة خطوة:** تقفز الحلقة فوق `APP0`/`APP1` وغيرها عبر `i = end` حتى تعثر على أول `SOF` قبل `SOS` (`0xDA`) فتستخرج `(width, height)`.
 
 > **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا كوكيز مع `CSP: default-src 'none'; sandbox`، (5) سقف حجم ومعدل الرفع.
 
@@ -462,7 +412,7 @@ assert_eq!(
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا تتفوّق `ammonia` على تعقيم `Regex`؟** لأن `HTML` ليس لغة منتظمة؛ أي `Regex` يمكن خداعه بـ `mXSS` أو وسوم غير مغلقة، بينما تحلّل `ammonia` المستند بمحلّل `HTML5` حقيقي (`html5ever`) وتعيد تسلسل شجرة `DOM` النظيفة فقط.
+- **لماذا تتفوّق `ammonia` على تعقيم `Regex`؟** لأن `HTML` ليس لغة منتظمة؛ أي `Regex` يمكن خداعه بـ **البرمجة النصية المتحوّرة عبر المواقع (`mXSS` — Mutation XSS)** أو وسوم غير مغلقة، بينما تحلّل `ammonia` المستند بمحلّل `HTML5` حقيقي (`html5ever`) وتعيد تسلسل شجرة `DOM` النظيفة فقط.
 - **متى يتوقف ترميز كيانات `HTML` وحده؟** يحمي داخل جسم الوسم (`<div>HERE</div>`) وداخل السمات المقتبسة، لكنه **لا يحمي** داخل `href="HERE"` حيث يمرر المهاجم `javascript:alert(1)`؛ في سياق الروابط يجب فرض قائمة سماح للبروتوكولات (`https://`/`http://`/`mailto:`).
 
 ## خطأ شائع
@@ -495,56 +445,31 @@ for url in ["https://example.com", "javascript:alert(1)", "  JaVaScRiPt:alert(1)
 
 ## تحدي
 
-اكتب دالة `validate_upload(filename: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64) -> Result<(&'static str, &'static str, &'static str), &'static str>` تطبق حارس رفع ملفات سليمًا:
+اكتب دالة `validate_upload(filename: &str, bytes: &[u8], max_bytes: usize, max_pixels: u64)` تطبق حارس رفع ملفات سليمًا:
 1. ترفض الملف الفارغ أو الأكبر من `max_bytes`، وترفض أي `filename` فارغ أو يحوي `..` أو `/` أو `\` أو أحرف تحكم.
-2. تفحص `Magic Bytes` لقبول `PNG` (مقطع `IHDR`) أو `JPEG` (بتحليل علامات `SOF` التي تعلّمتها في القسم 8)، وتفرض سقف `Pixel Flood` (`0 < width * height <= max_pixels`) على **كلٍّ من `PNG` و`JPEG`**.
-3. تعيد ثلاثية `(content_type, "attachment", "nosniff")` لفرض الترويسات الأمنية.
+2. تفحص `Magic Bytes` لقبول `PNG` (مقطع `IHDR`) أو `JPEG` (**بمسح مقاطع العلامات حتى أول `SOF`**، لا القراءة من الإزاحة الثابتة `b[3]`، بحيث تنجح صورة `JPEG` حقيقية يسبقها مقطع `APP0`!).
+3. تفرض سقف `Pixel Flood` وتعيد ثلاثية `(content_type, "attachment", "nosniff")`.
 
 <details><summary>الحل المقترح</summary>
 
+هنا ماسح مقاطع `JPEG` (الذي يتخطى `APP0` بنجاح قبل `SOF`، وتجد الدالة المجمّعة الكاملة `validate_upload` للـ `PNG` و`JPEG` معًا في القسم 1 من **الملحق** أدناه):
+
 ```rust
-fn validate_upload(
-    name: &str,
-    b: &[u8],
-    max_b: usize,
-    max_px: u64,
-) -> Result<(&'static str, &'static str, &'static str), &'static str> {
-    let bad = name.is_empty()
-        || name.contains("..")
-        || name.contains(['/', '\\'])
-        || name.chars().any(char::is_control);
-    if b.is_empty() || b.len() > max_b || bad {
-        return Err("invalid size or filename");
+fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("bad"); }
+    let (mut i, be) = (2, |k: usize| u16::from_be_bytes([b[k], b[k + 1]]) as u32);
+    while i + 3 < b.len() && b[i] == 0xFF {
+        while b.get(i) == Some(&0xFF) { i += 1; }
+        let m = *b.get(i).ok_or("eof")?;
+        let l = be(i + 1) as usize;
+        let end = (i + 1).checked_add(l).filter(|&e| l >= 2 && e <= b.len()).ok_or("len")?;
+        if matches!(m, 0xC0..=0xC3) && l >= 7 { return Ok((be(i + 6), be(i + 4))); }
+        i = end;
     }
-    let u32_be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-    let (ct, w, h) = if b.starts_with(b"\x89PNG\r\n\x1a\n")
-        && b.len() >= 33
-        && &b[12..16] == b"IHDR"
-        && u32_be(8) == 13
-    {
-        ("image/png", u32_be(16), u32_be(20))
-    } else if b.starts_with(&[0xFF, 0xD8, 0xFF])
-        && b.len() >= 11
-        && matches!(b[3], 0xC0..=0xC3)
-    {
-        (
-            "image/jpeg",
-            u16::from_be_bytes([b[9], b[10]]) as u32,
-            u16::from_be_bytes([b[7], b[8]]) as u32,
-        )
-    } else {
-        return Err("disallowed magic bytes");
-    };
-    (w > 0 && h > 0 && u64::from(w).saturating_mul(u64::from(h)) <= max_px)
-        .then_some((ct, "attachment", "nosniff"))
-        .ok_or("pixel flood")
+    Err("no SOF")
 }
-let jpg = [0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 2, 0x58, 3, 0x20, 1, 1, 0x11, 0, 0xFF, 0xD9];
-assert_eq!(
-    validate_upload("p.jpg", &jpg, 4096, 25_000_000),
-    Ok(("image/jpeg", "attachment", "nosniff"))
-);
-assert!(validate_upload("../p.jpg", &jpg, 4096, 25_000_000).is_err());
+let j = [0xFF, 0xD8, 0xFF, 0xE0, 0, 2, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6];
+assert_eq!(scan_jpeg_sof(&j), Ok((6, 4)));
 ```
 
 </details>
@@ -553,15 +478,65 @@ assert!(validate_upload("../p.jpg", &jpg, 4096, 25_000_000).is_err());
 
 ## ملحق: التحصين المتقدّم للتحليل ومعالجة الوسائط (Advanced Parsing Appendix)
 
-بعد إتقان الفصل بالأنواع وفحص `Magic Bytes`/`SOF`/`IHDR` أعلاه، يجمع هذا الملحق تصنيفات الحقن المتقدمة ومخاطر خطوط معالجة الوسائط وتوافق `JSON`:
+بعد إتقان الفصل بالأنواع وفحص `Magic Bytes`/`SOF`/`IHDR` أعلاه، يجمع هذا الملحق الحل الموحد الكامل لـ `validate_upload` وتصنيفات الحقن المتقدمة ومخاطر خطوط معالجة الوسائط وتوافق `JSON`:
 
-### 1. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة
+### 1. التنفيذ الموحد الكامل لـ `validate_upload` مع مسح `JPEG` (`APP0` + `SOF`) و`PNG IHDR`
+
+تمسح الدالة التالية مقاطع `JPEG` حتى أول علامة `SOF` (فتقبل صورة `JPEG` حقيقية مسبوقة بمقطع `APP0` `0xFF 0xE0` وترفض `Pixel Flood` وأسماء الملفات المخالفة):
+
+```rust
+fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
+    if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
+    let mut i = 2usize;
+    while i < b.len() && b[i] == 0xFF {
+        while b.get(i) == Some(&0xFF) { i += 1; }
+        let m = *b.get(i).ok_or("eof")?;
+        i += 1;
+        if matches!(m, 0x01 | 0xD0..=0xD7) { continue; }
+        if matches!(m, 0xDA | 0xD9) { return Err("no SOF"); }
+        let hdr = b.get(i..i + 2).ok_or("eof")?;
+        let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
+        let end = i.checked_add(len).filter(|&e| len >= 2 && e <= b.len()).ok_or("bad len")?;
+        if matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && len >= 7 {
+            let h = u16::from_be_bytes([b[i + 3], b[i + 4]]) as u32;
+            return Ok((u16::from_be_bytes([b[i + 5], b[i + 6]]) as u32, h));
+        }
+        i = end;
+    }
+    Err("missing SOF")
+}
+fn validate_upload(
+    name: &str, b: &[u8], max_b: usize, max_px: u64,
+) -> Result<(&'static str, &'static str, &'static str), &'static str> {
+    let bad = name.is_empty() || name.contains("..") || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control);
+    if b.is_empty() || b.len() > max_b || bad { return Err("bad meta"); }
+    let u32_be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let (ct, w, h) = if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() >= 33
+        && &b[12..16] == b"IHDR" && u32_be(8) == 13
+    {
+        ("image/png", u32_be(16), u32_be(20))
+    } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        let (w, h) = parse_jpeg_sof(b)?;
+        ("image/jpeg", w, h)
+    } else { return Err("disallowed magic bytes"); };
+    (w > 0 && h > 0 && u64::from(w).saturating_mul(u64::from(h)) <= max_px)
+        .then_some((ct, "attachment", "nosniff")).ok_or("pixel flood")
+}
+let jpg = [
+    0xFF, 0xD8, 0xFF, 0xE0, 0, 6, b'J', b'F', b'I', b'F',
+    0xFF, 0xC0, 0, 11, 8, 2, 0x58, 3, 0x20, 1, 1, 0x11, 0, 0xFF, 0xD9,
+];
+assert!(validate_upload("p.jpg", &jpg, 4096, 25_000_000).is_ok());
+```
+
+### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة
 
 - **أنواع `SQLi`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و **`Second-Order SQLi`** (حيث تُقرأ قيمة من قاعدتك نفسها وتُدمج في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى DTO صارم لرفض كائنات `$ne`/`$gt`.
 - **حقن قوالب الخادم (`SSTI` — Server-Side Template Injection) وكيانات XML الخارجية (`XXE`):** لا تمرّر مدخل المستخدم كسلسلة قالب خادم أبدًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية و`DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
-- **`XSS` المتقدّم:** استخدم **`Strict CSP`** مبنيًا على `nonce-<CSPRNG>` و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **`SRI`** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
+- **`XSS` المتقدّم:** استخدم **`Strict CSP`** مبنيًا على `nonce` عشوائي مولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)** و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **`SRI`** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
 
-### 2. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`
+### 3. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`
 
 - **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لـ `SSRF`/`LFI`/`RCE`؛ فضّل حزم Rust النقية (`image`, `lopdf`) أو شغّل الأداة في حاوية معزولة بلا شبكة (`network: none`) ومقيّدة بـ `seccomp`/`Landlock`.
 - **توافق `JSON` وحقن `CRLF`/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):

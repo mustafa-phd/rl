@@ -4,7 +4,7 @@
 
 لذلك نعتمد على **مكدّس دفاع متعدد الطبقات**: ترويسة `Sec-Fetch-Site` بقائمة سماح مغلقة + مطابقة `Origin` + رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + سمة `SameSite` + سياسة **`CORS` (`Cross-Origin Resource Sharing`)** صارمة + حظر التأطير (**`Clickjacking`**).
 
-**خريطة الدرس:** هجوم `CSRF` عمليًا على خادم `Axum` وإغلاقه بـ `Sec-Fetch-Site` و`Origin` ← بوابة `Fetch Metadata` المغلقة ← مدة الحياة `'a` وحارس `CsrfGuard<'a, M: MacVerifier>` مع `frame_csrf_payload` ← التنفيذ الإنتاجي (`Hmac<Sha256>` و`CorsLayer`) ← أنماط هجوم `CSRF` السبعة و`CSWSH` ← أنماط الرموز و`CorsCredentialsMode` ← ملحق التحصين المتقدّم ضد هجمات المتصفح العابرة للأصول.
+**خريطة الدرس:** هجوم `CSRF` عمليًا على خادم `Axum` وإغلاقه ← بوابة `Fetch Metadata` المغلقة ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول ← التوقيع الإنتاجي بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة ← تشريح أنماط `CSRF` و`CSWSH` ← أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم.
 
 - **الحزمة المرجعية والمختبر:** راجع `CsrfTokenManager` وسياسة `Fetch Metadata` و`CORS` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) و[`authority-primitives`](../examples/authority-primitives/)، وطبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -16,15 +16,10 @@
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{
-    Router,
-    http::{HeaderMap, StatusCode},
-    routing::post,
-};
+use axum::{Router, http::{HeaderMap, StatusCode}, routing::post};
 
 async fn transfer(h: HeaderMap) -> StatusCode {
-    let has_cookie = h.get("cookie").is_some();
-    if has_cookie { StatusCode::OK } else { StatusCode::UNAUTHORIZED } // ثغرة: يقبل cross-site!
+    if h.get("cookie").is_some() { StatusCode::OK } else { StatusCode::UNAUTHORIZED }
 }
 
 #[tokio::main]
@@ -48,30 +43,23 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
 
-نجح الهجوم لأن المتصفح يرسل الكوكي مع الطلبات العابرة للمواقع افتراضيًا، والخادم لم يتحقق من مصدر الطلب. نحافظ أولًا على فحص وجود كوكي الجلسة (`401 Unauthorized` عند غيابه)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
+نحافظ على فحص الكوكي (`401`)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و**`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
-use axum::{
-    Router,
-    http::{HeaderMap, StatusCode},
-    routing::post,
-};
+use axum::{Router, http::{HeaderMap, StatusCode}, routing::post};
 async fn transfer(h: HeaderMap) -> StatusCode {
-    if h.get("cookie").is_none() {
-        return StatusCode::UNAUTHORIZED;
-    }
-    let header = |key| h.get(key).and_then(|v| v.to_str().ok());
-    match (header("sec-fetch-site"), header("origin")) {
+    if h.get("cookie").is_none() { return StatusCode::UNAUTHORIZED; }
+    let g = |k| h.get(k).and_then(|v| v.to_str().ok());
+    let ok = matches!((g("sec-fetch-site"), g("origin")),
         (Some("same-origin"), None | Some("https://app.example.com"))
-        | (Some("none") | None, Some("https://app.example.com")) => StatusCode::OK,
-        _ => StatusCode::FORBIDDEN,
-    }
+        | (Some("none") | None, Some("https://app.example.com")));
+    if ok { StatusCode::OK } else { StatusCode::FORBIDDEN }
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    axum::serve(listener, Router::new().route("/transfer", post(transfer))).await
+    let app = Router::new().route("/transfer", post(transfer));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
@@ -93,15 +81,15 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 # HTTP/1.1 200 OK
 ```
 
-الآن وقد رأينا البوابة الأولى عاملةً على `HTTP`، لنختبرها كدالة صافية ثم نضيف طبقة التوقيع التشفيري المربوط بالجلسة ضد اختطاف النطاقات الفرعية.
-
 ---
 
 ## 1. بوابة `Fetch Metadata` وفشلها المغلق (`Fail-Closed`)
 
-تُرسل المتصفحات الحديثة ترويسة محمية لا تستطيع `JavaScript` تزويرها هي **`Sec-Fetch-Site`** (`same-origin` / `same-site` / `cross-site` / `none`). في الطلبات المغيِّرة للحالة (`POST`/`PUT`/`DELETE`) نعتمد **قائمة سماح مغلقة**: نقبل `same-origin`، ونُحوّل `none` أو غياب الترويسة إلزاميًا إلى مطابقة `Origin` حرفيًا، ونرفض كل ما سواهما بما في ذلك `same-site` (النطاقات الفرعية):
+**المشكلة في جملة:** قبول الطلبات المغيِّرة للحالة (`POST`/`PUT`/`DELETE`) القادمة بـ `Sec-Fetch-Site: cross-site` أو `same-site` (النطاقات الفرعية) يفتح باب `CSRF` حتى مع الكوكيز.
 
-**التشبيه:** `Sec-Fetch-Site` تشبه ختم «بريد داخلي» يضعه ساعي البريد الرسمي (المتصفح) ولا يستطيع المرسل تعديله؛ فإذا جاءت رسالة تحويل مالي بختم «بريد خارجي» (`cross-site`) تُرفض فورًا. **حدّ التشبيه:** العملاء القدامى قد لا يرسلون الترويسة، لذلك نحوّل حالة `None` إلى مطابقة `Origin` حرفيًا.
+**تشبيه حسي واضح:** `Sec-Fetch-Site` تشبه ختم «بريد داخلي» يضعه ساعي البريد الرسمي (المتصفح) ولا تستطيع `JavaScript` تعديله؛ فإذا جاءت رسالة تحويل مالي بختم «بريد خارجي» (`cross-site`) تُرفض فورًا. **حدّ التشبيه:** العملاء القدامى قد لا يرسلون الترويسة، لذلك نحوّل حالة `None` إلى مطابقة `Origin` حرفيًا.
+
+**كود قصير:** بوابة قائمة سماح مغلقة تقبل `same-origin` فقط، وتُلزم `none`/`None` بأصل مطابق حرفيًا:
 
 ```rust
 fn allow_mutating_fetch(site: Option<&str>, origin: Option<&str>, allowed: &str) -> bool {
@@ -114,29 +102,21 @@ fn allow_mutating_fetch(site: Option<&str>, origin: Option<&str>, allowed: &str)
 let app = "https://app.example.com";
 assert!(allow_mutating_fetch(Some("same-origin"), Some(app), app));
 assert!(!allow_mutating_fetch(Some("same-site"), Some(app), app));
-assert!(
-    !allow_mutating_fetch(Some("none"), None, app)
-        && allow_mutating_fetch(Some("none"), Some(app), app)
-);
-println!("Fetch Metadata fail-closed gate verified");
-// Fetch Metadata fail-closed gate verified
+assert!(!allow_mutating_fetch(Some("none"), None, app));
+assert!(allow_mutating_fetch(Some("none"), Some(app), app));
 ```
 
-**تتبّع السطور:** تقبل الدالة `same-origin` فقط، وتُلزم `none`/`None` بأصل مطابق حرفيًا، وترفض `same-site` و`cross-site` وأي قيمة مجهولة.
+**ما يحدث خطوة خطوة:** ترفض الدالة `same-site` و`cross-site` وغياب `Origin` عند `none`، فلا يعبر إلا طلب موثّق الأصل.
 
 ---
 
-## مثال عملي: حارس `CsrfGuard<'a, M: MacVerifier>` والتأطير المسبوق بالطول
+## 2. مثال عملي: حارس `CsrfGuard<'a, M: MacVerifier>` والتأطير المسبوق بالطول
 
-المقارنة الساذجة بين الكوكي وترويسة `X-CSRF-Token` تسقط أمام **`Subdomain Cookie Tossing`**: يستطيع نطاق فرعي مخترَق (`blog.example.com`) زرع كوكي متطابق مع الترويسة (`evil.00`) وتجاوز التحقق!
+**المشكلة في جملة:** المقارنة الساذجة بين الكوكي والترويسة تسقط أمام **`Subdomain Cookie Tossing`**، كما أن دمج `session_id` و`nonce` بفاصل `|` يسمح بتصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`.
 
-**التشبيه:** الرمز الموقّع بـ `HMAC` المربوط بالجلسة يشبه شيكًا ممهورًا بختم البنك السري ومكتوبًا عليه رقم حساب العميل؛ حتى لو طبع محتال نسختين متطابقتين من ورقة عادية، لا يستطيع تقليد ختم البنك المرتبط برقم الجلسة. **حدّ التشبيه:** تنهار الحماية إذا وُجدت ثغرة `XSS` على الأصل نفسه لأن الشيفرة تقرأ الرمز.
+**تشبيه حسي واضح:** الرمز الموقّع بـ `HMAC` المربوط بالجلسة يشبه شيكًا ممهورًا بختم البنك السري ومكتوبًا عليه رقم حساب العميل؛ حتى لو طبع محتال نسختين متطابقتين من ورقة عادية، لا يستطيع تقليد ختم البنك المرتبط برقم الجلسة. **حدّ التشبيه:** تنهار الحماية إذا وُجدت ثغرة `XSS` على الأصل نفسه لأن الشيفرة تقرأ الرمز.
 
-قبل قراءة الشيفرة، لاحظ معامِلَي النوع في **`CsrfGuard<'a, M: MacVerifier>`**:
-- **مدة الحياة `'a`:** تعني أن `allowed_origin: &'a str` يستعير النص المسموح به دون نسخ (`Zero-Copy`).
-- **المعامل العام `M: MacVerifier`:** يفصل منطق البوابات عن محرك التوقيع (`StubHmac` للاختبار، و`Hmac<Sha256>` للإنتاج).
-
-الخطوة الأولى: تأطير `session_id` و`nonce` بطول `8` بايت (`u64::to_be_bytes`) لمنع تصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`:
+**كود قصير:** أولًا، تأطير `session_id` و`nonce` بطول `8` بايت (`u64::to_be_bytes`) لمنع تصادم الحدود:
 
 ```rust
 fn frame_csrf_payload(session_id: &str, nonce: &str) -> Vec<u8> {
@@ -147,100 +127,88 @@ fn frame_csrf_payload(session_id: &str, nonce: &str) -> Vec<u8> {
 assert_ne!(frame_csrf_payload("a|b", "c"), frame_csrf_payload("a", "b|c"));
 ```
 
-**تتبّع السطور:** إسباق كل حقل بطوله الدقيق يزيل أي التباس عند دمج السلسلتين قبل حساب `HMAC`.
+**ما يحدث خطوة خطوة:** إسباق كل حقل بطوله الدقيق يزيل أي التباس عند دمج السلسلتين قبل حساب `HMAC`.
 
-الخطوة الثانية: تعريف `trait MacVerifier` وبناء `CsrfGuard<'a, M>` لإصدار الرموز مع رفض `nonce` الفارغ أو المحتوي على نقطة `.`:
+ثانيًا، حارس **`CsrfGuard<'a, M: MacVerifier>`** (بمدة الحياة `'a` للأصل المستعار دون نسخ، ومعامل `M` لفصل محرك التوقيع) يستخدم **التأطير المسبوق بالطول نفسه** داخل `issue` لا فاصل `|`:
 
 ```rust
-trait MacVerifier {
-    fn sign(&self, framed: &[u8]) -> String;
-}
+trait MacVerifier { fn sign(&self, framed: &[u8]) -> String; }
 struct StubHmac;
-impl MacVerifier for StubHmac {
-    fn sign(&self, framed: &[u8]) -> String {
-        format!("{framed:02x?}")
-    }
-}
-struct CsrfGuard<'a, M: MacVerifier> {
-    allowed_origin: &'a str,
-    mac: M,
-}
+impl MacVerifier for StubHmac { fn sign(&self, f: &[u8]) -> String { format!("{f:02x?}") } }
+struct CsrfGuard<'a, M: MacVerifier> { allowed_origin: &'a str, mac: M }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
-    fn issue(&self, session_id: &str, nonce: &str) -> Result<String, &'static str> {
-        let valid = !nonce.is_empty() && !nonce.contains('.');
-        let payload = [session_id.as_bytes(), b"|", nonce.as_bytes()].concat();
-        valid.then(|| format!("{nonce}.{}", self.mac.sign(&payload))).ok_or("invalid nonce")
+    fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
+        if nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
+        let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
+        let tag = self.mac.sign(&[&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat());
+        Ok(format!("{nonce}.{tag}"))
     }
 }
-let guard = CsrfGuard { allowed_origin: "https://app.example.com", mac: StubHmac };
-assert!(guard.issue("sess-1", "").is_err() && guard.issue("sess-1", "a.b").is_err());
-assert!(
-    guard.issue("sess-1", "n123").unwrap().starts_with("n123.")
-        && guard.allowed_origin.starts_with("https://")
-);
+let g = CsrfGuard { allowed_origin: "https://app.example.com", mac: StubHmac };
+assert!(!g.allowed_origin.is_empty() && g.issue("a|b", "c") != g.issue("a", "b|c"));
 ```
 
-**تتبّع السطور:** يمنع `issue` وجود `.` في `nonce` حتى لا يفسد تقسيم `nonce.tag` عند التحقق لاحقًا.
+**ما يحدث خطوة خطوة:** يرفض `issue` أي `nonce` فارغ أو يحتوي `.`، ويوقّع على الحمولة المسبوقة بالطول `framed` فيستحيل تصادم `("a|b", "c")` مع `("a", "b|c")`.
 
-الخطوة الثالثة: التحقق الكامل في `verify_csrf_mac` بمقارنة ثابتة الزمن بين الكوكي والترويسة ثم مطابقة وسم `MAC` للجلسة نفسها:
+ثالثًا، التحقق في `verify_csrf_mac` بمقارنة ثابتة الزمن بين الكوكي والترويسة ثم مطابقة وسم `MAC` للجلسة نفسها:
 
 ```rust
-fn ct_eq(left: &[u8], right: &[u8]) -> bool {
-    let diff =
-        left.iter().zip(right).fold(0u8, |acc, (&a, &b)| acc | std::hint::black_box(a ^ b));
-    left.len() == right.len() && std::hint::black_box(diff) == 0
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    let d = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | std::hint::black_box(x ^ y));
+    a.len() == b.len() && std::hint::black_box(d) == 0
 }
-fn verify_csrf_mac(
-    session_id: &str,
-    cookie: &str,
-    header: &str,
-    sign: fn(&str, &str) -> String,
-) -> Result<(), &'static str> {
-    if !ct_eq(cookie.as_bytes(), header.as_bytes()) {
-        return Err("token mismatch");
-    }
-    let (nonce, tag) = header.split_once('.').ok_or("malformed token")?;
-    let expected = sign(session_id, nonce);
-    (!nonce.is_empty() && ct_eq(expected.as_bytes(), tag.as_bytes()))
-        .then_some(())
-        .ok_or("invalid MAC")
+fn verify_csrf(sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String) -> bool {
+    if !ct_eq(ck.as_bytes(), hdr.as_bytes()) { return false; }
+    let Some((nonce, tag)) = hdr.split_once('.') else { return false };
+    !nonce.is_empty() && ct_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
 }
-let sign = |sid: &str, nonce: &str| format!("{sid}:{nonce}:sig");
-let token = format!("n123.{}", sign("sess-victim", "n123"));
-assert_eq!(verify_csrf_mac("sess-victim", &token, &token, sign), Ok(()));
-assert_eq!(verify_csrf_mac("sess-victim", "e.0", "e.0", sign), Err("invalid MAC"));
-assert_eq!(verify_csrf_mac("sess-other", &token, &token, sign), Err("invalid MAC"));
+let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
+let tok = format!("n1.{}", sign("s1", "n1"));
+assert!(verify_csrf("s1", &tok, &tok, sign) && !verify_csrf("s2", &tok, &tok, sign));
 ```
 
-**تتبّع السطور:** حتى لو طابق المهاجم الكوكي والترويسة (`"e.0"` و`"e.0"`) عبر نطاق فرعي، يفشل توقيع `MAC`؛ كما يفشل إعادة استخدام رمز جلسة أخرى.
+**ما يحدث خطوة خطوة:** حتى لو زرع نطاق فرعي كوكي وترويسة متطابقين، يفشل توقيع `MAC`؛ كما يفشل إعادة استخدام رمز جلسة أخرى.
 
 ---
 
-## 3. التنفيذ الإنتاجي: `Hmac<Sha256>` مع `subtle` وطبقة `CorsLayer`
+## 3. التوقيع الإنتاجي: `Hmac<Sha256>` مع `subtle::ConstantTimeEq`
 
-في الإنتاج، نُثبّت توقيع **`Hmac<Sha256>`** المسبوق بالطول (`u64::to_be_bytes`) مع مقارنة ثابتة الزمن عبر **`subtle::ConstantTimeEq`** (كما في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
+**المشكلة في جملة:** استخدام توقيع توضيحي أو مقارنة `==` عادية في الإنتاج يعرّض رموز `CSRF` للتزوير وقنوات التوقيت الجانبية.
+
+**تشبيه حسي واضح:** استبدال `StubHmac` بـ `Hmac<Sha256>` و`subtle` يشبه استبدال قفل تدريبي بلاستيكي بقفل فولاذي معتمد دوليًا قبل افتتاح الخزنة للجمهور. **حدّ التشبيه:** يجب حفظ مفتاح `secret` خارج الشيفرة المصدرية وتدويره دوريًا.
+
+**كود قصير:** توقيع `HMAC-SHA256` مسبوق بالطول مع مقارنة ثابتة الزمن عبر `subtle` (كما في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
 
 ```rust
 // [خارجي: يتطلب hmac و sha2 و subtle]
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-type HmacSha256 = Hmac<Sha256>;
 
 fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
-    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key size");
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("valid key");
     for part in [session_id.as_bytes(), nonce.as_bytes()] {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }
     mac.finalize().into_bytes().to_vec()
 }
-fn verify_hmac_ct(expected: &[u8], provided: &[u8]) -> bool {
-    expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
-}
+fn verify_hmac_ct(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && bool::from(a.ct_eq(b)) }
 ```
 
-وعلى طبقة **`CORS`** في `tower-http`، القاعدة الحاسمة مع `allow_credentials(true)` هي تثبيت أصل صريح واحد — لا عكس ديناميكي لـ `Origin` ولا قبول لـ `"null"` أبدًا:
+**ما يحدث خطوة خطوة:** يسبق كل جزء بطوله كـ `u64` Big-Endian قبل تحديث `Hmac::<Sha256>`، ثم تقارن `verify_hmac_ct` الوسم بزمن ثابت.
+
+---
+
+## 4. طبقة `CorsLayer` الصارمة في `tower-http`
+
+**المشكلة في جملة:** عكس ترويسة `Origin` ديناميكيًا أو قبول `Origin: null` مع `allow_credentials(true)` يتيح لأي موقع خبيث قراءة استجابات الـ API المصادَقة باسم الضحية.
+
+**تشبيه حسي واضح:** `CorsLayer` مثل قائمة ضيوف مكتوبة بالحبر الدائم على باب القاعة: إذا كتبتَ اسمًا واحدًا صريحًا (`https://app.example.com`) لا يدخل غيره، أما إذا قلت للحارس «اسمح لكل من ينادي باسمه» فقد فتحت القاعة للجميع! **حدّ التشبيه:** `CORS` يحمي قراءة الاستجابة في المتصفح ولا يمنع إرسال الطلب نفسه؛ لذا لا يغني عن حماية `CSRF`.
+
+**صياغة Rust قبل استخدامها — `::<T>` (Turbofish):** في السطر `"https://app.example.com".parse::<HeaderValue>()` نكتب `::<HeaderValue>` لإخبار الدالة العامة `parse` بالنوع المستهدف تحويل النص إليه.
+
+**كود قصير:** تثبيت أصل صريح واحد مع `allow_credentials(true)` في `tower-http`:
 
 ```rust
 // [خارجي: يتطلب axum و tower_http = { version = "0.6", features = ["cors"] }]
@@ -259,9 +227,11 @@ fn strict_cors_layer() -> CorsLayer {
 }
 ```
 
+**ما يحدث خطوة خطوة:** يقبل الخادم أصلًا واحدًا صريحًا ويقيّد الطرق والترويسات المسموحة مع إضافة `Vary: Origin` تلقائيًا.
+
 ### خطأ قريب (`Near-Miss`): تمرير ترويسة `Origin` خام قبل التحقق منها
 
-لا يفرض المتصفح سياسة `Same-Origin` على مصافحات `WebSocket` أو قنوات البث (`SSE`). عندما تشترط دالة قبول القناة نوعًا مُتحقَّقًا منه مثل **`TrustedSseOrigin`**، يمنع المترجم تمرير `String` خام بخطأ **`E0308`**:
+لا يفرض المتصفح سياسة `Same-Origin` على مصافحات `WebSocket` أو قنوات `SSE`. عندما تشترط دالة القبول نوعًا موثَّقًا مثل **`TrustedSseOrigin`**، يمنع المترجم تمرير `String` خام بخطأ **`E0308`**:
 
 ```rust
 struct TrustedSseOrigin(String); // يُبنى فقط عبر دالة تحقق صارمة من قائمة السماح
@@ -277,7 +247,7 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 
 ---
 
-## 4. تشريح أنماط هجوم `CSRF` السبعة و`CSWSH`
+## 5. تشريح أنماط هجوم `CSRF` السبعة و`CSWSH`
 
 | نمط الهجوم | كيف ينفّذه المهاجم؟ | الدفاع الحاسم |
 | --- | --- | --- |
@@ -291,12 +261,13 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 
 ---
 
-## 5. أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` الصريح
+## 6. أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` الصريح
 
-- **`Synchronizer Token`:** الأقوى للتطبيقات ذات الجلسات الخادمية (`SSR`/`BFF`)؛ يُحفظ رمز `256-bit CSPRNG` في حالة الجلسة.
-- **`Naive Double-Submit Cookie`:** **ينهار أمام `Subdomain Cookie Tossing`**؛ لا تستخدمه بلا توقيع.
-- **`HMAC-Signed Session-Bound Double-Submit` (توصية OWASP):** الأمثل للخدمات عديمة الحالة مع بادئة `__Host-` للكوكي (`__Host-csrf=...; Secure; Path=/` بلا `Domain`).
-- **تجنّب `bool` الملتبس في `CORS`:** بدل تمرير علم منطقي غامض (`true`/`false`)، تعتمد `validate_cors_policy_with_mode` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) التعداد الصريح **`CorsCredentialsMode`** الذي يرفض البدل `*` مع `AllowCredentials` ويرفض `Origin: null` دائمًا:
+**المشكلة في جملة:** اختيار نمط `CSRF` غير موقّع يسقط أمام النطاقات الفرعية، كما أن تمرير `bool` غامض لخيار اعتماد `CORS` (`allow_credentials`) يسهّل الجمع الكارثي بين البدل `*` والاعتماد.
+
+**تشبيه حسي واضح:** استبدال `bool` بتعداد `CorsCredentialsMode::{DisallowCredentials, AllowCredentials}` يشبه استبدال مفتاح كهربائي غير موسوم بزرّين مكتوب على كل منهما وظيفته بخط عريض، فلا يضغط المهندس الزر الخطأ سهوًا. **حدّ التشبيه:** للتطبيقات ذات الجلسات الخادمية (`SSR` أو **الواجهة الخلفية المخصّصة للواجهة الأمامية `BFF` — Backend-for-Frontend**) يُفضّل **`Synchronizer Token`** المولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`256-bit CSPRNG`)**، وللخدمات عديمة الحالة يُفضّل **`HMAC-Signed Session-Bound Double-Submit`** مع بادئة `__Host-` للكوكي.
+
+**كود قصير:** استخدام التعداد الصريح **`CorsCredentialsMode`** لمنع البدل `*` مع الاعتماد (كما في `validate_cors_policy_with_mode` داخل [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -314,6 +285,8 @@ assert!(!allow_wildcard(CorsCredentialsMode::AllowCredentials));
 println!("CorsCredentialsMode policy verified");
 // CorsCredentialsMode policy verified
 ```
+
+**ما يحدث خطوة خطوة:** يوضح التعداد نية المستدعي في كل استدعاء ويحظر `*` فورًا عند `AllowCredentials`.
 
 ---
 
@@ -355,53 +328,27 @@ for candidate in [
 
 ## تحدي
 
-اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, kind: EndpointKind) -> Result<(), &'static str>` باستخدام التعداد الصريح `enum EndpointKind { Form, JsonApi }` (بدل `bool` غامض) بحيث:
-1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء الصريحة (`"same-origin" | "none"`) عند وجود الترويسة.
-2. إذا كان `kind == EndpointKind::JsonApi`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (قبل `;` بعد التطبيع) القيمة `"application/json"` مطابقةً تامةً لمنع **`JSON CSRF`**.
+اكتب دالة `validate_request(origin: Option<&str>, sec_fetch_site: Option<&str>, content_type: Option<&str>, kind: EndpointKind) -> Result<(), &'static str>` باستخدام التعداد الصريح `enum EndpointKind { Form, JsonApi }` بحيث:
+1. ترفض أي طلب لا يطابق فيه `origin` الأصل `"https://app.example.com"` أو يحمل `sec_fetch_site` بقيمة خارج القائمة البيضاء (`"same-origin" | "none"`) عند وجود الترويسة.
+2. إذا كان `kind == EndpointKind::JsonApi`، ترفض أي `content_type` لا يطابق فيه نوع الوسائط (قبل `;` بعد التطبيع) القيمة `"application/json"` لمنع **`JSON CSRF`**.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum EndpointKind {
-    Form,
-    JsonApi,
-}
+enum EndpointKind { Form, JsonApi }
 fn validate_request(
-    origin: Option<&str>,
-    sec_fetch_site: Option<&str>,
-    content_type: Option<&str>,
-    kind: EndpointKind,
+    origin: Option<&str>, site: Option<&str>, ct: Option<&str>, kind: EndpointKind,
 ) -> Result<(), &'static str> {
-    if sec_fetch_site.is_some_and(|site| !matches!(site, "same-origin" | "none")) {
-        return Err("blocked fetch metadata");
-    }
-    if origin != Some("https://app.example.com") {
-        return Err("blocked untrusted origin");
-    }
-    if kind == EndpointKind::JsonApi {
-        let media = content_type.unwrap_or("").to_ascii_lowercase();
-        if media.split(';').next().unwrap_or("").trim() != "application/json" {
-            return Err("blocked non-json content-type");
-        }
-    }
-    Ok(())
+    if site.is_some_and(|s| !matches!(s, "same-origin" | "none")) { return Err("bad site"); }
+    if origin != Some("https://app.example.com") { return Err("bad origin"); }
+    let m = ct.unwrap_or("").split(';').next().unwrap_or("").trim();
+    let ok = kind == EndpointKind::Form || m.eq_ignore_ascii_case("application/json");
+    ok.then_some(()).ok_or("non-json")
 }
-let app = Some("https://app.example.com");
-assert!(validate_request(app, Some("same-origin"), None, EndpointKind::Form).is_ok());
-assert!(
-    validate_request(app, Some("same-origin"), Some("text/plain"), EndpointKind::JsonApi)
-        .is_err()
-);
-assert!(
-    validate_request(
-        app,
-        Some("same-origin"),
-        Some("application/json; charset=utf-8"),
-        EndpointKind::JsonApi
-    )
-    .is_ok()
-);
+let (a, s) = (Some("https://app.example.com"), Some("same-origin"));
+assert!(validate_request(a, s, None, EndpointKind::Form).is_ok());
+assert!(validate_request(a, s, Some("text/plain"), EndpointKind::JsonApi).is_err());
 ```
 
 </details>
@@ -421,7 +368,7 @@ assert!(
 
 - **`XS-Leaks` وترويسات العزل:** فعّل ثلاثية **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)**، و **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)**، و **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** لمنع تسريب المعلومات عبر القنوات الجانبية.
 - **`postMessage` و`Reverse Tabnabbing`:** مرّر أصلًا صريحًا في `targetOrigin` وافحص `event.origin` حرفيًا في أول سطر؛ وأضف `rel="noopener noreferrer"` على كل رابط `target="_blank"` مع `COOP: same-origin`.
-- **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH`):** لا تثق بالاستماع على `127.0.0.1` وحده؛ فأي صفحة ويب يزورها المستخدم تستطيع فتح اتصال `WebSocket` نحو `ws://127.0.0.1` (لأن المتصفح لا يفرض `Same-Origin` على مصافحة `WebSocket`). افرض فحص `Origin` و`Host` الصارم مع رمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
+- **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH`):** لا تثق بالاستماع على `127.0.0.1` وحده؛ فأي صفحة ويب يزورها المستخدم تستطيع فتح اتصال `WebSocket` نحو `ws://127.0.0.1`. افرض فحص `Origin` و`Host` الصارم مع رمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
 
 ### 3. أنماط الفشل الإنتاجية في `CORS` و`SameSite` وترويسات العزل
 
@@ -438,4 +385,4 @@ assert!(
 - طبّق **قائمة سماح مغلقة** لـ `Sec-Fetch-Site` + مطابقة حرفية لـ `Origin` + اشتراط `Content-Type: application/json` (ضد `JSON CSRF`) + فحص `Origin` عند مصافحة `WebSocket` (ضد `CSWSH`).
 - احمِ ضد **Clickjacking** بـ `CSP: frame-ancestors 'none'` و`X-Frame-Options: DENY`، ولا تعكس `Origin` مع `Allow-Credentials: true`، وارفض `Origin: null` دائمًا.
 
-**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html)، [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf)، [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/)، [XS-Leaks Wiki](https://xsleaks.dev/)، [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy)، [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [OWASP CSRF Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Request_Forgery_Prevention_Cheat_Sheet.html)، [OWASP Clickjacking Defense Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Clickjacking_Defense_Cheat_Sheet.html)، [PortSwigger CSRF, CORS, Clickjacking & WebSockets Labs](https://portswigger.net/web-security/csrf)، [W3C Fetch Metadata Request Headers](https://w3c.github.io/webappsec-fetch-metadata/)، [XS-Leaks Wiki](https://xsleaks.dev/)، [MDN `Cross-Origin-Opener-Policy` & Isolation Headers](https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy)، [MDN `Window.postMessage()` Security Concerns](https://developer.mozilla.org/en-US/docs/Web/API/Window/postMessage#security_concerns)، [RFC 6265bis — Cookies & SameSite](https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis)، [`docs.rs/hmac`](https://docs.rs/hmac/) | **السابق:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات](02-authorization-idor-and-data-exposure.md) | **التالي:** [6.4 الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `Deserialization` & `ReDoS`)](04-injection-xss-file-upload-and-parsing.md) | **الدليل:** [دليل المستوى](./README.md)
