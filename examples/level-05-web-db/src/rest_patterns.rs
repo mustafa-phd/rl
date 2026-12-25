@@ -279,48 +279,65 @@ impl IdempotencyStore {
     }
 }
 
+/// قوة وسم الكيان (`ETag`) وفق RFC 9110 §8.8.3 لمنع التباس القيم المنطقية عند حدّ التزامن.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EntityTagStrength {
+    /// وسم قوي (`"v1"`): يتطلب تطابقًا بايت-ببايت ويصلح لـ `If-Match`.
+    Strong,
+    /// وسم ضعيف (`W/"v1"`): يدل على تكافؤ دلالي ويصلح لـ `If-None-Match` فقط.
+    Weak,
+}
+
 /// وسم كيان HTTP (`ETag`) وفق RFC 9110 §8.8.3 (قوي `"v1"` أو ضعيف `W/"v1"`).
 ///
 /// الحقول خاصة لمنع تجاوز التحقق من بايتات `etagc` (مثل علامات الاقتباس الداخلية أو حقن CRLF):
 ///
 /// ```compile_fail,E0451
-/// use level_05_web_db::rest_patterns::EntityTag;
+/// use level_05_web_db::rest_patterns::{EntityTag, EntityTagStrength};
 ///
 /// // ❌ خطأ ترجمة E0451: حقول EntityTag خاصة ولا يمكن بناؤها مباشرة دون المرور عبر الباني المفحوص
 /// let _forged = EntityTag {
-///     weak: false,
+///     strength: EntityTagStrength::Strong,
 ///     tag: "v1\"\r\nX-Injected: 1".to_string(),
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityTag {
-    weak: bool,
+    strength: EntityTagStrength,
     tag: String,
 }
 
 impl EntityTag {
-    /// ينشئ `ETag` بعد التحقق من مطابقة كل بايت لقواعد `etagc` في RFC 9110 §8.8.3.
-    pub fn try_new(weak: bool, tag: impl Into<String>) -> Result<Self, RestPatternError> {
+    /// ينشئ `ETag` بقوة صريحة ([`EntityTagStrength`]) بعد التحقق من مطابقة كل بايت لقواعد `etagc` في RFC 9110 §8.8.3.
+    pub fn try_new(
+        strength: EntityTagStrength,
+        tag: impl Into<String>,
+    ) -> Result<Self, RestPatternError> {
         let tag = tag.into();
         if !tag.bytes().all(is_valid_etagc) {
             return Err(RestPatternError::InvalidEntityTag);
         }
-        Ok(Self { weak, tag })
+        Ok(Self { strength, tag })
     }
 
     /// ينشئ `ETag` قويًا (مناسب لـ `If-Match` والتحكم بالتزامن التفاؤلي) بعد التحقق من `etagc`.
     pub fn try_strong(tag: impl Into<String>) -> Result<Self, RestPatternError> {
-        Self::try_new(false, tag)
+        Self::try_new(EntityTagStrength::Strong, tag)
     }
 
     /// ينشئ `ETag` ضعيفًا (مناسب للتكافؤ الدلالي في `If-None-Match` والكاش) بعد التحقق من `etagc`.
     pub fn try_weak(tag: impl Into<String>) -> Result<Self, RestPatternError> {
-        Self::try_new(true, tag)
+        Self::try_new(EntityTagStrength::Weak, tag)
+    }
+
+    /// يعيد قوة الوسم الصريحة ([`EntityTagStrength`]).
+    pub const fn strength(&self) -> EntityTagStrength {
+        self.strength
     }
 
     /// يعيد `true` إذا كان الوسم ضعيفًا (`W/"..."`).
     pub const fn is_weak(&self) -> bool {
-        self.weak
+        matches!(self.strength, EntityTagStrength::Weak)
     }
 
     /// يعيد قيمة الوسم المحقَّقة دون علامتَي الاقتباس.
@@ -330,10 +347,9 @@ impl EntityTag {
 
     /// يطبع قيمة ترويسة `ETag` القياسية (`"..."` أو `W/"..."`).
     pub fn to_header_value(&self) -> String {
-        if self.weak {
-            format!("W/\"{}\"", self.tag)
-        } else {
-            format!("\"{}\"", self.tag)
+        match self.strength {
+            EntityTagStrength::Weak => format!("W/\"{}\"", self.tag),
+            EntityTagStrength::Strong => format!("\"{}\"", self.tag),
         }
     }
 
@@ -341,7 +357,7 @@ impl EntityTag {
     pub fn parse(raw: &str) -> Option<Self> {
         let parsed = EntityTagRef::parse(raw)?;
         Some(Self {
-            weak: parsed.weak,
+            strength: parsed.strength,
             tag: parsed.tag.to_string(),
         })
     }
@@ -349,14 +365,16 @@ impl EntityTag {
     /// يعيد عرضًا مستعارًا ([`EntityTagRef`]) دون نسخ الكومة.
     pub fn as_tag_ref(&self) -> EntityTagRef<'_> {
         EntityTagRef {
-            weak: self.weak,
+            strength: self.strength,
             tag: &self.tag,
         }
     }
 
     /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
     pub fn strong_eq(&self, other: &Self) -> bool {
-        !self.weak && !other.weak && self.tag == other.tag
+        self.strength == EntityTagStrength::Strong
+            && other.strength == EntityTagStrength::Strong
+            && self.tag == other.tag
     }
 
     /// المقارنة الضعيفة وفق RFC 9110 §8.8.3.2: تتطابق قيمة الوسم بغض النظر عن `W/`.
@@ -370,42 +388,47 @@ impl EntityTag {
 /// الحقول خاصة لمنع تجاوز التحقق من بايتات `etagc`:
 ///
 /// ```compile_fail,E0451
-/// use level_05_web_db::rest_patterns::EntityTagRef;
+/// use level_05_web_db::rest_patterns::{EntityTagRef, EntityTagStrength};
 ///
 /// // ❌ خطأ ترجمة E0451: حقول EntityTagRef خاصة ولا يمكن بناؤها مباشرة
 /// let _forged = EntityTagRef {
-///     weak: false,
+///     strength: EntityTagStrength::Strong,
 ///     tag: "bad\"tag",
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityTagRef<'a> {
-    weak: bool,
+    strength: EntityTagStrength,
     tag: &'a str,
 }
 
 impl<'a> EntityTagRef<'a> {
-    /// ينشئ عرضًا مستعارًا لـ `ETag` بصفر تخصيص بعد التحقق من مطابقة كل بايت لقواعد `etagc`.
-    pub fn try_new(weak: bool, tag: &'a str) -> Result<Self, RestPatternError> {
+    /// ينشئ عرضًا مستعارًا لـ `ETag` بصفر تخصيص وبقوة صريحة ([`EntityTagStrength`]) بعد التحقق من `etagc`.
+    pub fn try_new(strength: EntityTagStrength, tag: &'a str) -> Result<Self, RestPatternError> {
         if !tag.bytes().all(is_valid_etagc) {
             return Err(RestPatternError::InvalidEntityTag);
         }
-        Ok(Self { weak, tag })
+        Ok(Self { strength, tag })
     }
 
     /// ينشئ عرضًا مستعارًا لـ `ETag` قوي بصفر تخصيص بعد التحقق من `etagc`.
     pub fn try_strong(tag: &'a str) -> Result<Self, RestPatternError> {
-        Self::try_new(false, tag)
+        Self::try_new(EntityTagStrength::Strong, tag)
     }
 
     /// ينشئ عرضًا مستعارًا لـ `ETag` ضعيف بصفر تخصيص بعد التحقق من `etagc`.
     pub fn try_weak(tag: &'a str) -> Result<Self, RestPatternError> {
-        Self::try_new(true, tag)
+        Self::try_new(EntityTagStrength::Weak, tag)
+    }
+
+    /// يعيد قوة الوسم الصريحة ([`EntityTagStrength`]).
+    pub const fn strength(&self) -> EntityTagStrength {
+        self.strength
     }
 
     /// يعيد `true` إذا كان الوسم ضعيفًا (`W/"..."`).
     pub const fn is_weak(&self) -> bool {
-        self.weak
+        matches!(self.strength, EntityTagStrength::Weak)
     }
 
     /// يعيد قيمة الوسم المحقَّقة دون علامتَي الاقتباس.
@@ -416,18 +439,20 @@ impl<'a> EntityTagRef<'a> {
     /// يحلّل قيمة `ETag` قياسية (`"abc"` أو `W/"abc"`) دون تخصيص كومة مع التحقق من بايتات `etagc`.
     pub fn parse(raw: &'a str) -> Option<Self> {
         let s = raw.trim();
-        let (weak, rest) = if let Some(after) = s.strip_prefix("W/") {
-            (true, after)
+        let (strength, rest) = if let Some(after) = s.strip_prefix("W/") {
+            (EntityTagStrength::Weak, after)
         } else {
-            (false, s)
+            (EntityTagStrength::Strong, s)
         };
         let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
-        Self::try_new(weak, inner).ok()
+        Self::try_new(strength, inner).ok()
     }
 
     /// المقارنة القوية وفق RFC 9110 §8.8.3.2: كلا الوسمين قويان ومتطابقان حرفيًا.
     pub fn strong_eq(&self, other: EntityTagRef<'_>) -> bool {
-        !self.weak && !other.weak && self.tag == other.tag
+        self.strength == EntityTagStrength::Strong
+            && other.strength == EntityTagStrength::Strong
+            && self.tag == other.tag
     }
 
     /// المقارنة الضعيفة وفق RFC 9110 §8.8.3.2: تتطابق قيمة الوسم بغض النظر عن `W/`.

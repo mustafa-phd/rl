@@ -21,7 +21,7 @@ pub use jwt::{
     is_allowed_https_url_with_ports, sign_jwt_hs256, validate_jwt_header, validate_jwt_hs256,
 };
 pub use otp::{dummy_credential_work, verify_otp_constant_time};
-pub use rate_limit::{LoginRateLimiter, RateLimitError};
+pub use rate_limit::{AccountPresence, LoginRateLimiter, RateLimitError};
 pub use session::{
     AuthSession, AuthState, ConstantTimeOtpVerifier, ConstantTimePasswordVerifier, MfaVerified,
     MfaVerifier, NonEmptySecret, PasswordVerified, PasswordVerifier, SessionError, SessionId,

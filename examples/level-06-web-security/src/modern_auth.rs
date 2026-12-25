@@ -86,8 +86,8 @@ pub use ttl_store::keyed::{KeyDomain, KeyedTtlStore};
 pub use webauthn::{
     AssertionInput, DEFAULT_CHALLENGE_TTL_SECS, DEFAULT_MAX_CREDENTIALS,
     DEFAULT_MAX_PENDING_CHALLENGES, FLAG_UP, FLAG_UV, MAX_AUTHENTICATOR_DATA_BYTES,
-    MAX_CLIENT_DATA_JSON_BYTES, StoredPasskey, WebAuthnError, WebAuthnVerifier,
-    build_authenticator_data, compute_rp_id_hash,
+    MAX_CLIENT_DATA_JSON_BYTES, PasskeySyncState, StoredPasskey, UserVerificationRequirement,
+    WebAuthnError, WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
 };
 
 /// أخطاء المصادقة الحديثة المجمَّعة من أخطاء الوحدات الفرعية عبر `#[from]`.

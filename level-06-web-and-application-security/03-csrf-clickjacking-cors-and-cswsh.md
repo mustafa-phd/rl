@@ -253,7 +253,7 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 - **`Synchronizer Token`:** الأقوى للتطبيقات ذات الجلسات الخادمية (`SSR`/`BFF`)؛ يُحفظ رمز `256-bit CSPRNG` في حالة الجلسة.
 - **`Naive Double-Submit Cookie`:** **ينهار أمام `Subdomain Cookie Tossing`**؛ لا تستخدمه بلا توقيع.
 - **`HMAC-Signed Session-Bound Double-Submit` (توصية OWASP):** الأمثل للخدمات عديمة الحالة مع بادئة `__Host-` للكوكي (`__Host-csrf=...; Secure; Path=/` بلا `Domain`).
-- **تجنّب `bool` الملتبس في `CORS`:** بدل تمرير علم منطقي غامض (`true`/`false`)، نستخدم تعدادًا صريحًا **`CorsCredentialsMode`** يرفض البدل `*` مع `AllowCredentials` ويرفض `Origin: null` دائمًا:
+- **تجنّب `bool` الملتبس في `CORS`:** بدل تمرير علم منطقي غامض (`true`/`false`)، تعتمد `validate_cors_policy_with_mode` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) التعداد الصريح **`CorsCredentialsMode`** الذي يرفض البدل `*` مع `AllowCredentials` ويرفض `Origin: null` دائمًا:
 
 ```rust
 #[derive(Clone, Copy, PartialEq, Eq)]

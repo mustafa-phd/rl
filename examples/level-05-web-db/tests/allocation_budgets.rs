@@ -25,8 +25,8 @@ use level_05_web_db::grpc::{
     GET_ITEM_PATH, GetItemRequest, GetItemResponse, GrpcStatusErrorLayer, ItemsServer, ItemsService,
 };
 use level_05_web_db::grpc_web::{
-    GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
-    GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef, decode_grpc_web_frames,
+    CorsCredentialsMode, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy,
+    GrpcWebDecodeLimits, GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef, decode_grpc_web_frames,
     encode_grpc_web_frames, validate_grpc_web_cors,
 };
 use level_05_web_db::rest_patterns::{
@@ -82,19 +82,15 @@ fn assert_content_type_parse_zero_allocs() {
 fn assert_cors_validation_zero_allocs() {
     let policy = GrpcWebCorsPolicy::try_new(
         "https://app.example.com",
-        true,
-        vec![" options ".into(), " post ".into()],
-        vec![
-            " X-GRPC-WEB ".into(),
-            "Content-Type".into(),
-            "X-User-Agent".into(),
-            "Grpc-Timeout".into(),
+        CorsCredentialsMode::AllowCredentials,
+        &[" options ", " post "],
+        &[
+            " X-GRPC-WEB ",
+            "Content-Type",
+            "X-User-Agent",
+            "Grpc-Timeout",
         ],
-        vec![
-            "Grpc-Status".into(),
-            "GRPC-MESSAGE".into(),
-            "grpc-status-details-bin".into(),
-        ],
+        &["Grpc-Status", "GRPC-MESSAGE", "grpc-status-details-bin"],
     )
     .expect("valid CORS policy should construct");
 

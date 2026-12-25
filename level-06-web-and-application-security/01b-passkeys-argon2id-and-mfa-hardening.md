@@ -184,22 +184,25 @@ println!("origin and rpIdHash verified");
 - **`FLAG_UP` (`0x01` — User Presence):** مجرد لمسة زر تثبت وجود شخص أمام الجهاز.
 - **`FLAG_UV` (`0x04` — User Verification):** تحقق فعلي من هوية المالك عبر البصمة أو `FaceID` أو رمز `PIN`.
 
-يحتفظ الخادم بـ `expected_uid` وسياسة `require_uv` إلى جانب التحدّي المحترق ولا يثق بما يرسله العميل؛ كما يمنع **ربط المفتاح عبر الحسابات (`Cross-Account Binding`)** برفض أي مفتاح لا يطابق صاحبه:
+يحتفظ الخادم بـ `expected_uid` وسياسة التحقق **`UserVerificationRequirement`** (`Required` أو `Optional` بدل `bool` غامض) إلى جانب التحدّي المحترق ولا يثق بما يرسله العميل؛ كما يمنع **ربط المفتاح عبر الحسابات (`Cross-Account Binding`)** برفض أي مفتاح لا يطابق صاحبه:
 
 ```rust
 const FLAG_UP: u8 = 0x01; // User Presence (Bit 0)
 const FLAG_UV: u8 = 0x04; // User Verification (Bit 2)
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum UserVerificationRequirement { Required, Optional }
+
 fn verify_flags_and_owner(
     flags: u8,
-    require_uv: bool,
+    uv: UserVerificationRequirement,
     claimed_uid: u64,
     expected_uid: u64,
 ) -> Result<(), &'static str> {
     if (flags & FLAG_UP) == 0 {
         return Err("UP missing");
     }
-    if require_uv && (flags & FLAG_UV) == 0 {
+    if uv == UserVerificationRequirement::Required && (flags & FLAG_UV) == 0 {
         return Err("UV required");
     }
     if claimed_uid != expected_uid {
@@ -208,8 +211,18 @@ fn verify_flags_and_owner(
     Ok(())
 }
 
-assert_eq!(verify_flags_and_owner(FLAG_UP | FLAG_UV, true, 7, 7), Ok(()));
-assert_eq!(verify_flags_and_owner(FLAG_UP, true, 7, 7), Err("UV required"));
+assert_eq!(
+    verify_flags_and_owner(FLAG_UP | FLAG_UV, UserVerificationRequirement::Required, 7, 7),
+    Ok(())
+);
+assert_eq!(
+    verify_flags_and_owner(FLAG_UP, UserVerificationRequirement::Required, 7, 7),
+    Err("UV required")
+);
+assert_eq!(
+    verify_flags_and_owner(FLAG_UP, UserVerificationRequirement::Optional, 7, 7),
+    Ok(())
+);
 println!("UP/UV and owner gate verified");
 // UP/UV and owner gate verified
 ```
@@ -218,24 +231,28 @@ println!("UP/UV and owner gate verified");
 
 ### خطأ قريب (`Near-Miss`): الاكتفاء بعلم `UP` وإغفال `UV` في عملية حساسة
 
-إذا أهملت الدالة الشرط `require_uv` واكتفت بلمسة الزر (`FLAG_UP`)، يستطيع أي شخص يسرق المفتاح العتادي أو الجهاز المفتوح تمرير عملية حساسة بلا بصمة أو `PIN`:
+إذا أهملت الدالة الشرط `UserVerificationRequirement::Required` واكتفت بلمسة الزر (`FLAG_UP`)، يستطيع أي شخص يسرق المفتاح العتادي أو الجهاز المفتوح تمرير عملية حساسة بلا بصمة أو `PIN`:
 
 ```rust
 // ❌ [runtime] قبول تأكيد WebAuthn يحمل UP فقط (لمسة زر) في عملية تتطلب UV (بصمة/PIN)!
 const FLAG_UP: u8 = 0x01;
 const FLAG_UV: u8 = 0x04;
 
-fn accept_sensitive_webauthn_naive(flags: u8, require_uv: bool) -> bool {
-    let _ = require_uv;
-    (flags & FLAG_UP) != 0 // خطأ: تجاهل require_uv يخفض Passkey إلى عامل حيازة فقط!
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum UserVerificationRequirement { Required, Optional }
+
+fn accept_sensitive_webauthn_naive(flags: u8, uv: UserVerificationRequirement) -> bool {
+    let _ = uv;
+    (flags & FLAG_UP) != 0 // خطأ: تجاهل Required يخفض Passkey إلى عامل حيازة فقط!
 }
 
 let touch_only = FLAG_UP;
-assert!(!accept_sensitive_webauthn_naive(touch_only, true), "Accepted UP-only!");
-let _ = FLAG_UV;
+let uv_req = UserVerificationRequirement::Required;
+assert!(!accept_sensitive_webauthn_naive(touch_only, uv_req), "Accepted UP-only!");
+let _ = (FLAG_UV, UserVerificationRequirement::Optional);
 ```
 
-**لماذا يفشل؟** لأن `(flags & FLAG_UP) != 0` تعيد `true` رغم أن `require_uv == true` وعلم `FLAG_UV` غائب، ما يسقط التوكيد وقت التشغيل ويكشف الثغرة فورًا.
+**لماذا يفشل؟** لأن `(flags & FLAG_UP) != 0` تعيد `true` رغم أن السياسة `UserVerificationRequirement::Required` وعلم `FLAG_UV` غائب، ما يسقط التوكيد وقت التشغيل ويكشف الثغرة فورًا.
 
 ---
 
@@ -247,37 +264,42 @@ let _ = FLAG_UV;
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
-use level_06_web_security::modern_auth::{StoredPasskey, WebAuthnError, WebAuthnVerifier};
+use level_06_web_security::modern_auth::{
+    PasskeySyncState, StoredPasskey, WebAuthnError, WebAuthnVerifier,
+};
 
 fn register_hw_passkey(v: &mut WebAuthnVerifier, pub_key: [u8; 32]) -> Result<(), WebAuthnError> {
-    let passkey = StoredPasskey::try_new(7, pub_key, 10, false)?;
+    let passkey = StoredPasskey::try_new(7, pub_key, 10, PasskeySyncState::DeviceBound)?;
     v.register_credential("cred-hw-1", passkey)
 }
 ```
 
-بعد اجتياز التوقيع التشفيري، تحمي الطبقة التالية المفتاح من **الاستنساخ العتادي** عبر عدّاد التوقيع **`signCount`**. إذا لم يتقدّم عدّاد المفتاح العتادي (`YubiKey`) عن آخر قيمة مخزَّنة نجمّد المفتاح نهائيًا (`frozen = true`). في المقابل، تُبقي مفاتيح **`Passkeys` المتزامنة سحابيًا** (iCloud/Google) العدّاد عند `0` دائمًا، فنستثني حالة `0 -> 0` لها وحدها مع إبقاء جميع الحقول خاصة داخل الوحدة:
+بعد اجتياز التوقيع التشفيري، تحمي الطبقة التالية المفتاح من **الاستنساخ العتادي** عبر عدّاد التوقيع **`signCount`**. إذا لم يتقدّم عدّاد المفتاح العتادي (`PasskeySyncState::DeviceBound`) عن آخر قيمة مخزَّنة نجمّد المفتاح نهائيًا. أما مفاتيح **`Passkeys` المتزامنة سحابيًا** (`PasskeySyncState::Synced`) فتُبقي العدّاد عند `0` دائمًا، فنستثني حالة `0 -> 0` لها وحدها بدل تمرير `bool` غامض:
 
 ```rust
 mod passkey {
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    pub enum PasskeySyncState { DeviceBound, Synced }
+
     pub struct CounterGuard {
         last_count: u32,
-        is_synced: bool,
+        sync_state: PasskeySyncState,
         frozen: bool,
     }
 
     impl CounterGuard {
-        pub fn try_new(last_count: u32, is_synced: bool) -> Result<Self, &'static str> {
-            if is_synced && last_count != 0 {
+        pub fn try_new(last_count: u32, state: PasskeySyncState) -> Result<Self, &'static str> {
+            if state == PasskeySyncState::Synced && last_count != 0 {
                 return Err("synced passkey starts at 0");
             }
-            Ok(Self { last_count, is_synced, frozen: false })
+            Ok(Self { last_count, sync_state: state, frozen: false })
         }
-
         pub fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
-            if self.frozen {
-                return Err("frozen");
-            }
-            if self.is_synced && self.last_count == 0 && incoming == 0 {
+            if self.frozen { return Err("frozen"); }
+            if self.sync_state == PasskeySyncState::Synced
+                && self.last_count == 0
+                && incoming == 0
+            {
                 return Ok(());
             }
             if incoming <= self.last_count {
@@ -290,7 +312,7 @@ mod passkey {
     }
 }
 
-let mut hw = passkey::CounterGuard::try_new(10, false).unwrap();
+let mut hw = passkey::CounterGuard::try_new(10, passkey::PasskeySyncState::DeviceBound).unwrap();
 assert_eq!(hw.check_counter(11), Ok(()));
 assert_eq!(hw.check_counter(11), Err("cloned suspected"));
 assert_eq!(hw.check_counter(12), Err("frozen"));

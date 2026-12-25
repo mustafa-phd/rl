@@ -37,7 +37,7 @@ pub mod webhook;
 use thiserror::Error;
 
 pub use cache::{
-    CacheError, CacheKeyPolicy, CacheKeyRequest, canonicalize_cache_key,
+    CacheError, CacheKeyPolicy, CacheKeyRequest, CacheVisibility, canonicalize_cache_key,
     validate_cache_response_headers,
 };
 pub use concurrency::{

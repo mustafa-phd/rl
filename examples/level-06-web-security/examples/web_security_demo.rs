@@ -23,14 +23,15 @@ use level_06_web_security::injection::{
     validate_image_upload,
 };
 use level_06_web_security::modern_auth::{
-    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, RecoveryService, RememberMeStore,
-    StoredPasskey, TotpReplayGuard, WebAuthnVerifier, build_authenticator_data, compute_rp_id_hash,
+    AssertionInput, FLAG_UP, FLAG_UV, OAuthMixUpGuard, PasskeySyncState, RecoveryService,
+    RememberMeStore, StoredPasskey, TotpReplayGuard, UserVerificationRequirement, WebAuthnVerifier,
+    build_authenticator_data, compute_rp_id_hash,
 };
 use level_06_web_security::protocol::{
     ActorContext, ActorRole, AtomicQuotaGuard, AuthIssuer as GraphQlAuthIssuer, CacheKeyPolicy,
-    CacheKeyRequest, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy, GraphQlGuardPolicy,
-    IdempotentReservationGuard, IntrospectionPolicy, canonicalize_cache_key, check_graphql_budget,
-    is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
+    CacheKeyRequest, CacheVisibility, FieldAuthzPolicy, FieldAuthzRule, FieldSuggestionPolicy,
+    GraphQlGuardPolicy, IdempotentReservationGuard, IntrospectionPolicy, canonicalize_cache_key,
+    check_graphql_budget, is_safe_ssrf_ip, parse_http1_framing, validate_cache_response_headers,
     validate_graphql_document, validate_safe_redirect,
 };
 use sha2::{Digest, Sha256};
@@ -95,9 +96,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let passkey_signer = SigningKey::from_bytes(&[0x33u8; 32]);
     webauthn.register_credential(
         "cred-demo-hw",
-        StoredPasskey::try_new(42, passkey_signer.verifying_key().to_bytes(), 10, false)?,
+        StoredPasskey::try_new(
+            42,
+            passkey_signer.verifying_key().to_bytes(),
+            10,
+            PasskeySyncState::DeviceBound,
+        )?,
     )?;
-    webauthn.issue_challenge("ch-demo-1", 42, true)?;
+    webauthn.issue_challenge("ch-demo-1", 42, UserVerificationRequirement::Required)?;
     let auth_data = build_authenticator_data(&rp_hash, FLAG_UP | FLAG_UV, 11);
     let client_data_json =
         br#"{"type":"webauthn.get","challenge":"ch-demo-1","origin":"https://auth.example.com"}"#;
@@ -244,7 +250,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         &cache_policy,
     )?;
-    validate_cache_response_headers(true, Some("no-store, private"), None, &[])?;
+    validate_cache_response_headers(
+        CacheVisibility::Authenticated,
+        Some("no-store, private"),
+        None,
+        &[],
+    )?;
 
     // Open Redirect (including percent-encoded backslash & double-encoding bypasses)
     let redirect = validate_safe_redirect("/settings", &["app.example.com"])?;

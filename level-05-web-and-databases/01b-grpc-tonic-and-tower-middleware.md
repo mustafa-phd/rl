@@ -582,7 +582,7 @@ mount_on_router(TimeoutSvc); // E0271: type mismatch resolving `<TimeoutSvc as S
 
 - **`0x00` لإطارات البيانات** (صفر أو أكثر) يليها **`0x80` لإطار التذييلات الختامي** (واحد على الأكثر في النهاية فقط، مع رفض أي `\r` أو `\n` داخل القيم ضد حقن التذييلات، وفرض حدود `max_frame_bytes` و `max_frames` و `max_total_bytes`).
 - **سياسة `CORS` الإلزامية:** اسمح بطريقة `POST` والترويسات `x-grpc-web, content-type, grpc-timeout`، واكشف `Access-Control-Expose-Headers: grpc-status, grpc-message` وإلا سيحجب المتصفح قراءة رموز أخطاء `gRPC`.
-  - للتحقق الصارم من أصول `CORS` وتأطير `gRPC-Web` راجع [`examples/authority-primitives/`](../examples/authority-primitives/) و[`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) والمختبر في [`exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs).
+  - للتحقق الصارم من أصول `CORS` وتأطير `gRPC-Web` راجع [`examples/authority-primitives/`](../examples/authority-primitives/) و[`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) (حيث يقبل `GrpcWebCorsPolicy::try_new` تعداد `CorsCredentialsMode` الصريح مع شرائح مستعارة `&[&str]` لرفض السياسة غير الآمنة قبل أي حجز ذاكرة) والمختبر في [`exercises/ex-05-web-db/src/grpc_web.rs`](../exercises/ex-05-web-db/src/grpc_web.rs).
 
 ```rust
 fn encode_grpc_web_frame(flag: u8, payload: &[u8]) -> Vec<u8> {

@@ -4,14 +4,14 @@
 //! - [`CsrfTokenManager`]: رموز Double-Submit Cookie موقّعة بـ HMAC-SHA256 ومربوطة بـ `session_id`
 //!   ومولَّدة عبر CSPRNG (`getrandom`) مع تحقق ثابت الزمن.
 //! - [`verify_fetch_metadata`]: سياسة `Sec-Fetch-Site` و `Sec-Fetch-Mode` ضد الطلبات العابرة للمواقع.
-//! - [`validate_origin_or_referer`] و [`validate_cors_policy`]: قائمة سماح صارمة للأصل
-//!   ورفض `null` ورفض فخ `*` مع `credentials: true`.
+//! - [`validate_origin_or_referer`] و [`validate_cors_policy_with_mode`]: قائمة سماح صارمة للأصل
+//!   ورفض `null` ورفض فخ `*` مع `CorsCredentialsMode::AllowCredentials`.
 //! - [`require_json_content_type`] و [`SecurityHeaders`]: منع `text/plain` JSON CSRF
 //!   وترويسات منع Clickjacking و MIME sniffing.
 
+pub use authority_primitives::CorsCredentialsMode;
 use authority_primitives::{
-    AuthorityError, CorsAllowOrigin, CorsCredentialsMode, HttpOrigin, OwnedAuthority,
-    ValidatedAuthority,
+    AuthorityError, CorsAllowOrigin, HttpOrigin, OwnedAuthority, ValidatedAuthority,
 };
 #[allow(deprecated)]
 pub use secret_primitives::CsrfNonce;
@@ -325,17 +325,6 @@ pub fn validate_cors_policy_with_mode(
         })
 }
 
-/// يمنع أخطاء تهيئة CORS الكارثية مع الحفاظ على التوافق الخلفي للواجهة المنطقية (`bool`)
-/// عبر التفويض المباشر إلى [`validate_cors_policy_with_mode`].
-pub fn validate_cors_policy(allow_origin: &str, allow_credentials: bool) -> Result<(), CsrfError> {
-    let mode = if allow_credentials {
-        CorsCredentialsMode::AllowCredentials
-    } else {
-        CorsCredentialsMode::DisallowCredentials
-    };
-    validate_cors_policy_with_mode(allow_origin, mode)
-}
-
 /// يفرض `Content-Type: application/json` بدقة لمنع هجمات `text/plain` JSON CSRF.
 pub fn require_json_content_type(content_type: Option<&str>) -> Result<(), CsrfError> {
     let Some(ct) = content_type else {
@@ -454,11 +443,7 @@ mod tests {
         );
 
         assert_eq!(
-            validate_cors_policy("*", true),
-            Err(CsrfError::InsecureCorsWildcardWithCredentials)
-        );
-        assert_eq!(
-            validate_cors_policy(" null ", true),
+            validate_cors_policy_with_mode(" null ", CorsCredentialsMode::AllowCredentials),
             Err(CsrfError::UntrustedOrigin)
         );
         assert_eq!(
@@ -475,7 +460,6 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(validate_cors_policy("https://app.example.com", true).is_ok());
 
         // Authority smuggling, invalid ports, and control chars in Origin/Referer
         assert!(
@@ -596,34 +580,57 @@ mod tests {
             "https://app.example.com\r",
             "https://app.example.com\0",
         ] {
-            for allow_credentials in [false, true] {
+            for mode in [
+                CorsCredentialsMode::DisallowCredentials,
+                CorsCredentialsMode::AllowCredentials,
+            ] {
                 assert_eq!(
-                    validate_cors_policy(bad_origin, allow_credentials),
+                    validate_cors_policy_with_mode(bad_origin, mode),
                     Err(CsrfError::UntrustedOrigin),
-                    "expected CORS policy to reject {bad_origin:?} (allow_credentials={allow_credentials})"
+                    "expected CORS policy to reject {bad_origin:?} (mode={mode:?})"
                 );
             }
         }
-        assert!(validate_cors_policy("*", false).is_ok());
+        assert!(
+            validate_cors_policy_with_mode("*", CorsCredentialsMode::DisallowCredentials).is_ok()
+        );
         assert_eq!(
-            validate_cors_policy(" * ", false),
+            validate_cors_policy_with_mode(" * ", CorsCredentialsMode::DisallowCredentials),
             Err(CsrfError::UntrustedOrigin)
         );
         assert_eq!(
-            validate_cors_policy(" * ", true),
+            validate_cors_policy_with_mode(" * ", CorsCredentialsMode::AllowCredentials),
             Err(CsrfError::InsecureCorsWildcardWithCredentials)
         );
-        assert!(validate_cors_policy("https://app.example.com", false).is_ok());
-        assert!(validate_cors_policy("https://app.example.com:8443", true).is_ok());
-        assert!(validate_cors_policy("http://[::1]:3000", false).is_ok());
+        assert!(
+            validate_cors_policy_with_mode(
+                "https://app.example.com",
+                CorsCredentialsMode::DisallowCredentials
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cors_policy_with_mode(
+                "https://app.example.com:8443",
+                CorsCredentialsMode::AllowCredentials
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cors_policy_with_mode(
+                "http://[::1]:3000",
+                CorsCredentialsMode::DisallowCredentials
+            )
+            .is_ok()
+        );
 
-        // Reject null regardless of allow_credentials, plus multi-origin, paths, and javascript:
+        // Reject null regardless of mode, plus multi-origin, paths, and javascript:
         assert_eq!(
-            validate_cors_policy("null", false),
+            validate_cors_policy_with_mode("null", CorsCredentialsMode::DisallowCredentials),
             Err(CsrfError::UntrustedOrigin)
         );
         assert_eq!(
-            validate_cors_policy("NULL", false),
+            validate_cors_policy_with_mode("NULL", CorsCredentialsMode::DisallowCredentials),
             Err(CsrfError::UntrustedOrigin)
         );
         for bad_cors in [
@@ -638,11 +645,14 @@ mod tests {
             "app.example.com",
             "https://evil.com@app.example.com",
         ] {
-            for allow_credentials in [false, true] {
+            for mode in [
+                CorsCredentialsMode::DisallowCredentials,
+                CorsCredentialsMode::AllowCredentials,
+            ] {
                 assert_eq!(
-                    validate_cors_policy(bad_cors, allow_credentials),
+                    validate_cors_policy_with_mode(bad_cors, mode),
                     Err(CsrfError::UntrustedOrigin),
-                    "expected CORS policy to reject {bad_cors:?} (allow_credentials={allow_credentials})"
+                    "expected CORS policy to reject {bad_cors:?} (mode={mode:?})"
                 );
             }
         }
@@ -821,15 +831,27 @@ mod tests {
                 "expected Referer {bad_origin:?} to be rejected"
             );
             assert_eq!(
-                validate_cors_policy(bad_origin, true),
+                validate_cors_policy_with_mode(bad_origin, CorsCredentialsMode::AllowCredentials),
                 Err(CsrfError::UntrustedOrigin),
                 "expected CORS origin {bad_origin:?} to be rejected"
             );
         }
 
         // Canonical ports remain accepted
-        assert!(validate_cors_policy("https://app.example.com:443", true).is_ok());
-        assert!(validate_cors_policy("https://[::1]:443", true).is_ok());
+        assert!(
+            validate_cors_policy_with_mode(
+                "https://app.example.com:443",
+                CorsCredentialsMode::AllowCredentials
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_cors_policy_with_mode(
+                "https://[::1]:443",
+                CorsCredentialsMode::AllowCredentials
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -876,7 +898,7 @@ mod tests {
                 "expected bad Origin to be rejected: {bad}"
             );
             assert_eq!(
-                validate_cors_policy(bad, true),
+                validate_cors_policy_with_mode(bad, CorsCredentialsMode::AllowCredentials),
                 Err(CsrfError::UntrustedOrigin),
                 "expected bad CORS origin to be rejected: {bad}"
             );

@@ -310,10 +310,18 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     }
 
     // Cache-Control & Vary response enforcement
-    assert!(validate_cache_response_headers(true, Some("no-store, private"), None, &[]).is_ok());
     assert!(
         validate_cache_response_headers(
-            true,
+            CacheVisibility::Authenticated,
+            Some("no-store, private"),
+            None,
+            &[]
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_cache_response_headers(
+            CacheVisibility::Authenticated,
             Some(r#"no-store, private, x-note="a\"b, c""#),
             None,
             &[]
@@ -322,7 +330,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert!(
         validate_cache_response_headers(
-            true,
+            CacheVisibility::Authenticated,
             Some("NO-STORE,\tPRIVATE, x-note=\"a\tb\""),
             None,
             &[]
@@ -330,11 +338,16 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
         .is_ok()
     );
     assert_eq!(
-        validate_cache_response_headers(true, None, None, &[]),
+        validate_cache_response_headers(CacheVisibility::Authenticated, None, None, &[]),
         Err(CacheError::CachePolicyViolation)
     );
     assert_eq!(
-        validate_cache_response_headers(true, Some("public, max-age=300"), None, &[]),
+        validate_cache_response_headers(
+            CacheVisibility::Authenticated,
+            Some("public, max-age=300"),
+            None,
+            &[]
+        ),
         Err(CacheError::CachePolicyViolation)
     );
     for bad_auth_cc in [
@@ -375,14 +388,19 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
         "no-store, private,",
     ] {
         assert_eq!(
-            validate_cache_response_headers(true, Some(bad_auth_cc), None, &[]),
+            validate_cache_response_headers(
+                CacheVisibility::Authenticated,
+                Some(bad_auth_cc),
+                None,
+                &[]
+            ),
             Err(CacheError::CachePolicyViolation),
             "expected authenticated Cache-Control violation for {bad_auth_cc:?}"
         );
     }
     assert!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some("public, max-age=60"),
             Some("Accept-Encoding, Accept-Language"),
             &["Accept-Language"]
@@ -391,7 +409,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             None,
             Some("Accept-Encoding, Accept-Language"),
             &["Accept-Language"]
@@ -400,7 +418,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert_eq!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some(r#"public, x-bad="unclosed"#),
             Some("Accept-Encoding"),
             &["Accept-Encoding"]
@@ -409,7 +427,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert_eq!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some("public, max-age=60"),
             Some("Accept-Encoding"),
             &["X-Custom-Lang"]
@@ -417,14 +435,28 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
         Err(CacheError::CachePolicyViolation)
     );
     // RFC 9110 §12.5.5 Vary strict validation (unauthenticated & authenticated)
-    assert!(validate_cache_response_headers(false, Some("public, max-age=60"), None, &[]).is_ok());
     assert!(
-        validate_cache_response_headers(false, Some("public, max-age=60"), Some("*"), &[]).is_ok()
+        validate_cache_response_headers(
+            CacheVisibility::Public,
+            Some("public, max-age=60"),
+            None,
+            &[]
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_cache_response_headers(
+            CacheVisibility::Public,
+            Some("public, max-age=60"),
+            Some("*"),
+            &[]
+        )
+        .is_ok()
     );
     // RFC 9110 §12.5.5 & RFC 9111 §4.1: Vary: * satisfies all influencing headers
     assert!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some("public, max-age=60"),
             Some("*"),
             &["Accept-Encoding", "Accept-Language"]
@@ -433,7 +465,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some("public, max-age=60"),
             Some("*, Accept-Encoding"),
             &["Accept-Encoding", "X-Custom-Lang"]
@@ -442,7 +474,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert!(
         validate_cache_response_headers(
-            false,
+            CacheVisibility::Public,
             Some("public, max-age=60"),
             Some(" \tAccept-Encoding\t , Accept-Language "),
             &["Accept-Encoding", "Accept-Language"]
@@ -450,11 +482,17 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
         .is_ok()
     );
     assert!(
-        validate_cache_response_headers(true, Some("no-store, private"), Some("*"), &[]).is_ok()
+        validate_cache_response_headers(
+            CacheVisibility::Authenticated,
+            Some("no-store, private"),
+            Some("*"),
+            &[]
+        )
+        .is_ok()
     );
     assert!(
         validate_cache_response_headers(
-            true,
+            CacheVisibility::Authenticated,
             Some("no-store, private"),
             Some("Accept-Encoding, Accept-Language"),
             &[]
@@ -463,7 +501,7 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
     );
     assert!(
         validate_cache_response_headers(
-            true,
+            CacheVisibility::Authenticated,
             Some("no-store, private"),
             Some(" \tAccept-Encoding\t , Accept-Language "),
             &[]
@@ -497,13 +535,18 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
         "*, Bad\r\nHeader",
     ] {
         assert_eq!(
-            validate_cache_response_headers(false, Some("public, max-age=60"), Some(bad_vary), &[]),
+            validate_cache_response_headers(
+                CacheVisibility::Public,
+                Some("public, max-age=60"),
+                Some(bad_vary),
+                &[]
+            ),
             Err(CacheError::CachePolicyViolation),
             "expected unauthenticated Vary violation for {bad_vary:?}"
         );
         assert_eq!(
             validate_cache_response_headers(
-                false,
+                CacheVisibility::Public,
                 Some("public, max-age=60"),
                 Some(bad_vary),
                 &["Accept-Encoding"]
@@ -512,7 +555,12 @@ fn cache_key_canonicalizer_and_headers_block_poisoning_and_deception() {
             "expected unauthenticated Vary violation with influencing headers for {bad_vary:?}"
         );
         assert_eq!(
-            validate_cache_response_headers(true, Some("no-store, private"), Some(bad_vary), &[]),
+            validate_cache_response_headers(
+                CacheVisibility::Authenticated,
+                Some("no-store, private"),
+                Some(bad_vary),
+                &[]
+            ),
             Err(CacheError::CachePolicyViolation),
             "expected authenticated Vary violation for {bad_vary:?}"
         );

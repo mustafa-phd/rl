@@ -125,20 +125,38 @@ pub fn build_authenticator_data(rp_id_hash: &[u8; 32], flags: u8, sign_count: u3
     out
 }
 
+/// حالة مزامنة مفتاح `Passkey` لتحديد سياسة كشف الاستنساخ عبر `signCount`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PasskeySyncState {
+    /// مفتاح مرتبط بجهاز عتادي (`YubiKey`/TPM): يجب أن يرتفع `signCount` باطّراد وإلا يُجمَّد المفتاح.
+    DeviceBound,
+    /// مفتاح `Passkey` متزامن سحابيًا (iCloud/Google): يُسمح ببقاء `signCount` عند `0 -> 0`.
+    Synced,
+}
+
+/// سياسة الخادم لشرط التحقق الفعلي من المستخدم (`UV` — البصمة أو `PIN`) عند إصدار التحدّي.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum UserVerificationRequirement {
+    /// يشترط وجود علم `FLAG_UV` في بيانات المصادقة (`authenticatorData`).
+    Required,
+    /// يكتفي بوجود المستخدم (`FLAG_UP`) دون فرض `FLAG_UV`.
+    Optional,
+}
+
 /// سجل مفتاح `WebAuthn` / `Passkey` المخزَّن لدى الخادم.
 ///
 /// الحقول خاصة ويُحقَّق ويُخزَّن [`CanonicalEd25519Key`] مرة واحدة عند البناء عبر [`StoredPasskey::try_new`]
 /// لمنع تمرير نقاط ضعيفة الرتبة أو غير قياسية ومنع إعادة فك ضغط المفتاح في كل تأكيد:
 ///
 /// ```compile_fail,E0451
-/// use level_06_web_security::modern_auth::StoredPasskey;
+/// use level_06_web_security::modern_auth::{PasskeySyncState, StoredPasskey};
 ///
 /// // ❌ خطأ ترجمة E0451: حقول StoredPasskey خاصة ولا يمكن بناؤها مباشرة لتجاوز فحص المفتاح العام
 /// let _forged = StoredPasskey {
 ///     owner_user_id: 7,
 ///     public_key: todo!(),
 ///     last_sign_count: 0,
-///     is_synced_passkey: false,
+///     sync_state: PasskeySyncState::DeviceBound,
 ///     frozen: false,
 /// };
 /// ```
@@ -151,8 +169,9 @@ pub struct StoredPasskey {
     public_key: CanonicalEd25519Key,
     /// آخر قيمة مقبولة لعدّاد التوقيعات (`signCount`).
     last_sign_count: u32,
-    /// يميّز مفاتيح Passkeys المتزامنة سحابيًا (التي تُبقي `signCount == 0`) عن المفاتيح العتادية.
-    is_synced_passkey: bool,
+    /// يميّز مفاتيح `Passkeys` المتزامنة سحابيًا ([`PasskeySyncState::Synced`]) عن المفاتيح العتادية ([`PasskeySyncState::DeviceBound`]).
+    #[zeroize(skip)]
+    sync_state: PasskeySyncState,
     /// يجمّد المفتاح نهائيًا عند كشف شذوذ `signCount` (اشتباه استنساخ) لمنع أي مصادقة لاحقة به.
     frozen: bool,
 }
@@ -164,7 +183,7 @@ impl StoredPasskey {
         owner_user_id: u64,
         public_key: [u8; 32],
         last_sign_count: u32,
-        is_synced_passkey: bool,
+        sync_state: PasskeySyncState,
     ) -> Result<Self, WebAuthnError> {
         let public_key = CanonicalEd25519Key::try_from_bytes(&public_key)
             .map_err(|_| WebAuthnError::InvalidPublicKey)?;
@@ -172,7 +191,7 @@ impl StoredPasskey {
             owner_user_id,
             public_key,
             last_sign_count,
-            is_synced_passkey,
+            sync_state,
             frozen: false,
         })
     }
@@ -197,9 +216,14 @@ impl StoredPasskey {
         self.last_sign_count
     }
 
+    /// يعيد حالة مزامنة المفتاح الصريحة ([`PasskeySyncState`]).
+    pub const fn sync_state(&self) -> PasskeySyncState {
+        self.sync_state
+    }
+
     /// يعيد `true` إذا كان المفتاح `Passkey` متزامنًا سحابيًا.
     pub const fn is_synced_passkey(&self) -> bool {
-        self.is_synced_passkey
+        matches!(self.sync_state, PasskeySyncState::Synced)
     }
 
     /// يعيد `true` إذا كان المفتاح مجمَّدًا بسبب اشتباه استنساخ.
@@ -254,7 +278,8 @@ fn is_secure_webauthn_origin(origin: ValidatedAuthority<'_, HttpOrigin>) -> bool
 #[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 struct PendingChallenge {
     expected_user_id: u64,
-    require_uv: bool,
+    #[zeroize(skip)]
+    uv_requirement: UserVerificationRequirement,
 }
 
 /// مدقّق تأكيدات `WebAuthn` / `FIDO2` / `Passkeys` على الخادم.
@@ -353,19 +378,19 @@ impl WebAuthnVerifier {
         }
     }
 
-    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بمعرّف المستخدم المتوقَّع وسياسة `require_uv`
+    /// يُصدر تحدّيًا أحادي الاستخدام مربوطًا على الخادم بمعرّف المستخدم المتوقَّع وسياسة [`UserVerificationRequirement`]
     /// بمهلة صلاحية افتراضية باستخدام ساعة النظام الحقيقية.
     pub fn issue_challenge(
         &mut self,
         challenge: &str,
         expected_user_id: u64,
-        require_uv: bool,
+        uv_requirement: UserVerificationRequirement,
     ) -> Result<(), WebAuthnError> {
         let now_unix = crate::modern_auth::current_unix_secs().ok_or(WebAuthnError::InvalidTtl)?;
         self.issue_challenge_at(
             challenge,
             expected_user_id,
-            require_uv,
+            uv_requirement,
             now_unix,
             DEFAULT_CHALLENGE_TTL_SECS,
         )
@@ -376,7 +401,7 @@ impl WebAuthnVerifier {
         &mut self,
         challenge: &str,
         expected_user_id: u64,
-        require_uv: bool,
+        uv_requirement: UserVerificationRequirement,
         now_unix: u64,
         ttl_secs: u64,
     ) -> Result<(), WebAuthnError> {
@@ -391,7 +416,7 @@ impl WebAuthnVerifier {
                 vac.insert_deadline(
                     PendingChallenge {
                         expected_user_id,
-                        require_uv,
+                        uv_requirement,
                     },
                     deadline,
                 )
@@ -497,7 +522,9 @@ impl WebAuthnVerifier {
         if (auth_flags & FLAG_UP) == 0 {
             return Err(WebAuthnError::UserPresenceMissing);
         }
-        if pending.require_uv && (auth_flags & FLAG_UV) == 0 {
+        if pending.uv_requirement == UserVerificationRequirement::Required
+            && (auth_flags & FLAG_UV) == 0
+        {
             return Err(WebAuthnError::UserVerificationRequired);
         }
 
@@ -543,7 +570,10 @@ impl WebAuthnVerifier {
         }
 
         // 7. كشف الاستنساخ عبر signCount وتجميد المفتاح فورًا مع دعم Passkeys المتزامنة (0 -> 0)
-        if stored.is_synced_passkey && stored.last_sign_count == 0 && auth_sign_count == 0 {
+        if stored.sync_state == PasskeySyncState::Synced
+            && stored.last_sign_count == 0
+            && auth_sign_count == 0
+        {
             return Ok(());
         }
         if auth_sign_count <= stored.last_sign_count {
