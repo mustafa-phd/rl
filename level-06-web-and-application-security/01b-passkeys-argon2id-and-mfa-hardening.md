@@ -8,7 +8,7 @@
 
 - **استرداد الحسابات والروابط السحرية وهوية `M2M`/المؤسسات:** راجع [الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **الحزمة المرجعية:** راجع `WebAuthnVerifier` و`StoredPasskey` ([`webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)) و`TotpReplayGuard` ([`totp.rs`](../examples/level-06-web-security/src/modern_auth/totp.rs)) و`AuthSession` (`NonEmptySecret`، `SessionId`) في [`session.rs`](../examples/level-06-web-security/src/auth/session.rs) و`KeyedTtlStore<D, V>` في [`keyed.rs`](../examples/ttl-store/src/keyed.rs).
-- **مختبر البداية (`Starter Lab`):** طبّق التمارين في [`src/modern_auth.rs`](../exercises/ex-06-web-security/src/modern_auth.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
+- **مختبر البداية (`Starter Lab`):** طبّق تمارين `WebAuthnVerifier` و`TotpReplayGuard` في [`src/modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security modern_auth`.
 
 ## لماذا يُحرق تحدّي `WebAuthn` ذرّيًا قبل فحص `origin` و`UP`/`UV`؟
 
