@@ -59,16 +59,33 @@ println!("safe sql={} | args={}", stmt.template, stmt.args.len());
 
 ### الاستخدام الفعلي في `sqlx` و `libsql` (Turso Embedded Replicas) و `Diesel` و `redb`
 
-تطبّق مكتبات قواعد البيانات الإنتاجية في Rust مبدأ الربط المعلَّم نفسه عبر واجهات غير متزامنة أو معاملات مضمّنة، مع فحص الاستعلامات مبكرًا قبل وصولها إلى محرك التخزين:
+تطبّق مكتبات قواعد البيانات الإنتاجية في Rust مبدأ الربط المعلَّم نفسه عبر أربع فئات معمارية متمايزة؛ لكل فئة حالة استخدام واضحة وضمان مختلف وقت الترجمة أو التشغيل.
+
+#### 1. `sqlx`: استعلامات SQL صريحة بفحص وقت الترجمة (`async`)
+
+تمنحك **`sqlx`** تحكّمًا كاملًا في استعلامات SQL الصريحة دون طبقة ORM وسيطة، مع الإبقاء على أمان الأنواع والمخطط وقت الترجمة:
+- **متى تختارها؟** عند بناء خدمات خادم-عميل غير متزامنة فوق **PostgreSQL** أو **MySQL** تحتاج SQL مخصّصًا وأداءً متوقعًا.
+- **الضمان الأساسي:** يتحقّق الماكرو `sqlx::query!` من أسماء الأعمدة والأنواع وقابلية الفراغ ضد قاعدة حيّة أو ملفات `.sqlx/` المولَّدة بـ `cargo sqlx prepare` قبل تشغيل السطر الأول.
 
 ```rust
-// [خارجي: يتطلب sqlx / libsql / diesel / redb حسب اختيار المشروع]
+// [خارجي: يتطلب sqlx]
 async fn fetch_sqlx(pool: &sqlx::PgPool, uid: i64) -> Result<String, sqlx::Error> {
     // يُفحص وقت الترجمة ضد قاعدة حيّة أو ملفات .sqlx/ المولَّدة بـ cargo sqlx prepare
-    let row = sqlx::query!("SELECT name FROM users WHERE id = $1", uid).fetch_one(pool).await?;
+    let row = sqlx::query!("SELECT name FROM users WHERE id = $1", uid)
+        .fetch_one(pool)
+        .await?;
     Ok(row.name)
 }
+```
 
+#### 2. `libsql` و **Turso Embedded Replicas**: قراءة محلية فائقة السرعة ومزامنة طرفية
+
+تجمع **`libsql` / Turso** بين بساطة SQLite المحلي وزمن استجابة القراءة بالميكروثانية مع المزامنة السحابية والطرفية عبر واجهة `async`:
+- **متى تختارها؟** عندما تحتاج قاعدة SQL مدمجة محليًا، أو **نسخًا مضمَّنة (`Embedded Replicas`)** تقرأ محليًا وتتزامن دوريًا مع خادم Turso الأساسي بينما توجّه الكتابات للأصل.
+- **الضمان الأساسي:** يفصل `libsql::params!` القيم عن قالب SQL، وتعيد صيغة **`RETURNING`** الصف المدرَج في استعلام واحد ذرّي بلا `SELECT` لاحق ولا تداخل `last_insert_rowid()`.
+
+```rust
+// [خارجي: يتطلب libsql]
 async fn open_turso_embedded_replica(url: String, token: String) -> libsql::Result<libsql::Database> {
     // نسخة مضمَّنة محلية لقراءة فائقة السرعة مع مزامنة دورية وتوجيه الكتابات للأصل
     let db = libsql::Builder::new_remote_replica("local_replica.db", url, token)
@@ -80,30 +97,71 @@ async fn open_turso_embedded_replica(url: String, token: String) -> libsql::Resu
 }
 
 async fn fetch_libsql(conn: &libsql::Connection, uid: i64) -> libsql::Result<Option<String>> {
-    let mut rows = conn.query("SELECT name FROM users WHERE id = ?1", libsql::params![uid]).await?;
-    Ok(match rows.next().await? { Some(r) => Some(r.get(0)?), None => None })
+    let mut rows = conn
+        .query("SELECT name FROM users WHERE id = ?1", libsql::params![uid])
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(Some(row.get(0)?)),
+        None => Ok(None),
+    }
 }
 
-async fn insert_item_libsql(conn: &libsql::Connection, name: &str, role: &str) -> libsql::Result<(i64, String, String)> {
-    // استعلام واحد ذرّي: RETURNING id, name, role يعيد الصف الكامل بلا SELECT لاحق ولا تداخل last_insert_rowid()
+async fn insert_item_libsql(
+    conn: &libsql::Connection,
+    name: &str,
+    role: &str,
+) -> libsql::Result<(i64, String, String)> {
+    // استعلام واحد ذرّي: RETURNING يعيد الصف الكامل بلا SELECT لاحق ولا تداخل last_insert_rowid()
     let mut rows = conn
-        .query("INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id, name, role", libsql::params![name, role])
+        .query(
+            "INSERT INTO items (name, role) VALUES (?1, ?2) RETURNING id, name, role",
+            libsql::params![name, role],
+        )
         .await?;
     let row = rows.next().await?.ok_or(libsql::Error::QueryReturnedNoRows)?;
     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
 }
+```
 
-diesel::table! { users (id) { id -> BigInt, name -> Text, } }
+#### 3. `Diesel`: باني استعلامات و `ORM` مقيَّد بمخطط `schema.rs`
+
+تحوّل **`Diesel`** جداول قاعدة البيانات إلى أنواع Rust صريحة عبر ماكرو `diesel::table!` لتبني الاستعلامات بتركيب دوالٍ آمن بدل السلاسل النصية:
+- **متى تختارها؟** في الأنظمة ذات النماذج العلائقية المتشعبة التي تحتاج إعادة استخدام شروط `filter` و `select` برمجيًا دون تكرار نصوص SQL.
+- **الضمان الأساسي:** يتحقّق المترجم من توافق الأعمدة والأنواع محليًا ضد `schema.rs` دون الحاجة لاتصال شبكي حيّ أثناء البناء.
+
+```rust
+// [خارجي: يتطلب diesel]
+diesel::table! {
+    users (id) {
+        id -> BigInt,
+        name -> Text,
+    }
+}
 
 fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResult<String> {
     use diesel::prelude::*;
-    users::table.filter(users::id.eq(uid)).select(users::name).first(conn)
+    users::table
+        .filter(users::id.eq(uid))
+        .select(users::name)
+        .first(conn)
 }
+```
 
+#### 4. `redb`: مخزن مفتاح-قيمة `ACID` بـ Rust نقي وصفر تبعيات C
+
+توفّر **`redb`** مخزن **مفتاح-قيمة (`KV`)** مدمجًا ومقاومًا للانهيار داخل ملف واحد بـ Rust نقي بالكامل:
+- **متى تختارها؟** عندما لا تحتاج لغة SQL أصلًا، وتريد تخزينًا محليًا سريعًا بملف واحد وترجمة متقاطعة نظيفة بلا أي مكتبة C.
+- **الضمان الأساسي:** يربط `TableDefinition<K, V>` اسم الجدول بنوعي المفتاح والقيمة وقت الترجمة، وتُعتمد التعديلات ذرّيًا عبر `tx.commit()` مع تراجع تلقائي عند الإسقاط.
+
+```rust
+// [خارجي: يتطلب redb]
 const USERS_KV: redb::TableDefinition<u64, &str> = redb::TableDefinition::new("users");
+
 fn put_redb(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error> {
     let tx = db.begin_write()?;
-    { tx.open_table(USERS_KV)?.insert(uid, name)?; }
+    {
+        tx.open_table(USERS_KV)?.insert(uid, name)?;
+    }
     tx.commit()?;
     Ok(())
 }
