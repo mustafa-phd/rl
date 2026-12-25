@@ -169,7 +169,6 @@ let _ = thread::current();
 - **`#[unsafe(no_mangle)]` مع `extern "C" fn _start() -> !`:** تصدّر نقطة الدخول باسمها الدقيق `_start` دون تشويه للرابط (`Linker`)، وبصياغة **Rust 2024** الصريحة `#[unsafe(no_mangle)]` التي تذكّرك بمسؤولية منع تصادم الرموز:
 
 ```rust
-// [no_std: يتطلب هدف bare-metal مثل thumbv7em-none-eabihf أو x86_64-unknown-none]
 #![no_std]
 #![no_main]
 
@@ -372,7 +371,6 @@ MEMORY
 إغفال نسخ `.data` أو تصفير `.bss` في كود الإقلاع المخصّص يعني دخول `_start` بقيم ذاكرة غير مهيّأة (**UB صامت**). يوضح معالج الإقلاع (**Reset Handler**) التالي كيفية استيراد رموز الرابط عبر `unsafe extern "C"` واستخدام `&raw const` و`&raw mut` لنسخ `.data` وتصفير `.bss` دون إنشاء مراجع Rust لذاكرة غير مهيّأة:
 
 ```rust
-// [no_std: معالج إقلاع Bare-Metal ينسخ .data من Flash إلى RAM ويصفّر .bss قبل _start]
 #![no_std]
 #![no_main]
 
@@ -392,6 +390,8 @@ unsafe extern "C" {
     static mut _ebss: u8;   // نهاية .bss في RAM
 }
 
+/// # Safety
+/// يجب استدعاؤها مرةً واحدة فقط من جدول المتجهات عند الإقلاع مع صحة رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Reset() -> ! {
     // SAFETY: نموذج توضيحي للإقلاع — يحسب الأطوال بطرح العناوين الصحيحة لتفادي UB الناتج عن
@@ -420,7 +420,6 @@ pub unsafe extern "C" fn Reset() -> ! {
 - **الحفاظ على أصل المؤشّر (`Provenance`):** نشتقّ المؤشّر العائد من `base_ptr.add(offset)` لا من تحويل عدد صحيح خام:
 
 ```rust
-// [no_std: مخصّص BumpAlloc ذرّي يطبّق GlobalAlloc مع المحاذاة وفحص OOM وأصل المؤشر]
 #![no_std]
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
@@ -470,7 +469,6 @@ unsafe impl GlobalAlloc for BumpAlloc {
 ولتفادي إسقاط النظام بـ `abort` عند نفاد الذاكرة بعد تسجيل `#[global_allocator]`، نستخدم **`try_reserve`** لالتقاط `TryReserveError` كقيمة `Result` قابلة للاسترداد:
 
 ```rust
-// [no_std: ربط #[global_allocator] واستخدام try_reserve ضد OOM]
 #![no_std]
 extern crate alloc;
 

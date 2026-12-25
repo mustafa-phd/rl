@@ -150,7 +150,7 @@ write_reg(&x, 1);
 
 ```rust
 // [خارجي: نموذج استخدام PAC مولَّد عبر svd2rust مثل stm32f4]
-fn enable_usart1() {
+pub fn enable_usart1() {
     let dp = stm32f4::stm32f407::Peripherals::take().unwrap(); // Singleton: لن ينجح ثانيةً
     dp.USART1.cr1().modify(|_, w| w.ue().set_bit().te().set_bit());
 }

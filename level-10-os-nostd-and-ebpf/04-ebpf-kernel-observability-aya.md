@@ -109,14 +109,14 @@ println!("ethertype={et:#06x} | truncated={short:?}");
 
 ## 5. مثال عملي: برنامج `XDP` في النواة بـ `aya-ebpf` ومحمّل `aya`
 
-في بيئة `#![no_std]` لهدف **`bpfel-unknown-none`**، نضبط `panic = "abort"` ونعرّف `#[panic_handler]` (يحذفه LLVM عند غياب مسارات الـ `panic`)، ثم نبني برنامج النواة على ثلاث قطع واضحة:
+في بيئة `#![no_std]` لهدف **`bpfel-unknown-none`**، نضبط `panic = "abort"` ونعرّف `#[panic_handler]` (يحذفه LLVM عند غياب مسارات الـ `panic`). تعيش الأجزاء الثلاثة التالية (`1/3` و`2/3` و`3/3`) معًا في ملف واحد **`xdp-fw-ebpf/src/main.rs`**، وقد قسّمناها هنا لتتبع كل طبقة بوضوح دون تشتيت:
 
 ### أ) الخرائط (`#[map]`) ونقطة الدخول (`#[xdp]`) وإثبات الحدود (`ptr_at`)
 
-تضع **`#[map]`** خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS` في مقطع `.maps`، وتحرس **`ptr_at`** الإزاحة بسقف `MAX_FRAME_OFFSET = 14 + 0xFFFF` ثم تفحص `ptr + len > end` على **نفس سجل `PTR_TO_PACKET`**:
+تضع **`#[map]`** خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS` في مقطع `.maps`، وتستدعي نقطة الدخول `xdp_firewall` دالة `try_xdp_firewall` (المعرّفة في الجزء `3/3` أدناه)، بينما تحرس **`ptr_at`** الإزاحة بسقف `MAX_FRAME_OFFSET = 14 + 0xFFFF` ثم تفحص `ptr + len > end` على **نفس سجل `PTR_TO_PACKET`**:
 
 ```rust,ignore
-// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
+// [خارجي: الجزء 1/3 من xdp-fw-ebpf/src/main.rs — يتطلب هدف bpfel-unknown-none + aya-ebpf]
 #![no_std]
 #![no_main]
 
@@ -164,10 +164,10 @@ fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 
 ### ب) تحليل `L2`/`L3` (`parse_l2_l3`) وفحص `L4` (`try_xdp_firewall`)
 
-تفحص `parse_l2_l3` قائمة `EtherType` المغلقة (`ARP = 0x0806` بـ 28 بايت أو `IPv4 = 0x0800`) وتثبت `total_len >= ipv4_hlen` و`ip_end` داخل الحزمة، ثم تتحقّق `try_xdp_firewall` من ترويسات `ICMP`/`TCP`/`UDP` وتستعلم من `BLOCKED_PORTS.get_ptr(&dst_port)`:
+نكمل في **الملف نفسه (`xdp-fw-ebpf/src/main.rs`)** باستخدام `XdpContext` و`xdp_action` و`ptr_at` والخرائط من الجزء `1/3`: تفحص `parse_l2_l3` قائمة `EtherType` المغلقة (`ARP = 0x0806` بـ 28 بايت أو `IPv4 = 0x0800`) وتثبت `total_len >= ipv4_hlen` و`ip_end` داخل الحزمة:
 
 ```rust,ignore
-// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
+// [خارجي: الجزء 2/3 من xdp-fw-ebpf/src/main.rs — يستخدم XdpContext و xdp_action و ptr_at]
 #[inline(always)]
 fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, usize, usize), Result<u32, ()>> {
     // SAFETY: أثبتت `ptr_at` أن `[12..14]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
@@ -198,10 +198,10 @@ fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, usize, usize), Result<u32, ()>> 
 **نقطة تحقق ذهنية قبل الانتقال إلى `L4`:**
 - أثبتت `parse_l2_l3` أن الإطار ليس مبتورًا وأن طول `IPv4` الحقيقي (`ip_end`) يقع داخل `[ctx.data(), ctx.data_end()]`.
 - أي بروتوكول طبقة ثالثة غير `ARP`/`IPv4` أو أي شظية غير أولية (`frag & 0x1FFF != 0`) يُرفض فورًا بسياسة `Fail-Closed`.
-- الآن تصبح `try_xdp_firewall` مسؤولة فقط عن التحقق من طول ترويسة `L4` (`ICMP`/`TCP`/`UDP`) ومقارنة `dst_port` بخريطة `BLOCKED_PORTS` ثم تسجيل الحدث في `DROP_EVENTS`:
+- في الجزء `3/3` من **`xdp-fw-ebpf/src/main.rs`**، تفحص `try_xdp_firewall` طول ترويسة `L4` (`ICMP`/`TCP`/`UDP`) ثم تستعلم من `BLOCKED_PORTS.get_ptr(&dst_port)` داخل كتلة `unsafe` موثّقة؛ لأن دالة `get_ptr` تُعيد مؤشّرًا خامًا إلى ذاكرة خريطة مشتركة بين النواة وفضاء المستخدم، وهنا نختبر `.is_some()` فقط دون فكّ مرجعية المؤشّر:
 
 ```rust,ignore
-// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
+// [خارجي: الجزء 3/3 من xdp-fw-ebpf/src/main.rs — يستخدم parse_l2_l3 والخرائط من 1/3 و 2/3]
 #[inline(always)]
 fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     let (proto, l4_off, ip_end) = match parse_l2_l3(&ctx) {
@@ -228,7 +228,9 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
         }
         _ => return Err(()), // Fail-Closed: رفض الأنفاق (4/41/47) وIPsec (50/51)
     };
-    if BLOCKED_PORTS.get_ptr(&dst_port).is_some() {
+    // SAFETY: خريطة `BLOCKED_PORTS` معرّفة بـ `#[map]` ويهيّئها محمّل النواة؛ نتحقق من
+    // وجود المفتاح عبر `.is_some()` فقط دون فك مرجعية المؤشّر الخام العائد.
+    if unsafe { BLOCKED_PORTS.get_ptr(&dst_port) }.is_some() {
         if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
             entry.write(DropEvent { dst_port, proto, _pad: 0 });
             entry.submit(0);
@@ -241,13 +243,13 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
 
 ### ج) محمّل فضاء المستخدم بـ `aya`: الربط بـ `DRV_MODE` وقراءة `RingBuf` بـ `AsyncFd`
 
-يحمّل فضاء المستخدم كائن `ELF` عبر `Ebpf::load_file` (أو مضمّنًا عبر `aya::include_bytes_aligned!`)، ويفرض وضع **`XdpFlags::DRV_MODE`** لمنع التراجع الصامت إلى `SKB`، ثم يراقب `DROP_EVENTS` عبر `AsyncFd` ويفكّ الربط تلقائيًا بـ `RAII` عند `Ctrl+C`:
+يحمّل فضاء المستخدم كائن `ELF` عبر `Ebpf::load_file` (أو مضمّنًا عبر `aya::include_bytes_aligned!`)، ويفرض وضع **`XdpFlags::DRV_MODE`** لمنع التراجع الصامت إلى `SKB`، ثم يُعيد ملكية الكائن **`Ebpf`** إلى المستدعي:
 
 ```rust,ignore
 // [خارجي: يتطلب Linux + حزمة aya في فضاء المستخدم]
 use aya::{maps::HashMap, programs::{Xdp, XdpFlags}, Ebpf};
 
-fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Error>> {
+pub fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Error>> {
     // في الإنتاج المدمج: Ebpf::load(aya::include_bytes_aligned!("..."))?
     let mut ebpf = Ebpf::load_file("/usr/lib/ebpf/xdp-fw.o")?;
     let program: &mut Xdp = ebpf
@@ -265,18 +267,18 @@ fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Error>>
 }
 ```
 
-**نقطة تحقق ذهنية في فضاء المستخدم:**
+**نقطة تحقق ذهنية في فضاء المستخدم (الملكية و`Drop`):**
 - فرض `XdpFlags::DRV_MODE` يضمن فشل التشغيل بصخب إذا لم يدعم مشغّل بطاقة الشبكة `Native XDP` بدل التراجع الصامت إلى وضع `SKB` البطيء.
-- إبقاء `ebpf` حيًا في الذاكرة يربط دورة حياة برنامج النواة بدورة حياة الكائن وفق `RAII`، فينفصل البرنامج تلقائيًا عند الإغلاق.
-- في الخطوة التالية، نأخذ ملكية خريطة `DROP_EVENTS` ونغلّفها بـ `AsyncFd` لاستهلاك أحداث `RingBuf` غير المتزامنة عبر `tokio::select!`:
+- فكّ ربط برنامج `XDP` تلقائيًا (`RAII`) تحكمه **ملكية الكائن `Ebpf` (`Drop`)** لا الاستعارة: لو استقبلت `watch_drop_events` استعارةً مثل `ebpf: &mut Ebpf` فلن يُسقَط `Ebpf` عند خروجها بل يبقى مربوطًا حتى يُسقطه المستدعي!
+- لذلك ننقل **ملكية `mut ebpf: Ebpf`** إلى `watch_drop_events`، ونأخذ خريطة `DROP_EVENTS` ونغلّفها بـ `AsyncFd`؛ وعند وصول `Ctrl+C` وخروج الدالة تُسقَط `async_fd` ثم `ebpf` المملوك، فينفصل `XDP` عن الواجهة تلقائيًا:
 
 ```rust,ignore
 // [خارجي: يتطلب Linux + حزم aya و tokio في فضاء المستخدم]
 use aya::{maps::RingBuf, Ebpf};
 use tokio::io::unix::AsyncFd;
 
-async fn watch_drop_events(
-    ebpf: &mut Ebpf,
+pub async fn watch_drop_events(
+    mut ebpf: Ebpf,
     iface: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ring = RingBuf::try_from(ebpf.take_map("DROP_EVENTS").ok_or("ringbuf not found")?)?;
@@ -286,7 +288,7 @@ async fn watch_drop_events(
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
                 eprintln!("shutting down: detaching XDP from {iface}");
-                break; // إسقاط `ebpf` يفكّ ربط برنامج XDP تلقائيًا (RAII)
+                break; // عند خروج الدالة يُسقَط `ebpf` المملوك فيفكّ ربط XDP بـ RAII
             }
             guard = async_fd.readable_mut() => {
                 let mut guard = guard?;
@@ -312,6 +314,8 @@ async fn watch_drop_events(
 ```rust,ignore
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
 // ❌ يترجم بنجاح على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
+use aya_ebpf::programs::XdpContext;
+
 #[inline(always)]
 fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
@@ -381,7 +385,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 // [خارجي: يتطلب Linux + حزمة aya؛ يُستدعى داخل محمّل فضاء المستخدم]
 use aya::{maps::RingBuf, programs::TracePoint, Ebpf};
 
-fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::error::Error>> {
+pub fn attach_and_drain_exec_events(ebpf: &mut Ebpf) -> Result<(), Box<dyn std::error::Error>> {
     let tp: &mut TracePoint = ebpf
         .program_mut("trace_process_exec")
         .ok_or("program trace_process_exec not found")?
