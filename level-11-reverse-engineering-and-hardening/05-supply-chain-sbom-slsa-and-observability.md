@@ -49,23 +49,26 @@
 3. **سجل الشفافية الثابت `Rekor`:** يوقّع `cosign` بيان `in-toto` الخاص بـ SLSA، ويُسجَّل التوقيع والشهادة والطابع الزمني الموثوق في **`Rekor`** (سجل شجرة ميركل قابل للإلحاق فقط **Append-Only Immutable Transparency Log**)، ثم **يُتلَف المفتاح الخاص المؤقت فورًا**!
 4. **التحقق قبل النشر (`cosign verify-blob-attestation`):** يتحقق المنشئ من إثبات الشمول في `Rekor` (أن التوقيع أُنشئ فعلًا أثناء صلاحية شهادة `Fulcio`) ويطابق بدقة `--certificate-oidc-issuer` و `--certificate-identity-regexp` (احذر من تعبيرات نمطية فضفاضة تقبل أي مستودع!).
 
-### ظرف `DSSE` المبهم: التحقق قبل التحليل وسقف 64 KiB التدفّقي
+### ظرف `DSSE` المبهم: فرض «التحقق قبل التحليل» وقت الترجمة وسقوف فك الترميز
 
-عند استلام إثبات مصدر موقَّع من الشبكة، يكمن الخطر الأكبر في **تحليل الحمولة قبل التحقق من توقيعها**. لو حوّلتَ الرسالة فورًا إلى بنية Rust مهيكلة عبر `Deserialize` قبل فحص توقيع `Ed25519`، فإنك تعرّض محلّل الصيغة لمدخلات غير موثوقة وتسمح لحمولة مزوّرة ضخمة باستنزاف الذاكرة (`OOM DoS`).
+عند استلام إثبات مصدر موقَّع من الشبكة، يكمن الخطر الأكبر في **تحليل الحمولة قبل التحقق من توقيعها**. لو اشتقّت البنية `SlsaProvenance` أو `SbomComponent` السمة العامة `Deserialize` مباشرةً، لاستطاع أي مستدعٍ تمرير JSON غير موثوق إلى `serde_json::from_str::<SlsaProvenance>` متجاوزًا فحص التوقيع التشفيري بالكامل وفاتحًا الباب لهجمات استنزاف الذاكرة (`OOM DoS`) ومحلّلات الإدخال.
 
-الحل هو إبقاء ظرف **DSSE** كحزمة **بايتات مبهمة (`Opaque Envelope`)**: يفرض مفكّك التسلسل سقفًا تدفّقيًا قدره **64 KiB** (`MAX_PROVENANCE_PAYLOAD_BYTES`) ويرفض أي حمولة تتجاوزه *أثناء* القراءة قبل حجز ذاكرة غير مقيّدة. بعد ذلك يتحقق مسار التشفير من توقيع `Ed25519` فوق ترويسة **DSSE PAE** أولًا، ولا يفكّ ترميز الحقول القانونية إلا بعد نجاح التوقيع، مع استعارة الشرائح مباشرةً بصفر تخصيص إضافي:
+الحل المعماري الجذري يعمل على ثلاث طبقات متتالية (وقت الترجمة، وأثناء القراءة التدفّقية، وبعد التحقق التشفيري):
+
+1. **الإلزام وقت الترجمة (إزالة `Deserialize` من `SlsaProvenance` و`SbomComponent`):** بحذف `Deserialize` عن البنيتين الداخليتين، يرفض مترجم Rust (`E0277`) أي محاولة لفك تسلسل إثبات مصدر غير موقَّع مباشرةً، ويُجبر كل مدخل خارجي على المرور عبر ظرف **`SignedSlsaProvenance`** فقط.
+2. **الظرف التدفّقي المغلق (`SignedSlsaProvenanceWire`):** يفرض `#[serde(deny_unknown_fields)]` لرفض أي حقول دخيلة أو قديمة، ويستخدم `BoundedPayloadBytes` لفرض سقف **64 KiB** (`MAX_PROVENANCE_PAYLOAD_BYTES`) تدفّقيًا *أثناء* القراءة قبل حجز ذاكرة غير مقيّدة.
+3. **التحقق التشفيري ثم فك الترميز المقيَّد (`Verify-Before-Parse`):** يتحقق مسار التشفير من توقيع `Ed25519` فوق ترويسة **DSSE PAE** أولًا، ثم يفكّ الحقول القانونية بالاستعارة بصفر تخصيص مع فرض سقفَي **`MAX_SBOM_COMPONENTS`** (`256` مكوّنًا) و **`MAX_PROVENANCE_FIELD_LEN`** (`256` بايت لكل حقل) كدفاع متعمّق حتى لو أصدر باني معطوب حمولة موقَّعة متضخّمة:
 
 ```rust
 const MAX_PAYLOAD: usize = 64 * 1024;
+const MAX_FIELD_LEN: usize = 256;
 
 fn verify_and_decode(payload_bytes: &[u8], signature_ok: bool) -> Result<&str, &'static str> {
-    if payload_bytes.len() > MAX_PAYLOAD {
-        return Err("payload exceeds 64 KiB cap");
-    }
-    if !signature_ok {
-        return Err("invalid DSSE signature");
-    }
-    std::str::from_utf8(payload_bytes).map_err(|_| "malformed canonical payload")
+    if payload_bytes.len() > MAX_PAYLOAD { return Err("payload exceeds 64 KiB cap"); }
+    if !signature_ok { return Err("invalid DSSE signature"); }
+    let text = std::str::from_utf8(payload_bytes).map_err(|_| "malformed canonical payload")?;
+    if text.len() > MAX_FIELD_LEN { return Err("canonical field exceeds cap"); }
+    Ok(text)
 }
 
 assert_eq!(verify_and_decode(&[0xff, 0xfe], false), Err("invalid DSSE signature"));
@@ -73,7 +76,7 @@ println!("verified: {}", verify_and_decode(b"builder=gha-slsa3", true).unwrap())
 // verified: builder=gha-slsa3
 ```
 
-لاحظ أن الحمولة المزوّرة `[0xff, 0xfe]` تحمل بايتات UTF-8 فاسدة، ومع ذلك رُفضت بخطأ التوقيع قبل أن يلمسها المحلّل أصلًا. بهذا الترتيب الصارم تظل حدود الثقة مغلقة أمام هجمات التحليل وهجمات استنزاف الذاكرة معًا.
+لاحظ أن الحمولة المزوّرة `[0xff, 0xfe]` تحمل بايتات UTF-8 فاسدة، ومع ذلك رُفضت بخطأ التوقيع قبل أن يلمسها المحلّل أصلًا، وبعد نجاح التوقيع يظل فاكّ الترميز القانوني محكومًا بسقوف صريحة تمنع تضخّم الحقول وقائمة `SBOM`. بهذا الترتيب الصارم تظل حدود الثقة مغلقة وقت الترجمة ووقت التشغيل معًا.
 
 ### مقارنة صيغ `SBOM` (`CycloneDX v1.7` مقابل `SPDX 3.0`) ودور `cargo-auditable`
 - **`CycloneDX v1.7`** (OWASP — معيار **ECMA-424** الطبعة الثانية، ديسمبر 2025): صُمّمت من الأساس لأمن التطبيقات وتحليل الثغرات (تدعم **VEX** — Vulnerability Exploitability eXchange لبيان هل الثغرة قابلة للاستغلال فعلًا في سياقك)؛ تُولَّد في Rust عبر `cargo cyclonedx`.
@@ -240,7 +243,7 @@ fn deploy_release(name: &str, secret: &str) {
 }
 ```
 
-- **حزمة عملية:** جرّب سقف `MAX_PROVENANCE_PAYLOAD_BYTES` (64 KiB) وتوقيع Ed25519 (DSSE/PAE) أمام `TrustedRootPolicy` و `SignedSlsaProvenance` وبوابة `Artifact<State>` (`Unverified` -> `ProvenanceVerified` و `deploy_verified`) في [`policy.rs`](../examples/level-11-security/src/policy.rs)، ومحلّل `traceparent` (`parse_traceparent` و `child_traceparent`) في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
+- **حزمة عملية:** جرّب منع `Deserialize` عن `SlsaProvenance`/`SbomComponent`، وسقوف `MAX_PROVENANCE_PAYLOAD_BYTES` و `MAX_SBOM_COMPONENTS` و `MAX_PROVENANCE_FIELD_LEN` مع `SignedSlsaProvenance` و `TrustedRootPolicy` في [`policy/provenance.rs`](../examples/level-11-security/src/policy/provenance.rs)، ومحلّل `traceparent` في [`telemetry.rs`](../examples/level-11-security/src/telemetry.rs) داخل [`examples/level-11-security`](../examples/level-11-security).
 - **مختبر بداية عملي (`Starter Lab`):** طبّق بوابة `Typestate` للتحقق من `SLSA` (`Artifact<Unverified>` -> `Artifact<ProvenanceVerified>`) ومحلّل W3C `traceparent` مع `child_traceparent` في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ### خطأ قريب (Near-Miss)
@@ -310,7 +313,7 @@ publish(&ReleaseBundle::new()); // E0308: mismatched types
 
 ### لماذا يعمل التحقق من المصدر هكذا؟
 
-- **لماذا نُبقي `SignedSlsaProvenance` ظرف `DSSE` مبهمًا بسقف 64 KiB تدفّقي؟** فكّ تسلسل حقول مهيكلة غير موقَّعة يفتح باب استنزاف الذاكرة (`OOM DoS`) وهجمات التحليل؛ لذا يحتفظ الظرف بحقلَي `payload_bytes` و`signature` الخاصّين فقط، ويرفض مفكّك التسلسل أي حمولة تتجاوز `MAX_PROVENANCE_PAYLOAD_BYTES` أثناء القراءة، ثم يمرّر `Ed25519::verify_strict` فوق ترويسة `DSSE PAE` *قبل* فك الترميز القانوني المستعار بصفر تخصيص، مع إرجاع أخطاء الباني والاسم كـ `Cow<'a, str>` بلا نسخ.
+- **لماذا نحذف `Deserialize` عن `SlsaProvenance`/`SbomComponent` ونفرض سقوف فك الترميز؟** إبقاء `Deserialize` يترك بابًا خلفيًا لتحليل JSON غير موقَّع؛ لذا نلغيه وقت الترجمة (`E0277`) ونحصر الإدخال في `SignedSlsaProvenance` مع `#[serde(deny_unknown_fields)]` وسقف `64 KiB` التدفّقي، ثم نتحقق من `Ed25519` فوق `DSSE PAE` قبل فك الترميز القانوني المقيَّد بـ `MAX_SBOM_COMPONENTS` و `MAX_PROVENANCE_FIELD_LEN`.
 - **لماذا نفصل `TrustedRootPolicy` (بلا `Deserialize`) عن `SignedSlsaProvenance`؟** لو حمل الإثبات المُرْسَل حقل الباني الموثوق (`trusted_builder`) لاستطاع المهاجم تزويره ليطابق نفسه؛ تثبيت `expected_builder_id` والمفتاح العام `Ed25519` على الخادم والتحقق من توقيع DSSE/PAE أولًا قبل مطابقة `builder_id` و`artifact_name` و`SBOM` و`SHA-256` يمنع الإثبات الذاتي واستبدال الإثبات (`Provenance Substitution`).
 - **إعادة استخدام بدائيات `stack-buf-primitives` دون تكرار:** تعتمد وحدات `telemetry.rs` و `policy/provenance.rs` و `policy/artifact.rs` على `FixedBuf` و `FixedAscii` من حزمة `stack-buf-primitives` لترميز DSSE/PAE على المكدّس وتنسيق بصمات `SHA-256` السداسية عشرية بزمن $O(1)$ وبلا مسارات `panic!` أو تكرار مخازن مكدّس محلية، مع بقاء `#![forbid(unsafe_code)]` صارمًا.
 
