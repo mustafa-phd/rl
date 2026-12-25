@@ -33,7 +33,7 @@ pub fn validate_pkce_verifier(verifier: &str) -> Result<(), PrimitiveError> {
 /// مع تصفير مخزني التجزئة والترميز المؤقتين على المكدس عبر `Zeroizing`.
 pub fn derive_pkce_s256_challenge(verifier: &str) -> Result<String, PrimitiveError> {
     validate_pkce_verifier(verifier)?;
-    let digest = Zeroizing::new(Sha256::digest(verifier.as_bytes()));
+    let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(verifier.as_bytes()).into());
     let mut encoded = Zeroizing::new([0u8; base64url_encoded_len(32)]);
     let challenge = base64url_encode_into(digest.as_slice(), &mut *encoded)?;
     Ok(challenge.to_owned())
@@ -43,7 +43,7 @@ pub fn derive_pkce_s256_challenge(verifier: &str) -> Result<String, PrimitiveErr
 /// على المكدس دون أي تخصيص كومة مع تصفير `digest` و`encoded` عند الإسقاط عبر `Zeroizing`.
 pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<bool, PrimitiveError> {
     validate_pkce_verifier(verifier)?;
-    let digest = Zeroizing::new(Sha256::digest(verifier.as_bytes()));
+    let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(verifier.as_bytes()).into());
     let mut encoded = Zeroizing::new([0u8; base64url_encoded_len(32)]);
     let computed = base64url_encode_into(digest.as_slice(), &mut *encoded)?;
     Ok(bool::from(
