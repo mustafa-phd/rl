@@ -108,13 +108,50 @@ DEFAULT_MAX_RUST_LINE_CHARS = 140
 
 STRICT_MAX_RUST_LINE_CHARS = 100
 
-REBUILT_WORKING_OPENING_LEVELS = frozenset({"level-07-unsafe-ffi-and-miri"})
+STRICT_MAX_NON_RUST_LINE_CHARS = 110
 
-REBUILT_APPENDIX_LEVELS = frozenset({"level-07-unsafe-ffi-and-miri"})
+REBUILT_APPLIED_LEVELS = frozenset(
+    {
+        "level-05-web-and-databases",
+        "level-06-web-and-application-security",
+        "level-07-unsafe-ffi-and-miri",
+        "level-08-performance-profiling-simd",
+        "level-09-networking-crypto-and-pqc",
+        "level-10-os-nostd-and-ebpf",
+        "level-11-reverse-engineering-and-hardening",
+        "level-12-formal-verification-and-capstone",
+    }
+)
 
-REBUILT_STRICT_RUST_LINE_LEVELS = frozenset({"level-07-unsafe-ffi-and-miri"})
+REBUILT_WORKING_OPENING_LEVELS = REBUILT_APPLIED_LEVELS
 
-HARDENING_APPENDIX_HEADING_RE = re.compile(r"^##\s+ملحق\s*:", re.M)
+REBUILT_APPENDIX_LEVELS = REBUILT_APPLIED_LEVELS
+
+REBUILT_STRICT_RUST_LINE_LEVELS = frozenset(
+    {
+        "level-06-web-and-application-security",
+        "level-07-unsafe-ffi-and-miri",
+        "level-09-networking-crypto-and-pqc",
+        "level-10-os-nostd-and-ebpf",
+        "level-11-reverse-engineering-and-hardening",
+        "level-12-formal-verification-and-capstone",
+    }
+)
+
+REBUILT_STRICT_NON_RUST_LINE_LEVELS = frozenset(
+    {
+        "level-06-web-and-application-security",
+        "level-09-networking-crypto-and-pqc",
+        "level-10-os-nostd-and-ebpf",
+        "level-11-reverse-engineering-and-hardening",
+        "level-12-formal-verification-and-capstone",
+    }
+)
+
+HARDENING_APPENDIX_HEADING_RE = re.compile(
+    r"^##\s+ملحق(?:\s+التحصين(?:\s+الإنتاجي)?)?\s*:",
+    re.M,
+)
 
 DEFAULT_MAX_SINGLE_LINE_ITEM_CHARS = 95
 
@@ -212,14 +249,28 @@ COURSE_FORBIDDEN_GUI_RE = re.compile(
 COURSE_FORBIDDEN_RUSQLITE_RE = re.compile(r"\brusqlite\b", re.I)
 
 COURSE_FORBIDDEN_WINDOWS_INTERNALS_RE = re.compile(
-    r"\b(?:windows\s+internals|ntdll|ntoskrnl|winapi|windows-sys|windows-rs)\b",
+    r"\b(?:windows\s+internals|ntdll|ntoskrnl|winapi|windows-sys|windows-rs|IMAGE_DOS_HEADER|IMAGE_NT_HEADERS|pe_parser)\b",
     re.I,
 )
 
 COURSE_FORBIDDEN_MACOS_XNU_RE = re.compile(
-    r"\b(?:macos\s+(?:xnu|internals)|xnu|mach_msg|iokit|kext)\b",
+    r"\b(?:macos\s+(?:xnu|internals)|xnu|mach_msg|iokit|kext|apple-darwin)\b",
     re.I,
 )
+
+LESSON_FORBIDDEN_WINDOWS_PE_RE = re.compile(
+    r"(?:\bPE/COFF\b|\bIMAGE_DOS_HEADER\b|\bIMAGE_NT_HEADERS\b|\bpe_parser\b|\b(?:x86_64|aarch64|i686)-pc-windows-msvc\b|\bwindows-msvc\b|\bmsvc\b)",
+    re.I,
+)
+
+LESSON_FORBIDDEN_MACOS_DARWIN_RE = re.compile(
+    r"(?:\bapple-darwin\b|\bxnu\b|\bmach_header(?:_64)?\b|\bLC_SEGMENT(?:_64)?\b|\bfat_header\b)",
+    re.I,
+)
+
+LESSON_MACHO_TERM_RE = re.compile(r"\bMach-O\b", re.I)
+
+LESSON_INCIDENTAL_MACHO_RE = re.compile(r"\bELF\s*/\s*Mach-O\b", re.I)
 
 COURSE_FORBIDDEN_ROADMAP_FRAMING_RE = re.compile(
     r"(?:"

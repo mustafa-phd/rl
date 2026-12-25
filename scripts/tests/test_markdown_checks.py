@@ -615,6 +615,8 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "## توقّع النتيجة\n\n"
                 "## تحدي\n\n"
                 "<details><summary>الحل</summary>ok</details>\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل متقدّمة.\n\n"
                 "---\n\n"
                 "- نقطة أولى.\n"
                 "- نقطة ثانية.\n\n"
@@ -646,6 +648,8 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
             "## توقّع النتيجة\n\n"
             "## تحدي\n\n"
             "<details><summary>الحل</summary>ok</details>\n\n"
+            "## ملحق: تحصين\n\n"
+            "تفاصيل متقدّمة.\n\n"
             "---\n\n"
             "- نقطة أولى.\n"
             "- نقطة ثانية.\n\n"
@@ -3488,7 +3492,9 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "    let x = 1;\n"
             "    assert_eq!(x, 1);\n"
             "}\n"
-            "```\n"
+            "```\n\n"
+            "## ملحق: تحصين\n\n"
+            "تفاصيل متقدّمة.\n"
         )
         two_violations_md = one_violation_md + "\n### تفكيك التواقيع\n"
         clean_md = (
@@ -3498,7 +3504,9 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "```rust\n"
             "let x = 1;\n"
             "assert_eq!(x, 1);\n"
-            "```\n"
+            "```\n\n"
+            "## ملحق: تحصين\n\n"
+            "تفاصيل متقدّمة.\n"
         )
         ratchet = {rel_path: 1}
 
@@ -3561,6 +3569,8 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
             "## توقّع النتيجة\n\n"
             "## تحدي\n\n"
             "<details><summary>الحل</summary>ok</details>\n\n"
+            "## ملحق: تحصين\n\n"
+            "تفاصيل متقدّمة.\n\n"
             "---\n\n"
             "- النقطة الأولى.\n"
             "- النقطة الثانية.\n"
@@ -4088,7 +4098,7 @@ class TestCrossLevelDuplicateRustBlocks(unittest.TestCase):
 
 class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
     def _make_block(self, root: pathlib.Path, body: str) -> verify_course.CodeBlock:
-        md = root / "level-10-os-nostd-and-ebpf" / "99-demo.md"
+        md = root / "level-04-concurrency-and-tokio" / "99-demo.md"
         md.parent.mkdir(parents=True, exist_ok=True)
         return verify_course.CodeBlock(
             file_path=md,
@@ -4823,8 +4833,9 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             lesson.write_text(bad_lesson, encoding="utf-8")
             bad_lesson_errors: list[str] = []
             verify_course.verify_concept_first_opening(lesson, bad_lesson, root, bad_lesson_errors)
-            self.assertEqual(len(bad_lesson_errors), 2, bad_lesson_errors)
-            self.assertTrue(any("fenced `diagram/code` block" in e for e in bad_lesson_errors), bad_lesson_errors)
+            self.assertEqual(len(bad_lesson_errors), 3, bad_lesson_errors)
+            self.assertTrue(any("working-opening lint" in e for e in bad_lesson_errors), bad_lesson_errors)
+            self.assertTrue(any("concept-first lint" in e and "fenced `diagram/code` block" in e for e in bad_lesson_errors), bad_lesson_errors)
             self.assertTrue(any("first Rust code block" in e for e in bad_lesson_errors), bad_lesson_errors)
 
             # All 12 levels' README.md files AND lessons enforce heading-to-fence Arabic prose,
@@ -5078,14 +5089,14 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
                 diagram_errors,
             )
 
-            # Untouched level (e.g. Level 8) is NOT forced into the rebuilt working-opening rule
-            l8_dir = root / "level-08-performance-profiling-simd"
-            l8_dir.mkdir(parents=True)
-            l8_lesson = l8_dir / "01-demo.md"
-            l8_lesson.write_text(table_first, encoding="utf-8")
-            l8_errors: list[str] = []
-            verify_course.verify_curriculum_pedagogy(l8_lesson, table_first, root, l8_errors)
-            self.assertEqual(l8_errors, [])
+            # Untouched level (e.g. Level 4) is NOT forced into the rebuilt working-opening rule
+            l4_dir = root / "level-04-concurrency-and-tokio"
+            l4_dir.mkdir(parents=True)
+            l4_lesson = l4_dir / "01-demo.md"
+            l4_lesson.write_text(table_first, encoding="utf-8")
+            l4_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(l4_lesson, table_first, root, l4_errors)
+            self.assertEqual(l4_errors, [])
 
     def test_level07_requires_hardening_appendix_and_positive_opening_program(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -5260,6 +5271,356 @@ class TestLevel04Guardrails(unittest.TestCase):
                 md_file, md_file.read_text(encoding="utf-8"), real_root, real_errors
             )
         self.assertEqual(real_errors, [])
+
+
+class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
+    """Verify expanded REBUILT_*_LEVELS enforcement across Levels 5-12."""
+
+    def test_rebuilt_sets_cover_all_levels_5_to_12(self) -> None:
+        expected_applied = {
+            "level-05-web-and-databases",
+            "level-06-web-and-application-security",
+            "level-07-unsafe-ffi-and-miri",
+            "level-08-performance-profiling-simd",
+            "level-09-networking-crypto-and-pqc",
+            "level-10-os-nostd-and-ebpf",
+            "level-11-reverse-engineering-and-hardening",
+            "level-12-formal-verification-and-capstone",
+        }
+        self.assertEqual(set(verify_course.REBUILT_WORKING_OPENING_LEVELS), expected_applied)
+        self.assertEqual(set(verify_course.REBUILT_APPENDIX_LEVELS), expected_applied)
+        self.assertTrue(
+            {
+                "level-06-web-and-application-security",
+                "level-07-unsafe-ffi-and-miri",
+                "level-09-networking-crypto-and-pqc",
+                "level-10-os-nostd-and-ebpf",
+                "level-11-reverse-engineering-and-hardening",
+                "level-12-formal-verification-and-capstone",
+            }.issubset(verify_course.REBUILT_STRICT_RUST_LINE_LEVELS)
+        )
+        self.assertTrue(
+            {
+                "level-06-web-and-application-security",
+                "level-09-networking-crypto-and-pqc",
+                "level-10-os-nostd-and-ebpf",
+                "level-11-reverse-engineering-and-hardening",
+                "level-12-formal-verification-and-capstone",
+            }.issubset(verify_course.REBUILT_STRICT_NON_RUST_LINE_LEVELS)
+        )
+
+    def test_working_opening_allows_protobuf_contract_and_rejects_diagram_across_l5_l12(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l5_dir = root / "level-05-web-and-databases"
+            l5_dir.mkdir(parents=True)
+            proto_lesson = l5_dir / "01b-grpc-demo.md"
+            proto_md = (
+                "# 5.1ب gRPC\n\n"
+                "## 1. عقد الخدمة\n\n"
+                "نبدأ بعقد `.proto` قبل الشيفرة المولّدة:\n\n"
+                "```protobuf\n"
+                'syntax = "proto3";\n'
+                "package greeter;\n"
+                "```\n\n"
+                "ثم نشغّل `build.rs`:\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                'println!("{x}");\n'
+                "// 1\n"
+                "```\n\n"
+                "## ملحق: التحصين الإنتاجي\n\n"
+                "تفاصيل.\n"
+            )
+            proto_lesson.write_text(proto_md, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(proto_lesson, proto_md, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            l12_dir = root / "level-12-formal-verification-and-capstone"
+            l12_dir.mkdir(parents=True)
+            bad_lesson = l12_dir / "01-demo.md"
+            bad_md = (
+                "# 12.1 تحقق صوري\n\n"
+                "## مخطط أولًا\n\n"
+                "شرح للمخطط.\n\n"
+                "```text\n"
+                "A -> B\n"
+                "```\n\n"
+                "## برنامج\n\n"
+                "شرح قبل الكود.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل.\n"
+            )
+            bad_lesson.write_text(bad_md, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_curriculum_pedagogy(bad_lesson, bad_md, root, bad_errors)
+            self.assertTrue(
+                any("working-opening lint" in e and "fenced `text`" in e for e in bad_errors),
+                bad_errors,
+            )
+
+    def test_appendix_accepts_l8_arabic_heading_and_rejects_missing_appendix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l8_dir = root / "level-08-performance-profiling-simd"
+            l8_dir.mkdir(parents=True)
+            lesson = l8_dir / "01-demo.md"
+            base = (
+                "# 8.1 ذاكرة\n\n"
+                "## برنامج أول\n\n"
+                "شرح قبل الكود.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n"
+            )
+            lesson.write_text(base, encoding="utf-8")
+            missing_errs: list[str] = []
+            verify_course.verify_curriculum_pedagogy(lesson, base, root, missing_errs)
+            self.assertTrue(any("hardening-appendix lint" in e for e in missing_errs), missing_errs)
+
+            with_l8_app = base + "\n## ملحق التحصين الإنتاجي: حدود الكاش\n\nتفاصيل.\n"
+            lesson.write_text(with_l8_app, encoding="utf-8")
+            ok_errs: list[str] = []
+            verify_course.verify_curriculum_pedagogy(lesson, with_l8_app, root, ok_errs)
+            self.assertEqual(ok_errs, [])
+
+    def test_strict_non_rust_line_width_enforced_on_rebuilt_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l11_dir = root / "level-11-reverse-engineering-and-hardening"
+            l11_dir.mkdir(parents=True)
+            lesson = l11_dir / "01-demo.md"
+
+            over_line = "a" * 111
+            ok_line = "a" * 110
+            bad_md = (
+                "# 11.1 تحليل\n\n"
+                "## برنامج\n\n"
+                "شرح قبل الكود.\n\n"
+                "```rust\n"
+                "let x = 1;\n"
+                "```\n\n"
+                "## مخطط\n\n"
+                "شرح للمخطط.\n\n"
+                "```text\n"
+                f"{over_line}\n"
+                "```\n\n"
+                "## ملحق: تحصين\n\n"
+                "تفاصيل.\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            bad_errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(lesson, bad_md, root, bad_errs)
+            self.assertTrue(
+                any("strict-non-rust-line lint" in e and "111 chars" in e for e in bad_errs),
+                bad_errs,
+            )
+
+            good_md = bad_md.replace(over_line, ok_line)
+            lesson.write_text(good_md, encoding="utf-8")
+            ok_errs: list[str] = []
+            verify_course.verify_rebuilt_level_guardrails(lesson, good_md, root, ok_errs)
+            self.assertEqual(ok_errs, [])
+
+    def test_real_levels_5_to_12_pass_all_rebuilt_guardrails(self) -> None:
+        real_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        lesson_count = 0
+        for lvl_name in sorted(verify_course.REBUILT_APPLIED_LEVELS):
+            lvl_dir = real_root / lvl_name
+            for md_file in sorted(lvl_dir.glob("*.md")):
+                if md_file.name == "README.md":
+                    continue
+                lesson_count += 1
+                text = md_file.read_text(encoding="utf-8")
+                verify_course.verify_curriculum_pedagogy(md_file, text, real_root, errors)
+                rust_blocks = [
+                    b
+                    for b in verify_course.extract_fenced_blocks(md_file, text)
+                    if b.info_tokens and b.info_tokens[0] == "rust"
+                ]
+                verify_course.verify_lesson_rust_line_lengths(md_file, rust_blocks, real_root, errors)
+        self.assertGreaterEqual(lesson_count, 49)
+        self.assertEqual(errors, [])
+
+
+class TestExcludedPlatformDomainsGate(unittest.TestCase):
+    """Verify permanent Windows PE/COFF & MSVC and macOS/XNU/apple-darwin/Mach-O lesson gate."""
+
+    def test_rejects_windows_pe_and_macos_darwin_macho_teaching_across_levels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-11-reverse-engineering-and-hardening" / "01-demo.md"
+            lesson.parent.mkdir(parents=True)
+            bad_md = (
+                "# 11.1 تحليل\n\n"
+                "## تحليل Mach-O في macOS\n\n"
+                "نقارن PE/COFF مع ELF عبر `IMAGE_DOS_HEADER` و`IMAGE_NT_HEADERS` و`pe_parser`.\n"
+                "الهدف `x86_64-pc-windows-msvc` و`aarch64-apple-darwin` مع نواة `xnu`.\n\n"
+                "```rust\n"
+                "struct MyHeader { magic: u32 } // Mach-O LC_SEGMENT_64\n"
+                "```\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_excluded_platform_domains(lesson, bad_md, root, errors)
+            for token in (
+                "PE/COFF",
+                "IMAGE_DOS_HEADER",
+                "IMAGE_NT_HEADERS",
+                "pe_parser",
+                "x86_64-pc-windows-msvc",
+                "apple-darwin",
+                "xnu",
+                "LC_SEGMENT_64",
+            ):
+                self.assertTrue(
+                    any("excluded-platform-domain lint" in e and token in e for e in errors),
+                    f"expected violation for {token!r}, got: {errors}",
+                )
+            self.assertTrue(
+                any("forbidden Mach-O teaching content" in e for e in errors),
+                errors,
+            )
+
+    def test_allows_linux_elf_and_incidental_elf_macho_mention(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-07-unsafe-ffi-and-miri" / "06-rust-2024-edition-features.md"
+            lesson.parent.mkdir(parents=True)
+            clean_md = (
+                "# 7.6 ميزات Rust 2024\n\n"
+                "| السمة | الغرض |\n"
+                "| --- | --- |\n"
+                "| `#[unsafe(link_section)]` | منع أخطاء أقسام ELF/Mach-O |\n\n"
+                "التحليل يركّز على ثنائيات Linux ELF (x86_64-unknown-linux-gnu).\n"
+            )
+            lesson.write_text(clean_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_excluded_platform_domains(lesson, clean_md, root, errors)
+            self.assertEqual(errors, [])
+
+
+class TestDeferredLevel0503AndLevel08RegressionGates(unittest.TestCase):
+    """Verify permanent Level 5.3 auth and Level 8 profiling/SIMD markdown regression gates."""
+
+    def test_level05_03_rejects_heading_skip_expired_timestamps_and_tautological_sqli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l53 = root / "level-05-web-and-databases" / "03-auth-oauth2-oidc-jwt-paseto.md"
+            l53.parent.mkdir(parents=True)
+            bad_md = (
+                "# 5.3 المصادقة\n\n"
+                "## 1. المصادقة\n\n"
+                "## 3. قفزة في الترقيم\n\n"
+                "```rust\n"
+                "let exp: u64 = 1_715_000_000;\n"
+                "assert!(true);\n"
+                "assert_eq!(exp, exp);\n"
+                'let sql = "SELECT * FROM users WHERE name = \' OR \'1\'=\'1";\n'
+                'assert!(sql.contains("\' OR \'1\'=\'1"));\n'
+                "```\n"
+            )
+            l53.write_text(bad_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_level05_03_regression_guards(l53, bad_md, root, errors)
+            self.assertTrue(any("breaks consecutive numbering" in e for e in errors), errors)
+            self.assertTrue(any("expired 2023/2024 Unix timestamp" in e for e in errors), errors)
+            self.assertTrue(any("tautological `assert!(true)`" in e for e in errors), errors)
+            self.assertTrue(any("compares identical expressions" in e for e in errors), errors)
+            self.assertTrue(any("tautological SQLi" in e for e in errors), errors)
+
+            good_md = (
+                "# 5.3 المصادقة\n\n"
+                "## 1. المصادقة\n\n"
+                "## 2. التفويض\n\n"
+                "```rust\n"
+                "let exp = std::time::SystemTime::now()\n"
+                "    .duration_since(std::time::UNIX_EPOCH)\n"
+                "    .unwrap_or_default()\n"
+                "    .as_secs() + 600;\n"
+                "assert!(exp > 0);\n"
+                "```\n\n"
+                "```rust\n"
+                "// deterministic-clock-test\n"
+                "let fixed_exp = 1_700_000_000u64;\n"
+                "assert_eq!(fixed_exp + 1, 1_700_000_001);\n"
+                "```\n"
+            )
+            l53.write_text(good_md, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_level05_03_regression_guards(l53, good_md, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_level08_02_rejects_macos_apple_profiler_references(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l82 = root / "level-08-performance-profiling-simd" / "02-profiling-and-benchmarking.md"
+            l82.parent.mkdir(parents=True)
+            bad_md = (
+                "# 8.2 التحليل\n\n"
+                "يمكنك استخدام Xcode Instruments أو dtrace على macOS.\n"
+            )
+            l82.write_text(bad_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_level08_regression_guards(l82, bad_md, root, errors)
+            self.assertTrue(any("Xcode" in e for e in errors), errors)
+            self.assertTrue(any("Instruments" in e for e in errors), errors)
+            self.assertTrue(any("dtrace" in e for e in errors), errors)
+            self.assertTrue(any("macOS" in e for e in errors), errors)
+
+            good_md = "# 8.2 التحليل\n\nنستخدم perf و samply و valgrind و llvm-mca على Linux.\n"
+            l82.write_text(good_md, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_level08_regression_guards(l82, good_md, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+    def test_level08_04_rejects_broken_add_avx2_tail_skip_pattern(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l84 = root / "level-08-performance-profiling-simd" / "04-simd-vectorization-and-intrinsics.md"
+            l84.parent.mkdir(parents=True)
+            bad_md = (
+                "# 8.4 SIMD\n\n"
+                "```rust\n"
+                "pub fn add_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {\n"
+                "    let ((ac, ar), (bc, br), (oc, or)) =\n"
+                "        (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());\n"
+                "    for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {\n"
+                "        *dst = x.wrapping_add(y);\n"
+                "    }\n"
+                "}\n"
+                "```\n"
+            )
+            l84.write_text(bad_md, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_level08_regression_guards(l84, bad_md, root, errors)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("level08-04-regression lint", errors[0])
+            self.assertIn("add_avx2", errors[0])
+
+            good_md = (
+                "# 8.4 SIMD\n\n"
+                "```rust\n"
+                "pub fn add_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {\n"
+                "    let n = a.len().min(b.len()).min(out.len());\n"
+                "    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);\n"
+                "    let ((ac, ar), (bc, br), (oc, or)) =\n"
+                "        (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());\n"
+                "    for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {\n"
+                "        *dst = x.wrapping_add(y);\n"
+                "    }\n"
+                "}\n"
+                "```\n"
+            )
+            l84.write_text(good_md, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_level08_regression_guards(l84, good_md, root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
 
 if __name__ == "__main__":
