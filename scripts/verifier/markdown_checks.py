@@ -1066,24 +1066,15 @@ SINGLE_LINE_RUST_ITEM_RE = re.compile(
     r"^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|struct)\b.*\{(.+)\}\s*$"
 )
 
-# Ratchet table for pre-existing legacy lessons outside Level 10 so they cannot regress
-# while every clean lesson (including all of Level 10) enforces zero jammed lines strictly.
+# Ratchet table for pre-existing legacy lessons outside clean levels (Levels 4, 6, 9, and 10)
+# so they cannot regress while every clean lesson enforces zero jammed lines strictly.
 JAMMED_RUST_LINE_RATCHET: Dict[str, int] = {
     "level-02-domain-and-abstractions/02-typestate-and-invariants.md": 1,
     "level-02-domain-and-abstractions/03b-associated-types-and-trait-objects.md": 1,
-    "level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md": 8,
     "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md": 2,
     "level-05-web-and-databases/02-databases-sqlx-libsql-diesel.md": 1,
     "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md": 13,
     "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 2,
-    "level-06-web-and-application-security/01-authentication-identity-and-ato.md": 1,
-    "level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md": 1,
-    "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 1,
-    "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md": 2,
-    "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 1,
-    "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md": 1,
-    "level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md": 3,
-    "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md": 1,
     "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md": 1,
     "level-12-formal-verification-and-capstone/03-deductive-verification-verus-creusot-prusti.md": 1,
 }

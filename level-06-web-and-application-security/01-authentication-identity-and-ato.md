@@ -55,7 +55,11 @@ impl CanonicalSubjectId {
         }
         let (iss, sub) = s.split_once('#').ok_or("missing #")?;
         let iss = iss.trim_end_matches('/').to_ascii_lowercase();
-        let ok_iss = (1..=128).contains(&iss.len()) && !iss.contains("..") && iss.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':'));
+        let ok_iss = (1..=128).contains(&iss.len())
+            && !iss.contains("..")
+            && iss
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b':'));
         let ok_sub = (1..=192).contains(&sub.len()) && sub.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'/');
         if !ok_iss || !ok_sub { return Err("malformed issuer or subject"); }
         Ok(Self { composite: format!("{iss}#{sub}") })

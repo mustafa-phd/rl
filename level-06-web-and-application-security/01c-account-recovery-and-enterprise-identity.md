@@ -271,7 +271,11 @@ println!(
 use std::collections::HashMap;
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-fn ok_part(s: &str) -> bool { !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)) }
+fn ok_part(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
+}
 fn digest(v: &str) -> u64 { v.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)) }
 struct DeviceTokenVault { entries: HashMap<String, (u64, u64)> }
 impl DeviceTokenVault {

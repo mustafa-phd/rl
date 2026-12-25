@@ -95,7 +95,12 @@ println!("Zero-panic TLV parser verified");
 #[derive(Debug, PartialEq, Eq)]
 enum InflationError { ByteCeilingExceeded, RatioCeilingExceeded }
 
-struct StreamingInflationGuard { max_bytes: u64, max_ratio: u64, compressed: u64, expanded: u64 }
+struct StreamingInflationGuard {
+    max_bytes: u64,
+    max_ratio: u64,
+    compressed: u64,
+    expanded: u64,
+}
 
 impl StreamingInflationGuard {
     fn record_chunk(&mut self, comp: u64, exp: u64) -> Result<(), InflationError> {
@@ -315,8 +320,14 @@ assert!(is_ca_authorized("letsencrypt.org", &[]) && is_ca_authorized("letsencryp
 assert!(!is_ca_authorized("letsencrypt.org", &[CaaRecord { flags: 0, tag: "issue", value: ";" }]));
 let policy = [CaaRecord { flags: 0x80, tag: "issue", value: "letsencrypt.org; validationmethods=dns-01" }];
 assert!(is_ca_authorized("LETSENCRYPT.ORG", &policy) && !is_ca_authorized("rogue-ca.example", &policy));
-let crit_unknown = [CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" }, CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" }];
-let non_crit = [CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" }, CaaRecord { flags: 0x00, tag: "futureext", value: "hint=1" }];
+let crit_unknown = [
+    CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" },
+    CaaRecord { flags: 0x80, tag: "futureext", value: "strict=1" },
+];
+let non_crit = [
+    CaaRecord { flags: 0, tag: "issue", value: "letsencrypt.org" },
+    CaaRecord { flags: 0x00, tag: "futureext", value: "hint=1" },
+];
 assert!(!is_ca_authorized("letsencrypt.org", &crit_unknown) && is_ca_authorized("letsencrypt.org", &non_crit));
 println!("CAA issuer policy validator verified");
 // CAA issuer policy validator verified

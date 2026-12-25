@@ -149,7 +149,13 @@ fn classify_tsv_audit_cell(raw: &str) -> AuditCellRisk {
         return AuditCellRisk::ControlPrefix(c);
     }
     let first = raw.trim_start_matches(|c: char| {
-        c.is_whitespace() || c.is_control() || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            )
     }).chars().next();
     match first { Some(t @ ('=' | '+' | '-' | '@')) => AuditCellRisk::FormulaTrigger(t), _ => AuditCellRisk::Safe }
 }

@@ -40,7 +40,11 @@ println!("Typed NonRootContainer proof verified: uid={}", proof.uid());
 mod release_gate {
     pub struct TenantProof(u64);
     pub struct SupplyChainProof(String);
-    pub struct HardenedRelease { pub tenant: TenantProof, pub lock_sha: SupplyChainProof, pub uid: u32 }
+    pub struct HardenedRelease {
+        pub tenant: TenantProof,
+        pub lock_sha: SupplyChainProof,
+        pub uid: u32,
+    }
     impl TenantProof {
         pub fn verify(id: u64) -> Result<Self, &'static str> {
             (id > 0).then_some(Self(id)).ok_or("A01: missing tenant")

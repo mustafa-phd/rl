@@ -345,7 +345,15 @@ fn try_atomic_debit(balance: &AtomicU64, amount: u64) -> Result<u64, &'static st
 }
 
 let (bal, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(10)));
-let hs: Vec<_> = (0..10).map(|_| { let (b, br) = (Arc::clone(&bal), Arc::clone(&bar)); thread::spawn(move || { br.wait(); try_atomic_debit(&b, 30).is_ok() }) }).collect();
+let hs: Vec<_> = (0..10)
+    .map(|_| {
+        let (b, br) = (Arc::clone(&bal), Arc::clone(&bar));
+        thread::spawn(move || {
+            br.wait();
+            try_atomic_debit(&b, 30).is_ok()
+        })
+    })
+    .collect();
 let winners = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
 assert_eq!((winners, bal.load(Ordering::Acquire)), (3, 10));
 println!("Barrier CAS burst verified: winners={winners}, remaining=10");
