@@ -1422,6 +1422,136 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             verify_course.verify_exercise_test_counts(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
+    def test_verify_exercise_test_counts_rejects_per_file_drift_and_validates_both_readmes(
+        self,
+    ) -> None:
+        from verifier import exercise_checks
+
+        self.assertEqual(
+            exercise_checks._parse_plus_subcount_terms(
+                "بمجموع 34 اختبار وحدة + اختبار `drills_compile_and_pass` لـ **6 تدريبات** + 7 اختبارات `loom`"
+            ),
+            [34, 1, 7],
+        )
+        self.assertEqual(
+            exercise_checks._parse_plus_subcount_terms(
+                "39 اختبارًا: 34 وحدة + 6 `drills/` + 7 `loom`"
+            ),
+            [34, 1, 7],
+        )
+        self.assertEqual(
+            exercise_checks._parse_plus_subcount_terms(
+                "35 قياسيًا تشمل `drills_compile_and_pass` + 7 فحص `loom`"
+            ),
+            [35, 7],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ex_dir = root / "exercises"
+            crate_dir = ex_dir / "ex-04-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "tests").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-04-demo"]\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ex-04-demo"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "lib.rs").write_text(
+                "#[test]\nfn u1() {}\n#[test]\nfn u2() {}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "tokio_patterns.rs").write_text(
+                "#[tokio::test]\nasync fn t1() {}\n"
+                '#[tokio::test(flavor = "multi_thread", worker_threads = 2)]\nasync fn t2() {}\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "milestone.rs").write_text(
+                '#[cfg(test)]\n#[path = "milestone_tests.rs"]\nmod tests;\n',
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "milestone_tests.rs").write_text(
+                "#[test]\nfn m1() {}\n#[test]\nfn m2() {}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "drills.rs").write_text(
+                "#[test]\nfn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "structural.rs").write_text(
+                "#[test]\nfn s1() {}\n#[test]\nfn s2() {}\n",
+                encoding="utf-8",
+            )
+            # Total = 2 + 2 + 2 + 1 + 2 = 9 tests.
+
+            # 1. Stale parenthetical sum in exercises/README.md + stale per-file counts in level README
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n"
+                "| **`ex-04-demo`** | تمارين (9 اختبارًا: 5 وحدة + 6 `drills/` + 1 `loom`) |\n",
+                encoding="utf-8",
+            )
+            lvl_dir = root / "level-04-demo"
+            lvl_dir.mkdir(parents=True)
+            lvl_readme = lvl_dir / "README.md"
+            lvl_readme.write_text(
+                "# Level 4\n\n"
+                "### مختبر البداية العملي (`exercises` — 9 اختبارًا: 6 قياسيًا + 1 `loom`)\n\n"
+                "- الحزمة `ex-04-demo` وتضم **9 اختبارًا** (بمجموع 5 اختبار وحدة + اختبار `drills_compile_and_pass` لـ **6 تدريبات** + 1 اختبارات `loom`):\n"
+                "  - **3 اختبارات** في `src/lib.rs` و**2 اختبارات لمشروع المرحلة** في `src/milestone.rs`.\n"
+                "  - **3 اختبارات تكامل** في [`exercises/ex-04-demo/tests/structural.rs`](../exercises/ex-04-demo/tests/structural.rs).\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 9 في `ex-04-demo` (3 في `src/lib.rs`، و2 في `src/milestone.rs`).\n",
+                encoding="utf-8",
+            )
+            bad_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, bad_errors)
+            self.assertTrue(
+                any("exercises/README.md" in e and "parenthetical sub-count sum" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("level-04-demo/README.md:3:" in e and "parenthetical sub-count sum" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("level-04-demo/README.md:5:" in e and "parenthetical sub-count sum" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("ex-04-demo/tests/structural.rs" in e and "(3)" in e and "(2)" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("ex-04-demo/src/lib.rs" in e and "(3)" in e and "(2)" in e for e in bad_errors),
+                bad_errors,
+            )
+            # Delegated `src/milestone.rs` (2 in `src/milestone_tests.rs`) must NOT raise a false positive.
+            self.assertFalse(
+                any("src/milestone.rs" in e for e in bad_errors),
+                bad_errors,
+            )
+
+            # 2. Accurate totals, per-file counts, and parenthetical sums in both READMEs pass cleanly.
+            (ex_dir / "README.md").write_text(
+                "| الحزمة | المفهوم |\n| --- | --- |\n"
+                "| **`ex-04-demo`** | تمارين (9 اختبارًا: 6 وحدة + 6 `drills/` + 2 تكامل) |\n",
+                encoding="utf-8",
+            )
+            lvl_readme.write_text(
+                "# Level 4\n\n"
+                "### مختبر البداية العملي (`exercises` — 9 اختبارًا: 7 قياسيًا + 2 تكامل)\n\n"
+                "- الحزمة `ex-04-demo` وتضم **9 اختبارًا** (بمجموع 6 اختبار وحدة + اختبار `drills_compile_and_pass` لـ **6 تدريبات** + 2 اختبارات تكامل):\n"
+                "  - **2 اختبارات** في `src/lib.rs` و**2 اختبارات لمشروع المرحلة** في `src/milestone.rs`.\n"
+                "  - **2 اختبارات تكامل** في [`exercises/ex-04-demo/tests/structural.rs`](../exercises/ex-04-demo/tests/structural.rs).\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 9 في `ex-04-demo` (2 في `src/lib.rs`، و2 في `src/milestone.rs`).\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
 
 
 class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):

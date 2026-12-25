@@ -88,7 +88,7 @@ cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 15 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **15 اختبارًا فاشلًا عمدًا بالإجمال** (13 في `src/lib.rs` تشمل `drills_compile_and_pass` لـ **5 تمارين تشخيص أخطاء المترجم** في `drills/`، و2 في `src/milestone.rs`) تغطي **16 تمرينًا أساسيًا**: الملكية، الاستعارة، قصّ `UTF-8`، `safe_join`، `take_field`، الماسح المعجمي لحجب الأسرار `redact_secret_cow`، `parse_and_redact_record`، `redact_stream`، `RefCell`، `for<'a>`، و`IndexArena`.
+- الحزمة: [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **15 اختبارًا فاشلًا عمدًا بالإجمال** (12 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs` لـ **5 تمارين تشخيص أخطاء المترجم** في `drills/`) تغطي **16 تمرينًا أساسيًا**: الملكية، الاستعارة، قصّ `UTF-8`، `safe_join`، `take_field`، الماسح المعجمي لحجب الأسرار `redact_secret_cow`، `parse_and_redact_record`، `redact_stream`، `RefCell`، `for<'a>`، و`IndexArena`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
@@ -118,7 +118,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 15 في `ex-01-ownership` (13 في `src/lib.rs` تشمل `drills_compile_and_pass`، و2 في `src/milestone.rs`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 15 في `ex-01-ownership` (12 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
 - [ ] تستطيع شرح لماذا يرفض المترجم `&mut` مزدوجًا، ولماذا `&'a mut T` ثابت (`Invariant`) في `T`.
 - [ ] تكتب ماسحًا معجميًا يحجب الأسرار دون إفساد JSON أو تسريب القيم، ويقصّ `UTF-8` ويفحص المسارات دون `panic!` أو `Path Traversal`.

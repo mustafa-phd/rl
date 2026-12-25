@@ -664,6 +664,59 @@ class TestRootPathsBacklinksCountsAndFeaturesParity(unittest.TestCase):
             )
             self.assertEqual(verify_course._count_crate_test_functions(crate_dir), 1)
 
+    def test_count_crate_test_functions_handles_tokio_test_and_excludes_cfg_attrs(self) -> None:
+        from verifier import exercise_checks
+
+        with tempfile.TemporaryDirectory() as tmp:
+            crate_dir = pathlib.Path(tmp) / "ex-04-demo"
+            (crate_dir / "src").mkdir(parents=True)
+            (crate_dir / "tests").mkdir(parents=True)
+            (crate_dir / "src" / "lib.rs").write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    #[cfg_attr(not(test), expect(dead_code))]\n"
+                "    #[cfg_attr(feature = \"extra\", test)]\n"
+                "    #[test]\n"
+                "    fn sync_unit() {}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "src" / "tokio_patterns.rs").write_text(
+                'const RAW: &str = r#"\n'
+                "#[tokio::test]\n"
+                "async fn ignored_raw() {}\n"
+                '"#;\n'
+                "// #[tokio::test]\n"
+                "/*\n"
+                "#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\n"
+                "async fn ignored_block() {}\n"
+                "*/\n"
+                "#[cfg(all(test, not(loom)))]\n"
+                "mod tests {\n"
+                "    #[tokio::test]\n"
+                "    async fn async_single() {}\n\n"
+                '    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n'
+                "    async fn async_multi_a() {}\n\n"
+                '    #[::tokio::test(flavor = "multi_thread", worker_threads = 2)]\n'
+                "    async fn async_multi_b() {}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (crate_dir / "tests" / "drills.rs").write_text(
+                "#[test]\nfn drills_compile_and_pass() {}\n",
+                encoding="utf-8",
+            )
+            per_file = exercise_checks._count_crate_test_functions_by_file(crate_dir)
+            self.assertEqual(
+                per_file,
+                {
+                    "src/lib.rs": 1,
+                    "src/tokio_patterns.rs": 3,
+                    "tests/drills.rs": 1,
+                },
+            )
+            self.assertEqual(verify_course._count_crate_test_functions(crate_dir), 5)
+
     def test_all_features_flag_usage_positive_and_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
