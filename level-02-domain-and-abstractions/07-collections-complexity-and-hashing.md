@@ -91,8 +91,10 @@ let first = queue.pop_front();
 let mut alerts = BinaryHeap::from([(1u8, "info"), (9, "critical"), (5, "warn")]);
 let top = alerts.pop();
 
-println!("well_known={well_known:?} | first={first:?} | top={top:?}");
-// well_known=[(22, "ssh"), (80, "http"), (443, "https")] | first=Some("req1") | top=Some((9, "critical"))
+println!("well_known={well_known:?}");
+// well_known=[(22, "ssh"), (80, "http"), (443, "https")]
+println!("first={first:?} | top={top:?}");
+// first=Some("req1") | top=Some((9, "critical"))
 ```
 
 ---

@@ -44,12 +44,12 @@ println!("valid_port={}", port.get());
 يوضح المخطط التالي كيف يفرض `Typestate` المختوم انتقالًا خطيًا أحادي الاتجاه يستهلك الحالة السابقة بالملكية (`self`) ويمنع القفز أو التزوير وقت الترجمة:
 
 ```text
-  ReleasePlan::new(svc)        approve(self, code)             archive(self)
-  ─────────────────────► ┌───────────────────────┐ ─────────► ┌────────────────────────┐ ────────► ┌────────────────────────┐
-                         │ ReleasePlan<Draft>    │            │ ReleasePlan<Approved>  │           │ ReleasePlan<Archived>  │
-                         └───────────────────────┘            └────────────────────────┘           └────────────────────────┘
-                           ✗ read_manifest() -> E0599           ✓ read_manifest(&self)               ✗ read_manifest() -> E0599
-                           ✗ تزوير الحقول    -> E0451           ✗ إعادة approve   -> E0382           ✗ إعادة استخدام   -> E0382
+  ReleasePlan::new(svc)  approve(self, code)        archive(self)
+  ─────────────────► ┌─────────────────────┐ ────► ┌───────────────────────┐ ────► ┌───────────────────────┐
+                     │ ReleasePlan<Draft>  │       │ ReleasePlan<Approved> │       │ ReleasePlan<Archived> │
+                     └─────────────────────┘       └───────────────────────┘       └───────────────────────┘
+                       ✗ read_manifest E0599         ✓ read_manifest(&self)          ✗ read_manifest E0599
+                       ✗ تزوير الحقول  E0451         ✗ إعادة approve  E0382          ✗ إعادة استخدام E0382
 ```
 
 تأمّل أولًا كيف تُعرّف العلامة الصفرية والسمة المختومة وحدهما في بضعة أسطر:
@@ -382,7 +382,11 @@ mod deployment {
     impl ReleasePlan<Draft> {
         pub fn new(service: &str) -> Self { Self { service: service.into(), _s: PhantomData } }
         pub fn approve(self, code: &str) -> Result<ReleasePlan<Approved>, &'static str> {
-            if code == "release-ok" { Ok(ReleasePlan { service: self.service, _s: PhantomData }) } else { Err("bad") }
+            if code == "release-ok" {
+                Ok(ReleasePlan { service: self.service, _s: PhantomData })
+            } else {
+                Err("bad")
+            }
         }
     }
     impl ReleasePlan<Approved> {

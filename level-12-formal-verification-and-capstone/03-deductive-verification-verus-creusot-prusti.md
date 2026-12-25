@@ -432,8 +432,12 @@ impl BoundedCounter {
                    && (^src).used_spec() == (*src).used_spec()
                    && (^dst).used_spec() == (*dst).used_spec())]
 pub fn transfer_usage(src: &mut BoundedCounter, dst: &mut BoundedCounter, amount: u64) -> bool {
-    if amount > src.used { return false; }
-    if amount > dst.limit - dst.used { return false; }
+    if amount > src.used {
+        return false;
+    }
+    if amount > dst.limit - dst.used {
+        return false;
+    }
     src.used -= amount;
     dst.used += amount;
     true

@@ -59,9 +59,9 @@ printf 'INFO ok\nERROR disk full\n' \
   | cargo run --manifest-path examples/Cargo.toml -p level-03-cli -- --pattern ERROR --json
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 25 اختبارًا فاشلًا عمدًا)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 26 اختبارًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **25 اختبارًا فاشلًا عمدًا**:
+- الحزمة: [`../exercises/ex-03-errors-and-macros/`](../exercises/ex-03-errors-and-macros/) وتضم **26 اختبارًا فاشلًا عمدًا**:
   - **التمارين الأساسية والتدفقات:** `tenant_registry`، `RetryBudgetError`، المحاكاة عبر `QuotaMeter`، `sum_squared!`/`header_rules!`، وتقييم ترقيات `ReleaseVer` و `HealthProbe`.
   - **مختبر اختبار الطفرات والماكروز الإجرائية:** [`src/mutation_lab.rs`](../exercises/ex-03-errors-and-macros/src/mutation_lab.rs) (`verify_record_parser` و `MUTANT_PARSERS`)، وحزمة [`ex-03-proc-macro/`](../exercises/ex-03-errors-and-macros/ex-03-proc-macro/src/lib.rs) (`#[derive(AuditFields)]` و `#[trace_tag]`).
   - **التدريبات ومشروع المرحلة:** **5 تدريبات تشخيص أخطاء مترجم** في `drills/` وتحدي مشروع المرحلة غير المحلول في `src/milestone.rs`.
@@ -86,7 +86,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 25 (23 اختبارًا بالميزات الافتراضية و25 اختبارًا تحت `--all-features`، وتشمل التمارين الأساسية و`drills_compile_and_pass` و`milestone::tests::*` و`semver_boundary`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 26 (24 اختبارًا بالميزات الافتراضية و26 اختبارًا تحت `--all-features`، وتشمل التمارين الأساسية و`drills_compile_and_pass` و`milestone::tests::*` و`semver_boundary` و`ui_diagnostics`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-03-errors-and-macros/drills/` وتشرح سبب كل خطأ (`E0425`/`E0271`/`E0597`/`E0117`/`private_interfaces`).
 - [ ] تميّز بوضوح بين أخطاء المكتبات المهيكلة (`thiserror` مع `Error::source()`) وأخطاء التطبيقات (`anyhow`) دون تكرار نص السبب أو تسريب تفاصيل داخلية.
 - [ ] تكتب مجموعة اختبارات تقتل جميع الطفرات المعيبة في `exercises/ex-03-errors-and-macros/src/mutation_lab.rs` (`verify_record_parser` و `MUTANT_PARSERS`).

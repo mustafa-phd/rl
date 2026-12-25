@@ -413,7 +413,8 @@ println!("3) {}", Rc::strong_count(&a));
 ```rust
 use std::borrow::Cow;
 
-// ملاحظة: استخدام `line.replace('\n', " ")` وحده خطأ شائع لأنه يترك `\r` و `\0` وتسلسلات ANSI مثل `\x1b`!
+// ملاحظة: استخدام `line.replace('\n', " ")` وحده خطأ شائع
+// لأنه يترك `\r` و `\0` وتسلسلات ANSI مثل `\x1b`!
 // الفحص عبر `is_ascii_control()` يغطي جميع محارف التحكم (0x00..=0x1F و 0x7F) بمرور خطي واحد O(n):
 fn sanitize_log_line(line: &str) -> Cow<'_, str> {
     let mut has_ctrl = false;

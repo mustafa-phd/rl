@@ -124,7 +124,12 @@ fn audit(ev: &AuthEvent) -> String {
 let ep = Endpoint::new("127.0.0.1", 443);
 println!("{} -> host={}", ep.describe(), ep.into_host());
 // 127.0.0.1:443 -> host=127.0.0.1
-for ev in [AuthEvent::Anonymous, AuthEvent::Token { user_id: 7, scope: "admin" }, AuthEvent::Revoked(9)] {
+let events = [
+    AuthEvent::Anonymous,
+    AuthEvent::Token { user_id: 7, scope: "admin" },
+    AuthEvent::Revoked(9),
+];
+for ev in events {
     println!("{}", audit(&ev));
     // زائر
     // مشرف #7
@@ -303,12 +308,14 @@ fn handle(err: &api::ApiError) -> String {
     match err {
         api::ApiError::Timeout => String::from("أعد المحاولة لاحقًا"),
         api::ApiError::RateLimited { retry_after_secs } => format!("انتظر {retry_after_secs}ث"),
-        _ => String::from("خطأ جديد غير معروف"), // إلزامية للمستهلكين الخارجيين بفضل #[non_exhaustive]
+        // إلزامية للمستهلكين الخارجيين بفضل #[non_exhaustive]
+        _ => String::from("خطأ جديد غير معروف"),
     }
 }
 
 assert_eq!(handle(&api::ApiError::Timeout), "أعد المحاولة لاحقًا");
-println!("{} | {}", handle(&api::ApiError::RateLimited { retry_after_secs: 30 }), handle(&api::ApiError::Internal));
+let rate_msg = handle(&api::ApiError::RateLimited { retry_after_secs: 30 });
+println!("{rate_msg} | {}", handle(&api::ApiError::Internal));
 // انتظر 30ث | خطأ جديد غير معروف
 ```
 

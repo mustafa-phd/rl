@@ -78,8 +78,7 @@ pub fn split_at_mut_raw<T>(slice: &mut [T], mid: usize) -> (&mut [T], &mut [T]) 
     );
 
     let ptr = slice.as_mut_ptr();
-    // SAFETY:
-    // 1) `mid <= len` مضمونة بالتحقق أعلاه.
+    // SAFETY: 1) `mid <= len` مضمونة بالتحقق أعلاه.
     // 2) كلتا الشريحتين مشتقتان من نفس المؤشر الخام `ptr` ولا تتقاطعان في الذاكرة:
     //    `[0, mid)` و `[mid, len)`.
     unsafe {

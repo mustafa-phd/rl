@@ -224,7 +224,8 @@ println!("v={v:?}");
 ```rust
 // ❌ Two-Phase Borrows لا تسمح باستعارة &mut ثانية أثناء تقييم المعاملات
 let mut v = vec![1usize, 2];
-v.push(v.pop().unwrap_or(0)); // خطأ ترجمة E0499: cannot borrow `v` as mutable more than once at a time
+// خطأ ترجمة E0499: cannot borrow `v` as mutable more than once at a time
+v.push(v.pop().unwrap_or(0));
 ```
 
 **لماذا يفشل؟** حجز `v.push(...)` استعارة `&mut v` في طور الحجز، وهو يقبل استعارات قراءة `&v` فقط أثناء تقييم الوسائط؛ أما `v.pop()` فيطلب `&mut v` ثانية فتصطدم بالحجز بخطأ `E0499`. افصلها إلى `let last = v.pop().unwrap_or(0); v.push(last);`.
