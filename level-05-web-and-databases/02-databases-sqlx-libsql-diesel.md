@@ -220,7 +220,11 @@ assert_eq!(h, Some(HeaderName { value: "acme".into() }));
 ```rust
 trait DecodeHeader<'r>: Sized { fn decode(raw: &'r str) -> Option<Self>; }
 struct HeaderEntry;
-impl<'r> DecodeHeader<'r> for HeaderEntry { fn decode(_: &'r str) -> Option<Self> { Some(HeaderEntry) } }
+impl<'r> DecodeHeader<'r> for HeaderEntry {
+    fn decode(_: &'r str) -> Option<Self> {
+        Some(HeaderEntry)
+    }
+}
 
 // ❌ 'a يختارها المتصل خارج الدالة -> لا يمكن استعارة local_buf الذي يُسقَط بنهاية الدالة
 fn bad_decode<'a, T: DecodeHeader<'a>>(wire_bytes: &[u8]) -> Option<T> {

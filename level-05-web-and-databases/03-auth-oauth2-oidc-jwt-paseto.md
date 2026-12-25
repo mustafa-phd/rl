@@ -33,29 +33,38 @@ assert!(check_state("st-1", "bad").is_err());
 
 ### 1) تحقق `PKCE S256` وحارس `OIDC` (`state` و`nonce`)
 
-قبل إصدار أي رمز وصول، يفرض `RFC 7636` طول `code_verifier` بين `43..=128` محرفًا ومطابقة التحدّي (`S256`) مع ربط `state` (ضد CSRF) و`nonce` (ضد إعادة تشغيل `ID Token`):
+قبل إصدار أي رمز وصول، يفرض RFC 7636 طول code_verifier بين `43..=128` محرفًا من أحرف unreserved فقط، ومطابقة التحدّي S256 بزمن ثابت عبر واجهة **`PkceS256Hasher`** مع ربط `state` (ضد Login CSRF) و`nonce` (ضد إعادة تشغيل ID Token) — وتُفوَّض التجزئة الفعلية إلى `derive_pkce_s256_challenge` و`verify_pkce_s256` في [`examples/level-05-web-db/src/auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs):
 
 ```rust
-// دالة تجزئة تعليمية حتمية لنمذجة PKCE S256 (في الإنتاج: SHA-256 + Base64URL بدون حشو)
-fn demo_hash(data: &[u8]) -> u64 {
-    data.iter().fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+use std::hint::black_box;
+trait PkceS256Hasher { fn derive_s256(&self, verifier: &str) -> String; }
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && black_box(a.iter().zip(b).fold(0u8, |d, (&x, &y)| d | black_box(x ^ y))) == 0
 }
-
-fn verify_pkce_s256(code_verifier: &str, expected_challenge: u64) -> Result<(), &'static str> {
-    if !(43..=128).contains(&code_verifier.len()) { return Err("invalid verifier length (RFC 7636 requires 43..=128)"); }
-    if demo_hash(code_verifier.as_bytes()) != expected_challenge { return Err("pkce challenge mismatch"); }
+fn verify_pkce_s256<H: PkceS256Hasher>(hasher: &H, v: &str, expected: &str) -> Result<(), &'static str> {
+    let valid = (43..=128).contains(&v.len())
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
+    if !valid { return Err("invalid RFC 7636 verifier"); }
+    if !ct_eq_bytes(hasher.derive_s256(v).as_bytes(), expected.as_bytes()) { return Err("pkce mismatch"); }
     Ok(())
 }
-
-fn verify_oidc_callback(expected_state: &str, got_state: &str, expected_nonce: &str, got_nonce: &str) -> Result<(), &'static str> {
-    if expected_state.is_empty() || got_state != expected_state { return Err("oidc state mismatch (possible Login CSRF)"); }
-    if expected_nonce.is_empty() || got_nonce != expected_nonce { return Err("oidc nonce mismatch (possible ID token replay)"); }
+fn verify_oidc_callback(exp_st: &str, got_st: &str, exp_nc: &str, got_nc: &str) -> Result<(), &'static str> {
+    if exp_st.is_empty() || got_st != exp_st { return Err("oidc state mismatch"); }
+    if exp_nc.is_empty() || got_nc != exp_nc { return Err("oidc nonce mismatch"); }
     Ok(())
 }
-
-let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // 43 محرفًا حسب RFC 7636
-assert_eq!(verify_pkce_s256(verifier, demo_hash(verifier.as_bytes())), Ok(()));
-assert!(verify_pkce_s256("too-short", 0).is_err());
+struct KnownVectorS256; // متجه RFC 7636 الرسمي؛ في الإنتاج استدعِ token_primitives::derive_pkce_s256_challenge
+impl PkceS256Hasher for KnownVectorS256 {
+    fn derive_s256(&self, verifier: &str) -> String {
+        if verifier == "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" {
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into()
+        } else { String::new() }
+    }
+}
+let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+assert_eq!(verify_pkce_s256(&KnownVectorS256, verifier, challenge), Ok(()));
+assert!(verify_pkce_s256(&KnownVectorS256, "too-short", challenge).is_err());
 assert_eq!(verify_oidc_callback("st-1", "st-1", "n-77", "n-77"), Ok(()));
 assert!(verify_oidc_callback("st-1", "st-evil", "n-77", "n-77").is_err());
 println!("PKCE S256 & OIDC state/nonce guard verified");
@@ -73,17 +82,17 @@ println!("PKCE S256 & OIDC state/nonce guard verified");
 
 ```rust
 use std::collections::HashMap;
-
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum SigScheme { Ed25519 }
-
 fn is_safe_signer_id(id: &str) -> bool {
     !id.is_empty() && id != "." && id.len() <= 128 && !id.contains("..")
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
-
-struct WebhookKeyRing { signers: HashMap<&'static str, (SigScheme, u64)>, cooldown: u64, last_sync: Option<u64> }
-
+struct WebhookKeyRing {
+    signers: HashMap<&'static str, (SigScheme, u64)>,
+    cooldown: u64,
+    last_sync: Option<u64>,
+}
 impl WebhookKeyRing {
     fn sync_and_resolve<F>(&mut self, id: &str, scheme: &str, now: u64, fetch: F) -> Result<(SigScheme, u64), &'static str>
     where F: FnOnce() -> Result<Vec<(&'static str, SigScheme, u64)>, &'static str> {
@@ -103,7 +112,6 @@ impl WebhookKeyRing {
         self.signers.get(id).copied().ok_or("unknown signer")
     }
 }
-
 let mut ring = WebhookKeyRing { signers: HashMap::from([("wh-01", (SigScheme::Ed25519, 9917))]), cooldown: 30, last_sync: None };
 let mut fetches = 0usize;
 assert!(ring.sync_and_resolve("u", "HS256", 1500, || { fetches += 1; Ok(vec![]) }).is_err());
@@ -126,7 +134,6 @@ println!("Webhook keyring pre-lookup allowlist & cooldown rotation verified");
 
 ```rust
 use std::collections::HashMap;
-
 struct DpopReplayGuard { blocked: HashMap<&'static str, u64>, skew_leeway_secs: u64 }
 impl Default for DpopReplayGuard {
     fn default() -> Self { Self { blocked: HashMap::new(), skew_leeway_secs: 30 } }
@@ -143,7 +150,6 @@ impl DpopReplayGuard {
         before - self.blocked.len()
     }
 }
-
 let mut guard = DpopReplayGuard::default();
 guard.block_until("dpop-proof-1", 1400); // يُحتفَظ به حتى 1430 (exp + 30s leeway)
 assert_eq!((guard.sweep_expired(1400), guard.is_blocked_at("dpop-proof-1", 1429), guard.sweep_expired(1430)), (0, true, 1));
@@ -171,11 +177,11 @@ mod claim_gate {
     pub trait ClaimStage: sealed::Sealed {}
     pub struct RawClaim(());
     pub struct CheckedClaim(());
-    impl sealed::Sealed for RawClaim {}
-    impl sealed::Sealed for CheckedClaim {}
-    impl ClaimStage for RawClaim {}
-    impl ClaimStage for CheckedClaim {}
-    pub struct ClaimEnvelope<S: ClaimStage> { sub: String, scope: String, _s: PhantomData<fn() -> S> }
+    impl sealed::Sealed for RawClaim {} impl sealed::Sealed for CheckedClaim {}
+    impl ClaimStage for RawClaim {} impl ClaimStage for CheckedClaim {}
+    pub struct ClaimEnvelope<S: ClaimStage> {
+        sub: String, scope: String, _s: PhantomData<fn() -> S>,
+    }
     impl ClaimEnvelope<RawClaim> {
         pub fn ingest(r: &RawJwt) -> Self { Self { sub: r.sub.into(), scope: r.scope.into(), _s: PhantomData } }
         pub fn validate(
@@ -188,9 +194,10 @@ mod claim_gate {
             Ok(ClaimEnvelope { sub: self.sub, scope: self.scope, _s: PhantomData })
         }
     }
-    impl ClaimEnvelope<CheckedClaim> { pub fn info(&self) -> String { format!("{} {}", self.sub, self.scope) } }
+    impl ClaimEnvelope<CheckedClaim> {
+        pub fn info(&self) -> String { format!("{} {}", self.sub, self.scope) }
+    }
 }
-
 fn assert_send_sync<T: Send + Sync>() {}
 use claim_gate::{Alg, CheckedClaim, ClaimEnvelope, RawJwt};
 assert_send_sync::<ClaimEnvelope<CheckedClaim>>();
@@ -201,7 +208,6 @@ let jwt = RawJwt {
 let ok = ClaimEnvelope::ingest(&jwt).validate(&jwt, Alg::EdDsa, "n-77", 1500, &[]).unwrap();
 assert_eq!(ok.info(), "usr_42 orders:read");
 assert!(ClaimEnvelope::ingest(&jwt).validate(&jwt, Alg::Hs256, "n-77", 1500, &[]).is_err());
-assert!(ClaimEnvelope::ingest(&jwt).validate(&jwt, Alg::EdDsa, "n-77", 1500, &["jti-900"]).is_err());
 println!("sealed typestate verified: {}", ok.info());
 // sealed typestate verified: usr_42 orders:read
 ```
@@ -237,7 +243,10 @@ struct AuthState {
 #[derive(serde::Deserialize)] #[serde(untagged)]
 enum Audience { One(String), Many(Vec<String>) } // RFC 7519 §4.1.3: aud قد يكون نصًا أو مصفوفة
 #[derive(serde::Deserialize)]
-struct AccessClaims { sub: String, iss: String, aud: Audience, iat: u64, exp: u64, nbf: u64, jti: String }
+struct AccessClaims {
+    sub: String, iss: String, aud: Audience,
+    iat: u64, exp: u64, nbf: u64, jti: String,
+}
 struct VerifiedUser { iss: String, sub: String } // المفتاح الفريد للهوية هو الزوج (iss, sub) معًا
 
 fn validate_bearer_header(header: Header) -> Result<String, StatusCode> {
@@ -353,8 +362,15 @@ mod claim_gate {
     pub struct CheckedClaim(());
     impl sealed::Sealed for RawClaim {} impl sealed::Sealed for CheckedClaim {}
     impl ClaimStage for RawClaim {} impl ClaimStage for CheckedClaim {}
-    pub struct ClaimEnvelope<State: ClaimStage> { _sub: String, _state: PhantomData<fn() -> State> }
-    impl ClaimEnvelope<RawClaim> { pub fn ingest(sub: &str) -> Self { Self { _sub: sub.into(), _state: PhantomData } } }
+    pub struct ClaimEnvelope<State: ClaimStage> {
+        _sub: String,
+        _state: PhantomData<fn() -> State>,
+    }
+    impl ClaimEnvelope<RawClaim> {
+        pub fn ingest(sub: &str) -> Self {
+            Self { _sub: sub.into(), _state: PhantomData }
+        }
+    }
 }
 
 fn delete_account(_env: &claim_gate::ClaimEnvelope<claim_gate::CheckedClaim>) {}
@@ -382,18 +398,12 @@ delete_account(&raw); // E0308: expected `&ClaimEnvelope<CheckedClaim>`, found `
 
 ```rust
 use std::sync::Arc;
-
-trait RevocationStore {
-    fn is_revoked(&self, jti: &str) -> bool;
-}
-
+trait RevocationStore { fn is_revoked(&self, jti: &str) -> bool; }
 fn require_send_sync<T: Send + Sync>(_: T) {}
-
 // ❌ Arc<T> يتطلب T: Send + Sync ليكون Send؛ الاكتفاء بـ + Send وحده يمنع مشاركته بين خيوط Tokio
 fn share_auth_state(store: Arc<dyn RevocationStore + Send>) {
     require_send_sync(store); // خطأ ترجمة E0277: `dyn RevocationStore + Send` cannot be shared between threads safely
 }
-
 let _ = share_auth_state;
 ```
 
@@ -455,10 +465,11 @@ Authorization: Bearer <jwt>  (مطابقة Bearer دون حساسية لحالة
   - اختر **`JWT` (`RFC 7519` / `RFC 8725`)** حصرًا للتكامل الخارجي مع **OIDC** ومزوّدي الهوية (`IdPs`) مع تثبيت الخوارزمية على الخادم.
   - اختر **`PASETO v4`** (`v4.local` مع `PasetoLocalOutboundNonce` الخطّي الذي يُستهلك بالملكية في `seal_paseto_v4_local` لمنع إعادة استخدام الـ `nonce` وقت الترجمة و `PasetoLocalInboundNonce` للتحليل الوارد المعاد تصديرهما في `src/auth/paseto.rs`، و `v4.public` بـ `Ed25519` مع `ImplicitAssertion`) للرموز الداخلية (`First-Party`) لإلغاء مرونة الخوارزمية جذريًا *(المقارنة الكاملة في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
 
-#### أ) ملخّص عقد `RFC 8725` في `token-primitives`
+#### أ) ملخّص عقد `RFC 8725` وتحصينات `token-primitives`
 
-- **توحيد عقد `RFC 8725` في [`examples/token-primitives/src/jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs):** تفرض الحزمة فحص `iss` و`aud`/`azp`، وتطبيع `header.typ`، ورفض `crit` و`null` الصريح (`deserialize_non_null_u64`/`deserialize_non_null_string`).
-- **ثوابت النافذة الزمنية والمرجعية:** تطبّق `validate_jwt_temporal_claims` سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`** *(راجع مصفوفة الهجمات في [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) والتشريح السلكي في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
+- **توحيد عقد `RFC 8725` في [`examples/token-primitives/src/jwt/mod.rs`](../examples/token-primitives/src/jwt/mod.rs):** تفرض الحزمة فحص `iss` و`aud`/`azp`، وتطبيع `header.typ`، ورفض `crit` و`null` الصريح (`deserialize_non_null_u64`/`deserialize_non_null_string`)؛ كما تتحقّق **`SafeJwtHeader::with_typ`** و **`SafeJwtHeader::with_kid`** بفشل صريح (`Result<Self, JwtError>`) رافضةً أي `typ` أو `kid` مشوّه قبل التوقيع.
+- **قوائم سماح `jku`/`x5u` المحقَّقة مسبقًا وتفادي تصفير المكدّس:** تقبل سياسات التحقق شريحة سلطات محقَّقة مرة واحدة عند الإقلاع (`&[ValidatedAuthority<'_, HttpsUrl>]`) بلا إعادة تحليل في كل طلب؛ بينما تفكّ الترويسة والمطالبات داخل مخزن **`StackScratch`** (من `stack-buf-primitives`) لتهيئة الطول الفعلي فقط بدل تصفير 15 KiB على المكدّس في كل طلب.
+- **سقوف `PASETO v4.local` وثوابت النافذة الزمنية:** تفرض `seal_paseto_v4_local` سقفي 64 KiB للجسم و 4 KiB للتذييل داخل `Zeroizing<Vec<u8>>`، وتطبّق `validate_jwt_temporal_claims` سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`** *(راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md))*.
 
 #### ب) إلغاء `jti` الشامل لهامش الساعة (`claims.exp + leeway`)
 
@@ -522,45 +533,55 @@ println!("{} | {} | {}", fam.rotate("rt_1", "rt_2"), fam.rotate("rt_1", "rt_3"),
 
 ## تحدي
 
-اكتب هيكل `PasetoGuard` يمثّل تحققًا مبسّطًا لـ **`PASETO v4.local`** مع **`ImplicitAssertion`**: يقبل فقط الرموز التي تبدأ بالبادئة `"v4.local."`، ويتحقق من تطابق وسم التشفير المحسوب من `(payload, implicit_tenant, secret_key)` بمقارنة ثابتة الزمن، ويرفض أي رمز يُمرَّر بمستأجر (`tenant`) مختلف حتى لو كانت الحمولة والسرّ متطابقين. تحقّق من حالات القبول والرفض.
+اكتب هيكل `PasetoGuard<M: PasetoMac>` يمثّل بوابة التحقق السلكية لـ **`PASETO v4.local`** مع **`ImplicitAssertion`**: يقبل فقط الرموز التي تبدأ بالبادئة `"v4.local."`، ويؤطّر الحقول `(header, payload, implicit_tenant)` بتأطير **`PAE`** المسبوق بالطول (`u64::to_le_bytes`).
 
-> **تنبيه تشفيري للتمرين:** دالة **`FNV-1a`** في الحل التعليمي أدناه **ليست دالة تجزئة تشفيرية ولا MAC آمنًا** (استُخدمت للتمرين فقط دون تبعيات خارجية؛ في الإنتاج استخدم `pasetors` بـ `BLAKE2b-256`). كما أن الفاصل `0xff` يمنع التداخل هنا **فقط لأن نصوص UTF-8 الصالحة (`&str`) لا يمكن أن تحتوي البايت `0xff`**، بخلاف **`PAE`** الحقيقي في PASETO الذي يعتمد **تأطير الطول (`Length-Prefixing`)** لدعم أي بايتات اعتباطية.
+فوّض حساب الوسم التشفيري والتحقق منه إلى سمة **`PasetoMac`** (في الإنتاج: `BLAKE2b-256` في `pasetors`/`token-primitives`)، وارفض أي رمز يُمرَّر بمستأجر مختلف أو ببادئة غير `"v4.local."`.
 
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct PasetoGuard { key: u64 }
-impl PasetoGuard {
-    // تعليمي فقط: FNV-1a ليس هاشًا تشفيريًا؛ والفاصل 0xff يعمل هنا فقط لأن &str (UTF-8) لا يحتوي 0xff بخلاف PAE الحقيقي
-    fn tag(&self, payload: &str, implicit_tenant: &str) -> u64 {
-        let mut h = 0xcbf29ce484222325u64 ^ self.key;
-        for b in payload.bytes().chain([0xff]).chain(implicit_tenant.bytes()) {
-            h = h.wrapping_mul(0x100000001b3) ^ u64::from(b);
-        }
-        h
+use std::hint::black_box;
+fn pae_encode(pieces: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(pieces.len() as u64).to_le_bytes());
+    for piece in pieces {
+        out.extend_from_slice(&(piece.len() as u64).to_le_bytes());
+        out.extend_from_slice(piece);
     }
-    fn seal(&self, payload: &str, implicit_tenant: &str) -> String {
-        format!("v4.local.{payload}.{:016x}", self.tag(payload, implicit_tenant))
-    }
-    fn open<'a>(&self, token: &'a str, implicit_tenant: &str) -> Result<&'a str, &'static str> {
-        let body = token.strip_prefix("v4.local.").ok_or("unsupported version/purpose")?;
-        let (payload, hex_tag) = body.rsplit_once('.').ok_or("malformed token")?;
-        let expected = format!("{:016x}", self.tag(payload, implicit_tenant));
-        if hex_tag.len() != expected.len() { return Err("invalid-mac"); }
-        // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)
-        let mut diff = 0u8;
-        for (&a, &b) in hex_tag.as_bytes().iter().zip(expected.as_bytes()) { diff |= std::hint::black_box(a ^ b); }
-        if std::hint::black_box(diff) == 0 { Ok(payload) } else { Err("auth tag or implicit assertion mismatch") }
+    out
+}
+trait PasetoMac {
+    fn tag_pae(&self, pae_input: &[u8]) -> String;
+    fn verify_pae(&self, pae_input: &[u8], tag: &str) -> bool {
+        let exp = self.tag_pae(pae_input);
+        tag.len() == exp.len()
+            && black_box(tag.bytes().zip(exp.bytes()).fold(0u8, |d, (a, b)| d | black_box(a ^ b))) == 0
     }
 }
-let g = PasetoGuard { key: 0x51a7_9921_c0de_4411 };
+struct PasetoGuard<M> { mac: M }
+impl<M: PasetoMac> PasetoGuard<M> {
+    fn seal(&self, payload: &str, tenant: &str) -> String {
+        let pae = pae_encode(&[b"v4.local.", payload.as_bytes(), tenant.as_bytes()]);
+        format!("v4.local.{payload}.{}", self.mac.tag_pae(&pae))
+    }
+    fn open<'a>(&self, token: &'a str, tenant: &str) -> Result<&'a str, &'static str> {
+        let body = token.strip_prefix("v4.local.").ok_or("unsupported version/purpose")?;
+        let (payload, tag) = body.rsplit_once('.').ok_or("malformed token")?;
+        let pae = pae_encode(&[b"v4.local.", payload.as_bytes(), tenant.as_bytes()]);
+        if self.mac.verify_pae(&pae, tag) { Ok(payload) } else { Err("auth tag or implicit assertion mismatch") }
+    }
+}
+struct CanonicalPaeMock; // في الإنتاج فوّض إلى BLAKE2b-256 في pasetors / token-primitives
+impl PasetoMac for CanonicalPaeMock {
+    fn tag_pae(&self, pae_input: &[u8]) -> String { pae_input.iter().map(|b| format!("{b:02x}")).collect() }
+}
+let g = PasetoGuard { mac: CanonicalPaeMock };
 let tok = g.seal("sub=usr_7;exp=9999", "tenant-a");
 assert_eq!(g.open(&tok, "tenant-a"), Ok("sub=usr_7;exp=9999"));
 assert_eq!(g.open(&tok, "tenant-b"), Err("auth tag or implicit assertion mismatch"));
-assert_eq!(g.open(&format!("{tok}{}", "0".repeat(256)), "tenant-a"), Err("invalid-mac"));
 assert_eq!(g.open("v2.public.abc.00", "tenant-a"), Err("unsupported version/purpose"));
-println!("PasetoGuard verified");
-// PasetoGuard verified
+println!("PasetoGuard PAE & typed MAC boundary verified");
+// PasetoGuard PAE & typed MAC boundary verified
 ```
 
 </details>

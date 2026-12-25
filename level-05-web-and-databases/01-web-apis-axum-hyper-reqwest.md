@@ -492,37 +492,48 @@ println!("zero-clone page => {}:{}", page[0].id, page[0].title);
 - **منع `Mass Assignment` بـ DTOs صريحة:** لا تفك تسلسل جسم HTTP مباشرةً إلى نموذج قاعدة البيانات! أنشئ هيكل إدخال منفصل (`CreateOrderDto`) محصَّنًا بـ **`#[serde(deny_unknown_fields)]`** حتى يرفض المترجم/المحلّل حقولًا غير مصرح بها مثل `is_admin` أو `role` أو `balance`.
 - **أساسيات الأمن الأخرى:** سقف حجم الجسم (`DefaultBodyLimit`)، تقييد المعدل (`Rate Limiting`) لكل مفتاح/مستأجر، وتحقق صارم من طول السلاسل ونطاق الأرقام قبل بلوغ طبقة التخزين.
 
-نجسّد الآن هاتين الآليتين في مقطعين مركّزين بـ `std` فقط: أولًا سجل التكافؤ المعزول بالمستأجر ومحدود السعة (`DedupJournal`)، ثم مقارنة `If-Match` القوية بوعي علامات الاقتباس وفق `RFC 9110 §8.8.3`:
+نجسّد الآن هاتين الآليتين في مقطعين مركّزين بـ `std` فقط: أولًا سجل التكافؤ المعزول بالمستأجر ومحدود السعة (`DedupJournal`) الذي يُؤطّر الحمولة ببادئة طول (`Length-Prefixed Framing`) ويفوّض حساب البصمة التشفيرية إلى سمة `PayloadFingerprinter` (تجنّبًا لأي تجزئة غير تشفيرية).
+
+وفي الإنتاج تحسبها `IdempotencyStore` بـ `HMAC-SHA256` و `CtDigest32` داخل [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs)، ثم نعرض بعدها مقارنة `If-Match` القوية وفق `RFC 9110 §8.8.3`:
 
 ```rust
 use std::collections::HashMap;
-
 #[derive(Debug, PartialEq, Eq, Clone)]
 enum IdemOutcome { Proceed, Replay(u16, &'static str), ConflictPayloadMismatch, CapacityExceeded }
-
-fn fnv64(tenant: &str, body: &[u8]) -> u64 {
-    tenant.as_bytes().iter().chain(std::iter::once(&0u8)).chain(body.iter())
-        .fold(0xcbf29ce484222325u64, |h, &b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+fn frame_idempotency_payload(tenant: &str, body: &[u8]) -> Vec<u8> {
+    let mut framed = Vec::with_capacity(16 + tenant.len() + body.len());
+    framed.extend_from_slice(&(tenant.len() as u64).to_be_bytes());
+    framed.extend_from_slice(tenant.as_bytes());
+    framed.extend_from_slice(&(body.len() as u64).to_be_bytes());
+    framed.extend_from_slice(body);
+    framed
 }
-
-struct DedupJournal {
+trait PayloadFingerprinter {
+    type Digest: Eq;
+    fn fingerprint(&self, framed_payload: &[u8]) -> Self::Digest;
+}
+struct CanonicalFrameCheck; // في الإنتاج: HMAC-SHA256 + CtDigest32 (rest_patterns.rs)
+impl PayloadFingerprinter for CanonicalFrameCheck {
+    type Digest = Vec<u8>;
+    fn fingerprint(&self, framed_payload: &[u8]) -> Self::Digest { framed_payload.to_vec() }
+}
+struct DedupJournal<F: PayloadFingerprinter> {
+    hasher: F,
     max_entries: usize,
-    map: HashMap<(&'static str, &'static str), (u64, u16, &'static str)>,
+    map: HashMap<(&'static str, &'static str), (F::Digest, u16, &'static str)>,
 }
-
-impl DedupJournal {
-    fn check_or_store(&mut self, tenant: &'static str, key: &'static str, body: &[u8], status: u16, resp: &'static str) -> IdemOutcome {
-        let fp = fnv64(tenant, body);
-        if let Some(&(saved_fp, s, r)) = self.map.get(&(tenant, key)) {
-            return if saved_fp == fp { IdemOutcome::Replay(s, r) } else { IdemOutcome::ConflictPayloadMismatch };
+impl<F: PayloadFingerprinter> DedupJournal<F> {
+    fn check_or_store(&mut self, t: &'static str, k: &'static str, body: &[u8], s: u16, r: &'static str) -> IdemOutcome {
+        let fp = self.hasher.fingerprint(&frame_idempotency_payload(t, body));
+        if let Some((saved, st, resp)) = self.map.get(&(t, k)) {
+            return if *saved == fp { IdemOutcome::Replay(*st, *resp) } else { IdemOutcome::ConflictPayloadMismatch };
         }
-        if self.map.len() >= self.max_entries { return IdemOutcome::CapacityExceeded; } // بلا طرد صامت
-        self.map.insert((tenant, key), (fp, status, resp));
+        if self.map.len() >= self.max_entries { return IdemOutcome::CapacityExceeded; }
+        self.map.insert((t, k), (fp, s, r));
         IdemOutcome::Proceed
     }
 }
-
-let mut store = DedupJournal { max_entries: 2, map: HashMap::new() };
+let mut store = DedupJournal { hasher: CanonicalFrameCheck, max_entries: 2, map: HashMap::new() };
 assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Proceed);
 assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":100}"#, 201, "pay_1"), IdemOutcome::Replay(201, "pay_1"));
 assert_eq!(store.check_or_store("t1", "k1", br#"{"amt":999}"#, 201, "pay_x"), IdemOutcome::ConflictPayloadMismatch);

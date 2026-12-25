@@ -325,24 +325,48 @@ println!("ct_eq_verified=true");
 
 2. **خطر اشتقاق `Clone` أو `Copy` أو `Default` على مقابض `Typestate` الأفينية:** تعتمد سلامة `Typestate` على استهلاك المقبض مرة واحدة عبر `self`؛ فاشتقاق `Clone` أو `Copy` يسمح باستنساخه قبل الانتقال وتكرار العملية (**`Replay / State Duplication`**)، بينما قد يبني `Default` حالة غير صالحة متجاوزًا `new`.
 
-3. **ثغرة `#[derive(Deserialize)]` على `Newtype` ودور `From`/`TryFrom`:**
-   توفّر المكتبة القياسية `From<T>` للتحويلات المضمونة النجاح و`TryFrom<T>` للتحويلات القابلة للفشل (`Result<Self, Self::Error>`). اشتقاق `Deserialize` مباشرةً على `struct ValidPort(u16);` يلتفّ حول `new` ويقبل `0` من JSON؛ والحل الإلزامي هو توجيه فك التسلسل عبر `TryFrom` باستخدام **`#[serde(try_from = "u16")]`**:
+3. **فرض ثوابت `Newtype` عند كل بوابة إدخال عبر `TryFrom` و `FromStr`:**
+   توفّر المكتبة القياسية `From<T>` للتحويلات المضمونة النجاح، و **`TryFrom<T>`** للتحويلات العددية القابلة للفشل (`Result<Self, Self::Error>`)، و **`FromStr`** للتحليل من النصوص (`"8080".parse::<ValidPort>()`). إبقاء حقل `ValidPort(u16)` خاصًا مع توجيه كل البناء عبر `TryFrom<u16>` و `FromStr` يمنع إنشاء منفذ غير صالح مثل `0` أو `80` (وعندما تتعلّم التسلسل بحزمة `serde` في المستوى 3، ستربط فك التسلسل بالبوابة نفسها تلقائيًا):
 
 ```rust
-// [خارجي: يتطلب حزمة serde]
-use serde::Deserialize;
+use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(try_from = "u16")] // يمرّ حتميًا عبر TryFrom<u16> ويرفض القيم غير الصالحة!
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct ValidPort(u16);
+
+impl ValidPort {
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
 
 impl TryFrom<u16> for ValidPort {
     type Error = &'static str;
     fn try_from(p: u16) -> Result<Self, Self::Error> {
-        if p >= 1024 { Ok(Self(p)) } else { Err("port must be >= 1024") }
+        if p >= 1024 {
+            Ok(Self(p))
+        } else {
+            Err("port must be >= 1024")
+        }
     }
 }
+
+impl FromStr for ValidPort {
+    type Err = &'static str;
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let num = raw.parse::<u16>().map_err(|_| "invalid u16 port")?;
+        Self::try_from(num)
+    }
+}
+
+let p1 = ValidPort::try_from(8080).unwrap();
+let p2: ValidPort = "8443".parse().unwrap();
+assert_eq!((p1.get(), p2.get()), (8080, 8443));
+assert!(ValidPort::try_from(80).is_err());
+assert!("0".parse::<ValidPort>().is_err());
+println!("ports={},{}", p1.get(), p2.get());
+// ports=8080,8443
 ```
 
 4. **فصل مصدر الحقيقة (`AuthStore`) وسجل التدقيق الخارجي (`AuditSink`) عن الجلسة:**
