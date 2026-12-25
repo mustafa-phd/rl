@@ -115,7 +115,9 @@ impl WebhookKeyRing {
     fn sync_and_resolve<F>(&mut self, id: &str, now: u64, fetch: F) -> Result<(SigScheme, u64), &'static str>
     where F: FnOnce() -> Result<Vec<(&'static str, SigScheme, u64)>, &'static str> {
         if let Some(&entry) = self.signers.get(id) { return Ok(entry); }
-        if self.last_sync.is_some_and(|t| now.saturating_sub(t) < self.cooldown) { return Err("cooldown"); }
+        if self.last_sync.is_some_and(|t| now.saturating_sub(t) < self.cooldown) {
+            return Err("cooldown");
+        }
         let fetched = fetch();
         self.last_sync = Some(now); // ختم التبريد فور الجلب قبل فحص الخطأ أو الحمولة
         let fetched = fetched?;
@@ -181,26 +183,21 @@ println!("DPoP replay guard with clock-skew leeway retention verified");
 ```rust
 mod claim_gate {
     use std::marker::PhantomData;
-
     mod sealed { pub trait Sealed {} }
     pub trait ClaimStage: sealed::Sealed {}
     pub struct RawClaim(());
     pub struct CheckedClaim(());
-
     impl sealed::Sealed for RawClaim {}
     impl sealed::Sealed for CheckedClaim {}
     impl ClaimStage for RawClaim {}
     impl ClaimStage for CheckedClaim {}
-
     pub struct ClaimEnvelope<S: ClaimStage> {
         sub: String, scope: String, _stage: PhantomData<fn() -> S>,
     }
-
     impl ClaimEnvelope<RawClaim> {
         pub fn ingest(sub: &str, scope: &str) -> Self { Self { sub: sub.into(), scope: scope.into(), _stage: PhantomData } }
         pub fn promote(self) -> ClaimEnvelope<CheckedClaim> { ClaimEnvelope { sub: self.sub, scope: self.scope, _stage: PhantomData } }
     }
-
     impl ClaimEnvelope<CheckedClaim> {
         pub fn info(&self) -> String { format!("{} {}", self.sub, self.scope) }
     }
@@ -218,16 +215,18 @@ assert_eq!(claim_gate::ClaimEnvelope::ingest("usr_42", "orders:read").promote().
 ```rust
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Alg { EdDsa, Hs256, None }
-
 struct RawJwt {
     alg: Alg, iss: &'static str, aud: &'static str,
     sub: &'static str, exp: u64, jti: &'static str,
 }
-
 fn validate_jwt(r: &RawJwt, pinned: Alg, now: u64, rev: &[&str]) -> Result<String, &'static str> {
     if r.alg == Alg::None || r.alg != pinned { return Err("disallowed algorithm"); }
-    if r.iss != "https://idp.example.com" || r.aud != "api.example.com" { return Err("bad iss/aud"); }
-    if now >= r.exp || r.jti.trim().is_empty() || rev.contains(&r.jti) { return Err("expired or revoked"); }
+    if r.iss != "https://idp.example.com" || r.aud != "api.example.com" {
+        return Err("bad iss/aud");
+    }
+    if now >= r.exp || r.jti.trim().is_empty() || rev.contains(&r.jti) {
+        return Err("expired or revoked");
+    }
     Ok(r.sub.into())
 }
 
@@ -273,7 +272,9 @@ struct VerifiedUser { iss: String, sub: String }
 fn validate_bearer_header(header: Header) -> Result<String, StatusCode> {
     if header.alg != Algorithm::EdDSA { return Err(StatusCode::UNAUTHORIZED); }
     let norm_typ = header.typ.as_deref().and_then(|t| t.strip_prefix("application/").or(Some(t)));
-    if !norm_typ.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) { return Err(StatusCode::UNAUTHORIZED); }
+    if !norm_typ.is_some_and(|t| t.eq_ignore_ascii_case("at+jwt")) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     header.kid.filter(|k| !k.is_empty() && k != "." && k.len() <= 128 && !k.contains("..")
         && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))).ok_or(StatusCode::UNAUTHORIZED)
 }
@@ -305,7 +306,9 @@ impl FromRequestParts<std::sync::Arc<AuthState>> for VerifiedUser {
         let now = 1_700_000_100; // في الإنتاج: SystemTime::now()
         if c.nbf >= c.exp || c.exp <= c.iat || c.exp.saturating_sub(c.iat) > 900
             || now.saturating_sub(c.iat) > 900 || c.iat > now.saturating_add(val.leeway) { return Err(StatusCode::UNAUTHORIZED); }
-        if state.revocations.retention_leeway_secs() < val.leeway { return Err(StatusCode::INTERNAL_SERVER_ERROR); }
+        if state.revocations.retention_leeway_secs() < val.leeway {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
         if c.jti.trim().is_empty() || state.revocations.is_revoked_at(&c.jti, now.saturating_sub(val.leeway)) {
             return Err(StatusCode::UNAUTHORIZED);
         }

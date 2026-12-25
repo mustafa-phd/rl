@@ -4173,6 +4173,64 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_line_length(ok_block, root, ok_errors)
             self.assertEqual(ok_errors, [])
 
+    def test_catches_jammed_single_line_return_guards_globally_and_in_level09(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            long_guard = (
+                "if self.last_sync.is_some_and(|t| now.saturating_sub(t) < self.cooldown) "
+                '{ return Err("cooldown"); }\n'
+            )
+            self.assertGreater(len(long_guard.strip()), 95)
+            global_block = self._make_block(root, long_guard)
+            global_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(global_block, root, global_errors)
+            self.assertEqual(len(global_errors), 1, global_errors)
+            self.assertIn("single-line `if ... { return ... }`", global_errors[0])
+
+            short_guard = "if x == 0 { return None; }\n"
+            other_ok_block = self._make_block(root, short_guard)
+            other_ok_errors: list[str] = []
+            verify_course.verify_rust_block_line_length(other_ok_block, root, other_ok_errors)
+            self.assertEqual(other_ok_errors, [])
+
+            for rel_str in (
+                "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md",
+                "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+                "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md",
+            ):
+                l9_path = root / rel_str
+                l9_path.parent.mkdir(parents=True, exist_ok=True)
+                l9_block = verify_course.CodeBlock(
+                    file_path=l9_path,
+                    line_no=10,
+                    info="rust",
+                    body=short_guard,
+                    fence_len=3,
+                    end_line=12,
+                )
+                l9_errors: list[str] = []
+                verify_course.verify_rust_block_line_length(l9_block, root, l9_errors)
+                self.assertEqual(len(l9_errors), 1, (rel_str, l9_errors))
+                self.assertIn("Level 9 refactored lessons", l9_errors[0])
+
+                clean_multiline = (
+                    "if x == 0 {\n"
+                    "    return None;\n"
+                    "}\n"
+                    'let s = "if x == 0 { return None; }";\n'
+                )
+                clean_block = verify_course.CodeBlock(
+                    file_path=l9_path,
+                    line_no=20,
+                    info="rust",
+                    body=clean_multiline,
+                    fence_len=3,
+                    end_line=25,
+                )
+                clean_errors: list[str] = []
+                verify_course.verify_rust_block_line_length(clean_block, root, clean_errors)
+                self.assertEqual(clean_errors, [], (rel_str, clean_errors))
+
     def test_real_repository_passes_jammed_line_guardrail_and_level10_is_clean(self) -> None:
         self.assertFalse(
             hasattr(verify_course, "JAMMED_RUST_LINE_RATCHET"),

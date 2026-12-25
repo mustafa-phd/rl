@@ -117,8 +117,12 @@ struct WebhookGuard<M> { verifier: M, window_secs: u64, seen_nonces: HashSet<Str
 impl<M: MacVerifier> WebhookGuard<M> {
     fn verify_webhook(&mut self, now_unix: i64, timestamp: i64, nonce: &str, raw_body: &[u8], sig: &str) -> Result<(), WebhookReject> {
         if nonce.is_empty() { return Err(WebhookReject::EmptyNonce); }
-        if now_unix.abs_diff(timestamp) > self.window_secs { return Err(WebhookReject::StaleTimestamp); }
-        if !self.verifier.verify_hmac(timestamp, nonce, raw_body, sig) { return Err(WebhookReject::InvalidMac); }
+        if now_unix.abs_diff(timestamp) > self.window_secs {
+            return Err(WebhookReject::StaleTimestamp);
+        }
+        if !self.verifier.verify_hmac(timestamp, nonce, raw_body, sig) {
+            return Err(WebhookReject::InvalidMac);
+        }
         if !self.seen_nonces.insert(nonce.to_string()) { return Err(WebhookReject::ReplayDetected); }
         Ok(())
     }
