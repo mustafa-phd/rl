@@ -16,7 +16,7 @@
 
 use crate::{
     Artifact, CgroupError, CgroupV2, IsolationPolicy, PolicyViolation, ProvenanceError,
-    SlsaAttestation, Unvalidated, VtableHeader,
+    SlsaAttestation, TraceparentHeader, Unvalidated, VtableHeader,
 };
 
 mod sealed {
@@ -49,42 +49,46 @@ pub struct Pending(());
 /// ويحمل القيمتين مباشرةً داخل نوع الحالة (بلا `Option`)، لكنه لم يجتَز بعد فحص العزل وحجز `Cgroups v2`.
 ///
 /// ```compile_fail,E0451
-/// use ex_11_hardening::VtableHeader;
 /// use ex_11_hardening::milestone::Attested;
+/// use ex_11_hardening::{TraceparentHeader, VtableHeader};
 ///
-/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع اصطناع حالة الإثبات من خارج الوحدة
-/// let _forged = Attested {
-///     vtable: VtableHeader { drop_ptr: 0, size: 0, align: 8 },
-///     child_traceparent: String::new(),
-/// };
+/// fn forge(child_traceparent: TraceparentHeader) {
+///     // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع اصطناع حالة الإثبات من خارج الوحدة
+///     let _forged = Attested {
+///         vtable: VtableHeader { drop_ptr: 0, size: 0, align: 8 },
+///         child_traceparent,
+///     };
+/// }
 /// ```
 #[derive(Debug)]
 pub struct Attested {
     #[allow(dead_code)]
     vtable: VtableHeader,
     #[allow(dead_code)]
-    child_traceparent: String,
+    child_traceparent: TraceparentHeader,
 }
 
 /// المرحلة النهائية: ثنائي موثَّق ومعزول ومقبول في `Cgroups v2` ومسموح بتشغيله،
 /// ويحمل `vtable` و `child_traceparent` مباشرةً داخل نوع الحالة (بلا `Option`).
 ///
 /// ```compile_fail,E0451
-/// use ex_11_hardening::VtableHeader;
 /// use ex_11_hardening::milestone::Admitted;
+/// use ex_11_hardening::{TraceparentHeader, VtableHeader};
 ///
-/// // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع اصطناع حالة القبول من خارج الوحدة
-/// let _forged = Admitted {
-///     vtable: VtableHeader { drop_ptr: 0, size: 0, align: 8 },
-///     child_traceparent: String::new(),
-/// };
+/// fn forge(child_traceparent: TraceparentHeader) {
+///     // ❌ خطأ ترجمة E0451: الحقول خاصة لمنع اصطناع حالة القبول من خارج الوحدة
+///     let _forged = Admitted {
+///         vtable: VtableHeader { drop_ptr: 0, size: 0, align: 8 },
+///         child_traceparent,
+///     };
+/// }
 /// ```
 #[derive(Debug)]
 pub struct Admitted {
     #[allow(dead_code)]
     vtable: VtableHeader,
     #[allow(dead_code)]
-    child_traceparent: String,
+    child_traceparent: TraceparentHeader,
 }
 
 impl sealed::Sealed for Pending {}
@@ -114,10 +118,10 @@ pub enum GateError {
 }
 
 /// إيصال نشر نهائي لا يُنتَج إلا من بوابة في حالة [`Admitted`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchReceipt {
     pub artifact_name: &'static str,
-    pub child_traceparent: String,
+    pub child_traceparent: TraceparentHeader,
     pub vtable_align: u64,
     pub policy_flag: u8,
 }
@@ -214,8 +218,8 @@ impl HardenedReleaseGate<Attested> {
     }
 
     /// ترويسة المقطع الفرعي `W3C traceparent` المضمونة بنوع الحالة [`Attested`].
-    pub fn child_traceparent(&self) -> &str {
-        &self.state.child_traceparent
+    pub const fn child_traceparent(&self) -> &str {
+        self.state.child_traceparent.as_str()
     }
 
     /// المرحلة 2 (`Attested -> Admitted`):
@@ -247,8 +251,8 @@ impl HardenedReleaseGate<Admitted> {
     }
 
     /// ترويسة المقطع الفرعي `W3C traceparent` المضمونة بنوع الحالة [`Admitted`].
-    pub fn child_traceparent(&self) -> &str {
-        &self.state.child_traceparent
+    pub const fn child_traceparent(&self) -> &str {
+        self.state.child_traceparent.as_str()
     }
 
     /// قراءة علم سياسة من جدول `policy_table` مع حماية ضد `Spectre v1` (بلا `panic!` على أي فهرس).
@@ -345,17 +349,13 @@ mod tests {
             token, [0u8; 14],
             "يجب تصفير الرمز العابر تلقائيًا بعد الإرسال"
         );
+        assert_eq!(receipt.artifact_name, "edge-gw");
         assert_eq!(
-            receipt,
-            DispatchReceipt {
-                artifact_name: "edge-gw",
-                child_traceparent: String::from(
-                    "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
-                ),
-                vtable_align: 8,
-                policy_flag: 0x44,
-            }
+            receipt.child_traceparent,
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-b7ad6b7169203331-01"
         );
+        assert_eq!(receipt.vtable_align, 8);
+        assert_eq!(receipt.policy_flag, 0x44);
     }
 
     #[test]

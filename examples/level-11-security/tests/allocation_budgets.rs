@@ -58,7 +58,7 @@ fn assert_policy_zero_allocs() {
         "https://github.com/actions/runner",
         signing_key.verifying_key(),
     );
-    let prov = SlsaProvenance {
+    let mut prov = SlsaProvenance {
         artifact_name: "edge-gateway".into(),
         expected_sha256_hex: expected_sha.clone(),
         builder_id: "https://github.com/actions/runner".into(),
@@ -68,11 +68,11 @@ fn assert_policy_zero_allocs() {
             sha256_hex: expected_sha,
         }],
     };
-    let signed = SignedSlsaProvenance::sign(prov.clone(), &signing_key);
+    let signed = SignedSlsaProvenance::sign(&prov, &signing_key);
 
-    let mut upper_prov = prov.clone();
-    upper_prov.expected_sha256_hex = upper_prov.expected_sha256_hex.to_ascii_uppercase();
-    let upper_signed = SignedSlsaProvenance::sign(upper_prov, &signing_key);
+    prov.expected_sha256_hex.make_ascii_uppercase();
+    let upper_signed = SignedSlsaProvenance::sign(&prov, &signing_key);
+    prov.expected_sha256_hex.make_ascii_lowercase();
 
     let (res, delta) =
         ALLOC.measure_allocs(|| verify_artifact_provenance(binary, &signed, &root_policy));
@@ -138,9 +138,9 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(forged signature) may only allocate signature::Error source box: {forged_delta:?}"
     );
 
-    let mut bad_sbom_name_prov = prov.clone();
-    bad_sbom_name_prov.sbom[0].name = "   ".into();
-    let bad_sbom_name_signed = SignedSlsaProvenance::sign(bad_sbom_name_prov, &signing_key);
+    let orig_name = std::mem::replace(&mut prov.sbom[0].name, "   ".into());
+    let bad_sbom_name_signed = SignedSlsaProvenance::sign(&prov, &signing_key);
+    prov.sbom[0].name = orig_name;
     let (bad_name_res, bad_name_delta) = ALLOC
         .measure_allocs(|| verify_artifact_provenance(binary, &bad_sbom_name_signed, &root_policy));
     assert_eq!(
@@ -153,9 +153,12 @@ fn assert_policy_zero_allocs() {
         "verify_artifact_provenance(invalid SBOM name) must perform zero heap allocations: {bad_name_delta:?}"
     );
 
-    let mut bad_sbom_sha_prov = prov.clone();
-    bad_sbom_sha_prov.sbom[0].sha256_hex = "not-a-valid-sha256-digest".into();
-    let bad_sbom_sha_signed = SignedSlsaProvenance::sign(bad_sbom_sha_prov, &signing_key);
+    let orig_sha = std::mem::replace(
+        &mut prov.sbom[0].sha256_hex,
+        "not-a-valid-sha256-digest".into(),
+    );
+    let bad_sbom_sha_signed = SignedSlsaProvenance::sign(&prov, &signing_key);
+    prov.sbom[0].sha256_hex = orig_sha;
     let (bad_sha_res, bad_sha_delta) = ALLOC
         .measure_allocs(|| verify_artifact_provenance(binary, &bad_sbom_sha_signed, &root_policy));
     assert_eq!(
@@ -184,9 +187,8 @@ fn assert_policy_zero_allocs() {
     );
 
     // Zero heap allocations on UntrustedBuilder error path (borrowed Cow<'a, str>)
-    let mut untrusted_prov = prov;
-    untrusted_prov.builder_id = "https://evil.example/ci".into();
-    let untrusted_signed = SignedSlsaProvenance::sign(untrusted_prov, &signing_key);
+    prov.builder_id = "https://evil.example/ci".into();
+    let untrusted_signed = SignedSlsaProvenance::sign(&prov, &signing_key);
     let (untrusted_res, untrusted_delta) = ALLOC
         .measure_allocs(|| verify_artifact_provenance(binary, &untrusted_signed, &root_policy));
     assert_eq!(

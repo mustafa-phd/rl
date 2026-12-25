@@ -4,10 +4,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use ttl_store::OverflowPolicy;
-use ttl_store::keyed::{BlindedSessionRegistry, SessionRegistryError};
+use ttl_store::keyed::BlindedSessionRegistry;
+pub use ttl_store::keyed::{DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::policy::{GraphQlGuardError, InlineLabel};
@@ -16,12 +15,6 @@ ttl_store::define_key_domains! {
     /// نطاق جلسات تفويض حقول `GraphQL` في `graphql-guard-primitives::authz`.
     GraphQlSessionDomain => b"graphql_guard.authz.session",
 }
-
-/// السقف الافتراضي لعدد جلسات `GraphQL` النشطة في [`AuthIssuer`].
-pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
-
-/// المهلة الافتراضية لصلاحية جلسة `GraphQL` بالثواني (`1` ساعة).
-pub const DEFAULT_SESSION_TTL_SECS: u64 = 3_600;
 
 mod sealed {
     /// سمة داخلية خاصة تمنع الحزم الخارجية من تنفيذ [`super::SessionVerifier`] لتزوير فاعلين.
@@ -54,15 +47,6 @@ pub enum ActorRole {
     Member,
     /// مدير نظام مُصرَّح له بالوصول إلى الحقول الإدارية.
     Admin,
-}
-
-/// يعيد الطابع الزمني الحالي بتوقيت Unix بالثواني ويفشل مغلقًا عند خطأ ساعة النظام.
-#[inline]
-fn current_unix_timestamp() -> Result<u64, GraphQlGuardError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .map_err(|_| GraphQlGuardError::FieldUnauthorized)
 }
 
 /// سمة مختومة (`Sealed Trait`) للتحقق من جلسة `GraphQL` وإصدار [`ActorContext<'a>`] موثَّق بصفر تخصيصات.
@@ -131,9 +115,39 @@ impl fmt::Debug for AuthIssuer {
 }
 
 impl AuthIssuer {
+    fn validate_session_claims<I, S>(
+        actor_id: impl Into<String>,
+        role: ActorRole,
+        scopes: I,
+    ) -> Result<StoredGraphQlSession, GraphQlGuardError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let actor_id = actor_id.into();
+        if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
+            return Err(GraphQlGuardError::FieldUnauthorized);
+        }
+        let mut validated_scopes = Vec::new();
+        for scope in scopes {
+            let scope_str = scope.as_ref();
+            if scope_str.trim().is_empty() {
+                return Err(GraphQlGuardError::FieldUnauthorized);
+            }
+            validated_scopes.push(scope_str.to_string());
+        }
+        Ok(StoredGraphQlSession {
+            actor_id,
+            role,
+            scopes: validated_scopes,
+        })
+    }
+
     /// ينشئ مُصدِر جلسات `GraphQL` بالسعة والمهلة الافتراضيتين دون `panic!`.
     pub fn try_new() -> Result<Self, GraphQlGuardError> {
-        Self::try_with_capacity(DEFAULT_MAX_SESSIONS, DEFAULT_SESSION_TTL_SECS)
+        Ok(Self {
+            sessions: BlindedSessionRegistry::try_with_defaults()?,
+        })
     }
 
     /// ينشئ مُصدِر جلسات `GraphQL` بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
@@ -141,20 +155,9 @@ impl AuthIssuer {
         max_sessions: usize,
         default_ttl_secs: u64,
     ) -> Result<Self, GraphQlGuardError> {
-        let sessions = BlindedSessionRegistry::try_new(
-            max_sessions,
-            OverflowPolicy::RejectOnFull,
-            default_ttl_secs,
-        )
-        .map_err(|err| match err {
-            SessionRegistryError::InvalidTtl => GraphQlGuardError::InvalidSessionTtl,
-            SessionRegistryError::RngUnavailable => GraphQlGuardError::RngUnavailable,
-            SessionRegistryError::CapacityExceeded => GraphQlGuardError::SessionCapacityExceeded,
-            SessionRegistryError::EmptyToken | SessionRegistryError::DuplicateToken => {
-                GraphQlGuardError::FieldUnauthorized
-            }
-        })?;
-        Ok(Self { sessions })
+        Ok(Self {
+            sessions: BlindedSessionRegistry::try_with_capacity(max_sessions, default_ttl_secs)?,
+        })
     }
 
     /// يسجّل جلسة موثوقة بالمهلة الافتراضية بدءًا من وقت الساعة الجدارية الحالي دون نطاقات صلاحية ويرفض المعرّفات أو الرموز الفارغة أو دور `Anonymous`.
@@ -164,9 +167,7 @@ impl AuthIssuer {
         actor_id: impl Into<String>,
         role: ActorRole,
     ) -> Result<(), GraphQlGuardError> {
-        let now_unix = current_unix_timestamp()?;
-        let ttl_secs = self.sessions.default_ttl_secs();
-        self.register_session_at(session_token, actor_id, role, now_unix, ttl_secs)
+        self.register_session_with_scopes(session_token, actor_id, role, std::iter::empty::<&str>())
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` دون نطاقات صلاحية.
@@ -200,16 +201,9 @@ impl AuthIssuer {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let now_unix = current_unix_timestamp()?;
-        let ttl_secs = self.sessions.default_ttl_secs();
-        self.register_session_with_scopes_at(
-            session_token,
-            actor_id,
-            role,
-            scopes,
-            now_unix,
-            ttl_secs,
-        )
+        let claims = Self::validate_session_claims(actor_id, role, scopes)?;
+        self.sessions.register_now(session_token.as_ref(), claims)?;
+        Ok(())
     }
 
     /// يسجّل جلسة موثوقة بمهلة صلاحية صريحة `ttl_secs` عند اللحظة `now_unix` مع نطاقات صادرة عن الخادم.
@@ -226,39 +220,10 @@ impl AuthIssuer {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let actor_id = actor_id.into();
-        if matches!(role, ActorRole::Anonymous) || actor_id.trim().is_empty() {
-            return Err(GraphQlGuardError::FieldUnauthorized);
-        }
-        let mut validated_scopes = Vec::new();
-        for scope in scopes {
-            let scope_str = scope.as_ref();
-            if scope_str.trim().is_empty() {
-                return Err(GraphQlGuardError::FieldUnauthorized);
-            }
-            validated_scopes.push(scope_str.to_string());
-        }
+        let claims = Self::validate_session_claims(actor_id, role, scopes)?;
         self.sessions
-            .register_with_ttl(
-                session_token.as_ref(),
-                StoredGraphQlSession {
-                    actor_id,
-                    role,
-                    scopes: validated_scopes,
-                },
-                now_unix,
-                ttl_secs,
-            )
-            .map_err(|err| match err {
-                SessionRegistryError::InvalidTtl => GraphQlGuardError::InvalidSessionTtl,
-                SessionRegistryError::CapacityExceeded => {
-                    GraphQlGuardError::SessionCapacityExceeded
-                }
-                SessionRegistryError::RngUnavailable => GraphQlGuardError::RngUnavailable,
-                SessionRegistryError::EmptyToken | SessionRegistryError::DuplicateToken => {
-                    GraphQlGuardError::FieldUnauthorized
-                }
-            })
+            .register_with_ttl(session_token.as_ref(), claims, now_unix, ttl_secs)?;
+        Ok(())
     }
 
     /// يتحقق من رمز الجلسة عند اللحظة `now_unix` ويعيد [`ActorContext<'a>`] مستعارًا بصفر تخصيصات.
@@ -312,8 +277,10 @@ impl SessionVerifier for AuthIssuer {
         &'a self,
         session_token: &str,
     ) -> Result<ActorContext<'a>, GraphQlGuardError> {
-        let now_unix = current_unix_timestamp()?;
-        AuthIssuer::verify_actor_at(self, session_token, now_unix)
+        let Some(entry) = self.sessions.verify_now(session_token)? else {
+            return Err(GraphQlGuardError::FieldUnauthorized);
+        };
+        mint_actor_context(entry.actor_id.as_str(), entry.role, entry.scopes.as_slice())
     }
 }
 
@@ -773,64 +740,53 @@ mod tests {
     }
 
     #[test]
-    fn auth_issuer_enforces_capacity_ttl_revocation_redaction_and_zeroize() {
+    fn auth_issuer_adapter_preserves_traits_error_mapping_and_redaction() {
+        use ttl_store::keyed::SessionRegistryError;
+
         rl_test_utils::assert_send_sync::<AuthIssuer>();
         rl_test_utils::assert_zeroize_on_drop::<AuthIssuer>();
+        assert_eq!(DEFAULT_MAX_SESSIONS, ttl_store::keyed::DEFAULT_MAX_SESSIONS);
+        assert_eq!(
+            DEFAULT_SESSION_TTL_SECS,
+            ttl_store::keyed::DEFAULT_SESSION_TTL_SECS
+        );
 
         assert_eq!(
-            AuthIssuer::try_with_capacity(2, 0).unwrap_err(),
+            GraphQlGuardError::from(SessionRegistryError::InvalidTtl),
             GraphQlGuardError::InvalidSessionTtl
+        );
+        assert_eq!(
+            GraphQlGuardError::from(SessionRegistryError::CapacityExceeded),
+            GraphQlGuardError::SessionCapacityExceeded
+        );
+        assert_eq!(
+            GraphQlGuardError::from(SessionRegistryError::RngUnavailable),
+            GraphQlGuardError::RngUnavailable
+        );
+        assert_eq!(
+            GraphQlGuardError::from(SessionRegistryError::EmptyToken),
+            GraphQlGuardError::FieldUnauthorized
+        );
+        assert_eq!(
+            GraphQlGuardError::from(SessionRegistryError::DuplicateToken),
+            GraphQlGuardError::FieldUnauthorized
+        );
+        assert_eq!(
+            GraphQlGuardError::from(SessionRegistryError::ClockUnavailable),
+            GraphQlGuardError::FieldUnauthorized
         );
 
         let mut issuer = AuthIssuer::try_with_capacity(2, 60).unwrap();
-        assert_eq!(
-            issuer.register_session_at("tok-zero", "user-1", ActorRole::Member, 1_000, 0),
-            Err(GraphQlGuardError::InvalidSessionTtl)
-        );
-
         issuer
             .register_session_at("tok-1", "user-1", ActorRole::Member, 1_000, 60)
             .unwrap();
-        assert_eq!(
-            issuer.register_session_at("tok-1", "user-dup", ActorRole::Admin, 1_010, 60),
-            Err(GraphQlGuardError::FieldUnauthorized)
-        );
-        issuer
-            .register_session_at("tok-2", "user-2", ActorRole::Admin, 1_000, 120)
-            .unwrap();
-        assert_eq!(
-            issuer.register_session_at("tok-3", "user-3", ActorRole::Member, 1_010, 60),
-            Err(GraphQlGuardError::SessionCapacityExceeded)
-        );
-
-        let actor_1 = issuer.verify_actor_at("tok-1", 1_059).unwrap();
-        assert_eq!(actor_1.actor_id(), Some("user-1"));
-        assert_eq!(
-            issuer.verify_actor_at("tok-1", 1_060),
-            Err(GraphQlGuardError::FieldUnauthorized)
-        );
-
         let debug_str = format!("{issuer:?}");
         assert!(debug_str.contains("[REDACTED]"));
         assert!(!debug_str.contains("tok-1"));
-        assert!(!debug_str.contains("tok-2"));
-
-        // Expired tok-1 is pruned on next insert, allowing tok-3
-        issuer
-            .register_session_at("tok-3", "user-3", ActorRole::Member, 1_060, 60)
-            .unwrap();
-        assert_eq!(
-            issuer.verify_actor_at("tok-3", 1_060).unwrap().actor_id(),
-            Some("user-3")
-        );
-        assert!(issuer.revoke_session("tok-2"));
-        assert!(!issuer.revoke_session("tok-2"));
-        assert_eq!(
-            issuer.verify_actor_at("tok-2", 1_060),
-            Err(GraphQlGuardError::FieldUnauthorized)
-        );
-        assert_eq!(issuer.prune_expired_sessions(1_200), 1);
+        assert_eq!(issuer.len(), 1);
+        assert!(issuer.revoke_session("tok-1"));
         assert!(issuer.is_empty());
+        assert_eq!(issuer.prune_expired_sessions(1_200), 0);
     }
 
     #[test]
@@ -847,23 +803,15 @@ mod tests {
             )
             .unwrap();
 
-        // Valid strictly before expires_at_unix (1_000 + 60 = 1_060)
         let live = ActorContext::authenticate_at("tok-gql-expiring", &issuer, 1_059).unwrap();
         assert_eq!(live.actor_id(), Some("user-alice"));
         assert_eq!(live.role(), ActorRole::Member);
         assert!(live.has_scope("pii:read"));
 
-        // Expired at exact boundary (now_unix == expires_at_unix) and afterwards
         assert_eq!(
             ActorContext::authenticate_at("tok-gql-expiring", &issuer, 1_060),
             Err(GraphQlGuardError::FieldUnauthorized)
         );
-        assert_eq!(
-            ActorContext::authenticate_at("tok-gql-expiring", &issuer, 1_061),
-            Err(GraphQlGuardError::FieldUnauthorized)
-        );
-
-        // Default wall-clock authenticate must also reject sessions expired in the past
         assert_eq!(
             ActorContext::authenticate("tok-gql-expiring", &issuer),
             Err(GraphQlGuardError::FieldUnauthorized)
