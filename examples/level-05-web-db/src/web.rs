@@ -2,21 +2,26 @@
 //! (`Json`/`Path`/`State`) مع سقف حجم الجسم (`DefaultBodyLimit`) وطبقات وسيط `tower`
 //! (`LoadShedLayer` و `ConcurrencyLimitLayer` و `TimeoutLayer`).
 
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 use zeroize::ZeroizeOnDrop;
 
 use axum::{
     BoxError, Json, Router,
+    body::Body,
     error_handling::HandleErrorLayer,
     extract::{DefaultBodyLimit, FromRequestParts, Path, State},
-    http::{StatusCode, header, request::Parts},
+    http::{Request, StatusCode, Uri, header, request::Parts, uri::PathAndQuery},
+    response::Response,
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
 use tower::{
-    ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer,
+    Layer, Service, ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer,
+    timeout::TimeoutLayer,
 };
 
 use crate::auth::{Hs256Key, RevocationList};
@@ -260,26 +265,131 @@ async fn handle_middleware_error(err: BoxError) -> StatusCode {
     }
 }
 
-/// تطبيق طبقات وسيط `tower` (معالجة الأخطاء، المهلة الزمنية، وحدّ التزامن) على موجّه `Axum`.
-#[cfg(test)]
-fn with_middleware(router: Router, timeout: Duration, max_concurrency: usize) -> Router {
-    let middleware = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(handle_middleware_error))
-        .layer(TimeoutLayer::new(timeout))
-        .layer(ConcurrencyLimitLayer::new(max_concurrency));
-
-    router.with_state(()).layer(middleware)
+/// طبقة وسيط `tower::Layer` حقيقية تضيف بادئة مسار مُهيّأة (مثل `"/api/v1"`) إلى URI
+/// كل طلب وارد مع الحفاظ على سلسلة الاستعلام (`?query`)، قبل تمريره إلى الخدمة الداخلية.
+#[derive(Debug, Clone)]
+pub struct PrefixLayer {
+    prefix: Arc<str>,
 }
 
-/// تطبيق طبقات وسيط `tower` مع الرفض الفوري (`LoadShedLayer`) فوق حدّ التزامن والمهلة الزمنية.
-fn with_load_shed_middleware(router: Router, timeout: Duration, max_concurrency: usize) -> Router {
-    let middleware = ServiceBuilder::new()
+impl PrefixLayer {
+    /// يُنشئ [`PrefixLayer`] ببادئة مسار مُطبَّعة (تبدأ بـ `/` دون `/` زائدة في نهايتها).
+    pub fn new(prefix: impl Into<String>) -> Self {
+        let raw = prefix.into();
+        let trimmed = raw.trim().trim_end_matches('/');
+        let normalized = if trimmed.is_empty() {
+            String::new()
+        } else if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        Self {
+            prefix: Arc::from(normalized),
+        }
+    }
+
+    /// يعيد بادئة المسار المطبَّعة التي تضيفها هذه الطبقة.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+}
+
+/// خدمة `tower::Service` التي ينتجها [`PrefixLayer`] لإعادة كتابة مسار كل طلب بإضافة البادئة.
+#[derive(Debug, Clone)]
+pub struct PrefixService<S> {
+    inner: S,
+    prefix: Arc<str>,
+}
+
+impl<S> Layer<S> for PrefixLayer {
+    type Service = PrefixService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        PrefixService {
+            inner,
+            prefix: Arc::clone(&self.prefix),
+        }
+    }
+}
+
+impl<S, B> Service<Request<B>> for PrefixService<S>
+where
+    S: Service<Request<B>>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request<B>) -> Self::Future {
+        if !self.prefix.is_empty() {
+            let mut parts = req.uri().clone().into_parts();
+            let (orig_path, orig_query) = match parts.path_and_query.as_ref() {
+                Some(pq) => (pq.path(), pq.query()),
+                None => ("/", None),
+            };
+            let prefixed_path = if orig_path.starts_with('/') {
+                format!("{}{orig_path}", self.prefix)
+            } else {
+                format!("{}/{orig_path}", self.prefix)
+            };
+            let new_pq = match orig_query {
+                Some(q) => format!("{prefixed_path}?{q}"),
+                None => prefixed_path,
+            };
+            if let Ok(parsed_pq) = new_pq.parse::<PathAndQuery>() {
+                parts.path_and_query = Some(parsed_pq);
+                if let Ok(new_uri) = Uri::from_parts(parts) {
+                    *req.uri_mut() = new_uri;
+                }
+            }
+        }
+        self.inner.call(req)
+    }
+}
+
+fn wrap_server_wide_load_shed(
+    router: Router,
+    timeout: Duration,
+    max_concurrency: usize,
+) -> impl Service<Request<Body>, Response = Response, Error = Infallible, Future: Send + 'static>
++ Clone
++ Send
++ Sync
++ 'static {
+    ServiceBuilder::new()
         .layer(HandleErrorLayer::new(handle_middleware_error))
         .layer(LoadShedLayer::new())
         .layer(ConcurrencyLimitLayer::new(max_concurrency))
-        .layer(TimeoutLayer::new(timeout));
+        .layer(TimeoutLayer::new(timeout))
+        .service(router.with_state(()))
+}
 
-    router.with_state(()).layer(middleware)
+/// تطبيق طبقات وسيط `tower` (معالجة الأخطاء، المهلة الزمنية، وحدّ التزامن) على مستوى
+/// الخادم كاملًا عبر تغليف الـ `Router` كخدمة واحدة بدل `Router::layer` (الذي يطبّقه لكل مسار على حدة).
+#[cfg(test)]
+fn with_middleware(router: Router, timeout: Duration, max_concurrency: usize) -> Router {
+    let service = ServiceBuilder::new()
+        .layer(HandleErrorLayer::new(handle_middleware_error))
+        .layer(TimeoutLayer::new(timeout))
+        .layer(ConcurrencyLimitLayer::new(max_concurrency))
+        .service(router.with_state(()));
+
+    Router::new().fallback_service(service)
+}
+
+/// تطبيق طبقات وسيط `tower` مع الرفض الفوري (`LoadShedLayer`) فوق حدّ التزامن والمهلة الزمنية
+/// بنطاق شامل للخادم (`server-wide`) يغطّي جميع المسارات بسيمافور واحد مشترك.
+pub fn with_load_shed_middleware(
+    router: Router,
+    timeout: Duration,
+    max_concurrency: usize,
+) -> Router {
+    Router::new().fallback_service(wrap_server_wide_load_shed(router, timeout, max_concurrency))
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -300,24 +410,25 @@ fn build_probes_router_with_limits(
     let liveness = Router::new()
         .route("/health", get(health))
         .route("/healthz", get(health));
-    let readiness = with_load_shed_middleware(
+    let readiness_service = wrap_server_wide_load_shed(
         Router::new()
             .route("/readyz", get(readyz))
             .with_state(state),
         probe_timeout,
         probe_max_concurrency,
     );
-    liveness.merge(readiness)
+    liveness.route_service("/readyz", readiness_service)
 }
 
-/// يدمج موجّه الفحوصات المعزول مع موجّه مسارات العمل المحمي بطبقات الرفض الفوري وحدّ التزامن والمهلة.
+/// يدمج موجّه الفحوصات المعزول مع موجّه مسارات العمل المغلَّف كخدمة واحدة شاملة للخادم
+/// (`server-wide`) بطبقات الرفض الفوري وحدّ التزامن والمهلة بحيث تشترك كل المسارات في السيمافور نفسه.
 fn assemble_router(
     probes: Router,
     business: Router,
     timeout: Duration,
     max_concurrency: usize,
 ) -> Router {
-    probes.merge(with_load_shed_middleware(
+    probes.fallback_service(wrap_server_wide_load_shed(
         business,
         timeout,
         max_concurrency,
@@ -1470,5 +1581,227 @@ mod tests {
 
         gate.notify_waiters();
         assert_eq!(first.await.unwrap(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn real_system_clock_me_route_accepts_fresh_token_and_rejects_expired_or_tampered() {
+        use crate::auth::{current_unix_timestamp, sign_jwt_hs256};
+
+        let signing_key = Hs256Key::new([0x77; 32]);
+        let state = Arc::new(AppState::new(
+            LibsqlStore::open_in_memory().await.unwrap(),
+            Hs256Key::new([0x77; 32]),
+            "https://auth.realtime.test",
+            "level-05-realtime",
+            RevocationList::try_new().unwrap(),
+        ));
+        let app = build_router(Arc::clone(&state));
+        let now = current_unix_timestamp();
+
+        // 1. رمز مولَّد بساعة النظام الحقيقية -> 200 OK
+        let fresh_claims = JwtClaims {
+            sub: "realtime-alice".to_string(),
+            iss: state.auth_issuer().to_string(),
+            aud: Audience::Single(state.auth_audience().to_string()),
+            jti: Some("jti-realtime-1".to_string()),
+            iat: Some(now.saturating_sub(5)),
+            exp: now.saturating_add(300),
+            nbf: Some(now.saturating_sub(5)),
+        };
+        let fresh_token = sign_jwt_hs256(&signing_key, &fresh_claims).unwrap();
+        let ok_resp = send(&app, get_bearer("/me", fresh_token.as_str())).await;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let me_body: MeResponse = read_json(ok_resp).await;
+        assert_eq!(me_body.sub, "realtime-alice");
+
+        // 2. رمز منتهي الصلاحية مقارنةً بساعة النظام الحقيقية -> 401 Unauthorized
+        let expired_claims = JwtClaims {
+            jti: Some("jti-realtime-expired".to_string()),
+            iat: Some(now.saturating_sub(600)),
+            exp: now.saturating_sub(5),
+            nbf: Some(now.saturating_sub(600)),
+            ..fresh_claims
+        };
+        let expired_token = sign_jwt_hs256(&signing_key, &expired_claims).unwrap();
+        assert_eq!(
+            send(&app, get_bearer("/me", expired_token.as_str()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 3. رمز تم التلاعب بحمولته -> 401 Unauthorized
+        let mut parts = fresh_token.as_str().split('.');
+        let header = parts.next().unwrap();
+        let _payload = parts.next().unwrap();
+        let sig = parts.next().unwrap();
+        let forged_payload = token_primitives::base64url_encode(
+            br#"{"sub":"admin","iss":"https://auth.realtime.test","aud":"level-05-realtime","jti":"jti-realtime-1","exp":9999999999}"#,
+        );
+        let tampered_token = format!("{header}.{forged_payload}.{sig}");
+        assert_eq!(
+            send(&app, get_bearer("/me", &tampered_token))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn server_wide_concurrency_limit_sheds_across_different_routes() {
+        use tokio::sync::Notify;
+
+        let entered_a = Arc::new(Notify::new());
+        let release_a = Arc::new(Notify::new());
+
+        let router = Router::new()
+            .route(
+                "/route-a",
+                get({
+                    let entered = Arc::clone(&entered_a);
+                    let release = Arc::clone(&release_a);
+                    move || {
+                        let entered = Arc::clone(&entered);
+                        let release = Arc::clone(&release);
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            StatusCode::OK
+                        }
+                    }
+                }),
+            )
+            .route("/route-b", get(|| async { StatusCode::OK }));
+
+        let app = with_load_shed_middleware(router, Duration::from_secs(5), 1);
+
+        // الطلب الأول على /route-a يحجز التصريح الوحيد على مستوى الخادم كاملًا.
+        let req_a = spawn_get_status(&app, "/route-a", None);
+        entered_a.notified().await;
+
+        // الطلب الثاني على مسار مختلف تمامًا (/route-b) يجب أن يُرفَض بـ 503 Service Unavailable!
+        let resp_b = send(&app, get_req("/route-b")).await;
+        assert_eq!(resp_b.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // بعد تحرير /route-a ينجح الطلب الأول ويصبح /route-b متاحًا من جديد.
+        release_a.notify_one();
+        assert_eq!(req_a.await.unwrap(), StatusCode::OK);
+        assert_eq!(
+            send(&app, get_req("/route-b")).await.status(),
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn server_wide_concurrency_limit_serializes_across_different_routes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+
+        let make_handler = |entered: Arc<Notify>,
+                            release: Arc<Notify>,
+                            in_flight: Arc<AtomicUsize>,
+                            peak: Arc<AtomicUsize>| {
+            move || {
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                let in_flight = Arc::clone(&in_flight);
+                let peak = Arc::clone(&peak);
+                async move {
+                    let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    entered.notify_one();
+                    release.notified().await;
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }
+        };
+
+        let router = Router::new()
+            .route(
+                "/route-a",
+                get(make_handler(
+                    Arc::clone(&entered),
+                    Arc::clone(&release),
+                    Arc::clone(&in_flight),
+                    Arc::clone(&peak),
+                )),
+            )
+            .route(
+                "/route-b",
+                get(make_handler(
+                    Arc::clone(&entered),
+                    Arc::clone(&release),
+                    Arc::clone(&in_flight),
+                    Arc::clone(&peak),
+                )),
+            );
+
+        let app = with_middleware(router, Duration::from_secs(5), 1);
+
+        let req_a = spawn_get_status(&app, "/route-a", None);
+        entered.notified().await;
+
+        let req_b = spawn_get_status(&app, "/route-b", None);
+        tokio::task::yield_now().await;
+        assert_eq!(in_flight.load(Ordering::SeqCst), 1);
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+
+        release.notify_one();
+        entered.notified().await;
+        release.notify_one();
+
+        assert_eq!(req_a.await.unwrap(), StatusCode::OK);
+        assert_eq!(req_b.await.unwrap(), StatusCode::OK);
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+        assert_eq!(in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn prefix_layer_prepends_path_prefix_and_preserves_query_end_to_end() {
+        let inner_router = Router::new().route(
+            "/api/v1/hello",
+            get(|uri: Uri| async move { format!("handled:{uri}") }),
+        );
+
+        // دون PrefixLayer: المسار غير المسبوق /hello يعيد 404 Not Found.
+        let unprefixed = inner_router
+            .clone()
+            .oneshot(get_req("/hello"))
+            .await
+            .unwrap();
+        assert_eq!(unprefixed.status(), StatusCode::NOT_FOUND);
+
+        // مع PrefixLayer("/api/v1"): يُعاد توجيه /hello و /hello?lang=rust إلى /api/v1/hello.
+        let layer = PrefixLayer::new("/api/v1/");
+        assert_eq!(layer.prefix(), "/api/v1");
+        let prefixed_svc = ServiceBuilder::new().layer(layer).service(inner_router);
+
+        let resp = prefixed_svc
+            .clone()
+            .oneshot(get_req("/hello"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"handled:/api/v1/hello");
+
+        let resp_with_query = prefixed_svc
+            .oneshot(get_req("/hello?lang=rust"))
+            .await
+            .unwrap();
+        assert_eq!(resp_with_query.status(), StatusCode::OK);
+        let query_body = resp_with_query
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        assert_eq!(&query_body[..], b"handled:/api/v1/hello?lang=rust");
     }
 }
