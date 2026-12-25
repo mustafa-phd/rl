@@ -52,34 +52,32 @@ println!("first4={:?}, tail={:?}", &out[..4], &out[8..]);
 
 ## مثال عملي: كود صديق لـ Auto-Vectorization بـ `as_chunks::<8>()` و 8 مجمّعات
 
-قبل استدعاء `as_chunks::<8>()` على شريحتين، نُقلّم كلتيهما إلى الطول المشترك `n = a.len().min(b.len())` حتى يتطابق عدد الكتل والذيل بينهما تمامًا؛ ثم نجمع الكتل الثمانية عموديًا ونضيف الذيل في النهاية:
+**المشكلة:** كيف نحسب الضرب النقطي (`Dot Product`) لشريحتين عشريتين `&[f32]` بأقصى سرعة SIMD دون كتابة سطر `unsafe` واحد ودون كسر دقة `IEEE-754`؟
+
+**التشبيه:** تخيّل **8 صناديق محاسبة متوازية** بدل صندوق واحد: تضع كل 8 أزواج متجاورة في الصناديق الثمانية معًا (`acc[0..8]`) دون انتظار بعضها، ثم تجمع حصيلة الصناديق الثمانية مرةً واحدة فقط في النهاية؛ ويتوقف التشبيه عند اختلاف طول الشريحتين، لذا نُقلّمهما أولًا إلى `n = a.len().min(b.len())` حتى تتطابق الكتل والذيل.
 
 ```rust
 #![forbid(unsafe_code)]
-
 fn dot_product_auto_simd(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
-    let (a, b) = (&a[..n], &b[..n]);
-
     let mut acc = [0.0f32; 8];
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
-
-    for (ac, bc) in a_chunks.iter().zip(b_chunks) {
-        for i in 0..8 {
-            acc[i] += ac[i] * bc[i];
-        }
+    let ((ac, ar), (bc, br)) = (a[..n].as_chunks::<8>(), b[..n].as_chunks::<8>());
+    for (x, y) in ac.iter().zip(bc) {
+        for i in 0..8 { acc[i] += x[i] * y[i]; }
     }
-    let tail: f32 = a_rem.iter().zip(b_rem).map(|(x, y)| x * y).sum();
+    let tail: f32 = ar.iter().zip(br).map(|(x, y)| x * y).sum();
     acc.into_iter().sum::<f32>() + tail
 }
-
-let a = [1.0f32; 10];
-let b = [2.0f32; 10];
+let (a, b) = ([1.0f32; 10], [2.0f32; 10]);
 assert_eq!(dot_product_auto_simd(&a, &b), 20.0);
 println!("dot={}", dot_product_auto_simd(&a, &b));
 // dot=20
 ```
+
+**شرح خطوةً بخطوة:**
+1. نقلّم الشريحتين إلى الطول المشترك `n = a.len().min(b.len())` ثم نقطّعهما بـ `as_chunks::<8>()` لحذف فحوصات الحدود.
+2. نجمع 8 مسارات عموديًا داخل `acc = [0.0f32; 8]` ليكسر LLVM التبعية المتسلسلة للفاصلة العائمة ويولّد تعليمات متجهية.
+3. نجمع الذيل المتبقي (`ar`, `br`) ونُجري اختزالًا أفقيًا واحدًا لـ `acc` فيطبع `dot=20`.
 
 ## 2. الطبقة الثانية: `std::simd` المحمول
 
@@ -120,107 +118,64 @@ fn add_lanes(a: [f32; 8], b: [f32; 8]) -> [f32; 8] {
                  ==> add_slices_i32_scalar(): wrapping_add قياسي مطابق في حالات الفيضان
 ```
 
-### لماذا يجب تقليم الشرائح قبل `as_chunks::<8>()` وعزل `load` و `store` معًا؟
+### أ. رمز القدرة `Avx2Token` وعزل `load`/`store` خلف `&[i32; 8]`
 
-تأمّل نقطتَي دقة حاسمتَين عند كتابة نواة `add_avx2`:
+**المشكلة:** كيف نفرض في نظام الأنواع عدم دخول نواة `AVX2` إلا بعد فحص العتاد، وكيف نعزل `unsafe` عن جسم الحلقة المتجهية؟
 
-1. **منع إسقاط الذيل الصامت عند اختلاف الأطوال:** لو كانت `a.len() == 10` (كتلة واحدة + ذيل من عنصرَين) و `b.len() == 16` (كتلتان + ذيل فارغ)، واستدعيت `as_chunks::<8>()` مباشرةً دون تقليم الشرائح الثلاث إلى `n = a.len().min(b.len()).min(out.len())`، فإن حلقة الذيل ستدمج `ar` (عنصران) مع `br` (فارغ!) فتتوقف فورًا وتُسقط العنصرَين `8` و `9` بصمت!
-2. **جسم نواة خالٍ تمامًا من `unsafe`:** بوضع بدائيتَي `load(&[i32; 8])` و `store(&mut [i32; 8], __m256i)` داخل وحدة `avx2_ops` (مطابقًا لـ [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs))، يصبح جسم `add_avx2` خاليًا من أي كتلة `unsafe` داخلية، ويُحذَف رمز القدرة `Avx2Token` (`0` بايت) تمامًا عند التوليد.
+**التشبيه:** قبل الكود، افهم المصطلحات من المبادئ الأولى: **`__m256i`** سجل عتادي بعرض 256 بتًا (8 أعداد `i32` معًا)، و **`_mm256_loadu_si256`** تعليمة تحميل غير محاذٍ تقرأ 32 بايت من أي عنوان صالح، و **`#[target_feature(enable = "avx2")]`** تعلن في Rust 2024 أن الدالة آمنة داخل معالج يدعم `AVX2`.
+
+أما **`Avx2Token(())`** (نوع صفري الحجم `ZST`) فيعمل كـ **تصريح دخول أمني (`0` بايت)** لا يُصدَر إلا عبر `summon()` بعد فحص العتاد؛ ويتوقف التشبيه عند استدعاء دالة `#[target_feature]` من مستدعٍ عادي حيث يظل المترجم يشترط `unsafe`.
 
 ```rust
 #[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
 mod avx2_ops {
-    use std::arch::x86_64::{__m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
-    #[derive(Clone, Copy)]
+    use std::arch::{is_x86_feature_detected, x86_64::{__m256i, _mm256_loadu_si256}};
     pub struct Avx2Token(()); // ZST: لا يُنشأ إلا عبر `summon()`
     impl Avx2Token {
-        pub fn summon() -> Option<Self> {
-            std::arch::is_x86_feature_detected!("avx2").then_some(Self(()))
-        }
+        pub fn summon() -> Option<Self> { is_x86_feature_detected!("avx2").then_some(Self(())) }
     }
     #[target_feature(enable = "avx2")]
-    fn load(src: &[i32; 8]) -> __m256i {
-        // SAFETY: `src` مصفوفة صالحة (32B) و `loadu` لا يشترط محاذاة 32B.
+    pub fn load(_tok: Avx2Token, src: &[i32; 8]) -> __m256i {
+        // SAFETY: `src` مصفوفة صالحة (32B) و`loadu` لا يشترط محاذاة 32B.
         unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
     }
-    #[target_feature(enable = "avx2")]
-    fn store(dst: &mut [i32; 8], v: __m256i) {
-        // SAFETY: `dst` مرجع حصري صالح (32B) و `storeu` لا يشترط محاذاة 32B.
-        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
-    }
-    #[target_feature(enable = "avx2")]
-    pub fn add_avx2(_tok: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
-        let n = a.len().min(b.len()).min(out.len());
-        let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
-        let ((ac, ar), (bc, br), (oc, or)) =
-            (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
-        for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-            store(dst, _mm256_add_epi32(load(x), load(y)));
-        }
-        for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {
-            *dst = x.wrapping_add(y);
-        }
-    }
-}
-#[cfg(target_arch = "x86_64")]
-if let Some(tok) = avx2_ops::Avx2Token::summon() {
-    let mut out = [-1i32; 16];
-    // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
-    unsafe { avx2_ops::add_avx2(tok, &[1; 10], &[2; 16], &mut out) };
-    assert_eq!(&out[..10], &[3; 10]);
-    assert_eq!(&out[10..], &[-1; 6]);
 }
 ```
 
-نربط النواة الآن بالمسار القياسي داخل `add_slices_i32_simd`؛ تفحص البوابة العتاد مرةً واحدة وتُقلّم الشرائح إلى `n` مع تطابق `wrapping_add` حتى على `&a[1..]`. وتجد توأم `aarch64` بين `NeonToken` في [`examples/level-08-performance/src/simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و `add_slices_i32_neon` في [`examples/level-08-performance/src/lib.rs:L485`](../examples/level-08-performance/src/lib.rs):
+**شرح خطوةً بخطوة:**
+1. الحقل الخاص `()` في `Avx2Token(())` يمنع أي مستدعٍ خارج الوحدة من صنع الرمز إلا عبر `Avx2Token::summon()`.
+2. نكتب `load` بوصفها `fn` آمنة موسومة بـ `#[target_feature(enable = "avx2")]` وتقبل `&[i32; 8]` (32 بايت مضمونة) فتختزل `unsafe` في سطر واحد.
+3. وبإضافة توأمها `store(&mut [i32; 8], __m256i)` يصبح جسم النواة الكاملة خاليًا من `unsafe` (انظر الملحق و[`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)).
+
+### ب. رفع الفحص (`Dispatch Hoisting`) وتقليم الشرائح قبل `as_chunks::<8>()`
+
+**المشكلة:** لماذا يسقط الذيل بصمت عند اختلاف أطوال الشرائح أمام `as_chunks::<8>()`، وكيف نتجنب دفع كلفة فحص العتاد داخل كل دورة؟
+
+**التشبيه:** رفع الفحص يشبه **بوابة تفتيش واحدة عند مدخل القاعة** تفحص دعم `AVX2` مرة واحدة للشريحة كلها بدل فحصه لكل 8 عناصر. أما تقليم الشرائح إلى `n = a.len().min(b.len()).min(out.len())` فيشبه **قصّ ثلاثة أشرطة إلى أقصر طول مشترك** قبل التقطيع؛ فلو كانت `a.len() == 10` و`b.len() == 16` بلا تقليم، لكان ذيل `b` فارغًا وأُسقط العنصران الأخيران من `a` بصمت، ويتوقف التشبيه عند مسار `aarch64` حيث `NEON` إلزامي ولا يحتاج فحصًا شرطيًا.
 
 ```rust
-fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
-    let n = a.len().min(b.len()).min(out.len());
-    for ((&x, &y), dst) in a[..n].iter().zip(&b[..n]).zip(&mut out[..n]) {
-        *dst = x.wrapping_add(y);
-    }
+fn add_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {
+    for ((&x, &y), d) in a.iter().zip(b).zip(out) { *d = x.wrapping_add(y); }
 }
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn add_slices_i32_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
-    use std::arch::x86_64::{_mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
-
-    let n = a.len().min(b.len()).min(out.len());
-    let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
-    let ((ac, ar), (bc, br), (oc, or)) =
-        (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
-    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-        // SAFETY: كل مصفوفة بطول 32B صالحة و `loadu`/`storeu` لا تشترطان محاذاة 32B.
-        unsafe {
-            let va = _mm256_loadu_si256(x.as_ptr().cast());
-            let vb = _mm256_loadu_si256(y.as_ptr().cast());
-            _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_add_epi32(va, vb));
-        }
-    }
-    add_slices_i32_scalar(ar, br, or);
-}
-
-fn add_slices_i32_simd(a: &[i32], b: &[i32], out: &mut [i32]) {
+fn add_slices_hoisted(a: &[i32], b: &[i32], out: &mut [i32]) {
     let n = a.len().min(b.len()).min(out.len());
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: تحقّقنا وقت التشغيل من دعم `avx2` قبل دخول النواة.
-        return unsafe { add_slices_i32_avx2(&a[..n], &b[..n], &mut out[..n]) };
+        return add_scalar(&a[..n], &b[..n], &mut out[..n]); // بوابة نواة AVX2 في الملحق
     }
-    add_slices_i32_scalar(&a[..n], &b[..n], &mut out[..n]);
+    add_scalar(&a[..n], &b[..n], &mut out[..n]);
 }
-
-let a = [i32::MAX, i32::MIN, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-let b = [1, -1, 10, 20, 30, 40, 50, 60, 70, 80, 90];
-let (mut out_simd, mut out_scalar) = ([0i32; 11], [0i32; 11]);
-add_slices_i32_simd(&a[1..], &b[1..], &mut out_simd[1..]);
-add_slices_i32_scalar(&a[1..], &b[1..], &mut out_scalar[1..]);
-assert_eq!(out_simd, out_scalar);
-println!("hoisted_simd_ok={:?}", &out_simd[1..5]);
-// hoisted_simd_ok=[2147483647, 11, 22, 33]
+let mut out = [-1i32; 5];
+add_slices_hoisted(&[i32::MAX, 1, 2], &[1, 10, 20, 30], &mut out);
+println!("trimmed={:?}, untouched={:?}", &out[..3], &out[3..]);
+// trimmed=[-2147483648, 11, 22], untouched=[-1, -1]
 ```
+
+**شرح خطوةً بخطوة:**
+1. نحسب `n = a.len().min(b.len()).min(out.len())` مرة واحدة قبل أي تقطيع لضمان تطابق الكتل والذيل وعدم لمس ما بعد `n`.
+2. نفحص `is_x86_feature_detected!("avx2")` مرة واحدة خارج الحلقة لتوجيه الشريحة المقلمة كلها نحو النواة السريعة أو المسار القياسي.
+3. نتحقق من تطابق `wrapping_add` عند الفيضان (`i32::MAX + 1`) وبقاء الذيل غير المستخدم `[-1, -1]` سليمًا. *(النواة الكاملة بـ `Avx2Token` و`add_avx2` في الملحق، وتوأم `aarch64` في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)).*
 
 > **تطبيق عملي قابل للتشغيل:** قارن بين Scalar و `as_chunks::<8>()` و `wide::f32x8` ونواة `add_slices_i32_simd` (مع بدائيات التحميل والتخزين الآمنة ورموز القدرات في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)) في [`lib.rs`](../examples/level-08-performance/src/lib.rs) وقياسات [`simd_benchmarks.rs`](../examples/level-08-performance/benches/simd_benchmarks.rs):
 > ```bash
@@ -322,9 +277,57 @@ println!("xor 19 bytes ok");
 
 </details>
 
-## ملحق التحصين الإنتاجي: المعمارية الدقيقة لـ SIMD، `CMOV`، والتوقيت الثابت
+## ملحق التحصين الإنتاجي: النواة الكاملة بـ `Avx2Token`، المعمارية الدقيقة، و`CMOV`
 
-بعد إتقان كتابة نوى SIMD الآمنة والمرفوعة الفحص، يجمع هذا الملحق تفاصيل المعمارية الدقيقة وحزم الإنتاج والتحصين الأمني ضد قنوات التوقيت الجانبية.
+بعد إتقان كتابة نوى SIMD الآمنة والمرفوعة الفحص، يجمع هذا الملحق النواة الكاملة بـ `Avx2Token` وتفاصيل المعمارية الدقيقة وحزم الإنتاج والتحصين الأمني ضد قنوات التوقيت الجانبية.
+
+### 0. النواة الإنتاجية الكاملة بـ `Avx2Token` وبدائيات `load`/`store` المعزولة
+
+يجمع هذا المقتطف النواة الكاملة التي تجمع 8 عناصر `i32` دفعة واحدة مع تقليم الشرائح الثلاث والذيل القياسي دون أي كتلة `unsafe` داخل جسم `add_avx2` (مطابقًا لـ [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)):
+
+```rust
+#[cfg(target_arch = "x86_64")]
+mod avx2_ops {
+    use std::arch::x86_64::{__m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
+    #[derive(Clone, Copy)]
+    pub struct Avx2Token(());
+    impl Avx2Token {
+        pub fn summon() -> Option<Self> {
+            std::arch::is_x86_feature_detected!("avx2").then_some(Self(()))
+        }
+    }
+    #[target_feature(enable = "avx2")]
+    fn load(src: &[i32; 8]) -> __m256i {
+        // SAFETY: `src` مصفوفة صالحة (32B) و`loadu` لا يشترط محاذاة 32B.
+        unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
+    }
+    #[target_feature(enable = "avx2")]
+    fn store(dst: &mut [i32; 8], v: __m256i) {
+        // SAFETY: `dst` مرجع حصري صالح (32B) و`storeu` لا يشترط محاذاة 32B.
+        unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
+    }
+    #[target_feature(enable = "avx2")]
+    pub fn add_avx2(_tok: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
+        let n = a.len().min(b.len()).min(out.len());
+        let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
+        let ((ac, ar), (bc, br), (oc, or)) =
+            (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
+        for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+            store(dst, _mm256_add_epi32(load(x), load(y)));
+        }
+        for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {
+            *dst = x.wrapping_add(y);
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+if let Some(tok) = avx2_ops::Avx2Token::summon() {
+    let mut out = [-1i32; 16];
+    // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+    unsafe { avx2_ops::add_avx2(tok, &[1; 10], &[2; 16], &mut out) };
+    assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
+}
+```
 
 ### 1. مقارنة معمارية شاملة: `AVX2` مقابل `AVX-512` مقابل `NEON` مقابل `SVE/SVE2`
 

@@ -87,19 +87,44 @@ println!("C={}B, Rust={}B", size_of::<PaddedHeader>(), size_of::<CompactHeader>(
 
 ## مثال عملي: ترتيب الحقول، `#[repr(...)]`، و `Niche Optimization`
 
-يقارن هذا المثال بين حجم ومحاذات موصّفات حلقات العتاد (`RingDesc`) بتمثيل `#[repr(C)]` مقابل Rust الافتراضي، ويُظهر `#[repr(transparent)]` و `#[repr(C, align(64))]` و `Option<&u64>`:
+### أ. مقارنة `#[repr(C)]` وRust الافتراضي و`#[repr(transparent)]` و`Niche`
+
+**المشكلة:** كيف يغيّر ترتيب الحقول وحذف الحشو وتحسين الفراغ (`Niche Optimization`) بصمة الذاكرة لهيكل موصّف حلقة عتاد (`RingDesc`)؟
+
+**التشبيه:** تخيّل **صندوق شحن بمقاسات ثابتة**: في `#[repr(C)]` تضع البضائع بالترتيب الذي وصلت به فتبقى فراغات كبيرة بينها (`24B`)، أما Rust الافتراضي فيُعيد رصّها تلقائيًا (`16B`)؛ بينما يستغل **`Niche Optimization`** القيمة المحرّمة `0` داخل `&u64` لتمثيل `None` مجانًا، ويتوقف التشبيه عند FFI حيث يجب تثبيت الترتيب بـ `#[repr(C)]`.
+
+```rust
+#![forbid(unsafe_code)]
+use std::mem::size_of;
+#[repr(C)]
+#[allow(dead_code)]
+struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 } // 24 بايت
+#[allow(dead_code)]
+struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 }  // 16 بايت
+#[repr(transparent)]
+struct QueueId(u32);
+let qid = QueueId(7);
+assert_eq!((size_of::<LooseRingDesc>(), size_of::<AutoRingDesc>()), (24, 16));
+assert_eq!(size_of::<QueueId>(), size_of::<u32>());
+assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
+println!("Loose=24B, Auto=16B, QueueId={}B, qid={}", size_of::<QueueId>(), qid.0);
+// Loose=24B, Auto=16B, QueueId=4B, qid=7
+```
+
+**شرح خطوةً بخطوة:**
+1. يستهلك `LooseRingDesc` (`#[repr(C)]`) 24 بايتًا بسبب حشو المحاذاة، بينما يضغطه `AutoRingDesc` إلى 16 بايتًا تلقائيًا.
+2. يطابق `QueueId` (`#[repr(transparent)]`) حجم `u32` تمامًا (`4B`) دون أي كلفة غلاف.
+3. يحتفظ `Option<&u64>` بحجم مرجع واحد (`8B`) بفضل تحسين الفراغ (`Niche Optimization`).
+
+### ب. عزل سطر الكاش بـ `#[repr(C, align(64))]`
+
+**المشكلة:** كيف نضمن أن كل موصّف حلقة عتاد (`AlignedRingDesc`) يبدأ عند بداية سطر كاش 64 بايت دون انقسام عبر سطرين؟
+
+**التشبيه:** السمة **`#[repr(C, align(64))]`** تعمل كـ **مواقف سيارات مرسومة بعرض 64 بايت بالضبط**: يقف كل عنصر داخل سطر كاش مستقل فلا يضطر المعالج لجلب سطرين لقراءة عنصر واحد؛ ويتوقف التشبيه إذا طبّقتها على مصفوفات ضخمة غير متنازَع عليها لأنها تزيد الحشو وتقلّل كثافة الكاش.
 
 ```rust
 #![forbid(unsafe_code)]
 use std::mem::{align_of, size_of};
-
-#[repr(C)]
-struct LooseRingDesc { flags: u16, dma_addr: u64, len: u32 } // 24 بايت
-
-struct AutoRingDesc { flags: u16, dma_addr: u64, len: u32 } // 16 بايت
-
-#[repr(transparent)]
-struct QueueId(u32);
 
 #[repr(C, align(64))]
 struct AlignedRingDesc {
@@ -108,24 +133,17 @@ struct AlignedRingDesc {
     flags: u16,
 }
 
-let loose = LooseRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
-let auto = AutoRingDesc { flags: 0x03, dma_addr: 0x4000, len: 512 };
-let qid = QueueId(7);
-let aligned = AlignedRingDesc { dma_addr: loose.dma_addr, len: loose.len, flags: loose.flags };
-
-assert_eq!(loose.dma_addr + u64::from(loose.len), auto.dma_addr + u64::from(auto.len));
-assert_eq!(loose.flags, auto.flags);
-assert_eq!((aligned.dma_addr, aligned.len, aligned.flags), (0x4000, 512, 0x03));
-assert_eq!(qid.0, 7);
-assert_eq!(size_of::<LooseRingDesc>(), 24);
-assert_eq!(size_of::<AutoRingDesc>(), 16);
-assert_eq!(size_of::<QueueId>(), size_of::<u32>());
-assert_eq!(align_of::<AlignedRingDesc>(), 64);
-assert_eq!(size_of::<AlignedRingDesc>(), 64);
-assert_eq!(size_of::<Option<&u64>>(), size_of::<&u64>());
-println!("LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B");
-// LooseRingDesc=24B, AutoRingDesc=16B, QueueId=4B, AlignedRingDesc=64B
+let desc = AlignedRingDesc { dma_addr: 0x4000, len: 512, flags: 0x03 };
+assert_eq!((desc.dma_addr, desc.len, desc.flags), (0x4000, 512, 0x03));
+assert_eq!((align_of::<AlignedRingDesc>(), size_of::<AlignedRingDesc>()), (64, 64));
+println!("AlignedRingDesc: size=64B, align=64B");
+// AlignedRingDesc: size=64B, align=64B
 ```
+
+**شرح خطوةً بخطوة:**
+1. نرتّب الحقول تنازليًا حسب المحاذاة (`u64` ثم `u32` ثم `u16`) مع السمة `#[repr(C, align(64))]`.
+2. يرفع المترجم المحاذاة والحجم إلى `64` بايتًا بالضبط كي لا ينقسم أي عنصر عبر سطرَي كاش.
+3. نتحقق من ذلك وقت التشغيل بـ `align_of` و`size_of` تحت `#![forbid(unsafe_code)]`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -149,26 +167,20 @@ let _ = std::mem::size_of::<BadHandle>();
 
 ## 3. ترابط مجموعات الكاش (`Cache-Set Associativity`) وتصادمات قوى العدد 2
 
-الكاش ليس جدولًا واحدًا كامل الترابط، بل يُقسّم العنوان إلى ثلاثة حقول بتّية: **`Tag | Set Index | Line Offset`**. في كاش **L1d نموذجي بسعة 32 KiB وترابط 8 طرق (`8-way Set-Associative`) وسطر 64 بايت**:
+**المشكلة:** لماذا تنهار سرعة قراءة مصفوفة بخطوة `4096B` رغم أن البيانات أصغر بكثير من سعة كاش `L1d` (32 KiB)؟
 
-- **إزاحة السطر (`Line Offset`):** بتات `[5:0]` (`6` بتات = `64` بايت).
-- **فهرس المجموعة (`Set Index`):** بتات `[11:6]` (`6` بتات = `64` مجموعة)، فتكون سعة كل طريق (`Way`) مساوية `64 × 64B = 4096B` (**4 KiB**).
-- **كارثة خطوة قوى العدد 2 (`Power-of-Two Conflict Misses`):** إذا قرأت مصفوفة بخطوة **`4096B`** (أو `8192B` أو عمود مصفوفة عرضها `1024 × f32`)، فإن بتات `[11:6]` تتطابق في كل وصول فتسقط جميع القراءات في **المجموعة 0 وحدها**! بعد 8 وصولات فقط تبدأ المجموعة 0 بطرد سطورها الحيّة (**Thrashing**) بينما **63 مجموعة أخرى (98% من L1d) فارغة تمامًا**.
-- **الحل الهندسي:** أضف حشوًا بسيطًا للصف (`Row Padding`) بمقدار سطر كاش واحد (مثل خطوة **`4160B = 65 × 64B`** بدل `4096B`) لتصبح الخطوة أولية نسبيًا مع عدد المجموعات (`gcd(65, 64) = 1`) فتتوزع الوصولات على جميع الـ 64 مجموعة بالتساوي.
+**التشبيه:** تخيّل **مكتبة فيها 64 رفًا (`Sets`) وكل رف يتسع لـ 8 كتب (`8-way`)**: القفز بخطوة `4096B` يُلقي بجميع الكتب على **الرف 0 وحده** فيطرد الكتب الحيّة باستمرار بينما 63 رفًا فارغة تمامًا؛ بينما إضافة حشو سطر واحد (`4160B = 65 × 64B`) يوزّع الكتب على الرفوف الـ 64 كلها بالتساوي، ويتوقف التشبيه عند الكاشات ذات العنونة الفيزيائية المعقّدة في `L3` التي تستخدم دالة تجزئة عتادية.
 
-لاستخراج فهرس المجموعة من أي إزاحة بايتية في Rust دون قسمة، تُعيد `line_bytes.trailing_zeros()` عدد بتات الإزاحة (`6` لسطر `64` بايت)، فتُزيل الإزاحة اليمينية `>>` بتات السطر، ثم يعزل القناع البتّي `& (num_sets - 1)` بتات الفهرس السفلية:
+في كاش **L1d بسعة 32 KiB وترابط 8 طرق وسطر 64 بايت**: بتات `[5:0]` هي إزاحة السطر (`6` بتات)، وبتات `[11:6]` هي **فهرس المجموعة (`Set Index`)** (`64` مجموعة، أي سعة كل طريق `4096B`). لاستخراج فهرس المجموعة دون قسمة نزيح يمينًا بمقدار `line_bytes.trailing_zeros()` ثم نطبّق القناع `& (num_sets - 1)`:
 
 ```rust
 #![forbid(unsafe_code)]
 
-fn cache_set_index(byte_offset: usize, line_bytes: usize, num_sets: usize) -> usize {
-    (byte_offset >> line_bytes.trailing_zeros()) & (num_sets - 1)
-}
-
 fn unique_sets_touched(stride_bytes: usize, steps: usize) -> usize {
     let mut seen = [false; 64];
     for step in 0..steps {
-        seen[cache_set_index(step * stride_bytes, 64, 64)] = true;
+        let set_idx = ((step * stride_bytes) >> 6) & 63; // سطر 64B (6 بتات) و64 مجموعة
+        seen[set_idx] = true;
     }
     seen.into_iter().filter(|&used| used).count()
 }
@@ -179,45 +191,41 @@ println!("stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)"
 // stride 4096B -> 1 set (conflict!), stride 4160B -> 64 sets (balanced)
 ```
 
+**شرح خطوةً بخطوة:**
+1. نحسب فهرس المجموعة بـ `((step * stride_bytes) >> 6) & 63` (حيث `6 = 64usize.trailing_zeros()`).
+2. عند الخطوة `4096B` تصيب جميع الخطوات الـ 64 المجموعة `0` فقط (`1 set`) فتحدث تصادمات حادة.
+3. عند إضافة حشو سطر واحد (`4160B`) تتوزع الوصولات على جميع المجموعات الـ 64 (`gcd(65, 64) = 1`).
+
 ## 4. فصل الحقول الساخنة والباردة وتقطيع الكاش (`Cache Tiling`)
 
-- **فصل الحقول الساخنة والباردة (`Hot/Cold Struct Splitting`):** عندما يُفحَص هيكل `Session` مليون مرة في الثانية للتحقق من `id` و `expires_at` و `flags` (16 بايت ساخنة)، فإن تضمين حقول باردة نادرة الاستخدام (مثل `audit_note: String` و `peer_cert: [u8; 256]`) داخل نفس الهيكل يُهدر 95% من عرض نطاق L1d. افصل الحقول الساخنة في `Vec<SessionHot>` وانقل الحقول الباردة إلى مصفوفة موازية `Vec<SessionCold>` أو `Box<SessionCold>`.
-- **تقطيع الكاش (`Cache Tiling / Loop Blocking`):** في نقل المصفوفات (`Matrix Transpose`)، قراءة الصفوف خطيًا تسبّب كتابة عمودية بخطوة كبيرة تطرد سطور L1d قبل إعادة استخدامها. تقسيم المصفوفة إلى **بلاطات صغيرة `B × B`** (مثل `16 × 16` من `u32` = `1 KiB`) يجعل كل سطر كاش يُستغل بالكامل قبل طرده:
+**المشكلة:** في نقل مصفوفة (`Matrix Transpose`)، تسبّب الكتابة العمودية بخطوة كبيرة طرد سطور `L1d` قبل إعادة استخدامها؛ كما يُهدر دمج الحقول الباردة مع الساخنة 95% من عرض نطاق الكاش.
+
+**التشبيه:** فكّر في **تقطيع الكاش (`Cache Tiling`)** كـ **تنظيف قاعة كبيرة مربعًا بمربع (`16×16`) بدل المشي ذهابًا وإيابًا بطول القاعة لكل بلاطة**: كل سطر كاش يُجلب لـ `L1d` يُستغل بالكامل داخل البلاطة الصغيرة (`1 KiB`) قبل الانتقال للتالية؛ ويتوقف التشبيه إذا كان عرض الصف `4096B` (قوة للعدد 2) فهنا نضيف حشو صف `stride = n + 16`.
+
+وبالمثل في **فصل الحقول الساخنة والباردة (`Hot/Cold Struct Splitting`)**: افصل الحقول المفحوصة مليون مرة في `Vec<SessionHot>` وانقل الحقول النادرة (`audit_note: String`، `peer_cert`) إلى `Vec<SessionCold>` أو `Box<SessionCold>`:
 
 ```rust
 #![forbid(unsafe_code)]
-
-fn transpose_naive(src: &[u32], dst: &mut [u32], n: usize) {
-    for r in 0..n {
-        for c in 0..n {
-            dst[c * n + r] = src[r * n + c];
-        }
-    }
-}
-
 fn transpose_tiled(src: &[u32], dst: &mut [u32], n: usize, tile: usize) {
     for rr in (0..n).step_by(tile) {
         for cc in (0..n).step_by(tile) {
-            let r_end = (rr + tile).min(n);
-            let c_end = (cc + tile).min(n);
-            for r in rr..r_end {
-                for c in cc..c_end {
+            for r in rr..(rr + tile).min(n) {
+                for c in cc..(cc + tile).min(n) {
                     dst[c * n + r] = src[r * n + c];
                 }
             }
         }
     }
 }
-
-let n = 64;
-let src: Vec<u32> = (0..(n * n) as u32).collect();
-let (mut dst_naive, mut dst_tiled) = (vec![0u32; n * n], vec![0u32; n * n]);
-transpose_naive(&src, &mut dst_naive, n);
-transpose_tiled(&src, &mut dst_tiled, n, 16);
-assert_eq!(dst_naive, dst_tiled);
-println!("tiled transpose {n}x{n} verified");
-// tiled transpose 64x64 verified
+let (src, mut dst) = ((0..256u32).collect::<Vec<_>>(), vec![0u32; 256]);
+transpose_tiled(&src, &mut dst, 16, 8);
+assert_eq!((dst[18], dst[33]), (src[33], src[18]));
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقسّم الحلقتان الخارجيتان المصفوفة إلى بلاطات `tile × tile` (`step_by(tile)`).
+2. تعالج الحلقتان الداخليتان عناصر البلاطة الحالية فقط فتبقى سطور `src` و`dst` ساخنة داخل `L1d`.
+3. نتحقق من انعكاس الموضعين `(1, 2)` و`(2, 1)` بدقة. *(مقارنة `transpose_naive` و`transpose_tiled` على `64×64` موجودة في الملحق).*
 
 > **ربط حاسم مع تصادم المجموعات:** عند تشغيل `transpose_tiled` على مصفوفة `n = 1024` من `u32` (خطوة صف `4096B`)، تسقط صفوف البلاطة الـ 16 كلها في **المجموعة 0** داخل L1d ذي 8 طرق. أضف حشو صف (`stride = n + 16`) أو خزّن المصفوفة بترتيب منحنى **`Z-order` / `Morton`** لتفادي التصادم.
 
@@ -240,19 +248,14 @@ println!("tiled transpose {n}x{n} verified");
 use std::ptr::write_unaligned;
 
 #[repr(C, packed)]
-struct AuditFooter {
-    version: u8,
-    crc32: u32,
-}
+struct AuditFooter { version: u8, crc32: u32 }
 
 let mut footer = AuditFooter { version: 1, crc32: 0 };
 // SAFETY: المؤشر يشير إلى حقل `crc32` الصالح والمهيّأ داخل `footer`،
 // و write_unaligned لا يشترط محاذاة 4B.
 unsafe { write_unaligned(&raw mut footer.crc32, 0xCAFE_BABE) };
 let crc = footer.crc32; // نسخ قيمة Copy مسموح دون أخذ مرجع غير محاذٍ
-assert_eq!(footer.version, 1);
-assert_eq!(crc, 0xCAFE_BABE);
-assert_eq!(std::mem::size_of::<AuditFooter>(), 5);
+assert_eq!((footer.version, crc, std::mem::size_of::<AuditFooter>()), (1, 0xCAFE_BABE, 5));
 ```
 
 ## خطأ شائع

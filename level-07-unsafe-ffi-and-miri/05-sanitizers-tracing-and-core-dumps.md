@@ -12,10 +12,8 @@
 
 ```rust
 fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
-    let end = offset.checked_add(len)?;
-    (end <= cap).then_some(end)
+    offset.checked_add(len).filter(|&end| end <= cap)
 }
-
 struct Span<'a> { name: &'a str, req_id: u64 }
 impl<'a> Span<'a> {
     fn info(&self, msg: &str, range: std::ops::Range<usize>) {
@@ -23,7 +21,6 @@ impl<'a> Span<'a> {
         // [INFO] span=ffi_decode req_id=9042 msg="extent verified" range=1..3
     }
 }
-
 let packet = [0x10u8, 0x20, 0x30, 0x40];
 if let Some(end) = checked_ffi_extent(packet.len(), 1, 2) {
     Span { name: "ffi_decode", req_id: 9042 }.info("extent verified", 1..end);
@@ -36,7 +33,9 @@ if let Some(end) = checked_ffi_extent(packet.len(), 1, 2) {
 
 ## 1. فحص حدود FFI بلا فيضان (`checked_add?` و`then_some`)
 
-عند تمرير إزاحة `offset` وطول `len` إلى دالة C، قد يلتفّ الجمع العادي `offset + len` في وضع `--release` ليبدو أصغر من السعة `cap`. تعيد **`checked_add`** القيمة `None` عند الفيضان بدل الالتفاف، ثم يعيد **`(end <= cap).then_some(end)`** النهاية الصالحة داخل `Option<usize>` بلا `panic!`:
+**المشكلة:** عند تمرير إزاحة `offset` وطول `len` إلى دالة C، قد يلتفّ الجمع العادي `offset + len` في وضع `--release` ليبدو أصغر من السعة `cap` فيفتح ثغرة قراءة خارج الحدود.
+
+**التشبيه:** فكّر في عدّاد مسافات سيارة قديم يعود إلى الصفر بعد `999,999`: إذا أضفتَ `1` إلى `usize::MAX` بالجمع العادي، يلتفّ إلى `0 <= cap` ويخدع الفحص؛ أما **`checked_add`** فتُعيد `None` فورًا كـ **جرس إنذار فيضان**، ويتوقف التشبيه هنا لأن `checked_add` لا يُطلق `panic!` بل يترك لك معالجة `Option` بأمان عبر `?` و`then_some`.
 
 ```rust
 fn check_range(cap: usize, offset: usize, len: usize) -> Option<usize> {
@@ -50,13 +49,20 @@ println!("valid={:?}, overflow={:?}", check_range(4, 1, 2), check_range(4, usize
 // valid=Some(3), overflow=None
 ```
 
+**شرح خطوةً بخطوة:**
+1. يحسب `offset.checked_add(len)?` نهاية النطاق ويعيد `None` فورًا إذا وقع فيضان عددي.
+2. يتحقق `(end <= cap).then_some(end)` أن النهاية لا تتجاوز سعة الحزمة `cap`.
+3. ينجح النطاق `1..3` داخل سعة `4` ويُرفض `(usize::MAX, 1)` فورًا بلا `panic!`.
+
 ---
 
 ## 2. التتبّع المهيكَل (`tracing`: `Span` و`Event` وحجب الأسرار)
 
-في خدمات `async` تتداخل مئات المهام على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) أنتج الخطأ. لذلك يربط **`tracing`** كل حدث (**`Event`**) بمدى زمني (**`Span`**) ينتقل مع المهمة بين الخيوط.
+**المشكلة:** في خدمات `async` تتداخل مئات المهام على نفس الخيوط؛ السطر النصي المجرد لا يخبرك أي طلب (`req_id`) أنتج الخطأ، وقد يُسرّب طباعة الوسائط أسرارًا حساسة.
 
-ويولّد الماكرو **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`** هذا السياق تلقائيًا، حيث تحجب **`skip(...)`** الأسرار وتستخدم **`%`** سمة `Display` (بينما **`?`** تستخدم `Debug`):
+**التشبيه:** **`Span`** يشبه **ملف قضية برقم تسلسلي (`req_id`)** ينتقل مع الطلب عبر كل مكتب (خيط)، وكل **`Event`** هو مذكرة مؤرخة داخل ذلك الملف؛ بينما **`skip(secret_key)`** تشبه **شريط طمس أسود** يمنع طباعة المفتاح السري، ويتوقف التشبيه لأن `tracing` يصفّر تكلفة الأحداث المعطّلة عند الفلترة.
+
+يولّد الماكرو **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`** هذا السياق تلقائيًا، حيث تستخدم **`%`** سمة `Display` وتستخدم **`?`** سمة `Debug`:
 
 ```rust
 // [خارجي: يتطلب tracing = "0.1" و tracing-subscriber بخصائص env-filter و json]
@@ -68,6 +74,11 @@ async fn handle_request(id: u64, secret_key: &[u8]) {
 // tracing_subscriber::fmt().json().with_env_filter("info,my_crate=debug").init();
 ```
 
+**شرح خطوةً بخطوة:**
+1. ينشئ `#[tracing::instrument(...)]` مدى زمنيًا (`Span`) لكل استدعاء ويربطه بحقل `req_id` عبر `Display` (`%id`).
+2. تستبعد `skip(secret_key)` بايتات المفتاح السري من التسجيل التلقائي وتكتفي بطولها `bytes = secret_key.len()`.
+3. يخرج `tracing_subscriber::fmt().json()` السجلات بصيغة JSON مهيكَلة جاهزة للبحث والفرز.
+
 > **تطبيق عملي قابل للتشغيل:** نفّذ مثال `tracing` الكامل بصيغة JSON مع حجب `secret_key` مباشرة من [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
 > `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
 
@@ -75,39 +86,32 @@ async fn handle_request(id: u64, secret_key: &[u8]) {
 
 ## مثال عملي: تتبّع مسارَي القبول والرفض لحارس حدود FFI
 
-يوضّح المثال التالي كيف يتعامل سياق `Span<'a>` مع معامل `impl fmt::Display` لتسجيل مسار القبول ومسار الرفض عند تمرير نطاق خارج حدود الحزمة:
+**المشكلة:** كيف نسجّل حقولًا مهيكَلة مختلفة لحدث القبول (`range=...`) وحدث الرفض (`offset=... len=...`) عبر دالة `Span::event` واحدة بلا تخصيص غير ضروري؟
+
+**التشبيه:** المعامل المعمّم **`impl fmt::Display`** يعمل كـ **منفذ طباعة موحّد**: يقبل نصًا ثابتًا `&str` في مسار الرفض أو نصًا منسّقًا `String` في مسار القبول دون إجبار المسار السريع على تخصيص ذاكرة؛ ويتوقف التشبيه عند الإنتاج الحقيقي حيث نستخدم `tracing-subscriber` لمنع حقن JSON.
 
 ```rust
 use std::fmt;
 
-struct Span<'a> {
-    name: &'a str,
-    req_id: u64,
-}
-
+struct Span<'a> { name: &'a str, req_id: u64 }
 impl<'a> Span<'a> {
-    fn new(name: &'a str, req_id: u64) -> Self {
-        Self { name, req_id }
-    }
-
-    fn event(&self, level: &str, msg: &str, fields: impl fmt::Display) {
-        println!("[{level}] span={} req_id={} msg=\"{msg}\" {fields}", self.name, self.req_id);
+    fn event(&self, lvl: &str, msg: &str, fields: impl fmt::Display) {
+        println!("[{lvl}] span={} req_id={} msg=\"{msg}\" {fields}", self.name, self.req_id);
         // [ERROR] span=ffi_decode req_id=9043 msg="out of bounds rejected" offset=3 len=4
     }
 }
-
-fn checked_ffi_extent(cap: usize, offset: usize, len: usize) -> Option<usize> {
-    let end = offset.checked_add(len)?;
-    (end <= cap).then_some(end)
-}
-
-let span = Span::new("ffi_decode", 9043);
+let span = Span { name: "ffi_decode", req_id: 9043 };
 let packet = [0x10u8, 0x20, 0x30, 0x40];
-match checked_ffi_extent(packet.len(), 3, 4) {
+match 3usize.checked_add(4).filter(|&end| end <= packet.len()) {
     Some(end) => span.event("INFO", "extent verified", format!("range=3..{end}")),
     None => span.event("ERROR", "out of bounds rejected", "offset=3 len=4"),
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تقبل `Span::event` أي قيمة تطبّق `fmt::Display` في `fields`، فتطبعها مرتبطةً باسم `span` ومعرّف `req_id`.
+2. يفحص `3usize.checked_add(4).filter(|&end| end <= packet.len())` حدود الحزمة بطول `4` فيعيد `None`.
+3. يتفرّع `match` إلى مسار الرفض ويطبع سجل `[ERROR]` مهيكَلًا يحمل سبب الرفض دون لمس ذاكرة خارج الحزمة.
 
 ### خطأ قريب (Near-Miss): مشاركة `RefCell` عبر الخيوط (`E0277`)
 
