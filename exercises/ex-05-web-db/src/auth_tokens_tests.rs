@@ -483,16 +483,16 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     // --- تحقق SignedAuthToken: MAC يغطي جميع المطالبات (sub, jti, roles, exp) ويربط Verified بالحمولة ---
     let signing_key = [0x5Au8; 32];
     let wrong_key = [0xA5u8; 32];
-    let alice_claims = TokenClaims {
+    let alice_claims = || TokenClaims {
         sub: "alice".into(),
         jti: "jti-alice-1".into(),
         roles: vec!["reader".into()],
         exp: 2_000,
     };
-    let alice_mac = compute_claims_mac(&signing_key, &alice_claims);
+    let alice_mac = compute_claims_mac(&signing_key, &alice_claims());
 
     // 1) نجاح التحقق لرمز سليم مع ربط Verified مباشرةً بمطالبات alice فقط
-    let alice_verified = SignedAuthToken::issue(&signing_key, alice_claims.clone())
+    let alice_verified = SignedAuthToken::issue(&signing_key, alice_claims())
         .verify(
             &signing_key,
             &store,
@@ -509,7 +509,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     assert!(format!("{alice_verified:?}").contains("[REDACTED]"));
 
     // 2) رفض العبث بالأدوار (Role Tampering): إضافة "admin" مع MAC رمز alice الأصلي
-    let mut role_tampered = alice_claims.clone();
+    let mut role_tampered = alice_claims();
     role_tampered.roles.push("admin".into());
     assert_eq!(
         SignedAuthToken::from_signed_parts(role_tampered, alice_mac).verify(
@@ -522,7 +522,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     );
 
     // 3) رفض العبث بالهوية (sub) أو تاريخ الانتهاء (exp) أو مفتاح التوقيع
-    let mut sub_tampered = alice_claims.clone();
+    let mut sub_tampered = alice_claims();
     sub_tampered.sub = "admin".into();
     assert_eq!(
         SignedAuthToken::from_signed_parts(sub_tampered, alice_mac).verify(
@@ -533,7 +533,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
         ),
         Err(SignedTokenError::InvalidMac)
     );
-    let mut exp_tampered = alice_claims.clone();
+    let mut exp_tampered = alice_claims();
     exp_tampered.exp = 9_999;
     assert_eq!(
         SignedAuthToken::from_signed_parts(exp_tampered, alice_mac).verify(
@@ -545,7 +545,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
         Err(SignedTokenError::InvalidMac)
     );
     assert_eq!(
-        SignedAuthToken::from_signed_parts(alice_claims.clone(), alice_mac).verify(
+        SignedAuthToken::from_signed_parts(alice_claims(), alice_mac).verify(
             &wrong_key,
             &store,
             injected_now_unix,
@@ -574,7 +574,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
 
     // 5) رفض الرمز المنتهي الصلاحية (now_unix >= exp) والملغى في قائمة jti
     assert_eq!(
-        SignedAuthToken::issue(&signing_key, alice_claims.clone()).verify(
+        SignedAuthToken::issue(&signing_key, alice_claims()).verify(
             &signing_key,
             &store,
             2_000,
@@ -584,7 +584,7 @@ fn sealed_auth_token_transitions_affinely_and_preserves_send_sync() {
     );
     let revoked_claims = TokenClaims {
         jti: "jti-revoked".into(),
-        ..alice_claims
+        ..alice_claims()
     };
     assert_eq!(
         SignedAuthToken::issue(&signing_key, revoked_claims).verify(

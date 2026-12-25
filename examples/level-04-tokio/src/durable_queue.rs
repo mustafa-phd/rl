@@ -316,22 +316,10 @@ impl StoreInner {
         Ok(())
     }
 
-    fn remove_active_index(&mut self, id: JobId, run_at: Instant, status: &JobStatus) {
-        match status {
-            JobStatus::Queued => {
-                self.queued_index.remove(&(run_at, id));
-            }
-            JobStatus::Leased { locked_until, .. } => {
-                self.leased_index.remove(&(*locked_until, id));
-            }
-            JobStatus::Completed | JobStatus::DeadLetter { .. } => {}
-        }
-    }
-
     /// تطبيق سجل WAL واحد على الحالة في الذاكرة (يُستخدم موحَّدًا في التشغيل الحي وعند الاسترداد من القرص).
     pub(super) fn apply_wal_entry(
         &mut self,
-        entry: &WalEntry,
+        entry: WalEntry,
         live_instant: Option<Instant>,
         now_instant: Instant,
         now_ms: u64,
@@ -344,22 +332,22 @@ impl StoreInner {
                 max_attempts,
                 run_at_ms,
             } => {
-                self.advance_next_id_past(*id)?;
+                self.advance_next_id_past(id)?;
                 let run_at = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(*run_at_ms, now_instant, now_ms));
+                    .unwrap_or_else(|| epoch_ms_to_instant(run_at_ms, now_instant, now_ms));
+                self.by_idempotency_key
+                    .insert(Arc::clone(&idempotency_key), id);
                 let record = JobRecord {
-                    id: *id,
-                    idempotency_key: Arc::clone(idempotency_key),
-                    payload: Arc::clone(payload),
+                    id,
+                    idempotency_key,
+                    payload,
                     status: JobStatus::Queued,
                     attempts: 0,
-                    max_attempts: *max_attempts,
+                    max_attempts,
                     run_at,
                 };
-                self.by_idempotency_key
-                    .insert(Arc::clone(idempotency_key), *id);
-                self.jobs.insert(*id, record);
-                self.queued_index.insert((run_at, *id));
+                self.jobs.insert(id, record);
+                self.queued_index.insert((run_at, id));
             }
             WalEntry::Claim {
                 id,
@@ -368,20 +356,29 @@ impl StoreInner {
                 locked_until_ms,
                 attempts,
             } => {
-                self.advance_next_lease_token_past(*lease_token)?;
+                self.advance_next_lease_token_past(lease_token)?;
                 let locked_until = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(*locked_until_ms, now_instant, now_ms));
-                if let Some(prev) = self.jobs.get(id).map(|j| (j.run_at, j.status.clone())) {
-                    self.remove_active_index(*id, prev.0, &prev.1);
-                }
-                if let Some(job) = self.jobs.get_mut(id) {
-                    job.attempts = *attempts;
+                    .unwrap_or_else(|| epoch_ms_to_instant(locked_until_ms, now_instant, now_ms));
+                if let Some(job) = self.jobs.get_mut(&id) {
+                    match job.status {
+                        JobStatus::Queued => {
+                            self.queued_index.remove(&(job.run_at, id));
+                        }
+                        JobStatus::Leased {
+                            locked_until: prev_locked,
+                            ..
+                        } => {
+                            self.leased_index.remove(&(prev_locked, id));
+                        }
+                        JobStatus::Completed | JobStatus::DeadLetter { .. } => {}
+                    }
+                    job.attempts = attempts;
                     job.status = JobStatus::Leased {
-                        owner: Arc::clone(owner),
-                        lease_token: *lease_token,
+                        owner,
+                        lease_token,
                         locked_until,
                     };
-                    self.leased_index.insert((locked_until, *id));
+                    self.leased_index.insert((locked_until, id));
                 }
             }
             WalEntry::RenewLease {
@@ -390,14 +387,14 @@ impl StoreInner {
                 locked_until_ms,
             } => {
                 let new_locked_until = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(*locked_until_ms, now_instant, now_ms));
-                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    .unwrap_or_else(|| epoch_ms_to_instant(locked_until_ms, now_instant, now_ms));
+                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
                     if let JobStatus::Leased {
                         lease_token: active,
                         locked_until,
                         ..
                     } = &mut job.status
-                        && *active == *lease_token
+                        && *active == lease_token
                     {
                         let old = *locked_until;
                         *locked_until = new_locked_until;
@@ -407,18 +404,18 @@ impl StoreInner {
                     }
                 });
                 if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, *id));
-                    self.leased_index.insert((new_locked_until, *id));
+                    self.leased_index.remove(&(old_ts, id));
+                    self.leased_index.insert((new_locked_until, id));
                 }
             }
             WalEntry::AckCompleted { id, lease_token } => {
-                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
                     if let JobStatus::Leased {
                         lease_token: active,
                         locked_until,
                         ..
                     } = &job.status
-                        && *active == *lease_token
+                        && *active == lease_token
                     {
                         let old = *locked_until;
                         job.status = JobStatus::Completed;
@@ -428,8 +425,8 @@ impl StoreInner {
                     }
                 });
                 if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, *id));
-                    self.terminal_order.push_back(*id);
+                    self.leased_index.remove(&(old_ts, id));
+                    self.terminal_order.push_back(id);
                 }
             }
             WalEntry::Requeue {
@@ -438,14 +435,14 @@ impl StoreInner {
                 run_at_ms,
             } => {
                 let run_at = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(*run_at_ms, now_instant, now_ms));
-                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    .unwrap_or_else(|| epoch_ms_to_instant(run_at_ms, now_instant, now_ms));
+                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
                     if let JobStatus::Leased {
                         lease_token: active,
                         locked_until,
                         ..
                     } = &job.status
-                        && *active == *lease_token
+                        && *active == lease_token
                     {
                         let old = *locked_until;
                         job.status = JobStatus::Queued;
@@ -456,8 +453,8 @@ impl StoreInner {
                     }
                 });
                 if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, *id));
-                    self.queued_index.insert((run_at, *id));
+                    self.leased_index.remove(&(old_ts, id));
+                    self.queued_index.insert((run_at, id));
                 }
             }
             WalEntry::DeadLetter {
@@ -465,7 +462,7 @@ impl StoreInner {
                 lease_token,
                 last_error,
             } => {
-                let removed = self.jobs.get_mut(id).and_then(|job| {
+                let removed = self.jobs.get_mut(&id).and_then(|job| {
                     let allowed = match (&job.status, lease_token) {
                         (
                             JobStatus::Leased {
@@ -474,16 +471,14 @@ impl StoreInner {
                                 ..
                             },
                             Some(expected),
-                        ) if *active == *expected => Some(Some(*locked_until)),
+                        ) if *active == expected => Some(Some(*locked_until)),
                         (JobStatus::Leased { locked_until, .. }, None) => Some(Some(*locked_until)),
                         (JobStatus::Queued, None) => Some(None),
                         _ => None,
                     };
                     if let Some(old_locked) = allowed {
                         let old_run_at = job.run_at;
-                        job.status = JobStatus::DeadLetter {
-                            last_error: last_error.clone(),
-                        };
+                        job.status = JobStatus::DeadLetter { last_error };
                         Some((old_locked, old_run_at))
                     } else {
                         None
@@ -491,11 +486,11 @@ impl StoreInner {
                 });
                 if let Some((old_locked, old_run_at)) = removed {
                     if let Some(ts) = old_locked {
-                        self.leased_index.remove(&(ts, *id));
+                        self.leased_index.remove(&(ts, id));
                     } else {
-                        self.queued_index.remove(&(old_run_at, *id));
+                        self.queued_index.remove(&(old_run_at, id));
                     }
-                    self.terminal_order.push_back(*id);
+                    self.terminal_order.push_back(id);
                 }
             }
             WalEntry::ReleaseLease {
@@ -504,14 +499,14 @@ impl StoreInner {
                 run_at_ms,
             } => {
                 let run_at = live_instant
-                    .unwrap_or_else(|| epoch_ms_to_instant(*run_at_ms, now_instant, now_ms));
-                let old_locked_until = self.jobs.get_mut(id).and_then(|job| {
+                    .unwrap_or_else(|| epoch_ms_to_instant(run_at_ms, now_instant, now_ms));
+                let old_locked_until = self.jobs.get_mut(&id).and_then(|job| {
                     if let JobStatus::Leased {
                         lease_token: active,
                         locked_until,
                         ..
                     } = &job.status
-                        && *active == *lease_token
+                        && *active == lease_token
                     {
                         let old = *locked_until;
                         job.attempts = job.attempts.saturating_sub(1);
@@ -523,8 +518,8 @@ impl StoreInner {
                     }
                 });
                 if let Some(old_ts) = old_locked_until {
-                    self.leased_index.remove(&(old_ts, *id));
-                    self.queued_index.insert((run_at, *id));
+                    self.leased_index.remove(&(old_ts, id));
+                    self.queued_index.insert((run_at, id));
                 }
             }
         }
@@ -764,9 +759,7 @@ impl DurableJobStore {
         #[cfg(test)]
         let faults = Arc::clone(faults);
 
-        let sequenced_only: Vec<SequencedWalEntry> =
-            entries.iter().map(|(seq, _)| seq.clone()).collect();
-        let encoded_frames = encode_wal_frames(&sequenced_only)?;
+        let encoded_frames = encode_wal_frames(entries.iter().map(|(seq, _)| seq))?;
         let inner_arc = Arc::clone(&self.inner);
 
         tokio::task::spawn_blocking(move || {
@@ -774,8 +767,8 @@ impl DurableJobStore {
             let added_entries = entries.len();
             {
                 let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                for (sequenced, live_instant) in &entries {
-                    inner.apply_wal_entry(&sequenced.entry, *live_instant, now, now_ms)?;
+                for (sequenced, live_instant) in entries {
+                    inner.apply_wal_entry(sequenced.entry, live_instant, now, now_ms)?;
                     inner.wal_seq = sequenced.wal_seq;
                 }
             }
@@ -829,7 +822,7 @@ impl DurableJobStore {
                         max_attempts,
                         run_at_ms: 0,
                     };
-                    inner.apply_wal_entry(&entry, Some(now), now, 0)?;
+                    inner.apply_wal_entry(entry, Some(now), now, 0)?;
                     id
                 };
                 self.notify.notify_one();
@@ -893,7 +886,7 @@ impl DurableJobStore {
                             "lease expired after exhausting max_attempts ({max_attempts})"
                         ),
                     };
-                    inner.apply_wal_entry(&dlq_entry, None, now, 0)?;
+                    inner.apply_wal_entry(dlq_entry, None, now, 0)?;
                 }
                 let Some(cand) = plan.candidate else {
                     return Ok(None);
@@ -908,7 +901,7 @@ impl DurableJobStore {
                     locked_until_ms: 0,
                     attempts: cand.next_attempt,
                 };
-                inner.apply_wal_entry(&claim_entry, Some(locked_until), now, 0)?;
+                inner.apply_wal_entry(claim_entry, Some(locked_until), now, 0)?;
                 Ok(Some(LeasedJob {
                     id: cand.id,
                     idempotency_key: cand.idempotency_key,
@@ -1023,7 +1016,7 @@ impl DurableJobStore {
                     return Ok(None);
                 }
                 let (outcome, entry, live_instant) = plan_entry(job, 0);
-                inner.apply_wal_entry(&entry, live_instant, now, 0)?;
+                inner.apply_wal_entry(entry, live_instant, now, 0)?;
                 Ok(Some(outcome))
             }
             PersistenceBackend::Disk { commit_lock, .. } => {

@@ -399,10 +399,17 @@ impl IsolationPolicy<Unvalidated> {
                 max: MAX_ALLOWED_SYSCALLS,
             });
         }
-        for syscall in &self.allowed_syscalls {
-            if !is_valid_syscall_name(syscall) {
-                return Err(PolicyViolation::InvalidSyscallName(syscall.clone()));
-            }
+        if self
+            .allowed_syscalls
+            .iter()
+            .any(|s| !is_valid_syscall_name(s))
+        {
+            let bad = self
+                .allowed_syscalls
+                .into_iter()
+                .find(|s| !is_valid_syscall_name(s))
+                .expect("invalid syscall was just detected");
+            return Err(PolicyViolation::InvalidSyscallName(bad));
         }
         Ok(IsolationPolicy {
             allowed_syscalls: self.allowed_syscalls,
@@ -616,7 +623,7 @@ mod tests {
 
         let overlong = "a".repeat(MAX_SYSCALL_NAME_LEN + 1);
         let mut overlong_set = BTreeSet::new();
-        overlong_set.insert(Cow::Owned(overlong.clone()));
+        overlong_set.insert(Cow::Owned("a".repeat(MAX_SYSCALL_NAME_LEN + 1)));
         let policy = IsolationPolicy::hardened_default().with_allowed_syscalls(overlong_set);
         assert_eq!(
             policy.validate_baseline(),

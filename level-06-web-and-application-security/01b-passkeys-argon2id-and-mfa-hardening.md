@@ -255,7 +255,7 @@ println!("signCount clone-freeze verified");
 
 إذا لم يسجّل الخادم آخر خطوة مقبولة (`high_water`)، يمكن لمهاجم التقاط الرمز وإعادة استخدامه خلال الثواني نفسها؛ وإذا قبل الخادم خطوة مستقبلية بعيدة، يُسمّم `high_water` ويقفل حساب الضحية!
 
-لذلك نحصر `slot` أولًا داخل النطاق المشبَع `[now - skew, now + skew]` عبر `saturating_sub`/`saturating_add` ثم نشترط `slot > prev`:
+لذلك نحصر `slot` أولًا داخل النطاق المشبَع `[now - skew, now + skew]` عبر `saturating_sub`/`saturating_add` ثم نشترط `slot > prev` في دالة `record_totp_slot` أدناه — وهو المنطق نفسه الذي تطبّقه الحزمة المرجعية `examples/level-06-web-security` عبر `TotpReplayGuard::accept_step` مع قفل ذرّي وسقف ذاكرة للإنتاج:
 
 ```rust
 use std::collections::HashMap;

@@ -462,10 +462,15 @@ mod tests {
         );
         assert_eq!((cg.mem_used_kb(), cg.pids_used()), (0, 0));
 
-        let good_policy = IsolationPolicy::hardened_default();
         assert_eq!(
             make_attested()
-                .admit(good_policy.clone(), &["read", "ptrace"], &mut cg, 1_024, 1)
+                .admit(
+                    IsolationPolicy::hardened_default(),
+                    &["read", "ptrace"],
+                    &mut cg,
+                    1_024,
+                    1
+                )
                 .unwrap_err(),
             GateError::Isolation(PolicyViolation::DeniedSyscall(Cow::Borrowed("ptrace")))
         );
@@ -473,7 +478,13 @@ mod tests {
 
         assert_eq!(
             make_attested()
-                .admit(good_policy, &["read"], &mut cg, 1_024, 5)
+                .admit(
+                    IsolationPolicy::hardened_default(),
+                    &["read"],
+                    &mut cg,
+                    1_024,
+                    5
+                )
                 .unwrap_err(),
             GateError::Cgroup(CgroupError::PidsLimitExceeded)
         );

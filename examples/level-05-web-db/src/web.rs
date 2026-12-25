@@ -327,11 +327,9 @@ where
 
     fn call(&mut self, mut req: Request<B>) -> Self::Future {
         if !self.prefix.is_empty() {
-            let mut parts = req.uri().clone().into_parts();
-            let (orig_path, orig_query) = match parts.path_and_query.as_ref() {
-                Some(pq) => (pq.path(), pq.query()),
-                None => ("/", None),
-            };
+            let orig_uri = req.uri();
+            let orig_path = orig_uri.path();
+            let orig_query = orig_uri.query();
             let prefixed_path = if orig_path.starts_with('/') {
                 format!("{}{orig_path}", self.prefix)
             } else {
@@ -342,6 +340,7 @@ where
                 None => prefixed_path,
             };
             if let Ok(parsed_pq) = new_pq.parse::<PathAndQuery>() {
+                let mut parts = std::mem::take(req.uri_mut()).into_parts();
                 parts.path_and_query = Some(parsed_pq);
                 if let Ok(new_uri) = Uri::from_parts(parts) {
                     *req.uri_mut() = new_uri;
@@ -613,7 +612,7 @@ mod tests {
         Router::new()
             .route(
                 "/secure",
-                get(|TestJwksUser(tok): TestJwksUser| async move { tok.claims().sub.clone() }),
+                get(|TestJwksUser(tok): TestJwksUser| async move { tok.claims().sub.to_owned() }),
             )
             .with_state(state)
     }
@@ -1608,21 +1607,18 @@ mod tests {
         );
 
         // دون PrefixLayer: المسار غير المسبوق /hello يعيد 404 Not Found.
-        let unprefixed = inner_router
-            .clone()
-            .oneshot(get_req("/hello"))
-            .await
-            .unwrap();
+        let unprefixed = send(&inner_router, get_req("/hello")).await;
         assert_eq!(unprefixed.status(), StatusCode::NOT_FOUND);
 
         // مع PrefixLayer("/api/v1"): يُعاد توجيه /hello و /hello?lang=rust إلى /api/v1/hello.
         let layer = PrefixLayer::new("/api/v1/");
         assert_eq!(layer.prefix(), "/api/v1");
-        let prefixed_svc = ServiceBuilder::new().layer(layer).service(inner_router);
+        let mut prefixed_svc = ServiceBuilder::new().layer(layer).service(inner_router);
 
-        let resp = prefixed_svc
-            .clone()
-            .oneshot(get_req("/hello"))
+        let resp = tower::ServiceExt::<Request<Body>>::ready(&mut prefixed_svc)
+            .await
+            .unwrap()
+            .call(get_req("/hello"))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);

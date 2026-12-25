@@ -263,13 +263,37 @@ impl<'a> BinaryReader<'a> {
     fn read_string(&mut self) -> Result<String, StoreError> {
         Ok(self.read_str_slice()?.to_owned())
     }
+
+    fn read_nonzero_u32(&mut self, ctx: &str) -> Result<NonZeroU32, StoreError> {
+        NonZeroU32::new(self.read_u32()?)
+            .ok_or_else(|| persistence_err(format!("{ctx} must be non-zero")))
+    }
+
+    fn read_nonzero_u64(&mut self, ctx: &str) -> Result<NonZeroU64, StoreError> {
+        NonZeroU64::new(self.read_u64()?)
+            .ok_or_else(|| persistence_err(format!("{ctx} must be non-zero")))
+    }
+
+    fn read_job_id(&mut self, ctx: &str) -> Result<JobId, StoreError> {
+        JobId::new(self.read_u64()?)
+            .ok_or_else(|| persistence_err(format!("{ctx} job id must be non-zero")))
+    }
+
+    fn read_lease_token(&mut self, ctx: &str) -> Result<LeaseToken, StoreError> {
+        LeaseToken::new(self.read_u64()?)
+            .ok_or_else(|| persistence_err(format!("{ctx} lease_token must be non-zero")))
+    }
 }
 
-/// ترميز قائمة سجلات WAL في مخزن ثنائي مؤطَّر بـ `[len: u32][body][crc32: u32]` خارج قفل `Mutex`.
-pub(super) fn encode_wal_frames(entries: &[SequencedWalEntry]) -> Result<Vec<u8>, StoreError> {
-    let mut out = Vec::with_capacity(entries.len() * 64);
+/// ترميز قائمة سجلات WAL في مخزن ثنائي مؤطَّر بـ `[len: u32][body][crc32: u32]` خارج قفل `Mutex`
+/// مباشرةً من مكرّر مراجع دون تخصيص `Vec` وسيط أو نسخ `SequencedWalEntry`.
+pub(super) fn encode_wal_frames<'a>(
+    entries: impl IntoIterator<Item = &'a SequencedWalEntry>,
+) -> Result<Vec<u8>, StoreError> {
+    let iter = entries.into_iter();
+    let mut out = Vec::with_capacity(iter.size_hint().0.saturating_mul(64));
     let mut body = Vec::with_capacity(64);
-    for sequenced in entries {
+    for sequenced in iter {
         body.clear();
         body.push(WAL_ENTRY_VERSION);
         body.extend_from_slice(&sequenced.wal_seq.to_le_bytes());
@@ -380,77 +404,39 @@ fn decode_wal_body(body: &[u8]) -> Result<SequencedWalEntry, StoreError> {
     let wal_seq = reader.read_u64()?;
     let tag = reader.read_u8()?;
     let entry = match tag {
-        1 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL enqueue job id must be non-zero"))?;
-            let idempotency_key = reader.read_arc_str()?;
-            let payload = reader.read_arc_str()?;
-            let max_attempts = NonZeroU32::new(reader.read_u32()?)
-                .ok_or_else(|| persistence_err("WAL enqueue max_attempts must be non-zero"))?;
-            let run_at_ms = reader.read_u64()?;
-            WalEntry::Enqueue {
-                id,
-                idempotency_key,
-                payload,
-                max_attempts,
-                run_at_ms,
-            }
-        }
-        2 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL claim job id must be non-zero"))?;
-            let owner = reader.read_arc_str()?;
-            let lease_token = LeaseToken::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL claim lease_token must be non-zero"))?;
-            let locked_until_ms = reader.read_u64()?;
-            let attempts = reader.read_u32()?;
-            WalEntry::Claim {
-                id,
-                owner,
-                lease_token,
-                locked_until_ms,
-                attempts,
-            }
-        }
-        3 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL renew job id must be non-zero"))?;
-            let lease_token = LeaseToken::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL renew lease_token must be non-zero"))?;
-            let locked_until_ms = reader.read_u64()?;
-            WalEntry::RenewLease {
-                id,
-                lease_token,
-                locked_until_ms,
-            }
-        }
-        4 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL ack job id must be non-zero"))?;
-            let lease_token = LeaseToken::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL ack lease_token must be non-zero"))?;
-            WalEntry::AckCompleted { id, lease_token }
-        }
-        5 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL requeue job id must be non-zero"))?;
-            let lease_token = LeaseToken::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL requeue lease_token must be non-zero"))?;
-            let run_at_ms = reader.read_u64()?;
-            WalEntry::Requeue {
-                id,
-                lease_token,
-                run_at_ms,
-            }
-        }
+        1 => WalEntry::Enqueue {
+            id: reader.read_job_id("WAL enqueue")?,
+            idempotency_key: reader.read_arc_str()?,
+            payload: reader.read_arc_str()?,
+            max_attempts: reader.read_nonzero_u32("WAL enqueue max_attempts")?,
+            run_at_ms: reader.read_u64()?,
+        },
+        2 => WalEntry::Claim {
+            id: reader.read_job_id("WAL claim")?,
+            owner: reader.read_arc_str()?,
+            lease_token: reader.read_lease_token("WAL claim")?,
+            locked_until_ms: reader.read_u64()?,
+            attempts: reader.read_u32()?,
+        },
+        3 => WalEntry::RenewLease {
+            id: reader.read_job_id("WAL renew")?,
+            lease_token: reader.read_lease_token("WAL renew")?,
+            locked_until_ms: reader.read_u64()?,
+        },
+        4 => WalEntry::AckCompleted {
+            id: reader.read_job_id("WAL ack")?,
+            lease_token: reader.read_lease_token("WAL ack")?,
+        },
+        5 => WalEntry::Requeue {
+            id: reader.read_job_id("WAL requeue")?,
+            lease_token: reader.read_lease_token("WAL requeue")?,
+            run_at_ms: reader.read_u64()?,
+        },
         6 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL dead_letter job id must be non-zero"))?;
+            let id = reader.read_job_id("WAL dead_letter")?;
             let lease_token = match reader.read_u8()? {
                 0 => None,
-                1 => Some(LeaseToken::new(reader.read_u64()?).ok_or_else(|| {
-                    persistence_err("WAL dead_letter lease_token must be non-zero")
-                })?),
+                1 => Some(reader.read_lease_token("WAL dead_letter")?),
                 other => {
                     return Err(persistence_err(format!(
                         "invalid WAL dead_letter lease_token presence byte {other}"
@@ -464,18 +450,11 @@ fn decode_wal_body(body: &[u8]) -> Result<SequencedWalEntry, StoreError> {
                 last_error,
             }
         }
-        7 => {
-            let id = JobId::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL release_lease job id must be non-zero"))?;
-            let lease_token = LeaseToken::new(reader.read_u64()?)
-                .ok_or_else(|| persistence_err("WAL release_lease lease_token must be non-zero"))?;
-            let run_at_ms = reader.read_u64()?;
-            WalEntry::ReleaseLease {
-                id,
-                lease_token,
-                run_at_ms,
-            }
-        }
+        7 => WalEntry::ReleaseLease {
+            id: reader.read_job_id("WAL release_lease")?,
+            lease_token: reader.read_lease_token("WAL release_lease")?,
+            run_at_ms: reader.read_u64()?,
+        },
         other => {
             return Err(persistence_err(format!("unknown WAL entry tag {other}")));
         }
@@ -664,10 +643,8 @@ pub(super) fn decode_snapshot(
         ));
     }
 
-    let next_id = NonZeroU64::new(reader.read_u64()?)
-        .ok_or_else(|| persistence_err("snapshot next_id must be non-zero"))?;
-    let next_lease_token = NonZeroU64::new(reader.read_u64()?)
-        .ok_or_else(|| persistence_err("snapshot next_lease_token must be non-zero"))?;
+    let next_id = reader.read_nonzero_u64("snapshot next_id")?;
+    let next_lease_token = reader.read_nonzero_u64("snapshot next_lease_token")?;
     let checkpoint_wal_seq = reader.read_u64()?;
     let job_count = usize::try_from(reader.read_u64()?)
         .map_err(|_| persistence_err("job_count exceeds usize"))?;
@@ -682,8 +659,7 @@ pub(super) fn decode_snapshot(
     let mut terminal_order = VecDeque::new();
 
     for _ in 0..job_count {
-        let id = JobId::new(reader.read_u64()?)
-            .ok_or_else(|| persistence_err("snapshot job id must be non-zero"))?;
+        let id = reader.read_job_id("snapshot")?;
         if id.get() >= next_id.get() {
             return Err(persistence_err(format!(
                 "snapshot next_id ({next_id}) must exceed job id ({id})"
@@ -692,8 +668,7 @@ pub(super) fn decode_snapshot(
         let idempotency_key = reader.read_arc_str()?;
         let payload_str = reader.read_arc_str()?;
         let attempts = reader.read_u32()?;
-        let max_attempts = NonZeroU32::new(reader.read_u32()?)
-            .ok_or_else(|| persistence_err("snapshot max_attempts must be non-zero"))?;
+        let max_attempts = reader.read_nonzero_u32("snapshot max_attempts")?;
         let run_at = epoch_ms_to_instant(reader.read_u64()?, now_instant, now_ms);
 
         let status = match reader.read_u8()? {
@@ -703,8 +678,7 @@ pub(super) fn decode_snapshot(
             }
             1 => {
                 let owner = reader.read_arc_str()?;
-                let lease_token = LeaseToken::new(reader.read_u64()?)
-                    .ok_or_else(|| persistence_err("snapshot lease_token must be non-zero"))?;
+                let lease_token = reader.read_lease_token("snapshot")?;
                 if lease_token.get() >= next_lease_token.get() {
                     return Err(persistence_err(format!(
                         "snapshot next_lease_token ({next_lease_token}) must exceed lease_token ({lease_token})"
@@ -979,7 +953,7 @@ pub(super) fn open_store_blocking(
 
         let sequenced = decode_wal_body(&wal_bytes[body_start..body_end])?;
         if sequenced.wal_seq > inner.wal_seq {
-            inner.apply_wal_entry(&sequenced.entry, None, now_instant, now_ms)?;
+            inner.apply_wal_entry(sequenced.entry, None, now_instant, now_ms)?;
             inner.wal_seq = sequenced.wal_seq;
             replayed_entries += 1;
         }

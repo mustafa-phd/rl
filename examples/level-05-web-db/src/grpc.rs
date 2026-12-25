@@ -680,7 +680,8 @@ mod tests {
             ));
 
         let mut client1 = ItemsClient::new(limited_svc.clone());
-        let tok1 = worker_token.clone();
+        let worker_token: Arc<str> = Arc::from(worker_token);
+        let tok1 = Arc::clone(&worker_token);
         let req1 =
             tokio::spawn(async move { client1.get_item(request_with_bearer(7, &tok1)).await });
 
