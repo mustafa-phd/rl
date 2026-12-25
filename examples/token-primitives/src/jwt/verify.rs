@@ -95,9 +95,11 @@ fn sign_jws_compact_with_writer<const SIG_LEN: usize, H: Serialize, C: Serialize
 
     let header_json = &json_buf[..header_json_end];
     let claims_json = &json_buf[header_json_end..];
-    let header_b64_len = base64url_encoded_len(header_json.len());
-    let claims_b64_len = base64url_encoded_len(claims_json.len());
-    let sig_b64_len = base64url_encoded_len(SIG_LEN);
+    let header_b64_len =
+        base64url_encoded_len(header_json.len()).ok_or(JwtError::MalformedToken)?;
+    let claims_b64_len =
+        base64url_encoded_len(claims_json.len()).ok_or(JwtError::MalformedToken)?;
+    let sig_b64_len = base64url_encoded_len(SIG_LEN).ok_or(JwtError::MalformedToken)?;
 
     let signing_input_len = header_b64_len
         .checked_add(1)

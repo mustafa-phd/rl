@@ -793,6 +793,138 @@ pub fn fuzz_aead_roundtrip_mutation(data: &[u8]) {
     );
 }
 
+/// هدف اختبار عشوائي للقنوات الاتجاهية ([`aead::derive_directional_channels`]
+/// و[`aead::derive_directional_channels_with_limit`]) ومسارات إعادة استخدام المخازن الموضعية
+/// (`SecretStackBuf` و`Vec<u8>`) وحواف سعة `SecretStackBuf` عند `seal_aes_256_gcm_in_place`
+/// و`AeadSealer::seal_in_place` للتأكد من الإغلاق التام على الفشل دون تسرب نص مشفّر غير مصادَق.
+pub fn fuzz_directional_and_in_place_aead(data: &[u8]) {
+    let mut u = Unstructured::new(data);
+    let Ok(master_key) = u.arbitrary::<[u8; 32]>() else {
+        return;
+    };
+    let Ok(static_iv) = u.arbitrary::<[u8; 12]>() else {
+        return;
+    };
+    let Ok(aad) = take_bounded_bytes(&mut u, 128) else {
+        return;
+    };
+    let Ok(msg_a) = take_bounded_bytes(&mut u, 64) else {
+        return;
+    };
+    let Ok(msg_b) = take_bounded_bytes(&mut u, 64) else {
+        return;
+    };
+
+    // 1) اشتقاق قنوات اتجاهية عبر derive_directional_channels وتبادل ثنائي الاتجاه مع إعادة استخدام نفس SecretStackBuf
+    let (mut init_sealer, mut init_opener) = aead::derive_directional_channels(
+        aead::SecretKey::new(master_key),
+        aead::PeerRole::Initiator,
+    )
+    .expect("derive_directional_channels(Initiator) must succeed");
+    let (resp_sealer, mut resp_opener) = aead::derive_directional_channels(
+        aead::SecretKey::new(master_key),
+        aead::PeerRole::Responder,
+    )
+    .expect("derive_directional_channels(Responder) must succeed");
+
+    let mut stack_buf = aead::SecretStackBuf::<{ 64 + aead::AES_GCM_TAG_LEN }>::new();
+    for (expected_seq, payload) in [(0u64, msg_a), (1u64, msg_b)] {
+        stack_buf.clear();
+        stack_buf
+            .try_extend_from_slice(payload)
+            .expect("payload <= 64B fits with 16B tag");
+        let (seq, step) = init_sealer
+            .seal_in_place(aad, &mut stack_buf)
+            .expect("directional Initiator seal_in_place must succeed");
+        assert_eq!(seq, expected_seq);
+        init_sealer = step
+            .into_active()
+            .expect("default limit stays Active for 2 frames");
+
+        // انعكاس الإطار على init_opener يفشل ولا يحرّك نافذة منع إعادة التشغيل
+        let mut reflected = stack_buf.as_bytes().to_vec();
+        assert_eq!(
+            init_opener
+                .open_in_place(seq, aad, &mut reflected)
+                .unwrap_err(),
+            aead::AeadError::AuthenticationFailed
+        );
+        assert_eq!(init_opener.highest_seq(), None);
+
+        resp_opener
+            .open_in_place(seq, aad, &mut stack_buf)
+            .expect("Responder opener must open Initiator frame in place");
+        assert_eq!(stack_buf.as_bytes(), payload);
+    }
+
+    // التحقق من الاتجاه العكسي (Responder -> Initiator) وإعادة استخدام Vec<u8>
+    let mut reusable_vec = Vec::with_capacity(64 + aead::AES_GCM_TAG_LEN);
+    reusable_vec.extend_from_slice(msg_b);
+    let (resp_seq, _resp_step) = resp_sealer
+        .seal_in_place(aad, &mut reusable_vec)
+        .expect("Responder seal_in_place must succeed");
+    assert_eq!(resp_seq, 0);
+    init_opener
+        .open_in_place(resp_seq, aad, &mut reusable_vec)
+        .expect("Initiator opener must open Responder frame in place");
+    assert_eq!(reusable_vec.as_slice(), msg_b);
+
+    // 2) حواف سعة SecretStackBuf المباشرة: سعة مطابقة تمامًا (32 + 16) مقابل ناقصة ببايت واحد (32 + 15) ومعدومة الاحتياطي (32)
+    let mut exact_payload = [0u8; 32];
+    for (i, dst) in exact_payload.iter_mut().enumerate() {
+        *dst = msg_a.get(i).copied().unwrap_or(master_key[i]);
+    }
+
+    // 2a) oneshot: سعة مطابقة تمامًا تنجح وتُعاد للمخزن ذاته، وسعة ناقصة ترفض مغلقًا دون تعديل البايتات
+    let oneshot_key = aead::SecretKey::new(master_key);
+    let mut seq_gen = aead::NonceSequence::new(aead::SecretKeyBytes::new(static_iv));
+    let (nonce_ok, s_ok) = seq_gen.next_nonce().expect("fresh nonce");
+    let mut exact_buf = aead::SecretStackBuf::<{ 32 + aead::AES_GCM_TAG_LEN }>::new();
+    exact_buf.try_extend_from_slice(&exact_payload).unwrap();
+    aead::seal_aes_256_gcm_in_place(&oneshot_key, nonce_ok, aad, &mut exact_buf)
+        .expect("exact-capacity SecretStackBuf must succeed");
+    let inbound_ok = aead::derive_inbound_nonce(&static_iv, s_ok);
+    aead::open_aes_256_gcm_in_place(&oneshot_key, &inbound_ok, aad, &mut exact_buf)
+        .expect("exact-capacity SecretStackBuf must open in place");
+    assert_eq!(exact_buf.as_bytes(), &exact_payload);
+
+    let (nonce_short, _) = seq_gen.next_nonce().expect("second nonce");
+    let mut short_by_one = aead::SecretStackBuf::<{ 32 + aead::AES_GCM_TAG_LEN - 1 }>::new();
+    short_by_one.try_extend_from_slice(&exact_payload).unwrap();
+    assert_eq!(
+        aead::seal_aes_256_gcm_in_place(&oneshot_key, nonce_short, aad, &mut short_by_one),
+        Err(aead::AeadError::EncryptionFailed)
+    );
+    assert_eq!(short_by_one.len(), exact_payload.len());
+    assert_eq!(short_by_one.as_bytes(), &exact_payload);
+
+    let (nonce_zero_spare, _) = seq_gen.next_nonce().expect("third nonce");
+    let mut zero_spare = aead::SecretStackBuf::<32>::new();
+    zero_spare.try_extend_from_slice(&exact_payload).unwrap();
+    assert_eq!(
+        aead::seal_aes_256_gcm_in_place(&oneshot_key, nonce_zero_spare, aad, &mut zero_spare),
+        Err(aead::AeadError::EncryptionFailed)
+    );
+    assert_eq!(zero_spare.len(), exact_payload.len());
+    assert_eq!(zero_spare.as_bytes(), &exact_payload);
+
+    // 2b) AeadSealer::seal_in_place على SecretStackBuf ناقص ببايت واحد ومعدوم الاحتياطي
+    let (sealer_short, _opener_short) = aead::derive_directional_channels_with_limit(
+        aead::SecretKey::new(master_key),
+        aead::PeerRole::Initiator,
+        NonZeroU64::new(1).expect("1 is non-zero"),
+    )
+    .expect("derive_directional_channels_with_limit must succeed");
+    assert_eq!(
+        sealer_short
+            .seal_in_place(aad, &mut short_by_one)
+            .unwrap_err(),
+        aead::AeadError::EncryptionFailed
+    );
+    assert_eq!(short_by_one.len(), exact_payload.len());
+    assert_eq!(short_by_one.as_bytes(), &exact_payload);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,5 +989,19 @@ mod tests {
                 .unwrap_err(),
             aead::KmsError::InvalidWrappedDek
         );
+    }
+
+    #[test]
+    fn fuzz_directional_and_in_place_aead_covers_channels_reuse_and_capacity_edges() {
+        fuzz_directional_and_in_place_aead(&[]);
+        let mut input = vec![0x42u8; 32]; // master_key
+        input.extend_from_slice(&[0x19u8; 12]); // static_iv
+        input.push(5); // aad len
+        input.extend_from_slice(b"hdr-1");
+        input.push(16); // msg_a len
+        input.extend_from_slice(b"first-reused-msg");
+        input.push(17); // msg_b len
+        input.extend_from_slice(b"second-reused-msg");
+        fuzz_directional_and_in_place_aead(&input);
     }
 }

@@ -379,3 +379,35 @@ fn opener_enforces_ciphertext_bounds_saturation_and_mismatched_aad_without_advan
     );
     assert_eq!(opener.highest_seq(), Some(seq2));
 }
+
+#[test]
+fn sealer_seal_in_place_fails_closed_on_undersized_secret_stack_buf_without_mutating_bytes() {
+    use super::super::oneshot::SecretStackBuf;
+
+    let key = SecretKey::new([0x3Au8; 32]);
+    let iv = SecretKeyBytes::new([0x5Cu8; 12]);
+    let mut sealer = AeadSealer::new(key, iv);
+    let original = b"plain-secret-payload";
+
+    // السعة 35 بايت = 20 (نص واضح) + 15 (أقل ببايت واحد من AES_GCM_TAG_LEN)
+    let mut undersized = SecretStackBuf::<{ 20 + AES_GCM_TAG_LEN - 1 }>::new();
+    undersized.try_extend_from_slice(original).unwrap();
+
+    // التحقق من seal_in_place_raw مباشرةً للتأكد أيضًا من عدم استهلاك الـ Nonce قبل التحقق من السعة
+    assert_eq!(
+        sealer.seal_in_place_raw(b"aad", &mut undersized),
+        Err(AeadError::EncryptionFailed)
+    );
+    assert_eq!(undersized.len(), original.len());
+    assert_eq!(undersized.as_bytes(), original);
+    assert_eq!(sealer.emitted(), 0);
+    assert_eq!(sealer.next_seq(), Some(0));
+
+    // والتحقق من الواجهة العامة seal_in_place على مخزن ناقص السعة
+    assert_eq!(
+        sealer.seal_in_place(b"aad", &mut undersized).unwrap_err(),
+        AeadError::EncryptionFailed
+    );
+    assert_eq!(undersized.len(), original.len());
+    assert_eq!(undersized.as_bytes(), original);
+}

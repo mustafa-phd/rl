@@ -187,6 +187,31 @@ pub fn seal_aes_256_gcm(
     })
 }
 
+/// يشفّر البيانات في الموضع داخل مخزن حُجز في نهايته مسبقًا [`AES_GCM_TAG_LEN`] بايت للوسم،
+/// ويصفّر المخزن ويقصّره إلى الصفر (إغلاق على الفشل `Fail-Closed`) عند أي فشل تشفير بعد التعديل.
+pub(super) fn encrypt_in_place_reserved(
+    cipher: &Aes256Gcm,
+    nonce: AesGcmOutboundNonce,
+    aad: &[u8],
+    plaintext_len: usize,
+    buffer: &mut impl Buffer,
+) -> Result<(), AeadError> {
+    nonce.consume_with(|nonce_bytes| {
+        let (msg, tag_dst) = buffer.as_mut().split_at_mut(plaintext_len);
+        match cipher.encrypt_inout_detached(&Nonce::from(*nonce_bytes), aad, msg.into()) {
+            Ok(tag) => {
+                tag_dst.copy_from_slice(tag.as_slice());
+                Ok(())
+            }
+            Err(_) => {
+                buffer.as_mut().zeroize();
+                buffer.truncate(0);
+                Err(AeadError::EncryptionFailed)
+            }
+        }
+    })
+}
+
 /// يشفّر رسالة ويصادق عليها في الموضع (`In-Place`) داخل أي مخزن يطبّق [`aes_gcm::aead::Buffer`]
 /// (مثل [`SecretStackBuf`] على المكدس) بصفر تخصيص على الكومة (`AllocDelta::ZERO`).
 ///
@@ -234,12 +259,12 @@ pub fn seal_aes_256_gcm_in_place(
     aad: &[u8],
     buffer: &mut impl Buffer,
 ) -> Result<(), AeadError> {
+    let plaintext_len = buffer.len();
+    buffer
+        .extend_from_slice(&[0u8; AES_GCM_TAG_LEN])
+        .map_err(|_| AeadError::EncryptionFailed)?;
     let cipher = Aes256Gcm::new(key.as_bytes().into());
-    nonce.consume_with(|nonce_bytes| {
-        cipher
-            .encrypt_in_place(&Nonce::from(*nonce_bytes), aad, buffer)
-            .map_err(|_| AeadError::EncryptionFailed)
-    })
+    encrypt_in_place_reserved(&cipher, nonce, aad, plaintext_len, buffer)
 }
 
 /// يفك تشفير نص مشفّر بـ `AES-256-GCM` باستخدام [`AesGcmInboundNonce`] وارد ويتحقق من وسم المصادقة والـ `AAD`،
@@ -341,14 +366,18 @@ mod tests {
         let iv = [0x22u8; 12];
         let mut seq = NonceSequence::new(SecretKeyBytes::new(iv));
 
-        // 1) مخزن أصغر من أن يستوعب النص الواضح + وسم 16 بايت
+        // 1) مخزن أصغر من أن يستوعب النص الواضح + وسم 16 بايت يُرفض قبل تعديل أي بايت
         let (nonce0, _) = seq.next_nonce().unwrap();
+        let original = [0x77u8; 10];
         let mut tiny = SecretStackBuf::<20>::new();
-        tiny.try_extend_from_slice(&[0x77u8; 10]).unwrap();
+        tiny.try_extend_from_slice(&original).unwrap();
         assert_eq!(
             seal_aes_256_gcm_in_place(&key, nonce0, b"aad", &mut tiny),
             Err(AeadError::EncryptionFailed)
         );
+        assert_eq!(tiny.len(), original.len());
+        assert_eq!(tiny.as_bytes(), &original);
+        assert!(tiny.buf[original.len()..].iter().all(|&b| b == 0));
 
         // 2) مخزن أقصر من AES_GCM_TAG_LEN يُرفض مغلقًا على الفشل قبل فك التشفير
         let inbound = derive_inbound_nonce(&iv, 0);

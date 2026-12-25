@@ -313,17 +313,14 @@ impl AeadSealer<Active> {
         }
     }
 
-    fn encrypt_in_place_with_nonce(
+    fn encrypt_in_place_reserved(
         &self,
         nonce: AesGcmOutboundNonce,
         aad: &[u8],
+        plaintext_len: usize,
         buffer: &mut impl Buffer,
     ) -> Result<(), AeadError> {
-        nonce.consume_with(|nonce_bytes| {
-            self.cipher
-                .encrypt_in_place(&Nonce::from(*nonce_bytes), aad, buffer)
-                .map_err(|_| AeadError::EncryptionFailed)
-        })
+        super::oneshot::encrypt_in_place_reserved(&self.cipher, nonce, aad, plaintext_len, buffer)
     }
 
     fn seal_in_place_raw(
@@ -331,8 +328,18 @@ impl AeadSealer<Active> {
         aad: &[u8],
         buffer: &mut impl Buffer,
     ) -> Result<u64, AeadError> {
-        let (nonce, seq) = self.nonces.next_nonce()?;
-        self.encrypt_in_place_with_nonce(nonce, aad, buffer)?;
+        let plaintext_len = buffer.len();
+        buffer
+            .extend_from_slice(&[0u8; AES_GCM_TAG_LEN])
+            .map_err(|_| AeadError::EncryptionFailed)?;
+        let (nonce, seq) = match self.nonces.next_nonce() {
+            Ok(pair) => pair,
+            Err(err) => {
+                buffer.truncate(plaintext_len);
+                return Err(err);
+            }
+        };
+        self.encrypt_in_place_reserved(nonce, aad, plaintext_len, buffer)?;
         Ok(seq)
     }
 
@@ -356,7 +363,7 @@ impl AeadSealer<Active> {
     }
 
     /// غلاف مريح أفيني (`Affine Typestate`) يتحقق من حدود إعادة التوليد وفيضان العداد عبر إصدار `Nonce` أولًا قبل أي تخصيص،
-    /// ثم يغلّف المخزن الوسيط بـ [`Zeroizing`] ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_in_place`)،
+    /// ثم يغلّف المخزن الوسيط بـ [`Zeroizing`] ويُفوّض التشفير للمسار الموضعي (`AeadInOut::encrypt_inout_detached`)،
     /// ويعيد `(ciphertext, seq, SealerStep)` بحيث يُجبر المترجم المستدعي على مطابقة [`SealerStep::Active`]
     /// أو [`SealerStep::RekeyNeeded`] بعد كل عملية ختم تمامًا مثل [`Self::seal_in_place`].
     pub fn seal(
@@ -369,7 +376,8 @@ impl AeadSealer<Active> {
             plaintext.len().saturating_add(AES_GCM_TAG_LEN),
         ));
         buf.extend_from_slice(plaintext);
-        self.encrypt_in_place_with_nonce(nonce, aad, &mut *buf)?;
+        buf.extend_from_slice(&[0u8; AES_GCM_TAG_LEN]);
+        self.encrypt_in_place_reserved(nonce, aad, plaintext.len(), &mut *buf)?;
         let step = if self.needs_rekey() || self.nonces.next_seq().is_none() {
             SealerStep::RekeyNeeded(self.into_rekey_needed())
         } else {

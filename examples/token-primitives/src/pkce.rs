@@ -29,12 +29,17 @@ pub fn validate_pkce_verifier(verifier: &str) -> Result<(), PrimitiveError> {
     Ok(())
 }
 
+const PKCE_S256_CHALLENGE_LEN: usize = match base64url_encoded_len(32) {
+    Some(len) => len,
+    None => panic!("32-byte SHA-256 digest Base64url length fits in usize"),
+};
+
 /// يشتق تحدي `PKCE S256` (`BASE64URL-NO-PAD(SHA256(ASCII(code_verifier)))`) وفق RFC 7636
 /// مع تصفير مخزني التجزئة والترميز المؤقتين على المكدس عبر `Zeroizing`.
 pub fn derive_pkce_s256_challenge(verifier: &str) -> Result<String, PrimitiveError> {
     validate_pkce_verifier(verifier)?;
     let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(verifier.as_bytes()).into());
-    let mut encoded = Zeroizing::new([0u8; base64url_encoded_len(32)]);
+    let mut encoded = Zeroizing::new([0u8; PKCE_S256_CHALLENGE_LEN]);
     let challenge = base64url_encode_into(digest.as_slice(), &mut *encoded)?;
     Ok(challenge.to_owned())
 }
@@ -44,7 +49,7 @@ pub fn derive_pkce_s256_challenge(verifier: &str) -> Result<String, PrimitiveErr
 pub fn verify_pkce_s256(verifier: &str, expected_challenge: &str) -> Result<bool, PrimitiveError> {
     validate_pkce_verifier(verifier)?;
     let digest: Zeroizing<[u8; 32]> = Zeroizing::new(Sha256::digest(verifier.as_bytes()).into());
-    let mut encoded = Zeroizing::new([0u8; base64url_encoded_len(32)]);
+    let mut encoded = Zeroizing::new([0u8; PKCE_S256_CHALLENGE_LEN]);
     let computed = base64url_encode_into(digest.as_slice(), &mut *encoded)?;
     Ok(bool::from(
         computed.as_bytes().ct_eq(expected_challenge.as_bytes()),
