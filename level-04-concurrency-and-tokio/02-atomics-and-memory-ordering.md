@@ -78,6 +78,8 @@ let flag = AtomicBool::new(true);
 let _ = flag.load(Ordering::Release);
 ```
 
+يرفض المترجم هذا السطر عبر `deny(invalid_atomic_ordering)` لأن `load` قراءة فقط؛ استبدله بـ `Ordering::Acquire` لمزامنة القراءة مع `Release` سابقة.
+
 ---
 
 ## مثال عملي: التحديث المشروط عبر `compare_exchange_weak`
@@ -124,6 +126,8 @@ let counter = AtomicUsize::new(0);
 let _ = counter.compare_exchange_weak(0, 1, Ordering::AcqRel, Ordering::AcqRel);
 ```
 
+عند فشل المقارنة لا تُكتب أي قيمة، لذا يقبل المعامل الرابع ترتيبات قراءة فقط (`Acquire` أو `Relaxed` أو `SeqCst`) لا `Release` ولا `AcqRel`.
+
 ---
 
 ## 4. نشر بيانات غير ذرّية بأمان (`OnceLock` و `mpsc`)
@@ -159,6 +163,8 @@ assert!(rx.recv().is_err());
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
+
+يقارن الجدول التالي مستويات ترتيب الذاكرة الأربعة من حيث الضمانات التي تقدّمها ومتى تختار كل مستوى في الكود الإنتاجي:
 
 | المستوى | ماذا يضمن؟ | متى تستخدمه؟ |
 | --- | --- | --- |

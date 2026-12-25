@@ -119,6 +119,8 @@ fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
 }
 ```
 
+لإصلاح هذا الخطأ (`E0599`)، ثبّت المستقبل أوّلًا عبر `std::pin::pin!(fut)` ثم استدعِ `fut.as_mut().poll(cx)` لتمرير `Pin<&mut Self>`.
+
 ### خطأ قريب 2: محاولة نقل قيمة `!Unpin` مثبّتة (`E0277`)
 
 بوجود `PhantomPinned` يرفض `Pin::get_mut()` منح `&mut` فيمنع `std::mem::swap` وقت الترجمة:
@@ -211,6 +213,8 @@ assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
 assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(0xB781));
 ```
 
+في الاستطلاع الأول ينتقل `Handshake` من `Init` إلى `WaitingAck` ويوقظ نفسه ثم يعيد `Poll::Pending`، وفي الاستطلاع الثاني يحسب النتيجة `0xB781` وينتقل إلى `Closed` لمنع إعادة الاستطلاع.
+
 ### ب) منفّذ مصغّر بصفر دوران نشط (`std::task::Wake` + `thread::park`)
 
 في المنفّذ الحقيقي نحتاج إلى نوم الخيط عند `Poll::Pending` حتى لا يستهلك المعالج.
@@ -249,6 +253,8 @@ fn block_on_mini<F: Future>(fut: F) -> F::Output {
 }
 assert_eq!(block_on_mini(std::future::ready(42)), 42);
 ```
+
+تعيد `block_on_mini` استطلاع المستقبل في حلقة؛ وعند `Poll::Pending` تنيم الخيط بـ `thread::park()` داخل حلقة `while` تفحص العلم الذرّي `ready` بترتيب `Acquire` لتفادي اليقظة الزائفة.
 
 ### ج) مؤقّت قابل للإلغاء (`Drop` + `Condvar`) وحراسة `Waker::will_wake`
 
@@ -296,6 +302,8 @@ let mut fut = std::pin::pin!(TimerFuture(shared));
 let mut cx = Context::from_waker(Waker::noop());
 assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready("استيقظت المهمة من الـ Reactor!"));
 ```
+
+يضمن `Drop` إشعار الخيط الخلفي بالإلغاء بعد تحرير القفل عبر `drop(st)`، بينما تتجنّب `poll` استنساخ `Waker` مكررًا عبر فحص `will_wake` قبل التحديث.
 
 ### د) تشريح `RawWakerVTable` وعقود `Pin`
 

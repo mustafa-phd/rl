@@ -206,7 +206,7 @@ fn assert_dead_letter(store: &DurableJobStore, job_id: JobId, expected_error: &s
         store,
         job_id,
         JobStatus::DeadLetter {
-            last_error: expected_error.to_string(),
+            last_error: std::sync::Arc::from(expected_error),
         },
     );
 }

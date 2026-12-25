@@ -45,7 +45,7 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - فحص التداخلات المحدودة للذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **120 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **133 اختبارًا و 3 اختبارات توثيق ضمن 27 ملف Rust منها 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0003` وسجلّ `WAL` محميّ بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
   - **حزمة مساحة العمل المشتركة (`#![no_std]`):** [`checksum-primitives`](../examples/checksum-primitives/) — توفّر `Crc32Ieee` و`crc32_ieee` (وفق معيار IEEE 802.3 بصفر تخصيص) المستخدمة في تأطير سجلّ `WAL` ونقاط التحقّق `DJOB0003` داخل `examples/level-04-tokio`.
 
 ```bash
@@ -70,8 +70,8 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 45 اختبارًا: 38 قياسيًا و`Tokio` + 7 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **45 اختبارًا** (بمجموع 37 اختبار وحدة تشمل 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
-  - **الاختبارات القياسية و `Tokio` (38 اختبارًا: 37 اختبار وحدة تشمل 3 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` الآمن بـ `Release`/`Acquire` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، وعقدة `RaftNode<S>` ومحاكي `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **45 اختبارًا** (بمجموع 37 اختبار وحدة تشمل **4 اختبارات `#[tokio::test]`**: 3 في `src/tokio_patterns.rs` و 3 اختبارات في `src/durable_queue.rs` أحدها `#[tokio::test]` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
+  - **الاختبارات القياسية و `Tokio` (38 اختبارًا: 37 اختبار وحدة تشمل 4 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والذريات و `OnceSignal` والطابور الحلقي MPMC في `src/lock_free.rs`، و `Future`/`Pin`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، والطابور الدائم وعقود الإيجار في `src/durable_queue.rs`، وعقدة `RaftNode<S>` و `SimCluster` (30 بذرة) في `src/raft.rs`، وتحدي `src/milestone.rs`.
   - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و `OnceSignal` و `DropBarrier`، والطابور الحلقي MPMC في `src/lock_free.rs`، واختبار سباق check-then-act في `BoundedPermitPool` ضمن `src/milestone.rs`:
 
 ```bash
@@ -83,7 +83,7 @@ RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ منسّق المهام في `exercises/ex-04-atomics/src/milestone.rs` (`BoundedPermitPool`، `MilestoneFrameBuffer`/`MilestoneFrameFuture`، `FencedTaskCoordinator`، `submit_fenced_async`)، وأكمل التمارين (`lock_free.rs`، `tokio_patterns.rs`، `raft.rs`) و **6 ملفات تشخيص** في `drills/`، ثم قارن حلّك بـ `examples/level-04-loom/` و `examples/level-04-tokio/`.
+- **المخرج العملي (Standalone Milestone):** نفّذ منسّق المهام في `exercises/ex-04-atomics/src/milestone.rs` (`BoundedPermitPool`، `MilestoneFrameBuffer`/`MilestoneFrameFuture`، `FencedTaskCoordinator`، `submit_fenced_async`)، وأكمل التمارين (`lock_free.rs`، `tokio_patterns.rs`، `durable_queue.rs`، `raft.rs`) و **6 ملفات تشخيص** في `drills/`، ثم قارن حلّك بـ `examples/level-04-loom/` و `examples/level-04-tokio/`.
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 
 ```bash
@@ -94,7 +94,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 45 في `ex-04-atomics` (38 قياسيًا تشمل اختبارات `tokio_patterns::*` الثلاثة و`drills_compile_and_pass` و`raft::tests::*` و`milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 45 في `ex-04-atomics` (38 قياسيًا تشمل اختبارات `#[tokio::test]` الأربعة في `tokio_patterns::*` و `durable_queue::*` و `drills_compile_and_pass` و `raft::tests::*` و `milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 6 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.

@@ -491,12 +491,101 @@ impl BftReplica {
     }
 }
 
+/// حاوية شهادات نصاب مكدّسية (`0..=2` شهادات) بلا أي تخصيص كومة ولا `unsafe`،
+/// تمنع تدوير `Vec::new()` المتكرر في كل جولة محاكاة صادقة أو ازدواجية.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum InlineQcs {
+    #[default]
+    Empty,
+    One([QuorumCertificate; 1]),
+    Two([QuorumCertificate; 2]),
+}
+
+impl InlineQcs {
+    pub const fn new() -> Self {
+        Self::Empty
+    }
+
+    pub const fn as_slice(&self) -> &[QuorumCertificate] {
+        match self {
+            Self::Empty => &[],
+            Self::One(items) => items.as_slice(),
+            Self::Two(items) => items.as_slice(),
+        }
+    }
+
+    /// يُدرج شهادة نصاب ضمن الخانتَين المكدّسيتَين ويعيد `false` إن امتلأتا.
+    pub fn try_push(&mut self, qc: QuorumCertificate) -> bool {
+        match *self {
+            Self::Empty => {
+                *self = Self::One([qc]);
+                true
+            }
+            Self::One([first]) => {
+                *self = Self::Two([first, qc]);
+                true
+            }
+            Self::Two(_) => false,
+        }
+    }
+}
+
+impl std::ops::Deref for InlineQcs {
+    type Target = [QuorumCertificate];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[QuorumCertificate]> for InlineQcs {
+    fn as_ref(&self) -> &[QuorumCertificate] {
+        self.as_slice()
+    }
+}
+
+/// مكرّر مكدّسي على [`InlineQcs`] بصفر تخصيص كومة.
+#[derive(Debug, Clone)]
+pub struct InlineQcsIntoIter {
+    items: InlineQcs,
+    idx: usize,
+}
+
+impl Iterator for InlineQcsIntoIter {
+    type Item = QuorumCertificate;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.items.as_slice().get(self.idx).copied()?;
+        self.idx += 1;
+        Some(item)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.items.as_slice().len().saturating_sub(self.idx);
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for InlineQcsIntoIter {}
+
+impl IntoIterator for InlineQcs {
+    type Item = QuorumCertificate;
+    type IntoIter = InlineQcsIntoIter;
+
+    fn into_iter(self) -> Self::IntoIter {
+        InlineQcsIntoIter {
+            items: self,
+            idx: 0,
+        }
+    }
+}
+
 /// نتيجة تنفيذ جولة HotStuff في المحاكي الحتمي.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewOutcome {
     pub view: View,
-    pub prepare_qcs: Vec<QuorumCertificate>,
-    pub commit_qcs: Vec<QuorumCertificate>,
+    pub prepare_qcs: InlineQcs,
+    pub commit_qcs: InlineQcs,
     pub equivocations: Vec<EquivocationEvidence>,
     pub safety_preserved: bool,
 }
@@ -658,7 +747,8 @@ impl BftCluster {
         signers.insert(vote.voter.get());
     }
 
-    /// يُشغّل جولة صادقة يقترح فيها القائد كتلة واحدة لجميع النسخ الصادقة.
+    /// يُشغّل جولة صادقة يقترح فيها القائد كتلة واحدة لجميع النسخ الصادقة
+    /// باستخدام خانات [`InlineQcs`] المكدّسية دون تخصيص متجهات `Vec` لكل جولة.
     pub fn run_honest_view(&mut self, proposal: &Proposal) -> Result<ViewOutcome, BftError> {
         let mut prepare_signers = SignerSet::new();
         let mut new_equivocations = Vec::new();
@@ -680,8 +770,8 @@ impl BftCluster {
             }
         }
 
-        let mut prepare_qcs = Vec::new();
-        let mut commit_qcs = Vec::new();
+        let mut prepare_qcs = InlineQcs::new();
+        let mut commit_qcs = InlineQcs::new();
 
         let node_count = self.replicas.len();
         if prepare_signers.len() >= self.quorum_size {
@@ -706,7 +796,7 @@ impl BftCluster {
                     );
                 }
             }
-            prepare_qcs.push(prepare_qc);
+            prepare_qcs.try_push(prepare_qc);
 
             if commit_signers.len() >= self.quorum_size {
                 let commit_qc = QuorumCertificate::try_new(
@@ -720,7 +810,7 @@ impl BftCluster {
                 for replica in &mut self.replicas {
                     replica.observe_commit_qc(&commit_qc);
                 }
-                commit_qcs.push(commit_qc);
+                commit_qcs.try_push(commit_qc);
             }
         }
 
@@ -776,7 +866,7 @@ impl BftCluster {
         proposals: [&Proposal; 2],
         honest_splits: [&[ReplicaId]; 2],
         new_equivocations: &mut Vec<EquivocationEvidence>,
-    ) -> Result<Vec<QuorumCertificate>, BftError> {
+    ) -> Result<InlineQcs, BftError> {
         let view = proposals[0].view;
         let mut prepare_votes = [SignerSet::new(); 2];
         let node_count = self.replicas.len();
@@ -815,11 +905,11 @@ impl BftCluster {
             }
         }
 
-        let mut prepare_qcs = Vec::new();
+        let mut prepare_qcs = InlineQcs::new();
         for (slot, proposal) in proposals.iter().enumerate() {
             let signers = prepare_votes[slot];
             if signers.len() >= self.quorum_size {
-                prepare_qcs.push(QuorumCertificate::try_new(
+                prepare_qcs.try_push(QuorumCertificate::try_new(
                     view,
                     Phase::Prepare,
                     proposal.block_id,
@@ -840,7 +930,7 @@ impl BftCluster {
         honest_splits: [&[ReplicaId]; 2],
         prepare_qcs: &[QuorumCertificate],
         new_equivocations: &mut Vec<EquivocationEvidence>,
-    ) -> Result<Vec<QuorumCertificate>, BftError> {
+    ) -> Result<InlineQcs, BftError> {
         let node_count = self.replicas.len();
         let mut commit_votes = [SignerSet::new(); 2];
 
@@ -872,7 +962,7 @@ impl BftCluster {
             }
         }
 
-        let mut commit_qcs = Vec::new();
+        let mut commit_qcs = InlineQcs::new();
         for (slot, &block_id) in blocks.iter().enumerate() {
             let signers = commit_votes[slot];
             if signers.len() >= self.quorum_size {
@@ -889,7 +979,7 @@ impl BftCluster {
                         replica.observe_commit_qc(&qc);
                     }
                 }
-                commit_qcs.push(qc);
+                commit_qcs.try_push(qc);
             }
         }
         Ok(commit_qcs)

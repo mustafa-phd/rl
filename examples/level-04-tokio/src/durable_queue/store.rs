@@ -470,7 +470,7 @@ impl DurableJobStore {
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
-        error_msg: impl Into<String>,
+        error_msg: impl Into<Arc<str>>,
         backoff_delay: Duration,
         now: Instant,
     ) -> Result<FailOutcome, StoreError> {
@@ -516,7 +516,7 @@ impl DurableJobStore {
         &self,
         job_id: JobId,
         lease_token: LeaseToken,
-        error_msg: impl Into<String>,
+        error_msg: impl Into<Arc<str>>,
     ) -> Result<DeadLetterOutcome, StoreError> {
         let moved = self
             .transition_leased(job_id, lease_token, Instant::now(), |_job, _now_ms| {

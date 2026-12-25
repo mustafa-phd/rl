@@ -233,7 +233,7 @@ impl StoreInner {
         &mut self,
         id: JobId,
         lease_token: Option<LeaseToken>,
-        last_error: String,
+        last_error: Arc<str>,
     ) {
         let removed = self.jobs.get_mut(&id).and_then(|job| {
             let allowed = match (&job.status, lease_token) {
@@ -420,7 +420,9 @@ fn expired_dlq_entry(id: JobId, max_attempts: NonZeroU32) -> WalEntry {
     WalEntry::DeadLetter {
         id,
         lease_token: None,
-        last_error: format!("lease expired after exhausting max_attempts ({max_attempts})"),
+        last_error: Arc::from(format!(
+            "lease expired after exhausting max_attempts ({max_attempts})"
+        )),
     }
 }
 
