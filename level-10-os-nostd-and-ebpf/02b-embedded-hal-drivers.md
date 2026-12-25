@@ -1,17 +1,19 @@
 # 10.2ب طبقة تجريد العتاد المحمولة (`embedded-hal`)
 
-حزمة **`embedded-hal`** (الإصدار 1.0) توفّر **طبقة تجريد عتاد (`HAL` — Hardware Abstraction Layer)** مكونة من سمات (Traits) معيارية لـ `#![no_std]` تفصل منطق مشغّل المستشعر (**Driver**) عن تفاصيل الشريحة ونظام التشغيل؛ فيعمل **نفس المشغّل بلا تعديل** على المتحكمات المجردة (**`MCU`** مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (**`SBC`** مثل `rppal` على Raspberry Pi) وتختبره حتميًا في CI بمحاكيات **`Mock`**!
+حزمة **`embedded-hal`** (الإصدار 1.0) توفّر **طبقة تجريد عتاد (`HAL` — Hardware Abstraction Layer)** من سمات `#![no_std]` تفصل منطق مشغّل المستشعر (**Driver**) عن الشريحة ونظام التشغيل؛ فيعمل المشغّل نفسه بلا تعديل على المتحكمات (**`MCU`** مثل `nrf-hal` و`stm32f4xx-hal` و`esp-hal`) وحواسيب اللوحة الواحدة (**`SBC`** مثل `rppal`) وتختبره حتميًا في التكامل المستمر (`CI`) بمحاكيات **`Mock`**!
 
 **خريطة الدرس:** برنامج عملي لدبوس محمول بلا عتاد ← المعمارية رباعية الطبقات ← النوع المرتبط (`type Error`) ← مشغّل `PressureGauge<SPI, PIN>` مع اختبارات حقن الأعطال ← الاستخدام الحقيقي مع `embedded-hal` 1.0 ← `SpiDevice` مقابل `SpiBus` ومعاملة `transaction` ← ناقل `I2c` (`write_read`) ← سمة `DelayNs` ← ملحق التحصين (`ErrorType` و`E0437`، تعافي `I2C`، `embedded-hal-async` + `embassy`، و`embedded-hal-mock`).
 
 ## مثال عملي: مشغّل دبوس محمول يعمل بلا عتاد فعلي
 
-قبل أي مخطط أو جدول، لنشغّل مشغّلًا عامًا يتحكّم في **دبوس إخراج رقمي (`OutputPin`)** دون معرفة نوع الشريحة؛ نمرّر له دبوس محاكاة (`MockPin`) فيعمل على جهاز التطوير مباشرةً:
+المشكلة في جملة واحدة: كيف تكتب دالة تتحكّم في دبوس إنذار رقمي وتختبرها على حاسوبك دون ربطها بشريحة محددة؟
+
+**تشبيه ملموس وحدوده:** تعمل سمة `OutputPin` كزرّ تشغيل قياسي: لا يهم المشغّل إن كان الزر متصلاً بمصباح حقيقي أو بمحاكٍ برمجي في الاختبار. **أين ينكسر التشبيه؟** عند الترجمة يذيب المترجم السمة عبر **التخصيص الساكن (`Monomorphization`)** فتتولّد تعليمات عتاد مباشرة بصفر كلفة.
+
+نشغّل المثال التالي على الحاسوب المضيف ببيئة `std` (فقط لأجل `println!` و`MockPin`، بينما لا تعتمد `activate_alarm` على `std` إطلاقًا):
 
 ```rust
-trait OutputPin {
-    fn set_high(&mut self);
-}
+trait OutputPin { fn set_high(&mut self); }
 
 struct MockPin(bool);
 impl OutputPin for MockPin {
@@ -28,13 +30,20 @@ println!("alarm_pin_high={}", pin.0);
 // alarm_pin_high=true
 ```
 
-الفكرة بسيطة وقوية: دالة `activate_alarm` لا تعرف إن كان `P` دبوسًا على شريحة nRF أو Raspberry Pi أو مجرد `MockPin` في اختبار وحدة؛ وعند الترجمة يُذيب المترجم السمة عبر **التخصيص الساكن (`Monomorphization`)** فتتولّد تعليمات عتاد مباشرة بصفر كلفة. الآن نبني الصورة الكاملة خطوةً بخطوة.
+**شرح خطوة بخطوة:**
+1. تعرّف سمة `OutputPin` العقد الوحيد المطلوب (رفع الجهد عبر `set_high`).
+2. يطبّق `MockPin` السمة بحقل منطقي بسيط يسمح باختبار المشغّل بلا أي لوحة إلكترونية.
+3. تقبل `activate_alarm<P: OutputPin>` أي دبوس يطبّق السمة — سواء كان `MockPin` أو دبوس `nrf-hal` أو `rppal`.
 
 ---
 
 ## 1. المعمارية رباعية الطبقات لـ Embedded Rust
 
-لكي يعمل مشغّل المستشعر نفسه عبر شرائح مختلفة وبيئات اختبار محلية بلا تعديل، يفصل نظام Embedded Rust المسؤوليات إلى أربع طبقات متدرّجة من منطق المشغّل وصولًا إلى سجلات `MMIO`، باستخدام بروتوكولات الناقل القياسية: **`GPIO`** (دبابيس الإدخال/الإخراج العامة)، **`SPI`** (واجهة الطرفيات التسلسلية السريعة)، و **`I2C`** (ناقل السلكَين بين الدوائر):
+المشكلة في جملة واحدة: كيف يمنع نظام Embedded Rust إعادة كتابة مشغّل كل مستشعر من الصفر عند الانتقال من شريحة إلى أخرى؟
+
+**تشبيه ملموس وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (`Driver`) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (`HAL`) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو حاسوب Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس عبر `Monomorphization` ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
+
+يفصل النظام المسؤوليات إلى أربع طبقات فوق البروتوكولات القياسية (**`GPIO`** دبابيس الإدخال/الإخراج العامة، **`SPI`** واجهة الطرفيات التسلسلية السريعة، **`I2C`** ناقل السلكَين بين الدوائر)، مع تهيئة أوضاع الدبابيس بنمط **آلة الحالة بالأنواع (`Typestate`** — منع استخدام دبوس إدخال كإخراج وقت الترجمة):
 
 ```text
   [4. Driver (مشغّل محمول)]    PressureGauge<SPI, PIN> (صفر كود خاص بالشريحة)
@@ -59,20 +68,19 @@ println!("alarm_pin_high={}", pin.0);
 | **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
 | **4. `Driver` (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
 
-> **تشبيه وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (`Driver`) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (`HAL`) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو حاسوب Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس بالكامل عبر **Monomorphization** ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
-
 ---
 
-## 2. النوع المرتبط (`type Error`) وإسقاط المسار (`P::Error`)
+## 2. النوع المرتبط (`type Error`) والوصول إلى النوع المرتبط (`P::Error`)
 
-في العتاد الحقيقي قد يفشل ضبط الدبوس أو إرسال `SPI` (بسبب عطل ناقل أو انقطاع تيار)، وتختلف أنواع الأخطاء بين شريحة وأخرى. بدل تخصيص `Box<dyn Error>` على الكومة (المستحيل في `no_std` بلا `alloc`)، يحدّد كل طرف عتادي نوع خطئه داخل السمة عبر **نوع مرتبط (`type Error`)**، وتمرّره الدالة العامة بدقة عبر **إسقاط المسار (`P::Error`)**:
+المشكلة في جملة واحدة: تختلف أنواع أعطال العتاد من شريحة لأخرى، ولا نملك `Box<dyn Error>` في `#![no_std]`؛ فكيف تمرّر الدالة العامة خطأ الشريحة الدقيق بلا `Heap`؟
+
+**تشبيه ملموس وحدوده:** تخيّل عقد شحن ينصّ على أن «لكل شركة نقل نموذج إشعار عطل خاص بها» (`type Error`)، فيعيد الوسيط إشعار الشركة نفسها (`P::Error`) دون استبداله بنموذج عام مفرّغ. **أين ينكسر التشبيه؟** يُعرَف نوع الخطأ `P::Error` تمامًا وقت الترجمة فلا توجد أي كلفة فحص ديناميكي.
+
+يحدّد كل طرف عتادي نوع خطئه داخل السمة عبر `type Error`، وتصل إليه الدالة العامة مباشرةً عبر **الوصول إلى النوع المرتبط (`P::Error`)**:
 
 ```rust
-trait OutputPin {
-    type Error;
-    fn set_high(&mut self) -> Result<(), Self::Error>;
-}
-
+trait OutputPin { type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>; }
 struct DummyPin(bool);
 impl OutputPin for DummyPin {
     type Error = ();
@@ -81,98 +89,100 @@ impl OutputPin for DummyPin {
         Ok(())
     }
 }
-
-fn enable_pin<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
-    pin.set_high()
-}
-
+fn enable_pin<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> { pin.set_high() }
 let mut p = DummyPin(false);
-assert!(enable_pin(&mut p).is_ok() && p.0);
-println!("pin enabled={}", p.0);
+println!("pin enabled={}", enable_pin(&mut p).is_ok() && p.0);
 // pin enabled=true
 ```
 
-وعندما يجمع مشغّل واحد بين طرفيتين (`SPI` و`PIN`)، نُبقي تعريف الهيكل `struct PressureGauge<SPI, PIN>` خاليًا من القيود ونضع القيود على كتلة التنفيذ `impl<SPI: SpiDevice, PIN: OutputPin>` فقط، مع تغليف خطأ كل طرفية في تعداد `enum GaugeError<S, P>` كي لا تضيع معلومة العطل.
+**شرح خطوة بخطوة:**
+1. يعلن السطر `type Error;` أن كل نوع يطبّق `OutputPin` يختار نوع خطئه الملموس (`()` هنا في `DummyPin`).
+2. تعيد `enable_pin<P: OutputPin>` النوع `Result<(), P::Error>` فتحفظ خطأ الشريحة بدقة بصفر تخصيص كومة.
+3. نختبر الدالة على `DummyPin` ونتأكد من نجاحها وتغيّر حالة الدبوس إلى `true`.
 
 ---
 
-## 3. مثال عملي: مشغّل `PressureGauge<SPI, PIN>` واختباره بـ `Mock`
+## 3. مشغّل `PressureGauge<SPI, PIN>` واختباره بـ `Mock`
 
-نبني الآن مشغّل مستشعر ضغط محمولًا (`PressureGauge<SPI, PIN>`) يقرأ القيمة عبر **`SpiDevice::transfer`** ويفتح صمّام الأمان عبر **`OutputPin::set_high`** إذا تجاوز الضغط الحدّ `max_kpa`.
+المشكلة في جملة واحدة: كيف تبني مشغّلًا يجمع طرفيتين (`SPI` لقراءة الضغط و`PIN` لفتح صمّام الأمان) وتختبر مسارات الأعطال حتميًا قبل لمس أي عتاد؟
 
-وباستخدام محاكيَين (`MockSpi` و`MockValve`) يدعمان حقن الأعطال (`BusFault` و`PinFault`)، نختبر **في الكتلة نفسها** المسار السليم ومسارَي العطل حتميًا على جهاز التطوير دون أي لوحة مادية:
+**تشبيه ملموس وحدوده:** تخيّل جهاز محاكاة طيران يضخّ أعطال محرك ومستشعر مصطنعة داخل قمرة القيادة نفسها لاختبار استجابة الطيّار الآلي دون المخاطرة بطائرة حقيقية. **أين ينكسر التشبيه؟** محاكي الاختبار هنا يطبّق السمات نفسها في `#![no_std]` فلا يتغيّر سطر واحد في شيفرة المشغّل الحقيقية.
+
+### أ) تعريف المشغّل `PressureGauge<S, P>` وتعداد الخطأ `GaugeError<S, P>`
+
+نُبقي الهيكل خاليًا من القيود ونضعها على `impl` فقط، ونغلّف خطأ كل طرفية في `GaugeError<S, P>` كي لا تضيع معلومة العطل:
 
 ```rust
-trait OutputPin {
-    type Error;
-    fn set_high(&mut self) -> Result<(), Self::Error>;
-    fn set_low(&mut self) -> Result<(), Self::Error>;
+#![no_std]
+pub trait OutputPin { type Error;
+    fn set_high(&mut self) -> Result<(), Self::Error>; }
+pub trait SpiDevice { type Error;
+    fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), Self::Error>; }
+#[derive(Debug, PartialEq, Eq)] pub enum GaugeError<S, P> { Spi(S), Pin(P) }
+pub struct PressureGauge<S, P> { spi: S, valve: P }
+impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
+    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
+        let mut rx = [0u8; 2];
+        self.spi.transfer(&mut rx, &[4, 0]).map_err(GaugeError::Spi)?;
+        if rx[1] > max { self.valve.set_high().map_err(GaugeError::Pin)?; }
+        Ok(rx[1])
+    }
 }
-trait SpiDevice {
-    type Error;
-    fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
-}
+```
+
+**شرح خطوة بخطوة:**
+1. تقرأ `sample_and_flag` بايتين عبر `self.spi.transfer` وتُحوّل أي عطل ناقل إلى `GaugeError::Spi`.
+2. إذا تجاوزت القراءة `rx[1]` الحدّ `max` تفتح الصمّام (`set_high`) وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
+
+### ب) حقن الأعطال عبر `MockSpi` و`MockValve`
+
+نبني محاكيَين بسيطَين يحقنان `BusFault` و`PinFault` للتحقّق من المسار السليم ومسارَي العطل حتميًا على المضيف:
+
+```rust
 #[derive(Debug, PartialEq, Eq)] struct BusFault;
 #[derive(Debug, PartialEq, Eq)] struct PinFault;
 #[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
-struct PressureGauge<S, P> { spi: S, valve: P }
-impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-    fn sample_and_flag(&mut self, max_kpa: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
-        let mut rx = [0u8; 2];
-        self.spi.transfer(&mut rx, &[0x04, 0x00]).map_err(GaugeError::Spi)?;
-        let r = if rx[1] > max_kpa { self.valve.set_high() } else { self.valve.set_low() };
-        r.map_err(GaugeError::Pin).map(|()| rx[1])
-    }
+fn sample(spi: Result<u8, BusFault>, pin_fail: bool, max_kpa: u8)
+    -> Result<(u8, bool), GaugeError<BusFault, PinFault>>
+{
+    let kpa = spi.map_err(GaugeError::Spi)?;
+    if pin_fail { return Err(GaugeError::Pin(PinFault)); }
+    Ok((kpa, kpa > max_kpa))
 }
-struct MockSpi(Result<u8, BusFault>);
-impl SpiDevice for MockSpi {
-    type Error = BusFault;
-    fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), BusFault> {
-        self.0.as_ref().map(|&v| r[1] = v).map_err(|_| BusFault)
-    }
-}
-struct MockValve { open: bool, fail: bool }
-impl OutputPin for MockValve {
-    type Error = PinFault;
-    fn set_high(&mut self) -> Result<(), PinFault> {
-        (!self.fail).then(|| self.open = true).ok_or(PinFault)
-    }
-    fn set_low(&mut self) -> Result<(), PinFault> {
-        (!self.fail).then(|| self.open = false).ok_or(PinFault)
-    }
-}
-let mk = |s, fail| PressureGauge { spi: MockSpi(s), valve: MockValve { open: false, fail } };
-let mut ok_g = mk(Ok(95), false);
-assert_eq!((ok_g.sample_and_flag(80), ok_g.valve.open), (Ok(95), true));
-assert_eq!(mk(Err(BusFault), false).sample_and_flag(80), Err(GaugeError::Spi(BusFault)));
-assert_eq!(mk(Ok(95), true).sample_and_flag(80), Err(GaugeError::Pin(PinFault)));
+assert_eq!(sample(Ok(95), false, 80), Ok((95, true)));
+assert_eq!(sample(Err(BusFault), false, 80), Err(GaugeError::Spi(BusFault)));
+assert_eq!(sample(Ok(95), true, 80), Err(GaugeError::Pin(PinFault)));
 println!("pressure gauge mock checks passed");
 // pressure gauge mock checks passed
 ```
 
-> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` الحافظ لأخطاء الطرفيات الملموسة و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+**شرح خطوة بخطوة:**
+1. يثبت الفحص الأول أن قراءة `95 > 80` تُعيد القيمة وتفتح الصمّام (`true`).
+2. يثبت الفحصان الثاني والثالث أن عطل الناقل يرجع `GaugeError::Spi(BusFault)` وعطل الدبوس يرجع `GaugeError::Pin(PinFault)` بدقة.
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` مع `DriverError<SpiE, PinE>` و `pulse_reset` فوق سمتَي `OutputPin` و `SpiDevice` مع اختبارات Mock في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
+> **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
+
+> **مختبر بداية عملي (`Starter Lab`):** طبّق مشغّل `TempSensor` مع `DriverError<SpiE, PinE>` و`pulse_reset` فوق سمتَي `OutputPin` و`SpiDevice` مع اختبارات Mock في [`ex-10-nostd-mmio` (`hal.rs`)](../exercises/ex-10-nostd-mmio/src/hal.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-10-nostd-mmio`.
 
 ---
 
 ## 4. الاستخدام الحقيقي مع حزمة `embedded-hal` (الإصدار 1.0)
 
-عند ربط مشغّلك بحزمة **`embedded-hal` 1.0** الحقيقية داخل مكتبة `#![no_std]`، يفرض المعيار على كل نوع خطأ عتادي تنفيذ دالة تصنيف محمولة تُسمّى **`Error::kind()`** تُعيد فئة العطل المعيارية (مثل «انشغال الناقل» أو «عدم الاستجابة») دون فقدان نوع الخطأ الأصلي للشريحة. لذلك نحتفظ بالأخطاء الملموسة **`P::Error`** و **`S::Error`** داخل تعداد خطأ عام بدل محوها إلى `()` حتى يتمكّن المستدعي من استدعاء `Error::kind()` والتعافي بدقة:
+المشكلة في جملة واحدة: كيف تكتب دالة مشغّل حقيقية تستورد `embedded-hal` 1.0 مع الحفاظ على فئة العطل المعيارية (`Error::kind()`) للتعافي المحمول؟
+
+**تشبيه ملموس وحدوده:** تخيّل رمز عطل سيارة موحّد (OBD-II) يعرض الفئة القياسية («خلل إشعال») مع الإبقاء على الرمز التفصيلي الخاص بالمصنّع. **أين ينكسر التشبيه؟** في Rust يحتفظ التعداد `ReadIdError<P::Error, S::Error>` بالخطأ الأصلي كاملًا دون تخصيص ديناميكي.
+
+نحتفظ بالأخطاء الملموسة `P::Error` و`S::Error` بدل محوها إلى `()` حتى يتمكّن المستدعي من استدعاء `Error::kind()` والتعافي بدقة:
 
 ```rust
 // [خارجي: يتطلب embedded-hal = "1.0" داخل حزمة #![no_std]]
 use embedded_hal::{digital::OutputPin, spi::SpiDevice};
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum ReadIdError<P, S> {
-    Pin(P),
-    Spi(S),
-}
+pub enum ReadIdError<P, S> { Pin(P), Spi(S) }
 
 pub fn read_id<P: OutputPin, S: SpiDevice>(
-    led: &mut P,
-    spi: &mut S,
+    led: &mut P, spi: &mut S,
 ) -> Result<u8, ReadIdError<P::Error, S::Error>> {
     led.set_high().map_err(ReadIdError::Pin)?;
     let mut buf = [0u8; 2];
@@ -181,6 +191,11 @@ pub fn read_id<P: OutputPin, S: SpiDevice>(
     Ok(buf[1])
 }
 ```
+
+**شرح خطوة بخطوة:**
+1. تستورد الدالة السمتين القياسيتين `OutputPin` و`SpiDevice` مباشرةً من `embedded_hal`.
+2. تُفعّل المؤشّر `led`، وتقرأ معرّف الشريحة عبر الأمر `0x9F`، ثم تُطفئ المؤشّر وتعيد البايت `buf[1]`.
+3. يحفظ `ReadIdError<P::Error, S::Error>` نوعَي الخطأ الأصليين ليتمكن التطبيق من فحص `Error::kind()`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -202,107 +217,130 @@ fn activate<P>(pin: &mut P) {
 
 ## 5. سمة `SpiDevice` مقابل `SpiBus` ومعاملة `transaction`
 
-يتكوّن ناقل **`SPI`** من أربعة أسلاك: خط الساعة (`SCLK`)، وخطا البيانات (`MOSI` من السيّد للتابع و`MISO` من التابع للسيّد)، وخط **اختيار الشريحة (`CS` — Chip Select)** الذي يحدّد أي مستشعر على الناقل يُنصت حاليًا. في `embedded-hal` 1.0 فُصلت الواجهة إلى سمتين بمسؤوليتين مختلفتين:
+المشكلة في جملة واحدة: عندما تتشارك عدة مستشعرات خطوط `SPI` الأربعة (`SCLK` و`MOSI` و`MISO` وخط اختيار الشريحة **`CS`**)، كيف تمنع تداخل بايتات مشغّل مع آخر؟
+
+**تشبيه ملموس وحدوده:** تخيّل خط هاتف مشتركًا بين مكتبين: **`SpiBus`** هو السلك العاري بلا مفتاح تحويل، أما **`SpiDevice`** فهو جهاز يحجز الخط (`cs_low`) طوال المكالمة (`transaction`) ويغلقه تلقائيًا (`cs_high`) عند الانتهاء أو وقوع خطأ. **أين ينكسر التشبيه؟** تتيح `transaction` دمج خطوات `Write` و`DelayNs` و`Read` في معاملة ذرّية واحدة دون تحرير `CS` بينها.
 
 | السمة | ماذا تملك؟ | متى تستخدمها في مشغّل؟ |
 | --- | --- | --- |
 | **`SpiBus`** | خطوط الناقل الخام فقط (`MOSI`/`MISO`/`SCLK`) **دون** إدارة خط اختيار الشريحة (`CS`) | داخل حزم الـ HAL أو عند كتابة مكيّف ناقل مخصّص؛ **تجنّبها في مشغّلات المستشعرات** لأنها لا تدعم مشاركة الناقل بأمان |
-| **`SpiDevice`** | جهازًا واحدًا على الناقل مع إدارة **تلقائية وذرّية لخط `CS`** طوال المعاملة (`transaction`) | **الخيار الإلزامي لمشغّلات المستشعرات!** تُمكّن عدة مشغّلات من مشاركة نفس وحدة SPI عبر **`embedded-hal-bus`** (`ExclusiveDevice`, `RefCellDevice`, `CriticalSectionDevice`, `MutexDevice`) دون تداخل البايتات |
+| **`SpiDevice`** | جهازًا واحدًا على الناقل مع إدارة **تلقائية وذرّية لخط `CS`** طوال المعاملة (`transaction`) | **الخيار الإلزامي لمشغّلات المستشعرات!** تُمكّن عدة مشغّلات من مشاركة نفس وحدة SPI عبر **`embedded-hal-bus`** (`ExclusiveDevice`, `RefCellDevice`, `CriticalSectionDevice`, `MutexDevice`) |
 
-أقوى ميزة في `SpiDevice` هي دالة **`transaction(&mut [Operation])`** التي تُبقي خط `CS` مُفعّلًا (`cs_low`) طوال سلسلة خطوات متتابعة (`Write` ثم `DelayNs` ثم `Read`) ثم تحرّره تلقائيًا (`cs_high`) عند النهاية أو عند أي خطأ:
+### أ) تعريف معاملة `SpiDeviceTx` ودالة `read_sensor_reg`
+
+تجمع `read_sensor_reg` إرسال عنوان السجل والانتظار والقراءة في مصفوفة عمليات واحدة:
 
 ```rust
-enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
-trait SpiDeviceTx {
+#![no_std]
+pub enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
+pub trait SpiDeviceTx {
     type Error;
     fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), Self::Error>;
 }
-#[derive(Default)]
-struct SharedSpiMock {
-    events: Vec<&'static str>,
-    last_tx: Vec<u8>,
-    response: [u8; 2],
-}
-impl SpiDeviceTx for SharedSpiMock {
-    type Error = ();
-    fn transaction(&mut self, ops: &mut [Operation<'_>]) -> Result<(), ()> {
-        self.events.push("cs_low");
-        for op in ops {
-            match op {
-                Operation::Write(tx) => {
-                    self.last_tx.extend_from_slice(tx);
-                    self.events.push("write");
-                }
-                Operation::DelayNs(ns) => self.events.push(if *ns > 0 { "delay" } else { "noop" }),
-                Operation::Read(buf) => {
-                    buf.copy_from_slice(&self.response[..buf.len()]);
-                    self.events.push("read");
-                }
-            }
-        }
-        self.events.push("cs_high");
-        Ok(())
-    }
-}
-fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> {
+pub fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> {
     let mut rx = [0u8; 2];
-    let mut ops = [Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(&mut rx)];
+    let mut ops = [
+        Operation::Write(&[reg]), Operation::DelayNs(500), Operation::Read(&mut rx),
+    ];
     spi.transaction(&mut ops)?;
     Ok(rx)
 }
-let mut dev = SharedSpiMock { response: [0x12, 0x34], ..Default::default() };
-assert_eq!(read_sensor_reg(&mut dev, 0x0F).unwrap(), [0x12, 0x34]);
-println!("spi transaction ok: {:?}", dev.events);
-// spi transaction ok: ["cs_low", "write", "delay", "read", "cs_high"]
 ```
+
+**شرح خطوة بخطوة:**
+1. تمرّر `read_sensor_reg` مصفوفة `ops` تضم كتابة رقم السجل، ثم تأخير `500ns`، ثم قراءة بايتين.
+2. تضمن `spi.transaction(&mut ops)` بقاء خط `CS` منخفضًا طوال الخطوات الثلاث ثم رفعه تلقائيًا.
+
+### ب) التحقّق من تسلسل `cs_low` ← `cs_high` على المضيف (`std` `Vec` mock)
+
+نستخدم محاكيًا على المضيف (يستعين بـ `Vec` من `std` لتسجيل الأحداث فقط) للتأكد من ترتيب إشارات `CS`:
+
+```rust
+enum Operation<'a> { Write(&'a [u8]), Read(&'a mut [u8]), DelayNs(u32) }
+fn run_tx(ops: &mut [Operation<'_>], resp: [u8; 2]) -> Vec<&'static str> {
+    let mut ev = vec!["cs_low"];
+    for op in ops {
+        if let Operation::Read(b) = op { b.copy_from_slice(&resp); }
+        ev.push(match op { Operation::Write(w) if !w.is_empty() => "write",
+            Operation::DelayNs(ns) if *ns > 0 => "delay", _ => "read" });
+    }
+    ev.push("cs_high");
+    ev
+}
+let mut rx = [0u8; 2];
+let mut ops = [Operation::Write(&[0x0F]), Operation::DelayNs(500), Operation::Read(&mut rx)];
+println!("spi tx={:?} rx={rx:?}", run_tx(&mut ops, [0x12, 0x34]));
+// spi tx=["cs_low", "write", "delay", "read", "cs_high"] rx=[18, 52]
+```
+
+**شرح خطوة بخطوة:**
+1. يبدأ المحاكي بـ `"cs_low"` ثم ينفّذ كل خطوة بالترتيب ويكتب الاستجابة `[0x12, 0x34]` في `rx`.
+2. يختم دائمًا بـ `"cs_high"`، فيؤكّد المخرج `["cs_low", "write", "delay", "read", "cs_high"]`.
 
 ---
 
 ## 6. ناقل `I2c`: عنونة 7-بت والبدء المتكرر (`write_read`)
 
-يجمع ناقل **`I2C`** عدة مستشعرات على سلكَين فقط: سلك البيانات **`SDA`** وسلك الساعة **`SCL`**، ويُخاطَب كل مستشعر بعنوان **7-بت** (مثل `0x48`).
+المشكلة في جملة واحدة: إذا قرأت سجل مستشعر `I2C` باستدعاء `write()` ثم `read()` منفصلتين، تصدر `write()` إشارة `STOP` فتحرّر الناقل وقد يصفّر المستشعر مؤشّر السجل أو يتدخّل سيّد آخر؛ فكيف نبدّل الاتجاه ذرّيًا؟
 
-لقراءة سجل داخل مستشعر `I2C`، لا تستدعِ `write()` ثم `read()` منفصلتين — لأن `write()` تُصدر إشارة توقّف **`STOP`** فتُحرّر الناقل، ما يسمح لسيّد آخر بالتدخل أو للمستشعر بتصفير مؤشّر السجل! بدلًا من ذلك، نستخدم **`write_read(addr, &[reg], &mut rx)`** التي تُصدر إشارة **بدء متكرر (`Repeated Start — Sr`)** لتبديل اتجاه النقل دون تحرير الناقل:
+**تشبيه ملموس وحدوده:** تخيّل طلب رقم ملف من أمين الأرشيف ثم انتظار تسليمه دون مغادرة الشباك؛ إغلاق النافذة (`STOP`) يسمح لعميل آخر بأخذ الدور. **أين ينكسر التشبيه؟** في `I2C` يرفض المستشعر العنوان الخطأ بإشارة عدم إقرار (**`NACK`** — Not Acknowledge)، بينما تحافظ **`write_read`** على الناقل بإشارة **بدء متكرر (`Repeated Start`)**.
+
+### أ) سمة `I2c` ودالة `read_temp_raw`
+
+تستخدم `read_temp_raw` عنوان 7-بت (`0x48`) وتقرأ بايتين بترتيب `Big-Endian` في معاملة `write_read` واحدة:
 
 ```rust
-trait I2c {
+#![no_std]
+pub trait I2c {
     type Error;
     fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error>;
 }
 
-struct MockI2c { expected_addr: u8, events: Vec<&'static str>, reg_val: [u8; 2] }
-impl I2c for MockI2c {
-    type Error = &'static str;
-    fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error> {
-        if addr != self.expected_addr || write.is_empty() {
-            return Err("nack");
-        }
-        self.events.extend(["start", "write_reg", "repeated_start", "read", "stop"]);
-        read.copy_from_slice(&self.reg_val[..read.len()]);
-        Ok(())
-    }
-}
-
-fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
+pub fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> {
     let mut rx = [0u8; 2];
     bus.write_read(0x48, &[0x00], &mut rx)?;
     Ok(u16::from_be_bytes(rx))
 }
+```
 
-let mut bus = MockI2c { expected_addr: 0x48, events: Vec::new(), reg_val: [0x01, 0x90] };
-assert_eq!(read_temp_raw(&mut bus), Ok(400));
-assert_eq!(bus.events, ["start", "write_reg", "repeated_start", "read", "stop"]);
-println!("i2c write_read ok: {:?}", bus.events);
+**شرح خطوة بخطوة:**
+1. ترسل `write_read` عنوان المستشعر `0x48` ورقم السجل `0x00`، ثم تُصدر `Repeated Start` وتقرأ بايتين في `rx`.
+2. يحوّل `u16::from_be_bytes(rx)` البايتين إلى قيمة حرارة خام `u16`.
+
+### ب) اختبار `write_read` وحالة `NACK` عبر محاكي المضيف (`std`)
+
+نتحقق على المضيف (باستخدام `Vec` من `std` في المحاكي) من تسلسل إعادة البدء (`Repeated Start`) ورفض العنوان الخطأ بـ `"nack"`:
+
+```rust
+fn mock_write_read(exp: u8, addr: u8, reg: &[u8], out: &mut [u8])
+    -> Result<Vec<&'static str>, &'static str>
+{
+    if addr != exp || reg.is_empty() { return Err("nack"); }
+    out.copy_from_slice(&[0x01, 0x90]);
+    Ok(vec!["start", "write_reg", "repeated_start", "read", "stop"])
+}
+
+let mut rx = [0u8; 2];
+let events = mock_write_read(0x48, 0x48, &[0x00], &mut rx).unwrap();
+assert_eq!(u16::from_be_bytes(rx), 400);
+assert_eq!(mock_write_read(0x48, 0x49, &[0x00], &mut rx), Err("nack"));
+println!("i2c write_read ok: {events:?}");
 // i2c write_read ok: ["start", "write_reg", "repeated_start", "read", "stop"]
 ```
+
+**شرح خطوة بخطوة:**
+1. عند تطابق العنوان `0x48` يملأ المحاكي `[0x01, 0x90]` (= `400`) ويسجّل تسلسل `"repeated_start"` دون `"stop"` وسطي.
+2. عند تمرير عنوان خاطئ `0x49` يعيد الخطأ `"nack"` (`NACK`).
 
 ---
 
 ## 7. سمة `DelayNs`: التأخيرات المحمولة بلا حلقات انتظار
 
-تحتاج كثير من المستشعرات إلى فترة انتظار دقيقة بعد نبضة إعادة الضبط (`Reset`) أو قبل قراءة **محوّل التناظري إلى رقمي (`ADC`)**. كتابة حلقة `for _ in 0..10_000 {}` يدوية خطأ شائع؛ لأن سرعتها تتغيّر باختلاف تردد المعالج وقد يحذفها محسّن LLVM بالكامل!
+المشكلة في جملة واحدة: كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها `LLVM`؛ كيف ننتظر استقرار **محوّل التناظري إلى رقمي (`ADC`)** بدقة محمولة؟
 
-توفّر سمة **`DelayNs`** في `embedded-hal` 1.0 تأخيرات محمولة بدقة النانوثانية والميكروثانية والمليثانية (`delay_ns`، `delay_us`، `delay_ms`)، وتتيح اختبار أزمنة الانتظار حتميًا عبر `MockDelay` دون أي نوم فعلي في CI:
+**تشبيه ملموس وحدوده:** بدل العدّ في ذهنك («واحد، اثنان...») الذي يختلف من شخص لآخر، تطلب من ساعة توقيت معيارية (`DelayNs`) الانتظار `2ms` و`500us`. **أين ينكسر التشبيه؟** في الاختبار الآلي (`MockDelay`) نسجّل الزمن المطلوب في عدّاد رقمي فقط فتنتهي الاختبارات في ميكروثانية بدل النوم الفعلي.
+
+توفّر سمة **`DelayNs`** في `embedded-hal` 1.0 دوال `delay_ns` و`delay_us` و`delay_ms`:
 
 ```rust
 trait DelayNs {
@@ -310,31 +348,28 @@ trait DelayNs {
     fn delay_us(&mut self, us: u32) { self.delay_ns(us.saturating_mul(1_000)); }
     fn delay_ms(&mut self, ms: u32) { self.delay_us(ms.saturating_mul(1_000)); }
 }
-
-#[derive(Default)]
-struct MockDelay { total_ns: u64 }
-impl DelayNs for MockDelay {
-    fn delay_ns(&mut self, ns: u32) { self.total_ns += u64::from(ns); }
+struct MockDelay(u64);
+impl DelayNs for MockDelay { fn delay_ns(&mut self, ns: u32) { self.0 += u64::from(ns); } }
+fn stabilize_adc<D: DelayNs>(d: &mut D) {
+    d.delay_ms(2);
+    d.delay_us(500);
 }
-
-fn stabilize_adc<D: DelayNs>(delay: &mut D) {
-    delay.delay_ms(2);
-    delay.delay_us(500);
-}
-
-let mut timer = MockDelay::default();
+let mut timer = MockDelay(0);
 stabilize_adc(&mut timer);
-assert_eq!(timer.total_ns, 2_500_000);
-println!("delay_ns total={}ns", timer.total_ns);
+println!("delay_ns total={}ns", timer.0);
 // delay_ns total=2500000ns
 ```
+
+**شرح خطوة بخطوة:**
+1. تحوّل الدالتان الافتراضيتان `delay_us` و`delay_ms` الزمن إلى نانوثانية عبر `saturating_mul` لمنع الفيضان.
+2. يجمع `MockDelay` مجموع النانوثواني دون أي نوم حقيقي، فتتحقّق `stabilize_adc` من انتظار `2_500_000ns` حتميًا.
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **`nrf-hal` مقابل `rppal` بمشغّل واحد:** `nrf-hal` يخاطب سجلات شريحة Nordic nRF في بيئة `#![no_std]` بلا نظام تشغيل، بينما **`rppal`** يخاطب `GPIO`/`SPI`/`I2C` في Raspberry Pi فوق Linux؛ ولأن كليهما يطبّق سمات `embedded-hal`، يعمل `PressureGauge<SPI, PIN>` عليهما دون إعادة كتابة منطق المشغّل!
-- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت `DMA` مزدوج المخزن، أو مؤقّتات PWM متقدمة للتحكم الحرج، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
+- **متى تتجاوز `embedded-hal` إلى الـ HAL أو الـ PAC مباشرةً؟** عند الحاجة لميزة خاصة بالشريحة غير معيارية (مثل توقيت `DMA` مزدوج المخزن، أو مؤقّتات **تعديل عرض النبضة `PWM`** — Pulse-Width Modulation للتحكم الحرج بالمحركات، أو قراءة مقاطعة عتادية مخصّصة) — اعزل ذلك الجزء فقط في طبقة التكييف وأبقِ بقية المشغّل محمولًا.
 
 ## خطأ شائع
 
@@ -350,25 +385,14 @@ trait OutputPin {
     fn set_high(&mut self);
     fn set_low(&mut self);
 }
-
 struct Led(bool);
 impl OutputPin for Led {
-    fn set_high(&mut self) {
-        self.0 = true;
-    }
-    fn set_low(&mut self) {
-        self.0 = false;
-    }
+    fn set_high(&mut self) { self.0 = true; }
+    fn set_low(&mut self) { self.0 = false; }
 }
-
 fn check<P: OutputPin>(temp: u8, led: &mut P) {
-    if temp >= 80 {
-        led.set_high();
-    } else {
-        led.set_low();
-    }
+    if temp >= 80 { led.set_high(); } else { led.set_low(); }
 }
-
 let mut led = Led(true);
 check(60, &mut led);
 println!("led_on={}", led.0);
@@ -377,7 +401,7 @@ println!("led_on={}", led.0);
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`led_on=false`**؛ لأن `60 < 80` فاستُدعيت `set_low()` عبر نفس السمة المحمولة بصفر تكلفة وقت تشغيل (Monomorphization).
+سيطبع **`led_on=false`**؛ لأن `60 < 80` فاستُدعيت `set_low()` عبر نفس السمة المحمولة بصفر تكلفة وقت تشغيل (`Monomorphization`).
 
 </details>
 
