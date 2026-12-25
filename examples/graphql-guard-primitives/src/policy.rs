@@ -176,6 +176,16 @@ pub enum GraphQlErrorDomain {
 /// الخطأ المعياري الموحّد والصفرِيّ التخصيص (`Copy`) لجميع حراس وسياسات وتفويض `GraphQL`.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum GraphQlGuardError {
+    #[error("GraphQL query size {bytes} bytes exceeds maximum allowed {max}")]
+    QueryTooLarge { bytes: usize, max: usize },
+    #[error("GraphQL token count {tokens} exceeds maximum allowed {max}")]
+    TokenLimitExceeded { tokens: usize, max: usize },
+    #[error("GraphQL parenthesis nesting depth {depth} exceeds maximum allowed {max}")]
+    ParenDepthExceeded { depth: usize, max: usize },
+    #[error("GraphQL operation count {operations} exceeds maximum allowed {max}")]
+    OperationLimitExceeded { operations: usize, max: usize },
+    #[error("GraphQL fragment count {fragments} exceeds maximum allowed {max}")]
+    FragmentLimitExceeded { fragments: usize, max: usize },
     #[error("GraphQL introspection queries (__schema/__type) are disabled in production")]
     IntrospectionDisabled,
     #[error("GraphQL query depth {depth} exceeds maximum allowed {max}")]
@@ -212,7 +222,12 @@ impl GraphQlGuardError {
     #[inline]
     pub const fn domain(&self) -> GraphQlErrorDomain {
         match self {
-            Self::IntrospectionDisabled
+            Self::QueryTooLarge { .. }
+            | Self::TokenLimitExceeded { .. }
+            | Self::ParenDepthExceeded { .. }
+            | Self::OperationLimitExceeded { .. }
+            | Self::FragmentLimitExceeded { .. }
+            | Self::IntrospectionDisabled
             | Self::DepthExceeded { .. }
             | Self::AliasLimitExceeded { .. }
             | Self::CostExceeded { .. }
@@ -235,7 +250,12 @@ impl GraphQlGuardError {
     pub const fn is_dos_rejection(&self) -> bool {
         matches!(
             self,
-            Self::DepthExceeded { .. }
+            Self::QueryTooLarge { .. }
+                | Self::TokenLimitExceeded { .. }
+                | Self::ParenDepthExceeded { .. }
+                | Self::OperationLimitExceeded { .. }
+                | Self::FragmentLimitExceeded { .. }
+                | Self::DepthExceeded { .. }
                 | Self::AliasLimitExceeded { .. }
                 | Self::CostExceeded { .. }
                 | Self::BatchLimitExceeded { .. }
@@ -283,6 +303,11 @@ pub enum FieldSuggestionPolicy {
 /// السياسة الأمنية الموحّدة لاستعلامات ووثائق وأشجار `GraphQL` في الإنتاج.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphQlGuardPolicy {
+    pub max_query_bytes: usize,
+    pub max_tokens: usize,
+    pub max_paren_depth: usize,
+    pub max_operations: usize,
+    pub max_fragments: usize,
     pub max_depth: usize,
     pub max_aliases: usize,
     pub max_cost: usize,
@@ -295,6 +320,11 @@ pub struct GraphQlGuardPolicy {
 impl Default for GraphQlGuardPolicy {
     fn default() -> Self {
         Self {
+            max_query_bytes: 32 * 1024,
+            max_tokens: 4_096,
+            max_paren_depth: 16,
+            max_operations: 8,
+            max_fragments: 128,
             max_depth: 6,
             max_aliases: 10,
             max_cost: 250,
@@ -372,5 +402,28 @@ mod tests {
             GraphQlErrorDomain::SessionRegistry
         );
         assert!(GraphQlGuardError::SessionCapacityExceeded.is_dos_rejection());
+
+        for pre_budget_err in [
+            GraphQlGuardError::QueryTooLarge {
+                bytes: 40_000,
+                max: 32_768,
+            },
+            GraphQlGuardError::TokenLimitExceeded {
+                tokens: 5_000,
+                max: 4_096,
+            },
+            GraphQlGuardError::ParenDepthExceeded { depth: 17, max: 16 },
+            GraphQlGuardError::OperationLimitExceeded {
+                operations: 9,
+                max: 8,
+            },
+            GraphQlGuardError::FragmentLimitExceeded {
+                fragments: 129,
+                max: 128,
+            },
+        ] {
+            assert_eq!(pre_budget_err.domain(), GraphQlErrorDomain::QueryBudget);
+            assert!(pre_budget_err.is_dos_rejection());
+        }
     }
 }

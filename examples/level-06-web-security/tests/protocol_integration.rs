@@ -1872,7 +1872,7 @@ fn graphql_pagination_cost_multiplication_rejects_amplified_queries() {
 
     // Runtime variable validation: omitted variables fall back to small declared defaults:
     // users(1) + 5 * (posts(1) + 4 * (id(1) + title(1))) = 46
-    let empty_vars = HashMap::new();
+    let empty_vars: HashMap<&str, usize> = HashMap::new();
     let default_report =
         validate_graphql_document_with_variables(var_ok, &empty_vars, &policy).unwrap();
     assert_eq!(default_report.estimated_cost, 46);

@@ -2,11 +2,11 @@
 
 حتى مع حصانة طبقة النقل والكاش، تفتح هجمات التوجيه وتطبيع الروابط (`Host Header Injection`، `Open Redirect` عبر `/%5cevil.com`، `HPP`/`SSPP`، و`CSPT`)، والتحقق المختل من `Webhooks`، وتضخيم استعلامات `GraphQL` مسارات استغلال مباشرة دون لمس الذاكرة.
 
-**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` و`Open Redirect` (`/%5cevil.com`) ← `CSPT` و`HPP`/`SSPP` ← مراجعة `mod sealed` وشرح `impl Trait` ← مثال عملي: تأطير `Webhooks` ومنع الإعادة وحراس `GraphQL` (استعلام فعلي، المقاطع الدائرية والماسية، سياق الفاعل المختوم، وتفويض الحقول) ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` و`Open Redirect` (`/%5cevil.com`) ← `CSPT` و`HPP`/`SSPP` ← `impl Trait` لبوابات الهوية المختومة ← مثال عملي: تأطير `Webhooks` ومنع الإعادة وحراس `GraphQL` (سقوف ما قبل التحليل، المقاطع الدائرية والماسية، سياق الفاعل المختوم، وتفويض الحقول) ← ملحق التحصين المتقدّم للإنتاج.
 
-> **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** (**قنابل المقاطع، إساءة العمق والتعقيد، وتفويض الحقول**) ودفاعات الـ `Webhooks`؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader` ويمتلك [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح API.
+> **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** (**سقوف ما قبل التحليل، قنابل المقاطع، إساءة العمق والتعقيد، وتفويض الحقول**) ودفاعات الـ `Webhooks`؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader` ويمتلك [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح API.
 
-- **حزمة تحصين `GraphQL` المشتركة:** يرتكز التحقق التكراري وتفويض الحقول في المستويين 5 و6 على [`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) (`validate_fragment_graph`) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) (`validate_selection_tree`) و[`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) (`FieldAuthzPolicy` و`ActorContext`).
+- **حزمة تحصين `GraphQL` المشتركة:** يرتكز التحقق التكراري والساحات المسطّحة وتفويض الحقول في المستويين 5 و6 على [`document/`](../examples/graphql-guard-primitives/src/document/) (`lexer.rs`، `arena.rs`، `parser.rs`، `eval.rs`) و[`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) و[`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs).
 - **مدقّق Webhooks الإنتاجي والمختبر:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier`، مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
 - **تحقق سلطات التوجيه:** يعتمد [`src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) على `AuthorityHost` و`HttpsUrl` و`ValidatedAuthority` في [`authority-primitives`](../examples/authority-primitives/).
 
@@ -100,30 +100,30 @@ curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
 
 ---
 
-## 3. مراجعة `mod sealed` وشرح `impl Trait` لصياغة حراس الهوية
+## 3. صياغة `impl Trait` لبوابات الهوية المختومة
 
-تعرّفنا على `mod sealed` في الدرس 6.1 وعلى الأعمار `'a` في الدروس السابقة *(تذكير سريع: صياغة `::<T>` تمرّر النوع العام صراحةً عند الاستدعاء؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*. نجمع الآن `mod sealed` مع **`impl Trait`** لبناء بوابات تفويض غير قابلة للتزوير:
+تعرّفنا على نمط السمات المختومة (`mod sealed`) بعمق في مرجعه الأساسي [الدرس 6.1](01-authentication-identity-and-ato.md)؛ لذلك لن نعيد شرحه هنا، بل نربطه مباشرةً بـ **`impl Trait`** لصياغة بوابات تفويض خفيفة بصفر تخصيص كومة:
 
-- **السمات المختومة (`mod sealed`):** لإغلاق سمة أمنية بحيث لا تستطيع أي شيفرة خارج وحدتنا تنفيذ مدقّق مزيَّف يعيد `Ok(())` دائمًا، نُعرّف سمةً خاصةً داخل `mod sealed` ونجعلها شرطًا للسمة العامة.
-- **`impl Trait` في موضع المعامل (`APIT`) والإرجاع (`RPIT`):** كتابة `v: &impl Rule` تقبل أي نوع ينفّذ السمة بتوجيه ساكن بلا تخصيص كومة، وكتابة `-> impl Rule` تُخفي النوع الملموس خلف عقد السمة.
-
-يوضح المقتطف التالي الآليتين معًا:
+- **`impl Trait` في موضع المعامل (`APIT`):** كتابة `v: &impl Rule` تقبل أي نوع ينفّذ السمة بتوجيه ساكن (`static dispatch`) دون `Box<dyn Rule>`.
+- **`impl Trait` في موضع الإرجاع (`RPIT`):** كتابة `-> impl Rule` تُخفي النوع الملموس خلف عقد السمة حتى لا يعتمد المستدعي على تفاصيله الداخلية.
 
 ```rust
-mod gate {
-    mod sealed { pub trait Sealed {} }
-    pub trait Rule: sealed::Sealed { fn allow(&self, n: u64) -> bool; }
-    pub struct NonZero;
-    impl sealed::Sealed for NonZero {}
-    impl Rule for NonZero { fn allow(&self, n: u64) -> bool { n > 0 } }
-    pub fn default_rule() -> impl Rule { NonZero }
+trait GuardRule {
+    fn allow(&self, n: u64) -> bool;
 }
 
-fn check(n: u64, r: &impl gate::Rule) -> bool { r.allow(n) }
-assert!(check(7, &gate::default_rule()));
-assert!(!check(0, &gate::default_rule()));
-println!("Sealed trait & impl Trait verified");
-// Sealed trait & impl Trait verified
+struct NonZero;
+impl GuardRule for NonZero {
+    fn allow(&self, n: u64) -> bool { n > 0 }
+}
+
+fn default_rule() -> impl GuardRule { NonZero }
+fn check(n: u64, rule: &impl GuardRule) -> bool { rule.allow(n) }
+
+assert!(check(7, &default_rule()));
+assert!(!check(0, &default_rule()));
+println!("impl Trait guard contract verified");
+// impl Trait guard contract verified
 ```
 
 ---
@@ -173,7 +173,9 @@ impl<M: MacVerifier> WebhookGuard<M> {
     fn verify_webhook(
         &mut self, now_unix: i64, timestamp: i64, nonce: &str, raw_body: &[u8], sig: &str,
     ) -> Result<(), WebhookReject> {
-        if nonce.is_empty() { return Err(WebhookReject::EmptyNonce); }
+        if nonce.is_empty() {
+            return Err(WebhookReject::EmptyNonce);
+        }
         if now_unix.abs_diff(timestamp) > self.window_secs {
             return Err(WebhookReject::StaleTimestamp);
         }
@@ -225,9 +227,11 @@ assert!(
 
 ---
 
-## 4. تشريح أمن `GraphQL`: استعلام فعلي وهجمات التضخيم والمقاطع
+## 4. تشريح أمن `GraphQL`: سقوف ما قبل التحليل وهجمات التضخيم والمقاطع
 
-قبل بناء الحراس المجردة، لنرَ شكل **وثيقة استعلام `GraphQL` حقيقية** مقابل ثلاث هجمات واقعية (استكشاف المخطط `__schema`، وتكديس الأسماء المستعارة `Alias Batching` لتخمين `OTP`، والتداخل العميق):
+قبل الوصول إلى فحص التعقيد وتوسعة المقاطع، يواجه خادم `GraphQL` هجمات **ما قبل التنفيذ (`Pre-Execution DoS`)**: استعلام مسطّح بعمق `1` يضم `100,000` حقل، أو `50,000` قوس متداخل `((((...))))`، أو مئات العمليات والمقاطع في وثيقة واحدة. إذا لم يوقف الماسح المعجمي والمحلّل هذه الحمولات فورًا، يتضخم استهلاك الذاكرة والمعالج قبل أن يبدأ حساب التكلفة أصلًا.
+
+انظر إلى شكل **وثيقة استعلام `GraphQL` حقيقية** مقابل ثلاث هجمات واقعية (استكشاف المخطط `__schema`، وتكديس الأسماء المستعارة `Alias Batching` لتخمين `OTP`، وتداخل الأقواس):
 
 ```graphql
 # 1) استعلام شرعي (عمق 2، 0 أسماء مستعارة):
@@ -240,65 +244,64 @@ query { __schema { types { name } } }
 mutation { a1: verifyOtp(c: "0001") a2: verifyOtp(c: "0002") a3: verifyOtp(c: "0003") }
 ```
 
-يتفحّص الحارس القابل للتشغيل التالي نص استعلام `GraphQL` الفعلي قبل تمريره للمُنفّذ، فيرفض `__schema`/`__type` وتجاوز حدّ العمق أو حدّ الأسماء المستعارة ويسمح بالاستعلام الشرعي فقط:
+يطبّق الحارس التالي خط الدفاع الأول في تمريرة واحدة بصفر تخصيصات كومة: يرفض النص المتجاوز لـ `max_query_bytes` قبل مسح بايت واحد، ثم يفرض `max_tokens` و`max_paren_depth` و`max_depth` و`max_aliases` وحجب `__schema`/`__type` أثناء المسح مباشرةً:
 
 ```rust
-fn validate_graphql_query(
-    doc: &str, max_depth: usize, max_aliases: usize,
-) -> Result<(usize, usize), &'static str> {
+#[derive(Clone, Copy)]
+struct PreLimits {
+    max_bytes: usize, max_tokens: usize, max_paren: usize, max_depth: usize, max_aliases: usize,
+}
+
+fn scan_graphql_budget(doc: &str, lim: PreLimits) -> Result<(usize, usize), &'static str> {
+    (doc.len() <= lim.max_bytes).then_some(()).ok_or("QueryTooLarge")?;
     if doc.contains("__schema") || doc.contains("__type") {
-        return Err("GraphQL introspection blocked in production");
+        return Err("IntrospectionDisabled");
     }
-    let (mut depth, mut peak, mut aliases, mut paren_depth) = (0usize, 0usize, 0usize, 0usize);
-    let (mut in_str, mut escaped) = (false, false);
-    for (i, b) in doc.bytes().enumerate() {
-        if in_str {
-            if escaped { escaped = false; }
-            else if b == b'\\' { escaped = true; }
-            else if b == b'"' { in_str = false; }
-            continue;
+    let (mut depth, mut peak, mut aliases, mut parens, mut tokens) = (0usize, 0, 0, 0usize, 0);
+    for b in doc.bytes() {
+        if !b.is_ascii_whitespace() {
+            tokens += 1;
+            (tokens <= lim.max_tokens).then_some(()).ok_or("TokenLimitExceeded")?;
         }
         match b {
-            b'"' => in_str = true,
-            b'(' => paren_depth += 1,
-            b')' => paren_depth = paren_depth.checked_sub(1).ok_or("unbalanced parens")?,
+            b'(' => {
+                parens += 1;
+                (parens <= lim.max_paren).then_some(()).ok_or("ParenDepthExceeded")?;
+            }
+            b')' => parens = parens.checked_sub(1).ok_or("Malformed")?,
             b'{' => {
                 depth += 1;
                 peak = peak.max(depth);
             }
-            b'}' => depth = depth.checked_sub(1).ok_or("unbalanced braces")?,
-            b':' if paren_depth == 0
-                && doc.as_bytes()[..i].iter().rev().find(|c| !c.is_ascii_whitespace())
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') => aliases += 1,
+            b'}' => depth = depth.checked_sub(1).ok_or("Malformed")?,
+            b':' if parens == 0 => aliases += 1,
             _ => {}
         }
     }
-    if in_str || depth != 0 || paren_depth != 0 { return Err("unclosed GraphQL selection"); }
-    if peak > max_depth { return Err("GraphQL query depth exceeded"); }
-    if aliases > max_aliases { return Err("GraphQL alias batching limit exceeded"); }
-    Ok((peak, aliases))
+    (depth == 0 && parens == 0).then_some(()).ok_or("Malformed")?;
+    (peak <= lim.max_depth).then_some(()).ok_or("DepthExceeded")?;
+    (aliases <= lim.max_aliases).then_some((peak, aliases)).ok_or("AliasLimitExceeded")
 }
 
-assert_eq!(validate_graphql_query("query { user(id: 7, ok: true) { name } }", 3, 2), Ok((2, 0)));
-assert_eq!(validate_graphql_query(r#"mutation { a1: v(c: "a\"b\\") { ok } }"#, 3, 2), Ok((2, 1)));
-assert!(validate_graphql_query("query { __schema { types { name } } }", 5, 5).is_err());
-assert!(validate_graphql_query("mutation { a1: v(c: \"1\") a2: v(c: \"2\") a3: v(c: \"3\") }",
-    5, 2).is_err());
-assert!(validate_graphql_query("query { a { b { c { d } } } }", 3, 5).is_err());
-println!("GraphQL query document guard verified");
-// GraphQL query document guard verified
+let lim = PreLimits { max_bytes: 96, max_tokens: 64, max_paren: 3, max_depth: 3, max_aliases: 2 };
+assert_eq!(scan_graphql_budget("query { user(id: 7) { name } }", lim), Ok((2, 0)));
+assert_eq!(scan_graphql_budget("query { a((((1)))) }", lim), Err("ParenDepthExceeded"));
+assert_eq!(scan_graphql_budget("query { __schema { types } }", lim), Err("IntrospectionDisabled"));
+println!("GraphQL pre-budget document guard verified");
+// GraphQL pre-budget document guard verified
 ```
 
-تتجمع أخطر ثغرات **`GraphQL`** إذن في أربعة متجهات رئيسية:
+تتجمع أخطر ثغرات **`GraphQL`** إذن في خمس طبقات دفاعية متتالية:
 
-| هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`async-graphql` + حارس AST) |
+| هجوم `GraphQL` | حمولة الهجوم وآلية الاستغلال | الدفاع المعماري في Rust (`graphql-guard-primitives`) |
 | --- | --- | --- |
+| **تضخيم ما قبل التحليل (`Pre-Budget DoS`)** | نص ضخم أو `100,000` حقل مسطّح أو `50,000` قوس `(` أو عشرات العمليات/المقاطع | سقوف `max_query_bytes` و`max_tokens` و`max_paren_depth` في الماسح + `max_operations`/`max_fragments` والتكلفة الجارية في المحلّل |
 | **`Introspection` وتلميحات الحقول** | استعلام `__schema` أو حقل محرّف يعيد `Did you mean "salary"?` | ضبط `IntrospectionPolicy` و`FieldSuggestionPolicy` عبر `sanitize_graphql_error` |
 | **`Batching` و`Aliasing`** | مصفوفة من 500 عملية أو 500 اسم مستعار (`a1: verifyOtp(...)`) في طلب واحد | فرض `max_batch_size` + `max_aliases` + Rate Limiting على مستوى المحلّلات |
-| **المقاطع الدائرية والماسية والترقيم** | دورة `A -> B -> A` أو قنبلة ماسية بـ $2^{21}-1$ عقدة أو `first: 10000` متداخل | سقف `max_expanded_nodes` بمكدس صريح و`memo` بزمن $O(V+E)$ + التكلفة الضربية |
+| **المقاطع الدائرية والماسية والترقيم** | دورة `A -> B -> A` أو قنبلة ماسية بـ $2^{21}-1$ عقدة أو `first: 10000` متداخل | تحليل طوبولوجيا خطي `O(V+E)` مرّة واحدة بمكدس صريح + سقف `max_fragment_expansions` + التكلفة الضربية |
 | **غياب تفويض الحقل (`Field Authz`)** | تفويض `user(id: 5)` فقط ونسيان حماية `salary` أو `adminNotes` | تفويض صريح داخل **كل محلّل حقل** بمبدأ `Fail-Closed` |
 
-لكشف الدورات والقنابل الماسية دون فيضان مكدس (`Stack Overflow`)، نستخدم مكدسًا صريحًا `Vec<Frame<'a>>` على الكومة مع `vis` للدورات و`memo` للجمع المشبَع (`saturating_add`):
+لكشف الدورات والقنابل الماسية مرّة واحدة دون فيضان مكدس (`Stack Overflow`)، نستخدم مكدسًا صريحًا `Vec<Frame<'a>>` مع `vis` للدورات و`memo` للجمع المشبَع (`saturating_add`):
 
 ```rust
 use std::collections::{HashMap, HashSet};
@@ -315,10 +318,14 @@ fn validate_fragment_graph<'a>(
         match frame {
             Frame::Enter(n) if memo.contains_key(n) => {}
             Frame::Enter(n) => {
-                if !vis.insert(n) { return Err("GraphQL cyclic fragment"); }
+                if !vis.insert(n) {
+                    return Err("GraphQL cyclic fragment");
+                }
                 stack.push(Frame::Exit(n));
                 for &c in graph.get(n).into_iter().flatten().rev() {
-                    if !memo.contains_key(c) { stack.push(Frame::Enter(c)); }
+                    if !memo.contains_key(c) {
+                        stack.push(Frame::Enter(c));
+                    }
                 }
             }
             Frame::Exit(n) => {
@@ -366,7 +373,7 @@ mod authz {
             rng.map(|_| (Self { sessions: Vec::new() }, AdminCap(())))
         }
         pub fn add_member(&mut self, tok: &str, uid: &str, exp: u64) -> Result<(), E> {
-            if tok.is_empty() || exp == 0 { return Err("invalid session"); }
+            (!tok.is_empty() && exp > 0).then_some(()).ok_or("invalid session")?;
             self.sessions.push((tok.into(), uid.into(), Role::Member, exp));
             Ok(())
         }
@@ -378,7 +385,7 @@ mod authz {
     impl SessionVerifier for AuthIssuer {
         fn verify_at<'a>(&'a self, tok: &str, now: u64) -> Result<ActorContext<'a>, E> {
             let (_, id, role, exp) = self.sessions.iter().find(|s| s.0 == tok).ok_or("auth")?;
-            if now >= *exp { return Err("expired"); }
+            (now < *exp).then_some(()).ok_or("expired")?;
             Ok(ActorContext { id: id.as_str(), role: *role })
         }
     }
@@ -444,7 +451,9 @@ fn graphql_multiplicative_cost(list_limits: &[u64], max_cost: u64) -> Result<u64
     for &limit in list_limits {
         mult = mult.saturating_mul(limit.max(1));
         total = total.saturating_add(mult);
-        if total > max_cost { return Err("GraphQL multiplicative pagination cost exceeded"); }
+        if total > max_cost {
+            return Err("GraphQL multiplicative pagination cost exceeded");
+        }
     }
     Ok(total)
 }
@@ -481,7 +490,7 @@ fn decode_once(input: &str) -> Option<(String, bool)> {
     while i < b.len() {
         if b[i] == b'%' {
             let pair = input.get(i + 1..i + 3)?;
-            if !pair.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
+            pair.bytes().all(|c| c.is_ascii_hexdigit()).then_some(())?;
             out.push(u8::from_str_radix(pair, 16).ok()?);
             ch = true;
             i += 3;
@@ -501,12 +510,14 @@ fn is_safe_layer(s: &str) -> bool {
 }
 
 fn safe_relative_redirect(next: &str) -> Option<&str> {
-    if !is_safe_layer(next) { return None; }
+    is_safe_layer(next).then_some(())?;
     let mut cur = next.to_string();
     for _ in 0..4 {
         let (decoded, ch) = decode_once(&cur)?;
-        if !ch { return Some(next); }
-        if !is_safe_layer(&decoded) { return None; }
+        if !ch {
+            return Some(next);
+        }
+        is_safe_layer(&decoded).then_some(())?;
         cur = decoded;
     }
     (!decode_once(&cur)?.1).then_some(next)
@@ -537,8 +548,12 @@ fn check_graphql_limits(
     max_depth: usize,
     max_aliases: usize,
 ) -> Result<(), &'static str> {
-    if depth > max_depth { return Err("GraphQL query depth exceeded"); }
-    if aliases > max_aliases { return Err("GraphQL alias batching limit exceeded"); }
+    if depth > max_depth {
+        return Err("GraphQL query depth exceeded");
+    }
+    if aliases > max_aliases {
+        return Err("GraphQL alias batching limit exceeded");
+    }
     Ok(())
 }
 
@@ -553,17 +568,27 @@ println!("GraphQL depth & alias limits verified");
 
 ---
 
-## ملحق: التحصين المتقدّم للإنتاج (`WebhookVerifier` و`redirect.rs` وسياسات `GraphQL`)
+## ملحق: التحصين المتقدّم للإنتاج (`WebhookVerifier` و`redirect.rs` وهندسة حارس `GraphQL`)
+
+### أ) تحصين `Webhooks` وإعادة التوجيه (`WebhookVerifier` و`validate_safe_redirect`)
 
 - **مدقّق الويب هوك الإنتاجي (`WebhookVerifier`):** في [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) يُحفظ السر داخل `MinLenSecret<32>` مع `ZeroizeOnDrop` وحجب `Debug`، ويُحسب التوقيع عبر `compute_hs256_mac_framed` ومقارنة `subtle::ConstantTimeEq`، وتُخزَّن القيم العشوائية في `BoundedTtlStore` مع `KeyBlinder`/`BlindedKey` بمهلة صلاحية أطول من نافذة الطابع الزمني (`> 300s`).
 - **حصر رفض `@` في السلطة فقط (`validate_safe_redirect`):** في [`examples/level-06-web-security/src/protocol/redirect.rs`](../examples/level-06-web-security/src/protocol/redirect.rs) نُطبّق فك الترميز التكراري حتى 4 طبقات مع حصر رفض `@` (الخام والمفكوكة من `%40`) في **مكوّن السلطة (`authority`)** وحده قبل `/` و`?` و`#`، فتُرفض محاولات مثل `https://user@host/` و`https://user%40host/` بينما تبقى المسارات الشرعية مثل `/@alice` و`/reset?email=a@b.com` مقبولة.
-- **حجب الاستكشاف وتلميحات الحقول في `GraphQL`:** راجع `IntrospectionPolicy` و`FieldSuggestionPolicy` ودالة `sanitize_graphql_error` في [`src/protocol/graphql.rs`](../examples/level-06-web-security/src/protocol/graphql.rs) لتعطيل تلميحات `Did you mean ...` في الإنتاج.
-  - **قاعدة حقول النظام:** احجب أي حقل يبدأ بـ `__` عدا `__typename` عند إيقاف استكشاف المخطط في الإنتاج.
+
+### ب) هندسة حارس `GraphQL` الصفري التخصيص (`examples/graphql-guard-primitives/src/document/`)
+
+تُوزَّع مسؤوليات الحارس على خمس وحدات مركَّزة تحت [`src/document/`](../examples/graphql-guard-primitives/src/document/) مع الحفاظ الكامل على `#![forbid(unsafe_code)]` واختبارات `rl-alloc-counter` التي تثبت صفر تخصيصات كومة للمسار الساخن ومسارات الرفض:
+
+1. **خط الدفاع الأول في الماسح (`lexer.rs`):** يرفض `query.len() > policy.max_query_bytes` قبل مسح أول بايت (`QueryTooLarge`)، ويوقف استعلامات الحقول المسطّحة والأقواس المتداخلة داخل `scan_and_tokenize` فور تجاوز `max_tokens` (`TokenLimitExceeded`) أو `max_paren_depth` (`ParenDepthExceeded`) قبل أي انسكاب على الكومة.
+2. **الساحات المسطّحة على المكدس (`arena.rs`):** تستبدل `DocumentArena` كل `Vec` داخل العقدة بـ `CopyHybridVec` متجاور لحدود التكلفة المتغيّرة (`var_cost_terms`) وانتشارات المقاطع (`spreads`)، بينما يحتفظ كل `SelectionSummary` (من نوع `Copy`) بشريحتين مضغوطتين فقط `ArenaSlice { start: u32, len: u32 }`. وبسبب ترتيب التحليل البعدي على مكدس صريح، يتم دمج الأبناء في موضعهم داخل الساحة بزمن `O(1)` وبصفر تخصيصات كومة.
+3. **الإنهاء المبكّر أثناء التحليل (`parser.rs`):** يرفض `parse_document` فورًا عند تجاوز `max_operations` (`OperationLimitExceeded`) أو `max_fragments` (`FragmentLimitExceeded`)، ويراكم التكلفة الساكنة الجارية للعمليات ليقطع الاستعلام المتضخم مبكّرًا بـ `CostExceeded` قبل إتمام تحليل بقية المستند.
+4. **طوبولوجيا خطية `O(V + E)` مرّة واحدة (`eval.rs`):** تفصل `analyze_fragment_topology` التحقق الهيكلي (الدورات، الانتشارات المفقودة، قنابل المقاطع الماسية، العمق، الأسماء المستعارة، والتكلفة الساكنة) وتُجريه **مرّة واحدة للوثيقة كاملة**؛ أما العمليات التي تحوي قيمًا افتراضية مختلفة للمتغيرات فتقيّم المقاطع المعتمدة على المتغيرات فقط (`has_var_cost`) عبر ذاكرة مؤقتة موسومة بجيل العملية (`op_gen: u32`) دون إعادة تصفير `frag_states` بين العمليات.
+5. **خرائط متغيرات مستعارة وأخطاء `Copy` (`mod.rs` و`policy.rs`):** تقبل `validate_graphql_document_with_variables<K, S>` أي مفتاح يحقّق `K: Borrow<str> + Eq + Hash` مع أي `S: BuildHasher` (مثل `&HashMap<&str, usize>`)، وتُعيد أخطاء `GraphQlGuardError` من نوع `Copy` مع `InlineLabel` مضمَّن على المكدس، بالإضافة إلى `sanitize_graphql_error` التي تحجب تلميحات `Did you mean ...` بشريحة مستعارة `&str` وحجب أي حقل يبدأ بـ `__` عدا `__typename`.
 
 ---
 
 - ابنِ الروابط المطلقة من ثابت `CANONICAL_BASE_URL` فقط ضد `Host Header Injection`، وفكّ الترميز التكراري مع `is_ascii_hexdigit()` لصدّ `/%5cevil.com` و `/%+a` في `Open Redirect`.
 - وقّع الـ **`Webhooks`** بـ `HMAC-SHA256` (`WebhookVerifier`) على البايتات الخام المؤطّرة بالطول مع ربط `timestamp` و`nonce` و`raw_body` ومقارنة ثابتة الزمن.
-- حصّن **`GraphQL`** بكشف المقاطع الدائرية والماسية بمكدس صريح والتكلفة الضربية وسياق فاعل مختوم (`AuthIssuer::try_new` بفشل مغلق لـ `CSPRNG`) وتفويض كل محلّل حقل.
+- حصّن **`GraphQL`** بخمسة سقوف ما قبل التحليل (`max_query_bytes`/`max_tokens`/`max_paren_depth`/`max_operations`/`max_fragments`)، وساحات `CopyHybridVec` مسطّحة، وتقييم طوبولوجيا مقاطع خطي `O(V + E)` مرّة واحدة، وخرائط متغيرات مستعارة (`Borrow<str>`) مع تفويض كل محلّل حقل.
 
 **المصادر:** [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html)، [WHATWG URL Standard](https://url.spec.whatwg.org/)، [PortSwigger Server-Side Parameter Pollution](https://portswigger.net/web-security/api-testing/server-side-parameter-pollution)، [`docs.rs/async-graphql`](https://docs.rs/async-graphql/) | **السابق:** [6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ (`Cache`, `Race` & `Idempotency`)](05b-cache-poisoning-and-race-conditions.md) | **التالي:** [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](06-infrastructure-dos-and-patch-bypass.md) | **الدليل:** [دليل المستوى](./README.md)

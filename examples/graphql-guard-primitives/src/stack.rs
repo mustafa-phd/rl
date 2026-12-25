@@ -112,13 +112,6 @@ impl<T: Copy, const N: usize> CopyHybridVec<T, N> {
     }
 
     #[inline]
-    pub(crate) fn fill_all(&mut self, value: T) {
-        let inline_used = self.len.min(N);
-        self.inline[..inline_used].fill(value);
-        self.heap.fill(value);
-    }
-
-    #[inline]
     pub(crate) fn resize(&mut self, new_len: usize, value: T) {
         if new_len <= N {
             let start = self.len.min(N);
