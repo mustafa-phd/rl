@@ -173,22 +173,27 @@ pub fn route_table(input: TokenStream) -> TokenStream {
     let mut seen = HashSet::with_capacity(table.entries.len());
 
     for entry in &table.entries {
-        let method_str = entry.method.to_string();
-        if !matches!(method_str.as_str(), "GET" | "POST" | "PUT" | "DELETE") {
-            return syn::Error::new_spanned(
-                &entry.method,
-                "طريقة HTTP غير مدعومة (المسموح: GET, POST, PUT, DELETE)",
-            )
-            .to_compile_error()
-            .into();
-        }
+        let method_str: &'static str = match entry.method.to_string().as_str() {
+            "GET" => "GET",
+            "POST" => "POST",
+            "PUT" => "PUT",
+            "DELETE" => "DELETE",
+            _ => {
+                return syn::Error::new_spanned(
+                    &entry.method,
+                    "طريقة HTTP غير مدعومة (المسموح: GET, POST, PUT, DELETE)",
+                )
+                .to_compile_error()
+                .into();
+            }
+        };
         let path_val = entry.path.value();
         if !path_val.starts_with('/') {
             return syn::Error::new_spanned(&entry.path, "مسار التوجيه يجب أن يبدأ بـ '/'")
                 .to_compile_error()
                 .into();
         }
-        if !seen.insert((method_str.clone(), path_val)) {
+        if !seen.insert((method_str, path_val)) {
             return syn::Error::new_spanned(
                 &entry.path,
                 "مسار مكرّر في جدول التوجيه (نفس الطريقة والمسار)",

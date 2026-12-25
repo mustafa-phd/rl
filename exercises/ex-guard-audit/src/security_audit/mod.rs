@@ -9,6 +9,7 @@
 mod helpers;
 use helpers::*;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use syn::spanned::Spanned;
@@ -414,7 +415,7 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
         }
     });
 
-    let mut manual_deserialize_types: HashSet<String> = HashSet::new();
+    let mut manual_deserialize_types: HashSet<Cow<'_, str>> = HashSet::new();
     visit_impls(parsed, &mut |imp, ctx| {
         let aliases = ctx.aliases;
         if let Some((None, trait_path, _)) = &imp.trait_
@@ -430,20 +431,20 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                     if let Some(targets) = aliases.get(current) {
                         for t in targets {
                             if let Some(seg) = t.rsplit("::").next() {
-                                manual_deserialize_types.insert(seg.to_owned());
+                                manual_deserialize_types.insert(Cow::Owned(seg.to_owned()));
                             }
                         }
                     }
                     if let Some(next) = type_aliases.get(current)
                         && next != &ty_name
-                        && manual_deserialize_types.insert(next.clone())
+                        && manual_deserialize_types.insert(Cow::Borrowed(next.as_str()))
                     {
                         current = next.as_str();
                         continue;
                     }
                     break;
                 }
-                manual_deserialize_types.insert(ty_name);
+                manual_deserialize_types.insert(Cow::Owned(ty_name));
             }
         }
     });

@@ -281,7 +281,7 @@ fn opener_enforces_ciphertext_bounds_saturation_and_mismatched_aad_without_advan
 
     // 1) نصوص مبتورة (0 و 15 بايت) تُرفض في open و open_bounded و open_in_place دون تحريك النافذة
     for bad_len in [0usize, AES_GCM_TAG_LEN - 1] {
-        let short = vec![0xAAu8; bad_len];
+        let mut short = vec![0xAAu8; bad_len];
         let expected = AeadError::CiphertextTooShort {
             ciphertext_len: bad_len,
             min_ciphertext_len: AES_GCM_TAG_LEN,
@@ -291,10 +291,9 @@ fn opener_enforces_ciphertext_bounds_saturation_and_mismatched_aad_without_advan
             opener.open_bounded(seq0, b"aad-0", &short, 64).unwrap_err(),
             expected
         );
-        let mut short_buf = short.clone();
         assert_eq!(
             opener
-                .open_in_place(seq0, b"aad-0", &mut short_buf)
+                .open_in_place(seq0, b"aad-0", &mut short)
                 .unwrap_err(),
             expected
         );

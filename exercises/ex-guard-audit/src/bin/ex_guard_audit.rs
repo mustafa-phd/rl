@@ -18,6 +18,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Read};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use ex_guard_audit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_audit::{
@@ -39,7 +40,7 @@ struct JsonFinding<'a> {
     kind: &'static str,
     item_name: String,
     forbidden_derives: Vec<String>,
-    detail: String,
+    detail: Rc<str>,
     audit: &'static str,
 }
 
@@ -111,7 +112,7 @@ fn push_security_findings<'a>(
             kind: f.kind,
             item_name: f.item_name,
             forbidden_derives: Vec::new(),
-            detail: f.detail,
+            detail: f.detail.into(),
             audit: f.audit,
         });
     }
@@ -334,7 +335,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                     kind: "io_error",
                     item_name: String::new(),
                     forbidden_derives: Vec::new(),
-                    detail: err_detail,
+                    detail: err_detail.into(),
                     audit: "io",
                 }],
                 exercise_inspect: None,
@@ -377,7 +378,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                                 kind: "missing_safety_comment",
                                 item_name: String::new(),
                                 forbidden_derives: Vec::new(),
-                                detail: f.detail,
+                                detail: f.detail.into(),
                                 audit: "safety",
                             });
                         }
@@ -403,7 +404,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                                         kind,
                                         item_name: f.item_name,
                                         forbidden_derives: f.forbidden_derives,
-                                        detail: f.detail,
+                                        detail: f.detail.into(),
                                         audit: "verifier",
                                     });
                                 }
@@ -415,7 +416,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                                     kind: "parse_error",
                                     item_name: String::new(),
                                     forbidden_derives: Vec::new(),
-                                    detail: err,
+                                    detail: err.into(),
                                     audit: "verifier",
                                 });
                             }
@@ -435,7 +436,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                                 kind: f.kind.as_str(),
                                 item_name: f.item_name,
                                 forbidden_derives: Vec::new(),
-                                detail: f.detail,
+                                detail: f.detail.into(),
                                 audit: "typestate",
                             });
                         }
@@ -491,6 +492,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                     }
                 }
                 Err(err) => {
+                    let err: Rc<str> = err.into();
                     let mut push_parse_err = |audit: &'static str| {
                         findings.push(JsonFinding {
                             file: id,
@@ -498,7 +500,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             kind: "parse_error",
                             item_name: String::new(),
                             forbidden_derives: Vec::new(),
-                            detail: err.clone(),
+                            detail: Rc::clone(&err),
                             audit,
                         });
                     };

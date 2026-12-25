@@ -396,52 +396,30 @@ mod tests {
     fn tampering_with_roles_permissions_or_exp_invalidates_token() {
         let key = Hs256Key::new([0x3B; 32]);
         let now = crate::auth::current_unix_timestamp();
-        let original_claims = sample_claims(now);
-
-        let signed = sign_typestate_token(&key, &original_claims).unwrap();
+        let signed = sign_typestate_token(&key, &sample_claims(now)).unwrap();
         let (_orig_payload_b64, orig_mac_b64) = signed.as_str().split_once('.').unwrap();
 
+        let assert_tampered = |mutate: &dyn Fn(&mut TokenClaims)| {
+            let mut claims = sample_claims(now);
+            mutate(&mut claims);
+            let tok = format!(
+                "{}.{orig_mac_b64}",
+                base64url_encode(&serde_json::to_vec(&claims).unwrap())
+            );
+            assert_eq!(
+                UnverifiedToken::from_raw(tok)
+                    .verify_at(&key, TEST_ISS, TEST_AUD, now)
+                    .unwrap_err(),
+                AuthError::Jwt(JwtError::InvalidSignature)
+            );
+        };
+
         // 1. التلاعب بحقل roles (ترقية الصلاحية إلى admin)
-        let mut tampered_roles = original_claims.clone();
-        tampered_roles.roles.push("admin".to_string());
-        let tampered_roles_tok = format!(
-            "{}.{orig_mac_b64}",
-            base64url_encode(&serde_json::to_vec(&tampered_roles).unwrap())
-        );
-        assert_eq!(
-            UnverifiedToken::from_raw(tampered_roles_tok)
-                .verify_at(&key, TEST_ISS, TEST_AUD, now)
-                .unwrap_err(),
-            AuthError::Jwt(JwtError::InvalidSignature)
-        );
-
+        assert_tampered(&|c| c.roles.push("admin".to_string()));
         // 2. التلاعب بحقل permissions
-        let mut tampered_perms = original_claims.clone();
-        tampered_perms.permissions.push("admin:write".to_string());
-        let tampered_perms_tok = format!(
-            "{}.{orig_mac_b64}",
-            base64url_encode(&serde_json::to_vec(&tampered_perms).unwrap())
-        );
-        assert_eq!(
-            UnverifiedToken::from_raw(tampered_perms_tok)
-                .verify_at(&key, TEST_ISS, TEST_AUD, now)
-                .unwrap_err(),
-            AuthError::Jwt(JwtError::InvalidSignature)
-        );
-
+        assert_tampered(&|c| c.permissions.push("admin:write".to_string()));
         // 3. التلاعب بحقل exp (تمديد عمر الرمز)
-        let mut tampered_exp = original_claims;
-        tampered_exp.exp = now.saturating_add(86_400);
-        let tampered_exp_tok = format!(
-            "{}.{orig_mac_b64}",
-            base64url_encode(&serde_json::to_vec(&tampered_exp).unwrap())
-        );
-        assert_eq!(
-            UnverifiedToken::from_raw(tampered_exp_tok)
-                .verify_at(&key, TEST_ISS, TEST_AUD, now)
-                .unwrap_err(),
-            AuthError::Jwt(JwtError::InvalidSignature)
-        );
+        assert_tampered(&|c| c.exp = now.saturating_add(86_400));
     }
 
     #[test]

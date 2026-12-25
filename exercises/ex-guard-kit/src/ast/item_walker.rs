@@ -6,8 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use syn::{Block, ImplItem, Item, Stmt, TraitItem};
+use syn::{Block, Ident, ImplItem, Item, Stmt, TraitItem, UseTree};
 
 use super::aliases::walk_use_aliases;
 use super::cfg::attrs_is_test_only;
@@ -91,10 +92,9 @@ pub fn walk_expanded_items<F>(parsed: &ParsedSource, options: ItemWalkOptions, v
 where
     F: FnMut(&Item, &ItemWalkContext<'_>),
 {
-    let mut active_files = HashSet::new();
-    let initial_file = parsed.source_path().map(Path::to_path_buf);
-    if let Some(ref f) = initial_file {
-        active_files.insert(f.clone());
+    let mut active_files: HashSet<Rc<Path>> = HashSet::new();
+    if let Some(f) = parsed.source_path() {
+        active_files.insert(Rc::from(f));
     }
     let crate_root = parsed.crate_root().map(Path::to_path_buf);
 
@@ -119,7 +119,7 @@ where
     state.walk_items_slice(
         &parsed.file().items,
         root_scope,
-        initial_file.as_deref(),
+        parsed.source_path(),
         0,
         0,
         visitor,
@@ -139,10 +139,32 @@ struct ItemWalkerState {
     options: ItemWalkOptions,
     aliases: HashMap<String, Vec<String>>,
     crate_root: Option<PathBuf>,
-    active_files: HashSet<PathBuf>,
+    active_files: HashSet<Rc<Path>>,
     expanded_file_count: usize,
     next_scope_id: usize,
     mod_dir_stack: Vec<String>,
+}
+
+enum AliasUndo<'a> {
+    Empty,
+    ClearAll,
+    Delta {
+        extended: Vec<(String, usize)>,
+        added: Vec<&'a Ident>,
+    },
+}
+
+fn collect_rename_idents<'a>(tree: &'a UseTree, out: &mut Vec<&'a Ident>) {
+    match tree {
+        UseTree::Path(p) => collect_rename_idents(&p.tree, out),
+        UseTree::Group(g) => {
+            for item in &g.items {
+                collect_rename_idents(item, out);
+            }
+        }
+        UseTree::Rename(r) => out.push(&r.rename),
+        UseTree::Name(_) | UseTree::Glob(_) => {}
+    }
 }
 
 impl ItemWalkerState {
@@ -152,55 +174,68 @@ impl ItemWalkerState {
         id
     }
 
-    fn push_use_aliases<'a>(
-        &mut self,
-        items: impl IntoIterator<Item = &'a Item>,
-    ) -> Vec<(String, usize)> {
+    fn push_use_aliases<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) -> AliasUndo<'a> {
         let mut local_map: HashMap<String, Vec<String>> = HashMap::new();
+        let mut rename_idents: Vec<&'a Ident> = Vec::new();
+        let track_new_idents = !self.aliases.is_empty();
         for item in items {
             if self.options.skip_cfg_test && item_is_cfg_test(item) {
                 continue;
             }
             if let Item::Use(u) = item {
                 walk_use_aliases(&u.tree, None, &mut local_map);
+                if track_new_idents {
+                    collect_rename_idents(&u.tree, &mut rename_idents);
+                }
             }
         }
-        let mut undo_log = Vec::with_capacity(local_map.len());
+        if local_map.is_empty() {
+            return AliasUndo::Empty;
+        }
+        if !track_new_idents {
+            self.aliases = local_map;
+            return AliasUndo::ClearAll;
+        }
+        rename_idents.retain(|id| !self.aliases.keys().any(|k| *id == k.as_str()));
+        let mut extended = Vec::new();
         for (alias, targets) in local_map {
             if let Some(entry) = self.aliases.get_mut(&alias) {
-                let mut pushed = 0usize;
+                let before = entry.len();
                 for target in targets {
                     if !entry.contains(&target) {
                         entry.push(target);
-                        pushed += 1;
                     }
                 }
-                if pushed > 0 {
-                    undo_log.push((alias, pushed));
+                if entry.len() > before {
+                    extended.push((alias, entry.len() - before));
                 }
             } else {
-                let mut entry = Vec::with_capacity(targets.len());
-                for target in targets {
-                    if !entry.contains(&target) {
-                        entry.push(target);
-                    }
-                }
-                if !entry.is_empty() {
-                    undo_log.push((alias.clone(), entry.len()));
-                    self.aliases.insert(alias, entry);
-                }
+                self.aliases.insert(alias, targets);
             }
         }
-        undo_log
+        AliasUndo::Delta {
+            extended,
+            added: rename_idents,
+        }
     }
 
-    fn pop_use_aliases(&mut self, undo_log: Vec<(String, usize)>) {
-        for (alias, count) in undo_log.into_iter().rev() {
-            if let Some(targets) = self.aliases.get_mut(&alias) {
-                debug_assert!(targets.len() >= count);
-                targets.truncate(targets.len().saturating_sub(count));
-                if targets.is_empty() {
-                    self.aliases.remove(&alias);
+    fn pop_use_aliases(&mut self, undo: AliasUndo<'_>) {
+        match undo {
+            AliasUndo::Empty => {}
+            AliasUndo::ClearAll => self.aliases.clear(),
+            AliasUndo::Delta { extended, added } => {
+                for (alias, count) in extended.into_iter().rev() {
+                    if let Some(targets) = self.aliases.get_mut(&alias) {
+                        debug_assert!(targets.len() >= count);
+                        targets.truncate(targets.len().saturating_sub(count));
+                        if targets.is_empty() {
+                            self.aliases.remove(&alias);
+                        }
+                    }
+                }
+                if !added.is_empty() {
+                    self.aliases
+                        .retain(|k, _| !added.iter().any(|id| *id == k.as_str()));
                 }
             }
         }
@@ -525,12 +560,13 @@ impl ItemWalkerState {
         ) else {
             return;
         };
-        if !self.active_files.insert(canonical_target.clone()) {
+        let canonical_target: Rc<Path> = Rc::from(canonical_target);
+        if !self.active_files.insert(Rc::clone(&canonical_target)) {
             return;
         }
 
         self.expanded_file_count += 1;
-        if let Ok(raw_src) = fs::read_to_string(&canonical_target)
+        if let Ok(raw_src) = fs::read_to_string(&*canonical_target)
             && let Ok(parsed_file) = syn::parse_file(&raw_src)
         {
             let saved_stack = if is_path_mod {
@@ -541,7 +577,7 @@ impl ItemWalkerState {
             self.walk_items_slice(
                 &parsed_file.items,
                 scope,
-                Some(canonical_target.as_path()),
+                Some(&canonical_target),
                 macro_depth,
                 file_depth + 1,
                 visitor,
