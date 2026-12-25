@@ -10,36 +10,25 @@ use super::cfg::attrs_is_test_only;
 use super::macros::MacroTokenItem;
 
 pub(super) fn collect_items_from_macro_token(tok: MacroTokenItem<'_>, out: &mut Vec<Item>) {
+    let push_stmt = |stmt: Stmt, out: &mut Vec<Item>| match stmt {
+        Stmt::Item(item) => out.push(item),
+        Stmt::Macro(sm) => out.push(Item::Macro(syn::ItemMacro {
+            attrs: sm.attrs,
+            ident: None,
+            mac: sm.mac,
+            semi_token: sm.semi_token,
+        })),
+        _ => {}
+    };
     match tok {
-        MacroTokenItem::File(file) => {
-            out.extend(file.items.iter().cloned());
-        }
-        MacroTokenItem::Stmt(Stmt::Item(item)) => {
-            out.push(item.clone());
-        }
-        MacroTokenItem::Stmt(Stmt::Macro(sm)) => {
-            out.push(Item::Macro(syn::ItemMacro {
-                attrs: sm.attrs.clone(),
-                ident: None,
-                mac: sm.mac.clone(),
-                semi_token: sm.semi_token,
-            }));
-        }
+        MacroTokenItem::File(file) => out.extend(file.items),
+        MacroTokenItem::Stmt(stmt) => push_stmt(*stmt, out),
         MacroTokenItem::Block(blk) => {
-            for stmt in &blk.stmts {
-                match stmt {
-                    Stmt::Item(item) => out.push(item.clone()),
-                    Stmt::Macro(sm) => out.push(Item::Macro(syn::ItemMacro {
-                        attrs: sm.attrs.clone(),
-                        ident: None,
-                        mac: sm.mac.clone(),
-                        semi_token: sm.semi_token,
-                    })),
-                    _ => {}
-                }
+            for stmt in blk.stmts {
+                push_stmt(stmt, out);
             }
         }
-        MacroTokenItem::Expr(_) | MacroTokenItem::Stmt(_) | MacroTokenItem::TokenTrees(_) => {}
+        MacroTokenItem::Expr(_) | MacroTokenItem::TokenTrees(_) => {}
     }
 }
 

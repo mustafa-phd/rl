@@ -19,8 +19,8 @@ use syn::{
 mod crate_context;
 mod paired_and_markers;
 
-use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 pub use crate_context::CrateTypestateContext;
+use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 use paired_and_markers::{check_paired_transitions, check_sealed_markers};
 
 /// نوع مخالفة تدقيق حالات الأنواع.
@@ -338,7 +338,11 @@ fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> 
         return true;
     }
     if path.segments.len() == 1 {
-        return ex_guard_kit::ast::alias_resolves_to(&last.ident.to_string(), "PhantomData", aliases);
+        return ex_guard_kit::ast::alias_resolves_to(
+            &last.ident.to_string(),
+            "PhantomData",
+            aliases,
+        );
     }
     false
 }

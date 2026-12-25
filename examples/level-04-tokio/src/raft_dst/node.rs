@@ -901,13 +901,12 @@ impl RaftNode {
                     }
                     let local_idx = idx - self.snapshot_index - 1;
                     if let Some(existing) = self.log.get(local_idx) {
-                        if existing.term != entry.term {
-                            self.log.truncate(local_idx);
-                            self.log.push_back(entry.clone());
+                        if existing.term == entry.term {
+                            continue;
                         }
-                    } else {
-                        self.log.push_back(entry.clone());
+                        self.log.truncate(local_idx);
                     }
+                    self.log.push_back(entry.clone());
                 }
 
                 let new_commit = leader_commit.min(last_new_index);

@@ -3,13 +3,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use syn::{Item, ItemTrait, Path, Type};
+use syn::{Item, Type};
 
 use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, walk_expanded_items};
 
 use super::{
-    collect_imported_sealed_traits, collect_zst_structs, has_generic_typestate_in_parsed,
-    trait_refs_any,
+    BoundPathSummary, SealedUseImport, bounds_ref_any, collect_sealed_use_imports,
+    collect_zst_structs, extend_imported_sealed_traits, extract_trait_bound_summaries,
+    has_generic_typestate_in_parsed,
 };
 
 /// سياق تجميعي على مستوى الحزمة لمدقّق typestate.
@@ -30,7 +31,7 @@ pub struct CrateTypestateContext {
     pub(super) has_generic_typestate: bool,
 }
 
-type OuterTraitEntry = (String, ItemTrait, HashMap<String, Vec<String>>);
+type OuterTraitEntry = (String, Vec<BoundPathSummary>);
 
 impl CrateTypestateContext {
     /// يبني سياقًا تجميعيًا من مصفوفة ملفات [`ParsedSource`] محلَّلة مسبقًا داخل نفس الحزمة.
@@ -43,22 +44,32 @@ impl CrateTypestateContext {
 
         let mut sealed_pairs: HashMap<&'static str, HashSet<String>> = HashMap::new();
         let mut outer_traits: Vec<OuterTraitEntry> = Vec::new();
+        let mut per_file_uses: Vec<Vec<SealedUseImport>> = Vec::with_capacity(parsed_files.len());
         let mut has_generic_typestate = false;
 
-        // Pass 1: collect `mod sealed`/`mod private` traits, outer traits, and generic typestate presence.
+        // Pass 1: collect `mod sealed`/`mod private` traits, outer trait bounds, sealed uses, and generic typestate presence.
         for parsed in &parsed_files {
-            walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
-                if let Item::Trait(tr) = item {
-                    if let Some(mkey) = ctx.sealed_mod_kind {
-                        sealed_pairs
-                            .entry(mkey)
-                            .or_default()
-                            .insert(tr.ident.to_string());
-                    } else if !ctx.in_sealed_mod {
-                        outer_traits.push((tr.ident.to_string(), tr.clone(), ctx.aliases.clone()));
+            let mut file_uses = Vec::new();
+            walk_expanded_items(
+                parsed,
+                ItemWalkOptions::default(),
+                &mut |item, ctx| match item {
+                    Item::Trait(tr) => {
+                        if let Some(mkey) = ctx.sealed_mod_kind {
+                            sealed_pairs
+                                .entry(mkey)
+                                .or_default()
+                                .insert(tr.ident.to_string());
+                        } else if !ctx.in_sealed_mod {
+                            let bounds = extract_trait_bound_summaries(tr, ctx.aliases);
+                            outer_traits.push((tr.ident.to_string(), bounds));
+                        }
                     }
-                }
-            });
+                    Item::Use(u) => collect_sealed_use_imports(&u.tree, None, &mut file_uses),
+                    _ => {}
+                },
+            );
+            per_file_uses.push(file_uses);
             if !has_generic_typestate {
                 let zst_structs = collect_zst_structs(parsed);
                 if has_generic_typestate_in_parsed(parsed, &zst_structs) {
@@ -67,41 +78,12 @@ impl CrateTypestateContext {
             }
         }
 
-        // Pass 2: collect imported sealed traits per file and propagate outer sealed traits to fixed point.
-        let mut per_file_imported: Vec<HashSet<String>> = Vec::with_capacity(parsed_files.len());
-        for parsed in &parsed_files {
-            let mut imported = Vec::new();
-            walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
-                if let Item::Use(u) = item {
-                    collect_imported_sealed_traits(
-                        &u.tree,
-                        None,
-                        &sealed_pairs,
-                        None,
-                        &mut imported,
-                    );
-                }
-            });
-            per_file_imported.push(imported.into_iter().collect());
-        }
+        // Pass 2: propagate outer sealed traits to fixed point.
 
-        let bound_is_direct_sealed = |path: &Path| -> bool {
-            let len = path.segments.len();
-            if len >= 2 {
-                let mod_ident = &path.segments[len - 2].ident;
-                let tr_seg = path.segments[len - 1].ident.to_string();
-                let mod_key = if mod_ident == "sealed" {
-                    "sealed"
-                } else if mod_ident == "private" {
-                    "private"
-                } else {
-                    return false;
-                };
-                return sealed_pairs
-                    .get(mod_key)
-                    .is_some_and(|set| set.contains(&tr_seg));
-            }
-            false
+        let is_direct_sealed = |mod_key: &'static str, tr_seg: &str| -> bool {
+            sealed_pairs
+                .get(mod_key)
+                .is_some_and(|set| set.contains(tr_seg))
         };
 
         let mut is_sealed = vec![false; outer_traits.len()];
@@ -109,14 +91,9 @@ impl CrateTypestateContext {
         let mut changed = true;
         while changed {
             changed = false;
-            for (idx, (tname, tr, aliases)) in outer_traits.iter().enumerate() {
+            for (idx, (tname, bounds)) in outer_traits.iter().enumerate() {
                 if !is_sealed[idx]
-                    && trait_refs_any(
-                        tr,
-                        &bound_is_direct_sealed,
-                        &sealed_traits_borrowed,
-                        aliases,
-                    )
+                    && bounds_ref_any(bounds, &is_direct_sealed, &sealed_traits_borrowed, None)
                 {
                     is_sealed[idx] = true;
                     sealed_traits_borrowed.insert(tname.as_str());
@@ -128,7 +105,7 @@ impl CrateTypestateContext {
         let sealed_traits_owned: HashSet<String> = outer_traits
             .into_iter()
             .zip(is_sealed)
-            .filter_map(|((tname, _, _), matched)| matched.then_some(tname))
+            .filter_map(|((tname, _), matched)| matched.then_some(tname))
             .collect();
 
         // Pass 3: collect all types implementing a sealed trait across all files in the crate.
@@ -137,7 +114,9 @@ impl CrateTypestateContext {
             .flat_map(|s| s.iter().map(String::as_str))
             .collect();
         let mut sealed_impl_types: HashSet<String> = HashSet::new();
-        for (parsed, imported) in parsed_files.iter().zip(per_file_imported.iter()) {
+        for (parsed, file_uses) in parsed_files.iter().zip(per_file_uses.iter()) {
+            let mut imported: HashSet<&str> = HashSet::new();
+            extend_imported_sealed_traits(file_uses, &sealed_pairs, None, &mut imported);
             walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
                 if let Item::Impl(imp) = item
                     && let Some((_, trait_path, _)) = &imp.trait_
@@ -160,10 +139,10 @@ impl CrateTypestateContext {
                         && (tname.starts_with("Sealed")
                             || all_inner_sealed.contains(tname.as_str()));
                     let is_imported = segs.len() == 1
-                        && (imported.contains(&tname)
-                            || all_inner_sealed
-                                .iter()
-                                .any(|&st| ex_guard_kit::ast::alias_resolves_to(&tname, st, ctx.aliases)));
+                        && (imported.contains(tname.as_str())
+                            || all_inner_sealed.iter().any(|&st| {
+                                ex_guard_kit::ast::alias_resolves_to(&tname, st, ctx.aliases)
+                            }));
                     if (is_qualified_sealed || is_unqualified_in_sealed || is_imported)
                         && let Type::Path(tp) = imp.self_ty.as_ref()
                         && let Some(self_last) = tp.path.segments.last()

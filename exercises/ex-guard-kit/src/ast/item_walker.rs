@@ -87,11 +87,8 @@ pub struct ItemWalkContext<'a> {
 
 /// يجتاز جميع العناصر في [`ParsedSource`] مع توسيع `Item::Macro` و`include!` و`#[path = "..."] mod`
 /// وتمرير خريطة الأسماء المستعارة النطاقية (`UseTree::Rename`) إلى `visitor` دون نسخ `syn::File`.
-pub fn walk_expanded_items<F>(
-    parsed: &ParsedSource,
-    options: ItemWalkOptions,
-    visitor: &mut F,
-) where
+pub fn walk_expanded_items<F>(parsed: &ParsedSource, options: ItemWalkOptions, visitor: &mut F)
+where
     F: FnMut(&Item, &ItemWalkContext<'_>),
 {
     let mut active_files = HashSet::new();
@@ -155,7 +152,10 @@ impl ItemWalkerState {
         id
     }
 
-    fn push_use_aliases_from_items(&mut self, items: &[Item]) -> Vec<(String, String)> {
+    fn push_use_aliases<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = &'a Item>,
+    ) -> Vec<(String, usize)> {
         let mut local_map: HashMap<String, Vec<String>> = HashMap::new();
         for item in items {
             if self.options.skip_cfg_test && item_is_cfg_test(item) {
@@ -165,25 +165,40 @@ impl ItemWalkerState {
                 walk_use_aliases(&u.tree, None, &mut local_map);
             }
         }
-        let mut undo_log = Vec::new();
+        let mut undo_log = Vec::with_capacity(local_map.len());
         for (alias, targets) in local_map {
-            let entry = self.aliases.entry(alias.clone()).or_default();
-            for target in targets {
-                if !entry.contains(&target) {
-                    entry.push(target.clone());
-                    undo_log.push((alias.clone(), target));
+            if let Some(entry) = self.aliases.get_mut(&alias) {
+                let mut pushed = 0usize;
+                for target in targets {
+                    if !entry.contains(&target) {
+                        entry.push(target);
+                        pushed += 1;
+                    }
+                }
+                if pushed > 0 {
+                    undo_log.push((alias, pushed));
+                }
+            } else {
+                let mut entry = Vec::with_capacity(targets.len());
+                for target in targets {
+                    if !entry.contains(&target) {
+                        entry.push(target);
+                    }
+                }
+                if !entry.is_empty() {
+                    undo_log.push((alias.clone(), entry.len()));
+                    self.aliases.insert(alias, entry);
                 }
             }
         }
         undo_log
     }
 
-    fn pop_use_aliases(&mut self, undo_log: Vec<(String, String)>) {
-        for (alias, target) in undo_log.into_iter().rev() {
+    fn pop_use_aliases(&mut self, undo_log: Vec<(String, usize)>) {
+        for (alias, count) in undo_log.into_iter().rev() {
             if let Some(targets) = self.aliases.get_mut(&alias) {
-                if let Some(pos) = targets.iter().rposition(|t| t == &target) {
-                    targets.remove(pos);
-                }
+                debug_assert!(targets.len() >= count);
+                targets.truncate(targets.len().saturating_sub(count));
                 if targets.is_empty() {
                     self.aliases.remove(&alias);
                 }
@@ -202,7 +217,7 @@ impl ItemWalkerState {
     ) where
         F: FnMut(&Item, &ItemWalkContext<'_>),
     {
-        let undo_log = self.push_use_aliases_from_items(items);
+        let undo_log = self.push_use_aliases(items);
 
         for item in items {
             if self.options.skip_cfg_test && item_is_cfg_test(item) {
@@ -348,27 +363,10 @@ impl ItemWalkerState {
         }
 
         // Pre-scan `use` items inside the block so scoped aliases apply to all block items.
-        let mut local_map: HashMap<String, Vec<String>> = HashMap::new();
-        for stmt in &block.stmts {
-            if let Stmt::Item(item) = stmt {
-                if self.options.skip_cfg_test && item_is_cfg_test(item) {
-                    continue;
-                }
-                if let Item::Use(u) = item {
-                    walk_use_aliases(&u.tree, None, &mut local_map);
-                }
-            }
-        }
-        let mut undo_log = Vec::new();
-        for (alias, targets) in local_map {
-            let entry = self.aliases.entry(alias.clone()).or_default();
-            for target in targets {
-                if !entry.contains(&target) {
-                    entry.push(target.clone());
-                    undo_log.push((alias.clone(), target));
-                }
-            }
-        }
+        let undo_log = self.push_use_aliases(block.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Item(item) => Some(item),
+            _ => None,
+        }));
 
         let block_scope = ScopeMeta {
             scope_id: self.alloc_scope_id(),

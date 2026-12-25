@@ -309,7 +309,8 @@ pub(super) fn trait_path_is_resolved(
     path.segments.last().is_some_and(|seg| {
         let name = seg.ident.to_string();
         name == target
-            || (path.segments.len() == 1 && ex_guard_kit::ast::alias_resolves_to(&name, target, aliases))
+            || (path.segments.len() == 1
+                && ex_guard_kit::ast::alias_resolves_to(&name, target, aliases))
     })
 }
 

@@ -187,9 +187,9 @@ where
         let _ = walk_macro_tokens_from_depth(mac, MacroWalkOptions::FULL, depth, &mut |item| {
             match item {
                 MacroTokenItem::Expr(expr) => self.visit_expr(expr),
-                MacroTokenItem::Block(block) => self.visit_block(block),
-                MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
-                MacroTokenItem::File(file) => self.visit_file(file),
+                MacroTokenItem::Block(block) => self.visit_block(&block),
+                MacroTokenItem::Stmt(stmt) => self.visit_stmt(&stmt),
+                MacroTokenItem::File(file) => self.visit_file(&file),
                 MacroTokenItem::TokenTrees(trees) => {
                     if self.check(AstEvent::TokenTrees(trees)) != WalkAction::Continue {
                         return if self.short_circuit && self.matched {

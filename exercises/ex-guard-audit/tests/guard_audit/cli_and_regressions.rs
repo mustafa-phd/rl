@@ -272,7 +272,6 @@ pub unsafe fn documented(p: *const u8) -> u8 {
     let _ = fs::remove_dir_all(&tmp_root);
 }
 
-
 fn test_security_audit_rule_a_and_rule_b_expansions() {
     // Rule A: verify_password, verify_password_*, verify_mfa_*, verify_totp, verify_otp, complete_mfa
     let rule_a_bypasses = [
@@ -574,7 +573,6 @@ fn test_session_auth_suffix_trait_impls_and_pub_crate_ctors() {
         "legitimate internal helper trait / builders must not trigger false positives: {clean_findings:?}"
     );
 }
-
 
 fn test_batch_stdin_cfg_test_unsafe_safety() {
     let cfg_test_unsafe_src = "\

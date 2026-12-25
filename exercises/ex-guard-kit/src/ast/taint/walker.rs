@@ -188,7 +188,7 @@ pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(
     walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
         let matched = match item {
             MacroTokenItem::Expr(expr) => walk_expr(policy, &mut inner_env, expr),
-            MacroTokenItem::Stmt(stmt) => walk_stmt(policy, &mut inner_env, stmt),
+            MacroTokenItem::Stmt(stmt) => walk_stmt(policy, &mut inner_env, &stmt),
             MacroTokenItem::Block(_) | MacroTokenItem::File(_) | MacroTokenItem::TokenTrees(_) => {
                 false
             }

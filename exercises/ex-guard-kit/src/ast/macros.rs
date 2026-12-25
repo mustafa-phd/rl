@@ -40,11 +40,11 @@ pub(crate) enum MacroTokenItem<'a> {
     /// تعبير مفرد محلَّل ضمن قائمة تعابير مفصولة بفواصل.
     Expr(&'a Expr),
     /// كتلة مفردة محلَّلة عبر `syn::Block`.
-    Block(&'a Block),
+    Block(Block),
     /// جملة مفردة محلَّلة عبر `Block::parse_within`.
-    Stmt(&'a Stmt),
+    Stmt(Box<Stmt>),
     /// ملف/مجموعة عناصر محلَّلة عبر `syn::File`.
-    File(&'a File),
+    File(File),
     /// شريحة رموز خام لكتلة لم تُحلَّل كتعابير أو جمل أو عناصر (تُستخدم للتحليل المعجمي الاحتياطي).
     TokenTrees(&'a [TokenTree]),
 }
@@ -169,7 +169,7 @@ where
     if options.parse_block
         && let Some(block) = try_fork_parse(input, Block::parse)
     {
-        flow = visitor(MacroTokenItem::Block(&block));
+        flow = visitor(MacroTokenItem::Block(block));
         let _ = input.parse::<TokenStream>();
         return flow;
     }
@@ -177,8 +177,8 @@ where
     if options.parse_stmts
         && let Some(stmts) = try_fork_parse(input, Block::parse_within)
     {
-        for stmt in &stmts {
-            if visitor(MacroTokenItem::Stmt(stmt)).is_break() {
+        for stmt in stmts {
+            if visitor(MacroTokenItem::Stmt(Box::new(stmt))).is_break() {
                 flow = ControlFlow::Break(());
                 break;
             }
@@ -190,7 +190,7 @@ where
     if options.parse_file
         && let Some(file) = try_fork_parse(input, File::parse)
     {
-        flow = visitor(MacroTokenItem::File(&file));
+        flow = visitor(MacroTokenItem::File(file));
         let _ = input.parse::<TokenStream>();
         return flow;
     }
