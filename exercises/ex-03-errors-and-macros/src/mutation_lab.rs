@@ -166,9 +166,20 @@ pub fn verify_record_parser(parser: RecordParserFn) {
     todo!("اكتب تأكيدات اختبارية تنجح على reference_parse_kv_record وتكشف جميع الطفرات المعيبة")
 }
 
-/// يشغّل [`verify_record_parser`] على التنفيذ المرجعي ثم يتحقق من أنها تقتل كل طفرة في [`MUTANT_PARSERS`].
+/// غلاف تمرير مكافئ سلوكيًا لـ `reference_parse_kv_record` بعنوان دالة مختلف
+/// لمنع التحايل بمقارنة مؤشرات الدوال بدل اختبار سلوك `parser`.
+fn equivalent_forwarding_parser(
+    input: &[u8],
+    max_len: usize,
+) -> Result<(String, String), RecordParseError> {
+    reference_parse_kv_record(input, max_len)
+}
+
+/// يشغّل [`verify_record_parser`] على التنفيذ المرجعي وغلافه المكافئ سلوكيًا،
+/// ثم يتحقق من أنها تقتل كل طفرة في [`MUTANT_PARSERS`].
 pub fn assert_fault_catching_suite_kills_all_mutants() {
     verify_record_parser(reference_parse_kv_record);
+    verify_record_parser(equivalent_forwarding_parser);
 
     for &(name, mutant) in MUTANT_PARSERS {
         let survived = std::panic::catch_unwind(|| verify_record_parser(mutant)).is_ok();

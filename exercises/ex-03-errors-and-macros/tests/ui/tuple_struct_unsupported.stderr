@@ -1,0 +1,7 @@
+error: AuditFields supports named structs only (tuple structs are rejected)
+ --> tests/ui/tuple_struct_unsupported.rs:3:10
+  |
+3 | #[derive(AuditFields)]
+  |          ^^^^^^^^^^^
+  |
+  = note: this error originates in the derive macro `AuditFields` (in Nightly builds, run with -Z macro-backtrace for more info)

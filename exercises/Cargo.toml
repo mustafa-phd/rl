@@ -4,6 +4,7 @@ members = [
     "ex-01-ownership",
     "ex-02-typestate",
     "ex-03-errors-and-macros",
+    "ex-03-errors-and-macros/ex-03-proc-macro",
     "ex-04-atomics",
     "ex-05-web-db",
     "ex-06-web-security",
@@ -15,9 +16,6 @@ members = [
     "ex-12-invariants",
     "ex-guard-kit",
 ]
-exclude = [
-    "ex-03-errors-and-macros/ex-03-proc-macro",
-]
 
 [workspace.package]
 edition = "2024"
@@ -27,6 +25,7 @@ publish = false
 
 [workspace.dependencies]
 ex-guard-kit = { path = "ex-guard-kit" }
+trybuild = "1"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
