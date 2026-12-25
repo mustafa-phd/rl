@@ -426,6 +426,176 @@ fn scan_unquoted_value_end(input: &str, val_start: usize, is_json_context: bool)
     input.len()
 }
 
+struct RedactionWriter<'a> {
+    input: &'a str,
+    out: Option<String>,
+    last_copied: usize,
+}
+
+impl<'a> RedactionWriter<'a> {
+    #[inline]
+    const fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            out: None,
+            last_copied: 0,
+        }
+    }
+
+    #[inline]
+    fn emit(&mut self, copy_until: usize, val_end: usize, replacement: &str) {
+        let buf = self
+            .out
+            .get_or_insert_with(|| String::with_capacity(self.input.len()));
+        buf.push_str(&self.input[self.last_copied..copy_until]);
+        buf.push_str(replacement);
+        self.last_copied = val_end;
+    }
+
+    #[inline]
+    fn emit_compact_sep(&mut self, key_end: usize, sep: u8, val_end: usize, replacement: &str) {
+        let buf = self
+            .out
+            .get_or_insert_with(|| String::with_capacity(self.input.len()));
+        buf.push_str(&self.input[self.last_copied..key_end]);
+        buf.push(sep as char);
+        buf.push_str(replacement);
+        self.last_copied = val_end;
+    }
+
+    #[inline]
+    fn finish(self) -> Cow<'a, str> {
+        match self.out {
+            None => Cow::Borrowed(self.input),
+            Some(mut buf) => {
+                buf.push_str(&self.input[self.last_copied..]);
+                Cow::Owned(buf)
+            }
+        }
+    }
+}
+
+#[inline]
+fn scan_quoted_or_unquoted_value(input: &str, val_start: usize) -> (usize, &'static str) {
+    let bytes = input.as_bytes();
+    if val_start < bytes.len() && matches!(bytes[val_start], b'"' | b'\'') {
+        let vq = bytes[val_start];
+        let end = scan_quoted_end(input, val_start, vq);
+        let rep = if vq == b'"' {
+            "\"[REDACTED]\""
+        } else {
+            "'[REDACTED]'"
+        };
+        (end, rep)
+    } else {
+        (
+            scan_unquoted_value_end(input, val_start, false),
+            "[REDACTED]",
+        )
+    }
+}
+
+/// المرحلة 1: حجب مفاتيح JSON أو القواميس المقتبسة (`"secret": "abc"`, `'secret': 'abc'`).
+#[inline]
+fn try_redact_quoted_key(
+    input: &str,
+    idx: usize,
+    writer: &mut RedactionWriter<'_>,
+) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let quote = bytes[idx];
+    let key_token_end = scan_quoted_end(input, idx, quote);
+    if key_token_end < idx + 2 || bytes[key_token_end - 1] != quote {
+        return None;
+    }
+    let inner_key = &input[idx + 1..key_token_end - 1];
+    let sep_pos = if quote == b'"' {
+        let json_sep = skip_json_ws(input, key_token_end);
+        if json_sep < bytes.len() && bytes[json_sep] == b':' {
+            json_sep
+        } else {
+            skip_horizontal_ws(input, key_token_end)
+        }
+    } else {
+        skip_horizontal_ws(input, key_token_end)
+    };
+
+    if sep_pos >= bytes.len()
+        || !matches!(bytes[sep_pos], b':' | b'=')
+        || !is_sensitive_key(inner_key)
+    {
+        return None;
+    }
+
+    let is_json = quote == b'"' && bytes[sep_pos] == b':';
+    let val_start = if is_json {
+        skip_json_ws(input, sep_pos + 1)
+    } else {
+        skip_horizontal_ws(input, sep_pos + 1)
+    };
+    let (val_end, replacement) = if is_json {
+        (scan_json_value_end(input, val_start), "\"[REDACTED]\"")
+    } else {
+        scan_quoted_or_unquoted_value(input, val_start)
+    };
+    writer.emit(val_start, val_end, replacement);
+    Some(val_end)
+}
+
+/// المرحلة 2أ: حجب مخطط مصادقة مستقل (`Bearer <token>`, `Basic "<b64>"`, `Digest username=...`).
+#[inline]
+fn try_redact_standalone_auth(
+    input: &str,
+    key: &str,
+    key_start: usize,
+    writer: &mut RedactionWriter<'_>,
+) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let (scheme, cred_start) = match_auth_scheme(input, key_start)?;
+    let is_quoted_cred = cred_start < bytes.len() && matches!(bytes[cred_start], b'"' | b'\'');
+    let is_digest_params =
+        scheme == AuthScheme::Digest && scan_digest_param(input, cred_start).is_some();
+    if !(key.eq_ignore_ascii_case("bearer") || is_quoted_cred || is_digest_params) {
+        return None;
+    }
+    let (cred_end, replacement) = scan_auth_credential(input, scheme, cred_start);
+    writer.emit(cred_start, cred_end, replacement);
+    Some(cred_end)
+}
+
+/// المرحلة 2ب: حجب أزواج مفتاح-قيمة غير مقتبسة (`AWS_SECRET_ACCESS_KEY=abc`, `Authorization: Bearer ...`).
+#[inline]
+fn try_redact_unquoted_key(
+    input: &str,
+    key_end: usize,
+    writer: &mut RedactionWriter<'_>,
+) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let sep_pos = skip_horizontal_ws(input, key_end);
+    if sep_pos >= bytes.len() || !matches!(bytes[sep_pos], b'=' | b':') {
+        return None;
+    }
+    let val_start = skip_horizontal_ws(input, sep_pos + 1);
+    if let Some((scheme, cred_start)) = match_auth_scheme(input, val_start) {
+        let (cred_end, replacement) = scan_auth_credential(input, scheme, cred_start);
+        writer.emit(cred_start, cred_end, replacement);
+        return Some(cred_end);
+    }
+
+    let copy_until = if bytes[sep_pos] == b':' && val_start > sep_pos + 1 {
+        val_start
+    } else {
+        sep_pos + 1
+    };
+    let (val_end, replacement) = scan_quoted_or_unquoted_value(input, val_start);
+    if copy_until == sep_pos + 1 && sep_pos > key_end {
+        writer.emit_compact_sep(key_end, bytes[sep_pos], val_end, replacement);
+    } else {
+        writer.emit(copy_until, val_end, replacement);
+    }
+    Some(val_end)
+}
+
 /// يحجب جميع الأسرار في `input` عبر ماسح معجمي صفري النسخ (`Cow<'a, str>`).
 ///
 /// يعيد `Cow::Borrowed(input)` دون أي تخصيص على الكومة إذا لم يُكتشف أي سر.
@@ -435,72 +605,22 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
         return Cow::Borrowed(input);
     }
 
-    let mut out: Option<String> = None;
-    let mut last_copied = 0usize;
+    let mut writer = RedactionWriter::new(input);
     let mut idx = 0usize;
 
     while idx < bytes.len() {
         let b = bytes[idx];
 
-        // 1) مفتاح مقتبس (JSON أو قاموس باقتباس مفرد): `"secret": "abc"`, `"secrets": ["s1", "s2"]`,
-        //    `"secret":\n  "top_secret"`, أو `'secret': 'abc'`.
         if b == b'"' || b == b'\'' {
-            let quote = b;
-            let key_token_end = scan_quoted_end(input, idx, quote);
-            if key_token_end >= idx + 2 && bytes[key_token_end - 1] == quote {
-                let inner_key = &input[idx + 1..key_token_end - 1];
-                let sep_pos = if quote == b'"' {
-                    let json_sep = skip_json_ws(input, key_token_end);
-                    if json_sep < bytes.len() && bytes[json_sep] == b':' {
-                        json_sep
-                    } else {
-                        skip_horizontal_ws(input, key_token_end)
-                    }
-                } else {
-                    skip_horizontal_ws(input, key_token_end)
-                };
-
-                if sep_pos < bytes.len()
-                    && matches!(bytes[sep_pos], b':' | b'=')
-                    && is_sensitive_key(inner_key)
-                {
-                    let is_json = quote == b'"' && bytes[sep_pos] == b':';
-                    let val_start = if is_json {
-                        skip_json_ws(input, sep_pos + 1)
-                    } else {
-                        skip_horizontal_ws(input, sep_pos + 1)
-                    };
-
-                    let (val_end, replacement) = if is_json {
-                        (scan_json_value_end(input, val_start), "\"[REDACTED]\"")
-                    } else if val_start < bytes.len() && matches!(bytes[val_start], b'"' | b'\'') {
-                        let vq = bytes[val_start];
-                        let end = scan_quoted_end(input, val_start, vq);
-                        let rep = if vq == b'"' {
-                            "\"[REDACTED]\""
-                        } else {
-                            "'[REDACTED]'"
-                        };
-                        (end, rep)
-                    } else {
-                        let end = scan_unquoted_value_end(input, val_start, false);
-                        (end, "[REDACTED]")
-                    };
-
-                    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
-                    buf.push_str(&input[last_copied..val_start]);
-                    buf.push_str(replacement);
-                    last_copied = val_end;
-                    idx = val_end;
-                    continue;
-                }
+            if let Some(next_idx) = try_redact_quoted_key(input, idx, &mut writer) {
+                idx = next_idx;
+            } else {
+                // ليس مفتاحًا حساسًا: نتقدّم بايتًا واحدًا لمسح المفاتيح الداخلية.
+                idx += 1;
             }
-            // ليس مفتاحًا حساسًا: نتقدّم بايتًا واحدًا لمسح المفاتيح الداخلية داخل كائنات/سلاسل غير حساسة.
-            idx += 1;
             continue;
         }
 
-        // 2) مفتاح غير مقتبس أو مخطط مصادقة مستقل (`Bearer <token>`, `Basic "<b64>"`, ...)
         if is_key_byte(b) {
             let key_start = idx;
             while idx < bytes.len() && is_key_byte(bytes[idx]) {
@@ -509,76 +629,12 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
             let key_end = idx;
             let key = &input[key_start..key_end];
 
-            // أ) مخطط مصادقة مستقل: `Bearer` يطابق القيم المقتبسة وغير المقتبسة،
-            //    و `Digest` يطابق القيم المقتبسة أو معاملات RFC 7616 (`username=...`),
-            //    بينما `Basic`/`Token` المستقلة تطابق القيم المقتبسة لحماية النصوص العادية مثل
-            //    "token refreshed successfully" و "Digest check failed" من الإيجابيات الكاذبة.
-            if let Some((scheme, cred_start)) = match_auth_scheme(input, key_start) {
-                let is_quoted_cred =
-                    cred_start < bytes.len() && matches!(bytes[cred_start], b'"' | b'\'');
-                let is_digest_params =
-                    scheme == AuthScheme::Digest && scan_digest_param(input, cred_start).is_some();
-                if key.eq_ignore_ascii_case("bearer") || is_quoted_cred || is_digest_params {
-                    let (cred_end, replacement) = scan_auth_credential(input, scheme, cred_start);
-                    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
-                    buf.push_str(&input[last_copied..cred_start]);
-                    buf.push_str(replacement);
-                    last_copied = cred_end;
-                    idx = cred_end;
-                    continue;
-                }
-            }
-
-            // ب) مفتاح-قيمة غير مقتبس: `AWS_SECRET_ACCESS_KEY=abc123`, `secret=ab,cd`, `Authorization: Bearer ...`
-            if is_sensitive_key(key) {
-                let sep_pos = skip_horizontal_ws(input, key_end);
-                if sep_pos < bytes.len() && matches!(bytes[sep_pos], b'=' | b':') {
-                    let val_start = skip_horizontal_ws(input, sep_pos + 1);
-                    let copy_until = if bytes[sep_pos] == b':' && val_start > sep_pos + 1 {
-                        val_start
-                    } else {
-                        sep_pos + 1
-                    };
-
-                    // إذا بدأت القيمة بمخطط مصادقة (`Bearer`/`Basic`/`Token`/`Digest`) نحجب الاعتماد بعده.
-                    if let Some((scheme, cred_start)) = match_auth_scheme(input, val_start) {
-                        let (cred_end, replacement) =
-                            scan_auth_credential(input, scheme, cred_start);
-                        let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
-                        buf.push_str(&input[last_copied..cred_start]);
-                        buf.push_str(replacement);
-                        last_copied = cred_end;
-                        idx = cred_end;
-                        continue;
-                    }
-
-                    let (val_end, replacement) =
-                        if val_start < bytes.len() && matches!(bytes[val_start], b'"' | b'\'') {
-                            let vq = bytes[val_start];
-                            let end = scan_quoted_end(input, val_start, vq);
-                            let rep = if vq == b'"' {
-                                "\"[REDACTED]\""
-                            } else {
-                                "'[REDACTED]'"
-                            };
-                            (end, rep)
-                        } else {
-                            let end = scan_unquoted_value_end(input, val_start, false);
-                            (end, "[REDACTED]")
-                        };
-
-                    let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
-                    if copy_until == sep_pos + 1 && sep_pos > key_end {
-                        buf.push_str(&input[last_copied..key_end]);
-                        buf.push(bytes[sep_pos] as char);
-                    } else {
-                        buf.push_str(&input[last_copied..copy_until]);
-                    }
-                    buf.push_str(replacement);
-                    last_copied = val_end;
-                    idx = val_end;
-                    continue;
-                }
+            if let Some(next_idx) = try_redact_standalone_auth(input, key, key_start, &mut writer) {
+                idx = next_idx;
+            } else if is_sensitive_key(key)
+                && let Some(next_idx) = try_redact_unquoted_key(input, key_end, &mut writer)
+            {
+                idx = next_idx;
             }
             continue;
         }
@@ -588,13 +644,7 @@ pub fn redact_secrets<'a>(input: &'a str) -> Cow<'a, str> {
         idx += ch_len;
     }
 
-    match out {
-        None => Cow::Borrowed(input),
-        Some(mut buf) => {
-            buf.push_str(&input[last_copied..]);
-            Cow::Owned(buf)
-        }
-    }
+    writer.finish()
 }
 
 #[cfg(test)]

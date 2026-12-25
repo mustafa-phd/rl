@@ -297,16 +297,24 @@ fn assert_jws_roundtrip(
     );
 }
 
-fn fuzz_structured_jws(
-    data: &[u8],
-    jws_key: &tokens::Hs256Key,
-    policy: &tokens::JwtValidationPolicy<'_>,
-    scratch: &mut TokenFuzzScratch,
-) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
-    // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
-    // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
-    // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs: None و with_separate_leeways).
-    let mut u = Unstructured::new(data);
+struct FuzzedJwsHeader {
+    alg: Cow<'static, str>,
+    kid: Option<Cow<'static, str>>,
+    typ: Option<Cow<'static, str>>,
+    jku: Option<Cow<'static, str>>,
+    x5u: Option<Cow<'static, str>>,
+    crit: Option<String>,
+}
+
+fn build_fuzzed_jws_header_and_policy<'a>(
+    u: &mut Unstructured<'_>,
+    policy: &tokens::JwtValidationPolicy<'a>,
+) -> Option<(
+    FuzzedJwsHeader,
+    tokens::JwtValidationPolicy<'a>,
+    Option<&'static str>,
+    bool,
+)> {
     let (
         Ok(
             [
@@ -350,39 +358,42 @@ fn fuzz_structured_jws(
         return None;
     };
 
-    let alg: Cow<'static, str> = match alg_sel % 4 {
-        0 | 1 => Cow::Borrowed("HS256"),
-        2 => Cow::Borrowed("none"),
-        _ => Cow::Owned(take_str(&mut u, 16)),
+    let header = FuzzedJwsHeader {
+        alg: match alg_sel % 4 {
+            0 | 1 => Cow::Borrowed("HS256"),
+            2 => Cow::Borrowed("none"),
+            _ => Cow::Owned(take_str(u, 16)),
+        },
+        kid: match kid_sel % 5 {
+            0 => None,
+            1 | 2 => Some(Cow::Borrowed(PINNED_KID)),
+            3 => Some(Cow::Borrowed("../../etc/passwd")),
+            _ => Some(Cow::Owned(take_str(u, 32))),
+        },
+        typ: match typ_sel % 4 {
+            0 => None,
+            1 => Some(Cow::Borrowed("at+jwt")),
+            2 => Some(Cow::Borrowed("JWT")),
+            _ => Some(Cow::Owned(take_str(u, 24))),
+        },
+        jku: match jku_sel % 8 {
+            0..=2 => None,
+            3 => Some(Cow::Borrowed("https://auth.example.com/jwks.json")),
+            4 => Some(Cow::Borrowed("https://[2001:db8::1]:8443/jwks.json")),
+            5 => Some(Cow::Borrowed("https://169.254.169.254/latest/meta-data/")),
+            6 => Some(Cow::Borrowed("http://auth.example.com/jwks.json")),
+            _ => Some(Cow::Owned(take_str(u, 64))),
+        },
+        x5u: match x5u_sel % 7 {
+            0..=2 => None,
+            3 => Some(Cow::Borrowed("https://auth.example.com:8443/cert.pem")),
+            4 => Some(Cow::Borrowed("https://[2001:db8::1]/cert.pem")),
+            5 => Some(Cow::Borrowed("https://evil.example/cert.pem")),
+            _ => Some(Cow::Owned(take_str(u, 64))),
+        },
+        crit: (crit_sel % 4 == 3).then(|| take_str(u, 16)),
     };
-    let kid: Option<Cow<'static, str>> = match kid_sel % 5 {
-        0 => None,
-        1 | 2 => Some(Cow::Borrowed(PINNED_KID)),
-        3 => Some(Cow::Borrowed("../../etc/passwd")),
-        _ => Some(Cow::Owned(take_str(&mut u, 32))),
-    };
-    let typ: Option<Cow<'static, str>> = match typ_sel % 4 {
-        0 => None,
-        1 => Some(Cow::Borrowed("at+jwt")),
-        2 => Some(Cow::Borrowed("JWT")),
-        _ => Some(Cow::Owned(take_str(&mut u, 24))),
-    };
-    let jku: Option<Cow<'static, str>> = match jku_sel % 8 {
-        0..=2 => None,
-        3 => Some(Cow::Borrowed("https://auth.example.com/jwks.json")),
-        4 => Some(Cow::Borrowed("https://[2001:db8::1]:8443/jwks.json")),
-        5 => Some(Cow::Borrowed("https://169.254.169.254/latest/meta-data/")),
-        6 => Some(Cow::Borrowed("http://auth.example.com/jwks.json")),
-        _ => Some(Cow::Owned(take_str(&mut u, 64))),
-    };
-    let x5u: Option<Cow<'static, str>> = match x5u_sel % 7 {
-        0..=2 => None,
-        3 => Some(Cow::Borrowed("https://auth.example.com:8443/cert.pem")),
-        4 => Some(Cow::Borrowed("https://[2001:db8::1]/cert.pem")),
-        5 => Some(Cow::Borrowed("https://evil.example/cert.pem")),
-        _ => Some(Cow::Owned(take_str(&mut u, 64))),
-    };
-    let crit = (crit_sel % 4 == 3).then(|| take_str(&mut u, 16));
+
     let expected_typ = [None, Some("at+jwt"), Some("JWT")][usize::from(expected_typ_sel % 3)];
     let clamp = |in_bounds: bool, raw: u64, cap: u64| if in_bounds { raw % (cap + 1) } else { raw };
     let leeway_secs = clamp(
@@ -417,24 +428,32 @@ fn fuzz_structured_jws(
     if use_separate_leeways {
         fuzzed_policy = fuzzed_policy.with_separate_leeways(leeway_secs, iat_leeway_secs);
     }
+    Some((header, fuzzed_policy, expected_typ, use_structured_claims))
+}
 
-    scratch.claims_bytes.clear();
+fn populate_fuzzed_jws_claims(
+    u: &mut Unstructured<'_>,
+    fuzzed_policy: &tokens::JwtValidationPolicy<'_>,
+    use_structured_claims: bool,
+    claims_bytes: &mut Vec<u8>,
+) {
+    claims_bytes.clear();
     if use_structured_claims {
         let iss = if u.arbitrary::<bool>().unwrap_or(true) {
             fuzzed_policy.expected_iss.to_string()
         } else {
-            take_str(&mut u, 32)
+            take_str(u, 32)
         };
         let aud = match u.arbitrary::<u8>().unwrap_or(0) % 4 {
             0 => tokens::JwtAudience::Single(fuzzed_policy.expected_aud.to_string()),
             1 => tokens::JwtAudience::Multiple(vec![
-                take_str(&mut u, 16),
+                take_str(u, 16),
                 fuzzed_policy.expected_aud.to_string(),
             ]),
             2 => tokens::JwtAudience::Multiple(Vec::new()),
-            _ => tokens::JwtAudience::Single(take_str(&mut u, 32)),
+            _ => tokens::JwtAudience::Single(take_str(u, 32)),
         };
-        let sub = take_str(&mut u, 32);
+        let sub = take_str(u, 32);
         let iat = u
             .arbitrary::<bool>()
             .unwrap_or(true)
@@ -447,7 +466,7 @@ fn fuzz_structured_jws(
         let jti = u
             .arbitrary::<bool>()
             .unwrap_or(false)
-            .then(|| take_str(&mut u, 32));
+            .then(|| take_str(u, 32));
         let claims = tokens::JwtClaims {
             sub,
             iss,
@@ -457,21 +476,25 @@ fn fuzz_structured_jws(
             nbf,
             jti,
         };
-        let _ = serde_json::to_writer(&mut scratch.claims_bytes, &claims);
+        let _ = serde_json::to_writer(claims_bytes, &claims);
     } else {
-        scratch
-            .claims_bytes
-            .extend_from_slice(take_bounded_bytes(&mut u, 512).unwrap_or(&[]));
+        claims_bytes.extend_from_slice(take_bounded_bytes(u, 512).unwrap_or(&[]));
     }
+}
 
+fn sign_fuzzed_jws_into_scratch(
+    jws_key: &tokens::Hs256Key,
+    header: &FuzzedJwsHeader,
+    scratch: &mut TokenFuzzScratch,
+) -> Option<()> {
     write_jws_header_json(
         &mut scratch.header_json,
-        alg.as_ref(),
-        kid.as_deref(),
-        typ.as_deref(),
-        jku.as_deref(),
-        x5u.as_deref(),
-        crit.as_deref(),
+        header.alg.as_ref(),
+        header.kid.as_deref(),
+        header.typ.as_deref(),
+        header.jku.as_deref(),
+        header.x5u.as_deref(),
+        header.crit.as_deref(),
     )
     .ok()?;
 
@@ -487,6 +510,28 @@ fn fuzz_structured_jws(
     scratch.signed_token.push_str(&scratch.signing_input);
     scratch.signed_token.push('.');
     scratch.signed_token.push_str(&scratch.sig_b64);
+    Some(())
+}
+
+fn fuzz_structured_jws(
+    data: &[u8],
+    jws_key: &tokens::Hs256Key,
+    policy: &tokens::JwtValidationPolicy<'_>,
+    scratch: &mut TokenFuzzScratch,
+) -> Option<Result<tokens::JwtClaims, tokens::TokenError>> {
+    // 1) مسار JWS HS256 الواعي بالبنية عبر Unstructured: يوقّع بمفتاح الاختبار لتجاوز جدار MAC
+    // والوصول مباشرةً إلى تحليل JwtClaims و deserialize_non_null_u64 وفحوصات jku/x5u و kid
+    // والسياسة الزمنية (بما في ذلك iat: None و max_token_age_secs: None و with_separate_leeways).
+    let mut u = Unstructured::new(data);
+    let (header, fuzzed_policy, expected_typ, use_structured_claims) =
+        build_fuzzed_jws_header_and_policy(&mut u, policy)?;
+    populate_fuzzed_jws_claims(
+        &mut u,
+        &fuzzed_policy,
+        use_structured_claims,
+        &mut scratch.claims_bytes,
+    );
+    sign_fuzzed_jws_into_scratch(jws_key, &header, scratch)?;
 
     let outcome = tokens::verify_jws_hs256_with_typ(
         &scratch.signed_token,
@@ -498,9 +543,12 @@ fn fuzz_structured_jws(
         assert!(fuzzed_policy.exp_nbf_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
         assert!(fuzzed_policy.iat_leeway_secs <= tokens::DEFAULT_JWT_MAX_LEEWAY_SECS);
         if let Some(pinned) = fuzzed_policy.pinned_kid {
-            assert_eq!(kid.as_deref(), Some(pinned));
+            assert_eq!(header.kid.as_deref(), Some(pinned));
         }
-        for url in [jku.as_deref(), x5u.as_deref()].into_iter().flatten() {
+        for url in [header.jku.as_deref(), header.x5u.as_deref()]
+            .into_iter()
+            .flatten()
+        {
             assert!(token_primitives::is_allowed_https_url(
                 url,
                 fuzzed_policy.allowed_jku_hosts
