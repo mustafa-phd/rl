@@ -656,41 +656,106 @@ assert_eq!(
 
 الحل هو الإبقاء على الصف بحالة `leased` مع `locked_until` وعدم تأكيده (`ACK`) إلا **بعد** حفظ الأثر الجانبي.
 
-### 5. الحفظ غير الحاجب والحفظ قبل الالتزام في `DurableJobStore`
+### 5. سجلّ الكتابة المسبقة (`WAL`)، نقاط التحقّق المضغوطة، ومنع انقسام الحالة في `DurableJobStore`
 
-كتابة لقطة الطابور على القرص عبر `sync_all()` أثناء إمساك `std::sync::Mutex` على خيط عامل في Tokio تسبّب مشكلتَين خطيرتين معًا: تجميد المُجدوِل عن بقية المهام، وخطر **انقسام الحالة (`Split-Brain`)** إذا تغيّرت الذاكرة قبل نجاح القرص أو أُهمِل خطأ الكتابة. لذلك يبني المخزن المرجعي [`examples/level-04-tokio/src/durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) ديمومته على ثلاث ركائز:
+عندما يكبر الطابور إلى آلاف المهام، يصبح نسخ حالة المخزن كاملةً (`StoreInner::clone`) وإعادة فرز كل السجلات وكتابة ملف لقطة كامل عند كل انتقال أو نبضة قلب (`renew_lease`) عنق زجاجة قاتلًا: تضخّم كتابة **`O(N)`**، وفرز **`O(N log N)`** تحت القفل، وتجميد لخيوط Tokio — حتى في الاستطلاعات الفارغة!
 
-- **عزل القرص والتسلسل الرتيب (`spawn_blocking` + `OwnedMutexGuard`):** في وضع القرص (`DurableJobStore::open(path).await`) تُسلسَل جميع كتابات اللقطة عبر قفل معاملة غير متزامن (`tokio::sync::Mutex`) يُنقَل حارسه المملوك (`OwnedMutexGuard`) إلى داخل `tokio::task::spawn_blocking`؛ فلا يُمسَك `std::sync::Mutex` أثناء `fsync` أبدًا، ولا تكتب معاملة أبطأ لقطة قديمة فوق لقطة أحدث حتى لو أُلغي مستقبل المستدعي.
-- **الحفظ قبل الالتزام (`Persist-Before-Commit`) ولقطة `DJOB0002` المحمية بـ `CRC32`:** يُطبَّق كل انتقال (`enqueue`، `claim_next`، وتمديد/تأكيد/فشل/نقل/تحرير العقد) على نسخة مرحلية أولًا ثم يُثبَّت ذرّيًا على القرص (ملف مؤقت `create_new(true)` ← `sync_all` ← `rename` ← `dir.sync_all`) بذيل تحقق `CRC32`؛ ولا تُستبدل حالة الذاكرة إلا بعد نجاح القرص. وعند إعادة الفتح تتحقّق `decode_snapshot` من الـ `CRC32` ومن أن `next_id` و `next_lease_token` أكبر قطعيًا من كل سجل محفوظ.
-- **فصل `StoreError` عن `JobError` ووضع الذاكرة السريع:** يختص `JobError` بنتائج المعالج (`Transient`، `Permanent`، `CancelledForShutdown`) بينما يختص `StoreError` بأعطال المخزن (`JobIdExhausted`، `LeaseTokenExhausted`، `Persistence`) ويُبلَّغ في `WorkerRunReport` دون نقل المهام السليمة إلى `DLQ`. أمّا `DurableJobStore::new()` فيعمل بالذاكرة الخالصة بزمن `O(log M)` وبلا أي تكلفة قرص لاختبارات الوحدة.
+لحل هذه المشكلة من الجذور، يعتمد المخزن المرجعي في [`durable_queue.rs`](../examples/level-04-tokio/src/durable_queue.rs) و[`durable_queue_wal.rs`](../examples/level-04-tokio/src/durable_queue_wal.rs) على أربع ركائز متكاملة:
 
-يُلخّص المقطع التالي جوهر قاعدة **الحفظ قبل الالتزام** التي تضمن تطابق الذاكرة مع آخر لقطة دائمة عند أي فشل كتابة دون الحاجة لترقيع التراجع يدويًا:
+- **مسار سريع بصفر تخصيصات (`AllocDelta::ZERO`) للعمليات بلا أثر:** لا ينسخ المخزن `StoreInner` أبدًا. عند استدعاء `claim_next` والطابور خامل، أو `enqueue` بمفتاح مكرّر، أو انتقال بـ `lease_token` منتهٍ، يفحص الحالة تحت `std::sync::Mutex` قصير ويعود فورًا بلا تخصيص كومة ولا كتابة قرص.
+- **سجلّ كتابة مسبقة ثنائي مؤطّر بـ `CRC32` (`WalEntry` + `wal_seq`):** يُرمَّز كل انتقال فعلي (`Enqueue`، `Claim`، `RenewLease`، `AckCompleted`، `Requeue`، `DeadLetter`، `ReleaseLease`) **خارج** `std::sync::Mutex` في إطار `DJWL0001` يحمل الطول، النسخة، رقم تسلسل رتيب (`wal_seq`)، وذيل `CRC32`.
+- **عزل الإلحاق بالقرص بزمن `O(1)` (`spawn_blocking` + `OwnedMutexGuard`):** يُنقل الحارس المملوك لقفل المعاملات (`tokio::sync::Mutex`) إلى داخل `spawn_blocking` لتنفيذ الإلحاق و`sync_data()`؛ ولا تُطبَّق الحركة على الذاكرة إلا **بعد** نجاح القرص، فيبقى خيط Tokio متجاوبًا حتى لو أُلغي مستقبل المستدعي.
+- **نقاط تحقّق مضغوطة (`DJOB0003`) وتشذيب السجلات المنتهية:** عند تجاوز عدد سجلات WAL أو حجمه حدود `CompactionPolicy`، تُشذَّب أقدم السجلات المنتهية (`Completed`/`DeadLetter`) وفق سقف احتفاظ محدّد، وتُستخرج بيانات اللقطة تحت قفل خاطف داخل `spawn_blocking` ثم تُرمَّز خارج القفل وتُكتب ذرّيًا.
+
+عند إعادة الفتح بعد انهيار مفاجئ (`SIGKILL`)، يحمّل `open_store_blocking` آخر نقطة تحقّق `DJOB0003` (التي تحفظ `checkpoint_wal_seq` و`next_id` و`next_lease_token`)، ثم يعيد تشغيل إطارات WAL السليمة التي تحقق `wal_seq > checkpoint_wal_seq` فقط.
+
+وإذا انقطع التيار أثناء كتابة آخر إطار فترك **ذيلًا ممزّقًا (`Torn Tail`)** بطول ناقص أو `CRC32` غير مطابق، يقطع الاسترداد الملف حتميًا عند آخر إطار سليم (`set_len` + `sync_data`) دون فقدان أي انتقال مُلتزَم سابقًا.
+
+يوضّح المقطع التالي آلية إعادة تشغيل الإطارات الرتيبة وقطع الذيل الممزّق حتميًا:
 
 ```rust
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DiskErr {
-    WriteFailed,
+fn checksum(data: &[u8]) -> u32 {
+    data.iter().fold(0x811c_9dc5u32, |acc, &b| {
+        acc.wrapping_mul(0x0100_0193) ^ u32::from(b)
+    })
 }
 
-fn commit_after_persist(
-    state: &mut Vec<&'static str>,
-    job: &'static str,
-    disk_ok: bool,
-) -> Result<(), DiskErr> {
-    let mut staged = state.clone();
-    staged.push(job);
-    if !disk_ok {
-        return Err(DiskErr::WriteFailed);
+fn push_frame(buf: &mut Vec<u8>, seq: u64, payload: &[u8]) {
+    let mut body = Vec::with_capacity(8 + payload.len());
+    body.extend_from_slice(&seq.to_le_bytes());
+    body.extend_from_slice(payload);
+    let len = u32::try_from(body.len()).unwrap();
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(&body);
+    buf.extend_from_slice(&checksum(&body).to_le_bytes());
+}
+
+fn replay_and_truncate(wal: &mut Vec<u8>, ckpt_seq: u64) -> Vec<u64> {
+    let (mut off, mut applied) = (0usize, Vec::new());
+    while off + 4 <= wal.len() {
+        let len = u32::from_le_bytes(wal[off..off + 4].try_into().unwrap()) as usize;
+        let end = off.saturating_add(len).saturating_add(8);
+        if len < 8 || end > wal.len() { break; }
+        let body = &wal[off + 4..off + 4 + len];
+        let crc = u32::from_le_bytes(wal[end - 4..end].try_into().unwrap());
+        if checksum(body) != crc { break; }
+        let seq = u64::from_le_bytes(body[..8].try_into().unwrap());
+        if seq > ckpt_seq { applied.push(seq); }
+        off = end;
     }
-    *state = staged;
+    wal.truncate(off); // قطع الذيل الممزّق عند آخر إطار سليم
+    applied
+}
+
+let mut wal = Vec::new();
+push_frame(&mut wal, 1, b"ack:1");
+push_frame(&mut wal, 2, b"claim:2");
+wal.extend_from_slice(&[99, 0, 0, 0, 1, 2]); // ذيل ممزّق بعد انهيار
+let replayed = replay_and_truncate(&mut wal, 1);
+assert_eq!(replayed, vec![2]);
+println!("replayed={replayed:?}, clean_wal_len={}", wal.len());
+// replayed=[2], clean_wal_len=44
+```
+
+يبقى هناك فخّ دقيق أثناء الضغط الذرّي لنقطة التحقّق (`write_tmp` ← `sync_all` ← `rename` ← `dir.sync_all`): ليس كل خطأ قرص يعني أن الحالة القديمة لا تزال سارية على القرص!
+
+- **فشل قبل `rename` (`StoreError::Persistence`):** لم يُستبدل ملف نقطة التحقّق الأصلي بعد، فتبقى الذاكرة والقرص متطابقَين على الحالة السابقة ويمكن حذف الملف المؤقت بأمان.
+- **فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`):** أصبح ملف نقطة التحقّق الجديد مرئيًا فعليًا على القرص بعد `rename`؛ لذلك تبقى حالة الذاكرة متسقة مع اللقطة الجديدة وتُعاد إشارة خطأ ديمومة متخصّصة بدل التظاهر بالتراجع وحدوث انقسام حالة (`Split-Brain`).
+- **فصل `StoreError` عن `JobError` ووضع الذاكرة السريع:** يختص `JobError` بنتائج المعالج بينما يختص `StoreError` بأعطال المخزن دون نقل المهام السليمة إلى `DLQ`. أمّا `DurableJobStore::new()` فيعمل بالذاكرة الخالصة بزمن `O(log M)` وصفر تخصيصات على الاستطلاعات الفارغة.
+
+يُبرز المقطع التالي الفرق الجوهري بين الفشل قبل `rename` والفشل في مزامنة المجلد بعد `rename`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum CheckpointErr {
+    PreRenameIo,
+    PostRenameDirSync,
+}
+
+fn compact_step(
+    mem_seq: &mut u64,
+    disk_seq: &mut u64,
+    new_seq: u64,
+    rename_ok: bool,
+    dir_sync_ok: bool,
+) -> Result<(), CheckpointErr> {
+    if !rename_ok {
+        return Err(CheckpointErr::PreRenameIo);
+    }
+    *disk_seq = new_seq; // أصبح الملف الجديد مرئيًا على القرص بعد rename
+    *mem_seq = new_seq;  // نُبقي الذاكرة متسقة مع القرص لمنع Split-Brain
+    if !dir_sync_ok {
+        return Err(CheckpointErr::PostRenameDirSync);
+    }
     Ok(())
 }
 
-let mut durable_jobs = vec!["job-1"];
-assert_eq!(commit_after_persist(&mut durable_jobs, "job-2", false), Err(DiskErr::WriteFailed));
-assert_eq!(durable_jobs, vec!["job-1"]);
-println!("state after failed disk write: {durable_jobs:?}");
-// state after failed disk write: ["job-1"]
+let (mut mem, mut disk) = (10u64, 10u64);
+let res = compact_step(&mut mem, &mut disk, 15, true, false);
+assert_eq!(res, Err(CheckpointErr::PostRenameDirSync));
+assert_eq!((mem, disk), (15, 15));
+println!("post-rename failure kept mem={mem} == disk={disk}");
+// post-rename failure kept mem=15 == disk=15
 ```
 
 ---
