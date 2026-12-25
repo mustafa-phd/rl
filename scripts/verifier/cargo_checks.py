@@ -41,7 +41,13 @@ from verifier.parsers import (  # noqa: E402
     parse_fence_info_tokens,
     parse_yaml_workflow,
 )
-from verifier.rust_audit import get_cfg_test_spans_via_audit  # noqa: E402
+from verifier.rust_audit import (  # noqa: E402
+    get_cfg_test_spans_via_audit,
+    get_rust_crate_attrs,
+    get_rust_symbol_index,
+    lex_rust2024_via_audit,
+    symbol_index_via_audit,
+)
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
     get_active_snapshot,
@@ -311,6 +317,27 @@ def classify_external_rust_block(block: CodeBlock) -> Optional[str]:
     if first_nonempty.startswith("// [خارجي:") and NON_WORKSPACE_EXTERNAL_CRATE_RE.search(
         first_nonempty.replace("-", "_")
     ):
+        return None
+
+    sym_idx = symbol_index_via_audit(block.body)
+    if sym_idx.parse_ok:
+        if any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
+            return "bin"
+        if any(fn.is_proc_macro for fn in sym_idx.functions):
+            return "proc-macro"
+        if (
+            sym_idx.functions
+            or sym_idx.structs
+            or sym_idx.enums
+            or sym_idx.traits
+            or sym_idx.impls
+            or sym_idx.type_aliases
+            or sym_idx.consts
+            or sym_idx.mods
+            or sym_idx.uses
+            or sym_idx.macros
+        ):
+            return "lib"
         return None
 
     masked = _mask_rust_strings_and_comments(block.body)
@@ -2248,13 +2275,6 @@ def verify_ci_exercise_loom_parity(
 
 
 
-NO_STD_ATTR_RE = re.compile(
-    r"^\s*#!\s*\[\s*(?:no_std|cfg_attr\s*\([^[\]]*,\s*no_std\s*\))\s*\]",
-    re.M,
-)
-
-
-
 def _load_crate_rl_metadata(manifest_path: pathlib.Path) -> Dict[str, object]:
     """Return `[package.metadata.rl]` from a crate `Cargo.toml`, or `{}` if absent."""
     if not manifest_path.is_file():
@@ -2361,8 +2381,8 @@ def discover_nostd_crates(
             manifest = crate_dir / "Cargo.toml"
             if not lib_rs.is_file() or not manifest.is_file():
                 continue
-            masked = _mask_rust_strings_and_comments(snapshot_read_text(lib_rs))
-            if NO_STD_ATTR_RE.search(masked):
+            crate_attrs = get_rust_crate_attrs(lib_rs)
+            if crate_attrs.no_std or crate_attrs.cfg_attr_no_std:
                 found.append(
                     (
                         ws_name,
@@ -3264,10 +3284,6 @@ _RUST_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 _RUST_MACRO_DEF_RE = re.compile(r"\bmacro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)")
 
-_RUST_PROC_MACRO_DEF_RE = re.compile(
-    r"#\[\s*proc_macro(?:_derive|_attribute)?\b[^\]]*\]\s*(?:pub\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"
-)
-
 _STARTER_LAB_MARKER_RE = re.compile(r"\bStarter Lab\b")
 
 _EXERCISE_README_ROW_CRATE_RE = re.compile(r"`(ex-[a-z0-9-]+)`")
@@ -3489,196 +3505,96 @@ class CrateSymbolIndex:
 
 
 
-_RUST_ITEM_WITH_ATTRS_RE = re.compile(
-    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)"
-    r"(?P<vis>\bpub(?:\s*\([^)]*\))?\s+)?"
-    r"(?:(?:default|const|async|unsafe)\s+)*"
-    r"(?:extern\s+)?"
-    r"(?P<kind>\b(?:fn|struct|enum|type|trait|const|static|mod)\b)\s+"
-    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
-_RUST_PUB_USE_RE = re.compile(r"\bpub\s+use\s+(?P<tree>[^;]+);")
-
-_RUST_ENUM_HEADER_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?enum\s+(?P<name>[A-Z][A-Za-z0-9_]*)\b(?:\s*<[^>]*>)?\s*(?:where\b[^{;]*)?\{"
-)
-
-_RUST_TRAIT_OR_TRAIT_IMPL_HEADER_RE = re.compile(
-    r"(?:\bpub\s+(?:unsafe\s+)?trait\s+[A-Z][A-Za-z0-9_]*[^{;]*\{|\b(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+[^{;]*?\bfor\s+[^{;]*\{)"
-)
-
-_RUST_DEPRECATED_ATTR_RE = re.compile(r"#\s*\[\s*deprecated\b")
-
-_RUST_TARGET_FEATURE_ATTR_RE = re.compile(r"#\s*\[\s*target_feature\b")
-
-_RUST_MACRO_EXPORT_RE = re.compile(
-    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)macro_rules!\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
-)
-
-_RUST_LEADING_ATTRS_RE = re.compile(r"^(?:\s*#\s*\[[^\]]*\]\s*)*")
-
-_RUST_VARIANT_IDENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\b")
-
-
-
-def _extract_pub_use_names(tree: str) -> Set[str]:
-    """Extract exported symbol names from a `pub use ...;` tree."""
-    names: Set[str] = set()
-    cleaned = tree.strip()
-    if not cleaned:
-        return names
-    # Handle nested braces `{A, B as C, inner::{D, self}}`
-    if "{" in cleaned:
-        open_idx = cleaned.find("{")
-        close_idx = _skip_balanced_delims(cleaned, open_idx, "{", "}")
-        if close_idx is not None:
-            inner = cleaned[open_idx + 1 : close_idx - 1]
-            for part in _split_top_level_commas(inner):
-                part = part.strip()
-                if not part:
-                    continue
-                if "{" in part:
-                    names.update(_extract_pub_use_names(part))
-                    continue
-                if " as " in part:
-                    alias = part.rsplit(" as ", 1)[1].strip()
-                    if alias != "_" and _CANDIDATE_IDENT_RE.fullmatch(alias):
-                        names.add(alias)
-                    continue
-                leaf = part.rsplit("::", 1)[-1].strip()
-                if leaf == "self":
-                    prefix = cleaned[:open_idx].rstrip(":").strip()
-                    parent = prefix.rsplit("::", 1)[-1].strip()
-                    if _CANDIDATE_IDENT_RE.fullmatch(parent):
-                        names.add(parent)
-                elif leaf != "*" and _CANDIDATE_IDENT_RE.fullmatch(leaf):
-                    names.add(leaf)
-        return names
-    if " as " in cleaned:
-        alias = cleaned.rsplit(" as ", 1)[1].strip()
-        if alias != "_" and _CANDIDATE_IDENT_RE.fullmatch(alias):
-            names.add(alias)
-        return names
-    leaf = cleaned.rsplit("::", 1)[-1].strip()
-    if leaf != "*" and _CANDIDATE_IDENT_RE.fullmatch(leaf):
-        names.add(leaf)
-    return names
-
-
-
-_INDEX_RAW_SOURCE_TLS = threading.local()
-
-
 def _index_rust_source_into(
-    masked: str,
+    source: str,
     index: CrateSymbolIndex,
     *,
     track_visibility: bool,
 ) -> None:
-    """Populate `CrateSymbolIndex` from comment/string-masked Rust source."""
-    index.all_tokens.update(_RUST_IDENT_TOKEN_RE.findall(masked))
-    for mm in _RUST_MACRO_EXPORT_RE.finditer(masked):
-        macro_name = mm.group("name")
-        macro_sym = f"{macro_name}!"
-        index.all_tokens.add(macro_sym)
-        attrs = mm.group("attrs") or ""
-        if track_visibility:
-            if _RUST_DEPRECATED_ATTR_RE.search(attrs):
-                index.deprecated_items.add(macro_sym)
-            if "macro_export" in attrs:
-                index.public_items.add(macro_sym)
-    for pm_name in _RUST_PROC_MACRO_DEF_RE.findall(masked):
-        pm_sym = f"{pm_name}!"
-        index.all_tokens.add(pm_sym)
-        if track_visibility:
-            index.public_items.add(pm_sym)
+    """Populate `CrateSymbolIndex` from Rust source via `ex-guard-audit` lexer and AST `symbol_index`."""
+    lexed = lex_rust2024_via_audit(source)
+    index.all_tokens.update(_RUST_IDENT_TOKEN_RE.findall(lexed.masked_code))
 
-    # Extract enum variants for all enums in the file
-    for em in _RUST_ENUM_HEADER_RE.finditer(masked):
-        enum_name = em.group("name")
-        body = _extract_brace_body(masked, em.end() - 1)
-        if body is None:
-            continue
-        variants = index.enum_variants.setdefault(enum_name, set())
-        for raw_entry in _split_top_level_commas(body):
-            entry = _RUST_LEADING_ATTRS_RE.sub("", raw_entry).strip()
-            if not entry:
-                continue
-            vm = _RUST_VARIANT_IDENT_RE.match(entry)
-            if vm is not None:
-                variants.add(vm.group(1))
+    sym_idx = symbol_index_via_audit(source)
+    for mac in sym_idx.macros:
+        macro_sym = f"{mac.name}!"
+        index.all_tokens.add(macro_sym)
+        if track_visibility:
+            if mac.is_deprecated:
+                index.deprecated_items.add(macro_sym)
+            if mac.is_exported:
+                index.public_items.add(macro_sym)
+    for fn in sym_idx.functions:
+        if fn.is_proc_macro:
+            pm_sym = f"{fn.name}!"
+            index.all_tokens.add(pm_sym)
+            if track_visibility:
+                index.public_items.add(pm_sym)
+
+    for en in sym_idx.enums:
+        variants = index.enum_variants.setdefault(en.name, set())
+        variants.update(en.variants)
 
     if not track_visibility:
         return
 
-    # Find spans that should not contribute private-only items:
-    # `#[cfg(test)]`/`#[cfg(kani)]` items (via `ex-guard-audit` AST spans) and
-    # `pub trait ... { ... }` / `impl ... for ... { ... }`
-    raw_source = getattr(_INDEX_RAW_SOURCE_TLS, "raw_source", None)
-    cfg_test_spans: List[Tuple[int, int]] = list(
-        get_cfg_test_spans_via_audit(raw_source if raw_source is not None else masked)
-    )
+    pub_trait_names = {
+        tr.name
+        for tr in sym_idx.traits
+        if tr.visibility.startswith("pub") and not tr.in_cfg_test and not tr.in_fn_body
+    }
 
-    trait_impl_spans: List[Tuple[int, int]] = []
-    for tim in _RUST_TRAIT_OR_TRAIT_IMPL_HEADER_RE.finditer(masked):
-        bstart = tim.end() - 1
-        bend = _extract_brace_span(masked, bstart)
-        trait_impl_spans.append((bstart, bend))
+    for use_item in sym_idx.uses:
+        if use_item.in_cfg_test or use_item.in_fn_body:
+            continue
+        if use_item.visibility.startswith("pub"):
+            for exported in use_item.imported_names:
+                if exported != "_" and _CANDIDATE_IDENT_RE.fullmatch(exported):
+                    index.public_items.add(exported)
 
-    def _in_spans(pos: int, spans: List[Tuple[int, int]]) -> bool:
-        return any(s < pos < e for s, e in spans)
-
-    # Track `pub use` re-exports
-    for um in _RUST_PUB_USE_RE.finditer(masked):
-        if _in_spans(um.start(), cfg_test_spans):
+    for fn in sym_idx.functions:
+        if fn.in_cfg_test or fn.in_fn_body:
             continue
-        index.public_items.update(_extract_pub_use_names(um.group("tree")))
-
-    # Collect outer `fn` body spans so local helper items inside function bodies
-    # (e.g. local RAII `struct DeallocGuard`) are not misclassified as module-level private items.
-    fn_body_spans: List[Tuple[int, int]] = []
-    for fm in re.finditer(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:<[^>]*>)?\s*\(", masked):
-        if _in_spans(fm.start(), fn_body_spans):
-            continue
-        open_paren = fm.end() - 1
-        close_paren = _skip_balanced_delims(masked, open_paren, "(", ")")
-        if close_paren is None:
-            continue
-        brace_pos = masked.find("{", close_paren)
-        semi_pos = masked.find(";", close_paren)
-        if brace_pos == -1 or (semi_pos != -1 and semi_pos < brace_pos):
-            continue
-        bend = _extract_brace_span(masked, brace_pos)
-        fn_body_spans.append((brace_pos, bend))
-
-    # Track item visibility and `#[deprecated]` attributes
-    for im in _RUST_ITEM_WITH_ATTRS_RE.finditer(masked):
-        pos = im.start("kind")
-        if _in_spans(pos, cfg_test_spans) or _in_spans(pos, fn_body_spans):
-            continue
-        attrs = im.group("attrs") or ""
-        vis = (im.group("vis") or "").strip()
-        kind = im.group("kind")
-        name = im.group("name")
-        is_deprecated = bool(_RUST_DEPRECATED_ATTR_RE.search(attrs))
-        is_pub = vis.startswith("pub")
-
-        if is_deprecated:
-            index.deprecated_items.add(name)
-        if is_pub:
-            index.public_items.add(name)
-        elif kind in ("fn", "type", "const") and _in_spans(pos, trait_impl_spans):
-            # Associated items inside `pub trait` or `impl Trait for Type` are public.
-            index.public_items.add(name)
-        elif kind == "mod":
-            # Private internal submodules (e.g. `mod sync`) may be referenced as path prefixes.
-            continue
-        elif kind == "fn" and _RUST_TARGET_FEATURE_ATTR_RE.search(attrs):
-            # Arch-specific `#[target_feature]` SIMD kernels are documented internal kernels.
+        if fn.is_deprecated:
+            index.deprecated_items.add(fn.name)
+        if fn.visibility.startswith("pub"):
+            index.public_items.add(fn.name)
+        elif fn.in_trait_impl or (fn.kind == "trait_method" and fn.owner in pub_trait_names):
+            index.public_items.add(fn.name)
+        elif fn.has_target_feature:
             continue
         else:
-            index.private_items.add(name)
+            index.private_items.add(fn.name)
+
+    for item in (*sym_idx.structs, *sym_idx.enums, *sym_idx.traits):
+        if item.in_cfg_test or item.in_fn_body:
+            continue
+        if item.is_deprecated:
+            index.deprecated_items.add(item.name)
+        if item.visibility.startswith("pub"):
+            index.public_items.add(item.name)
+        else:
+            index.private_items.add(item.name)
+
+    for item in (*sym_idx.type_aliases, *sym_idx.consts):
+        if item.in_cfg_test or item.in_fn_body:
+            continue
+        if item.is_deprecated:
+            index.deprecated_items.add(item.name)
+        if item.visibility.startswith("pub"):
+            index.public_items.add(item.name)
+        elif item.in_trait_or_trait_impl:
+            index.public_items.add(item.name)
+        else:
+            index.private_items.add(item.name)
+
+    for mod_item in sym_idx.mods:
+        if mod_item.in_cfg_test or mod_item.in_fn_body:
+            continue
+        if mod_item.is_deprecated:
+            index.deprecated_items.add(mod_item.name)
+        if mod_item.visibility.startswith("pub"):
+            index.public_items.add(mod_item.name)
 
 
 
@@ -3701,13 +3617,7 @@ def _build_rust_file_symbol_index(
         file_index.all_tokens.add(rs_file.stem)
         if track_visibility:
             file_index.public_items.add(rs_file.stem)
-    masked = _mask_rust_strings_and_comments(source)
-    prev_raw = getattr(_INDEX_RAW_SOURCE_TLS, "raw_source", None)
-    _INDEX_RAW_SOURCE_TLS.raw_source = source
-    try:
-        _index_rust_source_into(masked, file_index, track_visibility=track_visibility)
-    finally:
-        _INDEX_RAW_SOURCE_TLS.raw_source = prev_raw
+    _index_rust_source_into(source, file_index, track_visibility=track_visibility)
     return file_index
 
 
@@ -4425,19 +4335,40 @@ def verify_example_link_symbol_parity(
             formal_label = ", ".join(
                 f.relative_to(repo_root).as_posix() for f in matching_files
             )
-            masked_body = _mask_rust_strings_and_comments(block.body)
+            sym_idx = symbol_index_via_audit(block.body)
             seen_types: Set[str] = set()
-            for tm in _FORMAL_DECL_TYPE_RE.finditer(masked_body):
-                decl_type = tm.group(1)
-                if decl_type in seen_types:
-                    continue
-                seen_types.add(decl_type)
-                if decl_type not in formal_syms.all_tokens:
-                    line_no = block.line_no + block.body.count("\n", 0, tm.start(1)) + 1
-                    errors.append(
-                        f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
-                        f"`{decl_type}` which was not found in `{formal_label}`"
-                    )
+            if sym_idx.parse_ok:
+                declared_items = sorted(
+                    (
+                        (item.start_line, item.name)
+                        for item in (*sym_idx.structs, *sym_idx.enums, *sym_idx.traits)
+                        if item.name and item.name[0].isupper()
+                    ),
+                    key=lambda pair: pair[0],
+                )
+                for start_line, decl_type in declared_items:
+                    if decl_type in seen_types:
+                        continue
+                    seen_types.add(decl_type)
+                    if decl_type not in formal_syms.all_tokens:
+                        line_no = block.line_no + start_line
+                        errors.append(
+                            f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
+                            f"`{decl_type}` which was not found in `{formal_label}`"
+                        )
+            else:
+                masked_body = _mask_rust_strings_and_comments(block.body)
+                for tm in _FORMAL_DECL_TYPE_RE.finditer(masked_body):
+                    decl_type = tm.group(1)
+                    if decl_type in seen_types:
+                        continue
+                    seen_types.add(decl_type)
+                    if decl_type not in formal_syms.all_tokens:
+                        line_no = block.line_no + block.body.count("\n", 0, tm.start(1)) + 1
+                        errors.append(
+                            f"{rel}:{line_no}: example-symbol-drift lint: formal snippet declares "
+                            f"`{decl_type}` which was not found in `{formal_label}`"
+                        )
 
 
 
@@ -5995,10 +5926,6 @@ _ENCAPSULATED_PROTOCOL_STRUCTS: Tuple[Tuple[str, str], ...] = (
     ("examples/level-05-web-db/src/grpc_web.rs", "GrpcWebCorsPolicy"),
 )
 
-_PROTOCOL_PUB_FIELD_VIS_RE = re.compile(
-    r"^\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\b"
-)
-
 _COMPILE_FAIL_E0451_FENCE_RE = re.compile(
     r"^\s*///\s*`{3,}\s*(?:rust\s*,\s*)?compile_fail\s*,\s*E0451\b"
 )
@@ -6054,70 +5981,66 @@ def verify_protocol_struct_encapsulation(
             continue
 
         raw = snapshot_read_text(target_file)
-        masked = _mask_rust_strings_and_comments(raw)
-        decl_re = re.compile(
-            rf"\bpub\s+struct\s+{re.escape(struct_name)}\b"
+        sym_idx = get_rust_symbol_index(target_file)
+        st = next(
+            (
+                s
+                for s in sym_idx.structs
+                if s.name == struct_name
+                and s.visibility == "pub"
+                and not s.in_cfg_test
+                and not s.in_fn_body
+            ),
+            None,
         )
-        match = decl_re.search(masked)
-        if match is None:
+        if st is None:
             errors.append(
                 f"{rel_posix}: protocol-encapsulation lint: missing required public struct "
                 f"`{struct_name}`"
             )
             continue
 
-        line_no = raw.count("\n", 0, match.start()) + 1
-        pos = match.end()
-        n = len(masked)
-        while pos < n and masked[pos].isspace():
-            pos += 1
-        if pos < n and masked[pos] == "<":
-            after_generics = _skip_balanced_delims(masked, pos, "<", ">")
-            if after_generics is not None:
-                pos = after_generics
-                while pos < n and masked[pos].isspace():
-                    pos += 1
-        if masked[pos:].startswith("where") and (
-            pos + 5 == n or not (masked[pos + 5].isalnum() or masked[pos + 5] == "_")
-        ):
-            brace_pos = masked.find("{", pos)
-            if brace_pos != -1:
-                pos = brace_pos
+        # Locate the exact `pub struct <Name>` line inside the item's span
+        # (syn's item span starts at the first `///` doc comment or `#[...]` attribute).
+        raw_lines = raw.splitlines(keepends=True)
+        decl_line_no = st.start_line
+        decl_offset = 0
+        running_offset = 0
+        for idx, raw_line in enumerate(raw_lines, start=1):
+            if idx == st.start_line:
+                decl_offset = running_offset
+            if st.start_line <= idx <= st.end_line:
+                stripped_line = raw_line.lstrip()
+                if not stripped_line.startswith(("///", "//!", "#[")) and re.search(
+                    rf"\bpub\s+struct\s+{re.escape(struct_name)}\b", raw_line
+                ):
+                    decl_line_no = idx
+                    decl_offset = running_offset
+                    break
+            running_offset += len(raw_line)
 
-        body: Optional[str] = None
-        if pos < n and masked[pos] == "{":
-            body = _extract_brace_body(masked, pos)
-        elif pos < n and masked[pos] == "(":
-            end_paren = _skip_balanced_delims(masked, pos, "(", ")")
-            if end_paren is not None:
-                body = masked[pos + 1 : end_paren - 1]
-
-        if body is None:
+        if st.kind == "unit":
             errors.append(
-                f"{rel_posix}:{line_no}: protocol-encapsulation lint: could not parse fields "
+                f"{rel_posix}:{decl_line_no}: protocol-encapsulation lint: could not parse fields "
                 f"of `{struct_name}`"
             )
             continue
 
-        has_pub_field = any(
-            _PROTOCOL_PUB_FIELD_VIS_RE.match(raw_field.strip())
-            for raw_field in _split_top_level_commas(body)
-            if raw_field.strip()
-        )
+        has_pub_field = any(f.visibility.startswith("pub") for f in st.fields)
         if has_pub_field:
             errors.append(
-                f"{rel_posix}:{line_no}: protocol-encapsulation lint: `{struct_name}` must keep "
+                f"{rel_posix}:{decl_line_no}: protocol-encapsulation lint: `{struct_name}` must keep "
                 "all fields private to prevent invariant bypass"
             )
 
-        doc_block = _extract_preceding_doc_block(raw, match.start())
+        doc_block = _extract_preceding_doc_block(raw, decl_offset)
         has_e0451_doctest = bool(
             any(_COMPILE_FAIL_E0451_FENCE_RE.match(ln) for ln in doc_block.splitlines())
             and re.search(rf"\b{re.escape(struct_name)}\b", doc_block)
         )
         if not has_e0451_doctest:
             errors.append(
-                f"{rel_posix}:{line_no}: protocol-encapsulation lint: `{struct_name}` must "
+                f"{rel_posix}:{decl_line_no}: protocol-encapsulation lint: `{struct_name}` must "
                 "retain a `compile_fail,E0451` doctest guarding its private fields"
             )
 

@@ -41,13 +41,17 @@ from verifier.parsers import (  # noqa: E402
     parse_yaml_workflow,
 )
 from verifier.rust_audit import (  # noqa: E402
+    RustSymbolIndex,
     audit_ast_checks_via_audit,
     crate_id_for_rs_path,
     get_cfg_test_spans_via_audit,
+    get_rust_crate_attrs,
+    get_rust_symbol_index,
     lex_rust2024_via_audit,
     resolve_ex_guard_audit_bin,
     run_ex_guard_audit_files,
     strip_cfg_test_via_audit,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
@@ -1422,16 +1426,6 @@ def verify_no_option_unwrap_or_default_in_typestate_builders(
 
 
 
-_TARGET_FEATURE_UNSAFE_FN_RE = re.compile(
-    r"#\[\s*target_feature\s*\([^\]]*\)\s*\]"
-    r"(?:\s*#\[[^\]]*\])*"
-    r"\s*(?:pub(?:\s*\([^)]*\))?\s+)?"
-    r"(?:const\s+)?(?:async\s+)?"
-    r"\bunsafe\s+(?:extern\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-)
-
-
-
 def verify_examples_target_feature_safety(
     repo_root: pathlib.Path,
     errors: List[str],
@@ -1444,40 +1438,19 @@ def verify_examples_target_feature_safety(
         rel_path = rs_file.relative_to(repo_root)
         if any(part in (".git", "target") for part in rel_path.parts):
             continue
-        raw = snapshot_read_text(rs_file)
-        masked = _mask_rust_strings_and_comments(raw)
-        if "target_feature" not in masked or "unsafe" not in masked:
-            continue
-        for match in _TARGET_FEATURE_UNSAFE_FN_RE.finditer(masked):
-            line_no = raw.count("\n", 0, match.start()) + 1
-            fn_name = match.group(1)
-            errors.append(
-                f"{rel_path.as_posix()}:{line_no}: target-feature-safety lint: "
-                f"`#[target_feature(...)]` function `{fn_name}` must be a safe `fn` under "
-                "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
-                "instead of `unsafe fn`)"
-            )
+        sym_idx = get_rust_symbol_index(rs_file)
+        for fn in sym_idx.functions:
+            if fn.has_target_feature and fn.is_unsafe:
+                errors.append(
+                    f"{rel_path.as_posix()}:{fn.start_line}: target-feature-safety lint: "
+                    f"`#[target_feature(...)]` function `{fn.name}` must be a safe `fn` under "
+                    "Rust 2024 (use capability tokens and scoped `unsafe` blocks with `// SAFETY:` "
+                    "instead of `unsafe fn`)"
+                )
 
 
 
 ALLOWED_GLOBAL_ALLOC_FILE = "examples/rl-alloc-counter/src/lib.rs"
-
-_UNSAFE_IMPL_GLOBAL_ALLOC_RE = re.compile(
-    r"\bunsafe\s+impl\b"
-    r"(?:\s*<[^;{]*>)?"
-    r"\s*(?:(?:::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*)\bGlobalAlloc\b"
-    r"\s+for\b"
-)
-
-
-
-_GLOBAL_ALLOCATOR_ATTR_RE = re.compile(r"#\s*\[\s*global_allocator\s*\]")
-
-_INTEGRATION_TEST_ATTR_RE = re.compile(
-    r"#\s*\[\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*test\s*(?:\([^)]*\))?\s*\]"
-)
-
-_PATH_ATTR_RE = re.compile(r"#\s*\[\s*path\s*=\s*[^\]]+\]")
 
 _RL_ALLOC_COUNTER_PATH_RE = re.compile(r"rl[-_]alloc[-_]counter")
 
@@ -1498,13 +1471,11 @@ def verify_single_global_alloc_harness(
         rel_posix = rel_path.as_posix()
         if rel_posix == ALLOWED_GLOBAL_ALLOC_FILE:
             continue
-        raw = snapshot_read_text(rs_file)
-        masked = _mask_rust_strings_and_comments(raw)
-        if "GlobalAlloc" in masked and "unsafe" in masked:
-            for match in _UNSAFE_IMPL_GLOBAL_ALLOC_RE.finditer(masked):
-                line_no = raw.count("\n", 0, match.start()) + 1
+        sym_idx = get_rust_symbol_index(rs_file)
+        for imp in sym_idx.impls:
+            if imp.is_unsafe and imp.trait_name == "GlobalAlloc":
                 errors.append(
-                    f"{rel_posix}:{line_no}: global-alloc-harness lint: "
+                    f"{rel_posix}:{imp.start_line}: global-alloc-harness lint: "
                     f"duplicate `unsafe impl GlobalAlloc` is forbidden outside "
                     f"`{ALLOWED_GLOBAL_ALLOC_FILE}` (reuse `rl_alloc_counter::CountingAllocator` instead)"
                 )
@@ -1514,24 +1485,22 @@ def verify_single_global_alloc_harness(
             and rel_path.parts[0] == "examples"
             and rel_path.parts[2] == "tests"
         )
-        if is_example_integration_test and _GLOBAL_ALLOCATOR_ATTR_RE.search(masked):
+        has_global_alloc = any(c.has_global_allocator for c in sym_idx.consts)
+        if is_example_integration_test and has_global_alloc:
             if rel_path.parts[1] != "rl-alloc-counter":
-                test_matches = list(_INTEGRATION_TEST_ATTR_RE.finditer(masked))
-                if len(test_matches) > 1:
-                    second_line = raw.count("\n", 0, test_matches[1].start()) + 1
+                test_fns = [fn for fn in sym_idx.functions if fn.is_test]
+                if len(test_fns) > 1:
                     errors.append(
-                        f"{rel_posix}:{second_line}: global-alloc-harness lint: "
-                        f"`#[global_allocator]` integration test binary defines {len(test_matches)} "
+                        f"{rel_posix}:{test_fns[1].start_line}: global-alloc-harness lint: "
+                        f"`#[global_allocator]` integration test binary defines {len(test_fns)} "
                         "`#[test]` functions; combine all allocation-budget checks into a single "
                         "sequential `#[test]` function so lock-free `CountingAllocator` counters "
                         "cannot race under parallel `cargo test`"
                     )
-            for path_match in _PATH_ATTR_RE.finditer(masked):
-                raw_attr = raw[path_match.start() : path_match.end()]
-                if _RL_ALLOC_COUNTER_PATH_RE.search(raw_attr):
-                    line_no = raw.count("\n", 0, path_match.start()) + 1
+            for mod in sym_idx.mods:
+                if mod.path_attr and _RL_ALLOC_COUNTER_PATH_RE.search(mod.path_attr):
                     errors.append(
-                        f"{rel_posix}:{line_no}: global-alloc-harness lint: "
+                        f"{rel_posix}:{mod.start_line}: global-alloc-harness lint: "
                         "`#[global_allocator]` integration test must import `rl-alloc-counter` "
                         "via `[dev-dependencies]` in `Cargo.toml` instead of `#[path = ...]`"
                     )
@@ -1996,9 +1965,13 @@ def verify_unsafe_code_governance(
                 root_files.extend(sorted(bin_dir.glob("*.rs")))
 
             for root_file in root_files:
-                raw_root = snapshot_read_text(root_file)
-                masked_root = _mask_rust_strings_and_comments(raw_root)
-                if not FORBID_UNSAFE_CODE_RE.search(masked_root):
+                sym_idx = get_rust_symbol_index(root_file)
+                has_forbid = (
+                    sym_idx.crate_attrs.forbid_unsafe_code
+                    if sym_idx.parse_ok
+                    else bool(FORBID_UNSAFE_CODE_RE.search(snapshot_read_text(root_file)))
+                )
+                if not has_forbid:
                     root_rel = root_file.relative_to(repo_root).as_posix()
                     errors.append(
                         f"{root_rel}: unsafe-governance lint: pure-safe crate root must declare "
@@ -2148,35 +2121,24 @@ _UTF8_NO_PANIC_CRATES: Tuple[str, ...] = (
     "stack-buf-primitives",
 )
 
-_DUPLICATE_STACK_BUF_RE = re.compile(r"\bstruct\s+StackBuf\b")
-_FORBID_UNSAFE_INNER_RE = re.compile(r"#!\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]")
-
-
 def _exercise_module_forbids_unsafe(
     crate_dir: pathlib.Path,
     rs_file: pathlib.Path,
-    prod_masked: str,
-    lib_prod_cache: Dict[pathlib.Path, str],
+    file_sym_idx: RustSymbolIndex,
+    lib_sym_cache: Dict[pathlib.Path, Optional[RustSymbolIndex]],
 ) -> bool:
     """Return True if an `exercises/` Rust file is protected by `forbid(unsafe_code)`
     either via `#![forbid(unsafe_code)]` in the file or crate root, or via
     `#[forbid(unsafe_code)]` attached to its `mod <stem>;` declaration in `src/lib.rs`."""
-    if _FORBID_UNSAFE_INNER_RE.search(prod_masked):
+    if file_sym_idx.crate_attrs.forbid_unsafe_code:
         return True
-    lib_prod = lib_prod_cache.get(crate_dir)
-    if lib_prod is None:
+    if crate_dir not in lib_sym_cache:
         lib_rs = crate_dir / "src" / "lib.rs"
-        if lib_rs.is_file():
-            lib_raw = snapshot_read_text(lib_rs)
-            lib_prod = _mask_cfg_test_using_audit(
-                lib_raw, _mask_rust_strings_and_comments(lib_raw)
-            )
-        else:
-            lib_prod = ""
-        lib_prod_cache[crate_dir] = lib_prod
-    if not lib_prod:
+        lib_sym_cache[crate_dir] = get_rust_symbol_index(lib_rs) if lib_rs.is_file() else None
+    lib_idx = lib_sym_cache[crate_dir]
+    if lib_idx is None:
         return False
-    if _FORBID_UNSAFE_INNER_RE.search(lib_prod):
+    if lib_idx.crate_attrs.forbid_unsafe_code:
         return True
     try:
         rel_src = rs_file.relative_to(crate_dir / "src")
@@ -2187,12 +2149,10 @@ def _exercise_module_forbids_unsafe(
     mod_stem = rel_src.parts[0].removesuffix(".rs")
     if mod_stem == "lib":
         return False
-    mod_re = re.compile(
-        rf"(?:#\s*\[\s*forbid\s*\(\s*unsafe_code\s*\)\s*\]\s*"
-        rf"(?:#\s*\[[^\]]*\]\s*)*)"
-        rf"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+{re.escape(mod_stem)}\s*;"
+    return any(
+        mod.name == mod_stem and mod.forbids_unsafe and not mod.is_inline and not mod.in_cfg_test
+        for mod in lib_idx.mods
     )
-    return bool(mod_re.search(lib_prod))
 
 
 def verify_stack_buf_and_zeroization_guardrails(
@@ -2207,7 +2167,7 @@ def verify_stack_buf_and_zeroization_guardrails(
     3. Non-test code outside `stack-buf-primitives` must not define duplicate `struct StackBuf`;
        reuse `stack_buf_primitives::FixedBuf` instead.
     """
-    lib_prod_cache: Dict[pathlib.Path, str] = {}
+    lib_sym_cache: Dict[pathlib.Path, Optional[RustSymbolIndex]] = {}
     for workspace_name in ("examples", "exercises"):
         workspace_dir = repo_root / workspace_name
         if not workspace_dir.is_dir():
@@ -2225,20 +2185,21 @@ def verify_stack_buf_and_zeroization_guardrails(
                     if SECURITY_DRIFT_LINT_ALLOW_FILE_RE.search(raw):
                         continue
                     filtered = _strip_rust_file_exemptions(raw)
+                    sym_idx = symbol_index_via_audit(filtered)
                     masked = _mask_rust_strings_and_comments(filtered)
                     prod_masked = _mask_cfg_test_using_audit(filtered, masked)
 
-                    if crate_dir.name != "stack-buf-primitives" and "StackBuf" in prod_masked:
-                        for sm in _DUPLICATE_STACK_BUF_RE.finditer(prod_masked):
-                            line_no = filtered.count("\n", 0, sm.start()) + 1
-                            errors.append(
-                                f"{rel_posix}:{line_no}: stack-buf-duplication lint: duplicate "
-                                "`struct StackBuf` definition outside `examples/stack-buf-primitives`; "
-                                "reuse `stack_buf_primitives::FixedBuf` instead"
-                            )
+                    if crate_dir.name != "stack-buf-primitives":
+                        for st in sym_idx.structs:
+                            if st.name == "StackBuf" and not st.in_cfg_test:
+                                errors.append(
+                                    f"{rel_posix}:{st.start_line}: stack-buf-duplication lint: duplicate "
+                                    "`struct StackBuf` definition outside `examples/stack-buf-primitives`; "
+                                    "reuse `stack_buf_primitives::FixedBuf` instead"
+                                )
 
                     if workspace_name == "exercises" and _exercise_module_forbids_unsafe(
-                        crate_dir, rs_file, prod_masked, lib_prod_cache
+                        crate_dir, rs_file, sym_idx, lib_sym_cache
                     ):
                         continue
 
@@ -2347,13 +2308,14 @@ def verify_level12_verification_no_production_expect(
         )
 
 
-_LEVEL03_CLI_DUP_FILTER_FN_RE = re.compile(
-    r"\bfn\s+filter_lines_bounded\b"
+_TTL_STORE_DUP_HMAC_FNS: frozenset[str] = frozenset(
+    {
+        "init_hmac_sha256",
+        "finalize_hmac_digest",
+        "compute_hs256_mac_length_prefixed",
+        "compute_hs256_mac_framed",
+    }
 )
-_TTL_STORE_DUP_HMAC_FN_RE = re.compile(
-    r"\bfn\s+(init_hmac_sha256|finalize_hmac_digest|compute_hs256_mac_length_prefixed|compute_hs256_mac_framed)\b"
-)
-_DUP_ED25519_CANONICAL_FN_RE = re.compile(r"\bfn\s+is_canonical_ed25519_y\b")
 
 
 def verify_shared_primitive_deduplication(
@@ -2371,33 +2333,34 @@ def verify_shared_primitive_deduplication(
     3. Workspace files outside `examples/token-primitives/` must reuse
        `token_primitives::CanonicalEd25519Key` rather than duplicating `fn is_canonical_ed25519_y`.
     """
-    prod_masked = _mask_cfg_test_using_audit(filtered_raw, masked_code)
+    del masked_code
+    sym_idx = symbol_index_via_audit(filtered_raw)
+    prod_fns = [fn for fn in sym_idx.functions if not fn.in_cfg_test]
     if rel_posix == "examples/level-03-cli/src/main.rs":
-        for m in _LEVEL03_CLI_DUP_FILTER_FN_RE.finditer(prod_masked):
-            line_no = filtered_raw.count("\n", 0, m.start()) + 1
-            errors.append(
-                f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
-                "`examples/level-03-cli/src/main.rs` must not define a local "
-                "`fn filter_lines_bounded`; delegate to `level_03_core_lib::filter_lines_bounded`"
-            )
+        for fn in prod_fns:
+            if fn.name == "filter_lines_bounded":
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                    "`examples/level-03-cli/src/main.rs` must not define a local "
+                    "`fn filter_lines_bounded`; delegate to `level_03_core_lib::filter_lines_bounded`"
+                )
     elif rel_posix.startswith("examples/ttl-store/src/"):
-        for m in _TTL_STORE_DUP_HMAC_FN_RE.finditer(prod_masked):
-            line_no = filtered_raw.count("\n", 0, m.start()) + 1
-            fn_name = m.group(1)
-            errors.append(
-                f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
-                f"`examples/ttl-store` must not duplicate `fn {fn_name}`; "
-                "delegate to `secret_primitives::hmac_framing` instead"
-            )
+        for fn in prod_fns:
+            if fn.name in _TTL_STORE_DUP_HMAC_FNS:
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                    f"`examples/ttl-store` must not duplicate `fn {fn.name}`; "
+                    "delegate to `secret_primitives::hmac_framing` instead"
+                )
 
     if not rel_posix.startswith("examples/token-primitives/"):
-        for m in _DUP_ED25519_CANONICAL_FN_RE.finditer(prod_masked):
-            line_no = filtered_raw.count("\n", 0, m.start()) + 1
-            errors.append(
-                f"{rel_posix}:{line_no}: shared-primitive-dedup lint: "
-                "duplicated `fn is_canonical_ed25519_y` outside `examples/token-primitives/`; "
-                "reuse `token_primitives::CanonicalEd25519Key` instead"
-            )
+        for fn in prod_fns:
+            if fn.name == "is_canonical_ed25519_y":
+                errors.append(
+                    f"{rel_posix}:{fn.start_line}: shared-primitive-dedup lint: "
+                    "duplicated `fn is_canonical_ed25519_y` outside `examples/token-primitives/`; "
+                    "reuse `token_primitives::CanonicalEd25519Key` instead"
+                )
 
 
 def verify_canonical_encoder_no_panics(
@@ -2428,10 +2391,6 @@ def verify_canonical_encoder_no_panics(
                 "via `Result` instead of panicking"
             )
 
-
-_DURABLE_PERSISTENT_STRUCT_RE = re.compile(
-    r"\b(?:pub(?:\s*\([^)]*\))?\s+)?struct\s+((?:Durable|Persistent)[A-Za-z0-9_]*)\b"
-)
 
 _DURABLE_DTO_NAME_RE = re.compile(
     r"(?:State|Record|Snapshot|Entry|Header|Config|Metadata|Dto|Schema|Message|Payload|Event|Frame|Manifest|Spec)$"
@@ -2502,22 +2461,25 @@ def verify_durable_persistent_honesty(
         raw = snapshot_read_text(rs_file)
         if _DURABLE_OPT_IN_RE.search(raw):
             continue
+        sym_idx = symbol_index_via_audit(raw)
+        durable_structs = [
+            st
+            for st in sym_idx.structs
+            if not st.in_cfg_test and st.name.startswith(("Durable", "Persistent"))
+        ]
+        if not durable_structs:
+            continue
         masked = lex_rust2024_via_audit(raw).masked_code
         prod_masked = _mask_cfg_test_using_audit(raw, masked)
-        matches = list(_DURABLE_PERSISTENT_STRUCT_RE.finditer(prod_masked))
-        if not matches:
-            continue
         has_disk = bool(_DISK_PERSISTENCE_PRIMITIVE_RE.search(prod_masked)) or _crate_has_disk_persistence(rs_file)
         if has_disk:
             continue
         rel_posix = rel.as_posix()
-        for m in matches:
-            struct_name = m.group(1)
-            if _DURABLE_DTO_NAME_RE.search(struct_name):
+        for st in durable_structs:
+            if _DURABLE_DTO_NAME_RE.search(st.name):
                 continue
-            line_no = raw.count("\n", 0, m.start()) + 1
             errors.append(
-                f"{rel_posix}:{line_no}: durable-naming-honesty lint: `struct {struct_name}` "
+                f"{rel_posix}:{st.start_line}: durable-naming-honesty lint: `struct {st.name}` "
                 "claims durability/persistence without real disk persistence primitives "
                 "(`sync_all`, `fsync`, `OpenOptions`, `std::fs`, `tokio::fs`, `libsql`, `sqlx`, `redb`); "
                 "implement real disk persistence, rename as an in-memory store, or annotate as a DTO "

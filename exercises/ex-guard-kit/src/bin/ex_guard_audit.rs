@@ -9,6 +9,8 @@
 mod ndjson;
 #[path = "ex_guard_audit/render.rs"]
 mod render;
+#[path = "ex_guard_audit/render_symbol_index.rs"]
+mod render_symbol_index;
 use render::*;
 
 use std::collections::{HashMap, HashSet};
@@ -20,13 +22,14 @@ use std::process::ExitCode;
 use ex_guard_kit::json_mini::{JsonValue, parse_json, push_json_str};
 use ex_guard_kit::{
     CrateTypestateContext, ExerciseInspection, ParsedSource, RustLexExport, SecurityAuditFinding,
-    VerifierAuditKind, audit_app_state_and_order_by, audit_auth_extractor_encapsulation,
-    audit_blocking_in_async, audit_constant_time_helpers, audit_filtered_verifiers,
-    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
-    audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
+    SymbolIndex, VerifierAuditKind, audit_app_state_and_order_by,
+    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_constant_time_helpers,
+    audit_filtered_verifiers, audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard,
+    audit_jwt_claims, audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
     audit_safety_comments_for_parsed, audit_session_auth_drift, audit_stack_buf_zeroize,
     audit_token_issuer_secret, audit_ttl_store_hygiene, audit_typestate_builder_option,
-    audit_typestate_with_context, inspect_exercise_ast, lex_rust2024_for_export,
+    audit_typestate_with_context, extract_symbol_index, inspect_exercise_ast,
+    lex_rust2024_for_export,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -123,6 +126,7 @@ struct BatchItemOutput<'a> {
     findings: Vec<JsonFinding<'a>>,
     exercise_inspect: Option<ExerciseInspection>,
     lex: Option<RustLexExport>,
+    symbol_index: Option<SymbolIndex>,
 }
 
 fn parse_lenient_for_ast(raw_src: &str) -> Result<(String, usize, ParsedSource), String> {
@@ -250,26 +254,30 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             None
         };
 
-        let needs_ast = want("typestate")
-            || want("typestate_context")
-            || want("jwt")
-            || want("ct_helpers")
-            || want("auth_extractor")
-            || want("session_auth")
-            || want("provenance")
-            || want("from_request_parts")
-            || want("blocking_in_async")
-            || want("typestate_builder_option")
-            || want("token_issuer_secret")
-            || want("invariant_zeroize_guard")
-            || want("app_state_and_order_by")
-            || want("primitive_policy_enums")
-            || want("ttl_store_hygiene")
-            || want("prod_panics")
-            || want("stack_buf_zeroize")
-            || want("exercise_inspect")
-            || want("safety")
-            || want("verifier")
+        const AST_CHECKS: &[&str] = &[
+            "typestate",
+            "typestate_context",
+            "jwt",
+            "ct_helpers",
+            "auth_extractor",
+            "session_auth",
+            "provenance",
+            "from_request_parts",
+            "blocking_in_async",
+            "typestate_builder_option",
+            "token_issuer_secret",
+            "invariant_zeroize_guard",
+            "app_state_and_order_by",
+            "primitive_policy_enums",
+            "ttl_store_hygiene",
+            "prod_panics",
+            "stack_buf_zeroize",
+            "exercise_inspect",
+            "symbol_index",
+            "safety",
+            "verifier",
+        ];
+        let needs_ast = checks.iter().any(|c| AST_CHECKS.contains(c))
             || crate_id.is_some_and(|cid| crates_needing_typestate.contains(cid));
 
         let parsed = if needs_ast {
@@ -323,6 +331,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                 }],
                 exercise_inspect: None,
                 lex: None,
+                symbol_index: None,
             });
             continue;
         }
@@ -330,6 +339,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
         let want = |name: &str| item.checks.contains(&name);
         let mut findings = Vec::new();
         let mut exercise_out = None;
+        let mut symbol_index_out = None;
 
         if let Some(parse_res) = item.parsed {
             match parse_res {
@@ -405,53 +415,31 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             });
                         }
                     }
-                    if want("jwt") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_jwt_claims(&parsed),
-                        );
-                    }
-                    if want("ct_helpers") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_constant_time_helpers(&parsed),
-                        );
-                    }
-                    if want("auth_extractor") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_auth_extractor_encapsulation(&parsed),
-                        );
-                    }
-                    if want("session_auth") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_session_auth_drift(&parsed),
-                        );
-                    }
-                    if want("provenance") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_provenance_structs(&parsed),
-                        );
-                    }
-                    if want("from_request_parts") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_from_request_parts_raw_headers(&parsed),
-                        );
+                    type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
+                    const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
+                        ("jwt", audit_jwt_claims),
+                        ("ct_helpers", audit_constant_time_helpers),
+                        ("auth_extractor", audit_auth_extractor_encapsulation),
+                        ("session_auth", audit_session_auth_drift),
+                        ("provenance", audit_provenance_structs),
+                        ("from_request_parts", audit_from_request_parts_raw_headers),
+                        ("typestate_builder_option", audit_typestate_builder_option),
+                        ("token_issuer_secret", audit_token_issuer_secret),
+                        ("app_state_and_order_by", audit_app_state_and_order_by),
+                        ("primitive_policy_enums", audit_primitive_policy_enums),
+                        ("ttl_store_hygiene", audit_ttl_store_hygiene),
+                        ("prod_panics", audit_prod_panics),
+                        ("stack_buf_zeroize", audit_stack_buf_zeroize),
+                    ];
+                    for &(check_name, audit_fn) in SIMPLE_SECURITY_AUDITS {
+                        if want(check_name) {
+                            push_security_findings(
+                                &mut findings,
+                                id,
+                                line_offset,
+                                audit_fn(&parsed),
+                            );
+                        }
                     }
                     if want("blocking_in_async") {
                         push_security_findings(
@@ -461,68 +449,12 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             audit_blocking_in_async(&parsed, item.skip_cfg_test),
                         );
                     }
-                    if want("typestate_builder_option") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_typestate_builder_option(&parsed),
-                        );
-                    }
-                    if want("token_issuer_secret") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_token_issuer_secret(&parsed),
-                        );
-                    }
                     if want("invariant_zeroize_guard") {
                         push_security_findings(
                             &mut findings,
                             id,
                             line_offset,
                             audit_invariant_zeroize_guard(&parsed, item.skip_cfg_test),
-                        );
-                    }
-                    if want("app_state_and_order_by") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_app_state_and_order_by(&parsed),
-                        );
-                    }
-                    if want("primitive_policy_enums") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_primitive_policy_enums(&parsed),
-                        );
-                    }
-                    if want("ttl_store_hygiene") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_ttl_store_hygiene(&parsed),
-                        );
-                    }
-                    if want("prod_panics") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_prod_panics(&parsed),
-                        );
-                    }
-                    if want("stack_buf_zeroize") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_stack_buf_zeroize(&parsed),
                         );
                     }
                     if want("exercise_inspect") {
@@ -544,6 +476,9 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                             }
                         }
                         exercise_out = Some(insp);
+                    }
+                    if want("symbol_index") {
+                        symbol_index_out = Some(extract_symbol_index(&parsed, line_offset));
                     }
                 }
                 Err(err) => {
@@ -572,6 +507,9 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
                     if want("exercise_inspect") {
                         exercise_out = Some(ExerciseInspection::default());
                     }
+                    if want("symbol_index") {
+                        symbol_index_out = Some(SymbolIndex::default());
+                    }
                 }
             }
         }
@@ -582,6 +520,7 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             findings,
             exercise_inspect: exercise_out,
             lex: item.lex_out,
+            symbol_index: symbol_index_out,
         });
     }
 

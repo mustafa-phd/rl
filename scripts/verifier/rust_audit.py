@@ -15,7 +15,7 @@ import os
 import pathlib
 import subprocess
 import weakref
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from verifier.snapshot import (
     RepoSnapshot,
@@ -58,6 +58,216 @@ class RustLexResult:
     literal_spans: Tuple[Tuple[int, int], ...]
     attr_spans: Tuple[Tuple[int, int], ...]
     line_ranges: Tuple[Tuple[int, int], ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class RustCrateAttrs:
+    """Crate-level inner attributes (`#![...]`) extracted from `syn` 2 AST."""
+
+    forbid_unsafe_code: bool = False
+    cfg_attr_forbid_unsafe_code: Tuple[str, ...] = ()
+    no_std: bool = False
+    cfg_attr_no_std: bool = False
+    forbid: Tuple[str, ...] = ()
+    deny: Tuple[str, ...] = ()
+    allow: Tuple[str, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class RustFnSymbol:
+    """Function or method (`fn`) AST fact extracted by `ex-guard-audit`."""
+
+    name: str
+    kind: str
+    owner: Optional[str]
+    in_trait_impl: bool
+    visibility: str
+    start_line: int
+    end_line: int
+    is_unsafe: bool
+    is_async: bool
+    is_const: bool
+    is_extern: bool
+    abi: Optional[str]
+    has_body: bool
+    is_empty_body: bool
+    has_todo_or_unimplemented: bool
+    is_stub_body: bool
+    has_hrtb: bool
+    generics: Tuple[str, ...]
+    is_test: bool
+    is_proc_macro: bool
+    is_deprecated: bool
+    has_target_feature: bool
+    has_deny_improper_ctypes: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustStructField:
+    """Named or tuple struct field fact."""
+
+    name: Optional[str]
+    visibility: str
+    ty: str
+
+
+@dataclasses.dataclass(frozen=True)
+class RustStructSymbol:
+    """Struct declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    kind: str
+    fields: Tuple[RustStructField, ...]
+    derives: Tuple[str, ...]
+    serde_attrs: Tuple[str, ...]
+    reprs: Tuple[str, ...]
+    is_non_exhaustive: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustEnumSymbol:
+    """Enum declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    variants: Tuple[str, ...]
+    is_non_exhaustive: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustTraitSymbol:
+    """Trait declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    is_unsafe: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustImplSymbol:
+    """`impl` block AST fact."""
+
+    self_ty: str
+    trait_name: Optional[str]
+    is_unsafe: bool
+    start_line: int
+    end_line: int
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustTypeAliasSymbol:
+    """`type` alias AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+    in_trait_or_trait_impl: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustConstSymbol:
+    """`const` or `static` item AST fact."""
+
+    name: str
+    kind: str
+    visibility: str
+    ty: str
+    expr: str
+    start_line: int
+    end_line: int
+    is_deprecated: bool
+    has_global_allocator: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+    in_trait_or_trait_impl: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustModSymbol:
+    """`mod` declaration AST fact."""
+
+    name: str
+    visibility: str
+    start_line: int
+    end_line: int
+    is_inline: bool
+    forbids_unsafe: bool
+    path_attr: Optional[str]
+    has_cfg_not_test: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustUseSymbol:
+    """`use` import AST fact."""
+
+    visibility: str
+    start_line: int
+    end_line: int
+    tree: str
+    imported_names: Tuple[str, ...]
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustMacroSymbol:
+    """`macro_rules!` definition AST fact."""
+
+    name: str
+    start_line: int
+    end_line: int
+    is_exported: bool
+    is_deprecated: bool
+    in_cfg_test: bool
+    in_fn_body: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class RustSymbolIndex:
+    """Structured `syn` 2 AST symbol and attribute index for a single Rust file or snippet."""
+
+    parse_ok: bool = False
+    crate_attrs: RustCrateAttrs = RustCrateAttrs()
+    functions: Tuple[RustFnSymbol, ...] = ()
+    structs: Tuple[RustStructSymbol, ...] = ()
+    enums: Tuple[RustEnumSymbol, ...] = ()
+    traits: Tuple[RustTraitSymbol, ...] = ()
+    impls: Tuple[RustImplSymbol, ...] = ()
+    type_aliases: Tuple[RustTypeAliasSymbol, ...] = ()
+    consts: Tuple[RustConstSymbol, ...] = ()
+    mods: Tuple[RustModSymbol, ...] = ()
+    uses: Tuple[RustUseSymbol, ...] = ()
+    macros: Tuple[RustMacroSymbol, ...] = ()
+
+
+_EMPTY_SYMBOL_INDEX = RustSymbolIndex()
 
 
 def compute_line_ranges(code: str) -> Tuple[Tuple[int, int], ...]:
@@ -426,6 +636,244 @@ def _decode_lex_result(code: str, raw_lex: Mapping[str, object]) -> RustLexResul
     )
 
 
+def _str_tuple(val: object) -> Tuple[str, ...]:
+    if not isinstance(val, list):
+        return ()
+    return tuple(str(x) for x in val if isinstance(x, str))
+
+
+def _opt_str(val: object) -> Optional[str]:
+    return str(val) if isinstance(val, str) else None
+
+
+def _decode_symbol_index(raw: Mapping[str, object]) -> RustSymbolIndex:
+    raw_ca = raw.get("crate_attrs")
+    if isinstance(raw_ca, dict):
+        crate_attrs = RustCrateAttrs(
+            forbid_unsafe_code=bool(raw_ca.get("forbid_unsafe_code", False)),
+            cfg_attr_forbid_unsafe_code=_str_tuple(raw_ca.get("cfg_attr_forbid_unsafe_code")),
+            no_std=bool(raw_ca.get("no_std", False)),
+            cfg_attr_no_std=bool(raw_ca.get("cfg_attr_no_std", False)),
+            forbid=_str_tuple(raw_ca.get("forbid")),
+            deny=_str_tuple(raw_ca.get("deny")),
+            allow=_str_tuple(raw_ca.get("allow")),
+        )
+    else:
+        crate_attrs = RustCrateAttrs()
+
+    functions: List[RustFnSymbol] = []
+    for entry in raw.get("functions", []) if isinstance(raw.get("functions"), list) else ():
+        if isinstance(entry, dict):
+            functions.append(
+                RustFnSymbol(
+                    name=str(entry.get("name", "")),
+                    kind=str(entry.get("kind", "free")),
+                    owner=_opt_str(entry.get("owner")),
+                    in_trait_impl=bool(entry.get("in_trait_impl", False)),
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    is_unsafe=bool(entry.get("is_unsafe", False)),
+                    is_async=bool(entry.get("is_async", False)),
+                    is_const=bool(entry.get("is_const", False)),
+                    is_extern=bool(entry.get("is_extern", False)),
+                    abi=_opt_str(entry.get("abi")),
+                    has_body=bool(entry.get("has_body", False)),
+                    is_empty_body=bool(entry.get("is_empty_body", False)),
+                    has_todo_or_unimplemented=bool(entry.get("has_todo_or_unimplemented", False)),
+                    is_stub_body=bool(entry.get("is_stub_body", False)),
+                    has_hrtb=bool(entry.get("has_hrtb", False)),
+                    generics=_str_tuple(entry.get("generics")),
+                    is_test=bool(entry.get("is_test", False)),
+                    is_proc_macro=bool(entry.get("is_proc_macro", False)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    has_target_feature=bool(entry.get("has_target_feature", False)),
+                    has_deny_improper_ctypes=bool(entry.get("has_deny_improper_ctypes", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    structs: List[RustStructSymbol] = []
+    for entry in raw.get("structs", []) if isinstance(raw.get("structs"), list) else ():
+        if isinstance(entry, dict):
+            raw_fields = entry.get("fields", [])
+            fields = tuple(
+                RustStructField(
+                    name=_opt_str(f.get("name")),
+                    visibility=str(f.get("visibility", "private")),
+                    ty=str(f.get("ty", "")),
+                )
+                for f in (raw_fields if isinstance(raw_fields, list) else ())
+                if isinstance(f, dict)
+            )
+            structs.append(
+                RustStructSymbol(
+                    name=str(entry.get("name", "")),
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    kind=str(entry.get("kind", "unit")),
+                    fields=fields,
+                    derives=_str_tuple(entry.get("derives")),
+                    serde_attrs=_str_tuple(entry.get("serde_attrs")),
+                    reprs=_str_tuple(entry.get("reprs")),
+                    is_non_exhaustive=bool(entry.get("is_non_exhaustive", False)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    enums: List[RustEnumSymbol] = []
+    for entry in raw.get("enums", []) if isinstance(raw.get("enums"), list) else ():
+        if isinstance(entry, dict):
+            enums.append(
+                RustEnumSymbol(
+                    name=str(entry.get("name", "")),
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    variants=_str_tuple(entry.get("variants")),
+                    is_non_exhaustive=bool(entry.get("is_non_exhaustive", False)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    traits: List[RustTraitSymbol] = []
+    for entry in raw.get("traits", []) if isinstance(raw.get("traits"), list) else ():
+        if isinstance(entry, dict):
+            traits.append(
+                RustTraitSymbol(
+                    name=str(entry.get("name", "")),
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    is_unsafe=bool(entry.get("is_unsafe", False)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    impls: List[RustImplSymbol] = []
+    for entry in raw.get("impls", []) if isinstance(raw.get("impls"), list) else ():
+        if isinstance(entry, dict):
+            impls.append(
+                RustImplSymbol(
+                    self_ty=str(entry.get("self_ty", "")),
+                    trait_name=_opt_str(entry.get("trait_name")),
+                    is_unsafe=bool(entry.get("is_unsafe", False)),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    type_aliases: List[RustTypeAliasSymbol] = []
+    for entry in raw.get("type_aliases", []) if isinstance(raw.get("type_aliases"), list) else ():
+        if isinstance(entry, dict):
+            type_aliases.append(
+                RustTypeAliasSymbol(
+                    name=str(entry.get("name", "")),
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                    in_trait_or_trait_impl=bool(entry.get("in_trait_or_trait_impl", False)),
+                )
+            )
+
+    consts: List[RustConstSymbol] = []
+    for entry in raw.get("consts", []) if isinstance(raw.get("consts"), list) else ():
+        if isinstance(entry, dict):
+            consts.append(
+                RustConstSymbol(
+                    name=str(entry.get("name", "")),
+                    kind=str(entry.get("kind", "const")),
+                    visibility=str(entry.get("visibility", "private")),
+                    ty=str(entry.get("ty", "")),
+                    expr=str(entry.get("expr", "")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    has_global_allocator=bool(entry.get("has_global_allocator", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                    in_trait_or_trait_impl=bool(entry.get("in_trait_or_trait_impl", False)),
+                )
+            )
+
+    mods: List[RustModSymbol] = []
+    for entry in raw.get("mods", []) if isinstance(raw.get("mods"), list) else ():
+        if isinstance(entry, dict):
+            mods.append(
+                RustModSymbol(
+                    name=str(entry.get("name", "")),
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    is_inline=bool(entry.get("is_inline", False)),
+                    forbids_unsafe=bool(entry.get("forbids_unsafe", False)),
+                    path_attr=_opt_str(entry.get("path_attr")),
+                    has_cfg_not_test=bool(entry.get("has_cfg_not_test", False)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    uses: List[RustUseSymbol] = []
+    for entry in raw.get("uses", []) if isinstance(raw.get("uses"), list) else ():
+        if isinstance(entry, dict):
+            uses.append(
+                RustUseSymbol(
+                    visibility=str(entry.get("visibility", "private")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    tree=str(entry.get("tree", "")),
+                    imported_names=_str_tuple(entry.get("imported_names")),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    macros: List[RustMacroSymbol] = []
+    for entry in raw.get("macros", []) if isinstance(raw.get("macros"), list) else ():
+        if isinstance(entry, dict):
+            macros.append(
+                RustMacroSymbol(
+                    name=str(entry.get("name", "")),
+                    start_line=int(entry.get("start_line", 1)),
+                    end_line=int(entry.get("end_line", 1)),
+                    is_exported=bool(entry.get("is_exported", False)),
+                    is_deprecated=bool(entry.get("is_deprecated", False)),
+                    in_cfg_test=bool(entry.get("in_cfg_test", False)),
+                    in_fn_body=bool(entry.get("in_fn_body", False)),
+                )
+            )
+
+    return RustSymbolIndex(
+        parse_ok=bool(raw.get("parse_ok", False)),
+        crate_attrs=crate_attrs,
+        functions=tuple(functions),
+        structs=tuple(structs),
+        enums=tuple(enums),
+        traits=tuple(traits),
+        impls=tuple(impls),
+        type_aliases=tuple(type_aliases),
+        consts=tuple(consts),
+        mods=tuple(mods),
+        uses=tuple(uses),
+        macros=tuple(macros),
+    )
+
+
 def _canonical_cache_key(code: str) -> str:
     """Normalize trailing newlines so `block.body` and `block.body + '\\n'` share cache entries."""
     return code.rstrip("\r\n")
@@ -506,6 +954,9 @@ _SNAPSHOT_LEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, RustLexR
 _SNAPSHOT_EXERCISE_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, Dict[str, object]]]" = (
     weakref.WeakKeyDictionary()
 )
+_SNAPSHOT_SYMBOL_INDEX_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[str, RustSymbolIndex]]" = (
+    weakref.WeakKeyDictionary()
+)
 _SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tuple[str, bool, bool, bool, Optional[str]], List[Dict[str, object]]]]" = (
     weakref.WeakKeyDictionary()
 )
@@ -513,6 +964,7 @@ _SNAPSHOT_AST_FINDINGS_CACHE: "weakref.WeakKeyDictionary[RepoSnapshot, Dict[Tupl
 _RS_BATCH_CHECKS: Tuple[str, ...] = (
     "lex",
     "exercise_inspect",
+    "symbol_index",
     "safety",
     "verifier",
     "typestate",
@@ -572,6 +1024,7 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
         return
     lex_by_text: Dict[str, RustLexResult] = {}
     insp_by_text: Dict[str, Dict[str, object]] = {}
+    sym_by_text: Dict[str, RustSymbolIndex] = {}
     sec_by_key = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
     requests: List[Dict[str, object]] = []
     seen_entries: Dict[Tuple[str, Optional[str]], Tuple[str, str]] = {}
@@ -615,12 +1068,16 @@ def _ensure_snapshot_rs_batch(snap: RepoSnapshot) -> None:
             raw_insp = item.get("exercise_inspect")
             if isinstance(raw_insp, dict):
                 insp_by_text.setdefault(canon, raw_insp)
+            raw_sym = item.get("symbol_index")
+            if isinstance(raw_sym, dict):
+                sym_by_text.setdefault(canon, _decode_symbol_index(raw_sym))
             raw_findings = item.get("findings", [])
             findings_list = [f for f in raw_findings if isinstance(f, dict)]
             sec_by_key[(canon, False, True, True, cid)] = findings_list
             sec_by_key.setdefault((canon, False, True, True, None), findings_list)
     _SNAPSHOT_LEX_CACHE[snap] = lex_by_text
     _SNAPSHOT_EXERCISE_CACHE[snap] = insp_by_text
+    _SNAPSHOT_SYMBOL_INDEX_CACHE[snap] = sym_by_text
 
 
 def prewarm_snapshot_snippets(
@@ -633,9 +1090,10 @@ def prewarm_snapshot_snippets(
     _ensure_snapshot_rs_batch(snap)
     lex_cache = _SNAPSHOT_LEX_CACHE[snap]
     insp_cache = _SNAPSHOT_EXERCISE_CACHE[snap]
+    sym_cache = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap]
     sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.setdefault(snap, {})
 
-    checks = ["lex", "exercise_inspect"]
+    checks = ["lex", "exercise_inspect", "symbol_index"]
     if include_security_checks:
         checks.extend(_SNIPPET_SECURITY_CHECKS)
 
@@ -647,8 +1105,11 @@ def prewarm_snapshot_snippets(
         canon = _canonical_cache_key(snip)
         if not canon or canon in seen:
             continue
-        if canon in lex_cache and canon in insp_cache and (
-            not include_security_checks or (canon, True, True, False, None) in sec_cache
+        if (
+            canon in lex_cache
+            and canon in insp_cache
+            and canon in sym_cache
+            and (not include_security_checks or (canon, True, True, False, None) in sec_cache)
         ):
             continue
         req_id = f"snip:{len(requests)}"
@@ -683,6 +1144,9 @@ def prewarm_snapshot_snippets(
         raw_insp = item.get("exercise_inspect")
         if isinstance(raw_insp, dict):
             insp_cache[canon] = raw_insp
+        raw_sym = item.get("symbol_index")
+        if isinstance(raw_sym, dict):
+            sym_cache[canon] = _decode_symbol_index(raw_sym)
         if include_security_checks:
             raw_findings = item.get("findings", [])
             sec_cache[(canon, True, True, False, None)] = [
@@ -777,6 +1241,49 @@ def inspect_exercise_via_audit(code: str) -> Dict[str, object]:
         _SNAPSHOT_EXERCISE_CACHE[snap][canon] = res
         return res
     return _inspect_exercise_standalone(code)
+
+
+@functools.lru_cache(maxsize=2048)
+def _symbol_index_standalone(code: str) -> RustSymbolIndex:
+    results = run_ex_guard_audit_batch(
+        [{"id": "sym:0", "source": code, "checks": ["symbol_index"]}]
+    )
+    item = results.get("sym:0", {})
+    raw_sym = item.get("symbol_index")
+    if isinstance(raw_sym, dict):
+        return _decode_symbol_index(raw_sym)
+    return _EMPTY_SYMBOL_INDEX
+
+
+def symbol_index_via_audit(code: str) -> RustSymbolIndex:
+    """Return the structured `syn` 2 AST `RustSymbolIndex` for `code`, reusing `RepoSnapshot` batch cache."""
+    if not code:
+        return _EMPTY_SYMBOL_INDEX
+    snap = get_active_snapshot()
+    if snap is not None:
+        _ensure_snapshot_rs_batch(snap)
+        canon = _canonical_cache_key(code)
+        cached = _SNAPSHOT_SYMBOL_INDEX_CACHE[snap].get(canon)
+        if cached is not None:
+            return cached
+        res = _symbol_index_standalone(code)
+        _SNAPSHOT_SYMBOL_INDEX_CACHE[snap][canon] = res
+        return res
+    return _symbol_index_standalone(code)
+
+
+def get_rust_symbol_index(path_or_code: Union[pathlib.Path, str]) -> RustSymbolIndex:
+    """Return the cached `RustSymbolIndex` for a Rust file path or source string."""
+    if isinstance(path_or_code, pathlib.Path):
+        snap = get_active_snapshot()
+        text = snap.read_text(path_or_code) if snap is not None else path_or_code.read_text(encoding="utf-8")
+        return symbol_index_via_audit(text)
+    return symbol_index_via_audit(path_or_code)
+
+
+def get_rust_crate_attrs(path_or_code: Union[pathlib.Path, str]) -> RustCrateAttrs:
+    """Return crate-level inner attributes (`#![...]`) for a Rust file path or source string."""
+    return get_rust_symbol_index(path_or_code).crate_attrs
 
 
 @functools.lru_cache(maxsize=2048)

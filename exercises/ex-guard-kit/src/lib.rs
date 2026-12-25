@@ -38,6 +38,7 @@ pub mod mmio_guard;
 pub mod safety;
 pub mod security_audit;
 pub mod streaming;
+pub mod symbol_index;
 pub mod typestate_audit;
 pub mod verifier_audit;
 
@@ -65,6 +66,11 @@ pub use security_audit::{
 pub use streaming::{
     ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingStats,
     StreamingViolation,
+};
+pub use symbol_index::{
+    ConstSymbol, CrateAttrs, EnumSymbol, FnSymbol, ImplSymbol, MacroSymbol, ModSymbol,
+    StructFieldSymbol, StructSymbol, SymbolIndex, TraitSymbol, TypeAliasSymbol, UseSymbol,
+    extract_symbol_index,
 };
 pub use typestate_audit::{
     CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, audit_typestate,

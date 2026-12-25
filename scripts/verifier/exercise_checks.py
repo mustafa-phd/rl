@@ -41,8 +41,10 @@ from verifier.parsers import (  # noqa: E402
 from verifier.rust_audit import (  # noqa: E402
     count_inline_cfg_test_lines_via_audit,
     get_cfg_test_spans_via_audit,
+    get_rust_symbol_index,
     inspect_exercise_via_audit,
     lex_rust2024_via_audit,
+    symbol_index_via_audit,
 )
 from verifier.snapshot import (  # noqa: E402
     RepoSnapshot,
@@ -1087,9 +1089,12 @@ def verify_ex05_module_readme_parity(
     lvl5_readme = repo_root / "level-05-web-and-databases" / "README.md"
     if not ex05_lib.is_file() or not lvl5_readme.is_file():
         return
-    lib_code = _mask_rust_strings_and_comments(snapshot_read_text(ex05_lib))
+    sym_idx = get_rust_symbol_index(ex05_lib)
     readme_text = snapshot_read_text(lvl5_readme)
-    for mod_name in EX05_PUB_MOD_RE.findall(lib_code):
+    for mod_item in sym_idx.mods:
+        if mod_item.visibility != "pub" or mod_item.in_cfg_test or mod_item.in_fn_body:
+            continue
+        mod_name = mod_item.name
         if not re.search(rf"\b{re.escape(mod_name)}\b", readme_text):
             errors.append(
                 "level-05-web-and-databases/README.md: index-parity lint: module "
@@ -1395,10 +1400,6 @@ _GENERIC_IMPL_METHOD_NAMES: FrozenSet[str] = frozenset(
 )
 
 _STRUCT_DEF_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z][A-Za-z0-9_]*)\b")
-_PUB_FN_DEF_RE = re.compile(
-    r"\bpub(?:\([^)]*\))?\s+(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([a-z_][a-z0-9_]*)\b"
-)
-_PUB_STRUCT_DEF_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+struct\s+([A-Z][A-Za-z0-9_]*)\b")
 
 
 def _extract_challenge_line_ranges(text: str) -> List[Tuple[int, int]]:
@@ -1448,13 +1449,14 @@ def _collect_drill_target_symbols(
             if repo_root is not None
             else rs_file.as_posix()
         )
-        masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
-        for m in _PUB_FN_DEF_RE.finditer(masked):
-            name = m.group(1)
-            if name not in _GENERIC_IMPL_METHOD_NAMES:
-                drill_fns[name] = rel
-        for m in _PUB_STRUCT_DEF_RE.finditer(masked):
-            drill_structs[m.group(1)] = rel
+        sym_idx = get_rust_symbol_index(rs_file)
+        for fn in sym_idx.functions:
+            if fn.visibility.startswith("pub") and not fn.in_fn_body:
+                if fn.name not in _GENERIC_IMPL_METHOD_NAMES:
+                    drill_fns[fn.name] = rel
+        for st in sym_idx.structs:
+            if st.visibility.startswith("pub") and not st.in_fn_body and st.name and st.name[0].isupper():
+                drill_structs[st.name] = rel
     return drill_fns, drill_structs
 
 
@@ -1564,8 +1566,18 @@ def verify_lesson_exercise_anti_spoilers(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: lesson challenge "
                             f"defines drill target function 'fn {fn_name}' from {drill_fns[fn_name]}"
                         )
-                    masked_body = _mask_rust_strings_and_comments(block.body)
-                    defined_structs = set(_STRUCT_DEF_RE.findall(masked_body))
+                    block_sym = symbol_index_via_audit(block.body)
+                    masked_body = lex_rust2024_via_audit(block.body).masked_code
+                    if block_sym.parse_ok:
+                        defined_structs = {
+                            st.name
+                            for st in block_sym.structs
+                            if st.name and st.name[0].isupper()
+                        }
+                        has_drop_impl = any(im.trait_name == "Drop" for im in block_sym.impls)
+                    else:
+                        defined_structs = set(_STRUCT_DEF_RE.findall(masked_body))
+                        has_drop_impl = "impl Drop for" in masked_body
                     for struct_name in sorted(defined_structs & drill_structs.keys()):
                         errors.append(
                             f"{rel_md}:{block.line_no}: anti-spoiler lint: lesson challenge "
@@ -1575,7 +1587,7 @@ def verify_lesson_exercise_anti_spoilers(
                     if (
                         has_permit_spawn_drill
                         and any(s.endswith("Permit") for s in defined_structs)
-                        and "impl Drop for" in masked_body
+                        and has_drop_impl
                         and "thread::spawn" in masked_body
                     ):
                         errors.append(
@@ -2605,10 +2617,6 @@ def verify_lesson_prose_symbol_drift(
 
 
 
-_L08_REPR_C_STRUCT_RE = re.compile(
-    r"#\[repr\([^)]*\bC\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*pub\s+struct\s+([A-Z][A-Za-z0-9_]*)\b"
-)
-
 _L08_ANTI_SPOILER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"#\[repr\(\s*align\s*\(\s*48\s*\)\s*\)\]"),
@@ -2660,30 +2668,36 @@ def verify_level08_abi_and_anti_spoilers(
     layout_rs = repo_root / "exercises" / "ex-08-perf-swar" / "src" / "layout.rs"
     if layout_rs.is_file():
         src = snapshot_read_text(layout_rs)
-        masked_src = _mask_rust_strings_and_comments(src)
+        src_lines = src.splitlines()
+        masked_src = lex_rust2024_via_audit(src).masked_code
         cfg_spans = get_cfg_test_spans_via_audit(src)
-        if cfg_spans:
-            split_idx = cfg_spans[0][0]
-            prod_src = masked_src[:split_idx]
-            test_src = masked_src[split_idx:]
-            raw_test_src = src[split_idx:]
-        else:
-            prod_src = masked_src
-            test_src = ""
-            raw_test_src = ""
+        test_src = masked_src[cfg_spans[0][0] :] if cfg_spans else ""
         rel_layout = layout_rs.relative_to(repo_root).as_posix()
+        layout_sym = get_rust_symbol_index(layout_rs)
 
-        for match in _L08_REPR_C_STRUCT_RE.finditer(prod_src):
-            struct_name = match.group(1)
-            c_abi_guard_re = re.compile(
-                rf"#\[deny\(\s*improper_ctypes_definitions\s*\)\]\s*"
-                rf"(?:#\[[^\]]*\]\s*)*"
-                rf"(?:pub\s+)?(?:unsafe\s+)?extern(\s+)fn\s+[A-Za-z_][A-Za-z0-9_]*\s*"
-                rf"\([^)]*\b{re.escape(struct_name)}\b"
-            )
+        repr_c_structs = [
+            st.name
+            for st in layout_sym.structs
+            if st.visibility == "pub"
+            and "C" in st.reprs
+            and not st.in_cfg_test
+            and not st.in_fn_body
+        ]
+        c_abi_test_fns = [
+            fn
+            for fn in layout_sym.functions
+            if fn.in_cfg_test
+            and fn.has_deny_improper_ctypes
+            and fn.is_extern
+            and fn.abi == "C"
+        ]
+        for struct_name in repr_c_structs:
+            struct_word_re = re.compile(rf"\b{re.escape(struct_name)}\b")
             has_c_abi_guard = any(
-                strip_line_comments(raw_test_src[cm.start(1) : cm.end(1)]).strip() == '"C"'
-                for cm in c_abi_guard_re.finditer(test_src)
+                struct_word_re.search(
+                    "\n".join(src_lines[max(0, fn.start_line - 1) : fn.end_line])
+                )
+                for fn in c_abi_test_fns
             )
             if not has_c_abi_guard:
                 errors.append(
@@ -2729,10 +2743,6 @@ _EMBEDDED_DRILL_SOLUTION_RE = re.compile(
 _NEGATIVE_FIXTURE_BINDING_RE = re.compile(
     r"(?:bypass|tamper|invalid|missing|wrong|decoy|spoof|private|forged|broken|bad|unsafe)",
     re.I,
-)
-
-_EX05_SRC_DRILL_HARNESS_RE = re.compile(
-    r"\bfn\s+(assert_drill_harness_self_checks|verify_drill_source_invariants)\b"
 )
 
 _RAW_DRILL_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
@@ -2786,13 +2796,12 @@ def _collect_crate_drill_metadata(
         if not drill_file.is_file():
             continue
         rel_drill = drill_file.relative_to(repo_root).as_posix()
-        raw_text = snapshot_read_text(drill_file)
-        masked = _mask_rust_strings_and_comments(raw_text)
-        if not _RAW_DRILL_FN_MAIN_RE.search(masked):
+        sym_idx = get_rust_symbol_index(drill_file)
+        if not any(fn.name == "main" and not fn.in_fn_body for fn in sym_idx.functions):
             lib_drills.add(rel_drill)
         file_syms: Set[str] = set()
-        for match in _DRILL_DEFINED_ITEM_RE.finditer(masked):
-            sym = match.group(1)
+        for item in (*sym_idx.functions, *sym_idx.structs, *sym_idx.enums, *sym_idx.traits):
+            sym = item.name
             if sym not in _DRILL_SYMBOL_IGNORED_NAMES:
                 symbols.setdefault(sym, rel_drill)
                 file_syms.add(sym)
@@ -2801,88 +2810,7 @@ def _collect_crate_drill_metadata(
 
 
 
-_SRC_TODO_FN_DECL_RE = re.compile(
-    r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
-)
-
-_SRC_DEFINED_FN_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-
 _DRILL_EXTERNAL_DRIVER_RE = re.compile(r"#\[\s*path\s*=|\bdrill_\d+::")
-
-_STUB_BODY_TODO_RE = re.compile(r"\b(?:todo|unimplemented)\s*!")
-
-
-def _extract_fn_definitions(masked_code: str) -> List[Tuple[str, str]]:
-    """Extract `(fn_name, brace_body)` for function definitions with bodies in masked Rust code.
-
-    Handles nested generics such as HRTB bounds (`fn fetch_one<T: for<'r> FromRow<'r>>(...)`).
-    """
-    results: List[Tuple[str, str]] = []
-    n = len(masked_code)
-    for m in _SRC_DEFINED_FN_RE.finditer(masked_code):
-        name = m.group(1)
-        pos = m.end()
-        while pos < n and masked_code[pos].isspace():
-            pos += 1
-        if pos < n and masked_code[pos] == "<":
-            adepth = 1
-            pos += 1
-            while pos < n and adepth > 0:
-                ch = masked_code[pos]
-                if ch == "<":
-                    adepth += 1
-                elif ch == ">" and (pos == 0 or masked_code[pos - 1] != "-"):
-                    adepth -= 1
-                pos += 1
-            while pos < n and masked_code[pos].isspace():
-                pos += 1
-        if pos >= n or masked_code[pos] != "(":
-            continue
-        pdepth = 1
-        pos += 1
-        while pos < n and pdepth > 0:
-            if masked_code[pos] == "(":
-                pdepth += 1
-            elif masked_code[pos] == ")":
-                pdepth -= 1
-            pos += 1
-        if pdepth != 0:
-            continue
-        bdepth = 0
-        brace = -1
-        while pos < n:
-            ch = masked_code[pos]
-            if ch == "[":
-                bdepth += 1
-            elif ch == "]":
-                bdepth = max(0, bdepth - 1)
-            elif bdepth == 0 and ch == ";":
-                break
-            elif bdepth == 0 and ch == "{":
-                brace = pos
-                break
-            pos += 1
-        if brace == -1:
-            continue
-        depth = 1
-        pos = brace + 1
-        while pos < n and depth > 0:
-            if masked_code[pos] == "{":
-                depth += 1
-            elif masked_code[pos] == "}":
-                depth -= 1
-            pos += 1
-        if depth == 0:
-            results.append((name, masked_code[brace:pos]))
-    return results
-
-
-def _is_stub_fn_body(masked_body: str) -> bool:
-    """Return True if a masked `{ ... }` function body is empty or uses `todo!()`/`unimplemented!()`."""
-    inner = masked_body.strip()
-    if inner.startswith("{") and inner.endswith("}"):
-        inner = inner[1:-1].strip()
-    return not inner or bool(_STUB_BODY_TODO_RE.search(inner))
 
 
 def _collect_crate_drill_functions(
@@ -2898,10 +2826,10 @@ def _collect_crate_drill_functions(
         if not drill_file.is_file():
             continue
         rel_drill = drill_file.relative_to(repo_root).as_posix()
-        masked = _mask_rust_strings_and_comments(snapshot_read_text(drill_file))
-        for fn_name, _ in _extract_fn_definitions(masked):
-            if fn_name not in _DRILL_SYMBOL_IGNORED_NAMES:
-                fns.setdefault(fn_name, rel_drill)
+        sym_idx = get_rust_symbol_index(drill_file)
+        for fn in sym_idx.functions:
+            if fn.has_body and fn.name not in _DRILL_SYMBOL_IGNORED_NAMES:
+                fns.setdefault(fn.name, rel_drill)
     return fns
 
 
@@ -2919,50 +2847,14 @@ def _collect_crate_src_todo_functions(
         if not rs_file.is_file():
             continue
         rel_src = rs_file.relative_to(repo_root).as_posix()
-        masked = _mask_rust_strings_and_comments(snapshot_read_text(rs_file))
-        n = len(masked)
-        for m in _SRC_TODO_FN_DECL_RE.finditer(masked):
-            name = m.group(1)
-            if name in _DRILL_SYMBOL_IGNORED_NAMES:
-                continue
-            pos = m.end() - 1
-            pdepth = 0
-            while pos < n:
-                if masked[pos] == "(":
-                    pdepth += 1
-                elif masked[pos] == ")":
-                    pdepth -= 1
-                    if pdepth == 0:
-                        pos += 1
-                        break
-                pos += 1
-            bdepth = 0
-            brace = -1
-            while pos < n:
-                ch = masked[pos]
-                if ch == "[":
-                    bdepth += 1
-                elif ch == "]":
-                    bdepth = max(0, bdepth - 1)
-                elif bdepth == 0 and ch == ";":
-                    break
-                elif bdepth == 0 and ch == "{":
-                    brace = pos
-                    break
-                pos += 1
-            if brace == -1:
-                continue
-            depth = 1
-            pos = brace + 1
-            while pos < n and depth > 0:
-                if masked[pos] == "{":
-                    depth += 1
-                elif masked[pos] == "}":
-                    depth -= 1
-                pos += 1
-            body = masked[brace:pos]
-            if "todo!" in body or "unimplemented!" in body:
-                todo_fns.setdefault(name, rel_src)
+        sym_idx = get_rust_symbol_index(rs_file)
+        for fn in sym_idx.functions:
+            if (
+                fn.has_body
+                and fn.has_todo_or_unimplemented
+                and fn.name not in _DRILL_SYMBOL_IGNORED_NAMES
+            ):
+                todo_fns.setdefault(fn.name, rel_src)
     return todo_fns
 
 
@@ -3045,14 +2937,18 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     f"to maintainer tests in scripts/test_verify_course.py"
                                 )
                         if crate_dir.name == "ex-05-web-db" and subdir_name == "src":
-                            for match in _EX05_SRC_DRILL_HARNESS_RE.finditer(masked_content):
-                                line_no = content.count("\n", 0, match.start()) + 1
-                                errors.append(
-                                    f"{rel_rs}:{line_no}: drill-harness-isolation lint: "
-                                    f"`fn {match.group(1)}` must not live in learner-facing "
-                                    f"`exercises/ex-05-web-db/src/`; keep drill verification "
-                                    f"under `exercises/ex-05-web-db/tests/`"
-                                )
+                            rs_sym = get_rust_symbol_index(rs_file)
+                            for fn in rs_sym.functions:
+                                if fn.name in (
+                                    "assert_drill_harness_self_checks",
+                                    "verify_drill_source_invariants",
+                                ):
+                                    errors.append(
+                                        f"{rel_rs}:{fn.start_line}: drill-harness-isolation lint: "
+                                        f"`fn {fn.name}` must not live in learner-facing "
+                                        f"`exercises/ex-05-web-db/src/`; keep drill verification "
+                                        f"under `exercises/ex-05-web-db/tests/`"
+                                    )
                         candidates = _extract_drill_string_candidates(content)
                         if crate_drill_symbols or (subdir_name == "tests" and crate_drill_fns):
                             for (
@@ -3061,7 +2957,8 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                 lit_body,
                                 binding_name,
                             ) in candidates:
-                                masked_lit = _mask_rust_strings_and_comments(lit_body)
+                                masked_lit = lex_rust2024_via_audit(lit_body).masked_code
+                                lit_sym = symbol_index_via_audit(lit_body)
                                 is_negative_binding = bool(
                                     binding_name
                                     and _NEGATIVE_FIXTURE_BINDING_RE.search(binding_name)
@@ -3076,17 +2973,16 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     and crate_drill_fns
                                     and not is_external_driver
                                 ):
-                                    fn_defs = _extract_fn_definitions(masked_lit)
                                     matched_drill_fn_defs = [
-                                        (fn_name, fn_body)
-                                        for fn_name, fn_body in fn_defs
-                                        if fn_name in crate_drill_fns
+                                        fn
+                                        for fn in lit_sym.functions
+                                        if fn.has_body and fn.name in crate_drill_fns
                                     ]
                                     non_stub_drill_fns = sorted(
                                         {
-                                            fn_name
-                                            for fn_name, fn_body in matched_drill_fn_defs
-                                            if not _is_stub_fn_body(fn_body)
+                                            fn.name
+                                            for fn in matched_drill_fn_defs
+                                            if not fn.is_stub_body
                                         }
                                     )
                                     all_drill_fns_are_stubs = bool(
@@ -3120,18 +3016,38 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     is_external_driver or all_drill_fns_are_stubs
                                 ):
                                     continue
-                                defined_syms = {
-                                    m.group(1)
-                                    for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_lit)
-                                    if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
-                                }
+                                if lit_sym.parse_ok:
+                                    defined_syms = {
+                                        item.name
+                                        for item in (
+                                            *lit_sym.functions,
+                                            *lit_sym.structs,
+                                            *lit_sym.enums,
+                                            *lit_sym.traits,
+                                        )
+                                        if item.name not in _DRILL_SYMBOL_IGNORED_NAMES
+                                    }
+                                    has_main = any(
+                                        fn.name == "main" and not fn.in_fn_body
+                                        for fn in lit_sym.functions
+                                    )
+                                    has_no_std = (
+                                        lit_sym.crate_attrs.no_std
+                                        or lit_sym.crate_attrs.cfg_attr_no_std
+                                    )
+                                else:
+                                    defined_syms = {
+                                        m.group(1)
+                                        for m in _DRILL_DEFINED_ITEM_RE.finditer(masked_lit)
+                                        if m.group(1) not in _DRILL_SYMBOL_IGNORED_NAMES
+                                    }
+                                    has_main = bool(_RAW_DRILL_FN_MAIN_RE.search(masked_lit))
+                                    has_no_std = bool(ACTIVE_NO_STD_RE.search(lit_body))
                                 matched_syms = sorted(defined_syms & crate_drill_symbols.keys())
                                 if not matched_syms:
                                     if non_stub_err is not None:
                                         errors.append(non_stub_err)
                                     continue
-                                has_main = bool(_RAW_DRILL_FN_MAIN_RE.search(masked_lit))
-                                has_no_std = bool(ACTIVE_NO_STD_RE.search(lit_body))
                                 if not has_main and subdir_name != "tests":
                                     matched_drills = {
                                         crate_drill_symbols[s] for s in matched_syms
@@ -3190,15 +3106,15 @@ def verify_embedded_drill_solutions_and_l05_anti_spoilers(
                                     binding_name
                                 ):
                                     continue
-                                masked_lit = _mask_rust_strings_and_comments(lit_body)
-                                fn_defs = _extract_fn_definitions(masked_lit)
+                                lit_sym = symbol_index_via_audit(lit_body)
                                 matched_todo_fns = sorted(
                                     {
-                                        fn_name
-                                        for fn_name, fn_body in fn_defs
-                                        if fn_name in crate_src_todo_fns
-                                        and fn_name not in _DRILL_SYMBOL_IGNORED_NAMES
-                                        and not _is_stub_fn_body(fn_body)
+                                        fn.name
+                                        for fn in lit_sym.functions
+                                        if fn.has_body
+                                        and fn.name in crate_src_todo_fns
+                                        and fn.name not in _DRILL_SYMBOL_IGNORED_NAMES
+                                        and not fn.is_stub_body
                                     }
                                 )
                                 if not matched_todo_fns:
@@ -3979,10 +3895,6 @@ def verify_exercise_drills(
 
 _FORBIDDEN_BODY_COMPACT_RE = re.compile(r"\bbody_compact\b")
 
-_FORBIDDEN_RAW_COMMENT_STRIPPER_RE = re.compile(
-    r"\bfn\s+(strip_rust_comments|strip_comments|strip_line_comments|enum_decl_has_variants)\b"
-)
-
 _VERIFIER_AUDIT_CALL_RE = re.compile(r"\baudit_parsed_verifiers\b")
 
 _DRILL_SUITE_GUARD_CALL_RE = re.compile(r"\.\s*(with_source_guard|with_parsed_guard)\s*\(")
@@ -4018,8 +3930,6 @@ _FORBIDDEN_LEARNER_LIB_DRILL_SYMBOL_RE = re.compile(
 _DRILL_SUITE_SELF_CHECK_CALL_RE = re.compile(
     r"(?:\.\s*assert_contract_self_checks|\bDrillSuite\s*::\s*assert_contract_self_checks)\s*\("
 )
-
-_DRILLS_COMPILE_AND_PASS_FN_RE = re.compile(r"\bfn\s+drills_compile_and_pass\s*\(")
 
 _FETCH_UPDATE_GUARD_LITERAL_RE = re.compile(r'"fetch_update"')
 _TRY_UPDATE_GUARD_LITERAL_RE = re.compile(r'"try_update"')
@@ -4256,7 +4166,12 @@ def _check_guarded_crate_harness_isolation(
         harness_display = ", ".join(
             p.relative_to(repo_root).as_posix() for p in expected_harness_files
         )
-        if not _DRILLS_COMPILE_AND_PASS_FN_RE.search(combined_masked):
+        has_drills_compile_and_pass = any(
+            fn.name == "drills_compile_and_pass"
+            for harness_path in expected_harness_files
+            for fn in get_rust_symbol_index(harness_path).functions
+        )
+        if not has_drills_compile_and_pass:
             errors.append(
                 f"exercises/{crate_dir.name}: drill-harness-uniformity lint: {harness_display} "
                 "must define `fn drills_compile_and_pass()` under `tests/`"
@@ -4323,43 +4238,6 @@ _API_KEY_ENCAPSULATED_STRUCTS: Tuple[str, ...] = (
     "VerifiedApiKey",
 )
 
-_PUB_NAMED_FIELD_RE = re.compile(
-    r"(?:^|[,\{\n])\s*(?:#\[[^\]]*\]\s*)*pub(?:\s*\([^)]*\))?\s+([A-Za-z_][A-Za-z0-9_]*)\s*:"
-)
-
-
-def _extract_struct_body(masked: str, struct_name: str) -> Optional[Tuple[int, str]]:
-    """Return `(decl_start, brace_body)` for `pub struct <struct_name> { ... }`, or `None`."""
-    decl_re = re.compile(rf"\bpub\s+struct\s+{re.escape(struct_name)}\b")
-    match = decl_re.search(masked)
-    if match is None:
-        return None
-    pos = match.end()
-    n = len(masked)
-    while pos < n and masked[pos].isspace():
-        pos += 1
-    if pos < n and masked[pos] == "<":
-        gt_idx = _find_matching_angle(masked, pos)
-        if gt_idx is None:
-            return None
-        pos = gt_idx + 1
-        while pos < n and masked[pos].isspace():
-            pos += 1
-    brace_start = masked.find("{", pos)
-    semi_pos = masked.find(";", pos)
-    if brace_start == -1 or (semi_pos != -1 and semi_pos < brace_start):
-        return None
-    depth = 0
-    for idx in range(brace_start, n):
-        ch = masked[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return match.start(), masked[brace_start + 1 : idx]
-    return None
-
 
 def _check_api_key_struct_encapsulation(
     repo_root: pathlib.Path,
@@ -4371,44 +4249,77 @@ def _check_api_key_struct_encapsulation(
         if not target.is_file():
             continue
         try:
-            raw_text = snapshot_read_text(target)
+            sym_idx = get_rust_symbol_index(target)
         except OSError as exc:
             errors.append(f"{rel_posix}: unable to read file for API key encapsulation check: {exc}")
             continue
 
-        masked = _mask_rust_strings_and_comments(raw_text)
         for struct_name in _API_KEY_ENCAPSULATED_STRUCTS:
-            extracted = _extract_struct_body(masked, struct_name)
-            if extracted is None:
+            st = next(
+                (
+                    s
+                    for s in sym_idx.structs
+                    if s.name == struct_name
+                    and s.visibility == "pub"
+                    and s.kind == "named"
+                    and not s.in_cfg_test
+                    and not s.in_fn_body
+                ),
+                None,
+            )
+            if st is None:
                 continue
-            decl_start, body = extracted
-            line_no = raw_text.count("\n", 0, decl_start) + 1
-            pub_fields = [m.group(1) for m in _PUB_NAMED_FIELD_RE.finditer(body)]
+            pub_fields = [
+                f.name for f in st.fields if f.name and f.visibility.startswith("pub")
+            ]
             if pub_fields:
                 fields_fmt = ", ".join(f"`{name}`" for name in pub_fields)
                 errors.append(
-                    f"{rel_posix}:{line_no}: api-key-encapsulation lint: `pub struct {struct_name}` "
+                    f"{rel_posix}:{st.start_line}: api-key-encapsulation lint: `pub struct {struct_name}` "
                     f"exposes public field(s) {fields_fmt}; keep all secret, digest, revocation, "
                     "and metadata fields private with read-only getters and `compile_fail,E0451` doctests"
                 )
 
-        store_extracted = _extract_struct_body(masked, "ApiKeyStore")
-        if store_extracted is not None:
-            store_start, store_body = store_extracted
-            store_line = raw_text.count("\n", 0, store_start) + 1
+        store_st = next(
+            (
+                s
+                for s in sym_idx.structs
+                if s.name == "ApiKeyStore"
+                and s.visibility == "pub"
+                and s.kind == "named"
+                and not s.in_cfg_test
+                and not s.in_fn_body
+            ),
+            None,
+        )
+        if store_st is not None:
+            store_line = store_st.start_line
             if is_example:
-                if "KeyedTtlStore" not in store_body or re.search(r"\bHashMap\s*<", store_body):
+                has_ttl_store = any("KeyedTtlStore" in f.ty for f in store_st.fields)
+                has_hashmap = any(re.search(r"\bHashMap\b", f.ty) for f in store_st.fields)
+                if not has_ttl_store or has_hashmap:
                     errors.append(
                         f"{rel_posix}:{store_line}: api-key-encapsulation lint: `ApiKeyStore` in "
                         "`examples/level-05-web-db` must use bounded `KeyedTtlStore` instead of an unbounded `HashMap`"
                     )
             else:
-                if not re.search(r"\bmax_entries\s*:\s*usize\b", store_body):
+                has_max_entries = any(
+                    f.name == "max_entries" and f.ty.strip() == "usize"
+                    for f in store_st.fields
+                )
+                if not has_max_entries:
                     errors.append(
                         f"{rel_posix}:{store_line}: api-key-encapsulation lint: `ApiKeyStore` in "
                         "`exercises/ex-05-web-db` must enforce capacity bounds via `max_entries: usize`"
                     )
-                if not re.search(r"\bpub\s+fn\s+prune_expired\b", masked):
+                has_prune_expired = any(
+                    fn.name == "prune_expired"
+                    and fn.visibility == "pub"
+                    and not fn.in_cfg_test
+                    and not fn.in_fn_body
+                    for fn in sym_idx.functions
+                )
+                if not has_prune_expired:
                     errors.append(
                         f"{rel_posix}:{store_line}: api-key-encapsulation lint: `ApiKeyStore` in "
                         "`exercises/ex-05-web-db` must expose `pub fn prune_expired`"
@@ -4461,11 +4372,18 @@ def verify_exercise_guard_anti_regression(
                 f"{rel}: forbidden `body_compact` text-scanning reference detected; "
                 "use semantic `syn` AST predicates on `ex_guard_kit::FnBody` instead"
             )
-        for m in _FORBIDDEN_RAW_COMMENT_STRIPPER_RE.finditer(masked):
-            errors.append(
-                f"{rel}: forbidden raw comment stripper or string-based parser `fn {m.group(1)}` detected; "
-                "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
-            )
+        sym_idx = get_rust_symbol_index(rs_path)
+        for fn in sym_idx.functions:
+            if fn.name in (
+                "strip_rust_comments",
+                "strip_comments",
+                "strip_line_comments",
+                "enum_decl_has_variants",
+            ):
+                errors.append(
+                    f"{rel}: forbidden raw comment stripper or string-based parser `fn {fn.name}` detected; "
+                    "use `ex_guard_kit::ParsedSource` semantic AST queries instead"
+                )
 
         if rel_parts and rel_parts[0] != "ex-guard-kit":
             fn_bodies_by_name: Optional[Dict[str, List[str]]] = None
@@ -4763,15 +4681,7 @@ _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS: Tuple[Tuple[str, str], ...] = (
     ("hal.rs", "DriverError"),
 )
 
-_EX10_PUB_ERROR_ENUM_RE = re.compile(
-    r"\bpub\s+enum\s+([A-Z][A-Za-z0-9_]*Error)\b"
-)
-
 _EX10_NON_EXHAUSTIVE_ATTR_RE = re.compile(r"#\s*\[\s*non_exhaustive\s*\]")
-
-_EX10_CLEAR_ZEROIZE_FN_RE = re.compile(
-    r"\bpub\s+fn\s+clear_zeroize\s*\(\s*&mut\s+self\s*\)"
-)
 
 _EX10_CLEAR_ZEROIZE_CALL_RE = re.compile(r"\.\s*clear_zeroize\s*\(\s*\)")
 
@@ -4931,17 +4841,22 @@ def verify_ex10_nostd_mmio_parity(
         rel_posix = rs_file.relative_to(repo_root).as_posix()
         raw = snapshot_read_text(rs_file)
         masked = _mask_rust_strings_and_comments(raw)
-        prod_masked = _mask_cfg_test_for_ex10(raw, masked)
+        sym_idx = get_rust_symbol_index(rs_file)
 
-        for em in _EX10_PUB_ERROR_ENUM_RE.finditer(prod_masked):
-            enum_name = em.group(1)
-            if _preceding_attr_block_has_non_exhaustive(prod_masked, em.start()):
-                found_non_exhaustive.add((rs_file.name, enum_name))
+        for en in sym_idx.enums:
+            if (
+                en.visibility != "pub"
+                or en.in_cfg_test
+                or en.in_fn_body
+                or not (en.name and en.name[0].isupper() and en.name.endswith("Error"))
+            ):
+                continue
+            if en.is_non_exhaustive:
+                found_non_exhaustive.add((rs_file.name, en.name))
             else:
-                line_no = raw.count("\n", 0, em.start()) + 1
                 errors.append(
-                    f"{rel_posix}:{line_no}: ex10-parity lint: public error enum "
-                    f"`{enum_name}` in `ex-10-nostd-mmio` must retain `#[non_exhaustive]`"
+                    f"{rel_posix}:{en.start_line}: ex10-parity lint: public error enum "
+                    f"`{en.name}` in `ex-10-nostd-mmio` must retain `#[non_exhaustive]`"
                 )
 
         # Reject inline AST guard self-tests inside starter crate src/ modules so unmodified
@@ -4971,9 +4886,14 @@ def verify_ex10_nostd_mmio_parity(
             )
         elif (fname, enum_name) not in found_non_exhaustive:
             # Avoid duplicate error if enum existed without #[non_exhaustive] (already reported above).
-            raw = snapshot_read_text(target)
-            prod_masked = _mask_cfg_test_for_ex10(raw, _mask_rust_strings_and_comments(raw))
-            if not re.search(rf"\bpub\s+enum\s+{re.escape(enum_name)}\b", prod_masked):
+            target_sym = get_rust_symbol_index(target)
+            if not any(
+                en.name == enum_name
+                and en.visibility == "pub"
+                and not en.in_cfg_test
+                and not en.in_fn_body
+                for en in target_sym.enums
+            ):
                 errors.append(
                     f"exercises/ex-10-nostd-mmio/src/{fname}: ex10-parity lint: missing required "
                     f"`#[non_exhaustive] pub enum {enum_name}`"
@@ -4988,8 +4908,15 @@ def verify_ex10_nostd_mmio_parity(
     else:
         fb_raw = snapshot_read_text(fixed_buf_path)
         fb_masked = _mask_rust_strings_and_comments(fb_raw)
-        fb_prod = _mask_cfg_test_for_ex10(fb_raw, fb_masked)
-        fn_defs = list(_EX10_CLEAR_ZEROIZE_FN_RE.finditer(fb_prod))
+        fb_sym = get_rust_symbol_index(fixed_buf_path)
+        fn_defs = [
+            fn
+            for fn in fb_sym.functions
+            if fn.name == "clear_zeroize"
+            and fn.visibility == "pub"
+            and not fn.in_cfg_test
+            and not fn.in_fn_body
+        ]
         if len(fn_defs) < 2:
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/fixed_buf.rs: ex10-parity lint: both `FixedBuf` "
@@ -5006,11 +4933,24 @@ def verify_ex10_nostd_mmio_parity(
 
     lib_path = ex10_src / "lib.rs"
     if lib_path.is_file():
-        lib_raw = snapshot_read_text(lib_path)
-        lib_masked = _mask_rust_strings_and_comments(lib_raw)
-        lib_prod = _mask_cfg_test_for_ex10(lib_raw, lib_masked)
+        lib_sym = get_rust_symbol_index(lib_path)
+        xdp_pub_uses = [
+            u
+            for u in lib_sym.uses
+            if u.visibility == "pub"
+            and not u.in_cfg_test
+            and not u.in_fn_body
+            and (
+                u.tree.startswith("xdp::")
+                or u.tree.startswith("self::xdp::")
+                or u.tree.startswith("crate::xdp::")
+            )
+        ]
         for const_name in _EX10_LIB_REQUIRED_XDP_REEXPORTS:
-            if not _has_ex10_lib_xdp_reexport(lib_prod, const_name):
+            if not any(
+                "*" in u.imported_names or "::*" in u.tree or const_name in u.imported_names
+                for u in xdp_pub_uses
+            ):
                 errors.append(
                     "exercises/ex-10-nostd-mmio/src/lib.rs: ex10-parity lint: crate root must "
                     f"re-export `{const_name}` from `xdp` via `pub use xdp::{{..., {const_name}, ...}};`"
@@ -5097,8 +5037,15 @@ def verify_ex10_nostd_mmio_parity(
     if sandbox_path.is_file():
         sb_raw = snapshot_read_text(sandbox_path)
         sb_masked = _mask_rust_strings_and_comments(sb_raw)
-        sb_prod = _mask_cfg_test_for_ex10(sb_raw, sb_masked)
-        if not re.search(r"\bControlChar\b", sb_prod):
+        sb_sym = get_rust_symbol_index(sandbox_path)
+        has_control_char = any(
+            en.name == "PathError"
+            and "ControlChar" in en.variants
+            and not en.in_cfg_test
+            and not en.in_fn_body
+            for en in sb_sym.enums
+        )
+        if not has_control_char:
             errors.append(
                 "exercises/ex-10-nostd-mmio/src/sandbox.rs: ex10-parity lint: `PathError` "
                 "must define the `ControlChar` variant"
@@ -5113,11 +5060,17 @@ def verify_ex10_nostd_mmio_parity(
     if xdp_path.is_file():
         xdp_raw = snapshot_read_text(xdp_path)
         xdp_masked = _mask_rust_strings_and_comments(xdp_raw)
-        xdp_prod = _mask_cfg_test_for_ex10(xdp_raw, xdp_masked)
+        xdp_sym = get_rust_symbol_index(xdp_path)
         for const_name, const_val in _EX10_REQUIRED_XDP_CONSTS:
-            if not re.search(
-                rf"\bpub\s+const\s+{re.escape(const_name)}\s*:\s*usize\s*=\s*{const_val}\s*;",
-                xdp_prod,
+            if not any(
+                c.name == const_name
+                and c.kind == "const"
+                and c.visibility == "pub"
+                and c.ty.strip() == "usize"
+                and c.expr.strip() == str(const_val)
+                and not c.in_cfg_test
+                and not c.in_fn_body
+                for c in xdp_sym.consts
             ):
                 errors.append(
                     "exercises/ex-10-nostd-mmio/src/xdp.rs: ex10-parity lint: missing "
