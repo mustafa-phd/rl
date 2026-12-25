@@ -22,7 +22,7 @@ pub mod pqc;
 pub mod tokens;
 
 pub use aead::{
-    AeadMutation, EnvelopeMutation, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
+    AeadMutation, EnvelopeMutation, FuzzKms, fuzz_aead_open, fuzz_aead_roundtrip_mutation,
     fuzz_envelope_encryption, fuzz_nonce_sequence,
 };
 pub use binary_vm::{

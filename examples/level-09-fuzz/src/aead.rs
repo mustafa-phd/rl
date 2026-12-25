@@ -152,10 +152,11 @@ const FUZZ_KMS_WRAPPED_LEN: usize = 12 + 32 + aead::AES_GCM_TAG_LEN;
 
 /// مزوّد `KekProvider` حتمي داخل الذاكرة لأهداف الاختبار العشوائي لتشفير المظاريف.
 ///
-/// يستخدم تغليف `AES-256-GCM` حقيقيًا بـ `Nonce` فريد لكل تغليف (`AtomicU64` ممزوج بـ `iv_seed`
-/// مشتق حتميًا من `master_secret` للحفاظ على قابلية إعادة إنتاج أعطال `libFuzzer`) ويربط
-/// `(slot_id, key_version)` داخل الـ `AAD`.
-struct FuzzKms {
+/// يستخدم تغليف `AES-256-GCM` موضعيًا على المكدس عبر [`aead::SecretStackBuf`] و[`aead::seal_aes_256_gcm_in_place`]
+/// و[`aead::open_aes_256_gcm_in_place`] بصفر تخصيص على الكومة (`AllocDelta::ZERO`)، مع `Nonce` فريد لكل تغليف
+/// (`AtomicU64` ممزوج بـ `iv_seed` مشتق حتميًا من `master_secret` للحفاظ على قابلية إعادة إنتاج أعطال `libFuzzer`)
+/// وربط `(slot_id, key_version)` داخل الـ `AAD`.
+pub struct FuzzKms {
     master_secret: [u8; 32],
     iv_seed: [u8; 12],
     wrap_counter: AtomicU64,
@@ -164,7 +165,7 @@ struct FuzzKms {
 }
 
 impl FuzzKms {
-    fn new(master_secret: [u8; 32], fail_wrap: bool, fail_unwrap: bool) -> Self {
+    pub fn new(master_secret: [u8; 32], fail_wrap: bool, fail_unwrap: bool) -> Self {
         let mut h = Sha256::new();
         h.update(b"fuzz-kms-iv-v2");
         h.update(master_secret);
@@ -206,23 +207,21 @@ impl aead::KekProvider for FuzzKms {
         let nonce_bytes = aead::derive_nonce(&self.iv_seed, seq);
         let aad = Self::wrap_aad(kek);
 
-        let sealer = aead::AeadSealer::new(
-            aead::SecretKey::new(self.master_secret),
-            aead::SecretKeyBytes::new(nonce_bytes),
-        );
-        let mut ct_and_tag = Vec::with_capacity(32 + aead::AES_GCM_TAG_LEN);
-        ct_and_tag.extend_from_slice(dek.as_bytes());
-        let (sealer_seq, _step) = sealer
-            .seal_in_place(&aad, &mut ct_and_tag)
+        let key = aead::SecretKey::new(self.master_secret);
+        let outbound = aead::AesGcmOutboundNonce::from_bytes(nonce_bytes);
+        let mut ct_and_tag = aead::SecretStackBuf::<{ 32 + aead::AES_GCM_TAG_LEN }>::new();
+        ct_and_tag
+            .try_extend_from_slice(dek.as_bytes())
             .map_err(|_| aead::KmsError::BackendUnavailable)?;
-        debug_assert_eq!(sealer_seq, 0);
+        aead::seal_aes_256_gcm_in_place(&key, outbound, &aad, &mut ct_and_tag)
+            .map_err(|_| aead::KmsError::BackendUnavailable)?;
 
         out.clear();
         out.push_slice(&nonce_bytes)
             .map_err(|_| aead::KmsError::BufferTooSmall {
                 capacity: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
             })?;
-        out.push_slice(&ct_and_tag)
+        out.push_slice(ct_and_tag.as_bytes())
             .map_err(|_| aead::KmsError::BufferTooSmall {
                 capacity: aead::DEFAULT_MAX_WRAPPED_DEK_LEN,
             })?;
@@ -247,13 +246,17 @@ impl aead::KekProvider for FuzzKms {
         let aad = Self::wrap_aad(kek);
         let key = aead::SecretKey::new(self.master_secret);
         let inbound = aead::AesGcmInboundNonce::from_bytes(nonce_bytes);
-        let pt = aead::open_aes_256_gcm(&key, &inbound, &aad, ct_and_tag, 32)
+        let mut pt_buf = aead::SecretStackBuf::<{ 32 + aead::AES_GCM_TAG_LEN }>::new();
+        pt_buf
+            .try_extend_from_slice(ct_and_tag)
             .map_err(|_| aead::KmsError::InvalidWrappedDek)?;
-        if pt.as_slice().len() != 32 {
+        aead::open_aes_256_gcm_in_place(&key, &inbound, &aad, &mut pt_buf)
+            .map_err(|_| aead::KmsError::InvalidWrappedDek)?;
+        if pt_buf.len() != 32 {
             return Err(aead::KmsError::InvalidWrappedDek);
         }
         Ok(aead::SecretKey::from_writer(|dek| {
-            dek.copy_from_slice(pt.as_slice());
+            dek.copy_from_slice(pt_buf.as_bytes());
         }))
     }
 }

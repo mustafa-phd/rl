@@ -1,7 +1,8 @@
 use level_08_performance::utf8::*;
 
 fn assert_matches_std_utf8(input: &[u8]) {
-    let expected = std::str::from_utf8(input).is_ok();
+    let std_res = std::str::from_utf8(input);
+    let expected = std_res.is_ok();
     assert_eq!(
         validate_utf8_portable(input),
         expected,
@@ -12,6 +13,19 @@ fn assert_matches_std_utf8(input: &[u8]) {
         expected,
         "simd mismatch on {input:02X?}"
     );
+    match (validate_utf8_simd_checked(input), std_res) {
+        (Ok(proven), Ok(s)) => {
+            assert_eq!(proven.as_bytes(), input);
+            assert_eq!(proven.as_str(), s);
+            assert_eq!(proven.len(), input.len());
+            assert_eq!(proven.is_empty(), input.is_empty());
+            assert_eq!(ValidatedUtf8::from(s), proven);
+        }
+        (Err(err), Err(_)) => assert_eq!(err, Utf8Error),
+        (got, exp) => {
+            panic!("validate_utf8_simd_checked mismatch on {input:02X?}: {got:?} vs {exp:?}")
+        }
+    }
     #[cfg(target_arch = "aarch64")]
     if let Some(token) = crate::simd_ops::NeonToken::summon() {
         let neon = crate::simd_ops::call_with_token!(token, validate_utf8_neon, (input));

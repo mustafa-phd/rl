@@ -3,10 +3,12 @@
 //! (`_mm256_shuffle_epi8`) لتصنيف محارف ASCII واستخراج `boundary_mask` عبر حدود الكتل بلا تفرّع،
 //! مع شرائح `&'a [u8]` صفرية النسخ مطابقة تمامًا للماسح القياسي (`tokenize_naive`).
 //!
-//! ## القاعدة الذهبية قبل التجزئة (أمن المدخلات غير الموثوقة)
-//! **شغّل [`crate::utf8::validate_utf8_simd`] أولًا** على أي مدخل غير موثوق قبل تمريره إلى `gigatoken`؛
-//! لأن بايتات `UTF-8` غير الصالحة (مثل بايت الاستمرار اليتيم `0x80` بعد رقم مثل `b"123\x80"`)
-//! تُعامل كبايت استمرار (`is_utf8_continuation`) فتلتصق بالرمز السابق بدل بدء حدّ جديد.
+//! ## ضمان صلاحية `UTF-8` وقت الترجمة (Parse, Don't Validate)
+//! تقبل جميع نقاط الدخول العامة رمز الإثبات الصفري الكلفة [`crate::utf8::ValidatedUtf8`]
+//! بدل شريحة بايتات خام `&[u8]`؛ فيرفض المترجم تمرير مدخلات غير مفحوصة قد تحوي بايتات
+//! استمرار يتيمة مثل `0x80` بعد رقم (`b"123\x80"`).
+
+use crate::utf8::ValidatedUtf8;
 
 /// فئة البايت المستخدمة لاستخراج حدود ما قبل التجزئة (`Pre-tokenization`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,16 +148,17 @@ fn tokenize_naive_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut
 }
 
 /// خط الأساس الساذج مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`] دون تخصيص جديد على الكومة.
-pub fn tokenize_naive_into(input: &[u8], out: &mut PreTokenSpanTape) {
-    tokenize_naive_sink(input, out);
+pub fn tokenize_naive_into(input: ValidatedUtf8<'_>, out: &mut PreTokenSpanTape) {
+    tokenize_naive_sink(input.as_bytes(), out);
 }
 
 /// خط الأساس الساذج: مسح بايتًا تلو الآخر مع تفرعات شرطية في كل دورة.
 ///
 /// يُستخدم كمرجع حتمي (`Scalar Oracle`) للتحقق من تطابق المسار المحمول ومسار AVX2 بايتًا لبايت.
-pub fn tokenize_naive(input: &[u8]) -> TokenTape<'_> {
-    let mut sink = token_tape_sink(input);
-    tokenize_naive_sink(input, &mut sink);
+pub fn tokenize_naive<'a>(input: ValidatedUtf8<'a>) -> TokenTape<'a> {
+    let bytes = input.as_bytes();
+    let mut sink = token_tape_sink(bytes);
+    tokenize_naive_sink(bytes, &mut sink);
     sink.into_tape()
 }
 
@@ -320,14 +323,15 @@ fn tokenize_simd_portable_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], o
 }
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`].
-pub fn tokenize_simd_portable_into(input: &[u8], out: &mut PreTokenSpanTape) {
-    tokenize_simd_portable_sink(input, out);
+pub fn tokenize_simd_portable_into(input: ValidatedUtf8<'_>, out: &mut PreTokenSpanTape) {
+    tokenize_simd_portable_sink(input.as_bytes(), out);
 }
 
 /// المسار الاحتياطي المحمول (64 بايت لكل كتلة) عند غياب AVX2 أو على معماريات غير `x86_64`.
-pub fn tokenize_simd_portable(input: &[u8]) -> TokenTape<'_> {
-    let mut sink = token_tape_sink(input);
-    tokenize_simd_portable_sink(input, &mut sink);
+pub fn tokenize_simd_portable<'a>(input: ValidatedUtf8<'a>) -> TokenTape<'a> {
+    let bytes = input.as_bytes();
+    let mut sink = token_tape_sink(bytes);
+    tokenize_simd_portable_sink(bytes, &mut sink);
     sink.into_tape()
 }
 
@@ -542,23 +546,35 @@ fn tokenize_simd_sink<S: crate::SpanSink<PreTokenKind>>(input: &[u8], out: &mut 
 /// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع إعادة استخدام شريط إزاحات [`PreTokenSpanTape`]
 /// وتوجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`) أو **NEON** (`aarch64`).
 ///
-/// # القاعدة الذهبية
-/// تحقّق من صلاحية `UTF-8` عبر [`crate::utf8::validate_utf8_simd`] أولًا على أي مدخل غير موثوق
-/// قبل تمريره إلى هذه الدالة.
-pub fn tokenize_simd_into(input: &[u8], out: &mut PreTokenSpanTape) {
-    tokenize_simd_sink(input, out);
+/// يتطلب رمز الإثبات [`ValidatedUtf8`] (من [`crate::utf8::validate_utf8_simd_checked`] أو [`ValidatedUtf8::from`]).
+pub fn tokenize_simd_into(input: ValidatedUtf8<'_>, out: &mut PreTokenSpanTape) {
+    tokenize_simd_sink(input.as_bytes(), out);
 }
 
 /// مُجزِّئ ما قبل التجزئة بكتل 64 بايت مع توجيه تلقائي وقت التشغيل إلى **AVX2** (`x86_64`)
 /// أو **NEON** (`aarch64`) ومسار احتياطي محمول آمن.
 ///
-/// # القاعدة الذهبية
-/// تحقّق من صلاحية `UTF-8` عبر [`crate::utf8::validate_utf8_simd`] أولًا على أي مدخل غير موثوق
-/// قبل تمريره إلى هذه الدالة؛ وإلا فقد تُعامل بايتات `UTF-8` غير الصالحة (مثل `0x80` بعد رقم)
-/// كبايتات استمرار وتلتصق بالرمز السابق.
-pub fn tokenize_simd(input: &[u8]) -> TokenTape<'_> {
-    let mut sink = token_tape_sink(input);
-    tokenize_simd_sink(input, &mut sink);
+/// يفرض المترجم تمرير [`ValidatedUtf8`] بدل `&[u8]` الخام لمنع تهريب بايتات الاستمرار غير الصالحة:
+///
+/// ```compile_fail,E0308
+/// use level_08_performance::gigatoken::tokenize_simd;
+///
+/// // ❌ خطأ ترجمة E0308: يجب التحقق من UTF-8 عبر validate_utf8_simd_checked أولًا
+/// let _tokens = tokenize_simd(b"123\x80");
+/// ```
+///
+/// ```
+/// use level_08_performance::gigatoken::tokenize_simd;
+/// use level_08_performance::utf8::{ValidatedUtf8, validate_utf8_simd_checked};
+///
+/// let proven = validate_utf8_simd_checked("مرحبا 2026!".as_bytes()).unwrap();
+/// assert_eq!(tokenize_simd(proven).len(), 4);
+/// assert_eq!(tokenize_simd(ValidatedUtf8::from("ok")).len(), 1);
+/// ```
+pub fn tokenize_simd<'a>(input: ValidatedUtf8<'a>) -> TokenTape<'a> {
+    let bytes = input.as_bytes();
+    let mut sink = token_tape_sink(bytes);
+    tokenize_simd_sink(bytes, &mut sink);
     sink.into_tape()
 }
 

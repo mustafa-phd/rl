@@ -4,7 +4,8 @@
 //! مقسَّمة إلى أربع وحدات فرعية متخصّصة وفق بنية Rust 2024:
 //! - [`primitives`]: [`SecretKey`]، [`AeadError`]، [`NonceSequence`]، اشتقاق `Nonce`، والمقارنة ثابتة الزمن.
 //! - [`session`]: القنوات الاتجاهية ([`AeadSealer`]، [`AeadOpener`]، [`SealerStep`]، [`derive_directional_channels`]).
-//! - [`oneshot`]: دوال التشفير وفك التشفير أحادية اللقطة ([`seal_aes_256_gcm`]، [`open_aes_256_gcm`]).
+//! - [`oneshot`]: دوال التشفير وفك التشفير أحادية اللقطة ([`seal_aes_256_gcm`]، [`open_aes_256_gcm`]،
+//!   [`seal_aes_256_gcm_in_place`]، [`open_aes_256_gcm_in_place`]، [`SecretStackBuf`]).
 //! - [`envelope`]: التشفير المغلَّف `CMT-4` ([`SealedEnvelope`]، [`KekProvider`]، [`seal_record`]، [`open_record`]).
 
 pub mod envelope;
@@ -16,7 +17,10 @@ pub use envelope::{
     DEFAULT_MAX_WRAPPED_DEK_LEN, EnvelopeError, KekHandle, KekProvider, KmsError, SealedEnvelope,
     open_record, seal_record,
 };
-pub use oneshot::{open_aes_256_gcm, seal_aes_256_gcm};
+pub use oneshot::{
+    SecretStackBuf, open_aes_256_gcm, open_aes_256_gcm_in_place, seal_aes_256_gcm,
+    seal_aes_256_gcm_in_place,
+};
 pub use primitives::{
     AES_GCM_TAG_LEN, AeadError, AesGcmInboundNonce, AesGcmNonceCounter, AesGcmNonceDomain,
     AesGcmOutboundNonce, CtDigest32, DEFAULT_MAX_MESSAGES, InboundNonce, NonceDomain,
