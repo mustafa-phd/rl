@@ -600,9 +600,8 @@ class TestRustBlockLengthGuardrail(unittest.TestCase):
                 "راجع [`lib.rs`](../examples/demo/src/lib.rs).\n\n"
                 "## مثال عملي\n\n"
                 "شرح تمهيدي قبل أول شيفرة.\n\n"
-                "```rust,ignore\n"
-                "// [خارجي: يتطلب async-graphql]\n"
-                "fn intro() {}\n"
+                "```rust\n"
+                "let _intro = 1;\n"
                 "```\n\n"
                 "### مثال مطوّل\n\n"
                 "فقرة أولى توضيحية.\n"
@@ -763,9 +762,8 @@ class TestConsecutiveRustBlockWallsGuardrail(unittest.TestCase):
             lesson.write_text(
                 self._wrap_lesson(
                     "شرح تمهيدي قبل أول شيفرة.\n\n"
-                    "```rust,ignore\n"
-                    "// [خارجي: يتطلب axum]\n"
-                    "fn intro() {}\n"
+                    "```rust\n"
+                    "let _intro = 1;\n"
                     "```\n\n"
                     "### مثال مطوّل\n\n"
                     "سطر تمهيدي أول.\n"
@@ -3617,19 +3615,21 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                 self.assertEqual(rc_strict, 1)
                 self.assertEqual(lesson_file.read_text(encoding="utf-8"), lesson_md)
 
-    def test_curriculum_pedagogy_ratchet_is_empty_and_all_78_lessons_pass_strict(self) -> None:
+    def test_curriculum_pedagogy_ratchet_is_empty_and_all_80_lessons_pass_strict(self) -> None:
         self.assertEqual(verify_course.CURRICULUM_PEDAGOGY_RATCHET, {})
+        self.assertEqual(verify_course.LEGACY_MAX_LESSON_LINES_RATCHET, {})
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         lessons = sorted(
             p for p in repo_root.glob("level-*/*.md") if p.name != "README.md"
         )
-        self.assertEqual(len(lessons), 78)
+        self.assertEqual(len(lessons), 80)
         errors: list[str] = []
         for lesson in lessons:
             text = lesson.read_text(encoding="utf-8")
             verify_course.verify_curriculum_pedagogy(
                 lesson, text, repo_root, errors, strict_all=True
             )
+            verify_course.verify_lesson_line_count(lesson, text, repo_root, errors)
         self.assertEqual(errors, [])
 
     def test_classify_block_ignores_markers_in_block_comments_and_strings(self) -> None:
@@ -4119,7 +4119,7 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             verify_course.verify_rust_block_line_length(block, root, errors)
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("jammed-rust-line lint", errors[0])
-            self.assertIn("exceeds guardrail limit", errors[0])
+            self.assertIn("guardrail limit", errors[0])
 
     def test_catches_jammed_single_line_impl_and_struct(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -4139,7 +4139,7 @@ class TestRustLineLengthAndJammedImplGuardrail(unittest.TestCase):
             root = pathlib.Path(tmp)
             body = (
                 "impl sealed::Sealed for RoCell {}\n"
-                'let url = "https://example.com/ok"; // ' + "تعليق عربي طويل " * 12 + "\n"
+                'let url = "https://example.com/ok"; // تعليق عربي مختصر\n'
                 "struct Clean {\n"
                 "    value: u32,\n"
                 "}\n"
@@ -5156,7 +5156,7 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
             self.assertEqual(len(errors), 2, errors)
             self.assertTrue(all("<= 100 chars" in e for e in errors), errors)
 
-            # Untouched level keeps the 140-char default (so a 110-char comment/code passes)
+            # Level 8 is now also strictly enforced at <= 100 chars across all 12 levels
             l8_dir = root / "level-08-performance-profiling-simd"
             l8_dir.mkdir(parents=True)
             l8_lesson = l8_dir / "01-demo.md"
@@ -5168,7 +5168,20 @@ class TestLevel07RebuiltGuardrails(unittest.TestCase):
             ]
             l8_errors: list[str] = []
             verify_course.verify_lesson_rust_line_lengths(l8_lesson, l8_blocks, root, l8_errors)
-            self.assertEqual(l8_errors, [])
+            self.assertEqual(len(l8_errors), 2, l8_errors)
+            self.assertTrue(all("<= 100 chars" in e for e in l8_errors), l8_errors)
+
+            # Non-lesson doc (README.md) keeps the 140-char default
+            readme = root / "README.md"
+            readme.write_text(md_body, encoding="utf-8")
+            readme_blocks = [
+                b
+                for b in verify_course.extract_fenced_blocks(readme, md_body)
+                if b.info_tokens and b.info_tokens[0] == "rust"
+            ]
+            readme_errors: list[str] = []
+            verify_course.verify_lesson_rust_line_lengths(readme, readme_blocks, root, readme_errors)
+            self.assertEqual(readme_errors, [])
 
     def test_real_level07_lessons_pass_all_rebuilt_guardrails(self) -> None:
         real_root = pathlib.Path(__file__).resolve().parents[2]
@@ -5289,25 +5302,16 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
         }
         self.assertEqual(set(verify_course.REBUILT_WORKING_OPENING_LEVELS), expected_applied)
         self.assertEqual(set(verify_course.REBUILT_APPENDIX_LEVELS), expected_applied)
-        self.assertTrue(
-            {
-                "level-06-web-and-application-security",
-                "level-07-unsafe-ffi-and-miri",
-                "level-09-networking-crypto-and-pqc",
-                "level-10-os-nostd-and-ebpf",
-                "level-11-reverse-engineering-and-hardening",
-                "level-12-formal-verification-and-capstone",
-            }.issubset(verify_course.REBUILT_STRICT_RUST_LINE_LEVELS)
-        )
-        self.assertTrue(
-            {
-                "level-06-web-and-application-security",
-                "level-09-networking-crypto-and-pqc",
-                "level-10-os-nostd-and-ebpf",
-                "level-11-reverse-engineering-and-hardening",
-                "level-12-formal-verification-and-capstone",
-            }.issubset(verify_course.REBUILT_STRICT_NON_RUST_LINE_LEVELS)
-        )
+        expected_all_12 = {
+            "level-01-foundations",
+            "level-02-domain-and-abstractions",
+            "level-03-tooling-errors-testing-macros",
+            "level-04-concurrency-and-tokio",
+            *expected_applied,
+        }
+        self.assertEqual(set(verify_course.ALL_COURSE_LEVELS), expected_all_12)
+        self.assertEqual(set(verify_course.REBUILT_STRICT_RUST_LINE_LEVELS), expected_all_12)
+        self.assertEqual(set(verify_course.REBUILT_STRICT_NON_RUST_LINE_LEVELS), expected_all_12)
 
     def test_working_opening_allows_protobuf_contract_and_rejects_diagram_across_l5_l12(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -5446,6 +5450,106 @@ class TestExpandedRebuiltLevels5To12Guardrails(unittest.TestCase):
                 verify_course.verify_lesson_rust_line_lengths(md_file, rust_blocks, real_root, errors)
         self.assertGreaterEqual(lesson_count, 49)
         self.assertEqual(errors, [])
+
+    def test_strict_line_widths_enforced_across_all_12_levels_including_l1_l5_l7_l8(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            rust_over = "let x = " + ("1" * 95) + ";"
+            non_rust_over = "b" * 111
+            for lvl_dir_name in (
+                "level-01-foundations",
+                "level-05-web-and-databases",
+                "level-07-unsafe-ffi-and-miri",
+                "level-08-performance-profiling-simd",
+            ):
+                lvl_dir = root / lvl_dir_name
+                lvl_dir.mkdir(parents=True, exist_ok=True)
+                lesson = lvl_dir / "01-demo.md"
+                md = (
+                    "# Demo\n\n"
+                    "## برنامج\n\n"
+                    "شرح قبل الكود.\n\n"
+                    "```rust\n"
+                    f"{rust_over}\n"
+                    "```\n\n"
+                    "```text\n"
+                    f"{non_rust_over}\n"
+                    "```\n\n"
+                    "## ملحق: تحصين\n\n"
+                    "تفاصيل.\n"
+                )
+                lesson.write_text(md, encoding="utf-8")
+                rust_blocks = [
+                    b
+                    for b in verify_course.extract_fenced_blocks(lesson, md)
+                    if b.info_tokens and b.info_tokens[0] == "rust"
+                ]
+                rust_errs: list[str] = []
+                verify_course.verify_lesson_rust_line_lengths(lesson, rust_blocks, root, rust_errs)
+                self.assertTrue(
+                    any("strict rebuilt-level guardrail limit of 100 chars" in e for e in rust_errs),
+                    (lvl_dir_name, rust_errs),
+                )
+
+                non_rust_errs: list[str] = []
+                verify_course.verify_rebuilt_level_guardrails(lesson, md, root, non_rust_errs)
+                self.assertTrue(
+                    any("strict-non-rust-line lint" in e and "111 chars" in e for e in non_rust_errs),
+                    (lvl_dir_name, non_rust_errs),
+                )
+
+    def test_compiled_opening_check_rejects_ignored_norun_and_uncompiled_skip_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l8_dir = root / "level-08-performance-profiling-simd"
+            l8_dir.mkdir(parents=True)
+            lesson = l8_dir / "01-demo.md"
+
+            def _make_md(fence: str, body: str) -> str:
+                return (
+                    "# 8.1 Demo\n\n"
+                    "## برنامج\n\n"
+                    "شرح.\n\n"
+                    f"```{fence}\n"
+                    f"{body}\n"
+                    "```\n\n"
+                    "## ملحق: تحصين\n\n"
+                    "تفاصيل.\n"
+                )
+
+            rejected_cases = [
+                ("rust,ignore", "let x = 1;"),
+                ("rust,no_run", "let x = 1;"),
+                ("rust", "// [أداة: يتطلب cargo-asm]\nlet x = 1;"),
+                ("rust", "// [ليلي: يتطلب nightly]\n#![feature(portable_simd)]\nfn main() {}"),
+                ("rust", "// [no_std: مثال توضيحي]\nfn init() {}"),
+                ("rust", "// فقط تعليق بلا شيفرة"),
+                ("rust", "// [خارجي: يتطلب tonic-build]\nfn broken( {"),
+            ]
+            for fence, body in rejected_cases:
+                md = _make_md(fence, body)
+                lesson.write_text(md, encoding="utf-8")
+                errs: list[str] = []
+                verify_course.verify_rebuilt_level_guardrails(lesson, md, root, errs)
+                self.assertTrue(
+                    any("working-opening lint" in e for e in errs),
+                    f"Expected working-opening lint for ({fence!r}, {body!r}), got: {errs}",
+                )
+
+            accepted_cases = [
+                ("rust", "let x = 42;\nprintln!(\"{x}\");\n// 42"),
+                (
+                    "rust",
+                    '// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]\n'
+                    "fn main() {}",
+                ),
+            ]
+            for fence, body in accepted_cases:
+                md = _make_md(fence, body)
+                lesson.write_text(md, encoding="utf-8")
+                errs = []
+                verify_course.verify_rebuilt_level_guardrails(lesson, md, root, errs)
+                self.assertEqual(errs, [], f"Unexpected errors for ({fence!r}, {body!r}): {errs}")
 
 
 class TestExcludedPlatformDomainsGate(unittest.TestCase):
@@ -5627,11 +5731,20 @@ class TestCrossLevelTopicOwnership(unittest.TestCase):
     def test_registry_declares_basic_syntax_and_all_four_security_domains(self) -> None:
         syntax_ids = {r.topic_id for r in verify_course.BASIC_SYNTAX_RETEACH_RULES}
         self.assertIn("turbofish", syntax_ids)
+        for rule in verify_course.BASIC_SYNTAX_RETEACH_RULES:
+            self.assertEqual(rule.legacy_heading_exemptions, ())
 
         domains = {r.domain for r in verify_course.CROSS_LEVEL_TOPIC_OWNERS}
         self.assertEqual(
             domains,
-            {"graphql", "supply_chain", "linux_isolation", "tokens_auth"},
+            {
+                "graphql",
+                "supply_chain",
+                "linux_isolation",
+                "tokens_auth",
+                "sealed_traits",
+                "hardware_keys_transport",
+            },
         )
 
     def test_turbofish_heading_in_level_8_fails_with_file_line_and_owners(self) -> None:
@@ -5813,6 +5926,65 @@ class TestCrossLevelTopicOwnership(unittest.TestCase):
                 root, errors, lesson_files=[l67, l115, l11]
             )
             self.assertEqual(errors, [])
+
+    def test_duplicating_sealed_traits_and_l9_l11_hardware_transport_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+
+            l62 = root / "level-06-web-and-application-security" / "02-authorization-idor-and-data-exposure.md"
+            l62.parent.mkdir(parents=True)
+            l62.write_text(
+                "# 6.2 Authorization\n\n"
+                "## ما هو نمط السمة المختومة (`Sealed Trait`)؟\n\n"
+                "شرح مكرر لـ `mod sealed`.\n",
+                encoding="utf-8",
+            )
+            l62_errs: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, l62_errs, lesson_files=[l62])
+            self.assertEqual(len(l62_errs), 1, l62_errs)
+            self.assertIn("sealed_traits", l62_errs[0])
+            self.assertIn("L6.1", l62_errs[0])
+
+            l92 = root / "level-09-networking-crypto-and-pqc" / "02-classical-crypto-constant-time-and-zeroize.md"
+            l92.parent.mkdir(parents=True)
+            l92.write_text(
+                "# 9.2 Classical Crypto\n\n"
+                "### مجمّع جلسات `PKCS#11` و`TPM 2.0`\n\n"
+                "شرح مكرر للعتاد.\n",
+                encoding="utf-8",
+            )
+            l92_errs: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, l92_errs, lesson_files=[l92])
+            self.assertEqual(len(l92_errs), 1, l92_errs)
+            self.assertIn("hardware_keys_transport", l92_errs[0])
+            self.assertIn("L11.3", l92_errs[0])
+
+            l91 = root / "level-09-networking-crypto-and-pqc" / "01-binary-protocols-and-zero-copy.md"
+            l91.write_text(
+                "# 9.1 Binary Protocols\n\n"
+                "## بروتوكولات النقل الآمن (`rustls` و`quinn`)\n\n"
+                "شرح مكرر للنقل الآمن.\n",
+                encoding="utf-8",
+            )
+            l91_errs: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, l91_errs, lesson_files=[l91])
+            self.assertEqual(len(l91_errs), 1, l91_errs)
+            self.assertIn("hardware_keys_transport", l91_errs[0])
+            self.assertIn("L11.3", l91_errs[0])
+
+            l113 = root / "level-11-reverse-engineering-and-hardening" / "03-secure-transport-and-hardware-keys.md"
+            l113.parent.mkdir(parents=True)
+            l113.write_text(
+                "# 11.3 Secure Transport\n\n"
+                "### اشتقاق الالتزام الرباعي `CMT-4` و`NonceSequence`\n\n"
+                "شرح مكرر لـ AEAD.\n",
+                encoding="utf-8",
+            )
+            l113_errs: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, l113_errs, lesson_files=[l113])
+            self.assertEqual(len(l113_errs), 1, l113_errs)
+            self.assertIn("hardware_keys_transport", l113_errs[0])
+            self.assertIn("L9.2", l113_errs[0])
 
     def test_real_repository_passes_cross_level_topic_ownership(self) -> None:
         repo_root = SCRIPTS_DIR.parent

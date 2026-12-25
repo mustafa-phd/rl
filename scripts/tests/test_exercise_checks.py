@@ -1552,6 +1552,47 @@ class TestExerciseLoomCiAndInventoryParity(unittest.TestCase):
             verify_course.verify_exercise_test_counts(root, ok_errors)
             self.assertEqual(ok_errors, [])
 
+    def test_verify_exercise_test_counts_skips_nested_proc_macro_subcrate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ex_dir = root / "exercises"
+            ex03 = ex_dir / "ex-03-errors-and-macros"
+            proc_macro = ex03 / "ex-03-proc-macro"
+            (ex03 / "src").mkdir(parents=True)
+            (proc_macro / "src").mkdir(parents=True)
+            (ex_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["ex-03-errors-and-macros", "ex-03-errors-and-macros/ex-03-proc-macro"]\n',
+                encoding="utf-8",
+            )
+            (ex03 / "Cargo.toml").write_text(
+                '[package]\nname = "ex-03-errors-and-macros"\nversion = "0.1.0"\nedition = "2024"\n',
+                encoding="utf-8",
+            )
+            (ex03 / "src" / "lib.rs").write_text(
+                "#[test]\nfn t1() {}\n#[test]\nfn t2() {}\n",
+                encoding="utf-8",
+            )
+            (proc_macro / "Cargo.toml").write_text(
+                '[package]\nname = "ex-03-proc-macro"\nversion = "0.1.0"\nedition = "2024"\n[lib]\nproc-macro = true\n',
+                encoding="utf-8",
+            )
+            (proc_macro / "src" / "lib.rs").write_text("", encoding="utf-8")
+            (ex_dir / "README.md").write_text(
+                "| `ex-03-errors-and-macros` | 2 اختبارًا |\n",
+                encoding="utf-8",
+            )
+            lvl_readme = root / "level-03-tooling-errors-testing-macros" / "README.md"
+            lvl_readme.parent.mkdir(parents=True)
+            lvl_readme.write_text(
+                "# Level 3\n\n"
+                "### مختبر البداية العملي (`exercises` — 2 اختبارًا)\n\n"
+                "- [ ] تجتاز جميع الاختبارات الـ 2 في `ex-03-errors-and-macros`.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_exercise_test_counts(root, errors)
+            self.assertEqual(errors, [])
+
 
 
 class TestExerciseAntiSpoilerGuardrail(unittest.TestCase):

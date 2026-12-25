@@ -288,6 +288,8 @@ def verify_exercise_test_counts(
             level_readmes_by_num[f"{int(m.group(1)):02d}"] = lvl_readme
 
     for member in members:
+        if "/" in member:
+            continue
         crate_dir = exercises_dir / member
         if not (crate_dir / "Cargo.toml").is_file():
             continue

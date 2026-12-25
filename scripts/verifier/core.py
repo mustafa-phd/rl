@@ -128,10 +128,16 @@ REBUILT_WORKING_OPENING_LEVELS = REBUILT_APPLIED_LEVELS
 
 REBUILT_APPENDIX_LEVELS = REBUILT_APPLIED_LEVELS
 
-REBUILT_STRICT_RUST_LINE_LEVELS = frozenset(
+ALL_COURSE_LEVELS = frozenset(
     {
+        "level-01-foundations",
+        "level-02-domain-and-abstractions",
+        "level-03-tooling-errors-testing-macros",
+        "level-04-concurrency-and-tokio",
+        "level-05-web-and-databases",
         "level-06-web-and-application-security",
         "level-07-unsafe-ffi-and-miri",
+        "level-08-performance-profiling-simd",
         "level-09-networking-crypto-and-pqc",
         "level-10-os-nostd-and-ebpf",
         "level-11-reverse-engineering-and-hardening",
@@ -139,15 +145,9 @@ REBUILT_STRICT_RUST_LINE_LEVELS = frozenset(
     }
 )
 
-REBUILT_STRICT_NON_RUST_LINE_LEVELS = frozenset(
-    {
-        "level-06-web-and-application-security",
-        "level-09-networking-crypto-and-pqc",
-        "level-10-os-nostd-and-ebpf",
-        "level-11-reverse-engineering-and-hardening",
-        "level-12-formal-verification-and-capstone",
-    }
-)
+REBUILT_STRICT_RUST_LINE_LEVELS = ALL_COURSE_LEVELS
+
+REBUILT_STRICT_NON_RUST_LINE_LEVELS = ALL_COURSE_LEVELS
 
 HARDENING_APPENDIX_HEADING_RE = re.compile(
     r"^##\s+ملحق(?:\s+التحصين(?:\s+الإنتاجي)?)?\s*:",
@@ -568,13 +568,7 @@ BASIC_SYNTAX_RETEACH_RULES: Tuple[BasicSyntaxReteachRule, ...] = (
         ),
         min_enforced_level=5,
         multiline_teaching_min_lines=2,
-        # Frozen single pre-existing combined refresher heading in L6.5 outside Phase 2's file scope.
-        legacy_heading_exemptions=(
-            (
-                "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
-                "مراجعة سريعة لصياغة Rust",
-            ),
-        ),
+        legacy_heading_exemptions=(),
     ),
 )
 
@@ -728,6 +722,81 @@ CROSS_LEVEL_TOPIC_OWNERS: Tuple[CrossLevelTopicOwnershipRule, ...] = (
         ),
         prose_signal_pattern=re.compile(
             r"\b(?:Pre-Authentication\s+Encoding|PASETO\s+v4\.(?:local|public)|v4\.public\.|v4\.local\.)\b",
+            re.I,
+        ),
+    ),
+    # 5. Sealed traits: canonical intro in L2.6/L2.6b & L6.1; forbid duplicate dedicated teaching across L5–L12
+    CrossLevelTopicOwnershipRule(
+        topic_id="sealed_trait_pattern",
+        domain="sealed_traits",
+        display_name="Sealed trait pattern (`mod sealed` / `pub trait Sealed`)",
+        canonical_owners=(
+            "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
+            "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
+            "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
+        ),
+        owner_labels=("L2.6", "L2.6b", "L6.1"),
+        heading_pattern=re.compile(
+            r"(?:نمط\s+)?السم(?:ة|ات)\s+المختومة|\bSealed\s+Traits?\b",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"(?:السم(?:ة|ات)\s+المختومة|\bSealed\s+Traits?\b|sealed::Sealed|pub\s+trait\s+Sealed)",
+            re.I,
+        ),
+    ),
+    # 6. Hardware keys & secure transport: HSM/TPM/PKCS#11 & TLS/QUIC/Noise (L11.3) vs AEAD/CMT-4 primitives (L9.2)
+    CrossLevelTopicOwnershipRule(
+        topic_id="hardware_keys_hsm_tpm",
+        domain="hardware_keys_transport",
+        display_name="Hardware key isolation, TPM 2.0 sealing, PKCS#11 session pooling & HSM/KMS lifecycle",
+        canonical_owners=(
+            "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md",
+        ),
+        owner_labels=("L11.3",),
+        heading_pattern=re.compile(
+            r"\b(?:HSM|TPM\s*2\.0|PKCS#11|PCR\s+Sealing|Signing\s+Oracle|cryptoki|tss-esapi)\b"
+            r"|المفاتيح\s+العتادية|مجمّع\s+جلسات\s+`?PKCS#11`?",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:PKCS#11|CKA_EXTRACTABLE|CKA_SENSITIVE|TPM2_Quote|PCR\s+Sealing"
+            r"|Signing\s+Oracle|C_Initialize|Session\s+Pool|cryptoki|tss[-_]esapi)\b",
+            re.I,
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="secure_transport_protocols",
+        domain="hardware_keys_transport",
+        display_name="Secure transport protocols (`TLS 1.3`/`rustls`, `QUIC`/`quinn`, `Noise`/`snow`)",
+        canonical_owners=(
+            "level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md",
+        ),
+        owner_labels=("L11.3",),
+        heading_pattern=re.compile(
+            r"(?:بروتوكول(?:ا|َا|ات)?\s+النقل\s+الآمن|\b(?:rustls|quinn|Noise_XX|Noise\s+Protocol)\b)",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:rustls|quinn|Noise_XX|Noise_IK|Noise_NK|Transcript\s+Hash"
+            r"|snow::Builder|ClientConfig::builder)\b",
+            re.I,
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="classical_aead_cmt4_envelope",
+        domain="hardware_keys_transport",
+        display_name="AEAD key-committing `CMT-4` derivation & `NonceSequence` construction",
+        canonical_owners=(
+            "level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md",
+        ),
+        owner_labels=("L9.2",),
+        heading_pattern=re.compile(
+            r"\b(?:CMT-4|NonceSequence|AES-GCM-SIV)\b|الالتزام\s+الرباعي",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:CMT-4|NonceSequence|AES-GCM-SIV|AeadSealer|Key-Committing)\b",
             re.I,
         ),
     ),
@@ -1757,6 +1826,7 @@ __all__ = [
     "ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS",
     "ALLOWED_UNSAFE_CRATES",
     "ALLOWED_UNSAFE_OP_LINT_LEVELS",
+    "ALL_COURSE_LEVELS",
     "ALL_MILESTONE_COVERAGE_RE",
     "ANTI_SPOILER_EXERCISE_DIR_RE",
     "ANTI_SPOILER_LEVEL_DIR_RE",
