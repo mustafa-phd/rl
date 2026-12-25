@@ -64,7 +64,7 @@ pub const MAX_DECODED_JWT_HEADER_BYTES: usize = (DEFAULT_MAX_JWT_HEADER_BYTES / 
 pub const DEFAULT_MAX_JWT_CLAIMS_BYTES: usize = 16 * 1024;
 
 /// السقف الأقصى بالبايتات لمطالبات `JWT` بعد فك ترميز `Base64url` (مخزن مكدسي ثابت بطول 12 KiB).
-pub const MAX_DECODED_JWT_CLAIMS_BYTES: usize = (DEFAULT_MAX_JWT_CLAIMS_BYTES / 4) * 3;
+pub(crate) const MAX_DECODED_JWT_CLAIMS_BYTES: usize = (DEFAULT_MAX_JWT_CLAIMS_BYTES / 4) * 3;
 
 /// السقف الأقصى الافتراضي لطول توقيع `JWT HS256` المرمَّز بـ `Base64url` (32 بايت = 43 حرفًا).
 pub const DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES: usize = base64url_encoded_len(32);

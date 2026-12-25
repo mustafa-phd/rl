@@ -1851,7 +1851,12 @@ async fn jwks_verifier_enforces_allowed_jku_hosts_policy() {
     .unwrap();
 
     let claims = sample_jwt_claims();
-    let allowed_hosts = vec!["jwks.example.test".to_string()];
+    let allowed_hosts = [
+        token_primitives::ValidatedAuthority::<token_primitives::HttpsUrl>::parse_authority(
+            "jwks.example.test",
+        )
+        .unwrap(),
+    ];
     let policy_with_jku = sample_jwt_policy(1_700_000_100).with_allowed_jku_hosts(&allowed_hosts);
 
     // 1. مضيف jku مدرج في القائمة المسموحة عبر HTTPS يُقبل.

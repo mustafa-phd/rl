@@ -3,9 +3,9 @@ use token_primitives::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
     DEFAULT_MAX_JWT_TOKEN_BYTES, DEFAULT_MAX_PASETO_BODY_BYTES, DEFAULT_MAX_PASETO_FOOTER_BYTES,
-    Hs256Key, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtValidationPolicy,
-    MAX_DECODED_JWT_CLAIMS_BYTES, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret,
-    PASETO_V4_LOCAL_HEADER, PasetoLocalKey, PrimitiveError, SafeJwtHeader, SignatureRequirement,
+    Hs256Key, HttpsUrl, JwtAudience, JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy,
+    JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, MinLenSecret, PASETO_V4_LOCAL_HEADER,
+    PasetoLocalKey, PrimitiveError, SafeJwtHeader, SignatureRequirement, ValidatedAuthority,
     base64url_decode_fixed, base64url_decoded_len_validated, base64url_encode, compute_hs256_mac,
     compute_hs256_mac_framed, compute_hs256_mac_length_prefixed, compute_hs256_mac_pae,
     decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
@@ -472,15 +472,19 @@ fn assert_https_url_allowlist_zero_allocs() {
     assert!(!rejected_port);
     assert_eq!(delta3, AllocDelta::ZERO);
 
-    let (ok_direct, delta4) =
-        measure_allocs(|| is_allowed_https_url("https://auth.example.com/jwks.json", &hosts));
+    let prevalidated = [
+        ValidatedAuthority::<HttpsUrl>::parse_authority("auth.example.com").unwrap(),
+        ValidatedAuthority::<HttpsUrl>::parse_authority("[2001:db8::1]").unwrap(),
+    ];
+    let (ok_direct, delta4) = measure_allocs(|| {
+        is_allowed_https_url("https://auth.example.com/jwks.json", &prevalidated)
+    });
     assert!(ok_direct);
     assert_eq!(delta4, AllocDelta::ZERO);
 }
 
 fn assert_pkce_hex_and_base64url_len_zero_allocs() {
     assert_eq!(DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, 43);
-    assert_eq!(MAX_DECODED_JWT_CLAIMS_BYTES, 12 * 1024);
 
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     let challenge = derive_pkce_s256_challenge(verifier).unwrap();

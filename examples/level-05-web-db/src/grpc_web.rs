@@ -952,7 +952,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .host(),
-            authority_primitives::AuthorityHost::DnsName("app.example.com")
+            authority_primitives::AuthorityHost::parse_bare("app.example.com").unwrap()
         );
 
         let default_methods = || vec!["POST".into(), "OPTIONS".into()];

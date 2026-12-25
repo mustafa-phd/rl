@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use std::net::Ipv6Addr;
 
 use crate::authority::ValidatedAuthority;
-use crate::host::{AuthorityError, AuthorityHost, AuthorityScheme};
+use crate::host::{AuthorityError, AuthorityHost, AuthorityScheme, ValidatedDnsName};
 use crate::policy::{AuthorityPolicy, HostHeader, HttpOrigin, HttpsUrl};
 
 #[derive(Debug, Clone, Eq)]
@@ -16,7 +16,9 @@ enum OwnedAuthorityHost {
 impl OwnedAuthorityHost {
     fn as_borrowed(&self) -> AuthorityHost<'_> {
         match self {
-            Self::DnsName(name) => AuthorityHost::DnsName(name.as_str()),
+            Self::DnsName(name) => {
+                AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(name.as_str()))
+            }
             Self::Ipv6(addr) => AuthorityHost::Ipv6(*addr),
         }
     }
@@ -142,7 +144,9 @@ impl<P: AuthorityPolicy> From<ValidatedAuthority<'_, P>> for OwnedAuthority<P> {
 impl<P: AuthorityPolicy> OwnedAuthority<P> {
     pub(crate) fn from_validated(value: ValidatedAuthority<'_, P>) -> Self {
         let host = match value.host() {
-            AuthorityHost::DnsName(name) => OwnedAuthorityHost::DnsName(name.to_ascii_lowercase()),
+            AuthorityHost::DnsName(name) => {
+                OwnedAuthorityHost::DnsName(name.as_str().to_ascii_lowercase())
+            }
             AuthorityHost::Ipv6(addr) => OwnedAuthorityHost::Ipv6(addr),
         };
         Self {

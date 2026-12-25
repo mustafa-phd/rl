@@ -16,7 +16,7 @@ use crate::policy::{AuthorityPolicy, HostHeader, HttpOrigin, HttpsUrl};
 /// // ❌ خطأ ترجمة E0451: الحقول خاصة ولا يمكن إنشاء ValidatedAuthority إلا عبر بوابات التحليل
 /// let _forged: ValidatedAuthority<'_, HostHeader> = ValidatedAuthority {
 ///     scheme: None,
-///     host: AuthorityHost::DnsName("evil.example"),
+///     host: AuthorityHost::parse_bare("evil.example").unwrap(),
 ///     explicit_port: None,
 ///     effective_port: None,
 ///     _policy: core::marker::PhantomData,

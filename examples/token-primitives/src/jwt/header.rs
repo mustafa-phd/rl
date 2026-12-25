@@ -2,10 +2,11 @@
 
 use super::{
     DEFAULT_MAX_JWT_HEADER_BYTES, JwtError, JwtHeaderPolicy, MAX_DECODED_JWT_HEADER_BYTES,
-    validate_jwt_header, validate_safe_kid,
+    normalize_jwt_typ, validate_jwt_header, validate_safe_kid,
 };
-use crate::encoding::base64url_decode_into;
+use crate::encoding::{base64url_decode_into, base64url_decoded_len_exact};
 use serde::{Deserialize, Serialize};
+use stack_buf_primitives::StackScratch;
 use std::borrow::Cow;
 use std::fmt;
 
@@ -251,10 +252,17 @@ impl SafeJwtHeader {
         }
     }
 
-    /// يضبط حقل `typ` (مثل `"JWT"` أو `"at+jwt"`).
-    pub fn with_typ(mut self, typ: impl Into<String>) -> Self {
-        self.typ = Some(typ.into());
-        self
+    /// يضبط حقل `typ` (مثل `"JWT"` أو `"at+jwt"` أو `"application/at+jwt"`) بعد التحقق الصارم منه عبر [`normalize_jwt_typ`].
+    pub fn with_typ(mut self, typ: impl Into<String>) -> Result<Self, JwtError> {
+        let typ = typ.into();
+        if normalize_jwt_typ(&typ).is_none() {
+            return Err(JwtError::InvalidTokenType {
+                expected: "valid RFC 7515/9068 typ".to_owned(),
+                actual: Some(typ),
+            });
+        }
+        self.typ = Some(typ);
+        Ok(self)
     }
 
     /// يضبط حقل `kid` بعد التحقق الصارم منه عبر [`validate_safe_kid`].
@@ -266,10 +274,18 @@ impl SafeJwtHeader {
     }
 
     /// يحوّل [`JwtHeader`] عامًا إلى [`SafeJwtHeader`] بعد التحقق من تثبيت `alg == "HS256"`
-    /// ورفض `jku` و`x5u` و`crit` وفحص أمان `kid`.
+    /// ورفض `jku` و`x5u` و`crit` وفحص أمان `kid` وصلاحية `typ`.
     pub fn try_from_header(header: &JwtHeader) -> Result<Self, JwtError> {
         let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
         validate_jwt_header(header, &policy)?;
+        if let Some(ref typ) = header.typ
+            && normalize_jwt_typ(typ).is_none()
+        {
+            return Err(JwtError::InvalidTokenType {
+                expected: "valid RFC 7515/9068 typ".to_owned(),
+                actual: Some(typ.clone()),
+            });
+        }
         Ok(Self {
             alg: "HS256",
             typ: header.typ.clone(),
@@ -307,6 +323,14 @@ impl TryFrom<JwtHeader> for SafeJwtHeader {
     fn try_from(header: JwtHeader) -> Result<Self, Self::Error> {
         let policy = JwtHeaderPolicy::with_allowlist(&["HS256"], None);
         validate_jwt_header(&header, &policy)?;
+        if let Some(ref typ) = header.typ
+            && normalize_jwt_typ(typ).is_none()
+        {
+            return Err(JwtError::InvalidTokenType {
+                expected: "valid RFC 7515/9068 typ".to_owned(),
+                actual: Some(typ.clone()),
+            });
+        }
         Ok(Self {
             alg: "HS256",
             typ: header.typ,
@@ -346,8 +370,13 @@ pub fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, JwtError> {
             max: DEFAULT_MAX_JWT_HEADER_BYTES,
         });
     }
-    let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
-    let header_bytes = base64url_decode_into(header_b64, &mut header_buf)
+    let decoded_len =
+        base64url_decoded_len_exact(header_b64.len()).ok_or(JwtError::InvalidBase64Url)?;
+    let mut header_scratch = StackScratch::<MAX_DECODED_JWT_HEADER_BYTES>::new();
+    let header_buf = header_scratch
+        .init_prefix_zeroed(decoded_len)
         .map_err(|_| JwtError::InvalidBase64Url)?;
+    let header_bytes =
+        base64url_decode_into(header_b64, header_buf).map_err(|_| JwtError::InvalidBase64Url)?;
     serde_json::from_slice(header_bytes).map_err(|_| JwtError::InvalidJson)
 }

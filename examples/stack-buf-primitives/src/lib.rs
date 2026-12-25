@@ -10,10 +10,13 @@
 //!    الخلفية `[0..N]` قبل إعادة `len` إلى الصفر، مع قراءة [`FixedStr::as_str`] في `O(1)` بلا `panic!`.
 //! 3. [`FixedAscii`]: سلسلة ASCII ثابتة الطول (`Copy`) متحقق منها عند الإنشاء مع ترميز ست عشري صغير
 //!    (`from_lower_hex` / `try_encode_lower_hex`) وشرائح فرعية مفحوصة `slice` وقراءة `as_str` في `O(1)`.
+//! 4. [`StackScratch`]: مخزن مكدّس غير مهيّأ (`MaybeUninit<u8>`) بسعة ثابتة `N` يهيّئ البادئة
+//!    المطلوبة فقط بدل تصفير `[0u8; N]` بالكامل، ويصفّر الجزء المهيّأ فقط بـ [`volatile_zeroize`] عند الإسقاط.
 
 use core::error::Error;
 use core::fmt::{self, Write};
 use core::hash::{Hash, Hasher};
+use core::mem::MaybeUninit;
 use core::ops::{Deref, Range};
 use core::ptr;
 use core::str::Utf8Error;
@@ -506,6 +509,90 @@ impl<const N: usize> PartialEq<&str> for FixedAscii<N> {
     }
 }
 
+/// مخزن مكدّس غير مهيّأ (`MaybeUninit<u8>`) بسعة ثابتة `N` يهيّئ البادئة المطلوبة `len` فقط
+/// بدل تصفير `[0u8; N]` بالكامل عند كل استدعاء، ويصفّر الجزء المهيّأ فقط عبر [`volatile_zeroize`]
+/// عند الإسقاط (`Drop`).
+///
+/// يتيح هذا المخزن لحزم `#![forbid(unsafe_code)]` (مثل `token-primitives`) فك ترميز ترويسات
+/// ومطالبات `JWT` دون تصفير 15 KiB من المكدّس على كل طلب قصير.
+///
+/// ```
+/// use stack_buf_primitives::{BufFull, StackScratch};
+///
+/// let mut scratch = StackScratch::<64>::new();
+/// let slice = scratch.init_prefix_zeroed(4).unwrap();
+/// slice.copy_from_slice(b"test");
+/// assert_eq!(slice, b"test");
+/// assert_eq!(scratch.init_prefix_zeroed(65), Err(BufFull));
+/// ```
+pub struct StackScratch<const N: usize> {
+    buf: [MaybeUninit<u8>; N],
+    initialized_len: usize,
+}
+
+impl<const N: usize> StackScratch<N> {
+    /// ينشئ مخزنًا مكدسيًا غير مهيّأ بسعة `N` بايت دون أي تصفير أولي.
+    #[inline]
+    pub const fn new() -> Self {
+        Self {
+            buf: [const { MaybeUninit::uninit() }; N],
+            initialized_len: 0,
+        }
+    }
+
+    /// السعة القصوى للمخزن بالبايت.
+    #[inline]
+    pub const fn capacity(&self) -> usize {
+        N
+    }
+
+    /// عدد البايتات المهيّأة حاليًا منذ إنشاء المخزن.
+    #[inline]
+    pub const fn initialized_len(&self) -> usize {
+        self.initialized_len
+    }
+
+    /// يهيّئ البادئة `[..len]` فقط (بكتابة `0u8` للجزء غير المهيّأ بعد ضمن `[initialized_len..len]`)
+    /// ويعيد شريحة قابلة للكتابة `&mut [u8]` بطول `len`، أو `Err(BufFull)` إذا تجاوز `len` السعة `N`.
+    #[inline]
+    pub fn init_prefix_zeroed(&mut self, len: usize) -> Result<&mut [u8], BufFull> {
+        if len > N {
+            return Err(BufFull);
+        }
+        if len > self.initialized_len {
+            let uninit_gap = &mut self.buf[self.initialized_len..len];
+            for slot in uninit_gap {
+                slot.write(0u8);
+            }
+            self.initialized_len = len;
+        }
+        // SAFETY: كل عنصر في النطاق `[0..len]` قد تهيّأ بقيمة `u8` صالحة (`len <= self.initialized_len <= N`)،
+        // والمؤشر مشتق من مرجع حصري `&mut self.buf` بمحاذات `u8` (1)، لذا تكوين `&mut [u8]` صالح تمامًا.
+        Ok(unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) })
+    }
+}
+
+impl<const N: usize> Default for StackScratch<N> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> Drop for StackScratch<N> {
+    fn drop(&mut self) {
+        if self.initialized_len > 0 {
+            let len = self.initialized_len;
+            // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`) ومملوك حصريًا
+            // خلال `Drop`، لذا تمرير الشريحة إلى `volatile_zeroize` آمن تمامًا.
+            let initialized =
+                unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) };
+            volatile_zeroize(initialized);
+            self.initialized_len = 0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -696,5 +783,47 @@ mod tests {
                 actual: 4
             })
         );
+    }
+
+    #[test]
+    fn stack_scratch_initializes_only_requested_prefix_and_rejects_overflow() {
+        let mut scratch = StackScratch::<32>::new();
+        assert_eq!(scratch.capacity(), 32);
+        assert_eq!(scratch.initialized_len(), 0);
+
+        {
+            let empty = scratch.init_prefix_zeroed(0).unwrap();
+            assert!(empty.is_empty());
+        }
+        assert_eq!(scratch.initialized_len(), 0);
+
+        {
+            let first = scratch.init_prefix_zeroed(5).unwrap();
+            assert_eq!(first, &[0u8; 5]);
+            first.copy_from_slice(b"hello");
+        }
+        assert_eq!(scratch.initialized_len(), 5);
+
+        // Requesting a shorter prefix keeps initialized_len at the high-water mark.
+        {
+            let shorter = scratch.init_prefix_zeroed(3).unwrap();
+            assert_eq!(shorter, b"hel");
+        }
+        assert_eq!(scratch.initialized_len(), 5);
+
+        // Growing the prefix zeroes only the newly-initialized tail [5..10].
+        {
+            let grown = scratch.init_prefix_zeroed(10).unwrap();
+            assert_eq!(&grown[..5], b"hello");
+            assert_eq!(&grown[5..], &[0u8; 5]);
+        }
+        assert_eq!(scratch.initialized_len(), 10);
+
+        assert_eq!(scratch.init_prefix_zeroed(33), Err(BufFull));
+        assert_eq!(scratch.initialized_len(), 10);
+
+        let mut zero_cap = StackScratch::<0>::new();
+        assert_eq!(zero_cap.init_prefix_zeroed(0).unwrap().len(), 0);
+        assert_eq!(zero_cap.init_prefix_zeroed(1), Err(BufFull));
     }
 }

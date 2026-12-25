@@ -28,8 +28,8 @@ mod policy;
 pub use crate::authority::ValidatedAuthority;
 pub use crate::cors::{CorsAllowOrigin, CorsCredentialsMode};
 pub use crate::host::{
-    AuthorityError, AuthorityHost, AuthorityScheme, MAX_DNS_LABEL_LEN, MAX_DNS_NAME_LEN,
-    is_valid_dns_name, parse_strict_port,
+    AuthorityError, AuthorityHost, AuthorityScheme, ValidatedDnsName, is_valid_dns_name,
+    parse_strict_port,
 };
 pub use crate::issuer::HttpsIssuer;
 pub use crate::owned::OwnedAuthority;

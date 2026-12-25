@@ -5,10 +5,10 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 /// الطول الأقصى المسموح به لاسم نطاق RFC 1035 بالبايتات.
-pub const MAX_DNS_NAME_LEN: usize = 253;
+const MAX_DNS_NAME_LEN: usize = 253;
 
 /// الطول الأقصى المسموح به لكل تسمية (`label`) في اسم نطاق RFC 1035 بالبايتات.
-pub const MAX_DNS_LABEL_LEN: usize = 63;
+const MAX_DNS_LABEL_LEN: usize = 63;
 
 /// أخطاء تحليل والتحقق من المضيفين والسلطات والمنافذ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,15 +89,105 @@ impl fmt::Display for AuthorityScheme {
     }
 }
 
-/// مضيف محقَّق بصفر نسخ: إما اسم نطاق RFC 1035 أو عنوان `IPv6` قياسي.
+/// اسم نطاق RFC 1035 محقَّق ومختوم بصفر نسخ.
+///
+/// حقله الداخلي خاص بحزمة `authority-primitives`، ولا يمكن إنشاؤه من الخارج إلا عبر
+/// [`AuthorityHost::parse_bare`] أو بوابات [`crate::ValidatedAuthority`]:
+///
+/// ```compile_fail,E0423
+/// use authority_primitives::{AuthorityHost, ValidatedDnsName};
+///
+/// // ❌ خطأ ترجمة E0423: الحقل الداخلي لـ ValidatedDnsName خاص ولا يمكن تزويره من &str خام
+/// let _forged = AuthorityHost::DnsName(ValidatedDnsName("evil\r\n.example"));
+/// ```
+///
+/// ```compile_fail,E0451
+/// use authority_primitives::{AuthorityHost, ValidatedDnsName};
+///
+/// // ❌ خطأ ترجمة E0451: الحقل 0 خاص ولا يمكن بناؤه هيكليًا من خارج الحزمة
+/// let _forged = AuthorityHost::DnsName(ValidatedDnsName { 0: "evil\r\n.example" });
+/// ```
+#[derive(Debug, Clone, Copy, Eq)]
+pub struct ValidatedDnsName<'a>(&'a str);
+
+impl<'a> ValidatedDnsName<'a> {
+    pub(crate) const fn new_unchecked(name: &'a str) -> Self {
+        Self(name)
+    }
+
+    /// يعيد شريحة اسم النطاق المحقَّق بصفر نسخ.
+    #[inline]
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+impl std::ops::Deref for ValidatedDnsName<'_> {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+impl AsRef<str> for ValidatedDnsName<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.0
+    }
+}
+
+impl PartialEq for ValidatedDnsName<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl PartialEq<str> for ValidatedDnsName<'_> {
+    fn eq(&self, other: &str) -> bool {
+        self.0.eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<&str> for ValidatedDnsName<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        self.0.eq_ignore_ascii_case(other)
+    }
+}
+
+impl Hash for ValidatedDnsName<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for b in self.0.bytes() {
+            b.to_ascii_lowercase().hash(state);
+        }
+    }
+}
+
+impl fmt::Display for ValidatedDnsName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// مضيف محقَّق بصفر نسخ: إما اسم نطاق RFC 1035 مختوم ([`ValidatedDnsName`]) أو عنوان `IPv6` قياسي.
 ///
 /// تطبق [`PartialEq`] مقارنة قياسية:
 /// - أسماء النطاقات (`DnsName`) تُقارن دون حساسية لحالة أحرف ASCII.
 /// - عناوين `IPv6` تُقارن بقيمتها القياسية (`Ipv6Addr`)، بحيث يطابق `[2001:db8::01]` عنوان `[2001:db8::1]`.
+///
+/// يستحيل تزوير متغير `AuthorityHost::DnsName` من `&str` خام خارج الحزمة:
+///
+/// ```compile_fail,E0308
+/// use authority_primitives::AuthorityHost;
+///
+/// // ❌ خطأ ترجمة E0308: يتوقع DnsName نوع ValidatedDnsName المختوم وليس &str خامًا
+/// let _forged = AuthorityHost::DnsName("127.0.0.1");
+/// ```
 #[derive(Debug, Clone, Copy, Eq)]
 pub enum AuthorityHost<'a> {
     /// اسم نطاق محقَّق وفق قواعد RFC 1035/1123 (مع رفض صيغ IPv4 الرقمية في التسمية اليمنى).
-    DnsName(&'a str),
+    DnsName(ValidatedDnsName<'a>),
     /// عنوان IPv6 قياسي محلَّل من صيغة RFC 3986 المحصورة بأقواس مربعة.
     Ipv6(Ipv6Addr),
 }
@@ -105,7 +195,7 @@ pub enum AuthorityHost<'a> {
 impl PartialEq for AuthorityHost<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::DnsName(a), Self::DnsName(b)) => a.eq_ignore_ascii_case(b),
+            (Self::DnsName(a), Self::DnsName(b)) => a == b,
             (Self::Ipv6(a), Self::Ipv6(b)) => a == b,
             _ => false,
         }
@@ -117,9 +207,7 @@ impl Hash for AuthorityHost<'_> {
         match self {
             Self::DnsName(name) => {
                 0u8.hash(state);
-                for b in name.bytes() {
-                    b.to_ascii_lowercase().hash(state);
-                }
+                name.hash(state);
             }
             Self::Ipv6(addr) => {
                 1u8.hash(state);
@@ -132,7 +220,7 @@ impl Hash for AuthorityHost<'_> {
 impl fmt::Display for AuthorityHost<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DnsName(name) => f.write_str(name),
+            Self::DnsName(name) => f.write_str(name.as_str()),
             Self::Ipv6(addr) => write!(f, "[{addr}]"),
         }
     }
@@ -179,7 +267,7 @@ impl<'a> AuthorityHost<'a> {
             return Err(AuthorityError::UnexpectedSuffix);
         }
         validate_dns_name(input)?;
-        Ok(Self::DnsName(input))
+        Ok(Self::DnsName(ValidatedDnsName::new_unchecked(input)))
     }
 }
 
@@ -293,11 +381,17 @@ pub(crate) fn parse_authority_host_and_port(
         if !(allow_canonical_ipv4 && Ipv4Addr::from_str(host).is_ok()) {
             validate_dns_name(host)?;
         }
-        Ok((AuthorityHost::DnsName(host), Some(port)))
+        Ok((
+            AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(host)),
+            Some(port),
+        ))
     } else {
         if !(allow_canonical_ipv4 && Ipv4Addr::from_str(authority).is_ok()) {
             validate_dns_name(authority)?;
         }
-        Ok((AuthorityHost::DnsName(authority), None))
+        Ok((
+            AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(authority)),
+            None,
+        ))
     }
 }

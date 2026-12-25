@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::net::Ipv6Addr;
 
 use crate::authority::ValidatedAuthority;
-use crate::host::{AuthorityError, AuthorityHost, AuthorityScheme};
+use crate::host::{AuthorityError, AuthorityHost, AuthorityScheme, ValidatedDnsName};
 use crate::policy::HttpsUrl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,9 +81,13 @@ fn validate_https_issuer_parts(raw: &str) -> Result<ParsedHttpsIssuerMeta, Autho
 /// ```compile_fail,E0451
 /// use authority_primitives::HttpsIssuer;
 ///
-/// // ❌ خطأ ترجمة E0451: الحقل raw خاص ولا يمكن إنشاء HttpsIssuer إلا عبر parse أو from_string
+/// // ❌ خطأ ترجمة E0451: الحقول خاصة ولا يمكن إنشاء HttpsIssuer إلا عبر parse أو from_string
 /// let _forged = HttpsIssuer {
 ///     raw: String::from("http://evil.example"),
+///     host: todo!(),
+///     explicit_port: None,
+///     effective_port: 443,
+///     path_start: 0,
 /// };
 /// ```
 #[derive(Debug, Clone)]
@@ -153,7 +157,7 @@ impl HttpsIssuer {
     pub fn authority(&self) -> ValidatedAuthority<'_, HttpsUrl> {
         let host = match self.host {
             CachedHttpsHost::DnsRange { start, end } => {
-                AuthorityHost::DnsName(&self.raw[start..end])
+                AuthorityHost::DnsName(ValidatedDnsName::new_unchecked(&self.raw[start..end]))
             }
             CachedHttpsHost::Ipv6(addr) => AuthorityHost::Ipv6(addr),
         };

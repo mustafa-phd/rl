@@ -132,14 +132,49 @@ pub fn seal_paseto_v4_local(
     footer: &[u8],
     implicit_assertion: &[u8],
 ) -> Result<SecretString, PrimitiveError> {
+    let body_len = PASETO_V4_LOCAL_NONCE_LEN
+        .checked_add(plaintext.len())
+        .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
+        .ok_or(PrimitiveError::TokenTooLarge {
+            actual: usize::MAX,
+            max: DEFAULT_MAX_PASETO_BODY_BYTES,
+        })?;
+    if body_len > DEFAULT_MAX_PASETO_BODY_BYTES {
+        return Err(PrimitiveError::TokenTooLarge {
+            actual: body_len,
+            max: DEFAULT_MAX_PASETO_BODY_BYTES,
+        });
+    }
+    let body_b64_len = base64url_encoded_len(body_len);
+    if body_b64_len > DEFAULT_MAX_PASETO_BODY_BYTES {
+        return Err(PrimitiveError::TokenTooLarge {
+            actual: body_b64_len,
+            max: DEFAULT_MAX_PASETO_BODY_BYTES,
+        });
+    }
+    let footer_b64_len = if footer.is_empty() {
+        0
+    } else {
+        if footer.len() > DEFAULT_MAX_PASETO_FOOTER_BYTES {
+            return Err(PrimitiveError::TokenTooLarge {
+                actual: footer.len(),
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+            });
+        }
+        let encoded_len = base64url_encoded_len(footer.len());
+        if encoded_len > DEFAULT_MAX_PASETO_FOOTER_BYTES {
+            return Err(PrimitiveError::TokenTooLarge {
+                actual: encoded_len,
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+            });
+        }
+        encoded_len
+    };
+
     nonce.consume_with(|nonce_bytes| {
         let (enc_key, xnonce_bytes, auth_key) =
             derive_paseto_v4_local_keys(key, nonce_bytes, PrimitiveError::PasetoEncryptionFailed)?;
 
-        let body_len = PASETO_V4_LOCAL_NONCE_LEN
-            .checked_add(plaintext.len())
-            .and_then(|n| n.checked_add(PASETO_V4_LOCAL_TAG_LEN))
-            .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
         let mut body = Zeroizing::new(Vec::with_capacity(body_len));
         body.extend_from_slice(nonce_bytes);
         body.extend_from_slice(plaintext);
@@ -160,12 +195,6 @@ pub fn seal_paseto_v4_local(
         body.extend_from_slice(tag.as_slice());
 
         let header_len = PASETO_V4_LOCAL_HEADER.len();
-        let body_b64_len = base64url_encoded_len(body.len());
-        let footer_b64_len = if footer.is_empty() {
-            0
-        } else {
-            base64url_encoded_len(footer.len())
-        };
         let total_len = header_len
             .checked_add(body_b64_len)
             .and_then(|n| {
@@ -177,7 +206,7 @@ pub fn seal_paseto_v4_local(
             })
             .ok_or(PrimitiveError::PasetoEncryptionFailed)?;
 
-        let mut out = vec![0u8; total_len];
+        let mut out = Zeroizing::new(vec![0u8; total_len]);
         out[..header_len].copy_from_slice(PASETO_V4_LOCAL_HEADER.as_bytes());
         let body_end = header_len + body_b64_len;
         base64url_encode_into(&body, &mut out[header_len..body_end])
@@ -187,9 +216,13 @@ pub fn seal_paseto_v4_local(
             base64url_encode_into(footer, &mut out[body_end + 1..])
                 .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
         }
-        String::from_utf8(out)
+        String::from_utf8(std::mem::take(&mut *out))
             .map(SecretString::new)
-            .map_err(|_| PrimitiveError::PasetoEncryptionFailed)
+            .map_err(|err| {
+                let mut bytes = err.into_bytes();
+                bytes.zeroize();
+                PrimitiveError::PasetoEncryptionFailed
+            })
     })
 }
 
@@ -301,5 +334,43 @@ mod tests {
         assert_zeroize_on_drop::<Blake2bMac448>();
         assert_zeroize_on_drop::<CtOutput<Blake2bMac256>>();
         assert_zeroize_on_drop::<CtOutput<Blake2bMac448>>();
+    }
+
+    #[test]
+    fn seal_paseto_v4_local_enforces_body_and_footer_caps() {
+        let key = PasetoLocalKey::new([0x33u8; 32]);
+
+        // Max raw body bytes that encode within 64 KiB = (65536 / 4) * 3 = 49152 bytes.
+        // Subtract 32 (nonce) + 32 (tag) = 49088 bytes max plaintext.
+        let max_plaintext = vec![0xAAu8; (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3 - 64];
+        let max_footer = vec![0xBBu8; (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3];
+        let nonce_ok = PasetoLocalOutboundNonce::generate().unwrap();
+        let sealed = seal_paseto_v4_local(&key, nonce_ok, &max_plaintext, &max_footer, b"ctx")
+            .expect("exact boundary plaintext and footer must succeed");
+        let (opened, opened_footer) = open_paseto_v4_local(&key, sealed.as_str(), b"ctx").unwrap();
+        assert_eq!(opened.as_slice(), max_plaintext.as_slice());
+        assert_eq!(opened_footer, max_footer);
+
+        // One byte over the encoded body cap must fail with TokenTooLarge.
+        let oversized_plaintext = vec![0xAAu8; (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3 - 63];
+        let nonce_big_body = PasetoLocalOutboundNonce::generate().unwrap();
+        assert!(matches!(
+            seal_paseto_v4_local(&key, nonce_big_body, &oversized_plaintext, b"", b""),
+            Err(PrimitiveError::TokenTooLarge {
+                max: DEFAULT_MAX_PASETO_BODY_BYTES,
+                ..
+            })
+        ));
+
+        // One byte over the encoded footer cap must fail with TokenTooLarge.
+        let oversized_footer = vec![0xBBu8; (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3 + 1];
+        let nonce_big_footer = PasetoLocalOutboundNonce::generate().unwrap();
+        assert!(matches!(
+            seal_paseto_v4_local(&key, nonce_big_footer, b"ok", &oversized_footer, b""),
+            Err(PrimitiveError::TokenTooLarge {
+                max: DEFAULT_MAX_PASETO_FOOTER_BYTES,
+                ..
+            })
+        ));
     }
 }

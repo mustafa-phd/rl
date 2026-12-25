@@ -21,6 +21,7 @@ secret-primitives = { path = "../secret-primitives", features = ["hmac-framing"]
 serde.workspace = true
 serde_json.workspace = true
 sha2 = { workspace = true }
+stack-buf-primitives = { path = "../stack-buf-primitives" }
 subtle = { workspace = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
