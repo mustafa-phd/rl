@@ -726,98 +726,22 @@ impl RaftNode {
         net: &mut impl Network,
         trace: &mut Vec<TraceEvent>,
     ) {
+        let mut ctx = RpcCtx {
+            clock,
+            rng,
+            net,
+            trace,
+        };
         match rpc {
-            Rpc::PreVoteRequest(PreVoteRequest {
-                next_term,
-                candidate_id: _,
-                last_log_index,
-                last_log_term,
-            }) => {
-                // قواعد Pre-Vote §9.6: لا يرفع المستقبِل دورته ولا يمس voted_for ولا يرفض قائدًا حيًا
-                let leader_active = matches!(self.role_state, RoleState::Leader(_))
-                    || self
-                        .last_leader_contact
-                        .is_some_and(|t| clock.now().saturating_sub(t) < ELECTION_TIMEOUT_MIN);
-                let up_to_date = (last_log_term, last_log_index)
-                    >= (self.last_log_term(), self.last_log_index());
-                let grant = !leader_active && next_term > self.current_term && up_to_date;
-                net.send(
-                    self.id,
-                    from,
-                    Rpc::PreVoteResponse {
-                        term: self.current_term,
-                        next_term,
-                        vote_granted: grant,
-                    },
-                );
-            }
+            Rpc::PreVoteRequest(req) => self.handle_pre_vote_request(from, req, &mut ctx),
             Rpc::PreVoteResponse {
                 term,
                 next_term,
                 vote_granted,
-            } => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                    return;
-                }
-                if vote_granted && term <= self.current_term && next_term == self.current_term + 1 {
-                    let quorum = self.quorum();
-                    let reached_quorum = match &mut self.role_state {
-                        RoleState::PreCandidate { pre_votes_received } => {
-                            pre_votes_received.insert(from.get());
-                            pre_votes_received.len() >= quorum
-                        }
-                        _ => false,
-                    };
-                    if reached_quorum {
-                        self.start_election(clock, rng, net, trace);
-                    }
-                }
-            }
-            Rpc::RequestVote(RequestVote {
-                term,
-                candidate_id,
-                last_log_index,
-                last_log_term,
-            }) => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                }
-                let up_to_date = (last_log_term, last_log_index)
-                    >= (self.last_log_term(), self.last_log_index());
-                let can_vote = self.voted_for.is_none() || self.voted_for == Some(candidate_id);
-                let grant = term == self.current_term && can_vote && up_to_date;
-                if grant {
-                    self.voted_for = Some(candidate_id);
-                    self.reset_election_deadline(clock, rng);
-                }
-                net.send(
-                    self.id,
-                    from,
-                    Rpc::RequestVoteReply {
-                        term: self.current_term,
-                        vote_granted: grant,
-                    },
-                );
-            }
+            } => self.handle_pre_vote_response(from, term, next_term, vote_granted, &mut ctx),
+            Rpc::RequestVote(req) => self.handle_request_vote(from, req, &mut ctx),
             Rpc::RequestVoteReply { term, vote_granted } => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                    return;
-                }
-                if term == self.current_term && vote_granted {
-                    let quorum = self.quorum();
-                    let reached_quorum = match &mut self.role_state {
-                        RoleState::Candidate { votes_received } => {
-                            votes_received.insert(from.get());
-                            votes_received.len() >= quorum
-                        }
-                        _ => false,
-                    };
-                    if reached_quorum {
-                        self.become_leader(clock, net, trace);
-                    }
-                }
+                self.handle_request_vote_reply(from, term, vote_granted, &mut ctx)
             }
             Rpc::AppendEntries {
                 term,
@@ -827,246 +751,391 @@ impl RaftNode {
                 entries,
                 leader_commit,
                 read_round,
-            } => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                }
-                if term < self.current_term {
-                    net.send(
-                        self.id,
-                        from,
-                        Rpc::AppendEntriesReply {
-                            term: self.current_term,
-                            success: false,
-                            match_index: 0,
-                            read_round,
-                        },
-                    );
-                    return;
-                }
-                if !matches!(self.role_state, RoleState::Follower) {
-                    self.role_state = RoleState::Follower;
-                }
-                self.last_leader_contact = Some(clock.now());
-                self.reset_election_deadline(clock, rng);
-
-                let last_new_index = prev_log_index + entries.len();
-                if prev_log_index < self.snapshot_index {
-                    if last_new_index <= self.snapshot_index {
-                        net.send(
-                            self.id,
-                            from,
-                            Rpc::AppendEntriesReply {
-                                term: self.current_term,
-                                success: true,
-                                match_index: self.snapshot_index,
-                                read_round,
-                            },
-                        );
-                        return;
-                    }
-                    let snap_offset = self.snapshot_index - prev_log_index - 1;
-                    if entries[snap_offset].term != self.snapshot_term {
-                        net.send(
-                            self.id,
-                            from,
-                            Rpc::AppendEntriesReply {
-                                term: self.current_term,
-                                success: false,
-                                match_index: 0,
-                                read_round,
-                            },
-                        );
-                        return;
-                    }
-                } else if self.term_at(prev_log_index) != Some(prev_log_term) {
-                    net.send(
-                        self.id,
-                        from,
-                        Rpc::AppendEntriesReply {
-                            term: self.current_term,
-                            success: false,
-                            match_index: 0,
-                            read_round,
-                        },
-                    );
-                    return;
-                }
-
-                // قواعد Raft Figure 2 (3-5): حذف التعارضات فقط مع مراعاة إزاحة snapshot_index
-                for (offset, entry) in entries.iter().enumerate() {
-                    let idx = prev_log_index + 1 + offset;
-                    if idx <= self.snapshot_index {
-                        continue;
-                    }
-                    let local_idx = idx - self.snapshot_index - 1;
-                    if let Some(existing) = self.log.get(local_idx) {
-                        if existing.term == entry.term {
-                            continue;
-                        }
-                        self.log.truncate(local_idx);
-                    }
-                    self.log.push_back(entry.clone());
-                }
-
-                let new_commit = leader_commit.min(last_new_index);
-                if new_commit > self.commit_index {
-                    self.commit_index = new_commit;
-                    self.apply_committed(clock, trace);
-                }
-
-                net.send(
-                    self.id,
-                    from,
-                    Rpc::AppendEntriesReply {
-                        term: self.current_term,
-                        success: true,
-                        match_index: last_new_index,
-                        read_round,
-                    },
-                );
-            }
+            } => self.handle_append_entries(
+                from,
+                term,
+                prev_log_index,
+                prev_log_term,
+                &entries,
+                leader_commit,
+                read_round,
+                &mut ctx,
+            ),
             Rpc::AppendEntriesReply {
                 term,
                 success,
                 match_index,
                 read_round,
-            } => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                    return;
-                }
-                if term != self.current_term || from.get() >= self.cluster_size {
-                    return;
-                }
-                if success {
-                    let RoleState::Leader(ref mut leader) = self.role_state else {
-                        return;
-                    };
-                    let new_match = leader.match_index[from.get()].max(match_index);
-                    leader.match_index[from.get()] = new_match;
-                    leader.next_index[from.get()] = new_match + 1;
-                    self.advance_leader_commit(clock, trace);
-
-                    let quorum = self.quorum();
-                    let committed_in_term = self.has_committed_in_current_term();
-                    let commit_index = self.commit_index;
-                    let current_term = self.current_term;
-                    if let RoleState::Leader(ref mut leader) = self.role_state
-                        && read_round > 0
-                        && read_round == leader.read_round
-                    {
-                        leader.read_acks.insert(from.get());
-                        if leader.read_acks.len() >= quorum && committed_in_term {
-                            leader.read_index = leader.read_index.max(commit_index);
-                            leader.read_confirmed_term = current_term;
-                            leader.read_confirmed_round =
-                                leader.read_confirmed_round.max(read_round);
-                        }
-                    }
-                } else {
-                    let RoleState::Leader(ref mut leader) = self.role_state else {
-                        return;
-                    };
-                    let min_next = leader.match_index[from.get()] + 1;
-                    let next = &mut leader.next_index[from.get()];
-                    if *next > min_next {
-                        *next -= 1;
-                    } else {
-                        *next = min_next;
-                    }
-                }
-            }
+            } => self.handle_append_entries_reply(
+                from,
+                term,
+                success,
+                match_index,
+                read_round,
+                &mut ctx,
+            ),
             Rpc::InstallSnapshot {
                 term,
                 leader_id: _,
                 last_included_index,
                 last_included_term,
                 snapshot_data,
-            } => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                }
-                if term < self.current_term {
-                    net.send(
-                        self.id,
-                        from,
-                        Rpc::InstallSnapshotReply {
-                            term: self.current_term,
-                            match_index: self.snapshot_index,
-                        },
-                    );
-                    return;
-                }
-                if !matches!(self.role_state, RoleState::Follower) {
-                    self.role_state = RoleState::Follower;
-                }
-                self.last_leader_contact = Some(clock.now());
-                self.reset_election_deadline(clock, rng);
-
-                if last_included_index <= self.snapshot_index
-                    || last_included_index <= self.commit_index
-                {
-                    net.send(
-                        self.id,
-                        from,
-                        Rpc::InstallSnapshotReply {
-                            term: self.current_term,
-                            match_index: self.commit_index.max(self.snapshot_index),
-                        },
-                    );
-                    return;
-                }
-
-                // إن كان السجل الحالي يطابق (last_included_index, last_included_term) نحتفظ باللاحقة
-                if self.term_at(last_included_index) == Some(last_included_term) {
-                    let drain_count = last_included_index - self.snapshot_index;
-                    self.log.drain(..drain_count);
-                } else {
-                    self.log.clear();
-                }
-
-                self.snapshot_index = last_included_index;
-                self.snapshot_term = last_included_term;
-                self.commit_index = self.commit_index.max(last_included_index);
-                self.last_applied = last_included_index;
-                self.applied = snapshot_data.to_vec();
-                self.snapshot_data = snapshot_data;
-
-                trace.push(TraceEvent::SnapshotInstalled {
-                    tick: clock.now(),
-                    node: self.id,
-                    last_included_index,
-                    last_included_term,
-                });
-
-                net.send(
-                    self.id,
-                    from,
-                    Rpc::InstallSnapshotReply {
-                        term: self.current_term,
-                        match_index: self.snapshot_index,
-                    },
-                );
-            }
+            } => self.handle_install_snapshot(
+                from,
+                term,
+                last_included_index,
+                last_included_term,
+                snapshot_data,
+                &mut ctx,
+            ),
             Rpc::InstallSnapshotReply { term, match_index } => {
-                if term > self.current_term {
-                    self.step_down(term, clock, rng, trace);
-                    return;
-                }
-                if term != self.current_term || from.get() >= self.cluster_size {
-                    return;
-                }
-                let RoleState::Leader(ref mut leader) = self.role_state else {
-                    return;
-                };
-                let new_match = leader.match_index[from.get()].max(match_index);
-                leader.match_index[from.get()] = new_match;
-                leader.next_index[from.get()] = new_match + 1;
-                self.advance_leader_commit(clock, trace);
+                self.handle_install_snapshot_reply(from, term, match_index, &mut ctx)
             }
         }
     }
+
+    fn send_append_entries_reply(
+        &self,
+        to: NodeId,
+        success: bool,
+        match_index: usize,
+        read_round: u64,
+        net: &mut impl Network,
+    ) {
+        net.send(
+            self.id,
+            to,
+            Rpc::AppendEntriesReply {
+                term: self.current_term,
+                success,
+                match_index,
+                read_round,
+            },
+        );
+    }
+
+    fn send_install_snapshot_reply(&self, to: NodeId, match_index: usize, net: &mut impl Network) {
+        net.send(
+            self.id,
+            to,
+            Rpc::InstallSnapshotReply {
+                term: self.current_term,
+                match_index,
+            },
+        );
+    }
+
+    fn handle_pre_vote_request<C: Clock, R: Rng, N: Network>(
+        &self,
+        from: NodeId,
+        req: PreVoteRequest,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        // قواعد Pre-Vote §9.6: لا يرفع المستقبِل دورته ولا يمس voted_for ولا يرفض قائدًا حيًا
+        let leader_active = matches!(self.role_state, RoleState::Leader(_))
+            || self
+                .last_leader_contact
+                .is_some_and(|t| ctx.clock.now().saturating_sub(t) < ELECTION_TIMEOUT_MIN);
+        let up_to_date = (req.last_log_term, req.last_log_index)
+            >= (self.last_log_term(), self.last_log_index());
+        let grant = !leader_active && req.next_term > self.current_term && up_to_date;
+        ctx.net.send(
+            self.id,
+            from,
+            Rpc::PreVoteResponse {
+                term: self.current_term,
+                next_term: req.next_term,
+                vote_granted: grant,
+            },
+        );
+    }
+
+    fn handle_pre_vote_response<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        term: u64,
+        next_term: u64,
+        vote_granted: bool,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if term > self.current_term {
+            self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
+            return;
+        }
+        if vote_granted && term <= self.current_term && next_term == self.current_term + 1 {
+            let quorum = self.quorum();
+            let reached_quorum = match &mut self.role_state {
+                RoleState::PreCandidate { pre_votes_received } => {
+                    pre_votes_received.insert(from.get());
+                    pre_votes_received.len() >= quorum
+                }
+                _ => false,
+            };
+            if reached_quorum {
+                self.start_election(ctx.clock, ctx.rng, ctx.net, ctx.trace);
+            }
+        }
+    }
+
+    fn handle_request_vote<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        req: RequestVote,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if req.term > self.current_term {
+            self.step_down(req.term, ctx.clock, ctx.rng, ctx.trace);
+        }
+        let up_to_date = (req.last_log_term, req.last_log_index)
+            >= (self.last_log_term(), self.last_log_index());
+        let can_vote = self.voted_for.is_none() || self.voted_for == Some(req.candidate_id);
+        let grant = req.term == self.current_term && can_vote && up_to_date;
+        if grant {
+            self.voted_for = Some(req.candidate_id);
+            self.reset_election_deadline(ctx.clock, ctx.rng);
+        }
+        ctx.net.send(
+            self.id,
+            from,
+            Rpc::RequestVoteReply {
+                term: self.current_term,
+                vote_granted: grant,
+            },
+        );
+    }
+
+    fn handle_request_vote_reply<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        term: u64,
+        vote_granted: bool,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if term > self.current_term {
+            self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
+            return;
+        }
+        if term == self.current_term && vote_granted {
+            let quorum = self.quorum();
+            let reached_quorum = match &mut self.role_state {
+                RoleState::Candidate { votes_received } => {
+                    votes_received.insert(from.get());
+                    votes_received.len() >= quorum
+                }
+                _ => false,
+            };
+            if reached_quorum {
+                self.become_leader(ctx.clock, ctx.net, ctx.trace);
+            }
+        }
+    }
+
+    fn accept_leader_term<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        term: u64,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) -> bool {
+        if term > self.current_term {
+            self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
+        }
+        if term < self.current_term {
+            return false;
+        }
+        self.role_state = RoleState::Follower;
+        self.last_leader_contact = Some(ctx.clock.now());
+        self.reset_election_deadline(ctx.clock, ctx.rng);
+        true
+    }
+
+    fn record_follower_match<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        match_index: usize,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) -> bool {
+        let RoleState::Leader(ref mut leader) = self.role_state else {
+            return false;
+        };
+        let new_match = leader.match_index[from.get()].max(match_index);
+        leader.match_index[from.get()] = new_match;
+        leader.next_index[from.get()] = new_match + 1;
+        self.advance_leader_commit(ctx.clock, ctx.trace);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_append_entries<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        term: u64,
+        prev_log_index: usize,
+        prev_log_term: u64,
+        entries: &[LogEntry],
+        leader_commit: usize,
+        read_round: u64,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if !self.accept_leader_term(term, ctx) {
+            self.send_append_entries_reply(from, false, 0, read_round, ctx.net);
+            return;
+        }
+
+        let last_new_index = prev_log_index + entries.len();
+        if prev_log_index < self.snapshot_index {
+            if last_new_index <= self.snapshot_index {
+                self.send_append_entries_reply(
+                    from,
+                    true,
+                    self.snapshot_index,
+                    read_round,
+                    ctx.net,
+                );
+                return;
+            }
+            let snap_offset = self.snapshot_index - prev_log_index - 1;
+            if entries[snap_offset].term != self.snapshot_term {
+                self.send_append_entries_reply(from, false, 0, read_round, ctx.net);
+                return;
+            }
+        } else if self.term_at(prev_log_index) != Some(prev_log_term) {
+            self.send_append_entries_reply(from, false, 0, read_round, ctx.net);
+            return;
+        }
+
+        // قواعد Raft Figure 2 (3-5): حذف التعارضات فقط مع مراعاة إزاحة snapshot_index
+        for (offset, entry) in entries.iter().enumerate() {
+            let idx = prev_log_index + 1 + offset;
+            if idx <= self.snapshot_index {
+                continue;
+            }
+            let local_idx = idx - self.snapshot_index - 1;
+            if let Some(existing) = self.log.get(local_idx) {
+                if existing.term == entry.term {
+                    continue;
+                }
+                self.log.truncate(local_idx);
+            }
+            self.log.extend(entries[offset..].iter().cloned());
+            break;
+        }
+
+        let new_commit = leader_commit.min(last_new_index);
+        if new_commit > self.commit_index {
+            self.commit_index = new_commit;
+            self.apply_committed(ctx.clock, ctx.trace);
+        }
+        self.send_append_entries_reply(from, true, last_new_index, read_round, ctx.net);
+    }
+
+    fn handle_append_entries_reply<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        term: u64,
+        success: bool,
+        match_index: usize,
+        read_round: u64,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if term > self.current_term {
+            self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
+            return;
+        }
+        if term != self.current_term || from.get() >= self.cluster_size {
+            return;
+        }
+        if success {
+            if !self.record_follower_match(from, match_index, ctx) {
+                return;
+            }
+            let (quorum, committed_in_term, commit_index, current_term) = (
+                self.quorum(),
+                self.has_committed_in_current_term(),
+                self.commit_index,
+                self.current_term,
+            );
+            if let RoleState::Leader(ref mut leader) = self.role_state
+                && read_round > 0
+                && read_round == leader.read_round
+            {
+                leader.read_acks.insert(from.get());
+                if leader.read_acks.len() >= quorum && committed_in_term {
+                    leader.read_index = leader.read_index.max(commit_index);
+                    leader.read_confirmed_term = current_term;
+                    leader.read_confirmed_round = leader.read_confirmed_round.max(read_round);
+                }
+            }
+        } else if let RoleState::Leader(ref mut leader) = self.role_state {
+            let min_next = leader.match_index[from.get()] + 1;
+            let next = &mut leader.next_index[from.get()];
+            *next = (*next).saturating_sub(1).max(min_next);
+        }
+    }
+
+    fn handle_install_snapshot<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        term: u64,
+        last_included_index: usize,
+        last_included_term: u64,
+        snapshot_data: Arc<[LogEntry]>,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if !self.accept_leader_term(term, ctx) {
+            self.send_install_snapshot_reply(from, self.snapshot_index, ctx.net);
+            return;
+        }
+        if last_included_index <= self.snapshot_index || last_included_index <= self.commit_index {
+            self.send_install_snapshot_reply(
+                from,
+                self.commit_index.max(self.snapshot_index),
+                ctx.net,
+            );
+            return;
+        }
+
+        // إن كان السجل الحالي يطابق (last_included_index, last_included_term) نحتفظ باللاحقة
+        if self.term_at(last_included_index) == Some(last_included_term) {
+            self.log.drain(..last_included_index - self.snapshot_index);
+        } else {
+            self.log.clear();
+        }
+
+        self.snapshot_index = last_included_index;
+        self.snapshot_term = last_included_term;
+        self.commit_index = self.commit_index.max(last_included_index);
+        self.last_applied = last_included_index;
+        self.applied = snapshot_data.to_vec();
+        self.snapshot_data = snapshot_data;
+
+        ctx.trace.push(TraceEvent::SnapshotInstalled {
+            tick: ctx.clock.now(),
+            node: self.id,
+            last_included_index,
+            last_included_term,
+        });
+        self.send_install_snapshot_reply(from, self.snapshot_index, ctx.net);
+    }
+
+    fn handle_install_snapshot_reply<C: Clock, R: Rng, N: Network>(
+        &mut self,
+        from: NodeId,
+        term: u64,
+        match_index: usize,
+        ctx: &mut RpcCtx<'_, C, R, N>,
+    ) {
+        if term > self.current_term {
+            self.step_down(term, ctx.clock, ctx.rng, ctx.trace);
+        } else if term == self.current_term && from.get() < self.cluster_size {
+            self.record_follower_match(from, match_index, ctx);
+        }
+    }
+}
+
+struct RpcCtx<'a, C, R, N> {
+    clock: &'a C,
+    rng: &'a mut R,
+    net: &'a mut N,
+    trace: &'a mut Vec<TraceEvent>,
 }
 
 #[cfg(test)]

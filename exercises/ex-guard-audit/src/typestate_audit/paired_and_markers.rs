@@ -42,7 +42,7 @@ pub(super) fn check_paired_transitions(
     if simple_structs.len() < 2 {
         return;
     }
-    let mut reported: HashSet<(String, String)> = HashSet::new();
+    let mut reported: HashSet<(&str, &str)> = HashSet::new();
     walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
         if let Item::Impl(imp) = item
             && imp.trait_.is_none()
@@ -50,7 +50,7 @@ pub(super) fn check_paired_transitions(
             let Some(src) = simple_type_ident(&imp.self_ty) else {
                 return;
             };
-            let Some(src_info) = simple_structs.get(&src) else {
+            let Some((src_key, src_info)) = simple_structs.get_key_value(&src) else {
                 return;
             };
             for ii in &imp.items {
@@ -74,10 +74,10 @@ pub(super) fn check_paired_transitions(
                 if dst == src {
                     continue;
                 }
-                let Some(dst_info) = simple_structs.get(&dst) else {
+                let Some((dst_key, dst_info)) = simple_structs.get_key_value(&dst) else {
                     continue;
                 };
-                if !reported.insert((src.clone(), dst.clone())) {
+                if !reported.insert((src_key.as_str(), dst_key.as_str())) {
                     continue;
                 }
                 let fn_name = method.sig.ident.to_string();
