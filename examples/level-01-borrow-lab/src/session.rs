@@ -1,13 +1,16 @@
-//! وحدة الجلسة والتدقيق: التعايش بين المراجع المستعارة `'a` والتعديل الداخلي عبر `RefCell`.
+//! وحدة الجلسة والتدقيق: التعايش بين المراجع المستعارة `'a` والتعديل الداخلي الصفري الكلفة عبر `Cell`.
+//!
+//! تُستخدم `Cell<AuditMetrics>` هنا لأن `AuditMetrics` نوع `Copy` صغير من العدّادات، فتتجنب
+//! فحوصات الاستعارة وقت التشغيل وتخصيصات `.clone()`، بينما تبقى `RefCell` للأنواع غير `Copy`.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 
 use crate::error::LineError;
 use crate::normalize::NormalizedEvent;
 use crate::parser::{Level, safe_utf8_preview};
 
-/// مقاييس قراءة وتدقيق تُحدَّث داخليًا عبر `RefCell` أثناء الاستعلامات المرجعية `&self`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// مقاييس قراءة وتدقيق من نوع `Copy` تُحدَّث داخليًا عبر `Cell` أثناء الاستعلامات المرجعية `&self`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AuditMetrics {
     pub queries_executed: usize,
     pub previews_rendered: usize,
@@ -15,12 +18,12 @@ pub struct AuditMetrics {
     pub redacted_events: usize,
 }
 
-/// جلسة تدقيق تحتفظ بعروض مستعارة `'a` وبسجل الأخطاء وبمقاييس داخلية عبر `RefCell`.
+/// جلسة تدقيق تحتفظ بعروض مستعارة `'a` وبسجل الأخطاء وبمقاييس داخلية عبر `Cell`.
 #[derive(Debug)]
 pub struct AuditSession<'a> {
     events: Vec<NormalizedEvent<'a>>,
     rejected: Vec<LineError>,
-    metrics: RefCell<AuditMetrics>,
+    metrics: Cell<AuditMetrics>,
 }
 
 impl<'a> AuditSession<'a> {
@@ -31,7 +34,7 @@ impl<'a> AuditSession<'a> {
         Self {
             events,
             rejected,
-            metrics: RefCell::new(AuditMetrics {
+            metrics: Cell::new(AuditMetrics {
                 queries_executed: 0,
                 previews_rendered: 0,
                 zero_copy_events,
@@ -50,41 +53,35 @@ impl<'a> AuditSession<'a> {
         &self.rejected
     }
 
-    /// يستعلم عن أحداث خدمة معينة عبر `&self` ويسجّل عدّاد الاستعلامات داخل `RefCell`.
-    ///
-    /// لاحظ قِصَر نطاق `borrow_mut()` لمنع أي تعارض استعارة وقت التشغيل (`BorrowMutError`).
-    pub fn query_by_service(&self, service: &str) -> Vec<&NormalizedEvent<'a>> {
-        {
-            let mut m = self.metrics.borrow_mut();
-            m.queries_executed += 1;
-        }
-        self.events
-            .iter()
-            .filter(|ev| ev.service == service)
-            .collect()
+    /// يستعلم عن أحداث خدمة معينة عبر `&self` ويعيد مُكرّرًا كسولًا صفري التخصيص
+    /// مع زيادة عدّاد `queries_executed` فورًا داخل `Cell`.
+    pub fn query_by_service(&self, service: &str) -> impl Iterator<Item = &NormalizedEvent<'a>> {
+        let mut m = self.metrics.get();
+        m.queries_executed += 1;
+        self.metrics.set(m);
+        self.events.iter().filter(move |ev| ev.service() == service)
     }
 
-    /// يستعلم عن أحداث مستوى معيّن عبر `&self` مع تحديث المقاييس الداخلية.
-    pub fn query_by_level(&self, level: Level) -> Vec<&NormalizedEvent<'a>> {
-        {
-            let mut m = self.metrics.borrow_mut();
-            m.queries_executed += 1;
-        }
-        self.events.iter().filter(|ev| ev.level == level).collect()
+    /// يستعلم عن أحداث مستوى معيّن عبر `&self` ويعيد مُكرّرًا كسولًا صفري التخصيص
+    /// مع تحديث المقاييس الداخلية فورًا داخل `Cell`.
+    pub fn query_by_level(&self, level: Level) -> impl Iterator<Item = &NormalizedEvent<'a>> {
+        let mut m = self.metrics.get();
+        m.queries_executed += 1;
+        self.metrics.set(m);
+        self.events.iter().filter(move |ev| ev.level() == level)
     }
 
-    /// يولّد معاينة `UTF-8` آمنة لرسالة الحدث رقم `idx` دون `panic!` ويسجّل ذلك في `RefCell`.
+    /// يولّد معاينة `UTF-8` آمنة لرسالة الحدث رقم `idx` دون `panic!` ويسجّل ذلك في `Cell`.
     pub fn render_preview(&self, idx: usize, max_bytes: usize) -> Option<&str> {
         let ev = self.events.get(idx)?;
-        {
-            let mut m = self.metrics.borrow_mut();
-            m.previews_rendered += 1;
-        }
-        Some(safe_utf8_preview(ev.message.as_ref(), max_bytes))
+        let mut m = self.metrics.get();
+        m.previews_rendered += 1;
+        self.metrics.set(m);
+        Some(safe_utf8_preview(ev.message(), max_bytes))
     }
 
-    /// يعيد لقطة مملوكة من المقاييس الحالية (يُحرّر `Ref` فورًا قبل الإرجاع).
+    /// يعيد لقطة منسوخة (`Copy`) من المقاييس الحالية دون فحص استعارة وقت التشغيل ودون `.clone()`.
     pub fn metrics_snapshot(&self) -> AuditMetrics {
-        self.metrics.borrow().clone()
+        self.metrics.get()
     }
 }

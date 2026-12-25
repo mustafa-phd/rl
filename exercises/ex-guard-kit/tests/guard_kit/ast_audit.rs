@@ -961,6 +961,157 @@ pub struct SafeTrustRoot {
     assert_eq!(prov_findings[0].item_name, "ManualProvenance");
 }
 
+fn test_unified_walker_anti_bypass_regressions() {
+    // 1. audit_blocking_in_async: macro-hidden, const {}, try {}, &raw, range, and nested async {}
+    let blocking_src = r#"
+async fn bypass_dbg_macro() {
+    let _ = dbg!(std::fs::read_to_string("secret.txt"));
+}
+
+async fn bypass_println_macro() {
+    println!("{:?}", std::fs::read_to_string("secret.txt"));
+}
+
+async fn bypass_format_macro() {
+    let _ = format!("{:?}", std::net::TcpStream::connect("127.0.0.1:80"));
+}
+
+async fn bypass_assert_macro() {
+    assert!(std::fs::read_to_string("secret.txt").is_ok());
+}
+
+async fn bypass_nested_macros() {
+    let _ = dbg!(format!("{:?}", std::fs::read_to_string("secret.txt")));
+}
+
+async fn bypass_const_block() {
+    let _ = const {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        0usize
+    };
+}
+
+async fn bypass_try_block() -> Result<(), std::io::Error> {
+    let _: Result<String, std::io::Error> = try { std::fs::read_to_string("secret.txt")? };
+    Ok(())
+}
+
+async fn bypass_raw_addr() {
+    let _ = &raw const *std::ptr::addr_of!(std::fs::read_to_string("secret.txt"));
+}
+
+async fn bypass_range_expr() {
+    let _ = 0..std::fs::read_to_string("secret.txt").unwrap().len();
+}
+
+fn bypass_async_block_with_macro() {
+    let _fut = async {
+        let _ = dbg!(std::thread::sleep(std::time::Duration::from_millis(1)));
+    };
+}
+
+async fn safe_spawn_blocking_and_non_executing_macros(rt: &Handle) {
+    let _ = tokio::task::spawn_blocking(|| {
+        let _ = dbg!(std::fs::read_to_string("ok.txt"));
+    })
+    .await;
+    let _ = rt
+        .spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(1)))
+        .await;
+    let _ = stringify!(std::fs::read_to_string("not_executed.txt"));
+    let _ = tokio::fs::read_to_string("ok.txt").await;
+}
+"#;
+    let parsed = ParsedSource::parse_preserving_tests(blocking_src)
+        .expect("parse unified walker blocking regressions");
+    let findings = ex_guard_kit::audit_blocking_in_async(&parsed, true);
+
+    for expected in [
+        "bypass_dbg_macro",
+        "bypass_println_macro",
+        "bypass_format_macro",
+        "bypass_assert_macro",
+        "bypass_nested_macros",
+        "bypass_const_block",
+        "bypass_try_block",
+        "bypass_raw_addr",
+        "bypass_range_expr",
+        "bypass_async_block_with_macro",
+    ] {
+        assert!(
+            findings.iter().any(|f| f.item_name == expected),
+            "expected blocking_in_async finding for {expected}, got: {findings:?}"
+        );
+    }
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.item_name == "safe_spawn_blocking_and_non_executing_macros"),
+        "unexpected false positive on spawn_blocking / stringify!: {findings:?}"
+    );
+
+    // 2. audit_typestate_builder_option: catches .unwrap_or_default() inside macros, const {}, try {}, range
+    let builder_src = r#"
+pub struct AlphaBuilder<S> {
+    field: Option<String>,
+    _state: std::marker::PhantomData<S>,
+}
+impl<S> AlphaBuilder<S> {
+    pub fn build(self) -> String {
+        dbg!(self.field.unwrap_or_default())
+    }
+}
+
+pub struct BetaBuilder<S> {
+    field: Option<usize>,
+    _state: std::marker::PhantomData<S>,
+}
+impl<S> BetaBuilder<S> {
+    pub fn build(self) -> usize {
+        let _r = 0..self.field.unwrap_or_default();
+        0
+    }
+}
+
+pub struct GammaBuilder<S> {
+    field: Option<String>,
+    _state: std::marker::PhantomData<S>,
+}
+impl<S> GammaBuilder<S> {
+    pub fn build(self) -> Result<String, ()> {
+        try { Ok(self.field.unwrap_or_default())? }
+    }
+}
+"#;
+    let builder_parsed =
+        ParsedSource::parse_preserving_tests(builder_src).expect("parse builder option bypasses");
+    let builder_findings = ex_guard_kit::audit_typestate_builder_option(&builder_parsed);
+    for expected in ["AlphaBuilder", "BetaBuilder", "GammaBuilder"] {
+        assert!(
+            builder_findings.iter().any(|f| f.item_name == expected),
+            "expected typestate_builder_option finding for {expected}, got: {builder_findings:?}"
+        );
+    }
+
+    // 3. audit_from_request_parts_raw_headers: catches raw identity headers inside dbg! and try {}
+    let frp_src = r#"
+pub struct Auth;
+impl<S> FromRequestParts<S> for Auth {
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, ()> {
+        let _ = dbg!(parts.headers.get("x-user-id"));
+        Ok(Self)
+    }
+}
+"#;
+    let frp_parsed = ParsedSource::parse_preserving_tests(frp_src).expect("parse frp macro bypass");
+    let frp_findings = audit_from_request_parts_raw_headers(&frp_parsed);
+    assert_eq!(
+        frp_findings.len(),
+        1,
+        "expected frp finding: {frp_findings:?}"
+    );
+}
+
 pub fn run() {
     test_pass_attribution_and_independent_parse_errors();
     test_aliased_phantom_data_typestate_bypasses();
@@ -970,4 +1121,5 @@ pub fn run() {
     test_unwrapped_snippet_typestate_and_batch_verifier_audits();
     test_migrated_four_security_ast_checks_and_single_parse();
     test_crate_aware_typestate_and_security_bypass_fixes();
+    test_unified_walker_anti_bypass_regressions();
 }

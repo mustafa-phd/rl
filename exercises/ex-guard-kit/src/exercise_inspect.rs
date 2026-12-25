@@ -7,6 +7,7 @@ use syn::spanned::Spanned;
 use syn::{Block, Expr, ImplItem, Item, Lit, Macro, Pat, Stmt, TraitItem, Type, Visibility};
 
 use crate::ast::ParsedSource;
+use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 use crate::cfg_test_spans::collect_cfg_test_spans_and_lines;
 use crate::security_audit::is_ct_equality_helper_name;
 
@@ -312,105 +313,62 @@ fn collect_nested_items_in_expr(
     ct_eq_defs: &mut Vec<(String, usize)>,
     string_candidates: &mut Vec<DrillStringCandidate>,
 ) {
-    let mut visit_blk = |blk: &Block| {
-        for stmt in &blk.stmts {
-            match stmt {
-                Stmt::Item(it) => collect_recursive(
-                    std::slice::from_ref(it),
-                    raw_src,
-                    free_fns,
-                    impl_methods,
-                    trait_methods,
-                    top_symbols,
-                    ct_eq_defs,
-                    string_candidates,
-                ),
-                Stmt::Expr(e, _) => collect_nested_items_in_expr(
-                    e,
-                    raw_src,
-                    free_fns,
-                    impl_methods,
-                    trait_methods,
-                    top_symbols,
-                    ct_eq_defs,
-                    string_candidates,
-                ),
-                Stmt::Local(l) => {
-                    if let Some(init) = &l.init {
-                        collect_nested_items_in_expr(
-                            &init.expr,
-                            raw_src,
-                            free_fns,
-                            impl_methods,
-                            trait_methods,
-                            top_symbols,
-                            ct_eq_defs,
-                            string_candidates,
-                        );
-                    }
-                }
-                Stmt::Macro(_) => {}
-            }
+    let _ = walk_expr_prunable(expr, true, |ev, _| match ev {
+        AstEvent::Stmt(Stmt::Item(it)) => {
+            collect_recursive(
+                std::slice::from_ref(it),
+                raw_src,
+                free_fns,
+                impl_methods,
+                trait_methods,
+                top_symbols,
+                ct_eq_defs,
+                string_candidates,
+            );
+            WalkAction::SkipChildren
         }
-    };
-    match expr {
-        Expr::Block(b) => visit_blk(&b.block),
-        Expr::Unsafe(u) => visit_blk(&u.block),
-        Expr::Async(a) => visit_blk(&a.block),
-        Expr::Loop(l) => visit_blk(&l.body),
-        Expr::While(w) => visit_blk(&w.body),
-        Expr::ForLoop(fl) => visit_blk(&fl.body),
-        Expr::If(i) => {
-            visit_blk(&i.then_branch);
-            if let Some((_, eb)) = &i.else_branch {
-                collect_nested_items_in_expr(
-                    eb,
-                    raw_src,
-                    free_fns,
-                    impl_methods,
-                    trait_methods,
-                    top_symbols,
-                    ct_eq_defs,
-                    string_candidates,
-                );
-            }
-        }
-        Expr::Match(m) => {
-            for arm in &m.arms {
-                collect_nested_items_in_expr(
-                    &arm.body,
-                    raw_src,
-                    free_fns,
-                    impl_methods,
-                    trait_methods,
-                    top_symbols,
-                    ct_eq_defs,
-                    string_candidates,
-                );
-            }
-        }
-        Expr::Closure(c) => collect_nested_items_in_expr(
-            &c.body,
-            raw_src,
-            free_fns,
-            impl_methods,
-            trait_methods,
-            top_symbols,
-            ct_eq_defs,
-            string_candidates,
-        ),
-        _ => {}
-    }
+        _ => WalkAction::Continue,
+    });
 }
 
-fn collect_expr_strings(
-    expr: &Expr,
+fn collect_block_strings(
+    block: &Block,
     raw_src: &str,
     binding: Option<&str>,
     out: &mut Vec<DrillStringCandidate>,
 ) {
-    match expr {
-        Expr::Lit(el) => {
+    let _ = walk_block_prunable(block, true, |ev, _| match ev {
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::Stmt(Stmt::Local(l)) => {
+            let bn = pat_binding_name(&l.pat);
+            if let Some(init) = &l.init {
+                collect_expr_strings(&init.expr, raw_src, bn.as_deref().or(binding), out);
+                if let Some((_, div)) = &init.diverge {
+                    collect_expr_strings(div, raw_src, binding, out);
+                }
+            }
+            WalkAction::SkipChildren
+        }
+        AstEvent::Expr(Expr::ForLoop(fl)) => {
+            let bn = pat_binding_name(&fl.pat);
+            collect_expr_strings(&fl.expr, raw_src, bn.as_deref().or(binding), out);
+            collect_block_strings(&fl.body, raw_src, None, out);
+            WalkAction::SkipChildren
+        }
+        AstEvent::Expr(Expr::While(w)) => {
+            collect_expr_strings(&w.cond, raw_src, binding, out);
+            collect_block_strings(&w.body, raw_src, None, out);
+            WalkAction::SkipChildren
+        }
+        AstEvent::Expr(Expr::Loop(l)) => {
+            collect_block_strings(&l.body, raw_src, None, out);
+            WalkAction::SkipChildren
+        }
+        AstEvent::Macro(m) => {
+            collect_macro_strings(m, raw_src, binding, out);
+            WalkAction::SkipChildren
+        }
+        AstEvent::ExprLit(el) => {
             if let Lit::Str(ls) = &el.lit {
                 let line = ls.span().start().line;
                 let kind = if lit_str_is_raw(ls, raw_src) {
@@ -425,142 +383,68 @@ fn collect_expr_strings(
                     binding: binding.map(ToOwned::to_owned),
                 });
             }
+            WalkAction::SkipChildren
         }
-        Expr::Macro(m) => collect_macro_strings(&m.mac, raw_src, binding, out),
-        Expr::Block(b) => {
-            for stmt in &b.block.stmts {
-                if let Stmt::Local(l) = stmt {
-                    let bn = pat_binding_name(&l.pat);
-                    if let Some(init) = &l.init {
-                        collect_expr_strings(&init.expr, raw_src, bn.as_deref().or(binding), out);
-                    }
-                } else if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, binding, out);
-                } else if let Stmt::Macro(m) = stmt {
-                    collect_macro_strings(&m.mac, raw_src, binding, out);
+        _ => WalkAction::Continue,
+    });
+}
+
+fn collect_expr_strings(
+    expr: &Expr,
+    raw_src: &str,
+    binding: Option<&str>,
+    out: &mut Vec<DrillStringCandidate>,
+) {
+    let _ = walk_expr_prunable(expr, true, |ev, _| match ev {
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::Stmt(Stmt::Local(l)) => {
+            let bn = pat_binding_name(&l.pat);
+            if let Some(init) = &l.init {
+                collect_expr_strings(&init.expr, raw_src, bn.as_deref().or(binding), out);
+                if let Some((_, div)) = &init.diverge {
+                    collect_expr_strings(div, raw_src, binding, out);
                 }
             }
+            WalkAction::SkipChildren
         }
-        Expr::Unsafe(u) => {
-            for stmt in &u.block.stmts {
-                if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, binding, out);
-                }
-            }
-        }
-        Expr::Async(a) => {
-            for stmt in &a.block.stmts {
-                if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, binding, out);
-                }
-            }
-        }
-        Expr::Call(c) => {
-            collect_expr_strings(&c.func, raw_src, binding, out);
-            for arg in &c.args {
-                collect_expr_strings(arg, raw_src, binding, out);
-            }
-        }
-        Expr::MethodCall(mc) => {
-            collect_expr_strings(&mc.receiver, raw_src, binding, out);
-            for arg in &mc.args {
-                collect_expr_strings(arg, raw_src, binding, out);
-            }
-        }
-        Expr::Reference(r) => collect_expr_strings(&r.expr, raw_src, binding, out),
-        Expr::Unary(u) => collect_expr_strings(&u.expr, raw_src, binding, out),
-        Expr::Paren(p) => collect_expr_strings(&p.expr, raw_src, binding, out),
-        Expr::Group(g) => collect_expr_strings(&g.expr, raw_src, binding, out),
-        Expr::Try(t) => collect_expr_strings(&t.expr, raw_src, binding, out),
-        Expr::Await(a) => collect_expr_strings(&a.base, raw_src, binding, out),
-        Expr::Cast(c) => collect_expr_strings(&c.expr, raw_src, binding, out),
-        Expr::Binary(b) => {
-            collect_expr_strings(&b.left, raw_src, binding, out);
-            collect_expr_strings(&b.right, raw_src, binding, out);
-        }
-        Expr::Assign(a) => {
-            collect_expr_strings(&a.left, raw_src, binding, out);
-            collect_expr_strings(&a.right, raw_src, binding, out);
-        }
-        Expr::Tuple(t) => {
-            for e in &t.elems {
-                collect_expr_strings(e, raw_src, binding, out);
-            }
-        }
-        Expr::Array(a) => {
-            for e in &a.elems {
-                collect_expr_strings(e, raw_src, binding, out);
-            }
-        }
-        Expr::Repeat(r) => {
-            collect_expr_strings(&r.expr, raw_src, binding, out);
-            collect_expr_strings(&r.len, raw_src, binding, out);
-        }
-        Expr::Struct(s) => {
-            for f in &s.fields {
-                collect_expr_strings(&f.expr, raw_src, binding, out);
-            }
-            if let Some(r) = &s.rest {
-                collect_expr_strings(r, raw_src, binding, out);
-            }
-        }
-        Expr::If(i) => {
-            collect_expr_strings(&i.cond, raw_src, binding, out);
-            for stmt in &i.then_branch.stmts {
-                if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, binding, out);
-                }
-            }
-            if let Some((_, eb)) = &i.else_branch {
-                collect_expr_strings(eb, raw_src, binding, out);
-            }
-        }
-        Expr::ForLoop(fl) => {
+        AstEvent::Expr(Expr::ForLoop(fl)) => {
             let bn = pat_binding_name(&fl.pat);
             collect_expr_strings(&fl.expr, raw_src, bn.as_deref().or(binding), out);
-            for stmt in &fl.body.stmts {
-                if let Stmt::Local(l) = stmt {
-                    let lbn = pat_binding_name(&l.pat);
-                    if let Some(init) = &l.init {
-                        collect_expr_strings(&init.expr, raw_src, lbn.as_deref(), out);
-                    }
-                } else if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, None, out);
-                } else if let Stmt::Macro(m) = stmt {
-                    collect_macro_strings(&m.mac, raw_src, None, out);
-                }
-            }
+            collect_block_strings(&fl.body, raw_src, None, out);
+            WalkAction::SkipChildren
         }
-        Expr::While(w) => {
+        AstEvent::Expr(Expr::While(w)) => {
             collect_expr_strings(&w.cond, raw_src, binding, out);
-            for stmt in &w.body.stmts {
-                if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, None, out);
-                }
-            }
+            collect_block_strings(&w.body, raw_src, None, out);
+            WalkAction::SkipChildren
         }
-        Expr::Loop(l) => {
-            for stmt in &l.body.stmts {
-                if let Stmt::Expr(e, _) = stmt {
-                    collect_expr_strings(e, raw_src, None, out);
-                }
-            }
+        AstEvent::Expr(Expr::Loop(l)) => {
+            collect_block_strings(&l.body, raw_src, None, out);
+            WalkAction::SkipChildren
         }
-        Expr::Match(m) => {
-            collect_expr_strings(&m.expr, raw_src, binding, out);
-            for arm in &m.arms {
-                collect_expr_strings(&arm.body, raw_src, binding, out);
-            }
+        AstEvent::Macro(m) => {
+            collect_macro_strings(m, raw_src, binding, out);
+            WalkAction::SkipChildren
         }
-        Expr::Closure(cl) => collect_expr_strings(&cl.body, raw_src, binding, out),
-        Expr::Return(r) => {
-            if let Some(e) = &r.expr {
-                collect_expr_strings(e, raw_src, binding, out);
+        AstEvent::ExprLit(el) => {
+            if let Lit::Str(ls) = &el.lit {
+                let line = ls.span().start().line;
+                let kind = if lit_str_is_raw(ls, raw_src) {
+                    "raw"
+                } else {
+                    "str"
+                };
+                out.push(DrillStringCandidate {
+                    line,
+                    kind,
+                    value: ls.value(),
+                    binding: binding.map(ToOwned::to_owned),
+                });
             }
+            WalkAction::SkipChildren
         }
-        Expr::Let(l) => collect_expr_strings(&l.expr, raw_src, binding, out),
-        _ => {}
-    }
+        _ => WalkAction::Continue,
+    });
 }
 
 fn collect_macro_strings(

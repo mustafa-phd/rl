@@ -11,6 +11,7 @@ use syn::{
 
 use super::{SecurityAuditFinding, last_type_ident};
 use crate::ast::ParsedSource;
+use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable, walk_expr_prunable};
 
 // ---------------------------------------------------------------------------
 // Shared `#[cfg(test)]` predicates for AST passes
@@ -413,20 +414,51 @@ fn scan_block_stmts_blocking(
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(l) => {
-                if let Some(init) = &l.init {
-                    scan_expr_blocking(&init.expr, in_async, fn_name, active, sig, findings);
-                    if let Some((_, div)) = &init.diverge {
-                        scan_expr_blocking(div, in_async, fn_name, active, sig, findings);
-                    }
+    let _ = walk_block_prunable(block, true, |ev, _| match ev {
+        AstEvent::Block(b) if !std::ptr::eq(b, block) && block_has_local_use(b) => {
+            scan_block_blocking(b, in_async, fn_name, active, sig, findings);
+            WalkAction::SkipChildren
+        }
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::ExprAsync(a) => {
+            if in_async {
+                scan_block_blocking(&a.block, true, fn_name, active, sig, findings);
+            } else {
+                let mut inner_sig = BlockingSignals::default();
+                scan_block_blocking(&a.block, true, fn_name, active, &mut inner_sig, findings);
+                emit_blocking_findings(
+                    fn_name,
+                    a.async_token.span.start().line,
+                    &inner_sig,
+                    findings,
+                );
+            }
+            WalkAction::SkipChildren
+        }
+        AstEvent::ExprCall(c) => {
+            if in_async {
+                if expr_is_spawn_blocking_callee(&c.func) {
+                    return WalkAction::SkipChildren;
+                }
+                if let Expr::Path(ep) = c.func.as_ref() {
+                    check_blocking_path(&ep.path, true, active, sig);
                 }
             }
-            Stmt::Expr(e, _) => scan_expr_blocking(e, in_async, fn_name, active, sig, findings),
-            Stmt::Item(_) | Stmt::Macro(_) => {}
+            WalkAction::Continue
         }
-    }
+        AstEvent::ExprMethodCall(mc) => {
+            if in_async && mc.method == "spawn_blocking" {
+                scan_expr_blocking(&mc.receiver, in_async, fn_name, active, sig, findings);
+                return WalkAction::SkipChildren;
+            }
+            WalkAction::Continue
+        }
+        AstEvent::ExprPath(ep) if in_async => {
+            check_blocking_path(&ep.path, false, active, sig);
+            WalkAction::Continue
+        }
+        _ => WalkAction::Continue,
+    });
 }
 
 fn scan_expr_blocking(
@@ -437,8 +469,13 @@ fn scan_expr_blocking(
     sig: &mut BlockingSignals,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
-    match expr {
-        Expr::Async(a) => {
+    let _ = walk_expr_prunable(expr, true, |ev, _| match ev {
+        AstEvent::Block(b) if block_has_local_use(b) => {
+            scan_block_blocking(b, in_async, fn_name, scope, sig, findings);
+            WalkAction::SkipChildren
+        }
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::ExprAsync(a) => {
             if in_async {
                 scan_block_blocking(&a.block, true, fn_name, scope, sig, findings);
             } else {
@@ -451,122 +488,32 @@ fn scan_expr_blocking(
                     findings,
                 );
             }
+            WalkAction::SkipChildren
         }
-        Expr::Call(c) => {
+        AstEvent::ExprCall(c) => {
             if in_async {
                 if expr_is_spawn_blocking_callee(&c.func) {
-                    return;
+                    return WalkAction::SkipChildren;
                 }
                 if let Expr::Path(ep) = c.func.as_ref() {
                     check_blocking_path(&ep.path, true, scope, sig);
                 }
             }
-            scan_expr_blocking(&c.func, in_async, fn_name, scope, sig, findings);
-            for arg in &c.args {
-                scan_expr_blocking(arg, in_async, fn_name, scope, sig, findings);
-            }
+            WalkAction::Continue
         }
-        Expr::MethodCall(mc) => {
-            scan_expr_blocking(&mc.receiver, in_async, fn_name, scope, sig, findings);
+        AstEvent::ExprMethodCall(mc) => {
             if in_async && mc.method == "spawn_blocking" {
-                return;
+                scan_expr_blocking(&mc.receiver, in_async, fn_name, scope, sig, findings);
+                return WalkAction::SkipChildren;
             }
-            for arg in &mc.args {
-                scan_expr_blocking(arg, in_async, fn_name, scope, sig, findings);
-            }
+            WalkAction::Continue
         }
-        Expr::Path(ep) if in_async => check_blocking_path(&ep.path, false, scope, sig),
-        Expr::Block(b) => scan_block_blocking(&b.block, in_async, fn_name, scope, sig, findings),
-        Expr::Unsafe(u) => scan_block_blocking(&u.block, in_async, fn_name, scope, sig, findings),
-        Expr::If(i) => {
-            scan_expr_blocking(&i.cond, in_async, fn_name, scope, sig, findings);
-            scan_block_blocking(&i.then_branch, in_async, fn_name, scope, sig, findings);
-            if let Some((_, eb)) = &i.else_branch {
-                scan_expr_blocking(eb, in_async, fn_name, scope, sig, findings);
-            }
+        AstEvent::ExprPath(ep) if in_async => {
+            check_blocking_path(&ep.path, false, scope, sig);
+            WalkAction::Continue
         }
-        Expr::Match(m) => {
-            scan_expr_blocking(&m.expr, in_async, fn_name, scope, sig, findings);
-            for arm in &m.arms {
-                if let Some((_, g)) = &arm.guard {
-                    scan_expr_blocking(g, in_async, fn_name, scope, sig, findings);
-                }
-                scan_expr_blocking(&arm.body, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        Expr::Loop(l) => scan_block_blocking(&l.body, in_async, fn_name, scope, sig, findings),
-        Expr::While(w) => {
-            scan_expr_blocking(&w.cond, in_async, fn_name, scope, sig, findings);
-            scan_block_blocking(&w.body, in_async, fn_name, scope, sig, findings);
-        }
-        Expr::ForLoop(f) => {
-            scan_expr_blocking(&f.expr, in_async, fn_name, scope, sig, findings);
-            scan_block_blocking(&f.body, in_async, fn_name, scope, sig, findings);
-        }
-        Expr::Closure(cl) => scan_expr_blocking(&cl.body, in_async, fn_name, scope, sig, findings),
-        Expr::Binary(b) => {
-            scan_expr_blocking(&b.left, in_async, fn_name, scope, sig, findings);
-            scan_expr_blocking(&b.right, in_async, fn_name, scope, sig, findings);
-        }
-        Expr::Unary(u) => scan_expr_blocking(&u.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Reference(r) => scan_expr_blocking(&r.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Paren(p) => scan_expr_blocking(&p.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Group(g) => scan_expr_blocking(&g.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Cast(c) => scan_expr_blocking(&c.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Try(t) => scan_expr_blocking(&t.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Await(a) => scan_expr_blocking(&a.base, in_async, fn_name, scope, sig, findings),
-        Expr::Field(f) => scan_expr_blocking(&f.base, in_async, fn_name, scope, sig, findings),
-        Expr::Index(ix) => {
-            scan_expr_blocking(&ix.expr, in_async, fn_name, scope, sig, findings);
-            scan_expr_blocking(&ix.index, in_async, fn_name, scope, sig, findings);
-        }
-        Expr::Assign(a) => {
-            scan_expr_blocking(&a.left, in_async, fn_name, scope, sig, findings);
-            scan_expr_blocking(&a.right, in_async, fn_name, scope, sig, findings);
-        }
-        Expr::Return(r) => {
-            if let Some(e) = &r.expr {
-                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        Expr::Break(b) => {
-            if let Some(e) = &b.expr {
-                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        Expr::Tuple(t) => {
-            for e in &t.elems {
-                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        Expr::Array(a) => {
-            for e in &a.elems {
-                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        Expr::Repeat(r) => {
-            scan_expr_blocking(&r.expr, in_async, fn_name, scope, sig, findings);
-            scan_expr_blocking(&r.len, in_async, fn_name, scope, sig, findings);
-        }
-        Expr::Struct(s) => {
-            for f in &s.fields {
-                scan_expr_blocking(&f.expr, in_async, fn_name, scope, sig, findings);
-            }
-            if let Some(rest) = &s.rest {
-                scan_expr_blocking(rest, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        Expr::Let(l) => scan_expr_blocking(&l.expr, in_async, fn_name, scope, sig, findings),
-        Expr::Range(r) => {
-            if let Some(s) = &r.start {
-                scan_expr_blocking(s, in_async, fn_name, scope, sig, findings);
-            }
-            if let Some(e) = &r.end {
-                scan_expr_blocking(e, in_async, fn_name, scope, sig, findings);
-            }
-        }
-        _ => {}
-    }
+        _ => WalkAction::Continue,
+    });
 }
 
 fn emit_blocking_findings(
@@ -721,98 +668,16 @@ fn type_is_option(ty: &Type) -> bool {
 }
 
 fn find_unwrap_or_default_line_in_block(block: &Block) -> Option<usize> {
-    for stmt in &block.stmts {
-        let hit = match stmt {
-            Stmt::Local(l) => l.init.as_ref().and_then(|init| {
-                find_unwrap_or_default_line_in_expr(&init.expr).or_else(|| {
-                    init.diverge
-                        .as_ref()
-                        .and_then(|(_, d)| find_unwrap_or_default_line_in_expr(d))
-                })
-            }),
-            Stmt::Expr(e, _) => find_unwrap_or_default_line_in_expr(e),
-            Stmt::Item(_) | Stmt::Macro(_) => None,
-        };
-        if hit.is_some() {
-            return hit;
+    let mut found = None;
+    let _ = walk_block_prunable(block, true, |ev, _| match ev {
+        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+        AstEvent::ExprMethodCall(mc) if mc.method == "unwrap_or_default" && mc.args.is_empty() => {
+            found = Some(mc.method.span().start().line);
+            WalkAction::Break
         }
-    }
-    None
-}
-
-fn find_unwrap_or_default_line_in_expr(expr: &Expr) -> Option<usize> {
-    match expr {
-        Expr::MethodCall(mc) => {
-            if mc.method == "unwrap_or_default" && mc.args.is_empty() {
-                return Some(mc.method.span().start().line);
-            }
-            find_unwrap_or_default_line_in_expr(&mc.receiver)
-                .or_else(|| mc.args.iter().find_map(find_unwrap_or_default_line_in_expr))
-        }
-        Expr::Call(c) => find_unwrap_or_default_line_in_expr(&c.func)
-            .or_else(|| c.args.iter().find_map(find_unwrap_or_default_line_in_expr)),
-        Expr::Block(b) => find_unwrap_or_default_line_in_block(&b.block),
-        Expr::Async(a) => find_unwrap_or_default_line_in_block(&a.block),
-        Expr::Unsafe(u) => find_unwrap_or_default_line_in_block(&u.block),
-        Expr::If(i) => find_unwrap_or_default_line_in_expr(&i.cond)
-            .or_else(|| find_unwrap_or_default_line_in_block(&i.then_branch))
-            .or_else(|| {
-                i.else_branch
-                    .as_ref()
-                    .and_then(|(_, eb)| find_unwrap_or_default_line_in_expr(eb))
-            }),
-        Expr::Match(m) => find_unwrap_or_default_line_in_expr(&m.expr).or_else(|| {
-            m.arms.iter().find_map(|arm| {
-                arm.guard
-                    .as_ref()
-                    .and_then(|(_, g)| find_unwrap_or_default_line_in_expr(g))
-                    .or_else(|| find_unwrap_or_default_line_in_expr(&arm.body))
-            })
-        }),
-        Expr::Loop(l) => find_unwrap_or_default_line_in_block(&l.body),
-        Expr::While(w) => find_unwrap_or_default_line_in_expr(&w.cond)
-            .or_else(|| find_unwrap_or_default_line_in_block(&w.body)),
-        Expr::ForLoop(f) => find_unwrap_or_default_line_in_expr(&f.expr)
-            .or_else(|| find_unwrap_or_default_line_in_block(&f.body)),
-        Expr::Closure(cl) => find_unwrap_or_default_line_in_expr(&cl.body),
-        Expr::Binary(b) => find_unwrap_or_default_line_in_expr(&b.left)
-            .or_else(|| find_unwrap_or_default_line_in_expr(&b.right)),
-        Expr::Unary(u) => find_unwrap_or_default_line_in_expr(&u.expr),
-        Expr::Reference(r) => find_unwrap_or_default_line_in_expr(&r.expr),
-        Expr::Paren(p) => find_unwrap_or_default_line_in_expr(&p.expr),
-        Expr::Group(g) => find_unwrap_or_default_line_in_expr(&g.expr),
-        Expr::Cast(c) => find_unwrap_or_default_line_in_expr(&c.expr),
-        Expr::Try(t) => find_unwrap_or_default_line_in_expr(&t.expr),
-        Expr::Await(a) => find_unwrap_or_default_line_in_expr(&a.base),
-        Expr::Field(f) => find_unwrap_or_default_line_in_expr(&f.base),
-        Expr::Index(ix) => find_unwrap_or_default_line_in_expr(&ix.expr)
-            .or_else(|| find_unwrap_or_default_line_in_expr(&ix.index)),
-        Expr::Assign(a) => find_unwrap_or_default_line_in_expr(&a.left)
-            .or_else(|| find_unwrap_or_default_line_in_expr(&a.right)),
-        Expr::Return(r) => r
-            .expr
-            .as_ref()
-            .and_then(|e| find_unwrap_or_default_line_in_expr(e)),
-        Expr::Break(b) => b
-            .expr
-            .as_ref()
-            .and_then(|e| find_unwrap_or_default_line_in_expr(e)),
-        Expr::Tuple(t) => t.elems.iter().find_map(find_unwrap_or_default_line_in_expr),
-        Expr::Array(a) => a.elems.iter().find_map(find_unwrap_or_default_line_in_expr),
-        Expr::Repeat(r) => find_unwrap_or_default_line_in_expr(&r.expr)
-            .or_else(|| find_unwrap_or_default_line_in_expr(&r.len)),
-        Expr::Struct(s) => s
-            .fields
-            .iter()
-            .find_map(|f| find_unwrap_or_default_line_in_expr(&f.expr))
-            .or_else(|| {
-                s.rest
-                    .as_ref()
-                    .and_then(|r| find_unwrap_or_default_line_in_expr(r))
-            }),
-        Expr::Let(l) => find_unwrap_or_default_line_in_expr(&l.expr),
-        _ => None,
-    }
+        _ => WalkAction::Continue,
+    });
+    found
 }
 
 fn collect_option_builders(items: &[Item], out: &mut HashMap<String, usize>) {
