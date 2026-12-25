@@ -288,7 +288,8 @@ let _cfg = tls_builder::TlsConfigBuilder::new()
 1. **ثغرة القنوات الجانبية الزمنية (`Timing Side-Channel`) عند مقارنة الأسرار والرموز بـ `==` / `!=`:**
    - مقارنة السلاسل أو الشرائح عبر `token == expected` تتوقف فور أول بايت مختلف (**`Short-Circuiting`**)، ما يسرّب للمهاجم طول البادئة الصحيحة عبر قياس الفروق الدقيقة في زمن الاستجابة!
    - في الأنظمة الإنتاجية، **لا تقارن أبدًا رموز المصادقة أو مفاتيح API أو توقيعات HMAC بـ `==` أو `!=`**؛ استخدم حزمة **`subtle::ConstantTimeEq`** (انظر [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md))، أو دالة مقارنة ثابتة الزمن على مستوى البايتات مع **`std::hint::black_box`** في البيئات صفرية التبعيات.
-   - في مساحة عمل هذا المرجع، توحّد [`examples/secret-primitives/`](../examples/secret-primitives/src/lib.rs) دالة `constant_time_eq_choice` (المستخدمة في `AuthStore::verify` داخل [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/src/lib.rs)) مع `Secret<T>` (`ZeroizeOnDrop` وحجب `[REDACTED]` في `Debug`/`Display` ومنع `PartialEq`):
+   - في مساحة عمل هذا المرجع، توحّد [`examples/secret-primitives/`](../examples/secret-primitives/src/lib.rs) دالة `constant_time_eq_choice` (المستخدمة في `AuthStore::verify` داخل [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/src/lib.rs)) مع `Secret<T>` (`ZeroizeOnDrop` وحجب `[REDACTED]` في `Debug`/`Display` ومنع `PartialEq`).
+   - **آلية البتات في `constant_time_eq`:** يحسب المعامل **`^`** (**XOR** بتّيًا) الفرق بين كل بايتين (`0` عند التطابق و`1` عند أي بتّ مختلف)، بينما يراكم المعامل **`|=`** (**OR** التراكمي، اختصار لـ `diff = diff | ...`) كل اختلاف داخل `diff` دون خروج مبكر (وعلى النحو نفسه يعمل نظيره **`^=`** لـ XOR التراكمي في خوارزميات التجزئة)، ثم نفحص `diff == 0` في النهاية:
 
 ```rust
 // مقارنة تعليمية ثابتة الزمن بـ std فقط — في الإنتاج استخدم `subtle::ConstantTimeEq` (راجع الدرس 9.2)

@@ -2,9 +2,9 @@
 
 تجمع Rust بين **الأنواع الجُدائية (`Product Types` — `struct`)** التي تحمل كل الحقول معًا، و**الأنواع المجموعية (`Sum Types` — `enum`)** التي تمثّل حالة واحدة بالضبط من عدة احتمالات تحمل بيانات مختلفة، مع **مطابقة شاملة (`match`)** يجبرك المترجم فيها على تغطية كل حالة، وتخطيط ذاكرة مضغوط يستغل **تحسين الفجوات (`Niche Optimization`)** لإلغاء وسم التعداد عند الإمكان.
 
-**خريطة الدرس:** نبدأ من الصفر ببناء الهياكل (`struct`) وماكرو **`format!`** ودوال `impl` (`&self` مقابل `self`)، ثم التعدادات (`enum`) والمطابقة الشاملة وحارس المطابقة (`Match Guard`)، ثم **مثال عملي** جامع، وبعدها **تخطيط الذاكرة والحشو** و**تحسين الفجوات (`Niche Optimization`)**، ثم روابط الأنماط (`ref` / `@`) وتحديث الهياكل و`#[non_exhaustive]`، وأخيرًا **تمرير الأخطاء بـ `?`** مع `Result` و`Option` الملموسة.
+**خريطة الدرس:** نبدأ ببناء الهياكل (`struct` المسمّاة والصفّية `Tuple Structs`) وماكرو **`format!`** ودوال `impl` (`&self` مقابل `self`)، ثم التعدادات (`enum`) والمطابقة الشاملة وحارسها (`Match Guard`) و**مثال عملي** جامع، ثم **تخطيط الذاكرة والحشو** و**تحسين الفجوات (`Niche Optimization`)**، ثم روابط الأنماط (`ref` / `@`) وتحديث الهياكل و`#[non_exhaustive]`، وأخيرًا **تمرير الأخطاء بـ `?`**.
 
-## 1. بناء الهيكل (`struct`): تجميع الحقول المترابطة معًا
+## 1. بناء الهيكل (`struct`): الحقول المسمّاة والهياكل الصفّية (`Tuple Structs`)
 
 عندما تحتاج إلى تمثيل كيان يتكوّن من عدة بيانات متلازمة — مثل نقطة اتصال شبكية تجمع عنوان الخادم `host` ورقم المنفذ `port` — يجمع الهيكل **`struct`** (نوع جُدائي: *AND*) هذه الحقول تحت اسم نوع واحد واضح بدل تمرير متغيرات متفرقة.
 
@@ -16,6 +16,16 @@ struct Endpoint { host: String, port: u16 }
 let ep = Endpoint { host: String::from("127.0.0.1"), port: 443 };
 println!("{}:{}", ep.host, ep.port);
 // 127.0.0.1:443
+```
+
+وأحيانًا تريد إعطاء **اسم نوع مستقل** لقيمة واحدة أو بضع قيم دون الحاجة إلى تسمية كل حقل (مثل تمييز رقم منفذ `Port` عن أي `u16` عادي كي لا تختلط المعاني). هنا نستخدم **الهيكل الصفي (`Tuple Struct`)** مثل `struct Port(u16);`: يُبنى باستدعاء اسمه مع القيم بين قوسين، وتُقرأ حقوله بالفهرسة النقطية **`.0` و `.1`** تمامًا مثل الصفوف (`Tuples`) التي درسناها في المستوى الأول:
+
+```rust
+struct Port(u16);
+
+let https = Port(443);
+println!("port={}", https.0);
+// port=443
 ```
 
 ## 2. ماكرو `format!` وبناء الدوال داخل `impl` (`Self`، `&self`، و `self`)
@@ -172,15 +182,19 @@ println!("niche ok: Option<NonZeroU64>={}B", size_of::<Option<NonZeroU64>>());
 ```rust
 use std::mem::size_of;
 
-#[allow(dead_code)]
 struct RustLayout { a: u8, b: u64, c: u8 }
-#[allow(dead_code)]
 #[repr(C)]
 struct CLayout { a: u8, b: u64, c: u8 }
 #[repr(u8)]
 enum WireStatus { Ok = 0, Denied = 1 }
 
-assert_eq!((size_of::<RustLayout>(), size_of::<CLayout>(), size_of::<WireStatus>()), (16, 24, 1));
+let r = RustLayout { a: 1, b: 2, c: 3 };
+let c = CLayout { a: 1, b: 2, c: 3 };
+assert_eq!((r.a, r.b, r.c), (c.a, c.b, c.c));
+assert_eq!(
+    (size_of::<RustLayout>(), size_of::<CLayout>(), size_of::<WireStatus>()),
+    (16, 24, 1),
+);
 assert_eq!((WireStatus::Ok as u8, WireStatus::Denied as u8), (0, 1));
 println!("Rust={}B vs C={}B", size_of::<RustLayout>(), size_of::<CLayout>());
 // Rust=16B vs C=24B
