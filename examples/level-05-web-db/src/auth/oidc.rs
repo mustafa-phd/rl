@@ -23,7 +23,10 @@ pub enum OidcError {
     #[error("OIDC ID token with multiple audiences is missing required 'azp' claim")]
     MissingAuthorizedParty,
     #[error("authorized party (azp) mismatch: expected '{expected}', got '{actual}'")]
-    InvalidAuthorizedParty { expected: String, actual: String },
+    InvalidAuthorizedParty {
+        expected: InlineLabel,
+        actual: InlineLabel,
+    },
 }
 
 /// مطالبات رمز الهوية `OIDC ID Token` الأساسية (مع دعم `aud` المتعدد ومطالبة `azp` وفق OIDC Core §3.1.3.7).
@@ -142,16 +145,16 @@ pub fn validate_oidc_claims(
         };
         if azp != expected_azp {
             return Err(OidcError::InvalidAuthorizedParty {
-                expected: expected_azp.to_owned(),
-                actual: azp.to_owned(),
+                expected: InlineLabel::from_str_trunc(expected_azp),
+                actual: InlineLabel::from_str_trunc(azp),
             });
         }
     } else if let Some(ref azp) = claims.azp
         && azp != expected_azp
     {
         return Err(OidcError::InvalidAuthorizedParty {
-            expected: expected_azp.to_owned(),
-            actual: azp.to_owned(),
+            expected: InlineLabel::from_str_trunc(expected_azp),
+            actual: InlineLabel::from_str_trunc(azp),
         });
     }
 

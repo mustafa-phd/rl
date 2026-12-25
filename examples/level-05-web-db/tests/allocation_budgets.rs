@@ -13,9 +13,10 @@ use level_05_web_db::api_keys::{
 use level_05_web_db::auth::{
     Audience, AuthError, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
     DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, Ed25519SigningKey, Hs256Key,
-    JwkEntry, JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy,
-    RevocationError, RevocationList, SystemMonotonicClock, sign_jwt_eddsa, sign_jwt_eddsa_with_kid,
-    sign_jwt_hs256, verify_jwt_hs256_with_revocation,
+    JwkEntry, JwksError, JwksProvider, JwksVerifier, JwtClaims, JwtValidationPolicy, OidcError,
+    OidcIdClaims, OidcValidationPolicy, RevocationError, RevocationList, SystemMonotonicClock,
+    sign_jwt_eddsa, sign_jwt_eddsa_with_kid, sign_jwt_hs256, validate_oidc_claims,
+    verify_jwt_hs256_with_revocation,
 };
 use level_05_web_db::bearer_auth::{AuthenticatedUser, BearerAuthenticator, DEFAULT_AUTH_NOW_UNIX};
 use level_05_web_db::graphql_guard::{
@@ -28,7 +29,8 @@ use level_05_web_db::grpc::{
 use level_05_web_db::grpc_web::{
     CorsCredentialsMode, GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy,
     GrpcWebDecodeLimits, GrpcWebError, GrpcWebFrame, GrpcWebFrameIter, GrpcWebFrameRef,
-    decode_grpc_web_frames, encode_grpc_web_frames, validate_grpc_web_cors,
+    decode_grpc_web_frames, decode_grpc_web_text_into, encode_grpc_web_frames,
+    encode_grpc_web_text_demo, validate_grpc_web_cors,
 };
 use level_05_web_db::rest_patterns::{
     CachedResponse, EntityTag, EntityTagRef, IdempotencyDecision, IdempotencyStore, KeysetCursor,
@@ -463,6 +465,64 @@ fn assert_request_batch_loader_hit_first_zero_clone_budget() {
     let (empty, empty_delta) = measure_allocs(|| loader.load_many_refs(&[]).unwrap());
     assert!(empty.is_empty());
     assert_eq!(empty_delta, AllocDelta::ZERO);
+
+    // Caller-buffer cached lookup (`load_many_refs_into`) performs zero allocations.
+    let mut ref_buf: Vec<Option<&NonCloneEntity>> = Vec::with_capacity(hit_keys.len());
+    let ((), refs_into_delta) =
+        measure_allocs(|| loader.load_many_refs_into(&hit_keys, &mut ref_buf).unwrap());
+    assert_eq!(ref_buf.len(), hit_keys.len());
+    assert_eq!(ref_buf[0].map(|e| e.label.as_str()), Some("Alice"));
+    assert_eq!(ref_buf[4], None);
+    assert_eq!(
+        refs_into_delta,
+        AllocDelta::ZERO,
+        "cached RequestBatchLoader::load_many_refs_into with pre-sized buffer must allocate zero bytes: {refs_into_delta:?}"
+    );
+    drop(ref_buf);
+
+    // Uncached batch lookup via `load_many_refs_into` with pre-sized caller buffer and
+    // zero-alloc batch_fn allocates only the single `missing: Vec<K>` (no `Vec<&K>` copy)
+    // plus the cache HashMap growth (0 reallocs).
+    let mut uncached_loader = RequestBatchLoader::new(|_ids: &[u64]| HashMap::<u64, u64>::new());
+    let mut uncached_buf: Vec<Option<&u64>> = Vec::with_capacity(6);
+    let uncached_keys = [10u64, 20, 10, 30, 20, 40];
+    let ((), uncached_delta) = measure_allocs(|| {
+        uncached_loader
+            .load_many_refs_into(&uncached_keys, &mut uncached_buf)
+            .unwrap()
+    });
+    assert_eq!(uncached_buf, vec![None; 6]);
+    drop(uncached_buf);
+    assert_eq!(uncached_loader.batch_calls(), 1);
+    assert_eq!(uncached_loader.cached_len(), 4);
+    assert!(
+        uncached_delta.allocs <= 2 && uncached_delta.reallocs == 0,
+        "uncached small batch load_many_refs_into must avoid intermediate Vec<&K> and reallocs: {uncached_delta:?}"
+    );
+
+    // Single-pass `load_many_into` on Copy values with pre-sized caller buffer performs
+    // zero allocations on 100%-hit lookups.
+    let mut copy_loader = RequestBatchLoader::new(|ids: &[u64]| {
+        ids.iter()
+            .map(|&id| (id, id * 10))
+            .collect::<HashMap<_, _>>()
+    });
+    let mut owned_buf: Vec<Option<u64>> = Vec::with_capacity(4);
+    copy_loader
+        .load_many_into(&[1, 2, 3], &mut owned_buf)
+        .unwrap();
+    assert_eq!(owned_buf, vec![Some(10), Some(20), Some(30)]);
+    let ((), single_pass_hit_delta) = measure_allocs(|| {
+        copy_loader
+            .load_many_into(&[3, 1, 2, 1], &mut owned_buf)
+            .unwrap()
+    });
+    assert_eq!(owned_buf, vec![Some(30), Some(10), Some(20), Some(10)]);
+    assert_eq!(
+        single_pass_hit_delta,
+        AllocDelta::ZERO,
+        "cached RequestBatchLoader::load_many_into with pre-sized buffer must allocate zero bytes: {single_pass_hit_delta:?}"
+    );
 }
 
 fn assert_graphql_nested_variable_document_budget() {
@@ -1431,6 +1491,167 @@ fn assert_preauth_error_rejections_zero_allocs() {
     );
 }
 
+fn assert_oidc_invalid_azp_zero_allocs() {
+    let multi_aud_claims = OidcIdClaims {
+        sub: "user-42".to_string(),
+        iss: "https://idp.example.test".to_string(),
+        aud: Audience::Multiple(vec!["client-web".to_string(), "partner-api".to_string()]),
+        azp: Some("wrong-client".to_string()),
+        nonce: "nonce-xyz".to_string(),
+        iat: 1_700_000_000,
+        exp: 1_700_000_600,
+        nbf: Some(1_700_000_000),
+    };
+    let policy = OidcValidationPolicy::strict(
+        "state-ok",
+        "nonce-xyz",
+        "https://idp.example.test",
+        "client-web",
+        1_700_000_100,
+        0,
+        3_600,
+    );
+
+    let (multi_res, multi_delta) =
+        measure_allocs(|| validate_oidc_claims("state-ok", &multi_aud_claims, &policy));
+    assert_eq!(
+        multi_res,
+        Err(OidcError::InvalidAuthorizedParty {
+            expected: "client-web".into(),
+            actual: "wrong-client".into(),
+        })
+    );
+    assert_eq!(
+        multi_delta,
+        AllocDelta::ZERO,
+        "multi-audience OidcError::InvalidAuthorizedParty must perform zero heap allocations: {multi_delta:?}"
+    );
+
+    let single_aud_claims = OidcIdClaims {
+        aud: Audience::Single("client-web".to_string()),
+        azp: Some("a".repeat(256)),
+        ..multi_aud_claims
+    };
+    let (single_res, single_delta) =
+        measure_allocs(|| validate_oidc_claims("state-ok", &single_aud_claims, &policy));
+    assert!(matches!(
+        single_res,
+        Err(OidcError::InvalidAuthorizedParty { .. })
+    ));
+    assert_eq!(
+        single_delta,
+        AllocDelta::ZERO,
+        "single-audience oversized azp OidcError::InvalidAuthorizedParty must perform zero heap allocations: {single_delta:?}"
+    );
+}
+
+fn assert_decode_grpc_web_text_into_budgets() {
+    let limits = GrpcWebDecodeLimits::default();
+
+    // 1. Single-block grpc-web-text payload.
+    let single_frames = vec![
+        GrpcWebFrame::Data(vec![0x08, 0x2a, 0x12, 0x04, b'r', b'u', b's', b't']),
+        GrpcWebFrame::Trailers(vec![
+            ("grpc-status".into(), "0".into()),
+            ("grpc-message".into(), "ok".into()),
+        ]),
+    ];
+    let single_encoded = encode_grpc_web_text_demo(&single_frames).unwrap();
+
+    let mut fresh_single_buf = Vec::new();
+    let ((single_data_count, single_status), fresh_single_delta) = measure_allocs(|| {
+        let mut data_count = 0usize;
+        let mut status = None;
+        for frame in decode_grpc_web_text_into(&single_encoded, limits, &mut fresh_single_buf)
+            .expect("valid single-block grpc-web-text")
+        {
+            match frame.expect("valid frame") {
+                GrpcWebFrameRef::Data(payload) => {
+                    assert_eq!(payload, &[0x08, 0x2a, 0x12, 0x04, b'r', b'u', b's', b't']);
+                    data_count += 1;
+                }
+                GrpcWebFrameRef::Trailers(trailers) => {
+                    status = trailers.get("grpc-status").map(|s| s == "0");
+                }
+            }
+        }
+        (data_count, status)
+    });
+    assert_eq!(single_data_count, 1);
+    assert_eq!(single_status, Some(true));
+    assert_eq!(
+        fresh_single_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        "single-block decode_grpc_web_text_into into fresh Vec must do 1 pre-sized alloc and 0 reallocs: {fresh_single_delta:?}"
+    );
+
+    let (reused_single_count, reused_single_delta) = measure_allocs(|| {
+        decode_grpc_web_text_into(&single_encoded, limits, &mut fresh_single_buf)
+            .expect("valid single-block reuse")
+            .count()
+    });
+    assert_eq!(reused_single_count, 2);
+    assert_eq!(
+        reused_single_delta,
+        AllocDelta::ZERO,
+        "single-block decode_grpc_web_text_into into reused buffer must allocate zero bytes: {reused_single_delta:?}"
+    );
+
+    // 2. Multi-block concatenated padded Base64 grpc-web-text payload (3 blocks).
+    let block1 = encode_grpc_web_text_demo(&[GrpcWebFrame::Data(vec![0x01, 0x02])]).unwrap();
+    let block2 = encode_grpc_web_text_demo(&[GrpcWebFrame::Data(vec![0xaa; 17])]).unwrap();
+    let block3 = encode_grpc_web_text_demo(&[GrpcWebFrame::Trailers(vec![(
+        "grpc-status".into(),
+        "0".into(),
+    )])])
+    .unwrap();
+    assert!(block1.ends_with('='));
+    assert!(block2.ends_with('='));
+    let multi_encoded = format!("{block1}{block2}{block3}");
+
+    let mut fresh_multi_buf = Vec::new();
+    let ((multi_data_count, multi_status), fresh_multi_delta) = measure_allocs(|| {
+        let mut data_count = 0usize;
+        let mut status = None;
+        for frame in decode_grpc_web_text_into(&multi_encoded, limits, &mut fresh_multi_buf)
+            .expect("valid multi-block grpc-web-text")
+        {
+            match frame.expect("valid frame") {
+                GrpcWebFrameRef::Data(_) => data_count += 1,
+                GrpcWebFrameRef::Trailers(trailers) => {
+                    status = trailers.get("grpc-status").map(|s| s == "0");
+                }
+            }
+        }
+        (data_count, status)
+    });
+    assert_eq!(multi_data_count, 2);
+    assert_eq!(multi_status, Some(true));
+    assert_eq!(
+        fresh_multi_delta,
+        AllocDelta {
+            allocs: 1,
+            reallocs: 0,
+        },
+        "multi-block decode_grpc_web_text_into into fresh Vec must do 1 pre-sized alloc and 0 reallocs: {fresh_multi_delta:?}"
+    );
+
+    let (reused_multi_count, reused_multi_delta) = measure_allocs(|| {
+        decode_grpc_web_text_into(&multi_encoded, limits, &mut fresh_multi_buf)
+            .expect("valid multi-block reuse")
+            .count()
+    });
+    assert_eq!(reused_multi_count, 3);
+    assert_eq!(
+        reused_multi_delta,
+        AllocDelta::ZERO,
+        "multi-block decode_grpc_web_text_into into reused buffer must allocate zero bytes: {reused_multi_delta:?}"
+    );
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -1439,6 +1660,7 @@ fn grpc_web_allocation_budgets() {
     assert_cors_validation_zero_allocs();
     assert_encode_grpc_web_frames_single_buffer();
     assert_grpc_web_frame_iter_zero_allocs();
+    assert_decode_grpc_web_text_into_budgets();
     assert_compute_api_key_mac_zero_allocs();
     assert_sign_jwt_eddsa_constant_allocs();
     assert_revocation_list_zero_key_allocs();
@@ -1448,6 +1670,7 @@ fn grpc_web_allocation_budgets() {
     assert_graphql_nested_variable_document_budget();
     assert_etag_cursor_and_api_key_zero_allocs();
     assert_eddsa_oversized_rejects_with_zero_allocs();
+    assert_oidc_invalid_azp_zero_allocs();
     assert_preauth_error_rejections_zero_allocs();
     assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch();
     assert_grpc_status_error_zero_allocs();

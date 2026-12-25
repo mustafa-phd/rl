@@ -1199,8 +1199,8 @@ fn rfc7519_multi_audience_jwt_and_oidc_azp_validation() {
     assert_eq!(
         validate_oidc_claims("state-ok", &oidc_claims, &oidc_policy),
         Err(OidcError::InvalidAuthorizedParty {
-            expected: "client-web".to_string(),
-            actual: "other-client".to_string(),
+            expected: "client-web".into(),
+            actual: "other-client".into(),
         })
     );
 }

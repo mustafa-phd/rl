@@ -341,7 +341,7 @@ impl PrefixLayer {
             stack_buf[0] = b'/';
             stack_buf[1..1 + trimmed.len()].copy_from_slice(trimmed.as_bytes());
             let s = std::str::from_utf8(&stack_buf[..1 + trimmed.len()])
-                .expect("validated ASCII prefix is valid UTF-8");
+                .map_err(|_| PrefixError::InvalidByte)?;
             Arc::from(s)
         } else {
             let mut owned = String::with_capacity(1 + trimmed.len());
@@ -377,14 +377,9 @@ impl<E> Future for RejectedBadRequestFuture<E> {
 /// أو تفويض مباشر لمستقبل الخدمة الداخلية `F`.
 pub type PrefixFuture<F, E = Infallible> = EitherResponseFuture<RejectedBadRequestFuture<E>, F>;
 
-enum PrefixCallInput<F> {
-    Rejected,
-    Inner(F),
-}
+struct BadRequestAdapter<E>(PhantomData<fn() -> E>);
 
-struct RejectedBadRequestSvc<E>(PhantomData<fn() -> E>);
-
-impl<F, E> Service<PrefixCallInput<F>> for RejectedBadRequestSvc<E> {
+impl<B, E> Service<Request<B>> for BadRequestAdapter<E> {
     type Response = Response;
     type Error = E;
     type Future = RejectedBadRequestFuture<E>;
@@ -393,32 +388,27 @@ impl<F, E> Service<PrefixCallInput<F>> for RejectedBadRequestSvc<E> {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, _input: PrefixCallInput<F>) -> Self::Future {
+    fn call(&mut self, _req: Request<B>) -> Self::Future {
         RejectedBadRequestFuture(PhantomData)
     }
 }
 
-struct InnerPrefixFutureSvc<E>(PhantomData<fn() -> E>);
+struct InnerPrefixRefSvc<'a, S>(&'a mut S);
 
-impl<F, E> Service<PrefixCallInput<F>> for InnerPrefixFutureSvc<E>
+impl<S, B> Service<Request<B>> for InnerPrefixRefSvc<'_, S>
 where
-    F: Future<Output = Result<Response, E>>,
+    S: Service<Request<B>, Response = Response>,
 {
     type Response = Response;
-    type Error = E;
-    type Future = F;
+    type Error = S::Error;
+    type Future = S::Future;
 
-    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        Poll::Ready(Ok(()))
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.0.poll_ready(cx)
     }
 
-    fn call(&mut self, input: PrefixCallInput<F>) -> Self::Future {
-        match input {
-            PrefixCallInput::Inner(fut) => fut,
-            PrefixCallInput::Rejected => {
-                unreachable!("InnerPrefixFutureSvc only handles PrefixCallInput::Inner")
-            }
-        }
+    fn call(&mut self, req: Request<B>) -> Self::Future {
+        self.0.call(req)
     }
 }
 
@@ -493,19 +483,17 @@ where
             match rewrite_uri_with_prefix(req.uri(), &self.prefix) {
                 Ok(new_uri) => *req.uri_mut() = new_uri,
                 Err(()) => {
-                    return Either::<
-                        RejectedBadRequestSvc<S::Error>,
-                        InnerPrefixFutureSvc<S::Error>,
-                    >::Left(RejectedBadRequestSvc(PhantomData))
-                    .call(PrefixCallInput::Rejected);
+                    return Either::<BadRequestAdapter<S::Error>, InnerPrefixRefSvc<'_, S>>::Left(
+                        BadRequestAdapter(PhantomData),
+                    )
+                    .call(req);
                 }
             }
         }
-        let fut = self.inner.call(req);
-        Either::<RejectedBadRequestSvc<S::Error>, InnerPrefixFutureSvc<S::Error>>::Right(
-            InnerPrefixFutureSvc(PhantomData),
-        )
-        .call(PrefixCallInput::Inner(fut))
+        Either::<BadRequestAdapter<S::Error>, InnerPrefixRefSvc<'_, S>>::Right(InnerPrefixRefSvc(
+            &mut self.inner,
+        ))
+        .call(req)
     }
 }
 

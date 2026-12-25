@@ -461,12 +461,52 @@ fn exact_base64_decoded_len(block: &[u8]) -> Result<usize, GrpcWebError> {
     Ok((block.len() / 4) * 3 - padding)
 }
 
+/// يحسب الطول الكلي المفكّك لجميع كتل Base64 المبطَّنة المتلاصقة ويتحقق من حد `max_total_bytes`
+/// قبل أي تخصيص أو تغيير حجم للمخزن.
+fn exact_grpc_web_text_decoded_len(
+    bytes: &[u8],
+    max_total_bytes: usize,
+) -> Result<usize, GrpcWebError> {
+    let mut total_decoded = 0usize;
+    let mut block_start = 0usize;
+
+    for i in (0..bytes.len()).step_by(4) {
+        if bytes[i..i + 4].contains(&b'=') {
+            let decoded_len = exact_base64_decoded_len(&bytes[block_start..i + 4])?;
+            total_decoded = total_decoded.saturating_add(decoded_len);
+            if total_decoded > max_total_bytes {
+                return Err(GrpcWebError::TotalBytesExceeded {
+                    total: total_decoded,
+                    max: max_total_bytes,
+                });
+            }
+            block_start = i + 4;
+        }
+    }
+
+    if block_start < bytes.len() {
+        let decoded_len = exact_base64_decoded_len(&bytes[block_start..])?;
+        total_decoded = total_decoded.saturating_add(decoded_len);
+        if total_decoded > max_total_bytes {
+            return Err(GrpcWebError::TotalBytesExceeded {
+                total: total_decoded,
+                max: max_total_bytes,
+            });
+        }
+    }
+
+    Ok(total_decoded)
+}
+
 /// يفك ترميز وضع `application/grpc-web-text` (كتلة واحدة أو كتل Base64 قياسية مبطَّنة متلاصقة)
-/// مع تطبيق حدود فك الترميز الصريحة.
-pub fn decode_grpc_web_text_demo(
+/// مباشرةً داخل مخزن المستدعي `buf` بعد حساب الطول الكلي مسبقًا (دون إعادة تخصيص لكل كتلة)،
+/// ويعيد مكرّر [`GrpcWebFrameIter`] صفري النسخ فوق إطارات [`GrpcWebFrameRef`] المستعارة من `buf`.
+pub fn decode_grpc_web_text_into<'a>(
     encoded: &str,
     limits: GrpcWebDecodeLimits,
-) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
+    buf: &'a mut Vec<u8>,
+) -> Result<GrpcWebFrameIter<'a>, GrpcWebError> {
+    buf.clear();
     if !encoded.is_ascii() || !encoded.len().is_multiple_of(4) {
         return Err(GrpcWebError::InvalidBase64);
     }
@@ -481,25 +521,25 @@ pub fn decode_grpc_web_text_demo(
     }
 
     let bytes = encoded.as_bytes();
-    let mut raw = Vec::new();
-    let mut block_start = 0usize;
+    let total_decoded = exact_grpc_web_text_decoded_len(bytes, limits.max_total_bytes)?;
+    if total_decoded > 0 {
+        buf.resize(total_decoded, 0);
+    }
 
+    let mut block_start = 0usize;
+    let mut write_offset = 0usize;
     for i in (0..bytes.len()).step_by(4) {
         if bytes[i..i + 4].contains(&b'=') {
             let block = &bytes[block_start..i + 4];
             let decoded_len = exact_base64_decoded_len(block)?;
-            let next_total = raw.len().saturating_add(decoded_len);
-            if next_total > limits.max_total_bytes {
-                return Err(GrpcWebError::TotalBytesExceeded {
-                    total: next_total,
-                    max: limits.max_total_bytes,
-                });
-            }
-            let old_len = raw.len();
-            raw.resize(next_total, 0);
-            let decoded = base64_decode_into(block, &mut raw[old_len..])
-                .map_err(|_| GrpcWebError::InvalidBase64)?;
+            let Ok(decoded) =
+                base64_decode_into(block, &mut buf[write_offset..write_offset + decoded_len])
+            else {
+                buf.clear();
+                return Err(GrpcWebError::InvalidBase64);
+            };
             debug_assert_eq!(decoded.len(), decoded_len);
+            write_offset += decoded_len;
             block_start = i + 4;
         }
     }
@@ -507,21 +547,32 @@ pub fn decode_grpc_web_text_demo(
     if block_start < bytes.len() {
         let block = &bytes[block_start..];
         let decoded_len = exact_base64_decoded_len(block)?;
-        let next_total = raw.len().saturating_add(decoded_len);
-        if next_total > limits.max_total_bytes {
-            return Err(GrpcWebError::TotalBytesExceeded {
-                total: next_total,
-                max: limits.max_total_bytes,
-            });
-        }
-        let old_len = raw.len();
-        raw.resize(next_total, 0);
-        let decoded = base64_decode_into(block, &mut raw[old_len..])
-            .map_err(|_| GrpcWebError::InvalidBase64)?;
+        let Ok(decoded) =
+            base64_decode_into(block, &mut buf[write_offset..write_offset + decoded_len])
+        else {
+            buf.clear();
+            return Err(GrpcWebError::InvalidBase64);
+        };
         debug_assert_eq!(decoded.len(), decoded_len);
+        write_offset += decoded_len;
     }
 
-    decode_grpc_web_frames(&raw, limits)
+    debug_assert_eq!(write_offset, total_decoded);
+    GrpcWebFrameIter::new(buf.as_slice(), limits)
+}
+
+/// يفك ترميز وضع `application/grpc-web-text` (كتلة واحدة أو كتل Base64 قياسية مبطَّنة متلاصقة)
+/// مع تطبيق حدود فك الترميز الصريحة.
+pub fn decode_grpc_web_text_demo(
+    encoded: &str,
+    limits: GrpcWebDecodeLimits,
+) -> Result<Vec<GrpcWebFrame>, GrpcWebError> {
+    let mut raw = Vec::new();
+    let mut frames = Vec::new();
+    for frame in decode_grpc_web_text_into(encoded, limits, &mut raw)? {
+        frames.push(frame?.to_owned_frame());
+    }
+    Ok(frames)
 }
 
 /// سياسة `CORS` الكاملة المطلوبة لعمل عملاء `gRPC-Web` في المتصفح (Preflight + Expose-Headers).
