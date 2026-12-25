@@ -1,8 +1,8 @@
-# 2.4 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`/`Arc`, `Weak`, `Cell`/`RefCell`, `OnceLock`/`LazyLock`, `Cow`, `UnsafeCell`)
+# 2.4 المؤشرات الذكية والتعديل الداخلي (`Deref`, `Box`, `Rc`/`Arc`, `Weak`, `Cell`/`RefCell`, `OnceCell`/`LazyCell`, `Cow`, `UnsafeCell`)
 
-المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box` للأنواع العودية وكائنات السمات المملوكة `Box<dyn Trait>`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceLock`/`LazyLock` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
+المؤشرات الذكية في Rust هياكل تملك بيانات وتطبّق **`Deref`** (للتحويل التلقائي كمرجع) و **`Drop`** (لتحرير المورد بـ RAII)، فتتيح التخصيص الفردي (`Box` للأنواع العودية وكائنات السمات المملوكة `Box<dyn Trait>`)، والملكية المشتركة وكسر الحلقات (`Rc`/`Arc`/`Weak`)، والتعديل الداخلي (`Cell`/`RefCell`/`OnceCell`/`LazyCell` فوق **`UnsafeCell`**)، وتجنّب النسخ (`Cow`).
 
-**خريطة الدرس:** نبدأ بـ **`Box<T>`** (للأنواع العودية وتقليص الحالات الضخمة من [الدرس 2.1](01-structs-enums-and-adts.md))، ثم `Rc<RefCell<T>>` و`Weak<T>` و`Cow<'a, str>` قبل **مثال عملي** جامع، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (RAII بترتيب LIFO)** و`Box<[T]>` و **`Box<dyn Trait + Send + Sync + 'static>`** (من [الدرس 2.3](03-associated-types-and-trait-objects.md))، وأخيرًا `Cell` و`RefCell` و`OnceLock`/`LazyLock` و`UnsafeCell<T>`.
+**خريطة الدرس:** نبدأ بـ **`Box<T>`** (للأنواع العودية وتقليص الحالات الضخمة من [الدرس 2.1](01-structs-enums-and-adts.md))، ثم `Rc<RefCell<T>>` و`Weak<T>` و`Cow<'a, str>` قبل **مثال عملي** جامع، ثم نفكّك `Deref`/`DerefMut` و **`Drop` (RAII بترتيب LIFO)** و`Box<[T]>` و **`Box<dyn Trait + Send + Sync + 'static>`** (من [الدرس 2.3](03-associated-types-and-trait-objects.md))، وأخيرًا `Cell` و`RefCell` و`OnceCell`/`LazyCell` و`UnsafeCell<T>`.
 
 ## `Box<T>`: التخصيص الفردي على الـ `Heap`، الأنواع العودية، وتقليص الحالات الضخمة
 
@@ -33,13 +33,19 @@ println!("eval={}", ast.eval());
 ```rust
 use std::mem::size_of;
 
-#[allow(dead_code)]
 enum FatEvent { Ping(u8), Payload([u8; 256]) }
-#[allow(dead_code)]
 enum LeanEvent { Ping(u8), Payload(Box<[u8; 256]>) }
 
-let _lean = LeanEvent::Payload(Box::new([0u8; 256]));
-assert_eq!((size_of::<FatEvent>(), size_of::<LeanEvent>()), (257, 16));
+let fat = [FatEvent::Ping(1), FatEvent::Payload([7u8; 256])];
+let lean = [LeanEvent::Ping(1), LeanEvent::Payload(Box::new([7u8; 256]))];
+let mut checksum = 0u8;
+for e in &fat {
+    checksum += match e { FatEvent::Ping(id) => *id, FatEvent::Payload(b) => b[0] };
+}
+for e in &lean {
+    checksum += match e { LeanEvent::Ping(id) => *id, LeanEvent::Payload(b) => b[0] };
+}
+assert_eq!((checksum, size_of::<FatEvent>(), size_of::<LeanEvent>()), (16, 257, 16));
 println!("Fat={}B | Lean={}B", size_of::<FatEvent>(), size_of::<LeanEvent>());
 // Fat=257B | Lean=16B
 ```
