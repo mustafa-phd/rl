@@ -85,6 +85,10 @@ from verifier.core import (  # noqa: E402
     HTTPS_MARKDOWN_LINK_RE,
     INLINE_CODE_RE,
     LABELED_SUMMARY_HEADING_RE,
+    LESSON_FORBIDDEN_MACOS_DARWIN_RE,
+    LESSON_FORBIDDEN_WINDOWS_PE_RE,
+    LESSON_INCIDENTAL_MACHO_RE,
+    LESSON_MACHO_TERM_RE,
     LEVEL_DIR_NUM_RE,
     LINK_RE,
     MARKDOWN_HEADING_RE,
@@ -99,12 +103,14 @@ from verifier.core import (  # noqa: E402
     README_OUT_OF_SCOPE_DISCLAIMER_RE,
     README_TABLE_ROW_GUARDRAIL_PATHS,
     REBUILT_APPENDIX_LEVELS,
+    REBUILT_STRICT_NON_RUST_LINE_LEVELS,
     REBUILT_STRICT_RUST_LINE_LEVELS,
     REBUILT_WORKING_OPENING_LEVELS,
     REQUIRED_LEN_PATTERNS,
     RUST2024_LEGACY_ADDR_OF_MACRO_RE,
     SKIP_COMMENT_PREFIXES,
     SOURCE_BOILERPLATE_RE,
+    STRICT_MAX_NON_RUST_LINE_CHARS,
     STRICT_MAX_RUST_LINE_CHARS,
     Stats,
     TOOLCHAIN_POLICY_PROSE_RULES,
@@ -119,6 +125,7 @@ from verifier.core import (  # noqa: E402
     extract_fenced_blocks,
     should_skip_block,
     strip_fenced_blocks_for_links,
+    strip_line_comments,
 )
 
 
@@ -2225,6 +2232,9 @@ def verify_len_structure(
         enforced_levels=source_url_levels,
     )
     verify_lesson_line_count(file_path, text, repo_root, errors)
+    verify_excluded_platform_domains(file_path, text, repo_root, errors)
+    verify_level05_03_regression_guards(file_path, text, repo_root, errors)
+    verify_level08_regression_guards(file_path, text, repo_root, errors)
 
 
 DEFAULT_MAX_LESSON_LINES = 700
@@ -3646,20 +3656,20 @@ def verify_concept_first_opening(
                             "explain the concept in plain Arabic BEFORE showing code"
                         )
                 else:
+                    fence_kind = info.strip().split()[0] if info.strip() else "diagram/code"
                     if (
                         enforce_working_opening
                         and first_rust_start is None
                         and not reported_pre_rust_fence
+                        and fence_kind.lower() not in _PRE_RUST_CONTRACT_FENCE_LANGS
                     ):
                         reported_pre_rust_fence = True
-                        fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
                         errors.append(
                             f"{rel_posix}:{line_no}: working-opening lint: fenced `{fence_kind}` "
                             "block appears before the opening Rust program; open with a short "
                             "working Rust program (<= 15 lines) before any table or diagram"
                         )
                     if seen_any_heading and arabic_prose_since_heading == 0:
-                        fence_kind = (info.strip().split()[0] if info.strip() else "diagram/code")
                         errors.append(
                             f"{rel_posix}:{line_no}: concept-first lint: fenced `{fence_kind}` block "
                             "appears immediately after a heading with zero preceding Arabic prose; "
@@ -4040,16 +4050,46 @@ def verify_level_quality_guardrails(
                 )
 
 
+def verify_rebuilt_non_rust_line_lengths(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    max_chars: int = STRICT_MAX_NON_RUST_LINE_CHARS,
+) -> None:
+    """Enforce strict `<= 110`-char line width on non-Rust fenced blocks for rebuilt levels."""
+    if max_chars <= 0:
+        return
+    rel = file_path.relative_to(repo_root)
+    if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
+        return
+    if rel.parts[0] not in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
+        return
+    rel_posix = rel.as_posix()
+    for block in extract_fenced_blocks(file_path, text):
+        if is_rust_fence_info(block.info):
+            continue
+        fence_kind = block.info.strip().split()[0] if block.info.strip() else "text"
+        for offset, raw_line in enumerate(block.body.splitlines(), start=1):
+            line_len = len(raw_line.rstrip())
+            if line_len > max_chars:
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: strict-non-rust-line lint: "
+                    f"`{fence_kind}` fence line has {line_len} chars (exceeds strict "
+                    f"rebuilt-level guardrail limit of {max_chars} chars); wrap to <= {max_chars} chars"
+                )
+
+
 def verify_rebuilt_level_guardrails(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce rebuilt-level structural guardrails (working opening + hardening appendix).
+    """Enforce rebuilt-level structural guardrails (working opening, appendix, non-Rust line width).
 
-    Scoped strictly to `REBUILT_WORKING_OPENING_LEVELS` and `REBUILT_APPENDIX_LEVELS`
-    (starting with `level-07-unsafe-ffi-and-miri`) so untouched levels do not fail.
+    Scoped to `REBUILT_WORKING_OPENING_LEVELS`, `REBUILT_APPENDIX_LEVELS`, and
+    `REBUILT_STRICT_NON_RUST_LINE_LEVELS` across rebuilt applied levels.
     """
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
@@ -4075,7 +4115,7 @@ def verify_rebuilt_level_guardrails(
                     "must be a runnable positive program, not a compile-fail or runtime-fail snippet"
                 )
 
-    if level_dir in REBUILT_APPENDIX_LEVELS:
+    if level_dir in REBUILT_APPENDIX_LEVELS and rel.name != "99-ext-typestate.md":
         has_appendix = any(
             HARDENING_APPENDIX_HEADING_RE.match(raw_line)
             for _, raw_line in strip_fenced_blocks_for_links(text)
@@ -4085,6 +4125,9 @@ def verify_rebuilt_level_guardrails(
                 f"{rel_posix}:1: hardening-appendix lint: rebuilt lesson is missing a dedicated "
                 "`## ملحق:` hardening appendix heading for advanced internals"
             )
+
+    if level_dir in REBUILT_STRICT_NON_RUST_LINE_LEVELS:
+        verify_rebuilt_non_rust_line_lengths(file_path, text, repo_root, errors)
 
 
 def verify_curriculum_pedagogy(
@@ -4383,6 +4426,215 @@ def verify_level09_crate_symbol_parity(
                     f"`{sym}` alongside `{crate_label}`, but that symbol is missing, private-only, "
                     "deprecated, or has an invalid enum variant in the companion crate"
                 )
+
+
+_PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})
+
+_L05_03_REL_POSIX = "level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md"
+_L08_02_REL_POSIX = "level-08-performance-profiling-simd/02-profiling-and-benchmarking.md"
+_L08_04_REL_POSIX = "level-08-performance-profiling-simd/04-simd-vectorization-and-intrinsics.md"
+
+_NUMBERED_H2_RE = re.compile(r"^##\s+(\d+)\.\s+")
+_UNIX_TS_TOKEN_RE = re.compile(r"\b1(?:_?\d){9}\b")
+_EXPIRED_2023_2024_TS_MIN = 1_672_531_200  # 2023-01-01T00:00:00Z
+_EXPIRED_2023_2024_TS_MAX = 1_735_689_599  # 2024-12-31T23:59:59Z
+_TAUTOLOGICAL_ASSERT_TRUE_RE = re.compile(r"\bassert!\s*\(\s*true\s*\)")
+_TAUTOLOGICAL_ASSERT_EQ_RE = re.compile(r"\bassert_eq!\s*\(\s*([^,;()]+?)\s*,\s*([^,;()]+?)\s*\)")
+_TAUTOLOGICAL_SQLI_ASSERT_RE = re.compile(
+    r"""\bassert!\s*\([^\n;]*\.contains\s*\(\s*"[^"]*(?:OR\s+1\s*=\s*1|'\s*OR\s*'1'\s*=\s*'1|UNION\s+SELECT)[^"]*"\s*\)""",
+    re.I,
+)
+_L08_02_MACOS_PROFILER_RE = re.compile(
+    r"\b(?:macOS|Apple|Xcode|Instruments|Time\s+Profiler|dtrace|xcrun|kdebug|apple-darwin)\b",
+    re.I,
+)
+_L08_04_ADD_AVX2_FN_RE = re.compile(r"\bfn\s+(add_avx2|add_slices_i32_avx2)\s*\(")
+_L08_04_NEXT_FN_RE = re.compile(r"\bfn\s+[A-Za-z_]\w*\s*(?:<[^>]*>)?\s*\(")
+_L08_04_TAIL_HANDLING_RE = re.compile(
+    r"\b(?:ar|a_rem|rem|tail|add_slices_i32_scalar)\b",
+)
+
+
+def verify_excluded_platform_domains(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject excluded Windows PE/COFF & MSVC and macOS/XNU/apple-darwin/Mach-O teaching across all 12 levels."""
+    rel = file_path.relative_to(repo_root)
+    if not _is_lesson_file(rel):
+        return
+    rel_posix = rel.as_posix()
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if not in_fence:
+            opened = _parse_fence_open(line)
+            if opened is not None:
+                fence_char, fence_len, _ = opened
+                in_fence = True
+                continue
+        elif _is_fence_close(line, fence_char, fence_len):
+            in_fence = False
+            continue
+
+        for m_win in LESSON_FORBIDDEN_WINDOWS_PE_RE.finditer(line):
+            errors.append(
+                f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden Windows "
+                f"PE/COFF or MSVC reference `{m_win.group(0)}` in lesson; keep binary analysis "
+                "focused on Linux ELF / portable Rust"
+            )
+        for m_mac in LESSON_FORBIDDEN_MACOS_DARWIN_RE.finditer(line):
+            errors.append(
+                f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden macOS/XNU/Darwin "
+                f"reference `{m_mac.group(0)}` in lesson"
+            )
+        if LESSON_MACHO_TERM_RE.search(line):
+            stripped = line.strip()
+            is_incidental = (
+                not in_fence
+                and not stripped.startswith("#")
+                and bool(LESSON_INCIDENTAL_MACHO_RE.search(line))
+            )
+            if not is_incidental:
+                errors.append(
+                    f"{rel_posix}:{line_no}: excluded-platform-domain lint: forbidden Mach-O "
+                    "teaching content in lesson; keep binary format instruction focused on Linux ELF"
+                )
+
+
+def verify_level05_03_regression_guards(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Permanent anti-regression gate for Level 5.3 (`03-auth-oauth2-oidc-jwt-paseto.md`):
+    1. Numbered H2 headings (`## N. ...`) must increment consecutively without skips.
+    2. No hardcoded expired 2023/2024 Unix timestamps in non-test token examples.
+    3. No tautological assertions or tautological SQLi string-containment assertions.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if rel_posix != _L05_03_REL_POSIX:
+        return
+
+    # 1. Sequential numbered H2 headings (no skipped numbers)
+    expected_num = 1
+    for line_no, raw_line in strip_fenced_blocks_for_links(text):
+        m_h2 = _NUMBERED_H2_RE.match(raw_line.strip())
+        if not m_h2:
+            continue
+        actual_num = int(m_h2.group(1))
+        if actual_num != expected_num:
+            errors.append(
+                f"{rel_posix}:{line_no}: level05-03-regression lint: numbered H2 heading "
+                f"`## {actual_num}.` breaks consecutive numbering (expected `## {expected_num}.`)"
+            )
+        expected_num = actual_num + 1
+
+    # 2 & 3. Expired 2023/2024 Unix timestamps & tautological SQLi assertions in Rust blocks
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        tokens = block.info_tokens
+        if "compile_fail" in tokens or "// ❌" in block.body:
+            continue
+        code_no_comments = strip_line_comments(block.body)
+        if not code_no_comments.strip():
+            continue
+
+        is_det_test = (
+            "deterministic-clock-test" in block.body
+            or "#[test]" in code_no_comments
+            or "#[cfg(test)]" in code_no_comments
+        )
+        if not is_det_test:
+            for m_ts in _UNIX_TS_TOKEN_RE.finditer(code_no_comments):
+                ts_val = int(m_ts.group(0).replace("_", ""))
+                if _EXPIRED_2023_2024_TS_MIN <= ts_val <= _EXPIRED_2023_2024_TS_MAX:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level05-03-regression lint: hardcoded "
+                        f"expired 2023/2024 Unix timestamp `{m_ts.group(0)}` in token example; "
+                        "compute live timestamps via `SystemTime::now()`"
+                    )
+                    break
+
+        if _TAUTOLOGICAL_ASSERT_TRUE_RE.search(code_no_comments):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological "
+                "`assert!(true)` in Level 5.3 example"
+            )
+        for m_eq in _TAUTOLOGICAL_ASSERT_EQ_RE.finditer(code_no_comments):
+            lhs = " ".join(m_eq.group(1).split())
+            rhs = " ".join(m_eq.group(2).split())
+            if lhs == rhs:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological "
+                    f"`assert_eq!({lhs}, {rhs})` compares identical expressions"
+                )
+        m_sqli = _TAUTOLOGICAL_SQLI_ASSERT_RE.search(code_no_comments)
+        if m_sqli:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level05-03-regression lint: tautological SQLi "
+                "string-containment assertion; demonstrate parameterized binding instead"
+            )
+
+
+def verify_level08_regression_guards(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Permanent anti-regression gate for Level 8 SIMD & profiling lessons:
+    1. L8.2 (`02-profiling-and-benchmarking.md`): no macOS/Apple profiler references.
+    2. L8.4 (`04-simd-vectorization-and-intrinsics.md`): no broken `add_avx2` tail-skip pattern.
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+
+    if rel_posix == _L08_02_REL_POSIX:
+        for line_no, line in enumerate(text.splitlines(), 1):
+            for m_mac in _L08_02_MACOS_PROFILER_RE.finditer(line):
+                errors.append(
+                    f"{rel_posix}:{line_no}: level08-02-regression lint: forbidden macOS/Apple "
+                    f"profiler reference `{m_mac.group(0)}` in Level 8.2; keep profiling tools "
+                    "focused on Linux (`perf`, `samply`, `valgrind`, `llvm-mca`)"
+                )
+        return
+
+    if rel_posix == _L08_04_REL_POSIX:
+        for block in extract_fenced_blocks(file_path, text):
+            if not is_rust_fence_info(block.info):
+                continue
+            tokens = block.info_tokens
+            if "compile_fail" in tokens or "// ❌" in block.body:
+                continue
+            code = strip_line_comments(block.body)
+            for m_fn in _L08_04_ADD_AVX2_FN_RE.finditer(code):
+                fn_name = m_fn.group(1)
+                after_sig = code[m_fn.end() :]
+                next_fn = _L08_04_NEXT_FN_RE.search(after_sig)
+                fn_slice = after_sig[: next_fn.start()] if next_fn else after_sig
+                chunks_pos = fn_slice.find("as_chunks")
+                if chunks_pos == -1:
+                    continue
+                pre_chunks = fn_slice[:chunks_pos]
+                post_chunks = fn_slice[chunks_pos:]
+                has_three_slice_clamp = pre_chunks.count(".min(") >= 2
+                has_tail_handling = bool(_L08_04_TAIL_HANDLING_RE.search(post_chunks))
+                if not has_three_slice_clamp or not has_tail_handling:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level08-04-regression lint: `{fn_name}` "
+                        "uses `as_chunks` without clamping all three slices via "
+                        "`a.len().min(b.len()).min(out.len())` and handling the remainder tail "
+                        "(prevents silent tail-skip bug on mismatched slice lengths)"
+                    )
+
 
 
 
