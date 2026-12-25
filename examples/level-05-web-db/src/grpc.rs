@@ -15,7 +15,13 @@ use tonic::codec::ProstCodec;
 use tonic::codegen::http::{self, uri::PathAndQuery};
 use tonic::server::{Grpc as ServerGrpc, NamedService, UnaryService};
 use tonic::{IntoRequest, Request, Response, Status};
-use tower::{BoxError, Layer, Service};
+use tower::{
+    BoxError, Layer, Service,
+    util::{
+        Either, MapErr, MapResult,
+        future::{EitherResponseFuture, MapErrFuture, MapResultFuture},
+    },
+};
 
 use crate::bearer_auth::{AuthenticatedUser, BearerAuthenticator};
 use crate::libsql_store::LibsqlStore;
@@ -363,25 +369,143 @@ impl<S: Clone> Clone for GrpcStatusError<S> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MappedGrpcStatus {
+    DeadlineExceeded,
+    ResourceExhausted,
+    Internal,
+}
+
+impl MappedGrpcStatus {
+    fn from_box_error(err: BoxError) -> Self {
+        if err.is::<tower::timeout::error::Elapsed>() {
+            Self::DeadlineExceeded
+        } else if err.is::<tower::load_shed::error::Overloaded>() {
+            Self::ResourceExhausted
+        } else {
+            tracing::error!(error = %err, "unexpected internal gRPC middleware error");
+            Self::Internal
+        }
+    }
+
+    fn into_status(self) -> Status {
+        match self {
+            Self::DeadlineExceeded => Status::deadline_exceeded("gRPC request timed out"),
+            Self::ResourceExhausted => Status::resource_exhausted("gRPC service overloaded"),
+            Self::Internal => Status::internal("internal error"),
+        }
+    }
+}
+
+#[cfg(test)]
 fn map_box_error_to_status(err: BoxError) -> Status {
-    if err.is::<tower::timeout::error::Elapsed>() {
-        Status::deadline_exceeded("gRPC request timed out")
-    } else if err.is::<tower::load_shed::error::Overloaded>() {
-        Status::resource_exhausted("gRPC service overloaded")
-    } else {
-        tracing::error!(error = %err, "unexpected internal gRPC middleware error");
-        Status::internal("internal error")
+    MappedGrpcStatus::from_box_error(err).into_status()
+}
+
+/// مستقبل جاهز فورًا لتحويل خطأ جاهزية `poll_ready` إلى استجابة `tonic::Status` دون `Box::pin`.
+#[derive(Debug)]
+pub struct ReadyStatusFuture {
+    status: Option<MappedGrpcStatus>,
+}
+
+impl Future for ReadyStatusFuture {
+    type Output = Result<http::Response<BoxBody>, Infallible>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let status = self
+            .get_mut()
+            .status
+            .take()
+            .expect("ReadyStatusFuture polled after completion");
+        Poll::Ready(Ok(status.into_status().into_http()))
+    }
+}
+
+type MapInnerResultFn =
+    fn(Result<http::Response<BoxBody>, BoxError>) -> Result<http::Response<BoxBody>, BoxError>;
+type MapErrUnreachableFn = fn(BoxError) -> Infallible;
+
+fn map_inner_result(
+    res: Result<http::Response<BoxBody>, BoxError>,
+) -> Result<http::Response<BoxBody>, BoxError> {
+    match res {
+        Ok(resp) => Ok(resp),
+        Err(err) => Ok(MappedGrpcStatus::from_box_error(err)
+            .into_status()
+            .into_http()),
+    }
+}
+
+fn err_already_mapped(_err: BoxError) -> Infallible {
+    unreachable!("all BoxError values are converted to Ok(Status::into_http())")
+}
+
+/// مستقبل ملموس بلا `Box::pin` لخدمة [`GrpcStatusError`]: يعيد أخطاء الجاهزية فورًا عبر
+/// [`ReadyStatusFuture`] أو يطوي أخطاء المستقبل الداخلي `F` في مكانه بصفر تخصيص على الكومة.
+pub type GrpcStatusErrorFuture<F> = EitherResponseFuture<
+    ReadyStatusFuture,
+    MapErrFuture<MapResultFuture<F, MapInnerResultFn>, MapErrUnreachableFn>,
+>;
+
+enum GrpcCallInput<F> {
+    Ready(MappedGrpcStatus),
+    Inner(F),
+}
+
+struct ReadyStatusSvc;
+
+impl<F> Service<GrpcCallInput<F>> for ReadyStatusSvc {
+    type Response = http::Response<BoxBody>;
+    type Error = Infallible;
+    type Future = ReadyStatusFuture;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, input: GrpcCallInput<F>) -> Self::Future {
+        match input {
+            GrpcCallInput::Ready(status) => ReadyStatusFuture {
+                status: Some(status),
+            },
+            GrpcCallInput::Inner(_) => {
+                unreachable!("ReadyStatusSvc only handles GrpcCallInput::Ready")
+            }
+        }
+    }
+}
+
+struct PassthroughFutureSvc;
+
+impl<F> Service<GrpcCallInput<F>> for PassthroughFutureSvc
+where
+    F: Future<Output = Result<http::Response<BoxBody>, BoxError>>,
+{
+    type Response = http::Response<BoxBody>;
+    type Error = BoxError;
+    type Future = F;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, input: GrpcCallInput<F>) -> Self::Future {
+        match input {
+            GrpcCallInput::Inner(fut) => fut,
+            GrpcCallInput::Ready(_) => {
+                unreachable!("PassthroughFutureSvc only handles GrpcCallInput::Inner")
+            }
+        }
     }
 }
 
 impl<S> Service<http::Request<BoxBody>> for GrpcStatusError<S>
 where
     S: Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = BoxError>,
-    S::Future: Send + 'static,
 {
     type Response = http::Response<BoxBody>;
     type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+    type Future = GrpcStatusErrorFuture<S::Future>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         if self.pending_err.is_some() {
@@ -399,17 +523,23 @@ where
 
     fn call(&mut self, req: http::Request<BoxBody>) -> Self::Future {
         if let Some(err) = self.pending_err.take() {
-            let status = map_box_error_to_status(err);
-            return Box::pin(async move { Ok(status.into_http()) });
+            let mapped = MappedGrpcStatus::from_box_error(err);
+            return Either::<
+                ReadyStatusSvc,
+                MapErr<MapResult<PassthroughFutureSvc, MapInnerResultFn>, MapErrUnreachableFn>,
+            >::Left(ReadyStatusSvc)
+            .call(GrpcCallInput::Ready(mapped));
         }
 
         let fut = self.inner.call(req);
-        Box::pin(async move {
-            match fut.await {
-                Ok(resp) => Ok(resp),
-                Err(err) => Ok(map_box_error_to_status(err).into_http()),
-            }
-        })
+        Either::<
+            ReadyStatusSvc,
+            MapErr<MapResult<PassthroughFutureSvc, MapInnerResultFn>, MapErrUnreachableFn>,
+        >::Right(MapErr::new(
+            MapResult::new(PassthroughFutureSvc, map_inner_result as MapInnerResultFn),
+            err_already_mapped as MapErrUnreachableFn,
+        ))
+        .call(GrpcCallInput::Inner(fut))
     }
 }
 

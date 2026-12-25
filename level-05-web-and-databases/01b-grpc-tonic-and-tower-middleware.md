@@ -177,62 +177,146 @@ pub trait Layer<S> {
 
 انظر إلى جمال هذا التجريد: لأن `Service` و `Layer` لا يذكران `Axum` ولا `tonic` في تعريفهما، فإن أي طبقة وسيط تكتبها مرة واحدة (تتبّع، مصادقة، مهلة، ضغط) تعمل فورًا على خادم `Axum` وعلى خادم `tonic` دون تعديل حرف واحد فيها!
 
-## 5. بناء طبقة وسيط حقيقية: `PrefixLayer` تُعدّل الطلب فعليًا
+## 5. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق
 
-الطريقة المثلى لترسيخ الفرق بين `Layer` و `Service` هي بناؤهما بيديك في مثال صغير قابل للتشغيل بـ `std` فقط (دون تعقيد `async` بعد). لنفترض أن لدينا خدمة داخلية بسيطة `Echo` تعيد أي نص يصلها كما هو، ونريد بناء طبقة وسيط **`PrefixLayer`** تضيف سابقة فعلية (مثل `"/v1/"`) إلى كل طلب قبل وصوله إلى `Echo`.
+تخيّل أن خادمك يستقبل طلبًا على المسار `"/hello?lang=rust"`، وتريد طبقة وسيط تُدعى
+**`PrefixLayer`** أن تُسبق كل مسار وارد بالبادئة `"/api/v1"` ليصل إلى الخدمة الداخلية
+بصيغة `"/api/v1/hello?lang=rust"`. قد يبدو دمج النصّين بـ `format!` فكرة مغرية وسريعة،
+لكن في الإنتاج يفتح هذا الاختصار ثغرتين خطيرتين: قبول بادئات مسمومة عند تشغيل الخادم،
+وتمرير طلبات معطوبة إلى الخدمة الداخلية بدل رفضها.
 
-تتبّع الرحلة قبل قراءة الشيفرة:
-1. ننشئ القالب `PrefixLayer { prefix: "/v1/" }`.
-2. نستدعي `layer.layer(Echo)` فينتج العامل المغلَّف `PrefixService { inner: Echo, prefix: "/v1/" }`.
-3. عندما نستدعي `svc.call("users.Get")`: يعترض `PrefixService` النص، يدمج معه السابقة ليصبح `"/v1/users.Get"`، ثم يمرّره إلى `self.inner.call(prefixed)` (أي `Echo`)، ويعيد النتيجة للخارج.
+لذلك سنبني `PrefixLayer` بالنمط الإنتاجي نفسه الموجود في حزمة التطبيق العملية، على
+خطوتين واضحتين (فكرة واحدة في كل فقرة): **التحقق المسبق عند الإقلاع** أولًا، ثم
+**إعادة كتابة المسار بفشل مغلق** دون إفساد الطلب الأصلي.
+
+### 5.1 التحقق من البادئة وتطبيعها عند الإقلاع (`PrefixLayer::try_new`)
+
+قبل استقبال أي طلب من الشبكة، نطبّق مبدأ **التحقق المسبق عند الإقلاع
+(`Startup Validation`)**: نتحقّق من البادئة مرة واحدة داخل دالة بانٍ قابلة للفشل
+(`try_new`) بدل فحصها مع كل طلب. كما نطبّق **تطبيع المسار (`Path Normalization`)**
+لإزالة الشرطات الزائدة في النهاية وضمان بداية موحّدة بـ `/` (أو نص فارغ للبادئة `"/"`).
+
+ما الذي يجب رفضه فورًا عند الإقلاع؟ أي مسافة أو علامة استعلام `?` أو مجزّئ `#` أو
+بايت تحكم غير مرئي (`ASCII Control Byte`)، وكذلك أي مقطع **`..`** الذي يسبّب ثغرة
+**اجتياز المسار (`Path Traversal`)** للخروج من المسار المقصود:
 
 ```rust
-trait SimpleService {
-    fn call(&mut self, req: String) -> String;
+#[derive(Debug, PartialEq, Eq)]
+enum PrefixError {
+    InvalidByte,
+    ParentDirSegment,
 }
 
-trait SimpleLayer<S> {
-    type Service;
-    fn layer(&self, inner: S) -> Self::Service;
-}
-
-struct Echo;
-impl SimpleService for Echo {
-    fn call(&mut self, req: String) -> String { req }
-}
-
+#[derive(Debug, PartialEq, Eq)]
 struct PrefixLayer {
-    prefix: &'static str,
+    prefix: String,
+}
+
+impl PrefixLayer {
+    fn try_new(raw: &str) -> Result<Self, PrefixError> {
+        let invalid = |b: u8| b.is_ascii_control() || matches!(b, b' ' | b'?' | b'#' | b'\\');
+        if raw.bytes().any(invalid) {
+            return Err(PrefixError::InvalidByte);
+        }
+        if raw.split('/').any(|seg| seg == "..") {
+            return Err(PrefixError::ParentDirSegment);
+        }
+        let trimmed = raw.trim_end_matches('/');
+        let prefix = if trimmed.is_empty() {
+            String::new()
+        } else if trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            format!("/{trimmed}")
+        };
+        Ok(Self { prefix })
+    }
+}
+
+println!("ok={:?}", PrefixLayer::try_new("/api/v1/").map(|l| l.prefix));
+// ok=Ok("/api/v1")
+println!("traversal={:?}", PrefixLayer::try_new("/api/../admin"));
+// traversal=Err(ParentDirSegment)
+println!("query={:?}", PrefixLayer::try_new("/api?debug=1"));
+// query=Err(InvalidByte)
+```
+
+بهذا العقد الصارم، يستحيل أن يبدأ الخادم ببادئة فاسدة؛ فإن وُجد خطأ في إعدادات
+البادئة، يكتشفه المبرمج في لحظة التشغيل الأولى لا بعد وصول حركة المرور الحقيقية.
+
+### 5.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
+
+الآن لنفترض أن البادئة صالحة (`"/api/v1"`)، لكن وصل طلب بمسار لا يصلح لإضافة بادئة
+(مثل طلب نفق `CONNECT` يحمل مضيفًا فقط `"example.com:443"` دون مسار). هنا يظهر الفرق
+الحاسم بين تصميمين:
+
+- **الفشل المفتوح (`Fail-Open`) مع إفساد الطلب (`URI Clobbering`):** يمسح الطلب الأصلي
+  مبكرًا بـ `std::mem::take` (فيستبدله بـ `"/"`) قبل التأكد من نجاح بناء المسار الجديد،
+  ثم يمرّر الطلب المعطوب إلى الخدمة الداخلية كأن شيئًا لم يحدث!
+- **الفشل المغلق (`Fail-Closed`):** يبني المسار الجديد ويتحقّق من صلاحيته **أولًا**
+  دون لمس الطلب الأصلي؛ فإن فشل البناء، يرفض الطلب فورًا برمز **`400 Bad Request`**
+  دون استدعاء الخدمة الداخلية أصلًا.
+
+تتبّع هذا السلوك في النموذج المختصر التالي (حيث نعدّ استدعاءات الخدمة الداخلية
+للتحقق من أنها تبقى `0` عند الرفض):
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum Resp {
+    Ok(String),
+    BadRequest,
+}
+
+trait HttpSvc {
+    fn call(&mut self, uri: String) -> Resp;
+}
+
+struct Echo(usize);
+impl HttpSvc for Echo {
+    fn call(&mut self, uri: String) -> Resp {
+        self.0 += 1;
+        Resp::Ok(uri)
+    }
 }
 
 struct PrefixService<S> {
     inner: S,
-    prefix: &'static str,
+    prefix: String,
 }
-
-impl<S> SimpleLayer<S> for PrefixLayer {
-    type Service = PrefixService<S>;
-    fn layer(&self, inner: S) -> Self::Service {
-        PrefixService { inner, prefix: self.prefix }
+impl<S: HttpSvc> HttpSvc for PrefixService<S> {
+    fn call(&mut self, mut uri: String) -> Resp {
+        if !uri.starts_with('/') {
+            return Resp::BadRequest;
+        }
+        let mut next = String::with_capacity(self.prefix.len() + uri.len());
+        next.push_str(&self.prefix);
+        next.push_str(&uri);
+        uri = next;
+        self.inner.call(uri)
     }
 }
 
-impl<S: SimpleService> SimpleService for PrefixService<S> {
-    fn call(&mut self, req: String) -> String {
-        let prefixed = format!("{}{}", self.prefix, req);
-        self.inner.call(prefixed)
-    }
-}
-
-let layer = PrefixLayer { prefix: "/v1/" };
-let mut svc = layer.layer(Echo);
-let reply = svc.call("users.Get".into());
-assert_eq!(reply, "/v1/users.Get");
-println!("prefixed={reply}");
-// prefixed=/v1/users.Get
+let mut svc = PrefixService { inner: Echo(0), prefix: "/api/v1".into() };
+println!("valid={:?}", svc.call("/hello?lang=rust".into()));
+// valid=Ok("/api/v1/hello?lang=rust")
+println!("bad={:?} calls={}", svc.call("example.com:443".into()), svc.inner.0);
+// bad=BadRequest calls=1
 ```
 
-الآن أصبحت الصورة شفافة تمامًا: `PrefixLayer` هو المصنع الذي يلفّ أي خدمة داخلية `S`، و `PrefixService<S>` هو الغلاف الذي يعترض الطلب ويعدّله فعليًا ثم يمرّره للداخل. لكن ماذا لو أردنا لفّ الخدمة بثلاث أو أربع طبقات معًا؟
+انظر إلى النتيجة: الطلب الصالح وصل إلى `Echo` بعد دمج البادئة مع الحفاظ على
+`?lang=rust`، بينما رُفض الطلب غير الصالح فورًا بـ `BadRequest` وبقي عدّاد
+`svc.inner.0` مساويًا `1` (لم تُستدعَ الخدمة الداخلية للطلب الفاسد إطلاقًا).
+
+### 5.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
+
+في التطبيق الإنتاجي داخل [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)،
+تحقّق `PrefixLayer::try_new("/api/v1")?` البادئة وتخزّنها في `Arc<str>` واحدة مشتركة،
+ويبني `PrefixService` المسار الجديد داخل مخزن `BytesMut` واحد قبل تعديل `req.uri_mut()`،
+ويُرجع مستقبلًا ملموسًا `PrefixFuture` يرفض الطلب الفاسد فورًا بـ `400 Bad Request`
+دون `Box::pin` (وستجد تفاصيل تدقيق ميزانية التخصيصات في الملحق الختامي).
+
+الآن بعد أن بنينا طبقة وسيط حقيقية، ماذا لو أردنا لفّ الخدمة بثلاث أو أربع طبقات
+معًا بترتيب مقروء؟ هنا يأتي دور `ServiceBuilder`.
 
 ## 6. تركيب الطبقات بـ `tower::ServiceBuilder`
 
@@ -471,9 +555,10 @@ println!("budget ok");
 - **التغليف المزدوج (`Double-Boxing`):** إذا غلّفت `ItemsServer::call` الاستدعاء بـ `Box::pin(...)` ثم غلّفت الخدمة الأحادية الداخلية (`GetItemUnarySvc::call`) النداء بـ `Box::pin(...)` ثانيةً مع استنساخ ثانٍ لـ `Arc`، فأنت تدفع تخصيصين على الكومة وزيادتين ذريّتين لعدّاد المراجع في كل طلب أحادي دون فائدة.
 - **عكس المسار غير الموثوق (`Untrusted Path Reflection`):** إذا رفضت المسار المجهول بـ `format!("unknown gRPC path: {path}")` داخل `Box::pin`، فأي مهاجم يرسل مسارات عشوائية طويلة يجبر الخادم على تخصيص `String` وصندوق `Box` لكل طلب مرفوض ويعكس مدخلاته في رسالة الخطأ.
 
-**الحل الجذري في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs):** نستبدل المستقبل المعبّأ عشوائيًا (`Pin<Box<dyn Future>>`) بنوع مستقبل ملموس (`ItemsServerFuture`) مبني على `enum` بحالتين:
-- **مسار جاهز بصفر تخصيص (`Ready`):** لرفض المسارات غير المعروفة برسالة ساكنة `Status::unimplemented("unimplemented gRPC method")` ورفض المصادقة الفاشلة برسالة ساكنة `Status::unauthenticated("unauthenticated")` دون `Box::pin` أو `format!` أو لمس الخدمة الداخلية.
-- **مسار أحادي بصندوق واحد فقط (`Unary`):** يستنسخ `Arc::clone(&self.inner)` مرة واحدة فقط، ثم يستعير `&*inner` داخل المحوّل الأحادي ليعيد المستقبل الملموس للخدمة مباشرةً دون `Box::pin` داخلي.
+**الحل الجذري في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) و[`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs):** نستبدل المستقبل المعبّأ عشوائيًا (`Pin<Box<dyn Future>>`) بمستقبلات ملموسة خالية من `Box::pin` ومُدقَّقة بميزانية تخصيص عبر `rl-alloc-counter` في [`tests/allocation_budgets.rs`](../examples/level-05-web-db/tests/allocation_budgets.rs):
+- **`ItemsServerFuture`:** مسار `Ready` بصفر تخصيص لرفض المسارات المجهولة والمصادقة الفاشلة برسائل ساكنة، ومسار `Unary` بصندوق واحد فقط دون تغليف مزدوج.
+- **`GrpcStatusErrorFuture<F>`:** يستبدل `Pin<Box<dyn Future>>` في `GrpcStatusError::call` بمستقبل ملموس يطوي أخطاء `poll_ready` وأخطاء الخدمة الداخلية إلى `tonic::Status` بصفر تخصيص على الكومة (`AllocDelta::ZERO`) مع الحفاظ على `#![forbid(unsafe_code)]`.
+- **المخزن الواحد في `PrefixService::call`:** يجمع `PathAndQuery` داخل `BytesMut` واحد محسوب السعة ثم يحوّله بـ `PathAndQuery::from_maybe_shared(buf.freeze())` (`<= 1` تخصيص وصفر إعادة تخصيص)، ويردّ بـ `PrefixFuture` الملموس (`400 Bad Request`) دون مساس بـ `req.uri_mut()` عند فشل `Uri::from_parts`.
 
 أما عند تركيب الطبقات القابلة للفشل (`TimeoutLayer` و `LoadShedLayer`)، فتوحّد `tower` أخطاءها في **`BoxError`** (`Box<dyn Error + Send + Sync + 'static>`) كي تفحصها بـ `err.is::<T>()`، ثم تحوّلها إلى استجابات لا تفشل (`Error = Infallible`) عبر `HandleErrorLayer` في `Axum` أو `GrpcStatusErrorLayer` في `tonic` (مع تغليف `.rate_limit(...)` بـ `.buffer(1024)` لأن محدّد المعدّل لا يطبّق `Clone`).
 

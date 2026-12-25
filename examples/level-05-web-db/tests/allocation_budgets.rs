@@ -22,7 +22,7 @@ use level_05_web_db::graphql_guard::{
     validate_graphql_document_with_variables, validate_selection_tree,
 };
 use level_05_web_db::grpc::{
-    GET_ITEM_PATH, GetItemRequest, GetItemResponse, ItemsServer, ItemsService,
+    GET_ITEM_PATH, GetItemRequest, GetItemResponse, GrpcStatusErrorLayer, ItemsServer, ItemsService,
 };
 use level_05_web_db::grpc_web::{
     GRPC_WEB_TRAILER_FLAG, GrpcWebContentType, GrpcWebCorsPolicy, GrpcWebDecodeLimits,
@@ -34,6 +34,7 @@ use level_05_web_db::rest_patterns::{
     MAX_KEYSET_CURSOR_TOKEN_BYTES, RestPatternError, TimelineEvent, enforce_if_match,
     is_not_modified, paginate_keyset,
 };
+use level_05_web_db::web::{PrefixError, PrefixLayer};
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use token_primitives::JwtError;
 use tonic::body::BoxBody;
@@ -41,7 +42,7 @@ use tonic::codec::ProstCodec;
 use tonic::codegen::{Bytes, http};
 use tonic::server::{Grpc as ServerGrpc, UnaryService};
 use tonic::{Code, Request, Response, Status};
-use tower::Service;
+use tower::{BoxError, Layer, Service};
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -1024,6 +1025,237 @@ fn assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch() {
     );
 }
 
+fn assert_grpc_status_error_zero_allocs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ZeroAllocGrpcInner {
+        fail_ready: bool,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl Service<http::Request<BoxBody>> for ZeroAllocGrpcInner {
+        type Response = http::Response<BoxBody>;
+        type Error = BoxError;
+        type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            if self.fail_ready {
+                Poll::Ready(Err(Box::new(tower::load_shed::error::Overloaded::new())))
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn call(&mut self, _req: http::Request<BoxBody>) -> Self::Future {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok(http::Response::new(tonic::body::empty_body())))
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    // 1. Readiness rejection path: GrpcStatusError::call must perform zero heap allocations
+    //    and never invoke the inner service.
+    let reject_calls = Arc::new(AtomicUsize::new(0));
+    let mut rejecting_svc = GrpcStatusErrorLayer.layer(ZeroAllocGrpcInner {
+        fail_ready: true,
+        calls: Arc::clone(&reject_calls),
+    });
+    rt.block_on(std::future::poll_fn(|cx| rejecting_svc.poll_ready(cx)))
+        .unwrap();
+
+    let reject_req = http::Request::builder()
+        .uri(GET_ITEM_PATH)
+        .body(tonic::body::empty_body())
+        .unwrap();
+    let (reject_fut, reject_call_delta) = measure_allocs(|| rejecting_svc.call(reject_req));
+    assert_eq!(
+        reject_call_delta,
+        AllocDelta::ZERO,
+        "GrpcStatusError::call on readiness rejection must perform zero heap allocations: {reject_call_delta:?}"
+    );
+    let reject_resp = rt.block_on(reject_fut).unwrap();
+    let reject_status = Status::from_header_map(reject_resp.headers()).unwrap();
+    assert_eq!(reject_status.code(), Code::ResourceExhausted);
+    assert_eq!(reject_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Normal request path: GrpcStatusError::call must perform zero heap allocations.
+    let ok_calls = Arc::new(AtomicUsize::new(0));
+    let mut ok_svc = GrpcStatusErrorLayer.layer(ZeroAllocGrpcInner {
+        fail_ready: false,
+        calls: Arc::clone(&ok_calls),
+    });
+    rt.block_on(std::future::poll_fn(|cx| ok_svc.poll_ready(cx)))
+        .unwrap();
+
+    let ok_req = http::Request::builder()
+        .uri(GET_ITEM_PATH)
+        .body(tonic::body::empty_body())
+        .unwrap();
+    let (ok_fut, ok_call_delta) = measure_allocs(|| ok_svc.call(ok_req));
+    assert_eq!(
+        ok_call_delta,
+        AllocDelta::ZERO,
+        "GrpcStatusError::call on normal request must perform zero heap allocations: {ok_call_delta:?}"
+    );
+    let ok_resp = rt.block_on(ok_fut).unwrap();
+    assert_eq!(ok_resp.status(), http::StatusCode::OK);
+    assert_eq!(ok_calls.load(Ordering::SeqCst), 1);
+}
+
+fn assert_prefix_service_bounded_single_buffer_allocs() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct DeferredOkResponseFuture;
+
+    impl Future for DeferredOkResponseFuture {
+        type Output = Result<axum::response::Response, Infallible>;
+
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+            Poll::Ready(Ok(axum::response::Response::new(axum::body::Body::empty())))
+        }
+    }
+
+    struct CaptureUriSvc {
+        calls: Arc<AtomicUsize>,
+        expected_pq: &'static str,
+        matched: Arc<AtomicBool>,
+    }
+
+    impl Service<axum::http::Request<axum::body::Body>> for CaptureUriSvc {
+        type Response = axum::response::Response;
+        type Error = Infallible;
+        type Future = DeferredOkResponseFuture;
+
+        fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, req: axum::http::Request<axum::body::Body>) -> Self::Future {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let actual = req.uri().path_and_query().map_or("", |pq| pq.as_str());
+            self.matched
+                .store(actual == self.expected_pq, Ordering::SeqCst);
+            DeferredOkResponseFuture
+        }
+    }
+
+    // 1. Startup validation & single Arc<str> normalization.
+    let (layer_slash, slash_delta) = measure_allocs(|| PrefixLayer::try_new("/api/v1/").unwrap());
+    assert_eq!(layer_slash.prefix(), "/api/v1");
+    assert!(
+        slash_delta.allocs <= 1 && slash_delta.reallocs == 0,
+        "PrefixLayer::try_new('/api/v1/') must normalize in <= 1 allocation: {slash_delta:?}"
+    );
+
+    let (layer_noslash, noslash_delta) =
+        measure_allocs(|| PrefixLayer::try_new("api/v1/").unwrap());
+    assert_eq!(layer_noslash.prefix(), "/api/v1");
+    assert!(
+        noslash_delta.allocs <= 1 && noslash_delta.reallocs == 0,
+        "PrefixLayer::try_new('api/v1/') must normalize in <= 1 allocation: {noslash_delta:?}"
+    );
+
+    let (bad_traversal, traversal_delta) = measure_allocs(|| PrefixLayer::try_new("/api/../admin"));
+    assert_eq!(bad_traversal.unwrap_err(), PrefixError::ParentDirSegment);
+    assert_eq!(traversal_delta, AllocDelta::ZERO);
+
+    let (bad_query, query_delta) = measure_allocs(|| PrefixLayer::try_new("/api?x=1"));
+    assert_eq!(bad_query.unwrap_err(), PrefixError::InvalidByte);
+    assert_eq!(query_delta, AllocDelta::ZERO);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    // 2. PrefixService::call performs <= 1 heap allocation (single BytesMut buffer, 0 reallocs)
+    //    for both plain paths and paths with query strings.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let matched = Arc::new(AtomicBool::new(false));
+    let mut svc = layer_slash.layer(CaptureUriSvc {
+        calls: Arc::clone(&calls),
+        expected_pq: "/api/v1/hello",
+        matched: Arc::clone(&matched),
+    });
+
+    let req_plain = axum::http::Request::builder()
+        .uri("/hello")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (plain_fut, plain_delta) = measure_allocs(|| svc.call(req_plain));
+    assert!(
+        plain_delta.allocs <= 1 && plain_delta.reallocs == 0,
+        "PrefixService::call on /hello must use <= 1 allocation: {plain_delta:?}"
+    );
+    let plain_resp = rt.block_on(plain_fut).unwrap();
+    assert_eq!(plain_resp.status(), axum::http::StatusCode::OK);
+    assert!(matched.load(Ordering::SeqCst));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let query_calls = Arc::new(AtomicUsize::new(0));
+    let query_matched = Arc::new(AtomicBool::new(false));
+    let mut query_svc = layer_slash.layer(CaptureUriSvc {
+        calls: Arc::clone(&query_calls),
+        expected_pq: "/api/v1/hello?lang=rust&page=2",
+        matched: Arc::clone(&query_matched),
+    });
+    let req_query = axum::http::Request::builder()
+        .uri("/hello?lang=rust&page=2")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (query_fut, query_delta) = measure_allocs(|| query_svc.call(req_query));
+    assert!(
+        query_delta.allocs <= 1 && query_delta.reallocs == 0,
+        "PrefixService::call on /hello?lang=rust&page=2 must use <= 1 allocation: {query_delta:?}"
+    );
+    let query_resp = rt.block_on(query_fut).unwrap();
+    assert_eq!(query_resp.status(), axum::http::StatusCode::OK);
+    assert!(query_matched.load(Ordering::SeqCst));
+    assert_eq!(query_calls.load(Ordering::SeqCst), 1);
+
+    // 3. Empty prefix performs zero allocations.
+    let empty_layer = PrefixLayer::try_new("/").unwrap();
+    let empty_calls = Arc::new(AtomicUsize::new(0));
+    let empty_matched = Arc::new(AtomicBool::new(false));
+    let mut empty_svc = empty_layer.layer(CaptureUriSvc {
+        calls: Arc::clone(&empty_calls),
+        expected_pq: "/health",
+        matched: Arc::clone(&empty_matched),
+    });
+    let req_empty = axum::http::Request::builder()
+        .uri("/health")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (empty_fut, empty_delta) = measure_allocs(|| empty_svc.call(req_empty));
+    assert_eq!(
+        empty_delta,
+        AllocDelta::ZERO,
+        "PrefixService::call with empty prefix must perform zero allocations: {empty_delta:?}"
+    );
+    assert_eq!(
+        rt.block_on(empty_fut).unwrap().status(),
+        axum::http::StatusCode::OK
+    );
+    assert!(empty_matched.load(Ordering::SeqCst));
+
+    // 4. Fail-closed 400 Bad Request on authority-form URI without calling inner service.
+    let fail_req = axum::http::Request::builder()
+        .method("CONNECT")
+        .uri("example.com:443")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (fail_fut, fail_delta) = measure_allocs(|| svc.call(fail_req));
+    assert!(
+        fail_delta.allocs <= 1 && fail_delta.reallocs == 0,
+        "PrefixService::call rejection must stay within single-buffer budget: {fail_delta:?}"
+    );
+    let fail_resp = rt.block_on(fail_fut).unwrap();
+    assert_eq!(fail_resp.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 /// Runs all level-05-web-db allocation budget assertions in a single test thread so the
 /// global `CountingAllocator` observes deterministic counts without parallel test noise.
 #[test]
@@ -1042,4 +1274,6 @@ fn grpc_web_allocation_budgets() {
     assert_etag_cursor_and_api_key_zero_allocs();
     assert_eddsa_oversized_rejects_with_zero_allocs();
     assert_grpc_server_zero_alloc_rejections_and_single_box_dispatch();
+    assert_grpc_status_error_zero_allocs();
+    assert_prefix_service_bounded_single_buffer_allocs();
 }

@@ -4,6 +4,9 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -18,10 +21,12 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use prost::bytes::{BufMut as _, BytesMut};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 use tower::{
     Layer, Service, ServiceBuilder, limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer,
-    timeout::TimeoutLayer,
+    timeout::TimeoutLayer, util::Either, util::future::EitherResponseFuture,
 };
 
 use crate::auth::{Hs256Key, RevocationList};
@@ -265,28 +270,87 @@ async fn handle_middleware_error(err: BoxError) -> StatusCode {
     }
 }
 
-/// طبقة وسيط `tower::Layer` حقيقية تضيف بادئة مسار مُهيّأة (مثل `"/api/v1"`) إلى URI
-/// كل طلب وارد مع الحفاظ على سلسلة الاستعلام (`?query`)، قبل تمريره إلى الخدمة الداخلية.
+/// خطأ تهيئة بادئة المسار في [`PrefixLayer::try_new`] عند الإقلاع.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum PrefixError {
+    /// تحتوي البادئة على بايت غير مسموح به في مسار URI (مثل المسافات أو `?` أو `#` أو بايتات التحكم).
+    #[error("prefix contains an invalid URI path byte")]
+    InvalidByte,
+    /// تحتوي البادئة على مقطع اجتياز مسار (`..`).
+    #[error("prefix must not contain '..' path segments")]
+    ParentDirSegment,
+}
+
+fn is_valid_prefix_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'/' | b'-'
+                | b'.'
+                | b'_'
+                | b'~'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b':'
+                | b'@'
+                | b'%'
+        )
+}
+
+/// طبقة وسيط `tower::Layer` حقيقية تضيف بادئة مسار مُتحقَّق منها عند الإقلاع (مثل `"/api/v1"`)
+/// إلى URI كل طلب وارد مع الحفاظ على سلسلة الاستعلام (`?query`)، وتفشل بشكل مغلق (`400 Bad Request`)
+/// عند تعذّر تركيب URI صالح دون استدعاء الخدمة الداخلية.
 #[derive(Debug, Clone)]
 pub struct PrefixLayer {
     prefix: Arc<str>,
 }
 
 impl PrefixLayer {
-    /// يُنشئ [`PrefixLayer`] ببادئة مسار مُطبَّعة (تبدأ بـ `/` دون `/` زائدة في نهايتها).
-    pub fn new(prefix: impl Into<String>) -> Self {
-        let raw = prefix.into();
-        let trimmed = raw.trim().trim_end_matches('/');
-        let normalized = if trimmed.is_empty() {
-            String::new()
-        } else if trimmed.starts_with('/') {
-            trimmed.to_string()
-        } else {
-            format!("/{trimmed}")
-        };
-        Self {
-            prefix: Arc::from(normalized),
+    /// يتحقّق من بادئة المسار عند الإقلاع ويطبّعها في تخصيص `Arc<str>` واحد.
+    ///
+    /// يرفض المسافات و `?` و `#` وبايتات التحكم ASCII وأي بايت غير صالح في مسار URI،
+    /// كما يرفض مقاطع `..` لمنع اجتياز المسار (`Path Traversal`).
+    pub fn try_new(prefix: impl AsRef<str>) -> Result<Self, PrefixError> {
+        let raw = prefix.as_ref();
+        if raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || !is_valid_prefix_byte(b))
+        {
+            return Err(PrefixError::InvalidByte);
         }
+        if raw.split('/').any(|seg| seg == "..") {
+            return Err(PrefixError::ParentDirSegment);
+        }
+
+        let trimmed = raw.trim_end_matches('/');
+        let normalized: Arc<str> = if trimmed.is_empty() {
+            Arc::from("")
+        } else if trimmed.starts_with('/') {
+            Arc::from(trimmed)
+        } else if trimmed.len() < 256 {
+            let mut stack_buf = [0u8; 256];
+            stack_buf[0] = b'/';
+            stack_buf[1..1 + trimmed.len()].copy_from_slice(trimmed.as_bytes());
+            let s = std::str::from_utf8(&stack_buf[..1 + trimmed.len()])
+                .expect("validated ASCII prefix is valid UTF-8");
+            Arc::from(s)
+        } else {
+            let mut owned = String::with_capacity(1 + trimmed.len());
+            owned.push('/');
+            owned.push_str(trimmed);
+            Arc::from(owned)
+        };
+
+        Ok(Self { prefix: normalized })
     }
 
     /// يعيد بادئة المسار المطبَّعة التي تضيفها هذه الطبقة.
@@ -295,7 +359,106 @@ impl PrefixLayer {
     }
 }
 
-/// خدمة `tower::Service` التي ينتجها [`PrefixLayer`] لإعادة كتابة مسار كل طلب بإضافة البادئة.
+/// مستقبل رفض فوري (`400 Bad Request`) دون تخصيص كومة عند فشل إعادة كتابة URI في [`PrefixService`].
+#[derive(Debug)]
+pub struct RejectedBadRequestFuture<E = Infallible>(PhantomData<fn() -> E>);
+
+impl<E> Future for RejectedBadRequestFuture<E> {
+    type Output = Result<Response, E>;
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut resp = Response::new(Body::empty());
+        *resp.status_mut() = StatusCode::BAD_REQUEST;
+        Poll::Ready(Ok(resp))
+    }
+}
+
+/// مستقبل ملموس بلا `Box::pin` لخدمة [`PrefixService`]: إمّا رفض مغلق فوري (`400 Bad Request`)
+/// أو تفويض مباشر لمستقبل الخدمة الداخلية `F`.
+pub type PrefixFuture<F, E = Infallible> = EitherResponseFuture<RejectedBadRequestFuture<E>, F>;
+
+enum PrefixCallInput<F> {
+    Rejected,
+    Inner(F),
+}
+
+struct RejectedBadRequestSvc<E>(PhantomData<fn() -> E>);
+
+impl<F, E> Service<PrefixCallInput<F>> for RejectedBadRequestSvc<E> {
+    type Response = Response;
+    type Error = E;
+    type Future = RejectedBadRequestFuture<E>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _input: PrefixCallInput<F>) -> Self::Future {
+        RejectedBadRequestFuture(PhantomData)
+    }
+}
+
+struct InnerPrefixFutureSvc<E>(PhantomData<fn() -> E>);
+
+impl<F, E> Service<PrefixCallInput<F>> for InnerPrefixFutureSvc<E>
+where
+    F: Future<Output = Result<Response, E>>,
+{
+    type Response = Response;
+    type Error = E;
+    type Future = F;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, input: PrefixCallInput<F>) -> Self::Future {
+        match input {
+            PrefixCallInput::Inner(fut) => fut,
+            PrefixCallInput::Rejected => {
+                unreachable!("InnerPrefixFutureSvc only handles PrefixCallInput::Inner")
+            }
+        }
+    }
+}
+
+fn rewrite_uri_with_prefix(uri: &Uri, prefix: &str) -> Result<Uri, ()> {
+    // Authority-form URIs (e.g. `CONNECT host:443`) have an authority without a scheme,
+    // so attaching a `PathAndQuery` cannot produce a valid `Uri` via `Uri::from_parts`.
+    if uri.authority().is_some() && uri.scheme().is_none() {
+        return Err(());
+    }
+
+    let orig_path = uri.path();
+    let orig_query = uri.query();
+    let needs_sep = !orig_path.starts_with('/');
+
+    let total_len = prefix.len()
+        + usize::from(needs_sep)
+        + orig_path.len()
+        + orig_query.map_or(0, |q| 1 + q.len());
+
+    let mut buf = BytesMut::with_capacity(total_len);
+    buf.put_slice(prefix.as_bytes());
+    if needs_sep {
+        buf.put_u8(b'/');
+    }
+    buf.put_slice(orig_path.as_bytes());
+    if let Some(q) = orig_query {
+        buf.put_u8(b'?');
+        buf.put_slice(q.as_bytes());
+    }
+
+    let parsed_pq = PathAndQuery::from_maybe_shared(buf.freeze()).map_err(|_| ())?;
+    let mut parts = axum::http::uri::Parts::default();
+    parts.scheme = uri.scheme().cloned();
+    parts.authority = uri.authority().cloned();
+    parts.path_and_query = Some(parsed_pq);
+    Uri::from_parts(parts).map_err(|_| ())
+}
+
+/// خدمة `tower::Service` التي ينتجها [`PrefixLayer`] لإعادة كتابة مسار كل طلب بإضافة البادئة
+/// في مخزن `BytesMut` واحد وبفشل مغلق (`400 Bad Request`) دون إفساد URI الأصلي.
 #[derive(Debug, Clone)]
 pub struct PrefixService<S> {
     inner: S,
@@ -315,11 +478,11 @@ impl<S> Layer<S> for PrefixLayer {
 
 impl<S, B> Service<Request<B>> for PrefixService<S>
 where
-    S: Service<Request<B>>,
+    S: Service<Request<B>, Response = Response>,
 {
-    type Response = S::Response;
+    type Response = Response;
     type Error = S::Error;
-    type Future = S::Future;
+    type Future = PrefixFuture<S::Future, S::Error>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx)
@@ -327,27 +490,22 @@ where
 
     fn call(&mut self, mut req: Request<B>) -> Self::Future {
         if !self.prefix.is_empty() {
-            let orig_uri = req.uri();
-            let orig_path = orig_uri.path();
-            let orig_query = orig_uri.query();
-            let prefixed_path = if orig_path.starts_with('/') {
-                format!("{}{orig_path}", self.prefix)
-            } else {
-                format!("{}/{orig_path}", self.prefix)
-            };
-            let new_pq = match orig_query {
-                Some(q) => format!("{prefixed_path}?{q}"),
-                None => prefixed_path,
-            };
-            if let Ok(parsed_pq) = new_pq.parse::<PathAndQuery>() {
-                let mut parts = std::mem::take(req.uri_mut()).into_parts();
-                parts.path_and_query = Some(parsed_pq);
-                if let Ok(new_uri) = Uri::from_parts(parts) {
-                    *req.uri_mut() = new_uri;
+            match rewrite_uri_with_prefix(req.uri(), &self.prefix) {
+                Ok(new_uri) => *req.uri_mut() = new_uri,
+                Err(()) => {
+                    return Either::<
+                        RejectedBadRequestSvc<S::Error>,
+                        InnerPrefixFutureSvc<S::Error>,
+                    >::Left(RejectedBadRequestSvc(PhantomData))
+                    .call(PrefixCallInput::Rejected);
                 }
             }
         }
-        self.inner.call(req)
+        let fut = self.inner.call(req);
+        Either::<RejectedBadRequestSvc<S::Error>, InnerPrefixFutureSvc<S::Error>>::Right(
+            InnerPrefixFutureSvc(PhantomData),
+        )
+        .call(PrefixCallInput::Inner(fut))
     }
 }
 
@@ -1611,7 +1769,7 @@ mod tests {
         assert_eq!(unprefixed.status(), StatusCode::NOT_FOUND);
 
         // مع PrefixLayer("/api/v1"): يُعاد توجيه /hello و /hello?lang=rust إلى /api/v1/hello.
-        let layer = PrefixLayer::new("/api/v1/");
+        let layer = PrefixLayer::try_new("/api/v1/").unwrap();
         assert_eq!(layer.prefix(), "/api/v1");
         let mut prefixed_svc = ServiceBuilder::new().layer(layer).service(inner_router);
 
@@ -1637,5 +1795,87 @@ mod tests {
             .unwrap()
             .to_bytes();
         assert_eq!(&query_body[..], b"handled:/api/v1/hello?lang=rust");
+    }
+
+    #[test]
+    fn prefix_layer_try_new_validates_and_normalizes_prefixes() {
+        assert_eq!(PrefixLayer::try_new("").unwrap().prefix(), "");
+        assert_eq!(PrefixLayer::try_new("/").unwrap().prefix(), "");
+        assert_eq!(PrefixLayer::try_new("///").unwrap().prefix(), "");
+        assert_eq!(PrefixLayer::try_new("/api/v1").unwrap().prefix(), "/api/v1");
+        assert_eq!(
+            PrefixLayer::try_new("/api/v1/").unwrap().prefix(),
+            "/api/v1"
+        );
+        assert_eq!(PrefixLayer::try_new("api/v1").unwrap().prefix(), "/api/v1");
+        assert_eq!(
+            PrefixLayer::try_new("api/v1.2/").unwrap().prefix(),
+            "/api/v1.2"
+        );
+
+        for invalid_byte_prefix in [
+            " /api/v1",
+            "/api/v1 ",
+            "/api v1",
+            "/api?debug=1",
+            "/api#frag",
+            "/api\r\nX-Injected: 1",
+            "/api\x00v1",
+            "/api\x7fv1",
+            "/api\\v1",
+        ] {
+            assert_eq!(
+                PrefixLayer::try_new(invalid_byte_prefix).unwrap_err(),
+                PrefixError::InvalidByte,
+                "prefix {invalid_byte_prefix:?} must be rejected as InvalidByte"
+            );
+        }
+
+        for traversal_prefix in ["..", "/..", "/api/..", "/api/../admin", "../v1"] {
+            assert_eq!(
+                PrefixLayer::try_new(traversal_prefix).unwrap_err(),
+                PrefixError::ParentDirSegment,
+                "prefix {traversal_prefix:?} must be rejected as ParentDirSegment"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prefix_service_fails_closed_with_400_without_calling_inner_or_clobbering_uri() {
+        use std::sync::atomic::AtomicUsize;
+
+        let inner_calls = Arc::new(AtomicUsize::new(0));
+        let inner = tower::service_fn({
+            let inner_calls = Arc::clone(&inner_calls);
+            move |_req: Request<Body>| {
+                let inner_calls = Arc::clone(&inner_calls);
+                async move {
+                    inner_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok::<Response, Infallible>(Response::new(Body::from("inner-reached")))
+                }
+            }
+        });
+
+        let layer = PrefixLayer::try_new("/api/v1").unwrap();
+        let mut svc = layer.layer(inner);
+
+        // Authority-form URI (CONNECT example.com:443) has authority without scheme, so
+        // attaching path_and_query fails Uri::from_parts(parts).
+        let authority_uri = Uri::from_static("example.com:443");
+        assert!(rewrite_uri_with_prefix(&authority_uri, "/api/v1").is_err());
+        assert_eq!(authority_uri.to_string(), "example.com:443");
+
+        let req = Request::builder()
+            .method("CONNECT")
+            .uri(authority_uri)
+            .body(Body::empty())
+            .unwrap();
+        let resp = svc.ready().await.unwrap().call(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            inner_calls.load(Ordering::SeqCst),
+            0,
+            "inner service must never be invoked when URI rewriting fails"
+        );
     }
 }
