@@ -411,13 +411,13 @@ out.push(42).unwrap();
 assert_eq!(&*out, &[42][..]);
 ```
 
-#### 3ج. الحساب المقيَّد بالوقود وفصل `DivisionByZero` عن `IntOverflow`
+#### 3ج. الحساب المقيَّد بالوقود وفصل `DivisionByZero` عن `IntOverflow` وحماية حدود المكدّس
 
-في حلقة التنفيذ نخصم وحدة وقود عند كل تعليمة عبر `fuel.checked_sub(1)` حتى لا يستغرق أي برنامج خبيث زمنًا غير محدود.
+في حلقة التنفيذ نخصم وحدة وقود عند كل تعليمة عبر `fuel.checked_sub(1)` حتى لا يستغرق أي برنامج خبيث زمنًا غير محدود. لكن الوقود وحده لا يكفي: أي دفع متكرر فوق سعة المكدّس أو قراءة من مكدّس فارغ ستسبّب `panic!` إذا اعتمدنا الفهرسة المباشرة `slots[sp]`.
 
-نفحص القسمة على صفر صراحةً قبل `checked_div` لأن `checked_div` يعيد `None` لكلٍّ من `x / 0` وفيضان `i64::MIN / -1`، ونحن نحتاج التمييز الدقيق بين الخطأين في التشخيص الأمني.
+لذلك نمرّر كل قراءة وكتابة عبر `slots.get` و`slots.get_mut` مع `checked_add` و`checked_sub` لإرجاع `ArithErr::StackOverflow` أو `ArithErr::Underflow` بصورة حتمية.
 
-كما نحدّث مؤشّر التعليمات `ip` بحساب مفحوص (`checked_add`) ونعود بـ `MissingHalt` إذا انتهت الشريحة بلا تعليمة إيقاف صريحة:
+كما نفحص القسمة على صفر صراحةً قبل `checked_div` لأن `checked_div` يعيد `None` لكلٍّ من `x / 0` وفيضان `i64::MIN / -1`، ونحدّث مؤشّر التعليمات `ip` بحساب مفحوص (`checked_add`) ونعود بـ `MissingHalt` إذا انتهت الشريحة بلا تعليمة إيقاف صريحة:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -428,27 +428,31 @@ const OP_ADD: u8 = 2;
 const OP_DIV: u8 = 12;
 
 #[derive(Debug, PartialEq, Eq)]
-enum ArithErr { OutOfFuel, Underflow, DivisionByZero, IntOverflow, BadOpcode, MissingHalt }
+enum ArithErr {
+    OutOfFuel, StackOverflow, Underflow, DivisionByZero, IntOverflow, BadOpcode, MissingHalt,
+}
 
 fn run_arith(code: &[u8], mut fuel: u32) -> Result<i64, ArithErr> {
-    let (mut slots, mut sp, mut ip) = ([0i64; 16], 0usize, 0usize);
+    let (mut slots, mut sp, mut ip) = ([0i64; 4], 0usize, 0usize);
+
     while let Some(&op) = code.get(ip) {
         fuel = fuel.checked_sub(1).ok_or(ArithErr::OutOfFuel)?;
         match op {
-            OP_HALT => return Ok(slots[sp.checked_sub(1).ok_or(ArithErr::Underflow)?]),
+            OP_HALT => return sp.checked_sub(1).and_then(|i| slots.get(i).copied()).ok_or(ArithErr::Underflow),
             OP_PUSH_U8 => {
-                let imm = *code.get(ip + 1).ok_or(ArithErr::BadOpcode)?;
-                slots[sp] = i64::from(imm);
-                sp += 1;
+                let imm = ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(ArithErr::BadOpcode)?;
+                *slots.get_mut(sp).ok_or(ArithErr::StackOverflow)? = i64::from(imm);
+                sp = sp.checked_add(1).ok_or(ArithErr::StackOverflow)?;
                 ip = ip.checked_add(2).ok_or(ArithErr::BadOpcode)?;
             }
             OP_ADD | OP_DIV => {
-                sp = sp.checked_sub(2).ok_or(ArithErr::Underflow)?;
-                let (a, b) = (slots[sp], slots[sp + 1]);
+                let base = sp.checked_sub(2).ok_or(ArithErr::Underflow)?;
+                let a = *slots.get(base).ok_or(ArithErr::Underflow)?;
+                let b = *slots.get(base + 1).ok_or(ArithErr::Underflow)?;
                 if op == OP_DIV && b == 0 { return Err(ArithErr::DivisionByZero); }
                 let res = if op == OP_ADD { a.checked_add(b) } else { a.checked_div(b) };
-                slots[sp] = res.ok_or(ArithErr::IntOverflow)?;
-                sp += 1;
+                *slots.get_mut(base).ok_or(ArithErr::Underflow)? = res.ok_or(ArithErr::IntOverflow)?;
+                sp = base + 1;
                 ip = ip.checked_add(1).ok_or(ArithErr::BadOpcode)?;
             }
             _ => return Err(ArithErr::BadOpcode),
@@ -459,15 +463,14 @@ fn run_arith(code: &[u8], mut fuel: u32) -> Result<i64, ArithErr> {
 
 assert_eq!(run_arith(&[OP_PUSH_U8, 10, OP_PUSH_U8, 32, OP_ADD, OP_HALT], 10), Ok(42));
 assert_eq!(run_arith(&[OP_PUSH_U8, 10, OP_PUSH_U8, 0, OP_DIV, OP_HALT], 10), Err(ArithErr::DivisionByZero));
+assert_eq!(run_arith(&[OP_PUSH_U8, 1, OP_PUSH_U8, 2, OP_PUSH_U8, 3, OP_PUSH_U8, 4, OP_PUSH_U8, 5], 10), Err(ArithErr::StackOverflow));
 ```
 
 #### 3د. الذاكرة الخطية المقيَّدة، صلاحية المضيف (`CAP_EMIT`)، والقفز تحت سقف الوقود
 
-تتحقّق كل عملية قراءة أو كتابة في الذاكرة الخطية من الحدود عبر `mem.get_mut(slot)` و`mem.get(slot)` فترجع `ExecErr::MemOob` بدل `panic!`.
+في آلة البايت كود المحصَّنة، كل مورد خارجي له سقف صريح لا يُسمح بتجاوزه: الذاكرة الخطية (`mem`) تُفحَص عند كل قراءة وكتابة عبر `mem.get` و`mem.get_mut` لترجع `ExecErr::MemOob`، ومخزن مخرجات المضيف (`out`) يُفحَص عبر `out.get_mut` ليرجع `OutputFull`، واستدعاء المضيف (`OP_HOST_EMIT`) محجوب خلف قناع الصلاحيات `(caps & CAP_EMIT) != 0` فيُرفَض بـ `CapabilityDenied` عند غياب التفويض.
 
-قبل تنفيذ أي تعليمة تتفاعل مع المضيف (`OP_HOST_EMIT`)، نفحص قناع الصلاحيات `(caps & CAP_EMIT) != 0` ونرفض التنفيذ بـ `CapabilityDenied` عند غياب التفويض.
-
-نبدأ أولًا بعزل بوابة صلاحية الإخراج (`CAP_EMIT`) في دالة مساعدة محصَّنة تتحقق من التفويض وتفحص نقص المكدس (`Underflow`) قبل نسخ القيمة إلى مخزن الإخراج:
+نبدأ أولًا بعزل بوابة صلاحية الإخراج (`host_emit`) في دالة مساعدة محصَّنة تتحقّق من التفويض، ثم من نقص المكدّس (`Underflow`)، ثم من سعة مخزن الإخراج (`OutputFull`) عبر `out.get_mut(*olen)` قبل تعديل المؤشّرَين `*sp` و`*olen` حتى لا تفسد الحالة عند امتلاء الإخراج:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -475,80 +478,86 @@ assert_eq!(run_arith(&[OP_PUSH_U8, 10, OP_PUSH_U8, 0, OP_DIV, OP_HALT], 10), Err
 const CAP_EMIT: u32 = 1 << 0;
 
 #[derive(Debug, PartialEq, Eq)]
-enum EmitErr { Underflow, CapabilityDenied }
+enum EmitErr { Underflow, OutputFull, CapabilityDenied }
 
 fn host_emit(
-    st: &[i64; 16],
+    st: &[i64; 4],
     sp: &mut usize,
-    out: &mut [i64; 4],
+    out: &mut [i64; 2],
     olen: &mut usize,
     caps: u32,
 ) -> Result<(), EmitErr> {
     if (caps & CAP_EMIT) == 0 {
         return Err(EmitErr::CapabilityDenied);
     }
-    *sp = sp.checked_sub(1).ok_or(EmitErr::Underflow)?;
-    out[*olen] = st[*sp];
-    *olen += 1;
+
+    let top = sp.checked_sub(1).ok_or(EmitErr::Underflow)?;
+    let val = *st.get(top).ok_or(EmitErr::Underflow)?;
+    *out.get_mut(*olen).ok_or(EmitErr::OutputFull)? = val;
+    *sp = top;
+    *olen = olen.checked_add(1).ok_or(EmitErr::OutputFull)?;
     Ok(())
 }
 
-let (st, mut sp, mut out, mut olen) = ([42i64; 16], 1usize, [0i64; 4], 0usize);
+let (st, mut sp, mut out, mut olen) = ([10, 20, 42, 0], 3usize, [0i64; 2], 0usize);
 assert_eq!(host_emit(&st, &mut sp, &mut out, &mut olen, 0), Err(EmitErr::CapabilityDenied));
 assert_eq!(host_emit(&st, &mut sp, &mut out, &mut olen, CAP_EMIT), Ok(()));
-assert_eq!((out[0], olen), (42, 1));
+assert_eq!(host_emit(&st, &mut sp, &mut out, &mut olen, CAP_EMIT), Ok(()));
+assert_eq!(host_emit(&st, &mut sp, &mut out, &mut olen, CAP_EMIT), Err(EmitErr::OutputFull));
+assert_eq!((out, olen, sp), ([42, 20], 2, 1));
 ```
 
-الآن نركّب هذه البوابة داخل حلقة تنفيذ `run_sandbox` الكاملة مع خصم الوقود (`checked_sub(1)`) في كل دورة.
-كل تعليمة تتحقّق من وجود معاملها عبر `code.get` دون فهرسة غير محمية، فتتحوّل الأخطاء إلى قيم `ExecErr` حتمية بدل `panic!`.
-ونتحقّق في النهاية من رفض الإخراج بلا تفويض، ونجاحه عند منح `CAP_EMIT`، وإيقاف حلقة القفز اللانهائية `OP_JNZ` بخطأ `OutOfFuel`:
+الآن نركّب هذه البوابات داخل حلقة تنفيذ `run_sandbox` الكاملة مع التعليمات السداسية (`0` للإيقاف، `1` للدفع، `7` للتخزين في `mem`، `8` للتحميل من `mem`، `9` لإصدار قيمة للمضيف، و`11` للقفز المشروط `JNZ`).
+
+يمرّ كل وصول إلى المكدّس أو الذاكرة الخطية أو مخزن الإخراج أو الشيفرة عبر `get` و`get_mut` وحساب `ip.checked_add` بلا أي فهرسة قد تسبّب `panic!`.
+
+وفي الختام نتحقق من رفض الإخراج بلا تفويض (`CapabilityDenied`)، ونجاحه مع `CAP_EMIT`، ورفض تجاوز الذاكرة الخطية (`MemOob`)، وإيقاف حلقة القفز اللانهائية بخطأ `OutOfFuel`:
 
 ```rust
 #![forbid(unsafe_code)]
-
 const CAP_EMIT: u32 = 1 << 0;
-const OP_HALT: u8 = 0;
-const OP_PUSH_U8: u8 = 1;
-const OP_HOST_EMIT: u8 = 9;
-const OP_JNZ: u8 = 11;
-
 #[derive(Debug, PartialEq, Eq)]
-enum ExecErr { OutOfFuel, Underflow, CapabilityDenied, BadOpcode, MissingHalt }
-
-fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 4], usize), ExecErr> {
-    let (mut st, mut sp, mut out, mut olen, mut ip) = ([0i64; 16], 0usize, [0i64; 4], 0usize, 0usize);
-    while let Some(&op) = code.get(ip) {
-        fuel = fuel.checked_sub(1).ok_or(ExecErr::OutOfFuel)?;
-        let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(ExecErr::BadOpcode);
-        match op {
-            OP_HALT => return Ok((st[sp.checked_sub(1).ok_or(ExecErr::Underflow)?], out, olen)),
-            OP_PUSH_U8 => {
-                st[sp] = i64::from(arg()?);
-                sp += 1;
-                ip += 2;
-            }
-            OP_HOST_EMIT => {
-                if (caps & CAP_EMIT) == 0 { return Err(ExecErr::CapabilityDenied); }
-                sp = sp.checked_sub(1).ok_or(ExecErr::Underflow)?;
-                out[olen] = st[sp];
-                olen += 1;
-                ip += 1;
-            }
-            OP_JNZ => {
-                let target = usize::from(arg()?);
-                sp = sp.checked_sub(1).ok_or(ExecErr::Underflow)?;
-                ip = if st[sp] != 0 { target } else { ip + 2 };
-            }
-            _ => return Err(ExecErr::BadOpcode),
-        }
-    }
-    Err(ExecErr::MissingHalt)
+enum ExecErr {
+    OutOfFuel, StackOverflow, Underflow, MemOob, OutputFull, CapabilityDenied, BadOpcode, MissingHalt,
 }
 
-let prog = [OP_PUSH_U8, 42, OP_HOST_EMIT, OP_PUSH_U8, 42, OP_HALT];
-assert_eq!(run_sandbox(&prog, 50, 0), Err(ExecErr::CapabilityDenied));
-assert_eq!(run_sandbox(&prog, 50, CAP_EMIT), Ok((42, [42, 0, 0, 0], 1)));
-assert_eq!(run_sandbox(&[OP_PUSH_U8, 1, OP_JNZ, 0], 10, 0), Err(ExecErr::OutOfFuel));
+fn run_sandbox(code: &[u8], mut fuel: u32, caps: u32) -> Result<(i64, [i64; 2], usize), ExecErr> {
+    use ExecErr::*;
+    let (mut st, mut sp, mut mem, mut out, mut olen, mut ip) = ([0i64; 4], 0, [0i64; 4], [0i64; 2], 0, 0);
+    let pop = |st: &[i64], s: &mut usize| -> Result<i64, ExecErr> {
+        *s = s.checked_sub(1).ok_or(Underflow)?;
+        st.get(*s).copied().ok_or(Underflow)
+    };
+    while let Some(&op) = code.get(ip) {
+        fuel = fuel.checked_sub(1).ok_or(OutOfFuel)?;
+        let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(BadOpcode);
+        let adv = |n| ip.checked_add(n).ok_or(BadOpcode);
+        match op {
+            0 => return Ok((pop(&st, &mut sp)?, out, olen)),
+            1 | 8 => {
+                let v = if op == 1 { i64::from(arg()?) } else { *mem.get(usize::from(arg()?)).ok_or(MemOob)? };
+                *st.get_mut(sp).ok_or(StackOverflow)? = v;
+                (sp, ip) = (sp + 1, adv(2)?);
+            }
+            7 => {
+                *mem.get_mut(usize::from(arg()?)).ok_or(MemOob)? = pop(&st, &mut sp)?;
+                ip = adv(2)?;
+            }
+            9 if (caps & CAP_EMIT) == 0 => return Err(CapabilityDenied),
+            9 => {
+                *out.get_mut(olen).ok_or(OutputFull)? = pop(&st, &mut sp)?;
+                (olen, ip) = (olen + 1, adv(1)?);
+            }
+            11 => ip = if pop(&st, &mut sp)? != 0 { usize::from(arg()?) } else { adv(2)? },
+            _ => return Err(BadOpcode),
+        }
+    }
+    Err(MissingHalt)
+}
+
+let p = [1, 42, 7, 0, 8, 0, 9, 8, 0, 0]; // PUSH 42, STORE 0, LOAD 0, EMIT, LOAD 0, HALT
+assert_eq!((run_sandbox(&p, 50, 0), run_sandbox(&p, 50, CAP_EMIT)), (Err(ExecErr::CapabilityDenied), Ok((42, [42, 0], 1))));
+assert_eq!((run_sandbox(&[1, 7, 7, 4, 0], 50, 0), run_sandbox(&[1, 1, 11, 0], 10, 0)), (Err(ExecErr::MemOob), Err(ExecErr::OutOfFuel)));
 ```
 
 - **تطبيق عملي قابل للتشغيل:** استعرض محلّلات `ELF64`/`PE` الصفرية النسخ وآلة البايت كود تحت `#![forbid(unsafe_code)]` في [`bounds.rs`](../examples/level-09-crypto-pqc/src/binary_vm/bounds.rs) و[`elf64.rs`](../examples/level-09-crypto-pqc/src/binary_vm/elf64.rs) و[`pe_coff.rs`](../examples/level-09-crypto-pqc/src/binary_vm/pe_coff.rs) و[`vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm/vm.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.

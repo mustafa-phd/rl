@@ -365,9 +365,9 @@ fn extract_hybrid_prk(
 }
 ```
 
-**الخطوة 4ب: توسيع مفتاح الجلسة (`HKDF-Expand`) بـ `X25519PublicKey<'_>` و`MlKem768Ciphertext<'_>` ورفض السياق الفارغ:**
+**الخطوة 4ب: توسيع مفتاح الجلسة (`HKDF-Expand`) بـ `X25519PublicKey<'_>` و `MlKem768Ciphertext<'_>` ورفض السياق الفارغ:**
 
-لإغلاق باب تمرير مفاتيح منخفضة الرتبة أو شرائح `&[u8]` خام غير مفحوصة الطول، تقبل `expand_role_pinned_session_key` غلافَي **`X25519PublicKey<'_>`** و **`MlKem768Ciphertext<'_>`** وترفض أي `transcript_context` فارغ فورًا قبل استدعاء `Hmac<Sha256>`:
+لإغلاق باب تمرير مفاتيح منخفضة الرتبة أو شرائح `&[u8]` خام غير مفحوصة الطول، تقبل `expand_role_pinned_session_key` غلافَي **`X25519PublicKey<'_>`** و **`MlKem768Ciphertext<'_>`** وترفض أي `transcript_context` فارغ بصورة مغلقة على الفشل (`Fail-Closed`) قبل استدعاء `Hmac<Sha256>` لضمان ربط مفتاح الجلسة بسجل مصافحة حقيقي غير فارغ:
 
 ```rust
 // [خارجي: يتطلب hmac (0.13) و sha2 (0.11) و zeroize (1.9) و level-09-crypto-pqc]
@@ -386,6 +386,7 @@ fn expand_role_pinned_session_key(
     if transcript_context.is_empty() {
         return Err("transcript_context must not be empty");
     }
+
     const ROLE_PINNED_EXPAND_TAG: &[u8] = b"hybrid-role-pinned-v1";
     let mut session_key = Zeroizing::new([0u8; 32]);
     let mut expand = Hmac::<Sha256>::new_from_slice(prk.as_slice()).expect("valid prk");
@@ -493,9 +494,9 @@ println!(
 
 اكتب هيكل `HybridPolicy` يمثّل نتيجة مصافحة هجينة (`suite_id: u16`, `x25519_ok: bool`, `mlkem_ok: bool`, `require_pqc: bool`) مع دالتين:
 1. `fn is_quantum_safe(&self) -> bool` تعيد `true` فقط عند نجاح `mlkem_ok` وتطابق `suite_id == 0x11EC`.
-2. `fn accept(&self) -> Result<(), &'static str>` ترفض أي تخفيض (`Downgrade`) إذا كان `require_pqc == true` وفشل المكوّن الكمّي، وتشترط نجاح كليهما لقبول المصافحة الهجينة الكاملة.
+2. `fn accept(&self) -> Result<(), &'static str>` ترفض أي تخفيض (`Downgrade`) بـ `Err("pqc downgrade rejected")` إذا كان `require_pqc == true` ولم تتحقّق `is_quantum_safe()`، وتشترط دائمًا نجاح `x25519_ok`؛ أما إذا كان `require_pqc == false` فتسمح بالرجوع الكلاسيكي (`Classical Fallback`) متى نجح `x25519_ok`.
 
-تحقق من الحالات الأربع (فشل الكل، كلاسيكي فقط مع `require_pqc = true`، كمّي فقط، وهجين كامل).
+تحقّق من الحالات الست: فشل الكل، كلاسيكي فقط مع `require_pqc = true`، كمّي فقط، هجين كامل، ورجوع كلاسيكي ناجح وفاشل مع `require_pqc = false`.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -519,11 +520,10 @@ impl HybridPolicy {
         if self.require_pqc && !self.is_quantum_safe() {
             return Err("pqc downgrade rejected");
         }
-        if self.x25519_ok && self.is_quantum_safe() {
-            Ok(())
-        } else {
-            Err("incomplete hybrid handshake")
+        if !self.x25519_ok {
+            return Err("incomplete hybrid handshake");
         }
+        Ok(())
     }
 }
 
@@ -531,12 +531,16 @@ let none = HybridPolicy { suite_id: 0x001D, x25519_ok: false, mlkem_ok: false, r
 let downgrade = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, require_pqc: true };
 let pqc_only = HybridPolicy { suite_id: SUITE_X25519_MLKEM768, x25519_ok: false, mlkem_ok: true, require_pqc: true };
 let hybrid = HybridPolicy { suite_id: SUITE_X25519_MLKEM768, x25519_ok: true, mlkem_ok: true, require_pqc: true };
+let fallback_ok = HybridPolicy { suite_id: 0x001D, x25519_ok: true, mlkem_ok: false, require_pqc: false };
+let fallback_fail = HybridPolicy { suite_id: 0x001D, x25519_ok: false, mlkem_ok: false, require_pqc: false };
 
 assert!(!none.is_quantum_safe());
 assert_eq!(downgrade.accept(), Err("pqc downgrade rejected"));
 assert!(pqc_only.is_quantum_safe());
 assert_eq!(pqc_only.accept(), Err("incomplete hybrid handshake"));
 assert_eq!(hybrid.accept(), Ok(()));
+assert_eq!(fallback_ok.accept(), Ok(()));
+assert_eq!(fallback_fail.accept(), Err("incomplete hybrid handshake"));
 println!("hybrid downgrade-resistant policy verified");
 // hybrid downgrade-resistant policy verified
 ```

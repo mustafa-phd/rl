@@ -449,11 +449,9 @@ cut.push(&[1, 0]).unwrap();
 assert_eq!(cut.finish(), Err(DecodeError::Truncated));
 ```
 
-#### ج) فك الترويسة (`ReadingHeader`) وصدّ إغراق الإطارات الفارغة (`EmptyFrameFlood`)
+#### ج) فك الترويسة (`ReadingHeader`)، تسميم الحالة، وصدّ إغراق الإطارات الفارغة (`EmptyFrameFlood`)
 
-بمجرد توفر `HEADER_LEN` بايتات، نفحص الإصدار والأعلام (`flags & !0x0F == 0`) وسقف الحمولة (`MAX_PAYLOAD`) قبل الانتقال إلى `ReadingPayload`.
-
-إذا كان طول الحمولة `0` نزيد عدّاد `empty_run` ونسمّم الآلة عند تجاوز `8` إطارات فارغة متتالية لمنع هجوم `Ping Flood`.
+بمجرد توفر `HEADER_LEN` بايتات، نفحص الإصدار والأعلام المحجوزة (`flags & !0x0F == 0`) وسقف الحمولة (`MAX_PAYLOAD`) قبل استخراج الإطار. أي خطأ قاتل في الترويسة — أو تجاوز `8` إطارات فارغة متتالية (`EmptyFrameFlood`) — يفرّغ المخزن وينقل الآلة نهائيًا إلى حالة مسمّمة (`poisoned = true`) بحيث ترفض أي استدعاء لاحق بـ `ParseErr::Poisoned` لمنع تهريب الإطارات.
 
 أما عند وصول إطار يحمل بيانات فعلية فنُصفّر عدّاد الإطارات الفارغة ونعيد شريحةً صفرية النسخ `Frame<'_>` مستعارةً مباشرةً من المخزن الداخلي:
 
@@ -465,39 +463,43 @@ const MAX_PAYLOAD: usize = 64;
 struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
 #[derive(Debug, PartialEq)]
 enum ParseErr {
-    UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16), EmptyFrameFlood,
+    UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16), EmptyFrameFlood, Poisoned,
 }
 
-struct HeaderStep { buf: Vec<u8>, pos: usize, empty_run: usize }
+struct HeaderStep { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bool }
 
 impl HeaderStep {
+    fn poison(&mut self, err: ParseErr) -> ParseErr {
+        self.buf.clear();
+        self.pos = 0;
+        self.poisoned = true;
+        err
+    }
     fn next_frame(&mut self) -> Result<Option<Frame<'_>>, ParseErr> {
+        if self.poisoned { return Err(ParseErr::Poisoned); }
         if self.buf.len() - self.pos < HEADER_LEN { return Ok(None); }
         let h = &self.buf[self.pos..self.pos + HEADER_LEN];
         let (ver, flags, len) = (h[0], h[1], u16::from_be_bytes([h[2], h[3]]));
-        if ver != 1 { return Err(ParseErr::UnsupportedVersion(ver)); }
-        if flags & !0x0F != 0 { return Err(ParseErr::InvalidFlags(flags)); }
-        if usize::from(len) > MAX_PAYLOAD { return Err(ParseErr::PayloadTooLarge(len)); }
-        let total = HEADER_LEN + usize::from(len);
-        if self.buf.len() - self.pos < total { return Ok(None); }
+        if ver != 1 { return Err(self.poison(ParseErr::UnsupportedVersion(ver))); }
+        if flags & !0x0F != 0 { return Err(self.poison(ParseErr::InvalidFlags(flags))); }
+        if usize::from(len) > MAX_PAYLOAD { return Err(self.poison(ParseErr::PayloadTooLarge(len))); }
+        if self.buf.len() - self.pos < HEADER_LEN + usize::from(len) { return Ok(None); }
         if len == 0 {
             self.empty_run += 1;
-            if self.empty_run > 8 { return Err(ParseErr::EmptyFrameFlood); }
-        } else {
-            self.empty_run = 0;
-        }
-        let s = self.pos + HEADER_LEN;
-        let e = s + usize::from(len);
+            if self.empty_run > 8 { return Err(self.poison(ParseErr::EmptyFrameFlood)); }
+        } else { self.empty_run = 0; }
+        let (s, e) = (self.pos + HEADER_LEN, self.pos + HEADER_LEN + usize::from(len));
         self.pos = e;
         Ok(Some(Frame { version: ver, flags, payload: &self.buf[s..e] }))
     }
 }
 
-let mut dec = HeaderStep { buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, empty_run: 0 };
+let mut dec = HeaderStep { buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, empty_run: 0, poisoned: false };
 assert_eq!(dec.next_frame(), Ok(Some(Frame { version: 1, flags: 1, payload: b"hi" })));
-let mut flood = HeaderStep { buf: [1, 0, 0, 0].repeat(9), pos: 0, empty_run: 0 };
+let mut flood = HeaderStep { buf: [1, 0, 0, 0].repeat(9), pos: 0, empty_run: 0, poisoned: false };
 for _ in 0..8 { assert!(flood.next_frame().unwrap().is_some()); }
 assert_eq!(flood.next_frame(), Err(ParseErr::EmptyFrameFlood));
+assert_eq!(flood.next_frame(), Err(ParseErr::Poisoned));
 ```
 
 #### د) التدفّق المتتابع (`Pipelined Streams`) والضغط التلقائي تحت سقف `MAX_BUF`
@@ -558,6 +560,7 @@ assert_eq!(p.take_frame(), Some(&b"hi"[..]));
 
 - **`buf.advance(HEADER_LEN)`:** يحرّك مؤشّر البداية داخليًا بتكلفة **$O(1)$** دون أي نسخ ذاكرة.
 - **`let frame_bytes = buf.split_to(len).freeze();`:** يقتطع شريحة مملوكة (`Bytes`) بتكلفة **$O(1)$** تشترك بالعدّ المرجعي الذرّي (`Arc`-like) في نفس المخزن الأصلي بلا نسخ، ويعيد استثمار السعة المحرَّرة تلقائيًا عند استدعاء `reserve` إذا لم يبقَ مراجع حيّة للجزء السابق.
+- **الإغلاق الآمن (`Fail-Closed`) عند خطأ الترويسة:** تفحص `try_decode_zero_copy` الإصدار (`buf[0] == 1`) وبتّات الأعلام المحجوزة (`buf[1] & !0x0F == 0`) وسقف الحمولة (`len <= max_payload`). وعند أي خطأ، لا يكفي استدعاء `buf.clear()` وحده لإعادة مزامنة التدفّق؛ يجب على المستدعي **إغلاق اتصال TCP فورًا** لأن البايتات اللاحقة في مقبس النواة فقدت حدودها السلكية.
 
 ```rust
 // [خارجي: يتطلب حزمة bytes (المعتمدة في Tokio و hyper)]
@@ -569,12 +572,16 @@ fn try_decode_zero_copy(buf: &mut BytesMut, max_payload: usize) -> Result<Option
     }
     if buf[0] != 1 {
         buf.clear();
-        return Err("unsupported version");
+        return Err("unsupported version"); // على المستدعي إغلاق الاتصال فورًا (Fail-Closed)
+    }
+    if buf[1] & !0x0F != 0 {
+        buf.clear();
+        return Err("invalid reserved flags"); // على المستدعي إغلاق الاتصال فورًا (Fail-Closed)
     }
     let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
     if len > max_payload {
         buf.clear();
-        return Err("payload too large");
+        return Err("payload too large"); // على المستدعي إغلاق الاتصال فورًا (Fail-Closed)
     }
     if buf.len() < 4 + len {
         return Ok(None);
@@ -630,7 +637,9 @@ assert_eq!(n, 7, "stream.read أعادت {n} بايت فقط بدل الإطار
 
 ### فرض المهلة الإجمالية للإطار ضد `Slowloris` عبر `Instant::now()`
 
-مهلة القراءة المفردة (`set_read_timeout(500ms)`) يعيد ضبطها كل بايت واحد يصل من المهاجم! الحل الهندسي هو حساب **`deadline = Instant::now() + total_budget`** مرة واحدة قبل بدء قراءة الإطار، ثم تقليص مهلة المقبس قبل كل `read` إلى الزمن المتبقي فقط (`deadline.checked_duration_since(Instant::now())`) — مع التحقق من تجاوز `deadline` بعد القراءة **فقط إذا بقيت بايتات غير مقروءة (`!dst.is_empty()`)** حتى لا يُسقَط إطارٌ اكتملت قراءته عند حدّ المهلة:
+مهلة القراءة المفردة (`set_read_timeout(500ms)`) يعيد ضبطها كل بايت واحد يصل من المهاجم! الحل الهندسي هو حساب **`deadline = Instant::now() + total_budget`** مرة واحدة قبل بدء قراءة الإطار، ثم تقليص مهلة المقبس قبل كل `read` إلى الزمن المتبقي فقط (`deadline.checked_duration_since(Instant::now())`).
+
+وبعد كل قراءة ناجحة، نختصر الشريحة المتبقية `dst = &mut dst[n..]` ثم نفحص `Instant::now() > deadline` **فقط إذا بقيت بايتات غير مقروءة (`!dst.is_empty()`)** (مطابقًا لمنطق `read_exact_until_deadline` في `framing.rs`) حتى لا يُسقَط إطارٌ اكتملت قراءته للتو عند حافة المهلة:
 
 ```rust
 use std::io::{self, ErrorKind, Read};
@@ -646,7 +655,12 @@ fn read_exact_with_deadline(stream: &mut TcpStream, mut dst: &mut [u8], deadline
         stream.set_read_timeout(Some(remaining))?;
         match stream.read(dst) {
             Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "peer closed")),
-            Ok(n) => dst = &mut dst[n..],
+            Ok(n) => {
+                dst = &mut dst[n..];
+                if !dst.is_empty() && Instant::now() > deadline {
+                    return Err(io::Error::new(ErrorKind::TimedOut, "total frame deadline exceeded"));
+                }
+            }
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
