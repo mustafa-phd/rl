@@ -11,9 +11,10 @@
 //!    التزاحم وفحص النماذج بـ `loom`.
 //! 3. **درس 4.4 (`futures`):** تنفيذ `Future::poll` مع `Pin<&mut Self>` (`SumFuture` و `TwoStageStateMachine`)
 //!    ومنفّذا الاستطلاع والمفاعل الآمنان (`poll_to_ready` و `block_on_reactor`).
-//! 4. **درسا 4.5 و 4.5ب (`async_locks` و `tokio_patterns`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
+//! 4. **درسا 4.5 و 4.5ب (`async_locks` و `tokio_patterns` و `durable_queue`):** انضباط تحرير الأقفال عبر `.await` للحفاظ على `Send`
 //!    (`push_and_len_send`)، تجميع الإطارات الآمن للإلغاء (`CancelSafeFrameAccumulator` و `select_frame_or_interrupt`)،
-//!    نقل `OwnedSemaphorePermit` إلى `spawn_blocking` (`BoundedBlockingExecutor`)، والإغلاق الرشيق (`run_bounded_workers`).
+//!    نقل `OwnedSemaphorePermit` إلى `spawn_blocking` (`BoundedBlockingExecutor`)، الإغلاق الرشيق (`run_bounded_workers`)،
+//!    وطوابير المهام الدائمة المسيَّجة وقطع ذيل `WAL` وتصريف العمّال (`FencedLeaseTracker` و `replay_wal_and_truncate` و `drain_bounded_jobs`).
 //! 5. **درس 4.6 (`consensus` و `raft`):** نصاب Raft و BFT وثوابت أمان الانتخاب، وبناء عقدة `RaftNode`
 //!    كاملة بالتخزين الدائم (`RaftStorage`) ومحاكاة حقن الأعطال الحتمية عبر 30 بذرة.
 //! 6. **تدريبات تشخيص المترجم (`drills/`):** 6 ملفات مستقلة تفشل عمدًا على أخطاء تزامن وملكية حقيقية،
@@ -32,6 +33,8 @@
 pub mod async_locks;
 #[forbid(unsafe_code)]
 pub mod consensus;
+#[forbid(unsafe_code)]
+pub mod durable_queue;
 #[forbid(unsafe_code)]
 pub mod futures;
 #[forbid(unsafe_code)]

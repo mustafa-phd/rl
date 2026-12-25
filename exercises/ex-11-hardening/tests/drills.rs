@@ -49,6 +49,21 @@ fn main() {
     // SAFETY: `&raw const bad_align` points to a valid, initialized, aligned `AbiVtableHeader`.
     assert_eq!(unsafe { read_vtable_align(&raw const bad_align) }, None);
 
+    for (align, expected) in [
+        (0u16, None),
+        (6, None),
+        (1, Some(1)),
+        (16, Some(16)),
+    ] {
+        let case = AbiVtableHeader {
+            version: 1,
+            drop_ptr: 0x3000,
+            align,
+        };
+        // SAFETY: `&raw const case` points to a valid, initialized, aligned `AbiVtableHeader`.
+        assert_eq!(unsafe { read_vtable_align(&raw const case) }, expected);
+    }
+
     // SAFETY: `read_vtable_align` checks `ptr.is_null()` and safely returns `None`.
     assert_eq!(unsafe { read_vtable_align(std::ptr::null()) }, None);
 }
@@ -445,6 +460,38 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
     assert!(
         !errs.is_empty(),
         "يجب أن يرفض المشغّل الخارجي التطبيق المزيف لـ `read_rodata_flag` حتى مع اجتياز حارس AST"
+    );
+
+    // فحص تجاوز سلوكي للتدريب 02: قبول `align % 2 == 0` بدل `is_power_of_two()` يجب أن يفشل أمام المشغّل الخارجي
+    let bypass_drill02_stub = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "#[repr(C)]\n",
+        "pub struct AbiVtableHeader { pub version: u8, pub drop_ptr: u64, pub align: u16 }\n",
+        "pub unsafe fn read_vtable_align(ptr: *const AbiVtableHeader) -> Option<u16> {\n",
+        "    if false { todo!() }\n",
+        "    if ptr.is_null() || !ptr.is_aligned() { return None; }\n",
+        "    // SAFETY: التحقق من عدم الصفرية والمحاذاة تم أعلاه.\n",
+        "    let header = unsafe { ptr.read() };\n",
+        "    (header.align % 2 == 0).then_some(header.align)\n",
+        "}\n",
+    );
+    std::fs::write(
+        bypass_drills.join("02_repr_c_and_rust2024_unsafe.rs"),
+        bypass_drill02_stub,
+    )
+    .expect("write spoof drill 02");
+    let errs02 = DrillSuite::new("ex_11_bypass_02", bypass_tmp.path())
+        .add_lib_with_driver_contract(
+            drill_contract("02_repr_c_and_rust2024_unsafe.rs"),
+            "drill",
+            false,
+            DRILL02_DRIVER,
+        )
+        .with_source_guard(ex_guard_kit::contract_backed_source_guard)
+        .run_collecting_errors();
+    assert!(
+        !errs02.is_empty(),
+        "يجب أن يرفض المشغّل الخارجي تطبيق `align % 2 == 0` المزيف لـ `read_vtable_align`"
     );
 }
 

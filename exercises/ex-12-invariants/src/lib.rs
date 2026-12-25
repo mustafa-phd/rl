@@ -40,6 +40,7 @@ pub fn rle_encode(_input: &[u8]) -> Vec<(u8, u8)> {
 }
 
 /// أخطاء فك ترميز طول التكرار (`Run-Length Decoding`) المغلقة على الفشل.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RleDecodeError {
     /// تجاوز طول المخرجات المحسوب السقف المسموح به `max_output` قبل أي تخصيص على الكومة.
@@ -590,8 +591,8 @@ mod tests {
     fn rle_roundtrip_and_nonzero_count_property() {
         let ast = ex_guard_kit::ParsedSource::parse(include_str!("lib.rs"))
             .expect("lib.rs must parse cleanly");
-        ast.assert_non_exhaustive("src/lib.rs", &["FrameError"])
-            .expect("حارس #[non_exhaustive] على FrameError");
+        ast.assert_non_exhaustive("src/lib.rs", &["FrameError", "RleDecodeError"])
+            .expect("حارس #[non_exhaustive] على FrameError و RleDecodeError");
         ast.assert_newtype_private("src/lib.rs", "BoundedIndex")
             .expect("حارس خصوصية الحقل الداخلي في BoundedIndex");
         ast.assert_newtype_private("src/lib.rs", "PositiveBalance")
