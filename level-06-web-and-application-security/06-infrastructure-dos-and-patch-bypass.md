@@ -2,20 +2,52 @@
 
 حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **`DNS CAA`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` (`Patch Bypass`)**.
 
-**خريطة الدرس:** خادم `Axum` يحرس مسار التوجيه ضد التجاوز ← `Subdomain Takeover` و`DNS CAA` (`RFC 8659`) و`IIS Tilde` ← هجمات التوافر (`Panics`/`HashDoS`/`Zip Bombs`/`Slowloris`/`HTTP/2`) ← مثال عملي: محلّل `TLV` وحارس `Zip Bomb` وتصنيف المسار وطيّ Fullwidth و`CAA` وطبقات `tower_http` ← ملحق التحصين المتقدّم للإنتاج (`Nginx`/`Envoy`، الاتصالات طويلة العمر، `K8s`، و`Core Dumps`).
+**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع (`Patch Bypass`) في `Axum` ← `Subdomain Takeover` و`DNS CAA` (`RFC 8659`) و`IIS Tilde` ← هجمات التوافر (`Panics`/`HashDoS`/`Zip Bombs`/`Slowloris`/`HTTP/2`) ← مثال عملي: محلّل `TLV` وحارس `Zip Bomb` وتصنيف المسار وطيّ Fullwidth و`CAA` وطبقات `tower_http` ← ملحق التحصين المتقدّم للإنتاج (`Nginx`/`Envoy`، الاتصالات طويلة العمر، `K8s`، و`Core Dumps`).
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، و`detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs) ضمن `ex-06-web-security` عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security`.
 
-## خادمك الأول المحمي ضد تجاوز المسار (`Patch Bypass`) في `Axum`
+## مختبر الهجوم أولًا: كسر ترقيع مسار سطحي (`Patch Bypass`) وإغلاقه في `Axum` (4 خطوات)
 
-قبل تفصيل ثغرات البنية التحتية والـ `DoS`، لنبنِ خادم **`Axum`** مصغّرًا يفحص المسار المطلوب في ترويسة `X-Route-Path` بفشل مغلق، فيرفض أي عبور مرمَّز (`%2e` أو `..`) بـ `400 Bad Request` ويسمح بـ `/health` بـ `200 OK`:
+### الخطوة 1: الخادم المُصاب — يحظر `..` الخام فقط ويسمح بـ `/health/.%2e/metrics`
+
+لنشغّل أولًا خادم **`Axum`** مُصابًا يحاول حماية المسارات الداخلية عبر حظر `".."` النصية فقط والسماح بأي مسار يبدأ بـ `"/health"` — وهو بالضبط نمط الترقيع السطحي الذي يُكسر بـ `%2e`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
 
-async fn route_gate(h: HeaderMap) -> Result<&'static str, StatusCode> {
+async fn vuln_gate(h: HeaderMap) -> Result<String, StatusCode> {
+    let raw = h.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if raw.contains("..") { return Err(StatusCode::BAD_REQUEST); }
+    raw.starts_with("/health").then(|| format!("routed: {raw}")).ok_or(StatusCode::FORBIDDEN)
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/gate", get(vuln_gate));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2: تنفيذ الهجوم (`curl`) — تجاوز الترقيع عبر `.%2e` ينجح بـ `200 OK`
+
+يرسل المهاجم نقطة مشفّرة (`%2e`) بدل الثانية، فتجتاز فحص `contains("..")` وتمرّ ببداية `/health` ليصل الطلب المطبَّع لاحقًا إلى `/metrics`:
+
+```bash
+curl -i -H "X-Route-Path: /health/.%2e/metrics" http://127.0.0.1:3000/gate
+# HTTP/1.1 200 OK
+# routed: /health/.%2e/metrics
+```
+
+### الخطوة 3: الشرح المعماري والإصلاح الجذري في `Axum`
+
+لماذا سقط الترقيع؟ لأن حظر `..` أو `%2e%2e` يتجاهل الترميز الجزئي المختلط (`.%2e`)، كما أن الفحص بالبادئة `starts_with("/health")` يسمح بعبور لاحق بعد فك الترميز في الوكيل الخلفي. في الإصلاح التالي نطبّع إلى أحرف صغيرة، ونحظر `%2e` و`..` و`%2f` بفشل مغلق (`400 Bad Request`)، ونشترط مطابقة تامة لـ `"/health"`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+
+async fn safe_gate(h: HeaderMap) -> Result<&'static str, StatusCode> {
     let raw = h.get("x-route-path").and_then(|v| v.to_str().ok()).unwrap_or("");
     let low = raw.to_ascii_lowercase();
     if low.contains("%2e") || low.contains("..") || low.contains("%2f") {
@@ -25,25 +57,27 @@ async fn route_gate(h: HeaderMap) -> Result<&'static str, StatusCode> {
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/gate", get(route_gate));
+    let app = Router::new().route("/gate", get(safe_gate));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4: إعادة الهجوم نفسه (`curl`) — الآن يُرفَض بـ `400 Bad Request`
+
+عند إرسال **نفس طلب الهجوم بالضبط** ضد الخادم المحصَّن يُرفَض فورًا، بينما يمرّ مسار فحص الصحة السليم:
 
 ```bash
-# 1) مسار فحص الصحة السليم:
+# 1) نفس محاولة تجاوز الترقيع (/health/.%2e/metrics) تُرفَض الآن:
+curl -i -H "X-Route-Path: /health/.%2e/metrics" http://127.0.0.1:3000/gate
+# HTTP/1.1 400 Bad Request
+
+# 2) مسار فحص الصحة السليم يمرّ:
 curl -i -H "X-Route-Path: /health" http://127.0.0.1:3000/gate
 # HTTP/1.1 200 OK
 # healthy
-
-# 2) محاولة تجاوز مسار عبر نقطة مشفّرة (%2e) للوصول إلى /metrics:
-curl -i -H "X-Route-Path: /health/.%2e/metrics" http://127.0.0.1:3000/gate
-# HTTP/1.1 400 Bad Request
 ```
 
-رأينا كيف أسقط حظر `%2e` حيلة `/health/.%2e/metrics` فورًا؛ الآن لنفصّل كل تهديد في البنية التحتية وتوافر الخدمة وتجاوز الترقيعات في قسم مستقل.
+رأينا كيف انكسر ترقيع `contains("..")` السطحي ثم أُغلق بفشل مغلق؛ الآن لنفصّل كل تهديد في البنية التحتية وتوافر الخدمة وتجاوز الترقيعات في قسم مستقل.
 
 ---
 

@@ -2,7 +2,7 @@
 
 تحويل قوائم **`OWASP`** من تقارير نظرية إلى **حواجز هندسية ملموسة في الشيفرة (`Security-by-Construction`)** هو ما يميّز مهندس الأمن الرئيسي (`Principal AppSec Engineer`). تغطي هذه المصفوفة **70 خطرًا أمنيًا** عبر سبعة إصدارات رسمية متتابعة من **2020 حتى 2026**، مع ربط كل خطر بدفاعه المعماري المباشر في Rust.
 
-**خريطة الدرس:** خادم `Axum` ببوابة دفاع مغلقة على الفشل ← تحويل قوائم `OWASP` إلى براهين نوعية (`NonRootContainer`) ← مثال عملي: بوابة `HardenedRelease` بحقول خاصة وخطأ `match` الشامل ← الجداول الستة الأساسية (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، و`Web 2025`) ← التحليل والتحدي ← ملحق 2026: أمن التطبيقات الوكيلة (`Agentic AI ASI01–ASI10`) وخوادم `MCP` و`EchoLeak` والمعايير المرجعية.
+**خريطة الدرس:** مختبر هجوم ودفاع `Fail-Open` مقابل `Fail-Closed` في `Axum` ← تحويل قوائم `OWASP` إلى براهين نوعية (`NonRootContainer` بلا حقول `pub`) ← بوابة إطلاق `HardenedRelease` وخطأ `match` الشامل ← أمن خوادم `MCP` وتثبيت `SHA-256` و`EchoLeak` ← التحليل والتحدي ← ملحق مرجعي: مصفوفة المخاطر السبعين (`OWASP 2020–2026`) والمعايير الهندسية.
 
 - **الحزمة المرجعية لضوابط `OWASP` (للمقارنة بعد الحل فقط)** عبر `cargo test --manifest-path examples/Cargo.toml -p level-06-web-security`:
   - **المصادقة والوصول:** [`auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs)، [`modern_auth/webauthn.rs`](../examples/level-06-web-security/src/modern_auth/webauthn.rs)، و[`access.rs`](../examples/level-06-web-security/src/access.rs).
@@ -11,44 +11,75 @@
   - **المصادقة والوصول والحقن:** [`auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs)، [`injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs)، [`modern_auth/webauthn_totp.rs`](../exercises/ex-06-web-security/src/modern_auth/webauthn_totp.rs)، [`modern_auth/scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs)، و[`modern_auth/session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
   - **البروتوكولات والتوافر والمشروع:** [`protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs)، [`protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs)، و[`milestone.rs`](../exercises/ex-06-web-security/src/milestone.rs).
 
-## خادمك الأول ببوابة دفاع متعددة الطبقات (`Fail-Closed`) في `Axum`
+## مختبر الهجوم أولًا: ثغرة الفشل المفتوح (`Fail-Open` — `OWASP 2025: A10`) وإغلاقها في `Axum` (4 خطوات)
 
-قبل استعراض المصفوفة الشاملة، لنبنِ خادم **`Axum`** مصغّرًا يجسّد مبدأ **`Fail-Closed`** (إغلاق الوصول عند أي غياب أو خطأ — `OWASP 2025: A01` و`A10`): يقرأ معرّف المستأجر `X-Tenant-Id`، فيقبل فقط رقمًا موجبًا (`> 0`) ويعيد `403 Forbidden` عند الغياب أو الصفر أو النص غير الصالح:
+### الخطوة 1: الخادم المُصاب — يسقط إلى مستأجر افتراضي (`unwrap_or(1)`) عند فشل الترويسة
+
+قبل بناء بوابات الإطلاق، لنشغّل خادم **`Axum`** مُصابًا يقرأ معرّف المستأجر من `X-Tenant-Id` ويستخدم `.unwrap_or(1)` عند غياب الترويسة أو تمرير `0` — ما يحوّل أي خطأ إدخال إلى **فشل مفتوح (`Fail-Open`)** يمنح المهاجم بيانات المستأجر رقم 1:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::HeaderMap, routing::get, Router};
+
+async fn vuln_tenant_gate(h: HeaderMap) -> String {
+    let tid = h.get("x-tenant-id").and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok()).filter(|&id| id > 0).unwrap_or(1);
+    format!("authorized tenant={tid}")
+}
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/tenant-data", get(vuln_tenant_gate));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2: تنفيذ الهجوم (`curl`) — تمرير `X-Tenant-Id: 0` ينجح بـ `200 OK`
+
+يُرسل المهاجم قيمة غير صالحة (`0`)، فيبتلعها الخادم بـ `unwrap_or(1)` ويعيد `200 OK` ببيانات المستأجر 1:
+
+```bash
+curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
+# HTTP/1.1 200 OK
+# authorized tenant=1
+```
+
+### الخطوة 3: الشرح المعماري والإصلاح الجذري في `Axum` (`Fail-Closed`)
+
+لماذا نجح الهجوم؟ لأن إعطاء قيمة افتراضية (`unwrap_or(1)`) عند خطأ المصادقة أو التحقق يكسر قاعدة **`OWASP 2025: A01/A10`**. في الإصلاح التالي نحوّل الفحص إلى **`Result<String, StatusCode>`** ونغلق البوابة بـ `.ok_or(StatusCode::FORBIDDEN)?` عند أي غياب أو صفر أو نص غير صالح:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
 use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
 
-async fn tenant_gate(h: HeaderMap) -> Result<String, StatusCode> {
-    let tid = h.get("x-tenant-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|&id| id > 0)
+async fn safe_tenant_gate(h: HeaderMap) -> Result<String, StatusCode> {
+    let tid = h.get("x-tenant-id").and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok()).filter(|&id| id > 0)
         .ok_or(StatusCode::FORBIDDEN)?;
     Ok(format!("authorized tenant={tid}"))
 }
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/tenant-data", get(tenant_gate));
+    let app = Router::new().route("/tenant-data", get(safe_tenant_gate));
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4: إعادة الهجوم نفسه (`curl`) — الآن يُرفَض بـ `403 Forbidden`
+
+عند إرسال **نفس طلب الهجوم بالضبط** ضد الخادم المحصَّن يُرفَض فورًا، بينما يمرّ المستأجر الصالح:
 
 ```bash
-# 1) مستأجر صالح (> 0):
+# 1) نفس هجوم X-Tenant-Id: 0 يُرفَض الآن (Fail-Closed):
+curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
+# HTTP/1.1 403 Forbidden
+
+# 2) مستأجر صالح (> 0) يمرّ:
 curl -i -H "X-Tenant-Id: 7" http://127.0.0.1:3000/tenant-data
 # HTTP/1.1 200 OK
 # authorized tenant=7
-
-# 2) معرّف مستأجر مفقود أو صفري (Fail-Closed):
-curl -i -H "X-Tenant-Id: 0" http://127.0.0.1:3000/tenant-data
-# HTTP/1.1 403 Forbidden
 ```
 
-الآن كيف نرفع هذا المبدأ من فحص واحد إلى بوابة إطلاق كاملة لا تقبل تزوير أي شرط من شروط `OWASP`؟
-
+الآن كيف نرفع هذا المبدأ من فحص واحد إلى بوابة إطلاق كاملة لا تقبل تزوير `uid: 0` أو أي شرط من شروط `OWASP`؟
 ---
 
 ## 1. تحويل قوائم `OWASP` إلى براهين نوعية (`Domain Proof Types`)
@@ -127,6 +158,23 @@ let rel = release_gate::HardenedRelease::approve(t, s, c);
 assert_eq!((rel.tenant_id(), rel.lock_sha().len(), rel.uid()), (7, 64, 1000));
 ```
 
+
+### خطأ قريب (Near-Miss): محاولة بناء `NonRootContainer` مباشرةً بـ `uid: 0`
+
+لأن حقل `uid` خاص داخل `mod container_proof` ولا يوجد أي حقل `pub` في `NonRootContainer` أو `HardenedRelease`، يوقف المترجم أي محاولة لتزوير `uid: 0` قبل تشغيل البرنامج:
+
+```rust
+mod container_proof {
+    pub struct NonRootContainer { uid: u32 }
+}
+
+// ❌ محاولة تجاوز verify(...) وبناء حاوية جذرية uid: 0 مباشرةً!
+let _root = container_proof::NonRootContainer { uid: 0 };
+// E0451: field `uid` of struct `NonRootContainer` is private
+```
+
+**لماذا يفشل؟** إخفاء الحقول خلف باني `verify(...)` القابل للفشل يجعل من المستحيل على أي شيفرة خارجية تمرير `uid: 0` إلى بوابة الإطلاق `HardenedRelease::approve(...)`.
+
 ### خطأ قريب (Near-Miss): نسيان معالجة فئة خطر جديدة عند استخدام `match` شامل
 
 تفرض المطابقة الشاملة (`Exhaustive match`) في Rust تغطية كل فرع من فروع `RiskDomain`؛ وعند إضافة فئة خطر جديدة يرفض المترجم الكود حتى تُربط بضابطها الأمني:
@@ -153,9 +201,151 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 
 ---
 
-## المصفوفة المرجعية الكاملة: القوائم الست الأساسية (`60` ثغرة، 2020–2025)
+---
 
-تستعرض الجداول الستة التالية 60 خطرًا عبر الويب و`CI/CD` و`Kubernetes` و`API` و`LLM/GenAI` و`Web 2025`، بينما يستكمل الملحق الختامي القائمة السابعة (`Agentic Applications 2026: ASI01–ASI10`) ليبلغ الإجمالي **70 ثغرة**.
+## 2. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
+
+تتركز مخاطر خوادم **`MCP`** في أربعة متجهات: **تسميم الأدوات (`Tool Poisoning`)** داخل حقل `description`، و**سحب البساط (`Rug Pulls`)** بتعديل وصف الأداة بعد الموافقة الأولى، و**الوكيل المرتبك (`Confused Deputy`)**، و**الحقن غير المباشر (`Indirect Prompt Injection`)**.
+
+لصدّ **سحب البساط (`Rug Pulls`)** بأمان تام، نثبّت بصمة **`Sha256Digest([u8; 32])`** (محسوبة في الإنتاج بـ `sha2::Sha256::digest(canonical_schema)`) داخل سجل `McpToolRegistry` فنرفض التنفيذ فور تغيّر حرف واحد:
+
+```rust
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sha256Digest([u8; 32]); // في الإنتاج: sha2::Sha256::digest(canonical_schema).into()
+
+struct McpToolRegistry { pinned_digests: HashMap<String, Sha256Digest> }
+
+impl McpToolRegistry {
+    fn approve_tool(&mut self, name: &str, digest: Sha256Digest) {
+        self.pinned_digests.insert(name.to_string(), digest);
+    }
+    fn verify_before_invoke(&self, name: &str, current: Sha256Digest) -> Result<(), &'static str> {
+        let pinned = self.pinned_digests.get(name).ok_or("MCP blocked: unapproved tool")?;
+        if *pinned != current { return Err("MCP Rug Pull detected: tool schema mutated"); }
+        Ok(())
+    }
+}
+
+let mut reg = McpToolRegistry { pinned_digests: HashMap::new() };
+let approved_digest = Sha256Digest([0x42; 32]);
+let tampered_digest = Sha256Digest([0x99; 32]);
+reg.approve_tool("add", approved_digest);
+assert!(reg.verify_before_invoke("add", approved_digest).is_ok());
+assert!(reg.verify_before_invoke("add", tampered_digest).is_err());
+println!("MCP SHA-256 digest pinning (Rug Pull defense) verified");
+// MCP SHA-256 digest pinning (Rug Pull defense) verified
+```
+
+- **دراسة حالة واقعية — ثغرة `EchoLeak` (`CVE-2025-32711`):** في سلسلة هجوم **بدون نقرة (`Zero-Click Indirect Prompt Injection`)**، أرسل المهاجم بريدًا إلكترونيًا يحوي تعليمات خفية؛ استرجعه محرك `RAG` عند سؤال روتيني من الضحية، فنفّذ النموذج التعليمات وهرّب بيانات حساسة عبر **رابط صورة Markdown** استغلّ نطاقًا مسموحًا في `CSP` بلا نقرة. **الدروس المعمارية:** عدم ترقية محتوى `RAG` لتعليمات تحكّم، تعطيل الجلب التلقائي للصور والروابط المولَّدة، وفرض أقل صلاحية في `RAG` مع فحص خروج (`Egress DLP`).
+
+---
+
+## 3. خلاصة المحاور الأربعة لخريطة `OWASP (2020–2026)`
+
+بدل إغراق صلب الدرس بسبعة جداول متتالية، جُمِعت **المصفوفة الكاملة للثغرات السبعين** في الملحق الختامي كمرجع تدقيق سريع؛ أما القاعدة الهندسية الجامعة فتتلخص في أربع ركائز تطبقها Rust عبر جميع القوائم:
+
+- **عزل الوصول والهوية (`A01`/`API1`/`API5`/`ASI03`):** ربط كل استعلام بـ `TenantScoped<T>` ومستخرجات `Axum` وبراهين `NonRootContainer` و`PinnedPublicEndpoint` ضد `SSRF`.
+- **سلامة البيانات وسلسلة التوريد (`A03`/`CICD-SEC`/`K02`/`LLM03`):** إقفال `Cargo.lock --locked`، و`cargo-audit`/`cargo-deny`/`cargo-vet`، وتوقيع `SLSA`/`Cosign`، وصيغة `safetensors`، وتثبيت `SHA-256` لأدوات `MCP`.
+- **التعامل الحتمي مع الأخطاء (`OWASP 2025: A10`):** تحويل كل خطأ إلى `Result<T, E>` مع `Fail-Closed` ومطابقة `match` الشاملة وحظر `unwrap()`/`panic!` على مدخلات الشبكة.
+- **حوكمة الوكلاء والـ `LLM` (`LLM01–LLM10` و`ASI01–ASI10`):** حصر الأدوات في `enum` مغلق، وفصل البيانات غير الموثوقة عن تعليمات التحكم، وتعطيل الجلب التلقائي في `RAG`.
+
+---
+
+## لماذا يعمل هكذا ومتى يتوقف؟
+
+- **لماذا تتفوّق Rust طبيعيًا في `OWASP 2025: A10` (إساءة التعامل مع الحالات الاستثنائية)؟** في لغات الاستثناءات الخفية قد يقفز استثناء فوق فحص تفويض أو يترك حالة نصف معدَّلة (`Fail-Open`). في Rust، الأخطاء قيم صريحة في **`Result<T, E>`** مع `#[must_use]`، ويضمن **RAII (`Drop`)** تحرير الأقفال وتراجع المعاملات تلقائيًا.
+- **أين تتوقف مزايا Rust اللغوية وحدها؟** أمان الذاكرة في Rust **لا يمنع** `BOLA/IDOR` ولا `CSRF` ولا `XSS` ولا `SSRF` ولا `Prompt Injection` تلقائيًا؛ بل الميزة الحقيقية هي ترميز قواعد الأمن نفسها داخل **براهين نوعية (`Domain Proofs`)** يحرسها المترجم باستمرار.
+
+## خطأ شائع
+
+> **الخطأ:** الاعتقاد بأن «كتابة الخدمة بلغة Rust» وحدها تحمي من `OWASP Top 10`، أو كشف حقول `HardenedRelease` كـ `pub` (مثل `pub uid: u32`) ما يسمح بتزوير `uid: 0` وتجاوز `approve()`.
+> **التصحيح:** أبقِ حقول أنواع الإثبات خاصةً خلف دوال `verify(...)` (مثل `NonRootContainer`)، واجمع أمان الذاكرة مع براهين نوعية تغطي كامل المصفوفة من المصادقة حتى الوكلاء والـ `Fail-Closed`.
+
+## توقّع النتيجة
+
+لماذا يمنع هذا النمط ثغرة **`OWASP 2025: A10` (Fail-Open عند خطأ التحقق)**؟
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum AuthDecision { Allow, Deny }
+
+fn check_policy(db_lookup: Result<bool, &'static str>) -> AuthDecision {
+    // Fail-Closed: أي خطأ في قاعدة البيانات أو مهلة شبكة يعيد Deny دائمًا!
+    match db_lookup {
+        Ok(true) => AuthDecision::Allow,
+        Ok(false) | Err(_) => AuthDecision::Deny,
+    }
+}
+
+println!(
+    "{:?} {:?} {:?}",
+    check_policy(Ok(true)),
+    check_policy(Ok(false)),
+    check_policy(Err("db timeout")),
+);
+```
+
+<details><summary>تحقق من توقعك</summary>
+
+سيطبع **`Allow Deny Deny`**؛ عند انقطاع قاعدة البيانات (`Err("db timeout")`) يغلق النظام الباب (`Deny` — **Fail-Closed**) بدل السماح بالمرور عن طريق الخطأ (`Fail-Open`) أو انهيار الخادم بـ `unwrap()`.
+</details>
+
+## تحدي
+
+اكتب `enum LlmToolCall` مغلقًا (`SearchDocs { query: String }` و`GetOrderStatus { order_id: u64 }`) يمثّل الدفاع ضد **`LLM06: Excessive Agency`**. ثم اكتب دالة `dispatch_llm_tool(raw_name: &str, raw_arg: &str, tenant_id: u64) -> Result<String, &'static str>` تحلّل الطلب وترفض أي أداة خارج القائمة البيضاء وتربط التنفيذ بـ `tenant_id` لمنع **`LLM08` / `API1`**، واختبر الحالات المسموحة والمرفوضة.
+
+<details><summary>الحل المقترح</summary>
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum LlmToolCall { SearchDocs { query: String }, GetOrderStatus { order_id: u64 } }
+
+impl LlmToolCall {
+    fn parse(raw_name: &str, raw_arg: &str) -> Result<Self, &'static str> {
+        match raw_name {
+            "search_docs" => {
+                let q = raw_arg.trim();
+                if q.is_empty() { return Err("LLM06 blocked: empty search query"); }
+                Ok(Self::SearchDocs { query: q.to_string() })
+            }
+            "get_order_status" => {
+                let id = raw_arg.trim().parse::<u64>().map_err(|_| "invalid order_id")?;
+                Ok(Self::GetOrderStatus { order_id: id })
+            }
+            _ => Err("LLM06 blocked: tool not in allowlist"),
+        }
+    }
+}
+
+fn dispatch_llm_tool(raw_name: &str, raw_arg: &str, tid: u64) -> Result<String, &'static str> {
+    if tid == 0 { return Err("API1/LLM08 blocked: missing tenant_id"); }
+    match LlmToolCall::parse(raw_name, raw_arg)? {
+        LlmToolCall::SearchDocs { query } => Ok(format!("scoped_docs(t={tid}, q={query})")),
+        LlmToolCall::GetOrderStatus { order_id: id } => {
+            Ok(format!("scoped_order(t={tid}, id={id})"))
+        }
+    }
+}
+
+assert_eq!(dispatch_llm_tool("search_docs", "rust", 7), Ok("scoped_docs(t=7, q=rust)".into()));
+assert_eq!(dispatch_llm_tool("get_order_status", "42", 7), Ok("scoped_order(t=7, id=42)".into()));
+assert!(dispatch_llm_tool("run_shell", "id", 7).is_err());
+assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
+println!("LLM06 & LLM08 typed tool gate verified");
+// LLM06 & LLM08 typed tool gate verified
+```
+
+</details>
+
+---
+
+---
+
+## ملحق: مصفوفة المخاطر السبعين (`OWASP 2020–2026`) والمعايير المرجعية
+
+يجمع هذا الملحق جميع القوائم السبع (**70 خطرًا أمنيًا** من 2020 حتى 2026) مع آلية الفشل الجذرية والاكتشاف والدفاع المعماري في Rust، لتعود إليه كقائمة تحقق مرجعية عند مراجعة التصميم أو التدقيق الأمني.
 
 ### 1. الفترة 2020–2021: `OWASP Top 10:2021` (أمن تطبيقات الويب — `A01–A10`)
 
@@ -249,101 +439,7 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 | **A09** | **Logging & Alerting Failures** | غياب التنبيهات الفعّالة على الهجمات أو تسريب الأسرار في السجلات | اختبارات تغطية التنبيهات (`Detection Engineering`) وفحص السجلات ضد تسريب الأسرار | `tracing` المهيكَل + `Secret<T>` + تنبيهات `OTLP`/SIEM فورية |
 | **A10** | **Mishandling of Exceptional Conditions** *(جديد 2025)* | الفشل المفتوح (`Fail-Open`) عند الأخطاء، `panic!` على مدخلات غير موثوقة، أو ابتلاع الأخطاء | فحص Clippy (`unwrap_used`/`indexing_slicing`)، حقن الأعطال (`Fault Injection`)، ورصد `panic`/`500` | **`Result<T, E>` الإلزامي**، مطابقة `match` الشاملة، منع `unwrap()`، و`Fail-Closed` |
 
----
-
-## لماذا يعمل هكذا ومتى يتوقف؟
-
-- **لماذا تتفوّق Rust طبيعيًا في `OWASP 2025: A10` (إساءة التعامل مع الحالات الاستثنائية)؟** في لغات الاستثناءات الخفية قد يقفز استثناء فوق فحص تفويض أو يترك حالة نصف معدَّلة (`Fail-Open`). في Rust، الأخطاء قيم صريحة في **`Result<T, E>`** مع `#[must_use]`، ويضمن **RAII (`Drop`)** تحرير الأقفال وتراجع المعاملات تلقائيًا.
-- **أين تتوقف مزايا Rust اللغوية وحدها؟** أمان الذاكرة في Rust **لا يمنع** `BOLA/IDOR` ولا `CSRF` ولا `XSS` ولا `SSRF` ولا `Prompt Injection` تلقائيًا؛ بل الميزة الحقيقية هي ترميز قواعد الأمن نفسها داخل **براهين نوعية (`Domain Proofs`)** يحرسها المترجم باستمرار.
-
-## خطأ شائع
-
-> **الخطأ:** الاعتقاد بأن «كتابة الخدمة بلغة Rust» وحدها تحمي من `OWASP Top 10`، أو كشف حقول `HardenedRelease` كـ `pub` (مثل `pub uid: u32`) ما يسمح بتزوير `uid: 0` وتجاوز `approve()`.
-> **التصحيح:** أبقِ حقول أنواع الإثبات خاصةً خلف دوال `verify(...)` (مثل `NonRootContainer`)، واجمع أمان الذاكرة مع براهين نوعية تغطي كامل المصفوفة من المصادقة حتى الوكلاء والـ `Fail-Closed`.
-
-## توقّع النتيجة
-
-لماذا يمنع هذا النمط ثغرة **`OWASP 2025: A10` (Fail-Open عند خطأ التحقق)**؟
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum AuthDecision { Allow, Deny }
-
-fn check_policy(db_lookup: Result<bool, &'static str>) -> AuthDecision {
-    // Fail-Closed: أي خطأ في قاعدة البيانات أو مهلة شبكة يعيد Deny دائمًا!
-    match db_lookup {
-        Ok(true) => AuthDecision::Allow,
-        Ok(false) | Err(_) => AuthDecision::Deny,
-    }
-}
-
-println!(
-    "{:?} {:?} {:?}",
-    check_policy(Ok(true)),
-    check_policy(Ok(false)),
-    check_policy(Err("db timeout")),
-);
-```
-
-<details><summary>تحقق من توقعك</summary>
-
-سيطبع **`Allow Deny Deny`**؛ عند انقطاع قاعدة البيانات (`Err("db timeout")`) يغلق النظام الباب (`Deny` — **Fail-Closed**) بدل السماح بالمرور عن طريق الخطأ (`Fail-Open`) أو انهيار الخادم بـ `unwrap()`.
-</details>
-
-## تحدي
-
-اكتب `enum LlmToolCall` مغلقًا (`SearchDocs { query: String }` و`GetOrderStatus { order_id: u64 }`) يمثّل الدفاع ضد **`LLM06: Excessive Agency`**. ثم اكتب دالة `dispatch_llm_tool(raw_name: &str, raw_arg: &str, tenant_id: u64) -> Result<String, &'static str>` تحلّل الطلب وترفض أي أداة خارج القائمة البيضاء وتربط التنفيذ بـ `tenant_id` لمنع **`LLM08` / `API1`**، واختبر الحالات المسموحة والمرفوضة.
-
-<details><summary>الحل المقترح</summary>
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum LlmToolCall { SearchDocs { query: String }, GetOrderStatus { order_id: u64 } }
-
-impl LlmToolCall {
-    fn parse(raw_name: &str, raw_arg: &str) -> Result<Self, &'static str> {
-        match raw_name {
-            "search_docs" => {
-                let q = raw_arg.trim();
-                if q.is_empty() { return Err("LLM06 blocked: empty search query"); }
-                Ok(Self::SearchDocs { query: q.to_string() })
-            }
-            "get_order_status" => {
-                let id = raw_arg.trim().parse::<u64>().map_err(|_| "invalid order_id")?;
-                Ok(Self::GetOrderStatus { order_id: id })
-            }
-            _ => Err("LLM06 blocked: tool not in allowlist"),
-        }
-    }
-}
-
-fn dispatch_llm_tool(raw_name: &str, raw_arg: &str, tid: u64) -> Result<String, &'static str> {
-    if tid == 0 { return Err("API1/LLM08 blocked: missing tenant_id"); }
-    match LlmToolCall::parse(raw_name, raw_arg)? {
-        LlmToolCall::SearchDocs { query } => Ok(format!("scoped_docs(t={tid}, q={query})")),
-        LlmToolCall::GetOrderStatus { order_id: id } => {
-            Ok(format!("scoped_order(t={tid}, id={id})"))
-        }
-    }
-}
-
-assert_eq!(dispatch_llm_tool("search_docs", "rust", 7), Ok("scoped_docs(t=7, q=rust)".into()));
-assert_eq!(dispatch_llm_tool("get_order_status", "42", 7), Ok("scoped_order(t=7, id=42)".into()));
-assert!(dispatch_llm_tool("run_shell", "id", 7).is_err());
-assert!(dispatch_llm_tool("search_docs", "rust", 0).is_err());
-println!("LLM06 & LLM08 typed tool gate verified");
-// LLM06 & LLM08 typed tool gate verified
-```
-
-</details>
-
----
-
-## ملحق: أمن التطبيقات الوكيلة (`Agentic AI 2026`) وخوادم `MCP` والمعايير المرجعية
-
-مع تحوّل الأنظمة الحديثة من نماذج محادثة ساكنة إلى **وكلاء مستقلين (`Autonomous Agents`)** يستدعون أدوات خارجية عبر بروتوكول **`MCP` (`Model Context Protocol`)**، أصدرت OWASP القائمة السابعة (الأخطار الـ 10 الأخيرة من أصل 70) للتطبيقات الوكيلة في 2026.
-
-### 1. القائمة السابعة: `OWASP Top 10 for Agentic Applications 2026` (`ASI01`–`ASI10`)
+### 7. الفترة 2026: القائمة السابعة — `OWASP Top 10 for Agentic Applications 2026` (`ASI01`–`ASI10`)
 
 | الرمز | الخطر الوكيل (`Agentic 2026`) | آلية الفشل الجذرية | الاكتشاف (Detection) | الدفاع المعماري في Rust |
 | --- | --- | --- | --- | --- |
@@ -358,51 +454,13 @@ println!("LLM06 & LLM08 typed tool gate verified");
 | **ASI09** | **Human-Agent Trust Exploitation** (استغلال ثقة الإنسان بالوكيل) | تضليل المراجع البشري عبر ملخصات مقنعة تخفي أمرًا تخريبيًا (`Approval Fatigue`) | تسجيل فرق التنفيذ الفعلي (`Exact Action Diff`) مقارنة بالملخص المعروض | عرض المعاملات الحرفية الخام للأفعال الحساسة (`Human-in-the-Loop`) بدل ملخص مولَّد |
 | **ASI10** | **Rogue Agents** (الوكلاء المارقون) | استمرار وكيل منحرف أو مخترَق في تنفيذ مهام خلفية خارج النطاق المصرّح به | مراقبة السلوك الشاذ ومفاتيح إيقاف فورية (`Kill Switch`) وانتهاء صلاحية الرموز | رموز صلاحية قصيرة العمر غير قابلة للتجديد التلقائي + مفتاح إيقاف مركزي (`Kill Switch`) |
 
-### 2. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
-
-تتركز مخاطر خوادم **`MCP`** في أربعة متجهات: **تسميم الأدوات (`Tool Poisoning`)** داخل حقل `description`، و**سحب البساط (`Rug Pulls`)** بتعديل وصف الأداة بعد الموافقة الأولى، و**الوكيل المرتبك (`Confused Deputy`)**، و**الحقن غير المباشر (`Indirect Prompt Injection`)**.
-
-لصدّ **سحب البساط (`Rug Pulls`)** بأمان تام، نثبّت بصمة **`Sha256Digest([u8; 32])`** (محسوبة في الإنتاج بـ `sha2::Sha256::digest(canonical_schema)`) داخل سجل `McpToolRegistry` فنرفض التنفيذ فور تغيّر حرف واحد:
-
-```rust
-use std::collections::HashMap;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Sha256Digest([u8; 32]); // في الإنتاج: sha2::Sha256::digest(canonical_schema).into()
-
-struct McpToolRegistry { pinned_digests: HashMap<String, Sha256Digest> }
-
-impl McpToolRegistry {
-    fn approve_tool(&mut self, name: &str, digest: Sha256Digest) {
-        self.pinned_digests.insert(name.to_string(), digest);
-    }
-    fn verify_before_invoke(&self, name: &str, current: Sha256Digest) -> Result<(), &'static str> {
-        let pinned = self.pinned_digests.get(name).ok_or("MCP blocked: unapproved tool")?;
-        if *pinned != current { return Err("MCP Rug Pull detected: tool schema mutated"); }
-        Ok(())
-    }
-}
-
-let mut reg = McpToolRegistry { pinned_digests: HashMap::new() };
-let approved_digest = Sha256Digest([0x42; 32]);
-let tampered_digest = Sha256Digest([0x99; 32]);
-reg.approve_tool("add", approved_digest);
-assert!(reg.verify_before_invoke("add", approved_digest).is_ok());
-assert!(reg.verify_before_invoke("add", tampered_digest).is_err());
-println!("MCP SHA-256 digest pinning (Rug Pull defense) verified");
-// MCP SHA-256 digest pinning (Rug Pull defense) verified
-```
-
-- **دراسة حالة واقعية — ثغرة `EchoLeak` (`CVE-2025-32711`):** في سلسلة هجوم **بدون نقرة (`Zero-Click Indirect Prompt Injection`)**، أرسل المهاجم بريدًا إلكترونيًا يحوي تعليمات خفية؛ استرجعه محرك `RAG` عند سؤال روتيني من الضحية، فنفّذ النموذج التعليمات وهرّب بيانات حساسة عبر **رابط صورة Markdown** استغلّ نطاقًا مسموحًا في `CSP` بلا نقرة. **الدروس المعمارية:** عدم ترقية محتوى `RAG` لتعليمات تحكّم، تعطيل الجلب التلقائي للصور والروابط المولَّدة، وفرض أقل صلاحية في `RAG` مع فحص خروج (`Egress DLP`).
-
-### 3. الربط المرجعي مع المعايير الهندسية (`OWASP ASVS 5.0`، `CWE Top 25`، و`OWASP WSTG`)
+### 8. الربط المرجعي مع المعايير الهندسية (`OWASP ASVS 5.0`، `CWE Top 25`، و`OWASP WSTG`)
 
 | المعيار | دوره العملي في دورة التطوير | خريطة الربط المباشرة بدروس المستوى 6 |
 | --- | --- | --- |
 | **[`OWASP ASVS 5.0`](https://owasp.org/www-project-application-security-verification-standard/)** | معيار التحقق الهندسي من متطلبات الأمن (L1/L2/L3) قبل الإطلاق | المصادقة (`6.1`، `6.1ب`، `6.1ج`)، التفويض (`6.2`)، `CSRF`/`CORS` (`6.3`)، الحقن (`6.4`)، البروتوكولات و`GraphQL` (`6.5`، `6.5ب`، `6.5ج`)، والتهيئة (`6.6`–`6.7`) |
 | **[`MITRE CWE Top 25`](https://cwe.mitre.org/top25/)** | تصنيف أخطر 25 ضعفًا برمجيًا واقعيًا وفق بيانات CVEs الفعلية | `CWE-79`/`89`/`78`/`22`/`434` في `6.4`؛ `CWE-352` في `6.3`؛ `CWE-862`/`863` في `6.2`؛ `CWE-918` في `6.5` والسباقات في `6.5ب` و`GraphQL` في `6.5ج` |
 | **[`OWASP WSTG`](https://owasp.org/www-project-web-security-testing-guide/)** | دليل الاختبار الاختراقي المنهجي للتحقق العملي من كل ضابط أمني | `WSTG-ATHN`/`SESS` (`6.1`–`6.1ج`)، `WSTG-ATHZ` (`6.2`)، `WSTG-CLNT` (`6.3`–`6.4`)، `WSTG-INPV` (`6.4`)، `WSTG-APIT` (`6.5`–`6.5ج`)، و`WSTG-CONF` (`6.6`) |
-
 ---
 
 - تغطي المصفوفة **70 خطرًا عبر 7 قوائم (2020–2026)** (`Web 2021`, `CI/CD`, `Kubernetes`, `API 2023`, `LLM/GenAI`, `Web 2025`, `Agentic 2026 ASI01–ASI10`)؛ والقاعدة الموحّدة هي تحويل كل ضابط أمني إلى **برهان نوعي بحقول خاصة (`NonRootContainer`/`HardenedRelease`)** أو بوابة CI حتمية.
