@@ -2,13 +2,50 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`BAC` — Broken Access Control / `OWASP A01`)** القائمة لأنها لا تنبع من خطأ لغوي بل من نسيان **ربط الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد. المصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** خادم `Axum` عامل لعزل المستأجرين ومنع `Existence Oracle` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ضد `IDOR`/`BOLA` ← منع `Mass Assignment` ومستخرج `FromRequestParts` ← حجب الأسرار (`Redacted<T>`) ← خريطة `BOLA`/`BFLA` وحقن صيغ `CSV`/`TSV` ← ملحق التحصين المتقدّم لعزل المستأجرين وحماية البيانات.
+**خريطة الدرس:** هجوم `IDOR`/`BOLA` عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ومستخرج `FromRequestParts` ← حجب الأسرار (`Redacted<T>`) ← حقن صيغ `CSV`/`TSV` وخريطة `BOLA`/`BFLA` ← ملحق التحصين المتقدّم لعزل المستأجرين وحماية البيانات.
 
 - **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، `sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
-## خادمك الأول المعزول بالمستأجرين في `Axum`
+## 0. الهجوم أولًا: استغلال `IDOR` عبر المستأجرين ثم إغلاقه في `Axum`
 
-قبل تفكيك البدائيات، لنشغّل خادم **`Axum`** يسترجع الفاتورة على `GET /invoices/{id}`: نقرأ المستأجر المصادَق عليه من جلسة الخادم (لا من رابط الطلب!)، فإذا طابق `tenant_id` الفاتورة أعدنا `200 OK`، وإذا طلب مستأجر آخر الفاتورة نفسها أعدنا **`404 Not Found`** (لا `403`!) لمنع **كاشف الوجود (`Existence Oracle`)**:
+### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+تخيّل خادم **`Axum`** يسترجع فاتورة على `GET /invoices/{id}`. يتحقق الخادم من وجود جلسة صالحة (`401` عند غيابها)، لكنه **ينسى التحقق من أن `tenant_id` الخاص بالجلسة يطابق مالك الفاتورة `#101`**:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{extract::Path, http::{HeaderMap, StatusCode}, routing::get, Router};
+
+async fn get_invoice(Path(id): Path<u64>, h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let valid = matches!(
+        h.get("x-session").and_then(|v| v.to_str().ok()),
+        Some("sess-tenant-1" | "sess-tenant-2")
+    );
+    if !valid { return Err(StatusCode::UNAUTHORIZED); }
+    if id == 101 { Ok("invoice #101: Q4-Report") } else { Err(StatusCode::NOT_FOUND) }
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/invoices/{id}", get(get_invoice));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2 — الاستغلال الفعلي (`curl`)
+
+يمتلك مهاجم جلسة شرعية للمستأجر `#2` (`sess-tenant-2`)، فيغيّر رقم الفاتورة إلى `101` (التابعة للمستأجر `#1`) ويقرأ تقريرها السري بـ `200 OK`:
+
+```bash
+# مستأجر #2 يسرق فاتورة مستأجر #1 (ثغرة IDOR / BOLA):
+curl -i -H "x-session: sess-tenant-2" http://127.0.0.1:3000/invoices/101
+# HTTP/1.1 200 OK
+# invoice #101: Q4-Report
+```
+
+### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+نجح الهجوم لأن الخادم فحص **المصادقة فقط** (هل الجلسة صالحة؟) وأهمل **التفويض وعزل المستأجر** (`tenant_id`). نربط الآن كل استرجاع بـ `tid` المستخرَج من الجلسة، وعند اختلاف المستأجر نعيد **`404 Not Found`** (لا `403`!) لمنع **كاشف الوجود (`Existence Oracle`)**:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -30,45 +67,42 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
+
+نرسل **نفس** طلب المهاجم ضد الخادم المُصلَح، فيُرفض فورًا بـ `404 Not Found` فلا يعرف حتى إن كانت الفاتورة `101` موجودة، بينما يقرأ المستأجر `#1` فاتورته بنجاح:
 
 ```bash
-# 1) مستأجر #1 يطلب فاتورته الخاصة (#101):
-curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
-# HTTP/1.1 200 OK
-# invoice #101: Q4-Report
-
-# 2) مستأجر #2 يحاول الوصول لفاتورة مستأجر #1 (هجوم IDOR/BOLA):
+# نفس الهجوم السابق (مستأجر #2 يطلب فاتورة #101) -> مرفوض بـ 404!
 curl -i -H "x-session: sess-tenant-2" http://127.0.0.1:3000/invoices/101
 # HTTP/1.1 404 Not Found
 
-# 3) طلب بلا جلسة صالحة:
-curl -i http://127.0.0.1:3000/invoices/101
-# HTTP/1.1 401 Unauthorized
+# مستأجر #1 يقرأ فاتورته الخاصة (#101):
+curl -i -H "x-session: sess-tenant-1" http://127.0.0.1:3000/invoices/101
+# HTTP/1.1 200 OK
+# invoice #101: Q4-Report
 ```
 
-رأينا العزل على حدود `HTTP`. الآن لنفرض هذه القواعد داخل نظام الأنواع في Rust بحيث يستحيل على أي مطوّر تمرير `tenant_id` مزوّر أو نسيان فحص الصلاحية.
+رأينا العزل على حدود `HTTP`. الآن لنفرض هذه القواعد داخل نظام الأنواع في Rust بحيث يستحيل على أي مطوّر تزوير `Actor` أو نسيان فحص المستأجر.
 
 ---
 
-## مثال عملي: رمز القدرة المختوم (`Actor`) ومُصدِر الجلسات القابل للفشل (`AuthIssuer::try_new`)
+## مثال عملي: رمز القدرة المختوم (`Actor`) ومُصدِر `AuthIssuer::try_new`
 
 إذا مرّرنا `tenant_id: u64` خامًا إلى دوال التفويض، فقد تقرأ شيفرة أخرى رقمًا غير موثوق من جسم الطلب. كما أن مُصدِر الجلسات الإنتاجي (**`AuthIssuer`**) يولّد مفتاح تعمية من مولّد النظام (`CSPRNG`) الذي قد يفشل، لذلك يُبنى عبر باني قابل للفشل **`AuthIssuer::try_new()`**.
 
-نغلق إذن `Actor` داخل وحدة `mod auth` بسمة مختومة (`mod sealed`)، وتعيد **`Actor::authenticate_at`** النوع **`Result<Self, &'static str>`** (مطابقًا لـ `Result<Self, AccessError>` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs)) بحيث ترفض أي جلسة منتهية (`now_unix >= expires_at`) بفشل مغلق:
+نغلق إذن `Actor` داخل وحدة `mod auth` بحقول خاصة وبسمة مختومة (`mod sealed`) حتى لا يستطيع أي مستدعٍ خارجي تزوير `Actor` أو تنفيذ `SessionVerifier` مزيّف، وتعيد **`Actor::authenticate_at`** النوع **`Result<Self, &'static str>`** برفض مغلق للجلسات المنتهية (`now_unix >= exp`):
 
 ```rust
 mod auth {
     use std::collections::HashMap;
-    mod sealed {
-        pub trait Sealed {}
-    }
+    mod sealed { pub trait Sealed {} }
     pub trait SessionVerifier: sealed::Sealed {
         fn verify_session_at(&self, tok: &str, now_unix: u64) -> Result<Actor, &'static str>;
     }
-
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Role { Member, Admin }
     #[derive(Clone, Copy)]
-    pub struct Actor { tenant_id: u64, user_id: u64 }
+    pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
     impl Actor {
         pub fn authenticate_at(
             tok: &str, v: &impl SessionVerifier, now_unix: u64,
@@ -77,71 +111,87 @@ mod auth {
         }
         pub const fn tenant_id(&self) -> u64 { self.tenant_id }
         pub const fn user_id(&self) -> u64 { self.user_id }
+        pub const fn role(&self) -> Role { self.role }
     }
-    pub struct AuthIssuer { sessions: HashMap<&'static str, (u64, u64, u64)> }
+    pub struct AuthIssuer { sessions: HashMap<&'static str, (u64, u64, Role, u64)> }
     impl AuthIssuer {
         pub fn try_new() -> Result<Self, &'static str> { Ok(Self { sessions: HashMap::new() }) }
-        pub fn register(&mut self, tok: &'static str, tid: u64, uid: u64, exp: u64) {
-            self.sessions.insert(tok, (tid, uid, exp));
+        pub fn register(&mut self, tok: &'static str, tid: u64, uid: u64, role: Role, exp: u64) {
+            self.sessions.insert(tok, (tid, uid, role, exp));
         }
     }
     impl sealed::Sealed for AuthIssuer {}
     impl SessionVerifier for AuthIssuer {
         fn verify_session_at(&self, tok: &str, now_unix: u64) -> Result<Actor, &'static str> {
-            let &(tenant_id, user_id, exp) = self.sessions.get(tok).ok_or("unknown token")?;
+            let &(tenant_id, user_id, role, exp) = self.sessions.get(tok).ok_or("unknown")?;
             if now_unix >= exp { return Err("session expired"); }
-            Ok(Actor { tenant_id, user_id })
+            Ok(Actor { tenant_id, user_id, role })
         }
     }
 }
 
 let mut issuer = auth::AuthIssuer::try_new().unwrap();
-issuer.register("tok-u10", 1, 10, 1_060);
+issuer.register("tok-u10", 1, 10, auth::Role::Member, 1_060);
 let actor = auth::Actor::authenticate_at("tok-u10", &issuer, 1_059).unwrap();
+assert!(actor.role() == auth::Role::Member && actor.role() != auth::Role::Admin);
 assert!(auth::Actor::authenticate_at("tok-u10", &issuer, 1_060).is_err());
 assert!(auth::Actor::authenticate_at("forged", &issuer, 1_059).is_err());
 println!("sealed actor: tenant={} user={}", actor.tenant_id(), actor.user_id());
 // sealed actor: tenant=1 user=10
 ```
 
----
+### خطأ قريب (`Near-Miss`): محاولة تزوير `Actor` بحقوله مباشرة من خارج الوحدة
 
-## 2. عزل المستأجر والمالك معًا (`TenantScoped<T>`) ضد `IDOR`/`BOLA`
-
-تقع ثغرة **المرجع المباشر غير الآمن للكائن (`IDOR` — Insecure Direct Object Reference)** أو **تفويض مستوى الكائن المعطوب (`BOLA` — Broken Object Level Authorization)** عندما يجلب الخادم سجلًا برقمه (`invoice_id`) دون التحقق من ملكيته.
-
-في الأنظمة متعددة المستأجرين، يسهو المطوّر أحيانًا عن إضافة شرط `tenant_id` في استعلام جديد، فيقرأ عميلٌ فواتير شركة أخرى بمجرد تغيير الرقم في الرابط.
-
-بتغليف كل سجل داخل **`TenantScoped<T>`** لا يُخرج مرجعًا إلا بعد تطابق المستأجر والمالك مع `Actor` الموثَّق، يصبح نسيان الفحص مستحيلًا:
+ماذا يحدث لو حاول مستدعٍ خارج وحدة `mod auth` إنشاء `Actor` مزوَّر بدور `Admin` مباشرةً؟ يمنعه مترجم Rust بخطأ **`E0451`** لأن حقول `Actor` خاصة:
 
 ```rust
-struct Actor {
-    tenant_id: u64,
-    user_id: u64,
+mod auth {
+    pub struct Actor { tenant_id: u64, user_id: u64 }
 }
-struct TenantScoped<T> {
-    tenant_id: u64,
-    inner: T,
-}
-impl<T> TenantScoped<T> {
-    fn get_for(&self, actor: &Actor) -> Option<&T> {
-        (self.tenant_id == actor.tenant_id).then_some(&self.inner)
+
+// ❌ محاولة تزوير Actor من خارج الوحدة مباشرةً دون AuthIssuer!
+let _forged = auth::Actor { tenant_id: 1, user_id: 99 }; // E0451: field `tenant_id` is private
+```
+
+**لماذا يفشل؟** إخفاء حقول `Actor` وختم `SessionVerifier` يجعلان الطريق الوحيد لامتلاك `Actor` هو التحقق الفعلي من جلسة مسجّلة.
+
+---
+
+## 2. عزل المستأجر والمالك معًا (`TenantScoped<T>`) ومدة الحياة `'a`
+
+قبل كتابة دالة الجلب، انتبه إلى معامل **مدة الحياة `'a`** في `fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], ...) -> Option<&'a Invoice>`: إنه يخبر المترجم أن المرجع المعاد `&'a Invoice` مستعار من المصفوفة `db` ولا يمكن أن يعيش بعدها — وبذلك نحصل على استرجاع صفري النسخ (`Zero-Copy`) بأمان كامل للذاكرة.
+
+الآن نغلّف كل سجل داخل **`TenantScoped<T>`** مع `Actor` مختوم داخل الوحدة نفسها بحيث لا يُخرج مرجعًا إلا بعد تطابق المستأجر والمالك (أو `Admin` داخل المستأجر نفسه فقط):
+
+```rust
+mod vault {
+    pub struct Actor { tenant_id: u64, user_id: u64 }
+    impl Actor {
+        pub fn verify_demo(tok: &str) -> Option<Self> {
+            (tok == "tok-t1-u10").then_some(Self { tenant_id: 1, user_id: 10 })
+        }
+        pub fn user_id(&self) -> u64 { self.user_id }
+    }
+    pub struct TenantScoped<T> { tenant_id: u64, inner: T }
+    impl<T> TenantScoped<T> {
+        pub fn new(tenant_id: u64, inner: T) -> Self { Self { tenant_id, inner } }
+        pub fn get_for(&self, actor: &Actor) -> Option<&T> {
+            (self.tenant_id == actor.tenant_id).then_some(&self.inner)
+        }
     }
 }
-struct Invoice {
-    id: u64,
-    owner_id: u64,
-    memo: &'static str,
+struct Invoice { id: u64, owner_id: u64, memo: &'static str }
+
+fn fetch_invoice<'a>(
+    db: &'a [vault::TenantScoped<Invoice>], a: &vault::Actor, id: u64,
+) -> Option<&'a Invoice> {
+    db.iter().find_map(|s| s.get_for(a).filter(|i| i.id == id && i.owner_id == a.user_id()))
 }
 
-fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Option<&'a Invoice> {
-    db.iter().find_map(|s| s.get_for(a).filter(|i| i.id == id && i.owner_id == a.user_id))
-}
-
-let actor = Actor { tenant_id: 1, user_id: 10 };
+let actor = vault::Actor::verify_demo("tok-t1-u10").unwrap();
 let db = [
-    TenantScoped { tenant_id: 1, inner: Invoice { id: 101, owner_id: 10, memo: "Q4" } },
-    TenantScoped { tenant_id: 2, inner: Invoice { id: 102, owner_id: 20, memo: "Private" } },
+    vault::TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
+    vault::TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
 ];
 assert!(fetch_invoice(&db, &actor, 102).is_none());
 println!("authorized invoice: {}", fetch_invoice(&db, &actor, 101).unwrap().memo);
@@ -154,11 +204,9 @@ println!("authorized invoice: {}", fetch_invoice(&db, &actor, 101).unwrap().memo
 
 فكّ تسلسل `JSON` القادم من العميل مباشرةً إلى نموذج قاعدة البيانات (`UserModel`) يفتح ثغرة **الإسناد الجماعي (`Mass Assignment`)**: يضيف المهاجم `{"role":"admin","tenant_id":1}` ليصعّد صلاحياته!
 
-لذلك نفصل مدخلات العميل في **كائن نقل بيانات (`DTO` — Data Transfer Object)** ضيّق مزوَّد بسمة **`#[serde(deny_unknown_fields)]`** بحيث يرفض `Axum` أي حقل إضافي تلقائيًا بـ `422`.
+لذلك نفصل مدخلات العميل في **كائن نقل بيانات (`DTO` — Data Transfer Object)** ضيّق مزوَّد بسمة **`#[serde(deny_unknown_fields)]`** بحيث يرفض `Axum` أي حقل إضافي تلقائيًا بـ `422`. ونستخرج هوية `AuthenticatedUser` عبر **`FromRequestParts<Arc<AuthIssuer>>`** مع فشل مغلق عند أي خطأ في ساعة النظام (`SystemTime::now()`):
 
-ونستخرج هوية `AuthenticatedUser` عبر **`FromRequestParts<Arc<AuthIssuer>>`** مع فشل مغلق عند أي خطأ في ساعة النظام (`SystemTime::now()`). إليك المقطع الكامل القابل للترجمة حرفيًا:
-
-```rust,ignore
+```rust
 // [خارجي: يتطلب axum و serde و level_06_web_security]
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};

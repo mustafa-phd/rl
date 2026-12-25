@@ -2,15 +2,50 @@
 
 المصادقة الآمنة ليست مجرّد مقارنة لكلمة مرور، بل **آلة حالة حتمية (`Deterministic State Machine`)** تثبت هوية المستخدم عبر حدود الثقة. أي ثغرة تسمح بتجاوز خطوة واحدة — مثل قبول توقيع فارغ في **`JWT` (`JSON Web Token`)** أو تخطّي **المصادقة متعددة العوامل (`MFA` — Multi-Factor Authentication)** أو خلط الهويات — تفتح باب **الاستيلاء الكامل على الحساب (`ATO` — Account Takeover)**.
 
-**خريطة الدرس:** خادم `Axum` عامل لحماية مسار حساس بالجلسة ← تطبيع الهوية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`ct_eq`) ← حجب الأسرار في السجلات (`Redacted<T>`) ← آلة حالة `Typestate` لـ `MFA` والتدوير المزدوج (`OWASP ASVS V3.2.1`) ← مصفوفة هجمات `JWT` القياسية ← ثغرات التسجيل و`OAuth/OIDC` وتخمين `OTP` ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** هجوم تجاوز `MFA` عمليًا على خادم `Axum` وإغلاقه ← تطبيع الهوية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`ct_eq`) ← حجب الأسرار (`Redacted<T>`) ← فهم الوحدات المختومة (`mod sealed`) وآلة حالة `Typestate` لـ `MFA` بمدقّقات مختومة ← مصفوفة هجمات `JWT` القياسية ← ثغرات التسجيل و`OAuth/OIDC` وتخمين `OTP` ← ملحق التحصين المتقدّم للإنتاج.
 
 - **الدروس المرتبطة:** [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
 - **التكامل مع المستويات الأخرى:** وسطاء `Axum`/`OIDC` في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ومفاتيح API في [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والبنية السلكية للرموز في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية والمختبر:** راجع [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) و[`src/auth/email.rs`](../examples/level-06-web-security/src/auth/email.rs) و[`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) في [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق تمارين البداية (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
-## خادمك الأول المحمي ضد تجاوز `MFA` في `Axum`
+## 0. الهجوم أولًا: تجاوز `MFA` عمليًا ثم إغلاقه في `Axum`
 
-قبل تفكيك البدائيات، لنشغّل خادم **`Axum`** حقيقيًا يوضّح الفرق عند حدود **`HTTP`** بين ثلاث حالات: طلب غير مصادَق (`401 Unauthorized`)، جلسة اجتازت كلمة المرور فقط دون `MFA` (`403 Forbidden`)، وجلسة مكتملة الترقية (`200 OK`). نستخدم `Router` لتوجيه المسار `/admin/keys` و`HeaderMap` لقراءة ترويسة `x-session`:
+### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+تخيّل خادم **`Axum`** يحمي المسار الحساس `GET /admin/keys` بترويسة `x-session`. المطوّر اكتفى بفحص وجود أي جلسة تبدأ بـ `primary-` أو `stepup-` ونسي اشتراط إتمام **`MFA`** قبل تدوير مفاتيح التوقيع:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use axum::{http::{HeaderMap, StatusCode}, routing::get, Router};
+
+async fn rotate_keys(h: HeaderMap) -> Result<&'static str, StatusCode> {
+    let tok = h.get("x-session").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if tok.starts_with("primary-") || tok.starts_with("stepup-") {
+        return Ok("signing key rotated"); // ثغرة: يقبل جلسة بلا MFA!
+    }
+    Err(StatusCode::UNAUTHORIZED)
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let app = Router::new().route("/admin/keys", get(rotate_keys));
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2 — الاستغلال الفعلي (`curl`)
+
+يمتلك مهاجم جلسة أولية مسروقة `primary-4c1b` (اجتازت كلمة المرور فقط ولم تجتز `MFA`). يرسل الطلب التالي فيستجيب الخادم المصاب بـ `200 OK` ويُدوّر المفاتيح:
+
+```bash
+curl -i -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys
+# HTTP/1.1 200 OK
+# signing key rotated
+```
+
+### الخطوة 3 — لماذا نجح الهجوم وكيف نغلقه معماريًا؟
+
+نجح الهجوم لأن الخادم عامل «الجلسة الأولية» و«الجلسة المرقّاة بـ `MFA`» كحالة واحدة. الإصلاح الصارم على حدود **`HTTP`** يفصل بين ثلاث حالات متمايزة: جلسة مكتملة `MFA` (`200 OK`)، وجلسة أولية ناقصة (`403 Forbidden`)، وطلب بلا جلسة صالحة (`401 Unauthorized`):
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -31,24 +66,22 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
+
+نعيد إرسال **نفس** طلب الاستغلال السابق تمامًا ضد الخادم المُصلَح، فنرى رفضه فورًا بـ `403 Forbidden`، ولا ينجح المسار إلا بجلسة `stepup-9f2a`:
 
 ```bash
-# 1) جلسة مكتملة الترقية (اجتازت كلمة المرور + MFA):
-curl -i -H "x-session: stepup-9f2a" http://127.0.0.1:3000/admin/keys
-# HTTP/1.1 200 OK
-# signing key rotated
-
-# 2) جلسة أولية فقط (محاولة تخطّي MFA):
+# نفس الهجوم السابق (جلسة أولية بلا MFA) -> مرفوض الآن!
 curl -i -H "x-session: primary-4c1b" http://127.0.0.1:3000/admin/keys
 # HTTP/1.1 403 Forbidden
 
-# 3) طلب بلا جلسة أو برمز مزوّر:
-curl -i http://127.0.0.1:3000/admin/keys
-# HTTP/1.1 401 Unauthorized
+# الجلسة المرقّاة بـ MFA وحدها تنجح:
+curl -i -H "x-session: stepup-9f2a" http://127.0.0.1:3000/admin/keys
+# HTTP/1.1 200 OK
+# signing key rotated
 ```
 
-رأينا كيف يحمي الخادم المسار عند حدود الشبكة. لكن في تطبيق حقيقي يضم مئات المسارات، كيف نمنع خلط هويات المستخدمين، وكيف نضمن وقت الترجمة استحالة نسيان فحص `MFA` في أي مسار جديد؟ لنبنِ الدفاع خطوةً بخطوة.
+رأينا أثر الثغرة وإغلاقها على حدود الشبكة. الآن لنبنِ الدفاعات الجذرية داخل Rust خطوةً بخطوة بحيث تصبح أخطاء المصادقة مستحيلة وقت الترجمة.
 
 ---
 
@@ -128,13 +161,16 @@ println!("constant-time check => ok={} bad={}", ct_eq_tag(good, good), ct_eq_tag
 
 وفي شيفرة الإنتاج، نعتمد على حزمة **`subtle`** وسمة **`ConstantTimeEq`** المختبرة ضد تحسينات المترجم بدل الحلقة اليدوية:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب subtle = "2"]
 use subtle::ConstantTimeEq;
 
 fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
     expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
+
+assert!(verify_otp_ct(b"482910", b"482910"));
+assert!(!verify_otp_ct(b"482910", b"482911"));
 ```
 
 الآن وقد أحكمنا المقارنة نفسها، كيف نحمي معرّفات الجلسة والأسرار من التسرّب العرضي إلى السجلات (`Logs`)؟
@@ -185,68 +221,75 @@ println!("logged token={tok}");
 
 ---
 
-## مثال عملي: منع تخطّي `MFA` وتثبيت الجلسة عبر `Typestate` والتدوير المزدوج
+## 4. ما هو نمط السمة المختومة (`mod sealed`) قبل استخدامه؟
 
-في التطبيقات التقليدية، تُخزَّن حالة `MFA` في حقل منطقي مثل `mfa_passed: bool`. إذا نسي مطوّر فحص هذا الحقل في مسار جديد، يستطيع المهاجم استدعاء المسار مباشرةً وتجاوز `MFA`. وهناك خطر ثانٍ هو **تثبيت الجلسة (`Session Fixation`)**: إذا زرع مهاجم معرّف جلسة قبل الدخول ولم يدوّره الخادم فور نجاح كلمة المرور **ومرةً ثانية** فور نجاح `MFA`، يمتلك المهاجم جلسة مصادَقة جزئيًا.
+قبل بناء آلة حالة `MFA`، نحتاج أداة صغيرة وحاسمة في Rust تُسمّى **السمة المختومة (`Sealed Trait`)**.
 
-لإغلاق الثغرتين معًا، يفرض معيار **`OWASP ASVS V3.2.1`** تدوير معرّف الجلسة عند **كل** انتقال امتياز، ونفرض ذلك في Rust بنمط **`Typestate`** عبر ثلاث لبنات متكاملة:
+تخيّل أنك عرّفت سمة عامة `pub trait TrustTier {}` لتمثل حالات الجلسة، أو سمة `pub trait PrimaryVerifier` للتحقق من كلمة المرور. إذا تُركت السمة مفتوحة، يستطيع أي مستدعٍ خارج وحدتك كتابة `struct AlwaysAllow; impl PrimaryVerifier for AlwaysAllow { ... }` وتزوير التحقق بالكامل!
 
-1. **ختم الحالات (`mod sealed` + `Guest(())`):** وحدة داخلية خاصة تمنع أي شيفرة خارجية من اختراع حالة مزوّرة، وحقل `()` الخاص يمنع بناء نوع الحالة من الخارج مع بقاء حجمه `0` بايت.
-2. **`PhantomData<fn() -> Tier>`:** علامة صفرية الحجم تحمل نوع الحالة `Tier` وقت الترجمة دون امتلاك قيمة حقيقية أو توريث قيود `Drop`.
-3. **استهلاك `self` بالقيمة وتدوير المعرّف:** كل من `pass_primary(self, ...)` و`elevate(self, ...)` تستهلك الجلسة السابقة بالملكية (`Move`) فلا يمكن إعادة استخدامها، وتولّد معرّفًا جديدًا مستقلًا.
+لإغلاق هذا الباب وقت الترجمة، نضع سمة فارغة `pub trait Sealed {}` داخل **وحدة خاصة** `mod sealed` (دون `pub` قبل `mod`)، ثم نجعل السمة العامة ترث منها (`pub trait TrustTier: sealed::Sealed {}`). النتيجة: يرى الجميع `TrustTier`، لكن **لا يستطيع أحد خارج الوحدة تنفيذها** لأن `sealed::Sealed` غير مرئية من الخارج.
 
-في الإنتاج (`src/auth/session.rs`)، يولّد الخادم كل معرّف جلسة بـ `256` بت من **مولّد النظام التشفيري (`CSPRNG` — Cryptographically Secure Pseudorandom Number Generator)** عبر `getrandom::fill` داخل مخزن `Zeroizing<[u8; 32]>`.
+---
 
-أما في المثال التالي المستقل بـ `std` فقط، فنمرّر دالة `rotate` اختبارية غير تشفيرية (للشرح فقط، **لا تُستخدم أبدًا في الإنتاج**) لنثبت أن الانتقالين يُنتجان ثلاثة معرّفات متمايزة دون طباعة أي سرّ خام:
+## مثال عملي: منع تخطّي `MFA` وتثبيت الجلسة بمدقّقات مختومة والتدوير المزدوج
+
+في التطبيقات التقليدية، تُخزَّن حالة `MFA` في علم منطقي `mfa_passed: bool`، بل وتقع أخطاء أخطر حين تسمح الواجهة بترقية الجلسة عبر معامل منطقي خام مثل `elevate(true)`؛ إذ يكفي تمرير `true` عرضًا لتجاوز التحقق! وهناك خطر ثانٍ هو **تثبيت الجلسة (`Session Fixation`)**: وفق **`OWASP ASVS V3.2.1`** يجب تدوير معرّف الجلسة عند **كل** انتقال امتياز.
+
+لإغلاق الثغرتين معًا، نبني وحدة `mod step_up` تجمع أربع لبنات:
+1. **حالات مختومة (`mod sealed` + `Guest(())`):** تمنع اختراع حالات أو إنشاءها من الخارج، بحجم `0` بايت.
+2. **مدقّقات مختومة (`PrimaryVerifier` و`StepUpVerifier`):** لا تقبل أبدًا `bool` خامًا، بل تجري مقارنة ثابتة الزمن داخل الوحدة فقط.
+3. **`PhantomData<fn() -> T>`:** علامة صفرية الحجم تحمل نوع الحالة وقت الترجمة دون امتلاك قيمة.
+4. **استهلاك `self` بالقيمة (`Move`) وتدوير المعرّف:** الإنتاج في `src/auth/session.rs` يولّد `256-bit CSPRNG` عبر `getrandom::fill`، وهنا نستخدم مولّدًا تجريبيًا للعرض فقط:
 
 ```rust
 mod step_up {
     use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
-    pub trait TrustTier: sealed::Sealed {}
-    macro_rules! tier {
-        ($($t:ident),*) => { $(
-            pub struct $t(());
-            impl sealed::Sealed for $t {}
-            impl TrustTier for $t {}
-        )* };
+    pub trait Tier: sealed::Sealed {}
+    pub trait PrimaryVerifier: sealed::Sealed { fn expected(&self) -> &[u8]; }
+    pub trait StepUpVerifier: sealed::Sealed { fn expected(&self) -> &[u8]; }
+    pub struct Guest(());
+    pub struct Primary(());
+    pub struct StepUp(());
+    pub struct PwdCheck<'a>(pub &'a str);
+    pub struct OtpCheck<'a>(pub &'a str);
+    impl sealed::Sealed for Guest {}
+    impl Tier for Guest {}
+    impl sealed::Sealed for Primary {}
+    impl Tier for Primary {}
+    impl sealed::Sealed for StepUp {}
+    impl Tier for StepUp {}
+    impl sealed::Sealed for PwdCheck<'_> {}
+    impl sealed::Sealed for OtpCheck<'_> {}
+    impl PrimaryVerifier for PwdCheck<'_> { fn expected(&self) -> &[u8] { self.0.as_bytes() } }
+    impl StepUpVerifier for OtpCheck<'_> { fn expected(&self) -> &[u8] { self.0.as_bytes() } }
+    pub struct Session<T: Tier> { tok: String, _t: PhantomData<fn() -> T> }
+    fn eq_ct(a: &[u8], b: &[u8]) -> bool {
+        let d = a.iter().zip(b).fold(0u8, |c, (&x, &y)| c | std::hint::black_box(x ^ y));
+        !a.is_empty() && a.len() == b.len() && std::hint::black_box(d) == 0
     }
-    tier!(Guest, Primary, StepUp);
-    pub struct Session<T: TrustTier> { token: String, _tier: PhantomData<fn() -> T> }
     impl Session<Guest> {
-        pub fn start(tok: &str) -> Result<Self, &'static str> {
-            if tok.trim().is_empty() { return Err("empty session id"); }
-            Ok(Self { token: tok.into(), _tier: PhantomData })
-        }
-        pub fn pass_primary(self, ok: bool, rot: impl FnOnce() -> String)
-            -> Result<Session<Primary>, &'static str> {
-            if !ok { return Err("bad primary"); }
-            Ok(Session { token: rot(), _tier: PhantomData })
+        pub fn start(tok: &str) -> Self { Self { tok: tok.into(), _t: PhantomData } }
+        pub fn verify_primary(self, p: &str, v: &impl PrimaryVerifier, r: fn() -> String)
+            -> Option<Session<Primary>> {
+            eq_ct(v.expected(), p.as_bytes()).then(|| Session { tok: r(), _t: PhantomData })
         }
     }
     impl Session<Primary> {
-        pub fn elevate(self, ok: bool, rot: impl FnOnce() -> String)
-            -> Result<Session<StepUp>, &'static str> {
-            if !ok { return Err("bad mfa"); }
-            Ok(Session { token: rot(), _tier: PhantomData })
+        pub fn verify_step_up(self, c: &str, v: &impl StepUpVerifier, r: fn() -> String)
+            -> Option<Session<StepUp>> {
+            eq_ct(v.expected(), c.as_bytes()).then(|| Session { tok: r(), _t: PhantomData })
         }
     }
-    impl<T: TrustTier> Session<T> {
-        pub fn token_len(&self) -> usize { self.token.len() }
-        pub fn differs_from(&self, other: &str) -> bool { self.token != other }
-    }
+    impl<T: Tier> Session<T> { pub fn differs_from(&self, old: &str) -> bool { self.tok != old } }
 }
-let initial = "sess-pre-auth-01";
-// مولّد تجريبي للعرض فقط؛ الإنتاج يستخدم getrandom::fill (256-bit CSPRNG)
-let p = step_up::Session::start(initial).unwrap().pass_primary(true, || "s-pri-02".into()).unwrap();
-let su = p.elevate(true, || "s-stepup-03".into()).unwrap();
-assert!(su.differs_from(initial) && su.differs_from("s-pri-02"));
-assert_eq!(size_of::<step_up::StepUp>(), 0);
-println!("dual rotation enforced (len={}, zst=true)", su.token_len());
-// dual rotation enforced (len=11, zst=true)
+use step_up::{OtpCheck, PwdCheck, Session};
+let p = Session::start("pre-01").verify_primary("pw", &PwdCheck("pw"), || "s2".into()).unwrap();
+let su = p.verify_step_up("482910", &OtpCheck("482910"), || "s3".into()).unwrap();
+assert!(su.differs_from("pre-01") && su.differs_from("s2"));
 ```
 
-لاحظ أننا لم نطبع قيمة المعرّف الخام في `println!` التزامًا بقاعدة حجب الأسرار، وأن أنواع الحالات الثلاثة تستهلك `0` بايت من الذاكرة.
+لاحظ أننا لم نطبع قيمة المعرّف الخام في `println!`، ولا توجد أي دالة تقبل `bool` خامًا لترقية الجلسة، ولا يمكن لأي وحدة خارجية تزوير مدقّق `PrimaryVerifier` أو `StepUpVerifier`.
 
 ### خطأ قريب (`Near-Miss`): تمرير جلسة `Primary` إلى مسار يشترط `StepUp`
 
@@ -302,13 +345,13 @@ perform_privileged_action(&step1); // E0308: expected `&ElevatedSession<StepUp>`
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا يتفوّق `Typestate` على حقل `mfa_verified: bool`؟** لأن `bool` يُفحص وقت التشغيل فقط ويسهل نسيانه في مسار جديد، بينما `Session<StepUp>` يجبر المترجم على التحقق من اكتمال `MFA` في كل نقطة استدعاء بصفر كلفة تشغيلية.
+- **لماذا تتفوّق المدقّقات المختومة + `Typestate` على حقل `mfa_verified: bool`؟** لأن `bool` يُفحص وقت التشغيل فقط ويسهل تمرير `true` خطأً، بينما `Session<StepUp>` مع `StepUpVerifier: sealed::Sealed` يجبر المترجم على التحقق الفعلي من `MFA` في كل نقطة استدعاء بصفر كلفة تشغيلية.
 - **أين يتوقف `Typestate`؟** عند حدود الشبكة (`HTTP`): يجب أن يبني مستخرج `Axum` (`FromRequestParts`) النوع `Session<StepUp>` **حصرًا** بعد التحقق من الجلسة في المخزن الخادمي، مع إبقاء حقول الهيكل خاصة (`private`).
 
 ## خطأ شائع
 
-- **الخطأ:** الاكتفاء بتقييد معدل المحاولات بناءً على عنوان `IP` فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية `OTP`، أو ترك معرّف الجلسة كما هو بعد تسجيل الدخول دون تدوير.
-- **التصحيح:** طبّق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق** من الوكيل العكسي)، ودوّر معرّف الجلسة بـ `256-bit CSPRNG` عند كل انتقال امتياز مع إبطال الجلسات خادميًا عند تغيير كلمة المرور.
+- **الخطأ:** الاكتفاء بتقييد معدل المحاولات بناءً على عنوان `IP` فقط (أو ترويسة `X-Forwarded-For` القابلة للتزوير) لحماية `OTP`، أو كشف دالة ترقية تقبل `bool` خامًا (`elevate(true)`).
+- **التصحيح:** طبّق تقييد معدل مزدوجًا (**لكل حساب مستهدَف** يُبطل الرمز بعد 5 أخطاء + **لكل IP حقيقي موثوق**)، واجعل كل ترقية جلسة تمرّ بمدقّق مختوم وتدوير معرّف بـ `256-bit CSPRNG`.
 
 ## توقّع النتيجة
 
@@ -404,7 +447,7 @@ println!("OtpGuard verified");
 
 ---
 
-- اجعل مراحل المصادقة وترقية `MFA` **أنواعًا مختومة بـ `Typestate`** (`mod sealed` + `PhantomData<fn() -> Tier>`)، ودوّر معرّف الجلسة بـ `256-bit CSPRNG` عند كل انتقال (`OWASP ASVS V3.2.1`) دون طباعة أي سرّ خام في السجلات.
+- اجعل مراحل المصادقة وترقية `MFA` **أنواعًا مختومة بـ `Typestate`** مع مدقّقات مختومة (`mod sealed`) وتدوير معرّف الجلسة بـ `256-bit CSPRNG` عند كل انتقال (`OWASP ASVS V3.2.1`) دون طباعة أي سرّ خام.
 - ثبّت خوارزمية ومفاتيح `JWT` على الخادم، واربط `SAML IdP` بنطاق المستأجر وشهادته، وافرض `PKCE (S256)` والمطابقة الحرفية التامة لـ `redirect_uri`.
 - طبّع معرّفات الهوية بـ `CanonicalSubjectId` لمنع `Pre-Hijacking`، واحمِ رموز `OTP` بمقارنة ثابتة الزمن (`subtle::ConstantTimeEq`) وقفل صارم لكل حساب وإبطال فوري بعد أول استخدام.
 

@@ -2,15 +2,51 @@
 
 أقوى طبقة مصادقة (`Passkeys` و`MFA`) تسقط بالكامل إذا تركت بابًا خلفيًا ضعيفًا في **استرداد الحساب (`Account Recovery`)** أو **الروابط السحرية (`Magic Links`)** أو **خلط غرض الرموز (`Token Purpose Confusion`)** أو **هوية آلة-لآلة (`M2M` — Machine-to-Machine)**؛ فالمهاجم يستهدف دائمًا أضعف مسار بديل يصل إلى الجلسة.
 
-**خريطة الدرس:** خادم `Axum` عامل لتأكيد الاسترداد على خطوتين (`GET` ثم `POST`) ← فصل أغراض الرموز بـ `ActionTicket<K>` وقت الترجمة ← إبطال التذكرة السابقة عند إعادة الإصدار (`Supersede`) ← استهلاك `MfaReset` ورفع `epoch` الجلسة ← ثغرات الاسترداد والروابط السحرية (`Host` و`CVE-2026-55075`) ← ملحق التحصين المتقدّم للهوية المؤسسية و`M2M`.
+**خريطة الدرس:** هجوم استهلاك رابط الاسترداد على `GET` وإغلاقه بخطوتين في `Axum` ← فصل أغراض الرموز بـ `ActionTicket<K>` وقت الترجمة ← إبطال التذكرة السابقة عند إعادة الإصدار (`Supersede`) ← استهلاك `MfaReset` ورفع `epoch` الجلسة ← ثغرات الاسترداد والروابط السحرية (`Host` و`CVE-2026-55075`) ← ملحق التحصين المتقدّم للهوية المؤسسية و`M2M`.
 
 - **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية:** راجع `ScopedToken<S>` و`RecoveryService` ([`recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs)) و`RememberMeStore` ([`remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs)) و`OAuthMixUpGuard` ([`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs)).
 - **المختبر والأسرار:** راجع [`secret-primitives`](../examples/secret-primitives/src/lib.rs)، وطبّق تمارين المختبر في [`scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs) و[`session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
 
-## خادمك الأول لاسترداد الحساب بخطوتين في `Axum`
+## 0. الهجوم أولًا: حرق رمز الاسترداد عبر `GET` وإغلاقه بخطوتين في `Axum`
 
-بوابات أمن البريد الإلكتروني (مثل Microsoft Safe Links وProofpoint) تزور الروابط داخل الرسائل تلقائيًا بطلب `GET` لفحصها. إذا استهلك الخادم رمز الاسترداد على `GET`، أحرق الماسح الرابط قبل وصول المستخدم! لذلك يعرض `GET /recover` نموذج تأكيد فقط، بينما يستهلك `POST /recover` الرمز ذرّيًا مرة واحدة:
+### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
+
+بوابات أمن البريد (مثل Microsoft Safe Links) ووكلاء المعاينة يزورون كل رابط في الرسالة بطلب `GET` تلقائيًا، كما تُسجَّل معاملات `GET` في سجلات الوكيل العكسي (`Access Logs`). الخادم المصاب التالي يستهلك رمز الاسترداد مباشرةً عند طلب `GET /recover/{token}`:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
+use std::{collections::HashSet, sync::{Arc, Mutex}};
+use axum::{extract::{Path, State}, http::StatusCode, routing::get, Router};
+
+async fn bad_recover(
+    State(t): State<Arc<Mutex<HashSet<String>>>>, Path(tok): Path<String>,
+) -> StatusCode {
+    if t.lock().unwrap_or_else(|e| e.into_inner()).remove(&tok) { StatusCode::OK }
+    else { StatusCode::UNAUTHORIZED } // ثغرة: GET يستهلك الرمز ويسرّبه في السجلات!
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let st = Arc::new(Mutex::new(HashSet::from(["rec-7f3a".to_string()])));
+    let app = Router::new().route("/recover/{tok}", get(bad_recover)).with_state(st);
+    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
+}
+```
+
+### الخطوة 2 — الاستغلال / الأعطال الفعلية (`curl`)
+
+بمجرد أن يزور ماسح البريد أو رابط مُسبق التحميل المسار بطلب `GET`، يُستهلك الرمز فورًا بـ `200 OK` ويُسجَّل الرمز الخام في السجلات، فيفقد المستخدم الحقيقي رابط الاسترداد:
+
+```bash
+# ماسح البريد يزور الرابط تلقائيًا بطلب GET فيستهلك الرمز ويُتلفه!
+curl -i http://127.0.0.1:3000/recover/rec-7f3a
+# HTTP/1.1 200 OK
+```
+
+### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
+
+القاعدة الذهبية في `HTTP` هي أن طلبات **`GET` آمنة ولا تغيّر حالة الخادم أبدًا**. لذلك نقسم الاسترداد إلى خطوتين: `GET /recover` يعرض صفحة التأكيد فقط دون استهلاك أي رمز، و`POST /recover` يقرأ الرمز من ترويسة/جسم الطلب ويستهلكه ذرّيًا لمرة واحدة:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -33,19 +69,18 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-إليك الطلبات والاستجابات الفعلية عند اختبار الخادم عبر `curl`:
+### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
+
+الآن لا يستهلك `GET` شيئًا (و`GET /recover/rec-7f3a` مرفوض بـ `404`)، بينما يستهلك `POST` الرمز مرةً واحدة ويرفض أي إعادة استخدام بـ `401 Unauthorized`:
 
 ```bash
-# 1) فحص بوابة البريد بطلب GET (لا يستهلك الرمز أبدًا):
-curl -i http://127.0.0.1:3000/recover
-# HTTP/1.1 200 OK
-# confirm recovery via POST /recover
+# 1) محاولة استهلاك الرابط عبر GET /recover/rec-7f3a -> مرفوضة!
+curl -i http://127.0.0.1:3000/recover/rec-7f3a
+# HTTP/1.1 404 Not Found
 
-# 2) تأكيد المستخدم عبر POST (يستهلك الرمز لمرة واحدة ويُبطل الجلسات):
+# 2) تأكيد المستخدم عبر POST يستهلك الرمز مرة واحدة ثم يرفض الإعادة:
 curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
 # HTTP/1.1 200 OK
-
-# 3) محاولة إعادة استخدام الرمز نفسه:
 curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
 # HTTP/1.1 401 Unauthorized
 ```
@@ -58,7 +93,7 @@ curl -i -X POST -H "x-recovery-token: rec-7f3a" http://127.0.0.1:3000/recover
 
 عندما يخزّن الخادم رمز قبول الدعوة ورمز إعادة تعيين `MFA` كسلاسل نصية متشابهة (`String`) في الجدول نفسه، يستطيع المهاجم تمرير رمز الدعوة إلى نقطة نهاية إعادة تعيين `MFA` لتعطيل حماية الضحية.
 
-لإغلاق هذه الثغرة وقت الترجمة، نعرّف **`ActionTicket<K: TicketKind>`** داخل وحدة مغلقة `mod ticket_auth` بسمة مختومة (`mod sealed`)، ونوعي غرض صفريي الحجم بحقل خاص `()` (`InviteAccept(())` و`MfaReset(())`)، مع **`PhantomData<fn() -> K>`** لربط نوع الغرض بالهيكل دون ملكية:
+لإغلاق هذه الثغرة وقت الترجمة، نعرّف **`ActionTicket<K: TicketKind>`** داخل وحدة مغلقة `mod ticket_auth` بسمة مختومة (`mod sealed` كما تعلّمنا في [الدرس 6.1](01-authentication-identity-and-ato.md))، ونوعي غرض صفريي الحجم بحقل خاص `()` (`InviteAccept(())` و`MfaReset(())`)، مع **`PhantomData<fn() -> K>`** لربط نوع الغرض بالهيكل دون ملكية:
 
 ```rust
 mod ticket_auth {
@@ -206,7 +241,7 @@ println!("session epoch bumped to {}", epoch[&7]);
 
 - **تسميم ترويسة `Host` (`Host Header Poisoning`):** بناء رابط الاسترداد من ترويسة `Host` أو `X-Forwarded-Host` يسمح للمهاجم بإرسال `Host: attacker.example` فتصل تذكرة الضحية إلى خادمه. **الدفاع:** ابنِ الروابط حصرًا من ثابت إعدادات (`CANONICAL_PUBLIC_ORIGIN`) وتجاهل الترويسة.
 - **عمر الرمز وتخزينه:** ولّد الرمز بـ `256-bit CSPRNG`، خزّن تجزئة `SHA-256` فقط لا النص الخام، وقيّده بمهلة قصيرة (`10–15` دقيقة).
-- **خطأ تفسير `email_verified` (`CVE-2026-55075`):** إذا وصل الحقل `"false"` كسلسلة نصية إلى محلّل متساهل (`truthy`)، يُقيَّم كـ `true`! في Rust نستخدم تنميطًا صارمًا (`email_verified: bool` في `serde`) يرفض أي سلسلة نصية.
+- **قبول `email_verified` المفقود أو غير المنطقي مع الربط بالبريد (`CVE-2026-55075`):** تنشأ الثغرة حين يَقبل الخادم ادعاء `email_verified` **الغائب (`None`) أو غير المنطقي** (مثل سلسلة نصية) كبريد موثَّق، ثم **يربط الحساب بالبريد الإلكتروني** تلقائيًا! **الدفاع:** اشترط `email_verified == Some(true)` صراحةً كـ `bool` واربط الحسابات بثنائية `(iss, sub)` لا بالبريد.
 - **سباق تبديل البريد واختطاف الدعوات (`Invite Hijacking`):** اربط رمز الدعوة تشفيريًا بـ `CanonicalSubjectId` و`tenant_id` والدور، واشترط إثبات ملكية البريد داخل معاملة مقفلة (`SELECT ... FOR UPDATE`).
 
 ---
@@ -218,12 +253,12 @@ println!("session epoch bumped to {}", epoch[&7]);
 
 ## خطأ شائع
 
-> **الخطأ:** تخزين رمز `Remember-Me` أو `API Key` كنص خام في قاعدة البيانات والبحث عنه بالمساواة النصية في SQL، أو ربط حسابات `OIDC` بالبريد الإلكتروني بدل الثنائية `(iss, sub)`.
+> **الخطأ:** تخزين رمز `Remember-Me` أو `API Key` كنص خام في قاعدة البيانات والبحث عنه بالمساواة النصية في SQL، أو ربط حسابات `OIDC` بالبريد الإلكتروني مع قبول `email_verified` الغائب أو غير المنطقي.
 > **التصحيح:** استخدم نمط **`Selector + Hashed Validator`** مع مقارنة ثابتة الزمن وكشف السرقة لـ `Remember-Me`، وخزّن مفاتيح API ببصمة `HMAC-SHA256(pepper, PAE(...))`، واربط الهويات بثنائية `(iss, sub)`.
 
 ## توقّع النتيجة
 
-ماذا يطبع البرنامج التالي عند تمرير `email_verified` كسلسلة `"false"` (كما في `CVE-2026-55075`) إلى محلّل متساهل (`truthy`) مقابل محلّل صارم يقبل `bool` فقط؟
+قبل قراءة المثال، تذكّر أن معامل **مدة الحياة `'a`** في `enum JsonVal<'a>` يخبر المترجم أن أي مرجع نصي `&'a str` داخل القيمة لا يعيش أطول من النص الأصلي المستعار. ماذا يطبع البرنامج التالي عند غياب ادعاء `email_verified` (`None`) أو وروده بقيمة غير منطقية (`"false"`) كما في **`CVE-2026-55075`**؟
 
 ```rust
 enum JsonVal<'a> {
@@ -231,38 +266,41 @@ enum JsonVal<'a> {
     Str(&'a str),
 }
 
-fn is_verified_naive(val: &JsonVal<'_>) -> bool {
-    match val {
-        JsonVal::Bool(b) => *b,
-        JsonVal::Str(s) => !s.is_empty(), // تقييم متساهل: أي سلسلة غير فارغة = true!
-    }
+// خلل CVE-2026-55075: قبول الغياب أو القيمة غير المنطقية كبريد موثَّق قبل الربط بالبريد!
+fn allow_link_buggy(claim: Option<&JsonVal<'_>>) -> bool {
+    !matches!(claim, Some(JsonVal::Bool(false)))
 }
 
-fn is_verified_strict(val: &JsonVal<'_>) -> bool {
-    matches!(val, JsonVal::Bool(true))
+// الدفاع: قبول Some(JsonVal::Bool(true)) فقط (فشل مغلق للغياب ولأي نوع غير منطقي)
+fn allow_link_strict(claim: Option<&JsonVal<'_>>) -> bool {
+    matches!(claim, Some(JsonVal::Bool(true)))
 }
 
-let str_false = JsonVal::Str("false");
-let bool_true = JsonVal::Bool(true);
+let missing: Option<JsonVal<'_>> = None;
+let non_bool = Some(JsonVal::Str("false"));
+let verified = Some(JsonVal::Bool(true));
+assert!(matches!(non_bool, Some(JsonVal::Str("false"))));
 println!(
-    "str_false: naive={} strict={} | bool_true: strict={}",
-    is_verified_naive(&str_false),
-    is_verified_strict(&str_false),
-    is_verified_strict(&bool_true),
+    "missing: buggy={} strict={} | non_bool: buggy={} strict={} | ok: strict={}",
+    allow_link_buggy(missing.as_ref()),
+    allow_link_strict(missing.as_ref()),
+    allow_link_buggy(non_bool.as_ref()),
+    allow_link_strict(non_bool.as_ref()),
+    allow_link_strict(verified.as_ref()),
 );
 ```
 
 <details><summary>تحقق من توقعك</summary>
 
-سيطبع **`str_false: naive=true strict=false | bool_true: strict=true`**؛ لأن السلسلة `"false"` غير فارغة فتُعامل كـ `true` في التحليل المتساهل، بينما يرفض `matches!(val, JsonVal::Bool(true))` أي تمثيل نصي ويغلق الثغرة جذريًا.
+سيطبع **`missing: buggy=true strict=false | non_bool: buggy=true strict=false | ok: strict=true`**؛ لأن الفحص السلبي (`!= false`) يقبل غياب `email_verified` (`None`) وأي قيمة غير منطقية كأنها موثَّقة، ومع ربط الحساب بالبريد الإلكتروني يستولي المهاجم على حساب الضحية فورًا! الفحص الصارم `matches!(claim, Some(JsonVal::Bool(true)))` يفشل مغلقًا في كلتا الحالتين.
 </details>
 
 ## تحدي
 
 ابنِ هيكل `DeviceTokenVault` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
-1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:` (`0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E`).
-2. يرفض في `register_device` أي مكون مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
-3. في `rotate_or_revoke`: يتحقق أولًا من صلاحية `selector` و`validator` و`next_validator` عبر `ok_part`، ويرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
+1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:` (`0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E` — فيرفض المسافة، `"`، `,`، `:`، `;`، `\`، أحرف التحكم، وغير ASCII).
+2. يرفض في `register_device` أي مكون فارغ أو مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
+3. في `rotate_or_revoke`: يتحقق أولًا من صلاحية `selector` و`validator` و`next_validator` عبر `ok_part` (بما يشمل رفض `next_validator` الفارغ `""`)، ويرفض التدوير الذاتي (`ValidatorReused`) إذا طابق `next_validator` البصمة الحالية، ويدوّر البصمة عند النجاح، وعند فشل `validator` مع وجود `selector` يُبطل **جميع** جلسات المستخدم ويُعيد `TheftDetected(user_id)`.
 
 <details><summary>الحل المقترح</summary>
 
@@ -304,14 +342,14 @@ impl DeviceTokenVault {
     }
 }
 let mut v = DeviceTokenVault::new();
-assert!(v.register_device(42, "bad:sel", "v1").is_err());
-assert!(v.register_device(42, "s1", "b v").is_err() && v.register_device(42, "s1", "v1").is_ok());
-assert_eq!(v.rotate_or_revoke("s1", "v1", "bad;next"), RotateResult::Invalid);
+for bad in ["", "a b", "a\"b", "a,b", "a:b", "a;b", "a\\b", "a\nb", "a\x7fb", "عربي"] {
+    assert!(v.register_device(42, bad, "v1").is_err() && v.register_device(42, "s", bad).is_err());
+}
+assert!(v.register_device(42, "s1", "v1").is_ok());
+assert_eq!(v.rotate_or_revoke("s1", "v1", ""), RotateResult::Invalid);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
 assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
-println!("DeviceTokenVault verified");
-// DeviceTokenVault verified
 ```
 
 </details>
@@ -341,7 +379,7 @@ println!("DeviceTokenVault verified");
 ---
 
 - افصل نطاق رموز الاسترداد بالأنواع (`ActionTicket<K>`) مع إبطال التذكرة السابقة عند إعادة الإصدار، وابنِ الروابط من أصل ثابت (`CANONICAL_PUBLIC_ORIGIN`)، وأبطل كل الجلسات برفع `epoch` عند تغيير كلمة المرور أو `MFA`.
-- استخدم تأكيدًا ثنائي الخطوات (`GET` للعرض ثم `POST` للاستهلاك) للروابط السحرية، وتنميطًا صارمًا لـ `email_verified: bool` ضد `CVE-2026-55075`.
+- استخدم تأكيدًا ثنائي الخطوات (`GET` للعرض ثم `POST` للاستهلاك) للروابط السحرية، واشترط `email_verified == Some(true)` الصريح مع الربط بـ `(iss, sub)` ضد `CVE-2026-55075`.
 - اربط الهويات المؤسسية بثنائية `(iss, sub)` مع `DPoP`/`mTLS` و`RFC 9207` و`Remember-Me` بقائمة سماح `cookie-octet` وكشف السرقة وتدقيق ثنائي الفاعل لانتحال المدير.
 
 **المصادر:** [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)، [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/)، [RFC 6265 — HTTP State Management Mechanism](https://datatracker.ietf.org/doc/html/rfc6265)، [RFC 8693 — OAuth 2.0 Token Exchange](https://datatracker.ietf.org/doc/html/rfc8693)، [RFC 8705 — OAuth 2.0 Mutual-TLS](https://datatracker.ietf.org/doc/html/rfc8705)، [RFC 9207 — OAuth 2.0 Authorization Server Issuer Identification](https://datatracker.ietf.org/doc/html/rfc9207)، [RFC 9449 — OAuth 2.0 Demonstrating Proof of Possession (DPoP)](https://datatracker.ietf.org/doc/html/rfc9449)، [CWE Top 25](https://cwe.mitre.org/top25/) | **السابق:** [6.1ب المصادقة الحديثة والتحصين ضد استهداف كلمات المرور و`MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) | **التالي:** [6.2 التفويض والتحكم بالوصول وتسريب البيانات (`BAC`, `IDOR`, `BOLA` & Data Exposure)](02-authorization-idor-and-data-exposure.md) | **الدليل:** [دليل المستوى](./README.md)
