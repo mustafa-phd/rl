@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use syn::{Attribute, BinOp, Block, Expr, ImplItem, Item, Path, Stmt, TraitItem, UseTree};
 
 use super::{SecurityAuditFinding, impl_is_from_request_parts, last_type_ident, visit_impls};
-use crate::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
-use crate::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
+use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_block_prunable};
+use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
 
 // ---------------------------------------------------------------------------
 // 2. Constant-time helper guardrails

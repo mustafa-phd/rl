@@ -12,8 +12,8 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::{AttrStyle, Attribute, Block, Fields, ImplItem, Item, Stmt, TraitItem};
 
-use crate::ast::ParsedSource;
-use crate::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
+use ex_guard_kit::ast::ParsedSource;
+use ex_guard_kit::ast::walker::{AstEvent, WalkAction, walk_expr_prunable};
 
 /// يستخرج [`SymbolIndex`] حتميًا من [`ParsedSource`] دون إعادة تحليل الملف.
 #[must_use]

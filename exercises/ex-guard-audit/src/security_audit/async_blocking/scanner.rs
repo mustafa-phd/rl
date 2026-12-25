@@ -278,7 +278,7 @@ pub(super) fn type_is_option(ty: &Type, aliases: &HashMap<String, Vec<String>>) 
             let ident = seg.ident.to_string();
             let is_option = ident == "Option"
                 || (tp.path.segments.len() == 1
-                    && crate::ast::alias_resolves_to(&ident, "Option", aliases));
+                    && ex_guard_kit::ast::alias_resolves_to(&ident, "Option", aliases));
             is_option && matches!(seg.arguments, PathArguments::AngleBracketed(_))
         }),
         _ => false,
@@ -303,8 +303,8 @@ pub(super) fn find_unwrap_or_default_line_in_block(block: &Block) -> Option<usiz
 #[must_use]
 pub fn audit_typestate_builder_option(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut option_builders: HashMap<String, usize> = HashMap::new();
-    let opts = crate::ast::ItemWalkOptions::default().with_fn_blocks(true);
-    crate::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| {
+    let opts = ex_guard_kit::ast::ItemWalkOptions::default().with_fn_blocks(true);
+    ex_guard_kit::ast::walk_expanded_items(parsed, opts, &mut |item, ctx| {
         if let Item::Struct(st) = item {
             let name = st.ident.to_string();
             let has_type_param = st

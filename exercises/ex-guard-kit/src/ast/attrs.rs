@@ -138,7 +138,7 @@ pub(crate) fn attrs_have_derive_with_aliases(
     attrs_have_derive_with_aliases_polarity(attrs, trait_name, aliases, CfgPolarity::MustHold)
 }
 
-pub(crate) fn attrs_may_have_derive_with_aliases(
+pub fn attrs_may_have_derive_with_aliases(
     attrs: &[Attribute],
     trait_name: &str,
     aliases: &HashMap<String, Vec<String>>,

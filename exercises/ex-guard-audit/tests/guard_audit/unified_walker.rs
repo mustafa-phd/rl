@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ex_guard_kit::{
+use ex_guard_audit::{
     ParsedSource, audit_auth_extractor_encapsulation, audit_constant_time_helpers,
     audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
     audit_provenance_structs, audit_session_auth_drift, audit_token_issuer_secret, audit_typestate,

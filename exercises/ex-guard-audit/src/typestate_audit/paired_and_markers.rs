@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use syn::{Fields, GenericArgument, ImplItem, Item, PathArguments, ReturnType, Type, Visibility};
 
-use crate::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
+use ex_guard_kit::ast::{ItemWalkOptions, ParsedSource, alias_resolves_to, walk_expanded_items};
 
 use super::{CrateTypestateContext, TypestateAuditFinding, TypestateAuditKind, simple_type_ident};
 

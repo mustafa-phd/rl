@@ -14,9 +14,9 @@ mod shadowing;
 mod validator;
 
 pub(crate) use normalizer::{normalize_block_cfg, normalize_file_cfg};
-pub(crate) use validator::{
-    attrs_is_false_in_prod, attrs_is_test_only, validate_file_cfg, visit_prod_items,
-};
+pub(in crate::ast) use shadowing::item_attrs;
+pub(crate) use validator::validate_file_cfg;
+pub use validator::{attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
 
 use proc_macro2::TokenStream;
 use syn::parse::{ParseStream, Parser};

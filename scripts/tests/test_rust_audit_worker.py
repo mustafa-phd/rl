@@ -356,6 +356,42 @@ class RustAuditWorkerTests(unittest.TestCase):
         finally:
             worker.close()
 
+    def test_freshness_tracks_both_ex_guard_kit_and_ex_guard_audit(self) -> None:
+        """`_is_ex_guard_audit_fresh` invalidates when either `ex-guard-kit` or `ex-guard-audit` changes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ex_dir = pathlib.Path(tmp) / "exercises"
+            kit_src = ex_dir / "ex-guard-kit" / "src"
+            audit_src = ex_dir / "ex-guard-audit" / "src"
+            kit_src.mkdir(parents=True)
+            audit_src.mkdir(parents=True)
+
+            ws_toml = ex_dir / "Cargo.toml"
+            kit_toml = ex_dir / "ex-guard-kit" / "Cargo.toml"
+            audit_toml = ex_dir / "ex-guard-audit" / "Cargo.toml"
+            kit_lib = kit_src / "lib.rs"
+            audit_lib = audit_src / "lib.rs"
+            bin_path = ex_dir / "target" / "release" / "ex-guard-audit"
+            bin_path.parent.mkdir(parents=True)
+
+            for p in (ws_toml, kit_toml, audit_toml, kit_lib, audit_lib, bin_path):
+                p.write_text("", encoding="utf-8")
+
+            base_ts = 1_700_000_000.0
+            for p in (ws_toml, kit_toml, audit_toml, kit_lib, audit_lib):
+                os.utime(p, (base_ts, base_ts))
+            os.utime(bin_path, (base_ts + 10.0, base_ts + 10.0))
+            self.assertTrue(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
+
+            # Newer file in ex-guard-audit invalidates binary
+            os.utime(audit_lib, (base_ts + 20.0, base_ts + 20.0))
+            self.assertFalse(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
+
+            # Reset audit_lib; newer file in ex-guard-kit also invalidates binary
+            os.utime(audit_lib, (base_ts, base_ts))
+            self.assertTrue(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
+            os.utime(kit_lib, (base_ts + 20.0, base_ts + 20.0))
+            self.assertFalse(rust_audit._is_ex_guard_audit_fresh(bin_path, ex_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

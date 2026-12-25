@@ -1,7 +1,7 @@
 //! تنسيق مخرجات JSON الحتمية لـ `symbol_index` داخل `ex_guard_audit`.
 
-use ex_guard_kit::SymbolIndex;
-use ex_guard_kit::json_mini::push_json_str;
+use ex_guard_audit::SymbolIndex;
+use ex_guard_audit::json_mini::push_json_str;
 
 use super::render::push_str_array;
 

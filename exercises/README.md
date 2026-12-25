@@ -1,6 +1,6 @@
 # مختبرات البداية العملية (`exercises/`)
 
-مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(14 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، مع حزمة الماكروز الإجرائية المساعدة **`ex-03-errors-and-macros/ex-03-proc-macro`** وحزمة **`ex-guard-kit`**.
+مساحة عمل **Cargo Workspace** بأسلوب **Rustlings** (**Rust 2024**، **`rustc 1.100.1+`**) تضمّ **(15 حزمة)**: 12 مختبرًا بصفر تبعيات خارجية وقت التشغيل (`[dependencies]` فارغ)، مع حزمة الماكروز الإجرائية المساعدة **`ex-03-errors-and-macros/ex-03-proc-macro`** وحزمتَي **`ex-guard-kit`** و**`ex-guard-audit`**.
 
 تعتمد المختبرات في `[dev-dependencies]` فقط على `ex-guard-kit` (`proc-macro2`/`quote`/`syn`) و`rl-test-utils`، مع `loom = "0.7"` اختياريًا تحت `cfg(loom)` في `ex-04-atomics`: كل مختبر يُترجم بنظافة، وتفشل اختباراته عمدًا حتى تُصلحه بنفسك.
 
@@ -9,7 +9,7 @@
 1. **اختر مختبرًا واحدًا** من الجدول أدناه واقرأ توثيق `src/lib.rs` و`src/milestone.rs` والوحدات الإضافية في `src/*.rs`:
    - **تغطية `src/milestone.rs`:** موجودة في جميع مختبرات المستويات الـ 12 (`ex-01-ownership`، `ex-02-typestate`، `ex-03-errors-and-macros`، `ex-04-atomics`، `ex-05-web-db`، `ex-06-web-security`، `ex-07-unsafe-ffi`، `ex-08-perf-swar`، `ex-09-constant-time`، `ex-10-nostd-mmio`، `ex-11-hardening`، `ex-12-invariants`).
    - **مظاريف التدريبات (`tests/drills.rs`):** `ex-01-ownership/tests/drills.rs`، `ex-02-typestate/tests/drills.rs`، `ex-03-errors-and-macros/tests/drills.rs`، `ex-04-atomics/tests/drills.rs`، `ex-06-web-security/tests/drills.rs`، `ex-07-unsafe-ffi/tests/drills.rs`، `ex-08-perf-swar/tests/drills.rs`، `ex-09-constant-time/tests/drills.rs`، `ex-10-nostd-mmio/tests/drills.rs`، `ex-11-hardening/tests/drills.rs`، و`ex-12-invariants/tests/drills.rs`.
-   - **اختبارات التكامل الأخرى:** `ex-03-errors-and-macros/tests/semver_boundary.rs`، `ex-03-errors-and-macros/tests/ui_diagnostics.rs`، `ex-05-web-db/tests/drill_harness.rs`، `ex-09-constant-time/tests/tlv_differential.rs`، `ex-11-hardening/tests/hardening_structural.rs`، والاختبارات الذاتية `ex-guard-kit/tests/guard_kit_tests.rs`.
+   - **اختبارات التكامل الأخرى:** `ex-03-errors-and-macros/tests/semver_boundary.rs`، `ex-03-errors-and-macros/tests/ui_diagnostics.rs`، `ex-05-web-db/tests/drill_harness.rs`، `ex-09-constant-time/tests/tlv_differential.rs`، `ex-11-hardening/tests/hardening_structural.rs`، والاختبارات الذاتية `ex-guard-kit/tests/guard_kit_tests.rs` و`ex-guard-audit/tests/guard_audit_tests.rs`.
 2. **شغّل اختباراته أولًا** لترى سبب الفشل الدقيق.
 3. **أصلح الدوال أو الثوابت المطلوبة** دون تعديل تأكيدات الاختبارات (`assert*!`).
 4. **تحقّق من الحل** عبر `cargo test` ثم `cargo clippy` للتأكد من خلوّ الكود من التحذيرات.
@@ -58,7 +58,7 @@ cargo test --manifest-path exercises/Cargo.toml --workspace --no-run
 | **`ex-11-hardening`** | المستوى 11 | الهندسة العكسية وبصمات ABI، تحصين الذاكرة ونظافة المفاتيح، عزل Linux (`Cgroups v2`/`seccomp`)، وإثبات `SLSA` مع `traceparent` (22 اختبارًا: 15 وحدة و7 تكامل، تشمل 5 `drills/` و`milestone`) | `rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، `traceparent`، 5 ملفات في `drills/`، وتحدي `milestone::HardenedReleaseGate` | `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening` |
 | **`ex-12-invariants`** | المستوى 12 | الاختبار الخصائصي، الحساب المحدود، العقود، الثوابت المحروسة و`Sealed Typestate`، ونواة التخرج (16 تمرينًا تشمل 4 `drills/` و`milestone`) | `rle_encode`/`rle_decode`، `normalize_spaces`، `safe_midpoint`، `clamp_u32`، `binary_search_sorted`، `BoundedIndex<N>`/`PositiveBalance`/`ValidRange`، `SealedTx<S>`، `RingQueue`/`parse_frame_header`، 4 `drills/`، وتحدي `milestone` (`Ledger`/`DrainQueue`) | `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants` |
 
-## كيف تعمل حراسة العقود والتدقيق (`ex-guard-kit`)؟
+## كيف تعمل حراسة العقود والتدقيق (`ex-guard-kit` و`ex-guard-audit`)؟
 
 عندما تشغّل اختبارات أي مختبر، لا يكتفي سائق الاختبار بفحص المخرجات؛ بل يتحقّق أيضًا من أن حلّك يلتزم بالبنية الهندسية المطلوبة (مثل الزمن الثابت، القراءة المتطايرة لـ MMIO، أو منع التظليل بـ `#[cfg(test)]`) دون أن يفرض تبعيات وقت تشغيل على مختبرك.
 

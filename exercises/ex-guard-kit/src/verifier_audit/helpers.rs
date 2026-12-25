@@ -341,6 +341,16 @@ pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(
     })
 }
 
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    hb.windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
 pub(super) fn struct_raw_secret_info(
     node: &ItemStruct,
     is_verifier_impl: bool,
@@ -348,7 +358,7 @@ pub(super) fn struct_raw_secret_info(
     let name = node.ident.to_string();
     let looks_secret = SECRET_STRUCT_KEYWORDS
         .iter()
-        .any(|kw| crate::security_audit::contains_ascii_case_insensitive(&name, kw))
+        .any(|kw| contains_ascii_case_insensitive(&name, kw))
         && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s));
     let field_key = |i: usize, f: &syn::Field| {
         f.ident

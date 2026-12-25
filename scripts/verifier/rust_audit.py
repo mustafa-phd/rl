@@ -289,15 +289,15 @@ def compute_line_ranges(code: str) -> Tuple[Tuple[int, int], ...]:
 
 
 def _find_exercises_workspace_for_audit(repo_root: pathlib.Path) -> pathlib.Path:
-    """Locate the `exercises/` workspace containing `ex-guard-kit`."""
+    """Locate the `exercises/` workspace containing `ex-guard-audit`."""
     candidate = repo_root / "exercises"
-    if (candidate / "ex-guard-kit" / "Cargo.toml").is_file():
+    if (candidate / "ex-guard-audit" / "Cargo.toml").is_file():
         return candidate
     fallback = _DEFAULT_REPO_ROOT / "exercises"
-    if (fallback / "ex-guard-kit" / "Cargo.toml").is_file():
+    if (fallback / "ex-guard-audit" / "Cargo.toml").is_file():
         return fallback
     raise RuntimeError(
-        f"ex-guard-kit crate not found under {candidate} or {fallback}; "
+        f"ex-guard-audit crate not found under {candidate} or {fallback}; "
         "cannot run ex-guard-audit"
     )
 
@@ -309,14 +309,16 @@ def _is_ex_guard_audit_fresh(bin_path: pathlib.Path, exercises_dir: pathlib.Path
         bin_mtime = bin_path.stat().st_mtime
     except OSError:
         return False
-    kit_dir = exercises_dir / "ex-guard-kit"
-    tracked = [kit_dir / "Cargo.toml", exercises_dir / "Cargo.toml"]
-    src_dir = kit_dir / "src"
-    if src_dir.is_dir():
-        for dp, _, fnames in os.walk(src_dir):
-            for fn in fnames:
-                if fn.endswith(".rs"):
-                    tracked.append(pathlib.Path(dp) / fn)
+    tracked = [exercises_dir / "Cargo.toml"]
+    for crate_name in ("ex-guard-kit", "ex-guard-audit"):
+        crate_dir = exercises_dir / crate_name
+        tracked.append(crate_dir / "Cargo.toml")
+        src_dir = crate_dir / "src"
+        if src_dir.is_dir():
+            for dp, _, fnames in os.walk(src_dir):
+                for fn in fnames:
+                    if fn.endswith(".rs"):
+                        tracked.append(pathlib.Path(dp) / fn)
     for src_file in tracked:
         try:
             if src_file.is_file() and src_file.stat().st_mtime > bin_mtime:
@@ -371,7 +373,7 @@ def resolve_ex_guard_audit_bin(
                     "--manifest-path",
                     str(manifest),
                     "-p",
-                    "ex-guard-kit",
+                    "ex-guard-audit",
                     "--bin",
                     "ex-guard-audit",
                 ],

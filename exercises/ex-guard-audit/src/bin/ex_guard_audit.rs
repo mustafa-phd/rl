@@ -19,8 +19,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::process::ExitCode;
 
-use ex_guard_kit::json_mini::{JsonValue, parse_json, push_json_str};
-use ex_guard_kit::{
+use ex_guard_audit::json_mini::{JsonValue, parse_json, push_json_str};
+use ex_guard_audit::{
     CrateTypestateContext, ExerciseInspection, ParsedSource, RustLexExport, SecurityAuditFinding,
     SymbolIndex, VerifierAuditKind, audit_app_state_and_order_by,
     audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_constant_time_helpers,

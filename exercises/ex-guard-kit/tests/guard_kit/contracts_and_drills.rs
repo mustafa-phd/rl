@@ -1514,149 +1514,6 @@ fn test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening() {
     let _ = fs::remove_dir_all(&tmp_root);
 }
 
-fn test_ex_guard_audit_cli_json_and_inline_cfg_test_regression() {
-    use std::io::Write;
-    use std::process::Command;
-
-    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
-    let tmp_root =
-        std::env::temp_dir().join(format!("ex_guard_audit_cli_test_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp_root);
-    fs::create_dir_all(&tmp_root).unwrap();
-
-    // 1) Inline #[cfg(test)] block followed by production undocumented unsafe + unsealed FakeVerifier
-    let bad_file = tmp_root.join("bad.rs");
-    let bad_src = "\
-#[cfg(test)]
-mod tests {
-    pub fn test_only_unsafe(p: *const u8) -> u8 {
-        unsafe { *p }
-    }
-    pub trait TestOnlyVerifier {
-        fn ok(&self) -> bool;
-    }
-}
-
-pub unsafe fn prod_after_cfg_test(p: *const u8) -> u8 {
-    unsafe { *p }
-}
-
-pub trait FakeVerifier {
-    fn verify(&self) -> bool;
-}
-
-#[derive(Debug, Clone)]
-pub struct BadSecretHolder {
-    secret_key: [u8; 32],
-}
-";
-    fs::write(&bad_file, bad_src).unwrap();
-
-    let mut bad_manifest = String::from("{\"requests\":[{\"id\":\"bad.rs\",\"path\":");
-    ex_guard_kit::json_mini::push_json_str(&mut bad_manifest, bad_file.to_str().unwrap());
-    bad_manifest.push_str(",\"checks\":[\"safety\",\"verifier\"]}]}");
-
-    let mut child = Command::new(bin)
-        .arg("--batch-stdin")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("ex-guard-audit must execute");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(bad_manifest.as_bytes())
-        .expect("write manifest");
-    let output = child.wait_with_output().expect("wait ex-guard-audit");
-
-    assert!(
-        output.status.success(),
-        "ex-guard-audit --batch-stdin must exit 0: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).expect("valid utf-8 json");
-    assert!(
-        stdout.contains("\"schema_version\":1"),
-        "expected schema_version in JSON: {stdout}"
-    );
-    assert!(
-        stdout.contains("\"parse_calls\":1"),
-        "expected single parse_calls=1 for safety+verifier on bad.rs: {stdout}"
-    );
-    assert!(
-        stdout.contains("\"file\":\"bad.rs\",\"line\":4,\"kind\":\"missing_safety_comment\""),
-        "must report undocumented unsafe block inside #[cfg(test)] at line 4: {stdout}"
-    );
-    assert!(
-        stdout.contains("\"file\":\"bad.rs\",\"line\":12,\"kind\":\"missing_safety_comment\""),
-        "must report undocumented unsafe block after inline #[cfg(test)] at line 12: {stdout}"
-    );
-    assert!(
-        stdout.contains("\"file\":\"bad.rs\",\"line\":15,\"kind\":\"unsealed_verifier_trait\",\"item_name\":\"FakeVerifier\""),
-        "must report unsealed FakeVerifier after inline #[cfg(test)] at line 15: {stdout}"
-    );
-    assert!(
-        stdout.contains("\"file\":\"bad.rs\",\"line\":20,\"kind\":\"forbidden_secret_derive\",\"item_name\":\"BadSecretHolder\",\"forbidden_derives\":[\"Clone\",\"Debug\"]"),
-        "must report forbidden_secret_derive for BadSecretHolder at line 20: {stdout}"
-    );
-    assert!(
-        !stdout.contains("TestOnlyVerifier"),
-        "AST-level #[cfg(test)] stripping must exclude TestOnlyVerifier: {stdout}"
-    );
-
-    // 2) Clean file must exit 0 with empty findings and parse_calls == 1
-    let clean_file = tmp_root.join("clean.rs");
-    let clean_src = "\
-mod sealed {
-    pub trait Sealed {}
-}
-
-pub trait GoodVerifier: sealed::Sealed {
-    fn verify(&self) -> bool;
-}
-
-pub unsafe fn documented(p: *const u8) -> u8 {
-    // SAFETY: caller guarantees pointer validity.
-    unsafe { *p }
-}
-";
-    fs::write(&clean_file, clean_src).unwrap();
-
-    let mut clean_manifest = String::from("{\"requests\":[{\"id\":\"clean.rs\",\"path\":");
-    ex_guard_kit::json_mini::push_json_str(&mut clean_manifest, clean_file.to_str().unwrap());
-    clean_manifest.push_str(",\"checks\":[\"safety\",\"verifier\"]}]}");
-
-    let mut ok_child = Command::new(bin)
-        .arg("--batch-stdin")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("ex-guard-audit must execute on clean file");
-    ok_child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(clean_manifest.as_bytes())
-        .expect("write clean manifest");
-    let ok_output = ok_child.wait_with_output().expect("wait ex-guard-audit");
-    assert!(
-        ok_output.status.success(),
-        "ex-guard-audit must exit 0 on clean file: {}",
-        String::from_utf8_lossy(&ok_output.stderr)
-    );
-    let ok_stdout = String::from_utf8(ok_output.stdout).expect("valid utf-8 json");
-    assert_eq!(
-        ok_stdout.trim(),
-        "{\"schema_version\":1,\"parse_calls\":1,\"results\":[{\"id\":\"clean.rs\",\"findings\":[]}]}",
-        "deterministic JSON output expected for clean file"
-    );
-
-    let _ = fs::remove_dir_all(&tmp_root);
-}
-
 fn test_non_exhaustive_newtype_privacy_and_streaming_budget_guards() {
     use ex_guard_kit::{
         ProgressTrackingWriter, StreamingBudgetReader, StreamingProgress, StreamingViolation,
@@ -1971,13 +1828,6 @@ pub fn cyclic_ct(x: &[u8], y: &[u8]) -> bool {
         !cyclic_parsed.struct_has_derive("CyclicMachine", "NonExistentDerive"),
         "cyclic aliases must terminate cleanly in derive checks"
     );
-    let typestate_findings = ex_guard_kit::audit_typestate(&cyclic_parsed, true, true);
-    assert!(
-        typestate_findings
-            .iter()
-            .any(|f| f.item_name == "CyclicMachine"),
-        "typestate audit must resolve cyclic PhantomData alias and terminate"
-    );
     let cyclic_body = cyclic_parsed.fn_body("cyclic_ct").expect("cyclic_ct body");
     assert!(
         !cyclic_parsed.fn_has_short_circuit_with_helpers(&cyclic_body, &["x", "y"], &[], &[], &[],),
@@ -2059,9 +1909,6 @@ pub fn cyclic_ct(x: &[u8], y: &[u8]) -> bool {
 }
 
 fn test_manual_secret_trait_impl_auditing_and_cli_json() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
     let kinds_and_traits = |src: &str| -> Vec<(VerifierAuditKind, String, Vec<String>)> {
         ex_guard_kit::audit_verifier_sealing(src)
             .expect("test snippet must parse")
@@ -2427,36 +2274,6 @@ pub struct GenericSecret<'a, const N: usize> {
         ],
         "impl-before-struct, generics/lifetimes, and renamed trait imports must all be caught"
     );
-
-    // 9) CLI JSON verification via `ex-guard-audit --batch-stdin`
-    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
-    let mut child = Command::new(bin)
-        .arg("--batch-stdin")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn ex-guard-audit --batch-stdin");
-    let manifest = r#"{"requests":[{"id":"<stdin>","source":"pub struct CliSecret { secret_key: [u8; 32] }\nimpl core::marker::Copy for CliSecret {}\n","checks":["verifier"]}]}"#;
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(manifest.as_bytes())
-        .expect("write manifest");
-    let out = child.wait_with_output().expect("wait ex-guard-audit");
-    assert!(
-        out.status.success(),
-        "ex-guard-audit --batch-stdin must exit 0: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8(out.stdout).expect("utf-8 json");
-    assert!(
-        stdout.contains("\"kind\":\"forbidden_secret_trait_impl\"")
-            && stdout.contains("\"item_name\":\"CliSecret\"")
-            && stdout.contains("\"forbidden_derives\":[\"Copy\"]"),
-        "expected forbidden_secret_trait_impl JSON output, got: {stdout}"
-    );
 }
 
 fn test_declarative_drill_contract_builders_and_bypasses() {
@@ -2699,9 +2516,6 @@ fn test_declarative_drill_contract_builders_and_bypasses() {
 }
 
 fn test_zero_clone_filtered_view_and_batch_audit() {
-    use std::io::Write as _;
-    use std::process::Command;
-
     // 1) FilteredAstView rejects #[cfg(not(test))] and #[cfg(test)] shadowing with zero syn::File cloning.
     let cfg_not_test = ParsedSource::parse_preserving_tests(
         "#[cfg(not(test))]\npub fn only_prod() {}\n#[cfg(test)]\npub fn only_prod() {}\n",
@@ -2741,48 +2555,6 @@ mod tests {
         ex_guard_kit::audit_filtered_verifiers(&view).is_empty(),
         "audit_filtered_verifiers must ignore #[cfg(test)] items"
     );
-
-    // 2) Batch ex-guard-audit parses each file once (parse_calls == 2).
-    let bin = env!("CARGO_BIN_EXE_ex-guard-audit");
-    let manifest = r#"{"requests":[
-        {"id":"a.rs","source":"mod sealed { pub trait Sealed {} }\npub trait OkVerifier: sealed::Sealed {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() { let _ = Some(1).unwrap(); }\n}\n","checks":["safety","verifier","exercise_inspect","app_state_and_order_by","primitive_policy_enums","ttl_store_hygiene","prod_panics","stack_buf_zeroize"]},
-        {"id":"b.rs","source":"pub struct AppState { pub secret_key: String }\npub fn bad() { let _ = Some(1).unwrap(); }\n","checks":["safety","verifier","exercise_inspect","app_state_and_order_by","prod_panics"]}
-    ]}"#;
-    let mut child = Command::new(bin)
-        .arg("--batch-stdin")
-        .env("EX_GUARD_AUDIT_INCLUDE_CLONE_STATS", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn ex-guard-audit");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(manifest.as_bytes())
-        .expect("write manifest");
-    let out = child.wait_with_output().expect("wait ex-guard-audit");
-    assert!(
-        out.status.success(),
-        "ex-guard-audit must succeed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8(out.stdout).expect("utf-8 json");
-    assert!(
-        stdout.contains("\"parse_calls\":2"),
-        "expected parse_calls == 2, got: {stdout}"
-    );
-    assert!(
-        stdout.contains("\"cfg_test_spans\":[[") && stdout.contains("\"inline_cfg_test_lines\":5"),
-        "expected cfg_test_spans and inline_cfg_test_lines in exercise_inspect output: {stdout}"
-    );
-    assert!(
-        stdout.contains("app_state_pub_fields")
-            && stdout.contains("app_state_raw_secret_field")
-            && stdout.contains("prod_unwrap"),
-        "expected extra_guards findings on b.rs: {stdout}"
-    );
 }
 
 pub fn run() {
@@ -2794,7 +2566,6 @@ pub fn run() {
     test_drill_suite_default_verifier_audit_and_workspace_scan();
     test_single_pass_parse_sealed_mod_and_hardened_contracts();
     test_fail_closed_drill_suite_recursive_cfg_and_verifier_audit_hardening();
-    test_ex_guard_audit_cli_json_and_inline_cfg_test_regression();
     test_non_exhaustive_newtype_privacy_and_streaming_budget_guards();
     test_parsed_source_thread_local_cache_and_baseline_bypass_self_checks();
     test_manual_secret_trait_impl_auditing_and_cli_json();
