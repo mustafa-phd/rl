@@ -61,7 +61,7 @@ fn derive_paseto_v4_local_keys(
     nonce: &[u8; PASETO_V4_LOCAL_NONCE_LEN],
     on_err: PrimitiveError,
 ) -> Result<PasetoV4LocalSubkeys, PrimitiveError> {
-    let mut enc_kdf = Blake2bMac448::new_from_slice(key.as_bytes()).map_err(|_| on_err.clone())?;
+    let mut enc_kdf = Blake2bMac448::new_from_slice(key.as_bytes()).map_err(|_| on_err)?;
     enc_kdf.update(PASETO_V4_LOCAL_ENC_DOMAIN);
     enc_kdf.update(nonce);
     let mut tmp = Zeroizing::new([0u8; 56]);

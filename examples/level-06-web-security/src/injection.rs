@@ -758,6 +758,43 @@ mod tests {
         buf.extend_from_slice(&crc.to_be_bytes());
     }
 
+    const MINIMAL_IHDR_1X1: [u8; 13] = [0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
+
+    fn build_png_1x1(extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut png = Vec::from(PNG_MAGIC.as_slice());
+        append_png_chunk(&mut png, b"IHDR", &MINIMAL_IHDR_1X1);
+        for (chunk_type, data) in extra_chunks {
+            append_png_chunk(&mut png, chunk_type, data);
+        }
+        append_png_chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    fn push_jpeg_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
+        buf.extend(std::iter::repeat_n(0xFF, fill_count));
+        buf.push(marker);
+        let len = (payload.len() + 2) as u16;
+        buf.extend_from_slice(&len.to_be_bytes());
+        buf.extend_from_slice(payload);
+    }
+
+    fn assert_malformed_jpeg_all(bytes: &[u8], check_upload: bool) {
+        if check_upload {
+            assert_eq!(
+                validate_image_upload(bytes, 1024),
+                Err(InjectionError::MalformedJpeg)
+            );
+        }
+        assert_eq!(
+            has_jpeg_exif_metadata(bytes),
+            Err(InjectionError::MalformedJpeg)
+        );
+        assert_eq!(
+            strip_jpeg_exif_metadata(bytes),
+            Err(InjectionError::MalformedJpeg)
+        );
+    }
+
     #[test]
     fn html_escaping_and_magic_byte_validation() {
         let clean = escape_html("plain safe text 123");
@@ -798,14 +835,7 @@ mod tests {
         // Validly framed PNG containing HTML/script polyglot past byte 512 is rejected as PolyglotRejected
         let mut deep_payload = vec![b'A'; 600];
         deep_payload.extend_from_slice(b"<SCRIPT>alert(1)</SCRIPT>");
-        let mut deep_polyglot = Vec::from(PNG_MAGIC.as_slice());
-        append_png_chunk(
-            &mut deep_polyglot,
-            b"IHDR",
-            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-        );
-        append_png_chunk(&mut deep_polyglot, b"tEXt", &deep_payload);
-        append_png_chunk(&mut deep_polyglot, b"IEND", &[]);
+        let deep_polyglot = build_png_1x1(&[(b"tEXt", &deep_payload)]);
         assert_eq!(
             validate_image_upload(&deep_polyglot, 2048),
             Err(InjectionError::PolyglotRejected)
@@ -820,14 +850,7 @@ mod tests {
             b"Comment\0<div onmouseover = alert(1)>".as_slice(),
             b"Comment\0JavaScript:alert(1)".as_slice(),
         ] {
-            let mut polyglot_png = Vec::from(PNG_MAGIC.as_slice());
-            append_png_chunk(
-                &mut polyglot_png,
-                b"IHDR",
-                &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-            );
-            append_png_chunk(&mut polyglot_png, b"tEXt", payload);
-            append_png_chunk(&mut polyglot_png, b"IEND", &[]);
+            let polyglot_png = build_png_1x1(&[(b"tEXt", payload)]);
             assert_eq!(
                 validate_image_upload(&polyglot_png, 1024),
                 Err(InjectionError::PolyglotRejected)
@@ -835,15 +858,10 @@ mod tests {
         }
 
         // Validly framed JPEG with HTML body event-handler inside COM segment
-        let com_payload = b"<body onload=alert(1)>";
-        let com_len = (com_payload.len() + 2) as u16;
-        let mut polyglot_jpeg = vec![0xFF, 0xD8, 0xFF, 0xFE];
-        polyglot_jpeg.extend_from_slice(&com_len.to_be_bytes());
-        polyglot_jpeg.extend_from_slice(com_payload);
-        polyglot_jpeg.extend_from_slice(&[
-            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
-            0xD9,
-        ]);
+        let mut polyglot_jpeg = vec![0xFF, 0xD8];
+        push_jpeg_segment(&mut polyglot_jpeg, 1, 0xFE, b"<body onload=alert(1)>");
+        polyglot_jpeg.extend_from_slice(&MINIMAL_SOF0);
+        polyglot_jpeg.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(
             validate_image_upload(&polyglot_jpeg, 1024),
             Err(InjectionError::PolyglotRejected)
@@ -913,12 +931,7 @@ mod tests {
     fn jpeg_exif_metadata_is_detected_and_stripped() {
         // Minimal synthetic JPEG: SOI + APP1(Exif\0\0GPS) + SOF0(1x1) + EOI
         let mut jpeg = vec![0xFF, 0xD8];
-        let exif_payload = b"Exif\0\0GPS:24.7136,46.6753";
-        let seg_len = (exif_payload.len() + 2) as u16;
-        jpeg.push(0xFF);
-        jpeg.push(0xE1);
-        jpeg.extend_from_slice(&seg_len.to_be_bytes());
-        jpeg.extend_from_slice(exif_payload);
+        push_jpeg_segment(&mut jpeg, 1, 0xE1, b"Exif\0\0GPS:24.7136,46.6753");
         jpeg.extend_from_slice(&MINIMAL_SOF0);
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
@@ -933,27 +946,15 @@ mod tests {
 
     #[test]
     fn jpeg_handles_fill_bytes_standalone_markers_and_strips_xmp_iptc_com() {
-        fn push_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
-            for _ in 0..fill_count {
-                buf.push(0xFF);
-            }
-            buf.push(marker);
-            let len = (payload.len() + 2) as u16;
-            buf.extend_from_slice(&len.to_be_bytes());
-            buf.extend_from_slice(payload);
-        }
-
         let mut jpeg = vec![0xFF, 0xD8];
         // Standalone TEM (0x01) and RST0 (0xD0) with 0xFF fill bytes
         jpeg.extend_from_slice(&[0xFF, 0xFF, 0x01, 0xFF, 0xD0]);
         // Non-metadata APP0 (JFIF) should be preserved
-        push_segment(&mut jpeg, 2, 0xE0, b"JFIF\0\x01\x01");
-        // XMP in APP1
-        push_segment(&mut jpeg, 2, 0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>");
-        // IPTC in APP13
-        push_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
-        // COM comment
-        push_segment(&mut jpeg, 1, 0xFE, b"secret-camera-comment");
+        push_jpeg_segment(&mut jpeg, 2, 0xE0, b"JFIF\0\x01\x01");
+        // XMP in APP1, IPTC in APP13, COM comment
+        push_jpeg_segment(&mut jpeg, 2, 0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>");
+        push_jpeg_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
+        push_jpeg_segment(&mut jpeg, 1, 0xFE, b"secret-camera-comment");
         jpeg.extend_from_slice(&MINIMAL_SOF0);
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
@@ -962,7 +963,7 @@ mod tests {
         assert!(!has_jpeg_exif_metadata(&stripped).unwrap());
 
         let mut expected = vec![0xFF, 0xD8, 0xFF, 0xFF, 0x01, 0xFF, 0xD0];
-        push_segment(&mut expected, 2, 0xE0, b"JFIF\0\x01\x01");
+        push_jpeg_segment(&mut expected, 2, 0xE0, b"JFIF\0\x01\x01");
         expected.extend_from_slice(&MINIMAL_SOF0);
         expected.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(stripped, expected);
@@ -970,16 +971,6 @@ mod tests {
 
     #[test]
     fn jpeg_scans_past_sos_handles_byte_stuffing_and_rejects_frameless_or_trailing() {
-        fn push_segment(buf: &mut Vec<u8>, fill_count: usize, marker: u8, payload: &[u8]) {
-            for _ in 0..fill_count {
-                buf.push(0xFF);
-            }
-            buf.push(marker);
-            let len = (payload.len() + 2) as u16;
-            buf.extend_from_slice(&len.to_be_bytes());
-            buf.extend_from_slice(payload);
-        }
-
         // Progressive / multi-scan JPEG with valid SOF0, stuffed 0xFF 0x00, RST0..RST1,
         // and post-SOS metadata segments.
         let sos_header = [0x01, 0x01, 0x00, 0x00, 0x3F, 0x00];
@@ -990,15 +981,15 @@ mod tests {
 
         let mut jpeg = vec![0xFF, 0xD8];
         jpeg.extend_from_slice(&MINIMAL_SOF0);
-        push_segment(&mut jpeg, 1, 0xDA, &sos_header);
+        push_jpeg_segment(&mut jpeg, 1, 0xDA, &sos_header);
         jpeg.extend_from_slice(&entropy_scan_1);
         // Post-SOS EXIF, XMP, IPTC, and COM segments
-        push_segment(&mut jpeg, 2, 0xE1, b"Exif\0\0GPS:secret");
-        push_segment(&mut jpeg, 1, 0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>");
-        push_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
-        push_segment(&mut jpeg, 1, 0xFE, b"hidden-after-sos");
+        push_jpeg_segment(&mut jpeg, 2, 0xE1, b"Exif\0\0GPS:secret");
+        push_jpeg_segment(&mut jpeg, 1, 0xE1, b"http://ns.adobe.com/xap/1.0/\0<xmp/>");
+        push_jpeg_segment(&mut jpeg, 1, 0xED, b"Photoshop 3.0\08BIM");
+        push_jpeg_segment(&mut jpeg, 1, 0xFE, b"hidden-after-sos");
         // Second scan
-        push_segment(&mut jpeg, 1, 0xDA, &sos_header);
+        push_jpeg_segment(&mut jpeg, 1, 0xDA, &sos_header);
         jpeg.extend_from_slice(&entropy_scan_2);
         jpeg.extend_from_slice(&[0xFF, 0xD9]);
 
@@ -1008,9 +999,9 @@ mod tests {
 
         let mut expected = vec![0xFF, 0xD8];
         expected.extend_from_slice(&MINIMAL_SOF0);
-        push_segment(&mut expected, 1, 0xDA, &sos_header);
+        push_jpeg_segment(&mut expected, 1, 0xDA, &sos_header);
         expected.extend_from_slice(&entropy_scan_1);
-        push_segment(&mut expected, 1, 0xDA, &sos_header);
+        push_jpeg_segment(&mut expected, 1, 0xDA, &sos_header);
         expected.extend_from_slice(&entropy_scan_2);
         expected.extend_from_slice(&[0xFF, 0xD9]);
         assert_eq!(stripped, expected);
@@ -1019,140 +1010,60 @@ mod tests {
         let mut trailing_exif_jpeg = vec![0xFF, 0xD8];
         trailing_exif_jpeg.extend_from_slice(&MINIMAL_SOF0);
         trailing_exif_jpeg.extend_from_slice(&[0xFF, 0xD9]);
-        push_segment(&mut trailing_exif_jpeg, 1, 0xE1, b"Exif\0\0GPS:post-eoi");
-        assert_eq!(
-            validate_image_upload(&trailing_exif_jpeg, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            has_jpeg_exif_metadata(&trailing_exif_jpeg),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&trailing_exif_jpeg),
-            Err(InjectionError::MalformedJpeg)
-        );
+        push_jpeg_segment(&mut trailing_exif_jpeg, 1, 0xE1, b"Exif\0\0GPS:post-eoi");
+        assert_malformed_jpeg_all(&trailing_exif_jpeg, true);
 
         // Frameless JPEGs (missing SOF0) must fail closed with MalformedJpeg
         let mut frameless_exif = vec![0xFF, 0xD8];
-        push_segment(&mut frameless_exif, 1, 0xE1, b"Exif\0\0GPS:no-sof");
+        push_jpeg_segment(&mut frameless_exif, 1, 0xE1, b"Exif\0\0GPS:no-sof");
         frameless_exif.extend_from_slice(&[0xFF, 0xD9]);
-        assert_eq!(
-            validate_image_upload(&frameless_exif, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            has_jpeg_exif_metadata(&frameless_exif),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&frameless_exif),
-            Err(InjectionError::MalformedJpeg)
-        );
+        assert_malformed_jpeg_all(&frameless_exif, true);
 
         let mut frameless_sos = vec![0xFF, 0xD8];
-        push_segment(&mut frameless_sos, 1, 0xDA, &sos_header);
+        push_jpeg_segment(&mut frameless_sos, 1, 0xDA, &sos_header);
         frameless_sos.extend_from_slice(&entropy_scan_2);
         frameless_sos.extend_from_slice(&[0xFF, 0xD9]);
-        assert_eq!(
-            has_jpeg_exif_metadata(&frameless_sos),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&frameless_sos),
-            Err(InjectionError::MalformedJpeg)
-        );
+        assert_malformed_jpeg_all(&frameless_sos, false);
 
         // Truncated streams missing EOI must fail with MalformedJpeg in both functions
-        let truncated_no_eoi = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x01, 0x02];
-        assert_eq!(
-            has_jpeg_exif_metadata(&truncated_no_eoi),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&truncated_no_eoi),
-            Err(InjectionError::MalformedJpeg)
-        );
+        assert_malformed_jpeg_all(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x01, 0x02], false);
 
-        let mut truncated_in_scan = vec![0xFF, 0xD8];
-        truncated_in_scan.extend_from_slice(&MINIMAL_SOF0);
-        push_segment(&mut truncated_in_scan, 1, 0xDA, &sos_header);
-        truncated_in_scan.extend_from_slice(&[0x12, 0xFF, 0x00, 0x34]);
-        assert_eq!(
-            has_jpeg_exif_metadata(&truncated_in_scan),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&truncated_in_scan),
-            Err(InjectionError::MalformedJpeg)
-        );
-
-        let mut truncated_at_ff = vec![0xFF, 0xD8];
-        truncated_at_ff.extend_from_slice(&MINIMAL_SOF0);
-        push_segment(&mut truncated_at_ff, 1, 0xDA, &sos_header);
-        truncated_at_ff.extend_from_slice(&[0x12, 0xFF, 0xFF]);
-        assert_eq!(
-            has_jpeg_exif_metadata(&truncated_at_ff),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&truncated_at_ff),
-            Err(InjectionError::MalformedJpeg)
-        );
+        for tail in [[0x12, 0xFF, 0x00, 0x34].as_slice(), &[0x12, 0xFF, 0xFF]] {
+            let mut truncated = vec![0xFF, 0xD8];
+            truncated.extend_from_slice(&MINIMAL_SOF0);
+            push_jpeg_segment(&mut truncated, 1, 0xDA, &sos_header);
+            truncated.extend_from_slice(tail);
+            assert_malformed_jpeg_all(&truncated, false);
+        }
     }
 
     fn build_png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
         let mut png = Vec::from(PNG_MAGIC.as_slice());
-        // IHDR length = 13
-        png.extend_from_slice(&13u32.to_be_bytes());
-        let crc_start = png.len();
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&width.to_be_bytes());
-        png.extend_from_slice(&height.to_be_bytes());
-        png.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
-        let crc = crc32_ieee(&png[crc_start..]);
-        png.extend_from_slice(&crc.to_be_bytes());
-        // IEND
-        png.extend_from_slice(&0u32.to_be_bytes());
-        png.extend_from_slice(b"IEND");
-        png.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+        append_png_chunk(&mut png, b"IHDR", &ihdr);
+        append_png_chunk(&mut png, b"IEND", &[]);
         png
     }
 
     #[test]
     fn png_framing_rejects_zero_dimensions_pixel_flood_and_bad_ihdr_crc() {
-        // Zero width and zero height (even with valid CRC-32) are rejected
-        let zero_w = build_png_with_dimensions(0, 100);
-        assert_eq!(
-            validate_image_upload(&zero_w, 1024),
-            Err(InjectionError::UnsupportedImageFormat)
-        );
-        let zero_h = build_png_with_dimensions(100, 0);
-        assert_eq!(
-            validate_image_upload(&zero_h, 1024),
-            Err(InjectionError::UnsupportedImageFormat)
-        );
-
-        // Pixel Flood: 65535 x 65535 (~4.29B pixels = ~16 GiB RGBA OOM) with valid CRC-32
-        let pixel_flood = build_png_with_dimensions(65_535, 65_535);
-        assert_eq!(
-            validate_image_upload(&pixel_flood, 1024),
-            Err(InjectionError::ImageDimensionsExceeded)
-        );
-
-        // Exceeds total pixel ceiling even though each side <= MAX_IMAGE_DIMENSION (10000 x 10000 = 100M > 25M)
-        let pixel_cap_exceeded = build_png_with_dimensions(10_000, 10_000);
-        assert_eq!(
-            validate_image_upload(&pixel_cap_exceeded, 1024),
-            Err(InjectionError::ImageDimensionsExceeded)
-        );
-
-        // Valid bounded dimensions pass
-        let ok_png = build_png_with_dimensions(1920, 1080);
-        assert_eq!(
-            validate_image_upload(&ok_png, 1024).unwrap(),
-            ImageFormat::Png
-        );
+        for (w, h, expected) in [
+            (0, 100, Err(InjectionError::UnsupportedImageFormat)),
+            (100, 0, Err(InjectionError::UnsupportedImageFormat)),
+            // Pixel Flood: 65535 x 65535 (~4.29B pixels = ~16 GiB RGBA OOM) with valid CRC-32
+            (65_535, 65_535, Err(InjectionError::ImageDimensionsExceeded)),
+            // Exceeds total pixel ceiling even though each side <= MAX_IMAGE_DIMENSION
+            (10_000, 10_000, Err(InjectionError::ImageDimensionsExceeded)),
+            (1920, 1080, Ok(ImageFormat::Png)),
+        ] {
+            assert_eq!(
+                validate_image_upload(&build_png_with_dimensions(w, h), 1024),
+                expected
+            );
+        }
 
         // Corrupted IHDR CRC-32 is rejected
         let mut bad_crc = build_png_with_dimensions(100, 100);
@@ -1177,134 +1088,79 @@ mod tests {
 
     #[test]
     fn jpeg_framing_enforces_sof_dimensions_pixel_flood_and_required_sof() {
-        // Valid bounded JPEG (SOF0 1920x1080) passes
-        let ok_jpeg = build_jpeg_with_dimensions(0xC0, 1920, 1080);
-        assert_eq!(
-            validate_image_upload(&ok_jpeg, 1024).unwrap(),
-            ImageFormat::Jpeg
-        );
+        for (marker, w, h, expected) in [
+            (0xC0, 1920, 1080, Ok(ImageFormat::Jpeg)),
+            (
+                0xC0,
+                65_535,
+                65_535,
+                Err(InjectionError::ImageDimensionsExceeded),
+            ),
+            (
+                0xC2,
+                65_535,
+                65_535,
+                Err(InjectionError::ImageDimensionsExceeded),
+            ),
+            (
+                0xC0,
+                10_000,
+                10_000,
+                Err(InjectionError::ImageDimensionsExceeded),
+            ),
+            (
+                0xC0,
+                20_000,
+                1,
+                Err(InjectionError::ImageDimensionsExceeded),
+            ),
+            (0xC0, 0, 100, Err(InjectionError::MalformedJpeg)),
+            (0xC0, 100, 0, Err(InjectionError::MalformedJpeg)),
+        ] {
+            assert_eq!(
+                validate_image_upload(&build_jpeg_with_dimensions(marker, w, h), 1024),
+                expected
+            );
+        }
 
-        // Pixel Flood: 65535 x 65535 in SOF0 and progressive SOF2 -> ImageDimensionsExceeded
-        let flood_sof0 = build_jpeg_with_dimensions(0xC0, 65_535, 65_535);
-        assert_eq!(
-            validate_image_upload(&flood_sof0, 1024),
-            Err(InjectionError::ImageDimensionsExceeded)
-        );
-        let flood_sof2 = build_jpeg_with_dimensions(0xC2, 65_535, 65_535);
-        assert_eq!(
-            validate_image_upload(&flood_sof2, 1024),
-            Err(InjectionError::ImageDimensionsExceeded)
-        );
-
-        // Exceeds MAX_IMAGE_PIXELS even though each side <= MAX_IMAGE_DIMENSION (10000 x 10000 = 100M > 25M)
-        let pixel_cap_jpeg = build_jpeg_with_dimensions(0xC0, 10_000, 10_000);
-        assert_eq!(
-            validate_image_upload(&pixel_cap_jpeg, 1024),
-            Err(InjectionError::ImageDimensionsExceeded)
-        );
-
-        // Exceeds MAX_IMAGE_DIMENSION on a single axis (20000 x 1)
-        let wide_jpeg = build_jpeg_with_dimensions(0xC0, 20_000, 1);
-        assert_eq!(
-            validate_image_upload(&wide_jpeg, 1024),
-            Err(InjectionError::ImageDimensionsExceeded)
-        );
-
-        // Zero width or zero height (including DNL height == 0) -> MalformedJpeg
-        let zero_w = build_jpeg_with_dimensions(0xC0, 0, 100);
-        assert_eq!(
-            validate_image_upload(&zero_w, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-        let zero_h = build_jpeg_with_dimensions(0xC0, 100, 0);
-        assert_eq!(
-            validate_image_upload(&zero_h, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-
-        // Truncated SOF segment (seg_len < 8) -> MalformedJpeg
-        let truncated_sof = [
-            0xFF, 0xD8, // SOI
-            0xFF, 0xC0, 0x00, 0x06, 0x08, 0x00, 0x01, 0x00, // Lf = 6 < 8
-            0xFF, 0xD9, // EOI
-        ];
-        assert_eq!(
-            validate_image_upload(&truncated_sof, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-
-        // Missing SOF before EOI -> MalformedJpeg
-        let missing_sof_eoi = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9];
-        assert_eq!(
-            validate_image_upload(&missing_sof_eoi, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-
-        // SOS appearing before any SOF -> MalformedJpeg
-        let sos_before_sof = [
-            0xFF, 0xD8, // SOI
-            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, // SOS
-            0x12, 0x34, // entropy data
-            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
-            0x00, // late SOF0
-            0xFF, 0xD9, // EOI
-        ];
-        assert_eq!(
-            validate_image_upload(&sos_before_sof, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
+        // Truncated SOF segment, missing SOF before EOI, and SOS appearing before any SOF
+        for malformed in [
+            [
+                0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x06, 0x08, 0x00, 0x01, 0x00, 0xFF, 0xD9,
+            ]
+            .as_slice(),
+            &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, b'O', b'K', 0xFF, 0xD9],
+            &[
+                0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0x34,
+                0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
+                0xD9,
+            ],
+        ] {
+            assert_eq!(
+                validate_image_upload(malformed, 1024),
+                Err(InjectionError::MalformedJpeg)
+            );
+        }
     }
 
     #[test]
     fn jpeg_rejects_nested_soi_exif_smuggling_while_preserving_fill_and_restart_markers() {
         // Nested SOI (0xFF 0xD8) crafted to smuggle an APP1 Exif segment inside the fake length
-        let exif_payload = b"Exif\0\0GPS:24.7136,46.6753";
-        let app1_len = (exif_payload.len() + 2) as u16;
-        let mut smuggled_app1 = vec![0xFF, 0xE1];
-        smuggled_app1.extend_from_slice(&app1_len.to_be_bytes());
-        smuggled_app1.extend_from_slice(exif_payload);
+        let mut smuggled_app1 = Vec::new();
+        push_jpeg_segment(&mut smuggled_app1, 1, 0xE1, b"Exif\0\0GPS:24.7136,46.6753");
 
-        let fake_soi_len = (smuggled_app1.len() + 2) as u16;
         let mut nested_soi_jpeg = vec![0xFF, 0xD8]; // Initial SOI
-        nested_soi_jpeg.extend_from_slice(&[0xFF, 0xD8]); // Nested SOI
-        nested_soi_jpeg.extend_from_slice(&fake_soi_len.to_be_bytes());
-        nested_soi_jpeg.extend_from_slice(&smuggled_app1);
-        // Valid 1x1 SOF0 + EOI
-        nested_soi_jpeg.extend_from_slice(&[
-            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
-            0xD9,
-        ]);
-
-        assert_eq!(
-            validate_image_upload(&nested_soi_jpeg, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            has_jpeg_exif_metadata(&nested_soi_jpeg),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&nested_soi_jpeg),
-            Err(InjectionError::MalformedJpeg)
-        );
+        push_jpeg_segment(&mut nested_soi_jpeg, 1, 0xD8, &smuggled_app1);
+        nested_soi_jpeg.extend_from_slice(&MINIMAL_SOF0);
+        nested_soi_jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        assert_malformed_jpeg_all(&nested_soi_jpeg, true);
 
         // Nested SOI preceded by 0xFF fill bytes is also rejected
         let nested_soi_filled = [
             0xFF, 0xD8, 0xFF, 0xFF, 0xD8, 0x00, 0x02, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
             0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
         ];
-        assert_eq!(
-            validate_image_upload(&nested_soi_filled, 1024),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            has_jpeg_exif_metadata(&nested_soi_filled),
-            Err(InjectionError::MalformedJpeg)
-        );
-        assert_eq!(
-            strip_jpeg_exif_metadata(&nested_soi_filled),
-            Err(InjectionError::MalformedJpeg)
-        );
+        assert_malformed_jpeg_all(&nested_soi_filled, true);
 
         // Valid 0xFF fill bytes + restart markers (0xD0..=0xD7) remain accepted
         let valid_with_fill_and_rst = [
@@ -1325,19 +1181,10 @@ mod tests {
     #[test]
     fn png_framing_verifies_crc32_on_all_chunks_and_blocks_extended_html_polyglots() {
         // Valid PNG with IHDR + IDAT + tEXt + IEND passes
-        let mut valid_png = Vec::from(PNG_MAGIC.as_slice());
-        append_png_chunk(
-            &mut valid_png,
-            b"IHDR",
-            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-        );
-        append_png_chunk(
-            &mut valid_png,
-            b"IDAT",
-            b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01",
-        );
-        append_png_chunk(&mut valid_png, b"tEXt", b"Comment\0safe");
-        append_png_chunk(&mut valid_png, b"IEND", &[]);
+        let valid_png = build_png_1x1(&[
+            (b"IDAT", b"\x78\x9c\x63\x00\x00\x00\x02\x00\x01"),
+            (b"tEXt", b"Comment\0safe"),
+        ]);
         assert_eq!(
             validate_image_upload(&valid_png, 1024).unwrap(),
             ImageFormat::Png
@@ -1345,44 +1192,27 @@ mod tests {
 
         // Corrupted IEND CRC-32 must be rejected
         let mut bad_iend_crc = minimal_valid_png();
-        let last_idx = bad_iend_crc.len() - 1;
-        bad_iend_crc[last_idx] ^= 0x01;
+        *bad_iend_crc.last_mut().unwrap() ^= 0x01;
         assert_eq!(
             validate_image_upload(&bad_iend_crc, 1024),
             Err(InjectionError::UnsupportedImageFormat)
         );
 
-        // Corrupted IDAT CRC-32 must be rejected
-        let mut bad_idat_crc = Vec::from(PNG_MAGIC.as_slice());
-        append_png_chunk(
-            &mut bad_idat_crc,
-            b"IHDR",
-            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-        );
-        append_png_chunk(&mut bad_idat_crc, b"IDAT", b"pixeldata");
-        let idat_crc_idx = bad_idat_crc.len() - 1;
-        bad_idat_crc[idat_crc_idx] ^= 0xFF;
-        append_png_chunk(&mut bad_idat_crc, b"IEND", &[]);
-        assert_eq!(
-            validate_image_upload(&bad_idat_crc, 1024),
-            Err(InjectionError::UnsupportedImageFormat)
-        );
-
-        // Corrupted tEXt CRC-32 must be rejected
-        let mut bad_text_crc = Vec::from(PNG_MAGIC.as_slice());
-        append_png_chunk(
-            &mut bad_text_crc,
-            b"IHDR",
-            &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-        );
-        append_png_chunk(&mut bad_text_crc, b"tEXt", b"Author\0alice");
-        let text_crc_idx = bad_text_crc.len() - 1;
-        bad_text_crc[text_crc_idx] ^= 0xFF;
-        append_png_chunk(&mut bad_text_crc, b"IEND", &[]);
-        assert_eq!(
-            validate_image_upload(&bad_text_crc, 1024),
-            Err(InjectionError::UnsupportedImageFormat)
-        );
+        // Corrupted IDAT / tEXt CRC-32 must be rejected
+        for (chunk_type, data) in [
+            (b"IDAT", b"pixeldata".as_slice()),
+            (b"tEXt", b"Author\0alice".as_slice()),
+        ] {
+            let mut bad_chunk = Vec::from(PNG_MAGIC.as_slice());
+            append_png_chunk(&mut bad_chunk, b"IHDR", &MINIMAL_IHDR_1X1);
+            append_png_chunk(&mut bad_chunk, chunk_type, data);
+            *bad_chunk.last_mut().unwrap() ^= 0xFF;
+            append_png_chunk(&mut bad_chunk, b"IEND", &[]);
+            assert_eq!(
+                validate_image_upload(&bad_chunk, 1024),
+                Err(InjectionError::UnsupportedImageFormat)
+            );
+        }
 
         // Extended HTML polyglot tags (<meta, <base, <form, <link) inside valid PNG tEXt chunks
         for payload in [
@@ -1392,14 +1222,7 @@ mod tests {
             b"Comment\0<form action=\"https://evil.example/steal\"></form>".as_slice(),
             b"Comment\0<link rel=\"stylesheet\" href=\"https://evil.example/x.css\">".as_slice(),
         ] {
-            let mut polyglot_png = Vec::from(PNG_MAGIC.as_slice());
-            append_png_chunk(
-                &mut polyglot_png,
-                b"IHDR",
-                &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
-            );
-            append_png_chunk(&mut polyglot_png, b"tEXt", payload);
-            append_png_chunk(&mut polyglot_png, b"IEND", &[]);
+            let polyglot_png = build_png_1x1(&[(b"tEXt", payload)]);
             assert_eq!(
                 validate_image_upload(&polyglot_png, 2048),
                 Err(InjectionError::PolyglotRejected),

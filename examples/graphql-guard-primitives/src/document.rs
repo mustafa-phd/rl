@@ -585,16 +585,21 @@ impl<'a> SpreadList<'a> {
             (left, Self::Empty) => *self = left,
             (Self::One(a), Self::One(b)) => *self = Self::Many(vec![a, b]),
             (Self::One(a), Self::Many(mut vec)) => {
-                vec.insert(0, a);
+                vec.push(a);
                 *self = Self::Many(vec);
             }
             (Self::Many(mut vec), Self::One(b)) => {
                 vec.push(b);
                 *self = Self::Many(vec);
             }
-            (Self::Many(mut a), Self::Many(b)) => {
-                a.extend(b);
-                *self = Self::Many(a);
+            (Self::Many(mut a), Self::Many(mut b)) => {
+                if a.len() < b.len() {
+                    b.extend(a);
+                    *self = Self::Many(b);
+                } else {
+                    a.extend(b);
+                    *self = Self::Many(a);
+                }
             }
         }
     }
@@ -1804,5 +1809,29 @@ mod tests {
         let multi_report =
             validate_graphql_document_with_variables(multi_op, &empty_vars, &policy).unwrap();
         assert_eq!(multi_report.estimated_cost, 9);
+    }
+
+    #[test]
+    fn spread_list_extend_from_preserves_all_spreads_in_o1_amortized_time() {
+        let mk = |name: &'static str| FragmentSpread {
+            name,
+            depth_offset: 1,
+            static_mult: 1,
+            var_mults: None,
+        };
+
+        // (One, Many) appends in O(1) without shifting
+        let mut lhs = SpreadList::One(mk("A"));
+        lhs.extend_from(SpreadList::Many(vec![mk("B"), mk("C")]));
+        let mut names: Vec<&str> = lhs.as_slice().iter().map(|s| s.name).collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["A", "B", "C"]);
+
+        // (Many, Many) merges small-to-large while preserving all spreads
+        let mut small = SpreadList::Many(vec![mk("D"), mk("E")]);
+        small.extend_from(SpreadList::Many(vec![mk("F"), mk("G"), mk("H")]));
+        let mut merged: Vec<&str> = small.as_slice().iter().map(|s| s.name).collect();
+        merged.sort_unstable();
+        assert_eq!(merged, vec!["D", "E", "F", "G", "H"]);
     }
 }
