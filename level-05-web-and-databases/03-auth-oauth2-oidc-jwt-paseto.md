@@ -485,13 +485,68 @@ println!("ct_eq verified");
 ### 2. تدوير `JWKS` الديناميكي (`Single-Flight` و `Cancel-Safety`)
 
 عند التحقق من `JWT` عبر مفاتيح **`JWKS`** العامة (`Ed25519` فقط — بلا `HS256`)، يُبنى التحقق الإنتاجي على ثلاث طبقات لمنع هجمات الإغراق على مزوّد الهوية:
-1. **بوابة الفحص المسبقة (`Pre-Lookup Gate`):** ارفض `alg: none` وأي خوارزمية غير `EdDSA` وروابط `jku`/`x5u` ومعرّف `kid` غير الآمن قبل لمس الكاش أو الشبكة حتى لا يحرق المهاجم نافذة التبريد.
+1. **بوابة الفحص المسبقة (`Pre-Lookup Gate`):** ارفض `alg: none` وأي خوارزمية غير `EdDSA` وروابط `jku`/`x5u` ومعرّف `kid` غير الآمن قبل لمس الكاش أو الشبكة حتى لا يحرق المهاجم نافذة التبريد؛ ويعيد `JwksError` (من نوع `Copy`) معرّفات الرفض داخل **`InlineLabel`** على المكدس بصفر تخصيص كومة.
 2. **المسار السريع بلا أقفال:** اقرأ أحدث لقطة `Arc<HashMap<String, JwkEntry>>` عبر **`tokio::sync::watch`** دون حجب القراء أثناء التحديث الشبكي.
 3. **المسار البطيء (`Single-Flight` + `Cancel-Safety`):** سلسِل التحديث خلف `tokio::sync::Mutex<Option<Instant>>` بساعة رتيبة (`Instant` ضد قفزات NTP). لا تختم `last_refresh` قبل `.await` (لتحقيق **`Cancel-Safety`** إذا أُسقط الطلب تحت `TimeoutLayer`)، بل اختمه **فور عودة `.await`** قبل فحص الخطأ أو الحمولة، وارفض القوائم الفارغة أو المكررة قبل `send_replace`.
 
-### 3. إلغاء `jti` المحدود بـ `TTL` وهامش الساعة
+### 3. إلغاء `jti` وأخطاء الرفض الصفرية التخصيص والمسارات بلا استنساخ
 
 تطبّق [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`**. لأن الرمز يظل مقبولًا حتى `exp + leeway`، يجب أن يحتفظ مخزن إلغاء `jti` بالقيد حتى `claims.exp + leeway` (مع فشل مغلق إذا كان `retention_leeway_secs < val.leeway`) حتى لا يعود رمز ملغًى للحياة («Zombie Token»)، وأن يقلّم القيود المنتهية دوريًا لمنع استنزاف الذاكرة.
+
+لحماية مسارات التحقق من إغراق الطلبات غير الموثوقة (**تضخيم الذاكرة / DoS**) ومن النسخ الزائد على الكومة، تعتمد الحزم المرجعية ثلاث ركائز متكاملة:
+- **أخطاء `Copy` بصفر تخصيص (`JwtError` و `JwksError` و `RevocationError`):** تخزّن أخطاء الرفض قبل المصادقة في [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) و [`jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) و [`revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) الملصقات غير الموثوقة داخل **`InlineLabel`** (`Copy`، مخزن مكدس بسعة 48 بايتًا من `stack-buf-primitives` ببتر UTF-8 آمن) بدل `String`، فلا يخصّص الرفض أي بايت على الكومة.
+- **نقل الترويسة بلا `.clone()` (`SafeJwtHeader::try_from_header`):** تستهلك الدالة قيمة `JwtHeader` مملوكة (`TryFrom<JwtHeader>`) وتنقل `typ` و `kid` مباشرةً بعد تثبيت `HS256` ورفض `jku`/`x5u`/`crit` دون أي نسخ إضافي.
+- **عرض الجمهور بلا تخصيص (`JwtAudience::as_display_string`):** تُعيد الدالة `Cow<'_, str>` تستعير الجمهور المفرد مباشرةً بصفر تخصيص، ولا تخصّص نصًا مملوكًا إلا عند دمج مصفوفة جماهير متعددة.
+
+يوضّح النموذج التالي بـ `std` فقط آليتي نقل الترويسة بلا `.clone()` واستعارة الجمهور عبر `Cow<'_, str>` مع خطأ رفض مضمَّن على المكدس (`Copy`):
+
+```rust
+use std::borrow::Cow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StackLabel { buf: [u8; 16], len: usize }
+impl StackLabel {
+    fn from_trunc(s: &str) -> Self {
+        let mut buf = [0u8; 16];
+        let len = s.floor_char_boundary(s.len().min(16));
+        buf[..len].copy_from_slice(&s.as_bytes()[..len]);
+        Self { buf, len }
+    }
+    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
+}
+
+struct RawHdr { alg: String, kid: Option<String> }
+#[derive(Debug)]
+struct SafeHdr { kid: Option<String> }
+impl TryFrom<RawHdr> for SafeHdr {
+    type Error = StackLabel;
+    fn try_from(h: RawHdr) -> Result<Self, Self::Error> {
+        if h.alg != "HS256" {
+            return Err(StackLabel::from_trunc(&h.alg));
+        }
+        Ok(Self { kid: h.kid }) // نقل بالملكية بلا .clone()
+    }
+}
+
+enum Aud { Single(String), Multi(Vec<String>) }
+impl Aud {
+    fn as_display(&self) -> Cow<'_, str> {
+        match self {
+            Self::Single(s) => Cow::Borrowed(s.as_str()),
+            Self::Multi(v) => Cow::Owned(v.join(",")),
+        }
+    }
+}
+
+let bad = SafeHdr::try_from(RawHdr { alg: "none".into(), kid: None }).unwrap_err();
+let ok = SafeHdr::try_from(RawHdr { alg: "HS256".into(), kid: Some("k1".into()) }).unwrap();
+let single = Aud::Single("api".into());
+let multi = Aud::Multi(vec!["api".into(), "web".into()]);
+assert!(matches!(single.as_display(), Cow::Borrowed("api")));
+assert_eq!(multi.as_display(), "api,web");
+println!("rejected={} kid={:?} aud={}", bad.as_str(), ok.kid, single.as_display());
+// rejected=none kid=Some("k1") aud=api
+```
 
 ### 4. الربط بالمُرسِل (`DPoP` / `mTLS`) ومستخرجات `Axum`
 
