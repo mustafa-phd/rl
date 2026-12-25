@@ -135,6 +135,37 @@ class TestTypestateComplianceLint(unittest.TestCase):
             self.assertIn("PhantomData<S>", errors[0])
             self.assertIn("PhantomData<fn() -> ...>", errors[0])
 
+    def test_compile_fail_blocks_skipped_while_normal_blocks_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            lesson = root / "level-02-domain-and-abstractions" / "02-typestate-and-invariants.md"
+            bad_code = (
+                "use std::marker::PhantomData;\n"
+                "struct Unauthenticated;\n"
+                "struct Authenticated;\n"
+                "struct Session<S> { user: String, _s: PhantomData<S> }\n"
+                "impl Session<Authenticated> { fn secret(&self) -> &str { &self.user } }\n"
+                "fn main() {}\n"
+            )
+            for info in ("rust,compile_fail", "rust,compile_fail,E0308"):
+                cf_block = verify_course.CodeBlock(
+                    file_path=lesson,
+                    line_no=25,
+                    fence_len=3,
+                    info=info,
+                    body=bad_code,
+                )
+                cf_errors: list[str] = []
+                verify_course.verify_typestate_compliance(cf_block, root, cf_errors)
+                self.assertEqual(cf_errors, [], info)
+
+            normal_errors: list[str] = []
+            verify_course.verify_typestate_compliance(
+                self._make_block(root, bad_code), root, normal_errors
+            )
+            self.assertTrue(normal_errors)
+            self.assertTrue(any("`mod` boundary" in e for e in normal_errors), normal_errors)
+
     def test_tagged_anti_pattern_exemptions_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

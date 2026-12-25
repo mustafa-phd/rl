@@ -4505,5 +4505,146 @@ class TestCrossLevelConceptManifestAndFnv1aBan(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
+    def test_rejects_zero_todo_facade_and_comment_only_todo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            facade = root / "exercises" / "ex-06-web-security" / "src" / "facade.rs"
+            facade.parent.mkdir(parents=True)
+            facade.write_text(
+                "// Re-export facade; implement todo!() inside concrete submodules.\n"
+                "pub mod submod;\n"
+                "pub use submod::*;\n",
+                encoding="utf-8",
+            )
+            lesson = root / "level-06-web-and-application-security" / "01b-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1b\n\n"
+                "- **مختبر البداية (`Starter Lab`):** طبّق التمرين في "
+                "[`src/facade.rs`](../exercises/ex-06-web-security/src/facade.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_starter_lab_no_facade_links(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("starter-lab-facade lint", errors[0])
+            self.assertIn("exercises/ex-06-web-security/src/facade.rs", errors[0])
+
+    def test_rejects_multiline_starter_lab_facade_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            facade = root / "exercises" / "ex-05-web-db" / "src" / "lib.rs"
+            facade.parent.mkdir(parents=True)
+            facade.write_text("pub mod retry;\n", encoding="utf-8")
+            lesson = root / "level-05-web-and-databases" / "02-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 5.2\n\n"
+                "- **مختبر بداية عملي (`Starter Lab`):**\n"
+                "  - طبّق التمرين في [`lib.rs`](../exercises/ex-05-web-db/src/lib.rs).\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_starter_lab_no_facade_links(lesson, text, root, errors)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("exercises/ex-05-web-db/src/lib.rs", errors[0])
+
+    def test_allows_submod_with_todo_and_drills_and_non_starter_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            submod = root / "exercises" / "ex-06-web-security" / "src" / "submod.rs"
+            submod.parent.mkdir(parents=True)
+            submod.write_text("pub fn solve() { todo!() }\n", encoding="utf-8")
+
+            drill = root / "exercises" / "ex-06-web-security" / "drills" / "drill_01.rs"
+            drill.parent.mkdir(parents=True)
+            drill.write_text("fn main() {}\n", encoding="utf-8")
+
+            lib_rs = root / "exercises" / "ex-06-web-security" / "src" / "lib.rs"
+            lib_rs.write_text("#![cfg_attr(not(test), no_std)]\npub mod submod;\n", encoding="utf-8")
+
+            lesson = root / "level-06-web-and-application-security" / "01b-demo.md"
+            lesson.parent.mkdir(parents=True)
+            text = (
+                "# 6.1b\n\n"
+                "- **مختبر البداية (`Starter Lab`):** طبّق `solve` في "
+                "[`src/submod.rs`](../exercises/ex-06-web-security/src/submod.rs) "
+                "والتدريب في [`drill_01.rs`](../exercises/ex-06-web-security/drills/drill_01.rs).\n\n"
+                "- **ملاحظة بنية:** تستخدم [`lib.rs`](../exercises/ex-06-web-security/src/lib.rs) "
+                "تنظيم الوحدات القياسي.\n"
+            )
+            lesson.write_text(text, encoding="utf-8")
+
+            errors: list[str] = []
+            verify_course.verify_starter_lab_no_facade_links(lesson, text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_universal_45_line_limit_and_zero_legacy_exemptions(self) -> None:
+        self.assertFalse(hasattr(verify_course, "_LEGACY_RUST_BLOCK_MAX_LINES"))
+        self.assertFalse(hasattr(verify_course, "_PARALLEL_LOCKED_PEDAGOGY_EXEMPT"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for rel in (
+                "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md",
+                "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md",
+            ):
+                lesson = root / rel
+                lesson.parent.mkdir(parents=True, exist_ok=True)
+                ok_block = verify_course.CodeBlock(
+                    file_path=lesson,
+                    line_no=10,
+                    fence_len=3,
+                    info="rust",
+                    body="\n".join(f"let v_{i} = {i};" for i in range(45)),
+                )
+                ok_errors: list[str] = []
+                verify_course.verify_rust_block_length(ok_block, root, ok_errors)
+                self.assertEqual(ok_errors, [], rel)
+
+                bad_block = verify_course.CodeBlock(
+                    file_path=lesson,
+                    line_no=10,
+                    fence_len=3,
+                    info="rust",
+                    body="\n".join(f"let v_{i} = {i};" for i in range(46)),
+                )
+                bad_errors: list[str] = []
+                verify_course.verify_rust_block_length(bad_block, root, bad_errors)
+                self.assertEqual(len(bad_errors), 1, rel)
+                self.assertIn("46 lines", bad_errors[0])
+                self.assertIn("45 lines", bad_errors[0])
+
+            # Former _PARALLEL_LOCKED_PEDAGOGY_EXEMPT lesson is now strictly enforced.
+            l5_1b = root / "level-05-web-and-databases" / "01b-grpc-tonic-and-tower-middleware.md"
+            l5_1b.parent.mkdir(parents=True, exist_ok=True)
+            jammed_text = (
+                "# 5.1b\n\n"
+                "## قسم\n\n"
+                "شرح تمهيدي كافٍ قبل الكود.\n\n"
+                "```rust\n"
+                "let a = 1; let b = 2;\n"
+                "```\n"
+            )
+            l5_1b.write_text(jammed_text, encoding="utf-8")
+            q_errors: list[str] = []
+            verify_course.verify_level_quality_guardrails(l5_1b, jammed_text, root, q_errors)
+            self.assertTrue(any("jammed-line lint" in e for e in q_errors), q_errors)
+
+    def test_real_repo_passes_starter_lab_no_facade_links(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        errors: list[str] = []
+        for md_file in sorted(repo_root.glob("level-*/*.md")):
+            if md_file.name == "README.md":
+                continue
+            verify_course.verify_starter_lab_no_facade_links(
+                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
+            )
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()
