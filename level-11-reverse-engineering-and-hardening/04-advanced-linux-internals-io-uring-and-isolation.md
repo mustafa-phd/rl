@@ -2,7 +2,7 @@
 
 للوصول إلى أعلى إنتاجية إدخال/إخراج في Linux مع أقصى عزل للعمليات، يجمع مهندس النظم بين **`io_uring`** (حلقتا ذاكرة مشتركة `SQ`/`CQ` بنموذج **Proactor** تُرسل دفعات I/O باستدعاء نظام واحد) وبين **عزل الحاويات متعدد الطبقات**: **`Namespaces`** الثمانية (عزل الرؤية) مع **`pivot_root`**، و **`Cgroups v2`** (سقوف الموارد الموحّدة)، وإسقاط **`Capabilities`** مع **`PR_SET_NO_NEW_PRIVS`** ونظام ملفات جذري للقراءة فقط فوق **`seccomp`/Landlock**.
 
-**خريطة الدرس:** نبدأ بمعمارية `io_uring` (حلقات `SQ`/`CQ` ونموذج Proactor) وعزل `Namespaces`/`Cgroups v2`/`Capabilities`، ثم نفكّك تراكيب Rust الحاكمة (نقل ملكية `Vec<u8>` والتراجع الذرّي بـ `checked_add`/`filter`/`ok_or`)، ثم نطبّق محاكاة `io_uring` مع سقوف `Cgroups v2`، ونختم بطبقات عزل Linux المتكاملة.
+**خريطة الدرس:** نبدأ بمعمارية `io_uring` (حلقات `SQ`/`CQ` ونموذج Proactor) وعزل `Namespaces`/`Cgroups v2`/`Capabilities`، ثم نفكّك تراكيب Rust الحاكمة (نقل ملكية `Vec<u8>` والتراجع الذرّي بـ `checked_add`/`filter`/`ok_or`)، ثم نطبّق محاكاة `io_uring` مع سقوف `Cgroups v2`، ثم نحصّن حدود تحميل سياسة العزل (`BoundedSyscallSet` و`deny_unknown_fields` وقواعد معرّفات `[a-z_][a-z0-9_]*`)، ونختم بطبقات عزل Linux المتكاملة.
 
 ## 1. معمارية `io_uring` العميقة: الحلقات المشتركة ونموذج Proactor
 
@@ -226,9 +226,64 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 
 > **ملاحظة توزيعات Linux الحديثة (`AppArmor`):** في توزيعات مثل **Ubuntu 24.04+** يُقيّد `unshare --user` افتراضيًا عبر **AppArmor** (`kernel.apparmor_restrict_unprivileged_userns=1`) لتقليص سطح هجوم النواة، فلا يعمل للمستخدم غير المميّز إلا بملف تعريف AppArmor مناسب أو صلاحية مخصّصة.
 
-> **حزمة عملية:** جرّب `CgroupV2::try_admit` في `cgroup.rs` وفحوصات سياسة عزل Linux (قائمة `seccomp` البيضاء، `drop_all_caps`، `read_only_rootfs`، وسقوف `Cgroups v2`) في `policy.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
+---
+
+## 4. تحصين حدود تحميل سياسة العزل (`Streaming Serde` ومعرّفات `seccomp`)
+
+عند تحميل سياسة عزل من ملف JSON أو طلب تحكّم خارجي، لا يكفي التحقق من السياسة *بعد* اكتمال فك التسلسل؛ لأن الثغرة تقع عند **حدود الإدخال نفسها** قبل أن تصل القيمة إلى دالة التحقق من خط الأساس. يغلق التحصين الجذري ثلاث ثغرات متكاملة عند هذا الحد:
+
+### 1) لماذا يتفوّق زائر `serde` التدفّقي (`BoundedSyscallSet`) على الفحص بعد التحليل؟
+
+لو فككت قائمة الاستدعاءات مباشرةً إلى `BTreeSet<Cow<'static, str>>` ثم فحصت طول المجموعة لاحقًا، فإن المهاجم يُغرق الخادم بمصفوفة فيها مليون عنصر أو نص بحجم مئات الميجابايت فيستنزف الذاكرة (**OOM DoS**) قبل أن يصل التنفيذ أصلًا إلى سطر التحقق!
+
+في المقابل، يعترض **الزائر التدفّقي (`serde::de::Visitor`)** كل عنصر *أثناء* القراءة من التدفق: يرفض أي نص يتجاوز `MAX_SYSCALL_NAME_LEN` (`64` بايت) في `visit_str` **قبل** نسخه إلى الكومة، ويرفض المصفوفة فور تجاوز عدّاد العناصر المقروءة `MAX_ALLOWED_SYSCALLS` (`64` عنصرًا — بما يشمل العناصر المكررة لمنع استنزاف المعالج بفيضان التكرار).
+
+| المقارنة | الفحص بعد فك التسلسل (`Post-Parse`) | الزائر التدفّقي (`BoundedSyscallSet`) |
+| --- | --- | --- |
+| **متى يُكتشف التجاوز؟** | بعد تخصيص كامل المصفوفة والنصوص على الكومة | فور وصول العنصر رقم `65` أو النص ذي الطول `65` |
+| **أثر نص طوله 100 MiB** | يخصّص 100 MiB ثم يرفض (ثغرة OOM DoS) | يرفض من الشريحة المستعارة قبل أي نسخ للنص |
+| **أثر تكرار `"read"` مليون مرة** | يستهلك المعالج كاملًا في إدراجها بـ `BTreeSet` | يوقف القراءة عند العنصر `65` عبر عدّاد `seen` |
+
+### 2) لماذا تمنع السمة `#[serde(deny_unknown_fields)]` أخطاء مفاتيح الأمن الصامتة؟
+
+في الإعداد الافتراضي لـ `serde` تُهمَل أي مفاتيح غير معروفة بصمت. لو أخطأ مشغّل في كتابة مفتاح أمني (مثل `drop_all_cap` بدل `drop_all_caps` أو أضاف حقلًا مهجورًا)، قد يظن أن الضابط مُفعَّل بينما تجاهله المحلّل! فرض `#[serde(deny_unknown_fields)]` على بنية السلك يجعل المحلّل **يفشل مغلقًا (`Fail-Closed`)** فور رؤية أي مفتاح غير معرَّف.
+
+### 3) لماذا تفرض بوابة التحقق قاعدة معرّفات Linux الصارمة `[a-z_][a-z0-9_]*`؟
+
+الاكتفاء بفحص عدم فراغ القائمة يسمح بمرور نصوص فاسدة مثل `""` أو `"read\0"` أو `"read\n"` أو `"READ"` أو `"../read"` إلى حالة السياسة الموثّقة.
+
+إذا مُرِّرت هذه القيم لاحقًا إلى مولّد قواعد `seccomp` أو سجل تدقيق، فإن بايتات التحكم (`\0`/`\n`) أو رموز المسار (`../`) تفتح باب التهريب؛ بينما أسماء استدعاءات نواة Linux الحقيقية تتبع دومًا النمط ASCII الصارم `[a-z_][a-z0-9_]*` بطول `1..=64` بايت.
+
+يوضّح المقتطف التالي دالة التحقق النقية التي تفحص كل بايت بصفر تخصيص قبل السماح بترقية السياسة إلى الحالة الموثّقة:
+
+```rust
+const MAX_SYSCALL_NAME_LEN: usize = 64;
+
+fn is_valid_syscall_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SYSCALL_NAME_LEN {
+        return false;
+    }
+    let first_ok = matches!(bytes[0], b'a'..=b'z' | b'_');
+    let rest_ok = bytes[1..]
+        .iter()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    first_ok && rest_ok
+}
+
+assert!(is_valid_syscall_name("read"));
+assert!(is_valid_syscall_name("openat2"));
+assert!(!is_valid_syscall_name(""));
+assert!(!is_valid_syscall_name("read\0"));
+assert!(!is_valid_syscall_name("READ"));
+assert!(!is_valid_syscall_name("../read"));
+println!("strict Linux syscall validator verified");
+// strict Linux syscall validator verified
+```
+
+> **حزمة عملية:** جرّب `CgroupV2::try_admit` في `cgroup.rs` و `IsolationPolicy` مع `MAX_ALLOWED_SYSCALLS` و `MAX_SYSCALL_NAME_LEN` و `is_valid_syscall_name` في `policy/isolation.rs` داخل [`examples/level-11-security`](../examples/level-11-security).
 >
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `CgroupV2::try_admit` (بمنع الفيضان والتراجع الذرّي) و `IsolationPolicy` من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `CgroupV2::try_admit` و`IsolationPolicy::validate_baseline` (بسقف `MAX_ALLOWED_SYSCALLS` وقواعد `[a-z_][a-z0-9_]*`) من اختبارات فاشلة بصفر تبعيات في [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening`.
 
 ### خطأ قريب (Near-Miss)
 
@@ -321,6 +376,6 @@ println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
 
 - اعتمد **`io_uring`** (`tokio-uring`) بنموذج **نقل ملكية المخازن (`Vec<u8>`)** لمنع Use-After-Free عند إلغاء الـ `Future`، ووازن كلفة `Fixed Buffers` و `SQPOLL` مقابل سطح هجوم النواة (احظر `io_uring_setup` بـ `seccomp` للحاويات غير الموثوقة).
 - اجمع **الـ 8 `Namespaces`** + **`pivot_root`** + **`Cgroups v2`** (`memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max`) + إسقاط **`Capabilities`** + **`PR_SET_NO_NEW_PRIVS`** + **`read_only_rootfs`** + **`seccomp`/Landlock**.
-- احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` قبل أي تعديل على الحالة لضمان منع الفيضان والتراجع الذرّي.
+- احسب حدود الموارد بـ `checked_add(...).filter(...).ok_or(...)?` قبل أي تعديل على الحالة لمنع الفيضان والتراجع الذرّي، وحصّن حدود تحميل سياسة العزل بزائر `serde` تدفّقي (`BoundedSyscallSet`) و`#[serde(deny_unknown_fields)]` وتحقق `[a-z_][a-z0-9_]*` قبل الترقية للحالة الموثّقة.
 
 **المصادر:** [Efficient IO with `io_uring`](https://kernel.dk/io_uring.pdf)، [`tokio-uring`](https://docs.rs/tokio-uring/)، Linux [`namespaces(7)`](https://man7.org/linux/man-pages/man7/namespaces.7.html)، [`pivot_root(2)`](https://man7.org/linux/man-pages/man2/pivot_root.2.html)، [`capabilities(7)`](https://man7.org/linux/man-pages/man7/capabilities.7.html)، [`prctl(2)`](https://man7.org/linux/man-pages/man2/prctl.2.html) و [`cgroups(7)`](https://man7.org/linux/man-pages/man7/cgroups.7.html) ([cgroup-v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)) | **السابق:** [11.3 النقل الآمن والمفاتيح العتادية](03-secure-transport-and-hardware-keys.md) | **التالي:** [11.5 أمن سلسلة التوريد والمراقبة الموزّعة](05-supply-chain-sbom-slsa-and-observability.md) | **الدليل:** [دليل المستوى](./README.md)

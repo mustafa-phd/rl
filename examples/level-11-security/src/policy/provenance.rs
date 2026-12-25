@@ -13,7 +13,18 @@ use subtle::ConstantTimeEq;
 use super::isolation::{MAX_PROVENANCE_PAYLOAD_BYTES, PolicyViolation};
 
 /// مكوّن برمجي داخل قائمة المكونات (`SBOM`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// لا يطبّق [`serde::Deserialize`] مباشرةً لمنع فك تسلسل مدخلات غير موثوقة خارج غلاف
+/// [`SignedSlsaProvenance`] المحروس بـ `Verify-Before-Parse`:
+///
+/// ```compile_fail,E0277
+/// use level_11_security::policy::SbomComponent;
+///
+/// fn assert_deserialize<'de, T: serde::Deserialize<'de>>() {}
+/// // ❌ خطأ ترجمة E0277: لا يُسمح بفك تسلسل SbomComponent مباشرةً خارج SignedSlsaProvenance
+/// assert_deserialize::<SbomComponent>();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SbomComponent {
     pub name: String,
     pub version: String,
@@ -22,6 +33,12 @@ pub struct SbomComponent {
 
 /// نوع الحمولة القياسي في غلاف `DSSE` لبيانات `in-toto` / `SLSA`.
 pub const DSSE_SLSA_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
+
+/// السقف الأعلى لعدد مكونات `SBOM` المسموح بفك ترميزها داخل إثبات مصدر `SLSA` واحد.
+pub const MAX_SBOM_COMPONENTS: usize = 256;
+
+/// السقف الأعلى لطول أي حقل نصي واحد داخل إثبات مصدر `SLSA` أو مكوّن `SBOM` بالبايت.
+pub const MAX_PROVENANCE_FIELD_LEN: usize = 256;
 
 const STACK_PAE_CAPACITY: usize = 4096 + 128;
 const MAX_PAE_BYTES: usize = MAX_PROVENANCE_PAYLOAD_BYTES + 128;
@@ -60,7 +77,18 @@ impl TrustedRootPolicy {
 }
 
 /// إثبات مصدر بناء مبسّط (`SLSA Provenance`) مرتبط بقائمة `SBOM` (مدخل غير موثوق قبل التحقق التشفيري).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// لا يطبّق [`serde::Deserialize`] مباشرةً حتى تمرّ كل حمولة خارجية إجباريًا عبر غلاف
+/// [`SignedSlsaProvenance`] والتحقق من توقيع `Ed25519` (`Verify-Before-Parse`) قبل أي فك ترميز:
+///
+/// ```compile_fail,E0277
+/// use level_11_security::policy::SlsaProvenance;
+///
+/// fn assert_deserialize<'de, T: serde::Deserialize<'de>>() {}
+/// // ❌ خطأ ترجمة E0277: لا يُسمح بفك تسلسل SlsaProvenance مباشرةً من مدخلات غير موثوقة
+/// assert_deserialize::<SlsaProvenance>();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SlsaProvenance {
     pub artifact_name: String,
     pub expected_sha256_hex: String,
@@ -177,68 +205,20 @@ pub struct SignedSlsaProvenance {
     signature: [u8; 64],
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedSlsaProvenanceWire {
+    payload_bytes: BoundedPayloadBytes,
+    signature: serde_signature64::Signature64,
+}
+
 impl<'de> Deserialize<'de> for SignedSlsaProvenance {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(field_identifier, rename_all = "snake_case")]
-        enum Field {
-            PayloadBytes,
-            Signature,
-        }
-
-        struct EnvelopeVisitor;
-
-        impl<'de> de::Visitor<'de> for EnvelopeVisitor {
-            type Value = SignedSlsaProvenance;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("struct SignedSlsaProvenance with bounded payload_bytes and signature")
-            }
-
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let BoundedPayloadBytes(payload_bytes) = seq
-                    .next_element()?
-                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
-                let serde_signature64::Signature64(signature) = seq
-                    .next_element()?
-                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-                Ok(SignedSlsaProvenance {
-                    payload_bytes,
-                    signature,
-                })
-            }
-
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut payload_bytes: Option<Vec<u8>> = None;
-                let mut signature: Option<[u8; 64]> = None;
-                while let Some(key) = map.next_key::<Field>()? {
-                    match key {
-                        Field::PayloadBytes => {
-                            if payload_bytes.is_some() {
-                                return Err(de::Error::duplicate_field("payload_bytes"));
-                            }
-                            payload_bytes = Some(map.next_value::<BoundedPayloadBytes>()?.0);
-                        }
-                        Field::Signature => {
-                            if signature.is_some() {
-                                return Err(de::Error::duplicate_field("signature"));
-                            }
-                            signature = Some(map.next_value::<serde_signature64::Signature64>()?.0);
-                        }
-                    }
-                }
-                let payload_bytes =
-                    payload_bytes.ok_or_else(|| de::Error::missing_field("payload_bytes"))?;
-                let signature = signature.ok_or_else(|| de::Error::missing_field("signature"))?;
-                Ok(SignedSlsaProvenance {
-                    payload_bytes,
-                    signature,
-                })
-            }
-        }
-
-        const FIELDS: &[&str] = &["payload_bytes", "signature"];
-        deserializer.deserialize_struct("SignedSlsaProvenance", FIELDS, EnvelopeVisitor)
+        let wire = SignedSlsaProvenanceWire::deserialize(deserializer)?;
+        Ok(Self {
+            payload_bytes: wire.payload_bytes.0,
+            signature: wire.signature.0,
+        })
     }
 }
 
@@ -281,8 +261,7 @@ impl SignedSlsaProvenance {
         policy: &TrustedRootPolicy,
     ) -> Result<SlsaProvenance, PolicyViolation<'static>> {
         verify_provenance_signature(self, policy)?;
-        let borrowed = BorrowedSlsaProvenance::decode(&self.payload_bytes)
-            .ok_or(PolicyViolation::InvalidSignature)?;
+        let borrowed = BorrowedSlsaProvenance::decode(&self.payload_bytes)?;
         Ok(borrowed.to_owned())
     }
 }
@@ -403,6 +382,29 @@ fn read_u64_le(input: &mut &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(bytes))
 }
 
+fn read_len_prefixed_str_bounded<'a>(
+    input: &mut &'a [u8],
+    field: &'static str,
+    max_len: usize,
+) -> Result<&'a str, PolicyViolation<'static>> {
+    let len = read_u64_le(input)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or(PolicyViolation::InvalidSignature)?;
+    if len > max_len {
+        return Err(PolicyViolation::ProvenanceFieldTooLarge {
+            field,
+            actual: len,
+            max: max_len,
+        });
+    }
+    let (head, tail) = input
+        .split_at_checked(len)
+        .ok_or(PolicyViolation::InvalidSignature)?;
+    let s = std::str::from_utf8(head).map_err(|_| PolicyViolation::InvalidSignature)?;
+    *input = tail;
+    Ok(s)
+}
+
 fn read_len_prefixed_str<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
     let len = usize::try_from(read_u64_le(input)?).ok()?;
     let (head, tail) = input.split_at_checked(len)?;
@@ -451,27 +453,56 @@ impl<'a> Iterator for BorrowedSbomIter<'a> {
 }
 
 impl<'a> BorrowedSlsaProvenance<'a> {
-    /// يفك ترميز البايتات القانونية الموثَّقة مباشرةً بالاستعارة بصفر تخصيص ويرفض أي بتر أو بايتات زائدة.
-    fn decode(payload: &'a [u8]) -> Option<Self> {
-        let mut cursor = payload.strip_prefix(CANONICAL_PROVENANCE_PREFIX)?;
-        let artifact_name = read_len_prefixed_str(&mut cursor)?;
-        let expected_sha256_hex = read_len_prefixed_str(&mut cursor)?;
-        let builder_id = read_len_prefixed_str(&mut cursor)?;
-        let sbom_count = usize::try_from(read_u64_le(&mut cursor)?).ok()?;
+    /// يفك ترميز البايتات القانونية الموثَّقة مباشرةً بالاستعارة بصفر تخصيص، ويفرض سقوف
+    /// [`MAX_SBOM_COMPONENTS`] و [`MAX_PROVENANCE_FIELD_LEN`] ويرفض أي بتر أو بايتات زائدة.
+    fn decode(payload: &'a [u8]) -> Result<Self, PolicyViolation<'static>> {
+        let mut cursor = payload
+            .strip_prefix(CANONICAL_PROVENANCE_PREFIX)
+            .ok_or(PolicyViolation::InvalidSignature)?;
+        let artifact_name =
+            read_len_prefixed_str_bounded(&mut cursor, "artifact_name", MAX_PROVENANCE_FIELD_LEN)?;
+        let expected_sha256_hex = read_len_prefixed_str_bounded(
+            &mut cursor,
+            "expected_sha256_hex",
+            MAX_PROVENANCE_FIELD_LEN,
+        )?;
+        let builder_id =
+            read_len_prefixed_str_bounded(&mut cursor, "builder_id", MAX_PROVENANCE_FIELD_LEN)?;
+        let sbom_count = read_u64_le(&mut cursor)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(PolicyViolation::InvalidSignature)?;
+        if sbom_count > MAX_SBOM_COMPONENTS {
+            return Err(PolicyViolation::SbomTooLarge {
+                actual: sbom_count,
+                max: MAX_SBOM_COMPONENTS,
+            });
+        }
         let sbom_bytes = cursor;
 
-        // التحقق المسبق من سلامة بنية كل مكوّنات SBOM وعدم وجود أي بايتات زائدة بصفر تخصيص
+        // التحقق المسبق من سلامة بنية كل مكوّنات SBOM وسقوف حقولها وعدم وجود بايتات زائدة بصفر تخصيص
         let mut verify_cursor = sbom_bytes;
         for _ in 0..sbom_count {
-            let _ = read_len_prefixed_str(&mut verify_cursor)?;
-            let _ = read_len_prefixed_str(&mut verify_cursor)?;
-            let _ = read_len_prefixed_str(&mut verify_cursor)?;
+            let _ = read_len_prefixed_str_bounded(
+                &mut verify_cursor,
+                "sbom.name",
+                MAX_PROVENANCE_FIELD_LEN,
+            )?;
+            let _ = read_len_prefixed_str_bounded(
+                &mut verify_cursor,
+                "sbom.version",
+                MAX_PROVENANCE_FIELD_LEN,
+            )?;
+            let _ = read_len_prefixed_str_bounded(
+                &mut verify_cursor,
+                "sbom.sha256_hex",
+                MAX_PROVENANCE_FIELD_LEN,
+            )?;
         }
         if !verify_cursor.is_empty() {
-            return None;
+            return Err(PolicyViolation::InvalidSignature);
         }
 
-        Some(Self {
+        Ok(Self {
             artifact_name,
             expected_sha256_hex,
             builder_id,
@@ -607,9 +638,8 @@ pub fn verify_artifact_provenance_digest<'a>(
     // 1. التحقق من سقف الحمولة والتوقيع التشفيري Ed25519 على DSSE PAE قبل فك ترميز أي حقل (`Verify-Before-Parse`)
     verify_provenance_signature(signed, policy)?;
 
-    // 2. فك ترميز البايتات القانونية الموثَّقة بالاستعارة وبصفر تخصيص على الكومة
-    let provenance = BorrowedSlsaProvenance::decode(&signed.payload_bytes)
-        .ok_or(PolicyViolation::InvalidSignature)?;
+    // 2. فك ترميز البايتات القانونية الموثَّقة بالاستعارة وبصفر تخصيص مع فرض سقوف SBOM والحقول
+    let provenance = BorrowedSlsaProvenance::decode(&signed.payload_bytes)?;
 
     // 3. التحقق من هوية الباني الموقَّع ضد سياسة جذر الثقة المثبَّتة على الخادم بصفر تخصيص
     if policy.trusted_builder().is_empty() || provenance.builder_id != policy.trusted_builder() {
@@ -1010,6 +1040,65 @@ mod tests {
         assert_eq!(
             verify_artifact_provenance(SAMPLE_BINARY, &truncated, &policy),
             Err(PolicyViolation::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn canonical_decoder_enforces_sbom_component_and_field_length_caps() {
+        let key = sample_signing_key();
+        let policy = sample_policy(&key);
+        let digest = compute_sha256_hex(SAMPLE_BINARY);
+
+        // تجاوز MAX_SBOM_COMPONENTS ضمن حمولة أقل من 64 KiB يُرفض بـ SbomTooLarge
+        let too_many_sbom = sample_signed_with(SAMPLE_BINARY, &key, |p| {
+            p.sbom.clear();
+            for i in 0..=MAX_SBOM_COMPONENTS {
+                p.sbom.push(SbomComponent {
+                    name: format!("c{i}"),
+                    version: "1".into(),
+                    sha256_hex: digest.clone(),
+                });
+            }
+        });
+        assert!(too_many_sbom.payload_bytes.len() <= MAX_PROVENANCE_PAYLOAD_BYTES);
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, &too_many_sbom, &policy),
+            Err(PolicyViolation::SbomTooLarge {
+                actual: MAX_SBOM_COMPONENTS + 1,
+                max: MAX_SBOM_COMPONENTS,
+            })
+        );
+        assert_eq!(
+            too_many_sbom.verify_and_decode(&policy),
+            Err(PolicyViolation::SbomTooLarge {
+                actual: MAX_SBOM_COMPONENTS + 1,
+                max: MAX_SBOM_COMPONENTS,
+            })
+        );
+
+        // تجاوز MAX_PROVENANCE_FIELD_LEN في اسم الثنائي أو حقل SBOM يُرفض بـ ProvenanceFieldTooLarge
+        let long_artifact = sample_signed_with(SAMPLE_BINARY, &key, |p| {
+            p.artifact_name = "a".repeat(MAX_PROVENANCE_FIELD_LEN + 1);
+        });
+        assert_eq!(
+            verify_artifact_provenance(SAMPLE_BINARY, &long_artifact, &policy),
+            Err(PolicyViolation::ProvenanceFieldTooLarge {
+                field: "artifact_name",
+                actual: MAX_PROVENANCE_FIELD_LEN + 1,
+                max: MAX_PROVENANCE_FIELD_LEN,
+            })
+        );
+
+        let long_sbom_name = sample_signed_with(SAMPLE_BINARY, &key, |p| {
+            p.sbom[0].name = "k".repeat(MAX_PROVENANCE_FIELD_LEN + 1);
+        });
+        assert_eq!(
+            long_sbom_name.verify_and_decode(&policy),
+            Err(PolicyViolation::ProvenanceFieldTooLarge {
+                field: "sbom.name",
+                actual: MAX_PROVENANCE_FIELD_LEN + 1,
+                max: MAX_PROVENANCE_FIELD_LEN,
+            })
         );
     }
 }

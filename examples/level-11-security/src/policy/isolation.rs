@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
 mod sealed {
@@ -15,6 +15,26 @@ mod sealed {
 
 /// السقف الأعلى لحجم حمولة إثبات مصدر `SLSA` (`64 KiB`) قبل أي تخصيص على الكومة أو تحقق تشفيري.
 pub const MAX_PROVENANCE_PAYLOAD_BYTES: usize = 64 * 1024;
+
+/// السقف الأعلى لعدد استدعاءات النظام المسموحة في قائمة `seccomp` البيضاء.
+pub const MAX_ALLOWED_SYSCALLS: usize = 64;
+
+/// السقف الأعلى لطول اسم استدعاء النظام الواحد بالبايت (`ASCII`).
+pub const MAX_SYSCALL_NAME_LEN: usize = 64;
+
+/// يتحقّق بصرامة من أن اسم استدعاء النظام يتبع قاعدة معرّفات Linux: `[a-z_][a-z0-9_]*`
+/// وطوله بين `1` و [`MAX_SYSCALL_NAME_LEN`] بايت دون بايتات تحكم أو `NUL` أو محارف غير ASCII.
+pub fn is_valid_syscall_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_SYSCALL_NAME_LEN {
+        return false;
+    }
+    let first_ok = matches!(bytes[0], b'a'..=b'z' | b'_');
+    let rest_ok = bytes[1..]
+        .iter()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+    first_ok && rest_ok
+}
 
 /// أخطاء مخالفة سياسة العزل أو سلسلة التوريد.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -29,10 +49,22 @@ pub enum PolicyViolation<'a> {
     UnboundedPids,
     #[error("syscall allowlist cannot be empty")]
     EmptySyscallAllowlist,
+    #[error("syscall allowlist too large: {actual} entries exceeds max {max}")]
+    SyscallAllowlistTooLarge { actual: usize, max: usize },
+    #[error("invalid Linux syscall identifier '{0}'")]
+    InvalidSyscallName(Cow<'a, str>),
     #[error("syscall '{0}' is denied by seccomp allowlist")]
     DeniedSyscall(Cow<'a, str>),
     #[error("SLSA provenance payload too large: {actual} bytes exceeds max {max} bytes")]
     ProvenanceTooLarge { actual: usize, max: usize },
+    #[error("SLSA provenance field '{field}' too large: {actual} bytes exceeds max {max} bytes")]
+    ProvenanceFieldTooLarge {
+        field: &'static str,
+        actual: usize,
+        max: usize,
+    },
+    #[error("SBOM too large: {actual} components exceeds max {max}")]
+    SbomTooLarge { actual: usize, max: usize },
     #[error("SLSA provenance Ed25519 signature verification failed")]
     InvalidSignature,
     #[error("untrusted SLSA builder: expected '{expected}', got '{actual}'")]
@@ -62,12 +94,22 @@ impl PolicyViolation<'_> {
             Self::UnboundedMemory => PolicyViolation::UnboundedMemory,
             Self::UnboundedPids => PolicyViolation::UnboundedPids,
             Self::EmptySyscallAllowlist => PolicyViolation::EmptySyscallAllowlist,
+            Self::SyscallAllowlistTooLarge { actual, max } => {
+                PolicyViolation::SyscallAllowlistTooLarge { actual, max }
+            }
+            Self::InvalidSyscallName(syscall) => {
+                PolicyViolation::InvalidSyscallName(Cow::Owned(syscall.into_owned()))
+            }
             Self::DeniedSyscall(syscall) => {
                 PolicyViolation::DeniedSyscall(Cow::Owned(syscall.into_owned()))
             }
             Self::ProvenanceTooLarge { actual, max } => {
                 PolicyViolation::ProvenanceTooLarge { actual, max }
             }
+            Self::ProvenanceFieldTooLarge { field, actual, max } => {
+                PolicyViolation::ProvenanceFieldTooLarge { field, actual, max }
+            }
+            Self::SbomTooLarge { actual, max } => PolicyViolation::SbomTooLarge { actual, max },
             Self::InvalidSignature => PolicyViolation::InvalidSignature,
             Self::UntrustedBuilder { expected, actual } => PolicyViolation::UntrustedBuilder {
                 expected: Cow::Owned(expected.into_owned()),
@@ -170,9 +212,90 @@ impl<State: PolicyState> IsolationPolicy<State> {
     }
 }
 
+/// غلاف داخلي يفرض سقف [`MAX_SYSCALL_NAME_LEN`] تدفّقيًا قبل نسخ النص إلى الكومة.
+struct BoundedSyscallName(Cow<'static, str>);
+
+impl<'de> Deserialize<'de> for BoundedSyscallName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SyscallNameVisitor;
+
+        impl de::Visitor<'_> for SyscallNameVisitor {
+            type Value = BoundedSyscallName;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    f,
+                    "a syscall name string of at most {MAX_SYSCALL_NAME_LEN} bytes"
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v.len() > MAX_SYSCALL_NAME_LEN {
+                    return Err(E::custom(format_args!(
+                        "syscall name length {} exceeds max {MAX_SYSCALL_NAME_LEN} bytes",
+                        v.len()
+                    )));
+                }
+                Ok(BoundedSyscallName(Cow::Owned(v.to_owned())))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                if v.len() > MAX_SYSCALL_NAME_LEN {
+                    return Err(E::custom(format_args!(
+                        "syscall name length {} exceeds max {MAX_SYSCALL_NAME_LEN} bytes",
+                        v.len()
+                    )));
+                }
+                Ok(BoundedSyscallName(Cow::Owned(v)))
+            }
+        }
+
+        deserializer.deserialize_str(SyscallNameVisitor)
+    }
+}
+
+/// غلاف داخلي يفرض سقفي [`MAX_ALLOWED_SYSCALLS`] و [`MAX_SYSCALL_NAME_LEN`] تدفّقيًا أثناء
+/// `Deserialize` (بما يشمل العناصر المكررة) قبل تخصيص مجموعة غير مقيّدة على الكومة.
+struct BoundedSyscallSet(BTreeSet<Cow<'static, str>>);
+
+impl<'de> Deserialize<'de> for BoundedSyscallSet {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BoundedSyscallSetVisitor;
+
+        impl<'de> de::Visitor<'de> for BoundedSyscallSetVisitor {
+            type Value = BoundedSyscallSet;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    f,
+                    "a sequence of at most {MAX_ALLOWED_SYSCALLS} syscall names"
+                )
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut set = BTreeSet::new();
+                let mut seen = 0usize;
+                while let Some(BoundedSyscallName(name)) = seq.next_element()? {
+                    seen += 1;
+                    if seen > MAX_ALLOWED_SYSCALLS {
+                        return Err(de::Error::custom(format_args!(
+                            "syscall allowlist exceeds max {MAX_ALLOWED_SYSCALLS} entries"
+                        )));
+                    }
+                    set.insert(name);
+                }
+                Ok(BoundedSyscallSet(set))
+            }
+        }
+
+        deserializer.deserialize_seq(BoundedSyscallSetVisitor)
+    }
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IsolationPolicyWire {
-    allowed_syscalls: BTreeSet<Cow<'static, str>>,
+    allowed_syscalls: BoundedSyscallSet,
     drop_all_caps: bool,
     read_only_rootfs: bool,
     memory_limit_bytes: u64,
@@ -186,7 +309,7 @@ impl<'de> Deserialize<'de> for IsolationPolicy<Unvalidated> {
     {
         let wire = IsolationPolicyWire::deserialize(deserializer)?;
         Ok(Self {
-            allowed_syscalls: wire.allowed_syscalls,
+            allowed_syscalls: wire.allowed_syscalls.0,
             drop_all_caps: wire.drop_all_caps,
             read_only_rootfs: wire.read_only_rootfs,
             memory_limit_bytes: wire.memory_limit_bytes,
@@ -269,6 +392,17 @@ impl IsolationPolicy<Unvalidated> {
         }
         if self.allowed_syscalls.is_empty() {
             return Err(PolicyViolation::EmptySyscallAllowlist);
+        }
+        if self.allowed_syscalls.len() > MAX_ALLOWED_SYSCALLS {
+            return Err(PolicyViolation::SyscallAllowlistTooLarge {
+                actual: self.allowed_syscalls.len(),
+                max: MAX_ALLOWED_SYSCALLS,
+            });
+        }
+        for syscall in &self.allowed_syscalls {
+            if !is_valid_syscall_name(syscall) {
+                return Err(PolicyViolation::InvalidSyscallName(syscall.clone()));
+            }
         }
         Ok(IsolationPolicy {
             allowed_syscalls: self.allowed_syscalls,
@@ -379,6 +513,127 @@ mod tests {
         assert_eq!(
             empty_seccomp.validate_baseline(),
             Err(PolicyViolation::EmptySyscallAllowlist)
+        );
+    }
+
+    #[test]
+    fn isolation_policy_serde_rejects_unknown_fields_and_streaming_bounds() {
+        let unknown_field_json = r#"{
+            "allowed_syscalls": ["read"],
+            "drop_all_caps": true,
+            "drop_all_cap": false,
+            "read_only_rootfs": true,
+            "memory_limit_bytes": 65536,
+            "pids_limit": 16
+        }"#;
+        let err = serde_json::from_str::<IsolationPolicy>(unknown_field_json)
+            .expect_err("unknown fields must be rejected by deny_unknown_fields");
+        assert!(
+            err.to_string().contains("unknown field"),
+            "unexpected error: {err}"
+        );
+
+        // مصفوفة تتجاوز MAX_ALLOWED_SYSCALLS (عناصر فريدة) تُرفض تدفّقيًا
+        let too_many_unique: Vec<String> = (0..=MAX_ALLOWED_SYSCALLS)
+            .map(|i| format!(r#""sys_{i}""#))
+            .collect();
+        let oversized_array_json = format!(
+            r#"{{"allowed_syscalls":[{}],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+            too_many_unique.join(",")
+        );
+        let err = serde_json::from_str::<IsolationPolicy>(&oversized_array_json)
+            .expect_err("oversized syscall array must fail during streaming Deserialize");
+        assert!(
+            err.to_string().contains("exceeds max"),
+            "unexpected error: {err}"
+        );
+
+        // مصفوفة تتجاوز MAX_ALLOWED_SYSCALLS بعناصر مكررة تُرفض تدفّقيًا أيضًا لمنع CPU DoS
+        let too_many_dups = std::iter::repeat_n(r#""read""#, MAX_ALLOWED_SYSCALLS + 1)
+            .collect::<Vec<_>>()
+            .join(",");
+        let duplicate_array_json = format!(
+            r#"{{"allowed_syscalls":[{too_many_dups}],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+        );
+        assert!(
+            serde_json::from_str::<IsolationPolicy>(&duplicate_array_json).is_err(),
+            "duplicate syscall flood must fail during streaming Deserialize"
+        );
+
+        // اسم استدعاء يتجاوز MAX_SYSCALL_NAME_LEN يُرفض تدفّقيًا قبل نسخ النص
+        let overlong_name = "a".repeat(MAX_SYSCALL_NAME_LEN + 1);
+        let overlong_json = format!(
+            r#"{{"allowed_syscalls":["{overlong_name}"],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+        );
+        let err = serde_json::from_str::<IsolationPolicy>(&overlong_json)
+            .expect_err("overlong syscall name must fail during streaming Deserialize");
+        assert!(
+            err.to_string().contains("exceeds max"),
+            "unexpected error: {err}"
+        );
+
+        // الحدّ الدقيق (MAX_ALLOWED_SYSCALLS عنصرًا، واسم بطول MAX_SYSCALL_NAME_LEN) يُقبل ويُحقَّق
+        let max_len_name = "a".repeat(MAX_SYSCALL_NAME_LEN);
+        let mut exact_entries: Vec<String> = (0..(MAX_ALLOWED_SYSCALLS - 1))
+            .map(|i| format!(r#""sys_{i}""#))
+            .collect();
+        exact_entries.push(format!(r#""{max_len_name}""#));
+        let exact_json = format!(
+            r#"{{"allowed_syscalls":[{}],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+            exact_entries.join(",")
+        );
+        let parsed: IsolationPolicy =
+            serde_json::from_str(&exact_json).expect("exact boundary allowlist must deserialize");
+        let validated = parsed
+            .validate_baseline()
+            .expect("exact boundary allowlist must validate");
+        assert_eq!(validated.check_syscall(&max_len_name), Ok(()));
+    }
+
+    #[test]
+    fn validate_baseline_rejects_malformed_syscall_names_and_oversized_builder_sets() {
+        let invalid_names = [
+            "",
+            "read\0",
+            "read\n",
+            "READ",
+            "../read",
+            "0read",
+            "read-file",
+            "read write",
+            "rèad",
+        ];
+        for bad in invalid_names {
+            let mut set = BTreeSet::new();
+            set.insert(Cow::Borrowed(bad));
+            let policy = IsolationPolicy::hardened_default().with_allowed_syscalls(set);
+            assert_eq!(
+                policy.validate_baseline(),
+                Err(PolicyViolation::InvalidSyscallName(Cow::Borrowed(bad))),
+                "invalid syscall '{bad:?}' must be rejected"
+            );
+        }
+
+        let overlong = "a".repeat(MAX_SYSCALL_NAME_LEN + 1);
+        let mut overlong_set = BTreeSet::new();
+        overlong_set.insert(Cow::Owned(overlong.clone()));
+        let policy = IsolationPolicy::hardened_default().with_allowed_syscalls(overlong_set);
+        assert_eq!(
+            policy.validate_baseline(),
+            Err(PolicyViolation::InvalidSyscallName(Cow::Owned(overlong)))
+        );
+
+        let oversized_set: BTreeSet<Cow<'static, str>> = (0..=MAX_ALLOWED_SYSCALLS)
+            .map(|i| Cow::Owned(format!("sys_{i}")))
+            .collect();
+        let oversized_policy =
+            IsolationPolicy::hardened_default().with_allowed_syscalls(oversized_set);
+        assert_eq!(
+            oversized_policy.validate_baseline(),
+            Err(PolicyViolation::SyscallAllowlistTooLarge {
+                actual: MAX_ALLOWED_SYSCALLS + 1,
+                max: MAX_ALLOWED_SYSCALLS,
+            })
         );
     }
 }

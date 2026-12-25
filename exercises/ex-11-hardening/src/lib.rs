@@ -249,6 +249,12 @@ mod sealed {
     pub trait Sealed {}
 }
 
+/// السقف الأعلى لعدد استدعاءات النظام المسموحة في قائمة `seccomp` البيضاء.
+pub const MAX_ALLOWED_SYSCALLS: usize = 64;
+
+/// السقف الأعلى لطول اسم استدعاء النظام الواحد بالبايت (`ASCII`).
+pub const MAX_SYSCALL_NAME_LEN: usize = 64;
+
 /// مخالفة سياسة العزل أو قائمة `seccomp` البيضاء.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +264,8 @@ pub enum PolicyViolation<'a> {
     UnboundedMemory,
     UnboundedPids,
     EmptySyscallAllowlist,
+    SyscallAllowlistTooLarge { actual: usize, max: usize },
+    InvalidSyscallName(Cow<'a, str>),
     DeniedSyscall(Cow<'a, str>),
 }
 
@@ -270,6 +278,12 @@ impl PolicyViolation<'_> {
             Self::UnboundedMemory => PolicyViolation::UnboundedMemory,
             Self::UnboundedPids => PolicyViolation::UnboundedPids,
             Self::EmptySyscallAllowlist => PolicyViolation::EmptySyscallAllowlist,
+            Self::SyscallAllowlistTooLarge { actual, max } => {
+                PolicyViolation::SyscallAllowlistTooLarge { actual, max }
+            }
+            Self::InvalidSyscallName(syscall) => {
+                PolicyViolation::InvalidSyscallName(Cow::Owned(syscall.into_owned()))
+            }
             Self::DeniedSyscall(syscall) => {
                 PolicyViolation::DeniedSyscall(Cow::Owned(syscall.into_owned()))
             }
@@ -420,10 +434,20 @@ impl IsolationPolicy<Unvalidated> {
     /// يستهلك السياسة غير المتحقق منها ويتحقق من استيفاء جميع ضوابط العزل الأساسية
     /// للانتقال إلى [`IsolationPolicy<Validated>`].
     ///
-    /// الترتيب الإلزامي للتحقق: إسقاط القدرات، نظام ملفات جذري للقراءة فقط، سقف ذاكرة غير صفري،
-    /// سقف عمليات غير صفري، وقائمة `seccomp` غير فارغة.
+    /// الترتيب الإلزامي للتحقق:
+    /// 1. إسقاط القدرات (`drop_all_caps`) -> `CapabilitiesNotDropped`.
+    /// 2. نظام ملفات جذري للقراءة فقط (`read_only_rootfs`) -> `WritableRootfs`.
+    /// 3. سقف ذاكرة غير صفري (`memory_limit_bytes > 0`) -> `UnboundedMemory`.
+    /// 4. سقف عمليات غير صفري (`pids_limit > 0`) -> `UnboundedPids`.
+    /// 5. قائمة `seccomp` غير فارغة -> `EmptySyscallAllowlist`.
+    /// 6. عدد العناصر لا يتجاوز [`MAX_ALLOWED_SYSCALLS`] -> `SyscallAllowlistTooLarge { actual, max }`.
+    /// 7. كل اسم استدعاء في القائمة يتبع قاعدة معرّفات Linux الصارمة `[a-z_][a-z0-9_]*`
+    ///    وبطول `1..=MAX_SYSCALL_NAME_LEN` بايت (رافضًا النص الفارغ وبايتات `NUL`/التحكم والأحرف
+    ///    الكبيرة والمسارات وغير ASCII) -> `InvalidSyscallName`.
     pub fn validate_baseline(self) -> Result<IsolationPolicy<Validated>, PolicyViolation<'static>> {
-        todo!("تحقق من ضوابط العزل الخمسة بالترتيب المحدّد ثم انتقل إلى IsolationPolicy<Validated>")
+        todo!(
+            "تحقق من ضوابط العزل الأساسية وسقف MAX_ALLOWED_SYSCALLS وصلاحية معرّفات [a-z_][a-z0-9_]* ثم انتقل إلى IsolationPolicy<Validated>"
+        )
     }
 }
 
@@ -1010,6 +1034,61 @@ mod tests {
             empty_seccomp.validate_baseline(),
             Err(PolicyViolation::EmptySyscallAllowlist)
         );
+
+        // رفض أسماء استدعاءات النظام المشوّهة أو الفارغة أو غير المتوافقة مع [a-z_][a-z0-9_]*
+        for bad_name in [
+            "",
+            "read\0",
+            "read\n",
+            "READ",
+            "../read",
+            "0read",
+            "read-file",
+            "rèad",
+        ] {
+            let mut set = BTreeSet::new();
+            set.insert(Cow::Borrowed(bad_name));
+            let policy = IsolationPolicy::hardened_default().with_allowed_syscalls(set);
+            assert_eq!(
+                policy.validate_baseline(),
+                Err(PolicyViolation::InvalidSyscallName(Cow::Borrowed(bad_name)))
+            );
+        }
+
+        let overlong = "a".repeat(MAX_SYSCALL_NAME_LEN + 1);
+        let mut overlong_set = BTreeSet::new();
+        overlong_set.insert(Cow::Owned(overlong.clone()));
+        assert_eq!(
+            IsolationPolicy::hardened_default()
+                .with_allowed_syscalls(overlong_set)
+                .validate_baseline(),
+            Err(PolicyViolation::InvalidSyscallName(Cow::Owned(overlong)))
+        );
+
+        let oversized_set: BTreeSet<Cow<'static, str>> = (0..=MAX_ALLOWED_SYSCALLS)
+            .map(|i| Cow::Owned(format!("sys_{i}")))
+            .collect();
+        assert_eq!(
+            IsolationPolicy::hardened_default()
+                .with_allowed_syscalls(oversized_set)
+                .validate_baseline(),
+            Err(PolicyViolation::SyscallAllowlistTooLarge {
+                actual: MAX_ALLOWED_SYSCALLS + 1,
+                max: MAX_ALLOWED_SYSCALLS,
+            })
+        );
+
+        // الحدّ الدقيق (MAX_ALLOWED_SYSCALLS عنصرًا واسم بطول MAX_SYSCALL_NAME_LEN) يُقبل
+        let max_len_name = "a".repeat(MAX_SYSCALL_NAME_LEN);
+        let mut exact_set: BTreeSet<Cow<'static, str>> = (0..(MAX_ALLOWED_SYSCALLS - 1))
+            .map(|i| Cow::Owned(format!("sys_{i}")))
+            .collect();
+        exact_set.insert(Cow::Owned(max_len_name.clone()));
+        let exact_validated = IsolationPolicy::hardened_default()
+            .with_allowed_syscalls(exact_set)
+            .validate_baseline()
+            .expect("يجب قبول القائمة عند الحد الأقصى الصالح تمامًا");
+        assert_eq!(exact_validated.check_syscall(&max_len_name), Ok(()));
     }
 
     #[test]

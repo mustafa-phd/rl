@@ -1,11 +1,13 @@
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use ed25519_dalek::SigningKey;
 use level_11_security::noise_transport::establish_xx_session_pair;
 use level_11_security::policy::provenance::verify_artifact_provenance_digest;
 use level_11_security::policy::{
-    Artifact, IsolationPolicy, MAX_PROVENANCE_PAYLOAD_BYTES, PolicyViolation, SbomComponent,
-    SignedSlsaProvenance, SlsaProvenance, TrustedRootPolicy, compute_sha256_hex,
+    Artifact, IsolationPolicy, MAX_ALLOWED_SYSCALLS, MAX_PROVENANCE_FIELD_LEN,
+    MAX_PROVENANCE_PAYLOAD_BYTES, MAX_SBOM_COMPONENTS, MAX_SYSCALL_NAME_LEN, PolicyViolation,
+    SbomComponent, SignedSlsaProvenance, SlsaProvenance, TrustedRootPolicy, compute_sha256_hex,
     verify_artifact_provenance,
 };
 use level_11_security::telemetry::parse_traceparent;
@@ -253,6 +255,118 @@ fn assert_policy_zero_allocs() {
         deny_delta,
         AllocDelta::ZERO,
         "IsolationPolicy<Validated>::check_syscall(denied) must perform zero heap allocations: {deny_delta:?}"
+    );
+
+    // Adversarial IsolationPolicy JSON: unknown fields, oversized allowlists, and overlong strings
+    let unknown_field_json = r#"{
+        "allowed_syscalls": ["read"],
+        "drop_all_caps": true,
+        "drop_all_cap": false,
+        "read_only_rootfs": true,
+        "memory_limit_bytes": 65536,
+        "pids_limit": 16
+    }"#;
+    assert!(
+        serde_json::from_str::<IsolationPolicy>(unknown_field_json).is_err(),
+        "IsolationPolicy must reject unknown JSON fields"
+    );
+
+    let oversized_array_json = format!(
+        r#"{{"allowed_syscalls":[{}],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+        (0..(MAX_ALLOWED_SYSCALLS * 4))
+            .map(|i| format!(r#""sys_{i}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let (oversized_arr_res, oversized_arr_delta) =
+        ALLOC.measure_allocs(|| serde_json::from_str::<IsolationPolicy>(&oversized_array_json));
+    assert!(
+        oversized_arr_res.is_err(),
+        "oversized IsolationPolicy syscall array must fail during streaming Deserialize"
+    );
+    assert!(
+        oversized_arr_delta.allocs <= MAX_ALLOWED_SYSCALLS + 32,
+        "streaming rejection of oversized allowlist must stop at MAX_ALLOWED_SYSCALLS: {oversized_arr_delta:?}"
+    );
+
+    let overlong_syscall = "a".repeat(MAX_SYSCALL_NAME_LEN * 64);
+    let overlong_syscall_json = format!(
+        r#"{{"allowed_syscalls":["{overlong_syscall}"],"drop_all_caps":true,"read_only_rootfs":true,"memory_limit_bytes":65536,"pids_limit":16}}"#,
+    );
+    let (overlong_res, overlong_delta) =
+        ALLOC.measure_allocs(|| serde_json::from_str::<IsolationPolicy>(&overlong_syscall_json));
+    assert!(
+        overlong_res.is_err(),
+        "overlong syscall name must fail during streaming Deserialize"
+    );
+    assert!(
+        overlong_delta.allocs <= 6 && overlong_delta.reallocs <= 2,
+        "streaming rejection of overlong syscall name must only allocate serde error formatting: {overlong_delta:?}"
+    );
+
+    // Malformed syscall names rejected by validate_baseline with zero heap allocations
+    for bad_name in ["", "read\0", "read\n", "READ", "../read", "rèad"] {
+        let mut set = BTreeSet::new();
+        set.insert(Cow::Borrowed(bad_name));
+        let candidate = IsolationPolicy::hardened_default().with_allowed_syscalls(set);
+        let (bad_res, bad_delta) = ALLOC.measure_allocs(|| candidate.validate_baseline());
+        assert_eq!(
+            bad_res,
+            Err(PolicyViolation::InvalidSyscallName(Cow::Borrowed(bad_name)))
+        );
+        assert_eq!(
+            bad_delta,
+            AllocDelta::ZERO,
+            "validate_baseline(InvalidSyscallName) must perform zero heap allocations: {bad_delta:?}"
+        );
+    }
+
+    // SlsaProvenance SBOM component cap and field length cap rejected with zero/bounded allocations
+    let sbom_digest = compute_sha256_hex(binary);
+    let mut too_many_sbom_prov = SlsaProvenance {
+        artifact_name: "edge-gateway".into(),
+        expected_sha256_hex: sbom_digest.clone(),
+        builder_id: "https://github.com/actions/runner".into(),
+        sbom: (0..=MAX_SBOM_COMPONENTS)
+            .map(|i| SbomComponent {
+                name: format!("c{i}"),
+                version: "1".into(),
+                sha256_hex: sbom_digest.clone(),
+            })
+            .collect(),
+    };
+    let too_many_sbom_signed = SignedSlsaProvenance::sign(&too_many_sbom_prov, &signing_key);
+    let (sbom_cap_res, sbom_cap_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &too_many_sbom_signed, &root_policy));
+    assert_eq!(
+        sbom_cap_res,
+        Err(PolicyViolation::SbomTooLarge {
+            actual: MAX_SBOM_COMPONENTS + 1,
+            max: MAX_SBOM_COMPONENTS,
+        })
+    );
+    assert!(
+        sbom_cap_delta.allocs <= 1 && sbom_cap_delta.reallocs == 0,
+        "verify_artifact_provenance(SbomTooLarge) may only allocate the bounded PAE buffer: {sbom_cap_delta:?}"
+    );
+
+    too_many_sbom_prov.sbom.truncate(1);
+    too_many_sbom_prov.artifact_name = "x".repeat(MAX_PROVENANCE_FIELD_LEN + 1);
+    let long_field_signed = SignedSlsaProvenance::sign(&too_many_sbom_prov, &signing_key);
+    let (field_cap_res, field_cap_delta) = ALLOC
+        .measure_allocs(|| verify_artifact_provenance(binary, &long_field_signed, &root_policy));
+    assert_eq!(
+        field_cap_res,
+        Err(PolicyViolation::ProvenanceFieldTooLarge {
+            field: "artifact_name",
+            actual: MAX_PROVENANCE_FIELD_LEN + 1,
+            max: MAX_PROVENANCE_FIELD_LEN,
+        })
+    );
+    assert_eq!(
+        field_cap_delta,
+        AllocDelta::ZERO,
+        "verify_artifact_provenance(ProvenanceFieldTooLarge) must perform zero heap allocations: {field_cap_delta:?}"
     );
 }
 
