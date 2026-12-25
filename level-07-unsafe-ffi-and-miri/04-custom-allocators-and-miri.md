@@ -103,21 +103,19 @@ impl<A> Drop for StageGuard<'_, A> {
         unsafe { self.0.assume_init_drop(); }
     }
 }
-fn init_pair<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
-    let mut first = MaybeUninit::new(a());
-    let guard = StageGuard(&mut first);
-    let second = b(); // عند panic هنا يُسقط StageGuard قيمة `first` تلقائيًا
-    mem::forget(guard);
-    // SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
-    (unsafe { first.assume_init() }, second)
-}
-assert_eq!(init_pair(|| String::from("ok"), || 7u8), (String::from("ok"), 7));
+let mut first = MaybeUninit::new(String::from("ok"));
+let guard = StageGuard(&mut first);
+let second = 7u8; // عند panic هنا يُسقط StageGuard قيمة `first` تلقائيًا
+mem::forget(guard);
+// SAFETY: `first` مهيّأة ولم تُسقط لأن الحارس أُبطِل بـ `mem::forget`.
+println!("pair={:?}", (unsafe { first.assume_init() }, second));
+// pair=("ok", 7)
 ```
 
 **شرح خطوةً بخطوة:**
-1. نهيّئ `first` بـ `MaybeUninit::new(a())` ثم نُنشئ الحارس `StageGuard(&mut first)`.
-2. إذا أطلقت `b()` ذعرًا، يتفكك المكدّس ويُشغّل `StageGuard::drop` لإسقاط `first` بـ `assume_init_drop()`.
-3. عند نجاح `b()` نعطّل الحارس بـ `mem::forget(guard)` ونعيد `(first.assume_init(), second)`. *(اختبار مسار الانهيار بـ `catch_unwind` موجود في الملحق أدناه وفي [`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs)).*
+1. نهيّئ `first` بـ `MaybeUninit::new(String::from("ok"))` ثم نُنشئ الحارس `StageGuard(&mut first)`.
+2. إذا أطلقت المرحلة الثانية ذعرًا قبل `mem::forget`، يتفكك المكدّس ويُشغّل `StageGuard::drop` لإسقاط `first` بـ `assume_init_drop()`.
+3. عند نجاح المرحلة الثانية نعطّل الحارس بـ `mem::forget(guard)` ونستخرج القيمة بـ `first.assume_init()`. *(الدالة المعمّمة `init_pair` واختبار مسار الانهيار بـ `catch_unwind` في الملحق أدناه وفي [`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs)).*
 
 يوضّح المخطط التالي مساري النجاح والانهيار في `StageGuard`:
 
@@ -129,13 +127,15 @@ first: MaybeUninit<A>
                 └── Ok(B)  ──> mem::forget(guard) -> (first.assume_init(), B)
 ```
 
+وبنفس مبدأ الحارس تمامًا نحمي تحرير الكومة عند حدوث ذعر أثناء `Drop::drop` كما نرى تاليًا.
+
 ---
 
 ## 3. سلامة التحرير عند الانهيار (`DeallocGuard`)
 
 **المشكلة:** عند كتابة `Drop::drop` لغلاف يخصّص ذاكرة على الكومة، إذا أطلق `T::drop` ذعرًا داخل `drop_in_place` فلن يصل التنفيذ إلى `dealloc` فتُسرَّب الكتلة للأبد.
 
-**التشبيه:** تخيّل عاملَين يغادران ورشة عمل: إذا انقطع التيار أثناء تنظيف المعدات (`drop_in_place`) فلن يُغلق الباب (`dealloc`) إلا إذا وُكّل حارس مستقل (**`DeallocGuard`**) يُنشأ **قبل** `drop_in_place` فيعمل حتميًا بترتيب التفكيك العكسي (`LIFO`)؛ ويتوقف التشبيه إذا كانت القيمة `ZST` (`size_of::<T>() == 0`) حيث يجب تخطّي `dealloc` تمامًا.
+**التشبيه:** تخيّل عاملَين يغادران ورشة عمل: إذا انقطع التيار أثناء تنظيف المعدات (`drop_in_place`) فلن يُغلق الباب (`dealloc`) إلا إذا وُكّل حارس مستقل (**`DeallocGuard`**) يُنشأ **قبل** `drop_in_place` فيعمل حتميًا بترتيب التفكيك العكسي (الداخل آخرًا يخرج أولًا — `LIFO`)؛ ويتوقف التشبيه إذا كانت القيمة نوعًا صفري الحجم (`ZST`، أي `size_of::<T>() == 0`) حيث يجب تخطّي `dealloc` تمامًا.
 
 ```rust
 // [أداة: مثال تسريب ذاكرة عند التفكيك يكشفه Miri — لا يُستخدم في الإنتاج]
@@ -257,7 +257,7 @@ MIRIFLAGS="-Zmiri-preemption-rate=0.5" \
 
 ### 2. فحص الإسقاط (`dropck`) و`PhantomData<T>` واستعادة `Send`/`Sync` على `RawBox<T>`
 
-- **`PhantomData<T>` مقابل `PhantomData<*mut T>`:** المؤشّر `NonNull<T>` لا يخبر مدقّق الإسقاط (**`dropck`**) بأن هيكلك يملك `T` وسيُسقطه؛ بدون `_marker: PhantomData<T>` قد يحمل `T` مرجعًا ينتهي عمره قبل `Drop::drop` (ثغرة **UAF**). بينما يفرض `PhantomData<*mut T>` عدم التغاير دون إعلان ملكية `dropck`.
+- **`PhantomData<T>` مقابل `PhantomData<*mut T>`:** المؤشّر `NonNull<T>` لا يخبر مدقّق الإسقاط (**`dropck`**) بأن هيكلك يملك `T` وسيُسقطه؛ بدون `_marker: PhantomData<T>` قد يحمل `T` مرجعًا ينتهي عمره قبل `Drop::drop` (ثغرة **استخدام بعد التحرير — `UAF`**). بينما يفرض `PhantomData<*mut T>` عدم التغاير دون إعلان ملكية `dropck`.
 - **استعادة `Send`/`Sync` على `RawBox<T>`:** يظل `NonNull<T>` غير `Send` وغير `Sync`؛ فنعيد `unsafe impl<T: Send> Send for RawBox<T>` (فقط لأن الملكية حصرية وبشرط `T: Send` كي لا يُنقل `Rc<u32>`) و`unsafe impl<T: Sync> Sync for RawBox<T>` (لأن `&RawBox<T>` يمنح `&T` فقط).
 - **مثال كامل يجمع محاذاة خط الكاش (`64` بايت) وحماية `ZST` وحارس `DeallocGuard` و`PhantomData<T>`:**
 

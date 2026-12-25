@@ -2,7 +2,7 @@
 
 كتلة **`unsafe`** لا تُعطّل مدقّق الاستعارة؛ هي تفتح **5 قدرات محدّدة فقط** لا يستطيع المترجم إثبات سلامتها وحده، وتنقل مسؤولية إثبات **ثابت السلامة (`Safety Invariant`)** إلى المبرمج — وأي خرق يولّد **سلوكًا غير معرّف (`Undefined Behavior — UB`)** فورًا.
 
-**خريطة الدرس:** برنامج عملي قصير يقسّم شريحة بمؤشّر خام ← ثوابت الصلاحية والسلامة والقدرات الخمس ← المؤشّر الخام و`&raw` ← الحساب المؤشّري وحدّ `one-past-the-end` ← ربط العمر في `from_raw_parts_mut` ← الذاكرة غير المهيّأة و`MaybeUninit<T>` ← ملحق التحصين (`NonNull<T>` والتغاير والنيش و`dropck`).
+**خريطة الدرس:** برنامج عملي قصير يقسّم شريحة بمؤشّر خام ← ثوابت الصلاحية والسلامة والقدرات الخمس ← المؤشّر الخام و`&raw` ← الحساب المؤشّري وحدّ `one-past-the-end` ← ربط العمر في `from_raw_parts_mut` ← الذاكرة غير المهيّأة و`MaybeUninit<T>` ← ملحق التحصين (`NonNull<T>` والتغاير وتحسين الفجوة الصفرية و`dropck`).
 
 ## برنامجك الأول: تقسيم شريحة آمن عبر مؤشّر خام
 
@@ -104,7 +104,7 @@ println!("third={third}");
 
 ## 4. ربط العمر في `from_raw_parts_mut` وخطر المدد غير المقيّدة
 
-**المشكلة:** المؤشّر الخام `*mut T` لا يحمل عمرًا (`Lifetime`)؛ فإذا أعادت دالة عامة شريحة `&'a mut [T]` بعمر حرّ غير مربوط بمدخل، يستطيع المستدعي ترقيته إلى `'static` وإحداث ثغرة **Use-After-Free**.
+**المشكلة:** المؤشّر الخام `*mut T` لا يحمل عمرًا (`Lifetime`)؛ فإذا أعادت دالة عامة شريحة `&'a mut [T]` بعمر حرّ غير مربوط بمدخل، يستطيع المستدعي ترقيته إلى `'static` وإحداث ثغرة **الاستخدام بعد التحرير (`Use-After-Free — UAF`)**.
 
 **التشبيه:** الأمر يشبه **بطاقة دخول مؤقتة لمبنى**: إذا طبعتَ عليها تاريخ انتهاء مفتوحًا (`'a` حرّ) دون ربطه بتاريخ إيجارك (`slice`)، سيتمكن حاملها من العودة بعد إخلاء المبنى؛ ويتوقف التشبيه لأن مترجم Rust يربط تاريخ الانتهاء تلقائيًا عبر قواعد حذف المدد بمجرد أن تأخذ الدالة مرجعًا مدخلًا.
 
@@ -142,7 +142,7 @@ println!("nums={nums:?}");
 
 **المشكلة:** كيف نحجز مساحة على المكدّس دون تهيئة مزدوجة، بينما مجرد إنشاء `&mut [u8]` فوق بايتات غير مهيّأة يُحدث **UB فوريًا** حتى بلا قراءة؟
 
-**التشبيه:** في آلة Rust المجرّدة و**LLVM IR**، البايت غير المهيّأ ليس «رقمًا عشوائيًا» بل **مقعد محجوز عليه لافتة «تحت الصيانة» (`undef`/`poison`)**؛ الجلوس عليه (`&mut [u8]`) ممنوع فورًا، بينما **`MaybeUninit<T>`** هو **سياج أمان** يسمح لك ببناء المقعد (`write`) قبل إزالة اللافتة (`assume_init`)؛ ويتوقف التشبيه هنا لأن `MaybeUninit<T>` لا يُشغّل `Drop` تلقائيًا، فترك `String` مهيّأً داخله يسرّب ذاكرته.
+**التشبيه:** في آلة Rust المجرّدة والتمثيل الوسيط لمترجم **`LLVM` (`LLVM IR`)**، البايت غير المهيّأ ليس «رقمًا عشوائيًا» بل **مقعد محجوز عليه لافتة «تحت الصيانة» (`undef`/`poison`)**؛ الجلوس عليه (`&mut [u8]`) ممنوع فورًا، بينما **`MaybeUninit<T>`** هو **سياج أمان** يسمح لك ببناء المقعد (`write`) قبل إزالة اللافتة (`assume_init`)؛ ويتوقف التشبيه هنا لأن `MaybeUninit<T>` لا يُشغّل `Drop` تلقائيًا، فترك `String` مهيّأً داخله يسرّب ذاكرته.
 
 | الواجهة في `MaybeUninit<T>` | هل هي `unsafe`؟ | الدلالة ومتى تستخدمها |
 | --- | --- | --- |
@@ -275,7 +275,7 @@ println!(
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`is_null=true | opt_is_none=true | same_size=true`** دون أي `unsafe`! إنشاء المؤشّرات الخام وفحصها و`NonNull::new(null_mut())` آمنة تمامًا، وبفضل تحسين النيش (`NPO`) يطابق `Option<NonNull<i32>>` حجم مؤشّر واحد.
+سيطبع **`is_null=true | opt_is_none=true | same_size=true`** دون أي `unsafe`! إنشاء المؤشّرات الخام وفحصها و`NonNull::new(null_mut())` آمنة تمامًا، وبفضل **تحسين الفجوة الصفرية (`NPO` — Null Pointer Optimization)** يطابق `Option<NonNull<i32>>` حجم مؤشّر واحد.
 </details>
 
 ## تحدي
@@ -288,23 +288,17 @@ println!(
 ```rust
 use std::mem::MaybeUninit;
 
-fn copy_prefix_into_uninit<'a>(
-    dst: &'a mut [MaybeUninit<u8>],
-    src: &[u8],
-) -> &'a mut [u8] {
+fn copy_prefix_into_uninit<'a>(dst: &'a mut [MaybeUninit<u8>], src: &[u8]) -> &'a mut [u8] {
     let n = dst.len().min(src.len());
     for (slot, &b) in dst[..n].iter_mut().zip(&src[..n]) {
         slot.write(b);
     }
-    // SAFETY: الخانات `0..n` مهيّأة عبر `slot.write(b)`، و`MaybeUninit<u8>`
-    // يطابق تخطيط `u8`، وعمر الناتج مربوط بعمر `dst`.
-    unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), n) }
+    // SAFETY: الخانات `0..n` مهيّأة عبر `slot.write(b)`، وعمر الناتج مربوط بـ `dst`.
+    unsafe { dst[..n].assume_init_mut() }
 }
-
 let mut buf = [const { MaybeUninit::<u8>::uninit() }; 8];
 let out = copy_prefix_into_uninit(&mut buf, b"hello");
 out[0] = b'H';
-assert_eq!(out, b"Hello");
 println!("verified: {}", std::str::from_utf8(out).unwrap());
 // verified: Hello
 ```
@@ -318,18 +312,18 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
 
 ---
 
-## ملحق: `NonNull<T>` والتغاير (`Variance`) والنيش (`NPO`) و`dropck`
+## ملحق: `NonNull<T>` والتغاير (`Variance`) وتحسين الفجوة الصفرية (`NPO`) و`dropck`
 
 بعد إتقان أساسيات المؤشّرات الخام و`MaybeUninit<T>`، يغطّي هذا الملحق البنية الداخلية لـ **`std::ptr::NonNull<T>`** — اللبنة القياسية لبناء `Box<T>` و`Vec<T>` و`Arc<T>` و`RawBox<T>`.
 
-### 1. خصائص `NonNull<T>` وتحسين النيش (`NPO`)
+### 1. خصائص `NonNull<T>` وتحسين الفجوة الصفرية (`NPO`)
 
 **`NonNull<T>`** هو غلاف **`#[repr(transparent)]`** حول `*const T` يفرض ثابت صلاحية واحدًا على مستوى اللغة: **المؤشّر غير صفري أبدًا (`!= null`)**.
 
 | الخاصية | سلوك `NonNull<T>` | الأثر الهندسي مقارنة بـ `*mut T` |
 | --- | --- | --- |
 | **ثابت الصلاحية** | غير صفري أبدًا؛ تمرير `null` إلى `new_unchecked` = UB فوري | `*mut T` يقبل `null` دون UB ما لم يُفكّ إشارته |
-| **تحسين النيش (`NPO`)** | القيمة `0` محجوزة لـ `None` داخل `Option<NonNull<T>>` | `Option<NonNull<T>>` بحجم مؤشّر واحد (نصف `Option<*mut T>`) |
+| **تحسين الفجوة الصفرية (`NPO`)** | القيمة `0` محجوزة لـ `None` داخل `Option<NonNull<T>>` | `Option<NonNull<T>>` بحجم مؤشّر واحد (نصف `Option<*mut T>`) |
 | **التغاير (`Variance`)** | **متغاير مشترك (`Covariant`)** فوق `T` | `*mut T` **غير متغاير (`Invariant`)** فوق `T` |
 | **البناء** | `NonNull::new` (آمن)، `NonNull::from(&mut x)`، `new_unchecked` | يحسم حالة `null` مرة واحدة عند الحدود |
 | **`NonNull::dangling()`** | غير صفري ومحاذٍ لـ `align_of::<T>()` بلا تخصيص | صالح لـ `ZST` والشرائح الفارغة؛ تفكيكه لـ `size > 0` أو `dealloc` = UB |
@@ -391,9 +385,9 @@ let mut s: &'static str = "static";
 let _p = shrink_raw_mut(&raw mut s);
 ```
 
-### 3. مخطط النيش (`NPO`) ودورة حياة `MaybeUninit<T>`
+### 3. مخطط الفجوة الصفرية (`NPO`) ودورة حياة `MaybeUninit<T>`
 
-يختصر المخطط التالي كيف يضغط تحسين النيش حجم `Option<NonNull<T>>` إلى مؤشّر واحد، وكيف تنتقل خانة `MaybeUninit<T>` بين الحالات دون تسريب أو UB:
+يختصر المخطط التالي كيف يضغط تحسين الفجوة الصفرية حجم `Option<NonNull<T>>` إلى مؤشّر واحد، وكيف تنتقل خانة `MaybeUninit<T>` بين الحالات دون تسريب أو UB:
 
 ```text
 1) Niche Pointer Optimization (64-bit):

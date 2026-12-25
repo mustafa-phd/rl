@@ -588,9 +588,8 @@ impl<const N: usize> StackScratch<N> {
         if len > self.initialized_len {
             self.initialized_len = len;
         }
-        // SAFETY: كل عنصر في النطاق `[0..len]` قد تهيّأ بقيمة `0u8` صالحة (`len <= self.initialized_len <= N`)،
-        // والمؤشر مشتق من مرجع حصري `&mut self.buf` بمحاذات `u8` (1)، لذا تكوين `&mut [u8]` صالح تمامًا.
-        Ok(unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) })
+        // SAFETY: كل عنصر في النطاق `[0..len]` قد تهيّأ بقيمة `0u8` صالحة (`len <= self.initialized_len <= N`).
+        Ok(unsafe { self.buf[..len].assume_init_mut() })
     }
 
     /// يصفّر كامل الجزء المهيّأ حاليًا `[0..initialized_len]` عبر [`volatile_zeroize`]
@@ -598,10 +597,8 @@ impl<const N: usize> StackScratch<N> {
     pub fn clear_zeroize(&mut self) {
         if self.initialized_len > 0 {
             let len = self.initialized_len;
-            // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`) ومملوك حصريًا
-            // عبر `&mut self` بمحاذات `u8` (1)، لذا تمرير الشريحة إلى `volatile_zeroize` آمن تمامًا.
-            let initialized =
-                unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), len) };
+            // SAFETY: النطاق `[0..len]` مهيّأ بالكامل (`len == self.initialized_len <= N`).
+            let initialized = unsafe { self.buf[..len].assume_init_mut() };
             volatile_zeroize(initialized);
             self.initialized_len = 0;
         }

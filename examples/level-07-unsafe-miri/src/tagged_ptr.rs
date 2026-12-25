@@ -1,6 +1,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem;
+use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::ptr::NonNull;
 
@@ -124,14 +125,10 @@ impl<T> TaggedPtr<T> {
         if tag > mask {
             return Err(TaggedPtrError::TagOverflow);
         }
-        let raw = target.as_ptr();
-        if raw.addr() & mask != 0 {
+        if target.addr().get() & mask != 0 {
             return Err(TaggedPtrError::UnalignedPointer);
         }
-        let tagged = raw.map_addr(|addr| addr | tag);
-        // SAFETY: `target` غير صفري ومحاذٍ (`addr != 0` وبتّاته الدنيا أصفار)،
-        // لذا فإن `addr | tag` يحتفظ ببتّات عليا غير صفرية ولا يمكن أن يكون `null`.
-        let ptr = unsafe { NonNull::new_unchecked(tagged) };
+        let ptr = target.map_addr(|addr| addr | tag);
         Ok(Self { ptr })
     }
 
@@ -166,13 +163,12 @@ impl<T> TaggedPtr<T> {
         if new_tag > mask {
             return Err(TaggedPtrError::TagOverflow);
         }
-        let raw = self.ptr.as_ptr();
-        let base_addr = raw.addr() & !mask;
-        let updated = raw.with_addr(base_addr | new_tag);
-        // SAFETY: العنوان الأساسي `base_addr` غير صفري (مشتق من `NonNull<T>` محاذٍ)،
-        // وبالتالي `base_addr | new_tag` غير صفري دائمًا.
-        let ptr = unsafe { NonNull::new_unchecked(updated) };
-        Ok(Self { ptr })
+        let base_addr = self.ptr.addr().get() & !mask;
+        let updated = NonZeroUsize::new(base_addr | new_tag)
+            .expect("aligned NonNull base address is always non-zero");
+        Ok(Self {
+            ptr: self.ptr.with_addr(updated),
+        })
     }
 
     /// تحديث بتّات الوسم مع الحفاظ الكامل على Provenance الأصلي عبر `with_addr`.
