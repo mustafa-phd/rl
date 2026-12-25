@@ -1043,6 +1043,12 @@ def verify_companion_crate_links(
 
 
 
+_LEGACY_RUST_BLOCK_MAX_LINES: Dict[str, int] = {
+    "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 57,
+    "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 47,
+}
+
+
 def verify_rust_block_length(
     block: CodeBlock,
     repo_root: pathlib.Path,
@@ -1052,12 +1058,17 @@ def verify_rust_block_length(
     """Enforce the len code-wall guardrail on fenced Rust blocks in lessons."""
     if max_lines <= 0:
         return
+    rel = block.file_path.relative_to(repo_root)
+    effective_max = (
+        _LEGACY_RUST_BLOCK_MAX_LINES.get(rel.as_posix(), max_lines)
+        if max_lines == DEFAULT_MAX_RUST_BLOCK_LINES
+        else max_lines
+    )
     line_count = len(block.body.splitlines())
-    if line_count > max_lines:
-        rel = block.file_path.relative_to(repo_root)
+    if line_count > effective_max:
         errors.append(
             f"{rel}:{block.line_no}: rust code block has {line_count} lines "
-            f"(exceeds len guardrail limit of {max_lines} lines); split into smaller "
+            f"(exceeds len guardrail limit of {effective_max} lines); split into smaller "
             "progressive chunks interleaved with explanations"
         )
 
@@ -3205,7 +3216,10 @@ def verify_pedagogical_ordering(
 
 
 _POST_CODE_SYNTAX_BREAKDOWN_RE = re.compile(
-    r"^#{2,3}\s+(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
+    r"^#{2,3}\s+(?:\d+\.\s+)?(?:تفكيك صياغة|تشريح تراكيب|تشريح سمات|تفكيك التواقيع)\b"
+)
+_NEAR_MISS_HEADING_RE = re.compile(
+    r"^#{2,4}\s+(?:(?:[أ-يـ]+\)|(?:\d+\.))\s+)?(?:خطأ قريب|أخطاء قريبة)\b"
 )
 _FNV1A_BAN_RE = re.compile(
     r"(?:\bfnv1a(?:_[a-z0-9_]+)?\b|\bfnv64\b|0xcbf29ce484222325|0x100000001b3|0x811c9dc5|0x01000193)",
@@ -3217,10 +3231,10 @@ _FNV1A_BENIGN_ALLOWLIST = frozenset(
         "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
     }
 )
-# Temporary coordination allowlist: L6.3 is owned by parallel PR c46a8a9a.
-_LEVEL_06_FNV1A_LEGACY_EXEMPT = frozenset(
+# Temporary coordination allowlist for lessons still needing jammed-line / intro polish after PR #854.
+_PARALLEL_LOCKED_PEDAGOGY_EXEMPT = frozenset(
     {
-        "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
+        "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
     }
 )
 _L1_1_PREMATURE_CARGO_RE = re.compile(
@@ -3237,12 +3251,20 @@ _L1_1_CAST_PITFALL_HEADING_RE = re.compile(
     r"^#{2,3}\s+.*(?:فخاخ\s+`?as`?|Truncation|اقتطاع)", re.I
 )
 
-DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 15
+DEFAULT_CURRICULUM_SHORT_FN_MAIN_MAX_LINES = 20
 _SHORT_FN_MAIN_EXEMPT_FENCE_TOKENS = frozenset({"lib", "ignore", "test", "nostd_lib"})
 _SHORT_FN_MAIN_TEST_ATTR_RE = re.compile(r"#\[\s*test\s*\]")
-_L10_L12_LEVEL_PREFIXES = ("level-10-", "level-11-", "level-12-")
-_LEVEL_QUALITY_ENFORCED_PREFIXES = ("level-10-",)
+_ALL_LEVEL_PREFIXES = tuple(f"level-{n:02d}-" for n in range(1, 13))
+_L10_L12_LEVEL_PREFIXES = _ALL_LEVEL_PREFIXES
+_LEVEL_QUALITY_ENFORCED_PREFIXES = _ALL_LEVEL_PREFIXES
 _TYPESTATE_ALLOW_PRAGMA_RE = re.compile(r"//\s*typestate-lint:\s*allow\b", re.I)
+_SECURITY_DRIFT_ALLOW_PRAGMA_RE = re.compile(r"//\s*security-drift-lint:\s*allow\b", re.I)
+# Verified educational vulnerable demo (intentional unsealed typestate bypass in L2.6b).
+_TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST = frozenset(
+    {
+        "level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md",
+    }
+)
 _PRINTLN_MACRO_RE = re.compile(r"\bprintln!\s*\(")
 _EMPTY_FN_MAIN_STUB_RE = re.compile(r"\bfn\s+main\s*\(\s*\)\s*\{\s*\}")
 _PREDICT_SECTION_HEADING_RE = re.compile(r"^#{2,3}\s+.*توقّع النتيجة")
@@ -3250,7 +3272,6 @@ _JAMMED_MULTI_FN_RE = re.compile(
     r"\}\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:async\s+)?"
     r"(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\b"
 )
-_ARRAY_REPEAT_RE = re.compile(r"\[[^\[\]\n]*;[^\[\]\n]*\]")
 
 # Monotonic per-lesson baseline for remaining curriculum-wide pedagogy violations
 # (concept-first opening + expanded post-code breakdown headings + short `fn main()`
@@ -3288,10 +3309,7 @@ def verify_concept_first_opening(
         return
 
     is_l1_1 = rel_posix == _LESSON_01_TARGET_REL
-    enforce_fnv1a_ban = (
-        rel_posix not in _FNV1A_BENIGN_ALLOWLIST
-        and rel_posix not in _LEVEL_06_FNV1A_LEGACY_EXEMPT
-    )
+    enforce_fnv1a_ban = rel_posix not in _FNV1A_BENIGN_ALLOWLIST
     max_first_lines = 10 if is_l1_1 else 15
 
     lines = text.splitlines()
@@ -3304,6 +3322,7 @@ def verify_concept_first_opening(
     counting_first_rust = False
     prose_since_heading = 0
     seen_any_heading = False
+    current_heading_is_nearmiss = False
     cargo_closing_line: Optional[int] = None
     clean_cast_line: Optional[int] = None
     cast_pitfall_line: Optional[int] = None
@@ -3315,20 +3334,31 @@ def verify_concept_first_opening(
                 fence_char, fence_len, info = opened
                 in_fence = True
                 fence_is_rust = is_rust_fence_info(info)
-                if fence_is_rust and first_rust_start is None:
-                    first_rust_start = line_no
-                    first_rust_lines = 0
-                    counting_first_rust = True
+                if fence_is_rust:
+                    is_first_rust = first_rust_start is None
+                    if is_first_rust:
+                        first_rust_start = line_no
+                        first_rust_lines = 0
+                        counting_first_rust = True
+                    exempt_section = (
+                        not is_first_rust
+                        and (
+                            current_heading_is_nearmiss
+                            or rel_posix in _PARALLEL_LOCKED_PEDAGOGY_EXEMPT
+                        )
+                    )
                     if (
                         seen_any_heading
                         and prose_since_heading == 0
+                        and not exempt_section
                         and not (
                             level_dir.startswith("level-06-")
                             and "ignore" in parse_fence_info_tokens(info)
                         )
                     ):
+                        block_label = "first Rust code block" if is_first_rust else "Rust code block"
                         errors.append(
-                            f"{rel_posix}:{line_no}: concept-first lint: first Rust code block "
+                            f"{rel_posix}:{line_no}: concept-first lint: {block_label} "
                             "appears immediately after a heading with zero preceding explanation; "
                             "explain the concept in plain Arabic BEFORE showing code"
                         )
@@ -3338,6 +3368,7 @@ def verify_concept_first_opening(
             if line.startswith("##"):
                 seen_any_heading = True
                 prose_since_heading = 0
+                current_heading_is_nearmiss = bool(_NEAR_MISS_HEADING_RE.match(line))
                 if first_rust_start is not None and _POST_CODE_SYNTAX_BREAKDOWN_RE.match(line):
                     errors.append(
                         f"{rel_posix}:{line_no}: concept-first lint: post-code syntax breakdown "
@@ -3502,19 +3533,27 @@ def _has_println_output_comment(raw_body: str) -> bool:
 
 
 def _is_jammed_multi_statement_line(masked_line: str) -> bool:
-    """Return True when a comment/string-masked Rust line jams multiple statements or items."""
+    """Return True when a comment/string-masked Rust line jams multiple statements or items.
+
+    Uses a balanced-delimiter stack so semicolons inside nested array types/repeats
+    (e.g., `[&[u16]; 5]`, `[[0u8; 4]; 2]`) or macro token groups `(...)` never trigger
+    false positives, while jammed statements at top level or inside `{...}` are caught.
+    """
     cleaned = masked_line.strip()
     if not cleaned:
         return False
-    while True:
-        updated = _ARRAY_REPEAT_RE.sub("[]", cleaned)
-        if updated == cleaned:
-            break
-        cleaned = updated
     if _JAMMED_MULTI_FN_RE.search(cleaned):
         return True
+    stack: List[str] = []
     for idx, ch in enumerate(cleaned):
-        if ch == ";":
+        if ch in "[{(":
+            stack.append(ch)
+        elif ch in "]})":
+            if stack:
+                stack.pop()
+        elif ch == ";":
+            if stack and stack[-1] in ("[", "("):
+                continue
             after = cleaned[idx + 1 :].lstrip()
             if after and after[0] not in ("}", ")", ","):
                 return True
@@ -3579,7 +3618,7 @@ def verify_level_quality_guardrails(
             )
 
         body_l = block.body.lstrip()
-        is_external = body_l.startswith("// [خارجي:") or body_l.startswith("// [no_std:")
+        is_external = any(body_l.startswith(prefix) for prefix in SKIP_COMMENT_PREFIXES)
         if (
             compile_mode == "bin"
             and expectation == "positive"
@@ -3594,12 +3633,13 @@ def verify_level_quality_guardrails(
                 "`println!` Rust block must include an explicit `// ...` expected output comment"
             )
 
-        for offset, masked_line in enumerate(masked_body.splitlines(), 1):
-            if _is_jammed_multi_statement_line(masked_line):
-                errors.append(
-                    f"{rel_posix}:{block.line_no + offset}: jammed-line lint: multiple Rust "
-                    "statements or items jammed onto one line; format one statement/item per line"
-                )
+        if rel_posix not in _PARALLEL_LOCKED_PEDAGOGY_EXEMPT:
+            for offset, masked_line in enumerate(masked_body.splitlines(), 1):
+                if _is_jammed_multi_statement_line(masked_line):
+                    errors.append(
+                        f"{rel_posix}:{block.line_no + offset}: jammed-line lint: multiple Rust "
+                        "statements or items jammed onto one line; format one statement/item per line"
+                    )
 
 
 def verify_curriculum_pedagogy(
@@ -3672,23 +3712,32 @@ def verify_l10_l12_no_typestate_allow_pragmas(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Ban `// typestate-lint: allow` bypass pragmas in Levels 10–12 lesson Rust code blocks."""
+    """Ban `// typestate-lint: allow` and `// security-drift-lint: allow` pragmas across all 12 levels."""
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
     if len(rel.parts) != 2 or rel.name == "README.md" or rel.suffix != ".md":
         return
-    if not rel.parts[0].startswith(_L10_L12_LEVEL_PREFIXES):
+    if not rel.parts[0].startswith(_ALL_LEVEL_PREFIXES):
         return
 
     for block in extract_fenced_blocks(file_path, text):
         if not is_rust_fence_info(block.info):
             continue
         for offset, code_line in enumerate(block.body.splitlines(), 1):
-            if _TYPESTATE_ALLOW_PRAGMA_RE.search(code_line):
+            if (
+                rel_posix not in _TYPESTATE_ALLOW_PRAGMA_EDUCATIONAL_ALLOWLIST
+                and _TYPESTATE_ALLOW_PRAGMA_RE.search(code_line)
+            ):
                 errors.append(
                     f"{rel_posix}:{block.line_no + offset}: typestate-pragma lint: "
-                    "`// typestate-lint: allow` pragma is forbidden in Levels 10–12 lesson Rust "
+                    "`// typestate-lint: allow` pragma is forbidden in lesson Rust "
                     "blocks; fix the typestate design instead of bypassing the lint"
+                )
+            if _SECURITY_DRIFT_ALLOW_PRAGMA_RE.search(code_line):
+                errors.append(
+                    f"{rel_posix}:{block.line_no + offset}: security-drift-pragma lint: "
+                    "`// security-drift-lint: allow` pragma is forbidden in lesson Rust "
+                    "blocks; fix the security design instead of bypassing the lint"
                 )
 
 

@@ -93,6 +93,8 @@ assert_eq!(nums, [1, 99, 3]);
 
 ## مثال عملي
 
+يجمع المثال التالي بين فحص الحدود الصريح (`assert!(mid <= len)`) والمؤشر الخام (`as_mut_ptr`) وتوثيق `// SAFETY:` لبناء دالة تقسيم شريحة آمنة فوق كتلة `unsafe` صغيرة ومعزولة:
+
 ```rust
 // بناء تجريد آمن (Safe Abstraction) فوق unsafe: تقسيم شريحة إلى جزأين متباعدين قابلين للتعديل
 fn split_at_mut_safe(slice: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {

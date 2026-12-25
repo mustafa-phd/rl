@@ -25,6 +25,8 @@ println!("template={sql}");
 
 ## مثال عملي: نمذجة استعلام معلَّم آمن ضد SQL Injection
 
+يفصل الاستعلام المعلَّم بين قالب SQL الثابت وقيم المعاملات المرتبطة به، فيستحيل تحويل أي مدخل نصي إلى شيفرة SQL تنفيذية:
+
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum BindValue { Str(String), I64(i64) }
@@ -35,8 +37,14 @@ impl BoundStmt {
     fn new(template: &'static str, expected: usize) -> Self {
         Self { template, expected, args: Vec::new() }
     }
-    fn with_str(mut self, v: &str) -> Self { self.args.push(BindValue::Str(v.into())); self }
-    fn with_i64(mut self, v: i64) -> Self { self.args.push(BindValue::I64(v)); self }
+    fn with_str(mut self, v: &str) -> Self {
+        self.args.push(BindValue::Str(v.into()));
+        self
+    }
+    fn with_i64(mut self, v: i64) -> Self {
+        self.args.push(BindValue::I64(v));
+        self
+    }
     fn is_ready(&self) -> bool { self.args.len() == self.expected }
 }
 
@@ -50,6 +58,8 @@ println!("safe sql={} | args={}", stmt.template, stmt.args.len());
 ```
 
 ### الاستخدام الفعلي في `sqlx` و `libsql` (Turso Embedded Replicas) و `Diesel` و `redb`
+
+تطبّق مكتبات قواعد البيانات الإنتاجية في Rust مبدأ الربط المعلَّم نفسه عبر واجهات غير متزامنة أو معاملات مضمّنة، مع فحص الاستعلامات مبكرًا قبل وصولها إلى محرك التخزين:
 
 ```rust
 // [خارجي: يتطلب sqlx / libsql / diesel / redb حسب اختيار المشروع]
@@ -489,7 +499,8 @@ struct ConnQuota { in_use: usize, limit: usize }
 impl ConnQuota {
     fn try_checkout(&mut self) -> Result<usize, &'static str> {
         if self.in_use >= self.limit { return Err("pool exhausted"); }
-        self.in_use += 1; Ok(self.in_use)
+        self.in_use += 1;
+        Ok(self.in_use)
     }
 }
 let mut q = ConnQuota { in_use: 0, limit: 2 };
@@ -510,8 +521,14 @@ println!("{:?} {:?} {:?}", q.try_checkout(), q.try_checkout(), q.try_checkout())
 ```rust
 fn build_filter(min_age: Option<i64>, role: Option<&str>) -> (String, Vec<String>) {
     let (mut clauses, mut params) = (Vec::new(), Vec::new());
-    if let Some(a) = min_age { params.push(a.to_string()); clauses.push(format!("age >= ${}", params.len())); }
-    if let Some(r) = role { params.push(r.to_string()); clauses.push(format!("role = ${}", params.len())); }
+    if let Some(a) = min_age {
+        params.push(a.to_string());
+        clauses.push(format!("age >= ${}", params.len()));
+    }
+    if let Some(r) = role {
+        params.push(r.to_string());
+        clauses.push(format!("role = ${}", params.len()));
+    }
     (clauses.join(" AND "), params)
 }
 assert_eq!(build_filter(Some(21), Some("admin")), ("age >= $1 AND role = $2".into(), vec!["21".into(), "admin".into()]));

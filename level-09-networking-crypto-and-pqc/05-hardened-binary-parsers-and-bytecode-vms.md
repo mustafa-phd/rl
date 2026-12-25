@@ -160,9 +160,7 @@ assert_eq!(check_table_bounds(&img, u64::MAX, 24, 2), None);
 
 ```rust
 #![forbid(unsafe_code)]
-
 const HEADER_LEN: usize = 32;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ByteOrder { Little, Big }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,7 +195,9 @@ fn decode_header(raw: &[u8]) -> Result<FirmwareHeader, ManifestError> {
 }
 
 let mut img = [0u8; 80];
-img[0..4].copy_from_slice(b"FWv2"); img[4] = 1; img[5] = 2;
+img[0..4].copy_from_slice(b"FWv2");
+img[4] = 1;
+img[5] = 2;
 img[8..10].copy_from_slice(&32u16.to_le_bytes());
 img[16..24].copy_from_slice(&32u64.to_le_bytes());
 img[24..26].copy_from_slice(&24u16.to_le_bytes());
@@ -283,7 +283,6 @@ assert!(!all_targets_valid(&valid, &targets));
 
 ```rust
 #![forbid(unsafe_code)]
-
 const MAX_CODE_LEN: usize = 4096;
 const MAX_MEM: usize = 16;
 const OP_HALT: u8 = 0;
@@ -295,10 +294,8 @@ const OP_JZ: u8 = 10;
 
 #[derive(Debug, PartialEq, Eq)]
 enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget, MemoryOutOfBounds }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct VerifiedProgram<'a> { code: &'a [u8] }
-
 impl<'a> VerifiedProgram<'a> {
     fn verify(code: &'a [u8]) -> Result<Self, VmError> {
         if code.len() > MAX_CODE_LEN { return Err(VmError::CodeTooLarge); }
@@ -310,7 +307,11 @@ impl<'a> VerifiedProgram<'a> {
                 OP_HALT | OP_HOST_EMIT => 1,
                 OP_PUSH_U8 => 2,
                 OP_STORE => if usize::from(arg()?) < MAX_MEM { 2 } else { return Err(VmError::MemoryOutOfBounds); },
-                OP_JMP | OP_JZ => { let t = usize::from(arg()?); targets[t >> 6] |= 1u64 << (t & 63); 2 }
+                OP_JMP | OP_JZ => {
+                    let t = usize::from(arg()?);
+                    targets[t >> 6] |= 1u64 << (t & 63);
+                    2
+                }
                 _ => return Err(VmError::BadOpcode),
             };
             ip = ip.checked_add(width).filter(|&n| n <= code.len()).ok_or(VmError::BadOpcode)?;

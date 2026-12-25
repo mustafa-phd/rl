@@ -70,6 +70,8 @@ assert_eq!(slots[1], None);
 
 ## مثال عملي: خط أنابيب مصغّر (`protocol -> BoundedStack`) بلا `panic!`
 
+يربط المثال التالي محلّل الإطارات الخالي من النسخ (`decode_frame`) بمكدس ثابت السعة (`BoundedStack`) تحت `#![forbid(unsafe_code)]` لتطبيق ضغط عكسي صريح بلا `panic!`:
+
 ```rust
 #![forbid(unsafe_code)]
 

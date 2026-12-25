@@ -328,8 +328,12 @@ fn decode_once(input: &str) -> Option<(String, bool)> {
     while i < b.len() {
         if b[i] == b'%' {
             out.push(u8::from_str_radix(input.get(i + 1..i + 3)?, 16).ok()?);
-            ch = true; i += 3;
-        } else { out.push(b[i]); i += 1; }
+            ch = true;
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
     Some((String::from_utf8(out).ok()?, ch))
 }

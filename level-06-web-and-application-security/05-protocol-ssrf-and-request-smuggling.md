@@ -474,8 +474,7 @@ println!("RFC 9113 §8.3.1 & §8.5 pseudo-header rules verified");
 وتُطابق التأكيدات في نهاية المقتطف سلوك الدالة الإنتاجية `validate_h2_downgrade_headers` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) تمامًا:
 
 ```rust
-use std::net::Ipv6Addr;
-fn parse_authority(v: &str) -> Option<(Result<Ipv6Addr, String>, Option<u16>)> {
+fn parse_authority(v: &str) -> Option<(Result<std::net::Ipv6Addr, String>, Option<u16>)> {
     let port = |p: &str| p.starts_with(|c: char| ('1'..='9').contains(&c)).then(|| p.parse().ok()).flatten();
     if let Some((ip, r)) = v.strip_prefix('[').and_then(|s| s.split_once(']')) {
         return Some((Ok(ip.parse().ok()?), if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) }));
@@ -490,7 +489,8 @@ fn validate_h2_downgrade(headers: &[(&str, &str)], actual_body_len: usize) -> Re
         if name.is_empty() || val.starts_with([' ', '\t']) || val.ends_with([' ', '\t'])
             || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) { return Err("OWS/CRLF"); }
         if name.starts_with(':') { if regular_seen { return Err("pseudo after regular"); } }
-        else { regular_seen = true; if !name.bytes().all(|b| !b.is_ascii_uppercase() && tok(b)) { return Err("name"); } }
+        else if !name.bytes().all(|b| !b.is_ascii_uppercase() && tok(b)) { return Err("name"); }
+        else { regular_seen = true; }
         match name {
             ":method" if m.is_none() && !val.is_empty() && val.bytes().all(tok) => m = Some(val),
             ":scheme" if s.is_none() && val.starts_with(|c: char| c.is_ascii_lowercase()) => s = Some(val),

@@ -270,16 +270,12 @@ println!(
 <details><summary>الحل المقترح</summary>
 
 ```rust
-use std::collections::HashMap;
-use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
-
 #[derive(Debug, PartialEq, Eq)]
 enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
 fn ok_part(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
+    !s.is_empty() && s.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E))
 }
 struct DeviceTokenVault {
     // في الإنتاج استخدم SHA-256 / HMAC-SHA256؛ هنا نستخدم SipHash-1-3 بمفتاح عشوائي من std للتوضيح
@@ -295,17 +291,20 @@ impl DeviceTokenVault {
     }
     fn register_device(&mut self, uid: u64, sel: &str, val: &str) -> Result<(), &'static str> {
         if !ok_part(sel) || !ok_part(val) || self.entries.contains_key(sel) { return Err("invalid"); }
-        self.entries.insert(sel.into(), (uid, self.digest(val))); Ok(())
+        self.entries.insert(sel.into(), (uid, self.digest(val)));
+        Ok(())
     }
     fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
         if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
         let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
         if std::hint::black_box(stored ^ self.digest(val)) != 0 {
-            self.entries.retain(|_, (u, _)| *u != uid); return RotateResult::TheftDetected(uid);
+            self.entries.retain(|_, (u, _)| *u != uid);
+            return RotateResult::TheftDetected(uid);
         }
         let nh = self.digest(next);
         if std::hint::black_box(stored ^ nh) == 0 { return RotateResult::ValidatorReused; }
-        self.entries.insert(sel.into(), (uid, nh)); RotateResult::Authenticated(uid)
+        self.entries.insert(sel.into(), (uid, nh));
+        RotateResult::Authenticated(uid)
     }
 }
 let mut v = DeviceTokenVault::new();

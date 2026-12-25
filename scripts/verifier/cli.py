@@ -468,9 +468,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         max_bullet_chars=args.max_lesson_bullet_chars,
                         max_block_chars=args.max_blockquote_block_chars,
                     )
+                    verify_pedagogical_ordering(md_file, text, repo_root, errors)
                     if is_lesson:
                         verify_lesson_readme_backlink(md_file, text, repo_root, errors)
-                        verify_pedagogical_ordering(md_file, text, repo_root, errors)
                         verify_curriculum_pedagogy(
                             md_file,
                             text,

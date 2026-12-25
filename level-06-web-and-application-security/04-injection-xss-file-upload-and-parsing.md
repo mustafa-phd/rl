@@ -262,9 +262,12 @@ fn validate_png_ihdr_dimensions(bytes: &[u8], max_pixels: u64) -> Result<(u32, u
 
 let make_ihdr = |w: u32, h: u32| -> Vec<u8> {
     let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    b.extend_from_slice(&13u32.to_be_bytes()); b.extend_from_slice(b"IHDR");
-    b.extend_from_slice(&w.to_be_bytes()); b.extend_from_slice(&h.to_be_bytes());
-    b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]); b
+    b.extend_from_slice(&13u32.to_be_bytes());
+    b.extend_from_slice(b"IHDR");
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    b
 };
 assert_eq!(validate_png_ihdr_dimensions(&make_ihdr(1920, 1080), 25_000_000), Ok((1920, 1080)));
 assert!(validate_png_ihdr_dimensions(&make_ihdr(0, 100), 25_000_000).is_err());
@@ -380,8 +383,10 @@ fn validate_upload(
 }
 
 let mut ok_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-ok_png.extend_from_slice(&13u32.to_be_bytes()); ok_png.extend_from_slice(b"IHDR");
-ok_png.extend_from_slice(&800u32.to_be_bytes()); ok_png.extend_from_slice(&600u32.to_be_bytes());
+ok_png.extend_from_slice(&13u32.to_be_bytes());
+ok_png.extend_from_slice(b"IHDR");
+ok_png.extend_from_slice(&800u32.to_be_bytes());
+ok_png.extend_from_slice(&600u32.to_be_bytes());
 ok_png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
 assert_eq!(validate_upload("avatar.png", &ok_png, 4096, 25_000_000), Ok(("image/png", "attachment", "nosniff")));
 assert!(validate_upload("evil.png", b"<svg onload=alert(1)>", 4096, 25_000_000).is_err());

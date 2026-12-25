@@ -78,6 +78,8 @@ println!("binary search contract verified");
 
 ### عقود رياضية كاملة في **Verus** (مع `vstd::prelude::*` وشرط الانتماء `exists`)
 
+يُثبت Verus صحة الشروط المسبقة (`requires`) واللاحقة (`ensures`) وثوابت الحلقات استنباطيًا عبر محرك `Z3` لكل أحجام الإدخال بلا حدّ علوي:
+
 ```rust
 // [أداة: يتطلب مدقّق Verus (verus-lang) فوق محرك Z3]
 use vstd::prelude::*;

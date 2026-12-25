@@ -74,6 +74,8 @@ assert_eq!((layout.size(), layout.align()), (8, 8));
 
 ## مثال عملي
 
+يوضح المثال التالي كيف نغلف استدعاءات المخصّص الخام (`alloc`/`dealloc`) داخل بنية آمنة تتعامل مع `Layout` و`MaybeUninit` وتضمن عدم تسريب أو قراءة ذاكرة غير مهيّأة:
+
 ```rust
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::mem::MaybeUninit;

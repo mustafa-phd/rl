@@ -141,7 +141,10 @@ cfg.host.push_str(":tls");
 assert_eq!(read_port(), 8080);
 
 let mut count = 0u32;
-let mut inc_copy = move || { count += 1; count }; // ينسخ count لأن u32: Copy!
+let mut inc_copy = move || {
+    count += 1;
+    count
+}; // ينسخ count لأن u32: Copy!
 assert_eq!((inc_copy(), count), (1, 0));
 println!("host={} port={} | orig_count={count}", cfg.host, read_port());
 // host=127.0.0.1:tls port=8080 | orig_count=0
@@ -210,7 +213,10 @@ let mut evaluated = 0usize;
 
 let parsed: Result<Vec<u16>, _> = raw
     .iter()
-    .map(|s| { evaluated += 1; s.parse::<u16>() })
+    .map(|s| {
+        evaluated += 1;
+        s.parse::<u16>()
+    })
     .collect::<Result<Vec<_>, _>>();
 
 assert!(parsed.is_err() && evaluated == 3); // توقف عند "bad" ولم يلمس "8080"!

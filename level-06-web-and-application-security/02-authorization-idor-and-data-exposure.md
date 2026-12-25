@@ -301,7 +301,10 @@ println!("{cfg:?}");
 ```rust
 fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while i < data.len() {
-        if data[i] != 0xFF { i += 1; continue; }
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
         let ff_start = i;
         while i < data.len() && data[i] == 0xFF { i += 1; }
         let next = *data.get(i).ok_or("truncated entropy scan")?;
@@ -394,11 +397,17 @@ println!("PageLimit verified");
 ```rust
 fn scan_entropy_data(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while i < data.len() {
-        if data[i] != 0xFF { i += 1; continue; }
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
         let ff_start = i;
         while i < data.len() && data[i] == 0xFF { i += 1; }
         let next = *data.get(i).ok_or("truncated scan data")?;
-        if next == 0x00 || (0xD0..=0xD7).contains(&next) { i += 1; continue; }
+        if next == 0x00 || (0xD0..=0xD7).contains(&next) {
+            i += 1;
+            continue;
+        }
         return Ok(ff_start);
     }
     Err("missing marker after SOS")
@@ -426,9 +435,13 @@ fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
         if marker == 0x00 || marker == 0xD8 { return Err("invalid marker"); }
         if marker == 0xD9 {
             if pos != data.len() { return Err("trailing bytes after EOI"); }
-            out.extend_from_slice(&data[start..pos]); return Ok(out);
+            out.extend_from_slice(&data[start..pos]);
+            return Ok(out);
         }
-        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) { out.extend_from_slice(&data[start..pos]); continue; }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            out.extend_from_slice(&data[start..pos]);
+            continue;
+        }
         if pos + 2 > data.len() { return Err("truncated segment"); }
         let len = usize::from(u16::from_be_bytes([data[pos], data[pos + 1]]));
         let end = pos.checked_add(len).ok_or("length overflow")?;
@@ -437,14 +450,22 @@ fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
             let mut i = end;
             let next_pos = loop {
                 if i >= data.len() { return Err("missing marker after SOS"); }
-                if data[i] != 0xFF { i += 1; continue; }
+                if data[i] != 0xFF {
+                    i += 1;
+                    continue;
+                }
                 let ff = i;
                 while i < data.len() && data[i] == 0xFF { i += 1; }
                 let next = *data.get(i).ok_or("truncated scan data")?;
-                if next == 0x00 || (0xD0..=0xD7).contains(&next) { i += 1; continue; }
+                if next == 0x00 || (0xD0..=0xD7).contains(&next) {
+                    i += 1;
+                    continue;
+                }
                 break ff;
             };
-            out.extend_from_slice(&data[start..next_pos]); pos = next_pos; continue;
+            out.extend_from_slice(&data[start..next_pos]);
+            pos = next_pos;
+            continue;
         }
         if marker != 0xE1 { out.extend_from_slice(&data[start..end]); }
         pos = end;

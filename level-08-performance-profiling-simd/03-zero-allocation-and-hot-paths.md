@@ -49,6 +49,8 @@ assert_eq!(scratch.capacity(), cap_before);
 
 ## مثال عملي: إعادة استخدام مخزن واحد (`clear()`) + `Cow` لتصفير تخصيصات الـ Heap
 
+يُعيد المثال استخدام سعة `String` نفسها عبر `clear()` بدل تخصيص مخزن جديد في كل دورة، ويوظّف `Cow<'_, str>` لتجنّب النسخ عندما لا يحتاج النص إلى تعديل:
+
 ```rust
 use std::borrow::Cow;
 use std::fmt::Write;

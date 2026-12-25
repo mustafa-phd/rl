@@ -13,7 +13,10 @@
 أصغر مثال يوضح «النوع المرتبط» كنوع إخراج وحيد يحدّده المُطبِّق:
 
 ```rust
-trait Parser { type Item; fn parse(&self, raw: &[u8]) -> Self::Item; }
+trait Parser {
+    type Item;
+    fn parse(&self, raw: &[u8]) -> Self::Item;
+}
 struct LenParser;
 impl Parser for LenParser {
     type Item = usize;
@@ -58,8 +61,14 @@ println!("bad={:?}", ValidPort::try_from(80));
 - **الصيغة المؤهلة بالكامل (`Fully Qualified Syntax` / UFCS — `<T as Trait>::Item`):** عندما يطبّق `T` سمتين تملكان نفس اسم النوع المرتبط أو نفس اسم الدالة، يزيل `<T as Trait>::...` أي غموض لدى المترجم:
 
 ```rust
-trait RawCodec { type Output; fn encode(&self) -> Self::Output; }
-trait TextCodec { type Output; fn encode(&self) -> Self::Output; }
+trait RawCodec {
+    type Output;
+    fn encode(&self) -> Self::Output;
+}
+trait TextCodec {
+    type Output;
+    fn encode(&self) -> Self::Output;
+}
 
 struct Token(u16);
 impl RawCodec for Token {
@@ -125,7 +134,10 @@ println!("raw={raw} | text={text}");
 الآن نجمع النوع المرتبط (`Parser::Item`) والتوزيع الساكن (`<H: Hasher>`) والديناميكي (`&[&dyn Hasher]`) في مثال واحد قابل للتشغيل:
 
 ```rust
-trait Parser { type Item; fn parse(&self, raw: &[u8]) -> Self::Item; }
+trait Parser {
+    type Item;
+    fn parse(&self, raw: &[u8]) -> Self::Item;
+}
 struct LenParser;
 impl Parser for LenParser {
     type Item = usize;
@@ -184,7 +196,10 @@ fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatib
 - **متى تحتاج ملكية على الكومة؟** إذا أردت إرجاع كائن سمة من دالة أو تخزينه داخل `Vec` يملك عناصره دون مراجع خارجية، فستحتاج المؤشر المالك `Box<dyn Trait + Send + Sync + 'static>` الذي نفكّكه بالكامل في [الدرس 2.4 (المؤشرات الذكية)](04-smart-pointers-and-interior-mutability.md).
 
 ```rust
-trait Meter { fn bump(&mut self); fn total(&self) -> u32; }
+trait Meter {
+    fn bump(&mut self);
+    fn total(&self) -> u32;
+}
 struct StepMeter(u32);
 impl Meter for StepMeter {
     fn bump(&mut self) { self.0 += 1; }

@@ -417,6 +417,13 @@ pub fn audit_session_auth_drift(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
 #[must_use]
 pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let aliases = parsed.use_aliases();
+    let mut type_aliases: HashMap<String, String> = HashMap::new();
+    visit_type_aliases_in_items(&parsed.file().items, &mut |ta| {
+        if let Some(target) = last_type_ident(&ta.ty) {
+            type_aliases.insert(ta.ident.to_string(), target);
+        }
+    });
+
     let mut manual_deserialize_types: HashSet<String> = HashSet::new();
     visit_impls_in_items(&parsed.file().items, &mut |imp| {
         if let Some((None, trait_path, _)) = &imp.trait_
@@ -427,7 +434,24 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
                 || (trait_path.segments.len() == 1
                     && alias_resolves_to(&tr_name, "Deserialize", aliases));
             if is_deserialize && let Some(ty_name) = last_type_ident(&imp.self_ty) {
-                manual_deserialize_types.insert(ty_name);
+                let mut current = ty_name.clone();
+                manual_deserialize_types.insert(current.clone());
+                for _ in 0..8 {
+                    if let Some(targets) = aliases.get(&current) {
+                        for t in targets {
+                            if let Some(seg) = t.rsplit("::").next() {
+                                manual_deserialize_types.insert(seg.to_owned());
+                            }
+                        }
+                    }
+                    if let Some(next) = type_aliases.get(&current)
+                        && manual_deserialize_types.insert(next.clone())
+                    {
+                        current = next.clone();
+                        continue;
+                    }
+                    break;
+                }
             }
         }
     });
@@ -462,6 +486,27 @@ pub fn audit_provenance_structs(parsed: &ParsedSource) -> Vec<SecurityAuditFindi
         }
     });
     findings
+}
+
+fn visit_type_aliases_in_items(items: &[Item], f: &mut impl FnMut(&syn::ItemType)) {
+    for item in items {
+        match item {
+            Item::Type(ta) => f(ta),
+            Item::Mod(m) => {
+                if let Some((_, inner)) = &m.content {
+                    visit_type_aliases_in_items(inner, f);
+                }
+            }
+            Item::Fn(func) => {
+                for stmt in &func.block.stmts {
+                    if let Stmt::Item(it) = stmt {
+                        visit_type_aliases_in_items(std::slice::from_ref(it), f);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

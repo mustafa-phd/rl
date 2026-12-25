@@ -69,13 +69,18 @@ fn run_twice<F: FnMut() -> u64>(mut f: F) -> u64 {
 }
 
 let mut counter = 0u64;
-let total = run_twice(|| { counter += 1; counter });
+let total = run_twice(|| {
+    counter += 1;
+    counter
+});
 assert_eq!(total, 3);
 ```
 
 الآن نجمع `black_box` والحساب الالتفافي و`Instant` و`criterion`/`perf` في المثال العملي الكامل.
 
 ## مثال عملي: قياس دقيق يتجنب خداع Dead-Code Elimination عبر `black_box`
+
+يمرّر المثال المدخلات والمخرجات عبر `std::hint::black_box` لمنع المترجم من حذف الحساب أثناء القياس بـ `Instant::now()`:
 
 ```rust
 use std::hint::black_box;

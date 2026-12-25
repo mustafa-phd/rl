@@ -110,7 +110,10 @@ fn decode_once(input: &str) -> Result<(String, bool), &'static str> {
             out.push(u8::from_str_radix(pair, 16).map_err(|_| "bad hex")?);
             changed = true;
             i += 3;
-        } else { out.push(b[i]); i += 1; }
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
     Ok((String::from_utf8(out).map_err(|_| "invalid utf-8")?, changed))
 }
@@ -135,8 +138,12 @@ fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
         if b[i] == b'%' {
             let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
             out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
-            ch = true; i += 3;
-        } else { out.push(b[i]); i += 1; }
+            ch = true;
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
@@ -214,17 +221,19 @@ fn decode_once(s: &str) -> Result<(String, bool), &'static str> {
         if b[i] == b'%' {
             let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
             out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
-            ch = true; i += 3;
-        } else { out.push(b[i]); i += 1; }
+            ch = true;
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
     Ok((String::from_utf8(out).map_err(|_| "bad utf-8")?, ch))
 }
-
 fn encode_component(s: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     s.bytes().fold(String::with_capacity(s.len()), |mut out, b| {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { out.push(char::from(b)); }
-        else { out.push('%'); out.push(char::from(HEX[(b >> 4) as usize])); out.push(char::from(HEX[(b & 0x0f) as usize])); }
+        else { out.push_str(&format!("%{b:02X}")); }
         out
     })
 }
@@ -272,10 +281,17 @@ fn split_quoted_csv(raw: &str) -> Result<Vec<String>, &'static str> {
             return Err("non-ASCII or control byte rejected");
         }
         let ch = char::from(b);
-        if esc { cur.push(ch); esc = false; continue; }
+        if esc {
+            cur.push(ch);
+            esc = false;
+            continue;
+        }
         match b {
             b'\\' if in_q => esc = true,
-            b'"' => { in_q = !in_q; cur.push('"'); }
+            b'"' => {
+                in_q = !in_q;
+                cur.push('"');
+            }
             b',' if !in_q => {
                 let item = cur.trim();
                 if item.is_empty() { return Err("empty CSV item rejected"); }
@@ -560,7 +576,10 @@ fn debit(balance: &AtomicU64, amount: u64) -> bool {
 let (balance, bar) = (Arc::new(AtomicU64::new(100)), Arc::new(Barrier::new(8)));
 let hs: Vec<_> = (0..8).map(|_| {
     let (b, br) = (Arc::clone(&balance), Arc::clone(&bar));
-    thread::spawn(move || { br.wait(); debit(&b, 40) })
+    thread::spawn(move || {
+        br.wait();
+        debit(&b, 40)
+    })
 }).collect();
 let ok = hs.into_iter().map(|h| h.join().unwrap()).filter(|&ok| ok).count();
 println!("winners={ok}, final_balance={}", balance.load(Ordering::Acquire));
@@ -599,7 +618,10 @@ assert_eq!(atomic_withdraw(&balance, 150), Err("insufficient funds"));
 let barrier = Arc::new(Barrier::new(8));
 let handles: Vec<_> = (0..8).map(|_| {
     let (b, bar) = (Arc::clone(&balance), Arc::clone(&barrier));
-    thread::spawn(move || { bar.wait(); atomic_withdraw(&b, 30) })
+    thread::spawn(move || {
+        bar.wait();
+        atomic_withdraw(&b, 30)
+    })
 }).collect();
 let succeeded = handles.into_iter().map(|h| h.join().unwrap()).filter(Result::is_ok).count();
 assert_eq!((succeeded, balance.load(Ordering::Acquire)), (3, 10));

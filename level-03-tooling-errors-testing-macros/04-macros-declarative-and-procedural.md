@@ -53,7 +53,10 @@ macro_rules! policy {
     };
 }
 
-let allow = policy! { allow "admin" => "write"; allow "guest" => "read"; };
+let allow = policy! {
+    allow "admin" => "write";
+    allow "guest" => "read";
+};
 assert!(allow("admin", "write") && !allow("guest", "write"));
 println!("guest_read={}", allow("guest", "read"));
 // guest_read=true
