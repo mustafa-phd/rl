@@ -59,6 +59,8 @@ cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example raft_d
 
 ### التحقق من خلوّ الذرّيات من `UB` عبر `Miri` (يتطلب `nightly` + `miri`)
 
+لفحص شيفرة الذرّيات والهياكل الخالية من الأقفال تحت نموذج **Tree Borrows** وصرامة أصل المؤشرات (**Strict Provenance**)، شغّل اختبارات `level-04-loom` داخل مفسّر **Miri** بالأمر التالي:
+
 ```bash
 MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom

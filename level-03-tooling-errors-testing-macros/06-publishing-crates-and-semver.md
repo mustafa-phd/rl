@@ -59,6 +59,8 @@ assert!(!SemVer { major: 0, minor: 0, patch: 1 }.compatible(SemVer { major: 0, m
 
 ### تهيئة `Cargo.toml` للنشر وأوامر التحقق (`docs.rs` + `--dry-run`)
 
+قبل رفع حزمة إلى `crates.io`، يحتاج ملف `Cargo.toml` إلى بيانات وصفية كاملة (الوصف، الرخصة، المستودع، وإصدار المترجم الأدنى `rust-version`) إلى جانب تهيئة `docs.rs` لبناء التوثيق بجميع الميزات الاختيارية. يجمع المثال التالي الإعدادات الأساسية مع أوامر الفحص السابقة للنشر:
+
 ```toml
 [package]
 name = "net-frame-codec"
@@ -77,6 +79,8 @@ all-features = true # يبني التوثيق على docs.rs بجميع الـ F
 > **مختبر بداية عملي (`Starter Lab`):** طبّق تقييم ترقيات `SemVer` (`ReleaseVer::evaluate_upgrade` و`UpgradeImpact` لـ `>=1.0.0` و`0.x.y` و`0.0.x`) ومطابقة `#[non_exhaustive]` (`HealthProbe` و`probe_severity`) وميزة `audit-tags` (`tests/semver_boundary.rs`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros --all-features`.
 
 ### خطأ قريب (Near-Miss)
+
+كشف حقول الهيكل بـ `pub` في واجهة مكتبة منشورة يمنح المستخدمين حق بنائه حرفيًا، مما يحوّل إضافة أي حقل `pub` جديد لاحقًا إلى تغيير كاسر لـ `SemVer`. لاحظ كيف ينكسر كود المستخدم فور إضافة الحقل `tls`:
 
 ```rust
 mod lib_v1 {

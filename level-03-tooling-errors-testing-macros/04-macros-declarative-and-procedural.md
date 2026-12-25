@@ -135,16 +135,19 @@ mod inner {
 macro_rules! kv_spec {
     // 1) حالة الأساس: لم يبقَ أي رموز (قواعد @munch يجب أن تسبق القاعدة العامة $($tokens:tt)*!)
     ( @munch $out:ident; ) => {};
+
     // 2) راية منطقية `flag <ident>;`
     ( @munch $out:ident; flag $name:ident; $($rest:tt)* ) => {
         $out.push((stringify!($name), String::from("true")));
         kv_spec!(@munch $out; $($rest)*);
     };
+
     // 3) تعيين قيمة `set <ident> = <expr>;`
     ( @munch $out:ident; set $name:ident = $val:expr; $($rest:tt)* ) => {
         $out.push((stringify!($name), ($val).to_string()));
         kv_spec!(@munch $out; $($rest)*);
     };
+
     // 4) نقطة الدخول العامة: تُهيئ المتجه وتستدعي القاعدة الداخلية @munch
     ( $($tokens:tt)* ) => {{
         let mut entries: Vec<(&'static str, String)> = Vec::new();
@@ -417,6 +420,8 @@ pub fn route_table(input: TokenStream) -> TokenStream {
 > ```
 
 ### خطأ قريب (Near-Miss)
+
+في `macro_rules!` يحدّد كل محدّد جزء (**Fragment Specifier**) السياق النحوي الذي يصحّ فيه استخدام المتغير الميتا؛ فالمحدّد `:expr` يمثّل تعبيرًا قيميًا لا اسمًا، ولذلك يفشل استخدامه موضع اسم دالة بعد الكلمة المفتاحية `fn` كما يظهر هنا:
 
 <!-- verify: uncoded-compile-fail -->
 ```rust

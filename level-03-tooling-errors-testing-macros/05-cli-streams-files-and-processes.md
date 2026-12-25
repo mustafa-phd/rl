@@ -208,6 +208,8 @@ struct Report { matched: usize, status: String }
 
 ### خطأ قريب (Near-Miss)
 
+تعمل سمة `std::io::Write` على مستوى **بايتات خام (`&[u8]`)** وليس نصوص UTF-8 (`&str`)، لأن التدفقات والملفات قد تحمل بيانات ثنائية غير نصية. لذلك يرفض المترجم تمرير نص `&str` مباشرةً إلى `write_all` كما يظهر هنا:
+
 ```rust
 use std::io::Write;
 
@@ -254,7 +256,10 @@ use std::io::Write;
 use std::process::ExitCode;
 
 // ✅ البيانات الصافية على stdout والتشخيص على stderr → يعمل بأمان مع `| jq`
-fn emit_report(mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
+fn emit_report(
+    mut stdout: impl Write,
+    mut stderr: impl Write,
+) -> ExitCode {
     let _ = writeln!(stderr, "WARN: skipped 1 malformed line");
     let _ = writeln!(stdout, r#"{{"matched":2}}"#);
     ExitCode::SUCCESS

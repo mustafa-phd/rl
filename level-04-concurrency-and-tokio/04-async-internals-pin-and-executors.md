@@ -214,6 +214,8 @@ println!("pinned frame verified: {:?}", pinned.bytes());
 
 ### خطأ قريب (Near-Miss 1): استدعاء `poll` على `Future` غير مثبّت
 
+لا يمكنك استطلاع `Future` مباشرةً عبر قيمة مملوكة `F` أو مرجع عادي `&mut F` لأن نقله لاحقًا قد يُبطل أي مراجع داخلية فيه. لاحظ كيف يفرض المترجم التثبيت بـ `Pin` عند محاولة استدعاء `poll` مباشرةً:
+
 ```rust
 use std::future::Future;
 
@@ -226,6 +228,8 @@ fn poll_wrong<F: Future>(mut fut: F, cx: &mut std::task::Context<'_>) {
 **لماذا يفشل؟** لأن `Future::poll` يفرض المستقبل `self: Pin<&mut Self>`؛ يرفض المترجم استدعاءها على `F` أو `&mut F` قبل تثبيته بـ `std::pin::pin!` أو `Box::pin`.
 
 ### خطأ قريب (Near-Miss 2): محاولة نقل قيمة `!Unpin` مثبّتة عبر `Pin::get_mut` و `std::mem::swap`
+
+إذا احتوى الهيكل على `PhantomPinned` (أو كان آلة حالة `async` ذاتية الإشارة)، يمنع `Pin` استخراج مرجع `&mut T` آمن حتى يستحيل تبديل موقعه في الذاكرة بـ `std::mem::swap`. انظر كيف يوقف المترجم هذه المحاولة:
 
 ```rust
 use std::marker::PhantomPinned;
