@@ -14,7 +14,9 @@ struct Vault { secret: u64 }
 
 impl Vault {
     fn sign(&self, h: &VaultKeyRef, msg: u64) -> Result<u64, &'static str> {
-        if h.slot_id != 1 { return Err("unknown slot"); }
+        if h.slot_id != 1 {
+            return Err("unknown slot");
+        }
         Ok(self.secret.rotate_left(7) ^ msg)
     }
 }
@@ -260,7 +262,9 @@ println!("{ok} | {bad}");
 struct RateLimitedHsm { secret: u64, ops: u32, max_ops: u32 }
 impl RateLimitedHsm {
     fn sign(&mut self, msg: u64) -> Result<u64, &'static str> {
-        if self.ops >= self.max_ops { return Err("rate limit exceeded"); }
+        if self.ops >= self.max_ops {
+            return Err("rate limit exceeded");
+        }
         self.ops += 1;
         let mixed = (msg ^ self.secret.rotate_left(13))
             .wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -291,14 +295,18 @@ println!("rate-limited HSM verified");
 - **ختم المفاتيح (`PCR Sealing`):** يُختم المفتاح داخل `TPM` بسياسة تشترط تطابق قيم `PCR` محددة؛ إن بدّل مهاجم النواة رفضت الشريحة فك الختم (`Unseal`).
 - **الإثبات عن بُعد (`Remote Attestation`):** يرسل المُتحقّق رقمًا عشوائيًا طازجًا (`Nonce`) لمنع الإعادة، فتصدر الشريحة تقرير **`TPM2_Quote`** يحوي قيم `PCR` والـ `Nonce` موقّعًا بمفتاح الإثبات (`AK`) المرتبط بشهادة مفتاح التزكية العتادي (`EK`) المحروق في المصنع.
 
-### 2. التشفير المغلَّف (`Envelope Encryption: KEK / DEK`) وحراسة الأسرار العابرة
+### 2. دورة حياة مفاتيح `HSM` / `TPM` / `KMS` والتشفير المغلَّف (`Envelope Encryption`)
 
-لأن وحدات `HSM`/`TPM` بطيئة نسبيًا (مئات إلى آلاف العمليات/ثانية) ولا تصلح لتشفير غيغابايتات مباشرةً، يعتمد الإنتاج **التشفير المغلَّف**:
-1. يولّد تطبيق Rust مفتاح بيانات عشوائيًا فريدًا (**`DEK`** — `32` بايت) في الذاكرة لتشفير البيانات بسرعة عبر **`AEAD`** (`AES-256-GCM` أو `ChaCha20-Poly1305`).
-2. يرسل `DEK` الصغير إلى `HSM`/`TPM`/`KMS` لتغليفه بمفتاح التشفير الرئيسي غير القابل للتصدير (**`KEK`**) فتنتج `wrapped_dek`.
-3. يُخزَّن `wrapped_dek` بجوار النص المشفّر، ويُصفَّر `DEK` فورًا من RAM بتصفير مقاوم لحذف الكتابة الميتة (`DSE`) عبر **`SecretBuf<'a>`** (مختبر [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs)، يفوّض إلى `stack_buf_primitives::volatile_zeroize` ويحجب `Debug`).
+لأن وحدات **`HSM`** و **`TPM 2.0`** و**خدمات إدارة المفاتيح (`KMS` — Key Management Service)** بطيئة نسبيًا (مئات إلى آلاف العمليات/ثانية) ولا تصلح لتشفير غيغابايتات مباشرةً، يعتمد الإنتاج **التشفير المغلَّف (`Wrap-Before-Encrypt`)** مع دورة حياة صارمة للمفاتيح:
+
+1. **توليد وتغليف `DEK`:** يولّد تطبيق Rust **مفتاح بيانات عشوائيًا فريدًا (`DEK` — `32` بايت)** في الذاكرة لتشفير الحمولة محليًا عبر **`AEAD`** (`AES-256-GCM` أو `ChaCha20-Poly1305`)، ويرسل `DEK` الصغير وحده إلى `HSM`/`TPM`/`KMS` لتغليفه بـ **مفتاح التغليف الرئيسي غير القابل للتصدير (`KEK`)** فتنتج `wrapped_dek`.
+2. **التدوير والإصدارات عبر `(slot_id, key_version)`:** لا يُحذَف إصدار `KEK` القديم فور التدوير؛ بل يحمل كل مظروف زوج `(slot_id, key_version)` لتغليف السجلات الجديدة بالإصدار الأحدث مع إبقاء فكّ التغليف للسجلات القديمة عبر الإصدار المطابق حتى تكتمل إعادة التغليف التدريجية، ثم يُعطَّل الإصدار المتقاعد.
+3. **بوابة التحقق قبل استدعاء `KMS` (`Fail-Closed Pre-KMS Validation`):** قبل إرسال أي طلب فكّ تغليف إلى `HSM`/`KMS`، تحقّق محليًا من تطابق `slot_id` و `key_version` وسقوف `wrapped_dek` والنص المشفّر وحساب طول `AAD`؛ هذا يمنع **هجوم استنزاف الذاكرة (`OOM DoS`)** ونداءات العتاد المهدورة عند وصول مظروف تالف.
+4. **تصفير `DEK` فور الانتهاء:** يُخزَّن `wrapped_dek` بجوار النص المشفّر، ويُصفَّر `DEK` فورًا من `RAM` بتصفير مقاوم لحذف الكتابة الميتة (`DSE`) عبر **`SecretBuf<'a>`** (مختبر [`exercises/ex-11-hardening/src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs)، يفوّض إلى `stack_buf_primitives::volatile_zeroize` ويحجب `Debug`).
 
 وللمخازن المملوكة في الإنتاج استخدم `zeroize::Zeroizing` (مثل `SecretMaterial` في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)).
+
+أما تفاصيل اشتقاق مفاتيح `AEAD` والالتزام الرباعي `CMT-4` في عقد `SealedEnvelope` فراجعها في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ### 3. مجمّع جلسات `PKCS#11` (`Session Pool`)، فخّ `fork()`، ونموذج تهديد `Signing Oracle`
 

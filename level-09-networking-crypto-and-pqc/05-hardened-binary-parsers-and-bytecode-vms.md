@@ -497,7 +497,9 @@ fn parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)> {
     let table = raw.get(usize::try_from(phoff).ok()?..usize::try_from(end).ok()?)?;
     let (mut loads, mut total_filesz) = (0usize, 0u64);
     for e in table.chunks_exact(56) {
-        if u32::from_le_bytes(le(e, 0)?) != 1 { continue; }
+        if u32::from_le_bytes(le(e, 0)?) != 1 {
+            continue;
+        }
         let (flags, off) = (u32::from_le_bytes(le(e, 4)?), u64::from_le_bytes(le(e, 8)?));
         let (fsz, msz) = (u64::from_le_bytes(le(e, 32)?), u64::from_le_bytes(le(e, 40)?));
         let seg_end = usize::try_from(off.checked_add(fsz)?).ok()?;

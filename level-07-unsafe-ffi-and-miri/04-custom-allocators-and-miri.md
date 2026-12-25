@@ -253,8 +253,10 @@ println!("{:?}", make_zero_to_n());
 rustup +nightly component add miri
 cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example counting_allocator
 cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib
-MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
-MIRIFLAGS="-Zmiri-preemption-rate=0.5" cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
+MIRIFLAGS="-Zmiri-preemption-rate=0.5" \
+  cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
 ```
 
 ### 2. فحص الإسقاط (`dropck`) و`PhantomData<T>` واستعادة `Send`/`Sync` على `RawBox<T>`

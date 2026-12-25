@@ -255,15 +255,20 @@ impl TryFrom<c_int> for CodecMode {
 /// # Safety
 /// عند `count > 0` يشير `ptr` لتخصيص متصل يحوي `count` عنصر `u16` ثابتًا طوال `f`.
 unsafe fn with_c_u16_samples<R>(
-    ptr: *const u16,
-    count: usize,
-    f: impl for<'a> FnOnce(&'a [u16]) -> R,
+    ptr: *const u16, count: usize, f: impl for<'a> FnOnce(&'a [u16]) -> R,
 ) -> Result<R, &'static str> {
-    if count == 0 { return Ok(f(&[])); }
-    if ptr.is_null() { return Err("null"); }
-    if !ptr.is_aligned() { return Err("unaligned"); }
-    let ok_len = count.checked_mul(size_of::<u16>()).is_some_and(|b| b <= isize::MAX as usize);
-    if !ok_len { return Err("overflow"); }
+    if count == 0 {
+        return Ok(f(&[]));
+    }
+    if ptr.is_null() {
+        return Err("null");
+    }
+    if !ptr.is_aligned() {
+        return Err("unaligned");
+    }
+    if count.checked_mul(size_of::<u16>()).is_none_or(|b| b > isize::MAX as usize) {
+        return Err("overflow");
+    }
     // SAFETY: `ptr` غير صفري ومحاذٍ والحجم سليم، و`# Safety` يضمن ثباته طوال `f`.
     Ok(f(unsafe { slice::from_raw_parts(ptr, count) }))
 }

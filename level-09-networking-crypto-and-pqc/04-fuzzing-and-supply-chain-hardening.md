@@ -137,9 +137,13 @@ fn parse_tlv_fast(input: &[u8]) -> Option<(u8, &[u8])> {
 }
 
 fn parse_tlv_oracle(input: &[u8]) -> Option<(u8, Vec<u8>)> {
-    if input.len() < 2 { return None; }
+    if input.len() < 2 {
+        return None;
+    }
     let end = 2usize.checked_add(usize::from(input[1]))?;
-    if input.len() < end { return None; }
+    if input.len() < end {
+        return None;
+    }
     Some((input[0], input[2..end].to_vec()))
 }
 
@@ -388,7 +392,9 @@ println!("{:?}", parse_tlv_fast(&[0x01, 200, 0xAA]));
 fn parse_frame_safe(raw: &[u8]) -> Option<(u16, &[u8])> {
     let (hdr, rest) = raw.split_at_checked(2)?;
     let len = u16::from_be_bytes([hdr[0], hdr[1]]);
-    if len > 1024 { return None; } // سقف أمان ضد DoS
+    if len > 1024 {
+        return None; // سقف أمان ضد DoS
+    }
     let (payload, _) = rest.split_at_checked(len as usize)?;
     Some((len, payload))
 }
