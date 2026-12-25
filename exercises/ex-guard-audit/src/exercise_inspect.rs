@@ -7,7 +7,7 @@ use helpers::*;
 use std::collections::BTreeSet;
 
 use syn::spanned::Spanned;
-use syn::{Block, Expr, ImplItem, Item, Lit, Macro, Pat, Stmt, TraitItem, Type, Visibility};
+use syn::{Block, Expr, ImplItem, Item, Lit, Macro, Pat, Stmt, TraitItem, Visibility};
 
 use crate::cfg_test_spans::collect_cfg_test_spans_and_lines;
 use crate::security_audit::is_ct_equality_helper_name;

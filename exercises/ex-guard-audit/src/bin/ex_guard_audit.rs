@@ -162,51 +162,63 @@ struct PreparedRequest<'a> {
     parsed: Option<Result<(String, usize, ParsedSource), String>>,
 }
 
-fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
-    let parse_calls_before = ParsedSource::__parse_call_count();
-    let root_val = parse_json(raw_manifest)?;
-    let requests = root_val
-        .get("requests")
-        .and_then(JsonValue::as_array)
-        .ok_or_else(|| "batch manifest missing `requests` array".to_owned())?;
+type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
 
-    // Phase 1: determine which crate_ids have at least one request running `typestate`.
-    let mut crates_needing_typestate: HashSet<&str> = HashSet::new();
-    for req in requests {
-        let opts = req.get("options");
-        let crate_id = req
-            .get("crate_id")
-            .and_then(JsonValue::as_str)
-            .or_else(|| {
-                opts.and_then(|o| o.get("crate_id"))
-                    .and_then(JsonValue::as_str)
-            })
-            .filter(|s| !s.is_empty());
-        if let Some(cid) = crate_id {
-            let has_typestate = req
-                .get("checks")
-                .and_then(JsonValue::as_array)
-                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("typestate")));
-            if has_typestate {
-                crates_needing_typestate.insert(cid);
-            }
-        }
-    }
+const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
+    ("jwt", audit_jwt_claims),
+    ("ct_helpers", audit_constant_time_helpers),
+    ("auth_extractor", audit_auth_extractor_encapsulation),
+    ("session_auth", audit_session_auth_drift),
+    ("provenance", audit_provenance_structs),
+    ("from_request_parts", audit_from_request_parts_raw_headers),
+    ("typestate_builder_option", audit_typestate_builder_option),
+    ("token_issuer_secret", audit_token_issuer_secret),
+    ("app_state_and_order_by", audit_app_state_and_order_by),
+    ("primitive_policy_enums", audit_primitive_policy_enums),
+    ("ttl_store_hygiene", audit_ttl_store_hygiene),
+    ("prod_panics", audit_prod_panics),
+    ("stack_buf_zeroize", audit_stack_buf_zeroize),
+];
 
-    // Phase 2: read source, run lex if requested, and parse AST at most once per request.
+const AST_CHECKS: &[&str] = &[
+    "typestate",
+    "typestate_context",
+    "jwt",
+    "ct_helpers",
+    "auth_extractor",
+    "session_auth",
+    "provenance",
+    "from_request_parts",
+    "blocking_in_async",
+    "typestate_builder_option",
+    "token_issuer_secret",
+    "invariant_zeroize_guard",
+    "app_state_and_order_by",
+    "primitive_policy_enums",
+    "ttl_store_hygiene",
+    "prod_panics",
+    "stack_buf_zeroize",
+    "exercise_inspect",
+    "symbol_index",
+    "safety",
+    "verifier",
+];
+
+fn prepare_batch_requests<'a>(
+    requests: &'a [JsonValue],
+    crates_needing_typestate: &HashSet<&str>,
+) -> Result<Vec<PreparedRequest<'a>>, String> {
     let mut prepared = Vec::with_capacity(requests.len());
     for req in requests {
         let id = req
             .get("id")
             .and_then(JsonValue::as_str)
             .ok_or_else(|| "batch request missing string `id`".to_owned())?;
-
         let checks: Vec<&str> = req
             .get("checks")
             .and_then(JsonValue::as_array)
             .map(|arr| arr.iter().filter_map(JsonValue::as_str).collect())
             .unwrap_or_default();
-
         let opts = req.get("options");
         let crate_id = req
             .get("crate_id")
@@ -256,39 +268,13 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             ));
         };
 
-        let want = |name: &str| checks.contains(&name);
-        let lex_out = if want("lex") {
+        let lex_out = if checks.contains(&"lex") {
             Some(lex_rust2024_for_export(&raw_src))
         } else {
             None
         };
-
-        const AST_CHECKS: &[&str] = &[
-            "typestate",
-            "typestate_context",
-            "jwt",
-            "ct_helpers",
-            "auth_extractor",
-            "session_auth",
-            "provenance",
-            "from_request_parts",
-            "blocking_in_async",
-            "typestate_builder_option",
-            "token_issuer_secret",
-            "invariant_zeroize_guard",
-            "app_state_and_order_by",
-            "primitive_policy_enums",
-            "ttl_store_hygiene",
-            "prod_panics",
-            "stack_buf_zeroize",
-            "exercise_inspect",
-            "symbol_index",
-            "safety",
-            "verifier",
-        ];
         let needs_ast = checks.iter().any(|c| AST_CHECKS.contains(c))
             || crate_id.is_some_and(|cid| crates_needing_typestate.contains(cid));
-
         let parsed = if needs_ast {
             Some(parse_lenient_for_ast(&raw_src, source_path))
         } else {
@@ -307,6 +293,210 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             parsed,
         });
     }
+    Ok(prepared)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_parsed_batch_checks<'a>(
+    item: &PreparedRequest<'a>,
+    effective_src: &str,
+    line_offset: usize,
+    parsed: &ParsedSource,
+    crate_contexts: &HashMap<&str, CrateTypestateContext>,
+    findings: &mut Vec<JsonFinding<'a>>,
+    exercise_out: &mut Option<ExerciseInspection>,
+    symbol_index_out: &mut Option<SymbolIndex>,
+) {
+    let id = item.id;
+    let want = |name: &str| item.checks.contains(&name);
+    if want("safety") {
+        for f in audit_safety_comments_for_parsed(effective_src, parsed) {
+            findings.push(JsonFinding {
+                file: id,
+                line: f.line.saturating_sub(line_offset).max(1),
+                kind: "missing_safety_comment",
+                item_name: String::new(),
+                forbidden_derives: Vec::new(),
+                detail: f.detail.into(),
+                audit: "safety",
+            });
+        }
+    }
+    if want("verifier") {
+        match parsed.filtered_prod_view() {
+            Ok(view) => {
+                for f in audit_filtered_verifiers(&view) {
+                    let kind = match f.kind {
+                        VerifierAuditKind::UnsealedVerifierTrait => "unsealed_verifier_trait",
+                        VerifierAuditKind::ForbiddenSecretDerive => "forbidden_secret_derive",
+                        VerifierAuditKind::ForbiddenSecretTraitImpl => {
+                            "forbidden_secret_trait_impl"
+                        }
+                    };
+                    findings.push(JsonFinding {
+                        file: id,
+                        line: f.line.saturating_sub(line_offset).max(1),
+                        kind,
+                        item_name: f.item_name,
+                        forbidden_derives: f.forbidden_derives,
+                        detail: f.detail.into(),
+                        audit: "verifier",
+                    });
+                }
+            }
+            Err(err) => findings.push(JsonFinding {
+                file: id,
+                line: 1,
+                kind: "parse_error",
+                item_name: String::new(),
+                forbidden_derives: Vec::new(),
+                detail: err.into(),
+                audit: "verifier",
+            }),
+        }
+    }
+    if want("typestate") {
+        let crate_ctx = item.crate_id.and_then(|cid| crate_contexts.get(cid));
+        for f in audit_typestate_with_context(
+            parsed,
+            item.require_inline_mod,
+            item.check_sealed_unit_markers,
+            crate_ctx,
+        ) {
+            findings.push(JsonFinding {
+                file: id,
+                line: f.line.saturating_sub(line_offset).max(1),
+                kind: f.kind.as_str(),
+                item_name: f.item_name,
+                forbidden_derives: Vec::new(),
+                detail: f.detail.into(),
+                audit: "typestate",
+            });
+        }
+    }
+    for &(check_name, audit_fn) in SIMPLE_SECURITY_AUDITS {
+        if want(check_name) {
+            push_security_findings(findings, id, line_offset, audit_fn(parsed));
+        }
+    }
+    if want("blocking_in_async") {
+        push_security_findings(
+            findings,
+            id,
+            line_offset,
+            audit_blocking_in_async(parsed, item.skip_cfg_test),
+        );
+    }
+    if want("invariant_zeroize_guard") {
+        push_security_findings(
+            findings,
+            id,
+            line_offset,
+            audit_invariant_zeroize_guard(parsed, item.skip_cfg_test),
+        );
+    }
+    if want("exercise_inspect") {
+        let mut insp = inspect_exercise_ast(effective_src, parsed);
+        if line_offset > 0 {
+            const WRAP_PREFIX_CHARS: usize = 32;
+            insp.free_fns.retain(|n| n != "__ex_guard_audit_snippet");
+            insp.top_level_symbols
+                .retain(|n| n != "__ex_guard_audit_snippet");
+            for (_, line) in &mut insp.ct_eq_defs {
+                *line = line.saturating_sub(line_offset).max(1);
+            }
+            for cand in &mut insp.string_candidates {
+                cand.line = cand.line.saturating_sub(line_offset).max(1);
+            }
+            for (s, e) in &mut insp.cfg_test_spans {
+                *s = s.saturating_sub(WRAP_PREFIX_CHARS);
+                *e = e.saturating_sub(WRAP_PREFIX_CHARS);
+            }
+        }
+        *exercise_out = Some(insp);
+    }
+    if want("symbol_index") {
+        *symbol_index_out = Some(extract_symbol_index(parsed, line_offset));
+    }
+}
+
+fn push_batch_parse_errors<'a>(
+    id: &'a str,
+    checks: &[&str],
+    err: String,
+    findings: &mut Vec<JsonFinding<'a>>,
+    exercise_out: &mut Option<ExerciseInspection>,
+    symbol_index_out: &mut Option<SymbolIndex>,
+) {
+    let err: Rc<str> = err.into();
+    let want = |name: &str| checks.contains(&name);
+    let mut push_parse_err = |audit: &'static str| {
+        findings.push(JsonFinding {
+            file: id,
+            line: 1,
+            kind: "parse_error",
+            item_name: String::new(),
+            forbidden_derives: Vec::new(),
+            detail: Rc::clone(&err),
+            audit,
+        });
+    };
+    for name in [
+        "safety",
+        "verifier",
+        "typestate",
+        "blocking_in_async",
+        "invariant_zeroize_guard",
+    ] {
+        if want(name) {
+            push_parse_err(name);
+        }
+    }
+    for &(check_name, _) in SIMPLE_SECURITY_AUDITS {
+        if want(check_name) {
+            push_parse_err(check_name);
+        }
+    }
+    if want("exercise_inspect") {
+        *exercise_out = Some(ExerciseInspection::default());
+    }
+    if want("symbol_index") {
+        *symbol_index_out = Some(SymbolIndex::default());
+    }
+}
+
+fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
+    let parse_calls_before = ParsedSource::__parse_call_count();
+    let root_val = parse_json(raw_manifest)?;
+    let requests = root_val
+        .get("requests")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| "batch manifest missing `requests` array".to_owned())?;
+
+    // Phase 1: determine which crate_ids have at least one request running `typestate`.
+    let mut crates_needing_typestate: HashSet<&str> = HashSet::new();
+    for req in requests {
+        let opts = req.get("options");
+        let crate_id = req
+            .get("crate_id")
+            .and_then(JsonValue::as_str)
+            .or_else(|| {
+                opts.and_then(|o| o.get("crate_id"))
+                    .and_then(JsonValue::as_str)
+            })
+            .filter(|s| !s.is_empty());
+        if let Some(cid) = crate_id
+            && req
+                .get("checks")
+                .and_then(JsonValue::as_array)
+                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("typestate")))
+        {
+            crates_needing_typestate.insert(cid);
+        }
+    }
+
+    // Phase 2: read source, run lex if requested, and parse AST at most once per request.
+    let prepared = prepare_batch_requests(requests, &crates_needing_typestate)?;
 
     // Phase 3: build per-crate typestate context from sibling parsed ASTs.
     let mut crate_files: HashMap<&str, Vec<&ParsedSource>> = HashMap::new();
@@ -345,192 +535,30 @@ fn run_batch_manifest(raw_manifest: &str) -> Result<String, String> {
             continue;
         }
 
-        let want = |name: &str| item.checks.contains(&name);
         let mut findings = Vec::new();
         let mut exercise_out = None;
         let mut symbol_index_out = None;
 
-        if let Some(parse_res) = item.parsed {
-            type SimpleAuditFn = fn(&ParsedSource) -> Vec<SecurityAuditFinding>;
-            const SIMPLE_SECURITY_AUDITS: &[(&str, SimpleAuditFn)] = &[
-                ("jwt", audit_jwt_claims),
-                ("ct_helpers", audit_constant_time_helpers),
-                ("auth_extractor", audit_auth_extractor_encapsulation),
-                ("session_auth", audit_session_auth_drift),
-                ("provenance", audit_provenance_structs),
-                ("from_request_parts", audit_from_request_parts_raw_headers),
-                ("typestate_builder_option", audit_typestate_builder_option),
-                ("token_issuer_secret", audit_token_issuer_secret),
-                ("app_state_and_order_by", audit_app_state_and_order_by),
-                ("primitive_policy_enums", audit_primitive_policy_enums),
-                ("ttl_store_hygiene", audit_ttl_store_hygiene),
-                ("prod_panics", audit_prod_panics),
-                ("stack_buf_zeroize", audit_stack_buf_zeroize),
-            ];
-
+        if let Some(parse_res) = &item.parsed {
             match parse_res {
-                Ok((effective_src, line_offset, parsed)) => {
-                    if want("safety") {
-                        for f in audit_safety_comments_for_parsed(&effective_src, &parsed) {
-                            findings.push(JsonFinding {
-                                file: id,
-                                line: f.line.saturating_sub(line_offset).max(1),
-                                kind: "missing_safety_comment",
-                                item_name: String::new(),
-                                forbidden_derives: Vec::new(),
-                                detail: f.detail.into(),
-                                audit: "safety",
-                            });
-                        }
-                    }
-                    if want("verifier") {
-                        match parsed.filtered_prod_view() {
-                            Ok(view) => {
-                                for f in audit_filtered_verifiers(&view) {
-                                    let kind = match f.kind {
-                                        VerifierAuditKind::UnsealedVerifierTrait => {
-                                            "unsealed_verifier_trait"
-                                        }
-                                        VerifierAuditKind::ForbiddenSecretDerive => {
-                                            "forbidden_secret_derive"
-                                        }
-                                        VerifierAuditKind::ForbiddenSecretTraitImpl => {
-                                            "forbidden_secret_trait_impl"
-                                        }
-                                    };
-                                    findings.push(JsonFinding {
-                                        file: id,
-                                        line: f.line.saturating_sub(line_offset).max(1),
-                                        kind,
-                                        item_name: f.item_name,
-                                        forbidden_derives: f.forbidden_derives,
-                                        detail: f.detail.into(),
-                                        audit: "verifier",
-                                    });
-                                }
-                            }
-                            Err(err) => {
-                                findings.push(JsonFinding {
-                                    file: id,
-                                    line: 1,
-                                    kind: "parse_error",
-                                    item_name: String::new(),
-                                    forbidden_derives: Vec::new(),
-                                    detail: err.into(),
-                                    audit: "verifier",
-                                });
-                            }
-                        }
-                    }
-                    if want("typestate") {
-                        let crate_ctx = item.crate_id.and_then(|cid| crate_contexts.get(cid));
-                        for f in audit_typestate_with_context(
-                            &parsed,
-                            item.require_inline_mod,
-                            item.check_sealed_unit_markers,
-                            crate_ctx,
-                        ) {
-                            findings.push(JsonFinding {
-                                file: id,
-                                line: f.line.saturating_sub(line_offset).max(1),
-                                kind: f.kind.as_str(),
-                                item_name: f.item_name,
-                                forbidden_derives: Vec::new(),
-                                detail: f.detail.into(),
-                                audit: "typestate",
-                            });
-                        }
-                    }
-                    for &(check_name, audit_fn) in SIMPLE_SECURITY_AUDITS {
-                        if want(check_name) {
-                            push_security_findings(
-                                &mut findings,
-                                id,
-                                line_offset,
-                                audit_fn(&parsed),
-                            );
-                        }
-                    }
-                    if want("blocking_in_async") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_blocking_in_async(&parsed, item.skip_cfg_test),
-                        );
-                    }
-                    if want("invariant_zeroize_guard") {
-                        push_security_findings(
-                            &mut findings,
-                            id,
-                            line_offset,
-                            audit_invariant_zeroize_guard(&parsed, item.skip_cfg_test),
-                        );
-                    }
-                    if want("exercise_inspect") {
-                        let mut insp = inspect_exercise_ast(&effective_src, &parsed);
-                        if line_offset > 0 {
-                            const WRAP_PREFIX_CHARS: usize = 32;
-                            insp.free_fns.retain(|n| n != "__ex_guard_audit_snippet");
-                            insp.top_level_symbols
-                                .retain(|n| n != "__ex_guard_audit_snippet");
-                            for (_, line) in &mut insp.ct_eq_defs {
-                                *line = line.saturating_sub(line_offset).max(1);
-                            }
-                            for cand in &mut insp.string_candidates {
-                                cand.line = cand.line.saturating_sub(line_offset).max(1);
-                            }
-                            for (s, e) in &mut insp.cfg_test_spans {
-                                *s = s.saturating_sub(WRAP_PREFIX_CHARS);
-                                *e = e.saturating_sub(WRAP_PREFIX_CHARS);
-                            }
-                        }
-                        exercise_out = Some(insp);
-                    }
-                    if want("symbol_index") {
-                        symbol_index_out = Some(extract_symbol_index(&parsed, line_offset));
-                    }
-                }
-                Err(err) => {
-                    let err: Rc<str> = err.into();
-                    let mut push_parse_err = |audit: &'static str| {
-                        findings.push(JsonFinding {
-                            file: id,
-                            line: 1,
-                            kind: "parse_error",
-                            item_name: String::new(),
-                            forbidden_derives: Vec::new(),
-                            detail: Rc::clone(&err),
-                            audit,
-                        });
-                    };
-                    if want("safety") {
-                        push_parse_err("safety");
-                    }
-                    if want("verifier") {
-                        push_parse_err("verifier");
-                    }
-                    if want("typestate") {
-                        push_parse_err("typestate");
-                    }
-                    for &(check_name, _) in SIMPLE_SECURITY_AUDITS {
-                        if want(check_name) {
-                            push_parse_err(check_name);
-                        }
-                    }
-                    if want("blocking_in_async") {
-                        push_parse_err("blocking_in_async");
-                    }
-                    if want("invariant_zeroize_guard") {
-                        push_parse_err("invariant_zeroize_guard");
-                    }
-                    if want("exercise_inspect") {
-                        exercise_out = Some(ExerciseInspection::default());
-                    }
-                    if want("symbol_index") {
-                        symbol_index_out = Some(SymbolIndex::default());
-                    }
-                }
+                Ok((effective_src, line_offset, parsed)) => run_parsed_batch_checks(
+                    &item,
+                    effective_src,
+                    *line_offset,
+                    parsed,
+                    &crate_contexts,
+                    &mut findings,
+                    &mut exercise_out,
+                    &mut symbol_index_out,
+                ),
+                Err(err) => push_batch_parse_errors(
+                    id,
+                    &item.checks,
+                    err.clone(),
+                    &mut findings,
+                    &mut exercise_out,
+                    &mut symbol_index_out,
+                ),
             }
         }
 

@@ -12,19 +12,54 @@ use crate::ast::ParsedSource;
 use crate::ast::macros::unsafe_block_start_ident;
 use crate::ast::walker::{AstEvent, any_in_file};
 
-fn collect_unsafe_block_starts(file: &syn::File) -> Vec<(usize, usize)> {
-    let mut starts = Vec::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UnsafeSiteKind {
+    Block,
+    Attr,
+    Extern,
+    Impl,
+}
+
+impl UnsafeSiteKind {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Block => "كتلة `unsafe` تفتقد تعليق `// SAFETY:` مباشرًا يسبقها.",
+            Self::Attr => "سمة `#[unsafe(...)]` تفتقد تعليق `// SAFETY:` مباشرًا يسبقها.",
+            Self::Extern => "كتلة `unsafe extern` تفتقد تعليق `// SAFETY:` مباشرًا يسبقها.",
+            Self::Impl => "تنفيذ `unsafe impl` يفتقد تعليق `// SAFETY:` مباشرًا يسبقه.",
+        }
+    }
+}
+
+fn collect_unsafe_sites(file: &syn::File) -> Vec<(usize, usize, UnsafeSiteKind)> {
+    let mut sites = Vec::new();
     let _ = any_in_file(file, |ev| {
         match ev {
             AstEvent::ExprUnsafe(span) => {
                 let start = span.start();
-                starts.push((start.line, start.column));
+                sites.push((start.line, start.column, UnsafeSiteKind::Block));
+            }
+            AstEvent::Attribute(attr) if attr.path().is_ident("unsafe") => {
+                let start = attr.pound_token.span.start();
+                sites.push((start.line, start.column, UnsafeSiteKind::Attr));
+            }
+            AstEvent::ItemForeignMod(fm) => {
+                if let Some(unsafety) = fm.unsafety {
+                    let start = unsafety.span.start();
+                    sites.push((start.line, start.column, UnsafeSiteKind::Extern));
+                }
+            }
+            AstEvent::ItemImpl(imp) => {
+                if let Some(unsafety) = imp.unsafety {
+                    let start = unsafety.span.start();
+                    sites.push((start.line, start.column, UnsafeSiteKind::Impl));
+                }
             }
             AstEvent::TokenTrees(trees) => {
                 for idx in 0..trees.len() {
                     if let Some(id) = unsafe_block_start_ident(trees, idx) {
                         let start = id.span().start();
-                        starts.push((start.line, start.column));
+                        sites.push((start.line, start.column, UnsafeSiteKind::Block));
                     }
                 }
             }
@@ -32,7 +67,7 @@ fn collect_unsafe_block_starts(file: &syn::File) -> Vec<(usize, usize)> {
         }
         false
     });
-    starts
+    sites
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,27 +150,25 @@ pub fn audit_safety_comments_for_parsed(
     raw_src: &str,
     parsed: &ParsedSource,
 ) -> Vec<SafetyAuditFinding> {
-    let mut starts = collect_unsafe_block_starts(parsed.file());
+    let mut sites = collect_unsafe_sites(parsed.file());
 
-    if starts.is_empty() {
+    if sites.is_empty() {
         return Vec::new();
     }
 
-    starts.sort_unstable();
-    starts.dedup();
+    sites.sort_unstable();
+    sites.dedup();
 
     let line_ranges = compute_line_ranges(raw_src);
     let spans = lex_rust2024(raw_src);
     let mut findings = Vec::new();
 
-    for (line_no, col_no) in starts {
+    for (line_no, col_no, kind) in sites {
         if !has_preceding_safety_comment(raw_src, &line_ranges, &spans, line_no, col_no) {
             findings.push(SafetyAuditFinding {
                 line: line_no,
                 column: col_no,
-                detail: format!(
-                    "انتهاك توثيق الأمان (السطر {line_no}): كتلة `unsafe` تفتقد تعليق `// SAFETY:` مباشرًا يسبقها."
-                ),
+                detail: format!("انتهاك توثيق الأمان (السطر {line_no}): {}", kind.describe()),
             });
         }
     }
@@ -156,58 +189,19 @@ pub fn check_safety_comments_for_parsed(
     Ok(())
 }
 
-/// يحسب حدود البايتات `(start, end)` لكل سطر (دون محرف نهاية السطر `\n`/`\r\n`).
-fn compute_line_ranges(src: &str) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            let end = if i > start && bytes[i - 1] == b'\r' {
-                i - 1
-            } else {
-                i
-            };
-            ranges.push((start, end));
-            start = i + 1;
-        }
-        i += 1;
-    }
-    if start <= bytes.len() {
-        let end = if bytes.len() > start && bytes[bytes.len() - 1] == b'\r' {
-            bytes.len() - 1
-        } else {
-            bytes.len()
-        };
-        ranges.push((start, end));
-    }
-    ranges
-}
+use crate::shared::{compute_line_ranges, line_col_to_byte};
 
-/// يحوّل `(line_1based, col_0based_chars)` من `proc-macro2` إلى إزاحة بايت في `raw_src`.
-fn line_col_to_byte(
-    raw_src: &str,
-    line_ranges: &[(usize, usize)],
-    line_1based: usize,
-    col_0based: usize,
-) -> Option<usize> {
-    if line_1based == 0 || line_1based > line_ranges.len() {
-        return None;
-    }
-    let (line_start, line_end) = line_ranges[line_1based - 1];
-    let line_str = &raw_src[line_start..line_end];
-    let mut offset = line_start;
-    for (idx, ch) in line_str.chars().enumerate() {
-        if idx == col_0based {
-            return Some(offset);
-        }
-        offset += ch.len_utf8();
-    }
-    Some(line_end)
+fn is_doc_comment(comment: &str) -> bool {
+    comment.starts_with("//!")
+        || (comment.starts_with("///") && !comment.starts_with("////"))
+        || comment.starts_with("/*!")
+        || (comment.starts_with("/**") && !comment.starts_with("/***") && comment != "/**/")
 }
 
 fn comment_has_safety_rationale(comment: &str) -> bool {
+    if is_doc_comment(comment) {
+        return false;
+    }
     let stripped = if let Some(rest) = comment.strip_prefix("//") {
         rest.trim_start_matches('/')
     } else if let Some(rest) = comment.strip_prefix("/*") {

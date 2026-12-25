@@ -20,6 +20,72 @@ pub(super) fn scan_block_blocking(
     scan_block_stmts_blocking(block, in_async, fn_name, active, sig, findings);
 }
 
+fn unwrap_transparent_arg(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Paren(p) => expr = &p.expr,
+            Expr::Group(g) => expr = &g.expr,
+            _ => return expr,
+        }
+    }
+}
+
+fn scan_spawn_blocking_arg(
+    arg: &Expr,
+    in_async: bool,
+    fn_name: &str,
+    scope: &AsyncBlockingScope<'_>,
+    sig: &mut BlockingSignals,
+    findings: &mut Vec<SecurityAuditFinding>,
+) {
+    match unwrap_transparent_arg(arg) {
+        Expr::Closure(_) => {}
+        Expr::Block(eb) => {
+            let local_scope;
+            let active = if block_has_local_use(&eb.block) {
+                local_scope = scope_for_block(&eb.block, scope);
+                &local_scope
+            } else {
+                scope
+            };
+            let stmts = &eb.block.stmts;
+            let (eager_stmts, tail_is_closure) = match stmts.last() {
+                Some(Stmt::Expr(tail, None))
+                    if matches!(unwrap_transparent_arg(tail), Expr::Closure(_)) =>
+                {
+                    (&stmts[..stmts.len() - 1], true)
+                }
+                _ => (stmts.as_slice(), false),
+            };
+            if tail_is_closure {
+                for stmt in eager_stmts {
+                    match stmt {
+                        Stmt::Local(loc) => {
+                            if let Some(init) = &loc.init {
+                                scan_expr_blocking(
+                                    &init.expr, in_async, fn_name, active, sig, findings,
+                                );
+                                if let Some((_, diverge)) = &init.diverge {
+                                    scan_expr_blocking(
+                                        diverge, in_async, fn_name, active, sig, findings,
+                                    );
+                                }
+                            }
+                        }
+                        Stmt::Expr(e, _) => {
+                            scan_expr_blocking(e, in_async, fn_name, active, sig, findings);
+                        }
+                        Stmt::Item(_) | Stmt::Macro(_) => {}
+                    }
+                }
+            } else {
+                scan_block_stmts_blocking(&eb.block, in_async, fn_name, active, sig, findings);
+            }
+        }
+        other => scan_expr_blocking(other, in_async, fn_name, scope, sig, findings),
+    }
+}
+
 pub(super) fn scan_block_stmts_blocking(
     block: &Block,
     in_async: bool,
@@ -51,7 +117,10 @@ pub(super) fn scan_block_stmts_blocking(
         }
         AstEvent::ExprCall(c) => {
             if in_async {
-                if expr_is_spawn_blocking_callee(&c.func) {
+                if expr_is_spawn_blocking_callee(&c.func, active) {
+                    for arg in &c.args {
+                        scan_spawn_blocking_arg(arg, in_async, fn_name, active, sig, findings);
+                    }
                     return WalkAction::SkipChildren;
                 }
                 if let Expr::Path(ep) = c.func.as_ref() {
@@ -63,6 +132,9 @@ pub(super) fn scan_block_stmts_blocking(
         AstEvent::ExprMethodCall(mc) => {
             if in_async && mc.method == "spawn_blocking" {
                 scan_expr_blocking(&mc.receiver, in_async, fn_name, active, sig, findings);
+                for arg in &mc.args {
+                    scan_spawn_blocking_arg(arg, in_async, fn_name, active, sig, findings);
+                }
                 return WalkAction::SkipChildren;
             }
             WalkAction::Continue
@@ -106,7 +178,10 @@ pub(super) fn scan_expr_blocking(
         }
         AstEvent::ExprCall(c) => {
             if in_async {
-                if expr_is_spawn_blocking_callee(&c.func) {
+                if expr_is_spawn_blocking_callee(&c.func, scope) {
+                    for arg in &c.args {
+                        scan_spawn_blocking_arg(arg, in_async, fn_name, scope, sig, findings);
+                    }
                     return WalkAction::SkipChildren;
                 }
                 if let Expr::Path(ep) = c.func.as_ref() {
@@ -118,6 +193,9 @@ pub(super) fn scan_expr_blocking(
         AstEvent::ExprMethodCall(mc) => {
             if in_async && mc.method == "spawn_blocking" {
                 scan_expr_blocking(&mc.receiver, in_async, fn_name, scope, sig, findings);
+                for arg in &mc.args {
+                    scan_spawn_blocking_arg(arg, in_async, fn_name, scope, sig, findings);
+                }
                 return WalkAction::SkipChildren;
             }
             WalkAction::Continue
@@ -198,10 +276,9 @@ pub(super) fn audit_items_blocking_in_async(
 ) {
     let local_scope;
     let scope = if inherit_enclosing
-        || !items
-            .iter()
-            .any(|it| !(skip_cfg_test && item_has_cfg_test(it)) && matches!(it, Item::Use(_)))
-    {
+        || !items.iter().any(|it| {
+            !(skip_cfg_test && item_has_cfg_test(it)) && matches!(it, Item::Use(_) | Item::Fn(_))
+        }) {
         enclosing_scope
     } else {
         local_scope = scope_for_items(items, skip_cfg_test, enclosing_scope);

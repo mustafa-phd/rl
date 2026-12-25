@@ -1,5 +1,6 @@
 mod ast_audit;
 mod cli_and_regressions;
+mod hardening_regressions;
 mod hygiene;
 mod symbol_index;
 mod unified_walker;
@@ -7,6 +8,7 @@ mod unified_walker;
 pub fn run_all() {
     ast_audit::run();
     cli_and_regressions::run();
+    hardening_regressions::run();
     symbol_index::run();
     unified_walker::run();
     hygiene::run();

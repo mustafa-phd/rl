@@ -174,6 +174,7 @@ fn gateway_compute_checksum(bytes: &[u8]) -> u32 {
 /// - إذا لم يكن `out_checksum` صفريًا، يجب أن يكون محاذًى وصالحًا للكتابة لـ `u32`.
 /// - إذا كان `len > 0` ولم يكن `ptr` صفريًا، يجب أن يشير `ptr` إلى `len` بايت مهيّأ وصالح للقراءة
 ///   طوال الاستدعاء.
+// SAFETY: اسم الرمز `rl_l7_milestone_gateway_decode` فريد ضمن التمرين ومطابق لتوقيع `extern "C"` المعلن.
 #[unsafe(no_mangle)]
 #[expect(unused_variables, reason = "غير مستخدم حتى إكمال مشروع المرحلة")]
 pub unsafe extern "C" fn rl_l7_milestone_gateway_decode(

@@ -192,6 +192,10 @@ pub(super) fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bo
             BinOp::Ge(_) => Some(expr_const_int(&eb.left)? >= expr_const_int(&eb.right)?),
             _ => None,
         },
+        Expr::Let(el) => {
+            let val = super::const_pat::expr_const_val_in(&el.expr, env)?;
+            super::const_pat::pat_matches_const_val(&el.pat, &val)
+        }
         _ => None,
     }
 }
@@ -321,8 +325,21 @@ fn block_has_non_volatile_ptr_access_inner(
             WalkAction::Break
         }
         AstEvent::ExprCall(ec) => {
-            if ctx.unsafe_depth > 0 && expr_call_last_ident_in(ec, NON_VOLATILE_PTR_FREE_CALLS) {
-                return WalkAction::Break;
+            if ctx.unsafe_depth > 0 {
+                if expr_call_last_ident_in(ec, NON_VOLATILE_PTR_FREE_CALLS) {
+                    return WalkAction::Break;
+                }
+                if let Some(parsed) = file_source
+                    && let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
+                    && let Some(seg) = ep.path.segments.last()
+                {
+                    let name = seg.ident.to_string();
+                    if NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&target| {
+                        crate::ast::alias_resolves_to(&name, target, parsed.use_aliases())
+                    }) {
+                        return WalkAction::Break;
+                    }
+                }
             }
             if let Some(parsed) = file_source
                 && let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)

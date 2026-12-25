@@ -341,14 +341,7 @@ pub(super) fn partial_eq_impl_has_short_circuit_secret_cmp(
     })
 }
 
-fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let hb = haystack.as_bytes();
-    let nb = needle.as_bytes();
-    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
-}
+use crate::shared::contains_ascii_case_insensitive;
 
 pub(super) fn struct_raw_secret_info(
     node: &ItemStruct,

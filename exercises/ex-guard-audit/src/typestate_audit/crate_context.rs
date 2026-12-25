@@ -78,7 +78,7 @@ impl CrateTypestateContext {
             }
         }
 
-        // Pass 2: propagate outer sealed traits to fixed point.
+        // Pass 2: propagate outer sealed traits to fixed point, including imported sealed traits.
 
         let is_direct_sealed = |mod_key: &'static str, tr_seg: &str| -> bool {
             sealed_pairs
@@ -88,6 +88,14 @@ impl CrateTypestateContext {
 
         let mut is_sealed = vec![false; outer_traits.len()];
         let mut sealed_traits_borrowed: HashSet<&str> = HashSet::new();
+        for file_uses in &per_file_uses {
+            extend_imported_sealed_traits(
+                file_uses,
+                &sealed_pairs,
+                None,
+                &mut sealed_traits_borrowed,
+            );
+        }
         let mut changed = true;
         while changed {
             changed = false;

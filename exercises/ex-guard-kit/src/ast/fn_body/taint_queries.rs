@@ -126,6 +126,16 @@ impl<'a> FnBody<'a> {
         })
     }
 
+    /// يتحقق من أن أي تفرّع داخل جسم الدالة يقتصر على حراس شرطيّين مُتباعدين (diverging preconditions)
+    /// مثل `if addr.is_null() { panic!(...); }` أو `let Some(x) = ... else { return ...; }`
+    /// دون إخفاء استدعاء `callee` داخل فرع شرطي أو حلقة.
+    pub fn has_only_diverging_preconditions(&self, callee: &str) -> bool {
+        if self.has_loop() {
+            return false;
+        }
+        block_has_only_diverging_preconditions(self.block, callee)
+    }
+
     /// يتحقق وفق قائمة سماح صارمة من أن جسم الدالة يقتصر على حسابات أعداد صحيحة بلا تفرّع.
     pub fn is_branchless_integer_select(&self) -> bool {
         is_branchless_select_block(self.block, None)
@@ -213,9 +223,29 @@ impl<'a> FnBody<'a> {
         block_contains_reachable_call(self.block, callee, true)
     }
 
+    /// يتحقق من وجود استدعاء قابل للوصول للدالة أو الأسلوب `callee` داخل حلقة نشطة
+    /// مع حلّ الأسماء المستعارة (`use ... as`) ودوال المساعدة من `source`.
+    pub fn contains_reachable_call_in_loop_in_source(
+        &self,
+        source: &ParsedSource,
+        callee: &str,
+    ) -> bool {
+        block_contains_reachable_call_with_source(self.block, Some(source), callee, true)
+    }
+
     /// يتحقق من وجود حلقة نشطة وقابلة للوصول تحتوي معًا على جميع الاستدعاءات المطلوبة في `callees`.
     pub fn contains_all_reachable_calls_in_same_loop(&self, callees: &[&str]) -> bool {
         block_contains_all_reachable_calls_in_same_loop(self.block, None, callees)
+    }
+
+    /// يتحقق من وجود حلقة نشطة وقابلة للوصول تحتوي معًا على جميع الاستدعاءات المطلوبة في `callees`
+    /// مع حلّ الأسماء المستعارة (`use ... as`) ودوال المساعدة من `source`.
+    pub fn contains_all_reachable_calls_in_same_loop_in_source(
+        &self,
+        source: &ParsedSource,
+        callees: &[&str],
+    ) -> bool {
+        block_contains_all_reachable_calls_in_same_loop(self.block, Some(source), callees)
     }
 
     /// يتحقق من وجود خروج مبكر (`return` أو `break` أو `continue` أو `?`) داخل أي حلقة.

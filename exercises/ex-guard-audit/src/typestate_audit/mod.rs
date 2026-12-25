@@ -151,6 +151,114 @@ pub(super) fn has_generic_typestate_in_parsed(
     found
 }
 
+fn collect_struct_type_params(
+    st: &ItemStruct,
+) -> (Vec<(String, Vec<&TypeParamBound>)>, Vec<String>) {
+    let mut type_params: Vec<(String, Vec<&TypeParamBound>)> = Vec::new();
+    let mut const_param_names: Vec<String> = Vec::new();
+    for param in &st.generics.params {
+        match param {
+            GenericParam::Type(tp) => {
+                type_params.push((tp.ident.to_string(), tp.bounds.iter().collect()));
+            }
+            GenericParam::Const(cp) => const_param_names.push(cp.ident.to_string()),
+            GenericParam::Lifetime(_) => {}
+        }
+    }
+    if let Some(wc) = &st.generics.where_clause {
+        for pred in &wc.predicates {
+            if let WherePredicate::Type(pt) = pred
+                && let Some(ident) = simple_type_ident(&pt.bounded_ty)
+                && let Some((_, bounds)) = type_params.iter_mut().find(|(n, _)| n == &ident)
+            {
+                bounds.extend(pt.bounds.iter());
+            }
+        }
+    }
+    (type_params, const_param_names)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_typestate_findings(
+    st: &ItemStruct,
+    struct_name: String,
+    line: usize,
+    in_non_sealed_mod: bool,
+    require_inline_mod: bool,
+    phantom_inners: &[&Type],
+    phantom_params: &[&str],
+    has_resolved_sealed_bound: bool,
+    findings: &mut Vec<TypestateAuditFinding>,
+) {
+    let push_finding = |findings: &mut Vec<TypestateAuditFinding>,
+                        kind: TypestateAuditKind,
+                        finding_line: usize,
+                        detail: String| {
+        findings.push(TypestateAuditFinding {
+            kind,
+            line: finding_line,
+            item_name: struct_name.to_owned(),
+            detail,
+        });
+    };
+
+    if require_inline_mod && !in_non_sealed_mod {
+        push_finding(
+            findings,
+            TypestateAuditKind::UnencapsulatedStruct,
+            line,
+            format!(
+                "typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary (or tag intentional demos with `// typestate-lint: allow`)"
+            ),
+        );
+    }
+
+    if st
+        .fields
+        .iter()
+        .any(|f| !matches!(f.vis, Visibility::Inherited))
+    {
+        push_finding(
+            findings,
+            TypestateAuditKind::PublicField,
+            line,
+            format!(
+                "typestate struct '{struct_name}' must not expose `pub` fields (or tag intentional demos with `// typestate-lint: allow`)"
+            ),
+        );
+    }
+
+    for inner in phantom_inners {
+        if phantom_params
+            .iter()
+            .any(|&p| type_mentions_ident(inner, p))
+            && !is_bare_fn_type(inner)
+        {
+            let inner_str = compact_type_display(inner);
+            push_finding(
+                findings,
+                TypestateAuditKind::CovariantPhantomData,
+                inner.span().start().line,
+                format!(
+                    "typestate struct '{struct_name}' uses `PhantomData<{inner_str}>` instead of `PhantomData<fn() -> ...>` (or tag intentional demos with `// typestate-lint: allow`)"
+                ),
+            );
+        }
+    }
+
+    if !has_resolved_sealed_bound {
+        let detail = format!(
+            "typestate struct '{struct_name}' must bind its state parameter to a `mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)"
+        );
+        findings.push(TypestateAuditFinding {
+            kind: TypestateAuditKind::UnsealedStateBound,
+            line,
+            item_name: struct_name,
+            detail,
+        });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_generic_typestate_struct(
     st: &ItemStruct,
@@ -169,42 +277,16 @@ fn check_generic_typestate_struct(
         return;
     }
 
-    let mut phantom_inners: Vec<&Type> = Vec::new();
-    for field in &st.fields {
-        if let Some(inner) = extract_phantom_data_inner(&field.ty, aliases) {
-            phantom_inners.push(inner);
-        }
-    }
+    let phantom_inners: Vec<&Type> = st
+        .fields
+        .iter()
+        .filter_map(|field| extract_phantom_data_inner(&field.ty, aliases))
+        .collect();
     if phantom_inners.is_empty() {
         return;
     }
 
-    // Collect type parameters and their bounds (inline + where clause).
-    let mut type_params: Vec<(String, Vec<&TypeParamBound>)> = Vec::new();
-    let mut const_param_names: Vec<String> = Vec::new();
-    for param in &st.generics.params {
-        match param {
-            GenericParam::Type(tp) => {
-                let name = tp.ident.to_string();
-                let bounds: Vec<&TypeParamBound> = tp.bounds.iter().collect();
-                type_params.push((name, bounds));
-            }
-            GenericParam::Const(cp) => {
-                const_param_names.push(cp.ident.to_string());
-            }
-            GenericParam::Lifetime(_) => {}
-        }
-    }
-    if let Some(wc) = &st.generics.where_clause {
-        for pred in &wc.predicates {
-            if let WherePredicate::Type(pt) = pred
-                && let Some(ident) = simple_type_ident(&pt.bounded_ty)
-                && let Some((_, bounds)) = type_params.iter_mut().find(|(n, _)| n == &ident)
-            {
-                bounds.extend(pt.bounds.iter());
-            }
-        }
-    }
+    let (type_params, const_param_names) = collect_struct_type_params(st);
     if type_params.is_empty() {
         return;
     }
@@ -251,62 +333,6 @@ fn check_generic_typestate_struct(
 
     *has_generic_typestate = true;
 
-    let push_finding = |findings: &mut Vec<TypestateAuditFinding>,
-                        kind: TypestateAuditKind,
-                        finding_line: usize,
-                        detail: String| {
-        findings.push(TypestateAuditFinding {
-            kind,
-            line: finding_line,
-            item_name: struct_name.to_owned(),
-            detail,
-        });
-    };
-
-    if require_inline_mod && !in_non_sealed_mod {
-        push_finding(
-            findings,
-            TypestateAuditKind::UnencapsulatedStruct,
-            line,
-            format!(
-                "typestate struct '{struct_name}' must be encapsulated inside a `mod` boundary (or tag intentional demos with `// typestate-lint: allow`)"
-            ),
-        );
-    }
-
-    if st
-        .fields
-        .iter()
-        .any(|f| !matches!(f.vis, Visibility::Inherited))
-    {
-        push_finding(
-            findings,
-            TypestateAuditKind::PublicField,
-            line,
-            format!(
-                "typestate struct '{struct_name}' must not expose `pub` fields (or tag intentional demos with `// typestate-lint: allow`)"
-            ),
-        );
-    }
-
-    for inner in &phantom_inners {
-        if phantom_params
-            .iter()
-            .any(|&p| type_mentions_ident(inner, p))
-            && !is_bare_fn_type(inner)
-        {
-            let inner_str = compact_type_display(inner);
-            push_finding(
-                findings,
-                TypestateAuditKind::CovariantPhantomData,
-                inner.span().start().line,
-                format!(
-                    "typestate struct '{struct_name}' uses `PhantomData<{inner_str}>` instead of `PhantomData<fn() -> ...>` (or tag intentional demos with `// typestate-lint: allow`)"
-                ),
-            );
-        }
-    }
-
     let has_resolved_sealed_bound = has_trait_bound
         && has_sealed_trait_bound(
             scope_id,
@@ -317,17 +343,17 @@ fn check_generic_typestate_struct(
             crate_ctx,
         );
 
-    if !has_resolved_sealed_bound {
-        let detail = format!(
-            "typestate struct '{struct_name}' must bind its state parameter to a `mod sealed` state trait (or tag intentional demos with `// typestate-lint: allow`)"
-        );
-        findings.push(TypestateAuditFinding {
-            kind: TypestateAuditKind::UnsealedStateBound,
-            line,
-            item_name: struct_name,
-            detail,
-        });
-    }
+    emit_typestate_findings(
+        st,
+        struct_name,
+        line,
+        in_non_sealed_mod,
+        require_inline_mod,
+        &phantom_inners,
+        &phantom_params,
+        has_resolved_sealed_bound,
+        findings,
+    );
 }
 
 fn is_phantom_data_path(path: &Path, aliases: &HashMap<String, Vec<String>>) -> bool {

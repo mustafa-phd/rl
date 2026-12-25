@@ -3,6 +3,7 @@
 // security-drift-lint: allow-file
 
 use crate::ast::{FnBody, ParsedSource};
+use crate::mmio_guard::{check_fn_local_shadowing, check_mmio_symbol_shadowing};
 
 pub(crate) fn eval_volatile_mmio_fn(
     parsed: &ParsedSource,
@@ -11,32 +12,14 @@ pub(crate) fn eval_volatile_mmio_fn(
     intrinsic: &str,
     required_tainted_params: usize,
 ) -> Result<(), String> {
-    if !parsed.fn_bodies("read_volatile").is_empty()
-        || !parsed.fn_bodies("write_volatile").is_empty()
-    {
-        return Err(format!(
-            "انتهاك التظليل في `{label}`: يُمنع تعريف دالة محلية باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
-        ));
-    }
-    let use_aliases = parsed.use_aliases();
-    if use_aliases.contains_key("read_volatile") || use_aliases.contains_key("write_volatile") {
-        return Err(format!(
-            "انتهاك التظليل في `{label}`: يُمنع إعادة تسمية استيراد (`use ... as`) باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
-        ));
-    }
-    if parsed.has_const_or_static_item("read_volatile")
-        || parsed.has_const_or_static_item("write_volatile")
-    {
-        return Err(format!(
-            "انتهاك التظليل في `{label}`: يُمنع تعريف ثابت (`const`) أو متغير ساكن (`static`) باسم `read_volatile` أو `write_volatile`؛ استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً."
-        ));
-    }
+    check_mmio_symbol_shadowing(
+        parsed,
+        label,
+        &["read_volatile", "write_volatile"],
+        "استدعِ `core::ptr::read_volatile` و`core::ptr::write_volatile` مباشرةً.",
+    )?;
     let body = parsed.unique_fn_body(label, fn_name)?;
-    if body.has_local_binding("read_volatile") || body.has_local_binding("write_volatile") {
-        return Err(format!(
-            "انتهاك التظليل في `{label}`: يُمنع ربط متغير أو إغلاق محلي باسم `read_volatile` أو `write_volatile` داخل `{fn_name}`."
-        ));
-    }
+    check_fn_local_shadowing(&body, fn_name, &["read_volatile", "write_volatile"])?;
     let core_ptr_aliases = parsed.use_aliases_for_path(&["core", "ptr"]);
     let has_core_ptr_glob = parsed.has_use_glob(&["core", "ptr"]);
     let uses_volatile = body.contains_method_call(intrinsic)
@@ -51,7 +34,7 @@ pub(crate) fn eval_volatile_mmio_fn(
             "انتهاك مسار الوصول المتطاير في `{label}`: يجب أن تستدعي `{fn_name}` الدالة `core::ptr::{intrinsic}` أو أسلوب المؤشر `.{intrinsic}()`."
         ));
     }
-    if body.has_branch() || body.has_loop() {
+    if !body.has_only_diverging_preconditions(intrinsic) {
         return Err(format!(
             "انتهاك مسار التنفيذ في `{label}`: يُمنع إخفاء `{intrinsic}` خلف تفرّع شرطي أو حلقة داخل `{fn_name}`."
         ));

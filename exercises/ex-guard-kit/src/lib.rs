@@ -32,6 +32,8 @@ pub mod drills;
 pub mod lifetime_audit;
 pub mod mmio_guard;
 pub mod safety;
+#[doc(hidden)]
+pub mod shared;
 pub mod streaming;
 pub mod verifier_audit;
 

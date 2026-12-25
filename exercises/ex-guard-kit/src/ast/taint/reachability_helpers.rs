@@ -24,8 +24,25 @@ use super::reachability_loops::{
 
 const FN_TRAIT_CALL_METHODS: &[&str] = &["call_once", "call_mut", "call"];
 
+pub(super) fn expr_call_matches_callee(
+    ec: &ExprCall,
+    callee: &str,
+    file_source: Option<&ParsedSource>,
+) -> bool {
+    if expr_call_last_ident_in(ec, &[callee]) {
+        return true;
+    }
+    if let Some(parsed) = file_source
+        && let Expr::Path(ep) = unwrap_transparent_expr(&ec.func)
+        && let Some(seg) = ep.path.segments.last()
+    {
+        return crate::ast::alias_resolves_to(&seg.ident.to_string(), callee, parsed.use_aliases());
+    }
+    false
+}
+
 pub(super) struct ReachabilityCtx<'src> {
-    file_source: Option<&'src ParsedSource>,
+    pub(super) file_source: Option<&'src ParsedSource>,
     visited: HashSet<usize>,
     helper_depth: usize,
     pub(super) const_bools: ConstBoolScope,
@@ -125,6 +142,101 @@ fn helper_sig_param_names_at(sig: &Signature, arg_idx: usize) -> Vec<String> {
     Vec::new()
 }
 
+fn call_invokes_param_reachably(
+    ec: &ExprCall,
+    param_names: &[String],
+    iter_consumed: bool,
+    local_fns: &LocalFnScope<'_>,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    if expr_matches_param_ident(&ec.func, param_names) {
+        return true;
+    }
+    if expr_call_last_ident_in(ec, FN_TRAIT_CALL_METHODS)
+        && ec
+            .args
+            .first()
+            .is_some_and(|arg| expr_matches_param_ident(arg, param_names))
+    {
+        return true;
+    }
+    if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
+        return ec
+            .args
+            .iter()
+            .any(|arg| expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx))
+            || expr_invokes_param_reachably(&closure.body, param_names, false, local_fns, ctx);
+    }
+    let allow_primitive = expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
+        || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS));
+    if expr_invokes_param_reachably(&ec.func, param_names, false, local_fns, ctx) {
+        return true;
+    }
+    for (idx, arg) in ec.args.iter().enumerate() {
+        let invoked_by_callee =
+            call_invokes_closure_arg(ec, idx, local_fns, ctx).unwrap_or(allow_primitive);
+        if expr_matches_param_ident(arg, param_names) && invoked_by_callee {
+            return true;
+        }
+        if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+            && invoked_by_callee
+            && expr_invokes_param_reachably(&closure.body, param_names, false, local_fns, ctx)
+        {
+            return true;
+        }
+        if expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx) {
+            return true;
+        }
+    }
+    false
+}
+
+fn method_call_invokes_param_reachably(
+    mc: &syn::ExprMethodCall,
+    param_names: &[String],
+    iter_consumed: bool,
+    local_fns: &LocalFnScope<'_>,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    if FN_TRAIT_CALL_METHODS.iter().any(|&m| mc.method == m)
+        && expr_matches_param_ident(&mc.receiver, param_names)
+    {
+        return true;
+    }
+    let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
+    let receiver_consumed =
+        (iter_consumed || is_consuming) && !expr_is_statically_empty_range(&mc.receiver);
+    if expr_invokes_param_reachably(&mc.receiver, param_names, receiver_consumed, local_fns, ctx) {
+        return true;
+    }
+    let method_name = mc.method.to_string();
+    let dead_combinator =
+        expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name);
+    let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+    let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
+    let is_invoking = is_eager
+        || (is_lazy_adapter
+            && (iter_consumed
+                || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
+    let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
+        && expr_is_statically_empty_range(&mc.receiver);
+    if is_invoking && !empty_iter && !dead_combinator {
+        for arg in &mc.args {
+            if expr_matches_param_ident(arg, param_names) {
+                return true;
+            }
+            if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+                && expr_invokes_param_reachably(&closure.body, param_names, false, local_fns, ctx)
+            {
+                return true;
+            }
+        }
+    }
+    mc.args
+        .iter()
+        .any(|arg| expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx))
+}
+
 fn expr_invokes_param_reachably(
     expr: &Expr,
     param_names: &[String],
@@ -140,109 +252,10 @@ fn expr_invokes_param_reachably(
             expr_invokes_param_reachably(&eg.expr, param_names, iter_consumed, local_fns, ctx)
         }
         Expr::Call(ec) => {
-            if expr_matches_param_ident(&ec.func, param_names) {
-                return true;
-            }
-            if expr_call_last_ident_in(ec, FN_TRAIT_CALL_METHODS)
-                && ec
-                    .args
-                    .first()
-                    .is_some_and(|arg| expr_matches_param_ident(arg, param_names))
-            {
-                return true;
-            }
-            if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
-                return ec.args.iter().any(|arg| {
-                    expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx)
-                }) || expr_invokes_param_reachably(
-                    &closure.body,
-                    param_names,
-                    false,
-                    local_fns,
-                    ctx,
-                );
-            }
-            let allow_primitive = expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
-                || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS));
-            if expr_invokes_param_reachably(&ec.func, param_names, false, local_fns, ctx) {
-                return true;
-            }
-            for (idx, arg) in ec.args.iter().enumerate() {
-                let invoked_by_callee = match call_invokes_closure_arg(ec, idx, local_fns, ctx) {
-                    Some(invoked) => invoked,
-                    None => allow_primitive,
-                };
-                if expr_matches_param_ident(arg, param_names) && invoked_by_callee {
-                    return true;
-                }
-                if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-                    && invoked_by_callee
-                    && expr_invokes_param_reachably(
-                        &closure.body,
-                        param_names,
-                        false,
-                        local_fns,
-                        ctx,
-                    )
-                {
-                    return true;
-                }
-                if expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx) {
-                    return true;
-                }
-            }
-            false
+            call_invokes_param_reachably(ec, param_names, iter_consumed, local_fns, ctx)
         }
         Expr::MethodCall(mc) => {
-            if FN_TRAIT_CALL_METHODS.iter().any(|&m| mc.method == m)
-                && expr_matches_param_ident(&mc.receiver, param_names)
-            {
-                return true;
-            }
-            let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
-            let receiver_consumed =
-                (iter_consumed || is_consuming) && !expr_is_statically_empty_range(&mc.receiver);
-            if expr_invokes_param_reachably(
-                &mc.receiver,
-                param_names,
-                receiver_consumed,
-                local_fns,
-                ctx,
-            ) {
-                return true;
-            }
-            let method_name = mc.method.to_string();
-            let dead_combinator =
-                expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name);
-            let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
-            let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
-            let is_invoking = is_eager
-                || (is_lazy_adapter
-                    && (iter_consumed
-                        || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
-            let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
-                && expr_is_statically_empty_range(&mc.receiver);
-            if is_invoking && !empty_iter && !dead_combinator {
-                for arg in &mc.args {
-                    if expr_matches_param_ident(arg, param_names) {
-                        return true;
-                    }
-                    if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-                        && expr_invokes_param_reachably(
-                            &closure.body,
-                            param_names,
-                            false,
-                            local_fns,
-                            ctx,
-                        )
-                    {
-                        return true;
-                    }
-                }
-            }
-            mc.args
-                .iter()
-                .any(|arg| expr_invokes_param_reachably(arg, param_names, false, local_fns, ctx))
+            method_call_invokes_param_reachably(mc, param_names, iter_consumed, local_fns, ctx)
         }
         Expr::If(eif) => {
             if expr_invokes_param_reachably(&eif.cond, param_names, false, local_fns, ctx) {
@@ -484,4 +497,88 @@ pub(super) fn call_invokes_closure_arg(
             .into_iter()
             .all(|(sig, block)| helper_body_invokes_param_at(sig, block, arg_idx, ctx)),
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn expr_call_contains_reachable_call(
+    ec: &ExprCall,
+    callee: &str,
+    require_active_loop: bool,
+    loop_depth: usize,
+    iter_consumed: bool,
+    local_fns: &LocalFnScope<'_>,
+    ctx: &mut ReachabilityCtx<'_>,
+) -> bool {
+    use super::reachability::expr_contains_reachable_call;
+    let loop_ok = !require_active_loop || loop_depth > 0;
+    if loop_ok && expr_call_matches_callee(ec, callee, ctx.file_source) {
+        return true;
+    }
+    if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
+        return ec.args.iter().any(|arg| {
+            expr_contains_reachable_call(
+                arg,
+                callee,
+                require_active_loop,
+                loop_depth,
+                false,
+                local_fns,
+                ctx,
+            )
+        }) || expr_contains_reachable_call(
+            &closure.body,
+            callee,
+            require_active_loop,
+            loop_depth,
+            false,
+            local_fns,
+            ctx,
+        );
+    }
+    let allow_primitive_closures = !require_active_loop
+        && (expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
+            || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS)));
+    if expr_contains_reachable_call(
+        &ec.func,
+        callee,
+        require_active_loop,
+        loop_depth,
+        false,
+        local_fns,
+        ctx,
+    ) {
+        return true;
+    }
+    for (arg_idx, arg) in ec.args.iter().enumerate() {
+        if !require_active_loop
+            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+            && match call_invokes_closure_arg(ec, arg_idx, local_fns, ctx) {
+                Some(invoked) => invoked,
+                None => allow_primitive_closures,
+            }
+            && expr_contains_reachable_call(
+                &closure.body,
+                callee,
+                require_active_loop,
+                loop_depth,
+                false,
+                local_fns,
+                ctx,
+            )
+        {
+            return true;
+        }
+        if expr_contains_reachable_call(
+            arg,
+            callee,
+            require_active_loop,
+            loop_depth,
+            false,
+            local_fns,
+            ctx,
+        ) {
+            return true;
+        }
+    }
+    false
 }

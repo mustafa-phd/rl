@@ -282,10 +282,7 @@ fn unwrap_type(mut ty: &Type) -> &Type {
 }
 
 fn extract_type_ident(ty: &Type) -> Option<String> {
-    match unwrap_type(ty) {
-        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
-        _ => None,
-    }
+    crate::shared::last_type_ident(ty).map(ToString::to_string)
 }
 
 fn type_is_self(ty: &Type) -> bool {

@@ -6,6 +6,7 @@ mod hardening_regressions;
 mod hygiene;
 mod lifetime_audit;
 mod mmio_guard;
+mod rust2024_and_l10_regressions;
 mod taint_and_branchless;
 
 pub fn run_all() {
@@ -15,6 +16,7 @@ pub fn run_all() {
     hardening_regressions::run();
     lifetime_audit::run();
     mmio_guard::run();
+    rust2024_and_l10_regressions::run();
     taint_and_branchless::run();
     contracts_and_drills::run();
     hygiene::run();

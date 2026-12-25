@@ -72,16 +72,7 @@ fn matches_ident_or_prefix(name: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
-pub(crate) fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
-    let needle = needle.as_bytes();
-    if needle.is_empty() {
-        return true;
-    }
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
-}
+pub(crate) use ex_guard_kit::shared::contains_ascii_case_insensitive;
 
 fn is_token_issuer_fn_name(name: &str) -> bool {
     if let Some(rest) = name.strip_prefix("sign_") {

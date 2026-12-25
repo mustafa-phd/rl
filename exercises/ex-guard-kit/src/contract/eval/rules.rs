@@ -17,166 +17,8 @@ impl DrillContract {
     pub(super) fn collect_rule_symbols(&self) -> Vec<&'static str> {
         let mut symbols = Vec::new();
         for rule in &self.rules {
-            match rule {
-                ContractRule::SealedUnitStruct { struct_name }
-                | ContractRule::EncapsulatedInMod { struct_name } => symbols.push(*struct_name),
-                ContractRule::PrivateModWithPubTrait {
-                    mod_name,
-                    trait_name,
-                } => symbols.extend([*mod_name, *trait_name]),
-                ContractRule::TraitSupertrait {
-                    trait_name,
-                    supertrait,
-                } => symbols.extend([*trait_name, *supertrait]),
-                ContractRule::TraitImplFor {
-                    trait_name,
-                    type_name,
-                }
-                | ContractRule::ForbidTraitOnType {
-                    type_name,
-                    trait_name,
-                } => symbols.extend([*trait_name, *type_name]),
-                ContractRule::TraitImplWithTypeArg {
-                    trait_name,
-                    type_arg,
-                    type_name,
-                } => symbols.extend([*trait_name, *type_arg, *type_name]),
-                ContractRule::AllFieldsPrivate {
-                    struct_name,
-                    required_fields,
-                } => {
-                    symbols.push(*struct_name);
-                    symbols.extend(required_fields.iter().copied());
-                }
-                ContractRule::StructRepr {
-                    struct_name,
-                    repr_attr,
-                } => symbols.extend([*struct_name, *repr_attr]),
-                ContractRule::FieldTypeIdent { struct_name, ident } => {
-                    symbols.extend([*struct_name, *ident]);
-                }
-                ContractRule::StructFieldTypeAny {
-                    struct_name,
-                    field_name,
-                    allowed_idents,
-                } => {
-                    symbols.extend([*struct_name, *field_name]);
-                    symbols.extend(allowed_idents.iter().copied());
-                }
-                ContractRule::InnerAttr { attr } => symbols.push(*attr),
-                ContractRule::RequireNoStd => symbols.push("#![no_std]"),
-                ContractRule::UniqueFn { fn_name }
-                | ContractRule::RequirePubFn { fn_name }
-                | ContractRule::ForbidUnsafeInFn { fn_name }
-                | ContractRule::RequireUnsafeFn { fn_name }
-                | ContractRule::RequireUnsafeBlockInFn { fn_name } => symbols.push(*fn_name),
-                ContractRule::RequireFnSigIdents { fn_name, idents } => {
-                    symbols.push(*fn_name);
-                    symbols.extend(idents.iter().copied());
-                }
-                ContractRule::RequireUnsafeAttr {
-                    fn_name,
-                    attr_name,
-                    expected_value,
-                } => {
-                    symbols.extend([*fn_name, *attr_name]);
-                    if let Some(val) = expected_value {
-                        symbols.push(*val);
-                    }
-                }
-                ContractRule::RequireExternAbi { fn_name, abi } => {
-                    symbols.extend([*fn_name, *abi]);
-                }
-                ContractRule::ForbidAllowLints { lints } => {
-                    symbols.extend(lints.iter().copied());
-                }
-                ContractRule::RequireTypeParamBounds {
-                    fn_name,
-                    required_traits,
-                    ..
-                } => {
-                    symbols.push(*fn_name);
-                    symbols.extend(required_traits.iter().copied());
-                }
-                ContractRule::RequireHrtbBound {
-                    fn_name,
-                    trait_name,
-                } => symbols.extend([*fn_name, *trait_name]),
-                ContractRule::RequireFnAttrPath { fn_name, attr_name } => {
-                    symbols.extend([*fn_name, *attr_name]);
-                }
-                ContractRule::RequireUseOrPathPrefix { prefix }
-                | ContractRule::ForbidUseOrPathPrefix { prefix } => {
-                    symbols.extend(prefix.iter().copied());
-                }
-                ContractRule::ForbidPath { segments } => {
-                    symbols.extend(segments.iter().copied());
-                }
-                ContractRule::RequireFnAssociatedCall {
-                    fn_name,
-                    type_name,
-                    method_name,
-                } => symbols.extend([*fn_name, *type_name, *method_name]),
-                ContractRule::RequireIdent { ident } => symbols.push(*ident),
-                ContractRule::ForbidIdents { idents } => {
-                    symbols.extend(idents.iter().copied());
-                }
-                ContractRule::RequireFnCalls { fn_name, callees } => {
-                    symbols.push(*fn_name);
-                    symbols.extend(callees.iter().copied());
-                }
-                ContractRule::RequireFnMacroCalls { fn_name, macros } => {
-                    symbols.push(*fn_name);
-                    symbols.extend(macros.iter().copied());
-                }
-                ContractRule::ForbidCall { callee } => symbols.push(*callee),
-                ContractRule::ForbidCallInFn { fn_name, callee }
-                | ContractRule::RequireCallInUnsafeBlock { fn_name, callee } => {
-                    symbols.extend([*fn_name, *callee]);
-                }
-                ContractRule::EnumVariants {
-                    enum_name,
-                    variants,
-                } => {
-                    symbols.push(*enum_name);
-                    symbols.extend(variants.iter().copied());
-                }
-                ContractRule::RequireParamOwnedType { fn_name, type_name } => {
-                    symbols.extend([*fn_name, *type_name]);
-                }
-                ContractRule::RequireVolatileMmioFn {
-                    fn_name, intrinsic, ..
-                } => symbols.extend([*fn_name, *intrinsic]),
-                ContractRule::RequireCtEqFn { fn_name }
-                | ContractRule::RequireBranchlessCtSelect { fn_name }
-                | ContractRule::RequirePaeOverflowGuard { fn_name } => symbols.push(*fn_name),
-                ContractRule::RequireCtEqMethod {
-                    type_name,
-                    method_name,
-                    delegate_fn,
-                } => symbols.extend([*type_name, *method_name, *delegate_fn]),
-                ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
-                    symbols.extend([*fn_name, *buf_param]);
-                }
-                ContractRule::RequireZeroizeDropImpl {
-                    type_name,
-                    zeroize_fn,
-                } => symbols.extend([*type_name, *zeroize_fn]),
-                ContractRule::RequirePkceCtFn {
-                    fn_name,
-                    allowed_ct_helpers,
-                } => {
-                    symbols.push(*fn_name);
-                    symbols.extend(allowed_ct_helpers.iter().copied());
-                }
-                ContractRule::RequireGatewayCtFlows {
-                    fn_name,
-                    mac_producer,
-                    pkce_field,
-                } => symbols.extend([*fn_name, *mac_producer, *pkce_field]),
-                ContractRule::ForbidWildcardMatchArms
-                | ContractRule::ForbidStaticOrStaticLifetime
-                | ContractRule::Custom(_) => {}
+            if !push_structural_rule_symbols(rule, &mut symbols) {
+                push_fn_and_security_rule_symbols(rule, &mut symbols);
             }
         }
         symbols
@@ -268,5 +110,167 @@ impl DrillContract {
     pub fn assert_self_checks(&self, extra_bypasses: &[(&str, &str)]) {
         self.assert_baseline_bypasses();
         self.assert_rejects_bypasses(extra_bypasses);
+    }
+}
+
+fn push_structural_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'static str>) -> bool {
+    match rule {
+        ContractRule::SealedUnitStruct { struct_name }
+        | ContractRule::EncapsulatedInMod { struct_name } => symbols.push(*struct_name),
+        ContractRule::PrivateModWithPubTrait {
+            mod_name,
+            trait_name,
+        } => symbols.extend([*mod_name, *trait_name]),
+        ContractRule::TraitSupertrait {
+            trait_name,
+            supertrait,
+        } => symbols.extend([*trait_name, *supertrait]),
+        ContractRule::TraitImplFor {
+            trait_name,
+            type_name,
+        }
+        | ContractRule::ForbidTraitOnType {
+            type_name,
+            trait_name,
+        } => symbols.extend([*trait_name, *type_name]),
+        ContractRule::TraitImplWithTypeArg {
+            trait_name,
+            type_arg,
+            type_name,
+        } => symbols.extend([*trait_name, *type_arg, *type_name]),
+        ContractRule::AllFieldsPrivate {
+            struct_name,
+            required_fields,
+        } => {
+            symbols.push(*struct_name);
+            symbols.extend(required_fields.iter().copied());
+        }
+        ContractRule::StructRepr {
+            struct_name,
+            repr_attr,
+        } => symbols.extend([*struct_name, *repr_attr]),
+        ContractRule::FieldTypeIdent { struct_name, ident } => {
+            symbols.extend([*struct_name, *ident]);
+        }
+        ContractRule::StructFieldTypeAny {
+            struct_name,
+            field_name,
+            allowed_idents,
+        } => {
+            symbols.extend([*struct_name, *field_name]);
+            symbols.extend(allowed_idents.iter().copied());
+        }
+        ContractRule::InnerAttr { attr } => symbols.push(*attr),
+        ContractRule::RequireNoStd => symbols.push("#![no_std]"),
+        ContractRule::EnumVariants {
+            enum_name,
+            variants,
+        } => {
+            symbols.push(*enum_name);
+            symbols.extend(variants.iter().copied());
+        }
+        ContractRule::ForbidAllowLints { lints } => symbols.extend(lints.iter().copied()),
+        ContractRule::RequireUseOrPathPrefix { prefix }
+        | ContractRule::ForbidUseOrPathPrefix { prefix } => symbols.extend(prefix.iter().copied()),
+        ContractRule::ForbidPath { segments } => symbols.extend(segments.iter().copied()),
+        ContractRule::RequireIdent { ident } => symbols.push(*ident),
+        ContractRule::ForbidIdents { idents } => symbols.extend(idents.iter().copied()),
+        ContractRule::ForbidCall { callee } => symbols.push(*callee),
+        ContractRule::ForbidWildcardMatchArms
+        | ContractRule::ForbidStaticOrStaticLifetime
+        | ContractRule::Custom(_) => {}
+        _ => return false,
+    }
+    true
+}
+
+fn push_fn_and_security_rule_symbols(rule: &ContractRule, symbols: &mut Vec<&'static str>) {
+    match rule {
+        ContractRule::UniqueFn { fn_name }
+        | ContractRule::RequirePubFn { fn_name }
+        | ContractRule::ForbidUnsafeInFn { fn_name }
+        | ContractRule::RequireUnsafeFn { fn_name }
+        | ContractRule::RequireUnsafeBlockInFn { fn_name }
+        | ContractRule::RequireCtEqFn { fn_name }
+        | ContractRule::RequireBranchlessCtSelect { fn_name }
+        | ContractRule::RequirePaeOverflowGuard { fn_name } => symbols.push(*fn_name),
+        ContractRule::RequireFnSigIdents { fn_name, idents } => {
+            symbols.push(*fn_name);
+            symbols.extend(idents.iter().copied());
+        }
+        ContractRule::RequireUnsafeAttr {
+            fn_name,
+            attr_name,
+            expected_value,
+        } => {
+            symbols.extend([*fn_name, *attr_name]);
+            if let Some(val) = expected_value {
+                symbols.push(*val);
+            }
+        }
+        ContractRule::RequireExternAbi { fn_name, abi } => symbols.extend([*fn_name, *abi]),
+        ContractRule::RequireTypeParamBounds {
+            fn_name,
+            required_traits,
+            ..
+        } => {
+            symbols.push(*fn_name);
+            symbols.extend(required_traits.iter().copied());
+        }
+        ContractRule::RequireHrtbBound {
+            fn_name,
+            trait_name,
+        } => symbols.extend([*fn_name, *trait_name]),
+        ContractRule::RequireFnAttrPath { fn_name, attr_name } => {
+            symbols.extend([*fn_name, *attr_name]);
+        }
+        ContractRule::RequireFnAssociatedCall {
+            fn_name,
+            type_name,
+            method_name,
+        } => symbols.extend([*fn_name, *type_name, *method_name]),
+        ContractRule::RequireFnCalls { fn_name, callees } => {
+            symbols.push(*fn_name);
+            symbols.extend(callees.iter().copied());
+        }
+        ContractRule::RequireFnMacroCalls { fn_name, macros } => {
+            symbols.push(*fn_name);
+            symbols.extend(macros.iter().copied());
+        }
+        ContractRule::ForbidCallInFn { fn_name, callee }
+        | ContractRule::RequireCallInUnsafeBlock { fn_name, callee } => {
+            symbols.extend([*fn_name, *callee]);
+        }
+        ContractRule::RequireParamOwnedType { fn_name, type_name } => {
+            symbols.extend([*fn_name, *type_name]);
+        }
+        ContractRule::RequireVolatileMmioFn {
+            fn_name, intrinsic, ..
+        } => symbols.extend([*fn_name, *intrinsic]),
+        ContractRule::RequireCtEqMethod {
+            type_name,
+            method_name,
+            delegate_fn,
+        } => symbols.extend([*type_name, *method_name, *delegate_fn]),
+        ContractRule::RequireVolatileZeroizeFn { fn_name, buf_param } => {
+            symbols.extend([*fn_name, *buf_param]);
+        }
+        ContractRule::RequireZeroizeDropImpl {
+            type_name,
+            zeroize_fn,
+        } => symbols.extend([*type_name, *zeroize_fn]),
+        ContractRule::RequirePkceCtFn {
+            fn_name,
+            allowed_ct_helpers,
+        } => {
+            symbols.push(*fn_name);
+            symbols.extend(allowed_ct_helpers.iter().copied());
+        }
+        ContractRule::RequireGatewayCtFlows {
+            fn_name,
+            mac_producer,
+            pkce_field,
+        } => symbols.extend([*fn_name, *mac_producer, *pkce_field]),
+        _ => {}
     }
 }
