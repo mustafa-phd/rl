@@ -33,7 +33,8 @@ pub use document::{
 };
 pub use fragment_graph::{detect_cyclic_fragments, validate_fragment_graph};
 pub use policy::{
-    FieldSuggestionPolicy, GraphQlGuardError, GraphQlGuardPolicy, IntrospectionPolicy,
+    FieldSuggestionPolicy, GraphQlErrorDomain, GraphQlGuardError, GraphQlGuardPolicy, InlineLabel,
+    IntrospectionPolicy,
 };
 pub use tree::{SelectionNode, validate_selection_tree};
 
