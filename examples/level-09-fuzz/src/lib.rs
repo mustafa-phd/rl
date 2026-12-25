@@ -26,9 +26,8 @@ pub use aead::{
     fuzz_directional_and_in_place_aead, fuzz_envelope_encryption, fuzz_nonce_sequence,
 };
 pub use binary_vm::{
-    Elf64PhdrMutation, PeSectionMutation, VmInsn, encode_vm_program, fuzz_differential_binary,
-    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_pe_sections_structured, fuzz_run_vm,
-    fuzz_vm_structured,
+    Elf64PhdrMutation, VmInsn, encode_vm_program, fuzz_differential_binary,
+    fuzz_elf64_phdrs_structured, fuzz_parse_binary, fuzz_run_vm, fuzz_vm_structured,
 };
 pub use framing::{
     BoundedFrameSpec, Opcode, ProtocolError, ProtocolMsg, fuzz_bounded_frame_spec,

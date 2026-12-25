@@ -1,8 +1,7 @@
 //! بدائيات فحص الحدود والقراءة الثنائية المحصَّنة (صفرية النسخ وبلا `unsafe` أو `panic!`)
-//! المشتركة بين محلّلَي `ELF64` و `PE/COFF`.
+//! لمحلّل `ELF64` وفحص نطاقات الصفحات.
 
 use super::elf64::{ELF64_HEADER_LEN, ELF64_PHDR_MIN_SIZE, ELF64_SHDR_MIN_SIZE};
-use super::pe_coff::PE_MAX_SECTIONS;
 
 struct ShstrndxReason(u16);
 
@@ -18,7 +17,7 @@ impl core::fmt::Display for ShstrndxReason {
     }
 }
 
-/// أخطاء تحليل الصيغ الثنائية (`ELF64` و `PE`) دون أي `panic!`.
+/// أخطاء تحليل الصيغ الثنائية (`ELF64`) دون أي `panic!`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BinaryParseError {
     #[error("truncated binary header")]
@@ -43,35 +42,7 @@ pub enum BinaryParseError {
     InvalidSectionCount(u16),
     #[error("invalid ELF64 e_shstrndx {shstrndx} ({})", ShstrndxReason(*.shnum))]
     InvalidSectionStringIndex { shstrndx: u16, shnum: u16 },
-    #[error(
-        "PE/COFF NumberOfSections {0} exceeds practical Windows Loader cap ({PE_MAX_SECTIONS})"
-    )]
-    TooManySections(u16),
-    #[error("unsupported PE OptionalHeader magic 0x{0:04x} (expected PE32 0x010b or PE32+ 0x020b)")]
-    InvalidOptionalHeaderMagic(u16),
-    #[error(
-        "invalid PE alignments: SectionAlignment={section_alignment}, FileAlignment={file_alignment} (both must be powers of two; FileAlignment must be in 512..=65536 and <= SectionAlignment when SectionAlignment >= 0x1000, or equal to SectionAlignment when SectionAlignment < 0x1000)"
-    )]
-    InvalidPeAlignment {
-        section_alignment: u32,
-        file_alignment: u32,
-    },
-    #[error(
-        "invalid PE SizeOfImage {size_of_image} (must be non-zero and a multiple of SectionAlignment {section_alignment})"
-    )]
-    InvalidSizeOfImage {
-        size_of_image: u32,
-        section_alignment: u32,
-    },
-    #[error(
-        "invalid PE SizeOfHeaders {size_of_headers} (must satisfy {min_headers} <= SizeOfHeaders <= {file_len} and align_up_4k(SizeOfHeaders) <= SizeOfImage)"
-    )]
-    InvalidSizeOfHeaders {
-        size_of_headers: u32,
-        min_headers: usize,
-        file_len: usize,
-    },
-    #[error("ELF64 or PE/COFF table overlaps fixed header region")]
+    #[error("ELF64 table overlaps fixed header region")]
     OverlappingHeaderRegion,
     #[error("binary offset or size arithmetic overflow")]
     OffsetOverflow,
@@ -79,12 +50,9 @@ pub enum BinaryParseError {
     OutOfBounds,
 }
 
-/// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `ELF64` ومقاطع `PE/COFF`
+/// حجم الصفحة الافتراضية الأساسي (4 KiB) لعزل شرائح `ELF64`
 /// وفرض سياسة `W^X` على مستوى الصفحة.
 pub const PAGE_SIZE_4K: u64 = 0x1000;
-
-/// حجم الصفحة الافتراضية الأساسي (4 KiB) بتمثيل `u32` لفضاء عناوين RVA ذي 32 بت في `PE/COFF`.
-pub const PAGE_SIZE_4K_U32: u32 = 0x1000;
 
 /// نطاق صفحات افتراضية نصف مفتوح `[page_start, page_end)` بمضاعفات 4 KiB مرتبط بفهرس المدخل.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -95,8 +63,7 @@ pub(crate) struct PageInterval {
 }
 
 /// مخزن عمل مؤقت مُعتَّم قابل لإعادة الاستخدام لنطاقات صفحات 4 KiB أثناء تحليل ترويسات
-/// `ELF64` و `PE/COFF` عبر [`super::parse_elf64_program_headers_into`]
-/// و [`super::parse_pe_section_headers_into`]، مع إبقاء تمثيل `PageInterval` داخليًا.
+/// `ELF64` عبر [`super::parse_elf64_program_headers_into`]، مع إبقاء تمثيل `PageInterval` داخليًا.
 #[derive(Debug, Default)]
 pub struct HeaderParseScratch {
     page_intervals: Vec<PageInterval>,
@@ -198,33 +165,8 @@ pub(crate) fn page_interval_4k(
     }))
 }
 
-/// يحسب نطاق صفحات 4 KiB النصف مفتوح `[page_start, page_end)` لمدخل في فضاء عناوين 32 بت
-/// (مثل عناوين RVA في `PE/COFF`) مع إجراء `checked_add` و `checked_next_multiple_of`
-/// بدقة `u32` قبل التوسيع إلى [`PageInterval`]، مما يمنع فيضان التقريب عند `0xFFFF_F001..=0xFFFF_FFFF`.
-pub(crate) fn page_interval_4k_u32(
-    vaddr: u32,
-    size: u32,
-    index: usize,
-) -> Result<Option<PageInterval>, PageIntervalError> {
-    let vaddr_end = vaddr
-        .checked_add(size)
-        .ok_or(PageIntervalError::VirtualAddressOverflow { index })?;
-    if size == 0 {
-        return Ok(None);
-    }
-    let page_start = vaddr & !(PAGE_SIZE_4K_U32 - 1);
-    let page_end = vaddr_end
-        .checked_next_multiple_of(PAGE_SIZE_4K_U32)
-        .ok_or(PageIntervalError::VirtualAddressOverflow { index })?;
-    Ok(Some(PageInterval {
-        page_start: u64::from(page_start),
-        page_end: u64::from(page_end),
-        index,
-    }))
-}
-
 /// يفرز نطاقات صفحات 4 KiB ويتحقق من عدم تداخل أي نطاقين في الفضاء الافتراضي
-/// (بما يمنع كسر سياسة `W^X` على مستوى الصفحة بين شريحتين أو مقطعين مختلفين)،
+/// (بما يمنع كسر سياسة `W^X` على مستوى الصفحة بين شريحتين مختلفتين)،
 /// مع تطبيع الفهرسين المُعادَين إلى `(min, max)` عند اكتشاف التداخل.
 pub(crate) fn validate_disjoint_page_intervals(
     intervals: &mut [PageInterval],
@@ -277,16 +219,6 @@ fn read_bytes<const N: usize>(slice: &[u8], offset: usize) -> Result<[u8; N], Bi
         .ok_or(BinaryParseError::Truncated)?
         .try_into()
         .map_err(|_| BinaryParseError::Truncated)
-}
-
-/// يقرأ `u16` بترتيب Little-Endian من `slice` عند `offset`.
-pub(crate) fn read_u16_le(slice: &[u8], offset: usize) -> Result<u16, BinaryParseError> {
-    Ok(u16::from_le_bytes(read_bytes(slice, offset)?))
-}
-
-/// يقرأ `u32` بترتيب Little-Endian من `slice` عند `offset`.
-pub(crate) fn read_u32_le(slice: &[u8], offset: usize) -> Result<u32, BinaryParseError> {
-    Ok(u32::from_le_bytes(read_bytes(slice, offset)?))
 }
 
 /// يقرأ `u16` بترتيب بايتات محدد (`Little-Endian` أو `Big-Endian`).

@@ -1,15 +1,11 @@
 #![forbid(unsafe_code)]
 
 use level_09_crypto_pqc::binary_vm::{
-    BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, Elf64Header, IMAGE_SCN_MEM_EXECUTE,
-    IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE, MAX_CODE_LEN, MAX_EMIT, MAX_MEM, MAX_STACK, OP_ADD,
-    OP_DIV, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL, OP_PUSH_I64, OP_PUSH_U8,
-    OP_STORE, OP_SUB, PE_COFF_HEADER_LEN, PE_MAX_SECTIONS, PE32_OPTIONAL_MAGIC,
-    PE32_PLUS_OPTIONAL_HEADER_MIN_LEN, PE32_PLUS_OPTIONAL_MAGIC, PF_R, PF_W, PF_X, PT_GNU_RELRO,
-    PT_GNU_STACK, PT_LOAD, PeCoffHeader, PeFormat, PeSectionError, PhdrError, SHN_XINDEX,
-    VerifiedProgram, VmError, VmOutput, parse_elf64_header, parse_elf64_program_headers,
-    parse_pe_coff_header, parse_pe_section_headers, parse_pe_signature, run_vm,
-    slice_checked_region, verify_jump_targets,
+    BinaryParseError, CAP_EMIT, ELF64_HEADER_LEN, Elf64Header, MAX_CODE_LEN, MAX_EMIT, MAX_MEM,
+    MAX_STACK, OP_ADD, OP_DIV, OP_HALT, OP_HOST_EMIT, OP_JMP, OP_JNZ, OP_JZ, OP_LOAD, OP_MUL,
+    OP_PUSH_I64, OP_PUSH_U8, OP_STORE, OP_SUB, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_GNU_STACK,
+    PT_LOAD, PhdrError, SHN_XINDEX, VerifiedProgram, VmError, VmOutput, parse_elf64_header,
+    parse_elf64_program_headers, run_vm, slice_checked_region, verify_jump_targets,
 };
 
 fn sample_elf64_le() -> Vec<u8> {
@@ -35,7 +31,7 @@ fn sample_elf64_le() -> Vec<u8> {
 
 #[test]
 fn submodule_paths_match_facade_reexports() {
-    use level_09_crypto_pqc::binary_vm::{bounds, elf64, pe_coff, vm};
+    use level_09_crypto_pqc::binary_vm::{bounds, elf64, vm};
 
     let elf = sample_elf64_le();
     let hdr = elf64::parse_elf64_header(&elf).unwrap();
@@ -43,10 +39,6 @@ fn submodule_paths_match_facade_reexports() {
     assert_eq!(
         bounds::slice_checked_region(&elf, 0, 1, 4),
         Ok(b"\x7fELF".as_slice())
-    );
-    assert_eq!(
-        pe_coff::parse_pe_signature(&[]),
-        Err(pe_coff::BinaryParseError::Truncated)
     );
     assert_eq!(
         vm::run_vm(&[vm::OP_PUSH_U8, 7, vm::OP_HALT], 10, 0),
@@ -196,67 +188,6 @@ fn elf64_rejects_bad_version_phdr_shdr_sizes_and_overflow_regions() {
     assert_eq!(
         slice_checked_region(&[0u8; 64], 60, 2, 8),
         Err(BinaryParseError::OutOfBounds)
-    );
-}
-
-#[test]
-fn pe_signature_and_coff_header_validate_bounds_and_reject_malformed_inputs() {
-    let mut pe = vec![0u8; 128];
-    pe[0..2].copy_from_slice(b"MZ");
-    pe[60..64].copy_from_slice(&80u32.to_le_bytes());
-    pe[80..84].copy_from_slice(b"PE\0\0");
-    pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes()); // IMAGE_FILE_MACHINE_AMD64
-    pe[86..88].copy_from_slice(&5u16.to_le_bytes()); // NumberOfSections = 5
-    pe[100..102].copy_from_slice(&240u16.to_le_bytes()); // SizeOfOptionalHeader = 240
-
-    assert_eq!(parse_pe_signature(&pe), Ok(80));
-    assert_eq!(
-        parse_pe_coff_header(&pe),
-        Ok(PeCoffHeader {
-            pe_offset: 80,
-            machine: 0x8664,
-            number_of_sections: 5,
-            size_of_optional_header: 240,
-        })
-    );
-
-    // ملف مقطوع قبل e_lfanew أو قبل التوقيع أو وسط ترويسة COFF (20 بايت)
-    assert_eq!(parse_pe_signature(&[]), Err(BinaryParseError::Truncated));
-    assert_eq!(
-        parse_pe_signature(&pe[..63]),
-        Err(BinaryParseError::Truncated)
-    );
-    assert_eq!(
-        parse_pe_signature(&pe[..82]),
-        Err(BinaryParseError::OutOfBounds)
-    );
-    assert_eq!(
-        parse_pe_coff_header(&pe[..103]),
-        Err(BinaryParseError::OutOfBounds)
-    );
-
-    // إزاحة e_lfanew قصوى خارج الملف (u32::MAX)
-    let mut huge_off = vec![0u8; 64];
-    huge_off[0..2].copy_from_slice(b"MZ");
-    huge_off[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(matches!(
-        parse_pe_coff_header(&huge_off),
-        Err(BinaryParseError::OutOfBounds | BinaryParseError::OffsetOverflow)
-    ));
-
-    // توقيع DOS أو PE غير صالح
-    let mut bad_dos = pe.clone();
-    bad_dos[0..2].copy_from_slice(b"ZM");
-    assert_eq!(
-        parse_pe_coff_header(&bad_dos),
-        Err(BinaryParseError::InvalidMagic)
-    );
-
-    let mut bad_pe = pe;
-    bad_pe[80..84].copy_from_slice(b"NE\0\0");
-    assert_eq!(
-        parse_pe_coff_header(&bad_pe),
-        Err(BinaryParseError::InvalidMagic)
     );
 }
 
@@ -1090,137 +1021,6 @@ fn elf64_enforces_shstrndx_load_alignment_vaddr_overflow_and_overlap() {
 }
 
 #[test]
-fn pe_coff_enforces_section_cap_header_overlap_section_bounds_and_pe32_vs_pe32_plus() {
-    let build_pe =
-        |pe_offset: usize, num_sections: u16, opt_size: u16, opt_magic: u16, total_len: usize| {
-            let mut pe = vec![0u8; total_len];
-            pe[0..2].copy_from_slice(b"MZ");
-            pe[60..64].copy_from_slice(&(pe_offset as u32).to_le_bytes());
-            pe[pe_offset..pe_offset + 4].copy_from_slice(b"PE\0\0");
-            pe[pe_offset + 4..pe_offset + 6].copy_from_slice(&0x8664u16.to_le_bytes());
-            pe[pe_offset + 6..pe_offset + 8].copy_from_slice(&num_sections.to_le_bytes());
-            pe[pe_offset + 20..pe_offset + 22].copy_from_slice(&opt_size.to_le_bytes());
-            let opt_start = pe_offset + 4 + PE_COFF_HEADER_LEN;
-            if opt_size >= 2 && opt_start + 2 <= pe.len() {
-                pe[opt_start..opt_start + 2].copy_from_slice(&opt_magic.to_le_bytes());
-            }
-            if usize::from(opt_size) >= 64 && opt_start + 64 <= pe.len() {
-                pe[opt_start + 32..opt_start + 36].copy_from_slice(&0x1000u32.to_le_bytes());
-                pe[opt_start + 36..opt_start + 40].copy_from_slice(&0x200u32.to_le_bytes());
-                pe[opt_start + 56..opt_start + 60].copy_from_slice(&0x1_0000u32.to_le_bytes());
-                let soh = (opt_start + usize::from(opt_size)).min(pe.len()) as u32;
-                pe[opt_start + 60..opt_start + 64].copy_from_slice(&soh.to_le_bytes());
-            }
-            pe
-        };
-
-    // 1) PE32 (0x010B) و PE32+ (0x020B) صالحان مع جدول مقاطع ضمن الحدود
-    let pe32 = build_pe(64, 2, 224, PE32_OPTIONAL_MAGIC, 64 + 4 + 20 + 224 + 2 * 40);
-    let hdr32 = parse_pe_coff_header(&pe32).unwrap();
-    assert_eq!(hdr32.optional_header_format(&pe32), Ok(PeFormat::Pe32));
-    assert_eq!(hdr32.section_table(&pe32).unwrap().len(), 80);
-
-    let pe32_plus = build_pe(
-        80,
-        3,
-        240,
-        PE32_PLUS_OPTIONAL_MAGIC,
-        80 + 4 + 20 + 240 + 3 * 40,
-    );
-    let hdr64 = parse_pe_coff_header(&pe32_plus).unwrap();
-    assert_eq!(
-        hdr64.optional_header_format(&pe32_plus),
-        Ok(PeFormat::Pe32Plus)
-    );
-    assert_eq!(hdr64.section_table(&pe32_plus).unwrap().len(), 120);
-
-    // 2) سحر OptionalHeader غير معروف يُرفض
-    let bad_magic = build_pe(64, 1, 224, 0x0107, 64 + 4 + 20 + 224 + 40);
-    let hdr_bad = parse_pe_coff_header(&bad_magic).unwrap();
-    assert_eq!(
-        hdr_bad.optional_header_format(&bad_magic),
-        Err(BinaryParseError::InvalidOptionalHeaderMagic(0x0107))
-    );
-
-    // 3) تجاوز سقف محمّل Windows العملي (NumberOfSections > 96) يُرفض
-    let too_many = build_pe(64, PE_MAX_SECTIONS + 1, 0, 0, 128);
-    assert_eq!(
-        parse_pe_coff_header(&too_many),
-        Err(BinaryParseError::TooManySections(PE_MAX_SECTIONS + 1))
-    );
-
-    // 4) تداخل e_lfanew مع ترويسة DOS (< 64) يُرفض فورًا عند الدخول (parse_pe_signature و parse_pe_coff_header)
-    // مع الإبقاء على حارس الحماية داخل optional_header_format و section_table للمستدعين المباشرين
-    for bad_lfanew in [16usize, 63usize] {
-        let mut overlapping_dos = vec![0u8; 256];
-        overlapping_dos[0..2].copy_from_slice(b"MZ");
-        overlapping_dos[bad_lfanew..bad_lfanew + 4].copy_from_slice(b"PE\0\0");
-        overlapping_dos[60..64].copy_from_slice(&(bad_lfanew as u32).to_le_bytes());
-        assert_eq!(
-            parse_pe_signature(&overlapping_dos),
-            Err(BinaryParseError::OverlappingHeaderRegion)
-        );
-        assert_eq!(
-            parse_pe_coff_header(&overlapping_dos),
-            Err(BinaryParseError::OverlappingHeaderRegion)
-        );
-    }
-
-    let direct_overlap_hdr = PeCoffHeader {
-        pe_offset: 16,
-        machine: 0x8664,
-        number_of_sections: 1,
-        size_of_optional_header: PE32_PLUS_OPTIONAL_HEADER_MIN_LEN as u16,
-    };
-    let dummy_pe = vec![0u8; 256];
-    assert_eq!(
-        direct_overlap_hdr.section_table(&dummy_pe),
-        Err(BinaryParseError::OverlappingHeaderRegion)
-    );
-    assert_eq!(
-        direct_overlap_hdr.optional_header_format(&dummy_pe),
-        Err(BinaryParseError::OverlappingHeaderRegion)
-    );
-
-    // 5) الحد الأدنى لطول الترويسة الاختيارية: 96 بايت لـ PE32 و 112 بايت لـ PE32+
-    let pe32_short = build_pe(64, 0, 95, PE32_OPTIONAL_MAGIC, 64 + 4 + 20 + 95);
-    let hdr32_short = parse_pe_coff_header(&pe32_short).unwrap();
-    assert_eq!(
-        hdr32_short.optional_header_format(&pe32_short),
-        Err(BinaryParseError::Truncated)
-    );
-
-    let pe32_min = build_pe(64, 0, 96, PE32_OPTIONAL_MAGIC, 64 + 4 + 20 + 96);
-    let hdr32_min = parse_pe_coff_header(&pe32_min).unwrap();
-    assert_eq!(
-        hdr32_min.optional_header_format(&pe32_min),
-        Ok(PeFormat::Pe32)
-    );
-
-    let pe32_plus_short = build_pe(64, 0, 111, PE32_PLUS_OPTIONAL_MAGIC, 64 + 4 + 20 + 111);
-    let hdr64_short = parse_pe_coff_header(&pe32_plus_short).unwrap();
-    assert_eq!(
-        hdr64_short.optional_header_format(&pe32_plus_short),
-        Err(BinaryParseError::Truncated)
-    );
-
-    let pe32_plus_min = build_pe(64, 0, 112, PE32_PLUS_OPTIONAL_MAGIC, 64 + 4 + 20 + 112);
-    let hdr64_min = parse_pe_coff_header(&pe32_plus_min).unwrap();
-    assert_eq!(
-        hdr64_min.optional_header_format(&pe32_plus_min),
-        Ok(PeFormat::Pe32Plus)
-    );
-
-    // 6) جدول مقاطع يمتد خارج حدود الملف يُرفض بـ OutOfBounds
-    let truncated_sections = build_pe(64, 3, 240, PE32_PLUS_OPTIONAL_MAGIC, 64 + 4 + 20 + 240 + 40);
-    let hdr_trunc = parse_pe_coff_header(&truncated_sections).unwrap();
-    assert_eq!(
-        hdr_trunc.section_table(&truncated_sections),
-        Err(BinaryParseError::OutOfBounds)
-    );
-}
-
-#[test]
 fn verified_program_typestate_bitset_words_and_inline_vm_output() {
     // 1) تحقق مرة واحدة ونفّذ مرتين بقناعي صلاحيات مختلفين دون إعادة تحقق
     let prog = [
@@ -1315,104 +1115,5 @@ fn verified_program_typestate_bitset_words_and_inline_vm_output() {
     assert_eq!(
         VerifiedProgram::verify(&unreachable_bad_load),
         Err(VmError::MemoryOutOfBounds)
-    );
-}
-
-#[test]
-fn pe_section_headers_parse_40_byte_entries_validate_raw_bounds_and_reject_wx() {
-    let headers_end = 80 + 4 + PE_COFF_HEADER_LEN + 112;
-    let data_offset = headers_end + 2 * 40;
-    let mut pe = vec![0u8; data_offset + 128];
-    pe[0..2].copy_from_slice(b"MZ");
-    pe[60..64].copy_from_slice(&80u32.to_le_bytes());
-    pe[80..84].copy_from_slice(b"PE\0\0");
-    pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
-    pe[86..88].copy_from_slice(&2u16.to_le_bytes()); // 2 sections
-    pe[100..102].copy_from_slice(&112u16.to_le_bytes());
-    pe[104..106].copy_from_slice(&PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
-    pe[104 + 32..104 + 36].copy_from_slice(&0x1000u32.to_le_bytes());
-    pe[104 + 36..104 + 40].copy_from_slice(&0x200u32.to_le_bytes());
-    pe[104 + 56..104 + 60].copy_from_slice(&0x1_0000u32.to_le_bytes());
-    pe[104 + 60..104 + 64].copy_from_slice(&(data_offset as u32).to_le_bytes());
-
-    let write_section = |buf: &mut [u8],
-                         idx: usize,
-                         name: &[u8; 8],
-                         vsize: u32,
-                         vaddr: u32,
-                         raw_size: u32,
-                         raw_ptr: u32,
-                         chars: u32| {
-        let base = headers_end + idx * 40;
-        buf[base..base + 8].copy_from_slice(name);
-        buf[base + 8..base + 12].copy_from_slice(&vsize.to_le_bytes());
-        buf[base + 12..base + 16].copy_from_slice(&vaddr.to_le_bytes());
-        buf[base + 16..base + 20].copy_from_slice(&raw_size.to_le_bytes());
-        buf[base + 20..base + 24].copy_from_slice(&raw_ptr.to_le_bytes());
-        buf[base + 36..base + 40].copy_from_slice(&chars.to_le_bytes());
-    };
-
-    // 0: .text (R+X), 1: .data (R+W)
-    write_section(
-        &mut pe,
-        0,
-        b".text\0\0\0",
-        64,
-        0x1000,
-        64,
-        data_offset as u32,
-        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE,
-    );
-    write_section(
-        &mut pe,
-        1,
-        b".data\0\0\0",
-        64,
-        0x2000,
-        64,
-        (data_offset + 64) as u32,
-        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
-    );
-
-    let coff = parse_pe_coff_header(&pe).unwrap();
-    let sections = parse_pe_section_headers(&pe, &coff).unwrap();
-    assert_eq!(sections.len(), 2);
-    assert_eq!(&sections[0].name, b".text\0\0\0");
-    assert!(!sections[0].is_rwx());
-    assert_eq!(&sections[1].name, b".data\0\0\0");
-    assert!(!sections[1].is_rwx());
-
-    // رفض مقطع W^X (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)
-    let mut rwx_pe = pe.clone();
-    write_section(
-        &mut rwx_pe,
-        0,
-        b".rwx\0\0\0\0",
-        64,
-        0x1000,
-        64,
-        data_offset as u32,
-        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE,
-    );
-    assert_eq!(
-        parse_pe_section_headers(&rwx_pe, &coff),
-        Err(PeSectionError::WritableExecutableSection { index: 0 })
-    );
-
-    // رفض مقطع تمتد بياناته الخام خارج حدود الملف
-    let mut oob_pe = pe;
-    write_section(
-        &mut oob_pe,
-        1,
-        b".data\0\0\0",
-        64,
-        0x2000,
-        256,
-        (data_offset + 64) as u32,
-        IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
-    );
-    assert_eq!(
-        parse_pe_section_headers(&oob_pe, &coff),
-        Err(PeSectionError::SectionOutOfBounds { index: 1 })
     );
 }

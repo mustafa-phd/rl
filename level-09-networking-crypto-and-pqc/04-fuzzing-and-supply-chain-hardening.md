@@ -56,7 +56,7 @@
 | **`cargo-audit` (RustSec)** | ثغرات CVE المعروفة والحزم المسحوبة (`Yanked`) أو المهجورة | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل PR وجدولة يومية. |
 | **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة (`git`/registries عشوائية) | 4 بوابات إلزامية في CI (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
 | **`cargo-vet`** | هجمات **Zero-Day** وحقن شيفرة خبيثة في تحديث تبعية قبل تسجيل أي CVE | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`) مع استيراد شبكة ثقة (Mozilla / Google). |
-| **`cargo-auditable` + SBOM** | العمى التشغيلي عن تبعيات الثنائيات المنشورة في الإنتاج | يدمج شجرة التبعيات مضغوطة داخل ثنائي ELF/PE (قابلة للفحص دون الكود المصدري) بجانب تصدير **CycloneDX/SPDX**. |
+| **`cargo-auditable` + SBOM** | العمى التشغيلي عن تبعيات الثنائيات المنشورة في الإنتاج | يدمج شجرة التبعيات مضغوطة داخل ثنائي `ELF64` (قابلة للفحص دون الكود المصدري) بجانب تصدير **CycloneDX/SPDX**. |
 | **Reproducible Builds + SLSA** | تلاعب خادم البناء بالثنائي التنفيذي (**Compromised CI**) | تثبيت `rustc` والهدف و `Cargo.lock` + `--remap-path-prefix` لمطابقة `SHA-256` + توقيع **SLSA Provenance**. |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل كتل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` في حزمتك وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في شجرة التبعيات. |
 
@@ -119,7 +119,8 @@ let raw = [0x0A_u8, 2, 0xCA, 0xFE];
 let (&tag, rest) = raw.split_first().expect("tag");
 let (&len, body) = rest.split_first().expect("len");
 let (val, _) = body.split_at_checked(usize::from(len)).expect("value");
-assert_eq!((tag, val), (0x0A, &[0xCA, 0xFE][..]));
+println!("tag=0x{tag:02X}, val={val:02X?}");
+// tag=0x0A, val=[CA, FE]
 ```
 
 #### 2. الجمع المفحوص `checked_add` وتوحيد شرائح العيّنات (`&[][..]`)
@@ -261,7 +262,7 @@ cargo +nightly fuzz run parse_tlv fuzz/artifacts/parse_tlv/crash-<hash>  # إع�
 cargo +nightly fuzz cmin parse_tlv                             # يقلّص الـ Corpus إلى أصغر مجموعة تحافظ على التغطية
 cargo +nightly fuzz tmin parse_tlv fuzz/artifacts/parse_tlv/crash-<hash> # يقلّص ملف العطل إلى أصغر مدخل يعيد العطل
 cargo +nightly fuzz coverage parse_tlv                         # يولّد ملف تغطية profdata من الـ Corpus لكشف الفروع غير المختبرة
-# ملاحظة: استبدل `x86_64-unknown-linux-gnu` أدناه بالـ target triple الخاص بجهازك المضيف (مثل `aarch64-apple-darwin` على macOS Apple Silicon):
+# ملاحظة: استبدل `x86_64-unknown-linux-gnu` أدناه بالـ target triple الخاص بجهازك المضيف (مثل `aarch64-unknown-linux-gnu` على Linux ARM64):
 llvm-cov show fuzz/target/x86_64-unknown-linux-gnu/coverage/x86_64-unknown-linux-gnu/release/parse_tlv \
     --format=html --instr-profile=fuzz/coverage/parse_tlv/coverage.profdata > fuzz-coverage.html
 
@@ -307,8 +308,8 @@ afl::fuzz!(|data: &[u8]| {
 
 - **تطبيق عملي قابل للتشغيل على Rust المستقر في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):**
   - استعرض أهداف الاختبار الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) لـ `framing.rs` و `aead.rs` (بما فيه `FuzzKms` الموضعي عديم التخصيص مع إثبات `AllocDelta::ZERO` في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و `pqc.rs` و `tokens.rs`.
-  - راجع أهداف المحلّلات والـ VM في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_pe.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_pe.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
-  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) و[`oracles_pe.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_pe.rs) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
+  - راجع أهداف محلّل `ELF64` والـ VM في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
+  - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 
 ### خطأ قريب (Near-Miss)
@@ -334,7 +335,7 @@ fn bypass() {
 | المعيار | بايتات خام (`\|data: &[u8]\|`) | واعٍ بالبنية (`#[derive(Arbitrary)]`) | تفاضلي (`Differential`) |
 | --- | --- | --- | --- |
 | **الميزة الفارقة** | يختبر كل بت وبايت في **التحليل وفك التشفير** مباشرة دون افتراض بنية | يحوّل البايتات إلى **أنواع Rust صالحة** (`struct`/`enum`) ليختبر منطق آلات الحالة | يقارن تنفيذين لنفس المواصفة لكشف **الأخطاء المنطقية الصامتة** بلا `panic!` |
-| **متى يعمل بكفاءة؟** | مع محلّلات الصيغ الثنائية والشبكية (TLV، ELF/PE، حزم خام) | مع البروتوكولات متعددة الحقول، AST، والأوامر المتسلسلة | عند استبدال محلّل بسيط بآخر محسَّن (`SIMD`/Zero-Copy) أو مقارنة مكتبتين |
+| **متى يعمل بكفاءة؟** | مع محلّلات الصيغ الثنائية والشبكية (`TLV`، `ELF64`، حزم خام) | مع البروتوكولات متعددة الحقول، AST، والأوامر المتسلسلة | عند استبدال محلّل بسيط بآخر محسَّن (`SIMD`/Zero-Copy) أو مقارنة مكتبتين |
 | **متى يتوقف عن النفع؟** | يتعثر عند قيد Checksum أو ترويسات متداخلة دون قاموس أو `Arbitrary` | يتجاوز طبقة التحليل الخام؛ فلا يكشف أخطاء فك ترميز البايتات نفسها | يعجز إذا اشترك التنفيذان في نفس خطأ فهم المواصفة (**Common-Mode Bug**) |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
@@ -412,4 +413,4 @@ println!("hardened frame parser + fuzz regressions ok");
 - عامل **`build.rs`** و **`proc-macro`** كتنفيذ شيفرة اعتباطي وقت الترجمة؛ قلّل التبعيات (`default-features = false`)، وفعّل **`--locked`** + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**.
 - أدمج شجرة التبعيات في الثنائي بـ **`cargo-auditable`** وأنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و `$PWD` و `$CARGO_HOME` مع تثبيت `rustc` والهدف — علمًا أن `rustc` يتجاهل `SOURCE_DATE_EPOCH`) مع توقيع **SLSA Provenance**.
 
-**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [`cargo-afl` / AFL++](https://rust-fuzz.github.io/book/afl.html)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و [`cargo-vet`](https://mozilla.github.io/cargo-vet/) و [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و [Reproducible Builds](https://reproducible-builds.org/) و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF`/`PE`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [`cargo-afl` / AFL++](https://rust-fuzz.github.io/book/afl.html)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و [`cargo-vet`](https://mozilla.github.io/cargo-vet/) و [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و [Reproducible Builds](https://reproducible-builds.org/) و [SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)

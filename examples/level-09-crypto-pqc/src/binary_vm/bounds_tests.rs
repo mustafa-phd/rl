@@ -13,8 +13,6 @@ fn checked_slice_and_endian_readers_handle_bounds_and_overflow() {
         Err(BinaryParseError::OutOfBounds)
     );
 
-    assert_eq!(read_u16_le(&data, 0), Ok(0x0201));
-    assert_eq!(read_u32_le(&data, 0), Ok(0x0403_0201));
     assert_eq!(read_u16_endian(&data, 0, true), Ok(0x0201));
     assert_eq!(read_u16_endian(&data, 0, false), Ok(0x0102));
     assert_eq!(read_u32_endian(&data, 0, true), Ok(0x0403_0201));
@@ -22,7 +20,10 @@ fn checked_slice_and_endian_readers_handle_bounds_and_overflow() {
     assert_eq!(read_u64_endian(&data, 0, true), Ok(0x0807_0605_0403_0201));
     assert_eq!(read_u64_endian(&data, 0, false), Ok(0x0102_0304_0506_0708));
 
-    assert_eq!(read_u16_le(&data, 7), Err(BinaryParseError::Truncated));
+    assert_eq!(
+        read_u16_endian(&data, 7, true),
+        Err(BinaryParseError::Truncated)
+    );
     assert_eq!(
         read_u32_endian(&data, usize::MAX, true),
         Err(BinaryParseError::Truncated)
@@ -71,40 +72,6 @@ fn page_interval_4k_and_disjoint_validator_enforce_bounds_overflow_and_wx_isolat
     );
     assert_eq!(
         page_interval_4k(u64::MAX - 0xFFF, 1, 4),
-        Err(PageIntervalError::VirtualAddressOverflow { index: 4 })
-    );
-}
-
-#[test]
-fn page_interval_4k_u32_enforces_32bit_addition_and_page_rounding_bounds() {
-    // نطاق فارغ (size == 0) لا يُنتج صفحة
-    assert_eq!(page_interval_4k_u32(0xFFFF_F800, 0, 0), Ok(None));
-
-    // آخر صفحة 4 KiB صالحة ضمن فضاء 32 بت ([0xFFFF_E000, 0xFFFF_F000)) تنجح
-    assert_eq!(
-        page_interval_4k_u32(0xFFFF_E000, 0x1000, 1),
-        Ok(Some(PageInterval {
-            page_start: 0xFFFF_E000,
-            page_end: 0xFFFF_F000,
-            index: 1,
-        }))
-    );
-
-    // فيضان التقريب لأعلى مضاعف 4 KiB ضمن u32: 0xFFFF_F800 + 0x100 = 0xFFFF_F900 -> 0x1_0000_0000
-    assert_eq!(
-        page_interval_4k_u32(0xFFFF_F800, 0x100, 2),
-        Err(PageIntervalError::VirtualAddressOverflow { index: 2 })
-    );
-
-    // أي نهاية في 0xFFFF_F001..=0xFFFF_FFFF تفيض عند التقريب لأعلى مضاعف 4 KiB في u32
-    assert_eq!(
-        page_interval_4k_u32(0xFFFF_F000, 1, 3),
-        Err(PageIntervalError::VirtualAddressOverflow { index: 3 })
-    );
-
-    // فيضان الجمع نفسه في u32
-    assert_eq!(
-        page_interval_4k_u32(u32::MAX - 0x0F, 0x20, 4),
         Err(PageIntervalError::VirtualAddressOverflow { index: 4 })
     );
 }
@@ -166,29 +133,4 @@ fn clear_on_drop_vec_clears_uncommitted_entries_while_preserving_capacity() {
     }
     assert_eq!(buf, vec![42, 99]);
     assert_eq!(buf.capacity(), initial_cap);
-}
-
-#[test]
-fn pe_alignment_and_size_of_headers_display_describe_microsoft_pe_rules() {
-    let align_msg = BinaryParseError::InvalidPeAlignment {
-        section_alignment: 0x1000,
-        file_alignment: 0x100,
-    }
-    .to_string();
-    assert!(align_msg.contains("512..=65536"), "unexpected: {align_msg}");
-    assert!(
-        align_msg.contains("SectionAlignment < 0x1000"),
-        "unexpected: {align_msg}"
-    );
-
-    let soh_msg = BinaryParseError::InvalidSizeOfHeaders {
-        size_of_headers: 0x2000,
-        min_headers: 0x100,
-        file_len: 0x3000,
-    }
-    .to_string();
-    assert!(
-        soh_msg.contains("SizeOfImage"),
-        "unexpected message: {soh_msg}"
-    );
 }

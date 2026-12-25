@@ -175,7 +175,7 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
 
 #[allow(clippy::too_many_arguments)]
 #[test]
-fn fuzz_differential_binary_covers_elf64_phdr_and_pe_section_table_oracles() {
+fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
     let make_elf = |phnum: u16, total_len: usize| -> Vec<u8> {
         let mut elf = vec![0u8; total_len];
         elf[0..4].copy_from_slice(b"\x7fELF");
@@ -298,40 +298,7 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_pe_section_table_oracles() {
     ));
     fuzz_differential_binary(&rwx_load);
 
-    // 5) PE/COFF بجدول مقاطع صالح (0 مقاطع ومقطعين مع OptionalHeader) وجدول مبتور
-    let make_pe = |num_sections: u16, opt_len: u16, total_len: usize| -> Vec<u8> {
-        let mut pe = vec![0u8; total_len];
-        pe[0..2].copy_from_slice(b"MZ");
-        pe[60..64].copy_from_slice(&80u32.to_le_bytes());
-        pe[80..84].copy_from_slice(b"PE\0\0");
-        pe[84..86].copy_from_slice(&0x8664u16.to_le_bytes());
-        pe[86..88].copy_from_slice(&num_sections.to_le_bytes());
-        pe[100..102].copy_from_slice(&opt_len.to_le_bytes());
-        pe
-    };
-
-    // headers_end = 80 + 4 + 20 + 112 = 216; 2 sections = 80 bytes -> 296 bytes
-    let valid_pe_sections = make_pe(2, 112, 296);
-    let coff = binary_vm::parse_pe_coff_header(&valid_pe_sections).unwrap();
-    assert_eq!(coff.section_table(&valid_pe_sections).unwrap().len(), 80);
-    fuzz_differential_binary(&valid_pe_sections);
-
-    // جدول مقاطع مبتور ببايت واحد
-    let truncated_pe_sections = &valid_pe_sections[..295];
-    assert_eq!(
-        coff.section_table(truncated_pe_sections),
-        Err(binary_vm::BinaryParseError::OutOfBounds)
-    );
-    fuzz_differential_binary(truncated_pe_sections);
-
-    // 0 مقاطع مع OptionalHeader مكتمل ومع OptionalHeader مبتور
-    let zero_sec_ok = make_pe(0, 112, 216);
-    let coff_zero = binary_vm::parse_pe_coff_header(&zero_sec_ok).unwrap();
-    assert_eq!(coff_zero.section_table(&zero_sec_ok), Ok(&[][..]));
-    fuzz_differential_binary(&zero_sec_ok);
-    fuzz_differential_binary(&zero_sec_ok[..200]);
-
-    // 6) ELF64 section_table: جدول مقاطع صالح، متداخل مع الترويسة (<64)، صغير المدخل (<64)، ومبتور
+    // 5) ELF64 section_table: جدول مقاطع صالح، متداخل مع الترويسة (<64)، صغير المدخل (<64)، ومبتور
     let mut elf_with_sections = make_elf(0, 256);
     elf_with_sections[40..48].copy_from_slice(&128u64.to_le_bytes()); // e_shoff = 128
     elf_with_sections[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize = 64
@@ -352,43 +319,6 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_pe_section_table_oracles() {
     }));
 
     fuzz_parse_binary(&elf_with_sections[..255]);
-
-    // 7) PE optional_header_format: PE32 (0x010B)، PE32+ (0x020B)، مبتور، و magic خاطئ
-    let mut pe32 = make_pe(0, 96, 200);
-    pe32[104..106].copy_from_slice(&binary_vm::PE32_OPTIONAL_MAGIC.to_le_bytes());
-    pe32[104 + 32..104 + 36].copy_from_slice(&0x1000u32.to_le_bytes());
-    pe32[104 + 36..104 + 40].copy_from_slice(&0x200u32.to_le_bytes());
-    pe32[104 + 56..104 + 60].copy_from_slice(&0x4000u32.to_le_bytes());
-    pe32[104 + 60..104 + 64].copy_from_slice(&200u32.to_le_bytes());
-    assert_eq!(
-        binary_vm::parse_pe_coff_header(&pe32)
-            .unwrap()
-            .optional_header_format(&pe32),
-        Ok(binary_vm::PeFormat::Pe32)
-    );
-    fuzz_parse_binary(&pe32);
-
-    let mut pe32_plus = make_pe(0, 112, 216);
-    pe32_plus[104..106].copy_from_slice(&binary_vm::PE32_PLUS_OPTIONAL_MAGIC.to_le_bytes());
-    pe32_plus[104 + 32..104 + 36].copy_from_slice(&0x1000u32.to_le_bytes());
-    pe32_plus[104 + 36..104 + 40].copy_from_slice(&0x200u32.to_le_bytes());
-    pe32_plus[104 + 56..104 + 60].copy_from_slice(&0x4000u32.to_le_bytes());
-    pe32_plus[104 + 60..104 + 64].copy_from_slice(&216u32.to_le_bytes());
-    assert_eq!(
-        binary_vm::parse_pe_coff_header(&pe32_plus)
-            .unwrap()
-            .optional_header_format(&pe32_plus),
-        Ok(binary_vm::PeFormat::Pe32Plus)
-    );
-    fuzz_parse_binary(&pe32_plus);
-
-    let mut pe32_short = make_pe(0, 95, 200);
-    pe32_short[104..106].copy_from_slice(&binary_vm::PE32_OPTIONAL_MAGIC.to_le_bytes());
-    fuzz_parse_binary(&pe32_short);
-
-    let mut pe_bad_magic = make_pe(0, 112, 216);
-    pe_bad_magic[104..106].copy_from_slice(&0x030Bu16.to_le_bytes());
-    fuzz_parse_binary(&pe_bad_magic);
 }
 
 #[test]
