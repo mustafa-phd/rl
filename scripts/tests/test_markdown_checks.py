@@ -5623,5 +5623,203 @@ class TestDeferredLevel0503AndLevel08RegressionGates(unittest.TestCase):
             self.assertEqual(ok_errors, [])
 
 
+class TestCrossLevelTopicOwnership(unittest.TestCase):
+    def test_registry_declares_basic_syntax_and_all_four_security_domains(self) -> None:
+        syntax_ids = {r.topic_id for r in verify_course.BASIC_SYNTAX_RETEACH_RULES}
+        self.assertIn("turbofish", syntax_ids)
+
+        domains = {r.domain for r in verify_course.CROSS_LEVEL_TOPIC_OWNERS}
+        self.assertEqual(
+            domains,
+            {"graphql", "supply_chain", "linux_isolation", "tokens_auth"},
+        )
+
+    def test_turbofish_heading_in_level_8_fails_with_file_line_and_owners(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l81 = root / "level-08-performance-profiling-simd" / "01-memory-layout-and-cache-locality.md"
+            l81.parent.mkdir(parents=True)
+            l81.write_text(
+                "# 8.1 Memory Layout\n\n"
+                "## مثال عملي\n\n"
+                "### ما هو Turbofish (`::<T>`)؟\n\n"
+                "نستخدم صياغة `::<T>` لتمرير النوع العام صراحةً عند استدعاء `size_of::<u64>()`.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l81])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md:5", errors[0])
+            self.assertIn("cross-level-topic-ownership lint", errors[0])
+            self.assertIn("Turbofish", errors[0])
+            self.assertIn("level-01-foundations/01-cargo-variables-and-types.md (L1.1)", errors[0])
+            self.assertIn("level-02-domain-and-abstractions/02-generics-and-trait-bounds.md (L2.2)", errors[0])
+
+    def test_turbofish_multiline_teaching_block_in_level_11_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l11 = root / "level-11-reverse-engineering-and-hardening" / "01-reverse-engineering-and-assembly.md"
+            l11.parent.mkdir(parents=True)
+            l11.write_text(
+                "# 11.1 Reverse Engineering\n\n"
+                "## مثال عملي\n\n"
+                "في Rust نستخدم عامل Turbofish (`::<T>`) لفك التباس `<` في موضع التعبير.\n"
+                "نكتب النوع العام صراحةً بين `::<` و`>` عندما لا يستطيع المترجم استنتاجه.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l11])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("level-11-reverse-engineering-and-hardening/01-reverse-engineering-and-assembly.md:5", errors[0])
+            self.assertIn("multi-line", errors[0])
+            self.assertIn("Turbofish", errors[0])
+
+    def test_turbofish_concise_one_line_reminder_and_concrete_api_heading_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l84 = root / "level-08-performance-profiling-simd" / "04-simd-vectorization-and-intrinsics.md"
+            l84.parent.mkdir(parents=True)
+            l84.write_text(
+                "# 8.4 SIMD\n\n"
+                "### لماذا يجب تقليم الشرائح قبل `as_chunks::<8>()`؟\n\n"
+                "*(تذكير سريع: صياغة `::<T>` تمرّر النوع العام صراحةً؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md)).*\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l84])
+            self.assertEqual(errors, [])
+
+    def test_duplicating_slsa_sigstore_in_level_9_4_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l94 = root / "level-09-networking-crypto-and-pqc" / "04-fuzzing-and-supply-chain-hardening.md"
+            l94.parent.mkdir(parents=True)
+            l94.write_text(
+                "# 9.4 Fuzzing & Supply Chain\n\n"
+                "## بناء سلسلة التوريد\n\n"
+                "توثّق شهادة `SLSA` مصدر البناء داخل بيئة `CI` معزولة.\n"
+                "يستخدم `Sigstore` مع `cosign` توقيعًا بلا مفاتيح طويلة الأمد عبر `Fulcio`.\n"
+                "يضغط `cargo-auditable` شجرة التبعيات بصيغة `SBOM` داخل الثنائي.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l94])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md:5", errors[0])
+            self.assertIn("supply_chain", errors[0])
+            self.assertIn(
+                "level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md (L11.5)",
+                errors[0],
+            )
+
+    def test_duplicating_seccomp_landlock_in_level_11_4_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l114 = root / "level-11-reverse-engineering-and-hardening" / "04-advanced-linux-internals-io-uring-and-isolation.md"
+            l114.parent.mkdir(parents=True)
+            l114.write_text(
+                "# 11.4 Advanced Linux Internals\n\n"
+                "### أساسيات `seccomp-bpf` و`Landlock`\n\n"
+                "تفاصيل مكررة عن تصفية استدعاءات النظام.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l114])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md:3", errors[0])
+            self.assertIn("linux_isolation", errors[0])
+            self.assertIn(
+                "level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md (L10.3)",
+                errors[0],
+            )
+
+    def test_duplicating_graphql_fragment_bombs_and_field_auth_in_level_5_1c_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l51c = root / "level-05-web-and-databases" / "01c-graphql-in-rust-and-security.md"
+            l51c.parent.mkdir(parents=True)
+            l51c.write_text(
+                "# 5.1c GraphQL\n\n"
+                "## تحصين الاستعلامات\n\n"
+                "### قنابل المقاطع (`Fragment Bombs`) وتفويض الحقول (`Field-Level Authorization`)\n\n"
+                "شرح مطوّل لهجمات التضخيم وتكديس الأسماء المستعارة.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l51c])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("level-05-web-and-databases/01c-graphql-in-rust-and-security.md:5", errors[0])
+            self.assertIn("graphql", errors[0])
+            self.assertIn(
+                "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md (L6.5c)",
+                errors[0],
+            )
+
+    def test_duplicating_pae_wire_framing_in_non_owner_lesson_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l62 = root / "level-06-web-and-application-security" / "02-authorization-and-access-control.md"
+            l62.parent.mkdir(parents=True)
+            l62.write_text(
+                "# 6.2 Authorization\n\n"
+                "### لماذا تأطير `PAE` (`Pre-Authentication Encoding`) إلزامي؟\n\n"
+                "شرح تشريح `PASETO v4.public` بالتفصيل.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(root, errors, lesson_files=[l62])
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("tokens_auth", errors[0])
+            self.assertIn(
+                "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md (L9.2b)",
+                errors[0],
+            )
+
+    def test_valid_bridge_links_owasp_index_table_and_canonical_owners_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            l67 = root / "level-06-web-and-application-security" / "07-owasp-2020-2026-matrix-and-rust-defenses.md"
+            l67.parent.mkdir(parents=True)
+            l67.write_text(
+                "# 6.7 OWASP Matrix\n\n"
+                "## مصفوفة سلسلة التوريد\n\n"
+                "| البند | الأداة | الدرس المرجعي |\n"
+                "| --- | --- | --- |\n"
+                "| Build hygiene | `cargo-deny`, `cargo-audit`, `cargo-vet` | [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) |\n"
+                "| Post-build attestation | `SBOM`, `SLSA`, `Sigstore`, `cargo-auditable` | [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) |\n\n"
+                "- راجع `SLSA` و`SBOM` و`Sigstore` بالتفصيل في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).\n",
+                encoding="utf-8",
+            )
+            l115 = root / "level-11-reverse-engineering-and-hardening" / "05-supply-chain-sbom-slsa-and-observability.md"
+            l115.parent.mkdir(parents=True)
+            l115.write_text(
+                "# 11.5 SBOM & SLSA\n\n"
+                "## 1. قوائم المكونات البرمجية (`SBOM`) وتضمينها بـ `cargo-auditable`\n\n"
+                "## 2. مستويات `SLSA v1.2` والتوقيع عبر `Sigstore`\n\n"
+                "يضغط `cargo-auditable` التبعيات بصيغة `CycloneDX`/`SPDX` ويوقّع `cosign` ظرف `DSSE`.\n",
+                encoding="utf-8",
+            )
+            l11 = root / "level-01-foundations" / "01-cargo-variables-and-types.md"
+            l11.parent.mkdir(parents=True)
+            l11.write_text(
+                "# 1.1 Foundations\n\n"
+                "### عامل Turbofish (`::<T>`)\n\n"
+                "في Rust نستخدم Turbofish لتمرير النوع العام صراحةً.\n"
+                "مثال ذلك `size_of::<u64>()`.\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            verify_course.verify_cross_level_topic_ownership(
+                root, errors, lesson_files=[l67, l115, l11]
+            )
+            self.assertEqual(errors, [])
+
+    def test_real_repository_passes_cross_level_topic_ownership(self) -> None:
+        repo_root = SCRIPTS_DIR.parent
+        errors: list[str] = []
+        verify_course.verify_cross_level_topic_ownership(repo_root, errors)
+        self.assertEqual(errors, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -600,6 +600,223 @@ TOOLCHAIN_POLICY_PROSE_RULES: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 
+@dataclasses.dataclass(frozen=True)
+class BasicSyntaxReteachRule:
+    """Declarative rule forbidding dedicated re-teaching of early-level basic syntax in late levels."""
+
+    topic_id: str
+    display_name: str
+    canonical_owners: Tuple[str, ...]
+    owner_labels: Tuple[str, ...]
+    heading_pattern: re.Pattern[str]
+    teaching_prose_pattern: re.Pattern[str]
+    min_enforced_level: int = 5
+    multiline_teaching_min_lines: int = 2
+    legacy_heading_exemptions: Tuple[Tuple[str, str], ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class CrossLevelTopicOwnershipRule:
+    """Declarative single-owner boundary rule for overlapping security domains across Levels 5–12."""
+
+    topic_id: str
+    domain: str
+    display_name: str
+    canonical_owners: Tuple[str, ...]
+    owner_labels: Tuple[str, ...]
+    heading_pattern: re.Pattern[str]
+    prose_signal_pattern: re.Pattern[str]
+    min_enforced_level: int = 5
+    max_non_owner_section_signal_lines: int = 3
+    allowed_bridge_files: Tuple[str, ...] = ()
+    allowed_heading_substrings: Tuple[Tuple[str, str], ...] = ()
+
+
+BASIC_SYNTAX_RETEACH_RULES: Tuple[BasicSyntaxReteachRule, ...] = (
+    BasicSyntaxReteachRule(
+        topic_id="turbofish",
+        display_name="Turbofish (`::<T>`)",
+        canonical_owners=(
+            "level-01-foundations/01-cargo-variables-and-types.md",
+            "level-02-domain-and-abstractions/02-generics-and-trait-bounds.md",
+        ),
+        owner_labels=("L1.1", "L2.2"),
+        heading_pattern=re.compile(
+            r"\bturbofish\b|(?:عامل|صياغة|syntax|operator)\s+`?::<[A-Za-z_][^>]*>`?|::<[T_]>",
+            re.I,
+        ),
+        teaching_prose_pattern=re.compile(
+            r"\bturbofish\b|(?:عامل|صياغة)\s+(?:الـ\s*)?`?::<[T_A-Za-z][^>]*>`?",
+            re.I,
+        ),
+        min_enforced_level=5,
+        multiline_teaching_min_lines=2,
+        # Frozen single pre-existing combined refresher heading in L6.5 outside Phase 2's file scope.
+        legacy_heading_exemptions=(
+            (
+                "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
+                "مراجعة سريعة لصياغة Rust",
+            ),
+        ),
+    ),
+)
+
+
+CROSS_LEVEL_TOPIC_OWNERS: Tuple[CrossLevelTopicOwnershipRule, ...] = (
+    # 1. GraphQL: server architecture & DataLoader (L5.1c) vs offensive security & field auth (L6.5c)
+    CrossLevelTopicOwnershipRule(
+        topic_id="graphql_server_architecture",
+        domain="graphql",
+        display_name="GraphQL server architecture & DataLoader",
+        canonical_owners=("level-05-web-and-databases/01c-graphql-in-rust-and-security.md",),
+        owner_labels=("L5.1c",),
+        heading_pattern=re.compile(
+            r"\b(?:DataLoader|async-graphql)\b|(?:خادم|مخطط)\s+`?GraphQL`?",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:DataLoader|async-graphql|BatchLoader)\b|مشكلة\s+`?N\+1`?",
+            re.I,
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="graphql_offensive_security",
+        domain="graphql",
+        display_name="GraphQL fragment bombs, depth/complexity/alias abuse & field-level authorization",
+        canonical_owners=(
+            "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md",
+        ),
+        owner_labels=("L6.5c",),
+        heading_pattern=re.compile(
+            r"(?:Fragment\s*Bomb|Alias\s*Abuse|Field[- ]Level\s*Auth|قنابل\s+المقاطع|إساءة\s+الأسماء\s+المستعارة|تفويض\s+الحقول)",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"(?:Fragment\s*Bomb|Alias\s*Abuse|Field[- ]Level\s*Authorization|IntrospectionPolicy|FieldSuggestionPolicy|max_expanded_nodes|قنابل\s+المقاطع|تكديس\s+الأسماء\s+المستعارة|تفويض\s+الحقول)",
+            re.I,
+        ),
+    ),
+    # 2. Supply Chain / SBOM / SLSA: build-time hygiene (L9.4) vs post-build attestation (L11.5); L6.7 index rows only
+    CrossLevelTopicOwnershipRule(
+        topic_id="supply_chain_build_hygiene",
+        domain="supply_chain",
+        display_name="Supply-chain build-time hygiene (`cargo-deny`/`cargo-audit`/`cargo-vet`/`cargo-fuzz`)",
+        canonical_owners=(
+            "level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md",
+        ),
+        owner_labels=("L9.4",),
+        heading_pattern=re.compile(
+            r"\b(?:cargo-deny|cargo-audit|cargo-vet|cargo-fuzz|deny\.toml)\b",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:cargo-deny|cargo-vet|deny\.toml|supply-chain/audits\.toml|cargo-fuzz)\b",
+            re.I,
+        ),
+        allowed_bridge_files=(
+            "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md",
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="supply_chain_post_build_attestation",
+        domain="supply_chain",
+        display_name="Post-build supply-chain attestation (`SBOM`/`SLSA`/`Sigstore`/`cargo-auditable`)",
+        canonical_owners=(
+            "level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md",
+        ),
+        owner_labels=("L11.5",),
+        heading_pattern=re.compile(
+            r"\b(?:SBOM|SLSA|Sigstore|cosign|cargo-auditable|CycloneDX|SPDX)\b",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:SBOM|SLSA|Sigstore|cosign|cargo-auditable|CycloneDX|SPDX|Rekor|Fulcio|DSSE)\b",
+            re.I,
+        ),
+        allowed_bridge_files=(
+            "level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md",
+        ),
+    ),
+    # 3. Linux Isolation: seccomp-bpf & Landlock (L10.3) vs io_uring, Namespaces & Cgroups v2 (L11.4)
+    CrossLevelTopicOwnershipRule(
+        topic_id="linux_isolation_syscall_sandboxing",
+        domain="linux_isolation",
+        display_name="Linux syscall & filesystem sandboxing (`seccomp-bpf` & `Landlock`)",
+        canonical_owners=("level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md",),
+        owner_labels=("L10.3",),
+        heading_pattern=re.compile(r"\b(?:seccomp(?:-bpf)?|Landlock)\b", re.I),
+        prose_signal_pattern=re.compile(
+            r"\b(?:seccomp(?:-bpf)?|Landlock|SECCOMP_RET_|LANDLOCK_ACCESS_FS)\b",
+            re.I,
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="linux_isolation_containers_io_uring",
+        domain="linux_isolation",
+        display_name="Linux container isolation & async I/O (`io_uring`, `Namespaces`, `Cgroups v2`)",
+        canonical_owners=(
+            "level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md",
+        ),
+        owner_labels=("L11.4",),
+        heading_pattern=re.compile(r"\b(?:io_uring|Cgroups?\s*v2|Namespaces)\b", re.I),
+        prose_signal_pattern=re.compile(
+            r"\b(?:io_uring|tokio-uring|Cgroups?\s*v2|pivot_root|unshare|CLONE_NEW)\b",
+            re.I,
+        ),
+    ),
+    # 4. Tokens & Auth: web flows & JWKS (L5.3) vs web ATO matrix (L6.1) vs wire crypto & PAE (L9.2b)
+    CrossLevelTopicOwnershipRule(
+        topic_id="auth_web_flows_jwks",
+        domain="tokens_auth",
+        display_name="Web auth flows & dynamic `JWKS` rotation",
+        canonical_owners=("level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md",),
+        owner_labels=("L5.3",),
+        heading_pattern=re.compile(
+            r"\b(?:JWKS|OAuth\s*2\.0\s+مع\s+PKCE|OpenID\s+Connect)\b",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:JWKS|Single-Flight|Cancel-Safety|Pre-Lookup\s+Gate)\b",
+            re.I,
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="auth_web_ato_matrix",
+        domain="tokens_auth",
+        display_name="Web authentication ATO attack/defense matrix",
+        canonical_owners=(
+            "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
+        ),
+        owner_labels=("L6.1",),
+        heading_pattern=re.compile(
+            r"(?:المصفوفة\s+القياسية\s+لهجمات\s+`?JWT`?|ATO\s+Matrix|Account\s+Takeover\s+Matrix)",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:Credential\s+Stuffing|Account\s+Takeover|Session\s+Fixation|Password\s+Spraying)\b",
+            re.I,
+        ),
+    ),
+    CrossLevelTopicOwnershipRule(
+        topic_id="auth_wire_crypto_pae",
+        domain="tokens_auth",
+        display_name="Cryptographic token wire framing & `PAE` encoding",
+        canonical_owners=(
+            "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md",
+        ),
+        owner_labels=("L9.2b",),
+        heading_pattern=re.compile(
+            r"(?:\bPAE\b.*(?:Pre-Authentication|إلزامي|تصادم)|(?:تشريح|البنية\s+السلكية).*\b(?:JOSE|PASETO)\b)",
+            re.I,
+        ),
+        prose_signal_pattern=re.compile(
+            r"\b(?:Pre-Authentication\s+Encoding|PASETO\s+v4\.(?:local|public)|v4\.public\.|v4\.local\.)\b",
+            re.I,
+        ),
+    ),
+)
+
+
 
 @dataclasses.dataclass
 class CodeBlock:
