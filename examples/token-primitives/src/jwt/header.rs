@@ -176,7 +176,7 @@ impl<'de> serde::de::Visitor<'de> for BorrowedCritVisitor {
             #[serde(borrow, deserialize_with = "deserialize_borrowed_str")] Cow<'a, str>,
         );
 
-        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(16));
         while let Some(elem) = seq.next_element::<BorrowedElem<'de>>()? {
             out.push(elem.0);
         }
@@ -384,4 +384,85 @@ pub fn decode_jwt_header(header_b64: &str) -> Result<JwtHeader, JwtError> {
     let header_bytes =
         base64url_decode_into(header_b64, header_buf).map_err(|_| JwtError::InvalidBase64Url)?;
     serde_json::from_slice(header_bytes).map_err(|_| JwtError::InvalidJson)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::de::{self, SeqAccess, Visitor};
+
+    struct LyingSizeHintSeq<'a> {
+        items: std::slice::Iter<'a, &'a str>,
+        hint: Option<usize>,
+    }
+
+    impl<'de> SeqAccess<'de> for LyingSizeHintSeq<'de> {
+        type Error = de::value::Error;
+
+        fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+        where
+            T: de::DeserializeSeed<'de>,
+        {
+            match self.items.next() {
+                Some(s) => seed
+                    .deserialize(de::value::BorrowedStrDeserializer::<Self::Error>::new(s))
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+            self.hint
+        }
+    }
+
+    #[test]
+    fn borrowed_crit_visitor_caps_malicious_size_hint_without_oom() {
+        let items = ["exp", "b64"];
+        let seq = LyingSizeHintSeq {
+            items: items.iter(),
+            hint: Some(usize::MAX),
+        };
+        let parsed = BorrowedCritVisitor
+            .visit_seq(seq)
+            .expect("visit_seq must ignore malicious usize::MAX size_hint");
+        assert_eq!(parsed, vec![Cow::Borrowed("exp"), Cow::Borrowed("b64")]);
+        assert!(
+            parsed.capacity() <= 16,
+            "initial preallocation must be capped at 16, got {}",
+            parsed.capacity()
+        );
+    }
+
+    #[test]
+    fn borrowed_crit_visitor_parses_more_than_16_entries_dynamically() {
+        let items: [&str; 24] = [
+            "c00", "c01", "c02", "c03", "c04", "c05", "c06", "c07", "c08", "c09", "c10", "c11",
+            "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c21", "c22", "c23",
+        ];
+        let seq = LyingSizeHintSeq {
+            items: items.iter(),
+            hint: Some(usize::MAX),
+        };
+        let parsed = BorrowedCritVisitor
+            .visit_seq(seq)
+            .expect("visit_seq must grow dynamically past 16 entries");
+        assert_eq!(parsed.len(), 24);
+        for (actual, expected) in parsed.iter().zip(items.iter()) {
+            assert_eq!(actual.as_ref(), *expected);
+        }
+
+        let crit_json: String = items
+            .iter()
+            .map(|s| format!("\"{s}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let header_json = format!(r#"{{"alg":"HS256","crit":[{crit_json}]}}"#);
+        let header: JwtHeaderRef<'_> = serde_json::from_str(&header_json)
+            .expect("JwtHeaderRef must deserialize >16 crit entries");
+        let crit = header.crit.expect("crit field must be present");
+        assert_eq!(crit.len(), 24);
+        assert_eq!(crit[0].as_ref(), "c00");
+        assert_eq!(crit[23].as_ref(), "c23");
+    }
 }

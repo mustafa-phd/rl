@@ -216,3 +216,26 @@ fn fuzz_ml_kem_768_decapsulate_covers_valid_mutated_and_arbitrary_1088_byte_ciph
     full.extend((0..pqc::ML_KEM_768_CIPHERTEXT_LEN).map(|i| (i & 0xFF) as u8));
     fuzz_ml_kem_768_decapsulate(&full);
 }
+
+#[test]
+fn fuzz_hmac_framing_covers_domain_hmac_verifier_oracle_and_rejections() {
+    // تغطية جميع النطاقات الثابتة الأربعة في DomainHmacVerifier (بما في ذلك النطاق الفارغ)
+    // مع التحقق من تطابق compute_tag مع Hmac<Sha256> ورفض العبث والأطوال الخاطئة والنطاق المخالف.
+    for domain_sel in 0u8..4u8 {
+        let mut case = Vec::new();
+        case.push(32); // key len
+        case.extend_from_slice(&[0x3Cu8; 32]);
+        case.push(5); // fixed_prefix len
+        case.extend_from_slice(b"hdr-1");
+        case.push(2); // part_count
+        case.push(5);
+        case.extend_from_slice(b"alpha");
+        case.push(4);
+        case.extend_from_slice(b"beta");
+        case.extend_from_slice(&[0xA5u8; 32]); // verifier_key
+        case.push(domain_sel); // domain_idx
+        case.push(domain_sel * 7); // flip_pos
+        case.push(0x80); // flip_mask
+        fuzz_hmac_framing(&case);
+    }
+}

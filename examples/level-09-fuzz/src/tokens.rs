@@ -874,6 +874,170 @@ fn fuzz_tokens_with_scratch(
         }
     }
 
+    // 5) تمرين واجهات التوقيع sign_jws_hs256 و sign_jwt_hs256 و sign_jws_compact
+    // مع دورة تحقق كاملة عبر verify_jws_hs256 / verify_jws_hs256_with_typ وفحص رفض kid و typ غير الصالحين.
+    let mut u_sign = Unstructured::new(data);
+    if u_sign.len() >= 40
+        && let (
+            Ok(sign_key_bytes),
+            Ok(kid_sel),
+            Ok(typ_sel),
+            Ok(has_nbf),
+            Ok(has_jti),
+            Ok(iat_offset),
+            Ok(raw_lifetime),
+        ) = (
+            u_sign.arbitrary::<[u8; 32]>(),
+            u_sign.arbitrary::<u8>(),
+            u_sign.arbitrary::<u8>(),
+            u_sign.arbitrary::<bool>(),
+            u_sign.arbitrary::<bool>(),
+            u_sign.arbitrary::<u8>(),
+            u_sign.arbitrary::<u16>(),
+        )
+    {
+        let sign_key = tokens::Hs256Key::new(sign_key_bytes);
+        let sub = take_bounded_string(&mut u_sign, 32).unwrap_or_default();
+        let jti = if has_jti {
+            Some(take_bounded_string(&mut u_sign, 24).unwrap_or_default())
+        } else {
+            None
+        };
+        let fuzzed_kid = take_bounded_string(&mut u_sign, 32).unwrap_or_default();
+        let fuzzed_typ = take_bounded_string(&mut u_sign, 24).unwrap_or_default();
+
+        let kid_str: &str = match kid_sel % 5 {
+            0 => PINNED_KID,
+            1 => "key-v2_01",
+            2 => "../../etc/passwd",
+            3 => "",
+            _ => &fuzzed_kid,
+        };
+        let opt_kid: Option<&str> = match kid_sel % 6 {
+            0 => None,
+            _ => Some(kid_str),
+        };
+        let opt_typ: Option<&str> = match typ_sel % 6 {
+            0 => None,
+            1 => Some("JWT"),
+            2 => Some("at+jwt"),
+            3 => Some("application/at+jwt"),
+            4 => Some("bad/typ/extra"),
+            _ => Some(&fuzzed_typ),
+        };
+
+        let base_now = 1_750_000_100u64;
+        let iat = base_now.saturating_sub(u64::from(iat_offset % 60));
+        let exp = base_now.saturating_add(u64::from(raw_lifetime % 3_500) + 1);
+        let nbf = has_nbf.then_some(base_now.saturating_sub(u64::from(iat_offset % 30)));
+        let claims = tokens::JwtClaims {
+            sub,
+            iss: policy.expected_iss.to_string(),
+            aud: tokens::JwtAudience::Single(policy.expected_aud.to_string()),
+            iat: Some(iat),
+            exp,
+            nbf,
+            jti,
+        };
+
+        // 5a) tokens::sign_jws_hs256 (يثبّت typ = "JWT" ويتطلب kid آمنًا)
+        let kid_str_valid = token_primitives::validate_safe_kid(kid_str).is_ok();
+        let sign_jws_res = tokens::sign_jws_hs256(&sign_key, kid_str, &claims);
+        if kid_str_valid {
+            let signed = sign_jws_res.expect("sign_jws_hs256 must succeed for valid kid");
+            let jwt_policy = tokens::JwtValidationPolicy::strict(
+                policy.expected_iss,
+                policy.expected_aud,
+                Some("JWT"),
+                base_now,
+                30,
+                Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+            )
+            .with_pinned_kid(kid_str);
+            let verified_default =
+                tokens::verify_jws_hs256(signed.as_str(), &sign_key, &jwt_policy)
+                    .expect("verify_jws_hs256 must accept sign_jws_hs256 token");
+            assert_eq!(verified_default, claims);
+            let verified_with_typ = tokens::verify_jws_hs256_with_typ(
+                signed.as_str(),
+                &sign_key,
+                &jwt_policy,
+                Some("JWT"),
+            )
+            .expect("verify_jws_hs256_with_typ must accept sign_jws_hs256 token");
+            assert_eq!(verified_with_typ, claims);
+        } else {
+            assert_eq!(
+                sign_jws_res.unwrap_err(),
+                tokens::TokenError::Jwt(tokens::JwtError::UnsafeKid)
+            );
+        }
+
+        // 5b) tokens::sign_jwt_hs256 + token_primitives::sign_jws_compact
+        let opt_kid_valid = opt_kid.is_none_or(|k| token_primitives::validate_safe_kid(k).is_ok());
+        let opt_typ_valid =
+            opt_typ.is_none_or(|t| token_primitives::jwt::normalize_jwt_typ(t).is_some());
+        let sign_jwt_res = tokens::sign_jwt_hs256(&sign_key, opt_kid, opt_typ, &claims);
+        if !opt_kid_valid {
+            assert_eq!(sign_jwt_res.unwrap_err(), tokens::JwtError::UnsafeKid);
+        } else if !opt_typ_valid {
+            assert!(matches!(
+                sign_jwt_res.unwrap_err(),
+                tokens::JwtError::InvalidTokenType { .. }
+            ));
+        } else {
+            let signed_jwt =
+                sign_jwt_res.expect("sign_jwt_hs256 must succeed for valid kid and typ");
+            let mut roundtrip_policy = tokens::JwtValidationPolicy::strict(
+                policy.expected_iss,
+                policy.expected_aud,
+                opt_typ,
+                base_now,
+                30,
+                Some(tokens::DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+            );
+            if let Some(k) = opt_kid {
+                roundtrip_policy = roundtrip_policy.with_pinned_kid(k);
+            }
+            let verified_jwt =
+                tokens::verify_jws_hs256(signed_jwt.as_str(), &sign_key, &roundtrip_policy)
+                    .expect("verify_jws_hs256 must accept sign_jwt_hs256 token");
+            assert_eq!(verified_jwt, claims);
+            let verified_jwt_typ = tokens::verify_jws_hs256_with_typ(
+                signed_jwt.as_str(),
+                &sign_key,
+                &roundtrip_policy,
+                opt_typ,
+            )
+            .expect("verify_jws_hs256_with_typ must accept sign_jwt_hs256 token");
+            assert_eq!(verified_jwt_typ, claims);
+
+            let mut safe_header = tokens::SafeJwtHeader::hs256();
+            if let Some(k) = opt_kid {
+                safe_header = safe_header
+                    .with_kid(k)
+                    .expect("validated kid must be accepted by SafeJwtHeader::with_kid");
+            }
+            if let Some(t) = opt_typ {
+                safe_header = safe_header
+                    .with_typ(t)
+                    .expect("validated typ must be accepted by SafeJwtHeader::with_typ");
+            }
+            let compact =
+                token_primitives::sign_jws_compact::<32, _, _>(&safe_header, &claims, |input| {
+                    let mut tag = [0u8; 32];
+                    tag.copy_from_slice(tokens::compute_hs256_mac(&sign_key, input).as_slice());
+                    tag
+                })
+                .expect("sign_jws_compact must succeed for SafeJwtHeader");
+            assert_eq!(compact.as_str(), signed_jwt.as_str());
+            let verified_compact =
+                tokens::verify_jws_hs256(compact.as_str(), &sign_key, &roundtrip_policy)
+                    .expect("verify_jws_hs256 must accept sign_jws_compact token");
+            assert_eq!(verified_compact, claims);
+        }
+    }
+
     structured_jws_outcome
 }
 

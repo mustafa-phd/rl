@@ -749,3 +749,31 @@ fn fuzz_tokens_accepts_mixed_case_https_urls_and_covers_ed25519_and_paseto_edges
         fuzz_tokens(&non_empty);
     }
 }
+
+#[test]
+fn fuzz_tokens_covers_jws_signing_apis_roundtrip_and_invalid_kid_typ_errors() {
+    // تغطية sign_jws_hs256 و sign_jwt_hs256 و sign_jws_compact عبر كل توليفات
+    // kid (غائب، صالح، ومخالف) و typ (غائب، JWT، at+jwt، application/at+jwt، ومخالف).
+    for kid_sel in 0u8..6u8 {
+        for typ_sel in 0u8..6u8 {
+            let mut seed = vec![0x42u8; 32]; // sign_key_bytes
+            seed.push(kid_sel);
+            seed.push(typ_sel);
+            seed.push(u8::from(kid_sel % 2 == 0)); // has_nbf
+            seed.push(u8::from(typ_sel % 2 == 0)); // has_jti
+            seed.push(15); // iat_offset
+            seed.extend_from_slice(&600u16.to_le_bytes()); // raw_lifetime
+            seed.push(6); // sub len
+            seed.extend_from_slice(b"sub-01");
+            if typ_sel % 2 == 0 {
+                seed.push(6); // jti len
+                seed.extend_from_slice(b"jti-01");
+            }
+            seed.push(7); // fuzzed_kid len
+            seed.extend_from_slice(b"kid_ok1");
+            seed.push(6); // fuzzed_typ len
+            seed.extend_from_slice(b"at+jwt");
+            fuzz_tokens(&seed);
+        }
+    }
+}
