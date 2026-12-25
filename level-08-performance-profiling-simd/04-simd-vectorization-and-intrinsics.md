@@ -172,7 +172,7 @@ if let Some(tok) = avx2_ops::Avx2Token::summon() {
 }
 ```
 
-الآن نربط النواة بالمسار القياسي الاحتياطي داخل بوابة التوجيه المرفوع `add_slices_i32_simd`. تفحص البوابة العتاد مرةً واحدة قبل معالجة الشريحة، وتُقلّم الشرائح الثلاث إلى `n`، وتضمن تطابق سلوك الفيضان عبر `wrapping_add` حتى على شرائح فرعية غير محاذية (`&a[1..]`). تجد التوأم الكامل لمعمارية `aarch64` (`NeonToken` + `add_slices_i32_neon`) في [`examples/level-08-performance/src/simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs):
+نربط النواة الآن بالمسار القياسي داخل `add_slices_i32_simd`؛ تفحص البوابة العتاد مرةً واحدة وتُقلّم الشرائح إلى `n` مع تطابق `wrapping_add` حتى على `&a[1..]`. وتجد توأم `aarch64` بين `NeonToken` في [`examples/level-08-performance/src/simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و `add_slices_i32_neon` في [`examples/level-08-performance/src/lib.rs:L485`](../examples/level-08-performance/src/lib.rs):
 
 ```rust
 fn add_slices_i32_scalar(a: &[i32], b: &[i32], out: &mut [i32]) {

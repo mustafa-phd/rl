@@ -593,15 +593,19 @@ println!("http_colon_ok");
 
 بعد إتقان خط أنابيب المرحلتين والأقنعة البتّية، يجمع هذا الملحق التحصين الأمني لمدخلات UTF-8 و XML غير الموثوقة ومعمارية المرحلة 2 الإنتاجية في `simdjson`.
 
-### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي (`Keiser & Lemire 3-LUT`)
+### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
-قناع الاستمرار `(b as i8) < -64` في `gigatoken` يفترض أن المدخل **UTF-8 صالح مسبقًا**. لو وصل بايت مشوّه مثل `0x80` بعد رقم ASCII (`b"42\x80"`) فإن `!cont_mask` سيلصقه داخل الرقم، كما تفتح ترميزات **Overlong** ثغرات تجاوز مرشّحات أو خرق ثوابت `&str`.
+قناع الاستمرار `(b as i8) < -64` في `gigatoken` يفترض أن المدخل **UTF-8 صالح مسبقًا**. أي بايت استمرار يتيم مثل `0x80` بعد رقم ASCII (`b"42\x80"`) سيلتصق داخل الرقم، كما تفتح **الترميزات مفرطة الطول (`Overlong`)** — تمثيل حرف قصير ببايتات أكثر من اللازم مثل `C0 80` للصفر — أو **بدائل UTF-16 (`Surrogates`)** في النطاق `U+D800..=U+DFFF` ثغرات تجاوز مرشّحات أو خرق ثوابت `&str`.
 
-لتحويل هذا الشرط إلى عقد يفرضه المترجم، يكشف [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) رمز إثبات مختومًا **`#[repr(transparent)] pub struct ValidatedUtf8<'a>(&'a [u8])`** لا يُبنى إلا عبر `validate_utf8_simd_checked` أو `ValidatedUtf8::from`. وبذلك ترفض دوال `tokenize_*` شرائح `&[u8]` الخام وقت الترجمة.
+لتحويل صلاحية UTF-8 إلى عقد يفرضه المترجم، يقدّم [`utf8.rs`](../examples/level-08-performance/src/utf8.rs) رمز إثبات صفري الكلفة **`#[repr(transparent)] pub struct ValidatedUtf8<'a>(&'a [u8])`** حقله الداخلي خاص؛ لا يُبنى إلا عبر `validate_utf8_simd_checked` أو `ValidatedUtf8::from`، فترفض دوال `tokenize_*` الشرائح الخام وقت الترجمة.
 
-تحلّ خوارزمية **Keiser & Lemire** (في `simdjson` و `simdutf`) التحقق بأقل من تعليمة واحدة للبايت عبر **مسار سريع لـ ASCII** يدمج متجهَين من 32 بايت (`_mm256_or_si256`) لتجاوز كتل 64 بايت ASCII بفحص `movemask == 0` واحد.
+تعتمد خوارزمية **Keiser & Lemire** (في `simdjson` و `simdutf`) على أربع مراحل مترابطة تحقق أقل من تعليمة واحدة لكل بايت:
 
-وعند ظهور بايت غير ASCII، تكشف ثلاثة جداول بحث 16-بايت (`BYTE_1_HIGH`, `BYTE_1_LOW`, `BYTE_2_HIGH`) دفعةً واحدة `Overlong` و `Surrogates` (`U+D800..=U+DFFF`) و `> U+10FFFF` و `TOO_SHORT`/`TOO_LONG`، مع `must23` لبايتات الاستمرار للرموز 3 و 4 بايت:
+- **المسار السريع لكتل 64 بايت عبر الدمج البتّي `OR` (`AVX2` و `NEON`):** في معظم نصوص الويب و JSON تكون البايتات ASCII نقية (`< 0x80`، أي البت الأعلى `0x80` صفري). يقطّع كل من `validate_utf8_avx2` و `validate_utf8_neon` المدخل بـ `input.as_chunks::<64>()` ويحمّله عبر `simd_ops::load_u8x64` دون إضافة أي كتلة `unsafe` في `utf8.rs`.
+- **فرع ASCII واحد لكل 64 بايت:** على **AVX2** يُدمَج المتجهان `(v0, v1)` عبر `_mm256_or_si256(v0, v1)` ثم يُفحَص `_mm256_movemask_epi8(...) == 0` مرةً واحدة؛ وعلى **NEON** تُدمَج المتجهات الأربعة `(v0, v1, v2, v3)` زوجيًا بـ `vorrq_u8` ثم يكفي اختزال أفقي واحد عبر `vmaxvq_u8(or_all) < 0x80`. وعند نجاح الفحص نُدمج `prev_incomplete` في `error` لكشف أي تسلسل مبتور من الكتلة السابقة ثم نحدّث `prev_input` إلى آخر متجه (`v1` أو `v3`).
+- **مسار 3-LUT المتسلسل عند وجود بايت غير ASCII:** إذا أضاء البت الأعلى في أي بايت من الكتلة، يمرّر المحقق المتجهات الفرعية بالترتيب (`v0` ثم `v1` في `AVX2`، و `v0..v3` في `NEON`) إلى دالة خطوة واحدة تطبّق ثلاثة جداول بحث 16-بايت (`BYTE_1_HIGH` و `BYTE_1_LOW` و `BYTE_2_HIGH`) وتقاطعها بـ `&` ثم تجري `XOR` مع `must23` للتحقق من بايتات الاستمرار للرموز ذات 3 و 4 بايت، فتبقى `prev_input` و `prev_incomplete` و `error` دقيقة عبر حدود 16 و 32 و 64 بايت.
+
+يوضّح المقتطف التالي نواة الجداول الثلاثة (`3-LUT`) بصفر `unsafe` وكيف ترفض كل الفئات غير الصالحة دفعةً واحدة:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -651,7 +655,23 @@ println!("keiser_lemire_3lut_utf8_ok");
 // keiser_lemire_3lut_utf8_ok
 ```
 
-- **التطبيق الكامل بمسارَي `AVX2` و `ARM64 NEON`:** تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لرموز القدرات وبدائيات التحميل المطبّعة (`&[u8; 64]`/`&[u8; 32]`/`&[u8; 16]`) فتبقى كل دوال `classify_64` خاليةً من `unsafe`.
+- **تسليم الذيل المشترك (`Utf8State::finish_from_tail`):** بدل تكرار شيفرة نهاية الكتلة بين `AVX2` و `NEON`، يستدعي المساران دالة واحدة `Utf8State::finish_from_tail(chunks.last().map(|c| c.as_slice()), remainder)` تنسخ آخر 3 بايتات من آخر كتلة 64 بايت إلى `prev3`/`prev2`/`prev1` (لإكمال أي رمز مقسوم عبر الحد 64) ثم تفحص الباقي عبر `check_block_portable`.
+- **المسار المحمول السريع بـ SWAR (8 بايت لكل كلمة `u64`):** بدل فحص ASCII بايتًا فبايت، تقسّم `Utf8State::check_block_portable` الكتلة عبر `block.as_chunks::<8>()` وتختبر 8 بايتات دفعةً واحدة بالقناع `0x8080_8080_8080_8080` قبل فحص الذيل الأقصر من 8 بايت:
+
+```rust
+fn is_ascii_swar(block: &[u8]) -> bool {
+    let (words, tail) = block.as_chunks::<8>();
+    words.iter().all(|w| (u64::from_ne_bytes(*w) & 0x8080_8080_8080_8080) == 0)
+        && tail.iter().all(|&b| b < 0x80)
+}
+
+assert!(is_ascii_swar(b"GET /health HTTP/1.1\r\n"));
+assert!(!is_ascii_swar("ASCII ثم عربي".as_bytes()));
+println!("swar_ascii_ok");
+// swar_ascii_ok
+```
+
+تشترك الماسحات الأربعة (`scanner.rs`، `gigatoken.rs`، `utf8.rs`، `simdxml.rs`) في [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) لرموز القدرات وبدائية `load_u8x64` المطبّعة (`&[u8; 64]`) فتبقى كل نوى المعالجة خاليةً من `unsafe`.
 
 ### 2. تحصين `simdxml` ضد `XXE` / `Billion-Laughs` والإنهاء المغلق على الفشل (`Fail-Closed EOF`)
 

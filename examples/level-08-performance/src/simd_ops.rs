@@ -379,7 +379,7 @@ mod arch_x86_64 {
     /// تحميل 32 بايت من مرجع مصفوفة ثابت الطول `&[u8; 32]` إلى `__m256i` دون اشتراط محاذاة 32B.
     #[target_feature(enable = "avx2")]
     #[inline]
-    pub(crate) fn load_u8x32(src: &[u8; 32]) -> __m256i {
+    fn load_u8x32(src: &[u8; 32]) -> __m256i {
         // SAFETY: `src` مرجع مصفوفة صالحة ومُهيّأة بطول 32 بايت بالضبط، و `_mm256_loadu_si256` لا يشترط محاذاة 32B.
         unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
     }
@@ -490,8 +490,8 @@ mod arch_x86_64 {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) use arch_x86_64::{
-    Avx2PclmulToken, Avx2Token, PclmulToken, broadcast_lut_128, eq_mask_64, load_i32x8, load_u8x32,
-    load_u8x64, lt_i8_mask_64, nibble_classify_64, nibble_lut_mask_64, plane_mask_64, store_i32x8,
+    Avx2PclmulToken, Avx2Token, PclmulToken, broadcast_lut_128, eq_mask_64, load_i32x8, load_u8x64,
+    lt_i8_mask_64, nibble_classify_64, nibble_lut_mask_64, plane_mask_64, store_i32x8,
 };
 
 #[cfg(target_arch = "aarch64")]
