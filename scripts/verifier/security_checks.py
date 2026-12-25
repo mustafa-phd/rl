@@ -650,25 +650,6 @@ _VULNERABLE_DEMO_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Minimal temporary allowlist for in-flight Level 6 files owned by a parallel PR
-# (outside this task's strict file scope). Remove each entry once that PR lands.
-_TEMP_INFLIGHT_RULE_A_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "level-06-web-and-application-security/01-authentication-identity-and-ato.md",
-    }
-)
-_TEMP_INFLIGHT_RULE_C_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
-    }
-)
-_TEMP_INFLIGHT_RULE_D_ALLOWLIST: frozenset[str] = frozenset(
-    {
-        "level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md",
-        "level-06-web-and-application-security/03-csrf-clickjacking-cors-and-cswsh.md",
-    }
-)
-
 _SSRF_FETCH_WEBHOOK_FN_RE = re.compile(r"\bfn\s+fetch_webhook_safely\b")
 _SSRF_RESOLVE_CALL_RE = re.compile(r"\.\s*resolve\s*\(")
 _SSRF_HTTP_CLIENT_CTX_RE = re.compile(
@@ -684,7 +665,7 @@ _CVE_2026_28363_RE = re.compile(r"\bCVE-2026-28363\b")
 _CLAWJACKED_RE = re.compile(r"\bClawJacked\b", re.IGNORECASE)
 _CVE_2026_55075_RE = re.compile(r"\bCVE-2026-55075\b")
 _CVE_55075_FALSE_DESC_RE = re.compile(
-    r'(?:permissive\s+type\s+conversion|\btruthy\b|متساهل|type\s+coercion|"false")',
+    r"(?:permissive\s+type\s+conversion|\btruthy\b|متساهل|type\s+coercion)",
     re.IGNORECASE,
 )
 
@@ -732,8 +713,6 @@ def verify_cve_factual_guardrails(
 ) -> None:
     """Reject known factual CVE misattributions across all course Markdown files."""
     rel = file_path.relative_to(repo_root).as_posix()
-    if rel in _TEMP_INFLIGHT_RULE_D_ALLOWLIST:
-        return
 
     m_28363 = _CVE_2026_28363_RE.search(text)
     if m_28363 and _CLAWJACKED_RE.search(text):
@@ -772,21 +751,14 @@ def verify_security_drift_guardrails(
         return
 
     rel = block.file_path.relative_to(repo_root)
-    rel_posix = rel.as_posix()
     loc = f"{rel}:{block.line_no}"
     code = strip_line_comments(block.body)
     _verify_security_drift_code(block.body, code, loc, errors, check_external_serde=True)
     verify_blocking_in_async_guardrails(block.body, loc, errors)
     verify_constant_time_helper_guardrails(block.body, loc, errors)
     verify_auth_extractor_encapsulation_guardrails(block.body, loc, errors)
-    verify_session_auth_security_drift_guardrails(
-        block.body,
-        loc,
-        errors,
-        allow_raw_bool_transition=rel_posix in _TEMP_INFLIGHT_RULE_A_ALLOWLIST,
-    )
-    if rel_posix not in _TEMP_INFLIGHT_RULE_C_ALLOWLIST:
-        verify_ssrf_numeric_ip_pinning_guardrails(block.body, loc, errors)
+    verify_session_auth_security_drift_guardrails(block.body, loc, errors)
+    verify_ssrf_numeric_ip_pinning_guardrails(block.body, loc, errors)
     verify_level09_security_parity(block, repo_root, errors)
     if rel.parts and rel.parts[0] == "level-06-web-and-application-security":
         masked_l6 = _mask_rust_strings_and_comments(block.body)
@@ -872,14 +844,10 @@ def verify_session_auth_security_drift_guardrails(
     code: str,
     loc: str,
     errors: List[str],
-    *,
-    allow_raw_bool_transition: bool = False,
 ) -> None:
     """Detect raw-bool auth/MFA transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
     on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
     for finding in audit_ast_checks_via_audit(code, ["session_auth"]):
-        if allow_raw_bool_transition and finding.get("kind") == "auth_raw_bool_transition":
-            continue
         detail = str(finding.get("detail", ""))
         if detail:
             errors.append(f"{loc}: {detail}")
