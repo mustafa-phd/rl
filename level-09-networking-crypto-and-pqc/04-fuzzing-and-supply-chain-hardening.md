@@ -8,7 +8,7 @@
 
 ## نظرة أولى عملية: اختبار محلّل ثنائي على مدخلات خبيثة بلا انهيار
 
-قبل بناء أهداف `cargo-fuzz` الكاملة، شاهد كيف يختبر محلّل محصَّن بـ **`#![forbid(unsafe_code)]`** (سمة تمنع أي شيفرة `unsafe` في الحزمة بأكملها) أربع عينات متباينة — فارغة، مبتورة بطول مبالغ فيه `200`، صفرية الطول، وصالحة — دون أن ينهار بـ `panic!` على أي منها:
+قبل بناء أهداف `cargo-fuzz` الكاملة، شاهد كيف يختبر محلّل **سجلات النوع-الطول-القيمة (`TLV` — Type-Length-Value)** المحصَّن بـ **`#![forbid(unsafe_code)]`** (سمة تمنع أي شيفرة `unsafe` في الحزمة بأكملها) أربع عينات متباينة — فارغة، مبتورة بطول مبالغ فيه `200`، صفرية الطول، وصالحة — دون أن ينهار بـ `panic!` على أي منها:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -61,7 +61,7 @@ println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
 كثير من المطورين يظن أن مجرد تشغيل `cargo check` أو `cargo build` آمن طالما لم يشغّل الثنائي الناتج. **هذا خطأ قاتل!**
 
 - كل حزمة تحتوي **`build.rs`** (سكربت البناء) أو **`proc-macro`** (ماكرو إجرائي) تُترجَم وتُنفَّذ **أثناء الترجمة** بصلاحيات المستخدم أو خادم `CI` الكاملة (**تنفيذ شيفرة اعتباطي وقت الترجمة — `Arbitrary Code Execution at Compile Time`**).
-- سكربت خبيث في تبعية عابرة (`Transitive Dependency`) يستطيع قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو متغيرات بيئة السحابة، أو تعديل ملفات `OUT_DIR` لحقن باب خلفي داخل الثنائي النهائي دون أن يظهر في كودك.
+- سكربت خبيث في تبعية عابرة (`Transitive Dependency`) يستطيع قراءة `~/.ssh` أو `CARGO_REGISTRY_TOKEN` أو متغيرات بيئة السحابة، أو تعديل ملفات **مجلد مخرجات البناء المؤقت (`OUT_DIR` الذي يمرّره Cargo لسكربت البناء)** لحقن باب خلفي داخل الثنائي النهائي دون أن يظهر في كودك.
 - **الدفاع العملي:** راجع كل تبعية تملك `build.rs` أو `proc-macro`، عطّل الميزات غير اللازمة بـ `default-features = false`، واعزل بيئة `CI` بلا أسرار غير ضرورية أثناء البناء.
 
 ## 5. طبقات الدفاع الآلي في سلسلة التوريد (`Defense-in-Depth`)
@@ -207,7 +207,7 @@ fuzz_target!(|msg: ProtocolMsg| {
 > **ملاحظة صياغية (`Result as ArbResult`):** نعيد تسمية `arbitrary::Result` إلى **`ArbResult`** لأنها تقبل معامل نوع واحدًا فقط كي لا تحجب `std::result::Result<T, E>` *(تذكير سريع: `u.arbitrary::<u8>()?` يمرّر النوع صراحةً بـ `::<T>`؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*.
 
 ```rust
-// [أداة: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> بلا نسخ]
+// [خارجي: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> بلا نسخ]
 use arbitrary::{Arbitrary, Result as ArbResult, Unstructured};
 
 const ALLOWED_FLAGS_MASK: u8 = 0x0F;
@@ -311,7 +311,7 @@ afl::fuzz!(|data: &[u8]| {
 
 - **تطبيق عملي قابل للتشغيل على Rust المستقر في [`examples/level-09-fuzz`](../examples/level-09-fuzz/):**
   - استعرض أهداف الاختبار الخام (`&[u8]`) والواعية بالبنية (`#[derive(Arbitrary)]`) لـ `framing.rs` و`aead.rs` (بما فيه `FuzzKms` الموضعي عديم التخصيص مع إثبات `AllocDelta::ZERO` في [`tests/allocation_budgets.rs`](../examples/level-09-fuzz/tests/allocation_budgets.rs)) و`pqc.rs` و`tokens.rs`.
-  - راجع أهداف محلّل `ELF64` والـ VM في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
+  - راجع أهداف محلّل **صيغة الملفات التنفيذية 64-بت في Linux/Unix (`ELF64`)** وآلة البايت كود `VM` في [`fuzz_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs) و[`fuzz_vm.rs`](../examples/level-09-fuzz/src/binary_vm/fuzz_vm.rs).
   - راجع الأوراكل التفاضلية في [`oracles_elf64.rs`](../examples/level-09-fuzz/src/binary_vm/oracles_elf64.rs) عبر `cargo test --locked --manifest-path examples/Cargo.toml -p level-09-fuzz`.
 - **مختبر بداية عملي (`Starter Lab`):** طبّق هدف الاختبار العشوائي `fuzz_parse_tlv` (تحليل `TLV` صفري النسخ بلا `panic!` وبسقف `MAX_TLV_RECORDS` مع عينات تراجع واختبار تفاضلي أمام Oracle مرجعي) بصفر تبعيات في [`ex-09-constant-time/src/fuzzing.rs`](../exercises/ex-09-constant-time/src/fuzzing.rs) (راجع [`exercises/README.md`](../exercises/README.md)) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time`.
 

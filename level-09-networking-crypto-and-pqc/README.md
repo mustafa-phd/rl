@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | 9.1 | [البروتوكولات الثنائية والتحليل الصفري النسخ](./01-binary-protocols-and-zero-copy.md) | برنامج أولي صفري النسخ (`&'a [u8]`، `split_at_checked`)، ترتيب البايتات، سقوف الحمولة، وملحق تحصين الإنتاج. |
 | 9.2 | [التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](./02-classical-crypto-constant-time-and-zeroize.md) | دورة `AES-256-GCM` العملية، إدارة `Nonce`، المقارنة ثابتة الزمن (`subtle`)، تصفير الأسرار (`zeroize`)، وملحق `Envelope Encryption`/`HSM`. |
-| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | إصدار وتحقق `PASETO v4.public`، الصيغ السلكية لـ `JOSE`، تأطير `PAE`، `PKCE S256` بزمن ثابت، وملحق تحصين الإنتاج. |
+| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | ختم وفتح `PASETO v4.local` بـ `token_primitives`، الصيغ السلكية لـ `JOSE`، تأطير `PAE`، `PKCE S256` بزمن ثابت، وملحق تحصين الإنتاج. |
 | 9.3 | [التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](./03-quantum-threats-and-post-quantum-crypto.md) | تغليف وفك تغليف `ML-KEM-768` (`FIPS 203`)، أثر `Shor`/`Grover` و`HNDL`، الهجين `X25519 + ML-KEM-768`، وتواقيع `ML-DSA`/`SLH-DSA` وملحق الإنتاج. |
 | 9.4 | [الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](./04-fuzzing-and-supply-chain-hardening.md) | اختبار محلّل بلا `panic!`، `libFuzzer`/`AFL++`/`Arbitrary`، `Cargo.lock`/`audit`/`deny`/`vet`، وملحق المعقّمات والبناء القابل لإعادة الإنتاج. |
 | 9.5 | [محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](./05-hardened-binary-parsers-and-bytecode-vms.md) | تحليل صفري النسخ لترويسات `ELF64` (`PT_LOAD` و`W^X`)، آلة بايت كود مقيدة بالوقود والمكدس والفيضان، وملحق فحوصات الإنتاج. |
