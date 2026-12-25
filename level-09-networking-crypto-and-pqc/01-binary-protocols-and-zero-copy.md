@@ -2,16 +2,13 @@
 
 عندما يستقبل خادم شبكة حزمة بايتات خام، فإن تحويل كل حقل فيها إلى `Vec` أو `String` مستقل يهدر الذاكرة ووقت المعالج ويفتح بابًا لهجمات استنزاف الموارد. في Rust نعتمد **التحليل الصفري النسخ (`Zero-Copy Parsing`)**: نستعير شرائح `&'a [u8]` مباشرةً من مخزن الاستقبال الأصلي بلا أي تخصيص كومة، ونفكّ الأرقام بترتيب الشبكة الصريح دون `panic!` أو `unsafe`.
 
-**خريطة الدرس:** محلّل إطار صفري النسخ في 12 سطرًا ← ترتيب الشبكة (`Big-Endian`) ← مؤشّر القراءة `Cursor<'a>` ← فحص الأعلام المحجوزة ← مثال عملي لـ `FrameHeader` و `parse_frame` ← أنماط التأطير (`Length-Prefixed` والنوع-الطول-القيمة `TLV` والفواصل) ← المحاذاة و `zerocopy` ← تأطير تدفّق `TCP` عبر `std::net` و `BytesMut` ← مكدّس الشبكة وجسر النقل الآمن ← هندسة `MTU`/`MSS` ← ملحق التحصين المتقدّم للإنتاج.
+**خريطة الدرس:** محلّل إطار صفري النسخ في 13 سطرًا ← ترتيب الشبكة (`Big-Endian`) ← مؤشّر القراءة `Cursor<'a>` ← فحص الأعلام المحجوزة ← التحقق من الترويسة وفصل الحمولة ← أنماط التأطير (`Length-Prefixed` و `TLV` والفواصل) ← المحاذاة و `zerocopy` ← تأطير تدفّق `TCP` عبر `std::net` و `BytesMut` ← مكدّس الشبكة وجسر النقل الآمن ← هندسة `MTU`/`MSS` ← ملحق التحصين الإنتاجي الاختياري.
 
 ## محلّل الإطارات الأول: قراءة إطار ثنائي صفري النسخ
 
-قبل الغوص في التفاصيل، لنشاهد برنامجًا قصيرًا يقرأ **إطارًا ثنائيًا (`Binary Frame`)** مكوّنًا من ترويسة ثابتة بطول `4` بايتات (`[إصدار: 1B][أعلام: 1B][طول الحمولة: 2B]`) متبوعة بحمولة خام.
+**المشكلة:** كيف تقرأ ترويسة وحمولة من حزمة شبكة خام دون نسخ البايتات ودون أن ينهار البرنامج إذا وصلت الحزمة مبتورة؟
 
-قبل قراءة الشيفرة، تعرّف على ثلاث لبنات بسيطة ستراها فيها:
-- **`split_at_checked(n)`:** دالة قياسية تقسم الشريحة عند الفهرس `n` وتعيد `Option` (`None` بدل `panic!` إذا كانت الحزمة أقصر من المطلوب).
-- **`Big-Endian` (`u16::from_be_bytes`):** ترتيب الشبكة القياسي حيث يأتي البايت الأعلى قيمةً أولًا (مثل `[0x00, 0x03]` = `3`).
-- **الاستعارة الصفرية النسخ (`&[u8]`):** الحمولة `payload` والباقي `rest` شريحتان تشيران إلى المصفوفة `raw` نفسها دون نسخ بايت واحد.
+**التشبيه:** الأمر يشبه **قصّاصات شفّافة توضع فوق شريط مطبوع**: بدل إعادة كتابة النص على ورقة جديدة، تضع إشارتين تحدّدان بداية الحمولة ونهايتها فوق الشريط الأصلي نفسه؛ ويتوقف التشبيه إذا احتجت إلى تعديل الشريط أو التخلّص منه قبل انتهاء القراءة.
 
 ```rust
 fn parse_wire(raw: &[u8]) -> Option<(u8, u8, &[u8], &[u8])> {
@@ -29,45 +26,48 @@ println!("truncated={:?}", parse_wire(&[0x01, 0x04]));
 // truncated=None
 ```
 
-لاحظ أن التمرير المبتور `[0x01, 0x04]` لم يُنهِر البرنامج بل أعاد `None` فورًا، بينما عادت الحمولة `b"ok!"` والبايت المتبقي `[FF]` بلا أي تخصيص ذاكرة. الآن نبني كل قطعة من هذا المحلّل خطوةً بخطوة.
+**شرح خطوةً بخطوة:**
+1. تقسم `split_at_checked(4)?` الشريحة إلى ترويسة (`4` بايتات) وبقية الرسالة، وتعيد `None` بأمان بدل `panic!` إذا كانت الحزمة أقصر من المطلوب.
+2. تقرأ `u16::from_be_bytes` طول الحمولة بترتيب الشبكة القياسي (`Big-Endian` — البايت الأعلى قيمةً أولًا).
+3. تعود `payload` و `rest` كشريحتين مستعارتين مباشرةً من `raw` بلا تخصيص كومة؛ لاحظ أن الحزمة المبتورة `[0x01, 0x04]` لم تُسقِط البرنامج بل أعادت `None` فورًا.
 
 ---
 
 ## 1. ترتيب الشبكة (`Big-Endian` مقابل `Little-Endian`)
 
-**تنسيق السلك (`Wire Format`)** هو العقد الثنائي الصارم بين المرسل والمستقبل عبر أجهزة مختلفة المعمارية. معالجات `x86_64` و `ARM64` تخزّن الأعداد متعددة البايتات افتراضيًا بترتيب **`Little-Endian`** (البايت الأقل قيمةً أولًا)، بينما تعتمد معايير الإنترنت (`IP` و `TCP` و `UDP` و `TLS` و `DNS`) ترتيب **`Big-Endian`** (البايت الأعلى قيمةً أولًا، أو `Network Byte Order`).
+**المشكلة:** تخزّن معالجات `x86_64` و `ARM64` الأعداد متعددة البايتات بترتيب **`Little-Endian`** (الأقل قيمةً أولًا)، بينما تعتمد بروتوكولات الإنترنت — بروتوكول الإنترنت (**`IP`**)، وبروتوكول التحكّم بالنقل (**`TCP`**)، وبروتوكول رزم المستخدم (**`UDP`**)، وأمن طبقة النقل (**`TLS`**)، ونظام أسماء النطاقات (**`DNS`**) — ترتيب **`Big-Endian`** (الأعلى قيمةً أولًا).
 
-لذلك لا تعتمد أبدًا على الترتيب المحلي للمعالج (`from_ne_bytes`) عند قراءة حزم شبكة؛ استخدم **`u16::from_be_bytes`** (أو `u32`/`u64`) صراحةً لضمان نتيجة متطابقة على كل جهاز:
+**التشبيه:** الفرق يشبه **قراءة التاريخ بين بلدين** (`يوم/شهر` مقابل `شهر/يوم`): الرقم نفسه `01/02` يعني معنيين مختلفين ما لم يتفق الطرفان على ترتيب صريح في **صيغة النقل (`Wire Format`)**؛ ويتوقف التشبيه عند بايت واحد (`u8`) لأنه لا يتأثر بالترتيب.
 
 ```rust
-// ✅ قراءة طول ترويسة الشبكة بترتيب Big-Endian الصريح (ثابت على كل المعالجات)
-let wire_len = [0x01u8, 0x00u8]; // 256 في Big-Endian
+let wire_len = [0x01u8, 0x00u8]; // 256 في ترتيب Big-Endian
 assert_eq!(u16::from_be_bytes(wire_len), 256);
 println!("be={}", u16::from_be_bytes(wire_len));
 // be=256
 ```
 
-بالمقابل، يكشف المثال القريب التالي كيف تعكس `from_ne_bytes` القيمة صمتًا على معالجات `Little-Endian`:
+**شرح خطوةً بخطوة:**
+1. البايت الأول `0x01` يمثّل منزلة `256` في ترتيب الشبكة (`Big-Endian`)، والبايت الثاني `0x00` يمثّل منزلة الآحاد.
+2. استدعاء `u16::from_be_bytes` يعيد دائمًا `256` على أي معالج مهما كان ترتيبه الداخلي.
+3. تجنّب `from_ne_bytes` في محلّلات الشبكة؛ المثال القريب التالي يكشف كيف تقلب القيمة صمتًا على معالجات `Little-Endian`:
 
 ```rust
 // ❌ [runtime] استخدام from_ne_bytes يقرأ الطول خطأً على معالجات Little-Endian
-let wire_len = [0x01u8, 0x00u8]; // 256 على السلك (Big-Endian)
+let wire_len = [0x01u8, 0x00u8];
 let wrong = u16::from_ne_bytes(wire_len); // يقرأ 1 بدل 256 على x86_64/ARM64!
-assert_eq!(wrong, 256, "from_ne_bytes قرأ {wrong} بدل 256 بسبب اختلاف Endianness!");
+assert_eq!(wrong, 256, "from_ne_bytes قرأ {wrong} بدل 256 بسبب اختلاف الترتيب!");
 ```
 
 ---
 
 ## 2. مؤشّر القراءة `Cursor<'a>` وفصل عمر المخزن عن `&mut self`
 
-بدل تتبّع فهارس رقمية يدويًا (`offset += 4`)، نغلّف الشريحة المتبقية داخل هيكل خفيف **`Cursor<'a> { buf: &'a [u8] }`**. المعامل **`'a`** يثبت وقت الترجمة أن أي شريحة نقتطعها لن تعيش أطول من مخزن البايتات الأصلي.
+**المشكلة:** تتبّع فهارس رقمية يدويًا (`offset += 4`) عرضة لأخطاء الحساب، وربط الشريحة المرجَعة بعمر `&mut self` يمنعك من قراءة الحقل التالي ما دمت محتفظًا بالحقل الأول.
 
-النقطة الجوهرية في `fn take_bytes(&mut self, n: usize) -> Option<&'a [u8]>` هي وجود **عمرين منفصلين**: عمر قصير للاستعارة القابلة للتعديل `&mut self` ينتهي فور عودة الدالة، وعمر أطول `'a` للشريحة المرجَعة؛ ما يتيح الاحتفاظ بـ `first` ثم استدعاء `cur.take_bytes(2)` مجددًا دون تعارض مع مدقّق الاستعارة:
+**التشبيه:** فكّر في `Cursor<'a>` كـ **إصبع يمرّ على سطر كتاب**: يمكنك الإشارة بإصبعك إلى الكلمة الثانية بينما لا تزال تقتبس الكلمة الأولى لأن كلتيهما موجودتان في الصفحة نفسها (`'a`) لا في إصبعك (`&mut self`)؛ ويتوقف التشبيه عند تعديل الصفحة نفسها أثناء القراءة.
 
 ```rust
-struct Cursor<'a> {
-    buf: &'a [u8],
-}
+struct Cursor<'a> { buf: &'a [u8] }
 
 impl<'a> Cursor<'a> {
     fn take_bytes(&mut self, n: usize) -> Option<&'a [u8]> {
@@ -79,18 +79,22 @@ impl<'a> Cursor<'a> {
 
 let raw = [0x01, 0x02, 0x03, 0x04];
 let mut cur = Cursor { buf: &raw };
-let first = cur.take_bytes(2).unwrap(); // مرتبط بعمر `raw` لا بقفل `&mut cur`
-let second = cur.take_bytes(2).unwrap();
+let (first, second) = (cur.take_bytes(2).unwrap(), cur.take_bytes(2).unwrap());
 assert_eq!((first, second), (&[0x01, 0x02][..], &[0x03, 0x04][..]));
-println!("first={first:02X?} second={second:02X?}");
-// first=[01, 02] second=[03, 04]
 ```
+
+**شرح خطوةً بخطوة:**
+1. يحتفظ الهيكل `Cursor<'a>` بالشريحة المتبقية فقط بعمر المخزن الأصلي `'a`.
+2. الدالة `take_bytes` تستعير `&mut self` بعمر قصير ينتهي فور العودة، وتُعيد شريحة بعمر `'a` الأطول.
+3. لذلك تمكّنا من الاحتفاظ بـ `first` واستدعاء `cur.take_bytes(2)` للحصول على `second` دون تعارض مع مدقّق الاستعارة.
 
 ---
 
 ## 3. فحص الأعلام المحجوزة (`Bitmask`) وتخطيط الإطار الثنائي
 
-تترك البروتوكولات بتّات محجوزة (**`Reserved Bits`**) للتوسّع المستقبلي، ويجب رفض أي حزمة ترفع بتًّا غير معرّف لمنع غموض التفسير. الشرط `(flags & !ALLOWED_FLAGS_MASK) != 0` يعكس قناع الأعلام المسموحة (`!0x0F == 0xF0`) ليكشف أي بتّ محجوز مرفوع في عملية بتّية واحدة:
+**المشكلة:** تترك البروتوكولات بتّات محجوزة (**`Reserved Bits`**) للتوسّع المستقبلي، وتجاهلها يتيح لحزم غامضة أو معدَّلة المرور صمتًا بين محلّلين مختلفين.
+
+**التشبيه:** قناع الأعلام يشبه **قالب فحص معدني مثقوب فوق أزرار لوحة**: الأزرار المسموحة تمرّ عبر الثقوب (`0x0F`)، أما أي زرّ محجوز مرفوع (`!0x0F`) فيصطدم بالقالب فورًا؛ ويتوقف التشبيه إذا كانت البتّات تحمل قيَمًا عددية متعددة لا أعلامًا مستقلة.
 
 ```rust
 const ALLOWED_FLAGS_MASK: u8 = 0x0F;
@@ -104,7 +108,10 @@ println!("ok={} bad={}", check_flags(0x05), check_flags(0x80));
 // ok=true bad=false
 ```
 
-يلخّص المخطّط التالي تخطيط الإطار على السلك وتسلسل الفحوصات الخمسة قبل اقتطاع الحمولة:
+**شرح خطوةً بخطوة:**
+1. يحدّد الثابت `ALLOWED_FLAGS_MASK = 0x0F` البتّات الأربع الدنيا المسموح بها فقط.
+2. يعكس المعامل `!` القناع إلى `0xF0` ليستهدف البتّات المحجوزة الأربع العليا.
+3. إذا أعاد التقاطع `flags & !ALLOWED_FLAGS_MASK` قيمة غير صفرية (مثل `0x80`) نرفض الإطار فورًا.
 
 ```text
 Receive Buffer (&'a [u8]):
@@ -122,89 +129,38 @@ Receive Buffer (&'a [u8]):
 
 ---
 
-## مثال عملي: تحليل الإطار الكامل (`FrameHeader` و `parse_frame`)
+## مثال عملي: التحقق من الترويسة وفصل الحمولة بـ `parse_frame`
 
-نجمع الآن اللبنات وفق العقد المطبَّق في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs): حقول `FrameHeader` **خاصة** ولا تُنشأ إلا عبر `FrameHeader::new`/`FrameHeader::parse` (بضمان `PayloadTooLarge(usize)` وبوابات قراءة `version()` و `flags()` و `payload_len()`):
+**المشكلة:** كيف نجمع فحص الإصدار والأعلام وسقف الحمولة `MAX_PAYLOAD` في عقد واحد يرفض الترويسات الفاسدة قبل لمس الحمولة؟
 
-```rust
-mod wire {
-    pub const HEADER_LEN: usize = 4;
-    pub const MAX_PAYLOAD: u16 = 1024;
-    #[derive(Debug, PartialEq, Eq)]
-    pub enum ParseError { UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(usize) }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct FrameHeader { version: u8, flags: u8, payload_len: u16 }
-    impl FrameHeader {
-        pub fn new(version: u8, flags: u8, payload_len: usize) -> Result<Self, ParseError> {
-            if version != 1 {
-                return Err(ParseError::UnsupportedVersion(version));
-            }
-            if flags & !0x0F != 0 {
-                return Err(ParseError::InvalidFlags(flags));
-            }
-            if payload_len > usize::from(MAX_PAYLOAD) {
-                return Err(ParseError::PayloadTooLarge(payload_len));
-            }
-            Ok(Self { version, flags, payload_len: payload_len as u16 })
-        }
-        pub fn parse(raw: [u8; HEADER_LEN]) -> Result<Self, ParseError> {
-            Self::new(raw[0], raw[1], usize::from(u16::from_be_bytes([raw[2], raw[3]])))
-        }
-        pub const fn version(self) -> u8 { self.version }
-        pub const fn flags(self) -> u8 { self.flags }
-        pub const fn payload_len(self) -> u16 { self.payload_len }
-    }
-}
-
-let hdr = wire::FrameHeader::parse([0x01, 0x04, 0x00, 0x03]).unwrap();
-assert_eq!((hdr.version(), hdr.flags(), hdr.payload_len()), (1, 4, 3));
-assert_eq!(wire::FrameHeader::parse([1, 0x80, 0, 0]), Err(wire::ParseError::InvalidFlags(0x80)));
-assert_eq!(
-    wire::FrameHeader::parse([1, 0, 0x04, 0x01]),
-    Err(wire::ParseError::PayloadTooLarge(1025)),
-);
-println!("header ok: v={} flags={} len={}", hdr.version(), hdr.flags(), hdr.payload_len());
-// header ok: v=1 flags=4 len=3
-```
-
-بعد التحقق من الترويسة، تفصل `parse_frame` الحمولة والبايتات المتبقية بصفر تخصيص على الكومة باستخدام `split_at_checked`.
-هذا الفصل يضمن أولوية الترويسة: أي حزمة أقصر من 4 بايتات تعيد `Truncated`، ثم تُفحص القيود قبل اقتطاع الحمولة.
-وبذلك يستلم المستدعي `Frame<'a>` مستعارًا مباشرةً من مخزن الاستقبال الأصلي مع شريحة البايتات المتبقية.
+**التشبيه:** الأمر يشبه **بوّابة جمارك تفحص جواز السفر ووزن الحقيبة قبل فتحها**: إن كان الجواز منتهيًا أو الوزن يتجاوز السقف، تُرفَض الحقيبة فورًا دون هدر وقت أو ذاكرة؛ ويتوقف التشبيه عند تيارات `TCP` الجزئية التي تحتاج تخزينًا مؤقتًا حتى تكتمل الترويسة.
 
 ```rust
-#[derive(Debug, PartialEq, Eq)]
-struct Frame<'a> {
-    version: u8,
-    flags: u8,
-    payload: &'a [u8],
-}
-
-fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), &'static str> {
+fn parse_frame(input: &[u8]) -> Result<(u8, u8, &[u8], &[u8]), &'static str> {
     let (h, rest) = input.split_at_checked(4).ok_or("truncated header")?;
-    if h[0] != 1 {
-        return Err("unsupported version");
-    }
-    if h[1] & !0x0F != 0 {
-        return Err("invalid flags");
-    }
     let len = usize::from(u16::from_be_bytes([h[2], h[3]]));
-    if len > 1024 {
-        return Err("payload too large");
+    if h[0] != 1 || (h[1] & !0x0F) != 0 || len > 1024 {
+        return Err("invalid header or payload too large");
     }
     let (payload, tail) = rest.split_at_checked(len).ok_or("truncated payload")?;
-    Ok((Frame { version: h[0], flags: h[1], payload }, tail))
+    Ok((h[0], h[1], payload, tail))
 }
 
 let raw = [0x01, 0x04, 0x00, 0x03, b'o', b'k', b'!', 0xFF];
-let (frame, rem) = parse_frame(&raw).unwrap();
-assert_eq!((frame.version, frame.flags, frame.payload, rem), (1, 4, &b"ok!"[..], &[0xFF][..]));
-println!("frame={frame:?}, remaining={rem:X?}");
-// frame=Frame { version: 1, flags: 4, payload: [111, 107, 33] }, remaining=[FF]
+let (v, f, p, rem) = parse_frame(&raw).unwrap();
+assert_eq!((v, f, p, rem), (1, 4, &b"ok!"[..], &[0xFF][..]));
+println!("v={v} f={f} payload={p:?} rem={rem:X?}");
+// v=1 f=4 payload=[111, 107, 33] rem=[FF]
 ```
 
-### خطأ قريب (Near-Miss)
+**شرح خطوةً بخطوة:**
+1. نفصل الترويسة الكاملة (`4` بايتات) أولًا، فيُعاد خطأ البتر الموحّد لأي حزمة أقصر من 4 بايتات.
+2. نتحقّق من الإصدار (`h[0] == 1`) والأعلام المحجوزة وسقف `1024` بايتًا قبل اقتطاع الحمولة.
+3. تفصل `split_at_checked(len)` الحمولة والبايتات المتبقية بلا نسخ. (التصميم الكامل لـ `FrameHeader` ذي الحقول الخاصة متاح في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) وفي الملحق الاختياري).
 
-عند كتابة محلّل صفري النسخ، قد يحاول المبرمج إنشاء مصفوفة مؤقتة داخل الدالة وإرجاع شريحة مستعارة منها، فيتدخّل مدقّق الاستعارة فورًا:
+### خطأ قريب (Near-Miss): إرجاع شريحة من مصفوفة محلية
+
+إذا حاولت إنشاء مصفوفة مؤقتة داخل دالة التحليل وإرجاع شريحة مستعارة منها، يرفض مدقّق الاستعارة الشيفرة فورًا لأن المصفوفة تُحرَّر بنهاية الدالة:
 
 ```rust
 // ❌ محاولة إرجاع شريحة من مصفوفة مكدس محلية [u8; 16] يُحرَّر إطارها بنهاية الدالة
@@ -219,34 +175,29 @@ fn parse_handshake_nonce<'a>() -> HandshakeSlice<'a> {
 let _ = parse_handshake_nonce();
 ```
 
-**لماذا يفشل؟** التحليل الصفري النسخ يشترط أن يعيش المخزن المالك (`scratch`) أطول من `HandshakeSlice<'a>` المشتق منه؛ وبما أن المصفوفة المحلية تُزال عند عودة الدالة، يجب أن يملك المستدعي المخزن ويمرّر `&'a [u8]` إلى المحلّل.
+**لماذا يفشل؟** التحليل الصفري النسخ يشترط أن يعيش المخزن المالك (`scratch`) أطول من `HandshakeSlice<'a>` المشتق منه؛ لذا يجب أن يملك المستدعي المخزن ويمرّر `&'a [u8]` إلى المحلّل.
 
 ---
 
-## 4. أنماط التأطير الثنائي (`Length-Prefixed` مقابل `TLV` مقابل الفواصل)
+## 5. أنماط التأطير الثنائي (`Length-Prefixed` مقابل `TLV` مقابل الفواصل)
 
-قبل اختيار شكل الحزمة على السلك، قارن بين أنماط التأطير الثلاثة الأكثر شيوعًا في الشبكات:
-- **مسبوق بالطول (`Length-Prefixed`):** يضع الطول في بداية الإطار (`[ver][flags][len][payload]`) لمعرفة النهاية بـ $O(1)$.
-- **النوع-الطول-القيمة (`TLV` — `Type-Length-Value`):** يرمّز كل حقل كسجل `[tag][len][value]` ليسهل تخطّي الحقول الجديدة مستقبلًا.
-- **الفواصل النصية (`Delimiter`):** يفصل الرسائل بعلامة مثل `\r\n\r\n`، ما يضطر المحلّل لمسح كل بايت ويفتح باب **تهريب الطلبات (`Request Smuggling`)** إذا ظهرت العلامة داخل الحمولة.
+**المشكلة:** كيف يميّز المستقبل نهاية رسالة وبداية الرسالة التالية داخل سيل متواصل من البايتات؟
+
+**التشبيه:** الفرق يشبه **تعبئة طرود بريدية**: إما أن تكتب عدد الصفحات على غلاف الطرد (`Length-Prefixed`)، أو تضع لكل غرض بطاقة `[نوع، طول، محتوى]` (**`TLV` — Type-Length-Value**)، أو تبحث عن فاصل نصي بين الرسائل (`Delimiter`) مع خطر ظهور الفاصل داخل النص نفسه؛ ويتوقف التشبيه عند الحاجة لتخطّي حقول مجهولة، وهنا يتفوّق `TLV`.
 
 | النمط | الشكل على السلك | سرعة التحليل | القابلية للتوسّع | خطر التهريب/الغموض | متى تختاره؟ |
 | --- | --- | --- | --- | --- | --- |
 | **مسبوق بالطول** | `[ver][flags][len][payload]` | **الأعلى ($O(1)$)** | متوسطة (`version`/`flags`) | منخفض جدًا مع `MAX_PAYLOAD` | بروتوكولات RPC، أنفاق مشفّرة |
 | **النوع-الطول-القيمة (`TLV`)** | `[tag][len][value]...` | عالية (قفز بـ `len`) | **ممتازة** (تخطّي المجهول) | منخفض إن مُنع التكرار | ترويسات متغيّرة، TLS، ASN.1/DER |
-| **فواصل نصية** | `...\r\n\r\n` | بطيئة ($O(n)$ مسح) | عالية لكن غامضة | **مرتفع** (`Request Smuggling`) | تجنّبه في البروتوكولات الثنائية |
-
-*(تجد تفاصيل الترميز متغيّر الطول القياسي `QUIC Varint` و `LEB128` وحالات `TLV` العدوانية في الملحق نهاية الدرس).*
+| **فواصل نصية** | `...\r\n\r\n` | بطيئة ($O(n)$ مسح) | عالية لكن غامضة | **مرتفع** (تهريب الطلبات `Request Smuggling`) | تجنّبه في البروتوكولات الثنائية |
 
 ---
 
-## 5. المحاذاة (`Alignment`) والتحليل الصفري النسخ عبر `zerocopy`
+## 6. المحاذاة (`Alignment`) والتحليل الصفري النسخ عبر `zerocopy`
 
-على السلك، بايتات الحزمة متلاصقة بمحاذاة `1` (`alignment = 1`) بلا حشو (`Padding`). في المقابل، هياكل Rust العادية (`struct`) قد تحوي حشوًا داخليًا وتُعيد ترتيب حقولها وتطلب محاذاةً أكبر (4 أو 8 بايتات).
+**المشكلة:** تحويل `&[u8]` مباشرةً إلى `&MyStruct` عبر `unsafe` و `transmute` يسبّب **سلوكًا غير معرّف (`UB` — Undefined Behavior)** فوريًا بسبب خرق المحاذاة، والحشو الداخلي (`Padding`)، وأنماط البتّات المحرّمة (`bool = 2`)، واختلاف الترتيب.
 
-لذلك فإن تحويل `&[u8]` مباشرةً إلى `&MyStruct` عبر `unsafe` و `transmute` يسبّب **سلوكًا غير معرّف (`UB`) فوريًا** لأربعة أسباب: خرق المحاذاة (`Unaligned Reference`)، وأنماط بتّات غير صالحة (`bool = 2` أو `enum` فاسد)، والحشو وتخطيط `repr(Rust)`، واختلاف `Endianness`.
-
-في الإنتاج، إما أن تستخدم `Cursor<'a>` الآمن أعلاه، أو حزمة **`zerocopy`** حيث تثبت السمات **`#[derive(FromBytes, KnownLayout, Immutable, Unaligned)]`** مع **`#[repr(C)]`** وقت الترجمة خلوّ الترويسة من الحشو الخطير والبتّات المحرّمة ومشاكل المحاذاة (`align = 1`):
+**التشبيه:** الأمر يشبه **إجبار شاحنة عريضة على دخول ممر ضيّق غير ممهّد**: قد تبدو المساحة كافية نظريًا، لكن أي إزاحة بمقدار بايت واحد تكسر المحور فورًا؛ في المقابل تفحص حزمة **`zerocopy`** أبعاد الهيكل وقت الترجمة قبل السماح بالعبور؛ ويتوقف التشبيه عند الحقول متغيّرة الطول التي لا يناسبها التحويل المباشر.
 
 ```rust
 // [خارجي: يتطلب حزمة zerocopy مع ميزة derive]
@@ -266,87 +217,54 @@ fn parse_header_zerocopy(buf: &[u8]) -> Option<(&WireHeader, &[u8])> {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. تضمن السمة `#[repr(C)]` مع أنواع بمحاذاة `1` بايت (`u8` و `U16`) خلوّ الهيكل من أي حشو خفي.
+2. تثبت السمات `FromBytes` و `Unaligned` وقت الترجمة أن أي تسلسل بايتات صالح لهذا الهيكل وبأي محاذاة.
+3. تُعيد `WireHeader::ref_from_prefix(buf)` مرجعًا مباشرًا للترويسة مع بقية الشريحة بصفر نسخ وبدون `unsafe`.
+
 ---
 
-## 6. تأطير تدفّق `TCP` عبر `std::net` (`Blocking Framing`)
+## 7. تأطير تدفّق `TCP` عبر `std::net` و `BytesMut`
 
-> **تشبيه وحدوده:** تخيّل اتصال `TCP` كـ **أنبوب ماء مستمر (`Byte Stream`)** لا كصندوق بريد برسائل منفصلة. استدعاء `write_all` واحد قد يصل عبر 5 استدعاءات `read`، وقد تندمج 3 رسائل في `read` واحدة (**`Coalescing`**). **أين ينكسر التشبيه؟** أنبوب الماء بلا تحكّم بالتدفق؛ أما `TCP` فيوفّر نافذة استقبال (`Receive Window`) تضغط عكسيًا (`Backpressure`) على المرسل إذا توقفت عن القراءة.
+**المشكلة:** بروتوكول `TCP` يسلّم بايتات متصلة بلا حدود رسائل؛ فاستدعاء `read` واحد قد يعيد نصف إطار، بينما تخصيص `Vec` وفق طول قادم من الشبكة قبل فحص السقف يفتح **هجوم استنزاف الذاكرة (`OOM DoS` — Out-Of-Memory Denial of Service)**.
 
-لقراءة إطار قياس عن بُعد (`[magic: 2B "TM"][opcode: u8][seq: u16 BE][len: u16 BE][body]`) بأمان فوق `TcpStream`، نلتزم بثلاث قواعد: فحص `MAGIC` وسقف `MAX_BODY` **قبل** أي تخصيص ذاكرة لمنع **هجوم حجب الخدمة باستنزاف الذاكرة (`OOM DoS` — Out-Of-Memory Denial of Service)**، وإعادة استخدام المخزن مع إفراغه فور فشل القراءة، وضبط مهلة قراءة صريحة:
+**التشبيه:** تخيّل اتصال `TCP` كـ **أنبوب ماء مستمر (`Byte Stream`)** لا كصندوق بريد برسائل منفصلة: قد يصل الإطار على دفعتين أو تندمج رسالتان في قراءة واحدة (**`Coalescing`**)؛ ويتوقف التشبيه لأن `TCP` يوفّر نافذة استقبال تضغط عكسيًا (**`Backpressure`**) على المرسل عند توقف القراءة.
 
 ```rust
-use std::io::{self, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::{thread, time::Duration};
+use std::io::{self, ErrorKind, Read};
 
-const MAGIC: [u8; 2] = *b"TM";
-const HEADER_LEN: usize = 7;
-const MAX_BODY: u16 = 512;
-
-fn read_telemetry_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
-    let mut hdr = [0u8; HEADER_LEN];
+fn read_bounded_frame(stream: &mut impl Read, buf: &mut Vec<u8>) -> io::Result<()> {
+    let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr)?;
-    let len = u16::from_be_bytes([hdr[5], hdr[6]]);
-    if hdr[..2] != MAGIC || len > MAX_BODY {
-        return Err(io::Error::new(ErrorKind::InvalidData, "invalid header or oversized body"));
+    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
+    if hdr[0] != 1 || len > 512 {
+        return Err(io::Error::new(ErrorKind::InvalidData, "invalid header"));
     }
-    buf.clear();
-    buf.extend_from_slice(&hdr);
-    buf.resize(HEADER_LEN + usize::from(len), 0);
-    if let Err(err) = stream.read_exact(&mut buf[HEADER_LEN..]) {
-        buf.clear();
-        return Err(err);
-    }
-    Ok(())
+    buf.resize(usize::from(len), 0);
+    stream.read_exact(buf)
 }
-
-let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-let addr = listener.local_addr().unwrap();
-let server = thread::spawn(move || {
-    let mut buf = Vec::new();
-    for conn in listener.incoming().take(2) {
-        let mut s = conn.unwrap();
-        s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-        if read_telemetry_frame(&mut s, &mut buf).is_ok() { s.write_all(b"ACK").unwrap(); }
-    }
-});
-let mut c1 = TcpStream::connect(addr).unwrap();
-c1.write_all(b"TM\x02\x00").unwrap();
-c1.write_all(&[0x07, 0x00, 0x03, b'o', b'k', b'!']).unwrap();
-let mut ack = [0u8; 3];
-c1.read_exact(&mut ack).unwrap();
-assert_eq!(&ack, b"ACK");
-TcpStream::connect(addr).unwrap().write_all(&[b'T', b'M', 2, 0, 8, 0x04, 0x00]).unwrap();
-server.join().unwrap();
-println!("tcp telemetry framing ok");
-// tcp telemetry framing ok
+let mut out = Vec::new();
+read_bounded_frame(&mut &[1u8, 0, 0, 2, b'o', b'k'][..], &mut out).unwrap();
+assert_eq!(out, b"ok");
 ```
 
-### خطأ قريب: `stream.read` واحدة دون تأطير أو مهلة
+**شرح خطوةً بخطوة:**
+1. تقرأ `read_exact(&mut hdr)` الترويسة كاملةً (`4` بايتات) حتى لو وصلت مجزّأة عبر الشبكة.
+2. نفحص الإصدار (`hdr[0] == 1`) وسقف الطول (`len <= 512`) **قبل** أي `buf.resize` لمنع استنزاف الذاكرة.
+3. نقرأ الحمولة الكاملة في المخزن المعاد استخدامه (وفي الخوادم غير الحاجزة نستخدم `bytes::BytesMut` مع `advance(4)` و `split_to(len).freeze()` بتكلفة $O(1)$ بدل `Vec::drain`).
 
-في شبكات `TCP`، يفترض كثيرون أن استدعاءً واحدًا لـ `stream.read` يُعيد الإطار كاملًا؛ المثال التالي يكشف كيف تُجزّئ `TCP` البيانات وتُعلّق الخادم عند غياب المهلة:
+### خطأ قريب: `read` واحدة دون `read_exact`
+
+يفترض كثيرون أن استدعاءً واحدًا لـ `Read::read` يعيد الإطار كاملًا، لكن المثال التالي يكشف كيف تعود القراءة بعدد بايتات جزئي فقط:
 
 ```rust
-// ❌ [runtime] قراءة واحدة بـ stream.read تنكسر عند تجزئة TCP، وغياب المهلة يعلّق الخادم
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::{sync::mpsc, thread};
+// ❌ [runtime] قراءة واحدة بـ Read::read لا تضمن اكتمال الإطار عند تجزئة TCP
+use std::io::{Cursor, Read};
 
-let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-let addr = listener.local_addr().unwrap();
-let (tx, rx) = mpsc::channel();
-let client = thread::spawn(move || {
-    let mut s = TcpStream::connect(addr).unwrap();
-    s.write_all(&[0x01, 0x04]).unwrap(); // وصل بايتان فقط من الترويسة
-    let _ = rx.recv();
-    let _ = s.write_all(&[0x00, 0x03, b'o', b'k', b'!']);
-});
-let (mut peer, _) = listener.accept().unwrap();
+let mut partial = Cursor::new([0x01u8, 0x04]); // وصل بايتان فقط من إطار بطول 7 بايتات
 let mut buf = [0u8; 16];
-let n = peer.read(&mut buf).unwrap(); // لا تضمن اكتمال الإطار وبلا مهلة تنتظر للأبد
-let _ = tx.send(());
-let _ = client.join();
-assert_eq!(n, 7, "stream.read أعادت {n} بايت فقط بدل الإطار الكامل (7 بايت)");
+let n = partial.read(&mut buf).unwrap();
+assert_eq!(n, 7, "read أعادت {n} بايت فقط بدل الإطار الكامل (7 بايت)");
 ```
 
 - **تطبيق عملي قابل للتشغيل:** جرّب `parse_frame` و `parse_tlv` و `decode_quic_varint` و `read_bounded_frame_with_deadline` في [`src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ضمن [`level-09-crypto-pqc`](../examples/level-09-crypto-pqc/) عبر `cargo test --manifest-path examples/Cargo.toml -p level-09-crypto-pqc`.
@@ -354,71 +272,21 @@ assert_eq!(n, 7, "stream.read أعادت {n} بايت فقط بدل الإطار
 
 ---
 
-## 7. التأطير الصفري النسخ في الإنتاج عبر `bytes::BytesMut`
+## 8. مكدّس الشبكة وهندسة `MTU`/`MSS` وحدود النقل الآمن
 
-في الخوادم غير الحاجزة عالية الإنتاجية (`Tokio` / `hyper` / `tonic`)، يتجنّب المهندسون `Vec::drain(..n)` لأنه يُزيح البايتات المتبقية بـ `memmove` بتكلفة **$O(n)$** عند كل إطار. بدلًا من ذلك تستخدم حزمة **`bytes`** نوع **`BytesMut`**:
-- **`buf.advance(4)`:** يحرّك مؤشّر البداية داخليًا بتكلفة **$O(1)$** دون نسخ ذاكرة.
-- **`buf.split_to(len).freeze()`:** يقتطع شريحة مملوكة (`Bytes`) بتكلفة **$O(1)$** تشترك بالعدّ المرجعي الذرّي بلا نسخ.
-- **الإغلاق الآمن (`Fail-Closed`):** عند أي خطأ ترويسة، لا يكفي `buf.clear()`؛ يجب **إغلاق اتصال `TCP` فورًا** لأن حدود السلك فُقدت.
+**المشكلة:** وضع محلّل إطارات فوق مقبس خام دون احترام طبقات النقل الآمن وميزانية حجم الحزمة يعرّض الاتصال للتنصّت أو التجزئة وفقدان الحزم.
 
-```rust
-// [خارجي: يتطلب حزمة bytes (المعتمدة في Tokio و hyper)]
-use bytes::{Buf, Bytes, BytesMut};
-
-fn try_decode_zero_copy(
-    buf: &mut BytesMut,
-    max_payload: usize,
-) -> Result<Option<Bytes>, &'static str> {
-    if buf.len() < 4 {
-        return Ok(None);
-    }
-    if buf[0] != 1 {
-        buf.clear();
-        return Err("unsupported version");
-    }
-    if buf[1] & !0x0F != 0 {
-        buf.clear();
-        return Err("invalid reserved flags");
-    }
-    let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
-    if len > max_payload {
-        buf.clear();
-        return Err("payload too large");
-    }
-    if buf.len() < 4 + len {
-        return Ok(None);
-    }
-    buf.advance(4);                      // O(1): تخطّي الترويسة بلا memmove
-    Ok(Some(buf.split_to(len).freeze())) // O(1): استخراج شريحة مملوكة بلا نسخ
-}
-```
-
----
-
-## 8. مكدّس الشبكة وحدود طبقة التأطير فوق النقل الآمن
-
-كل بايت يصل لمحلّلك يمرّ عبر طبقات متتالية؛ فهم حدود طبقة التأطير يمنعك من إعادة اختراع التشفير فوق المقابس الخام ويحدّد العقد الذي يرثه محلّلك من الطبقة التحتية:
+**التشبيه:** مكدّس الشبكة يشبه **مظاريف متداخلة في الشحن**: لكل شاحنة حمولة قصوى (**`MTU`** — أقصى وحدة نقل، `1500` بايت على Ethernet)، وبعد خصم وزن الغلافين (`IP` و `TCP`) تبقى لك سعة الحمولة الفعلية (**`MSS`** — أقصى حجم مقطع، `1460` بايت على `IPv4` و `1440` على `IPv6`)؛ ويتوقف التشبيه لأن بروتوكول **`QUIC`** (نقل مشفّر فوق `UDP`) يكتشف الحدّ ديناميكيًا عبر **`DPLPMTUD`**.
 
 | الطبقة | المسؤولية | أثرها المباشر على كود Rust |
 | --- | --- | --- |
-| **IP (الطبقة 3)** | توجيه الحزم (`IPv4`/`IPv6`) ضمن حد الحزمة `MTU` | تجاوز الحد يسبّب تجزئة (`Fragmentation`) ترفع الفقدان والتأخير |
+| **IP (الطبقة 3)** | توجيه الحزم (`IPv4`/`IPv6`) ضمن `MTU` | تجاوز الحد يسبّب تجزئة (`Fragmentation`) ترفع الفقدان والتأخير |
 | **المنافذ (`Ports`)** | توجيه الحركة للعملية (`443` HTTPS، `53` DNS) | اربط `127.0.0.1:0` في الاختبارات لمنع تعارض المنافذ |
 | **TCP مقابل UDP (الطبقة 4)** | **TCP**: تدفّق بايتات موثوق؛ **UDP**: حزم مستقلة سريعة | على TCP يلزم تأطير + مهل؛ وعلى UDP افحص الحجم وتحمّل الفقدان |
 | **النقل الآمن (`TLS 1.3` / `QUIC` / `Noise`)** | تشفير ومصادقة النقل (`rustls` / `quinn` / `snow`) | يحمي القناة قبل وصول البايتات لمحلّل الإطارات |
 | **الإطار الثنائي (`Frame`)** | ترويسة طول ثابت + حمولة `Big-Endian` وسقف `MAX_PAYLOAD` | استخدم `from_be_bytes` و `split_at_checked` دائمًا |
 
-**حدّ طبقة التأطير وجسر النقل الآمن:** دور محلّل الإطارات يبدأ **فوق** قناة نقل مشفّرة قياسية؛ ففوق تدفّقات `TLS 1.3` أو `Noise` على `TCP` تظل مسؤولًا عن حدود الإطار (`u16` `Big-Endian`) وسقوف الحجم والمهل، وفوق رزم `QUIC`/`UDP` تلتزم بسقف الحزمة.
-
-أما التشريح الكامل لبروتوكولات `TLS 1.3` (`rustls`) و `QUIC` (`quinn`) و `Noise` (`snow`) ومقارنتها ومخاطر المصافحة فيغطّيه مرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
-
----
-
-## 9. هندسة `MTU` و `MSS` وتجنّب التجزئة (`Fragmentation`)
-
-بمجرد وضع محلّلك فوق النقل الآمن، يجب أن تحترم ميزانية حجم الحزمة على الشبكة:
-- **الحساب الدقيق:** **`MTU`** (*Maximum Transmission Unit* — أقصى وحدة نقل) على Ethernet القياسية تبلغ `1500` بايت. بطرح ترويسة `IPv4` (`20` بايت) وترويسة `TCP` (`20` بايت) نحصل على أقصى حمولة **`MSS = 1460` بايت** (*Maximum Segment Size*، وعلى `IPv6` حيث الترويسة `40` بايت يصبح `MSS = 1440` بايت). يقتطع `PPPoE` `8` بايت (`MTU = 1492`)، وتقتطع أنفاق التغليف (`WireGuard`/`VXLAN`) `40–80` بايت إضافية.
-- **لماذا نكره تجزئة `IP`؟** إذا جُزّئت حزمة `UDP` أكبر من `Path MTU` إلى شظيتين، فإن فقدان شظية واحدة يُسقط الحزمة كلها، كما تفتح التجزئة ثغرات استنزاف مخازن إعادة التجميع (`IP Fragment Reassembly DoS`).
-- **قاعدة `QUIC`/`UDP`:** يفرض معيار `QUIC` حدًا أدنى للحزمة الابتدائية **`1200` بايت** مع تفعيل بتّ عدم التجزئة (`DF`) ثم استكشاف الحجم الأكبر تدريجيًا عبر **آلية اكتشاف أقصى وحدة نقل للمسار على طبقة الحزم (`DPLPMTUD` — Datagram Packetization Layer Path MTU Discovery)** لتفادي ثقوب `ICMP Fragmentation Needed` السوداء.
+**حدّ طبقة التأطير وجسر النقل الآمن:** يبدأ دور محلّل الإطارات **فوق** قناة نقل مشفّرة قياسية (`TLS 1.3` أو `Noise` على `TCP`، أو رزم `QUIC` الابتدائية بحد أدنى `1200` بايت مع بتّ عدم التجزئة `DF`). أما التشريح الكامل لـ `TLS 1.3` (`rustls`) و `QUIC` (`quinn`) و `Noise` (`snow`) فيغطّيه مرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 ---
 
@@ -433,14 +301,14 @@ fn try_decode_zero_copy(
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لماذا `from_be_bytes` بدل `from_ne_bytes`؟** بروتوكولات الشبكة تعتمد `Big-Endian`؛ استخدام `from_ne_bytes` يكسر التوافق فورًا بين معالجات `Little-Endian` (`x86_64`/`ARM64`) و `Big-Endian`.
+- **لماذا `from_be_bytes` بدل `from_ne_bytes`؟** بروتوكولات الشبكة تعتمد `Big-Endian`؛ استخدام `from_ne_bytes` يكسر التوافق فورًا بين معالجات `Little-Endian` و `Big-Endian`.
 - **متى يتوقف التحليل الصفري النسخ؟** عندما تكون الحمولة **مضغوطة** (`zstd`/`gzip`) أو **مشفّرة** (ما لم تُفكّ موضعيًا `in-place` داخل `&mut [u8]`)، أو عند الحاجة للاحتفاظ بالبيانات بعد إعادة استخدام المخزن.
-- **قاعدة التحليل الأمني (`Bounds + Caps + Deadlines`):** لا تُخصّص أبدًا `Vec::with_capacity(len_from_network)` قبل التحقق من `version` و `len <= MAX_PAYLOAD`، ولا تقبل اتصالًا بلا مهلة إجمالية وسقف للاتصالات.
+- **قاعدة التحليل الأمني (`Bounds + Caps + Deadlines`):** لا تُخصّص أبدًا `Vec::with_capacity(len_from_network)` قبل التحقق من `version` و `len <= MAX_PAYLOAD`، ولا تقبل اتصالًا بلا مهلة إجمالية.
 
 ## خطأ شائع
 
 > **الخطأ:** استخدام `unsafe` لتحويل `&[u8]` مباشرةً إلى `&MyStruct` عبر `std::mem::transmute` أو `*(ptr as *const MyStruct)` بحجة تسريع التحليل.
-> **التصحيح:** شريحة الشبكة قد تكون غير محاذاة لمحاذاة `MyStruct` وقد تحوي أنماط بتّات غير صالحة (`bool = 2` أو `enum` فاسد) وحشوًا غير مهيّأ، مما يسبّب **`UB` فوريًا**؛ استخدم `Cursor<'a>` مع `from_be_bytes` أو حزمة مدقّقة بالترجمة مثل **`zerocopy`** (`FromBytes` + `Unaligned`).
+> **التصحيح:** شريحة الشبكة قد تكون غير محاذاة لمحاذاة `MyStruct` وقد تحوي أنماط بتّات غير صالحة (`bool = 2`) وحشوًا غير مهيّأ، مما يسبّب **`UB` فوريًا**؛ استخدم `Cursor<'a>` مع `from_be_bytes` أو حزمة مدقّقة بالترجمة مثل **`zerocopy`** (`FromBytes` + `Unaligned`).
 
 ## توقّع النتيجة
 
@@ -462,71 +330,42 @@ println!("BE={be} | LE={le}");
 
 ## تحدي
 
-1. اكتب دالة `parse_tlv<'a>(input: &'a [u8]) -> Option<(u8, &'a [u8], &'a [u8])>` تحلّل إطار **TLV** (`[tag: u8][len: u8][value: len bytes]`) بأمان صفري النسخ باستخدام `split_at_checked` دون أي `panic!`.
-2. أضف اختبارًا على `TcpListener::bind("127.0.0.1:0")` مع `set_read_timeout` يرسل ترويسة تتجاوز `MAX_PAYLOAD` ويتحقق من رفضها بـ `ErrorKind::InvalidData` **دون تخصيص أي سعة** في مخزن الاستقبال (`buf.capacity() == 0`).
+اكتب دالة `parse_tlv<'a>(input: &'a [u8]) -> Option<(u8, &'a [u8], &'a [u8])>` تحلّل إطار **TLV** (`[tag: u8][len: u8][value: len bytes]`) بأمان صفري النسخ باستخدام `split_at_checked` دون أي `panic!`، وتحقّق من رفض الإطار المبتور.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-use std::io::{self, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::{thread, time::Duration};
-
-const MAX_PAYLOAD: u16 = 64;
-
 fn parse_tlv<'a>(input: &'a [u8]) -> Option<(u8, &'a [u8], &'a [u8])> {
     let (hdr, rest) = input.split_at_checked(2)?;
     let (val, tail) = rest.split_at_checked(usize::from(hdr[1]))?;
     Some((hdr[0], val, tail))
 }
 
-fn read_checked(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
-    let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr)?;
-    let len = u16::from_be_bytes([hdr[2], hdr[3]]);
-    if hdr[0] != 1 || len > MAX_PAYLOAD {
-        return Err(io::Error::new(ErrorKind::InvalidData, "invalid version or oversized"));
-    }
-    buf.resize(usize::from(len), 0);
-    stream.read_exact(buf)
-}
-
-assert_eq!(parse_tlv(&[0x0A, 2, 0x11, 0x22, 0xFF]), Some((0x0A, &[0x11, 0x22][..], &[0xFF][..])));
+assert_eq!(
+    parse_tlv(&[0x0A, 2, 0x11, 0x22, 0xFF]),
+    Some((0x0A, &[0x11, 0x22][..], &[0xFF][..])),
+);
 assert_eq!(parse_tlv(&[0x0A, 5, 0x11]), None);
-let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-let addr = listener.local_addr().unwrap();
-let client = thread::spawn(move || {
-    let mut s = TcpStream::connect(addr).unwrap();
-    s.set_write_timeout(Some(Duration::from_millis(200))).unwrap();
-    s.write_all(&[0x01, 0x00, 0x01, 0x00]).unwrap(); // len = 256 > MAX_PAYLOAD (64)
-});
-let (mut peer, _) = listener.accept().unwrap();
-peer.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-let mut buf = Vec::new();
-let err = read_checked(&mut peer, &mut buf).unwrap_err();
-assert_eq!((err.kind(), buf.capacity()), (ErrorKind::InvalidData, 0));
-client.join().unwrap();
-println!("tlv + bounded tcp ok");
-// tlv + bounded tcp ok
+println!("tlv zero-copy parser ok");
+// tlv zero-copy parser ok
 ```
 
 </details>
 
 ---
 
-## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
+## ملحق التحصين الإنتاجي: الترميز القياسي، `BytesMut`، وتسميم الحالة (اختياري ويمكن تخطيه في القراءة الأولى)
 
-بعد إتقان أساسيات التحليل الصفري النسخ وتأطير `TCP` أعلاه، يجمع هذا الملحق دفاعات الإنتاج العميقة ضد التباين بين المحلّلات، وتهريب الإطارات، وهجمات التباطؤ والإغراق.
+> **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يعرض تفاصيل الإنتاج المتقدمة ضد التباين بين المحلّلات، وتهريب الإطارات، وهجمات التباطؤ (`Slowloris`) والإغراق.
 
 ### 1. أولوية الترويسة (`Header-First Priority`)، `QUIC Varint` القياسي، وحالات `TLV` العدوانية
 
-- **أولوية الترويسة (`Header-First Priority`):** في محلّلات الإنتاج (مثل `framing.rs`)، افصل الترويسة الكاملة (`4` بايتات) أولًا قبل فحص `version` حتى تُعيد أي قراءة جزئية أقصر من `4` بايتات `Truncated` بحتمية موحّدة بدل تسريب خطأ إصدار من حزمة مبتورة.
-- **`QUIC Varint` (`RFC 9000 §16`) و `LEB128`:** قبول الترميزات غير الدنيا (**`Overlong Encodings`**) يخلق تمثيلات بايتية متعددة للرقم نفسه، ما يكسر التواقيع وجدران الحماية. في `QUIC Varint` يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات `Big-Endian`)؛ وفي `LEB128` (`Little-Endian`) احذر بايتات الاستمرار اللانهائية والبتّات الفائضة والأصفار الزائدة، ولا تخلطهما في بروتوكول واحد.
-- **حالات `TLV` العدوانية:** امنع الوسوم الأحادية المكرّرة بـ `seen_mask`، وافرض سقف تداخل **`MAX_DEPTH`** (مثل `8`) ضد فيضان المكدس، وارفض أي وسم حرج مجهول (`Critical Bit`) فورًا.
+- **أولوية الترويسة (`Header-First Priority`):** في محلّلات الإنتاج (مثل `framing.rs`)، افصل الترويسة الكاملة (`4` بايتات) أولًا قبل فحص `version` حتى تُعيد أي قراءة جزئية أقصر من `4` بايتات `Truncated` بحتمية موحّدة.
+- **`QUIC Varint` (`RFC 9000 §16`) و `LEB128`:** قبول الترميزات غير الدنيا (**`Overlong Encodings`**) يخلق تمثيلات متعددة للرقم نفسه، ما يكسر التوقيعات وجدران الحماية. في `QUIC Varint` يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات `Big-Endian`).
+- **حالات `TLV` العدوانية:** امنع الوسوم الأحادية المكرّرة بـ `seen_mask`، وافرض سقف تداخل **`MAX_DEPTH`** (مثل `8`)، وارفض أي وسم حرج مجهول (`Critical Bit`) فورًا.
 
 ```rust
-// محلّل QUIC Varint صفري النسخ (RFC 9000 §16) بملف تحصين قياسي صارم يرفض الترميزات غير الدنيا
 fn decode_quic_varint(input: &[u8]) -> Option<(u64, &[u8])> {
     let &first = input.first()?;
     let width = 1usize << (first >> 6); // 1, 2, 4, أو 8 بايتات
@@ -547,13 +386,41 @@ println!("canonical QUIC varint ok");
 // canonical QUIC varint ok
 ```
 
-### 2. آلة الحالة التراكمية المسمّمة (`State::Poisoned`)، الضغط (`compact`)، وصدّ `EmptyFrameFlood`
+### 2. التأطير غير الحاجز عبر `bytes::BytesMut`
 
-في الخوادم غير الحاجزة، نُدير مخزنًا متصلًا ثابت السقف (`MAX_BUF`) بمؤشّر قراءة `read_pos` وضغط صريح عبر `copy_within` (داخل `push` متى بلغ `read_pos >= MAX_BUF / 2` أو تجاوزت الإضافة السقف)، مع قاعدتين حرجتين ضد تهريب الإطارات كما في `FrameDecoder` بملف `framing.rs`:
-- **الحالة الطرفية المسمّمة (`State::Poisoned`):** بعد أي خطأ قاتل (`UnsupportedVersion`، `InvalidFlags`، `PayloadTooLarge`، أو `EmptyFrameFlood`)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم لترفض كل الاستدعاءات اللاحقة بـ `Poisoned`.
-- **الإغلاق الآمن عند `EOF` (`finish()`) وصدّ `EmptyFrameFlood`:** لا ينجح `finish()` إلا عند الخمول التام؛ ويُسمَّم الاتصال فور تجاوز `8` إطارات فارغة متتالية (`DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES`).
+في الخوادم غير الحاجزة (`Tokio`/`hyper`/`tonic`)، يحرّك `buf.advance(4)` المؤشّر بتكلفة $O(1)$ وتقتطع `buf.split_to(len).freeze()` شريحة `Bytes` مملوكة بلا نسخ؛ وعند أي خطأ ترويسة يجب **إغلاق الاتصال فورًا (`Fail-Closed`)**:
 
-يجمع `FrameExtractor` أدناه فحص الترويسة الكامل (`version`، `flags`، `MAX_PAYLOAD`) مع التسميم الفوري وصدّ `EmptyFrameFlood` والإغلاق الآمن عند `EOF`:
+```rust
+// [خارجي: يتطلب حزمة bytes (المعتمدة في Tokio و hyper)]
+use bytes::{Buf, Bytes, BytesMut};
+
+fn try_decode_zero_copy(
+    buf: &mut BytesMut,
+    max_payload: usize,
+) -> Result<Option<Bytes>, &'static str> {
+    if buf.len() < 4 {
+        return Ok(None);
+    }
+    if buf[0] != 1 || (buf[1] & !0x0F) != 0 {
+        buf.clear();
+        return Err("invalid version or reserved flags");
+    }
+    let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    if len > max_payload {
+        buf.clear();
+        return Err("payload too large");
+    }
+    if buf.len() < 4 + len {
+        return Ok(None);
+    }
+    buf.advance(4);                      // O(1): تخطّي الترويسة بلا memmove
+    Ok(Some(buf.split_to(len).freeze())) // O(1): استخراج شريحة مملوكة بلا نسخ
+}
+```
+
+### 3. آلة الحالة المسمّمة (`State::Poisoned`) وصدّ `EmptyFrameFlood`
+
+بعد أي خطأ قاتل (`BadVersion`، `BadFlags`، `TooLarge`، أو تجاوز `8` إطارات فارغة متتالية)، أفرغ المخزن وانتقل نهائيًا إلى حالة التسمّم لرفض كل الاستدعاءات اللاحقة بـ `Poisoned` (كما في `FrameDecoder` بملف `framing.rs`):
 
 ```rust
 const MAX_PAYLOAD: usize = 1024;
@@ -602,7 +469,7 @@ assert_eq!(d.next_frame(), Ok(Some((1, 1, &b"hi"[..]))));
 assert_eq!(d.finish(), Ok(()));
 ```
 
-### 3. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
+### 4. نموذج التهديد العدواني وصدّ `Slowloris` بمهلة إجمالية (`Instant::now()`)
 
 | الهجوم | الآلية العدوانية | الدفاع الهندسي الإلزامي |
 | --- | --- | --- |
@@ -610,8 +477,6 @@ assert_eq!(d.finish(), Ok(()));
 | **التباطؤ (`Slowloris`)** | إرسال بايت واحد قبل انتهاء مهلة كل `read` | افرض **مهلة إجمالية للإطار (`Total Frame Deadline`)** عبر `Instant::now()` |
 | **تهريب الإطارات (`Smuggling`)** | تعدد حقول الطول أو إعادة ضبط المحلّل بعد خطأ | حقل طول وحيد، رفض الأعلام المحجوزة، وتسميم الحالة (`Poisoned`) |
 | **إغراق الإطارات الفارغة** | ضخّ آلاف إطارات `len == 0` دون تجاوز `MAX_PAYLOAD` | سقف `DEFAULT_MAX_CONSECUTIVE_EMPTY_FRAMES` + تقييد معدل الإطارات |
-
-لحساب المهلة الإجمالية ضد `Slowloris`، نحسب `deadline = Instant::now() + total_budget` مرة واحدة قبل بدء الإطار، ونقلّص مهلة المقبس قبل كل `read` إلى الزمن المتبقي فقط، ونفحص `Instant::now() > deadline` بعد القراءة فقط إذا بقيت بايتات غير مقروءة (`!dst.is_empty()`):
 
 ```rust
 use std::io::{self, ErrorKind, Read};

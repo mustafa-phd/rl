@@ -9,7 +9,7 @@
 - كتابة محلّلات بروتوكولات ثنائية صفرية النسخ (`&'a [u8]`، `split_at_checked`، `Big-Endian`) محمية بسقوف طول ضد استنزاف الذاكرة (`DoS`) دون أي `panic!`.
 - تطبيق التشفير المصادَق (`AES-256-GCM`/`ChaCha20-Poly1305`) والمقارنة ثابتة الزمن (`subtle`) وتصفير المفاتيح من الذاكرة (`zeroize`/`write_volatile`) لمنع القنوات الجانبية الزمنية وتسريب الأسرار.
 - تدقيق وتنفيذ الرموز التشفيرية: تثبيت خوارزميات `JWS`/`JWT` وتدوير `JWKS`، وتأطير `PAE` و `PASETO v4.local`/`v4.public`، والتحقق من `PKCE S256` بزمن ثابت.
-- تصميم تبادل مفاتيح هجين مقاوم لهجمات **التقاط اليوم وفكّه غدًا (`HNDL`)** عبر `X25519 + ML-KEM-768` (`FIPS 203`) وتواقيع `ML-DSA` (`FIPS 204`) / `SLH-DSA` (`FIPS 205`).
+- تصميم تبادل مفاتيح هجين مقاوم لهجمات **احصد الآن وفُكّ لاحقًا (`HNDL` — Harvest Now, Decrypt Later)** عبر `X25519 + ML-KEM-768` (`FIPS 203`) وتوقيعات `ML-DSA` (`FIPS 204`) / `SLH-DSA` (`FIPS 205`).
 - تحصين سلسلة التوريد (`cargo-audit`/`cargo-deny`/`cargo-vet`) وبناء أهداف `Arbitrary`/`cargo-fuzz` ومحلّلات `ELF64` وآلات بايت كود مقيدة بالوقود (`Fuel`) وسقف المكدس.
 
 ---
@@ -18,7 +18,27 @@
 
 - **لمن هذا الكورس؟** لمهندسي أمن الشبكات والتشفير التطبيقي ومطوّري البروتوكولات الثنائية الذين يريدون بناء أنظمة عالية الموثوقية بلا `unsafe`.
 - **المتطلبات المسبقة:** إتقان أساسيات Rust والشرائح (`&[u8]`) وإدارة الأخطاء (مراجعة اختيارية: [المستوى 1](../level-01-foundations/README.md) و [المستوى 2](../level-02-domain-and-abstractions/README.md)).
-- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالترتيب، ثم نفّذ اختبارات `ex-09-constant-time`، وشغّل اختبارات ومثال الجلسة الهجينة `secure_session` في `level-09-crypto-pqc`.
+- **كيف تدرسه مستقلًا؟** ادرس الدروس الـ 6 بالترتيب؛ يتبع كل قسم أساسي فيها نمطًا موحّدًا (`المشكلة ← التشبيه ← كود قصير ← شرح خطوةً بخطوة`) مع ملحق تحصين إنتاجي اختياري يمكن تخطيه في القراءة الأولى، ثم نفّذ اختبارات `ex-09-constant-time` وشغّل مثال `secure_session` في `level-09-crypto-pqc`.
+
+---
+
+## مسرد مصطلحات التشفير والشبكات الموحّد
+
+نعتمد في جميع دروس المستوى 9 هذه المصطلحات العربية الواضحة والموحّدة بدل الترجمات الحرفية المربكة:
+
+| المصطلح الإنجليزي | المصطلح العربي المعتمد في المستوى 9 | المعنى المختصر |
+| --- | --- | --- |
+| **Wire Format** | **صيغة النقل (على السلك)** | التمثيل البايتي الصارم للرسالة كما تُرسَل عبر الشبكة |
+| **Zero-Copy Parsing** | **التحليل الصفري النسخ** | استعارة شرائح `&'a [u8]` من المخزن الأصلي دون نسخ أو تخصيص كومة |
+| **AEAD** | **التشفير المصادَق مع بيانات مرتبطة** | تشفير يحمي السرية وسلامة النص المشفّر والترويسة (`AAD`) معًا |
+| **Dead Store Elimination (`DSE`)** | **حذف الكتابة الميتة** | تحسين يُسقط فيه المترجم مسح الذاكرة إن رأى أنها لن تُقرأ لاحقًا |
+| **Affine / Single-Use Type** | **نوع أحادي الاستخدام (يُستهلك بالنقل)** | نوع يُنقل بالملكية (`move`) مرةً واحدة لمنع تكرار الـ `Nonce` |
+| **HNDL (Harvest Now, Decrypt Later)** | **احصد الآن وفُكّ لاحقًا** | تخزين حركة مشفّرة اليوم لفكّها مستقبلًا بحاسوب كمّي (`CRQC`) |
+| **Module-LWE** | **التعلّم مع الخطأ الشبكي (الوحدي)** | المسألة الرياضية التي يقوم عليها أمان `ML-KEM` و `ML-DSA` |
+| **Stateful Signatures** | **توقيعات تعتمد على حالة محفوظة** | توقيعات مثل `LMS`/`XMSS` يتلف أمانها عند إعادة استخدام فهرس ورقة |
+| **Sanitizers (`ASan`/`TSan`/`MSan`)** | **مُطهّرات الذاكرة والتزامن** | أدوات حقن وقت الترجمة لكشف أخطاء الذاكرة وسباقات البيانات |
+| **Reference Oracle** | **المحلّل المرجعي (للمقارنة التفاضلية)** | تنفيذ بسيط موثوق يُقارَن به المحلّل السريع لاكتشاف الأخطاء الصامتة |
+| **Zero-Panic Invariant** | **شرط انعدام الانهيارات (`0 Panics`)** | ضمان ألّا يُطلق المحلّل أو آلة البايت كود `panic!` على أي مدخل |
 
 ---
 
@@ -26,12 +46,12 @@
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
-| 9.1 | [البروتوكولات الثنائية والتحليل الصفري النسخ](./01-binary-protocols-and-zero-copy.md) | برنامج أولي صفري النسخ (`&'a [u8]`، `split_at_checked`)، ترتيب البايتات، سقوف الحمولة، وملحق تحصين الإنتاج. |
-| 9.2 | [التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](./02-classical-crypto-constant-time-and-zeroize.md) | دورة `AES-256-GCM` العملية، إدارة `Nonce`، المقارنة ثابتة الزمن (`subtle`)، تصفير الأسرار (`zeroize`)، وملحق `Envelope Encryption`/`HSM`. |
-| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | ختم وفتح `PASETO v4.local` بـ `token_primitives`، الصيغ السلكية لـ `JOSE`، تأطير `PAE`، `PKCE S256` بزمن ثابت، وملحق تحصين الإنتاج. |
-| 9.3 | [التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](./03-quantum-threats-and-post-quantum-crypto.md) | تغليف وفك تغليف `ML-KEM-768` (`FIPS 203`)، أثر `Shor`/`Grover` و`HNDL`، الهجين `X25519 + ML-KEM-768`، وتواقيع `ML-DSA`/`SLH-DSA` وملحق الإنتاج. |
-| 9.4 | [الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](./04-fuzzing-and-supply-chain-hardening.md) | اختبار محلّل بلا `panic!`، `libFuzzer`/`AFL++`/`Arbitrary`، `Cargo.lock`/`audit`/`deny`/`vet`، وملحق المعقّمات والبناء القابل لإعادة الإنتاج. |
-| 9.5 | [محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](./05-hardened-binary-parsers-and-bytecode-vms.md) | تحليل صفري النسخ لترويسات `ELF64` (`PT_LOAD` و`W^X`)، آلة بايت كود مقيدة بالوقود والمكدس والفيضان، وملحق فحوصات الإنتاج. |
+| 9.1 | [البروتوكولات الثنائية والتحليل الصفري النسخ](./01-binary-protocols-and-zero-copy.md) | برنامج أولي صفري النسخ (`&'a [u8]`، `split_at_checked`)، ترتيب البايتات، سقوف الحمولة، وملحق تحصين الإنتاج الاختياري. |
+| 9.2 | [التشفير الكلاسيكي، العمليات ثابتة الزمن، وتصفير الأسرار](./02-classical-crypto-constant-time-and-zeroize.md) | دورة `AES-256-GCM` العملية، إدارة `Nonce`، المقارنة ثابتة الزمن (`subtle`)، تصفير الأسرار (`zeroize`)، وملحق `Envelope Encryption`/`HSM` الاختياري. |
+| 9.2ب | [أمن الرموز التشفيرية (`JWT`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`)](./02b-cryptographic-token-security-jwt-paseto-oauth.md) | ختم وفتح `PASETO v4.local` بـ `token_primitives`، صيغ `JOSE`، تأطير `PAE`، `PKCE S256` بزمن ثابت، وملحق تحصين الإنتاج الاختياري. |
+| 9.3 | [التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](./03-quantum-threats-and-post-quantum-crypto.md) | تغليف وفك تغليف `ML-KEM-768` (`FIPS 203`)، أثر `Shor`/`Grover` و `HNDL`، الهجين `X25519 + ML-KEM-768`، وتوقيعات `ML-DSA`/`SLH-DSA` وملحق الإنتاج الاختياري. |
+| 9.4 | [الاختبار العشوائي (`cargo-fuzz`) وتحصين سلسلة التوريد](./04-fuzzing-and-supply-chain-hardening.md) | اختبار محلّل بلا `panic!`، `libFuzzer`/`AFL++`/`Arbitrary`، `Cargo.lock`/`audit`/`deny`/`vet`، وملحق مُطهّرات الذاكرة والبناء القابل لإعادة الإنتاج الاختياري. |
+| 9.5 | [محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](./05-hardened-binary-parsers-and-bytecode-vms.md) | تحليل صفري النسخ لترويسات `ELF64` (`PT_LOAD` و `W^X`)، آلة بايت كود مقيدة بالوقود والمكدس والفيضان، وملحق فحوصات الإنتاج الاختياري. |
 
 ---
 
@@ -44,8 +64,8 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-09-constant-time` وتدريبات `drills/` ومشروع المرحلة `milestone.rs` بنفسك قبل مراجعتها.
 
 - مختبر التأطير الثنائي، `AES-256-GCM`، `subtle`/`zeroize`، `ML-KEM-768`/`ML-DSA-65`/`HKDF`، محلّل `ELF64`، آلة البايت كود `binary_vm`، ووحدة `tokens` (مرجع مقارنة): [`../examples/level-09-crypto-pqc/`](../examples/level-09-crypto-pqc/)
-- مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والأوراكل التفاضلية واختبارات التراجع الحتمية (مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
-- مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle`، و`AesGcmNonceCounter`/`AesGcmOutboundNonce`/`AesGcmInboundNonce`، وميزة `hmac-framing` الاختيارية لوحدة `hmac_framing` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
+- مختبر أهداف الاختبار العشوائي الخام والواعية بالبنية (`Arbitrary`) والمحلّلات المرجعية التفاضلية واختبارات التراجع الحتمية (مرجع مقارنة): [`../examples/level-09-fuzz/`](../examples/level-09-fuzz/)
+- مختبر بدائيات نظافة الأسرار المشتركة تحت `#![forbid(unsafe_code)]` (`ZeroizeOnDrop` وحجب `Debug` والمقارنة ثابتة الزمن بـ `subtle`، و `AesGcmNonceCounter`/`AesGcmOutboundNonce`/`AesGcmInboundNonce`، وميزة `hmac-framing` الاختيارية لوحدة `hmac_framing` — وتُعيد `level-09-crypto-pqc` تصدير `CtDigest32` و `SecretBuffer` و `SecretKeyBytes` منها؛ مرجع مقارنة): [`../examples/secret-primitives/`](../examples/secret-primitives/)
 - مختبر بدائيات الرموز التشفيرية (`JWT`/`JWS HS256`، `CanonicalEd25519Key`، تأطير `PAE`، `PASETO v4.local`، و `PKCE S256` بزمن ثابت — مرجع مقارنة): [`../examples/token-primitives/`](../examples/token-primitives/)
 
 ```bash
@@ -59,7 +79,7 @@ cargo run --locked --manifest-path examples/Cargo.toml \
 
 ### مختبر البداية العملي ومشروع المرحلة (`exercises` — 44 تمرينًا فاشلًا عمدًا)
 
-- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا** (40 وحدة و4 تكامل: التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و`PAE`/`JWT`/`PKCE`، مع اختبارات مشروع المرحلة `src/milestone.rs`، واختبار ملفات التشخيص الـ 4 في `tests/drills.rs`، و3 اختبارات تكامل في `tests/tlv_differential.rs` تتضمّن اختبارين ذاتيين لحراس AST يتحققان من الحراس ثم يرفضان الكود الابتدائي).
+- الحزمة: [`../exercises/ex-09-constant-time/`](../exercises/ex-09-constant-time/) وتضم **44 اختبارًا** (40 وحدة و4 تكامل: التمارين الأساسية في التأطير الثنائي، `ct_eq`/`ct_select`، `SecretBuf<N>`، `PQC`، `fuzz_parse_tlv`، `ELF64`/`VM`، و `PAE`/`JWT`/`PKCE`، مع اختبارات مشروع المرحلة `src/milestone.rs`، واختبار ملفات التشخيص الـ 4 في `tests/drills.rs`، و3 اختبارات تكامل في `tests/tlv_differential.rs` تتضمّن اختبارين ذاتيين لحراس AST يتحققان من الحراس ثم يرفضان الكود الابتدائي).
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time
@@ -81,7 +101,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-09-constant-time \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (40 وحدة و4 تكامل تشمل `milestone.rs` و`drills_compile_and_pass` و`tests/tlv_differential.rs` باختبارَي حراس AST الذاتيين) دون تعديل تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 44 في `ex-09-constant-time` (40 وحدة و4 تكامل تشمل `milestone.rs` و `drills_compile_and_pass` و `tests/tlv_differential.rs` باختبارَي حراس AST الذاتيين) دون تعديل تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 4 في `exercises/ex-09-constant-time/drills/` (`E0382`/`E0308`/`E0515`/`E0277`).
 - [ ] تشرح لماذا يمنع `HKDF` فوق `(X25519 || ML-KEM-768)` فشل الجلسة حتى لو كُسرت إحدى الخوارزميتين مستقبلًا.
 - [ ] تكتب محلّل `TLV`/`ELF64` يتحقق من الحدود بـ `split_at_checked` والحساب المفحوص دون أي `panic!`.
