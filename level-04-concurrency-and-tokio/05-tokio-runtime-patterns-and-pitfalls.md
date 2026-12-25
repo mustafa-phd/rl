@@ -1,66 +1,57 @@
-# 4.5 أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`): المعمارية، القنوات، والمزالق
+# 4.5 وقت تشغيل `Tokio`: الأنماط، القنوات، والمزالق
 
-**Tokio** هو وقت التشغيل (`Async Runtime`) القياسي لخدمات الشبكة عالية الأداء في Rust؛ يجمع بين **مُجدوِل يسرق العمل (`Work-Stealing`)** و**مفاعل أحداث (`mio` فوق `epoll`/`kqueue`/`IOCP`)** مع `tokio::spawn` وأربع قنوات متخصصة و`tokio::select!` والضغط العكسي وعزل المهام الحاجبة. وتجاوره خيارات مثل **`smol`** الخفيف، بينما يُعدّ **`async-std`** قديمًا ومتوقّفًا.
+**في الدرس السابق بنينا منفّذًا مصغّرًا بـ `std`، لكن خادم الإنتاج يحتاج إلى مُجدوِل متعدد الخيوط و `Reactor` جاهز للشبكة والمؤقّتات وقنوات غير متزامنة.** يوفّر **`Tokio`** هذه المنظومة كاملة (وبجواره **`smol`** للتطبيقات الخفيفة، بينما يُعدّ **`async-std`** متوقّفًا ويجب تجنّبه في المشاريع الجديدة).
 
-> **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**4.5**) على أساسيات وقت تشغيل **`Tokio`** ومزالقه.
-> أمّا طوابير المهام الدائمة ونمط `Transactional Outbox` وسجلّ `WAL` فيغطّيها الدرس التالي [4.5ب](05b-durable-queues-and-graceful-workers.md)، بينما تغطّي الدروس [5.1](../level-05-web-and-databases/01-web-apis-axum-hyper-reqwest.md) و[5.1ب](../level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md) خدمات الويب و`gRPC`.
+> **حدود هذا الدرس:** نركّز هنا على أساسيات وقت تشغيل `Tokio` ومزالقه، بينما يغطّي [الدرس 4.5ب](05b-durable-queues-and-graceful-workers.md) طوابير المهام الدائمة وسجلّ `WAL`.
 
-**خريطة الدرس:** نبدأ بلبنات `Tokio` الأساسية ومثال الخدمة الإنتاجية، ثم نشرح قيود `Send` عبر `.await` واختيار الأقفال، ثم نقارن أوقات التشغيل ومعمارية `Work-Stealing` و`LocalSet` والقنوات الأربع، ثم نعالج سلامة الإلغاء في `select!` وعزل المهام الحاجبة (`spawn_blocking`/`rayon`) وملاحظة تشخيص `SpanTrace`.
+**خريطة الدرس:** نبني خمسة مفاهيم أساسية بأسلوب الخطوات الأربع: القنوات المحدودة والإغلاق الآمن الذي يصرّف جميع الطلبات المقبولة، قيد `Send` مع الأقفال عبر `.await`، الضغط العكسي بـ `Semaphore` (مع التمييز الدقيق لـ `let _ = permit;`)، سلامة الإلغاء في `select!`، ثم عزل المهام الحاجبة. ونختم بقسم متقدم اختياري.
 
-## 1. لبنات `Tokio` الأساسية خطوةً بخطوة
+---
 
-قبل تركيب خدمة `Tokio` كاملة، نثبّت مسؤولية كل لبنة على حدة في خطوة صافية واحدة:
+## مثال عملي: المهام والقنوات المحدودة والإغلاق الآمن (`Graceful Shutdown`)
 
-1. **قناة محدودة للضغط العكسي (`tokio::sync::mpsc::channel`):** تُنشئ قناة متعددة المرسِلين ومستقبِل واحد بسعة محدودة؛ عند امتلاء السعة يعلّق `tx.send(...).await` المرسِل تعاونيًا بدل استنزاف الذاكرة.
-2. **رمز الإلغاء التعاوني (`tokio_util::sync::CancellationToken`):** يُستنسخ لكل مهمة عاملة، وعند استدعاء `cancel.cancel()` يستيقظ `w_cancel.cancelled().await` لدى جميع المستمعين فورًا.
-3. **جدولة المهام (`tokio::spawn` + `async move`):** يُرسل `Future` مستقلًا إلى مُجدوِل `Work-Stealing` بقيد `Send + 'static` حتى يمكن ترحيله بين الخيوط بأمان.
-4. **السباق التعاوني (`tokio::select!`) ونقطة الدخول (`#[tokio::main]`):** يستطلع `select!` عدة مستقبلات معًا ويُسقط الفروع الخاسرة فورًا، بينما يحوّل `#[tokio::main]` دالة `async fn main()` إلى منشئ `Runtime` يستدعي `block_on`.
+**المشكلة في جملة:** إذا تلقّى الخادم إشارة إيقاف وخرج فورًا من حلقة العمل، فستضيع الطلبات التي قبلها بالفعل وما زالت في القناة منتظرةً للمعالجة.
 
-```rust
-// [خارجي: يتطلب حزمة tokio] قناة محدودة للضغط العكسي
-async fn send_bounded() -> Result<(), tokio::sync::mpsc::error::SendError<String>> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(128);
-    tx.send("طلب-1".into()).await?;
-    let _first = rx.recv().await;
-    Ok(())
-}
-```
+**تشبيه حسي واضح:** تخيّل متجرًا يُغلق بابه عند الساعة التاسعة: يُنزل الموظف لافتة «مغلق» لمنع دخول زبائن جدد، لكنه **ينهي خدمة كل زبون موجود داخل المتجر بالفعل** قبل إطفاء الأنوار وإغلاق الخزنة.
 
-## مثال عملي: خدمة `Tokio` بضغط عكسي وإيقاف سلس
-
-نجمع الآن اللبنات الأربع في خدمة واحدة تستقبل الطلبات عبر قناة محدودة وتُغلق بنظافة عند وصول إشارة `Ctrl+C`:
+**كود قصير (إيقاف القبول ثم تصريف كل الطلبات المقبولة):**
 
 ```rust
-// [خارجي: يتطلب حزم tokio و tokio-util]
-#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(128);
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let w_cancel = cancel.clone();
-    let handle = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = w_cancel.cancelled() => break,
-                Some(msg) = rx.recv() => println!("معالجة: {msg}"),
-                else => break,
-            }
+// [خارجي: يتطلب حزم tokio و tokio-util] إغلاق آمن يصرّف كل الطلبات المقبولة
+async fn graceful_worker(
+    mut rx: tokio::sync::mpsc::Receiver<String>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            Some(msg) = rx.recv() => println!("معالجة: {msg}"),
+            else => return,
         }
-    });
-    tx.send("طلب-1".into()).await?;
-    cancel.cancel();
-    handle.await?;
-    Ok(())
+    }
+    rx.close();
+    while let Some(msg) = rx.recv().await { println!("تصريف: {msg}"); }
 }
 ```
 
-> **تطبيق عملي قابل للتشغيل:** شغّل أمثلة `Tokio` الفعلية في [`examples/level-04-tokio/`](../examples/level-04-tokio/):
-> `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio`
-> و`cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels`
-> و`cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`.
+**ما يحدث خطوة خطوة:**
+1. تستقبل المهمة الطلبات من قناة محدودة `mpsc::Receiver` عبر `tokio::select!` بالتوازي مع مراقبة رمز الإلغاء `cancel`.
+2. لحظة استدعاء `cancel.cancel()`، تنفّذ المهمة `rx.close()` لإيقاف قبول أي رسائل جديدة مع **الإبقاء على كل الرسائل المقبولة سابقًا** داخل القناة.
+3. تخرج من `select!` إلى حلقة `while let Some(msg) = rx.recv().await` لتصريف كل طلب مقبول حتى تفرغ القناة تمامًا، فلا يسقط أي طلب في منتصف الطريق.
 
-### خطأ قريب (Near-Miss 1): تمرير نوع غير `Send` (`Rc`) إلى مهمة متزامنة
+> **تطبيق عملي قابل للتشغيل:** شغّل أمثلة `Tokio` في [`examples/level-04-tokio/`](../examples/level-04-tokio/): `cargo test --manifest-path examples/Cargo.toml -p level-04-tokio` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example tasks_and_channels` و `cargo run --manifest-path examples/Cargo.toml -p level-04-tokio --example select_and_shutdown`.
 
-في مُجدوِل `Work-Stealing` قد تُستأنف المهمة على خيط عامل مختلف؛ لذا يرفض المترجم التقاط `Rc<i32>` داخل `async move` موجّهة إلى دالة تشترط `Send + 'static`:
+---
+
+## 2. قيد `Send` والأقفال عبر `.await`
+
+**المشكلة في جملة:** لأن `Tokio` قد ينقل المهمة بين خيوط المعالج عند كل `.await`، فإن إبقاء نوع غير قابل للنقل مثل `Rc` أو `std::sync::MutexGuard` حيًّا عبر `.await` يُفشل الترجمة أو يسبّب جمودًا.
+
+**تشبيه حسي واضح:** تخيّل طردًا مسموحًا بنقله بين فروع الشركة (`Send`). إذا وضعت داخله مفتاح خزنة لا يجوز إخراجه من الفرع الحالي (`MutexGuard`)، سيرفض موظف الشحن نقله فورًا! الحل أن تغلق الخزنة وتعيد المفتاح **قبل** تسليم الطرد عند `.await`.
+
+### خطأ قريب 1: تمرير `Rc` إلى مهمة تتطلب `Send`
+
+المؤشر `Rc<i32>` غير آمن للنقل بين الخيوط، لذلك يرفض المترجم تمرير مستقبل يلتقطه إلى دالة تشترط `Send + 'static`:
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
@@ -68,24 +59,16 @@ use std::rc::Rc;
 
 fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
 
-let shared = Rc::new(10); // Rc غير آمن للنقل بين الخيوط (!Send)
+let shared = Rc::new(10); // Rc هو !Send
 spawn_like(async move {
     // ❌ خطأ ترجمة: future cannot be sent between threads safely
     println!("{}", shared);
 });
 ```
 
-**لماذا يفشل؟** لأن `Rc<T>` يستخدم عدّاد مراجع غير ذرّي (`!Send`)؛ استبدله بـ `Arc<T>` عند مشاركة البيانات عبر المهام المجدولة.
+### خطأ قريب 2: الإمساك بـ `std::sync::MutexGuard` عبر `.await`
 
----
-
-## 2. قيود `Send` عبر `.await` واختيار الأقفال (`std::sync::Mutex` مقابل `tokio::sync::Mutex`)
-
-لأن `rustc` يخزّن كل متغير محلي حيّ عبر `.await` داخل `enum` آلة الحالات، فإن إبقاء **`std::sync::MutexGuard<'_, T>`** (وهو `!Send`) حيًّا عبر `.await` يجعل الـ `Future` كله `!Send` ويرفض المترجم تمريره إلى `tokio::spawn`.
-
-### خطأ قريب (Near-Miss 2): الإمساك بـ `std::sync::MutexGuard` عبر `.await`
-
-حتى عندما يكون القفل داخل `Arc<Mutex<T>>`، فإن إبقاء الحارس حيًّا عبر نقطة التعليق يُفشل قيد `Send`:
+حتى داخل `Arc<Mutex<T>>`، يظل الحارس `MutexGuard` من النوع `!Send` فيُفشل قيد `Send` إذا بقي حيًّا عبر نقطة التعليق:
 
 <!-- verify: uncoded-compile-fail -->
 ```rust
@@ -95,201 +78,146 @@ fn spawn_like<F: std::future::Future<Output = ()> + Send + 'static>(_f: F) {}
 
 let counter = Arc::new(Mutex::new(0u32));
 spawn_like(async move {
-    let mut guard = counter.lock().unwrap(); // MutexGuard<'_, u32> هو !Send
+    let mut guard = counter.lock().unwrap(); // MutexGuard هو !Send
     *guard += 1;
-    // ❌ خطأ ترجمة: future cannot be sent between threads safely لأن guard حيّ عبر .await!
+    // ❌ خطأ ترجمة: guard ما زال حيًّا عبر نقطة التعليق .await
     std::future::ready(()).await;
-    drop(guard); // متأخر جدًا: الحارس مخزّن في حالة الـ enum أثناء التعليق
+    drop(guard);
 });
 ```
 
-**قاعدة عمر المؤقّتات (`Temporary Lifetime Extension` في Rust 2024):** يُسقط شرط `if` العادي الحارس المؤقّت قبل جسم الكتلة، بينما يمدّد `if let` و`match` عمر مؤقّت تعبير الفحص عبر فرع المطابقة (مع إسقاطه قبل فرع `else` فقط في Rust 2024). النمط الآمن الموحّد هو نسخ القيمة في متغير محلي أو حصر القفل داخل `{ ... }` قبل `.await`.
-
-| الخيار | سمة `Send` للحارس | التكلفة والميكانيكا | متى تختاره؟ |
-| --- | --- | --- | --- |
-| **`std::sync::Mutex` (يُسقَط قبل `.await`)** | `!Send` (يُحرَّر قبل التعليق) | أسرع بكثير؛ قفل نظام تشغيل مباشر بلا جدولة async | **الافتراضي** للأقسام الحرجة القصيرة في الذاكرة (عدّادات، `HashMap`) |
-| **`tokio::sync::Mutex` (عبر `.await`)** | **`Send`** (آمن للترحيل) | أبطأ نسبيًا؛ طابور انتظار async مع `Waker` | **فقط** عند الحاجة الفعلية لإمساك القفل عبر `.await` (مقبس I/O أو معاملة DB) |
-| **مهمة مالكة + `mpsc` (Actor)** | بلا أقفال مشتركة | تمرير رسائل منظّم بضغط عكسي واضح | أنظف لإدارة الموارد غير المتزامنة المشتركة دون تنافس أقفال |
+**ما يحدث خطوة خطوة:**
+1. يحفظ المترجم كل متغير محلي حيّ عبر `.await` داخل آلة حالات الـ `Future`.
+2. وجود `guard` بعد `.await` يعني أن آلة الحالات تخزّن `MutexGuard` غير المحقق لـ `Send`، فيرفض المترجم تمريرها إلى `tokio::spawn`.
+3. الحل القياسي هو حصر القفل داخل كتلة `{ ... }` قصيرة قبل `.await` (وبالتالي يبقى `std::sync::Mutex` أسرع بكثير)، ولا نلجأ إلى `tokio::sync::Mutex` إلا إذا احتجنا فعلًا إمساك القفل عبر `.await` (مثل مقبس شبكة مشترك).
 
 ---
 
-## 3. أوقات التشغيل، جدولة `Work-Stealing` و`LocalSet`، والقنوات الأربع
+## 3. الضغط العكسي بـ `Semaphore` وحقيقة `let _ = permit;`
 
-قبل اختيار وقت التشغيل أو القناة، قارن الخصائص التشغيلية لكل خيار في الجدول التالي:
+**المشكلة في جملة:** إطلاق مهمة `tokio::spawn` لكل اتصال وارد دون سقف عددي يستهلك الذاكرة سريعًا، لكن تحرير التصريح مبكرًا بالخطأ يكسر هذا السقف بصمت.
 
-| العنصر | السلوك / الوضع في المنظومة | متى تستخدمه؟ |
-| --- | --- | --- |
-| **`Tokio`** | المعيار القياسي (`multi_thread` Work-Stealing أو `current_thread`) | خوادم الإنتاج ومنظومة `axum`/`tonic`/`reqwest` |
-| **`smol`** | وقت تشغيل خفيف وبسيط ومجزّأ (`async-io`/`async-executor`) | أدوات خفيفة تريد تبعيات أقل وزمن ترجمة أسرع |
-| **`async-std`** | **قديم ومتوقّف التطوير (`Legacy/Discontinued`)** | تجنّبه في المشاريع الجديدة؛ هاجر إلى `Tokio` أو `smol` |
-| **`mpsc` / `oneshot`** | `mpsc` طابور محدود (`Backpressure`)؛ `oneshot` رد واحد | طوابير عمّال (`mpsc`)، أو Request/Response وإلغاء مفرد (`oneshot`) |
-| **`broadcast` / `watch`** | `broadcast` نسخة لكل مستقبِل؛ `watch` يحفظ **آخر قيمة فقط** | بث أحداث (`broadcast`)، أو إعدادات حية وإشارة إيقاف (`watch`) |
+**تشبيه حسي واضح:** تخيّل موقف سيارات فيه 10 بطاقات دخول (`Semaphore`). يأخذ السائق بطاقة مملوكة (`OwnedSemaphorePermit`) ويدخل بها إلى سيارته (`tokio::spawn`)، ولا تعود البطاقة إلى البوابة إلا حين تغادر السيارة الموقف تمامًا.
 
-- **معمارية `Work-Stealing` والميزانية التعاونية (`tokio::task::coop` و`yield_now`):** يملك كل خيط عامل طابورًا محليًا مع خانة `LIFO` لمحلية الكاش، ويشترك العمّال في طابور عام، وعند فراغ عامل يسرق نصف طابور عامل آخر. كما تُمنح كل جولة `poll` ميزانية `128` عملية على موارد Tokio لإرجاع `Poll::Pending` دوريًا ومنع احتكار الخيط، وإذا احتاجت حلقة حسابية قصيرة إلى التنازل الطوعي الصريح فتستدعي **`tokio::task::yield_now().await`** لإفساح الدور للمهام الشقيقة.
-- **`current_thread` و`LocalSet`:** يشغّل `flavor = "current_thread"` المنفّذ والمفاعل على خيط واحد (مثالي للاختبارات و`CLI`). وعند الحاجة لتشغيل `Future` يحمل أنواعًا `!Send` (مثل `Rc<RefCell<T>>`)، استخدم **`tokio::task::LocalSet`** مع **`spawn_local`**.
-- **سلوك `broadcast` و`watch`:** في `broadcast` إذا تأخّر مستقبِل وتجاوزت الرسائل السعة يتلقّى **`Err(RecvError::Lagged(n))`** ثم يقفز لأقدم رسالة متاحة (عالِجه صراحةً بدل `unwrap()`). أمّا `watch` فتدمج القيم (`Value Coalescing`) فيرى المستقبِل أحدث قيمة فقط دون `Lagged`.
-- **التشخيص الحيّ (`tokio-console` و`taskdump`):** استعمل `tokio-console` لمراقبة أزمنة `poll`، أو `Handle::dump()` لالتقاط تتبّع المكدّس غير المتزامن للمهام العالقة.
-
-### الضغط العكسي بـ `tokio::sync::Semaphore`
-
-يفرض `Arc<Semaphore>` سقفًا صلبًا لعدد المهام المتزامنة؛ انقل `OwnedSemaphorePermit` إلى داخل `tokio::spawn` حتى يتحرّر تلقائيًا عبر `Drop` عند الاكتمال أو الإلغاء أو `panic!`:
+**كود قصير:**
 
 ```rust
-// [خارجي: يتطلب حزمة tokio] ضغط عكسي بـ Semaphore مع تحرير تلقائي عند drop
+// [خارجي: يتطلب حزمة tokio] حجز تصريح مملوك ونقله لداخل المهمة
 use std::sync::Arc;
 use tokio::sync::{AcquireError, Semaphore};
 
 async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), AcquireError> {
     let permit = sem.acquire_owned().await?;
     tokio::spawn(async move {
-        let _permit = permit; // RAII: يتحرّر المقعد عند الانتهاء أو الإلغاء أو panic
+        let _permit = permit; // ينقل الملكية للداخل ويتحرّر عند نهاية المهمة أو إلغائها
         println!("processing request {req_id}");
     });
     Ok(())
 }
 ```
 
+**ما يحدث خطوة خطوة — والتمييز الحاسم بين أربع صيغ في Rust:**
+1. **`let _permit = permit;`** (داخل `async move`): ينقل ملكية `permit` إلى داخل المهمة ويُبقيه حيًّا حتى تنتهي المهمة أو تُلغى أو تذعر.
+2. **`let _ = permit;`**: **لا يُسقط `permit` فورًا**! النمط `_` لا ينقل ولا يربط متغيرًا محليًا، بل يُبقي `permit` حيًّا في النطاق الحالي حتى نهاية الكتلة (وداخل `async move` لا ينقله من النطاق الخارجي أصلًا).
+3. **`let _ = sem.acquire().await;`**: هنا القيمة **مؤقتة غير مسمّاة**، فتُسقط فورًا عند الفاصلة المنقوطة `;` قبل تنفيذ أي عمل!
+4. **`drop(permit);`**: هي الطريقة الصريحة والموثوقة لتحرير `permit` فورًا في تلك اللحظة بالذات.
+
 ---
 
 ## 4. سلامة الإلغاء (`Cancel Safety`) في `tokio::select!`
 
-إلغاء أي `Future` في Rust يحدث **بإسقاطه (`drop`) فورًا عند نقطة `.await` الحالية**؛ أي شيفرة تلي `.await` لن تُنفَّذ أبدًا. داخل `tokio::select!` تُسقَط الفروع الخاسرة فور فوز أحد الفروع، فتضيع أي بايتات محلية لم تُحفظ خارج `select!`.
+**المشكلة في جملة:** عند استخدام `tokio::select!` بين فرعين (مثل قراءة شبكة ومهلة زمنية)، يُسقَط الفرع الخاسر فورًا؛ فإذا كان يخزّن بايتات جزئية داخله ضاعت تلك البايتات للأبد.
 
-```text
-غير آمن (read_exact داخل select!):
-  [وصلت "AB"] ─► مخزن محلي داخل Future ─► فاز فرع آخر ─► drop(Future) ─► ضاعت "AB"!
+**تشبيه حسي واضح:** تخيّل ساعي بريد يضع الرسائل في حقيبته الشخصية (`read_exact`) مقابل ساعي يضع كل رسالة تصل فورًا في صندوق المكتب (`BytesMut` خارج `select!`). إذا استُدعي الساعي الأول فجأةً في منتصف المهمة ضاعت الرسائل التي في حقيبته، بينما تبقى رسائل الصندوق محفوظة بالكامل.
 
-آمن للإلغاء (read_buf + BytesMut خارج select!):
-  [وصلت "AB"] ─► buf (خارج select!) ─► فاز فرع آخر ─► drop(Future) ─► "AB" محفوظة
-  [وصلت "CD"] ─► تُلحق بـ buf       ─► يكتمل الإطار "ABCD" دون فقدان بايت واحد!
-```
-
-| العملية داخل فرع `select!` | آمنة للإلغاء؟ | السلوك عند الإسقاط والبديل الآمن |
-| --- | --- | --- |
-| `mpsc::Receiver::recv` | **نعم (`Cancel-Safe`)** | تسحب رسالة كاملة أو تتركها في القناة دون فقدان |
-| `broadcast::recv` / `watch::changed` | **نعم (`Cancel-Safe`)** | لا تفقد الرسائل؛ ثبّت `sleep` خارج الحلقة بـ `tokio::pin!` لمهلة ثابتة |
-| `AsyncReadExt::read` / `read_buf` | **نعم (`Cancel-Safe`)** | تقرأ دفعة ذرّية في مخزن خارجي (`BytesMut`) أو لا تقرأ شيئًا |
-| `read_exact` / `write_all` | **لا (غير آمن)** | قد تستهلك جزءًا من البايتات ثم تُسقَط؛ استخدم `read_buf` + `BytesMut` أو كاتبًا مستقلًا |
-
-للقراءة الآمنة للإلغاء بصفر نسخ، أبقِ `BytesMut` والمهلة المثبّتة على المكدّس بـ `tokio::pin!` (أو `std::pin::pin!` بصفر تخصيص كومة) خارج `select!` حتى لا تُعاد المهلة من الصفر في كل دورة، ثم افصل الإطار عبر `buf.split_to(frame_len).freeze()`:
+**كود قصير (قراءة آمنة للإلغاء بـ `read_buf` و `BytesMut` خارج `select!`):**
 
 ```rust
-// [خارجي: يتطلب حزم tokio و bytes] قراءة إطار آمنة للإلغاء بصفر نسخ
-use bytes::{Bytes, BytesMut};
-use std::time::Duration;
+// [خارجي: يتطلب حزم tokio و bytes] قراءة إطار آمنة للإلغاء
 use tokio::io::{AsyncRead, AsyncReadExt};
-
-async fn read_frame_cancel_safe<R: AsyncRead + Unpin>(
-    reader: &mut R,
-    buf: &mut BytesMut,
-    frame_len: usize,
-) -> std::io::Result<Option<Bytes>> {
-    let deadline = tokio::time::sleep(Duration::from_secs(2));
-    tokio::pin!(deadline); // تثبيت المهلة خارج الحلقة حتى لا تُعاد من الصفر في كل دورة
-
-    while buf.len() < frame_len {
+async fn read_frame<R: AsyncRead + Unpin>(
+    r: &mut R, buf: &mut bytes::BytesMut, len: usize,
+) -> std::io::Result<Option<bytes::Bytes>> {
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(2));
+    tokio::pin!(deadline);
+    while buf.len() < len {
         tokio::select! {
-            res = reader.read_buf(buf) => {
-                if res? == 0 {
-                    return Ok(None);
-                }
-            }
+            res = r.read_buf(buf) => if res? == 0 { return Ok(None); },
             _ = &mut deadline => return Ok(None),
         }
     }
-    Ok(Some(buf.split_to(frame_len).freeze()))
+    Ok(Some(buf.split_to(len).freeze()))
 }
 ```
 
-- **عدالة الفروع و`biased;`:** افتراضيًا يُعشوائي `select!` ترتيب استطلاع الفروع. إضافة **`biased;`** تفرض استطلاعًا من الأعلى للأسفل (مفيدة لإعطاء أولوية لفرع الإلغاء)، لكن وضع قناة جاهزة باستمرار في الأعلى يسبّب **مجاعة (`Starvation`)** للفروع السفلى.
-- **الإيقاف الآمن على مرحلتين:** (1) أوقف الاستقبال الجديد عبر `CancellationToken` وأسقط المرسِلات `drop(tx)`، ثم (2) صرّف القناة عبر `while let Some(m) = rx.recv().await` داخل `tokio::time::timeout`.
-- راجع اختبارات سلامة الإلغاء وصفر النسخ في [`examples/level-04-tokio/src/async_internals.rs`](../examples/level-04-tokio/src/async_internals.rs).
+**ما يحدث خطوة خطوة:**
+1. نحتفظ بالمخزن `buf: &mut BytesMut` وبالمهلة `deadline` المثبّتة بـ `tokio::pin!` **خارج** الحلقة حتى لا تُعاد المهلة من الصفر في كل دورة.
+2. تقرأ `reader.read_buf(buf)` ما وصل مباشرةً إلى المخزن الخارجي؛ فإذا فاز فرع آخر لا يضيع بايت واحد.
+3. فور اكتمال `frame_len` بايتًا نفصل الإطار بصفر نسخ عبر `buf.split_to(frame_len).freeze()`.
+4. افتراضيًا **يختار `select!` عشوائيًا** ترتيب استطلاع الفروع؛ وإضافة `biased;` تفحصها من الأعلى للأسفل (مفيدة لإعطاء أولوية للإلغاء، مع الحذر من تجويع الفروع السفلى).
 
 ---
 
-## 5. عزل المهام الحاجبة (`spawn_blocking` و`rayon`) وتشخيص `SpanTrace`
+## 5. عزل المهام الحاجبة (`spawn_blocking` و `rayon`)
 
-يدير Tokio مجمّع خيوط OS منفصلًا لـ `spawn_blocking` بسقف افتراضي **`max_blocking_threads(512)`** وطابور FIFO غير محدود بعده. إطلاق `spawn_blocking` بلا سقف تحت الضغط يسبّب **انفجار خيوط (`Thread Explosion`)** واستنزاف الذاكرة وتدهور زمن الاستجابة.
+**المشكلة في جملة:** استدعاء قراءة ملف متزامنة أو حساب ثقيل على المعالج داخل مهمة `Tokio` يجمّد خيط العامل ويعطّل مئات الاتصالات الشقيقة.
 
-| الأداة / النمط | العمل المناسب | الخطر الرئيسي عند سوء الاستخدام |
-| --- | --- | --- |
-| **`tokio::spawn`** | I/O غير متزامن، `tokio::time::sleep`، وحسابات قصيرة (`< 100 µs`) | أي حجب متزامن (مثل `std::thread::sleep` أو قراءة ملف متزامنة) يجمّد خيط العامل ويعطّل مئات الاتصالات |
-| **`spawn_blocking` + `Semaphore`** | نظام الملفات المتزامن، FFI، ومشغّلات DB المتزامنة | بلا `Semaphore` ينفجر حتى 512 خيطًا وطابور غير محدود |
-| **`rayon::ThreadPool` + `oneshot`** | حسابات CPU كثيفة (ضغط، `Argon2`، معالجة صور) | تشغيلها في `spawn_blocking` يُشبع الأنوية ويُبطئ مفاعل I/O |
-| **`tokio::task::block_in_place`** | حالة نادرة تحتاج مراجع غير `'static` على `multi_thread` | **ينهار بـ `panic!`** على `current_thread` ويجمّد فروع `select!` |
+**تشبيه حسي واضح:** النادل المخصّص لتسليم الطلبات السريعة لا يجوز أن يدخل المخزن لرفع صناديق ثقيلة لعشر دقائق؛ بل يسلم المهمة لفريق الشحن (`spawn_blocking` لملفات/FFI، أو `rayon` لحسابات المعالج الثقيلة) ببطاقة سقف محدودة (`Semaphore`) كي لا يمتلئ المخزن بمئات العمّال.
 
-### تقييد `spawn_blocking` بـ `OwnedSemaphorePermit` وعزل `rayon`
-
-ثبّت ثلاث قواعد قبل التنفيذ:
-- **انقل `OwnedSemaphorePermit` إلى داخل الإغلاق:** لأن `acquire().await` يعيد حارسًا مستعارًا غير `'static`، استخدم `acquire_owned()` (للضغط العكسي) أو `try_acquire_owned()` (لإسقاط الحمل بـ `503`) وانقله داخل `spawn_blocking(move || { let _permit = permit; f() })`.
-- **تصحيح خرافة `let _ = permit;`:** النمط `_` في `let _ = permit;` **لا ينقل ولا يُسقط** المتغير المحلي فورًا، بل يُبقيه في النطاق المحيط؛ لتحرير فوري استدعِ **`drop(permit)`**. وإذا بقي التصريح في الـ `Future` الخارجي ثم أُلغي المستدعي عبر `timeout`/`select!`, يتحرّر المقعد بينما خيط OS ما زال يعمل فينكسر سقف التزامن!
-- **إغلاق مجمّع CPU دون حجب المفاعل:** لا تستدعِ `worker.join()` داخل `Drop` على خيط Tokio؛ وفّر `shutdown().await` ينقل `join()` إلى `spawn_blocking`، واجعل `Drop` يغلق القناة فقط عند الخروج المبكر.
+**كود قصير:**
 
 ```rust
-// [خارجي: يتطلب حزم tokio و rayon] تقييد spawn_blocking وعزل CPU في rayon
+// [خارجي: يتطلب حزمة tokio] تقييد spawn_blocking بـ OwnedSemaphorePermit
 use std::sync::Arc;
-use tokio::sync::{Semaphore, TryAcquireError, oneshot};
+use tokio::sync::Semaphore;
 
-pub async fn run_bounded_blocking<F, R>(
-    sem: Arc<Semaphore>,
-    shed_load: bool,
-    f: F,
-) -> Result<R, &'static str>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    let permit = if shed_load {
-        sem.try_acquire_owned().map_err(|e| match e {
-            TryAcquireError::NoPermits => "overloaded_503",
-            TryAcquireError::Closed => "pool_closed",
-        })?
-    } else {
-        sem.acquire_owned().await.map_err(|_| "pool_closed")?
-    };
-
+async fn run_bounded_blocking<F, R>(sem: Arc<Semaphore>, f: F) -> Result<R, &'static str>
+where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
+    let permit = sem.acquire_owned().await.map_err(|_| "pool_closed")?;
     tokio::task::spawn_blocking(move || {
-        let _permit = permit; // يبقى محجوزًا طوال عمل خيط OS حتى لو أُلغي المستدعي
+        let _permit = permit; // يبقى محجوزًا طوال عمل خيط النظام حتى لو أُلغي المستدعي
         f()
     })
     .await
     .map_err(|_| "blocking_task_panicked")
 }
-
-pub async fn offload_cpu_to_rayon<F, R>(
-    pool: &rayon::ThreadPool,
-    f: F,
-) -> Result<R, &'static str>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    let (tx, rx) = oneshot::channel();
-    pool.spawn(move || {
-        let _ = tx.send(f());
-    });
-    rx.await.map_err(|_| "cpu_worker_panicked")
-}
 ```
 
-### تشخيص الأخطاء عبر `.await` (فارق `SpanTrace` عن الدرس 3.2)
-
-في الكود المتزامن الذي درسناه في [الدرس 3.2](../level-03-tooling-errors-testing-macros/02-error-engineering.md) (حيث بنينا إعداد `color-eyre` و`tracing_error::ErrorLayer` الكامل)، يكشف `Backtrace` مكدّس الخيط الفيزيائي. أمّا في `Tokio` فتُحفظ إطارات المهام المعلّقة على الكومة وتنتقل بين خيوط `Work-Stealing`، فلا يظهر في `Backtrace` سوى حلقة `poll`!
-
-الفارق الحاسم في `async` هو وسم الدوال بـ `#[tracing::instrument]` مع استخدام `tokio::fs` بدل `std::fs`، فتلتقط `ErrorLayer` المسار المنطقي عبر نقاط `.await` داخل **`SpanTrace`** تلقائيًا.
+**ما يحدث خطوة خطوة:**
+1. نحجز تصريحًا مملوكًا `permit` قبل تشغيل خيط نظام التشغيل لمنع انفجار مجمّع `spawn_blocking` (الذي يصل افتراضيًا إلى `512` خيطًا).
+2. ننقل `permit` إلى داخل إغلاق `spawn_blocking` بربط مسمّى `let _permit = permit;` حتى لا يتحرّر المقعد لو أُلغي المستدعي بـ `timeout` بينما خيط النظام ما زال يعمل.
+3. لحسابات المعالج الكثيفة (مثل ضغط البيانات أو `Argon2`) ننقل العمل إلى مجمّع `rayon::ThreadPool` ونعيد النتيجة عبر قناة `tokio::sync::oneshot`.
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
-- **لا تخلط أوقات التشغيل (`Never Mix Runtimes`):** تشغيل I/O أو مؤقّت من `Tokio` داخل `smol` (أو العكس) يسبّب `panic!` (`no reactor running`) أو تعليقًا صامتًا لأن كل وقت تشغيل يربط مهامّه بمفاعله الخاص.
-- **جمود `std::sync::Mutex` على `current_thread`:** قد يمرّ الكود من المترجم على `current_thread` أو `LocalSet` لغياب قيد `Send`، لكن إمساك `std::sync::Mutex` عبر `.await` يُجمّد الخيط الوحيد في جمود حتمي (`Deadlock`) فور طلب مهمة شقيقة للقفل نفسه.
-- **محدودية قنوات الذاكرة (`mpsc`):** قنوات Tokio متطايرة في RAM ولا تنجو من `SIGKILL` أو `OOMKill`؛ للطوابير الدائمة انتقل مباشرةً إلى [الدرس 4.5ب](05b-durable-queues-and-graceful-workers.md).
+| القناة | السلوك | متى تختارها؟ |
+| --- | --- | --- |
+| **`mpsc`** | عدة مرسِلين، مستقبِل واحد، بسعة محدودة | طوابير عمّال وضغط عكسي داخلي |
+| **`oneshot`** | رسالة واحدة فقط من مرسِل لمستقبِل | نمط طلب/رد أو استلام نتيجة من `rayon` |
+| **`broadcast`** | نسخة لكل مستقبِل (يرى المتأخر `RecvError::Lagged`) | بث أحداث لعدة مشتركين |
+| **`watch`** | يحفظ أحدث قيمة فقط ويدمج التحديثات | إعدادات حية أو إشارة إيقاف |
+
+---
+
+## قسم متقدم يمكن تخطيه: `Work-Stealing`، `LocalSet`، `SpanTrace`، وتفاصيل التشغيل
+
+> يمكنك تخطي هذا القسم في القراءة الأولى والعودة إليه عند تشخيص الأداء أو بناء خدمات عالية الحمل.
+
+- **معمارية `Work-Stealing` والميزانية التعاونية (`coop`):** يملك كل خيط عامل طابورًا محليًا، وعند فراغه يسرق نصف طابور عامل آخر. كما تُمنح كل جولة `poll` ميزانية `128` عملية على موارد `Tokio` لإرجاع `Poll::Pending` دوريًا، ويمكن التنازل طوعًا عبر `tokio::task::yield_now().await`.
+- **`current_thread` و `LocalSet`:** يشغّل `flavor = "current_thread"` المنفّذ والـ `Reactor` على خيط واحد (مثالي للاختبارات و `CLI`)؛ وللمهام التي تحمل أنواعًا `!Send` استخدم `LocalSet` مع `spawn_local`.
+- **لا تخلط أوقات التشغيل:** تشغيل مؤقّت أو مقبس من `Tokio` داخل `smol` يسبّب `panic!` (`no reactor running`) أو تعليقًا صامتًا لأن كل وقت تشغيل يربط مهامّه بـ `Reactor` خاص به.
+- **عمر المؤقّتات في Rust 2024:** يُسقط `if` الحارس المؤقّت قبل جسم الكتلة، بينما يمدّد `if let` و `match` عمره عبر فرع المطابقة؛ احصر القفل دائمًا في `{ ... }` قبل `.await`.
+- **التشخيص الحيّ و `SpanTrace`:** في `async` تُحفظ الإطارات على الكومة وتتنقّل بين الخيوط فلا يكفي `Backtrace` وحده؛ استخدم `#[tracing::instrument]` مع `ErrorLayer` لالتقاط `SpanTrace`، و `tokio-console` أو `Handle::dump()` لمراقبة المهام العالقة.
+- **حدود `loom` مع `Tokio`:** يختبر `loom` بدائيات تزامن محدودة (مثل الأقفال والقنوات و `Acquire`/`Release`) لكنه لا يحاكي وقت تشغيل شبكة كاملًا، وينمذج `SeqCst` أضعف من مواصفة C++20/Rust.
+
+---
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `tokio::sync::Mutex` أو `tokio::sync::RwLock` افتراضيًا في كل مكان ظنًا أنهما أسرع دائمًا من أقفال `std::sync`.
-> **التصحيح:** للأقسام الحرجة القصيرة التي لا تعبر `.await`، تبقى أقفال `std::sync` أسرع بكثير لانعدام جدولة `async`؛ احصر `tokio::sync::Mutex`/`RwLock` (الأخير يفضّل الكتّاب `Write-Preferring`) في الموارد التي تتطلب فعلًا إمساك القفل عبر `.await`.
+> **الخطأ:** استخدام `tokio::sync::Mutex` افتراضيًا في كل مكان، أو كتابة `let _ = sem.acquire().await;` ظنًا أنه يحجز التصريح طوال الدالة.
+> **التصحيح:** استخدم `std::sync::Mutex` للأقسام الحرجة القصيرة التي تُحرَّر قبل `.await`، واحفظ تصريح `Semaphore` في متغير مسمّى (`let _permit = permit;`) لأن `let _ = expr;` يُسقط القيمة المؤقتة فورًا عند `;` بينما `let _ = permit;` لا يُسقط المتغير المحلي أصلًا!
 
 ## توقّع النتيجة
 
@@ -321,26 +249,17 @@ println!("Send future verified");
 
 ## تحدي
 
-في قناة `tokio::sync::broadcast` ذات السعة المحدودة، يتلقّى المشترك البطيء خطأ `Lagged(skipped)` عندما تفوته رسائل قديمة ثم يقفز لأقدم رسالة متاحة. ابنِ محاكيًا محليًا بـ `std` يضمّ `RingSubscriber` بسعة `2` وعداد `next_seq`، وأضف دالة `poll_event(&mut self, written_total: u64) -> Result<u64, u64>` تعيد `Err(skipped)` عند التأخر مع تحديث المؤشر لأقدم رسالة متاحة، ثم تعيد `Ok(seq)` في القراءة التالية دون توقف المشترك.
+في قناة `tokio::sync::broadcast` ذات السعة المحدودة، يتلقّى المشترك البطيء خطأ `Lagged(skipped)` عندما تفوته رسائل قديمة ثم يقفز لأقدم رسالة متاحة. ابنِ محاكيًا محليًا بـ `std` يضمّ `RingSubscriber` بسعة `2` وعدّاد `next_seq`، وأضف دالة `poll_event(&mut self, written_total: u64) -> Option<Result<u64, u64>>` تعيد `Some(Err(skipped))` عند التأخر مع تحديث المؤشر لأقدم رسالة متاحة، ثم تعيد `Some(Ok(seq))` في القراءة التالية.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
-struct RingSubscriber {
-    capacity: u64,
-    next_seq: u64,
-}
-
+struct RingSubscriber { capacity: u64, next_seq: u64 }
 impl RingSubscriber {
-    fn new(capacity: u64) -> Self {
-        Self { capacity, next_seq: 0 }
-    }
-
+    fn new(capacity: u64) -> Self { Self { capacity, next_seq: 0 } }
     fn poll_event(&mut self, written_total: u64) -> Option<Result<u64, u64>> {
-        if self.next_seq >= written_total {
-            return None;
-        }
+        if self.next_seq >= written_total { return None; }
         let oldest = written_total.saturating_sub(self.capacity);
         if self.next_seq < oldest {
             let skipped = oldest - self.next_seq;
@@ -352,26 +271,24 @@ impl RingSubscriber {
         Some(Ok(seq))
     }
 }
-
 let mut sub = RingSubscriber::new(2);
-assert_eq!(sub.poll_event(5), Some(Err(3))); // فاتت الرسائل 0، 1، 2
-assert_eq!(sub.poll_event(5), Some(Ok(3)));  // استئناف من أقدم رسالة متاحة
+assert_eq!(sub.poll_event(5), Some(Err(3)));
+assert_eq!(sub.poll_event(5), Some(Ok(3)));
 assert_eq!(sub.poll_event(5), Some(Ok(4)));
 assert_eq!(sub.poll_event(5), None);
-println!("recovered from lag at seq={}", sub.next_seq);
-// recovered from lag at seq=5
+println!("recovered at seq={}", sub.next_seq);
+// recovered at seq=5
 ```
 
 </details>
 
-> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` و`CancelSafeFrameAccumulator` و`CancelSafeFrameFuture` في [`async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs).
-> ثم طبّق `select_frame_or_interrupt` و`BoundedBlockingExecutor` و`run_bounded_workers` في [`tokio_patterns.rs`](../exercises/ex-04-atomics/src/tokio_patterns.rs)، وأصلح [`05_mutex_guard_across_await.rs`](../exercises/ex-04-atomics/drills/05_mutex_guard_across_await.rs) و[`06_borrowed_permit_across_spawn.rs`](../exercises/ex-04-atomics/drills/06_borrowed_permit_across_spawn.rs).
+> **مختبر بداية عملي (`Starter Lab`):** طبّق `push_and_len_send` و `CancelSafeFrameAccumulator` و `CancelSafeFrameFuture` في [`async_locks.rs`](../exercises/ex-04-atomics/src/async_locks.rs).
+> ثم طبّق `select_frame_or_interrupt` و `BoundedBlockingExecutor` و `run_bounded_workers` في [`tokio_patterns.rs`](../exercises/ex-04-atomics/src/tokio_patterns.rs)، وأصلح [`05_mutex_guard_across_await.rs`](../exercises/ex-04-atomics/drills/05_mutex_guard_across_await.rs) و [`06_borrowed_permit_across_spawn.rs`](../exercises/ex-04-atomics/drills/06_borrowed_permit_across_spawn.rs).
 
 ---
 
-- اختر **`Tokio`** للإنتاج، **`smol`** للتطبيقات الخفيفة، وتجنّب **`async-std`** المتوقّف؛ ولا تخلط أوقات التشغيل لتفادي `panic!` والتعليق الصامت.
-- حرّر `std::sync::MutexGuard` دائمًا قبل `.await` (بنسخ القيمة أو كتلة `{ ... }`)، واختر القناة بدقة (`mpsc`، `oneshot`، `broadcast` مع معالجة `Lagged`، `watch`).
-- حافظ على سلامة الإلغاء في `tokio::select!` بإبقاء `BytesMut` والمهلة المثبّتة (`tokio::pin!`) خارج الحلقة واستخدام `read_buf` بدل `read_exact`.
-- قَيِّد **`spawn_blocking`** بـ `Arc<Semaphore>` وانقل `OwnedSemaphorePermit` إلى داخل الإغلاق، واعزل الحسابات الثقيلة في **`rayon::ThreadPool` + `oneshot`**.
+- عند الإغلاق الآمن أوقف قبول الطلبات الجديدة (`rx.close()`) ثم صرّف جميع الطلبات المقبولة بالفعل قبل إنهاء المهمة.
+- حرّر `std::sync::MutexGuard` قبل `.await`، وميّز بدقة بين `let _permit = permit;` (نقل وبقاء حتى نهاية المهمة) و `let _ = permit;` (لا يُسقط فورًا) و `let _ = sem.acquire().await;` (إسقاط فوري للمؤقت) و `drop(permit);` (إسقاط صريح فوري).
+- حافظ على سلامة الإلغاء في `select!` بإبقاء `BytesMut` والمهلة المثبّتة خارج الحلقة، وقيّد `spawn_blocking` بـ `OwnedSemaphorePermit` واعزل حسابات المعالج في `rayon`.
 
 **المصادر:** [Tokio Tutorial (`tokio.rs`)](https://tokio.rs/tokio/tutorial)، [Tokio `Builder::max_blocking_threads`](https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html#method.max_blocking_threads)، [Tokio `task::spawn_blocking`](https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html)، [Tokio `task::block_in_place`](https://docs.rs/tokio/latest/tokio/task/fn.block_in_place.html)، [`docs.rs/smol`](https://docs.rs/smol/)، [The Asynchronous Programming in Rust Book](https://rust-lang.github.io/async-book/) | **السابق:** [4.4 داخليات `async`/`Future`، `Pin`، والمنفّذات](04-async-internals-pin-and-executors.md) | **التالي:** [4.5ب طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](05b-durable-queues-and-graceful-workers.md) | **الدليل:** [دليل المستوى](./README.md)
