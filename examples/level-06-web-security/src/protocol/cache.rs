@@ -433,6 +433,8 @@ pub fn canonicalize_cache_key(
         .filter(|&port| port != default_port);
     let host_capacity = match validated_host.host() {
         AuthorityHost::DnsName(name) => name.len(),
+        // Canonical dotted-quad IPv4 literal ("255.255.255.255") fits within 15 bytes
+        AuthorityHost::Ipv4(_) => 15,
         // RFC 5952 bracketed IPv6 literal fits within 47 bytes (including IPv4-mapped form)
         AuthorityHost::Ipv6(_) => 47,
     };
@@ -468,6 +470,9 @@ pub fn canonicalize_cache_key(
             for ch in name.chars() {
                 out.push(ch.to_ascii_lowercase());
             }
+        }
+        AuthorityHost::Ipv4(addr) => {
+            let _ = write!(out, "{addr}");
         }
         AuthorityHost::Ipv6(addr) => {
             let _ = write!(out, "[{addr}]");

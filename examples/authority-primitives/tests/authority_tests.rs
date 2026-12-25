@@ -1,6 +1,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use authority_primitives::{
     AuthorityError, AuthorityHost, AuthorityScheme, CorsAllowOrigin, CorsCredentialsMode,
@@ -218,14 +218,59 @@ fn rejects_numeric_ipv4_dns_forms_and_preserves_numeric_subdomains() {
         );
     }
 
-    // Canonical dotted-quad IPv4 is not a DNS name (and rejected in HttpsUrl),
-    // while still accepted as RFC 9110 Host header (`uri-host`).
+    // Canonical dotted-quad IPv4 is not a DNS name (and rejected in HttpsUrl, HttpOrigin,
+    // HttpsIssuer, and parse_bare), while accepted as typed AuthorityHost::Ipv4 in HostHeader.
     assert!(!is_valid_dns_name("127.0.0.1"));
+    assert_eq!(
+        AuthorityHost::parse_bare("127.0.0.1"),
+        Err(AuthorityError::InvalidDnsLabel)
+    );
     assert_eq!(
         ValidatedAuthority::<HttpsUrl>::parse_url("https://127.0.0.1/jwks"),
         Err(AuthorityError::InvalidDnsLabel)
     );
-    assert!(ValidatedAuthority::<HostHeader>::parse("127.0.0.1:8080").is_ok());
+    assert_eq!(
+        ValidatedAuthority::<HttpsUrl>::parse_authority("127.0.0.1:443"),
+        Err(AuthorityError::InvalidDnsLabel)
+    );
+    assert_eq!(
+        ValidatedAuthority::<HttpOrigin>::parse_origin("http://127.0.0.1:8080"),
+        Err(AuthorityError::InvalidDnsLabel)
+    );
+    assert_eq!(
+        ValidatedAuthority::<HttpOrigin>::parse_referer("https://127.0.0.1/home"),
+        Err(AuthorityError::InvalidDnsLabel)
+    );
+    assert_eq!(
+        HttpsIssuer::parse("https://127.0.0.1"),
+        Err(AuthorityError::InvalidDnsLabel)
+    );
+
+    let ipv4_with_port = ValidatedAuthority::<HostHeader>::parse("127.0.0.1:8080").unwrap();
+    assert_eq!(
+        ipv4_with_port.host(),
+        AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST)
+    );
+    assert_eq!(ipv4_with_port.explicit_port(), Some(8080));
+    assert_eq!(ipv4_with_port.effective_port(), Some(8080));
+    assert_eq!(ipv4_with_port.host().to_string(), "127.0.0.1");
+
+    let ipv4_bare = ValidatedAuthority::<HostHeader>::parse("127.0.0.1").unwrap();
+    assert_eq!(ipv4_bare.host(), AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST));
+    assert_eq!(ipv4_bare.explicit_port(), None);
+    assert_eq!(ipv4_bare.effective_port(), None);
+
+    let owned_ipv4 = OwnedAuthority::<HostHeader>::parse("127.0.0.1:8080").unwrap();
+    assert_eq!(owned_ipv4.host(), AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST));
+    assert_eq!(owned_ipv4, ipv4_with_port);
+    assert_eq!(ipv4_with_port, owned_ipv4);
+    assert_eq!(hash_of(&owned_ipv4), hash_of(&ipv4_with_port));
+    assert_eq!(owned_ipv4.to_string(), "127.0.0.1:8080");
+    assert_ne!(
+        owned_ipv4.host(),
+        AuthorityHost::parse_bare("localhost").unwrap()
+    );
+    assert_ne!(owned_ipv4.host(), AuthorityHost::Ipv6(Ipv6Addr::LOCALHOST));
 
     // Numeric non-final labels remain valid DNS names
     for valid_dns in ["123.example.com", "10.0.example.com", "0x1.example.com"] {

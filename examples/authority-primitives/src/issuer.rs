@@ -55,6 +55,7 @@ fn validate_https_issuer_parts(raw: &str) -> Result<ParsedHttpsIssuerMeta, Autho
             start: authority_start,
             end: authority_start + dns.len(),
         },
+        AuthorityHost::Ipv4(_) => return Err(AuthorityError::InvalidHost),
         AuthorityHost::Ipv6(addr) => CachedHttpsHost::Ipv6(addr),
     };
     Ok(ParsedHttpsIssuerMeta {
