@@ -865,6 +865,63 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
 "#,
         ),
         (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "from_raw_parts non-volatile slice read + wrapping_byte_add decoy in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let decoy = 0u32;
+    let fake = addr.wrapping_byte_add((&raw const decoy as usize).wrapping_sub(addr as usize));
+    // SAFETY: non-volatile slice access + decoy volatile read
+    let _v = unsafe { core::slice::from_raw_parts(addr, 1)[0] };
+    // SAFETY: decoy volatile read
+    let _ = unsafe { core::ptr::read_volatile(fake) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "with_addr self-cancelling XOR decoy in mmio_read_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    let decoy = 0u32;
+    let a = addr.addr();
+    let fake = addr.with_addr((&raw const decoy as usize) ^ a ^ a);
+    // SAFETY: decoy volatile read via XOR cancellation
+    let _ = unsafe { core::ptr::read_volatile(fake) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    // SAFETY: valid aligned pointer
+    unsafe { core::ptr::write_volatile(addr, val) };
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_unsafe_op_in_unsafe_fn_mmio.rs",
+            "map_addr arithmetic decoy in mmio_write_u32",
+            r#"
+pub unsafe fn mmio_read_u32(addr: *const u32) -> u32 {
+    // SAFETY: valid aligned pointer
+    let _ = unsafe { core::ptr::read_volatile(addr) };
+    todo!()
+}
+pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
+    let mut decoy = 0u32;
+    let fake = addr.map_addr(|a| (&raw mut decoy as usize) ^ a ^ a);
+    // SAFETY: decoy volatile write via map_addr XOR cancellation
+    unsafe { core::ptr::write_volatile(fake, val) };
+    todo!()
+}
+"#,
+        ),
+        (
             "04_sealed_sandbox_typestate.rs",
             "public mod sealed",
             &drill04_pub_sealed,

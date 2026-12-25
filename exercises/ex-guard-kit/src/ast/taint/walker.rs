@@ -4,7 +4,6 @@
 
 use std::ops::ControlFlow;
 
-use proc_macro2::TokenStream;
 use syn::{
     Block, Expr, ExprAssign, ExprBinary, ExprCall, ExprIndex, ExprMethodCall, ExprTry, Item,
     LocalInit, Stmt,
@@ -177,7 +176,7 @@ pub(super) fn walk_block_default<P: ScopedExprPolicy>(
 pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(
     policy: &mut P,
     env: &mut WalkEnv<'_>,
-    tokens: &TokenStream,
+    mac: &syn::Macro,
 ) -> bool {
     let mut macro_taint = env.taint.push_scope();
     let mut macro_aux = env.aux.push_scope();
@@ -186,7 +185,7 @@ pub(super) fn walk_macro_tokens_scoped<P: ScopedExprPolicy>(
         aux: &mut macro_aux,
         loop_depth: env.loop_depth,
     };
-    walk_macro_tokens(tokens, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
+    walk_macro_tokens(mac, MacroWalkOptions::EXPRS_AND_STMTS, &mut |item| {
         let matched = match item {
             MacroTokenItem::Expr(expr) => walk_expr(policy, &mut inner_env, expr),
             MacroTokenItem::Stmt(stmt) => walk_stmt(policy, &mut inner_env, stmt),
@@ -250,7 +249,7 @@ pub(super) fn walk_stmt<P: ScopedExprPolicy>(
             false
         }
         Stmt::Expr(expr, _) => walk_expr(policy, env, expr),
-        Stmt::Macro(m) => walk_macro_tokens_scoped(policy, env, &m.mac.tokens),
+        Stmt::Macro(m) => walk_macro_tokens_scoped(policy, env, &m.mac),
         Stmt::Item(item) => policy.on_item(env, item),
     }
 }
@@ -474,7 +473,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
             }
             walk_expr(policy, env, &ei.expr) || walk_expr(policy, env, &ei.index)
         }
-        Expr::Macro(em) => walk_macro_tokens_scoped(policy, env, &em.mac.tokens),
+        Expr::Macro(em) => walk_macro_tokens_scoped(policy, env, &em.mac),
         _ => walk_expr_children_prunable(expr, false, |ev, _| match ev {
             AstEvent::Expr(node) => {
                 if walk_expr(policy, env, node) {
@@ -512,7 +511,7 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
                 }
             }
             AstEvent::Macro(node) => {
-                if walk_macro_tokens_scoped(policy, env, &node.tokens) {
+                if walk_macro_tokens_scoped(policy, env, node) {
                     WalkAction::Break
                 } else {
                     WalkAction::SkipChildren

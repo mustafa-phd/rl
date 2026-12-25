@@ -1,0 +1,168 @@
+//! دوال تنسيق مخرجات JSON لأداة `ex_guard_audit`.
+
+use super::*;
+
+pub(super) fn push_json_finding(out: &mut String, f: &JsonFinding<'_>) {
+    out.push_str("{\"file\":");
+    push_json_str(out, f.file);
+    out.push_str(",\"line\":");
+    out.push_str(&f.line.to_string());
+    out.push_str(",\"kind\":");
+    push_json_str(out, f.kind);
+    out.push_str(",\"item_name\":");
+    push_json_str(out, &f.item_name);
+    out.push_str(",\"forbidden_derives\":[");
+    for (d_idx, derive) in f.forbidden_derives.iter().enumerate() {
+        if d_idx > 0 {
+            out.push(',');
+        }
+        push_json_str(out, derive);
+    }
+    out.push_str("],\"detail\":");
+    push_json_str(out, &f.detail);
+    out.push_str(",\"audit\":");
+    push_json_str(out, f.audit);
+    out.push('}');
+}
+
+pub(super) fn push_str_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, s);
+    }
+    out.push(']');
+}
+
+pub(super) fn push_pair_array(out: &mut String, items: &[(String, String)]) {
+    out.push('[');
+    for (i, (a, b)) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        push_json_str(out, a);
+        out.push(',');
+        push_json_str(out, b);
+        out.push(']');
+    }
+    out.push(']');
+}
+
+pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u64) -> String {
+    let mut out = String::new();
+    out.push_str("{\"schema_version\":1,\"parse_calls\":");
+    out.push_str(&parse_calls.to_string());
+    out.push_str(",\"results\":[");
+    for (idx, item) in outputs.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"id\":");
+        push_json_str(&mut out, item.id);
+        out.push_str(",\"findings\":[");
+        for (f_idx, f) in item.findings.iter().enumerate() {
+            if f_idx > 0 {
+                out.push(',');
+            }
+            push_json_finding(&mut out, f);
+        }
+        out.push(']');
+        if let Some(insp) = &item.exercise_inspect {
+            out.push_str(",\"exercise_inspect\":{\"todo_free_fns\":");
+            push_str_array(&mut out, &insp.todo_free_fns);
+            out.push_str(",\"free_fns\":");
+            push_str_array(&mut out, &insp.free_fns);
+            out.push_str(",\"todo_impl_methods\":");
+            push_pair_array(&mut out, &insp.todo_impl_methods);
+            out.push_str(",\"impl_methods\":");
+            push_pair_array(&mut out, &insp.impl_methods);
+            out.push_str(",\"todo_trait_methods\":");
+            push_pair_array(&mut out, &insp.todo_trait_methods);
+            out.push_str(",\"trait_methods\":");
+            push_pair_array(&mut out, &insp.trait_methods);
+            out.push_str(",\"top_level_symbols\":");
+            push_str_array(&mut out, &insp.top_level_symbols);
+            out.push_str(",\"ct_eq_defs\":[");
+            for (ci, (name, line)) in insp.ct_eq_defs.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                push_json_str(&mut out, name);
+                out.push(',');
+                out.push_str(&line.to_string());
+                out.push(']');
+            }
+            out.push_str("],\"string_candidates\":[");
+            for (si, cand) in insp.string_candidates.iter().enumerate() {
+                if si > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"line\":");
+                out.push_str(&cand.line.to_string());
+                out.push_str(",\"kind\":");
+                push_json_str(&mut out, cand.kind);
+                out.push_str(",\"value\":");
+                push_json_str(&mut out, &cand.value);
+                out.push_str(",\"binding\":");
+                match &cand.binding {
+                    Some(b) => push_json_str(&mut out, b),
+                    None => out.push_str("null"),
+                }
+                out.push('}');
+            }
+            out.push_str("],\"cfg_test_spans\":[");
+            for (ci, (s, e)) in insp.cfg_test_spans.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("[{s},{e}]"));
+            }
+            out.push_str("],\"inline_cfg_test_lines\":");
+            out.push_str(&insp.inline_cfg_test_lines.to_string());
+            out.push('}');
+        }
+        if let Some(lex) = &item.lex {
+            out.push_str(",\"lex\":{\"masked_code\":");
+            push_json_str(&mut out, &lex.masked_code);
+            out.push_str(",\"comment_spans\":[");
+            for (ci, c) in lex.comment_spans.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!(
+                    "[{},{},{},{},{},{},{},{}]",
+                    c.start,
+                    c.end,
+                    c.line_no,
+                    c.col_start,
+                    c.end_line_no,
+                    c.col_end,
+                    if c.is_block { "true" } else { "false" },
+                    if c.in_attr { "true" } else { "false" }
+                ));
+            }
+            out.push_str("],\"literal_spans\":[");
+            for (li, (s, e)) in lex.literal_spans.iter().enumerate() {
+                if li > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("[{s},{e}]"));
+            }
+            out.push_str("],\"attr_spans\":[");
+            for (ai, (s, e)) in lex.attr_spans.iter().enumerate() {
+                if ai > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("[{s},{e}]"));
+            }
+            out.push_str("]}");
+        }
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}

@@ -1,7 +1,9 @@
 //! تقييم تدفّق القيمة للتلوّث داخل التعبيرات (`find_expr_referenced_taint`):
 //! - نطاقات فرعية للكتل `Expr::Block` و`Expr::Unsafe` (التلوّث من تعبير الذيل فقط لا من الجمل المُهمَلة).
-//! - تقليم الفروع الميتة ساكنًا في `Expr::If` عبر `expr_const_bool` واشتراط تلوّث الفروع الحية.
-//! - اعتراض `with_addr` و`map_addr` (أسلوبًا ودالةً حرّة/UFCS) في وضع تتبّع أصل المؤشّر الصارم.
+//! - تقليم الفروع الميتة ساكنًا في `Expr::If` و`Expr::Match` عبر `expr_const_bool`/`expr_const_int` واشتراط تلوّث الفروع الحية.
+//! - تقييم `Expr::Loop` من قيم `break <expr>` المستهدفة للحلقة فقط (مع تجاهل الجمل المُهمَلة).
+//! - إسقاط حقول الصفوف المجهولة (`Member::Unnamed` على `Expr::Tuple`).
+//! - في وضع تتبّع أصل المؤشّر الصارم: رفض إزاحات المؤشرات والعمليات الثنائية وحصر `with_addr`/`map_addr` في الأصل غير المُعدَّل.
 
 use syn::{BinOp, Block, Expr, ExprIf, Member, Stmt};
 
@@ -11,10 +13,30 @@ use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_is_ufcs_slice_len,
     expr_call_last_ident_in, unwrap_expr_and_single_tail_block,
 };
-use super::reachability::expr_const_bool;
+use super::reachability_loops::expr_const_bool;
+use super::value_taint_control::{
+    eval_loop_taint, eval_map_addr_taint, eval_match_taint, expr_is_unmodified_provenance_addr,
+};
+
+const POINTER_OFFSET_OPS: &[&str] = &[
+    "add",
+    "sub",
+    "offset",
+    "wrapping_add",
+    "wrapping_sub",
+    "wrapping_offset",
+    "byte_add",
+    "byte_sub",
+    "byte_offset",
+    "wrapping_byte_add",
+    "wrapping_byte_sub",
+    "wrapping_byte_offset",
+];
+
+pub(super) const IDENTITY_ADDR_OPS: &[&str] = &["addr", "expose_addr", "expose_provenance"];
 
 /// عرض قرائي متسلسل لنطاق التلوّث دون استنساخ `TaintScope` عند دخول الكتل أو إغلاقات `map_addr`.
-enum TaintLookup<'a> {
+pub(super) enum TaintLookup<'a> {
     Root(&'a TaintScope),
     Child {
         parent: &'a TaintLookup<'a>,
@@ -23,7 +45,7 @@ enum TaintLookup<'a> {
 }
 
 impl TaintLookup<'_> {
-    fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<TaintKind>> {
+    pub(super) fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<TaintKind>> {
         match self {
             Self::Root(scope) => scope.lookup(ident),
             Self::Child { parent, locals } => locals.lookup(ident).or_else(|| parent.lookup(ident)),
@@ -31,13 +53,13 @@ impl TaintLookup<'_> {
     }
 }
 
-struct TaintQueryConfig<'a> {
-    source_calls: &'a [&'a str],
-    source_fields: &'a [&'a str],
-    safe_ct_calls: &'a [&'a str],
-    seed_idents: &'a [&'a str],
-    strict_pointer_provenance: bool,
-    require_all_live_branches: bool,
+pub(super) struct TaintQueryConfig<'a> {
+    pub(super) source_calls: &'a [&'a str],
+    pub(super) source_fields: &'a [&'a str],
+    pub(super) safe_ct_calls: &'a [&'a str],
+    pub(super) seed_idents: &'a [&'a str],
+    pub(super) strict_pointer_provenance: bool,
+    pub(super) require_all_live_branches: bool,
 }
 
 fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
@@ -57,7 +79,7 @@ fn expr_root_is_seed_ident(mut expr: &Expr, seed_idents: &[&str]) -> bool {
     }
 }
 
-fn record_taint_kind(slot: &mut Option<TaintKind>, kind: TaintKind) {
+pub(super) fn record_taint_kind(slot: &mut Option<TaintKind>, kind: TaintKind) {
     *slot = match (*slot, kind) {
         (Some(TaintKind::SecretSlice), _) | (_, TaintKind::SecretSlice) => {
             Some(TaintKind::SecretSlice)
@@ -66,7 +88,7 @@ fn record_taint_kind(slot: &mut Option<TaintKind>, kind: TaintKind) {
     };
 }
 
-fn combine_taint_kinds(a: TaintKind, b: TaintKind) -> TaintKind {
+pub(super) fn combine_taint_kinds(a: TaintKind, b: TaintKind) -> TaintKind {
     match (a, b) {
         (TaintKind::SecretSlice, _) | (_, TaintKind::SecretSlice) => TaintKind::SecretSlice,
         (TaintKind::BitwiseAccumulator, TaintKind::BitwiseAccumulator) => {
@@ -186,34 +208,7 @@ fn eval_if_taint(
     }
 }
 
-fn eval_map_addr_taint(
-    ptr_expr: &Expr,
-    mapper_expr: &Expr,
-    locals: &TaintLookup<'_>,
-    cfg: &TaintQueryConfig<'_>,
-) -> Option<TaintKind> {
-    let ptr_kind = find_expr_referenced_taint_in(ptr_expr, locals, cfg)?;
-    let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(mapper_expr) else {
-        return None;
-    };
-    let mut closure_locals: TaintScope = ScopeStack::new();
-    if let Some(first_pat) = closure.inputs.first() {
-        bind_pat_taint(
-            &mut closure_locals,
-            first_pat,
-            Some(ptr_kind),
-            cfg.source_fields,
-        );
-    }
-    let view = TaintLookup::Child {
-        parent: locals,
-        locals: &closure_locals,
-    };
-    let ret_kind = find_expr_referenced_taint_in(&closure.body, &view, cfg)?;
-    Some(combine_taint_kinds(ptr_kind, ret_kind))
-}
-
-fn find_expr_referenced_taint_in(
+pub(super) fn find_expr_referenced_taint_in(
     expr: &Expr,
     locals: &TaintLookup<'_>,
     cfg: &TaintQueryConfig<'_>,
@@ -250,6 +245,30 @@ fn find_expr_referenced_taint_in(
                     }
                 }
                 return WalkAction::SkipChildren;
+            }
+            AstEvent::ExprMatch(em) => {
+                if let Some(kind) = eval_match_taint(em, locals, cfg) {
+                    record_taint_kind(&mut found, kind);
+                    if found == Some(TaintKind::SecretSlice) {
+                        return WalkAction::Break;
+                    }
+                }
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::Expr(Expr::Loop(el)) => {
+                if let Some(kind) = eval_loop_taint(el, locals, cfg) {
+                    record_taint_kind(&mut found, kind);
+                    if found == Some(TaintKind::SecretSlice) {
+                        return WalkAction::Break;
+                    }
+                }
+                return WalkAction::SkipChildren;
+            }
+            AstEvent::ExprBinary(_) => {
+                // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل أصل المؤشّر عبر العمليات الحسابية/البتّية.
+                if cfg.strict_pointer_provenance {
+                    return WalkAction::SkipChildren;
+                }
             }
             AstEvent::ExprUnary(node) => {
                 // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر فك المرجعية الخام `*ptr`.
@@ -294,14 +313,31 @@ fn find_expr_referenced_taint_in(
                     record_taint_kind(&mut found, TaintKind::SecretSlice);
                     return WalkAction::Break;
                 }
+                if let Member::Unnamed(idx) = &node.member
+                    && let Expr::Tuple(tuple) = unwrap_expr_and_single_tail_block(&node.base)
+                {
+                    if let Some(elem) = tuple.elems.iter().nth(idx.index as usize)
+                        && let Some(kind) = find_expr_referenced_taint_in(elem, locals, cfg)
+                    {
+                        record_taint_kind(&mut found, kind);
+                        if found == Some(TaintKind::SecretSlice) {
+                            return WalkAction::Break;
+                        }
+                    }
+                    return WalkAction::SkipChildren;
+                }
             }
             AstEvent::ExprCall(node) => {
+                if cfg.strict_pointer_provenance && expr_call_last_ident_in(node, POINTER_OFFSET_OPS)
+                {
+                    return WalkAction::SkipChildren;
+                }
                 if cfg.strict_pointer_provenance && expr_call_last_ident_in(node, &["with_addr"]) {
                     if node.args.len() == 2
                         && let Some(ptr_kind) =
                             find_expr_referenced_taint_in(&node.args[0], locals, cfg)
                         && let Some(addr_kind) =
-                            find_expr_referenced_taint_in(&node.args[1], locals, cfg)
+                            expr_is_unmodified_provenance_addr(&node.args[1], locals, cfg)
                     {
                         record_taint_kind(&mut found, combine_taint_kinds(ptr_kind, addr_kind));
                         return if found == Some(TaintKind::SecretSlice) {
@@ -337,15 +373,20 @@ fn find_expr_referenced_taint_in(
                 }
             }
             AstEvent::ExprMethodCall(node) => {
+                if cfg.strict_pointer_provenance
+                    && POINTER_OFFSET_OPS.iter().any(|&op| node.method == op)
+                {
+                    return WalkAction::SkipChildren;
+                }
                 // في وضع تتبّع أصل المؤشّر الصارم، لا ينتقل تلوّث المؤشّر عبر `.with_addr(...)`
-                // إلا إذا كان كلّ من المؤشّر المُستقبِل وعنوان الهدف ملوّثين من البذرة المطلوبة،
-                // لمنع تهريب مؤشّر وهمي إلى متغيّر محلي عبر `addr.with_addr(&raw const decoy as usize)`.
+                // إلا إذا كان كلّ من المؤشّر المُستقبِل وعنوان الهدف ملوّثين من البذرة المطلوبة
+                // وبعنوان هوية غير مُعدَّل (مثل `p.with_addr(p.addr())`).
                 if cfg.strict_pointer_provenance && node.method == "with_addr" {
                     if node.args.len() == 1
                         && let Some(recv_kind) =
                             find_expr_referenced_taint_in(&node.receiver, locals, cfg)
                         && let Some(addr_kind) =
-                            find_expr_referenced_taint_in(&node.args[0], locals, cfg)
+                            expr_is_unmodified_provenance_addr(&node.args[0], locals, cfg)
                     {
                         record_taint_kind(&mut found, combine_taint_kinds(recv_kind, addr_kind));
                         return if found == Some(TaintKind::SecretSlice) {
@@ -356,7 +397,7 @@ fn find_expr_referenced_taint_in(
                     }
                     return WalkAction::SkipChildren;
                 }
-                // وبالمثل في `.map_addr(f)` يُشترط تلوّث المؤشّر المُستقبِل وتعبير الإرجاع داخل الإغلاق معًا.
+                // وبالمثل في `.map_addr(f)` يُشترط تلوّث المؤشّر المُستقبِل وتعبير هوية غير مُعدَّل في الإغلاق.
                 if cfg.strict_pointer_provenance && node.method == "map_addr" {
                     if node.args.len() == 1
                         && let Some(kind) =

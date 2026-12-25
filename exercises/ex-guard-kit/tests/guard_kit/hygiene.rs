@@ -35,8 +35,8 @@ fn test_src_file_line_budget() {
         let content = fs::read_to_string(path).expect("read src file");
         let line_count = content.lines().count();
         assert!(
-            line_count <= 900,
-            "file {} has {line_count} lines (max 900)",
+            line_count <= 600,
+            "file {} has {line_count} lines (max 600)",
             path.display()
         );
     }

@@ -1,72 +1,35 @@
 //! فحص توثيق كتل `unsafe { ... }` بتعليقات `// SAFETY:` عبر شجرة `syn` 2 ومواقع `proc-macro2`
 //! مع محلّل معجمي خفيف لإصدار Rust 2024 يميّز التعليقات الحقيقية عن السلاسل النصية الحرفية.
 
-use std::ops::ControlFlow;
-
-use syn::visit::{self, Visit};
+mod lexer;
+pub(crate) use lexer::{is_ident_continue, is_ident_start, scan_block_comment, try_scan_string_or_char_literal};
+use lexer::*;
 
 use crate::ast::ParsedSource;
-use crate::ast::macros::{
-    MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, parse_macro_rules_arms,
-    unsafe_block_start_ident, walk_macro_tokens_from_depth,
-};
+use crate::ast::macros::unsafe_block_start_ident;
+use crate::ast::walker::{AstEvent, any_in_file};
 
-struct UnsafeBlockCollector {
-    starts: Vec<(usize, usize)>,
-    macro_depth: usize,
-}
-
-impl UnsafeBlockCollector {
-    fn walk_tokens(&mut self, tokens: &proc_macro2::TokenStream) {
-        if tokens.is_empty() || self.macro_depth >= MAX_MACRO_RECURSION_DEPTH {
-            return;
-        }
-        let depth = self.macro_depth;
-        self.macro_depth += 1;
-        let _ = walk_macro_tokens_from_depth(tokens, MacroWalkOptions::FULL, depth, &mut |item| {
-            match item {
-                MacroTokenItem::Expr(expr) => self.visit_expr(expr),
-                MacroTokenItem::Block(block) => self.visit_block(block),
-                MacroTokenItem::Stmt(stmt) => self.visit_stmt(stmt),
-                MacroTokenItem::File(file) => self.visit_file(file),
-                MacroTokenItem::TokenTrees(trees) => {
-                    for idx in 0..trees.len() {
-                        if let Some(id) = unsafe_block_start_ident(trees, idx) {
-                            let start = id.span().start();
-                            self.starts.push((start.line, start.column));
-                        }
+fn collect_unsafe_block_starts(file: &syn::File) -> Vec<(usize, usize)> {
+    let mut starts = Vec::new();
+    let _ = any_in_file(file, |ev| {
+        match ev {
+            AstEvent::ExprUnsafe(span) => {
+                let start = span.start();
+                starts.push((start.line, start.column));
+            }
+            AstEvent::TokenTrees(trees) => {
+                for idx in 0..trees.len() {
+                    if let Some(id) = unsafe_block_start_ident(trees, idx) {
+                        let start = id.span().start();
+                        starts.push((start.line, start.column));
                     }
                 }
             }
-            ControlFlow::Continue(())
-        });
-        self.macro_depth -= 1;
-    }
-}
-
-impl<'ast> Visit<'ast> for UnsafeBlockCollector {
-    fn visit_expr_unsafe(&mut self, node: &'ast syn::ExprUnsafe) {
-        let start = node.unsafe_token.span.start();
-        self.starts.push((start.line, start.column));
-        visit::visit_expr_unsafe(self, node);
-    }
-
-    fn visit_macro(&mut self, node: &'ast syn::Macro) {
-        if self.macro_depth < MAX_MACRO_RECURSION_DEPTH {
-            if node.path.is_ident("macro_rules") {
-                if let Some(arms) = parse_macro_rules_arms(&node.tokens) {
-                    for arm in &arms {
-                        self.walk_tokens(&arm.transcriber);
-                    }
-                } else {
-                    self.walk_tokens(&node.tokens);
-                }
-            } else {
-                self.walk_tokens(&node.tokens);
-            }
+            _ => {}
         }
-        visit::visit_macro(self, node);
-    }
+        false
+    });
+    starts
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,24 +112,20 @@ pub fn audit_safety_comments_for_parsed(
     raw_src: &str,
     parsed: &ParsedSource,
 ) -> Vec<SafetyAuditFinding> {
-    let mut collector = UnsafeBlockCollector {
-        starts: Vec::new(),
-        macro_depth: 0,
-    };
-    collector.visit_file(parsed.file());
+    let mut starts = collect_unsafe_block_starts(parsed.file());
 
-    if collector.starts.is_empty() {
+    if starts.is_empty() {
         return Vec::new();
     }
 
-    collector.starts.sort_unstable();
-    collector.starts.dedup();
+    starts.sort_unstable();
+    starts.dedup();
 
     let line_ranges = compute_line_ranges(raw_src);
     let spans = lex_rust2024(raw_src);
     let mut findings = Vec::new();
 
-    for (line_no, col_no) in collector.starts {
+    for (line_no, col_no) in starts {
         if !has_preceding_safety_comment(raw_src, &line_ranges, &spans, line_no, col_no) {
             findings.push(SafetyAuditFinding {
                 line: line_no,
@@ -420,284 +379,3 @@ fn same_line_prefix_is_clean_opening(
     matches!(last_word, "return" | "else")
 }
 
-/// محلّل معجمي خفيف بمرور واحد لإصدار Rust 2024:
-/// يصنّف التعليقات (`//`, `/* /* ... */ */`)، والسمات (`#[...]`)، والسلاسل/المحارف الحرفية
-/// (`"..."`, `b"..."`, `c"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`, `'...'`, `b'...'`)
-/// مقابل رموز الشيفرة الأخرى، مع التمييز الدقيق بين المحارف ومدد الصلاحية (`'a`, `'static`).
-fn lex_rust2024(src: &str) -> Vec<LexSpan> {
-    let b = src.as_bytes();
-    let len = b.len();
-    let mut i = 0;
-    let mut out = Vec::new();
-
-    while i < len {
-        // تخطّي المسافات البيضاء
-        if b[i].is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        if !b[i].is_ascii() {
-            let ch = src[i..].chars().next().unwrap_or(' ');
-            if ch.is_whitespace() {
-                i += ch.len_utf8();
-                continue;
-            }
-        }
-
-        // تعليق سطري `// ...`
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'/' {
-            let start = i;
-            i += 2;
-            while i < len && b[i] != b'\n' {
-                i += 1;
-            }
-            out.push(LexSpan {
-                start,
-                end: i,
-                kind: LexKind::Comment,
-            });
-            continue;
-        }
-
-        // تعليق كتلي متداخل `/* ... */`
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
-            let start = i;
-            i = scan_block_comment(b, i);
-            out.push(LexSpan {
-                start,
-                end: i,
-                kind: LexKind::Comment,
-            });
-            continue;
-        }
-
-        // سمة خارجية `#[...]`
-        if i + 1 < len && b[i] == b'#' && b[i + 1] == b'[' {
-            let start = i;
-            i = scan_outer_attr(src, i);
-            out.push(LexSpan {
-                start,
-                end: i,
-                kind: LexKind::Attr,
-            });
-            continue;
-        }
-
-        // سلاسل نصية خام أو بايتية أو C-string أو عادية
-        if let Some(end) = try_scan_string_or_char_literal(src, i) {
-            out.push(LexSpan {
-                start: i,
-                end,
-                kind: LexKind::Literal,
-            });
-            i = end;
-            continue;
-        }
-
-        // معرّفات (حتى لا نخطئ في لاحقة مثل `foo_r#"..."` أو `abc"..."`)
-        if is_ident_start(src, i) {
-            let start = i;
-            while i < len && is_ident_continue(src, i) {
-                let ch = src[i..].chars().next().unwrap_or(' ');
-                i += ch.len_utf8();
-            }
-            out.push(LexSpan {
-                start,
-                end: i,
-                kind: LexKind::Code,
-            });
-            continue;
-        }
-
-        // أي رمز شيفرة آخر
-        let start = i;
-        let ch = src[i..].chars().next().unwrap_or(' ');
-        i += ch.len_utf8();
-        out.push(LexSpan {
-            start,
-            end: i,
-            kind: LexKind::Code,
-        });
-    }
-
-    out
-}
-
-pub(crate) fn scan_block_comment(b: &[u8], mut i: usize) -> usize {
-    let len = b.len();
-    let mut depth = 1usize;
-    i += 2;
-    while i < len && depth > 0 {
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
-            depth += 1;
-            i += 2;
-        } else if i + 1 < len && b[i] == b'*' && b[i + 1] == b'/' {
-            depth -= 1;
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    i
-}
-
-fn scan_outer_attr(src: &str, mut i: usize) -> usize {
-    let b = src.as_bytes();
-    let len = b.len();
-    // تخطّي `#[`
-    i += 2;
-    let mut bracket_depth = 1usize;
-    while i < len && bracket_depth > 0 {
-        if i + 1 < len && b[i] == b'/' && b[i + 1] == b'/' {
-            while i < len && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if i + 1 < len && b[i] == b'/' && b[i + 1] == b'*' {
-            i = scan_block_comment(b, i);
-        } else if let Some(end) = try_scan_string_or_char_literal(src, i) {
-            i = end;
-        } else if b[i] == b'[' {
-            bracket_depth += 1;
-            i += 1;
-        } else if b[i] == b']' {
-            bracket_depth -= 1;
-            i += 1;
-        } else {
-            let ch = src[i..].chars().next().unwrap_or(' ');
-            i += ch.len_utf8();
-        }
-    }
-    i
-}
-
-pub(crate) fn try_scan_string_or_char_literal(src: &str, i: usize) -> Option<usize> {
-    let b = src.as_bytes();
-    let len = b.len();
-
-    // سلسلة عادية `"..."`
-    if b[i] == b'"' {
-        return Some(scan_quoted(b, i + 1, b'"'));
-    }
-
-    // سلسلة بايتية `b"..."` أو محرف بايتي `b'...'` أو خام `br#"..."#`
-    if b[i] == b'b' {
-        if i + 1 < len && b[i + 1] == b'"' {
-            return Some(scan_quoted(b, i + 2, b'"'));
-        }
-        if i + 1 < len && b[i + 1] == b'\'' {
-            return Some(scan_quoted(b, i + 2, b'\''));
-        }
-        if i + 1 < len
-            && b[i + 1] == b'r'
-            && let Some(end) = try_scan_raw_string(b, i + 2)
-        {
-            return Some(end);
-        }
-    }
-
-    // سلسلة C `c"..."` أو خام `cr#"..."#` (Rust 2021/2024)
-    if b[i] == b'c' {
-        if i + 1 < len && b[i + 1] == b'"' {
-            return Some(scan_quoted(b, i + 2, b'"'));
-        }
-        if i + 1 < len
-            && b[i + 1] == b'r'
-            && let Some(end) = try_scan_raw_string(b, i + 2)
-        {
-            return Some(end);
-        }
-    }
-
-    // سلسلة خام `r"..."` أو `r#"..."#`
-    if b[i] == b'r'
-        && let Some(end) = try_scan_raw_string(b, i + 1)
-    {
-        return Some(end);
-    }
-
-    // محرف حرفي `'x'`, `'\n'`, `'\u{22}'`, `'🦀'` (مع التمييز عن مدة الصلاحية `'a`, `'static`)
-    if b[i] == b'\'' {
-        return try_scan_char_literal(src, i);
-    }
-
-    None
-}
-
-fn scan_quoted(b: &[u8], mut i: usize, quote: u8) -> usize {
-    let len = b.len();
-    while i < len {
-        if b[i] == b'\\' {
-            i = (i + 2).min(len);
-        } else if b[i] == quote {
-            return i + 1;
-        } else {
-            i += 1;
-        }
-    }
-    len
-}
-
-fn try_scan_raw_string(b: &[u8], mut i: usize) -> Option<usize> {
-    let len = b.len();
-    let mut hashes = 0usize;
-    while i < len && b[i] == b'#' {
-        hashes += 1;
-        i += 1;
-    }
-    if i >= len || b[i] != b'"' {
-        return None;
-    }
-    i += 1;
-    while i < len {
-        if b[i] == b'"' {
-            let mut matched = 0usize;
-            while matched < hashes && i + 1 + matched < len && b[i + 1 + matched] == b'#' {
-                matched += 1;
-            }
-            if matched == hashes {
-                return Some(i + 1 + hashes);
-            }
-        }
-        i += 1;
-    }
-    Some(len)
-}
-
-fn try_scan_char_literal(src: &str, i: usize) -> Option<usize> {
-    let rest = &src[i + 1..];
-    let mut chars = rest.char_indices();
-    let (_, first) = chars.next()?;
-    if first == '\\' {
-        // هروب محرف مثل `'\''` أو `'\n'` أو `'\x7f'` أو `'\u{22}'`
-        let b = src.as_bytes();
-        let mut j = i + 2;
-        if j < b.len() {
-            j += 1;
-        }
-        while j < b.len() && b[j] != b'\'' && b[j] != b'\n' {
-            j += 1;
-        }
-        if j < b.len() && b[j] == b'\'' {
-            return Some(j + 1);
-        }
-        return None;
-    }
-    if first == '\'' || first == '\n' {
-        return None;
-    }
-    let (next_rel, second) = chars.next()?;
-    if second == '\'' {
-        return Some(i + 1 + next_rel + 1);
-    }
-    None
-}
-
-pub(crate) fn is_ident_start(src: &str, i: usize) -> bool {
-    let ch = src[i..].chars().next().unwrap_or(' ');
-    ch == '_' || ch.is_alphabetic()
-}
-
-pub(crate) fn is_ident_continue(src: &str, i: usize) -> bool {
-    let ch = src[i..].chars().next().unwrap_or(' ');
-    ch == '_' || ch.is_alphanumeric()
-}

@@ -2,277 +2,56 @@
 //! (ورفض الفروع الميتة ساكنًا مثل `if false` و`if 0 == 1` و`while false` و`for _ in 0..0`
 //! و`for _ in []` و`core::iter::empty()` والإغلاقات غير المستدعاة).
 
-use syn::{BinOp, Block, Expr, Stmt};
+use syn::{Block, Expr, Stmt};
 
 use super::super::walker::{
-    AstEvent, WalkAction, WalkContext, walk_block_prunable_with_ctx, walk_expr_children_prunable,
+    AstEvent, WalkAction, walk_expr_children_prunable,
 };
-use super::super::{ParsedSource, unwrap_transparent_expr};
+use super::super::ParsedSource;
 use super::expr_taint::{expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
 use super::flow::expr_is_statically_empty_range;
 use super::reachability_helpers::{
     LocalFnScope, ReachabilityCtx, call_invokes_closure_arg, collect_block_local_fns,
 };
 
-const NON_VOLATILE_PTR_FREE_CALLS: &[&str] = &[
-    "read",
-    "write",
-    "read_unaligned",
-    "write_unaligned",
-    "copy",
-    "copy_nonoverlapping",
-    "replace",
-    "swap",
-];
+use super::reachability_loops::{
+    expr_const_bool, expr_is_statically_dead_option_or_result_combinator,
+    expr_is_statically_live_option_or_result, expr_is_unconditional_terminator,
+};
 
-const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
-    "read",
-    "write",
-    "read_unaligned",
-    "write_unaligned",
-    "copy_to",
-    "copy_to_nonoverlapping",
-    "copy_from",
-    "copy_from_nonoverlapping",
-    "replace",
-    "swap",
-    "as_ref",
-    "as_mut",
-    "as_ref_unchecked",
-    "as_mut_unchecked",
-];
+use super::reachability_loops::{
+    CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
+    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS,
+};
 
-/// قائمة السماح المغلقة فشلًا (fail-closed) للبدائيات القياسية المعروفة باستدعاء الإغلاق الممرَّر إليها.
-/// أي غلاف لا يستدعي الإغلاق (`ManuallyDrop::new`, `Box::new`, `Arc::new`, `Cell::new`,
-/// `RefCell::new`, `drop`, `forget`, `Some`, `Ok`, `Err`, `black_box` أو أي دالة خارجية مجهولة)
-/// يُرفض تلقائيًا ما لم تكن دالة مساعدة محلية أو في نفس الملف يثبت استدعاؤها لمعامل الإغلاق.
-pub(super) const INVOKING_CLOSURE_PRIMITIVES: &[&str] = &[
-    // الخيوط، الـ panic، سمات Fn، المتغيّرات المحلية للخيط، والتهيئة الكسولة
-    "spawn",
-    "scope",
-    "catch_unwind",
-    "call_once",
-    "call_mut",
-    "call",
-    "with",
-    "try_with",
-    "with_borrow",
-    "with_borrow_mut",
-    "call_once_force",
-    "get_or_init",
-    "get_or_try_init",
-    "get_or_insert_with",
-    // مُركِّبات المكرّرات وOption وResult والمدخلات والشرائح
-    "from_fn",
-    "repeat_with",
-    "successors",
-    "map",
-    "map_or_else",
-    "map_err",
-    "and_then",
-    "or_else",
-    "unwrap_or_else",
-    "ok_or_else",
-    "is_some_and",
-    "is_none_or",
-    "is_ok_and",
-    "is_err_and",
-    "inspect",
-    "inspect_err",
-    "for_each",
-    "try_for_each",
-    "filter",
-    "filter_map",
-    "flat_map",
-    "fold",
-    "try_fold",
-    "rfold",
-    "try_rfold",
-    "reduce",
-    "try_reduce",
-    "any",
-    "all",
-    "find",
-    "find_map",
-    "try_find",
-    "position",
-    "rposition",
-    "take_while",
-    "skip_while",
-    "map_while",
-    "scan",
-    "or_insert_with",
-    "or_insert_with_key",
-    "and_modify",
-    "retain",
-    "retain_mut",
-    "sort_by",
-    "sort_by_key",
-    "sort_unstable_by",
-    "sort_unstable_by_key",
-    "resize_with",
-    "fill_with",
-];
-
-/// أساليب مكرّرات لا تستدعي إغلاقها أبدًا عندما يكون المُستقبِل نطاقًا أو مصفوفةً فارغةً ساكنًا.
-pub(super) const EMPTY_PRUNABLE_ITER_METHODS: &[&str] = &[
-    "for_each",
-    "try_for_each",
-    "map",
-    "filter",
-    "filter_map",
-    "flat_map",
-    "fold",
-    "try_fold",
-    "rfold",
-    "try_rfold",
-    "reduce",
-    "try_reduce",
-    "any",
-    "all",
-    "find",
-    "find_map",
-    "try_find",
-    "position",
-    "rposition",
-    "inspect",
-    "take_while",
-    "skip_while",
-    "map_while",
-    "scan",
-];
-
-pub(super) fn block_has_non_volatile_ptr_access_in_unsafe(block: &Block, in_unsafe: bool) -> bool {
-    let initial_ctx = WalkContext {
-        unsafe_depth: usize::from(in_unsafe),
-        ..WalkContext::default()
-    };
-    walk_block_prunable_with_ctx(block, initial_ctx, true, |ev, ctx| match ev {
-        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-        AstEvent::ExprUnary(eu) if ctx.unsafe_depth > 0 && matches!(eu.op, syn::UnOp::Deref(_)) => {
-            WalkAction::Break
-        }
-        AstEvent::ExprCall(ec)
-            if ctx.unsafe_depth > 0 && expr_call_last_ident_in(ec, NON_VOLATILE_PTR_FREE_CALLS) =>
-        {
-            WalkAction::Break
-        }
-        AstEvent::ExprMethodCall(mc)
-            if ctx.unsafe_depth > 0
-                && NON_VOLATILE_PTR_METHOD_CALLS
-                    .iter()
-                    .any(|&name| mc.method == name) =>
-        {
-            WalkAction::Break
-        }
-        _ => WalkAction::Continue,
-    })
-}
-
-fn expr_const_int(expr: &Expr) -> Option<i128> {
-    match unwrap_transparent_expr(expr) {
-        Expr::Lit(el) => match &el.lit {
-            syn::Lit::Int(li) => li.base10_parse::<i128>().ok(),
-            _ => None,
-        },
-        Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Neg(_)) => {
-            expr_const_int(&eu.expr).and_then(i128::checked_neg)
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn expr_const_bool(expr: &Expr) -> Option<bool> {
-    match unwrap_transparent_expr(expr) {
-        Expr::Lit(el) => match &el.lit {
-            syn::Lit::Bool(lb) => Some(lb.value),
-            _ => None,
-        },
-        Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
-            expr_const_bool(&eu.expr).map(|b| !b)
-        }
-        Expr::Binary(eb) => match eb.op {
-            BinOp::And(_) => match (expr_const_bool(&eb.left), expr_const_bool(&eb.right)) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), Some(true)) => Some(true),
-                _ => None,
-            },
-            BinOp::Or(_) => match (expr_const_bool(&eb.left), expr_const_bool(&eb.right)) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), Some(false)) => Some(false),
-                _ => None,
-            },
-            BinOp::Eq(_) => {
-                if let (Some(l), Some(r)) = (expr_const_int(&eb.left), expr_const_int(&eb.right)) {
-                    Some(l == r)
-                } else if let (Some(l), Some(r)) =
-                    (expr_const_bool(&eb.left), expr_const_bool(&eb.right))
-                {
-                    Some(l == r)
-                } else {
-                    None
-                }
-            }
-            BinOp::Ne(_) => {
-                if let (Some(l), Some(r)) = (expr_const_int(&eb.left), expr_const_int(&eb.right)) {
-                    Some(l != r)
-                } else if let (Some(l), Some(r)) =
-                    (expr_const_bool(&eb.left), expr_const_bool(&eb.right))
-                {
-                    Some(l != r)
-                } else {
-                    None
-                }
-            }
-            BinOp::Lt(_) => Some(expr_const_int(&eb.left)? < expr_const_int(&eb.right)?),
-            BinOp::Le(_) => Some(expr_const_int(&eb.left)? <= expr_const_int(&eb.right)?),
-            BinOp::Gt(_) => Some(expr_const_int(&eb.left)? > expr_const_int(&eb.right)?),
-            BinOp::Ge(_) => Some(expr_const_int(&eb.left)? >= expr_const_int(&eb.right)?),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn block_is_unconditional_terminator(block: &Block) -> bool {
-    block.stmts.iter().any(|stmt| match stmt {
-        Stmt::Expr(expr, _) => expr_is_unconditional_terminator(expr),
-        _ => false,
-    })
-}
-
-pub(super) fn expr_is_unconditional_terminator(expr: &Expr) -> bool {
-    match unwrap_transparent_expr(expr) {
-        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
-        Expr::Block(eb) => block_is_unconditional_terminator(&eb.block),
-        Expr::Unsafe(eu) => block_is_unconditional_terminator(&eu.block),
-        Expr::If(eif) => match expr_const_bool(&eif.cond) {
-            Some(true) => block_is_unconditional_terminator(&eif.then_branch),
-            Some(false) => eif
-                .else_branch
-                .as_ref()
-                .is_some_and(|(_, eb)| expr_is_unconditional_terminator(eb)),
-            None => {
-                block_is_unconditional_terminator(&eif.then_branch)
-                    && eif
-                        .else_branch
-                        .as_ref()
-                        .is_some_and(|(_, eb)| expr_is_unconditional_terminator(eb))
-            }
-        },
-        _ => false,
-    }
-}
-
-fn expr_contains_reachable_call(
+pub(super) fn expr_contains_reachable_call(
     expr: &Expr,
     callee: &str,
     require_active_loop: bool,
     loop_depth: usize,
+    iter_consumed: bool,
     local_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
 ) -> bool {
     match expr {
+        Expr::Paren(ep) => expr_contains_reachable_call(
+            &ep.expr,
+            callee,
+            require_active_loop,
+            loop_depth,
+            iter_consumed,
+            local_fns,
+            ctx,
+        ),
+        Expr::Group(eg) => expr_contains_reachable_call(
+            &eg.expr,
+            callee,
+            require_active_loop,
+            loop_depth,
+            iter_consumed,
+            local_fns,
+            ctx,
+        ),
         Expr::Call(ec) => {
             let loop_ok = !require_active_loop || loop_depth > 0;
             if loop_ok && expr_call_last_ident_in(ec, &[callee]) {
@@ -285,6 +64,7 @@ fn expr_contains_reachable_call(
                         callee,
                         require_active_loop,
                         loop_depth,
+                        false,
                         local_fns,
                         ctx,
                     )
@@ -293,17 +73,20 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    false,
                     local_fns,
                     ctx,
                 );
             }
-            let allow_primitive_closures =
-                !require_active_loop && expr_call_last_ident_in(ec, INVOKING_CLOSURE_PRIMITIVES);
+            let allow_primitive_closures = !require_active_loop
+                && (expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
+                    || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS)));
             if expr_contains_reachable_call(
                 &ec.func,
                 callee,
                 require_active_loop,
                 loop_depth,
+                false,
                 local_fns,
                 ctx,
             ) {
@@ -312,13 +95,16 @@ fn expr_contains_reachable_call(
             for (arg_idx, arg) in ec.args.iter().enumerate() {
                 if !require_active_loop
                     && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-                    && (allow_primitive_closures
-                        || call_invokes_closure_arg(ec, arg_idx, local_fns, ctx))
+                    && match call_invokes_closure_arg(ec, arg_idx, local_fns, ctx) {
+                        Some(invoked) => invoked,
+                        None => allow_primitive_closures,
+                    }
                     && expr_contains_reachable_call(
                         &closure.body,
                         callee,
                         require_active_loop,
                         loop_depth,
+                        false,
                         local_fns,
                         ctx,
                     )
@@ -330,6 +116,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    false,
                     local_fns,
                     ctx,
                 ) {
@@ -343,6 +130,9 @@ fn expr_contains_reachable_call(
             if loop_ok && mc.method == callee {
                 return true;
             }
+            let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m);
+            let receiver_empty = expr_is_statically_empty_range(&mc.receiver);
+            let receiver_consumed = (iter_consumed || is_consuming) && !receiver_empty;
             if (mc.method == "for_each" || mc.method == "try_for_each")
                 && mc.args.len() == 1
                 && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
@@ -352,12 +142,13 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    receiver_consumed,
                     local_fns,
                     ctx,
                 ) {
                     return true;
                 }
-                if expr_is_statically_empty_range(&mc.receiver) {
+                if receiver_empty {
                     return false;
                 }
                 return expr_contains_reachable_call(
@@ -365,6 +156,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth + 1,
+                    false,
                     local_fns,
                     ctx,
                 );
@@ -374,19 +166,29 @@ fn expr_contains_reachable_call(
                 callee,
                 require_active_loop,
                 loop_depth,
+                receiver_consumed,
                 local_fns,
                 ctx,
             ) {
                 return true;
             }
-            let is_allowlisted = INVOKING_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+            let method_name = mc.method.to_string();
+            let dead_combinator =
+                expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name);
+            let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+            let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
+            let is_invoking = is_eager
+                || (is_lazy_adapter
+                    && (iter_consumed
+                        || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
             let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m)
-                && expr_is_statically_empty_range(&mc.receiver);
-            let allow_method_closures = is_allowlisted
+                && receiver_empty;
+            let allow_method_closures = is_invoking
                 && !empty_iter
+                && !dead_combinator
                 && (!require_active_loop
                     || matches!(
-                        mc.method.to_string().as_str(),
+                        method_name.as_str(),
                         "and_then" | "or_else" | "unwrap_or_else" | "ok_or_else"
                     ));
             mc.args.iter().any(|arg| {
@@ -397,6 +199,7 @@ fn expr_contains_reachable_call(
                         callee,
                         require_active_loop,
                         loop_depth,
+                        false,
                         local_fns,
                         ctx,
                     )
@@ -408,6 +211,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    false,
                     local_fns,
                     ctx,
                 )
@@ -419,6 +223,7 @@ fn expr_contains_reachable_call(
                 callee,
                 require_active_loop,
                 loop_depth,
+                false,
                 local_fns,
                 ctx,
             ) {
@@ -431,6 +236,7 @@ fn expr_contains_reachable_call(
                         callee,
                         require_active_loop,
                         loop_depth,
+                        iter_consumed,
                         local_fns,
                         ctx,
                     )
@@ -440,6 +246,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    iter_consumed,
                     local_fns,
                     ctx,
                 ),
@@ -449,6 +256,7 @@ fn expr_contains_reachable_call(
                         callee,
                         require_active_loop,
                         loop_depth,
+                        iter_consumed,
                         local_fns,
                         ctx,
                     ) || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
@@ -457,6 +265,7 @@ fn expr_contains_reachable_call(
                             callee,
                             require_active_loop,
                             loop_depth,
+                            iter_consumed,
                             local_fns,
                             ctx,
                         )
@@ -465,17 +274,24 @@ fn expr_contains_reachable_call(
             }
         }
         Expr::While(ew) => {
+            let cond_is_false = expr_const_bool(&ew.cond) == Some(false);
+            let cond_depth = if cond_is_false {
+                loop_depth
+            } else {
+                loop_depth + 1
+            };
             if expr_contains_reachable_call(
                 &ew.cond,
                 callee,
                 require_active_loop,
-                loop_depth,
+                cond_depth,
+                false,
                 local_fns,
                 ctx,
             ) {
                 return true;
             }
-            if expr_const_bool(&ew.cond) == Some(false) {
+            if cond_is_false {
                 return false;
             }
             block_contains_reachable_call_inner(
@@ -483,22 +299,25 @@ fn expr_contains_reachable_call(
                 callee,
                 require_active_loop,
                 loop_depth + 1,
+                false,
                 local_fns,
                 ctx,
             )
         }
         Expr::ForLoop(ef) => {
+            let non_empty = !expr_is_statically_empty_range(&ef.expr);
             if expr_contains_reachable_call(
                 &ef.expr,
                 callee,
                 require_active_loop,
                 loop_depth,
+                non_empty,
                 local_fns,
                 ctx,
             ) {
                 return true;
             }
-            if expr_is_statically_empty_range(&ef.expr) {
+            if !non_empty {
                 return false;
             }
             block_contains_reachable_call_inner(
@@ -506,6 +325,7 @@ fn expr_contains_reachable_call(
                 callee,
                 require_active_loop,
                 loop_depth + 1,
+                false,
                 local_fns,
                 ctx,
             )
@@ -515,6 +335,7 @@ fn expr_contains_reachable_call(
             callee,
             require_active_loop,
             loop_depth + 1,
+            false,
             local_fns,
             ctx,
         ),
@@ -523,6 +344,7 @@ fn expr_contains_reachable_call(
             callee,
             require_active_loop,
             loop_depth,
+            iter_consumed,
             local_fns,
             ctx,
         ),
@@ -531,6 +353,7 @@ fn expr_contains_reachable_call(
             callee,
             require_active_loop,
             loop_depth,
+            iter_consumed,
             local_fns,
             ctx,
         ),
@@ -540,6 +363,7 @@ fn expr_contains_reachable_call(
                 callee,
                 require_active_loop,
                 loop_depth,
+                false,
                 local_fns,
                 ctx,
             ) || em.arms.iter().any(|arm| {
@@ -549,6 +373,7 @@ fn expr_contains_reachable_call(
                         callee,
                         require_active_loop,
                         loop_depth,
+                        false,
                         local_fns,
                         ctx,
                     ) {
@@ -563,6 +388,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    iter_consumed,
                     local_fns,
                     ctx,
                 )
@@ -577,6 +403,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    false,
                     local_fns,
                     ctx,
                 ) {
@@ -591,6 +418,7 @@ fn expr_contains_reachable_call(
                     callee,
                     require_active_loop,
                     loop_depth,
+                    false,
                     local_fns,
                     ctx,
                 ) {
@@ -605,11 +433,12 @@ fn expr_contains_reachable_call(
     }
 }
 
-fn block_contains_reachable_call_inner(
+pub(super) fn block_contains_reachable_call_inner(
     block: &Block,
     callee: &str,
     require_active_loop: bool,
     loop_depth: usize,
+    tail_iter_consumed: bool,
     parent_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
 ) -> bool {
@@ -623,7 +452,9 @@ fn block_contains_reachable_call_inner(
         }
     };
 
-    for stmt in &block.stmts {
+    let len = block.stmts.len();
+    for (idx, stmt) in block.stmts.iter().enumerate() {
+        let is_last = idx + 1 == len;
         match stmt {
             Stmt::Local(local) => {
                 if let Some(init) = &local.init {
@@ -632,6 +463,7 @@ fn block_contains_reachable_call_inner(
                         callee,
                         require_active_loop,
                         loop_depth,
+                        false,
                         local_fns,
                         ctx,
                     ) {
@@ -643,6 +475,7 @@ fn block_contains_reachable_call_inner(
                             callee,
                             require_active_loop,
                             loop_depth,
+                            false,
                             local_fns,
                             ctx,
                         )
@@ -651,12 +484,14 @@ fn block_contains_reachable_call_inner(
                     }
                 }
             }
-            Stmt::Expr(expr, _) => {
+            Stmt::Expr(expr, semi) => {
+                let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
                 if expr_contains_reachable_call(
                     expr,
                     callee,
                     require_active_loop,
                     loop_depth,
+                    expr_consumed,
                     local_fns,
                     ctx,
                 ) {
@@ -698,7 +533,9 @@ pub(in crate::ast) fn block_contains_reachable_call_with_source(
         callee,
         require_active_loop,
         0,
+        false,
         &LocalFnScope::Empty,
         &mut ctx,
     )
 }
+
