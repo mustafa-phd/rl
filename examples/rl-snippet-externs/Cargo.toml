@@ -25,12 +25,26 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread"
 
 # Host-compilable external crates referenced in Levels 3-11 snippets
 argon2 = "0.5"
+async-graphql = { version = "7", default-features = false, features = ["dataloader"] }
+async-graphql-axum = "7"
+axum = { workspace = true }
+bindgen = { version = "0.73", default-features = false, features = ["runtime"] }
 color-eyre = "0.6"
 compact_str = "0.9"
+cryptoki = "0.12"
+diesel = { version = "2", default-features = false, features = ["postgres"] }
+pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"] }
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 miette = { version = "7", features = ["fancy"] }
 opentelemetry_sdk = "0.28"
+prost = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustls = { version = "0.23", default-features = false }
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "macros", "runtime-tokio"] }
+tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
+tonic-build = { version = "0.12", default-features = false, features = ["transport", "prost"] }
+tower = { workspace = true }
+tower-http = { version = "0.6", features = ["trace"] }
 tracing-opentelemetry = "0.29"
 turmoil = "0.6"
 url = "2"

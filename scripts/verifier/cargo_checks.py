@@ -276,15 +276,13 @@ INTERNAL_VERIFIER_HARNESS_CRATES: frozenset[str] = frozenset({"rl-snippet-extern
 # cannot be compiled against `examples/Cargo.toml` alone.
 NON_WORKSPACE_EXTERNAL_CRATE_RE = re.compile(
     r"\b(?:"
-    r"async_graphql|async_graphql_axum|sqlx|diesel|"
     r"kani|vstd|verus|creusot_contracts|creusot|prusti_contracts|"
-    r"aya_ebpf|tonic_build|include_proto|libfuzzer_sys|"
+    r"aya_ebpf|libfuzzer_sys|"
     r"quinn|io_uring|tokio_uring|"
-    r"tss_esapi|cryptoki|pasetors|"
+    r"tss_esapi|pasetors|"
     r"rusty_paseto|oauth2|openidconnect|tower_cookies|axum_extra|sled|"
     r"cookie|ipnet|x25519_dalek|hkdf|cortex_m|rtic|embassy|esp_hal|"
-    r"defmt|probe_rs|cargo_fuzz|bolero|shuttle|loom|"
-    r"bindgen|tonic::transport|crate::pb"
+    r"defmt|probe_rs|cargo_fuzz|bolero|shuttle|loom"
     r")\b"
 )
 
@@ -632,6 +630,10 @@ def verify_external_rust_blocks(
     base_env = dict(os.environ)
     base_env.setdefault("CARGO_PKG_VERSION", "0.1.0")
     base_env.setdefault("CARGO_PKG_NAME", "snippet")
+    harness_dir = (repo_root / "examples" / "rl-snippet-externs").resolve()
+    if (harness_dir / ".sqlx").is_dir():
+        base_env.setdefault("SQLX_OFFLINE", "true")
+        base_env.setdefault("CARGO_MANIFEST_DIR", str(harness_dir))
 
     def _compile_one(
         task: Tuple[int, Tuple[CodeBlock, str]],

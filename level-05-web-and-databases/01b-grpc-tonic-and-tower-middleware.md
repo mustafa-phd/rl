@@ -21,39 +21,44 @@
 تخيّل **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة. قبل تفصيل ملف العقد `.proto`، لنرَ أولًا كيف يبدو خادم وعميل `tonic` يعملان فعليًا على المنفذ `50051`.
 
 قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة فيها:
-- **`tonic::include_proto!("greeter")`:** يستورد الأنواع التي يولّدها `tonic-build` تلقائيًا (`HelloRequest` و `HelloReply` وسمة `Greeter` وغلاف `GreeterServer`).
+- **`prost::Message` (`HelloRequest` و `HelloReply`) وسمة `Greeter`:** في المشروع الحقيقي يولّدها `tonic-build` وتستوردها بـ `tonic::include_proto!("greeter")`؛ ونعرّف هنا شكلها المولَّد مباشرةً ليكون المقتطف مكتفيًا بذاته.
 - **`Request<T>` و `Response<T>`:** يغلّفان الرسالة مع ترويساتها (`Metadata`)، وتستخرج القيمة الخام عبر `.into_inner()`.
 - **`Status`:** نوع الخطأ القياسي في `gRPC` لحمل رموز الحالة مثل `NotFound` أو `Unavailable`.
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
-use tonic::{transport::Server, Request, Response, Status};
-pub mod pb { tonic::include_proto!("greeter"); }
-use pb::{greeter_server::{Greeter, GreeterServer}, HelloReply, HelloRequest};
-#[derive(Default)] struct MyGreeter;
+use tonic::{Request, Response, Status};
+#[derive(Clone, prost::Message)] struct HelloRequest { #[prost(string, tag = "1")] name: String }
+#[derive(Clone, prost::Message)] struct HelloReply { #[prost(string, tag = "1")] message: String }
+#[tonic::async_trait]
+trait Greeter {
+    async fn say_hello(&self, r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status>;
+}
+struct MyGreeter;
 #[tonic::async_trait]
 impl Greeter for MyGreeter {
     async fn say_hello(&self, r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
         Ok(Response::new(HelloReply { message: format!("Hello, {}!", r.into_inner().name) }))
     }
 }
-#[tokio::main] async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let svc = GreeterServer::new(MyGreeter);
-    Ok(Server::builder().add_service(svc).serve("127.0.0.1:50051".parse()?).await?)
-}
 ```
 
-وفي جهة العميل، لا تبني روابط ولا تفكّ `JSON`؛ بل تستدعي `client.say_hello(...)` مباشرةً وكأنها دالة محلية:
+وفي جهة العميل، لا تبني روابط ولا تفكّ `JSON`؛ بل ترسل `HelloRequest` عبر قناة `HTTP/2` وتستقبل `HelloReply` مقيّدًا بالأنواع (وهو ما يولّده غلاف `GreeterClient` تحت الغطاء):
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
-pub mod pb { tonic::include_proto!("greeter"); }
-use pb::{greeter_client::GreeterClient, HelloReply, HelloRequest};
+use tonic::{client::Grpc, codec::ProstCodec, transport::Endpoint, Request};
+#[derive(Clone, prost::Message)] struct HelloRequest { #[prost(string, tag = "1")] name: String }
+#[derive(Clone, prost::Message)] struct HelloReply { #[prost(string, tag = "1")] message: String }
 
 async fn call_greeter(name: &str) -> Result<HelloReply, Box<dyn std::error::Error>> {
-    let mut client = GreeterClient::connect("http://127.0.0.1:50051").await?;
-    let req = tonic::Request::new(HelloRequest { name: name.into() });
-    Ok(client.say_hello(req).await?.into_inner())
+    let channel = Endpoint::from_static("http://127.0.0.1:50051").connect().await?;
+    let mut grpc = Grpc::new(channel);
+    grpc.ready().await?;
+    let path = tonic::codegen::http::uri::PathAndQuery::from_static("/greeter.Greeter/SayHello");
+    let req = Request::new(HelloRequest { name: name.into() });
+    let resp = grpc.unary(req, path, ProstCodec::<HelloRequest, HelloReply>::default()).await?;
+    Ok(resp.into_inner())
 }
 ```
 
@@ -279,18 +284,19 @@ println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.inner_calls);
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http]
-use std::{net::SocketAddr, time::Duration};
-use tonic::transport::{Error, Server};
-use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
+use std::{convert::Infallible, net::SocketAddr, time::Duration};
+use tonic::{body::BoxBody, codegen::http, server::NamedService, transport::{Error, Server}};
+use tower::{limit::ConcurrencyLimitLayer, Service, ServiceBuilder};
 use tower_http::trace::TraceLayer;
-use crate::pb::greeter_server::{Greeter, GreeterServer};
 
-async fn serve_grpc<T: Greeter>(addr: SocketAddr, svc: GreeterServer<T>) -> Result<(), Error> {
-    let layers = ServiceBuilder::new()
-        .layer(TraceLayer::new_for_grpc())     // 1) يسجّل الطلب وزمنه أولًا
-        .layer(ConcurrencyLimitLayer::new(64)) // 2) يحدّ الطلبات المتزامنة بـ 64
-        .timeout(Duration::from_secs(3));      // 3) يقطع الطلب بعد 3 ثوانٍ
-    Server::builder().layer(layers).add_service(svc).serve(addr).await
+async fn serve_grpc<S>(addr: SocketAddr, svc: S) -> Result<(), Error>
+where
+    S: NamedService + Clone + Send + 'static
+        + Service<http::Request<BoxBody>, Response = http::Response<BoxBody>, Error = Infallible>,
+    S::Future: Send + 'static,
+{
+    let layers = ServiceBuilder::new().layer(TraceLayer::new_for_grpc()).layer(ConcurrencyLimitLayer::new(64));
+    Server::builder().timeout(Duration::from_secs(3)).layer(layers).add_service(svc).serve(addr).await
 }
 ```
 
