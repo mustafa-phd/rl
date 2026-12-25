@@ -158,7 +158,9 @@ fn walk_ipv6_exts(ip_pkt: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usiz
                 let next = cur.checked_add(8)?;
                 let f = ip_pkt.get(cur..next)?;
                 let (field, rem) = (u16::from_be_bytes([f[2], f[3]]), ip_pkt.len() - next);
-                if (field & 0xFFF8) != 0 || ((field & 1) != 0 && (rem == 0 || !rem.is_multiple_of(8))) { return None; }
+                if (field & 0xFFF8) != 0 || ((field & 1) != 0 && (rem == 0 || !rem.is_multiple_of(8))) {
+                    return None;
+                }
                 (nh, cur) = (f[0], next);
             }
             IPPROTO_ESP | IPPROTO_AH => return None,

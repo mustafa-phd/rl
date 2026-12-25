@@ -166,46 +166,79 @@ const HEADER_LEN: usize = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ByteOrder { Little, Big }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FirmwareHeader {
-    order: ByteOrder, flags: u16, board_id: u16,
-    seg_table_off: u64, seg_desc_size: u16, seg_count: u16,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ManifestError { Truncated, BadMagic, BadOrder(u8), BadSchema(u8), BadHeaderLen(u16) }
 
-fn decode_header(raw: &[u8]) -> Result<FirmwareHeader, ManifestError> {
+fn decode_header_meta(raw: &[u8]) -> Result<ByteOrder, ManifestError> {
     let hdr = raw.get(..HEADER_LEN).ok_or(ManifestError::Truncated)?;
-    if &hdr[0..4] != b"FWv2" { return Err(ManifestError::BadMagic); }
+    if &hdr[0..4] != b"FWv2" {
+        return Err(ManifestError::BadMagic);
+    }
     let order = match hdr[4] {
         1 => ByteOrder::Little,
         2 => ByteOrder::Big,
         b => return Err(ManifestError::BadOrder(b)),
     };
-    if hdr[5] != 2 { return Err(ManifestError::BadSchema(hdr[5])); }
-    let u16_at = |r: core::ops::Range<usize>| -> Result<u16, ManifestError> {
-        let b: [u8; 2] = hdr[r].try_into().map_err(|_| ManifestError::Truncated)?;
-        Ok(if order == ByteOrder::Little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
-    };
-    let header_len = u16_at(8..10)?;
-    if usize::from(header_len) != HEADER_LEN { return Err(ManifestError::BadHeaderLen(header_len)); }
-    let off_b: [u8; 8] = hdr[16..24].try_into().map_err(|_| ManifestError::Truncated)?;
-    let seg_table_off = if order == ByteOrder::Little { u64::from_le_bytes(off_b) } else { u64::from_be_bytes(off_b) };
-    Ok(FirmwareHeader {
-        order, flags: u16_at(6..8)?, board_id: u16_at(10..12)?,
-        seg_table_off, seg_desc_size: u16_at(24..26)?, seg_count: u16_at(26..28)?,
-    })
+    if hdr[5] != 2 {
+        return Err(ManifestError::BadSchema(hdr[5]));
+    }
+    let len_b: [u8; 2] = hdr[8..10].try_into().map_err(|_| ManifestError::Truncated)?;
+    let header_len = if order == ByteOrder::Little { u16::from_le_bytes(len_b) } else { u16::from_be_bytes(len_b) };
+    if usize::from(header_len) != HEADER_LEN {
+        return Err(ManifestError::BadHeaderLen(header_len));
+    }
+    Ok(order)
 }
 
-let mut img = [0u8; 80];
-img[0..4].copy_from_slice(b"FWv2");
-img[4] = 1;
-img[5] = 2;
-img[8..10].copy_from_slice(&32u16.to_le_bytes());
-img[16..24].copy_from_slice(&32u64.to_le_bytes());
-img[24..26].copy_from_slice(&24u16.to_le_bytes());
-img[26..28].copy_from_slice(&2u16.to_le_bytes());
-let h = decode_header(&img).expect("valid header");
+let mut bad = [0u8; 32];
+assert_eq!(decode_header_meta(&bad), Err(ManifestError::BadMagic));
+bad[0..4].copy_from_slice(b"FWv2");
+bad[4] = 1;
+bad[5] = 9;
+assert_eq!(decode_header_meta(&bad), Err(ManifestError::BadSchema(9)));
+```
+
+بعد اجتياز فحص التوقيع السحري وترتيب البايتات وطول الترويسة، نستخرج بقية الحقول العددية (`flags` و`board_id` و`seg_table_off` و`seg_desc_size` و`seg_count`) بترتيب البايتات المحدَّد (`ByteOrder`).
+
+استخدام `try_into()` مع `from_le_bytes`/`from_be_bytes` يُغني عن أي تحويل مؤشرات خام أو افتراض لمحاذاة الذاكرة.
+
+هكذا نحصل على بنية `FirmwareHeader` كاملة وجاهزة لفحص جدول المقاطع في الخطوة التالية:
+
+```rust
+#![forbid(unsafe_code)]
+const HEADER_LEN: usize = 32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteOrder { Little, Big }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FirmwareHeader {
+    order: ByteOrder, flags: u16, board_id: u16,
+    seg_table_off: u64, seg_desc_size: u16, seg_count: u16,
+}
+
+fn decode_fields(hdr: &[u8; HEADER_LEN], order: ByteOrder) -> FirmwareHeader {
+    let u16_at = |i: usize| {
+        let b = [hdr[i], hdr[i + 1]];
+        if order == ByteOrder::Little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) }
+    };
+    let mut off_b = [0u8; 8];
+    off_b.copy_from_slice(&hdr[16..24]);
+    let seg_table_off = if order == ByteOrder::Little { u64::from_le_bytes(off_b) } else { u64::from_be_bytes(off_b) };
+    FirmwareHeader {
+        order, flags: u16_at(6), board_id: u16_at(10),
+        seg_table_off, seg_desc_size: u16_at(24), seg_count: u16_at(26),
+    }
+}
+
+let mut hdr = [0u8; HEADER_LEN];
+hdr[0..4].copy_from_slice(b"FWv2");
+hdr[4] = 1;
+hdr[5] = 2;
+hdr[8..10].copy_from_slice(&32u16.to_le_bytes());
+hdr[16..24].copy_from_slice(&32u64.to_le_bytes());
+hdr[24..26].copy_from_slice(&24u16.to_le_bytes());
+hdr[26..28].copy_from_slice(&2u16.to_le_bytes());
+let h = decode_fields(&hdr, ByteOrder::Little);
 assert_eq!((h.order, h.seg_table_off, h.seg_count), (ByteOrder::Little, 32, 2));
+assert_eq!(decode_fields(&hdr, ByteOrder::Big).order, ByteOrder::Big);
 ```
 
 #### 1ب. فحص حدود جدول المقاطع ومنع التداخل مع الترويسة (`checked_mul` + `checked_add`)
@@ -222,9 +255,15 @@ const MIN_DESC_LEN: u16 = 24;
 enum TableError { OverlapHeader, SmallDescriptor, Overflow, OutOfBounds }
 
 fn validate_segment_table(raw: &[u8], off: u64, desc_size: u16, count: u16) -> Result<&[u8], TableError> {
-    if count == 0 { return Ok(&[]); }
-    if off < HEADER_LEN as u64 { return Err(TableError::OverlapHeader); }
-    if desc_size < MIN_DESC_LEN { return Err(TableError::SmallDescriptor); }
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if off < HEADER_LEN as u64 {
+        return Err(TableError::OverlapHeader);
+    }
+    if desc_size < MIN_DESC_LEN {
+        return Err(TableError::SmallDescriptor);
+    }
     let bytes = u64::from(desc_size).checked_mul(u64::from(count)).ok_or(TableError::Overflow)?;
     let end = off.checked_add(bytes).ok_or(TableError::Overflow)?;
     let s = usize::try_from(off).map_err(|_| TableError::Overflow)?;
@@ -285,22 +324,63 @@ assert!(!all_targets_valid(&valid, &targets));
 
 ```rust
 #![forbid(unsafe_code)]
-const MAX_CODE_LEN: usize = 4096;
 const MAX_MEM: usize = 16;
 const OP_HALT: u8 = 0;
 const OP_PUSH_U8: u8 = 1;
-const OP_JMP: u8 = 6;
 const OP_STORE: u8 = 7;
+
+#[derive(Debug, PartialEq, Eq)]
+enum OpError { BadOpcode, MemoryOutOfBounds }
+
+fn check_op_width(code: &[u8], ip: usize) -> Result<usize, OpError> {
+    let &op = code.get(ip).ok_or(OpError::BadOpcode)?;
+    let arg = || ip.checked_add(1).and_then(|i| code.get(i)).copied().ok_or(OpError::BadOpcode);
+    match op {
+        OP_HALT => Ok(1),
+        OP_PUSH_U8 => {
+            let _ = arg()?;
+            Ok(2)
+        }
+        OP_STORE => {
+            if usize::from(arg()?) < MAX_MEM {
+                Ok(2)
+            } else {
+                Err(OpError::MemoryOutOfBounds)
+            }
+        }
+        _ => Err(OpError::BadOpcode),
+    }
+}
+
+assert_eq!(check_op_width(&[OP_STORE, 3, OP_HALT], 0), Ok(2));
+assert_eq!(check_op_width(&[OP_STORE, MAX_MEM as u8, OP_HALT], 0), Err(OpError::MemoryOutOfBounds));
+assert_eq!(check_op_width(&[OP_PUSH_U8], 0), Err(OpError::BadOpcode));
+```
+
+بعد التحقّق من عرض التعليمات وحدود فتحات الذاكرة `MAX_MEM`، ندمج فحص السقف `MAX_CODE_LEN` مع خريطتي البتّات `[u64; 4]` داخل `VerifiedProgram::verify`.
+
+أثناء المسح نضيء بت كل بداية تعليمة صالحة في `valid` وبت كل هدف قفز في `targets`، ثم نتحقق في 4 عمليات بتّية فقط من أن كل هدف يطابق بداية تعليمة فعلية.
+
+وبهذا لا يستطيع المستدعي الحصول على قيمة `VerifiedProgram<'a>` إلا بعد اجتياز جميع القيود السكونية دفعةً واحدة:
+
+```rust
+#![forbid(unsafe_code)]
+const MAX_CODE_LEN: usize = 4096;
+const OP_HALT: u8 = 0;
+const OP_PUSH_U8: u8 = 1;
+const OP_JMP: u8 = 6;
 const OP_HOST_EMIT: u8 = 9;
 const OP_JZ: u8 = 10;
 
 #[derive(Debug, PartialEq, Eq)]
-enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget, MemoryOutOfBounds }
+enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct VerifiedProgram<'a> { code: &'a [u8] }
 impl<'a> VerifiedProgram<'a> {
     fn verify(code: &'a [u8]) -> Result<Self, VmError> {
-        if code.len() > MAX_CODE_LEN { return Err(VmError::CodeTooLarge); }
+        if code.len() > MAX_CODE_LEN {
+            return Err(VmError::CodeTooLarge);
+        }
         let (mut valid, mut targets, mut ip) = ([0u64; 4], [0u64; 4], 0usize);
         while let Some(&op) = code.get(ip) {
             if ip < 256 { valid[ip >> 6] |= 1u64 << (ip & 63); }
@@ -308,7 +388,6 @@ impl<'a> VerifiedProgram<'a> {
             let width = match op {
                 OP_HALT | OP_HOST_EMIT => 1,
                 OP_PUSH_U8 => 2,
-                OP_STORE => if usize::from(arg()?) < MAX_MEM { 2 } else { return Err(VmError::MemoryOutOfBounds); },
                 OP_JMP | OP_JZ => {
                     let t = usize::from(arg()?);
                     targets[t >> 6] |= 1u64 << (t & 63);
@@ -318,7 +397,9 @@ impl<'a> VerifiedProgram<'a> {
             };
             ip = ip.checked_add(width).filter(|&n| n <= code.len()).ok_or(VmError::BadOpcode)?;
         }
-        if (0..4).any(|w| (targets[w] & !valid[w]) != 0) { return Err(VmError::InvalidJumpTarget); }
+        if (0..4).any(|w| (targets[w] & !valid[w]) != 0) {
+            return Err(VmError::InvalidJumpTarget);
+        }
         Ok(Self { code })
     }
     const fn as_bytes(&self) -> &'a [u8] { self.code }
@@ -327,7 +408,6 @@ impl<'a> VerifiedProgram<'a> {
 let valid = [OP_JMP, 4, OP_PUSH_U8, 99, OP_PUSH_U8, 42, OP_HOST_EMIT, OP_HALT];
 assert_eq!(VerifiedProgram::verify(&valid).unwrap().as_bytes(), &valid);
 assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 0, OP_JZ, 1, OP_HALT]), Err(VmError::InvalidJumpTarget));
-assert_eq!(VerifiedProgram::verify(&[OP_STORE, MAX_MEM as u8, OP_HALT]), Err(VmError::MemoryOutOfBounds));
 assert_eq!(VerifiedProgram::verify(&vec![OP_HALT; MAX_CODE_LEN + 1]), Err(VmError::CodeTooLarge));
 ```
 
@@ -355,7 +435,9 @@ struct VmStack { slots: [i64; MAX_STACK], len: usize }
 impl VmStack {
     const fn new() -> Self { Self { slots: [0; MAX_STACK], len: 0 } }
     fn push(&mut self, value: i64) -> Result<(), StackError> {
-        if self.len >= MAX_STACK { return Err(StackError::StackOverflow); }
+        if self.len >= MAX_STACK {
+            return Err(StackError::StackOverflow);
+        }
         self.slots[self.len] = value;
         self.len += 1;
         Ok(())
@@ -394,7 +476,9 @@ struct VmOutput { slots: [i64; MAX_EMIT], len: usize }
 impl VmOutput {
     const fn new() -> Self { Self { slots: [0; MAX_EMIT], len: 0 } }
     fn push(&mut self, value: i64) -> Result<(), OutputError> {
-        if self.len >= MAX_EMIT { return Err(OutputError::OutputFull); }
+        if self.len >= MAX_EMIT {
+            return Err(OutputError::OutputFull);
+        }
         self.slots[self.len] = value;
         self.len += 1;
         Ok(())
@@ -434,7 +518,6 @@ enum ArithErr {
 
 fn run_arith(code: &[u8], mut fuel: u32) -> Result<i64, ArithErr> {
     let (mut slots, mut sp, mut ip) = ([0i64; 4], 0usize, 0usize);
-
     while let Some(&op) = code.get(ip) {
         fuel = fuel.checked_sub(1).ok_or(ArithErr::OutOfFuel)?;
         match op {
@@ -449,7 +532,9 @@ fn run_arith(code: &[u8], mut fuel: u32) -> Result<i64, ArithErr> {
                 let base = sp.checked_sub(2).ok_or(ArithErr::Underflow)?;
                 let a = *slots.get(base).ok_or(ArithErr::Underflow)?;
                 let b = *slots.get(base + 1).ok_or(ArithErr::Underflow)?;
-                if op == OP_DIV && b == 0 { return Err(ArithErr::DivisionByZero); }
+                if op == OP_DIV && b == 0 {
+                    return Err(ArithErr::DivisionByZero);
+                }
                 let res = if op == OP_ADD { a.checked_add(b) } else { a.checked_div(b) };
                 *slots.get_mut(base).ok_or(ArithErr::Underflow)? = res.ok_or(ArithErr::IntOverflow)?;
                 sp = base + 1;
@@ -665,12 +750,18 @@ println!("fuel=2 -> {:?} | fuel=4 -> {:?}", run_vm(&prog, 2), run_vm(&prog, 4));
 #![forbid(unsafe_code)]
 
 fn parse_pe_coff_summary(raw: &[u8]) -> Option<(usize, u16, u16)> {
-    if raw.get(0..2)? != b"MZ" { return None; }
+    if raw.get(0..2)? != b"MZ" {
+        return None;
+    }
     let off_bytes: [u8; 4] = raw.get(60..64)?.try_into().ok()?;
     let pe_off = usize::try_from(u32::from_le_bytes(off_bytes)).ok()?;
-    if pe_off < 64 { return None; } // منع تداخل توقيع PE مع ترويسة DOS
+    if pe_off < 64 {
+        return None; // منع تداخل توقيع PE مع ترويسة DOS
+    }
     let pe_end = pe_off.checked_add(4)?;
-    if raw.get(pe_off..pe_end)? != b"PE\0\0" { return None; }
+    if raw.get(pe_off..pe_end)? != b"PE\0\0" {
+        return None;
+    }
     let coff_end = pe_end.checked_add(20)?; // ترويسة COFF = 20 بايت
     let coff = raw.get(pe_end..coff_end)?;
     let machine = u16::from_le_bytes(coff[0..2].try_into().ok()?);

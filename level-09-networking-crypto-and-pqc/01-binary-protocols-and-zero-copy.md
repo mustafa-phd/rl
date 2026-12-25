@@ -118,10 +118,16 @@ enum ParseError { UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16)
 impl FrameHeader {
     fn parse(raw: [u8; HEADER_LEN]) -> Result<Self, ParseError> {
         let [version, flags, len_hi, len_lo] = raw;
-        if version != PROTOCOL_VERSION { return Err(ParseError::UnsupportedVersion(version)); }
-        if flags & !ALLOWED_FLAGS_MASK != 0 { return Err(ParseError::InvalidFlags(flags)); }
+        if version != PROTOCOL_VERSION {
+            return Err(ParseError::UnsupportedVersion(version));
+        }
+        if flags & !ALLOWED_FLAGS_MASK != 0 {
+            return Err(ParseError::InvalidFlags(flags));
+        }
         let payload_len = u16::from_be_bytes([len_hi, len_lo]);
-        if payload_len > MAX_PAYLOAD { return Err(ParseError::PayloadTooLarge(payload_len)); }
+        if payload_len > MAX_PAYLOAD {
+            return Err(ParseError::PayloadTooLarge(payload_len));
+        }
         Ok(Self { version, flags, payload_len })
     }
 }
@@ -149,10 +155,16 @@ enum ParseError { Truncated, UnsupportedVersion(u8), InvalidFlags(u8), PayloadTo
 fn parse_frame<'a>(input: &'a [u8]) -> Result<(Frame<'a>, &'a [u8]), ParseError> {
     let (hdr_bytes, rest) = input.split_at_checked(HEADER_LEN).ok_or(ParseError::Truncated)?;
     let [version, flags, len_hi, len_lo]: [u8; HEADER_LEN] = hdr_bytes.try_into().map_err(|_| ParseError::Truncated)?;
-    if version != PROTOCOL_VERSION { return Err(ParseError::UnsupportedVersion(version)); }
-    if flags & !ALLOWED_FLAGS_MASK != 0 { return Err(ParseError::InvalidFlags(flags)); }
+    if version != PROTOCOL_VERSION {
+        return Err(ParseError::UnsupportedVersion(version));
+    }
+    if flags & !ALLOWED_FLAGS_MASK != 0 {
+        return Err(ParseError::InvalidFlags(flags));
+    }
     let len = u16::from_be_bytes([len_hi, len_lo]);
-    if len > MAX_PAYLOAD { return Err(ParseError::PayloadTooLarge(len)); }
+    if len > MAX_PAYLOAD {
+        return Err(ParseError::PayloadTooLarge(len));
+    }
     let (payload, tail) = rest.split_at_checked(usize::from(len)).ok_or(ParseError::Truncated)?;
     Ok((Frame { version, flags, payload }, tail))
 }
@@ -224,7 +236,9 @@ fn decode_quic_varint(input: &[u8]) -> Option<(u64, &[u8])> {
         val = (val << 8) | u64::from(b);
     }
     let min_val = match width { 1 => 0, 2 => 0x40, 4 => 0x4000, _ => 0x4000_0000 };
-    if val < min_val { return None; } // رفض الترميز غير الأدنى (Overlong)
+    if val < min_val {
+        return None; // رفض الترميز غير الأدنى (Overlong)
+    }
     Some((val, rest))
 }
 
@@ -293,9 +307,13 @@ enum PacketError { Truncated, BadMagic([u8; 2]), BodyTooLarge(u16) }
 fn decode_telemetry_packet<'a>(input: &'a [u8]) -> Result<(TelemetryPacket<'a>, &'a [u8]), PacketError> {
     let (hdr, rest) = input.split_at_checked(HEADER_LEN).ok_or(PacketError::Truncated)?;
     let magic = [hdr[0], hdr[1]];
-    if magic != MAGIC { return Err(PacketError::BadMagic(magic)); }
+    if magic != MAGIC {
+        return Err(PacketError::BadMagic(magic));
+    }
     let len = u16::from_be_bytes([hdr[5], hdr[6]]);
-    if len > MAX_BODY { return Err(PacketError::BodyTooLarge(len)); }
+    if len > MAX_BODY {
+        return Err(PacketError::BodyTooLarge(len));
+    }
     let (body, tail) = rest.split_at_checked(usize::from(len)).ok_or(PacketError::Truncated)?;
     Ok((TelemetryPacket { opcode: hdr[2], seq: u16::from_be_bytes([hdr[3], hdr[4]]), body }, tail))
 }
@@ -427,13 +445,19 @@ impl GuardedState {
         err
     }
     fn push(&mut self, chunk: &[u8]) -> Result<(), DecodeError> {
-        if self.state == State::Poisoned { return Err(DecodeError::Poisoned); }
+        if self.state == State::Poisoned {
+            return Err(DecodeError::Poisoned);
+        }
         self.buf.extend_from_slice(chunk);
         Ok(())
     }
     fn finish(&mut self) -> Result<(), DecodeError> {
-        if self.state == State::Poisoned { return Err(DecodeError::Poisoned); }
-        if self.is_idle() { return Ok(()); }
+        if self.state == State::Poisoned {
+            return Err(DecodeError::Poisoned);
+        }
+        if self.is_idle() {
+            return Ok(());
+        }
         Err(self.poison(DecodeError::Truncated))
     }
 }
@@ -460,13 +484,11 @@ const HEADER_LEN: usize = 4;
 const MAX_PAYLOAD: usize = 64;
 
 #[derive(Debug, PartialEq)]
-struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
-#[derive(Debug, PartialEq)]
 enum ParseErr {
-    UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16), EmptyFrameFlood, Poisoned,
+    UnsupportedVersion(u8), InvalidFlags(u8), PayloadTooLarge(u16), Poisoned,
 }
 
-struct HeaderStep { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bool }
+struct HeaderStep { buf: Vec<u8>, pos: usize, poisoned: bool }
 
 impl HeaderStep {
     fn poison(&mut self, err: ParseErr) -> ParseErr {
@@ -475,31 +497,87 @@ impl HeaderStep {
         self.poisoned = true;
         err
     }
-    fn next_frame(&mut self) -> Result<Option<Frame<'_>>, ParseErr> {
-        if self.poisoned { return Err(ParseErr::Poisoned); }
-        if self.buf.len() - self.pos < HEADER_LEN { return Ok(None); }
+    fn read_header(&mut self) -> Result<Option<(u8, u8, u16)>, ParseErr> {
+        if self.poisoned {
+            return Err(ParseErr::Poisoned);
+        }
+        if self.buf.len() - self.pos < HEADER_LEN {
+            return Ok(None);
+        }
         let h = &self.buf[self.pos..self.pos + HEADER_LEN];
         let (ver, flags, len) = (h[0], h[1], u16::from_be_bytes([h[2], h[3]]));
-        if ver != 1 { return Err(self.poison(ParseErr::UnsupportedVersion(ver))); }
-        if flags & !0x0F != 0 { return Err(self.poison(ParseErr::InvalidFlags(flags))); }
-        if usize::from(len) > MAX_PAYLOAD { return Err(self.poison(ParseErr::PayloadTooLarge(len))); }
-        if self.buf.len() - self.pos < HEADER_LEN + usize::from(len) { return Ok(None); }
+        if ver != 1 {
+            return Err(self.poison(ParseErr::UnsupportedVersion(ver)));
+        }
+        if flags & !0x0F != 0 {
+            return Err(self.poison(ParseErr::InvalidFlags(flags)));
+        }
+        if usize::from(len) > MAX_PAYLOAD {
+            return Err(self.poison(ParseErr::PayloadTooLarge(len)));
+        }
+        Ok(Some((ver, flags, len)))
+    }
+}
+
+let mut ok = HeaderStep { buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, poisoned: false };
+assert_eq!(ok.read_header(), Ok(Some((1, 1, 2))));
+let mut bad = HeaderStep { buf: vec![9, 0, 0, 0], pos: 0, poisoned: false };
+assert_eq!(bad.read_header(), Err(ParseErr::UnsupportedVersion(9)));
+assert_eq!(bad.read_header(), Err(ParseErr::Poisoned));
+```
+
+بعد اجتياز فحص الترويسة، ننتقل إلى استخراج الحمولة وصدّ إغراق الإطارات الفارغة (`EmptyFrameFlood`).
+
+إذا لم تكتمل بايتات الحمولة بعد نُعيد `Ok(None)` لانتظار المزيد من الشبكة، أما إذا كان طول الحمولة صفرًا فنزيد عدّاد `empty_run` ونُسمّم الآلة فور تجاوزه `8` إطارات متتالية.
+
+وعند وصول إطار غير فارغ نُصفّر `empty_run` ونعيد شريحةً صفرية النسخ `Frame<'_>` مستعارةً مباشرةً من المخزن الداخلي:
+
+```rust
+const HEADER_LEN: usize = 4;
+#[derive(Debug, PartialEq)]
+struct Frame<'a> { version: u8, flags: u8, payload: &'a [u8] }
+#[derive(Debug, PartialEq)]
+enum FloodErr { EmptyFrameFlood, Poisoned }
+struct FrameExtractor { buf: Vec<u8>, pos: usize, empty_run: usize, poisoned: bool }
+impl FrameExtractor {
+    fn poison(&mut self, err: FloodErr) -> FloodErr {
+        self.buf.clear();
+        self.pos = 0;
+        self.poisoned = true;
+        err
+    }
+    fn next_frame(&mut self) -> Result<Option<Frame<'_>>, FloodErr> {
+        if self.poisoned {
+            return Err(FloodErr::Poisoned);
+        }
+        if self.buf.len() - self.pos < HEADER_LEN {
+            return Ok(None);
+        }
+        let h = &self.buf[self.pos..self.pos + HEADER_LEN];
+        let (ver, flags, len) = (h[0], h[1], usize::from(u16::from_be_bytes([h[2], h[3]])));
+        if self.buf.len() - self.pos < HEADER_LEN + len {
+            return Ok(None);
+        }
         if len == 0 {
             self.empty_run += 1;
-            if self.empty_run > 8 { return Err(self.poison(ParseErr::EmptyFrameFlood)); }
-        } else { self.empty_run = 0; }
-        let (s, e) = (self.pos + HEADER_LEN, self.pos + HEADER_LEN + usize::from(len));
+            if self.empty_run > 8 {
+                return Err(self.poison(FloodErr::EmptyFrameFlood));
+            }
+        } else {
+            self.empty_run = 0;
+        }
+        let (s, e) = (self.pos + HEADER_LEN, self.pos + HEADER_LEN + len);
         self.pos = e;
         Ok(Some(Frame { version: ver, flags, payload: &self.buf[s..e] }))
     }
 }
 
-let mut dec = HeaderStep { buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, empty_run: 0, poisoned: false };
+let mut dec = FrameExtractor { buf: vec![1, 1, 0, 2, b'h', b'i'], pos: 0, empty_run: 0, poisoned: false };
 assert_eq!(dec.next_frame(), Ok(Some(Frame { version: 1, flags: 1, payload: b"hi" })));
-let mut flood = HeaderStep { buf: [1, 0, 0, 0].repeat(9), pos: 0, empty_run: 0, poisoned: false };
+let mut flood = FrameExtractor { buf: [1, 0, 0, 0].repeat(9), pos: 0, empty_run: 0, poisoned: false };
 for _ in 0..8 { assert!(flood.next_frame().unwrap().is_some()); }
-assert_eq!(flood.next_frame(), Err(ParseErr::EmptyFrameFlood));
-assert_eq!(flood.next_frame(), Err(ParseErr::Poisoned));
+assert_eq!(flood.next_frame(), Err(FloodErr::EmptyFrameFlood));
+assert_eq!(flood.next_frame(), Err(FloodErr::Poisoned));
 ```
 
 #### د) التدفّق المتتابع (`Pipelined Streams`) والضغط التلقائي تحت سقف `MAX_BUF`
@@ -512,9 +590,7 @@ assert_eq!(flood.next_frame(), Err(ParseErr::Poisoned));
 
 ```rust
 const MAX_BUF: usize = 32;
-
 struct PipelinedBuf { buf: Vec<u8>, pos: usize }
-
 impl PipelinedBuf {
     fn new() -> Self { Self { buf: Vec::with_capacity(MAX_BUF), pos: 0 } }
     fn compact(&mut self) {
@@ -525,7 +601,9 @@ impl PipelinedBuf {
     }
     fn push(&mut self, chunk: &[u8]) -> bool {
         let unread = self.buf.len() - self.pos;
-        if unread + chunk.len() > MAX_BUF { return false; }
+        if unread + chunk.len() > MAX_BUF {
+            return false;
+        }
         if self.pos > 0 && (self.buf.len() + chunk.len() > MAX_BUF || self.pos >= MAX_BUF / 2) {
             self.compact();
         }
@@ -533,9 +611,13 @@ impl PipelinedBuf {
         true
     }
     fn take_frame(&mut self) -> Option<&[u8]> {
-        if self.buf.len() - self.pos < 4 { return None; }
+        if self.buf.len() - self.pos < 4 {
+            return None;
+        }
         let len = usize::from(u16::from_be_bytes([self.buf[self.pos + 2], self.buf[self.pos + 3]]));
-        if self.buf.len() - self.pos < 4 + len { return None; }
+        if self.buf.len() - self.pos < 4 + len {
+            return None;
+        }
         let s = self.pos + 4;
         self.pos = s + len;
         Some(&self.buf[s..self.pos])
