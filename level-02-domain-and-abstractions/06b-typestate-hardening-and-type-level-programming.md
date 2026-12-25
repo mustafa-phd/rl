@@ -1,8 +1,8 @@
-# 2.2ب تحصين `Typestate` بالسمات المختومة والباني المؤمَّن بالأنواع
+# 2.6ب تحصين `Typestate` بالسمات المختومة والباني المؤمَّن بالأنواع
 
 نمط `Typestate` و`Newtype` **ينهار أمنيًا** عبر حدود الحزم إذا تُرك حقل `pub` أو سمة الحالة مفتوحة؛ فالتحصين الحقيقي يجمع بين **حدود الرؤية والسمات المختومة (`Sealed Traits`)**، و**الباني المؤمَّن (`Typestate Builder`)**، وإغلاق ثغرات الإنتاج (المقارنة ثابتة الزمن ومنع `Clone`/`Deserialize` غير المحروس).
 
-**خريطة الدرس:** نبدأ بتشريح `mod sealed` والحقول الخاصة وعلامات `0` بايت في مقاطع ذرية، ثم نجمعها في **مثال عملي** مع أخطاء قريبة تثبت رفض التزوير (`E0277` و `E0451`)، ثم نبني **`Typestate Builder`** تدريجيًا، ونختم بتحذيرات الإنتاج (`constant_time_eq`، `#[serde(try_from)]`، `AuthStore`/`AuditSink`) والمفاضلة مع `enum` FSM (وندرس `const generics` في [الدرس 2.3أ](03a-generics-and-trait-bounds.md)).
+**خريطة الدرس:** نبدأ بتشريح `mod sealed` والحقول الخاصة وعلامات `0` بايت، ثم **مثال عملي** مع أخطاء قريبة تثبت رفض التزوير (`E0277` و `E0451`)، ثم نبني **`Typestate Builder`** تدريجيًا، ونختم بتحذيرات الإنتاج (`constant_time_eq`، `#[serde(try_from)]`، `AuthStore`/`AuditSink`) والمفاضلة مع `enum` FSM استنادًا إلى `const generics` و`TryFrom` من [2.2](02-generics-and-trait-bounds.md) و[2.3](03-associated-types-and-trait-objects.md).
 
 ## 1. لماذا يحتاج `Typestate` إلى حدود رؤية وسمة مختومة (`mod sealed`)؟
 
@@ -471,4 +471,4 @@ println!("{}", client.summary());
 - **الباني المؤمَّن (`Typestate Builder`)** ينقل التحقق من اكتمال الحقول الإلزامية من `Result`/`panic!` وقت التشغيل إلى فحص `E0599` وقت الترجمة بتكلفة 0 بايت.
 - **قواعد الإنتاج الأمنية:** تجنّب `Clone`/`Copy`/`Default` على المقابض الأفينية، ولا تشتق `serde::Deserialize` على `Newtype` دون `#[serde(try_from = "...")]`، وقارن الأسرار دائمًا بزمن ثابت (`subtle::ConstantTimeEq`) لا بـ `==`؛ وطبّق كل ذلك عمليًا في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [Rust API Guidelines — Sealing Traits (`C-SEALED`)](https://rust-lang.github.io/api-guidelines/future-proofing.html#c-sealed)، [Rust Design Patterns — Builder & Typestate](https://rust-unofficial.github.io/patterns/)، [Serde — Container Attributes (`try_from`)](https://serde.rs/container-attrs.html#try_from)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [2.2 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](02-typestate-and-invariants.md) | **التالي:** [2.3أ التعميم وقيود السمات](03a-generics-and-trait-bounds.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [Rust API Guidelines — Sealing Traits (`C-SEALED`)](https://rust-lang.github.io/api-guidelines/future-proofing.html#c-sealed)، [Rust Design Patterns — Builder & Typestate](https://rust-unofficial.github.io/patterns/)، [Serde — Container Attributes (`try_from`)](https://serde.rs/container-attrs.html#try_from)، [High Assurance Rust](https://highassurance.rs/) | **السابق:** [2.6 نمط الحالة بالأنواع (`Typestate`)، `Newtype`، وفرض الثوابت وقت الترجمة](06-typestate-and-invariants.md) | **التالي:** [2.7 هياكل البيانات، التعقيد الخوارزمي (`Big-O`)، والتجزئة الآمنة (`SipHash`)](07-collections-complexity-and-hashing.md) | **الدليل:** [دليل المستوى](./README.md)

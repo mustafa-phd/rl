@@ -3139,7 +3139,7 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
 
     def test_ignores_lessons_outside_table(self) -> None:
         other_md = (
-            "# 2.1 الهياكل والتعدادات\n\n"
+            "# 3.1 Cargo ومساحات العمل\n\n"
             "```rust\n"
             "#[derive(Debug)]\n"
             "enum Mode { A }\n"
@@ -3148,7 +3148,7 @@ class TestUnifiedLevel1PedagogicalOrdering(unittest.TestCase):
         self.assertEqual(
             self._run_check(
                 other_md,
-                rel_path="level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+                rel_path="level-03-tooling-errors-testing-macros/01-cargo-and-workspaces.md",
             ),
             [],
         )
@@ -3691,7 +3691,7 @@ class TestShortFnMainAndCurriculumRatchet(unittest.TestCase):
                     self.assertIn("typestate-pragma lint", errors[0])
 
         # Allowed in Level 2 lessons and in prose outside Rust blocks in Levels 10-12.
-        l2_rel = "level-02-domain-and-abstractions/02-typestate-and-invariants.md"
+        l2_rel = "level-02-domain-and-abstractions/06-typestate-and-invariants.md"
         l10_prose_only = (
             "# 10.1\n\n"
             "لا تستخدم `// typestate-lint: allow` في الكود.\n\n"
@@ -4124,6 +4124,113 @@ class TestLetUnderscoreDropMythGuardrail(unittest.TestCase):
         ):
             verify_course.verify_let_underscore_drop_myth(
                 target, target.read_text(encoding="utf-8"), repo_root, errors
+            )
+        self.assertEqual(errors, [])
+
+
+class TestLevel02PedagogyTable(unittest.TestCase):
+    def _run(self, rel_path: str, md_body: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md_file = root / rel_path
+            md_file.parent.mkdir(parents=True)
+            md_file.write_text(md_body, encoding="utf-8")
+            errors: list[str] = []
+            verify_course.verify_pedagogical_ordering(md_file, md_body, root, errors)
+            return errors
+
+    def test_l2_01_rejects_premature_constructs_and_allows_structs_enums(self) -> None:
+        rel = "level-02-domain-and-abstractions/01-structs-enums-and-adts.md"
+        good_md = (
+            "# 2.1 الهياكل والتعدادات\n\n"
+            "```rust\n"
+            "struct Port(u16);\n"
+            "enum Mode { Read, Write }\n"
+            "let p = Port(443);\n"
+            "let m = Mode::Read;\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel, good_md), [])
+
+        for bad_snippet, expected in (
+            ("trait Greeter { fn hi(&self); }\n", "`trait`"),
+            ("#[derive(Debug)]\nstruct S;\n", "`#[derive`"),
+            ("impl From<u8> for u16 { fn from(x: u8) -> Self { x as u16 } }\n", "`impl From`"),
+            ("let b = Box::new(1u8);\n", "`Box`"),
+            ("let r: &dyn std::fmt::Display = &1;\n", "`dyn`"),
+            ("struct Tag<T>(std::marker::PhantomData<T>);\n", "`PhantomData`"),
+        ):
+            errs = self._run(rel, f"# 2.1\n\n```rust\n{bad_snippet}```\n")
+            self.assertTrue(errs, f"Expected error for {bad_snippet!r}")
+            self.assertTrue(
+                any("pedagogical-ordering lint" in e and expected in e for e in errs),
+                errs,
+            )
+
+    def test_l2_02_and_03_enforce_progressive_gating(self) -> None:
+        rel_02 = "level-02-domain-and-abstractions/02-generics-and-trait-bounds.md"
+        good_02 = (
+            "# 2.2\n\n```rust\n"
+            "#[derive(Debug)]\nstruct Meter(u32);\n"
+            "trait Measure { fn val(&self) -> u32; }\n"
+            "impl Measure for Meter { fn val(&self) -> u32 { self.0 } }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel_02, good_02), [])
+
+        for bad_02 in (
+            "let d: &dyn std::fmt::Debug = &1;\n",
+            "impl TryFrom<u8> for S { type Error = &'static str; }\n",
+            "let b = Box::new(1);\n",
+            "struct P<T>(PhantomData<T>);\n",
+        ):
+            self.assertTrue(
+                self._run(rel_02, f"# 2.2\n\n```rust\n{bad_02}```\n"),
+                f"Lesson 2.2 should reject {bad_02!r}",
+            )
+
+        rel_03 = "level-02-domain-and-abstractions/03-associated-types-and-trait-objects.md"
+        good_03 = (
+            "# 2.3\n\n```rust\n"
+            "trait Codec { type Error; }\n"
+            "fn show(x: &dyn std::fmt::Debug) { let _ = x; }\n"
+            "```\n"
+        )
+        self.assertEqual(self._run(rel_03, good_03), [])
+        for bad_03 in ("let b = Box::new(1);\n", "struct P<T>(PhantomData<T>);\n"):
+            self.assertTrue(
+                self._run(rel_03, f"# 2.3\n\n```rust\n{bad_03}```\n"),
+                f"Lesson 2.3 should reject {bad_03!r}",
+            )
+
+    def test_l2_04_05_reject_phantomdata_and_all_l2_reject_short_fn_main(self) -> None:
+        for rel in (
+            "level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md",
+            "level-02-domain-and-abstractions/05-iterators-and-closures.md",
+        ):
+            errs = self._run(rel, "# L2\n\n```rust\nstruct S<T>(PhantomData<T>);\n```\n")
+            self.assertTrue(any("PhantomData" in e for e in errs), errs)
+
+        for rel in (
+            "level-02-domain-and-abstractions/01-structs-enums-and-adts.md",
+            "level-02-domain-and-abstractions/06-typestate-and-invariants.md",
+            "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
+        ):
+            errs = self._run(
+                rel,
+                "# L2\n\n```rust\nfn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n```\n",
+            )
+            self.assertTrue(any("wraps code in `fn main()`" in e for e in errs), errs)
+
+    def test_real_repo_level_02_passes_pedagogy_table(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        l2_dir = repo_root / "level-02-domain-and-abstractions"
+        errors: list[str] = []
+        for md_file in sorted(l2_dir.glob("*.md")):
+            if md_file.name == "README.md":
+                continue
+            verify_course.verify_pedagogical_ordering(
+                md_file, md_file.read_text(encoding="utf-8"), repo_root, errors
             )
         self.assertEqual(errors, [])
 

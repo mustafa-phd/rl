@@ -401,7 +401,7 @@ let _ = share_auth_state;
 
 ### 2. تمهيد ذاتي: `mod sealed` و `pub struct State(());` و `PhantomData<fn() -> State>` وقيود `Send + Sync`
 
-يمنع نمط **`Typestate` المختوم** وصول رمز غير مُتحقَّق منه إلى معالج محمي **وقت الترجمة** وبصفر كلفة تشغيلية عبر ثلاث ركائز متكاملة (قراءة تعمّقية اختيارية في [الدرس 2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md)):
+يمنع نمط **`Typestate` المختوم** وصول رمز غير مُتحقَّق منه إلى معالج محمي **وقت الترجمة** وبصفر كلفة تشغيلية عبر ثلاث ركائز متكاملة (قراءة تعمّقية اختيارية في [الدرس 2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md)):
 
 | المفهوم | الشكل الآمن في Rust | الخطأ الذي يمنعه وقت الترجمة |
 | --- | --- | --- |

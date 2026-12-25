@@ -1,4 +1,4 @@
-//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.6) تعتمد على `std` والحزمة المحلية `secret-primitives`
+//! مكتبة مرجعية للمستوى 2 (دروس 2.1–2.7) تعتمد على `std` والحزمة المحلية `secret-primitives`
 //! (التي توفّر `constant_time_eq` فوق `subtle::ConstantTimeEq` و `SecretString` بـ `ZeroizeOnDrop`):
 //! - الأنواع الجبرية و `Newtype` (`UserId`, `TaskId`, `Role`, `TaskStatus`, `AuthError`).
 //! - سجلّ هويات موثوق داخلي (`AuthStore`) يخزّن الصلاحية المرجعية ومحقّق الرمز السري لمنع التزوير.

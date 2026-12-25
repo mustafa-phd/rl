@@ -1,8 +1,8 @@
-# 2.3ب الأنواع المرتبطة وكائنات السمات (`type Item` مقابل `dyn Trait`)
+# 2.3 الأنواع المرتبطة وكائنات السمات (`type Item` و `type Error` مقابل `dyn Trait`)
 
-استخدم **النوع المرتبط (`type Item;`)** عندما يملك كل نوع ناتجًا وحيدًا منطقيًا للسمة، واستخدم **المعامل العام (`Trait<T>`)** عندما يطبّق النوع السمة لعدة أهداف؛ ولا تنتقل من التوزيع الساكن إلى **`&dyn Trait`** عبر `vtable` إلا عند الحاجة لأنواع مختلطة وقت التشغيل.
+استخدم **النوع المرتبط (`type Item;` أو `type Error;`)** عندما يملك كل نوع ناتجًا وحيدًا منطقيًا للسمة، واستخدم **المعامل العام (`Trait<T>`)** عندما يطبّق النوع السمة لعدة أهداف؛ ولا تنتقل من التوزيع الساكن إلى **`&dyn Trait`** و **`&mut dyn Trait`** عبر `vtable` إلا عند الحاجة لأنواع مختلطة وقت التشغيل.
 
-**خريطة الدرس:** نبدأ بحسم القرار بين `type Item` و`Trait<T>` في مثال ذري مصغّر مع الصيغة `<T as Trait>::Item`، ثم نشرح المؤشر السمين `dyn Trait` و`vtable`، ثم نجمع المفهومين في **مثال عملي** موحّد مع خطأ قريب (`E0038`)، ثم نفكّك توقيع `Box<dyn Trait + Send + Sync + 'static>` وقواعد `Dyn-Compatibility` وترقية كائنات السمات (`Trait Upcasting`).
+**خريطة الدرس:** نبدأ بحسم القرار بين `type Item` و`Trait<T>` في مثال ذري مصغّر ثم نطبّق `type Error` عبر **`TryFrom`** والصيغة المؤهلة `<T as Trait>::Item`، ثم نشرح المؤشر السمين `&dyn Trait` و`vtable`، ثم نجمع المفهومين في **مثال عملي** موحّد مع خطأ قريب (`E0038`)، ثم نفكّك أعمار كائنات السمات المرجعية وقواعد `Dyn-Compatibility` وترقية كائنات السمات (`Trait Upcasting`).
 
 ## 1. الأنواع المرتبطة (`type Item`) مقابل معاملات السمات العامة (`Trait<T>`)
 
@@ -32,6 +32,26 @@ println!("len={}", LenParser.parse(b"rust"));
 | نظافة توقيعات الدوال العامة | `fn run<P: Parser>(p: &P) -> P::Item` (نظيف) | `fn run<T, P: Parser<T>>(p: &P) -> T` (معامل زائد) |
 | إمكانية تثبيت النوع في القيد | نعم: `P: Parser<Item = usize>` | نعم: `P: Parser<usize>` |
 
+### التحويل القابل للفشل عبر `TryFrom<T>` والنوع المرتبط `type Error`
+
+تجمع سمة **`TryFrom<T>`** في المكتبة القياسية بين المفهومين معًا: معامل إدخال عام `<T>` (لأن نوعك قد يتحوّل من `u16` ومن `&str`) ونوع إخراج مرتبط **`type Error`** يحدّد نوع الخطأ لكل تحويل. (وبالآلية نفسها تحدّد `std::ops::Add<Rhs = Self>` نوع الناتج عبر `type Output`):
+
+```rust
+#[derive(Debug, PartialEq)]
+struct ValidPort(u16);
+
+impl TryFrom<u16> for ValidPort {
+    type Error = &'static str;
+    fn try_from(port: u16) -> Result<Self, Self::Error> {
+        if port >= 1024 { Ok(Self(port)) } else { Err("port must be >= 1024") }
+    }
+}
+
+assert_eq!(ValidPort::try_from(8080), Ok(ValidPort(8080)));
+println!("bad={:?}", ValidPort::try_from(80));
+// bad=Err("port must be >= 1024")
+```
+
 ### إسقاط الأنواع المرتبطة (`T::Item`) والصيغة المؤهلة بالكامل (`<T as Trait>::Item`)
 
 - **الإسقاط المباشر (`T::Item`):** عندما يقيّد التوقيع `T: Parser` ولم يتكرر اسم `Item` في سمة أخرى، يكفي كتابة `T::Item` (ومع تقييد إضافي مثل `where T: Parser, T::Item: Display`).
@@ -42,8 +62,14 @@ trait RawCodec { type Output; fn encode(&self) -> Self::Output; }
 trait TextCodec { type Output; fn encode(&self) -> Self::Output; }
 
 struct Token(u16);
-impl RawCodec for Token { type Output = u16; fn encode(&self) -> u16 { self.0 } }
-impl TextCodec for Token { type Output = String; fn encode(&self) -> String { format!("T{}", self.0) } }
+impl RawCodec for Token {
+    type Output = u16;
+    fn encode(&self) -> u16 { self.0 }
+}
+impl TextCodec for Token {
+    type Output = String;
+    fn encode(&self) -> String { format!("T{}", self.0) }
+}
 
 fn extract_both<T: RawCodec + TextCodec>(
     val: &T,
@@ -60,7 +86,7 @@ println!("raw={raw} | text={text}");
 
 ## 2. تشريح كائن السمة `dyn Trait`: المؤشر السمين والـ `Vtable`
 
-نوع `dyn Trait` نفسه **غير معلوم الحجم وقت الترجمة (`?Sized` / DST)** لأنه قد يُخفي وراءه `XorHash` (0 بايت) أو بنيةً حجمها 128 بايت؛ لذا لا يُوضع مباشرةً على المكدس، بل خلف مؤشر (`&dyn Trait` أو `&mut dyn Trait` أو `Box<dyn Trait>` أو `Arc<dyn Trait>`).
+نوع `dyn Trait` نفسه **غير معلوم الحجم وقت الترجمة (`?Sized` / DST)** لأنه قد يُخفي وراءه `XorHash` (0 بايت) أو بنيةً حجمها 128 بايت؛ لذا لا يُوضع مباشرةً على المكدس، بل خلف مرجع (**`&dyn Trait`** أو **`&mut dyn Trait`**) أو خلف مؤشر ذكي مالك على الكومة (كما سندرسه بالتفصيل مع `Box<dyn Trait>` في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md)).
 
 كل مؤشر لكائن سمة هو **مؤشر سمين (`Fat Pointer`)** بحجم **16 بايت** على معمارية 64-بت:
 
@@ -148,18 +174,29 @@ fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatib
 
 ---
 
-## 3. تفكيك التوقيع الشهير: `Box<dyn Trait + Send + Sync + 'static>`
+## 3. أعمار كائنات السمات المرجعية (`&'a dyn Trait` و `&mut dyn Trait`)
 
-سترى هذا التوقيع كثيرًا في مكتبات الأخطاء (`Box<dyn Error + Send + Sync + 'static>`) والمشغّلات غير المتزامنة — إليك دور كل قطعة فيه بدقة:
+عندما تكتب مرجعًا لكائن سمة مثل **`&'a dyn Hasher`** أو **`&'a mut dyn Sink`**، يُخفي `dyn` النوع الملموس الذي قد يحتوي مراجع داخلية؛ لذا يربط المترجم تلقائيًا عمر الكائن بعمر المرجع:
+- **`&'a dyn Trait`** تُفهم تلقائيًا كـ **`&'a (dyn Trait + 'a)`** — أي أن النوع الملموس المختبئ خلف المرجع مضمون البقاء حيًا طوال `'a` على الأقل.
+- **`&'a mut dyn Trait`** تتيح استدعاء دوال `&mut self` عبر الـ `vtable` لتعديل الكائن في مكانه دون أي تخصيص على الكومة (`Heap`).
+- **متى تحتاج ملكية على الكومة؟** إذا أردت إرجاع كائن سمة من دالة أو تخزينه داخل `Vec` يملك عناصره دون مراجع خارجية، فستحتاج المؤشر المالك `Box<dyn Trait + Send + Sync + 'static>` الذي نفكّكه بالكامل في [الدرس 2.4 (المؤشرات الذكية)](04-smart-pointers-and-interior-mutability.md).
 
-| القطعة | ماذا تعني بالضبط؟ | لماذا نحتاجها؟ |
-| --- | --- | --- |
-| **`Box<...>`** | ملكية وحيدة على `Heap` بمؤشر سمين (16 بايت) | لأن `dyn Trait` نوع `?Sized` لا يمكن تخزينه بالقيمة على المكدس أو في `Vec` مباشرة |
-| **`dyn Trait`** | محو النوع الملموس واستبداله بمؤشر `vtable` | السماح بتخزين أنواع ملموسة مختلفة خلف نوع موحّد وقت التشغيل |
-| **`+ Send + Sync`** | إضافة سمات علامة تلقائية (**Auto Traits**) إلى الـ `dyn` | يسمح بنقل الكائن (`Send`) ومشاركة مرجعه (`Sync`) بين الخيوط؛ لا يُسمح بدمج سمتين عاديتين إلا عبر Supertrait، لكن Auto Traits مسموحة دائمًا |
-| **`+ 'static`** | قيد عمر كائن السمة (الافتراضي داخل `Box<dyn Trait>`) | **لا تعني «يعيش للأبد»!** بل تعني أن النوع الملموس المختبئ خلف `dyn` **لا يحتوي على أي مراجع مؤقتة غير `'static`** |
+```rust
+trait Meter { fn bump(&mut self); fn total(&self) -> u32; }
+struct StepMeter(u32);
+impl Meter for StepMeter {
+    fn bump(&mut self) { self.0 += 1; }
+    fn total(&self) -> u32 { self.0 }
+}
 
-> **فارق العمر الافتراضي:** `Box<dyn Trait>` يُفهم تلقائيًا كـ `Box<dyn Trait + 'static>`، بينما المرجع `&'a dyn Trait` يُفهم كـ `&'a (dyn Trait + 'a)` — فإذا كان النوع المختبئ يستعير بيانات بعمر `'a`، يمكنك وضعه في `Box<dyn Trait + 'a>` بشرط ألا يتجاوز الكائن عمر `'a`.
+fn tick(target: &mut dyn Meter) { target.bump(); }
+
+let mut m = StepMeter(0);
+tick(&mut m);
+tick(&mut m);
+println!("total={}", m.total());
+// total=2
+```
 
 ---
 
@@ -168,17 +205,17 @@ fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatib
 لكي يسمح المترجم ببناء `dyn MyTrait` (أي بناء `vtable` ثابت الحجم)، يجب أن تحقق السمة ودوالها **جميع** الشروط التالية، وإلا يرفضها بالخطأ **`E0038`**:
 
 1. **السمة نفسها لا تشترط `Self: Sized`:** لأن `dyn MyTrait` غير معلوم الحجم (`!Sized`)، فلو اشترطت `trait MyTrait: Sized` لاستحال أن يطبّق `dyn MyTrait` سمته الخاصة.
-2. **كل دالة قابلة للاستدعاء عبر `dyn` تملك مستقبلًا (`Receiver`):** مثل `&self`، `&mut self`، `Box<Self>`، `Rc<Self>`، `Arc<Self>`، أو `Pin<P>` — لأن الـ `vtable` يُجلب من مؤشر المستقبل نفسه.
+2. **كل دالة قابلة للاستدعاء عبر `dyn` تملك مستقبلًا (`Receiver`):** مثل `&self` أو `&mut self` (أو المؤشرات الذكية التي سندرسها في الدرس 2.4) — لأن الـ `vtable` يُجلب من مؤشر المستقبل نفسه.
 3. **لا توجد دوال عامة (`fn decode<T>(&self, x: T)`):** جدول `vtable` مصفوفة عناوين ثابتة الحجم وقت الترجمة، بينما الدالة العامة تنتج عددًا غير محصور من النسخ المخصّصة (`Monomorphization`).
 4. **قيود `Self` و `GATs` و `async fn`:**
-   - تمرير `self` بالقيمة (`fn consume(self)`) لا يمنع توافق السمة مع `dyn`، لكن استدعاءه على `Box<dyn Trait>` يفشل بـ **`E0161`**؛ استخدم **`self: Box<Self>`** أو **`where Self: Sized`**.
+   - تمرير `self` بالقيمة (`fn consume(self)`) لا يمنع توافق السمة مع `dyn`، لكن استدعاءه على كائن مملوك يفشل بـ **`E0161`** ما لم تستثنِ الدالة بـ **`where Self: Sized`** (أو تستخدم مستقبلًا مملوكًا على الكومة في الدرس 2.4).
    - أما إرجاع `Self` بالقيمة أو المقارنة بـ `other: &Self` (مثل `Clone`/`PartialEq`) و`GATs` (`type Ref<'a>`) فتمنع `dyn` مباشرةً (**`E0038`**).
-   - ودوال **`async fn` في السمات غير متوافقة مع `dyn` مطلقًا** (**`E0038`**)؛ النمط الإنتاجي للتوزيع الديناميكي غير المتزامن هو إرجاع **`Pin<Box<dyn Future<Output = ...> + Send + '_>>`**.
-5. **لا تحتوي على ثوابت مرتبطة (`const N: usize`)، ويجب تثبيت الأنواع المرتبطة عند كتابة الكائن** (مثل `&dyn Iterator<Item = u8>`).
+   - ودوال **`async fn` في السمات غير متوافقة مع `dyn` مطلقًا** (**`E0038`**)؛ ونعالج التوزيع الديناميكي غير المتزامن في المستوى 4.
+5. **لا تحتوي على ثوابت مرتبطة (`const N: usize`)، ويجب تثبيت الأنواع المرتبطة عند كتابة الكائن** (مثل `&dyn Parser<Item = usize>`).
 
 ### ترقية كائنات السمات (`Trait Upcasting` — مستقرة منذ Rust `1.86.0`)
 
-منذ **Rust `1.86.0`**، إذا كانت لديك سمة فرعية `trait SubTrait: SuperTrait` وكلتاهما متوافقة مع `dyn`، يمكنك تحويل `&dyn SubTrait` (أو `Box<dyn SubTrait>` / `Arc<dyn SubTrait>`) مباشرةً إلى **`&dyn SuperTrait`** دون حيل `fn as_super(&self)` اليدوية — لأن المترجم يضمّن مؤشر `vtable` السمة الفائقة داخل `vtable` السمة الفرعية:
+منذ **Rust `1.86.0`**، إذا كانت لديك سمة فرعية `trait SubTrait: SuperTrait` وكلتاهما متوافقة مع `dyn`، يمكنك تحويل `&dyn SubTrait` مباشرةً إلى **`&dyn SuperTrait`** دون حيل `fn as_super(&self)` اليدوية — لأن المترجم يضمّن مؤشر `vtable` السمة الفائقة داخل `vtable` السمة الفرعية:
 
 ```rust
 trait BaseMetric { fn name(&self) -> &'static str; }
@@ -224,17 +261,17 @@ println!("dyn={} | static={}", dyn_ref.name(), p.tag_with(2026));
 | --- | --- | --- | --- |
 | معامل عام (`Trait<T>`) | متعدد (`From<u16>` و `From<u32>`) | ساكن (`Monomorphization` + Inlining) | حين ينفّذ النوع السمة لعدة أنواع مختلفة |
 | نوع مرتبط (`type Item`) | **واحد فقط** لكل نوع (`Iterator::Item`) | ساكن (توقيع أنظف بلا `<T>`) | حين يكون الناتج ثابتًا ومحددًا بطبيعة النوع |
-| كائن سمة (`&dyn Trait`) | يجمع أنواعًا مختلفة في مجموعة واحدة | ديناميكي (`vtable`، بلا Inlining غالبًا) | الإضافات والمصفوفات المختلطة `Vec<Box<dyn Trait>>` |
+| كائن سمة (`&dyn Trait`) | يجمع أنواعًا مختلفة في مجموعة واحدة | ديناميكي (`vtable`، بلا Inlining غالبًا) | الإضافات والشرائح المختلطة `&[&dyn Trait]` |
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **التوزيع الساكن مقابل الديناميكي:** التوزيع الساكن أسرع في المسارات الساخنة (يتيح التضمين `Inlining` والتوجيه الثابت لفروع المعالج `Branch Prediction`)، لكنه يزيد حجم الثنائي؛ أما `dyn Trait` فيصغّر حجم الكود ويسمح بتعددية غير متجانسة وقت التشغيل، لكنه يضيف قفزة غير مباشرة عبر `vtable`.
-- **متى يتوقف `dyn Trait`؟** عند الحلقات الضيقة الحساسة لزمن الاستجابة، أو مع سمات تخرق قواعد التوافق مع `dyn` (مثل `Clone` أو `Eq`). إذا كانت الأنواع الممكنة مجموعة **مغلقة ومعروفة مسبقًا**، فـ `enum` أسرع من `Box<dyn Trait>` ويتجنّب الـ Heap والـ `vtable` معًا!
+- **متى يتوقف `dyn Trait`؟** عند الحلقات الضيقة الحساسة لزمن الاستجابة، أو مع سمات تخرق قواعد التوافق مع `dyn` (مثل `Clone` أو `Eq`). إذا كانت الأنواع الممكنة مجموعة **مغلقة ومعروفة مسبقًا**، فـ `enum` أسرع من `dyn Trait` ويتجنّب الـ `vtable` تمامًا!
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `Box<dyn Trait>` في كل مكان مثل واجهات Java/C# بدافع العادة، أو الاعتقاد أن `+ 'static` تعني «كائن يعيش طوال عمر البرنامج».
-> **التصحيح:** `Box<dyn Trait>` يفرض تخصيص Heap واستدعاءً غير مباشر؛ ابدأ بـ `impl Trait` أو `T: Trait` (أو `enum` لمجموعة أنواع مغلقة) ولا تستخدم `dyn` إلا للتعددية المفتوحة غير المتجانسة وقت التشغيل. وتذكّر أن `+ 'static` تعني خلوّ النوع الملموس من المراجع المؤقتة فقط.
+> **الخطأ:** استخدام `&dyn Trait` في كل مكان مثل واجهات Java/C# بدافع العادة، أو خلط متى نختار `type Item` مقابل `Trait<T>`.
+> **التصحيح:** ابدأ بالتوزيع الساكن (`impl Trait` أو `T: Trait`) أو `enum` لمجموعة أنواع مغلقة، ولا تستخدم `dyn` إلا للتعددية المفتوحة غير المتجانسة وقت التشغيل؛ واختر `type Item` عندما يكون لكل نوع ملموس ناتج وحيد منطقيًا.
 
 ## توقّع النتيجة
 
@@ -295,8 +332,8 @@ println!("{} | allowed={}", p.labeled(1), any_allows(&rules, "/api/v1"));
 
 ---
 
-- اختر `type Item;` عندما يكون للنوع ناتج واحد منطقيًا لتبسيط التوقيعات (واستخدم `<T as Trait>::Item` لفضّ الغموض)، واختر `Trait<T>` عند تعدد الأهداف.
-- `&dyn Trait` و `Box<dyn Trait>` مؤشرات سمينة (`16B` على 64-بت: `data_ptr` + `vtable_ptr`) تتطلب توافق السمة (`Dyn-Compatibility`؛ ويمكن استثناء دالة مفردة بـ `where Self: Sized`).
-- افحص `Box<dyn Trait + Send + Sync + 'static>` كأربعة عقود مستقلة (ملكية Heap + `vtable` + أمان التزامن + خلو من مراجع مؤقتة)، وراجع تطبيق `TaskRepository` بالأنواع المرتبطة في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
+- اختر `type Item;` / `type Error;` عندما يكون للنوع ناتج واحد منطقيًا لتبسيط التوقيعات (مثل `TryFrom::Error`، مع `<T as Trait>::Item` لفضّ الغموض)، واختر `Trait<T>` عند تعدد الأهداف.
+- `&dyn Trait` و`&mut dyn Trait` مؤشرات سمينة (`16B` على 64-بت: `data_ptr` + `vtable_ptr`) تتطلب توافق السمة (`Dyn-Compatibility`؛ ويمكن استثناء دالة مفردة بـ `where Self: Sized`).
+- في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md) سننتقل من المراجع إلى المؤشرات الذكية المالكة (`Box<dyn Trait + Send + Sync + 'static>`)؛ وراجع تطبيق `TaskRepository` بالأنواع المرتبطة في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر البدء [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
-**المصادر:** [The Rust Programming Language (Ch. 10, 18, 20)](https://doc.rust-lang.org/book/)، [The Rust Reference — Trait Objects & Dyn Compatibility](https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [2.3أ التعميم، قيود السمات، والعموميات الثابتة](03a-generics-and-trait-bounds.md) | **التالي:** [2.4 المكررات والدوال المغلقة](04-iterators-and-closures.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust Programming Language (Ch. 10, 18, 20)](https://doc.rust-lang.org/book/)، [The Rust Reference — Trait Objects & Dyn Compatibility](https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [2.2 التعميم، قيود السمات، والعموميات الثابتة](02-generics-and-trait-bounds.md) | **التالي:** [2.4 المؤشرات الذكية والتعديل الداخلي](04-smart-pointers-and-interior-mutability.md) | **الدليل:** [دليل المستوى](./README.md)

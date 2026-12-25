@@ -94,7 +94,7 @@ println!("{global}");
 | **`Vec<T>`** | — | **Covariant** | ملكية حصرية كاملة بلا مشاركة متغيرة متزامنة |
 | **`fn(T) -> U`** | — | **Contravariant** في `T`، **Covariant** في `U` | المدخلات عكسية (تقبل أعمّ) والمخرجات طردية (تعيد أخصّ) |
 
-> **امتداد للمستوى 2 و 7:** المبدأ نفسه يحكم `Box<T>` و `*const T` (طردية)، وأنواع التعديل الداخلي و `*mut T` (ثابتة في `T`)، وضبط التباين بـ `PhantomData<T>`؛ راجع [2.2](../level-02-domain-and-abstractions/02-typestate-and-invariants.md) و [2.5](../level-02-domain-and-abstractions/05-smart-pointers-and-interior-mutability.md) و [7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md).
+> **امتداد للمستوى 2 و 7:** المبدأ نفسه يحكم `Box<T>` و `*const T` (طردية)، وأنواع التعديل الداخلي و `*mut T` (ثابتة في `T`)، وضبط التباين بـ `PhantomData<T>`؛ راجع [2.4](../level-02-domain-and-abstractions/04-smart-pointers-and-interior-mutability.md) و [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و [7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md).
 
 ## القيود عالية الرتبة (`for<'a>` HRTBs) مع مؤشرات الدوال
 
@@ -138,7 +138,7 @@ fn byte_len(s: &str) -> usize {
 println!("{}", call_fixed(byte_len));
 ```
 
-**لماذا يفشل؟** وضع `<'a>` على `call_fixed` يعني أن `local` يجب أن يعيش بقدر أي `'a` يختارها المستدعي خارج `call_fixed`، وهو مستحيل لمتغير محلي. الحل هو نقل التكميم إلى معامل الدالة: `for<'a> fn(&'a str) -> usize` (ولاستخدام `for<'a>` مع الإغلاقات راجع [2.4 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/04-iterators-and-closures.md)).
+**لماذا يفشل؟** وضع `<'a>` على `call_fixed` يعني أن `local` يجب أن يعيش بقدر أي `'a` يختارها المستدعي خارج `call_fixed`، وهو مستحيل لمتغير محلي. الحل هو نقل التكميم إلى معامل الدالة: `for<'a> fn(&'a str) -> usize` (ولاستخدام `for<'a>` مع الإغلاقات راجع [2.5 المكرّرات والإغلاقات](../level-02-domain-and-abstractions/05-iterators-and-closures.md)).
 
 ## حدس فحص الإسقاط (`Drop Check` / `dropck`) وترتيب `LIFO`
 
@@ -209,7 +209,7 @@ moved.push_str("!");
 println!("{r}");  // خطأ ترجمة E0382: borrow of moved value: `r`
 ```
 
-**لماذا يفشل؟** لأن `let moved = r;` لا تحدّد نوعًا مرجعيًا صريحًا، فيعامل المترجم `r` كأي قيمة غير `Copy` وينقلها إلى `moved` (ويحدث الشيء نفسه عند تمرير `r` إلى دالة عامة `<T>` كما سنرى في [2.3a الأنواع العامة](../level-02-domain-and-abstractions/03a-generics-and-trait-bounds.md)). الحل هو كتابة `let moved = &mut *r;` صراحةً.
+**لماذا يفشل؟** لأن `let moved = r;` لا تحدّد نوعًا مرجعيًا صريحًا، فيعامل المترجم `r` كأي قيمة غير `Copy` وينقلها إلى `moved` (ويحدث الشيء نفسه عند تمرير `r` إلى دالة عامة `<T>` كما سنرى في [2.2 الأنواع العامة](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md)). الحل هو كتابة `let moved = &mut *r;` صراحةً.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
