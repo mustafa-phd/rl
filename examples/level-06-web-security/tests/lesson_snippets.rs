@@ -1197,13 +1197,87 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
     assert!(
         validate_h2_downgrade_headers(
             &[
+                (":method", "GET"),
+                (":scheme", "https"),
                 (":authority", "[2001:0db8::0001]:443"),
+                (":path", "/"),
                 ("host", "[2001:db8::1]:443"),
             ],
             0
         )
         .is_ok()
     );
+    // RFC 9113 §8.3.1 & §8.5 positive and negative edge cases
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":method", "OPTIONS"),
+                (":scheme", "https"),
+                (":authority", "api.example.com"),
+                (":path", "*"),
+            ],
+            0
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_h2_downgrade_headers(
+            &[
+                (":method", "CONNECT"),
+                (":authority", "proxy.example.com:443"),
+            ],
+            0
+        )
+        .is_ok()
+    );
+    for bad_rfc9113 in [
+        // Missing :method, :scheme, or :path
+        &[
+            (":scheme", "https"),
+            (":authority", "api.example.com"),
+            (":path", "/"),
+        ][..],
+        &[
+            (":method", "GET"),
+            (":authority", "api.example.com"),
+            (":path", "/"),
+        ][..],
+        &[
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "api.example.com"),
+        ][..],
+        // Non-leading-'/' :path under http/https and GET *
+        &[
+            (":method", "GET"),
+            (":scheme", "https"),
+            (":authority", "api.example.com"),
+            (":path", "no-leading-slash"),
+        ][..],
+        &[
+            (":method", "GET"),
+            (":scheme", "http"),
+            (":authority", "api.example.com"),
+            (":path", "*"),
+        ][..],
+        // Malformed CONNECT (missing :authority, or carrying :scheme / :path)
+        &[(":method", "CONNECT"), ("host", "proxy.example.com:443")][..],
+        &[
+            (":method", "CONNECT"),
+            (":scheme", "https"),
+            (":authority", "proxy.example.com:443"),
+        ][..],
+        &[
+            (":method", "CONNECT"),
+            (":authority", "proxy.example.com:443"),
+            (":path", "/"),
+        ][..],
+    ] {
+        assert!(
+            validate_h2_downgrade_headers(bad_rfc9113, 0).is_err(),
+            "RFC 9113 validator must reject {bad_rfc9113:?}"
+        );
+    }
 
     let lesson_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../../level-06-web-and-application-security/05-protocol-ssrf-and-request-smuggling.md",
@@ -1212,8 +1286,11 @@ fn lesson_6_5_ssrf_and_http_framing_redteam_parity() {
     assert!(
         lesson_src.contains("is_public_ipv4(mapped)")
             && lesson_src.contains("regular_seen")
-            && lesson_src.contains("None if actual_body_len > 0"),
-        "Lesson 6.5 must delegate mapped IPv4 and enforce RFC 9113 pseudo-header ordering & H2.CL"
+            && lesson_src.contains("None if actual_body_len > 0")
+            && lesson_src.contains("\"CONNECT\"")
+            && lesson_src.contains("\"OPTIONS\"")
+            && lesson_src.contains("parse_authority"),
+        "Lesson 6.5 must delegate mapped IPv4 and enforce full RFC 9113 §8.3.1/§8.5 & canonical authority parity"
     );
 }
 
