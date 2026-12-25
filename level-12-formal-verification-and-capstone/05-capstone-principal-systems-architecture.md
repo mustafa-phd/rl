@@ -12,11 +12,11 @@
 #![forbid(unsafe_code)]
 fn admit_frame(raw: &[u8], q: &mut Vec<u16>, cap: usize) -> Result<u16, &'static str> {
     let (hdr, rest) = raw.split_at_checked(6).ok_or("truncated")?;
-    if [hdr[0], hdr[1]] != *b"RL" { return Err("bad_magic"); }
+    ([hdr[0], hdr[1]] == *b"RL").then_some(()).ok_or("bad_magic")?;
     let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
     let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
-    if rest.get(..len).is_none() { return Err("truncated"); }
-    if q.len() >= cap { return Err("full"); }
+    rest.get(..len).ok_or("truncated")?;
+    (q.len() < cap).then_some(()).ok_or("full")?;
     q.push(seq);
     Ok(seq)
 }
@@ -51,10 +51,14 @@ struct Frame<'a> { seq: u16, payload: &'a [u8] }
 
 fn decode_frame(raw: &[u8]) -> Result<Frame<'_>, ProtoErr> {
     let (hdr, rest) = raw.split_at_checked(HEADER_LEN).ok_or(ProtoErr::Truncated)?;
-    if [hdr[0], hdr[1]] != MAGIC { return Err(ProtoErr::BadMagic); }
+    if [hdr[0], hdr[1]] != MAGIC {
+        return Err(ProtoErr::BadMagic);
+    }
     let seq = u16::from_be_bytes([hdr[2], hdr[3]]);
     let len = usize::from(u16::from_be_bytes([hdr[4], hdr[5]]));
-    if len > MAX_PAYLOAD { return Err(ProtoErr::TooLarge); }
+    if len > MAX_PAYLOAD {
+        return Err(ProtoErr::TooLarge);
+    }
     let payload = rest.get(..len).ok_or(ProtoErr::Truncated)?;
     Ok(Frame { seq, payload })
 }
@@ -87,13 +91,18 @@ impl<T, const N: usize> BoundedStack<T, N> {
         Self { slots: core::array::from_fn(|_| None), top: 0 }
     }
     fn push(&mut self, item: T) -> Result<(), T> {
-        if self.top == N { return Err(item); } // ضغط عكسي صريح (يشمل N == 0)
+        if self.top == N {
+            // ضغط عكسي صريح (يشمل N == 0)
+            return Err(item);
+        }
         self.slots[self.top] = Some(item);
         self.top += 1;
         Ok(())
     }
     fn pop(&mut self) -> Option<T> {
-        if self.top == 0 { return None; }
+        if self.top == 0 {
+            return None;
+        }
         self.top -= 1;
         self.slots[self.top].take()
     }
@@ -212,8 +221,12 @@ fn encode_and_push(
     q: &mut Vec<u16>,
     cap: usize,
 ) -> Result<(), &'static str> {
-    if payload.len() > 16 { return Err("payload too large"); }
-    if q.len() >= cap { return Err("backpressure: full"); }
+    if payload.len() > 16 {
+        return Err("payload too large");
+    }
+    if q.len() >= cap {
+        return Err("backpressure: full");
+    }
     q.push(seq);
     Ok(())
 }

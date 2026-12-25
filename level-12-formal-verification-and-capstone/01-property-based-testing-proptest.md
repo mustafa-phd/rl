@@ -187,14 +187,18 @@ impl<const N: usize> RingBuffer<N> {
     }
 
     fn push(&mut self, val: u8) -> bool {
-        if self.len == N { return false; }
+        if self.len == N {
+            return false;
+        }
         self.buf[(self.head + self.len) % N] = val;
         self.len += 1;
         true
     }
 
     fn pop(&mut self) -> Option<u8> {
-        if self.len == 0 { return None; }
+        if self.len == 0 {
+            return None;
+        }
         let val = self.buf[self.head];
         self.head = (self.head + 1) % N;
         self.len -= 1;
@@ -211,7 +215,6 @@ assert_eq!((rb.pop(), rb.push(30), rb.pop(), rb.pop()), (Some(10), true, Some(20
 
 ```rust
 use std::collections::VecDeque;
-
 struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
@@ -219,20 +222,23 @@ impl<const N: usize> RingBuffer<N> {
         Self { buf: [0; N], head: 0, len: 0 }
     }
     fn push(&mut self, val: u8) -> bool {
-        if self.len == N { return false; }
+        if self.len == N {
+            return false;
+        }
         self.buf[(self.head + self.len) % N] = val;
         self.len += 1;
         true
     }
     fn pop(&mut self) -> Option<u8> {
-        if self.len == 0 { return None; }
+        if self.len == 0 {
+            return None;
+        }
         let val = self.buf[self.head];
         self.head = (self.head + 1) % N;
         self.len -= 1;
         Some(val)
     }
 }
-
 #[derive(Debug, Clone, Copy)]
 enum Op { Push(u8), Pop }
 

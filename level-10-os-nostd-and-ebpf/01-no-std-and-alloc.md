@@ -14,10 +14,10 @@ use core::fmt::{self, Write};
 struct LineBuf { buf: [u8; 16], used: usize }
 impl Write for LineBuf {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        let bytes = s.as_bytes();
-        if bytes.len() > self.buf.len() - self.used { return Err(fmt::Error); }
-        self.buf[self.used..self.used + bytes.len()].copy_from_slice(bytes);
-        self.used += bytes.len();
+        let b = s.as_bytes();
+        (b.len() <= self.buf.len() - self.used).then_some(()).ok_or(fmt::Error)?;
+        self.buf[self.used..self.used + b.len()].copy_from_slice(b);
+        self.used += b.len();
         Ok(())
     }
 }

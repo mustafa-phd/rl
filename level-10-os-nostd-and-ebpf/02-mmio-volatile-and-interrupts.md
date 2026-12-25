@@ -204,13 +204,11 @@ pub fn set_flag_from_main_or_isr(bit: u32) {
 
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-
 struct SpscRing<const N: usize> {
     buf: [AtomicU8; N],
     head: AtomicUsize, // يعدّله المستهلك (الحلقة الرئيسية) فقط
     tail: AtomicUsize, // يعدّله المنتج (ISR) فقط
 }
-
 impl<const N: usize> SpscRing<N> {
     const fn new() -> Self {
         assert!(N.is_power_of_two());
@@ -223,7 +221,9 @@ impl<const N: usize> SpscRing<N> {
     fn push_from_isr(&self, byte: u8) -> Result<(), u8> {
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
-        if tail.wrapping_sub(head) == N { return Err(byte); }
+        if tail.wrapping_sub(head) == N {
+            return Err(byte);
+        }
         self.buf[tail & (N - 1)].store(byte, Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Ok(())
@@ -231,7 +231,9 @@ impl<const N: usize> SpscRing<N> {
     fn pop_in_main(&self) -> Option<u8> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
-        if head == tail { return None; }
+        if head == tail {
+            return None;
+        }
         let byte = self.buf[head & (N - 1)].load(Ordering::Relaxed);
         self.head.store(head.wrapping_add(1), Ordering::Release);
         Some(byte)
@@ -308,11 +310,7 @@ unsafe {
 ```rust
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-struct BatchRing<const N: usize> {
-    buf: [AtomicU8; N],
-    head: AtomicUsize,
-    tail: AtomicUsize,
-}
+struct BatchRing<const N: usize> { buf: [AtomicU8; N], head: AtomicUsize, tail: AtomicUsize }
 impl<const N: usize> BatchRing<N> {
     const fn new() -> Self {
         assert!(N.is_power_of_two());
@@ -324,7 +322,9 @@ impl<const N: usize> BatchRing<N> {
     }
     fn push(&self, byte: u8) -> Result<(), u8> {
         let (tail, head) = (self.tail.load(Ordering::Relaxed), self.head.load(Ordering::Acquire));
-        if tail.wrapping_sub(head) == N { return Err(byte); }
+        if tail.wrapping_sub(head) == N {
+            return Err(byte);
+        }
         self.buf[tail & (N - 1)].store(byte, Ordering::Relaxed);
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Ok(())

@@ -117,7 +117,11 @@ let mut active_sum = 0u16;
 for step in 0u16..3 {
     let candidate = if step == 0 { 0 } else { 4000 + step };
     // `continue` نوعه `!` → يتوافق مع `u16` في فرع `else`
-    let valid: u16 = if candidate == 0 { continue } else { validated_port(candidate) };
+    let valid: u16 = if candidate == 0 {
+        continue;
+    } else {
+        validated_port(candidate)
+    };
     active_sum += valid;
 }
 

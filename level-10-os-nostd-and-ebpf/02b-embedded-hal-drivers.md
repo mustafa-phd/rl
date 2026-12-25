@@ -274,7 +274,9 @@ struct MockI2c { expected_addr: u8, events: Vec<&'static str>, reg_val: [u8; 2] 
 impl I2c for MockI2c {
     type Error = &'static str;
     fn write_read(&mut self, addr: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error> {
-        if addr != self.expected_addr || write.is_empty() { return Err("nack"); }
+        if addr != self.expected_addr || write.is_empty() {
+            return Err("nack");
+        }
         self.events.extend(["start", "write_reg", "repeated_start", "read", "stop"]);
         read.copy_from_slice(&self.reg_val[..read.len()]);
         Ok(())

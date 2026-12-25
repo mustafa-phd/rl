@@ -119,13 +119,8 @@ println!("ethertype={et:#06x} | truncated={short:?}");
 // [خارجي: الجزء 1/3 من xdp-fw-ebpf/src/main.rs — يتطلب هدف bpfel-unknown-none + aya-ebpf]
 #![no_std]
 #![no_main]
-
-use aya_ebpf::{
-    bindings::xdp_action,
-    macros::{map, xdp},
-    maps::{HashMap, RingBuf},
-    programs::XdpContext,
-};
+use aya_ebpf::{bindings::xdp_action, macros::{map, xdp}, maps::{HashMap, RingBuf}};
+use aya_ebpf::programs::XdpContext;
 
 #[repr(C)]
 pub struct DropEvent {
@@ -136,7 +131,6 @@ pub struct DropEvent {
 
 #[map]
 static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
-
 #[map]
 // يشترط RingBuf حجمًا قوة للعدد 2 ومضاعفًا لحجم صفحة النظام (4KiB / 16KiB / 64KiB)
 static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
@@ -151,9 +145,13 @@ const MAX_FRAME_OFFSET: usize = 14 + 0xFFFF; // يسمح بإطار IPv4 بأق�
 #[inline(always)]
 fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
-    if offset > MAX_FRAME_OFFSET || len > 0xFFFF { return Err(()); }
+    if offset > MAX_FRAME_OFFSET || len > 0xFFFF {
+        return Err(());
+    }
     let ptr = start + offset;
-    if ptr + len > end { return Err(()); }
+    if ptr + len > end {
+        return Err(());
+    }
     Ok(ptr as *const T)
 }
 
@@ -184,10 +182,14 @@ fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, usize, usize), Result<u32, ()>> 
     let ipv4 = unsafe { &*ptr_at::<[u8; 20]>(ctx, 14).map_err(Err)? };
     let (version, ihl) = (ipv4[0] >> 4, (ipv4[0] & 0x0F) as usize);
     let frag = u16::from_be_bytes([ipv4[6], ipv4[7]]);
-    if version != 4 || ihl < 5 || (frag & 0x1FFF) != 0 { return Err(Err(())); }
+    if version != 4 || ihl < 5 || (frag & 0x1FFF) != 0 {
+        return Err(Err(()));
+    }
     let ipv4_hlen = ihl.checked_mul(4).ok_or(Err(()))?;
     let total_len = usize::from(u16::from_be_bytes([ipv4[2], ipv4[3]]));
-    if total_len < ipv4_hlen { return Err(Err(())); }
+    if total_len < ipv4_hlen {
+        return Err(Err(()));
+    }
     let ip_end = 14usize.checked_add(total_len).ok_or(Err(()))?;
     let l4_off = 14usize.checked_add(ipv4_hlen).ok_or(Err(()))?;
     ptr_at::<[u8; 0]>(ctx, ip_end).map_err(Err)?;
@@ -211,24 +213,24 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     let rem = ip_end.checked_sub(l4_off).ok_or(())?;
     let dst_port = match proto {
         1 => {
-            if rem < 4 { return Err(()); }
+            (rem >= 4).then_some(()).ok_or(())?;
             ptr_at::<[u8; 4]>(&ctx, l4_off)?;
             return Ok(xdp_action::XDP_PASS);
         }
         6 => {
-            if rem < 20 { return Err(()); }
+            (rem >= 20).then_some(()).ok_or(())?;
             // SAFETY: أثبتت `ptr_at` أن ترويسة TCP (20B) داخل الحزمة.
             let tcp = unsafe { &*ptr_at::<[u8; 20]>(&ctx, l4_off)? };
             let tcp_hlen = usize::from(tcp[12] >> 4).checked_mul(4).ok_or(())?;
-            if tcp_hlen < 20 || tcp_hlen > rem { return Err(()); } // RFC 9293 §3.1
+            (20..=rem).contains(&tcp_hlen).then_some(()).ok_or(())?; // RFC 9293 §3.1
             u16::from_be_bytes([tcp[2], tcp[3]])
         }
         17 => {
-            if rem < 8 { return Err(()); }
+            (rem >= 8).then_some(()).ok_or(())?;
             // SAFETY: أثبتت `ptr_at` أن ترويسة UDP (8B) داخل الحزمة.
             let udp = unsafe { &*ptr_at::<[u8; 8]>(&ctx, l4_off)? };
             let udp_len = usize::from(u16::from_be_bytes([udp[4], udp[5]]));
-            if udp_len < 8 || udp_len > rem { return Err(()); } // RFC 768
+            (8..=rem).contains(&udp_len).then_some(()).ok_or(())?; // RFC 768
             u16::from_be_bytes([udp[2], udp[3]])
         }
         _ => return Err(()), // Fail-Closed: رفض الأنفاق (4/41/47) وIPsec (50/51)
@@ -325,7 +327,9 @@ use aya_ebpf::programs::XdpContext;
 fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
     let pkt_len = end.saturating_sub(start); // يتحوّل إلى SCALAR_VALUE منفصل عن `start`!
-    if offset + len > pkt_len { return Err(()); }
+    if offset + len > pkt_len {
+        return Err(());
+    }
     Ok((start + offset) as *const T) // لم يُقارَن `start + offset + len` بـ `PTR_TO_PACKET_END`
 }
 ```
@@ -533,7 +537,9 @@ pub fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     let h = pkt.get(off..off.checked_add(20)?)?;
     let hlen = usize::from(h[0] & 0x0F).checked_mul(4)?;
     let tot = usize::from(u16_be(h, 2)?);
-    if h[0] >> 4 != 4 || hlen < 20 || tot < hlen { return None; }
+    if h[0] >> 4 != 4 || hlen < 20 || tot < hlen {
+        return None;
+    }
     let ip = pkt.get(off..off.checked_add(tot)?)?;
     let (f, rem) = (u16_be(h, 6)?, ip.len().checked_sub(hlen)?);
     let ok = (f & 0x1FFF) == 0 && ((f & 0x2000) == 0 || (rem > 0 && rem.is_multiple_of(8)));
@@ -545,7 +551,9 @@ pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     let end = (h[0] >> 4 == 6).then_some(off + 40)?.checked_add(pay)?;
     let (ip, mut cur, mut nh) = (pkt.get(off..end)?, 40usize, h[6]);
     for idx in 0..4 {
-        if matches!(nh, 50 | 51) || (nh == 0 && idx != 0) { return None; }
+        if matches!(nh, 50 | 51) || (nh == 0 && idx != 0) {
+            return None;
+        }
         if matches!(nh, 0 | 43 | 60) {
             let p = ip.get(cur..cur.checked_add(if nh == 43 { 4 } else { 2 })?)?;
             let len = (nh != 43 || p[3] == 0).then_some((usize::from(p[1]) + 1) * 8)?;
@@ -554,9 +562,13 @@ pub fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
             let next = cur.checked_add(8).filter(|&n| n <= ip.len())?;
             let (f, rem) = (u16_be(ip, cur + 2)?, ip.len() - next);
             let bad = (f & 0xFFF8) != 0 || ((f & 1) != 0 && (rem == 0 || !rem.is_multiple_of(8)));
-            if bad { return None; }
+            if bad {
+                return None;
+            }
             (nh, cur) = (ip[cur], next);
-        } else { return Some((ip, nh, cur)); }
+        } else {
+            return Some((ip, nh, cur));
+        }
     }
     (!matches!(nh, 0 | 43 | 44 | 50 | 51 | 60)).then_some((ip, nh, cur))
 }
@@ -585,17 +597,19 @@ pub fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
     (|| -> Option<XdpVerdict> {
         let (mut et, mut off) = (u16_be(pkt, 12)?, 14usize);
         for _ in 0..2 {
-            if !matches!(et, 0x8100 | 0x88A8 | 0x9100) { break; }
+            if !matches!(et, 0x8100 | 0x88A8 | 0x9100) {
+                break;
+            }
             let next_off = off.checked_add(4).filter(|&n| n <= pkt.len())?;
             (et, off) = (u16_be(pkt, off + 2)?, next_off);
         }
-        if et == 0x0806 { return (off + 28 <= pkt.len()).then_some(XdpVerdict::Pass); }
         let (proto, l4) = match et {
+            0x0806 => return (off + 28 <= pkt.len()).then_some(XdpVerdict::Pass),
             0x0800 => {
                 let h = pkt.get(off..off.checked_add(20)?)?;
                 let (hl, tot) = (usize::from(h[0] & 0x0F) * 4, usize::from(u16_be(h, 2)?));
                 let bad = h[0] >> 4 != 4 || hl < 20 || tot < hl || (u16_be(h, 6)? & 0x1FFF) != 0;
-                if bad { return None; }
+                (!bad).then_some(())?;
                 (h[9], pkt.get(off + hl..off.checked_add(tot)?)?)
             }
             0x86DD => {

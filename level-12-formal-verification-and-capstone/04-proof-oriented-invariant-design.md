@@ -75,7 +75,9 @@ mod auth {
     impl ApiToken {
         pub fn parse(raw: &str) -> Result<Self, ParseErr> {
             let body = raw.strip_prefix("tok_").ok_or(ParseErr::BadPrefix)?;
-            if body.len() != 8 { return Err(ParseErr::BadLength); }
+            if body.len() != 8 {
+                return Err(ParseErr::BadLength);
+            }
             if !body.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return Err(ParseErr::NonAsciiAlnum);
             }

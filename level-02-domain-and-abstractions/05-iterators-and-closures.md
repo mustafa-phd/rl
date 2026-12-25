@@ -97,11 +97,11 @@ println!("slow_sum={slow_sum}, hits={hits}");
 لا توجد «كائنات دوال على الـ Heap» في Rust افتراضيًا؛ عندما تكتب `let f = |x| x > threshold;`، يولّد `rustc` **هيكلًا مجهولًا فريدًا** يحمل المتغيرات الملتقطة كحقول، ثم يطبّق عليه أوسع مجموعة ممكنة من سمات الاستدعاء حسب **ما يفعله جسم الدالة بتلك الحقول**:
 
 ```text
-الكود المصدري:                              ما يولّده المترجم (Desugaring):
-let threshold = 20u32;                     struct __AnonClosure<'a> { threshold: &'a u32 }
-let f = |x: u32| x > threshold;      ──►   impl<'a> Fn<(u32,)>     for __AnonClosure<'a> { fn call(&self, ...) ... }
-                                           impl<'a> FnMut<(u32,)>  for __AnonClosure<'a> { fn call_mut(&mut self, ...) ... }
-                                           impl<'a> FnOnce<(u32,)> for __AnonClosure<'a> { fn call_once(self, ...) ... }
+الكود المصدري:                     ما يولّده المترجم (Desugaring):
+let threshold = 20u32;            struct __AnonClosure<'a> { threshold: &'a u32 }
+let f = |x: u32| x > threshold; ► impl<'a> Fn<(u32,)>     for __AnonClosure<'a> { fn call(&self, ..) }
+                                  impl<'a> FnMut<(u32,)>  for __AnonClosure<'a> { fn call_mut(&mut self, ..) }
+                                  impl<'a> FnOnce<(u32,)> for __AnonClosure<'a> { fn call_once(self, ..) }
 
 هرمية السمات الفائقة (Supertrait Hierarchy):
   Fn : FnMut : FnOnce   (كل Fn هو أيضًا FnMut و FnOnce؛ وكل FnMut هو أيضًا FnOnce)
@@ -222,7 +222,11 @@ let parsed: Result<Vec<u16>, _> = raw
     .collect::<Result<Vec<_>, _>>();
 
 assert!(parsed.is_err() && evaluated == 3); // توقف عند "bad" ولم يلمس "8080"!
-let ok_ports = ["80", "443"].iter().map(|s| s.parse::<u16>()).collect::<Result<Vec<_>, _>>().unwrap();
+let ok_ports = ["80", "443"]
+    .iter()
+    .map(|s| s.parse::<u16>())
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
 println!("evaluated={evaluated} | ok_ports={ok_ports:?}");
 // evaluated=3 | ok_ports=[80, 443]
 ```

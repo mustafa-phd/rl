@@ -191,7 +191,11 @@ println!("trapped={}", trapped.display());
 ```rust
 use std::path::{Component, Path, PathBuf};
 
-fn resolve_static_asset(root: &Path, requested: &Path, allowed_ext: &str) -> Result<PathBuf, &'static str> {
+fn resolve_static_asset(
+    root: &Path,
+    requested: &Path,
+    allowed_ext: &str,
+) -> Result<PathBuf, &'static str> {
     let mut resolved = root.to_path_buf();
     for comp in requested.components() {
         match comp {
@@ -209,8 +213,14 @@ fn resolve_static_asset(root: &Path, requested: &Path, allowed_ext: &str) -> Res
 
 let root = Path::new("/srv/static");
 assert_eq!(resolve_static_asset(root, Path::new("/etc/passwd"), "png"), Err("مسار مطلق مرفوض"));
-assert_eq!(resolve_static_asset(root, Path::new("../a.png"), "png"), Err("محاولة صعود خارج الجذر مرفوضة"));
-assert_eq!(resolve_static_asset(root, Path::new("icons/logo.png"), "png"), Ok(PathBuf::from("/srv/static/icons/logo.png")));
+assert_eq!(
+    resolve_static_asset(root, Path::new("../a.png"), "png"),
+    Err("محاولة صعود خارج الجذر مرفوضة"),
+);
+assert_eq!(
+    resolve_static_asset(root, Path::new("icons/logo.png"), "png"),
+    Ok(PathBuf::from("/srv/static/icons/logo.png")),
+);
 ```
 
 ### 3. دمج التحقق من المسار مع قراءة الملف عبر `Result<String, std::io::Error>` و `?`

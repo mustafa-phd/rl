@@ -170,8 +170,12 @@ fn hash_all(list: &[&dyn Hasher], data: &[u8]) -> Vec<u64> {
 }
 
 let payload = b"rust";
-println!("len={} | static={} | dyn={:?}",
-    LenParser.parse(payload), hash_static(&XorHash, payload), hash_all(&[&XorHash, &SumHash], payload));
+println!(
+    "len={} | static={} | dyn={:?}",
+    LenParser.parse(payload),
+    hash_static(&XorHash, payload),
+    hash_all(&[&XorHash, &SumHash], payload),
+);
 // len=4 | static=0 | dyn=[0, 462]
 ```
 
@@ -345,7 +349,11 @@ fn any_allows(rules: &[&dyn AccessRule], path: &str) -> bool {
 
 let (p, e) = (PrefixRule("/api/"), ExactRule("/health"));
 let rules: [&dyn AccessRule; 2] = [&p, &e];
-assert!(any_allows(&rules, "/api/v1") && any_allows(&rules, "/health") && !any_allows(&rules, "/admin"));
+assert!(
+    any_allows(&rules, "/api/v1")
+        && any_allows(&rules, "/health")
+        && !any_allows(&rules, "/admin")
+);
 println!("{} | allowed={}", p.labeled(1), any_allows(&rules, "/api/v1"));
 // rule#1 | allowed=true
 ```

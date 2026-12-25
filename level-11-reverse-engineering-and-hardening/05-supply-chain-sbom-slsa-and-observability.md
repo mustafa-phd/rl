@@ -13,10 +13,10 @@ const MAX_PAYLOAD: usize = 64 * 1024;
 const MAX_FIELD_LEN: usize = 256;
 
 fn verify_and_decode(payload: &[u8], sig_ok: bool) -> Result<&str, &'static str> {
-    if payload.len() > MAX_PAYLOAD { return Err("payload exceeds 64 KiB cap"); }
-    if !sig_ok { return Err("invalid DSSE signature"); }
+    (payload.len() <= MAX_PAYLOAD).then_some(()).ok_or("payload exceeds 64 KiB cap")?;
+    sig_ok.then_some(()).ok_or("invalid DSSE signature")?;
     let text = std::str::from_utf8(payload).map_err(|_| "malformed canonical payload")?;
-    if text.len() > MAX_FIELD_LEN { return Err("canonical field exceeds cap"); }
+    (text.len() <= MAX_FIELD_LEN).then_some(()).ok_or("canonical field exceeds cap")?;
     Ok(text)
 }
 

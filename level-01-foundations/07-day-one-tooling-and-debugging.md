@@ -235,7 +235,8 @@ fn next_retry(task_name: &str, retries: &mut u8) -> (bool, u8) {
         return (false, *retries);
     }
     *retries += 1;
-    // task_name نوعها &str (تطبّق Copy فلا تُنقل)، و&*retries تستعير القيمة للقراءة دون استهلاك retries
+    // task_name نوعها &str (تطبّق Copy فلا تُنقل)،
+    // و&*retries تستعير القيمة للقراءة دون استهلاك retries
     let _ = dbg!((task_name, &*retries));
     (true, *retries)
 }
