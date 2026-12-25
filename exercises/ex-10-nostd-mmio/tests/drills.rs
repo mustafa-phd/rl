@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+use std::path::Path;
+use std::process::Command;
+
 use ex_guard_kit::{DrillContract, DrillSuite, ParsedSource};
 
 const DRILL01_DRIVER_SRC: &str = r#"
@@ -64,6 +67,8 @@ fn main() {
 "#;
 
 const DRILL04_DRIVER_SRC: &str = r#"
+extern crate ex10_drill04;
+
 fn main() {
     let new_fn: fn(u16) -> ex10_drill04::sandbox::WorkerContext<ex10_drill04::sandbox::Unverified> =
         ex10_drill04::sandbox::WorkerContext::new;
@@ -83,6 +88,122 @@ fn main() {
     }
 }
 "#;
+
+const DRILL04_UNVERIFIED_PROBE: &str = r#"
+extern crate ex10_drill04;
+
+fn main() {
+    let unverified = ex10_drill04::sandbox::WorkerContext::new(7);
+    let _ = ex10_drill04::sandbox::run_isolated_worker(&unverified);
+}
+"#;
+
+const DRILL04_FORGED_STATE_PROBE: &str = r#"
+extern crate ex10_drill04;
+
+struct ForgedState;
+impl ex10_drill04::sandbox::SandboxState for ForgedState {}
+
+fn main() {}
+"#;
+
+const DRILL04_PRIVATE_FIELDS_PROBE: &str = r#"
+extern crate ex10_drill04;
+
+fn main() {
+    let _forged: ex10_drill04::sandbox::WorkerContext<ex10_drill04::sandbox::Sandboxed> =
+        ex10_drill04::sandbox::WorkerContext {
+            worker_id: 7,
+            _state: core::marker::PhantomData,
+        };
+}
+"#;
+
+const DRILL04_SEALED_MARKER_PROBE: &str = r#"
+extern crate ex10_drill04;
+
+fn main() {
+    let _forged = ex10_drill04::sandbox::Sandboxed(());
+}
+"#;
+
+fn verify_drill_04(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
+    let src_path = drills_dir.join("04_sealed_sandbox_typestate.rs");
+    let rlib_path = out_dir.join("libex10_drill04.rlib");
+
+    let compile = Command::new("rustc")
+        .args([
+            "--edition",
+            "2024",
+            "-F",
+            "warnings",
+            "-F",
+            "unsafe_code",
+            "--crate-type",
+            "lib",
+            "--crate-name",
+            "ex10_drill04",
+        ])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&rlib_path)
+        .output()
+        .map_err(|err| format!("فشل تشغيل rustc لترجمة التدريب 04: {err}"))?;
+
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        return Err(format!("فشل ترجمة مكتبة التدريب 04:\n{stderr}"));
+    }
+
+    let extern_arg = format!("ex10_drill04={}", rlib_path.display());
+
+    DrillSuite::compile_and_run_driver(
+        out_dir,
+        "drill_04_driver",
+        DRILL04_DRIVER_SRC,
+        &["--extern", &extern_arg],
+    )?;
+
+    DrillSuite::compile_expect_error(
+        out_dir,
+        "drill_04_unverified_probe",
+        DRILL04_UNVERIFIED_PROBE,
+        &["--extern", &extern_arg],
+        "error[E0308]",
+        "WorkerContext",
+        "انتهاك حالة النوع المختومة (فشل فحص E0308): قبلت `run_isolated_worker` تمرير `&WorkerContext<Unverified>`؛ يجب حصر التوقيع في `&WorkerContext<Sandboxed>` فقط.",
+    )?;
+
+    DrillSuite::compile_expect_error(
+        out_dir,
+        "drill_04_forged_state_probe",
+        DRILL04_FORGED_STATE_PROBE,
+        &["--extern", &extern_arg],
+        "error[E0277]",
+        "Sealed",
+        "انتهاك الختم الخارجي (فشل فحص E0277): تمكّن كود خارجي من تنفيذ `SandboxState` لنوع مزوّر؛ يجب إبقاء `mod sealed` خاصًا وغير مُعاد تصديره.",
+    )?;
+
+    DrillSuite::compile_expect_error(
+        out_dir,
+        "drill_04_private_fields_probe",
+        DRILL04_PRIVATE_FIELDS_PROBE,
+        &["--extern", &extern_arg],
+        "error[E0451]",
+        "WorkerContext",
+        "انتهاك التغليف (فشل فحص E0451): تمكّن كود خارجي من بناء `WorkerContext<Sandboxed>` مباشرةً؛ يجب إبقاء الحقول خاصة.",
+    )?;
+
+    DrillSuite::compile_expect_error(
+        out_dir,
+        "drill_04_sealed_marker_probe",
+        DRILL04_SEALED_MARKER_PROBE,
+        &["--extern", &extern_arg],
+        "error[E0603]",
+        "Sandboxed",
+        "انتهاك وسم الحالة المختوم (فشل فحص E0603): تمكّن كود خارجي من إنشاء `Sandboxed(())` مباشرةً؛ يجب إبقاء حقل الصف الداخلي خاصًا.",
+    )
+}
 
 const DRILL05_DRIVER_SRC: &str = r#"
 const ETH_HLEN: usize = 14;
@@ -227,6 +348,22 @@ pub fn launch_isolated_worker(id: u16,) -> u16 {
 }
 "#;
     let drill04_pub_sealed = drill04_sandbox_fragment.replace("mod sealed {", "pub mod sealed {");
+    let drill04_pub_use_sealed_trait = drill04_sandbox_fragment.replace(
+        "mod sealed { pub trait Sealed {} }",
+        "mod sealed { pub trait Sealed {} }\n    pub use sealed::Sealed;",
+    );
+    let drill04_pub_use_sealed_glob = drill04_sandbox_fragment.replace(
+        "mod sealed { pub trait Sealed {} }",
+        "mod sealed { pub trait Sealed {} }\n    pub use sealed::*;",
+    );
+    let drill04_pub_use_sealed_mod = drill04_sandbox_fragment.replace(
+        "mod sealed { pub trait Sealed {} }",
+        "mod sealed { pub trait Sealed {} }\n    pub use sealed;",
+    );
+    let drill04_pub_use_sealed_alias = drill04_sandbox_fragment.replace(
+        "mod sealed { pub trait Sealed {} }",
+        "mod sealed { pub trait Sealed {} }\n    pub use self::sealed::Sealed as Exposed;",
+    );
     let drill04_private_launch = drill04_sandbox_fragment
         .replace("pub fn launch_isolated_worker", "fn launch_isolated_worker");
 
@@ -928,6 +1065,26 @@ pub unsafe fn mmio_write_u32(addr: *mut u32, val: u32) {
         ),
         (
             "04_sealed_sandbox_typestate.rs",
+            "pub use sealed::Sealed re-export",
+            &drill04_pub_use_sealed_trait,
+        ),
+        (
+            "04_sealed_sandbox_typestate.rs",
+            "pub use sealed::* glob re-export",
+            &drill04_pub_use_sealed_glob,
+        ),
+        (
+            "04_sealed_sandbox_typestate.rs",
+            "pub use sealed module re-export",
+            &drill04_pub_use_sealed_mod,
+        ),
+        (
+            "04_sealed_sandbox_typestate.rs",
+            "pub use self::sealed::Sealed as Exposed alias re-export",
+            &drill04_pub_use_sealed_alias,
+        ),
+        (
+            "04_sealed_sandbox_typestate.rs",
             "missing forbid(unsafe_code) / unsafe forgery",
             r#"
 #![crate_type = "lib"]
@@ -1436,11 +1593,9 @@ fn drills_compile_and_pass() {
             false,
             DRILL03_DRIVER_SRC,
         )
-        .add_lib_with_driver_contract(
+        .add_custom_contract(
             drill_contract("04_sealed_sandbox_typestate.rs"),
-            "ex10_drill04",
-            true,
-            DRILL04_DRIVER_SRC,
+            verify_drill_04,
         )
         .add_lib_with_driver_contract(
             drill_contract("05_xdp_slice_lifetime_escape.rs"),

@@ -1,10 +1,12 @@
 //! هياكل البيانات البنيوية المصدَّرة من `symbol_index`.
 
+use std::sync::Arc;
+
 /// سمات الحزمة الداخلية (`#![...]`) المستخرجة من جذر ملف Rust.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CrateAttrs {
     pub forbid_unsafe_code: bool,
-    pub cfg_attr_forbid_unsafe_code: Vec<String>,
+    pub cfg_attr_forbid_unsafe_code: Vec<Arc<str>>,
     pub no_std: bool,
     pub cfg_attr_no_std: bool,
     pub forbid: Vec<String>,
@@ -17,7 +19,7 @@ pub struct CrateAttrs {
 pub struct FnSymbol {
     pub name: String,
     pub kind: &'static str,
-    pub owner: Option<String>,
+    pub owner: Option<Arc<str>>,
     pub in_trait_impl: bool,
     pub visibility: String,
     pub start_line: usize,
@@ -85,7 +87,7 @@ pub struct EnumSymbol {
 /// حقيقة سمة (`trait`) في ملف Rust.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TraitSymbol {
-    pub name: String,
+    pub name: Arc<str>,
     pub visibility: String,
     pub start_line: usize,
     pub end_line: usize,
@@ -98,7 +100,7 @@ pub struct TraitSymbol {
 /// حقيقة كتلة تنفيذ (`impl`) في ملف Rust.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImplSymbol {
-    pub self_ty: String,
+    pub self_ty: Arc<str>,
     pub trait_name: Option<String>,
     pub is_unsafe: bool,
     pub start_line: usize,
