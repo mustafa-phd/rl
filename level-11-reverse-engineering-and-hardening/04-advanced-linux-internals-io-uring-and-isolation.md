@@ -21,7 +21,12 @@ println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
 // read=5 bytes | data="uring"
 ```
 
-لاحظ أننا لم ننسخ مخزن الكومة؛ نقلنا رأس `Vec<u8>` فقط (`24` بايت) ثم أعدناه لاستعماله مجددًا. يبني هذا الدرس فوق أسس `seccomp-bpf` و`Landlock` و`PR_SET_NO_NEW_PRIVS` في [الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) ومراقبة `eBPF` في [الدرس 10.4](../level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md).
+لاحظ أننا لم ننسخ مخزن الكومة؛ نقلنا رأس `Vec<u8>` فقط (`24` بايت) ثم أعدناه لاستعماله مجددًا.
+
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`11.4`):** يمتلك **`io_uring`** و **`Namespaces`** الثمانية (`pivot_root`) و **`Cgroups v2`** وإسقاط `Capabilities`.
+- **جسر مستقل إلى `seccomp-bpf` و`Landlock`:** يفرض `seccomp-bpf` قائمة بيضاء لاستدعاءات النظام داخل النواة بينما يقيّد `Landlock` وصول العملية لنظام الملفات دون صلاحيات جذر؛ ويمتلك [الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md) مرجعهما الكامل (وتجد مراقبة `eBPF` في [الدرس 10.4](../level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md)).
 
 ---
 
@@ -300,7 +305,7 @@ unshare --user --map-root-user --pid --fork --net --mount --mount-proc ./my_app
 | **`Namespaces` (8)** + `pivot_root` | `USER`, `PID`, `NET`, `MNT`, `IPC`, `UTS`, `CGROUP`, `TIME` | تعزل الرؤية تمامًا وتمنع هروب `chroot` |
 | **`Cgroups v2`** | `memory.max`, `memory.high`, `pids.max`, `cpu.max`, `io.max` | توقف استنزاف الذاكرة وFork Bombs وتفرض حصص CPU/IO |
 | **`Capabilities` + `NO_NEW_PRIVS`** | إسقاط كل الصلاحيات + `prctl` + `RO rootfs` | تمنع تصعيد الصلاحيات عبر `setuid` وتعديل الثنائيات |
-| **`seccomp` + `Landlock`** | قائمة بيضاء للـ Syscalls وتقييد المسارات | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` لغير الموثوق) |
+| **`seccomp` + `Landlock`** | قائمة بيضاء للـ Syscalls وتقييد المسارات ([الدرس 10.3](../level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md)) | تقلّل سطح هجوم النواة (وتحظر `io_uring_setup` لغير الموثوق) |
 
 ### 3. تحصين حدود تحميل سياسة العزل (`BoundedSyscallSet`، `deny_unknown_fields`، و`[a-z_][a-z0-9_]*`)
 

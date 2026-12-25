@@ -2,7 +2,7 @@
 
 أمان الذاكرة في `Safe Rust` **لا يمنع الانهيارات (`panic!`)** ولا **استنزاف المعالج والذاكرة (`DoS`)** أمام مدخلات شبكة خبيثة، ولا يمنع **تنفيذ شيفرة خبيثة وقت الترجمة** عبر تبعية مخترَقة في `build.rs` أو `proc-macro`.
 
-لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** عبر `cargo-fuzz` و`AFL++`، وبين **تحصين سلسلة التوريد بالكامل** (`--locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، `cargo-auditable`، والبناء القابل لإعادة الإنتاج).
+لذلك يجمع مهندس الأمن بين **الاختبار العشوائي الموجَّه بالتغطية (`Coverage-Guided Fuzzing`)** عبر `cargo-fuzz` و`AFL++`، وبين **نظافة سلسلة التوريد وقت البناء** (`--locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والبناء القابل لإعادة الإنتاج).
 
 **خريطة الدرس:** نبدأ ببرنامج عملي قصير يختبر محلّل بايتات على مدخلات خبيثة بلا أي `panic!`، ثم نشرح الاختبار الموجَّه بالتغطية، فالاختبار الواعي بالبنية (`Arbitrary`)، فالقواميس والتقليص والاختبار التفاضلي، فنموذج تهديد `build.rs`/`proc-macro` وطبقات الدفاع الآلي، ثم نطبّق محلّلًا محصَّنًا مع أهداف `Fuzzing` حقيقية، ونختم بملحق تحصين الإنتاج.
 
@@ -72,9 +72,10 @@ println!("tested={}, parsed_ok={}, panics=0", samples.len(), ok);
 | **`cargo-audit` (RustSec)** | ثغرات `CVE` المعروفة والحزم المسحوبة (`Yanked`) أو المهجورة | يفحص `Cargo.lock` مقابل قاعدة **RustSec** في كل PR وجدولة يومية. |
 | **`cargo-deny`** | تبعيات مكررة، تراخيص محظورة، ومصادر غير موثوقة (`git`/registries عشوائية) | 4 بوابات إلزامية في CI (`advisories`, `bans`, `licenses`, `sources`) عبر `deny.toml`. |
 | **`cargo-vet`** | هجمات **Zero-Day** وحقن شيفرة خبيثة في تحديث تبعية قبل تسجيل أي `CVE` | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`) مع استيراد شبكة ثقة (Mozilla / Google). |
-| **`cargo-auditable` + `SBOM`** | العمى التشغيلي عن تبعيات الثنائيات المنشورة في الإنتاج | يدمج شجرة التبعيات مضغوطة داخل ثنائي `ELF64` (قابلة للفحص دون الكود المصدري) بجانب تصدير **CycloneDX/SPDX**. |
-| **Reproducible Builds + `SLSA`** | تلاعب خادم البناء بالثنائي التنفيذي (**Compromised CI**) | تثبيت `rustc` والهدف و`Cargo.lock` + `--remap-path-prefix` لمطابقة `SHA-256` + توقيع **SLSA Provenance**. |
+| **البناء القابل لإعادة الإنتاج** | تلاعب خادم البناء بالثنائي التنفيذي (**Compromised CI**) | تثبيت `rustc` والهدف و`Cargo.lock` + `--remap-path-prefix` لمطابقة `SHA-256` للثنائي الناتج. |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل كتل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` في حزمتك وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في شجرة التبعيات. |
+
+> **جسر ما بعد البناء (`SBOM` و`SLSA` و`Sigstore`):** بعد إغلاق البناء القابل لإعادة الإنتاج، تتولّى مرحلة ما بعد البناء تضمين شجرة التبعيات داخل الثنائي (`cargo-auditable`/`SBOM`) وتوقيع إثبات مصدر `SLSA` بلا مفاتيح عبر `Sigstore`؛ تجد المرجع الكامل لذلك في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
 ### سياسات `deny.toml` و`cargo-vet` العملية (`Policy-as-Code`)
 
@@ -203,7 +204,7 @@ fuzz_target!(|msg: ProtocolMsg| {
 - **قناع الأعلام (`ALLOWED_FLAGS_MASK`):** يصفّي البتّات المحجوزة في `flags` ليولّد الفاحص إطارات صالحة تصل إلى جولة الترميز والتحليل العميقة بدل التوقف عند أول رفض.
 - **تقييد السقف بـ `u.len().min(...)`:** يضمن ألا يطلب `u.bytes(len)` بايتات أكثر مما تبقّى في العيّنة، وإلا سيرفضها `arbitrary::Error::NotEnoughData` قبل الوصول لمنطق المحلّل (وعند نفاد البايتات يعيد `0..=0` شريحةً فارغةً بنجاح).
 
-> **ملاحظتان صياغيتان (`Result as ArbResult` و`::<u8>`):** نعيد تسمية `arbitrary::Result` إلى **`ArbResult`** لأنها تقبل معامل نوع واحدًا فقط (`Result<T>` بخطأ ثابت `arbitrary::Error`) كي لا تحجب `std::result::Result<T, E>` القياسية. كما تحدّد صياغة Turbofish **`u.arbitrary::<u8>()?`** نوع القيمة المطلوب توليدها (`u8`) صراحةً للدالة العامة `arbitrary<T>()`.
+> **ملاحظة صياغية (`Result as ArbResult`):** نعيد تسمية `arbitrary::Result` إلى **`ArbResult`** لأنها تقبل معامل نوع واحدًا فقط كي لا تحجب `std::result::Result<T, E>` *(تذكير سريع: `u.arbitrary::<u8>()?` يمرّر النوع صراحةً بـ `::<T>`؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*.
 
 ```rust
 // [أداة: يتطلب حزمة arbitrary — تنفيذ يدوي لـ Arbitrary<'a> بلا نسخ]
@@ -264,11 +265,11 @@ llvm-cov show "fuzz/target/$TARGET/coverage/$TARGET/release/parse_tlv" \
   --format=html --instr-profile=fuzz/coverage/parse_tlv/coverage.profdata \
   > fuzz-coverage.html
 
-# 2) تدقيق الثغرات (RustSec) + السياسات + المراجعة البشرية + تضمين SBOM:
+# 2) تدقيق الثغرات (RustSec) + السياسات + المراجعة البشرية + البناء المقفل:
 cargo audit
 cargo deny check advisories bans licenses sources
 cargo vet
-cargo auditable build --release --locked
+cargo build --release --locked
 
 # 3) دورة عمل cargo-afl (AFL++) على Rust المستقر:
 cargo install cargo-afl
@@ -435,6 +436,6 @@ println!("hardened frame parser + fuzz regressions ok");
 
 - اجمع بين أهداف **`&[u8]`** و **`#[derive(Arbitrary)]`** و **الاختبار التفاضلي** مع `-dict=` و `ASan` و `overflow-checks = true`، ثم قلّص الـ `Corpus` بـ `cmin` وحوّل كل عطل بعد `tmin` إلى اختبار تراجع دائم.
 - عامل **`build.rs`** و **`proc-macro`** كتنفيذ شيفرة اعتباطي وقت الترجمة؛ قلّل التبعيات (`default-features = false`)، وفعّل **`--locked`** + **`cargo-audit`** + **`cargo-deny`** + **`cargo-vet`**.
-- أدمج شجرة التبعيات في الثنائي بـ **`cargo-auditable`** وأنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و`$PWD` و`$CARGO_HOME` مع تثبيت `rustc` والهدف) مع توقيع **`SLSA Provenance`**.
+- أنتج **بناءات قابلة لإعادة الإنتاج** (`--remap-path-prefix` لكل من `$HOME` و`$PWD` و`$CARGO_HOME` مع تثبيت `rustc` والهدف و`--locked`)، وانتقل إلى [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md) لتوثيق ما بعد البناء (`SBOM`/`SLSA`/`Sigstore`).
 
 **المصادر:** [The Rust Fuzz Book](https://rust-fuzz.github.io/book/)، [`cargo-afl` / AFL++](https://rust-fuzz.github.io/book/afl.html)، [High Assurance Rust](https://highassurance.rs/)، [RustSec Advisory Database](https://rustsec.org/)، توثيق [`cargo-deny`](https://embarkstudios.github.io/cargo-deny/) و[`cargo-vet`](https://mozilla.github.io/cargo-vet/) و[`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable) و[Reproducible Builds](https://reproducible-builds.org/) و[SLSA](https://slsa.dev/) | **السابق:** [9.3 التهديدات الكمّية والتشفير ما بعد الكمّي (`PQC`)](03-quantum-threats-and-post-quantum-crypto.md) | **التالي:** [9.5 محلّلات الصيغ الثنائية المحصَّنة (`ELF64`) وآلات البايت كود الآمنة](05-hardened-binary-parsers-and-bytecode-vms.md) | **الدليل:** [دليل المستوى](./README.md)

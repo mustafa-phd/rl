@@ -32,8 +32,8 @@ println!("Read={can_read} | Execve={can_exec}");
 
 **حدود الملكية والترابط المنهجي:**
 
-- **نطاق هذا الدرس (`10.3`):** أمان واصفات الملفات (`OwnedFd`/`BorrowedFd`)، تقييد استدعاءات النظام بـ **`seccomp-bpf`** و`rustix`، عزل نظام الملفات بـ **`Landlock`** و`openat2`/`cap-std`، وفصل الامتيازات.
-- **عزل الحاويات و`io_uring`:** مرجع الـ 8 `Namespaces` و`pivot_root` و`Cgroups v2` و`Capabilities` و`io_uring` في [11.4 داخليات Linux المتقدمة](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md).
+- **نطاق هذا الدرس (`10.3` — المرجع الأساسي):** يمتلك **`seccomp-bpf`** و **`Landlock`** (مع `OwnedFd`/`BorrowedFd` و`rustix` و`openat2`/`cap-std` وفصل الامتيازات).
+- **عزل الحاويات و`io_uring`:** يمتلك [11.4 داخليات Linux المتقدمة](../level-11-reverse-engineering-and-hardening/04-advanced-linux-internals-io-uring-and-isolation.md) **`io_uring`** و **`Namespaces`** الثمانية و`pivot_root` و **`Cgroups v2`** و`Capabilities`.
 
 ---
 

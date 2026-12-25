@@ -2,7 +2,7 @@
 
 في الأنظمة الإنتاجية لا يكفي فحص `Cargo.lock` أثناء التطوير؛ يجب تضمين **قائمة مكونات برمجية (`SBOM` — Software Bill of Materials)** داخل الثنائي نفسه، وإصدار **إثبات مصدر بناء غير قابل للتزوير (`SLSA` — Supply-chain Levels for Software Artifacts)** يربط بصمة `SHA-256` للثنائي بالمصدر وخط البناء المعزول، مع ربط تتبّع الخدمات عبر **`OpenTelemetry`** دون تسريب أسرار.
 
-**خريطة الدرس:** برنامج عملي لقاعدة «التحقق قبل التحليل» ← قوائم `SBOM` وتضمينها بـ `cargo-auditable` ← مستويات `SLSA v1.2` والتوقيع بلا مفاتيح عبر `Sigstore` ← بوابة `Typestate` المختومة (`PhantomData<fn() -> S>` و`Turbofish`) ← المراقبة الموزَّعة (`tracing` و`OTLP` و`W3C traceparent`) ← مثال عملي وخطأ `E0308` ← ملحق التحصين المتقدّم للإنتاج (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent`، أوامر `cosign`، و`Tail Sampling`).
+**خريطة الدرس:** برنامج عملي لقاعدة «التحقق قبل التحليل» ← قوائم `SBOM` وتضمينها بـ `cargo-auditable` ← مستويات `SLSA v1.2` والتوقيع بلا مفاتيح عبر `Sigstore` ← بوابة `Typestate` المختومة (`PhantomData<fn() -> S>`) ← المراقبة الموزَّعة (`tracing` و`OTLP` و`W3C traceparent`) ← مثال عملي وخطأ `E0308` ← ملحق التحصين المتقدّم للإنتاج (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent`، أوامر `cosign`، و`Tail Sampling`).
 
 ## برنامجك الأول: التحقق التشفيري قبل تحليل الحمولة (`Verify-Before-Parse`)
 
@@ -26,7 +26,12 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 // ok=Ok("builder=gha-slsa3")
 ```
 
-تأمّل كيف أُوقفت البايتات الفاسدة عند بوابة التوقيع قبل وصولها لمحلّل النصوص. يبني هذا الدرس فوق نظافة التبعيات وقت البناء في [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) وتأسيس `tracing` في [الدرس 7.5](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md).
+تأمّل كيف أُوقفت البايتات الفاسدة عند بوابة التوقيع قبل وصولها لمحلّل النصوص.
+
+**حدود الملكية والترابط المنهجي:**
+
+- **نطاق هذا الدرس (`11.5`):** يمتلك توثيق سلسلة التوريد **بعد البناء** (`SBOM` بصيغتَي `CycloneDX`/`SPDX` وتضمين `cargo-auditable`، وإثبات مصدر `SLSA`، والتوقيع بلا مفاتيح عبر `Sigstore`) إلى جانب المراقبة الموزَّعة (`OpenTelemetry`/`OTLP`).
+- **التكامل مع المستويات السابقة:** يمتلك [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md) نظافة سلسلة التوريد **وقت البناء** (`cargo-audit`، `cargo-deny`، `cargo-vet`، والـ Fuzzing)، ويمتلك [الدرس 7.5](../level-07-unsafe-ffi-and-miri/05-sanitizers-tracing-and-core-dumps.md) تأسيس `tracing`، بينما يحتفظ [الدرس 6.7](../level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) بصفوف فهرس `OWASP` موجزة فقط.
 
 ---
 
@@ -72,13 +77,14 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 
 ---
 
-## 3. بوابة `Typestate` المختومة، `PhantomData<fn() -> S>`، و`Turbofish`
+## 3. بوابة `Typestate` المختومة و`PhantomData<fn() -> S>`
 
 كيف نمنع مبرمجًا آخر من نشر ثنائي قبل اجتياز التحقق من `SLSA` — ليس بـ `if` قد يُنسى، بل **بخطأ ترجمة صارم**؟ نستخدم نمط **`Typestate` المختوم**:
 
 - **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** يرفض المترجم معامل نوع عام `S` غير مستخدم في أي حقل. نستخدم `PhantomData<fn() -> S>` (صفر بايت!) ليفصل `S` عن الملكية وفحص الإسقاط (`Drop Check`) فلا يسرّب `!Send`/`!Sync` إلى `ReleaseBundle<S>`.
 - **إغلاق الحالات عبر `mod sealed` وحقل خاص `pub struct SignedBundle(())`:** يمنع أي شيفرة خارجية من اصطناع حالة موثّقة (`E0423`) أو حقن حالة مزوّرة.
-- **صياغة `Turbofish` (`::<DraftBundle>`):** تفكّ التباس `<` في موضع التعبير وتثبّت النوع العام صراحةً عند الاستدعاء:
+
+شاهد كيف يثبت `size_of::<PhantomData<fn() -> DraftBundle>>()` أن علامة الحالة تشغل صفر بايت *(تذكير سريع: صياغة `::<T>` تمرّر النوع العام صراحةً عند الاستدعاء؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*:
 
 ```rust
 use std::marker::PhantomData;
