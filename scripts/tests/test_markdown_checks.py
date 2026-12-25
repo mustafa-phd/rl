@@ -4857,5 +4857,89 @@ class TestStarterLabNoFacadeLinksAndZeroExemptions(unittest.TestCase):
             self.assertTrue(any("`missing_helper`" in e for e in bad_errors), bad_errors)
 
 
+class TestLevel09CrateSymbolParity(unittest.TestCase):
+    def test_repo_level09_lessons_pass_crate_symbol_parity(self) -> None:
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        l9_dir = repo_root / "level-09-networking-crypto-and-pqc"
+        errors: list[str] = []
+        cache: dict[str, object] = {}
+        for lesson in sorted(l9_dir.glob("0*.md")):
+            verify_course.verify_level09_crate_symbol_parity(
+                lesson,
+                lesson.read_text(encoding="utf-8"),
+                repo_root,
+                errors,
+                example_symbols_cache=cache,
+            )
+        self.assertEqual(errors, [])
+
+    def test_synthetic_level09_crate_symbol_parity_positive_and_negative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tok_src = root / "examples" / "token-primitives" / "src"
+            tok_src.mkdir(parents=True)
+            (tok_src / "lib.rs").write_text(
+                "pub struct CanonicalEd25519Key;\n"
+                "pub struct Hs256Key;\n"
+                "pub struct PasetoLocalKey;\n"
+                "pub struct SecretBuffer;\n",
+                encoding="utf-8",
+            )
+            pqc_src = root / "examples" / "level-09-crypto-pqc" / "src"
+            pqc_src.mkdir(parents=True)
+            (pqc_src / "lib.rs").write_text(
+                "pub struct AeadOpener;\n"
+                "pub struct SealedEnvelope;\n"
+                "pub fn envelope_aad_len(_a: usize, _b: usize) -> usize { 0 }\n"
+                "fn internal_only_helper() {}\n",
+                encoding="utf-8",
+            )
+
+            l9_dir = root / "level-09-networking-crypto-and-pqc"
+            l9_dir.mkdir(parents=True)
+            lesson = l9_dir / "02b-cryptographic-token-security-jwt-paseto-oauth.md"
+
+            good_md = (
+                "### 4. كيف تجمع `token-primitives` هذه الثوابت في الإنتاج؟\n\n"
+                "- تستخدم `Hs256Key` و `PasetoLocalKey` و `CanonicalEd25519Key` و `SecretBuffer`.\n"
+                "- وتوفّر `examples/level-09-crypto-pqc/src/lib.rs` كلًا من `AeadOpener` و `SealedEnvelope` و `envelope_aad_len`.\n"
+            )
+            lesson.write_text(good_md, encoding="utf-8")
+            ok_errors: list[str] = []
+            verify_course.verify_level09_crate_symbol_parity(lesson, good_md, root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
+            # Negative 1: false VerifyingKey::verify_strict claim under token-primitives heading
+            # even when an external inline snippet mentions VerifyingKey::verify_strict!
+            bad_md = (
+                "```rust\n"
+                "// [خارجي: يتطلب ed25519-dalek]\n"
+                "fn demo(k: VerifyingKey) { let _ = k.verify_strict(); }\n"
+                "```\n\n"
+                "### 4. كيف تجمع `token-primitives` هذه الثوابت في الإنتاج؟\n\n"
+                "- تستخدم `Ed25519` دالة `VerifyingKey::verify_strict` وتخزن `MissingCrateType`.\n"
+                "- وفي `examples/level-09-crypto-pqc/src/lib.rs` توجد `internal_only_helper` و `GhostEnvelope`.\n"
+            )
+            lesson.write_text(bad_md, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_course.verify_level09_crate_symbol_parity(lesson, bad_md, root, bad_errors)
+            self.assertTrue(
+                any("VerifyingKey::verify_strict" in e and "level09-crate-symbol-parity" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("MissingCrateType" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("internal_only_helper" in e for e in bad_errors),
+                bad_errors,
+            )
+            self.assertTrue(
+                any("GhostEnvelope" in e for e in bad_errors),
+                bad_errors,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -113,6 +113,7 @@ from verifier.markdown_checks import (
     verify_lesson_readme_backlink,
     verify_lesson_rust_line_lengths,
     verify_lesson_table_row_length,
+    verify_level09_crate_symbol_parity,
     verify_level10_prose_function_parity,
     verify_list_block_limits,
     verify_markdown_bold_delimiters,
@@ -513,6 +514,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                             errors,
                             example_symbols_cache=example_symbol_cache,
                             exercise_symbols_cache=exercise_symbol_cache,
+                        )
+                        verify_level09_crate_symbol_parity(
+                            md_file,
+                            text,
+                            repo_root,
+                            errors,
+                            example_symbols_cache=example_symbol_cache,
                         )
                         verify_lesson_table_row_length(
                             md_file,

@@ -4119,5 +4119,111 @@ def verify_let_underscore_drop_myth(
                 _check_let_underscore_drop_myth_line(rel_posix, line_no, line, errors)
 
 
+_LEVEL_09_DIR_NAME = "level-09-networking-crypto-and-pqc"
+_LEVEL_09_CRATE_REF_RE = re.compile(
+    r"(?:examples/)?(level-09-crypto-pqc|token-primitives)\b"
+)
+_LEVEL_09_EXTERNAL_MARKER_RE = re.compile(r"//\s*\[خارجي:")
+_LEVEL_09_INLINE_FN_DEF_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\b")
+_LEVEL_09_NON_CRATE_PROSE_SYMBOLS = frozenset(
+    {
+        # Standard JOSE/JWT/PASETO/serde/CPU terms appearing alongside crate citations.
+        "JOSE",
+        "Claims",
+        "maps_duplicate_key_is_error",
+        "Ak",
+        "Ek",
+        "SIGFPE",
+        "x86_64",
+        "idiv",
+    }
+)
+
+
+def _collect_level09_self_contained_fn_defs(
+    file_path: pathlib.Path, text: str
+) -> Set[str]:
+    """Collect snake_case `fn` definitions from a lesson's own self-contained Rust blocks."""
+    fn_defs: Set[str] = set()
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        if _LEVEL_09_EXTERNAL_MARKER_RE.search(block.body):
+            continue
+        masked = _mask_rust_strings_and_comments(block.body)
+        fn_defs.update(_LEVEL_09_INLINE_FN_DEF_RE.findall(masked))
+    return fn_defs
+
+
+def verify_level09_crate_symbol_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    *,
+    example_symbols_cache: Optional[Dict[str, object]] = None,
+) -> None:
+    """Verify Rust symbols cited in Level 9 lessons alongside `level-09-crypto-pqc` or `token-primitives`.
+
+    Unlike `verify_example_link_symbol_parity`, this check:
+    1. Covers both relative Markdown links AND plain backticked paths/crate names
+       (as well as sections whose heading names `level-09-crypto-pqc` or `token-primitives`).
+    2. Validates cited symbols strictly against the target crate's public, non-deprecated API
+       without letting external inline snippets mask stale crate claims (such as
+       `VerifyingKey::verify_strict`).
+    """
+    rel = file_path.relative_to(repo_root)
+    rel_posix = rel.as_posix()
+    if (
+        len(rel.parts) != 2
+        or rel.parts[0] != _LEVEL_09_DIR_NAME
+        or rel.name == "README.md"
+        or rel.suffix != ".md"
+    ):
+        return
+
+    from verifier.cargo_checks import (
+        CrateSymbolIndex,
+        _NON_CRATE_EXAMPLE_PROSE_SYMBOLS,
+        _extract_candidate_rust_symbols,
+        _get_example_crate_symbols,
+        _symbol_exists_in_crate,
+    )
+
+    non_crate = _NON_CRATE_EXAMPLE_PROSE_SYMBOLS | _LEVEL_09_NON_CRATE_PROSE_SYMBOLS
+    inline_fn_defs = _collect_level09_self_contained_fn_defs(file_path, text)
+    section_crates: List[str] = []
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            section_crates = sorted(set(_LEVEL_09_CRATE_REF_RE.findall(line)))
+        elif stripped == "---":
+            section_crates = []
+
+        line_crates = _LEVEL_09_CRATE_REF_RE.findall(line)
+        target_crates = sorted(set(line_crates) | set(section_crates))
+        if not target_crates:
+            continue
+
+        allowed_syms = CrateSymbolIndex()
+        for crate_name in target_crates:
+            allowed_syms.merge(
+                _get_example_crate_symbols(repo_root, crate_name, example_symbols_cache)  # type: ignore[arg-type]
+            )
+        crate_label = ", ".join(target_crates)
+
+        for sym in _extract_candidate_rust_symbols(line, extra_non_crate=non_crate):
+            if "::" not in sym and sym in inline_fn_defs:
+                continue
+            if not _symbol_exists_in_crate(sym, allowed_syms, strict_visibility=True):
+                errors.append(
+                    f"{rel_posix}:{line_no}: level09-crate-symbol-parity lint: prose cites "
+                    f"`{sym}` alongside `{crate_label}`, but that symbol is missing, private-only, "
+                    "deprecated, or has an invalid enum variant in the companion crate"
+                )
+
+
+
 
 
