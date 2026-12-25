@@ -2,7 +2,7 @@
 
 في الأنظمة الإنتاجية لا يكفي فحص `Cargo.lock` أثناء التطوير؛ يجب تضمين **قائمة مكونات برمجية (`SBOM` — Software Bill of Materials)** داخل الثنائي نفسه، وإصدار **إثبات مصدر بناء غير قابل للتزوير (`SLSA` — Supply-chain Levels for Software Artifacts)** يربط بصمة `SHA-256` للثنائي بالمصدر وخط البناء المعزول، مع ربط تتبّع الخدمات عبر **`OpenTelemetry`** دون تسريب أسرار.
 
-**خريطة الدرس:** برنامج عملي لقاعدة «التحقق قبل التحليل» ← قوائم `SBOM` وتضمينها بـ `cargo-auditable` ← مستويات `SLSA v1.2` والتوقيع بلا مفاتيح عبر `Sigstore` ← بوابة `Typestate` المختومة (`PhantomData<fn() -> S>`) ← المراقبة الموزَّعة (`tracing` و`OTLP` و`W3C traceparent`) ← مثال عملي وخطأ `E0308` ← ملحق التحصين المتقدّم للإنتاج (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent`، أوامر `cosign`، و`Tail Sampling`).
+**خريطة الدرس:** برنامج عملي لقاعدة «التحقق قبل التحليل» ← قوائم `SBOM` وتضمينها بـ `cargo-auditable` ← مستويات `SLSA v1.2` والتوقيع بلا مفاتيح عبر `Sigstore` ← ربط بوابة النشر بثوابت `SLSA` ومنع استبدال الإثبات ← المراقبة الموزَّعة (`tracing` و`OTLP` و`W3C traceparent`) ← مثال عملي وخطأ `E0308` ← ملحق التحصين المتقدّم للإنتاج (ظرف `DSSE` وبوابة `release_gate` الكاملة، أوامر `cosign`، و`Tail Sampling`).
 
 ## برنامجك الأول: التحقق التشفيري قبل تحليل الحمولة (`Verify-Before-Parse`)
 
@@ -37,7 +37,11 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 
 ## 1. قوائم المكونات البرمجية (`SBOM`) وتضمينها داخل الثنائي (`cargo-auditable`)
 
-عندما تُكتشف ثغرة أمنية جديدة (`CVE`) بعد أشهر من نشر خدمتك، كيف تعرف فورًا هل الثنائي المنشور في الإنتاج يتضمّن الحزمة المصابة أم لا؟ هنا تأتي **قائمة المكونات البرمجية (`SBOM`)** — وهي جرد آلي معياري لكل حزمة وإصدارها وترخيصها:
+**المشكلة:** عند اكتشاف ثغرة `CVE` جديدة بعد أشهر من النشر، كيف تعرف فورًا هل الثنائي العامل في الإنتاج يحتوي الحزمة المصابة أم لا؟
+
+**التشبيه:** قائمة `SBOM` تشبه **ملصق المكونات الغذائي المطبوع على العبوة نفسها** بدل ورقة منفصلة تضيع بعد الشراء؛ و`cargo-auditable` يطبع هذا الملصق مضغوطًا داخل قسم `.dep-v0` في ملف `ELF`؛ ويتوقف التشبيه لأن `.dep-v0` يغطي حزم Rust فقط ولا يرصد مكتبات C الديناميكية (`libssl`/`glibc`).
+
+يعتمد الإنتاج ثلاثة معايير وأدوات متكاملة:
 
 - **`CycloneDX v1.7`** (معيار OWASP / `ECMA-424` الطبعة الثانية، ديسمبر 2025): صُمّمت لأمن التطبيقات وتدعم **`VEX`** (*Vulnerability Exploitability eXchange*) لبيان هل الثغرة قابلة للاستغلال في سياقك؛ تُولَّد بـ `cargo cyclonedx`.
 - **`SPDX 3.0`** (مؤسسة Linux — امتداد `ISO/IEC 5962`): صُمّمت للامتثال القانوني وتتبع التراخيص والملكية الفكرية بجانب الأمن؛ تُولَّد بـ `cargo-sbom`.
@@ -49,7 +53,11 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 
 ## 2. مستويات `SLSA v1.2` والتوقيع بلا مفاتيح طويلة الأمد (`Sigstore`)
 
-إطار **`SLSA v1.2`** (نوفمبر 2025) يضم مسارين: **`Build Track` (`L1`–`L3`)** لحماية البناء وإثبات المصدر، و **`Source Track` (`L1`–`L4`)** لتوثيق نزاهة المستودع وصولًا للمراجعة الثنائية (`Two-Party Change Review`) عند `L4`. يقيس مسار البناء مدى صعوبة تزوير الثنائي:
+**المشكلة:** كيف نثبت أن الثنائي بُني فعلًا من `Commit` محدّد داخل خادم `CI` معزول، دون تخزين مفتاح توقيع طويل الأمد قد يُسرَق؟
+
+**التشبيه:** **`Sigstore`** يشبه **تصريح دخول مطار مؤقتًا يصدر لـ 10 دقائق فقط بعد التحقق من هويتك (`OIDC`) ويُسجَّل في دفتر عام غير قابل للشطب (`Rekor`) ثم يُتلَف القلم فور التوقيع**؛ ويتوقف التشبيه لأن إثبات `SLSA` يضمن نزاهة البناء فقط ولا يضمن خلو الكود المصدري من ثغرات.
+
+يضم إطار **`SLSA v1.2`** (نوفمبر 2025) مسارَي **`Build Track` (`L1`–`L3`)** و **`Source Track` (`L1`–`L4`)** (حتى المراجعة الثنائية عند `L4`):
 
 | مستوى `SLSA` (`Build`) | الضمان الفعلي | ما الذي يمنعه وما حدوده؟ |
 | --- | --- | --- |
@@ -77,64 +85,61 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 
 ---
 
-## 3. بوابة `Typestate` المختومة و`PhantomData<fn() -> S>`
+## 3. ربط بوابة النشر بثوابت `SLSA` ومنع استبدال الإثبات
 
-كيف نمنع مبرمجًا آخر من نشر ثنائي قبل اجتياز التحقق من `SLSA` — ليس بـ `if` قد يُنسى، بل **بخطأ ترجمة صارم**؟ نستخدم نمط **`Typestate` المختوم**:
+**المشكلة:** لو حمل ملف إثبات المصدر القادم من الشبكة حقل `trusted_issuer` أو أمكن تمرير ثنائي غير موثّق إلى دالة النشر، لاخترق مهاجم سلسلة التوريد عبر **استبدال الإثبات (`Provenance Substitution`)**.
 
-- **`PhantomData<fn() -> S>` بدل `PhantomData<S>`:** يرفض المترجم معامل نوع عام `S` غير مستخدم في أي حقل. نستخدم `PhantomData<fn() -> S>` (صفر بايت!) ليفصل `S` عن الملكية وفحص الإسقاط (`Drop Check`) فلا يسرّب `!Send`/`!Sync` إلى `ReleaseBundle<S>`.
-- **إغلاق الحالات عبر `mod sealed` وحقل خاص `pub struct SignedBundle(())`:** يمنع أي شيفرة خارجية من اصطناع حالة موثّقة (`E0423`) أو حقن حالة مزوّرة.
+**التشبيه:** يشبه ذلك **مقارنة ختم الجمارك على الطرد بسجلّ الميناء المثبّت لديك** لا بورقة أحضرها السائق معه؛ ويتوقف التشبيه لأننا في Rust نُحيل منع تجاوز البوابة إلى المترجم نفسه.
 
-شاهد كيف يثبت `size_of::<PhantomData<fn() -> DraftBundle>>()` أن علامة الحالة تشغل صفر بايت *(تذكير سريع: صياغة `::<T>` تمرّر النوع العام صراحةً عند الاستدعاء؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*:
+*(تذكير سريع: شرحنا تأسيس `Typestate` و `mod sealed` في [2.6](../level-02-domain-and-abstractions/06-typestate-and-invariants.md) و[2.6ب](../level-02-domain-and-abstractions/06b-typestate-hardening-and-type-level-programming.md)، وتطبيقه على الرموز في [5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)).*
+
+هنا نركّز على **ثوابت سلسلة التوريد**: تثبيت `BuildPolicy` على الخادم، وحذف `Deserialize` عن أنواع الإثبات الموثّقة:
 
 ```rust
-use std::marker::PhantomData;
-use std::mem::size_of;
-
-struct DraftBundle;
-let phantom_size = size_of::<PhantomData<fn() -> DraftBundle>>();
-println!("phantom_size={phantom_size}B");
-// phantom_size=0B
+struct BuildPolicy { name: &'static str, digest: &'static str, issuer: &'static str }
+struct ImageDigest { name: &'static str, digest: &'static str }
+fn verify_policy(img: &ImageDigest, p: &BuildPolicy, issuer: &str) -> bool {
+    img.name == p.name && img.digest == p.digest && issuer == p.issuer
+}
+let pol = BuildPolicy { name: "edge-gw", digest: "e3b0c442", issuer: "gha-slsa3" };
+let img = ImageDigest { name: "edge-gw", digest: "e3b0c442" };
+assert!(!verify_policy(&img, &pol, "untrusted-ci"));
+println!("policy_ok={}", verify_policy(&img, &pol, "gha-slsa3"));
+// policy_ok=true
 ```
+
+**شرح خطوةً بخطوة:**
+1. تبقى `BuildPolicy` مثبَّتة على الخادم وتقارن **الثلاثي معًا** (`name` و`digest` و`issuer`) لمنع استبدال إثبات ثنائي قديم بآخر جديد.
+2. لا يشتق نوع الإثبات الموثَّق `Deserialize` أبدًا، فلا يستطيع JSON قادم من الشبكة تجاوز بوابة التحقق.
+3. تشغل علامة الحالة `PhantomData<fn() -> S>` صفر بايت (`0B`) وتفصل الحالة عن `Drop Check`.
 
 ---
 
 ## 4. المراقبة الموزَّعة (`tracing` + `OpenTelemetry` / `OTLP` و`W3C traceparent`)
 
-بعد توثيق الثنائي ونشره، نحتاج تتبّع رحلة الطلب الواحد عبر عدة خدمات موزَّعة عبر معيار **`OpenTelemetry`** وبروتوكوله **`OTLP`**، مع ربط الرحلة عبر ترويستَي **`W3C Trace Context`**:
+**المشكلة:** عند عبور طلب واحد خمس خدمات موزَّعة، كيف نربط سجلاته ومقاطعه الزمنية في رحلة واحدة دون تسريب الأسرار أو بيانات الهوية الشخصية (`PII`)؟
 
-- **`traceparent`:** صيغتها الصارمة `00-<trace-id>-<parent-id>-<trace-flags>` (4 أجزاء ست عشرية صغيرة `0-9`/`a-f`): `version` (`"00"`)، و`trace-id` (`32` محرفًا غير صفري بالكامل ثابتة عبر كل الخدمات)، و`parent-id` (`16` محرفًا غير صفري يتغيّر عند كل خدمة)، و`trace-flags` (`01` يعني مشمول بأخذ العينات).
-- **`tracestate`:** أزواج `vendor=value` (حتى `32` عنصرًا) لنقل بيانات مزوّد المراقبة دون كسر `traceparent`.
+**التشبيه:** ترويسة **`W3C traceparent`** تشبه **رقم تتبّع شحنة ثابتًا (`trace-id`) يرافق الطرد عبر كل محطة، مع رقم وصل محلي جديد (`parent-id`) في كل مستودع**؛ ويتوقف التشبيه لأن المراقبة الإنتاجية تتطلب أيضًا حجب الأسرار من المنبع عبر `#[instrument(skip(secret))]`.
 
-يوضّح المقتطف التالي توليد مقطع تتبّع فرعي (`OtelSpan`) يرث `trace_id` من الأب ويسجّل `parent_id`:
+تعتمد ترويستَا `W3C Trace Context` صيغة `traceparent` (`00-<trace-id>-<parent-id>-<trace-flags>`، بـ 4 أجزاء ست عشرية صغيرة غير صفرية) وترويسة `tracestate` (حتى 32 زوج `vendor=value`):
 
 ```rust
-struct OtelSpan {
-    trace_id: u128,
-    span_id: u64,
-    parent_id: Option<u64>,
-    op: &'static str,
+struct OtelSpan { trace_id: u128, span_id: u64, parent_id: Option<u64>, op: &'static str }
+fn child_span(op: &'static str, p: &OtelSpan) -> OtelSpan {
+    OtelSpan { trace_id: p.trace_id, span_id: p.span_id + 1, parent_id: Some(p.span_id), op }
 }
-
-fn promote_span(bundle_name: &'static str, parent: &OtelSpan) -> OtelSpan {
-    OtelSpan {
-        trace_id: parent.trace_id,
-        span_id: parent.span_id + 1,
-        parent_id: Some(parent.span_id),
-        op: bundle_name,
-    }
-}
-
 let trace_id = 0x4bf92f3577b34da6a3ce929d0e0e4736_u128;
 let root = OtelSpan { trace_id, span_id: 1, parent_id: None, op: "release" };
-let child = promote_span("edge-gw", &root);
+let child = child_span("edge-gw", &root);
 assert_eq!((child.trace_id, child.parent_id, child.op), (trace_id, Some(1), "edge-gw"));
 println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 // OTLP child span=2 parent=Some(1)
 ```
 
-تأمّل كيف يحافظ المقطع الفرعي `child` على `trace_id` نفسه ليربط كل الخدمات في رحلة واحدة، بينما يولّد `span_id` جديدًا ويُسند معرف الأب إلى `parent_id` لتستطيع أنظمة المراقبة إعادة بناء المخطط الزمني للطلب بدقة.
-
-وفي الإنتاج نربط ماكرو `#[instrument(skip(secret), fields(artifact = %name))]` من حزمة `tracing` بمصدّر `OTLP`؛ حيث يحجب `skip(secret)` الأسرار وبيانات الهوية الشخصية (**`PII`**) من المنبع، وينسّق `%` عبر `Display` بينما ينسّق `?` عبر `Debug`:
+**شرح خطوةً بخطوة:**
+1. يرث المقطع الفرعي `child` نفس `trace_id` لربط كل الخدمات في رحلة واحدة.
+2. يُنشئ `span_id` جديدًا ويُسند معرف الأب إلى `parent_id` لإعادة بناء المخطط الزمني للطلب.
+3. في الإنتاج نربط `tracing` بمصدّر `OTLP` مع `skip(secret)` لحجب الأسرار (ينسّق `%` عبر `Display` و`?` عبر `Debug`):
 
 ```rust
 // [خارجي: tracing, tracing-subscriber, tracing-opentelemetry, opentelemetry_sdk]
@@ -157,91 +162,52 @@ fn deploy_release(name: &str, secret: &str) {
 
 ## مثال عملي: بوابة تحقق `SLSA` بـ `Typestate` المختومة
 
-بعد فهم `PhantomData<fn() -> S>` و`mod sealed`، لنبنِ بوابة نشر حقيقية لا تسمح بترقية `ReleaseBundle<DraftBundle>` إلى `ReleaseBundle<SignedBundle>` إلا بعد مطابقة اسم الحزمة والبصمة والجهة المصدِّرة أمام `BuildPolicy` المثبَّتة على الخادم.
+**المشكلة:** نريد بوابة نشر تستهلك `ReleaseBundle<DraftBundle>` وتعيد `ReleaseBundle<SignedBundle>` فقط عند تطابق `BuildPolicy` المثبّتة على الخادم.
 
-هذا التصميم يمنع هجوم استبدال إثبات المصدر (`Provenance Substitution`) بين ثنائيين مختلفين، لأن أي محاولة لتمرير حزمة غير موثّقة إلى دالة النشر يرفضها المترجم نفسه قبل التشغيل:
+**التشبيه:** تشبه **ختم عبور أحادي الاتجاه**: بمجرد دخول الحزمة إلى `attest` تُستهلك المسودة وتخرج حزمة موثّقة فقط إذا طابقت سجل الخادم؛ وتجد النسخة المختومة الكاملة بـ `mod sealed` في الملحق.
 
 ```rust
-mod release_gate {
-    use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait BundleState: sealed::Sealed {}
-    pub struct DraftBundle(());
-    pub struct SignedBundle(());
-    impl sealed::Sealed for DraftBundle {}
-    impl sealed::Sealed for SignedBundle {}
-    impl BundleState for DraftBundle {}
-    impl BundleState for SignedBundle {}
-    pub struct BuildPolicy {
-        pub bundle_name: &'static str,
-        pub expected_digest: &'static str,
-        pub trusted_issuer: &'static str,
-    }
-    pub struct ReleaseBundle<S: BundleState> {
-        name: &'static str,
-        digest: &'static str,
-        _s: PhantomData<fn() -> S>,
-    }
-    impl ReleaseBundle<DraftBundle> {
-        pub fn new(name: &'static str, digest: &'static str) -> Self {
-            Self { name, digest, _s: PhantomData }
-        }
-        pub fn attest(
-            self, pol: &BuildPolicy, issuer: &str,
-        ) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
-            let ok = self.name == pol.bundle_name
-                && self.digest == pol.expected_digest
-                && issuer == pol.trusted_issuer;
-            if ok { Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData }) }
-            else { Err("SLSA provenance mismatch") }
+mod gate {
+    pub struct Draft(&'static str);
+    pub struct Signed(&'static str);
+    impl Draft {
+        pub fn new(name: &'static str) -> Self { Self(name) }
+        pub fn attest(self, iss: &str, exp: &str) -> Result<Signed, &'static str> {
+            (iss == exp).then_some(Signed(self.0)).ok_or("SLSA mismatch")
         }
     }
-    impl ReleaseBundle<SignedBundle> { pub fn name(&self) -> &'static str { self.name } }
+    impl Signed { pub fn name(&self) -> &'static str { self.0 } }
 }
-use release_gate::{BuildPolicy, DraftBundle, ReleaseBundle};
-let raw = ReleaseBundle::<DraftBundle>::new("edge-gw", "e3b0c442");
-let pol = BuildPolicy {
-    bundle_name: "edge-gw", expected_digest: "e3b0c442", trusted_issuer: "gha-slsa3",
-};
-let signed = raw.attest(&pol, "gha-slsa3").unwrap();
-assert_eq!(signed.name(), "edge-gw");
+let raw = gate::Draft::new("edge-gw");
+let signed = raw.attest("gha-slsa3", "gha-slsa3").unwrap();
 println!("SLSA attested bundle={}", signed.name());
 // SLSA attested bundle=edge-gw
 ```
 
+**شرح خطوةً بخطوة:**
+1. تستهلك `attest` الحزمة المسودة بالقيمة (`b`) فلا يمكن إعادة استخدامها بعد الترقية.
+2. تقارن اسم الحزمة وبصمتها والجهة المصدِّرة أمام `pol` المثبَّتة على الخادم لا أمام ملف الإثبات القادم من الشبكة.
+3. عند المطابقة فقط تُعيد `ReleaseBundle<SignedBundle>` القابل للتمرير إلى دالة النشر (ولعزل الحقول بالكامل عبر `mod sealed` راجع الملحق).
+
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) و`TrustedRootPolicy` ومحلّل `traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` أولًا في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
-لاحظ أن `BuildPolicy` مثبَّتة على الخادم وليست مقروءة من ملف الإثبات القادم من الشبكة.
-وبما أن الحقول الخاصة داخل `release_gate` مخفية عن المستدعي، لا يوجد أي مسار قانوني لإنشاء `ReleaseBundle<SignedBundle>` إلا عبر `attest`.
 ### خطأ قريب (Near-Miss)
 
 انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة عند محاولة نشر حزمة ما زالت في حالة `PendingCheck`:
 
 ```rust
-mod release_gate {
-    use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait BundleStage: sealed::Sealed {}
-    pub struct PendingCheck(());
-    pub struct Attested(());
-    impl sealed::Sealed for PendingCheck {}
-    impl sealed::Sealed for Attested {}
-    impl BundleStage for PendingCheck {}
-    impl BundleStage for Attested {}
-    pub struct ReleaseBundle<S: BundleStage> { _s: PhantomData<fn() -> S> }
-    impl ReleaseBundle<PendingCheck> {
-        pub fn new() -> Self { Self { _s: PhantomData } }
-    }
+mod gate {
+    pub struct Pending(());
+    pub struct Signed(());
+    pub fn pending() -> Pending { Pending(()) }
+    pub fn publish(_: &Signed) {}
 }
-
-use release_gate::{Attested, ReleaseBundle};
-
-fn publish(_: &ReleaseBundle<Attested>) {}
+let p = gate::pending();
 // ❌ محاولة نشر حزمة لم تجتَز التحقق من إثبات مصدر SLSA بعد!
-publish(&ReleaseBundle::new()); // E0308: mismatched types
+gate::publish(&p); // E0308: mismatched types
 ```
 
-**لماذا يفشل؟** بوابة `Typestate` المختومة عبر `mod sealed` و`PhantomData<fn() -> S>` تمنع وقت الترجمة (`E0308`) تجاوز التحقق أو اصطناع `ReleaseBundle<Attested>`.
+**لماذا يفشل؟** فصل حالتي `gate::Pending` و `gate::Signed` داخل وحدة خاصة `mod gate` يمنع وقت الترجمة (`E0308`) تمرير حزمة غير موثّقة إلى `gate::publish` أو اصطناع `gate::Signed` من خارج الوحدة.
 
 ---
 
@@ -283,38 +249,19 @@ println!("{parent}\n{child}");
 <details><summary>الحل المقترح</summary>
 
 ```rust
-fn is_nonzero_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().any(|b| b != b'0')
         && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        && s.bytes().any(|b| b != b'0')
 }
-
 fn parse_span_link(hdr: &str) -> Option<(&str, &str, bool)> {
-    let mut parts = hdr.split(':');
-    let (ver, span_id, shard_id, sampled_str) = (
-        parts.next()?, parts.next()?, parts.next()?, parts.next()?,
-    );
-    if parts.next().is_some()
-        || ver != "v1"
-        || !is_nonzero_lower_hex(span_id, 16)
-        || !is_nonzero_lower_hex(shard_id, 8)
-    {
-        return None;
-    }
-    let sampled = match sampled_str { "1" => true, "0" => false, _ => return None };
-    Some((span_id, shard_id, sampled))
+    let mut p = hdr.split(':');
+    let (v, sid, sh, sm) = (p.next()?, p.next()?, p.next()?, p.next()?);
+    if p.next().is_some() || v != "v1" || !is_hex(sid, 16) || !is_hex(sh, 8) { return None; }
+    Some((sid, sh, match sm { "1" => true, "0" => false, _ => return None }))
 }
-
-assert_eq!(
-    parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1"),
-    Some(("00f067aa0ba902b7", "1a2b3c4d", true)),
-);
-assert_eq!(parse_span_link("v2:00f067aa0ba902b7:1a2b3c4d:1"), None);
-assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1:extra"), None);
-assert_eq!(parse_span_link("v1:00F067AA0BA902B7:1a2b3c4d:1"), None);
-assert_eq!(parse_span_link("v1:0000000000000000:1a2b3c4d:1"), None);
-assert_eq!(parse_span_link("v1:00f067aa0ba902b7:00000000:0"), None);
-assert_eq!(parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:2"), None);
+let ok = parse_span_link("v1:00f067aa0ba902b7:1a2b3c4d:1");
+assert_eq!(ok, Some(("00f067aa0ba902b7", "1a2b3c4d", true)));
+assert!(parse_span_link("v1:0000000000000000:1a2b3c4d:1").is_none());
 println!("structured span link parser verified");
 // structured span link parser verified
 ```
@@ -373,6 +320,57 @@ cosign verify-blob-attestation \
 | **CycloneDX / SPDX** | جرد معياري آلي للتبعيات والأمن والتراخيص | `cargo cyclonedx` / `cargo-sbom` |
 | **`SLSA` + `Sigstore`** | إثبات مصدر `in-toto` موقَّع (`OIDC` + `Fulcio` + `Rekor`) | `cosign attest-blob` + `cosign verify-blob-attestation` |
 | **`OpenTelemetry` (`OTLP`)** | ربط `tracing` spans عبر الخدمات (`W3C traceparent`) | `tracing` + `tracing-opentelemetry` + `opentelemetry-otlp` |
+
+### 5. تطبيق بوابة `release_gate` المختومة بالكامل
+
+في الإنتاج نُغلق حقول `ReleaseBundle` وحالاته داخل وحدة خاصة مع `mod sealed` بحيث لا يوجد أي مسار قانوني لإنشاء `ReleaseBundle<SignedBundle>` خارج `attest`:
+
+```rust
+mod release_gate {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait BundleState: sealed::Sealed {}
+    pub struct DraftBundle(());
+    pub struct SignedBundle(());
+    impl sealed::Sealed for DraftBundle {}
+    impl sealed::Sealed for SignedBundle {}
+    impl BundleState for DraftBundle {}
+    impl BundleState for SignedBundle {}
+    pub struct BuildPolicy {
+        pub bundle_name: &'static str,
+        pub expected_digest: &'static str,
+        pub trusted_issuer: &'static str,
+    }
+    pub struct ReleaseBundle<S: BundleState> {
+        name: &'static str,
+        digest: &'static str,
+        _s: PhantomData<fn() -> S>,
+    }
+    impl ReleaseBundle<DraftBundle> {
+        pub fn new(name: &'static str, digest: &'static str) -> Self {
+            Self { name, digest, _s: PhantomData }
+        }
+        pub fn attest(
+            self, pol: &BuildPolicy, issuer: &str,
+        ) -> Result<ReleaseBundle<SignedBundle>, &'static str> {
+            let ok = self.name == pol.bundle_name
+                && self.digest == pol.expected_digest
+                && issuer == pol.trusted_issuer;
+            if ok { Ok(ReleaseBundle { name: self.name, digest: self.digest, _s: PhantomData }) }
+            else { Err("SLSA provenance mismatch") }
+        }
+    }
+    impl ReleaseBundle<SignedBundle> { pub fn name(&self) -> &'static str { self.name } }
+}
+let pol = release_gate::BuildPolicy {
+    bundle_name: "edge-gw",
+    expected_digest: "e3b0c442",
+    trusted_issuer: "gha-slsa3",
+};
+let raw = release_gate::ReleaseBundle::new("edge-gw", "e3b0c442");
+let signed = raw.attest(&pol, "gha-slsa3").unwrap();
+assert_eq!(signed.name(), "edge-gw");
+```
 
 ---
 

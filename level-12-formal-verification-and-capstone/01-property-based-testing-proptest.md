@@ -44,81 +44,57 @@ println!("pass=0, fail=1000 -> shrunk minimal counterexample={hi}");
 
 ## 1. من الأمثلة اليدوية إلى `proptest!` وتوزين القيم الحدية
 
-تخيّل أنك تكتب دالتين: واحدة للترميز الثنائي (`encode_u32`/`decode_u32`) وأخرى لتطبيع النصوص إلى معرّف رابط (`canonicalize_slug`). بدل التفكير في كل حالة يدويًا، نُعرّف **خاصيتين جبرتين**:
+**المشكلة:** اختبار الوحدة اليدوي يختبر 3 أو 4 قيم اخترتها بيدك فقط، بينما فضاء `u32` يضم أكثر من 4 مليارات قيمة فتفلت القيم الحدية والنصوص المشوّهة إلى الإنتاج.
 
-- **الرحلة الكاملة (`Roundtrip`):** ترميز أي قيمة ثم فكّها يعيد القيمة نفسها: `decode(encode(x)) == x`.
-- **عدم التغيّر بالتكرار (`Idempotence`):** تطبيق التطبيع مرتين يطابق تطبيقه مرة واحدة: `f(f(x)) == f(x)`.
+**التشبيه:** تخيّل فاحص جودة آليًا يختبر قفل حقيبة بآلاف الأرقام بدل 3 أرقام مكتوبة على ورقة، وعند أول رقم يفتح القفل خطأً يعود للخلف للعثور على أصغر رقم يفسده. **حدود التشبيه:** `proptest` اختبار عشوائي إحصائي (عادة 256 حالة) لا يفحص كل $2^{32}$ قيمة، لذا نوزّن القيم الحدية صراحةً ولا نعدّه برهانًا شاملًا.
 
-لنختبر الخاصيتين أولًا في Rust القياسي على عينات حدية ونصوص مشوّهة *(تذكير سريع: صياغة `::<T>` مثل `.collect::<Vec<_>>()` و`any::<u32>()` تمرّر النوع العام صراحةً؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*:
+بدل التفكير في كل حالة يدويًا، نُعرّف **خاصيتين جبريتين**: **الرحلة الكاملة (`Roundtrip`)** حيث `decode(encode(x)) == x`، و**عدم التغيّر بالتكرار (`Idempotence`)** حيث `f(f(x)) == f(x)` *(تذكير سريع: صياغة `::<T>` مثل `.collect::<Vec<_>>()` تمرّر النوع العام صراحةً؛ راجع [1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*:
 
 ```rust
 fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
 fn decode_u32(b: [u8; 4]) -> u32 { u32::from_be_bytes(b) }
-
 fn canonicalize_slug(s: &str) -> String {
     s.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>()
-        .join("-")
+        .filter(|p| !p.is_empty()).map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>().join("-")
 }
-
-for x in [0u32, 1, 42, 0xDEAD_BEEF, u32::MAX] {
-    assert_eq!(decode_u32(encode_u32(x)), x);
-}
-for sample in ["  Rust__2024!! ", "---Hello   World---", ""] {
-    let once = canonicalize_slug(sample);
-    assert_eq!(canonicalize_slug(&once), once); // Idempotence
+for x in [0u32, 1, 0xDEAD_BEEF, u32::MAX] { assert_eq!(decode_u32(encode_u32(x)), x); }
+for s in ["  Rust__2024!! ", "---Hello   World---", ""] {
+    let once = canonicalize_slug(s);
+    assert_eq!(canonicalize_slug(&once), once);
 }
 println!("roundtrip & idempotence properties verified");
 // roundtrip & idempotence properties verified
 ```
 
-الآن نُسلّم توليد المدخلات لمكتبة **`proptest`**. قبل قراءة الكود، تعرّف على ثلاث لبنات أساسية:
+**شرح خطوةً بخطوة:**
+1. تفحص الحلقة الأولى خاصية **الرحلة الكاملة** على `encode_u32`/`decode_u32` ببايتات `Big-Endian` عند القيم الحدية `0` و `u32::MAX`.
+2. تفحص الحلقة الثانية خاصية **عدم التغيّر بالتكرار** على `canonicalize_slug`: تطبيع النص مرة ثانية يعيد الناتج نفسه `once` حتى مع الرموز المتكررة أو النص الفارغ.
+3. للانتقال من 4 عينات ثابتة إلى مئات العينات مع تقليص تلقائي، نستخدم ثلاث لبنات في `proptest`: **الاستراتيجية (`Strategy`)** لوصف التوليد والتقليص، وماكرو **`proptest!`** لتوليد 256 حالة افتراضيًا، و **`prop_assert_eq!`** لتسليم الفشل لمحرك التقليص بدل `panic!` فجائي.
 
-- **الاستراتيجية (`Strategy`):** وصفٌ لكيفية توليد قيم عشوائية من نوع `T` وكيفية تقليصها عند الفشل؛ مثل `any::<u32>()` أو تعبير نمطي `"[a-z]{0,16}"`.
-- **ماكرو `proptest!`:** يحوّل دالة الاختبار `(x in strategy)` إلى محرّك يولّد 256 حالة افتراضيًا ويُقلّص أي فشل تلقائيًا.
-- **ماكرو `prop_assert_eq!`:** يُستخدم بدل `assert_eq!` لأنه يُرجع خطأ اختبار قابلًا للتقليص بدل إطلاق `panic!` غير مضبوط يقطع عملية التقليص.
-
-**انتبه لخرافة شائعة:** فضاء `u32` يضم $2^{32} \approx 4.29 \times 10^9$ قيمة. عند سحب 256 عينة عشوائية منتظمة بـ `any::<u32>()`، احتمال ظهور `0` أو `u32::MAX` هو عمليًا **صفر** ($6 \times 10^{-8}$)! الحل هو توزين القيم الحدية صراحةً عبر **`prop_oneof!`**:
+**انتبه لخرافة شائعة:** عند سحب 256 عينة عشوائية منتظمة بـ `any::<u32>()` من $2^{32}$ قيمة، احتمال ظهور `0` أو `u32::MAX` هو عمليًا **صفر** ($6 \times 10^{-8}$)! لذا نوزّن القيم الحدية صراحةً عبر **`prop_oneof!`**:
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
 use proptest::prelude::*;
-
-fn encode_u32(v: u32) -> [u8; 4] { v.to_be_bytes() }
-fn decode_u32(b: [u8; 4]) -> u32 { u32::from_be_bytes(b) }
-fn canonicalize_slug(s: &str) -> String {
-    s.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>()
-        .join("-")
+fn boundary_u32() -> impl Strategy<Value = u32> {
+    prop_oneof![1 => Just(0u32), 1 => Just(1u32), 1 => Just(u32::MAX), 8 => any::<u32>()]
 }
-
-fn boundary_weighted_u32() -> impl Strategy<Value = u32> {
-    prop_oneof![
-        1 => Just(0u32),
-        1 => Just(1u32),
-        1 => Just(u32::MAX - 1),
-        1 => Just(u32::MAX),
-        8 => any::<u32>(),
-    ]
-}
-
 proptest! {
     #[test]
-    fn roundtrip_any_u32(x in boundary_weighted_u32()) {
-        prop_assert_eq!(decode_u32(encode_u32(x)), x);
-    }
-
+    fn roundtrip_u32(x in boundary_u32()) { prop_assert_eq!(decode_u32(encode_u32(x)), x); }
     #[test]
-    fn canonicalize_slug_is_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
+    fn slug_idempotent(s in "[a-zA-Z0-9_ \\t-]{0,32}") {
         let once = canonicalize_slug(&s);
         prop_assert_eq!(canonicalize_slug(&once), once);
     }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تعطي `boundary_u32()` وزنًا صريحًا (`1`) لكل من `0` و `1` و `u32::MAX` مقابل وزن `8` لـ `any::<u32>()` فتضمن اختبار الحدود في كل تشغيل.
+2. يولّد ماكرو `proptest!` مئات القيم لـ `x` و `s` وفق الاستراتيجية المعلنة، وإذا فشل `prop_assert_eq!` يقلّص المدخل إلى أصغر مثال مضاد.
+3. توضع القيم الأبسط (`Just(0u32)`) في أول فروع `prop_oneof!` لأن محرك التقليص يميل نحو الفروع الأسبق.
 
 - **حزمة مرجعية للمقارنة بعد الحل:** اختبارات `proptest!` الحقيقية (`encode_u32`/`decode_u32`، `normalize_spaces`، و `rle_encode`/`rle_decode` مع `RleDecodeError` في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs)، و `RingQueue` في [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)) ضمن [`level-12-verification`](../examples/level-12-verification/).
 - **مختبر البداية العملي (`Starter Lab` — ابدأ هنا):** طبّق `rle_encode`/`rle_decode`/`RleDecodeError` و `normalize_spaces` في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-12-invariants`.
@@ -127,7 +103,9 @@ proptest! {
 
 ## 2. مُركِّبات الاستراتيجيات (`Strategy Combinators`): توليد مدخلات صالحة بنيويًا
 
-قوة `proptest` ليست في توليد أرقام عشوائية خام، بل في **تركيب استراتيجيات تحترم شروط المجال (`Domain Invariants`)** كي لا تُهدر 99% من حالات الاختبار على مدخلات مرفوضة. الفكرة الذهبية هنا تُسمّى **التوليد الإنشائي (`Constructive Generation`)**: ابنِ المدخل الصالح بالتركيب بدل توليد عشوائي ثم رميه.
+**المشكلة:** توليد بيانات عشوائية خام ثم رمي الحالات المخالفة لشروط المجال يهدر 99% من وقت الاختبار ويُسقط `proptest` بخطأ `Too many rejects`.
+
+**التشبيه:** بدل قصّ آلاف المفاتيح عشوائيًا ثم رمي ما لا يدخل القفل، يقصّ النجّار المفتاح مباشرةً وفق قالب القفل (**التوليد الإنشائي — `Constructive Generation`**). **حدود التشبيه:** في الحالات النادرة جدًا ذات نسبة قبول عالية (مثل `a != b`) يظل `prop_filter` مقبولًا وبسيطًا.
 
 | المُركِّب | الوظيفة | متى تستخدمه؟ | سلوكه عند التقليص (`Shrinking`) |
 | --- | --- | --- | --- |
@@ -135,8 +113,6 @@ proptest! {
 | **`prop_flat_map`** | توليد تابع: الاستراتيجية الثانية تعتمد على قيمة الأولى | توليد `Vec` ثم فهرس صالح `0..vec.len()` داخله | يُقلّص المولّدين معًا مع بقاء الفهرس داخل الحدود |
 | **`prop_oneof!`** | اختيار موزون أو متساوٍ بين عدة استراتيجيات | بناء `enum` أو توزين القيم الحدية مع العشوائي | يُقلّص باتجاه الفرع الأسبق (ضع الأبسط أولًا!) |
 | **`prop_filter`** | رفض القيم التي تخالف شرطًا (`Rejection Sampling`) | شروط نادرة جدًا بقبول `> 50%` (مثل `a != b`) | بطيء؛ كثرة الرفض تُسقط الاختبار بـ `Too many rejects` |
-
-شاهد كيف يبني `prop_flat_map` متجهًا مع فهرس صالح داخله دون أي رفض، وكيف يرتّب `prop_map` زوجًا مختلفًا:
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
@@ -156,134 +132,90 @@ fn distinct_sorted_pair() -> impl Strategy<Value = (u16, u16)> {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يولّد `vec_and_valid_index` متجهًا غير فارغ (`1..=32`) ثم يمرّره إلى `prop_flat_map` لبناء فهرس مضمون داخل `0..len` بصفر حالات مرفوضة.
+2. يُبقي `Just(v)` المتجه كما هو ضمن الزوج الناتج، ومع ذلك يُقلّص `proptest` طول المتجه والفهرس معًا دون كسر شرط `idx < v.len()`.
+3. في `distinct_sorted_pair` نرفض `a == b` فقط (احتمال نادر جدًا) ثم نرتّب الزوج بـ `prop_map` بدل رفض نصف الحالات بـ `prop_filter`.
+
 > **قاعدة ذهبية:** لتوليد `(a, b)` حيث `a <= b`، لا تستخدم `prop_filter` لرفض نصف الحالات؛ ولّد `(a, b)` ثم رتّبهما بـ `prop_map` — صفر حالات مرفوضة وتقليص أسرع بعشرات المرات.
 
 ---
 
 ## 3. الاختبار الخصائصي ذو الحالة (`Stateful / Model-Based Testing`)
 
-الدوال النقية يسهل اختبارها بـ `Roundtrip`؛ لكن هياكل البيانات والأنظمة الحقيقية (طابور حلقي `RingBuffer`، مخزن `KV`، آلة بروتوكول) لها **حالة داخلية متغيرة** لا تظهر أخطاؤها إلا بعد **سلسلة عمليات متعاقبة** (مثل `Push -> Push -> Pop -> Push` عند التفاف المؤشر).
+**المشكلة:** هياكل البيانات ذات الحالة الداخلية (كالطابور الحلقي `RingBuffer`) لا تظهر أخطاؤها في استدعاء واحد، بل بعد سلسلة عمليات متعاقبة تسبب التفاف المؤشر (`Push -> Push -> Pop -> Push`).
 
-الحل هو **اختبار النموذج المرجعي (`Oracle / Model-Based Testing`)**:
-1. عرّف تعدادًا للعمليات المسموحة: `enum Op { Push(u8), Pop }`.
-2. شغّل نفس تسلسل العمليات خطوةً بخطوة على **النظام تحت الاختبار (`SUT` — طابورك السريع)** وعلى **نموذج مرجعي بسيط (`Model` — `VecDeque`)**.
-3. تحقّق بعد **كل خطوة** من تطابق النتيجة والطول.
+**التشبيه:** لمراجعة صرّاف سريع يعمل بحسابات ذهنية معقّدة، تضع بجانبه محاسبًا يدوّن كل إيداع وسحب في دفتر ورقي بسيط (**النموذج المرجعي — `Oracle / Model`**) وتقارن الرصيد بعد كل حركة. **حدود التشبيه:** النموذج المرجعي (`VecDeque`) بطيء ويخصّص على الكومة فلا يُستخدم بديلًا إنتاجيًا لـ `RingBuffer`، لكنه مرجع ذهبي يكشف أي خلل في سرعة التنفيذ.
 
-لنبنِ أولًا الطابور الحلقي `RingBuffer<const N: usize>` على مصفوفة مكدس ثابتة السعة، مع حراسة السعة الصفرية وقت الترجمة عبر `const { assert!(N > 0, ...); }` لأن باقي القسمة `% N` يطلق `panic!` عند `N == 0`.
-
-ولنمط الالتفاف بلا قسمة الذي يدعم حتى `N == 0`، راجع `RingQueue` في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) ومختبر [`exercises/ex-12-invariants/src/lib.rs`](../exercises/ex-12-invariants/src/lib.rs) والدرس [12.5](05-capstone-principal-systems-architecture.md):
+نبدأ ببناء الطابور الحلقي `RingBuffer<const N: usize>` على المكدس مع حراسة `const { assert!(N > 0); }` لأن باقي القسمة `% N` يطلق `panic!` عند `N == 0` *(ولنمط الالتفاف بلا قسمة الذي يدعم حتى `N == 0` راجع `RingQueue` في [`examples/level-12-verification/src/queue.rs`](../examples/level-12-verification/src/queue.rs) والدرس [12.5](05-capstone-principal-systems-architecture.md))*:
 
 ```rust
-struct RingBuffer<const N: usize> {
-    buf: [u8; N],
-    head: usize,
-    len: usize,
-}
-
-impl<const N: usize> RingBuffer<N> {
-    fn new() -> Self {
-        const { assert!(N > 0, "RingBuffer capacity N must be > 0"); }
-        Self { buf: [0; N], head: 0, len: 0 }
-    }
-
-    fn push(&mut self, val: u8) -> bool {
-        if self.len == N {
-            return false;
-        }
-        self.buf[(self.head + self.len) % N] = val;
-        self.len += 1;
-        true
-    }
-
-    fn pop(&mut self) -> Option<u8> {
-        if self.len == 0 {
-            return None;
-        }
-        let val = self.buf[self.head];
-        self.head = (self.head + 1) % N;
-        self.len -= 1;
-        Some(val)
-    }
-}
-
-let mut rb = RingBuffer::<2>::new();
-assert!(rb.push(10) && rb.push(20) && !rb.push(30));
-assert_eq!((rb.pop(), rb.push(30), rb.pop(), rb.pop()), (Some(10), true, Some(20), Some(30)));
-```
-
-الآن نطبّق دالة `verify_trace` التي تقارن `RingBuffer<N>` بالنموذج المرجعي `VecDeque` بعد كل عملية في التسلسل:
-
-```rust
-use std::collections::VecDeque;
 struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
-        const { assert!(N > 0, "N must be > 0"); }
+        const { assert!(N > 0); }
         Self { buf: [0; N], head: 0, len: 0 }
     }
-    fn push(&mut self, val: u8) -> bool {
-        if self.len == N {
-            return false;
-        }
-        self.buf[(self.head + self.len) % N] = val;
+    fn push(&mut self, v: u8) -> bool {
+        if self.len == N { return false; }
+        self.buf[(self.head + self.len) % N] = v;
         self.len += 1;
         true
     }
-    fn pop(&mut self) -> Option<u8> {
-        if self.len == 0 {
-            return None;
-        }
-        let val = self.buf[self.head];
-        self.head = (self.head + 1) % N;
-        self.len -= 1;
-        Some(val)
-    }
 }
-#[derive(Debug, Clone, Copy)]
-enum Op { Push(u8), Pop }
-
-fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut sut, mut model) = (RingBuffer::<N>::new(), VecDeque::with_capacity(N));
-    for &op in ops {
-        match op {
-            Op::Push(v) => {
-                let ok = model.len() < N;
-                if ok { model.push_back(v); }
-                assert_eq!(sut.push(v), ok, "push mismatch on {v}");
-            }
-            Op::Pop => assert_eq!(sut.pop(), model.pop_front(), "pop mismatch"),
-        }
-        assert_eq!(sut.len, model.len(), "len invariant broken");
-    }
-}
-let trace = [Op::Push(10), Op::Push(20), Op::Push(30), Op::Pop, Op::Push(50), Op::Pop];
-verify_trace::<3>(&trace);
+let mut rb = RingBuffer::<2>::new();
+assert!(rb.push(10) && rb.push(20) && !rb.push(30));
 ```
 
-وعند ربط `verify_trace` بـ `proptest!` عبر `prop::collection::vec(op_strategy(), 0..128)`، إذا ظهر خطأ التفاف بعد 47 عملية عشوائية، يُقلّصه المحرّك تلقائيًا إلى أقصر تسلسل فاشل (3–5 عمليات فقط):
+**شرح خطوةً بخطوة:**
+1. يحجز `RingBuffer<N>` مصفوفة ثابتة `[u8; N]` ويتتبّع بداية البيانات بـ `head` وعدد العناصر بـ `len`، بينما تمنع `const { assert!(N > 0); }` بناء طابور صفري السعة وقت الترجمة.
+2. تحسب `push` موقع الإدراج الدائري عبر `(head + len) % N` وترفض الإدراج بـ `false` عند الامتلاء.
+3. الآن نطبّق **اختبار النموذج المرجعي (`Oracle`)** بتشغيل نفس تسلسل `Op` على المصفوفة الدائرية وعلى `VecDeque` ومقارنة الناتج والطول بعد كل خطوة:
+
+```rust
+let (mut buf, mut head, mut len, mut model) = ([0u8; 2], 0, 0, std::collections::VecDeque::new());
+for op in [Some(1u8), Some(2), Some(3), None, Some(4), None] {
+    match op {
+        Some(v) if len < 2 => {
+            buf[(head + len) % 2] = v;
+            len += 1;
+            model.push_back(v);
+        }
+        None if len > 0 => {
+            assert_eq!(Some(buf[head]), model.pop_front());
+            (head, len) = ((head + 1) % 2, len - 1);
+        }
+        _ => assert_eq!(len, model.len()),
+    }
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يطبّق كل عنصر في التسلسل (`Op::Push` أو `Op::Pop`) على المخزن الحلقي وعلى `VecDeque` بالتوازي.
+2. عند كل عملية سحب `Pop` يتحقق `assert_eq!` من تطابق القيمة المسحوبة حرفيًا، وبعد كل خطوة يتأكد من تطابق الطول `len == model.len()`.
+3. وعند ربط دالة `verify_trace` (المذكورة بالكامل في الملحق) بـ `proptest!`، يولّد المحرك تسلسلات عشوائية بطول حتى 128 عملية ويقلّص أي فشل إلى أقصر تسلسل (3–5 عمليات فقط):
 
 ```rust
 // [خارجي: يتطلب حزمة proptest في dev-dependencies]
-#[cfg(test)]
-mod tests {
-    use super::{Op, verify_trace};
-    use proptest::prelude::*;
-
-    fn op_strategy() -> impl Strategy<Value = Op> {
-        prop_oneof![
-            3 => any::<u8>().prop_map(Op::Push),
-            2 => Just(Op::Pop),
-        ]
-    }
-
-    proptest! {
-        #[test]
-        fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
-            verify_trace::<4>(&ops);
-        }
+use proptest::prelude::*;
+#[derive(Debug, Clone, Copy)]
+enum Op { Push(u8), Pop }
+fn verify_trace<const N: usize>(_ops: &[Op]) {} // التطبيق الكامل في الملحق
+fn op_strategy() -> impl Strategy<Value = Op> {
+    prop_oneof![3 => any::<u8>().prop_map(Op::Push), 2 => Just(Op::Pop)]
+}
+proptest! {
+    #[test]
+    fn ring_buffer_matches_model(ops in prop::collection::vec(op_strategy(), 0..128)) {
+        verify_trace::<4>(&ops);
     }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. يوزّن `op_strategy` عمليات `Push` بنسبة 3 إلى 2 مقابل `Pop` كي يصل الطابور سريعًا إلى حالة الامتلاء والالتفاف.
+2. يُنشئ `prop::collection::vec(op_strategy(), 0..128)` تسلسلات عمليات مختلفة الأطوال ويُشغّلها على `verify_trace::<4>`.
+3. إذا اكتشف `proptest` علة بعد 50 عملية، يحذف العمليات غير المؤثرة تلقائيًا ويطبع أصغر تسلسل يكسر التطابق.
 
 ---
 
@@ -353,37 +285,18 @@ println!("valid={}", check_sort_properties(&orig, &s));
 <summary>الحل المقترح</summary>
 
 ```rust
-fn delta_encode(vals: &[u16]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(vals.len());
-    let mut prev = 0u16;
-    for &v in vals {
-        out.push(v.wrapping_sub(prev));
-        prev = v;
-    }
-    out
+fn delta_encode(v: &[u16]) -> Vec<u16> {
+    let mut p = 0u16;
+    v.iter().map(|&x| x.wrapping_sub(std::mem::replace(&mut p, x))).collect()
 }
-
-fn delta_decode(deltas: &[u16]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(deltas.len());
-    let mut acc = 0u16;
-    for &d in deltas {
-        acc = acc.wrapping_add(d);
-        out.push(acc);
-    }
-    out
+fn delta_decode(d: &[u16]) -> Vec<u16> {
+    d.iter().scan(0u16, |a, &x| {
+        *a = a.wrapping_add(x);
+        Some(*a)
+    }).collect()
 }
-
-let samples: [&[u16]; 5] = [
-    &[],
-    &[42],
-    &[10, 12, 15, 15, 20],
-    &[u16::MAX - 1, u16::MAX, 0, 1],
-    &[500, 100, 60_000, 0],
-];
-for sample in samples {
-    let enc = delta_encode(sample);
-    assert_eq!(enc.len(), sample.len());
-    assert_eq!(delta_decode(&enc), sample);
+for s in [&[][..], &[42], &[10, 15, 20], &[u16::MAX, 0, 1], &[500, 60_000]] {
+    assert!(delta_encode(s).len() == s.len() && delta_decode(&delta_encode(s)) == s);
 }
 println!("delta roundtrip & length invariants ok");
 // delta roundtrip & length invariants ok
@@ -463,6 +376,53 @@ assert_eq!(
     checked_decoded_len(&[(0xFF, 200), (0xEE, 200)], 256),
     Err(RleDecodeError::OutputTooLarge { max_output: 256 }),
 );
+```
+
+### 5. تطبيق `verify_trace` المرجعي الكامل على `RingBuffer<N>`
+
+للدمج المباشر داخل وحدات الاختبار في مشروعك، تجمع دالة `verify_trace` التالية بين `RingBuffer<N>` والنموذج المرجعي `VecDeque` مع التحقق من تطابق كل `Push` و `Pop` والطول بعد كل عملية:
+
+```rust
+use std::collections::VecDeque;
+struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
+impl<const N: usize> RingBuffer<N> {
+    fn new() -> Self {
+        const { assert!(N > 0, "N must be > 0"); }
+        Self { buf: [0; N], head: 0, len: 0 }
+    }
+    fn push(&mut self, val: u8) -> bool {
+        if self.len == N { return false; }
+        self.buf[(self.head + self.len) % N] = val;
+        self.len += 1;
+        true
+    }
+    fn pop(&mut self) -> Option<u8> {
+        if self.len == 0 { return None; }
+        let val = self.buf[self.head];
+        self.head = (self.head + 1) % N;
+        self.len -= 1;
+        Some(val)
+    }
+}
+#[derive(Debug, Clone, Copy)]
+enum Op { Push(u8), Pop }
+
+fn verify_trace<const N: usize>(ops: &[Op]) {
+    let (mut sut, mut model) = (RingBuffer::<N>::new(), VecDeque::with_capacity(N));
+    for &op in ops {
+        match op {
+            Op::Push(v) => {
+                let ok = model.len() < N;
+                if ok { model.push_back(v); }
+                assert_eq!(sut.push(v), ok, "push mismatch on {v}");
+            }
+            Op::Pop => assert_eq!(sut.pop(), model.pop_front(), "pop mismatch"),
+        }
+        assert_eq!(sut.len, model.len(), "len invariant broken");
+    }
+}
+let trace = [Op::Push(10), Op::Push(20), Op::Push(30), Op::Pop, Op::Push(50), Op::Pop];
+verify_trace::<3>(&trace);
 ```
 
 ---

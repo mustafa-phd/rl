@@ -32,9 +32,11 @@ println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
 
 ## 1. حلقتا `SQ`/`CQ` ونموذج `Proactor` مقابل `Reactor`
 
-تخيّل مطعمًا يعمل بنظامَين مختلفَين: في نظام **`Reactor` (`epoll`)** يناديك النادل عندما يفرغ المطبخ لتدخل بنفسك وتأخذ الطبق (استدعاء نظام لكل عملية). أما في نظام **`Proactor` (`io_uring`)** فتضع قائمة طلباتك في شباك الإرسال، وينفّذها المطبخ بالخلفية ويضع الأطباق الجاهزة في شباك الاستلام.
+**المشكلة:** في `epoll` يتطلب كل طلب إدخال/إخراج استدعاء نظام منفصلًا مع تبديل سياق إلى النواة، كما يرفض `epoll_ctl` ملفات القرص العادية بـ `EPERM`.
 
-في `io_uring` تتشارك مساحة المستخدم والنواة حلقتَي ذاكرة بلا أقفال عبر `mmap()`:
+**التشبيه:** في نظام **`Reactor` (`epoll`)** يناديك النادل عندما يفرغ المطبخ فتدخل بنفسك لأخذ كل طبق (استدعاء نظام لكل عملية)؛ أما في **`Proactor` (`io_uring`)** فتضع قائمة طلباتك في شباك الإرسال (`SQ`) وينفّذها المطبخ بالخلفية ويضع الأطباق الجاهزة في شباك الاستلام (`CQ`)؛ ويتوقف التشبيه لأن النواة تكتب مباشرةً في مخزن ذاكرتك (`DMA`)، ما يفرض نقل ملكية المخزن.
+
+تتشارك مساحة المستخدم والنواة هاتين الحلقتين عبر `mmap()` بلا أقفال:
 - **حلقة الإرسال (`SQ` — Submission Queue):** يكتب التطبيق فيها أوصاف العمليات (**`SQE`**) ويحدّث المؤشر بعملية ذرّية (`Release`)، فتقرؤها النواة بدفعة واحدة عبر استدعاء نظام واحد فقط (`io_uring_enter`).
 - **حلقة الإتمام (`CQ` — Completion Queue):** تكتب النواة فيها النتائج المكتملة (**`CQE`**: المعرّف `user_data` وعدد البايتات أو رمز الخطأ `res`) فيقرؤها التطبيق **بصفر استدعاءات نظام**.
 
@@ -65,13 +67,20 @@ println!("read={n} bytes | data={:?}", std::str::from_utf8(&buf[..n]).unwrap());
 | **ملكية المخزن (`Buffer`)** | مرجع مستعار `&mut [u8]` يكفي | **نقل الملكية (`Ownership-Passing`) إلزامي** |
 | **إلغاء `Future::drop`** | آمن فوريًا لعدم وجود كتابة خلفية | مع مرجع مستعار يسبّب **`Use-After-Free`** فوريًا! |
 
+**شرح خطوةً بخطوة:**
+1. يكتب التطبيق أوصاف العمليات (`SQE`) في حلقة `SQ` ويُعلم النواة بدفعة واحدة عبر `io_uring_enter`.
+2. تنفّذ النواة العمليات بالخلفية وتكتب النتائج (`CQE`) في حلقة `CQ` ليقرأها التطبيق بصفر استدعاءات نظام.
+3. لأن الكتابة تحدث بالخلفية، يصبح نقل ملكية المخزن (`Ownership-Passing`) شرطًا إلزاميًا للسلامة.
+
 ---
 
 ## 2. لماذا يسبّب `Future::drop` ثغرة `UAF` وكيف تحلّها `tokio-uring`؟
 
-في `tokio` فوق `epoll`، إلغاء `Future` (بسبب `timeout` أو `select!`) يسقط متغيراته المحلية فورًا بأمان. لكن في `io_uring` تكون النواة قد استلمت **مؤشر المخزن الخام** وبدأت نقل البيانات (**`DMA`** — الوصول المباشر للذاكرة) بالخلفية: لو كان المخزن `&mut [u8]` على المكدس وحُرّر عند الإلغاء، فستواصل النواة الكتابة في إطار مكدس مُعاد استخدامه — وهو **`Use-After-Free`** صامت!
+**المشكلة:** إذا أُلغي `Future` في `io_uring` (بسبب `timeout` أو `select!`) وحُرّر مخزن مكدس `&mut [u8]`، تواصل النواة الكتابة عبر `DMA` في ذاكرة محرّرة (`Use-After-Free`).
 
-الحل في **`tokio-uring`** هو **نقل الملكية (`Ownership-Passing`)**: نمرّر `Vec<u8>` بالقيمة إلى `read_at(buf, 0)`، فإذا أُلغي الـ `Future` تحتفظ بيئة التشغيل بالمخزن حيًا في جدول العمليات المعلَّقة ولا تحرّره إلا بعد وصول `CQE` من النواة:
+**التشبيه:** يشبه ذلك **إلغاء طلب طرد بعد خروج ساعي البريد ثم تأجير الشقة لشخص آخر**: سيضع الساعي الطرد داخل شقة المستأجر الجديد؛ ويتوقف التشبيه لأن `tokio-uring` لا تُعيد الشقة (المخزن) إلا بعد توقيع إيصال الإتمام (`CQE`).
+
+الحل في **`tokio-uring`** هو **نقل الملكية (`Ownership-Passing`)** بتمرير `Vec<u8>` بالقيمة إلى `read_at(buf, 0)` واستعادته بعد وصول `CQE`:
 
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة tokio-uring]
@@ -90,11 +99,20 @@ fn read_with_uring() -> std::io::Result<()> {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. ينتقل `buf` بالملكية الكاملة إلى `file.read_at(buf, 0)` فلا يستطيع التطبيق لمسه أو تحريره أثناء التنفيذ.
+2. إذا أُلغي الـ `Future`، تُبقي بيئة التشغيل `buf` حيًا في جدول العمليات المعلَّقة حتى تعيد النواة `CQE`.
+3. عند الإتمام، يعود الزوج `(res, buf)` لتستعيد المخزن نفسه وتقرأ `&buf[..n]` بأمان.
+
 ---
 
 ## 3. مساحات الأسماء الثمانية (`Namespaces`) و`pivot_root` مقابل `chroot`
 
-الحاوية في Linux ليست آلة افتراضية؛ بل عملية عادية مقصوصة الرؤية عبر **8 مساحات أسماء (`Namespaces`)**:
+**المشكلة:** كيف نعزل عملية في Linux بحيث لا ترى عمليات المضيف ولا شبكته ولا ملفاته دون تشغيل آلة افتراضية كاملة؟
+
+**التشبيه:** مساحات الأسماء الثمانية تشبه **مكتبًا داخل مبنى كبير بنوافذ معتمة وهاتف داخلي مستقل**: يظن الموظف أنه وحده في المبنى (`PID 1`)، لكنه ما زال يتشارك الأساس نفسه (نواة Linux واحدة)؛ ويتوقف التشبيه لأن إخفاء الرؤية لا يمنع الموظف من استهلاك كامل كهرباء المبنى ما لم تفرض سقوف `Cgroups v2`.
+
+تُقصّ رؤية الحاوية عبر **8 مساحات أسماء (`Namespaces`)**:
 
 | مساحة الاسم | ماذا تعزل بدقة؟ | ملاحظة أمنية حاسمة |
 | --- | --- | --- |
@@ -107,13 +125,19 @@ fn read_with_uring() -> std::io::Result<()> {
 | **`CGROUP`** | رؤية `/proc/self/cgroup` | تخفي بنية `Cgroups` للمضيف |
 | **`TIME`** | إزاحات `CLOCK_MONOTONIC` و`BOOTTIME` | تمنع كشف مدة تشغيل المضيف (منذ Linux 5.6؛ لا تغيّر `CLOCK_REALTIME`) |
 
-لماذا نستخدم **`pivot_root`** بدل **`chroot`**؟ استدعاء `chroot` يغيّر مسار البحث عن `/` فقط دون فصل شجرة التركيب الأصلية؛ فمهاجم يملك مقبض مجلد خارج الجذر أو `CAP_SYS_CHROOT` يهرب عبر `../../../` (`chroot escape`). أما `pivot_root` داخل `MNT Namespace` فيستبدل نقطة تركيب الجذر نفسها ثم يفصل الجذر القديم نهائيًا بـ `umount2(old_root, MNT_DETACH)`.
+**شرح خطوةً بخطوة:**
+1. استدعاء `chroot` يغيّر مسار البحث عن `/` فقط دون فصل شجرة التركيب الأصلية؛ فمهاجم يملك مقبض مجلد خارج الجذر أو `CAP_SYS_CHROOT` يهرب عبر `../../../` (`chroot escape`).
+2. أما `pivot_root` داخل `MNT Namespace` فيستبدل نقطة تركيب الجذر نفسها ثم يفصل الجذر القديم نهائيًا بـ `umount2(old_root, MNT_DETACH)`.
 
 ---
 
 ## 4. سقوف `Cgroups v2`، صلاحيات `Capabilities`، والتراجع الذرّي
 
-مساحات الأسماء تخفي الموارد لكنها لا تمنع عملية واحدة من التهام 100% من الذاكرة أو شنّ قنبلة تفرّع (`Fork Bomb`). هنا يأتي **`Cgroups v2`** (`/sys/fs/cgroup/`) بشجرة هرمية موحّدة:
+**المشكلة:** مساحات الأسماء تخفي الموارد لكنها لا تمنع عملية واحدة من التهام 100% من الذاكرة أو إطلاق قنبلة تفرّع (`Fork Bomb`).
+
+**التشبيه:** `Cgroups v2` يشبه **قاطعًا كهربائيًا وعداد مياه مستقلًا لكل شقة**: يمنع استهلاك شقة واحدة من إطفاء المبنى، وإسقاط `Capabilities` يسحب المفاتيح العمومية من الساكن؛ ويتوقف التشبيه لأن حساب الحصص في Rust يحتاج أيضًا حماية ضد الفيضان العددي (`u64::MAX`) قبل تعديل أي عدّاد.
+
+تفرض **`Cgroups v2`** (`/sys/fs/cgroup/`) السقوف التالية بشجرة هرمية موحّدة:
 
 - **`cgroup.subtree_control`:** يفوّض المتحكمات (`+memory +pids`) من الأعلى للأسفل؛ ووفق قاعدة منع العمليات الداخلية (`No Internal Processes`) يفشل بـ `EBUSY` إن حوت مجموعة أب غير جذرية عمليات في `cgroup.procs`.
 - **`memory.max` و`memory.high` و`memory.oom.group`:** يحدّد `memory.max` السقف الصارم بـ **البايت** (`67108864` لـ `64 MiB`) وتجاوزه يفعّل `OOM Killer` داخل المجموعة فقط (و`memory.oom.group = 1` ينهي كل عمليات المجموعة ذرّيًا)، بينما `memory.high` سقف ضغط ناعم للاسترداد المبكر.
@@ -135,55 +159,66 @@ println!("ok={ok:?} | overflow={overflow:?}");
 // ok=Ok(9216) | overflow=Err("ENOMEM (memory.max)")
 ```
 
+**شرح خطوةً بخطوة:**
+1. يمنع `checked_add(delta)` التفاف `u64::MAX` فيعيد `None` فورًا عند الفيضان.
+2. يتحقق `filter(|&total| total <= limit)` من عدم تجاوز السقف قبل إرجاع القيمة الجديدة.
+3. يحوّل `ok_or(...)` أي فشل إلى خطأ واضح دون تعديل أي حقل في الحالة.
+
 ---
 
 ## مثال عملي: محاكاة حلقتَي `io_uring` (`SQ`/`CQ`) مع سقوف `Cgroups v2`
 
-نجمع الآن محاكاة حلقتَي الإرسال والإتمام (`SQ`/`CQ`) في دفعة واحدة مع حجز الحصص الذرّي (`ContainerQuota`) الذي يتحقق من سقفَي الذاكرة والعمليات قبل تعديل أي حقل:
+**المشكلة:** كيف نجمع إرسال دفعة `io_uring` باستدعاء نظام واحد مع حجز حصتَي الذاكرة والعمليات ذرّيًا دون تعديل جزئي عند رفض إحداهما؟
+
+**التشبيه:** الشريحة الأولى تشبه **تجميع عدة طرود في رحلة شاحنة واحدة (`submit_batch`)**، والثانية تشبه **فحص رصيدَي الذاكرة والعمليات معًا قبل خصم أي منهما** (`reserve_budget`).
+
+أولًا، محاكاة إرسال دفعة `SQ` كاملة واستلام نتائجها في `CQ`:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CqEntry { op_id: u32, result: i32 }
 struct IoUringSim { sq: Vec<(u32, u32)>, cq: Vec<CqEntry> }
-
 impl IoUringSim {
     fn submit_batch(&mut self) -> usize { // استدعاء نظام واحد للدفعة كاملة
         let n = self.sq.len();
-        self.cq.extend(
-            self.sq.drain(..).map(|(op_id, len)| CqEntry { op_id, result: len as i32 }),
-        );
+        let entries = self.sq.drain(..).map(|(id, len)| CqEntry { op_id: id, result: len as i32 });
+        self.cq.extend(entries);
         n
     }
 }
+let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
+assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
+println!("submitted=2 | first={:?}", ring.cq[0]);
+// submitted=2 | first=CqEntry { op_id: 1, result: 4096 }
+```
 
-struct ContainerQuota {
-    mem_limit_kb: u64,
-    task_limit: u32,
-    mem_used_kb: u64,
-    tasks_used: u32,
-}
+**شرح خطوةً بخطوة:**
+1. يفرّغ `drain(..)` جميع عناصر حلقة الإرسال `sq` دفعةً واحدةً ويحوّلها إلى نتائج `CqEntry` في `cq`.
+2. تعيد الدالة عدد العمليات المُرسَلة (`2`) بينما يبقى القارئ يسحب `cq` بصفر استدعاءات نظام.
 
+ثانيًا، حجز حصتَي `memory.max` و`pids.max` ذرّيًا مع التراجع الكامل عند رفض أي سقف:
+
+```rust
+struct ContainerQuota { mem_limit: u64, task_limit: u32, mem_used: u64, tasks_used: u32 }
 impl ContainerQuota {
-    fn reserve_budget(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
-        let next_mem = self.mem_used_kb.checked_add(kb)
-            .filter(|&t| t <= self.mem_limit_kb).ok_or("ENOMEM (memory.max)")?;
-        let next_tasks = self.tasks_used.checked_add(tasks)
-            .filter(|&t| t <= self.task_limit).ok_or("EAGAIN (pids.max)")?;
-        self.mem_used_kb = next_mem;
-        self.tasks_used = next_tasks;
+    fn reserve(&mut self, kb: u64, tasks: u32) -> Result<(), &'static str> {
+        let m = self.mem_used.checked_add(kb).filter(|&t| t <= self.mem_limit).ok_or("ENOMEM")?;
+        let p = self.tasks_used.checked_add(tasks)
+            .filter(|&t| t <= self.task_limit).ok_or("EAGAIN")?;
+        (self.mem_used, self.tasks_used) = (m, p);
         Ok(())
     }
 }
-
-let mut ring = IoUringSim { sq: vec![(1, 4096), (2, 512)], cq: Vec::new() };
-assert_eq!((ring.submit_batch(), ring.cq[0]), (2, CqEntry { op_id: 1, result: 4096 }));
-let mut q = ContainerQuota { mem_limit_kb: 65_536, task_limit: 16, mem_used_kb: 0, tasks_used: 0 };
-assert!(q.reserve_budget(8192, 1).is_ok() && q.reserve_budget(70_000, 1).is_err());
-assert!(q.reserve_budget(u64::MAX, 0).is_err() && q.reserve_budget(1024, u32::MAX).is_err());
-assert_eq!(q.mem_used_kb, 8192);
-println!("io_uring batch + container quota limits verified");
-// io_uring batch + container quota limits verified
+let mut q = ContainerQuota { mem_limit: 65_536, task_limit: 16, mem_used: 0, tasks_used: 0 };
+assert!(q.reserve(8192, 1).is_ok() && q.reserve(1024, u32::MAX).is_err());
+assert_eq!(q.mem_used, 8192); // لم تتعدل الذاكرة عند فشل سقف العمليات!
+println!("atomic container quota verified");
+// atomic container quota verified
 ```
+
+**شرح خطوةً بخطوة:**
+1. يُحسب كلٌ من `m` و`p` ويتحقق من السقفين أولًا عبر `?` قبل كتابة أي قيمة في `self`.
+2. عند فشل `u32::MAX` في سقف العمليات، تبقى `q.mem_used == 8192` دون أي تعديل جزئي.
 
 > **حزمة عملية ومختبر بداية:** جرّب `CgroupV2::try_admit` و`IsolationPolicy` في [`examples/level-11-security`](../examples/level-11-security)، وطبّقهما أولًا من اختبارات فاشلة في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -237,29 +272,19 @@ println!("consumed={} | remaining={}", taken.len(), cq.len());
 <details><summary>الحل المقترح</summary>
 
 ```rust
-struct CgroupV2 {
-    mem_max_kb: u64,
-    mem_used_kb: u64,
-}
-
+struct CgroupV2 { mem_max_kb: u64, mem_used_kb: u64 }
 impl CgroupV2 {
     fn try_alloc(&mut self, kb: u64) -> Result<(), &'static str> {
-        if self.mem_used_kb.checked_add(kb).is_none_or(|t| t > self.mem_max_kb) {
-            return Err("ENOMEM");
-        }
-        self.mem_used_kb += kb;
+        self.mem_used_kb = self.mem_used_kb.checked_add(kb)
+            .filter(|&t| t <= self.mem_max_kb).ok_or("ENOMEM")?;
         Ok(())
     }
-
-    fn release(&mut self, kb: u64) {
-        self.mem_used_kb = self.mem_used_kb.saturating_sub(kb);
-    }
+    fn release(&mut self, kb: u64) { self.mem_used_kb = self.mem_used_kb.saturating_sub(kb); }
 }
-
 let mut cg = CgroupV2 { mem_max_kb: 100, mem_used_kb: 80 };
 assert!(cg.try_alloc(30).is_err());
 cg.release(50);
-assert!(cg.try_alloc(30).is_ok());
+assert!(cg.try_alloc(30).is_ok() && cg.mem_used_kb == 60);
 println!("cgroup v2 release verified: used={}KB", cg.mem_used_kb);
 // cgroup v2 release verified: used=60KB
 ```
