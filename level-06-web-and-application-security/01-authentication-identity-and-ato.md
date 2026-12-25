@@ -124,13 +124,38 @@ println!("constant-time tag check => ok={} bad={}", ct_eq_tag(good, good), ct_eq
 
 تبدأ السلامة قبل أول طلب مصادقة؛ لو قَبِل باني الجلسة أو مدقّق كلمة المرور سلسلة خامًا دون فحص (`fn new(s: &str) -> Self`)، فإن متغيّر بيئة مفقودًا (`""`) أو ملف تعريف ارتباط فارغًا (`"   "`) سيُنشئ كائنًا حيًّا يعمل بصمت ويسمح بقبول أسرار فارغة.
 
-لذلك نُغلّف معرّف الجلسة والسرّ المتوقَّع داخل نوعَين جديدَين بحقل خاص وبانٍ قابل للفشل يرفض القيم الفارغة أو المكوَّنة من مسافات فقط (`trim().is_empty()`)، ويحجب القيمة في `Debug` (مع `SecretString` و`ZeroizeOnDrop` في الإنتاج داخل `src/auth/session.rs`).
+لذلك نبدأ بتغليف معرّف الجلسة داخل نوع جديد **`SessionToken`** بحقل خاص وبانٍ قابل للفشل يرفض القيم الفارغة أو المكوَّنة من مسافات فقط (`trim().is_empty()`)، ويحجب القيمة دائمًا في `Debug` (مع `SecretString` و`ZeroizeOnDrop` في الإنتاج داخل `src/auth/session.rs`):
 
-ثم نضع مستويات الثقة الثلاثة (`GuestTier`، `PrimaryTier`، `StepUpTier`) داخل وحدة مغلقة `mod step_up` مع سمة `sealed::Sealed` خاصة و`PhantomData<fn() -> Tier>` فلا يمكن لأي شيفرة خارجية تزوير مستوى ثقة أو تمرير معرّف فارغ:
+```rust
+use std::fmt;
+
+struct SessionToken(String);
+
+impl SessionToken {
+    fn new(raw: &str) -> Result<Self, &'static str> {
+        if raw.trim().is_empty() { return Err("empty session id"); }
+        Ok(Self(raw.to_string()))
+    }
+    fn as_str(&self) -> &str { &self.0 }
+}
+
+impl fmt::Debug for SessionToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+assert!(SessionToken::new("").is_err() && SessionToken::new("   ").is_err());
+let tok = SessionToken::new("sess-42").unwrap();
+assert_eq!(format!("{tok:?}"), "[REDACTED]");
+println!("session token ready: {}", tok.as_str());
+// session token ready: sess-42
+```
+
+بعد تحصين المعرّف نفسه، نختم مستويات الثقة الثلاثة (`GuestTier`، `PrimaryTier`، `StepUpTier`) داخل وحدة مغلقة `mod step_up` بسمة `sealed::Sealed` خاصة و`PhantomData<fn() -> Tier>` وحجم صفري (`0` بايت)، فلا تستطيع أي شيفرة خارجية تزوير مستوى ثقة أو تمرير معرّف فارغ:
 
 ```rust
 mod step_up {
-    use std::fmt;
     use std::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait TrustTier: sealed::Sealed {}
@@ -145,41 +170,28 @@ mod step_up {
     impl TrustTier for PrimaryTier {}
     impl TrustTier for StepUpTier {}
 
-    pub struct SessionToken(String);
-    impl SessionToken {
-        pub fn new(raw: &str) -> Result<Self, &'static str> {
-            if raw.trim().is_empty() { return Err("empty session id"); }
-            Ok(Self(raw.to_string()))
-        }
-        pub fn as_str(&self) -> &str { &self.0 }
-    }
-    impl fmt::Debug for SessionToken {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("[REDACTED]") }
-    }
-
     pub struct ElevatedSession<Tier: TrustTier> {
-        token: SessionToken,
+        token: String,
         _tier: PhantomData<fn() -> Tier>,
     }
     impl ElevatedSession<GuestTier> {
         pub fn start(tok: &str) -> Result<Self, &'static str> {
-            Ok(Self { token: SessionToken::new(tok)?, _tier: PhantomData })
+            if tok.trim().is_empty() { return Err("empty session id"); }
+            Ok(Self { token: tok.into(), _tier: PhantomData })
         }
     }
     impl<Tier: TrustTier> ElevatedSession<Tier> {
-        pub fn token(&self) -> &str { self.token.as_str() }
+        pub fn token(&self) -> &str { &self.token }
     }
 }
 
-assert!(step_up::ElevatedSession::start("").is_err());
-assert!(step_up::ElevatedSession::start("   ").is_err());
 let guest = step_up::ElevatedSession::start("sess-42").unwrap();
 assert_eq!(
     (size_of::<step_up::GuestTier>(), size_of::<step_up::PrimaryTier>(), size_of::<step_up::StepUpTier>()),
     (0, 0, 0),
 );
-println!("non-empty guest session ready: {}", guest.token());
-// non-empty guest session ready: sess-42
+println!("sealed guest tier ready: {}", guest.token());
+// sealed guest tier ready: sess-42
 ```
 
 ### 3) الترقية باستهلاك `self` بالقيمة والتدوير المزدوج ضد تثبيت الجلسة (`OWASP ASVS V3.2.1`)
@@ -190,14 +202,32 @@ println!("non-empty guest session ready: {}", guest.token());
 
 لذلك ينصّ معيار **`OWASP ASVS V3.2.1`** على قاعدة صارمة: **تدوير معرّف الجلسة عند كل انتقال امتياز دون استثناء** — أي في `verify_password` **و** في `verify_mfa` على حدٍّ سواء — مع استهلاك الجلسة الأضعف بالقيمة (`self`) حتى يستحيل إعادة استخدامها.
 
-في الإنتاج (`src/auth/session.rs`) تستدعي الدالتان دالة مشتركة `rotate_session_id()` تملأ مخزن `Zeroizing<[u8; 32]>` من مولّد النظام التشفيري (`getrandom::fill`) وتُرمّزه إلى `64` محرفًا سداسيًا صغيرًا؛ وهنا نوضّح التدوير المزدوج المستقل باستخدام `std` فقط:
+في الإنتاج (`src/auth/session.rs`) تستدعي الدالتان دالة مشتركة `rotate_session_id()` تملأ مخزن `Zeroizing<[u8; 32]>` من مولّد النظام التشفيري (`getrandom::fill`) وتُرمّزه إلى `64` محرفًا سداسيًا صغيرًا؛ وهنا نوضّح أولًا مولّد تدوير مستقل باستخدام `std` فقط يضمن معرّفًا فريدًا عند كل استدعاء:
+
+```rust
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn rotate_token() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(n);
+    format!("{:016x}-{n:04x}", h.finish())
+}
+
+let (t1, t2) = (rotate_token(), rotate_token());
+assert_ne!(t1, t2);
+println!("distinct rotated tokens generated: {}", t1 != t2);
+// distinct rotated tokens generated: true
+```
+
+والآن نمرّر دالة التدوير إلى آلة الحالة المختومة `Session<T: Tier>` التي تستهلك `self` بالقيمة في كلّ من `pass_primary` و`elevate`، فينتج عن الانتقالين ثلاثة معرّفات جلسة متمايزة بالكامل:
 
 ```rust
 mod auth_flow {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
     use std::marker::PhantomData;
-    use std::sync::atomic::{AtomicU64, Ordering};
     mod sealed { pub trait Sealed {} }
     pub trait Tier: sealed::Sealed {}
 
@@ -211,43 +241,30 @@ mod auth_flow {
     impl Tier for Primary {}
     impl Tier for StepUp {}
 
-    fn rotate_token() -> String {
-        static SEQ: AtomicU64 = AtomicU64::new(1);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut h = RandomState::new().build_hasher();
-        h.write_u64(n);
-        format!("{:016x}-{n:04x}", h.finish())
-    }
-
     pub struct Session<T: Tier> { token: String, _tier: PhantomData<fn() -> T> }
     impl Session<Guest> {
         pub fn start(tok: &str) -> Result<Self, &'static str> {
             if tok.trim().is_empty() { return Err("empty session id"); }
             Ok(Self { token: tok.into(), _tier: PhantomData })
         }
-        pub fn pass_primary(self, ok: bool) -> Result<Session<Primary>, &'static str> {
-            let _ = self.token;
+        pub fn pass_primary(self, ok: bool, rotate: impl FnOnce() -> String) -> Result<Session<Primary>, &'static str> {
             if !ok { return Err("bad primary"); }
-            Ok(Session { token: rotate_token(), _tier: PhantomData })
+            Ok(Session { token: rotate(), _tier: PhantomData })
         }
     }
     impl Session<Primary> {
-        pub fn token(&self) -> &str { &self.token }
-        pub fn elevate(self, ok: bool) -> Result<Session<StepUp>, &'static str> {
-            let _ = self.token;
+        pub fn elevate(self, ok: bool, rotate: impl FnOnce() -> String) -> Result<Session<StepUp>, &'static str> {
             if !ok { return Err("bad mfa"); }
-            Ok(Session { token: rotate_token(), _tier: PhantomData })
+            Ok(Session { token: rotate(), _tier: PhantomData })
         }
     }
-    impl Session<StepUp> {
-        pub fn token(&self) -> &str { &self.token }
-    }
+    impl<T: Tier> Session<T> { pub fn token(&self) -> &str { &self.token } }
 }
 
 let initial = "sess-42";
-let primary = auth_flow::Session::start(initial).unwrap().pass_primary(true).unwrap();
+let primary = auth_flow::Session::start(initial).unwrap().pass_primary(true, || "sess-primary-9a".into()).unwrap();
 let primary_tok = primary.token().to_string();
-let step_up = primary.elevate(true).unwrap();
+let step_up = primary.elevate(true, || "sess-stepup-f3".into()).unwrap();
 assert_ne!(primary_tok, initial);
 assert_ne!(step_up.token(), initial);
 assert_ne!(step_up.token(), primary_tok);
@@ -308,6 +325,8 @@ fn verify_otp_ct(expected: &[u8], provided: &[u8]) -> bool {
 **توقّع الخطأ القريب:** عند تمرير `&Session<Primary>` (قبل إتمام `MFA`) إلى دالة حساسة تشترط `&Session<StepUp>`، في أي مرحلة يُرفَض الخطأ؟
 
 ### خطأ قريب (Near-Miss): تمرير جلسة قبل إتمام `MFA` إلى مسار حساس
+
+لأن المسار الحساس يشترط `&ElevatedSession<StepUp>`، فإن تمرير جلسة لم تتجاوز بعد طبقة `Primary` يُوقَف وقت الترجمة مباشرةً:
 
 ```rust
 use std::marker::PhantomData;

@@ -24,6 +24,8 @@ println!("{}", Alert("disk_full").badge());
 
 ### خطأ قريب (Near-Miss): استخدام `{:?}` دون تقييد `T: Debug`
 
+يفحص مترجم Rust جسم الدالة العامة عند تعريفها بناءً على القيود المعلَنة فقط، ولا ينتظر استدعاءها؛ لذلك يرفض استخدام `{:?}` على نوع عام غير مقيّد بـ `Debug`:
+
 ```rust
 // ❌ استخدام {:?} دون تقييد النوع العام بسمة Debug
 fn inspect<T>(value: &T) { println!("{value:?}"); } // E0277: `T` doesn't implement `Debug`
@@ -105,6 +107,8 @@ println!("sum={:?}", d.vals);
 
 ### خطأ قريب: جمع متجهين ببُعدين مختلفين (`E0308`)
 
+لأن الثابت `N` جزء من هوية النوع نفسه، يُعدّ `VecN<2>` و`VecN<3>` نوعَين مختلفين تمامًا؛ وعند محاولة جمعهما يوقف المترجم الخلط قبل التشغيل:
+
 ```rust
 struct VecN<const N: usize> { vals: [f64; N] }
 impl<const N: usize> VecN<N> {
@@ -168,6 +172,8 @@ println!("port={port} | nums={nums:?}");
 | **القيد الأهم** | لا يمكن للمستدعي تمرير `f::<u32>(...)` عبر `Turbofish` | يجب أن تعيد كل فروع الدالة (`if/else`) **نفس النوع الملموس الواحد** |
 
 ### خطأ قريب في `RPIT`: إرجاع نوعين ملموسين مختلفين
+
+تشترط صيغة `-> impl Display` أن تعيد جميع فروع الدالة نوعًا ملموسًا واحدًا يختاره المترجم وقت الترجمة، وإلا فشل التطابق بين فروع `if`/`else`:
 
 ```rust
 use std::fmt::Display;
@@ -266,7 +272,9 @@ trait Printable: Display + Debug {
 #[derive(Debug)]
 struct NodeId(u32);
 impl Display for NodeId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "N{}", self.0) }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "N{}", self.0)
+    }
 }
 impl Printable for NodeId {}
 

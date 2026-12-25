@@ -77,6 +77,8 @@ println!("Typed OWASP 2020-2026 release proof gate verified");
 
 ### خطأ قريب (Near-Miss): نسيان معالجة فئة خطر جديدة عند استخدام `match` شامل
 
+تفرض المطابقة الشاملة (`Exhaustive match`) في Rust تغطية كل فرع من فروع `RiskDomain`؛ وعند إضافة فئة خطر جديدة يرفض المترجم الكود حتى تُربط بضابطها الأمني:
+
 ```rust
 enum RiskDomain { Web2021, CiCd, Kubernetes, Api2023, LlmGenAi, Web2025 }
 
