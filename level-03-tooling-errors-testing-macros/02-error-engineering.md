@@ -376,7 +376,10 @@ impl Error for ServiceError {
 fn collect_error_chain(err: &dyn Error) -> Vec<String> {
     let mut chain = vec![err.to_string()];
     let mut cur = err.source();
-    while let Some(cause) = cur { chain.push(cause.to_string()); cur = cause.source(); }
+    while let Some(cause) = cur {
+        chain.push(cause.to_string());
+        cur = cause.source();
+    }
     chain
 }
 

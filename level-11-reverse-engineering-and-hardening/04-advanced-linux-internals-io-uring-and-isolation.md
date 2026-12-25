@@ -138,11 +138,11 @@ assert_eq!(check_quota(8192, 1024, 65_536), Ok(9216));
 assert_eq!(check_quota(8192, u64::MAX, 65_536), Err("ENOMEM (memory.max)"));
 ```
 
-الآن نجمع محاكاة حلقتَي `SQ`/`CQ` مع حجز الحصص الذرّي (`ContainerQuota`) في المثال العملي الكامل:
-
 ---
 
 ## مثال عملي: محاكاة حلقتَي `io_uring` (`SQ`/`CQ`) مع سقوف `Cgroups v2`
+
+نجمع الآن محاكاة حلقتَي الإرسال والإتمام (`SQ`/`CQ`) في دفعة واحدة مع حجز الحصص الذرّي (`ContainerQuota`) الذي يتحقق من سقفَي الذاكرة والعمليات بعمليات حسابية آمنة ضد الفيض (`checked_add`):
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +182,8 @@ println!("io_uring batch + container quota limits verified");
 ```
 
 ### قراءة بنقل الملكية بـ `tokio-uring` وعزل العملية بـ `unshare` و `Cgroups v2`
+
+لأن النواة قد تظل تكتب في المخزن المؤقت حتى لو أُلغي الـ `Future`، يعتمد **`tokio-uring`** على نقل ملكية المخزن (`Vec<u8>`) كاملًا إلى `read_at(buf, 0)` ثم إعادته ضمن الزوج `(res, buf)` بعد وصول حدث الإتمام في `CQ` — فيستحيل حدوث `Use-After-Free` بسبب الإلغاء:
 
 ```rust
 // [خارجي: يتطلب هدف Linux + حزمة tokio-uring]

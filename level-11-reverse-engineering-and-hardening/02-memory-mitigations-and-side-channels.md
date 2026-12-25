@@ -47,9 +47,9 @@ assert_eq!(index_mask(2, 5), usize::MAX); // داخل الحدود -> يمرّر
 assert_eq!(index_mask(5, 5), 0);          // خارج الحدود -> يصفّر الفهرس تخمينيًا
 ```
 
-الآن نجمع بين المسح الكامل ثابت الزمن (`ct_lookup`) وحارس النافذة المقاوم للتنفيذ التخميني (`spectre_read_window`) مع إخفاء `offset` و `len` عبر `black_box`:
-
 ## مثال عملي: بحث ثابت الزمن + قناع الفهرس المقاوم لـ Spectre v1 (`spectre_read_window`)
+
+نجمع الآن بين المسح الكامل ثابت الزمن (`ct_lookup`) وحارس النافذة المقاوم للتنفيذ التخميني (`spectre_read_window`) مع إخفاء `offset` و `len` عبر `black_box` حتى لا يختزل المترجم قناع الحدود بعد التحقق الشرطي:
 
 ```rust
 use std::hint::black_box;
