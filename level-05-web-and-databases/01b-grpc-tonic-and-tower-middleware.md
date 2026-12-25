@@ -10,22 +10,75 @@
 
 في لغة Rust، توفّر حزمة **`tonic`** بناء خوادم وعملاء `gRPC` بأسلوب غير متزامن فوق `Tokio`، بينما توفّر حزمة **`tower`** نظام **طبقات الوسيط (`Middleware`)** المشترك (مثل التسجيل، والمهل الزمنية، وحدود التزامن) الذي يعمل بسلاسة على كلٍ من `tonic` و `Axum`.
 
-**خريطة الدرس:** في النصف الأول نكتب عقد `.proto` ونفهم كيف يولّد `tonic-build` شيفرة Rust تلقائيًا، ثم نشغّل أول خادم وعميل `tonic` حقيقيَين ونتعرّف على أنماط البث الأربعة.
+**خريطة الدرس:** نبدأ فورًا بتشغيل أول خادم وعميل `tonic` حقيقيَين ورؤية الطلب والاستجابة الثنائية، ثم نفكّك كيف يولّد ملف `.proto` و `build.rs` تلك الأنواع تلقائيًا ونتعرّف على أنماط البث الأربعة.
 
 وفي النصف الثاني نبني فهمنا لـ `tower::Service` و `tower::Layer` من المبادئ الأولى عبر طبقة `PrefixLayer` و `ServiceBuilder`، ثم نكشف فخًّا حرجًا بين حدّ التزامن لكل مسار مقابل الخادم كاملًا، ونختم بملحق التحصين المتقدّم للإنتاج.
 
 > **حدود الملكية والترابط المنهجي:** يكمّل هذا الدرس (**5.1ب**) أساسيات `HTTP` و `Axum` في [5.1 واجهات الويب و HTTP](01-web-apis-axum-hyper-reqwest.md) ببناء خدمات `gRPC` وطبقات `tower`، ويعتمد فقط على أساسيات `async`/`await` في Rust (قراءة اختيارية: [4.5 أوقات التشغيل غير المتزامنة (`Tokio`)](../level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md)).
 
+## أول خادم وعميل `gRPC` يعملان فعليًا بـ `tonic`
+
+تخيّل **خط هاتف داخلي مباشر** بين مكتبين في الشركة نفسها: ترفع السماعة وتنطق اسم الدالة ومعاملها مباشرةً بدل كتابة رسالة بريدية طويلة. قبل تفصيل ملف العقد `.proto`، لنرَ أولًا كيف يبدو خادم وعميل `tonic` يعملان فعليًا على المنفذ `50051`.
+
+قبل قراءة الشيفرة، تعرّف على القطع الثلاث البسيطة فيها:
+- **`tonic::include_proto!("greeter")`:** يستورد الأنواع التي يولّدها `tonic-build` تلقائيًا (`HelloRequest` و `HelloReply` وسمة `Greeter` وغلاف `GreeterServer`).
+- **`Request<T>` و `Response<T>`:** يغلّفان الرسالة مع ترويساتها (`Metadata`)، وتستخرج القيمة الخام عبر `.into_inner()`.
+- **`Status`:** نوع الخطأ القياسي في `gRPC` لحمل رموز الحالة مثل `NotFound` أو `Unavailable`.
+
+```rust
+// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
+use tonic::{transport::Server, Request, Response, Status};
+pub mod pb { tonic::include_proto!("greeter"); }
+use pb::{greeter_server::{Greeter, GreeterServer}, HelloReply, HelloRequest};
+#[derive(Default)] struct MyGreeter;
+#[tonic::async_trait]
+impl Greeter for MyGreeter {
+    async fn say_hello(&self, r: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
+        Ok(Response::new(HelloReply { message: format!("Hello, {}!", r.into_inner().name) }))
+    }
+}
+#[tokio::main] async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let svc = GreeterServer::new(MyGreeter);
+    Ok(Server::builder().add_service(svc).serve("127.0.0.1:50051".parse()?).await?)
+}
+```
+
+وفي جهة العميل، لا تبني روابط ولا تفكّ `JSON`؛ بل تستدعي `client.say_hello(...)` مباشرةً وكأنها دالة محلية:
+
+```rust
+// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
+pub mod pb { tonic::include_proto!("greeter"); }
+use pb::{greeter_client::GreeterClient, HelloReply, HelloRequest};
+
+async fn call_greeter(name: &str) -> Result<HelloReply, Box<dyn std::error::Error>> {
+    let mut client = GreeterClient::connect("http://127.0.0.1:50051").await?;
+    let req = tonic::Request::new(HelloRequest { name: name.into() });
+    Ok(client.say_hello(req).await?.into_inner())
+}
+```
+
+عند تشغيل الخادم ثم استدعاء `call_greeter("Nadia").await?`، يُرمَّز الطلب بـ `Protobuf` فوق `HTTP/2` ويردّ الخادم فورًا:
+
+```text
+Request  => HelloRequest { name: "Nadia" }
+Response => HelloReply { message: "Hello, Nadia!" }
+```
+
+**ما يحدث خطوة خطوة:**
+1. يطبّق `MyGreeter` سمة `Greeter` المولَّدة ويستخرج `name` عبر `r.into_inner().name`.
+2. يربط `Server::builder().add_service(svc)` الخدمة بالمنفذ `50051` فوق `HTTP/2`.
+3. يتصل `GreeterClient::connect` بالخادم ويمرّر `HelloRequest` فيتلقّى `HelloReply` مقيّدًا بالأنواع.
+
+لكن من أين جاءت هياكل `HelloRequest` و `HelloReply` وسمة `Greeter`؟ هنا نفتح الستار عن ملف العقد `.proto` وسكربت البناء `build.rs`.
+
 ## 1. عقد الخدمة في ملف `.proto` وتوليد الأنواع بـ `tonic-build`
 
-في واجهات `REST` تبدأ عادةً بكتابة شيفرة الخادم ثم توثّقها لاحقًا؛ أما في `gRPC` فتبدأ دائمًا بملف **العقد أولًا (`Contract-First`)** بامتداد `.proto`. هذا الملف الصغير هو «لغة التفاهم المشتركة» التي يستطيع فريق Rust وفريق Go وفريق Python استخدامها معًا لتوليد شيفرة متطابقة 100%.
+تخيّل **مخططًا هندسيًا مشتركًا** يتسلّمه مصنعان في بلدين مختلفين لصنع قطعتين تتعشقان بدقة مليمترية. في `gRPC`، ملف **`.proto`** هو هذا المخطط المشترك (**`Contract-First`**): يصف الدوال والرسائل مرة واحدة فيتولّد منه كود متطابق لـ Rust أو Go أو Python دون اختلاف في أسماء الحقول.
 
 يتكوّن ملف `.proto` من ثلاث لبنات بسيطة:
-- **`service` و `rpc`:** تعرّف اسم الخدمة (مثل `Greeter`) والدوال البعيدة التي تقبلها (مثل `SayHello`).
-- **`message`:** تعرّف شكل رسالة الطلب (`HelloRequest`) وشكل رسالة الاستجابة (`HelloReply`).
-- **أرقام الحقول (`= 1`, `= 2`...):** لماذا نضع رقمًا لكل حقل؟ لأن `Protobuf` لا يرسل كلمة `"name"` على الشبكة أصلًا؛ بل يرسل الرقم الصغير `1` متبوعًا بقيمة النص، مما يجعل حجم الرسالة أصغر بكثير وفكّها أسرع.
-
-أنشئ ملفًا باسم `proto/greeter.proto` يحتوي خدمة ترحيب بسيطة:
+- **`service` و `rpc`:** تعرّف اسم الخدمة (`Greeter`) والدوال البعيدة (`SayHello`).
+- **`message`:** تعرّف شكل رسالة الطلب (`HelloRequest`) والاستجابة (`HelloReply`).
+- **أرقام الحقول (`= 1`, `= 2`...):** لا يرسل `Protobuf` اسم الحقل `"name"` على الشبكة؛ بل يرسل الرقم الصغير `1` متبوعًا بالبايتات، مما يقلّص الحجم ويسرّع التحليل.
 
 ```protobuf
 syntax = "proto3";
@@ -44,85 +97,24 @@ message HelloReply {
 }
 ```
 
-الآن قد تسأل: كيف يتحوّل ملف نصي مكتوب بلغة `proto3` إلى هياكل وسمات Rust حقيقية؟ هنا يأتي دور **سكربت البناء (`build.rs`)** في `Cargo`.
-
-عندما تضع ملفًا باسم `build.rs` في جذر مشروعك وتضيف حزمة **`tonic-build`** تحت `[build-dependencies]` في `Cargo.toml`، يقوم `Cargo` تلقائيًا في كل مرة تشغّل فيها `cargo build` بترجمة وتشغيل `build.rs` **قبل** ترجمة مشروعك. يقرأ `tonic-build` ملف `proto/greeter.proto` ويولّد لك في مجلد البناء المؤقت كل ما تحتاجه: هيكلي `HelloRequest` و `HelloReply`، وسمة الخادم `Greeter`، وغلاف `GreeterServer`، وعميل `GreeterClient`:
+ولتحويل هذا الملف إلى شيفرة Rust تلقائيًا عند كل `cargo build`، نضع حزمة **`tonic-build`** تحت `[build-dependencies]` ونستدعيها داخل ملف **`build.rs`** في جذر المشروع:
 
 ```rust
 // [خارجي: ملف build.rs يتطلب tonic-build = "0.12" في build-dependencies]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn compile_protos() -> Result<(), Box<dyn std::error::Error>> {
     tonic_build::compile_protos("proto/greeter.proto")?;
     Ok(())
 }
 ```
 
-بهذه الأسطر الأربعة فقط، أصبح العقد `.proto` جزءًا حيًّا من عملية الترجمة: أي تعديل في اسم حقل أو نوعه ينعكس فورًا على شيفرة Rust، وإذا نسيت تحديث الخادم أو العميل فسيوقفك المترجم قبل أن يصل الخطأ إلى الإنتاج!
-
-## 2. أول خادم وعميل `gRPC` يعملان فعليًا بـ `tonic`
-
-بعد أن ولّد `tonic-build` الشيفرة، نحتاج إلى خطوتين واضحتين لبناء الخادم:
-1. استيراد الشيفرة المولَّدة داخل وحدة `pub mod pb` عبر ماكرو **`tonic::include_proto!("greeter")`** (الاسم `"greeter"` يطابق `package greeter;` في ملف `.proto`).
-2. تنفيذ سمة `Greeter` المولَّدة على هيكل خادمنا `MyGreeter` (مع السمة `#[tonic::async_trait]` التي تتيح كتابة دوال `async fn` داخل السمات المتوافقة مع `tonic`).
-
-لاحظ أن `tonic` يغلّف الرسالة الواردة داخل **`Request<HelloRequest>`** والرد داخل **`Response<HelloReply>`** كي تحمل كل رسالة ترويساتها (`Metadata`) بجانب بياناتها، ثم تستخرج البيانات الخام بـ `.into_inner()`. أما الأخطاء فتُعاد عبر النوع **`Status`** الذي يحمل رمز خطأ قياسيًا في `gRPC`:
-
-```rust
-// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
-use tonic::{transport::Server, Request, Response, Status};
-
-pub mod pb {
-    tonic::include_proto!("greeter");
-}
-use pb::{greeter_server::{Greeter, GreeterServer}, HelloReply, HelloRequest};
-
-#[derive(Default)]
-struct MyGreeter;
-
-#[tonic::async_trait]
-impl Greeter for MyGreeter {
-    async fn say_hello(&self, req: Request<HelloRequest>) -> Result<Response<HelloReply>, Status> {
-        let name = req.into_inner().name;
-        Ok(Response::new(HelloReply { message: format!("Hello, {name}!") }))
-    }
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let addr = "127.0.0.1:50051".parse()?;
-    Server::builder().add_service(GreeterServer::new(MyGreeter)).serve(addr).await?;
-    Ok(())
-}
-```
-
-الآن لنرَ جمال **توليد الشيفرة (`Code Generation`)** في جهة العميل! بدل كتابة عناوين روابط أو تجهيز `JSON`، نستخدم `GreeterClient` الذي ولّده `tonic-build` تلقائيًا، فنتصل بالخادم ونستدعي `client.say_hello(request).await?` وكأننا نستدعي دالة محلية تمامًا:
-
-```rust
-// [خارجي: يتطلب tonic = "0.12" و prost = "0.13" و tokio = { version = "1", features = ["full"] }]
-pub mod pb {
-    tonic::include_proto!("greeter");
-}
-use pb::{greeter_client::GreeterClient, HelloRequest};
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = GreeterClient::connect("http://127.0.0.1:50051").await?;
-    let request = tonic::Request::new(HelloRequest { name: "Nadia".into() });
-    let response = client.say_hello(request).await?;
-    println!("reply={:?}", response.into_inner());
-    Ok(())
-}
-```
-
-عند تشغيل الخادم ثم العميل، يُرمَّز `HelloRequest` إلى بايتات `Protobuf` مضغوطة تُرسَل فوق `HTTP/2`، ويردّ الخادم بالرسالة الثنائية التي يفكّها العميل تلقائيًا إلى `HelloReply`:
-
-```text
-Request  => HelloRequest { name: "Nadia" }
-Response => HelloReply { message: "Hello, Nadia!" }
-```
+**ما يحدث خطوة خطوة:**
+1. يشغّل `Cargo` ملف `build.rs` قبل ترجمة مشروعك، فيقرأ `tonic-build` ملف `proto/greeter.proto`.
+2. يولّد في مجلد البناء المؤقت هياكل `HelloRequest`/`HelloReply` وسمة `Greeter` وعميل `GreeterClient`.
+3. أي تعديل في حقل داخل `.proto` يوقف الترجمة فورًا إذا لم تحدّث الخادم والعميل معًا.
 
 لكن قوّة `gRPC` لا تتوقف عند طلب واحد ورد واحد؛ فبفضل `HTTP/2` يدعم البث المتواصل في الاتجاهين بسلاسة. لنرَ كيف.
 
-## 3. أنماط `gRPC` الأربعة وقواعد تطور `.proto`
+## 2. أنماط `gRPC` الأربعة وقواعد تطور `.proto`
 
 في `HTTP/1.1` التقليدي، يشبه الاتصال طريقًا ذا مسار واحد: ترسل طلبًا وتنتظر الرد كاملًا قبل إرسال التالي. أما **`HTTP/2`** فيدعم **تعدد التدفقات (`Multiplexing`)** فوق اتصال `TCP` واحد، مما يتيح للعميل أو الخادم إرسال سيل مستمر من الرسائل دون فتح اتصالات جديدة.
 
@@ -139,7 +131,7 @@ Response => HelloReply { message: "Hello, Nadia!" }
 
 الآن نصل إلى النصف الثاني والأهم من هذا الدرس: سواء بنيت خادم `Axum` (الدرس 5.1) أو خادم `tonic` (هذا الدرس)، كيف تضيف وظائف مشتركة حول جميع الطلبات — مثل تسجيل زمن الاستجابة، أو فرض مهلة زمنية، أو تحديد عدد الطلبات المتزامنة — دون تكرار الشيفرة داخل كل دالة؟ الجواب في منظومة Rust هو مكتبة **`tower`**.
 
-## 4. ما هي سمة `tower::Service` و `tower::Layer`؟
+## 3. ما هي سمة `tower::Service` و `tower::Layer`؟
 
 لفهم `tower` من المبادئ الأولى، تخيّل **طبقات البصلة المتداخلة (`Concentric Layers`)**: في المركز تمامًا تقع دالتك الأساسية التي تعالج الطلب (مثل `SayHello` أو مسار `Axum`). وحول هذا المركز تلفّ طبقات حماية ومراقبة واحدة فوق الأخرى:
 - عندما **يدخل الطلب**، يمرّ عبر الطبقة الخارجية أولًا (مثل طبقة التسجيل)، ثم الطبقة التي تليها (مثل طبقة حدّ التزامن)، ثم طبقة المهلة، حتى يصل إلى المركز.
@@ -147,14 +139,10 @@ Response => HelloReply { message: "Hello, Nadia!" }
 
 *(حدود التشبيه: على عكس البصلة الساكنة، تملك كل طبقة في `tower` قرار «القطع المبكر»؛ فإذا اكتشفت طبقة حدّ التزامن أن الخادم ممتلئ، ترفض الطلب فورًا وتعيد الرد للخارج دون أن يلمس الطلبُ المركزَ أصلًا).*
 
-تقوم مكتبة `tower` بأكملها على سمتين فقط، ومن المهم جدًا التمييز بين دور كل واحدة منهما:
-- **`tower::Service<Request>` (العامل النشط):** يمثّل أي خدمة قادرة على استقبال طلب وإرجاع `Future` ينتج استجابة أو خطأ. قبل استدعاء `call(req)`، توفر السمة دالة `poll_ready` لسؤال الخدمة: «هل لديكِ سعة الآن لاستقبال طلب جديد؟» (وسنفصّل هذه الآلية في الملحق).
-- **`tower::Layer<S>` (المصنع / القالب):** هيكل صغير يحمل الإعدادات فقط (مثل «المهلة = 3 ثوانٍ» أو «السابقة = `/v1/`»)، ويملك دالة واحدة هي `.layer(inner)` تأخذ خدمة داخلية `inner: S` وتلفّها داخل خدمة غلاف جديدة تضيف سلوكها قبل أو بعد استدعاء `inner`.
-
-إليك التعريف الحقيقي الدقيق للسمتين كما هما في حزمة `tower`:
+تقوم مكتبة `tower` بأكملها على سمتين فقط. أولًا **`tower::Service<Request>` (العامل النشط)**: أي خدمة تقبل طلبًا وتتحقق من جاهزيتها بـ `poll_ready` قبل استدعاء `call`:
 
 ```rust
-// [خارجي: التعريفان الحقيقيان لسمتي tower::Service و tower::Layer]
+// [خارجي: التعريف الحقيقي لسمة tower::Service]
 pub trait Service<Request> {
     type Response;
     type Error;
@@ -167,7 +155,12 @@ pub trait Service<Request> {
 
     fn call(&mut self, req: Request) -> Self::Future;
 }
+```
 
+ثانيًا **`tower::Layer<S>` (المصنع / القالب)**: هيكل يحمل الإعدادات فقط (مثل المهلة أو البادئة) ويلفّ خدمة داخلية `S` داخل خدمة غلاف جديدة:
+
+```rust
+// [خارجي: التعريف الحقيقي لسمة tower::Layer]
 pub trait Layer<S> {
     type Service;
 
@@ -175,152 +168,114 @@ pub trait Layer<S> {
 }
 ```
 
-انظر إلى جمال هذا التجريد: لأن `Service` و `Layer` لا يذكران `Axum` ولا `tonic` في تعريفهما، فإن أي طبقة وسيط تكتبها مرة واحدة (تتبّع، مصادقة، مهلة، ضغط) تعمل فورًا على خادم `Axum` وعلى خادم `tonic` دون تعديل حرف واحد فيها!
+**ما يحدث خطوة خطوة:**
+1. لا يذكر أي من `Service` أو `Layer` اسم `Axum` ولا `tonic`؛ فالتجريد يعمل على أي طلب واستجابة.
+2. تستدعي البنية التحتية `poll_ready` أولًا لضمان وجود سعة (الضغط العكسي)، ثم تمرّر الطلب إلى `call`.
+3. تتيح `Layer::layer(inner)` كتابة طبقة وسيط واحدة وتشغيلها فورًا على `Axum` و `tonic` معًا.
 
-## 5. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق
+## 4. بناء طبقة وسيط إنتاجية: `PrefixLayer` بالتحقق المسبق والفشل المغلق
 
-تخيّل أن خادمك يستقبل طلبًا على المسار `"/hello?lang=rust"`، وتريد طبقة وسيط تُدعى
-**`PrefixLayer`** أن تُسبق كل مسار وارد بالبادئة `"/api/v1"` ليصل إلى الخدمة الداخلية
-بصيغة `"/api/v1/hello?lang=rust"`. قد يبدو دمج النصّين بـ `format!` فكرة مغرية وسريعة،
-لكن في الإنتاج يفتح هذا الاختصار ثغرتين خطيرتين: قبول بادئات مسمومة عند تشغيل الخادم،
-وتمرير طلبات معطوبة إلى الخدمة الداخلية بدل رفضها.
+تخيّل **مفتّش تذاكر عند بوابة المطار** يفحص صلاحية رقم البوابة قبل فتح الصالة، ثم يرفض أي تذكرة معطوبة عند الباب دون إفساد سجل المسافرين. بالمثل، عندما تضيف طبقة **`PrefixLayer`** بادئة مثل `"/api/v1"` أمام كل مسار وارد (`"/hello?lang=rust"` ← `"/api/v1/hello?lang=rust"`), نبنيها على خطوتين واضحتين: **التحقق المسبق عند الإقلاع** أولًا، ثم **إعادة كتابة المسار بفشل مغلق**.
 
-لذلك سنبني `PrefixLayer` بالنمط الإنتاجي نفسه الموجود في حزمة التطبيق العملية، على
-خطوتين واضحتين (فكرة واحدة في كل فقرة): **التحقق المسبق عند الإقلاع** أولًا، ثم
-**إعادة كتابة المسار بفشل مغلق** دون إفساد الطلب الأصلي.
+### 4.1 التحقق من البادئة وتطبيعها عند الإقلاع (`PrefixLayer::try_new`)
 
-### 5.1 التحقق من البادئة وتطبيعها عند الإقلاع (`PrefixLayer::try_new`)
-
-قبل استقبال أي طلب من الشبكة، نطبّق مبدأ **التحقق المسبق عند الإقلاع
-(`Startup Validation`)**: نتحقّق من البادئة مرة واحدة داخل دالة بانٍ قابلة للفشل
-(`try_new`) بدل فحصها مع كل طلب. كما نطبّق **تطبيع المسار (`Path Normalization`)**
-لإزالة الشرطات الزائدة في النهاية وضمان بداية موحّدة بـ `/` (أو نص فارغ للبادئة `"/"`).
-
-ما الذي يجب رفضه فورًا عند الإقلاع؟ أي مسافة أو علامة استعلام `?` أو مجزّئ `#` أو
-بايت تحكم غير مرئي (`ASCII Control Byte`)، وكذلك أي مقطع **`..`** الذي يسبّب ثغرة
-**اجتياز المسار (`Path Traversal`)** للخروج من المسار المقصود:
+قبل استقبال أي طلب من الشبكة، نطبّق **التحقق المسبق عند الإقلاع (`Startup Validation`)**: نرفض أي بايت تحكم أو مسافة أو `?` أو `#` أو `\`، ونرفض أي مقطع **`..`** يمنع ثغرة **اجتياز المسار (`Path Traversal`)**:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum PrefixError {
-    InvalidByte,
-    ParentDirSegment,
+enum PrefixError { InvalidByte, ParentDirSegment }
+
+fn validate_raw_prefix(raw: &str) -> Result<(), PrefixError> {
+    let bad = |b: u8| b.is_ascii_control() || matches!(b, b' ' | b'?' | b'#' | b'\\');
+    if raw.bytes().any(bad) { return Err(PrefixError::InvalidByte); }
+    if raw.split('/').any(|seg| seg == "..") { return Err(PrefixError::ParentDirSegment); }
+    Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct PrefixLayer {
-    prefix: String,
-}
-
-impl PrefixLayer {
-    fn try_new(raw: &str) -> Result<Self, PrefixError> {
-        let invalid = |b: u8| b.is_ascii_control() || matches!(b, b' ' | b'?' | b'#' | b'\\');
-        if raw.bytes().any(invalid) {
-            return Err(PrefixError::InvalidByte);
-        }
-        if raw.split('/').any(|seg| seg == "..") {
-            return Err(PrefixError::ParentDirSegment);
-        }
-        let trimmed = raw.trim_end_matches('/');
-        let prefix = if trimmed.is_empty() {
-            String::new()
-        } else if trimmed.starts_with('/') {
-            trimmed.to_string()
-        } else {
-            format!("/{trimmed}")
-        };
-        Ok(Self { prefix })
-    }
-}
-
-println!("ok={:?}", PrefixLayer::try_new("/api/v1/").map(|l| l.prefix));
-// ok=Ok("/api/v1")
-println!("traversal={:?}", PrefixLayer::try_new("/api/../admin"));
+println!("traversal={:?}", validate_raw_prefix("/api/../admin"));
 // traversal=Err(ParentDirSegment)
-println!("query={:?}", PrefixLayer::try_new("/api?debug=1"));
+println!("query={:?}", validate_raw_prefix("/api?debug=1"));
 // query=Err(InvalidByte)
 ```
 
-بهذا العقد الصارم، يستحيل أن يبدأ الخادم ببادئة فاسدة؛ فإن وُجد خطأ في إعدادات
-البادئة، يكتشفه المبرمج في لحظة التشغيل الأولى لا بعد وصول حركة المرور الحقيقية.
-
-### 5.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
-
-الآن لنفترض أن البادئة صالحة (`"/api/v1"`)، لكن وصل طلب بمسار لا يصلح لإضافة بادئة
-(مثل طلب نفق `CONNECT` يحمل مضيفًا فقط `"example.com:443"` دون مسار). هنا يظهر الفرق
-الحاسم بين تصميمين:
-
-- **الفشل المفتوح (`Fail-Open`) مع إفساد الطلب (`URI Clobbering`):** يمسح الطلب الأصلي
-  مبكرًا بـ `std::mem::take` (فيستبدله بـ `"/"`) قبل التأكد من نجاح بناء المسار الجديد،
-  ثم يمرّر الطلب المعطوب إلى الخدمة الداخلية كأن شيئًا لم يحدث!
-- **الفشل المغلق (`Fail-Closed`):** يبني المسار الجديد ويتحقّق من صلاحيته **أولًا**
-  دون لمس الطلب الأصلي؛ فإن فشل البناء، يرفض الطلب فورًا برمز **`400 Bad Request`**
-  دون استدعاء الخدمة الداخلية أصلًا.
-
-تتبّع هذا السلوك في النموذج المختصر التالي (حيث نعدّ استدعاءات الخدمة الداخلية
-للتحقق من أنها تبقى `0` عند الرفض):
+بعد اجتياز الفحص، نطبّع البادئة داخل **`PrefixLayer::try_new`** بإزالة الشرطات الزائدة في النهاية وضمان البداية بـ `/`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum Resp {
-    Ok(String),
-    BadRequest,
-}
+struct PrefixLayer { prefix: String }
 
-trait HttpSvc {
-    fn call(&mut self, uri: String) -> Resp;
-}
-
-struct Echo(usize);
-impl HttpSvc for Echo {
-    fn call(&mut self, uri: String) -> Resp {
-        self.0 += 1;
-        Resp::Ok(uri)
+impl PrefixLayer {
+    fn try_new(raw: &str) -> Result<Self, &'static str> {
+        if raw.split('/').any(|s| s == "..") { return Err("traversal"); }
+        let trimmed = raw.trim_end_matches('/');
+        let prefix = if trimmed.is_empty() { String::new() }
+            else if trimmed.starts_with('/') { trimmed.into() }
+            else { format!("/{trimmed}") };
+        Ok(Self { prefix })
     }
 }
-
-struct PrefixService<S> {
-    inner: S,
-    prefix: String,
-}
-impl<S: HttpSvc> HttpSvc for PrefixService<S> {
-    fn call(&mut self, mut uri: String) -> Resp {
-        if !uri.starts_with('/') {
-            return Resp::BadRequest;
-        }
-        let mut next = String::with_capacity(self.prefix.len() + uri.len());
-        next.push_str(&self.prefix);
-        next.push_str(&uri);
-        uri = next;
-        self.inner.call(uri)
-    }
-}
-
-let mut svc = PrefixService { inner: Echo(0), prefix: "/api/v1".into() };
-println!("valid={:?}", svc.call("/hello?lang=rust".into()));
-// valid=Ok("/api/v1/hello?lang=rust")
-println!("bad={:?} calls={}", svc.call("example.com:443".into()), svc.inner.0);
-// bad=BadRequest calls=1
+println!("ok={:?}", PrefixLayer::try_new("/api/v1/").map(|l| l.prefix));
+// ok=Ok("/api/v1")
 ```
 
-انظر إلى النتيجة: الطلب الصالح وصل إلى `Echo` بعد دمج البادئة مع الحفاظ على
-`?lang=rust`، بينما رُفض الطلب غير الصالح فورًا بـ `BadRequest` وبقي عدّاد
-`svc.inner.0` مساويًا `1` (لم تُستدعَ الخدمة الداخلية للطلب الفاسد إطلاقًا).
+**ما يحدث خطوة خطوة:**
+1. تفحص الشريحة الأولى كل بايت ومقطع قبل أن يبدأ الخادم أصلًا؛ فيُرفض `..` و `?` لحظة التشغيل.
+2. تُزيل `try_new` الشرطة الزائدة من `"/api/v1/"` لتوحيد البادئة إلى `"/api/v1"` بلا تكرار `//` لاحقًا.
 
-### 5.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
+### 4.2 إعادة كتابة المسار بفشل مغلق (`Fail-Closed`) دون إفساد الطلب
 
-في التطبيق الإنتاجي داخل [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)،
-تحقّق `PrefixLayer::try_new("/api/v1")?` البادئة وتخزّنها في `Arc<str>` واحدة مشتركة،
-ويبني `PrefixService` المسار الجديد داخل مخزن `BytesMut` واحد قبل تعديل `req.uri_mut()`،
-ويُرجع مستقبلًا ملموسًا `PrefixFuture` يرفض الطلب الفاسد فورًا بـ `400 Bad Request`
-دون `Box::pin` (وستجد تفاصيل تدقيق ميزانية التخصيصات في الملحق الختامي).
+لنفترض الآن أن البادئة صالحة (`"/api/v1"`)، لكن وصل طلب بمسار لا يبدأ بـ `/` (مثل نفق `CONNECT` يحمل `"example.com:443"`). بدل **الفشل المفتوح** الذي يمسح الطلب الأصلي مبكرًا بـ `std::mem::take` ويمرّر طلبًا معطوبًا، نطبّق **الفشل المغلق (`Fail-Closed`)**: نبني المسار الجديد ونتحقّق منه أولًا دون لمس الطلب الأصلي:
 
-الآن بعد أن بنينا طبقة وسيط حقيقية، ماذا لو أردنا لفّ الخدمة بثلاث أو أربع طبقات
-معًا بترتيب مقروء؟ هنا يأتي دور `ServiceBuilder`.
+```rust
+fn rewrite_path(prefix: &str, uri: &str) -> Option<String> {
+    if !uri.starts_with('/') {
+        return None;
+    }
+    let mut next = String::with_capacity(prefix.len() + uri.len());
+    next.push_str(prefix);
+    next.push_str(uri);
+    Some(next)
+}
 
-## 6. تركيب الطبقات بـ `tower::ServiceBuilder`
+println!("valid={:?}", rewrite_path("/api/v1", "/hello?lang=rust"));
+// valid=Some("/api/v1/hello?lang=rust")
+println!("bad={:?}", rewrite_path("/api/v1", "example.com:443"));
+// bad=None
+```
 
-لو لففت ثلاث طبقات يدويًا (`LayerA.layer(LayerB.layer(LayerC.layer(svc)))`)، لأصبح الترتيب معكوسًا وصعب القراءة؛ لأن الطبقة الأعمق تُكتب في الداخل. لهذا توفّر `tower` أداة **`ServiceBuilder`** التي تتيح لك كتابة الطبقات بترتيب طبيعي **من الأعلى إلى الأسفل** — تمامًا كما يمرّ بها الطلب الوارد:
+وعند دمج هذا التحقق داخل خدمة الغلاف `PrefixService`، نلاحظ أن الطلب الفاسد يُرفض فورًا بـ `None` (رمز `400 Bad Request`) دون استدعاء الخدمة الداخلية إطلاقًا:
+
+```rust
+struct PrefixService { prefix: &'static str, inner_calls: usize }
+
+impl PrefixService {
+    fn handle(&mut self, uri: &str) -> Result<String, u16> {
+        if !uri.starts_with('/') { return Err(400); }
+        self.inner_calls += 1;
+        Ok(format!("{}{uri}", self.prefix))
+    }
+}
+
+let mut svc = PrefixService { prefix: "/api/v1", inner_calls: 0 };
+println!("valid={:?}", svc.handle("/hello?lang=rust"));
+// valid=Ok("/api/v1/hello?lang=rust")
+println!("bad={:?} calls={}", svc.handle("example.com:443"), svc.inner_calls);
+// bad=Err(400) calls=1
+```
+
+**ما يحدث خطوة خطوة:**
+1. تحجز `rewrite_path` سعة المخزن مرة واحدة (`with_capacity`) وتدمج البادئة مع الحفاظ على `?lang=rust`.
+2. عند وصول `"example.com:443"`، يعيد `handle` خطأ `Err(400)` فورًا ويبقى عدّاد `inner_calls` مساويًا `1` (لم تُستدعَ الخدمة الداخلية للطلب الفاسد).
+
+### 4.3 كيف يعمل `PrefixLayer` فعليًا مع `Axum` و `tower`؟
+
+في التطبيق الإنتاجي داخل [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs)، تحقّق `PrefixLayer::try_new("/api/v1")?` البادئة وتخزّنها في `Arc<str>` واحدة مشتركة، ويبني `PrefixService` المسار الجديد داخل مخزن `BytesMut` واحد قبل تعديل `req.uri_mut()`، ويُرجع مستقبلًا ملموسًا `PrefixFuture` يرفض الطلب الفاسد فورًا بـ `400 Bad Request` دون `Box::pin` (وستجد تفاصيل تدقيق ميزانية التخصيصات في الملحق الختامي).
+
+الآن بعد أن بنينا طبقة وسيط حقيقية، ماذا لو أردنا لفّ الخدمة بثلاث أو أربع طبقات معًا بترتيب مقروء؟ هنا يأتي دور `ServiceBuilder`.
+
+## 5. تركيب الطبقات بـ `tower::ServiceBuilder`
+
+تخيّل **نقاط التفتيش المتتابعة في المطار**: يمرّ المسافر بالتسجيل أولًا، ثم بوابة العدد الأقصى، ثم الفحص الموقّت. لو لففت ثلاث طبقات يدويًا (`LayerA.layer(LayerB.layer(LayerC.layer(svc)))`) لانعكس الترتيب وصعب تتبّعه؛ لذا توفّر `tower` أداة **`ServiceBuilder`** لكتابة الطبقات **من الأعلى إلى الأسفل** بترتيب مرور الطلب نفسه:
 
 ```rust
 // [خارجي: يتطلب tonic = "0.12" و tower = "0.5" و tower-http]
@@ -330,32 +285,27 @@ use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
 use tower_http::trace::TraceLayer;
 use crate::pb::greeter_server::{Greeter, GreeterServer};
 
-async fn serve_with_layers<T: Greeter>(
-    addr: SocketAddr,
-    svc: GreeterServer<T>,
-) -> Result<(), Error> {
-    let middleware = ServiceBuilder::new()
-        .layer(TraceLayer::new_for_grpc())     // 1) يسجّل كل طلب وزمن تنفيذه أولًا
+async fn serve_grpc<T: Greeter>(addr: SocketAddr, svc: GreeterServer<T>) -> Result<(), Error> {
+    let layers = ServiceBuilder::new()
+        .layer(TraceLayer::new_for_grpc())     // 1) يسجّل الطلب وزمنه أولًا
         .layer(ConcurrencyLimitLayer::new(64)) // 2) يحدّ الطلبات المتزامنة بـ 64
         .timeout(Duration::from_secs(3));      // 3) يقطع الطلب بعد 3 ثوانٍ
-
-    Server::builder()
-        .layer(middleware)
-        .add_service(svc)
-        .serve(addr)
-        .await
+    Server::builder().layer(layers).add_service(svc).serve(addr).await
 }
 ```
 
-فكّر في سبب هذا الترتيب: وضع `TraceLayer` في القمة يعني أنه أول من يرى الطلب وآخر من يرى الرد، فيسجّل في السجلات حتى الطلبات التي رفضها حدّ التزامن أو قُطعت بسبب انتهاء المهلة! لو وضعت `TraceLayer` في الأسفل، لاختفت تلك الأخطاء من سجلاتك دون أن تدري.
+**ما يحدث خطوة خطوة:**
+1. يرى `TraceLayer` كل طلب أولًا وآخر من يرى الرد، فيسجّل حتى الطلبات المرفوضة أو المنتهية مهلتها.
+2. يفرض `ConcurrencyLimitLayer::new(64)` سقفًا للتزامن قبل أن يبدأ مؤقّت `timeout` البالغ `3` ثوانٍ.
+3. يمرّر `Server::builder().layer(layers)` الطبقة الموحّدة حول خدمة `gRPC` كاملة.
 
 الآن وقد فهمنا كيف تلفّ الطبقاتُ الخدماتِ، هناك فخّ معماري شهير في `Axum` يقع فيه حتى المبرمجون ذوو الخبرة عند استخدام `ConcurrencyLimitLayer` — ولن تنساه أبدًا بمجرد أن ترى الرسمة التالية.
 
-## 7. فخ حرج في `Axum`: حدّ التزامن لكل مسار مقابل الخادم كاملًا
+## 6. فخ حرج في `Axum`: حدّ التزامن لكل مسار مقابل الخادم كاملًا
 
-لنفترض أن لديك خادم `Axum` يضمّ مسارين `/a` و `/b`، وتريد فرض سقف تزامن صارم يساوي **`1`** على الخادم بأكمله (أي لا يُنفَّذ إلا طلب واحد في اللحظة الواحدة). أول ما يخطر ببال المبرمج هو كتابة `router.layer(ConcurrencyLimitLayer::new(1))` — **وهنا يقع الفخ!**
+تخيّل **متحفًا له قاعتان (`/a` و `/b`)** وتريد السماح لزائر واحد فقط بدخول المتحف بأكمله في اللحظة نفسها. إذا وضعت حارسًا بسعة `1` على باب كل قاعة (`Router::layer`) بدل حارس واحد على البوابة الرئيسية للمتحف، فسيدخل زائران معًا — واحد في كل قاعة!
 
-لماذا؟ لأن الدالة `Router::layer(...)` في `Axum` لا تلفّ الـ `Router` من الخارج؛ بل تنزل إلى داخل جدول التوجيه وتطبّق الطبقة على **كل مسار على حدة**. قارن بين المعماريتين بالعين المجردة:
+هذا بالضبط ما يحدث في `Axum`: الدالة `Router::layer(...)` لا تلفّ الـ `Router` من الخارج، بل تنزل وتطبّق الطبقة على **كل مسار على حدة**:
 
 ```text
   1) Router::layer(Limit=1) — لكل مسار على حدة!       2) ServiceBuilder::service(router) — للخادم كاملًا!
@@ -367,112 +317,94 @@ async fn serve_with_layers<T: Greeter>(
   ==> طلب على /a وطلب على /b يمرّان معًا (2 > 1)!          ==> يمرّ طلب واحد فقط (1) مهما كان المسار!
 ```
 
-- **في الحالة الأولى (`router.layer(...)`):** يحصل المسار `/a` على بوابة بسعة `1`، ويحصل `/b` على بوابة منفصلة تمامًا بسعة `1`. إذا وصل طلبان في اللحظة نفسها — واحد لـ `/a` وآخر لـ `/b` — **يمرّ الاثنان بالتوازي** رغم أنك ظننت أن السقف `1`!
-- **في الحالة الثانية (على مستوى الخادم كاملًا):** تترك `Router` نظيفًا، ثم تلفّ **`Router` كاملًا كخدمة `tower::Service` واحدة من الخارج** عبر `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(1)).service(router)`، فتجلس بوابة واحدة مشتركة أمام جميع المسارات معًا.
-
-إليك التركيب الصحيح في `Axum 0.8` لفرض حدّ التزامن على مستوى الخادم كاملًا (لاحظ تحديد نوع الطلب `Request` صراحةً عبر `ServiceExt::<Request>::into_make_service(app)` لأن تغليف `Router` بـ `ServiceBuilder` يُحوّله إلى `tower::Service` عام يحتاج توضيح نوع الطلب وقت الترجمة):
+- **في الحالة الأولى (`router.layer(...)`):** يحصل `/a` على بوابة بسعة `1` و `/b` على بوابة منفصلة بسعة `1`، فيمرّ طلبان بالتوازي (`2 > 1`).
+- **في الحالة الثانية (على مستوى الخادم كاملًا):** تلفّ **`Router` كاملًا من الخارج** عبر `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(1)).service(router)` وتمرّره إلى `axum::serve` عبر `ServiceExt::<Request>::into_make_service(app)`:
 
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tokio = "1"]
-use axum::{extract::Request, routing::get, Router, ServiceExt};
+// [خارجي: يتطلب axum = "0.8" و tower = "0.5"]
+use axum::{extract::Request, routing::get, Router};
 use tower::{limit::ConcurrencyLimitLayer, ServiceBuilder};
 
 async fn route_a() -> &'static str { "a" }
 async fn route_b() -> &'static str { "b" }
 
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let router = Router::new()
-        .route("/a", get(route_a))
-        .route("/b", get(route_b));
-
+fn build_server_wide_app() -> impl tower::Service<Request> {
+    let router = Router::new().route("/a", get(route_a)).route("/b", get(route_b));
     // ✅ تغليف الـ Router كاملًا من الخارج: حدّ التزامن = 1 يشمل /a و /b معًا!
-    let app = ServiceBuilder::new()
+    ServiceBuilder::new()
         .layer(ConcurrencyLimitLayer::new(1))
-        .service(router);
-
-    let tcp = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
-    axum::serve(tcp, ServiceExt::<Request>::into_make_service(app)).await
+        .service(router)
 }
 ```
 
-ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب متزامن على `/a` وآخر على `/b` والحد الأقصى `1`:
+ويثبت النموذج المصغّر التالي بـ `std` فقط هذا الفرق بالأرقام عند وصول طلب على `/a` وآخر على `/b` والحد الأقصى `1`:
 
 ```rust
 struct Gate { active: usize, max: usize }
 impl Gate {
     fn try_enter(&mut self) -> bool {
-        if self.active >= self.max {
-            return false;
-        }
+        if self.active >= self.max { return false; }
         self.active += 1;
         true
     }
 }
 
-// 1) لكل مسار على حدة (Router::layer): بوابتان مستقلتان -> يمرّ الطلبان معًا (2 > 1)!
-let (mut gate_a, mut gate_b) = (Gate { active: 0, max: 1 }, Gate { active: 0, max: 1 });
-let per_route_admitted = usize::from(gate_a.try_enter()) + usize::from(gate_b.try_enter());
-
-// 2) على مستوى الخادم كاملًا (تغليف Router من الخارج): بوابة واحدة مشتركة -> يمرّ 1 فقط!
-let mut server_gate = Gate { active: 0, max: 1 };
-let server_wide_admitted =
-    usize::from(server_gate.try_enter()) + usize::from(server_gate.try_enter());
-
-println!("per_route={per_route_admitted} | server_wide={server_wide_admitted}");
+let (mut ga, mut gb) = (Gate { active: 0, max: 1 }, Gate { active: 0, max: 1 });
+let per_route = usize::from(ga.try_enter()) + usize::from(gb.try_enter());
+let mut server = Gate { active: 0, max: 1 };
+let server_wide = usize::from(server.try_enter()) + usize::from(server.try_enter());
+println!("per_route={per_route} | server_wide={server_wide}");
 // per_route=2 | server_wide=1
 ```
 
+**ما يحدث خطوة خطوة:**
+1. في الوضع الأول (`ga` و `gb` منفصلتان)، ينجح `try_enter()` لكل بوابة فيمرّ طلبان (`per_route=2`).
+2. في الوضع الثاني (`server` بوابة واحدة مشتركة)، يمرّ الطلب الأول وتُرفض الثانية فورًا (`server_wide=1`).
+
 ## مثال عملي: طبقة وسيط تجمع تحديد المعدّل والتتبّع وإعادة المحاولة
 
-لنجمع الآن ما تعلّمناه عن `gRPC` و `tower::Service` في نموذج قابل للتشغيل بـ `std` فقط: خدمة `UserRpc` تحاكي عطلًا مؤقتًا في أول محاولة (`Unavailable`) وتفشل بانتهاء المهلة (`DeadlineExceeded`) إذا كانت الميزانية الزمنية أقل من `50ms`، وتلفّها طبقة وسيط `Middleware<S>` تضيف تحديد المعدّل والتتبّع وإعادة المحاولة للأخطاء المؤقتة فقط:
+تخيّل **موظّف بدّالة ذكي** يتحقق أولًا من توفر خط شاغر وميزانية زمنية كافية، ثم يعيد الاتصال تلقائيًا مرة واحدة فقط إذا سمع إشارة «الخط مشغول مؤقتًا». لنطبّق ذلك بـ `std` فقط على شريحتين مستقلتين.
+
+أولًا، **بوابة تحديد المعدّل وفحص المهلة الزمنية** قبل تنفيذ النداء:
 
 ```rust
-#[derive(Clone)]
-struct GrpcReq { method: &'static str, budget_ms: u64 }
-
 #[derive(Debug, PartialEq, Eq)]
-enum GrpcStatus { Ok(&'static str), ResourceExhausted, DeadlineExceeded, Unavailable }
-
-trait RpcService { fn call(&mut self, req: GrpcReq) -> GrpcStatus; }
-
-struct UserRpc(bool);
-impl RpcService for UserRpc {
-    fn call(&mut self, r: GrpcReq) -> GrpcStatus {
-        if self.0 {
-            self.0 = false;
-            return GrpcStatus::Unavailable;
-        }
-        if r.budget_ms < 50 { GrpcStatus::DeadlineExceeded } else { GrpcStatus::Ok(r.method) }
-    }
+enum GrpcStatus { Ok(&'static str), ResourceExhausted, DeadlineExceeded }
+fn admit_rpc(tokens: &mut usize, method: &'static str, budget_ms: u64) -> GrpcStatus {
+    if *tokens == 0 { return GrpcStatus::ResourceExhausted; }
+    *tokens -= 1;
+    if budget_ms < 50 { GrpcStatus::DeadlineExceeded } else { GrpcStatus::Ok(method) }
 }
-
-struct Middleware<S> { inner: S, tokens: usize, max_retries: usize, traces: Vec<&'static str> }
-impl<S: RpcService> RpcService for Middleware<S> {
-    fn call(&mut self, req: GrpcReq) -> GrpcStatus {
-        if self.tokens == 0 {
-            return GrpcStatus::ResourceExhausted;
-        }
-        self.tokens -= 1;
-        for _ in 0..=self.max_retries {
-            self.traces.push(req.method);
-            let res = self.inner.call(req.clone());
-            if res != GrpcStatus::Unavailable {
-                return res;
-            }
-        }
-        GrpcStatus::Unavailable
-    }
-}
-
-let mut svc = Middleware { inner: UserRpc(true), tokens: 2, max_retries: 1, traces: vec![] };
-let req_ok = GrpcReq { method: "users.Get", budget_ms: 100 };
-assert_eq!(svc.call(req_ok.clone()), GrpcStatus::Ok("users.Get"));
-assert_eq!(svc.call(GrpcReq { method: "users.Get", budget_ms: 10 }), GrpcStatus::DeadlineExceeded);
-assert_eq!(svc.call(req_ok), GrpcStatus::ResourceExhausted);
-println!("traces={} | grpc+tower ok", svc.traces.len());
-// traces=3 | grpc+tower ok
+let mut tokens = 2;
+assert_eq!(admit_rpc(&mut tokens, "users.Get", 100), GrpcStatus::Ok("users.Get"));
+println!("low_budget={:?}", admit_rpc(&mut tokens, "users.Get", 10));
+// low_budget=DeadlineExceeded
+println!("exhausted={:?}", admit_rpc(&mut tokens, "users.Get", 100));
+// exhausted=ResourceExhausted
 ```
+
+ثانيًا، **إعادة المحاولة للأخطاء المؤقتة (`Unavailable`) فقط** مع تسجيل أثر كل محاولة في `traces`:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum CallRes { Ok, Unavailable }
+fn call_with_retry(fail_once: &mut bool, max_retries: usize) -> (CallRes, usize) {
+    let mut traces = 0;
+    for _ in 0..=max_retries {
+        traces += 1;
+        if !*fail_once { return (CallRes::Ok, traces); }
+        *fail_once = false;
+    }
+    (CallRes::Unavailable, traces)
+}
+let mut transient = true;
+println!("retry={:?}", call_with_retry(&mut transient, 1));
+// retry=(Ok, 2)
+```
+
+**ما يحدث خطوة خطوة:**
+1. في الشريحة الأولى، يستهلك كل طلب رصيدًا واحدًا من `tokens`؛ فيمرّ الأول بـ `Ok`، ويفشل الثاني بـ `DeadlineExceeded`، ويُرفض الثالث فورًا بـ `ResourceExhausted`.
+2. في الشريحة الثانية، تفشل المحاولة الأولى بـ `Unavailable` فتُعيد الحلقة المحاولة الثانية التي تنجح وتُعيد `(Ok, 2)`.
 
 > **حزمة عملية:** راجع التنفيذ الإنتاجي الكامل لـ `tonic` و `tower` و `gRPC-Web` في [`examples/level-05-web-db/src/grpc.rs`](../examples/level-05-web-db/src/grpc.rs) و[`examples/level-05-web-db/src/grpc_web.rs`](../examples/level-05-web-db/src/grpc_web.rs) و[`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs).
 

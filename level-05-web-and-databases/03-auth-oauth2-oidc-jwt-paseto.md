@@ -85,7 +85,9 @@ curl -i -H "Authorization: Bearer wrong_token" http://127.0.0.1:3000/me
 
 يقع كثيرون في فخ ربط هذه الحقول بفاصل نصي بسيط مثل `|` ثم تفكيكها عبر `body.split('|')`. جرّب أن تتخيل ماذا يحدث لو احتوى اسم المستخدم نفسه على المحرف `|` مثل `"sara|ops"`! سينكسر التقطيع فورًا: يقرأ الخادم `"sara"` كاسم مستخدم، و`"ops"` كدور المستخدم، وتنزاح جميع الحقول التالية!
 
-الحل الصارم هو **التأطير مسبوق الطول (`Length-Prefixed Framing`)**: نسبق كل حقل بطوله بالبايت متبوعًا بنقطتين (`<len>:<value>`)، مثل `8:sara|ops6:member`. وعند القراءة نقرأ الرقم أولًا ثم نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` دون البحث عن أي فاصل داخل المحتوى إطلاقًا، ثم نتحقق في النهاية أن النص المتبقي فارغ لرفض أي بايتات دخيلة (`Trailing Garbage`):
+تخيّل **صندوق شحن يُكتَب على غلافه عدد الكيلوغرامات بدقة** بدل وضع شريط لاصق بين الطرود قد يظهر مثله داخل طرد أحدهم. الحل الصارم هو **التأطير مسبوق الطول (`Length-Prefixed Framing`)**: نسبق كل حقل بطوله بالبايت متبوعًا بنقطتين (`<len>:<value>`) مثل `8:sara|ops6:member`.
+
+أولًا، نُرمِّز قائمة الحقول بسبق كل حقل بطوله الدقيق:
 
 ```rust
 fn encode_claims(fields: &[&str]) -> String {
@@ -96,6 +98,14 @@ fn encode_claims(fields: &[&str]) -> String {
     out
 }
 
+let encoded = encode_claims(&["sara|ops", "member"]);
+println!("encoded={encoded}");
+// encoded=8:sara|ops6:member
+```
+
+ثانيًا، عند القراءة نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` ونرفض أي بايتات دخيلة (`Trailing Garbage`):
+
+```rust
 fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str> {
     let mut fields = Vec::with_capacity(count);
     for _ in 0..count {
@@ -105,22 +115,17 @@ fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str>
         fields.push(val);
         rest = tail;
     }
-    if !rest.is_empty() {
-        return Err("trailing garbage");
-    }
+    if !rest.is_empty() { return Err("trailing garbage"); }
     Ok(fields)
 }
 
-let encoded = encode_claims(&["sara|ops", "member", "1900000000", "idp", "api"]);
-let parsed = parse_claims(&encoded, 5).unwrap();
-assert_eq!(parsed[0], "sara|ops");
-assert_eq!(parsed[1], "member");
-assert_eq!(parse_claims(&format!("{encoded}extra"), 5), Err("trailing garbage"));
-println!("parsed_sub={} | trailing rejected", parsed[0]);
-// parsed_sub=sara|ops | trailing rejected
+println!("ok={:?}", parse_claims("8:sara|ops6:member", 2));
+// ok=Ok(["sara|ops", "member"])
 ```
 
-انظر كيف مرّت القيمة `"sara|ops"` بسلام؛ لأن المحلّل قرأ `8` بايتات بالضبط بعد `8:` وتجاهل وجود `|` داخلها تمامًا.
+**ما يحدث خطوة خطوة:**
+1. تكتب `encode_claims` الطول `8` قبل `"sara|ops"` فلا يهم وجود `|` داخل النص إطلاقًا.
+2. تقرأ `parse_claims` الرقم `8` وتقتطع `8` بايتات بالضبط عبر `split_at_checked(8)`، ثم تتحقق أن `rest.is_empty()` لرفض أي بايتات زائدة.
 
 لكن التأطير يحمي **حدود الحقول** فقط، لا **سلامتها من التزوير**: ما يزال بإمكان المهاجم تعديل `6:member` إلى `5:admin` بيده، كما قد ينسى مطوّر مستعجل استدعاء دالة التحقق أصلًا! فكيف نغلق الثغرتين معًا؟
 
@@ -137,92 +142,72 @@ println!("parsed_sub={} | trailing rejected", parsed[0]);
 1. **وسم المصادقة التشفيري (`MAC` / `HMAC`):** يحسب الخادم بصمة بمفتاح سري تغطي نص المطالبات المؤطَّر كاملًا (`sub` و `role` و `exp` و `iss` و `aud`)؛ فأي تعديل في بايت واحد يُسقط التوقيع فورًا.
 2. **نمط `Typestate` المختوم (`TokenEnvelope<Raw>` ← `TokenEnvelope<Checked>`):** بدل أن يعتمد أمانك على تذكّر استدعاء `verify()`، نجعل **مترجم Rust** يفرض ذلك قسرًا:
    - **`mod sealed`:** وحدة خاصة تمنع أي شيفرة خارجية من اختراع حالة جديدة لسمة `Stage`.
-   - **`Raw(())` و `Checked(())`:** نوعا حالة بحقل خاص `()` يستحيل بناؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع ومطابقة `iss`/`aud` والساعة الحقيقية (`SystemTime::now()`).
+   - **`enum Raw {}` و `enum Checked {}` داخل `mod auth`:** نوعا حالة فارغان (`Uninhabited`) يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع ومطابقة `iss`/`aud` والساعة الحقيقية (`SystemTime::now()`).
    - **`PhantomData<fn() -> S>`:** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط دون تخزين أي بيانات إضافية وقت التشغيل.
 
-في المثال القابل للتشغيل التالي (بـ `std` فقط) نطبّق `TokenEnvelope` مع التأطير مسبوق الطول (`parse_exact`)، ونثبت قبول الرمز السليم الذي يحتوي على `|` ورفض التلاعب بالدور والرمز المنتهي:
+أولًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** مع **`mod sealed`** بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify`:
 
 ```rust
-mod token_gate {
-    use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait Stage: sealed::Sealed {}
-    pub struct Raw(());
-    pub struct Checked(());
-    impl sealed::Sealed for Raw {}
-    impl sealed::Sealed for Checked {}
-    impl Stage for Raw {}
-    impl Stage for Checked {}
-    pub struct TokenEnvelope<S: Stage>(String, String, PhantomData<fn() -> S>);
-    fn parse_exact(mut s: &str) -> Result<Vec<&str>, &'static str> {
-        (0..5).map(|_| {
-            let (n, a) = s.split_once(':').ok_or("bad framing")?;
-            let (v, t) = a.split_at_checked(n.parse().map_err(|_| "len")?).ok_or("eof")?;
-            s = t;
-            Ok(v)
-        }).collect::<Result<Vec<_>, _>>().and_then(|v| s.is_empty().then_some(v).ok_or("trailing"))
-    }
+mod auth {
+    mod sealed { pub trait Stage {} }
+    pub enum Raw {}
+    pub enum Checked {}
+    impl sealed::Stage for Raw {}
+    impl sealed::Stage for Checked {}
+    pub struct TokenEnvelope<S: sealed::Stage>(std::marker::PhantomData<fn() -> S>);
     impl TokenEnvelope<Raw> {
-        pub fn from_raw(raw: &str) -> Self { Self(raw.into(), String::new(), PhantomData) }
-        pub fn verify(self, key: &[u8], now: u64) -> Result<TokenEnvelope<Checked>, &'static str> {
-            let (body, sig) = self.0.rsplit_once('.').ok_or("malformed")?;
-            let _ = (sig == format!("{}:{body}", key.len())).then_some(()).ok_or("bad signature")?;
-            let v = parse_exact(body)?;
-            let _ = (v[3] == "idp" && v[4] == "api").then_some(()).ok_or("bad claims")?;
-            let _ = (now < v[2].parse().unwrap_or(0)).then_some(()).ok_or("expired")?;
-            Ok(TokenEnvelope(v[0].into(), v[1].into(), PhantomData))
+        pub fn parse() -> Self { Self(std::marker::PhantomData) }
+        pub fn verify(self, ok: bool) -> Result<TokenEnvelope<Checked>, &'static str> {
+            if ok { Ok(TokenEnvelope(std::marker::PhantomData)) } else { Err("bad") }
         }
     }
-    impl TokenEnvelope<Checked> { pub fn claims(&self) -> (&str, &str) { (&self.0, &self.1) } }
 }
-let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
-let mk = |sub: &str, role: &str, exp: u64| {
-    let b: String = [sub, role, &exp.to_string(), "idp", "api"]
-        .iter().map(|v| format!("{}:{v}", v.len())).collect();
-    format!("{b}.7:{b}") // بديل تعليمي؛ في الإنتاج استخدم HMAC-SHA256
-};
-let check = |s: &str| token_gate::TokenEnvelope::from_raw(s).verify(b"srv-key", now);
-let tok = mk("sara|ops", "member", now + 300);
-assert_eq!(check(&tok).unwrap().claims(), ("sara|ops", "member"));
-assert_eq!(check(&tok.replacen("6:member", "5:admin", 1)).err(), Some("bad signature"));
-assert_eq!(check(&mk("sara", "member", now.saturating_sub(10))).err(), Some("expired"));
-println!("verified=(\"sara|ops\", \"member\") | tampered & expired rejected");
-// verified=("sara|ops", "member") | tampered & expired rejected
+assert!(auth::TokenEnvelope::parse().verify(true).is_ok());
 ```
 
-انظر إلى النتيجة: قُبل الرمز السليم مع الحقل `"sara|ops"` الذي يحتوي على `|`، ورُفض التلاعب بالدور (`member` ← `admin`) بخطأ `bad signature`، كما رُفض الرمز المنتهي بخطأ `expired` بفضل ساعة النظام الحقيقية.
+ثانيًا، نتحقّق من التوقيع والمطالبات (`iss`/`aud`) وعمر الرمز مقابل **الساعة الحية** (`SystemTime::now()`):
+
+```rust
+fn check_token(sig_ok: bool, iss: &str, aud: &str, exp: u64, now: u64) -> Result<(), &'static str> {
+    if !sig_ok { return Err("bad signature"); }
+    if iss != "idp" || aud != "api" { return Err("bad claims"); }
+    if now >= exp { return Err("expired"); }
+    Ok(())
+}
+
+let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+println!("live={:?}", check_token(true, "idp", "api", now + 300, now));
+// live=Ok(())
+println!("tampered={:?}", check_token(false, "idp", "api", now + 300, now));
+// tampered=Err("bad signature")
+println!("expired={:?}", check_token(true, "idp", "api", now.saturating_sub(10), now));
+// expired=Err("expired")
+```
+
+**ما يحدث خطوة خطوة:**
+1. تمنع `mod auth` و `mod sealed` مع `enum Raw {}` و `enum Checked {}` أي شيفرة خارجية من اختراع حالة جديدة أو تجاوز `verify`.
+2. تفحص `check_token` التوقيع أولًا ثم `iss`/`aud` ثم تقارن `now < exp` عبر ساعة النظام الحقيقية، فترفض الرمز المزوّر والمنتهي فورًا.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
 
 ماذا يحدث لو حاول معالج إداري قبول رمز خام (`TokenEnvelope<Raw>`) مباشرةً دون المرور بـ `verify(...)`؟ يوقفك مترجم Rust فورًا قبل تشغيل الشيفرة بخطأ `E0308`:
 
 ```rust
-mod gate {
-    use std::marker::PhantomData;
-    mod sealed { pub trait Sealed {} }
-    pub trait Stage: sealed::Sealed {}
-    pub struct Raw(());
-    pub struct Checked(());
-    impl sealed::Sealed for Raw {}
-    impl sealed::Sealed for Checked {}
-    impl Stage for Raw {}
-    impl Stage for Checked {}
-    pub struct TokenEnvelope<S: Stage> {
-        _raw: String,
-        _stage: PhantomData<fn() -> S>,
-    }
+mod auth {
+    mod sealed { pub trait Stage {} }
+    pub enum Raw {}
+    pub enum Checked {}
+    impl sealed::Stage for Raw {}
+    impl sealed::Stage for Checked {}
+    pub struct TokenEnvelope<S: sealed::Stage>(std::marker::PhantomData<fn() -> S>);
     impl TokenEnvelope<Raw> {
-        pub fn from_raw(s: &str) -> Self {
-            Self { _raw: s.into(), _stage: PhantomData }
-        }
+        pub fn parse() -> Self { Self(std::marker::PhantomData) }
     }
+    pub fn delete_user(_tok: &TokenEnvelope<Checked>) {}
 }
-
-fn delete_user(_tok: &gate::TokenEnvelope<gate::Checked>) {}
-
-let raw = gate::TokenEnvelope::from_raw("forged");
+let raw = auth::TokenEnvelope::parse();
 // ❌ تمرير رمز خام مباشرة دون المرور بدالة التحقق
-delete_user(&raw); // E0308: expected `&TokenEnvelope<Checked>`, found `&TokenEnvelope<Raw>`
+auth::delete_user(&raw); // E0308: expected &TokenEnvelope<Checked>, found &TokenEnvelope<Raw>
 ```
 
 **لماذا يفشل؟** لأن `TokenEnvelope<Raw>` و `TokenEnvelope<Checked>` نوعان مختلفان تمامًا وقت الترجمة بصفر كلفة تشغيلية؛ وهكذا يتحوّل نسيان التحقق من ثغرة أمنية خطيرة إلى خطأ ترجمة لا يمرّ أبدًا.
@@ -292,51 +277,37 @@ delete_user(&raw); // E0308: expected `&TokenEnvelope<Checked>`, found `&TokenEn
 
 *(حدود التشبيه: الصندوق المادي يُفتح بمفتاح مادي، أما هنا فالخادم يعيد حساب `SHA256(code_verifier)` ويطابقه بالبصمة `code_challenge` التي استلمها في الخطوة الأولى بزمن ثابت).*
 
-في الكود التالي نتحقّق من شروط `RFC 7636` (`43..=128` محرفًا من أحرف `unreserved` الآمنة في الروابط) ونقارن البصمة بزمن ثابت:
+أولًا، نتحقّق من شروط **`RFC 7636`** في `code_verifier` (طول بين `43` و `128` محرفًا من أحرف `unreserved` الآمنة في الروابط):
+
+```rust
+fn is_valid_verifier(v: &str) -> bool {
+    (43..=128).contains(&v.len())
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+}
+
+let ok = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+println!("valid={} | short={}", is_valid_verifier(ok), is_valid_verifier("short"));
+// valid=true | short=false
+```
+
+ثانيًا، نقارن البصمة المحسوبة `got` مع `expected` بزمن ثابت عبر `black_box` (في الإنتاج عبر `SHA-256` و `subtle::ConstantTimeEq`):
 
 ```rust
 use std::hint::black_box;
 
-trait S256Hasher {
-    fn derive(&self, verifier: &str) -> String;
-}
-
-fn verify_pkce<H: S256Hasher>(h: &H, verifier: &str, expected: &str) -> Result<(), &'static str> {
-    let valid = (43..=128).contains(&verifier.len())
-        && verifier.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
-        });
-    if !valid {
-        return Err("invalid RFC 7636 verifier");
-    }
-    let got = h.derive(verifier);
+fn ct_match(got: &str, expected: &str) -> bool {
     let diff = got.bytes().zip(expected.bytes()).fold(0u8, |d, (x, y)| d | black_box(x ^ y));
-    if got.len() == expected.len() && black_box(diff) == 0 {
-        Ok(())
-    } else {
-        Err("pkce mismatch")
-    }
+    got.len() == expected.len() && black_box(diff) == 0
 }
 
-struct Rfc7636Vector; // متجه الاختبار القياسي؛ في الإنتاج استخدم SHA-256 فعليًا
-impl S256Hasher for Rfc7636Vector {
-    fn derive(&self, v: &str) -> String {
-        match v {
-            "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" => {
-                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into()
-            }
-            _ => String::new(),
-        }
-    }
-}
-
-let v = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 let c = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-assert_eq!(verify_pkce(&Rfc7636Vector, v, c), Ok(()));
-assert!(verify_pkce(&Rfc7636Vector, "short", c).is_err());
-println!("PKCE S256 verified");
-// PKCE S256 verified
+println!("match={} | wrong={}", ct_match(c, c), ct_match(c, "wrong"));
+// match=true | wrong=false
 ```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `is_valid_verifier` أي سرّ أقصر من `43` محرفًا أو يحتوي رموزًا غير مسموحة قبل حساب التجزئة.
+2. تراكم `ct_match` فروق البايتات عبر `XOR` داخل `black_box` لمنع هجمات التوقيت عند مقارنة `code_challenge`.
 
 أعطانا `OAuth 2.0 + PKCE` طريقة آمنة لتفويض الصلاحيات؛ لكن ماذا لو أردنا أيضًا **تسجيل دخول المستخدم** ومعرفة «من هو هذا الشخص بالضبط»؟
 

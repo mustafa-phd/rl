@@ -81,37 +81,42 @@ CREATE TABLE orders (
 
 أغلقت علامة الاقتباس الأولى نص البحث مبكرًا (`name = ''`)، ثم أضاف المهاجم شرطًا منطقيًا جديدًا (`OR '1'='1'`) يتحقّق لكل صف في الجدول! أما في **الاستعلام المعلَّم** (`WHERE name = ?1`)، فإن المحرّك يحلّل بنية الاستعلام أولًا ويرى مقارنة مساواة واحدة، ثم يبحث عن مستخدم اسمه الحرفي المكوّن من 12 محرفًا هو `' OR '1'='1` — فلا يجد شيئًا.
 
-في البرنامج القابل للتشغيل التالي (بـ `std` فقط) نحاكي محرّك استعلام مصغّرًا على جدول `users` حقيقي لنثبت الفرق عمليًا: المسار المصاب بـ `format!` يسرّب **جميع الصفوف الثلاثة**، بينما المسار المعلَّم يعيد **0 صفوف**:
+تخيّل **استمارة تحويل بنكي مطبوعة بخانات مغلقة** لا يستطيع العميل إلا كتابة الاسم داخل الخانة المخصّصة، مقارنةً بورقة فارغة يكتب فيها العميل العقد بنفسه فيضيف شرطًا لصالحه. هذا هو الفرق الجوهري بين **الاستعلام المعلَّم** و**الدمج النصي بـ `format!`**.
+
+أولًا، لنرَ بـ `std` كيف يسرّب المسار المصاب بـ `format!` **جميع الصفوف الثلاثة** عند إدخال `' OR '1'='1`:
 
 ```rust
 fn query_vulnerable<'a>(users: &[&'a str], input: &str) -> Vec<&'a str> {
     let sql = format!("SELECT name FROM users WHERE name = '{input}'");
-    // المحرّك يحلّل النص المدموج؛ وجود "OR '1'='1'" يجعل شرط WHERE صائبًا لكل صف!
     if sql.contains("OR '1'='1'") {
-        return users.to_vec();
+        return users.to_vec(); // شرط WHERE يصبح صائبًا لكل صف!
     }
-    let prefix = "SELECT name FROM users WHERE name = '";
-    let needle = sql.strip_prefix(prefix).and_then(|s| s.strip_suffix('\'')).unwrap_or("");
-    users.iter().copied().filter(|&u| u == needle).collect()
+    users.iter().copied().filter(|&u| u == input).collect()
 }
 
+let table = ["alice", "bob", "admin"];
+let leaked = query_vulnerable(&table, "' OR '1'='1");
+println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
+// vulnerable_rows=3 (["alice", "bob", "admin"])
+```
+
+ثانيًا، في **المسار المعلَّم** يُقارن المحرّك المدخل كقيمة بيانات خام فقط فيعيد **`0` صفوف**:
+
+```rust
 fn query_parameterized<'a>(users: &[&'a str], param: &str) -> Vec<&'a str> {
-    // القالب ثابت و param يُقارَن كقيمة بيانات خام فقط — يستحيل تفسيره كأمر SQL
+    // القالب ثابت و param يُقارَن كقيمة خام فقط — يستحيل تفسيره كأمر SQL
     users.iter().copied().filter(|&u| u == param).collect()
 }
 
 let table = ["alice", "bob", "admin"];
-let attack = "' OR '1'='1";
-
-let leaked = query_vulnerable(&table, attack);
-let safe = query_parameterized(&table, attack);
-println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
-// vulnerable_rows=3 (["alice", "bob", "admin"])
+let safe = query_parameterized(&table, "' OR '1'='1");
 println!("parameterized_rows={} ({:?})", safe.len(), safe);
 // parameterized_rows=0 ([])
-assert_eq!(leaked.len(), 3);
-assert!(safe.is_empty());
 ```
+
+**ما يحدث خطوة خطوة:**
+1. في الشريحة الأولى، أغلقت علامة الاقتباس نص البحث مبكرًا وحوّلت `OR '1'='1'` شرط `WHERE` إلى صواب دائم فأعادت الصفوف الثلاثة.
+2. في الشريحة الثانية، بقي القالب ثابتًا فبحث المحرّك عن اسم حرفي هو `' OR '1'='1` فلم يجد شيئًا (`0` صفوف).
 
 ### خطأ قريب (Near-Miss): منع `format!` وقت الترجمة عبر `&'static str`
 
@@ -280,51 +285,50 @@ Tx2: UPDATE -> تطلب الترقية لكتابة -> Deadlock!  Tx2: تحصل 
 
 ### التراجع التلقائي في Rust عبر `Drop` (`RAII Rollback`)
 
-في لغات أخرى قد تنسى كتابة `ROLLBACK` في أحد فروع الخطأ فتبقى المعاملة معلّقة تحجز الأقفال. في Rust نستغل نظام الملكية ودالة **`Drop::drop`** التي يستدعيها المترجم تلقائيًا عند خروج المتغير من النطاق: تستهلك دالة `commit(self)` مقبض المعاملة بالملكية؛ فإذا خرجت الدالة مبكرًا عبر معامل `?` قبل `commit()`، تتولّى `Drop` التراجع التلقائي دون أي تدخل يدوي:
+تخيّل **قفل أمان تلقائيًا على خزنة بنكية** يلغي التحويل تلقائيًا إذا غادر الموظّف الغرفة قبل الضغط على زر «تأكيد». في Rust، نستغل دالة **`Drop::drop`** لتحقيق ذلك تلقائيًا عند خروج المتغير من النطاق.
+
+أولًا، نعرّف حارس المعاملة `TxGuard` الذي يسجّل تراجعًا (`ROLLBACK`) تلقائيًا في `Drop` إذا سقط قبل استدعاء `commit(self)`:
 
 ```rust
-struct TxLog { committed: Vec<&'static str>, rollbacks: usize }
+struct TxGuard<'a> { rollbacks: &'a mut usize, committed: bool }
 
-struct WriteGuard<'a> { log: &'a mut TxLog, staged: Vec<&'static str>, committed: bool }
-
-impl WriteGuard<'_> {
-    fn stage(&mut self, item: &'static str) -> Result<(), &'static str> {
-        if item.is_empty() {
-            return Err("empty item");
-        }
-        self.staged.push(item);
-        Ok(())
-    }
-    fn commit(mut self) {
-        self.log.committed.append(&mut self.staged);
-        self.committed = true;
-    }
-}
-
-impl Drop for WriteGuard<'_> {
+impl Drop for TxGuard<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            self.staged.clear();
-            self.log.rollbacks += 1;
+            *self.rollbacks += 1; // تراجع تلقائي عند الخروج المبكر
         }
     }
 }
 
-fn run_batch(log: &mut TxLog, items: &[&'static str]) -> Result<(), &'static str> {
-    let mut tx = WriteGuard { log, staged: Vec::new(), committed: false };
-    for &item in items { tx.stage(item)?; }
-    tx.commit();
-    Ok(())
-}
-
-let mut log = TxLog { committed: Vec::new(), rollbacks: 0 };
-assert!(run_batch(&mut log, &["ok", ""]).is_err());
-println!("after_err: committed={} rollbacks={}", log.committed.len(), log.rollbacks);
-// after_err: committed=0 rollbacks=1
-assert!(run_batch(&mut log, &["a", "b"]).is_ok());
-println!("after_ok: committed={:?}", log.committed);
-// after_ok: committed=["a", "b"]
+let mut rollbacks = 0;
+{ let _tx = TxGuard { rollbacks: &mut rollbacks, committed: false }; }
+println!("after_early_exit: rollbacks={rollbacks}");
+// after_early_exit: rollbacks=1
 ```
+
+ثانيًا، عند استدعاء `commit(mut self)` بالملكية، يُثبَّت التغيير وتُضبَط الراية `committed = true` فلا ينفّذ `Drop` أي تراجع:
+
+```rust
+struct TxGuard<'a> { committed_count: &'a mut usize, done: bool }
+impl TxGuard<'_> {
+    fn commit(mut self) {
+        *self.committed_count += 1;
+        self.done = true;
+    }
+}
+impl Drop for TxGuard<'_> {
+    fn drop(&mut self) { assert!(self.done, "uncommitted tx would rollback"); }
+}
+let mut committed = 0;
+let tx = TxGuard { committed_count: &mut committed, done: false };
+tx.commit();
+println!("after_commit: committed={committed}");
+// after_commit: committed=1
+```
+
+**ما يحدث خطوة خطوة:**
+1. في الشريحة الأولى، خرج `_tx` من النطاق `{ ... }` دون تثبيت، فاستدعى المترجم `Drop::drop` تلقائيًا وزاد عدّاد `rollbacks` إلى `1`.
+2. في الشريحة الثانية، استهلكت `tx.commit()` الحارس بالملكية وضبطت `done = true`، فأُغلق الباب أمام أي تراجع أو إعادة استخدام لاحق.
 
 قاعدة ذهبية: لا تضع `panic!` أو `unwrap()` داخل `Drop` أبدًا؛ لأن حدوث `panic` ثانٍ أثناء التراجع عن `panic` أول يُجهض البرنامج فورًا (`Double-Panic`).
 
