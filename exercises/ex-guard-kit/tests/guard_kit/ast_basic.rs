@@ -1043,6 +1043,40 @@ fn test_semantic_ast_predicates_and_literal_spoofing() {
     }
 }
 
+fn test_hrtb_fn_pointer() {
+    for valid in [
+        "pub fn measure(f: for<'a> fn(&'a str) -> &'a str) -> usize { f(\"ok\").len() }",
+        "pub fn measure(f: Option<for<'a> fn(&'a str) -> &'a str>) -> usize { let _ = f; 0 }",
+        "pub fn make() -> for<'a> fn(&'a str) -> &'a str { fn id(s: &str) -> &str { s } id }",
+    ] {
+        let p = ParsedSource::parse(valid).unwrap();
+        let name = if valid.contains("fn make") {
+            "make"
+        } else {
+            "measure"
+        };
+        let b = p.fn_body(name).unwrap();
+        assert!(
+            b.has_hrtb_fn_pointer(),
+            "valid HRTB fn pointer must pass: {valid}"
+        );
+    }
+
+    for invalid in [
+        "pub fn measure<'a>(f: fn(&'a str) -> &'a str) -> usize { let _ = f; 0 }",
+        "pub fn measure(f: fn(&str) -> &str) -> usize { let _ = f; 0 }",
+        "pub fn measure<F: for<'a> Fn(&'a str) -> &'a str>(f: F) -> usize { f(\"ok\").len() }",
+        "pub fn measure() -> usize { let _ = \"for<'a> fn(&'a str) -> &'a str\"; 0 }",
+    ] {
+        let p = ParsedSource::parse(invalid).unwrap();
+        let b = p.fn_body("measure").unwrap();
+        assert!(
+            !b.has_hrtb_fn_pointer(),
+            "non-HRTB or trait-bound fn must be rejected: {invalid}"
+        );
+    }
+}
+
 pub fn run() {
     test_rust2024_literals_comments_and_lifetimes();
     test_unsafe_attrs_and_extern_fn();
@@ -1056,4 +1090,5 @@ pub fn run() {
     test_l1_l3_structural_ast_helpers();
     test_macro_wrapped_unsafe_and_as_casts();
     test_semantic_ast_predicates_and_literal_spoofing();
+    test_hrtb_fn_pointer();
 }

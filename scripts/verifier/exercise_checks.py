@@ -4311,7 +4311,6 @@ def verify_exercise_guard_anti_regression(
 
 
 _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
-    ("ex-01-ownership", ("assert_non_exhaustive", "StreamingBudgetReader")),
     ("ex-02-typestate", ("assert_non_exhaustive", "assert_newtype_private")),
     (
         "ex-03-errors-and-macros",
@@ -4327,6 +4326,136 @@ _EXERCISE_STRUCTURAL_GUARD_EXPECTATIONS: Tuple[Tuple[str, Tuple[str, ...]], ...]
     ("ex-11-hardening", ("assert_non_exhaustive",)),
     ("ex-12-invariants", ("assert_non_exhaustive", "assert_newtype_private")),
 )
+
+_EX01_FORBIDDEN_SYNTAX_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("struct", re.compile(r"\bstruct\b")),
+    ("enum", re.compile(r"\benum\b")),
+    ("impl", re.compile(r"\bimpl\b")),
+    ("trait", re.compile(r"\btrait\b")),
+    ("RefCell", re.compile(r"\bRefCell\b")),
+    ("Cell", re.compile(r"\bCell\b")),
+)
+
+_EX01_FN_GENERIC_HEAD_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*<")
+
+_EX01_CLOSURE_RE = re.compile(
+    r"\bmove\s*\|"
+    r"|(?:[=(,;{\[]|\breturn\b)\s*\|\s*\|"
+    r"|(?:[=(,;{\[]|\breturn\b)\s*\|\s*(?:mut\s+)?(?:[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))"
+    r"(?:\s*:\s*[^|,]+)?(?:\s*,\s*(?:mut\s+)?(?:[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))"
+    r"(?:\s*:\s*[^|,]+)?)*\s*,?\s*\|"
+)
+
+
+def _split_top_level_generic_params(param_list: str) -> List[str]:
+    parts: List[str] = []
+    depth_angle = 0
+    depth_paren = 0
+    depth_bracket = 0
+    start = 0
+    for idx, ch in enumerate(param_list):
+        if ch == "<":
+            depth_angle += 1
+        elif ch == ">" and depth_angle > 0:
+            depth_angle -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        elif ch == "[":
+            depth_bracket += 1
+        elif ch == "]" and depth_bracket > 0:
+            depth_bracket -= 1
+        elif ch == "," and depth_angle == 0 and depth_paren == 0 and depth_bracket == 0:
+            part = param_list[start:idx].strip()
+            if part:
+                parts.append(part)
+            start = idx + 1
+    tail = param_list[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _extract_balanced_angle_body(text: str, open_idx: int) -> Optional[str]:
+    depth = 0
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1 : idx]
+    return None
+
+
+def verify_ex01_level1_syntax_only(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce Level 1 syntax-only gate on `exercises/ex-01-ownership/{src,drills}` via `ex-guard-audit`.
+
+    Forbids `struct`, `enum`, `impl`, `trait`, non-lifetime generic parameters on functions,
+    closures, `RefCell`, and `Cell` outside `#[cfg(test)]`, comments, and string literals.
+    """
+    ex01_dir = repo_root / "exercises" / "ex-01-ownership"
+    if not ex01_dir.is_dir():
+        return
+
+    target_files: List[pathlib.Path] = []
+    for sub in ("src", "drills"):
+        sub_dir = ex01_dir / sub
+        if sub_dir.is_dir():
+            target_files.extend(snapshot_iter_rs_files(sub_dir))
+
+    for rs_path in target_files:
+        raw = snapshot_read_text(rs_path)
+        lex = lex_rust2024_via_audit(raw)
+        chars = list(lex.masked_code)
+        n = len(chars)
+        for lit_start, lit_end in lex.literal_spans:
+            for k in range(max(0, lit_start), min(lit_end, n)):
+                if chars[k] != "\n":
+                    chars[k] = "0"
+        cfg_spans = get_cfg_test_spans_via_audit(raw)
+        for start, end in cfg_spans:
+            for k in range(max(0, start), min(end, n)):
+                if chars[k] != "\n":
+                    chars[k] = " "
+        non_test = "".join(chars)
+
+        rel = rs_path.relative_to(repo_root).as_posix()
+        for label, pattern in _EX01_FORBIDDEN_SYNTAX_PATTERNS:
+            m = pattern.search(non_test)
+            if m:
+                line_no = non_test.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"{rel}:{line_no}: level1-syntax-gate: forbidden Level 2+ construct "
+                    f"`{label}` in `ex-01-ownership`"
+                )
+
+        for m in _EX01_FN_GENERIC_HEAD_RE.finditer(non_test):
+            fn_name = m.group(1)
+            body = _extract_balanced_angle_body(non_test, m.end() - 1)
+            if body is None:
+                continue
+            for param in _split_top_level_generic_params(body):
+                if not param.startswith("'"):
+                    line_no = non_test.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"{rel}:{line_no}: level1-syntax-gate: forbidden generic type/const "
+                        f"parameter `{param}` on `fn {fn_name}` in `ex-01-ownership`"
+                    )
+                    break
+
+        cm = _EX01_CLOSURE_RE.search(non_test)
+        if cm:
+            line_no = non_test.count("\n", 0, cm.start()) + 1
+            errors.append(
+                f"{rel}:{line_no}: level1-syntax-gate: forbidden closure syntax "
+                f"in `ex-01-ownership`"
+            )
 
 _EX03_REQUIRED_PATHS: Tuple[Tuple[str, str], ...] = (
     ("build.rs", "Level 3 build-script mastery lab (`build.rs`)"),
@@ -4405,6 +4534,8 @@ def verify_exercise_structural_and_level3_parity(
                     "exercises/ex-03-errors-and-macros/src/lib.rs: level3-parity lint: "
                     "lib test suite must invoke `mutation_lab::assert_fault_catching_suite_kills_all_mutants()`"
                 )
+
+    verify_ex01_level1_syntax_only(repo_root, errors)
 
 
 _EX10_REQUIRED_NON_EXHAUSTIVE_ERROR_ENUMS: Tuple[Tuple[str, str], ...] = (

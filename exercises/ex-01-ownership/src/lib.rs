@@ -2,7 +2,8 @@
 //!
 //! يضم هذا المختبر ثلاثة مسارات متكاملة بصفر `unsafe` وبصفر تبعيات خارجية:
 //! 1. **16 تمرينًا أساسيًا** في `src/lib.rs` تغطي الملكية، مدد الصلاحية، القصّ الصفري النسخ،
-//!    التحقق من المسارات، الماسح المعجمي لحجب الأسرار بـ `Cow<'a, str>` والتدفق عبر `Write`، وأنماط مدقق الاستعارة.
+//!    التحقق من المسارات، الماسح المعجمي لحجب الأسرار بـ `Cow<'a, str>` والكتابة في `&mut String`،
+//!    وإعادة الاستعارة الصريحة (`&mut *r`)، ومؤشرات الدوال عالية الرتبة (`for<'a> fn(...)`)، والسلاسل الفهرسية.
 //! 2. **5 تدريبات إصلاح أخطاء المترجم** في مجلد `drills/` بأسلوب Rustlings (يفحصها اختبار
 //!    `drills_compile_and_pass`).
 //! 3. **تحدي الإنجاز (`milestone`)** في `src/milestone.rs` لبناء ماسح ملفات سجلات حقيقي وآمن.
@@ -17,9 +18,7 @@
 pub mod milestone;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::io;
 use std::path::{Path, PathBuf};
 
 /// أعد الشريحة الأطول بالبايتات بين `a` و `b` دون أي نسخ أو تخصيص.
@@ -124,63 +123,28 @@ pub fn redact_secret_cow<'a>(line: &'a str) -> Cow<'a, str> {
     todo!("أكمل redact_secret_cow بماسح معجمي صفري النسخ وفق المتطلبات الأمنية")
 }
 
-/// سجلّ محلَّل صفري النسخ (`LEVEL|SERVICE|MESSAGE`) بمدة صلاحية صريحة `'a` مرتبطة بالسطر الأصلي.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogRecord<'a> {
-    pub level: &'a str,
-    pub service: &'a str,
-    pub message: Cow<'a, str>,
-}
-
-/// حلّل سطرًا بصيغة `LEVEL|SERVICE|MESSAGE` إلى [`LogRecord<'a>`] مع حجب الأسرار في `message`.
+/// حلّل سطرًا بصيغة `LEVEL|SERVICE|MESSAGE` إلى صف ثلاثي `(&'a str, &'a str, Cow<'a, str>)`
+/// يمثّل `(level, service, message)` مع حجب الأسرار في `message`.
 ///
 /// - تُفصل `level` و`service` عند أول فاصلَي `'|'` وتُزال المسافات الطرفية منهما ومن `message`.
 /// - أعد `None` إذا نقص فاصل أو كان أحد الحقول الثلاثة فارغًا بعد `trim()`.
 /// - يجب أن تبقى `level` و`service` (و`message` عند خلوّها من الأسرار) مستعارة مباشرةً من `line` دون نسخ.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
-pub fn parse_and_redact_record<'a>(line: &'a str) -> Option<LogRecord<'a>> {
+pub fn parse_and_redact_record<'a>(line: &'a str) -> Option<(&'a str, &'a str, Cow<'a, str>)> {
     todo!("أكمل parse_and_redact_record بمدد صلاحية صريحة وCow<'a, str>")
 }
 
-/// إحصاءات بثّ وحجب دفعة أسطر مباشرةً إلى وجهة كتابة (`io::Write`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RedactionStats {
-    pub lines_processed: usize,
-    pub lines_redacted: usize,
-}
-
-/// مرّر أسطر `input` إلى الوجهة `out` بعد حجب الأسرار دون تجميع الملف كاملًا في `String` وسيط.
+/// مرّر أسطر `input` إلى المخزن النصي `out` بعد حجب الأسرار وأعد `(lines_processed, lines_redacted)`.
 ///
-/// - اكتب كل سطر محجوبًا إلى `out` مع الحفاظ على فواصل الأسطر (`\n` عند وجودها).
+/// - ألحق كل سطر محجوبًا بنهاية `out` مع الحفاظ على فواصل الأسطر (`\n` عند وجودها).
 /// - احسب `lines_processed` لكل سطر مُعالج و`lines_redacted` للأسطر التي تطلّبت حجبًا فعليًا (`Cow::Owned`).
-#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
-pub fn redact_stream<W: io::Write>(input: &str, out: &mut W) -> io::Result<RedactionStats> {
-    todo!("أكمل redact_stream بالكتابة المتدفّقة إلى io::Write")
-}
-
-/// عدّاد استعلامات يستخدم التعديل الداخلي (`RefCell<usize>`) لتحديث الحالة عبر `&self`.
-#[derive(Debug, Default)]
-pub struct QueryCounter {
-    hits: RefCell<usize>,
-}
-
-impl QueryCounter {
-    /// ينشئ عدّادًا صفريًا جديدًا.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// يزيد العدّاد بمقدار 1 عبر مرجع مشترك `&self` مع إبقاء الاستعارة المتغيرة الداخلية
-    /// أقصر ما يمكن، ويعيد القيمة الجديدة.
-    pub fn record_hit(&self) -> usize {
-        let _ = &self.hits;
-        todo!("أكمل record_hit عبر التعديل الداخلي الآمن")
-    }
-
-    /// يعيد عدد الاستعلامات الحالي.
-    pub fn hits(&self) -> usize {
-        *self.hits.borrow()
-    }
+#[expect(
+    unused_variables,
+    clippy::ptr_arg,
+    reason = "تمرين بداية غير محلول يختبر الكتابة الموضعية في &mut String"
+)]
+pub fn redact_lines_into(input: &str, out: &mut String) -> (usize, usize) {
+    todo!("أكمل redact_lines_into بالكتابة في المخزن النصي out")
 }
 
 /// حلّل دفعة أسطر `key=value` صفريًا مع **تعافٍ مهيكَل من الأخطاء** (بلا `panic!`).
@@ -207,115 +171,84 @@ pub fn split_borrow_add(
     todo!("أكمل split_borrow_add دون unsafe")
 }
 
-/// إيصال إثبات لا يُنشأ إلا من داخل [`apply_generic`]؛ يحمل عنوان المؤشر الهدف
-/// وطول المخزن قبل تنفيذ الإغلاق وبعده لمنع تجاوز `apply_generic` أو تنفيذ التعديل خارج الإغلاق.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReborrowReceipt {
-    target_addr: usize,
-    len_before: usize,
-    len_after: usize,
+/// يطبّق مؤشّر الدالة `op` على المخزن النصي المتغير `buf` باللاحقة `suffix`،
+/// ويعيد صفًا `(len_before, len_after)` يوثّق طول المخزن بالبايتات قبل التنفيذ وبعده.
+pub fn apply_to_buffer(
+    buf: &mut String,
+    suffix: &str,
+    op: fn(&mut String, &str),
+) -> (usize, usize) {
+    let len_before = buf.len();
+    op(buf, suffix);
+    let len_after = buf.len();
+    (len_before, len_after)
 }
 
-/// تمرير مرجع متغير (`&mut`) إلى معامل عام `T` ينقله بالقيمة (`Move`) بدل إعادة استعارته تلقائيًا.
-///
-/// - **لماذا يحدث النقل؟** المرجع المتغير `&mut` ليس `Copy`، والمترجم لا يُدرج إعادة استعارة ضمنية
-///   إلا حين يكون نوع المعامل المتوقَّع مرجعًا متغيرًا صريحًا (`&mut _`)؛ أمّا المعامل العام `T`
-///   فيقبل القيمة بالملكية مباشرةً.
-/// - **سلوك الدالة:** تقبل أي `T: DerefMut` (بحيث `T::Target: AsRef<str>`) بالقيمة، وتُسجّل
-///   عنوان المخزن الهدف (`std::ptr::from_mut`) وطوله قبل تنفيذ الإغلاق `f(&mut *val)` وبعده،
-///   ثم تُعيد [`ReborrowReceipt`] يوثّق الهوية وانتقال الطول معًا.
-///   لإبقاء المرجع الأصلي صالحًا بعدها، يحتاج المستدعي إلى إعادة استعارة صريحة قبل التمرير.
+/// أعِد استعارة `buf` صراحةً (`let first_ref = &mut *buf;`) لتطبيق `op` على `first` عبر
+/// [`apply_to_buffer`] دون استهلاك `buf`، ثم ألحق `second` بـ `buf` مباشرةً
+/// وأعد `(len_before, len_after_first, final_len)`.
 ///
 /// ```compile_fail,E0382
-/// use ex_01_ownership::apply_generic;
-///
 /// let mut text = String::from("ok");
 /// let r: &mut String = &mut text;
-/// // ❌ خطأ ترجمة E0382: تمرير `r` مباشرةً إلى معامل عام `T` ينقله بدل إعادة استعارته تلقائيًا
-/// let _receipt = apply_generic(r, |s| s.push('!'));
+/// // ❌ خطأ ترجمة E0382: غياب النوع المرجعي الصريح في `let moved = r;` ينقل `r` بدل إعادة استعارته
+/// let moved = r;
+/// moved.push('!');
 /// r.push('?');
 /// ```
-pub fn apply_generic<T, F>(mut val: T, f: F) -> ReborrowReceipt
-where
-    T: std::ops::DerefMut,
-    T::Target: AsRef<str>,
-    F: FnOnce(&mut T::Target),
-{
-    let target_addr = std::ptr::from_mut(&mut *val).cast::<()>().addr();
-    let len_before = (*val).as_ref().len();
-    f(&mut *val);
-    let len_after = (*val).as_ref().len();
-    ReborrowReceipt {
-        target_addr,
-        len_before,
-        len_after,
-    }
-}
-
-/// ألحِق `first` بـ `buf` عبر تمرير `buf` إلى [`apply_generic`] دون استهلاكه،
-/// ثم ألحِق `second` بـ `buf` نفسه وأعد `(الطول النهائي بالبايتات، الإيصال المُعاد من apply_generic)`.
-///
-/// المتطلب المعماري: يجب أن يمرّ تعديل `first` فعليًا داخل إغلاق `apply_generic` مع إبقاء `buf`
-/// صالحًا للاستخدام بعدها؛ إذ يتحقّق [`ReborrowReceipt`] من هوية المخزن الهدف ومن انتقال طوله
-/// قبل الإغلاق وبعده.
 #[expect(
     unused_variables,
     clippy::ptr_arg,
-    reason = "تمرين بداية غير محلول يختبر إعادة الاستعارة الصريحة مع apply_generic"
+    reason = "تمرين بداية غير محلول يختبر إعادة الاستعارة الصريحة ومؤشر الدالة"
 )]
-pub fn reborrow_through_generic(
+pub fn reborrow_and_append(
     buf: &mut String,
     first: &str,
     second: &str,
-) -> (usize, ReborrowReceipt) {
-    let _ = apply_generic::<&mut String, fn(&mut String)>;
-    todo!("أكمل reborrow_through_generic مع تمرير buf إلى apply_generic وإرجاع الإيصال")
+    op: fn(&mut String, &str),
+) -> (usize, usize, usize) {
+    let _ = apply_to_buffer;
+    todo!("أكمل reborrow_and_append بإعادة استعارة صريحة وتمرير op إلى apply_to_buffer")
 }
 
-/// كوّن سلسلة محلية مملوكة بصيغة `"{prefix}:{body}"`، مرّر شريحتها `&str` إلى `transform`
-/// عبر قيد عالي الرتبة (`for<'a>`)، وأعد طول الشريحة الناتجة بالبايتات.
+/// كوّن سلسلة محلية مملوكة بصيغة `"{prefix}:{body}"`، مرّر شريحتها `&str` إلى مؤشّر الدالة
+/// عالي الرتبة `transform: for<'a> fn(&'a str) -> &'a str`، وأعد طول الشريحة الناتجة بالبايتات.
 #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
-pub fn measure_transformed_local<F>(prefix: &str, body: &str, transform: F) -> usize
-where
-    F: for<'a> Fn(&'a str) -> &'a str,
-{
+pub fn measure_transformed_local(
+    prefix: &str,
+    body: &str,
+    transform: for<'a> fn(&'a str) -> &'a str,
+) -> usize {
     todo!("أكمل measure_transformed_local وفق المواصفة")
 }
 
-/// عقدة داخل ساحة فهرسية (`IndexArena`) تربط العقدة التالية بفهرس `Option<usize>` بدل مرجع ذاتي.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArenaNode {
-    pub label: String,
-    pub next: Option<usize>,
+/// أدرج عقدة جديدة بالوسم `label` والرابط التالي `next` في المتجهين المتوازيين
+/// `labels` و`next_links` دون مراجع ذاتية أو `unsafe`، وأعد فهرس العقدة الجديدة.
+#[expect(
+    unused_variables,
+    clippy::ptr_arg,
+    reason = "تمرين بداية غير محلول يضيف عنصرًا جديدًا إلى Vec<String> وVec<Option<usize>>"
+)]
+pub fn push_indexed_node(
+    labels: &mut Vec<String>,
+    next_links: &mut Vec<Option<usize>>,
+    label: &str,
+    next: Option<usize>,
+) -> usize {
+    todo!("أكمل push_indexed_node وفق المواصفة")
 }
 
-/// ساحة فهرسية لبناء سلاسل مرتبطة بأمان تام وصفر `unsafe` وبلا مراجع ذاتية.
-#[derive(Debug, Default)]
-pub struct IndexArena {
-    nodes: Vec<ArenaNode>,
-}
-
-impl IndexArena {
-    /// ينشئ ساحة فهرسية فارغة.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// يدرج عقدة جديدة بالوسم `label` والرابط `next` ويعيد فهرسها داخل الساحة.
-    #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
-    pub fn push(&mut self, label: impl Into<String>, next: Option<usize>) -> usize {
-        let _ = &self.nodes;
-        todo!("أكمل IndexArena::push وفق المواصفة")
-    }
-
-    /// يتتبّع السلسلة بدءًا من `start` ويعيد وسوم العقد بالترتيب كشرائح `&str` دون نسخ.
-    ///
-    /// يجب التوقف بأمان عند `None` أو فهرس خارج الحدود أو عند اكتشاف دورة دون حلقة لا نهائية.
-    #[expect(unused_variables, reason = "تمرين بداية غير محلول")]
-    pub fn collect_chain(&self, start: usize) -> Vec<&str> {
-        let _ = &self.nodes;
-        todo!("أكمل IndexArena::collect_chain مع الحماية من الدورات والفهارس خارج الحدود")
-    }
+/// تتبّع السلسلة الفهرسية بدءًا من `start` عبر الشريحتين `labels` و`next_links`،
+/// وأعد وسوم العقد بالترتيب كشرائح `&'a str` دون نسخ.
+///
+/// يجب التوقف بأمان عند `None` أو فهرس خارج الحدود أو عند اكتشاف دورة دون حلقة لا نهائية.
+#[expect(unused_variables, reason = "تمرين بداية غير محلول")]
+pub fn collect_index_chain<'a>(
+    labels: &'a [String],
+    next_links: &[Option<usize>],
+    start: usize,
+) -> Vec<&'a str> {
+    todo!("أكمل collect_index_chain مع الحماية من الدورات والفهارس خارج الحدود")
 }
 
 #[cfg(test)]
@@ -682,24 +615,27 @@ mod tests {
     }
 
     #[test]
-    fn parse_and_redact_record_and_redact_stream_preserve_borrows_and_stream_safely() {
+    fn parse_and_redact_record_and_redact_lines_into_preserve_borrows() {
         let clean_line = String::from("INFO|auth-svc|سلام 🦀 login ok");
-        let rec = parse_and_redact_record(&clean_line).expect("سطر سجل صالح");
-        assert_eq!(rec.level, "INFO");
-        assert_eq!(rec.service, "auth-svc");
-        assert!(matches!(rec.message, Cow::Borrowed("سلام 🦀 login ok")));
+        let (level, service, message) = parse_and_redact_record(&clean_line).expect("سطر سجل صالح");
+        assert_eq!(level, "INFO");
+        assert_eq!(service, "auth-svc");
+        assert!(matches!(message, Cow::Borrowed("سلام 🦀 login ok")));
         // التحقق من الاستعارة المباشرة دون نسخ من السطر الأصلي
         let base = clean_line.as_ptr() as usize;
         let end = base + clean_line.len();
-        assert!((base..=end).contains(&(rec.level.as_ptr() as usize)));
-        assert!((base..=end).contains(&(rec.service.as_ptr() as usize)));
-        assert!((base..=end).contains(&(rec.message.as_ptr() as usize)));
+        assert!((base..=end).contains(&(level.as_ptr() as usize)));
+        assert!((base..=end).contains(&(service.as_ptr() as usize)));
+        assert!((base..=end).contains(&(message.as_ptr() as usize)));
 
         let dirty_line = r#"AUDIT|gw|{"secret":"top_99"} Authorization: Bearer tok_12"#;
-        let dirty_rec = parse_and_redact_record(dirty_line).expect("سطر سجل صالح");
-        assert!(matches!(dirty_rec.message, Cow::Owned(_)));
+        let (dirty_level, dirty_service, dirty_message) =
+            parse_and_redact_record(dirty_line).expect("سطر سجل صالح");
+        assert_eq!(dirty_level, "AUDIT");
+        assert_eq!(dirty_service, "gw");
+        assert!(matches!(dirty_message, Cow::Owned(_)));
         assert_eq!(
-            dirty_rec.message,
+            dirty_message,
             r#"{"secret":"[REDACTED]"} Authorization: Bearer [REDACTED]"#
         );
 
@@ -707,44 +643,24 @@ mod tests {
         assert_eq!(parse_and_redact_record("INFO| |empty service"), None);
         assert_eq!(parse_and_redact_record("INFO|auth|   "), None);
 
-        // اختبار البثّ المباشر إلى io::Write مع إحصاءات دقيقة وحارس تدفق O(1)
+        // اختبار الكتابة الموضعية إلى &mut String مع إحصاءات دقيقة والحفاظ على فواصل الأسطر
         let batch = "INFO|auth|clean\nAUDIT|auth|SECRET_KEY=hunter2\nWARN|gw|secret=ab,cd\n";
-        let progress = ex_guard_kit::StreamingProgress::new();
-        let mut sink =
-            ex_guard_kit::ProgressTrackingWriter::new(Vec::<u8>::new(), progress.clone());
-        let stats = redact_stream(batch, &mut sink).expect("الكتابة إلى Vec لا تفشل");
+        let mut out = String::new();
+        let (lines_processed, lines_redacted) = redact_lines_into(batch, &mut out);
+        assert_eq!((lines_processed, lines_redacted), (3, 2));
         assert_eq!(
-            stats,
-            RedactionStats {
-                lines_processed: 3,
-                lines_redacted: 2,
-            }
-        );
-        assert!(
-            progress.output_events() >= 3,
-            "يجب كتابة الأسطر تدريجيًا إلى io::Write دون تجميع كامل المخرج في String وسيط"
-        );
-        let written = String::from_utf8(sink.into_inner()).expect("مخرج UTF-8 صالح");
-        assert_eq!(
-            written,
+            out,
             "INFO|auth|clean\nAUDIT|auth|SECRET_KEY=[REDACTED]\nWARN|gw|secret=[REDACTED]\n"
         );
-    }
 
-    #[test]
-    fn query_counter_updates_through_shared_ref_with_refcell() {
-        fn bump(c: &QueryCounter) -> usize {
-            c.record_hit()
-        }
+        // سطر واحد دون '\n' ختامي ونص فارغ
+        let mut no_nl = String::new();
+        assert_eq!(redact_lines_into("secret=abc", &mut no_nl), (1, 1));
+        assert_eq!(no_nl, "secret=[REDACTED]");
 
-        let counter = QueryCounter::new();
-        let (r1, r2) = (&counter, &counter);
-        assert_eq!(r1.hits(), 0);
-        assert_eq!(bump(r1), 1);
-        // التداخل بين القراءة عبر r2 والكتابة عبر r1 يثبت قِصر عمر borrow_mut() وعدم حدوث BorrowError.
-        assert_eq!(r2.hits(), 1);
-        assert_eq!(r2.record_hit(), 2);
-        assert_eq!(r1.hits(), 2);
+        let mut empty_out = String::new();
+        assert_eq!(redact_lines_into("", &mut empty_out), (0, 0));
+        assert!(empty_out.is_empty());
     }
 
     #[test]
@@ -781,80 +697,124 @@ mod tests {
     }
 
     #[test]
-    fn reborrow_through_generic_keeps_mut_ref_usable() {
+    fn reborrow_and_append_keeps_mut_ref_usable() {
+        fn push_bracketed(dst: &mut String, tag: &str) {
+            dst.push('[');
+            dst.push_str(tag);
+            dst.push(']');
+        }
+
         let mut log = String::with_capacity(32);
         log.push_str("auth");
         let ptr_before = log.as_ptr();
         let r: &mut String = &mut log;
-        let expected_receipt = ReborrowReceipt {
-            target_addr: std::ptr::from_mut(r).addr(),
-            len_before: "auth".len(),
-            len_after: "auth:ok".len(),
-        };
-        let (len, receipt) = reborrow_through_generic(r, ":ok", ":done");
-        // التحقق من أن `apply_generic` استُدعيت فعليًا على `log` نفسه وأن تعديل `first` وقع داخل الإغلاق.
-        assert_eq!(receipt, expected_receipt);
+        let (before, after_first, final_len) =
+            reborrow_and_append(r, "ok", ":done", push_bracketed);
+        assert_eq!((before, after_first, final_len), (4, 8, 13));
         // يظل r قابلًا للاستخدام بعد العودة أيضًا دون إعادة تخصيص غير ضرورية.
         r.push('!');
-        assert_eq!(len, 12);
-        assert_eq!(log, "auth:ok:done!");
+        assert_eq!(log, "auth[ok]:done!");
         assert_eq!(log.as_ptr(), ptr_before);
     }
 
     #[test]
-    fn measure_transformed_local_uses_hrtb_on_local_buffer() {
-        let trimmed = measure_transformed_local("  hdr", "val  ", |s| s.trim());
+    fn measure_transformed_local_uses_hrtb_fn_pointer_on_local_buffer() {
+        fn trim_slice(s: &str) -> &str {
+            s.trim()
+        }
+
+        fn after_colon(s: &str) -> &str {
+            if let Some((_, rhs)) = s.split_once(':') {
+                rhs
+            } else {
+                s
+            }
+        }
+
+        fn empty_slice(_s: &str) -> &str {
+            ""
+        }
+
+        fn identity(s: &str) -> &str {
+            s
+        }
+
+        let trimmed = measure_transformed_local("  hdr", "val  ", trim_slice);
         assert_eq!(trimmed, "hdr:val".len());
 
-        let after_colon = measure_transformed_local("tag", "rust-hrtb", |s| {
-            s.split_once(':').map_or(s, |(_, rhs)| rhs)
-        });
-        assert_eq!(after_colon, "rust-hrtb".len());
+        let rhs = measure_transformed_local("tag", "rust-hrtb", after_colon);
+        assert_eq!(rhs, "rust-hrtb".len());
 
         // إرجاع شريحة فارغة أو قياس طول بايتات UTF-8 العربية.
-        assert_eq!(measure_transformed_local("a", "b", |_| ""), 0);
+        assert_eq!(measure_transformed_local("a", "b", empty_slice), 0);
         assert_eq!(
-            measure_transformed_local("خدمة", "أمان", |s| s),
+            measure_transformed_local("خدمة", "أمان", identity),
             "خدمة:أمان".len()
         );
     }
 
     #[test]
-    fn index_arena_links_nodes_with_usize_indices_without_self_borrows() {
-        let mut arena = IndexArena::new();
-        let tail = arena.push("commit", None);
-        let mid = arena.push("validate", Some(tail));
-        let head = arena.push("parse", Some(mid));
+    fn indexed_chain_links_nodes_with_usize_indices_without_self_borrows() {
+        let mut labels: Vec<String> = Vec::new();
+        let mut next_links: Vec<Option<usize>> = Vec::new();
+        let tail = push_indexed_node(&mut labels, &mut next_links, "commit", None);
+        let mid = push_indexed_node(&mut labels, &mut next_links, "validate", Some(tail));
+        let head = push_indexed_node(&mut labels, &mut next_links, "parse", Some(mid));
 
         assert_eq!(
-            arena.collect_chain(head),
+            collect_index_chain(&labels, &next_links, head),
             vec!["parse", "validate", "commit"]
         );
-        assert_eq!(arena.collect_chain(mid), vec!["validate", "commit"]);
-        assert_eq!(arena.collect_chain(99), Vec::<&str>::new());
+        assert_eq!(
+            collect_index_chain(&labels, &next_links, mid),
+            vec!["validate", "commit"]
+        );
+        assert_eq!(
+            collect_index_chain(&labels, &next_links, 99),
+            Vec::<&str>::new()
+        );
 
-        let mut self_loop = IndexArena::new();
-        let only = self_loop.push("self", Some(0));
+        let mut self_labels = Vec::new();
+        let mut self_next = Vec::new();
+        let only = push_indexed_node(&mut self_labels, &mut self_next, "self", Some(0));
         assert_eq!(only, 0);
-        assert_eq!(self_loop.collect_chain(only), vec!["self"]);
+        assert_eq!(
+            collect_index_chain(&self_labels, &self_next, only),
+            vec!["self"]
+        );
 
-        let mut cycle = IndexArena::new();
-        let first = cycle.push("a", Some(1));
-        let second = cycle.push("b", Some(0));
+        let mut cycle_labels = Vec::new();
+        let mut cycle_next = Vec::new();
+        let first = push_indexed_node(&mut cycle_labels, &mut cycle_next, "a", Some(1));
+        let second = push_indexed_node(&mut cycle_labels, &mut cycle_next, "b", Some(0));
         assert_eq!((first, second), (0, 1));
-        assert_eq!(cycle.collect_chain(first), vec!["a", "b"]);
-        assert_eq!(cycle.collect_chain(second), vec!["b", "a"]);
+        assert_eq!(
+            collect_index_chain(&cycle_labels, &cycle_next, first),
+            vec!["a", "b"]
+        );
+        assert_eq!(
+            collect_index_chain(&cycle_labels, &cycle_next, second),
+            vec!["b", "a"]
+        );
 
         // دورة لا تبدأ من عقدة البداية (0 -> 1 -> 2 -> 1) تكشف فحص `curr == start` الساذج.
-        let mut rho = IndexArena::new();
-        let n0 = rho.push("n0", Some(1));
-        let _n1 = rho.push("n1", Some(2));
-        let _n2 = rho.push("n2", Some(1));
-        assert_eq!(rho.collect_chain(n0), vec!["n0", "n1", "n2"]);
+        let mut rho_labels = Vec::new();
+        let mut rho_next = Vec::new();
+        let n0 = push_indexed_node(&mut rho_labels, &mut rho_next, "n0", Some(1));
+        let _n1 = push_indexed_node(&mut rho_labels, &mut rho_next, "n1", Some(2));
+        let _n2 = push_indexed_node(&mut rho_labels, &mut rho_next, "n2", Some(1));
+        assert_eq!(
+            collect_index_chain(&rho_labels, &rho_next, n0),
+            vec!["n0", "n1", "n2"]
+        );
 
         // سلسلة تنتهي بفهرس خارج الحدود تتوقف بأمان بعد العقد الصالحة.
-        let mut dangling_next = IndexArena::new();
-        let start = dangling_next.push("ok", Some(999));
-        assert_eq!(dangling_next.collect_chain(start), vec!["ok"]);
+        let mut dangling_labels = Vec::new();
+        let mut dangling_next = Vec::new();
+        let start = push_indexed_node(&mut dangling_labels, &mut dangling_next, "ok", Some(999));
+        assert_eq!(
+            collect_index_chain(&dangling_labels, &dangling_next, start),
+            vec!["ok"]
+        );
     }
 }

@@ -207,6 +207,38 @@ impl<'a> FnBody<'a> {
             .is_some_and(|sig| sig_has_hrtb_trait_bound(sig, trait_name))
     }
 
+    /// يتحقق من وجود مؤشّر دالة عالي الرتبة (`for<'a> fn(...)`) في توقيع الدالة.
+    pub fn has_hrtb_fn_pointer(&self) -> bool {
+        fn ty_has_hrtb(ty: &Type) -> bool {
+            match unwrap_transparent_type(ty) {
+                Type::BareFn(bf) => bf.lifetimes.as_ref().is_some_and(|lt| {
+                    lt.lifetimes
+                        .iter()
+                        .any(|gp| matches!(gp, syn::GenericParam::Lifetime(_)))
+                }),
+                Type::Reference(r) => ty_has_hrtb(&r.elem),
+                Type::Tuple(t) => t.elems.iter().any(ty_has_hrtb),
+                Type::Slice(s) => ty_has_hrtb(&s.elem),
+                Type::Array(a) => ty_has_hrtb(&a.elem),
+                Type::Path(tp) => tp.path.segments.iter().any(|s| match &s.arguments {
+                    syn::PathArguments::AngleBracketed(ab) => ab
+                        .args
+                        .iter()
+                        .any(|a| matches!(a, GenericArgument::Type(inner) if ty_has_hrtb(inner))),
+                    _ => false,
+                }),
+                _ => false,
+            }
+        }
+        let Some(sig) = self.sig else {
+            return false;
+        };
+        sig.inputs
+            .iter()
+            .any(|i| matches!(i, FnArg::Typed(pt) if ty_has_hrtb(&pt.ty)))
+            || matches!(&sig.output, syn::ReturnType::Type(_, rt) if ty_has_hrtb(rt))
+    }
+
     /// يتحقق بشكل مستقل عن الترتيب من وجود جميع قيود السمات المطلوبة (ومدة `'static` اختياريًا)
     /// على أحد معاملات النوع في التوقيع.
     pub fn has_type_param_bounds(&self, required_traits: &[&str], require_static: bool) -> bool {
