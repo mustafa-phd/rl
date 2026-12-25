@@ -1,6 +1,9 @@
 //! التشفير المصادَق المتوافق سلكيًا مع مواصفة `PASETO v4.local`.
 
-use crate::encoding::{base64url_decode, base64url_encode_into, base64url_encoded_len};
+use crate::encoding::{
+    base64url_decode_into, base64url_decoded_len_exact, base64url_encode_into,
+    base64url_encoded_len,
+};
 use crate::hmac::pae_update;
 use crate::{
     CtDigest32, PasetoLocalInboundNonce, PasetoLocalKey, PasetoLocalOutboundNonce, PrimitiveError,
@@ -17,6 +20,7 @@ use chacha20::{
     XChaCha20,
     cipher::{KeyIvInit, StreamCipher},
 };
+use stack_buf_primitives::StackScratch;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -43,6 +47,12 @@ pub const DEFAULT_MAX_PASETO_TOKEN_BYTES: usize = PASETO_V4_LOCAL_HEADER.len()
 
 /// طول وسم المصادقة `BLAKE2b-256` في `PASETO v4.local` (32 بايت = 256-bit).
 const PASETO_V4_LOCAL_TAG_LEN: usize = 32;
+
+/// السقف الأقصى لطول جسم `PASETO v4.local` بعد فك `Base64url` (48 KiB = 49,152 بايت).
+const MAX_DECODED_PASETO_BODY_BYTES: usize = (DEFAULT_MAX_PASETO_BODY_BYTES / 4) * 3;
+
+/// السقف الأقصى لطول تذييل `PASETO v4.local` بعد فك `Base64url` (3 KiB = 3,072 بايت).
+const MAX_DECODED_PASETO_FOOTER_BYTES: usize = (DEFAULT_MAX_PASETO_FOOTER_BYTES / 4) * 3;
 
 /// سياق فصل النطاق الرسمي لاشتقاق مفتاح التشفير `Ek` (32 بايت) و `n2` (24 بايت) في `v4.local`.
 const PASETO_V4_LOCAL_ENC_DOMAIN: &[u8] = b"paseto-encryption-key";
@@ -182,24 +192,28 @@ pub fn seal_paseto_v4_local(
         let (enc_key, xnonce_bytes, auth_key) =
             derive_paseto_v4_local_keys(key, nonce_bytes, PrimitiveError::PasetoEncryptionFailed)?;
 
-        let mut body = Zeroizing::new(Vec::with_capacity(body_len));
-        body.extend_from_slice(nonce_bytes);
-        body.extend_from_slice(plaintext);
+        let mut body_scratch = StackScratch::<MAX_DECODED_PASETO_BODY_BYTES>::new();
+        let body = body_scratch
+            .init_prefix_zeroed(body_len)
+            .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
+        let ciphertext_end = PASETO_V4_LOCAL_NONCE_LEN + plaintext.len();
+        body[..PASETO_V4_LOCAL_NONCE_LEN].copy_from_slice(nonce_bytes);
+        body[PASETO_V4_LOCAL_NONCE_LEN..ciphertext_end].copy_from_slice(plaintext);
 
         let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
         cipher
-            .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..])
+            .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..ciphertext_end])
             .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
 
         let tag = compute_paseto_v4_local_tag(
             &auth_key,
             nonce_bytes,
-            &body[PASETO_V4_LOCAL_NONCE_LEN..],
+            &body[PASETO_V4_LOCAL_NONCE_LEN..ciphertext_end],
             footer,
             implicit_assertion,
             PrimitiveError::PasetoEncryptionFailed,
         )?;
-        body.extend_from_slice(tag.as_slice());
+        body[ciphertext_end..].copy_from_slice(tag.as_slice());
 
         let header_len = PASETO_V4_LOCAL_HEADER.len();
         let total_len = header_len
@@ -216,7 +230,7 @@ pub fn seal_paseto_v4_local(
         let mut out = Zeroizing::new(vec![0u8; total_len]);
         out[..header_len].copy_from_slice(PASETO_V4_LOCAL_HEADER.as_bytes());
         let body_end = header_len + body_b64_len;
-        base64url_encode_into(&body, &mut out[header_len..body_end])
+        base64url_encode_into(body, &mut out[header_len..body_end])
             .map_err(|_| PrimitiveError::PasetoEncryptionFailed)?;
         if !footer.is_empty() {
             out[body_end] = b'.';
@@ -277,13 +291,35 @@ pub fn open_paseto_v4_local(
         }
     }
 
-    let footer = match footer_b64 {
-        Some(encoded) => base64url_decode(encoded)?,
-        None => Vec::new(),
+    let footer_decoded_len = match footer_b64 {
+        Some(encoded) => {
+            base64url_decoded_len_exact(encoded.len()).ok_or(PrimitiveError::InvalidBase64Url)?
+        }
+        None => 0,
+    };
+    let body_decoded_len =
+        base64url_decoded_len_exact(body_b64.len()).ok_or(PrimitiveError::InvalidBase64Url)?;
+    // 32 بايت للـ nonce + 32 بايت لوسم BLAKE2b-256 كحد أدنى (64 بايت) قبل لمس المخازن
+    if body_decoded_len < PASETO_V4_LOCAL_NONCE_LEN + PASETO_V4_LOCAL_TAG_LEN {
+        return Err(PrimitiveError::PasetoPayloadTooShort);
+    }
+
+    let mut footer_scratch = StackScratch::<MAX_DECODED_PASETO_FOOTER_BYTES>::new();
+    let footer_slice: &[u8] = match footer_b64 {
+        Some(encoded) => {
+            let footer_buf = footer_scratch
+                .init_prefix_zeroed(footer_decoded_len)
+                .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+            base64url_decode_into(encoded, footer_buf)?
+        }
+        None => &[],
     };
 
-    let mut body = Zeroizing::new(base64url_decode(body_b64)?);
-    // 32 بايت للـ nonce + 32 بايت لوسم BLAKE2b-256 كحد أدنى (64 بايت)
+    let mut body_scratch = StackScratch::<MAX_DECODED_PASETO_BODY_BYTES>::new();
+    let body_buf = body_scratch
+        .init_prefix_zeroed(body_decoded_len)
+        .map_err(|_| PrimitiveError::InvalidBase64Url)?;
+    let body = base64url_decode_into(body_b64, body_buf)?;
     if body.len() < PASETO_V4_LOCAL_NONCE_LEN + PASETO_V4_LOCAL_TAG_LEN {
         return Err(PrimitiveError::PasetoPayloadTooShort);
     }
@@ -303,27 +339,29 @@ pub fn open_paseto_v4_local(
         &auth_key,
         inbound_nonce.as_bytes(),
         ciphertext,
-        &footer,
+        footer_slice,
         implicit_assertion,
         PrimitiveError::PasetoDecryptionFailed,
     )?;
 
-    // التحقق ثابت الزمن من الوسم قبل فك التشفير (Encrypt-then-MAC)
+    // التحقق ثابت الزمن من الوسم على المكدّس قبل فك التشفير وقبل أي تخصيص كومة (Encrypt-then-MAC)
     if !bool::from(expected_tag.as_slice().ct_eq(tag)) {
         return Err(PrimitiveError::PasetoDecryptionFailed);
     }
 
-    let plaintext_len = tag_offset - PASETO_V4_LOCAL_NONCE_LEN;
+    let mut plaintext = Zeroizing::new(ciphertext.to_vec());
     let mut cipher = XChaCha20::new(enc_key.as_ref().into(), xnonce_bytes.as_ref().into());
     cipher
-        .try_apply_keystream(&mut body[PASETO_V4_LOCAL_NONCE_LEN..tag_offset])
+        .try_apply_keystream(&mut plaintext)
         .map_err(|_| PrimitiveError::PasetoDecryptionFailed)?;
 
-    body.copy_within(PASETO_V4_LOCAL_NONCE_LEN..tag_offset, 0);
-    body[plaintext_len..].zeroize();
-    body.truncate(plaintext_len);
+    let footer = if footer_slice.is_empty() {
+        Vec::new()
+    } else {
+        footer_slice.to_vec()
+    };
 
-    Ok((SecretBuffer::new(std::mem::take(&mut *body)), footer))
+    Ok((SecretBuffer::new(std::mem::take(&mut *plaintext)), footer))
 }
 
 #[cfg(test)]
