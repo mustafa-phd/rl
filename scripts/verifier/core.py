@@ -1341,7 +1341,10 @@ PARENT_EXAMPLES_SCRIPT_RE = re.compile(r"(?:^|[\s`&;|(])\.\./examples/[^\s`'\")]
 
 LEVEL_CD_INSTRUCTION_RE = re.compile(r"\bcd\s+level-\d{2}(?:-[A-Za-z0-9_-]+)?\b")
 
-TEST_ATTR_LINE_RE = re.compile(r"^\s*#\[test\]", re.M)
+TEST_ATTR_LINE_RE = re.compile(
+    r"^\s*#\[\s*(?:::)?(?:[A-Za-z_][A-Za-z0-9_]*::)*test\s*(?:\([^)]*\))?\s*\]",
+    re.M,
+)
 
 ARABIC_EXERCISE_COUNT_RE = re.compile(r"(\d+)\s+(?:تمرينًا|تمارين|تمرين|اختبارًا|اختبارات|اختبار)")
 

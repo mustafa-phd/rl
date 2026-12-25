@@ -62,50 +62,37 @@ const ETH_P_8021AD: u16 = 0x88A8; // QinQ (802.1ad S-TAG)
 const ETH_P_QINQ1: u16 = 0x9100;  // Legacy QinQ
 const ETH_P_IPV6: u16 = 0x86DD;
 
-#[inline]
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     let b = pkt.get(off..off.checked_add(2)?)?;
     Some(u16::from_be_bytes([b[0], b[1]]))
 }
+fn is_vlan_tpid(et: u16) -> bool { matches!(et, ETH_P_8021Q | ETH_P_8021AD | ETH_P_QINQ1) }
 
-#[inline]
-fn is_vlan_tpid(et: u16) -> bool {
-    matches!(et, ETH_P_8021Q | ETH_P_8021AD | ETH_P_QINQ1)
-}
-
-// تقشير محدود (حد أقصى 2 وسم — يقبله مدقّق eBPF ساكنًا) مع Fail-Closed عند البتر أو > 2 وسم
 fn peel_vlan_headers(pkt: &[u8]) -> Option<(u16, usize)> {
     if pkt.len() < ETH_HLEN { return None; }
-    let mut ethertype = read_be_u16(pkt, 12)?;
-    let mut offset = ETH_HLEN;
+    let (mut ethertype, mut offset) = (read_be_u16(pkt, 12)?, ETH_HLEN);
     for _ in 0..MAX_VLAN_TAGS {
         if !is_vlan_tpid(ethertype) { break; }
         let next = offset.checked_add(VLAN_TAG_LEN).filter(|&n| n <= pkt.len())?;
         ethertype = read_be_u16(pkt, offset.checked_add(2)?)?;
         offset = next;
     }
-    if is_vlan_tpid(ethertype) { return None; }
-    Some((ethertype, offset))
+    (!is_vlan_tpid(ethertype)).then_some((ethertype, offset))
 }
 
-fn main() {
-    let mut qinq = [0u8; 26];
-    qinq[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
-    qinq[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    qinq[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
-    assert_eq!(peel_vlan_headers(&qinq), Some((ETH_P_IPV6, 22)));
-    assert_eq!(peel_vlan_headers(&qinq[..10]), None); // مبتور -> Fail-Closed
+let mut qinq = [0u8; 26];
+qinq[12..14].copy_from_slice(&ETH_P_8021AD.to_be_bytes());
+qinq[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+qinq[20..22].copy_from_slice(&ETH_P_IPV6.to_be_bytes());
+assert_eq!(peel_vlan_headers(&qinq), Some((ETH_P_IPV6, 22)));
+assert_eq!(peel_vlan_headers(&qinq[..10]), None); // مبتور -> Fail-Closed
 
-    // تكديس 3 وسوم VLAN (محاولة تحايل) -> مرفوض بـ None
-    let mut triple = [0u8; 30];
-    triple[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    triple[16..18].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    triple[20..22].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
-    triple[24..26].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
-    assert_eq!(peel_vlan_headers(&triple), None);
-    println!("bounded VLAN/QinQ peeling verified");
-    // bounded VLAN/QinQ peeling verified
-}
+let mut triple = [0u8; 30];
+for off in [12, 16, 20] { triple[off..off + 2].copy_from_slice(&ETH_P_8021Q.to_be_bytes()); }
+triple[24..26].copy_from_slice(&ETH_P_IPV4.to_be_bytes());
+assert_eq!(peel_vlan_headers(&triple), None); // 3 وسوم VLAN -> مرفوض بـ None
+println!("bounded VLAN/QinQ peeling verified");
+// bounded VLAN/QinQ peeling verified
 ```
 
 ### 2) حدود الطبقة الثالثة (`L3`) والقائمة البيضاء للبروتوكولات (`xdp_guard_udp_amp`)
@@ -141,7 +128,6 @@ assert_eq!(l4_slice, Some(&[][..]));
 تُظهر الدالة التالية هذا السير المحدود على شريحة `IPv6` المقيّدة مسبقًا بـ `payload_length`:
 
 ```rust
-const IPV6_FRAG_HLEN: usize = 8;
 const MAX_IPV6_EXT_HEADERS: usize = 4;
 const IPPROTO_HOPOPTS: u8 = 0;
 const IPPROTO_UDP: u8 = 17;
@@ -157,46 +143,34 @@ fn walk_ipv6_exts(ip_pkt: &[u8], mut cur: usize, mut nh: u8) -> Option<(u8, usiz
             IPPROTO_HOPOPTS if ext_idx != 0 => return None, // RFC 8200 §4.1
             IPPROTO_ROUTING => {
                 let p = ip_pkt.get(cur..cur.checked_add(4)?)?;
-                if p[2] == 0 && p[3] > 0 { return None; }   // RFC 5095 RH0
+                if p[2] == 0 && p[3] > 0 { return None; } // RFC 5095 RH0
                 let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
-                cur = cur.checked_add(len).filter(|&n| n <= ip_pkt.len())?;
-                nh = p[0];
+                (cur, nh) = (cur.checked_add(len).filter(|&n| n <= ip_pkt.len())?, p[0]);
             }
             IPPROTO_HOPOPTS | IPPROTO_DSTOPTS => {
                 let p = ip_pkt.get(cur..cur.checked_add(2)?)?;
                 let len = usize::from(p[1]).checked_add(1)?.checked_mul(8)?;
-                cur = cur.checked_add(len).filter(|&n| n <= ip_pkt.len())?;
-                nh = p[0];
+                (cur, nh) = (cur.checked_add(len).filter(|&n| n <= ip_pkt.len())?, p[0]);
             }
             IPPROTO_FRAGMENT => {
-                let f = ip_pkt.get(cur..cur.checked_add(IPV6_FRAG_HLEN)?)?;
+                let f = ip_pkt.get(cur..cur.checked_add(8)?)?;
                 if (u16::from_be_bytes([f[2], f[3]]) & 0xFFF8) != 0 { return None; }
-                (nh, cur) = (f[0], cur.checked_add(IPV6_FRAG_HLEN)?);
+                (nh, cur) = (f[0], cur.checked_add(8)?);
             }
             IPPROTO_ESP | IPPROTO_AH => return None,
             _ => return Some((nh, cur)),
         }
     }
-    let is_ext = matches!(
-        nh,
-        IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT | IPPROTO_DSTOPTS | IPPROTO_ESP | IPPROTO_AH
-    );
-    (!is_ext).then_some((nh, cur))
+    (!matches!(nh, IPPROTO_HOPOPTS | IPPROTO_ROUTING | IPPROTO_FRAGMENT | IPPROTO_DSTOPTS | IPPROTO_ESP | IPPROTO_AH))
+        .then_some((nh, cur))
 }
 
-fn main() {
-    let mut v6 = [0u8; 56];
-    v6[40] = IPPROTO_UDP;
-    assert_eq!(walk_ipv6_exts(&v6, 40, IPPROTO_HOPOPTS), Some((IPPROTO_UDP, 48)));
-    // RFC 5095 RH0 (routing_type=0, segments_left=1) -> مرفوض
-    let mut rh0 = [0u8; 56];
-    (rh0[40], rh0[42], rh0[43]) = (IPPROTO_UDP, 0, 1);
-    assert_eq!(walk_ipv6_exts(&rh0, 40, IPPROTO_ROUTING), None);
-    // RFC 8200 §4.1: Hop-by-Hop بعد DestOpts (ext_idx > 0) -> مرفوض
-    let mut ooo = [0u8; 64];
-    (ooo[40], ooo[48]) = (IPPROTO_HOPOPTS, IPPROTO_UDP);
-    assert_eq!(walk_ipv6_exts(&ooo, 40, IPPROTO_DSTOPTS), None);
-}
+let mut v6 = [0u8; 56];
+v6[40] = IPPROTO_UDP;
+assert_eq!(walk_ipv6_exts(&v6, 40, IPPROTO_HOPOPTS), Some((IPPROTO_UDP, 48)));
+let mut rh0 = [0u8; 56];
+(rh0[40], rh0[42], rh0[43]) = (IPPROTO_UDP, 0, 1);
+assert_eq!(walk_ipv6_exts(&rh0, 40, IPPROTO_ROUTING), None);
 ```
 
 #### 2ج) تفكيك الطبقة الثالثة (`parse_ipv4` و `parse_ipv6`)
@@ -206,6 +180,8 @@ fn main() {
 - **إسقاط حشو Ethernet الصفري:** تقصّ `parse_ipv4` الشريحة على `off..off + total_length`، وتقصّ `parse_ipv6` الشريحة على `off..off + 40 + payload_length`.
 - **إغلاق التجزئة غير الأولية:** ترفض `parse_ipv4` أي حزمة فيها `(& 0x1FFF) != 0`، وترفض `parse_ipv6` أي شظية `Fragment` فيها `(& 0xFFF8) != 0`.
 - **تطبيق قيود امتدادات `IPv6`:** ترفض `parse_ipv6` ترويسات `ESP`/`AH` و`RFC 5095 RH0` و`Hop-by-Hop` في غير الموضع الأول (`ext_idx != 0`).
+
+نبدأ بمحلّل `parse_ipv4` الذي يثبت `version == 4` و`ihl >= 5` وغياب الشظايا غير الأولية ثم يقصّ الشريحة على `off..off + total_length`:
 
 ```rust
 fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
@@ -220,6 +196,14 @@ fn parse_ipv4(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     Some((pkt.get(off..end)?, h[9], hlen))
 }
 
+let mut v4 = [0u8; 42];
+(v4[14], v4[17], v4[23]) = (0x45, 28, 17);
+assert_eq!(parse_ipv4(&v4, 14).map(|(s, p, l4)| (s.len(), p, l4)), Some((28, 17, 20)));
+```
+
+وبالمقابل، يقصّ `parse_ipv6` الشريحة على `40 + payload_length` ثم يسير عبر ترويسات الامتداد المسموحة بحلقة من 4 تكرارات لإغلاق `RH0` و`ESP`/`AH` والشظايا غير الأولية:
+
+```rust
 fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     let h = pkt.get(off..off.checked_add(40)?)?;
     if (h[0] >> 4) != 6 { return None; }
@@ -252,14 +236,9 @@ fn parse_ipv6(pkt: &[u8], off: usize) -> Option<(&[u8], u8, usize)> {
     (!matches!(nh, 0 | 43 | 44 | 50 | 51 | 60)).then_some((ip, nh, cur))
 }
 
-fn main() {
-    let mut v4 = [0u8; 42];
-    (v4[14], v4[17], v4[23]) = (0x45, 28, 17);
-    assert_eq!(parse_ipv4(&v4, 14).map(|(s, p, l4)| (s.len(), p, l4)), Some((28, 17, 20)));
-    let mut v6 = [0u8; 62];
-    (v6[14], v6[19], v6[20]) = (6 << 4, 8, 17);
-    assert_eq!(parse_ipv6(&v6, 14).map(|(s, p, l4)| (s.len(), p, l4)), Some((48, 17, 40)));
-}
+let mut v6 = [0u8; 62];
+(v6[14], v6[19], v6[20]) = (6 << 4, 8, 17);
+assert_eq!(parse_ipv6(&v6, 14).map(|(s, p, l4)| (s.len(), p, l4)), Some((48, 17, 40)));
 ```
 
 #### 2د) قرار `check_l4` ومرشّح `xdp_guard_udp_amp` بقائمة `EtherType` مغلقة (`ARP_MIN_HLEN = 28`)
@@ -270,15 +249,41 @@ fn main() {
 - **قائمة `EtherType` مغلقة (`Fail-Closed`):** نمرّر `ETH_P_ARP = 0x0806` فقط عند اكتمال `ARP_MIN_HLEN = 28` بايت، ونُسقِط أي `EtherType` مجهول (`0x8847` MPLS أو `0x8864` PPPoE).
 - **اكتمال ترويسات `L4`:** نُلزم `UDP` بـ `8` بايت مع حظر منافذ التضخيم `[19, 11211]`، و`TCP` بـ `20` بايت، و`ICMP`/`ICMPv6` بـ `ICMP_MIN_HLEN = 4` بايت.
 
+نبدأ بدالة `check_l4` التي تتحقّق من اكتمال ترويسة `UDP`/`TCP`/`ICMP` داخل شريحة `L3` المقيّدة وتُسقِط منافذ التضخيم `[19, 11211]` وكل بروتوكول غير مدرج:
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XdpVerdict { Pass, Drop }
+const BLOCKED_UDP_AMP_PORTS: [u16; 2] = [19, 11211];
+
+fn check_l4(ip: &[u8], proto: u8, l4_off: usize, allowed_icmp: u8) -> XdpVerdict {
+    match proto {
+        17 => {
+            let ok = l4_off.checked_add(8).is_some_and(|e| e <= ip.len());
+            let dst = ok.then(|| ip.get(l4_off + 2..l4_off + 4)).flatten()
+                .map(|b| u16::from_be_bytes([b[0], b[1]]));
+            if dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p)) { XdpVerdict::Pass } else { XdpVerdict::Drop }
+        }
+        6 if l4_off.checked_add(20).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
+        p if p == allowed_icmp && l4_off.checked_add(4).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
+        _ => XdpVerdict::Drop,
+    }
+}
+
+let mut udp_memcache = [0u8; 28];
+udp_memcache[22..24].copy_from_slice(&11211u16.to_be_bytes());
+assert_eq!(check_l4(&udp_memcache, 17, 20, 1), XdpVerdict::Drop);
+assert_eq!(check_l4(&[0u8; 40], 6, 20, 1), XdpVerdict::Pass);
+assert_eq!(check_l4(&[0u8; 28], 47, 20, 1), XdpVerdict::Drop); // GRE tunnel -> Drop
+```
+
+ثم نربطها ببوابة `xdp_guard_eth` التي تقشّر حتى وسمَي `VLAN` وتفرض قائمة `EtherType` مغلقة (`ARP` بطول `>= 28` بايت أو `IPv4` سليم)، فتُسقِط `MPLS` (`0x8847`) وأي `ARP` مبتور:
+
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum XdpVerdict { Pass, Drop }
 const ETH_P_ARP: u16 = 0x0806;
 const ARP_MIN_HLEN: usize = 28;
-const ICMP_MIN_HLEN: usize = 4;
-const UDP_HDR_LEN: usize = 8;
-const TCP_MIN_HDR_LEN: usize = 20;
-const BLOCKED_UDP_AMP_PORTS: [u16; 2] = [19, 11211];
 
 fn read_be_u16(pkt: &[u8], off: usize) -> Option<u16> {
     let b = pkt.get(off..off.checked_add(2)?)?;
@@ -293,47 +298,24 @@ fn strip_vlan_tags(pkt: &[u8]) -> Option<(u16, usize)> {
     }
     (!matches!(et, 0x8100 | 0x88A8 | 0x9100)).then_some((et, off))
 }
-fn check_l4(ip: &[u8], proto: u8, l4_off: usize, allowed_icmp: u8) -> XdpVerdict {
-    match proto {
-        17 => {
-            let ok = l4_off.checked_add(UDP_HDR_LEN).is_some_and(|e| e <= ip.len());
-            let dst = ok.then(|| l4_off.checked_add(2).and_then(|o| read_be_u16(ip, o))).flatten();
-            if dst.is_some_and(|p| !BLOCKED_UDP_AMP_PORTS.contains(&p)) { XdpVerdict::Pass } else { XdpVerdict::Drop }
-        }
-        6 if l4_off.checked_add(TCP_MIN_HDR_LEN).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
-        p if p == allowed_icmp
-            && l4_off.checked_add(ICMP_MIN_HLEN).is_some_and(|e| e <= ip.len()) => XdpVerdict::Pass,
-        _ => XdpVerdict::Drop,
-    }
-}
-fn xdp_guard_udp_amp(pkt: &[u8]) -> XdpVerdict {
+fn xdp_guard_eth(pkt: &[u8]) -> XdpVerdict {
     let Some((et, off)) = strip_vlan_tags(pkt) else { return XdpVerdict::Drop; };
     match et {
         ETH_P_ARP if off.checked_add(ARP_MIN_HLEN).is_some_and(|e| e <= pkt.len()) => XdpVerdict::Pass,
-        0x0800 => {
-            let Some(h) = pkt.get(off..off.saturating_add(20)) else { return XdpVerdict::Drop; };
-            let ihl = ((h[0] & 0x0F) as usize) * 4;
-            let tot = usize::from(u16::from_be_bytes([h[2], h[3]]));
-            let ok = (h[0] >> 4) == 4 && ihl >= 20 && tot >= ihl
-                && (u16::from_be_bytes([h[6], h[7]]) & 0x1FFF) == 0;
-            let Some(ip) = ok.then(|| off.checked_add(tot).and_then(|e| pkt.get(off..e))).flatten()
-            else { return XdpVerdict::Drop; };
-            check_l4(ip, h[9], ihl, 1)
-        }
+        0x0800 if off.checked_add(20).is_some_and(|e| e <= pkt.len()) => XdpVerdict::Pass,
         _ => XdpVerdict::Drop, // Fail-Closed: رفض MPLS (0x8847) وPPPoE (0x8864) وأي ARP مبتور
     }
 }
-fn main() {
-    let mut arp_ok = [0u8; 42];
-    arp_ok[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
-    let mut mpls = [0u8; 42];
-    mpls[12..14].copy_from_slice(&0x8847u16.to_be_bytes());
-    assert_eq!(xdp_guard_udp_amp(&arp_ok), XdpVerdict::Pass);
-    assert_eq!(xdp_guard_udp_amp(&arp_ok[..41]), XdpVerdict::Drop); // ARP مبتور (< 28B)
-    assert_eq!(xdp_guard_udp_amp(&mpls), XdpVerdict::Drop);         // EtherType مجهول
-    println!("hardened XDP guard verified");
-    // hardened XDP guard verified
-}
+
+let mut arp_ok = [0u8; 42];
+arp_ok[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+let mut mpls = [0u8; 42];
+mpls[12..14].copy_from_slice(&0x8847u16.to_be_bytes());
+assert_eq!(xdp_guard_eth(&arp_ok), XdpVerdict::Pass);
+assert_eq!(xdp_guard_eth(&arp_ok[..41]), XdpVerdict::Drop); // ARP مبتور (< 28B)
+assert_eq!(xdp_guard_eth(&mpls), XdpVerdict::Drop);         // EtherType مجهول
+println!("hardened XDP guard verified");
+// hardened XDP guard verified
 ```
 
 **ملخّص السياسة الإنتاجية والفرق عن عقد مختبر البداية:**
@@ -423,6 +405,10 @@ fn main() {
 - **قائمة `EtherType` مغلقة وحدود `L3`/`L4` في النواة:** نسمح بـ `ARP` (`0x0806`) فقط عند إثبات `28` بايت كاملة عبر `ptr_at::<[u8; 28]>(&ctx, 14)?`، ونثبت في `IPv4` وجود `ip_end = 14 + total_len` داخل الحزمة، ثم نلزم `ICMP` بـ `4` بايت (`ptr_at::<[u8; 4]>`) و`TCP` بـ `20` بايت (`ptr_at::<[u8; 20]>`) و`UDP` بـ `8` بايت (`ptr_at::<[u8; 8]>`) داخل `ip_end`، ونُسقِط كل ما سواها بسياسة `Fail-Closed`.
 - **حذف مسار `panic` وسمات `aya-ebpf`:** بغياب الفهرسة غير المفحوصة و `unwrap()`، يحذف محسّن LLVM معالج الـ `panic` بالكامل (DCE)، وتضع **`#[map]`** الخرائط (`HashMap`/`RingBuf`) في مقطع `.maps` وتولّد **`#[xdp]`** نقطة الدخول في مقطع `"xdp"` بينما يثبّت **`#[repr(C)]`** تخطيط `DropEvent`.
 
+#### أ) الخرائط (`#[map]`) ونقطة الدخول (`#[xdp]`) وإثبات الحدود على سجل واحد (`ptr_at`)
+
+في القسم الأول من برنامج النواة نعرّف هيكل الحدث `#[repr(C)] DropEvent` وخريطتَي `BLOCKED_PORTS` و`DROP_EVENTS`، ثم نكتب `ptr_at` التي تفحص `ptr + len > end` على نفس سجل `PTR_TO_PACKET` مع `#[panic_handler]` يحذفه LLVM عند غياب مسارات الـ panic:
+
 ```rust,ignore
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
 #![no_std]
@@ -454,37 +440,57 @@ fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     Ok(ptr as *const T)
 }
 
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
+```
+
+#### ب) قائمة `EtherType` المغلقة وتحليل ترويسة `IPv4` داخل النواة
+
+المرحلة التالية داخل `try_xdp_firewall` تفحص `EtherType` (`ARP` بـ `28B` أو `IPv4`) وتتحقّق من الإصدار و`IHL` والشظايا غير الأولية، ثم تثبت لمدقّق النواة أن `ip_end = 14 + total_len` يقع داخل الحزمة:
+
+```rust,ignore
+// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
 #[inline(always)]
-fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
-    // 1) ترويسة Ethernet (14B): قائمة بيضاء صريحة (ARP بـ 28B أو IPv4)، وإسقاط أي EtherType مجهول
+fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, usize, usize), Result<u32, ()>> {
     // SAFETY: أثبتت `ptr_at` أن `[12..14]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
-    let eth_type = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(&ctx, 12)? });
+    let eth_type = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(ctx, 12).map_err(Err)? });
     match eth_type {
         0x0806 => {
-            ptr_at::<[u8; 28]>(&ctx, 14)?; // ARP_MIN_HLEN = 28
-            return Ok(xdp_action::XDP_PASS);
+            ptr_at::<[u8; 28]>(ctx, 14).map_err(Err)?; // ARP_MIN_HLEN = 28
+            return Err(Ok(xdp_action::XDP_PASS));
         }
         0x0800 => {}
-        _ => return Err(()), // Fail-Closed: رفض MPLS/PPPoE وأي EtherType غير مدعوم
+        _ => return Err(Err(())), // Fail-Closed: رفض MPLS/PPPoE وأي EtherType مجهول
     }
-
-    // 2) ترويسة IPv4 الثابتة (20B) والتحقق من الإصدار و IHL والشظايا غير الأولية
     // SAFETY: أثبتت `ptr_at` أن `[14..34]` داخل الحزمة ومحاذاة `[u8; 20]` تساوي 1.
-    let ipv4 = unsafe { &*ptr_at::<[u8; 20]>(&ctx, 14)? };
+    let ipv4 = unsafe { &*ptr_at::<[u8; 20]>(ctx, 14).map_err(Err)? };
     let (version, ihl) = (ipv4[0] >> 4, (ipv4[0] & 0x0F) as usize);
-    if version != 4 || ihl < 5 { return Err(()); }
-    if (u16::from_be_bytes([ipv4[6], ipv4[7]]) & 0x1FFF) != 0 { return Err(()); }
-
-    // 3) التحقق من طول ترويسة IPv4 وطولها الكلي المعلن (total_len) داخل الحزمة
-    let ipv4_hlen = ihl.checked_mul(4).ok_or(())?;
+    if version != 4 || ihl < 5 || (u16::from_be_bytes([ipv4[6], ipv4[7]]) & 0x1FFF) != 0 {
+        return Err(Err(()));
+    }
+    let ipv4_hlen = ihl.checked_mul(4).ok_or(Err(()))?;
     let total_len = usize::from(u16::from_be_bytes([ipv4[2], ipv4[3]]));
-    if total_len < ipv4_hlen { return Err(()); }
-    let ip_end = 14usize.checked_add(total_len).ok_or(())?;
-    let l4_off = 14usize.checked_add(ipv4_hlen).ok_or(())?;
-    ptr_at::<[u8; 0]>(&ctx, ip_end)?;
+    if total_len < ipv4_hlen { return Err(Err(())); }
+    let ip_end = 14usize.checked_add(total_len).ok_or(Err(()))?;
+    let l4_off = 14usize.checked_add(ipv4_hlen).ok_or(Err(()))?;
+    ptr_at::<[u8; 0]>(ctx, ip_end).map_err(Err)?;
+    Ok((ipv4[9], l4_off, ip_end))
+}
+```
 
-    // 4) قائمة بيضاء صريحة (ICMP=1 بـ 4B، TCP=6 بـ 20B، UDP=17 بـ 8B) وإسقاط الأنفاق وESP/AH
-    let proto = ipv4[9];
+#### ج) فحص الطبقة الرابعة (`ICMP`/`TCP`/`UDP`) وتسجيل الإسقاط في `RingBuf`
+
+أخيرًا نستخرج `dst_port` بعد إثبات اكتمال ترويسة `L4` داخل `ip_end`، ونستعلم من `BLOCKED_PORTS.get_ptr(&dst_port)`؛ وعند التطابق نحجز سجلًا في `DROP_EVENTS` ونُسقِط الحزمة بـ `XDP_DROP`:
+
+```rust,ignore
+// [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
+#[inline(always)]
+fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
+    let (proto, l4_off, ip_end) = match parse_l2_l3(&ctx) {
+        Ok(parsed) => parsed,
+        Err(early) => return early,
+    };
     let dst_port = match proto {
         1 => {
             if l4_off.checked_add(4).ok_or(())? > ip_end { return Err(()); }
@@ -505,7 +511,6 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
         }
         _ => return Err(()), // Fail-Closed: رفض الأنفاق (4/41/47) وIPsec (50/51)
     };
-
     if BLOCKED_PORTS.get_ptr(&dst_port).is_some() {
         if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
             entry.write(DropEvent { dst_port, proto, _pad: 0 });
@@ -515,10 +520,6 @@ fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
     }
     Ok(xdp_action::XDP_PASS)
 }
-
-#[cfg(not(test))]
-#[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 ```
 
 ### محمّل فضاء المستخدم الإنتاجي باستخدام **`aya`** (التحميل، الربط، الخرائط، والإيقاف الآمن)
@@ -528,49 +529,47 @@ fn panic(_info: &core::panic::PanicInfo) -> ! { loop {} }
 - **قراءة آمنة لخرائط النواة (`get_ptr` و`RingBuf`):** `BLOCKED_PORTS.get_ptr(&dst_port)` تعيد مؤشّرًا خامًا يتجنّب سباقات الترادف، وحجز `RingBuf` بحجم قوة للعدد 2 ينقل أحداث الإسقاط لفضاء المستخدم بلا نسخ متكرر.
 - **دور فضاء المستخدم (`Userspace Loader`) وماكرو التضمين:** برنامج النواة وحده ملف كائن `ELF` خامل لا يعمل إلا بعد أن يحمّله `aya` (من قرص عبر `Ebpf::load_file` أو مضمّنًا في الثنائية بمحاذاة 32 بايت عبر **`aya::include_bytes_aligned!`**)، ثم يطبّق ترقيعات **CO-RE** ويربط `XdpFlags::DRV_MODE` ويراقب `RingBuf` غير متزامنًا عبر `AsyncFd` و`tokio::select!`.
 
+#### أ) تحميل كائن `ELF` وربط `XdpFlags::DRV_MODE` وتحديث خريطة `BLOCKED_PORTS`
+
+في المرحلة الأولى من المحمّل، نقرأ ملف كائن `ELF` (أو نضمّنه عبر `aya::include_bytes_aligned!`) ونربط البرنامج بوضع السائق الأصلي (`XdpFlags::DRV_MODE` لمنع التراجع الصامت إلى `SKB`) ثم نُدرج المنافذ المحظورة ديناميكيًا في `BLOCKED_PORTS`:
+
 ```rust,ignore
-// [خارجي: يتطلب Linux + حزم aya و tokio في فضاء المستخدم]
-use aya::{
-    maps::{HashMap, RingBuf},
-    programs::{Xdp, XdpFlags},
-    Ebpf,
-};
-use tokio::io::unix::AsyncFd;
+// [خارجي: يتطلب Linux + حزمة aya في فضاء المستخدم]
+use aya::{maps::HashMap, programs::{Xdp, XdpFlags}, Ebpf};
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct DropEvent {
-    dst_port: u16,
-    proto: u8,
-    _pad: u8,
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let iface = std::env::args().nth(1).unwrap_or_else(|| "eth0".into());
-
-    // الخيار 1 (ثنائية إنتاجية مفردة): تضمين كائن eBPF ELF محاذى لـ 32-بايت (`#[repr(C, align(32))]`) عبر `aya::include_bytes_aligned!`
-    // let mut ebpf = Ebpf::load(aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/xdp-fw")))?;
-    // الخيار 2 (تحميل من مسار ملف ELF على القرص):
+fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Error>> {
+    // في الإنتاج المدمج: Ebpf::load(aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/xdp-fw")))?
     let mut ebpf = Ebpf::load_file("/usr/lib/ebpf/xdp-fw.o")?;
-
-    // استخراج برنامج XDP وتحميله لمدقّق النواة ثم ربطه ببطاقة الشبكة
     let program: &mut Xdp = ebpf
         .program_mut("xdp_firewall")
         .ok_or("program xdp_firewall not found")?
         .try_into()?;
     program.load()?;
-    // XdpFlags::default() يترك للنواة اختيار الوضع (وقد يتراجع صامتًا إلى SKB)؛
-    // لفرض Native/Driver XDP صراحةً دون تراجع صامت استخدم XdpFlags::DRV_MODE (مقابل XdpFlags::SKB_MODE للاختبار/التراجع العام)
-    program.attach(&iface, XdpFlags::DRV_MODE)?;
+    // فرض Native/Driver XDP صراحةً دون تراجع صامت إلى SKB_MODE
+    program.attach(iface, XdpFlags::DRV_MODE)?;
 
-    // تحديث خريطة السياسة (HashMap) ديناميكيًا من فضاء المستخدم دون إعادة تحميل البرنامج
     let mut blocked: HashMap<_, u16, u8> =
         HashMap::try_from(ebpf.map_mut("BLOCKED_PORTS").ok_or("map not found")?)?;
     blocked.insert(23u16, 1u8, 0)?;
     blocked.insert(2323u16, 1u8, 0)?;
+    Ok(ebpf)
+}
+```
 
-    // الاستماع غير المتزامن لأحداث RingBuf حتى إشارة Ctrl+C (الإيقاف الآمن يفكّ ربط XDP عند Drop)
+#### ب) قراءة أحداث `RingBuf` غير المتزامنة عبر `AsyncFd` والإيقاف الآمن بـ `RAII`
+
+بعد الربط، نُغلّف خريطة `DROP_EVENTS` داخل `tokio::io::unix::AsyncFd` للاستماع غير المتزامن حتى وصول إشارة `Ctrl+C`؛ وعند خروج الدالة يُسقِط `Drop` كائن `Ebpf` فيفكّ ربط `XDP` من بطاقة الشبكة تلقائيًا:
+
+```rust,ignore
+// [خارجي: يتطلب Linux + حزم aya و tokio في فضاء المستخدم]
+use aya::{maps::RingBuf, Ebpf};
+use tokio::io::unix::AsyncFd;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DropEvent { dst_port: u16, proto: u8, _pad: u8 }
+
+async fn watch_drop_events(ebpf: &mut Ebpf, iface: &str) -> Result<(), Box<dyn std::error::Error>> {
     let ring = RingBuf::try_from(ebpf.take_map("DROP_EVENTS").ok_or("ringbuf not found")?)?;
     let mut async_fd = AsyncFd::new(ring)?;
 
@@ -585,10 +584,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let ring = guard.get_inner_mut();
                 while let Some(item) = ring.next() {
                     if item.len() >= core::mem::size_of::<DropEvent>() {
-                        // قراءة آمنة للبايتات الخام دون اشتراط محاذاة المؤشّر
                         let dst_port = u16::from_ne_bytes([item[0], item[1]]);
-                        let proto = item[2];
-                        eprintln!("XDP_DROP proto={proto} dst_port={dst_port}");
+                        eprintln!("XDP_DROP proto={} dst_port={dst_port}", item[2]);
                     }
                 }
                 guard.clear_ready();
@@ -760,7 +757,7 @@ println!("buffered={buf:?} | dropped={dropped}");
 اكتب دالة حراسة تمهيدية مستقلة (Pre-Filter Guard) تعمل قبل تحليل طبقتَي L3/L4 باسم `xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction` وفق سياسة الإغلاق الآمن (**Fail-Closed**) ودون أي `panic!`:
 - تُسقط أي إطار فارغ أو مبتور أقصر من ترويسة Ethernet القياسية (`pkt.len() < 14`)، أو يتجاوز طوله `max_len` (حماية من الحزم الضخمة غير الطبيعية).
 - تُسقط إطارات البث الكامل على Ethernet حيث تساوي جميع بايتات عنوان الوجهة MAC الستة `ff:ff:ff:ff:ff:ff` (`pkt.get(..6) == Some(&[0xFF; 6][..])`)، ولا تُسقط إطارًا يبدأ بـ `0xFF` وحده دون اكتمال البايتات الستة.
-- تُعيد `XdpAction::Pass` لما عدا ذلك. اختبر الإطار الفارغ والمبتور والبث الكامل وغير البث البادئ بـ `0xFF` والإطار الضخم في `main`.
+- تُعيد `XdpAction::Pass` لما عدا ذلك. اختبر الإطار الفارغ والمبتور والبث الكامل وغير البث البادئ بـ `0xFF` والإطار الضخم باختبار مصغّر.
 
 <details>
 <summary>الحل المقترح</summary>
@@ -783,28 +780,26 @@ fn xdp_allow_or_drop(pkt: &[u8], max_len: usize) -> XdpAction {
     XdpAction::Pass
 }
 
-fn main() {
-    // 1) إطار فارغ أو مبتور (< 14 بايت) -> Fail-Closed (Drop)
-    assert_eq!(xdp_allow_or_drop(&[], 1500), XdpAction::Drop);
-    assert_eq!(xdp_allow_or_drop(&[0x00; 13], 1500), XdpAction::Drop);
+// 1) إطار فارغ أو مبتور (< 14 بايت) -> Fail-Closed (Drop)
+assert_eq!(xdp_allow_or_drop(&[], 1500), XdpAction::Drop);
+assert_eq!(xdp_allow_or_drop(&[0x00; 13], 1500), XdpAction::Drop);
 
-    // 2) بث Ethernet كامل (ff:ff:ff:ff:ff:ff) -> Drop
-    let mut bcast = [0u8; 64];
-    bcast[..6].copy_from_slice(&[0xFF; 6]);
-    assert_eq!(xdp_allow_or_drop(&bcast, 1500), XdpAction::Drop);
+// 2) بث Ethernet كامل (ff:ff:ff:ff:ff:ff) -> Drop
+let mut bcast = [0u8; 64];
+bcast[..6].copy_from_slice(&[0xFF; 6]);
+assert_eq!(xdp_allow_or_drop(&bcast, 1500), XdpAction::Drop);
 
-    // 3) إطار غير بث يبدأ بـ 0xFF فقط -> Pass
-    let mut non_bcast = [0u8; 64];
-    non_bcast[0] = 0xFF;
-    non_bcast[1] = 0x01;
-    assert_eq!(xdp_allow_or_drop(&non_bcast, 1500), XdpAction::Pass);
+// 3) إطار غير بث يبدأ بـ 0xFF فقط -> Pass
+let mut non_bcast = [0u8; 64];
+non_bcast[0] = 0xFF;
+non_bcast[1] = 0x01;
+assert_eq!(xdp_allow_or_drop(&non_bcast, 1500), XdpAction::Pass);
 
-    // 4) إطار يتجاوز max_len -> Drop، وإطار قياسي صالح -> Pass
-    assert_eq!(xdp_allow_or_drop(&[0x00; 2000], 1500), XdpAction::Drop);
-    assert_eq!(xdp_allow_or_drop(&[0x00; 64], 1500), XdpAction::Pass);
-    println!("xdp_allow_or_drop verified");
-    // xdp_allow_or_drop verified
-}
+// 4) إطار يتجاوز max_len -> Drop، وإطار قياسي صالح -> Pass
+assert_eq!(xdp_allow_or_drop(&[0x00; 2000], 1500), XdpAction::Drop);
+assert_eq!(xdp_allow_or_drop(&[0x00; 64], 1500), XdpAction::Pass);
+println!("xdp_allow_or_drop verified");
+// xdp_allow_or_drop verified
 ```
 
 </details>

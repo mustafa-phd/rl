@@ -18,6 +18,8 @@ pub mod dst_primitives;
 pub mod durable_queue;
 pub mod raft_dst;
 
+pub use durable_queue::StoreError;
+
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};

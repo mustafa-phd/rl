@@ -1048,14 +1048,6 @@ _LEGACY_RUST_BLOCK_MAX_LINES: Dict[str, int] = {
     "level-06-web-and-application-security/02-authorization-idor-and-data-exposure.md": 70,
     "level-06-web-and-application-security/05b-cache-poisoning-and-race-conditions.md": 66,
     "level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md": 47,
-    "level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md": 99,
-    "level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md": 67,
-    "level-09-networking-crypto-and-pqc/05-hardened-binary-parsers-and-bytecode-vms.md": 97,
-    "level-10-os-nostd-and-ebpf/01-no-std-and-alloc.md": 60,
-    "level-10-os-nostd-and-ebpf/02-mmio-volatile-and-interrupts.md": 70,
-    "level-10-os-nostd-and-ebpf/02b-embedded-hal-drivers.md": 74,
-    "level-10-os-nostd-and-ebpf/03-syscalls-and-sandboxing.md": 48,
-    "level-10-os-nostd-and-ebpf/04-ebpf-kernel-observability-aya.md": 95,
 }
 
 
@@ -3241,11 +3233,9 @@ _FNV1A_BENIGN_ALLOWLIST = frozenset(
         "level-02-domain-and-abstractions/07-collections-complexity-and-hashing.md",
     }
 )
-# Temporary coordination allowlist for lessons locked by parallel tasks 13cd0229 & 6a36f43e.
+# Temporary coordination allowlist for lessons still needing jammed-line / intro polish after PR #854.
 _PARALLEL_LOCKED_PEDAGOGY_EXEMPT = frozenset(
     {
-        "level-04-concurrency-and-tokio/05-tokio-runtime-patterns-and-pitfalls.md",
-        "level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md",
         "level-05-web-and-databases/01b-grpc-tonic-and-tower-middleware.md",
     }
 )

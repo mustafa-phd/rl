@@ -179,7 +179,7 @@ assert!(stdout_buf.is_empty());
 
 ### واجهة CLI احترافية بـ `clap` + تسلسل بـ `serde` (JSON / TOML / Postcard)
 
-يجمع النمط الإنتاجي بين اشتقاق محلّل وسائط سطر الأوامر (`clap::Parser`) وتسلسل المخرجات المهيكلة عبر `serde` لقبول المدخلات من الطرفية وإنتاج خرج قابل للتحليل الآلي:
+بدل تحليل معاملات سطر الأوامر يدويًا عبر `std::env::args()`، يحوّل ماكرو **`#[derive(Parser)]`** في حزمة `clap` حقول هيكل عادي إلى خيارات مُحقَّقة الأنواع مع رسالة `--help` وإصدار `--version` تلقائيًا، بينما يفصل **`serde`** (`Serialize` و `Deserialize`) بنية البيانات عن صيغة الإخراج حتى تُسلسل الهيكل نفسه إلى JSON أو TOML أو Postcard دون تكرار منطق التحويل:
 
 ```rust
 // [خارجي: يتطلب clap = { version = "4", features = ["derive"] } و serde = { version = "1", features = ["derive"] } و serde_json]

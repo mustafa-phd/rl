@@ -112,9 +112,15 @@ from verifier.cargo_checks import (  # noqa: E402
 
 
 
-def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
-    """Count `#[test]` attributes across `.rs` files in `src/` and `tests/` of an exercise crate."""
-    total = 0
+CFG_TEST_PATH_MOD_RE = re.compile(
+    r"#\[path\s*=\s*\"([^\"]+)\"\s*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*;"
+)
+
+
+
+def _count_crate_test_functions_by_file(crate_dir: pathlib.Path) -> Dict[str, int]:
+    """Map each `src/**/*.rs` and `tests/**/*.rs` relative POSIX path to its test attribute count."""
+    counts: Dict[str, int] = {}
     for subdir_name in ("src", "tests"):
         subdir = crate_dir / subdir_name
         if not subdir.is_dir():
@@ -124,8 +130,42 @@ def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
                 continue
             rs_text = snapshot_read_text(rs_file)
             cleaned = _mask_rust_literals(strip_line_comments(rs_text))
-            total += len(TEST_ATTR_LINE_RE.findall(cleaned))
-    return total
+            rel = rs_file.relative_to(crate_dir).as_posix()
+            counts[rel] = len(TEST_ATTR_LINE_RE.findall(cleaned))
+    return counts
+
+
+
+def _resolve_effective_file_test_counts(
+    crate_dir: pathlib.Path,
+    per_file_counts: Dict[str, int],
+) -> Dict[str, Set[int]]:
+    """Return acceptable test counts for each file, accounting for `#[path = "..."]` test module delegation."""
+    effective: Dict[str, Set[int]] = {
+        rel: {count} for rel, count in per_file_counts.items()
+    }
+    for rel, direct_count in per_file_counts.items():
+        rs_file = crate_dir / rel
+        if not rs_file.is_file():
+            continue
+        rs_text = strip_line_comments(snapshot_read_text(rs_file))
+        delegated_total = 0
+        for m in CFG_TEST_PATH_MOD_RE.finditer(rs_text):
+            target_path = (rs_file.parent / m.group(1)).resolve()
+            try:
+                target_rel = target_path.relative_to(crate_dir.resolve()).as_posix()
+            except ValueError:
+                continue
+            delegated_total += per_file_counts.get(target_rel, 0)
+        if delegated_total > 0:
+            effective[rel].add(direct_count + delegated_total)
+    return effective
+
+
+
+def _count_crate_test_functions(crate_dir: pathlib.Path) -> int:
+    """Count `#[test]` and path-qualified test attributes across `src/` and `tests/` of an exercise crate."""
+    return sum(_count_crate_test_functions_by_file(crate_dir).values())
 
 
 
@@ -139,11 +179,28 @@ INLINE_CONTAINS_TOTAL_RE = re.compile(
 
 INLINE_SUM_TOTAL_RE = re.compile(r"\bالمجموع\s*:\s*(\d+)\b")
 
-UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(r"\(\s*(\d+)\s+وحدة\s+و\s*(\d+)\s+تكامل\s*\)")
+UNIT_INTEGRATION_SUBCOUNT_RE = re.compile(
+    r"(?:\(|:\s*)(\d+)\s+وحدة\s+و\s*(\d+)\s+تكامل(?:\s*\)|[،\s]|$)"
+)
 
 PAREN_SUBCOUNT_TERM_RE = re.compile(
-    r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل)\b"
-    r"|^\s*(?:التمارين|الاختبارات)\s+الـ\s*(\d+)\b"
+    r"^\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*(?:"
+    r"(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين|قياسيًا|فحص|وحدة|تكامل)\b"
+    r"|(?:`(?:loom|milestone)`|\b(?:loom|milestone)\b)"
+    r")"
+    r"|^\s*(?:ال)?(?:تمارين|اختبارات)(?:\s+`[^`]+`)?\s+الـ\s*(\d+)\b"
+)
+
+PAREN_SUM_PREFIX_RE = re.compile(r"^\s*(?:بمجموع|بإجمالي|مجموع|إجمالي)\s+")
+
+PAREN_DRILLS_TERM_RE = re.compile(r"\bdrills/")
+
+FILE_TEST_SUBCOUNT_CLAIM_RE = re.compile(
+    r"(?:"
+    r"(?<![\d.])(?:\*\*)?(\d+)(?:\*\*)?\s+(?:اختبارًا|اختبارات|اختبار|تمرينًا|تمارين|تمرين)"
+    r"(?:\*\*)?[^،.:\n();+]*?"
+    r"|(?:[(،+]\s*|و\s*)(?:\*\*)?(\d+)(?:\*\*)?"
+    r")\s+في\s+\[?`(?:(?:\.\./)?exercises/([A-Za-z0-9_-]+)/)?((?:src|tests)/[A-Za-z0-9_/-]+\.rs)`"
 )
 
 
@@ -171,12 +228,19 @@ def _extract_parenthetical_groups(line: str) -> List[str]:
 def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
     """Parse explicit `+`-separated test sub-counts inside a parenthetical breakdown.
 
-    Returns the list of term counts when every `+`-separated term resolves to either
-    `drills_compile_and_pass` (1 test) or an explicit numeric test count; returns `None`
-    when the parenthetical is not a complete numeric breakdown.
+    Strips optional colon-delimited labels (without splitting on `::`) and leading Arabic
+    sum words (e.g. `بمجموع`). Returns the list of term counts when every `+`-separated
+    term resolves to either `drills_compile_and_pass` / a `drills/` breakdown term (1 test)
+    or an explicit numeric test count; returns `None` when the parenthetical is not a
+    complete numeric breakdown.
     """
     if "+" not in inner:
         return None
+    first_plus = inner.find("+")
+    colon_matches = list(re.finditer(r"(?<!:):(?!:)", inner[:first_plus]))
+    if colon_matches:
+        inner = inner[colon_matches[-1].end() :]
+    inner = PAREN_SUM_PREFIX_RE.sub("", inner)
     parts = [part.strip() for part in inner.split("+")]
     if len(parts) < 2:
         return None
@@ -189,7 +253,7 @@ def _parse_plus_subcount_terms(inner: str) -> Optional[List[int]]:
                 return None
             counts.append(int(val_str))
             continue
-        if "drills_compile_and_pass" in part:
+        if "drills_compile_and_pass" in part or PAREN_DRILLS_TERM_RE.search(part):
             counts.append(1)
             continue
         return None
@@ -201,7 +265,7 @@ def verify_exercise_test_counts(
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Verify declared exercise counts in `exercises/README.md` and `level-NN-*/README.md` match disk `#[test]` counts."""
+    """Verify declared exercise counts in `exercises/README.md` and `level-NN-*/README.md` match disk test counts."""
     exercises_dir = repo_root / "exercises"
     members = _parse_workspace_members(exercises_dir / "Cargo.toml")
     if not members:
@@ -226,7 +290,11 @@ def verify_exercise_test_counts(
         crate_dir = exercises_dir / member
         if not (crate_dir / "Cargo.toml").is_file():
             continue
-        actual_count = _count_crate_test_functions(crate_dir)
+        per_file_counts = _count_crate_test_functions_by_file(crate_dir)
+        effective_file_counts = _resolve_effective_file_test_counts(
+            crate_dir, per_file_counts
+        )
+        actual_count = sum(per_file_counts.values())
 
         if exercises_readme_lines:
             crate_row = next(
@@ -259,6 +327,23 @@ def verify_exercise_test_counts(
                             f"exercises/README.md: exercise-count lint: additive test-count phrasing for "
                             f"'{member}' implies tests beyond total ({declared}); state clearly that the "
                             "total includes drills and milestone tests"
+                        )
+                for unit_int_m in UNIT_INTEGRATION_SUBCOUNT_RE.finditer(crate_row):
+                    sub_total = int(unit_int_m.group(1)) + int(unit_int_m.group(2))
+                    if sub_total != actual_count:
+                        errors.append(
+                            f"exercises/README.md: exercise-count lint: parenthetical sub-count sum "
+                            f"for '{member}' ({unit_int_m.group(1)} + {unit_int_m.group(2)} = {sub_total}) "
+                            f"does not match #[test] count on disk ({actual_count})"
+                        )
+                for inner in _extract_parenthetical_groups(crate_row):
+                    sub_terms = _parse_plus_subcount_terms(inner)
+                    if sub_terms is not None and sum(sub_terms) != actual_count:
+                        expr = " + ".join(str(v) for v in sub_terms)
+                        errors.append(
+                            f"exercises/README.md: exercise-count lint: parenthetical sub-count sum "
+                            f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
+                            f"on disk ({actual_count})"
                         )
 
         lvl_m = EX_CRATE_LEVEL_RE.match(member)
@@ -300,6 +385,7 @@ def verify_exercise_test_counts(
                         f"({checklist_declared}) does not match #[test] count on disk ({actual_count})"
                     )
 
+            is_lab_heading = bool(re.match(r"^\s*###\s+مختبر البداية العملي", line))
             mentions_member = bool(re.search(rf"\b{re.escape(member)}\b", line))
             if mentions_member:
                 sum_m = INLINE_SUM_TOTAL_RE.search(line)
@@ -330,7 +416,7 @@ def verify_exercise_test_counts(
                             f"does not match #[test] count on disk ({actual_count})"
                         )
 
-            if mentions_member or checklist_m:
+            if mentions_member or checklist_m or is_lab_heading:
                 for inner in _extract_parenthetical_groups(line):
                     sub_terms = _parse_plus_subcount_terms(inner)
                     if sub_terms is not None and sum(sub_terms) != actual_count:
@@ -340,6 +426,23 @@ def verify_exercise_test_counts(
                             f"for '{member}' ({expr} = {sum(sub_terms)}) does not match #[test] count "
                             f"on disk ({actual_count})"
                         )
+
+            for file_claim_m in FILE_TEST_SUBCOUNT_CLAIM_RE.finditer(line):
+                claimed_crate = file_claim_m.group(3)
+                if claimed_crate is not None and claimed_crate != member:
+                    continue
+                rel_path = file_claim_m.group(4)
+                if rel_path not in effective_file_counts:
+                    continue
+                claimed_count = int(file_claim_m.group(1) or file_claim_m.group(2))
+                allowed_counts = effective_file_counts[rel_path]
+                if claimed_count not in allowed_counts:
+                    expected_display = max(allowed_counts)
+                    errors.append(
+                        f"{lvl_rel}:{line_no}: exercise-count lint: declared per-file test count "
+                        f"for '{member}/{rel_path}' ({claimed_count}) does not match test count "
+                        f"on disk ({expected_display})"
+                    )
 
             if not (
                 mentions_member

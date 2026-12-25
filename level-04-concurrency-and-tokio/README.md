@@ -44,7 +44,7 @@
 > **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-04-atomics` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
 - فحص التداخلات الشامل بالذرّيات عبر `loom` (مرجع مقارنة): [`../examples/level-04-loom/`](../examples/level-04-loom/)
-- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **111 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` المقاوم للانهيار على القرص بلقطة `DJOB0001` واختبارات نقل `OwnedSemaphorePermit`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
+- تطبيقات `Tokio` ومحاكاة `Raft`/`BFT DST` (مرجع مقارنة — **115 اختبارًا و 5 أمثلة قابلة للتشغيل** تشمل `DurableJobStore::open` غير الحاجب عبر `spawn_blocking` بلقطة `DJOB0002` محمية بـ CRC32 وفصل `StoreError` عن `JobError`): [`../examples/level-04-tokio/`](../examples/level-04-tokio/)
 
 ```bash
 cargo test --locked --manifest-path examples/Cargo.toml -p level-04-loom
@@ -64,10 +64,10 @@ MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" \
   cargo +nightly miri test --locked --manifest-path examples/Cargo.toml -p level-04-loom
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 39 اختبارًا: 32 قياسيًا + 7 `loom`)
+### مختبر البداية العملي ومشروع المرحلة (`exercises` — 42 اختبارًا: 35 قياسيًا و`Tokio` + 7 `loom`)
 
-- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **39 اختبارًا** (`#[test]`: 32 قياسيًا + 7 `loom`) إضافةً إلى 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` (بمجموع 34 اختبار وحدة + اختبار `drills_compile_and_pass` لـ **6 تدريبات** + 7 اختبارات `loom`):
-  - **الاختبارات القياسية و `Tokio` (34 اختبار وحدة + 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وانضباط أقفال `Async` وتدريبات `Tokio` في `src/tokio_patterns.rs` (سلامة الإلغاء ونقل `OwnedSemaphorePermit` والإغلاق الرشيق)، وعقدة `RaftNode<S>` بالتخزين الدائم ومحاكاة `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
+- الحزمة: [`../exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) وتضم **42 اختبارًا** (بمجموع 34 اختبار وحدة تشمل 3 اختبارات `#[tokio::test]` في `src/tokio_patterns.rs` + اختبار `drills_compile_and_pass` في `tests/drills.rs` لـ **6 تدريبات** + 7 اختبارات `loom`):
+  - **الاختبارات القياسية و `Tokio` (35 اختبارًا: 34 اختبار وحدة تشمل 3 `#[tokio::test]` + `drills_compile_and_pass` لـ 6 تدريبات في `drills/`):** الخيوط النطاقية والضغط العكسي، الذرّيات و `CAS` و `OnceSignal` عبر `UnsafeCell` والطابور الحلقي MPMC (Vyukov) في `src/lock_free.rs`، و `Future`/`Pin`/`Wake`، وتدريبات `Tokio` في `src/tokio_patterns.rs`، وعقدة `RaftNode<S>` ومحاكي `SimCluster` عبر 30 بذرة في `src/raft.rs`، وتحدي `src/milestone.rs`.
   - **7 اختبارات فحص نماذج بـ `loom`:** تشمل الذرّيات و `OnceSignal` و `DropBarrier`، والطابور الحلقي MPMC في `src/lock_free.rs`، واختبار سباق check-then-act في `BoundedPermitPool` ضمن `src/milestone.rs`:
 
 ```bash
@@ -90,7 +90,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics \
 
 ### قائمة الإتقان الذاتي
 
-- [ ] تجتاز جميع الاختبارات الـ 39 في `ex-04-atomics` (32 قياسيًا تشمل `drills_compile_and_pass` و `raft::tests::*` و `milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) إلى جانب اختبارات `tokio_patterns::*` الثلاثة بلا تعديل على تأكيدات الاختبار.
+- [ ] تجتاز جميع الاختبارات الـ 42 في `ex-04-atomics` (35 قياسيًا تشمل اختبارات `tokio_patterns::*` الثلاثة و`drills_compile_and_pass` و`raft::tests::*` و`milestone::tests::*` + 7 فحص `loom` عبر `RUSTFLAGS="--cfg loom" cargo test --release --manifest-path exercises/Cargo.toml -p ex-04-atomics`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء التزامن الـ 6 في `exercises/ex-04-atomics/drills/` وتشرح سبب كل خطأ (`Send`/`Sync`/`'static`/`Pin`/`MutexGuard` عبر `.await`، وتمرير تصريح مملوك عبر `spawn`).
 - [ ] تبرّر اختيار `Acquire`/`Release` مقابل `Relaxed` أو `SeqCst` دون إفراط أو تساهل مخلّ بالسلامة.
 - [ ] تشرح تفكيك `async fn` إلى `enum` آلة حالات، ودور `Pin`/`!Unpin` مع المراجع الذاتية، ودورة `Executor ↔ Reactor` عبر `Waker`.

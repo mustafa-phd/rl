@@ -3,6 +3,7 @@
 //! وتكييف أخطاء `BoxError` إلى رموز `tonic::Status` مع احترام عقد `poll_ready`.
 
 use std::convert::Infallible;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use tonic::server::{Grpc as ServerGrpc, NamedService, UnaryService};
 use tonic::{IntoRequest, Request, Response, Status};
 use tower::{BoxError, Layer, Service};
 
+use crate::bearer_auth::BearerAuthenticator;
 use crate::libsql_store::LibsqlStore;
 
 /// المسار القياسي لنداء `gRPC` الأحادي لجلب عنصر بالمعرّف.
@@ -47,16 +49,26 @@ pub trait ItemsService: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Response<GetItemResponse>, Status>> + Send;
 }
 
-/// تنفيذ خدمة `Items` فوق مخزن [`LibsqlStore`] مع تحويل أخطاء المدخلات إلى `tonic::Status`.
+/// تنفيذ خدمة `Items` فوق مخزن [`LibsqlStore`] مع مصادقة `Bearer` موحّدة
+/// وعزل ملكية (`BOLA`) على مستوى SQL ومنع تعداد المعرّفات (`Code::NotFound` موحّدة).
 #[derive(Clone)]
 pub struct LibsqlItemsService {
     store: Arc<LibsqlStore>,
+    auth: Arc<BearerAuthenticator>,
+}
+
+impl fmt::Debug for LibsqlItemsService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LibsqlItemsService")
+            .field("auth", &self.auth)
+            .finish()
+    }
 }
 
 impl LibsqlItemsService {
-    /// ينشئ خدمة `gRPC` مربوطة بمخزن `libsql`.
-    pub fn new(store: Arc<LibsqlStore>) -> Self {
-        Self { store }
+    /// ينشئ خدمة `gRPC` مربوطة بمخزن `libsql` ومحقّق [`BearerAuthenticator`] المشترك.
+    pub fn new(store: Arc<LibsqlStore>, auth: Arc<BearerAuthenticator>) -> Self {
+        Self { store, auth }
     }
 }
 
@@ -65,6 +77,21 @@ impl ItemsService for LibsqlItemsService {
         &self,
         request: Request<GetItemRequest>,
     ) -> Result<Response<GetItemResponse>, Status> {
+        let auth_header = request
+            .metadata()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| Status::unauthenticated("unauthenticated"))?;
+
+        let user = self
+            .auth
+            .authenticate_header(auth_header)
+            .map_err(|_| Status::unauthenticated("unauthenticated"))?;
+
+        let actor = user
+            .subject()
+            .ok_or_else(|| Status::unauthenticated("unauthenticated"))?;
+
         let id = request.into_inner().id;
         if id <= 0 {
             return Err(Status::invalid_argument("item id must be positive"));
@@ -72,13 +99,13 @@ impl ItemsService for LibsqlItemsService {
 
         let item = self
             .store
-            .get_by_id(id)
+            .get_by_id_for_owner(id, actor)
             .await
             .map_err(|err| {
                 tracing::error!(error = %err, item_id = id, "failed to load item from libsql");
                 Status::internal("internal error")
             })?
-            .ok_or_else(|| Status::not_found(format!("item {id} not found")))?;
+            .ok_or_else(|| Status::not_found("item not found"))?;
 
         Ok(Response::new(GetItemResponse {
             id: item.id,
@@ -279,18 +306,56 @@ mod tests {
     };
 
     use super::*;
+    use crate::auth::{Audience, Hs256Key, JwtClaims, sign_jwt_hs256};
+    use crate::bearer_auth::DEFAULT_AUTH_NOW_UNIX;
+    use tonic::metadata::MetadataValue;
+
+    fn test_claims(auth: &BearerAuthenticator, sub: &str, jti: &str) -> JwtClaims {
+        JwtClaims {
+            sub: sub.to_string(),
+            iss: auth.auth_issuer().to_string(),
+            aud: Audience::Single(auth.auth_audience().to_string()),
+            jti: Some(jti.to_string()),
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+            exp: DEFAULT_AUTH_NOW_UNIX + 300,
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 30),
+        }
+    }
+
+    fn signed_bearer_for(auth: &BearerAuthenticator, sub: &str, jti: &str) -> String {
+        let claims = test_claims(auth, sub, jti);
+        sign_jwt_hs256(auth.auth_key_for_tests(), &claims)
+            .unwrap()
+            .as_str()
+            .to_string()
+    }
+
+    fn request_with_auth(id: i64, auth_value: &str) -> Request<GetItemRequest> {
+        let mut req = Request::new(GetItemRequest { id });
+        req.metadata_mut().insert(
+            "authorization",
+            MetadataValue::try_from(auth_value).unwrap(),
+        );
+        req
+    }
+
+    fn request_with_bearer(id: i64, token: &str) -> Request<GetItemRequest> {
+        request_with_auth(id, &format!("Bearer {token}"))
+    }
 
     #[tokio::test]
     async fn unary_rpc_roundtrip_and_status_error_mapping() {
         let store = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        let auth = Arc::new(BearerAuthenticator::for_tests());
         let id = store.insert_item("nadia", "architect").await.unwrap();
+        let owner_token = signed_bearer_for(&auth, "architect", "jti-grpc-roundtrip");
 
-        let server = ItemsServer::new(LibsqlItemsService::new(store));
+        let server = ItemsServer::new(LibsqlItemsService::new(store, auth));
         let mut client = ItemsClient::new(server);
 
-        // 1. نداء أحادي ناجح عبر ProstCodec + tonic::server::Grpc + tonic::client::Grpc
+        // 1. نداء أحادي ناجح للمالك الموثَّق عبر ProstCodec + tonic::server::Grpc + tonic::client::Grpc
         let resp = client
-            .get_item(GetItemRequest { id })
+            .get_item(request_with_bearer(id, &owner_token))
             .await
             .unwrap()
             .into_inner();
@@ -304,15 +369,147 @@ mod tests {
         );
 
         // 2. معرّف غير صالح -> Status::InvalidArgument
-        let invalid = client.get_item(GetItemRequest { id: 0 }).await.unwrap_err();
+        let invalid = client
+            .get_item(request_with_bearer(0, &owner_token))
+            .await
+            .unwrap_err();
         assert_eq!(invalid.code(), Code::InvalidArgument);
 
-        // 3. عنصر غير موجود -> Status::NotFound
+        // 3. عنصر غير موجود -> Status::NotFound برسالة موحّدة
         let missing = client
-            .get_item(GetItemRequest { id: 9999 })
+            .get_item(request_with_bearer(9999, &owner_token))
             .await
             .unwrap_err();
         assert_eq!(missing.code(), Code::NotFound);
+        assert_eq!(missing.message(), "item not found");
+    }
+
+    #[tokio::test]
+    async fn get_item_enforces_bearer_auth_revocation_and_bola_anti_enumeration() {
+        let store = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        let auth = Arc::new(BearerAuthenticator::for_tests());
+        let alice_item_id = store.insert_item("alice-secret", "alice").await.unwrap();
+
+        let alice_token = signed_bearer_for(&auth, "alice", "jti-grpc-alice");
+        let bob_token = signed_bearer_for(&auth, "bob", "jti-grpc-bob");
+        let blank_sub_token = signed_bearer_for(&auth, "   ", "jti-grpc-blank-sub");
+
+        let server = ItemsServer::new(LibsqlItemsService::new(
+            Arc::clone(&store),
+            Arc::clone(&auth),
+        ));
+        let mut client = ItemsClient::new(server);
+
+        let queries_before_unauth = store.query_count();
+
+        // 1. غياب ترويسة authorization في MetadataMap -> Code::Unauthenticated دون لمس قاعدة البيانات
+        let missing_meta = client
+            .get_item(GetItemRequest { id: alice_item_id })
+            .await
+            .unwrap_err();
+        assert_eq!(missing_meta.code(), Code::Unauthenticated);
+        assert_eq!(missing_meta.message(), "unauthenticated");
+
+        // 2. مخطط خاطئ أو رمز غير صالح أو alg: none -> Code::Unauthenticated
+        let valid_claims = test_claims(&auth, "alice", "jti-grpc-alg-none");
+        let none_header = token_primitives::base64url_encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload_b64 =
+            token_primitives::base64url_encode(&serde_json::to_vec(&valid_claims).unwrap());
+        let alg_none_token = format!("{none_header}.{payload_b64}.sig");
+
+        for bad_auth in [
+            format!("Basic {alice_token}"),
+            "Bearer ".to_string(),
+            "Bearer not-a-jwt".to_string(),
+            format!("Bearer {alg_none_token}"),
+        ] {
+            let err = client
+                .get_item(request_with_auth(alice_item_id, &bad_auth))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), Code::Unauthenticated);
+            assert_eq!(err.message(), "unauthenticated");
+        }
+
+        // 3. توقيع بمفتاح خاطئ -> Code::Unauthenticated دون تسريب تفاصيل المفتاح
+        let wrong_key = Hs256Key::new([0x99; 32]);
+        let bad_sig_claims = test_claims(&auth, "alice", "jti-grpc-bad-sig");
+        let bad_sig_token = sign_jwt_hs256(&wrong_key, &bad_sig_claims).unwrap();
+        let bad_sig_err = client
+            .get_item(request_with_bearer(alice_item_id, bad_sig_token.as_str()))
+            .await
+            .unwrap_err();
+        assert_eq!(bad_sig_err.code(), Code::Unauthenticated);
+        assert_eq!(bad_sig_err.message(), "unauthenticated");
+
+        // 4. رمز منتهي الصلاحية -> Code::Unauthenticated
+        let expired_claims = JwtClaims {
+            iat: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            nbf: Some(DEFAULT_AUTH_NOW_UNIX - 50),
+            exp: DEFAULT_AUTH_NOW_UNIX - 1,
+            ..test_claims(&auth, "alice", "jti-grpc-expired")
+        };
+        let expired_token = sign_jwt_hs256(auth.auth_key_for_tests(), &expired_claims).unwrap();
+        let expired_err = client
+            .get_item(request_with_bearer(alice_item_id, expired_token.as_str()))
+            .await
+            .unwrap_err();
+        assert_eq!(expired_err.code(), Code::Unauthenticated);
+        assert_eq!(expired_err.message(), "unauthenticated");
+
+        // 5. رمز بـ sub فارغ -> Code::Unauthenticated
+        let blank_sub_err = client
+            .get_item(request_with_bearer(alice_item_id, &blank_sub_token))
+            .await
+            .unwrap_err();
+        assert_eq!(blank_sub_err.code(), Code::Unauthenticated);
+
+        // 6. رمز مُلغى عبر jti -> Code::Unauthenticated
+        let revoked_claims = test_claims(&auth, "alice", "jti-grpc-revoked");
+        let revoked_token = sign_jwt_hs256(auth.auth_key_for_tests(), &revoked_claims).unwrap();
+        auth.revocations()
+            .revoke_until("jti-grpc-revoked", revoked_claims.exp);
+        let revoked_err = client
+            .get_item(request_with_bearer(alice_item_id, revoked_token.as_str()))
+            .await
+            .unwrap_err();
+        assert_eq!(revoked_err.code(), Code::Unauthenticated);
+        assert_eq!(revoked_err.message(), "unauthenticated");
+
+        // لم يُنفَّذ أي استعلام SQL طوال جميع محاولات المصادقة الفاشلة (فشل مغلق).
+        assert_eq!(store.query_count(), queries_before_unauth);
+
+        // 7. مستخدم موثَّق آخر (bob) يطلب عنصر alice -> Code::NotFound برسالة مطابقة لمعرّف غير موجود (لا PermissionDenied)
+        let cross_owner_err = client
+            .get_item(request_with_bearer(alice_item_id, &bob_token))
+            .await
+            .unwrap_err();
+        let non_existent_err = client
+            .get_item(request_with_bearer(99_999, &bob_token))
+            .await
+            .unwrap_err();
+        assert_eq!(cross_owner_err.code(), Code::NotFound);
+        assert_eq!(non_existent_err.code(), Code::NotFound);
+        assert_eq!(cross_owner_err.message(), non_existent_err.message());
+        assert_eq!(cross_owner_err.message(), "item not found");
+
+        // 8. قراءة المالك الصالح (alice) مع دعم مطابقة Bearer غير حساسة لحالة الأحرف (RFC 9110)
+        let owner_resp = client
+            .get_item(request_with_auth(
+                alice_item_id,
+                &format!("bearer {alice_token}"),
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(
+            owner_resp,
+            GetItemResponse {
+                id: alice_item_id,
+                name: "alice-secret".to_string(),
+                role: "alice".to_string(),
+            }
+        );
     }
 
     #[tokio::test]
@@ -402,8 +599,10 @@ mod tests {
         }
 
         let store = Arc::new(LibsqlStore::open_in_memory().await.unwrap());
+        let auth = Arc::new(BearerAuthenticator::for_tests());
         let id = store.insert_item("salma", "engineer").await.unwrap();
-        let server = ItemsServer::new(LibsqlItemsService::new(store));
+        let owner_token = signed_bearer_for(&auth, "engineer", "jti-grpc-buffered");
+        let server = ItemsServer::new(LibsqlItemsService::new(store, auth));
 
         // يجب تشغيل هذا داخل وقت تشغيل Tokio لأن tower::buffer::Buffer يستدعي tokio::spawn.
         let layers = ServiceBuilder::new()
@@ -415,7 +614,7 @@ mod tests {
         let layered = assert_tonic_serve_bounds(&layers, server);
         let mut client = ItemsClient::new(layered.clone());
         let resp = client
-            .get_item(GetItemRequest { id })
+            .get_item(request_with_bearer(id, &owner_token))
             .await
             .unwrap()
             .into_inner();
@@ -461,9 +660,15 @@ mod tests {
         let conn = store.open_connection().await.unwrap();
         conn.execute("DROP TABLE items", ()).await.unwrap();
 
-        let svc = LibsqlItemsService::new(store);
+        let auth = Arc::new(BearerAuthenticator::for_tests());
+        let owner_token = signed_bearer_for(&auth, "alice", "jti-grpc-db-err");
+        let svc = LibsqlItemsService::new(store, auth);
+        let debug_repr = format!("{svc:?}");
+        assert!(debug_repr.contains("[REDACTED]"));
+        assert!(!debug_repr.contains("90, 90, 90"));
+
         let db_err = svc
-            .get_item(Request::new(GetItemRequest { id: 1 }))
+            .get_item(request_with_bearer(1, &owner_token))
             .await
             .unwrap_err();
         assert_eq!(db_err.code(), Code::Internal);

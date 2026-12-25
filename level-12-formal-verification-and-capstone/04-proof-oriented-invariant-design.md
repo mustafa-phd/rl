@@ -38,11 +38,9 @@ assert_eq!(parse_slot(2, 4), Some(2));
 assert_eq!(parse_slot(4, 4), None);
 ```
 
-الآن نجمع `Const Generics` مع بوابة البناء في النوع المضغوط `RegisterId<BANKS>` بحجم بايت واحد فقط:
-
 ## مثال عملي: عزل نواة نقية + ثابت محروس بالنوع (`RegisterId<BANKS>`) يضمن عدم الـ `panic!`
 
-يفرض النوع المقيّد `RegisterId<BANKS>` صحة الفهرس وقت الإنشاء، فتعمل النواة الحسابية النقية دون أي احتمال لفهرسة خارج الحدود أو `panic!`:
+نجمع الآن `Const Generics` مع بوابة البناء الوحيدة في النوع المضغوط `RegisterId<BANKS>` بحجم بايت واحد فقط، حتى لا تصل إلى النواة النقية إلا فهارس مُحقَّقة الحدود مسبقًا:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -288,7 +286,10 @@ mod auth {
             Ok(Self(raw.to_owned()))
         }
 
-        pub fn key_id(&self) -> &str { &self.0[4..8] } // فهرسة مضمونة لأن الطول والـ ASCII مثبتان بالنوع
+        // فهرسة مضمونة لأن الطول والـ ASCII مثبتان بالنوع
+        pub fn key_id(&self) -> &str {
+            &self.0[4..8]
+        }
     }
 }
 
