@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** مختبر هجوم ودفاع `Open Redirect` في `Axum` ← حقن `Host` و`Open Redirect` (`/%5cevil.com`) ← `CSPT` و`HPP`/`SSPP` ← مراجعة `mod sealed` وشرح `impl Trait` ← مثال عملي: تأطير `Webhooks` ومنع الإعادة وحراس `GraphQL` (استعلام فعلي، المقاطع الدائرية والماسية، سياق الفاعل المختوم، وتفويض الحقول) ← ملحق التحصين المتقدّم للإنتاج.
 
-> **حدود الملكية والمرجع الهجومي الموحّد:** هذا الدرس (**6.5ج**) هو المرجع الهجومي الوحيد لدفاعات إعادة تشغيل الـ Webhooks وقنابل مقاطع `GraphQL` وتفويض الحقول المغلق؛ أما الأساسيات المعمارية فتعيش في [الدرس 5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md).
+> **حدود الملكية (`6.5ج`):** يمتلك هذا الدرس هجمات **`GraphQL`** (**قنابل المقاطع، إساءة العمق والتعقيد، وتفويض الحقول**) ودفاعات الـ `Webhooks`؛ بينما يمتلك [5.1ج](../level-05-web-and-databases/01c-graphql-in-rust-and-security.md) المعمارية والمخطط و`DataLoader` ويمتلك [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح API.
 
 - **حزمة تحصين `GraphQL` المشتركة:** يرتكز التحقق التكراري وتفويض الحقول في المستويين 5 و6 على [`fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs) (`validate_fragment_graph`) و[`tree.rs`](../examples/graphql-guard-primitives/src/tree.rs) (`validate_selection_tree`) و[`authz.rs`](../examples/graphql-guard-primitives/src/authz.rs) (`FieldAuthzPolicy` و`ActorContext`).
 - **مدقّق Webhooks الإنتاجي والمختبر:** يوفّر [`examples/level-06-web-security/src/protocol/webhook.rs`](../examples/level-06-web-security/src/protocol/webhook.rs) المدقّق `WebhookVerifier`، مع تمارين `validate_safe_redirect` و`check_graphql_budget` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
@@ -102,7 +102,7 @@ curl -i -H "X-Next-Path: /dashboard" http://127.0.0.1:3000/login-next
 
 ## 3. مراجعة `mod sealed` وشرح `impl Trait` لصياغة حراس الهوية
 
-تعرّفنا على `mod sealed` في الدرس 6.1 وعلى `'a` و`::<T>` في الدروس 6.1–6.5. نجمع الآن `mod sealed` مع **`impl Trait`** لبناء بوابات تفويض غير قابلة للتزوير:
+تعرّفنا على `mod sealed` في الدرس 6.1 وعلى الأعمار `'a` في الدروس السابقة *(تذكير سريع: صياغة `::<T>` تمرّر النوع العام صراحةً عند الاستدعاء؛ راجع [الدرس 1.1](../level-01-foundations/01-cargo-variables-and-types.md) و[الدرس 2.2](../level-02-domain-and-abstractions/02-generics-and-trait-bounds.md))*. نجمع الآن `mod sealed` مع **`impl Trait`** لبناء بوابات تفويض غير قابلة للتزوير:
 
 - **السمات المختومة (`mod sealed`):** لإغلاق سمة أمنية بحيث لا تستطيع أي شيفرة خارج وحدتنا تنفيذ مدقّق مزيَّف يعيد `Ok(())` دائمًا، نُعرّف سمةً خاصةً داخل `mod sealed` ونجعلها شرطًا للسمة العامة.
 - **`impl Trait` في موضع المعامل (`APIT`) والإرجاع (`RPIT`):** كتابة `v: &impl Rule` تقبل أي نوع ينفّذ السمة بتوجيه ساكن بلا تخصيص كومة، وكتابة `-> impl Rule` تُخفي النوع الملموس خلف عقد السمة.

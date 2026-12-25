@@ -247,7 +247,7 @@ println!("MCP SHA-256 digest pinning (Rug Pull defense) verified");
 بدل إغراق صلب الدرس بسبعة جداول متتالية، جُمِعت **المصفوفة الكاملة للثغرات السبعين** في الملحق الختامي كمرجع تدقيق سريع؛ أما القاعدة الهندسية الجامعة فتتلخص في أربع ركائز تطبقها Rust عبر جميع القوائم:
 
 - **عزل الوصول والهوية (`A01`/`API1`/`API5`/`ASI03`):** ربط كل استعلام بـ `TenantScoped<T>` ومستخرجات `Axum` وبراهين `NonRootContainer` و`PinnedPublicEndpoint` ضد `SSRF`.
-- **سلامة البيانات وسلسلة التوريد (`A03`/`CICD-SEC`/`K02`/`LLM03`):** إقفال `Cargo.lock --locked`، و`cargo-audit`/`cargo-deny`/`cargo-vet`، وتوقيع `SLSA`/`Cosign`، وصيغة `safetensors`، وتثبيت `SHA-256` لأدوات `MCP`.
+- **سلامة البيانات وسلسلة التوريد (`A03`/`CICD-SEC`/`K02`/`LLM03`):** يحتفظ هذا الدرس بفهرس موجز للمخاطر؛ وتجد نظافة التبعيات وقت البناء (`Cargo.lock --locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والـ Fuzzing) في [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، بينما تجد توثيق ما بعد البناء (`SLSA`، `Sigstore`، و`SBOM`) في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 - **التعامل الحتمي مع الأخطاء (`OWASP 2025: A10`):** تحويل كل خطأ إلى `Result<T, E>` مع `Fail-Closed` ومطابقة `match` الشاملة وحظر `unwrap()`/`panic!` على مدخلات الشبكة.
 - **حوكمة الوكلاء والـ `LLM` (`LLM01–LLM10` و`ASI01–ASI10`):** حصر الأدوات في `enum` مغلق، وفصل البيانات غير الموثوقة عن تعليمات التحكم، وتعطيل الجلب التلقائي في `RAG`.
 

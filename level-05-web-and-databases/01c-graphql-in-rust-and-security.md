@@ -14,9 +14,9 @@
 
 بعدها ننتقل إلى التعديلات والمتغيرات (`Mutations` & `Variables`)، ثم المقاطع (`Fragments`) وكشف المقاطع الدائرية بخوارزمية DFS ثلاثية الألوان، ثم القضاء على `N+1` عبر `DataLoader`، ونختم بملحق التحصين المتقدّم للإنتاج.
 
-> **حدود الملكية والترابط المنهجي:** يركّز هذا الدرس (**5.1ج**) على بناء خوادم `GraphQL` في Rust وحل `N+1` وتحصين الاستعلامات، ويكمّل [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
+> **حدود الملكية والترابط المنهجي:** يمتلك هذا الدرس (**5.1ج**) **معمارية خادم `GraphQL` في Rust (`async-graphql`)، تصميم المخطط والأنواع، وحل `N+1` عبر `DataLoader`**، ويكمّل [5.1 REST/HTTP](01-web-apis-axum-hyper-reqwest.md) و[5.1ب gRPC/Protobuf](01b-grpc-tonic-and-tower-middleware.md).
 
-- **التشريح الهجومي المتقدّم (`Batching`/`Fragment Bombs`):** راجع [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
+- **التشريح الهجومي لـ `GraphQL` (`Fragment Bombs`، إساءة العمق والتعقيد والأسماء المستعارة، وتفويض الحقول المغلق):** يمتلكه [6.5ج هجمات التوجيه والخطافات وأمن `GraphQL`](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 - **الحزمة العملية المرافقة:** راجع [`examples/level-05-web-db/src/graphql_guard.rs`](../examples/level-05-web-db/src/graphql_guard.rs) وحزمة [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/).
 
 ## أول خادم `GraphQL` يعمل فعليًا بـ `async-graphql` و `Axum`
@@ -265,6 +265,8 @@ println!("cyclic_fragment={found:?}");
 // cyclic_fragment=Some("A")
 ```
 
+توقف دالة `has_cycle` الدورات الصريحة عند مستوى التحليل الأساسي؛ أما قنابل المقاطع الماسية المتوسّعة أسيًا (`Acyclic Fragment Bombs`) وحارس المكدس الصريح المقيّد بعدد العقد (`max_expanded_nodes`) فتجد تشريحها الهجومي الكامل في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
+
 الآن بقي لدينا أشهر تحدٍّ أدائي في عالم `GraphQL` (والذي ينجح في كسر معظم الخوادم المبتدئة تحت الحمل): **مشكلة `N+1`** وكيف يحلّها **`DataLoader`** بأناقة مدهشة.
 
 ## مثال عملي: حل مشكلة `N+1` عبر `DataLoader` (التجميع الدفعي + كاش الطلب)
@@ -433,16 +435,11 @@ println!("batch planner verified");
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-الميزة الكبرى في `GraphQL` — وهي منح العميل حرية تشكيل الاستعلام — هي نفسها أكبر مخاطره الأمنية إذا لم تُضبط: يستطيع مهاجم إرسال طلب HTTP واحد صغير الحجم لكنه يطلب تداخلًا بعمق 50 مستوى أو يكرّر حقل تسجيل الدخول 500 مرة بأسماء مستعارة! يجمع هذا الملحق ضوابط التحصين الإنتاجي وروابط المختبر العملي.
+لأن `GraphQL` يمنح العميل مرونة واسعة في تشكيل الاستعلام، يحتاج خادم `async-graphql` في الإنتاج إلى تهيئة حدود معمارية صريحة وتفضيل الاستعلامات المثبَّتة لكاش `CDN`، مع تكاملها مع ضوابط الأمن الهجومي. يجمع هذا الملحق تهيئة الخادم الإنتاجي وتمهيد مختبر المستوى 5.
 
-### أ) سقوف العمق والتعقيد والأسماء المستعارة وتعطيل `Introspection`
+### أ) تهيئة حدود `Schema::build` والاستعلامات المثبَّتة (`Persisted Queries`)
 
-قبل أن يلمس الاستعلام أي محلّل أو قاعدة بيانات، اضبط أربعة حدود إلزامية على `Schema::build`:
-
-- **سقف العمق (`limit_depth(6)`) وسقف التكرار (`limit_recursive_depth(2)`):** يمنعان الاستعلامات المتداخلة بعمق مفرط والمقاطع الماسية المتوسّعة أسيًا (`Acyclic Fragment Bombs`).
-- **ميزانية التعقيد الموزونة (`limit_complexity(250)`) ومضاعف القوائم:** يجب احتساب تكلفة قوائم القيم البدائية (`tags(first: 1000)`) بضرب `cost * list_multiplier` (وليس ضرب `children_cost` وحده لأنه يساوي `0` للعقد الورقية).
-- **حدّ الأسماء المستعارة (`Alias Limit`):** يحدّ تكرار الحقل نفسه بأسماء مستعارة (`a1: login`, `a2: login`...) في طلب HTTP واحد لمنع تجاوز `Rate Limiting`.
-- **تعطيل `Introspection` و `GraphiQL` (مع إبقاء `__typename`):** فعّل `.disable_introspection()` لإغلاق `__schema` و `__type` في الإنتاج، مع إبقاء **`__typename`** مسموحًا وفق **GraphQL Spec §4.1** لعمل عملاء Apollo/Relay، واستبدل بالأعلام المنطقية الخام تعدادات صريحة (`IntrospectionPolicy` و `FieldSuggestionPolicy`) لمنع أخطاء القيم المنطقية المعكوسة.
+عند بناء `Schema` في `async-graphql`، اضبط حدود الخادم الافتراضية مبكرًا قبل استقبال أي حركة مرور، وفعّل **`Persisted Queries` (`Allowlisted Documents`)** للواجهات الحساسة أو القابلة للتخزين المؤقت فوق `GET`/`CDN` بحيث يقبل الخادم بصمات `SHA-256` لاستعلامات مسجّلة مسبقًا بدل نصوص استعلام عشوائية:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7"]
@@ -456,31 +453,11 @@ fn build_hardened_schema() -> AppSchema {
 }
 ```
 
-### ب) الاستعلامات المثبَّتة (`Persisted Queries`) وتفويض الحقل (`Guard`)
+> **جسر أمني مستقل إلى المستوى 6:** تحمي الحدود أعلاه الخادم كخط أساس معماري (مع إبقاء `__typename` لعمل عملاء Apollo/Relay). أمّا التشريح الهجومي الكامل لـ **قنابل المقاطع الماسية، وتكديس الأسماء المستعارة (`Alias Batching`)، والتكلفة الضربية للترقيم، وبوابات تفويض الحقول المغلقة (`Fail-Closed Field-Level Guard`)** فمرجعه الأساسي في [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
 
-- **الاستعلامات المثبَّتة (`Persisted Queries` / `Allowlisted Documents`):** في الأنظمة عالية الحساسية أو لتفعيل كاش `GET`/CDN، يرفض الخادم أي نص استعلام عشوائي ويقبل فقط بصمات `SHA-256` لاستعلامات مسجّلة ومفحوصة مسبقًا أثناء بناء العميل، مما يُغلق سطح الهجوم بالكامل.
-- **التفويض على مستوى الحقل (`Field-Level Guard`):** لأن كل الطلبات تمر عبر نقطة نهاية واحدة (`POST /graphql`)، لا يكفي التحقق من الهوية عند الباب؛ بل افرض الصلاحيات الدقيقة (`User.ssn` أو `Order.internalNotes`) داخل `async_graphql::Guard` على الحقل نفسه بفشل مغلق (`Fail-Closed`):
+- **محرّكات الفحص الكاملة والمختبر (التمرين 9):** راجع [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/) (`fragment_graph.rs`، `tree.rs`، `authz.rs`) وطبّق تمرين `graphql_guard` في [`exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
 
-```rust
-// [خارجي: يتطلب async-graphql = "7"]
-struct ScopeGuard(&'static str);
-
-impl async_graphql::Guard for ScopeGuard {
-    async fn check(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<()> {
-        let scopes = ctx.data_opt::<CallerScopes>().ok_or("unauthorized")?;
-        if scopes.0.iter().any(|s| s == self.0) {
-            Ok(())
-        } else {
-            Err("forbidden".into())
-        }
-    }
-}
-```
-
-- **محرّكات الفحص الكاملة:** راجع `validate_fragment_graph` في [`examples/graphql-guard-primitives/src/fragment_graph.rs`](../examples/graphql-guard-primitives/src/fragment_graph.rs)، و `validate_selection_tree` في [`examples/graphql-guard-primitives/src/tree.rs`](../examples/graphql-guard-primitives/src/tree.rs)، و `FieldAuthzPolicy` في [`examples/graphql-guard-primitives/src/authz.rs`](../examples/graphql-guard-primitives/src/authz.rs).
-- **المختبر العملي (التمرين 9):** طبّق حارس الاستعلام والمقاطع الدائرية في [`exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
-
-### ج) تمهيد ذاتي للمختبر: تحويلات `From<T>` وحدود الإغلاقات (`FnOnce` و `FnMut` و `Fn`)
+### ب) تمهيد ذاتي للمختبر: تحويلات `From<T>` وحدود الإغلاقات (`FnOnce` و `FnMut` و `Fn`)
 
 تستخدم تمارين المستوى 5 (`RequestBatchLoader`، `retry_idempotent`، `JwksCache`، و `OidcAudience` في [`exercises/ex-05-web-db/src/pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs)) آليتَين قياسيتَين في Rust:
 - **`From<T>` مع معامل `?`:** تنفيذ `impl From<InnerErr> for OuterErr` يتيح لـ `?` تحويل الخطأ الداخلي تلقائيًا إلى خطأ الواجهة الموحّد دون تكرار `map_err`.
@@ -514,6 +491,6 @@ println!("from_and_fnmut={out:?}");
 
 - اختر **`GraphQL`** بـ **`async-graphql`** عندما تتشابك العلاقات وتتعدد شاشات العملاء، ومرّر المدخلات دائمًا عبر **Variables** مقيّدة بالنوع.
 - اكشف **المقاطع الدائرية (`Circular Fragments`)** قبل التنفيذ ببحث DFS ثلاثي الحالات، وأنشئ **`DataLoader`** جديدًا **لكل طلب** للقضاء على **`N+1`** دون تسريب بيانات بين المستأجرين.
-- حصّن خادم الإنتاج بستة ضوابط: **سقف العمق، ميزانية التعقيد، حدّ الأسماء المستعارة، تعطيل `Introspection`/`GraphiQL`، التفويض على مستوى الحقل (`Guard`)، وتفضيل `Persisted Queries`**.
+- اضبط حدود `Schema::build` الأساسية (`limit_depth`/`limit_complexity`/`disable_introspection`) وفضّل **`Persisted Queries`** في الإنتاج، وارجع إلى [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) للتشريح الهجومي الكامل وتفويض الحقول المغلق.
 
 **المصادر:** [GraphQL Specification](https://spec.graphql.org/)، [`docs.rs/async-graphql`](https://docs.rs/async-graphql)، [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html)، [Apollo Persisted Queries](https://www.apollographql.com/docs/apollo-server/performance/apq/) | **السابق:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **الدليل:** [دليل المستوى](./README.md)

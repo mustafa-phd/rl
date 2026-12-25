@@ -28,8 +28,8 @@ fn demo_paseto() {
 ```
 
 **حدود الملكية والمختبر العملي المرافق:**
-- **نطاق `9.2ب`:** الصيغة السلكية التشفيرية وبدائيات التحقق (`JOSE`/`JWS`/`JWE`، `PAE`، `PASETO v4`، و `PKCE S256`/`DPoP`/`mTLS`).
-- **الدروس المكملة:** لدمجها داخل `Axum` وتدوير `JWKS` ثلاثي الطبقات راجع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md)، ولمفاتيح `API` راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، ولمصفوفة هجمات `JWT`/`OAuth`/`ATO` راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
+- **نطاق `9.2ب` (المرجع الأساسي للتشفير السلكي):** يمتلك **التشفير السلكي للرموز وتأطير `PAE`** (`JOSE`/`JWS`/`JWE`، `PASETO v4`، و`PKCE S256`/`DPoP`/`mTLS`).
+- **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب ودورة حياة الرموز (`OAuth2`/`OIDC`/تدوير `JWKS` في `Axum`) و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، بينما يمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) هجمات `ATO` ومصفوفة هجمات `JWT`/`OAuth`.
 - **التنفيذ والمختبر:** استكشف التنفيذ الكامل في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/))، وطبّق تمارين البداية في [`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs).
 
 ---
