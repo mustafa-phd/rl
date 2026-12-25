@@ -29,6 +29,10 @@ pub const IPV6_FRAG_HLEN: usize = 8;
 pub const MAX_IPV6_EXT_HEADERS: usize = 4;
 /// طول حقلي منفذ المصدر ومنفذ الوجهة في بداية ترويسة TCP/UDP.
 pub const L4_PORTS_LEN: usize = 4;
+/// الحد الأدنى لطول ترويسة TCP الأساسية بالبايت (RFC 9293).
+pub const TCP_MIN_HLEN: usize = 20;
+/// الحد الأدنى لطول ترويسة UDP بالبايت (RFC 768).
+pub const UDP_MIN_HLEN: usize = 8;
 /// الحد الأدنى لطول ترويسة ICMPv4 أو ICMPv6 (النوع + الرمز + مجموع التدقيق = 4 بايت).
 pub const ICMP_MIN_HLEN: usize = 4;
 /// الحد الأدنى لطول حمولة ARP لـ Ethernet/IPv4 (RFC 826: 28 بايت بعد ترويسة Ethernet/VLAN).
@@ -89,7 +93,7 @@ pub enum ParseError {
     TruncatedIpv4,
     /// ترويسة IPv4 مشوّهة (`version != 4` أو `IHL < 5`).
     MalformedIpv4,
-    /// شظية IPv4 غير أولية (`frag_offset != 0`) لا تحمل ترويسة L4.
+    /// شظية IPv4 غير أولية (`frag_offset != 0`) أو شظية أولية (`MF = 1`) بطول حمولة ليس مضاعفًا موجبًا لـ 8 بايت.
     FragmentedIpv4,
     /// ترويسة IPv6 الثابتة أقصر من 40 بايت.
     TruncatedIpv6,
@@ -99,11 +103,13 @@ pub enum ParseError {
     TruncatedIpv6Ext,
     /// ترويسة توجيه IPv6 من النوع المهمل RH0 مع `segments_left > 0` (RFC 5095).
     DeprecatedIpv6Routing,
+    /// ترويسة توجيه IPv6 بنوع غير معروف مع `segments_left > 0` (RFC 8200 §4.4).
+    UnsupportedIpv6Routing,
     /// ترويسة امتداد `Hop-by-Hop` (`IPPROTO_HOPOPTS = 0`) في موضع غير الترويسة الأولى (RFC 8200 §4.1).
     MisplacedIpv6HopByHop,
     /// سلسلة ترويسات امتداد IPv6 تتجاوز السقف المحدود (`MAX_IPV6_EXT_HEADERS = 4`).
     TooManyIpv6ExtHeaders,
-    /// شظية IPv6 غير أولية (`frag_offset != 0`) لا تحمل ترويسة L4.
+    /// شظية IPv6 غير أولية (`frag_offset != 0`) أو شظية أولية (`M = 1`) بطول حمولة ليس مضاعفًا موجبًا لـ 8 بايت.
     FragmentedIpv6,
     /// ترويسة امتداد IPv6 معتمة (`ESP = 50` أو `AH = 51`) لا يمكن فحص منافذ L4 خلفها.
     OpaqueIpv6Ext,
@@ -111,7 +117,7 @@ pub enum ParseError {
     OpaqueIpsec,
     /// بروتوكول نقل أو نفق أو ترويسة امتداد IPv6 غير مدرجة في القائمة البيضاء (مثل الأنفاق `4`/`41`/`47` أو امتدادات RFC 7045 `135`/`139`/`140`).
     UnsupportedProtocol,
-    /// ترويسة TCP/UDP مبتورة قبل إكمال منفذَي المصدر والوجهة (4 بايت).
+    /// ترويسة L4 مبتورة دون الحد الأدنى المعياري (`TCP_MIN_HLEN = 20`، `UDP_MIN_HLEN = 8`، `ICMP_MIN_HLEN = 4`).
     TruncatedL4,
 }
 
@@ -238,16 +244,25 @@ fn parse_ipv4(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         .ok_or(ParseError::TruncatedIpv4)?;
     let ip_pkt = pkt.get(offset..ip_end).ok_or(ParseError::TruncatedIpv4)?;
 
-    // رفض شظايا IPv4 غير الأولية (`frag_offset != 0`) بسياسة Fail-Closed لأنها لا تحمل ترويسة L4.
-    if (u16::from_be_bytes([hdr[6], hdr[7]]) & 0x1FFF) != 0 {
+    // رفض شظايا IPv4 غير الأولية (`frag_offset != 0`) والشظايا الأولية (`MF = 1`, `frag_offset == 0`)
+    // التي لا يكون طول حمولتها مضاعفًا موجبًا لـ 8 بايت (RFC 791) بسياسة Fail-Closed.
+    let flags_frag = u16::from_be_bytes([hdr[6], hdr[7]]);
+    if (flags_frag & 0x1FFF) != 0 {
         return Err(ParseError::FragmentedIpv4);
+    }
+    if (flags_frag & 0x2000) != 0 {
+        let frag_payload_len = ip_pkt.len().saturating_sub(ipv4_hlen);
+        if frag_payload_len == 0 || !frag_payload_len.is_multiple_of(8) {
+            return Err(ParseError::FragmentedIpv4);
+        }
     }
 
     let proto = hdr[9];
     let src = [hdr[12], hdr[13], hdr[14], hdr[15]];
     let dst = [hdr[16], hdr[17], hdr[18], hdr[19]];
     let l4_ports = match proto {
-        IPPROTO_TCP | IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, ipv4_hlen)?),
+        IPPROTO_TCP => Some(parse_l4_ports(ip_pkt, ipv4_hlen, TCP_MIN_HLEN)?),
+        IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, ipv4_hlen, UDP_MIN_HLEN)?),
         IPPROTO_ICMP => {
             ensure_min_l4_len(ip_pkt, ipv4_hlen, ICMP_MIN_HLEN)?;
             None
@@ -316,11 +331,16 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                     .get(cursor..next_cursor)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
                 if next_header == IPPROTO_ROUTING {
-                    // RFC 5095: رفض ترويسة التوجيه المهملة RH0 (`routing_type == 0`) عند `segments_left > 0`.
+                    // RFC 5095 وRFC 8200 §4.4: رفض ترويسة RH0 وأي نوع توجيه غير معروف عند `segments_left > 0`؛
+                    // لا تُمرَّر ترويسة التوجيه إلا عندما يكون `segments_left == 0`.
                     let routing_type = ext[2];
                     let segments_left = ext[3];
-                    if routing_type == 0 && segments_left > 0 {
-                        return Err(ParseError::DeprecatedIpv6Routing);
+                    if segments_left > 0 {
+                        return Err(if routing_type == 0 {
+                            ParseError::DeprecatedIpv6Routing
+                        } else {
+                            ParseError::UnsupportedIpv6Routing
+                        });
                     }
                 }
                 next_header = prefix[0];
@@ -334,8 +354,16 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
                     .get(cursor..next_cursor)
                     .ok_or(ParseError::TruncatedIpv6Ext)?;
                 // في ترويسة شظية IPv6 (RFC 8200 §4.5): أعلى 13 بتّ من البايتين [2..4] هي frag_offset
-                if (u16::from_be_bytes([frag[2], frag[3]]) & 0xFFF8) != 0 {
+                // والبتّ الأدنى (0x0001) هو علم M (More Fragments).
+                let frag_off_flags = u16::from_be_bytes([frag[2], frag[3]]);
+                if (frag_off_flags & 0xFFF8) != 0 {
                     return Err(ParseError::FragmentedIpv6);
+                }
+                if (frag_off_flags & 0x0001) != 0 {
+                    let frag_payload_len = ip_pkt.len().saturating_sub(next_cursor);
+                    if frag_payload_len == 0 || !frag_payload_len.is_multiple_of(8) {
+                        return Err(ParseError::FragmentedIpv6);
+                    }
                 }
                 next_header = frag[0];
                 cursor = next_cursor;
@@ -355,7 +383,8 @@ fn parse_ipv6(pkt: &[u8], offset: usize, vlan_depth: u8) -> Result<ParsedPacket,
         IPPROTO_ESP | IPPROTO_AH => {
             return Err(ParseError::OpaqueIpv6Ext);
         }
-        IPPROTO_TCP | IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, cursor)?),
+        IPPROTO_TCP => Some(parse_l4_ports(ip_pkt, cursor, TCP_MIN_HLEN)?),
+        IPPROTO_UDP => Some(parse_l4_ports(ip_pkt, cursor, UDP_MIN_HLEN)?),
         IPPROTO_ICMPV6 => {
             ensure_min_l4_len(ip_pkt, cursor, ICMP_MIN_HLEN)?;
             None
@@ -384,7 +413,12 @@ fn ensure_min_l4_len(ip_pkt: &[u8], l4_offset: usize, min_len: usize) -> Result<
     Ok(())
 }
 
-fn parse_l4_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseError> {
+fn parse_l4_ports(
+    ip_pkt: &[u8],
+    l4_offset: usize,
+    min_len: usize,
+) -> Result<(u16, u16), ParseError> {
+    ensure_min_l4_len(ip_pkt, l4_offset, min_len)?;
     let l4_end = l4_offset
         .checked_add(L4_PORTS_LEN)
         .ok_or(ParseError::TruncatedL4)?;
@@ -401,12 +435,15 @@ fn parse_l4_ports(ip_pkt: &[u8], l4_offset: usize) -> Result<(u16, u16), ParseEr
 /// - يُسقط أي إطار مبتور أو مشوّه أو يتجاوز وسمَي VLAN (`XdpAction::Drop`).
 /// - يتحقّق من طول IPv4 المعلن (`total_length >= IHL * 4` و`offset + total_length <= pkt.len()`)
 ///   وطول حمولة IPv6 (`offset + IPV6_HLEN + payload_length <= pkt.len()`) ويقيّد تحليل L4 بالحدود المعلنة فقط.
+/// - يفرض الحدود الدنيا لترويسات L4 (`TCP_MIN_HLEN = 20`، `UDP_MIN_HLEN = 8`، `ICMP_MIN_HLEN = 4`)
+///   ويُسقِط الشظايا الأولية (`MF = 1` / `M = 1` عند `frag_offset == 0`) إذا لم يكن طول حمولتها مضاعفًا موجبًا لـ 8 بايت.
 /// - يُسقِط Fail-Closed حزم IPv4 المعتمة بترويسات IPsec (`IPPROTO_ESP = 50` أو `IPPROTO_AH = 51`)
 ///   والأنفاق (`4` IP-in-IP، `41` IPv6-in-IPv4، `47` GRE) وأي بروتوكول غير مدرج بالقائمة البيضاء.
 /// - يتتبّع ترويسات امتداد IPv6 (`Hop-by-Hop` في التكرار `0` فقط وفق RFC 8200 §4.1، و`Routing` مع رفض RH0
-///   حيث `routing_type == 0 && segments_left > 0` وفق RFC 5095، و`Destination Options`، والشظية الأولية `Fragment`)
-///   بحلقة محدودة السقف (`MAX_IPV6_EXT_HEADERS = 4`)، ويُسقِط Fail-Closed الشظايا غير الأولية (`frag_offset != 0`)
-///   وترويسات `ESP` (`50`) و`AH` (`51`) وامتدادات RFC 7045 غير المعروفة (`135`/`139`/`140`) والأنفاق (`4`/`41`/`47`).
+///   وأي نوع توجيه غير معروف عند `segments_left > 0` وفق RFC 5095 وRFC 8200 §4.4، و`Destination Options`،
+///   والشظية الأولية `Fragment`) بحلقة محدودة السقف (`MAX_IPV6_EXT_HEADERS = 4`)، ويُسقِط Fail-Closed
+///   الشظايا غير الأولية (`frag_offset != 0`) وترويسات `ESP` (`50`) و`AH` (`51`) وامتدادات RFC 7045 غير المعروفة
+///   (`135`/`139`/`140`) والأنفاق (`4`/`41`/`47`).
 /// - يمرّر خارج IPv4/IPv6 بروتوكول `ETH_P_ARP` (`0x0806`) فقط بشرط اكتمال `ARP_MIN_HLEN = 28` بايت (RFC 826)،
 ///   ويمرّر `IPPROTO_ICMP` (`1`) فوق IPv4 و`IPPROTO_ICMPV6` (`58`) فوق IPv6 بشرط اكتمال `ICMP_MIN_HLEN = 4` بايت،
 ///   ويُسقِط أي `EtherType` غير معروف (`MPLS = 0x8847`، `PPPoE = 0x8864`) بسياسة Fail-Closed.
