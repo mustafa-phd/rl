@@ -52,9 +52,9 @@ cargo test --manifest-path examples/Cargo.toml -p level-11-security
 
 - الحزمة: [`../exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) وتضم **22 اختبارًا فاشلًا عمدًا** (15 وحدة و7 تكامل) بصفر تبعيات خارجية من `crates.io` وقت التشغيل (تفوّض التصفير المتطاير إلى الحزمة المحلية `stack-buf-primitives`، مع `ex-guard-kit` و `rl-test-utils` في `[dev-dependencies]`) وتحت `#![forbid(unsafe_code)]`:
   - **11 تمرينًا أساسيًا** في [`src/lib.rs`](../exercises/ex-11-hardening/src/lib.rs) (`rotl32`، `classify_rust_symbol`، `parse_vtable_header`، `verify_pinned_fingerprint`، `array_index_mask_nospec`، `spectre_safe_get`، `SecretBuf`، `CgroupV2::try_admit`، `IsolationPolicy`، `Artifact::verify`، و `parse_traceparent`/`child_traceparent`).
-  - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها `drills_compile_and_pass` عبر `rustc --edition 2024 -D warnings`).
+  - **5 تدريبات تشخيص أخطاء المترجم** في [`exercises/ex-11-hardening/drills/`](../exercises/ex-11-hardening/drills/) (يختبرها اختبار التكامل `drills_compile_and_pass` في [`exercises/ex-11-hardening/tests/drills.rs`](../exercises/ex-11-hardening/tests/drills.rs) عبر `rustc --edition 2024 -D warnings`).
   - **4 اختبارات لمشروع المرحلة غير المحلول** في [`exercises/ex-11-hardening/src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs) (`HardenedReleaseGate`).
-  - **7 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) تفرض ثوابت الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` وتصفير الذاكرة أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
+  - **6 اختبارات تكامل بنيوية وفك مكدس** في [`exercises/ex-11-hardening/tests/hardening_structural.rs`](../exercises/ex-11-hardening/tests/hardening_structural.rs) (تُكمّلها `drills_compile_and_pass` بإجمالي 7 تكامل) تفرض الزمن الثابت والقناع الخالي من الفروع وتفويض `SecretBuf::drop` إلى `stack_buf_primitives::volatile_zeroize` والتصفير أثناء `panic unwind`، وتدقّق `lookup_policy_flag` و `dispatch_with_secret` في `src/milestone.rs`.
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-11-hardening
