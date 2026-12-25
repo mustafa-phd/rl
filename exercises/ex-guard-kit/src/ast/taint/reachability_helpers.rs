@@ -47,13 +47,13 @@ pub(super) enum LocalFnScope<'a> {
 }
 
 impl<'a> LocalFnScope<'a> {
-    fn find(&self, name: &str) -> Option<(&'a Signature, &'a Block)> {
+    fn find(&self, name: &syn::Ident) -> Option<(&'a Signature, &'a Block)> {
         match self {
             Self::Empty => None,
             Self::Frame { parent, fns } => fns
                 .iter()
                 .rev()
-                .find(|(sig, _)| sig.ident == name)
+                .find(|(sig, _)| sig.ident == *name)
                 .copied()
                 .or_else(|| parent.find(name)),
         }
@@ -71,7 +71,7 @@ pub(super) fn collect_block_local_fns(block: &Block) -> Vec<(&Signature, &Block)
         .collect()
 }
 
-fn resolve_helper_callee_name(ec: &ExprCall) -> Option<String> {
+fn resolve_helper_callee_name(ec: &ExprCall) -> Option<&syn::Ident> {
     let Expr::Path(ep) = unwrap_transparent_expr(&ec.func) else {
         return None;
     };
@@ -79,11 +79,11 @@ fn resolve_helper_callee_name(ec: &ExprCall) -> Option<String> {
         return None;
     }
     if let Some(ident) = ep.path.get_ident() {
-        return Some(ident.to_string());
+        return Some(ident);
     }
     let first = ep.path.segments.first()?;
     if first.ident == "self" || first.ident == "crate" || first.ident == "super" {
-        return ep.path.segments.last().map(|seg| seg.ident.to_string());
+        return ep.path.segments.last().map(|seg| &seg.ident);
     }
     None
 }
@@ -364,17 +364,18 @@ pub(super) fn call_invokes_closure_arg(
     if ctx.helper_depth >= MAX_HELPER_DEPTH {
         return false;
     }
-    let Some(callee_name) = resolve_helper_callee_name(ec) else {
+    let Some(callee_ident) = resolve_helper_callee_name(ec) else {
         return false;
     };
 
-    if let Some((sig, block)) = local_fns.find(&callee_name) {
+    if let Some((sig, block)) = local_fns.find(callee_ident) {
         return helper_body_invokes_param_at(sig, block, arg_idx, ctx);
     }
 
     let Some(parsed) = ctx.file_source else {
         return false;
     };
+    let callee_name = callee_ident.to_string();
     let candidates = collect_alias_candidates(&callee_name, parsed.use_aliases());
     let mut matched_bodies = Vec::new();
     for candidate in candidates {

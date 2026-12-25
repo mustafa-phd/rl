@@ -794,7 +794,7 @@ fn struct_raw_secret_info(node: &ItemStruct, is_verifier_impl: bool) -> GuardedS
     let name = node.ident.to_string();
     let looks_secret = SECRET_STRUCT_KEYWORDS
         .iter()
-        .any(|kw| name.to_ascii_lowercase().contains(kw))
+        .any(|kw| crate::security_audit::contains_ascii_case_insensitive(&name, kw))
         && !NON_SECRET_STRUCT_SUFFIXES.iter().any(|s| name.ends_with(s));
     let field_key = |i: usize, f: &syn::Field| {
         f.ident
@@ -806,7 +806,10 @@ fn struct_raw_secret_info(node: &ItemStruct, is_verifier_impl: bool) -> GuardedS
     let mut info = GuardedStructInfo::default();
     for (idx, field) in node.fields.iter().enumerate().filter(|(_, f)| is_plain(f)) {
         let check = field.ident.as_ref().map_or(looks_secret, |id| {
-            RAW_SECRET_FIELD_NAMES.contains(&id.to_string().to_ascii_lowercase().as_str())
+            let id_str = id.to_string();
+            RAW_SECRET_FIELD_NAMES
+                .iter()
+                .any(|kw| id_str.eq_ignore_ascii_case(kw))
         });
         let mut fk = RawSecretKind::default();
         if check {

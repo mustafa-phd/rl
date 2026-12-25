@@ -1,6 +1,7 @@
 //! المحلّل الرئيسي (`ParsedSource`) وكتلة التحليل المستقلة (`ParsedBlock`)
 //! واستعلامات الدوال والسمات والـ `use` والماكرو والاستدعاءات وStrict Provenance.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -55,7 +56,7 @@ struct SourceCacheEntry {
 #[derive(Default)]
 struct BoundedSourceCache {
     order: VecDeque<SourceCacheKey>,
-    entries: HashMap<SourceCacheKey, Vec<SourceCacheEntry>>,
+    entries: HashMap<SourceCacheKey, VecDeque<SourceCacheEntry>>,
     len: usize,
 }
 
@@ -77,19 +78,22 @@ impl BoundedSourceCache {
                 break;
             };
             if let Some(bucket) = self.entries.get_mut(&oldest_key) {
-                if bucket.len() <= 1 {
-                    self.entries.remove(&oldest_key);
-                } else {
-                    bucket.remove(0);
+                if bucket.pop_front().is_some() {
+                    self.len -= 1;
                 }
-                self.len -= 1;
+                if bucket.is_empty() {
+                    self.entries.remove(&oldest_key);
+                }
             }
         }
         self.order.push_back(key);
-        self.entries.entry(key).or_default().push(SourceCacheEntry {
-            raw_src: Rc::from(raw_src),
-            parsed,
-        });
+        self.entries
+            .entry(key)
+            .or_default()
+            .push_back(SourceCacheEntry {
+                raw_src: Rc::from(raw_src),
+                parsed,
+            });
         self.len += 1;
     }
 
@@ -130,7 +134,7 @@ pub struct ParsedSource {
 /// دون استنساخ شجرة `syn::File`.
 pub struct FilteredAstView<'a> {
     file: &'a File,
-    use_aliases: HashMap<String, Vec<String>>,
+    use_aliases: Cow<'a, HashMap<String, Vec<String>>>,
 }
 
 impl<'a> FilteredAstView<'a> {
@@ -139,7 +143,7 @@ impl<'a> FilteredAstView<'a> {
     pub fn from_normalized(parsed: &'a ParsedSource) -> Self {
         Self {
             file: parsed.file(),
-            use_aliases: parsed.use_aliases().clone(),
+            use_aliases: Cow::Borrowed(parsed.use_aliases()),
         }
     }
 
@@ -299,7 +303,7 @@ impl ParsedSource {
         let use_aliases = collect_prod_use_aliases(&self.inner.file);
         Ok(FilteredAstView {
             file: &self.inner.file,
-            use_aliases,
+            use_aliases: Cow::Owned(use_aliases),
         })
     }
 
@@ -362,21 +366,34 @@ impl ParsedSource {
         self.fn_bodies(name).into_iter().next()
     }
 
+    fn select_unique_body<'a>(
+        bodies: Vec<FnBody<'a>>,
+        kind_nom: &str,
+        kind_for: &str,
+        symbol: &str,
+        file_label: &str,
+    ) -> Result<FnBody<'a>, String> {
+        match bodies.as_slice() {
+            [] => Err(format!(
+                "تعذّر استخراج جسم {kind_nom} `{symbol}` من `{file_label}`."
+            )),
+            [only] => Ok(*only),
+            _ => Err(format!(
+                "انتهاك بنية `{file_label}`: وُجدت {} تعريفات إنتاجية {kind_for} `{symbol}`؛ يُمنع إضافة تعريفات وهمية مكرّرة للتحايل على فحص البنية.",
+                bodies.len()
+            )),
+        }
+    }
+
     /// يستخرج تعريفًا إنتاجيًا وحيدًا للدالة `fn <name>` ويرفض التعريفات الوهمية المكرّرة.
     pub fn unique_fn_body(&self, file_label: &str, fn_name: &str) -> Result<FnBody<'_>, String> {
-        let bodies = self.fn_bodies(fn_name);
-        if bodies.is_empty() {
-            return Err(format!(
-                "تعذّر استخراج جسم الدالة `{fn_name}` من `{file_label}`."
-            ));
-        }
-        if bodies.len() > 1 {
-            return Err(format!(
-                "انتهاك بنية `{file_label}`: وُجدت {} تعريفات إنتاجية للدالة `{fn_name}`؛ يُمنع إضافة تعريفات وهمية مكرّرة للتحايل على فحص البنية.",
-                bodies.len()
-            ));
-        }
-        Ok(bodies[0])
+        Self::select_unique_body(
+            self.fn_bodies(fn_name),
+            "الدالة",
+            "للدالة",
+            fn_name,
+            file_label,
+        )
     }
 
     /// يستخرج جميع تعريفات أسلوب محدّد داخل جميع كتل `impl <type_name>` الذاتية.
@@ -413,19 +430,14 @@ impl ParsedSource {
         type_name: &str,
         method_name: &str,
     ) -> Result<FnBody<'_>, String> {
-        let bodies = self.method_bodies(type_name, method_name);
-        if bodies.is_empty() {
-            return Err(format!(
-                "تعذّر استخراج جسم الأسلوب `{type_name}::{method_name}` من `{file_label}`."
-            ));
-        }
-        if bodies.len() > 1 {
-            return Err(format!(
-                "انتهاك بنية `{file_label}`: وُجدت {} تعريفات إنتاجية للأسلوب `{type_name}::{method_name}`؛ يُمنع إضافة تعريفات وهمية مكرّرة للتحايل على فحص البنية.",
-                bodies.len()
-            ));
-        }
-        Ok(bodies[0])
+        let symbol = format!("{type_name}::{method_name}");
+        Self::select_unique_body(
+            self.method_bodies(type_name, method_name),
+            "الأسلوب",
+            "للأسلوب",
+            &symbol,
+            file_label,
+        )
     }
 
     /// يتحقق عبر المحلّل الموحّد من وجود أي مقارنة قصيرة الدائرة داخل `body` أو داخل الدوال
@@ -631,21 +643,17 @@ impl ParsedSource {
         let mut found: Option<&'static str> = None;
         let _ = any_in_file(self.file(), |ev| match ev {
             AstEvent::Macro(mac) => {
-                if let Some(last) = mac.path.segments.last() {
-                    if last.ident == "include" {
-                        found = Some("include!");
-                        return true;
-                    }
-                    if last.ident == "include_str" {
-                        found = Some("include_str!");
-                        return true;
-                    }
-                    if last.ident == "include_bytes" {
-                        found = Some("include_bytes!");
-                        return true;
-                    }
-                }
-                false
+                const FORBIDDEN: &[(&str, &str)] = &[
+                    ("include", "include!"),
+                    ("include_str", "include_str!"),
+                    ("include_bytes", "include_bytes!"),
+                ];
+                found = mac.path.segments.last().and_then(|last| {
+                    FORBIDDEN
+                        .iter()
+                        .find_map(|&(id, label)| (last.ident == id).then_some(label))
+                });
+                found.is_some()
             }
             AstEvent::Attribute(attr) => {
                 let has_path = any_effective_meta_with_polarity(

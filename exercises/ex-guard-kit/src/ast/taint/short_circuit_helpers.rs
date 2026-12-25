@@ -15,33 +15,18 @@ use super::expr_taint::{
 use super::short_circuit::TaintAnalyzer;
 use super::walker::{ScopedExprPolicy, WalkEnv, walk_expr, walk_macro_tokens_scoped, walk_stmt};
 
-fn push_closure_bindings<'ast>(
-    target: &mut Vec<(String, Vec<&'ast syn::ExprClosure>)>,
-    names: Vec<String>,
-    extracted: Vec<&'ast syn::ExprClosure>,
-) {
-    let mut iter = names.into_iter().peekable();
-    while let Some(name) = iter.next() {
-        if iter.peek().is_none() {
-            target.push((name, extracted));
-            break;
-        }
-        target.push((name, extracted.clone()));
-    }
-}
-
 pub(super) fn walk_block_with_closures(
     analyzer: &mut TaintAnalyzer<'_>,
     env: &mut WalkEnv<'_>,
     block: &Block,
 ) -> bool {
-    let mut local_closures: Vec<(String, Vec<&syn::ExprClosure>)> = Vec::new();
+    let mut local_closures: Vec<(Vec<String>, Vec<&syn::ExprClosure>)> = Vec::new();
     for stmt in &block.stmts {
         if walk_stmt(analyzer, env, stmt) {
             return true;
         }
         if !local_closures.is_empty()
-            && stmt_invokes_local_closure_with_taint(analyzer, env, stmt, &local_closures)
+            && stmt_invokes_local_closure_with_taint(analyzer, env, stmt, &mut local_closures)
         {
             return true;
         }
@@ -53,7 +38,9 @@ pub(super) fn walk_block_with_closures(
                 }
                 let mut bound_names = Vec::new();
                 collect_pat_idents(&local.pat, &mut bound_names);
-                push_closure_bindings(&mut local_closures, bound_names, extracted);
+                if !bound_names.is_empty() {
+                    local_closures.push((bound_names, extracted));
+                }
             }
             Stmt::Expr(expr, _) => {
                 if let Expr::Assign(assign) = unwrap_transparent_expr(expr) {
@@ -61,7 +48,9 @@ pub(super) fn walk_block_with_closures(
                     collect_expr_closures(&assign.right, &local_closures, &mut extracted);
                     let mut lhs_names = Vec::new();
                     collect_assign_lhs_idents(&assign.left, &mut lhs_names);
-                    push_closure_bindings(&mut local_closures, lhs_names, extracted);
+                    if !lhs_names.is_empty() {
+                        local_closures.push((lhs_names, extracted));
+                    }
                 }
             }
             _ => {}
@@ -70,16 +59,16 @@ pub(super) fn walk_block_with_closures(
     false
 }
 
-fn stmt_invokes_local_closure_with_taint(
+fn stmt_invokes_local_closure_with_taint<'ast>(
     analyzer: &mut TaintAnalyzer<'_>,
     env: &mut WalkEnv<'_>,
-    stmt: &Stmt,
-    local_closures: &[(String, Vec<&syn::ExprClosure>)],
+    stmt: &'ast Stmt,
+    local_closures: &mut Vec<(Vec<String>, Vec<&'ast syn::ExprClosure>)>,
 ) -> bool {
     struct ClosureCallScanner<'a, 'b, 'c, 'ast> {
         analyzer: &'a mut TaintAnalyzer<'b>,
         env: &'a mut WalkEnv<'c>,
-        closures: Vec<(String, Vec<&'ast syn::ExprClosure>)>,
+        closures: &'a mut Vec<(Vec<String>, Vec<&'ast syn::ExprClosure>)>,
         hit: bool,
     }
 
@@ -103,11 +92,13 @@ fn stmt_invokes_local_closure_with_taint(
             }
             let mut extracted = Vec::new();
             if let Some(init) = &node.init {
-                collect_expr_closures(&init.expr, &self.closures, &mut extracted);
+                collect_expr_closures(&init.expr, self.closures, &mut extracted);
             }
             let mut bound_names = Vec::new();
             collect_pat_idents(&node.pat, &mut bound_names);
-            push_closure_bindings(&mut self.closures, bound_names, extracted);
+            if !bound_names.is_empty() {
+                self.closures.push((bound_names, extracted));
+            }
         }
 
         fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
@@ -119,10 +110,12 @@ fn stmt_invokes_local_closure_with_taint(
                 return;
             }
             let mut extracted = Vec::new();
-            collect_expr_closures(&node.right, &self.closures, &mut extracted);
+            collect_expr_closures(&node.right, self.closures, &mut extracted);
             let mut lhs_names = Vec::new();
             collect_assign_lhs_idents(&node.left, &mut lhs_names);
-            push_closure_bindings(&mut self.closures, lhs_names, extracted);
+            if !lhs_names.is_empty() {
+                self.closures.push((lhs_names, extracted));
+            }
         }
 
         fn visit_expr_call(&mut self, ec: &'ast ExprCall) {
@@ -130,7 +123,7 @@ fn stmt_invokes_local_closure_with_taint(
                 return;
             }
             let mut candidate_closures = Vec::new();
-            collect_expr_closures(&ec.func, &self.closures, &mut candidate_closures);
+            collect_expr_closures(&ec.func, self.closures, &mut candidate_closures);
             if !candidate_closures.is_empty() {
                 let arg_kinds: Vec<Option<TaintKind>> = ec
                     .args
@@ -171,10 +164,11 @@ fn stmt_invokes_local_closure_with_taint(
         }
     }
 
+    let checkpoint = local_closures.len();
     let mut scanner = ClosureCallScanner {
         analyzer,
         env,
-        closures: local_closures.to_vec(),
+        closures: local_closures,
         hit: false,
     };
     match stmt {
@@ -191,7 +185,9 @@ fn stmt_invokes_local_closure_with_taint(
         Stmt::Expr(expr, _) => scanner.visit_expr(expr),
         _ => {}
     }
-    scanner.hit
+    let hit = scanner.hit;
+    scanner.closures.truncate(checkpoint);
+    hit
 }
 
 fn check_nested_fn_block(

@@ -64,16 +64,32 @@ const ISSUER_METHOD_EXACT_OR_PREFIX: &[&str] = &[
     "seal",
 ];
 
+fn matches_ident_or_prefix(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+}
+
+pub(crate) fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 fn is_token_issuer_fn_name(name: &str) -> bool {
     if let Some(rest) = name.strip_prefix("sign_") {
         return SIGN_ISSUER_TARGETS
             .iter()
-            .any(|t| rest == *t || rest.starts_with(&format!("{t}_")));
+            .any(|t| matches_ident_or_prefix(rest, t));
     }
     if let Some(rest) = name.strip_prefix("seal_") {
         return SEAL_ISSUER_TARGETS
             .iter()
-            .any(|t| rest == *t || rest.starts_with(&format!("{t}_")));
+            .any(|t| matches_ident_or_prefix(rest, t));
     }
     if let Some(rest) = ISSUE_VERB_PREFIXES
         .iter()
@@ -85,16 +101,15 @@ fn is_token_issuer_fn_name(name: &str) -> bool {
 }
 
 fn is_token_issuer_impl_type(type_name: &str) -> bool {
-    let lower = type_name.to_ascii_lowercase();
     ISSUER_IMPL_TYPE_KEYWORDS
         .iter()
-        .any(|kw| lower.contains(kw))
+        .any(|kw| contains_ascii_case_insensitive(type_name, kw))
 }
 
 fn is_token_issuer_method_name(name: &str) -> bool {
     ISSUER_METHOD_EXACT_OR_PREFIX
         .iter()
-        .any(|p| name == *p || name.starts_with(&format!("{p}_")))
+        .any(|p| matches_ident_or_prefix(name, p))
 }
 
 #[derive(Default)]
@@ -110,17 +125,12 @@ impl<'a> TypeAliasScope<'a> {
             .find_map(|frame| frame.get_key_value(name).map(|(k, &v)| (k.as_str(), v)))
     }
 
-    fn push_items(&mut self, items: &'a [Item]) -> bool {
+    fn push_type_items(&mut self, items: impl Iterator<Item = &'a syn::ItemType>) -> bool {
         let mut frame: Option<HashMap<String, &'a Type>> = None;
-        for item in items {
-            if item_has_cfg_test(item) {
-                continue;
-            }
-            if let Item::Type(ty_item) = item {
-                frame
-                    .get_or_insert_with(HashMap::new)
-                    .insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
-            }
+        for ty_item in items {
+            frame
+                .get_or_insert_with(HashMap::new)
+                .insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
         }
         if let Some(f) = frame {
             self.frames.push(f);
@@ -130,21 +140,18 @@ impl<'a> TypeAliasScope<'a> {
         }
     }
 
+    fn push_items(&mut self, items: &'a [Item]) -> bool {
+        self.push_type_items(items.iter().filter_map(|item| match item {
+            Item::Type(ty_item) if !item_has_cfg_test(item) => Some(ty_item),
+            _ => None,
+        }))
+    }
+
     fn push_block_stmts(&mut self, stmts: &'a [Stmt]) -> bool {
-        let mut frame: Option<HashMap<String, &'a Type>> = None;
-        for stmt in stmts {
-            if let Stmt::Item(Item::Type(ty_item)) = stmt {
-                frame
-                    .get_or_insert_with(HashMap::new)
-                    .insert(ty_item.ident.to_string(), ty_item.ty.as_ref());
-            }
-        }
-        if let Some(f) = frame {
-            self.frames.push(f);
-            true
-        } else {
-            false
-        }
+        self.push_type_items(stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Item(Item::Type(ty_item)) => Some(ty_item),
+            _ => None,
+        }))
     }
 
     fn pop_if(&mut self, pushed: bool) {
@@ -459,7 +466,8 @@ fn scan_invariant_zeroize_in_items(
                     }
                 }
             }
-            Item::Struct(ItemStruct { attrs, ident, .. }) => {
+            Item::Struct(ItemStruct { attrs, ident, .. })
+            | Item::Enum(syn::ItemEnum { attrs, ident, .. }) => {
                 let type_name = ident.to_string();
                 if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
                     && attrs_may_have_derive_with_aliases(attrs, "Zeroize", aliases)
@@ -471,23 +479,6 @@ fn scan_invariant_zeroize_in_items(
                         audit: "security",
                         kind: "invariant_zeroize_derive",
                         line: ident.span().start().line,
-                        item_name: type_name,
-                        detail,
-                    });
-                }
-            }
-            Item::Enum(en) => {
-                let type_name = en.ident.to_string();
-                if PROTECTED_INVARIANT_SECRET_TYPES.contains(&type_name.as_str())
-                    && attrs_may_have_derive_with_aliases(&en.attrs, "Zeroize", aliases)
-                {
-                    let detail = format!(
-                        "invariant-zeroize-guard lint: protected invariant-bearing type `{type_name}` must not derive `Zeroize` (live-mutation zeroing breaks construction invariants); use `Drop` and `ZeroizeOnDrop` instead"
-                    );
-                    findings.push(SecurityAuditFinding {
-                        audit: "security",
-                        kind: "invariant_zeroize_derive",
-                        line: en.ident.span().start().line,
                         item_name: type_name,
                         detail,
                     });

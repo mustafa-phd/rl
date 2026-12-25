@@ -500,7 +500,7 @@ pub(super) fn apply_assign_lhs_taint(
 
 pub(super) fn collect_expr_closures<'ast>(
     expr: &'ast Expr,
-    local_closures: &[(String, Vec<&'ast syn::ExprClosure>)],
+    local_closures: &[(Vec<String>, Vec<&'ast syn::ExprClosure>)],
     out: &mut Vec<&'ast syn::ExprClosure>,
 ) {
     let unwrapped = unwrap_expr_and_single_tail_block(expr);
@@ -509,11 +509,12 @@ pub(super) fn collect_expr_closures<'ast>(
         Expr::Path(ep) => {
             if ep.qself.is_none()
                 && let Some(id) = ep.path.get_ident()
+                && let Some((_, list)) = local_closures
+                    .iter()
+                    .rev()
+                    .find(|(names, _)| names.iter().any(|n| id == n))
             {
-                let name = id.to_string();
-                if let Some((_, list)) = local_closures.iter().rev().find(|(n, _)| *n == name) {
-                    out.extend(list.iter().copied());
-                }
+                out.extend(list.iter().copied());
             }
         }
         Expr::Tuple(et) => {
