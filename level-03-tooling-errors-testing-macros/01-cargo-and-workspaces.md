@@ -32,6 +32,8 @@ println!("{tok}");
 
 ### تهيئة مساحة عمل حديثة (`Cargo.toml` الجذر + وراثة التبعيات + Profiles)
 
+تجمع مساحة العمل الافتراضية (**Virtual Workspace**) إعدادات الإصدار والتبعيات المشتركة وملفات البناء في ملف جذري واحد، فتضمن أن جميع الحزم الأعضاء تستخدم نفس الإصدار من المترجم والتبعيات دون تكرار أو تضارب. يوضّح ملف `Cargo.toml` الجذري التالي هذا التنظيم مع إعدادات `profile.release` الإنتاجية:
+
 ```toml
 # الجذر: Cargo.toml (Virtual Workspace)
 [workspace]
@@ -81,6 +83,8 @@ serde = { workspace = true, optional = true }
 > **مختبر بداية عملي (`Starter Lab`):** طبّق تغليف الرؤية (`tenant_registry`: `register_tenant` و`TenantId`) وحلّ الميزات الإضافية (`resolve_additive_features`) والميزة الاختيارية `audit-tags` (`format_audit_tag`) في [`ex-03-errors-and-macros`](../exercises/ex-03-errors-and-macros/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-03-errors-and-macros` ثم `--all-features`.
 
 ### خطأ قريب (Near-Miss)
+
+إتاحة دالة عامة `pub fn` تُرجع نوعًا خاصًا غير موسوم بـ `pub` تترك المستدعي الخارجي أمام قيمة لا يستطيع تسمية نوعها أو التعامل معها، ولذلك يرصدها تحذير `private_interfaces` (الذي يُحوَّل إلى خطأ صلب عند تفعيل `#![deny(private_interfaces)]`). تأمّل هذا التسريب:
 
 <!-- verify: uncoded-compile-fail -->
 ```rust

@@ -110,6 +110,8 @@ println!("sum={}", total.load(Ordering::Acquire));
 
 ### خطأ قريب (Near-Miss): مشاركة نوع `!Sync` (`Cell<u64>`) عبر مرجع مشترك (`E0277`)
 
+ليست كل الأنواع القابلة للنقل (`Send`) صالحةً للمشاركة عبر مرجع مشترك `&T` بين عدة خيوط؛ فـ `Cell<u64>` يتيح تعديلًا داخليًا غير ذرّي يجعله `!Sync`. لاحظ كيف يرفض المترجم تمرير مرجع مشترك إليه إلى دالة تشترط `T: Sync`:
+
 ```rust
 use std::cell::Cell;
 
@@ -153,6 +155,8 @@ require_sync(&shared);
 
 ### تتبّع عملي لمشكلة ABA في مكدس Treiber (`Treiber Stack`)
 
+لفهم كيف ينخدع `CAS` حين يُعاد استخدام نفس عنوان الذاكرة بعد تحريره، تتبّع خطوات التداخل بين خيطين على مكدس خالٍ من الأقفال في المخطط التالي ثم تفصيلها خطوةً بخطوة أدناه:
+
 ```text
 الحالة الأولية:    head ──► [A] ──► [B] ──► [C]
   1) الخيط 1 يقرأ head=A و A.next=B، ثم يتوقف (Preempted) قبل CAS(head, A, B).
@@ -177,21 +181,33 @@ require_sync(&shared);
 - **عدد زوجي (`seq & 1 == 0`):** اللقطة مستقرة ومتسقة.
 - **عدد فردي (`seq & 1 != 0`):** كاتب يعدّل البيانات الآن؛ انتظر حتى يعود العدّاد زوجيًا.
 
-يقرأ القارئ `s1` (ويتحقق أنه زوجي)، ثم يقرأ الحقول **دون أي كتابة في الكاش**، ثم يقرأ `seq` مجددًا: إن بقي مساويًا لـ `s1` فاللقطة سليمة؛ وإلا يعيد المحاولة. وفي Rust الآمن، يجب أن تكون الحقول نفسها ذرّية (`AtomicU64`) لأن القراءة المتفائلة قد تتداخل مع كتابة متزامنة — ولو كانت الحقول غير ذرّية لوقع سباق بيانات (`Data Race UB`) حتى لو تجاهلنا النتيجة الممزّقة لاحقًا:
+يقرأ القارئ `s1` (ويتحقق أنه زوجي)، ثم يقرأ الحقول **دون أي كتابة في الكاش**، ثم يقرأ `seq` مجددًا: إن بقي مساويًا لـ `s1` فاللقطة سليمة؛ وإلا يعيد المحاولة. وفي Rust الآمن، يجب أن تكون الحقول نفسها ذرّية (`AtomicU64`) لأن القراءة المتفائلة قد تتداخل مع كتابة متزامنة — ولو كانت الحقول غير ذرّية لوقع سباق بيانات (`Data Race UB`) حتى لو تجاهلنا النتيجة الممزّقة لاحقًا.
+
+نبدأ أولًا ببنية `SeqPoint` وجانب **الكاتب (`write`)**: يحجز الكاتب القفل `writer_lock` لتسلسل الكتّاب، ثم يرفع `seq` بمقدار `1` ليصبح فرديًا، ويضع حاجز `fence(Ordering::Release)` قبل تحديث `x` و `y`، وأخيرًا يرفع `seq` إلى العدد الزوجي التالي بـ `Ordering::Release` لإعلان اكتمال اللقطة:
 
 ```rust
-use std::sync::{Mutex, atomic::{AtomicU64, Ordering, fence}};
-use std::thread;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering, fence},
+};
+
 struct SeqPoint {
     seq: AtomicU64,         // AtomicU64 يمنع التفاف ABA على الأنظمة 32-bit
     writer_lock: Mutex<()>, // يُسلسل الكتّاب في Rust الآمن لمنع إفساد `seq`
     x: AtomicU64,
     y: AtomicU64,
 }
+
 impl SeqPoint {
     const fn new(x: u64, y: u64) -> Self {
-        Self { seq: AtomicU64::new(0), writer_lock: Mutex::new(()), x: AtomicU64::new(x), y: AtomicU64::new(y) }
+        Self {
+            seq: AtomicU64::new(0),
+            writer_lock: Mutex::new(()),
+            x: AtomicU64::new(x),
+            y: AtomicU64::new(y),
+        }
     }
+
     fn write(&self, x: u64, y: u64) {
         let _guard = self.writer_lock.lock().unwrap();
         let s = self.seq.load(Ordering::Relaxed);
@@ -201,6 +217,41 @@ impl SeqPoint {
         self.y.store(y, Ordering::Relaxed);
         self.seq.store(s.wrapping_add(2), Ordering::Release); // ينشر اللقطة الزوجية
     }
+}
+
+let pt = SeqPoint::new(1, 10);
+pt.write(42, 420);
+assert_eq!(pt.seq.load(Ordering::Acquire), 2);
+assert_eq!((pt.x.load(Ordering::Relaxed), pt.y.load(Ordering::Relaxed)), (42, 420));
+```
+
+أما جانب **القارئ المتفائل (`SeqPoint::read`)** فيعمل بحلقة تحقق خالية من أي كتابة في الكاش:
+1. يقرأ `s1 = self.seq.load(Ordering::Acquire)`؛ فإن كان فرديًا (`s1 & 1 != 0`) فثمة كاتب نشط الآن، فيستدعي `std::hint::spin_loop()` ويعيد المحاولة.
+2. يقرأ الحقلين `x` و `y` بـ `Ordering::Relaxed` دون تعديل أي عدّاد مشترك، ثم يضع حاجز `fence(Ordering::Acquire)` لمنع المعالج أو المترجم من تأخير قراءة الحقول لما بعد الفحص الثاني.
+3. يفحص `self.seq.load(Ordering::Relaxed) == s1`؛ فإن تطابقا عاد بلقطة متّسقة تمامًا `(x, y)`، وإلا أعاد الدورة. نتحقق من ذلك تحت التزامن عبر `std::thread::scope`:
+
+```rust
+use std::sync::{Mutex, atomic::{AtomicU64, Ordering, fence}};
+
+#[derive(Default)]
+struct SeqPoint {
+    seq: AtomicU64,
+    writer_lock: Mutex<()>,
+    x: AtomicU64,
+    y: AtomicU64,
+}
+
+impl SeqPoint {
+    fn write(&self, x: u64, y: u64) {
+        let _guard = self.writer_lock.lock().unwrap();
+        let s = self.seq.load(Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.x.store(x, Ordering::Relaxed);
+        self.y.store(y, Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
     fn read(&self) -> (u64, u64) {
         loop {
             let s1 = self.seq.load(Ordering::Acquire);
@@ -210,15 +261,14 @@ impl SeqPoint {
             }
             let (x, y) = (self.x.load(Ordering::Relaxed), self.y.load(Ordering::Relaxed));
             fence(Ordering::Acquire); // يمنع إعادة ترتيب القراءات بعد فحص seq الثاني
-            if self.seq.load(Ordering::Relaxed) == s1 {
-                return (x, y);
-            }
+            if self.seq.load(Ordering::Relaxed) == s1 { return (x, y); }
         }
     }
 }
-let pt = SeqPoint::new(1, 10);
-thread::scope(|s| {
-    s.spawn(|| for i in 2..=50 { pt.write(i, i * 10); });
+
+let pt = SeqPoint::default();
+std::thread::scope(|s| {
+    s.spawn(|| for i in 1..=50 { pt.write(i, i * 10); });
     let (x, y) = pt.read();
     assert_eq!(y, x * 10);
 });
