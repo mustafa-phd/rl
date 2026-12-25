@@ -2,7 +2,7 @@
 
 أمان رموز المصادقة لا يتحقّق بمجرّد توقيع حزمة `JSON`؛ بل يرتكز على **صيغة النقل (`Wire Format`) الصارمة وتثبيت الخوارزمية خارج الترويسة**، و**التأطير المسبوق بالطول (`PAE` — Pre-Authentication Encoding)** للقضاء على غموض اللصق، و**المقارنة ثابتة الزمن** لبصمات **مفتاح إثبات لتبادل الشيفرة (`PKCE S256` — Proof Key for Code Exchange)** والتوقيعات، والتحقق الإلزامي من المطالبات الزمنية (`exp`/`nbf`/`iat`).
 
-**خريطة الدرس:** ختم وفتح رمز `PASETO v4.local` في 13 سطرًا ← البنية السلكية لـ `JOSE` (`JWS`/`JWE`) ← تثبيت الخوارزمية وعزل المفاتيح ← `PASETO v4` وتأطير `PAE` ومقارنته بـ `JWT` ← `PKCE S256` وبصمات `OIDC` ← الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS` و `at+jwt`) ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** ختم وفتح رمز `PASETO v4.local` في 13 سطرًا ← صيغة النقل (على السلك) لـ `JOSE` (`JWS`/`JWE`) ← تثبيت الخوارزمية وعزل المفاتيح ← صدّ حقن `kid` بالقائمة البيضاء ← `PASETO v4` وتأطير `PAE` ومقارنته بـ `JWT` ← `PKCE S256` وبصمات `OIDC` ← الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS` و `at+jwt`) ← ملحق التحصين الإنتاجي الاختياري.
 
 ## برنامجك الأول: ختم رمز `PASETO v4.local` وفتحه ورفض التلاعب
 
@@ -33,13 +33,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 3. فور محاولة الفتح بسياق مختلف (`b"evil"`)، يُرفَض الرمز فورًا وتُطبع `tampered_rejected=true`.
 
 **حدود الملكية والمختبر العملي المرافق:**
-- **نطاق `9.2ب`:** يمتلك التشفير السلكي للرموز وتأطير `PAE` (`JOSE`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`/`DPoP`/`mTLS`).
+- **نطاق `9.2ب`:** يمتلك صيغة النقل (على السلك) للرموز التشفيرية وتأطير `PAE` (`JOSE`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`/`DPoP`/`mTLS`).
 - **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب وتدوير **مجموعة مفاتيح ويب JSON (`JWKS` — JSON Web Key Set)** و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، ويمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) مصفوفة هجمات `JWT`/`OAuth`.
 - **التنفيذ والمختبر:** استكشف التنفيذ الكامل في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/))، وطبّق تمارين البداية في [`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs).
 
 ---
 
-## 1. البنية السلكية لـ `JOSE` (`JWT` / `JWS` / `JWE`) وتثبيت الخوارزمية
+## 1. صيغة النقل (على السلك) لـ `JOSE` (`JWT` / `JWS` / `JWE`) وتثبيت الخوارزمية
 
 **المشكلة:** يخلط كثيرون بين **رمز ويب JSON (`JWT` — JSON Web Token)** الموقَّع (`JWS`) والمشفَّر (`JWE`)، ويثقون بحقل `alg` القادم داخل ترويسة غير موثوقة، مما يفتح هجمات `alg: none` وخلط المفاتيح (`RS256 -> HS256`).
 
@@ -92,27 +92,58 @@ let _ok = verify_hs256(&rsa_pub, b"hdr.payload", &[0u8; 32]);
 **التشبيه:** `KeyResolver` يشبه **أمين مخزن يطابق رقم الخانة (`kid`) مع نوع الأداة المطلوبة قبل تسليمها**: إذا طلبت مفتاحًا عامًا (`EdDSA`) فوجدت في الخانة مفتاحًا سريًا (`HS256`)، يرفض التسليم فورًا؛ ويتوقف التشبيه عند تجديد المخزن من الشبكة، حيث يتولى [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) بوابة تحديث `JWKS`.
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum PinnedAlg { EdDsa, Hs256 }
 #[derive(Debug, PartialEq, Eq)]
 enum KeyError { AlgMismatch, UnknownKid, KeyConflict }
-fn resolve_key(hdr: PinnedAlg, pin: PinnedAlg, key: Option<PinnedAlg>) -> Result<(), KeyError> {
-    if hdr != pin {
+fn resolve_key(hdr_alg: PinnedAlg, pinned: PinnedAlg, key_alg: Option<PinnedAlg>)
+    -> Result<(), KeyError> {
+    if hdr_alg != pinned {
         return Err(KeyError::AlgMismatch);
     }
-    if key.ok_or(KeyError::UnknownKid)? != pin {
-        return Err(KeyError::KeyConflict);
-    }
-    Ok(())
+    (key_alg.ok_or(KeyError::UnknownKid)? == pinned)
+        .then_some(())
+        .ok_or(KeyError::KeyConflict)
 }
-let res = resolve_key(PinnedAlg::EdDsa, PinnedAlg::EdDsa, Some(PinnedAlg::Hs256));
-assert_eq!(res, Err(KeyError::KeyConflict));
+let r = resolve_key(PinnedAlg::EdDsa, PinnedAlg::EdDsa, Some(PinnedAlg::Hs256));
+assert_eq!(r, Err(KeyError::KeyConflict));
 ```
 
 **شرح خطوةً بخطوة:**
 1. نتحقّق أولًا من تطابق خوارزمية الترويسة (`hdr_alg`) مع سياسة الخادم المثبّتة (`pinned`).
 2. نبحث عن المفتاح المخزَّن بـ `kid` ونعيد `UnknownKid` إذا لم يوجد.
 3. نطابق نوع المفتاح المخزَّن (`key_alg`) مع `pinned` قبل لمس أي توقيع لمنع الخلط.
+
+---
+
+## 2. صدّ تزوير معرّف المفتاح (`kid`) وحقن المسارات بقائمة بيضاء صارمة
+
+**المشكلة:** يمرّر كثير من الخوادم حقل `kid` القادم في ترويسة `JWT` غير الموثوقة مباشرةً إلى مسار ملف على القرص أو استعلام قاعدة بيانات؛ فإذا أرسل مهاجم `kid: "../../../dev/null"` أو `key/1` أو بايتًا صفريًا، يصبح قادرًا على قراءة ملف متوقَّع المحتوى كمفتاح `HMAC` أو تنفيذ حقن مسار (`Path Traversal`).
+
+**التشبيه:** فحص القائمة البيضاء لـ `kid` يشبه **موظّف أرشيف لا يقبل إلا أرقام خزائن قياسية من حروف وأرقام إنجليزية (`1..=128` بايتًا)**: إذا سلّمته بطاقة مكتوب عليها `../vault` أو `.` أو مسافات أو محارف تحكّم، يرفضها فورًا قبل أن يخطو نحو الخزائن؛ ويتوقف التشبيه لأن القائمة البيضاء تفحص سلامة الصيغة فقط، بينما يضمن تثبيت `pinned_kid` أن المفتاح مصرح به للسياسة.
+
+```rust
+fn is_safe_kid(kid: &str) -> bool {
+    let ok_len = (1..=128).contains(&kid.len());
+    let no_dots = kid != "." && !kid.contains("..");
+    let ok_chars = kid.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+    });
+    ok_len && no_dots && ok_chars
+}
+
+assert!(is_safe_kid("Key-2026_01.v1"));
+for bad in ["", ".", "..", "../x", "key/1", "key\\1", "a b", "k\0id"] {
+    assert!(!is_safe_kid(bad));
+}
+println!("safe kid allowlist verified");
+// safe kid allowlist verified
+```
+
+**شرح خطوةً بخطوة:**
+1. نفرض طولًا بين `1..=128` بايتًا ونرفض `"."` وأي تسلسل `".."` لمنع اجتياز المسارات (`Path Traversal`).
+2. نقصر الأحرف على القائمة البيضاء `ASCII [A-Za-z0-9._-]`، مما يرفض تلقائيًا `/` و `\` والمسافات وأحرف التحكّم (`\0` و `\n`) وأي بايت خارج `ASCII`.
+3. في التحقق المتكامل (كما في `validate_jwt_header` داخل [`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs)) نطبّق ترتيبًا حتميًا: فحص `alg` أولًا، ثم مطابقة `pinned_kid` ثانيًا، ثم فحص `is_safe_kid` ثالثًا حتى لو طابق `pinned_kid` لضمان عدم تمرير معرّف غير آمن أبدًا.
 
 ---
 
