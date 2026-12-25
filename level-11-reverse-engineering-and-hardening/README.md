@@ -2,7 +2,7 @@
 
 **يؤهّلك هذا الكورس المستقل لأعلى مستويات هندسة الأمن النظمي: تحليل ثنائيات Rust المجرَّدة ولغة التجميع (`x86_64`/`ARM64`)، دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`/`PIE`/`CFI`/`CET`/`Spectre`)، النقل الآمن (`TLS 1.3`/`QUIC`/`Noise`) والمفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)، داخليات Linux المتقدمة (`io_uring`/`Namespaces`/`Cgroups v2`)، وأمن سلسلة التوريد (`SBOM`/`SLSA`/Sigstore) والمراقبة الموزَّعة (`OpenTelemetry`).**
 
-> **كورس مستقل بذاته:** يمكنك دخول هذا المستوى مباشرةً كدورة متقدمة لمهندسي الأمن الدفاعي وهندسة الأنظمة والتحصين الإنتاجي على Linux.
+> **كورس مستقل بذاته:** يمكنك دخول هذا المستوى مباشرةً كدورة متقدمة لمهندسي الأمن الدفاعي وهندسة الأنظمة والتحصين الإنتاجي على Linux. يبدأ كل درس ببرنامج Rust قصير يعمل فورًا بمدخلات ومخرجات حقيقية، ثم يبني المفاهيم تدريجيًا (مفهوم واحد لكل قسم)، ويجمع تفاصيل التحصين الإنتاجي المتقدّم في ملحق مخصّص في ختام الدرس.
 
 ## الكفاءات الهندسية المكتسبة بعد الإتمام
 
@@ -18,19 +18,19 @@
 
 - **لمن هذا الكورس؟** لمهندسي الأمن النظمي، باحثي الثغرات الدفاعيين، ومهندسي البنية التحتية على Linux الذين يريدون تحصين الثنائيات والنقل والعزل وسلسلة التوريد.
 - **المتطلبات المسبقة:** إلمام جيد بـ Rust وأساسيات Linux والتشفير التطبيقي (مراجعة اختيارية: [المستوى 9: التشفير](../level-09-networking-crypto-and-pqc/README.md) و [المستوى 10: syscalls والعزل](../level-10-os-nostd-and-ebpf/README.md)).
-- **مسار الدراسة العملي:** ادرس الدروس الـ 5 بالترتيب، ثم طبّق تمارين [`exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (التمارين الأساسية + ملفات [`drills/`](../exercises/ex-11-hardening/drills/) الـ 5 + مشروع المرحلة [`src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs)) قبل مراجعة الحزمة المرجعية `examples/level-11-security/`.
+- **مسار الدراسة العملي:** ادرس الدروس الـ 5 بالترتيب (من البرنامج الافتتاحي وحتى **ملحق: التحصين المتقدّم للإنتاج** في ختام كل درس)، ثم طبّق تمارين [`exercises/ex-11-hardening/`](../exercises/ex-11-hardening/) (التمارين الأساسية + ملفات [`drills/`](../exercises/ex-11-hardening/drills/) الـ 5 + مشروع المرحلة [`src/milestone.rs`](../exercises/ex-11-hardening/src/milestone.rs)) قبل مراجعة الحزمة المرجعية `examples/level-11-security/`.
 
 ---
 
 ## المنهج المرتّب (5 دروس)
 
-| # | الدرس | الخلاصة الهندسية |
+| # | الدرس | الخلاصة الهندسية ومسار التعلّم |
 | --- | --- | --- |
-| 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | `objdump`/`cargo-show-asm`/Ghidra، اتفاقيات `System V AMD64`/`AAPCS64`، وتحليل ثنائيات Rust المجرَّدة. |
-| 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | `ASLR`/`PIE`/`NX`/`Canaries`/`CFI`/`CET`/`PAC`/`BTI`، وقناع الفهرسة المقاوم للتنفيذ التخميني (`Spectre`). |
-| 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | `rustls` و `quinn` و `snow` (`Noise_XX`)، وإبقاء المفاتيح الخاصة غير قابلة للتصدير داخل العتاد. |
-| 11.4 | [داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](./04-advanced-linux-internals-io-uring-and-isolation.md) | حلقات الإدخال/الإخراج `SQ`/`CQ`، وعزل الموارد والعمليات عبر `Namespaces` و `Cgroups v2` و `seccomp`/`Landlock`. |
-| 11.5 | [أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](./05-supply-chain-sbom-slsa-and-observability.md) | `cargo-auditable`، `CycloneDX`/`SPDX`، التحقق من `SLSA`/Sigstore، وتصدير `tracing` عبر `OTLP` و `traceparent`. |
+| 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | يبدأ بدالة `extern "C"` ومؤشر `&dyn` سمين ← اتفاقيات `System V AMD64`/`AAPCS64` و`Vtable` و`Niche` ← ملحق التحصين (`v0` mangling و`strip`/`cargo asm`/`objdump`). |
+| 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | يبدأ بقناع فهرس بلا تفرّع ضد `Spectre v1` ← رياضيات بتّ الإشارة والبحث ثابت الزمن (`subtle`) وتصفير الأسرار ضد `DSE` ← ملحق التحصين (`PIE`/`NX`/`RELRO`/`CFI`/`KCFI`/`CET`/`PAC+BTI` و`readelf`/`checksec`). |
+| 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | يبدأ بمقبض مفتاح عتادي معتم بلا تصدير للذاكرة ← حدّ السيليكون و`Box<dyn Signer>` و`rustls`/`quinn`/`snow` (`Noise_XX`/`IK`/`NK`) ← ملحق التحصين (`TPM 2.0` و`Envelope Encryption` و`Session Pool` و`Signing Oracle`). |
+| 11.4 | [داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](./04-advanced-linux-internals-io-uring-and-isolation.md) | يبدأ بنقل ملكية مخزن `io_uring` ← حلقات `SQ`/`CQ` و`tokio-uring` ومساحات الأسماء الثمانية و`pivot_root` و`Cgroups v2` ← ملحق التحصين (`Fixed Buffers`/`SQPOLL` و`unshare` وزائر `BoundedSyscallSet` و`deny_unknown_fields`). |
+| 11.5 | [أمن سلسلة التوريد المتقدم (`SBOM`, `SLSA`) والمراقبة الموزَّعة (`OpenTelemetry`)](./05-supply-chain-sbom-slsa-and-observability.md) | يبدأ بقاعدة التحقق قبل التحليل (`Verify-Before-Parse`) ← `SBOM`/`cargo-auditable` و`SLSA v1.2`/`Sigstore` وبوابة `Typestate` و`OTLP`/`traceparent` ← ملحق التحصين (ظرف `DSSE` بدون `Deserialize` على `SlsaProvenance`/`SbomComponent` و`cosign` و`Tail Sampling`). |
 
 ---
 
