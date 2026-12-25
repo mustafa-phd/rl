@@ -6,11 +6,12 @@ use super::DurableJobStore;
 use super::checkpoint::{
     MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_JOBS, SNAPSHOT_CHECKSUM_LEN, SNAPSHOT_MAGIC, TMP_FILE_COUNTER,
     checkpoint_encode_capacity, decode_snapshot, decode_snapshot_with_limits, encode_snapshot,
-    open_store_blocking_with_limits,
+    extract_checkpoint_data, open_store_blocking_with_limits,
 };
 use super::state::StoreInner;
 use super::types::{
-    CompactionPolicy, EnqueueOutcome, JobId, JobStatus, LeaseToken, LeasedJob, StoreError,
+    CompactionPolicy, DeadLetterOutcome, EnqueueOutcome, JobId, JobStatus, LeaseToken, LeasedJob,
+    StoreError,
 };
 use super::wal::{
     SequencedWalEntry, WAL_FRAME_CRC_BYTES, WAL_FRAME_LEN_BYTES, WAL_PARENT_DIR_SYNC_COUNT,
@@ -451,7 +452,7 @@ fn encode_wal_frames_single_buffer_wire_format_and_roundtrip() {
             entry: WalEntry::DeadLetter {
                 id: jid(2),
                 lease_token: Some(ltok(2)),
-                last_error: "poison".to_string(),
+                last_error: Arc::from("poison"),
             },
         },
         SequencedWalEntry {
@@ -691,5 +692,59 @@ fn parent_dir_or_current_resolves_bare_path_and_remove_wal_syncs_parent() {
     assert!(
         after > before,
         "remove_wal_after_checkpoint must fsync parent directory after removing WAL"
+    );
+}
+
+#[tokio::test]
+async fn extract_checkpoint_data_shares_dead_letter_last_error_arc() {
+    let store = DurableJobStore::new();
+    let now = Instant::now();
+    let max_attempts = const { NonZeroU32::new(1).unwrap() };
+    let EnqueueOutcome::Enqueued(job_id) = store
+        .enqueue("dlq:arc-share", "payload", max_attempts, now)
+        .await
+        .unwrap()
+    else {
+        panic!("expected fresh enqueue");
+    };
+    let leased = store
+        .claim_next("worker-1", Duration::from_secs(30), now)
+        .await
+        .unwrap()
+        .unwrap();
+    let err_arc: Arc<str> = Arc::from("permanent schema violation");
+    let outcome = store
+        .dead_letter(leased.id, leased.lease_token, Arc::clone(&err_arc))
+        .await
+        .unwrap();
+    assert_eq!(outcome, DeadLetterOutcome::MovedToDlq);
+
+    let inner = store.inner.lock().unwrap();
+    let checkpoint = extract_checkpoint_data(&inner, 16);
+    let stored_rec = inner.jobs.get(&job_id).expect("stored dead-letter job");
+    let cloned_rec = checkpoint
+        .jobs
+        .iter()
+        .find(|rec| rec.id == job_id)
+        .expect("checkpoint dead-letter job");
+
+    let (
+        JobStatus::DeadLetter {
+            last_error: stored_err,
+        },
+        JobStatus::DeadLetter {
+            last_error: cloned_err,
+        },
+    ) = (&stored_rec.status, &cloned_rec.status)
+    else {
+        panic!("expected DeadLetter status in both store and checkpoint");
+    };
+    assert!(
+        Arc::ptr_eq(&err_arc, stored_err),
+        "store must retain original Arc<str> without reallocating"
+    );
+    assert!(
+        Arc::ptr_eq(stored_err, cloned_err),
+        "extract_checkpoint_data must share DeadLetter last_error via Arc::clone"
     );
 }

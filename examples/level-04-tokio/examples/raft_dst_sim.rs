@@ -6,15 +6,7 @@ use std::collections::BTreeSet;
 use level_04_tokio::bft_dst::{BftCluster, BlockId, ReplicaId, View};
 use level_04_tokio::raft_dst::{FaultConfig, NodeId, Role, SimCluster};
 
-fn main() {
-    let seed = 2026;
-    let faults = FaultConfig {
-        drop_percent: 10,
-        min_delay: 1,
-        max_delay: 5,
-    };
-
-    // 1) انقسام شبكة + رفض تسييج القراءة للقائد القديم + التئام وتقارب
+fn run_partition_and_read_fence_scenario(seed: u64, faults: FaultConfig) -> (SimCluster, NodeId) {
     let mut cluster = SimCluster::try_new(seed, 5, faults).expect("valid 5-node Raft cluster");
     cluster.run_ticks(90);
 
@@ -65,8 +57,13 @@ fn main() {
         stats.dropped_fault,
         stats.dropped_partition,
     );
+    (cluster, final_leader)
+}
 
-    // 2) حماية Pre-Vote: عزل تابع لا يرفع current_term ولا يُزعزع القائد السليم عند الالتئام
+fn run_prevote_isolation_scenario(
+    cluster: &mut SimCluster,
+    final_leader: NodeId,
+) -> (NodeId, Vec<NodeId>) {
     let stable_term = cluster.node(final_leader).unwrap().current_term();
     let isolated_follower = (0..5)
         .map(NodeId::new)
@@ -100,9 +97,16 @@ fn main() {
     println!(
         "Pre-Vote OK | isolated_follower={isolated_follower} stayed at term={stable_term} | leader={final_leader} kept leadership"
     );
+    (isolated_follower, healthy_group)
+}
 
-    // 3) ضغط السجل ولقطة الحالة (InstallSnapshot): لحاق تابع معزول بعد اقتطاع سجل القائد
-    cluster.partition(&[isolated_follower], &healthy_group);
+fn run_install_snapshot_scenario(
+    cluster: &mut SimCluster,
+    final_leader: NodeId,
+    isolated_follower: NodeId,
+    healthy_group: &[NodeId],
+) {
+    cluster.partition(&[isolated_follower], healthy_group);
     for idx in 3..=6 {
         assert!(cluster.submit_command(format!("set x={idx}")).is_some());
         cluster.run_ticks(20);
@@ -131,8 +135,9 @@ fn main() {
             .applied_commands()
             .len(),
     );
+}
 
-    // 4) محاكاة HotStuff BFT: أمان مضمون عند f < n/3 وكسر الأمان عند f >= n/3
+fn run_hotstuff_bft_scenario() {
     let r = ReplicaId::new;
     let mut safe_bft =
         BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).expect("valid BFT cluster");
@@ -170,4 +175,31 @@ fn main() {
         unsafe_out.commit_qcs.len(),
         unsafe_out.safety_preserved,
     );
+}
+
+fn main() {
+    let seed = 2026;
+    let faults = FaultConfig {
+        drop_percent: 10,
+        min_delay: 1,
+        max_delay: 5,
+    };
+
+    // 1) انقسام شبكة + رفض تسييج القراءة للقائد القديم + التئام وتقارب
+    let (mut cluster, final_leader) = run_partition_and_read_fence_scenario(seed, faults);
+
+    // 2) حماية Pre-Vote: عزل تابع لا يرفع current_term ولا يُزعزع القائد السليم عند الالتئام
+    let (isolated_follower, healthy_group) =
+        run_prevote_isolation_scenario(&mut cluster, final_leader);
+
+    // 3) ضغط السجل ولقطة الحالة (InstallSnapshot): لحاق تابع معزول بعد اقتطاع سجل القائد
+    run_install_snapshot_scenario(
+        &mut cluster,
+        final_leader,
+        isolated_follower,
+        &healthy_group,
+    );
+
+    // 4) محاكاة HotStuff BFT: أمان مضمون عند f < n/3 وكسر الأمان عند f >= n/3
+    run_hotstuff_bft_scenario();
 }

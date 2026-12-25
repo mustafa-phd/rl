@@ -68,6 +68,8 @@ while let Some(job) = queue.pop_front() { committed.push(job); }
 assert_eq!(committed.len(), 2, "فقدان صامت: نُفّذت {} من 2 فقط!", committed.len());
 ```
 
+بسبب إزالة `"charge-101"` قبل تثبيت الأثر الجانبي ضاعت المهمة فور انهيار العامل؛ والحل هو إبقاء المهمة في المخزن بحالة `Leased` حتى يصل `ACK` مسيَّج بعد الحفظ.
+
 ---
 
 ## 3. مجمّع العمّال المحدود والإغلاق الآمن (`Semaphore` + `JoinSet`)
@@ -175,6 +177,7 @@ RETURNING j.id, j.idempotency_key, j.payload, j.lease_token, j.attempts;
 - **بنية المخزن المرجعي:** قُسّم [`examples/level-04-tokio/src/durable_queue/`](../examples/level-04-tokio/src/durable_queue/mod.rs) إلى `types.rs` و `state.rs` و `wal.rs` و `checkpoint.rs` و `store.rs` و `worker.rs` و [`tests/durable_queue.rs`](../examples/level-04-tokio/tests/durable_queue.rs)؛ يعتمد تدقيق IEEE CRC32 (`0xEDB8_8320`) وإلحاقًا عبر `spawn_blocking` مع مزامنة الدليل الأب `dir.sync_all()` عند إنشاء `.wal` جديد وحذفه بعد الضغط (بما في ذلك المسارات العارية عبر `.`).
 - **الاسترداد المقيَّد وسقوف الموارد (`Fail-Closed Bounds`):** تُقرأ اللقطة عبر `read_to_end_bounded` من [`examples/bounded-io-primitives/`](../examples/bounded-io-primitives/src/lib.rs) بدلًا من `std::fs::read` دون الاكتفاء بـ `metadata().len()`، وتُعاد إطارات `WAL` تدفّقيًا عبر `BufReader` مع فرض سقوف صريحة لحجم اللقطة (`64 MiB`) وعدد المهام (`1_000_000`) وحجم `WAL` (`128 MiB`) وحجم الإطار (`16 MiB`) وحساب سعة الترميز بتشبع آمن (`saturating_mul`/`saturating_add`).
 - **فصل الأخطاء ومنع انقسام الحالة (`Split-Brain`):** افصل `StoreError` (أعطال القرص) عن `JobError` (فشل منطق المهمة) كي لا تُنقل مهام سليمة إلى `DLQ`. وأثناء الضغط الذرّي (`write_tmp` ← `rename` ← `dir.sync_all`)، إذا فشل `dir.sync_all()` بعد `rename` (`StoreError::PostRenameDirSync`)، فالملف الجديد أصبح مرئيًا بالفعل فتُحدَّث الذاكرة لتطابقه.
+- **استخراج اللقطات بلا نسخ نصّي تحت القفل:** يُخزَّن `last_error` داخل `JobStatus::DeadLetter` كـ `Arc<str>` (مثل `idempotency_key` و `payload`) حتى لا ينسخ استخراج لقطة الضغط تحت قفل `Mutex` أي سلاسل نصية على الكومة.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق أنماط مجمّع العمّال المحدود والعزل غير المحجوب والتسييج في حزمة [`exercises/ex-04-atomics/`](../exercises/ex-04-atomics/) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-04-atomics`.
 

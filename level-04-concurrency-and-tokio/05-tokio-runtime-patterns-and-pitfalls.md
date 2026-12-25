@@ -66,6 +66,8 @@ spawn_like(async move {
 });
 ```
 
+لإصلاح الخطأ، استبدل `Rc::new(10)` بـ `Arc::new(10)` المحقّق لـ `Send + Sync` كي يصبح المستقبل قابلًا للنقل بين خيوط `Tokio`.
+
 ### خطأ قريب 2: الإمساك بـ `std::sync::MutexGuard` عبر `.await`
 
 حتى داخل `Arc<Mutex<T>>`، يظل الحارس `MutexGuard` من النوع `!Send` فيُفشل قيد `Send` إذا بقي حيًّا عبر نقطة التعليق:
@@ -186,11 +188,14 @@ where F: FnOnce() -> R + Send + 'static, R: Send + 'static {
 **ما يحدث خطوة خطوة:**
 1. نحجز تصريحًا مملوكًا `permit` قبل تشغيل خيط نظام التشغيل لمنع انفجار مجمّع `spawn_blocking` (الذي يصل افتراضيًا إلى `512` خيطًا).
 2. ننقل `permit` إلى داخل إغلاق `spawn_blocking` بربط مسمّى `let _permit = permit;` حتى لا يتحرّر المقعد لو أُلغي المستدعي بـ `timeout` بينما خيط النظام ما زال يعمل.
-3. لحسابات المعالج الكثيفة (مثل ضغط البيانات أو `Argon2`) ننقل العمل إلى مجمّع `rayon::ThreadPool` ونعيد النتيجة عبر قناة `tokio::sync::oneshot`.
+3. لحسابات المعالج الكثيفة (مثل ضغط البيانات أو `Argon2`) ننقل العمل إلى مجمّع خيوط معالج مخصّص مثل `rayon::ThreadPool` ونعيد النتيجة عبر قناة `tokio::sync::oneshot`.
+4. في التطبيق المرجعي `DedicatedCpuPool::try_compute` ضمن [`blocking_isolation.rs`](../examples/level-04-tokio/src/blocking_isolation.rs)، نحجز السعة تحت قفل قصير بلا تخصيص، ثم ننشئ `oneshot::channel` و `Box::new` **خارج القفل** قبل الإدراج في الطابور، فتبقى حالات الرفض (`Overloaded`/`Closed`) بصفر تخصيصات ويقصر زمن القفل.
 
 ---
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
+
+يلخّص الجدول التالي قنوات `tokio::sync` الأربع من حيث نمط الاتصال والسلوك لتمكينك من اختيار القناة الأنسب لكل حالة:
 
 | القناة | السلوك | متى تختارها؟ |
 | --- | --- | --- |
@@ -257,27 +262,19 @@ println!("Send future verified");
 ```rust
 struct RingSubscriber { capacity: u64, next_seq: u64 }
 impl RingSubscriber {
-    fn new(capacity: u64) -> Self { Self { capacity, next_seq: 0 } }
-    fn poll_event(&mut self, written_total: u64) -> Option<Result<u64, u64>> {
-        if self.next_seq >= written_total { return None; }
-        let oldest = written_total.saturating_sub(self.capacity);
+    fn poll_event(&mut self, written: u64) -> Option<Result<u64, u64>> {
+        if self.next_seq >= written { return None; }
+        let oldest = written.saturating_sub(self.capacity);
         if self.next_seq < oldest {
-            let skipped = oldest - self.next_seq;
-            self.next_seq = oldest;
-            return Some(Err(skipped));
+            return Some(Err(oldest - std::mem::replace(&mut self.next_seq, oldest)));
         }
-        let seq = self.next_seq;
-        self.next_seq += 1;
-        Some(Ok(seq))
+        let next = self.next_seq + 1;
+        Some(Ok(std::mem::replace(&mut self.next_seq, next)))
     }
 }
-let mut sub = RingSubscriber::new(2);
-assert_eq!(sub.poll_event(5), Some(Err(3)));
-assert_eq!(sub.poll_event(5), Some(Ok(3)));
-assert_eq!(sub.poll_event(5), Some(Ok(4)));
-assert_eq!(sub.poll_event(5), None);
-println!("recovered at seq={}", sub.next_seq);
-// recovered at seq=5
+let mut s = RingSubscriber { capacity: 2, next_seq: 0 };
+assert_eq!([s.poll_event(5), s.poll_event(5), s.poll_event(5), s.poll_event(5)],
+    [Some(Err(3)), Some(Ok(3)), Some(Ok(4)), None]);
 ```
 
 </details>

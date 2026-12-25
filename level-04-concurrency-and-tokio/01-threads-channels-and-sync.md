@@ -136,6 +136,8 @@ thread::spawn(move || {
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
+يلخّص الجدول التالي أبرز أدوات التزامن في المكتبة القياسية ومتى تكون كل أداة الخيار الأنسب مقارنةً بغيرها:
+
 | الأداة | الفكرة الجوهرية | متى تختارها؟ |
 | --- | --- | --- |
 | **`thread::scope`** | استعارة مراجع محلية دون `Arc` أو `'static` | تقسيم عمل متوازٍ داخل دالة والانتظار قبل الخروج |
@@ -174,6 +176,8 @@ println!("poisoned={} | len={}", shared.is_poisoned(), recovered.len());
 // poisoned=true | len=3
 ```
 
+يلتقط `panic::catch_unwind` الذعر دون إنهاء البرنامج، فيوسم القفل تلقائيًا (`is_poisoned() == true`)، ثم نسترد الحارس صراحةً عبر `into_inner()` بعد التحقق من سلامة المتجه.
+
 ### ب) تسجيل الانهيارات بـ `panic::set_hook` دون جمود (`try_lock`)
 
 خطّاف الذعر عالمي يُستدعى من أي خيط ينهار. إذا حاول الخطّاف استدعاء `.lock()` على قفل يحوزه الخيط المنهار نفسه سيحدث **جمود فوري**؛ لذلك نستخدم `try_lock()` داخل الخطّاف:
@@ -195,6 +199,8 @@ panic::set_hook(Box::new(move |info| {
 assert!(panic::catch_unwind(|| panic!("فشل فحص التوقيع")).is_err());
 assert_eq!(telemetry.lock().unwrap()[0], "فشل فحص التوقيع");
 ```
+
+يستبدل الخطّاف استدعاء `.lock()` الحاجب بـ `try_lock()` غير الحاجب؛ فإذا كان القفل متاحًا سجّل رسالة الذعر، وإن كان محجوزًا لدى الخيط المنهار نفسه تخطّاه فورًا دون جمود.
 
 ### ج) نقاط إنتاجية دقيقة
 
@@ -246,12 +252,8 @@ println!("تم التحقق بنجاح");
 use std::thread;
 
 let logs = [
-    "INFO boot",
-    "ERROR disk full",
-    "WARN retry",
-    "ERROR timeout",
-    "INFO ok",
-    "ERROR auth failed",
+    "INFO boot", "ERROR disk full", "WARN retry",
+    "ERROR timeout", "INFO ok", "ERROR auth failed",
 ];
 let (left, right) = logs.split_at(logs.len() / 2);
 let total_errors = thread::scope(|s| {

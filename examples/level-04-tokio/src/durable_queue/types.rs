@@ -134,7 +134,7 @@ pub enum JobStatus {
     /// اكتمل تنفيذها وتأكيدها بنجاح.
     Completed,
     /// نُقلت إلى طابور الرسائل الميتة (DLQ) بعد استنفاد المحاولات أو خطأ دائم.
-    DeadLetter { last_error: String },
+    DeadLetter { last_error: Arc<str> },
 }
 
 /// سجل مهمة واحدة في المخزن الدائم.

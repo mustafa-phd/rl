@@ -124,6 +124,7 @@ type CpuJob = Box<dyn FnOnce() + Send + 'static>;
 
 struct CpuQueueState {
     queue: VecDeque<CpuJob>,
+    reserved: usize,
     capacity: usize,
     closed: bool,
 }
@@ -133,16 +134,60 @@ struct CpuQueue {
     available: Condvar,
 }
 
+struct SlotReservation<'a> {
+    queue: &'a CpuQueue,
+    active: bool,
+}
+
+impl<'a> SlotReservation<'a> {
+    fn new(queue: &'a CpuQueue) -> Self {
+        Self {
+            queue,
+            active: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for SlotReservation<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let mut guard = self
+                .queue
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.reserved = guard.reserved.saturating_sub(1);
+        }
+    }
+}
+
 impl CpuQueue {
     fn new(capacity: usize) -> Self {
         Self {
             state: Mutex::new(CpuQueueState {
                 queue: VecDeque::with_capacity(capacity),
+                reserved: 0,
                 capacity,
                 closed: false,
             }),
             available: Condvar::new(),
         }
+    }
+
+    fn reserve_slot(&self) -> Result<SlotReservation<'_>, BlockingError> {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.closed {
+            return Err(BlockingError::Closed);
+        }
+        if guard.queue.len().saturating_add(guard.reserved) >= guard.capacity {
+            return Err(BlockingError::Overloaded);
+        }
+        guard.reserved += 1;
+        Ok(SlotReservation::new(self))
     }
 
     fn close(&self) {
@@ -221,32 +266,41 @@ impl DedicatedCpuPool {
 
     /// إرسال مهمة حسابية إلى مجمّع المعالج المخصّص واستلام النتيجة عبر `tokio::sync::oneshot`.
     ///
+    /// يحجز خانة سعة تحت قفل قصير بلا أي تخصيص كومة (`AllocDelta::ZERO` عند الرفض)،
+    /// ثم يخصّص `oneshot::channel` و`Box::new` **خارج** القفل قبل الإدراج السريع في `VecDeque`.
     /// يعيد `Err(BlockingError::Overloaded)` فورًا عند امتلاء الطابور المحدود (سريع دون حجب عامل Tokio).
     pub async fn try_compute<F, R>(&self, f: F) -> Result<R, BlockingError>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
     {
-        let reply_rx = {
+        let mut reservation = self.queue.reserve_slot()?;
+
+        let (reply_tx, reply_rx) = oneshot::channel::<R>();
+        let job: CpuJob = Box::new(move || {
+            let output = f();
+            let _ = reply_tx.send(output);
+        });
+
+        let rejected_job = {
             let mut guard = self
                 .queue
                 .state
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
+            reservation.disarm();
+            guard.reserved = guard.reserved.saturating_sub(1);
             if guard.closed {
-                return Err(BlockingError::Closed);
+                Some(job)
+            } else {
+                guard.queue.push_back(job);
+                None
             }
-            if guard.queue.len() >= guard.capacity {
-                return Err(BlockingError::Overloaded);
-            }
-            let (reply_tx, reply_rx) = oneshot::channel::<R>();
-            let job: CpuJob = Box::new(move || {
-                let output = f();
-                let _ = reply_tx.send(output);
-            });
-            guard.queue.push_back(job);
-            reply_rx
         };
+        if let Some(job) = rejected_job {
+            drop(job);
+            return Err(BlockingError::Closed);
+        }
         self.queue.available.notify_one();
 
         reply_rx.await.map_err(|_| BlockingError::WorkerPanicked)
@@ -645,5 +699,78 @@ mod tests {
         assert!(finished.load(Ordering::Acquire));
         assert_eq!(pool.available_permits(), 1);
         assert_eq!(pool.active_count(), 0);
+    }
+
+    #[test]
+    fn slot_reservation_drop_releases_reserved_capacity() {
+        let queue = CpuQueue::new(1);
+        let reservation = queue.reserve_slot().expect("first slot reserved");
+        assert_eq!(
+            queue.reserve_slot().err(),
+            Some(BlockingError::Overloaded),
+            "reserved slot must count against bounded capacity"
+        );
+        drop(reservation);
+
+        let guard = queue.state.lock().unwrap();
+        assert_eq!(guard.reserved, 0);
+        drop(guard);
+        assert!(
+            queue.reserve_slot().is_ok(),
+            "dropping SlotReservation must restore capacity"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dedicated_cpu_pool_high_contention_respects_capacity_and_drains_cleanly() {
+        let cpu_pool = Arc::new(
+            DedicatedCpuPool::new(
+                const { NonZeroUsize::new(2).unwrap() },
+                const { NonZeroUsize::new(4).unwrap() },
+            )
+            .unwrap(),
+        );
+
+        let mut handles = Vec::with_capacity(64);
+        for idx in 0..64u64 {
+            let pool = Arc::clone(&cpu_pool);
+            handles.push(tokio::spawn(async move {
+                pool.try_compute(move || {
+                    let mut acc = idx;
+                    for step in 0..2_000u64 {
+                        acc = acc.wrapping_mul(31).wrapping_add(step);
+                    }
+                    (idx, acc)
+                })
+                .await
+            }));
+        }
+
+        let mut succeeded = 0usize;
+        let mut overloaded = 0usize;
+        for (expected_idx, handle) in handles.into_iter().enumerate() {
+            match handle.await.unwrap() {
+                Ok((got_idx, _)) => {
+                    assert_eq!(got_idx, expected_idx as u64);
+                    succeeded += 1;
+                }
+                Err(BlockingError::Overloaded) => overloaded += 1,
+                Err(other) => panic!("unexpected error under contention: {other:?}"),
+            }
+        }
+        assert!(succeeded > 0, "at least some tasks must succeed");
+        assert_eq!(succeeded + overloaded, 64);
+
+        {
+            let guard = cpu_pool.queue.state.lock().unwrap();
+            assert_eq!(guard.reserved, 0, "no leaked reservations after contention");
+            assert!(guard.queue.is_empty(), "queue must be empty after drain");
+        }
+        assert_eq!(cpu_pool.try_compute(|| 99u64).await, Ok(99));
+
+        let owned = Arc::try_unwrap(cpu_pool)
+            .ok()
+            .expect("sole owner before shutdown");
+        owned.shutdown().await;
     }
 }

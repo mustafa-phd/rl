@@ -886,3 +886,34 @@ fn honest_view_safety_check_detects_injected_conflicting_decision_and_qcs() {
         "run_honest_view must report safety_preserved == false once a safety violation exists across honest replicas"
     );
 }
+
+#[test]
+fn inline_qcs_and_multi_view_honest_sequence_store_qcs_without_vec_churn() {
+    let mut cluster = BftCluster::try_with_standard_quorum(4, BTreeSet::from([r(3)])).unwrap();
+    let mut prev_prepare_qc = None;
+    for view_num in 1..=8u64 {
+        let proposal = Proposal {
+            view: v(view_num),
+            block_id: b(500),
+            payload: Arc::from("tx:inline"),
+            justify_qc: prev_prepare_qc,
+        };
+        let outcome = cluster.run_honest_view(&proposal).unwrap();
+        assert!(outcome.safety_preserved);
+        assert_eq!(outcome.prepare_qcs.len(), 1);
+        assert_eq!(outcome.commit_qcs.len(), 1);
+        assert!(outcome.equivocations.is_empty());
+        assert_eq!(outcome.equivocations.capacity(), 0);
+        prev_prepare_qc = outcome.prepare_qcs.first().copied();
+    }
+
+    let mut qcs = InlineQcs::new();
+    assert!(qcs.is_empty());
+    let qc1 = prev_prepare_qc.unwrap();
+    assert!(qcs.try_push(qc1));
+    assert_eq!(qcs.len(), 1);
+    assert!(qcs.try_push(qc1));
+    assert_eq!(qcs.len(), 2);
+    assert!(!qcs.try_push(qc1));
+    assert_eq!(qcs.into_iter().count(), 2);
+}

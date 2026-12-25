@@ -154,7 +154,7 @@ pub(super) fn encode_checkpoint_data(
             JobStatus::Completed => out.push(2),
             JobStatus::DeadLetter { last_error } => {
                 out.push(3);
-                push_len_prefixed_str(&mut out, last_error);
+                push_len_prefixed_str(&mut out, last_error.as_ref());
             }
         }
     }
@@ -284,7 +284,7 @@ pub(super) fn decode_snapshot_with_limits(
             3 => {
                 terminal_order.push_back(id);
                 JobStatus::DeadLetter {
-                    last_error: reader.read_string()?,
+                    last_error: reader.read_arc_str()?,
                 }
             }
             tag => {
@@ -484,14 +484,22 @@ pub(super) fn open_store_blocking(
     )
 }
 
-pub(super) fn open_store_blocking_with_limits(
+enum WalFrameStep {
+    Eof,
+    Truncated,
+    Frame {
+        body_range: std::ops::Range<usize>,
+        frame_end: u64,
+    },
+}
+
+fn load_or_init_checkpoint(
     checkpoint_path: &Path,
     now_instant: Instant,
     now_ms: u64,
     max_snapshot_bytes: usize,
     max_snapshot_jobs: usize,
-    max_wal_bytes: u64,
-) -> Result<RecoveredStore, StoreError> {
+) -> Result<StoreInner, StoreError> {
     if let Some(parent) = checkpoint_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -503,7 +511,7 @@ pub(super) fn open_store_blocking_with_limits(
         })?;
     }
 
-    let mut inner = match File::open(checkpoint_path) {
+    match File::open(checkpoint_path) {
         Ok(file) => {
             let bytes = read_to_end_bounded(file, max_snapshot_bytes).map_err(|err| {
                 persistence_err(format!(
@@ -517,7 +525,7 @@ pub(super) fn open_store_blocking_with_limits(
                 now_ms,
                 max_snapshot_bytes,
                 max_snapshot_jobs,
-            )?
+            )
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let empty = StoreInner::default();
@@ -533,26 +541,116 @@ pub(super) fn open_store_blocking_with_limits(
                 CheckpointWriteError::PreRename(err)
                 | CheckpointWriteError::PostRenameDirSync(err) => err,
             })?;
-            empty
+            Ok(empty)
         }
-        Err(err) => {
-            return Err(persistence_err(format!(
-                "failed opening checkpoint {}: {err}",
-                checkpoint_path.display()
-            )));
-        }
+        Err(err) => Err(persistence_err(format!(
+            "failed opening checkpoint {}: {err}",
+            checkpoint_path.display()
+        ))),
+    }
+}
+
+fn read_wal_frame<R: Read>(
+    reader: &mut R,
+    wal_path: &Path,
+    offset: u64,
+    max_wal_bytes: u64,
+    frame_buf: &mut Vec<u8>,
+) -> Result<WalFrameStep, StoreError> {
+    let mut len_bytes = [0u8; WAL_FRAME_LEN_BYTES];
+    let len_read = read_exact_or_eof(reader, &mut len_bytes).map_err(|err| {
+        persistence_err(format!(
+            "failed reading WAL frame length from {}: {err}",
+            wal_path.display()
+        ))
+    })?;
+    if len_read == 0 {
+        return Ok(WalFrameStep::Eof);
+    }
+    let Some(bytes_after_len) = offset.checked_add(len_read as u64) else {
+        return Err(persistence_err(format!(
+            "WAL {} offset overflow exceeding maximum allowed size ({max_wal_bytes} bytes)",
+            wal_path.display()
+        )));
+    };
+    if bytes_after_len > max_wal_bytes {
+        return Err(persistence_err(format!(
+            "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
+            wal_path.display()
+        )));
+    }
+    if len_read < WAL_FRAME_LEN_BYTES {
+        return Ok(WalFrameStep::Truncated);
+    }
+
+    let frame_len = u32::from_le_bytes(len_bytes) as usize;
+    if frame_len == 0 || frame_len > MAX_WAL_FRAME_LEN {
+        return Ok(WalFrameStep::Truncated);
+    }
+    let Some(rest_expected) = frame_len.checked_add(WAL_FRAME_CRC_BYTES) else {
+        return Ok(WalFrameStep::Truncated);
+    };
+    let Some(total_frame_bytes) = WAL_FRAME_LEN_BYTES.checked_add(rest_expected) else {
+        return Ok(WalFrameStep::Truncated);
+    };
+    let Some(frame_end) = offset.checked_add(total_frame_bytes as u64) else {
+        return Err(persistence_err(format!(
+            "WAL {} offset overflow exceeding maximum allowed size ({max_wal_bytes} bytes)",
+            wal_path.display()
+        )));
     };
 
-    let wal_path = wal_path_for(checkpoint_path);
-    let wal_file = match File::open(&wal_path) {
+    let remaining_budget = max_wal_bytes.saturating_sub(bytes_after_len);
+    let read_cap = (rest_expected as u64).min(remaining_budget.saturating_add(1));
+
+    frame_buf.clear();
+    frame_buf.extend_from_slice(&len_bytes);
+    let rest_read = reader
+        .take(read_cap)
+        .read_to_end(frame_buf)
+        .map_err(|err| {
+            persistence_err(format!(
+                "failed reading WAL frame from {}: {err}",
+                wal_path.display()
+            ))
+        })?;
+    if (rest_read as u64) > remaining_budget {
+        return Err(persistence_err(format!(
+            "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
+            wal_path.display()
+        )));
+    }
+    if rest_read < rest_expected {
+        return Ok(WalFrameStep::Truncated);
+    }
+
+    let body_start = WAL_FRAME_LEN_BYTES;
+    let body_end = body_start + frame_len;
+    let crc_bytes: [u8; 4] = frame_buf[body_end..body_end + WAL_FRAME_CRC_BYTES]
+        .try_into()
+        .map_err(|_| persistence_err("failed reading WAL frame crc32"))?;
+    let stored_crc = u32::from_le_bytes(crc_bytes);
+    let computed_crc = crc32_ieee(&frame_buf[..body_end]);
+    if stored_crc != computed_crc {
+        return Ok(WalFrameStep::Truncated);
+    }
+
+    Ok(WalFrameStep::Frame {
+        body_range: body_start..body_end,
+        frame_end,
+    })
+}
+
+fn replay_wal_file(
+    wal_path: &Path,
+    inner: &mut StoreInner,
+    now_instant: Instant,
+    now_ms: u64,
+    max_wal_bytes: u64,
+) -> Result<(usize, u64), StoreError> {
+    let wal_file = match File::open(wal_path) {
         Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            return Ok(RecoveredStore {
-                inner,
-                wal_entries: 0,
-                wal_bytes: 0,
-            });
-        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((0, 0)),
         Err(err) => {
             return Err(persistence_err(format!(
                 "failed opening WAL {}: {err}",
@@ -583,30 +681,19 @@ pub(super) fn open_store_blocking_with_limits(
     })?;
 
     if magic_read == 0 {
-        return Ok(RecoveredStore {
-            inner,
-            wal_entries: 0,
-            wal_bytes: 0,
-        });
+        return Ok((0, 0));
     }
-
     if (magic_read as u64) > max_wal_bytes {
         return Err(persistence_err(format!(
             "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
             wal_path.display()
         )));
     }
-
     if magic_read < WAL_MAGIC.len() {
         drop(reader);
-        truncate_wal_file(&wal_path, 0)?;
-        return Ok(RecoveredStore {
-            inner,
-            wal_entries: 0,
-            wal_bytes: 0,
-        });
+        truncate_wal_file(wal_path, 0)?;
+        return Ok((0, 0));
     }
-
     if &magic_buf != WAL_MAGIC {
         return Err(persistence_err(
             "invalid durable job store WAL magic header",
@@ -619,107 +706,57 @@ pub(super) fn open_store_blocking_with_limits(
     let mut frame_buf = Vec::new();
 
     loop {
-        let mut len_bytes = [0u8; WAL_FRAME_LEN_BYTES];
-        let len_read = read_exact_or_eof(&mut reader, &mut len_bytes).map_err(|err| {
-            persistence_err(format!(
-                "failed reading WAL frame length from {}: {err}",
-                wal_path.display()
-            ))
-        })?;
-        if len_read == 0 {
-            break;
+        match read_wal_frame(&mut reader, wal_path, offset, max_wal_bytes, &mut frame_buf)? {
+            WalFrameStep::Eof => break,
+            WalFrameStep::Truncated => {
+                truncated = true;
+                break;
+            }
+            WalFrameStep::Frame {
+                body_range,
+                frame_end,
+            } => {
+                let sequenced = decode_wal_body(&frame_buf[body_range])?;
+                if sequenced.wal_seq > inner.wal_seq {
+                    inner.apply_wal_entry(sequenced.entry, None, now_instant, now_ms)?;
+                    inner.wal_seq = sequenced.wal_seq;
+                    replayed_entries += 1;
+                }
+                offset = frame_end;
+            }
         }
-        let Some(bytes_after_len) = offset.checked_add(len_read as u64) else {
-            return Err(persistence_err(format!(
-                "WAL {} offset overflow exceeding maximum allowed size ({max_wal_bytes} bytes)",
-                wal_path.display()
-            )));
-        };
-        if bytes_after_len > max_wal_bytes {
-            return Err(persistence_err(format!(
-                "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
-                wal_path.display()
-            )));
-        }
-        if len_read < WAL_FRAME_LEN_BYTES {
-            truncated = true;
-            break;
-        }
-
-        let frame_len = u32::from_le_bytes(len_bytes) as usize;
-        if frame_len == 0 || frame_len > MAX_WAL_FRAME_LEN {
-            truncated = true;
-            break;
-        }
-        let Some(rest_expected) = frame_len.checked_add(WAL_FRAME_CRC_BYTES) else {
-            truncated = true;
-            break;
-        };
-        let Some(total_frame_bytes) = WAL_FRAME_LEN_BYTES.checked_add(rest_expected) else {
-            truncated = true;
-            break;
-        };
-        let Some(frame_end) = offset.checked_add(total_frame_bytes as u64) else {
-            return Err(persistence_err(format!(
-                "WAL {} offset overflow exceeding maximum allowed size ({max_wal_bytes} bytes)",
-                wal_path.display()
-            )));
-        };
-
-        let remaining_budget = max_wal_bytes.saturating_sub(bytes_after_len);
-        let read_cap = (rest_expected as u64).min(remaining_budget.saturating_add(1));
-
-        frame_buf.clear();
-        frame_buf.extend_from_slice(&len_bytes);
-        let rest_read = (&mut reader)
-            .take(read_cap)
-            .read_to_end(&mut frame_buf)
-            .map_err(|err| {
-                persistence_err(format!(
-                    "failed reading WAL frame from {}: {err}",
-                    wal_path.display()
-                ))
-            })?;
-        if (rest_read as u64) > remaining_budget {
-            return Err(persistence_err(format!(
-                "WAL {} exceeds maximum allowed size ({max_wal_bytes} bytes)",
-                wal_path.display()
-            )));
-        }
-        if rest_read < rest_expected {
-            truncated = true;
-            break;
-        }
-
-        let body_start = WAL_FRAME_LEN_BYTES;
-        let body_end = body_start + frame_len;
-        let crc_bytes: [u8; 4] = frame_buf[body_end..body_end + WAL_FRAME_CRC_BYTES]
-            .try_into()
-            .map_err(|_| persistence_err("failed reading WAL frame crc32"))?;
-        let stored_crc = u32::from_le_bytes(crc_bytes);
-        let computed_crc = crc32_ieee(&frame_buf[..body_end]);
-        if stored_crc != computed_crc {
-            truncated = true;
-            break;
-        }
-
-        let sequenced = decode_wal_body(&frame_buf[body_start..body_end])?;
-        if sequenced.wal_seq > inner.wal_seq {
-            inner.apply_wal_entry(sequenced.entry, None, now_instant, now_ms)?;
-            inner.wal_seq = sequenced.wal_seq;
-            replayed_entries += 1;
-        }
-        offset = frame_end;
     }
 
     drop(reader);
     if truncated {
-        truncate_wal_file(&wal_path, offset)?;
+        truncate_wal_file(wal_path, offset)?;
     }
+
+    Ok((replayed_entries, offset))
+}
+
+pub(super) fn open_store_blocking_with_limits(
+    checkpoint_path: &Path,
+    now_instant: Instant,
+    now_ms: u64,
+    max_snapshot_bytes: usize,
+    max_snapshot_jobs: usize,
+    max_wal_bytes: u64,
+) -> Result<RecoveredStore, StoreError> {
+    let mut inner = load_or_init_checkpoint(
+        checkpoint_path,
+        now_instant,
+        now_ms,
+        max_snapshot_bytes,
+        max_snapshot_jobs,
+    )?;
+    let wal_path = wal_path_for(checkpoint_path);
+    let (wal_entries, wal_bytes) =
+        replay_wal_file(&wal_path, &mut inner, now_instant, now_ms, max_wal_bytes)?;
 
     Ok(RecoveredStore {
         inner,
-        wal_entries: replayed_entries,
-        wal_bytes: offset,
+        wal_entries,
+        wal_bytes,
     })
 }

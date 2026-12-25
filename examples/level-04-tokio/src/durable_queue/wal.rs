@@ -62,7 +62,7 @@ pub(super) enum WalEntry {
     DeadLetter {
         id: JobId,
         lease_token: Option<LeaseToken>,
-        last_error: String,
+        last_error: Arc<str>,
     },
     ReleaseLease {
         id: JobId,
@@ -205,10 +205,6 @@ impl<'a> BinaryReader<'a> {
         Ok(Arc::from(self.read_str_slice()?))
     }
 
-    pub(super) fn read_string(&mut self) -> Result<String, StoreError> {
-        Ok(self.read_str_slice()?.to_owned())
-    }
-
     pub(super) fn read_nonzero_u32(&mut self, ctx: &str) -> Result<NonZeroU32, StoreError> {
         NonZeroU32::new(self.read_u32()?)
             .ok_or_else(|| persistence_err(format!("{ctx} must be non-zero")))
@@ -313,7 +309,7 @@ pub(super) fn encode_wal_frames<'a>(
                     }
                     None => out.push(0),
                 }
-                push_len_prefixed_str(&mut out, last_error);
+                push_len_prefixed_str(&mut out, last_error.as_ref());
             }
             WalEntry::ReleaseLease {
                 id,
@@ -390,7 +386,7 @@ pub(super) fn decode_wal_body(body: &[u8]) -> Result<SequencedWalEntry, StoreErr
                     )));
                 }
             };
-            let last_error = reader.read_string()?;
+            let last_error = reader.read_arc_str()?;
             WalEntry::DeadLetter {
                 id,
                 lease_token,

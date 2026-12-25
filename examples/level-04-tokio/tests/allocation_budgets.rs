@@ -501,6 +501,25 @@ fn assert_raft_and_bft_invariant_checks_zero_allocs() {
         "BftCluster::check_safety must perform zero heap allocations on valid clusters"
     );
 
+    // إعادة تشغيل جولة صادقة دافئة (مفاتيح BTreeMap موجودة مسبقًا): يجب أن تنفّذ بصفر تخصيصات كومة بفضل InlineQcs
+    let warm_proposal = Proposal {
+        view: View::new(3),
+        block_id: BlockId::new(100),
+        payload: Arc::from("warm-view"),
+        justify_qc: prev_prepare_qc,
+    };
+    let (warm_view_res, warm_view_delta) =
+        measure_allocs(|| bft_cluster.run_honest_view(&warm_proposal));
+    let warm_outcome = warm_view_res.expect("warm honest view must succeed");
+    assert!(warm_outcome.safety_preserved);
+    assert_eq!(warm_outcome.prepare_qcs.len(), 1);
+    assert_eq!(warm_outcome.commit_qcs.len(), 1);
+    assert_eq!(
+        warm_view_delta,
+        AllocDelta::ZERO,
+        "warm BftCluster::run_honest_view must perform zero heap allocations via InlineQcs"
+    );
+
     // 3) قياس المسار الدافئ في `RaftNode::broadcast_append_entries`:
     //    - بث النبضات للأقران المواكبين: AllocDelta::ZERO.
     //    - بث لاحقة مشتركة إلى 4 أقران بنفس next_index: تخصيص واحد فقط لشريحة `Arc<[LogEntry]>`
