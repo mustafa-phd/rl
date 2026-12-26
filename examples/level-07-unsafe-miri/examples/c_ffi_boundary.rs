@@ -1,5 +1,5 @@
 //! مثال قابل للتشغيل: حدود C FFI (`unsafe extern "C"`, `#[repr(C)]`, `CStr`, `catch_unwind`,
-//! `FfiStatus`/`TryFrom`, `ffi_bool_from_u8`, `is_valid_ffi_slice_len`, `with_ffi_bytes`, `OpaqueHandle`, و `Option<extern "C" fn>`).
+//! `FfiStatus`/`TryFrom`, `ffi_bool_from_u8`, `is_valid_ffi_slice_len`, `with_ffi_bytes`, `OpaqueHandle`, و `Option<extern "C-unwind" fn>`).
 //!
 //! شغّله عبر:
 //! `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`
@@ -26,7 +26,7 @@ unsafe extern "C" {
     fn abs(input: c_int) -> c_int;
 }
 
-extern "C" fn double_val(x: c_int) -> c_int {
+extern "C-unwind" fn double_val(x: c_int) -> c_int {
     x.checked_mul(2).unwrap_or(FFI_ERR_OVERFLOW)
 }
 
@@ -174,7 +174,7 @@ fn main() {
     unsafe { ffi_ctx_destroy(raw_out) };
     assert_eq!(ffi_ctx_destroy_count(), drops_before + 2);
 
-    // 9) دالة رد نداء C قابلة للفراغ (`Option<extern "C" fn>`) بفضل تحسين المؤشر الصفري (`NPO`)
+    // 9) دالة رد نداء C قابلة للفراغ (`Option<extern "C-unwind" fn>`) بفضل تحسين المؤشر الصفري (`NPO`)
     assert_eq!(mem::size_of::<FfiCallback>(), mem::size_of::<usize>());
     let cb_some = ffi_invoke_callback(Some(double_val), 21);
     let cb_overflow = ffi_invoke_callback(Some(double_val), c_int::MAX);

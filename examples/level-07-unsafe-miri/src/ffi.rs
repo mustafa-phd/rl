@@ -470,24 +470,38 @@ impl Drop for OpaqueHandle {
     }
 }
 
-/// نوع دالة رد نداء C قابلة للفراغ (`NULL`) بفضل تحسين المؤشر الصفري (`NPO`) لـ `Option<extern "C" fn(...)>`.
-pub type FfiCallback = Option<extern "C" fn(c_int) -> c_int>;
+/// نوع دالة رد نداء C قابلة للفراغ (`NULL`) وتسمح بالتفريغ (`C-unwind`) بفضل تحسين المؤشر الصفري (`NPO`) لـ `Option<extern "C-unwind" fn(...)>`.
+///
+/// استخدام `extern "C-unwind"` يسمح لأي `panic!` داخل دالة رد النداء بالتفريغ بأمان حتى يلتقطه
+/// [`std::panic::catch_unwind`] داخل [`ffi_invoke_callback`] بدل إجهاض العملية فورًا (`SIGABRT`)
+/// كما يحدث مع `extern "C"` ذات سلوك `nounwind` في Rust 2024.
+pub type FfiCallback = Option<extern "C-unwind" fn(c_int) -> c_int>;
 
-/// استدعاء دالة رد نداء C قابلة للفراغ مع إرجاع [`FFI_ERR_NULL`] عند `None`.
+/// استدعاء دالة رد نداء C قابلة للفراغ مع إرجاع [`FFI_ERR_NULL`] عند `None` و[`FFI_ERR_PANIC`] عند حدوث `panic!`.
 ///
 /// بفضل تحسين المؤشر الصفري (`NPO`) يكون حجم وABI النوع [`FfiCallback`] مطابقًا تمامًا
-/// لمؤشر دالة C قابل لأن يكون `NULL`.
+/// لمؤشر دالة C قابل لأن يكون `NULL`. وتبقى هذه الدالة نفسها بواجهة `extern "C"` حتى
+/// يحتوي `catch_unwind` التفريغ القادم من دالة رد النداء (`extern "C-unwind"`) قبل العودة إلى C.
+///
+/// > ملاحظة: عند البناء بخيار `panic = "abort"` لا يمكن لـ `catch_unwind` اعتراض الإجهاض (`abort`).
 ///
 /// ```
 /// use std::ffi::c_int;
-/// use level_07_unsafe_miri::{ffi_invoke_callback, FFI_ERR_NULL, FFI_ERR_OVERFLOW};
+/// use level_07_unsafe_miri::{
+///     ffi_invoke_callback, FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC,
+/// };
 ///
-/// extern "C" fn double_val(x: c_int) -> c_int {
+/// extern "C-unwind" fn double_val(x: c_int) -> c_int {
 ///     x.checked_mul(2).unwrap_or(FFI_ERR_OVERFLOW)
+/// }
+///
+/// extern "C-unwind" fn panic_cb(_x: c_int) -> c_int {
+///     panic!("callback failure")
 /// }
 ///
 /// assert_eq!(ffi_invoke_callback(Some(double_val), 21), 42);
 /// assert_eq!(ffi_invoke_callback(Some(double_val), c_int::MAX), FFI_ERR_OVERFLOW);
+/// assert_eq!(ffi_invoke_callback(Some(panic_cb), 21), FFI_ERR_PANIC);
 /// assert_eq!(ffi_invoke_callback(None, 21), FFI_ERR_NULL);
 /// ```
 // SAFETY: اسم الرمز `ffi_invoke_callback` فريد في مساحة الربط ومطابق لـ C ABI دون تعارض مع رموز قياسية.
@@ -748,15 +762,15 @@ mod tests {
 
     #[test]
     fn ffi_invoke_callback_supports_null_npo_and_valid_callbacks() {
-        extern "C" fn add_ten(x: c_int) -> c_int {
+        extern "C-unwind" fn add_ten(x: c_int) -> c_int {
             x.checked_add(10).unwrap_or(FFI_ERR_OVERFLOW)
         }
 
-        extern "C" fn negate(x: c_int) -> c_int {
+        extern "C-unwind" fn negate(x: c_int) -> c_int {
             x.checked_neg().unwrap_or(FFI_ERR_OVERFLOW)
         }
 
-        extern "C" fn double_val(x: c_int) -> c_int {
+        extern "C-unwind" fn double_val(x: c_int) -> c_int {
             x.checked_mul(2).unwrap_or(FFI_ERR_OVERFLOW)
         }
 
@@ -775,5 +789,14 @@ mod tests {
             FFI_ERR_OVERFLOW
         );
         assert_eq!(ffi_invoke_callback(None, 32), FFI_ERR_NULL);
+    }
+
+    #[test]
+    fn ffi_invoke_callback_catches_panicking_callback() {
+        extern "C-unwind" fn panicking_cb(_x: c_int) -> c_int {
+            panic!("intentional callback panic")
+        }
+
+        assert_eq!(ffi_invoke_callback(Some(panicking_cb), 21), FFI_ERR_PANIC);
     }
 }

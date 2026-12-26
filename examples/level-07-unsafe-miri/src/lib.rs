@@ -12,7 +12,7 @@
 //! - واجهة C ABI متوافقة مع **Miri** (`#[repr(C)]`، `extern "C"`، [`CStr`](std::ffi::CStr)،
 //!   فك ترميز التعدادات بـ `TryFrom` و`bool` عبر [`FfiStatus`] و [`ffi_bool_from_u8`]،
 //!   المقابض المعتمة و`#[repr(transparent)]` عبر [`OpaqueCContext`] و [`OpaqueHandle`]،
-//!   ردود النداء القابلة للفراغ `Option<extern "C" fn(...)>` عبر [`ffi_invoke_callback`]،
+//!   ردود النداء القابلة للفراغ `Option<extern "C-unwind" fn(...)>` عبر [`ffi_invoke_callback`]،
 //!   رفض المؤشرات الصفرية، الحساب المفحوص بمؤشر مخرج، واحتواء `panic!` عبر `catch_unwind`)
 //!   عبر [`PacketStat`] و [`ffi_inspect_cstr`] و [`ffi_add_checked`] و [`ffi_guarded_div`].
 //! - الهياكل ذاتية الإشارة المثبّتة داخل `Pin<Rc<Self>>` عبر [`PinnedSelfRef`].

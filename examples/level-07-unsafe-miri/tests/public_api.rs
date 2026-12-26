@@ -112,11 +112,15 @@ fn crate_root_public_api_ffi_surface() {
     assert_eq!(unsafe { ffi_guarded_div(42, 0, &mut out) }, FFI_ERR_PANIC);
     assert_eq!(out, 42);
 
-    extern "C" fn inc(x: c_int) -> c_int {
+    extern "C-unwind" fn inc(x: c_int) -> c_int {
         x.checked_add(1).unwrap_or(FFI_ERR_OVERFLOW)
+    }
+    extern "C-unwind" fn panicking_cb(_x: c_int) -> c_int {
+        panic!("intentional callback panic in public_api")
     }
     let cb: FfiCallback = Some(inc);
     assert_eq!(ffi_invoke_callback(cb, 41), 42);
+    assert_eq!(ffi_invoke_callback(Some(panicking_cb), 41), FFI_ERR_PANIC);
     assert_eq!(ffi_invoke_callback(None, 41), FFI_ERR_NULL);
 
     let before = ffi_ctx_destroy_count();
