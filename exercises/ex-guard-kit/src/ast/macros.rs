@@ -242,24 +242,57 @@ where
     ControlFlow::Continue(())
 }
 
-/// يتحقق مما إذا كان العنصر عند `idx` يبدأ كتلة `unsafe { ... }` أو يهرّب رمز `unsafe`
-/// داخل استدعاء ماكرو (مثل `run_u!(unsafe, *p)`) ويعيد معرّف `unsafe` للحفاظ على موقعه،
-/// مع استثناء تعريفات `unsafe fn`/`unsafe trait`/`unsafe impl`/`unsafe extern`.
-pub(crate) fn unsafe_block_start_ident(trees: &[TokenTree], idx: usize) -> Option<&Ident> {
+/// تصنيف سياقي لظهور الكلمة المفتاحية `unsafe` داخل تيار رموز ماكرو خام.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsafeTokenKind {
+    /// كتلة `unsafe { ... }` أو رمز `unsafe` مهرَّب داخل استدعاء ماكرو.
+    Block,
+    /// تصريح دالة `unsafe fn`.
+    Fn,
+    /// تصريح سمة `unsafe trait`.
+    Trait,
+    /// تنفيذ `unsafe impl`.
+    Impl,
+    /// كتلة `unsafe extern`.
+    Extern,
+    /// سمة `#[unsafe(...)]`.
+    Attr,
+}
+
+/// يصنّف الكلمة المفتاحية `unsafe` عند الفهرس `idx` داخل شريحة `TokenTree` خام
+/// مع إرجاع معرّف `unsafe` للحفاظ على موقعه.
+pub(crate) fn classify_unsafe_token(
+    trees: &[TokenTree],
+    idx: usize,
+) -> Option<(&Ident, UnsafeTokenKind)> {
     let TokenTree::Ident(id) = trees.get(idx)? else {
         return None;
     };
     if id != "unsafe" {
         return None;
     }
-    if matches!(
-        trees.get(idx + 1),
-        Some(TokenTree::Ident(next))
-            if next == "fn" || next == "trait" || next == "impl" || next == "extern"
-    ) {
-        return None;
-    }
-    Some(id)
+    let kind = match trees.get(idx + 1) {
+        Some(TokenTree::Ident(next)) if next == "fn" => UnsafeTokenKind::Fn,
+        Some(TokenTree::Ident(next)) if next == "trait" => UnsafeTokenKind::Trait,
+        Some(TokenTree::Ident(next)) if next == "impl" => UnsafeTokenKind::Impl,
+        Some(TokenTree::Ident(next)) if next == "extern" => UnsafeTokenKind::Extern,
+        Some(TokenTree::Group(g))
+            if matches!(g.delimiter(), proc_macro2::Delimiter::Parenthesis) =>
+        {
+            if idx > 0
+                && matches!(
+                    trees.get(idx - 1),
+                    Some(TokenTree::Punct(p)) if p.as_char() == '#'
+                )
+            {
+                UnsafeTokenKind::Attr
+            } else {
+                UnsafeTokenKind::Block
+            }
+        }
+        _ => UnsafeTokenKind::Block,
+    };
+    Some((id, kind))
 }
 
 /// يحاول تحليل تحويل `as <Type>` ابتداءً من موضع الكلمة المفتاحية `as` داخل شريحة `TokenTree` خام.

@@ -4,7 +4,9 @@ use syn::{BinOp, Block, Expr, ExprLoop, ExprMatch, Member, Pat, Stmt};
 
 use super::super::unwrap_transparent_expr;
 use super::super::walker::ScopeStack;
-use super::const_eval::{expr_const_bool, expr_const_int, expr_is_unconditional_terminator};
+use super::const_eval::{
+    ConstBoolScope, expr_const_bool_in, expr_const_int, expr_is_unconditional_terminator,
+};
 use super::expr_taint::{
     TaintKind, TaintScope, apply_assign_lhs_taint, bind_pat_taint, expr_call_last_ident_in,
     unwrap_expr_and_single_tail_block,
@@ -45,14 +47,18 @@ fn expr_option_or_result_variant(expr: &Expr) -> Option<&'static str> {
     }
 }
 
-fn pat_static_match_for_scrutinee(pat: &Pat, scrutinee: &Expr) -> Option<bool> {
+fn pat_static_match_for_scrutinee(
+    pat: &Pat,
+    scrutinee: &Expr,
+    const_bools: &ConstBoolScope,
+) -> Option<bool> {
     match pat {
-        Pat::Paren(p) => pat_static_match_for_scrutinee(&p.pat, scrutinee),
-        Pat::Reference(r) => pat_static_match_for_scrutinee(&r.pat, scrutinee),
+        Pat::Paren(p) => pat_static_match_for_scrutinee(&p.pat, scrutinee, const_bools),
+        Pat::Reference(r) => pat_static_match_for_scrutinee(&r.pat, scrutinee, const_bools),
         Pat::Wild(_) => Some(true),
         Pat::Ident(pi) => {
             if let Some((_, sub)) = &pi.subpat {
-                pat_static_match_for_scrutinee(sub, scrutinee)
+                pat_static_match_for_scrutinee(sub, scrutinee, const_bools)
             } else {
                 Some(true)
             }
@@ -60,7 +66,7 @@ fn pat_static_match_for_scrutinee(pat: &Pat, scrutinee: &Expr) -> Option<bool> {
         Pat::Or(po) => {
             let mut all_false = !po.cases.is_empty();
             for case in &po.cases {
-                match pat_static_match_for_scrutinee(case, scrutinee) {
+                match pat_static_match_for_scrutinee(case, scrutinee, const_bools) {
                     Some(true) => return Some(true),
                     Some(false) => {}
                     None => all_false = false,
@@ -69,7 +75,9 @@ fn pat_static_match_for_scrutinee(pat: &Pat, scrutinee: &Expr) -> Option<bool> {
             all_false.then_some(false)
         }
         Pat::Lit(pl) => match &pl.lit {
-            syn::Lit::Bool(lb) => expr_const_bool(scrutinee).map(|sv| sv == lb.value),
+            syn::Lit::Bool(lb) => {
+                expr_const_bool_in(scrutinee, const_bools).map(|sv| sv == lb.value)
+            }
             syn::Lit::Int(li) => expr_const_int(scrutinee)
                 .and_then(|sv| li.base10_parse::<i128>().ok().map(|pv| sv == pv)),
             _ => None,
@@ -128,12 +136,12 @@ pub(super) fn eval_match_taint(
     let mut live_results: Vec<Option<TaintKind>> = Vec::new();
 
     for arm in &em.arms {
-        let pat_match = pat_static_match_for_scrutinee(&arm.pat, &em.expr);
+        let pat_match = pat_static_match_for_scrutinee(&arm.pat, &em.expr, &cfg.const_bools);
         if pat_match == Some(false) {
             continue;
         }
         if let Some((_, guard)) = &arm.guard
-            && expr_const_bool(guard) == Some(false)
+            && expr_const_bool_in(guard, &cfg.const_bools) == Some(false)
         {
             continue;
         }
@@ -216,7 +224,7 @@ fn collect_expr_loop_breaks(
                 out,
             );
         }
-        Expr::If(eif) => match expr_const_bool(&eif.cond) {
+        Expr::If(eif) => match expr_const_bool_in(&eif.cond, &cfg.const_bools) {
             Some(true) => collect_block_loop_breaks(
                 &eif.then_branch,
                 loop_label,
@@ -257,12 +265,13 @@ fn collect_expr_loop_breaks(
         Expr::Match(em) => {
             let scrutinee_kind = find_expr_referenced_taint_in(&em.expr, locals, cfg);
             for arm in &em.arms {
-                let pat_match = pat_static_match_for_scrutinee(&arm.pat, &em.expr);
+                let pat_match =
+                    pat_static_match_for_scrutinee(&arm.pat, &em.expr, &cfg.const_bools);
                 if pat_match == Some(false) {
                     continue;
                 }
                 if let Some((_, guard)) = &arm.guard
-                    && expr_const_bool(guard) == Some(false)
+                    && expr_const_bool_in(guard, &cfg.const_bools) == Some(false)
                 {
                     continue;
                 }
@@ -289,7 +298,7 @@ fn collect_expr_loop_breaks(
                 out,
             );
         }
-        Expr::While(ew) if expr_const_bool(&ew.cond) != Some(false) => {
+        Expr::While(ew) if expr_const_bool_in(&ew.cond, &cfg.const_bools) != Some(false) => {
             collect_block_loop_breaks(
                 &ew.body,
                 loop_label,

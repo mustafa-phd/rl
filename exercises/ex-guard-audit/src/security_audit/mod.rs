@@ -25,8 +25,8 @@ mod secret_guards;
 
 pub use async_blocking::{audit_blocking_in_async, audit_typestate_builder_option};
 pub use ct_and_headers::{
-    audit_constant_time_helpers, audit_from_request_parts_raw_headers, is_ct_equality_helper_name,
-    is_ct_select_swap_helper_name,
+    audit_constant_time_helpers, audit_from_request_parts_raw_headers, audit_mac_verifier_ct,
+    is_ct_equality_helper_name, is_ct_select_swap_helper_name,
 };
 use ex_guard_kit::ast::{
     ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases, collect_alias_candidates,
@@ -37,7 +37,10 @@ pub use extra_guards::{
     audit_stack_buf_zeroize, audit_ttl_store_hygiene,
 };
 pub(crate) use secret_guards::contains_ascii_case_insensitive;
-pub use secret_guards::{audit_invariant_zeroize_guard, audit_token_issuer_secret};
+pub use secret_guards::{
+    CrateStringAliasContext, audit_invariant_zeroize_guard, audit_token_issuer_secret,
+    audit_token_issuer_secret_with_context,
+};
 
 /// نتيجة تدقيق أمني واحدة على مستوى شجرة الـ AST.
 #[derive(Clone, Debug, PartialEq, Eq)]

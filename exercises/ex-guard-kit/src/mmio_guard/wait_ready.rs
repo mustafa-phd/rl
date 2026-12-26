@@ -268,9 +268,9 @@ impl WaitReadyLoopScan<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) {
-        let mut visited = HashSet::new();
         match unwrap_transparent(expr) {
             Expr::Loop(el) => {
+                let mut visited = HashSet::new();
                 let reads = block_reachably_reads_self(&el.body, self.parsed, &mut visited, 0);
                 let spins =
                     analyze_spin_block(&el.body, &[], None, self.parsed, &mut self.const_bools)
@@ -283,6 +283,7 @@ impl WaitReadyLoopScan<'_> {
                 if expr_const_bool_in(&ew.cond, &self.const_bools) == Some(false) {
                     return;
                 }
+                let mut visited = HashSet::new();
                 let reads = expr_reachably_reads_self(&ew.cond, self.parsed, &mut visited, 0)
                     || block_reachably_reads_self(&ew.body, self.parsed, &mut visited, 0);
                 let mut exit_flags = Vec::new();
@@ -304,6 +305,7 @@ impl WaitReadyLoopScan<'_> {
                     return;
                 }
                 let repeat = iter_chain_repeat_with_closure(&ef.expr, self.parsed);
+                let mut visited = HashSet::new();
                 let reads = block_reachably_reads_self(&ef.body, self.parsed, &mut visited, 0)
                     || repeat.is_some_and(|rc| {
                         expr_reachably_reads_self(&rc.body, self.parsed, &mut visited, 0)
@@ -324,7 +326,10 @@ impl WaitReadyLoopScan<'_> {
                 self.record(reads, spins);
                 self.block(&ef.body);
             }
-            Expr::MethodCall(mc) => self.scan_method_call(mc, &mut visited),
+            Expr::MethodCall(mc) => {
+                let mut visited = HashSet::new();
+                self.scan_method_call(mc, &mut visited);
+            }
             Expr::If(eif) => {
                 self.expr(&eif.cond);
                 let else_expr = eif.else_branch.as_ref().map(|(_, eb)| eb.as_ref());

@@ -335,6 +335,25 @@ impl<'a> FnBody<'a> {
         )
     }
 
+    /// نسخة واعية بفهرس الماكروهات (`MacroIndex`) من [`Self::has_short_circuit_on_tainted_bindings`].
+    pub fn has_short_circuit_on_tainted_bindings_in_source(
+        &self,
+        source: &ParsedSource,
+        seed_idents: &[&str],
+        source_calls: &[&str],
+        source_fields: &[&str],
+        safe_ct_calls: &[&str],
+    ) -> bool {
+        crate::ast::taint::has_short_circuit_on_tainted_bindings_with_source(
+            self.block,
+            Some(source),
+            seed_idents,
+            source_calls,
+            source_fields,
+            safe_ct_calls,
+        )
+    }
+
     pub(crate) fn has_receiver_param(&self) -> bool {
         self.sig.is_some_and(|sig| {
             sig.inputs

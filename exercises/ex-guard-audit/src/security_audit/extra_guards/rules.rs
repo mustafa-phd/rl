@@ -1,137 +1,15 @@
 //! وحدة فرعية مستخرجة من `extra_guards.rs` للحفاظ على حدّ 600 سطر.
 
-use std::collections::HashMap;
-
+use super::policy_ttl::{audit_policy_bool_and_issuer_expect, audit_ttl_consumer_hygiene};
+use super::raw_secret::RawSecretTypeIndex;
 use super::*;
-use ex_guard_kit::ast::{ItemWalkOptions, alias_resolves_to, walk_expanded_items};
-
-fn ident_is_or_aliases(ident: &str, target: &str, aliases: &HashMap<String, Vec<String>>) -> bool {
-    ident == target || alias_resolves_to(ident, target, aliases)
-}
-
-enum AliasShape {
-    U8,
-    RawSecret,
-    Ref(Box<AliasShape>),
-    ByteSeq(Box<AliasShape>),
-    VecArgs(Vec<AliasShape>),
-    WrapperArgs(Vec<AliasShape>),
-    Named(String),
-    Other,
-}
-
-fn classify_type_shape(ty: &Type, aliases: &HashMap<String, Vec<String>>) -> AliasShape {
-    match ty {
-        Type::Group(g) => classify_type_shape(&g.elem, aliases),
-        Type::Paren(p) => classify_type_shape(&p.elem, aliases),
-        Type::Reference(r) => AliasShape::Ref(Box::new(classify_type_shape(&r.elem, aliases))),
-        Type::Array(arr) => AliasShape::ByteSeq(Box::new(classify_type_shape(&arr.elem, aliases))),
-        Type::Slice(s) => AliasShape::ByteSeq(Box::new(classify_type_shape(&s.elem, aliases))),
-        Type::Path(tp) => {
-            let Some(last) = tp.path.segments.last() else {
-                return AliasShape::Other;
-            };
-            let ident = last.ident.to_string();
-            if ident_is_or_aliases(&ident, "u8", aliases) {
-                return AliasShape::U8;
-            }
-            if ident_is_or_aliases(&ident, "String", aliases)
-                || ident_is_or_aliases(&ident, "str", aliases)
-            {
-                return AliasShape::RawSecret;
-            }
-            let collect_type_args = || -> Vec<AliasShape> {
-                match &last.arguments {
-                    syn::PathArguments::AngleBracketed(ab) => ab
-                        .args
-                        .iter()
-                        .filter_map(|arg| match arg {
-                            syn::GenericArgument::Type(inner) => {
-                                Some(classify_type_shape(inner, aliases))
-                            }
-                            _ => None,
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                }
-            };
-            if ident_is_or_aliases(&ident, "Vec", aliases) {
-                return AliasShape::VecArgs(collect_type_args());
-            }
-            if ["Arc", "Box", "Option", "RwLock", "Mutex"]
-                .iter()
-                .any(|&w| ident_is_or_aliases(&ident, w, aliases))
-            {
-                return AliasShape::WrapperArgs(collect_type_args());
-            }
-            AliasShape::Named(ident)
-        }
-        _ => AliasShape::Other,
-    }
-}
-
-fn shape_is_u8<'a>(
-    shape: &AliasShape,
-    type_aliases: &'a HashMap<String, AliasShape>,
-    visited: &mut HashSet<&'a str>,
-) -> bool {
-    match shape {
-        AliasShape::U8 => true,
-        AliasShape::Named(name) => {
-            if let Some((key, aliased)) = type_aliases.get_key_value(name)
-                && visited.insert(key.as_str())
-            {
-                let hit = shape_is_u8(aliased, type_aliases, visited);
-                visited.remove(key.as_str());
-                return hit;
-            }
-            false
-        }
-        _ => false,
-    }
-}
-
-fn shape_is_raw_secret<'a>(
-    shape: &AliasShape,
-    type_aliases: &'a HashMap<String, AliasShape>,
-    visited: &mut HashSet<&'a str>,
-) -> bool {
-    match shape {
-        AliasShape::RawSecret => true,
-        AliasShape::Ref(inner) => shape_is_raw_secret(inner, type_aliases, visited),
-        AliasShape::ByteSeq(inner) => shape_is_u8(inner, type_aliases, visited),
-        AliasShape::VecArgs(args) => args.iter().any(|a| shape_is_u8(a, type_aliases, visited)),
-        AliasShape::WrapperArgs(args) => args
-            .iter()
-            .any(|a| shape_is_raw_secret(a, type_aliases, visited)),
-        AliasShape::Named(name) => {
-            if let Some((key, aliased)) = type_aliases.get_key_value(name)
-                && visited.insert(key.as_str())
-            {
-                let hit = shape_is_raw_secret(aliased, type_aliases, visited);
-                visited.remove(key.as_str());
-                return hit;
-            }
-            false
-        }
-        AliasShape::U8 | AliasShape::Other => false,
-    }
-}
+use ex_guard_kit::ast::{ItemWalkOptions, walk_expanded_items};
 
 /// 1) فحص `AppState` (حقول عامة + حقول سرّية عارية) وحقن `ORDER BY` عبر `format!`.
 #[must_use]
 pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
-    let mut type_aliases: HashMap<String, AliasShape> = HashMap::new();
-
-    walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
-        if let Item::Type(ty_item) = item {
-            type_aliases.insert(
-                ty_item.ident.to_string(),
-                classify_type_shape(&ty_item.ty, ctx.aliases),
-            );
-        }
-    });
+    let type_index = RawSecretTypeIndex::from_parsed(parsed);
 
     walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, ctx| {
         if let Item::Struct(node) = item {
@@ -155,21 +33,18 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
                         ]
                         .iter()
                         .any(|kw| fname.contains(kw));
-                        if is_secret_name {
-                            let shape = classify_type_shape(&f.ty, ctx.aliases);
-                            let mut visited = HashSet::new();
-                            if shape_is_raw_secret(&shape, &type_aliases, &mut visited) {
-                                let ty_str = f.ty.to_token_stream().to_string();
-                                findings.push(SecurityAuditFinding {
-                                    line: line_of(f.span()),
-                                    kind: "app_state_raw_secret_field",
-                                    item_name: format!("{name}::{fname}"),
-                                    detail: format!(
-                                        "`{name}::{fname}` stores secret material in raw `{ty_str}`"
-                                    ),
-                                    audit: "app_state_and_order_by",
-                                });
-                            }
+                        if is_secret_name && type_index.type_contains_raw_secret(&f.ty, ctx.aliases)
+                        {
+                            let ty_str = f.ty.to_token_stream().to_string();
+                            findings.push(SecurityAuditFinding {
+                                line: line_of(f.span()),
+                                kind: "app_state_raw_secret_field",
+                                item_name: format!("{name}::{fname}"),
+                                detail: format!(
+                                    "`{name}::{fname}` stores secret material in raw `{ty_str}`"
+                                ),
+                                audit: "app_state_and_order_by",
+                            });
                         }
                     }
                 }
@@ -343,6 +218,7 @@ pub fn audit_primitive_policy_enums(parsed: &ParsedSource) -> Vec<SecurityAuditF
         },
     );
 
+    audit_policy_bool_and_issuer_expect(parsed, &mut findings);
     findings
 }
 
@@ -431,7 +307,36 @@ pub fn audit_ttl_store_hygiene(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
         }
     });
 
+    audit_ttl_consumer_hygiene(parsed, &manual_drop_types, &mut findings);
     findings
+}
+
+fn ufcs_panic_call(ec: &syn::ExprCall) -> Option<(usize, &'static str, String)> {
+    let Expr::Path(ep) = ec.func.as_ref() else {
+        return None;
+    };
+    let last = ep.path.segments.last()?;
+    let m = last.ident.to_string();
+    if !matches!(m.as_str(), "unwrap" | "expect") {
+        return None;
+    }
+    let is_option_or_result = ep.qself.is_some()
+        || ep
+            .path
+            .segments
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|seg| seg.ident == "Option" || seg.ident == "Result");
+    if !is_option_or_result {
+        return None;
+    }
+    let kind = if m == "unwrap" {
+        "prod_unwrap"
+    } else {
+        "prod_expect"
+    };
+    Some((line_of(last.ident.span()), kind, m))
 }
 
 /// 4) فحص `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` في الشيفرة الإنتاجية (`prod_panics`).
@@ -451,6 +356,17 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
                     },
                     item_name: m,
                     detail: "production panic-prone method call".to_owned(),
+                    audit: "prod_panics",
+                });
+            }
+        }
+        WalkNode::Expr(Expr::Call(ec)) => {
+            if let Some((line, kind, item_name)) = ufcs_panic_call(ec) {
+                findings.push(SecurityAuditFinding {
+                    line,
+                    kind,
+                    item_name,
+                    detail: "production panic-prone UFCS call".to_owned(),
                     audit: "prod_panics",
                 });
             }

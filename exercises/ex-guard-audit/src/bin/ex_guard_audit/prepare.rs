@@ -1,0 +1,133 @@
+//! تحضير طلبات الدُفعات وتحليل الملفات المصدرية لمرة واحدة في `ex_guard_audit`.
+
+use std::collections::HashSet;
+use std::fs;
+
+use ex_guard_audit::json_mini::JsonValue;
+use ex_guard_audit::{ParsedSource, RustLexExport, lex_rust2024_for_export};
+
+use super::AST_CHECKS;
+
+pub(super) struct PreparedRequest<'a> {
+    pub(super) id: &'a str,
+    pub(super) crate_id: Option<&'a str>,
+    pub(super) checks: Vec<&'a str>,
+    pub(super) require_inline_mod: bool,
+    pub(super) check_sealed_unit_markers: bool,
+    pub(super) skip_cfg_test: bool,
+    pub(super) io_error: Option<String>,
+    pub(super) lex_out: Option<RustLexExport>,
+    pub(super) parsed: Option<Result<(String, usize, ParsedSource), String>>,
+}
+
+fn parse_lenient_for_ast(
+    raw_src: &str,
+    source_path: Option<&str>,
+) -> Result<(String, usize, ParsedSource), String> {
+    let attach = |parsed: ParsedSource| match source_path {
+        Some(p) => parsed.with_source_path(p),
+        None => parsed,
+    };
+    match ParsedSource::parse_preserving_tests(raw_src) {
+        Ok(p) => Ok((raw_src.to_owned(), 0, attach(p))),
+        Err(orig_err) => {
+            let wrapped = format!("fn __ex_guard_audit_snippet() {{\n{raw_src}\n}}\n");
+            match ParsedSource::parse_preserving_tests(&wrapped) {
+                Ok(p) => Ok((wrapped, 1, attach(p))),
+                Err(_) => Err(orig_err),
+            }
+        }
+    }
+}
+
+pub(super) fn prepare_batch_requests<'a>(
+    requests: &'a [JsonValue],
+    crates_needing_ctx: &HashSet<&str>,
+) -> Result<Vec<PreparedRequest<'a>>, String> {
+    let mut prepared = Vec::with_capacity(requests.len());
+    for req in requests {
+        let id = req
+            .get("id")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| "batch request missing string `id`".to_owned())?;
+        let checks: Vec<&str> = req
+            .get("checks")
+            .and_then(JsonValue::as_array)
+            .map(|arr| arr.iter().filter_map(JsonValue::as_str).collect())
+            .unwrap_or_default();
+        let opts = req.get("options");
+        let crate_id = req
+            .get("crate_id")
+            .and_then(JsonValue::as_str)
+            .or_else(|| {
+                opts.and_then(|o| o.get("crate_id"))
+                    .and_then(JsonValue::as_str)
+            })
+            .filter(|s| !s.is_empty());
+        let require_inline_mod = opts
+            .and_then(|o| o.get("require_inline_mod"))
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
+        let check_sealed_unit_markers = opts
+            .and_then(|o| o.get("check_sealed_unit_markers"))
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(true);
+        let skip_cfg_test = opts
+            .and_then(|o| o.get("skip_cfg_test"))
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false);
+
+        let source_path = req.get("path").and_then(JsonValue::as_str);
+        let raw_src = if let Some(src) = req.get("source").and_then(JsonValue::as_str) {
+            src.to_owned()
+        } else if let Some(path_str) = source_path {
+            match fs::read_to_string(path_str) {
+                Ok(s) => s,
+                Err(err) => {
+                    prepared.push(PreparedRequest {
+                        id,
+                        crate_id,
+                        checks,
+                        require_inline_mod,
+                        check_sealed_unit_markers,
+                        skip_cfg_test,
+                        io_error: Some(format!("failed to read file: {err}")),
+                        lex_out: None,
+                        parsed: None,
+                    });
+                    continue;
+                }
+            }
+        } else {
+            return Err(format!(
+                "batch request `{id}` must provide `source` or `path`"
+            ));
+        };
+
+        let lex_out = if checks.contains(&"lex") {
+            Some(lex_rust2024_for_export(&raw_src))
+        } else {
+            None
+        };
+        let needs_ast = checks.iter().any(|c| AST_CHECKS.contains(c))
+            || crate_id.is_some_and(|cid| crates_needing_ctx.contains(cid));
+        let parsed = if needs_ast {
+            Some(parse_lenient_for_ast(&raw_src, source_path))
+        } else {
+            None
+        };
+
+        prepared.push(PreparedRequest {
+            id,
+            crate_id,
+            checks,
+            require_inline_mod,
+            check_sealed_unit_markers,
+            skip_cfg_test,
+            io_error: None,
+            lex_out,
+            parsed,
+        });
+    }
+    Ok(prepared)
+}

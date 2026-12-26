@@ -1,6 +1,8 @@
 //! مدقّق دوال الزمن الثابت (`ct_eq*`, `ct_select*`, `ct_swap*`) وترويسات الهوية الخام في `FromRequestParts`.
 
+mod mac_verifier;
 mod scan_helpers;
+pub use mac_verifier::audit_mac_verifier_ct;
 use scan_helpers::{CtImports, block_is_pure_stub, item_shadows_black_box, walk_ct_use};
 
 use std::collections::{HashMap, HashSet};

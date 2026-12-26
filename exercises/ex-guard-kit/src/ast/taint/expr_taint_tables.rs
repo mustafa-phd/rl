@@ -107,6 +107,17 @@ pub(super) const SHORT_CIRCUIT_QUALIFIED_CALLS: &[(&str, &str)] = &[
     ("slice", "partition_point"),
 ];
 
+pub(super) const MAP_SINK_METHODS: &[&str] = &[
+    "insert",
+    "get",
+    "get_mut",
+    "get_key_value",
+    "contains_key",
+    "remove",
+    "remove_entry",
+    "entry",
+];
+
 pub(super) const NON_VOLATILE_WRITE_CALLS: &[&str] = &[
     "fill",
     "fill_with",

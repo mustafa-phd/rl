@@ -2,8 +2,8 @@
 
 use super::*;
 use ex_guard_kit::ast::{
-    ItemWalkOptions, block_has_non_volatile_write_to_locals,
-    block_has_non_volatile_zero_write_to_locals, walk_expanded_items,
+    ItemWalkOptions, block_has_non_volatile_write_to_locals_in_source,
+    block_has_non_volatile_zero_write_to_locals_in_source, walk_expanded_items,
 };
 
 fn is_zeroize_fn_name(name: &str) -> bool {
@@ -101,6 +101,7 @@ fn collect_buf_seed_idents(
 }
 
 fn check_fn_stack_buf_zeroize(
+    parsed: &ParsedSource,
     sig: &syn::Signature,
     block: &Block,
     in_drop_impl: bool,
@@ -114,9 +115,9 @@ fn check_fn_stack_buf_zeroize(
     }
     let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
     let flagged = if is_drop_or_zeroize {
-        block_has_non_volatile_write_to_locals(block, &seed_refs)
+        block_has_non_volatile_write_to_locals_in_source(parsed, block, &seed_refs)
     } else {
-        block_has_non_volatile_zero_write_to_locals(block, &seed_refs)
+        block_has_non_volatile_zero_write_to_locals_in_source(parsed, block, &seed_refs)
     };
     if flagged {
         findings.push(SecurityAuditFinding {
@@ -138,7 +139,7 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
         ItemWalkOptions::default(),
         &mut |item, _ctx| match item {
             Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
-                check_fn_stack_buf_zeroize(&func.sig, &func.block, false, &mut findings);
+                check_fn_stack_buf_zeroize(parsed, &func.sig, &func.block, false, &mut findings);
             }
             Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
                 let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
@@ -149,7 +150,13 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                         && !is_skipped_prod_attrs(&m.attrs)
                     {
                         let in_drop = is_drop_impl && m.sig.ident == "drop";
-                        check_fn_stack_buf_zeroize(&m.sig, &m.block, in_drop, &mut findings);
+                        check_fn_stack_buf_zeroize(
+                            parsed,
+                            &m.sig,
+                            &m.block,
+                            in_drop,
+                            &mut findings,
+                        );
                     }
                 }
             }
@@ -159,7 +166,7 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                         && !is_skipped_prod_attrs(&m.attrs)
                         && let Some(block) = &m.default
                     {
-                        check_fn_stack_buf_zeroize(&m.sig, block, false, &mut findings);
+                        check_fn_stack_buf_zeroize(parsed, &m.sig, block, false, &mut findings);
                     }
                 }
             }

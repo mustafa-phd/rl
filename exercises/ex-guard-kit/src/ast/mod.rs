@@ -11,6 +11,7 @@ mod impl_query;
 #[doc(hidden)]
 pub mod item_walker;
 mod item_walker_helpers;
+mod macro_index;
 pub(crate) mod macros;
 mod pat_expr;
 mod scope;
@@ -34,7 +35,9 @@ pub use impl_query::ImplQuery;
 #[doc(hidden)]
 pub use item_walker::{ItemWalkContext, ItemWalkOptions, walk_expanded_items};
 #[doc(hidden)]
-pub use macros::{MacroTokenItem, MacroWalkOptions, walk_macro_tokens};
+pub use macro_index::MacroIndex;
+#[doc(hidden)]
+pub use macros::{MacroTokenItem, MacroWalkOptions, UnsafeTokenKind, walk_macro_tokens};
 #[doc(hidden)]
 pub use pat_expr::pat_binds_ident;
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
@@ -42,7 +45,8 @@ pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 pub use taint::{
     ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
     bind_local_const_bool, bind_pat_const_val_in, block_has_non_volatile_write_to_locals,
-    block_has_non_volatile_zero_write_to_locals, expr_const_bool_in, expr_const_val_in,
+    block_has_non_volatile_write_to_locals_in_source, block_has_non_volatile_zero_write_to_locals,
+    block_has_non_volatile_zero_write_to_locals_in_source, expr_const_bool_in, expr_const_val_in,
     expr_is_statically_empty_range, pat_matches_const_val, walk_reachable_block,
     walk_reachable_expr,
 };

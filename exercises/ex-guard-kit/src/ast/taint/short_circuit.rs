@@ -154,12 +154,25 @@ impl<'a> TaintAnalyzer<'a> {
         expr: &Expr,
         secret_locals: &TaintScope,
     ) -> Option<TaintKind> {
+        self.classify_expr_in(
+            expr,
+            secret_locals,
+            &super::const_eval::ConstBoolScope::default(),
+        )
+    }
+
+    pub(super) fn classify_expr_in(
+        &self,
+        expr: &Expr,
+        secret_locals: &TaintScope,
+        const_bools: &super::const_eval::ConstBoolScope,
+    ) -> Option<TaintKind> {
         if expr_is_len_call(expr) || expr_is_direct_safe_ct_call(expr, self.safe_ct_calls) {
             return None;
         }
         let unwrapped = unwrap_transparent_expr(expr);
         if let Some(inner) = expr_is_black_box_arg(unwrapped) {
-            return self.classify_expr(inner, secret_locals);
+            return self.classify_expr_in(inner, secret_locals, const_bools);
         }
         match unwrapped {
             Expr::Path(ep) => ep
@@ -173,10 +186,10 @@ impl<'a> TaintAnalyzer<'a> {
                 ) {
                     Some(TaintKind::SecretSlice)
                 } else {
-                    self.classify_expr(&ef.base, secret_locals)
+                    self.classify_expr_in(&ef.base, secret_locals, const_bools)
                 }
             }
-            Expr::Cast(ec) => self.classify_expr(&ec.expr, secret_locals),
+            Expr::Cast(ec) => self.classify_expr_in(&ec.expr, secret_locals, const_bools),
             Expr::MethodCall(mc) => self.classify_method_call(mc, unwrapped, secret_locals),
             Expr::Call(ec) => self.classify_call(ec, unwrapped, secret_locals),
             Expr::Binary(bin)
@@ -189,8 +202,8 @@ impl<'a> TaintAnalyzer<'a> {
                         | BinOp::Shr(_)
                 ) =>
             {
-                let lhs = self.classify_expr(&bin.left, secret_locals);
-                let rhs = self.classify_expr(&bin.right, secret_locals);
+                let lhs = self.classify_expr_in(&bin.left, secret_locals, const_bools);
+                let rhs = self.classify_expr_in(&bin.right, secret_locals, const_bools);
                 match (lhs, rhs) {
                     (Some(TaintKind::SecretSlice), _) | (_, Some(TaintKind::SecretSlice)) => {
                         Some(TaintKind::SecretSlice)
@@ -202,12 +215,13 @@ impl<'a> TaintAnalyzer<'a> {
                     (None, None) => None,
                 }
             }
-            _ => expr_referenced_taint(
+            _ => super::value_taint::expr_referenced_taint_in(
                 unwrapped,
                 secret_locals,
                 self.source_calls,
                 self.source_fields,
                 self.safe_ct_calls,
+                const_bools,
             ),
         }
     }

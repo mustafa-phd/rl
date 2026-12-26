@@ -2,9 +2,6 @@
 
 mod drills_self_checks;
 
-use std::path::Path;
-use std::process::Command;
-
 use ex_guard_kit::{DrillContract, DrillSuite, ParsedSource};
 
 const DRILL01_DRIVER_SRC: &str = r#"
@@ -128,84 +125,6 @@ fn main() {
     let _forged = ex10_drill04::sandbox::Sandboxed(());
 }
 "#;
-
-fn verify_drill_04(drills_dir: &Path, out_dir: &Path) -> Result<(), String> {
-    let src_path = drills_dir.join("04_sealed_sandbox_typestate.rs");
-    let rlib_path = out_dir.join("libex10_drill04.rlib");
-
-    let compile = Command::new("rustc")
-        .args([
-            "--edition",
-            "2024",
-            "-F",
-            "warnings",
-            "-F",
-            "unsafe_code",
-            "--crate-type",
-            "lib",
-            "--crate-name",
-            "ex10_drill04",
-        ])
-        .arg(&src_path)
-        .arg("-o")
-        .arg(&rlib_path)
-        .output()
-        .map_err(|err| format!("فشل تشغيل rustc لترجمة التدريب 04: {err}"))?;
-
-    if !compile.status.success() {
-        let stderr = String::from_utf8_lossy(&compile.stderr);
-        return Err(format!("فشل ترجمة مكتبة التدريب 04:\n{stderr}"));
-    }
-
-    let extern_arg = format!("ex10_drill04={}", rlib_path.display());
-
-    DrillSuite::compile_and_run_driver(
-        out_dir,
-        "drill_04_driver",
-        DRILL04_DRIVER_SRC,
-        &["--extern", &extern_arg],
-    )?;
-
-    DrillSuite::compile_expect_error(
-        out_dir,
-        "drill_04_unverified_probe",
-        DRILL04_UNVERIFIED_PROBE,
-        &["--extern", &extern_arg],
-        "error[E0308]",
-        "WorkerContext",
-        "انتهاك حالة النوع المختومة (فشل فحص E0308): قبلت `run_isolated_worker` تمرير `&WorkerContext<Unverified>`؛ يجب حصر التوقيع في `&WorkerContext<Sandboxed>` فقط.",
-    )?;
-
-    DrillSuite::compile_expect_error(
-        out_dir,
-        "drill_04_forged_state_probe",
-        DRILL04_FORGED_STATE_PROBE,
-        &["--extern", &extern_arg],
-        "error[E0277]",
-        "Sealed",
-        "انتهاك الختم الخارجي (فشل فحص E0277): تمكّن كود خارجي من تنفيذ `SandboxState` لنوع مزوّر؛ يجب إبقاء `mod sealed` خاصًا وغير مُعاد تصديره.",
-    )?;
-
-    DrillSuite::compile_expect_error(
-        out_dir,
-        "drill_04_private_fields_probe",
-        DRILL04_PRIVATE_FIELDS_PROBE,
-        &["--extern", &extern_arg],
-        "error[E0451]",
-        "WorkerContext",
-        "انتهاك التغليف (فشل فحص E0451): تمكّن كود خارجي من بناء `WorkerContext<Sandboxed>` مباشرةً؛ يجب إبقاء الحقول خاصة.",
-    )?;
-
-    DrillSuite::compile_expect_error(
-        out_dir,
-        "drill_04_sealed_marker_probe",
-        DRILL04_SEALED_MARKER_PROBE,
-        &["--extern", &extern_arg],
-        "error[E0603]",
-        "Sandboxed",
-        "انتهاك وسم الحالة المختوم (فشل فحص E0603): تمكّن كود خارجي من إنشاء `Sandboxed(())` مباشرةً؛ يجب إبقاء حقل الصف الداخلي خاصًا.",
-    )
-}
 
 const DRILL05_DRIVER_SRC: &str = r#"
 const ETH_HLEN: usize = 14;
@@ -351,9 +270,39 @@ fn drills_compile_and_pass() {
             false,
             DRILL03_DRIVER_SRC,
         )
-        .add_custom_contract(
+        .add_lib_with_driver_contract(
             drill_contract("04_sealed_sandbox_typestate.rs"),
-            verify_drill_04,
+            "ex10_drill04",
+            true,
+            DRILL04_DRIVER_SRC,
+        )
+        .expect_external_compile_fail(
+            "04_sealed_sandbox_typestate.rs",
+            "error[E0308]",
+            "WorkerContext",
+            DRILL04_UNVERIFIED_PROBE,
+            "انتهاك حالة النوع المختومة (فشل فحص E0308): قبلت `run_isolated_worker` تمرير `&WorkerContext<Unverified>`؛ يجب حصر التوقيع في `&WorkerContext<Sandboxed>` فقط.",
+        )
+        .expect_external_compile_fail(
+            "04_sealed_sandbox_typestate.rs",
+            "error[E0277]",
+            "Sealed",
+            DRILL04_FORGED_STATE_PROBE,
+            "انتهاك الختم الخارجي (فشل فحص E0277): تمكّن كود خارجي من تنفيذ `SandboxState` لنوع مزوّر؛ يجب إبقاء `mod sealed` خاصًا وغير مُعاد تصديره.",
+        )
+        .expect_external_compile_fail(
+            "04_sealed_sandbox_typestate.rs",
+            "error[E0451]",
+            "WorkerContext",
+            DRILL04_PRIVATE_FIELDS_PROBE,
+            "انتهاك التغليف (فشل فحص E0451): تمكّن كود خارجي من بناء `WorkerContext<Sandboxed>` مباشرةً؛ يجب إبقاء الحقول خاصة.",
+        )
+        .expect_external_compile_fail(
+            "04_sealed_sandbox_typestate.rs",
+            "error[E0603]",
+            "Sandboxed",
+            DRILL04_SEALED_MARKER_PROBE,
+            "انتهاك وسم الحالة المختوم (فشل فحص E0603): تمكّن كود خارجي من إنشاء `Sandboxed(())` مباشرةً؛ يجب إبقاء حقل الصف الداخلي خاصًا.",
         )
         .add_lib_with_driver_contract(
             drill_contract("05_xdp_slice_lifetime_escape.rs"),

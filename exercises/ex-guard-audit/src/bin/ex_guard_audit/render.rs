@@ -1,12 +1,13 @@
 //! دوال تنسيق مخرجات JSON لأداة `ex_guard_audit`.
 
+use std::fmt::Write as _;
+
 use super::*;
 
 pub(super) fn push_json_finding(out: &mut String, f: &JsonFinding<'_>) {
     out.push_str("{\"file\":");
     push_json_str(out, f.file);
-    out.push_str(",\"line\":");
-    out.push_str(&f.line.to_string());
+    let _ = write!(out, ",\"line\":{}", f.line);
     out.push_str(",\"kind\":");
     push_json_str(out, f.kind);
     out.push_str(",\"item_name\":");
@@ -53,9 +54,10 @@ pub(super) fn push_pair_array(out: &mut String, items: &[(String, String)]) {
 
 pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u64) -> String {
     let mut out = String::new();
-    out.push_str("{\"schema_version\":1,\"parse_calls\":");
-    out.push_str(&parse_calls.to_string());
-    out.push_str(",\"results\":[");
+    let _ = write!(
+        out,
+        "{{\"schema_version\":1,\"parse_calls\":{parse_calls},\"results\":["
+    );
     for (idx, item) in outputs.iter().enumerate() {
         if idx > 0 {
             out.push(',');
@@ -92,18 +94,14 @@ pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u6
                 }
                 out.push('[');
                 push_json_str(&mut out, name);
-                out.push(',');
-                out.push_str(&line.to_string());
-                out.push(']');
+                let _ = write!(out, ",{line}]");
             }
             out.push_str("],\"string_candidates\":[");
             for (si, cand) in insp.string_candidates.iter().enumerate() {
                 if si > 0 {
                     out.push(',');
                 }
-                out.push_str("{\"line\":");
-                out.push_str(&cand.line.to_string());
-                out.push_str(",\"kind\":");
+                let _ = write!(out, "{{\"line\":{},\"kind\":", cand.line);
                 push_json_str(&mut out, cand.kind);
                 out.push_str(",\"value\":");
                 push_json_str(&mut out, &cand.value);
@@ -119,11 +117,13 @@ pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u6
                 if ci > 0 {
                     out.push(',');
                 }
-                out.push_str(&format!("[{s},{e}]"));
+                let _ = write!(out, "[{s},{e}]");
             }
-            out.push_str("],\"inline_cfg_test_lines\":");
-            out.push_str(&insp.inline_cfg_test_lines.to_string());
-            out.push('}');
+            let _ = write!(
+                out,
+                "],\"inline_cfg_test_lines\":{}}}",
+                insp.inline_cfg_test_lines
+            );
         }
         if let Some(lex) = &item.lex {
             out.push_str(",\"lex\":{\"masked_code\":");
@@ -133,7 +133,8 @@ pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u6
                 if ci > 0 {
                     out.push(',');
                 }
-                out.push_str(&format!(
+                let _ = write!(
+                    out,
                     "[{},{},{},{},{},{},{},{}]",
                     c.start,
                     c.end,
@@ -143,21 +144,21 @@ pub(super) fn render_batch_json(outputs: &[BatchItemOutput<'_>], parse_calls: u6
                     c.col_end,
                     if c.is_block { "true" } else { "false" },
                     if c.in_attr { "true" } else { "false" }
-                ));
+                );
             }
             out.push_str("],\"literal_spans\":[");
             for (li, (s, e)) in lex.literal_spans.iter().enumerate() {
                 if li > 0 {
                     out.push(',');
                 }
-                out.push_str(&format!("[{s},{e}]"));
+                let _ = write!(out, "[{s},{e}]");
             }
             out.push_str("],\"attr_spans\":[");
             for (ai, (s, e)) in lex.attr_spans.iter().enumerate() {
                 if ai > 0 {
                     out.push(',');
                 }
-                out.push_str(&format!("[{s},{e}]"));
+                let _ = write!(out, "[{s},{e}]");
             }
             out.push_str("]}");
         }

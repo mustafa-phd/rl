@@ -4,68 +4,15 @@
 //! بينما تُختبَر مقاومة التحايل عليها في `exercises/ex-guard-kit/tests/` حتى يظلّ
 //! المختبر الابتدائي غير المحلول يُسجّل `0 passed` تحت `verify_starter_tests_fail`.
 
+mod shadow;
 mod spin_path;
 mod wait_ready;
 
+pub(crate) use shadow::body_has_ufcs_ptr_volatile_call;
+use shadow::parsed_has_type_or_macro_shadow;
+
 use crate::ParsedSource;
-use crate::ast::{FnBody, visit_prod_items};
-
-fn token_stream_emits_shadow_item(tokens: proc_macro2::TokenStream, symbols: &[&str]) -> bool {
-    let trees: Vec<proc_macro2::TokenTree> = tokens.into_iter().collect();
-    for (idx, tt) in trees.iter().enumerate() {
-        match tt {
-            proc_macro2::TokenTree::Group(g) => {
-                if token_stream_emits_shadow_item(g.stream(), symbols) {
-                    return true;
-                }
-            }
-            proc_macro2::TokenTree::Ident(id) => {
-                let kw = id.to_string();
-                if matches!(kw.as_str(), "fn" | "struct" | "const" | "static")
-                    && let Some(proc_macro2::TokenTree::Ident(next_id)) = trees.get(idx + 1)
-                    && symbols.iter().any(|&sym| next_id == sym)
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn parsed_has_type_or_macro_shadow(parsed: &ParsedSource, symbols: &[&str]) -> bool {
-    let mut found = false;
-    visit_prod_items(&parsed.file().items, &mut |item| {
-        if found {
-            return;
-        }
-        match item {
-            syn::Item::Struct(st) if symbols.iter().any(|&sym| st.ident == sym) => {
-                found = true;
-            }
-            syn::Item::Enum(en)
-                if en
-                    .variants
-                    .iter()
-                    .any(|v| symbols.iter().any(|&sym| v.ident == sym)) =>
-            {
-                found = true;
-            }
-            syn::Item::Macro(mac) => {
-                let name_matches = mac
-                    .ident
-                    .as_ref()
-                    .is_some_and(|id| symbols.iter().any(|&sym| id == sym));
-                if name_matches || token_stream_emits_shadow_item(mac.mac.tokens.clone(), symbols) {
-                    found = true;
-                }
-            }
-            _ => {}
-        }
-    });
-    found
-}
+use crate::ast::FnBody;
 
 pub(crate) fn check_mmio_symbol_shadowing(
     parsed: &ParsedSource,
@@ -142,6 +89,7 @@ pub fn verify_volatile_read_write_guard(
         &["read_volatile", "write_volatile"],
     )?;
     let uses_core_ptr_read = read_body.contains_method_call("read_volatile")
+        || body_has_ufcs_ptr_volatile_call(&read_body, "read_volatile")
         || read_body.contains_path(&["core", "ptr", "read_volatile"])
         || parsed.has_use_path(&["core", "ptr", "read_volatile"])
         || has_core_ptr_glob
@@ -184,6 +132,7 @@ pub fn verify_volatile_read_write_guard(
         &["write_volatile", "read_volatile"],
     )?;
     let uses_core_ptr_write = write_body.contains_method_call("write_volatile")
+        || body_has_ufcs_ptr_volatile_call(&write_body, "write_volatile")
         || write_body.contains_path(&["core", "ptr", "write_volatile"])
         || parsed.has_use_path(&["core", "ptr", "write_volatile"])
         || has_core_ptr_glob
