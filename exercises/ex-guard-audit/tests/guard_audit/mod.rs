@@ -5,6 +5,7 @@ mod hygiene;
 mod symbol_index;
 mod unified_walker;
 mod wave3a_regressions;
+mod wave6a_regressions;
 
 pub fn run_all() {
     ast_audit::run();
@@ -13,5 +14,6 @@ pub fn run_all() {
     symbol_index::run();
     unified_walker::run();
     wave3a_regressions::run();
+    wave6a_regressions::run();
     hygiene::run();
 }

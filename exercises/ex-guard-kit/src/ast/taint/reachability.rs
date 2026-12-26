@@ -1,338 +1,323 @@
-//! فحص الوصول غير المتطاير للمؤشرات داخل `unsafe` وفحص الاستدعاءات القابلة للوصول
-//! (ورفض الفروع الميتة ساكنًا مثل `if false` و`if 0 == 1` و`while false` و`for _ in 0..0`
-//! و`for _ in []` و`core::iter::empty()` والإغلاقات غير المستدعاة).
+//! فحص الاستدعاءات القابلة للوصول (ورفض الفروع الميتة ساكنًا مثل `if false` و`if 0 == 1`
+//! و`while false` و`for _ in 0..0` و`for _ in []` و`core::iter::empty()` ودوائر القصر
+//! المنطقية والإغلاقات غير المستدعاة).
 
-use syn::{Block, Expr, Stmt};
+use syn::{Block, Expr, Item, Stmt};
 
-use super::super::ParsedSource;
 use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable};
-use super::expr_taint::unwrap_expr_and_single_tail_block;
+use super::super::{ParsedSource, collect_pat_idents};
+use super::const_eval::{
+    binary_rhs_is_dead, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
+    expr_is_unconditional_terminator_in,
+};
+use super::const_pat::{bind_pat_const_val_in, expr_const_val_in, pat_matches_const_val};
+use super::expr_taint::{expr_call_last_ident_in, unwrap_expr_and_single_tail_block};
 use super::flow::expr_is_statically_empty_range;
 use super::reachability_helpers::{
-    LocalFnScope, ReachabilityCtx, collect_block_local_fns, expr_call_contains_reachable_call,
+    LocalFnScope, ReachabilityCtx, call_invokes_closure_arg, collect_block_local_fns,
+    expr_call_matches_callee,
 };
-
-use super::const_eval::{
-    bind_local_const_bool, expr_const_bool_in, expr_is_unconditional_terminator_in,
-};
-use super::const_pat::{expr_const_val_in, pat_matches_const_val};
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
-    LAZY_ITER_ADAPTERS, expr_is_statically_dead_option_or_result_combinator as is_dead_combinator,
+    LAZY_ITER_ADAPTERS, LAZY_ITER_CONSTRUCTORS,
+    expr_is_statically_dead_option_or_result_combinator as is_dead_combinator,
     expr_is_statically_live_option_or_result, iter_loop_closure_arg,
 };
 
-#[allow(clippy::too_many_arguments)]
-fn expr_method_call_contains_reachable_call(
-    mc: &syn::ExprMethodCall,
-    callee: &str,
+struct ReachableCallSearch<'a, 's> {
+    callee: &'a str,
     require_active_loop: bool,
-    loop_depth: usize,
-    iter_consumed: bool,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    let loop_ok = !require_active_loop || loop_depth > 0;
-    if loop_ok && mc.method == callee {
-        return true;
-    }
-    let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m)
-        && !(require_active_loop && loop_depth == 0 && mc.method == "next");
-    let receiver_empty = expr_is_statically_empty_range(&mc.receiver);
-    let receiver_consumed = (iter_consumed || is_consuming) && !receiver_empty;
-    if let Some((init_arg, closure)) = iter_loop_closure_arg(mc) {
-        if expr_contains_reachable_call(
-            &mc.receiver,
-            callee,
-            require_active_loop,
-            loop_depth,
-            receiver_consumed,
-            local_fns,
-            ctx,
-        ) {
-            return true;
-        }
-        if let Some(init) = init_arg
-            && expr_contains_reachable_call(
-                init,
-                callee,
-                require_active_loop,
-                loop_depth,
-                false,
-                local_fns,
-                ctx,
-            )
-        {
-            return true;
-        }
-        if receiver_empty {
-            return false;
-        }
-        return expr_contains_reachable_call(
-            &closure.body,
-            callee,
-            require_active_loop,
-            loop_depth + 1,
-            false,
-            local_fns,
-            ctx,
-        );
-    }
-    if expr_contains_reachable_call(
-        &mc.receiver,
-        callee,
-        require_active_loop,
-        loop_depth,
-        receiver_consumed,
-        local_fns,
-        ctx,
-    ) {
-        return true;
-    }
-    let method_name = mc.method.to_string();
-    let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
-    let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
-    let is_invoking = is_eager
-        || (is_lazy_adapter
-            && (iter_consumed
-                || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
-    let empty_iter = EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m) && receiver_empty;
-    let allow_method_closures = is_invoking
-        && !empty_iter
-        && (!require_active_loop
-            || matches!(
-                method_name.as_str(),
-                "and_then" | "or_else" | "unwrap_or_else" | "ok_or_else"
-            ));
-    mc.args.iter().enumerate().any(|(arg_idx, arg)| {
-        let dead = is_dead_combinator(&mc.receiver, &method_name, arg_idx);
-        if allow_method_closures
-            && !dead
-            && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
-            && expr_contains_reachable_call(
-                &closure.body,
-                callee,
-                require_active_loop,
-                loop_depth,
-                false,
-                local_fns,
-                ctx,
-            )
-        {
-            return true;
-        }
-        expr_contains_reachable_call(
-            arg,
-            callee,
-            require_active_loop,
-            loop_depth,
-            false,
-            local_fns,
-            ctx,
-        )
-    })
+    local_fns: &'a LocalFnScope<'a>,
+    ctx: &'a mut ReachabilityCtx<'s>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn expr_if_contains_reachable_call(
-    eif: &syn::ExprIf,
-    callee: &str,
-    require_active_loop: bool,
-    loop_depth: usize,
-    iter_consumed: bool,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    if expr_contains_reachable_call(
-        &eif.cond,
-        callee,
-        require_active_loop,
-        loop_depth,
-        false,
-        local_fns,
-        ctx,
-    ) {
-        return true;
-    }
-    match expr_const_bool_in(&eif.cond, &ctx.const_bools) {
-        Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-            expr_contains_reachable_call(
-                eb,
-                callee,
-                require_active_loop,
-                loop_depth,
-                iter_consumed,
-                local_fns,
-                ctx,
-            )
-        }),
-        Some(true) => block_contains_reachable_call_inner(
-            &eif.then_branch,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        None => {
-            block_contains_reachable_call_inner(
-                &eif.then_branch,
-                callee,
-                require_active_loop,
-                loop_depth,
-                iter_consumed,
-                local_fns,
-                ctx,
-            ) || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-                expr_contains_reachable_call(
-                    eb,
-                    callee,
-                    require_active_loop,
-                    loop_depth,
-                    iter_consumed,
-                    local_fns,
-                    ctx,
-                )
-            })
+impl ReachableCallSearch<'_, '_> {
+    fn call_expr(&mut self, ec: &syn::ExprCall, loop_depth: usize, iter_consumed: bool) -> bool {
+        let loop_ok = !self.require_active_loop || loop_depth > 0;
+        if loop_ok && expr_call_matches_callee(ec, self.callee, self.ctx.file_source) {
+            return true;
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn expr_match_contains_reachable_call(
-    em: &syn::ExprMatch,
-    callee: &str,
-    require_active_loop: bool,
-    loop_depth: usize,
-    iter_consumed: bool,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    if expr_contains_reachable_call(
-        &em.expr,
-        callee,
-        require_active_loop,
-        loop_depth,
-        false,
-        local_fns,
-        ctx,
-    ) {
-        return true;
-    }
-    let scrutinee_val = expr_const_val_in(&em.expr, &ctx.const_bools);
-    for arm in &em.arms {
-        if let Some(ref sv) = scrutinee_val
-            && pat_matches_const_val(&arm.pat, sv) == Some(false)
-        {
-            continue;
+        if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&ec.func) {
+            return ec.args.iter().any(|arg| self.expr(arg, loop_depth, false))
+                || self.expr(&closure.body, loop_depth, false);
         }
-        if let Some((_, guard)) = &arm.guard {
-            if expr_contains_reachable_call(
-                guard,
-                callee,
-                require_active_loop,
-                loop_depth,
-                false,
-                local_fns,
-                ctx,
-            ) {
+        let is_consumed_repeat_with = iter_consumed
+            && ec.args.len() == 1
+            && expr_call_matches_callee(ec, "repeat_with", self.ctx.file_source);
+        let allow_primitive = !self.require_active_loop
+            && (expr_call_last_ident_in(ec, EAGER_CLOSURE_PRIMITIVES)
+                || (iter_consumed && expr_call_last_ident_in(ec, LAZY_ITER_CONSTRUCTORS)));
+        if self.expr(&ec.func, loop_depth, false) {
+            return true;
+        }
+        for (arg_idx, arg) in ec.args.iter().enumerate() {
+            if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg) {
+                let helper = call_invokes_closure_arg(ec, arg_idx, self.local_fns, self.ctx);
+                let next_depth = if is_consumed_repeat_with && arg_idx == 0 && helper.is_none() {
+                    Some(loop_depth + 1)
+                } else if !self.require_active_loop && helper.unwrap_or(allow_primitive) {
+                    Some(loop_depth)
+                } else {
+                    None
+                };
+                if let Some(d) = next_depth
+                    && self.expr(&closure.body, d, false)
+                {
+                    return true;
+                }
+            }
+            if self.expr(arg, loop_depth, false) {
                 return true;
             }
-            if expr_const_bool_in(guard, &ctx.const_bools) == Some(false) {
-                continue;
-            }
         }
-        if expr_contains_reachable_call(
-            &arm.body,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ) {
+        false
+    }
+
+    fn method_call(
+        &mut self,
+        mc: &syn::ExprMethodCall,
+        loop_depth: usize,
+        iter_consumed: bool,
+    ) -> bool {
+        let loop_ok = !self.require_active_loop || loop_depth > 0;
+        if loop_ok && mc.method == self.callee {
             return true;
         }
-        if let Some(ref sv) = scrutinee_val
-            && arm.guard.is_none()
-            && pat_matches_const_val(&arm.pat, sv) == Some(true)
-        {
-            break;
+        let is_consuming = CONSUMING_ITER_METHODS.iter().any(|&m| mc.method == m)
+            && !(self.require_active_loop && loop_depth == 0 && mc.method == "next");
+        let receiver_empty = expr_is_statically_empty_range(&mc.receiver);
+        let receiver_consumed = (iter_consumed || is_consuming) && !receiver_empty;
+        if let Some((init_arg, closure)) = iter_loop_closure_arg(mc) {
+            if self.expr(&mc.receiver, loop_depth, receiver_consumed) {
+                return true;
+            }
+            if init_arg.is_some_and(|init| self.expr(init, loop_depth, false)) {
+                return true;
+            }
+            if receiver_empty {
+                return false;
+            }
+            return self.expr(&closure.body, loop_depth + 1, false);
+        }
+        if self.expr(&mc.receiver, loop_depth, receiver_consumed) {
+            return true;
+        }
+        let method_name = mc.method.to_string();
+        let is_eager = EAGER_CLOSURE_PRIMITIVES.iter().any(|&m| mc.method == m);
+        let is_lazy_adapter = LAZY_ITER_ADAPTERS.iter().any(|&m| mc.method == m);
+        let is_invoking = is_eager
+            || (is_lazy_adapter
+                && (iter_consumed
+                    || expr_is_statically_live_option_or_result(&mc.receiver, &method_name)));
+        let empty_iter =
+            EMPTY_PRUNABLE_ITER_METHODS.iter().any(|&m| mc.method == m) && receiver_empty;
+        let allow_method_closures = is_invoking
+            && !empty_iter
+            && (!self.require_active_loop
+                || matches!(
+                    method_name.as_str(),
+                    "and_then" | "or_else" | "unwrap_or_else" | "ok_or_else"
+                ));
+        mc.args.iter().enumerate().any(|(arg_idx, arg)| {
+            let dead = is_dead_combinator(&mc.receiver, &method_name, arg_idx);
+            if allow_method_closures
+                && !dead
+                && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)
+                && self.expr(&closure.body, loop_depth, false)
+            {
+                return true;
+            }
+            self.expr(arg, loop_depth, false)
+        })
+    }
+
+    fn if_expr(&mut self, eif: &syn::ExprIf, loop_depth: usize, iter_consumed: bool) -> bool {
+        if self.expr(&eif.cond, loop_depth, false) {
+            return true;
+        }
+        let else_expr = eif.else_branch.as_ref().map(|(_, eb)| eb.as_ref());
+        match expr_const_bool_in(&eif.cond, &self.ctx.const_bools) {
+            Some(false) => else_expr.is_some_and(|eb| self.expr(eb, loop_depth, iter_consumed)),
+            Some(true) => self.block(&eif.then_branch, loop_depth, iter_consumed),
+            None => {
+                self.block(&eif.then_branch, loop_depth, iter_consumed)
+                    || else_expr.is_some_and(|eb| self.expr(eb, loop_depth, iter_consumed))
+            }
         }
     }
-    false
-}
 
-#[allow(clippy::too_many_arguments)]
-fn expr_while_contains_reachable_call(
-    ew: &syn::ExprWhile,
-    callee: &str,
-    require_active_loop: bool,
-    loop_depth: usize,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    let cond_is_false = expr_const_bool_in(&ew.cond, &ctx.const_bools) == Some(false);
-    let cond_depth = if cond_is_false {
-        loop_depth
-    } else {
-        loop_depth + 1
-    };
-    if expr_contains_reachable_call(
-        &ew.cond,
-        callee,
-        require_active_loop,
-        cond_depth,
-        false,
-        local_fns,
-        ctx,
-    ) {
-        return true;
+    fn match_expr(&mut self, em: &syn::ExprMatch, loop_depth: usize, iter_consumed: bool) -> bool {
+        if self.expr(&em.expr, loop_depth, false) {
+            return true;
+        }
+        let scrutinee_val = expr_const_val_in(&em.expr, &self.ctx.const_bools);
+        for arm in &em.arms {
+            if let Some(ref sv) = scrutinee_val
+                && pat_matches_const_val(&arm.pat, sv) == Some(false)
+            {
+                continue;
+            }
+            let cp = self.ctx.const_bools.enter_scope();
+            if let Some(ref sv) = scrutinee_val {
+                bind_pat_const_val_in(&mut self.ctx.const_bools, &arm.pat, sv);
+            } else {
+                let mut names = Vec::new();
+                collect_pat_idents(&arm.pat, &mut names);
+                for name in names {
+                    self.ctx.const_bools.bind(name, None);
+                }
+            }
+            if let Some((_, guard)) = &arm.guard {
+                if self.expr(guard, loop_depth, false) {
+                    self.ctx.const_bools.leave_scope(cp);
+                    return true;
+                }
+                if expr_const_bool_in(guard, &self.ctx.const_bools) == Some(false) {
+                    self.ctx.const_bools.leave_scope(cp);
+                    continue;
+                }
+            }
+            let hit = self.expr(&arm.body, loop_depth, iter_consumed);
+            self.ctx.const_bools.leave_scope(cp);
+            if hit {
+                return true;
+            }
+            if let Some(ref sv) = scrutinee_val
+                && arm.guard.is_none()
+                && pat_matches_const_val(&arm.pat, sv) == Some(true)
+            {
+                break;
+            }
+        }
+        false
     }
-    !cond_is_false
-        && block_contains_reachable_call_inner(
-            &ew.body,
-            callee,
-            require_active_loop,
-            loop_depth + 1,
-            false,
-            local_fns,
-            ctx,
-        )
-}
 
-#[allow(clippy::too_many_arguments)]
-fn expr_for_contains_reachable_call(
-    ef: &syn::ExprForLoop,
-    callee: &str,
-    require_active_loop: bool,
-    loop_depth: usize,
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    let non_empty = !expr_is_statically_empty_range(&ef.expr);
-    if expr_contains_reachable_call(
-        &ef.expr,
-        callee,
-        require_active_loop,
-        loop_depth,
-        non_empty,
-        local_fns,
-        ctx,
-    ) {
-        return true;
+    fn while_expr(&mut self, ew: &syn::ExprWhile, loop_depth: usize) -> bool {
+        let cond_is_false = expr_const_bool_in(&ew.cond, &self.ctx.const_bools) == Some(false);
+        let cond_depth = if cond_is_false {
+            loop_depth
+        } else {
+            loop_depth + 1
+        };
+        if self.expr(&ew.cond, cond_depth, false) {
+            return true;
+        }
+        !cond_is_false && self.block(&ew.body, loop_depth + 1, false)
     }
-    non_empty
-        && block_contains_reachable_call_inner(
-            &ef.body,
-            callee,
-            require_active_loop,
-            loop_depth + 1,
-            false,
-            local_fns,
-            ctx,
-        )
+
+    fn for_expr(&mut self, ef: &syn::ExprForLoop, loop_depth: usize) -> bool {
+        let non_empty = !expr_is_statically_empty_range(&ef.expr);
+        if self.expr(&ef.expr, loop_depth, non_empty) {
+            return true;
+        }
+        non_empty && self.block(&ef.body, loop_depth + 1, false)
+    }
+
+    fn expr(&mut self, expr: &Expr, loop_depth: usize, iter_consumed: bool) -> bool {
+        match expr {
+            Expr::Paren(ep) => self.expr(&ep.expr, loop_depth, iter_consumed),
+            Expr::Group(eg) => self.expr(&eg.expr, loop_depth, iter_consumed),
+            Expr::Call(ec) => self.call_expr(ec, loop_depth, iter_consumed),
+            Expr::MethodCall(mc) => self.method_call(mc, loop_depth, iter_consumed),
+            Expr::If(eif) => self.if_expr(eif, loop_depth, iter_consumed),
+            Expr::While(ew) => self.while_expr(ew, loop_depth),
+            Expr::ForLoop(ef) => self.for_expr(ef, loop_depth),
+            Expr::Loop(el) => self.block(&el.body, loop_depth + 1, false),
+            Expr::Block(eb) => self.block(&eb.block, loop_depth, iter_consumed),
+            Expr::Unsafe(eu) => self.block(&eu.block, loop_depth, iter_consumed),
+            Expr::Match(em) => self.match_expr(em, loop_depth, iter_consumed),
+            Expr::Binary(eb) => {
+                if self.expr(&eb.left, loop_depth, false) {
+                    return true;
+                }
+                if binary_rhs_is_dead(&self.ctx.const_bools, eb) {
+                    return false;
+                }
+                self.expr(&eb.right, loop_depth, false)
+            }
+            // إغلاق غير مستدعى لا يمثّل استدعاءً قابلًا للوصول؛ تُفحص الإغلاقات فقط عند استدعائها الفعلي
+            Expr::Closure(_) => false,
+            _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
+                AstEvent::Expr(child) => {
+                    if self.expr(child, loop_depth, false) {
+                        WalkAction::Break
+                    } else {
+                        WalkAction::SkipChildren
+                    }
+                }
+                AstEvent::Block(b) => {
+                    if self.block(b, loop_depth, false) {
+                        WalkAction::Break
+                    } else {
+                        WalkAction::SkipChildren
+                    }
+                }
+                AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
+                _ => WalkAction::Continue,
+            }),
+        }
+    }
+
+    fn block(&mut self, block: &Block, loop_depth: usize, tail_iter_consumed: bool) -> bool {
+        let block_fns = collect_block_local_fns(block);
+        let frame = LocalFnScope::Frame {
+            parent: self.local_fns,
+            fns: &block_fns,
+        };
+        let mut inner = ReachableCallSearch {
+            callee: self.callee,
+            require_active_loop: self.require_active_loop,
+            local_fns: if block_fns.is_empty() {
+                self.local_fns
+            } else {
+                &frame
+            },
+            ctx: self.ctx,
+        };
+        let bool_cp = inner.ctx.const_bools.enter_scope();
+        let mut matched = false;
+        let len = block.stmts.len();
+        for (idx, stmt) in block.stmts.iter().enumerate() {
+            let is_last = idx + 1 == len;
+            match stmt {
+                Stmt::Local(local) => {
+                    if let Some(init) = &local.init {
+                        if inner.expr(&init.expr, loop_depth, false) {
+                            matched = true;
+                            break;
+                        }
+                        if let Some((_, diverge)) = &init.diverge
+                            && inner.expr(diverge, loop_depth, false)
+                        {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    bind_local_const_bool(
+                        &mut inner.ctx.const_bools,
+                        &local.pat,
+                        local.init.as_ref().map(|i| i.expr.as_ref()),
+                    );
+                }
+                Stmt::Expr(expr, semi) => {
+                    let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
+                    if inner.expr(expr, loop_depth, expr_consumed) {
+                        matched = true;
+                        break;
+                    }
+                    if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools) {
+                        break;
+                    }
+                }
+                Stmt::Item(Item::Const(ic)) => {
+                    bind_const_item_bool(&mut inner.ctx.const_bools, ic);
+                }
+                Stmt::Item(_) | Stmt::Macro(_) => {}
+            }
+        }
+        inner.ctx.const_bools.leave_scope(bool_cp);
+        matched
+    }
 }
 
 pub(super) fn expr_contains_reachable_call(
@@ -344,141 +329,13 @@ pub(super) fn expr_contains_reachable_call(
     local_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
 ) -> bool {
-    match expr {
-        Expr::Paren(ep) => expr_contains_reachable_call(
-            &ep.expr,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::Group(eg) => expr_contains_reachable_call(
-            &eg.expr,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::Call(ec) => expr_call_contains_reachable_call(
-            ec,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::MethodCall(mc) => expr_method_call_contains_reachable_call(
-            mc,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::If(eif) => expr_if_contains_reachable_call(
-            eif,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::While(ew) => expr_while_contains_reachable_call(
-            ew,
-            callee,
-            require_active_loop,
-            loop_depth,
-            local_fns,
-            ctx,
-        ),
-        Expr::ForLoop(ef) => expr_for_contains_reachable_call(
-            ef,
-            callee,
-            require_active_loop,
-            loop_depth,
-            local_fns,
-            ctx,
-        ),
-        Expr::Loop(el) => block_contains_reachable_call_inner(
-            &el.body,
-            callee,
-            require_active_loop,
-            loop_depth + 1,
-            false,
-            local_fns,
-            ctx,
-        ),
-        Expr::Block(eb) => block_contains_reachable_call_inner(
-            &eb.block,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::Unsafe(eu) => block_contains_reachable_call_inner(
-            &eu.block,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        Expr::Match(em) => expr_match_contains_reachable_call(
-            em,
-            callee,
-            require_active_loop,
-            loop_depth,
-            iter_consumed,
-            local_fns,
-            ctx,
-        ),
-        // إغلاق غير مستدعى لا يمثّل استدعاءً قابلًا للوصول؛ تُفحص الإغلاقات فقط عند استدعائها الفعلي
-        Expr::Closure(_) => false,
-        _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
-            AstEvent::Expr(child) => {
-                if expr_contains_reachable_call(
-                    child,
-                    callee,
-                    require_active_loop,
-                    loop_depth,
-                    false,
-                    local_fns,
-                    ctx,
-                ) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Block(b) => {
-                if block_contains_reachable_call_inner(
-                    b,
-                    callee,
-                    require_active_loop,
-                    loop_depth,
-                    false,
-                    local_fns,
-                    ctx,
-                ) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-            _ => WalkAction::Continue,
-        }),
+    ReachableCallSearch {
+        callee,
+        require_active_loop,
+        local_fns,
+        ctx,
     }
+    .expr(expr, loop_depth, iter_consumed)
 }
 
 pub(super) fn block_contains_reachable_call_inner(
@@ -490,80 +347,13 @@ pub(super) fn block_contains_reachable_call_inner(
     parent_fns: &LocalFnScope<'_>,
     ctx: &mut ReachabilityCtx<'_>,
 ) -> bool {
-    let block_fns = collect_block_local_fns(block);
-    let local_fns = if block_fns.is_empty() {
-        parent_fns
-    } else {
-        &LocalFnScope::Frame {
-            parent: parent_fns,
-            fns: &block_fns,
-        }
-    };
-
-    let bool_cp = ctx.const_bools.enter_scope();
-    let mut matched = false;
-    let len = block.stmts.len();
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        let is_last = idx + 1 == len;
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    if expr_contains_reachable_call(
-                        &init.expr,
-                        callee,
-                        require_active_loop,
-                        loop_depth,
-                        false,
-                        local_fns,
-                        ctx,
-                    ) {
-                        matched = true;
-                        break;
-                    }
-                    if let Some((_, diverge)) = &init.diverge
-                        && expr_contains_reachable_call(
-                            diverge,
-                            callee,
-                            require_active_loop,
-                            loop_depth,
-                            false,
-                            local_fns,
-                            ctx,
-                        )
-                    {
-                        matched = true;
-                        break;
-                    }
-                }
-                bind_local_const_bool(
-                    &mut ctx.const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
-            }
-            Stmt::Expr(expr, semi) => {
-                let expr_consumed = tail_iter_consumed && is_last && semi.is_none();
-                if expr_contains_reachable_call(
-                    expr,
-                    callee,
-                    require_active_loop,
-                    loop_depth,
-                    expr_consumed,
-                    local_fns,
-                    ctx,
-                ) {
-                    matched = true;
-                    break;
-                }
-                if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
-                    break;
-                }
-            }
-            Stmt::Item(_) | Stmt::Macro(_) => {}
-        }
+    ReachableCallSearch {
+        callee,
+        require_active_loop,
+        local_fns: parent_fns,
+        ctx,
     }
-    ctx.const_bools.leave_scope(bool_cp);
-    matched
+    .block(block, loop_depth, tail_iter_consumed)
 }
 
 /// يتحقق من وجود استدعاء قابل للوصول للدالة/الأسلوب `callee` خارج الفروع الميتة ساكنًا

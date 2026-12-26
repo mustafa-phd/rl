@@ -3,7 +3,9 @@
 //! `prod_panics`, `stack_buf_zeroize`) عبر `syn::visit::Visit` و`AstWalker`.
 
 mod rules;
+mod zeroize_rule;
 pub use rules::*;
+pub use zeroize_rule::audit_stack_buf_zeroize;
 
 use std::collections::HashSet;
 use std::ops::ControlFlow;

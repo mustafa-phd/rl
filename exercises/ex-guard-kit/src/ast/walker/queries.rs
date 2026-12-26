@@ -368,25 +368,83 @@ pub(in crate::ast) fn has_call_in_unsafe_block(block: &Block, callee: &str) -> b
     has_call_in_unsafe_block_with_aliases(block, callee, None)
 }
 
-/// يتحقق من وجود استدعاء لـ `callee` (مع حلّ الأسماء المستعارة `use ... as` اختياريًا)
-/// داخل كتلة `unsafe { ... }` فعلية عبر `AstWalker` بوعي `unsafe_depth`.
+/// يتحقق من وجود استدعاء قابل للوصول لـ `callee` (مع حلّ الأسماء المستعارة `use ... as` اختياريًا)
+/// داخل كتلة `unsafe { ... }` فعلية عبر `walk_reachable_block` مع تشذيب الفروع الميتة ساكنًا.
 pub(in crate::ast) fn has_call_in_unsafe_block_with_aliases(
     block: &Block,
     callee: &str,
     aliases: Option<&HashMap<String, Vec<String>>>,
 ) -> bool {
-    let mut walker = AstWalker::new_prunable(
-        |ev, ctx| {
-            bool_to_action(
-                ctx.unsafe_depth > 0 && event_call_count_with_aliases(ev, callee, aliases) > 0,
-            )
-        },
-        WalkContext::default(),
-        true,
-        true,
-    );
-    walker.visit_block(block);
-    walker.matched
+    use super::super::taint::{ReachableEvent, walk_reachable_block, walk_reachable_expr};
+    fn expr_has_call_in_unsafe(
+        expr: &Expr,
+        initial_unsafe: usize,
+        callee: &str,
+        aliases: Option<&HashMap<String, Vec<String>>>,
+    ) -> bool {
+        walk_reachable_expr(expr, initial_unsafe, |ev, unsafe_depth| {
+            check_event(ev, unsafe_depth, callee, aliases)
+        })
+    }
+    fn check_event(
+        ev: ReachableEvent<'_>,
+        unsafe_depth: usize,
+        callee: &str,
+        aliases: Option<&HashMap<String, Vec<String>>>,
+    ) -> WalkAction {
+        let matched = match ev {
+            ReachableEvent::Expr(Expr::Call(ec)) if unsafe_depth > 0 => {
+                expr_call_matches_with_aliases(ec, callee, aliases)
+            }
+            ReachableEvent::Expr(Expr::MethodCall(mc)) if unsafe_depth > 0 => mc.method == callee,
+            ReachableEvent::Macro(mac) => {
+                if super::super::macros::is_non_executing_builtin_macro(&mac.path) {
+                    return WalkAction::Continue;
+                }
+                let mut hit = false;
+                let _ = super::super::macros::walk_macro_tokens(
+                    mac,
+                    super::super::macros::MacroWalkOptions::EXPRS_AND_STMTS,
+                    &mut |item| {
+                        let found = match item {
+                            super::super::macros::MacroTokenItem::Expr(e) => {
+                                expr_has_call_in_unsafe(e, unsafe_depth, callee, aliases)
+                            }
+                            super::super::macros::MacroTokenItem::Stmt(stmt) => {
+                                match stmt.as_ref() {
+                                    syn::Stmt::Expr(e, _) => {
+                                        expr_has_call_in_unsafe(e, unsafe_depth, callee, aliases)
+                                    }
+                                    syn::Stmt::Local(l) => l.init.as_ref().is_some_and(|i| {
+                                        expr_has_call_in_unsafe(
+                                            &i.expr,
+                                            unsafe_depth,
+                                            callee,
+                                            aliases,
+                                        )
+                                    }),
+                                    _ => false,
+                                }
+                            }
+                            _ => false,
+                        };
+                        if found {
+                            hit = true;
+                            std::ops::ControlFlow::Break(())
+                        } else {
+                            std::ops::ControlFlow::Continue(())
+                        }
+                    },
+                );
+                hit
+            }
+            _ => false,
+        };
+        bool_to_action(matched)
+    }
+    walk_reachable_block(block, 0, |ev, unsafe_depth| {
+        check_event(ev, unsafe_depth, callee, aliases)
+    })
 }
 
 /// يتحقق من وجود خروج مبكر (`return` أو `break` أو `continue` أو `?`) داخل حلقة عبر `AstWalker`.

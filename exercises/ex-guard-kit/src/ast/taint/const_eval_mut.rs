@@ -89,6 +89,14 @@ fn collect_mutated_event(ev: AstEvent<'_>, out: &mut HashSet<String>) -> WalkAct
             }
             WalkAction::Continue
         }
+        AstEvent::ExprLet(el) if pat_has_ref_mut(&el.pat) => {
+            record_mutated_expr(&el.expr, out);
+            WalkAction::Continue
+        }
+        AstEvent::ExprMethodCall(mc) => {
+            record_mutated_expr(&mc.receiver, out);
+            WalkAction::Continue
+        }
         AstEvent::ExprMatch(em) if em.arms.iter().any(|arm| pat_has_ref_mut(&arm.pat)) => {
             record_mutated_expr(&em.expr, out);
             WalkAction::Continue

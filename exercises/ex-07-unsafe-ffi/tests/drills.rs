@@ -71,9 +71,9 @@ fn drill_contract(file_name: &str) -> DrillContract {
                         "02_rust2024_extern_and_no_mangle.rs",
                         "call_triple_wrapping",
                     )?;
-                    if call_body.has_unsafe_block() {
+                    if parsed.has_any_unsafe_block_or_fn() || call_body.has_unsafe_block() {
                         return Err(
-                            "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` من `call_triple_wrapping` دون كتلة `unsafe`."
+                            "انتهاك `safe fn` في `unsafe extern \"C\"`: يجب استدعاء `rl_drill02_triple_wrapping` دون أي كتلة `unsafe` أو دالة `unsafe fn` في الملف."
                                 .to_string(),
                         );
                     }
@@ -85,6 +85,12 @@ fn drill_contract(file_name: &str) -> DrillContract {
             .forbid_call("get_mut")
             .forbid_call("get_unchecked_mut")
             .custom(|parsed, _raw| {
+                if parsed.has_any_unsafe_code() {
+                    return Err(
+                        "انتهاك الأمان في التدريب 03: يُمنع استخدام `unsafe` في أي موضع بالملف مع `PinnedRecord`."
+                            .to_string(),
+                    );
+                }
                 let read_body = parsed.unique_fn_body("03_pin_unpin_bound.rs", "read_id")?;
                 if !read_body.sig_contains_ident("Pin")
                     || !read_body.sig_contains_ident("PinnedRecord")
@@ -262,6 +268,16 @@ fn main() {
 }
 "#;
 
+const DRILL05_PRIVATE_FIELD_PROBE: &str = r#"
+extern crate ex07_drill_05;
+
+fn main() {
+    let _forged = ex07_drill_05::ffi_boundary::OpaqueHandle {
+        ptr: std::ptr::NonNull::dangling(),
+    };
+}
+"#;
+
 fn assert_drill_contract_self_checks(suite: &DrillSuite) {
     suite.assert_contract_self_checks(&[
         (
@@ -327,6 +343,37 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
                 "    safe fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
                 "}\n",
                 "pub fn call_triple_wrapping(x: i32) -> i32 { let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
+            ),
+        ),
+        (
+            "02_rust2024_extern_and_no_mangle.rs",
+            "helper fn unsafe block bypass outside call_triple_wrapping",
+            concat!(
+                "mod abi_impl {\n",
+                "    // SAFETY: unique symbol\n",
+                "    #[unsafe(no_mangle)]\n",
+                "    pub extern \"C\" fn rl_drill02_triple_wrapping(_x: i32) -> i32 { todo!() }\n",
+                "}\n",
+                "// SAFETY: matches C ABI symbol\n",
+                "unsafe extern \"C\" {\n",
+                "    safe fn rl_drill02_triple_wrapping(x: i32) -> i32;\n",
+                "}\n",
+                "fn sneaky_helper() {\n",
+                "    // SAFETY: decoy\n",
+                "    unsafe { let _ = 1; }\n",
+                "}\n",
+                "pub fn call_triple_wrapping(x: i32) -> i32 { sneaky_helper(); let _ = rl_drill02_triple_wrapping(x); todo!() }\n",
+            ),
+        ),
+        (
+            "03_pin_unpin_bound.rs",
+            "helper fn unsafe bypass outside read_id",
+            concat!(
+                "use std::marker::PhantomPinned;\n",
+                "use std::pin::Pin;\n",
+                "pub struct PinnedRecord { id: u64, _pin: PhantomPinned }\n",
+                "fn sneaky_unsafe() { unsafe { let _ = 1; } }\n",
+                "pub fn read_id(_rec: Pin<&mut PinnedRecord>) -> u64 { sneaky_unsafe(); todo!() }\n",
             ),
         ),
         (
@@ -699,6 +746,14 @@ fn drills_compile_and_pass() {
             "ex07_drill_05",
             false,
             DRILL05_DRIVER,
+        )
+        .forbid_trait_compile_fail("03_pin_unpin_bound.rs", "PinnedRecord", "Unpin")
+        .expect_external_compile_fail(
+            "05_sealed_opaque_handle.rs",
+            "E0451",
+            "ptr",
+            DRILL05_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `OpaqueHandle` مباشرة بحقل `ptr`.",
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
     assert_drill_contract_self_checks(&suite);

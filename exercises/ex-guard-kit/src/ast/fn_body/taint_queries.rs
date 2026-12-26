@@ -106,6 +106,32 @@ impl<'a> FnBody<'a> {
         })
     }
 
+    /// يتحقق من وجود استدعاء ماكرو قابل للوصول باسم `macro_name` (بعد تشذيب الفروع الميتة ساكنًا).
+    pub fn contains_reachable_macro_call(&self, macro_name: &str) -> bool {
+        walk_reachable_block(self.block, 0, |ev, _| {
+            if matches!(
+                ev,
+                ReachableEvent::Macro(node)
+                    if node.path.segments.last().is_some_and(|seg| seg.ident == macro_name)
+            ) {
+                WalkAction::Break
+            } else {
+                WalkAction::Continue
+            }
+        })
+    }
+
+    /// يتحقق من وجود كتلة `unsafe { ... }` قابلة للوصول داخل جسم الدالة (بعد تشذيب الفروع الميتة ساكنًا).
+    pub fn has_reachable_unsafe_block(&self) -> bool {
+        walk_reachable_block(self.block, 0, |ev, _| {
+            if matches!(ev, ReachableEvent::Expr(Expr::Unsafe(_))) {
+                WalkAction::Break
+            } else {
+                WalkAction::Continue
+            }
+        })
+    }
+
     /// يتحقق من وجود أي حلقة (`for` أو `while` أو `loop`) داخل جسم الدالة.
     pub fn has_loop(&self) -> bool {
         any_in_block(self.block, |ev| {
@@ -394,8 +420,9 @@ impl<'a> FnBody<'a> {
         target_calls: &[&str],
         required_seed_groups: &[&[&str]],
     ) -> bool {
-        block_has_unsafe_call_with_all_tainted_args_in_source(
+        block_has_unsafe_call_with_all_tainted_args_in_source_with_sig(
             self.block,
+            self.sig,
             Some(source),
             target_calls,
             required_seed_groups,

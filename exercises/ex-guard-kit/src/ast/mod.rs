@@ -40,8 +40,10 @@ pub use pat_expr::pat_binds_ident;
 pub use source::{FilteredAstView, ParsedBlock, ParsedSource};
 #[doc(hidden)]
 pub use taint::{
-    ConstBoolScope, ConstVal, bind_local_const_bool, expr_const_bool_in, expr_const_val_in,
-    pat_matches_const_val,
+    ConstBoolScope, ConstVal, ReachableEvent, binary_rhs_is_dead, bind_const_item_bool,
+    bind_local_const_bool, bind_pat_const_val_in, block_has_non_volatile_write_to_locals,
+    block_has_non_volatile_zero_write_to_locals, expr_const_bool_in, expr_const_val_in,
+    pat_matches_const_val, walk_reachable_block, walk_reachable_expr,
 };
 
 pub(crate) use aliases::ident_matches_with_aliases;

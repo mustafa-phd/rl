@@ -53,6 +53,49 @@ impl ParsedSource {
         has_other_drop_impl_in_file(self.file(), excluded_type)
     }
 
+    /// يتحقق على مستوى الملف الكامل من وجود أي `unsafe` (`unsafe { ... }` أو `unsafe fn`
+    /// أو `unsafe impl` أو `unsafe trait` أو `unsafe extern`).
+    /// يتحقق على مستوى الملف الكامل من وجود أي كتلة `unsafe` أو دالة `unsafe fn` أو `unsafe impl` أو `unsafe trait`
+    /// (دون اعتبار `unsafe extern "C"` أو `#[unsafe(no_mangle)]`).
+    pub fn has_any_unsafe_block_or_fn(&self) -> bool {
+        any_in_file(self.file(), |ev| match ev {
+            AstEvent::ExprUnsafe(_) => true,
+            AstEvent::Item(Item::Fn(f)) => f.sig.unsafety.is_some(),
+            AstEvent::Item(Item::Impl(im)) => {
+                im.unsafety.is_some()
+                    || im
+                        .items
+                        .iter()
+                        .any(|it| matches!(it, syn::ImplItem::Fn(m) if m.sig.unsafety.is_some()))
+            }
+            AstEvent::Item(Item::Trait(tr)) => {
+                tr.unsafety.is_some()
+                    || tr
+                        .items
+                        .iter()
+                        .any(|it| matches!(it, syn::TraitItem::Fn(m) if m.sig.unsafety.is_some()))
+            }
+            _ => false,
+        })
+    }
+
+    /// يتحقق على مستوى الملف الكامل من وجود أي `unsafe` (بما في ذلك `unsafe extern`).
+    pub fn has_any_unsafe_code(&self) -> bool {
+        self.has_any_unsafe_block_or_fn()
+            || any_in_file(
+                self.file(),
+                |ev| matches!(ev, AstEvent::Item(Item::ForeignMod(fm)) if fm.unsafety.is_some()),
+            )
+    }
+
+    /// يتحقق على مستوى الملف الكامل من وجود أي `unsafe impl` (مثل `unsafe impl Send`).
+    pub fn has_any_unsafe_impl(&self) -> bool {
+        any_in_file(
+            self.file(),
+            |ev| matches!(ev, AstEvent::Item(Item::Impl(im)) if im.unsafety.is_some()),
+        )
+    }
+
     /// يتحقق بنيويًا من وجود سمة داخلية على مستوى الحزمة (مثل `#![no_std]` أو `#![cfg_attr(not(test), no_std)]`).
     ///
     /// عند البحث عن سمة مباشرة مثل `#![no_std]` أو `#![forbid(unsafe_code)]`، تُفكّ طبقات

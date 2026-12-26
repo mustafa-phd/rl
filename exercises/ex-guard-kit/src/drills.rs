@@ -157,6 +157,7 @@ pub struct DrillSuite {
     source_guard: Option<SourceGuardFn>,
     allow_cfg_not_test: bool,
     negative_trait_proofs: Vec<NegativeTraitProof>,
+    external_compile_fail_probes: Vec<ExternalCompileFailProbe>,
 }
 
 impl DrillSuite {
@@ -170,6 +171,7 @@ impl DrillSuite {
             source_guard: None,
             allow_cfg_not_test: false,
             negative_trait_proofs: Vec::new(),
+            external_compile_fail_probes: Vec::new(),
         }
     }
 
@@ -265,6 +267,27 @@ impl DrillSuite {
             type_path,
             trait_path,
         });
+        self
+    }
+
+    /// يضيف مسبار فشل ترجمة خارجي (`rustc` مرتبط بـ `--extern`) يتوقّع رمز خطأ محددًا
+    /// (مثل `E0004` لـ `#[non_exhaustive]` أو `E0451` لخصوصية الحقول) ضد مكتبة التدريب.
+    pub fn expect_external_compile_fail(
+        mut self,
+        file_name: &'static str,
+        expected_error_code: &'static str,
+        expected_symbol: &'static str,
+        probe_src: &'static str,
+        unexpected_success_msg: &'static str,
+    ) -> Self {
+        self.external_compile_fail_probes
+            .push(ExternalCompileFailProbe {
+                file_name,
+                expected_error_code,
+                expected_symbol,
+                probe_src,
+                unexpected_success_msg,
+            });
         self
     }
 
@@ -377,6 +400,22 @@ impl DrillSuite {
                     proof.trait_path,
                 ) {
                     failures.push(format!("[{file_name}] {msg}"));
+                }
+            }
+            if let DrillKind::LibWithDriver { crate_name, .. } = &spec.kind {
+                for (idx, probe) in self
+                    .external_compile_fail_probes
+                    .iter()
+                    .filter(|p| p.file_name == file_name)
+                    .enumerate()
+                {
+                    let probe_name =
+                        format!("{}_ext_probe_{idx}", file_name.trim_end_matches(".rs"));
+                    if let Err(msg) =
+                        run_external_compile_fail_probe(out_dir, crate_name, &probe_name, probe)
+                    {
+                        failures.push(format!("[{file_name}] {msg}"));
+                    }
                 }
             }
         }
@@ -520,47 +559,6 @@ impl DrillSuite {
         type_path: &str,
         trait_path: &str,
     ) -> Result<(), String> {
-        let canonical_trait = match trait_path {
-            "Copy" => "::core::marker::Copy",
-            "Clone" => "::core::clone::Clone",
-            "Debug" => "::core::fmt::Debug",
-            other => other,
-        };
-        let probe_src = format!(
-            "{raw_src}\n\n#[allow(dead_code)]\nfn __ex_guard_kit_negative_trait_proof() {{\n    fn __require_trait<T: {canonical_trait} + ?Sized>() {{}}\n    __require_trait::<{type_path}>();\n}}\n"
-        );
-        let probe_path = out_dir.join(format!("{probe_name}.rs"));
-        let rmeta_path = out_dir.join(format!("{probe_name}.rmeta"));
-        fs::write(&probe_path, probe_src)
-            .map_err(|err| format!("فشل كتابة إثبات حظر السمة المؤقت: {err}"))?;
-
-        let compile = Command::new("rustc")
-            .args([
-                "--edition",
-                "2024",
-                "--crate-type",
-                "lib",
-                "--emit=metadata",
-            ])
-            .arg(&probe_path)
-            .arg("-o")
-            .arg(&rmeta_path)
-            .output()
-            .map_err(|err| format!("فشل تشغيل rustc لإثبات حظر السمة: {err}"))?;
-
-        if compile.status.success() {
-            return Err(format!(
-                "انتهاك إثبات المترجم (`compile_fail`): النوع `{type_path}` يطبّق السمة المحظورة `{trait_path}`، وهذا مرفوض بغضّ النظر عن الصياغة أو الماكرو."
-            ));
-        }
-
-        let stderr = String::from_utf8_lossy(&compile.stderr);
-        if !stderr.contains("error[E0277]") {
-            return Err(format!(
-                "فشل إثبات حظر السمة `{trait_path}` على `{type_path}` لسبب غير `E0277`:\n{stderr}"
-            ));
-        }
-
-        Ok(())
+        verify_negative_trait_proof_impl(out_dir, probe_name, raw_src, type_path, trait_path)
     }
 }

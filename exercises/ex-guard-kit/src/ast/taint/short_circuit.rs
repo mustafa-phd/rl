@@ -421,27 +421,22 @@ impl<'a> TaintAnalyzer<'a> {
         has_acc_param: bool,
     ) -> bool {
         if let Expr::Closure(ec) = unwrap_expr_and_single_tail_block(closure_expr) {
-            let mut closure_taint = env.taint.push_scope();
-            let mut closure_aux = env.aux.push_scope();
-            for (idx, pat) in ec.inputs.iter().enumerate() {
-                let param_kind = if has_acc_param && idx == 0 {
-                    iter_kind.map(|_| TaintKind::BitwiseAccumulator)
-                } else {
-                    iter_kind
-                };
-                bind_pat_taint(&mut closure_taint, pat, param_kind, self.source_fields);
-            }
             let inner_depth = if iter_kind.is_some() {
                 env.loop_depth + 1
             } else {
                 env.loop_depth
             };
-            let mut inner_env = WalkEnv {
-                taint: &mut closure_taint,
-                aux: &mut closure_aux,
-                loop_depth: inner_depth,
-            };
-            walk_expr(self, &mut inner_env, &ec.body)
+            env.with_child_scope(inner_depth, |inner_env| {
+                for (idx, pat) in ec.inputs.iter().enumerate() {
+                    let param_kind = if has_acc_param && idx == 0 {
+                        iter_kind.map(|_| TaintKind::BitwiseAccumulator)
+                    } else {
+                        iter_kind
+                    };
+                    bind_pat_taint(inner_env.taint, pat, param_kind, self.source_fields);
+                }
+                walk_expr(self, inner_env, &ec.body)
+            })
         } else {
             walk_expr(self, env, closure_expr)
         }

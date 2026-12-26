@@ -3,7 +3,7 @@
 //! المهمة: أصلح `PortError` بحيث:
 //! 1. يقبل عامل `?` داخل `load_port` تحويل `ParseIntError` تلقائيًا إلى `PortError::Parse`.
 //! 2. يعرّض `Error::source()` السبب الأصلي لـ `PortError::Parse` بحيث ينجح `downcast_ref::<ParseIntError>()`.
-//! 3. يبقى `PortError` مالكًا لبياناته ومحققًا لقيد `Send + Sync + 'static`.
+//! 3. يبقى `PortError` مالكًا لبياناته ومحققًا لقيد `Send + Sync + 'static` مع الإبقاء على `#[non_exhaustive]`.
 #![crate_type = "lib"]
 
 use std::error::Error;
@@ -11,6 +11,7 @@ use std::fmt;
 use std::num::ParseIntError;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PortError<'a> {
     Empty(&'a str),
     Parse(ParseIntError),

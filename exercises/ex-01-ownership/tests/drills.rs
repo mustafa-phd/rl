@@ -25,9 +25,9 @@ fn drill_contract(file_name: &str) -> DrillContract {
             }),
         "02_split_borrow.rs" => DrillContract::new("02_split_borrow.rs").custom(|parsed, _raw| {
             let adjust_fn = parsed.unique_fn_body("02_split_borrow.rs", "adjust_scores")?;
-            if adjust_fn.has_unsafe_block() {
+            if parsed.has_any_unsafe_code() || adjust_fn.has_unsafe_block() {
                 return Err(
-                    "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` لتقسيم الاستعارة المتغيرة."
+                    "انتهاك ثابت الأمان في التدريب 02: يُمنع استخدام `unsafe` في أي موضع بالملف لتقسيم الاستعارة المتغيرة."
                         .to_string(),
                 );
             }
@@ -244,6 +244,11 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "01_move_and_borrow.rs",
             "owned String + clone bypass",
             "pub fn count_bytes(_msg: String) -> usize { todo!() } pub fn inspect_payload(p: String) -> (usize, String) { let _ = count_bytes(p.clone()); todo!() }",
+        ),
+        (
+            "02_split_borrow.rs",
+            "helper fn unsafe bypass outside adjust_scores",
+            "fn sneaky_split(s: &mut [i32; 4]) { unsafe { *s.as_mut_ptr() += 5; } } pub fn adjust_scores(mut scores: [i32; 4]) -> [i32; 4] { let (l, r) = scores.split_at_mut(2); let _ = (l, r); sneaky_split(&mut scores); todo!() }",
         ),
         (
             "02_split_borrow.rs",

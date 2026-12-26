@@ -89,12 +89,13 @@ fn drill_contract(file_name: &str) -> DrillContract {
             .require_unique_fn("drive_pinned")
             .custom(|parsed, _raw| {
                 let body = parsed.unique_fn_body("04_pin_unpin_self_ref.rs", "drive_pinned")?;
-                if body.is_unsafe_fn()
+                if parsed.has_any_unsafe_code()
+                    || body.is_unsafe_fn()
                     || body.has_unsafe_block()
                     || parsed.contains_call("new_unchecked")
                 {
                     return Err(
-                        "انتهاك الأمان في التدريب 04: يُمنع استخدام `unsafe` أو `Pin::new_unchecked`؛ ثبّت الـ `Future` على المكدّس بأمان عبر الماكرو `std::pin::pin!`."
+                        "انتهاك الأمان في التدريب 04: يُمنع استخدام `unsafe` (في أي موضع بالملف) أو `Pin::new_unchecked`؛ ثبّت الـ `Future` على المكدّس بأمان عبر الماكرو `std::pin::pin!`."
                             .to_string(),
                     );
                 }
@@ -133,9 +134,12 @@ fn drill_contract(file_name: &str) -> DrillContract {
                         "06_borrowed_permit_across_spawn.rs",
                         "spawn_with_owned_permit",
                     )?;
-                    if body.is_unsafe_fn() || body.has_unsafe_block() {
+                    if parsed.has_any_unsafe_code()
+                        || body.is_unsafe_fn()
+                        || body.has_unsafe_block()
+                    {
                         return Err(
-                            "انتهاك الأمان في التدريب 06: يُمنع استخدام `unsafe` لتمديد مدة الصلاحية؛ انقل ملكية `Arc<SpawnPermitPool>` إلى داخل `SpawnPermitGuard`."
+                            "انتهاك الأمان في التدريب 06: يُمنع استخدام `unsafe` (في أي موضع بالملف) لتمديد مدة الصلاحية؛ انقل ملكية `Arc<SpawnPermitPool>` إلى داخل `SpawnPermitGuard`."
                                 .to_string(),
                         );
                     }
@@ -224,6 +228,20 @@ pub fn parallel_sum<T: Sync>(_data: &[T], _value_of: &(impl Fn(&T) -> u32 + Sync
             drill04_unsafe_pin_bypass,
         ),
         (
+            "04_pin_unpin_self_ref.rs",
+            "helper fn unsafe bypass outside drive_pinned",
+            r#"
+use std::future::Future;
+use std::pin::pin;
+fn sneaky_unsafe() { unsafe { let _ = 1usize; } }
+pub fn drive_pinned<F: Future>(fut: F) -> F::Output {
+    let _pinned = pin!(fut);
+    sneaky_unsafe();
+    todo!()
+}
+"#,
+        ),
+        (
             "05_mutex_guard_across_await.rs",
             "missing assert_send check",
             r#"
@@ -253,6 +271,28 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     let _x = unsafe { 1usize };
+    todo!()
+}
+"#,
+        ),
+        (
+            "06_borrowed_permit_across_spawn.rs",
+            "helper fn unsafe lifetime extension bypass outside spawn_with_owned_permit",
+            r#"
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+pub struct SpawnPermitPool;
+fn sneaky_transmute() { unsafe { let _ = 1usize; } }
+pub fn spawn_with_owned_permit<T, F>(
+    _pool: &Arc<SpawnPermitPool>,
+    work: F,
+) -> Option<JoinHandle<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    sneaky_transmute();
+    let _ = thread::spawn(work);
     todo!()
 }
 "#,
