@@ -386,15 +386,25 @@ _PREAUTH_GENERIC_HEAP_TYPES: FrozenSet[str] = frozenset(
 
 
 _SECURITY_POLICY_STRUCT_CRATE_PREFIXES: Tuple[str, ...] = (
-    "examples/token-primitives/src/",
-    "examples/authority-primitives/src/",
-    "examples/graphql-guard-primitives/src/",
-    "examples/level-06-web-security/src/",
-    "exercises/ex-06-web-security/src/",
+    "examples/",
+    "exercises/",
 )
 
 
-_SECURITY_POLICY_STRUCT_SUFFIXES: Tuple[str, ...] = ("Policy", "Limits")
+_SECURITY_POLICY_STRUCT_SUFFIXES: Tuple[str, ...] = ("Policy", "Limits", "Handle")
+
+
+# Audited narrow allowlist for pre-existing unsolved starter stubs in `exercises/`.
+# Never skips an entire crate: any other `*Policy`/`*Limits`/`*Handle` struct in
+# these crates still fails policy-struct-encapsulation verification.
+_STARTER_POLICY_STRUCT_ALLOWLIST: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("exercises/ex-05-web-db/src/grpc_web.rs", "GrpcWebDecodeLimits"),
+        ("exercises/ex-05-web-db/src/pkce_oidc.rs", "OidcValidationPolicy"),
+        ("exercises/ex-09-constant-time/src/milestone.rs", "GatewayPolicy"),
+        ("exercises/ex-09-constant-time/src/tokens.rs", "JwtPolicy"),
+    }
+)
 
 
 _STRUCT_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+[a-z_][a-z0-9_]*\s*:")

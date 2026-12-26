@@ -64,7 +64,7 @@ fn fuzz_kms_wraps_same_dek_distinctly_and_rejects_any_tampering() {
 
     const FUZZ_KMS_WRAPPED_LEN: usize = 12 + 32 + aead::AES_GCM_TAG_LEN;
     let kms = FuzzKms::new([0x5Au8; 32], false, false);
-    let kek = aead::KekHandle::new(7, 3);
+    let kek = aead::KekHandle::new(7, 3).unwrap();
     let dek = aead::SecretKey::new([0xC3u8; 32]);
 
     let mut wrapped = [
@@ -104,7 +104,10 @@ fn fuzz_kms_wraps_same_dek_distinctly_and_rejects_any_tampering() {
     }
 
     // العبث بـ slot_id أو key_version المرتبطين عبر AAD يفشل
-    for wrong_kek in [aead::KekHandle::new(8, 3), aead::KekHandle::new(7, 4)] {
+    for wrong_kek in [
+        aead::KekHandle::new(8, 3).unwrap(),
+        aead::KekHandle::new(7, 4).unwrap(),
+    ] {
         assert_eq!(
             kms.unwrap_dek(&wrong_kek, wrapped_a.as_bytes())
                 .unwrap_err(),

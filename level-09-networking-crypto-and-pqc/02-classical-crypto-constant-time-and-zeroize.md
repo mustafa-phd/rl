@@ -323,26 +323,25 @@ fn main() -> Result<(), &'static str> {
 ويُختَم المفتاح المغلَّف داخل `AAD` قبل التشفير (**`Wrap-Before-Encrypt`**)؛ ويتوقف التشبيه عند تفاصيل جلسات `PKCS#11` وختم `TPM`، فمرجعها القياسي في [الدرس 11.3: النقل الآمن وإدارة المفاتيح العتادية](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
 ```rust
-struct KekHandle { slot_id: u32, key_version: u32 } // لا يحمل أي بايتات سرية
-
-fn precheck_envelope(kek: &KekHandle, env_slot: u32, env_ver: u32, wrapped_len: usize) -> bool {
-    kek.slot_id == env_slot
-        && kek.key_version == env_ver
-        && (1..=1024).contains(&wrapped_len)
+mod kms {
+    pub struct KekHandle { slot_id: u32, key_version: u32 } // لا يحمل أي بايتات سرية
+    impl KekHandle {
+        pub const fn new(slot_id: u32, key_version: u32) -> Result<Self, &'static str> {
+            match (slot_id, key_version) {
+                (0, _) | (_, 0) => Err("slot and version must be > 0"),
+                _ => Ok(Self { slot_id, key_version }),
+            }
+        }
+        pub const fn pair(&self) -> (u32, u32) { (self.slot_id, self.key_version) }
+    }
 }
-
-let handle = KekHandle { slot_id: 2, key_version: 5 };
-assert!(precheck_envelope(&handle, 2, 5, 48));
-assert!(!precheck_envelope(&handle, 9, 5, 48));   // رفض تبديل الفتحة قبل نداء KMS
-assert!(!precheck_envelope(&handle, 2, 5, 0));    // رفض wrapped_dek الفارغ
-assert!(!precheck_envelope(&handle, 2, 5, 1025)); // رفض تجاوز سقف 1024 بايتًا
-println!("precheck_ok={}", precheck_envelope(&handle, 2, 5, 48));
-// precheck_ok=true
+assert!(kms::KekHandle::new(0, 5).is_err());
+assert_eq!(kms::KekHandle::new(2, 5).unwrap().pair(), (2, 5));
 ```
 
 **شرح خطوةً بخطوة:**
-1. لا يخزّن `KekHandle` أي بايتات مفتاح ولا يشتق `Clone`/`Copy`، بل يمثّل مقبضًا معتمًا لفتحة `slot_id` وإصدار `key_version` فقط.
-2. تفحص `precheck_envelope` تطابق الفتحة والإصدار وسقف `wrapped_dek` (`1..=1024` بايتًا) **قبل** إرسال أي نداء إلى `KMS`.
+1. يُغلق `mod kms` حقلي `slot_id` و `key_version` داخل `KekHandle` فلا يُبنى إلا عبر `KekHandle::new` بعد رفض القيم الصفرية، ولا يشتق `Clone`/`Copy` لفرض ملكية واضحة للمقبض.
+2. تُقرأ الفتحة والإصدار عبر `slot_id()` و `key_version()` فقط للتحقق المسبق من تطابق المظروف وسقف `wrapped_dek` (`1..=1024` بايتًا) **قبل** أي نداء إلى `KMS`.
 3. بذلك ترفض المظاريف المبدَّلة أو المتضخّمة محليًا بتكلفة صفرية؛ وراجع العقد الإنتاجي الكامل لـ `KekProvider` و `seal_record`/`open_record` مع **الالتزام الرباعي بالمفتاح (`CMT-4`)** في الملحق الاختياري أدناه وفي [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs).
 
 ---
@@ -556,8 +555,18 @@ pub const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretKey(SecretKeyBytes<32>);
 pub struct KekHandle {
-    pub slot_id: u32,
-    pub key_version: u32,
+    slot_id: u32,
+    key_version: u32,
+}
+impl KekHandle {
+    pub const fn new(slot_id: u32, key_version: u32) -> Result<Self, &'static str> {
+        match (slot_id, key_version) {
+            (0, _) | (_, 0) => Err("slot_id and key_version must be > 0"),
+            _ => Ok(Self { slot_id, key_version }),
+        }
+    }
+    pub const fn slot_id(&self) -> u32 { self.slot_id }
+    pub const fn key_version(&self) -> u32 { self.key_version }
 }
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -593,7 +602,7 @@ pub fn validate_envelope_pre_kms(kek: &KekHandle, rid: &[u8], env: &SealedEnvelo
     use EnvelopeError::{self as E, AadLengthOverflow as AadOv};
     let (r, w, c) = (rid.len(), env.wrapped_dek.len(), env.ciphertext.len());
     let (mr, mw, t) = (DEFAULT_MAX_RECORD_ID_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, AES_GCM_TAG_LEN);
-    let (ks, kv, es, ev) = (kek.slot_id, kek.key_version, env.slot_id, env.key_version);
+    let (ks, kv, es, ev) = (kek.slot_id(), kek.key_version(), env.slot_id, env.key_version);
     let mc = max_pt.saturating_add(t);
     match () {
         _ if r > mr => Err(E::RecordIdTooLarge { record_id_len: r, max_record_id_len: mr }),

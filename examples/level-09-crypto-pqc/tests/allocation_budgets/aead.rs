@@ -2,10 +2,10 @@ use std::num::NonZeroU64;
 
 use level_09_crypto_pqc::aead::{
     AES_GCM_TAG_LEN, AeadError, AeadOpener, AeadSealer, DEFAULT_MAX_PLAINTEXT_LEN,
-    DEFAULT_MAX_WRAPPED_DEK_LEN, FixedBuf, KekHandle, KekProvider, KmsError, NonceSequence,
-    PeerRole, SecretKey, SecretKeyBytes, SecretStackBuf, derive_directional_channels_with_limit,
-    derive_inbound_nonce, open_aes_256_gcm_in_place, open_record, seal_aes_256_gcm_in_place,
-    seal_record,
+    DEFAULT_MAX_WRAPPED_DEK_LEN, FixedBuf, KekHandle, KekHandleError, KekProvider, KmsError,
+    NonceSequence, PeerRole, SecretKey, SecretKeyBytes, SecretStackBuf,
+    derive_directional_channels_with_limit, derive_inbound_nonce, open_aes_256_gcm_in_place,
+    open_record, seal_aes_256_gcm_in_place, seal_record,
 };
 use rl_alloc_counter::AllocDelta;
 
@@ -15,8 +15,8 @@ struct BudgetKms;
 
 impl BudgetKms {
     fn mask(kek: &KekHandle, idx: usize) -> u8 {
-        ((kek.slot_id as u8).wrapping_mul(29))
-            ^ ((kek.key_version as u8).wrapping_mul(13))
+        ((kek.slot_id() as u8).wrapping_mul(29))
+            ^ ((kek.key_version() as u8).wrapping_mul(13))
             ^ (idx as u8)
     }
 }
@@ -51,8 +51,14 @@ impl KekProvider for BudgetKms {
 }
 
 pub(crate) fn assert_envelope_aad_zero_allocs() {
+    ALLOC.assert_zero_allocs("KekHandle::new rejections", || {
+        assert_eq!(KekHandle::new(0, 1), Err(KekHandleError::ZeroSlotId));
+        assert_eq!(KekHandle::new(1, 0), Err(KekHandleError::ZeroKeyVersion));
+        assert_eq!(KekHandle::new(0, 0), Err(KekHandleError::ZeroSlotId));
+    });
     let kms = BudgetKms;
-    let kek = KekHandle::new(7, 3);
+    let kek = KekHandle::new(7, 3).unwrap();
+    assert_eq!((kek.slot_id(), kek.key_version()), (7, 3));
     let plaintext = b"envelope-zero-aad-alloc-budget-payload";
 
     let dek = SecretKey::new([0x33u8; 32]);

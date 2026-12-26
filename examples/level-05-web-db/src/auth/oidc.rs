@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use token_primitives::InlineLabel;
-use token_primitives::{JwtAudience as Audience, JwtError, constant_time_eq};
+use token_primitives::{
+    DEFAULT_JWT_MAX_LEEWAY_SECS, JwtAudience as Audience, JwtError, constant_time_eq,
+};
 
 use super::jwt::validate_temporal_and_max_ttl;
 
@@ -27,6 +29,19 @@ pub enum OidcError {
         expected: InlineLabel,
         actual: InlineLabel,
     },
+    #[error("OIDC expected issuer (iss) must not be empty")]
+    EmptyIssuer,
+    #[error("OIDC expected audience (aud) must not be empty")]
+    EmptyAudience,
+    #[error("OIDC expected authorized party (azp) must not be empty")]
+    EmptyAuthorizedParty,
+    #[error("OIDC clock leeway {leeway_secs}s exceeds maximum allowed {max_leeway_secs}s")]
+    ExcessiveLeeway {
+        leeway_secs: u64,
+        max_leeway_secs: u64,
+    },
+    #[error("OIDC max_ttl_secs must be greater than zero")]
+    ZeroMaxTtl,
 }
 
 /// مطالبات رمز الهوية `OIDC ID Token` الأساسية (مع دعم `aud` المتعدد ومطالبة `azp` وفق OIDC Core §3.1.3.7).
@@ -53,22 +68,45 @@ pub struct OidcIdClaims {
 }
 
 /// سياسة التحقق الحتمية المستعارة لمطالبات رد نداء `OIDC` دون تخصيصات كومة في المسار الساخن.
+///
+/// جميع الحقول خاصة ومحقَّقة عند البناء عبر [`OidcValidationPolicy::strict`] لمنع تمرير
+/// قيم فارغة أو هوامش ساعة مفرطة عبر قوالب الهياكل المباشرة:
+///
+/// ```compile_fail,E0451
+/// use level_05_web_db::auth::OidcValidationPolicy;
+///
+/// // ❌ خطأ ترجمة E0451: حقول OidcValidationPolicy خاصة ولا يمكن بناؤها مباشرة دون المرور عبر strict
+/// let _forged = OidcValidationPolicy {
+///     expected_state: "",
+///     expected_nonce: "",
+///     expected_iss: "",
+///     expected_aud: "",
+///     expected_azp: None,
+///     now_unix: 0,
+///     leeway_secs: u64::MAX,
+///     max_ttl_secs: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OidcValidationPolicy<'a> {
-    pub expected_state: &'a str,
-    pub expected_nonce: &'a str,
-    pub expected_iss: &'a str,
-    pub expected_aud: &'a str,
+    expected_state: &'a str,
+    expected_nonce: &'a str,
+    expected_iss: &'a str,
+    expected_aud: &'a str,
     /// الطرف المفوَّض المتوقّع (`azp`) عند تعدد الجماهير؛ إن كان `None` يُفترض أنه `expected_aud`.
-    pub expected_azp: Option<&'a str>,
-    pub now_unix: u64,
-    pub leeway_secs: u64,
-    pub max_ttl_secs: u64,
+    expected_azp: Option<&'a str>,
+    now_unix: u64,
+    leeway_secs: u64,
+    max_ttl_secs: u64,
 }
 
 impl<'a> OidcValidationPolicy<'a> {
-    /// ينشئ سياسة تحقق `OIDC` صارمة بالقيم الافتراضية الآمنة (`expected_azp: None`).
-    pub const fn strict(
+    /// ينشئ سياسة تحقق `OIDC` صارمة ومحقَّقة بالقيم الافتراضية الآمنة (`expected_azp: None`).
+    ///
+    /// يرفض السلاسل الفارغة أو المكوَّنة من مسافات لـ `state`/`nonce`/`iss`/`aud`، كما يرفض
+    /// `leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS` و`max_ttl_secs == 0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn strict(
         expected_state: &'a str,
         expected_nonce: &'a str,
         expected_iss: &'a str,
@@ -76,8 +114,29 @@ impl<'a> OidcValidationPolicy<'a> {
         now_unix: u64,
         leeway_secs: u64,
         max_ttl_secs: u64,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, OidcError> {
+        if expected_state.trim().is_empty() {
+            return Err(OidcError::EmptyState);
+        }
+        if expected_nonce.trim().is_empty() {
+            return Err(OidcError::EmptyNonce);
+        }
+        if expected_iss.trim().is_empty() {
+            return Err(OidcError::EmptyIssuer);
+        }
+        if expected_aud.trim().is_empty() {
+            return Err(OidcError::EmptyAudience);
+        }
+        if leeway_secs > DEFAULT_JWT_MAX_LEEWAY_SECS {
+            return Err(OidcError::ExcessiveLeeway {
+                leeway_secs,
+                max_leeway_secs: DEFAULT_JWT_MAX_LEEWAY_SECS,
+            });
+        }
+        if max_ttl_secs == 0 {
+            return Err(OidcError::ZeroMaxTtl);
+        }
+        Ok(Self {
             expected_state,
             expected_nonce,
             expected_iss,
@@ -86,13 +145,48 @@ impl<'a> OidcValidationPolicy<'a> {
             now_unix,
             leeway_secs,
             max_ttl_secs,
-        }
+        })
     }
 
-    /// يثبّت الطرف المفوَّض المتوقّع (`azp`) على سياسة التحقق.
-    pub const fn with_expected_azp(mut self, expected_azp: &'a str) -> Self {
+    /// يثبّت الطرف المفوَّض المتوقّع (`azp`) على سياسة التحقق بعد التأكد من عدم فراغه.
+    pub fn with_expected_azp(mut self, expected_azp: &'a str) -> Result<Self, OidcError> {
+        if expected_azp.trim().is_empty() {
+            return Err(OidcError::EmptyAuthorizedParty);
+        }
         self.expected_azp = Some(expected_azp);
-        self
+        Ok(self)
+    }
+
+    pub const fn expected_state(&self) -> &'a str {
+        self.expected_state
+    }
+
+    pub const fn expected_nonce(&self) -> &'a str {
+        self.expected_nonce
+    }
+
+    pub const fn expected_iss(&self) -> &'a str {
+        self.expected_iss
+    }
+
+    pub const fn expected_aud(&self) -> &'a str {
+        self.expected_aud
+    }
+
+    pub const fn expected_azp(&self) -> Option<&'a str> {
+        self.expected_azp
+    }
+
+    pub const fn now_unix(&self) -> u64 {
+        self.now_unix
+    }
+
+    pub const fn leeway_secs(&self) -> u64 {
+        self.leeway_secs
+    }
+
+    pub const fn max_ttl_secs(&self) -> u64 {
+        self.max_ttl_secs
     }
 }
 

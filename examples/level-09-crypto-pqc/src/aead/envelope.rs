@@ -86,22 +86,60 @@ pub enum EnvelopeError {
     AuthenticationFailed,
 }
 
+/// أخطاء التحقق عند بناء [`KekHandle`] معتم صالح.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KekHandleError {
+    #[error("KEK handle slot_id must be greater than zero")]
+    ZeroSlotId,
+    #[error("KEK handle key_version must be greater than zero")]
+    ZeroKeyVersion,
+}
+
 /// مقبض معتم لمفتاح `KEK` داخل `HSM` (`cryptoki::ObjectHandle`) أو `TPM 2.0` (`tss_esapi::KeyHandle`).
 ///
-/// لا يحتوي على أي بايتات سرية ولا يطبّق `Clone`/`Copy` عمدًا لفرض ملكية واضحة للمقبض.
+/// لا يحتوي على أي بايتات سرية ولا يطبّق `Clone`/`Copy` عمدًا لفرض ملكية واضحة للمقبض،
+/// وحقوله خاصة فلا يمكن بناؤه إلا عبر [`KekHandle::new`] بعد التحقق من أن الفتحة والإصدار غير صفريين:
+///
+/// ```compile_fail,E0451
+/// use level_09_crypto_pqc::aead::KekHandle;
+///
+/// // ❌ خطأ ترجمة E0451: حقول KekHandle خاصة ولا يمكن بناؤها مباشرة دون المرور عبر new
+/// let _forged = KekHandle {
+///     slot_id: 0,
+///     key_version: 0,
+/// };
+/// ```
 #[derive(Debug, PartialEq, Eq)]
 pub struct KekHandle {
-    pub slot_id: u32,
-    pub key_version: u32,
+    slot_id: u32,
+    key_version: u32,
 }
 
 impl KekHandle {
-    /// ينشئ مقبضًا معتمًا لمفتاح `KEK` مرتبطًا برقم الفتحة (`slot_id`) وإصدار المفتاح (`key_version`).
-    pub const fn new(slot_id: u32, key_version: u32) -> Self {
-        Self {
+    /// ينشئ مقبضًا معتمًا لمفتاح `KEK` مرتبطًا برقم الفتحة (`slot_id`) وإصدار المفتاح (`key_version`)
+    /// بعد التحقق من أن كلتا القيمتين غير صفريتين.
+    pub const fn new(slot_id: u32, key_version: u32) -> Result<Self, KekHandleError> {
+        if slot_id == 0 {
+            return Err(KekHandleError::ZeroSlotId);
+        }
+        if key_version == 0 {
+            return Err(KekHandleError::ZeroKeyVersion);
+        }
+        Ok(Self {
             slot_id,
             key_version,
-        }
+        })
+    }
+
+    /// يعيد رقم الفتحة العتادية (`slot_id`) المرتبط بهذا المقبض.
+    pub const fn slot_id(&self) -> u32 {
+        self.slot_id
+    }
+
+    /// يعيد إصدار مفتاح التغليف (`key_version`) المرتبط بهذا المقبض.
+    pub const fn key_version(&self) -> u32 {
+        self.key_version
     }
 }
 

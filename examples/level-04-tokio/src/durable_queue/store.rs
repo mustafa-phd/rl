@@ -249,8 +249,8 @@ impl DurableJobStore {
             tx_guard.wal_entries = tx_guard.wal_entries.saturating_add(added_entries);
             tx_guard.wal_bytes = new_wal_bytes;
 
-            if tx_guard.wal_entries >= policy.max_wal_entries
-                || tx_guard.wal_bytes >= policy.max_wal_bytes
+            if tx_guard.wal_entries >= policy.max_wal_entries()
+                || tx_guard.wal_bytes >= policy.max_wal_bytes()
             {
                 compact_checkpoint_blocking(
                     &inner_arc,

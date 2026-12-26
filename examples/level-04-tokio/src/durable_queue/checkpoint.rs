@@ -509,7 +509,7 @@ pub(super) fn compact_checkpoint_blocking(
         let inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
         extract_checkpoint_data_into(
             &inner,
-            policy.max_retained_terminal_jobs,
+            policy.max_retained_terminal_jobs(),
             &mut commit_state.scratch,
         )
     };
