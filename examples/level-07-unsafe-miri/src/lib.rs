@@ -23,6 +23,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod c_bridge;
 mod cell;
 mod ffi;
 mod pinned;
@@ -30,6 +31,11 @@ mod raw_box;
 mod tagged_ptr;
 mod uninit;
 
+pub use c_bridge::{
+    CFrameHeader, RustFrameHeader, c_frame_header_checksum, c_frame_header_offset_flags,
+    c_frame_header_offset_length, c_frame_header_size, c_sum_bytes, frame_header_checksum_via_c,
+    sum_bytes_via_c,
+};
 pub use cell::{MiniCell, split_at_mut_raw};
 pub use ffi::{
     FFI_ERR_NULL, FFI_ERR_OVERFLOW, FFI_ERR_PANIC, FFI_OK, FfiCallback, FfiSliceError, FfiStatus,

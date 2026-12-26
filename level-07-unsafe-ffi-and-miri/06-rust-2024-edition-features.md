@@ -257,31 +257,38 @@ static mut  :   &mut GLOBAL (noalias UB!)    ===>   &raw mut GLOBAL (أو Atomic
 POSIX env   :   env::set_var(...)            ===>   unsafe { env::set_var(...) }
 ```
 
-### 2. قواعد ارتداد النوع `Never` (`!`) وأثرها على الدوال المعمّمة و`unsafe`
+### 2. النوع المتباعد **`Never` (`!`)** وارتداده في Rust 2024
 
-في **Rust 2024** ترتدّ التعبيرات المتفرّعة غير المقيّدة (`diverging expressions`) إلى النوع غير المسكون **`!`** (**Never Type** — نوع لا يملك أي قيمة صالحة في الذاكرة).
-
-إذا استدعيت دالة خطرة معمّمة مثل `std::mem::zeroed()` أو `ptr.read()` في فرع غير مقيّد النوع يرتدّ إلى `!`، فإن تصنيع قيمة من `!` يُعدّ **UB فوريًا** (أو يطلق ذعرًا في `zeroed::<!>()`). راجع تحذير `never_type_fallback_flowing_into_unsafe` عند الترقية وثبّت معامل النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`:
+النوع **`!`** (**Never Type**) نوع غير مسكون لا يحمل أي قيمة في الذاكرة؛ تعيده الدوال والتعبيرات التي **لا تعود أبدًا** (`panic!`، `std::process::exit`، أو حلقة `loop {}` بلا `break`). ولأنه مستحيل القيمة، **يتحوّل `!` تلقائيًا إلى أي نوع متوقّع** في أذرع `match` أو `if/else` (مثل `u32` أو `&str`):
 
 ```rust
-fn decode_or_abort<T: Default>(ok: bool) -> T {
-    if ok {
-        T::default()
-    } else {
-        panic!("unrecoverable FFI status")
+fn abort_protocol(code: i32) -> ! {
+    panic!("fatal FFI protocol error: {code}")
+}
+
+fn parse_port(raw: Result<u16, i32>) -> u16 {
+    match raw {
+        Ok(port) => port,
+        Err(code) => abort_protocol(code), // `!` يتحوّل تلقائيًا إلى `u16`
     }
 }
 
-// نحدّد معامل النوع صراحةً بدل الاعتماد على ارتداد ضمني
-let val: u32 = decode_or_abort(true);
-assert_eq!(val, 0);
+fn parse_label(raw: Result<&str, i32>) -> &str {
+    match raw {
+        Ok(label) => label,
+        Err(code) => abort_protocol(code), // ونفس `!` يتحوّل هنا إلى `&str`
+    }
+}
 
-// SAFETY: البتات الصفرية تمثيل صالح ومهيّأ لـ `u32` (مقيّد صراحةً بلا ارتداد إلى `!`).
+let port = parse_port(Ok(8080));
+let label = parse_label(Ok("gateway"));
+// SAFETY: نثبّت معامل النوع صراحةً بـ `::<u32>` منعًا لأي ارتداد ضمني إلى `!`.
 let zeroed_u32 = unsafe { std::mem::MaybeUninit::<u32>::zeroed().assume_init() };
-assert_eq!(zeroed_u32, 0);
-println!("never-fallback-safe: val={val}, zeroed={zeroed_u32}");
-// never-fallback-safe: val=0, zeroed=0
+println!("port={port}, label={label}, zeroed={zeroed_u32}");
+// port=8080, label=gateway, zeroed=0
 ```
+
+**لماذا يهمّ هذا في `unsafe` داخل Rust 2024؟** في **Rust 2024** ترتدّ التعبيرات المتباعدة غير المقيّدة إلى **`!`** بدل `()`. فإذا استدعيت دالة خطرة معمّمة مثل `std::mem::zeroed()` أو `ptr.read()` في فرع غير مقيّد النوع يرتدّ إلى `!`، فإن تصنيع قيمة من `!` يُعدّ **UB فوريًا** (أو ذعرًا في `zeroed::<!>()`). راجع تحذير `never_type_fallback_flowing_into_unsafe` عند الترقية وثبّت معامل النوع صراحةً بـ turbofish مثل `MaybeUninit::<u32>::zeroed()`.
 
 ---
 

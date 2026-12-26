@@ -21,6 +21,7 @@ from verifier.cargo_checks import (
     verify_examples_readme_inventory,
     verify_examples_readme_symbol_parity,
     verify_exercise_readme_symbol_parity,
+    verify_ffi_c_interop_crates,
     verify_manifest_split_debuginfo,
     verify_protocol_struct_encapsulation,
     verify_rust_block,
@@ -233,6 +234,7 @@ def run_repo_wide_phase(
     verify_durable_persistent_honesty(repo_root, errors)
     verify_bft_no_hardcoded_safety_preserved(repo_root, errors)
     verify_ci_example_parity(repo_root, errors)
+    verify_ffi_c_interop_crates(repo_root, errors)
     verify_ci_exercise_loom_parity(repo_root, errors)
     verify_ci_shared_crate_parity(repo_root, errors)
     verify_workflow_policy(repo_root, errors)

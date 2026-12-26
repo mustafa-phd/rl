@@ -10,12 +10,12 @@
 
 ```rust
 fn split_pair(slice: &mut [i32], mid: usize) -> (&mut [i32], &mut [i32]) {
-    assert!(mid <= slice.len(), "mid خارج حدود الشريحة");
-    let ptr = slice.as_mut_ptr();
+    let (len, ptr) = (slice.len(), slice.as_mut_ptr());
+    assert!(mid <= len, "mid خارج حدود الشريحة");
     // SAFETY: `mid <= len` مثبَت، والنطاقان `[0..mid)` و`[mid..len)` غير متداخلين.
     unsafe {
         let left = std::slice::from_raw_parts_mut(ptr, mid);
-        let right = std::slice::from_raw_parts_mut(ptr.add(mid), slice.len() - mid);
+        let right = std::slice::from_raw_parts_mut(ptr.add(mid), len - mid);
         (left, right)
     }
 }
@@ -223,23 +223,27 @@ println!("{}", *p); // خطأ ترجمة E0133: dereference of raw pointer is un
 
 **لماذا يفشل؟** قد يكون المؤشّر الخام `null` أو معلّقًا أو غير محاذٍ؛ لذلك يجبرك المترجم على حصر التفكيك داخل `unsafe` مع تعليق `// SAFETY:` يثبت صلاحيته.
 
-### خطأ قريب (Near-Miss — UB فوري يكشفه Miri): `&mut [u8]` فوق ذاكرة غير مهيّأة
+### خطأ قريب (Near-Miss — UB في آلة Rust المجرّدة): `&mut [u8]` فوق ذاكرة غير مهيّأة
 
-تحويل `[MaybeUninit<u8>; 4]` إلى `&mut [u8]` قبل تهيئة البايتات يُعدّ UB فوريًا حتى لو كتبت فيه قبل القراءة:
+تحويل `[MaybeUninit<u8>; 4]` إلى `&mut [u8]` قبل تهيئة البايتات يخرق الشرط المسبق لدالة `slice::from_raw_parts_mut` ويُعدّ **UB في آلة Rust المجرّدة** حتى لو كتبتَ في الشريحة قبل القراءة:
 
 ```rust
-// [أداة: مثال UB تعليمي للتحقق بـ `cargo +nightly miri run` — لا يصحّ تشغيله]
+// [أداة: مثال UB في آلة Rust المجرّدة — لا يصحّ تشغيله]
 use std::mem::MaybeUninit;
 
 let mut buf: [MaybeUninit<u8>; 4] = [const { MaybeUninit::uninit() }; 4];
-// ❌ UB فوري: إنشاء `&mut [u8]` فوق بايتات غير مهيّأة يخرق ثابت صلاحية `u8`
+// ❌ UB: يخرق الشرط المسبق لـ from_raw_parts_mut لأن البايتات غير مهيّأة
+// SAFETY: (غير متحقق عمدًا لإظهار خرق الشرط المسبق في آلة Rust المجرّدة)
 let slice: &mut [u8] = unsafe {
     std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len())
 };
-slice[0] = 0xAA; // قد يبدو يعمل عاديًا لكنه UB مؤكد يرفضه Miri وLLVM
+slice[0] = 0xAA;
+println!("first={:#X}", slice[0]);
 ```
 
-**لماذا هو UB؟** لأن `&mut [u8]` يَعِد الآلة المجرّدة بأن كل بايت فيه مهيّأ (`noundef`)؛ البديل السليم هو الكتابة عبر `&mut [MaybeUninit<u8>]` و`slot.write(...)`.
+**لماذا هو UB رغم صمت Miri الافتراضي؟** لأن `&mut [u8]` يَعِد الآلة المجرّدة بأن كل بايت فيه مهيّأ (`noundef`). **ملاحظة مهمة حول Miri:** لا يتحقّق `cargo +nightly miri run` افتراضيًا من صلاحية البايتات **خلف المراجع** (فالتحقّق العودي من الصلاحية تجريبي)، لذا قد يمرّ السطر `slice[0] = 0xAA` بصمت في Miri الافتراضي ولا ينكشف إلا عند قراءة بايت غير مهيّأ مثل `slice[1]`.
+
+لذلك التزم دائمًا بالنمط السليم: اكتب عبر `&mut [MaybeUninit<u8>]` مع `slot.write(...)` أو `ptr::write` ثم استدعِ `assume_init_mut()` بعد اكتمال التهيئة فقط.
 
 ---
 

@@ -48,7 +48,7 @@
 
 > **تنبيه منهجي:** الحزمة التالية **مرجعية للمقارنة بعد الحل فقط، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-07-unsafe-ffi` وتدريبات `drills/` ومشروع المرحلة (`src/milestone.rs`) بنفسك قبل مراجعتها.
 
-- مختبر `unsafe` و`C FFI` و`Miri` و`GlobalAlloc` و`tracing` (مقسّم إلى `cell.rs` و`ffi.rs` و`pinned.rs` و`raw_box.rs` و`tagged_ptr.rs` و`uninit.rs`؛ يستخدم [`rl-alloc-counter`](../examples/rl-alloc-counter/) لمثال `counting_allocator`): [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
+- مختبر `unsafe` و`C FFI` (بملف C حقيقي `csrc/ffi_demo.c` + `build.rs` و`c_bridge.rs`) و`Miri` و`GlobalAlloc` و`tracing` (مقسّم إلى `c_bridge.rs` و`cell.rs` و`ffi.rs` و`pinned.rs` و`raw_box.rs` و`tagged_ptr.rs` و`uninit.rs`؛ يستخدم [`rl-alloc-counter`](../examples/rl-alloc-counter/) لمثال `counting_allocator`): [`../examples/level-07-unsafe-miri/`](../examples/level-07-unsafe-miri/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri
