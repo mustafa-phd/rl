@@ -3,9 +3,12 @@ use std::borrow::Cow;
 use ed25519_dalek::{Signer, SigningKey};
 use level_11_security::policy::{
     Artifact, DSSE_SLSA_PAYLOAD_TYPE, MAX_PROVENANCE_FIELD_LEN, MAX_PROVENANCE_PAYLOAD_BYTES,
-    MAX_SBOM_COMPONENTS, PolicyViolation, SbomComponent, SignedSlsaProvenance, SlsaProvenance,
-    TrustedRootPolicy, compute_sha256_hex, verify_artifact_provenance,
+    MAX_SBOM_COMPONENTS, PolicyViolation, ProvenanceVerified, SbomComponent, SignedSlsaProvenance,
+    SlsaProvenance, TrustedRootPolicy, Unverified, compute_sha256_hex, deploy_verified,
+    verify_artifact_provenance,
 };
+use rl_test_utils::assert_send_sync;
+use sha2::{Digest, Sha256};
 use stack_buf_primitives::FixedAscii;
 
 const SAMPLE_BINARY: &[u8] = b"\x7fELF-mock-release-binary-v1";
@@ -411,6 +414,72 @@ fn canonical_decoder_enforces_sbom_component_and_field_length_caps() {
             field: "sbom.name",
             actual: MAX_PROVENANCE_FIELD_LEN + 1,
             max: MAX_PROVENANCE_FIELD_LEN,
+        })
+    );
+}
+
+#[test]
+fn sealed_artifact_typestate_delegates_provenance_and_preserves_send_sync() {
+    assert_send_sync::<Artifact<Unverified>>();
+    assert_send_sync::<Artifact<ProvenanceVerified>>();
+    assert_eq!(std::mem::size_of::<Unverified>(), 0);
+    assert_eq!(std::mem::size_of::<ProvenanceVerified>(), 0);
+    assert!(
+        std::mem::size_of::<Artifact<Unverified>>()
+            < std::mem::size_of::<Artifact<ProvenanceVerified>>(),
+        "Artifact<Unverified> must not carry placeholder [0u8; 32] digest bytes"
+    );
+
+    let key = sample_signing_key();
+    let policy = sample_policy(&key);
+    let expected_digest: [u8; 32] = Sha256::digest(SAMPLE_BINARY).into();
+    let expected_sha = compute_sha256_hex(SAMPLE_BINARY);
+    let signed = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
+
+    let verified = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec())
+        .verify(&signed, &policy)
+        .expect("valid provenance must transition to ProvenanceVerified");
+    assert_eq!(verified.name(), "edge-gateway");
+    assert_eq!(verified.bytes(), SAMPLE_BINARY);
+    assert_eq!(verified.sha256_digest(), &expected_digest);
+    assert_eq!(verified.sha256_hex(), expected_sha);
+    assert_eq!(deploy_verified(&verified), "edge-gateway");
+
+    let tampered = Artifact::new("edge-gateway", b"tampered-binary".to_vec());
+    assert_eq!(
+        tampered.verify(&signed, &policy),
+        Err(PolicyViolation::DigestMismatch)
+    );
+
+    let bad_builder_signed = sample_signed_with(SAMPLE_BINARY, &key, |p| {
+        p.builder_id = "https://evil.example/ci".into();
+    });
+    let bad_builder = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec());
+    assert!(matches!(
+        bad_builder.verify(&bad_builder_signed, &policy),
+        Err(PolicyViolation::UntrustedBuilder { .. })
+    ));
+
+    let empty_sbom = sample_signed_with(SAMPLE_BINARY, &key, |p| p.sbom.clear());
+    let no_sbom = Artifact::new("edge-gateway", SAMPLE_BINARY.to_vec());
+    assert_eq!(
+        no_sbom.verify(&empty_sbom, &policy),
+        Err(PolicyViolation::EmptySbom)
+    );
+}
+
+#[test]
+fn artifact_verify_rejects_mismatched_artifact_name_even_when_digest_matches() {
+    let key = sample_signing_key();
+    let policy = sample_policy(&key);
+    let signed = SignedSlsaProvenance::sign(&sample_provenance(SAMPLE_BINARY), &key);
+
+    let mismatched = Artifact::new("other-service", SAMPLE_BINARY.to_vec());
+    assert_eq!(
+        mismatched.verify(&signed, &policy),
+        Err(PolicyViolation::ArtifactNameMismatch {
+            expected: "other-service".into(),
+            actual: "edge-gateway".into(),
         })
     );
 }
