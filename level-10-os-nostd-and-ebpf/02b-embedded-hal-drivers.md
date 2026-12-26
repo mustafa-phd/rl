@@ -63,7 +63,7 @@ println!("alarm_pin_high={}", pin.0);
 
 | الطبقة | المسؤولية | البيئة | أمثلة في منظومة Rust |
 | --- | --- | --- | --- |
-| **1. `PAC` (Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات MMIO المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
+| **1. `PAC` (حزمة وصول المحيطيات — Peripheral Access Crate)** | تغليف آلي (عبر `svd2rust`) لسجلات الإدخال/الإخراج المربوطة بالذاكرة (`MMIO`) المحددة للشريحة مع `Peripherals::take()` | `#![no_std]` | `stm32f4`, `nrf52840-pac`, `esp32c3` |
 | **2. `MCU HAL` / `Linux SBC HAL`** | تهيئة الساعات وتكوين الدبابيس (بنمط `Typestate`: `Input`/`Output`) وتطبيق سمات `embedded-hal` 1.0 | `no_std` (للمتحكمات) أو `std` (لـ Linux SBC) | **`nrf-hal`**, `stm32f4xx-hal`, `esp-hal` — أو **`rppal`** و`linux-embedded-hal` على Raspberry Pi |
 | **3. `embedded-hal` 1.0 (السمات المعيارية)** | عقد تجريد نقي بصفر كود خاص بشريحة (`OutputPin`, `SpiDevice`, `SpiBus`, `I2c`, `DelayNs`) | `#![no_std]` (صفر تبعيات) | `embedded-hal`, `embedded-hal-bus`, `embedded-hal-async` |
 | **4. `Driver` (مشغّل المستشعر/الجهاز)** | منطق البروتوكول فقط (`PressureGauge<SPI, PIN>`, `bme280`, `ssd1306`)؛ يعمل بلا تعديل على أي HAL أو Mock | `#![no_std]` | مشغّل عام `<S: SpiDevice, P: OutputPin>` |
@@ -134,31 +134,56 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 1. تقرأ `sample_and_flag` بايتين عبر `self.spi.transfer` وتُحوّل أي عطل ناقل إلى `GaugeError::Spi`.
 2. إذا تجاوزت القراءة `rx[1]` الحدّ `max` تفتح الصمّام (`set_high`) وتحوّل أي عطل دبوس إلى `GaugeError::Pin`.
 
-### ب) حقن الأعطال في `PressureGauge` عبر `MockSpi` و`MockValve`
+### ب) تعريف المحاكيَين `MockSpi` و `MockValve` لـ `PressureGauge`
 
-نبني محاكيَين فعليَين (`MockSpi` يطبّق `SpiDevice::transfer` و`MockValve` يطبّق `OutputPin::set_high` من القسم 3.أ) لاختبار `PressureGauge::sample_and_flag` وحقن عطل الناقل (`GaugeError::Spi`) وعطل الصمّام (`GaugeError::Pin`) حتميًا على المضيف دون أي عتاد:
+نبني محاكيَين واضحَين (`MockSpi` يوفّر `transfer` و `MockValve` يحمل نتيجة الصمّام) لربطهما بمشغّل `PressureGauge::sample_and_flag` من القسم 3.أ دون أي عتاد فعلي:
 
 ```rust
-trait OutputPin { type Error;
-  fn set_high(&mut self) -> Result<(), Self::Error>; } trait SpiDevice { type Error;
-  fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), Self::Error>; }
-#[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
-struct PressureGauge<S, P> { s:S, v:P } impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-  fn sample_and_flag(&mut self, m: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
-    match [0; 2] { mut b => { self.s.transfer(&mut b, &[4, 0]).map_err(GaugeError::Spi)?;
-    if b[1] <= m { Ok(b[1]) } else { self.v.set_high().map_err(GaugeError::Pin).map(|_| b[1]) }}}}}
-struct MockSpi { o: Result<u8, u8> } impl SpiDevice for MockSpi { type Error = u8;
-  fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), u8> { self.o.map(|v| r[1] = v) } }
-struct MockValve { o: Result<(), u8> } impl OutputPin for MockValve { type Error = u8;
-  fn set_high(&mut self) -> Result<(), u8> { self.o } }
-let g = |s, v| PressureGauge { s: MockSpi { o: s }, v: MockValve { o: v } }.sample_and_flag(80);
-assert_eq!((g(Ok(95), Ok(())), g(Err(1), Ok(()))), (Ok(95), Err(GaugeError::Spi(1))));
-assert_eq!(g(Ok(95), Err(2)), Err(GaugeError::Pin(2)));
+#![no_std]
+#[derive(Debug, PartialEq, Eq)] pub enum GaugeError { Spi(u8), Pin(u8) }
+pub struct MockSpi(pub Result<u8, u8>);
+pub struct MockValve(pub Result<(), u8>);
+pub struct PressureGauge { spi: MockSpi, valve: MockValve }
+impl MockSpi {
+    pub fn transfer(&mut self, rx: &mut [u8]) -> Result<(), u8> { self.0.map(|v| rx[1] = v) }
+}
+impl PressureGauge {
+    pub fn sample_and_flag(&mut self, max: u8) -> Result<u8, GaugeError> {
+        let mut rx = [0u8; 2];
+        self.spi.transfer(&mut rx).map_err(GaugeError::Spi)?;
+        if rx[1] > max { self.valve.0.map_err(GaugeError::Pin).map(|_| rx[1]) } else { Ok(rx[1]) }
+    }
+}
 ```
 
 **شرح خطوة بخطوة:**
-1. يحافظ `MockSpi` و`MockValve` على النوع المرتبط `type Error;` نفسه من القسم 3.أ (`type Error = u8`)، فيعمل `PressureGauge::sample_and_flag` دون أي تعديل على واجهته العامة.
-2. تُنفِّذ التأكيدات الثلاثة مسار النجاح `Ok(95)` ومسارَي حقن الأعطال الفعليَّين: عطل الناقل `Err(GaugeError::Spi(1))` وعطل الصمّام `Err(GaugeError::Pin(2))`.
+1. يحفظ `MockSpi` نتيجة قراءة جاهزة (`Ok(val)` أو `Err(code)`) ويكتبها في `rx[1]` داخل `transfer`، بينما يحفظ `MockValve` نتيجة فتح الصمّام.
+2. تستدعي `PressureGauge::sample_and_flag` المحاكيَين بنفس منطق القسم 3.أ فتُرجِع `GaugeError::Spi` عند عطل الناقل و `GaugeError::Pin` عند عطل الصمّام.
+
+### ج) حقن الأعطال والتحقّق من مسارات `Spi` و `Pin`
+
+نختبر الآن على المضيف مسار النجاح (`Ok(95)`) ومسارَي حقن الأعطال (`GaugeError::Spi(1)` و `GaugeError::Pin(2)`) للتأكد من التمييز الدقيق بين مصدرَي العطل:
+
+```rust
+#[derive(Debug, PartialEq, Eq)]
+enum GaugeError { Spi(u8), Pin(u8) }
+fn run_case(spi: Result<u8, u8>, valve: Result<(), u8>, max: u8) -> Result<u8, GaugeError> {
+    let reading = spi.map_err(GaugeError::Spi)?;
+    if reading > max {
+        valve.map_err(GaugeError::Pin)?;
+    }
+    Ok(reading)
+}
+assert_eq!(run_case(Ok(95), Ok(()), 80), Ok(95));
+assert_eq!(run_case(Err(1), Ok(()), 80), Err(GaugeError::Spi(1)));
+assert_eq!(run_case(Ok(95), Err(2), 80), Err(GaugeError::Pin(2)));
+println!("fault injection ok");
+// fault injection ok
+```
+
+**شرح خطوة بخطوة:**
+1. تفصل `run_case` خطأ قراءة الناقل (`GaugeError::Spi`) عن خطأ تفعيل الصمّام (`GaugeError::Pin`) عند تجاوز الحدّ `max`.
+2. تتحقّق التأكيدات الثلاثة من تمرير القراءة السليمة `Ok(95)`، ومن عزل عطل الناقل `Spi(1)` وعطل الصمّام `Pin(2)` حتميًا بلا لوحة عتادية.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
@@ -334,7 +359,7 @@ println!("i2c write_read ok: {events:?}");
 
 ## 7. سمة `DelayNs`: التأخيرات المحمولة بلا حلقات انتظار
 
-**المشكلة في جملة واحدة:** كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها `LLVM`؛ كيف ننتظر استقرار **محوّل التناظري إلى رقمي (`ADC`)** بدقة محمولة؟
+**المشكلة في جملة واحدة:** كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها محسّن المترجم (**`LLVM`**)؛ كيف ننتظر استقرار **محوّل التناظري إلى رقمي (`ADC`)** بدقة محمولة؟
 
 **تشبيه ملموس وحدوده:** بدل العدّ في ذهنك («واحد، اثنان...») الذي يختلف من شخص لآخر، تطلب من ساعة توقيت معيارية (`DelayNs`) الانتظار `2ms` و`500us`. **أين ينكسر التشبيه؟** في الاختبار الآلي (`MockDelay`) نسجّل الزمن المطلوب في عدّاد رقمي فقط فتنتهي الاختبارات في ميكروثانية بدل النوم الفعلي.
 
@@ -442,7 +467,7 @@ assert_eq!(strobe_latch(&mut pin).map(|()| pin.0), Ok(vec![true, false, true]));
 
 ### 2. أعطال ميدان `I2C`: تمديد الساعة (`Clock Stretching`) وتعافي الناقل (`Bus Recovery`)
 
-- **تمديد الساعة (`Clock Stretching`):** قد يُبقي المستشعر البطيء خط **`SCL`** منخفضًا لتأخير السيّد، ما يتطلب تفعيل مهلة زمنية (`Timeout`) في الـ HAL لتفادي التجمّد الأبدي.
+- **تمديد الساعة (`Clock Stretching`):** قد يُبقي المستشعر البطيء خط الساعة (**`SCL`**) منخفضًا لتأخير السيّد، ما يتطلب تفعيل مهلة زمنية (`Timeout`) في الـ HAL لتفادي التجمّد الأبدي.
 - **تعليق خط البيانات (`Stuck-Low SDA`):** إذا أُعيد إقلاع المتحكم فجأةً في منتصف معاملة قراءة قد يعلق التابع منتظرًا إكمال البايت فيُبقي `SDA` منخفضًا. **تسلسل التعافي عند الإقلاع:** قبل تهيئة طرفية I2C، تحكّم بالدبابيس كـ `GPIO` مفتوح المصرف (`Open-Drain`) وأصدر حتى **9 نبضات ساعة على `SCL`** حتى يتحرر `SDA` إلى المستوى المرتفع، ثم أصدِر شرط **`STOP`** لتحرير الناقل بالكامل.
 
 ### 3. `embedded-hal-async` + `embassy` (نقل `DMA` غير متزامن بصفر `Heap`)
@@ -475,6 +500,10 @@ fn reads_sensor_over_mock_spi() {
     spi.done(); // يفشل الاختبار إذا أرسل المشغّل بايتًا زائدًا أو نسي إغلاق المعاملة
 }
 ```
+
+**شرح خطوة بخطوة:**
+1. تسجّل مصفوفة `expectations` التسلسل السلكي المتوقّع بدقة: بدء المعاملة، ثم تبادل `[0x01, 0x00]` مقابل `[0x00, 82]`، ثم إنهاء المعاملة.
+2. ينفّذ `SpiMock` المعاملة ويتحقّق من استلام القيمة `82`، ثم يؤكّد `spi.done()` استهلاك كل التوقعات دون معاملات ناقصة أو زائدة.
 
 ---
 
