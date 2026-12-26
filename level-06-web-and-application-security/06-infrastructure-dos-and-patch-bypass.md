@@ -1,6 +1,6 @@
 # 6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)
 
-حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **`DNS CAA`** أو تعداد أسماء **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` أو `/%6detrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
+حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **تفويض جهات إصدار الشهادات (`DNS CAA`)** أو تعداد أسماء **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` أو `/%6detrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
 **خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` ← تعداد `IIS Tilde (~1)` ← سجلات `DNS CAA` (`RFC 8659`) ← التوافر (`DoS`) ومحلّل `TLV` بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار ضد `/%6detrics` و`Unicode` ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم (`classify_route` و`CAA` و`h2` والحاويات).
 
@@ -154,7 +154,7 @@ assert_eq!(safe[0].value, "hint=1");
 
 ---
 
-## 4. هجمات حجب الخدمة (`DoS`) ومحلّل `TLV` بلا `panic!`
+## 4. هجمات حجب الخدمة (`DoS`) ومحلّل النوع-الطول-القيمة (`TLV`) بلا `panic!`
 
 **المشكلة في جملة:** فهرسة شريحة قادمة من الشبكة مباشرة (`frame[..n]`) أو استخدام `unwrap()` يحوّل إطارًا مبتورًا من 4 بايتات إلى `panic!` يُسقط الخدمة بالكامل.
 
@@ -395,6 +395,8 @@ assert_eq!(decode_ascii_path("/ｍｅｔｒｉｃｓ"), Err(RejectReason::NonAsc
 assert_eq!(decode_ascii_path("/health/.%2e/metrics"), Err(RejectReason::EncodedDelimiter));
 ```
 
+**ما يحدث خطوة خطوة:** ترفض `decode_ascii_path` أي محرف غير `ASCII` أو تحكم وفواصل `%2e`/`%2f`/`%5c`/`%25` أولًا، ثم تفكّ بقية الرموز الست‌عشرية فتحوّل `/%6detrics` إلى `/metrics` وتعيد خطأً صريحًا على `/ｍｅｔｒｉｃｓ` و`/%2e`.
+
 بعد فك الترميز ورفض المسافات (`<= 0x20` بما في ذلك `%20`)، تجرّد `classify_route` الاستعلام (`?`) والجزء المرجعي (`#`) ثم تقسّم المسار على `/` و`\` وتجرّد معاملات `;` وترفض `..` بفشل مغلق (`TraversalSegment`).
 تأكّد من تصنيف `/%6detrics` و`/metrics?a=1` كـ `Internal` ورفض `/metrics%20` كـ `NonAsciiOrControl`:
 
@@ -446,6 +448,8 @@ assert_eq!(classify_route("/metrics?a=1"), RouteDecision::Internal);
 assert_eq!(classify_route("/metrics%20"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
 ```
 
+**ما يحدث خطوة خطوة:** تفكّ `classify_route` المسار عبر `decode_ascii_path` ثم تجرّد `?` و`#` ومعاملات `;` وترفض أي مقطع `..`، فتصنّف `/metrics?a=1` كمسار داخلي `Internal` وترفض `/metrics%20` بسبب المسافة المرمَّزة.
+
 ### 2. مدقّق `DNS CAA` الكامل (`is_ca_authorized` — `RFC 8659`)
 
 يفحص المدقّق جميع سجلات `CAA` للنطاق ويطبّق الرفض المغلق فورًا إذا ظهر وسم مجهول مع بتّ الأهمية الحرجة `flags & 0x80 != 0`.
@@ -481,6 +485,8 @@ assert!(is_ca_authorized("LETSENCRYPT.ORG", &[caa(0x80, "issue", "letsencrypt.or
 let crit = [caa(0, "issue", "letsencrypt.org"), caa(0x80, "x", "1")];
 assert!(!is_ca_authorized("letsencrypt.org", &crit));
 ```
+
+**ما يحدث خطوة خطوة:** تفحص `is_ca_authorized` جميع سجلات `CAA` وترفض فورًا أي وسم مجهول يحمل بتّ الأهمية الحرجة `0x80`، وعند وجود سجل `issue` تجرّد معاملات `;` ولا تسمح إلا للجهة المطابقة بينما يمنع `issue ";"` الإصدار كليًا.
 
 ### 3. ضبط مكدّس `hyper` / `h2` والحاويات في الإنتاج
 

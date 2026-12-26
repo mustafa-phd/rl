@@ -1,6 +1,6 @@
 # 6.5ب هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)
 
-تستغل هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال ثلاث ثغرات بنيوية لا يوقفها جدار حماية سطحي: **تفاوت التفسير بين شبكة توصيل المحتوى (`CDN`) والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن (`TOCTOU` و`Single-Packet Attack`)**، و**خرق ثوابت منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`)**.
+تستغل هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال ثلاث ثغرات بنيوية لا يوقفها جدار حماية سطحي: **تفاوت التفسير بين شبكة توصيل المحتوى (`CDN`) والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن (سباق وقت الفحص للاستخدام `TOCTOU` و`Single-Packet Attack`)**، و**خرق ثوابت منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`)**.
 
 **خريطة الدرس:** مختبر هجوم ودفاع تسميم الكاش في `Axum` ← بوابة الطريقة و`Fat GET` والترويسات المسمّمة ← فك الترميز المفرد ورفض `%+a` ← تطبيع الاستعلام بلا ترميز مزدوج ← شروط السباق بـ `AtomicU64` CAS ← مفاتيح التكافؤ (`Idempotency Keys`) ← آلة الحالة (`Typestate`) ← حماية الأسعار والعملات بـ `NonZeroU32` ← منع تكديس القسائم (`AppliedDiscount`) ← ملحق التحصين المتقدّم.
 
@@ -139,7 +139,7 @@ assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+
 
 ---
 
-## 3. مثال عملي: تطبيع الاستعلام بلا ترميز مزدوج ضد `Parameter Cloaking` و`HPP`
+## 3. مثال عملي: تطبيع الاستعلام بلا ترميز مزدوج ضد `Parameter Cloaking` وتلوّث المعاملات (`HPP`)
 
 **المشكلة في جملة:** في **إخفاء المعاملات (`Parameter Cloaking`)** يرسل المهاجم `/docs?utm=1;cb=evil`، وفي **تلوّث معاملات `HTTP` (`HPP`)** يكرّر المفتاح (`lang=ar&lang=en`).
 
@@ -191,7 +191,7 @@ assert!(!naive_auth_cache_control_ok(smuggled) && !naive_auth_cache_control_ok(c
 
 ---
 
-## 4. شروط السباق (`TOCTOU` و`Single-Packet Attack`) والذرّية بـ `AtomicU64` CAS
+## 4. شروط السباق (`TOCTOU` و`Single-Packet Attack`) والذرّية بالمقارنة والاستبدال (`AtomicU64` CAS)
 
 **المشكلة في جملة:** في ثغرة **`TOCTOU` (Time-of-Check to Time-of-Use)** يفحص التطبيق الرصيد ثم يخصم في خطوتين منفصلتين؛ وفي **هجوم الحزمة الواحدة (`Single-Packet Attack`)** تصل 20 طلبًا في الميكروثانية نفسها فتخصم الرصيد عدة مرات.
 
@@ -460,6 +460,8 @@ assert!(check_cache_deception("/account/x.css").is_err());
 assert!(check_cache_deception("/accountant/logo.css").is_ok());
 ```
 
+**ما يحدث خطوة خطوة:** يفكّ الحارس ترميز كل مقطع مرة واحدة فقط ويرفض الترميز المزدوج و`.` و`..`، ثم يحافظ على `%2F` داخل المقطع ويفحص بدقة حدود المسار `/account` حتى لا يختلط بـ `/accountant`، فيرفض `/account/x.css` ويقبل `/accountant/logo.css`.
+
 ### 2. تطبيع الاستعلام بلا ترميز مزدوج (`canonicalize_query_full`)
 
 بعد التحقق من المسار، نطبّع سلسلة الاستعلام عبر قائمة سماح صريحة للمفاتيح (`allow`).
@@ -513,6 +515,8 @@ let norm = canonicalize_query_full("/docs", Some("lang=a%20b&utm=1"), &["lang"])
 assert_eq!(norm, Ok("/docs?lang=a%20b".into()));
 ```
 
+**ما يحدث خطوة خطوة:** يمرّ `canonicalize_query_full` على أزواج الاستعلام فيرفض `;` و`#` والمفاتيح المكررة، ثم يفكّ الترميز مرة واحدة ويعيد ترميز القيم المسموحة فقط داخل `BTreeMap` مرتَّب فتُحذف `utm=1` وتبقى `lang=a%20b` بلا ترميز مزدوج.
+
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
 الفاصلة داخل سلسلة مقتبسة مثل `no-cache="X-Foo, no-store, private"` جزء من القيمة وليست فاصلًا بين توجيهين، لذلك يفصل `split_quoted_csv` العناصر بتتبّع الاقتباس `in_q` وهروب `\`.
@@ -557,9 +561,11 @@ assert_eq!(parts.len(), 2);
 assert!(split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, café").is_err());
 ```
 
+**ما يحدث خطوة خطوة:** يتتبّع `split_quoted_csv` حالتَي الاقتباس `in_q` والهروب `esc` فلا يقسم عند الفواصل داخل السلسلة المقتبسة، ويرفض البايتات غير القياسية والفاصلة الختامية والاقتباسات غير المغلقة، فيفصل التوجيه إلى عنصرين سليمين فقط.
+
 ### 4. تدافع الكاش (`Cache Stampede`) والتكافؤ الموزّع
 
-- **تدافع الكاش (`Cache Stampede`) وتخزين `Set-Cookie`:** أغلق التدافع بـ `Singleflight` و`Jittered TTL` و`Stale-While-Revalidate`، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
+- **تدافع الكاش (`Cache Stampede`) وتخزين `Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`) و`Stale-While-Revalidate`، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
 - **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)` أو `Redis SET NX EX`، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
 
 ---

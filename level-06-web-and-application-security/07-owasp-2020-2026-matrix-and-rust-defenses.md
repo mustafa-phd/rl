@@ -113,7 +113,7 @@ assert_eq!(NonRootContainer::verify(1000, RootFsPolicy::ReadOnly).unwrap().uid()
 
 **المشكلة في جملة:** تمرير معرّف مستأجر صفري `0` أو بصمة `SHA-256` غير صالحة كسلسلة نصية خام (`&str`) يترك ثغرات `A01` و`A03` تكتشف متأخرًا في الإنتاج.
 
-**تشبيه حسي واضح:** تغليف `TenantProof` و`SupplyChainProof` يشبه وضع ختم «تم فحص الهوية» وختم «تم فحص الشحنة» على كل طرد قبل دخوله خط الإنتاج، فلا تعيد كل محطة الفحص من الصفر. **حدّ التشبيه:** في الإنتاج نُردف فحص صيغة `SHA-256` بالتحقق من توقيع `Cosign`/`SLSA`.
+**تشبيه حسي واضح:** تغليف `TenantProof` و`SupplyChainProof` يشبه وضع ختم «تم فحص الهوية» وختم «تم فحص الشحنة» على كل طرد قبل دخوله خط الإنتاج، فلا تعيد كل محطة الفحص من الصفر. **حدّ التشبيه:** في الإنتاج نُردف فحص صيغة `SHA-256` بالتحقق من توقيع `Cosign` ومعيار أمان سلسلة التوريد (`SLSA`).
 
 **كود قصير:** صكّ `TenantProof` (`id > 0`) و`SupplyChainProof` (64 خانة ست‌عشرية):
 
@@ -206,7 +206,7 @@ let _ = primary_rust_control(RiskDomain::Web2025);
 
 ---
 
-## 4. أمن خوادم `MCP` وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
+## 4. أمن خوادم بروتوكول سياق النموذج (`MCP`) وتثبيت بصمات `SHA-256` ودراسة حالة `EchoLeak` (`CVE-2025-32711`)
 
 **المشكلة في جملة:** تتركز مخاطر خوادم **بروتوكول سياق النموذج (`MCP` — Model Context Protocol)** في **تسميم الأدوات (`Tool Poisoning`)** و**سحب البساط (`Rug Pulls`)** بتعديل وصف الأداة بعد الموافقة الأولى و**الحقن غير المباشر (`Indirect Prompt Injection`)**.
 
@@ -242,9 +242,9 @@ assert!(r.verify("add", ok).is_ok() && r.verify("add", Sha256Digest([0x99; 32]))
 بدل إغراق صلب الدرس بسبعة جداول متتالية، جُمِعت **المصفوفة الكاملة للثغرات السبعين** في الملحق الختامي كمرجع تدقيق سريع؛ أما القاعدة الهندسية الجامعة فتتلخص في أربع ركائز تطبقها Rust عبر جميع القوائم:
 
 - **عزل الوصول والهوية (`A01`/`API1`/`API5`/`ASI03`):** ربط كل استعلام بـ `TenantScoped<T>` ومستخرجات `Axum` و**أمن مستوى الصفوف في PostgreSQL (`RLS` — Row-Level Security)** وبراهين `NonRootContainer` و`PinnedPublicEndpoint` ضد `SSRF`.
-- **سلامة البيانات وسلسلة التوريد (`A03`/`CICD-SEC`/`K02`/`LLM03`):** يحتفظ هذا الدرس بفهرس موجز للمخاطر؛ وتجد نظافة التبعيات وقت البناء (`Cargo.lock --locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`، والـ Fuzzing) في [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، بينما تجد توثيق ما بعد البناء (`SLSA`، `Sigstore`، و`SBOM`) في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+- **سلامة البيانات وسلسلة التوريد (`A03`/`CICD-SEC`/`K02`/`LLM03`):** تجد نظافة التبعيات (`Cargo.lock --locked`، `cargo-audit`، `cargo-deny`، `cargo-vet`) في [الدرس 9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، وتوثيق ما بعد البناء (`SLSA`، `Sigstore`، وقائمة مكونات البرمجيات `SBOM`) في [الدرس 11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 - **التعامل الحتمي مع الأخطاء والمراقبة (`OWASP 2025: A09/A10`):** تحويل كل خطأ إلى `Result<T, E>` مع `Fail-Closed` ومطابقة `match` الشاملة، وتصدير السجلات المهيكَلة إلى **نظام إدارة أحداث ومعلومات الأمن (`SIEM` — Security Information and Event Management)** مع حجب الأسرار عبر `Secret<T>`.
-- **حوكمة الوكلاء والـ `LLM` (`LLM01–LLM10` و`ASI01–ASI10`):** حصر الأدوات في `enum` مغلق، وفصل البيانات غير الموثوقة عن تعليمات التحكم، وتعطيل الجلب التلقائي في `RAG`.
+- **حوكمة الوكلاء والنماذج اللغوية الكبيرة (`LLM`: `LLM01–LLM10` و`ASI01–ASI10`):** حصر الأدوات في `enum` مغلق، وفصل البيانات غير الموثوقة عن تعليمات التحكم، وتعطيل الجلب التلقائي في `RAG`.
 
 ---
 
@@ -374,7 +374,7 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **API5** | **Broken Function Level Authorization (`BFLA`)** | استدعاء وظائف إدارية أو تبديل `GET` بـ `DELETE` من حساب عادي | مصفوفة اختبارات صلاحيات تلقائية لكل مسار وطريقة HTTP، ورصد وصول لـ `/admin` | مستخرج `AdminPrincipal` + تجميع مسارات الإدارة تحت طبقة تفويض إلزامية |
 | **API6** | **Unrestricted Access to Sensitive Business Flows** | أتمتة شراء التذاكر/الكوبونات أو استغلال سباقات الدفع | رصد طلبات متوازية سريعة (`Single-Packet`) وتكرار مفاتيح `Idempotency` | تحديثات ذرّية في DB + `Idempotency Keys` + حدود معدل حسب السلوك/الحساب |
 | **API7** | **Server-Side Request Forgery (`SSRF`)** | جلب روابط Webhooks أو صور من الشبكة الداخلية | مراقبة سجلات الخروج والـ DNS نحو عناوين خاصة أو `169.254.169.254` أو قفزات `302` | `PinnedPublicEndpoint` (`Resolve-Once` + فحص `IpAddr` + `Policy::none()`) |
-| **API8** | **Security Misconfiguration** | `CORS` خاطئ، طرق HTTP غير ضرورية، غياب ترويسات الأمن | فحص `CORS`/`CSP`/`HSTS` و`Introspection` آليًا في CI عبر `Nuclei`/اختبارات تكامل | `CorsLayer` صارم، تعطيل `Introspection`، وترويسات `CSP`/`nosniff`/`HSTS` |
+| **API8** | **Security Misconfiguration** | `CORS` خاطئ، طرق HTTP غير ضرورية، غياب ترويسات الأمن | فحص `CORS`/`CSP`/أمان النقل الصارم (`HSTS`) و`Introspection` آليًا في CI عبر `Nuclei`/اختبارات تكامل | `CorsLayer` صارم، تعطيل `Introspection`، وترويسات `CSP`/`nosniff`/`HSTS` |
 | **API9** | **Improper Inventory Management** | ترك نسخ `/api/v1/` مهجورة (`Shadow/Zombie APIs`) بلا ترقيع | مطابقة مسارات الوكيل العكسي الفعلية ضد مواصفات `OpenAPI` لاكتشاف مسارات شبحية | جرد آلي عبر `OpenAPI` (`utoipa`) وإزالة المسارات المهجورة مع اختبارات تراجع شاملة |
 | **API10** | **Unsafe Consumption of APIs** | الوثوق الأعمى بردود API خارجية (حجم، نوع، إعادة توجيه) | مراقبة أخطاء فك التسلسل ومهلات الاستجابة وأحجام الردود الشاذة من المزودين | معاملة كل رد خارجي كمدخل غير موثوق: مهلة صارمة، سقف حجم، وفك تسلسل عبر DTO مقيد |
 

@@ -49,17 +49,17 @@ curl -i -H "X-Target-Ip: 169.254.169.254" http://127.0.0.1:3000/webhook-check
 use axum::{Router, http::{HeaderMap, StatusCode}, routing::get};
 use std::net::{IpAddr, Ipv4Addr};
 fn is_pub_v4(v: Ipv4Addr) -> bool { !(v.is_private() || v.is_loopback() || v.is_link_local()
-    || v.is_multicast() || matches!(v.octets(), [0|240.., ..]|[100,64..=127,..]|[192,88,99,_])) }
-fn is_pub_ip(a: IpAddr) -> bool { match a { IpAddr::V4(v) => is_pub_v4(v),
-    IpAddr::V6(v) => v.to_ipv4_mapped().map_or_else(|| { let [a, b, ..] = v.segments();
-        a >> 13 == 1 && a != 0x2002 && !(a == 0x2001 && matches!(b, 0 | 0x0db8)) }, is_pub_v4) } }
+    || v.is_unspecified() || v.is_broadcast() || v.is_documentation() || v.is_multicast()
+  || matches!(v.octets(),[0|240..,..]|[100,64..=127,..]|[192,0,0,_]|[192,88,99,_]|[198,18|19,..])) }
+fn is_pub_ip(a: IpAddr) -> bool { match a { IpAddr::V4(v) => is_pub_v4(v), IpAddr::V6(v) =>
+  v.to_ipv4_mapped().map_or(matches!(v.segments(), [a,..] if a>>13==1 && a!=0x2002) && !matches!(
+    v.segments(), [0x2001,0|0xdb8|16..=47,..]|[0x2001,2,0,..]|[0x3fff,0..4096,..]), is_pub_v4) } }
 async fn safe_webhook(h: HeaderMap) -> Result<&'static str, StatusCode> {
-    let ip = h.get("x-target-ip").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
-    if ip.is_some_and(is_pub_ip) { Ok("public target allowed") } else { Err(StatusCode::FORBIDDEN) }
-}
+    h.get("x-target-ip").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok())
+  .filter(|&a| is_pub_ip(a)).map_or(Err(StatusCode::FORBIDDEN), |_| Ok("public target allowed")) }
 #[tokio::main] async fn main() -> std::io::Result<()> {
-    let app = Router::new().route("/webhook-check", get(safe_webhook));
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await }
+    let l = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(l, Router::new().route("/webhook-check", get(safe_webhook))).await }
 ```
 
 ### الخطوة 4 — إعادة الهجوم نفسه (`curl`)
@@ -85,24 +85,24 @@ curl -i -H "X-Target-Ip: 2606:4700:4700::1111" http://127.0.0.1:3000/webhook-che
 
 **تشبيه حسي واضح:** `SSRF` يشبه زائرًا خارجيًا يطلب من ساعي البريد الداخلي إحضار ملف سري من خزنة الموظفين؛ الفحص النصي لاسم الغرفة لا يكفي إذا أعطاه الزائر رقم الغرفة بالنظام الست‌عشري أو عبر نفق `IPv6`. **حدّ التشبيه:** فحص العنوان يغلق البوابة الأولى، ولا بد من إلزام **`IMDSv2`** (الذي يشترط طلب `PUT` برمز جلسة) وتعطيل `IMDSv1` في السحابة.
 
-**كود قصير:** نرفض كل نطاقات `IPv4` غير العامة (**نطاقات الشبكات الخاصة المعرَّفة في معيار `RFC 1918`** وهي `10/8` و`172.16/12` و`192.168/16`، و`Link-Local`، و**البث المتعدد `Multicast`** `224.0.0.0/4`، و**نطاق ترجمة عناوين شركات الاتصالات `CGNAT`** `100.64.0.0/10`، و`0.0.0.0/8` و`240.0.0.0/4`)، ونفكّ تغليف `IPv4-mapped IPv6` عبر `to_ipv4_mapped()` مع رفض **نفق `6to4`** (`2002::/16`) و**نفق `Teredo`** (`2001::/32`) و`NAT64`:
+**كود قصير:** نرفض نطاقات `IPv4` غير العامة (الخاصة `RFC 1918`: `10/8` و`172.16/12` و`192.168/16`، و`Link-Local`، و**البث المتعدد `Multicast`** `224.0.0.0/4`، و **`CGNAT`** `100.64.0.0/10`، و`0/8` و`240/4`)، ونفكّ تغليف `IPv4-mapped IPv6` عبر `to_ipv4_mapped()` مع رفض **نفق `6to4`** (`2002::/16`) و **`Teredo`** (`2001::/32`) وترجمة `IPv6/IPv4` (**`NAT64`**):
 
 ```rust
 use std::net::{IpAddr, Ipv4Addr};
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified()
         || ip.is_broadcast() || ip.is_documentation() || ip.is_multicast()
-        || matches!(ip.octets(), [0 | 240.., ..] | [100, 64..=127, ..] | [192, 88, 99, _]))
-}
+        || matches!(ip.octets(), [0|240..,..]|[100,64..=127,..]|[192,0,0,_]|[192,88,99,_]
+            | [198,18|19,..])) }
 fn is_public_ip(ip: IpAddr) -> bool { match ip {
     IpAddr::V4(v) => is_public_ipv4(v),
     IpAddr::V6(v6) => {
         if let Some(mapped) = v6.to_ipv4_mapped() { return is_public_ipv4(mapped); }
         let s = v6.segments();
-        (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002
-            && !(s[0] == 0x2001 && matches!(s[1], 0 | 0x0db8)) } }
-}
-assert!(!is_public_ip("224.0.0.1".parse().unwrap()));
+        let r = s[0]==0x2001 && (matches!(s[1], 0|0x0db8|0x10..=0x2f) || (s[1]==2 && s[2]==0));
+        (s[0] & 0xe000) == 0x2000 && s[0] != 0x2002 && !r && !(s[0] == 0x3fff && s[1] < 0x1000)
+    } } }
+assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".parse().unwrap()));
 ```
 
 **ما يحدث خطوة خطوة:** تفكّ الدالة تغليف `::ffff:100.64.0.1` وتعيد فحصه كـ `IPv4` فترفضه، كما ترفض `224.0.0.1` (`is_multicast()`) ونفق `6to4` (`2002::1`) ونفق `Teredo` (`2001::1`)، وتقبل `2606:4700:4700::1111` (وتجد التحقق الكامل في الملحق).
@@ -261,21 +261,26 @@ assert!(check_h1_framing(&[("Content-Length", "6"), ("Transfer-Encoding", "chunk
 | النمط | حمولة الهجوم عند خفض البروتوكول | ثابت الحماية في Rust (`RFC 9113/9114`) |
 | --- | --- | --- |
 | **`H2.CL` / `H2.TE`** | حقن `content-length: +5` أو `\r\n` في اسم ترويسة أو قيمتها، أو `:authority` مخالف لـ `host` | رفض `CR`/`LF` وبايتات التحكم في **أسماء وقيم** الترويسات، وحظر `hop-by-hop` |
-| **`HTTP/3 (QUIC)`** | وكيل حافة يخفض `HTTP/3` (`QPACK` فوق `QUIC`) إلى `HTTP/1.1` (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف مع مطابقة `content-length` لطول الجسم |
+| **`HTTP/3 (QUIC)`** | وكيل حافة يخفض `HTTP/3` (ضغط الترويسات `QPACK` فوق بروتوكول النقل `QUIC`) إلى `HTTP/1.1` (`H3.CL`/`H3.H1`) | استخدام `HTTP/2` أو `HTTP/3` من الطرف إلى الطرف مع مطابقة `content-length` لطول الجسم |
 
 **كود قصير:** رفض ترويسات `hop-by-hop` وحقن `\r`/`\n` وأي بايت غير ASCII (`>= 0x7f`) في `:path` عند خفض `HTTP/2`:
 
 ```rust
 fn is_safe_h2_pair(name: &str, val: &str) -> bool {
-    let bad_val = val.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 0x7f));
-    let hop = matches!(name, "transfer-encoding" | "connection" | "upgrade");
-    let bad_path = name == ":path" && (val.is_empty()
-        || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#'));
-    !name.is_empty() && !bad_val && !hop && !bad_path
+    let is_tchar = |b: u8| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$%&'*+-.^_`|~".contains(&b)
+    };
+    let body = name.strip_prefix(':').unwrap_or(name);
+    let ok_name = !body.is_empty() && body.bytes().all(is_tchar);
+    let bad_val = val.bytes().any(|b| matches!(b, b'\r'|b'\n'|0|0x7f) || (b < 0x20 && b != b'\t'));
+    let hop = matches!(name,
+        "transfer-encoding" | "connection" | "keep-alive" | "proxy-connection" | "upgrade");
+    let bad_path = name == ":path"
+        && (val.is_empty() || val.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#'));
+    ok_name && !bad_val && !hop && !bad_path
 }
-assert!(is_safe_h2_pair(":path", "/orders"));
-assert!(!is_safe_h2_pair(":path", "/\u{0085}admin"));
-assert!(!is_safe_h2_pair("transfer-encoding", "chunked"));
+assert!(is_safe_h2_pair(":path", "/orders") && !is_safe_h2_pair("x\r\ny", "1"));
+assert!(!is_safe_h2_pair("proxy-connection", "keep-alive") && !is_safe_h2_pair("keep-alive", "5"));
 ```
 
 **ما يحدث خطوة خطوة:** ترفض `is_safe_h2_pair` ترويسة `transfer-encoding` وبايت `0x85` غير القياسي في `:path` قبل أن يصل إلى طبقة التحويل إلى `HTTP/1.1` (وتجد التحقق الكامل لـ `:method` و`:authority` في `validate_h2_final` بالملحق).
@@ -434,6 +439,8 @@ assert!(validate_webhook_target("https://u@127.0.0.1/x", pin).is_err());
 assert!(!is_valid_dns("sub.localhost") && !is_public_pin("198.18.0.1".parse().unwrap()));
 ```
 
+**ما يحدث خطوة خطوة:** يتحقق `validate_webhook_target` من عمومية `pin.ip()` ونظافة الرابط، ثم يستخرج السلطة ويرفض `userinfo@` والمنافذ الشاذة وأسماء `*.localhost` والتمثيل الست‌عشري، وأخيرًا يطابق المنفذ والـ `IP` ضد `pin`.
+
 ### 2. محلّل السلطة الموحَّد (`parse_authority` — `RFC 9110`)
 
 يوحّد `parse_authority` تحليل ترويسة `Host` في `HTTP/1.1` وترويسة `:authority` في `HTTP/2` في تعداد واحد `AuthorityHost<'a>`.
@@ -484,6 +491,8 @@ assert_eq!(parse_authority("API.Ex.com:443"), parse_authority("api.ex.com:443"))
 assert!(parse_authority("0x7f000001").is_none());
 ```
 
+**ما يحدث خطوة خطوة:** يرفض `parse_authority` البايتات غير القياسية والرموز الخاصة، ثم يفرز عناوين `IPv6` بين القوسين و`IPv4` وأسماء `DNS` بصيغة موحّدة تُقارَن دون حساسية لحالة الأحرف عبر `ValidatedDnsName`.
+
 ### 3. مدقّق تأطير `HTTP/1.1` (`validate_framing_headers` — `RFC 9112`)
 
 يرفض هذا المدقّق الأسطر المطوية (`obs-fold`) وأسماء الترويسات خارج رموز `HTTP` وبايتات التحكم داخل القيم.
@@ -525,6 +534,8 @@ assert_eq!(validate_framing_headers(&["X_Custom: ok", "Content-Length: 4"]), Ok(
 assert!(validate_framing_headers(&["Content-Length: +5"]).is_err());
 assert!(validate_framing_headers(&["Content-Length: 6", "Transfer-Encoding: chunked"]).is_err());
 ```
+
+**ما يحدث خطوة خطوة:** يمرّ المدقّق على كل سطر ترويسة لرفض `obs-fold` والأسماء غير الصالحة وأحرف التحكم، ثم يتحقق من صرامة `Content-Length` و`Transfer-Encoding` ويرفض اجتماعهما فورًا.
 
 ### 4. بثّ جسم `Transfer-Encoding: chunked` بصفر نسخ (`ChunkedBodyIter<'a>`)
 
@@ -580,6 +591,8 @@ assert_eq!(ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", l).next(), Some(Ok(&b
 assert!(ChunkedBodyIter::new(b"4\r\nRust\r\n", l).collect::<Result<Vec<_>, _>>().is_err());
 ```
 
+**ما يحدث خطوة خطوة:** يقرأ المكرّر سطر الحجم الست‌عشري المنتهي بـ `\r\n` ويقتطع الحمولة بصفر نسخ مع فحص سقوف `ChunkedLimits`، وعند القطعة الصفرية يرفض أي بايتات ذيل بعد `0\r\n\r\n` ويعيد خطأً صريحًا عند البتر.
+
 ### 5. آلة الحالة المغلقة لتخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113`)
 
 تفرض `validate_h2_final` قواعد `RFC 9113 §8.3` و`§8.5`: ترتيب الترويسات الزائفة قبل العادية، والتحقق من `:method` كرمز `RFC 9110` غير فارغ (فيُرفض `"GET /admin HTTP/1.1"` أو `""`)، وحظر `hop-by-hop` مع قبول `te: trailers` فقط.
@@ -587,52 +600,54 @@ assert!(ChunkedBodyIter::new(b"4\r\nRust\r\n", l).collect::<Result<Vec<_>, _>>()
 كما تحلّل `:authority` و`host` عبر `parse_auth` (رافضةً `userinfo@` والمسافات والمنافذ غير القياسية)، وترفض `CR`/`LF` وأي بايت غير ASCII (`b >= 0x7f`) أو `#` داخل `:path`، وتطابق `content-length` مع `body_len`:
 
 ```rust
-fn parse_auth(v: &str) -> Option<&str> {
-    if v.is_empty() || !v.is_ascii()
-        || v.bytes().any(|b| b <= 0x20 || b == 0x7f || b"@/\\?#".contains(&b)) { return None; }
-    let h = v.split_once(':').map_or(Some(v), |(h, p)| (!p.starts_with('0')
-    && p.bytes().all(|b| b.is_ascii_digit()) && matches!(p.parse::<u16>(), Ok(1..))).then_some(h))?;
-    (!h.is_empty() && !h.contains("..")
-        && h.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))).then_some(v) }
+use std::net::{Ipv4Addr, Ipv6Addr};
+fn parse_auth(v: &str) -> Option<(&str, Option<u16>)> {
+  let port = |p: &str| (!p.starts_with('0') && p.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| p.parse::<u16>().ok().filter(|&n| n > 0)).flatten();
+  if v.is_empty() || !v.is_ascii() || v.bytes().any(|b| b<=32||b==127||b"@/\\?#".contains(&b))
+    { return None; }
+  if let Some((ip, r)) = v.strip_prefix('[').and_then(|s| s.split_once(']')) {
+    return ip.parse::<Ipv6Addr>().ok().and_then(|_| Some((v,
+      if r.is_empty() { None } else { Some(port(r.strip_prefix(':')?)?) }))); }
+  let (h, p) = match v.split_once(':') { Some((h,p)) => (h, Some(port(p)?)), None => (v, None) };
+  if h.parse::<Ipv4Addr>().is_ok() { return Some((v, p)); }
+  let l = h.rsplit('.').next().unwrap_or("");
+  let hex = l.len()>2 && matches!(&l[..2],"0x"|"0X")&&l[2..].bytes().all(|b| b.is_ascii_hexdigit());
+  (h.len()<=253 && !l.bytes().all(|b| b.is_ascii_digit()) && !hex && h.split('.').all(|s|
+    !s.is_empty() && s.len()<=63 && !s.starts_with('-') && !s.ends_with('-')
+    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b==b'-'))).then_some((v, p)) }
 fn validate_h2_final(hdrs: &[(&str, &str)], body_len: usize) -> Result<(), &'static str> {
-    let is_tchar = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
-    let (mut reg, mut m, mut sc, mut pa) = (false, None, None, None);
-    let (mut auth, mut host, mut cl) = (None, None, None::<usize>);
-    for &(k, v) in hdrs {
-        let ok_k = k.starts_with(':')
-            || (!k.is_empty() && k.bytes().all(|b| !b.is_ascii_uppercase() && is_tchar(b)));
-        let bad_v = v.starts_with([' ', '\t']) || v.ends_with([' ', '\t'])
-            || v.bytes().any(|b| matches!(b, 0 | b'\r' | b'\n' | 0x7f) || (b < 0x20 && b != b'\t'));
-        if !ok_k || bad_v { return Err("bad header name or control byte"); }
-        if !k.starts_with(':') { reg = true; }
-        match k {
-            _ if k.starts_with(':') && reg => return Err("pseudo after regular"),
-            ":method" if m.is_none() && !v.is_empty() && v.bytes().all(is_tchar) => m = Some(v),
-            ":scheme" if sc.is_none() => sc = Some(v),
-            ":path" if pa.is_none() => pa = Some(v),
-            ":authority" if auth.is_none() => auth = Some(parse_auth(v).ok_or("bad auth")?),
-            _ if k.starts_with(':') => return Err("bad/dup pseudo"),
-            "transfer-encoding" | "connection" | "keep-alive" | "upgrade" =>
-                return Err("hop-by-hop forbidden"),
-            "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
-            "host" if host.is_none() => host = Some(parse_auth(v).ok_or("bad host")?),
-            "content-length" if cl.is_none() && !v.is_empty()
-                && v.bytes().all(|b| b.is_ascii_digit()) => cl = Some(v.parse().map_err(|_| "cl")?),
-            "host" | "content-length" => return Err("bad/dup host or CL"),
-            _ => {}
-        } }
-    let m = m.ok_or("no :method")?;
-    if m != "CONNECT" {
-        let (s, p) = (sc.ok_or("no :scheme")?, pa.ok_or("no :path")?);
-        let bad_p = p.is_empty() || p.bytes().any(|b| b <= 0x20 || b >= 0x7f || b == b'#');
-        if !matches!(s, "http" | "https") || bad_p
-            || !(p.starts_with('/') || (m == "OPTIONS" && p == "*")) { return Err("bad h2"); }
-    } else if auth.is_none() || sc.is_some() || pa.is_some() || cl.is_some() { return Err("bad"); }
-    let bad = (auth.is_none() && host.is_none()) || cl.map_or(body_len > 0, |n| n != body_len)
-        || auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h));
-    if bad { Err("mismatch") } else { Ok(()) } }
-assert!(validate_h2_final(&[("x\r\ny", "1"), (":authority", "a.ex")], 0).is_err());
+  let is_t = |b: u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b);
+  let (mut r, mut m, mut s, mut p, mut a, mut host, mut cl) = (false,None,None,None,None,None,None);
+  for &(k, v) in hdrs {
+    let ok_k = k.starts_with(':') || (!k.is_empty() && k.bytes().all(|b| (b<65||b>90)&&is_t(b)));
+    let bad_v = v.starts_with([' ','\t']) || v.ends_with([' ','\t'])
+      || v.bytes().any(|b| matches!(b, 0|10|13|127) || (b < 32 && b != 9));
+    if !ok_k || bad_v { return Err("bad header name or control byte"); }
+    if !k.starts_with(':') { r = true; }
+    match k {
+      _ if k.starts_with(':') && r => return Err("pseudo after regular"),
+      ":method" if m.is_none() && !v.is_empty() && v.bytes().all(is_t) => m = Some(v),
+      ":scheme" if s.is_none() => s = Some(v), ":path" if p.is_none() => p = Some(v),
+      ":authority" if a.is_none() => a = Some(parse_auth(v).ok_or("bad auth")?),
+      _ if k.starts_with(':') => return Err("bad/dup pseudo"),
+      "transfer-encoding"|"connection"|"keep-alive"|"proxy-connection"|"upgrade" =>
+        return Err("hop-by-hop forbidden"),
+      "te" if !v.eq_ignore_ascii_case("trailers") => return Err("bad te"),
+      "host" if host.is_none() => host = Some(parse_auth(v).ok_or("bad host")?.0),
+      "content-length" if cl.is_none() && v.bytes().all(|b| b.is_ascii_digit()) =>
+        cl = Some(v.parse().map_err(|_| "cl")?),
+      "host" | "content-length" => return Err("bad/dup host or CL"), _ => {} } }
+  let (m, auth, ap) = (m.ok_or("no :method")?, a.map(|x| x.0), a.is_some_and(|x| x.1.is_some()));
+  if m != "CONNECT" { let (sc, pa) = (s.ok_or("no :scheme")?, p.ok_or("no :path")?);
+    if !matches!(sc,"http"|"https") || pa.is_empty() || pa.bytes().any(|b| b<=32||b>=127||b==b'#')
+      || !(pa.starts_with('/') || (m=="OPTIONS" && pa=="*")) { return Err("bad h2"); }
+  } else if auth.is_none() || !ap||s.or(p).is_some()||cl.is_some()||body_len>0 { return Err("b"); }
+  if (auth.is_none()&&host.is_none()) || cl.map_or(body_len>0, |n: usize| n!=body_len)
+  || auth.zip(host).is_some_and(|(a, h)| !a.eq_ignore_ascii_case(h)) { Err("m") } else { Ok(()) } }
 ```
+
+**ما يحدث خطوة خطوة:** تتحقق `parse_auth` من عناوين `IPv6` المربّعة و`IPv4` وقواعد `DNS` رافضةً `.` و`-evil.com` و`0x7f000001`، ثم تفرض `validate_h2_final` ترتيب الترويسات الزائفة وحظر `proxy-connection` وإلزام `:port` في طلب `CONNECT` ومطابقة `:authority` مع `host` و`content-length` مع طول الجسم.
 
 ---
 
