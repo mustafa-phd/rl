@@ -195,6 +195,65 @@ impl fmt::Debug for VmOutput {
     }
 }
 
+/// تعليمة مُفكَّكة من جدول تعليمات موحَّد يتشاركه المدقّق ([`VerifiedProgram::verify`])
+/// والمنفّذ ([`VerifiedProgram::execute`]) حتى يستحيل تباين أطوال التعليمات أو رموزها بينهما.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecodedInstr {
+    Halt,
+    PushU8(u8),
+    Add,
+    PushI64(i64),
+    Sub,
+    Mul,
+    Jmp(u8),
+    Store(u8),
+    Load(u8),
+    HostEmit,
+    Jz(u8),
+    Jnz(u8),
+    Div,
+}
+
+/// يفكّ تعليمة واحدة عند `ip` ويعيد `(DecodedInstr, next_ip)` عبر جدول تعليمات وحيد
+/// مشترك بين التحقق السكوني والتنفيذ.
+fn decode_instruction(code: &[u8], ip: usize) -> Result<(DecodedInstr, usize), VmError> {
+    let &op = code.get(ip).ok_or(VmError::BadOpcode)?;
+    let read_u8 = || {
+        let idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+        code.get(idx).copied().ok_or(VmError::BadOpcode)
+    };
+    let (instr, width) = match op {
+        OP_HALT => (DecodedInstr::Halt, 1),
+        OP_PUSH_U8 => (DecodedInstr::PushU8(read_u8()?), 2),
+        OP_ADD => (DecodedInstr::Add, 1),
+        OP_PUSH_I64 => {
+            let start = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+            let end = ip.checked_add(9).ok_or(VmError::BadOpcode)?;
+            let bytes: [u8; 8] = code
+                .get(start..end)
+                .ok_or(VmError::BadOpcode)?
+                .try_into()
+                .map_err(|_| VmError::BadOpcode)?;
+            (DecodedInstr::PushI64(i64::from_le_bytes(bytes)), 9)
+        }
+        OP_SUB => (DecodedInstr::Sub, 1),
+        OP_MUL => (DecodedInstr::Mul, 1),
+        OP_JMP => (DecodedInstr::Jmp(read_u8()?), 2),
+        OP_STORE => (DecodedInstr::Store(read_u8()?), 2),
+        OP_LOAD => (DecodedInstr::Load(read_u8()?), 2),
+        OP_HOST_EMIT => (DecodedInstr::HostEmit, 1),
+        OP_JZ => (DecodedInstr::Jz(read_u8()?), 2),
+        OP_JNZ => (DecodedInstr::Jnz(read_u8()?), 2),
+        OP_DIV => (DecodedInstr::Div, 1),
+        _ => return Err(VmError::BadOpcode),
+    };
+    let next = ip.checked_add(width).ok_or(VmError::BadOpcode)?;
+    if next > code.len() {
+        return Err(VmError::BadOpcode);
+    }
+    Ok((instr, next))
+}
+
 /// برنامج بايت كود مُتحقَّق منه سكونيًا (نمط Typestate صفري النسخ).
 ///
 /// لا يمكن إنشاء هذه القيمة إلا عبر [`VerifiedProgram::verify`]، مما يضمن وقت الترجمة
@@ -214,10 +273,10 @@ pub struct VerifiedProgram<'a> {
 
 impl<'a> VerifiedProgram<'a> {
     /// يتحقق سكونيًا قبل التنفيذ (وبصفر تخصيصات على الكومة `Heap`) باستخدام خريطتي بتّات
-    /// `[u64; 4]` (64 بايت فقط) من أن طول البرنامج لا يتجاوز [`MAX_CODE_LEN`]، وأن جميع
-    /// التعليمات مكتملة، وأن جميع أهداف القفز (`OP_JMP`، `OP_JZ`، `OP_JNZ`) تستهدف بداية
-    /// تعليمة صالحة لا منتصف معامل فوري، وأن جميع معاملات الذاكرة في `OP_STORE` و `OP_LOAD`
-    /// تقع ضمن حدود الذاكرة الخطية (`slot < MAX_MEM`).
+    /// `[u64; 4]` (64 بايت فقط) عبر المفكّك الموحَّد `decode_instruction` من أن طول البرنامج
+    /// لا يتجاوز [`MAX_CODE_LEN`]، وأن جميع التعليمات مكتملة، وأن جميع أهداف القفز
+    /// (`OP_JMP`، `OP_JZ`، `OP_JNZ`) تستهدف بداية تعليمة صالحة لا منتصف معامل فوري، وأن
+    /// جميع معاملات الذاكرة في `OP_STORE` و `OP_LOAD` تقع ضمن حدود الذاكرة الخطية (`slot < MAX_MEM`).
     pub fn verify(code: &'a [u8]) -> Result<Self, VmError> {
         if code.len() > MAX_CODE_LEN {
             return Err(VmError::CodeTooLarge);
@@ -227,33 +286,31 @@ impl<'a> VerifiedProgram<'a> {
         let mut jump_targets = [0u64; 4];
         let mut ip = 0usize;
 
-        while let Some(&op) = code.get(ip) {
+        while ip < code.len() {
             if ip < 256 {
                 valid_offsets[ip >> 6] |= 1u64 << (ip & 63);
             }
-            let width = match op {
-                OP_HALT | OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_HOST_EMIT => 1,
-                OP_PUSH_U8 => 2,
-                OP_STORE | OP_LOAD => {
-                    let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
-                    if slot >= MAX_MEM {
+            let (instr, next) = decode_instruction(code, ip)?;
+            match instr {
+                DecodedInstr::Store(slot) | DecodedInstr::Load(slot) => {
+                    if usize::from(slot) >= MAX_MEM {
                         return Err(VmError::MemoryOutOfBounds);
                     }
-                    2
                 }
-                OP_JMP | OP_JZ | OP_JNZ => {
-                    let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
+                DecodedInstr::Jmp(target)
+                | DecodedInstr::Jz(target)
+                | DecodedInstr::Jnz(target) => {
+                    let target = usize::from(target);
                     jump_targets[target >> 6] |= 1u64 << (target & 63);
-                    2
                 }
-                OP_PUSH_I64 => 9,
-                _ => return Err(VmError::BadOpcode),
-            };
-            let next = ip.checked_add(width).ok_or(VmError::BadOpcode)?;
-            if next > code.len() {
-                return Err(VmError::BadOpcode);
+                DecodedInstr::Halt
+                | DecodedInstr::PushU8(_)
+                | DecodedInstr::Add
+                | DecodedInstr::PushI64(_)
+                | DecodedInstr::Sub
+                | DecodedInstr::Mul
+                | DecodedInstr::Div
+                | DecodedInstr::HostEmit => {}
             }
             ip = next;
         }
@@ -271,9 +328,9 @@ impl<'a> VerifiedProgram<'a> {
         self.code
     }
 
-    /// ينفّذ البرنامج المُتحقَّق منه بصفر تخصيصات على الكومة ودون إعادة التحقق السكوني،
-    /// مع فرض سقف الوقود (`fuel`)، وسقف المكدس (`MAX_STACK`)، والذاكرة الخطية (`MAX_MEM`)،
-    /// وسقف مخرجات المضيف (`MAX_EMIT`)، وصلاحيات المضيف (`caps`)، والحسابات المحمية (`checked_*`).
+    /// ينفّذ البرنامج المُتحقَّق منه عبر المفكّك الموحَّد `decode_instruction` بصفر تخصيصات على الكومة
+    /// ودون إعادة التحقق السكوني، مع فرض سقف الوقود (`fuel`)، وسقف المكدس (`MAX_STACK`)، والذاكرة
+    /// الخطية (`MAX_MEM`)، وسقف مخرجات المضيف (`MAX_EMIT`)، وصلاحيات المضيف (`caps`)، والحسابات المحمية (`checked_*`).
     ///
     /// يعيد `(top_of_stack, emitted_values)` داخل [`VmOutput`] المضمَّن عند الوصول إلى `OP_HALT`.
     pub fn execute(&self, mut fuel: u32, caps: u32) -> Result<(i64, VmOutput), VmError> {
@@ -283,46 +340,38 @@ impl<'a> VerifiedProgram<'a> {
         let mut emitted = VmOutput::new();
         let mut ip: usize = 0;
 
-        while let Some(&op) = code.get(ip) {
+        while ip < code.len() {
             fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?;
-            match op {
-                OP_HALT => return Ok((stack.pop()?, emitted)),
-                OP_PUSH_U8 => {
-                    let imm_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let imm = i64::from(*code.get(imm_idx).ok_or(VmError::BadOpcode)?);
-                    stack.push(imm)?;
-                    ip = ip.checked_add(2).ok_or(VmError::BadOpcode)?;
+            let (instr, next_ip) = decode_instruction(code, ip)?;
+            match instr {
+                DecodedInstr::Halt => return Ok((stack.pop()?, emitted)),
+                DecodedInstr::PushU8(imm) => {
+                    stack.push(i64::from(imm))?;
+                    ip = next_ip;
                 }
-                OP_ADD => {
+                DecodedInstr::Add => {
                     let b = stack.pop()?;
                     let a = stack.pop()?;
                     stack.push(a.checked_add(b).ok_or(VmError::IntOverflow)?)?;
-                    ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    ip = next_ip;
                 }
-                OP_PUSH_I64 => {
-                    let start = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let end = ip.checked_add(9).ok_or(VmError::BadOpcode)?;
-                    let bytes: [u8; 8] = code
-                        .get(start..end)
-                        .ok_or(VmError::BadOpcode)?
-                        .try_into()
-                        .map_err(|_| VmError::BadOpcode)?;
-                    stack.push(i64::from_le_bytes(bytes))?;
-                    ip = end;
+                DecodedInstr::PushI64(imm) => {
+                    stack.push(imm)?;
+                    ip = next_ip;
                 }
-                OP_SUB => {
+                DecodedInstr::Sub => {
                     let b = stack.pop()?;
                     let a = stack.pop()?;
                     stack.push(a.checked_sub(b).ok_or(VmError::IntOverflow)?)?;
-                    ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    ip = next_ip;
                 }
-                OP_MUL => {
+                DecodedInstr::Mul => {
                     let b = stack.pop()?;
                     let a = stack.pop()?;
                     stack.push(a.checked_mul(b).ok_or(VmError::IntOverflow)?)?;
-                    ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    ip = next_ip;
                 }
-                OP_DIV => {
+                DecodedInstr::Div => {
                     let b = stack.pop()?;
                     let a = stack.pop()?;
                     if b == 0 {
@@ -330,50 +379,49 @@ impl<'a> VerifiedProgram<'a> {
                     }
                     // checked_div يلتقط فخ i64::MIN / -1 دون SIGFPE أو panic!
                     stack.push(a.checked_div(b).ok_or(VmError::IntOverflow)?)?;
-                    ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    ip = next_ip;
                 }
-                OP_JMP => {
-                    let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
-                    ip = target;
+                DecodedInstr::Jmp(target) => {
+                    ip = usize::from(target);
                 }
-                OP_JZ | OP_JNZ => {
-                    let target_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let target = usize::from(*code.get(target_idx).ok_or(VmError::BadOpcode)?);
-                    let cond = stack.pop()?;
-                    let take_jump = if op == OP_JZ { cond == 0 } else { cond != 0 };
-                    ip = if take_jump {
-                        target
+                DecodedInstr::Jz(target) => {
+                    ip = if stack.pop()? == 0 {
+                        usize::from(target)
                     } else {
-                        ip.checked_add(2).ok_or(VmError::BadOpcode)?
+                        next_ip
                     };
                 }
-                OP_STORE => {
-                    let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
-                    let val = stack.pop()?;
-                    *mem.get_mut(slot).ok_or(VmError::MemoryOutOfBounds)? = val;
-                    ip = ip.checked_add(2).ok_or(VmError::BadOpcode)?;
+                DecodedInstr::Jnz(target) => {
+                    ip = if stack.pop()? != 0 {
+                        usize::from(target)
+                    } else {
+                        next_ip
+                    };
                 }
-                OP_LOAD => {
-                    let slot_idx = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
-                    let slot = usize::from(*code.get(slot_idx).ok_or(VmError::BadOpcode)?);
+                DecodedInstr::Store(slot) => {
+                    let val = stack.pop()?;
+                    *mem.get_mut(usize::from(slot))
+                        .ok_or(VmError::MemoryOutOfBounds)? = val;
+                    ip = next_ip;
+                }
+                DecodedInstr::Load(slot) => {
                     if stack.len() >= MAX_STACK {
                         return Err(VmError::StackOverflow);
                     }
-                    let val = *mem.get(slot).ok_or(VmError::MemoryOutOfBounds)?;
+                    let val = *mem
+                        .get(usize::from(slot))
+                        .ok_or(VmError::MemoryOutOfBounds)?;
                     stack.push(val)?;
-                    ip = ip.checked_add(2).ok_or(VmError::BadOpcode)?;
+                    ip = next_ip;
                 }
-                OP_HOST_EMIT => {
+                DecodedInstr::HostEmit => {
                     if (caps & CAP_EMIT) == 0 {
                         return Err(VmError::CapabilityDenied);
                     }
                     let val = stack.pop()?;
                     emitted.push(val)?;
-                    ip = ip.checked_add(1).ok_or(VmError::BadOpcode)?;
+                    ip = next_ip;
                 }
-                _ => return Err(VmError::BadOpcode),
             }
         }
 

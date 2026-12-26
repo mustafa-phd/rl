@@ -262,9 +262,8 @@ println!("hardened frame parser + fuzz regressions ok");
 يحدّد ملف `deny.toml` التالي بوابات `CI` الإلزامية لرفض التبعيات المسحوبة والتراخيص غير المسموحة والمصادر غير الموثوقة:
 
 ```toml
-# deny.toml — بوابات CI الإلزامية بصيغة cargo-deny v2
+# deny.toml — بوابات CI الإلزامية بصيغة cargo-deny الحديثة (0.22+، دون الحقل المُلغى version = 2)
 # أمر الفحص: cargo deny check advisories bans licenses sources
-version = 2
 [advisories]
 yanked = "deny"
 [licenses]
@@ -305,7 +304,8 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 ### 2. اختراق جدار رمز المصادقة (`MAC` — `256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
 
 - **اختراق جدار الـ `MAC` (*Message Authentication Code*):** في `JWS HS256` و `PASETO v4.local`، ترفض المدخلات العشوائية باحتمال $1 - 2^{-256}$ قبل وصولها لمحلّل `JSON`؛ الحل هو بناء الحقول من `Unstructured` ثم توقيعها بمفتاح اختبار حتمي (راجع `fuzz_envelope_encryption` و `FuzzKms` و `fuzz_tokens` في `examples/level-09-fuzz`).
-- **مُطهّرات الذاكرة والتزامن (`Sanitizers`):** يلتقط **`ASan`** (`AddressSanitizer`، مفعَّل افتراضيًا في `cargo-fuzz`) أخطاء الذاكرة في `unsafe` وواجهات الدوال الأجنبية (**`FFI`** — *Foreign Function Interface*)، ويكشف **`UBSan`** (*UndefinedBehaviorSanitizer*) السلوك غير المعرّف، و **`MSan`** (*MemorySanitizer*) قراءة الذاكرة غير المهيَّأة؛ كما تلتقط `overflow-checks = true` الفيضان بدل الالتفاف الصامت، ولسباقات البيانات المتزامنة استخدم **`TSan`** (*ThreadSanitizer*) أو **`loom`**.
+- **مُطهّرات الذاكرة والتزامن (`Sanitizers`) في `rustc`:** يوفّر `rustc` (على `nightly`) كلًا من **`ASan`** (مفعَّل افتراضيًا في `cargo-fuzz`) لأخطاء الذاكرة في `unsafe` و `FFI`، و **`MSan`** لقراءة الذاكرة غير المهيَّأة، و **`LSan`** لتسريبات الذاكرة، و **`TSan`** أو **`loom`** لسباقات البيانات المتزامنة.
+- **كشف السلوك غير المعرّف والفيضان (`Miri` مقابل `UBSan`):** لكشف السلوك غير المعرّف في شيفرة Rust استخدم **`Miri`** مع تفعيل `overflow-checks = true`؛ إذ لا يوفّر `rustc` الخيار `-Z sanitizer=undefined`، ويقتصر `UBSan` على تدقيق شيفرة C/C++ المربوطة عبر `FFI` بواسطة Clang/GCC.
 - **البناء القابل لإعادة الإنتاج:** يتجاهل `rustc` المتغير `SOURCE_DATE_EPOCH` وحده؛ لتحقيق تطابق `sha256sum` ثبّت `rust-toolchain.toml` والهدف و `Cargo.lock` (`--locked`) وأعد تعيين مسارات `$HOME` و `$PWD` و `${CARGO_HOME:-$HOME/.cargo}` بـ `--remap-path-prefix`.
 
 ---
