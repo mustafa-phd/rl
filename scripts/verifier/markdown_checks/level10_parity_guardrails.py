@@ -20,13 +20,232 @@ from .let_underscore_drop import (
 )
 
 
+def _verify_level10_02_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.2 `HwReg` `load`/`store` parity, Section 7 structure, and 1-based appendix numbering."""
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if "struct HwReg" in code and "fn update" in code:
+            if ".into_inner()" in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: "
+                    "`HwReg` snippet uses `.into_inner()` instead of `ctrl.load()`"
+                )
+            for req_tok, desc in (
+                ("fn load(", "`fn load(&self)` helper"),
+                ("fn store(", "`fn store(&mut self, ...)` helper"),
+                ("self.load()", "`self.load()` inside `update`"),
+                ("self.store(", "`self.store(...)` inside `update`"),
+            ):
+                if req_tok not in code:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level10-hwreg-parity lint: "
+                        f"`HwReg` `update` snippet is missing {desc}"
+                    )
+
+    prose_lines = list(strip_fenced_blocks_for_links(text))
+    sec7_start = next(
+        (ln for ln, raw in prose_lines if re.match(r"^##\s+7\.\s+", raw.strip())),
+        None,
+    )
+    if sec7_start is not None:
+        sec7_end = next(
+            (ln for ln, raw in prose_lines if ln > sec7_start and raw.strip().startswith("## ")),
+            len(text.splitlines()) + 1,
+        )
+        sec7_text = "\n".join(raw for ln, raw in prose_lines if sec7_start < ln < sec7_end)
+        if "المشكلة في جملة واحدة:" not in sec7_text:
+            errors.append(
+                f"{rel_posix}:{sec7_start}: level10-sec7-structure lint: "
+                "Section 7 is missing a 1-sentence problem statement (`المشكلة في جملة واحدة:`)"
+            )
+        if "تشبيه ملموس وحدوده:" not in sec7_text:
+            errors.append(
+                f"{rel_posix}:{sec7_start}: level10-sec7-structure lint: "
+                "Section 7 is missing a concrete analogy with limits (`تشبيه ملموس وحدوده:`)"
+            )
+
+    appendix_start = next(
+        (ln for ln, raw in prose_lines if raw.strip().startswith("## ملحق:")),
+        None,
+    )
+    if appendix_start is not None:
+        expected_h3 = 1
+        for ln, raw in prose_lines:
+            if ln <= appendix_start:
+                continue
+            m_h3 = re.match(r"^###\s+(\d+)\.\s+", raw.strip())
+            if not m_h3:
+                continue
+            actual_h3 = int(m_h3.group(1))
+            if actual_h3 != expected_h3:
+                errors.append(
+                    f"{rel_posix}:{ln}: level10-appendix-numbering lint: "
+                    f"appendix heading `### {actual_h3}.` breaks 1-based consecutive "
+                    f"numbering (expected `### {expected_h3}.`)"
+                )
+            expected_h3 = actual_h3 + 1
+
+
+def _verify_level10_02b_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.2b Section 3.ب `PressureGauge` mock continuity and `run_tx` explicit arms."""
+    prose_lines = list(strip_fenced_blocks_for_links(text))
+    sec3_start = next(
+        (ln for ln, raw in prose_lines if re.match(r"^##\s+3\.\s+", raw.strip())),
+        None,
+    )
+    if sec3_start is not None:
+        sec3_end = next(
+            (ln for ln, raw in prose_lines if ln > sec3_start and raw.strip().startswith("## ")),
+            len(text.splitlines()) + 1,
+        )
+        sec3b_start = next(
+            (
+                ln
+                for ln, raw in prose_lines
+                if sec3_start < ln < sec3_end and raw.strip().startswith("### ب)")
+            ),
+            None,
+        )
+        if sec3b_start is not None:
+            sec3b_end = next(
+                (
+                    ln
+                    for ln, raw in prose_lines
+                    if sec3b_start < ln < sec3_end and raw.strip().startswith("### ")
+                ),
+                sec3_end,
+            )
+            sec3b_blocks = [
+                b
+                for b in extract_fenced_blocks(file_path, text)
+                if is_rust_fence_info(b.info) and sec3b_start < b.line_no < sec3b_end
+            ]
+            for block in sec3b_blocks:
+                code = strip_line_comments(block.body)
+                for req_tok in (
+                    "PressureGauge",
+                    "GaugeError",
+                    "sample_and_flag",
+                    "MockSpi",
+                    "MockValve",
+                    "fn transfer(",
+                ):
+                    if req_tok not in code:
+                        errors.append(
+                            f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
+                            f"Section 3.ب mock block is missing `{req_tok}` continuity with Section 3.أ"
+                        )
+                if "fn probe(" in code:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level10-hal-mock-parity lint: "
+                        "Section 3.ب uses disconnected standalone `fn probe(` instead of `PressureGauge::sample_and_flag`"
+                    )
+
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if "fn run_tx(" in code:
+            if re.search(r"_\s*=>\s*\"read\"", code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-run-tx lint: "
+                    "`run_tx` uses wildcard `_ => \"read\"` which misclassifies empty Write / zero DelayNs"
+                )
+            for arm_tok in ("Operation::Write(", "Operation::DelayNs(", "Operation::Read("):
+                if arm_tok not in code:
+                    errors.append(
+                        f"{rel_posix}:{block.line_no}: level10-hal-run-tx lint: "
+                        f"`run_tx` is missing explicit `{arm_tok}` match arm"
+                    )
+
+
+def _verify_level10_03_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.3 `mod sandbox` typestate encapsulation around `BootstrapPolicy`/`WorkerPolicy`."""
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if "BootstrapPolicy" in code and "WorkerPolicy" in code:
+            if not re.search(r"\bmod\s+sandbox\s*\{", code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-sandbox-typestate lint: "
+                    "`BootstrapPolicy`/`WorkerPolicy` must be encapsulated inside `mod sandbox`"
+                )
+            if re.search(r"struct\s+(?:BootstrapPolicy|WorkerPolicy)\s*\(\s*pub\b", code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-sandbox-typestate lint: "
+                    "`BootstrapPolicy`/`WorkerPolicy` fields must remain private so callers cannot forge policies"
+                )
+
+
+def _verify_level10_04_guardrails(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.4 XDP parity and RFC 791 IPv4 `MF=1` 8-byte alignment in `parse_l2_l3`."""
+    if "ICMP_MIN_HLEN = 8" not in text and "ICMP_MIN_HLEN: usize = 8" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: missing `ICMP_MIN_HLEN = 8` parity"
+        )
+    if "seen_fragment" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: missing `seen_fragment` duplicate-fragment guard"
+        )
+    if "is_more_fragments" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-xdp-parity lint: missing `is_more_fragments` UDP length guard"
+        )
+    for stale, label in (
+        ("ICMP_MIN_HLEN = 4", "stale `ICMP_MIN_HLEN = 4`"),
+        ("(8B/20B/4B)", "stale `(8B/20B/4B)` ICMP header size in diagram"),
+        ("l4.len() >= 4", "stale `l4.len() >= 4` ICMP check"),
+    ):
+        if stale in text:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-parity lint: contains {label} (expected 8 bytes)"
+            )
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if "fn parse_l2_l3(" in code:
+            has_mf_align = (
+                bool(re.search(r"\brem\s*%\s*8\s*!=\s*0\b", code))
+                or "rem.is_multiple_of(8)" in code
+            )
+            if not has_mf_align:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-parity lint: "
+                    "`parse_l2_l3` is missing RFC 791 IPv4 `MF=1` 8-byte payload alignment check (`rem % 8 != 0`)"
+                )
+
+
 def verify_level10_parity_guardrails(
     file_path: pathlib.Path,
     text: str,
     repo_root: pathlib.Path,
     errors: List[str],
 ) -> None:
-    """Enforce Level 10 Bidi list parity, XDP parity (`ICMP_MIN_HLEN = 8`, `seen_fragment`),
+    """Enforce Level 10 Bidi list parity, XDP parity, lesson-specific anti-regression guards,
     and `level-10-os-nostd-and-ebpf/README.md` doc-test count parity."""
     rel = file_path.relative_to(repo_root)
     rel_posix = rel.as_posix()
@@ -64,29 +283,14 @@ def verify_level10_parity_guardrails(
                     f"list omits {', '.join(missing_bidi)}"
                 )
 
-    # 2. XDP parity in Lesson 10.4 (`ICMP_MIN_HLEN = 8`, `seen_fragment`, `is_more_fragments`).
-    if rel.name == "04-ebpf-kernel-observability-aya.md":
-        if "ICMP_MIN_HLEN = 8" not in text and "ICMP_MIN_HLEN: usize = 8" not in text:
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-parity lint: missing `ICMP_MIN_HLEN = 8` parity"
-            )
-        if "seen_fragment" not in text:
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-parity lint: missing `seen_fragment` duplicate-fragment guard"
-            )
-        if "is_more_fragments" not in text:
-            errors.append(
-                f"{rel_posix}:1: level10-xdp-parity lint: missing `is_more_fragments` UDP length guard"
-            )
-        for stale, label in (
-            ("ICMP_MIN_HLEN = 4", "stale `ICMP_MIN_HLEN = 4`"),
-            ("(8B/20B/4B)", "stale `(8B/20B/4B)` ICMP header size in diagram"),
-            ("l4.len() >= 4", "stale `l4.len() >= 4` ICMP check"),
-        ):
-            if stale in text:
-                errors.append(
-                    f"{rel_posix}:1: level10-xdp-parity lint: contains {label} (expected 8 bytes)"
-                )
+    if rel.name == "02-mmio-volatile-and-interrupts.md":
+        _verify_level10_02_guardrails(file_path, text, rel_posix, errors)
+    elif rel.name == "02b-embedded-hal-drivers.md":
+        _verify_level10_02b_guardrails(file_path, text, rel_posix, errors)
+    elif rel.name == "03-syscalls-and-sandboxing.md":
+        _verify_level10_03_guardrails(file_path, text, rel_posix, errors)
+    elif rel.name == "04-ebpf-kernel-observability-aya.md":
+        _verify_level10_04_guardrails(file_path, text, rel_posix, errors)
 
 
 _PRE_RUST_CONTRACT_FENCE_LANGS = frozenset({"protobuf", "proto"})

@@ -287,12 +287,14 @@ def verify_rebuilt_level_guardrails(
                     else:
                         from verifier.cargo_checks import (
                             LEVEL10_HOST_EXTERNAL_CRATES,
+                            _OPTIONAL_NON_WORKSPACE_CRATES,
                             classify_external_rust_block,
                         )
 
                         ext_crate_type = classify_external_rust_block(
                             first_block,
-                            available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES),
+                            available_externs=set(LEVEL10_HOST_EXTERNAL_CRATES)
+                            | set(_OPTIONAL_NON_WORKSPACE_CRATES),
                         )
                         if ext_crate_type is None:
                             errors.append(
