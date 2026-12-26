@@ -117,9 +117,13 @@ impl KeyUrlProvenance {
 ///     typ_len: 0,
 ///     kid_buf: [0u8; 128],
 ///     kid_len: 0,
+///     jku: None,
+///     x5u: None,
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// عند إضافة أي حقل خاص جديد هنا، يجب إضافته أيضًا إلى مثال `compile_fail,E0451` أعلاه
+// حتى يستمر `rustc --edition 2024` بإصدار `E0451` بدل تشخيص غير مرمَّز.
 pub struct ValidatedJwtHeader<'a> {
     header_b64: &'a str,
     alg: InlineLabel,
