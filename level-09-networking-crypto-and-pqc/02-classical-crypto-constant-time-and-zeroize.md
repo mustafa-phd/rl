@@ -436,23 +436,16 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 // [خارجي: يتطلب secret-primitives و zeroize (1.9 مع derive)]
 use secret_primitives::{AesGcmNonceCounter, AesGcmOutboundNonce, SecretKeyBytes};
 use zeroize::ZeroizeOnDrop;
-
 pub const DEFAULT_MAX_MESSAGES: u64 = 1 << 23;
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum AeadError { NonceOverflow, RekeyRequired }
-
 #[derive(ZeroizeOnDrop)]
 pub struct NonceSequence {
     counter: AesGcmNonceCounter,
     #[zeroize(skip)] emitted: u64,
     #[zeroize(skip)] max_messages: u64,
 }
-
 impl NonceSequence {
-    pub fn new(static_iv: SecretKeyBytes<12>) -> Self {
-        Self::with_limit(static_iv, DEFAULT_MAX_MESSAGES)
-    }
     pub fn with_limit(static_iv: SecretKeyBytes<12>, max_messages: u64) -> Self {
         Self { counter: AesGcmNonceCounter::new(*static_iv.as_bytes()), emitted: 0, max_messages }
     }
@@ -469,14 +462,50 @@ impl NonceSequence {
 
 **شرح خطوةً بخطوة:**
 1. يشتق `NonceSequence` السمة `ZeroizeOnDrop` لتصفير العدّاد الداخلي تلقائيًا مع تخطّي العدّادات غير السرية (`emitted` و `max_messages`).
-2. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح.
+2. تتحقّق `next_nonce` من بلوغ سقف `max_messages` (`1 << 23` افتراضيًا عبر `DEFAULT_MAX_MESSAGES`) قبل الإصدار فتعيد `AeadError::RekeyRequired` لإجبار تدوير المفتاح.
 3. يعيد `self.counter.next_nonce()` قيمة `AesGcmOutboundNonce` أحادية الاستخدام تُستهلك بالنقل (`move`) فلا يمكن إعادة استخدامها خطأً.
 
 فوق `NonceSequence`، تستخدم قناة الإرسال **`AeadSealer<S>`** سمة مختومة (`mod sealed`) مع `PhantomData<fn() -> S>` للانتقال إلى `RekeyNeeded` عند بلوغ `max_messages`.
 
-وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة.
+وعلى الطرف المقابل، تمثّل **`AeadOpener`** نافذة منع الإعادة المنزلقة بتعداد جبري **`ReplayWindow`** (`Empty` قبل أول حزمة، و `Active { highest_seq, bitmap }` بعدها) فتلغي أي علم `bool` خام أو حالة غير مهيّأة غامضة:
 
-ولا تُحدَّث `ReplayWindow` إلا **بعد** نجاح مصادقة `AES-256-GCM` لمنع تسميم النافذة بحزم مزوّرة:
+```rust
+#[derive(Default)]
+enum ReplayWindow { #[default] Empty, Active { highest_seq: u64, bitmap: u64 } }
+impl ReplayWindow {
+    fn check(&self, seq: u64) -> Result<(), &'static str> {
+        if let Self::Active { highest_seq, bitmap } = *self && seq <= highest_seq {
+            let delta = highest_seq - seq;
+            (delta < 64 && (bitmap & (1u64 << delta)) == 0).then_some(()).ok_or("replay")?;
+        }
+        Ok(())
+    }
+    fn accept(&mut self, seq: u64) {
+        *self = match *self {
+            Self::Empty => Self::Active { highest_seq: seq, bitmap: 1 },
+            Self::Active { highest_seq, bitmap } if seq > highest_seq => {
+                let shift = (seq - highest_seq).min(64) as u32;
+                let shifted = bitmap.checked_shl(shift).unwrap_or(0) | 1;
+                Self::Active { highest_seq: seq, bitmap: shifted }
+            }
+            Self::Active { highest_seq, bitmap } => {
+                Self::Active { highest_seq, bitmap: bitmap | (1u64 << (highest_seq - seq)) }
+            }
+        };
+    }
+}
+let mut win = ReplayWindow::default();
+assert!(win.check(10).is_ok());
+win.accept(10);
+assert!(win.check(10).is_err());
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص `ReplayWindow::check` رقم التسلسل `seq` مقابل `highest_seq` وخريطة البتّات ذات الـ `64` خانة قبل بدء فك التشفير، فترفض أي رقم مكرر أو أقدم من النافذة.
+2. تحرّك `ReplayWindow::accept` النافذة عبر `checked_shl` عند وصول رقم أعلى، أو ترفع البتّ المقابل لـ `highest_seq - seq` للحزم الواصلة بترتيب متأخر داخل النافذة.
+3. يلغي التعداد الجبري `Empty`/`Active` الحاجة إلى علم `bool` منفصل لحالة التهيئة الأولى.
+
+ولا تُحدَّث نافذة منع الإعادة داخل `AeadOpener` إلا **بعد** نجاح مصادقة `AES-256-GCM` لمنع تسميم النافذة بحزم مزوّرة:
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11 مع zeroize) و zeroize (1.9) و secret-primitives]
@@ -484,58 +513,37 @@ use aes_gcm::{aead::AeadInOut, Aes256Gcm, Nonce};
 use secret_primitives::SecretKeyBytes;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 pub const AES_GCM_TAG_LEN: usize = 16;
-#[derive(Default)]
-enum ReplayWindow { #[default] Empty, Active { highest_seq: u64, bitmap: u64 } }
-impl ReplayWindow {
-    fn check(&self, seq: u64) -> Result<(), &'static str> {
-        if let Self::Active { highest_seq: hi, bitmap: bm } = *self && seq <= hi {
-            let d = hi - seq;
-            (d < 64 && (bm & (1u64 << d)) == 0).then_some(()).ok_or("replay detected")?;
-        }
-        Ok(())
-    }
-    fn accept(&mut self, seq: u64) {
-        *self = match *self {
-            Self::Empty => Self::Active { highest_seq: seq, bitmap: 1 },
-            Self::Active { highest_seq: hi, bitmap: bm } if seq > hi => {
-                let s = (seq - hi).min(64) as u32;
-                Self::Active { highest_seq: seq, bitmap: bm.checked_shl(s).unwrap_or(0) | 1 }
-            }
-            Self::Active { highest_seq: hi, bitmap: bm } => {
-                Self::Active { highest_seq: hi, bitmap: bm | (1u64 << (hi - seq)) }
-            }
-        };
-    }
-}
 pub struct AeadOpener {
-    cipher: Aes256Gcm, static_iv: SecretKeyBytes<12>, replay_window: ReplayWindow,
+    cipher: Aes256Gcm, static_iv: SecretKeyBytes<12>, highest_seq: Option<u64>,
 }
 impl ZeroizeOnDrop for AeadOpener {}
 impl AeadOpener {
-    pub fn open_in_place(
-        &mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>,
-    ) -> Result<(), &'static str> {
-        self.replay_window.check(seq)?;
-        (buf.len() >= AES_GCM_TAG_LEN).then_some(()).ok_or("ciphertext too short")?;
+    pub fn open_in_place(&mut self, seq: u64, aad: &[u8], buf: &mut Vec<u8>)
+        -> Result<(), &'static str>
+    {
+        if self.highest_seq.is_some_and(|hi| seq <= hi) {
+            return Err("replay detected");
+        }
+        if buf.len() < AES_GCM_TAG_LEN {
+            return Err("ciphertext too short");
+        }
         let mut iv = Zeroizing::new(*self.static_iv.as_bytes());
-        for (d, s) in iv[4..].iter_mut().zip(seq.to_be_bytes()) { *d ^= s; }
+        for (dst, src) in iv[4..].iter_mut().zip(seq.to_be_bytes()) { *dst ^= src; }
         self.cipher.decrypt_in_place(&Nonce::from(*iv), aad, buf).map_err(|_| "auth failed")?;
-        self.replay_window.accept(seq);
+        self.highest_seq = Some(seq);
         Ok(())
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `ReplayWindow::check` رقم التسلسل `seq` مقابل أعلى رقم مقبول وخريطة البتّات ذات الـ `64` خانة قبل بدء فك التشفير.
+1. ترفض `open_in_place` الحزم المكررة أو الأقصر من `AES_GCM_TAG_LEN` قبل لمس الـ `Nonce` أو محرك التشفير.
 2. تُشتق قيمة الـ `Nonce` داخل `Zeroizing` بدمج `static_iv` مع `seq.to_be_bytes()`، ثم تُفكّ الحزمة وتُصادَق موضعيًا عبر `decrypt_in_place`.
-3. لا تُستدعى `replay_window.accept(seq)` إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
+3. لا تُحدّث `self.highest_seq` (أو `ReplayWindow::accept(seq)` في التنفيذ الكامل) إلا بعد نجاح المصادقة، مما يمنع المهاجم من تسميم النافذة بحزم مزوّرة.
 
 ### 3. التشفير المغلَّف الإنتاجي (`Wrap-Before-Encrypt`) مع `CMT-4` وفحوصات ما قبل `KMS`
 
-خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*).
-
-وفق **Bellare & Hoang (EUROCRYPT 2022)**، نحقّق الالتزام الرباعي **`CMT-4`** باشتقاق `enc_key` ووسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)`.
+خطّية GHASH و Poly1305 تسمح لمهاجم يملك مفتاحين $K_1, K_2$ ببناء نص مشفّر واحد يُفكّ بنجاح تحت كليهما (هجوم *Invisible Salamanders*)؛ ووفق **Bellare & Hoang (EUROCRYPT 2022)**، نحقّق الالتزام الرباعي **`CMT-4`** باشتقاق `enc_key` ووسم `key_commitment` (`32` بايتًا) عبر `HKDF-SHA256` فوق `(dek, nonce)`.
 
 كما نعزل `SecretKey` كـ `Newtype` محمي بـ `ZeroizeOnDrop` ونقيّد السمة `KekProvider: Send + Sync` حتى تُشارَك عبر `Arc<dyn KekProvider>` بين مهام `Tokio` المتزامنة دون قيود إضافية، مطابقةً للعقد في [`src/aead/primitives.rs`](../examples/level-09-crypto-pqc/src/aead/primitives.rs) و [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
@@ -544,25 +552,19 @@ impl AeadOpener {
 use secret_primitives::SecretKeyBytes;
 use stack_buf_primitives::FixedBuf;
 use zeroize::{Zeroize, ZeroizeOnDrop};
-
+pub const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct SecretKey(SecretKeyBytes<32>);
-
-pub const DEFAULT_MAX_WRAPPED_DEK_LEN: usize = 1024;
 pub struct KekHandle {
     pub slot_id: u32,
     pub key_version: u32,
 }
-
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KmsError {
     KeyUnavailable { slot_id: u32, key_version: u32 },
-    InvalidWrappedDek,
-    BufferTooSmall { capacity: usize },
-    BackendUnavailable,
+    InvalidWrappedDek, BufferTooSmall { capacity: usize }, BackendUnavailable,
 }
-
 pub trait KekProvider: Send + Sync {
     fn wrap_dek_into(
         &self, kek: &KekHandle, dek: &SecretKey, out: &mut FixedBuf<DEFAULT_MAX_WRAPPED_DEK_LEN>,
@@ -576,11 +578,55 @@ pub trait KekProvider: Send + Sync {
 2. يحمل `KekHandle` رقم الفتحة `slot_id` وإصدار المفتاح `key_version` فقط دون أي بايتات سرية، وتُوسَّم `KmsError` بـ `#[non_exhaustive]` لتوسيع الأخطاء مستقبلًا بأمان.
 3. تقيّد السمة `KekProvider: Send + Sync` تغليف وفك تغليف مفتاح البيانات داخل مخزن ثابت `FixedBuf` لتعمل بأمان عبر `Arc<dyn KekProvider>`.
 
-قبل أي نداء `KMS`، تتحقّق `open_record` من سقف طول `record_id` (`DEFAULT_MAX_RECORD_ID_LEN` عبر `EnvelopeError::RecordIdTooLarge`) والفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD` بأخطاء مهيكلة.
+قبل أي نداء `KMS`، تفحص الدالة التالية جميع القيود المحلية بأخطاء مهيكلة: سقف طول `record_id` (`DEFAULT_MAX_RECORD_ID_LEN` عبر `EnvelopeError::RecordIdTooLarge`) والفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD`:
+
+```rust
+// [خارجي: يتطلب level-09-crypto-pqc]
+use level_09_crypto_pqc::aead::{
+    AES_GCM_TAG_LEN as TAG, DEFAULT_MAX_RECORD_ID_LEN as MAX_RID,
+    DEFAULT_MAX_WRAPPED_DEK_LEN as MAX_DEK, EnvelopeError as E, KekHandle, SealedEnvelope,
+};
+pub fn validate_envelope_pre_kms(
+    kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope, max_plaintext: usize,
+) -> Result<(), E> {
+    let (rlen, wlen, clen) = (record_id.len(), env.wrapped_dek.len(), env.ciphertext.len());
+    if rlen > MAX_RID {
+        return Err(E::RecordIdTooLarge { record_id_len: rlen, max_record_id_len: MAX_RID });
+    }
+    if kek.slot_id != env.slot_id {
+        return Err(E::SlotIdMismatch { kek_slot: kek.slot_id, envelope_slot: env.slot_id });
+    }
+    if kek.key_version != env.key_version {
+        return Err(E::KeyVersionMismatch {
+            kek_version: kek.key_version, envelope_version: env.key_version,
+        });
+    }
+    if wlen == 0 {
+        return Err(E::EmptyWrappedDek);
+    }
+    if wlen > MAX_DEK {
+        return Err(E::WrappedDekTooLarge { wrapped_dek_len: wlen, max_wrapped_dek_len: MAX_DEK });
+    }
+    if clen < TAG {
+        return Err(E::CiphertextTooShort { ciphertext_len: clen, min_ciphertext_len: TAG });
+    }
+    let max_c = max_plaintext.saturating_add(TAG);
+    if clen > max_c {
+        return Err(E::CiphertextTooLarge { ciphertext_len: clen, max_ciphertext_len: max_c });
+    }
+    75usize.checked_add(rlen).and_then(|n| n.checked_add(wlen)).ok_or(E::AadLengthOverflow)?;
+    Ok(())
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. ترفض `validate_envelope_pre_kms` أي سجل يتجاوز `DEFAULT_MAX_RECORD_ID_LEN` (`RecordIdTooLarge`) أو يختلف في `slot_id` أو `key_version` قبل إجراء أي نداء شبكة إلى `KMS`.
+2. تتحقّق من أن `wrapped_dek` غير فارغ وضمن `DEFAULT_MAX_WRAPPED_DEK_LEN`، ومن وقوع `ciphertext.len()` بين `AES_GCM_TAG_LEN` و `max_plaintext + AES_GCM_TAG_LEN`.
+3. تحسب طول ترويسة `AAD` (`75` بايتًا ثابتًا + `record_id` + `wrapped_dek`) بحساب مفحوص `checked_add` لإرجاع `AadLengthOverflow` عند أي فيضان.
 
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من ترويسة ثابتة بطول **75 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment` + `8` لطول `record_id` + `8` لطول `wrapped_dek`) متبوعةً ببايتات `record_id` و `wrapped_dek`.
 
-بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير الفرعي ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** استدعاء `Aes256Gcm::decrypt`، مطابقةً لكل فحوصات ما قبل `KMS` وبنية البيانات في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) (مع تبسيط تجميع `aad` داخل `Vec<u8>` في الملحق للإيجاز بدل مخزن التجميع الداخلي في الحزمة):
+بعد فكّ تغليف `dek`، تشتق `open_record` مفتاح التشفير الفرعي ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** استدعاء `Aes256Gcm::decrypt`، مطابقةً لـ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11) و subtle و zeroize و level-09-crypto-pqc (test-vectors)]
@@ -588,52 +634,49 @@ use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
 use level_09_crypto_pqc::{aead::*, hkdf::Prk};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
-const ENVELOPE_HKDF_SALT_V2: &[u8] = b"rl-envelope-cmt4-v2";
-const ENVELOPE_ENC_KEY_LABEL_V2: &[u8] = b"rl-envelope-enc-key-v2";
-const ENVELOPE_COMMIT_LABEL_V2: &[u8] = b"rl-envelope-commit-v2";
-const ENVELOPE_AAD_DOMAIN_V2: &[u8] = b"rl-envelope-aead-v2";
 pub fn open_record(
-    kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8],
-    env: &SealedEnvelope, max_plaintext: usize,
+    kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8], env: &SealedEnvelope,
 ) -> Result<SecretBuffer, EnvelopeError> {
-    use EnvelopeError::{AuthenticationFailed as Auth, *};
-    let (ks, kv, es, ev) = (kek.slot_id, kek.key_version, env.slot_id, env.key_version);
-    let (wd, w, c) = (env.wrapped_dek.as_slice(), env.wrapped_dek.len(), env.ciphertext.len());
-    let (tag, mw, mr) = (AES_GCM_TAG_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, DEFAULT_MAX_RECORD_ID_LEN);
-    let (r, mc) = (record_id.len(), max_plaintext.saturating_add(tag));
-    if r > mr { return Err(RecordIdTooLarge { record_id_len: r, max_record_id_len: mr }); }
-    if ks != es { return Err(SlotIdMismatch { kek_slot: ks, envelope_slot: es }); }
-    if kv != ev { return Err(KeyVersionMismatch { kek_version: kv, envelope_version: ev }); }
-    (w > 0).then_some(()).ok_or(EmptyWrappedDek)?;
-    if w > mw { return Err(WrappedDekTooLarge { wrapped_dek_len: w, max_wrapped_dek_len: mw }); }
-    if c < tag { return Err(CiphertextTooShort { ciphertext_len: c, min_ciphertext_len: tag }); }
-    if c > mc { return Err(CiphertextTooLarge { ciphertext_len: c, max_ciphertext_len: mc }); }
-    let _aad_len = 75usize.checked_add(r).and_then(|n| n.checked_add(w)).ok_or(AadLengthOverflow)?;
-    let dek = kms.unwrap_dek(kek, wd).map_err(KmsFailed)?;
+    use EnvelopeError::{AuthenticationFailed as Auth, KmsFailed, RecordIdTooLarge};
+    let max_rid = DEFAULT_MAX_RECORD_ID_LEN;
+    if record_id.len() > max_rid {
+        return Err(RecordIdTooLarge { record_id_len: record_id.len(), max_record_id_len: max_rid });
+    }
+    let wrapped = env.wrapped_dek.as_slice();
+    let dek = kms.unwrap_dek(kek, wrapped).map_err(KmsFailed)?;
     let nonce = AesGcmInboundNonce::from_bytes(env.nonce);
-    let prk = Prk::extract(ENVELOPE_HKDF_SALT_V2, &[dek.as_bytes(), nonce.as_bytes()])
+    let prk = Prk::extract(b"rl-envelope-cmt4-v2", &[dek.as_bytes(), nonce.as_bytes()])
         .map_err(|_| Auth)?;
-    let enc_key = SecretKey::try_from_writer(|o| prk.expand_into(&[ENVELOPE_ENC_KEY_LABEL_V2], o))
-        .map_err(|_| Auth)?;
-    let (s, v) = (es.to_be_bytes(), ev.to_be_bytes());
-    let (rl, wl) = ((r as u64).to_be_bytes(), (w as u64).to_be_bytes());
-    let mut cmt = Zeroizing::new([0u8; 32]);
-    prk.expand_into(&[ENVELOPE_COMMIT_LABEL_V2, &s, &v, &rl, record_id, &wl, wd], &mut cmt)
-        .map_err(|_| Auth)?;
-    let ok = CtDigest32::new(*cmt).ct_eq(&CtDigest32::new(env.key_commitment));
-    bool::from(ok).then_some(()).ok_or(Auth)?;
-    let parts = [ENVELOPE_AAD_DOMAIN_V2, &s, &v, &env.key_commitment, &rl, record_id, &wl, wd];
-    let aad: Vec<u8> = parts.into_iter().flat_map(|p| p.iter().copied()).collect();
+    let enc_key = SecretKey::try_from_writer(|out| {
+        prk.expand_into(&[b"rl-envelope-enc-key-v2"], out)
+    }).map_err(|_| Auth)?;
+    let (slot, ver) = (env.slot_id.to_be_bytes(), env.key_version.to_be_bytes());
+    let u64_be = |n: usize| (n as u64).to_be_bytes();
+    let (rlen, wlen) = (u64_be(record_id.len()), u64_be(wrapped.len()));
+    let mut commit = Zeroizing::new([0u8; 32]);
+    let cmt_parts = [
+        b"rl-envelope-commit-v2".as_slice(), &slot, &ver, &rlen, record_id, &wlen, wrapped,
+    ];
+    prk.expand_into(&cmt_parts, &mut commit).map_err(|_| Auth)?;
+    if !bool::from(CtDigest32::new(*commit).ct_eq(&CtDigest32::new(env.key_commitment))) {
+        return Err(Auth);
+    }
+    let aad_parts = [
+        b"rl-envelope-aead-v2".as_slice(), &slot, &ver,
+        &env.key_commitment, &rlen, record_id, &wlen, wrapped,
+    ];
+    let aad: Vec<u8> = aad_parts.into_iter().flatten().copied().collect();
     let payload = Payload { msg: &env.ciphertext, aad: &aad };
-    Aes256Gcm::new(enc_key.as_bytes().into()).decrypt(&Nonce::from(*nonce.as_bytes()), payload)
+    Aes256Gcm::new(enc_key.as_bytes().into())
+        .decrypt(&Nonce::from(*nonce.as_bytes()), payload)
         .map(SecretBuffer::new).map_err(|_| Auth)
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تفحص `open_record` جميع القيود محليًا قبل نداء `kms.unwrap_dek`: سقف `record_id` (`RecordIdTooLarge`)، وتطابق `slot_id`/`key_version`، وحدود `wrapped_dek` و `ciphertext`، وفيضان طول `AAD`.
-2. بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير `enc_key` ووسم الالتزام الرباعي `cmt` عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`).
-3. تقارن `cmt` بـ `env.key_commitment` بزمن ثابت (`ct_eq`) قبل فك تشفير `Aes256Gcm`، وتُعيد النص الواضح داخل `SecretBuffer` المصفر تلقائيًا.
+1. تتحقّق `open_record` من سقف `RecordIdTooLarge` قبل استدعاء `kms.unwrap_dek` (إلى جانب بقية فحوصات `validate_envelope_pre_kms` المسبقة).
+2. تشتق الدالة مفتاح التشفير `enc_key` ووسم الالتزام الرباعي `commit` عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) بربط الفتحة والإصدار و `record_id` و `wrapped_dek`.
+3. تقارن `commit` بـ `env.key_commitment` بزمن ثابت (`ct_eq`) قبل فك تشفير `Aes256Gcm`، وتُعيد النص الواضح داخل `SecretBuffer` المصفر تلقائيًا.
 
 - **`AES-GCM-SIV` (`RFC 8452`):** في البيئات المعرّضة لإعادة استخدام `Nonce` (مثل استعادة لقطات `VM Snapshot`)، يحسب `AES-GCM-SIV` وسمًا اصطناعيًا عبر `POLYVAL` فوق `(AAD, Plaintext)` فلا يكشف تكرار `(Key, Nonce)` سوى تطابق الرسالتين.
 

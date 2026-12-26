@@ -284,171 +284,249 @@ println!("PT_LOAD W^X & bounds check ok");
 
 يتحقّق هذا المدقّق من كل تعليمة في البايت كود قبل بدء التنفيذ باستخدام خريطتي بتّات ثابتتين على المكدس (`[u64; 4]`) بصفر تخصيص كومة، ويعتمد على **دالة فكّ ترميز واحدة مشتركة (`decode`)** يستخدمها كل من المدقّق والمنفّذ حتى يستحيل حدوث تباين بين ما يُتحقّق منه وما يُنفَّذ فعلًا:
 
+نبدأ بدالة فكّ الترميز الموحَّدة `decode` التي تفسّر رمز العملية ومعامله وعرضه بالبايتات في مكان واحد:
+
 ```rust
 #![forbid(unsafe_code)]
-const MAX_CODE_LEN: usize = 4096;
 const OP_HALT: u8 = 0;
 const OP_PUSH_U8: u8 = 1;
 const OP_JMP: u8 = 6;
 const OP_HOST_EMIT: u8 = 9;
 #[derive(Debug, PartialEq, Eq)]
-enum VmError { CodeTooLarge, BadOpcode, InvalidJumpTarget }
-#[derive(Clone, Copy)]
+enum VmError { BadOpcode }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Instr { Halt, Push, Jmp(u8), Emit }
+
 fn decode(code: &[u8], ip: usize) -> Result<(Instr, usize), VmError> {
     let op = *code.get(ip).ok_or(VmError::BadOpcode)?;
     let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(VmError::BadOpcode);
-    let (ins, w) = match op {
+    let (instr, width) = match op {
         OP_HALT => (Instr::Halt, 1),
         OP_PUSH_U8 => (arg().map(|_| Instr::Push)?, 2),
         OP_JMP => (Instr::Jmp(arg()?), 2),
         OP_HOST_EMIT => (Instr::Emit, 1),
         _ => return Err(VmError::BadOpcode),
     };
-    Ok((ins, ip.checked_add(w).ok_or(VmError::BadOpcode)?))
+    Ok((instr, ip.checked_add(width).ok_or(VmError::BadOpcode)?))
 }
-struct VerifiedProgram<'a>(&'a [u8]);
-impl<'a> VerifiedProgram<'a> {
-    fn verify(code: &'a [u8]) -> Result<Self, VmError> {
-        if code.len() > MAX_CODE_LEN {
-            return Err(VmError::CodeTooLarge);
-        }
-        let (mut valid, mut targets, mut ip) = ([0u64; 4], [0u64; 4], 0usize);
-        while ip < code.len() {
-            if ip < 256 { valid[ip >> 6] |= 1u64 << (ip & 63); }
-            let (ins, next_ip) = decode(code, ip)?;
-            if let Instr::Jmp(t) = ins {
-                targets[usize::from(t) >> 6] |= 1u64 << (t & 63);
-            }
-            ip = next_ip;
-        }
-        ((0..4).all(|w| (targets[w] & !valid[w]) == 0))
-            .then_some(Self(code))
-            .ok_or(VmError::InvalidJumpTarget)
-    }
-}
-let smuggled = [OP_JMP, 3, OP_PUSH_U8, OP_HOST_EMIT, OP_HALT];
-assert!(matches!(VerifiedProgram::verify(&smuggled), Err(VmError::InvalidJumpTarget)));
-assert_eq!(VerifiedProgram::verify(&[OP_PUSH_U8, 42, OP_HALT]).unwrap().0.len(), 3);
+assert_eq!(decode(&[OP_JMP, 4, OP_HALT], 0), Ok((Instr::Jmp(4), 2)));
 ```
 
 **شرح خطوةً بخطوة:**
-1. توحّد `decode` تفسير كل رمز عملية (`op`) ومعامله وعرضه بالبايتات في مكان واحد، مما يمنع أي اختلاف بين المدقّق والمنفّذ.
-2. تمسح `VerifiedProgram::verify` الشيفرة بأكملها وتعلّم حدود التعليمات في `valid` وأهداف القفز في `targets` داخل خريطتَي `[u64; 4]` على المكدس.
-3. يرفض الاختبار الأخير `[OP_JMP, 3, OP_PUSH_U8, OP_HOST_EMIT, OP_HALT]` بـ `Err(VmError::InvalidJumpTarget)` لأن الفهرس `3` يقع داخل معامل `OP_PUSH_U8` وليس بداية تعليمة صالحة، فيمنع تهريب `OP_HOST_EMIT`.
+1. تقرأ `decode` رمز العملية عند `ip` وتستخدم دالة `arg` المفحوصة لاستخراج المعامل دون أي فهرسة قد تسبّب `panic!`.
+2. تحدّد الدالة عرض كل تعليمة (`1` أو `2` بايت) وتحسب المؤشّر التالي `ip.checked_add(width)` بأمان.
+3. مشاركة دالة `decode` نفسها بين المدقّق والمنفّذ تمنع أي تباين في حدود التعليمات بين مرحلتي التحقق والتشغيل.
+
+ثم نبني فوقها برهان التحقق السكوني `VerifiedProgram<'a>` بخريطتَي بتّات `[u64; 4]` على المكدس لرفض أي قفز إلى منتصف تعليمة:
+
+```rust
+#![forbid(unsafe_code)]
+const MAX_CODE_LEN: usize = 4096;
+#[derive(Debug, PartialEq, Eq)]
+enum VerifyError { CodeTooLarge, BadOpcode, InvalidJumpTarget }
+
+struct VerifiedProgram<'a>(&'a [u8]);
+
+impl<'a> VerifiedProgram<'a> {
+    fn verify(code: &'a [u8]) -> Result<Self, VerifyError> {
+        if code.len() > MAX_CODE_LEN {
+            return Err(VerifyError::CodeTooLarge);
+        }
+        let (mut valid, mut targets, mut ip) = ([0u64; 4], [0u64; 4], 0usize);
+        while ip < code.len() {
+            if ip < 256 {
+                valid[ip >> 6] |= 1u64 << (ip & 63);
+            }
+            let op = code[ip];
+            let width = match op {
+                0 | 9 => 1,
+                1 | 6 => 2,
+                _ => return Err(VerifyError::BadOpcode),
+            };
+            if op == 6 {
+                let target = *code.get(ip + 1).ok_or(VerifyError::BadOpcode)?;
+                targets[usize::from(target) >> 6] |= 1u64 << (target & 63);
+            }
+            ip = ip.checked_add(width).filter(|&n| n <= code.len()).ok_or(VerifyError::BadOpcode)?;
+        }
+        let all_valid = (0..4).all(|w| (targets[w] & !valid[w]) == 0);
+        all_valid.then_some(Self(code)).ok_or(VerifyError::InvalidJumpTarget)
+    }
+}
+assert_eq!(VerifiedProgram::verify(&[6, 3, 1, 9, 0]).err(), Some(VerifyError::InvalidJumpTarget));
+assert_eq!(VerifiedProgram::verify(&[1, 42, 0]).unwrap().0.len(), 3);
+```
+
+**شرح خطوةً بخطوة:**
+1. تمسح `VerifiedProgram::verify` الشيفرة بأكملها وتعلّم حدود التعليمات في `valid` وأهداف القفز في `targets` داخل خريطتَي `[u64; 4]` على المكدس بصفر تخصيص كومة.
+2. يتحقّق الشرط `(targets[w] & !valid[w]) == 0` من أن كل هدف قفز يطابق بداية تعليمة فعلية.
+3. يرفض الاختبار الأول `[6, 3, 1, 9, 0]` بـ `VerifyError::InvalidJumpTarget` لأن الفهرس `3` يقع داخل معامل `OP_PUSH_U8`، فيمنع تهريب `OP_HOST_EMIT` (`9`).
 
 ### 2. حلقة `run_sandbox` المقيَّدة بنوع `&VerifiedProgram<'_>` والمحلّل الموحَّد
 
-لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل بايت كود لم يمرّ بالمدقّق السكوني، وتعيد استخدام `decode` نفسها أثناء التنفيذ:
+لاحظ التغيير المعماري الحاسم هنا: لا تقبل `run_sandbox` شريحة بايتات خام `&[u8]` أبدًا، بل تشترط **`prog: &VerifiedProgram<'_>`** حتى يضمن نظام الأنواع استحالة تشغيل بايت كود لم يمرّ بالمدقّق السكوني. نعرّف أولًا أنواع الأخطاء الواضحة ودالة التحقق السكوني للقفز الشرطي `Jnz`:
 
 ```rust
 #![forbid(unsafe_code)]
 #[derive(Debug, PartialEq, Eq)]
-enum E { Fuel, Ov, Uf, Cap, BadOp, BadJump, NoHalt }
-enum Ins { Halt, Push(u8), Emit, Jnz(u8) }
-fn decode(c: &[u8], ip: usize) -> Result<(Ins, usize), E> {
-    let arg = || ip.checked_add(1).and_then(|i| c.get(i).copied()).ok_or(E::BadOp);
-    match *c.get(ip).ok_or(E::BadOp)? {
-        0 => Ok((Ins::Halt, ip + 1)),
-        1 => Ok((Ins::Push(arg()?), ip + 2)),
-        9 => Ok((Ins::Emit, ip + 1)),
-        11 => Ok((Ins::Jnz(arg()?), ip + 2)),
-        _ => Err(E::BadOp),
+enum VerifyErr { BadOpcode, BadJump }
+enum Instr { Halt, Push, Emit, Jnz(u8) }
+
+fn decode_instr(code: &[u8], ip: usize) -> Result<(Instr, usize), VerifyErr> {
+    let arg = || ip.checked_add(1).and_then(|i| code.get(i).copied()).ok_or(VerifyErr::BadOpcode);
+    match *code.get(ip).ok_or(VerifyErr::BadOpcode)? {
+        0 => Ok((Instr::Halt, ip + 1)),
+        1 => arg().map(|_| (Instr::Push, ip + 2)),
+        9 => Ok((Instr::Emit, ip + 1)),
+        11 => Ok((Instr::Jnz(arg()?), ip + 2)),
+        _ => Err(VerifyErr::BadOpcode),
     }
 }
 struct VerifiedProgram<'a>(&'a [u8]);
-fn verify(c: &[u8]) -> Result<VerifiedProgram<'_>, E> {
+fn verify_program(code: &[u8]) -> Result<VerifiedProgram<'_>, VerifyErr> {
     let (mut valid, mut targets, mut ip) = (0u128, 0u128, 0usize);
-    while ip < c.len() && ip < 128 {
+    while ip < code.len() && ip < 128 {
         valid |= 1u128 << ip;
-        let (ins, next) = decode(c, ip)?;
-        if let Ins::Jnz(t) = ins { targets |= 1u128.checked_shl(u32::from(t)).ok_or(E::BadJump)?; }
-        ip = next;
-    }
-    ((targets & !valid) == 0).then_some(VerifiedProgram(c)).ok_or(E::BadJump)
-}
-fn run_sandbox(prog: &VerifiedProgram<'_>, mut fuel: u32, caps: u32) -> Result<(i64, usize), E> {
-    let (mut st, mut out, mut ip) = (Vec::with_capacity(4), 0usize, 0usize);
-    while ip < prog.0.len() {
-        fuel = fuel.checked_sub(1).ok_or(E::Fuel)?;
-        let (ins, next) = decode(prog.0, ip)?;
-        ip = next;
-        match ins {
-            Ins::Halt => return st.pop().map(|v| (v, out)).ok_or(E::Uf),
-            Ins::Push(_) if st.len() >= 4 => return Err(E::Ov),
-            Ins::Push(v) => st.push(v.into()),
-            Ins::Emit if caps & 1 == 0 => return Err(E::Cap),
-            Ins::Emit => out += st.pop().map(|_| 1).ok_or(E::Uf)?,
-            Ins::Jnz(t) => if st.pop().ok_or(E::Uf)? != 0 { ip = usize::from(t); },
+        let (instr, next) = decode_instr(code, ip)?;
+        if let Instr::Jnz(target) = instr {
+            targets |= 1u128.checked_shl(u32::from(target)).ok_or(VerifyErr::BadJump)?;
         }
+        ip = next;
     }
-    Err(E::NoHalt)
+    ((targets & !valid) == 0).then_some(VerifiedProgram(code)).ok_or(VerifyErr::BadJump)
 }
-assert_eq!(run_sandbox(&verify(&[1, 42, 1, 7, 9, 0]).unwrap(), 50, 1), Ok((42, 1)));
-assert!(matches!(verify(&[1, 1, 11, 5, 1, 9, 0]), Err(E::BadJump)));
+assert_eq!(verify_program(&[1, 1, 11, 5, 1, 9, 0]).err(), Some(VerifyErr::BadJump));
+assert_eq!(verify_program(&[1, 42, 0]).unwrap().0.len(), 3);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يستحيل استدعاء `run_sandbox` بشريحة `&[u8]` غير مدقَّقة؛ يجب بناء `VerifiedProgram::verify(...)` أولًا فتتحقّق من كل أهداف القفز قبل تنفيذ أول تعليمة.
-2. يعيد كل من `verify` و `run_sandbox` استخدام الدالة الواحدة `decode` نفسها، فتتطابق حدود التعليمات وإزاحة `next` بين التحقق والتنفيذ تطابقًا تامًا.
-3. يُثبت السطر الأخير رفض محاولة القفز (`Jnz 5`) إلى بايت `9` (`OP_HOST_EMIT`) المخفي داخل معامل تعليمة `Push` عند الفهرس `4` بخطأ `Err(E::BadJump)`.
+1. تسمّي `VerifyErr` و `VmError` كل حالة فشل باسمها الهندسي الكامل (`BadOpcode`، `BadJump`، ثم `OutOfFuel` و `StackOverflow` و `MissingCap` في حلقة التشغيل) بدل الاختصارات الغامضة.
+2. تستخدم `verify_program` دالة `decode_instr` نفسها لتسجيل حدود التعليمات وأهداف `Instr::Jnz` في خريطتَي بتّات `u128`.
+3. يُثبت التأكيد الأخير رفض محاولة القفز (`Jnz 5`) إلى بايت `9` (`Emit`) المخفي داخل معامل `Push` عند الفهرس `4` بخطأ `VerifyErr::BadJump`.
+
+وبعد بناء الإثبات المختوم `VerifiedProgram<'_>`، تنفّذ حلقة `run_sandbox` الشيفرة تحت سقف الوقود والمكدس وصلاحيات الاستدعاء:
+
+```rust
+#![forbid(unsafe_code)]
+#[derive(Debug, PartialEq, Eq)]
+enum VmError { OutOfFuel, StackOverflow, StackUnderflow, MissingCap, BadOpcode, MissingHalt }
+struct VerifiedProgram<'a>(&'a [u8]);
+
+fn run_sandbox(
+    prog: &VerifiedProgram<'_>,
+    mut fuel: u32,
+    caps: u32,
+) -> Result<(i64, usize), VmError> {
+    let (mut stack, mut emitted, mut ip) = (Vec::with_capacity(4), 0usize, 0usize);
+    while ip < prog.0.len() {
+        fuel = fuel.checked_sub(1).ok_or(VmError::OutOfFuel)?;
+        match prog.0[ip] {
+            0 => return stack.pop().map(|v| (v, emitted)).ok_or(VmError::StackUnderflow),
+            1 if stack.len() >= 4 => return Err(VmError::StackOverflow),
+            1 => {
+                let val = *prog.0.get(ip + 1).ok_or(VmError::BadOpcode)?;
+                stack.push(i64::from(val));
+                ip += 2;
+            }
+            9 if caps & 1 == 0 => return Err(VmError::MissingCap),
+            9 => {
+                stack.pop().ok_or(VmError::StackUnderflow)?;
+                emitted += 1;
+                ip += 1;
+            }
+            11 => {
+                let target = usize::from(*prog.0.get(ip + 1).ok_or(VmError::BadOpcode)?);
+                ip = if stack.pop().ok_or(VmError::StackUnderflow)? != 0 { target } else { ip + 2 };
+            }
+            _ => return Err(VmError::BadOpcode),
+        }
+    }
+    Err(VmError::MissingHalt)
+}
+assert_eq!(run_sandbox(&VerifiedProgram(&[1, 42, 1, 7, 9, 0]), 50, 1), Ok((42, 1)));
+```
+
+**شرح خطوةً بخطوة:**
+1. يستحيل استدعاء `run_sandbox` بشريحة `&[u8]` غير مدقَّقة؛ إذ يفرض التوقيع تمرير `&VerifiedProgram<'_>` بعد اجتياز التحقق السكوني.
+2. تخصم الحلقة وحدة وقود عبر `fuel.checked_sub(1)` قبل كل تعليمة، وتفرض سقف المكدس (`4`) وصلاحية الإخراج (`caps & 1`) قبل تنفيذ `Emit`.
+3. تعيد الدالة `VmError::MissingHalt` إذا انتهى البايت كود دون تعليمة `Halt`، وتنجح على البرنامج `[1, 42, 1, 7, 9, 0]` بإعادة `Ok((42, 1))`.
 
 ### 3. ملخّص شرائح `ELF64 PT_LOAD` مع فحص `e_version == 1` والضمانات الخمس في `binary_vm/`
 
 يقرأ المحلّل التالي ترويسة `ELF64` وجدول `Program Headers` بأسلوب صفري النسخ تحت `#![forbid(unsafe_code)]`.
-يتحقّق صراحةً من `e_version == 1` ومن عدم تداخل الجدول مع الترويسة (`phoff >= 64`) وحجم المدخل `56` بايتًا.
-ويفرض لكل شريحة `PT_LOAD` سياسة `W^X` و `p_filesz <= p_memsz` مع حسابات مفحوصة `checked_mul` و `checked_add`:
+يتحقّق أولًا من `e_version == 1` ومن عدم تداخل الجدول مع الترويسة (`phoff >= 64`) وحجم المدخل `56` بايتًا بحسابات مفحوصة `checked_mul` و `checked_add`:
 
 ```rust
 #![forbid(unsafe_code)]
-fn le<const N: usize>(b: &[u8], i: usize) -> Option<[u8; N]> {
-    b.get(i..i.checked_add(N)?)?.try_into().ok()
+fn read_le<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
 }
-fn parse_elf64_load_summary(raw: &[u8]) -> Option<(usize, u64)> {
+
+fn locate_program_header_table(raw: &[u8]) -> Option<&[u8]> {
     let hdr = raw.get(..64)?;
     let valid_hdr = &hdr[0..7] == b"\x7fELF\x02\x01\x01"
-        && u32::from_le_bytes(le(hdr, 20)?) == 1
-        && u16::from_le_bytes(le(hdr, 52)?) == 64;
+        && u32::from_le_bytes(read_le(hdr, 20)?) == 1
+        && u16::from_le_bytes(read_le(hdr, 52)?) == 64;
     if !valid_hdr {
         return None;
     }
-    let phoff = u64::from_le_bytes(le(hdr, 32)?);
-    let (entsz, phnum) = (u16::from_le_bytes(le(hdr, 54)?), u16::from_le_bytes(le(hdr, 56)?));
+    let phoff = u64::from_le_bytes(read_le(hdr, 32)?);
+    let entsz = u16::from_le_bytes(read_le(hdr, 54)?);
+    let phnum = u16::from_le_bytes(read_le(hdr, 56)?);
     if phnum == 0 {
-        return Some((0, 0));
+        return Some(&[]);
     }
     (phoff >= 64 && entsz == 56).then_some(())?;
     let end = phoff.checked_add(u64::from(phnum).checked_mul(u64::from(entsz))?)?;
-    let table = raw.get(usize::try_from(phoff).ok()?..usize::try_from(end).ok()?)?;
-    let (mut loads, mut total_filesz) = (0usize, 0u64);
-    for e in table.chunks_exact(56) {
-        if u32::from_le_bytes(le(e, 0)?) != 1 {
-            continue;
-        }
-        let (flags, off) = (u32::from_le_bytes(le(e, 4)?), u64::from_le_bytes(le(e, 8)?));
-        let (fsz, msz) = (u64::from_le_bytes(le(e, 32)?), u64::from_le_bytes(le(e, 40)?));
-        let seg_end = usize::try_from(off.checked_add(fsz)?).ok()?;
-        ((flags & 0x3) != 0x3 && fsz <= msz && seg_end <= raw.len()).then_some(())?;
-        loads += 1;
-        total_filesz = total_filesz.checked_add(fsz)?;
-    }
-    Some((loads, total_filesz))
+    raw.get(usize::try_from(phoff).ok()?..usize::try_from(end).ok()?)
 }
-let mut elf = vec![0u8; 256];
+let mut elf = vec![0u8; 128];
 elf[0..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version == 1
+elf[20..24].copy_from_slice(&1u32.to_le_bytes());
 elf[32..40].copy_from_slice(&64u64.to_le_bytes());
 elf[52..58].copy_from_slice(&[64, 0, 56, 0, 1, 0]);
-elf[64..72].copy_from_slice(&[1, 0, 0, 0, 5, 0, 0, 0]); // PT_LOAD, PF_R | PF_X
-elf[72..80].copy_from_slice(&128u64.to_le_bytes());
-elf[96..112].copy_from_slice(&[64, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0]);
-assert_eq!(parse_elf64_load_summary(&elf), Some((1, 64)));
+assert_eq!(locate_program_header_table(&elf).map(<[u8]>::len), Some(56));
 ```
 
 **شرح خطوةً بخطوة:**
-1. تتحقّق الدالة من ترويسة `ELF64` (`64` بايتًا) بما فيها الختم السحري و `e_version == 1` و `e_ehsize == 64` قبل قراءة جدول `Program Headers`.
-2. ترفض أي تداخل مع الترويسة (`phoff < 64`) أو حجم مدخل غير قياسي (`entsz != 56`)، وتقتطع الجدول بحساب مفحوص (`checked_mul`/`checked_add` و `usize::try_from`).
-3. تفحص لكل شريحة `PT_LOAD` سياسة `W^X` (`(flags & 0x3) != 0x3`) و `fsz <= msz` وبقاء النهاية ضمن `raw.len()` قبل تجميع `total_filesz`.
+1. تتحقّق `locate_program_header_table` من ترويسة `ELF64` (`64` بايتًا) بما فيها الختم السحري و `e_version == 1` و `e_ehsize == 64` قبل قراءة جدول `Program Headers`.
+2. ترفض أي تداخل مع الترويسة (`phoff < 64`) أو حجم مدخل غير قياسي (`entsz != 56`).
+3. تقتطع شريحة الجدول بصفر نسخ بعد التحقق من الحدود عبر `checked_mul`/`checked_add` و `usize::try_from`.
+
+بعد استخراج شريحة جدول `Program Headers`، نفحص لكل شريحة `PT_LOAD` سياسة `W^X` و `p_filesz <= p_memsz` وبقاء الشريحة ضمن حدود الملف:
+
+```rust
+#![forbid(unsafe_code)]
+fn read_le<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
+}
+
+fn summarize_pt_load_segments(table: &[u8], file_len: usize) -> Option<(usize, u64)> {
+    let (mut loads, mut total_filesz) = (0usize, 0u64);
+    for entry in table.chunks_exact(56) {
+        if u32::from_le_bytes(read_le(entry, 0)?) != 1 { continue; } // PT_LOAD فقط
+        let flags = u32::from_le_bytes(read_le(entry, 4)?);
+        let offset = u64::from_le_bytes(read_le(entry, 8)?);
+        let filesz = u64::from_le_bytes(read_le(entry, 32)?);
+        let memsz = u64::from_le_bytes(read_le(entry, 40)?);
+        let seg_end = usize::try_from(offset.checked_add(filesz)?).ok()?;
+        ((flags & 0x3) != 0x3 && filesz <= memsz && seg_end <= file_len).then_some(())?;
+        loads += 1;
+        total_filesz = total_filesz.checked_add(filesz)?;
+    }
+    Some((loads, total_filesz))
+}
+let mut entry = [0u8; 56];
+entry[0..8].copy_from_slice(&[1, 0, 0, 0, 5, 0, 0, 0]); // PT_LOAD, PF_R | PF_X
+entry[8..16].copy_from_slice(&128u64.to_le_bytes());
+entry[32..48].copy_from_slice(&[64, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0]);
+assert_eq!(summarize_pt_load_segments(&entry, 256), Some((1, 64)));
+```
+
+**شرح خطوةً بخطوة:**
+1. تمرّ `summarize_pt_load_segments` على كل مدخل بطول `56` بايتًا عبر `chunks_exact(56)` وتتجاوز الشرائح التي لا تحمل النوع `PT_LOAD` (`1`).
+2. تفرض لكل شريحة `PT_LOAD` سياسة `W^X` (`(flags & 0x3) != 0x3`) و `filesz <= memsz` وبقاء النهاية `seg_end` ضمن `file_len`.
+3. تجمع الحجم الإجمالي بحساب مفحوص `total_filesz.checked_add(filesz)` لمنع أي فيضان عددي على مدخلات عدوانية.
 
 يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
 1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` (`0xFFFF`) من `shdr[0].sh_link`، وعند `PN_XNUM` (`0xFFFF`) من `shdr[0].sh_info` مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64`.

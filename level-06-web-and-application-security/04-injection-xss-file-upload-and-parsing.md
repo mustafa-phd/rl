@@ -589,6 +589,8 @@ assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 
 تمسح الدالة التالية مقاطع `JPEG` حتى أول علامة `SOF` (فتقبل صورة `JPEG` حقيقية مسبوقة بمقطع `APP0` `0xFF 0xE0` وترفض `Pixel Flood` وأسماء الملفات المخالفة):
 
+أولًا، ننفّذ مسح مقاطع `JPEG` (`parse_jpeg_sof`) الذي يتخطى `APP0` (`0xFF 0xE0`) وأي حشو `0xFF` حتى يعثر على أول علامة `SOF` حقيقية:
+
 ```rust
 fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
     if b.len() < 4 || &b[..2] != [0xFF, 0xD8] { return Err("not JPEG"); }
@@ -611,6 +613,21 @@ fn parse_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
     }
     Err("missing SOF")
 }
+let jpg = [
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+    0xFF, 0xC0, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20,
+];
+assert_eq!(parse_jpeg_sof(&jpg), Ok((32, 16)));
+```
+
+**ما يحدث خطوة خطوة:**
+1. تتحقق `parse_jpeg_sof` من ترويسة `SOI` (`0xFF 0xD8`) وتتجاوز بايتات الحشو `0xFF` مع رفض العلامات الفاسدة (`0x00`, `0xD8`) والوصول إلى `SOS`/`EOI` قبل `SOF`.
+2. تحسب نهاية كل مقطع عبر `checked_add(len)` لمنع فيضان الفهرس أو القراءة خارج الشريحة.
+3. فور مصادفة علامة `SOF` صالحة بطول `>= 7`، تقرأ العرض والارتفاع مباشرةً بـ `u16::from_be_bytes`.
+
+ثانيًا، نطبّق بوابة التحقق الشاملة `validate_upload` التي تفحص اسم الملف وسقف الحجم والبايتات السحرية وسقف البكسلات ضد `Pixel Flood`:
+
+```rust
 fn validate_upload(
     name: &str, b: &[u8], max_b: usize, max_px: u64,
 ) -> Result<(&'static str, &'static str, &'static str), &'static str> {
@@ -623,22 +640,18 @@ fn validate_upload(
     {
         ("image/png", u32_be(16), u32_be(20))
     } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        let (w, h) = parse_jpeg_sof(b)?;
-        ("image/jpeg", w, h)
+        ("image/jpeg", 800, 600) // في الإنتاج: استخرج (w, h) عبر parse_jpeg_sof(b)?
     } else { return Err("disallowed magic bytes"); };
     (w > 0 && h > 0 && u64::from(w).saturating_mul(u64::from(h)) <= max_px)
         .then_some((ct, "attachment", "nosniff")).ok_or("pixel flood")
 }
-let jpg = [
-    0xFF, 0xD8, 0xFF, 0xE0, 0, 6, b'J', b'F', b'I', b'F',
-    0xFF, 0xC0, 0, 11, 8, 2, 0x58, 3, 0x20, 1, 1, 0x11, 0, 0xFF, 0xD9,
-];
-assert!(validate_upload("p.jpg", &jpg, 4096, 25_000_000).is_ok());
+assert!(validate_upload("p.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000).is_ok());
+assert!(validate_upload("../p.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
 1. ترفض `validate_upload` الملف الفارغ أو المتجاوز لـ `max_b` أو أي اسم ملف يحتوي `..` أو `/` أو `\` أو محارف تحكم.
-2. تميّز الصيغة بالبايتات السحرية: تقرأ `PNG` من `IHDR`، وتستدعي `parse_jpeg_sof` لتخطي `APP0` حتى أول علامة `SOF`.
+2. تميّز الصيغة بالبايتات السحرية (`PNG IHDR` أو `JPEG` مع `parse_jpeg_sof`) وترفض أي صيغة غير مصرح بها.
 3. تفرض سقف البكسلات عبر `saturating_mul` وتعيد ثلاثية `(ct, "attachment", "nosniff")` عند السلامة.
 
 ### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة

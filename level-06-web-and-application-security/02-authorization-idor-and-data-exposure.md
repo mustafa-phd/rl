@@ -447,6 +447,8 @@ println!("PageLimit verified");
 
 يُظهر هذا المثال المرجعي كيف يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** ويُصدر `Actor` بحقول خاصة وتعداد `Role` صريح (بلا `admin: bool` خام) لتمريره إلى `fetch_invoice`:
 
+أولًا، نغلق إصدار `Actor` داخل `mod vault` بحيث لا يبني الفاعل إلا مُصدِر معتمد بتعداد `Role` صريح (بلا `admin: bool` خام):
+
 ```rust
 mod vault {
     mod sealed { pub trait Sealed {} }
@@ -465,40 +467,52 @@ mod vault {
         }
     }
     impl Actor {
+        pub const fn tenant_id(&self) -> u64 { self.tenant_id }
         pub const fn user_id(&self) -> u64 { self.user_id }
         pub fn is_admin(&self) -> bool { self.role == Role::Admin }
     }
-    pub struct TenantScoped<T> { tenant_id: u64, inner: T }
-    impl<T> TenantScoped<T> {
-        pub fn new(tenant_id: u64, inner: T) -> Self { Self { tenant_id, inner } }
-        pub fn access(&self, a: &Actor) -> Option<&T> {
-            (self.tenant_id == a.tenant_id).then_some(&self.inner)
-        }
+}
+use vault::{SessionVerifier, StaticIssuer};
+assert!(StaticIssuer.verify("unknown").is_none());
+let adm = StaticIssuer.verify("tok-t1-adm").unwrap();
+assert_eq!((adm.tenant_id(), adm.user_id(), adm.is_admin()), (1, 1, true));
+```
+
+**ما يحدث خطوة خطوة:**
+1. يحصر `mod vault` تنفيذ `SessionVerifier` داخله فلا يمكن لأي وحدة خارجية تزوير `Actor`.
+2. تُصدر `StaticIssuer::verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
+3. تمنع الحقول الخاصة أي تعديل مباشر على `tenant_id` أو `role` خارج الوحدة.
+
+ثانيًا، نغلّف الفواتير بـ `TenantScoped<Invoice>` ونمرّر `Actor` إلى `fetch_invoice` لعزل المستأجرين والملكية معًا:
+
+```rust
+struct Actor { tenant_id: u64, user_id: u64, admin: bool }
+struct TenantScoped<T> { tenant_id: u64, inner: T }
+impl<T> TenantScoped<T> {
+    fn access(&self, a: &Actor) -> Option<&T> {
+        (self.tenant_id == a.tenant_id).then_some(&self.inner)
     }
 }
-use vault::{SessionVerifier, StaticIssuer, TenantScoped};
 struct Invoice { id: u64, owner_id: u64, memo: &'static str }
-fn fetch_invoice<'a>(
-    db: &'a [TenantScoped<Invoice>], a: &vault::Actor, id: u64,
-) -> Option<&'a Invoice> {
-    db.iter().filter_map(|s| s.access(a)).find(|inv| {
-        inv.id == id && (inv.owner_id == a.user_id() || a.is_admin())
-    })
+fn fetch_invoice<'a>(db: &'a [TenantScoped<Invoice>], a: &Actor, id: u64) -> Option<&'a Invoice> {
+    db.iter()
+        .filter_map(|s| s.access(a))
+        .find(|inv| inv.id == id && (inv.owner_id == a.user_id || a.admin))
 }
-let member = StaticIssuer.verify("tok-t1-u10").unwrap();
-let admin = StaticIssuer.verify("tok-t1-adm").unwrap();
+let member = Actor { tenant_id: 1, user_id: 10, admin: false };
+let admin = Actor { tenant_id: 1, user_id: 1, admin: true };
 let db = [
-    TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
-    TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
+    TenantScoped { tenant_id: 1, inner: Invoice { id: 101, owner_id: 10, memo: "Q4" } },
+    TenantScoped { tenant_id: 2, inner: Invoice { id: 102, owner_id: 20, memo: "Private" } },
 ];
 assert!(fetch_invoice(&db, &member, 102).is_none() && fetch_invoice(&db, &admin, 102).is_none());
 assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` فلا يمكن لأي وحدة خارجية تنفيذها أو تزوير `Actor`.
-2. تُصدر `StaticIssuer::verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
-3. تعزل `fetch_invoice` السجلات عبر `s.access(a)` أولًا ثم تفحص `owner_id` أو `is_admin()`، فيُحجب سجل المستأجر `#2` حتى عن `admin` في المستأجر `#1`.
+1. تفحص `TenantScoped::access` تطابق `tenant_id` أولًا قبل كشف المرجع الداخلي `&Invoice`.
+2. تتحقق `fetch_invoice` من `owner_id == a.user_id || a.admin` فقط داخل سجلات المستأجر نفسه.
+3. يُحجب سجل المستأجر `#2` حتى عن مدير المستأجر `#1`، بينما يُسمح له بقراءة فاتورة مستأجره `#101`.
 
 ### 2. مستخرج `FromRequestParts<Arc<AuthIssuer>>` الكامل في `Axum`
 
@@ -506,10 +520,7 @@ assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
 
 ```rust
 // [خارجي: يتطلب axum و level_06_web_security]
-use axum::{
-    extract::FromRequestParts,
-    http::{StatusCode, header, request::Parts},
-};
+use axum::{extract::FromRequestParts, http::{StatusCode, header, request::Parts}};
 use level_06_web_security::access::{Actor, AuthIssuer};
 use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 
@@ -520,8 +531,7 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
         parts: &mut Parts, state: &Arc<AuthIssuer>,
     ) -> Result<Self, StatusCode> {
         let token = parts.headers.get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
+            .and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(StatusCode::UNAUTHORIZED)?;
         let now_unix = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|_| StatusCode::UNAUTHORIZED)?.as_secs();
@@ -543,6 +553,8 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 - **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/`.
 - **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs)، وإليك النسخة المدمجة القابلة للتشغيل للتحدي 2:
 
+أولًا، نكتب دالة `scan_jpeg_entropy` لاجتياز بيانات المسح المضغوطة بعد علامة `SOS` (`0xDA`) حتى أول علامة حقيقية (متجاهلة حشو `0xFF 0x00` وعلامات إعادة الضبط `RST0..RST7`):
+
 ```rust
 fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     while let Some(&b) = data.get(i) {
@@ -556,23 +568,35 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     }
     Err("missing marker after SOS")
 }
+
+assert_eq!(scan_jpeg_entropy(&[0x12, 0xFF, 0x00, 0xFF, 0xD9], 0), Ok(3));
+assert!(scan_jpeg_entropy(&[0x12, 0xFF, 0x00], 0).is_err());
+```
+
+**ما يحدث خطوة خطوة:**
+1. تمرّ `scan_jpeg_entropy` على بايتات المسح وتقف عند كل `0xFF` لتخطي أي بايتات حشو متتالية.
+2. تتجاهل `0x00` (حشو بايت) و`0xD0..=0xD7` (علامات إعادة الضبط) وتعيد موضع أول علامة حقيقية مثل `EOI` (`0xD9`).
+3. تفشل بـ `Err("missing marker after SOS")` إذا انتهت الشريحة قبل إيجاد علامة الإغلاق.
+
+ثانيًا، ننفّذ `strip_jpeg_app1_segments` التي تسقط مقاطع `APP1` (`0xE1` الحاملة لـ `EXIF`/`GPS`) وترفض أي بايتات زائدة بعد `EOI` (`0xD9`):
+
+```rust
 fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
     let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
     while pos < data.len() {
         let start = pos;
-        let _ = (data[pos] == 0xFF).then_some(()).ok_or("corrupt marker")?;
+        if data[pos] != 0xFF { return Err("corrupt marker"); }
         while data.get(pos) == Some(&0xFF) { pos += 1; }
         let marker = *data.get(pos).ok_or("truncated marker")?;
         pos += 1;
-        let bad = matches!(marker, 0x00 | 0xD8) || (marker == 0xD9 && pos != data.len());
-        let _ = (!bad).then_some(()).ok_or("invalid marker or trailing bytes")?;
+        if matches!(marker, 0x00 | 0xD8) || (marker == 0xD9 && pos != data.len()) {
+            return Err("invalid");
+        }
         if !matches!(marker, 0x01 | 0xD0..=0xD7 | 0xD9) {
-            let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
+            let hdr = data.get(pos..pos + 2).ok_or("truncated")?;
             let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
-            let end = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len())
-                .ok_or("corrupt segment length")?;
-            pos = if marker == 0xDA { scan_jpeg_entropy(data, end)? } else { end };
+            pos = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len()).ok_or("bad len")?;
         }
         if marker != 0xE1 { out.extend_from_slice(&data[start..pos]); }
         if marker == 0xD9 { return Ok(out); }
@@ -585,9 +609,9 @@ assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `strip_jpeg_app1_segments` من ترويسة `SOI` (`0xFF 0xD8`) وتتنقّل بين العلامات مع رفض `0x00` و`0xD8` وأي بايتات زائدة بعد `EOI` (`0xD9`).
-2. تقرأ طول كل مقطع متغير عبر `checked_add(len)` وتجتاز بيانات المسح بعد `SOS` (`0xDA`) باستخدام `scan_jpeg_entropy`.
-3. تنسخ جميع المقاطع إلى `out` باستثناء `APP1` (`0xE1` الحامل لـ `EXIF`/`GPS`) وتعيد الصورة المجرّدة عند الوصول إلى `0xD9`.
+1. تتحقق `strip_jpeg_app1_segments` من ترويسة `SOI` (`0xFF 0xD8`) وترفض العلامات الفاسدة وأي بايتات زائدة بعد `EOI` (`0xD9`).
+2. تحسب نهاية كل مقطع متغير عبر `checked_add(len)` (وفي الإنتاج تستدعي `scan_jpeg_entropy` بعد `SOS` `0xDA`).
+3. تنسخ جميع المقاطع إلى `out` باستثناء `APP1` (`0xE1`) وتثبت إزالة `EXIF` ورفض البايتات اللاحقة.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)
 

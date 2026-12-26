@@ -83,7 +83,7 @@ query {
 
 ## 1. النموذج الذهني: `GraphQL` مقابل `REST` مقابل `gRPC`
 
-**المشكلة:** اختيار `GraphQL` لكل مشروع بشكل أعمى قد يعقّد التخزين المؤقت أو يبطئ التواصل الداخلي بين الخدمات.
+**المشكلة:** اختيار `GraphQL` لكل مشروع تلقائيًا دون تقييم قد يعقّد التخزين المؤقت أو يبطئ التواصل الداخلي بين الخدمات.
 
 **التشبيه:** اختيار الواجهة يشبه **اختيار وسيلة النقل المناسبة**: `REST` يشبه الحافلات العامة السهلة التخزين على **شبكات توصيل المحتوى (`CDN` — Content Delivery Network)**، و `gRPC` يشبه قطار الشحن السريع بين المصانع، بينما `GraphQL` يشبه سيارة أجرة تطلب منها مسارًا مخصصًا لعدة محطات مترابطة؛ ويتوقف التشبيه لأن التطبيقات الكبيرة كثيرًا ما تجمع بين `GraphQL` للعملاء و `gRPC` داخليًا.
 
@@ -435,55 +435,62 @@ println!("batch planner verified");
 
 المقتطف التالي بـ `std` فقط يوضّح البوابة الأولى لسقوف ما قبل التحليل (الحجم + عدد الرموز + عمق الأقواس) قبل تشغيل المحلّل، مع قبول خريطة متغيرات مستعارة عبر `Borrow<str>`:
 
-```rust
-use std::borrow::Borrow;
-use std::collections::HashMap;
-use std::hash::{BuildHasher, Hash};
+أولًا، نطبّق بوابة سقوف ما قبل التحليل (`precheck_query`) التي تفحص الحجم وعدد الرموز وعمق الأقواس في مرور واحد بلا تخصيص كومة:
 
+```rust
 fn precheck_query(
     query: &str, max_bytes: usize, max_tokens: usize, max_paren: usize,
 ) -> Result<(), &'static str> {
-    if query.len() > max_bytes {
-        return Err("QueryTooLarge");
-    }
+    if query.len() > max_bytes { return Err("QueryTooLarge"); }
     let (mut tokens, mut pdepth) = (0usize, 0usize);
     for b in query.bytes() {
         if b == b'(' {
             pdepth += 1;
-            if pdepth > max_paren {
-                return Err("ParenDepthExceeded");
-            }
+            if pdepth > max_paren { return Err("ParenDepthExceeded"); }
         } else if b == b')' {
             pdepth = pdepth.checked_sub(1).ok_or("Malformed")?;
         }
         if !b.is_ascii_whitespace() {
             tokens += 1;
-            if tokens > max_tokens {
-                return Err("TokenLimitExceeded");
-            }
+            if tokens > max_tokens { return Err("TokenLimitExceeded"); }
         }
     }
     Ok(())
 }
 
+assert_eq!(precheck_query("query { a(n: 1) }", 64, 32, 4), Ok(()));
+assert_eq!(precheck_query("query { a((((1)))) }", 64, 64, 3), Err("ParenDepthExceeded"));
+```
+
+**شرح خطوةً بخطوة:**
+1. ترفض `precheck_query` النص المتضخم بـ `QueryTooLarge` قبل مسح أي بايت.
+2. تتعقب عمق الأقواس المتداخلة وتستخدم `checked_sub(1)` لرفض الأقواس المغلقة الزائدة بـ `Malformed` بدل الفيضان السفلي.
+3. تقطع التنفيذ فور تجاوز سقف الرموز `max_tokens` دون تخصيص أي كائن على الكومة.
+
+ثانيًا، نقبل خريطة متغيرات مستعارة عبر `K: Borrow<str> + Eq + Hash` و `S: BuildHasher` للاستعلام بالمرجع `&str` دون تخصيص `String`:
+
+```rust
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash};
+
 fn lookup_limit<K: Borrow<str> + Eq + Hash, S: BuildHasher>(
-    vars: &HashMap<K, usize, S>, name: &str,
+    vars: &HashMap<K, usize, S>,
+    name: &str,
 ) -> Option<usize> {
     vars.get(name).copied()
 }
 
 let vars: HashMap<&str, usize> = HashMap::from([("first", 10)]);
-assert_eq!(precheck_query("query { a(n: 1) }", 64, 32, 4), Ok(()));
-assert_eq!(precheck_query("query { a((((1)))) }", 64, 64, 3), Err("ParenDepthExceeded"));
 assert_eq!(lookup_limit(&vars, "first"), Some(10));
 println!("pre_budget_and_borrowed_vars_ok");
 // pre_budget_and_borrowed_vars_ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. ترفض `precheck_query` النص المتضخم قبل مسحه، ثم تحسب عدد الرموز وعمق الأقواس المتداخلة في مرور واحد على البايتات دون أي تخصيص كومة.
-2. تستخدم `checked_sub(1)` لاكتشاف الأقواس المغلقة الزائدة بفشل مغلق بدل الفيضان السفلي.
-3. تقبل `lookup_limit` خريطة مفاتيح مستعارة عبر `K: Borrow<str>` و`S: BuildHasher` فتبحث بالمرجع `&str` دون تخصيص `String`.
+1. يسمح القيد `K: Borrow<str>` بتمرير `HashMap<&str, usize>` أو `HashMap<String, usize>` والبحث بـ `&str` دون استنساخ.
+2. يتيح القيد `S: BuildHasher` قبول أي مولّد تجزئة مخصّص دون تقييد المستدعي بالمجزّئ الافتراضي.
+3. يُثبت الاختبار استرجاع قيمة `"first"` (`Some(10)`) وطباعة `pre_budget_and_borrowed_vars_ok`.
 
 ### ب) تهيئة حدود `Schema::build` والاستعلامات المثبَّتة (`Persisted Queries`)
 
@@ -520,31 +527,51 @@ fn build_hardened_schema() -> AppSchema {
 - **`From<T>` مع معامل `?`:** تنفيذ `impl From<InnerErr> for OuterErr` يتيح لـ `?` تحويل الخطأ الداخلي تلقائيًا إلى خطأ الواجهة الموحّد دون تكرار `map_err`.
 - **`FnOnce` مقابل `FnMut` مقابل `Fn`:** اختر `FnOnce` لدالة تُستدعى مرة واحدة وتستهلك بيئتها، و `FnMut` لدالة تُستدعى في حلقة وتعدّل حالتها (مثل إعادة المحاولة ومحمّل الدفعات)، و `Fn` للقراءة المشتركة فقط.
 
+أولًا، نربط الخطأ الداخلي `StoreErr` بخطأ الواجهة `ApiErr` عبر `From<StoreErr>` ليتولى معامل `?` التحويل تلقائيًا:
+
 ```rust
 #[derive(Debug, PartialEq, Eq)]
 enum StoreErr { Busy }
+
 #[derive(Debug, PartialEq, Eq)]
 enum ApiErr { Store(StoreErr) }
+
 impl From<StoreErr> for ApiErr {
     fn from(e: StoreErr) -> Self { Self::Store(e) }
 }
 
-fn retry_twice<F>(mut op: F) -> Result<&'static str, ApiErr>
+fn fetch() -> Result<&'static str, ApiErr> {
+    let raw: Result<&'static str, StoreErr> = Err(StoreErr::Busy);
+    Ok(raw?)
+}
+
+assert_eq!(fetch(), Err(ApiErr::Store(StoreErr::Busy)));
+```
+
+**شرح خطوةً بخطوة:**
+1. ينفّذ `impl From<StoreErr> for ApiErr` جسر التحويل القياسي بين خطأ طبقة التخزين وخطأ الواجهة.
+2. عند تطبيق `?` على `raw` داخل `fetch`، يستدعي المترجم `ApiErr::from` تلقائيًا دون كتابة `map_err`.
+3. يتحقق `assert_eq!` من وصول الخطأ المغلَّف `ApiErr::Store(StoreErr::Busy)` كما هو متوقع.
+
+ثانيًا، نستخدم القيد `F: FnMut()` مع دالة إعادة المحاولة حتى يستطيع الإغلاق تحديث حالته بين المحاولات:
+
+```rust
+fn retry_twice<F>(mut op: F) -> Result<&'static str, &'static str>
 where
-    F: FnMut() -> Result<&'static str, StoreErr>,
+    F: FnMut() -> Result<&'static str, &'static str>,
 {
     for _ in 0..2 {
         if let Ok(val) = op() {
             return Ok(val);
         }
     }
-    Ok(op()?) // معامل ? يستدعي From<StoreErr> for ApiErr تلقائيًا
+    op()
 }
 
 let mut tries = 0usize;
 let out = retry_twice(|| {
     tries += 1;
-    if tries < 2 { Err(StoreErr::Busy) } else { Ok("ok") }
+    if tries < 2 { Err("busy") } else { Ok("ok") }
 });
 assert_eq!(out, Ok("ok"));
 println!("from_and_fnmut={out:?}");
@@ -552,9 +579,9 @@ println!("from_and_fnmut={out:?}");
 ```
 
 **شرح خطوةً بخطوة:**
-1. يتيح `impl From<StoreErr> for ApiErr` لمعامل `?` تحويل خطأ المخزن الداخلي إلى خطأ الواجهة الموحّد تلقائيًا في السطر الأخير.
-2. يسمح القيد `F: FnMut()` للإغلاق بتعديل العدّاد المحلي `tries` عبر محاولات إعادة التشغيل المتكررة.
-3. تفشل المحاولة الأولى بـ `StoreErr::Busy` وتنجح الثانية بـ `Ok("ok")` فتطبع `from_and_fnmut=Ok("ok")`.
+1. يسمح القيد `F: FnMut()` باستدعاء الإغلاق أكثر من مرة مع تعديل العدّاد المحلي `tries` في كل محاولة.
+2. تفشل المحاولة الأولى بـ `Err("busy")` ثم تنجح الثانية وتعود مبكرًا بـ `Ok("ok")`.
+3. يطبع السطر الأخير `from_and_fnmut=Ok("ok")` بعد التحقق من النتيجة.
 
 ---
 

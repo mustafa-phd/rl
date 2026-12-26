@@ -496,55 +496,72 @@ let _second = extract_body(req); // E0382: use of moved value: `req`
 - **عزل `/healthz` و `/readyz`:** افصل مسبار الحياة (`/healthz` بلا قفل ولا قاعدة بيانات) ومسبار الجاهزية (`/readyz` بفحص `SELECT 1` بزمن $O(1)$) خارج حوض `LoadShedLayer` الخاص بمسارات الأعمال عبر `probes.merge(api)` حتى يبقى المسبار مستجيبًا تحت ذروة الحمل.
 - **الإيقاف السلس (`with_graceful_shutdown`):** عند وصول إشارة الإغلاق (`SIGTERM`) أثناء التحديث، يتوقف الخادم عن قبول اتصالات جديدة لكنه يمنح الطلبات الجارية مهلةً لإتمام عملها بسلام بدل قطعها في منتصف عملية دفع أو كتابة.
 
+أولًا، نبني طبقة حدود الـ API التي تحوّل أخطاء `tower` القابلة للفشل (`Overloaded` و `Elapsed`) إلى رموز `HTTP` صريحة وتفرض سقف الجسم والتزامن والمهلة:
+
 ```rust
-// [خارجي: يتطلب axum = "0.8" و tower = "0.5" و tokio = "1"]
+// [خارجي: يتطلب axum = "0.8" و tower = "0.5"]
 use axum::{
     error_handling::HandleErrorLayer, extract::DefaultBodyLimit, http::StatusCode,
     routing::get, BoxError, Router,
 };
 use std::time::Duration;
 use tower::{
-    limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer,
-    timeout::TimeoutLayer, ServiceBuilder,
+    limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder,
 };
 
 async fn map_tower_err(err: BoxError) -> StatusCode {
-    if err.is::<tower::load_shed::error::Overloaded>() {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else if err.is::<tower::timeout::error::Elapsed>() {
-        StatusCode::REQUEST_TIMEOUT
-    } else {
-        StatusCode::INTERNAL_SERVER_ERROR
-    }
+    if err.is::<tower::load_shed::error::Overloaded>() { StatusCode::SERVICE_UNAVAILABLE }
+    else if err.is::<tower::timeout::error::Elapsed>() { StatusCode::REQUEST_TIMEOUT }
+    else { StatusCode::INTERNAL_SERVER_ERROR }
 }
 
-fn build_hardened_router() -> Router {
-    let api_limits = ServiceBuilder::new()
+fn build_api_router() -> Router {
+    let limits = ServiceBuilder::new()
         .layer(HandleErrorLayer::new(map_tower_err))
         .layer(LoadShedLayer::new())
         .layer(ConcurrencyLimitLayer::new(256))
         .layer(TimeoutLayer::new(Duration::from_secs(5)));
+    Router::new()
+        .route("/items", get(|| async { "[]" }))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(limits)
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تحوّل `map_tower_err` خطأَي `Overloaded` و `Elapsed` إلى `503` و `408` حتى يقبل `Router` سلسلة طبقات `tower` بشرط `Error = Infallible`.
+2. يحدّ `ConcurrencyLimitLayer(256)` الطلبات النشطة معًا، ويُسقط `LoadShedLayer` الفائض فورًا بدل تراكم الطوابير.
+3. يقلّص `DefaultBodyLimit::max(64 * 1024)` سقف جسم الطلب لحماية الذاكرة من هجمات استنزافها (`OOM DoS`).
+
+ثانيًا، ندمج مسابير الصحة (`/healthz` و `/readyz`) خارج حوض الضغط العكسي ونشغّل الخادم بالإيقاف السلس:
+
+```rust
+// [خارجي: يتطلب axum = "0.8" و tokio = "1"]
+use axum::{http::StatusCode, routing::get, Router};
+
+fn merge_with_probes(api: Router) -> Router {
     let probes = Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route("/readyz", get(|| async { StatusCode::OK }));
-    let api = Router::new()
-        .route("/items", get(|| async { "[]" }))
-        .layer(DefaultBodyLimit::max(64 * 1024))
-        .layer(api_limits);
     probes.merge(api)
 }
 
-async fn serve_gracefully(listener: tokio::net::TcpListener, app: Router) -> std::io::Result<()> {
+async fn serve_gracefully(
+    listener: tokio::net::TcpListener,
+    app: Router,
+) -> std::io::Result<()> {
     axum::serve(listener, app)
-        .with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; })
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
         .await
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تحوّل `map_tower_err` أخطاء `tower` القابلة للفشل (`Overloaded` و`Elapsed`) إلى رموز `HTTP` صريحة (`503` و`408`) حتى يقبل `Router` سلسلة الطبقات (`Error = Infallible`).
-2. تفصل `probes.merge(api)` مسارَي `/healthz` و`/readyz` عن حوض `LoadShedLayer` و`ConcurrencyLimitLayer(256)` و`DefaultBodyLimit(64 KiB)` فتبقى مسابير الصحة مستجيبة تحت الذروة.
-3. تمنح `with_graceful_shutdown` الطلبات النشطة فرصة الإتمام عند وصول إشارة الإيقاف قبل إغلاق الخادم.
+1. تضع `merge_with_probes` مسارَي `/healthz` و `/readyz` في موجّه مستقل قبل دمجه مع `api` عبر `probes.merge(api)`.
+2. بفضل هذا العزل، تبقى مسابير الصحة مستجيبة حتى عند امتلاء حوض `LoadShedLayer` تحت ذروة الحمل.
+3. تمنح `with_graceful_shutdown` الطلبات الجارية مهلةً للإتمام عند وصول إشارة الإيقاف قبل إغلاق الخادم.
 
 ### ج) أنماط `REST` الإنتاجية (`Idempotency-Key` و `ETag` و `Keyset` و `RFC 9457`)
 
@@ -569,8 +586,7 @@ enum SecretError { Missing(&'static str), Empty(&'static str) }
 struct EnvSecret(String);
 impl EnvSecret {
     fn parse(
-        var: &'static str,
-        raw: Result<String, std::env::VarError>,
+        var: &'static str, raw: Result<String, std::env::VarError>,
     ) -> Result<Self, SecretError> {
         let val = raw.map_err(|_| SecretError::Missing(var))?;
         if val.trim().is_empty() {

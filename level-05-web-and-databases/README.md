@@ -39,10 +39,10 @@
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
 | 5.1 | [واجهات الويب و `HTTP`: `Axum`, `hyper`, `reqwest`](./01-web-apis-axum-hyper-reqwest.md) | التوجيه غير المتزامن، المستخرجات، `Idempotency-Key`، `ETag`/`If-Match`، ترقيم `Keyset`، و `RFC 9457`. |
-| 5.1ب | [خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](./01b-grpc-tonic-and-tower-middleware.md) | صيغة `Protobuf` السلكية، أنماط `gRPC` الأربعة، تأطير `gRPC-Web` و `CORS`، وتركيب طبقات `tower`. |
+| 5.1ب | [خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower::Service` و `Layer`)](./01b-grpc-tonic-and-tower-middleware.md) | صيغة نقل `Protobuf`، أنماط `gRPC` الأربعة، تأطير `gRPC-Web` و `CORS`، وتركيب طبقات `tower`. |
 | 5.1ج | [`GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](./01c-graphql-in-rust-and-security.md) | `async-graphql`، حل `N+1` بـ `DataLoader`، وسقوف العمق/التعقيد/المقاطع الدائرية و `Persisted Queries`. |
 | 5.2 | [قواعد البيانات والتخزين الموثوق: `sqlx`, `libsql` (Turso), `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الجداول والمفاتيح، إثبات حقن SQL، `JOIN`، فهارس `B-Tree`، معاملات وعزل `ACID`/`WAL`، ومنظومة `sqlx`/`libsql`/`Diesel`/`redb`. |
-| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بالوقت الحقيقي، `Typestate` مقاوم للتزوير، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، و `OIDC`/`JWKS`. |
+| 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بساعة النظام الحقيقية، `Typestate` مقاوم للتزوير، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، و `OIDC`/`JWKS`. |
 | 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية وبصمة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
 
 ---

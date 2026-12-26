@@ -401,7 +401,7 @@ fn verify_login_equalized(stored: Option<&str>, dummy: &str, cand: &str, pepper:
 
 ## خطأ شائع
 
-> **الخطأ:** فرض `signCount > stored_count` بشكل أعمى لكل مفاتيح `WebAuthn` (ما يعطّل جميع مستخدمي Passkeys المتزامنة عبر iCloud/Google)، أو قبول خطوات `TOTP` مستقبلية غير مقيَّدة بنافذة انحراف ساعة.
+> **الخطأ:** فرض `signCount > stored_count` تلقائيًا دون تمييز لكل مفاتيح `WebAuthn` (ما يعطّل جميع مستخدمي Passkeys المتزامنة عبر iCloud/Google)، أو قبول خطوات `TOTP` مستقبلية غير مقيَّدة بنافذة انحراف ساعة.
 > **التصحيح:** فرّق بين المفاتيح المتزامنة (`stored == 0 && incoming == 0`) والعتادية (`incoming > stored` مع تجميد فوري عند الفشل)، وقيّد `TOTP` بنافذة مشبَعة `now_slot ± skew` قبل فحص `slot > high_water`.
 
 ## توقّع النتيجة
@@ -467,22 +467,17 @@ assert!(!d.record_failed(102, 0xDEAD) && d.record_failed(103, 0xDEAD));
 
 تمنع `CounterGuard::try_new` إنشاء مفتاح متزامن بعدّاد غير صفري وتجمّد المفتاح العتادي نهائيًا عند أول تراجع:
 
+أولًا، نعرّف حالتي المزامنة والتجميد ومنشئ `CounterGuard::try_new` الذي يرفض أي مفتاح متزامن يبدأ بعدّاد غير صفري:
+
 ```rust
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum PasskeySyncState {
-    DeviceBound,
-    Synced,
-}
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum PasskeyStatus {
-    Active,
-    Frozen,
-}
-struct CounterGuard {
-    last_count: u32,
-    sync_state: PasskeySyncState,
-    status: PasskeyStatus,
-}
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum PasskeySyncState { DeviceBound, Synced }
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum PasskeyStatus { Active, Frozen }
+
+struct CounterGuard { last_count: u32, sync_state: PasskeySyncState, status: PasskeyStatus }
+
 impl CounterGuard {
     fn try_new(last_count: u32, sync_state: PasskeySyncState) -> Result<Self, &'static str> {
         if sync_state == PasskeySyncState::Synced && last_count != 0 {
@@ -490,33 +485,47 @@ impl CounterGuard {
         }
         Ok(Self { last_count, sync_state, status: PasskeyStatus::Active })
     }
-    fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
-        if self.status == PasskeyStatus::Frozen {
-            return Err("frozen");
-        }
-        if self.sync_state == PasskeySyncState::Synced && self.last_count == 0 && incoming == 0 {
-            return Ok(());
-        }
-        if incoming <= self.last_count {
-            self.status = PasskeyStatus::Frozen;
-            return Err("cloned suspected");
-        }
-        self.last_count = incoming;
-        Ok(())
-    }
 }
+
 assert!(CounterGuard::try_new(5, PasskeySyncState::Synced).is_err());
-let mut hw = CounterGuard::try_new(10, PasskeySyncState::DeviceBound).unwrap();
-assert_eq!(hw.check_counter(11), Ok(()));
-assert_eq!(
-    (hw.check_counter(11), hw.check_counter(12)),
-    (Err("cloned suspected"), Err("frozen"))
-);
+let guard = CounterGuard::try_new(10, PasskeySyncState::DeviceBound).unwrap();
+assert_eq!((guard.last_count, guard.sync_state), (10, PasskeySyncState::DeviceBound));
+assert_ne!(guard.status, PasskeyStatus::Frozen);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `CounterGuard::try_new` إنشاء مفتاح `PasskeySyncState::Synced` بعدّاد ابتدائي غير صفري (`5`) قبل تخزينه.
-2. تقبل `check_counter` تقدّم المفتاح العتادي `hw` من `10` إلى `11`، ثم عند ثباته (`11` مرة أخرى) تضبط `self.status = PasskeyStatus::Frozen` وتُعيد `Err("cloned suspected")`.
+1. يفرّق `PasskeySyncState` بين المفتاح المرتبط بجهاز عتادي (`DeviceBound`) والمفتاح المتزامن سحابيًا (`Synced`).
+2. ترفض `CounterGuard::try_new` إنشاء مفتاح متزامن بعدّاد ابتدائي غير صفري (`5`) قبل تخزينه.
+3. تهيّئ الحالة الابتدائية إلى `PasskeyStatus::Active` للمفتاح الصالح.
+
+ثانيًا، ننفّذ `check_counter` التي تسمح للمفتاح المتزامن بالبقاء عند `0` وتجمّد المفتاح العتادي نهائيًا عند أول تراجع أو ثبات:
+
+```rust
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum SyncMode { DeviceBound, Synced }
+
+struct Guard { last: u32, mode: SyncMode, frozen: bool }
+impl Guard {
+    fn check_counter(&mut self, incoming: u32) -> Result<(), &'static str> {
+        if self.frozen { return Err("frozen"); }
+        if self.mode == SyncMode::Synced && self.last == 0 && incoming == 0 { return Ok(()); }
+        if incoming <= self.last {
+            self.frozen = true;
+            return Err("cloned suspected");
+        }
+        self.last = incoming;
+        Ok(())
+    }
+}
+
+let mut hw = Guard { last: 10, mode: SyncMode::DeviceBound, frozen: false };
+assert_eq!(hw.check_counter(11), Ok(()));
+assert_eq!((hw.check_counter(11), hw.check_counter(12)), (Err("cloned suspected"), Err("frozen")));
+```
+
+**ما يحدث خطوة خطوة:**
+1. ترفض `check_counter` فورًا أي مفتاح سبق تجميده بـ `Err("frozen")`.
+2. تقبل تقدّم المفتاح العتادي من `10` إلى `11`، ثم عند ثباته (`11` مرة أخرى) تضبط `self.frozen = true` وتُعيد `Err("cloned suspected")`.
 3. يظل المفتاح مجمدًا بعدها فيُرفَض حتى `hw.check_counter(12)` بـ `Err("frozen")` لحماية الحساب.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور
