@@ -216,6 +216,10 @@ pub fn zeroize_bytes(buf: &mut [u8]) {
         .expect_err("non-zero `ptr.add(i).write_volatile(1u8)` must fail RequireVolatileZeroizeFn");
     assert!(err.contains("write_volatile"), "unexpected error: {err}");
 
+    test_volatile_zeroize_conditional_and_valid(&contract);
+}
+
+fn test_volatile_zeroize_conditional_and_valid(contract: &DrillContract) {
     // 4) Conditionally skipped `write_volatile` inside loop
     let conditional_skip = r#"
 pub fn zeroize_bytes(buf: &mut [u8]) {

@@ -13,7 +13,7 @@ from typing import Dict, Tuple
 
 # Upper-bound percentage ceilings for crates currently >= 15% inline #[cfg(test)] (exact HEAD ceil to 0.1%).
 INLINE_CFG_TEST_RATIO_CEILINGS_PCT: Dict[str, float] = {
-    "examples/bounded-io-primitives": 55.8,
+    "examples/bounded-io-primitives": 42.6,
     "examples/checksum-primitives": 47.5,
     "examples/graphql-guard-primitives": 24.2,
     "examples/level-01-borrow-lab": 43.4,
@@ -64,13 +64,12 @@ SRC_FILE_SLOC_CEILINGS: Dict[str, int] = {
     "examples/level-06-web-security/src/csrf.rs": 940,
     "examples/level-06-web-security/src/injection.rs": 1223,
     "examples/level-06-web-security/src/modern_auth/webauthn.rs": 610,
-    "examples/level-08-performance/src/lib.rs": 633,
+    "examples/level-08-performance/src/lib.rs": 615,
     "examples/level-08-performance/src/scanner.rs": 765,
-    "examples/level-08-performance/src/simd_ops.rs": 787,
     "examples/level-08-performance/src/simdxml.rs": 1089,
     "examples/level-09-crypto-pqc/src/aead/envelope_tests.rs": 709,
     "examples/level-09-crypto-pqc/src/aead/session.rs": 654,
-    "examples/level-09-crypto-pqc/src/framing.rs": 652,
+    "examples/level-09-crypto-pqc/src/framing.rs": 642,
     "examples/level-09-crypto-pqc/src/pqc/kem_hybrid_tests.rs": 695,
     "examples/level-09-fuzz/src/aead.rs": 1069,
     "examples/level-09-fuzz/src/binary_vm/fuzz_elf64.rs": 708,
