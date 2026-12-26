@@ -231,31 +231,31 @@ fn build_route_arm(entry: &RouteEntry) -> syn::Result<proc_macro2::TokenStream> 
 1. تفحص `build_route_arm` اسم الطريقة (`GET` | `POST` | `PUT` | `DELETE`) وتتحقّق أن المسار يبدأ بـ `'/'`، وإلا تُعيد `syn::Error::new_spanned` مرتبطًا بالرمز المخالف بالضبط.
 2. عند نجاح الفحص، تُعيد ذراع `match` جاهزةً داخل `proc_macro2::TokenStream` لدمجها في التوجيه النهائي.
 
-الآن نربط محلّل جدول المسارات من الخطوة الأولى بدالة التحقق داخل الماكرو `route_table!` لتوليد إغلاق `match` كامل (للمشروع الكامل راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
+الآن نجمع تحليل البنود وتوليد إغلاق التوجيه في ماكرو دالّي مستقل `route_table!` يترجم بمفرده (وللنسخة الكاملة متعددة الدوال مع التحقق الدلالي راجع [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)):
 
 ```rust
 // [خارجي: proc-macro = true مع syn ("full") و quote]
-use proc_macro::TokenStream;
-use quote::quote;
+use syn::{parse::{Parse, ParseStream, Parser}, punctuated::Punctuated, Ident, LitStr, Token};
 
-#[proc_macro]
-pub fn route_table(input: TokenStream) -> TokenStream {
-    let table = match syn::parse::<RouteTable>(input) {
-        Ok(t) => t,
-        Err(err) => return err.to_compile_error().into(),
-    };
-    let arms: Vec<_> = match table.0.iter().map(build_route_arm).collect() {
-        Ok(a) => a,
-        Err(err) => return err.to_compile_error().into(),
-    };
-    quote! { |m: &str, p: &str| match (m, p) { #(#arms)* _ => None } }.into()
+struct RouteEntry(String, LitStr, Ident);
+impl Parse for RouteEntry {
+    fn parse(i: ParseStream<'_>) -> syn::Result<Self> {
+        let (m, p, _) = (i.parse::<Ident>()?.to_string(), i.parse()?, i.parse::<Token![=>]>()?);
+        Ok(Self(m, p, i.parse()?))
+    }
+}
+#[proc_macro] pub fn route_table(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    let p = Punctuated::<RouteEntry, Token![;]>::parse_terminated;
+    let es = match p.parse(input) { Ok(v) => v, Err(err) => return err.to_compile_error().into() };
+    let arms = es.iter().map(|RouteEntry(m, p, h)| quote::quote! { (#m, #p) => Some(#h), });
+    quote::quote! { |m: &str, p: &str| match (m, p) { #(#arms)* _ => None } }.into()
 }
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يحلّل `syn::parse::<RouteTable>(input)` قائمة المسارات؛ وعند أي خطأ نحوي يُعيد `err.to_compile_error().into()` فورًا بدل الذعر.
-2. يمرّر كل بند في `table.0` إلى `build_route_arm` ويجمع الأذرع في `Vec<_>`، فإذا فشل التحقق الدلالي يعيد خطأ `syn::Error` في موضع الرمز المخالف نفسه.
-3. يولّد `quote!` إغلاق التوجيه `|m: &str, p: &str| match (m, p) { #(#arms)* _ => None }` ويكرّر جميع الأذرع الصالحة عبر `#(#arms)*`.
+1. يعرّف المقطع نوعًا محليًا `RouteEntry(String, LitStr, Ident)` ينفّذ `Parse` لقراءة الطريقة والمسار والفاصل `=>` واسم المعالج، ثم يستخدم `Punctuated::<RouteEntry, Token![;]>::parse_terminated` مع `Parser::parse` لتحليل قائمة المسارات وإعادة `err.to_compile_error().into()` فورًا عند أي خطأ نحوي بدل الذعر.
+2. يحوّل كل `RouteEntry(m, p, h)` عبر `quote::quote!` إلى ذراع مطابقة `(#m, #p) => Some(#h),` جاهزة للإدراج في التوجيه النهائي.
+3. يولّد `quote::quote!` إغلاق التوجيه `|m: &str, p: &str| match (m, p) { #(#arms)* _ => None }` ويكرّر جميع الأذرع عبر `#(#arms)*`.
 
 ---
 
