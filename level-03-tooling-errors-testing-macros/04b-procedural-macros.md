@@ -88,8 +88,8 @@ pub fn derive_type_name(input: TokenStream) -> TokenStream {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. نستدعي `parse_macro_input!(input as DeriveInput)` ونتحقق عبر `reject_union(&ast)`، وعند الخطأ نحوّله إلى `TokenStream` بـ `.to_compile_error().into()`.
-2. نجرّد البادئة `r#` من اسم الهيكل، ثم نفكك `ast.generics.split_for_impl()` إلى أجزائه الثلاثة.
+1. نستدعي `parse_macro_input!(input as DeriveInput)` ثم نفحص مباشرةً عبر `if let Data::Union(u) = &ast.data`، وعند التطابق نُعيد خطأ `syn::Error::new_spanned(u.union_token, ...)` محوَّلًا إلى `TokenStream` بـ `.to_compile_error().into()`.
+2. نجرّد البادئة `r#` من اسم الهيكل، ثم نفكك `ast.generics.split_for_impl()` إلى الأجزاء الثلاثة `(ig, tg, wc)`.
 3. نُركّب الكتلة المولَّدة داخل `quote! { ... }` (كما في [`examples/level-03-derive/src/lib.rs`](../examples/level-03-derive/src/lib.rs)).
 
 ### خطأ قريب: إسقاط معاملات الـ Generics عند التوليد
@@ -165,7 +165,7 @@ pub fn audit_call(attr: Ts, item: Ts) -> Ts {
 
 **ما يحدث خطوة خطوة:**
 1. نُمرّر سمات `#[cfg(...)]` إلى الدالة المرافقة `#tag_fn` حتى لا تبقى عناصر يتيمة عند تعطيل ميزة شرطية.
-2. نُجرّد `r#` قبل بناء المعرّف الجديد عبر `format_ident!`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل `#block`.
+2. نُجرّد `r#` قبل بناء المعرّف الجديد عبر `format_ident!`، ثم نحقن `::std::eprintln!` بمسار مطلق قبل `#blk`.
 
 ---
 
