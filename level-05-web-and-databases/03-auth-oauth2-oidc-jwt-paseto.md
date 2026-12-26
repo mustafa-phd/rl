@@ -498,7 +498,10 @@ println!("scope guard ok");
 - المقارنة ثابتة الزمن (`subtle::ConstantTimeEq` / `black_box`) والتأطير الثنائي `PAE`.
 - إثبات الترويسة المختوم أحادي التحليل (`ValidatedJwtHeader`) و`SafeJwtHeader::eddsa()` وتدوير `JWKS` بـ `Pre-Lookup Gate` و`Single-Flight` و`Cancel-Safety`.
 - إلغاء `jti` حتى `exp + leeway` عبر خطّاف المطالبات المستعارة (`JwtClaimsRef`) بصفر تخصيصات كومة وأخطاء الرفض (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل (`DPoP`/`mTLS`).
-- التنفيذ المرجعي في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) وتمارين [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
+- **وحدات `auth/` (المفاتيح والرموز):** تفصل [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) تدوير المفاتيح في [`auth/jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) (`JwkEntry` و`JwksError`)، وتوقيع JWT في [`auth/jwt.rs`](../examples/level-05-web-db/src/auth/jwt.rs) (`sign_jwt_hs256` و`verify_jwt_hs256`)، وPASETO في [`auth/paseto.rs`](../examples/level-05-web-db/src/auth/paseto.rs) (`seal_paseto_v4_local` و`open_paseto_v4_local`).
+- **وحدات `auth/` (PKCE والإلغاء وTypestate):** تغطّي [`auth/pkce.rs`](../examples/level-05-web-db/src/auth/pkce.rs) (`derive_pkce_s256_challenge` و`verify_pkce_s256`)، وقائمة الإلغاء في [`auth/revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) (`RevocationList` و`RevocationStore`)، وبوابة `AuthToken` في [`auth/typestate.rs`](../examples/level-05-web-db/src/auth/typestate.rs) (`Unverified` و`Verified`).
+- **حزم البدائيات المشتركة:** تفوّض الحزمة التوقيع إلى [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)، وتصفير الأسرار إلى [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs)، ومخزن الإلغاء (`BoundedTtlStore` و`Clock` و`FutureDeadline`) إلى [`examples/ttl-store/src/lib.rs`](../examples/ttl-store/src/lib.rs).
+- **تمارين البداية:** طبّق التحقّق العملي في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
 
 ---
 

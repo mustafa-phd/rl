@@ -250,7 +250,9 @@ println!("pdf upload guard ok");
 
 لتفاصيل التحصين الإنتاجي الشاملة (ترويسات سياسة أمان المحتوى و`X-Content-Type-Options: nosniff`، وحدود `DefaultBodyLimit` في `Axum`، والتدفق المباشر للقرص، وانتهاء صلاحية الجلسات المطلق والخامل)، راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md).
 
-كما يمكنك مراجعة التنفيذ المرجعي لخادم `Axum` في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) وتمارين [`exercises/ex-05-web-db/src/http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs).
+- **القوالب والرفع:** راجع التهريب التلقائي في [`examples/level-05-web-db/src/templates.rs`](../examples/level-05-web-db/src/templates.rs) (`escape_html` و`HtmlEscaped` و`UserCardTemplate`)، وسياسة الرفع في [`uploads.rs`](../examples/level-05-web-db/src/uploads.rs) (`AllowedMime` و`sniff_magic_bytes` و`UploadPolicy`).
+- **الجلسات ونطاقات المفاتيح:** راجع الجلسات المحصَّنة في [`examples/level-05-web-db/src/sessions.rs`](../examples/level-05-web-db/src/sessions.rs) (`SessionCookieConfig` و`SameSite` و`SessionError`) وعزل مفاتيح `ttl-store` في [`key_domains.rs`](../examples/level-05-web-db/src/key_domains.rs).
+- **خادم Axum والتمارين:** راجع [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) وتمارين [`exercises/ex-05-web-db/src/http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs).
 
 ---
 

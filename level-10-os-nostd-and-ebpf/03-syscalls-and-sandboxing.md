@@ -510,6 +510,8 @@ println!("aarch64 seccomp arch+allowlist guard verified");
 | **`V10`** | 7.2 | قواعد شبكة **UDP** (`bind` / `connect` / `send`) |
 
 - **نظافة الواصفات عبر `execve()` (`O_CLOEXEC` / `SOCK_CLOEXEC` / `FD_CLOEXEC`):** أي واصف مفتوح دون علامة الإغلاق عند التنفيذ يتسرّب تلقائيًا إلى أي عملية ابن تُطلَق عبر `execve()`. تضبط `std` العلم `O_CLOEXEC` افتراضيًا، لكن استدعاءات النظام الخام ونداءات `FFI` لا تفعّله؛ لذا مرّر `O_CLOEXEC` لـ `openat`/`openat2` و`SOCK_CLOEXEC` لـ `socket`/`socketpair` واضبط `FD_CLOEXEC` ذرّيًا عند الاستلام عبر `MSG_CMSG_CLOEXEC` في `recvmsg`.
+- **مخازن المكدّس تحت `#![no_std]`:** تعتمد حزمة `level-10-nostd` على [`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs) لتوفير مخازن المكدّس المحدودة دون كومة.
+- **عدّاد التخصيص والاختبارات الحتمية:** تستخدم الحزمة في `[dev-dependencies]` كلًا من [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`AllocDelta`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`SplitMix64`) لإثبات انعدام التخصيص.
 
 ---
 

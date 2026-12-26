@@ -232,6 +232,7 @@ assert!(is_unprivileged_port(1024) && !mutant_port(1024));
 
 - **لماذا نفضّل الـ Fake Trait البسيط على أطر Mocking الثقيلة؟** لأن عزل عمليات الإدخال والإخراج (`I/O`) خلف `trait` صغير يجعل الاختبار سريعًا وحتميًا؛ ويمكن للاختبارات إرجاع `Result<(), E>` لاستخدام `?` مباشرةً، مع خيارات مثل `#[ignore]` و `--nocapture` و `--test-threads=1`.
 - **قياس المهل الزمنية (`Instant` لا `SystemTime`):** استخدم دائمًا **`std::time::Instant`** (ساعة رتيبة لا تقفز للخلف عند مزامنة الوقت الشبكي عبر `NTP`).
+- **اختبار ميزانية التخصيص على الكومة (`rl-alloc-counter`):** تعتمد حزم المستوى 3 (`level-03-cli` و`level-03-core-lib` و`level-03-derive`) في `[dev-dependencies]` على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`measure_allocs` و`assert_max_allocs`) لقياس التخصيصات على الخيط المستدعي فقط دون تداخل مع خيوط `cargo test` المتوازية.
 
 ## خطأ شائع
 

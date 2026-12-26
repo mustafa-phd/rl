@@ -389,6 +389,14 @@ if io::summon().is_some() {
 - **`vpshufb` (`_mm256_shuffle_epi8`) آمن زمنيًا داخل السجل:** يبحث `vpshufb` في جدول 16 بايت مُحمّل بالكامل داخل سجل `ymm` بزمن ثابت (`1` دورة) دون أي وصول للذاكرة أو الكاش؛ مثالي لجدولة S-Box أو تصنيف البايتات في الشيفرات المقاومة لقنوات توقيت الكاش (`Constant-Time`).
 - **`vpgather*` (`_mm256_i32gather_epi32`) غير ثابت الزمن وخطر أمنيًا:** تجلب تعليمات Gather عناصر متفرقة من `L1d` فتُسرّب الفهارس السرية عبر قنوات التوقيت (انظر [8.1](01-memory-layout-and-cache-locality.md))، كما كشفت ثغرة **`Downfall`** (معرّف الثغرات الشائعة **`CVE-2022-40982`**) تسريب سجلات المتجهات عبر التنفيذ العابر ما أدى لترقيع Microcode يُبطّئ `vpgather*`. تجنّبها تمامًا مع أي بيانات حساسة.
 
+### 6. خريطة وحدات النوى المتجهية وشريط الإزاحات في `level-08-performance`
+
+لفصل عتاد كل معمارية عن منطق التحليل المحمي بـ `#[forbid(unsafe_code)]`، توزّع حزمة المستوى 8 النوى المتجهية وهياكل الشريط على الوحدات التالية:
+
+- **رموز عتاد `ARM64 NEON/PMULL` وشريط الإزاحات:** يعزل [`examples/level-08-performance/src/simd_ops_aarch64.rs`](../examples/level-08-performance/src/simd_ops_aarch64.rs) رموز إثبات العتاد `NeonToken` و`NeonPmullToken` ودالة الضرب بلا حمل `prefix_xor_u64` و`load_u8x64`، بينما يوفّر [`examples/level-08-performance/src/span_tape.rs`](../examples/level-08-performance/src/span_tape.rs) شريط الإزاحات المسطّح الخالي من مدد الصلاحية (`SpanEntry` و`SpanTape` و`SpanSink`).
+- **أنوية المرحلة 1 لماسح JSON:** تضم [`examples/level-08-performance/src/scanner/kernels.rs`](../examples/level-08-performance/src/scanner/kernels.rs) أنوية مسح JSON المحمولة وأنوية `AVX2/PCLMULQDQ` و`NEON/PMULL`.
+- **أنواع وأنوية ماسح XML:** يفصل الماسح أنواعه وأخطاءه في [`examples/level-08-performance/src/simdxml/types.rs`](../examples/level-08-performance/src/simdxml/types.rs) (`XmlScanError` و`XmlTokenKind` و`XmlToken` و`XmlSpanTape`) وأنويته المتجهية في [`examples/level-08-performance/src/simdxml/kernels.rs`](../examples/level-08-performance/src/simdxml/kernels.rs).
+
 ---
 
 - ابدأ دائمًا بكتابة كود آمن صديق لـ **Auto-Vectorization** (`as_chunks::<N>()` + مجمّعات متعددة) قبل اللجوء لـ `unsafe`.

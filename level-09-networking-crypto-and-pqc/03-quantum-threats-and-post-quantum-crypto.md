@@ -542,6 +542,15 @@ fn hkdf_extract_and_expand(ikm: &[u8; 64], context: &[u8], ct: &[u8]) -> Zeroizi
 - **نقاط الرتبة المنخفضة (`Low-Order Curve Checks`):** في [`kem_hybrid.rs`](../examples/level-09-crypto-pqc/src/pqc/kem_hybrid.rs) و [`p256_field.rs`](../examples/level-09-crypto-pqc/src/pqc/p256_field.rs)، يفرض `HybridKeyBinding` نوع `X25519PublicKey` الذي يرفض جميع نقاط الرتبة المنخفضة الـ **`7` إجمالًا** بزمن ثابت مع قناع البت 255، إلى جانب `SecP256r1PublicKey` ورفض الأسرار الصفرية قبل `HKDF-Extract` و `HKDF-Expand`.
 - **ميزانية حزم الشبكة (الحد الأقصى لمقطع `TCP MSS` و `QUIC` Anti-Amplification):** يبلغ `ClientKeyShare` لـ `X25519MLKEM768` **`1,216 B`** (`1,184 + 32`) و `ServerKeyShare` **`1,120 B`** (`1,088 + 32`). بالتالي تتجاوز `TLS ClientHello` مقطع `TCP` واحد (`1 MSS ≈ 1,460 B`) وتضطر مصافحة `QUIC` لحزمتي `Initial` تحت حدّ التضخيم `3×` حتى يُتحقّق من عنوان العميل؛ اربط دائمًا `SuiteId` داخل `KDF` لصدّ التخفيض (`Downgrade`).
 
+### 4. نظافة ميزة `zeroize` عبر التبعيات التسع ووحدة `pqc.rs`
+
+**المشكلة:** يضاعف التشفير الهجين وما بعد الكمّي حجم المواد السرية الوسيطة على المكدس (مفاتيح فك التغليف `dk` وكثيرات حدود الشبكات وحالة `HKDF`/`HMAC` ومفاتيح الجلسة)؛ وإذا نُسي تفعيل ميزة `zeroize` في أي من التبعيات التشفيرية التسع، تبقى بقايا الأسرار حيةً في الذاكرة بعد انتهاء المصافحة.
+
+**التشبيه:** يشبه ذلك **إحكام قفل الخزنة الخارجية وترك نسخة من المفتاح داخل آلة النسخ**؛ ويتوقف التشبيه لأن مفاتيح `ML-KEM` و`ML-DSA` تشغل آلاف البايتات وتتعرض لـ `core dump` أو إعادة استخدام إطارات المكدس ما لم يُفرض `ZeroizeOnDrop` عبر كامل سلسلة التبعيات.
+
+- **لماذا التبعيات التسع كلها؟** تجمع المصافحة الهجينة والتوقيعات وتأطير القنوات بين حزم التشفير الكلاسيكي (`hmac` و`sha2` و`aes-gcm` و`blake2` و`chacha20` و`ed25519-dalek` و`hkdf`) وحزم ما بعد الكمّي (`ml-kem` و`ml-dsa`)؛ لذا يفرض `Cargo.toml` تفعيل ميزة `zeroize` على التسع جميعًا لتصفير الحالة الداخلية لكل بدائية تلقائيًا عند `Drop`.
+- **بنية وحدة `pqc` والتحقق السكوني:** تنسّق [`examples/level-09-crypto-pqc/src/pqc.rs`](../examples/level-09-crypto-pqc/src/pqc.rs) وحدتَي `kem_hybrid` و`ml_dsa`، وتتحقق الاختبارات وقت الترجمة عبر `assert_zeroize_on_drop` و`assert_send_sync` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (بميزة `zeroize`) من أن كل نوع سرّي يطبّق التصفير التلقائي دون استثناء.
+
 ---
 
 - **شور** تكسر `RSA` و `ECC` بالكامل؛ **غروفر** تنصف أمان المتماثل والتجزئة نظريًا (اعتمد مفاتيح `256-bit` و `SHA-384`/`SHA-512`).

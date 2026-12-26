@@ -458,6 +458,10 @@ assert!(dispatch_llm_tool("sh", "id", 7).is_err());
 | **[`OWASP ASVS 5.0`](https://owasp.org/www-project-application-security-verification-standard/)** | معيار التحقق الهندسي من متطلبات الأمن (L1/L2/L3) قبل الإطلاق | المصادقة (`6.1`، `6.1ب`، `6.1ج`)، التفويض (`6.2`)، `CSRF`/`CORS` (`6.3`)، الحقن (`6.4`)، البروتوكولات و`GraphQL` (`6.5`، `6.5ب`، `6.5ج`)، والتهيئة (`6.6`–`6.7`) |
 | **[`MITRE CWE Top 25`](https://cwe.mitre.org/top25/)** | تصنيف أخطر 25 ضعفًا برمجيًا واقعيًا وفق بيانات CVEs الفعلية | `CWE-79`/`89`/`78`/`22`/`434` في `6.4`؛ `CWE-352` في `6.3`؛ `CWE-862`/`863` في `6.2`؛ `CWE-918` في `6.5` والسباقات في `6.5ب` و`GraphQL` في `6.5ج` |
 | **[`OWASP WSTG`](https://owasp.org/www-project-web-security-testing-guide/)** | دليل الاختبار الاختراقي المنهجي للتحقق العملي من كل ضابط أمني | `WSTG-ATHN`/`SESS` (`6.1`–`6.1ج`)، `WSTG-ATHZ` (`6.2`)، `WSTG-CLNT` (`6.3`–`6.4`)، `WSTG-INPV` (`6.4`)، `WSTG-APIT` (`6.5`–`6.5ج`)، و`WSTG-CONF` (`6.6`) |
+
+- **بوابة حزمة المستوى 6 وعزل النطاقات:** تجمع [`examples/level-06-web-security/src/lib.rs`](../examples/level-06-web-security/src/lib.rs) وحدات الدفاع السبع مع عزل نطاقات مفاتيح `ttl-store` في [`examples/level-06-web-security/src/key_domains.rs`](../examples/level-06-web-security/src/key_domains.rs).
+- **تبعيات الاختبار وميزانيات التخصيص:** تعتمد الحزمة في `[dev-dependencies]` على [`examples/rl-alloc-counter/src/lib.rs`](../examples/rl-alloc-counter/src/lib.rs) (`CountingAllocator` و`assert_zero_allocs`) و[`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs) (`assert_send_sync` و`SplitMix64`).
+
 ---
 
 - تغطي المصفوفة **70 خطرًا عبر 7 قوائم (2020–2026)** (`Web 2021`, `CI/CD`, `Kubernetes`, `API 2023`, `LLM/GenAI`, `Web 2025`, `Agentic 2026 ASI01–ASI10`)؛ والقاعدة الموحّدة هي تحويل كل ضابط أمني إلى **برهان نوعي بحقول خاصة (`NonRootContainer`/`HardenedRelease`)** أو بوابة CI حتمية.

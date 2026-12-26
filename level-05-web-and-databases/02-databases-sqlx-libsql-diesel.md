@@ -546,6 +546,7 @@ assert_eq!((q.as_str(), p), ("age >= $1 AND role = $2", vec!["21".into(), "u".in
 - **القيود عالية الرتبة `for<'r>` (`HRTB`) في `sqlx`:** فكّ صفوف الشبكة من مخازن محلية دون أخطاء عمر `E0597`.
 - **البناء دون اتصال (`cargo sqlx prepare`) وترحيلات `Expand-and-Contract`:** النشر المتدحرج بلا توقف عبر مراحل التوسيع والملء والتقليص.
 - **المسؤولية المشتركة ومتانة `fsync`:** استبدال الملفات المحلي المقاوم لانقطاع الكهرباء (`tmp.sync_all()` ← `fs::rename` ← `parent.sync_all()`).
+- **نماذج صفوف `libsql`:** راجع [`examples/level-05-web-db/src/libsql_store/pool.rs`](../examples/level-05-web-db/src/libsql_store/pool.rs) (`Item` و`UserRow` و`UserOrderRow` و`LibsqlError`).
 
 ---
 

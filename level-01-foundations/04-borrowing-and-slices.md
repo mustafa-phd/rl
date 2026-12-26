@@ -327,7 +327,9 @@ println!("token_len={}", token.len());
 
 </details>
 
-> **تطبيق عملي:** طبّق الشرائح والاستعارة في [`examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)، و[`examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/) ([`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و[`error.rs`](../examples/level-01-borrow-lab/src/error.rs))، ومختبر البدء [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
+**تطبيق عملي:**
+- راجع دوال المستوى 1 الخالصة في [`examples/level-01-basics/src/lib.rs`](../examples/level-01-basics/src/lib.rs) (`longest_slice` و`split_key_value`) ونقطة التشغيل [`examples/level-01-basics/src/main.rs`](../examples/level-01-basics/src/main.rs) وثنائي [`ownership_and_slices.rs`](../examples/level-01-basics/src/bin/ownership_and_slices.rs).
+- تتبّع خط الاستعارة الصفري النسخ في [`examples/level-01-borrow-lab/src/lib.rs`](../examples/level-01-borrow-lab/src/lib.rs) (`ingest_batch`) و[`main.rs`](../examples/level-01-borrow-lab/src/main.rs) مع [`parser.rs`](../examples/level-01-borrow-lab/src/parser.rs) و[`error.rs`](../examples/level-01-borrow-lab/src/error.rs) ومختبر [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/).
 
 ---
 

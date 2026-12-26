@@ -275,7 +275,8 @@ println!("bswap_and_rotr64 ABI verified");
 - **تشويه الرموز (`Symbol Mangling`):** يضيف المترجم معلومات النوع والوحدة إلى اسم الدالة منعًا لتصادم الأسماء عند الربط:
   - **صيغة `v0`** (الافتراضية في **`rustc 1.97+`**، `-C symbol-mangling-version=v0`، RFC 2603) تبدأ بالبادئة **`_R`** متبوعةً بوسم المسار (`_RNv` للعناصر العادية، `_RINv` للدوال العامة، `_RNC` للإغلاقات) وتُرمّز المعاملات العامة بدقة بلا غموض، ويفكّ `objdump -dC` الحديث و`rustfilt` وGhidra تشويهها.
   - **صيغة `legacy`** (الافتراضية تاريخيًا حتى `rustc 1.96`) تنتج أسماء بصيغة `_ZN...17h<16-hex-hash>E`.
-  - **إيجابيات كاذبة في `classify_rust_symbol` (مختبر [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)):** فحص `symbol.starts_with("_R")` وحده يصنّف رموز C مثل `_READ` و`_RESET` خطأً كـ `v0`؛ افحص وسوم جذر `v0` الصالحة بعد `_R` (`_RN`، `_RI`، `_RC`) وتحقّق من بنيتها قبل التفويض إلى `rustfilt` أو `rustc-demangle`.
+  - **إيجابيات كاذبة في `classify_rust_symbol`:** فحص `symbol.starts_with("_R")` وحده يصنّف رموز C مثل `_READ` و`_RESET` خطأً كـ `v0`، لذا افحص وسوم جذر `v0` الصالحة بعد `_R` (`_RN`، `_RI`، `_RC`) قبل التفويض إلى `rustfilt` أو `rustc-demangle` (انظر مختبر [`ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs)).
+  - **التطبيق المرجعي في المستوى 11:** توفّر [`examples/level-11-security/src/abi.rs`](../examples/level-11-security/src/abi.rs) (المُصدَّرة عبر [`examples/level-11-security/src/lib.rs`](../examples/level-11-security/src/lib.rs)) تصنيف `ManglingScheme` (`classify_rust_symbol`) وفك ترويسة `VtableHeader` (`parse_vtable_header`).
 - **بصمة `core::panicking::panic_bounds_check`:** كل فهرسة `slice[i]` لم يثبت LLVM سلامتها تولّد مقارنة `cmp i, len; jae .Lpanic` تقفز لكتلة باردة تمرّر هيكل `core::panic::Location` (اسم الملف والسطر والعمود). البحث عنها في Ghidra يدلّك فورًا على حلقات معالجة المخازن.
 
 ### 2. فحص التجميع الفعلي وتقليص البصمة الثنائية (`cargo asm`, `objdump`, `RUSTFLAGS`)

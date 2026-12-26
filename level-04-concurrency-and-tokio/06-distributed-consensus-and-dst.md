@@ -147,8 +147,13 @@ assert_eq!(run_schedule(42), run_schedule(42));
 - **التصويت المسبق (`Pre-Vote`):** يمنع تابعًا معزولًا من رفع `term` مرارًا وإجبار قائد سليم على التنحّي عند التئام الشبكة؛ يدخل التابع حالة `PreCandidate` ويستطلع الأغلبية قبل رفع `term`.
 - **ضغط السجل (`InstallSnapshot`):** يقصّ السجل عند `(snapshot_index, snapshot_term)`؛ وإذا تأخر تابع لما قبل اللقطة يرسل القائد اللقطة دفعة واحدة ثم يواصل بـ `AppendEntries`.
 - **ديمومة الحالة وتغيير العضوية:** يجب تثبيت `(current_term, voted_for, log)` على القرص (`fsync`) قبل الردّ على أي استدعاء إجراء بعيد (`RPC`)؛ ولتغيير عضوية العنقود نستخدم `Joint Consensus` (`C_old,new` ثم `C_new`) أو تغيير عقدة واحدة كل مرة.
-- **الإجماع البيزنطي (HotStuff وكشف الازدواجية):** النسخة المبسّطة في [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) توضّح مرحلتي `Prepare` ← `Commit` وقفل `locked_qc` وقاعدة `safeNode` وتقاطع النصاب `2q - n >= f + 1` وكاشف `EquivocationDetector`، وتخزّن `prepare_qcs`/`commit_qcs` في `InlineQcs` المكدّسية داخل `BftCluster::run_honest_view` بلا تخصيص `Vec` على الكومة (بينما HotStuff الأصلي ثلاثي المراحل).
 - **تكامل `DST` مع `turmoil` و `Jepsen`:** استخدم `turmoil` لمحاكاة مهام `Tokio` الحقيقية، و `Jepsen` (`Knossos`/`Elle`) لاختبار الثنائيات على شبكة وقرص حقيقيين؛ وتذكّر إعادة الأخطاء كقيم `Result` مكتوبة بدل `panic!` ليتمكن المحاكي من تسجيل البذرة الفاشلة.
+
+### خريطة وحدات `raft_dst` و`bft_dst`
+
+- **نواة المحاكاة والعنقود (`raft_dst`):** تعزل [`sim_kernel.rs`](../examples/level-04-tokio/src/raft_dst/sim_kernel.rs) (`SimClock` و`NodeId` و`Network`) الساعة والشبكة الحتمية، ويدير [`cluster.rs`](../examples/level-04-tokio/src/raft_dst/cluster.rs) (`SimCluster`) العنقود وفحص الثوابت بمولّد `SplitMix64` من [`examples/rl-test-utils/src/lib.rs`](../examples/rl-test-utils/src/lib.rs).
+- **آلة حالة عقدة Raft:** تقسّم [`node.rs`](../examples/level-04-tokio/src/raft_dst/node.rs) (`RaftNode`) الأنواع في [`node/types.rs`](../examples/level-04-tokio/src/raft_dst/node/types.rs)، والانتخاب وتسييج القراءة في [`node/election.rs`](../examples/level-04-tokio/src/raft_dst/node/election.rs) (`start_pre_vote` و`begin_read_fence`)، ونسخ السجل والنبضات في [`node/replication.rs`](../examples/level-04-tokio/src/raft_dst/node/replication.rs) (`on_tick` و`handle_rpc`).
+- **الإجماع البيزنطي (`bft_dst`):** تفصل [`bft_dst.rs`](../examples/level-04-tokio/src/bft_dst.rs) شهادات النصاب وكاشف الازدواجية في [`bft_dst/types.rs`](../examples/level-04-tokio/src/bft_dst/types.rs) (`ReplicaId` و`View` و`BlockId`) وحالة النسخة في [`bft_dst/replica.rs`](../examples/level-04-tokio/src/bft_dst/replica.rs) (`BftReplica` و`ReplicaBehavior`).
 
 ---
 

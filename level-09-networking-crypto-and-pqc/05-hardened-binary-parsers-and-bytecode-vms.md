@@ -544,7 +544,7 @@ assert_eq!(summarize_pt_load_segments(&entry, 256), Some((1, 64)));
 2. تفرض لكل شريحة `PT_LOAD` سياسة `W^X` (`(flags & 0x3) != 0x3`) و `filesz <= memsz` وبقاء النهاية `seg_end` ضمن `file_len`.
 3. تجمع الحجم الإجمالي بحساب مفحوص `total_filesz.checked_add(filesz)` لمنع أي فيضان عددي على مدخلات عدوانية.
 
-يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
+يضيف المحلّل الإنتاجي في [`examples/level-09-crypto-pqc/src/binary_vm.rs`](../examples/level-09-crypto-pqc/src/binary_vm.rs) ووحداته في [`examples/level-09-crypto-pqc/src/binary_vm/`](../examples/level-09-crypto-pqc/src/binary_vm/) خمس ضمانات عميقة:
 1. **الترقيم الموسَّع عبر `shdr[0]` (`SHN_XINDEX` و `PN_XNUM`):** عند `e_shnum == 0` مع `e_shoff != 0` يُقرأ العدد من `shdr[0].sh_size`، وعند `SHN_XINDEX` (`0xFFFF`) من `shdr[0].sh_link`، وعند `PN_XNUM` (`0xFFFF`) من `shdr[0].sh_info` مع اشتراط `e_shoff >= 64` و `e_shentsize >= 64`.
 2. **تطابق محاذاة `PT_LOAD` على صفحة `4 KiB`:** التحقق دائمًا من `p_offset % 0x1000 == p_vaddr % 0x1000` ومن أن `p_align > 1` قوة للعدد `2`.
 3. **منع فيضان العناوين الافتراضية:** التحقق عبر `p_vaddr.checked_add(p_memsz)`.

@@ -628,7 +628,8 @@ assert!(auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap()
 
 يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
 
-لذلك تفرض سياسة الإنتاج في [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى `token-primitives`) بناء الترويسات عبر **`SafeJwtHeader::eddsa()`** والتحقق منها عبر إثبات **`ValidatedJwtHeader`** أحادي التحليل على المكدس بصفر تخصيص، مع فرض `leeway <= 30s` و`nbf < exp` و`iat < exp` وسقف عمر `3_600s` وتطبيع `typ` (`at+jwt`).
+- **بوابة المصادقة وترويسات `JWT`:** تجمع [`examples/level-06-web-security/src/auth.rs`](../examples/level-06-web-security/src/auth.rs) (`AuthError`) دفاعات المصادقة، وتفرض [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى [`examples/token-primitives/src/lib.rs`](../examples/token-primitives/src/lib.rs)) بناء الترويسات عبر `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader` على المكدس بصفر تخصيص.
+- **التحقق ثابت الزمن للرموز المؤقتة:** توفّر [`examples/level-06-web-security/src/auth/otp.rs`](../examples/level-06-web-security/src/auth/otp.rs) التحقق ثابت الزمن (`verify_otp_constant_time`) والعمل الوهمي الموحِّد للزمن (`dummy_credential_work`).
 
 ### 6. أنماط الفشل الإنتاجية في `OAuth/OIDC` وإبطال الجلسات الموزّعة
 

@@ -656,6 +656,16 @@ pub fn open_record(kms: &impl KekProvider, kek: &KekHandle, record_id: &[u8],
 | **`Ed25519` (`ed25519-dalek`)** | `verify()` تفحص $S < L$ لكنها تقبل نقاط رتبة صغيرة (`Small-Order`) لـ $A$ و $R$ | استخدم **`VerifyingKey::verify_strict`** للتحقق بلا عامل مرافق (`Cofactorless`) ورفض $A$/$R$ الضعيفة |
 | **`X25519` (`x25519-dalek`)** | نقطة عامة من رتبة صغيرة تُنتج سرًّا مشتركًا صفريًا `[0u8; 32]` | تحقّق صراحةً من **`shared_secret.was_contributory()`** قبل `HKDF` |
 
+### 5. نظافة ميزة `zeroize` عبر التبعيات التشفيرية التسع ووحدات `aead`
+
+**المشكلة:** تغليف مفاتيحك بـ `Zeroizing<T>` وحده لا يمسح الحالة الداخلية لمحركات التشفير (`KeySchedule` وحالة الجولات ومفاتيح التوقيع) إذا تُركت ميزة `zeroize` معطَّلة في `Cargo.toml`.
+
+**التشبيه:** يشبه ذلك **تنظيف مكتبك بعد الاجتماع وترك مسوّدات المفاتيح على السبورة الداخلية**؛ ويتوقف التشبيه لأن المترجم يحذف التصفير العادي (`Dead Store Elimination`) ما لم تُفعَّل `zeroize` فتُنفّذ `write_volatile` تلقائيًا عند `Drop`.
+
+- **الحدود الإلزامية للتبعيات التسع:** يجب تفعيل ميزة `zeroize` صراحةً في التبعيات التسع (`hmac` و`sha2` و`aes-gcm` و`blake2` و`chacha20` و`ml-dsa` و`ml-kem` و`ed25519-dalek` و`hkdf`) حتى تُمسح جداول الجولات ومفاتيح الاشتقاق والتوقيع وتغليف ما بعد الكمّي فور تحريرها.
+- **بنية قناة الفتح الاتجاهية:** تجمع [`examples/level-09-crypto-pqc/src/lib.rs`](../examples/level-09-crypto-pqc/src/lib.rs) و[`examples/level-09-crypto-pqc/src/aead.rs`](../examples/level-09-crypto-pqc/src/aead.rs) قناة الفتح ونافذة منع الإعادة في [`examples/level-09-crypto-pqc/src/aead/session/opener.rs`](../examples/level-09-crypto-pqc/src/aead/session/opener.rs) (`AeadOpener` و`open_in_place` و`rekey`).
+- **البدائيات المشتركة للأسرار والمكدس:** تبني الحزمة تغليف الأسرار ومخازن المكدس المحدودة فوق [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs) و[`examples/stack-buf-primitives/src/lib.rs`](../examples/stack-buf-primitives/src/lib.rs).
+
 ---
 
 - لا تستخدم `==` أو فهرسة مصفوفة بمؤشّر سري في مسارات التشفير؛ اعتمد `subtle` للمقارنة والاختيار ثابتي الزمن، وعتاد `AES-NI` أو `ChaCha20` لتفادي هجمات الذاكرة المخبّأة.
