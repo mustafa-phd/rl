@@ -38,8 +38,10 @@ pub(super) use flow::{
 pub(super) use non_volatile_write::block_has_non_volatile_write_to_buf;
 pub use non_volatile_write::{
     block_has_non_volatile_write_to_locals, block_has_non_volatile_write_to_locals_in_source,
+    block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
     block_has_non_volatile_zero_write_to_locals,
     block_has_non_volatile_zero_write_to_locals_in_source,
+    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields,
 };
 pub(super) use reachability::{
     block_contains_reachable_call, block_contains_reachable_call_with_source,

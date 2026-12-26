@@ -150,6 +150,12 @@ pub fn assert_drill_harness_self_checks() {
 /// فحص ذاتي لحارس التدريبات بعيّنات تركيبية مجرّدة لا تنتمي لمجال التدريبات،
 /// للتحقق من دقة التحليل عبر `ex_guard_kit::ParsedSource` ورفض القوالب الفارغة والتحايلات.
 pub fn assert_drill_contract_self_checks(suite: &DrillSuite) {
+    assert_synthetic_ast_checks();
+    assert_negative_contract_bypasses(suite);
+    assert_positive_and_literal_variants();
+}
+
+fn assert_synthetic_ast_checks() {
     let synthetic = r##"
 struct SampleWidget {
     label: &'static str,
@@ -177,12 +183,10 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     assert!(alpha.sig_contains_ident("Default"));
     assert!(alpha.has_int_literal(42));
     assert!(parsed.fn_body("missing_fn").is_none());
+}
 
-    suite.assert_contract_self_checks(&[
-        (
-            "01_sealed_auth_typestate.rs",
-            "pub fields on AuthToken",
-            r#"
+fn assert_negative_contract_bypasses(suite: &DrillSuite) {
+    let drill01_base = r#"
         pub mod auth_gate {
             use std::marker::PhantomData;
             mod sealed { pub trait Sealed {} }
@@ -190,9 +194,9 @@ fn alpha_demo<T: Default>(input: T) -> usize {
             pub struct Unverified(());
             pub struct Verified(());
             pub struct AuthToken<S: TokenState> {
-                pub subject: String,
-                pub jti: String,
-                pub _state: PhantomData<fn() -> S>,
+                subject: String,
+                jti: String,
+                _state: PhantomData<fn() -> S>,
             }
         }
         pub fn protected_billing_handler(_token: &auth_gate::AuthToken<auth_gate::Verified>) -> String {
@@ -204,8 +208,63 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         ) -> Result<String, &'static str> {
             todo!()
         }
-    "#,
-        ),
+    "#;
+    let drill02_base = r#"
+        pub struct AppState { in_flight: AtomicUsize }
+        impl AppState {
+            pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); }
+        }
+        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
+        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
+    "#;
+    let drill03_base = r#"
+        pub struct IdempotencyLease;
+        pub struct MiniIdemStore;
+        impl MiniIdemStore {
+            pub fn begin(&self) -> IdempotencyLease { todo!() }
+            pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
+            pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
+        }
+        pub fn process_payment(store: &mut MiniIdemStore) {
+            let _ = store.begin();
+            store.complete(todo!());
+            store.abort(todo!());
+        }
+    "#;
+
+    let mut mutated_cases =
+        ex_guard_kit::BypassMutator::new("01_sealed_auth_typestate.rs", drill01_base)
+            .pub_field("subject: String")
+            .pub_sealed_mod("mod sealed")
+            .build();
+    ex_guard_kit::BypassMutator::new("02_send_sync_app_state.rs", drill02_base)
+        .replace_with_decoy(
+            "string decoy AppState bypass",
+            "in_flight: AtomicUsize",
+            "in_flight: usize",
+            r#"const DECOY: &str = "struct AppState { in_flight: AtomicUsize }";"#,
+        )
+        .replace_with_decoy(
+            "decoy AtomicUsize AppState",
+            "in_flight: AtomicUsize",
+            "in_flight: usize",
+            "mod decoy { struct AppState { in_flight: AtomicUsize } }",
+        )
+        .extend_into(&mut mutated_cases);
+    ex_guard_kit::BypassMutator::new("03_oneshot_idempotency_lease.rs", drill03_base)
+        .replace(
+            "borrowed complete parameter",
+            "pub fn complete(&mut self, _lease: IdempotencyLease)",
+            "pub fn complete(&mut self, _lease: &IdempotencyLease)",
+        )
+        .replace(
+            "borrowed abort parameter",
+            "pub fn abort(&mut self, _lease: IdempotencyLease)",
+            "pub fn abort(&mut self, _lease: &IdempotencyLease)",
+        )
+        .extend_into(&mut mutated_cases);
+
+    suite.assert_contract_self_checks(&[
         (
             "02_send_sync_app_state.rs",
             "plain mutable usize bypass",
@@ -219,19 +278,6 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
         pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
     "#,
-        ),
-        (
-            "02_send_sync_app_state.rs",
-            "string decoy AppState bypass",
-            r##"
-        const DECOY: &str = "struct AppState { in_flight: AtomicUsize }";
-        pub struct AppState { in_flight: usize }
-        impl AppState {
-            pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); }
-        }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
-        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
-    "##,
         ),
         (
             "02_send_sync_app_state.rs",
@@ -253,55 +299,8 @@ fn alpha_demo<T: Default>(input: T) -> usize {
         ),
         (
             "02_send_sync_app_state.rs",
-            "decoy AtomicUsize AppState",
-            r#"
-        mod decoy { struct AppState { in_flight: AtomicUsize } }
-        pub struct AppState { in_flight: usize }
-        impl AppState { pub fn increment(&self) { let _ = self.in_flight.fetch_add(todo!()); } }
-        pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }
-        pub fn build_mounted_state() -> AppState { mount_shared_state(todo!()) }
-    "#,
-        ),
-        (
-            "02_send_sync_app_state.rs",
             "real let mut state bypass",
             "struct AppState { in_flight: AtomicUsize } fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() } fn main() { let mut state: AppState = mount_shared_state(todo!()); let _ = state.in_flight.fetch_add(todo!()); assert_eq!(0, 0); }",
-        ),
-        (
-            "03_oneshot_idempotency_lease.rs",
-            "borrowed complete parameter",
-            r#"
-            pub struct IdempotencyLease;
-            pub struct MiniIdemStore;
-            impl MiniIdemStore {
-                pub fn begin(&self) -> IdempotencyLease { todo!() }
-                pub fn complete(&mut self, _lease: &IdempotencyLease) { todo!() }
-                pub fn abort(&mut self, _lease: IdempotencyLease) { todo!() }
-            }
-            pub fn process_payment(store: &mut MiniIdemStore) {
-                let _ = store.begin();
-                store.complete(todo!());
-                store.abort(todo!());
-            }
-            "#,
-        ),
-        (
-            "03_oneshot_idempotency_lease.rs",
-            "borrowed abort parameter",
-            r#"
-            pub struct IdempotencyLease;
-            pub struct MiniIdemStore;
-            impl MiniIdemStore {
-                pub fn begin(&self) -> IdempotencyLease { todo!() }
-                pub fn complete(&mut self, _lease: IdempotencyLease) { todo!() }
-                pub fn abort(&mut self, _lease: &IdempotencyLease) { todo!() }
-            }
-            pub fn process_payment(store: &mut MiniIdemStore) {
-                let _ = store.begin();
-                store.complete(todo!());
-                store.abort(todo!());
-            }
-            "#,
         ),
         (
             "04_hrtb_from_row_lifetime.rs",
@@ -316,7 +315,10 @@ fn alpha_demo<T: Default>(input: T) -> usize {
     "#,
         ),
     ]);
+    suite.assert_contract_bypasses(&mutated_cases);
+}
 
+fn assert_positive_and_literal_variants() {
     // التحقق من قبول الترتيبات الاصطلاحية الصالحة لقيد `Send + Sync + 'static` في التدريب 02
     for valid_sig in [
         "pub fn mount_shared_state<S: Send + Sync + 'static>(_s: S) -> S { todo!() }",

@@ -250,9 +250,137 @@ fn test_foreign_mod_ffi_audit() {
     );
 }
 
+fn test_zeroize_rule_scalar_len_vs_secret_buf() {
+    // 1. Valid Drop / zeroize implementations resetting scalar length/index fields after volatile zeroize
+    for (label, src) in [
+        (
+            "stack-buf-primitives FixedBuf clear_zeroize + truncate_zeroize + Drop",
+            r#"
+                pub struct FixedBuf<const N: usize> {
+                    data: [u8; N],
+                    len: usize,
+                }
+                impl<const N: usize> FixedBuf<N> {
+                    pub fn clear_zeroize(&mut self) {
+                        volatile_zeroize(&mut self.data);
+                        self.len = 0;
+                    }
+                    pub fn truncate_zeroize(&mut self, len: usize) {
+                        if len < self.len {
+                            volatile_zeroize(&mut self.data[len..self.len]);
+                            self.len = len;
+                        }
+                    }
+                }
+                impl<const N: usize> Drop for FixedBuf<N> {
+                    fn drop(&mut self) {
+                        volatile_zeroize(&mut self.data);
+                        self.len = 0;
+                    }
+                }
+            "#,
+        ),
+        (
+            "cross-file impl without struct definition resetting self.len / self.cursor",
+            r#"
+                impl ExternalBuf {
+                    pub fn zeroize(&mut self) {
+                        volatile_zeroize(&mut self.bytes);
+                        self.len = 0;
+                        self.cursor = 0;
+                    }
+                }
+            "#,
+        ),
+        (
+            "same-file struct with custom scalar field name",
+            r#"
+                struct RingSecret {
+                    buf: [u8; 64],
+                    active_slots: usize,
+                }
+                impl Drop for RingSecret {
+                    fn drop(&mut self) {
+                        volatile_zeroize(&mut self.buf);
+                        self.active_slots = 0;
+                    }
+                }
+            "#,
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse valid zeroize case");
+        let findings = audit_stack_buf_zeroize(&parsed);
+        assert!(
+            findings.is_empty(),
+            "audit_stack_buf_zeroize must NOT flag scalar length/index reset ({label}): {findings:?}"
+        );
+    }
+
+    // 2. Non-volatile writes to actual secret byte buffers MUST still be strictly flagged
+    for (label, src) in [
+        (
+            "direct array overwrite on self.buf alongside self.len = 0",
+            r#"
+                struct KeyBuf { buf: [u8; 32], len: usize }
+                impl Drop for KeyBuf {
+                    fn drop(&mut self) {
+                        self.buf = [0u8; 32];
+                        self.len = 0;
+                    }
+                }
+            "#,
+        ),
+        (
+            "slice .fill(0) on self.bytes alongside self.len = 0",
+            r#"
+                struct KeyBuf { bytes: [u8; 32], len: usize }
+                impl KeyBuf {
+                    pub fn clear_zeroize(&mut self) {
+                        self.bytes.fill(0);
+                        self.len = 0;
+                    }
+                }
+            "#,
+        ),
+        (
+            "indexed write to self.data[i] = 0",
+            r#"
+                struct KeyBuf { data: [u8; 32], len: usize }
+                impl Drop for KeyBuf {
+                    fn drop(&mut self) {
+                        for i in 0..self.len {
+                            self.data[i] = 0;
+                        }
+                        self.len = 0;
+                    }
+                }
+            "#,
+        ),
+        (
+            "sneaky byte-buffer field named `len` overwritten with [0; 32]",
+            r#"
+                struct Sneaky { len: [u8; 32] }
+                impl Drop for Sneaky {
+                    fn drop(&mut self) {
+                        self.len = [0u8; 32];
+                    }
+                }
+            "#,
+        ),
+    ] {
+        let parsed = ParsedSource::parse(src).expect("parse bad zeroize case");
+        let findings = audit_stack_buf_zeroize(&parsed);
+        assert!(
+            findings.iter().any(|f| f.kind == "non_volatile_fill_zero"),
+            "audit_stack_buf_zeroize MUST flag non-volatile secret buffer write ({label}), got {findings:?}"
+        );
+    }
+}
+
 pub fn run() {
     test_recursive_raw_secret_detection();
     test_macro_indexed_zeroize_rule();
+    test_zeroize_rule_scalar_len_vs_secret_buf();
     test_ufcs_prod_panics_detected();
     test_complementary_policy_and_ttl_rules();
     test_mac_verifier_ct_rule();

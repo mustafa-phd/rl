@@ -320,16 +320,17 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         ),
     ]);
 
-    let drill04_contract = drill_contract("04_fnmut_bench_capture_move.rs");
-    for alloc_method in ["to_vec", "to_owned"] {
-        let bypass =
-            drill04_clone_bypass.replace("data.clone()", &format!("data.{alloc_method}()"));
-        assert!(
-            drill04_contract.verify(&bypass).is_err(),
-            "يجب رفض التحايل عبر `data.{alloc_method}()` في التدريب 04"
-        );
-    }
+    let drill04_alloc_bypasses =
+        ex_guard_kit::BypassMutator::new("04_fnmut_bench_capture_move.rs", drill04_clone_bypass)
+            .replace("data.to_vec() bypass", "data.clone()", "data.to_vec()")
+            .replace("data.to_owned() bypass", "data.clone()", "data.to_owned()")
+            .build();
+    suite.assert_contract_bypasses(&drill04_alloc_bypasses);
 
+    assert_positive_and_behavioral_checks();
+}
+
+fn assert_positive_and_behavioral_checks() {
     let drill05_helper_derive_fragment = concat!(
         "#[derive(Debug)]\n",
         "struct HelperMeta(u8);\n",

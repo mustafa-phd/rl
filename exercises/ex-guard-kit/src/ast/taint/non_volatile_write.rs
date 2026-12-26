@@ -32,6 +32,7 @@ struct NonVolatileWritePolicy<'a> {
     iter_consumed: bool,
     zero_only: bool,
     local_seeds: &'a [&'a str],
+    ignored_fields: &'a [&'a str],
     file_source: Option<&'a ParsedSource>,
     depth: usize,
 }
@@ -156,7 +157,20 @@ fn expr_is_zero_value(expr: &Expr) -> bool {
     }
 }
 
-fn expr_is_non_volatile_write_lhs(lhs: &Expr, buf_locals: &TaintScope) -> bool {
+fn expr_is_array_or_repeat(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(p) => expr_is_array_or_repeat(&p.expr),
+        Expr::Group(g) => expr_is_array_or_repeat(&g.expr),
+        Expr::Array(_) | Expr::Repeat(_) => true,
+        _ => false,
+    }
+}
+
+fn expr_is_non_volatile_write_lhs(
+    lhs: &Expr,
+    buf_locals: &TaintScope,
+    ignored_fields: &[&str],
+) -> bool {
     let mut cur = lhs;
     loop {
         match cur {
@@ -175,6 +189,11 @@ fn expr_is_non_volatile_write_lhs(lhs: &Expr, buf_locals: &TaintScope) -> bool {
                     == Some(TaintKind::SecretSlice);
             }
             Expr::Field(ef) => {
+                if let syn::Member::Named(ident) = &ef.member
+                    && ignored_fields.iter().any(|&f| ident == f)
+                {
+                    return false;
+                }
                 return expr_referenced_taint(&ef.base, buf_locals, &[], &[], &[])
                     == Some(TaintKind::SecretSlice);
             }
@@ -342,14 +361,19 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
         if self.zero_only && !expr_is_zero_value(&assign.right) {
             return false;
         }
-        expr_is_non_volatile_write_lhs(&assign.left, taint)
+        let ignored = if expr_is_array_or_repeat(&assign.right) {
+            &[]
+        } else {
+            self.ignored_fields
+        };
+        expr_is_non_volatile_write_lhs(&assign.left, taint, ignored)
     }
 
     fn on_binary_pre(&self, bin: &ExprBinary, taint: &TaintScope, _loop_depth: usize) -> bool {
         if self.zero_only {
             return matches!(bin.op, BinOp::BitAndAssign(_))
                 && expr_is_zero_value(&bin.right)
-                && expr_is_non_volatile_write_lhs(&bin.left, taint);
+                && expr_is_non_volatile_write_lhs(&bin.left, taint, self.ignored_fields);
         }
         matches!(
             bin.op,
@@ -363,7 +387,7 @@ impl ScopedExprPolicy for NonVolatileWritePolicy<'_> {
                 | BinOp::BitOrAssign(_)
                 | BinOp::ShlAssign(_)
                 | BinOp::ShrAssign(_)
-        ) && expr_is_non_volatile_write_lhs(&bin.left, taint)
+        ) && expr_is_non_volatile_write_lhs(&bin.left, taint, self.ignored_fields)
     }
 
     fn on_call(&mut self, env: &mut WalkEnv<'_>, ec: &ExprCall) -> bool {
@@ -456,6 +480,7 @@ fn run_non_volatile_write_check(
     block: &Block,
     param_seeds: &[&str],
     local_seeds: &[&str],
+    ignored_fields: &[&str],
     zero_only: bool,
 ) -> bool {
     let mut buf_locals: TaintScope = ScopeStack::new();
@@ -468,6 +493,7 @@ fn run_non_volatile_write_check(
         iter_consumed: false,
         zero_only,
         local_seeds,
+        ignored_fields,
         file_source,
         depth: 0,
     };
@@ -483,7 +509,7 @@ fn run_non_volatile_write_check(
 /// يتحقق من وجود كتابة غير متطايرة (تصفير عادي أو إسناد أو `write_bytes` أو حلقة مكرّر مستهلَكة)
 /// على أي من المتغيّرات البذرية في `seed_idents`.
 pub fn block_has_non_volatile_write_to_locals(block: &Block, seed_idents: &[&str]) -> bool {
-    run_non_volatile_write_check(None, block, seed_idents, seed_idents, false)
+    run_non_volatile_write_check(None, block, seed_idents, seed_idents, &[], false)
 }
 
 /// نسخة واعية بفهرس الماكروهات `MacroIndex` من [`block_has_non_volatile_write_to_locals`].
@@ -492,13 +518,31 @@ pub fn block_has_non_volatile_write_to_locals_in_source(
     block: &Block,
     seed_idents: &[&str],
 ) -> bool {
-    run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, false)
+    run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, &[], false)
+}
+
+/// نسخة من [`block_has_non_volatile_write_to_locals_in_source`] تتجاهل الإسناد المباشر إلى
+/// حقول قياسية محدّدة (مثل `self.len = 0`) دون تجاهل كتابات المصفوفات أو الشرائح.
+pub fn block_has_non_volatile_write_to_locals_in_source_ignoring_fields(
+    parsed: &ParsedSource,
+    block: &Block,
+    seed_idents: &[&str],
+    ignored_fields: &[&str],
+) -> bool {
+    run_non_volatile_write_check(
+        Some(parsed),
+        block,
+        seed_idents,
+        seed_idents,
+        ignored_fields,
+        false,
+    )
 }
 
 /// يتحقق من وجود كتابة تصفير غير متطايرة (`0` / `fill(0)` / `write_bytes(..., 0, ...)` / حلقة `*b = 0`)
 /// على أي من المتغيّرات البذرية في `seed_idents`.
 pub fn block_has_non_volatile_zero_write_to_locals(block: &Block, seed_idents: &[&str]) -> bool {
-    run_non_volatile_write_check(None, block, seed_idents, seed_idents, true)
+    run_non_volatile_write_check(None, block, seed_idents, seed_idents, &[], true)
 }
 
 /// نسخة واعية بفهرس الماكروهات `MacroIndex` من [`block_has_non_volatile_zero_write_to_locals`].
@@ -507,9 +551,27 @@ pub fn block_has_non_volatile_zero_write_to_locals_in_source(
     block: &Block,
     seed_idents: &[&str],
 ) -> bool {
-    run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, true)
+    run_non_volatile_write_check(Some(parsed), block, seed_idents, seed_idents, &[], true)
+}
+
+/// نسخة من [`block_has_non_volatile_zero_write_to_locals_in_source`] تتجاهل الإسناد المباشر إلى
+/// حقول قياسية محدّدة (مثل `self.len = 0`) دون تجاهل كتابات المصفوفات أو الشرائح.
+pub fn block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields(
+    parsed: &ParsedSource,
+    block: &Block,
+    seed_idents: &[&str],
+    ignored_fields: &[&str],
+) -> bool {
+    run_non_volatile_write_check(
+        Some(parsed),
+        block,
+        seed_idents,
+        seed_idents,
+        ignored_fields,
+        true,
+    )
 }
 
 pub(in crate::ast) fn block_has_non_volatile_write_to_buf(block: &Block, buf_param: &str) -> bool {
-    run_non_volatile_write_check(None, block, &[buf_param], &[], false)
+    run_non_volatile_write_check(None, block, &[buf_param], &[], &[], false)
 }

@@ -109,23 +109,16 @@ fn drill_contract(file_name: &str) -> DrillContract {
 }
 
 fn assert_drill_contract_self_checks(suite: &DrillSuite) {
-    let drill01_pub_fields_bypass = "pub mod auth { mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(pub ()); pub struct Session<S> { pub user: String, pub _state: S } }";
+    let drill01_base = "pub mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(_u: &str) -> Self { todo!() } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { todo!() } } } pub fn login_alice() -> auth::Session<auth::Authenticated> { let _ = auth::Session::new(\"alice\").authenticate(\"tok_valid\"); todo!() }";
+    let drill01_bypasses =
+        ex_guard_kit::BypassMutator::new("01_sealed_typestate_private_field.rs", drill01_base)
+            .pub_field("user: String")
+            .pub_crate_field("user: String")
+            .pub_sealed_mod("mod sealed")
+            .pub_sealed_unit_field("Authenticated")
+            .build();
+
     suite.assert_contract_self_checks(&[
-        (
-            "01_sealed_typestate_private_field.rs",
-            "public sealed unit field and public session fields",
-            drill01_pub_fields_bypass,
-        ),
-        (
-            "01_sealed_typestate_private_field.rs",
-            "pub(crate) session field",
-            "pub mod auth { use std::marker::PhantomData; mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { pub(crate) user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(_u: &str) -> Self { todo!() } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { todo!() } } } pub fn login_alice() -> auth::Session<auth::Authenticated> { let _ = auth::Session::new(\"alice\").authenticate(\"tok_valid\"); todo!() }",
-        ),
-        (
-            "01_sealed_typestate_private_field.rs",
-            "public sealed module",
-            "pub mod auth { use std::marker::PhantomData; pub mod sealed { pub trait Sealed {} } pub trait SessionState: sealed::Sealed {} pub struct Unauthenticated(()); pub struct Authenticated(()); pub struct Session<S: SessionState> { user: String, _state: PhantomData<fn() -> S> } impl Session<Unauthenticated> { pub fn new(_u: &str) -> Self { todo!() } pub fn authenticate(self, _t: &str) -> Result<Session<Authenticated>, &'static str> { todo!() } } } pub fn login_alice() -> auth::Session<auth::Authenticated> { let _ = auth::Session::new(\"alice\").authenticate(\"tok_valid\"); todo!() }",
-        ),
         (
             "01_sealed_typestate_private_field.rs",
             "session not encapsulated in module",
@@ -167,6 +160,7 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
             "pub trait SliceValidator<'a> { fn validate(&self, _: &'a [u8]) -> Result<usize, &'static str>; } pub struct AsciiPrefixValidator; pub fn inspect_local_frame<'a, V: SliceValidator<'a>>(raw: &'a [u8], v: &V) -> Result<usize, &'static str> { let _ = v.validate(raw); todo!() }",
         ),
     ]);
+    suite.assert_contract_bypasses(&drill01_bypasses);
 
     let phantom_send_fragment = "pub struct LocalOnly(pub Rc<u8>); pub struct Ticket<State> { id: u64, _marker: PhantomData<fn() -> State> }";
     assert!(
@@ -184,6 +178,10 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         "self-check: qualified where Self: core::marker::Sized must be accepted"
     );
 
+    assert_behavioral_bypass_stubs();
+}
+
+fn assert_behavioral_bypass_stubs() {
     // فحوص تجاوز سلوكي: تطبيقات مزيفة ثابتة الإرجاع تمرّر حارس AST لكن يجب أن يرفضها المشغّل الخارجي
     let bypass_tmp = ex_guard_kit::drills::TempDirGuard::new("ex_02_behavioral_bypass");
     let bypass_drills = bypass_tmp.path().join("drills");

@@ -7,6 +7,11 @@
 
 mod builders;
 pub use builders::assert_guard_rejects_bypasses;
+mod bypasses;
+pub use bypasses::{
+    BypassCase, BypassMutator, mutate_inject_unsafe_helper, mutate_prepend_decoy,
+    mutate_pub_crate_field, mutate_pub_field, mutate_pub_sealed_mod,
+};
 mod eval;
 mod security_rules;
 

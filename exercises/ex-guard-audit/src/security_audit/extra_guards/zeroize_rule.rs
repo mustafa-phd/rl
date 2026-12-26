@@ -2,9 +2,104 @@
 
 use super::*;
 use ex_guard_kit::ast::{
-    ItemWalkOptions, block_has_non_volatile_write_to_locals_in_source,
-    block_has_non_volatile_zero_write_to_locals_in_source, walk_expanded_items,
+    ItemWalkOptions, block_has_non_volatile_write_to_locals_in_source_ignoring_fields,
+    block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields, walk_expanded_items,
 };
+
+/// أسماء الحقول القياسية الشائعة لطول/مؤشّر المخزن التي لا تحمل بايتات سرّية بحد ذاتها
+/// (مثل `self.len = 0` في `stack-buf-primitives` بعد `volatile_zeroize(&mut self.data)`).
+const SCALAR_METADATA_FIELD_NAMES: &[&str] = &[
+    "len",
+    "length",
+    "pos",
+    "idx",
+    "index",
+    "cursor",
+    "offset",
+    "count",
+    "head",
+    "tail",
+    "used",
+    "written",
+    "cap",
+    "capacity",
+    "read_pos",
+    "write_pos",
+];
+
+fn type_is_scalar_metadata(ty: &Type) -> bool {
+    match ty {
+        Type::Group(g) => type_is_scalar_metadata(&g.elem),
+        Type::Paren(p) => type_is_scalar_metadata(&p.elem),
+        Type::Path(tp) => tp.path.segments.last().is_some_and(|s| {
+            matches!(
+                s.ident.to_string().as_str(),
+                "usize"
+                    | "isize"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "u128"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "i128"
+                    | "bool"
+                    | "char"
+                    | "AtomicUsize"
+                    | "AtomicU64"
+                    | "AtomicU32"
+                    | "AtomicBool"
+            )
+        }),
+        _ => false,
+    }
+}
+
+fn impl_self_type_ident(self_ty: &Type) -> Option<String> {
+    match self_ty {
+        Type::Group(g) => impl_self_type_ident(&g.elem),
+        Type::Paren(p) => impl_self_type_ident(&p.elem),
+        Type::Path(tp) => tp.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn collect_ignored_scalar_fields(parsed: &ParsedSource, self_ty_name: Option<&str>) -> Vec<String> {
+    let mut byte_buf_fields = Vec::new();
+    let mut ignored: Vec<String> = Vec::new();
+
+    if let Some(struct_name) = self_ty_name {
+        walk_expanded_items(parsed, ItemWalkOptions::default(), &mut |item, _ctx| {
+            if let Item::Struct(st) = item
+                && st.ident == struct_name
+                && let syn::Fields::Named(named) = &st.fields
+            {
+                for field in &named.named {
+                    if let Some(ident) = &field.ident {
+                        let fname = ident.to_string();
+                        if type_is_byte_buf(&field.ty) {
+                            byte_buf_fields.push(fname);
+                        } else if type_is_scalar_metadata(&field.ty)
+                            && !ignored.iter().any(|x| x == &fname)
+                        {
+                            ignored.push(fname);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    for &name in SCALAR_METADATA_FIELD_NAMES {
+        if !byte_buf_fields.iter().any(|b| b == name) && !ignored.iter().any(|x| x == name) {
+            ignored.push(name.to_owned());
+        }
+    }
+    ignored
+}
 
 fn is_zeroize_fn_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -105,6 +200,7 @@ fn check_fn_stack_buf_zeroize(
     sig: &syn::Signature,
     block: &Block,
     in_drop_impl: bool,
+    self_ty_name: Option<&str>,
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let fn_name = sig.ident.to_string();
@@ -114,10 +210,22 @@ fn check_fn_stack_buf_zeroize(
         return;
     }
     let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
+    let ignored_owned = collect_ignored_scalar_fields(parsed, self_ty_name);
+    let ignored_refs: Vec<&str> = ignored_owned.iter().map(String::as_str).collect();
     let flagged = if is_drop_or_zeroize {
-        block_has_non_volatile_write_to_locals_in_source(parsed, block, &seed_refs)
+        block_has_non_volatile_write_to_locals_in_source_ignoring_fields(
+            parsed,
+            block,
+            &seed_refs,
+            &ignored_refs,
+        )
     } else {
-        block_has_non_volatile_zero_write_to_locals_in_source(parsed, block, &seed_refs)
+        block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields(
+            parsed,
+            block,
+            &seed_refs,
+            &ignored_refs,
+        )
     };
     if flagged {
         findings.push(SecurityAuditFinding {
@@ -139,12 +247,20 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
         ItemWalkOptions::default(),
         &mut |item, _ctx| match item {
             Item::Fn(func) if !is_skipped_prod_attrs(&func.attrs) => {
-                check_fn_stack_buf_zeroize(parsed, &func.sig, &func.block, false, &mut findings);
+                check_fn_stack_buf_zeroize(
+                    parsed,
+                    &func.sig,
+                    &func.block,
+                    false,
+                    None,
+                    &mut findings,
+                );
             }
             Item::Impl(imp) if !is_skipped_prod_attrs(&imp.attrs) => {
                 let is_drop_impl = imp.trait_.as_ref().is_some_and(|(_, path, _)| {
                     path.segments.last().is_some_and(|s| s.ident == "Drop")
                 });
+                let self_ty_name = impl_self_type_ident(&imp.self_ty);
                 for ii in &imp.items {
                     if let ImplItem::Fn(m) = ii
                         && !is_skipped_prod_attrs(&m.attrs)
@@ -155,6 +271,7 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                             &m.sig,
                             &m.block,
                             in_drop,
+                            self_ty_name.as_deref(),
                             &mut findings,
                         );
                     }
@@ -166,7 +283,14 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
                         && !is_skipped_prod_attrs(&m.attrs)
                         && let Some(block) = &m.default
                     {
-                        check_fn_stack_buf_zeroize(parsed, &m.sig, block, false, &mut findings);
+                        check_fn_stack_buf_zeroize(
+                            parsed,
+                            &m.sig,
+                            block,
+                            false,
+                            None,
+                            &mut findings,
+                        );
                     }
                 }
             }
