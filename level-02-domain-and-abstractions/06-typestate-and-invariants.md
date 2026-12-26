@@ -192,6 +192,10 @@ println!("plan={}", accept_short(long_lived, &local));
 // plan=edge-api@staging
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يجعل الحقل `PhantomData<fn() -> Tag>` الهيكل `CovariantPlan<Tag>` متغيرًا طرديًا في `Tag` دون أن يدّعي ملكية قيمة منه.
+2. يسمح المترجم بتمرير `long_lived` (`&'static str`) مكان `&'a str` مع `&local` قصير العمر فتُطبع `plan=edge-api@staging`.
+
 ### ب) ضمان التخطيط الثنائي عبر `#[repr(transparent)]`
 
 إضافة **`#[repr(transparent)]`** على هيكل يحوي حقلًا واحدًا غير صفري الحجم مع `PhantomData` تضمن تطابق الحجم والمحاذاة والـ ABI بالكامل مع الحقل الداخلي:
@@ -210,6 +214,10 @@ assert_eq!(align_of::<TaggedPort<Tls>>(), align_of::<u16>());
 println!("tls_port={} ({}B)", p.raw, size_of::<TaggedPort<Tls>>());
 // tls_port=443 (2B)
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تضمن السمة `#[repr(transparent)]` أن `TaggedPort<Tls>` يطابق `u16` تمامًا في الحجم (`2B`) والمحاذاة والـ ABI لأن `PhantomData` صفري الحجم.
+2. نجمع بذلك أمان الوسم النوعي `Tls` وقت الترجمة مع كلفة ذاكرة صفرية عند التمرير عبر حدود الواجهة الثنائية.
 
 ### ج) فخ `#[derive(Debug)]` الزائف على هياكل `Typestate`
 
@@ -230,8 +238,13 @@ mod pipe {
         }
     }
 }
-println!("{:?}", pipe::Pipeline::new("edge-api")); // Pipeline { svc: "edge-api", .. }
+println!("{:?}", pipe::Pipeline::new("edge-api"));
+// Pipeline { svc: "edge-api", .. }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. لا تطبّق العلامة `Live(())` سمة `Debug` عمدًا؛ ومع ذلك ينجح تنسيق `{:?}` لأن `impl<S: State> fmt::Debug for Pipeline<S>` اليدوي لا يفرض قيد `S: Debug`.
+2. يطبع `debug_struct("Pipeline").field("svc", &self.0).finish_non_exhaustive()` اسم الخدمة ويُخفي الحقول الداخلية بالعلامة `..`.
 
 ---
 

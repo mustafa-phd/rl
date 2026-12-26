@@ -180,7 +180,7 @@ println!("spectre window guard verified");
 **شرح خطوةً بخطوة:**
 1. تقتطع `buf.get(base..)?` النافذة وتُخرج `None` فورًا إن كانت فارغة أو تجاوز `offset` الطول.
 2. يخفي `black_box` القيمتَين عن LLVM حتى لا يختزل القناع إلى `!0` بعد `if`.
-3. يحفظ `off | diff` بتّ الإشارة `1` عند القيم الضخمة مثل `usize::MAX` و`sign_bit`، فتقيّد `off & mask` القراءة التخمينية إلى `window[0]`.
+3. يحفظ التعبير `(off | diff) as isize >> (usize::BITS - 1)` بتّ الإشارة ويوسّعه حسابيًا إلى `-1` عند أي تجاوز أو قيمة ضخمة مثل `usize::MAX` وإلى `0` ضمن الحدود؛ ثم يعكسه عامل النفي `!` إلى `mask == 0` (خارج الحدود) أو `usize::MAX` (ضمن الحدود)، فتقيّد `off & mask` أي قراءة تخمينية إلى `window[0]`.
 
 > **تنبيه إنتاجي ومختبر عملي:** القناع اليدوي المبني على `bool` في `ct_lookup` تعليمي فقط لأن LLVM قد يُعيد تحويله لفرع شرطي؛ في الإنتاج اعتمد `subtle` كما في [`examples/level-11-security/src/hardening.rs`](../examples/level-11-security/src/hardening.rs)، وطبّق `array_index_mask_nospec` و`spectre_safe_get` و`SecretBuf<'a>` في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
@@ -283,7 +283,7 @@ println!("ct_swap verified");
 
 | الآلية | القناة | العلم الدقيق (`RUSTFLAGS`) | الهجوم الذي توقفه | الكلفة التقريبية |
 | --- | --- | --- | --- | --- |
-| **`PIE` + `ASLR`** | **Stable** | `-C relocation-model=pic` | عناوين `.text`/ROP الثابتة | ~1–3% |
+| **`PIE` + `ASLR`** | **Stable** | `-C relocation-model=pic` | عناوين `.text`/هجمات `ROP` (*Return-Oriented Programming*) الثابتة | ~1–3% |
 | **`NX` / `DEP`** | **Stable** | `-C link-arg=-Wl,-z,noexecstack` | تنفيذ Shellcode على المكدس/الكومة | **0%** |
 | **`Full RELRO`** | **Stable** | `-C link-arg=-Wl,-z,relro,-z,now` | اختطاف `GOT`/`PLT` (`GOT Overwrite`) | طفيفة عند الإقلاع |
 | **Stack-Clash Probing** | **Stable** | مدمج تلقائيًا في LLVM (`4 KiB` probes) | القفز فوق صفحة حراسة المكدس | **~0%** |

@@ -318,6 +318,10 @@ impl KeyedTxVerifier {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يغلف `KeyedTxVerifier` البنية `DomainHmacVerifier` مع `#[derive(ZeroizeOnDrop)]` لمسح بايتات المفتاح عند الإسقاط وربط المصادقة بنطاق `TX_MAC_DOMAIN` (`b"tx-v1"`).
+2. تحسب `compute_tag` وسم `HMAC-SHA256` على البايتات المرتّبة `Big-Endian` للمعرّف والمبلغ وتُعيد `CtDigest32` للمقارنة ثابتة الزمن.
+
 ### 3. التزامات `TLA+` وخصائص السلامة والحيوية (`Safety` vs `Liveness`) والتطابق التكريري (`Refinement`)
 
 عند التحقق من الأنظمة الموزّعة والبروتوكولات (بأدوات مثل **TLA+** قبل أو بموازاة **Verus**):
@@ -375,6 +379,10 @@ assert_eq!(auth.channel_binding(), (42, 9001));
 println!("verifier-gated sealed typestate verified (0B overhead)");
 // verifier-gated sealed typestate verified (0B overhead)
 ```
+
+**شرح خطوةً بخطوة:**
+1. تُغلق `mod sealed` وعلامات `Disconnected(())`/`Handshaking(())`/`Authenticated(())` أي تزوير خارجي، بينما يؤكد `size_of == 16` أن `PhantomData<fn() -> P>` صفري الحجم.
+2. تستهلك `authenticate` الجلسة وتفحص `mac` مقابل `expected`؛ وعند فشل الوسم تُعيد `Err(self)` لإتاحة المحاولة مجددًا دون فقدان الجلسة، ولا تفتح `channel_binding()` إلا على `Session<Authenticated>`.
 
 ### 5. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
 

@@ -166,9 +166,9 @@ fn deploy_release(name: &str, secret: &str) {
 
 ## مثال عملي: بوابة تحقق `SLSA` بـ `Typestate` المختومة
 
-**المشكلة:** نريد بوابة نشر تستهلك `ReleaseBundle<DraftBundle>` وتعيد `ReleaseBundle<SignedBundle>` فقط عند تطابق `BuildPolicy` المثبّتة على الخادم.
+**المشكلة:** نريد بوابة نشر داخل وحدة خاصة (`mod gate`) تستهلك `gate::Draft` وتعيد `gate::Signed` فقط عند تطابق الجهة المصدِّرة (`iss`) مع الجهة المتوقَّعة المثبّتة على الخادم (`exp`).
 
-**التشبيه:** تشبه **ختم عبور أحادي الاتجاه**: بمجرد دخول الحزمة إلى `attest` تُستهلك المسودة وتخرج حزمة موثّقة فقط إذا طابقت سجل الخادم؛ وتجد النسخة المختومة الكاملة بـ `mod sealed` في الملحق.
+**التشبيه:** تشبه **ختم عبور أحادي الاتجاه**: بمجرد دخول مسودة الحزمة `gate::Draft` إلى `attest` تُستهلك بالقيمة (`self`) وتخرج حزمة موثّقة `gate::Signed` فقط إذا تحقق `iss == exp`؛ وتجد النسخة المختومة الكاملة بـ `mod sealed` في الملحق.
 
 ```rust
 mod gate {
@@ -189,15 +189,15 @@ println!("SLSA attested bundle={}", signed.name());
 ```
 
 **شرح خطوةً بخطوة:**
-1. تستهلك `attest` الحزمة المسودة بالقيمة (`b`) فلا يمكن إعادة استخدامها بعد الترقية.
-2. تقارن اسم الحزمة وبصمتها والجهة المصدِّرة أمام `pol` المثبَّتة على الخادم لا أمام ملف الإثبات القادم من الشبكة.
-3. عند المطابقة فقط تُعيد `ReleaseBundle<SignedBundle>` القابل للتمرير إلى دالة النشر (ولعزل الحقول بالكامل عبر `mod sealed` راجع الملحق).
+1. تُنشئ `gate::Draft::new("edge-gw")` مسودةً بحقل خاص داخل `mod gate`، وتستهلك `attest(self, iss, exp)` المسودة بالقيمة (`self`) فلا يمكن إعادة استخدام `raw` بعد الترقية.
+2. يقارن التعبير `(iss == exp)` الجهة المصدِّرة القادمة مع الجهة المتوقَّعة المثبَّتة على الخادم؛ وعند عدم التطابق يعيد `Err("SLSA mismatch")`.
+3. عند التطابق فقط يعيد `Ok(Signed(self.0))` فتنفتح دالة `signed.name()` للطباعة (ولعزل الحالات بسمة مختومة `mod sealed` راجع الملحق).
 
 > **حزمة عملية ومختبر بداية:** راجع التحقق التشفيري الكامل بتوقيع Ed25519 (DSSE/PAE) و`TrustedRootPolicy` ومحلّل `traceparent` في [`examples/level-11-security/src/policy/provenance/`](../examples/level-11-security/src/policy/provenance/mod.rs) و[`telemetry.rs`](../examples/level-11-security/src/telemetry.rs)، وطبّق `Artifact::verify` و`parse_traceparent` أولًا في [`exercises/ex-11-hardening`](../exercises/ex-11-hardening/src/lib.rs).
 
 ### خطأ قريب (Near-Miss)
 
-انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة عند محاولة نشر حزمة ما زالت في حالة `PendingCheck`:
+انظر كيف يمنع المترجم نفسه تجاوز بوابة `SLSA` وقت الترجمة عند محاولة نشر حزمة ما زالت في حالة `gate::Pending`:
 
 ```rust
 mod gate {
@@ -375,6 +375,10 @@ let raw = release_gate::ReleaseBundle::new("edge-gw", "e3b0c442");
 let signed = raw.attest(&pol, "gha-slsa3").unwrap();
 assert_eq!(signed.name(), "edge-gw");
 ```
+
+**شرح خطوةً بخطوة:**
+1. تحصر `mod sealed` تنفيذ `BundleState` داخل `release_gate`، بينما تمنع علامتا `DraftBundle(())` و `SignedBundle(())` وحقول `ReleaseBundle` الخاصة اصطناع حالة موثّقة من الخارج.
+2. تستهلك `attest(self, pol, issuer)` المسودة وتتحقّق من تطابق `name` و `digest` و `issuer` مع سياسة الخادم `BuildPolicy` قبل إرجاع `ReleaseBundle<SignedBundle>`.
 
 ---
 

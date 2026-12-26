@@ -26,7 +26,7 @@
 
 | # | الدرس | الخلاصة الهندسية ومسار التعلّم |
 | --- | --- | --- |
-| 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | يبدأ بدالة `extern "C"` ومؤشر `&dyn` سمين ← اتفاقيات `System V AMD64`/`AAPCS64` و`Vtable` و`Niche` ← ملحق التحصين (`v0` mangling و`strip`/`cargo asm`/`objdump`). |
+| 11.1 | [الهندسة العكسية ولغة التجميع (`x86_64` / `ARM64`)](./01-reverse-engineering-and-assembly.md) | يبدأ بدالة `extern "C"` ومؤشر `&dyn` عريض ← اتفاقيات `System V AMD64`/`AAPCS64` و`Vtable` و`Niche` ← ملحق التحصين (`v0` mangling و`strip`/`cargo asm`/`objdump`). |
 | 11.2 | [دفاعات استغلال الذاكرة والقنوات الجانبية (`ASLR`, `PIE`, `CFI`, `Spectre`)](./02-memory-mitigations-and-side-channels.md) | يبدأ بقناع فهرس بلا تفرّع ضد `Spectre v1` ← رياضيات بتّ الإشارة والبحث ثابت الزمن (`subtle`) وتصفير الأسرار ضد `DSE` ← ملحق التحصين (`PIE`/`NX`/`RELRO`/`CFI`/`KCFI`/`CET`/`PAC+BTI` و`readelf`/`checksec`). |
 | 11.3 | [النقل الآمن (`TLS 1.3`, `QUIC`, `Noise`) وإدارة المفاتيح العتادية (`HSM`/`TPM`/`PKCS#11`)](./03-secure-transport-and-hardware-keys.md) | يبدأ بمقبض مفتاح عتادي معتم بلا تصدير للذاكرة ← حدّ السيليكون و`Box<dyn Signer>` و`rustls`/`quinn`/`snow` (`Noise_XX`/`IK`/`NK`) ← ملحق التحصين (`TPM 2.0` و`Envelope Encryption` و`Session Pool` و`Signing Oracle`). |
 | 11.4 | [داخليات Linux المتقدمة (`io_uring`, `Namespaces`, `Cgroups v2`)](./04-advanced-linux-internals-io-uring-and-isolation.md) | يبدأ بنقل ملكية مخزن `io_uring` ← حلقات `SQ`/`CQ` و`tokio-uring` ومساحات الأسماء الثمانية و`pivot_root` و`Cgroups v2` ← ملحق التحصين (`Fixed Buffers`/`SQPOLL` و`unshare` وزائر `BoundedSyscallSet` و`deny_unknown_fields`). |

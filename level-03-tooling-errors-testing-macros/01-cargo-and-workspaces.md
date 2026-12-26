@@ -54,7 +54,8 @@ serde = { version = "1.0", features = ["derive"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "symbols"     # وللتشخيص في الإنتاج: debug = "line-tables-only" مع split-debuginfo = "packed"
+strip = "symbols"     # وللتشخيص: debug = "line-tables-only" مع split-debuginfo = "packed"
+                      # (split-debuginfo يفصل بيانات التصحيح في ملف مستقل عن الثنائي)
 ```
 
 وفي ملف الحزمة العضو نرث الإصدار والتبعية من الجذر ونربط الميزة الاختيارية بالبادئة **`dep:`** لمنع إنشاء ميزة ضمنية إضافية:
@@ -131,7 +132,7 @@ unwrap_used = "deny"
 | **`Cargo.lock`** | تثبيت شجرة التبعيات لإعادة بناء حتمية | احفظه في Git وشغّل `cargo test --locked` في CI |
 | **Feature Flags** | تفعيل قدرات اختيارية (`#[cfg(feature = "...")]`) | يجب أن تكون **إضافية (`Additive`)** فقط |
 | **Feature Unification** | دمج Cargo لكل الميزات المفعّلة لنفس التبعية | افحصها عبر **`cargo tree -e features`** |
-| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل الأداء وحجم الثنائي | `strip = "symbols"` يصغّر الثنائي، و `split-debuginfo = "packed"` يفصل الرموز للتشخيص |
+| **Profiles (`dev`/`release`)** | موازنة سرعة الترجمة مقابل الأداء وحجم الثنائي | `strip = "symbols"` يصغّر الثنائي، و `split-debuginfo = "packed"` يفصل بيانات التصحيح (`DWARF`) في ملف مستقل للتشخيص |
 | **`rust-toolchain.toml`** | تثبيت إصدار `rustc` و `clippy` و `rustfmt` | يمنع انحراف سلوك المترجم بين الأجهزة و CI |
 
 ---
@@ -161,6 +162,10 @@ let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 let body = format!("pub const BUILD_TAG: &str = {tag:?};\n");
 fs::write(out_dir.join("build_info.rs"), body).unwrap();
 ```
+
+**ما يحدث خطوة خطوة:**
+1. تُبلّغ توجيهات `cargo::rerun-if-changed` و `cargo::rerun-if-env-changed` أداة Cargo بألا تعيد تشغيل `build.rs` إلا عند تعديل الملف أو المتغيّر `BUILD_PROFILE_TAG`، بينما يسجّل `cargo::rustc-check-cfg` العلم الشرطي `cfg(strict_audit)` لمنع تحذيرات `unexpected_cfgs`.
+2. إذا كان `BUILD_PROFILE_TAG` فارغًا يطبع `cargo::error=...` ويخرج برمز فشل، وإلا يولّد الملف `build_info.rs` داخل `OUT_DIR` فقط دون لمس شجرة المصدر.
 
 ---
 

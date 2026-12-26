@@ -185,6 +185,7 @@ fn parse_port(raw: &str) -> Result<u16, std::num::ParseIntError> { raw.trim().pa
 fn run_app(raw: &str) -> anyhow::Result<()> {
     let port = parse_port(raw).with_context(|| format!("فشل قراءة المنفذ '{raw}'"))?;
     println!("تشغيل الخادم على {port}");
+    // تشغيل الخادم على 8080
     Ok(())
 }
 ```

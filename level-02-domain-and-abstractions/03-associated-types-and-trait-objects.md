@@ -2,7 +2,7 @@
 
 عند تصميم سمة (`trait`)، يظهر سؤالان متكرران: متى نربط السمة بنوع إخراج وحيد مثل **`type Item;`** بدل معامل عام `<T>`؟ وكيف نخزّن أنواعًا مختلفة تحقق نفس السمة داخل قائمة واحدة وقت التشغيل باستخدام **`&dyn Trait`** و **`&mut dyn Trait`**؟
 
-**خريطة الدرس:** نبدأ بحسم القرار بين `type Item` و `Trait<T>` وتطبيق `type Error` عبر **`TryFrom`**، ثم الصيغة المؤهلة `<T as Trait>::Item`، ثم كائنات السمات (`&dyn Trait` و `&mut dyn Trait`) في **مثال عملي** موحّد مع خطأ قريب (`E0038`)، ونختم بقسم متقدم اختياري يفكّك المؤشر السمين وجدول الدوال وقواعد `Dyn-Compatibility` وترقية كائنات السمات (`Trait Upcasting`).
+**خريطة الدرس:** نبدأ بحسم القرار بين `type Item` و `Trait<T>` وتطبيق `type Error` عبر **`TryFrom`**، ثم الصيغة المؤهلة `<T as Trait>::Item`، ثم كائنات السمات (`&dyn Trait` و `&mut dyn Trait`) في **مثال عملي** موحّد مع خطأ قريب (`E0038`)، ونختم بقسم متقدم اختياري يفكّك المؤشر العريض وجدول الدوال وقواعد `Dyn-Compatibility` وترقية كائنات السمات (`Trait Upcasting`).
 
 ## 1. الأنواع المرتبطة (`type Item`) مقابل معاملات السمات العامة (`Trait<T>`)
 
@@ -172,13 +172,13 @@ fn build(f: &dyn Factory) { let _ = f; } // E0038: `Factory` is not dyn compatib
 
 ---
 
-## قسم متقدم يمكن تخطيه: المؤشر السمين، قواعد `Dyn-Compatibility`، و `Trait Upcasting`
+## قسم متقدم يمكن تخطيه: المؤشر العريض، قواعد `Dyn-Compatibility`، و `Trait Upcasting`
 
 > يمكنك تخطي هذا القسم في القراءة الأولى والعودة إليه عند تصميم أنظمة إضافات (`Plugins`) أو تحسين الأداء.
 
-### أ) تشريح المؤشر السمين (`Fat Pointer`) وجدول الـ `Vtable`
+### أ) تشريح المؤشر العريض (`Fat Pointer`) وجدول الـ `Vtable`
 
-كل مرجع لكائن سمة هو **مؤشر سمين (`16` بايت على 64-بت)** يحمل عنوانين: عنوان بيانات الكائن (`data_ptr`) وعنوان جدول دوال ثابت (`vtable_ptr`) يحفظ دالة `drop_in_place` والحجم والمحاذاة ومؤشرات دوال السمة:
+كل مرجع لكائن سمة هو **مؤشر عريض (`16` بايت على 64-بت)** يحمل عنوانين: عنوان بيانات الكائن (`data_ptr`) وعنوان جدول دوال ثابت (`vtable_ptr`) يحفظ دالة `drop_in_place` والحجم والمحاذاة ومؤشرات دوال السمة:
 
 ```text
   &dyn Hasher (16 بايت على المكدس)
@@ -211,6 +211,10 @@ println!("dyn={} | static={}", dyn_ref.name(), p.tag_with(2026));
 // dyn=auth | static=auth:2026
 ```
 
+**ما يحدث خطوة خطوة:**
+1. يستثني القيد `where Self: Sized` الدالة العامة `tag_with` من جدول `vtable` فتبقى السمة `Plugin` متوافقةً مع `&dyn Plugin`.
+2. نُستدعي `dyn_ref.name()` ديناميكيًا عبر كائن السمة بينما نستدعي `p.tag_with(2026)` ساكنًا على النوع الملموس `AuthPlugin`.
+
 ### ج) ترقية كائنات السمات (`Trait Upcasting` — مستقرة منذ Rust `1.86.0`)
 
 إذا كانت `trait DetailedMetric: BaseMetric` وكلتاهما متوافقة مع `dyn`، يمكنك تحويل `&dyn DetailedMetric` مباشرةً إلى **`&dyn BaseMetric`** دون حيل `as_super(&self)` اليدوية:
@@ -229,6 +233,10 @@ let base: &dyn BaseMetric = detailed; // Trait Upcasting (Rust 1.86+)
 println!("metric={} val={}", base.name(), detailed.value());
 // metric=cpu val=85
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يرث `DetailedMetric` من `BaseMetric`، فينشئ المترجم في جدول `vtable` الخاص بـ `DetailedMetric` مؤشرًا للترقية إلى `BaseMetric`.
+2. يسمح السطر `let base: &dyn BaseMetric = detailed;` بالترقية المباشرة دون أي دالة مساعدة يدوية فيطبع `metric=cpu val=85`.
 
 ---
 
@@ -258,7 +266,7 @@ println!("&XorHash={} | &dyn Hasher={}", size_of::<&XorHash>(), size_of::<&dyn H
 <details>
 <summary>تحقق من توقعك</summary>
 
-سيطبع **`&XorHash=8 | &dyn Hasher=16`**؛ المرجع العادي مؤشر واحد (8 بايت)، بينما `&dyn Trait` مؤشر سمين (`data_ptr` + `vtable_ptr`). وبفضل تحسين الفجوات على المؤشر غير الفارغ، يظل حجم `Option<&dyn Hasher>` مساويًا لـ **16 بايت** أيضًا.
+سيطبع **`&XorHash=8 | &dyn Hasher=16`**؛ المرجع العادي مؤشر واحد (8 بايت)، بينما `&dyn Trait` مؤشر عريض (`data_ptr` + `vtable_ptr`). وبفضل تحسين الفجوات على المؤشر غير الفارغ، يظل حجم `Option<&dyn Hasher>` مساويًا لـ **16 بايت** أيضًا.
 </details>
 
 ## تحدي
@@ -290,7 +298,7 @@ assert!(any_allows(&[&p, &e], "/ok") && p.labeled(1) == "rule#1");
 ---
 
 - اختر `type Item;` / `type Error;` عندما يكون للنوع ناتج واحد منطقيًا لتبسيط التوقيعات (مثل `TryFrom::Error`، مع `<T as Trait>::Item` لفضّ الغموض)، واختر `Trait<T>` عند تعدد الأهداف.
-- `&dyn Trait` و `&mut dyn Trait` مؤشرات سمينة (`16B` على 64-بت) تتطلب توافق السمة مع `dyn`؛ ويمكن استثناء دالة مفردة بـ `where Self: Sized`.
+- `&dyn Trait` و `&mut dyn Trait` مؤشرات عريضة (`16B` على 64-بت) تتطلب توافق السمة مع `dyn`؛ ويمكن استثناء دالة مفردة بـ `where Self: Sized`.
 - في [الدرس 2.4](04-smart-pointers-and-interior-mutability.md) ننتقل إلى المؤشرات الذكية المالكة (`Box<dyn Trait>`)؛ وراجع تطبيق `TaskRepository` في [`examples/level-02-auth-fsm/`](../examples/level-02-auth-fsm/) ومختبر [`exercises/ex-02-typestate/`](../exercises/ex-02-typestate/).
 
 **المصادر:** [The Rust Programming Language (Ch. 10, 18, 20)](https://doc.rust-lang.org/book/)، [The Rust Reference — Trait Objects & Dyn Compatibility](https://doc.rust-lang.org/reference/items/traits.html#dyn-compatibility)، [Effective Rust](https://effective-rust.com/)، [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) | **السابق:** [2.2 التعميم، قيود السمات، والعموميات الثابتة](02-generics-and-trait-bounds.md) | **التالي:** [2.4 المؤشرات الذكية والتعديل الداخلي](04-smart-pointers-and-interior-mutability.md) | **الدليل:** [دليل المستوى](./README.md)
