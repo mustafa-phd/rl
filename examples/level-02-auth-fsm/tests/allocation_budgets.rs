@@ -6,7 +6,7 @@ use level_02_auth_fsm::{
     AuditEvent, AuditLog, AuditSink, AuthError, AuthStore, Role, Session, Task, TaskId, TaskIndex,
     TaskStatus, UserId,
 };
-use rl_alloc_counter::{AllocDelta, CountingAllocator};
+use rl_alloc_counter::CountingAllocator;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
@@ -50,15 +50,13 @@ fn audit_log_record_performs_zero_heap_allocations_when_pre_reserved()
     let audit = AuditLog::with_capacity(all_events.len());
     let sink: &dyn AuditSink = &audit;
 
-    let (_, delta) = ALLOC.measure_allocs(|| {
-        for event in all_events {
-            sink.record(event);
-        }
-    });
-    assert_eq!(
-        delta,
-        AllocDelta::ZERO,
-        "recording all 13 AuditEvent variants into a pre-reserved AuditLog must not allocate: {delta:?}"
+    ALLOC.assert_zero_allocs(
+        "recording all 13 AuditEvent variants into a pre-reserved AuditLog",
+        || {
+            for event in all_events {
+                sink.record(event);
+            }
+        },
     );
     assert_eq!(audit.len(), 13);
     ALLOC.assert_zero_allocs("AuditLog::with_events", || {

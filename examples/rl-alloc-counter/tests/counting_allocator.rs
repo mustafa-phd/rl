@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use rl_alloc_counter::{
-    AllocDelta, AllocStats, CountingAllocator, assert_zero_allocs, measure_allocs, measure_stats,
+    AllocDelta, AllocStats, CountingAllocator, assert_allocs_eq, assert_exact_allocs,
+    assert_max_allocs, assert_zero_allocs, measure_allocs, measure_stats,
 };
 
 #[global_allocator]
@@ -213,4 +214,115 @@ fn nested_scopes_and_panic_unwind_restore_thread_state() {
     assert_zero_allocs(&ALLOC, "post-nested-panic zero alloc", || {
         black_box(99u64).wrapping_mul(2)
     });
+}
+
+/// Verifies passing paths for `assert_max_allocs`, `assert_exact_allocs`, and `assert_allocs_eq`
+/// via both `CountingAllocator` methods and matching free functions.
+#[test]
+fn bounded_exact_and_parity_helpers_pass() {
+    let v_max_method =
+        ALLOC.assert_max_allocs("max 2 allocs method", AllocDelta::new(2, 0), || {
+            black_box(Vec::<u8>::with_capacity(32))
+        });
+    assert_eq!(v_max_method.capacity(), 32);
+
+    let v_max_free = assert_max_allocs(&ALLOC, "max 1 alloc free", AllocDelta::new(1, 0), || {
+        black_box(Box::new(black_box(7u64)))
+    });
+    assert_eq!(*v_max_free, 7);
+
+    let v_zero_under_max =
+        assert_max_allocs(&ALLOC, "zero under max", AllocDelta::new(1, 1), || {
+            black_box(3usize) + 4
+        });
+    assert_eq!(v_zero_under_max, 7);
+
+    let v_exact_method =
+        ALLOC.assert_exact_allocs("exact 1 alloc method", AllocDelta::new(1, 0), || {
+            black_box(Vec::<u8>::with_capacity(64))
+        });
+    assert_eq!(v_exact_method.capacity(), 64);
+
+    let v_exact_free =
+        assert_exact_allocs(&ALLOC, "exact 2 allocs free", AllocDelta::new(2, 0), || {
+            let a = black_box(Box::new(black_box(1u64)));
+            let b = black_box(Box::new(black_box(2u64)));
+            (*a, *b)
+        });
+    assert_eq!(v_exact_free, (1, 2));
+
+    let (lhs_m, rhs_m) = ALLOC.assert_allocs_eq(
+        "parity 1 alloc method",
+        || black_box(Box::new(black_box(11u64))),
+        || black_box(Vec::<u8>::with_capacity(16)),
+    );
+    assert_eq!(*lhs_m, 11);
+    assert_eq!(rhs_m.capacity(), 16);
+
+    let (lhs_f, rhs_f) = assert_allocs_eq(
+        &ALLOC,
+        "parity zero alloc free",
+        || black_box(5u32).wrapping_add(1),
+        || black_box(10u32).wrapping_mul(2),
+    );
+    assert_eq!((lhs_f, rhs_f), (6, 20));
+}
+
+#[test]
+#[should_panic(expected = "bytes_allocated=")]
+fn assert_zero_allocs_panics_with_bytes_on_allocation() {
+    let _ = assert_zero_allocs(&ALLOC, "zero-fail", || {
+        black_box(Vec::<u8>::with_capacity(32))
+    });
+}
+
+#[test]
+#[should_panic(expected = "exceeded allocation budget")]
+fn assert_max_allocs_panics_when_allocs_exceeded() {
+    let _ = assert_max_allocs(&ALLOC, "max-allocs-fail", AllocDelta::new(1, 0), || {
+        let a = black_box(Box::new(black_box(1u64)));
+        let b = black_box(Box::new(black_box(2u64)));
+        (a, b)
+    });
+}
+
+#[test]
+#[should_panic(expected = "exceeded allocation budget")]
+fn assert_max_allocs_panics_when_reallocs_exceeded() {
+    let _ = ALLOC.assert_max_allocs("max-reallocs-fail", AllocDelta::new(10, 0), || {
+        let mut v = Vec::<u64>::with_capacity(2);
+        for i in 0..32 {
+            v.push(black_box(i));
+        }
+        black_box(v)
+    });
+}
+
+#[test]
+#[should_panic(expected = "allocation count mismatch")]
+fn assert_exact_allocs_panics_when_too_many() {
+    let _ = assert_exact_allocs(&ALLOC, "exact-too-many", AllocDelta::new(1, 0), || {
+        let a = black_box(Box::new(black_box(1u64)));
+        let b = black_box(Box::new(black_box(2u64)));
+        (a, b)
+    });
+}
+
+#[test]
+#[should_panic(expected = "allocation count mismatch")]
+fn assert_exact_allocs_panics_when_too_few() {
+    let _ = ALLOC.assert_exact_allocs("exact-too-few", AllocDelta::new(1, 0), || {
+        black_box(42usize) + 1
+    });
+}
+
+#[test]
+#[should_panic(expected = "allocation parity mismatch")]
+fn assert_allocs_eq_panics_on_mismatch() {
+    let _ = assert_allocs_eq(
+        &ALLOC,
+        "parity-fail",
+        || black_box(Box::new(black_box(1u64))),
+        || black_box(1u64) + 2,
+    );
 }

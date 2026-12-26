@@ -4,8 +4,9 @@
 //!
 //! تجمع هذه الحزمة المعزولة التنفيذ الوحيد المدقَّق لـ [`GlobalAlloc`] فوق [`System`] بصفر
 //! تبعيات خارجية، مع واجهة قياس نطاقية ([`CountingAllocator`] و [`AllocStats`] و [`AllocDelta`]
-//! و [`measure_allocs`] و [`assert_zero_allocs`]) بحيث تبقى اختبارات ميزانية التخصيص وأمثلة
-//! المستويات خالية تمامًا من كتل `unsafe` المكرَّرة.
+//! و [`measure_allocs`] و [`assert_zero_allocs`] و [`assert_max_allocs`] و [`assert_exact_allocs`]
+//! و [`assert_allocs_eq`]) بحيث تبقى اختبارات ميزانية التخصيص وأمثلة المستويات خالية تمامًا من كتل
+//! `unsafe` المكرَّرة.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -189,15 +190,68 @@ impl CountingAllocator {
     }
 
     /// يتحقق من أن الدالة `f` لا تُجري أي تخصيص أو إعادة تخصيص على الكومة **على الخيط المستدعي**،
-    /// وإلا يُطلق panic واضحًا.
+    /// وإلا يُطلق panic واضحًا يبيّن العدد والبايتات المقيسة.
     pub fn assert_zero_allocs<T>(&self, label: &str, f: impl FnOnce() -> T) -> T {
-        let (result, delta) = self.measure_allocs(f);
+        let (result, stats) = self.measure_stats(f);
+        let delta = stats.to_delta();
         assert_eq!(
             delta,
             AllocDelta::ZERO,
-            "{label} must perform zero heap allocations: {delta:?}"
+            "{label} must perform zero heap allocations: measured={delta:?} (bytes_allocated={})",
+            stats.bytes_allocated
         );
         result
+    }
+
+    /// يتحقق من أن التخصيصات وإعادات التخصيص **على الخيط المستدعي** لا تتجاوز الحد الأقصى `max`،
+    /// وإلا يُطلق panic واضحًا يبيّن القياس والبايتات والحد المسموح.
+    pub fn assert_max_allocs<T>(&self, label: &str, max: AllocDelta, f: impl FnOnce() -> T) -> T {
+        let (result, stats) = self.measure_stats(f);
+        let delta = stats.to_delta();
+        assert!(
+            delta.allocs <= max.allocs && delta.reallocs <= max.reallocs,
+            "{label} exceeded allocation budget: measured={delta:?} (bytes_allocated={}), max={max:?}",
+            stats.bytes_allocated
+        );
+        result
+    }
+
+    /// يتحقق من أن التخصيصات وإعادات التخصيص **على الخيط المستدعي** تطابق القيمة `expected` تمامًا،
+    /// وإلا يُطلق panic واضحًا يبيّن القياس والبايتات والقيمة المتوقعة.
+    pub fn assert_exact_allocs<T>(
+        &self,
+        label: &str,
+        expected: AllocDelta,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let (result, stats) = self.measure_stats(f);
+        let delta = stats.to_delta();
+        assert_eq!(
+            delta, expected,
+            "{label} allocation count mismatch: measured={delta:?} (bytes_allocated={}), expected={expected:?}",
+            stats.bytes_allocated
+        );
+        result
+    }
+
+    /// يتحقق من تطابق عدد التخصيصات وإعادات التخصيص بين `lhs` و `rhs` **على الخيط المستدعي**،
+    /// ويُرجع نتيجتي الدالتين `(T, U)`، وإلا يُطلق panic يبيّن قياس كل طرف وبايتاته.
+    pub fn assert_allocs_eq<T, U>(
+        &self,
+        label: &str,
+        lhs: impl FnOnce() -> T,
+        rhs: impl FnOnce() -> U,
+    ) -> (T, U) {
+        let (lhs_res, lhs_stats) = self.measure_stats(lhs);
+        let (rhs_res, rhs_stats) = self.measure_stats(rhs);
+        let lhs_delta = lhs_stats.to_delta();
+        let rhs_delta = rhs_stats.to_delta();
+        assert_eq!(
+            lhs_delta, rhs_delta,
+            "{label} allocation parity mismatch: lhs={lhs_delta:?} (bytes_allocated={}), rhs={rhs_delta:?} (bytes_allocated={})",
+            lhs_stats.bytes_allocated, rhs_stats.bytes_allocated
+        );
+        (lhs_res, rhs_res)
     }
 
     fn record_thread_alloc(&self, size: usize, zeroed: bool) {
@@ -362,6 +416,39 @@ pub fn assert_zero_allocs<T>(
     f: impl FnOnce() -> T,
 ) -> T {
     allocator.assert_zero_allocs(label, f)
+}
+
+/// دالة مساعدة حرة لتأكيد عدم تجاوز التخصيصات وإعادات التخصيص للحد الأقصى `max`
+/// **على الخيط المستدعي** باستخدام مخصّص [`CountingAllocator`] مُمرَّر.
+pub fn assert_max_allocs<T>(
+    allocator: &CountingAllocator,
+    label: &str,
+    max: AllocDelta,
+    f: impl FnOnce() -> T,
+) -> T {
+    allocator.assert_max_allocs(label, max, f)
+}
+
+/// دالة مساعدة حرة لتأكيد تطابق التخصيصات وإعادات التخصيص مع القيمة `expected` تمامًا
+/// **على الخيط المستدعي** باستخدام مخصّص [`CountingAllocator`] مُمرَّر.
+pub fn assert_exact_allocs<T>(
+    allocator: &CountingAllocator,
+    label: &str,
+    expected: AllocDelta,
+    f: impl FnOnce() -> T,
+) -> T {
+    allocator.assert_exact_allocs(label, expected, f)
+}
+
+/// دالة مساعدة حرة لتأكيد تطابق التخصيصات وإعادات التخصيص بين دالتين `lhs` و `rhs`
+/// **على الخيط المستدعي** باستخدام مخصّص [`CountingAllocator`] مُمرَّر.
+pub fn assert_allocs_eq<T, U>(
+    allocator: &CountingAllocator,
+    label: &str,
+    lhs: impl FnOnce() -> T,
+    rhs: impl FnOnce() -> U,
+) -> (T, U) {
+    allocator.assert_allocs_eq(label, lhs, rhs)
 }
 
 // SAFETY: Delegates `alloc`, `alloc_zeroed`, `realloc`, and `dealloc` directly to
