@@ -482,7 +482,7 @@ assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 2. تتخطى العلامات المستقلة (`0x01`, `0xD0..=0xD7`) وتقرأ حقل الطول بأمان عبر `b.get(p..p + 2)` مع شرط `n >= 2` و`checked_add(l)`.
 3. عند أول علامة `SOF` (`0xC0..=0xCF` باستثناء `0xC4`/`0xC8`/`0xCC`) بطول `>= 7` تستخرج `(width, height)` بترتيب Big-Endian.
 
-> **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا كوكيز مع سياسة أمن المحتوى (`CSP: default-src 'none'; sandbox`)، (5) سقف حجم ومعدل الرفع.
+> **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا ملفات تعريف ارتباط مع سياسة أمن المحتوى (`CSP: default-src 'none'; sandbox`)، (5) سقف حجم ومعدل الرفع.
 
 ---
 
@@ -650,7 +650,7 @@ assert!(validate_upload("p.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000).is
 
 ### 3. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`
 
-- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لـ `SSRF`/`LFI`/`RCE`؛ فضّل Rust النقية أو العزل بـ `seccomp`/`Landlock`.
+- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لتزوير الطلبات من جهة الخادم (`SSRF`) و`LFI`/`RCE`؛ فضّل Rust النقية أو العزل بـ `seccomp`/`Landlock`.
 - **تجريد بيانات صور JPEG الوصفية:** تفحص وتجرّد [`examples/level-06-web-security/src/injection/jpeg.rs`](../examples/level-06-web-security/src/injection/jpeg.rs) (`has_jpeg_exif_metadata` و`strip_jpeg_exif_metadata`) مقاطع البيانات الوصفية من ملفات الصور قبل حفظها.
 - **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
 

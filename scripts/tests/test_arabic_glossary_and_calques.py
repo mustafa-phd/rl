@@ -1,0 +1,202 @@
+"""Regression tests for Arabic glossary hygiene, cache/cookie loanwords, calques, and first-use glossing."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from verifier.markdown_checks.arabic_glossary_registry import (
+    CACHE_LOANWORD_RE,
+    COOKIE_LOANWORD_RE,
+    TRACKED_GLOSSARY_TERMS,
+)
+from verifier.markdown_checks.arabic_term_glossing import verify_first_use_term_glossing
+from verifier.markdown_checks.let_underscore_drop import verify_arabic_terminology_hygiene
+from verifier.markdown_checks.web_and_level09_guards import _TOKEN_LOANWORD_LEGACY_CEILINGS
+
+
+class TestArabicGlossaryAndCalques(unittest.TestCase):
+    """Covers GLOSSARY.md hygiene, word-bounded loanwords, context-aware calques, and first-use glossing."""
+
+    def test_repo_glossary_is_clean_and_has_all_14_flagship_entries(self) -> None:
+        glossary = REPO_ROOT / "GLOSSARY.md"
+        text = glossary.read_text(encoding="utf-8")
+        errors: list[str] = []
+        verify_arabic_terminology_hygiene(glossary, text, REPO_ROOT, errors)
+        self.assertEqual(errors, [])
+
+        required_terms = (
+            "HRTB",
+            "PhantomData",
+            "Cow",
+            "Cancel Safety",
+            "libsql",
+            "WebAuthn",
+            "Argon2id",
+            "DPoP",
+            "Strict Provenance",
+            "Tree Borrows",
+            "CET",
+            "PAC",
+            "HSM",
+            "TPM",
+            "Noise",
+            "XDP",
+            "OTLP",
+        )
+        for term in required_terms:
+            self.assertIn(term, text, f"Expected flagship term `{term}` in GLOSSARY.md")
+
+    def test_glossary_rejects_banned_arabizations_and_loanwords(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            glossary = root / "GLOSSARY.md"
+            text = (
+                "# قاموس المصطلحات\n\n"
+                "| المصطلح | الشرح |\n"
+                "| --- | --- |\n"
+                "| Reactor | مفاعل الأحداث في Tokio |\n"
+                "| Cache | الكاش المحلي للمعالج |\n"
+                "| Cookie | كوكيز الجلسة |\n"
+            )
+            glossary.write_text(text, encoding="utf-8")
+            errors: list[str] = []
+            verify_arabic_terminology_hygiene(glossary, text, root, errors)
+            joined = "\n".join(errors)
+            self.assertIn("مفاعل", joined)
+            self.assertIn("cache-loanword", joined)
+            self.assertIn("cookie-loanword", joined)
+
+    def test_cache_and_cookie_loanwords_respect_word_boundaries_and_allow_valid_roots(self) -> None:
+        for bad in ("كاش", "الكاش", "للكاش", "وكاش", "كاشات", "بالكاش"):
+            self.assertIsNotNone(CACHE_LOANWORD_RE.search(f"نستخدم {bad} هنا"), bad)
+        for bad in ("كوكي", "كوكيز", "الكوكي", "بالكوكيز", "لكوكي"):
+            self.assertIsNotNone(COOKIE_LOANWORD_RE.search(f"نخزّن {bad} هنا"), bad)
+
+        for valid_root in ("كاشف الأخطاء", "الأداة الكاشفة", "وكاشف التسريب", "كاشفات الثغرات", "مكاشفة"):
+            self.assertIsNone(CACHE_LOANWORD_RE.search(valid_root), valid_root)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-05-web-and-databases" / "01-sample.md"
+            lesson.parent.mkdir(parents=True)
+            safe_text = (
+                "# 5.1 اختبار الحدود اللغوية\n\n"
+                "يعمل كاشف الأخطاء مع الأداة الكاشفة بدقة عالية.\n"
+                "لا تقل كاش في النصوص العربية، واستخدم الذاكرة المخبأة بدلًا من الكوكيز.\n"
+                "المعرّف البرمجي `كاش` داخل كود مضمّن لا يُحسب نصًا عربيًا.\n"
+            )
+            lesson.write_text(safe_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, safe_text, root, errors)
+            self.assertEqual(errors, [])
+
+    def test_context_aware_calque_rules_catch_calques_and_allow_legitimate_contexts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-04-concurrency-and-tokio" / "01-sample.md"
+            lesson.parent.mkdir(parents=True)
+
+            bad_text = (
+                "# 4.1 اختبار الترجمات الحرفية\n\n"
+                "يؤدي تسميم القفل إلى توقف البرنامج.\n"
+                "يعمل سلك التنفيذ الرئيسي بالتوازي مع أسلاك العمل.\n"
+                "أنشأنا غلاف برمجي حول الدالة الآمنة.\n"
+                "يتحقق المصرف من قواعد الملكية قبل التشغيل.\n"
+            )
+            lesson.write_text(bad_text, encoding="utf-8")
+            bad_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, bad_text, root, bad_errors)
+            joined = "\n".join(bad_errors)
+            self.assertIn("poisoning-calque", joined)
+            self.assertIn("thread-wire-calque", joined)
+            self.assertIn("wrapper-calque", joined)
+            self.assertIn("compiler-calque", joined)
+
+            safe_text = (
+                "# 4.1 سياقات عربية صحيحة\n\n"
+                "نصدّ هجوم تسميم الذاكرة المخبأة (`Cache Poisoning`) وتسميم ترويسة `Host`.\n"
+                "يتصل الحساس عبر سلك `SPI` وأسلاك `I2C` على دبوس `GPIO` مفتوح المصرف (`Open-Drain`).\n"
+                "يعمل الغلاف التنفيذي (`Imperative Shell`) مع التشفير المغلّف وحساب مصرفي محمي.\n"
+            )
+            lesson.write_text(safe_text, encoding="utf-8")
+            safe_errors: list[str] = []
+            verify_arabic_terminology_hygiene(lesson, safe_text, root, safe_errors)
+            self.assertEqual(safe_errors, [])
+
+    def test_first_use_term_glossing_detects_bare_acronyms_and_accepts_glossed_prose(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lesson = root / "level-09-networking-crypto-and-pqc" / "01-sample.md"
+            lesson.parent.mkdir(parents=True)
+
+            bare_text = (
+                "# 9.1 درس تجريبي مع LLVM و Miri في العنوان\n\n"
+                "يولّد LLVM شيفرة سريعة ويفحصها Miri.\n"
+                "نستخدم gRPC مع Ed25519 ومولّد CSPRNG وHMAC.\n"
+                "يدعم الخادم OAuth وWebAuthn وJWT وArgon2id ويمنع SSRF عبر FFI.\n"
+            )
+            lesson.write_text(bare_text, encoding="utf-8")
+            errors: list[str] = []
+            verify_first_use_term_glossing(lesson, bare_text, root, errors)
+            joined = "\n".join(errors)
+            for term in (
+                "LLVM",
+                "Miri",
+                "gRPC",
+                "Ed25519",
+                "CSPRNG",
+                "HMAC",
+                "OAuth",
+                "WebAuthn",
+                "JWT",
+                "Argon2id",
+                "SSRF",
+                "FFI",
+            ):
+                self.assertIn(f"`{term}`", joined)
+
+            glossed_text = (
+                "# 9.1 درس مشروح\n\n"
+                "يولّد محرّك التحسين `LLVM` شيفرة سريعة ويفحصها مُفسّر Rust الرسمي `Miri`.\n"
+                "نستخدم بروتوكول استدعاء الإجراء البعيد `gRPC` مع توقيع `Ed25519` ومولّد أرقام عشوائية `CSPRNG` ورمز مصادقة الرسالة `HMAC`.\n"
+                "يدعم الخادم بروتوكول التفويض `OAuth 2.0` ومعيار مصادقة الويب `WebAuthn` ورموز الويب `JWT` وخوارزمية تجزئة كلمات المرور `Argon2id` ويمنع تزوير الطلبات `SSRF` عبر واجهة الدوال الأجنبية `FFI`.\n\n"
+                "في الفقرات اللاحقة يمكن ذكر LLVM وMiri وgRPC وJWT وFFI دون تكرار الشرح.\n\n"
+                "```rust\n"
+                "// Miri / LLVM / HKDF / ML-DSA inside fenced code are ignored\n"
+                "let _ = 1;\n"
+                "```\n\n"
+                "المرجع في `examples/ml-dsa/HMAC_test` و[الرابط](https://example.com/HKDF/JWT).\n\n"
+                "**المصادر:** [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)\n"
+            )
+            lesson.write_text(glossed_text, encoding="utf-8")
+            glossed_errors: list[str] = []
+            verify_first_use_term_glossing(lesson, glossed_text, root, glossed_errors)
+            self.assertEqual(glossed_errors, [])
+
+    def test_first_use_glossing_skips_glossary_and_readme_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("GLOSSARY.md", "README.md", "level-01-foundations/README.md"):
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                text = "# العنوان\n\nنذكر LLVM و Miri و gRPC هنا.\n"
+                path.write_text(text, encoding="utf-8")
+                errors: list[str] = []
+                verify_first_use_term_glossing(path, text, root, errors)
+                self.assertEqual(errors, [], rel)
+
+    def test_token_loanword_legacy_ceilings_are_ratcheted_to_zero(self) -> None:
+        self.assertEqual(_TOKEN_LOANWORD_LEGACY_CEILINGS, {})
+        self.assertGreaterEqual(len(TRACKED_GLOSSARY_TERMS), 25)
+
+
+if __name__ == "__main__":
+    unittest.main()

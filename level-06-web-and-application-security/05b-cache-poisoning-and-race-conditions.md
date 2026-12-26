@@ -2,16 +2,16 @@
 
 تستغل هجمات الذاكرة المخبأة وشروط السباق ومنطق الأعمال ثلاث ثغرات بنيوية لا يوقفها جدار حماية سطحي: **تفاوت التفسير بين شبكة توصيل المحتوى (`CDN`) والخادم (`Cache Poisoning/Deception`)**، و**نوافذ التزامن (سباق وقت الفحص للاستخدام `TOCTOU` و`Single-Packet Attack`)**، و**خرق ثوابت منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`)**.
 
-**خريطة الدرس:** مختبر هجوم ودفاع تسميم الكاش في `Axum` ← بوابة الطريقة و`Fat GET` والترويسات المسمّمة ← فك الترميز المفرد ورفض `%+a` ← تطبيع الاستعلام بلا ترميز مزدوج ← شروط السباق بـ `AtomicU64` CAS ← مفاتيح التكافؤ (`Idempotency Keys`) ← آلة الحالة (`Typestate`) ← حماية الأسعار والعملات بـ `NonZeroU32` ← منع تكديس القسائم (`AppliedDiscount`) ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** مختبر هجوم ودفاع تسميم الذاكرة المخبأة في `Axum` ← بوابة الطريقة و`Fat GET` والترويسات المسمّمة ← فك الترميز المفرد ورفض `%+a` ← تطبيع الاستعلام بلا ترميز مزدوج ← شروط السباق بـ `AtomicU64` CAS ← مفاتيح التكافؤ (`Idempotency Keys`) ← آلة الحالة (`Typestate`) ← حماية الأسعار والعملات بـ `NonZeroU32` ← منع تكديس القسائم (`AppliedDiscount`) ← ملحق التحصين المتقدّم.
 
-> **حدود الملكية:** يُكمِّل هذا الدرس [6.5: `SSRF` وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md)؛ بينما تغطّي هجمات التوجيه و`Webhooks` و`GraphQL` [6.5ج](05c-routing-webhooks-and-graphql-security.md).
+> **حدود الملكية:** يُكمِّل هذا الدرس [6.5: `SSRF` (تزوير الطلب من جانب الخادم) وتهريب طلبات `HTTP`](05-protocol-ssrf-and-request-smuggling.md)؛ بينما تغطّي هجمات التوجيه و`Webhooks` و`GraphQL` [6.5ج](05c-routing-webhooks-and-graphql-security.md).
 
-- **التطبيق المرجعي:** راجع تطبيع الكاش وتحليل `Cache-Control` وفق `RFC 9111 §5.2` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و`AtomicQuotaGuard` في [`src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs).
+- **التطبيق المرجعي:** راجع تطبيع الذاكرة المخبأة وتحليل `Cache-Control` وفق `RFC 9111 §5.2` في [`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و`AtomicQuotaGuard` في [`src/protocol/concurrency.rs`](../examples/level-06-web-security/src/protocol/concurrency.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق `canonicalize_cache_key` و`validate_cache_response_headers` في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs) و`IdempotentReservationGuard` في [`src/protocol_dos/ssrf_graphql.rs`](../exercises/ex-06-web-security/src/protocol_dos/ssrf_graphql.rs).
 
-## 0. الهجوم أولًا: تسميم وخداع الكاش وإغلاقهما في `Axum` (4 خطوات)
+## 0. الهجوم أولًا: تسميم وخداع الذاكرة المخبأة وإغلاقهما في `Axum` (4 خطوات)
 
-**التشبيه:** عكس ترويسة `X-Forwarded-Host` دون إدراجها في مفتاح الكاش يشبه موظف استقبال يكتب اسم الموقع الذي أملاه أول زائر على لوحة الإعلانات العامة؛ **حدّ التشبيه** أن رفض الترويسات المسمّمة وإرسال `Cache-Control: no-store, private` يحمي الخادم، لكن يجب أيضًا ضبط قواعد الـ `CDN` نفسها.
+**التشبيه:** عكس ترويسة `X-Forwarded-Host` دون إدراجها في مفتاح الذاكرة المخبأة يشبه موظف استقبال يكتب اسم الموقع الذي أملاه أول زائر على لوحة الإعلانات العامة؛ **حدّ التشبيه** أن رفض الترويسات المسمّمة وإرسال `Cache-Control: no-store, private` يحمي الخادم، لكن يجب أيضًا ضبط قواعد الـ `CDN` نفسها.
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
@@ -91,11 +91,11 @@ curl -i http://127.0.0.1:3000/account
 
 ---
 
-## 1. تسميم الكاش (`Web Cache Poisoning`) و`Fat GET` وبوابة الدخول
+## 1. تسميم التخزين المؤقت (`Web Cache Poisoning`) و`Fat GET` وبوابة الدخول
 
-**المشكلة في جملة:** يخزّن الـ **`CDN`** الاستجابة بمفتاح كاش يشمل عادةً `Host + Path` فقط، متجاهلًا **المدخلات غير المفهرَسة (`Unkeyed Inputs`)** مثل `X-Forwarded-Host` أو جسم طلب `GET` (**`Fat GET`**) أو معاملات `;` (**إخفاء المعاملات `Parameter Cloaking`**).
+**المشكلة في جملة:** يخزّن الـ **`CDN`** الاستجابة بمفتاح تخزين مؤقت يشمل عادةً `Host + Path` فقط، متجاهلًا **المدخلات غير المفهرَسة (`Unkeyed Inputs`)** مثل `X-Forwarded-Host` أو جسم طلب `GET` (**`Fat GET`**) أو معاملات `;` (**إخفاء المعاملات `Parameter Cloaking`**).
 
-**تشبيه حسي واضح:** تسميم الكاش يشبه وضع إعلان مزوّر على لوحة إعلانات مركزية مرة واحدة فيقرؤه كل زائر لاحقًا. **حدّ التشبيه:** بالإضافة إلى بوابة الدخول، يجب ضبط ترويسات الاستجابة (`Cache-Control: no-store, private` و`Vary`) لمنع تخزين الردود الخاصة.
+**تشبيه حسي واضح:** تسميم التخزين المؤقت يشبه وضع إعلان مزوّر على لوحة إعلانات مركزية مرة واحدة فيقرؤه كل زائر لاحقًا. **حدّ التشبيه:** بالإضافة إلى بوابة الدخول، يجب ضبط ترويسات الاستجابة (`Cache-Control: no-store, private` و`Vary`) لمنع تخزين الردود الخاصة.
 
 **كود قصير:** ترفض البوابة الأولى أي طريقة غير `GET`/`HEAD`، وأي جسم داخل `GET`/`HEAD` (`Fat GET`)، وأي ترويسة توجيه غير موثوقة:
 
@@ -120,7 +120,7 @@ assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err(
 **ما يحدث خطوة خطوة:**
 1. ترفض `check_cache_entry` أي طريقة خارج `GET` و`HEAD` بعد التطبيع عبر `to_ascii_uppercase()`.
 2. ترفض أي جسم مرفق بطلب `GET`/`HEAD` (`body_len > 0`) لسدّ ثغرة `Fat GET`.
-3. تمسح `hdrs` وترفض أي ترويسة توجيه غير مفهرَسة (`forwarded`, `x-forwarded-host`, `x-original-url`, `x-host`) قبل بناء مفتاح الكاش.
+3. تمسح `hdrs` وترفض أي ترويسة توجيه غير مفهرَسة (`forwarded`, `x-forwarded-host`, `x-original-url`, `x-host`) قبل بناء مفتاح التخزين المؤقت.
 
 ---
 
@@ -186,7 +186,7 @@ assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("
 **ما يحدث خطوة خطوة:**
 1. تقسم `canonicalize_query` سلسلة الاستعلام على `&` وترفض أي زوج يحوي `;` أو `#` أو بايت تحكم لسدّ `Parameter Cloaking`.
 2. تفكّ ترميز المفتاح `k` والقيمة `v` عبر `dec`، وتُدرج المفاتيح المسموحة فقط في `BTreeMap` مرتّب مع رفض أي مفتاح مكرر (`HPP`).
-3. تجمع الأزواج المطبّعة في صيغة ثابتة `{path}?{qs}` تضمن مفتاح كاش موحّدًا (وتجد `canonicalize_query_full` في الملحق).
+3. تجمع الأزواج المطبّعة في صيغة ثابتة `{path}?{qs}` تضمن مفتاح تخزين مؤقت موحّدًا (وتجد `canonicalize_query_full` في الملحق).
 
 ### خطأ قريب (`Near-Miss`): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
 
@@ -447,7 +447,7 @@ assert_eq!(atomic_withdraw(&bal, 30), Ok(70));
 
 ## ملحق: التحصين المتقدّم للإنتاج (`Web Cache Deception` وتطبيع الاستعلام و`RFC 9111 §5.2`)
 
-### 1. حارس مسار الكاش الكامل (`check_cache_deception`)
+### 1. حارس مسار التخزين المؤقت الكامل (`check_cache_deception`)
 
 يفحص هذا الحارس كل مقطع من المسار بعد فك ترميز نسبي مفرد صارم (`percent_decode_once`) مع التحقق من `is_ascii_hexdigit()`.
 كما يرفض الترميز المزدوج وبايتات التحكم و`\` و`.` و`..` ثم يمنع امتدادات الملفات الثابتة وفواصل `;` تحت `/account`.
@@ -607,16 +607,16 @@ assert!(split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, c
 2. تتتبّع حالتَي الاقتباس `in_q` والهروب `esc` فلا تقسم عند الفواصل الموجودة داخل `"..."`.
 3. ترفض الاقتباس غير المغلق والهروب المعلّق والعناصر الفارغة والفاصلة الختامية، فتعيد عنصرين سليمين فقط للترويسة المقتبسة.
 
-### 4. تدافع الكاش (`Cache Stampede`) والتكافؤ الموزّع
+### 4. تدافع الذاكرة المخبأة (`Cache Stampede`) والتكافؤ الموزّع
 
-- **تدافع الكاش (`Cache Stampede`) وتخزين `Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`) و`Stale-While-Revalidate`، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
+- **تدافع الذاكرة المخبأة (`Cache Stampede`) وتخزين `Set-Cookie`:** أغلق التدافع بـ `Singleflight` ومدة بقاء متذبذبة (`Jittered TTL`) و`Stale-While-Revalidate`، وجرّد `Set-Cookie` من أي استجابة قابلة للتخزين العام مع ضبط `Vary` (`RFC 9110 §12.5.5`).
 - **التكافؤ والذرّية الموزّعة:** اربط مفاتيح التكافؤ بقيد `UNIQUE(tenant_id, idempotency_key)` أو `Redis SET NX EX`، ونفّذ الخصم في استعلام ذرّي واحد: `UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1 RETURNING balance`.
-- **بوابة البروتوكولات وتطبيع المفتاح والمسار:** تجمع [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) دفاعات البروتوكولات، فتفحص [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) رأس الطلب وتجميع المفتاح، وتطبّع [`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs) المسار ضد خداع الكاش.
+- **بوابة البروتوكولات وتطبيع المفتاح والمسار:** تجمع [`examples/level-06-web-security/src/protocol.rs`](../examples/level-06-web-security/src/protocol.rs) دفاعات البروتوكولات، فتفحص [`cache/key_format.rs`](../examples/level-06-web-security/src/protocol/cache/key_format.rs) رأس الطلب وتجميع المفتاح، وتطبّع [`cache/path.rs`](../examples/level-06-web-security/src/protocol/cache/path.rs) المسار ضد خداع الذاكرة المخبأة.
 - **تطبيع الاستعلام وترويسات الاستجابة:** تطبّع [`cache/query.rs`](../examples/level-06-web-security/src/protocol/cache/query.rs) معاملات الاستعلام لمنع إخفاء المعاملات، وتفحص [`cache/headers.rs`](../examples/level-06-web-security/src/protocol/cache/headers.rs) (`CacheVisibility` و`validate_cache_response_headers`) ترويسات الاستجابة القابلة للتخزين.
 
 ---
 
-- طبّع مفتاح الكاش بقائمة سماح وارفض الترويسات غير المفهرَسة و`Fat GET` و`Parameter Cloaking` (`;`) وتحقق من `is_ascii_hexdigit()`، وفكّ ترميز قيم الاستعلام مرة واحدة قبل إعادة الترميز، واحظر لواحق `.css`/`.js`/`.png`/`.ico`/`.svg`/`.woff2` تحت `/account`.
+- طبّع مفتاح الذاكرة المخبأة بقائمة سماح وارفض الترويسات غير المفهرَسة و`Fat GET` و`Parameter Cloaking` (`;`) وتحقق من `is_ascii_hexdigit()`، وفكّ ترميز قيم الاستعلام مرة واحدة قبل إعادة الترميز، واحظر لواحق `.css`/`.js`/`.png`/`.ico`/`.svg`/`.woff2` تحت `/account`.
 - أغلق **شروط السباق (`Single-Packet Attack`)** بـ `AtomicU64` CAS / التحديثات الذرّية ومفاتيح `Idempotency` غير الفارغة المربوطة بقيد `UNIQUE`.
 - سدّ **ثغرات منطق الأعمال** بالأنواع (`Typestate` و`NonZeroU32` و`checked_mul` و`AppliedDiscount`).
 

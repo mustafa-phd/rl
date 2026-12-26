@@ -12,6 +12,9 @@ from verifier.core import (
 from verifier.parsers import is_rust_fence_info
 from verifier.rust_audit import symbol_index_via_audit
 
+from .arabic_glossary_registry import (
+    CONTEXT_AWARE_CALQUE_RULES,
+)
 from .curriculum_pedagogy import _check_let_underscore_drop_myth_line, _iter_rust_comment_units
 
 
@@ -114,6 +117,10 @@ _ARABIC_CALQUE_LEXICON: Tuple[Tuple[re.Pattern[str], str], ...] = (
 )
 
 
+_INLINE_CODE_STRIP_RE = re.compile(r"`[^`]*`")
+_URL_STRIP_RE = re.compile(r"https?://\S+")
+
+
 def _check_arabic_terminology_text(
     rel_posix: str,
     line_no: int,
@@ -141,6 +148,18 @@ def _check_arabic_terminology_text(
             errors.append(
                 f"{rel_posix}:{line_no}: arabic-terminology lint{scope}: {guidance}"
             )
+    if not in_rust_comment and (
+        rel_posix == "GLOSSARY.md" or rel_posix.startswith("level-")
+    ):
+        prose_only = _URL_STRIP_RE.sub(" ", _INLINE_CODE_STRIP_RE.sub(" ", text))
+        for rule in CONTEXT_AWARE_CALQUE_RULES:
+            if rule.pattern.search(prose_only):
+                if rule.allow_context is not None and rule.allow_context.search(text):
+                    continue
+                errors.append(
+                    f"{rel_posix}:{line_no}: arabic-terminology lint ({rule.name}): "
+                    f"{rule.guidance}"
+                )
 
 
 def verify_arabic_terminology_hygiene(

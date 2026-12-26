@@ -118,10 +118,7 @@ _LEVEL_09_TOKEN_QUOTE_ALLOW_RE = re.compile(
 )
 
 
-_TOKEN_LOANWORD_LEGACY_CEILINGS: dict[str, int] = {
-    # Non-increasing upper-bound ceiling for pre-existing locked lesson hit (cleaned in parallel PR).
-    "level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md": 1,
-}
+_TOKEN_LOANWORD_LEGACY_CEILINGS: dict[str, int] = {}
 
 
 _OPEN_RECORD_FN_RE = re.compile(r"\bfn\s+open_record\b")

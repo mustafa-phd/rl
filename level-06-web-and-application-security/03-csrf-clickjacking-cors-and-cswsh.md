@@ -2,7 +2,7 @@
 
 تقع ثغرة **تزوير الطلبات عبر المواقع (`CSRF` — Cross-Site Request Forgery)** لأن المتصفح يرفق ملفات تعريف الارتباط (`Cookies`) تلقائيًا مع الطلبات العابرة للمواقع، ما يمكّن صفحة خبيثة يزورها الضحية من تنفيذ أفعال حساسة باسمه.
 
-لذلك نعتمد على **مكدّس دفاع متعدد الطبقات**: ترويسة `Sec-Fetch-Site` بقائمة سماح مغلقة + مطابقة `Origin` + رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + سمة `SameSite` + سياسة **`CORS` (`Cross-Origin Resource Sharing`)** صارمة + حظر التأطير (**`Clickjacking`**).
+لذلك نعتمد على **مكدّس دفاع متعدد الطبقات**: ترويسة `Sec-Fetch-Site` بقائمة سماح مغلقة + مطابقة `Origin` + رمز `CSRF` مربوط بالجلسة وموقّع بوسم مصادقة الرسالة `HMAC` + سمة `SameSite` + سياسة **`CORS` (`Cross-Origin Resource Sharing`)** صارمة + حظر التأطير (**`Clickjacking`**).
 
 **خريطة الدرس:** هجوم `CSRF` عمليًا على خادم `Axum` وإغلاقه ← بوابة `Fetch Metadata` المغلقة ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول ← التوقيع الإنتاجي بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة ← أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم (بما فيه تشريح أنماط `CSRF` و`CSWSH`).
 
@@ -10,11 +10,11 @@
 
 ## 0. الهجوم أولًا: تنفيذ `CSRF` عابر للمواقع ثم إغلاقه في `Axum`
 
-**التشبيه:** قبول تحويل مالي لمجرد وجود كوكي الجلسة يشبه بنكًا ينفّذ أي أمر تحويل يصل بالبريد ما دام الظرف يحمل اسم العميل، دون التأكد أن العميل نفسه أرسله من داخل البنك؛ **حدّ التشبيه** أن فحص `Sec-Fetch-Site` و`Origin` يحمي على حدود المتصفح، لكنه يسقط أمام `XSS` على الأصل نفسه.
+**التشبيه:** قبول تحويل مالي لمجرد وجود ملف تعريف ارتباط الجلسة يشبه بنكًا ينفّذ أي أمر تحويل يصل بالبريد ما دام الظرف يحمل اسم العميل، دون التأكد أن العميل نفسه أرسله من داخل البنك؛ **حدّ التشبيه** أن فحص `Sec-Fetch-Site` و`Origin` يحمي على حدود المتصفح، لكنه يسقط أمام `XSS` على الأصل نفسه.
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
-تخيّل خادم **`Axum`** ينفّذ تحويلًا ماليًا على `POST /transfer` اعتمادًا على وجود كوكي الجلسة فقط، دون فحص ترويسة `Sec-Fetch-Site` أو `Origin`:
+تخيّل خادم **`Axum`** ينفّذ تحويلًا ماليًا على `POST /transfer` اعتمادًا على وجود ملف تعريف ارتباط الجلسة فقط، دون فحص ترويسة `Sec-Fetch-Site` أو `Origin`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -34,11 +34,11 @@ async fn main() -> std::io::Result<()> {
 **ما يحدث خطوة خطوة:**
 1. يستقبل معالج `transfer` جميع ترويسات الطلب في `HeaderMap` على المسار `POST /transfer`.
 2. يتحقق فقط من وجود ترويسة `cookie` عبر `h.get("cookie").is_some()` ويعيد `StatusCode::OK` فورًا عند وجودها.
-3. يهمل المعالج فحص مصدر الطلب وترويسات الأصل، فيُنفّذ أي طلب عابر للمواقع يرفق المتصفح معه كوكي الضحية تلقائيًا.
+3. يهمل المعالج فحص مصدر الطلب وترويسات الأصل، فيُنفّذ أي طلب عابر للمواقع يرفق المتصفح معه ملف تعريف ارتباط الضحية تلقائيًا.
 
 ### الخطوة 2 — الاستغلال الفعلي (`curl`)
 
-يرسل موقع خبيث (`https://evil.example`) نموذج `POST` مخفيًا من متصفح الضحية، فيرفق المتصفح الكوكي تلقائيًا وترويسة `Sec-Fetch-Site: cross-site`. الخادم المصاب ينفّذ التحويل بـ `200 OK`:
+يرسل موقع خبيث (`https://evil.example`) نموذج `POST` مخفيًا من متصفح الضحية، فيرفق المتصفح ملف تعريف الارتباط تلقائيًا وترويسة `Sec-Fetch-Site: cross-site`. الخادم المصاب ينفّذ التحويل بـ `200 OK`:
 
 ```bash
 # طلب مزوّر قادم من https://evil.example مع كوكي الضحية -> ينجح التحويل!
@@ -50,7 +50,7 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 ### الخطوة 3 — الشرح الجذري والإصلاح المعماري في `Axum`
 
-نحافظ على فحص الكوكي (`401`)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
+نحافظ على فحص ملف تعريف الارتباط (`401`)، ثم نضيف بوابة **قائمة سماح مغلقة** على **`Sec-Fetch-Site`** و **`Origin`**: نقبل `same-origin` (مع تطابق `Origin` إن وُجد) أو `none`/غياب الترويسة بشرط تطابق `Origin` حرفيًا، ونرفض `cross-site` و`same-site` فورًا بـ `403 Forbidden`:
 
 ```rust
 // [خارجي: يتطلب axum = "0.8" و tokio = { version = "1", features = ["full"] }]
@@ -71,13 +71,13 @@ async fn main() -> std::io::Result<()> {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يرفض المعالج أي طلب بلا كوكي جلسة عبر `StatusCode::UNAUTHORIZED` قبل فحص المصدر.
+1. يرفض المعالج أي طلب بلا ملف تعريف ارتباط للجلسة عبر `StatusCode::UNAUTHORIZED` قبل فحص المصدر.
 2. يقرأ `sec-fetch-site` و`origin` عبر الإغلاق المساعد `g` ويطبّق قائمة سماح مغلقة بـ `matches!`.
 3. لا يمرّر إلا `same-origin` (مع أصل مطابق إن وُجد) أو `none`/`None` مع `Origin` مطابق حرفيًا، ويرفض `cross-site` و`same-site` بـ `StatusCode::FORBIDDEN`.
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
-نعيد إرسال **نفس** الطلب العابر للمواقع ضد الخادم المُصلَح، فيُرفض فورًا بـ `403 Forbidden`، ولا يُقبل إلا الطلب المصادَق بكوكي الجلسة والقادم من نفس الأصل:
+نعيد إرسال **نفس** الطلب العابر للمواقع ضد الخادم المُصلَح، فيُرفض فورًا بـ `403 Forbidden`، ولا يُقبل إلا الطلب المصادَق بملف تعريف ارتباط الجلسة والقادم من نفس الأصل:
 
 ```bash
 # نفس الهجوم السابق (cross-site من evil.example) -> مرفوض الآن بـ 403!
@@ -97,7 +97,7 @@ curl -i -X POST -H "Cookie: sid=victim-1" \
 
 ## 1. بوابة `Fetch Metadata` وفشلها المغلق (`Fail-Closed`)
 
-**المشكلة في جملة:** قبول الطلبات المغيِّرة للحالة (`POST`/`PUT`/`DELETE`) القادمة بـ `Sec-Fetch-Site: cross-site` أو `same-site` (النطاقات الفرعية) يفتح باب `CSRF` حتى مع الكوكيز.
+**المشكلة في جملة:** قبول الطلبات المغيِّرة للحالة (`POST`/`PUT`/`DELETE`) القادمة بـ `Sec-Fetch-Site: cross-site` أو `same-site` (النطاقات الفرعية) يفتح باب `CSRF` حتى مع ملفات تعريف الارتباط.
 
 **تشبيه حسي واضح:** `Sec-Fetch-Site` تشبه ختم «بريد داخلي» يضعه ساعي البريد الرسمي (المتصفح) ولا تستطيع `JavaScript` تعديله؛ فإذا جاءت رسالة تحويل مالي بختم «بريد خارجي» (`cross-site`) تُرفض فورًا. **حدّ التشبيه:** العملاء القدامى قد لا يرسلون الترويسة، لذلك نحوّل حالة `None` إلى مطابقة `Origin` حرفيًا.
 
@@ -127,7 +127,7 @@ assert!(allow_mutating_fetch(Some("none"), Some(app), app));
 
 ## 2. مثال عملي: حارس `CsrfGuard<'a, M: MacVerifier>` والتأطير المسبوق بالطول
 
-**المشكلة في جملة:** المقارنة الساذجة بين الكوكي والترويسة تسقط أمام **`Subdomain Cookie Tossing`**، كما أن دمج `session_id` و`nonce` بفاصل `|` يسمح بتصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`.
+**المشكلة في جملة:** المقارنة الساذجة بين ملف تعريف الارتباط والترويسة تسقط أمام **`Subdomain Cookie Tossing`**، كما أن دمج `session_id` و`nonce` بفاصل `|` يسمح بتصادم الحدود بين `("a|b", "c")` و`("a", "b|c")`.
 
 **تشبيه حسي واضح:** الرمز الموقّع بـ `HMAC` المربوط بالجلسة يشبه شيكًا ممهورًا بختم البنك السري ومكتوبًا عليه رقم حساب العميل؛ حتى لو طبع محتال نسختين متطابقتين من ورقة عادية، لا يستطيع تقليد ختم البنك المرتبط برقم الجلسة. **حدّ التشبيه:** تنهار الحماية إذا وُجدت ثغرة `XSS` على الأصل نفسه لأن الشيفرة تقرأ الرمز.
 
@@ -171,7 +171,7 @@ assert!(g.issue("a|b", "c") != g.issue("a", "b|c"));
 2. ترفض `issue` أي معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
 3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود.
 
-ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة الكوكي والترويسة بزمن ثابت ومطابقة وسم `MAC` للجلسة نفسها:
+ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة ملف تعريف الارتباط والترويسة بزمن ثابت ومطابقة وسم `MAC` للجلسة نفسها:
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -190,7 +190,7 @@ assert!(!verify_csrf("", &bad, &bad, sign));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `verify_csrf` أي `sid` فارغ وتقارن الكوكي `ck` مع الترويسة `hdr` بزمن ثابت عبر `ct_eq`.
+1. ترفض `verify_csrf` أي `sid` فارغ وتقارن ملف تعريف الارتباط `ck` مع الترويسة `hdr` بزمن ثابت عبر `ct_eq`.
 2. تفصل `hdr.split_once('.')` الرمز إلى `(nonce, tag)` وتتحقق أن `nonce` غير فارغ.
 3. تعيد حساب التوقيع `sign(sid, nonce)` وتقارنه مع `tag` عبر `ct_eq`، فتسقط محاولات تزوير النطاق الفرعي وإعادة استخدام رمز جلسة أخرى.
 
@@ -284,7 +284,7 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 
 **تشبيه حسي واضح:** استبدال `bool` بتعداد `CorsCredentialsMode::{DisallowCredentials, AllowCredentials}` يشبه استبدال مفتاح كهربائي غير موسوم بزرّين مكتوب على كل منهما وظيفته بخط عريض، فلا يضغط المهندس الزر الخطأ سهوًا.
 
-**حدّ التشبيه:** لتطبيقات الجلسات الخادمية (`SSR` أو `BFF`) يُفضّل **`Synchronizer Token`** المولّد عبر `256-bit CSPRNG`، وللخدمات عديمة الحالة يُفضّل **`HMAC-Signed Session-Bound Double-Submit`** مع بادئة `__Host-` للكوكي.
+**حدّ التشبيه:** لتطبيقات الجلسات الخادمية (`SSR` أو `BFF`) يُفضّل **`Synchronizer Token`** المولّد عبر مولّد عشوائي تشفيري `256-bit CSPRNG`، وللخدمات عديمة الحالة يُفضّل **`HMAC-Signed Session-Bound Double-Submit`** مع بادئة `__Host-` لملف تعريف الارتباط.
 
 **كود قصير:** استخدام التعداد الصريح **`CorsCredentialsMode`** لمنع البدل `*` مع الاعتماد (كما في `validate_cors_policy_with_mode` داخل [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs)):
 
@@ -320,7 +320,7 @@ println!("CorsCredentialsMode policy verified");
 ## خطأ شائع
 
 > **الخطأ:** الاعتماد على `SameSite=Lax` وحده كحماية كافية ضد `CSRF`، أو استخدام `Double-Submit Cookie` بلا توقيع `HMAC`، أو عكس `Origin` ديناميكيًا مع `allow_credentials(true)`.
-> **التصحيح:** استخدم `HMAC-Signed Session-Bound Double-Submit` (أو `Synchronizer Token`) مع كوكي `__Host-`، وافحص `Sec-Fetch-Site` و`Origin` بقائمة سماح مغلقة، وارفض `Origin: null` دائمًا.
+> **التصحيح:** استخدم `HMAC-Signed Session-Bound Double-Submit` (أو `Synchronizer Token`) مع ملف تعريف ارتباط يحمل بادئة `__Host-`، وافحص `Sec-Fetch-Site` و`Origin` بقائمة سماح مغلقة، وارفض `Origin: null` دائمًا.
 
 ## توقّع النتيجة
 
@@ -385,18 +385,18 @@ assert!(validate_request(a, s, Some("text/plain"), EndpointKind::JsonApi).is_err
 
 | نمط الهجوم | كيف ينفّذه المهاجم؟ | الدفاع الحاسم |
 | --- | --- | --- |
-| **1. `Form CSRF`** | نموذج HTML مخفي (`POST`) يُرسل تلقائيًا مع الكوكيز بلا `CORS Preflight` | رمز `CSRF` موقّع + `SameSite=Lax/Strict` + `Sec-Fetch-Site` |
+| **1. `Form CSRF`** | نموذج HTML مخفي (`POST`) يُرسل تلقائيًا مع ملفات تعريف الارتباط بلا `CORS Preflight` | رمز `CSRF` موقّع + `SameSite=Lax/Strict` + `Sec-Fetch-Site` |
 | **2. `JSON CSRF`** | نموذج `enctype="text/plain"` يرسل جسمًا يشبه JSON دون `Preflight` | اشتراط `Content-Type: application/json` (يرفض `Json<T>` في Axum `text/plain` بـ `415`) |
 | **3. `Login CSRF`** | إجبار الضحية على الدخول بحساب المهاجم لتتبّع نشاطه أو التقاط بطاقته | حماية `/login` برمز `CSRF` قبل المصادقة وتدويره فور الدخول |
 | **4. `Clickjacking`** | تضمين الصفحة داخل `<iframe>` شفاف فوق زر خادع فيضغط الضحية زرًا يحمل رمز `CSRF` صالحًا | `Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY` |
 | **5. `Stored XSS via CSRF`** | إجبار المشرف عبر `CSRF` على حفظ سيرة ذاتية تحوي `<script>` | دمج حماية `CSRF` مع ترميز `HTML` السياقي وسياسة أمن المحتوى (`CSP`) الصارمة |
-| **6. `CSRF → ATO`** | إجبار الضحية عبر `CSRF` على تغيير بريده أو ربط حساب `OAuth` للمهاجم | رمز `CSRF` + إعادة مصادقة (`Password`/`WebAuthn`) للعمليات الحساسة |
-| **7. `CSWSH` (`WebSocket`)** | تفتح `evil.com` اتصال `wss://app.example.com/ws` فيرفق المتصفح الكوكيز مع `Upgrade` | فحص `Origin` بصرامة قبل `Upgrade` + تذكرة مصادقة لمرة واحدة (`One-Time Ticket`) |
+| **6. `CSRF → ATO`** | إجبار الضحية عبر `CSRF` على تغيير بريده أو ربط حساب `OAuth` للمهاجم | رمز `CSRF` + إعادة مصادقة (`Password`/مصادقة الويب `WebAuthn`) للعمليات الحساسة |
+| **7. `CSWSH` (`WebSocket`)** | تفتح `evil.com` اتصال `wss://app.example.com/ws` فيرفق المتصفح ملفات تعريف الارتباط مع `Upgrade` | فحص `Origin` بصرامة قبل `Upgrade` + تذكرة مصادقة لمرة واحدة (`One-Time Ticket`) |
 
 ### 2. مفاضلات تخزين الرموز وتفاصيل `SameSite`
 
-- **التخزين الآمن:** استخدم `HttpOnly; Secure; SameSite=Lax/Strict` لكوكي الجلسة (محمي من `XSS` عبر `document.cookie`)، وتجنّب `localStorage` و`sessionStorage` للأسرار طويلة الأمد لأنهما مقروءان مباشرة من JavaScript عند أي ثغرة `XSS`.
-- **تحفّظات `SameSite=Lax`:** يُرسل الكوكي في تنقلات `GET` العلوية، لذا لا تغيّر الحالة عبر `GET` أبدًا، وتذكّر أن `evil.example.com` و`app.example.com` هما `same-site`.
+- **التخزين الآمن:** استخدم `HttpOnly; Secure; SameSite=Lax/Strict` لملف تعريف ارتباط الجلسة (محمي من `XSS` عبر `document.cookie`)، وتجنّب `localStorage` و`sessionStorage` للأسرار طويلة الأمد لأنهما مقروءان مباشرة من JavaScript عند أي ثغرة `XSS`.
+- **تحفّظات `SameSite=Lax`:** يُرسل ملف تعريف الارتباط في تنقلات `GET` العلوية، لذا لا تغيّر الحالة عبر `GET` أبدًا، وتذكّر أن `evil.example.com` و`app.example.com` هما `same-site`.
 
 ### 3. `XS-Leaks` و`postMessage` و`Reverse Tabnabbing` وهجمات `localhost`
 
@@ -408,14 +408,14 @@ assert!(validate_request(a, s, Some("text/plain"), EndpointKind::JsonApi).is_err
 
 | نمط الفشل في الإنتاج | آلية الكسر الأمني | الثابت الهندسي المعتمد |
 | --- | --- | --- |
-| **تسميم كاش شبكة توصيل المحتوى (`CDN`) بغياب `Vary: Origin`** | خادم يعكس أصلًا مسموحًا (`ACAO: https://app.example.com`) دون إرسال `Vary: Origin` فيُخزّن الـ CDN الاستجابة ويعيدها لأصل مختلف أو يسقط `CORS` | إرسال **`Vary: Origin`** دائمًا مع أي استجابة `CORS` ديناميكية (وحزمة `tower-http::cors::CorsLayer` تضيفها تلقائيًا) |
-| **نافذة الدقيقتين في `SameSite=Lax` (`Lax+POST`)** | متصفح Chromium يُرسل الكوكيز غير المصرَّح بـ `SameSite` في طلبات `POST` العابرة للمواقع خلال أول `120` ثانية من إصدار الكوكي لتوافق تسجيل الدخول الموحَّد (`SSO`) | التصريح دائمًا بـ **`SameSite=Lax` أو `Strict`** صراحةً وعدم الاعتماد على السلوك الافتراضي للمتصفح، مع فرض رمز `CSRF` على كل `POST` |
+| **تسميم التخزين المؤقت في شبكة توصيل المحتوى (`CDN`) بغياب `Vary: Origin`** | خادم يعكس أصلًا مسموحًا (`ACAO: https://app.example.com`) دون إرسال `Vary: Origin` فيُخزّن الـ CDN الاستجابة ويعيدها لأصل مختلف أو يسقط `CORS` | إرسال **`Vary: Origin`** دائمًا مع أي استجابة `CORS` ديناميكية (وحزمة `tower-http::cors::CorsLayer` تضيفها تلقائيًا) |
+| **نافذة الدقيقتين في `SameSite=Lax` (`Lax+POST`)** | متصفح Chromium يُرسل ملفات تعريف الارتباط غير المصرَّح بـ `SameSite` في طلبات `POST` العابرة للمواقع خلال أول `120` ثانية من إصدارها لتوافق `SSO` | التصريح دائمًا بـ **`SameSite=Lax` أو `Strict`** صراحةً وعدم الاعتماد على السلوك الافتراضي للمتصفح، مع فرض رمز `CSRF` على كل `POST` |
 | **نسيان `Sec-Fetch-Mode` و`Sec-Fetch-Dest`** | قبول طلب `Sec-Fetch-Site: cross-site` عندما يكون `mode=no-cors` أو `dest=image` يسمح بـ `XS-Leaks` وتوقيت الاستجابات | في نقاط النهاية الحساسة للـ API، السماح فقط بـ `Sec-Fetch-Site: same-origin` ورفض `Sec-Fetch-Mode: no-cors` على المسارات الموثّقة |
 | **تضارب `COEP: require-corp` مع موارد الطرف الثالث** | تفعيل `COEP` يكسر تحميل الصور والخطوط الخارجية إن لم تُرسل `CORP: cross-origin`، فيتراجع الفريق عن العزل كاملًا | تطبيق `COOP: same-origin` و`CORP: same-origin` أولًا على لوحات التحكم، وتفعيل `COEP: credentialless` عند الحاجة لعزل `SharedArrayBuffer` |
 
 ---
 
-- قاوم **CSRF** بنمط **`HMAC-Signed Session-Bound Double-Submit`** (أو `Synchronizer Token`) مع كوكي `__Host-` وتأطير مسبوق بالطول ومقارنة ثابتة الزمن.
+- قاوم **CSRF** بنمط **`HMAC-Signed Session-Bound Double-Submit`** (أو `Synchronizer Token`) مع ملف تعريف ارتباط ببادئة `__Host-` وتأطير مسبوق بالطول ومقارنة ثابتة الزمن.
 - طبّق **قائمة سماح مغلقة** لـ `Sec-Fetch-Site` + مطابقة حرفية لـ `Origin` + اشتراط `Content-Type: application/json` (ضد `JSON CSRF`) + فحص `Origin` عند مصافحة `WebSocket` (ضد `CSWSH`).
 - احمِ ضد **Clickjacking** بـ `CSP: frame-ancestors 'none'` و`X-Frame-Options: DENY`، ولا تعكس `Origin` مع `Allow-Credentials: true`، وارفض `Origin: null` دائمًا.
 

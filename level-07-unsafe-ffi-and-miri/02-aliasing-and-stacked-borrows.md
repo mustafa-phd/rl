@@ -2,7 +2,7 @@
 
 يمرّر مترجم Rust لمحسّن البنية الخلفية للمترجم (**LLVM**) عقدًا صارمًا للترادف (**`Aliasing`**): كل مرجع `&mut T` حصري لا يشير إليه مؤشّر نشط آخر، وكل `&T` ثابت لا يتغيّر ما لم يُغلَّف داخل **`UnsafeCell<T>`** — وخرق هذا العقد عبر المؤشّرات الخام يُعدّ **سلوكًا غير معرّفًا (`UB`) فوريًا** حتى في خيط واحد!
 
-**خريطة الدرس:** برنامج عملي قصير يعدّل قيمة عبر `UnsafeCell<T>` ← قواعد `Stacked`/`Tree Borrows` الثلاث ← أصل المؤشّر (`Provenance`) و`Strict Provenance` ← وسم المؤشّرات و`TaggedRef<'a, T>` ← تتبّع مكدّس الاستعارة ومخرج Miri ← ملحق التحصين (`LLVM noalias` و`PhantomPinned` و`UnsafePinned<T>`).
+**خريطة الدرس:** برنامج عملي قصير يعدّل قيمة عبر `UnsafeCell<T>` ← قواعد `Stacked`/`Tree Borrows` الثلاث ← أصل المؤشّر (`Provenance`) و`Strict Provenance` ← وسم المؤشّرات و`TaggedRef<'a, T>` ← تتبّع مكدّس الاستعارة ومخرج مُفسّر Miri ← ملحق التحصين (`LLVM noalias` و`PhantomPinned` و`UnsafePinned<T>`).
 
 ## برنامجك الأول: التعديل الداخلي المشروع عبر `UnsafeCell<T>`
 

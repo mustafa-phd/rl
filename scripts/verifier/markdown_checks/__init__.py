@@ -225,4 +225,13 @@ from .wave8c_pedagogy_guards import (
     verify_no_uncompiled_ignore_or_no_run_regressions,
     verify_shared_primitive_crates_parity,
 )
+from .arabic_glossary_registry import (
+    CACHE_LOANWORD_RE,
+    CONTEXT_AWARE_CALQUE_RULES,
+    COOKIE_LOANWORD_RE,
+    TRACKED_GLOSSARY_TERMS,
+    ContextAwareCalqueRule,
+    GlossaryTermSpec,
+)
+from .arabic_term_glossing import verify_first_use_term_glossing
 from .walkthrough_identifiers import verify_walkthrough_identifier_parity

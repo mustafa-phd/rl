@@ -1,6 +1,6 @@
 # المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust (كورس مستقل بذاته)
 
-**دليل هندسي مستقل لأمن الويب وتطبيقات Rust (`AppSec`) يبني دفاعات معمارية قابلة للتحقق ضد فئات الهجوم الـ 70 في مصفوفة `OWASP (2020–2026)`: الاستيلاء على الحسابات (`ATO`)، كسر التفويض (`IDOR`/`BOLA`)، `CSRF`/`CSWSH`، الحقن و`XSS`/`XXE`/`ReDoS`، هجمات البروتوكولات (`SSRF`/`Smuggling`/الكاش/السباقات/`GraphQL`)، وتوافر الخدمة ومنع تجاوز الترقيعات.**
+**دليل هندسي مستقل لأمن الويب وتطبيقات Rust (`AppSec`) يبني دفاعات معمارية قابلة للتحقق ضد فئات الهجوم الـ 70 في مصفوفة `OWASP (2020–2026)`: الاستيلاء على الحسابات (`ATO`)، كسر التفويض (`IDOR`/`BOLA`)، `CSRF`/`CSWSH`، الحقن و`XSS`/`XXE`/`ReDoS`، هجمات البروتوكولات (`SSRF`/`Smuggling`/التخزين المؤقت/السباقات/`GraphQL`)، وتوافر الخدمة ومنع تجاوز الترقيعات.**
 
 > **كورس مستقل بذاته:** يمكنك دخول هذا المستوى مباشرةً كدورة متخصصة ومكتفية بذاتها في أمن الويب والتطبيقات وتطبيق الدفاعات المعمارية بـ `#![forbid(unsafe_code)]` دون الحاجة لدراسة المستويات الأخرى أولًا.
 
@@ -34,7 +34,7 @@
 | 6.3 | [تزوير الطلبات عبر المواقع والدفاع متعدد الطبقات (`Deep CSRF`, `Clickjacking`, `CORS` & `CSWSH`)](./03-csrf-clickjacking-cors-and-cswsh.md) | رموز `HMAC` المربوطة بالجلسة، `SameSite`، `Fetch Metadata`، سياسات `CORS` الصارمة، و `frame-ancestors 'none'`. |
 | 6.4 | [الحقن وتنفيذ الشيفرات ورفع الملفات (`SQLi`, `SSTI`, `XSS`, `XXE`, `ReDoS`)](./04-injection-xss-file-upload-and-parsing.md) | الاستعلامات المعلَّمة، قوالب `Askama`، صدّ `XSS`/`XXE`/`Zip Slip`، فحص `Magic Bytes`، و `regex` الخطي ضد `ReDoS`. |
 | 6.5 | [هجمات البروتوكولات وتهريب الطلبات (`SSRF`, `DNS Rebinding` & `HTTP Request Smuggling`)](./05-protocol-ssrf-and-request-smuggling.md) | صدّ `SSRF` و`DNS Rebinding` بـ `PinnedPublicEndpoint` و`IMDSv2`، وتهريب طلبات `HTTP` (`RFC 9112/9113/9114`). |
-| 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](./05b-cache-poisoning-and-race-conditions.md) | `Cache Poisoning/Deception` وتدافع الكاش، سباقات الحزمة الواحدة و`TOCTOU`، حرس `Idempotency` و`AtomicU64` CAS، وثغرات منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`). |
+| 6.5ب | [هجمات الذاكرة المخبأة وشروط السباق والتكافؤ ومنطق الأعمال (`Web Cache Poisoning`, `Race Conditions` & `Business Logic`)](./05b-cache-poisoning-and-race-conditions.md) | `Cache Poisoning/Deception` وتدافع التخزين المؤقت، سباقات الحزمة الواحدة و`TOCTOU`، حرس `Idempotency` و`AtomicU64` CAS، وثغرات منطق الأعمال (`Workflow`/`Pricing`/`Coupon Stacking`). |
 | 6.5ج | [هجمات التوجيه والخطافات وأمن `GraphQL` (`Host Injection`, `Open Redirect`, `Webhooks` & `GraphQL`)](./05c-routing-webhooks-and-graphql-security.md) | حقن `Host`، `Open Redirect` (`/%5cevil.com`)، `HPP`/`SSPP`، توقيع `Webhooks`، وأمن `GraphQL` (المقاطع وتفويض الحقول). |
 | 6.6 | [أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](./06-infrastructure-dos-and-patch-bypass.md) | `Subdomain Takeover` و`DNS CAA` (`RFC 8659`)، منع `panic!`/`HashDoS`/`Zip Bombs`/`Slowloris`، وهندسة الدفاع الجذري ضد `Patch Bypass`. |
 | 6.7 | [مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](./07-owasp-2020-2026-matrix-and-rust-defenses.md) | ربط 70 ثغرة عبر 7 إصدارات (`Web 2021`/`2025`، `API 2023`، `CI/CD`، `Kubernetes`، `LLM`، و`Agentic 2026 ASI01–ASI10`) بدفاعات Rust المعمارية. |
@@ -78,7 +78,7 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security milestone
 
 ## مشروع المرحلة وقائمة التحقق من الإتقان
 
-- **المخرج العملي (Standalone Milestone):** نفّذ بوابة قبول الطلبات وسياسة الكاش غير المحلولة في `exercises/ex-06-web-security/src/milestone.rs` (`evaluate_gateway`: مصادقة `MFA`، عزل المستأجرين مع إخفاء `404`، `CSRF`/`CORS`، منع تجاوز الترقيعات، `Path Traversal`، `ORDER BY`، `SSRF`، `Open Redirect`، ومفتاح وترويسات الكاش) دون `unsafe` أو `unwrap()`.
+- **المخرج العملي (Standalone Milestone):** نفّذ بوابة قبول الطلبات وسياسة التخزين المؤقت غير المحلولة في `exercises/ex-06-web-security/src/milestone.rs` (`evaluate_gateway`: مصادقة `MFA`، عزل المستأجرين مع إخفاء `404`، `CSRF`/`CORS`، منع تجاوز الترقيعات، `Path Traversal`، `ORDER BY`، `SSRF`، `Open Redirect`، ومفتاح وترويسات التخزين المؤقت) دون `unsafe` أو `unwrap()`.
 - **التمارين والتشخيص والمقارنة:** أكمل التمارين الـ 27، وأصلح **4 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-06-web-security/drills/` — ثم قارن حلّك بالحزمة المرجعية [`../examples/level-06-web-security/`](../examples/level-06-web-security/).
 - **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
 

@@ -46,6 +46,7 @@ from verifier.markdown_checks import (
     verify_deny_toml_blocks,
     verify_excluded_platform_domains,
     verify_external_snippet_hygiene,
+    verify_first_use_term_glossing,
     verify_heading_table_spacing,
     verify_l10_l12_no_typestate_allow_pragmas,
     verify_l5_l6_l11_analogy_and_walkthrough_guards,
@@ -209,6 +210,7 @@ def _run_lesson_or_readme_checks(
         verify_level09_security_helper_and_vm_invariants(md_file, text, repo_root, errors)
         verify_opening_walkthrough_symbol_parity(md_file, text, repo_root, errors)
         verify_walkthrough_identifier_parity(md_file, text, repo_root, errors)
+        verify_first_use_term_glossing(md_file, text, repo_root, errors)
         verify_axum_curl_response_parity(md_file, text, repo_root, errors)
         verify_level10_parity_guardrails(md_file, text, repo_root, errors)
         verify_lesson_table_row_length(
