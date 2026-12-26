@@ -2,10 +2,7 @@
 
 use super::*;
 
-impl<'ast, F> Visit<'ast> for AstWalker<F>
-where
-    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
-{
+impl<'ast> Visit<'ast> for AstWalker<'_> {
     fn visit_attribute(&mut self, node: &'ast Attribute) {
         if self.check(AstEvent::Attribute(node)) != WalkAction::Continue {
             return;

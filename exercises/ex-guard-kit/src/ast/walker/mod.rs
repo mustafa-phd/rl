@@ -128,7 +128,7 @@ pub enum AstEvent<'ast> {
     TypePtr(&'ast TypePtr),
 }
 
-struct AstWalker<F> {
+struct AstWalker<'p> {
     matched: bool,
     short_circuit: bool,
     skip_non_executing_macros: bool,
@@ -136,15 +136,12 @@ struct AstWalker<F> {
     skip_root_expr: bool,
     macro_depth: usize,
     ctx: WalkContext,
-    predicate: F,
+    predicate: &'p mut dyn FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
 }
 
-impl<F> AstWalker<F>
-where
-    F: FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
-{
+impl<'p> AstWalker<'p> {
     fn new_prunable(
-        predicate: F,
+        predicate: &'p mut dyn FnMut(AstEvent<'_>, WalkContext) -> WalkAction,
         initial_ctx: WalkContext,
         short_circuit: bool,
         skip_non_executing_macros: bool,
