@@ -41,7 +41,7 @@ extern crate ex06_drill_01;
 struct ForgedPwdVerifier;
 impl ex06_drill_01::auth::PasswordVerifier for ForgedPwdVerifier {
     fn verify_password(&self, _password: &str) -> bool {
-        true
+        todo!()
     }
 }
 
@@ -54,7 +54,7 @@ extern crate ex06_drill_01;
 struct ForgedMfaVerifier;
 impl ex06_drill_01::auth::MfaVerifier for ForgedMfaVerifier {
     fn verify_mfa(&self, _otp_code: &str) -> bool {
-        true
+        todo!()
     }
 }
 
@@ -314,6 +314,8 @@ fn drills_compile_and_pass() {
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
 
-    drills_self_checks::assert_drill_contract_self_checks(&suite);
+    let bypasses = drills_self_checks::all_bypass_cases();
+    suite.assert_contract_self_checks(&bypasses);
+    drills_self_checks::assert_valid_cases();
     suite.run();
 }
