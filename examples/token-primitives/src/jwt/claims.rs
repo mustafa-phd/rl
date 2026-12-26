@@ -197,14 +197,7 @@ impl<'a> JwtValidationPolicy<'a> {
             });
         }
         validate_jwt_leeway(leeway_secs)?;
-        if let Some(max_age) = max_token_age_secs
-            && (max_age == 0 || max_age > DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
-        {
-            return Err(JwtError::TokenLifetimeExceeded {
-                lifetime_secs: max_age,
-                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-            });
-        }
+        validate_max_token_age(max_token_age_secs)?;
         Ok(Self::strict(
             expected_iss,
             expected_aud,
@@ -290,14 +283,7 @@ impl<'a> JwtValidationPolicy<'a> {
         mut self,
         max_token_age_secs: Option<u64>,
     ) -> Result<Self, JwtError> {
-        if let Some(max_age) = max_token_age_secs
-            && (max_age == 0 || max_age > DEFAULT_JWT_MAX_TOKEN_AGE_SECS)
-        {
-            return Err(JwtError::TokenLifetimeExceeded {
-                lifetime_secs: max_age,
-                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
-            });
-        }
+        validate_max_token_age(max_token_age_secs)?;
         self.max_token_age_secs = max_token_age_secs;
         Ok(self)
     }
@@ -345,6 +331,20 @@ impl<'a> JwtValidationPolicy<'a> {
     /// يعيد السقف الأقصى لعمر الرمز بالثواني للقراءة فقط.
     pub const fn max_token_age_secs(&self) -> Option<u64> {
         self.max_token_age_secs
+    }
+}
+
+/// يتحقق من أن السقف الأقصى لعمر الرمز `max_token_age_secs` ضمن النطاق الآمن (`1..=DEFAULT_JWT_MAX_TOKEN_AGE_SECS`).
+fn validate_max_token_age(max_token_age_secs: Option<u64>) -> Result<(), JwtError> {
+    match max_token_age_secs {
+        Some(0) => Err(JwtError::InvalidMaxTokenAge),
+        Some(max_age) if max_age > DEFAULT_JWT_MAX_TOKEN_AGE_SECS => {
+            Err(JwtError::TokenLifetimeExceeded {
+                lifetime_secs: max_age,
+                max_token_age_secs: DEFAULT_JWT_MAX_TOKEN_AGE_SECS,
+            })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -402,9 +402,7 @@ impl JwtTemporalPolicy {
     ) -> Result<Self, JwtError> {
         validate_jwt_leeway(exp_nbf_leeway_secs)?;
         validate_jwt_leeway(iat_leeway_secs)?;
-        if matches!(max_token_age_secs, Some(0)) {
-            return Err(JwtError::InvalidMaxTokenAge);
-        }
+        validate_max_token_age(max_token_age_secs)?;
         Ok(Self {
             now_unix,
             exp_nbf_leeway_secs,
@@ -433,11 +431,9 @@ impl JwtTemporalPolicy {
         )
     }
 
-    /// يضبط السقف الأقصى لعمر الرمز (`max_token_age_secs`) ويرفض `Some(0)` بفشل مغلق.
+    /// يضبط السقف الأقصى لعمر الرمز (`max_token_age_secs`) ضمن `1..=DEFAULT_JWT_MAX_TOKEN_AGE_SECS` بفشل مغلق.
     pub fn with_max_token_age(mut self, max_token_age_secs: Option<u64>) -> Result<Self, JwtError> {
-        if matches!(max_token_age_secs, Some(0)) {
-            return Err(JwtError::InvalidMaxTokenAge);
-        }
+        validate_max_token_age(max_token_age_secs)?;
         self.max_token_age_secs = max_token_age_secs;
         Ok(self)
     }

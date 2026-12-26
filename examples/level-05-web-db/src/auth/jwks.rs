@@ -9,14 +9,14 @@ use ed25519_dalek::VerifyingKey;
 use thiserror::Error;
 use token_primitives::{
     CanonicalEd25519Key, DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES, InlineLabel,
-    JwtClaims, JwtError, JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SplitJwtParts,
+    JwtClaims, JwtError, JwtValidationPolicy, SplitJwtParts, ValidatedJwtHeader,
 };
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::AuthError;
 use super::jwt::{
     DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES,
-    validate_jwt_header_ref, verify_eddsa_signature_and_claims,
+    verify_eddsa_signature_and_claims,
 };
 use super::revocation::{RevocationStore, enforce_jti_revocation};
 
@@ -299,54 +299,22 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
                 max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
             }));
         }
-        let (kid_buf, kid_len, alg_buf, alg_len) = {
-            let mut header_buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
-            let header =
-                token_primitives::decode_jwt_header_into(parts.header_b64, &mut header_buf)?;
-
-            validate_jwt_header_ref(&header, JwkAlgorithm::SUPPORTED_ALGORITHMS, policy)?;
-
-            let kid = header
-                .kid()
-                .filter(|k| !k.is_empty())
-                .ok_or(JwksError::MissingKeyId)?;
-
-            if let Some(pinned_kid) = policy.pinned_kid() {
-                if kid != pinned_kid {
-                    return Err(AuthError::Jwt(JwtError::UnpinnedKeyId {
-                        expected: InlineLabel::from_str_trunc(pinned_kid),
-                        actual: InlineLabel::from_str_trunc(kid),
-                    }));
-                }
-                token_primitives::validate_safe_kid(kid)?;
-            }
-
-            // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
-            let snapshot = Arc::clone(&*self.keys_tx.borrow());
-            if let Some(entry) = snapshot.get(kid) {
-                return Self::verify_with_entry(parts, header.alg(), entry, policy, revocations);
-            }
-
-            let kid_bytes = kid.as_bytes();
-            if kid_bytes.len() > 128 {
-                return Err(JwtError::UnsafeKid.into());
-            }
-            let mut kid_buf = [0u8; 128];
-            kid_buf[..kid_bytes.len()].copy_from_slice(kid_bytes);
-
-            let alg_bytes = header.alg().as_bytes();
-            if alg_bytes.len() > 16 {
-                return Err(JwtError::DisallowedAlgorithm(InlineLabel::from_str_trunc(
-                    header.alg(),
-                ))
-                .into());
-            }
-            let mut alg_buf = [0u8; 16];
-            alg_buf[..alg_bytes.len()].copy_from_slice(alg_bytes);
-            (kid_buf, kid_bytes.len(), alg_buf, alg_bytes.len())
+        let validated_header = match ValidatedJwtHeader::validate(
+            parts.header_b64,
+            JwkAlgorithm::SUPPORTED_ALGORITHMS,
+            policy,
+        ) {
+            Ok(header) => header,
+            Err(JwtError::MissingKeyId) => return Err(AuthError::Jwks(JwksError::MissingKeyId)),
+            Err(err) => return Err(AuthError::Jwt(err)),
         };
-        let kid = std::str::from_utf8(&kid_buf[..kid_len]).map_err(|_| JwtError::UnsafeKid)?;
-        let alg = std::str::from_utf8(&alg_buf[..alg_len]).map_err(|_| JwtError::InvalidJson)?;
+        let kid = validated_header.kid().ok_or(JwksError::MissingKeyId)?;
+
+        // المسار السريع (قراءة لقطة Arc من watch دون قفل تحديث): المفتاح موجود في الكاش.
+        let snapshot = Arc::clone(&*self.keys_tx.borrow());
+        if let Some(entry) = snapshot.get(kid) {
+            return Self::verify_with_entry(parts, validated_header, entry, policy, revocations);
+        }
 
         // المسار البطيء (kid مجهول): تسلسل أحادي الرحلة عبر tokio::sync::Mutex دون حجب القارئين.
         let mut last_refresh = self.refresh_gate.lock().await;
@@ -354,7 +322,7 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
         let latest = Arc::clone(&*self.keys_tx.borrow());
         if let Some(entry) = latest.get(kid) {
             drop(last_refresh);
-            return Self::verify_with_entry(parts, alg, entry, policy, revocations);
+            return Self::verify_with_entry(parts, validated_header, entry, policy, revocations);
         }
 
         if let Some(last_ts) = *last_refresh
@@ -385,26 +353,27 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             AuthError::Jwks(JwksError::UnknownKeyId(InlineLabel::from_str_trunc(kid)))
         })?;
 
-        Self::verify_with_entry(parts, alg, entry, policy, revocations)
+        Self::verify_with_entry(parts, validated_header, entry, policy, revocations)
     }
 
     fn verify_with_entry(
         parts: SplitJwtParts<'_>,
-        header_alg: &str,
+        validated_header: ValidatedJwtHeader<'_>,
         entry: &JwkKeyMaterial,
         policy: &JwtValidationPolicy<'_>,
         revocations: Option<&dyn RevocationStore>,
     ) -> Result<JwtClaims, AuthError> {
         // تثبيت الخوارزمية وفق المفتاح العام الموثوق في JWKS لا وفق ترويسة الرمز غير الموثوقة.
-        if header_alg != entry.alg.as_str() {
+        if validated_header.alg() != entry.alg.as_str() {
             return Err(AuthError::Jwt(JwtError::DisallowedAlgorithm(
-                InlineLabel::from_str_trunc(header_alg),
+                InlineLabel::from_str_trunc(validated_header.alg()),
             )));
         }
 
         let claims = match entry.alg {
             JwkAlgorithm::EdDsa => verify_eddsa_signature_and_claims(
                 parts,
+                validated_header,
                 entry.verifying_key.verifying_key(),
                 policy,
             )?,

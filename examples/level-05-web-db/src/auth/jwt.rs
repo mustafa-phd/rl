@@ -2,8 +2,8 @@
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use token_primitives::{
-    Hs256Key, JwtClaims, JwtError, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims,
-    JwtTemporalPolicy, JwtValidationPolicy, SecretString, SplitJwtParts,
+    Hs256Key, JwtClaims, JwtError, JwtTemporalClaims, JwtTemporalPolicy, JwtValidationPolicy,
+    SecretString, SplitJwtParts, ValidatedJwtHeader,
 };
 
 use super::AuthError;
@@ -25,17 +25,6 @@ pub fn sign_jwt_hs256_with_kid(
     claims: &JwtClaims,
 ) -> Result<SecretString, JwtError> {
     token_primitives::sign_jwt_hs256(key, Some(kid.as_ref()), Some("JWT"), claims)
-}
-
-pub(super) fn validate_jwt_header_ref(
-    header: &JwtHeaderRef<'_>,
-    allowed_algorithms: &[&str],
-    policy: &JwtValidationPolicy<'_>,
-) -> Result<(), JwtError> {
-    token_primitives::validate_jwt_leeway(policy.exp_nbf_leeway_secs())?;
-    token_primitives::validate_jwt_leeway(policy.iat_leeway_secs())?;
-    let header_policy = JwtHeaderPolicy::for_validation_policy(allowed_algorithms, policy);
-    token_primitives::validate_jwt_header_ref(header, &header_policy)
 }
 
 pub(super) fn validate_temporal_and_max_ttl(
@@ -75,10 +64,16 @@ pub fn sign_jwt_eddsa_with_kid(
 
 pub(super) fn verify_eddsa_signature_and_claims(
     parts: SplitJwtParts<'_>,
+    validated_header: ValidatedJwtHeader<'_>,
     verifying_key: &VerifyingKey,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
-    token_primitives::verify_eddsa_signature_and_claims(parts, verifying_key, policy)
+    token_primitives::verify_eddsa_signature_and_claims(
+        parts,
+        validated_header,
+        verifying_key,
+        policy,
+    )
 }
 
 /// يتحقق بصرامة من رمز `JWT HS256` عبر التفويض المباشر إلى `token-primitives`.

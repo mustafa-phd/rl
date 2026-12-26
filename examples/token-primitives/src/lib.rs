@@ -56,13 +56,13 @@ pub use jwt::{
     JwtClaims, JwtError, JwtHeader, JwtHeaderPolicy, JwtHeaderRef, JwtTemporalClaims,
     JwtTemporalPolicy, JwtValidationPolicy, KidValidationMode, MAX_DECODED_JWT_HEADER_BYTES,
     MIN_OAUTH_STATE_ENTROPY_BITS, SafeJwtHeader, SignatureRequirement, SplitJwtParts,
-    decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
+    ValidatedJwtHeader, decode_and_validate_jwt_claims, decode_jwt_header, decode_jwt_header_into,
     deserialize_non_null_crit, deserialize_non_null_string, deserialize_non_null_u64,
     is_allowed_https_url, is_allowed_https_url_with_ports, parse_strict_port,
     revocation_retain_until_unix, sign_jws_compact, sign_jwt_eddsa, sign_jwt_eddsa_with_kid,
     sign_jwt_hs256, sign_jwt_hs256_with_header, split_jwt_parts, validate_jwt_header,
     validate_jwt_header_ref, validate_jwt_leeway, validate_jwt_temporal_claims, validate_safe_kid,
-    verify_eddsa_signature_and_claims, verify_jwt_hs256,
+    verify_eddsa_signature_and_claims, verify_jwt_eddsa, verify_jwt_hs256,
 };
 pub use keys::{
     ApiKeyPepper, HmacKey, Hs256Domain, Hs256Key, KeyDomain, PasetoLocalKey, SecretKey32,

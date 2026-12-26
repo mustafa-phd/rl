@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 arbitrary = { version = "1.5", features = ["derive"] }
+ed25519-dalek = { workspace = true }
 hmac = { workspace = true }
 level-09-crypto-pqc = { path = "../level-09-crypto-pqc", features = ["test-vectors"] }
 secret-primitives = { workspace = true, features = ["hmac-framing"] }

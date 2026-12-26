@@ -2948,6 +2948,7 @@ name = "level-09-fuzz"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "ed25519-dalek",
  "hmac 0.13.0",
  "level-09-crypto-pqc",
  "rl-alloc-counter",
