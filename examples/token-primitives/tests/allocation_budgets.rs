@@ -24,6 +24,7 @@ fn token_primitives_allocation_budgets() {
     jwt::assert_decode_and_validate_jwt_claims_stack_decode_budget();
     jwt::assert_safe_jwt_header_try_from_owned_zero_allocs();
     jwt::assert_jwt_preauth_error_rejections_zero_allocs();
+    jwt::assert_borrowed_claims_hook_zero_alloc_rejections();
     paseto_and_macs::assert_https_url_allowlist_zero_allocs();
     paseto_and_macs::assert_pkce_hex_and_base64url_len_zero_allocs();
 }

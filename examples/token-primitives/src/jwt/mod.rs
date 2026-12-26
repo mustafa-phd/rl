@@ -18,6 +18,7 @@
 //!   `iat <= now + iat_leeway`، `exp`، `nbf`، وسقف عمر الرمز `max_token_age_secs` بحسابات مشبعة وهامش `<= 30s`).
 
 mod claims;
+mod claims_ref;
 mod eddsa;
 mod header;
 mod policy;
@@ -28,10 +29,12 @@ pub use claims::{
     decode_and_validate_jwt_claims, revocation_retain_until_unix, validate_jwt_leeway,
     validate_jwt_temporal_claims,
 };
+pub use claims_ref::{JwtAudienceRef, JwtClaimsRef, decode_and_validate_jwt_claims_with_hook};
 pub use eddsa::{
     DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES, DEFAULT_MAX_JWT_EDDSA_TOKEN_BYTES, ValidatedJwtHeader,
     sign_jwt_eddsa, sign_jwt_eddsa_with_header, sign_jwt_eddsa_with_kid,
-    verify_eddsa_signature_and_claims, verify_jwt_eddsa,
+    verify_eddsa_signature_and_claims, verify_eddsa_signature_and_claims_with_hook,
+    verify_jwt_eddsa,
 };
 pub use header::{
     JwtHeader, JwtHeaderRef, SafeJwtHeader, decode_jwt_header, decode_jwt_header_into,
@@ -47,6 +50,7 @@ pub use verify::sign_jwt_hs256_with_unvalidated_header;
 pub use verify::{
     SignatureRequirement, SplitJwtParts, sign_jws_compact, sign_jwt_hs256,
     sign_jwt_hs256_with_header, split_jwt_parts, verify_jwt_hs256,
+    verify_jwt_hs256_with_claims_hook,
 };
 
 use crate::encoding::base64url_encoded_len;

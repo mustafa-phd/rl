@@ -209,6 +209,37 @@ fn demo_bump_arena() {
 
 > **تطبيق مرجعي كامل:** راجع تنفيذ `BumpArena` و`alloc` و`alloc_bytes` و`reset` واختباراته في [`examples/level-08-performance/src/arena.rs`](../examples/level-08-performance/src/arena.rs).
 
+### ج. مسارات الرفض الصفرية التخصيص وأخطاء صدّ الإغراق (`Zero-Alloc Rejection Errors`)
+
+**المشكلة:** استخدام `io::Error::new` مع `format!` عند رفض مدخلات متجاوزة للحد أو منتهية المهلة يخصّص كائنات على الكومة لكل طلب مرفوض، فيحوّل آلية الدفاع إلى أداة تضخيم للذاكرة تحت هجمات حجب الخدمة (`DoS`).
+
+**التشبيه:** الفرق بين `io::Error::new(kind, format!(...))` و `io::Error::from(kind)` يشبه الفرق بين **طباعة خطاب رفض مخصّص لكل متسلل عند البوابة** ورفع **إشارة حمراء ثابتة بلا ورق**؛ ويتوقف التشبيه عند الأخطاء التشغيلية النادرة داخل مسار مصادَق عليه حيث تفيد رسالة تشخيصية مفصّلة في السجلات.
+
+لإبقاء مسار الرفض عند صفر تخصيصات كومة، نعيد `io::Error::from(ErrorKind::...)` (التي تخزّن نوع الخطأ مضمّنًا دون حجز `Box` أو `String`) أو نوع خطأ مكدّسيًا ينفّذ `Copy`:
+
+```rust
+use std::io::{self, ErrorKind};
+
+fn check_line_len(line: &[u8], max_bytes: usize) -> io::Result<()> {
+    if max_bytes == 0 {
+        return Err(io::Error::from(ErrorKind::InvalidInput));
+    }
+    if line.len() > max_bytes {
+        return Err(io::Error::from(ErrorKind::InvalidData));
+    }
+    Ok(())
+}
+
+let err = check_line_len(b"123456", 5).unwrap_err();
+println!("kind={:?}", err.kind());
+// kind=InvalidData
+```
+
+**شرح خطوةً بخطوة:**
+1. يُعيد الشرط الأول `io::Error::from(ErrorKind::InvalidInput)` بصفر تخصيصات كومة عند تمرير حدّ صفري غير صالح.
+2. يُعيد الشرط الثاني `io::Error::from(ErrorKind::InvalidData)` فور تجاوز الطول دون استدعاء `format!` أو تغليف نص خطأ داخل `Box`.
+3. يحافظ هذا النمط على دقة `ErrorKind` مع صفر تخصيصات في مسارات الرفض (كما في [`examples/bounded-io-primitives/src/lib.rs`](../examples/bounded-io-primitives/src/lib.rs) و [`examples/level-09-crypto-pqc/src/framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs)).
+
 ## 3. منظومة النسخ الصفري ومقارنة تقنيات المسار الساخن
 
 **المشكلة:** كيف نتجنب نسخ الحمولات الشبكية وتخصيص النصوص القصيرة وفك تسلسل البيانات عند تمريرها بين المهام والعمليات في الأنظمة الإنتاجية؟

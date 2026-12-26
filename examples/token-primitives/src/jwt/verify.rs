@@ -5,10 +5,11 @@ use super::JwtHeader;
 use super::{
     DEFAULT_MAX_JWT_CLAIMS_BYTES, DEFAULT_MAX_JWT_HEADER_BYTES,
     DEFAULT_MAX_JWT_HS256_SIGNATURE_BYTES, DEFAULT_MAX_JWT_HS256_TOKEN_BYTES,
-    DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtClaims, JwtError, JwtHeaderPolicy,
+    DEFAULT_MAX_JWT_TOKEN_BYTES, InlineLabel, JwtClaims, JwtClaimsRef, JwtError, JwtHeaderPolicy,
     JwtValidationPolicy, MAX_DECODED_JWT_HEADER_BYTES, SafeJwtHeader,
-    decode_and_validate_jwt_claims, decode_jwt_header_into, normalize_jwt_typ,
-    validate_jwt_header_ref, validate_jwt_leeway, validate_safe_kid,
+    decode_and_validate_jwt_claims, decode_and_validate_jwt_claims_with_hook,
+    decode_jwt_header_into, normalize_jwt_typ, validate_jwt_header_ref, validate_jwt_leeway,
+    validate_safe_kid,
 };
 use crate::encoding::{
     base64url_decode_fixed, base64url_decoded_len_exact, base64url_encode_into,
@@ -307,18 +308,11 @@ pub fn sign_jwt_hs256(
     sign_jwt_hs256_serializable_header(key, &header, claims)
 }
 
-/// يتحقق بصرامة ومن دون نسخ لمدخل التوقيع من رمز `JWT HS256` بأولوية المصادقة (`MAC-First`):
-/// 1. يفحص حدود هامش الساعة (`<= 30s`).
-/// 2. يقسّم الرمز عبر [`split_jwt_parts`] (رافضًا التوقيع الفارغ) ويفحص حدود طول المقاطع دون تخصيص.
-/// 3. يفك ترميز الوسم (32 بايت) على المكدس ويتحقق من وسم `HMAC-SHA256` بزمن ثابت **قبل** تحليل الترويسة.
-/// 4. يفك ترميز الترويسة المصادَق عليها على المكدس عبر [`decode_jwt_header_into`] ويفحصها عبر
-///    [`validate_jwt_header_ref`] (`alg == "HS256"`، رفض `alg: none` و`crit`، فحص `kid` و`jku`/`x5u` و`typ`).
-/// 5. يفحص `iss` و `aud` والثوابت الزمنية عبر [`decode_and_validate_jwt_claims`].
-pub fn verify_jwt_hs256(
-    token: &str,
+fn verify_jwt_hs256_mac_and_header<'a>(
+    token: &'a str,
     key: &Hs256Key,
     policy: &JwtValidationPolicy<'_>,
-) -> Result<JwtClaims, JwtError> {
+) -> Result<SplitJwtParts<'a>, JwtError> {
     validate_jwt_leeway(policy.exp_nbf_leeway_secs())?;
     validate_jwt_leeway(policy.iat_leeway_secs())?;
 
@@ -381,7 +375,40 @@ pub fn verify_jwt_hs256(
         validate_safe_kid(actual_kid)?;
     }
 
+    Ok(parts)
+}
+
+/// يتحقق بصرامة ومن دون نسخ لمدخل التوقيع من رمز `JWT HS256` بأولوية المصادقة (`MAC-First`):
+/// 1. يفحص حدود هامش الساعة (`<= 30s`).
+/// 2. يقسّم الرمز عبر [`split_jwt_parts`] (رافضًا التوقيع الفارغ) ويفحص حدود طول المقاطع دون تخصيص.
+/// 3. يفك ترميز الوسم (32 بايت) على المكدس ويتحقق من وسم `HMAC-SHA256` بزمن ثابت **قبل** تحليل الترويسة.
+/// 4. يفك ترميز الترويسة المصادَق عليها على المكدس عبر [`decode_jwt_header_into`] ويفحصها عبر
+///    [`validate_jwt_header_ref`] (`alg == "HS256"`، رفض `alg: none` و`crit`، فحص `kid` و`jku`/`x5u` و`typ`).
+/// 5. يفحص `iss` و `aud` والثوابت الزمنية عبر [`decode_and_validate_jwt_claims`].
+pub fn verify_jwt_hs256(
+    token: &str,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy<'_>,
+) -> Result<JwtClaims, JwtError> {
+    let parts = verify_jwt_hs256_mac_and_header(token, key, policy)?;
     decode_and_validate_jwt_claims(parts.claims_b64(), policy)
+}
+
+/// يتحقق بصرامة من رمز `JWT HS256` بأولوية المصادقة (`MAC-First`) ويمرّر المطالبات المستعارة
+/// ([`JwtClaimsRef`]) إلى خطّاف `on_validated_claims` (مثل فحص إلغاء `jti`) **قبل** تخصيص سلاسل
+/// [`JwtClaims`] المملوكة على الكومة.
+pub fn verify_jwt_hs256_with_claims_hook<E, F>(
+    token: &str,
+    key: &Hs256Key,
+    policy: &JwtValidationPolicy<'_>,
+    on_validated_claims: F,
+) -> Result<JwtClaims, E>
+where
+    E: From<JwtError>,
+    F: FnOnce(&JwtClaimsRef<'_>) -> Result<(), E>,
+{
+    let parts = verify_jwt_hs256_mac_and_header(token, key, policy)?;
+    decode_and_validate_jwt_claims_with_hook(parts.claims_b64(), policy, on_validated_claims)
 }
 
 #[cfg(test)]

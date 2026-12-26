@@ -160,15 +160,51 @@ fn assert_framing_fuzz_steady_state_budgets() {
     // 1) fuzz_parse_raw must perform zero allocations
     ALLOC.assert_zero_allocs("fuzz_parse_raw", || fuzz_parse_raw(&framed));
 
-    // 2) fuzz_read_bounded_frame: warmup thread-local FramingFuzzScratch, then only the
-    //    expired-deadline std::io::Error::new(...) inside read_bounded_frame_with_deadline
-    //    allocates (3 small boxes for Custom + dyn Error + String), with 0 harness allocs/reallocs.
+    // 2) fuzz_read_bounded_frame: warmup thread-local FramingFuzzScratch, then steady-state
+    //    expired-deadline, invalid-header, and EOF rejections perform zero heap allocations.
     fuzz_read_bounded_frame(&single_frame);
     ALLOC.assert_max_allocs(
         "fuzz_read_bounded_frame steady-state after warmup",
-        AllocDelta::new(3, 0),
+        AllocDelta::new(0, 0),
         || fuzz_read_bounded_frame(&single_frame),
     );
+
+    let mut scratch_buf = Vec::new();
+    let expired = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_millis(1))
+        .unwrap();
+    let timeout_err = ALLOC
+        .assert_zero_allocs("read_bounded_frame_with_deadline expired", || {
+            framing::read_bounded_frame_with_deadline(
+                &mut std::io::Cursor::new(&single_frame),
+                &mut scratch_buf,
+                expired,
+            )
+        })
+        .unwrap_err();
+    assert_eq!(timeout_err.kind(), std::io::ErrorKind::TimedOut);
+
+    let future = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let bad_hdr_err = ALLOC
+        .assert_zero_allocs("read_bounded_frame invalid header", || {
+            framing::read_bounded_frame(
+                &mut std::io::Cursor::new(&[0x09, 0x00, 0x00, 0x00]),
+                &mut scratch_buf,
+            )
+        })
+        .unwrap_err();
+    assert_eq!(bad_hdr_err.kind(), std::io::ErrorKind::InvalidData);
+
+    let eof_err = ALLOC
+        .assert_zero_allocs("read_bounded_frame_with_deadline unexpected EOF", || {
+            framing::read_bounded_frame_with_deadline(
+                &mut std::io::Cursor::new(&[0x01, 0x00]),
+                &mut scratch_buf,
+                future,
+            )
+        })
+        .unwrap_err();
+    assert_eq!(eof_err.kind(), std::io::ErrorKind::UnexpectedEof);
 
     // 3) fuzz_frame_decoder: warmup thread-local FramingFuzzScratch, then verify strictly bounded
     //    decoder-internal allocations (FrameDecoder internal Vec) with zero harness reallocations.

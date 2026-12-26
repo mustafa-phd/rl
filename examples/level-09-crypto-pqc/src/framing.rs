@@ -289,8 +289,7 @@ fn read_bounded_frame_inner(
     let mut raw_hdr = [0u8; HEADER_LEN];
     read_exact(&mut raw_hdr)?;
 
-    let hdr =
-        FrameHeader::parse(raw_hdr).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+    let hdr = FrameHeader::parse(raw_hdr).map_err(|_| io::Error::from(ErrorKind::InvalidData))?;
 
     let frame_len = HEADER_LEN + usize::from(hdr.payload_len());
     buf.reserve(frame_len);
@@ -332,25 +331,16 @@ fn read_exact_until_deadline<R: Read>(
 ) -> io::Result<()> {
     while !dst.is_empty() {
         if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                ErrorKind::TimedOut,
-                "frame read exceeded total deadline",
-            ));
+            return Err(io::Error::from(ErrorKind::TimedOut));
         }
         match reader.read(dst) {
             Ok(0) => {
-                return Err(io::Error::new(
-                    ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                ));
+                return Err(io::Error::from(ErrorKind::UnexpectedEof));
             }
             Ok(n) => {
                 dst = &mut dst[n..];
                 if !dst.is_empty() && Instant::now() > deadline {
-                    return Err(io::Error::new(
-                        ErrorKind::TimedOut,
-                        "frame read exceeded total deadline",
-                    ));
+                    return Err(io::Error::from(ErrorKind::TimedOut));
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
