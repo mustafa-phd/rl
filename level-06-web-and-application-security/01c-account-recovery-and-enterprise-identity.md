@@ -389,21 +389,18 @@ assert_eq!((rot(&mut m, "s", "v1", "a;b"), rot(&mut m, "s", "v1", "v2")), (Err("
 
 ### 1. البنية الموحدة الكاملة لهيكل `DeviceTokenVault`
 
-يجمع الهيكل التالي بين `register_device` و`rotate_or_revoke` مع اختبارات تكرار `selector` والمدخلات غير الصالحة و`next_validator` الفارغ:
-
-أولًا، نتحقق من سلامة جزئي المعرّف والمدقّق (`ok_part`) ونسجّل الجهاز داخل `DeviceTokenVault` بحفظ بصمته المجهّزة لا السرّ الخام، مع رفض تكرار `selector`:
+يجمع الهيكل التالي بين `register_device` و`rotate_or_revoke` مع فحص قائمة سماح `cookie-octet` عبر `ok_part` واختبارات تكرار `selector` و`next_validator` الفارغ وكشف السرقة:
 
 ```rust
 use std::collections::{HashMap, hash_map::RandomState};
 use std::hash::{BuildHasher, Hasher};
-
 fn ok_part(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes().all(|b| {
-            matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
-        })
+    !s.is_empty() && s.bytes().all(|b| {
+        matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x39 | 0x3C..=0x5B | 0x5D..=0x7E)
+    })
 }
-
+#[derive(Debug, PartialEq, Eq)]
+enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
 struct DeviceTokenVault { hasher: RandomState, entries: HashMap<String, (u64, u64)> }
 impl DeviceTokenVault {
     fn new() -> Self { Self { hasher: RandomState::new(), entries: HashMap::new() } }
@@ -419,50 +416,32 @@ impl DeviceTokenVault {
         self.entries.insert(sel.into(), (uid, self.digest(val)));
         Ok(())
     }
+    fn rotate_or_revoke(&mut self, sel: &str, val: &str, next: &str) -> RotateResult {
+        if !ok_part(sel) || !ok_part(val) || !ok_part(next) { return RotateResult::Invalid; }
+        let Some(&(uid, stored)) = self.entries.get(sel) else { return RotateResult::Invalid };
+        if std::hint::black_box(stored ^ self.digest(val)) != 0 {
+            self.entries.retain(|_, (u, _)| *u != uid);
+            return RotateResult::TheftDetected(uid);
+        }
+        let nh = self.digest(next);
+        if std::hint::black_box(stored ^ nh) == 0 { return RotateResult::ValidatorReused; }
+        self.entries.insert(sel.into(), (uid, nh));
+        RotateResult::Authenticated(uid)
+    }
 }
 let mut v = DeviceTokenVault::new();
 assert!(v.register_device(42, "a b", "v1").is_err() && v.register_device(42, "s1", "v1").is_ok());
 assert!(v.register_device(42, "s1", "v2").is_err());
+assert_eq!(v.rotate_or_revoke("s1", "v1", ""), RotateResult::Invalid);
+assert_eq!(v.rotate_or_revoke("s1", "v1", "v1"), RotateResult::ValidatorReused);
+assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42));
+assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `ok_part` القيم الفارغة أو المحتوية على مسافات وفواصل خطرة قبل إدراجها في الخزنة.
-2. تتحقق `register_device` من عدم تكرار `sel` داخل `self.entries` ثم تخزّن `(uid, self.digest(val))` بدل السرّ الخام.
-3. تثبت الاختبارات رفض `"a b"` وتكرار `"s1"` وقبول التسجيل الصالح الأول فقط.
-
-ثانيًا، ننفّذ `rotate_or_revoke` التي تمنع إعادة استخدام المدقّق نفسه وتُبطل جميع جلسات المستخدم عند كشف محاولة سرقة:
-
-```rust
-use std::collections::HashMap;
-
-#[derive(Debug, PartialEq, Eq)]
-enum RotateResult { Authenticated(u64), ValidatorReused, TheftDetected(u64), Invalid }
-
-fn rotate_or_revoke(
-    entries: &mut HashMap<&'static str, (u64, u64)>, sel: &'static str, val: u64, next: u64,
-) -> RotateResult {
-    if next == 0 { return RotateResult::Invalid; }
-    let Some(&(uid, stored)) = entries.get(sel) else { return RotateResult::Invalid };
-    if std::hint::black_box(stored ^ val) != 0 {
-        entries.retain(|_, (u, _)| *u != uid);
-        return RotateResult::TheftDetected(uid);
-    }
-    if std::hint::black_box(stored ^ next) == 0 { return RotateResult::ValidatorReused; }
-    entries.insert(sel, (uid, next));
-    RotateResult::Authenticated(uid)
-}
-
-let mut entries = HashMap::from([("s1", (42u64, 0x1111))]);
-assert_eq!(rotate_or_revoke(&mut entries, "s1", 0x1111, 0), RotateResult::Invalid);
-assert_eq!(rotate_or_revoke(&mut entries, "s1", 0x1111, 0x1111), RotateResult::ValidatorReused);
-assert_eq!(rotate_or_revoke(&mut entries, "s1", 0x1111, 0x2222), RotateResult::Authenticated(42));
-assert_eq!(rotate_or_revoke(&mut entries, "s1", 0x1111, 0x9999), RotateResult::TheftDetected(42));
-```
-
-**ما يحدث خطوة خطوة:**
-1. ترفض `rotate_or_revoke` المدقّق الجديد الفارغ (`0`) بـ `RotateResult::Invalid` وتمنع إعادة استخدام البصمة نفسها (`ValidatorReused`).
-2. عند تطابق البصمة الحالية (`0x1111`) مع بصمة جديدة مختلفة (`0x2222`)، تدوّر الخزنة البصمة وتُعيد `Authenticated(42)`.
-3. عند إعادة تقديم البصمة القديمة (`0x1111`) بعد تدويرها، تحذف `entries.retain` جميع جلسات المستخدم `42` وتُعيد `TheftDetected(42)`.
+1. تتحقق `register_device` من سلامة `sel` و`val` عبر `ok_part` وعدم تكرار `sel` في `self.entries`، ثم تخزّن `(uid, self.digest(val))` لا السرّ الخام.
+2. تتحقق `rotate_or_revoke` من سلامة المدخلات الثلاثة (`sel`, `val`, `next`) بقائمة سماح `cookie-octet` فترفض `""` بـ `RotateResult::Invalid` وتمنع إعادة استخدام البصمة نفسها (`ValidatorReused`).
+3. عند فشل مقارنة البصمة (إعادة تقديم `"v1"` بعد تدويره إلى `"v2"`)، تمسح `self.entries.retain` جميع جلسات المستخدم `42` وتُعيد `RotateResult::TheftDetected(42)`.
 
 ### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (بروتوكول `TLS` المتبادل `mTLS` وإثبات الحيازة `DPoP`)
 
