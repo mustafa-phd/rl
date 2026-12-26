@@ -100,6 +100,231 @@ fn recovery_service_consumes_once_supersedes_active_and_rejects_foreign_tokens()
     );
 }
 
+fn assert_webauthn_origin_flags_and_owner_checks(
+    verifier: &mut WebAuthnVerifier,
+    valid: &AssertionInput<'_>,
+) {
+    // 2. أصل مختلف + استهلاك التحدي عند الفشل
+    verifier
+        .issue_challenge("ch-2", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            origin: "https://evil.example.com",
+            challenge: "ch-2",
+            sign_count: 12,
+            ..*valid
+        }),
+        Err(ModernAuthError::OriginMismatch)
+    );
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            challenge: "ch-2",
+            sign_count: 12,
+            ..*valid
+        }),
+        Err(ModernAuthError::UnknownOrReplayedChallenge)
+    );
+
+    // 3. rpIdHash مختلف
+    verifier
+        .issue_challenge("ch-3", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            rp_id_hash: [0xCD; 32],
+            challenge: "ch-3",
+            sign_count: 12,
+            ..*valid
+        }),
+        Err(ModernAuthError::RpIdHashMismatch)
+    );
+
+    // 4. غياب FLAG_UP
+    verifier
+        .issue_challenge("ch-up", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            flags: FLAG_UV,
+            challenge: "ch-up",
+            sign_count: 12,
+            ..*valid
+        }),
+        Err(ModernAuthError::UserPresenceMissing)
+    );
+
+    // 5. غياب UV عند اشتراطه على الخادم، وقبوله عند UserVerificationPolicy::Optional
+    verifier
+        .issue_challenge("ch-4", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            flags: FLAG_UP,
+            challenge: "ch-4",
+            sign_count: 12,
+            ..*valid
+        }),
+        Err(ModernAuthError::UserVerificationRequired)
+    );
+    verifier
+        .issue_challenge("ch-no-uv", 7, UserVerificationPolicy::Optional)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            flags: FLAG_UP,
+            challenge: "ch-no-uv",
+            sign_count: 12,
+            ..*valid
+        }),
+        Ok(())
+    );
+
+    // 6. مفتاح غير معروف وربط عابر للحسابات
+    verifier
+        .issue_challenge("ch-unk", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            credential_id: "cred-missing",
+            challenge: "ch-unk",
+            sign_count: 13,
+            ..*valid
+        }),
+        Err(ModernAuthError::UnknownCredential)
+    );
+    verifier
+        .issue_challenge("ch-5", 99, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            claimed_user_id: 99,
+            challenge: "ch-5",
+            sign_count: 13,
+            ..*valid
+        }),
+        Err(ModernAuthError::CredentialOwnerMismatch)
+    );
+    verifier
+        .issue_challenge("ch-user-mismatch", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            claimed_user_id: 99,
+            challenge: "ch-user-mismatch",
+            sign_count: 13,
+            ..*valid
+        }),
+        Err(ModernAuthError::CredentialOwnerMismatch)
+    );
+}
+
+fn assert_webauthn_clone_freezing_and_synced_passkeys(
+    verifier: &mut WebAuthnVerifier,
+    valid: &AssertionInput<'_>,
+) {
+    // 7. كشف استنساخ المفتاح العتادي وتجميده فورًا ضد المحاولات اللاحقة
+    verifier
+        .issue_challenge("ch-6", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            challenge: "ch-6",
+            sign_count: 12,
+            ..*valid
+        }),
+        Err(ModernAuthError::ClonedAuthenticatorSuspected {
+            stored_count: 12,
+            received_count: 12,
+        })
+    );
+    assert_eq!(verifier.is_credential_frozen("cred-hw"), Some(true));
+    verifier
+        .issue_challenge("ch-frozen", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            challenge: "ch-frozen",
+            sign_count: 99,
+            ..*valid
+        }),
+        Err(ModernAuthError::CredentialFrozen)
+    );
+
+    // 8. رفض 0 -> 0 للمفتاح غير المتزامن، وقبولها لـ Passkey المتزامن
+    verifier
+        .issue_challenge("ch-hw-zero", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            credential_id: "cred-hw-zero",
+            challenge: "ch-hw-zero",
+            sign_count: 0,
+            ..*valid
+        }),
+        Err(ModernAuthError::ClonedAuthenticatorSuspected {
+            stored_count: 0,
+            received_count: 0,
+        })
+    );
+    verifier
+        .issue_challenge("ch-sync", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            credential_id: "cred-sync",
+            challenge: "ch-sync",
+            sign_count: 0,
+            ..*valid
+        }),
+        Ok(())
+    );
+    assert_eq!(verifier.is_credential_frozen("cred-sync"), Some(false));
+
+    // 9. مفتاح Passkey متزامن بعدّاد مخزَّن غير صفري يرفض عدم تقدّم العدّاد ويجمّد المفتاح
+    verifier
+        .register_credential(
+            "cred-sync-nonzero",
+            StoredPasskey::new(7, 5, PasskeySyncMode::Synced),
+        )
+        .unwrap();
+    verifier
+        .issue_challenge("ch-sync-nonzero-clone", 7, UserVerificationPolicy::Required)
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            credential_id: "cred-sync-nonzero",
+            challenge: "ch-sync-nonzero-clone",
+            sign_count: 5,
+            ..*valid
+        }),
+        Err(ModernAuthError::ClonedAuthenticatorSuspected {
+            stored_count: 5,
+            received_count: 5,
+        })
+    );
+    assert_eq!(
+        verifier.is_credential_frozen("cred-sync-nonzero"),
+        Some(true)
+    );
+    verifier
+        .issue_challenge(
+            "ch-sync-nonzero-frozen",
+            7,
+            UserVerificationPolicy::Required,
+        )
+        .unwrap();
+    assert_eq!(
+        verifier.verify_assertion(&AssertionInput {
+            credential_id: "cred-sync-nonzero",
+            challenge: "ch-sync-nonzero-frozen",
+            sign_count: 6,
+            ..*valid
+        }),
+        Err(ModernAuthError::CredentialFrozen)
+    );
+}
+
 #[test]
 fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
     super::tests_session::assert_modern_auth_constant_time_ast_guard_self_tests();
@@ -125,7 +350,6 @@ fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
         )
         .unwrap();
 
-    // رفض المعرّفات والتحدّيات الفارغة أو المكرّرة
     assert_eq!(
         verifier.register_credential("", StoredPasskey::new(7, 0, PasskeySyncMode::DeviceBound)),
         Err(ModernAuthError::EmptyTokenOrParameter)
@@ -181,221 +405,8 @@ fn webauthn_verifier_enforces_all_invariants_freezing_and_synced_passkeys() {
         Err(ModernAuthError::UnknownOrReplayedChallenge)
     );
 
-    // 2. أصل مختلف + استهلاك التحدي عند الفشل
-    verifier
-        .issue_challenge("ch-2", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            origin: "https://evil.example.com",
-            challenge: "ch-2",
-            sign_count: 12,
-            ..valid
-        }),
-        Err(ModernAuthError::OriginMismatch)
-    );
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            challenge: "ch-2",
-            sign_count: 12,
-            ..valid
-        }),
-        Err(ModernAuthError::UnknownOrReplayedChallenge)
-    );
-
-    // 3. rpIdHash مختلف
-    verifier
-        .issue_challenge("ch-3", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            rp_id_hash: [0xCD; 32],
-            challenge: "ch-3",
-            sign_count: 12,
-            ..valid
-        }),
-        Err(ModernAuthError::RpIdHashMismatch)
-    );
-
-    // 4. غياب FLAG_UP
-    verifier
-        .issue_challenge("ch-up", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            flags: FLAG_UV,
-            challenge: "ch-up",
-            sign_count: 12,
-            ..valid
-        }),
-        Err(ModernAuthError::UserPresenceMissing)
-    );
-
-    // 5. غياب UV عند اشتراطه على الخادم، وقبوله عند UserVerificationPolicy::Optional
-    verifier
-        .issue_challenge("ch-4", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            flags: FLAG_UP,
-            challenge: "ch-4",
-            sign_count: 12,
-            ..valid
-        }),
-        Err(ModernAuthError::UserVerificationRequired)
-    );
-    verifier
-        .issue_challenge("ch-no-uv", 7, UserVerificationPolicy::Optional)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            flags: FLAG_UP,
-            challenge: "ch-no-uv",
-            sign_count: 12,
-            ..valid
-        }),
-        Ok(())
-    );
-
-    // 6. مفتاح غير معروف وربط عابر للحسابات
-    verifier
-        .issue_challenge("ch-unk", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            credential_id: "cred-missing",
-            challenge: "ch-unk",
-            sign_count: 13,
-            ..valid
-        }),
-        Err(ModernAuthError::UnknownCredential)
-    );
-    verifier
-        .issue_challenge("ch-5", 99, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 99,
-            challenge: "ch-5",
-            sign_count: 13,
-            ..valid
-        }),
-        Err(ModernAuthError::CredentialOwnerMismatch)
-    );
-    // عدم تطابق claimed_user_id مع expected_user_id المرتبط بالتحدّي
-    verifier
-        .issue_challenge("ch-user-mismatch", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            claimed_user_id: 99,
-            challenge: "ch-user-mismatch",
-            sign_count: 13,
-            ..valid
-        }),
-        Err(ModernAuthError::CredentialOwnerMismatch)
-    );
-
-    // 7. كشف استنساخ المفتاح العتادي وتجميده فورًا ضد المحاولات اللاحقة
-    verifier
-        .issue_challenge("ch-6", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            challenge: "ch-6",
-            sign_count: 12,
-            ..valid
-        }),
-        Err(ModernAuthError::ClonedAuthenticatorSuspected {
-            stored_count: 12,
-            received_count: 12,
-        })
-    );
-    assert_eq!(verifier.is_credential_frozen("cred-hw"), Some(true));
-    verifier
-        .issue_challenge("ch-frozen", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            challenge: "ch-frozen",
-            sign_count: 99,
-            ..valid
-        }),
-        Err(ModernAuthError::CredentialFrozen)
-    );
-
-    // 8. رفض 0 -> 0 للمفتاح غير المتزامن، وقبولها لـ Passkey المتزامن
-    verifier
-        .issue_challenge("ch-hw-zero", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            credential_id: "cred-hw-zero",
-            challenge: "ch-hw-zero",
-            sign_count: 0,
-            ..valid
-        }),
-        Err(ModernAuthError::ClonedAuthenticatorSuspected {
-            stored_count: 0,
-            received_count: 0,
-        })
-    );
-    verifier
-        .issue_challenge("ch-sync", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            credential_id: "cred-sync",
-            challenge: "ch-sync",
-            sign_count: 0,
-            ..valid
-        }),
-        Ok(())
-    );
-    assert_eq!(verifier.is_credential_frozen("cred-sync"), Some(false));
-
-    // 9. مفتاح Passkey متزامن بعدّاد مخزَّن غير صفري يرفض عدم تقدّم العدّاد ويجمّد المفتاح
-    verifier
-        .register_credential(
-            "cred-sync-nonzero",
-            StoredPasskey::new(7, 5, PasskeySyncMode::Synced),
-        )
-        .unwrap();
-    verifier
-        .issue_challenge("ch-sync-nonzero-clone", 7, UserVerificationPolicy::Required)
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            credential_id: "cred-sync-nonzero",
-            challenge: "ch-sync-nonzero-clone",
-            sign_count: 5,
-            ..valid
-        }),
-        Err(ModernAuthError::ClonedAuthenticatorSuspected {
-            stored_count: 5,
-            received_count: 5,
-        })
-    );
-    assert_eq!(
-        verifier.is_credential_frozen("cred-sync-nonzero"),
-        Some(true)
-    );
-    verifier
-        .issue_challenge(
-            "ch-sync-nonzero-frozen",
-            7,
-            UserVerificationPolicy::Required,
-        )
-        .unwrap();
-    assert_eq!(
-        verifier.verify_assertion(&AssertionInput {
-            credential_id: "cred-sync-nonzero",
-            challenge: "ch-sync-nonzero-frozen",
-            sign_count: 6,
-            ..valid
-        }),
-        Err(ModernAuthError::CredentialFrozen)
-    );
+    assert_webauthn_origin_flags_and_owner_checks(&mut verifier, &valid);
+    assert_webauthn_clone_freezing_and_synced_passkeys(&mut verifier, &valid);
 
     let parsed = parsed_webauthn_source();
     super::tests_session::assert_verify_assertion_constant_time(&parsed)

@@ -6,6 +6,129 @@ use std::process::{Command, Stdio};
 use ex_guard_audit::json_mini::{JsonValue, parse_json};
 use ex_guard_audit::{ParsedSource, extract_symbol_index};
 
+fn assert_symbol_index_structs_and_items(idx: &ex_guard_audit::SymbolIndex) {
+    let frame = idx
+        .structs
+        .iter()
+        .find(|s| s.name == "ProtocolFrame")
+        .expect("ProtocolFrame struct");
+    assert_eq!(frame.visibility, "pub");
+    assert_eq!(frame.kind, "named");
+    assert!(frame.is_non_exhaustive);
+    assert_eq!(frame.derives, vec!["Debug", "Clone"]);
+    assert_eq!(frame.serde_attrs, vec!["deny_unknown_fields"]);
+    assert_eq!(frame.reprs, vec!["C"]);
+    assert_eq!(frame.fields.len(), 3);
+    assert_eq!(frame.fields[0].name.as_deref(), Some("header"));
+    assert_eq!(frame.fields[0].visibility, "pub");
+    assert_eq!(frame.fields[0].ty, "u32");
+    assert_eq!(frame.fields[1].visibility, "pub(crate)");
+    assert_eq!(frame.fields[2].visibility, "private");
+    assert_eq!(frame.fields[2].ty, "[u8; 32]");
+
+    let wrapper = idx
+        .structs
+        .iter()
+        .find(|s| s.name == "Wrapper")
+        .expect("Wrapper");
+    assert_eq!(wrapper.kind, "tuple");
+    assert_eq!(wrapper.fields[0].visibility, "pub");
+    assert_eq!(wrapper.fields[1].visibility, "private");
+
+    let marker = idx
+        .structs
+        .iter()
+        .find(|s| s.name == "Marker")
+        .expect("Marker");
+    assert_eq!(marker.kind, "unit");
+
+    let err_enum = idx
+        .enums
+        .iter()
+        .find(|e| e.name == "ParseError")
+        .expect("ParseError");
+    assert!(err_enum.is_non_exhaustive);
+    assert_eq!(err_enum.variants, vec!["Truncated", "ControlChar"]);
+
+    assert!(
+        idx.traits
+            .iter()
+            .any(|t| t.name.as_ref() == "Codec" && t.visibility == "pub")
+    );
+    assert!(
+        idx.impls
+            .iter()
+            .any(|i| i.self_ty.as_ref() == "Marker" && i.trait_name.as_deref() == Some("Codec"))
+    );
+    assert!(idx.type_aliases.iter().any(|t| t.name == "FrameAlias"));
+    assert!(
+        idx.consts
+            .iter()
+            .any(|c| c.name == "MAX_LEN" && c.kind == "const" && c.ty == "usize" && c.expr == "64")
+    );
+    assert!(
+        idx.consts
+            .iter()
+            .any(|c| c.name == "GLOBAL_TAG" && c.kind == "static")
+    );
+    assert!(
+        idx.mods
+            .iter()
+            .any(|m| m.name == "inner" && m.visibility == "pub" && m.is_inline)
+    );
+    let pub_use = idx
+        .uses
+        .iter()
+        .find(|u| u.visibility == "pub")
+        .expect("pub use");
+    assert_eq!(pub_use.imported_names, vec!["MAX_LEN", "Frame"]);
+    assert!(
+        idx.macros
+            .iter()
+            .any(|m| m.name == "make_frame" && m.is_exported)
+    );
+}
+
+fn assert_symbol_index_functions(idx: &ex_guard_audit::SymbolIndex) {
+    let fetch = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "fetch_one")
+        .expect("fetch_one");
+    assert!(fetch.is_async);
+    assert!(fetch.has_hrtb);
+    assert!(fetch.has_todo_or_unimplemented);
+    assert!(fetch.is_stub_body);
+    assert_eq!(fetch.generics, vec!["T"]);
+
+    let empty = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "empty_stub")
+        .expect("empty_stub");
+    assert!(empty.is_empty_body);
+    assert!(!empty.has_todo_or_unimplemented);
+    assert!(empty.is_stub_body);
+
+    let simd = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "simd_kernel")
+        .expect("simd_kernel");
+    assert!(simd.has_target_feature);
+
+    let abi = idx
+        .functions
+        .iter()
+        .find(|f| f.name == "abi_proof")
+        .expect("abi_proof");
+    assert!(abi.in_cfg_test);
+    assert!(abi.is_test);
+    assert!(abi.is_extern);
+    assert_eq!(abi.abi.as_deref(), Some("C"));
+    assert!(abi.has_deny_improper_ctypes);
+}
+
 fn test_complex_rust2024_symbol_index_facts() {
     let src = r#"
 #![forbid(unsafe_code)]
@@ -89,7 +212,6 @@ mod tests {
     let idx = extract_symbol_index(&parsed, 0);
     assert!(idx.parse_ok);
 
-    // Crate inner attributes
     assert!(idx.crate_attrs.forbid_unsafe_code);
     assert!(!idx.crate_attrs.no_std);
     assert!(idx.crate_attrs.cfg_attr_no_std);
@@ -105,128 +227,8 @@ mod tests {
     assert!(idx.crate_attrs.deny.contains(&"missing_docs".to_owned()));
     assert!(idx.crate_attrs.allow.contains(&"dead_code".to_owned()));
 
-    // Structs and fields
-    let frame = idx
-        .structs
-        .iter()
-        .find(|s| s.name == "ProtocolFrame")
-        .expect("ProtocolFrame struct");
-    assert_eq!(frame.visibility, "pub");
-    assert_eq!(frame.kind, "named");
-    assert!(frame.is_non_exhaustive);
-    assert_eq!(frame.derives, vec!["Debug", "Clone"]);
-    assert_eq!(frame.serde_attrs, vec!["deny_unknown_fields"]);
-    assert_eq!(frame.reprs, vec!["C"]);
-    assert_eq!(frame.fields.len(), 3);
-    assert_eq!(frame.fields[0].name.as_deref(), Some("header"));
-    assert_eq!(frame.fields[0].visibility, "pub");
-    assert_eq!(frame.fields[0].ty, "u32");
-    assert_eq!(frame.fields[1].visibility, "pub(crate)");
-    assert_eq!(frame.fields[2].visibility, "private");
-    assert_eq!(frame.fields[2].ty, "[u8; 32]");
-
-    let wrapper = idx
-        .structs
-        .iter()
-        .find(|s| s.name == "Wrapper")
-        .expect("Wrapper");
-    assert_eq!(wrapper.kind, "tuple");
-    assert_eq!(wrapper.fields[0].visibility, "pub");
-    assert_eq!(wrapper.fields[1].visibility, "private");
-
-    let marker = idx
-        .structs
-        .iter()
-        .find(|s| s.name == "Marker")
-        .expect("Marker");
-    assert_eq!(marker.kind, "unit");
-
-    // Enums
-    let err_enum = idx
-        .enums
-        .iter()
-        .find(|e| e.name == "ParseError")
-        .expect("ParseError");
-    assert!(err_enum.is_non_exhaustive);
-    assert_eq!(err_enum.variants, vec!["Truncated", "ControlChar"]);
-
-    // Traits, impls, type aliases, consts, mods, uses, macros
-    assert!(
-        idx.traits
-            .iter()
-            .any(|t| t.name.as_ref() == "Codec" && t.visibility == "pub")
-    );
-    assert!(
-        idx.impls
-            .iter()
-            .any(|i| i.self_ty.as_ref() == "Marker" && i.trait_name.as_deref() == Some("Codec"))
-    );
-    assert!(idx.type_aliases.iter().any(|t| t.name == "FrameAlias"));
-    assert!(
-        idx.consts
-            .iter()
-            .any(|c| c.name == "MAX_LEN" && c.kind == "const" && c.ty == "usize" && c.expr == "64")
-    );
-    assert!(
-        idx.consts
-            .iter()
-            .any(|c| c.name == "GLOBAL_TAG" && c.kind == "static")
-    );
-    assert!(
-        idx.mods
-            .iter()
-            .any(|m| m.name == "inner" && m.visibility == "pub" && m.is_inline)
-    );
-    let pub_use = idx
-        .uses
-        .iter()
-        .find(|u| u.visibility == "pub")
-        .expect("pub use");
-    assert_eq!(pub_use.imported_names, vec!["MAX_LEN", "Frame"]);
-    assert!(
-        idx.macros
-            .iter()
-            .any(|m| m.name == "make_frame" && m.is_exported)
-    );
-
-    // Functions: HRTB, async, stub, target_feature, cfg(test) + extern "C"
-    let fetch = idx
-        .functions
-        .iter()
-        .find(|f| f.name == "fetch_one")
-        .expect("fetch_one");
-    assert!(fetch.is_async);
-    assert!(fetch.has_hrtb);
-    assert!(fetch.has_todo_or_unimplemented);
-    assert!(fetch.is_stub_body);
-    assert_eq!(fetch.generics, vec!["T"]);
-
-    let empty = idx
-        .functions
-        .iter()
-        .find(|f| f.name == "empty_stub")
-        .expect("empty_stub");
-    assert!(empty.is_empty_body);
-    assert!(!empty.has_todo_or_unimplemented);
-    assert!(empty.is_stub_body);
-
-    let simd = idx
-        .functions
-        .iter()
-        .find(|f| f.name == "simd_kernel")
-        .expect("simd_kernel");
-    assert!(simd.has_target_feature);
-
-    let abi = idx
-        .functions
-        .iter()
-        .find(|f| f.name == "abi_proof")
-        .expect("abi_proof");
-    assert!(abi.in_cfg_test);
-    assert!(abi.is_test);
-    assert!(abi.is_extern);
-    assert_eq!(abi.abi.as_deref(), Some("C"));
-    assert!(abi.has_deny_improper_ctypes);
+    assert_symbol_index_structs_and_items(&idx);
+    assert_symbol_index_functions(&idx);
 }
 
 fn test_batch_stdin_symbol_index_deterministic_and_single_parse() {
