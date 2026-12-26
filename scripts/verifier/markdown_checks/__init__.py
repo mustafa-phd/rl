@@ -215,3 +215,9 @@ from .level09_and_toolchain_guards import (
     verify_deny_toml_blocks, verify_level09_quic_varint_and_vm_guards,
     verify_no_rustc_ubsan_recommendation,
 )
+from .wave8c_pedagogy_guards import (
+    SHARED_PRIMITIVE_CRATES,
+    verify_l5_l6_l11_analogy_and_walkthrough_guards,
+    verify_no_uncompiled_ignore_or_no_run_regressions,
+    verify_shared_primitive_crates_parity,
+)

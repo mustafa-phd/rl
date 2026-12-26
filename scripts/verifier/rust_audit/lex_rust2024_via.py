@@ -217,6 +217,8 @@ def _filter_cached_findings(
         elif c == "invariant_zeroize_guard":
             want_kinds.update(("invariant_zeroize_impl", "invariant_zeroize_derive"))
         elif c in (
+            "mac_verifier_ct",
+            "ffi_audit",
             "app_state_and_order_by",
             "primitive_policy_enums",
             "ttl_store_hygiene",
@@ -259,11 +261,14 @@ def audit_ast_checks_via_audit(
                     or "invariant_zeroize_guard" in checks
                 )
                 cfg_irrelevant = uses_cfg_opt and ("cfg" not in canon)
-                if "typestate" in checks:
+                uses_crate_ctx = "typestate" in checks or "token_issuer_secret" in checks
+                if uses_crate_ctx:
                     if not uses_cfg_opt or cfg_irrelevant:
                         cached = sec_cache.get(
                             (canon, require_inline_mod, check_sealed_unit_markers, not skip_cfg_test, crate_id)
                         )
+                    if cached is None and crate_id is not None and "typestate" not in checks:
+                        cached = sec_cache.get((canon, False, True, True, crate_id))
                 elif uses_cfg_opt and not cfg_irrelevant:
                     for rim in (False, True):
                         cached = sec_cache.get((canon, rim, True, skip_cfg_test, None))

@@ -45,6 +45,7 @@ from verifier.markdown_checks import (
     verify_external_snippet_hygiene,
     verify_heading_table_spacing,
     verify_l10_l12_no_typestate_allow_pragmas,
+    verify_l5_l6_l11_analogy_and_walkthrough_guards,
     verify_len_structure,
     verify_lesson_bullet_length,
     verify_lesson_code_block_governance,
@@ -65,6 +66,7 @@ from verifier.markdown_checks import (
     verify_main_body_table_lead_ins,
     verify_markdown_bold_delimiters,
     verify_no_rustc_ubsan_recommendation,
+    verify_no_uncompiled_ignore_or_no_run_regressions,
     verify_opening_walkthrough_symbol_parity,
     verify_pedagogical_ordering,
     verify_per_section_four_step_flow,
@@ -212,6 +214,7 @@ def _run_lesson_or_readme_checks(
         verify_core_snippet_line_cap(md_file, text, repo_root, errors)
         verify_per_section_four_step_flow(md_file, text, repo_root, errors)
         verify_post_code_walkthroughs(md_file, text, repo_root, errors)
+        verify_l5_l6_l11_analogy_and_walkthrough_guards(md_file, text, repo_root, errors)
         verify_main_body_table_lead_ins(md_file, text, repo_root, errors)
     else:
         verify_concept_first_opening(md_file, text, repo_root, errors)
@@ -306,6 +309,9 @@ def run_markdown_files_phase(
             verify_toml_block_split_debuginfo(md_file, all_blocks, repo_root, errors)
         if run_standard and is_lesson:
             verify_lesson_code_block_governance(md_file, text, rust_blocks, repo_root, errors)
+            verify_no_uncompiled_ignore_or_no_run_regressions(
+                md_file, rust_blocks, repo_root, errors
+            )
             verify_duplicate_ct_eq_definitions(md_file, rust_blocks, repo_root, errors)
             verify_adjacent_fenced_blocks(md_file, text, all_blocks, repo_root, errors)
             verify_consecutive_rust_block_walls(

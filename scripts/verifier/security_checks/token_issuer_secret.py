@@ -10,11 +10,13 @@ from verifier.core import (
     collect_markdown_files, extract_fenced_blocks,
 )
 from verifier.rust_audit import (
-    audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, lex_rust2024_via_audit,
+    audit_ast_checks_via_audit, crate_id_for_rs_path, get_cfg_test_spans_via_audit,
+    lex_rust2024_via_audit,
 )
-from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+from verifier.snapshot import get_active_snapshot, snapshot_iter_rs_files, snapshot_read_text
 
 from .exercise_security_parity import _PUB_FN_START_RE
+from .typestate_compliance import _collect_crate_typestate_siblings
 
 
 def verify_token_issuer_secret_string_returns(
@@ -22,10 +24,12 @@ def verify_token_issuer_secret_string_returns(
     errors: List[str],
 ) -> None:
     """Reject public token, cookie, and CSRF issuer signatures in `examples/*/src/**/*.rs`
-    that return raw `String` instead of `SecretString` (or an explicit `SecretString` newtype)."""
+    that return raw `String` (including cross-module `pub type` aliases) instead of
+    `SecretString` (or an explicit `SecretString` newtype)."""
     examples_dir = repo_root / "examples"
     if not examples_dir.is_dir():
         return
+    has_snap = get_active_snapshot(repo_root) is not None
     for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
         src_dir = crate_dir / "src"
         if not src_dir.is_dir():
@@ -36,12 +40,22 @@ def verify_token_issuer_secret_string_returns(
                 continue
             rel_posix = rel_path.as_posix()
             raw = snapshot_read_text(rs_file)
-            if "String" not in raw or "pub" not in raw:
+            if "pub" not in raw:
                 continue
+            cid = crate_id_for_rs_path(rs_file, repo_root)
+            siblings = (
+                _collect_crate_typestate_siblings(rs_file, cid, repo_root)
+                if (not has_snap and cid is not None)
+                else None
+            )
             for finding in audit_ast_checks_via_audit(
                 raw,
                 ["token_issuer_secret"],
+                require_inline_mod=False,
                 skip_cfg_test=True,
+                repo_root=repo_root,
+                crate_id=cid,
+                crate_siblings=siblings,
             ):
                 detail = str(finding.get("detail", ""))
                 if detail:

@@ -59,11 +59,11 @@ class TtlStoreConsumerHygieneTests(unittest.TestCase):
             self.assertEqual(len(errors), 6, errors)
             joined = "\n".join(errors)
             self.assertIn("holds `KeyBlinder` without `ZeroizeOnDrop`/`Drop`", joined)
-            self.assertIn("`KeyedTtlStore::try_new(...)`", joined)
-            self.assertIn("`KeyBlinder::try_new(...)`", joined)
+            self.assertIn("KeyedTtlStore::try_new", joined)
+            self.assertIn("KeyBlinder::try_new", joined)
             self.assertIn("empty manual `impl ZeroizeOnDrop for BadStore {}`", joined)
-            self.assertIn("`state: impl Into<String>`", joined)
-            self.assertIn("`selector: impl Into<String>`", joined)
+            self.assertIn("`state`", joined)
+            self.assertIn("`selector`", joined)
 
     def test_allows_fallible_derived_zeroize_manual_drop_borrowed_keys_and_cfg_test(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

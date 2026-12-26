@@ -303,6 +303,7 @@ class TestWave7BExerciseProbesAndClarityGuards(unittest.TestCase):
                 "ex-05-web-db",
                 "ex-06-web-security",
                 "ex-09-constant-time",
+                "ex-10-nostd-mmio",
                 "ex-11-hardening",
             ):
                 tdir = root / "exercises" / crate / "tests"
@@ -311,7 +312,7 @@ class TestWave7BExerciseProbesAndClarityGuards(unittest.TestCase):
 
             bad_errors: list[str] = []
             verify_exercise_compile_fail_probe_parity(root, bad_errors)
-            self.assertEqual(len(bad_errors), 7, bad_errors)
+            self.assertEqual(len(bad_errors), 8, bad_errors)
 
             # Populate required probes
             (root / "exercises" / "ex-02-typestate" / "tests" / "drills.rs").write_text(
@@ -329,6 +330,9 @@ class TestWave7BExerciseProbesAndClarityGuards(unittest.TestCase):
             )
             (root / "exercises" / "ex-09-constant-time" / "tests" / "drills.rs").write_text(
                 "fn t() { s" + ".forbid_trait_compile_fail(1)" * 4 + "; }\n", encoding="utf-8"
+            )
+            (root / "exercises" / "ex-10-nostd-mmio" / "tests" / "drills.rs").write_text(
+                "fn t() { s" + ".expect_external_compile_fail(1)" * 4 + "; }\n", encoding="utf-8"
             )
             (root / "exercises" / "ex-11-hardening" / "tests" / "drills.rs").write_text(
                 "fn t() { s"
