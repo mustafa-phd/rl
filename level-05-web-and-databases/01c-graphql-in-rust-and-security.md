@@ -279,9 +279,12 @@ fn collect_missing(keys: &[u64], cached: &HashSet<u64>) -> Vec<u64> {
         .collect()
 }
 
-let cached = HashSet::from([2u64]);
-println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
-// missing=[1, 3]
+fn main() -> Result<(), &'static str> {
+    let cached = HashSet::from([2u64]);
+    println!("missing={:?}", collect_missing(&[1, 2, 1, 3, 2], &cached));
+    // missing=[1, 3]
+    Ok(())
+}
 ```
 
 ثانيًا، **الكاش المؤقت لعمر الطلب (`Per-Request Cache`)** الذي يهبط بالاستعلامات المتكررة إلى استعلام واحد فقط:
@@ -292,16 +295,16 @@ type Store = HashMap<u64, &'static str>;
 fn load_batch(db: &Store, cache: &mut Store, keys: &[u64], queries: &mut usize) {
     let miss: Vec<u64> = keys.iter().copied().filter(|k| !cache.contains_key(k)).collect();
     if !miss.is_empty() { *queries += 1; }
-    for k in miss {
-        if let Some(&v) = db.get(&k) { cache.insert(k, v); }
-    }
+    for k in miss { if let Some(&v) = db.get(&k) { cache.insert(k, v); } }
 }
-let db = Store::from([(1, "Nadia"), (2, "Tariq")]);
-let (mut cache, mut queries) = (Store::new(), 0);
-load_batch(&db, &mut cache, &[1, 2, 1], &mut queries);
-load_batch(&db, &mut cache, &[1], &mut queries);
-println!("dataloader_db_queries={queries}");
-// dataloader_db_queries=1
+fn main() -> Result<(), &'static str> {
+    let (db, mut cache, mut q) = (Store::from([(1, "Nadia"), (2, "Tariq")]), Store::new(), 0);
+    load_batch(&db, &mut cache, &[1, 2, 1], &mut q);
+    load_batch(&db, &mut cache, &[1], &mut q);
+    println!("dataloader_db_queries={q}");
+    // dataloader_db_queries=1
+    Ok(())
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -309,16 +312,15 @@ println!("dataloader_db_queries={queries}");
 2. في الشريحة الثانية، تحسب `load_batch` المعرّفات الغائبة في `miss` ولا تزيد `queries` إلا إذا كانت `miss` غير فارغة، ثم تنسخ القيم من `db` إلى `cache`.
 3. يخدم النداء الثاني المفتاح `1` مباشرةً من `cache` فيبقى `dataloader_db_queries=1`.
 
-في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى قاعدة أمنية ومعمارية حاسمة: **أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب** ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا.
-
-بهذه الطريقة يعيش كاش `DataLoader` طوال تنفيذ استعلام واحد فقط، ثم يُسقط تلقائيًا فور إرسال الاستجابة إلى العميل.
-
-هذا العزل الصارم يحقق فائدتَين معًا: يمنع تسرّب بيانات مستأجر إلى آخر عبر الكاش، ويمنع تضخم الذاكرة بلا حدود بمرور الوقت:
+في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى تفصيلين حاسمين يقع فيهما كثير من المطورين:
+1. **`DataLoader::with_cache` مقابل `DataLoader::new`:** الدالة `DataLoader::new(loader, spawner)` تستخدم **`NoCache`** افتراضيًا (تُجمّع الدفعة الواحدة فقط، لكن تكرار المفتاح في مراحل لاحقة من الطلب نفسه يُعيد الاستعلام من قاعدة البيانات!). لتفعيل **التخزين المؤقت داخل الطلب (`Per-Request Cache`)** استخدم صراحةً **`DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())`**.
+2. **العزل على نطاق الطلب:** أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا، حتى يُسقط الكاش فور إرسال الاستجابة فلا تتسرّب بيانات مستأجر إلى آخر ولا تتضخم الذاكرة:
 
 ```rust
 // [خارجي: يتطلب async-graphql = "7" و async-graphql-axum = "7" و axum = "0.8" و tokio = "1"]
 use async_graphql::{
-    dataloader::DataLoader, EmptyMutation as EM, EmptySubscription as ES, Object, Schema,
+    dataloader::{DataLoader, HashMapCache}, EmptyMutation as EM, EmptySubscription as ES,
+    Object, Schema,
 };
 use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
 use axum::extract::State;
@@ -327,14 +329,14 @@ struct QueryRoot;
 struct AuthorLoader;
 type AppSchema = Schema<QueryRoot, EM, ES>;
 async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -> GraphQLResponse {
-    let loader = DataLoader::new(AuthorLoader, tokio::spawn); // معزول لهذا الطلب فقط
+    let loader = DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default());
     schema.execute(req.into_inner().data(loader)).await.into()
 }
 ```
 
 **ما يحدث خطوة خطوة:**
 1. يستخرج `graphql_handler` المخطط المشترك عبر `State(schema): State<AppSchema>` ويستقبل طلب العميل في `GraphQLRequest`.
-2. يُنشئ المعالج مثيلًا جديدًا `DataLoader::new(AuthorLoader, tokio::spawn)` معزولًا لعمر هذا الطلب وحده بدل مشاركته في `AppState`.
+2. يُنشئ المعالج مثيلًا جديدًا بـ `DataLoader::with_cache(AuthorLoader, tokio::spawn, HashMapCache::default())` لتفعيل التخزين المؤقت على نطاق هذا الطلب وحده (على عكس `DataLoader::new` الذي يستخدم `NoCache`).
 3. يحقن المثيل في سياق التنفيذ عبر `req.into_inner().data(loader)` ثم ينفّذ `schema.execute(...).await` فيُسقط الكاش تلقائيًا فور إرجاع `GraphQLResponse`.
 
 ### خطأ قريب (Near-Miss): مشاركة كاش `DataLoader` واحد عبر جميع الطلبات (تسريب بين المستأجرين!)
@@ -417,176 +419,15 @@ println!("batch planner verified");
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-لأن `GraphQL` يمنح العميل مرونة واسعة في تشكيل الاستعلام، لا يكفي التحقق من العمق والتكلفة *بعد* بناء شجرة الاستعلام كاملة؛ فمهاجم يرسل استعلامًا بعمق `1` يضم `100,000` حقل أو `50,000` قوس متداخل سيستنزف الذاكرة والمعالج قبل وصوله إلى فحص التكلفة أصلًا.
+نُقلت تفاصيل التحصين العميقة لخوادم `GraphQL` (سقوف ما قبل التحليل، مخازن `DocumentArena` الصفرية التخصيص، تهيئة `Schema::build` و `Persisted Queries`، وتحويلات `From<T>` وحدود `FnMut`) إلى الدليل الموحّد: [**ملحق التحصين المتقدّم للإنتاج للمستوى 5**](./advanced-hardening.md).
 
-يجمع هذا الملحق تهيئة `Schema::build` مع طبقات الحماية الصفرية التخصيص في [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/) وتمهيد مختبر المستوى 5.
-
-### أ) سقوف ما قبل التحليل (`Pre-Budget Caps`) ومخازن الذاكرة الخطية المتجاورة (`Flat Arenas`)
-
-تفرض البنية المعيارية المقسَّمة في [`examples/graphql-guard-primitives/src/document/`](../examples/graphql-guard-primitives/src/document/) (`lexer.rs`، `arena.rs`، `parser.rs`، `eval.rs`، `mod.rs`) أربع ركائز إنتاجية متكاملة قبل تمرير أي استعلام إلى `async-graphql`:
-
-1. **خمسة سقوف ما قبل التحليل في `GraphQlGuardPolicy`:**
-   - **`max_query_bytes` (افتراضي `32 KiB`):** يُرفَض النص المتضخم بـ `QueryTooLarge` قبل مسح بايت واحد.
-   - **`max_tokens` (افتراضي `4,096`) و`max_paren_depth` (افتراضي `16`):** يُوقفان استعلامات الحقول المتراصّة والأقواس المتداخلة داخل `scan_and_tokenize` فورًا بـ `TokenLimitExceeded` أو `ParenDepthExceeded` قبل أي تخصيص كومة.
-   - **`max_operations` (افتراضي `8`) و`max_fragments` (افتراضي `128`) والتكلفة الجارية `max_cost`:** تُفرَض أثناء التحليل في `parser.rs` حتى ينقطع المستند الضخم مبكّرًا بدل انتظار التلخيص النهائي.
-2. **مخازن الذاكرة المتجاورة على المكدس (`DocumentArena` + `ArenaSlice`):** بدل تخصيص `Vec` منفصل داخل كل `SelectionSummary` لحدود التكلفة المتغيّرة (`var_cost_terms`) وانتشارات المقاطع (`spreads`)، تُخزَّن جميعها في مخازن `CopyHybridVec` متجاورة ويحتفظ كل ملخص بشريحة مضغوطة `(start: u32, len: u32)` فقط؛ مما يحقق **صفر تخصيصات كومة** للاستعلامات الاعتيادية حتى مع مضاعفات متغيّرات وانتشارات متعددة.
-3. **تقييم خطي لطوبولوجيا المقاطع (`O(V + E)` مرّة واحدة):** تحلّل `eval.rs` الدورات والعمق والأسماء المستعارة والتكلفة الساكنة لكل المقاطع **مرّة واحدة فقط للوثيقة كاملة** دون إعادة تصفير per-operation (`O(M * (V + E))`)، ثم تقيّم فقط المقاطع المعتمدة على المتغيرات لكل عملية عبر وسم جيل (`op_gen`).
-4. **خرائط متغيرات مستعارة بلا نسخ (`K: Borrow<str> + Eq + Hash, S: BuildHasher`):** تقبل `validate_graphql_document_with_variables` مباشرةً `&HashMap<&str, usize>` مع أي `BuildHasher` مخصّص دون إجبار المستدعي على تخصيص مفاتيح `String` مملوكة.
-
-المقتطف التالي بـ `std` فقط يوضّح البوابة الأولى لسقوف ما قبل التحليل (الحجم + عدد الرموز + عمق الأقواس) قبل تشغيل المحلّل، مع قبول خريطة متغيرات مستعارة عبر `Borrow<str>`:
-
-أولًا، نطبّق بوابة سقوف ما قبل التحليل (`precheck_query`) التي تفحص الحجم وعدد الرموز وعمق الأقواس في مرور واحد بلا تخصيص كومة:
-
-```rust
-fn precheck_query(
-    query: &str, max_bytes: usize, max_tokens: usize, max_paren: usize,
-) -> Result<(), &'static str> {
-    if query.len() > max_bytes { return Err("QueryTooLarge"); }
-    let (mut tokens, mut pdepth) = (0usize, 0usize);
-    for b in query.bytes() {
-        if b == b'(' {
-            pdepth += 1;
-            if pdepth > max_paren { return Err("ParenDepthExceeded"); }
-        } else if b == b')' {
-            pdepth = pdepth.checked_sub(1).ok_or("Malformed")?;
-        }
-        if !b.is_ascii_whitespace() {
-            tokens += 1;
-            if tokens > max_tokens { return Err("TokenLimitExceeded"); }
-        }
-    }
-    Ok(())
-}
-
-assert_eq!(precheck_query("query { a(n: 1) }", 64, 32, 4), Ok(()));
-assert_eq!(precheck_query("query { a((((1)))) }", 64, 64, 3), Err("ParenDepthExceeded"));
-```
-
-**شرح خطوةً بخطوة:**
-1. ترفض `precheck_query` النص المتضخم بـ `QueryTooLarge` قبل مسح أي بايت.
-2. تتعقب عمق الأقواس المتداخلة وتستخدم `checked_sub(1)` لرفض الأقواس المغلقة الزائدة بـ `Malformed` بدل الفيضان السفلي.
-3. تقطع التنفيذ فور تجاوز سقف الرموز `max_tokens` دون تخصيص أي كائن على الكومة.
-
-ثانيًا، نقبل خريطة متغيرات مستعارة عبر `K: Borrow<str> + Eq + Hash` و `S: BuildHasher` للاستعلام بالمرجع `&str` دون تخصيص `String`:
-
-```rust
-use std::borrow::Borrow;
-use std::collections::HashMap;
-use std::hash::{BuildHasher, Hash};
-
-fn lookup_limit<K: Borrow<str> + Eq + Hash, S: BuildHasher>(
-    vars: &HashMap<K, usize, S>,
-    name: &str,
-) -> Option<usize> {
-    vars.get(name).copied()
-}
-
-let vars: HashMap<&str, usize> = HashMap::from([("first", 10)]);
-assert_eq!(lookup_limit(&vars, "first"), Some(10));
-println!("pre_budget_and_borrowed_vars_ok");
-// pre_budget_and_borrowed_vars_ok
-```
-
-**شرح خطوةً بخطوة:**
-1. يسمح القيد `K: Borrow<str>` بتمرير `HashMap<&str, usize>` أو `HashMap<String, usize>` والبحث بـ `&str` دون استنساخ.
-2. يتيح القيد `S: BuildHasher` قبول أي مولّد تجزئة مخصّص دون تقييد المستدعي بالمجزّئ الافتراضي.
-3. يُثبت الاختبار استرجاع قيمة `"first"` (`Some(10)`) وطباعة `pre_budget_and_borrowed_vars_ok`.
-
-### ب) تهيئة حدود `Schema::build` والاستعلامات المثبَّتة (`Persisted Queries`)
-
-عند بناء `Schema` في `async-graphql`، اضبط حدود الخادم الافتراضية مبكرًا قبل استقبال أي حركة مرور، وفعّل **`Persisted Queries` (`Allowlisted Documents`)** للواجهات الحساسة أو القابلة للتخزين المؤقت فوق `GET`/`CDN` بحيث يقبل الخادم بصمات التجزئة التشفيرية **`SHA-256`** (*Secure Hash Algorithm 256-bit*) لاستعلامات مسجّلة مسبقًا بدل نصوص استعلام عشوائية:
-
-```rust
-// [خارجي: يتطلب async-graphql = "7"]
-use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
-struct QueryRoot;
-#[Object] impl QueryRoot { async fn ping(&self) -> bool { true } }
-type AppSchema = Schema<QueryRoot, EmptyMutation, EmptySubscription>;
-fn build_hardened_schema() -> AppSchema {
-    Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
-        .limit_depth(6)
-        .limit_complexity(250)
-        .limit_recursive_depth(2)
-        .disable_introspection()
-        .finish()
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تضبط `Schema::build` حدود العمق (`6`) والتعقيد (`250`) والعمق التعاودي (`2`) على مستوى المخطط كاملًا قبل قبول أي طلب.
-2. يعطّل `.disable_introspection()` استعلامات الفحص الذاتي في الإنتاج لمنع كشف بنية المخطط الداخلي.
-3. ينهي `.finish()` بناء مخطط `AppSchema` جاهزًا للربط الآمن مع `Axum`.
-
-> **جسر أمني إلى المستوى 6:** تحمي الحدود أعلاه الخادم كخط أساس معماري (مع إبقاء `__typename` لعملاء Apollo/Relay). أمّا التشريح الهجومي الكامل لسقوف ما قبل التحليل وقنابل المقاطع الماسية وتكديس الأسماء المستعارة والتكلفة الضربية وتفويض الحقول المغلق فمرجعه [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md).
-
-- **محرّكات الفحص الكاملة والمختبر (التمرين 9):** راجع [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/) (`document/`، `policy.rs`، `fragment_graph.rs`، `tree.rs`، `authz.rs`) وطبّق تمرين `graphql_guard` في [`exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db graphql_guard`.
-
-### ج) تمهيد ذاتي للمختبر: تحويلات `From<T>` وحدود الإغلاقات (`FnOnce` و `FnMut` و `Fn`)
-
-تستخدم تمارين المستوى 5 (`RequestBatchLoader` في [`graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs)، و `retry_idempotent` في [`retry.rs`](../exercises/ex-05-web-db/src/retry.rs)، و `JwksCache` في [`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs)، و `OidcAudience` في [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs)) آليتَين قياسيتَين في Rust:
-- **`From<T>` مع معامل `?`:** تنفيذ `impl From<InnerErr> for OuterErr` يتيح لـ `?` تحويل الخطأ الداخلي تلقائيًا إلى خطأ الواجهة الموحّد دون تكرار `map_err`.
-- **`FnOnce` مقابل `FnMut` مقابل `Fn`:** اختر `FnOnce` لدالة تُستدعى مرة واحدة وتستهلك بيئتها، و `FnMut` لدالة تُستدعى في حلقة وتعدّل حالتها (مثل إعادة المحاولة ومحمّل الدفعات)، و `Fn` للقراءة المشتركة فقط.
-
-أولًا، نربط الخطأ الداخلي `StoreErr` بخطأ الواجهة `ApiErr` عبر `From<StoreErr>` ليتولى معامل `?` التحويل تلقائيًا:
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum StoreErr { Busy }
-
-#[derive(Debug, PartialEq, Eq)]
-enum ApiErr { Store(StoreErr) }
-
-impl From<StoreErr> for ApiErr {
-    fn from(e: StoreErr) -> Self { Self::Store(e) }
-}
-
-fn fetch() -> Result<&'static str, ApiErr> {
-    let raw: Result<&'static str, StoreErr> = Err(StoreErr::Busy);
-    Ok(raw?)
-}
-
-assert_eq!(fetch(), Err(ApiErr::Store(StoreErr::Busy)));
-```
-
-**شرح خطوةً بخطوة:**
-1. ينفّذ `impl From<StoreErr> for ApiErr` جسر التحويل القياسي بين خطأ طبقة التخزين وخطأ الواجهة.
-2. عند تطبيق `?` على `raw` داخل `fetch`، يستدعي المترجم `ApiErr::from` تلقائيًا دون كتابة `map_err`.
-3. يتحقق `assert_eq!` من وصول الخطأ المغلَّف `ApiErr::Store(StoreErr::Busy)` كما هو متوقع.
-
-ثانيًا، نستخدم القيد `F: FnMut()` مع دالة إعادة المحاولة حتى يستطيع الإغلاق تحديث حالته بين المحاولات:
-
-```rust
-fn retry_twice<F>(mut op: F) -> Result<&'static str, &'static str>
-where
-    F: FnMut() -> Result<&'static str, &'static str>,
-{
-    for _ in 0..2 {
-        if let Ok(val) = op() {
-            return Ok(val);
-        }
-    }
-    op()
-}
-
-let mut tries = 0usize;
-let out = retry_twice(|| {
-    tries += 1;
-    if tries < 2 { Err("busy") } else { Ok("ok") }
-});
-assert_eq!(out, Ok("ok"));
-println!("from_and_fnmut={out:?}");
-// from_and_fnmut=Ok("ok")
-```
-
-**شرح خطوةً بخطوة:**
-1. يسمح القيد `F: FnMut()` باستدعاء الإغلاق أكثر من مرة مع تعديل العدّاد المحلي `tries` في كل محاولة.
-2. تفشل المحاولة الأولى بـ `Err("busy")` ثم تنجح الثانية وتعود مبكرًا بـ `Ok("ok")`.
-3. يطبع السطر الأخير `from_and_fnmut=Ok("ok")` بعد التحقق من النتيجة.
+- **محرّكات الفحص الكاملة والمختبر (التمرين 9):** راجع [`examples/graphql-guard-primitives/`](../examples/graphql-guard-primitives/) وطبّق تمرين `graphql_guard` في [`exercises/ex-05-web-db/src/graphql_guard.rs`](../exercises/ex-05-web-db/src/graphql_guard.rs).
+- **التشريح الهجومي الكامل:** راجع [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) لقنابل المقاطع الماسية وتكديس الأسماء المستعارة وتفويض الحقول المغلق.
 
 ---
 
 - اختر **`GraphQL`** بـ **`async-graphql`** عندما تتشابك العلاقات وتتعدد شاشات العملاء، ومرّر المدخلات دائمًا عبر **Variables** مقيّدة بالنوع.
-- اكشف **المقاطع الدائرية (`Circular Fragments`)** قبل التنفيذ ببحث DFS ثلاثي الحالات، وأنشئ **`DataLoader`** جديدًا **لكل طلب** للقضاء على **`N+1`** دون تسريب بيانات بين المستأجرين.
-- اضبط حدود `Schema::build` الأساسية (`limit_depth`/`limit_complexity`/`disable_introspection`) وفضّل **`Persisted Queries`** في الإنتاج، وارجع إلى [الدرس 6.5ج](../level-06-web-and-application-security/05c-routing-webhooks-and-graphql-security.md) للتشريح الهجومي الكامل وتفويض الحقول المغلق.
+- اكشف **المقاطع الدائرية (`Circular Fragments`)** قبل التنفيذ ببحث DFS ثلاثي الحالات، وأنشئ **`DataLoader::with_cache(..., HashMapCache::default())`** جديدًا **لكل طلب** (لأن `DataLoader::new` يستخدم `NoCache` افتراضيًا) للقضاء على **`N+1`** دون تسريب بين المستأجرين.
+- راجع [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md) لسقوف ما قبل التحليل وحدود `Schema::build` و **`Persisted Queries`**.
 
 **المصادر:** [GraphQL Specification](https://spec.graphql.org/)، [`docs.rs/async-graphql`](https://docs.rs/async-graphql)، [OWASP GraphQL Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/GraphQL_Cheat_Sheet.html)، [Apollo Persisted Queries](https://www.apollographql.com/docs/apollo-server/performance/apq/) | **السابق:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **التالي:** [5.2 قواعد البيانات: `sqlx`, `libsql`, `Diesel`, `redb`](02-databases-sqlx-libsql-diesel.md) | **الدليل:** [دليل المستوى](./README.md)

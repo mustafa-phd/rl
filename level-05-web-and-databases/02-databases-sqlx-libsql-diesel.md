@@ -109,10 +109,13 @@ fn query_vulnerable<'a>(users: &[&'a str], input: &str) -> Vec<&'a str> {
     users.iter().copied().filter(|&u| u == input).collect()
 }
 
-let table = ["alice", "bob", "admin"];
-let leaked = query_vulnerable(&table, "' OR '1'='1");
-println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
-// vulnerable_rows=3 (["alice", "bob", "admin"])
+fn main() -> Result<(), &'static str> {
+    let table = ["alice", "bob", "admin"];
+    let leaked = query_vulnerable(&table, "' OR '1'='1");
+    println!("vulnerable_rows={} ({:?})", leaked.len(), leaked);
+    // vulnerable_rows=3 (["alice", "bob", "admin"])
+    Ok(())
+}
 ```
 
 ثانيًا، في **المسار المعلَّم** يُقارن المحرّك المدخل كقيمة بيانات خام فقط فيعيد **`0` صفوف**:
@@ -123,10 +126,13 @@ fn query_parameterized<'a>(users: &[&'a str], param: &str) -> Vec<&'a str> {
     users.iter().copied().filter(|&u| u == param).collect()
 }
 
-let table = ["alice", "bob", "admin"];
-let safe = query_parameterized(&table, "' OR '1'='1");
-println!("parameterized_rows={} ({:?})", safe.len(), safe);
-// parameterized_rows=0 ([])
+fn main() -> Result<(), &'static str> {
+    let table = ["alice", "bob", "admin"];
+    let safe = query_parameterized(&table, "' OR '1'='1");
+    println!("parameterized_rows={} ({:?})", safe.len(), safe);
+    // parameterized_rows=0 ([])
+    Ok(())
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -292,18 +298,18 @@ COMMIT; -- لو حدث خطأ قبل هذا السطر ننفّذ ROLLBACK في�
 3. **`PRAGMA synchronous = NORMAL;` (لكل اتصال):** يقلّل كلفة `fsync` مع بقاء القاعدة سليمة ضد انهيار التطبيق (واختر `FULL` لحماية صارمة ضد انقطاع الكهرباء الفجائي).
 4. **`PRAGMA journal_mode = WAL;` (دائم لملف القاعدة):** يفعّل القراءة المتزامنة مع كاتب واحد عبر سجل `-wal`.
 
-**لماذا `BEGIN IMMEDIATE` بدل `BEGIN DEFERRED` عند الكتابة؟** تأمّل هذا السيناريو الزمني بين معاملتين متزامنتين (`Tx1` و `Tx2`):
+**لماذا `BEGIN IMMEDIATE` بدل `BEGIN DEFERRED` عند الكتابة في وضع `WAL`؟** تأمّل هذا السيناريو الزمني الدقيق بين معاملتين متزامنتين (`Tx1` و `Tx2`) في وضع `WAL` (حيث القراء لا يحجبون الكاتب):
 
 ```text
-مع BEGIN DEFERRED (الافتراضي):                  مع BEGIN IMMEDIATE:
-Tx1: BEGIN -> تقرأ (قفل SHARED)                 Tx1: BEGIN IMMEDIATE (تحجز قفل الكتابة فورًا)
-Tx2: BEGIN -> تقرأ (قفل SHARED)                 Tx2: BEGIN IMMEDIATE (تنتظر بانتظام عبر busy_timeout)
-Tx1: UPDATE -> تطلب الترقية لكتابة (تنتظر Tx2)   Tx1: UPDATE -> COMMIT (تُفرج عن القفل)
-Tx2: UPDATE -> تطلب الترقية لكتابة -> Deadlock!  Tx2: تحصل على القفل -> UPDATE -> COMMIT (تنجح!)
-     (يفشل المحرّك فورًا بـ SQLITE_BUSY!)
+في وضع WAL مع BEGIN DEFERRED (الافتراضي):       في وضع WAL مع BEGIN IMMEDIATE:
+Tx1: BEGIN -> تقرأ (لقطة v1)                    Tx1: BEGIN IMMEDIATE (تحجز قفل الكتابة فورًا)
+Tx2: BEGIN -> تقرأ (لقطة v1 نفسها)              Tx2: BEGIN IMMEDIATE (تنتظر عبر busy_timeout)
+Tx1: UPDATE -> COMMIT (تُثبّت فورًا إلى v2!)    Tx1: UPDATE -> COMMIT (تُفرج عن القفل)
+Tx2: UPDATE -> تعارض لقطة قديمة!                Tx2: تحصل على القفل بلقطة v2 -> UPDATE -> COMMIT!
+     (تفشل فورًا بـ SQLITE_BUSY بلا انتظار!)
 ```
 
-في `BEGIN DEFERRED` تبدأ المعاملتان بقفل قراءة ثم تتصادمان عند الترقية لقفل كتابة، فيُجهض المحرّك إحداهما فورًا متجاهلًا `busy_timeout`! أما **`BEGIN IMMEDIATE`** فيحجز نية الكتابة منذ السطر الأول فينظّم الطابور دون اختناق.
+لاحظ الفرق الدقيق في وضع **`WAL`**: لا تنتظر `Tx1` المعاملة `Tx2` أبدًا لأن القراء لا يحجبون الكاتب؛ بل تُثبّت `Tx1` تعديلها فورًا وتنتقل القاعدة إلى الإصدار `v2`. عندما تحاول `Tx2` لاحقًا الترقية للكتابة انطلاقًا من لقطتها القديمة `v1`، يُجهضها المحرّك فورًا بـ **`SQLITE_BUSY`** متجاهلًا `busy_timeout`! أما **`BEGIN IMMEDIATE`** فيحجز قفل الكتابة منذ البداية فينتظر `Tx2` دوره بهدوء عبر `busy_timeout` ثم يقرأ أحدث لقطة ويكتب بنجاح.
 
 > **تنبيه عزل الاتصال في `libsql`:** لا تشارك `libsql::Connection` واحدًا بلا قفل عبر مهام `async` متعددة لأن تداخل `.await` يخلط معاملاتها؛ استخدم مجمّع اتصالات لملف القاعدة (أو `tokio::sync::Mutex<Connection>` لقاعدة `:memory:`).
 
@@ -430,9 +436,11 @@ fn fetch_diesel(conn: &mut diesel::PgConnection, uid: i64) -> diesel::QueryResul
 2. تركّب `fetch_diesel` الاستعلام برمجيًا عبر `.filter(users::id.eq(uid)).select(users::name)` ثم تنفّذه بـ `.first(conn)` لإرجاع `QueryResult<String>`.
 3. **متى تختارها؟** للأنظمة ذات النماذج العلائقية المتشعبة التي تبني فلاتر ديناميكية متكررة وتفضّل فحص الأنواع محليًا دون الحاجة لقاعدة حيّة أثناء الترجمة.
 
-### 5.4 `redb`: مخزن مفتاح-قيمة (`ACID`) بلغة Rust نقية بلا تبعيات C
+### 5.4 `redb`: مخزن مفتاح-قيمة (`ACID`) بلغة Rust نقية بأشجار `B-Tree` بنمط النسخ عند الكتابة
 
-أحيانًا لا تحتاج إلى `JOIN` ولا محلّل SQL أصلًا، بل تريد مجرد خريطة دائمة وسريعة على القرص (`Key -> Value`) مضمونة ضد الأعطال. تمنحك **`redb`** مخزن مفتاح-قيمة مبنيًا على شجرة **`B-Tree`** داخل ملف واحد بضمانات **`ACID`** و **`MVCC`**، ومكتوبًا بـ **Rust نقي وصفر تبعيات C** (ما يجعل الترجمة المتقاطعة نظيفة وسهلة، مع قفل عملية واحدة للكاتب):
+أحيانًا لا تحتاج إلى `JOIN` ولا محلّل SQL أصلًا، بل تريد مجرد خريطة دائمة وسريعة على القرص (`Key -> Value`) مضمونة ضد الأعطال.
+
+تمنحك **`redb`** قاعدة بيانات مفتاح-قيمة مدمجة مكتوبة بلغة **Rust نقية وصفر تبعيات C** داخل ملف واحد، تعتمد على **أشجار `B-Tree` بنمط النسخ عند الكتابة (`Copy-on-Write B-Trees`)**، وتوفّر **قراءات صفرية النسخ (`Zero-Copy Reads`)** بضمانات **`ACID`** ونموذج تزامن **كاتب واحد مع قراء متعددين (`Single-Writer / Multi-Reader MVCC`)**:
 
 ```rust
 // [خارجي: يتطلب redb]
@@ -460,7 +468,7 @@ fn put_user(db: &redb::Database, uid: u64, name: &str) -> Result<(), redb::Error
 | **`sqlx`** | SQL صريح مفحوص وقت الترجمة (`query!`) | `async` (`tokio`) | خدمات خادم-عميل فوق PostgreSQL / MySQL |
 | **`libsql` / Turso** | SQLite/libSQL محلي أو Embedded Replicas | `async` (`tokio`) | SQL مدمج محليًا أو قراءة طرفية فائقة السرعة |
 | **`Diesel`** | ORM وباني استعلامات مقيّد بـ `schema.rs` | متزامن (`diesel-async`) | نماذج علائقية معقدة وتكوين شروط برمجي |
-| **`redb`** | مخزن `KV` (B-Tree) بـ Rust نقي وصفر C | `ACID` (`MVCC`) | تخزين محلي بملف واحد سريع بلا SQL |
+| **`redb`** | مخزن `KV` بأشجار `Copy-on-Write B-Tree` وقراءات صفرية النسخ (Rust نقي) | `ACID` (كاتب واحد / قراء متعددون `MVCC`) | تخزين محلي مدمج بملف واحد سريع بلا SQL |
 
 - **التطبيق العملي المرجعي:** راجع [`libsql_store.rs`](../examples/level-05-web-db/src/libsql_store.rs) (وضع `WAL` و `BEGIN IMMEDIATE` ومجمّع الاتصالات) و [`kv_store.rs`](../examples/level-05-web-db/src/kv_store.rs) (معاملات `redb`).
 - **المختبر العملي (`Starter Lab`):** طبّق تمارين الاستعلام المعلَّم والمجمّع في [`sql_pool.rs`](../exercises/ex-05-web-db/src/sql_pool.rs) ومعاملات `libsql`/`ACID` في [`db_tx.rs`](../exercises/ex-05-web-db/src/db_tx.rs).
@@ -531,124 +539,18 @@ assert_eq!((q.as_str(), p), ("age >= $1 AND role = $2", vec!["21".into(), "u".in
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-بعد إتقان أساسيات الجداول والفهارس والمعاملات أعلاه، يغطّي هذا الملحق أربع آليات متقدّمة ستقابلها عند تشغيل قواعد بيانات Rust في بيئات إنتاجية حقيقية.
+نُقلت تفاصيل التحصين العميقة لقواعد البيانات في Rust إلى الدليل الموحّد: [**ملحق التحصين المتقدّم للإنتاج للمستوى 5**](./advanced-hardening.md).
 
-### 1. شواهد الأنواع `PhantomData` في `redb::TableDefinition<'a, K, V>`
-
-كيف يحفظ `redb::TableDefinition<u64, &str>` اسم الجدول فقط في الذاكرة (`&'a str`) ومع ذلك يمنعك المترجم من تمرير مفتاح `&str` بدل `u64`؟ السرّ هو **`PhantomData<fn() -> (K, V)>`** — علامة نوع صفرية الحجم (`0` بايت) وغير مالِكة تشهد للمترجم بنوعي المفتاح والقيمة وقت الترجمة دون أن تحتل بايتًا واحدًا وقت التشغيل:
-
-```rust
-use std::marker::PhantomData;
-use std::mem::size_of;
-
-struct TableDef<'a, K, V>(&'a str, PhantomData<fn() -> (K, V)>);
-impl<'a, K, V> TableDef<'a, K, V> {
-    const fn new(name: &'a str) -> Self { Self(name, PhantomData) }
-}
-
-fn insert_kv<K, V>(t: TableDef<'_, K, V>, _k: K, _v: V) -> &'static str {
-    let _ = t.0;
-    "inserted"
-}
-
-const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef::new("audit_log");
-assert_eq!(size_of::<TableDef<'static, u64, &str>>(), size_of::<&str>());
-assert_eq!(insert_kv(AUDIT_TABLE, 1u64, "user.created"), "inserted");
-```
-
-**شرح خطوةً بخطوة:**
-1. يحمل `TableDef<'a, K, V>` اسم الجدول `&'a str` وعلامة `PhantomData<fn() -> (K, V)>` صفرية الحجم، فيتطابق حجمه تمامًا مع `&str` وقت التشغيل.
-2. تُنشئ `const fn new` تعريف الجدول `AUDIT_TABLE` وقت الترجمة وتقيّد دالة `insert_kv` بنوعي المفتاح `u64` والقيمة `&str`.
-3. يثبت الاختباران أن الصيغة صفرية الكلفة وأن الإدراج بالنوع المطابق ينجح فورًا.
-
-إذا حاولت تمرير مفتاح نصي `&str` بدل `u64` إلى `AUDIT_TABLE`، يرفض المترجم الشيفرة فورًا بخطأ `E0308`:
-
-```rust
-use std::marker::PhantomData;
-struct TableDef<'a, K, V>(&'a str, PhantomData<fn() -> (K, V)>);
-fn insert_kv<K, V>(_t: TableDef<'_, K, V>, _k: K, _v: V) {}
-
-const AUDIT_TABLE: TableDef<'static, u64, &str> = TableDef("audit_log", PhantomData);
-// ❌ إدراج مفتاح نصي (&str) في جدول معرَّف بـ u64
-insert_kv(AUDIT_TABLE, "wrong_key", "event"); // E0308: expected `u64`, found `&str`
-```
-
-**شرح خطوةً بخطوة:**
-1. يُثبّت الثابت `AUDIT_TABLE` نوعَي الجدول عند `K = u64` و `V = &str` عبر علامة `PhantomData` صفرية الحجم.
-2. عند استدعاء `insert_kv(AUDIT_TABLE, "wrong_key", "event")`، يستنتج المترجم أن المفتاح يجب أن يكون `u64` بينما القيمة الممرَّرة `&str`.
-3. يرفض المترجم الشيفرة فورًا بخطأ عدم تطابق الأنواع `E0308` قبل تشغيل أي استعلام على القرص.
-
-### 2. القيود عالية الرتبة `for<'r>` (`HRTB` — Higher-Ranked Trait Bounds) في `sqlx`
-
-عند كتابة دالة عامة تفكّ صفًا من الشبكة (`sqlx::FromRow<'r, PgRow>`)، تعيش بايتات الصف داخل مخزن **محلي داخل الدالة**. لو كتبت `fn decode<'a, T: Decode<'a>>` لاختار المتصل الخارجي `'a` أطول من المخزن المحلي ففشل الترجمة بـ `E0597`؛ أما القيد عالي الرتبة **`for<'r> DecodeHeader<'r>`** فيُخبر المترجم أن `T` يعمل مع **أي** عمر مؤقت `'r` ينشأ داخل الدالة:
-
-```rust
-trait DecodeHeader<'r>: Sized { fn decode(raw: &'r str) -> Option<Self>; }
-#[derive(Debug, PartialEq, Eq)]
-struct TenantHeader(String);
-impl<'r> DecodeHeader<'r> for TenantHeader {
-    fn decode(raw: &'r str) -> Option<Self> {
-        raw.strip_prefix("x-tenant:").map(|v| Self(v.to_string()))
-    }
-}
-
-fn decode_header<T: for<'r> DecodeHeader<'r>>(wire_bytes: &[u8]) -> Option<T> {
-    let local_buf = String::from_utf8(wire_bytes.to_vec()).ok()?;
-    T::decode(&local_buf)
-}
-
-assert_eq!(decode_header::<TenantHeader>(b"x-tenant:acme"), Some(TenantHeader("acme".into())));
-```
-
-**شرح خطوةً بخطوة:**
-1. يفرض القيد عالي الرتبة `T: for<'r> DecodeHeader<'r>` أن يقبل النوع `T` أي عمر مؤقت `'r` ينشأ داخل الدالة لا عمرًا يختاره المستدعي.
-2. يُنشئ `decode_header` النص المحلي `local_buf` من البايتات الواردة ثم يمرّر مرجعًا له إلى `T::decode(&local_buf)` بأمان.
-3. تفصل `TenantHeader::decode` البادئة `"x-tenant:"` وتُعيد القيمة المملوكة `"acme"` بعد انتهاء عمر المخزن المحلي.
-
-ومقابلها الفاشل عند استبدال `for<'r>` بعمر `'a` يختاره المتصل (`E0597`):
-
-```rust
-trait DecodeHeader<'r>: Sized { fn decode(raw: &'r str) -> Option<Self>; }
-struct Entry;
-impl<'r> DecodeHeader<'r> for Entry { fn decode(_: &'r str) -> Option<Self> { Some(Entry) } }
-
-// ❌ 'a يختارها المتصل خارج الدالة فلا يمكن استعارة local_buf المحلي
-fn bad_decode<'a, T: DecodeHeader<'a>>(wire_bytes: &[u8]) -> Option<T> {
-    let local_buf = String::from_utf8(wire_bytes.to_vec()).ok()?;
-    T::decode(&local_buf) // E0597: `local_buf` does not live long enough
-}
-let _ = bad_decode::<Entry>(b"x");
-```
-
-**شرح خطوةً بخطوة:**
-1. يُعلِن توقيع `bad_decode<'a, T: DecodeHeader<'a>>` أن المستدعي الخارجي هو من يختار العمر `'a`، ما يعني أن `'a` يمتدّ لما بعد انتهاء جسم الدالة.
-2. يُنشأ المخزن المحلي `local_buf` داخل الدالة ويُسقَط فور عودتها، فلا يمكن استعارته بمرجع `&local_buf` بعمر `'a` الأطول منه.
-3. يرفض مدقّق الاستعارة السطر `T::decode(&local_buf)` بالخطأ `E0597`، وهو ما يحلّه القيد عالي الرتبة `for<'r> DecodeHeader<'r>`.
-
-### 3. البناء دون اتصال (`cargo sqlx prepare`) وترحيلات `Expand-and-Contract`
-
-- **فحص `sqlx` في CI و Docker بلا قاعدة حيّة:** شغّل **`cargo sqlx prepare`** لتوليد مجلد `.sqlx/` وأدخله في Git، ثم اضبط **`SQLX_OFFLINE=true`** أثناء البناء، وأضف `cargo sqlx prepare --check` في خط CI لمنع انحراف الاستعلامات عن المخطط.
-- **ترحيلات بلا توقف (`Expand-and-Contract`):** أثناء النشر المتدحرج (`Rolling Deploy`) تعمل النسخة القديمة `v1` والجديدة `v2` معًا؛ لذا لا تحذف عمودًا أو تُغيّر اسمه مباشرةً! طبّق ثلاث مراحل منفصلة:
-  1. **التوسيع (`Expand`):** أضف العمود الجديد `full_name TEXT NULL` دون حذف `name`، وانشر `v2` التي تكتب في العمودين (`Dual-Write`).
-  2. **الملء والتحويل (`Backfill & Switch`):** املأ الصفوف القديمة على دفعات صغيرة، وافرض `NOT NULL` بلا قفل طويل (في PostgreSQL 12–17: `CHECK (...) NOT VALID` ثم `VALIDATE CONSTRAINT` ثم `SET NOT NULL`؛ وفي PostgreSQL 18+: `NOT NULL ... NOT VALID` مباشرةً)، ثم انشر `v3` التي تعتمد على `full_name` فقط.
-  3. **التقليص (`Contract`):** احذف العمود القديم `DROP COLUMN name` في ترحيل لاحق آمن.
-
-### 4. المسؤولية المشتركة ومتانة `fsync`
-
-يوضّح الجدول التالي توزيع مسؤوليات الديمومة والتشفير بينك وبين مزوّد الخدمة حسب نموذج النشر الذي تختاره (حيث **`KMS`** هي خدمة إدارة المفاتيح — *Key Management Service*):
-
-| النموذج | الديمومة والنسخ | التشفير | مسؤولية مهندس Rust |
-| --- | --- | --- | --- |
-| **مدمج محليًا (`redb`)** | ملف `ACID` محلي بلا نسخ شبكي | تشفير القرص/التطبيق | القرص، النسخ الاحتياطي، التشفير، ومتانة `sync_all` |
-| **Postgres مُدار (`sqlx`)** | نسخ Multi-AZ ونسخ احتياطي مُدار | تشفير النقل (`TLS`) + `KMS` | المخطط (`Expand-and-Contract`)، المعاملات المربوطة، وأقل صلاحية |
-| **طرفي متزامن (`libsql` / Turso)** | قراءة محلية (`Embedded Replicas`) ومزامنة | TLS + تشفير سحابي | `WAL`، `BEGIN IMMEDIATE`، رموز وصول بأقل صلاحية، وسياسة `db.sync()` |
-
-تذكّر في التخزين المحلي على أنظمة **واجهة نظام التشغيل المحمولة (`POSIX`)** أن `write_all()` ينقل البايتات إلى ذاكرة النواة (`Page Cache`) فقط؛ لتحقيق استبدال ملف مقاوم لانقطاع الكهرباء، اكتب في ملف مؤقت ← استدعِ `tmp.sync_all()` (`fsync`) ← نفّذ `fs::rename(tmp, dst)` ← استدعِ `File::open(parent)?.sync_all()` لتثبيت مدخل الدليل.
+يغطي ذلك القسم أربع ركائز إنتاجية مع أمثلة قابلة للتشغيل:
+- **شواهد الأنواع `PhantomData` في `redb::TableDefinition`:** كيف يمنع المترجم خلط أنواع المفاتيح بصفر بايتات إضافية وقت التشغيل (`E0308`).
+- **القيود عالية الرتبة `for<'r>` (`HRTB`) في `sqlx`:** فكّ صفوف الشبكة من مخازن محلية دون أخطاء عمر `E0597`.
+- **البناء دون اتصال (`cargo sqlx prepare`) وترحيلات `Expand-and-Contract`:** النشر المتدحرج بلا توقف عبر مراحل التوسيع والملء والتقليص.
+- **المسؤولية المشتركة ومتانة `fsync`:** استبدال الملفات المحلي المقاوم لانقطاع الكهرباء (`tmp.sync_all()` ← `fs::rename` ← `parent.sync_all()`).
 
 ---
 
 - افصل قالب `SQL` الثابت عن بيانات المستخدم عبر الاستعلامات المعلَّمة (`?1` / `$1`) لمنع حقن SQL هيكليًا، وقيّد المُعرِّفات الديناميكية (`ORDER BY`) بقائمة سماح صريحة.
 - افهم تكلفة القراءة عبر `EXPLAIN QUERY PLAN` (`SCAN` مقابل `SEARCH USING INDEX`) وقاعدة البادئة اليسرى للفهارس المركّبة، واختر مستوى العزل و `WAL` + `BEGIN IMMEDIATE` لحماية التزامن.
-- اختر الأداة المناسبة للمهمة (`sqlx`، `libsql`/Turso، `Diesel`، أو `redb`)، وطبّق `Drop` للتراجع التلقائي و `Expand-and-Contract` للترحيلات بلا توقف في الإنتاج.
+- اختر الأداة المناسبة للمهمة (`sqlx`، `libsql`/Turso، `Diesel`، أو `redb` بأشجار Copy-on-Write B-Tree)، وراجع [دليل التحصين المتقدّم](./advanced-hardening.md) للترحيلات بلا توقف ومتانة `fsync`.
 
 **المصادر:** [`docs.rs/sqlx`](https://docs.rs/sqlx)، [`docs.rs/libsql`](https://docs.rs/libsql)، [Turso](https://github.com/tursodatabase/turso)، [`diesel.rs`](https://diesel.rs)، [`docs.rs/redb`](https://docs.rs/redb)، [SQLite WAL Docs](https://www.sqlite.org/wal.html) | **السابق:** [5.1ج `GraphQL` في Rust وتحصينه (`async-graphql`, `DataLoader`, وحدود الاستعلام)](01c-graphql-in-rust-and-security.md) | **التالي:** [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](03-auth-oauth2-oidc-jwt-paseto.md) | **الدليل:** [دليل المستوى](./README.md)

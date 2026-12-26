@@ -109,7 +109,7 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 
 **الإنتروبيا (`Entropy`)** هي مقياس «مدى صعوبة تخمين السرّ عشوائيًا»:
 - **كلمة المرور البشرية** مثل `"Summer2026"` تمتلك إنتروبيا منخفضة جدًا (`~40 bit` فقط)؛ لأن البشر يختارون كلمات مألوفة يمكن للحاسوب تجربتها بسرعة. لذلك نستخدم معها خوارزمية **`Argon2id`** التي تشبه **قفلًا حديديًا ثقيلًا وبطيئًا عمدًا** (تستهلك وقت معالج وذاكرة في كل محاولة) لإبطاء المهاجم.
-- **مفتاح API العشوائي بـ `256-bit`** يمتلك $2^{256}$ احتمالًا — وهو رقم يفوق عدد الذرّات في الكون المنظور كله! محاولة تخمينه بالقوة الغاشمة تشبه محاولة التقاط ذرّة واحدة محددة من الكون بأكمله عشوائيًا؛ أي أنها مستحيلة عمليًا حتى لو كانت دالة البصمة سريعة جدًا.
+- **مفتاح API العشوائي بـ `256-bit`** يمتلك $2^{256} \approx 1.15 \times 10^{77}$ احتمالًا — وهو فضاء هائل يقترب من عدد الذرّات في الكون المنظور (المُقدَّر بنحو $10^{80}$ ذرّة، وإن كان أقلّ منه بنحو ثلاث رتب عشرية)، ويظلّ تخمينه بالقوة الغاشمة مستحيلًا فلكيًا وعمليًا حتى بأسرع الحواسيب ولو كانت دالة البصمة سريعة جدًا.
 
 لو وضعت `Argon2id` البطيء على كل طلب `API` (ومئات الطلبات تصل في الثانية الواحدة)، فسيستطيع أي مهاجم إرسال مفاتيح عشوائية مزوّرة لإغراق معالج خادمك وتعطيل الخدمة بالكامل (**`CPU DoS`**). لذلك نستخدم **`HMAC-SHA256`** السريع لمفاتيح API عالية الإنتروبيا، ونترك `Argon2id` لكلمات مرور البشر فقط.
 
@@ -134,24 +134,24 @@ println!("bad={:?}", parse_key("unknown_k01_sec99"));
 2. قارن بصمة المفتاح المخزَّنة أولًا؛ وأعد خطأً واحدًا معتمًا **`KeyErr::InvalidKey`** عند أي فشل مصادقة حتى لو كان المفتاح ملغًى أو منتهيًا.
 3. بعد نجاح البصمة فقط، افحص **`Revoked`** ثم **`Expired`** ثم **`MissingScope`** (كنوع `Copy` بصفر تخصيص كومة في مسار الرفض):
 
-أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)**: نحلّل المفتاح ونطابق البصمة قبل قراءة أي حقل حالة، فنعيد خطأً معتمًا واحدًا (`InvalidKey`) عند فشل التوقيع:
+أولًا، نطبّق **بوابة البصمة أولًا (`MAC-First`)** ببصمة **`HMAC-SHA256`** حقيقية فوق تأطير **`PAE`** ومقارنة ثابتة الزمن عبر `token-primitives`؛ لا يُخزَّن السرّ الخام أبدًا بل بصمته `CtDigest32` فقط، ونعيد خطأً معتمًا واحدًا (`InvalidKey`) عند فشل التوقيع:
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MacErr { BadFormat, InvalidKey }
-struct KeyStore { id: &'static str, digest: &'static str }
-impl KeyStore {
-    fn verify_mac(&self, raw: &str) -> Result<(), MacErr> {
-        let rest = raw.strip_prefix("sk_live_").ok_or(MacErr::BadFormat)?;
-        let (id, secret) = rest.split_once('_').ok_or(MacErr::BadFormat)?;
-        if id != self.id || secret != self.digest { return Err(MacErr::InvalidKey); }
-        Ok(())
-    }
+// [خارجي: يتطلب token-primitives]
+use token_primitives as tp;
+fn verify_mac(p: &tp::ApiKeyPepper, wid: &str, want: &tp::CtDigest32, raw: &str) -> bool {
+    raw.strip_prefix("sk_live_").and_then(|r| r.split_once('_')).is_some_and(|(id, s)| {
+        let got = tp::compute_hs256_mac_pae(p, &[b"sk_live", id.as_bytes(), s.as_bytes()]);
+        tp::constant_time_eq(id.as_bytes(), wid.as_bytes())
+            && tp::constant_time_eq(got.as_slice(), want.as_slice())
+    })
 }
-let store = KeyStore { id: "k01", digest: "sec_v1" };
-assert_eq!(store.verify_mac("sk_live_k01_sec_v1"), Ok(()));
-println!("forged={:?}", store.verify_mac("sk_live_k01_forged"));
-// forged=Err(InvalidKey)
+fn demo() {
+    let p = tp::ApiKeyPepper::new(*b"server-kms-pepper-32-bytes-long!");
+    let d = tp::compute_hs256_mac_pae(&p, &[b"sk_live", b"k1", b"s9"]);
+    println!("{} | {}", verify_mac(&p, "k1", &d, "sk_live_k1_s9"), verify_mac(&p, "k1", &d, "x"));
+    // true | false
+}
 ```
 
 ثانيًا، **بعد نجاح البصمة فقط** نفحص حالة المفتاح بالترتيب الصارم (`Revoked` ← `Expired` ← `MissingScope`) كنوع `Copy` بصفر تخصيص:
@@ -174,8 +174,8 @@ println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:r
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `KeyStore::verify_mac` من بادئة `"sk_live_"` وتفصل `(id, secret)` بـ `split_once('_')`، وإلا تعيد `MacErr::BadFormat`.
-2. تطابق `id` و`secret` مع `self.id` و`self.digest` أولًا وتعيد `MacErr::InvalidKey` المعتم دون لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
+1. تحسب `KeyStore::issue` بصمة **`HMAC-SHA256`** أحادية الاتجاه فوق تأطير `PAE` باستخدام `ApiKeyPepper` وتحفظ `CtDigest32` فقط دون تخزين السرّ الخام أبدًا.
+2. تعيد `verify_mac` حساب البصمة وتقارن المعرّف والوسم بزمن ثابت عبر `constant_time_eq`، فتعيد `MacErr::InvalidKey` المعتم قبل لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
 3. بعد نجاح البصمة فقط، تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope != req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)
@@ -321,170 +321,12 @@ assert_eq!(redact_bearer("Bearer sk_live_k01_a\tb", "sk_live"), Err("whitespace 
 
 ---
 
-## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
+## ملحق: التحصين المتقدّم للإنتاج
 
-بعد إتقان أساسيات مفاتيح API ومصفوفة أساليب الوصول أعلاه، يجمع هذا الملحق الآليات الأربع التي تحوّل النموذج التعليمي إلى مخزن مفاتيح إنتاجي صلب كما هو مطبَّق في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs):
-
-### 1. تأطير `PAE` والمقارنة ثابتة الزمن ورفض النطاق بصفر تخصيص
-
-لمنع تصادم حدود الحقول بين `(env_prefix, key_id, secret)` (مثل `"k01" + "sec"` مقابل `"k0" + "1sec"`)، نُؤطّر القطع الثلاث بترميز **التأطير المسبوق بالطول (`PAE` — Pre-Authentication Encoding)** (`u64::to_le_bytes`) ثم نحسب `compute_hs256_mac_pae` فوقه، ونقارن البصمة بزمن ثابت (مع مقارنة وهمية عند غياب `key_id`).
-
-كما نعرّف **`ApiKeyError::MissingScope`** كمتغيّر وحدة (`1` بايت، صفر تخصيص كومة) بدل `MissingScope(String)` لمنع تضخيم الكومة تحت هجمات فحص الصلاحيات:
-
-أولًا، نبني دالة التأطير المسبوق بالطول `pae_api_key` التي تمنع تصادم حدود الحقول بين `key_id` و `secret`:
-
-```rust
-fn pae_api_key(env: &str, id: &str, secret: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&3u64.to_le_bytes());
-    for part in [env.as_bytes(), id.as_bytes(), secret.as_bytes()] {
-        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
-        out.extend_from_slice(part);
-    }
-    out
-}
-
-let a = pae_api_key("sk_live", "k01", "sec_v1");
-let b = pae_api_key("sk_live", "k0", "1sec_v1");
-assert_ne!(a, b);
-```
-
-**شرح خطوةً بخطوة:**
-1. تكتب `pae_api_key` عدد القطع (`3`) بصيغة `u64` صغيرة الطرف (`to_le_bytes`) في مقدّمة المخزن.
-2. تسبق كل قطعة بطولها الصريح كـ `u64` قبل بايتاتها، فتختلف بايتات `"k01" + "sec_v1"` كليًا عن `"k0" + "1sec_v1"`.
-3. يثبت `assert_ne!(a, b)` استحالة تصادم حدود الحقول بعد التأطير.
-
-ثانيًا، نقارن بصمات `PAE` بزمن ثابت عبر `ApiKeyMacVerifier` دون خروج مبكر لإغلاق قناة التوقيت:
-
-```rust
-use std::hint::black_box;
-
-trait ApiKeyMacVerifier {
-    fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool;
-}
-
-// في الإنتاج: HMAC-SHA256 فوق PAE (api_keys.rs) + subtle::ConstantTimeEq
-struct CanonicalPaeVerifier;
-impl ApiKeyMacVerifier for CanonicalPaeVerifier {
-    fn verify_pae_mac(&self, pae: &[u8], stored: &[u8]) -> bool {
-        let diff = pae.iter().zip(stored).fold(0u8, |d, (&x, &y)| d | black_box(x ^ y));
-        pae.len() == stored.len() && black_box(diff) == 0
-    }
-}
-
-assert!(CanonicalPaeVerifier.verify_pae_mac(b"tag-a", b"tag-a"));
-assert!(!CanonicalPaeVerifier.verify_pae_mac(b"tag-a", b"tag-b"));
-println!("PAE constant-time MAC verifier ok");
-// PAE constant-time MAC verifier ok
-```
-
-**شرح خطوةً بخطوة:**
-1. تمرّ `verify_pae_mac` على جميع البايتات وتراكم الفروق بعملية `XOR` داخل `black_box` حتى لا يحوّلها المحسّن إلى خروج مبكر.
-2. تتحقق في النهاية من تطابق الطولين ومن تساوي الفرق المتراكم بالصفر معًا.
-3. تثبت اختبارات `assert!` قبول الوسم المطابق ورفض الوسم المختلف وطباعة رسالة التأكيد.
-
-### 2. تغليف السجلات والأنواع المحقَّقة وتصفير الذاكرة (`ZeroizeOnDrop`)
-
-في التنفيذ الإنتاجي، نغلق باب القيم الفارغة أو المتناقضة عبر بوابة الأنواع:
-- **أنواع محقَّقة عند الحدود:** `EnvPrefix` و `ApiKeyId` و `OwnerId` ترفض المعرّفات الفارغة أو غير المطابقة قبل بلوغ المخزن.
-- **حقول خاصة وتعداد حالة مغلق:** جميع حقول السجل والهوية في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ParsedApiKey` و `ApiKeyRecord` و `VerifiedApiKey`) خاصة مع دوال قراءة فقط (getters)، ودورة الحياة ممثَّلة بتعداد مغلق `ApiKeyStatus` (`Active { expires_at_unix: Option<u64> }` أو `Revoked`) فلا يمكن لمفتاح أن يكون نشطًا وملغًى معًا.
-- **تصفير الذاكرة (`ZeroizeOnDrop`):** يطبّق `IssuedApiKey` و `ApiKeyPepper` و `CtDigest32` و `ApiKeyRecord` تصفيرًا حتميًا للذاكرة عند الإسقاط حتى لا تبقى الأسرار أو البصمات عالقة في الكومة.
-
-### 3. المخزن محدود السعة وحماية معرّفات المفاتيح بالتعتيم التشفيري (`KeyedTtlStore` + `BlindedKey` + `prune_expired`)
-
-تخزين السجلات في `HashMap` غير محدود السعة يفتح ثغرة استنزاف ذاكرة (`Memory DoS`) تحت تدوير المفاتيح الكثيف، ويُبقي `key_id` الخام مكشوفًا داخل جدول التجزئة.
-
-في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) نعتمد **`KeyedTtlStore<ApiKeyDomain, ApiKeyRecord>`** (حيث **TTL** هي مدة الصلاحية — *Time-To-Live*) مع سياسة `OverflowPolicy::RejectOnFull` وسقف `DEFAULT_MAX_API_KEYS` ومنشئات قابلة للفشل (`try_new` و `try_with_capacity`) تعيد `CapacityExceeded` أو `RngUnavailable` دون `panic!`.
-
-يُخفي المخزن كل `key_id` بتعتيم تشفيري على المكدس عبر **`BlindedKey<ApiKeyDomain>`** بصفر تخصيص، ويقلّم المفاتيح المنتهية عبر **`prune_expired(now_unix)`** بزمن $O(k \log n)$. وفي النموذج المصغّر التالي نحاكي السقف والتقليم بـ `std` فقط:
-
-أولًا، نبني `MiniVault` بحدّ سعة صارم وتعداد حالة مغلق (`KeyStatus`) يرفض الإدراج الزائد بـ `CapacityExceeded`:
-
-```rust
-use std::collections::HashMap;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyErr { CapacityExceeded }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyStatus { Active { exp: Option<u64> }, Revoked }
-
-struct MiniVault { max_entries: usize, records: HashMap<&'static str, KeyStatus> }
-impl MiniVault {
-    fn with_capacity(max_entries: usize) -> Self { Self { max_entries, records: HashMap::new() } }
-    fn issue(&mut self, id: &'static str, exp: Option<u64>) -> Result<(), KeyErr> {
-        if self.records.len() >= self.max_entries { return Err(KeyErr::CapacityExceeded); }
-        self.records.insert(id, KeyStatus::Active { exp });
-        Ok(())
-    }
-}
-
-let mut store = MiniVault::with_capacity(2);
-assert_eq!(store.issue("k01", Some(1300)), Ok(()));
-assert_eq!(store.issue("k02", None), Ok(()));
-assert_eq!(store.issue("k03", None), Err(KeyErr::CapacityExceeded));
-store.records.insert("k02", KeyStatus::Revoked);
-assert_eq!(store.records.get("k02"), Some(&KeyStatus::Revoked));
-```
-
-**شرح خطوةً بخطوة:**
-1. يمنع `KeyStatus` كونه تعدادًا مغلقًا أن يكون المفتاح نشطًا وملغًى في اللحظة نفسها.
-2. تفحص `issue` امتلاء السعة قبل الإدراج فتعيد `KeyErr::CapacityExceeded` عند بلوغ السقف `2`.
-3. تحمي هذه البوابة الخادم من استنزاف الذاكرة (`Memory DoS`) تحت هجمات إصدار المفاتيح المتكررة.
-
-ثانيًا، نضيف تقليم المفاتيح المنتهية (`prune_expired`) وإلغاءها الصريح (`revoke`) لتحرير السعة دون المساس بالمفاتيح الصالحة:
-
-```rust
-use std::collections::HashMap;
-
-#[derive(Clone, Copy)]
-enum KeyStatus { Active { exp: Option<u64> }, Revoked }
-
-fn prune_expired(records: &mut HashMap<&'static str, KeyStatus>, now: u64) -> usize {
-    let before = records.len();
-    records.retain(|_, st| !matches!(st, KeyStatus::Active { exp: Some(e) } if now >= *e));
-    before - records.len()
-}
-
-let mut records = HashMap::from([
-    ("k01", KeyStatus::Active { exp: Some(1300) }),
-    ("k02", KeyStatus::Active { exp: None }),
-]);
-assert_eq!(prune_expired(&mut records, 1300), 1);
-if let Some(st) = records.get_mut("k02") { *st = KeyStatus::Revoked; }
-assert_eq!(records.len(), 1);
-println!("bounded MiniVault verified");
-// bounded MiniVault verified
-```
-
-**شرح خطوةً بخطوة:**
-1. تحذف `prune_expired` القيود النشطة التي بلغت وقت انتهائها (`now >= e`) فقط، وتُبقي المفاتيح الدائمة أو غير المنتهية.
-2. يحوّل التحديث المباشر حالة `k02` إلى `KeyStatus::Revoked` دون ترك أي حالة متناقضة.
-3. يثبت الاختبار حذف قيد واحد وبقاء قيد واحد مع طباعة `bounded MiniVault verified`.
-
-### 4. التدوير بلا توقف (`Zero-Downtime Key Rotation` — `Dual-Active Window`)
-
-لتدوير مفتاح دون لحظة انقطاع، نُصدر مفتاحًا جديدًا بـ `key_id` جديد عبر **`rotate_with_grace`** ونُبقي القديم نشطًا خلال **نافذة سماح زمنية (`Dual-Active Window`)** بتقليص انتهائه إلى `min(old_exp, now + grace)` ومزامنة كومة الانتهاء عبر **`update_expiry`**. ولا يُسمح بتدوير مفتاح ملغًى أو منتهٍ حتى لا يُبعَث إلى الحياة، كما يُفحَص توفر السعة وفرادة `new_key_id` قبل تعديل المفتاح القديم لضمان الذرّية:
-
-```text
-API Key Verification (MAC-First, Bounded KeyedTtlStore, Zero-Alloc Deny):
-  raw: "sk_live_<key_id>_<secret>"
-    ├─► 1. Parse prefix (sk_live_/sk_test_), key_id charset, secret >= 32B
-    ├─► 2. candidate = HMAC-SHA256(pepper, PAE([env_prefix, key_id, secret]))
-    ├─► 3. KeyedTtlStore::get(BlindedKey(key_id)): غائب -> dummy ct_eq + Err(InvalidKey)
-    ├─► 4. Constant-Time MAC + env_prefix check: خطأ -> Err(InvalidKey)
-    └─► 5. Post-MAC State Checks ONLY: Revoked? -> Expired? -> MissingScope (0 alloc) -> Ok(stored_id)
-
-Zero-Downtime Rotation Timeline:
-  t0 (issue k01) ──► t1 (rotate -> k02 + update_expiry) ══ Dual-Active Grace ══► t1+grace (prune) ──► k02 only
-```
-
-### 5. المختبر العملي والتوسّع عبر مستويات الدورة
-
-- **التنفيذ الإنتاجي المرافق:** افحص [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) (`ApiKeyStore` و `ParsedApiKey` و `ApiKeyRecord` و `VerifiedApiKey` و `ApiKeyId` و `OwnerId`) عبر `cargo test --manifest-path examples/Cargo.toml -p level-05-web-db`.
-- **التمرين العملي (التمرين 10):** طبّق [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs) وتحقق عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db api_keys`.
-- **التكامل مع دروس المصادقة والتشفير:** يُكمِّل هذا الدرس [الدرس 5.3](03-auth-oauth2-oidc-jwt-paseto.md)، وللتفصيل التشفيري الكامل لتأطير `PAE` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
-- **أمن هويات `M2M` والمؤسسات:** لاستغلال هويات `M2M` ومزالق الاسترداد (**بروتوكول إدارة الهويات عبر النطاقات `SCIM`** و `RFC 9207` و `ScopedToken`) راجع [الدرس 6.1ج](../level-06-web-and-application-security/01c-account-recovery-and-enterprise-identity.md) بجانب [الدرس 6.1ب](../level-06-web-and-application-security/01b-passkeys-argon2id-and-mfa-hardening.md) (`WebAuthn` و**المصادقة متعددة العوامل `MFA`**).
+للإبقاء على هذا الدرس مركّزًا على تصميم مفاتيح API وبوابة `MAC-First` ومصفوفة أساليب الوصول، نُقلت تفاصيل التحصين الإنتاجي إلى [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md)، وتشمل:
+- تأطير `PAE` الثنائي والمقارنة ثابتة الزمن ورفض النطاق بصفر تخصيص (`ApiKeyError::MissingScope`).
+- تغليف السجلات بحقول خاصة (`compile_fail,E0451`) وتصفير الذاكرة (`ZeroizeOnDrop`) والمخزن محدود السعة (`KeyedTtlStore` + `BlindedKey` + `prune_expired`) والتدوير بلا توقف (`Dual-Active Window`).
+- التنفيذ المرجعي في [`examples/level-05-web-db/src/api_keys.rs`](../examples/level-05-web-db/src/api_keys.rs) والتمرين 10 في [`exercises/ex-05-web-db/src/api_keys.rs`](../exercises/ex-05-web-db/src/api_keys.rs).
 
 ---
 
@@ -492,4 +334,4 @@ Zero-Downtime Rotation Timeline:
 - نفّذ التحقق دائمًا بترتيب **`MAC-First`** وبمقارنة ثابتة الزمن مع خطأ معتم (`InvalidKey`) ورفض نطاق صفريّ التخصيص (`ApiKeyError::MissingScope`)، ودوّر المفاتيح بلا توقف عبر **نافذة ازدواج نشطة** متزامنة مع `prune_expired`.
 - اختر أسلوب الوصول وفق نموذج التهديد: **`mTLS`/`SPIFFE`** للخدمات الداخلية، **`OAuth 2.0 + PKCE + DPoP`** للتطبيقات الحساسة، **`WebAuthn`/`Passkeys`** لتسجيل دخول البشر، وتوقيع **`HMAC` على البايتات الخام** لـ Webhooks.
 
-**المصادر:** [RFC 9449 — DPoP](https://datatracker.ietf.org/doc/html/rfc9449)، [RFC 8705 — OAuth 2.0 mTLS](https://datatracker.ietf.org/doc/html/rfc8705)، [W3C WebAuthn Level 2](https://www.w3.org/TR/webauthn-2/)، [OWASP REST Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)، [`docs.rs/hmac`](https://docs.rs/hmac/)، [`docs.rs/subtle`](https://docs.rs/subtle/)، [`docs.rs/zeroize`](https://docs.rs/zeroize/) | **السابق:** [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](03-auth-oauth2-oidc-jwt-paseto.md) | **التالي:** [6.1 ثغرات المصادقة والهوية والاستيلاء على الحسابات (`Auth Bypass & ATO`)](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [RFC 9449 — DPoP](https://datatracker.ietf.org/doc/html/rfc9449)، [RFC 8705 — OAuth 2.0 mTLS](https://datatracker.ietf.org/doc/html/rfc8705)، [W3C WebAuthn Level 2](https://www.w3.org/TR/webauthn-2/)، [OWASP REST Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/REST_Security_Cheat_Sheet.html)، [`docs.rs/hmac`](https://docs.rs/hmac/)، [`docs.rs/subtle`](https://docs.rs/subtle/)، [`docs.rs/zeroize`](https://docs.rs/zeroize/) | **السابق:** [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و`PKCE` و`OIDC` و`JWT` مقابل `PASETO` في `Axum`](03-auth-oauth2-oidc-jwt-paseto.md) | **التالي:** [5.4 القوالب ورفع الملفات والجلسات](04-templates-uploads-and-sessions.md) | **الدليل:** [دليل المستوى](./README.md)

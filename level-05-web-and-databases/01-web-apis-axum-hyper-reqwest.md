@@ -15,7 +15,7 @@
 
 *(حدود التشبيه: على عكس مكتب البريد الحقيقي الذي يعالج زبونًا تلو الآخر، يعمل خادم `Axum` بشكل غير متزامن فوق `Tokio` ليخدم آلاف الطلبات المتزامنة معًا دون أن يجمّد أحدها الآخر).*
 
-**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و `Query` ← تبادل `JSON` بـ `serde` ← مشاركة الحالة عبر `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ← دور `hyper` في الطبقة السفلى ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل أصغر خادم `Axum` ورؤية استجابته ← التوجيه وأفعال `HTTP` ← استخراج معاملات `Path` و `Query` ← تبادل `JSON` بـ `serde` ← مشاركة الحالة عبر `State<Arc<...>>` ← إرسال طلبات بـ `reqwest` ← دور `hyper` في الطبقة السفلى ← أنماط `REST` الإنتاجية (`Idempotency-Key` و `ETag` و `Keyset`) ← ملحق التحصين الإنتاجي.
 
 > **حدود الملكية والترابط المنهجي:** يبني هذا الدرس (**5.1**) أساسيات خدمات `HTTP` باستخدام `Axum` و `reqwest` و `hyper` فوق أساسيات `async`/`await` في Rust.
 
@@ -350,6 +350,71 @@ status=200 OK
 | **`reqwest`** | عميل `HTTP` مريح مع `TLS` و `JSON` و `Connection Pooling` | استدعاء أي واجهة `HTTP` خارجية من داخل برنامج Rust |
 | **`hyper`** | محرّك `HTTP/1.1` و `HTTP/2` منخفض المستوى فائق الأداء | بناء بروكسي مخصص، موازن أحمال، أو بوابة شبكة منخفضة المستوى |
 
+## 7. أنماط `REST` الإنتاجية بأمثلة قابلة للتشغيل (`Idempotency-Key` و `ETag` و `Keyset`)
+
+**المشكلة:** في الشبكات الحقيقية قد ينقطع الاتصال بعد وصول طلب دفع وقبل عودة الرد فيعيد العميل الإرسال، وقد يقرأ العميل المورد نفسه مرارًا دون تغيّر، وقد تتضخم الجداول فينهار الترقيم التقليدي بـ `OFFSET`.
+
+**التشبيه:** هذه الأنماط الثلاثة تشبه **إيصالًا مرقّمًا لكل عملية تحويل (`Idempotency-Key`)** يمنع الخصم مرتين، و**رقم إصدار مطبوعًا على غلاف الملف (`ETag`)** يختصر النقل عند عدم التغيّر، و**علامة مرجعية في كتاب (`Keyset Cursor`)** تفتح الصفحة التالية فورًا بدل العدّ من الصفحة الأولى؛ ويتوقف التشبيه لأن الإنتاج يربط مفتاح التكافؤ ببصمة تشفيرية (`HMAC-SHA256`) للحمولة.
+
+أولًا، يضمن **`Idempotency-Key`** عدم تكرار تنفيذ عملية غير متكافئة (مثل الدفع) عند إعادة الإرسال، ويرفض إعادة استخدام المفتاح بحمولة مختلفة برمز `409 Conflict`:
+
+```rust
+use std::collections::HashMap;
+type Store = HashMap<&'static str, (&'static str, &'static str)>;
+fn charge(s: &mut Store, k: &'static str, body: &'static str) -> (u16, &'static str) {
+    if let Some(&(old, r)) = s.get(k) {
+        return if old == body { (200, r) } else { (409, "mismatch") };
+    }
+    s.insert(k, (body, "ok:$20"));
+    (201, "ok:$20")
+}
+let mut s = Store::new();
+let (a, b) = (charge(&mut s, "k1", "20"), charge(&mut s, "k1", "20"));
+let c = charge(&mut s, "k1", "99");
+println!("{a:?} | {b:?} | {c:?}");
+// (201, "ok:$20") | (200, "ok:$20") | (409, "mismatch")
+```
+
+ثانيًا، توفّر الطلبات الشرطية عبر **`ETag`** و **`If-None-Match`** نقل البيانات برمز `304 Not Modified` عند عدم تغيّر المورد، بينما يفرض **`If-Match`** التطابق القوي (رافضًا الوسم الضعيف `W/"..."` برمز `412 Precondition Failed`) لمنع الكتابة المفقودة (`Lost Update`):
+
+```rust
+fn cond_get(cur: &str, inm: Option<&str>) -> u16 {
+    if inm == Some(cur) { 304 } else { 200 }
+}
+fn cond_put(cur: &str, im: Option<&str>) -> u16 {
+    match im { Some(t) if !t.starts_with("W/") && t == cur => 200, _ => 412 }
+}
+fn main() -> Result<(), &'static str> {
+    let g = cond_get("v3", Some("v3"));
+    let (w, s) = (cond_put("v3", Some("W/v3")), cond_put("v3", Some("v3")));
+    println!("get={g} weak={w} strong={s}");
+    // get=304 weak=412 strong=200
+    Ok(())
+}
+```
+
+ثالثًا، يستبدل ترقيم المؤشر (**`Keyset Cursor`**) بـ `OFFSET` البطيء شرطًا مباشرًا `id > after_id` فيحافظ على ثبات الصفحات بتعقيد $O(\log N)$ حتى مع الإدراج المتزامن:
+
+```rust
+fn keyset_page(ids: &[u64], after_id: u64, limit: usize) -> Vec<u64> {
+    ids.iter().copied().filter(|&id| id > after_id).take(limit).collect()
+}
+
+fn main() -> Result<(), &'static str> {
+    let rows = [10, 20, 30, 40, 50];
+    let p1 = keyset_page(&rows, 0, 2);
+    let p2 = keyset_page(&rows, *p1.last().unwrap_or(&0), 2);
+    println!("page1={p1:?} | page2={p2:?}");
+    // page1=[10, 20] | page2=[30, 40]
+    Ok(())
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تفحص `charge` وجود المفتاح في المخزن: فإن تطابقت الحمولة أعادت النتيجة المحفوظة (`200`) دون خصم ثانٍ، وإن اختلفت الحمولة رفضت الطلب بـ `409`.
+2. تعيد `cond_get` الرمز `304` عند تطابق `If-None-Match`، بينما ترفض `cond_put` الوسم الضعيف `W/"v3"` بـ `412` لحماية التحديثات المتزامنة.
+3. تقتطع `keyset_page` الصفحة التالية بدءًا من آخر معرّف (`after_id`) مباشرةً دون مسح الصفوف السابقة كما يفعل `OFFSET`.
+
 ## مثال عملي: نمذجة موجّه `HTTP` وحالة مشتركة بـ `std` فقط
 
 **المشكلة:** كيف نختبر منطق التوجيه وعدّاد الزيارات المتزامن بمجرّد المكتبة القياسية `std` دون تشغيل خادم شبكة كامل؟
@@ -362,17 +427,16 @@ status=200 OK
 fn route_path(method: &str, path: &str) -> (u16, String) {
     match (method, path) {
         ("GET", "/health") => (200, "ok".into()),
-        ("GET", p) => match p.strip_prefix("/hello/").filter(|s| !s.is_empty()) {
-            Some(name) => (200, format!("Hello, {name}!")),
-            None => (404, "not found".into()),
-        },
+        ("GET", p) => p.strip_prefix("/hello/").filter(|s| !s.is_empty())
+            .map_or((404, "not found".into()), |n| (200, format!("Hello, {n}!"))),
         _ => (404, "not found".into()),
     }
 }
-println!("health => {:?}", route_path("GET", "/health"));
-// health => (200, "ok")
-println!("hello  => {:?}", route_path("GET", "/hello/Nadia"));
-// hello  => (200, "Hello, Nadia!")
+fn main() -> Result<(), &'static str> {
+    println!("{:?} | {:?}", route_path("GET", "/health"), route_path("GET", "/hello/Nadia"));
+    // (200, "ok") | (200, "Hello, Nadia!")
+    Ok(())
+}
 ```
 
 ثانيًا، نضيف **الحالة المشتركة عبر `Arc<AtomicU64>`** لحساب الزيارات بأمان عبر الطلبات المتزامنة:
@@ -385,11 +449,14 @@ fn record_visit(counter: &Arc<AtomicU64>, name: &str) -> String {
     format!("Hello, {name}! (visit #{n})")
 }
 
-let hits = Arc::new(AtomicU64::new(0));
-println!("{}", record_visit(&hits, "Nadia"));
-// Hello, Nadia! (visit #1)
-println!("{}", record_visit(&hits, "Tariq"));
-// Hello, Tariq! (visit #2)
+fn main() -> Result<(), &'static str> {
+    let hits = Arc::new(AtomicU64::new(0));
+    println!("{}", record_visit(&hits, "Nadia"));
+    // Hello, Nadia! (visit #1)
+    println!("{}", record_visit(&hits, "Tariq"));
+    // Hello, Tariq! (visit #2)
+    Ok(())
+}
 ```
 
 **ما يحدث خطوة خطوة:**
@@ -456,163 +523,18 @@ println!("content-type extractor ok");
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-بعد أن أتقنت بناء خادم `Axum` وعميل `reqwest`، يحين وقت السؤال الحقيقي قبل نشر خدمتك على الإنترنت: ماذا يحدث عندما يرسل مهاجم جسم `JSON` بحجم 500 ميغابايت، أو تنهمر عشرة آلاف طلبة فجأة، أو تتكرر عملية دفع بسبب انقطاع الشبكة؟ يغطي هذا الملحق أربع طبقات تحصين أساسية تحوّل خادمك التعليمي إلى خدمة إنتاجية صلبة.
+لتقليل الحمل المعرفي وإبقاء هذا الدرس مركّزًا على بناء خدمات `Axum` وأنماط `REST` العملية، جُمعت تفاصيل التحصين الإنتاجي العميقة في الدليل المتقدّم المستقل: [**ملحق التحصين المتقدّم للإنتاج للمستوى 5**](./advanced-hardening.md).
 
-### أ) ترتيب المستخرجات (`FromRequestParts` مقابل `FromRequest`) و `#[axum::debug_handler]`
-
-ينقسم طلب `HTTP` داخل `Axum` إلى نصفين مختلفين في طريقة قراءتهما: **أجزاء الرأس (`Parts`)** مثل المسار والاستعلام والترويسات والحالة المشتركة، ويمكن قراءتها مرات متعددة عبر سمة **`FromRequestParts`**.
-
-أما **جسم الطلب (`Body`)** فهو تدفّق بايتات يأتي من مقبس الشبكة ويُستهلك بالملكية (`Move`) مرة واحدة فقط عبر سمة **`FromRequest`** (مثل `Json<T>` أو `String` أو `Bytes`).
-
-- **القاعدة الذهبية:** ضع مستخرج الجسم (`Json<T>`) **آخر معامل ووحيدًا** في دالة المعالج، لأن قراءته تستهلك جسم الطلب بالكامل فلا يبقى ما يقرؤه مستخرج ثانٍ بعده.
-- **تفكيك أخطاء المترجم بـ `#[axum::debug_handler]`:** عندما تخطئ في ترتيب المستخرجات أو تحمل قفلًا غير `Send` عبر `.await`، قد تبدو رسالة المترجم طويلة؛ أضف `#[axum::debug_handler]` (من ميزة `macros` في `axum`) فوق الدالة لتشير فورًا إلى السطر المخالف بصفر كلفة وقت التشغيل.
-- **توحيد الاستجابات بـ `Result<Json<T>, AppError>`:** لأن توقيع `-> impl IntoResponse` يشترط نوعًا ملموسًا واحدًا لجميع فروع `if`/`else`، عرّف `enum AppError` يطبّق `IntoResponse` ليصبح المعالج نظيفًا مع معامل `?`.
-
-يوضح الخطأ القريب التالي لماذا يستحيل استهلاك جسم الطلب مرتين وفق قواعد الملكية في Rust (`E0382`):
-
-```rust
-struct HttpRequest { body: Vec<u8> }
-fn extract_body(req: HttpRequest) -> Vec<u8> { req.body }
-
-// ❌ محاولة تمرير مستخرجَين يستهلكان جسم الطلب (مثل Json<T> ثم String)
-let req = HttpRequest { body: b"{}".to_vec() };
-let _first = extract_body(req);
-let _second = extract_body(req); // E0382: use of moved value: `req`
-```
-
-**شرح خطوةً بخطوة:**
-1. تستقبل `extract_body(req: HttpRequest)` الطلب بالملكية الكاملة (`Move`) وتستخرج حقله `req.body` من نوع `Vec<u8>`.
-2. ينقل الاستدعاء الأول `extract_body(req)` ملكية `req` بالكامل إلى `_first`، فيُغلَق استخدام `req` بعد ذلك.
-3. يرفض المترجم الاستدعاء الثاني `extract_body(req)` بخطأ `E0382` لأن القيمة نُقلت مسبقًا — وهو بالضبط ما يحدث عند وضع مستخرجَين لجسم الطلب في معالج `Axum` واحد.
-
-### ب) حماية الموارد، عزل مسابير الصحة (`/healthz` و `/readyz`)، والإيقاف السلس
-
-تخيّل أن خادمك يواجه موجة طلبات مفاجئة تتجاوز قدرته: إذا سمحت لجميع الطلبات بالاصطفاف في طابور لا نهائي، ستنفد الذاكرة ويتأخر الرد للجميع (حتى الطلبات البسيطة)، ثم يظنّ نظام التشغيل أو `Kubernetes` أن الخادم مات فيقتله ويعيد تشغيله في حلقة لا تنتهي (`CrashLoopBackOff`)!
-
-لمنع هذا الانهيار، تجمع خوادم الإنتاج أربعة سدود متكاملة من منظومة `Axum` و `tower`:
-
-- **`DefaultBodyLimit::max(64 * 1024)`:** يقلّص الحد الأقصى لحجم جسم الطلب من الافتراضي (`2 MiB`) إلى `64 KiB` لنقاط `JSON` لحماية الذاكرة من هجمات استنزافها (**`OOM DoS`** — *Out-of-Memory Denial of Service*).
-- **`LoadShedLayer` فوق `ConcurrencyLimitLayer` و `TimeoutLayer`:** يحدّ `ConcurrencyLimitLayer` عدد الطلبات النشطة معًا، ويُسقط `LoadShedLayer` الفائض فورًا برمز `503` بدل تراكم الطوابير، بينما يحوّل **`HandleErrorLayer`** أخطاء `tower` (`BoxError`) إلى `StatusCode` لأن `Router` يشترط `Error = Infallible`.
-- **عزل `/healthz` و `/readyz`:** افصل مسبار الحياة (`/healthz` بلا قفل ولا قاعدة بيانات) ومسبار الجاهزية (`/readyz` بفحص `SELECT 1` بزمن $O(1)$) خارج حوض `LoadShedLayer` الخاص بمسارات الأعمال عبر `probes.merge(api)` حتى يبقى المسبار مستجيبًا تحت ذروة الحمل.
-- **الإيقاف السلس (`with_graceful_shutdown`):** عند وصول إشارة الإغلاق (`SIGTERM`) أثناء التحديث، يتوقف الخادم عن قبول اتصالات جديدة لكنه يمنح الطلبات الجارية مهلةً لإتمام عملها بسلام بدل قطعها في منتصف عملية دفع أو كتابة.
-
-أولًا، نبني طبقة حدود الـ API التي تحوّل أخطاء `tower` القابلة للفشل (`Overloaded` و `Elapsed`) إلى رموز `HTTP` صريحة وتفرض سقف الجسم والتزامن والمهلة:
-
-```rust
-// [خارجي: يتطلب axum = "0.8" و tower = "0.5"]
-use axum::{
-    error_handling::HandleErrorLayer, extract::DefaultBodyLimit, http::StatusCode,
-    routing::get, BoxError, Router,
-};
-use std::time::Duration;
-use tower::{
-    limit::ConcurrencyLimitLayer, load_shed::LoadShedLayer, timeout::TimeoutLayer, ServiceBuilder,
-};
-
-async fn map_tower_err(err: BoxError) -> StatusCode {
-    if err.is::<tower::load_shed::error::Overloaded>() { StatusCode::SERVICE_UNAVAILABLE }
-    else if err.is::<tower::timeout::error::Elapsed>() { StatusCode::REQUEST_TIMEOUT }
-    else { StatusCode::INTERNAL_SERVER_ERROR }
-}
-
-fn build_api_router() -> Router {
-    let limits = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(map_tower_err))
-        .layer(LoadShedLayer::new())
-        .layer(ConcurrencyLimitLayer::new(256))
-        .layer(TimeoutLayer::new(Duration::from_secs(5)));
-    Router::new()
-        .route("/items", get(|| async { "[]" }))
-        .layer(DefaultBodyLimit::max(64 * 1024))
-        .layer(limits)
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تحوّل `map_tower_err` خطأَي `Overloaded` و `Elapsed` إلى `503` و `408` حتى يقبل `Router` سلسلة طبقات `tower` بشرط `Error = Infallible`.
-2. يحدّ `ConcurrencyLimitLayer(256)` الطلبات النشطة معًا، ويُسقط `LoadShedLayer` الفائض فورًا بدل تراكم الطوابير.
-3. يقلّص `DefaultBodyLimit::max(64 * 1024)` سقف جسم الطلب لحماية الذاكرة من هجمات استنزافها (`OOM DoS`).
-
-ثانيًا، ندمج مسابير الصحة (`/healthz` و `/readyz`) خارج حوض الضغط العكسي ونشغّل الخادم بالإيقاف السلس:
-
-```rust
-// [خارجي: يتطلب axum = "0.8" و tokio = "1"]
-use axum::{http::StatusCode, routing::get, Router};
-
-fn merge_with_probes(api: Router) -> Router {
-    let probes = Router::new()
-        .route("/healthz", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(|| async { StatusCode::OK }));
-    probes.merge(api)
-}
-
-async fn serve_gracefully(
-    listener: tokio::net::TcpListener,
-    app: Router,
-) -> std::io::Result<()> {
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-}
-```
-
-**شرح خطوةً بخطوة:**
-1. تضع `merge_with_probes` مسارَي `/healthz` و `/readyz` في موجّه مستقل قبل دمجه مع `api` عبر `probes.merge(api)`.
-2. بفضل هذا العزل، تبقى مسابير الصحة مستجيبة حتى عند امتلاء حوض `LoadShedLayer` تحت ذروة الحمل.
-3. تمنح `with_graceful_shutdown` الطلبات الجارية مهلةً للإتمام عند وصول إشارة الإيقاف قبل إغلاق الخادم.
-
-### ج) أنماط `REST` الإنتاجية (`Idempotency-Key` و `ETag` و `Keyset` و `RFC 9457`)
-
-عند تصميم واجهات `REST` حقيقية (خاصة المالية منها)، لا يكفي إرجاع `JSON`؛ بل تحلّ أربعة أنماط معيارية (وفق **RFC 9110** و **RFC 9457**) أعقد مشكلات الشبكات غير الموثوقة:
-
-- **`Idempotency-Key` لمنع الخصم المزدوج:** إذا انقطع الإنترنت بعد وصول طلب الدفع إلى الخادم وقبل وصول الرد للهاتف، سيعيد الهاتف المحاولة. ربط كل عملية بزوج `(tenant_id, idempotency_key)` وبصمة **وسم المصادقة التشفيري (`HMAC-SHA256`)** للحمولة يعيد النتيجة الأولى نفسها دون خصمٍ ثانٍ، ويرفض أي حمولة مختلفة للمفتاح نفسه بـ `409 Conflict`.
-  - راجع التنفيذ المرجعي في [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs) والمختبر في [`exercises/ex-05-web-db/src/rest_patterns/idempotency.rs`](../exercises/ex-05-web-db/src/rest_patterns/idempotency.rs).
-- **الطلبات الشرطية (`ETag` و `If-Match` و `If-None-Match`):** يستخدم `If-None-Match` المقارنة الضعيفة لتوفير البيانات (`304 Not Modified`)، بينما يفرض `If-Match` المقارنة القوية (يرفض `W/"..."` بـ `412 Precondition Failed`) لمنع **الكتابة المفقودة (`Lost Update`)** (`RFC 9110 §8.8.3`). وفي `rest_patterns.rs` يعتمد `EntityTag::try_new` تعداد **`EntityTagStrength::{Strong, Weak}`** الصريح بدل `bool` خام لمنع خلط الوسوم الضعيفة بالقوية.
-- **ترقيم الصفحات بالمؤشر (`Keyset Cursor`) و `OpenAPI`/`utoipa`:** استبدل بـ `OFFSET` البطيء (الذي يمسح كل الصفوف السابقة) مؤشرًا حتميًا `WHERE (created_at, id) < ($1, $2)` بتعقيد $O(\log N)$، وولّد عقد `OpenAPI` بـ `utoipa` لاكتشاف كسر التوافق تلقائيًا في CI. راجع مختبر [`exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs`](../exercises/ex-05-web-db/src/rest_patterns/etag_cursor.rs).
-- **أخطاء `RFC 9457` ومنع `Mass Assignment`:** أرجع الأخطاء بصيغة `application/problem+json` دون تسريب أخطاء SQL الداخلية، وحصّن هياكل نقل البيانات (**`DTO`** — *Data Transfer Object*) بسمة `#[serde(deny_unknown_fields)]` لرفض أي حقل دخيل يحاول المهاجم حقنه.
-
-### د) حقن الأسرار بفشل مغلق (`EnvSecret` ومنع `CWE-798`)
-
-من أخطر أخطاء النشر كتابة قيمة احتياطية صلبة داخل الشيفرة مثل `unwrap_or("dev-secret")`؛ لأن نسيان ضبط متغير البيئة على خادم الإنتاج يعني أن الخادم سيعمل بصمت بسرّ مكشوف قابل للتخمين (وهي ثغرة **قائمة نقاط الضعف الشائعة `CWE-798` — Common Weakness Enumeration** بنمط الفشل المفتوح `Fail-Open`).
-
-القاعدة الصارمة هي **الفشل المغلق (`Fail-Closed`)**: إذا كان متغير السر مفقودًا أو فارغًا، يرفض الخادم الإقلاع فورًا برسالة واضحة بدل العمل بحماية وهمية، مع تغليف الأسرار بأنواع تصفّر الذاكرة عند الإسقاط وتحجب الطباعة في `Debug` كما في [`examples/secret-primitives/src/lib.rs`](../examples/secret-primitives/src/lib.rs):
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum SecretError { Missing(&'static str), Empty(&'static str) }
-
-struct EnvSecret(String);
-impl EnvSecret {
-    fn parse(
-        var: &'static str, raw: Result<String, std::env::VarError>,
-    ) -> Result<Self, SecretError> {
-        let val = raw.map_err(|_| SecretError::Missing(var))?;
-        if val.trim().is_empty() {
-            return Err(SecretError::Empty(var));
-        }
-        Ok(Self(val))
-    }
-    fn len(&self) -> usize { self.0.len() }
-}
-
-let blank = EnvSecret::parse("APP_KEY", Ok("   ".into())).err();
-assert_eq!(blank, Some(SecretError::Empty("APP_KEY")));
-let secret = EnvSecret::parse("APP_KEY", Ok("sk_live_injected_token".into())).unwrap();
-println!("env_secret_len={}", secret.len());
-// env_secret_len=22
-```
-
-**شرح خطوةً بخطوة:**
-1. تحوّل `EnvSecret::parse` غياب متغير البيئة إلى `SecretError::Missing` وترفض القيم الفارغة أو المملوءة بالمسافات بـ `SecretError::Empty` وفق مبدأ الفشل المغلق (`Fail-Closed`).
-2. لا يُبنى `EnvSecret` إلا بعد اجتياز التحقق، فيستحيل تشغيل الخادم بقيمة افتراضية مكشوفة (`CWE-798`).
-3. يُثبت الاختبار رفض القيمة الفارغة وقبول المفتاح المحقون بطول `22` بايتًا.
+يغطي ذلك القسم أربع ركائز إنتاجية مع شيفرات قابلة للتشغيل:
+- **ترتيب المستخرجات (`FromRequestParts` مقابل `FromRequest`):** لماذا يستهلك مستخرج الجسم (`Json<T>`) الطلب بالملكية مرة واحدة، وكيف يفكّ `#[axum::debug_handler]` أخطاء المترجم.
+- **حماية الموارد وترتيب `TimeoutLayer` خارج `ConcurrencyLimitLayer`:** لأن `ConcurrencyLimitLayer` يُصفّ الطلبات في طابور انتظار بدل إسقاطها، يجب وضع `TimeoutLayer` **خارج** `ConcurrencyLimitLayer` (أو إرفاق `LoadShedLayer` للإسقاط الفوري برمز `503`) لحساب زمن الانتظار في الطابور ضمن المهلة الكلية، مع عزل مسابير `/healthz` و`/readyz` وتفعيل `with_graceful_shutdown`.
+- **أخطاء `RFC 9457` ومنع `Mass Assignment`:** إرجاع `application/problem+json` دون تسريب تفاصيل `SQL` وحماية هياكل `DTO` بـ `#[serde(deny_unknown_fields)]`.
+- **حقن الأسرار بفشل مغلق (منع `CWE-798`):** رفض الإقلاع عند غياب متغير البيئة بدل العمل بسرّ افتراضي مكشوف (راجع تمرين [`http_probes.rs`](../exercises/ex-05-web-db/src/http_probes.rs)).
 
 ---
 
-- ابدأ دائمًا بمسارات واضحة ومستخرجات مقيّدة بالأنواع (`Path`، `Query`، `Json`، و `State<Arc<T>>`) في **`Axum 0.8`** فوق محرّك **`hyper`**.
+- ابدأ دائمًا بمسارات واضحة ومستخرجات مقيّدة بالأنواع (`Path`، `Query`، `Json`، و `State<Arc<T>>`) في **`Axum 0.8`** فوق محرّك **`hyper`**، وطبّق أنماط `Idempotency-Key` و `ETag` و `Keyset` في واجهات `REST`.
 - أنشئ **`reqwest::Client`** واحدًا بمهلة صريحة وشاركه للاستفادة من **Connection Pooling** بدل إنشائه في كل طلب.
-- عند الانتقال للإنتاج، فعّل **`DefaultBodyLimit`** و **`LoadShedLayer`** فوق **`ConcurrencyLimitLayer`** مع عزل `/healthz`/`/readyz`، و **`with_graceful_shutdown`**، وحقن الأسرار بفشل مغلق (**`EnvSecret`**).
+- عند الانتقال للإنتاج، ضع **`TimeoutLayer`** خارج **`ConcurrencyLimitLayer`** (مع **`LoadShedLayer`** عند الرغبة بالإسقاط الفوري) واعزل `/healthz`/`/readyz` كما في [دليل التحصين المتقدّم](./advanced-hardening.md).
 
 **المصادر:** [`docs.rs/axum`](https://docs.rs/axum)، [`hyper.rs`](https://hyper.rs)، [`docs.rs/reqwest`](https://docs.rs/reqwest)، [`docs.rs/tower`](https://docs.rs/tower)، [`docs.rs/tower-http`](https://docs.rs/tower-http)، [RFC 9110 — HTTP Semantics](https://datatracker.ietf.org/doc/html/rfc9110)، [RFC 9457 — Problem Details](https://datatracker.ietf.org/doc/html/rfc9457)، [`docs.rs/utoipa`](https://docs.rs/utoipa) | **السابق:** [4.6 الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](../level-04-concurrency-and-tokio/06-distributed-consensus-and-dst.md) | **التالي:** [5.1ب خدمات `gRPC` (`tonic`) وطبقات الوسيط (`tower`)](01b-grpc-tonic-and-tower-middleware.md) | **الدليل:** [دليل المستوى](./README.md)

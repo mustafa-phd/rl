@@ -107,9 +107,9 @@ fn encode_claims(fields: &[&str]) -> String {
     out
 }
 
-let encoded = encode_claims(&["sara|ops", "member"]);
+let encoded = encode_claims(&["sara@example.com|ops", "member"]);
 println!("encoded={encoded}");
-// encoded=8:sara|ops6:member
+// encoded=20:sara@example.com|ops6:member
 ```
 
 ثانيًا، عند القراءة نقطع **العدد الدقيق من البايتات** عبر `split_at_checked(len)` ونرفض أي بايتات دخيلة (`Trailing Garbage`):
@@ -128,12 +128,12 @@ fn parse_claims(mut rest: &str, count: usize) -> Result<Vec<&str>, &'static str>
     Ok(fields)
 }
 
-println!("ok={:?}", parse_claims("8:sara|ops6:member", 2));
-// ok=Ok(["sara|ops", "member"])
+println!("ok={:?}", parse_claims("20:sara@example.com|ops6:member", 2));
+// ok=Ok(["sara@example.com|ops", "member"])
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تكتب `encode_claims` طول كل حقل بالبايتات (`field.len()`) قبل النص لتنتج `"8:sara|ops6:member"` فلا يؤثّر وجود `|` داخل القيمة.
+1. تكتب `encode_claims` طول كل حقل بالبايتات (`field.len()`) قبل النص لتنتج `"20:sara@example.com|ops6:member"` فلا يؤثّر وجود `@` أو `|` داخل القيمة.
 2. تقرأ `parse_claims` طول الحقل عبر `split_once(':')` و`parse::<usize>()` ثم تقتطع بالضبط `len` بايتًا عبر `split_at_checked(len)` دون ذعر.
 3. بعد استخراج `count` حقول، يفحص الشرط `!rest.is_empty()` غياب أي بايتات زائدة (`trailing garbage`) قبل إرجاع `Ok(fields)`.
 
@@ -155,10 +155,32 @@ println!("ok={:?}", parse_claims("8:sara|ops6:member", 2));
    - **`enum Raw {}` و `enum Checked {}` داخل `mod auth`:** نوعا حالة فارغان (`Uninhabited`) يستحيل إنشاؤهما من الخارج؛ فلا يوجد أي طريق لإنتاج `TokenEnvelope<Checked>` إلا عبر `fn verify(...)` بعد نجاح التوقيع ومطابقة `iss`/`aud` والساعة الحقيقية (`SystemTime::now()`).
    - **`PhantomData<fn() -> S>`:** علامة صفرية الحجم (`0` بايت) تحمل نوع الحالة `S` وقت الترجمة فقط دون تخزين أي بيانات إضافية وقت التشغيل.
 
-أولًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** مع **`mod sealed`** بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify`:
+أولًا، نوقّع المطالبات فعليًا بـ **`HMAC-SHA256`** فوق تأطير **`PAE`** عبر `token-primitives` (يدعم أسماء المستخدمين التي تحتوي على `@` مثل البريد الإلكتروني) ونتحقّق منها بمقارنة ثابتة الزمن وساعة النظام الحية **`SystemTime::now()`**:
 
 ```rust
+// [خارجي: يتطلب token-primitives]
+use token_primitives::{CtDigest32, Hs256Key, compute_hs256_mac_pae, constant_time_eq};
+fn sign(k: &Hs256Key, sub: &str, exp: u64) -> CtDigest32 {
+    compute_hs256_mac_pae(k, &[sub.as_bytes(), b"idp", b"api", &exp.to_be_bytes()])
+}
+fn check(k: &Hs256Key, s: &CtDigest32, sub: &str, exp: u64, now: u64) -> bool {
+    constant_time_eq(s.as_slice(), sign(k, sub, exp).as_slice()) && now < exp
+}
+fn demo() {
+    let (k, u) = (Hs256Key::new(*b"0123456789abcdef0123456789abcdef"), "sara@example.com");
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let s = sign(&k, u, t + 300);
+    println!("{} | {}", check(&k, &s, u, t + 300, t), check(&k, &s, u, t - 1, t));
+    // true | false
+}
+```
+
+ثانيًا، نغلق انتقال الحالة داخل وحدة **`mod auth`** مع **`mod sealed`** بحيث لا تُنتج `TokenEnvelope<Checked>` إلا عبر `fn verify` بعد نجاح وسم `HMAC-SHA256`:
+
+```rust
+// [خارجي: يتطلب token-primitives]
 mod auth {
+    use token_primitives::{Hs256Key as Key, compute_hs256_mac as mac, constant_time_eq as eq};
     mod sealed { pub trait Stage {} }
     pub enum Raw {}
     pub enum Checked {}
@@ -166,38 +188,17 @@ mod auth {
     impl sealed::Stage for Checked {}
     pub struct TokenEnvelope<S: sealed::Stage>(std::marker::PhantomData<fn() -> S>);
     impl TokenEnvelope<Raw> {
-        pub fn parse() -> Self { Self(std::marker::PhantomData) }
-        pub fn verify(self, ok: bool) -> Result<TokenEnvelope<Checked>, &'static str> {
-            if ok { Ok(TokenEnvelope(std::marker::PhantomData)) } else { Err("bad") }
+        pub fn verify(self, k: &Key, m: &[u8], s: &[u8]) -> Option<TokenEnvelope<Checked>> {
+            eq(s, mac(k, m).as_slice()).then_some(TokenEnvelope(std::marker::PhantomData))
         }
     }
 }
-assert!(auth::TokenEnvelope::parse().verify(true).is_ok());
-```
-
-ثانيًا، نتحقّق من التوقيع والمطالبات (`iss`/`aud`) وعمر الرمز مقابل **الساعة الحية** (`SystemTime::now()`):
-
-```rust
-fn check_token(sig_ok: bool, iss: &str, aud: &str, exp: u64, now: u64) -> Result<(), &'static str> {
-    if !sig_ok { return Err("bad signature"); }
-    if iss != "idp" || aud != "api" { return Err("bad claims"); }
-    if now >= exp { return Err("expired"); }
-    Ok(())
-}
-
-let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
-println!("live={:?}", check_token(true, "idp", "api", now + 300, now));
-// live=Ok(())
-println!("tampered={:?}", check_token(false, "idp", "api", now + 300, now));
-// tampered=Err("bad signature")
-println!("expired={:?}", check_token(true, "idp", "api", now.saturating_sub(10), now));
-// expired=Err("expired")
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تغلق `mod auth` و`mod sealed` نوعَي الحالة الفارغَين `enum Raw {}` و`enum Checked {}`، فلا تستطيع أي شيفرة خارجية بناء `TokenEnvelope<Checked>` إلا عبر `verify`.
-2. تستهلك `verify(self, ok)` الغلاف الخام بالملكية وتُعيد `Ok(TokenEnvelope<Checked>)` عند النجاح أو `Err("bad")` عند الفشل.
-3. تفحص `check_token` التوقيع (`sig_ok`) أولًا، ثم `iss`/`aud`، ثم تقارن `now < exp` مقابل ساعة النظام الحية فترفض الرمز المزوّر والمنتهي فورًا.
+1. تحسب `sign` توقيع **`HMAC-SHA256`** حقيقيًا فوق تأطير `PAE` لـ `(sub, iss, aud, exp)`، مما يقبل أسماء مستخدمين تحتوي على `@` مثل `"sara@example.com"` دون أي غموض، وتتحقق `check` بزمن ثابت مع `SystemTime::now()`.
+2. تغلق `mod auth` و `mod sealed` نوعَي الحالة الفارغَين `Raw` و `Checked`، فلا يمكن إنتاج `TokenEnvelope<Checked>` إلا عبر `verify` بعد نجاح `compute_hs256_mac` و`constant_time_eq`.
+3. يرفض المسار أي توقيع مزوّر أو رمز منتهي الصلاحية فورًا قبل وصول الطلب إلى المعالج المحمي.
 
 ### خطأ قريب (Near-Miss): تمرير رمز غير مُتحقَّق منه إلى معالج محمي (`E0308`)
 
@@ -431,135 +432,13 @@ println!("scope guard ok");
 
 ---
 
-## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
+## ملحق: التحصين المتقدّم للإنتاج
 
-بعد إتقان أساسيات المصادقة والرموز أعلاه، يجمع هذا الملحق الآليات الأربع التي تحمي أنظمة الإنتاج ضد قنوات التوقيت وهجمات **حجب الخدمة (`DoS` — Denial of Service)** وانحراف الساعة وسرقة الرموز:
-
-### 1. المقارنة ثابتة الزمن (`black_box`) والتأطير الثنائي (`PAE`)
-
-مقارنة توقيعَين عبر `==` تتوقف عند أول بايت مختلف، ما يسرّب طول البادئة الصحيحة عبر **هجمات التوقيت (`Timing Side-Channel`)**. في الإنتاج استخدم **`subtle::ConstantTimeEq`**؛ وللتوضيح بـ `std` فقط نراكم الفروق عبر `XOR` داخل `std::hint::black_box` حتى لا يحذفها المحسّن:
-
-```rust
-use std::hint::black_box;
-
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let diff = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | black_box(x ^ y));
-    black_box(diff) == 0
-}
-
-assert!(ct_eq(b"sig_valid_01", b"sig_valid_01"));
-assert!(!ct_eq(b"sig_valid_01", b"sig_valid_02"));
-println!("ct_eq verified");
-// ct_eq verified
-```
-
-**شرح خطوةً بخطوة:**
-1. ترفض `ct_eq` فورًا الشرائح مختلفة الطول، ثم تمرّ على جميع البايتات دون خروج مبكر عبر `zip` و`fold`.
-2. يراكم التعبير `acc | black_box(x ^ y)` فروق البتات داخل حاجز تحسين يمنع المترجم من تحويل المقارنة إلى فرع شرطي.
-3. تثبت اختبارات `assert!` تطابق التوقيع الصالح ورفض التوقيع المعدَّل في آخر بايت.
-
-أما على مستوى البايتات الثنائية، فإن توقيع حقول ملتصقة مثل `"ab" + "c"` مقابل `"a" + "bc"` ينهار بسبب **غموض اللصق**؛ لذلك يسبق معيار **`PAE`** (في `PASETO v4` ومفاتيح API) عدد القطع وطول كل قطعة بـ `u64::to_le_bytes()` لجعل الترميز متباينًا (`Injective`). للتشريح السلكي والتنفيذ الكامل لـ `PAE` راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
-
-### 2. إثبات الترويسة المختوم أحادي التحليل (`ValidatedJwtHeader`) و`SafeJwtHeader::eddsa()` وتدوير `JWKS`
-
-عند إصدار رموز `JWT` بخوارزمية EdDSA (Ed25519)، يوفّر الباني **`SafeJwtHeader::eddsa()`** (إلى جانب `SafeJwtHeader::hs256()`) ترويسة مُثبَّتة الخوارزمية ترفض `jku` و`x5u` و`crit` وتتحقّق من `typ` و`kid` قبل التوقيع.
-
-وعند التحقق عبر مفاتيح `JWKS` العامة، تفرض [`token-primitives`](../examples/token-primitives/src/jwt/eddsa.rs) إثباتًا مختومًا وقت الترجمة هو **`ValidatedJwtHeader`** (جميع حقوله خاصة لمنع التزوير وقت الترجمة) عبر `ValidatedJwtHeader::validate_eddsa` أو الواجهة الأحادية `verify_jwt_eddsa`.
-
-يعتمد `ValidatedJwtHeader` تصميم **التحليل الأحادي (`Single-Parse`)** على المكدس بصفر تخصيص: تفكّ `ValidatedJwtHeader::validate_eddsa` ترويسة `Base64url` **مرة واحدة فقط** وتتحقق من الخوارزمية و`typ` الصريح و`pinned_kid` وهوامش الساعة (`<= 30s`).
-
-ثم تستهلك `verify_eddsa_signature_and_claims` ذلك الإثبات المختوم مباشرةً دون إعادة تحليل `JSON` الترويسة، وتفشل إغلاقًا بـ `MalformedToken` إذا مُرِّر إثبات ترويسة لرمز آخر.
-
-وفوق هذه البوابة الصارمة، يبني [`jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) ثلاث طبقات لمنع إغراق مزوّد الهوية:
-1. **بوابة الفحص المسبقة (`Pre-Lookup Gate`):** ترفض `alg: none` وأي خوارزمية غير `EdDSA` وحقل `typ` المخالف وروابط `jku`/`x5u` ومعرّف `kid` غير الآمن قبل لمس الكاش أو الشبكة؛ ويعيد `JwksError` (`Copy`) معرّفات الرفض داخل **`InlineLabel`** على المكدس بصفر تخصيص كومة.
-2. **المسار السريع بلا أقفال:** يقرأ أحدث لقطة `Arc<HashMap<String, JwkEntry>>` عبر **`tokio::sync::watch`** دون حجب القراء أثناء التحديث الشبكي.
-3. **المسار البطيء (`Single-Flight` + `Cancel-Safety`):** يسلسل التحديث خلف `tokio::sync::Mutex<Option<Instant>>` بساعة رتيبة ضد قفزات **بروتوكول وقت الشبكة (`NTP` — Network Time Protocol)**، ويختم `last_refresh` فور عودة `.await` (لا قبلها) ويرفض القوائم الفارغة أو المكررة قبل `send_replace`.
-
-### 3. إلغاء `jti` وأخطاء الرفض الصفرية التخصيص والمسارات بلا استنساخ
-
-توحّد [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) سقفي **`DEFAULT_JWT_MAX_LEEWAY_SECS = 30`** و **`DEFAULT_JWT_MAX_TOKEN_AGE_SECS = 3_600`** عبر بناة **`JwtTemporalPolicy`** (`new` و`with_uniform_leeway` و`strict_exp_nbf`) وبناة **`JwtValidationPolicy`** (`try_strict` و`try_with_max_token_age`)، فترفض `leeway > 30s` أو `Some(0)` بـ `InvalidMaxTokenAge` أو أي عمر يتجاوز `3600` ثانية بـ `TokenLifetimeExceeded` وقت البناء.
-
-ولأن الرمز يظل مقبولًا حتى `exp + leeway`، يحتفظ مخزن إلغاء `jti` بالقيد حتى `claims.exp + leeway` (مع فشل مغلق إذا كان `retention_leeway_secs < val.leeway`) لمنع عودة رمز ملغًى للحياة («Zombie Token»). ويمثّل [`revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) حالة الإشباع بفشل مغلق عبر تعداد ثلاثي الحالات (طبيعي، إشباع مؤقت حتى مهلة محددة، وإشباع دائم) لمنع أي تداخل بين الإشباع المؤقت والدائم.
-
-لحماية مسارات التحقق من إغراق الطلبات غير الموثوقة (**تضخيم الذاكرة / DoS**) ومن النسخ الزائد على الكومة، تعتمد الحزم المرجعية ثلاث ركائز متكاملة:
-- **أخطاء `Copy` بصفر تخصيص (`JwtError` و `JwksError` و `RevocationError`):** تخزّن أخطاء الرفض قبل المصادقة في [`token-primitives`](../examples/token-primitives/src/jwt/mod.rs) و [`jwks.rs`](../examples/level-05-web-db/src/auth/jwks.rs) و [`revocation.rs`](../examples/level-05-web-db/src/auth/revocation.rs) الملصقات غير الموثوقة داخل **`InlineLabel`** (`Copy`، مخزن مكدس بسعة 48 بايتًا من `stack-buf-primitives` ببتر UTF-8 آمن) بدل `String`، فلا يخصّص الرفض أي بايت على الكومة.
-- **نقل الترويسة بلا `.clone()` (`SafeJwtHeader::hs256()` و`SafeJwtHeader::eddsa()` و`try_from_header`):** تبني `SafeJwtHeader::eddsa()` ترويسة `EdDSA` آمنة، بينما تستهلك `try_from_header` قيمة `JwtHeader` مملوكة وتنقل `typ` و`kid` مباشرةً بعد تثبيت الخوارزمية ورفض `jku`/`x5u`/`crit` دون أي استنساخ إضافي.
-- **عرض الجمهور بلا تخصيص (`JwtAudience::as_display_string`):** تُعيد الدالة `Cow<'_, str>` تستعير الجمهور المفرد مباشرةً بصفر تخصيص، ولا تخصّص نصًا مملوكًا إلا عند دمج مصفوفة جماهير متعددة.
-
-يوضّح النموذج التالي بـ `std` فقط آليتي نقل الترويسة بلا `.clone()` واستعارة الجمهور عبر `Cow<'_, str>` مع خطأ رفض مضمَّن على المكدس (`Copy`):
-
-أولًا، نبني خطأ الرفض المضمَّن على المكدس (`StackLabel`) وننقل الترويسة `RawHdr` إلى `SafeHdr` بالملكية دون `.clone()`:
-
-```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StackLabel { buf: [u8; 16], len: usize }
-impl StackLabel {
-    fn from_trunc(s: &str) -> Self {
-        let mut buf = [0u8; 16];
-        let len = s.floor_char_boundary(s.len().min(16));
-        buf[..len].copy_from_slice(&s.as_bytes()[..len]);
-        Self { buf, len }
-    }
-    fn as_str(&self) -> &str { std::str::from_utf8(&self.buf[..self.len]).unwrap() }
-}
-
-struct RawHdr { alg: String, kid: Option<String> }
-#[derive(Debug)]
-struct SafeHdr { kid: Option<String> }
-impl TryFrom<RawHdr> for SafeHdr {
-    type Error = StackLabel;
-    fn try_from(h: RawHdr) -> Result<Self, Self::Error> {
-        if h.alg != "HS256" { return Err(StackLabel::from_trunc(&h.alg)); }
-        Ok(Self { kid: h.kid }) // نقل بالملكية بلا .clone()
-    }
-}
-
-let bad = SafeHdr::try_from(RawHdr { alg: "none".into(), kid: None }).unwrap_err();
-let ok = SafeHdr::try_from(RawHdr { alg: "HS256".into(), kid: Some("k1".into()) }).unwrap();
-println!("rejected={} kid={:?}", bad.as_str(), ok.kid);
-// rejected=none kid=Some("k1")
-```
-
-**شرح خطوةً بخطوة:**
-1. يخزّن `StackLabel` اسم الخوارزمية المرفوضة داخل مصفوفة مكدس (`[u8; 16]`) مع بتر آمن لحدود `UTF-8` عبر `floor_char_boundary` بصفر تخصيص كومة.
-2. تستهلك `TryFrom<RawHdr> for SafeHdr` الترويسة بالملكية فتنقل `h.kid` مباشرةً دون `.clone()` بعد تثبيت `"HS256"`.
-3. يثبت السطر الأخير رفض `"none"` على المكدس وقبول `"HS256"` مع الاحتفاظ بمعرّف المفتاح `Some("k1")`.
-
-ثانيًا، نعرض الجمهور (`Aud`) عبر `Cow<'_, str>` لاستعارة الجمهور المفرد بصفر تخصيص وتجنّب بناء `String` إلا عند دمج عدة جماهير:
-
-```rust
-use std::borrow::Cow;
-
-enum Aud { Single(String), Multi(Vec<String>) }
-impl Aud {
-    fn as_display(&self) -> Cow<'_, str> {
-        match self {
-            Self::Single(s) => Cow::Borrowed(s.as_str()),
-            Self::Multi(v) => Cow::Owned(v.join(",")),
-        }
-    }
-}
-
-let single = Aud::Single("api".into());
-let multi = Aud::Multi(vec!["api".into(), "web".into()]);
-assert!(matches!(single.as_display(), Cow::Borrowed("api")));
-assert_eq!(multi.as_display(), "api,web");
-println!("aud={}", single.as_display());
-// aud=api
-```
-
-**شرح خطوةً بخطوة:**
-1. تُعيد `Aud::as_display` قيمة `Cow::Borrowed` للجمهور المفرد فتستعير النص مباشرةً دون أي تخصيص جديد.
-2. لا تبني `Cow::Owned` عبر `v.join(",")` إلا عندما يحمل الرمز مصفوفة جماهير متعددة.
-3. يتحقق `assert!` و `assert_eq!` من المسارين مع طباعة `aud=api`.
-
-### 4. الربط بالمُرسِل (`DPoP` / `mTLS`) ومستخرجات `Axum`
-
-- **الربط بالمُرسِل:** للعمليات المالية أو الإدارية الحساسة، قيّد الرمز بالمُرسِل عبر **إثبات حيازة المفتاح التطبيقي (`DPoP` — Demonstrating Proof-of-Possession، `RFC 9449`)** أو **`mTLS` (`RFC 8705`)** حتى لا ينفع الرمز المسروق من جهاز آخر.
-- **`FromRequestParts` مقابل `tower::Layer`:** استخدم مستخرج `FromRequestParts<S>` لفرض الهوية في توقيع المعالج نفسه، واستخدم `tower::Layer` لتطبيق سياسة عامة على مجموعة مسارات؛ وتذكّر أن مشاركة حالة المصادقة عبر `Arc<dyn Trait>` في خيوط `Tokio` تتطلب القيدين معًا **`Send + Sync`** وإلا يفشل الترجمة بـ `E0277`.
+للإبقاء على هذا الدرس مركّزًا على تدفقات المصادقة والتفويض وبوابة `Typestate` التشفيرية، نُقلت تفاصيل التحصين الإنتاجي إلى [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md)، وتشمل:
+- المقارنة ثابتة الزمن (`subtle::ConstantTimeEq` / `black_box`) والتأطير الثنائي `PAE`.
+- إثبات الترويسة المختوم أحادي التحليل (`ValidatedJwtHeader`) و`SafeJwtHeader::eddsa()` وتدوير `JWKS` بـ `Pre-Lookup Gate` و`Single-Flight` و`Cancel-Safety`.
+- إلغاء `jti` حتى `exp + leeway` وأخطاء الرفض الصفرية التخصيص (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل (`DPoP`/`mTLS`).
+- التنفيذ المرجعي في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) وتمارين [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
 
 ---
 

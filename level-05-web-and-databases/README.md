@@ -30,11 +30,11 @@
 - **الاكتفاء الذاتي (قراءة تعمّقية اختيارية فقط):**
   - يشرح كل درس المصطلحات اللازمة قبل استخدامها مباشرةً، بما في ذلك التراجع التلقائي عبر `Drop` (`5.2`)، وتحويلات `From` وحدود الإغلاقات (`5.1ج`)، وحالة النوع المختومة `mod sealed` و `PhantomData<fn() -> State>` (`5.3`).
   - للتوسّع الاختياري لاحقًا راجع [المستوى 2](../level-02-domain-and-abstractions/README.md) أو [المستوى 3](../level-03-tooling-errors-testing-macros/README.md) أو [المستوى 4](../level-04-concurrency-and-tokio/README.md) أو [المستوى 9](../level-09-networking-crypto-and-pqc/README.md).
-- **مسار الدراسة المقترح:** ادرس الدروس الـ 6 بالتسلسل (REST ← gRPC/tower ← GraphQL ← قواعد البيانات ← المصادقة والرموز ← مفاتيح API)، ثم طبّق تمارين `ex-05-web-db` واختبر المرجع داخل `level-05-web-db`.
+- **مسار الدراسة المقترح:** ادرس الدروس الـ 8 بالتسلسل (REST ← gRPC/tower ← GraphQL ← قواعد البيانات ← المصادقة والرموز ← مفاتيح API ← القوالب والملفات والجلسات ← دليل التحصين المتقدّم)، ثم طبّق تمارين `ex-05-web-db` واختبر المرجع داخل `level-05-web-db`.
 
 ---
 
-## المنهج المرتّب (6 دروس)
+## المنهج المرتّب (8 دروس)
 
 | # | الدرس | الخلاصة الهندسية |
 | --- | --- | --- |
@@ -44,6 +44,8 @@
 | 5.2 | [قواعد البيانات والتخزين الموثوق: `sqlx`, `libsql` (Turso), `Diesel`, `redb`](./02-databases-sqlx-libsql-diesel.md) | الجداول والمفاتيح، إثبات حقن SQL، `JOIN`، فهارس `B-Tree`، معاملات وعزل `ACID`/`WAL`، ومنظومة `sqlx`/`libsql`/`Diesel`/`redb`. |
 | 5.3 | [المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](./03-auth-oauth2-oidc-jwt-paseto.md) | خادم `Axum` محمي بساعة النظام الحقيقية، `Typestate` مقاوم للتزوير، `JWT` المثبَّت، `PASETO v4`، `PKCE S256`، و `OIDC`/`JWKS`. |
 | 5.3ب | [معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](./03b-api-keys-and-modern-access-methods.md) | البنية الثلاثية وبصمة `HMAC`/`PAE`، تحقق `MAC-First` والتدوير بلا توقف، ومصفوفة الأساليب السبعة. |
+| 5.4 | [القوالب ورفع الملفات والجلسات في الويب](./04-templates-uploads-and-sessions.md) | القوالب والترميز التلقائي و`ammonia`، رفع الملفات الآمن بالبايتات السحرية، والجلسات الخادمية وتدويرها عند الدخول. |
+| 5.5 | [دليل التحصين المتقدّم للإنتاج في المستوى 5](./advanced-hardening.md) | `Double-Boxing`، ترتيب طبقات `tower`، `gRPC-Web`/`GraphQL`، `redb`/`HRTB`/`Expand-and-Contract`، و`PAE`/`JWKS`/`KeyedTtlStore`. |
 
 ---
 
