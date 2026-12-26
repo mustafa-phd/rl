@@ -8,7 +8,7 @@
 
 - **الحزمة المرجعية والمختبر:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميز `HTML` وفحص `Magic Bytes` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، `validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
-## 0. الهجوم أولًا: استغلال `SQLi` ورفع `SVG` ثم إغلاقهما في `Axum`
+## 0. الهجوم أولًا: استغلال حقن `SQL` (`SQLi`) ورفع `SVG` ثم إغلاقهما في `Axum`
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
@@ -187,7 +187,7 @@ let _ = build_order_clause(user_sort); // E0308: expected `SortColumn`, found `S
 
 **المشكلة في جملة:** تمرير مسار نسبي غير مفحوص مثل `../../etc/passwd` يتيح للمهاجم قراءة ملفات النظام (**`Path Traversal`**) أو الكتابة خارج دليل فك ضغط الأرشيف (**`Zip Slip`**).
 
-**تشبيه حسي واضح:** حارس المسار يشبه حارس مستودع يفتح كل صندوق قبل إدخاله للتأكد أنه لا يحمل عنوان «ارجع للخلف `..` واذهب إلى خزنة المدير». **حدّ التشبيه:** فحص النص يحمي قبل الفتح، أما ضد الروابط الرمزية وسباق `TOCTOU` فنعتمد في الإنتاج على `cap-std` أو `openat2(RESOLVE_BENEATH)`.
+**تشبيه حسي واضح:** حارس المسار يشبه حارس مستودع يفتح كل صندوق قبل إدخاله للتأكد أنه لا يحمل عنوان «ارجع للخلف `..` واذهب إلى خزنة المدير». **حدّ التشبيه:** فحص النص يحمي قبل الفتح، أما ضد الروابط الرمزية وسباق وقت الفحص إلى وقت الاستخدام (`TOCTOU`) فنعتمد في الإنتاج على `cap-std` أو `openat2(RESOLVE_BENEATH)`.
 
 **كود قصير:** قبول `Component::Normal` فقط (بلا `:` أو `\` أو `..` أو جذر):
 
@@ -325,7 +325,7 @@ fn strips_script_tags() {
 
 ---
 
-## 8. هزيمة `ReDoS` بالزمن الخطي `O(n)` في حزمة `regex`
+## 8. هزيمة حجب الخدمة بالتعابير النمطية (`ReDoS`) بالزمن الخطي `O(n)` في حزمة `regex`
 
 **المشكلة في جملة:** محركات التعبيرات النمطية القائمة على التراجع (`Backtracking`) تنهار بـ **رفض الخدمة بالتعبيرات النمطية (`ReDoS`)** بزمن أسي `O(2^n)` أمام أنماط متداخلة مثل `^(a+)+$`.
 
@@ -406,7 +406,7 @@ assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 
 **ما يحدث خطوة خطوة:** بعد تخطّي بايتات الحشو `0xFF`، نعيد فحص حدود الشريحة عبر `b.get(p..p + 2)` لمنع أي `panic!`، ونتخطّى علامات الاستعادة المستقلة (`0x01` و`0xD0..=0xD7`)، ونتوقف قبل البيانات الخام (`0xDA`/`0xD9`) حتى نعثر على أي علامة `SOF` فنستخرج `(width, height)`.
 
-> **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا كوكيز مع `CSP: default-src 'none'; sandbox`، (5) سقف حجم ومعدل الرفع.
+> **قاعدة رفع الملفات الخماسية في الإنتاج:** (1) فحص `Magic Bytes` + أبعاد `Pixel Flood` + إعادة الترميز (`image`)، (2) اسم عشوائي `UUIDv4`، (3) ترويستا `Content-Disposition: attachment` و`X-Content-Type-Options: nosniff`، (4) التقديم من نطاق معزول بلا كوكيز مع سياسة أمن المحتوى (`CSP: default-src 'none'; sandbox`)، (5) سقف حجم ومعدل الرفع.
 
 ---
 
@@ -556,16 +556,18 @@ let jpg = [
 assert!(validate_upload("p.jpg", &jpg, 4096, 25_000_000).is_ok());
 ```
 
+**ما يحدث خطوة خطوة:** ترفض `validate_upload` أسماء الملفات المشبوهة والأحجام المفرطة ثم تفحص البايتات السحرية (`PNG` أو `JPEG`)، وتجتاز `parse_jpeg_sof` المقاطع حتى علامة `SOF` لقراءة الأبعاد ورفض `Pixel Flood` قبل إعادة ترويستَي `attachment` و`nosniff`.
+
 ### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة
 
 - **أنواع `SQLi`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و **`Second-Order SQLi`** (حيث تُقرأ قيمة من قاعدتك نفسها وتُدمج في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى DTO صارم لرفض كائنات `$ne`/`$gt`.
-- **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 11) بدل تقييم القوالب ديناميكيًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية و`DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
-- **`XSS` المتقدّم:** استخدم **`Strict CSP`** مبنيًا على `nonce` عشوائي مولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)** و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **`SRI`** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
+- **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 11) بدل تقييم القوالب ديناميكيًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية وتعريف نوع المستند `DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
+- **`XSS` المتقدّم:** استخدم **`Strict CSP`** مبنيًا على `nonce` عشوائي مولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)** و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **سلامة الموارد الفرعية (`SRI`)** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
 
 ### 3. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`
 
-- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لـ `SSRF`/`LFI`/`RCE`؛ فضّل حزم Rust النقية (`image`, `lopdf`) أو شغّل الأداة في حاوية معزولة بلا شبكة (`network: none`) ومقيّدة بـ `seccomp`/`Landlock`.
-- **توافق `JSON` وحقن `CRLF`/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
+- **عزل الوسائط:** مولّدات `HTML-to-PDF` و`FFmpeg` (`-protocol_whitelist file,pipe`) و`ImageMagick` و`LaTeX` (`--no-shell-escape`) عرضة لـ `SSRF` وتضمين الملفات المحلي (`LFI`) وتنفيذ الشيفرة عن بُعد (`RCE`)؛ فضّل حزم Rust النقية (`image`, `lopdf`) أو شغّل الأداة في حاوية معزولة بلا شبكة (`network: none`) ومقيّدة بـ `seccomp`/`Landlock`.
+- **توافق `JSON` وحقن إرجاع السطر (`CRLF`)/السجلات:** ارفض المفاتيح المكررة عبر DTO صريح، وسلسِل معرّفات `u64` الأكبر من `2^53 - 1` (`JS_MAX_SAFE_INTEGER`) كسلاسل نصية لئلا يفقد متصفح JS دقتها، واستخدم `http::HeaderValue::from_str` لمنع `CRLF`، وسجّل بصيغة `JSON` مهيكلة مع تعقيم أحرف التحكم (`< 0x20`, `\x1b`):
 
 ```rust
 const JS_MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1; // 9_007_199_254_740_991
@@ -583,6 +585,8 @@ assert!(!clean.contains('\n') && !clean.contains('\r') && !clean.contains('\x1b'
 println!("sanitized: {clean}");
 // sanitized: alice  [INFO] admin ok [31m
 ```
+
+**ما يحدث خطوة خطوة:** تميّز `requires_string_encoding_in_json` معرّفات `u64` التي تتجاوز دقة `JavaScript` (`2^53 - 1`) لتسلسلها كنص، بينما تستبدل `sanitize_log_field` محارف التحكم ورموز `ANSI` (`\r`, `\n`, `\x1b`) بمسافات فتمنع تزوير السجلات.
 
 - **فك التسلسل و`Prototype Pollution`:** لا يملك Rust سلسلة Prototype، لكن ارفض `__proto__` عبر `#[serde(deny_unknown_fields)]` لحماية واجهات JS، وقيّد حجم الجسم (`RequestBodyLimitLayer`) وعمق التداخل، واعتمد البدائل الثنائية المُصانة (`postcard`/`rkyv`/`borsh`).
 

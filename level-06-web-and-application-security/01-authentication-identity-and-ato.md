@@ -5,7 +5,7 @@
 **خريطة الدرس:** هجوم تجاوز `MFA` عمليًا على خادم `Axum` وإغلاقه ← تطبيع الهوية (`CanonicalSubjectId`) ← المقارنة ثابتة الزمن (`ct_eq`) ← حجب الأسرار (`Redacted<T>`) ← السمة المختومة (`mod sealed`) وتحديد النوع بـ `::<T>` ← آلة حالة `Typestate` لـ `MFA` مع `Session<Primary>` و`Session<StepUp>` ← تجاوز التسجيل ← تسريب `OAuth/OIDC` ← تخمين `OTP` ← ملحق التحصين المتقدّم للإنتاج (بما فيه مصفوفة هجمات `JWT`).
 
 - **الدروس المرتبطة:** [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md) و[الدرس 6.1ج: استرداد الحسابات والهوية المؤسسية](01c-account-recovery-and-enterprise-identity.md).
-- **حدود الملكية (`6.1`):** يمتلك هذا الدرس **هجمات الاستيلاء على الحسابات (`ATO`)** ومصفوفة هجمات `JWT`/`SAML`/`OAuth`/`MFA`.
+- **حدود الملكية (`6.1`):** يمتلك هذا الدرس **هجمات الاستيلاء على الحسابات (`ATO`)** ومصفوفة هجمات `JWT` و`SAML` (لغة تأكيد ترميز الأمن) و`OAuth` و`MFA`.
 - **التكامل مع المستويات الأخرى:** تدفقات الويب (`OAuth2`/`OIDC`/`Axum`) في [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) ومفاتيح API في [5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)، والتشفير السلكي وتأطير ما قبل المصادقة (**`PAE`** — أسلوب تغليف الحقول بأطوالها قبل التوقيع لمنع تصادم الحقول) في [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية والمختبر:** راجع [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) و[`src/auth/email.rs`](../examples/level-06-web-security/src/auth/email.rs) و[`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) في [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق تمارين البداية (`constant_time_eq`، `CanonicalEmail`، `AuthSession<State>`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
@@ -380,7 +380,7 @@ fn rejects_extra_role_field() {
 
 **المشكلة في جملة:** مطابقة `redirect_uri` الجزئية بـ `starts_with` تسمح للمهاجم بإضافة نطاق فرعي أو مسار خبيث (`https://app.example.com/callback.evil.com`) لسرقة رمز التفويض (`Authorization Code`).
 
-**تشبيه حسي واضح:** فكّر في ساعي بريد يسلم رسالة سرية لأي عنوان «يبدأ» بشارع الشركة، فيستأجر المحتال صندوقًا في «شارع الشركة الشمالي» ويستلم الرسالة! **حدّ التشبيه:** بالإضافة للمطابقة الحرفية التامة (`==`) ضد قائمة مسجّلة، نلزم **`PKCE (S256)`** و`state` عشوائي (`256-bit CSPRNG`) في `HttpOnly` Cookie وترويسة `Referrer-Policy: no-referrer`.
+**تشبيه حسي واضح:** فكّر في ساعي بريد يسلم رسالة سرية لأي عنوان «يبدأ» بشارع الشركة، فيستأجر المحتال صندوقًا في «شارع الشركة الشمالي» ويستلم الرسالة! **حدّ التشبيه:** بالإضافة للمطابقة الحرفية (`==`) ضد قائمة مسجّلة، نلزم **`PKCE (S256)`** (إثبات حيازة رمز التبادل) و`state` عشوائي (`256-bit CSPRNG`) في `HttpOnly` Cookie وترويسة `Referrer-Policy: no-referrer`.
 
 **كود قصير:** المطابقة الحرفية التامة ضد قائمة عناوين مسجّلة مسبقًا (`RFC 6749`):
 
@@ -489,7 +489,7 @@ assert_eq!(lock.verify(b"930174"), Err("locked"));
 
 ## ملحق: التحصين المتقدّم للإنتاج (Production Hardening Appendix)
 
-بعد إتقان آلة حالة المصادقة وتطبيع الهوية ومصفوفة `JWT` أعلاه، يجمع هذا الملحق البنية المرجعية الكاملة لمدقّقات `MFA` وضوابط الإنتاج لـ `SAML` ودورة حياة الجلسات وتدقيق `JWT` الزمني:
+بعد إتقان تطبيع الهوية والمقارنة ثابتة الزمن وآلة حالة المصادقة (`Typestate`) وحماية `OAuth 2.0 / OIDC` ورموز `OTP` أعلاه، يجمع هذا الملحق البنية المرجعية الكاملة لمدقّقات `MFA`، ومصفوفة هجمات `JWT`، وضوابط الإنتاج لـ `SAML` ودورة حياة الجلسات وتدقيق `JWT` الزمني:
 
 ### 1. البنية المرجعية الكاملة لآلة حالة `MFA` مع `PrimaryVerifier` و`StepUpVerifier` وتدوير مختوم
 
@@ -543,9 +543,11 @@ let s2 = auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap();
 assert!(s2.step_up(&otp, b"482910", "sess-2".into()).is_some());
 ```
 
+**ما يحدث خطوة خطوة:** تُبنى الجلسة الأولية `Session<Primary>` فقط بعد اجتياز `PrimaryVerifier` بمقارنة ثابتة الزمن، ثم تستهلك `step_up` الجلسة القديمة وتفرض تدوير المعرّف (`next != old`) قبل ترقيتها إلى `Session<StepUp>`، فلا تنجح إعادة استخدام المعرّف `"sess-1"`.
+
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 
-> **توزيع المرجعيات:** يمتلك هذا القسم المصفوفة القياسية لهجمات `JWT`؛ بينما يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تكامل `Axum`/`Tower` وتدوير `JWKS` وإلغاء `jti`، ويمتلك [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) البنية السلكية لـ `JWS`/`JWE`/`PAE` ومقارنة `JWT` مقابل `PASETO v4`.
+> **توزيع المرجعيات:** يمتلك هذا القسم المصفوفة القياسية لهجمات `JWT`؛ بينما يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تكامل `Axum`/`Tower` وتدوير **`JWKS`** (مجموعة مفاتيح `JSON` العامة) وإلغاء `jti`، ويمتلك [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md) البنية السلكية لـ `JWS`/`JWE`/`PAE` ومقارنة `JWT` مقابل `PASETO v4`.
 
 قبل قراءة الجدول، تذكّر أن ترويسة `JWT` (`Header`) قادمة من العميل وغير موثوقة قبل التحقق من التوقيع؛ وتحتوي حقولًا مثل `alg` (الخوارزمية)، و`kid` (معرّف المفتاح)، و`jku`/`x5u` (روابط جلب المفاتيح)، و`typ` (نوع الرمز)، و`crit` (الامتدادات الحرجة)، بينما تحمل الحمولة ادعاءات زمنية مثل `exp` (الانتهاء) و`nbf` (ليس قبل) و`iat` (وقت الإصدار):
 
@@ -563,7 +565,7 @@ assert!(s2.step_up(&otp, b"482910", "sess-2".into()).is_some());
 
 - **تغليف توقيع XML (`XML Signature Wrapping — XSW`):** يوقّع `SAML` عنصر `<Assertion>` محدّدًا بـ `ID`؛ فيضيف المهاجم عنصر `<Assertion>` مزوّرًا ببريد الضحية ويبقي الموقّع في موضع آخر، فيتحقق المدقّق من الثاني ويقرأ التطبيق الأول! **الدفاع:** استخرج الهوية من العقدة الموقَّعة نفسها وارفض تعدد `<Assertion>`.
 - **حقن التعليقات وإعادة الإرسال:** ارفض تعليقات XML داخل `NameID` (مثل `victim@corp.com<!---->evil.com`) وخزّن `AssertionID` في كاش موزع (`Redis`/`redb`) حتى `NotOnOrAfter` لمنع الإعادة.
-- **عزل `IdP` متعدد المستأجرين (`Shared Okta App ID`):** اربط كل مستأجر بسجل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` حتى لا ينتحل مدير في مستأجر آخر بريد `@tenant-a.com`.
+- **عزل مزوّد الهوية (`IdP`) متعدد المستأجرين (`Shared Okta App ID`):** اربط كل مستأجر بسجل `{ tenant_id, idp_entity_id, x509_cert_fingerprint, allowed_domains }` حتى لا ينتحل مدير في مستأجر آخر بريد `@tenant-a.com`.
 
 ### 4. دورة حياة الجلسة: الإنتروبيا والمهلات والإبطال الخادمي
 
@@ -580,7 +582,7 @@ assert!(s2.step_up(&otp, b"482910", "sess-2".into()).is_some());
 | نمط الفشل في الإنتاج | سبب الكسر الأمني | الثابت الهندسي المطلوب في Rust |
 | --- | --- | --- |
 | **خلط مُصدِر `OAuth` (`Mix-Up Attack`)** | تطبيق يدعم أكثر من `IdP` يعيد استخدام مسار `callback` واحد دون التحقق من `iss` (`RFC 9207`) فيرسل `code` إلى المُصدِر الخاطئ | ربط `state` المولّد بـ `CSPRNG` بـ `{ idp_id, pkce_verifier, nonce, redirect_uri }` داخل الجلسة ومطابقة `iss` حرفيًا قبل تبديل `code` |
-| **سباق إبطال الجلسة الموزّعة (`Split-Brain Revocation`)** | تغيير كلمة المرور يحذف الجلسة من قاعدة البيانات، لكن عقدة خلفية أو `JWT` قصير العمر يواصل قبول الهوية لعدة دقائق | تخزين `session_version` في كاش مركزي سريع مع `TTL` قصير، وفرض إعادة تحقق على المسارات الحساسة (`re-auth` قبل تغيير البريد أو `MFA`) |
+| **سباق إبطال الجلسة الموزّعة (`Split-Brain Revocation`)** | تغيير كلمة المرور يحذف الجلسة من قاعدة البيانات، لكن عقدة خلفية أو `JWT` قصير العمر يواصل قبول الهوية لعدة دقائق | تخزين `session_version` في كاش مركزي سريع بمدة بقاء (`TTL`) قصيرة، وفرض إعادة تحقق على المسارات الحساسة (`re-auth` قبل تغيير البريد أو `MFA`) |
 | **إعادة تشغيل رمز التحديث (`Refresh Token Replay`)** | سرقة `Refresh Token` من متصفح أو سجل واستخدامه بعد تدويره دون كشف العائلة المخترقة | تتبّع `family_id`؛ عند وصول `Refresh Token` مستهلَك سابقًا يُبطَل **كامل العائلة** فورًا ويُسجَّل تنبيه `ATO` |
 | **كشف وجود الحساب عبر زمن الخطأ (`Account Enumeration`)** | ردّ `404` سريع للبريد غير الموجود مقابل حساب تجزئة بطيء للموجود يكشف قائمة العملاء | توحيد رسالة ورمز الخطأ وزمن الاستجابة عبر `Dummy Hash` (كما في [6.1ب](01b-passkeys-argon2id-and-mfa-hardening.md)) وتأخير متوازن على مسارات التسجيل والاسترداد |
 

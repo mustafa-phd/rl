@@ -6,7 +6,7 @@
 
 - **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، `sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
-## 0. الهجوم أولًا: استغلال `IDOR` عبر المستأجرين ثم إغلاقه في `Axum`
+## 0. الهجوم أولًا: استغلال المرجع المباشر غير الآمن للكائنات (`IDOR`) عبر المستأجرين ثم إغلاقه في `Axum`
 
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
@@ -99,12 +99,12 @@ mod auth {
         pub fn verify(t: &str) -> Result<Self, &'static str> {
             match t {
                 "a" => Ok(Self { tid: 1, uid: 1, role: Role::Admin }),
-                _ => Ok(Self { tid: 1, uid: 10, role: Role::Member }),
+                "m" => Ok(Self { tid: 1, uid: 10, role: Role::Member }),
+                _ => Err("invalid token"),
             }
         }
-    }
-}
-assert!(auth::Actor::verify("a").unwrap().ids().2 == auth::Role::Admin);
+    } }
+assert!(auth::Actor::verify("a").is_ok() && auth::Actor::verify("x").is_err());
 ```
 
 **ما يحدث خطوة خطوة:** لا توجد دالة بناء عامة لـ `Actor`، وتستخدم الدالة `const fn ids(&self)` لقراءة `(tenant_id, user_id, role)` بأمان.
@@ -164,17 +164,17 @@ mod vault {
     pub enum Role { Member, Admin }
     pub struct Actor { tid: u64, role: Role }
     pub struct AuthIssuer;
-    impl AuthIssuer { pub fn verify(&self, t: &str) -> Actor {
-        Actor { tid: 1, role: if t == "a" { Role::Admin } else { Role::Member } } } }
+    impl AuthIssuer { pub fn verify(&self, t: &str) -> Option<Actor> {
+        let role = match t { "a" => Role::Admin, "m" => Role::Member, _ => return None };
+        Some(Actor { tid: 1, role }) } }
     pub struct TenantScoped<T>(u64, T);
     impl<T> TenantScoped<T> {
         pub fn new(t: u64, v: T) -> Self { Self(t, v) }
         pub fn get(&self, a: &Actor) -> Option<&T> {
-            (self.0 == a.tid && matches!(a.role, Role::Admin)).then_some(&self.1)
-        }
-    }
+            (self.0 == a.tid && matches!(a.role, Role::Admin)).then_some(&self.1) } }
 }
-assert!(vault::TenantScoped::new(1, 9).get(&vault::AuthIssuer.verify("a")) == Some(&9));
+let (i, s) = (vault::AuthIssuer, vault::TenantScoped::new(1, 9));
+assert!(s.get(&i.verify("a").unwrap()) == Some(&9) && i.verify("x").is_none());
 ```
 
 **ما يحدث خطوة خطوة:** حقول `Actor` و`TenantScoped<T>` خاصة داخل `mod vault`، ولا يُكشف `&T` إلا عبر `get(&actor)` بعد التحقق من تطابق المستأجر ودور `Role::Admin`.
@@ -307,7 +307,7 @@ assert_eq!(classify_tsv_cell("\u{200F}مرحبا"), CellRisk::Safe);
 
 ---
 
-## 6. بنية `JPEG` الثنائية وتجريد بيانات `EXIF`/`GPS` قبل النشر
+## 6. بنية `JPEG` الثنائية وتجريد البيانات الوصفية وإحداثيات الموقع (`EXIF`/`GPS`) قبل النشر
 
 **المشكلة في جملة:** صور الهواتف الذكية تحمل إحداثيات `GPS` داخل مقطع `APP1/EXIF` (`0xFF 0xE1`)، وإزالتها بسذاجة تفسد بيانات المسح بعد `SOS` (`0xFF 0xDA`) حيث تُهرَّب كل `0xFF` بـ `0xFF 0x00` وتظهر علامات `RST0..=RST7`.
 
@@ -459,6 +459,8 @@ assert!(fetch_invoice(&db, &member, 102).is_none() && fetch_invoice(&db, &admin,
 assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
 ```
 
+**ما يحدث خطوة خطوة:** يُصدر `StaticIssuer` هوية `Actor` فقط للرموز المسجّلة ويرفض غيرها بـ `None`، ثم تصفي `fetch_invoice` السجلات عبر `s.access(a)` لعزل المستأجر قبل فحص الملكية أو دور المدير، فلا يرى حتى `admin` فاتورة مستأجر آخر.
+
 ### 2. مستخرج `FromRequestParts<Arc<AuthIssuer>>` الكامل في `Axum`
 
 يربط هذا المستخرج ترويسة `Authorization: Bearer` مباشرةً بحالة `AuthIssuer` قبل دخول أي معالج:
@@ -491,9 +493,11 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 }
 ```
 
+**ما يحدث خطوة خطوة:** يقرأ المستخرج رمز `Bearer` من `Authorization` ويحسب الوقت الحالي بفشل مغلق، ثم يمرّره إلى `Actor::authenticate_at`؛ وأي نقص أو انتهاء صلاحية يُرجع `401 Unauthorized` قبل وصول الطلب إلى المعالج.
+
 ### 3. منع تسريب الأسرار والملفات الاحتياطية وبيانات `EXIF` الجغرافية
 
-- **تصديرات آمنة وحدود الفحص المعجمي:** بثّ الملفات بعد التحقق من `owner_id` و`tenant_id` مع سقف ترقيم (`limit.min(50)`)؛ وضد الروابط الرمزية وسباق `TOCTOU` اعتمد على **`openat2(RESOLVE_BENEATH)`** أو حزمة **`cap-std`**.
+- **تصديرات آمنة وحدود الفحص المعجمي:** بثّ الملفات بعد التحقق من `owner_id` و`tenant_id` مع سقف ترقيم (`limit.min(50)`)؛ وضد الروابط الرمزية وسباق وقت الفحص إلى وقت الاستخدام (`TOCTOU`) اعتمد على **`openat2(RESOLVE_BENEATH)`** أو حزمة **`cap-std`**.
 - **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/`.
 - **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs)، وإليك النسخة المدمجة القابلة للتشغيل للتحدي 2:
 
@@ -538,12 +542,14 @@ assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
 assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 ```
 
-### 4. خريطة ثغرات التفويض (`IDOR`, `BOLA`, `BFLA` ومنطق العمل)
+**ما يحدث خطوة خطوة:** تتحقق الدالة من ترويسة `JPEG` (`0xFF 0xD8`) وتتنقّل بين المقاطع بحدود طول آمنة، فتسقط مقاطع `APP1` (`0xE1` الحاملة لـ `EXIF`/`GPS`) وتجتاز بيانات الصورة عبر `scan_jpeg_entropy` وترفض أي بايتات زائدة بعد `EOI` (`0xFF 0xD9`).
+
+### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)
 
 | الفئة | آلية الهجوم | الدفاع المعماري في Rust |
 | --- | --- | --- |
 | **`IDOR` / `BOLA`** | تعديل معرّف المورد (`/invoices/102`) للوصول لبيانات غيرك أو الاستيلاء على حساب (`IDOR → ATO`) | استخراج `Actor` عبر `Actor::authenticate_at` وتقييد الاستعلام بـ `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
-| **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7`) | فرض **`RBAC`/`ABAC`** عبر مستخرج نوعي (`AdminPrincipal`) أو `tower::Layer` برفض افتراضي (**Deny-by-Default**) |
+| **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7`) | فرض التحكم المبني على الأدوار والسمات (**`RBAC`/`ABAC`**) عبر مستخرج نوعي (`AdminPrincipal`) أو `tower::Layer` برفض افتراضي (**Deny-by-Default**) |
 | **ترتيب الوسطاء (`Middleware`)** | الوصول لـ `/admin` بسبب إضافة طبقة المصادقة قبل المسارات الإدارية | تجميع المسارات في `Router::new().nest("/admin", admin_routes.layer(require_admin))` لأن `layer` تغطي المسارات السابقة لها فقط |
 | **عزل المستأجرين (`Multi-Tenant`)** | تسريب بيانات منظمة أخرى عند نسيان فلتر `tenant_id` | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` + `TenantScoped<T>` + إرجاع `404 Not Found` خارجيًا |
 | **منطق العمل (`Business Logic`)** | تمرير كمية سالبة (`qty = -5`) أو تكرار قسيمة خصم | استخدام أنواع نطاق مقيدة (`NonZeroU64`, `PositiveAmount::try_from`) ترفض الصفر والسالب والفيضان |

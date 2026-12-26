@@ -408,7 +408,9 @@ assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42)
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
 ```
 
-### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (`mTLS` و`DPoP`)
+**ما يحدث خطوة خطوة:** تتحقق `register_device` من سلامة المحارف وعدم تكرار `selector` وتخزّن بصمة `validator` فقط، ثم تقارن `rotate_or_revoke` البصمة وتدوّرها عند التطابق، وإذا أُعيد تقديم `v1` القديم بعد التدوير إلى `v2` تكتشف السرقة وتلغي جميع جلسات المستخدم `42`.
+
+### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (بروتوكول `TLS` المتبادل `mTLS` وإثبات الحيازة `DPoP`)
 
 - **مفاتيح `API Keys`:** اعتمد بادئة ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وخزّن **`HMAC-SHA256(pepper, PAE(...))`** داخل `Zeroizing<Vec<u8>>` مع تحقق **`MAC-First`** قبل فحص `revoked` أو `expires_at` (راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).
 - **`mTLS` (`RFC 8705`) و`DPoP` (`RFC 9449`):** اربط رموز `M2M` ببصمة شهادة العميل (`cnf.x5t#S256`) أو بإثبات حيازة مفتاح خاص (`cnf.jkt`) فلا ينفع الرمز المسروق من جهاز آخر (راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
@@ -418,7 +420,7 @@ assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(4
 - **`OAuth Mix-Up` و`Login CSRF`:** اربط `state` الفريد بـ `session_id` وبمُصدِر موثَّق (`HttpsIssuer` في `authority-primitives`)، واستهلك `state` ذرّيًا حتى عند الفشل، وقارن `session_id` بزمن ثابت وطابق `iss` حرفيًا (`RFC 9207`).
 - **`Remember-Me` (`Selector + Hashed Validator`):** ابحث بـ `selector` (`128-bit`) وقارن `SHA-256(validator)` (`256-bit`) بزمن ثابت ودوّره فورًا؛ وإذا طابق `selector` وفشل `validator` فأبطل كل جلسات المستخدم.
 
-### 4. `SCIM 2.0` وانتحال المدير (`RFC 8693`) وأدلّة `Kerberos`/`LDAP`/`NTLM`
+### 4. إدارة الهويات عبر النطاقات (`SCIM 2.0`) وانتحال المدير (`RFC 8693`) وأدلّة `Kerberos`/`LDAP`/`NTLM`
 
 - **`SCIM 2.0`:** عالج `PATCH /Users/{id} {active: false}` بإبطال فوري للجلسات ومفاتيح API، واعزل كل رمز `SCIM` بـ `tenant_id` ومنعه من منح `Super-Admin`.
 - **انتحال المدير (`Admin Impersonation`):** سجّل تدقيقًا ثنائي الفاعل `(actor_admin_id, subject_user_id, ticket_id, reason)` (`RFC 8693`) بعمر `15–30` دقيقة واشتراط `WebAuthn/UV` حديث ومنع تعديل `MFA` أو كلمة مرور الضحية.
