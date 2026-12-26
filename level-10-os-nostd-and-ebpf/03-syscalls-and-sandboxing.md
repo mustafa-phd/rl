@@ -372,17 +372,36 @@ println!("{ok:?} | {bad:?}");
 
 ```rust
 mod sandbox {
-    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Syscall { Read, Write, Exit, OpenAt, Socket }
     use Syscall::*;
+
     pub struct BootstrapPolicy(&'static [Syscall]);
     pub struct WorkerPolicy(&'static [Syscall]);
+
     impl BootstrapPolicy {
-        pub fn new() -> Self { Self(&[OpenAt, Socket, Read, Write, Exit]) }
-        pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) }
-        pub fn drop_privileges(self) -> WorkerPolicy { WorkerPolicy(&[Read, Write, Exit]) } }
-    impl WorkerPolicy { pub fn is_allowed(&self, s: Syscall) -> bool { self.0.contains(&s) } } }
+        pub fn new() -> Self {
+            Self(&[OpenAt, Socket, Read, Write, Exit])
+        }
+        pub fn is_allowed(&self, s: Syscall) -> bool {
+            self.0.contains(&s)
+        }
+        pub fn drop_privileges(self) -> WorkerPolicy {
+            WorkerPolicy(&[Read, Write, Exit])
+        }
+    }
+
+    impl WorkerPolicy {
+        pub fn is_allowed(&self, s: Syscall) -> bool {
+            self.0.contains(&s)
+        }
+    }
+}
+
 use sandbox::{BootstrapPolicy, Syscall::{OpenAt, Read}, WorkerPolicy};
-fn run_worker(p: &WorkerPolicy) { assert!(!p.is_allowed(OpenAt) && p.is_allowed(Read)); }
+fn run_worker(p: &WorkerPolicy) {
+    assert!(!p.is_allowed(OpenAt) && p.is_allowed(Read));
+}
 let b = BootstrapPolicy::new();
 assert!(b.is_allowed(OpenAt));
 run_worker(&b.drop_privileges());
