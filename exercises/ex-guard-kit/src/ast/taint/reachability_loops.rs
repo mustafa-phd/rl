@@ -288,237 +288,178 @@ pub(super) fn iter_chain_repeat_with_closure<'a>(
     }
 }
 
-fn expr_contains_all_calls_in_same_loop(
-    expr: &Expr,
-    callees: &[&str],
-    local_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    match unwrap_transparent_expr(expr) {
-        Expr::Loop(el) => {
-            if callees.iter().all(|&c| {
-                block_contains_reachable_call_inner(&el.body, c, false, 1, false, local_fns, ctx)
-            }) {
-                return true;
-            }
-            block_contains_all_calls_in_same_loop(&el.body, callees, local_fns, ctx)
-        }
-        Expr::While(ew) => {
-            if expr_const_bool_in(&ew.cond, &ctx.const_bools) == Some(false) {
-                return false;
-            }
-            if callees.iter().all(|&c| {
-                expr_contains_reachable_call(&ew.cond, c, false, 1, false, local_fns, ctx)
-                    || block_contains_reachable_call_inner(
-                        &ew.body, c, false, 1, false, local_fns, ctx,
-                    )
-            }) {
-                return true;
-            }
-            expr_contains_all_calls_in_same_loop(&ew.cond, callees, local_fns, ctx)
-                || block_contains_all_calls_in_same_loop(&ew.body, callees, local_fns, ctx)
-        }
-        Expr::ForLoop(ef) => {
-            if expr_is_statically_empty_range(&ef.expr) {
-                return false;
-            }
-            let repeat_closure = iter_chain_repeat_with_closure(&ef.expr, local_fns, ctx);
-            if callees.iter().all(|&c| {
-                block_contains_reachable_call_inner(&ef.body, c, false, 1, false, local_fns, ctx)
-                    || repeat_closure.is_some_and(|rc| {
-                        expr_contains_reachable_call(&rc.body, c, false, 1, false, local_fns, ctx)
-                    })
-            }) {
-                return true;
-            }
-            expr_contains_all_calls_in_same_loop(&ef.expr, callees, local_fns, ctx)
-                || block_contains_all_calls_in_same_loop(&ef.body, callees, local_fns, ctx)
-        }
-        Expr::MethodCall(mc) => {
-            if let Some((init_arg, closure)) = iter_loop_closure_arg(mc) {
-                if expr_contains_all_calls_in_same_loop(&mc.receiver, callees, local_fns, ctx) {
-                    return true;
-                }
-                if let Some(init) = init_arg
-                    && expr_contains_all_calls_in_same_loop(init, callees, local_fns, ctx)
-                {
-                    return true;
-                }
-                if expr_is_statically_empty_range(&mc.receiver) {
-                    return false;
-                }
-                let repeat_closure = iter_chain_repeat_with_closure(&mc.receiver, local_fns, ctx);
-                if callees.iter().all(|&c| {
-                    expr_contains_reachable_call(&closure.body, c, false, 1, false, local_fns, ctx)
-                        || repeat_closure.is_some_and(|rc| {
-                            expr_contains_reachable_call(
-                                &rc.body, c, false, 1, false, local_fns, ctx,
-                            )
-                        })
-                }) {
-                    return true;
-                }
-                return expr_contains_all_calls_in_same_loop(
-                    &closure.body,
-                    callees,
-                    local_fns,
-                    ctx,
-                );
-            }
-            if is_consuming_iter_loop_method(&mc.method)
-                && !expr_is_statically_empty_range(&mc.receiver)
-                && let Some(repeat_closure) =
-                    iter_chain_repeat_with_closure(&mc.receiver, local_fns, ctx)
-                && callees.iter().all(|&c| {
-                    expr_contains_reachable_call(
-                        &repeat_closure.body,
-                        c,
-                        false,
-                        1,
-                        false,
-                        local_fns,
-                        ctx,
-                    )
-                })
-            {
-                return true;
-            }
-            expr_contains_all_calls_in_same_loop(&mc.receiver, callees, local_fns, ctx)
-                || mc
-                    .args
-                    .iter()
-                    .any(|arg| expr_contains_all_calls_in_same_loop(arg, callees, local_fns, ctx))
-        }
-        Expr::If(eif) => {
-            if expr_contains_all_calls_in_same_loop(&eif.cond, callees, local_fns, ctx) {
-                return true;
-            }
-            match expr_const_bool_in(&eif.cond, &ctx.const_bools) {
-                Some(false) => eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-                    expr_contains_all_calls_in_same_loop(eb, callees, local_fns, ctx)
-                }),
-                Some(true) => {
-                    block_contains_all_calls_in_same_loop(&eif.then_branch, callees, local_fns, ctx)
-                }
-                None => {
-                    block_contains_all_calls_in_same_loop(&eif.then_branch, callees, local_fns, ctx)
-                        || eif.else_branch.as_ref().is_some_and(|(_, eb)| {
-                            expr_contains_all_calls_in_same_loop(eb, callees, local_fns, ctx)
-                        })
-                }
-            }
-        }
-        Expr::Block(eb) => {
-            block_contains_all_calls_in_same_loop(&eb.block, callees, local_fns, ctx)
-        }
-        Expr::Unsafe(eu) => {
-            block_contains_all_calls_in_same_loop(&eu.block, callees, local_fns, ctx)
-        }
-        Expr::Match(em) => {
-            if expr_contains_all_calls_in_same_loop(&em.expr, callees, local_fns, ctx) {
-                return true;
-            }
-            let scrutinee_val = expr_const_val_in(&em.expr, &ctx.const_bools);
-            for arm in &em.arms {
-                if let Some(ref sv) = scrutinee_val
-                    && pat_matches_const_val(&arm.pat, sv) == Some(false)
-                {
-                    continue;
-                }
-                if let Some((_, guard)) = &arm.guard {
-                    if expr_contains_all_calls_in_same_loop(guard, callees, local_fns, ctx) {
-                        return true;
-                    }
-                    if expr_const_bool_in(guard, &ctx.const_bools) == Some(false) {
-                        continue;
-                    }
-                }
-                if expr_contains_all_calls_in_same_loop(&arm.body, callees, local_fns, ctx) {
-                    return true;
-                }
-                if let Some(ref sv) = scrutinee_val
-                    && arm.guard.is_none()
-                    && pat_matches_const_val(&arm.pat, sv) == Some(true)
-                {
-                    break;
-                }
-            }
-            false
-        }
-        Expr::Closure(_) => false,
-        _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
-            AstEvent::Expr(child) => {
-                if expr_contains_all_calls_in_same_loop(child, callees, local_fns, ctx) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Block(b) => {
-                if block_contains_all_calls_in_same_loop(b, callees, local_fns, ctx) {
-                    WalkAction::Break
-                } else {
-                    WalkAction::SkipChildren
-                }
-            }
-            AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-            _ => WalkAction::Continue,
-        }),
-    }
+struct LoopSearch<'a, 's> {
+    callees: &'a [&'a str],
+    local_fns: &'a LocalFnScope<'a>,
+    ctx: &'a mut ReachabilityCtx<'s>,
 }
 
-fn block_contains_all_calls_in_same_loop(
-    block: &Block,
-    callees: &[&str],
-    parent_fns: &LocalFnScope<'_>,
-    ctx: &mut ReachabilityCtx<'_>,
-) -> bool {
-    let block_fns = collect_block_local_fns(block);
-    let local_fns = if block_fns.is_empty() {
-        parent_fns
-    } else {
-        &LocalFnScope::Frame {
-            parent: parent_fns,
-            fns: &block_fns,
+impl LoopSearch<'_, '_> {
+    fn all_reachable(&mut self, block: Option<&Block>, exprs: [Option<&Expr>; 2]) -> bool {
+        self.callees.iter().all(|&c| {
+            block.is_some_and(|b| {
+                block_contains_reachable_call_inner(b, c, false, 1, false, self.local_fns, self.ctx)
+            }) || exprs.into_iter().flatten().any(|e| {
+                expr_contains_reachable_call(e, c, false, 1, false, self.local_fns, self.ctx)
+            })
+        })
+    }
+
+    fn method_call(&mut self, mc: &syn::ExprMethodCall) -> bool {
+        if let Some((init_arg, closure)) = iter_loop_closure_arg(mc) {
+            if self.expr(&mc.receiver) || init_arg.is_some_and(|init| self.expr(init)) {
+                return true;
+            }
+            if expr_is_statically_empty_range(&mc.receiver) {
+                return false;
+            }
+            let repeat_body =
+                iter_chain_repeat_with_closure(&mc.receiver, self.local_fns, self.ctx)
+                    .map(|rc| rc.body.as_ref());
+            return self.all_reachable(None, [Some(&closure.body), repeat_body])
+                || self.expr(&closure.body);
         }
-    };
-    let bool_cp = ctx.const_bools.enter_scope();
-    let mut matched = false;
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    if expr_contains_all_calls_in_same_loop(&init.expr, callees, local_fns, ctx) {
-                        matched = true;
-                        break;
-                    }
-                    if let Some((_, diverge)) = &init.diverge
-                        && expr_contains_all_calls_in_same_loop(diverge, callees, local_fns, ctx)
+        if is_consuming_iter_loop_method(&mc.method)
+            && !expr_is_statically_empty_range(&mc.receiver)
+            && let Some(rc) = iter_chain_repeat_with_closure(&mc.receiver, self.local_fns, self.ctx)
+            && self.all_reachable(None, [Some(&rc.body), None])
+        {
+            return true;
+        }
+        self.expr(&mc.receiver) || mc.args.iter().any(|arg| self.expr(arg))
+    }
+
+    fn if_expr(&mut self, eif: &syn::ExprIf) -> bool {
+        if self.expr(&eif.cond) {
+            return true;
+        }
+        let else_expr = eif.else_branch.as_ref().map(|(_, eb)| eb.as_ref());
+        match expr_const_bool_in(&eif.cond, &self.ctx.const_bools) {
+            Some(false) => else_expr.is_some_and(|eb| self.expr(eb)),
+            Some(true) => self.block(&eif.then_branch),
+            None => self.block(&eif.then_branch) || else_expr.is_some_and(|eb| self.expr(eb)),
+        }
+    }
+
+    fn match_expr(&mut self, em: &syn::ExprMatch) -> bool {
+        if self.expr(&em.expr) {
+            return true;
+        }
+        let scrutinee_val = expr_const_val_in(&em.expr, &self.ctx.const_bools);
+        for arm in &em.arms {
+            if let Some(ref sv) = scrutinee_val
+                && pat_matches_const_val(&arm.pat, sv) == Some(false)
+            {
+                continue;
+            }
+            if let Some((_, guard)) = &arm.guard {
+                if self.expr(guard) {
+                    return true;
+                }
+                if expr_const_bool_in(guard, &self.ctx.const_bools) == Some(false) {
+                    continue;
+                }
+            }
+            if self.expr(&arm.body) {
+                return true;
+            }
+            if let Some(ref sv) = scrutinee_val
+                && arm.guard.is_none()
+                && pat_matches_const_val(&arm.pat, sv) == Some(true)
+            {
+                break;
+            }
+        }
+        false
+    }
+
+    fn expr(&mut self, expr: &Expr) -> bool {
+        match unwrap_transparent_expr(expr) {
+            Expr::Loop(el) => {
+                self.all_reachable(Some(&el.body), [None, None]) || self.block(&el.body)
+            }
+            Expr::While(ew) => {
+                expr_const_bool_in(&ew.cond, &self.ctx.const_bools) != Some(false)
+                    && (self.all_reachable(Some(&ew.body), [Some(&ew.cond), None])
+                        || self.expr(&ew.cond)
+                        || self.block(&ew.body))
+            }
+            Expr::ForLoop(ef) => {
+                if expr_is_statically_empty_range(&ef.expr) {
+                    return false;
+                }
+                let repeat_body =
+                    iter_chain_repeat_with_closure(&ef.expr, self.local_fns, self.ctx)
+                        .map(|rc| rc.body.as_ref());
+                self.all_reachable(Some(&ef.body), [repeat_body, None])
+                    || self.expr(&ef.expr)
+                    || self.block(&ef.body)
+            }
+            Expr::MethodCall(mc) => self.method_call(mc),
+            Expr::If(eif) => self.if_expr(eif),
+            Expr::Block(eb) => self.block(&eb.block),
+            Expr::Unsafe(eu) => self.block(&eu.block),
+            Expr::Match(em) => self.match_expr(em),
+            Expr::Closure(_) => false,
+            _ => walk_expr_children_prunable(expr, true, |ev, _| match ev {
+                AstEvent::Expr(child) if self.expr(child) => WalkAction::Break,
+                AstEvent::Block(b) if self.block(b) => WalkAction::Break,
+                AstEvent::Expr(_) | AstEvent::Block(_) | AstEvent::Stmt(Stmt::Item(_)) => {
+                    WalkAction::SkipChildren
+                }
+                _ => WalkAction::Continue,
+            }),
+        }
+    }
+
+    fn block(&mut self, block: &Block) -> bool {
+        let block_fns = collect_block_local_fns(block);
+        let frame = LocalFnScope::Frame {
+            parent: self.local_fns,
+            fns: &block_fns,
+        };
+        let mut inner = LoopSearch {
+            callees: self.callees,
+            local_fns: if block_fns.is_empty() {
+                self.local_fns
+            } else {
+                &frame
+            },
+            ctx: self.ctx,
+        };
+        let bool_cp = inner.ctx.const_bools.enter_scope();
+        let mut matched = false;
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Local(local) => {
+                    if let Some(init) = &local.init
+                        && (inner.expr(&init.expr)
+                            || init.diverge.as_ref().is_some_and(|(_, d)| inner.expr(d)))
                     {
                         matched = true;
                         break;
                     }
+                    bind_local_const_bool(
+                        &mut inner.ctx.const_bools,
+                        &local.pat,
+                        local.init.as_ref().map(|i| i.expr.as_ref()),
+                    );
                 }
-                bind_local_const_bool(
-                    &mut ctx.const_bools,
-                    &local.pat,
-                    local.init.as_ref().map(|i| i.expr.as_ref()),
-                );
+                Stmt::Expr(expr, _) => {
+                    if inner.expr(expr) {
+                        matched = true;
+                        break;
+                    }
+                    if expr_is_unconditional_terminator_in(expr, &mut inner.ctx.const_bools) {
+                        break;
+                    }
+                }
+                Stmt::Item(_) | Stmt::Macro(_) => {}
             }
-            Stmt::Expr(expr, _) => {
-                if expr_contains_all_calls_in_same_loop(expr, callees, local_fns, ctx) {
-                    matched = true;
-                    break;
-                }
-                if expr_is_unconditional_terminator_in(expr, &mut ctx.const_bools) {
-                    break;
-                }
-            }
-            Stmt::Item(_) | Stmt::Macro(_) => {}
         }
+        inner.ctx.const_bools.leave_scope(bool_cp);
+        matched
     }
-    ctx.const_bools.leave_scope(bool_cp);
-    matched
 }
 
 /// يتحقق من وجود حلقة نشطة وقابلة للوصول تحتوي معًا على جميع الاستدعاءات المطلوبة في `callees`.
@@ -531,5 +472,10 @@ pub(in crate::ast) fn block_contains_all_reachable_calls_in_same_loop(
         return true;
     }
     let mut ctx = ReachabilityCtx::new(file_source, block);
-    block_contains_all_calls_in_same_loop(block, callees, &LocalFnScope::Empty, &mut ctx)
+    LoopSearch {
+        callees,
+        local_fns: &LocalFnScope::Empty,
+        ctx: &mut ctx,
+    }
+    .block(block)
 }
