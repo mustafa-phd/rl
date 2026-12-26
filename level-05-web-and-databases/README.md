@@ -10,7 +10,7 @@
 - تصميم خدمات `gRPC` بـ `tonic` و `Protobuf` فوق `HTTP/2`، ودعم تأطير `gRPC-Web` و `CORS`، وتركيب طبقات وسيط `tower` (`Timeout`، `ConcurrencyLimit`، `LoadShed`).
 - بناء واجهات `GraphQL` محصَّنة بـ `async-graphql` تحلّ مشكلة `N+1` عبر `DataLoader` على نطاق الطلب وتفرض سقوف العمق والتعقيد والأسماء المستعارة و `Persisted Queries`.
 - إتقان أساسيات قواعد البيانات (`PRIMARY`/`FOREIGN KEY`، إثبات حقن SQL، `INNER`/`LEFT JOIN`، فهارس `B-Tree` و `EXPLAIN QUERY PLAN`، مستويات عزل `ACID` و `WAL` و `BEGIN IMMEDIATE`) وتطبيقها عبر `sqlx` و `libsql`/Turso و `Diesel` و `redb`.
-- بناء مصادقة وتفويض خاليين من الثغرات بـ `Typestate` المختوم والساعة الحقيقية، وإتقان `JWT` المثبَّت و `PASETO v4` و `OAuth 2.0 + PKCE (S256)` و `OIDC` ومفاتيح API والتدوير بلا توقف.
+- بناء مصادقة وتفويض يقلّصان فئات الثغرات الشائعة معماريًا بـ `Typestate` المختوم والساعة الحقيقية، وإتقان `JWT` المثبَّت و `PASETO v4` و `OAuth 2.0 + PKCE (S256)` و `OIDC` ومفاتيح API والتدوير بلا توقف.
 
 ---
 
@@ -120,3 +120,4 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-05-web-db \
 - **المستوى السابق:** [المستوى 4: التزامن النظمي، الذرّيات، Async مع Tokio، والإجماع الموزَّع](../level-04-concurrency-and-tokio/README.md)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
 - **المستوى التالي:** [المستوى 6: أمن الويب وثغرات التطبيقات و OWASP بلغة Rust](../level-06-web-and-application-security/README.md)
+- **مشروع الجسر بعد المستويين 5 و 6:** [مشروع `mini-cms` التطبيقي](../capstones/mini-cms/README.md) (دمج الويب وقواعد البيانات مع دفاعات المستوى 6)
