@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Unit tests for permanent Level 10 anti-regression guards (PR #1087 & PR #1090)."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parents[1]
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from verifier.markdown_checks.level10_parity_guardrails import (  # noqa: E402
+    verify_level10_parity_guardrails,
+)
+
+
+class TestLevel10ParityGuardrails(unittest.TestCase):
+    def _run_l10(
+        self,
+        lesson_name: str,
+        content: str,
+        extra_files: dict[str, str] | None = None,
+    ) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            md = root / "level-10-os-nostd-and-ebpf" / lesson_name
+            md.parent.mkdir(parents=True, exist_ok=True)
+            md.write_text(content, encoding="utf-8")
+            for rel, body in (extra_files or {}).items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+            errors: list[str] = []
+            verify_level10_parity_guardrails(md, content, root, errors)
+            return errors
+
+    # 1. XDP Operational Safety (04-ebpf-kernel-observability-aya.md)
+    def test_xdp_safety_rejects_fail_closed_non_ipv4_and_icmp_and_missing_veth_workflow(self) -> None:
+        bad = (
+            "# 10.4\n\n"
+            "ICMP_MIN_HLEN = 8 و seen_fragment و is_more_fragments\n\n"
+            "## 5. XDP\n\n"
+            "```rust\n"
+            "fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, ()> {\n"
+            "    if et != 0x0800 { return Ok(xdp_action::XDP_DROP); }\n"
+            "    let min_l4 = match proto { 6 => 20, 17 => 8, _ => return Err(()) };\n"
+            "    Ok(xdp_action::XDP_PASS)\n"
+            "}\n"
+            "```\n\n"
+            "```rust\n"
+            "fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()> {\n"
+            "    if et != 0x0800 { return Err(()); }\n"
+            "    if mf && (rem == 0 || !rem.is_multiple_of(8)) { return Err(()); }\n"
+            "    Ok(Some((6, 34, rem, mf)))\n"
+            "}\n"
+            "fn parse_l4_port(proto: u8) -> Result<Option<u16>, ()> {\n"
+            "    match proto { 6 => Ok(Some(80)), 17 => Ok(Some(53)), _ => Err(()) }\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("04-ebpf-kernel-observability-aya.md", bad)
+        self.assertTrue(any("try_xdp_firewall" in e and "non-IPv4" in e for e in errs), errs)
+        self.assertTrue(any("try_xdp_firewall" in e and "non-TCP/UDP" in e for e in errs), errs)
+        self.assertTrue(any("parse_l2_l3" in e and "non-IPv4" in e for e in errs), errs)
+        self.assertTrue(any("parse_l4_port" in e and "non-TCP/UDP" in e for e in errs), errs)
+        self.assertTrue(any("veth" in e and "ip netns" in e for e in errs), errs)
+        self.assertTrue(any("bpf-linker" in e for e in errs), errs)
+
+    def test_xdp_safety_accepts_fail_open_handlers_and_isolated_veth_workflow(self) -> None:
+        good = (
+            "# 10.4\n\n"
+            "ICMP_MIN_HLEN = 8 و seen_fragment و is_more_fragments\n\n"
+            "## 5. XDP\n\n"
+            "```rust\n"
+            "fn try_xdp_firewall(ctx: &XdpContext) -> Result<u32, ()> {\n"
+            "    if et != 0x0800 {\n"
+            "        return Ok(xdp_action::XDP_PASS);\n"
+            "    }\n"
+            "    let min_l4 = match proto { 6 => 20, 17 => 8, _ => return Ok(xdp_action::XDP_PASS) };\n"
+            "    Ok(xdp_action::XDP_PASS)\n"
+            "}\n"
+            "```\n\n"
+            "```bash\n"
+            "cargo install bpf-linker cargo-generate\n"
+            "cargo generate https://github.com/aya-rs/aya-template --name xdp-fw\n"
+            "sudo ip netns add xdp-lab\n"
+            "sudo ip link add veth-host type veth peer name veth-ns\n"
+            "```\n\n"
+            "```rust\n"
+            "fn parse_l2_l3(ctx: &XdpContext) -> Result<Option<(u8, usize, usize, bool)>, ()> {\n"
+            "    if et != 0x0800 { return Ok(None); }\n"
+            "    if mf && (rem == 0 || !rem.is_multiple_of(8)) { return Err(()); }\n"
+            "    Ok(Some((6, 34, rem, mf)))\n"
+            "}\n"
+            "fn parse_l4_port(proto: u8) -> Result<Option<u16>, ()> {\n"
+            "    match proto { 6 => Ok(Some(80)), 17 => Ok(Some(53)), _ => Ok(None) }\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("04-ebpf-kernel-observability-aya.md", good)
+        self.assertEqual(errs, [])
+
+    # 2. DelayNs Overflow Guard (02b + examples/exercises hal.rs + hal_tests.rs)
+    def _minimal_valid_sec3_02b(self) -> str:
+        return (
+            "# 10.2b\n\n"
+            "## 3. مشغّل `PressureGauge`\n\n"
+            "### ب) محاكاة\n\n"
+            "```rust\n"
+            "trait OutputPin { type Error; fn set_high(&mut self) -> Result<(), Self::Error>; }\n"
+            "trait SpiDevice { type Error; fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), Self::Error>; }\n"
+            "enum GaugeError<S, P> { Spi(S), Pin(P) }\n"
+            "struct PressureGauge<S, P> { spi: S, valve: P }\n"
+            "impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {\n"
+            "    fn sample_and_flag(&mut self, _m: u8) -> Result<u8, GaugeError<S::Error, P::Error>> { Ok(0) }\n"
+            "}\n"
+            "struct MockSpi; struct MockValve;\n"
+            "impl SpiDevice for MockSpi { type Error = (); fn transfer(&mut self, _r: &mut [u8], _w: &[u8]) -> Result<(), ()> { Ok(()) } }\n"
+            "impl OutputPin for MockValve { type Error = (); fn set_high(&mut self) -> Result<(), ()> { Ok(()) } }\n"
+            "```\n\n"
+            "### ج) حقن الأعطال\n\n"
+            "```rust\n"
+            "impl SpiDevice for MockSpi { type Error = (); fn transfer(&mut self, _r: &mut [u8], _w: &[u8]) -> Result<(), ()> { Ok(()) } }\n"
+            "impl OutputPin for MockValve { type Error = (); fn set_high(&mut self) -> Result<(), ()> { Ok(()) } }\n"
+            "let _ = (GaugeError::Spi(()), GaugeError::Pin(()));\n"
+            "```\n\n"
+        )
+
+    def test_delay_ns_guard_rejects_saturating_mul_and_missing_10_000_ms_tests(self) -> None:
+        bad_md = (
+            self._minimal_valid_sec3_02b()
+            + "## 7. سمة `DelayNs`\n\n"
+            "```rust\n"
+            "trait DelayNs {\n"
+            "    fn delay_ns(&mut self, ns: u32);\n"
+            "    fn delay_us(&mut self, us: u32) { self.delay_ns(us.saturating_mul(1_000)); }\n"
+            "    fn delay_ms(&mut self, ms: u32) { self.delay_us(ms.saturating_mul(1_000)); }\n"
+            "}\n"
+            "```\n"
+        )
+        bad_hal_rs = (
+            "pub trait DelayNs {\n"
+            "    fn delay_ns(&mut self, ns: u32);\n"
+            "    fn delay_us(&mut self, us: u32) { self.delay_ns(us.saturating_mul(1_000)); }\n"
+            "    fn delay_ms(&mut self, ms: u32) { self.delay_ns(ms.saturating_mul(1_000_000)); }\n"
+            "}\n"
+        )
+        errs = self._run_l10(
+            "02b-embedded-hal-drivers.md",
+            bad_md,
+            extra_files={
+                "examples/level-10-nostd/src/hal.rs": bad_hal_rs,
+                "exercises/ex-10-nostd-mmio/src/hal.rs": bad_hal_rs,
+                "examples/level-10-nostd/tests/hal_tests.rs": "fn t() { d.delay_ms(5); }\n",
+            },
+        )
+        self.assertTrue(any("02b-embedded-hal-drivers.md" in e and "saturating_mul" in e for e in errs), errs)
+        self.assertTrue(any("02b-embedded-hal-drivers.md" in e and "delay_ms(10_000)" in e for e in errs), errs)
+        self.assertTrue(any("examples/level-10-nostd/src/hal.rs" in e and "saturating_mul" in e for e in errs), errs)
+        self.assertTrue(any("exercises/ex-10-nostd-mmio/src/hal.rs" in e and "saturating_mul" in e for e in errs), errs)
+        self.assertTrue(any("examples/level-10-nostd/tests/hal_tests.rs" in e and "delay_ms(10_000)" in e for e in errs), errs)
+
+    def test_delay_ns_guard_accepts_chunked_loops_and_10_000_ms_tests(self) -> None:
+        good_trait = (
+            "pub trait DelayNs {\n"
+            "    fn delay_ns(&mut self, ns: u32);\n"
+            "    fn delay_us(&mut self, mut us: u32) {\n"
+            "        while us > 1_000_000 { self.delay_ns(1_000_000_000); us -= 1_000_000; }\n"
+            "        self.delay_ns(us * 1_000);\n"
+            "    }\n"
+            "    fn delay_ms(&mut self, mut ms: u32) {\n"
+            "        while ms > 1_000 { self.delay_ns(1_000_000_000); ms -= 1_000; }\n"
+            "        self.delay_ns(ms * 1_000_000);\n"
+            "    }\n"
+            "}\n"
+        )
+        good_md = (
+            self._minimal_valid_sec3_02b()
+            + "## 7. سمة `DelayNs`\n\n"
+            f"```rust\n{good_trait}long_timer.delay_ms(10_000);\n```\n"
+        )
+        errs = self._run_l10(
+            "02b-embedded-hal-drivers.md",
+            good_md,
+            extra_files={
+                "examples/level-10-nostd/src/hal.rs": f"// avoids saturating_mul\n{good_trait}",
+                "exercises/ex-10-nostd-mmio/src/hal.rs": f"/// no saturating_mul\n{good_trait}",
+                "examples/level-10-nostd/tests/hal_tests.rs": "fn t() { delay.delay_ms(10_000); }\n",
+            },
+        )
+        self.assertEqual(errs, [])
+
+    # 3. Real-Driver Invocation in Mock Driver Tests (02b-embedded-hal-drivers.md)
+    def test_mock_driver_guard_rejects_parallel_helpers_and_direct_mock_calls(self) -> None:
+        bad = (
+            self._minimal_valid_sec3_02b()
+            + "## 5. سمة `SpiDevice`\n\n"
+            "### ب) اختبار المشغّل بمحاكيات\n\n"
+            "```rust\n"
+            "fn run_tx(ops: &mut [Operation<'_>]) {\n"
+            "    for op in ops { match op { Operation::Write(_) => {} Operation::DelayNs(_) => {} Operation::Read(_) => {} } }\n"
+            "}\n"
+            "```\n\n"
+            "## 6. ناقل `I2c`\n\n"
+            "### ب) اختبار المشغّل بمحاكيات\n\n"
+            "```rust\n"
+            "fn fake_i2c_test() {}\n"
+            "```\n\n"
+            "## ملحق: التحصين\n\n"
+            "### 4. الاختبار الحتمي في CI عبر `embedded-hal-mock`\n\n"
+            "```rust\n"
+            "use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as SpiTx};\n"
+            "#[test]\n"
+            "fn direct_mock_only() {\n"
+            "    let mut spi = SpiMock::new(&[]);\n"
+            "    spi.done();\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("02b-embedded-hal-drivers.md", bad)
+        self.assertTrue(any("impl SpiDeviceTx for" in e for e in errs), errs)
+        self.assertTrue(any("read_sensor_reg" in e for e in errs), errs)
+        self.assertTrue(any("fn run_tx(" in e for e in errs), errs)
+        self.assertTrue(any("impl I2c for" in e for e in errs), errs)
+        self.assertTrue(any("read_temp_raw" in e for e in errs), errs)
+        self.assertTrue(any("read_chip_id" in e for e in errs), errs)
+
+    def test_mock_driver_guard_accepts_real_driver_invocations(self) -> None:
+        good = (
+            self._minimal_valid_sec3_02b()
+            + "## 5. سمة `SpiDevice`\n\n"
+            "### ب) اختبار المشغّل `read_sensor_reg` بمحاكٍ حقيقي\n\n"
+            "```rust\n"
+            "fn read_sensor_reg<S: SpiDeviceTx>(spi: &mut S, reg: u8) -> Result<[u8; 2], S::Error> { Ok([0, reg]) }\n"
+            "impl SpiDeviceTx for MockSpiTx { type Error = (); fn transaction(&mut self, _: &mut [Operation<'_>]) -> Result<(), ()> { Ok(()) } }\n"
+            "let _ = read_sensor_reg(&mut spi, 0x0F);\n"
+            "```\n\n"
+            "## 6. ناقل `I2c`\n\n"
+            "### ب) اختبار المشغّل `read_temp_raw` بمحاكٍ حقيقي\n\n"
+            "```rust\n"
+            "fn read_temp_raw<B: I2c>(bus: &mut B) -> Result<u16, B::Error> { Ok(400) }\n"
+            "impl I2c for MockI2c { type Error = (); fn write_read(&mut self, _: u8, _: &[u8], _: &mut [u8]) -> Result<(), ()> { Ok(()) } }\n"
+            "let _ = read_temp_raw(&mut bus);\n"
+            "```\n\n"
+            "## ملحق: التحصين\n\n"
+            "### 4. الاختبار الحتمي في CI عبر `embedded-hal-mock`\n\n"
+            "```rust\n"
+            "use embedded_hal_mock::eh1::spi::{Mock as SpiMock, Transaction as SpiTx};\n"
+            "fn read_chip_id<S: SpiDevice>(spi: &mut S) -> Result<u8, S::Error> { Ok(82) }\n"
+            "#[test]\n"
+            "fn reads_sensor_over_mock_spi() {\n"
+            "    let mut spi = SpiMock::new(&[]);\n"
+            "    assert_eq!(read_chip_id(&mut spi).unwrap(), 82);\n"
+            "    spi.done();\n"
+            "}\n"
+            "```\n"
+        )
+        errs = self._run_l10("02b-embedded-hal-drivers.md", good)
+        self.assertEqual(errs, [])
+
+    # 4. Hands-On QEMU Execution Workflow (01-no-std-and-alloc.md)
+    def test_qemu_workflow_guard_rejects_missing_instructions_and_accepts_reproducible_steps(self) -> None:
+        base_01 = (
+            "# 10.1\n\n"
+            "```rust\n"
+            "struct FixedVec<const N: usize> { items: [u16; N] }\n"
+            "impl<const N: usize> FixedVec<N> { fn push(&mut self, _v: u16) -> Result<(), u16> { Ok(()) } }\n"
+            "```\n\n"
+            "تفرض `level-10-nostd` سمة `#[forbid(unsafe_code)]` على fixed_buf و frame و hal و sandbox و xdp وتستثني mmio.\n\n"
+            "## 4. هيكل الملف التنفيذي المجرد\n\n"
+        )
+        errs_bad = self._run_l10("01-no-std-and-alloc.md", base_01)
+        self.assertTrue(any("qemu-system-arm" in e for e in errs_bad), errs_bad)
+        self.assertTrue(any("thumbv7m-none-eabi" in e for e in errs_bad), errs_bad)
+        self.assertTrue(any("lm3s6965evb" in e for e in errs_bad), errs_bad)
+        self.assertTrue(any("cargo run" in e for e in errs_bad), errs_bad)
+
+        good_01 = (
+            base_01
+            + "```bash\n"
+            "rustup target add thumbv7m-none-eabi\n"
+            "qemu-system-arm -machine lm3s6965evb -kernel app\n"
+            "cargo run --release\n"
+            "```\n"
+        )
+        errs_good = self._run_l10("01-no-std-and-alloc.md", good_01)
+        self.assertEqual(errs_good, [])
+
+    def test_real_repo_level10_files_pass_all_parity_guardrails(self) -> None:
+        l10_dir = REPO_ROOT / "level-10-os-nostd-and-ebpf"
+        for md_file in sorted(l10_dir.glob("*.md")):
+            errors: list[str] = []
+            verify_level10_parity_guardrails(
+                md_file, md_file.read_text(encoding="utf-8"), REPO_ROOT, errors
+            )
+            self.assertEqual(errors, [], f"Unexpected errors in {md_file.name}: {errors}")
+
+
+if __name__ == "__main__":
+    unittest.main()

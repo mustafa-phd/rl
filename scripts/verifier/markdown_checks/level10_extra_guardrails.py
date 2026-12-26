@@ -8,6 +8,7 @@ from typing import List
 
 from verifier.core import extract_fenced_blocks, strip_fenced_blocks_for_links, strip_line_comments
 from verifier.parsers import is_rust_fence_info
+from verifier.snapshot import snapshot_read_text
 
 _ORDERING_SHADOW_ALIAS_RE = re.compile(
     r"\buse\s+[^;]*\bOrdering\s+as\s+Ord\b"
@@ -18,6 +19,19 @@ _STALE_SINGLE_UNSAFE_RE = re.compile(r"بحدّ\s*`?unsafe`?\s*واحد")
 _EXACT_FIVE_UNSAFE_RE = re.compile(r"\b5\s+كتل\s+`?unsafe`?")
 _IMPL_SPIDEVICE_MOCKSPI_RE = re.compile(r"\bimpl\s+SpiDevice\s+for\s+MockSpi\b")
 _IMPL_OUTPUTPIN_MOCKVALVE_RE = re.compile(r"\bimpl\s+OutputPin\s+for\s+MockValve\b")
+_H2_HEADING_RE = re.compile(r"^##\s+", re.M)
+_DELAY_METHOD_DEF_RE = re.compile(r"\bfn\s+(delay_us|delay_ms)\s*\(")
+_NEXT_RUST_ITEM_RE = re.compile(r"\n\s*(?:pub\s+)?(?:fn|trait|struct|enum|impl)\s+")
+_DELAY_MS_10K_CALL_RE = re.compile(r"\.delay_ms\s*\(\s*10_000\s*\)")
+_NON_IPV4_FAIL_CLOSED_RE = re.compile(r"!=\s*0x0800\s*\{[^}]*(?:Err\s*\(|XDP_DROP)", re.S)
+_NON_IPV4_XDP_PASS_RE = re.compile(r"!=\s*0x0800\s*\{[^}]*XDP_PASS", re.S)
+_NON_IPV4_OK_NONE_OR_PASS_RE = re.compile(
+    r"!=\s*0x0800\s*\{[^}]*(?:Ok\s*\(\s*None\s*\)|XDP_PASS)", re.S
+)
+_WILDCARD_PROTO_FAIL_CLOSED_RE = re.compile(r"_\s*=>[^,}\n]*(?:Err\s*\(|XDP_DROP)")
+_WILDCARD_PROTO_XDP_PASS_RE = re.compile(r"_\s*=>[^,}\n]*XDP_PASS")
+_WILDCARD_PROTO_OK_NONE_OR_PASS_RE = re.compile(r"_\s*=>[^,}\n]*(?:Ok\s*\(\s*None\s*\)|XDP_PASS)")
+_SHELL_FENCE_LANGS = frozenset({"bash", "sh", "shell", "zsh"})
 
 
 def verify_level10_common_code_hygiene(
@@ -148,3 +162,310 @@ def verify_level10_02b_real_hal_mocks(
                     "Section 3.ج fault-injection block must implement `SpiDevice for MockSpi` "
                     "and `OutputPin for MockValve`"
                 )
+
+
+def verify_level10_01_qemu_workflow(
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Ensure Lesson 10.1 retains reproducible bare-metal QEMU build & run instructions."""
+    if not _H2_HEADING_RE.search(text) and "QEMU" not in text and "qemu-system-arm" not in text:
+        return
+    if "qemu-system-arm" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-01-qemu-workflow lint: Lesson 10.1 must include "
+            "reproducible `qemu-system-arm` execution instructions"
+        )
+    if "thumbv7m-none-eabi" not in text and "thumbv7em-none-eabihf" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-01-qemu-workflow lint: Lesson 10.1 QEMU workflow must "
+            "specify Cortex-M target `thumbv7m-none-eabi` or `thumbv7em-none-eabihf`"
+        )
+    if "lm3s6965evb" not in text and "mps2-an385" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-01-qemu-workflow lint: Lesson 10.1 QEMU workflow must "
+            "specify machine `lm3s6965evb` or `mps2-an385`"
+        )
+    if "cargo run" not in text:
+        errors.append(
+            f"{rel_posix}:1: level10-01-qemu-workflow lint: Lesson 10.1 QEMU workflow must "
+            "include a reproducible `cargo run` command"
+        )
+
+
+def _check_delay_ns_chunked_impl(
+    code: str,
+    source_label: str,
+    line_no: int,
+    errors: List[str],
+) -> None:
+    """Verify `DelayNs::delay_us` and `delay_ms` use chunked `while` loops without `saturating_mul`."""
+    trait_idx = code.find("trait DelayNs")
+    if trait_idx == -1:
+        errors.append(
+            f"{source_label}:{line_no}: level10-delay-ns-overflow lint: "
+            "missing `trait DelayNs` definition"
+        )
+        return
+    tail = code[trait_idx:]
+    matches = list(_DELAY_METHOD_DEF_RE.finditer(tail))
+    found_methods = {m.group(1) for m in matches}
+    for req_method in ("delay_us", "delay_ms"):
+        if req_method not in found_methods:
+            errors.append(
+                f"{source_label}:{line_no}: level10-delay-ns-overflow lint: "
+                f"`trait DelayNs` is missing `{req_method}` implementation"
+            )
+    for idx, m in enumerate(matches):
+        method_name = m.group(1)
+        start = m.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(tail)
+        next_item = _NEXT_RUST_ITEM_RE.search(tail, m.end(), end)
+        if next_item is not None:
+            end = next_item.start()
+        body = tail[start:end]
+        if "saturating_mul" in body:
+            errors.append(
+                f"{source_label}:{line_no}: level10-delay-ns-overflow lint: "
+                f"`DelayNs::{method_name}` uses `saturating_mul` truncation on `u32` "
+                "(silently caps `10_000` ms at ~4.29s); use a chunked `while` loop"
+            )
+        if not re.search(r"\bwhile\b", body) or "self.delay_ns(" not in body:
+            errors.append(
+                f"{source_label}:{line_no}: level10-delay-ns-overflow lint: "
+                f"`DelayNs::{method_name}` must use a chunked `while` loop calling `self.delay_ns(...)`"
+            )
+
+
+def verify_level10_02b_delay_ns_guards(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce chunked `DelayNs` (no `saturating_mul`) and `delay_ms(10_000)` tests across Lesson 10.2b and HAL crates."""
+    has_sec7 = bool(re.search(r"^##\s+7\.\s+", text, re.M))
+    found_delay_block = False
+    found_10k_in_lesson = False
+    for block in extract_fenced_blocks(file_path, text):
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+        if _DELAY_MS_10K_CALL_RE.search(code):
+            found_10k_in_lesson = True
+        if "trait DelayNs" in code:
+            found_delay_block = True
+            _check_delay_ns_chunked_impl(code, rel_posix, block.line_no, errors)
+
+    if has_sec7 and not found_delay_block:
+        errors.append(
+            f"{rel_posix}:1: level10-delay-ns-overflow lint: Section 7 of Lesson 10.2b "
+            "must include a `trait DelayNs` implementation with chunked `while` loops"
+        )
+    if (has_sec7 or found_delay_block) and not found_10k_in_lesson:
+        errors.append(
+            f"{rel_posix}:1: level10-delay-ns-overflow lint: Lesson 10.2b must test "
+            "`delay_ms(10_000)` to prove delays above `u32::MAX` ns are not truncated"
+        )
+
+    for crate_rel in (
+        "examples/level-10-nostd/src/hal.rs",
+        "exercises/ex-10-nostd-mmio/src/hal.rs",
+    ):
+        rs_path = repo_root / crate_rel
+        if rs_path.is_file():
+            rs_code = strip_line_comments(snapshot_read_text(rs_path))
+            _check_delay_ns_chunked_impl(rs_code, crate_rel, 1, errors)
+
+    hal_tests_rel = "examples/level-10-nostd/tests/hal_tests.rs"
+    hal_tests_path = repo_root / hal_tests_rel
+    if hal_tests_path.is_file():
+        tests_code = strip_line_comments(snapshot_read_text(hal_tests_path))
+        if not _DELAY_MS_10K_CALL_RE.search(tests_code):
+            errors.append(
+                f"{hal_tests_rel}:1: level10-delay-ns-overflow lint: "
+                "`examples/level-10-nostd/tests/hal_tests.rs` must test `delay_ms(10_000)`"
+            )
+
+
+def _has_function_call(code: str, fn_name: str) -> bool:
+    """Return True if `fn_name(` is invoked outside its own `fn fn_name` definition."""
+    non_def_lines = [
+        line
+        for line in code.splitlines()
+        if not re.match(rf"^\s*(?:pub\s+)?fn\s+{re.escape(fn_name)}\b", line)
+    ]
+    return bool(re.search(rf"\b{re.escape(fn_name)}\s*\(", "\n".join(non_def_lines)))
+
+
+def _find_h3_span(
+    prose_lines: List[tuple[int, str]],
+    h2_pattern: str,
+    h3_prefix: str,
+    total_lines: int,
+) -> tuple[int, int] | None:
+    """Return `(start_line, end_line)` for an `###` subsection inside a matching `##` section."""
+    sec_start = next((ln for ln, raw in prose_lines if re.match(h2_pattern, raw.strip())), None)
+    if sec_start is None:
+        return None
+    sec_end = next(
+        (ln for ln, raw in prose_lines if ln > sec_start and raw.strip().startswith("## ")),
+        total_lines + 1,
+    )
+    sub_start = next(
+        (ln for ln, raw in prose_lines if sec_start < ln < sec_end and raw.strip().startswith(h3_prefix)),
+        None,
+    )
+    if sub_start is None:
+        return None
+    sub_end = next(
+        (ln for ln, raw in prose_lines if sub_start < ln < sec_end and raw.strip().startswith("### ")),
+        sec_end,
+    )
+    return (sub_start, sub_end)
+
+
+def verify_level10_02b_mock_driver_invocations(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Verify SPI/I2C mock sections and `embedded-hal-mock` appendix invoke real drivers against trait mocks."""
+    prose_lines = list(strip_fenced_blocks_for_links(text))
+    total_lines = len(text.splitlines())
+    rust_blocks = [
+        b for b in extract_fenced_blocks(file_path, text) if is_rust_fence_info(b.info)
+    ]
+
+    sec5b = _find_h3_span(prose_lines, r"^##\s+5\.\s+", "### ب)", total_lines)
+    if sec5b is not None:
+        blocks_5b = [b for b in rust_blocks if sec5b[0] < b.line_no < sec5b[1]]
+        if not blocks_5b:
+            errors.append(
+                f"{rel_posix}:{sec5b[0]}: level10-hal-real-driver-mock lint: "
+                "Section 5.ب has no Rust mock block invoking `read_sensor_reg`"
+            )
+        for block in blocks_5b:
+            code = strip_line_comments(block.body)
+            if not re.search(r"\bimpl\s+SpiDeviceTx\s+for\s+", code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                    "Section 5.ب SPI mock must implement `impl SpiDeviceTx for <Mock>`"
+                )
+            if not _has_function_call(code, "read_sensor_reg"):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                    "Section 5.ب SPI mock must invoke the real `read_sensor_reg(...)` driver"
+                )
+            if "fn run_tx(" in code:
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                    "Section 5.ب must invoke `read_sensor_reg` instead of a duplicated parallel `fn run_tx(`"
+                )
+
+    sec6b = _find_h3_span(prose_lines, r"^##\s+6\.\s+", "### ب)", total_lines)
+    if sec6b is not None:
+        blocks_6b = [b for b in rust_blocks if sec6b[0] < b.line_no < sec6b[1]]
+        if not blocks_6b:
+            errors.append(
+                f"{rel_posix}:{sec6b[0]}: level10-hal-real-driver-mock lint: "
+                "Section 6.ب has no Rust mock block invoking `read_temp_raw`"
+            )
+        for block in blocks_6b:
+            code = strip_line_comments(block.body)
+            if not re.search(r"\bimpl\s+I2c\s+for\s+", code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                    "Section 6.ب I2C mock must implement `impl I2c for <Mock>`"
+                )
+            if not _has_function_call(code, "read_temp_raw"):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                    "Section 6.ب I2C mock must invoke the real `read_temp_raw(...)` driver"
+                )
+
+    for block in rust_blocks:
+        code = strip_line_comments(block.body)
+        if "embedded_hal_mock" not in code:
+            continue
+        if "#[test]" not in code or ".done()" not in code:
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                "`embedded-hal-mock` test must include `#[test]` and call `.done()`"
+            )
+            continue
+        test_body = code.split("#[test]", 1)[1]
+        if not re.search(r"\bfn\s+read_chip_id\b", code) or not _has_function_call(test_body, "read_chip_id"):
+            errors.append(
+                f"{rel_posix}:{block.line_no}: level10-hal-real-driver-mock lint: "
+                "`embedded-hal-mock` `#[test]` must define and invoke the real `read_chip_id(...)` driver"
+            )
+
+
+def verify_level10_04_xdp_operational_safety(
+    file_path: pathlib.Path,
+    text: str,
+    rel_posix: str,
+    errors: List[str],
+) -> None:
+    """Enforce Lesson 10.4 XDP fail-open safety (`ARP`/`IPv6`/`ICMP`) and isolated `veth`/`bpf-linker` workflow."""
+    has_h2 = bool(_H2_HEADING_RE.search(text))
+    found_try_xdp = False
+    shell_bodies: List[str] = []
+
+    for block in extract_fenced_blocks(file_path, text):
+        lang = block.info_tokens[0].lower() if block.info_tokens else ""
+        if lang in _SHELL_FENCE_LANGS:
+            shell_bodies.append(block.body)
+            continue
+        if not is_rust_fence_info(block.info):
+            continue
+        code = strip_line_comments(block.body)
+
+        if "fn try_xdp_firewall(" in code:
+            found_try_xdp = True
+            if _NON_IPV4_FAIL_CLOSED_RE.search(code) or not _NON_IPV4_XDP_PASS_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
+                    "`try_xdp_firewall` must fail-open (`XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`), never `XDP_DROP`/`Err`"
+                )
+            if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(code) or not _WILDCARD_PROTO_XDP_PASS_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
+                    "`try_xdp_firewall` must fail-open (`XDP_PASS`) for non-TCP/UDP protocols (`ICMP`), never `XDP_DROP`/`Err`"
+                )
+
+        if "fn parse_l2_l3(" in code and ("0x0800" in code or has_h2):
+            if _NON_IPV4_FAIL_CLOSED_RE.search(code) or not _NON_IPV4_OK_NONE_OR_PASS_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
+                    "`parse_l2_l3` must fail-open (`Ok(None)` / `XDP_PASS`) for non-IPv4 EtherTypes (`ARP`/`IPv6`)"
+                )
+
+        if "fn parse_l4_port(" in code:
+            if _WILDCARD_PROTO_FAIL_CLOSED_RE.search(code) or not _WILDCARD_PROTO_OK_NONE_OR_PASS_RE.search(code):
+                errors.append(
+                    f"{rel_posix}:{block.line_no}: level10-xdp-safety lint: "
+                    "`parse_l4_port` must fail-open (`Ok(None)` / `XDP_PASS`) for non-TCP/UDP protocols (`ICMP`)"
+                )
+
+    if has_h2:
+        if not found_try_xdp:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include "
+                "a fail-open `try_xdp_firewall` XDP handler"
+            )
+        shell_text = "\n".join(shell_bodies)
+        if "ip netns" not in shell_text or "veth" not in shell_text:
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include "
+                "safe isolated `veth` + `ip netns` testing commands in a shell block"
+            )
+        if "bpf-linker" not in shell_text or ("aya-template" not in shell_text and "bpfel-unknown-none" not in shell_text):
+            errors.append(
+                f"{rel_posix}:1: level10-xdp-safety lint: Lesson 10.4 must include "
+                "`aya` / `bpf-linker` build commands in a shell block"
+            )
