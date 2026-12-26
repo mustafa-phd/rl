@@ -58,6 +58,7 @@ ed25519-dalek = "2"
 getrandom = "0.4"
 graphql-guard-primitives = { path = "graphql-guard-primitives" }
 hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
+hkdf = "0.13"
 hmac = { version = "0.13", features = ["zeroize"] }
 http-body-util = "0.1"
 level-03-core-lib = { path = "level-03-core-lib" }

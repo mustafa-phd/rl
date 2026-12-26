@@ -4,6 +4,48 @@
 
 تُدرَج المراجع الأولية الرسمية (*The Rust Reference*، *The Rustonomicon*، *Rust Atomics and Locks*، *TLPI*، ومواصفات `RFC`/`NIST`) في ذيل كل درس كمراسي توثيق وتحقق معيارية.
 
+## ابدأ من هنا (`Start Here`)
+
+إذا كانت هذه زيارتك الأولى للمستودع، استخدم خريطة التنقّل التالية لتحديد نقطة البداية خلال دقيقة واحدة:
+
+| هدفك الحالي | من أين تبدأ مباشرة؟ | كيف تدمج الدروس بالمختبرات؟ |
+| --- | --- | --- |
+| **مبتدئ في Rust أو تبني من الصفر** | [المستوى 1: الأساسيات (`1.1 ← 1.8`)](level-01-foundations/README.md) | اقرأ الدرس ← حلّ مختبر البداية في [`exercises/`](exercises/README.md) ← قارن مع [`examples/`](examples/README.md) |
+| **تطوير خلفي وأمن ويب (`Web & AppSec`)** | [المستوى 5](level-05-web-and-databases/README.md) ← [المستوى 6](level-06-web-and-application-security/README.md) ← [مشروع `mini-cms`](capstones/mini-cms/README.md) | أتمم `ex-05-web-db` و`ex-06-web-security` ثم طبّق مخطط جسر `mini-cms` |
+| **دخول مباشر لمستوى متقدّم** | افتح دليل المستوى المطلوب من [خريطة المستويات](#خريطة-المستويات-12-مستوى--80-درسًا) | كل `level-XX/README.md` يوضح شروط الدخول وأوامر المختبر ومشروع المرحلة |
+| **مرجع سريع للمصطلحات** | [المسرد الهندسي الثنائي اللغة (`GLOSSARY.md`)](GLOSSARY.md) | تعريفات عربية موجزة + المصطلح الإنجليزي والمستوى الذي يقدّمه |
+| **تطوير الحكم الهندسي (`Principal`)** | [مختبر الحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md) | تمارين عملية في `ADR` والمفاضلات ومراجعة الشيفرة و`Postmortem` |
+
+- **ترابط المستويات الأربع الكبرى:** التأسيس ونمذجة النطاق والأدوات (**1–3**) ← التزامن والويب وأمن التطبيقات (**4–6** + جسر [`mini-cms`](capstones/mini-cms/README.md)) ← البرمجة منخفضة المستوى والأداء (**7–8**) ← التشفير والأنظمة والتحصين والتحقق الصوري (**9–12**).
+
+## التأطير الصادق: ماذا يقدّم هذا المرجع، وما الذي لا يغني عنه؟
+
+- **ما يقدّمه بصدق:** خريطة نظرية هندسية صارمة + مختبر عملي للأنظمة والأمن بلغة Rust 2024 (`rustc 1.100.1+`) يبني أساسًا تقنيًا متينًا في الذاكرة، التزامن، الويب، أمن التطبيقات، `unsafe`/FFI، الأداء، التشفير، والتحقق الصوري.
+- **ما لا يضمنه وحده:** إتمام هذا المستودع **لا «يضمن» وحده** لقب `Principal Engineer` أو القبول في جهات أمنية/استخباراتية، كما أن إنهاء المستويين 5 و 6 **لا يعني أنك ستعيد بناء منظومة إدارة محتوى ضخمة عمرها عقود بسهولة** من الصفر.
+- **الفجوة التي تحتاج خبرة حقيقية:** كفاءة مستوى `Principal` تتطلب أيضًا سنوات من التعامل مع حوادث الإنتاج الحقيقية، واتخاذ قرارات معمارية تحت قيود غامضة، وقيادة تقنية عبر الفرق — ولذلك أضفنا [مختبر الحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md) و[مشروع الجسر `mini-cms`](capstones/mini-cms/README.md) بحدود نطاق واقعية.
+
+## التقدير الزمني الواقعي للمسار (12 مستوى)
+
+التقديرات التالية تفترض وتيرة دراسة واقعية قدرها **10–12 ساعة أسبوعيًا** تشمل قراءة الدروس، وحل مختبرات البداية الفاشلة عمدًا (`exercises/`)، وتنفيذ مشروع المرحلة ومراجعته:
+
+| المستوى | الدروس | الساعات التقديرية | الأسابيع (10–12 س/أسبوع) |
+| --- | --- | --- | --- |
+| **1. الأساسيات ونموذج الذاكرة** | 8 | 28–36 ساعة | 3 أسابيع |
+| **2. نمذجة النطاق والتجريد** | 8 | 30–38 ساعة | 3 أسابيع |
+| **3. الأدوات والأخطاء والاختبارات والماكروز** | 8 | 28–36 ساعة | 3 أسابيع |
+| **4. التزامن، الذرّيات، Tokio، والإجماع** | 7 | 36–46 ساعة | 3.5–4 أسابيع |
+| **5. واجهات الويب، gRPC، GraphQL، وقواعد البيانات** | 6 | 30–40 ساعة | 3–3.5 أسابيع |
+| **6. أمن الويب والتطبيقات ومصفوفة OWASP** | 11 | 44–56 ساعة | 4–5 أسابيع |
+| **7. `unsafe`، FFI، Miri، والمعقّمات** | 6 | 28–36 ساعة | 3 أسابيع |
+| **8. الأداء، التحليل (`Profiling`)، وSIMD** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
+| **9. الشبكات الثنائية، التشفير، وPQC** | 6 | 26–34 ساعة | 2.5–3 أسابيع |
+| **10. أنظمة التشغيل، `no_std`، وeBPF** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
+| **11. الهندسة العكسية، التحصين، وداخليات Linux** | 5 | 24–32 ساعة | 2.5–3 أسابيع |
+| **12. التحقق الصوري ومشروع التخرج** | 5 | 26–36 ساعة | 2.5–3 أسابيع |
+| **المجموع التقديري (المسار الكامل 1 ← 12)** | **80** | **~348–454 ساعة** | **~32–40 أسبوعًا (8–10 أشهر)** |
+
+> يُضاف **25–40 ساعة** اختيارية لتنفيذ [مشروع الجسر `mini-cms`](capstones/mini-cms/README.md) بعد المستويين 5 و 6، و**12–20 ساعة** لتمارين [مختبر الحكم الهندسي (`principal-judgment/`)](principal-judgment/README.md).
+
 ## النطاق الهندسي وما هو خارج النطاق
 
 - **الأنظمة والتزامن والويب والأداء:** نموذج الذاكرة والملكية و`unsafe`/FFI/Miri، التزامن النظمي و`Tokio` والإجماع الموزَّع، واجهات الويب و`gRPC` وقواعد البيانات (`libsql`/Turso و`redb`)، والأداء و`SIMD`.
@@ -94,7 +136,7 @@
 5. [5.3 المصادقة والتفويض في الويب: `OAuth 2.0` و `PKCE` و `OIDC` و `JWT` و `PASETO`](level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) — `OAuth 2.0` + `PKCE (S256)` (`RFC 6749`/`7636`/`9700`)، `OIDC` (`ID Token` و`JWKS` مع `kid` و`state`/`nonce`)، `JWT` مقابل `PASETO v4`، ومستخرجات `Axum`/`Tower` بـ `Typestate` المختوم
 6. [5.3ب معمارية مفاتيح API الإنتاجية ومصفوفة أساليب الوصول الحديثة](level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) — البنية الثلاثية وبصمة `HMAC-SHA256(pepper, PAE)`، التحقق `MAC-First` ثابت الزمن، التدوير بلا توقف، والمصفوفة المقارنة لأساليب الوصول السبعة (`HMAC`، `DPoP`، `mTLS`، `WebAuthn`، و`Webhooks`)
 
-> **الدليل والتطبيق العملي:** [دليل المستوى 5](level-05-web-and-databases/README.md) · المشروع المرجعي: [`examples/level-05-web-db/`](examples/level-05-web-db/) · مختبر البداية: [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/)
+> **الدليل والتطبيق العملي:** [دليل المستوى 5](level-05-web-and-databases/README.md) · المشروع المرجعي: [`examples/level-05-web-db/`](examples/level-05-web-db/) · مختبر البداية: [`exercises/ex-05-web-db/`](exercises/ex-05-web-db/) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
 ### المستوى 6: أمن الويب وثغرات التطبيقات و `OWASP` بلغة Rust ([`level-06-web-and-application-security/`](level-06-web-and-application-security/README.md))
 
@@ -115,7 +157,7 @@
 10. [6.6 أمن البنية التحتية وتوافر الخدمة وتجاوز الترقيعات (`Infrastructure`, `DoS` & `Patch Bypass`)](level-06-web-and-application-security/06-infrastructure-dos-and-patch-bypass.md) — `Subdomain Takeover`، `IIS Tilde (~1)`، منع `panic!`/`HashDoS` (`SipHash`)/`Zip Bombs`/`Slowloris` (`tower_http`)، وهندسة منع `Patch Bypass`
 11. [6.7 مصفوفة `OWASP` الشاملة (2020–2026) — 70 ثغرة وربطها بالدفاع المعماري في Rust](level-06-web-and-application-security/07-owasp-2020-2026-matrix-and-rust-defenses.md) — 70 ثغرة عبر 7 إصدارات (`Web 2021`، `CI/CD`، `Kubernetes`، `API 2023`، `LLM/GenAI`، `OWASP Top 10:2025`، و`Agentic 2026 ASI01–ASI10`) مربوطة بدفاعات Rust المعمارية
 
-> **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرسين 6.1ب–6.1ج) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`)
+> **الدليل والتطبيق العملي:** [دليل المستوى 6](level-06-web-and-application-security/README.md) · المشروع المرجعي: [`examples/level-06-web-security/`](examples/level-06-web-security/) (بما فيها `modern_auth` للدرسين 6.1ب–6.1ج) · مختبر البداية: [`exercises/ex-06-web-security/`](exercises/ex-06-web-security/) (بما فيها `modern_auth`) · جسر ما بعد 5 و 6: [`capstones/mini-cms/`](capstones/mini-cms/README.md)
 
 ### المستوى 7: البرمجة منخفضة المستوى، `unsafe`، FFI، Miri، والمعقّمات ([`level-07-unsafe-ffi-and-miri/`](level-07-unsafe-ffi-and-miri/README.md))
 1. [7.1 المؤشرات الخام وثوابت السلامة](level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) — `*const T`/`*mut T` وحدّ `one-past-the-end`، `NonNull<T>` (NPO والتغاير)، `MaybeUninit<T>` (`undef`/`poison`)، قدرات `unsafe` الخمس، و Validity مقابل Safety

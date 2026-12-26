@@ -40,7 +40,7 @@ hmac = { version = "0.13", features = ["zeroize"] }
 pq-sys = { version = "0.7", default-features = false, features = ["bundled_without_openssl"] }
 jsonwebtoken = { version = "10", features = ["rust_crypto"] }
 miette = { version = "7", features = ["fancy"] }
-opentelemetry_sdk = "0.28"
+opentelemetry_sdk = "0.32"
 prost = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rustls = { version = "0.23", default-features = false }

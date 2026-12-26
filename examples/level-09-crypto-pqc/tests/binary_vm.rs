@@ -1120,3 +1120,18 @@ fn verified_program_typestate_bitset_words_and_inline_vm_output() {
         Err(VmError::MemoryOutOfBounds)
     );
 }
+
+#[test]
+fn verified_program_rejects_mid_push_jump_to_hidden_payload_instruction() {
+    // محاولة تهريب تعليمة OP_HOST_EMIT داخل معامل OP_PUSH_U8 والقفز إلى الفهرس 3 (منتصف التعليمة)
+    // الفهارس: 0=OP_JMP, 1=3, 2=OP_PUSH_U8, 3=OP_HOST_EMIT (معامل فوري!), 4=OP_HALT
+    let smuggled_emit = [OP_JMP, 3, OP_PUSH_U8, OP_HOST_EMIT, OP_HALT];
+    assert_eq!(
+        VerifiedProgram::verify(&smuggled_emit),
+        Err(VmError::InvalidJumpTarget)
+    );
+    assert_eq!(
+        run_vm(&smuggled_emit, 100, CAP_EMIT),
+        Err(VmError::InvalidJumpTarget)
+    );
+}

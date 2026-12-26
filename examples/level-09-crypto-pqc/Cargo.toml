@@ -12,6 +12,7 @@ test-vectors = ["secret-primitives/test-vectors", "token-primitives/test-vectors
 [dependencies]
 aes-gcm = { workspace = true }
 getrandom = { workspace = true }
+hkdf = { workspace = true }
 hmac = { workspace = true }
 ml-dsa = { workspace = true }
 ml-kem = { workspace = true }

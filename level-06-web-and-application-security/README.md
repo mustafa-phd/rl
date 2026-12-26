@@ -9,7 +9,7 @@
 - سدّ ثغرات المصادقة والاستيلاء على الحسابات (`ATO`، `Pre-Hijacking`، تثبيت الجلسة، تجاوز `MFA`) معماريًا عبر `Typestate` و `WebAuthn`/`Passkeys` و `Argon2id` + `Pepper` + `HIBP k-Anonymity`.
 - فرض عزل المستأجرين (`TenantScoped<T>`) ومنع `IDOR`/`BOLA`/`BFLA` و `Mass Assignment` (`#[serde(deny_unknown_fields)]`) وتسريب الأسرار (`Secret<T>`) وحقن `CSV`.
 - بناء دفاع متعدد الطبقات ضد `CSRF`/`Clickjacking`/`CORS`/`CSWSH` باستخدام رموز `HMAC-Signed Session-Bound Double-Submit` و `SameSite` و `Fetch Metadata` و `frame-ancestors 'none'`.
-- القضاء على الحقن (`SQLi`، `SSTI` بـ `Askama`، `Command Injection`، `XSS`، `XXE`، `Zip Slip`، و `ReDoS` عبر `regex` الخطي) والتحقق من الملفات المرفوعة بـ `Magic Bytes`.
+- سدّ ثغرات الحقن (`SQLi`، `SSTI` بـ `Askama`، `Command Injection`، `XSS`، `XXE`، `Zip Slip`، و `ReDoS` عبر `regex` الخطي) والتحقق من الملفات المرفوعة بـ `Magic Bytes`.
 - صدّ هجمات البروتوكولات والتزامن والبنية التحتية: `SSRF` (`IMDSv2` وتثبيت `SocketAddr` ضد `DNS Rebinding`)، `HTTP Request Smuggling`، `Single-Packet Race Conditions`، `Zip Bombs`، `Subdomain Takeover`، ومنع `Patch Bypass`.
 
 ---
@@ -100,5 +100,6 @@ cargo test --manifest-path exercises/Cargo.toml -p ex-06-web-security \
 ## التنقّل
 
 - **المستوى السابق:** [المستوى 5: واجهات الويب، gRPC، GraphQL، وقواعد البيانات](../level-05-web-and-databases/README.md)
+- **مشروع الجسر بعد المستويين 5 و 6:** [مشروع `mini-cms` التطبيقي](../capstones/mini-cms/README.md) (تطبيق دفاعات المستوى 6 على معمارية CMS واقعية)
 - **الدليل الشامل:** [الصفحة الرئيسية للمرجع](../README.md)
 - **المستوى التالي:** [المستوى 7: البرمجة منخفضة المستوى، unsafe، FFI، Miri، والمعقّمات](../level-07-unsafe-ffi-and-miri/README.md)

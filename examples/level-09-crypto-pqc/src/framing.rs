@@ -164,15 +164,19 @@ pub const MAX_DECODER_MAX_BUF: usize = 64 * 1024;
 /// أقصى قيمة صالحة في ترميز `QUIC Varint` ذي 62 بتًا وفق RFC 9000 القسم 16 (`2^62 - 1`).
 pub const QUIC_VARINT_MAX: u64 = (1u64 << 62) - 1;
 
-/// أخطاء ترميز وفك ترميز `QUIC Varint` (صيغة RFC 9000 §16) بملف تحصين قياسي صارم دون أي `panic!`.
+/// أخطاء ترميز وفك ترميز `QUIC Varint` (صيغة RFC 9000 §16) دون أي `panic!`.
 ///
-/// ملاحظة معيارية: يسمح RFC 9000 القسم 16 بالترميزات غير الدنيا عبر الشبكة ما لم تمنعها قواعد حقل محدد؛
-/// أما رفض [`QuicVarintError::NonCanonical`] هنا فهو خيار تحصين لملف قياسي صارم (`Strict Canonical Profile`).
+/// ملاحظة معيارية: يسمح **RFC 9000 القسم 16** صراحةً بالترميزات غير الدنيا في العموم
+/// (مثل ترميز القيمة `37` في بايتين كـ `0x4025` بدل `0x25`)؛ بينما يشترط استثناءً صريحًا
+/// لـ **حقل نوع الإطار (`Frame Type`)** أن يكون بأقصر تمثيل ممكن، وهو ما يفرضه
+/// [`decode_quic_frame_type`] بإرجاع [`QuicVarintError::NonCanonical`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum QuicVarintError {
     #[error("truncated QUIC varint")]
     Truncated,
-    #[error("non-minimal (non-canonical) QUIC varint encoding")]
+    #[error(
+        "non-minimal (non-canonical) QUIC varint encoding where RFC 9000 requires minimal form"
+    )]
     NonCanonical,
     #[error("QUIC varint value exceeds maximum ({QUIC_VARINT_MAX})")]
     ValueOutOfRange,
@@ -250,33 +254,29 @@ pub fn encode_quic_varint(value: u64) -> Result<EncodedQuicVarint, QuicVarintErr
     }
 }
 
-/// يفك ترميز `QUIC Varint` صفري النسخ (صيغة RFC 9000 §16 بترتيب **Big-Endian**) ويرفض صراحةً أي ترميز غير أدنى
-/// (`NonCanonical`) كخيار تحصين لملف قياسي صارم لمنع غموض التمثيل وتجاوز فحوصات البروتوكول
-/// (بينما يسمح RFC 9000 §16 نفسه بالترميزات غير الدنيا عبر الشبكة ما لم يمنعها حقل محدد).
-///
-/// **تحذير بروتوكولي:** `QUIC Varint` يستخدم ترتيب **Big-Endian** مع بادئة طول من بتّين في البايت الأول؛
-/// تجنّب خلطه مع حقول `LEB128`/Protobuf (**Little-Endian**) في نفس البروتوكول دون توثيق وحدود صريحة.
+/// يفك ترميز `QUIC Varint` صفري النسخ وفق **RFC 9000 §16** (`Big-Endian`)، ويقبل الترميزات
+/// غير الدنيا للأعداد العامة (مثل `[0x40, 0x25]` للقيمة `37`). لنوع الإطار استخدم [`decode_quic_frame_type`].
 pub fn decode_quic_varint(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
     let &first = input.first().ok_or(QuicVarintError::Truncated)?;
-    let (width, min_for_width) = match first {
-        0x00..=0x3F => (1usize, 0u64),
-        0x40..=0x7F => (2, 0x40),
-        0x80..=0xBF => (4, 0x4000),
-        0xC0..=0xFF => (8, 0x4000_0000),
-    };
+    let width = 1usize << (first >> 6);
     let (raw, rest) = input
         .split_at_checked(width)
         .ok_or(QuicVarintError::Truncated)?;
-
     let mut value = u64::from(raw[0] & 0x3F);
     for &b in &raw[1..] {
         value = (value << 8) | u64::from(b);
     }
+    Ok((value, rest))
+}
 
+/// يفك ترميز حقل نوع الإطار في QUIC (`RFC 9000 §12.4`) ويرفض الترميزات غير الدنيا بـ [`QuicVarintError::NonCanonical`].
+pub fn decode_quic_frame_type(input: &[u8]) -> Result<(u64, &[u8]), QuicVarintError> {
+    let &first = input.first().ok_or(QuicVarintError::Truncated)?;
+    let min_for_width = [0u64, 0x40, 0x4000, 0x4000_0000][usize::from(first >> 6)];
+    let (value, rest) = decode_quic_varint(input)?;
     if value < min_for_width {
         return Err(QuicVarintError::NonCanonical);
     }
-
     Ok((value, rest))
 }
 

@@ -407,37 +407,47 @@ println!("tlv zero-copy parser ok");
 
 > **ملاحظة:** هذا الملحق **اختياري ويمكن تخطيه في القراءة الأولى**؛ يعرض تفاصيل الإنتاج المتقدمة ضد التباين بين المحلّلات، وتهريب الإطارات، وهجمات التباطؤ (`Slowloris`) والإغراق.
 
-### 1. أولوية الترويسة (`Header-First Priority`)، `QUIC Varint` القياسي، وحالات `TLV` العدوانية
+### 1. أولوية الترويسة (`Header-First Priority`)، `QUIC Varint` (`RFC 9000 §16`)، وحالات `TLV` العدوانية
 
 - **أولوية الترويسة (`Header-First Priority`):** في محلّلات الإنتاج (مثل `framing.rs`)، افصل الترويسة الكاملة (`4` بايتات) أولًا قبل فحص `version` حتى تُعيد أي قراءة جزئية أقصر من `4` بايتات `Truncated` بحتمية موحّدة.
-- **`QUIC Varint` (`RFC 9000 §16`) وترميز الأعداد متغيّر الطول `LEB128` (*Little-Endian Base 128*):** قبول الترميزات غير الدنيا (**`Overlong Encodings`**) يخلق تمثيلات متعددة للرقم نفسه، ما يكسر التوقيعات وجدران الحماية. في `QUIC Varint` يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات `Big-Endian`).
+- **قاعدة `QUIC Varint` الدقيقة في `RFC 9000 §16`:** يحدّد البتّان الأعلى (`first >> 6`) العرض (`1`/`2`/`4`/`8` بايتات بترتيب `Big-Endian`). يسمح المعيار صراحةً بالترميزات غير الدنيا للأعداد المتغيّرة العامة (فالقيمة `37` مقبولة في بايت واحد `0x25` **وكذلك** في بايتين `0x4025`).
+- **استثناء نوع الإطار والبروتوكولات الموقَّعة:** يشترط `RFC 9000 §12.4` لـ **حقل نوع الإطار (`Frame Type`)** أقصر تمثيل قياسي، كما تفرض البروتوكولات الموقَّعة (`DER`/`CBOR`) أقصر تمثيل لمنع التمثيلات المتعددة.
 - **حالات `TLV` العدوانية:** امنع الوسوم الأحادية المكرّرة بـ `seen_mask`، وافرض سقف تداخل **`MAX_DEPTH`** (مثل `8`)، وارفض أي وسم حرج مجهول (`Critical Bit`) فورًا.
 
 ```rust
 fn decode_quic_varint(input: &[u8]) -> Option<(u64, &[u8])> {
     let &first = input.first()?;
-    let width = 1usize << (first >> 6); // 1, 2, 4, أو 8 بايتات
+    let width = 1usize << (first >> 6); // 1, 2, 4, أو 8 بايتات (Big-Endian)
     let (raw, rest) = input.split_at_checked(width)?;
     let mut val = u64::from(raw[0] & 0x3F);
-    for &b in &raw[1..] { val = (val << 8) | u64::from(b); }
-    let min_val = match width { 1 => 0, 2 => 0x40, 4 => 0x4000, _ => 0x4000_0000 };
+    for &b in &raw[1..] {
+        val = (val << 8) | u64::from(b);
+    }
+    Some((val, rest)) // RFC 9000 §16: يقبل الترميزات غير الدنيا للأعداد العامة
+}
+
+fn decode_quic_frame_type(input: &[u8]) -> Option<(u64, &[u8])> {
+    let &first = input.first()?;
+    let min_val = match first >> 6 { 0 => 0, 1 => 0x40, 2 => 0x4000, _ => 0x4000_0000 };
+    let (val, rest) = decode_quic_varint(input)?;
     if val < min_val {
-        return None; // رفض الترميز غير الأدنى (Overlong)
+        return None; // RFC 9000 §12.4: حقل نوع الإطار يشترط أقصر تمثيل قياسي
     }
     Some((val, rest))
 }
 
 assert_eq!(decode_quic_varint(&[0x25, 0xFF]), Some((37, &[0xFF][..])));
-assert_eq!(decode_quic_varint(&[0x7B, 0xBD]), Some((15_293, &[][..])));
-assert_eq!(decode_quic_varint(&[0x40, 0x00]), None); // 0 مرمَّز ببايتين -> مرفوض
-println!("canonical QUIC varint ok");
-// canonical QUIC varint ok
+assert_eq!(decode_quic_varint(&[0x40, 0x25]), Some((37, &[][..]))); // 0x4025 مقبول عامًا
+assert_eq!(decode_quic_frame_type(&[0x25]), Some((37, &[][..])));
+assert_eq!(decode_quic_frame_type(&[0x40, 0x25]), None); // مرفوض كنوع إطار غير أدنى
+println!("RFC 9000 varint & frame-type ok");
+// RFC 9000 varint & frame-type ok
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقرأ `input.first()?` البايت الأول وتستخرج العرض `width` (`1` أو `2` أو `4` أو `8` بايتات) من البتّين الأعليين (`first >> 6`) ثم تقتطع `raw` عبر `split_at_checked`.
-2. تُجمّع الحلقة قيمة العدد من البتّات الستة الدنيا في `raw[0] & 0x3F` متبوعةً بباقي البايتات بترتيب `Big-Endian`.
-3. ترفض الدالة أي ترميز غير أدنى (`val < min_val`) مثل `[0x40, 0x00]` للرقم `0` لمنع التمثيلات المتعددة.
+1. تستخرج `decode_quic_varint` العرض (`1`/`2`/`4`/`8` بايتات) من البتّين الأعليين `first >> 6` وتجمّع القيمة بترتيب `Big-Endian`، فتقبل `[0x40, 0x25]` بوصفه تمثيلًا صالحًا للقيمة `37` وفق نص `RFC 9000 §16`.
+2. تبني `decode_quic_frame_type` فوق المحلّل العام نفسه وتتحقّق من `val < min_val` لرفض أي تمثيل غير أدنى (مثل `0x4025`) في حقول نوع الإطار حيث يشترط المعيار أقصر تمثيل.
+3. يطابق هذا الفصل الصريح تنفيذ `decode_quic_varint` و `decode_quic_frame_type` في [`framing.rs`](../examples/level-09-crypto-pqc/src/framing.rs) ويمنع كسر التوافق الشبكي مع نظراء QUIC.
 
 ### 2. التأطير غير الحاجز عبر `bytes::BytesMut`
 
