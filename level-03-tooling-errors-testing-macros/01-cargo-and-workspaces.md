@@ -145,7 +145,7 @@ unwrap_used = "deny"
 
 وتذكّر أن `build.rs` يعمل **بصلاحيات المطور كاملة دون عزل** وقت الترجمة، لذا قلّل الاعتماد عليه وراجعه بأدوات مثل `cargo-deny`، وضمّن الملفات المولَّدة عبر `include!(concat!(env!("OUT_DIR"), "/build_info.rs"))`:
 
-```rust,no_run
+```rust
 use std::{env, fs, path::PathBuf};
 
 println!("cargo::rerun-if-changed=build.rs");
@@ -157,16 +157,16 @@ println!("cargo::rustc-check-cfg=cfg(strict_audit)");
 let tag = env::var("BUILD_PROFILE_TAG").unwrap_or_else(|_| "dev".into());
 if tag.trim().is_empty() {
     println!("cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا");
+    // cargo::error=BUILD_PROFILE_TAG لا يجوز أن يكون فارغًا
     std::process::exit(1);
 }
-let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-let body = format!("pub const BUILD_TAG: &str = {tag:?};\n");
-fs::write(out_dir.join("build_info.rs"), body).unwrap();
+let out = env::var_os("OUT_DIR").map(PathBuf::from).unwrap_or_else(env::temp_dir);
+fs::write(out.join("build_info.rs"), format!("pub const BUILD_TAG: &str = {tag:?};\n")).unwrap();
 ```
 
 **ما يحدث خطوة خطوة:**
 1. تُبلّغ توجيهات `cargo::rerun-if-changed` و `cargo::rerun-if-env-changed` أداة Cargo بألا تعيد تشغيل `build.rs` إلا عند تعديل الملف أو المتغيّر `BUILD_PROFILE_TAG`، بينما يسجّل `cargo::rustc-check-cfg` العلم الشرطي `cfg(strict_audit)` لمنع تحذيرات `unexpected_cfgs`.
-2. إذا كان `BUILD_PROFILE_TAG` فارغًا يطبع `cargo::error=...` ويخرج برمز فشل، وإلا يولّد الملف `build_info.rs` داخل `OUT_DIR` فقط دون لمس شجرة المصدر.
+2. إذا كان `BUILD_PROFILE_TAG` فارغًا يطبع `cargo::error=...` ويخرج برمز فشل، وإلا يكتب `build_info.rs` داخل `OUT_DIR` الذي يضبطه Cargo تلقائيًا (ومع التراجع إلى `env::temp_dir()` عند التشغيل المستقل) دون لمس شجرة المصدر.
 
 ---
 

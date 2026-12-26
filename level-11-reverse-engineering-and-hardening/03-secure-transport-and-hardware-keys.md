@@ -8,7 +8,9 @@
 
 ## برنامجك الأول: مقبض مفتاح عتادي معتم بلا تصدير للذاكرة
 
-قبل الغوص في البروتوكولات والعتاد، لنشغّل برنامجًا قصيرًا يفصل المفتاح السري داخل وحدة معزولة (`Vault`)، ولا يمنح شيفرة التطبيق إلا مقبضًا معتمًا (`VaultKeyRef`) يحمل رقم الفتحة (`slot_id`) والتسمية فقط:
+**المشكلة:** كيف تمنح شيفرة التطبيق قدرة التوقيع بمفتاح خاص دون أن تلمس ذاكرة التطبيق أي بايت واحد من ذلك المفتاح؟
+
+**التشبيه:** مقبض المفتاح المعتم (`VaultKeyRef`) يشبه **بطاقة استدعاء مرقّمة لخزنة محروسة**: تسلمها إلى أمين الخزنة مع الرسالة فيوقّعها بالداخل ويعيد التوقيع وحده دون أن تخرج نسخة المفتاح أبدًا؛ ويتوقف التشبيه لأن امتلاك البطاقة يسمح للمهاجم المخترق للعملية بطلب تواقيع غير مشروعة ما لم تُقيّد الصلاحيات.
 
 ```rust
 struct VaultKeyRef { slot_id: u32, label: &'static str } // بلا Copy/Clone ولا بايتات سرّية
@@ -27,7 +29,9 @@ println!("slot={} sig=0x{:x}", handle.slot_id, vault.sign(&handle, 0x42).unwrap(
 // slot=1 sig=0x657f099bc2
 ```
 
-لاحظ أن `Vault` لا تقدّم أي دالة `export_key()`؛ التطبيق يرسل الرسالة مع المقبض المعتم ويستلم التوقيع وحده. يبني هذا الدرس فوق تأطير البروتوكولات الثنائية في [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD` — Authenticated Encryption with Associated Data)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
+**شرح خطوةً بخطوة:**
+1. لا يحمل `VaultKeyRef` أي بايتات سرّية ولا يطبّق `Copy`/`Clone`، بل يشير فقط إلى رقم الفتحة والتسمية داخل `Vault`.
+2. لا تقدّم `Vault` أي دالة لتصدير المفتاح؛ يستدعي التطبيق `vault.sign(&handle, 0x42)` فيحصل على التوقيع وحده. يبني هذا الدرس فوق [الدرس 9.1](../level-09-networking-crypto-and-pqc/01-binary-protocols-and-zero-copy.md) و**التشفير المصادَق مع البيانات المرتبطة (`AEAD` — Authenticated Encryption with Associated Data)** في [الدرس 9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md).
 
 ---
 

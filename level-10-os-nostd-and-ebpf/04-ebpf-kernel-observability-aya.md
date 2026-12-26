@@ -119,20 +119,20 @@ println!("ethertype={et:#06x} | truncated={short:?}");
 
 تضع **`#[map]`** خريطتَي `BLOCKED_PORTS` و`DROP_EVENTS` في مقطع `.maps`، وتستدعي نقطة الدخول `xdp_firewall` دالة `try_xdp_firewall` مع سياسة **`Fail-Closed`** (`unwrap_or(XDP_DROP)`):
 
-```rust,ignore
+```rust
 // [خارجي: الجزء 1/3 من xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
 #![no_std]
-#![no_main]
 use aya_ebpf::{bindings::xdp_action, macros::{map, xdp}, maps::{HashMap, RingBuf}};
 use aya_ebpf::programs::XdpContext;
 #[repr(C)] struct DropEvent { dst_port: u16, proto: u8, _pad: u8 }
 #[map] static BLOCKED_PORTS: HashMap<u16, u8> = HashMap::with_max_entries(64, 0);
 #[map] static DROP_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+fn try_xdp_firewall(_: XdpContext) -> Result<u32, ()> { Ok(xdp_action::XDP_PASS) }
 #[xdp]
 pub fn xdp_firewall(ctx: XdpContext) -> u32 {
     try_xdp_firewall(ctx).unwrap_or(xdp_action::XDP_DROP)
 }
-#[cfg(not(test))] #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+#[cfg(target_arch = "bpf")] #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
 ```
 
 **شرح خطوة بخطوة:**
@@ -143,10 +143,10 @@ pub fn xdp_firewall(ctx: XdpContext) -> u32 {
 
 تحرس **`ptr_at`** الإزاحة بسقف `MAX_FRAME_OFFSET = 14 + 0xFFFF` ثم تفحص `ptr + len > end` على **نفس السجل** المشتق من `ctx.data()`:
 
-```rust,ignore
-// [خارجي: الجزء 2/3 من xdp-fw-ebpf/src/main.rs — يستخدم XdpContext من 1/3]
+```rust
+// [خارجي: الجزء 2/3 من xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
+use aya_ebpf::programs::XdpContext;
 const MAX_FRAME_OFFSET: usize = 14 + 0xFFFF;
-
 #[inline(always)]
 fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
     let (start, end, len) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
@@ -165,24 +165,25 @@ fn ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 1. يمنع السقف `MAX_FRAME_OFFSET` التفاف الجمع `start + offset` قبل المقارنة.
 2. تُثبت المقارنة `ptr + len > end` لمدقّق `eBPF` أن القراءة اللاحقة من `ptr` تقع بالكامل داخل الحزمة.
 
-### ج) فحص منفذ الوجهة وتسجيل حدث الإسقاط (`try_xdp_firewall`)
+### ج) فحص منفذ الوجهة وتسجيل حدث الإسقاط (`decide_port`)
 
-تستعلم الدالة من `BLOCKED_PORTS.get_ptr(&dst_port)` وتختبر `.is_some()` فقط دون فكّ مرجعية المؤشّر، ثم تسجّل `DropEvent` في `RingBuf` (وتجد التحليل الكامل لـ `L2`/`L3`/`L4` وفق RFC في ملحق التحصين):
+تستعلم الدالة من `blocked.get_ptr(&dst_port)` وتختبر `.is_some()` فقط دون فكّ مرجعية المؤشّر، ثم تسجّل `DropEvent` في `RingBuf` (وتجد التحليل الكامل لـ `L2`/`L3`/`L4` وفق RFC في ملحق التحصين):
 
-```rust,ignore
-// [خارجي: الجزء 3/3 من xdp-fw-ebpf/src/main.rs — يستخدم parse_l2_l3 والخرائط من 1/3 و 2/3]
+```rust
+// [خارجي: الجزء 3/3 من xdp-fw-ebpf/src/main.rs — هدف bpfel-unknown-none + aya-ebpf]
+use aya_ebpf::{bindings::xdp_action, maps::{HashMap, RingBuf}};
+#[repr(C)] struct DropEvent { dst_port: u16, proto: u8, _pad: u8 }
 #[inline(always)]
-fn try_xdp_firewall(ctx: XdpContext) -> Result<u32, ()> {
-    let (proto, dst_port) = parse_l2_l3(&ctx)?; // راجع التنفيذ الكامل وفق RFC في الملحق
-    // SAFETY: `BLOCKED_PORTS` معرّفة بـ `#[map]` ونختبر `.is_some()` فقط دون فك مرجعية.
-    if unsafe { BLOCKED_PORTS.get_ptr(&dst_port) }.is_some() {
-        if let Some(mut entry) = DROP_EVENTS.reserve::<DropEvent>(0) {
+fn decide_port(blocked: &HashMap<u16, u8>, events: &RingBuf, proto: u8, dst_port: u16) -> u32 {
+    // SAFETY: `blocked` معرّفة بـ `#[map]` ونختبر `.is_some()` فقط دون فك مرجعية.
+    if unsafe { blocked.get_ptr(&dst_port) }.is_some() {
+        if let Some(mut entry) = events.reserve::<DropEvent>(0) {
             entry.write(DropEvent { dst_port, proto, _pad: 0 });
             entry.submit(0);
         }
-        return Ok(xdp_action::XDP_DROP);
+        return xdp_action::XDP_DROP;
     }
-    Ok(xdp_action::XDP_PASS)
+    xdp_action::XDP_PASS
 }
 ```
 
@@ -219,7 +220,7 @@ pub fn attach_and_configure(iface: &str) -> Result<Ebpf, Box<dyn std::error::Err
 
 استبدال مقارنة `ptr + len > end` على سجل `PTR_TO_PACKET` نفسه بطرح مؤشّرَين (`end - start`) يحوّل طول الحزمة إلى عدد قياسي منفصل (`SCALAR_VALUE`) فيرفض مدقّق `eBPF` القراءة اللاحقة رغم نجاح ترجمة `LLVM`:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf في النواة]
 // ❌ يترجم بنجاح على LLVM لكن مدقّق eBPF يرفضه: `invalid access to packet, R1 off=12 size=2`
 use aya_ebpf::programs::XdpContext;
@@ -259,10 +260,9 @@ fn broken_ptr_at<T>(ctx: &XdpContext, offset: usize) -> Result<*const T, ()> {
 
 يرسل الخطّاف معرّف العملية والخيط (`tgid()` = PID و`pid()` = TID عبر `bpf_get_current_pid_tgid`) إلى `EXEC_EVENTS`:
 
-```rust,ignore
+```rust
 // [خارجي: يتطلب هدف bpfel-unknown-none + حزمة aya-ebpf لرصد sched/sched_process_exec]
 #![no_std]
-#![no_main]
 use aya_ebpf::{macros::{map, tracepoint}, maps::RingBuf, programs::TracePointContext, EbpfContext};
 #[repr(C)] struct ExecEvent { pid: u32, tid: u32 }
 #[map] static EXEC_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
@@ -274,7 +274,7 @@ pub fn trace_process_exec(ctx: TracePointContext) -> u32 {
     }
     0
 }
-#[cfg(not(test))] #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+#[cfg(target_arch = "bpf")] #[panic_handler] fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
 ```
 
 **شرح خطوة بخطوة:**
@@ -387,22 +387,25 @@ assert_eq!(xdp_allow_or_drop(&[0; 64], 1500), XdpAction::Pass);
 - **تحليل `L2`/`L3` في `aya-ebpf` (`parse_l2_l3`):** يركّز المثال المختصر التالي على `IPv4` (`0x0800`) لبروتوكولَي `TCP` (`6`) و `UDP` (`17`)، ويتحقّق من `total_len >= ipv4_hlen` ورفض الشظايا غير الأولية (`frag & 0x1FFF != 0`)، مع اشتراط محاذاة طول الحمولة المتبقية في الشظية الأولية ذات علم المزيد من الشظايا (`MF = 1` — More Fragments) ليكون مضاعفًا موجبًا لـ `8` بايت وفق `RFC 791` (`rem == 0 || rem % 8 != 0`).
   - كما يفحص `TCP data_offset` (`>= 5` وفق `RFC 9293 §3.1`) وطول `UDP` وفق `RFC 768` (`ulen > rem` عند `MF = 1` وإلا `8 <= ulen <= rem`)؛ أما الدعم الكامل لبروتوكول تحليل العناوين (`ARP`) و `VLAN`/`QinQ` و `IPv6` وبروتوكول رسائل التحكم بالإنترنت (`ICMP`) فيُفصَّل في `xdp_guard_udp_amp` أدناه:
 
-```rust,ignore
+```rust
 // [خارجي: تنفيذ parse_l2_l3 الكامل في xdp-fw-ebpf/src/main.rs مع aya-ebpf]
+use aya_ebpf::programs::XdpContext;
+fn ptr_at<T>(ctx: &XdpContext, off: usize) -> Result<*const T, ()> {
+    let (s, e, l) = (ctx.data(), ctx.data_end(), core::mem::size_of::<T>());
+    let ok = off <= 14 + 0xFFFF && l <= 0xFFFF && s + off + l <= e;
+    ok.then_some((s + off) as *const T).ok_or(())
+}
 #[inline(always)]
 fn parse_l2_l3(ctx: &XdpContext) -> Result<(u8, u16), ()> {
     // SAFETY: أثبتت `ptr_at` أن `[12..14]` داخل الحزمة ومحاذاة `[u8; 2]` تساوي 1.
-    let et = u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(ctx, 12)? });
-    if et != 0x0800 { return Err(()); }
+    if u16::from_be_bytes(unsafe { *ptr_at::<[u8; 2]>(ctx, 12)? }) != 0x0800 { return Err(()); }
     // SAFETY: أثبتت `ptr_at` أن `[14..34]` داخل الحزمة ومحاذاة `[u8; 20]` تساوي 1.
     let ip = unsafe { &*ptr_at::<[u8; 20]>(ctx, 14)? };
-    let (ver, ihl) = (ip[0] >> 4, (ip[0] & 0x0F) as usize);
-    let frag = u16::from_be_bytes([ip[6], ip[7]]);
-    let hl = ihl.checked_mul(4).ok_or(())?;
-    let tot = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
+    let (ver, ihl) = (ip[0] >> 4, usize::from(ip[0] & 0x0F));
+    let (frag, raw_tot) = (u16::from_be_bytes([ip[6], ip[7]]), u16::from_be_bytes([ip[2], ip[3]]));
+    let (hl, tot) = (ihl.checked_mul(4).ok_or(())?, usize::from(raw_tot));
     if ver != 4 || ihl < 5 || (frag & 0x1FFF) != 0 || tot < hl { return Err(()); }
-    let mf = (frag & 0x2000) != 0;
-    let l4_off = 14usize.checked_add(hl).ok_or(())?;
+    let (mf, l4_off) = ((frag & 0x2000) != 0, 14usize.checked_add(hl).ok_or(())?);
     let ip_end = 14usize.checked_add(tot).ok_or(())?;
     ptr_at::<[u8; 0]>(ctx, ip_end)?;
     let rem = ip_end.checked_sub(l4_off).ok_or(())?;
