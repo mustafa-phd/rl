@@ -4,7 +4,7 @@
 
 لذلك يفرض **التشفير ما بعد الكمّي (`PQC` — Post-Quantum Cryptography)** الانتقال اليوم إلى تبادل مفاتيح هجين (`X25519 + ML-KEM-768`) وتوقيعات **`ML-DSA`** (التوقيع الرقمي الشبكي — *Module-Lattice-Based Digital Signature Algorithm*) و **`SLH-DSA`** (التوقيع بالتجزئة عديم الحالة — *Stateless Hash-Based Digital Signature Algorithm*).
 
-**خريطة الدرس:** تشغيل جولة تغليف `ML-KEM-768` ← خوارزميتا شور وغروفر وخطر التخزين لفكّ التشفير لاحقًا (`HNDL`) ← حدس الشبكات وتوقيعات التجزئة ← جدول الأحجام المعيارية (`FIPS 203/204/205`) ← المُجمِّع الهجين وتصفير الأسرار ← فرض الأطوال وتوقيع `ML-DSA-65` ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل جولة تغليف `ML-KEM-768` ← خوارزميتا شور وغروفر وخطر `HNDL` ← حدس التشفير الشبكي (`ML-KEM` و `ML-DSA`) ← التوقيعات بالتجزئة (`SLH-DSA`) والبدائل الاحتياطية ← جدول الأحجام المعيارية (`FIPS 203/204/205`) ← المُجمِّع الهجين (`X25519 + ML-KEM-768`) ← فرض الأطوال وتأطير نص المصافحة ← توقيع `ML-DSA-65` ← ملحق التحصين الإنتاجي.
 
 ## برنامجك الأول: جولة تغليف وفكّ تغليف `ML-KEM-768`
 
@@ -61,23 +61,87 @@ fn main() -> Result<(), &'static str> {
 | **التوقيعات قصيرة العمر (`TLS Leaf` / `JWT`)** | **لا (بأثر رجعي)** | **متوسطة (`P1`)** | لا يمكن تزوير مصافحة ماضية إلا بامتلاك `CRQC` أثناءها |
 | **توقيعات البنية طويلة العمر (`Root CA` / `Firmware`)** | **تتأثر بطول دورة التحديث** | **عالية (`P0`/`P1`)** | الأجهزة المدمجة وجذور الشهادات تعيش 10–20 سنة دون استبدال سهل |
 
+```rust
+fn hndl_urgent_today(shelf_life_yrs: u16, migration_yrs: u16, crqc_eta_yrs: u16) -> bool {
+    shelf_life_yrs.saturating_add(migration_yrs) > crqc_eta_yrs
+}
+
+assert!(hndl_urgent_today(10, 3, 12));  // 10 + 3 > 12 => يجب الترحيل اليوم!
+assert!(!hndl_urgent_today(1, 2, 12));  // بيانات قصيرة العمر
+println!("hndl_urgent={}", hndl_urgent_today(10, 3, 12));
+// hndl_urgent=true
+```
+
+**شرح خطوةً بخطوة:**
+1. تطبّق الدالة متباينة موسكا `x + y > z` عبر `saturating_add` لمنع فيضان `u16`.
+2. إذا كانت السجلات تتطلب سرية لعشر سنوات وتستغرق الهجرة ثلاث سنوات أمام أفق 12 سنة، فإن خطر `HNDL` قائم اليوم (`true`).
+3. لذلك نبدأ بتفعيل `X25519 + ML-KEM-768` فورًا لحماية قنوات تبادل المفاتيح طويلة السرية.
+
 ---
 
-## 2. حدس الشبكات (`ML-KEM` و `ML-DSA`) والتوقيعات بالتجزئة (`SLH-DSA`)
+## 2. حدس التشفير الشبكي (`ML-KEM` و `ML-DSA`) والتسريع بـ `NTT`
 
-**المشكلة:** إذا كانت `QFT` تكسر التحليل واللوغاريتم المتقطع، فما المسائل الرياضية البديلة التي تصمد أمام الحاسوب الكمّي دون تدمير الأداء؟
+**المشكلة:** إذا كانت `QFT` تكسر التحليل واللوغاريتم المتقطع، فما المسألة الرياضية الشبكية التي تصمد أمام الحاسوب الكمّي دون تدمير الأداء؟
 
 **التشبيه:** مسألة **التعلّم مع الخطأ الشبكي (`Module-LWE` — Learning With Errors over Modules)** تشبه **إيجاد أقرب نقطة صحيحة داخل شبكة كثيفة متعدّدة الأبعاد بعد إزاحتها بخطأ عشوائي صغير** ($\mathbf{b} = \mathbf{A}\mathbf{s} + \mathbf{e} \pmod q$، مكافئة لمسألة **أقصر متجه في شبكة `SVP`**).
 
-يُسرّع هذه العمليات **التحويل النظري العددي (`NTT` — Number Theoretic Transform)** بزمن $O(n \log n)$؛ ويتوقف التشبيه الهندسي ثلاثي الأبعاد لأن الحساب يجري على كثيرات حدود بدرجة `256` modulo $q = 3329$ حيث أي تفرّع يعتمد على السرّ يفتح قناة جانبية.
+يُسرّع هذه العمليات **التحويل النظري العددي (`NTT` — Number Theoretic Transform)** بزمن $O(n \log n)$؛ ويتوقف التشبيه الهندسي ثلاثي الأبعاد لأن الحساب يجري على كثيرات حدود بدرجة `256` بحساب **باقي القسمة على $q = 3329$** حيث أي تفرّع يعتمد على السرّ يفتح قناة جانبية.
 
-- **`ML-DSA` (`FIPS 204`):** يبني التوقيعات فوق الشبكات نفسها بنمط **فيات-شامير مع الإلغاء (`Fiat-Shamir with Aborts`)** ويستخدم **أخذ العينات بالرفض (`Rejection Sampling`)** لإعادة المحاولة إذا اقترب التوقيع من حواف قد تسرّب المفتاح السري.
-- **`SLH-DSA` (`SPHINCS+` — `FIPS 205`):** يعتمد على **أمان دالة التجزئة فقط** (`SHA2`/`SHAKE`) دون حفظ حالة (`Stateless`)؛ متغيرات `s` (`Small`) أصغر حجمًا وأبطأ، ومتغيرات `f` (`Fast`) أسرع 10–20× مقابل حجم مضاعف.
-- **معايير احتياطية للتنويع الرياضي:** اختارت `NIST` خوارزمية **`HQC`** (قائمة على الأكواد) كبديل احتياطي لـ `ML-KEM` في مارس 2025، و **`FN-DSA`** (`Falcon` — شبكات `NTRU`، توقيع ~`666 B` لكن تنفيذها ثابت الزمن معقّد)، و **`LMS`/`XMSS`** (`NIST SP 800-208`) وهي **توقيعات تعتمد على حالة محفوظة (`Stateful Signatures`)** مثالية لـ `Firmware` بشرط إدارتها حصريًا داخل **وحدة الأمن العتادية (`HSM` — Hardware Security Module)** لأن إعادة استخدام فهرس ورقة يكشف المفتاح الخاص.
+ويبني **`ML-DSA` (`FIPS 204`)** التوقيعات فوق الشبكات نفسها بنمط **فيات-شامير مع الإلغاء (`Fiat-Shamir with Aborts`)** ويستخدم **أخذ العينات بالرفض (`Rejection Sampling`)** لإعادة المحاولة إذا اقترب التوقيع من حواف قد تسرّب المفتاح السري.
+
+```rust
+const ML_KEM_Q: u16 = 3329;
+
+fn all_coeffs_canonical(coeffs: &[u16]) -> bool {
+    coeffs.iter().all(|&c| c < ML_KEM_Q) // فحص FIPS 203 §7.2: رفض [3329..4095]
+}
+
+assert!(all_coeffs_canonical(&[0, 128, 3328]));
+assert!(!all_coeffs_canonical(&[12, 3329, 4095]));
+println!("canonical_ok={}", all_coeffs_canonical(&[0, 128, 3328]));
+// canonical_ok=true
+```
+
+**شرح خطوةً بخطوة:**
+1. يثبّت الثابت `ML_KEM_Q = 3329` معامل الحلقة القياسي في `ML-KEM` (`FIPS 203`).
+2. تتحقّق `all_coeffs_canonical` من أن كل معامل `12-bit` في مفتاح التغليف أصغر قطعيًا من `3329` وفق `FIPS 203 §7.2`.
+3. تُرفَض فورًا أي قيمة غير قياسية في النطاق `3329..=4095` قبل دخولها إلى عمليات التحويل الشبكي.
 
 ---
 
-## 3. جدول المعاملات والأحجام المعيارية (`FIPS 203 / 204 / 205`)
+## 3. التوقيعات بالتجزئة (`SLH-DSA`) والبدائل الاحتياطية
+
+**المشكلة:** ماذا لو اكتُشفت مستقبلًا ثغرة رياضية في عائلة الشبكات كلها؛ كيف نحافظ على تنوّع رياضي لتوقيع جذور الشهادات والبرمجيات الثابتة؟
+
+**التشبيه:** **`SLH-DSA` (`SPHINCS+` — `FIPS 205`)** يشبه **خزنة احتياطية تعتمد على أقفال التجزئة فقط (`SHA2`/`SHAKE`)** بلا أي افتراضات شبكية؛ متغيرات `s` (`Small`) أصغر حجمًا وأبطأ، ومتغيرات `f` (`Fast`) أسرع 10–20× مقابل حجم مضاعف.
+
+ويتوقف التشبيه عند **التوقيعات ذات الحالة (`Stateful Signatures`)** مثل **`LMS`/`XMSS`** (`NIST SP 800-208`) التي تصبح قاتلة أمنيًا إذا أُعيد استخدام فهرس ورقة واحد، لذا تُدار حصريًا داخل **وحدة الأمن العتادية (`HSM` — Hardware Security Module)**.
+
+كما اختارت `NIST` خوارزمية **`HQC`** (قائمة على الأكواد) كبديل احتياطي لـ `ML-KEM` في مارس 2025، و **`FN-DSA`** (`Falcon` — شبكات `NTRU` بتوقيع ~`666 B` لكن تنفيذها ثابت الزمن معقّد).
+
+```rust
+struct StatefulLeafCounter { next: u64, max_leaves: u64 }
+impl StatefulLeafCounter {
+    fn reserve_leaf(&mut self) -> Option<u64> {
+        let leaf = (self.next < self.max_leaves).then_some(self.next)?;
+        self.next = self.next.checked_add(1)?;
+        Some(leaf)
+    }
+}
+let mut hsm = StatefulLeafCounter { next: 0, max_leaves: 2 };
+assert_eq!((hsm.reserve_leaf(), hsm.reserve_leaf(), hsm.reserve_leaf()), (Some(0), Some(1), None));
+println!("stateful_exhausted={}", hsm.reserve_leaf().is_none());
+// stateful_exhausted=true
+```
+
+**شرح خطوةً بخطوة:**
+1. يحتفظ `StatefulLeafCounter` بالفهرس التالي غير المستهلك `next` وسقف الأوراق `max_leaves`.
+2. يحجز `reserve_leaf` كل ورقة مرة واحدة فقط بزيادة رتيبة مفحوصة (`checked_add(1)`) ويرفض التوقيع (`None`) فور النفاد.
+3. يوضّح هذا سبب اشتراط إدارة `LMS`/`XMSS` داخل `HSM` غير قابل للاستنساخ، مقابل أمان `SLH-DSA` عديم الحالة.
+
+---
+
+## 4. جدول المعاملات والأحجام المعيارية (`FIPS 203 / 204 / 205`)
 
 **المشكلة:** كيف تختار فئة الأمان المناسبة دون مفاجآت في حجم الحزم الشبكية أو مساحة تخزين الشهادات؟
 
@@ -100,13 +164,31 @@ fn main() -> Result<(), &'static str> {
 | **`SLH-DSA-256s`** (`FIPS 205`) | Cat 5 | `64 B` | `128 B` | `29,792 B` | أقصى محافظة رياضية (تجزئة فقط) |
 | **`SLH-DSA-256f`** (`FIPS 205`) | Cat 5 | `64 B` | `128 B` | `49,856 B` | أسرع توقيع Cat 5 لكنه الأضخم |
 
+```rust
+const MLKEM768_PK: usize = 1_184;
+const MLKEM768_CT: usize = 1_088;
+const X25519_PUB: usize = 32;
+const TCP_IPV4_MSS: usize = 1_460;
+
+let client_share = MLKEM768_PK + X25519_PUB; // 1,216 B
+let server_share = MLKEM768_CT + X25519_PUB; // 1,120 B
+assert!(client_share < TCP_IPV4_MSS && client_share + 300 > TCP_IPV4_MSS);
+println!("client_share={client_share}B server_share={server_share}B");
+// client_share=1216B server_share=1120B
+```
+
+**شرح خطوةً بخطوة:**
+1. يجمع `ClientKeyShare` الهجين مفتاح `ML-KEM-768` العام (`1,184 B`) مع مفتاح `X25519` (`32 B`) بإجمالي `1,216 B`.
+2. رغم بقائه أقل من `TCP MSS` (`1,460 B`) وحده، فإن إضافة بقية ترويسات وامتدادات `TLS ClientHello` (~`300 B`) تتجاوز مقطع `TCP` واحدًا.
+3. لذلك تخطّط البروتوكولات الحديثة لميزانية حزمتين عند نشر المصافحة الهجينة على `TCP` و `QUIC`.
+
 ---
 
-## 4. معمارية المُجمِّع الهجين (`X25519 + ML-KEM-768`) وتصفير الأسرار
+## 5. معمارية المُجمِّع الهجين (`X25519 + ML-KEM-768`)
 
-**المشكلة:** دمج سرّ كلاسيكي (`X25519`) مع سرّ ما بعد كمّي (`ML-KEM-768`) بـ `XOR` خام أو تركه داخل `Vec<u8>` غير مصفَّر يعرّض الجلسة لهجمات التخفيض وإعادة الربط وتسريب الذاكرة.
+**المشكلة:** دمج سرّ كلاسيكي (`X25519`) مع سرّ ما بعد كمّي (`ML-KEM-768`) بـ `XOR` خام دون فحص الأسرار الصفرية ودون ربط السياق يعرّض الجلسة لهجمات التخفيض وإعادة الربط.
 
-**التشبيه:** المُجمِّع الهجين يشبه **خزنة بقفلين مختلفين من مصنعين مستقلين**: لا تُفتح إلا بجمع مفتاحَي القفلين داخل **دالة اشتقاق مفاتيح (`KDF` — Key Derivation Function)** مثل `HKDF-SHA256` فوق **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>`.
+**التشبيه:** المُجمِّع الهجين يشبه **خزنة بقفلين مختلفين من مصنعين مستقلين**: لا تُفتح إلا بجمع مفتاحَي القفلين داخل **دالة اشتقاق مفاتيح (`KDF` — Key Derivation Function)** مثل `HKDF-SHA256` فوق **مادة المفتاح الأولية (`IKM` — Input Keying Material)** داخل `Zeroizing<[u8; 64]>` (راجع الدرس 9.2 لآلية التصفير).
 
 كما يُنقش رقم الغرفة وهوية الطرفين (`SuiteId` والمفاتيح العامة و `ct`) على القالب، ثم تُتلف المفاتيح المؤقتة فورًا؛ ويتوقف التشبيه إذا سمح الخادم بالتفاوض الصامت للرجوع إلى قفل واحد فقط.
 
@@ -141,29 +223,29 @@ fn main() -> Result<(), &'static str> {
                            Zeroizing<SessionKey (32B)>
 ```
 
-لتصفير كامل سعة مخزن سري (`0..capacity`) بما فيها السعة الاحتياطية (وفي الإنتاج نستخدم `Zeroizing<Vec<u8>>`):
+يبني المقطع التالي مادة المفتاح الأولية الهجينة (`IKM` بطول `64` بايتًا) بعد رفض أي سرّ صفري بزمن ثابت:
 
 ```rust
-use std::{ptr, sync::atomic::{Ordering, compiler_fence}};
-fn zeroize_vec(buf: &mut Vec<u8>) {
-    buf.resize(buf.capacity(), 0);
-    for b in buf.as_mut_slice() {
-        // SAFETY: `b` مرجع حصري لبايت مهيّأ داخل كامل السعة `0..capacity`.
-        unsafe { ptr::write_volatile(b, 0); }
-    }
-    compiler_fence(Ordering::SeqCst);
-    buf.clear();
+fn is_all_zero(bytes: &[u8; 32]) -> bool {
+    bytes.iter().fold(0u8, |acc, &b| acc | std::hint::black_box(b)) == 0
 }
-let mut secret_buf = Vec::with_capacity(64);
-secret_buf.extend_from_slice(b"ephemeral-ikm");
-zeroize_vec(&mut secret_buf);
-assert!(secret_buf.is_empty());
+fn assemble_hybrid_ikm(ss_x25519: &[u8; 32], ss_mlkem: &[u8; 32]) -> Option<[u8; 64]> {
+    (!is_all_zero(ss_x25519) && !is_all_zero(ss_mlkem)).then_some(())?;
+    let mut ikm = [0u8; 64]; // في الإنتاج: Zeroizing::new([0u8; 64]) قبل HKDF-SHA256
+    ikm[..32].copy_from_slice(ss_x25519);
+    ikm[32..].copy_from_slice(ss_mlkem);
+    Some(ikm)
+}
+assert!(assemble_hybrid_ikm(&[0u8; 32], &[0x22; 32]).is_none());
+let ikm = assemble_hybrid_ikm(&[0x11; 32], &[0x22; 32]).unwrap();
+println!("hybrid_ikm_len={}", ikm.len());
+// hybrid_ikm_len=64
 ```
 
 **شرح خطوةً بخطوة:**
-1. توسّع `buf.resize(buf.capacity(), 0)` الطول ليغطي السعة الاحتياطية (`len..capacity`) التي لا يراها التكرار العادي.
-2. تمسح `ptr::write_volatile` كل بايت مع `compiler_fence(Ordering::SeqCst)` لمنع **حذف الكتابة الميتة (`DSE` — Dead Store Elimination)**.
-3. يُفرّغ `buf.clear()` الطول بعد التأكد من مسح الذاكرة (وفي `TLS 1.3` يربط `Transcript Hash` كل حقول المصافحة، بينما يستخدم `X-Wing` الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`).
+1. ترفض `is_all_zero` أي سرّ مشترك صفري بالكامل (مثل ناتج نقطة رتبة منخفضة في `X25519`) قبل دمجه في `IKM`.
+2. تدمج `assemble_hybrid_ikm` السرَّين بترتيب ثابت (`ss_x25519 || ss_mlkem`) داخل مصفوفة `64` بايتًا لتمريرها إلى `HKDF-SHA256` داخل `Zeroizing<[u8; 64]>`.
+3. في `TLS 1.3` يربط `Transcript Hash` كل حقول المصافحة، بينما يستخدم `X-Wing` الصيغة `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
 
 ---
 
@@ -217,7 +299,7 @@ let _ = combine_hybrid(&mlkem_ss, &x25519_ss);
 
 ---
 
-## 5. توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — `FIPS 204`)
+## 6. توقيع رقمي ما بعد كمّي في Rust (`ML-DSA-65` — `FIPS 204`)
 
 **المشكلة:** كيف توقّع بيان إصدار أو برمجية ثابتة (`Firmware`) بتوقيع مقاوم للحواسيب الكمّية مع منع إعادة استخدام التوقيع في سياق بروتوكول مختلف وحماية المفتاح من هجمات حقن الأعطال؟
 
@@ -230,14 +312,15 @@ let _ = combine_hybrid(&mlkem_ss, &x25519_ss);
 use ml_dsa::common::getrandom::SysRng;
 use ml_dsa::{ExpandedSigningKey, Generate, MlDsa65, SigningKey};
 
-fn sign_and_verify_ml_dsa_65() {
+fn main() -> Result<(), &'static str> {
     let sk = SigningKey::<MlDsa65>::generate(); // يُصفَّر تلقائيًا عبر ZeroizeOnDrop
     let expanded = ExpandedSigningKey::<MlDsa65>::from_seed(sk.as_seed());
     let vk = expanded.verifying_key();
     let (msg, ctx) = (b"release-manifest-v1", b"firmware-sign-v1");
-    let sig = expanded.sign_randomized(msg, ctx, &mut SysRng).expect("valid ctx & RNG");
+    let sig = expanded.sign_randomized(msg, ctx, &mut SysRng).map_err(|_| "sign")?;
     assert!(vk.verify_with_context(msg, ctx, &sig));
     assert!(!vk.verify_with_context(msg, b"other-context", &sig));
+    Ok(())
 }
 ```
 

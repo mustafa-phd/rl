@@ -7,7 +7,7 @@
 > - **دفاعات الذاكرة و `Spectre`:** راجع [الدرس 11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 > - **داخليات وحدة الأمن العتادية (`HSM` — Hardware Security Module) ووحدة النظام الأساسي الموثوق (`TPM 2.0`) ومعيار `PKCS#11`:** مرجعها القياسي في [الدرس 11.3](../level-11-reverse-engineering-and-hardening/03-secure-transport-and-hardware-keys.md).
 
-**خريطة الدرس:** جولة `AEAD` في 14 سطرًا ← القنوات الجانبية ← `subtle` و `zeroize` ← القناع ثابت الزمن وتصفير `Drop` ← مطابقة الوسم والتبديل الشرطي ← ربط السياق عبر `AAD` ← رياضيات `Nonce` وحدّ عيد الميلاد ← اشتقاق المفاتيح `HKDF` والسرية الأمامية (`PFS`) ← حدّ الثقة العتادي والتشفير المغلَّف ← ملحق التحصين الإنتاجي الاختياري.
+**خريطة الدرس:** جولة `AEAD` في 14 سطرًا ← القنوات الجانبية والمقارنة ثابتة الزمن (`subtle`) ← تصفير الأسرار (`zeroize`) ← القناع ثابت الزمن ← تصفير `Drop` وحجب `Debug` ← هندسة `AEAD` وربط السياق عبر `AAD` ← رياضيات `Nonce` وحدّ عيد الميلاد ← اشتقاق المفاتيح `HKDF` والسرية الأمامية (`PFS`) ← حدّ الثقة العتادي والتشفير المغلَّف ← ملحق التحصين الإنتاجي الاختياري.
 
 ## برنامجك الأول: جولة ختم وفتح تشفير مصادَق (`AEAD`) ورفض التلاعب
 
@@ -40,36 +40,64 @@ fn main() -> Result<(), &'static str> {
 
 ---
 
-## 1. هجمات القنوات الجانبية وحزمتا `subtle` و `zeroize`
+## 1. هجمات القنوات الجانبية والمقارنة ثابتة الزمن عبر `subtle`
 
-**المشكلة:** حتى مع خوارزمية قوية، المقارنة العادية بـ `==` تتوقف عند أول بايت مختلف فتكشف رمز المصادقة (**`HMAC` — Hash-based Message Authentication Code**) بقياس زمن الاستجابة، وترك المفاتيح في الذاكرة بعد انتهائها يعرّضها للسرقة من السجلات أو تفريغ الذاكرة.
+**المشكلة:** حتى مع خوارزمية قوية، تتوقف المقارنة العادية بـ `==` عند أول بايت مختلف، فتكشف رمز المصادقة (**`HMAC` — Hash-based Message Authentication Code**) بقياس زمن الاستجابة.
 
-**التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه، وتمسح **`zeroize`** السبّورة فورًا بعد الخروج؛ ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI`/`ARMv8` أو خوارزمية `ChaCha20` القائمة على **عمليات الجمع والتدوير والـ XOR (`ARX` — Add-Rotate-XOR)**.
+**التشبيه:** مقارنة `==` العادية تشبه **قفل خزنة يُصدر صوت نقرة عند كل رقم صحيح**: السارق لا يجرّب كل التركيبات بل يصغي للزمن رقمًا بعد رقم؛ أما **`subtle`** فتغلق الصوت بجعل كل محاولة تستغرق الزمن نفسه؛ ويتوقف التشبيه عند جداول البحث في الذاكرة المخبّأة (`Cache`) حيث نحتاج عتاد `AES-NI`/`ARMv8` أو خوارزمية `ChaCha20` القائمة على **عمليات الجمع والتدوير والـ XOR (`ARX` — Add-Rotate-XOR)**.
 
 ```rust
-// [خارجي: يتطلب حزمتي subtle و zeroize (مع ميزة derive)]
+// [خارجي: يتطلب حزمة subtle]
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-#[derive(Zeroize, ZeroizeOnDrop)]
-struct EphemeralSeed([u8; 32]);
-
-fn verify_mac_and_pick(expected: &[u8; 32], actual: &[u8; 32], a: u8, b: u8) -> (bool, u8) {
-    let eq: Choice = expected.ct_eq(actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
-    let selected = u8::conditional_select(&b, &a, eq); // اختيار ثابت الزمن
-    let _tmp = Zeroizing::new(vec![0u8; 64]); // يُصفّر حتى السعة الاحتياطية عند Drop
-    (bool::from(eq), selected)
+fn main() -> Result<(), &'static str> {
+    let expected = [0xAAu8; 32];
+    let actual = [0xAAu8; 32];
+    let eq: Choice = expected.ct_eq(&actual); // مقارنة ثابتة الزمن محصّنة ضد LLVM
+    let picked = u8::conditional_select(&0u8, &1u8, eq); // اختيار بلا تفرّع شرطي
+    println!("matched={} picked={picked}", bool::from(eq));
+    // matched=true picked=1
+    bool::from(eq).then_some(()).ok_or("mac mismatch")
 }
 ```
 
 **شرح خطوةً بخطوة:**
 1. تقارن `ct_eq` جميع البايتات الـ `32` دون خروج مبكر وتُعيد `subtle::Choice` الذي يمنع محسّن `LLVM` من تحويلها إلى تفرّع شرطي (`if`/`jmp`).
-2. تختار `conditional_select` بين `a` و `b` بعمليات بتّية ثابتة الزمن دون أي تفرّع يعتمد على السرّ.
-3. تضمن `ZeroizeOnDrop` و `Zeroizing` مسح المفاتيح والسعة الاحتياطية (`len..capacity`) عبر `ptr::write_volatile` وحاجز `compiler_fence` عند `Drop`.
+2. تختار `conditional_select` بين `0u8` و `1u8` بعمليات بتّية ثابتة الزمن دون أي تفرّع يعتمد على السرّ.
+3. نحول `Choice` إلى `bool` عبر `bool::from(eq)` فقط عند الحدّ النهائي للقرار، لا داخل حلقة المقارنة.
 
 ---
 
-## 2. بناء القناع ثابت الزمن من المبادئ الأولى
+## 2. تصفير الأسرار حتميًا عبر `zeroize`
+
+**المشكلة:** ترك المفاتيح في الذاكرة بعد انتهاء استخدامها يعرّضها للتسريب عبر تفريغ الذاكرة أو إعادة استخدام الكومة، كما أن تصفيرها العادي قد يحذفه المحسّن.
+
+**التشبيه:** **`zeroize`** تشبه **مسح السبّورة فور مغادرة القاعة بتوثيق إجباري لا يُلغى**: تمسح البايتات والسعة الاحتياطية حتميًا عند `Drop`؛ ويتوقف التشبيه عند `mem::forget` أو `panic = "abort"` حيث لا يُستدعى `Drop`، كما قد تترك عمليات النقل بالقيمة نسخًا مؤقتة في السجلات.
+
+```rust
+// [خارجي: يتطلب حزمة zeroize (مع ميزة derive)]
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct EphemeralSeed([u8; 32]);
+
+fn main() -> Result<(), &'static str> {
+    let seed = EphemeralSeed([0x42u8; 32]);
+    let scratch = Zeroizing::new(vec![0xABu8; 64]); // يُصفّر حتى السعة الاحتياطية عند Drop
+    println!("seed_len={} scratch_len={}", seed.0.len(), scratch.len());
+    // seed_len=32 scratch_len=64
+    Ok(())
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يولّد الاشتقاق `#[derive(Zeroize, ZeroizeOnDrop)]` على `EphemeralSeed` دالة `Drop` تصفّر مصفوفة `[u8; 32]` تلقائيًا عند الخروج من النطاق.
+2. يغلّف `Zeroizing::new(vec![...])` المخزن المؤقت على الكومة فيمسح كامل السعة (`0..capacity`) بما فيها البايتات الاحتياطية.
+3. تعتمد `zeroize` داخليًا على `ptr::write_volatile` وحاجز `compiler_fence` لمنع المحسّن من حذف التصفير.
+
+---
+
+## 3. بناء القناع ثابت الزمن من المبادئ الأولى
 
 **المشكلة:** كيف تكتب عملية اختيار أو مقارنة بلا أي جملة `if` يمكن لمحسّن المترجم أو متنبّئ التفرّع (`Branch Predictor`) استغلالها لتسريب بتّ سري؟
 
@@ -143,7 +171,7 @@ println!("{cfg:?}"); // خطأ ترجمة E0277: `TlsClientConfig` doesn't imple
 
 ---
 
-## 3. هندسة `AEAD` وربط السياق عبر `AAD`
+## 4. هندسة `AEAD` وربط السياق عبر `AAD`
 
 **المشكلة:** التشفير بلا مصادقة (مثل `AES-CBC` وحده) يسمح بتعديل النص المشفّر وهجمات **مُنبّئ الحشو (`Padding Oracle` — استغلال رسائل خطأ حشو الكتل لكشف النص الواضح بايتًا بعد بايت)**، وحتى مع `AEAD` يظل المهاجم قادرًا على نسخ سجلّ مشفّر صالح ولصقه في مستخدم أو اتجاه آخر (**`Record Swapping`**) ما لم نربط سياقه في `AAD`.
 
@@ -197,17 +225,46 @@ println!("aad_len={} distinct_dir={}", c2s.len(), c2s != s2c);
 
 ---
 
-## 4. رياضيات الـ `Nonce` وحدّ عيد الميلاد (`Birthday Bounds`)
+## 5. رياضيات الـ `Nonce` وحدّ عيد الميلاد (`Birthday Bounds`)
 
 **المشكلة:** إعادة استخدام قيمة `Nonce` واحدة مرتين تحت المفتاح نفسه في `AES-256-GCM` أو `ChaCha20-Poly1305` تُلغي تيار التشفير (`keystream`) فتكشف $P_1 \oplus P_2$ وتكسر مفتاح المصادقة بالكامل.
 
-**التشبيه:** الـ `Nonce` يشبه **رقم تسلسل شيك بنكي لا يجوز تكراره**: إذا كان طول الرقم `96-bit` (`AES-GCM`) فإن التوليد العشوائي يصطدم عند نحو $2^{32}$ رسالة (مفارقة عيد الميلاد)، لذا نستخدم عدّادًا حتميًا رتيبًا (`IV ^ seq_u64`)، بينما يمنح `XChaCha20` (`192-bit`) مساحة عشوائية هائلة؛ ويتوقف التشبيه عند استعادة لقطة جهاز افتراضي (`VM Snapshot`) قد تعيد العدّاد للخلف، وهنا نلجأ لـ `AES-GCM-SIV`.
+**التشبيه:** الـ `Nonce` يشبه **رقم تسلسل شيك بنكي لا يجوز تكراره**: إذا كان طول الرقم `96-bit` (`AES-GCM`) فإن التوليد العشوائي يصطدم عند نحو $2^{32}$ رسالة (مفارقة عيد الميلاد)، لذا نستخدم عدّادًا حتميًا رتيبًا (`IV ^ seq_u64`)، بينما يمنح `XChaCha20` (`192-bit`) مساحة عشوائية هائلة.
+
+ويتوقف التشبيه عند استعادة لقطة جهاز افتراضي (`VM Snapshot`) قد تعيد العدّاد للخلف، وهنا نلجأ لـ `AES-GCM-SIV` (**متجه التهيئة الاصطناعي — Synthetic Initialization Vector**).
 
 | الخوارزمية | حجم الـ `Nonce` | سقف العشوائية (`Birthday Bound`) | أثر تكرار `Nonce` واحد | الاستراتيجية الصحيحة |
 | --- | --- | --- | --- | --- |
 | **AES-256-GCM** | **96-bit** (12B) | $\approx 2^{32}$ رسالة (`SP 800-38D`) | كشف $P_1 \oplus P_2$ + كسر مفتاح `GHASH` | **عدّاد حتمي رتيب** (`IV ^ seq_u64`) وتدوير قبل $2^{23}$ حزمة |
 | **ChaCha20-Poly1305** | **96-bit** (12B) | $\approx 2^{32}$ رسالة | كشف $P_1 \oplus P_2$ + كسر مفتاح `Poly1305` | **عدّاد حتمي رتيب** بلا التفاف؛ مثالي بلا `AES-NI` |
 | **XChaCha20-Poly1305** | **192-bit** (24B) | $\approx 2^{80}$ رسالة ($p \le 2^{-32}$) | نفس كسر `ChaCha20-Poly1305` إن فُرض التكرار | **آمن للتوليد العشوائي المستقل (`OsRng`)** |
+
+```rust
+fn derive_counter_nonce(static_iv: [u8; 12], seq: u64, limit: u64) -> Option<[u8; 12]> {
+    if seq >= limit {
+        return None; // إيقاف الجلسة وطلب تدوير المفتاح قبل السقف
+    }
+    let mut nonce = static_iv;
+    for (dst, b) in nonce[4..].iter_mut().zip(seq.to_be_bytes()) {
+        *dst ^= b;
+    }
+    Some(nonce)
+}
+let iv = [0x10u8; 12];
+assert_ne!(derive_counter_nonce(iv, 0, 100), derive_counter_nonce(iv, 1, 100));
+assert_eq!(derive_counter_nonce(iv, 100, 100), None);
+println!("monotonic nonce derivation ok");
+// monotonic nonce derivation ok
+```
+
+**شرح خطوةً بخطوة:**
+1. تفحص الدالة `seq >= limit` أولًا لإجبار تدوير المفتاح قبل بلوغ حدّ الأمان ومنع التفاف العدّاد.
+2. تدمج بايتات `seq.to_be_bytes()` عبر `XOR` مع البايتات الثمانية الأخيرة من `static_iv` وفق أسلوب `TLS 1.3`.
+3. تضمن هذه الصيغة الحتمية أن كل رقم تسلسل ينتج `Nonce` فريدًا دون الاعتماد على العشوائية في مساحة `96-bit`.
+
+### خطأ قريب (Near-Miss): تكرار `Nonce` يكشف $P_1 \oplus P_2$
+
+يكشف المثال التالي كيف يؤدي تكرار تيار التشفير الناتج عن `(Key, Nonce)` واحد إلى فضح الفارق بين الرسالتين فورًا:
 
 ```rust
 // ❌ [runtime] تكرار نفس keystream (بسبب تكرار Nonce مع نفس المفتاح) يكشف P1 ^ P2 فورًا!
@@ -221,14 +278,11 @@ let (c1, c2) = (xor_bytes(p1, &keystream), xor_bytes(p2, &keystream));
 assert_ne!(xor_bytes(&c1, &c2), xor_bytes(p1, p2), "فشل السرية: C1 ^ C2 كشف P1 ^ P2!");
 ```
 
-**شرح خطوةً بخطوة:**
-1. تشفّر `c1` و `c2` رسالتين مختلفتين بالـ `keystream` نفسه الناتج عن تكرار `(Key, Nonce)`.
-2. عند حساب `c1 ^ c2` يُلغى `keystream ^ keystream = 0` ويبقى `p1 ^ p2` مكشوفًا للمهاجم.
-3. لذلك تفرض واجهات Rust الآمنة استهلاك الـ `Nonce` كقيمة أحادية الاستخدام بالنقل (`move`) مع عدّاد لا يلتفّ.
+**لماذا يفشل؟** عند حساب `c1 ^ c2` يُلغى `keystream ^ keystream = 0` ويبقى `p1 ^ p2` مكشوفًا للمهاجم؛ لذلك تفرض واجهات Rust الآمنة استهلاك الـ `Nonce` بالنقل (`move`) مع عدّاد رتيب لا يلتفّ.
 
 ---
 
-## 5. اشتقاق المفاتيح عبر `HKDF` (`RFC 5869`) والسرية الأمامية (`PFS`)
+## 6. اشتقاق المفاتيح عبر `HKDF` (`RFC 5869`) والسرية الأمامية (`PFS`)
 
 **المشكلة:** استخدام سرّ خام (كناتج تبادل `X25519`) كمفتاح `AES` مباشر أو استخدام المفتاح نفسه للاتجاهين يخلق تداخلًا غير منتظم ويفتح هجمات الانعكاس (`Reflection Attacks`).
 
@@ -240,13 +294,16 @@ use hmac::{digest::FixedOutput, Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-fn hkdf_expand_32(prk: &[u8; 32], info: &[u8]) -> Zeroizing<[u8; 32]> {
+fn main() -> Result<(), &'static str> {
+    let prk = [0x11u8; 32];
     let mut okm = Zeroizing::new([0u8; 32]);
-    let mut mac = Hmac::<Sha256>::new_from_slice(prk).expect("HMAC accepts any key");
-    mac.update(info);
+    let mut mac = Hmac::<Sha256>::new_from_slice(&prk).map_err(|_| "hmac")?;
+    mac.update(b"myproto-v1/c2s-aead-key");
     mac.update(&[0x01u8]); // T(1) وفق RFC 5869 لكتلة بطول 32 بايت
     FixedOutput::finalize_into(mac, (&mut *okm).into());
-    okm
+    println!("derived_key_len={}", okm.len());
+    // derived_key_len=32
+    Ok(())
 }
 ```
 
@@ -257,7 +314,7 @@ fn hkdf_expand_32(prk: &[u8; 32], info: &[u8]) -> Zeroizing<[u8; 32]> {
 
 ---
 
-## 6. حدّ الثقة العتادي ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`)
+## 7. حدّ الثقة العتادي ونموذج التشفير المغلَّف (`Wrap-Before-Encrypt`)
 
 **المشكلة:** إبقاء **مفتاح التغليف الرئيسي (`KEK` — Key Encryption Key)** داخل ذاكرة العملية يعرّض جميع السجلات للسرقة عند أي تسريب ذاكرة أو ملف عطل (`core dump`).
 
@@ -296,7 +353,7 @@ println!("precheck_ok={}", precheck_envelope(&handle, 2, 5, 48));
 
 ## خطأ شائع
 
-> **الخطأ:** استخدام `==` العادي لمقارنة رمز `HMAC` أو توكن جلسة، أو توليد مفاتيح بـ `rand::rngs::SmallRng`، أو إهمال فرادة الـ `Nonce` في `AES-GCM`.
+> **الخطأ:** استخدام `==` العادي لمقارنة رمز `HMAC` أو رمز جلسة، أو توليد مفاتيح بـ `rand::rngs::SmallRng`، أو إهمال فرادة الـ `Nonce` في `AES-GCM`.
 > **التصحيح:** استخدم `subtle::ConstantTimeEq` للمقارنة، و `OsRng` لتوليد المفاتيح (علمًا أن `ThreadRng` **مولّد عشوائي آمن تشفيريًا `CSPRNG`** بخوارزمية `ChaCha12`)؛ ولا تكرّر `Nonce` أبدًا تحت المفتاح نفسه.
 
 ## توقّع النتيجة
@@ -340,10 +397,8 @@ use std::{fmt, ptr, sync::atomic::{compiler_fence, Ordering}};
 struct SecretKeyWords(Vec<u64>);
 impl Drop for SecretKeyWords {
     fn drop(&mut self) {
-        for w in &mut self.0 {
-            // SAFETY: كل كلمة مرجع حصري صالح؛ في الإنتاج استخدم Zeroizing<Vec<u64>>.
-            unsafe { ptr::write_volatile(w, 0u64); }
-        }
+        // SAFETY: كل كلمة مرجع حصري صالح؛ في الإنتاج استخدم Zeroizing<Vec<u64>>.
+        unsafe { for w in &mut self.0 { ptr::write_volatile(w, 0u64); } }
         compiler_fence(Ordering::SeqCst);
     }
 }
@@ -369,7 +424,7 @@ assert_eq!(format!("{:?}", SecretKeyWords(vec![1, 2])), "SecretKeyWords { word_c
 | --- | --- | --- |
 | `if cond { a } else { b }` أو قناع `bool` | **توليد تفرّع (`Branch Synthesis`):** يستبدل القناع البتّي بتفرّع `jmp` يكسر ثبات الزمن | **`subtle::Choice`:** يخفي القيمة خلف حاجز تحسين يمنع التفرّع |
 | `self.0.fill(0)` داخل `Drop` | **حذف الكتابة الميتة (`DSE`):** يحذف التصفير لأن الذاكرة ستُحرَّر فورًا | **`zeroize`:** `ptr::write_volatile` + `compiler_fence` + مسح `len..capacity` |
-| جداول بحث `SBOX[secret]` | هجمات **`Flush+Reload`** / **`Prime+Probe`** على ذاكرة `L3` المخبّأة | عتاد `AES-NI`/`ARMv8` أو تنفيذات `Bitsliced` أو `ChaCha20` |
+| جداول بحث `SBOX[secret]` | هجمات **`Flush+Reload`** / **`Prime+Probe`** على ذاكرة `L3` المخبّأة | عتاد `AES-NI`/`ARMv8` أو **تنفيذات مقسّمة بالبتّات (`Bitsliced`)** أو `ChaCha20` |
 
 ### 2. آلة الحالة أحادية الاستخدام (`Affine Typestate`)، `NonceSequence`، و `AeadOpener`
 
@@ -504,11 +559,11 @@ pub trait KekProvider: Send + Sync {
 }
 ```
 
-قبل أي نداء `KMS`، تتحقّق `open_record` من الفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD` بأخطاء مهيكلة.
+قبل أي نداء `KMS`، تتحقّق `open_record` من سقف طول `record_id` (`DEFAULT_MAX_RECORD_ID_LEN` عبر `EnvelopeError::RecordIdTooLarge`) والفتحة والإصدار وسقوف `wrapped_dek` و `ciphertext` وفيضان طول الـ `AAD` بأخطاء مهيكلة.
 
 يتكوّن الـ `AAD` المهيكل (`Wrap-Before-Encrypt`) من ترويسة ثابتة بطول **75 بايتًا** (`19` بايتًا لنطاق الفصل + `4` لـ `slot_id` + `4` لـ `key_version` + `32` لوسم `key_commitment` + `8` لطول `record_id` + `8` لطول `wrapped_dek`) متبوعةً ببايتات `record_id` و `wrapped_dek`.
 
-بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير الفرعي ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** استدعاء `Aes256Gcm::decrypt`، مطابقةً تمامًا لتنفيذ [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs):
+بعد فكّ تغليف `dek`، تشتق الدالة مفتاح التشفير الفرعي ووسم الالتزام الرباعي (`CMT-4`) عبر `HKDF-SHA256` (`Prk::extract` و `expand_into`) وتتحقّق منه بزمن ثابت (`ct_eq`) **قبل** استدعاء `Aes256Gcm::decrypt`، مطابقةً لكل فحوصات ما قبل `KMS` وبنية البيانات في [`src/aead/envelope.rs`](../examples/level-09-crypto-pqc/src/aead/envelope.rs) (مع تبسيط تجميع `aad` داخل `Vec<u8>` في الملحق للإيجاز بدل مخزن التجميع الداخلي في الحزمة):
 
 ```rust
 // [خارجي: يتطلب aes-gcm (0.11) و subtle و zeroize و level-09-crypto-pqc (test-vectors)]
@@ -527,16 +582,16 @@ pub fn open_record(
     use EnvelopeError::{AuthenticationFailed as Auth, *};
     let (ks, kv, es, ev) = (kek.slot_id, kek.key_version, env.slot_id, env.key_version);
     let (wd, w, c) = (env.wrapped_dek.as_slice(), env.wrapped_dek.len(), env.ciphertext.len());
-    let (tag, mw) = (AES_GCM_TAG_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN);
-    let mc = max_plaintext.saturating_add(tag);
+    let (tag, mw, mr) = (AES_GCM_TAG_LEN, DEFAULT_MAX_WRAPPED_DEK_LEN, DEFAULT_MAX_RECORD_ID_LEN);
+    let (r, mc) = (record_id.len(), max_plaintext.saturating_add(tag));
+    if r > mr { return Err(RecordIdTooLarge { record_id_len: r, max_record_id_len: mr }); }
     if ks != es { return Err(SlotIdMismatch { kek_slot: ks, envelope_slot: es }); }
     if kv != ev { return Err(KeyVersionMismatch { kek_version: kv, envelope_version: ev }); }
     (w > 0).then_some(()).ok_or(EmptyWrappedDek)?;
     if w > mw { return Err(WrappedDekTooLarge { wrapped_dek_len: w, max_wrapped_dek_len: mw }); }
     if c < tag { return Err(CiphertextTooShort { ciphertext_len: c, min_ciphertext_len: tag }); }
     if c > mc { return Err(CiphertextTooLarge { ciphertext_len: c, max_ciphertext_len: mc }); }
-    let _aad_len = 75usize.checked_add(record_id.len())
-        .and_then(|n| n.checked_add(w)).ok_or(AadLengthOverflow)?;
+    let _aad_len = 75usize.checked_add(r).and_then(|n| n.checked_add(w)).ok_or(AadLengthOverflow)?;
     let dek = kms.unwrap_dek(kek, wd).map_err(KmsFailed)?;
     let nonce = AesGcmInboundNonce::from_bytes(env.nonce);
     let prk = Prk::extract(ENVELOPE_HKDF_SALT_V2, &[dek.as_bytes(), nonce.as_bytes()])
@@ -544,12 +599,12 @@ pub fn open_record(
     let enc_key = SecretKey::try_from_writer(|o| prk.expand_into(&[ENVELOPE_ENC_KEY_LABEL_V2], o))
         .map_err(|_| Auth)?;
     let (s, v) = (es.to_be_bytes(), ev.to_be_bytes());
-    let (rl, wl) = ((record_id.len() as u64).to_be_bytes(), (w as u64).to_be_bytes());
+    let (rl, wl) = ((r as u64).to_be_bytes(), (w as u64).to_be_bytes());
     let mut cmt = Zeroizing::new([0u8; 32]);
     prk.expand_into(&[ENVELOPE_COMMIT_LABEL_V2, &s, &v, &rl, record_id, &wl, wd], &mut cmt)
         .map_err(|_| Auth)?;
-    let exp_cmt = CtDigest32::new(*cmt);
-    bool::from(exp_cmt.ct_eq(&CtDigest32::new(env.key_commitment))).then_some(()).ok_or(Auth)?;
+    let ok = CtDigest32::new(*cmt).ct_eq(&CtDigest32::new(env.key_commitment));
+    bool::from(ok).then_some(()).ok_or(Auth)?;
     let parts = [ENVELOPE_AAD_DOMAIN_V2, &s, &v, &env.key_commitment, &rl, record_id, &wl, wd];
     let aad: Vec<u8> = parts.into_iter().flat_map(|p| p.iter().copied()).collect();
     let payload = Payload { msg: &env.ciphertext, aad: &aad };

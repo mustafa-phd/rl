@@ -158,6 +158,21 @@ println!("differential oracle matched 5 boundary samples");
 | **`cargo-vet`** | هجمات **Zero-Day** قبل تسجيل أي `CVE` | يفرض مراجعة بشرية موقّعة لكل تبعية أو فرق إصدار (`cargo vet diff`). |
 | **`#![forbid(unsafe_code)]` + `cargo-geiger`** | تسلّل `unsafe` داخل نواتك أو تضخّمها في تبعياتك | يمنع `unsafe` وقت الترجمة، ويقيس `cargo-geiger` بصمة `unsafe` في التبعيات. |
 
+تجمع الأوامر التالية بوابات سلسلة التوريد الأربع التي يجب تشغيلها في كل طلب دمج (`PR`) قبل بناء الثنائي:
+
+```bash
+# بوابات سلسلة التوريد الإلزامية في CI قبل البناء النهائي
+cargo audit
+cargo deny check advisories bans licenses sources
+cargo vet
+cargo build --release --locked
+```
+
+**شرح خطوةً بخطوة:**
+1. يفحص `cargo audit` ملف `Cargo.lock` مقابل قاعدة `RustSec` لاكتشاف الثغرات المعروفة (`CVE`) والحزم المسحوبة.
+2. يفرض `cargo deny check` سياسات `deny.toml` الأربع: منع الحزم المسحوبة، وحظر التراخيص غير المسموحة والمصادر المجهولة.
+3. يشترط `cargo vet` وجود مراجعة بشرية موقّعة لكل تبعية جديدة، ثم يجمّد `cargo build --release --locked` شجرة التبعيات بالضبط كما في `Cargo.lock`.
+
 ### خطأ قريب (Near-Miss): استحالة تجاوز `#![forbid(unsafe_code)]`
 
 يوضح المثال التالي رفض المترجم محاولة فتح كتلة `unsafe` بـ `#[allow(unsafe_code)]` داخل حزمة مقيَّدة بـ `#![forbid(unsafe_code)]`:
@@ -174,9 +189,7 @@ fn bypass() {
 }
 ```
 
-**شرح خطوةً بخطوة:**
-1. السمة `#![forbid(unsafe_code)]` أقوى من `#[deny]` لأنها تمنع حتى كتابة `#[allow(unsafe_code)]` لتجاوزها.
-2. تذكر أنها تحكم حزمتك فقط ولا تمنع التبعيات الخارجية من استخدام `unsafe` أو `build.rs`؛ لذا ندمجها مع `cargo-deny` و `cargo-vet` و `default-features = false`.
+**لماذا يفشل؟** السمة `#![forbid(unsafe_code)]` أقوى من `#[deny]` لأنها تمنع حتى كتابة `#[allow(unsafe_code)]` لتجاوزها فيصدر المترجم خطأ `E0453`؛ وتذكر أنها تحكم حزمتك فقط ولا تمنع التبعيات الخارجية من `unsafe` أو `build.rs`، لذا ندمجها مع `cargo-deny` و `cargo-vet` و `default-features = false`.
 
 ---
 
@@ -287,7 +300,7 @@ cargo +1.100.1 build --release --locked --target x86_64-unknown-linux-gnu
 | المعيار | `cargo-fuzz` (`libFuzzer`) | `cargo-afl` (`AFL++`) |
 | --- | --- | --- |
 | **سلسلة الأدوات** | يتطلب **`nightly`** (لتغطية LLVM و `-Z sanitizer`) | يعمل على **Rust المستقر (`rustc 1.100.1+`)** |
-| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و `ASan` في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى |
+| **نقاط القوة** | تكامل فوري مع `#[derive(Arbitrary)]` و**مُطهّر العناوين (`ASan` — AddressSanitizer)** في `CI` | `Forkserver` + وضع مستمر (`afl::fuzz!`) وتوزيع متعدد النوى |
 
 ### 2. اختراق جدار رمز المصادقة (`MAC` — `256-bit`) ومُطهّرات الذاكرة (`Sanitizers`)
 
