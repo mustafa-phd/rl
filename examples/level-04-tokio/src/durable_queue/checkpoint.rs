@@ -30,18 +30,79 @@ pub(super) const MAX_WAL_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+const MIN_JOBS_SCRATCH_CAP: usize = 64;
+const MIN_PRUNED_SCRATCH_CAP: usize = 64;
+const MIN_ENCODED_SCRATCH_CAP: usize = 4 * 1024;
+const SCRATCH_SHRINK_MULTIPLIER: usize = 4;
+const SCRATCH_SHRINK_TARGET_MULTIPLIER: usize = 2;
+
+/// مخازن مؤقتة قابلة لإعادة الاستخدام عبر عمليات ضغط نقاط التحقّق (`Checkpoint Compaction`)
+/// مملوكة حصريًا لـ [`DiskCommitState`] المسلسَل بقفل `commit_lock` لتفادي أي تخصيص كومة
+/// داخل قفل `std::sync::Mutex<StoreInner>` في الحالة المستقرة.
+#[derive(Default)]
+pub(super) struct CheckpointScratch {
+    pub(super) jobs: Vec<JobRecord>,
+    pub(super) pruned_terminal_ids: Vec<JobId>,
+    pub(super) pruned_set: HashSet<JobId>,
+    pub(super) encoded: Vec<u8>,
+}
+
+impl CheckpointScratch {
+    /// تنظيف المراجع المحتجزة وتقليص المخازن المتضخّمة خارج قفل `inner_arc.lock()` بعد انحسار الذروة.
+    pub(super) fn finish_compaction(&mut self) {
+        let jobs_len = self.jobs.len();
+        let pruned_len = self.pruned_terminal_ids.len();
+        let encoded_len = self.encoded.len();
+
+        self.jobs.clear();
+        self.pruned_terminal_ids.clear();
+        self.pruned_set.clear();
+        self.encoded.clear();
+
+        shrink_vec_if_oversized(&mut self.jobs, jobs_len, MIN_JOBS_SCRATCH_CAP);
+        shrink_vec_if_oversized(
+            &mut self.pruned_terminal_ids,
+            pruned_len,
+            MIN_PRUNED_SCRATCH_CAP,
+        );
+        shrink_hashset_if_oversized(&mut self.pruned_set, pruned_len, MIN_PRUNED_SCRATCH_CAP);
+        shrink_vec_if_oversized(&mut self.encoded, encoded_len, MIN_ENCODED_SCRATCH_CAP);
+    }
+}
+
+fn shrink_vec_if_oversized<T>(buf: &mut Vec<T>, working_set: usize, floor: usize) {
+    let base = working_set.max(floor);
+    let threshold = base.saturating_mul(SCRATCH_SHRINK_MULTIPLIER);
+    if buf.capacity() > threshold {
+        buf.shrink_to(base.saturating_mul(SCRATCH_SHRINK_TARGET_MULTIPLIER));
+    }
+}
+
+fn shrink_hashset_if_oversized<T: Eq + std::hash::Hash>(
+    set: &mut HashSet<T>,
+    working_set: usize,
+    floor: usize,
+) {
+    let base = working_set.max(floor);
+    let threshold = base.saturating_mul(SCRATCH_SHRINK_MULTIPLIER);
+    if set.capacity() > threshold {
+        set.shrink_to(base.saturating_mul(SCRATCH_SHRINK_TARGET_MULTIPLIER));
+    }
+}
+
+#[derive(Default)]
 pub(super) struct DiskCommitState {
     pub(super) wal_entries: usize,
     pub(super) wal_bytes: u64,
+    pub(super) scratch: CheckpointScratch,
 }
 
-/// بيانات لقطة نقطة تحقّق مستخرَجة خارج قفل `std::sync::Mutex` لترميزها داخل `spawn_blocking`.
-pub(super) struct CheckpointData {
+/// ترويسة بيانات لقطة نقطة التحقّق المستخرَجة تحت قفل `std::sync::Mutex` لترميزها خارجه.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CheckpointHeader {
     pub(super) next_id: NonZeroU64,
     pub(super) next_lease_token: NonZeroU64,
     pub(super) checkpoint_wal_seq: u64,
-    pub(super) jobs: Vec<JobRecord>,
-    pub(super) pruned_terminal_ids: Vec<JobId>,
 }
 
 /// فصل صريح بين فشل ما قبل `rename` (القرص لم يتغيّر) وفشل `dir.sync_all` بعد `rename` (الملف الجديد أصبح حيًا).
@@ -71,42 +132,64 @@ impl FaultInjector {
     }
 }
 
-/// استخراج بيانات نقطة التحقّق مع تحديد السجلات النهائية الزائدة عن سقف الاحتفاظ دون تعديل الذاكرة بعد.
-pub(super) fn extract_checkpoint_data(
+/// استخراج بيانات نقطة التحقّق مباشرةً داخل مخازن [`CheckpointScratch`] القابلة لإعادة الاستخدام
+/// مع تخطّي `pruned_set` بالكامل عند `excess == 0` وحجز السعة الدقيقة عند `excess > 0`.
+pub(super) fn extract_checkpoint_data_into(
     inner: &StoreInner,
     max_retained_terminal_jobs: usize,
-) -> CheckpointData {
+    scratch: &mut CheckpointScratch,
+) -> CheckpointHeader {
+    scratch.jobs.clear();
+    scratch.pruned_terminal_ids.clear();
+    scratch.pruned_set.clear();
+
     let excess = inner
         .terminal_order
         .len()
         .saturating_sub(max_retained_terminal_jobs);
-    let mut pruned_terminal_ids = Vec::with_capacity(excess);
-    let mut pruned_set: HashSet<JobId> = HashSet::with_capacity(excess);
-    for &id in inner.terminal_order.iter().take(excess) {
-        if let Some(rec) = inner.jobs.get(&id)
-            && matches!(
-                rec.status,
-                JobStatus::Completed | JobStatus::DeadLetter { .. }
-            )
-            && pruned_set.insert(id)
-        {
-            pruned_terminal_ids.push(id);
+
+    if excess == 0 {
+        let total_jobs = inner.jobs.len();
+        if scratch.jobs.capacity() < total_jobs {
+            scratch.jobs.reserve_exact(total_jobs);
         }
+        scratch.jobs.extend(inner.jobs.values().cloned());
+    } else {
+        if scratch.pruned_terminal_ids.capacity() < excess {
+            scratch.pruned_terminal_ids.reserve_exact(excess);
+        }
+        if scratch.pruned_set.capacity() < excess {
+            scratch.pruned_set.reserve(excess);
+        }
+        for &id in inner.terminal_order.iter().take(excess) {
+            if let Some(rec) = inner.jobs.get(&id)
+                && matches!(
+                    rec.status,
+                    JobStatus::Completed | JobStatus::DeadLetter { .. }
+                )
+                && scratch.pruned_set.insert(id)
+            {
+                scratch.pruned_terminal_ids.push(id);
+            }
+        }
+
+        let retained_jobs = inner.jobs.len().saturating_sub(scratch.pruned_set.len());
+        if scratch.jobs.capacity() < retained_jobs {
+            scratch.jobs.reserve_exact(retained_jobs);
+        }
+        scratch.jobs.extend(
+            inner
+                .jobs
+                .values()
+                .filter(|rec| !scratch.pruned_set.contains(&rec.id))
+                .cloned(),
+        );
     }
 
-    let jobs = inner
-        .jobs
-        .values()
-        .filter(|rec| !pruned_set.contains(&rec.id))
-        .cloned()
-        .collect();
-
-    CheckpointData {
+    CheckpointHeader {
         next_id: inner.next_id,
         next_lease_token: inner.next_lease_token,
         checkpoint_wal_seq: inner.wal_seq,
-        jobs,
-        pruned_terminal_ids,
     }
 }
 
@@ -115,25 +198,34 @@ pub(super) const fn checkpoint_encode_capacity(job_count: usize) -> usize {
     64usize.saturating_add(job_count.saturating_mul(64))
 }
 
-/// ترميز بيانات نقطة التحقّق `DJOB0003` المحمية بـ `CRC32` (تُستدعى خارج قفل `Mutex` داخل `spawn_blocking`).
-pub(super) fn encode_checkpoint_data(
-    data: &mut CheckpointData,
+/// ترميز بيانات نقطة التحقّق `DJOB0003` المحمية بـ `CRC32` مباشرةً داخل `scratch.encoded`
+/// (تُستدعى خارج قفل `Mutex` داخل `spawn_blocking`).
+pub(super) fn encode_checkpoint_data_into(
+    header: CheckpointHeader,
+    scratch: &mut CheckpointScratch,
     now_instant: Instant,
     now_ms: u64,
-) -> Vec<u8> {
-    let mut out = Vec::with_capacity(checkpoint_encode_capacity(data.jobs.len()));
+) {
+    let out = &mut scratch.encoded;
+    let jobs = &mut scratch.jobs;
+
+    out.clear();
+    let required_cap = checkpoint_encode_capacity(jobs.len());
+    if out.capacity() < required_cap {
+        out.reserve(required_cap);
+    }
     out.extend_from_slice(SNAPSHOT_MAGIC);
-    out.extend_from_slice(&data.next_id.get().to_le_bytes());
-    out.extend_from_slice(&data.next_lease_token.get().to_le_bytes());
-    out.extend_from_slice(&data.checkpoint_wal_seq.to_le_bytes());
+    out.extend_from_slice(&header.next_id.get().to_le_bytes());
+    out.extend_from_slice(&header.next_lease_token.get().to_le_bytes());
+    out.extend_from_slice(&header.checkpoint_wal_seq.to_le_bytes());
 
-    data.jobs.sort_unstable_by_key(|r| r.id);
-    out.extend_from_slice(&(data.jobs.len() as u64).to_le_bytes());
+    jobs.sort_unstable_by_key(|r| r.id);
+    out.extend_from_slice(&(jobs.len() as u64).to_le_bytes());
 
-    for rec in &data.jobs {
+    for rec in jobs.iter() {
         out.extend_from_slice(&rec.id.get().to_le_bytes());
-        push_len_prefixed_str(&mut out, rec.idempotency_key.as_ref());
-        push_len_prefixed_str(&mut out, rec.payload.as_ref());
+        push_len_prefixed_str(out, rec.idempotency_key.as_ref());
+        push_len_prefixed_str(out, rec.payload.as_ref());
         out.extend_from_slice(&rec.attempts.to_le_bytes());
         out.extend_from_slice(&rec.max_attempts.get().to_le_bytes());
         let run_at_ms = instant_to_epoch_ms(rec.run_at, now_instant, now_ms);
@@ -146,7 +238,7 @@ pub(super) fn encode_checkpoint_data(
                 locked_until,
             } => {
                 out.push(1);
-                push_len_prefixed_str(&mut out, owner.as_ref());
+                push_len_prefixed_str(out, owner.as_ref());
                 out.extend_from_slice(&lease_token.get().to_le_bytes());
                 let locked_until_ms = instant_to_epoch_ms(*locked_until, now_instant, now_ms);
                 out.extend_from_slice(&locked_until_ms.to_le_bytes());
@@ -154,20 +246,21 @@ pub(super) fn encode_checkpoint_data(
             JobStatus::Completed => out.push(2),
             JobStatus::DeadLetter { last_error } => {
                 out.push(3);
-                push_len_prefixed_str(&mut out, last_error.as_ref());
+                push_len_prefixed_str(out, last_error.as_ref());
             }
         }
     }
 
-    let checksum = crc32_ieee(&out);
+    let checksum = crc32_ieee(out);
     out.extend_from_slice(&checksum.to_le_bytes());
-    out
 }
 
 #[cfg(test)]
 pub(super) fn encode_snapshot(inner: &StoreInner, now_instant: Instant, now_ms: u64) -> Vec<u8> {
-    let mut data = extract_checkpoint_data(inner, usize::MAX);
-    encode_checkpoint_data(&mut data, now_instant, now_ms)
+    let mut scratch = CheckpointScratch::default();
+    let header = extract_checkpoint_data_into(inner, usize::MAX, &mut scratch);
+    encode_checkpoint_data_into(header, &mut scratch, now_instant, now_ms);
+    scratch.encoded
 }
 
 #[cfg(test)]
@@ -400,7 +493,8 @@ pub(super) fn persist_checkpoint_atomic(
 }
 
 /// ضغط نقطة تحقّق ذرّية داخل `spawn_blocking`:
-/// - لا يُستدعى `encode_checkpoint_data` أبدًا تحت قفل `self.inner.lock()`.
+/// - لا يُستدعى `encode_checkpoint_data_into` أو تقليص المخازن أبدًا تحت قفل `self.inner.lock()`.
+/// - يُعيد استخدام مخازن [`CheckpointScratch`] في [`DiskCommitState`] لتفادي تخصيصات الكومة المتكررة.
 /// - يُفصل فشل ما قبل `rename` عن فشل `dir.sync_all` بعدها لمنع انقسام الذاكرة عن القرص (`Split-Brain`).
 /// - عند `PostRenameDirSync` يبقى ملف `.wal` القديم على القرص حتى ينجح ضغط لاحق، لذا يُحفَظ `commit_state.wal_bytes`.
 pub(super) fn compact_checkpoint_blocking(
@@ -411,22 +505,31 @@ pub(super) fn compact_checkpoint_blocking(
     commit_state: &mut DiskCommitState,
     #[cfg(test)] faults: Option<&FaultInjector>,
 ) -> Result<(), StoreError> {
-    let mut checkpoint_data = {
+    let header = {
         let inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
-        extract_checkpoint_data(&inner, policy.max_retained_terminal_jobs)
+        extract_checkpoint_data_into(
+            &inner,
+            policy.max_retained_terminal_jobs,
+            &mut commit_state.scratch,
+        )
     };
-    let bytes = encode_checkpoint_data(&mut checkpoint_data, Instant::now(), now_epoch_ms());
+    encode_checkpoint_data_into(
+        header,
+        &mut commit_state.scratch,
+        Instant::now(),
+        now_epoch_ms(),
+    );
 
-    match persist_checkpoint_atomic(
+    let result = match persist_checkpoint_atomic(
         checkpoint_path,
-        &bytes,
+        &commit_state.scratch.encoded,
         #[cfg(test)]
         faults,
     ) {
         Ok(()) => {
             {
                 let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                inner.prune_terminal_ids(&checkpoint_data.pruned_terminal_ids);
+                inner.prune_terminal_ids(&commit_state.scratch.pruned_terminal_ids);
             }
             remove_wal_after_checkpoint(wal_path);
             commit_state.wal_entries = 0;
@@ -440,12 +543,15 @@ pub(super) fn compact_checkpoint_blocking(
             // مع الحفاظ على `commit_state.wal_bytes` الفعلي على القرص حتى ينجح ضغط لاحق يزيله.
             {
                 let mut inner = inner_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                inner.prune_terminal_ids(&checkpoint_data.pruned_terminal_ids);
+                inner.prune_terminal_ids(&commit_state.scratch.pruned_terminal_ids);
             }
             commit_state.wal_entries = 0;
             Err(err)
         }
-    }
+    };
+
+    commit_state.scratch.finish_compaction();
+    result
 }
 
 /// استرداد الحالة من نقطة التحقّق ثم إعادة تشغيل إطارات WAL الصالحة (`wal_seq > checkpoint_wal_seq`)
@@ -529,11 +635,12 @@ fn load_or_init_checkpoint(
         }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             let empty = StoreInner::default();
-            let mut data = extract_checkpoint_data(&empty, usize::MAX);
-            let bytes = encode_checkpoint_data(&mut data, now_instant, now_ms);
+            let mut scratch = CheckpointScratch::default();
+            let header = extract_checkpoint_data_into(&empty, usize::MAX, &mut scratch);
+            encode_checkpoint_data_into(header, &mut scratch, now_instant, now_ms);
             persist_checkpoint_atomic(
                 checkpoint_path,
-                &bytes,
+                &scratch.encoded,
                 #[cfg(test)]
                 None,
             )

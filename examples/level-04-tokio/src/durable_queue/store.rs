@@ -3,7 +3,9 @@
 
 #[cfg(test)]
 use super::checkpoint::FaultInjector;
-use super::checkpoint::{DiskCommitState, compact_checkpoint_blocking, open_store_blocking};
+use super::checkpoint::{
+    CheckpointScratch, DiskCommitState, compact_checkpoint_blocking, open_store_blocking,
+};
 use super::state::StoreInner;
 use super::types::{
     CompactionPolicy, DeadLetterOutcome, EnqueueOutcome, FailOutcome, JobId, JobRecord, JobStatus,
@@ -19,6 +21,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+
+#[cfg(test)]
+pub(super) struct ScratchStats {
+    pub(super) jobs_len: usize,
+    pub(super) pruned_ids_len: usize,
+    pub(super) pruned_set_len: usize,
+    pub(super) encoded_len: usize,
+    pub(super) jobs_cap: usize,
+    pub(super) pruned_ids_cap: usize,
+    pub(super) pruned_set_cap: usize,
+    pub(super) encoded_cap: usize,
+}
 
 #[derive(Clone, Default)]
 enum PersistenceBackend {
@@ -87,6 +101,7 @@ impl DurableJobStore {
                 commit_lock: Arc::new(tokio::sync::Mutex::new(DiskCommitState {
                     wal_entries: recovered.wal_entries,
                     wal_bytes: recovered.wal_bytes,
+                    scratch: CheckpointScratch::default(),
                 })),
                 #[cfg(test)]
                 faults: Arc::new(FaultInjector::default()),
@@ -157,6 +172,28 @@ impl DurableJobStore {
             PersistenceBackend::Disk { commit_lock, .. } => {
                 let guard = commit_lock.lock().await;
                 Some((guard.wal_entries, guard.wal_bytes))
+            }
+        }
+    }
+
+    /// قراءة أطوال وسعات مخازن [`CheckpointScratch`] لأغراض اختبارات الوحدة فقط.
+    #[cfg(test)]
+    pub(super) async fn disk_scratch_stats(&self) -> Option<ScratchStats> {
+        match &self.backend {
+            PersistenceBackend::InMemory => None,
+            PersistenceBackend::Disk { commit_lock, .. } => {
+                let guard = commit_lock.lock().await;
+                let s = &guard.scratch;
+                Some(ScratchStats {
+                    jobs_len: s.jobs.len(),
+                    pruned_ids_len: s.pruned_terminal_ids.len(),
+                    pruned_set_len: s.pruned_set.len(),
+                    encoded_len: s.encoded.len(),
+                    jobs_cap: s.jobs.capacity(),
+                    pruned_ids_cap: s.pruned_terminal_ids.capacity(),
+                    pruned_set_cap: s.pruned_set.capacity(),
+                    encoded_cap: s.encoded.capacity(),
+                })
             }
         }
     }
