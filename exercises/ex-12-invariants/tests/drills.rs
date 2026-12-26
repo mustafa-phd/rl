@@ -92,6 +92,83 @@ fn main() {
 }
 "#;
 
+const DRILL01_PRIVATE_CONSTRUCTOR_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let _forged = drill::policy::NonZeroRate(0);
+}
+"#;
+
+const DRILL02_INVALID_TRANSITION_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let staged = drill::deploy::ReleasePipeline::stage("api-gateway", 1);
+    let _ = staged.promote();
+}
+"#;
+
+const DRILL02_PRIVATE_FIELD_PROBE: &str = r#"
+extern crate drill;
+use core::marker::PhantomData;
+
+fn main() {
+    let _forged: drill::deploy::ReleasePipeline<drill::deploy::Released> =
+        drill::deploy::ReleasePipeline {
+            service: "forged",
+            version: 99,
+            _stage: PhantomData,
+        };
+}
+"#;
+
+const DRILL02_SEALED_TRAIT_PROBE: &str = r#"
+extern crate drill;
+
+struct ForgedStage;
+impl drill::deploy::DeployStage for ForgedStage {}
+
+fn main() {}
+"#;
+
+const DRILL03_MISMATCHED_WIDTH_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let mut lanes = [1u16, 2, 3, 4];
+    let wide_cursor = drill::frame::FrameCursor::<8>::at(2).expect("valid");
+    let _ = drill::frame::write_lane(&mut lanes, wide_cursor, 9);
+}
+"#;
+
+const DRILL03_PRIVATE_FIELD_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let _forged = drill::frame::FrameCursor::<4> { offset: 99 };
+}
+"#;
+
+const DRILL04_PRIVATE_CONSTRUCTOR_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let _forged = drill::audit::WritePermit(());
+}
+"#;
+
+const DRILL04_DOUBLE_USE_PROBE: &str = r#"
+extern crate drill;
+
+fn main() {
+    let mut log = drill::audit::AuditLog::new();
+    let permit = log.issue_permit(true).expect("permit");
+    log.append_entry(permit, 1);
+    log.append_entry(permit, 2);
+}
+"#;
+
 fn drill_contract(file_name: &str) -> DrillContract {
     match file_name {
         "01_private_witness_constructor.rs" => {
@@ -720,6 +797,366 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         !errs03.is_empty(),
         "يجب أن يرفض المشغّل الخارجي التطبيق المزيف الذي يثبّت الحد عند 4 بدل WIDTH في `FrameCursor`"
     );
+
+    assert_drill01_probe_self_checks();
+    assert_drill02_probe_self_checks();
+    assert_drill03_probe_self_checks();
+    assert_drill04_probe_self_checks();
+}
+
+fn run_single_probe_check(
+    label: &str,
+    file_name: &'static str,
+    src: &str,
+    driver: &'static str,
+    probe: (&'static str, &'static str, &'static str, &'static str),
+) -> Vec<String> {
+    let tmp = ex_guard_kit::drills::TempDirGuard::new(label);
+    std::fs::write(tmp.path().join(file_name), src).expect("write probe self-check drill");
+    DrillSuite::new(label, env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(tmp.path())
+        .add_lib_with_driver(file_name, "drill", true, driver)
+        .expect_external_compile_fail(file_name, probe.0, probe.1, probe.2, probe.3)
+        .run_collecting_errors()
+}
+
+fn assert_drill01_probe_self_checks() {
+    let solved_drill01 = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub mod policy {\n",
+        "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+        "    pub struct NonZeroRate(u32);\n",
+        "    impl NonZeroRate {\n",
+        "        pub const fn new(rate: u32) -> Option<Self> { if rate > 0 { Some(Self(rate)) } else { None } }\n",
+        "        pub const fn per_sec(self) -> u32 { self.0 }\n",
+        "    }\n",
+        "}\n",
+        "pub fn burst_budget(rate: policy::NonZeroRate, secs: u32) -> u32 { rate.per_sec().saturating_mul(secs) }\n",
+        "pub fn compute_budget(rate: u32, secs: u32) -> Option<u32> {\n",
+        "    let valid = policy::NonZeroRate::new(rate)?;\n",
+        "    Some(burst_budget(valid, secs))\n",
+        "}\n",
+    );
+    let probe01 = (
+        "E0603",
+        "NonZeroRate",
+        DRILL01_PRIVATE_CONSTRUCTOR_PROBE,
+        "drill01 E0603",
+    );
+    let ok01 = run_single_probe_check(
+        "ex12_p01_ok",
+        "01_private_witness_constructor.rs",
+        solved_drill01,
+        DRILL01_DRIVER,
+        probe01,
+    );
+    assert!(
+        ok01.is_empty(),
+        "solved drill01 must pass E0603 probe: {ok01:?}"
+    );
+    let bad01 = run_single_probe_check(
+        "ex12_p01_bad",
+        "01_private_witness_constructor.rs",
+        &solved_drill01.replace(
+            "pub struct NonZeroRate(u32);",
+            "pub struct NonZeroRate(pub u32);",
+        ),
+        DRILL01_DRIVER,
+        probe01,
+    );
+    assert!(
+        !bad01.is_empty(),
+        "public NonZeroRate field must fail E0603 probe"
+    );
+}
+
+fn assert_drill02_probe_self_checks() {
+    let solved_drill02 = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "#![forbid(unsafe_code)]\n",
+        "pub mod deploy {\n",
+        "    use core::marker::PhantomData;\n",
+        "    mod sealed { pub trait Sealed {} }\n",
+        "    pub trait DeployStage: sealed::Sealed {}\n",
+        "    #[derive(Debug)] pub struct Staged(());\n",
+        "    #[derive(Debug)] pub struct Approved(());\n",
+        "    #[derive(Debug)] pub struct Released(());\n",
+        "    impl sealed::Sealed for Staged {}\n",
+        "    impl sealed::Sealed for Approved {}\n",
+        "    impl sealed::Sealed for Released {}\n",
+        "    impl DeployStage for Staged {}\n",
+        "    impl DeployStage for Approved {}\n",
+        "    impl DeployStage for Released {}\n",
+        "    #[derive(Debug)]\n",
+        "    pub struct ReleasePipeline<S: DeployStage> { service: &'static str, version: u16, _stage: PhantomData<fn() -> S> }\n",
+        "    impl ReleasePipeline<Staged> {\n",
+        "        pub const fn stage(service: &'static str, version: u16) -> Self { Self { service, version, _stage: PhantomData } }\n",
+        "        pub fn approve(self, ok: bool) -> Result<ReleasePipeline<Approved>, Self> {\n",
+        "            if ok { Ok(ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData }) } else { Err(self) }\n",
+        "        }\n",
+        "    }\n",
+        "    impl ReleasePipeline<Approved> {\n",
+        "        pub fn promote(self) -> ReleasePipeline<Released> { ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData } }\n",
+        "    }\n",
+        "    impl ReleasePipeline<Released> {\n",
+        "        pub const fn summary(&self) -> (&'static str, u16) { (self.service, self.version) }\n",
+        "    }\n",
+        "}\n",
+        "pub fn run_release_pipeline(svc: &'static str, ver: u16, ok: bool) -> Result<(&'static str, u16), &'static str> {\n",
+        "    let staged = deploy::ReleasePipeline::stage(svc, ver);\n",
+        "    let approved = staged.approve(ok).map_err(|_| \"rejected\")?;\n",
+        "    Ok(approved.promote().summary())\n",
+        "}\n",
+    );
+    let p02_trans = (
+        "E0599",
+        "promote",
+        DRILL02_INVALID_TRANSITION_PROBE,
+        "drill02 E0599",
+    );
+    let p02_field = (
+        "E0451",
+        "service",
+        DRILL02_PRIVATE_FIELD_PROBE,
+        "drill02 E0451",
+    );
+    let p02_seal = (
+        "E0277",
+        "Sealed",
+        DRILL02_SEALED_TRAIT_PROBE,
+        "drill02 E0277",
+    );
+
+    for (tag, probe) in [
+        ("trans", p02_trans),
+        ("field", p02_field),
+        ("seal", p02_seal),
+    ] {
+        let ok = run_single_probe_check(
+            &format!("ex12_p02_ok_{tag}"),
+            "02_sealed_typestate_transition.rs",
+            solved_drill02,
+            DRILL02_DRIVER,
+            probe,
+        );
+        assert!(
+            ok.is_empty(),
+            "solved drill02 must pass {tag} probe: {ok:?}"
+        );
+    }
+
+    let weak_trans = solved_drill02.replace(
+        "impl ReleasePipeline<Staged> {",
+        "impl ReleasePipeline<Staged> {\n        pub fn promote(self) -> ReleasePipeline<Released> { ReleasePipeline { service: self.service, version: self.version, _stage: PhantomData } }",
+    );
+    assert!(
+        !run_single_probe_check(
+            "ex12_p02_bad_trans",
+            "02_sealed_typestate_transition.rs",
+            &weak_trans,
+            DRILL02_DRIVER,
+            p02_trans
+        )
+        .is_empty(),
+        "exposing promote on Staged must fail E0599 probe"
+    );
+
+    let weak_field = solved_drill02.replace(
+        "{ service: &'static str, version: u16, _stage: PhantomData<fn() -> S> }",
+        "{ pub service: &'static str, pub version: u16, pub _stage: PhantomData<fn() -> S> }",
+    );
+    assert!(
+        !run_single_probe_check(
+            "ex12_p02_bad_field",
+            "02_sealed_typestate_transition.rs",
+            &weak_field,
+            DRILL02_DRIVER,
+            p02_field
+        )
+        .is_empty(),
+        "public ReleasePipeline fields must fail E0451 probe"
+    );
+
+    let weak_seal = solved_drill02
+        .replace("    mod sealed { pub trait Sealed {} }\n", "")
+        .replace(
+            "pub trait DeployStage: sealed::Sealed {}",
+            "pub trait DeployStage {}",
+        )
+        .replace("    impl sealed::Sealed for Staged {}\n", "")
+        .replace("    impl sealed::Sealed for Approved {}\n", "")
+        .replace("    impl sealed::Sealed for Released {}\n", "");
+    assert!(
+        !run_single_probe_check(
+            "ex12_p02_bad_seal",
+            "02_sealed_typestate_transition.rs",
+            &weak_seal,
+            DRILL02_DRIVER,
+            p02_seal
+        )
+        .is_empty(),
+        "unsealed DeployStage must fail E0277 probe"
+    );
+}
+
+fn assert_drill03_probe_self_checks() {
+    let solved_drill03 = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "#![forbid(unsafe_code)]\n",
+        "pub mod frame {\n",
+        "    #[derive(Debug, Clone, Copy, PartialEq, Eq)]\n",
+        "    pub struct FrameCursor<const WIDTH: usize> { offset: usize }\n",
+        "    impl<const WIDTH: usize> FrameCursor<WIDTH> {\n",
+        "        pub const fn at(offset: usize) -> Option<Self> { if offset < WIDTH { Some(Self { offset }) } else { None } }\n",
+        "        pub const fn offset(self) -> usize { self.offset }\n",
+        "    }\n",
+        "    pub fn write_lane<const WIDTH: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<WIDTH>, value: u16) -> u16 {\n",
+        "        let prev = frame[cursor.offset()];\n",
+        "        frame[cursor.offset()] = value;\n",
+        "        prev\n",
+        "    }\n",
+        "}\n",
+        "pub fn update_lane_2(lanes: &mut [u16; 4], value: u16) -> u16 {\n",
+        "    let cursor = frame::FrameCursor::<4>::at(2).expect(\"valid\");\n",
+        "    frame::write_lane(lanes, cursor, value)\n",
+        "}\n",
+    );
+    let p03_width = (
+        "E0308",
+        "FrameCursor",
+        DRILL03_MISMATCHED_WIDTH_PROBE,
+        "drill03 E0308",
+    );
+    let p03_field = (
+        "E0451",
+        "offset",
+        DRILL03_PRIVATE_FIELD_PROBE,
+        "drill03 E0451",
+    );
+
+    for (tag, probe) in [("width", p03_width), ("field", p03_field)] {
+        let ok = run_single_probe_check(
+            &format!("ex12_p03_ok_{tag}"),
+            "03_const_generic_bounds_token.rs",
+            solved_drill03,
+            DRILL03_DRIVER,
+            probe,
+        );
+        assert!(
+            ok.is_empty(),
+            "solved drill03 must pass {tag} probe: {ok:?}"
+        );
+    }
+
+    let weak_width = solved_drill03.replace(
+        "pub fn write_lane<const WIDTH: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<WIDTH>, value: u16) -> u16",
+        "pub fn write_lane<const WIDTH: usize, const CW: usize>(frame: &mut [u16; WIDTH], cursor: FrameCursor<CW>, value: u16) -> u16",
+    );
+    assert!(
+        !run_single_probe_check(
+            "ex12_p03_bad_width",
+            "03_const_generic_bounds_token.rs",
+            &weak_width,
+            DRILL03_DRIVER,
+            p03_width
+        )
+        .is_empty(),
+        "decoupled WIDTH const generic must fail E0308 probe"
+    );
+
+    let weak_offset = solved_drill03.replace("{ offset: usize }", "{ pub offset: usize }");
+    assert!(
+        !run_single_probe_check(
+            "ex12_p03_bad_field",
+            "03_const_generic_bounds_token.rs",
+            &weak_offset,
+            DRILL03_DRIVER,
+            p03_field
+        )
+        .is_empty(),
+        "public FrameCursor::offset must fail E0451 probe"
+    );
+}
+
+fn assert_drill04_probe_self_checks() {
+    let solved_drill04 = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub mod audit {\n",
+        "    use core::mem::size_of;\n",
+        "    pub struct WritePermit(());\n",
+        "    pub struct AuditLog { entries: Vec<u64> }\n",
+        "    impl AuditLog {\n",
+        "        pub const fn new() -> Self { Self { entries: Vec::new() } }\n",
+        "        pub fn issue_permit(&self, authorized: bool) -> Option<WritePermit> {\n",
+        "            let _ = size_of::<WritePermit>();\n",
+        "            if authorized { Some(WritePermit(())) } else { None }\n",
+        "        }\n",
+        "        pub fn append_entry(&mut self, _permit: WritePermit, seq: u64) { self.entries.push(seq); }\n",
+        "        pub fn entries(&self) -> &[u64] { &self.entries }\n",
+        "    }\n",
+        "}\n",
+        "pub fn record_two_entries(first: u64, second: u64) -> Vec<u64> {\n",
+        "    let mut log = audit::AuditLog::new();\n",
+        "    let p1 = log.issue_permit(true).expect(\"p1\");\n",
+        "    log.append_entry(p1, first);\n",
+        "    let p2 = log.issue_permit(true).expect(\"p2\");\n",
+        "    log.append_entry(p2, second);\n",
+        "    log.entries().to_vec()\n",
+        "}\n",
+    );
+    let p04_ctor = (
+        "E0603",
+        "WritePermit",
+        DRILL04_PRIVATE_CONSTRUCTOR_PROBE,
+        "drill04 E0603",
+    );
+    let p04_move = ("E0382", "permit", DRILL04_DOUBLE_USE_PROBE, "drill04 E0382");
+
+    for (tag, probe) in [("ctor", p04_ctor), ("move", p04_move)] {
+        let ok = run_single_probe_check(
+            &format!("ex12_p04_ok_{tag}"),
+            "04_zero_sized_proof_token_linear.rs",
+            solved_drill04,
+            DRILL04_DRIVER,
+            probe,
+        );
+        assert!(
+            ok.is_empty(),
+            "solved drill04 must pass {tag} probe: {ok:?}"
+        );
+    }
+
+    let weak_ctor = solved_drill04.replace(
+        "pub struct WritePermit(());",
+        "pub struct WritePermit(pub ());",
+    );
+    assert!(
+        !run_single_probe_check(
+            "ex12_p04_bad_ctor",
+            "04_zero_sized_proof_token_linear.rs",
+            &weak_ctor,
+            DRILL04_DRIVER,
+            p04_ctor
+        )
+        .is_empty(),
+        "public WritePermit(pub ()) must fail E0603 probe"
+    );
+
+    let weak_copy = solved_drill04.replace(
+        "pub struct WritePermit(());",
+        "#[derive(Clone, Copy)]\n    pub struct WritePermit(());",
+    );
+    assert!(
+        !run_single_probe_check(
+            "ex12_p04_bad_move",
+            "04_zero_sized_proof_token_linear.rs",
+            &weak_copy,
+            DRILL04_DRIVER,
+            p04_move
+        )
+        .is_empty(),
+        "Copy WritePermit must fail E0382 double-use probe"
+    );
 }
 
 #[test]
@@ -750,6 +1187,62 @@ fn drills_compile_and_pass() {
             DRILL04_DRIVER,
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard)
+        .expect_external_compile_fail(
+            "01_private_witness_constructor.rs",
+            "E0603",
+            "NonZeroRate",
+            DRILL01_PRIVATE_CONSTRUCTOR_PROBE,
+            "انتهاك بوابة الشاهد الخاص: تمكّن السائق الخارجي من بناء `policy::NonZeroRate` مباشرةً.",
+        )
+        .expect_external_compile_fail(
+            "02_sealed_typestate_transition.rs",
+            "E0599",
+            "promote",
+            DRILL02_INVALID_TRANSITION_PROBE,
+            "انتهاك انتقال الحالة: تمكّن السائق الخارجي من استدعاء `promote` على `ReleasePipeline<Staged>`.",
+        )
+        .expect_external_compile_fail(
+            "02_sealed_typestate_transition.rs",
+            "E0451",
+            "service",
+            DRILL02_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `deploy::ReleasePipeline` مباشرةً.",
+        )
+        .expect_external_compile_fail(
+            "02_sealed_typestate_transition.rs",
+            "E0277",
+            "Sealed",
+            DRILL02_SEALED_TRAIT_PROBE,
+            "انتهاك ختم السمة: تمكّن السائق الخارجي من تطبيق `DeployStage` على نوع خارجي.",
+        )
+        .expect_external_compile_fail(
+            "03_const_generic_bounds_token.rs",
+            "E0308",
+            "FrameCursor",
+            DRILL03_MISMATCHED_WIDTH_PROBE,
+            "انتهاك حدود العرض الثابت: تمكّن السائق الخارجي من تمرير `FrameCursor<8>` إلى مصفوفة بعرض `4`.",
+        )
+        .expect_external_compile_fail(
+            "03_const_generic_bounds_token.rs",
+            "E0451",
+            "offset",
+            DRILL03_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `frame::FrameCursor` مباشرة بحقل `offset`.",
+        )
+        .expect_external_compile_fail(
+            "04_zero_sized_proof_token_linear.rs",
+            "E0603",
+            "WritePermit",
+            DRILL04_PRIVATE_CONSTRUCTOR_PROBE,
+            "انتهاك رمز القدرة المختوم: تمكّن السائق الخارجي من بناء `audit::WritePermit(())` مباشرةً.",
+        )
+        .expect_external_compile_fail(
+            "04_zero_sized_proof_token_linear.rs",
+            "E0382",
+            "permit",
+            DRILL04_DOUBLE_USE_PROBE,
+            "انتهاك أحادية الاستخدام: تمكّن السائق الخارجي من إعادة استخدام `audit::WritePermit` بعد نقله.",
+        )
         .forbid_trait_compile_fail(
             "04_zero_sized_proof_token_linear.rs",
             "audit::WritePermit",
