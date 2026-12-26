@@ -27,7 +27,7 @@ unsafe extern "C" {
 }
 
 extern "C" fn double_val(x: c_int) -> c_int {
-    x * 2
+    x.checked_mul(2).unwrap_or(FFI_ERR_OVERFLOW)
 }
 
 fn verify_real_c_bridge(payload: &[u8]) -> (i32, i32) {
@@ -177,8 +177,10 @@ fn main() {
     // 9) دالة رد نداء C قابلة للفراغ (`Option<extern "C" fn>`) بفضل تحسين المؤشر الصفري (`NPO`)
     assert_eq!(mem::size_of::<FfiCallback>(), mem::size_of::<usize>());
     let cb_some = ffi_invoke_callback(Some(double_val), 21);
+    let cb_overflow = ffi_invoke_callback(Some(double_val), c_int::MAX);
     let cb_none = ffi_invoke_callback(None, 21);
     assert_eq!(cb_some, 42);
+    assert_eq!(cb_overflow, FFI_ERR_OVERFLOW);
     assert_eq!(cb_none, FFI_ERR_NULL);
 
     // 10) ربط ملف C حقيقي (`csrc/ffi_demo.c` عبر `build.rs`) ومقارنة `#[repr(C)]` مع `#[repr(Rust)]`
@@ -192,7 +194,7 @@ fn main() {
          ffi_bool_from_u8: 0=>{bool_zero}, 1=>{bool_one}, 42=>{bool_nonzero}\n\
          with_ffi_bytes: (null,0)=>{empty_len:?}, (null,4)=>{null_slice_err:?}, valid_len={valid_len}, valid_sum={valid_sum}\n\
          OpaqueHandle (RAII+NPO): null.is_none()={}, valid_non_null={valid_non_null}, destroys={}\n\
-         ffi_invoke_callback: Some(21)={cb_some}, None(21)={cb_none}\n\
+         ffi_invoke_callback: Some(21)={cb_some}, Some(MAX)={cb_overflow}, None(21)={cb_none}\n\
          real C (csrc/ffi_demo.c): sizeof(CFrameHeader)={} vs RustFrameHeader={}, checksum={c_hdr_checksum}, sum_bytes={c_bytes_sum}",
         stat.len,
         null_handle.is_none(),
@@ -200,4 +202,24 @@ fn main() {
         c_frame_header_size(),
         mem::size_of::<RustFrameHeader>(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_handles_normal_overflow_and_null() {
+        assert_eq!(ffi_invoke_callback(Some(double_val), 21), 42);
+        assert_eq!(ffi_invoke_callback(Some(double_val), -21), -42);
+        assert_eq!(
+            ffi_invoke_callback(Some(double_val), c_int::MAX),
+            FFI_ERR_OVERFLOW
+        );
+        assert_eq!(
+            ffi_invoke_callback(Some(double_val), c_int::MIN),
+            FFI_ERR_OVERFLOW
+        );
+        assert_eq!(ffi_invoke_callback(None, 21), FFI_ERR_NULL);
+    }
 }

@@ -113,7 +113,7 @@ fn crate_root_public_api_ffi_surface() {
     assert_eq!(out, 42);
 
     extern "C" fn inc(x: c_int) -> c_int {
-        x + 1
+        x.checked_add(1).unwrap_or(FFI_ERR_OVERFLOW)
     }
     let cb: FfiCallback = Some(inc);
     assert_eq!(ffi_invoke_callback(cb, 41), 42);
