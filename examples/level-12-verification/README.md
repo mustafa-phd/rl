@@ -7,9 +7,9 @@
 | المسار | الطبقة / الأداة | ما الذي يتحقق منه؟ |
 | --- | --- | --- |
 | `src/lib.rs` | `cargo test` + `proptest` + `#[cfg(kani)]` | `safe_midpoint`، `clamp_u32`، `saturating_discount`، `rle_encode`/`rle_decode`، إعادة تصدير `RingQueue<T, N>`، وآلة الحالة المختومة `VerifiedTx<State>` (`mod sealed` + `PhantomData<fn() -> State>`) |
-| `src/protocol.rs` | `proptest` + `#[cfg(kani)]` | محلّل إطارات ثنائية Big-Endian + `Fletcher-16` بصفر مسارات `panic!` |
+| `src/protocol.rs` | `proptest` + `#[cfg(kani)]` | محلّل إطارات ثنائية Big-Endian + `Fletcher-16` بتجميع `u32` مؤجّل الطيّ بصفر مسارات `panic!` |
 | `src/queue.rs` | `proptest` + `#[cfg(kani)]` | الطابور الحلقي `RingQueue<T, N>` (بما فيها `try_push_with` الكسولة) بثوابت الالتفاف والضغط العكسي وترتيب FIFO |
-| `src/service.rs` & `src/fuzz.rs` | `Tokio` + محرك Fuzzing حتمي | خدمة غير متزامنة بضغط عكسي وإغلاق منظّم + حزمة Fuzzing حتمية قابلة لإعادة الإنتاج |
+| `src/service.rs` & `src/fuzz.rs` | `Tokio` + محرك Fuzzing صفري التخصيص | خدمة غير متزامنة بحوض خانات مخصَّص مسبقًا ومقبض `FrameLease` (RAII) وكتابة خارج القفل + محرك Fuzzing صفري التخصيص |
 | `examples/capstone_system.rs` | مثال تنفيذي متكامل | تشغيل `protocol -> RingQueue -> CapstoneService -> Fuzz` من البداية للنهاية |
 | `formal/verus_ring_buffer.rs` | **Verus** (`Z3`) | برهان استنتاجي كامل لطابور حلقي محدود (`well_formed`، `View`/`Seq`، `Ghost<T>`، `Tracked<WritePermit>`، و `allocate_seq` دون فيضان) |
 | `formal/creusot_bounded_counter.rs` | **Creusot** (`Why3`/Pearlite) | برهان استنتاجي لعدّاد حصة محدود (`BoundedCounter`) وتحويل رصيد عبر `&mut` بنبوءة `^x` و `@` |

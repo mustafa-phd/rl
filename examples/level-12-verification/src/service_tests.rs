@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::FrameKind;
+use crate::protocol::{Frame, FrameKind};
 
 fn spawn_submit_raw<const N: usize>(
     service: &CapstoneService<N>,
@@ -251,9 +251,9 @@ async fn lazy_enqueue_skips_frame_allocation_on_reject_when_full() {
         let allocations = Arc::new(AtomicUsize::new(0));
         let alloc_clone = Arc::clone(&allocations);
         let res = handle
-            .enqueue_with(move || {
+            .enqueue_with(move |slot| {
                 alloc_clone.fetch_add(1, Ordering::Relaxed);
-                frame_ref3.to_owned_frame()
+                slot.write_from(frame_ref3);
             })
             .await;
         assert_eq!(res, Err(ServiceError::BackpressureFull));
@@ -306,9 +306,9 @@ async fn lazy_enqueue_skips_frame_allocation_on_timeout_and_close() {
         let timeout_allocs = Arc::new(AtomicUsize::new(0));
         let timeout_allocs_clone = Arc::clone(&timeout_allocs);
         let timeout_res = handle
-            .enqueue_with(move || {
+            .enqueue_with(move |slot| {
                 timeout_allocs_clone.fetch_add(1, Ordering::Relaxed);
-                frame_ref3.to_owned_frame()
+                slot.write_from(frame_ref3);
             })
             .await;
         assert_eq!(timeout_res, Err(ServiceError::BackpressureTimeout));
@@ -324,9 +324,9 @@ async fn lazy_enqueue_skips_frame_allocation_on_timeout_and_close() {
             worker_release.notify_one();
         });
         let ok_res = handle
-            .enqueue_with(move || {
+            .enqueue_with(move |slot| {
                 ok_allocs_clone.fetch_add(1, Ordering::Relaxed);
-                frame_ref4.to_owned_frame()
+                slot.write_from(frame_ref4);
             })
             .await;
         release_task.await.unwrap();
@@ -344,9 +344,9 @@ async fn lazy_enqueue_skips_frame_allocation_on_timeout_and_close() {
         let closed_allocs = Arc::new(AtomicUsize::new(0));
         let closed_allocs_clone = Arc::clone(&closed_allocs);
         let closed_res = handle
-            .enqueue_with(move || {
+            .enqueue_with(move |slot| {
                 closed_allocs_clone.fetch_add(1, Ordering::Relaxed);
-                frame_ref5.to_owned_frame()
+                slot.write_from(frame_ref5);
             })
             .await;
         assert_eq!(closed_res, Err(ServiceError::ShuttingDown));
@@ -394,9 +394,9 @@ async fn lazy_enqueue_skips_frame_allocation_on_worker_exit() {
         let blocked_enqueue = tokio::spawn(async move {
             let frame_ref3 = decode_exact(&wire3).unwrap();
             waiter_handle
-                .enqueue_with(move || {
+                .enqueue_with(move |slot| {
                     panic_allocs_clone.fetch_add(1, Ordering::Relaxed);
-                    frame_ref3.to_owned_frame()
+                    slot.write_from(frame_ref3);
                 })
                 .await
         });

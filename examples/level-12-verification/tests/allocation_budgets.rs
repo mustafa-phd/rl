@@ -1,10 +1,12 @@
+use std::mem::size_of;
 use std::sync::Arc;
 
+use level_12_verification::fuzz::fuzz_target_bytes;
 use level_12_verification::protocol::{
     Frame, FrameKind, FrameRef, MAX_PAYLOAD_LEN, ProtocolError, decode_exact,
 };
 use level_12_verification::service::{
-    BackpressurePolicy, CapstoneService, ServiceConfig, ServiceError,
+    BackpressurePolicy, CapstoneService, FrameLease, ServiceConfig, ServiceError,
 };
 use rl_alloc_counter::{AllocDelta, CountingAllocator};
 use tokio::sync::Notify;
@@ -14,9 +16,16 @@ static ALLOC: CountingAllocator = CountingAllocator::new();
 
 /// Runs all level-12-verification allocation budget assertions on a single-threaded Tokio
 /// runtime so the global `CountingAllocator` observes deterministic zero-allocation counts
-/// on `FrameRef::to_owned_frame` and `ServiceHandle::submit_raw`.
+/// on `FrameRef::to_owned_frame`, `ServiceHandle::submit_raw`, and `fuzz_target_bytes`.
 #[test]
 fn level_12_submit_raw_zero_heap_allocations() {
+    // 0. Size guardrails: FrameLease must stay compact (<= 32 bytes) to keep worker futures small.
+    assert!(
+        size_of::<FrameLease>() <= 32,
+        "FrameLease must be <= 32 bytes, got {}",
+        size_of::<FrameLease>()
+    );
+
     // 1. Direct FrameRef::to_owned_frame with max 1024-byte payload performs zero heap allocations.
     let max_payload = [0xABu8; MAX_PAYLOAD_LEN];
     let frame_ref = FrameRef::new(FrameKind::Telemetry, 7, &max_payload).expect("valid FrameRef");
@@ -31,7 +40,7 @@ fn level_12_submit_raw_zero_heap_allocations() {
     assert_eq!(owned.payload(), &max_payload);
 
     // 2. ServiceHandle::submit_raw performs zero heap allocations on accepted, backpressure-rejected,
-    //    and protocol-rejected frames while holding (or avoiding) the queue MutexGuard.
+    //    and protocol-rejected frames using the pre-allocated frame slot pool.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -90,7 +99,7 @@ fn level_12_submit_raw_zero_heap_allocations() {
             assert!(dec.is_ok());
             assert_eq!(dec_delta, AllocDelta::ZERO, "decode_exact({label}): {dec_delta:?}");
 
-            // Measure the full async submit_raw execution (including MutexGuard + try_push_with).
+            // Measure the full async submit_raw execution (outside-mutex slot write + 8B queue push).
             let fut = handle.submit_raw(wire);
             tokio::pin!(fut);
             let waker = std::task::Waker::noop();
@@ -155,5 +164,39 @@ fn level_12_submit_raw_zero_heap_allocations() {
         assert_eq!(report.frames_processed, 5);
         assert_eq!(report.frames_rejected_backpressure, 1);
         assert_eq!(report.frames_rejected_protocol, 1);
+
+        // 3. CapstoneService::<64>::spawn runs cleanly without stack bloat.
+        let large_service = CapstoneService::<64>::spawn(ServiceConfig::default(), |frame| async move {
+            assert_eq!(frame.seq(), 2);
+            assert_eq!(frame.payload(), b"cpu=42%");
+        });
+        large_service
+            .handle()
+            .submit_raw(&wire_small)
+            .await
+            .expect("N=64 service accepts frame");
+        let large_report = large_service.shutdown().await.expect("N=64 shutdown");
+        assert_eq!(large_report.frames_processed, 1);
+
+        // 4. fuzz_target_bytes performs zero heap allocations on valid, concatenated, and malformed streams.
+        let mut concat_stream = Vec::new();
+        for _ in 0..10 {
+            concat_stream.extend_from_slice(&wire_small);
+        }
+        for (label, input) in [
+            ("valid small frame", wire_small.as_slice()),
+            ("valid 1024B frame", wire_full.as_slice()),
+            ("valid empty heartbeat", wire_hb.as_slice()),
+            ("concatenated stream with backpressure", concat_stream.as_slice()),
+            ("malformed bytes", b"RL\x01\x01\x00\x00\x00\x01\xFF\xFFbad"),
+        ] {
+            let (fuzz_report, fuzz_delta) = ALLOC.measure_allocs(|| fuzz_target_bytes(input));
+            assert_eq!(fuzz_report.frames_enqueued, fuzz_report.frames_dequeued);
+            assert_eq!(
+                fuzz_delta,
+                AllocDelta::ZERO,
+                "fuzz_target_bytes({label}) must perform zero heap allocations: {fuzz_delta:?}"
+            );
+        }
     });
 }

@@ -10,10 +10,10 @@
 //! - **مواصفات التحقق الاستنتاجي (`formal/`):** `verus_ring_buffer.rs` و `creusot_bounded_counter.rs`
 //!   مع سكربت التحقق الموحّد `verify_formal.sh`.
 //! - **نظام التخرج المتكامل (الدرس 12.5 — `capstone_system`):**
-//!   - [`protocol`]: بروتوكول ثنائي مؤطَّر Big-Endian بحمولة مكدّسة `FixedBuf<MAX_PAYLOAD_LEN>` بصفر `panic!`
+//!   - [`protocol`]: بروتوكول ثنائي مؤطَّر Big-Endian بـ `Fletcher-16` مؤجّل الطيّ بصفر `panic!`
 //!   - [`queue`]: طابور حلقي محدود السعة `RingQueue<T, N>` بثوابت رياضية مثبتة
-//!   - [`service`]: خدمة `Tokio` غير متزامنة بضغط عكسي وإغلاق منظّم وبصفر تخصيص كومة داخل القفل
-//!   - [`fuzz`]: محرك Fuzzing حتمي داخل الحزمة مع قالب `cargo-fuzz` + `Arbitrary`
+//!   - [`service`]: خدمة `Tokio` بحوض خانات مخصَّص مسبقًا (`FrameLease` بـ RAII) وكتابة حمولة خارج القفل
+//!   - [`fuzz`]: محرك Fuzzing حتمي صفري التخصيص داخل الحزمة مع قالب `cargo-fuzz` + `Arbitrary`
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +24,7 @@ pub mod math_rle;
 pub mod protocol;
 pub mod queue;
 pub mod service;
+mod slot_pool;
 pub mod tx;
 
 pub use crate::math_rle::{
