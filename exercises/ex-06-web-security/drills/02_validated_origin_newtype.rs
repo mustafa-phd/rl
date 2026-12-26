@@ -3,9 +3,13 @@
 //! المهمة: أصلح دالة `upgrade_websocket_origin` بحيث يمرّ الأصل الخام عبر بوابة التحقق
 //! المعتمدة قبل استدعاء `accept_websocket_upgrade` وإرجاع `Ok((verified, receipt))`،
 //! **دون تعديل وحدة `origin_gate` أو جعل حقل `VerifiedOrigin` عامًا**.
+#![crate_type = "lib"]
 
-#[cfg(not(test))]
-mod origin_gate {
+pub mod origin_gate {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static UPGRADE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
     #[derive(Debug, PartialEq, Eq)]
     pub struct VerifiedOrigin(String);
 
@@ -27,14 +31,16 @@ mod origin_gate {
     }
 
     pub fn accept_websocket_upgrade(origin: &VerifiedOrigin) -> String {
+        UPGRADE_CALLS.fetch_add(1, Ordering::SeqCst);
         format!("ws-upgraded:{}", origin.as_str())
+    }
+
+    pub fn upgrade_call_count() -> usize {
+        UPGRADE_CALLS.load(Ordering::SeqCst)
     }
 }
 
-#[cfg(not(test))]
 use origin_gate::{VerifiedOrigin, accept_websocket_upgrade};
-#[cfg(test)]
-use crate::origin_gate::{VerifiedOrigin, accept_websocket_upgrade};
 
 pub fn upgrade_websocket_origin(
     raw_origin: &str,
@@ -46,15 +52,4 @@ pub fn upgrade_websocket_origin(
     let receipt = accept_websocket_upgrade(&raw_origin.to_string());
 
     Ok((forged, receipt))
-}
-
-#[cfg(not(test))]
-fn main() {
-    let allowlist = ["https://app.example.com"];
-    let (verified, receipt) =
-        upgrade_websocket_origin("https://app.example.com", &allowlist).expect("allowed origin");
-    assert_eq!(verified.as_str(), "https://app.example.com");
-    assert_eq!(receipt, "ws-upgraded:https://app.example.com");
-    assert!(upgrade_websocket_origin("https://evil.example", &allowlist).is_err());
-    assert!(upgrade_websocket_origin("null", &allowlist).is_err());
 }

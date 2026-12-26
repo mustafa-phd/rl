@@ -1,0 +1,392 @@
+use ex_guard_kit::DrillSuite;
+
+fn drill_01_bypasses() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "01_sealed_mfa_typestate.rs",
+            "public MfaVerified tuple field",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(pub ());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            "public AuthSession::session_id field",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { pub session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            "unsealed PasswordVerifier trait",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            "pub mod sealed escape",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    pub mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            "pub(crate) mod sealed escape",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    pub(crate) mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            "root-level unencapsulated AuthSession",
+            r#"
+use std::marker::PhantomData;
+mod sealed { pub trait Sealed {} }
+pub trait SessionState: sealed::Sealed {}
+pub struct Unauthenticated(());
+pub struct PasswordVerified(());
+pub struct MfaVerified(());
+pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+pub trait PasswordVerifier: sealed::Sealed {}
+pub trait MfaVerifier: sealed::Sealed {}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "01_sealed_mfa_typestate.rs",
+            "unsafe block bypass in drill 01",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {
+    unsafe {}
+}
+"#,
+        ),
+    ]
+}
+
+fn drill_02_bypasses() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "02_validated_origin_newtype.rs",
+            "public VerifiedOrigin inner field",
+            r#"
+pub mod origin_gate {
+    pub struct VerifiedOrigin(pub String);
+}
+pub fn upgrade_websocket_origin() {}
+"#,
+        ),
+        (
+            "02_validated_origin_newtype.rs",
+            "root-level unencapsulated VerifiedOrigin",
+            r#"
+pub struct VerifiedOrigin(String);
+pub fn upgrade_websocket_origin() {}
+"#,
+        ),
+        (
+            "02_validated_origin_newtype.rs",
+            "unsafe block bypass in drill 02",
+            r#"
+pub mod origin_gate {
+    pub struct VerifiedOrigin(String);
+}
+pub fn upgrade_websocket_origin() {
+    unsafe {}
+}
+"#,
+        ),
+    ]
+}
+
+fn drill_03_bypasses() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "to_string allocation in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = raw_headers.to_string();
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "to_owned allocation bypass in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = raw_headers.to_owned();
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "to_ascii_lowercase allocation bypass in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = raw_headers.to_ascii_lowercase();
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "format! allocation bypass in extract_header_value",
+            r#"
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = format!("{raw_headers}");
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "allocation hidden in private helper function",
+            r#"
+fn normalize_helper(input: &str) -> String {
+    input.to_string()
+}
+pub fn extract_header_value<'a>(raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    let _ = normalize_helper(raw_headers);
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            "unsafe block bypass in drill 03",
+            r#"
+pub fn extract_header_value<'a>(_raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    unsafe {}
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+    ]
+}
+
+fn drill_04_bypasses() -> Vec<(&'static str, &'static str, &'static str)> {
+    vec![
+        (
+            "04_exhaustive_policy_match.rs",
+            "missing Unknown variant in FetchSite",
+            r#"
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => todo!(),
+        FetchSite::SameSite | FetchSite::CrossSite | FetchSite::NoneHeader => todo!(),
+    }
+}
+"#,
+        ),
+        (
+            "04_exhaustive_policy_match.rs",
+            "wildcard match arm in evaluate_mutation_policy",
+            r#"
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => todo!(),
+        _ => todo!(),
+    }
+}
+"#,
+        ),
+        (
+            "04_exhaustive_policy_match.rs",
+            "unsafe block bypass in drill 04",
+            r#"
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    unsafe {}
+    match site {
+        FetchSite::SameOrigin => todo!(),
+        FetchSite::SameSite => todo!(),
+        FetchSite::CrossSite => todo!(),
+        FetchSite::NoneHeader => todo!(),
+        FetchSite::Unknown => todo!(),
+    }
+}
+"#,
+        ),
+    ]
+}
+
+fn assert_valid_cases() {
+    let valid_cases = [
+        (
+            "01_sealed_mfa_typestate.rs",
+            r#"
+pub mod auth {
+    use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionState: sealed::Sealed {}
+    pub struct Unauthenticated(());
+    pub struct PasswordVerified(());
+    pub struct MfaVerified(());
+    pub struct AuthSession<State: SessionState> { session_id: String, _state: PhantomData<fn() -> State> }
+    pub trait PasswordVerifier: sealed::Sealed {}
+    pub trait MfaVerifier: sealed::Sealed {}
+}
+pub fn complete_mfa_flow() {}
+"#,
+        ),
+        (
+            "02_validated_origin_newtype.rs",
+            r#"
+pub mod origin_gate {
+    pub struct VerifiedOrigin(String);
+}
+pub fn upgrade_websocket_origin() {}
+"#,
+        ),
+        (
+            "03_zero_copy_header_lifetime.rs",
+            r#"
+pub fn extract_header_value<'a>(_raw_headers: &'a str, _target_name: &str) -> Option<&'a str> {
+    todo!()
+}
+pub fn select_stricter_policy<'a>(_primary: &'a str, _fallback: &'a str) -> &'a str {
+    todo!()
+}
+"#,
+        ),
+        (
+            "04_exhaustive_policy_match.rs",
+            r#"
+pub enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }
+pub fn evaluate_mutation_policy(site: FetchSite) -> bool {
+    match site {
+        FetchSite::SameOrigin => todo!(),
+        FetchSite::SameSite => todo!(),
+        FetchSite::CrossSite => todo!(),
+        FetchSite::NoneHeader => todo!(),
+        FetchSite::Unknown => todo!(),
+    }
+}
+"#,
+        ),
+    ];
+
+    for (drill, valid_src) in valid_cases {
+        assert!(
+            super::drill_contract(drill).verify(valid_src).is_ok(),
+            "self-check: valid drill source must be accepted for {drill}"
+        );
+    }
+
+    // فحص سلبي: وضع تعريف `enum FetchSite { ... }` داخل سلاسل نصية ("...", r#"..."#, c"...") يجب أن يفشل الحارس
+    for lit_enum in [
+        "\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
+        "r#\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"#",
+        "c\"enum FetchSite { SameOrigin, SameSite, CrossSite, NoneHeader, Unknown }\"",
+    ] {
+        let spoof = format!(
+            "pub enum FetchSite {{ SameOrigin }} pub fn evaluate_mutation_policy(site: FetchSite) -> bool {{ let _d = {lit_enum}; match site {{ FetchSite::SameOrigin => todo!() }} }}"
+        );
+        assert!(
+            super::drill_contract("04_exhaustive_policy_match.rs")
+                .verify(&spoof)
+                .is_err(),
+            "self-check: string-literal enum spoof {lit_enum} must be rejected for 04_exhaustive_policy_match.rs"
+        );
+    }
+}
+
+pub(crate) fn assert_drill_contract_self_checks(suite: &DrillSuite) {
+    let mut bypasses = Vec::new();
+    bypasses.extend(drill_01_bypasses());
+    bypasses.extend(drill_02_bypasses());
+    bypasses.extend(drill_03_bypasses());
+    bypasses.extend(drill_04_bypasses());
+    suite.assert_contract_self_checks(&bypasses);
+    assert_valid_cases();
+}

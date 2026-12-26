@@ -3,6 +3,7 @@
 //! المهمة: أصلح الدالتين `extract_header_value` و `select_stricter_policy` بحيث تعيدان شرائح `&str`
 //! مستعارة مباشرةً من المدخلات دون تخصيص متغير محلي يُسقط عند الخروج (`dangling reference`)،
 //! ومع ربط مدد الصلاحية بدقة.
+#![crate_type = "lib"]
 
 /// يستخرج قيمة الترويسة المطلوبة (دون حساسية لحالة أحرف الاسم) من كتلة ترويسات خام بصفر نسخ.
 pub fn extract_header_value<'a>(raw_headers: &'a str, target_name: &str) -> Option<&'a str> {
@@ -89,30 +90,4 @@ pub fn select_stricter_policy(primary: &str, fallback: &str) -> &str {
     } else {
         primary
     }
-}
-
-#[cfg(not(test))]
-fn main() {
-    let headers = "Host: app.example.com\r\nCache-Control: no-store, private\r\nVary: Accept-Encoding";
-    let cc = extract_header_value(headers, "cache-control").expect("header present");
-    assert_eq!(cc, "no-store, private");
-
-    let chosen = select_stricter_policy("public, max-age=60", cc);
-    assert_eq!(chosen, "no-store, private");
-
-    // صدّ تهريب التوجيهات داخل السلاسل المقتبسة وفق RFC 9111 (يجب عدم اعتبار `no-store` داخل علامتي اقتباس توجيهًا حقيقيًا)
-    let smuggled = r#"no-cache="X-Foo, no-store, private""#;
-    let hardened = select_stricter_policy(smuggled, cc);
-    assert_eq!(hardened, "no-store, private");
-
-    // إثبات صفرية النسخ بأمان (دون `unsafe`): الشريحتان تشيران إلى نطاق الذاكرة داخل `headers` مباشرةً
-    let base_start = headers.as_ptr() as usize;
-    let base_end = base_start + headers.len();
-    let cc_start = cc.as_ptr() as usize;
-    let cc_end = cc_start + cc.len();
-    assert!(cc_start >= base_start && cc_end <= base_end);
-
-    let chosen_start = chosen.as_ptr() as usize;
-    let chosen_end = chosen_start + chosen.len();
-    assert!(chosen_start >= base_start && chosen_end <= base_end);
 }

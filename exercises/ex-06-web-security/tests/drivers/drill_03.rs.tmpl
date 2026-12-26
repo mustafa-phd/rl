@@ -1,7 +1,54 @@
-#![forbid(unsafe_code)]
+extern crate ex06_drill_03;
 
-#[path = __DRILL_PATH__]
-mod student_drill;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct CountingAllocator;
+
+static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: يفوّض كل عمليات التخصيص وإلغاء التخصيص مباشرةً إلى `std::alloc::System`
+// مع تحديث عدّاد ذرّي بسيط دون إجراء أي تخصيص إضافي داخل دوال المخصّص.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: نمرّر `layout` كما استُلم إلى مخصّص النظام `System`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` و`layout` صادرا عن `System::alloc` المقابل.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: نمرّر `layout` كما استُلم إلى `System::alloc_zeroed`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: `ptr` و`layout` و`new_size` مُمرَّرة وفق عقد `GlobalAlloc::realloc`.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
+
+fn assert_zero_allocs<T>(label: &str, f: impl FnOnce() -> T) -> T {
+    let before = ALLOC_COUNT.load(Ordering::SeqCst);
+    let out = f();
+    let after = ALLOC_COUNT.load(Ordering::SeqCst);
+    assert_eq!(
+        after - before,
+        0,
+        "{label}: رُصد {} تخصيص/تخصيصات كومة غير مسموح بها داخل دالة صفرية النسخ",
+        after - before
+    );
+    out
+}
 
 fn assert_slice_within(parent: &str, child: &str, label: &str) {
     let base_start = parent.as_ptr() as usize;
@@ -24,50 +71,67 @@ fn main() {
 
     let cc = {
         let short_lived_name = String::from("cache-control");
-        student_drill::extract_header_value(&headers, &short_lived_name)
-            .expect("Cache-Control header must be found")
+        assert_zero_allocs("extract_header_value", || {
+            ex06_drill_03::extract_header_value(&headers, &short_lived_name)
+        })
+        .expect("Cache-Control header must be found")
     };
     assert_eq!(cc, dyn_cc);
     assert_slice_within(&headers, cc, "extract_header_value");
 
     let cb = {
         let short_lived_cb_name = String::from("x-callback-url");
-        student_drill::extract_header_value(&headers, &short_lived_cb_name)
-            .expect("X-Callback-Url header containing ':' must be found")
+        assert_zero_allocs("extract_header_value(colon value)", || {
+            ex06_drill_03::extract_header_value(&headers, &short_lived_cb_name)
+        })
+        .expect("X-Callback-Url header containing ':' must be found")
     };
     assert_eq!(cb, dyn_callback);
     assert_slice_within(&headers, cb, "extract_header_value(colon value)");
 
+    let missing_name = String::from("x-missing");
     assert!(
-        student_drill::extract_header_value(&headers, &String::from("x-missing")).is_none(),
+        assert_zero_allocs("extract_header_value(missing)", || {
+            ex06_drill_03::extract_header_value(&headers, &missing_name)
+        })
+        .is_none(),
         "missing header must return None"
     );
 
     let primary = format!("public, max-age={}", 60 + (run_id % 10));
-    let chosen = student_drill::select_stricter_policy(&primary, cc);
+    let chosen = assert_zero_allocs("select_stricter_policy(fallback)", || {
+        ex06_drill_03::select_stricter_policy(&primary, cc)
+    });
     assert_eq!(chosen, dyn_cc);
     assert_slice_within(&headers, chosen, "select_stricter_policy(fallback)");
 
-    let chosen_primary = student_drill::select_stricter_policy(cc, &primary);
+    let chosen_primary = assert_zero_allocs("select_stricter_policy(primary)", || {
+        ex06_drill_03::select_stricter_policy(cc, &primary)
+    });
     assert_eq!(chosen_primary, dyn_cc);
     assert_slice_within(&headers, chosen_primary, "select_stricter_policy(primary)");
 
     // صدّ تهريب التوجيهات داخل السلاسل المقتبسة وفق RFC 9111 §5.2
     let smuggled = format!("no-cache=\"X-Foo, no-store, private\", max-age={run_id}");
-    let hardened = student_drill::select_stricter_policy(&smuggled, cc);
+    let hardened = assert_zero_allocs("select_stricter_policy(rfc9111 quoted-string)", || {
+        ex06_drill_03::select_stricter_policy(&smuggled, cc)
+    });
     assert_eq!(hardened, dyn_cc);
     assert_slice_within(&headers, hardened, "select_stricter_policy(rfc9111 quoted-string)");
 
-    let escaped_quote_smuggle = format!(
-        "no-cache=\"a\\\"b, no-store\", private, x-id={run_id}"
-    );
-    let hardened_escaped = student_drill::select_stricter_policy(&escaped_quote_smuggle, cc);
+    let escaped_quote_smuggle = format!("no-cache=\"a\\\"b, no-store\", private, x-id={run_id}");
+    let hardened_escaped = assert_zero_allocs("select_stricter_policy(escaped quote)", || {
+        ex06_drill_03::select_stricter_policy(&escaped_quote_smuggle, cc)
+    });
     assert_eq!(hardened_escaped, dyn_cc);
     assert_slice_within(&headers, hardened_escaped, "select_stricter_policy(escaped quote)");
 
     // توجيه no-store غير أول وبأحرف مختلطة في primary و fallback
     let non_first_primary = format!("private, No-Store, max-age={run_id}");
-    let chosen_non_first_primary = student_drill::select_stricter_policy(&non_first_primary, &primary);
+    let chosen_non_first_primary =
+        assert_zero_allocs("select_stricter_policy(non-first mixed-case primary)", || {
+            ex06_drill_03::select_stricter_policy(&non_first_primary, &primary)
+        });
     assert_eq!(chosen_non_first_primary, non_first_primary);
     assert_slice_within(
         &non_first_primary,
@@ -77,7 +141,9 @@ fn main() {
 
     let non_first_fallback = format!("private, nO-StOrE, x-run={run_id}");
     let chosen_non_first_fallback =
-        student_drill::select_stricter_policy(&primary, &non_first_fallback);
+        assert_zero_allocs("select_stricter_policy(non-first mixed-case fallback)", || {
+            ex06_drill_03::select_stricter_policy(&primary, &non_first_fallback)
+        });
     assert_eq!(chosen_non_first_fallback, non_first_fallback);
     assert_slice_within(
         &non_first_fallback,
@@ -88,7 +154,9 @@ fn main() {
     // غياب no-store في كلتا الترويستين يعيد primary
     let neither_primary = format!("private, max-age={}", 30 + (run_id % 10));
     let neither_fallback = format!("public, max-age={}", 90 + (run_id % 10));
-    let chosen_neither = student_drill::select_stricter_policy(&neither_primary, &neither_fallback);
+    let chosen_neither = assert_zero_allocs("select_stricter_policy(neither has no-store)", || {
+        ex06_drill_03::select_stricter_policy(&neither_primary, &neither_fallback)
+    });
     assert_eq!(chosen_neither, neither_primary);
     assert_slice_within(
         &neither_primary,
@@ -99,7 +167,9 @@ fn main() {
     // تهريب no-store داخل سلسلة مقتبسة في fallback لا يُعدّ توجيهًا حقيقيًا
     let smuggled_fallback = format!("no-cache=\"X-Bar, no-store\", max-age={run_id}");
     let chosen_smuggled_fallback =
-        student_drill::select_stricter_policy(&neither_primary, &smuggled_fallback);
+        assert_zero_allocs("select_stricter_policy(quoted no-store in fallback)", || {
+            ex06_drill_03::select_stricter_policy(&neither_primary, &smuggled_fallback)
+        });
     assert_eq!(chosen_smuggled_fallback, neither_primary);
     assert_slice_within(
         &neither_primary,
@@ -109,7 +179,10 @@ fn main() {
 
     // توجيه no-store=1 المقيَّد بقيمة لا يُعدّ توجيه no-store صالحًا وفق RFC 9111
     let param_primary = format!("no-store=1, private, x-run={run_id}");
-    let chosen_param_primary = student_drill::select_stricter_policy(&param_primary, cc);
+    let chosen_param_primary = assert_zero_allocs(
+        "select_stricter_policy(parameterized no-store=1 in primary)",
+        || ex06_drill_03::select_stricter_policy(&param_primary, cc),
+    );
     assert_eq!(chosen_param_primary, dyn_cc);
     assert_slice_within(
         &headers,
@@ -118,8 +191,10 @@ fn main() {
     );
 
     let param_fallback = format!("public, no-store=1, x-run={run_id}");
-    let chosen_param_fallback =
-        student_drill::select_stricter_policy(&neither_primary, &param_fallback);
+    let chosen_param_fallback = assert_zero_allocs(
+        "select_stricter_policy(parameterized no-store=1 in fallback)",
+        || ex06_drill_03::select_stricter_policy(&neither_primary, &param_fallback),
+    );
     assert_eq!(chosen_param_fallback, neither_primary);
     assert_slice_within(
         &neither_primary,
