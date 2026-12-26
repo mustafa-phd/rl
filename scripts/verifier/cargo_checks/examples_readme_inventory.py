@@ -12,7 +12,6 @@ from verifier.core import (
 from verifier.parsers import is_rust_fence_info
 from verifier.snapshot import snapshot_read_text
 
-from .rust_block import INTERNAL_VERIFIER_HARNESS_CRATES
 from .miri_block import (
     CrateSymbolIndex, _EXAMPLE_README_ROW_CRATE_RE, _LEVEL_PREFIX_RE,
     _NON_CRATE_EXAMPLE_PROSE_SYMBOLS, _iter_local_workspace_path_deps,
@@ -40,7 +39,7 @@ def verify_examples_readme_inventory(
     workspace_members = {
         member.strip().rstrip("/")
         for member in _parse_workspace_members(manifest_path)
-        if member.strip() and member.strip().rstrip("/") not in INTERNAL_VERIFIER_HARNESS_CRATES
+        if member.strip()
     }
     if not workspace_members:
         return

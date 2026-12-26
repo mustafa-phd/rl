@@ -127,8 +127,7 @@ fn deserialize_non_null_u64_rejects_null_and_preserves_absent() {
 #[test]
 fn validate_jwt_temporal_claims_rejects_inverted_windows_invalid_iat_and_excessive_leeway() {
     let now = 1_750_000_100;
-    let policy =
-        JwtTemporalPolicy::with_uniform_leeway(now, DEFAULT_JWT_MAX_LEEWAY_SECS).unwrap();
+    let policy = JwtTemporalPolicy::with_uniform_leeway(now, DEFAULT_JWT_MAX_LEEWAY_SECS).unwrap();
     assert_eq!(policy.now_unix(), now);
     assert_eq!(policy.exp_nbf_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);
     assert_eq!(policy.iat_leeway_secs(), DEFAULT_JWT_MAX_LEEWAY_SECS);

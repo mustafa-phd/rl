@@ -28,9 +28,7 @@ pub use aliases::{alias_resolves_to, collect_alias_candidates};
 #[doc(hidden)]
 pub use attrs::attrs_may_have_derive_with_aliases;
 #[doc(hidden)]
-pub use cfg::{
-    attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items,
-};
+pub use cfg::{attrs_has_cfg_ident, attrs_is_false_in_prod, attrs_is_test_only, visit_prod_items};
 pub use fn_body::FnBody;
 pub use impl_query::ImplQuery;
 #[doc(hidden)]

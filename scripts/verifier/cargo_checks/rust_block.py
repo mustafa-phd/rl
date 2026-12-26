@@ -182,11 +182,6 @@ LEVEL10_HOST_EXTERNAL_CRATES: frozenset[str] = frozenset(
 )
 
 
-# Internal host-only verifier harness crate(s) under `examples/` that are not
-# learner-facing example crates listed in `examples/README.md`.
-INTERNAL_VERIFIER_HARNESS_CRATES: frozenset[str] = frozenset({"rl-snippet-externs"})
-
-
 # Strict explicit allowlist of provably host-impossible external crates (formal provers,
 # eBPF kernel crates, fuzzers, concurrency model checkers, and embedded/bare-metal targets).
 HOST_IMPOSSIBLE_EXTERNAL_CRATES: frozenset[str] = frozenset(

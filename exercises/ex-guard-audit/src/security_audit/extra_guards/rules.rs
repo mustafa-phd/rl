@@ -106,24 +106,24 @@ pub fn audit_app_state_and_order_by(parsed: &ParsedSource) -> Vec<SecurityAuditF
 
     walk_prod_nodes(&parsed.file().items, &mut |node| {
         if let WalkNode::Macro(mac) = node
-                && mac
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident == "format")
-            {
-                let tokens = mac.tokens.to_string();
-                let upper = tokens.to_ascii_uppercase();
-                if upper.contains("ORDER BY") && tokens.contains('{') {
-                    findings.push(SecurityAuditFinding {
-                        line: line_of(mac.path.span()),
-                        kind: "order_by_format_interpolation",
-                        item_name: "format!".to_owned(),
-                        detail: "dynamic `ORDER BY` interpolation inside `format!`".to_owned(),
-                        audit: "app_state_and_order_by",
-                    });
-                }
+            && mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "format")
+        {
+            let tokens = mac.tokens.to_string();
+            let upper = tokens.to_ascii_uppercase();
+            if upper.contains("ORDER BY") && tokens.contains('{') {
+                findings.push(SecurityAuditFinding {
+                    line: line_of(mac.path.span()),
+                    kind: "order_by_format_interpolation",
+                    item_name: "format!".to_owned(),
+                    detail: "dynamic `ORDER BY` interpolation inside `format!`".to_owned(),
+                    audit: "app_state_and_order_by",
+                });
             }
+        }
     });
 
     findings
@@ -358,45 +358,45 @@ pub fn audit_prod_panics(parsed: &ParsedSource) -> Vec<SecurityAuditFinding> {
     let mut findings = Vec::new();
     walk_prod_nodes(&parsed.file().items, &mut |node| match node {
         WalkNode::Expr(Expr::MethodCall(mc)) => {
-                let m = mc.method.to_string();
-                if matches!(m.as_str(), "unwrap" | "expect") {
+            let m = mc.method.to_string();
+            if matches!(m.as_str(), "unwrap" | "expect") {
+                findings.push(SecurityAuditFinding {
+                    line: line_of(mc.method.span()),
+                    kind: if m == "unwrap" {
+                        "prod_unwrap"
+                    } else {
+                        "prod_expect"
+                    },
+                    item_name: m,
+                    detail: "production panic-prone method call".to_owned(),
+                    audit: "prod_panics",
+                });
+            }
+        }
+        WalkNode::Macro(mac) => {
+            if let Some(last) = mac.path.segments.last() {
+                let name = last.ident.to_string();
+                if matches!(
+                    name.as_str(),
+                    "panic"
+                        | "todo"
+                        | "unimplemented"
+                        | "unreachable"
+                        | "assert"
+                        | "assert_eq"
+                        | "assert_ne"
+                ) {
                     findings.push(SecurityAuditFinding {
-                        line: line_of(mc.method.span()),
-                        kind: if m == "unwrap" {
-                            "prod_unwrap"
-                        } else {
-                            "prod_expect"
-                        },
-                        item_name: m,
-                        detail: "production panic-prone method call".to_owned(),
+                        line: line_of(last.ident.span()),
+                        kind: "prod_panic_macro",
+                        item_name: format!("{name}!"),
+                        detail: format!("production `{name}!` macro call"),
                         audit: "prod_panics",
                     });
                 }
             }
-            WalkNode::Macro(mac) => {
-                if let Some(last) = mac.path.segments.last() {
-                    let name = last.ident.to_string();
-                    if matches!(
-                        name.as_str(),
-                        "panic"
-                            | "todo"
-                            | "unimplemented"
-                            | "unreachable"
-                            | "assert"
-                            | "assert_eq"
-                            | "assert_ne"
-                    ) {
-                        findings.push(SecurityAuditFinding {
-                            line: line_of(last.ident.span()),
-                            kind: "prod_panic_macro",
-                            item_name: format!("{name}!"),
-                            detail: format!("production `{name}!` macro call"),
-                            audit: "prod_panics",
-                        });
-                    }
-                }
-            }
-            _ => {}
+        }
+        _ => {}
     });
     findings
 }
@@ -407,28 +407,28 @@ pub fn audit_stack_buf_zeroize(parsed: &ParsedSource) -> Vec<SecurityAuditFindin
     let mut findings = Vec::new();
     walk_prod_nodes(&parsed.file().items, &mut |node| {
         if let WalkNode::Expr(Expr::MethodCall(mc)) = node
-                && mc.method == "fill"
-                && mc.args.len() == 1
-                && let Expr::Lit(lit) = &mc.args[0]
-                && let syn::Lit::Int(li) = &lit.lit
-                && li.base10_digits() == "0"
+            && mc.method == "fill"
+            && mc.args.len() == 1
+            && let Expr::Lit(lit) = &mc.args[0]
+            && let syn::Lit::Int(li) = &lit.lit
+            && li.base10_digits() == "0"
+        {
+            let recv = mc.receiver.to_token_stream().to_string();
+            if [
+                "secret", "key", "token", "digest", "nonce", "mac", "buf", "hash",
+            ]
+            .iter()
+            .any(|kw| recv.contains(kw))
             {
-                let recv = mc.receiver.to_token_stream().to_string();
-                if [
-                    "secret", "key", "token", "digest", "nonce", "mac", "buf", "hash",
-                ]
-                .iter()
-                .any(|kw| recv.contains(kw))
-                {
-                    findings.push(SecurityAuditFinding {
+                findings.push(SecurityAuditFinding {
                         line: line_of(mc.method.span()),
                         kind: "non_volatile_fill_zero",
                         item_name: recv,
                         detail: "secret buffer cleared with `.fill(0)` instead of `Zeroizing` / volatile zeroize".to_owned(),
                         audit: "stack_buf_zeroize",
                     });
-                }
             }
+        }
     });
     findings
 }

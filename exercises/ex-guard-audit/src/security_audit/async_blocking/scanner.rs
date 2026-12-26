@@ -129,7 +129,15 @@ fn scan_spawn_blocking_arg(
                 );
             }
         }
-        other => scan_expr_blocking(other, in_async, fn_name, scope, skip_cfg_test, sig, findings),
+        other => scan_expr_blocking(
+            other,
+            in_async,
+            fn_name,
+            scope,
+            skip_cfg_test,
+            sig,
+            findings,
+        ),
     }
 }
 
@@ -298,7 +306,16 @@ pub(super) fn scan_expr_blocking(
     findings: &mut Vec<SecurityAuditFinding>,
 ) {
     let _ = walk_expr_prunable(expr, true, |ev, _| {
-        handle_blocking_event(ev, None, in_async, fn_name, scope, skip_cfg_test, sig, findings)
+        handle_blocking_event(
+            ev,
+            None,
+            in_async,
+            fn_name,
+            scope,
+            skip_cfg_test,
+            sig,
+            findings,
+        )
     });
 }
 

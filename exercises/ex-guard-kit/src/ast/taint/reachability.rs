@@ -18,7 +18,7 @@ use super::const_eval::{
 use super::const_pat::{expr_const_val_in, pat_matches_const_val};
 use super::reachability_loops::{
     CONSUMING_ITER_METHODS, EAGER_CLOSURE_PRIMITIVES, EMPTY_PRUNABLE_ITER_METHODS,
-    LAZY_ITER_ADAPTERS, expr_is_statically_dead_option_or_result_combinator,
+    LAZY_ITER_ADAPTERS, expr_is_statically_dead_option_or_result_combinator as is_dead_combinator,
     expr_is_statically_live_option_or_result, iter_loop_closure_arg,
 };
 
@@ -104,7 +104,7 @@ fn expr_method_call_contains_reachable_call(
                 "and_then" | "or_else" | "unwrap_or_else" | "ok_or_else"
             ));
     mc.args.iter().enumerate().any(|(arg_idx, arg)| {
-        let dead = expr_is_statically_dead_option_or_result_combinator(&mc.receiver, &method_name, arg_idx);
+        let dead = is_dead_combinator(&mc.receiver, &method_name, arg_idx);
         if allow_method_closures
             && !dead
             && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(arg)

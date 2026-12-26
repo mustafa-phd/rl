@@ -251,9 +251,11 @@ fn test_newtype_privacy_audit() {
         3,
         "all 3 exposed public single-field tuple structs must be flagged: {findings:?}"
     );
-    assert!(findings.iter().all(|f| {
-        f.audit == "newtype_privacy" && f.kind == "public_newtype_field"
-    }));
+    assert!(
+        findings
+            .iter()
+            .all(|f| { f.audit == "newtype_privacy" && f.kind == "public_newtype_field" })
+    );
 
     let good_src = ParsedSource::parse_preserving_tests(
         r#"
