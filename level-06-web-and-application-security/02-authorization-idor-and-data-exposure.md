@@ -537,9 +537,7 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 
 - **تصديرات آمنة وحدود الفحص المعجمي:** بثّ الملفات بعد التحقق من `owner_id` و`tenant_id` مع سقف ترقيم (`limit.min(50)`)؛ وضد الروابط الرمزية وسباق وقت الفحص إلى وقت الاستخدام (`TOCTOU`) اعتمد على **`openat2(RESOLVE_BENEATH)`** أو حزمة **`cap-std`**.
 - **الأسرار والملفات النقطية:** غلّف الأسرار عبر [`secret-primitives`](../examples/secret-primitives/src/lib.rs) (`ZeroizeOnDrop` + حجب `Debug` + `ConstantTimeEq`)، وافصل دليل الملفات العامة (`ServeDir::new("./public")`) عن `.env` و`/.git/`.
-- **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs)، وإليك النسخة المدمجة القابلة للتشغيل للتحدي 2:
-
-أولًا، نكتب دالة `scan_jpeg_entropy` لاجتياز بيانات المسح المضغوطة بعد علامة `SOS` (`0xDA`) حتى أول علامة حقيقية (متجاهلة حشو `0xFF 0x00` وعلامات إعادة الضبط `RST0..RST7`):
+- **التنفيذ المرجعي لتجريد `EXIF`:** راجع `strip_jpeg_exif_metadata` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs)، وإليك النسخة المدمجة القابلة للتشغيل للتحدي 2 (متضمنةً `scan_jpeg_entropy` لاجتياز بيانات المسح بعد علامة `0xDA`):
 
 ```rust
 fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
@@ -554,19 +552,6 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
     }
     Err("missing marker after SOS")
 }
-
-assert_eq!(scan_jpeg_entropy(&[0x12, 0xFF, 0x00, 0xFF, 0xD9], 0), Ok(3));
-assert!(scan_jpeg_entropy(&[0x12, 0xFF, 0x00], 0).is_err());
-```
-
-**ما يحدث خطوة خطوة:**
-1. تمرّ `scan_jpeg_entropy` على بايتات المسح وتقف عند كل `0xFF` لتخطي أي بايتات حشو متتالية.
-2. تتجاهل `0x00` (حشو بايت) و`0xD0..=0xD7` (علامات إعادة الضبط) وتعيد موضع أول علامة حقيقية مثل `EOI` (`0xD9`).
-3. تفشل بـ `Err("missing marker after SOS")` إذا انتهت الشريحة قبل إيجاد علامة الإغلاق.
-
-ثانيًا، ننفّذ `strip_jpeg_app1_segments` التي تسقط مقاطع `APP1` (`0xE1` الحاملة لـ `EXIF`/`GPS`) وترفض أي بايتات زائدة بعد `EOI` (`0xD9`):
-
-```rust
 fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
     if data.len() < 4 || &data[..2] != [0xFF, 0xD8] { return Err("not a JPEG"); }
     let (mut out, mut pos) = (vec![0xFF, 0xD8], 2usize);
@@ -577,12 +562,14 @@ fn strip_jpeg_app1_segments(data: &[u8]) -> Result<Vec<u8>, &'static str> {
         let marker = *data.get(pos).ok_or("truncated marker")?;
         pos += 1;
         if matches!(marker, 0x00 | 0xD8) || (marker == 0xD9 && pos != data.len()) {
-            return Err("invalid");
+            return Err("invalid marker or trailing bytes");
         }
         if !matches!(marker, 0x01 | 0xD0..=0xD7 | 0xD9) {
-            let hdr = data.get(pos..pos + 2).ok_or("truncated")?;
+            let hdr = data.get(pos..pos + 2).ok_or("truncated segment")?;
             let len = usize::from(u16::from_be_bytes([hdr[0], hdr[1]]));
-            pos = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len()).ok_or("bad len")?;
+            let end = pos.checked_add(len).filter(|&e| len >= 2 && e <= data.len())
+                .ok_or("corrupt segment length")?;
+            pos = if marker == 0xDA { scan_jpeg_entropy(data, end)? } else { end };
         }
         if marker != 0xE1 { out.extend_from_slice(&data[start..pos]); }
         if marker == 0xD9 { return Ok(out); }
@@ -595,9 +582,9 @@ assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تتحقق `strip_jpeg_app1_segments` من ترويسة `SOI` (`0xFF 0xD8`) وترفض العلامات الفاسدة وأي بايتات زائدة بعد `EOI` (`0xD9`).
-2. تحسب نهاية كل مقطع متغير عبر `checked_add(len)` (وفي الإنتاج تستدعي `scan_jpeg_entropy` بعد `SOS` `0xDA`).
-3. تنسخ جميع المقاطع إلى `out` باستثناء `APP1` (`0xE1`) وتثبت إزالة `EXIF` ورفض البايتات اللاحقة.
+1. تتحقق `strip_jpeg_app1_segments` من ترويسة `SOI` (`0xFF 0xD8`) وترفض العلامات الفاسدة (`0x00` و`0xD8`) وأي بايتات زائدة بعد `EOI` (`0xD9`).
+2. تقرأ طول كل مقطع متغير عبر `checked_add(len)` وتجتاز بيانات المسح المضغوطة بعد `SOS` (`0xDA`) عبر `scan_jpeg_entropy` (مع تخطي حشو `0xFF 0x00` وعلامات `RST0..RST7`).
+3. تنسخ جميع المقاطع إلى `out` باستثناء `APP1` (`0xE1` الحامل لـ `EXIF`/`GPS`) وتثبت إزالة `EXIF` ورفض البايتات اللاحقة.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)
 

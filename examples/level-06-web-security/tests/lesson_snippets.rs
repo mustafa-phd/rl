@@ -3796,3 +3796,197 @@ fn lesson_6_red_team_regression_guards_all_seven_bypass_classes() {
     assert!(l05c.contains("cmt = !matches!(b, b'\\n' | b'\\r');"));
     assert!(l05c.contains("!matches!(b[i], b'\\n' | b'\\r')"));
 }
+
+fn extract_l06_rust_block(md: &str, needle: &str) -> String {
+    let mut in_rust = false;
+    let mut cur = String::new();
+    for line in md.lines() {
+        if !in_rust {
+            if line.trim() == "```rust" {
+                in_rust = true;
+                cur.clear();
+            }
+        } else if line.trim() == "```" {
+            in_rust = false;
+            if cur.contains(needle) {
+                return cur;
+            }
+        } else {
+            cur.push_str(line);
+            cur.push('\n');
+        }
+    }
+    panic!("missing ```rust block containing `{needle}`");
+}
+
+fn compile_and_run_l06_std_snippet(tag: &str, snippet: &str, extra_asserts: &str) {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("rl_l06_repro_{}_{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("main.rs");
+    let bin = dir.join("runner");
+    let wrapped = format!("fn main() {{\n{snippet}\n{extra_asserts}\n}}\n");
+    std::fs::write(&src, wrapped).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "-D", "warnings"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("rustc must run");
+    assert!(
+        compile.status.success(),
+        "snippet `{tag}` failed to compile:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin).output().expect("compiled snippet must run");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "snippet `{tag}` failed behavioral assertions:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn lesson_6_pr1082_all_eight_bypass_classes_fail_closed() {
+    use authority_primitives::{HostHeader, ValidatedAuthority};
+    use std::path::Path;
+    let extract_rust_block_containing = extract_l06_rust_block;
+    let compile_and_run_std_snippet = compile_and_run_l06_std_snippet;
+
+    let level_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
+
+    // 1) Lesson 6.1: sealed PrimaryVerifier/StepUpVerifier (rejects wrong pw/otp)
+    let l01 = std::fs::read_to_string(level_dir.join("01-authentication-identity-and-ato.md")).unwrap();
+    let b01 = extract_rust_block_containing(&l01, "mod auth_machine");
+    compile_and_run_std_snippet(
+        "l01_auth_machine",
+        &b01,
+        r#"
+        let (pw, otp) = auth_machine::lookup_verifiers("alice").unwrap();
+        assert!(auth_machine::login(&pw, b"wrong", "sess-3".into()).is_none());
+        let s = auth_machine::login(&pw, b"s3cr3t", "sess-3".into()).unwrap();
+        assert!(s.step_up(&otp, b"000000", "sess-4".into()).is_none());
+        "#,
+    );
+
+    // 2) Lesson 6.1b: CounterGuard uses typed PasskeyStatus::Frozen
+    let l01b = std::fs::read_to_string(level_dir.join("01b-passkeys-argon2id-and-mfa-hardening.md")).unwrap();
+    let b01b = extract_rust_block_containing(&l01b, "struct CounterGuard");
+    assert!(!b01b.contains("frozen: bool"));
+    compile_and_run_std_snippet(
+        "l01b_counter_guard",
+        &b01b,
+        r#"
+        let mut synced = CounterGuard::try_new(0, PasskeySyncState::Synced).unwrap();
+        assert_eq!(synced.check_counter(0), Ok(()));
+        "#,
+    );
+
+    // 3) Lesson 6.4 (Bypass 1): fake 4-byte JPEG rejected by validate_upload
+    let l04 = std::fs::read_to_string(level_dir.join("04-injection-xss-file-upload-and-parsing.md")).unwrap();
+    let b04 = extract_rust_block_containing(&l04, "fn validate_upload(");
+    compile_and_run_std_snippet(
+        "l04_fake_jpeg",
+        &b04,
+        r#"
+        assert!(validate_upload("fake.jpg", &[0xFF, 0xD8, 0xFF, 0xE0], 4096, 25_000_000).is_err());
+        "#,
+    );
+
+    // 4) Lesson 6.5 (Bypass 2, 3, 4): 127.0.0.1:443 SSRF pin, +4 chunk size, portless CONNECT & 0x7f000001 + IPv6
+    let l05 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md")).unwrap();
+    let b05_ssrf = extract_rust_block_containing(&l05, "fn validate_webhook_target(");
+    compile_and_run_std_snippet(
+        "l05_ssrf_pin",
+        &b05_ssrf,
+        r#"
+        assert!(validate_webhook_target("https://hook.example/cb", "127.0.0.1:443".parse().unwrap()).is_err());
+        assert!(validate_webhook_target(
+            "https://[2606:4700:4700::1111]:443/cb",
+            "[2606:4700:4700::1111]:443".parse().unwrap(),
+        ).is_ok());
+        "#,
+    );
+    let b05_chunk = extract_rust_block_containing(&l05, "struct ChunkedBodyIter");
+    compile_and_run_std_snippet(
+        "l05_chunk_plus4",
+        &b05_chunk,
+        r#"
+        let mut it = ChunkedBodyIter { rem: b"+4\r\ntest\r\n0\r\n\r\n", max_tot: 16, max_n: 4, max_c: 8, ..Default::default() };
+        assert!(it.next().unwrap().is_err());
+        "#,
+    );
+    let b05_auth = extract_rust_block_containing(&l05, "fn parse_auth(v: &str) -> Option<(&str, Option<u16>)>");
+    compile_and_run_std_snippet(
+        "l05_parse_auth",
+        &b05_auth,
+        r#"
+        assert!(parse_auth("0x7f000001").is_none());
+        assert_eq!(parse_auth("[2001:db8::1]:443"), Some(("[2001:db8::1]:443", Some(443))));
+        "#,
+    );
+    assert!(ValidatedAuthority::<HostHeader>::parse("0x7f000001").is_err());
+    assert!(ValidatedAuthority::<HostHeader>::parse("u@example.com").is_err());
+    assert_eq!(ValidatedAuthority::<HostHeader>::parse("[2001:db8::1]:443").unwrap().explicit_port(), Some(443));
+    assert_eq!(ValidatedAuthority::<HostHeader>::parse("example.com").unwrap().explicit_port(), None);
+    let b05_h2 = extract_rust_block_containing(&l05, "fn validate_h2_final(");
+    assert!(b05_h2.contains("ValidatedAuthority::<HostHeader>::parse"));
+    assert!(b05_h2.contains("auth.is_none() || !ap"));
+
+    // 5) Lesson 6.5b (Bypass 5 & 6): %2e%2e/%5c/%00 cache deception & %2520 query canonicalization
+    let l05b = std::fs::read_to_string(level_dir.join("05b-cache-poisoning-and-race-conditions.md")).unwrap();
+    let b05b_cache = extract_rust_block_containing(&l05b, "fn check_cache_deception(");
+    compile_and_run_std_snippet(
+        "l05b_cache_deception",
+        &b05b_cache,
+        r#"
+        assert!(check_cache_deception("/docs/%2e%2e/secret").is_err());
+        assert!(check_cache_deception("/docs/%5csecret").is_err());
+        assert!(check_cache_deception("/docs/%00secret").is_err());
+        "#,
+    );
+    let b05b_query = extract_rust_block_containing(&l05b, "fn canonicalize_query_full(");
+    compile_and_run_std_snippet(
+        "l05b_query_double_enc",
+        &b05b_query,
+        r#"
+        assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err());
+        "#,
+    );
+
+    // 6) Lesson 6.5c (Bypass 7 + MacVerifier body binding): GraphQL string braces & WebhookGuard
+    let l05c = std::fs::read_to_string(level_dir.join("05c-routing-webhooks-and-graphql-security.md")).unwrap();
+    let b05c_gql = extract_rust_block_containing(&l05c, "fn scan_graphql_budget(");
+    compile_and_run_std_snippet(
+        "l05c_graphql_strings",
+        &b05c_gql,
+        r#"
+        assert_eq!(scan_graphql_budget("query { x(a: \"{{{{\") { id } }", 3, 1), Ok((2, 0)));
+        "#,
+    );
+    let b05c_wh = extract_rust_block_containing(&l05c, "fn verify_webhook(");
+    compile_and_run_std_snippet(
+        "l05c_webhook_body",
+        &b05c_wh,
+        r#"
+        let mut g2 = WebhookGuard { verifier: StubHmac, window_secs: 300, max_nonces: 4, seen_nonces: HashMap::new() };
+        let sig = format!("hmac:1000:5:evt_9:2:{:?}", b"{}");
+        assert_eq!(g2.verify_webhook(1000, 1000, "evt_9", b"{\"tampered\":1}", &sig), Err(WebhookReject::InvalidMac));
+        "#,
+    );
+
+    // 7) Lesson 6.6 (Bypass 8): /%6detrics route classification
+    let l06 = std::fs::read_to_string(level_dir.join("06-infrastructure-dos-and-patch-bypass.md")).unwrap();
+    let b06 = extract_rust_block_containing(&l06, "fn classify_route(");
+    compile_and_run_std_snippet(
+        "l06_classify_route",
+        &b06,
+        r#"
+        assert_eq!(classify_route("/%6detrics"), RouteDecision::Internal);
+        assert_eq!(classify_route("/metrics%20"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
+        "#,
+    );
+}

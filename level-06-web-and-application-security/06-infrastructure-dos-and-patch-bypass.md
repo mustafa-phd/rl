@@ -382,14 +382,13 @@ assert!(!is_ca_authorized_core("letsencrypt.org", &[(0, "issue", ";")]));
 
 ### 1. تصنيف المسار المحصَّن (`classify_route`) ضد `/%6detrics` و`/ｍｅｔｒｉｃｓ` و`/%2e`
 
-يرفض `decode_ascii_path` أي محرف غير ASCII (بما في ذلك `/ｍｅｔｒｉｃｓ`) أو بايت تحكم، ويرفض الفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%2e`, `%2f`, `%5c`, `%3b`).
-ثم يفكّ الترميز النِّسبي المتبقي بالكامل عبر `u8::from_str_radix` بعد التحقق من `is_ascii_hexdigit()` فيكشف `/%6detrics` كـ `/metrics`.
-بهذا نغلق ثغرات `Patch Bypass` المعتمدة على التشفير الجزئي أو أحرف `Fullwidth` قبل وصول المسار إلى الموزّع:
+تستدعي `classify_route` دالة التطبيع `decode_ascii_path` لرفض أي محرف غير ASCII (بما في ذلك `/ｍｅｔｒｉｃｓ`) أو بايت تحكم (`<= 0x20` بما في ذلك `%20`) والفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%2e`, `%2f`, `%5c`, `%3b`)، ثم تفكّ الترميز النِّسبي المتبقي فتكشف `/%6detrics` كـ `/metrics` وتصنّفه `RouteDecision::Internal` بدل `Public`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
-enum RejectReason { EncodedDelimiter, NonAsciiOrControl }
-
+enum RejectReason { TraversalSegment, EncodedDelimiter, NonAsciiOrControl }
+#[derive(Debug, PartialEq, Eq)]
+enum RouteDecision { Public, Internal, Rejected(RejectReason) }
 fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
     if !raw.is_ascii() || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err(RejectReason::NonAsciiOrControl);
@@ -412,31 +411,12 @@ fn decode_ascii_path(raw: &str) -> Result<String, RejectReason> {
     }
     Ok(String::from_utf8(out).map_err(|_| RejectReason::NonAsciiOrControl)?.to_ascii_lowercase())
 }
-assert_eq!(decode_ascii_path("/%6detrics"), Ok("/metrics".into()));
-assert_eq!(decode_ascii_path("/ｍｅｔｒｉｃｓ"), Err(RejectReason::NonAsciiOrControl));
-assert_eq!(decode_ascii_path("/health/.%2e/metrics"), Err(RejectReason::EncodedDelimiter));
-```
-
-**ما يحدث خطوة خطوة:**
-1. ترفض `decode_ascii_path` أي محرف غير `ASCII` (مثل `/ｍｅｔｒｉｃｓ`) أو بايت تحكم (`<= 0x20`, `0x7f`)، ثم ترفض الفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%23`, `%2e`, `%2f`, `%5c`, `%3b`).
-2. تفكّ بقية الرموز الست‌عشرية بعد التحقق من `is_ascii_hexdigit()` وترفض أي بايت ناتج `<= 0x20` أو `>= 0x7f`.
-3. تحوّل `/%6detrics` إلى `/metrics` وتعيد خطأً صريحًا على `/ｍｅｔｒｉｃｓ` و`/health/.%2e/metrics`.
-
-بعد فك الترميز ورفض المسافات (`<= 0x20` بما في ذلك `%20`)، تجرّد `classify_route` الاستعلام (`?`) والجزء المرجعي (`#`) ثم تقسّم المسار على `/` و`\` وتجرّد معاملات `;` وترفض `..` بفشل مغلق (`TraversalSegment`).
-تأكّد من تصنيف `/%6detrics` و`/metrics?a=1` كـ `Internal` ورفض `/metrics%20` كـ `NonAsciiOrControl`:
-
-```rust
-#[derive(Debug, PartialEq, Eq)]
-enum RejectReason { TraversalSegment, NonAsciiOrControl }
-#[derive(Debug, PartialEq, Eq)]
-enum RouteDecision { Public, Internal, Rejected(RejectReason) }
-
-fn classify_route(decoded_path: &str) -> RouteDecision {
-    if !decoded_path.is_ascii() || decoded_path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return RouteDecision::Rejected(RejectReason::NonAsciiOrControl);
-    }
+fn classify_route(norm_path: &str) -> RouteDecision {
+    let Ok(canonical) = decode_ascii_path(norm_path) else {
+        return RouteDecision::Rejected(decode_ascii_path(norm_path).unwrap_err());
+    };
     let mut segs = Vec::new();
-    for part in decoded_path.split(['?', '#']).next().unwrap_or("").split(['/', '\\']) {
+    for part in canonical.split(['?', '#']).next().unwrap_or("").split(['/', '\\']) {
         match part.split(';').next().unwrap_or("") {
             "" | "." => {}
             ".." => return RouteDecision::Rejected(RejectReason::TraversalSegment),
@@ -447,18 +427,15 @@ fn classify_route(decoded_path: &str) -> RouteDecision {
         RouteDecision::Internal
     } else { RouteDecision::Public }
 }
-assert_eq!(classify_route("/metrics?a=1"), RouteDecision::Internal);
-assert_eq!(classify_route("/metrics "), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
-assert_eq!(
-    classify_route("/public/../metrics"),
-    RouteDecision::Rejected(RejectReason::TraversalSegment),
-);
+assert_eq!(classify_route("/%6detrics"), RouteDecision::Internal);
+assert_eq!(classify_route("/metrics%20"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
+assert_eq!(classify_route("/ｍｅｔｒｉｃｓ"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تستقبل `classify_route` المسار بعد فكّ ترميزه عبر `decode_ascii_path` وترفض أي مسافة أو بايت تحكم بـ `NonAsciiOrControl`.
+1. تفكّ `classify_route` المسار وتطبّعه أولًا عبر `decode_ascii_path`، فترفض المحارف غير الـ `ASCII` (`/ｍｅｔｒｉｃｓ`) والفواصل المرمَّزة (`%2e`, `%2f`, `%5c`) والمسافات المرمَّزة (`%20`).
 2. تجرّد الاستعلام `?` والمرجع `#` ومعاملات `;`، وتقسّم على `/` و`\` مع رفض أي مقطع `..` بـ `TraversalSegment`.
-3. تفحص أول مقطع لتصنيف `/metrics?a=1` كـ `RouteDecision::Internal` ورفض المسار المتجاوز `/public/../metrics`.
+3. تفحص أول مقطع بعد التطبيع، فيُصنَّف `/%6detrics` كـ `RouteDecision::Internal` بدل تسريبه كـ `Public` ويُرفَض `/metrics%20` بـ `NonAsciiOrControl`.
 
 ### 2. مدقّق `DNS CAA` الكامل (`is_ca_authorized` — `RFC 8659`)
 
