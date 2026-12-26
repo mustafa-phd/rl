@@ -6,7 +6,9 @@
 use std::collections::HashSet;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::{Block, Expr, FnArg, Item, Local, Pat, Signature, Stmt, Type};
+use syn::{
+    Block, Expr, FnArg, ImplItem, Item, Local, Pat, ReturnType, Signature, Stmt, TraitItem, Type,
+};
 
 use super::super::walker::{AstEvent, ScopeStack, WalkAction, walk_expr_prunable};
 use super::super::{
@@ -56,6 +58,7 @@ const NON_VOLATILE_PTR_METHOD_CALLS: &[&str] = &[
 enum LocalBindingKind {
     Other,
     SafeRef,
+    SafeRefFn,
 }
 
 fn type_is_safe_ref(mut ty: &Type) -> bool {
@@ -69,6 +72,10 @@ fn type_is_safe_ref(mut ty: &Type) -> bool {
     }
 }
 
+fn sig_returns_safe_ref(sig: &Signature) -> bool {
+    matches!(&sig.output, ReturnType::Type(_, ty) if type_is_safe_ref(ty))
+}
+
 fn pat_explicit_safe_ref(pat: &Pat) -> bool {
     match pat {
         Pat::Type(pt) => type_is_safe_ref(&pt.ty),
@@ -77,14 +84,76 @@ fn pat_explicit_safe_ref(pat: &Pat) -> bool {
     }
 }
 
-fn expr_is_safe_ref(expr: &Expr, locals: &ScopeStack<LocalBindingKind>) -> bool {
+fn helper_returns_safe_ref(name: &str, file_source: Option<&ParsedSource>) -> bool {
+    let Some(parsed) = file_source else {
+        return false;
+    };
+    let mut found = false;
+    for candidate in collect_alias_candidates(name, parsed.use_aliases()) {
+        for body in parsed.fn_bodies(candidate) {
+            found = true;
+            let Some(sig) = body.sig() else {
+                return false;
+            };
+            if body.is_unsafe_fn() || !sig_returns_safe_ref(sig) {
+                return false;
+            }
+        }
+    }
+    found
+}
+
+fn expr_is_safe_ref(
+    expr: &Expr,
+    locals: &ScopeStack<LocalBindingKind>,
+    file_source: Option<&ParsedSource>,
+) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Reference(_) => true,
         Expr::Path(ep) if ep.qself.is_none() => ep
             .path
             .get_ident()
             .is_some_and(|id| locals.lookup(id) == Some(LocalBindingKind::SafeRef)),
+        Expr::Call(ec) => {
+            let Expr::Path(ep) = unwrap_transparent_expr(&ec.func) else {
+                return false;
+            };
+            if ep.qself.is_some() {
+                return false;
+            }
+            if let Some(id) = ep.path.get_ident() {
+                match locals.lookup(id) {
+                    Some(LocalBindingKind::SafeRefFn) => return true,
+                    Some(_) => return false,
+                    None => {}
+                }
+            }
+            let Some(seg) = ep.path.segments.last() else {
+                return false;
+            };
+            let name = seg.ident.to_string();
+            !NON_VOLATILE_PTR_FREE_CALLS.iter().any(|&f| f == name)
+                && helper_returns_safe_ref(&name, file_source)
+        }
+        Expr::MethodCall(mc) => {
+            let name = mc.method.to_string();
+            !NON_VOLATILE_PTR_METHOD_CALLS.iter().any(|&m| m == name)
+                && helper_returns_safe_ref(&name, file_source)
+        }
         _ => false,
+    }
+}
+
+fn bind_pat(pat: &Pat, is_safe_ref: bool, locals: &mut ScopeStack<LocalBindingKind>) {
+    let kind = if is_safe_ref {
+        LocalBindingKind::SafeRef
+    } else {
+        LocalBindingKind::Other
+    };
+    let mut names = Vec::new();
+    collect_pat_idents(pat, &mut names);
+    for name in names {
+        locals.bind(name, kind);
     }
 }
 
@@ -99,38 +168,22 @@ fn seed_sig_locals(sig: &Signature, locals: &mut ScopeStack<LocalBindingKind>) {
                 };
                 locals.bind("self".to_string(), kind);
             }
-            FnArg::Typed(pt) => {
-                let kind = if type_is_safe_ref(&pt.ty) {
-                    LocalBindingKind::SafeRef
-                } else {
-                    LocalBindingKind::Other
-                };
-                let mut names = Vec::new();
-                collect_pat_idents(&pt.pat, &mut names);
-                for name in names {
-                    locals.bind(name, kind);
-                }
-            }
+            FnArg::Typed(pt) => bind_pat(&pt.pat, type_is_safe_ref(&pt.ty), locals),
         }
     }
 }
 
-fn bind_local(local: &Local, locals: &mut ScopeStack<LocalBindingKind>) {
+fn bind_local(
+    local: &Local,
+    locals: &mut ScopeStack<LocalBindingKind>,
+    file_source: Option<&ParsedSource>,
+) {
     let is_safe_ref = pat_explicit_safe_ref(&local.pat)
         || local
             .init
             .as_ref()
-            .is_some_and(|init| expr_is_safe_ref(&init.expr, locals));
-    let kind = if is_safe_ref {
-        LocalBindingKind::SafeRef
-    } else {
-        LocalBindingKind::Other
-    };
-    let mut names = Vec::new();
-    collect_pat_idents(&local.pat, &mut names);
-    for name in names {
-        locals.bind(name, kind);
-    }
+            .is_some_and(|init| expr_is_safe_ref(&init.expr, locals, file_source));
+    bind_pat(&local.pat, is_safe_ref, locals);
 }
 
 fn is_unary_deref_star(trees: &[TokenTree], idx: usize) -> bool {
@@ -200,46 +253,60 @@ fn tokens_have_non_volatile_ptr_access(tokens: TokenStream, in_unsafe: bool) -> 
     false
 }
 
+fn macro_rules_item_has_non_volatile_ptr_access(im: &syn::ItemMacro, in_unsafe: bool) -> bool {
+    let trees: Vec<TokenTree> = im.mac.tokens.clone().into_iter().collect();
+    trees.windows(3).any(|win| {
+        matches!(
+            win,
+            [TokenTree::Punct(p1), TokenTree::Punct(p2), TokenTree::Group(body)]
+                if p1.as_char() == '='
+                    && p2.as_char() == '>'
+                    && tokens_have_non_volatile_ptr_access(body.stream(), in_unsafe)
+        )
+    })
+}
+
 fn macro_rules_body_has_non_volatile_ptr_access(
     macro_name: &str,
     parsed: &ParsedSource,
     in_unsafe: bool,
 ) -> bool {
-    fn check_items(items: &[Item], macro_name: &str, in_unsafe: bool) -> bool {
-        for item in items {
-            match item {
-                Item::Macro(im)
-                    if im.mac.path.is_ident("macro_rules")
-                        && im.ident.as_ref().is_some_and(|id| id == macro_name) =>
-                {
-                    let trees: Vec<TokenTree> = im.mac.tokens.clone().into_iter().collect();
-                    for win in trees.windows(3) {
-                        if let [
-                            TokenTree::Punct(p1),
-                            TokenTree::Punct(p2),
-                            TokenTree::Group(body),
-                        ] = win
-                            && p1.as_char() == '='
-                            && p2.as_char() == '>'
-                            && tokens_have_non_volatile_ptr_access(body.stream(), in_unsafe)
-                        {
-                            return true;
-                        }
-                    }
-                }
-                Item::Mod(m) => {
-                    if let Some((_, sub)) = &m.content
-                        && check_items(sub, macro_name, in_unsafe)
-                    {
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        false
+    fn check_block(block: &Block, macro_name: &str, in_unsafe: bool) -> bool {
+        super::super::walker::any_in_block(block, |ev| match ev {
+            AstEvent::Item(item) => check_item(item, macro_name, in_unsafe),
+            _ => false,
+        })
     }
-    check_items(&parsed.file().items, macro_name, in_unsafe)
+    fn check_item(item: &Item, macro_name: &str, in_unsafe: bool) -> bool {
+        match item {
+            Item::Macro(im)
+                if im.mac.path.is_ident("macro_rules")
+                    && im.ident.as_ref().is_some_and(|id| id == macro_name) =>
+            {
+                macro_rules_item_has_non_volatile_ptr_access(im, in_unsafe)
+            }
+            Item::Mod(m) => m
+                .content
+                .as_ref()
+                .is_some_and(|(_, sub)| sub.iter().any(|i| check_item(i, macro_name, in_unsafe))),
+            Item::Fn(f) => check_block(&f.block, macro_name, in_unsafe),
+            Item::Impl(imp) => imp.items.iter().any(|ii| {
+                matches!(ii, ImplItem::Fn(m) if check_block(&m.block, macro_name, in_unsafe))
+            }),
+            Item::Trait(tr) => tr.items.iter().any(|ti| {
+                matches!(
+                    ti,
+                    TraitItem::Fn(m) if m.default.as_ref().is_some_and(|b| check_block(b, macro_name, in_unsafe))
+                )
+            }),
+            _ => false,
+        }
+    }
+    parsed
+        .file()
+        .items
+        .iter()
+        .any(|i| check_item(i, macro_name, in_unsafe))
 }
 
 fn check_macro_invocation(
@@ -325,21 +392,13 @@ impl NonVolatilePtrScan<'_> {
             Expr::Closure(ec) => {
                 let mut inner = locals.push_scope();
                 for pat in &ec.inputs {
-                    let kind = if pat_explicit_safe_ref(pat) {
-                        LocalBindingKind::SafeRef
-                    } else {
-                        LocalBindingKind::Other
-                    };
-                    let mut names = Vec::new();
-                    collect_pat_idents(pat, &mut names);
-                    for name in names {
-                        inner.bind(name, kind);
-                    }
+                    bind_pat(pat, pat_explicit_safe_ref(pat), &mut inner);
                 }
                 self.expr(&ec.body, in_unsafe, &mut inner)
             }
             Expr::Unary(eu) if in_unsafe && matches!(eu.op, syn::UnOp::Deref(_)) => {
-                !expr_is_safe_ref(&eu.expr, locals) || self.expr(&eu.expr, in_unsafe, locals)
+                !expr_is_safe_ref(&eu.expr, locals, self.file_source)
+                    || self.expr(&eu.expr, in_unsafe, locals)
             }
             Expr::Macro(em) => check_macro_invocation(&em.mac, in_unsafe, self.file_source),
             Expr::Call(ec) => {
@@ -389,29 +448,73 @@ impl NonVolatilePtrScan<'_> {
                     if hit {
                         return WalkAction::Break;
                     }
-                    match ev {
+                    let found = match ev {
                         AstEvent::Expr(child) if !std::ptr::eq(child, expr) => {
-                            if self.expr(child, in_unsafe, locals) {
-                                hit = true;
-                                WalkAction::Break
-                            } else {
-                                WalkAction::SkipChildren
-                            }
+                            self.expr(child, in_unsafe, locals)
                         }
-                        AstEvent::Block(b) => {
-                            if self.block(b, in_unsafe, &mut locals.push_scope()) {
-                                hit = true;
-                                WalkAction::Break
-                            } else {
-                                WalkAction::SkipChildren
-                            }
-                        }
-                        AstEvent::Stmt(Stmt::Item(_)) => WalkAction::SkipChildren,
-                        _ => WalkAction::Continue,
+                        AstEvent::Block(b) => self.block(b, in_unsafe, &mut locals.push_scope()),
+                        AstEvent::Stmt(Stmt::Item(item)) => self.item(item, in_unsafe),
+                        _ => return WalkAction::Continue,
+                    };
+                    if found {
+                        hit = true;
+                        WalkAction::Break
+                    } else {
+                        WalkAction::SkipChildren
                     }
                 });
                 hit
             }
+        }
+    }
+
+    fn scan_fn_block(&mut self, sig: &Signature, block: &Block) -> bool {
+        if self.depth >= MAX_HELPER_DEPTH {
+            return false;
+        }
+        let fn_block_id = std::ptr::from_ref(block) as usize;
+        if !self.visited.insert(fn_block_id) {
+            return false;
+        }
+        let mut fn_locals = ScopeStack::new();
+        seed_sig_locals(sig, &mut fn_locals);
+        self.depth += 1;
+        let hit = self.block(block, sig.unsafety.is_some(), &mut fn_locals);
+        self.depth -= 1;
+        self.visited.remove(&fn_block_id);
+        hit
+    }
+
+    fn item(&mut self, item: &Item, in_unsafe: bool) -> bool {
+        match item {
+            Item::Fn(item_fn) => self.scan_fn_block(&item_fn.sig, item_fn.block.as_ref()),
+            Item::Macro(im) => {
+                if im.mac.path.is_ident("macro_rules") {
+                    macro_rules_item_has_non_volatile_ptr_access(im, in_unsafe)
+                } else {
+                    check_macro_invocation(&im.mac, in_unsafe, self.file_source)
+                }
+            }
+            Item::Mod(m) if self.depth < MAX_HELPER_DEPTH => {
+                let Some((_, sub)) = &m.content else {
+                    return false;
+                };
+                self.depth += 1;
+                let hit = sub.iter().any(|sub_item| self.item(sub_item, false));
+                self.depth -= 1;
+                hit
+            }
+            Item::Impl(imp) if self.depth < MAX_HELPER_DEPTH => imp
+                .items
+                .iter()
+                .any(|ii| matches!(ii, ImplItem::Fn(m) if self.scan_fn_block(&m.sig, &m.block))),
+            Item::Trait(tr) if self.depth < MAX_HELPER_DEPTH => tr.items.iter().any(|ti| {
+                matches!(
+                    ti,
+                    TraitItem::Fn(m) if m.default.as_ref().is_some_and(|b| self.scan_fn_block(&m.sig, b))
+                )
+            }),
+            _ => false,
         }
     }
 
@@ -421,6 +524,14 @@ impl NonVolatilePtrScan<'_> {
         in_unsafe: bool,
         locals: &mut ScopeStack<LocalBindingKind>,
     ) -> bool {
+        for stmt in &block.stmts {
+            if let Stmt::Item(Item::Fn(item_fn)) = stmt
+                && item_fn.sig.unsafety.is_none()
+                && sig_returns_safe_ref(&item_fn.sig)
+            {
+                locals.bind(item_fn.sig.ident.to_string(), LocalBindingKind::SafeRefFn);
+            }
+        }
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Local(local) => {
@@ -434,37 +545,14 @@ impl NonVolatilePtrScan<'_> {
                             return true;
                         }
                     }
-                    bind_local(local, locals);
+                    bind_local(local, locals, self.file_source);
                 }
-                Stmt::Expr(expr, _) => {
-                    if self.expr(expr, in_unsafe, locals) {
-                        return true;
-                    }
+                Stmt::Expr(expr, _) if self.expr(expr, in_unsafe, locals) => return true,
+                Stmt::Macro(sm) if check_macro_invocation(&sm.mac, in_unsafe, self.file_source) => {
+                    return true;
                 }
-                Stmt::Macro(sm) => {
-                    if check_macro_invocation(&sm.mac, in_unsafe, self.file_source) {
-                        return true;
-                    }
-                }
-                Stmt::Item(Item::Fn(item_fn)) if self.depth < MAX_HELPER_DEPTH => {
-                    let fn_block_id = std::ptr::from_ref(item_fn.block.as_ref()) as usize;
-                    if self.visited.insert(fn_block_id) {
-                        let mut fn_locals = ScopeStack::new();
-                        seed_sig_locals(&item_fn.sig, &mut fn_locals);
-                        self.depth += 1;
-                        let hit = self.block(
-                            item_fn.block.as_ref(),
-                            item_fn.sig.unsafety.is_some(),
-                            &mut fn_locals,
-                        );
-                        self.depth -= 1;
-                        self.visited.remove(&fn_block_id);
-                        if hit {
-                            return true;
-                        }
-                    }
-                }
-                Stmt::Item(_) => {}
+                Stmt::Item(item) if self.item(item, in_unsafe) => return true,
+                Stmt::Expr(..) | Stmt::Macro(_) | Stmt::Item(_) => {}
             }
         }
         false

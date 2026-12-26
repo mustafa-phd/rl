@@ -4,6 +4,9 @@
 //! بينما تُختبَر مقاومة التحايل عليها في `exercises/ex-guard-kit/tests/` حتى يظلّ
 //! المختبر الابتدائي غير المحلول يُسجّل `0 passed` تحت `verify_starter_tests_fail`.
 
+mod spin_path;
+mod wait_ready;
+
 use crate::ParsedSource;
 use crate::ast::{FnBody, visit_prod_items};
 
@@ -271,23 +274,5 @@ pub fn verify_volatile_wait_ready_guard(
                 .to_string(),
         );
     }
-    if !body.contains_reachable_call_in_loop_in_source(parsed, "read") {
-        return Err(
-            "انتهاك MMIO: يجب أن تستدعي `VolatileReg::wait_ready` الدالة `self.read()` داخل حلقة استطلاع نشطة وقابلة للوصول."
-                .to_string(),
-        );
-    }
-    if !body.contains_reachable_call_in_loop_in_source(parsed, "spin_loop") {
-        return Err(
-            "انتهاك الانتظار النشط: يجب استدعاء `core::hint::spin_loop()` داخل حلقة نشطة وقابلة للوصول في `VolatileReg::wait_ready` (وليس داخل فرع ميت مثل `if false` أو خارج الحلقة)."
-                .to_string(),
-        );
-    }
-    if !body.contains_all_reachable_calls_in_same_loop_in_source(parsed, &["read", "spin_loop"]) {
-        return Err(
-            "انتهاك الانتظار النشط: يجب أن تستدعي `VolatileReg::wait_ready` كلًا من `self.read()` و`core::hint::spin_loop()` داخل نفس الحلقة النشطة القابلة للوصول (وليس في حلقتين منفصلتين)."
-                .to_string(),
-        );
-    }
-    Ok(())
+    wait_ready::verify_wait_ready_polling_loop(&body, parsed)
 }

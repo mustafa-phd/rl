@@ -3,7 +3,10 @@
 
 use syn::{Block, Expr, Item, Stmt};
 
-use super::super::walker::{AstEvent, WalkAction, walk_expr_children_prunable, walk_expr_prunable};
+use super::super::walker::{
+    AstEvent, WalkAction, any_in_block, any_in_expr, walk_expr_children_prunable,
+    walk_expr_prunable,
+};
 use super::super::{ParsedSource, unwrap_transparent_expr};
 use super::const_eval::{
     ConstBoolScope, bind_const_item_bool, bind_local_const_bool, expr_const_bool_in,
@@ -20,14 +23,41 @@ fn macro_is_diverging(mac: &syn::Macro) -> bool {
     })
 }
 
+fn expr_contains_non_diagnostic_macro(expr: &Expr) -> bool {
+    any_in_expr(expr, |ev| match ev {
+        AstEvent::Macro(mac) => !macro_is_diverging(mac),
+        AstEvent::Item(Item::Macro(_)) => true,
+        _ => false,
+    })
+}
+
+fn block_contains_non_diagnostic_macro(block: &Block) -> bool {
+    any_in_block(block, |ev| match ev {
+        AstEvent::Macro(mac) => !macro_is_diverging(mac),
+        AstEvent::Item(Item::Macro(_)) => true,
+        _ => false,
+    })
+}
+
 fn expr_is_diverging_guard(expr: &Expr) -> bool {
     match unwrap_transparent_expr(expr) {
-        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
-        Expr::Macro(em) => macro_is_diverging(&em.mac),
-        Expr::Call(ec) => matches!(
-            unwrap_transparent_expr(&ec.func),
-            Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "abort" || s.ident == "exit")
-        ),
+        Expr::Return(ret) => ret
+            .expr
+            .as_deref()
+            .is_none_or(|e| !expr_contains_non_diagnostic_macro(e)),
+        Expr::Break(brk) => brk
+            .expr
+            .as_deref()
+            .is_none_or(|e| !expr_contains_non_diagnostic_macro(e)),
+        Expr::Continue(_) => true,
+        Expr::Macro(em) => macro_is_diverging(&em.mac) && !expr_contains_non_diagnostic_macro(expr),
+        Expr::Call(ec) => {
+            !expr_contains_non_diagnostic_macro(expr)
+                && matches!(
+                    unwrap_transparent_expr(&ec.func),
+                    Expr::Path(ep) if ep.path.segments.last().is_some_and(|s| s.ident == "abort" || s.ident == "exit")
+                )
+        }
         Expr::Block(eb) => block_is_diverging_guard(&eb.block),
         Expr::Unsafe(eu) => block_is_diverging_guard(&eu.block),
         _ => false,
@@ -35,6 +65,9 @@ fn expr_is_diverging_guard(expr: &Expr) -> bool {
 }
 
 fn block_is_diverging_guard(block: &Block) -> bool {
+    if block_contains_non_diagnostic_macro(block) {
+        return false;
+    }
     block.stmts.iter().any(|stmt| match stmt {
         Stmt::Expr(expr, _) => expr_is_diverging_guard(expr),
         Stmt::Macro(sm) => macro_is_diverging(&sm.mac),
@@ -219,7 +252,8 @@ fn block_has_only_diverging_preconditions_in_env(
                         break;
                     }
                     if let Some((_, diverge)) = &init.diverge
-                        && expr_mentions_callee(diverge, file_source, callee)
+                        && (expr_mentions_callee(diverge, file_source, callee)
+                            || !expr_is_diverging_guard(diverge))
                     {
                         ok = false;
                         break;
