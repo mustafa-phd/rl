@@ -168,8 +168,13 @@ impl Hasher for IdHasher {
 }
 let mut m: HashMap<u64, &str, BuildHasherDefault<IdHasher>> = Default::default();
 m.insert(101, "worker-a");
-println!("101 -> {:?}", m.get(&101)); // 101 -> Some("worker-a")
+println!("101 -> {:?}", m.get(&101));
+// 101 -> Some("worker-a")
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يطبّق `IdHasher` دالة `write_u64` المباشرة لتجنّب كلفة `SipHash-1-3` مع مفاتيح `u64` داخلية موثوقة فقط.
+2. يُمرَّر `BuildHasherDefault<IdHasher>` كمعامل نوع ثالث لـ `HashMap`، فيعمل الإدراج والاستعلام بالواجهة القياسية نفسها.
 
 ---
 

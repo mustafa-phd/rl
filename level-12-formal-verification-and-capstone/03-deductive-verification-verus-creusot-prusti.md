@@ -81,12 +81,12 @@ verus! {
 **شرح خطوةً بخطوة:**
 1. يضمن `requires s.len() > 0` أمان الوصول إلى `s[0]` دون `panic!` في جسم الدالة.
 2. يثبت `forall` أن `res` أكبر من أو يساوي كل عنصر في `s`، بينما يغلق `exists` ثغرة **العقد الناقص (`Underspecification`)** التي كانت ستسمح لدالة معطوبة بإرجاع `u64::MAX` دائمًا!
-3. الآن نكتب جسم الحلقة داخل `max_slice` مع ثابت الحلقة `invariant` ومقياس التوقف `decreases` اللذين يثبتهما Z3 لكل طول `s.len()`:
+3. الآن نكتب جسم الحلقة لدالة `max_slice` نفسها (مع انطباق عقد `requires` و `ensures` أعلاه عليها) مضيفين ثابت الحلقة `invariant` ومقياس التوقف `decreases` اللذين يثبتهما Z3 لكل طول `s.len()`:
 
 ```rust
 // [أداة: يتطلب مدقّق Verus — تكملة جسم max_slice أعلاه]
 verus! {
-    fn scan_max(s: &[u64]) -> u64 {
+    fn max_slice(s: &[u64]) -> u64 {
         let (mut best, mut idx) = (s[0], 1);
         while idx < s.len()
             invariant 1 <= idx <= s.len(),
@@ -102,9 +102,9 @@ verus! {
 ```
 
 **شرح خطوةً بخطوة:**
-1. قبل أول دورة (`idx == 1`) يكون `best == s[0]`، فيتحقق `invariant` تلقائيًا على البادئة `s[0..1]`.
+1. قبل أول دورة في `max_slice` (`idx == 1`) يكون `best == s[0]` (آمنًا بفضل `requires s.len() > 0` من العقد أعلاه)، فيتحقق `invariant` تلقائيًا على البادئة `s[0..1]`.
 2. في كل دورة يحدّث `best` عند العثور على عنصر أكبر ويزيد `idx` بـ 1 فينقص `s.len() - idx` بصرامة.
-3. عند الخروج (`idx == s.len()`) يتطابق ثابت الحلقة تمامًا مع شرطي `ensures`، فيُغلق Z3 البرهان لكل الأحجام إلى ما لا نهاية.
+3. عند الخروج (`idx == s.len()`) يتطابق ثابت الحلقة تمامًا مع شرطي `ensures` لعقد `max_slice` أعلاه، فيُغلق Z3 البرهان لكل الأحجام إلى ما لا نهاية.
 
 - **حزمة مرجعية جاهزة:** توفر [`level-12-verification`](../examples/level-12-verification/) ([`README.md`](../examples/level-12-verification/README.md)) اختبارات `proptest` وحزم Kani في [`src/lib.rs`](../examples/level-12-verification/src/lib.rs) و [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs) و [`src/queue.rs`](../examples/level-12-verification/src/queue.rs).
 - **مواصفات استنتاجية وسكربت موحّد:** راجع [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs) لـ Verus و [`formal/creusot_bounded_counter.rs`](../examples/level-12-verification/formal/creusot_bounded_counter.rs) لـ Creusot وسكربت [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh).
@@ -385,6 +385,10 @@ impl BoundedRingBuffer {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يشترط عقد `allocate_seq` تطابق معرّف الإذن الخطّي `permit.id() == old(self).id_spec()`، فيمنع تخصيص رقم تسلسل دون إذن كتابة صالح.
+2. يفحص الشرط `self.next_seq == u64::MAX` الحدّ الأعلى قبل الجمع `current + 1`، فيبرهن Z3 استحالة الفيضان وبقاء `view()` ثابتًا في الحالتين.
+
 ### 2. مُحفّزات المكمّمات (`#[trigger]`) وتشخيص مهلة Z3 (`--rlimit` / `--profile`)
 
 يعتمد Z3 مع المكمّم `forall` على **مطابقة الأنماط (`E-Matching`)**: ينتظر ظهور تعبير مُحفِّز (`#[trigger]`) مثل `s[i]` في السياق ليولّد نسخةً منه. إذا أدّى المُحفِّز إلى توليد نفسه بشكل أعمق (مثل `f(i) == f(i + 1)`) وقعت **حلقة مطابقة (`Matching Loop`)** واستُنفد `--rlimit`.
@@ -408,6 +412,10 @@ verus! {
     }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. يضع `#[trigger]` على `s[i]` و `s[j]` داخل `is_sorted` ليرشد محرّك Z3 إلى استحضار الخاصية عند ظهور فهرسة متتابعة دون الدخول في حلقة مطابقة.
+2. تستدعي اللمّة `lemma_first_le_last` الترتيب بين `0` و `s.len() - 1` داخل كتلة `assert(...) by` المعزولة فتثبت `s[0] <= s[s.len() - 1]` فورًا.
 
 | رسالة فشل Verus / Z3 | السبب الجذري المعتاد | الإصلاح المباشر |
 | --- | --- | --- |
@@ -491,6 +499,10 @@ pub fn double_checked(n: u32) -> u32 {
     acc
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. يضمن الشرط المسبق `#[requires(n <= 10_000)]` عدم فيضان `n * 2` داخل `u32`، بينما يربط `body_invariant!(i <= n && acc == i * 2)` العداد بالمجموع في كل دورة.
+2. عند انتهاء الحلقة (`i == n`) يتحقق تلقائيًا الشرط اللاحق `result == n * 2 && is_even(result)` عبر الدالة النقية `#[pure] fn is_even`.
 
 ### 4. مصفوفة اختيار أداة التحقق وأوامر التشغيل الموحّدة (`verify_formal.sh`)
 

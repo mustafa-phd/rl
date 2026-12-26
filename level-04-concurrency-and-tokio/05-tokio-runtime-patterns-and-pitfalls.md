@@ -17,20 +17,20 @@
 **كود قصير (إيقاف القبول ثم تصريف كل الطلبات المقبولة):**
 
 ```rust
-// [خارجي: يتطلب حزم tokio و tokio-util] إغلاق آمن يصرّف كل الطلبات المقبولة
-async fn graceful_worker(
-    mut rx: tokio::sync::mpsc::Receiver<String>,
-    cancel: tokio_util::sync::CancellationToken,
-) {
+// [خارجي: يتطلب حزم tokio و tokio-util] إغلاق آمن يصرّف الطلبات
+use tokio::sync::mpsc::Receiver as Rx;
+async fn graceful_worker(mut rx: Rx<String>, cancel: tokio_util::sync::CancellationToken) {
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
             Some(msg) = rx.recv() => println!("معالجة: {msg}"),
+            // معالجة: job-1
             else => return,
         }
     }
     rx.close();
     while let Some(msg) = rx.recv().await { println!("تصريف: {msg}"); }
+    // تصريف: job-2
 }
 ```
 
@@ -113,6 +113,7 @@ async fn dispatch_bounded(sem: Arc<Semaphore>, req_id: u64) -> Result<(), Acquir
     tokio::spawn(async move {
         let _permit = permit; // ينقل الملكية للداخل ويتحرّر عند نهاية المهمة أو إلغائها
         println!("processing request {req_id}");
+        // processing request 42
     });
     Ok(())
 }
@@ -154,8 +155,8 @@ async fn read_frame<R: AsyncRead + Unpin>(
 
 **ما يحدث خطوة خطوة:**
 1. نحتفظ بالمخزن `buf: &mut BytesMut` وبالمهلة `deadline` المثبّتة بـ `tokio::pin!` **خارج** الحلقة حتى لا تُعاد المهلة من الصفر في كل دورة.
-2. تقرأ `reader.read_buf(buf)` ما وصل مباشرةً إلى المخزن الخارجي؛ فإذا فاز فرع آخر لا يضيع بايت واحد.
-3. فور اكتمال `frame_len` بايتًا نفصل الإطار بصفر نسخ عبر `buf.split_to(frame_len).freeze()`.
+2. تقرأ `r.read_buf(buf)` ما وصل مباشرةً إلى المخزن الخارجي؛ فإذا فاز فرع آخر لا يضيع بايت واحد.
+3. فور اكتمال `len` بايتًا نفصل الإطار بصفر نسخ عبر `buf.split_to(len).freeze()`.
 4. افتراضيًا **يختار `select!` عشوائيًا** ترتيب استطلاع الفروع؛ وإضافة `biased;` تفحصها من الأعلى للأسفل (مفيدة لإعطاء أولوية للإلغاء، مع الحذر من تجويع الفروع السفلى).
 
 ---

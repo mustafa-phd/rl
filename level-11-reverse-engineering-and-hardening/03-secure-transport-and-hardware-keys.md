@@ -323,6 +323,10 @@ impl SigningKey for Pkcs11Key {
 }
 ```
 
+**شرح خطوةً بخطوة:**
+1. يطبّق `Pkcs11Key` سمة `Signer` بقفل جلسة `PKCS#11` وتمرير الرسالة إلى `s.sign(&mech, self.key, msg)` داخل الشريحة العتادية دون لمس أي بايتات سرّية في الذاكرة.
+2. تفحص `choose_scheme` ما إذا كانت قائمة الخوارزميات المعروضة (`offered`) تحتوي `SignatureScheme::ED25519`، وعند التطابق تُعيد `Box<dyn Signer>` يشترك في مقبض الجلسة عبر `Arc::clone`.
+
 ---
 
 - اعتمد حزم Rust النقية للنقل: **`rustls`** (`TLS 1.3` بـ `1-RTT` و`Transcript Hash` و`mTLS`)، و **`quinn`** (`QUIC` بلا HoL Blocking مع `CID`)، و **`snow`** (`Noise_XX`/`IK`/`NK` بمقاومة `KCI`).

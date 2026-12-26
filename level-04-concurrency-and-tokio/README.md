@@ -30,7 +30,7 @@
 | 4.2 | [الذرّيات وترتيب الذاكرة](./02-atomics-and-memory-ordering.md) | `Atomic*`، علاقات `Happens-Before`، والفروق الحرجة بين `Relaxed` و `Acquire`/`Release` و `SeqCst`. |
 | 4.3 | [الأنماط الخالية من الأقفال (`Lock-Free`)](./03-lock-free-patterns.md) | حلقات `compare_exchange_weak` و `try_update`، بناء `Spinlock` والطابور الحلقي MPMC (Vyukov)، ومشكلة `ABA` والتحقق بـ `loom`. |
 | 4.4 | [داخليات `async`/`Future`، `Pin`، والمنفّذات](./04-async-internals-pin-and-executors.md) | تفكيك `rustc` لآلات الحالات الكسولة، تشريح `Future::poll`، المراجع الذاتية و `Pin`/`!Unpin`، ودورة **Executor ↔ Reactor** (`Waker`/`epoll`) بلا دوران نشط. |
-| 4.5 | [أوقات التشغيل غير المتزامنة (`Tokio`، `smol`، `async-std`)](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing` و`LocalSet`، القنوات الأربع، قيود `Send` عبر `.await`، سلامة الإلغاء في `select!`، ونقل `OwnedSemaphorePermit` إلى `spawn_blocking` وعزل `rayon`. |
+| 4.5 | [وقت تشغيل `Tokio`: الأنماط، القنوات، والمزالق](./05-tokio-runtime-patterns-and-pitfalls.md) | جدولة `Work-Stealing` و`LocalSet`، القنوات الأربع، قيود `Send` عبر `.await`، سلامة الإلغاء في `select!`، ونقل `OwnedSemaphorePermit` إلى `spawn_blocking` وعزل `rayon`. |
 | 4.5ب | [طوابير المهام الدائمة وعمّال الإغلاق الآمن (`Transactional Outbox` و`WAL`)](./05b-durable-queues-and-graceful-workers.md) | نمط `Transactional Outbox` (`PostgreSQL SKIP LOCKED` و`libsql`/`SQLite WAL`)، عقود الإيجار والتسييج والتراجع الأُسّي و`DLQ`، مجمّع `JoinSet` الآمن للإغلاق، وسجلّ `WAL` في `DurableJobStore`. |
 | 4.6 | [الإجماع الموزَّع (`Raft`/`BFT`) واختبار المحاكاة الحتمية (`DST`)](./06-distributed-consensus-and-dst.md) | انتخاب القائد، ديمومة الحالة الدائمة والتعافي بعد الانهيار، تسييج القراءة، وبناء محاكاة حتمية متعددة البذور لحقن الأعطال. |
 

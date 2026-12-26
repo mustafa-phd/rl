@@ -325,6 +325,10 @@ println!("str={} | vec={}", count_nonzero("rust\0"), count_nonzero(vec![1u8, 0, 
 // str=4 | vec=2
 ```
 
+**ما يحدث خطوة خطوة:**
+1. تُترجم الدالة الداخلية غير العامة `count_nonzero_inner(&[u8])` مرةً واحدةً فقط في الملف التنفيذي مهما تعددت أنواع المدخلات.
+2. تكتفي الدالة العامة `count_nonzero<T: AsRef<[u8]>>` بتحويل `&str` أو `Vec<u8>` إلى `&[u8]` عبر `.as_ref()` ثم تفوّض العمل للدالة الداخلية.
+
 ### ب) قاعدة اليتيم (`Orphan Rule`) ونمط `Newtype`
 
 لضمان التماسك (`Coherence`)، لا يمكنك كتابة `impl Trait for Type` إلا إذا كانت السمة أو النوع (أو كلاهما) معرّفة داخل حزمتك الحالية. لتطبيق سمة خارجية مثل `Display` على نوع خارجي مثل `Vec<String>`، غلّفه بنمط **`Newtype`**:
@@ -343,6 +347,10 @@ let tags = DisplayList(vec!["auth".into(), "tls".into()]);
 println!("tags={tags}");
 // tags=[auth, tls]
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يغلّف الهيكل المحلي `DisplayList(Vec<String>)` النوع الأجنبي `Vec<String>` فيسمح المترجم بتطبيق السمة الخارجية `fmt::Display` عليه دون كسر قاعدة اليتيم.
+2. يدمج `self.0.join(", ")` العناصر داخل قوسين مربعين فيطبع `[auth, tls]` بصفر كلفة حجمية إضافية.
 
 ### ج) السمات الفائقة (`Supertraits`) والثوابت المرتبطة و `?Sized`
 
@@ -365,6 +373,10 @@ assert_eq!((FastProto.id(), FastProto::MAX_FRAME, byte_size_of_val("rust")), (1,
 println!("max={} bytes={}", FastProto::MAX_FRAME, byte_size_of_val("rust"));
 // max=4096 bytes=4
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يعيد `FastProto` تخصيص الثابت المرتبط `MAX_FRAME` إلى `4096` بدل القيمة الافتراضية `1024` في السمة `Protocol`.
+2. يفتح القيد `T: ?Sized` في `byte_size_of_val` قبول الشريحة النصية `"rust"` (`&str` حيث `str` غير معلوم الحجم وقت الترجمة) وإرجاع طولها `4` بايتات.
 
 ---
 

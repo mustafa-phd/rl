@@ -35,8 +35,8 @@ use_with_static(show);
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقبَل `print_two` النص الثابت `"Rust"` مع `&local` لأن `&'a T` طردي في `'a` فيُقصَّر `'static` بأمان.
-2. يُحوَّل `g: fn(&'a str)` إلى `fn(&'static str)` لأن معاملات مؤشرات الدوال متباينة عكسيًا.
+1. تقبَل `print_two` النص الثابت `"Rust"` مع `&local` لأن `&'a T` طردي في `'a` فيُقصَّر `'static` بأمان، وتطبع `Rust | Variance`.
+2. تمرّر `use_with_static(show)` الدالة العامة `show` (التي تقبل أي `&'a str`)، فيُحوَّل `g: fn(&'a str)` عكسيًا إلى `h: fn(&'static str)` وتُستدعى `h("ثابت")` بنجاح.
 
 > **مختبر بداية عملي (`Starter Lab`):** طبّق `push_ref` و`reborrow_and_append` و`measure_transformed_local` في [`ex-01-ownership`](../exercises/ex-01-ownership/src/lib.rs) عبر `cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership`.
 
@@ -192,6 +192,8 @@ let slot: &str;
 }
 println!("{slot}");
 ```
+
+**لماذا يفشل؟** تُحرَّر `data` عند قوس الإغلاق `}` قبل أن يقرأ السطر الأخير `slot`، فيرفضه المترجم بالخطأ **`E0597`** منعًا لمؤشّر معلّق.
 
 في الهياكل العامة التي تعرّف `Drop` مخصّصًا، يفترض `dropck` أن `drop(&mut self)` قد يقرأ المراجع المخزّنة، فتُشترط صلاحيتها بدقة أكبر (تفاصيل `#[may_dangle]` و`PhantomData` في [7.1](../level-07-unsafe-ffi-and-miri/01-raw-pointers-and-soundness.md) و[7.2](../level-07-unsafe-ffi-and-miri/02-aliasing-and-stacked-borrows.md)).
 

@@ -238,7 +238,7 @@ println!("snap_to_step properties verified");
 
 ### 1. خط أنابيب `MIR -> GotoC -> CBMC` وقراءة حالات التقرير
 
-عند تشغيل `cargo kani`، يترجم المترجم شيفرة Rust عبر التمثيل الوسيط `MIR` إلى `GotoC`، ثم يفكّ محرّك **`CBMC`** الحلقات حتى حدّ `unwind(N)` ويسلّم المعادلة المنطقية لمحرك SAT مثل **`CaDiCaL`** أو **`Kissat`**:
+عند تشغيل `cargo kani`، يترجم المترجم شيفرة Rust عبر التمثيل الوسيط `MIR` (*Mid-level Intermediate Representation*) إلى `GotoC`، ثم يفكّ محرّك **`CBMC`** (*C Bounded Model Checker*) الحلقات حتى حدّ `unwind(N)` ويسلّم المعادلة المنطقية لمحرك SAT مثل **`CaDiCaL`** أو **`Kissat`**:
 
 ```text
   Rust Source (#[kani::proof])
@@ -318,6 +318,10 @@ fn verify_caller_using_contract() {
     if delta <= 90 { assert_eq!(total, 10 + delta); } else { assert_eq!(total, 100); }
 }
 ```
+
+**شرح خطوةً بخطوة:**
+1. تُثبت حزمة `verify_saturate_add_contract` مرةً واحدةً أن `saturate_add_capped` تحقق شرطها اللاحق `kani::ensures` لكل المدخلات التي تستوفي `a <= cap`.
+2. تستبدل حزمة `verify_caller_using_contract` جسم الدالة الفرعية بعقدها المُبرهَن عبر `#[kani::stub_verified(saturate_add_capped)]`، فتسرّع التحقق من الدوال الكبرى دون أي افتراضات غير مبرهَنة.
 
 ### 3. ضبط محرّك SAT، فكّ الحلقات (`--default-unwind`)، وتشخيص انفجار الحالات
 
