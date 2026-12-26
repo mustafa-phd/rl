@@ -28,7 +28,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
-rl-test-utils = { workspace = true, features = ["zeroize"] }
+rl-test-utils = { workspace = true, features = ["elf64", "zeroize"] }
 secret-primitives = { workspace = true, features = ["test-vectors"] }
 token-primitives = { workspace = true, features = ["test-forged-headers"] }
 

@@ -8,13 +8,14 @@ import tomllib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ALL_MILESTONE_COVERAGE_RE, EX_CRATE_LEVEL_RE, _crate_package_name,
-    _mask_rust_strings_and_comments, _parse_workspace_members, classify_block,
+    _parse_workspace_members, classify_block,
     extract_fenced_blocks,
 )
 from verifier.parsers import (
     CargoWorkspaceResolver, FeatureActivation, collect_all_declared_dep_extra_features,
     expand_feature_activations,
 )
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_read_text
 
 from .embedded_drill_solutions import (
@@ -255,7 +256,7 @@ def verify_level09_structural_anti_spoilers(
         for block in extract_fenced_blocks(md_file, text):
             if not block.info_tokens or block.info_tokens[0] != "rust":
                 continue
-            masked_body = _mask_rust_strings_and_comments(block.body)
+            masked_body = lex_rust2024_via_audit(block.body).masked_code
             expectation, _ = classify_block(block)
 
             for pattern, reason in (*_L09_ANTI_SPOILER_PATTERNS, *_L09_EXTRA_ANTI_SPOILER_PATTERNS):

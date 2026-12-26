@@ -388,6 +388,58 @@ impl<D: KeyDomain, C> SessionVerifier<C> for AuthIssuer<D, C> {
     }
 }
 
+/// ماكرو يولّد التغليف الموحّد (`Debug` المحجوب، `try_new`، `try_with_capacity`،
+/// `revoke_session`، `prune_expired_sessions`، `len`، `is_empty`) فوق
+/// `ttl_store::AuthIssuer` المشترك لمنع تكرار شيفرة التمرير بين الحزم.
+#[macro_export]
+macro_rules! impl_auth_issuer_delegation {
+    ($wrapper:ty, $err:ty) => {
+        impl ::std::fmt::Debug for $wrapper {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(concat!(stringify!($wrapper), "([REDACTED])"))
+            }
+        }
+
+        impl $wrapper {
+            /// ينشئ مُصدِر جلسات بالسعة والمهلة الافتراضيتين دون `panic!`.
+            pub fn try_new() -> Result<Self, $err> {
+                Ok(Self($crate::AuthIssuer::try_new()?))
+            }
+
+            /// ينشئ مُصدِر جلسات بسقف سعة ومهلة `TTL` صريحين دون `panic!`.
+            pub fn try_with_capacity(
+                max_sessions: usize,
+                default_ttl_secs: u64,
+            ) -> Result<Self, $err> {
+                Ok(Self($crate::AuthIssuer::try_with_capacity(
+                    max_sessions,
+                    default_ttl_secs,
+                )?))
+            }
+
+            /// يُلغي جلسة فورًا ويعيد `true` إذا كانت موجودة.
+            pub fn revoke_session(&mut self, session_token: &str) -> bool {
+                self.0.revoke_session(session_token)
+            }
+
+            /// يقلّم جميع الجلسات المنتهية صلاحيتها عند اللحظة `now_unix`.
+            pub fn prune_expired_sessions(&mut self, now_unix: u64) -> usize {
+                self.0.prune_expired_sessions(now_unix)
+            }
+
+            /// يعيد عدد الجلسات المخزّنة حاليًا.
+            pub fn len(&self) -> usize {
+                self.0.len()
+            }
+
+            /// يعيد `true` إذا لم توجد جلسات مخزّنة.
+            pub fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+        }
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

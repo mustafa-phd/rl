@@ -1,4 +1,4 @@
-"""Submodule `part_01` for `verifier.core`."""
+"""Submodule `constants_and_patterns` for `verifier.core`."""
 
 from __future__ import annotations
 

@@ -11,10 +11,10 @@ import tomllib
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     CodeBlock, REQUIRED_WORKSPACE_EDITION, RUNTIME_MARKER_RE, RUSTC_EMITTED_ERROR_CODE_RE,
-    _mask_rust_strings_and_comments, extract_block_expected_error_codes, first_diagnostic_line,
+    extract_block_expected_error_codes, first_diagnostic_line,
     has_uncoded_compile_fail_marker, should_skip_block,
 )
-from verifier.rust_audit import symbol_index_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import snapshot_read_text
 
 from .rust_block import (
@@ -63,7 +63,7 @@ def classify_external_rust_block(
     if first_nonempty.startswith("// [أداة:") and not _BUILD_RS_TOOL_TAG_RE.match(first_nonempty):
         return None
 
-    masked = _mask_rust_strings_and_comments(block.body)
+    masked = lex_rust2024_via_audit(block.body).masked_code
     if not masked.strip():
         return None
     if _EXT_NIGHTLY_FEATURE_RE.search(masked):
@@ -431,7 +431,7 @@ def _compile_one_external_block(
     src_path = block_tmp / "snippet.rs"
     src_path.write_text(block.body, encoding="utf-8")
 
-    masked = _mask_rust_strings_and_comments(block.body)
+    masked = lex_rust2024_via_audit(block.body).masked_code
     used_idents = set(_EXT_IDENT_RE.findall(masked))
     run_test_binary = crate_type == "test" and "trybuild" not in used_idents
     run_bin_binary = crate_type == "bin" and _should_execute_external_bin(

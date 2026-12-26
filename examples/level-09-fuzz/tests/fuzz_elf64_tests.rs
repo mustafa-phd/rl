@@ -1,81 +1,51 @@
 use level_09_crypto_pqc::binary_vm;
 use level_09_fuzz::binary_vm::*;
-
-fn mutate_bytes(base: &[u8], f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut buf = base.to_vec();
-    f(&mut buf);
-    buf
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_le_phdr(
-    buf: &mut [u8],
-    idx: usize,
-    p_type: u32,
-    p_flags: u32,
-    p_offset: u64,
-    p_vaddr: u64,
-    p_filesz: u64,
-    p_memsz: u64,
-    p_align: u64,
-) {
-    let base = 64 + idx * 56;
-    buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
-    buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
-    buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
-    buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
-    buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
-    buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
-    buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
-}
+use rl_test_utils::elf64::{
+    Elf64PhdrSpec, build_le_elf64, build_pn_xnum_elf, build_xindex_elf, mutate_bytes,
+    put_u16_endian, put_u32_endian, put_u64_endian, write_le_phdr,
+};
 
 fn build_multi_phdr_elf() -> Vec<u8> {
-    let mut elf = vec![0u8; 4096];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2;
-    elf[5] = 1;
-    elf[6] = 1;
-    elf[16..18].copy_from_slice(&3u16.to_le_bytes());
-    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
-    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
-    elf[32..40].copy_from_slice(&64u64.to_le_bytes());
-    elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
-    elf[54..56].copy_from_slice(&56u16.to_le_bytes());
-    elf[56..58].copy_from_slice(&3u16.to_le_bytes());
-
+    let mut elf = build_le_elf64(3, 4096);
     // عينة صالحة متعددة الشرائح: PT_LOAD (R+X)، PT_LOAD (R+W)، PT_GNU_STACK (R+W)
     write_le_phdr(
         &mut elf,
         0,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_X,
-        0x200,
-        0x40_0200,
-        64,
-        64,
-        0x1000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_X,
+            p_offset: 0x200,
+            p_vaddr: 0x40_0200,
+            p_filesz: 64,
+            p_memsz: 64,
+            p_align: 0x1000,
+        },
     );
     write_le_phdr(
         &mut elf,
         1,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_W,
-        0x400,
-        0x40_1400,
-        64,
-        128,
-        0x1000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_W,
+            p_offset: 0x400,
+            p_vaddr: 0x40_1400,
+            p_filesz: 64,
+            p_memsz: 128,
+            p_align: 0x1000,
+        },
     );
     write_le_phdr(
         &mut elf,
         2,
-        binary_vm::PT_GNU_STACK,
-        binary_vm::PF_R | binary_vm::PF_W,
-        0,
-        0,
-        0,
-        0,
-        0,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_GNU_STACK,
+            p_flags: binary_vm::PF_R | binary_vm::PF_W,
+            p_offset: 0,
+            p_vaddr: 0,
+            p_filesz: 0,
+            p_memsz: 0,
+            p_align: 0,
+        },
     );
     elf
 }
@@ -97,13 +67,15 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         write_le_phdr(
             buf,
             2,
-            binary_vm::PT_GNU_STACK,
-            binary_vm::PF_X,
-            0,
-            0,
-            0,
-            0,
-            0,
+            Elf64PhdrSpec {
+                p_type: binary_vm::PT_GNU_STACK,
+                p_flags: binary_vm::PF_X,
+                p_offset: 0,
+                p_vaddr: 0,
+                p_filesz: 0,
+                p_memsz: 0,
+                p_align: 0,
+            },
         );
     }));
 
@@ -112,41 +84,45 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
         write_le_phdr(
             buf,
             1,
-            binary_vm::PT_LOAD,
-            binary_vm::PF_R | binary_vm::PF_W,
-            0x200,
-            0x40_0220,
-            64,
-            64,
-            0x1000,
+            Elf64PhdrSpec {
+                p_type: binary_vm::PT_LOAD,
+                p_flags: binary_vm::PF_R | binary_vm::PF_W,
+                p_offset: 0x200,
+                p_vaddr: 0x40_0220,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: 0x1000,
+            },
         );
     }));
 
     // عينة صالحة لشريحتين PT_LOAD بمحاذاة 2 MiB ومنفصلتين على مستوى صفحات 4 KiB
-    let mut two_mib_elf = vec![0u8; 0x3000];
-    two_mib_elf[..64].copy_from_slice(&elf[..64]);
-    two_mib_elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+    let mut two_mib_elf = build_le_elf64(2, 0x3000);
     write_le_phdr(
         &mut two_mib_elf,
         0,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_X,
-        0x1000,
-        0x40_1000,
-        64,
-        0x1000,
-        0x20_0000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_X,
+            p_offset: 0x1000,
+            p_vaddr: 0x40_1000,
+            p_filesz: 64,
+            p_memsz: 0x1000,
+            p_align: 0x20_0000,
+        },
     );
     write_le_phdr(
         &mut two_mib_elf,
         1,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_W,
-        0x2000,
-        0x40_2000,
-        64,
-        0x1000,
-        0x20_0000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_W,
+            p_offset: 0x2000,
+            p_vaddr: 0x40_2000,
+            p_filesz: 64,
+            p_memsz: 0x1000,
+            p_align: 0x20_0000,
+        },
     );
     let hdr_2m = binary_vm::parse_elf64_header(&two_mib_elf).unwrap();
     assert_eq!(
@@ -162,13 +138,15 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
     write_le_phdr(
         &mut same_page_wx,
         1,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_W,
-        0x300,
-        0x40_0300,
-        64,
-        64,
-        0x1000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_W,
+            p_offset: 0x300,
+            p_vaddr: 0x40_0300,
+            p_filesz: 64,
+            p_memsz: 64,
+            p_align: 0x1000,
+        },
     );
     let hdr = binary_vm::parse_elf64_header(&same_page_wx).unwrap();
     assert_eq!(
@@ -181,83 +159,54 @@ fn fuzz_parse_binary_exercises_multi_phdr_elf64_regression_corpus() {
     fuzz_parse_binary(&same_page_wx);
 }
 
-#[allow(clippy::too_many_arguments)]
 #[test]
 fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
-    let make_elf = |phnum: u16, total_len: usize| -> Vec<u8> {
-        let mut elf = vec![0u8; total_len];
-        elf[0..4].copy_from_slice(b"\x7fELF");
-        elf[4] = 2;
-        elf[5] = 1;
-        elf[6] = 1;
-        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
-        elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
-        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
-        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
-        elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
-        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
-        elf[56..58].copy_from_slice(&phnum.to_le_bytes());
-        elf
-    };
-    let write_phdr = |buf: &mut [u8],
-                      idx: usize,
-                      p_type: u32,
-                      p_flags: u32,
-                      p_offset: u64,
-                      p_vaddr: u64,
-                      p_filesz: u64,
-                      p_memsz: u64,
-                      p_align: u64| {
-        let base = 64 + idx * 56;
-        buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
-        buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
-        buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
-        buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
-        buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
-        buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
-        buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
-    };
-
     // 1) ELF64 صالحة تتضمن PT_LOAD بحجم p_memsz == 0 (تُتجاهل في فحص تداخل الصفحات)
-    let mut valid_with_zero_memsz = make_elf(2, 0x2000);
-    write_phdr(
+    let mut valid_with_zero_memsz = build_le_elf64(2, 0x2000);
+    write_le_phdr(
         &mut valid_with_zero_memsz,
         0,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_X,
-        0x1000,
-        0x40_1000,
-        64,
-        64,
-        0x1000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_X,
+            p_offset: 0x1000,
+            p_vaddr: 0x40_1000,
+            p_filesz: 64,
+            p_memsz: 64,
+            p_align: 0x1000,
+        },
     );
-    write_phdr(
+    write_le_phdr(
         &mut valid_with_zero_memsz,
         1,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_W,
-        0x1000,
-        0x40_1000,
-        0,
-        0,
-        0x1000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_W,
+            p_offset: 0x1000,
+            p_vaddr: 0x40_1000,
+            p_filesz: 0,
+            p_memsz: 0,
+            p_align: 0x1000,
+        },
     );
     let hdr = binary_vm::parse_elf64_header(&valid_with_zero_memsz).unwrap();
     assert!(binary_vm::parse_elf64_program_headers(&valid_with_zero_memsz, &hdr).is_ok());
     fuzz_differential_binary(&valid_with_zero_memsz);
 
     // 2) ELF64 غير محاذية على صفحة 4 KiB (حتى عند p_align == 0)
-    let mut misaligned_page = make_elf(1, 0x2000);
-    write_phdr(
+    let mut misaligned_page = build_le_elf64(1, 0x2000);
+    write_le_phdr(
         &mut misaligned_page,
         0,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_X,
-        0x1004,
-        0x40_1000,
-        64,
-        64,
-        0,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_X,
+            p_offset: 0x1004,
+            p_vaddr: 0x40_1000,
+            p_filesz: 64,
+            p_memsz: 64,
+            p_align: 0,
+        },
     );
     let hdr = binary_vm::parse_elf64_header(&misaligned_page).unwrap();
     assert!(matches!(
@@ -267,17 +216,19 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
     fuzz_differential_binary(&misaligned_page);
 
     // 3) ELF64 بـ p_align ليست قوة للعدد 2
-    let mut non_pow2_align = make_elf(1, 0x2000);
-    write_phdr(
+    let mut non_pow2_align = build_le_elf64(1, 0x2000);
+    write_le_phdr(
         &mut non_pow2_align,
         0,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_X,
-        0x1000,
-        0x40_1000,
-        64,
-        64,
-        0x3000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_X,
+            p_offset: 0x1000,
+            p_vaddr: 0x40_1000,
+            p_filesz: 64,
+            p_memsz: 64,
+            p_align: 0x3000,
+        },
     );
     let hdr = binary_vm::parse_elf64_header(&non_pow2_align).unwrap();
     assert!(matches!(
@@ -287,17 +238,19 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
     fuzz_differential_binary(&non_pow2_align);
 
     // 4) ELF64 بانتهاك W^X (PF_W | PF_X) على PT_LOAD
-    let mut rwx_load = make_elf(1, 0x2000);
-    write_phdr(
+    let mut rwx_load = build_le_elf64(1, 0x2000);
+    write_le_phdr(
         &mut rwx_load,
         0,
-        binary_vm::PT_LOAD,
-        binary_vm::PF_R | binary_vm::PF_W | binary_vm::PF_X,
-        0x1000,
-        0x40_1000,
-        64,
-        64,
-        0x1000,
+        Elf64PhdrSpec {
+            p_type: binary_vm::PT_LOAD,
+            p_flags: binary_vm::PF_R | binary_vm::PF_W | binary_vm::PF_X,
+            p_offset: 0x1000,
+            p_vaddr: 0x40_1000,
+            p_filesz: 64,
+            p_memsz: 64,
+            p_align: 0x1000,
+        },
     );
     let hdr = binary_vm::parse_elf64_header(&rwx_load).unwrap();
     assert!(matches!(
@@ -307,11 +260,11 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
     fuzz_differential_binary(&rwx_load);
 
     // 5) ELF64 section_table: جدول مقاطع صالح، متداخل مع الترويسة (<64)، صغير المدخل (<64)، ومبتور
-    let mut elf_with_sections = make_elf(0, 256);
-    elf_with_sections[40..48].copy_from_slice(&128u64.to_le_bytes()); // e_shoff = 128
-    elf_with_sections[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize = 64
-    elf_with_sections[60..62].copy_from_slice(&2u16.to_le_bytes()); // e_shnum = 2
-    elf_with_sections[62..64].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx = 1 < 2
+    let mut elf_with_sections = build_le_elf64(0, 256);
+    put_u64_endian(&mut elf_with_sections, 40, 128, true); // e_shoff = 128
+    put_u16_endian(&mut elf_with_sections, 58, 64, true); // e_shentsize = 64
+    put_u16_endian(&mut elf_with_sections, 60, 2, true); // e_shnum = 2
+    put_u16_endian(&mut elf_with_sections, 62, 1, true); // e_shstrndx = 1 < 2
     let hdr_sec = binary_vm::parse_elf64_header(&elf_with_sections).unwrap();
     assert_eq!(
         hdr_sec.section_table(&elf_with_sections).unwrap().len(),
@@ -320,10 +273,10 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
     fuzz_parse_binary(&elf_with_sections);
 
     fuzz_parse_binary(&mutate_bytes(&elf_with_sections, |buf| {
-        buf[40..48].copy_from_slice(&32u64.to_le_bytes());
+        put_u64_endian(buf, 40, 32, true);
     }));
     fuzz_parse_binary(&mutate_bytes(&elf_with_sections, |buf| {
-        buf[58..60].copy_from_slice(&32u16.to_le_bytes());
+        put_u16_endian(buf, 58, 32, true);
     }));
 
     fuzz_parse_binary(&elf_with_sections[..255]);
@@ -331,22 +284,16 @@ fn fuzz_differential_binary_covers_elf64_phdr_and_section_table_oracles() {
 
 #[test]
 fn fuzz_differential_and_parse_binary_enforce_zero_shnum_shstrndx() {
-    let mut zero_shnum_elf = vec![0u8; binary_vm::ELF64_HEADER_LEN];
-    zero_shnum_elf[0..4].copy_from_slice(b"\x7fELF");
-    zero_shnum_elf[4] = 2; // ELFCLASS64
-    zero_shnum_elf[5] = 1; // Little-Endian
-    zero_shnum_elf[6] = 1; // EI_VERSION = 1
-    zero_shnum_elf[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
-    zero_shnum_elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes()); // x86_64
-    zero_shnum_elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version = 1
-    zero_shnum_elf[52..54].copy_from_slice(&(binary_vm::ELF64_HEADER_LEN as u16).to_le_bytes());
+    let mut zero_shnum_elf = build_le_elf64(0, binary_vm::ELF64_HEADER_LEN);
+    put_u64_endian(&mut zero_shnum_elf, 32, 0, true);
+    put_u16_endian(&mut zero_shnum_elf, 54, 0, true);
     // e_shnum = 0, e_shstrndx = 0 (SHN_UNDEF) مقبول؛ أما SHN_XINDEX دون shdr[0] صالح فيُرفض
     assert!(binary_vm::parse_elf64_header(&zero_shnum_elf).is_ok());
     fuzz_differential_binary(&zero_shnum_elf);
     fuzz_parse_binary(&zero_shnum_elf);
 
     let xindex_no_shoff = mutate_bytes(&zero_shnum_elf, |buf| {
-        buf[62..64].copy_from_slice(&binary_vm::SHN_XINDEX.to_le_bytes());
+        put_u16_endian(buf, 62, binary_vm::SHN_XINDEX, true);
     });
     assert_eq!(
         binary_vm::parse_elf64_header(&xindex_no_shoff),
@@ -355,13 +302,7 @@ fn fuzz_differential_and_parse_binary_enforce_zero_shnum_shstrndx() {
     fuzz_differential_binary(&xindex_no_shoff);
     fuzz_parse_binary(&xindex_no_shoff);
 
-    let mut xindex_valid = vec![0u8; 64 + 128];
-    xindex_valid[..64].copy_from_slice(&zero_shnum_elf);
-    xindex_valid[40..48].copy_from_slice(&64u64.to_le_bytes());
-    xindex_valid[58..60].copy_from_slice(&64u16.to_le_bytes());
-    xindex_valid[62..64].copy_from_slice(&binary_vm::SHN_XINDEX.to_le_bytes());
-    xindex_valid[64 + 32..64 + 40].copy_from_slice(&2u64.to_le_bytes());
-    xindex_valid[64 + 40..64 + 44].copy_from_slice(&1u32.to_le_bytes());
+    let xindex_valid = build_xindex_elf(true, 64, 64, 2, 1, 64 + 128);
     let xhdr = binary_vm::parse_elf64_header(&xindex_valid).unwrap();
     assert_eq!(xhdr.e_shstrndx, binary_vm::SHN_XINDEX);
     assert_eq!(xhdr.section_table(&xindex_valid).unwrap().len(), 128);
@@ -370,7 +311,7 @@ fn fuzz_differential_and_parse_binary_enforce_zero_shnum_shstrndx() {
 
     for invalid_shstrndx in [1u16, 0xFFFEu16] {
         let bad_elf = mutate_bytes(&zero_shnum_elf, |buf| {
-            buf[62..64].copy_from_slice(&invalid_shstrndx.to_le_bytes());
+            put_u16_endian(buf, 62, invalid_shstrndx, true);
         });
         assert_eq!(
             binary_vm::parse_elf64_header(&bad_elf),
@@ -384,11 +325,8 @@ fn fuzz_differential_and_parse_binary_enforce_zero_shnum_shstrndx() {
     }
 
     // e_phentsize == 64 عندما e_phnum > 0 يُرفض في المحلّل والمرجع المستقل
-    let mut oversized_phent = vec![0u8; 64 + 64];
-    oversized_phent[..64].copy_from_slice(&zero_shnum_elf);
-    oversized_phent[32..40].copy_from_slice(&64u64.to_le_bytes());
-    oversized_phent[54..56].copy_from_slice(&64u16.to_le_bytes());
-    oversized_phent[56..58].copy_from_slice(&1u16.to_le_bytes());
+    let mut oversized_phent = build_le_elf64(1, 64 + 64);
+    put_u16_endian(&mut oversized_phent, 54, 64, true);
     assert_eq!(
         binary_vm::parse_elf64_header(&oversized_phent),
         Err(binary_vm::BinaryParseError::InvalidProgramHeaderSize(64))
@@ -400,59 +338,19 @@ fn fuzz_differential_and_parse_binary_enforce_zero_shnum_shstrndx() {
 #[test]
 fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
     for is_le in [true, false] {
-        let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 2].copy_from_slice(&b);
-        };
-        let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 4].copy_from_slice(&b);
-        };
-        let put_u64 = |buf: &mut [u8], off: usize, v: u64| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 8].copy_from_slice(&b);
-        };
-
         // 1) e_shnum == 0 + فهرس e_shstrndx مباشر صالح (1 < shdr[0].sh_size == 2) + PN_XNUM (sh_info == 1)
-        let mut elf = vec![0u8; 0x3000];
-        elf[0..4].copy_from_slice(b"\x7fELF");
-        elf[4] = 2;
-        elf[5] = if is_le { 1 } else { 2 };
-        elf[6] = 1;
-        put_u16(&mut elf, 16, 3);
-        put_u16(&mut elf, 18, if is_le { 0x3E } else { 0x16 });
-        put_u32(&mut elf, 20, 1);
-        put_u64(&mut elf, 32, 64); // e_phoff
-        put_u64(&mut elf, 40, 0x2000); // e_shoff
-        put_u16(&mut elf, 52, binary_vm::ELF64_HEADER_LEN as u16);
-        put_u16(&mut elf, 54, binary_vm::ELF64_PHDR_MIN_SIZE);
-        put_u16(&mut elf, 56, binary_vm::PN_XNUM);
-        put_u16(&mut elf, 58, binary_vm::ELF64_SHDR_MIN_SIZE);
-        put_u16(&mut elf, 60, 0); // e_shnum = 0
-        put_u16(&mut elf, 62, 1); // direct e_shstrndx = 1
-        // shdr[0]: sh_size = 2, sh_info = 1
-        put_u64(&mut elf, 0x2000 + 32, 2);
-        put_u32(&mut elf, 0x2000 + 44, 1);
-        // phdr[0]: PT_LOAD (R|X)
-        put_u32(&mut elf, 64, binary_vm::PT_LOAD);
-        put_u32(&mut elf, 64 + 4, binary_vm::PF_R | binary_vm::PF_X);
-        put_u64(&mut elf, 64 + 8, 0x1000);
-        put_u64(&mut elf, 64 + 16, 0x40_1000);
-        put_u64(&mut elf, 64 + 32, 64);
-        put_u64(&mut elf, 64 + 40, 64);
-        put_u64(&mut elf, 64 + 48, 0x1000);
+        let elf = build_pn_xnum_elf(
+            is_le,
+            &[Elf64PhdrSpec {
+                p_type: binary_vm::PT_LOAD,
+                p_flags: binary_vm::PF_R | binary_vm::PF_X,
+                p_offset: 0x1000,
+                p_vaddr: 0x40_1000,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: 0x1000,
+            }],
+        );
 
         let hdr = binary_vm::parse_elf64_header(&elf).unwrap();
         assert_eq!(
@@ -465,7 +363,7 @@ fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
         fuzz_parse_binary(&elf);
 
         // 2) فهرس مباشر خارج الحدود (>= sh_size) يُرفض تفاضليًا
-        let bad_direct = mutate_bytes(&elf, |buf| put_u16(buf, 62, 2));
+        let bad_direct = mutate_bytes(&elf, |buf| put_u16_endian(buf, 62, 2, is_le));
         assert_eq!(
             binary_vm::parse_elf64_header(&bad_direct),
             Err(binary_vm::BinaryParseError::InvalidSectionStringIndex {
@@ -477,7 +375,7 @@ fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
 
         // 3) shdr[0].sh_info == 0 مع PN_XNUM يعيد جدولًا فارغًا
         let mut pn_zero = elf.clone();
-        put_u32(&mut pn_zero, 0x2000 + 44, 0);
+        put_u32_endian(&mut pn_zero, 0x2000 + 44, 0, is_le);
         let hdr_zero = binary_vm::parse_elf64_header(&pn_zero).unwrap();
         assert!(
             binary_vm::parse_elf64_program_headers(&pn_zero, &hdr_zero)
@@ -487,7 +385,9 @@ fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
         fuzz_parse_binary(&pn_zero);
 
         // 4) e_shnum >= SHN_LORESERVE و e_shstrndx مباشر >= SHN_LORESERVE يُرفضان تفاضليًا
-        let bad_shnum = mutate_bytes(&elf, |buf| put_u16(buf, 60, binary_vm::SHN_LORESERVE));
+        let bad_shnum = mutate_bytes(&elf, |buf| {
+            put_u16_endian(buf, 60, binary_vm::SHN_LORESERVE, is_le);
+        });
         assert_eq!(
             binary_vm::parse_elf64_header(&bad_shnum),
             Err(binary_vm::BinaryParseError::InvalidSectionCount(
@@ -497,8 +397,8 @@ fn fuzz_differential_covers_elf64_direct_shstrndx_and_pn_xnum_for_le_and_be() {
         fuzz_parse_binary(&bad_shnum);
 
         let bad_direct_reserved = mutate_bytes(&elf, |buf| {
-            put_u64(buf, 0x2000 + 32, 0x1_0000);
-            put_u16(buf, 62, 0xFFF1);
+            put_u64_endian(buf, 0x2000 + 32, 0x1_0000, is_le);
+            put_u16_endian(buf, 62, 0xFFF1, is_le);
         });
         assert_eq!(
             binary_vm::parse_elf64_header(&bad_direct_reserved),

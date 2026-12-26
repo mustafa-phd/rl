@@ -1,67 +1,8 @@
 use level_09_crypto_pqc::binary_vm::*;
-
-fn mutate_bytes(base: &[u8], f: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut buf = base.to_vec();
-    f(&mut buf);
-    buf
-}
-
-fn build_xindex_elf(
-    is_le: bool,
-    e_shoff: u64,
-    e_shentsize: u16,
-    sh0_size: u64,
-    sh0_link: u32,
-    total_len: usize,
-) -> Vec<u8> {
-    let mut elf = vec![0u8; total_len];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2; // ELFCLASS64
-    elf[5] = if is_le { 1 } else { 2 };
-    elf[6] = 1; // EI_VERSION
-    let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
-        let b = if is_le {
-            v.to_le_bytes()
-        } else {
-            v.to_be_bytes()
-        };
-        buf[off..off + 2].copy_from_slice(&b);
-    };
-    let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
-        let b = if is_le {
-            v.to_le_bytes()
-        } else {
-            v.to_be_bytes()
-        };
-        buf[off..off + 4].copy_from_slice(&b);
-    };
-    let put_u64 = |buf: &mut [u8], off: usize, v: u64| {
-        let b = if is_le {
-            v.to_le_bytes()
-        } else {
-            v.to_be_bytes()
-        };
-        buf[off..off + 8].copy_from_slice(&b);
-    };
-
-    put_u16(&mut elf, 16, 3); // ET_DYN
-    put_u16(&mut elf, 18, 0x3E); // x86_64
-    put_u32(&mut elf, 20, 1); // e_version = EV_CURRENT
-    put_u64(&mut elf, 40, e_shoff);
-    put_u16(&mut elf, 52, ELF64_HEADER_LEN as u16);
-    put_u16(&mut elf, 58, e_shentsize);
-    put_u16(&mut elf, 60, 0); // e_shnum = 0 (extended)
-    put_u16(&mut elf, 62, SHN_XINDEX);
-
-    if let Ok(shoff_usize) = usize::try_from(e_shoff)
-        && shoff_usize >= ELF64_HEADER_LEN
-        && shoff_usize.saturating_add(44) <= elf.len()
-    {
-        put_u64(&mut elf, shoff_usize + 32, sh0_size);
-        put_u32(&mut elf, shoff_usize + 40, sh0_link);
-    }
-    elf
-}
+use rl_test_utils::elf64::{
+    Elf64PhdrSpec, build_le_elf64_with_phdrs, build_pn_xnum_elf, build_xindex_elf, mutate_bytes,
+    put_u16_endian, put_u32_endian, put_u64_endian, write_le_phdr,
+};
 
 #[test]
 fn elf64_shn_xindex_validates_shdr0_bounds_and_extended_fields_for_le_and_be() {
@@ -128,102 +69,6 @@ fn elf64_shn_xindex_validates_shdr0_bounds_and_extended_fields_for_le_and_be() {
     }
 }
 
-fn put_u16_endian(buf: &mut [u8], off: usize, v: u16, is_le: bool) {
-    let b = if is_le {
-        v.to_le_bytes()
-    } else {
-        v.to_be_bytes()
-    };
-    buf[off..off + 2].copy_from_slice(&b);
-}
-
-fn put_u32_endian(buf: &mut [u8], off: usize, v: u32, is_le: bool) {
-    let b = if is_le {
-        v.to_le_bytes()
-    } else {
-        v.to_be_bytes()
-    };
-    buf[off..off + 4].copy_from_slice(&b);
-}
-
-fn put_u64_endian(buf: &mut [u8], off: usize, v: u64, is_le: bool) {
-    let b = if is_le {
-        v.to_le_bytes()
-    } else {
-        v.to_be_bytes()
-    };
-    buf[off..off + 8].copy_from_slice(&b);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_phdr_endian(
-    buf: &mut [u8],
-    base: usize,
-    is_le: bool,
-    p_type: u32,
-    p_flags: u32,
-    p_offset: u64,
-    p_vaddr: u64,
-    p_filesz: u64,
-    p_memsz: u64,
-    p_align: u64,
-) {
-    put_u32_endian(buf, base, p_type, is_le);
-    put_u32_endian(buf, base + 4, p_flags, is_le);
-    put_u64_endian(buf, base + 8, p_offset, is_le);
-    put_u64_endian(buf, base + 16, p_vaddr, is_le);
-    put_u64_endian(buf, base + 32, p_filesz, is_le);
-    put_u64_endian(buf, base + 40, p_memsz, is_le);
-    put_u64_endian(buf, base + 48, p_align, is_le);
-}
-
-fn build_pn_xnum_elf(is_le: bool) -> Vec<u8> {
-    let mut elf = vec![0u8; 0x3000];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2;
-    elf[5] = if is_le { 1 } else { 2 };
-    elf[6] = 1;
-    put_u16_endian(&mut elf, 16, 3, is_le);
-    put_u16_endian(&mut elf, 18, if is_le { 0x3E } else { 0x16 }, is_le);
-    put_u32_endian(&mut elf, 20, 1, is_le);
-    put_u64_endian(&mut elf, 32, 64, is_le); // e_phoff = 64
-    put_u64_endian(&mut elf, 40, 0x2000, is_le); // e_shoff = 0x2000
-    put_u16_endian(&mut elf, 52, ELF64_HEADER_LEN as u16, is_le);
-    put_u16_endian(&mut elf, 54, ELF64_PHDR_MIN_SIZE, is_le);
-    put_u16_endian(&mut elf, 56, PN_XNUM, is_le);
-    put_u16_endian(&mut elf, 58, ELF64_SHDR_MIN_SIZE, is_le);
-    put_u16_endian(&mut elf, 60, 0, is_le); // e_shnum = 0
-    put_u16_endian(&mut elf, 62, 1, is_le); // direct e_shstrndx = 1
-    // shdr[0] عند 0x2000: sh_size = 2, sh_link = 0, sh_info = 2 (عدد Program Headers)
-    put_u64_endian(&mut elf, 0x2000 + 32, 2, is_le);
-    put_u32_endian(&mut elf, 0x2000 + 44, 2, is_le);
-    write_phdr_endian(
-        &mut elf,
-        64,
-        is_le,
-        PT_LOAD,
-        PF_R | PF_X,
-        0x1000,
-        0x40_1000,
-        64,
-        64,
-        0x1000,
-    );
-    write_phdr_endian(
-        &mut elf,
-        64 + 56,
-        is_le,
-        PT_LOAD,
-        PF_R | PF_W,
-        0x1800,
-        0x40_2800,
-        64,
-        64,
-        0x1000,
-    );
-    elf
-}
-
 #[test]
 fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
     for is_le in [true, false] {
@@ -253,7 +98,29 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
 
         // 2) PN_XNUM (e_phnum == 0xFFFF) يقرأ عدد ترويسات البرنامج من shdr[0].sh_info
         //    ويفحص W^X والمحاذاة وعزل الصفحات دون تخصيص 65,535 مدخلًا
-        let pn_xnum_elf = build_pn_xnum_elf(is_le);
+        let pn_xnum_elf = build_pn_xnum_elf(
+            is_le,
+            &[
+                Elf64PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R | PF_X,
+                    p_offset: 0x1000,
+                    p_vaddr: 0x40_1000,
+                    p_filesz: 64,
+                    p_memsz: 64,
+                    p_align: 0x1000,
+                },
+                Elf64PhdrSpec {
+                    p_type: PT_LOAD,
+                    p_flags: PF_R | PF_W,
+                    p_offset: 0x1800,
+                    p_vaddr: 0x40_2800,
+                    p_filesz: 64,
+                    p_memsz: 64,
+                    p_align: 0x1000,
+                },
+            ],
+        );
         let hdr_pn = parse_elf64_header(&pn_xnum_elf).unwrap();
         assert_eq!(hdr_pn.e_phnum, PN_XNUM);
         assert_eq!(
@@ -319,20 +186,11 @@ fn elf64_extended_shnum_direct_shstrndx_and_pn_xnum_work_for_le_and_be() {
 #[test]
 fn elf64_rejects_reserved_shnum_and_direct_shstrndx_at_or_above_shn_loreserve() {
     for is_le in [true, false] {
-        let put_u16 = |buf: &mut [u8], off: usize, v: u16| {
-            let b = if is_le {
-                v.to_le_bytes()
-            } else {
-                v.to_be_bytes()
-            };
-            buf[off..off + 2].copy_from_slice(&b);
-        };
-
         // 1) e_shnum >= SHN_LORESERVE (0xFF00, 0xFFF1, 0xFFFF) يُرفض بـ InvalidSectionCount
         for reserved_shnum in [SHN_LORESERVE, 0xFFF1u16, 0xFFFFu16] {
             let mut elf = build_xindex_elf(is_le, 64, 64, 2, 1, 64 + 128);
-            put_u16(&mut elf, 60, reserved_shnum);
-            put_u16(&mut elf, 62, 0);
+            put_u16_endian(&mut elf, 60, reserved_shnum, is_le);
+            put_u16_endian(&mut elf, 62, 0, is_le);
             assert_eq!(
                 parse_elf64_header(&elf),
                 Err(BinaryParseError::InvalidSectionCount(reserved_shnum))
@@ -353,7 +211,9 @@ fn elf64_rejects_reserved_shnum_and_direct_shstrndx_at_or_above_shn_loreserve() 
             })
         );
         for reserved_direct in [SHN_LORESERVE, 0xFFF1u16, 0xFFFEu16] {
-            let bad_direct = mutate_bytes(&large_ext, |buf| put_u16(buf, 62, reserved_direct));
+            let bad_direct = mutate_bytes(&large_ext, |buf| {
+                put_u16_endian(buf, 62, reserved_direct, is_le);
+            });
             assert_eq!(
                 parse_elf64_header(&bad_direct),
                 Err(BinaryParseError::InvalidSectionStringIndex {
@@ -367,60 +227,29 @@ fn elf64_rejects_reserved_shnum_and_direct_shstrndx_at_or_above_shn_loreserve() 
 
 #[test]
 fn parse_elf64_program_headers_into_clears_out_on_mid_and_post_loop_err_preserving_capacity() {
-    let mut elf = vec![0u8; 0x3000];
-    elf[0..4].copy_from_slice(b"\x7fELF");
-    elf[4] = 2;
-    elf[5] = 1;
-    elf[6] = 1;
-    elf[16..18].copy_from_slice(&3u16.to_le_bytes());
-    elf[18..20].copy_from_slice(&0x3Eu16.to_le_bytes());
-    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
-    elf[32..40].copy_from_slice(&64u64.to_le_bytes());
-    elf[52..54].copy_from_slice(&(ELF64_HEADER_LEN as u16).to_le_bytes());
-    elf[54..56].copy_from_slice(&ELF64_PHDR_MIN_SIZE.to_le_bytes());
-    elf[56..58].copy_from_slice(&2u16.to_le_bytes());
-
-    let write_phdr = |buf: &mut [u8],
-                      idx: usize,
-                      p_type: u32,
-                      p_flags: u32,
-                      p_offset: u64,
-                      p_vaddr: u64,
-                      p_filesz: u64,
-                      p_memsz: u64,
-                      p_align: u64| {
-        let base = 64 + idx * 56;
-        buf[base..base + 4].copy_from_slice(&p_type.to_le_bytes());
-        buf[base + 4..base + 8].copy_from_slice(&p_flags.to_le_bytes());
-        buf[base + 8..base + 16].copy_from_slice(&p_offset.to_le_bytes());
-        buf[base + 16..base + 24].copy_from_slice(&p_vaddr.to_le_bytes());
-        buf[base + 32..base + 40].copy_from_slice(&p_filesz.to_le_bytes());
-        buf[base + 40..base + 48].copy_from_slice(&p_memsz.to_le_bytes());
-        buf[base + 48..base + 56].copy_from_slice(&p_align.to_le_bytes());
-    };
-
     // 1) نجاح أولي لتسخين السعة
-    write_phdr(
-        &mut elf,
-        0,
-        PT_LOAD,
-        PF_R | PF_X,
-        0x1000,
-        0x40_1000,
-        64,
-        64,
-        0x1000,
-    );
-    write_phdr(
-        &mut elf,
-        1,
-        PT_LOAD,
-        PF_R | PF_W,
-        0x2000,
-        0x40_2000,
-        64,
-        64,
-        0x1000,
+    let elf = build_le_elf64_with_phdrs(
+        0x3000,
+        &[
+            Elf64PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_X,
+                p_offset: 0x1000,
+                p_vaddr: 0x40_1000,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: 0x1000,
+            },
+            Elf64PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0x2000,
+                p_vaddr: 0x40_2000,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: 0x1000,
+            },
+        ],
     );
     let hdr = parse_elf64_header(&elf).unwrap();
     let mut out = Vec::with_capacity(8);
@@ -434,16 +263,18 @@ fn parse_elf64_program_headers_into_clears_out_on_mid_and_post_loop_err_preservi
 
     // 2) خطأ في منتصف الحلقة (W^X على الشريحة الثانية) يفرّغ out ويحافظ على السعة
     let rwx_second = mutate_bytes(&elf, |buf| {
-        write_phdr(
+        write_le_phdr(
             buf,
             1,
-            PT_LOAD,
-            PF_R | PF_W | PF_X,
-            0x2000,
-            0x40_2000,
-            64,
-            64,
-            0x1000,
+            Elf64PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W | PF_X,
+                p_offset: 0x2000,
+                p_vaddr: 0x40_2000,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: 0x1000,
+            },
         );
     });
     assert_eq!(
@@ -458,16 +289,18 @@ fn parse_elf64_program_headers_into_clears_out_on_mid_and_post_loop_err_preservi
 
     // 3) خطأ بعد الحلقة (تداخل صفحي لـ PT_LOAD) يفرّغ out ويحافظ على السعة
     let overlap_pages = mutate_bytes(&elf, |buf| {
-        write_phdr(
+        write_le_phdr(
             buf,
             1,
-            PT_LOAD,
-            PF_R | PF_W,
-            0x1200,
-            0x40_1200,
-            64,
-            64,
-            0x1000,
+            Elf64PhdrSpec {
+                p_type: PT_LOAD,
+                p_flags: PF_R | PF_W,
+                p_offset: 0x1200,
+                p_vaddr: 0x40_1200,
+                p_filesz: 64,
+                p_memsz: 64,
+                p_align: 0x1000,
+            },
         );
     });
     assert_eq!(

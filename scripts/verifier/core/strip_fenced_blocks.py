@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple
 from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_read_text
 
-from .part_01 import TEST_ATTR_NAME_RE
+from .constants_and_patterns import TEST_ATTR_NAME_RE
 from .basic_syntax_reteach_rule import CARGO_TOML_PACKAGE_NAME_RE
 from .code_block import _is_fence_close, _parse_fence_open
 from .is_miri_compile import _FN_DECL_RE, _FN_QUALIFIER_WORDS, _find_matching_brace

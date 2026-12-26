@@ -37,6 +37,7 @@ const BORROWED_SECRET_FORBIDDEN_DERIVES: &[&str] = &["Debug", "Eq", "PartialEq"]
 const REDACTED_SECRET_WRAPPERS: &[&str] = &[
     "Secret",
     "SecretKeyBytes",
+    "DomainSecretKey",
     "SecretBuffer",
     "MinLenSecret",
     "SecretString",

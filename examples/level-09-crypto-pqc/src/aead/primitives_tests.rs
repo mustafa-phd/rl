@@ -1,5 +1,7 @@
 use super::*;
 use crate::aead::session::{Active, AeadOpener, AeadSealer, RekeyNeeded, SealerStep};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroize;
 
 #[test]
 fn constant_time_equality_behaves_correctly() {

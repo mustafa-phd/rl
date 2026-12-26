@@ -14,9 +14,10 @@ from typing import Dict, List, Sequence, Set, Tuple
 from verifier.core import (
     CARGO_PACKAGE_ARG_RE, CodeBlock, INLINE_CODE_RE, LEVEL_CD_INSTRUCTION_RE,
     MARKDOWN_LINK_TARGET_SUB_RE, PARENT_EXAMPLES_SCRIPT_RE, ROOT_MANIFEST_PARENT_RE, Stats,
-    _is_fence_close, _mask_rust_strings_and_comments, _parse_fence_open,
+    _is_fence_close, _parse_fence_open,
     _parse_workspace_members, _rustc_worker_count,
 )
+from verifier.rust_audit import lex_rust2024_via_audit
 from verifier.snapshot import snapshot_read_text
 
 from .rust_block import (
@@ -65,7 +66,7 @@ def verify_external_rust_blocks(
             break
         if ctype == "bin":
             rel_posix = block.file_path.relative_to(repo_root).as_posix()
-            masked = _mask_rust_strings_and_comments(block.body)
+            masked = lex_rust2024_via_audit(block.body).masked_code
             used_idents = set(_EXT_IDENT_RE.findall(masked))
             if _should_execute_external_bin(block, rel_posix, masked, used_idents):
                 has_runnable_blocks = True

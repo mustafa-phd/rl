@@ -5,7 +5,6 @@ from __future__ import annotations
 import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
-from verifier.core import _mask_rust_strings_and_comments
 from verifier.rust_audit import (
     audit_ast_checks_via_audit, get_cfg_test_spans_via_audit, lex_rust2024_via_audit,
 )
@@ -45,7 +44,7 @@ def verify_exercise_structural_and_level3_parity(
             and ".git" not in p.relative_to(crate_dir).parts
         ]
         combined_masked = "\n".join(
-            _mask_rust_strings_and_comments(snapshot_read_text(p)) for p in rs_files
+            lex_rust2024_via_audit(snapshot_read_text(p)).masked_code for p in rs_files
         )
         masked_by_crate[crate_name] = combined_masked
         for sym in required_symbols:
@@ -66,7 +65,7 @@ def verify_exercise_structural_and_level3_parity(
                 )
         mutation_lab = ex03_dir / "src" / "mutation_lab.rs"
         if mutation_lab.is_file():
-            mut_masked = _mask_rust_strings_and_comments(snapshot_read_text(mutation_lab))
+            mut_masked = lex_rust2024_via_audit(snapshot_read_text(mutation_lab)).masked_code
             for sym in _EX03_MUTATION_LAB_REQUIRED_SYMBOLS:
                 if not re.search(rf"\b{re.escape(sym)}\b", mut_masked):
                     errors.append(
@@ -75,7 +74,7 @@ def verify_exercise_structural_and_level3_parity(
                     )
         ex03_lib = ex03_dir / "src" / "lib.rs"
         if ex03_lib.is_file():
-            lib_masked = _mask_rust_strings_and_comments(snapshot_read_text(ex03_lib))
+            lib_masked = lex_rust2024_via_audit(snapshot_read_text(ex03_lib)).masked_code
             if "assert_fault_catching_suite_kills_all_mutants" not in lib_masked:
                 errors.append(
                     "exercises/ex-03-errors-and-macros/src/lib.rs: level3-parity lint: "

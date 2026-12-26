@@ -1,4 +1,4 @@
-"""Submodule `part_04` for `verifier.cargo_checks`."""
+"""Submodule `cargo_command_validation` for `verifier.cargo_checks`."""
 
 from __future__ import annotations
 

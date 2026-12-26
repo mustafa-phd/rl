@@ -125,13 +125,13 @@ class VerifierMetaLintTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             vdir = root / "scripts" / "verifier"
             vdir.mkdir(parents=True)
-            # `verify_external_rust_blocks` is listed in `_FROZEN_MASK_RUST_CALLERS`
-            # for `scripts/verifier/cargo_checks/external_rust_blocks.py`, so omitting
+            # `verify_level10_prose_function_parity` is listed in `_FROZEN_MASK_RUST_CALLERS`
+            # for `scripts/verifier/markdown_checks/concept_first_opening.py`, so omitting
             # any reference to `_mask_rust_strings_and_comments` must trigger a stale allowlist error.
-            cc_dir = vdir / "cargo_checks"
-            cc_dir.mkdir(parents=True)
-            (cc_dir / "external_rust_blocks.py").write_text(
-                "def verify_external_rust_blocks() -> None:\n"
+            mc_dir = vdir / "markdown_checks"
+            mc_dir.mkdir(parents=True)
+            (mc_dir / "concept_first_opening.py").write_text(
+                "def verify_level10_prose_function_parity() -> None:\n"
                 "    return None\n",
                 encoding="utf-8",
             )
@@ -140,7 +140,7 @@ class VerifierMetaLintTests(unittest.TestCase):
             self.assertTrue(
                 any(
                     "stale `_FROZEN_MASK_RUST_CALLERS` entry" in e
-                    and "verify_external_rust_blocks" in e
+                    and "verify_level10_prose_function_parity" in e
                     for e in errors
                 ),
                 errors,

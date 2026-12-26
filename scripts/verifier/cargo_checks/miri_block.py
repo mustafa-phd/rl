@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import pathlib
 import re
-import subprocess
 import sys
 import threading
 import tomllib
@@ -13,15 +12,15 @@ import weakref
 from collections import OrderedDict
 from typing import Dict, List, Set
 from verifier.core import (
-    CodeBlock, REQUIRED_WORKSPACE_EDITION, Stats, _miri_manifest_text, classify_block,
-    find_disallowed_block_editions, find_redundant_block_editions, first_diagnostic_line,
-    prepare_rust_block_source, resolve_block_edition,
+    CodeBlock, Stats, _miri_manifest_text, classify_block,
+    first_diagnostic_line, prepare_rust_block_source, resolve_block_edition,
 )
 from verifier.parsers import CargoWorkspaceResolver
 from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import get_active_snapshot, snapshot_read_text
 
 from .ci_shared_crate import is_miri_eligible
+from .snippet_runner import run_snippet_subprocess, validate_snippet_block_editions
 
 
 def verify_miri_block(
@@ -32,23 +31,8 @@ def verify_miri_block(
     errors: List[str],
     verbose: bool,
 ) -> None:
-    rel = block.file_path.relative_to(repo_root)
-    loc = f"{rel}:{block.line_no}"
-
-    disallowed_editions = find_disallowed_block_editions(block)
-    if disallowed_editions:
-        errors.append(
-            f"{loc}: disallowed legacy Rust edition fence tag(s) {disallowed_editions}; "
-            f"only Rust {REQUIRED_WORKSPACE_EDITION} is supported"
-        )
-        return
-
-    redundant_editions = find_redundant_block_editions(block)
-    if redundant_editions:
-        errors.append(
-            f"{loc}: redundant Rust edition fence tag(s) {redundant_editions}; "
-            f"use plain ```rust fences because Rust {REQUIRED_WORKSPACE_EDITION} is the sole course edition"
-        )
+    loc = validate_snippet_block_editions(block, repo_root, errors)
+    if loc is None:
         return
 
     eligible, skip_reason = is_miri_eligible(block)
@@ -70,16 +54,15 @@ def verify_miri_block(
 
     subcmd = "test" if compile_mode == "test" else "run"
     cmd = ["cargo", "+nightly", "miri", subcmd, "--quiet"]
-    try:
-        res = sys.modules["verifier.cargo_checks"].subprocess.run(
-            cmd,
-            cwd=miri_crate_dir,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except subprocess.TimeoutExpired:
-        errors.append(f"{loc}: Miri timed out after 60s")
+    res = run_snippet_subprocess(
+        cmd,
+        loc=loc,
+        timeout=60,
+        timeout_label="Miri",
+        errors=errors,
+        cwd=miri_crate_dir,
+    )
+    if res is None:
         return
 
     if res.returncode != 0:

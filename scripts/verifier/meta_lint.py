@@ -42,52 +42,6 @@ _MAX_VERIFIER_FUNCTION_LINES = 150
 # Do NOT add new entries — use `symbol_index_via_audit`, `get_rust_symbol_index`,
 # or `audit_ast_checks_via_audit` from `verifier.rust_audit` for Rust AST queries.
 _FROZEN_MASK_RUST_CALLERS: Dict[str, frozenset[str]] = {
-    "scripts/verifier/cargo_checks/classify_external_rust.py": frozenset(
-        {
-            # Fallback when `syn` parse fails on partial/broken snippets & identifier collection for `--extern`
-            "_compile_one_external_block",
-            "classify_external_rust_block",
-        }
-    ),
-    "scripts/verifier/cargo_checks/external_rust_blocks.py": frozenset(
-        {
-            "verify_external_rust_blocks",
-        }
-    ),
-    "scripts/verifier/cargo_checks/starter_lab_symbol.py": frozenset(
-        {
-            # Identifier/token collection for prose symbol parity across Markdown snippets
-            "_collect_lesson_rust_block_symbols",
-            "verify_example_link_symbol_parity",
-        }
-    ),
-    "scripts/verifier/exercise_checks/cross_level_drill.py": frozenset(
-        {
-            "verify_drill_harness_guard_coverage",
-            "verify_no_exercise_test_fallback_engines",
-        }
-    ),
-    "scripts/verifier/exercise_checks/exercise_guard_anti.py": frozenset(
-        {
-            "verify_exercise_guard_anti_regression",
-        }
-    ),
-    "scripts/verifier/exercise_checks/exercise_structural_and.py": frozenset(
-        {
-            "verify_exercise_structural_and_level3_parity",
-        }
-    ),
-    "scripts/verifier/exercise_checks/level09_structural_anti.py": frozenset(
-        {
-            "verify_level09_structural_anti_spoilers",
-        }
-    ),
-    "scripts/verifier/exercise_checks/part_12.py": frozenset(
-        {
-            "_check_guarded_crate_harness_isolation",
-            "_check_repeated_uncached_include_str_parses",
-        }
-    ),
     "scripts/verifier/markdown_checks/concept_first_opening.py": frozenset(
         {
             "verify_level10_prose_function_parity",

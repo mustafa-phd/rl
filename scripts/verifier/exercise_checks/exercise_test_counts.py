@@ -14,7 +14,7 @@ from verifier.core import (
 )
 from verifier.snapshot import snapshot_read_text
 
-from .part_01 import (
+from .test_count_helpers import (
     _check_exercises_readme_count_row, _check_level_readme_exercise_counts,
     _count_crate_test_functions_by_file, _resolve_effective_file_test_counts,
 )

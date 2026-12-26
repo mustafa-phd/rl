@@ -9,10 +9,10 @@ from typing import Dict, List, Optional, Sequence, Set
 from verifier.core import (
     BLOCKQUOTE_PREFIX_RE, HTML_DETAILS_SUMMARY_RE, INLINE_CODE_RE, MARKDOWN_HEADING_RE,
     MARKDOWN_HR_RE, MARKDOWN_LIST_ITEM_RE, MARKDOWN_TABLE_SEP_RE, _is_fence_close,
-    _mask_rust_strings_and_comments, _parse_fence_open, extract_fenced_blocks,
+    _parse_fence_open, extract_fenced_blocks,
     strip_fenced_blocks_for_links,
 )
-from verifier.rust_audit import symbol_index_via_audit
+from verifier.rust_audit import lex_rust2024_via_audit, symbol_index_via_audit
 from verifier.snapshot import get_active_snapshot, snapshot_read_text, snapshot_resolved_root
 
 from .miri_block import (
@@ -183,7 +183,7 @@ def _collect_lesson_rust_block_symbols(text: str) -> Set[str]:
                     buf = []
         else:
             if _is_fence_close(raw_line, fence_char, fence_len):
-                masked = _mask_rust_strings_and_comments("\n".join(buf))
+                masked = lex_rust2024_via_audit("\n".join(buf)).masked_code
                 symbols.update(_RUST_IDENT_TOKEN_RE.findall(masked))
                 for macro_name in _RUST_MACRO_DEF_RE.findall(masked):
                     symbols.add(f"{macro_name}!")
@@ -364,7 +364,7 @@ def verify_example_link_symbol_parity(
                             f"`{decl_type}` which was not found in `{formal_label}`"
                         )
             else:
-                masked_body = _mask_rust_strings_and_comments(block.body)
+                masked_body = lex_rust2024_via_audit(block.body).masked_code
                 for tm in _FORMAL_DECL_TYPE_RE.finditer(masked_body):
                     decl_type = tm.group(1)
                     if decl_type in seen_types:

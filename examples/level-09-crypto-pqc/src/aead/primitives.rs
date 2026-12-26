@@ -6,16 +6,26 @@ use std::num::NonZeroU64;
 
 pub use secret_primitives::{
     AesGcmInboundNonce, AesGcmNonceCounter, AesGcmNonceDomain, AesGcmOutboundNonce, CtDigest32,
-    InboundNonce, NonceDomain, OutboundNonce, SecretBuffer, SecretKeyBytes, constant_time_eq,
+    DomainSecretKey, InboundNonce, NonceDomain, OutboundNonce, SecretBuffer, SecretKeyBytes,
+    SecretKeyDomain, constant_time_eq,
 };
-use subtle::{Choice, ConstantTimeEq};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::ZeroizeOnDrop;
 
 /// طول وسم مصادقة `AES-256-GCM` بالبايتات (128-bit = 16 بايت).
 pub const AES_GCM_TAG_LEN: usize = 16;
 
+mod sealed_aead_key {
+    use super::SecretKeyDomain;
+
+    pub struct AeadSecretKeyDomain(());
+
+    impl SecretKeyDomain for AeadSecretKeyDomain {
+        const KEY_DEBUG_NAME: &'static str = "SecretKey";
+    }
+}
+
 /// مفتاح سري بطول 256-bit يُصفَّر تلقائيًا عند الخروج من النطاق ويخفي قيمته في `Debug`
-/// ويُقارن بزمن ثابت عبر [`ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
+/// ويُقارن بزمن ثابت عبر [`subtle::ConstantTimeEq`] فقط (دون `PartialEq` قصير الدائرة).
 ///
 /// ```compile_fail,E0369
 /// use level_09_crypto_pqc::aead::SecretKey;
@@ -25,51 +35,7 @@ pub const AES_GCM_TAG_LEN: usize = 16;
 /// // ❌ خطأ ترجمة E0369: SecretKey لا يطبّق PartialEq لمنع المقارنة قصيرة الدائرة
 /// let _ = a == b;
 /// ```
-#[derive(Zeroize, ZeroizeOnDrop)]
-pub struct SecretKey(SecretKeyBytes<32>);
-
-impl SecretKey {
-    /// ينشئ مفتاحًا سريًا محميًا بـ `ZeroizeOnDrop`.
-    pub const fn new(bytes: [u8; 32]) -> Self {
-        Self(SecretKeyBytes::new(bytes))
-    }
-
-    /// ينشئ مفتاحًا سريًا بتهيئة `[0u8; 32]` مباشرة داخل `SecretKey` وملء البايتات في الموضع
-    /// دون إنشاء نسخة وسطية غير مصفَّرة على المكدس.
-    pub fn from_writer(fill: impl FnOnce(&mut [u8; 32])) -> Self {
-        Self(SecretKeyBytes::from_writer(fill))
-    }
-
-    /// ينشئ مفتاحًا سريًا بملء البايتات في الموضع عبر دالة قد تفشل؛
-    /// وعند الفشل يُصفَّر المفتاح الجزئي تلقائيًا عبر `ZeroizeOnDrop`.
-    pub fn try_from_writer<E>(
-        fill: impl FnOnce(&mut [u8; 32]) -> Result<(), E>,
-    ) -> Result<Self, E> {
-        Ok(Self(SecretKeyBytes::try_from_writer(fill)?))
-    }
-
-    /// يعير بايتات المفتاح للاستخدام المباشر في بدائيات التشفير دون نسخ غير ضروري.
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        self.0.as_bytes()
-    }
-
-    /// يعير الغلاف الداخلي [`SecretKeyBytes<32>`] لتمريره إلى واجهات اشتقاق المفاتيح المحصَّنة دون نسخ.
-    pub const fn as_secret_bytes(&self) -> &SecretKeyBytes<32> {
-        &self.0
-    }
-}
-
-impl ConstantTimeEq for SecretKey {
-    fn ct_eq(&self, other: &Self) -> Choice {
-        self.0.ct_eq(&other.0)
-    }
-}
-
-impl fmt::Debug for SecretKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretKey([REDACTED])")
-    }
-}
+pub type SecretKey = DomainSecretKey<32, sealed_aead_key::AeadSecretKeyDomain>;
 
 /// السقف الافتراضي لعدد الرسائل المشفَّرة بمفتاح `AES-256-GCM` واحد قبل وجوب إعادة توليد المفتاح
 /// (`2^23` رسالة وفق RFC 9001 §6.6 للحد من احتمالية تصادم وسم المصادقة وتآكل حدود أمان GCM).

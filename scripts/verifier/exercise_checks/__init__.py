@@ -48,7 +48,7 @@ from verifier.snapshot import (
     snapshot_iter_sh_files, snapshot_read_text, use_snapshot,
 )
 
-from .part_01 import (
+from .test_count_helpers import (
     CFG_TEST_PATH_MOD_RE, CHECKLIST_TOTAL_COUNT_RE, FILE_TEST_SUBCOUNT_CLAIM_RE,
     INLINE_CONTAINS_TOTAL_RE, INLINE_SUM_TOTAL_RE, PAREN_DRILLS_TERM_RE,
     PAREN_SUBCOUNT_TERM_RE, PAREN_SUM_PREFIX_RE, UNIT_INTEGRATION_SUBCOUNT_RE, _SCRIPTS_DIR,
@@ -134,7 +134,7 @@ from .exercise_zero_dependency import (
     collect_exercise_drill_files, extract_drill_header_error_codes, verify_drill_file,
     verify_exercise_drills, verify_exercise_zero_dependency_claims,
 )
-from .part_12 import (
+from .harness_and_api_key_guards import (
     _API_KEY_ENCAPSULATED_STRUCTS, _API_KEY_ENCAPSULATED_TARGETS,
     _check_api_key_struct_encapsulation, _check_deprecated_fetch_update_guards,
     _check_guarded_crate_harness_isolation, _check_repeated_uncached_include_str_parses,

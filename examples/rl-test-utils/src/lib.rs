@@ -7,6 +7,12 @@
 //! إلزامية، لتوحيد تأكيدات السمات السكونية ومولّد [`SplitMix64`] الحتمي، مع بوابة ميزة اختيارية:
 //! - `zeroize`: للتحقق من [`zeroize::ZeroizeOnDrop`] في الحزم التشفيرية فقط.
 
+#[cfg(feature = "elf64")]
+extern crate alloc;
+
+#[cfg(feature = "elf64")]
+pub mod elf64;
+
 use core::error::Error;
 use core::future::Future;
 

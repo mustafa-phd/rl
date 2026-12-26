@@ -18,6 +18,7 @@ token-primitives = { workspace = true }
 
 [dev-dependencies]
 rl-alloc-counter = { workspace = true }
+rl-test-utils = { workspace = true, features = ["elf64"] }
 
 [lints]
 workspace = true
