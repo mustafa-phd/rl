@@ -1,5 +1,5 @@
 //! محرك خدمة `Tokio` غير متزامن يربط:
-//! `raw bytes -> protocol::decode_exact -> RingQueue<Frame, N> -> async worker`
+//! `raw bytes -> protocol::decode_exact -> FramePool + RingQueue<Box<FrameSlot>, N> -> async worker(FrameLease)`
 //! مع ضغط عكسي صريح (`Backpressure`) وإغلاق منظّم (`Graceful Shutdown`) دون فقدان صامت أو جمود (`Deadlock`).
 
 use std::future::Future;
@@ -11,10 +11,13 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::protocol::{Frame, ProtocolError, decode_exact};
+use crate::protocol::{ProtocolError, decode_exact};
 use crate::queue::RingQueue;
+use crate::slot_pool::{FramePool, FrameSlot, SlotHandle};
 
-/// سياسة الضغط العكسي عند امتلاء الطابور الحلقي `RingQueue<Frame, N>`.
+pub use crate::slot_pool::FrameLease;
+
+/// سياسة الضغط العكسي عند امتلاء الطابور الحلقي `RingQueue<Box<FrameSlot>, N>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackpressurePolicy {
     /// رفض فوري صريح (`ServiceError::BackpressureFull`) دون انتظار.
@@ -106,9 +109,10 @@ impl<const N: usize> Drop for WorkerExitGuard<N> {
 struct SharedState<const N: usize> {
     lifecycle: AtomicU8,
     counters: ServiceCounters,
-    queue: Mutex<RingQueue<Frame, N>>,
+    pool: Arc<FramePool>,
+    queue: Mutex<RingQueue<SlotHandle, N>>,
     item_available: Notify,
-    space_available: Notify,
+    space_available: Arc<Notify>,
     config: ServiceConfig,
 }
 
@@ -142,10 +146,42 @@ impl<const N: usize> SharedState<N> {
         self.counters.snapshot()
     }
 
-    fn lock_queue(&self) -> std::sync::MutexGuard<'_, RingQueue<Frame, N>> {
+    fn lock_queue(&self) -> std::sync::MutexGuard<'_, RingQueue<SlotHandle, N>> {
         self.queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn try_push_slot(&self, lease: FrameLease) -> Result<(), (FrameLease, ServiceError)> {
+        let Some(slot) = lease.into_slot() else {
+            return Err((
+                FrameLease::empty(Arc::clone(&self.pool)),
+                ServiceError::BackpressureFull,
+            ));
+        };
+        let mut queue = self.lock_queue();
+        if let Err(err) = self.check_open() {
+            drop(queue);
+            return Err((FrameLease::from_parts(slot, Arc::clone(&self.pool)), err));
+        }
+        match queue.try_push(slot) {
+            Ok(()) => {
+                self.counters.queued_len.fetch_add(1, Ordering::Release);
+                self.counters
+                    .frames_accepted
+                    .fetch_add(1, Ordering::Relaxed);
+                drop(queue);
+                self.item_available.notify_one();
+                Ok(())
+            }
+            Err(returned_slot) => {
+                drop(queue);
+                Err((
+                    FrameLease::from_parts(returned_slot, Arc::clone(&self.pool)),
+                    ServiceError::BackpressureFull,
+                ))
+            }
+        }
     }
 }
 
@@ -156,9 +192,8 @@ pub struct ServiceHandle<const N: usize> {
 }
 
 impl<const N: usize> ServiceHandle<N> {
-    /// فك ترميز إطار ثنائي خام وإدراجه في الطابور الحلقي المحدود وفق سياسة الضغط العكسي.
-    ///
-    /// يبقى العرض `FrameRef` مستعارًا دون تخصيص حتى تثبت وجود سعة فعلية داخل `try_push_with`.
+    /// فك ترميز إطار ثنائي خام، نسخ حمولة الإطار فقط إلى خانة مستأجرة خارج قفل الطابور،
+    /// ثم إدراج مقبض الخانة (8 بايتات) في الطابور الحلقي وفق سياسة الضغط العكسي.
     pub async fn submit_raw(&self, raw: &[u8]) -> Result<(), ServiceError> {
         self.shared.check_open()?;
 
@@ -174,7 +209,7 @@ impl<const N: usize> ServiceHandle<N> {
             }
         };
 
-        self.enqueue_with(|| frame_ref.to_owned_frame()).await
+        self.enqueue_with(|slot| slot.write_from(frame_ref)).await
     }
 
     /// قراءة لقطة من عدادات الخدمة الحالية دون حيازة قفل الطابور.
@@ -187,90 +222,126 @@ impl<const N: usize> ServiceHandle<N> {
         self.shared.counters.queued_len.load(Ordering::Acquire)
     }
 
-    async fn enqueue_with<F>(&self, mut make: F) -> Result<(), ServiceError>
+    async fn enqueue_with<F>(&self, write_slot: F) -> Result<(), ServiceError>
     where
-        F: FnOnce() -> Frame,
+        F: FnOnce(&mut FrameSlot),
     {
         match self.shared.config.backpressure {
-            BackpressurePolicy::RejectWhenFull => {
-                let pushed = {
-                    let mut queue = self.shared.lock_queue();
-                    self.shared.check_open()?;
-                    match queue.try_push_with(make) {
-                        Ok(()) => {
-                            self.shared
-                                .counters
-                                .queued_len
-                                .fetch_add(1, Ordering::Release);
-                            self.shared
-                                .counters
-                                .frames_accepted
-                                .fetch_add(1, Ordering::Relaxed);
-                            true
-                        }
-                        Err(_returned) => false,
+            BackpressurePolicy::RejectWhenFull => self.enqueue_reject_when_full(write_slot),
+            BackpressurePolicy::WaitWithTimeout(timeout) => {
+                self.enqueue_wait_with_timeout(timeout, write_slot).await
+            }
+        }
+    }
+
+    fn enqueue_reject_when_full<F>(&self, write_slot: F) -> Result<(), ServiceError>
+    where
+        F: FnOnce(&mut FrameSlot),
+    {
+        self.shared.check_open()?;
+
+        // تجنّب لمس حوض الخانات أو نسخ الحمولة إذا كان الطابور ممتلئًا بوضوح.
+        if self.queued_len() >= N {
+            self.shared
+                .counters
+                .frames_rejected_backpressure
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(ServiceError::BackpressureFull);
+        }
+
+        let Some(slot) = self.shared.pool.try_acquire() else {
+            self.shared.check_open()?;
+            self.shared
+                .counters
+                .frames_rejected_backpressure
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(ServiceError::BackpressureFull);
+        };
+
+        let mut lease = FrameLease::from_parts(slot, Arc::clone(&self.shared.pool));
+        // نسخ الحمولة خارج قفل الطابور تمامًا.
+        if let Some(slot_ref) = lease.slot_mut() {
+            write_slot(slot_ref);
+        }
+
+        match self.shared.try_push_slot(lease) {
+            Ok(()) => Ok(()),
+            Err((returned_lease, ServiceError::BackpressureFull)) => {
+                drop(returned_lease);
+                self.shared
+                    .counters
+                    .frames_rejected_backpressure
+                    .fetch_add(1, Ordering::Relaxed);
+                Err(ServiceError::BackpressureFull)
+            }
+            Err((returned_lease, err)) => {
+                drop(returned_lease);
+                Err(err)
+            }
+        }
+    }
+
+    async fn enqueue_wait_with_timeout<F>(
+        &self,
+        timeout: Duration,
+        write_slot: F,
+    ) -> Result<(), ServiceError>
+    where
+        F: FnOnce(&mut FrameSlot),
+    {
+        let mut deadline: Option<Option<Instant>> = None;
+        let mut writer = Some(write_slot);
+        let mut staged: Option<FrameLease> = None;
+
+        loop {
+            // تسجيل إشعار الانتظار قبل الفحص والقفل لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
+            let notified = self.shared.space_available.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            self.shared.check_open()?;
+
+            if staged.is_none()
+                && self.queued_len() < N
+                && let Some(slot) = self.shared.pool.try_acquire()
+            {
+                let mut lease = FrameLease::from_parts(slot, Arc::clone(&self.shared.pool));
+                if let (Some(slot_ref), Some(fill)) = (lease.slot_mut(), writer.take()) {
+                    fill(slot_ref);
+                }
+                staged = Some(lease);
+            }
+
+            if let Some(lease) = staged.take() {
+                match self.shared.try_push_slot(lease) {
+                    Ok(()) => return Ok(()),
+                    Err((returned_lease, ServiceError::BackpressureFull)) => {
+                        staged = Some(returned_lease);
                     }
-                };
-                if pushed {
-                    self.shared.item_available.notify_one();
-                    Ok(())
-                } else {
-                    self.shared
-                        .counters
-                        .frames_rejected_backpressure
-                        .fetch_add(1, Ordering::Relaxed);
-                    Err(ServiceError::BackpressureFull)
+                    Err((returned_lease, err)) => {
+                        drop(returned_lease);
+                        return Err(err);
+                    }
                 }
             }
-            BackpressurePolicy::WaitWithTimeout(timeout) => {
-                let mut deadline: Option<Option<Instant>> = None;
-                loop {
-                    // تسجيل إشعار الانتظار قبل القفل لتفادي سباق فقدان الإيقاظ (Lost Wakeup).
-                    let notified = self.shared.space_available.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
 
-                    {
-                        let mut queue = self.shared.lock_queue();
+            let resolved_deadline =
+                *deadline.get_or_insert_with(|| Instant::now().checked_add(timeout));
+
+            match resolved_deadline {
+                Some(target) => {
+                    if tokio::time::timeout_at(target, notified).await.is_err() {
+                        drop(staged);
                         self.shared.check_open()?;
-                        match queue.try_push_with(make) {
-                            Ok(()) => {
-                                self.shared
-                                    .counters
-                                    .queued_len
-                                    .fetch_add(1, Ordering::Release);
-                                self.shared
-                                    .counters
-                                    .frames_accepted
-                                    .fetch_add(1, Ordering::Relaxed);
-                                drop(queue);
-                                self.shared.item_available.notify_one();
-                                return Ok(());
-                            }
-                            Err(returned) => {
-                                make = returned;
-                            }
-                        }
+                        self.shared
+                            .counters
+                            .frames_rejected_backpressure
+                            .fetch_add(1, Ordering::Relaxed);
+                        return Err(ServiceError::BackpressureTimeout);
                     }
-
-                    let resolved_deadline =
-                        *deadline.get_or_insert_with(|| Instant::now().checked_add(timeout));
-
-                    match resolved_deadline {
-                        Some(target) => {
-                            if tokio::time::timeout_at(target, notified).await.is_err() {
-                                self.shared.check_open()?;
-                                self.shared
-                                    .counters
-                                    .frames_rejected_backpressure
-                                    .fetch_add(1, Ordering::Relaxed);
-                                return Err(ServiceError::BackpressureTimeout);
-                            }
-                        }
-                        None => {
-                            notified.await;
-                        }
-                    }
+                }
+                None => {
+                    notified.await;
                 }
             }
         }
@@ -284,7 +355,7 @@ pub struct CapstoneService<const N: usize> {
 }
 
 impl<const N: usize> CapstoneService<N> {
-    /// تشغيل الخدمة مع معالج إطارات غير متزامن `handler`.
+    /// تشغيل الخدمة مع معالج إطارات غير متزامن `handler` وحوض خانات مخصَّص مسبقًا على الكومة.
     ///
     /// تفرض السعة `N > 0` وقت الترجمة عبر `const { assert!(N > 0, ...) }`
     /// لمنع إنشاء خدمة بطابور صفري يرفض أو يعلّق جميع الطلبات:
@@ -298,19 +369,23 @@ impl<const N: usize> CapstoneService<N> {
     /// ```
     pub fn spawn<F, Fut>(config: ServiceConfig, mut handler: F) -> Self
     where
-        F: FnMut(Frame) -> Fut + Send + 'static,
+        F: FnMut(FrameLease) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send,
     {
         const {
             assert!(N > 0, "CapstoneService capacity N must be greater than 0");
         }
 
+        let space_available = Arc::new(Notify::new());
+        // N خانة للطابور الحلقي + خانة واحدة للإطار الجاري تنفيذه داخل مهمة العامل.
+        let pool = Arc::new(FramePool::new(N + 1, Arc::clone(&space_available)));
         let shared = Arc::new(SharedState {
             lifecycle: AtomicU8::new(LIFECYCLE_RUNNING),
             counters: ServiceCounters::default(),
+            pool,
             queue: Mutex::new(RingQueue::new()),
             item_available: Notify::new(),
-            space_available: Notify::new(),
+            space_available,
             config,
         });
 
@@ -325,14 +400,14 @@ impl<const N: usize> CapstoneService<N> {
                 tokio::pin!(notified);
                 notified.as_mut().enable();
 
-                let next_frame = {
+                let next_slot = {
                     let mut queue = worker_shared.lock_queue();
-                    if let Some(frame) = queue.try_pop() {
+                    if let Some(slot) = queue.try_pop() {
                         worker_shared
                             .counters
                             .queued_len
                             .fetch_sub(1, Ordering::Release);
-                        Some(frame)
+                        Some(slot)
                     } else if worker_shared.is_closed() {
                         exit_guard.completed_cleanly = true;
                         return worker_shared.snapshot();
@@ -341,10 +416,11 @@ impl<const N: usize> CapstoneService<N> {
                     }
                 };
 
-                if let Some(frame) = next_frame {
-                    // إيقاظ أي منتِج ينتظر فراغ خانة فور إخراج العنصر من الطابور.
+                if let Some(slot) = next_slot {
+                    // إيقاظ أي منتِج ينتظر فراغ خانة فور إخراج مقبض الخانة من الطابور.
                     worker_shared.space_available.notify_one();
-                    handler(frame).await;
+                    let lease = FrameLease::from_parts(slot, Arc::clone(&worker_shared.pool));
+                    handler(lease).await;
                     worker_shared
                         .counters
                         .frames_processed

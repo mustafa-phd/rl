@@ -201,6 +201,11 @@ impl<'a> FrameRef<'a> {
         Ok(Self { kind, seq, payload })
     }
 
+    /// إنشاء داخلي سريع بعد التحقق المسبق من أن `payload.len() <= MAX_PAYLOAD_LEN`.
+    pub(crate) const fn from_validated_parts(kind: FrameKind, seq: u32, payload: &'a [u8]) -> Self {
+        Self { kind, seq, payload }
+    }
+
     /// نوع الإطار.
     pub const fn kind(&self) -> FrameKind {
         self.kind
@@ -229,17 +234,43 @@ impl<'a> FrameRef<'a> {
     }
 }
 
-/// حساب مجموع التحقق `Fletcher-16` على الترويسة (`[0..10]`) متبوعة بالحمولة دون أي فيضان.
-pub fn fletcher16(header_prefix: &[u8; 10], payload: &[u8]) -> u16 {
-    let mut sum1: u16 = 0;
-    let mut sum2: u16 = 0;
+/// طيّ قيمة `u32` إلى باقي القسمة على `255` عبر الإزاحة والجمع دون أي تعليمة قسمة (`%` أو `/`).
+///
+/// يعتمد على المتطابقة الحسابية `2^16 ≡ 2^8 ≡ 1 (mod 255)` مع تطبيع القيمة الحدية `255 -> 0`.
+#[inline]
+const fn fold_mod255(mut x: u32) -> u32 {
+    x = (x & 0xFFFF) + (x >> 16);
+    x = (x & 0xFF) + (x >> 8);
+    x = (x & 0xFF) + (x >> 8);
+    if x >= 255 { x - 255 } else { x }
+}
 
-    for &b in header_prefix.iter().chain(payload.iter()) {
-        sum1 = (sum1 + u16::from(b)) % 255;
-        sum2 = (sum2 + sum1) % 255;
+/// حساب مجموع التحقق `Fletcher-16` على الترويسة (`[0..10]`) متبوعة بالحمولة دون أي فيضان
+/// باستخدام تجميع مؤجّل على كتل `u32` وطيّ بالإزاحة البتية بدل القسمة `% 255` على كل بايت.
+pub fn fletcher16(header_prefix: &[u8; 10], payload: &[u8]) -> u16 {
+    // 4096 بايتًا تضمن بقاء `sum2 <= 255 * (1 + 4096 + 4096*4097/2) < 2^31` بهامش أمان يتجاوز الضعف.
+    const BLOCK_LEN: usize = 4_096;
+
+    let mut sum1: u32 = 0;
+    let mut sum2: u32 = 0;
+
+    for &b in header_prefix {
+        sum1 += u32::from(b);
+        sum2 += sum1;
+    }
+    sum1 = fold_mod255(sum1);
+    sum2 = fold_mod255(sum2);
+
+    for chunk in payload.chunks(BLOCK_LEN) {
+        for &b in chunk {
+            sum1 += u32::from(b);
+            sum2 += sum1;
+        }
+        sum1 = fold_mod255(sum1);
+        sum2 = fold_mod255(sum2);
     }
 
-    (sum2 << 8) | sum1
+    ((sum2 as u16) << 8) | (sum1 as u16)
 }
 
 /// بناء مقدمة الترويسة (`[0..10]`) ومجموع التحقق `Fletcher-16` لإطار متحقق من ثوابته.

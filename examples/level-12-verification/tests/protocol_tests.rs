@@ -153,6 +153,47 @@ fn stream_decode_handles_concatenated_frames_and_buffer_bounds() {
     );
 }
 
+fn fletcher16_reference(header_prefix: &[u8; 10], payload: &[u8]) -> u16 {
+    let mut sum1: u16 = 0;
+    let mut sum2: u16 = 0;
+    for &b in header_prefix.iter().chain(payload.iter()) {
+        sum1 = (sum1 + u16::from(b)) % 255;
+        sum2 = (sum2 + sum1) % 255;
+    }
+    (sum2 << 8) | sum1
+}
+
+#[test]
+fn fletcher16_deferred_matches_reference_formula_across_boundaries() {
+    let headers: [[u8; 10]; 3] = [
+        [0u8; 10],
+        [0xFFu8; 10],
+        [b'R', b'L', 1, 2, 0x12, 0x34, 0x56, 0x78, 0x04, 0x00],
+    ];
+    let payloads: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        vec![0x00],
+        vec![0xFF],
+        b"short-payload".to_vec(),
+        vec![0xFF; 255],
+        vec![0xFF; MAX_PAYLOAD_LEN],
+        (0..MAX_PAYLOAD_LEN).map(|i| (i & 0xFF) as u8).collect(),
+        // يتجاوز حجم الكتلة الواحدة (4096 بايتًا) للتحقق من الطيّ متعدد الكتل.
+        vec![0xFF; 9_000],
+    ];
+
+    for header in &headers {
+        for payload in &payloads {
+            assert_eq!(
+                fletcher16(header, payload),
+                fletcher16_reference(header, payload),
+                "fletcher16 mismatch for payload len={}",
+                payload.len()
+            );
+        }
+    }
+}
+
 fn kind_strategy() -> impl Strategy<Value = FrameKind> {
     prop_oneof![
         Just(FrameKind::Telemetry),
@@ -162,6 +203,17 @@ fn kind_strategy() -> impl Strategy<Value = FrameKind> {
 }
 
 proptest! {
+    #[test]
+    fn prop_fletcher16_matches_reference(
+        header in any::<[u8; 10]>(),
+        payload in prop::collection::vec(any::<u8>(), 0..=MAX_PAYLOAD_LEN),
+    ) {
+        prop_assert_eq!(
+            fletcher16(&header, &payload),
+            fletcher16_reference(&header, &payload)
+        );
+    }
+
     #[test]
     fn prop_protocol_roundtrip(
         kind in kind_strategy(),

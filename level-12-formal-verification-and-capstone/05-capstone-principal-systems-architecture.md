@@ -34,7 +34,7 @@ println!("ok={ok:?}, full={:?}, q={q:?}", admit_frame(b"RL\x00\x08\x00\x00", &mu
 
 **المشكلة:** فهرسة بايتات الشبكة مباشرةً (`raw[..len]`) تحوّل أي حزمة مبتورة من مهاجم إلى `panic!` يُسقط الخدمة (**حجب الخدمة `DoS`**)، بينما نسخ كل حمولة إلى `Vec` جديد يهدر الذاكرة والأداء.
 
-**التشبيه:** يشبه فكّ الترميز الصفري للنسخ مفتّش جمارك يفحص غلاف طرد مختوم ويقرأ ملصق الوزن قبل الإشارة لمحتواه في مكانه دون تفريغه في صندوق جديد؛ فإن كان الملصق ممزقًا أو الوزن مبالغًا فيه رُفض فورًا. **حدود التشبيه:** استعارة الحمولة مباشرةً (`Frame<'a>`) تقيّد عمر الإطار بعمر مخزن السلك، لذا يحوّل نظام التخرج الإطار إلى `FixedBuf` مملوك عند إرساله عبر المهام.
+**التشبيه:** يشبه فكّ الترميز الصفري للنسخ مفتّش جمارك يفحص غلاف طرد مختوم ويقرأ ملصق الوزن قبل الإشارة لمحتواه في مكانه دون تفريغه في صندوق جديد؛ فإن كان الملصق ممزقًا أو الوزن مبالغًا فيه رُفض فورًا. **حدود التشبيه:** استعارة الحمولة مباشرةً (`Frame<'a>`) تقيّد عمر الإطار بعمر مخزن السلك، لذا ينسخ نظام التخرج بايتات الحمولة الفعلية فقط إلى حوض خانات مخصَّص مسبقًا على الكومة ويمرّر مقبض `FrameLease` مضغوطًا عبر المهام.
 
 نبدأ بتفكيك الترويسة والتحقق من البصمة السحرية وسقف الحمولة عبر **`split_at_checked`** المغلقة على الفشل:
 
@@ -84,7 +84,7 @@ println!("decoded frame: seq={} payload_len={}", frame.seq, frame.payload.len())
 
 **التشبيه:** يشبه الطابور المحدود رفّ تسليم في مطعم يتسع لصينيتين فقط؛ عندما يمتلئ الرف يُعيد الصينية الثالثة للنادل صراحةً (**ضغط عكسي — `Backpressure`**) بدل تكديس الصواني حتى تنهار الطاولة. **حدود التشبيه:** يوضّح `BoundedStack` أدناه الفكرة بترتيب **الداخل أخيرًا يخرج أولًا (`LIFO`)**، بينما يستخدم نظام التخرج (`examples/level-12-verification`) طابورًا حلقيًا بترتيب **الداخل أولًا يخرج أولًا (`FIFO`)**.
 
-نحجز المخزن على المكدس عبر `const N: usize` ونبنيه بـ **`core::array::from_fn(|_| None)`** بدل `[None; N]` لأن `[None; N]` تشترط `Option<T>: Copy` بينما الإطارات الإنتاجية (`String` أو `FixedBuf`) ليست `Copy`:
+نحجز مصفوفة الخانات عبر `const N: usize` ونبنيها بـ **`core::array::from_fn(|_| None)`** بدل `[None; N]` لأن `[None; N]` تشترط `Option<T>: Copy` بينما العناصر المملوكة (`String` أو مقابض الخانات) ليست `Copy`. وفي نظام التخرج الإنتاجي لا نُضمّن إطارات بحجم `1 KiB` داخل الطابور على المكدّس، بل نُخزّن مقابض خانات مضغوطة (8 بايتات) تشير إلى حوض مخصَّص مرة واحدة على الكومة، فيبقى المكدّس صغيرًا ويقتصر زمن حيازة قفل الطابور على نقل 8 بايتات فقط:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -168,11 +168,11 @@ assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::St
 
 **الحزمة المرجعية القابلة للتشغيل (للمقارنة بعد إكمال `ex-12-invariants`):** استعرض الوحدات الكاملة في [`level-12-verification`](../examples/level-12-verification/):
 
-- البروتوكول المؤطَّر بحمولة مكدّسة `FixedBuf<MAX_PAYLOAD_LEN>` (من `stack-buf-primitives`) ومجموع `Fletcher-16` وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
-- الطابور الحلقي `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
-- خدمة `Tokio` بالضغط العكسي والإغلاق المنظّم وصفر تخصيص كومة داخل قفل `submit_raw`: [`src/service.rs`](../examples/level-12-verification/src/service.rs) و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
+- البروتوكول المؤطَّر (`FrameRef` صفري النسخ و `encode_into`) ومجموع `fletcher16` بتجميع `u32` مؤجّل الطيّ (بلا قسمة `% 255` لكل بايت) وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
+- الطابور الحلقي العام `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
+- خدمة `Tokio` بحوض خانات مخصَّص مسبقًا، وكتابة الحمولة خارج القفل، ومقبض `FrameLease` (يُعيد الخانة تلقائيًا عبر `Drop`) مع `AllocDelta::ZERO`: [`src/service.rs`](../examples/level-12-verification/src/service.rs) و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
 - نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وآلة الحالة `VerifiedTx` وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
-- محرك الـ Fuzzing الحتمي (باستخدام مولّد `SplitMix64` المشترك من `rl-test-utils`) وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
+- محرك الـ Fuzzing الحتمي صفري التخصيص (`fuzz_target_bytes` عبر `encode_into` وحلقة `try_pop` ومولّد `SplitMix64`) وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
 - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
 - مواصفات التحقق الاستنتاجي وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
 - **مختبر البداية وتحدي الإنجاز غير المحلول (ابدأ هنا أولًا):** نفّذ `RingQueue<T, N>` و `parse_frame_header` وتحدي الإنجاز `src/milestone.rs` (دفتر الثوابت المختوم + `DrainQueue`) وملفات `drills/` الأربعة في [`ex-12-invariants`](../exercises/ex-12-invariants/src/lib.rs).
@@ -199,7 +199,7 @@ println!("seq={} payload={:?}", frame.seq, frame.payload);
 
 **لماذا يفشل؟** `decode_frame(&wire)` تعيد `Frame<'_>` يستعير `payload` من `wire` دون نسخ؛ وعند خروج `wire` يُحرَّر المخزن، فيمنع المترجم (`E0597`) الاستخدام بعد التحرير.
 
-لذلك تحوّل `capstone_system` (في `examples/level-12-verification`) الإطار إلى `Frame` مملوك يخزّن الحمولة داخل `FixedBuf<MAX_PAYLOAD_LEN>` على المكدّس ويعرضها عبر `payload(&self) -> &[u8]`، فيتجنّب `ServiceHandle::submit_raw` أي تخصيص كومة أثناء حيازة قفل الطابور `MutexGuard`.
+لذلك تخصّص `capstone_system` (في `examples/level-12-verification`) حوض خانات قابلًا لإعادة الاستخدام مرة واحدة على الكومة عند تشغيل `CapstoneService::spawn`؛ فينسخ `ServiceHandle::submit_raw` بايتات الحمولة الفعلية فقط (`payload.len()`) إلى خانة مستأجرة خارج قفل الطابور (بلا تصفير 1024 بايتًا)، ثم يدفع مقبضًا بحجم 8 بايتات تحت القفل، ويمرّر `FrameLease` (`<= 32` بايتًا) للمعالج فيُعيد الخانة تلقائيًا عند `Drop` بصفر تخصيصات كومة.
 
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
@@ -279,15 +279,15 @@ println!("capstone admission invariants verified");
                ▼
   ┌──────────────────────────────────────────────────────────┐
   │ 1. protocol (Big-Endian Framed Codec, Zero-Panic)        │
-  │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16    │
+  │    MAGIC("RL") | ver | kind | seq | len | Fletcher-16 u32│
   └───────────────────────────┬──────────────────────────────┘
-                              │ Validated Frame
+                              │ FrameRef -> write slot (outside lock)
                               ▼
   ┌──────────────────────────────────────────────────────────┐
-  │ 2. queue (RingQueue<Frame, N> — examples/level-12)       │
-  │    len <= N, safe wrap-around, N == 0 safe, Err(item)    │
+  │ 2. queue (RingQueue<slot, N> — examples/level-12 pool)   │
+  │    8B handle under lock, len <= N, safe wrap-around      │
   └───────────────────────────┬──────────────────────────────┘
-                              │ Explicit Backpressure / Notify
+                              │ Explicit Backpressure / FrameLease (RAII)
                               ▼
   ┌──────────────────────────────────────────────────────────┐
   │ 3. service (Tokio CapstoneService + ServiceHandle)       │
@@ -296,35 +296,35 @@ println!("capstone admission invariants verified");
                               │
          ┌────────────────────┼────────────────────┐
          ▼                    ▼                    ▼
-   [proptest]        [fuzz (in-crate &       [Kani Proofs]
-   Roundtrip &        cargo-fuzz template)]   #[cfg(kani)]
+   [proptest]        [zero-alloc fuzz &      [Kani Proofs]
+   Roundtrip &        cargo-fuzz template]    #[cfg(kani)]
    VecDeque Oracle    Zero-panic streams      protocol & queue
 ```
 
 | المستوى | المكوّن في `capstone_system` | القرار الهندسي المطبَّق |
 | --- | --- | --- |
-| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `Frame` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن الملكية المكدّسة (`FixedBuf<MAX_PAYLOAD_LEN>`) وتمثيل الأخطاء بـ `enum` |
+| **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `FrameLease` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن مقبض استئجار RAII (`<= 32` بايتًا) وتمثيل الأخطاء بـ `enum` |
 | **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`service`/`fuzz`) |
-| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | قفل قصير غير عابر لـ `.await` بصفر تخصيص كومة داخل `submit_raw` مع `Notify` وضغط عكسي وإغلاق منظّم |
+| **L4–L5 التزامن والخدمات** | `service::CapstoneService` | كتابة الحمولة خارج القفل ونقل مقبض 8 بايتات داخل `MutexGuard` مع `Notify` وضغط عكسي وإغلاق منظّم |
 | **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
-| **L7–L8 السلامة والأداء** | `RingQueue<T, N>` (`examples/level-12-verification`) و `encode_into` | تخزين ثابت السعة على المكدس تحت `#![forbid(unsafe_code)]` |
+| **L7–L8 السلامة والأداء** | حوض الخانات + `RingQueue<T, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | صفر تخصيص كومة في المسار الساخن، طيّ `u32` مؤجّل بلا `% 255`، وتحت `#![forbid(unsafe_code)]` |
 | **L9–L10 التشفير و `no_std`** | تخطيط Big-Endian وفحص النزاهة | نواة قابلة لـ `core`-only واستبدال المجموع بـ `AEAD` و**التشفير ما بعد الكمّي (`PQC`)** في الإنتاج |
-| **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي حتمي، Oracle للطابور، وبرهان صوري محدود |
+| **L11–L12 التحصين والبرهان** | `fuzz` + `proptest` + `#[cfg(kani)]` | اختبار عشوائي صفري التخصيص (`fuzz_target_bytes`)، Oracle للطابور، وبرهان صوري محدود |
 
 ### 2. عقود التزامن والتثبيت والبرهان في `CapstoneService`
 
 - **قيود الأعمار (`T: 'a` مقابل `T: 'static`):** `F: 'static` في `spawn` لا يعني أن البيانات تعيش للأبد، بل أنها **لا تحتوي مراجع قصيرة العمر** فتستطيع مهمة `tokio::spawn` امتلاكها وإسقاطها عند الانتهاء.
-- **`Send + Sync` وتوقيع `spawn<F, Fut>`:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc<SharedState<N>>`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل أي `.await`:
+- **`Send + Sync` وتوقيع `spawn<F, Fut>`:** `T: Send` يضمن أمان النقل بين خيوط مجدول `Tokio`، و `T: Sync` يضمن أمان مشاركة `&T` عبر `Arc`. يُسقَط `MutexGuard` (`!Send`) صراحةً قبل أي `.await`، ويُمرَّر `FrameLease` المضغوط للمعالج فيعيد الخانة للحوض تلقائيًا عند `Drop`:
 
 ```rust
 // [خارجي: توقيع من examples/level-12-verification/src/service.rs (يتطلب tokio)]
 use core::future::Future;
 
-fn spawn_contract<Frame, ServiceConfig, F, Fut>(
+fn spawn_contract<FrameLease, ServiceConfig, F, Fut>(
     _config: ServiceConfig,
     mut _handler: F,
 ) where
-    F: FnMut(Frame) -> Fut + Send + 'static,
+    F: FnMut(FrameLease) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send,
 {
     let _ = &mut _handler;
