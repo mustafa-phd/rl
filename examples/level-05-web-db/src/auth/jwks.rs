@@ -281,26 +281,26 @@ impl<P: JwksProvider, C: MonotonicClock> JwksVerifier<P, C> {
             token,
             token_primitives::SignatureRequirement::Required,
         )?;
-        if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+        if parts.header_b64().len() > DEFAULT_MAX_JWT_HEADER_BYTES {
             return Err(AuthError::Jwt(JwtError::TokenTooLarge {
-                actual: parts.header_b64.len(),
+                actual: parts.header_b64().len(),
                 max: DEFAULT_MAX_JWT_HEADER_BYTES,
             }));
         }
-        if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+        if parts.claims_b64().len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
             return Err(AuthError::Jwt(JwtError::TokenTooLarge {
-                actual: parts.claims_b64.len(),
+                actual: parts.claims_b64().len(),
                 max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
             }));
         }
-        if parts.sig_b64.len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
+        if parts.sig_b64().len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
             return Err(AuthError::Jwt(JwtError::TokenTooLarge {
-                actual: parts.sig_b64.len(),
+                actual: parts.sig_b64().len(),
                 max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
             }));
         }
         let validated_header = match ValidatedJwtHeader::validate(
-            parts.header_b64,
+            parts.header_b64(),
             JwkAlgorithm::SUPPORTED_ALGORITHMS,
             policy,
         ) {
@@ -455,7 +455,7 @@ mod tests {
         );
         let parts = split_jwt_parts(&jwt_tok, SignatureRequirement::Required).unwrap();
         let proof = ValidatedJwtHeader::validate(
-            parts.header_b64,
+            parts.header_b64(),
             JwkAlgorithm::SUPPORTED_ALGORITHMS,
             &bootstrap_policy,
         )
@@ -490,7 +490,7 @@ mod tests {
         );
         let untyped_parts = split_jwt_parts(&untyped_tok, SignatureRequirement::Required).unwrap();
         let untyped_proof = ValidatedJwtHeader::validate(
-            untyped_parts.header_b64,
+            untyped_parts.header_b64(),
             JwkAlgorithm::SUPPORTED_ALGORITHMS,
             &bootstrap_policy,
         )
@@ -524,7 +524,7 @@ mod tests {
         );
         let at_parts = split_jwt_parts(&at_tok, SignatureRequirement::Required).unwrap();
         let at_proof = ValidatedJwtHeader::validate(
-            at_parts.header_b64,
+            at_parts.header_b64(),
             JwkAlgorithm::SUPPORTED_ALGORITHMS,
             &bootstrap_policy,
         )
@@ -558,7 +558,7 @@ mod tests {
             split_jwt_parts(&oversized_tok, SignatureRequirement::Required).unwrap();
         assert!(matches!(
             ValidatedJwtHeader::validate(
-                oversized_parts.header_b64,
+                oversized_parts.header_b64(),
                 JwkAlgorithm::SUPPORTED_ALGORITHMS,
                 &bootstrap_policy,
             ),

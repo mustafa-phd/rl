@@ -665,7 +665,7 @@ fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
 
     // 1. Forged/unsigned HS256 tokens must reject with ZERO heap allocations (MAC-first).
     let alg_none_hdr = base64url_encode(br#"{"alg":"none","typ":"JWT","kid":"hs256-k1"}"#);
-    let unsigned_none = format!("{alg_none_hdr}.{}.", parts.claims_b64);
+    let unsigned_none = format!("{alg_none_hdr}.{}.", parts.claims_b64());
     let (unsigned_res, unsigned_delta) =
         measure_allocs(|| verify_jwt_hs256(&unsigned_none, &key, &policy));
     assert_eq!(unsigned_res, Err(JwtError::MalformedToken));
@@ -676,7 +676,7 @@ fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
     );
 
     let forged_sig = base64url_encode(&[0xEEu8; 32]);
-    let forged_none = format!("{alg_none_hdr}.{}.{forged_sig}", parts.claims_b64);
+    let forged_none = format!("{alg_none_hdr}.{}.{forged_sig}", parts.claims_b64());
     let (forged_none_res, forged_none_delta) =
         measure_allocs(|| verify_jwt_hs256(&forged_none, &key, &policy));
     assert_eq!(forged_none_res, Err(JwtError::InvalidSignature));
@@ -695,7 +695,7 @@ fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
         "wrong-key HS256 token must reject with 0 allocations: {wrong_key_delta:?}"
     );
 
-    let bad_sig_b64 = format!("{}.not!base64url", parts.signing_input);
+    let bad_sig_b64 = format!("{}.not!base64url", parts.signing_input());
     let (bad_b64_res, bad_b64_delta) =
         measure_allocs(|| verify_jwt_hs256(&bad_sig_b64, &key, &policy));
     assert_eq!(bad_b64_res, Err(JwtError::InvalidBase64Url));
@@ -709,7 +709,7 @@ fn assert_verify_jwt_hs256_mac_first_and_valid_budgets() {
     let header_policy = JwtHeaderPolicy::with_allowlist(&["HS256"], Some("JWT"));
     let (hdr_val_res, hdr_val_delta) = measure_allocs(|| {
         let mut buf = [0u8; MAX_DECODED_JWT_HEADER_BYTES];
-        let hdr = decode_jwt_header_into(parts.header_b64, &mut buf)?;
+        let hdr = decode_jwt_header_into(parts.header_b64(), &mut buf)?;
         validate_jwt_header_ref(&hdr, &header_policy)
     });
     assert_eq!(hdr_val_res, Ok(()));

@@ -1063,7 +1063,7 @@ fn fuzz_tokens_with_scratch(
     let first_part =
         token_primitives::split_jwt_parts(text, token_primitives::SignatureRequirement::AllowEmpty)
             .ok()
-            .map(|parts| parts.header_b64);
+            .map(|parts| parts.header_b64());
     for candidate in [Some(text), Some(raw_b64), first_part]
         .into_iter()
         .flatten()
@@ -1308,7 +1308,7 @@ fn fuzz_token_primitives_jwt_and_temporal(
     if let Ok(parts) =
         token_primitives::split_jwt_parts(text, token_primitives::SignatureRequirement::Required)
         && let Ok(hdr) =
-            token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64, policy)
+            token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), policy)
         && let Ok(claims) =
             token_primitives::verify_eddsa_signature_and_claims(parts, hdr, &surface_key, policy)
     {
@@ -1364,7 +1364,7 @@ fn fuzz_eddsa_jwt_roundtrips(data: &[u8], policy: &tokens::JwtValidationPolicy<'
     )
     .expect("signed EdDSA token must split cleanly");
     let proof =
-        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64, &eddsa_policy)
+        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &eddsa_policy)
             .expect("signed EdDSA header must validate");
     assert_eq!(
         token_primitives::verify_eddsa_signature_and_claims(
@@ -1444,7 +1444,7 @@ fn fuzz_eddsa_split_step_cross_policy(
     let wrong_typ_policy = eddsa_policy.with_expected_typ(Some("at+jwt"));
     let bootstrap_policy = eddsa_policy.with_expected_typ(None);
     let bootstrap_proof =
-        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64, &bootstrap_policy)
+        token_primitives::ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &bootstrap_policy)
             .expect("bootstrap header validation must succeed");
     assert_eq!(bootstrap_proof.typ(), Some("JWT"));
     assert!(matches!(
@@ -1482,7 +1482,7 @@ fn fuzz_eddsa_split_step_cross_policy(
     .expect("jku token must split cleanly");
     let jku_phase1_policy = eddsa_policy.with_allowed_jku_hosts(&allowed_jku);
     let jku_proof = token_primitives::ValidatedJwtHeader::validate_eddsa(
-        jku_parts.header_b64,
+        jku_parts.header_b64(),
         &jku_phase1_policy,
     )
     .expect("phase-1 jku header must validate");

@@ -228,21 +228,21 @@ fn sign_jwt_eddsa_internal(
 }
 
 fn validate_eddsa_segment_lengths(parts: SplitJwtParts<'_>) -> Result<(), JwtError> {
-    if parts.header_b64.len() > DEFAULT_MAX_JWT_HEADER_BYTES {
+    if parts.header_b64().len() > DEFAULT_MAX_JWT_HEADER_BYTES {
         return Err(JwtError::TokenTooLarge {
-            actual: parts.header_b64.len(),
+            actual: parts.header_b64().len(),
             max: DEFAULT_MAX_JWT_HEADER_BYTES,
         });
     }
-    if parts.claims_b64.len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
+    if parts.claims_b64().len() > DEFAULT_MAX_JWT_CLAIMS_BYTES {
         return Err(JwtError::TokenTooLarge {
-            actual: parts.claims_b64.len(),
+            actual: parts.claims_b64().len(),
             max: DEFAULT_MAX_JWT_CLAIMS_BYTES,
         });
     }
-    if parts.sig_b64.len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
+    if parts.sig_b64().len() > DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES {
         return Err(JwtError::TokenTooLarge {
-            actual: parts.sig_b64.len(),
+            actual: parts.sig_b64().len(),
             max: DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES,
         });
     }
@@ -271,7 +271,7 @@ pub fn verify_jwt_eddsa(
 
     let parts = split_jwt_parts(token, SignatureRequirement::Required)?;
     validate_eddsa_segment_lengths(parts)?;
-    let _validated_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64, policy)?;
+    let _validated_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), policy)?;
     verify_eddsa_signature_and_claims_checked(parts, verifying_key, policy)
 }
 
@@ -284,7 +284,7 @@ pub fn verify_eddsa_signature_and_claims(
     verifying_key: &VerifyingKey,
     policy: &JwtValidationPolicy<'_>,
 ) -> Result<JwtClaims, JwtError> {
-    if validated_header.header_b64() != parts.header_b64 {
+    if validated_header.header_b64() != parts.header_b64() {
         return Err(JwtError::MalformedToken);
     }
     if validated_header.alg() != "EdDSA" {
@@ -293,7 +293,7 @@ pub fn verify_eddsa_signature_and_claims(
         )));
     }
     validate_expected_typ(validated_header.typ(), policy.expected_typ())?;
-    let _phase2_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64, policy)?;
+    let _phase2_header = ValidatedJwtHeader::validate_eddsa(parts.header_b64(), policy)?;
     verify_eddsa_signature_and_claims_checked(parts, verifying_key, policy)
 }
 
@@ -304,7 +304,7 @@ fn verify_eddsa_signature_and_claims_checked(
 ) -> Result<JwtClaims, JwtError> {
     validate_eddsa_segment_lengths(parts)?;
 
-    let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64) {
+    let sig_array = match base64url_decode_fixed::<64>(parts.sig_b64()) {
         Ok(bytes) => bytes,
         Err(PrimitiveError::InvalidBase64Url) => return Err(JwtError::InvalidBase64Url),
         Err(_) => return Err(JwtError::InvalidSignature),
@@ -312,10 +312,10 @@ fn verify_eddsa_signature_and_claims_checked(
     let signature = Ed25519Signature::from_bytes(&sig_array);
 
     verifying_key
-        .verify_strict(parts.signing_input.as_bytes(), &signature)
+        .verify_strict(parts.signing_input().as_bytes(), &signature)
         .map_err(|_| JwtError::InvalidSignature)?;
 
-    decode_and_validate_jwt_claims(parts.claims_b64, policy)
+    decode_and_validate_jwt_claims(parts.claims_b64(), policy)
 }
 
 #[cfg(test)]
@@ -371,7 +371,8 @@ mod tests {
         );
 
         let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
-        let validated_hdr = ValidatedJwtHeader::validate_eddsa(parts.header_b64, &policy).unwrap();
+        let validated_hdr =
+            ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
         assert_eq!(validated_hdr.alg(), "EdDSA");
         assert_eq!(validated_hdr.kid(), None);
         let verified =
@@ -388,7 +389,7 @@ mod tests {
         let parts_kid =
             split_jwt_parts(token_with_kid.as_str(), SignatureRequirement::Required).unwrap();
         let validated_kid_hdr =
-            ValidatedJwtHeader::validate_eddsa(parts_kid.header_b64, &pinned_policy).unwrap();
+            ValidatedJwtHeader::validate_eddsa(parts_kid.header_b64(), &pinned_policy).unwrap();
         assert_eq!(validated_kid_hdr.kid(), Some("kid-eddsa-1"));
         let verified_kid = verify_eddsa_signature_and_claims(
             parts_kid,
@@ -426,7 +427,8 @@ mod tests {
         );
 
         let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
-        let validated_hdr = ValidatedJwtHeader::validate_eddsa(parts.header_b64, &policy).unwrap();
+        let validated_hdr =
+            ValidatedJwtHeader::validate_eddsa(parts.header_b64(), &policy).unwrap();
         assert_eq!(
             verify_eddsa_signature_and_claims(
                 parts,
@@ -438,10 +440,9 @@ mod tests {
         );
 
         let oversized_sig = "A".repeat(DEFAULT_MAX_JWT_EDDSA_SIGNATURE_BYTES + 1);
-        let oversized_parts = SplitJwtParts {
-            sig_b64: &oversized_sig,
-            ..parts
-        };
+        let oversized_tok = format!("{}.{oversized_sig}", parts.signing_input());
+        let oversized_parts =
+            split_jwt_parts(&oversized_tok, SignatureRequirement::Required).unwrap();
         assert_eq!(
             verify_eddsa_signature_and_claims(
                 oversized_parts,
@@ -578,7 +579,7 @@ mod tests {
             split_jwt_parts(missing_kid_tok.as_str(), SignatureRequirement::Required).unwrap();
         let parts_b =
             split_jwt_parts(wrong_kid_tok.as_str(), SignatureRequirement::Required).unwrap();
-        let proof_a = ValidatedJwtHeader::validate_eddsa(parts_a.header_b64, &policy).unwrap();
+        let proof_a = ValidatedJwtHeader::validate_eddsa(parts_a.header_b64(), &policy).unwrap();
         assert_eq!(proof_a.typ(), Some("JWT"));
         assert_eq!(
             verify_eddsa_signature_and_claims(parts_b, proof_a, &vk, &policy),
