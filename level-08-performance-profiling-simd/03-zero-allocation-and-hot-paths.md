@@ -434,6 +434,31 @@ println!("stack_key={}", key.as_str());
 
 لإتاحة عدة تخصيصات `&mut T` متزامنة دون إبطال المراجع السابقة تحت قواعد التسمية المستعارة (`Stacked Borrows` / `Tree Borrows`)، يملك `BumpArena` كتلة ذاكرة ثابتة عبر `NonNull<u8>` ومؤشر إزاحة عبر `Cell<usize>`:
 
+نبدأ بحساب المحاذاة المأمونة ضد الفيضان (`align_offset` + `checked_add`) فوق مخزن مكدّسي قبل بناء الكتلة المخصّصة بـ `NonNull<u8>`:
+
+```rust
+fn next_aligned_range<T>(base: *const u8, cur: usize, cap: usize) -> Option<(usize, usize)> {
+    // SAFETY: `cur <= cap` ثابت ضمن حدود المخزن قبل الحساب.
+    let pad = unsafe { base.add(cur) }.align_offset(align_of::<T>());
+    let start = cur.checked_add(pad)?;
+    let end = start.checked_add(size_of::<T>())?;
+    (end <= cap).then_some((start, end))
+}
+
+let buf = [0u8; 64];
+let (s1, e1) = next_aligned_range::<u64>(buf.as_ptr(), 0, buf.len()).unwrap();
+let (s2, e2) = next_aligned_range::<u32>(buf.as_ptr(), e1, buf.len()).unwrap();
+assert_eq!((e1 - s1, e2 - s2), (8, 4));
+println!("ranges=({s1}..{e1}), ({s2}..{e2})");
+// ranges=(0..8), (8..12)
+```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `next_aligned_range` إزاحة المحاذاة عبر `align_offset(align_of::<T>())` ثم تفحص الفيضان والسعة عبر `checked_add` و`end <= cap`.
+2. تُعيد الدالة نطاقَين منفصلين محاذيَين لـ `u64` ثم `u32` داخل المخزن نفسه دون أي تخصيص.
+
+والآن نجمع هذا المنطق في **`BumpArena`** المملوك عبر `NonNull<u8>` مع `Cell<usize>` و`reset(&mut self)` و`Drop`:
+
 ```rust
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::Cell;
@@ -442,7 +467,6 @@ use std::ptr::NonNull;
 struct BumpArena { ptr: NonNull<u8>, cap: usize, cursor: Cell<usize> }
 impl BumpArena {
     fn with_capacity(cap: usize) -> Self {
-        assert!(cap > 0);
         let layout = Layout::array::<u8>(cap).unwrap();
         // SAFETY: `cap > 0` ومحاذاة `1` صالحة لـ `std::alloc::alloc`.
         let ptr = NonNull::new(unsafe { alloc(layout) }).unwrap();
@@ -450,14 +474,12 @@ impl BumpArena {
     }
     fn alloc<T: Copy>(&self, val: T) -> Option<&mut T> {
         let cur = self.cursor.get();
-        // SAFETY: `cur <= self.cap` ثابت بنيوي داخل الكتلة المحجوزة.
-        let pad = unsafe { self.ptr.as_ptr().add(cur) }.align_offset(align_of::<T>());
-        let start = cur.checked_add(pad)?;
-        let end = start.checked_add(size_of::<T>())?;
-        if end > self.cap { return None; }
-        self.cursor.set(end);
-        // SAFETY: النطاق `start..end` محاذًى لـ `T` ومنفصل حصريًا ومربوط بعمر `&self`.
+        // SAFETY: `cur <= self.cap` داخل الكتلة؛ والنطاق `start..end` محاذٍ ومنفصل حصريًا.
         unsafe {
+            let start = cur.checked_add(self.ptr.as_ptr().add(cur).align_offset(align_of::<T>()))?;
+            let end = start.checked_add(size_of::<T>())?;
+            if end > self.cap { return None; }
+            self.cursor.set(end);
             let slot = self.ptr.as_ptr().add(start).cast::<T>();
             slot.write(val);
             Some(&mut *slot)
@@ -467,9 +489,8 @@ impl BumpArena {
 }
 impl Drop for BumpArena {
     fn drop(&mut self) {
-        let layout = Layout::array::<u8>(self.cap).unwrap();
         // SAFETY: نفس المؤشر و`layout` من `with_capacity` بعد انتهاء كل المراجع.
-        unsafe { dealloc(self.ptr.as_ptr(), layout) };
+        unsafe { dealloc(self.ptr.as_ptr(), Layout::array::<u8>(self.cap).unwrap()) };
     }
 }
 let mut arena = BumpArena::with_capacity(64);
@@ -480,9 +501,8 @@ arena.reset();
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحتفظ `BumpArena` بمؤشر خام `NonNull<u8>` إلى كتلة ثابتة السعة لا تُعاد تهيئتها، فلا يُعيد وسم المخزن الكامل عند التخصيصات المتتالية وتظل `a` و`b` صالحتين معًا.
-2. تحاذي `align_offset(align_of::<T>())` العنوان الفعلي مع حماية فيضان بـ `checked_add`، ويضمن القيد `T: Copy` عدم تسريب أي هدّام `Drop` عند `reset()`.
-3. يحرّر `Drop` الكتلة الأصلية بـ `dealloc` فقط بعد أن يثبت مدقّق الاستعارة انتهاء جميع المراجع المستعارة من الساحة.
+1. يحتفظ `BumpArena` بمؤشر خام `NonNull<u8>` إلى كتلة ثابتة السعة لا تُعاد تهيئتها، فتظل `a` و`b` صالحتين معًا، ويضمن القيد `T: Copy` عدم تسريب أي هدّام `Drop` عند `reset()`.
+2. يحرّر `Drop` الكتلة الأصلية بـ `dealloc` فقط بعد أن يثبت مدقّق الاستعارة انتهاء جميع المراجع المستعارة من الساحة.
 
 ---
 

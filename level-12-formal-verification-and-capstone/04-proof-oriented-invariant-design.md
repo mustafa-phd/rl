@@ -212,7 +212,7 @@ let _bad = kernel::NonEmptyVec(Vec::<u32>::new()); // E0603: constructor is priv
 
 ## خطأ شائع
 
-> **الخطأ:** جعل حقول الهيكل `pub` مع الاكتفاء بتعليق `// يجب أن يكون head < capacity`، أو افتراض أن `RegisterId<BANKS>` يحذف فحص الحدود في LLVM تلقائيًا.
+> **الخطأ:** جعل حقول الهيكل `pub` مع الاكتفاء بتعليق `// يجب أن يكون head < capacity`، أو افتراض أن `RegisterId<BANKS>` يحذف فحص الحدود في محرّك التحسين **LLVM** تلقائيًا.
 > **التصحيح:** أي ثابت لا تحرسه **الخصوصية (`private` + وحدة `mod`)** ليس ثابتًا بل أمنية؛ وتحقّق من حذف فحص الحدود في التجميع عبر `cargo asm --release`.
 
 ## توقّع النتيجة
@@ -333,34 +333,60 @@ impl KeyedTxVerifier {
 
 يجمع المثال التالي بين إغلاق السمات (`mod sealed` و `PhantomData<fn() -> P>` كما في المستوى 2) وبين الانتقال المحروس بالوسم في القسم 3:
 
+نبدأ ببناء وحدة الإغلاق `mod sealed` وعلامات المراحل صفرية الحجم (`Disconnected(())` / `Handshaking(())` / `Authenticated(())`) مع التحقّق من أن `PhantomData<fn() -> P>` لا يضيف أي بايت:
+
+```rust
+#![forbid(unsafe_code)]
+mod sealed_phase {
+    use core::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait Phase: sealed::Sealed {}
+    pub struct Disconnected(());
+    pub struct Handshaking(());
+    impl sealed::Sealed for Disconnected {}
+    impl sealed::Sealed for Handshaking {}
+    impl Phase for Disconnected {}
+    impl Phase for Handshaking {}
+    pub struct Session<P: Phase> { sid: u64, nonce: u64, _p: PhantomData<fn() -> P> }
+    impl Session<Disconnected> {
+        pub const fn new(sid: u64) -> Self { Self { sid, nonce: 0, _p: PhantomData } }
+        pub const fn begin(self, nonce: u64) -> Session<Handshaking> {
+            Session { sid: self.sid, nonce, _p: PhantomData }
+        }
+    }
+    impl Session<Handshaking> {
+        pub const fn parts(&self) -> (u64, u64) { (self.sid, self.nonce) }
+    }
+}
+let hs = sealed_phase::Session::new(42).begin(9001);
+assert_eq!((hs.parts(), core::mem::size_of_val(&hs)), ((42, 9001), 16));
+```
+
+**شرح خطوةً بخطوة:**
+1. تُغلق `mod sealed` وعلامات الحقول الخاصة `(())` أي تزوير خارجي لحالات الجلسة.
+2. يؤكّد `size_of_val(&s) == 16` أن `PhantomData<fn() -> P>` صفري الحجم تمامًا فوق `sid` و`nonce`.
+
+ثم نطبّق الانتقال المحروس بوسم المصادقة واستعادة الجلسة عند الفشل عبر `Err(self)`:
+
 ```rust
 #![forbid(unsafe_code)]
 mod handshake {
     use core::marker::PhantomData;
     mod sealed { pub trait Sealed {} }
     pub trait Phase: sealed::Sealed {}
-    pub struct Disconnected(());
     pub struct Handshaking(());
     pub struct Authenticated(());
-    impl sealed::Sealed for Disconnected {}
     impl sealed::Sealed for Handshaking {}
     impl sealed::Sealed for Authenticated {}
-    impl Phase for Disconnected {}
     impl Phase for Handshaking {}
     impl Phase for Authenticated {}
-
     pub struct Session<P: Phase> { sid: u64, nonce: u64, _p: PhantomData<fn() -> P> }
-    impl Session<Disconnected> {
-        pub const fn new(sid: u64) -> Self { Self { sid, nonce: 0, _p: PhantomData } }
-        pub const fn begin_handshake(self, nonce: u64) -> Session<Handshaking> {
-            Session { sid: self.sid, nonce, _p: PhantomData }
-        }
-    }
     impl Session<Handshaking> {
+        pub const fn begin(sid: u64, nonce: u64) -> Self { Self { sid, nonce, _p: PhantomData } }
         pub fn authenticate(
-            self, mac: &[u8], expected: &[u8; 32],
+            self, mac: &[u8], exp: &[u8; 32],
         ) -> Result<Session<Authenticated>, Self> {
-            let diff = expected.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m));
+            let diff = exp.iter().zip(mac).fold(0u8, |d, (e, m)| d | (e ^ m));
             if mac.len() == 32 && diff == 0 {
                 Ok(Session { sid: self.sid, nonce: self.nonce, _p: PhantomData })
             } else { Err(self) }
@@ -370,19 +396,16 @@ mod handshake {
         pub const fn channel_binding(&self) -> (u64, u64) { (self.sid, self.nonce) }
     }
 }
-assert_eq!(core::mem::size_of::<handshake::Session<handshake::Disconnected>>(), 16);
 let mac = [0x5Au8; 32];
-let hs = handshake::Session::new(42).begin_handshake(9001);
-let hs = hs.authenticate(&[0u8; 32], &mac).err().expect("bad MAC fails");
-let auth = hs.authenticate(&mac, &mac).ok().expect("good MAC passes");
-assert_eq!(auth.channel_binding(), (42, 9001));
+let hs = handshake::Session::begin(42, 9001).authenticate(&[0u8; 32], &mac).err().unwrap();
+assert_eq!(hs.authenticate(&mac, &mac).ok().unwrap().channel_binding(), (42, 9001));
 println!("verifier-gated sealed typestate verified (0B overhead)");
 // verifier-gated sealed typestate verified (0B overhead)
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُغلق `mod sealed` وعلامات `Disconnected(())`/`Handshaking(())`/`Authenticated(())` أي تزوير خارجي، بينما يؤكد `size_of == 16` أن `PhantomData<fn() -> P>` صفري الحجم.
-2. تستهلك `authenticate` الجلسة وتفحص `mac` مقابل `expected`؛ وعند فشل الوسم تُعيد `Err(self)` لإتاحة المحاولة مجددًا دون فقدان الجلسة، ولا تفتح `channel_binding()` إلا على `Session<Authenticated>`.
+1. تستهلك `authenticate` الجلسة وتفحص `mac` مقابل `exp` عبر `XOR` تراكمي؛ وعند فشل الوسم تعيد `Err(self)` لإتاحة المحاولة مجددًا دون فقدان الجلسة.
+2. لا تفتح `channel_binding()` إلا على `Session<Authenticated>` بعد اجتياز بوابة التحقق.
 
 ### 5. هرم الثقة (`Assurance Pyramid`) ومصفوفة أدلة التدقيق
 

@@ -168,10 +168,10 @@ assert_eq!((p, next_step(Phase::Draining, 0, true)), (Phase::Draining, Phase::St
 
 **الحزمة المرجعية القابلة للتشغيل (للمقارنة بعد إكمال `ex-12-invariants`):** استعرض الوحدات الكاملة في [`level-12-verification`](../examples/level-12-verification/):
 
-- البروتوكول المؤطَّر (`FrameRef` صفري النسخ و `encode_into`) ومجموع `fletcher16` بتجميع `u32` مؤجّل الطيّ (بلا قسمة `% 255` لكل بايت) وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
+- البروتوكول المؤطَّر (`FrameRef` صفري النسخ و `encode_into` فوق مخازن [`stack-buf-primitives`](../examples/stack-buf-primitives/)) ومجموع `fletcher16` بتجميع `u32` مؤجّل الطيّ (بلا قسمة `% 255` لكل بايت) وبراهين Kani: [`src/protocol.rs`](../examples/level-12-verification/src/protocol.rs)
 - الطابور الحلقي العام `RingQueue<T, N>` واختبار Oracle وبراهين Kani: [`src/queue.rs`](../examples/level-12-verification/src/queue.rs)
-- خدمة `Tokio` بحوض خانات مخصَّص مسبقًا، وكتابة الحمولة خارج القفل، ومقبض `FrameLease` (يُعيد الخانة تلقائيًا عبر `Drop`) مع `AllocDelta::ZERO`: [`src/service.rs`](../examples/level-12-verification/src/service.rs) و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
-- نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وآلة الحالة `VerifiedTx` وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
+- خدمة `Tokio` بحوض خانات مخصَّص مسبقًا، وكتابة الحمولة خارج القفل، ومقبض `FrameLease` (يُعيد الخانة تلقائيًا عبر `Drop`) مع `AllocDelta::ZERO`: [`src/slot_pool.rs`](../examples/level-12-verification/src/slot_pool.rs)، [`src/service.rs`](../examples/level-12-verification/src/service.rs)، و[`tests/allocation_budgets.rs`](../examples/level-12-verification/tests/allocation_budgets.rs)
+- نواة الحساب و**ضغط طول السلاسل (RLE — Run-Length Encoding)** وآلة الحالة `VerifiedTx` (عبر `DomainHmacVerifier` من [`secret-primitives`](../examples/secret-primitives/)) وبراهين Kani: [`src/math_rle.rs`](../examples/level-12-verification/src/math_rle.rs)، [`src/tx.rs`](../examples/level-12-verification/src/tx.rs)، و[`src/kani_proofs.rs`](../examples/level-12-verification/src/kani_proofs.rs)
 - محرك الـ Fuzzing الحتمي صفري التخصيص (`fuzz_target_bytes` عبر `encode_into` وحلقة `try_pop` ومولّد `SplitMix64`) وقالب `cargo-fuzz`: [`src/fuzz.rs`](../examples/level-12-verification/src/fuzz.rs)
 - المثال التنفيذي الشامل: [`examples/capstone_system.rs`](../examples/level-12-verification/examples/capstone_system.rs)
 - مواصفات التحقق الاستنتاجي وسكربت التحقق الموحّد: [`formal/`](../examples/level-12-verification/formal/) و [`verify_formal.sh`](../examples/level-12-verification/verify_formal.sh)
@@ -284,7 +284,7 @@ println!("capstone admission invariants verified");
                               │ FrameRef -> write slot (outside lock)
                               ▼
   ┌──────────────────────────────────────────────────────────┐
-  │ 2. queue (RingQueue<slot, N> — examples/level-12 pool)   │
+  │ 2. queue (RingQueue<slot, N> — examples/level-12-verification) │
   │    8B handle under lock, len <= N, safe wrap-around      │
   └───────────────────────────┬──────────────────────────────┘
                               │ Explicit Backpressure / FrameLease (RAII)
@@ -304,7 +304,7 @@ println!("capstone admission invariants verified");
 | المستوى | المكوّن في `capstone_system` | القرار الهندسي المطبَّق |
 | --- | --- | --- |
 | **L1–L2 الملكية والأنواع** | `FrameRef<'a>` و `FrameLease` و `ProtocolError` | فصل الاستعارة صفرية النسخ عن مقبض استئجار RAII (`<= 32` بايتًا) وتمثيل الأخطاء بـ `enum` |
-| **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`service`/`fuzz`) |
+| **L3 الهندسة والتنظيم** | تقسيم وحدات `level-12-verification` | حدود وحدات واضحة (`math_rle`/`tx`/`kani_proofs`/`protocol`/`queue`/`slot_pool`/`service`/`fuzz`) |
 | **L4–L5 التزامن والخدمات** | `service::CapstoneService` | كتابة الحمولة خارج القفل ونقل مقبض 8 بايتات داخل `MutexGuard` مع `Notify` وضغط عكسي وإغلاق منظّم |
 | **L6 أمن التطبيقات (`OWASP`)** | `protocol::decode_frame` و `CapstoneService` | حدود دفاعية للمدخلات المشوّهة وسقف `MAX_PAYLOAD_LEN` ضد `DoS` |
 | **L7–L8 السلامة والأداء** | حوض الخانات + `RingQueue<T, N>` (`examples/level-12-verification`) + `fletcher16` + `encode_into` | صفر تخصيص كومة في المسار الساخن، طيّ `u32` مؤجّل بلا `% 255`، وتحت `#![forbid(unsafe_code)]` |

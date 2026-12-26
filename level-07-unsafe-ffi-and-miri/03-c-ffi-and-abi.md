@@ -335,8 +335,10 @@ println!("ok={ok}, res={res}");
 2. **إغلاقات الرتبة العليا `for<'a>` (HRTB):** تعني صيغة **`for<'a> FnOnce(&'a [u8]) -> R`** «إغلاق يعمل لأي عمر `'a` تختاره الدالة بنفسها» بدل أن يختاره المستدعي؛ فإرجاع `&'a [u8]` مباشرةً من `*const u8` يترك `'a` غير مقيّد (فيُرقّى إلى `'static` ويحدث UAF)، أما تمريره إلى إغلاق `for<'a>` فيمنع تهريب الشريحة للخارج وقت الترجمة (`E0521`).
 3. **قاعدة `(NULL, 0)` وفحص الطول:** افحص `count == 0` قبل `is_null()` و`ptr.is_aligned()` و`checked_mul(size_of::<T>()).is_some_and(|b| b <= isize::MAX as usize)` (لا تقارن بـ `<= Some(...)` لأن `None < Some(_)`!).
 
+نبدأ بتحويل تعداد C وقيمة `bool` الخام بأمان عبر `TryFrom<c_int>` و`raw != 0`:
+
 ```rust
-use std::{ffi::c_int, mem::size_of, ptr, slice};
+use std::ffi::c_int;
 
 #[repr(i32)]
 #[derive(Debug, PartialEq, Eq)]
@@ -352,6 +354,21 @@ impl TryFrom<c_int> for CodecMode {
         }
     }
 }
+
+assert_eq!(CodecMode::try_from(0), Ok(CodecMode::Fast));
+assert_eq!(CodecMode::try_from(99), Err(99));
+println!("flag={}", 2u8 != 0);
+// flag=true
+```
+
+**شرح خطوةً بخطوة:**
+1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `Fast` (`0`) أو `Verified` (`1`) ويرفض أي قيمة أخرى (`99`) بـ `Err(other)` بدل قبول `enum` مباشرةً.
+2. يحوّل التعبير `2u8 != 0` بايت C إلى `bool` بأمان فيطبع `flag=true`.
+
+وفي المقطع التالي نطبّق قاعدة `(NULL, 0)` وفحص المحاذاة وفيضان الحجم مع إغلاق `for<'a>` لحصر عمر الشريحة:
+
+```rust
+use std::{mem::size_of, ptr, slice};
 
 /// # Safety
 /// عند `count > 0` يشير `ptr` لتخصيص متصل يحوي `count` عنصر `u16` ثابتًا طوال `f`.
@@ -374,74 +391,69 @@ unsafe fn with_c_u16_samples<R>(
     Ok(f(unsafe { slice::from_raw_parts(ptr, count) }))
 }
 
-assert_eq!(CodecMode::try_from(0), Ok(CodecMode::Fast));
 // SAFETY: `(NULL, 0)` يُعالَج كشريحة فارغة قبل `from_raw_parts`.
 assert_eq!(unsafe { with_c_u16_samples(ptr::null(), 0, |s| s.len()) }, Ok(0));
-println!("flag={}", 2u8 != 0);
-// flag=true
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحوّل `CodecMode::try_from` القيمة `c_int` القادمة من C إلى `CodecMode::Fast` (`0`) أو `CodecMode::Verified` (`1`) ويرفض أي قيمة أخرى بـ `Err(other)` بدل قبول `enum` مباشرةً.
-2. تفحص `with_c_u16_samples` حالة `(NULL, 0)` أولًا ثم `ptr.is_null()` و`ptr.is_aligned()` وفيضان `count.checked_mul(size_of::<u16>())`، ثم تبني الشريحة بـ `slice::from_raw_parts` وتمرّرها إلى إغلاق `for<'a>` كي لا تتسرّب خارج عمرها.
-3. يؤكّد `2u8 != 0` تحويل بايت C إلى `bool` بأمان فيطبع `flag=true`.
+1. تفحص `with_c_u16_samples` حالة `(NULL, 0)` أولًا فتمرّر `&[]` دون استدعاء `from_raw_parts` على مؤشّر صفري.
+2. تتحقّق الدالة بعد ذلك من `is_null()` و`is_aligned()` وفيضان `checked_mul(size_of::<u16>())` ثم تحصر الشريحة داخل إغلاق `for<'a>` لمنع تهريبها خارج عمرها.
 
 4. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
 5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>` و`Option<extern "C-unwind" fn(...)>`):** تطابق مؤشّر دالة C قابلًا للفراغ عبر **NPO** (`NULL` ↔ `None`)؛ استخدم `extern "C-unwind"` حين قد يُفرّغ ردّ النداء ذعرًا ليُحتوى بـ `catch_unwind`.
 6. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
 
+نطبّق أولًا غلاف المقبض المعتم **`TimerGuard`** بـ `#[repr(transparent)]` و`Drop`:
+
 ```rust
-use std::{ffi::{c_char, c_int}, marker::{PhantomData, PhantomPinned}, mem::size_of};
-use std::ptr::{self, NonNull};
+use std::{marker::{PhantomData, PhantomPinned}, mem::size_of, ptr::{self, NonNull}};
+
 #[repr(C)]
 struct OpaqueTimer {
     _data: [u8; 0],
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
-
 extern "C" fn sim_timer_open() -> *mut OpaqueTimer {
     Box::into_raw(Box::new(0u32)).cast::<OpaqueTimer>()
 }
-/// # Safety
-/// إن لم يكن `ptr` صفريًا، يجب أن يكون مقبضًا حيًا من `sim_timer_open` يُحرَّر مرة واحدة.
-unsafe extern "C" fn sim_timer_close(ptr: *mut OpaqueTimer) {
-    if !ptr.is_null() {
-        // SAFETY: `ptr` أُنشئ عبر `sim_timer_open` ويُحرَّر مرة واحدة فقط.
-        unsafe { drop(Box::from_raw(ptr.cast::<u32>())); }
-    }
-}
-
 #[repr(transparent)]
 struct TimerGuard(NonNull<OpaqueTimer>);
-impl TimerGuard {
-    /// # Safety
-    /// إن لم يكن `ptr` صفريًا، يجب أن يكون مقبضًا مملوكًا من `sim_timer_open`.
-    unsafe fn adopt(ptr: *mut OpaqueTimer) -> Option<Self> { NonNull::new(ptr).map(Self) }
-}
 impl Drop for TimerGuard {
     fn drop(&mut self) {
-        // SAFETY: `TimerGuard` يملك المؤقّت حصريًا ويغلقه مرة واحدة عند الإسقاط.
-        unsafe { sim_timer_close(self.0.as_ptr()); }
+        // SAFETY: المقبض مملوك حصريًا من `sim_timer_open` ويُحرَّر مرة واحدة.
+        unsafe { drop(Box::from_raw(self.0.as_ptr().cast::<u32>())); }
     }
 }
 
-type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
-extern "C" fn scale_by_two(x: c_int) -> c_int { x.wrapping_mul(2) }
-
 assert_eq!(size_of::<Option<TimerGuard>>(), size_of::<*mut OpaqueTimer>());
-// SAFETY: `null_mut()` آمن ويعيد `None` دون استدعاء `Drop`.
-assert!(unsafe { TimerGuard::adopt(ptr::null_mut()) }.is_none());
-// SAFETY: `sim_timer_open` يعيد مؤقّتًا مملوكًا يُغلق تلقائيًا عبر `Drop`.
-let _timer = unsafe { TimerGuard::adopt(sim_timer_open()) }.expect("non-null");
-let (cb, _ch): (NullableCb, c_char) = (Some(scale_by_two), b'A' as c_char);
+assert!(NonNull::new(ptr::null_mut::<OpaqueTimer>()).map(TimerGuard).is_none());
+let _timer = NonNull::new(sim_timer_open()).map(TimerGuard).expect("non-null");
+```
+
+**شرح خطوةً بخطوة:**
+1. يمنع `OpaqueTimer` النقل والمشاركة عبر `PhantomData<(*mut u8, PhantomPinned)>`، ويغلّف `TimerGuard(NonNull<OpaqueTimer>)` المقبض بسمة `#[repr(transparent)]` فتطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO).
+2. يرفض `NonNull::new(null_mut())` الفراغ بـ `None`، بينما يحرّر `TimerGuard::drop` المؤقّت تلقائيًا عند خروج `_timer` من النطاق.
+
+وفي المقطع التالي نعرض ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`) ونوع الحرف المحمول `c_char`:
+
+```rust
+use std::ffi::{c_char, c_int};
+
+type NullableCb = Option<extern "C" fn(c_int) -> c_int>;
+
+extern "C" fn scale_by_two(x: c_int) -> c_int {
+    x.wrapping_mul(2)
+}
+
+let cb: NullableCb = Some(scale_by_two);
+let _ch: c_char = b'A' as c_char;
 println!("cb={}", cb.map_or(-1, |f| f(21)));
 // cb=42
 ```
 
 **شرح خطوةً بخطوة:**
-1. يمنع `OpaqueTimer` النسخ والمشاركة والنقل (`PhantomData<(*mut u8, PhantomPinned)>`)، وتحاكي `sim_timer_open` و`sim_timer_close` دالتَي إنشاء وتحرير C على الكومة.
-2. يغلّف `TimerGuard(NonNull<OpaqueTimer>)` المقبض بسمة `#[repr(transparent)]` فتطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO)، وترفض `TimerGuard::adopt(null_mut())` الفراغ بـ `None` بينما يُغلق `_timer` تلقائيًا عبر `Drop`.
-3. يطابق `NullableCb` مؤشّر دالة C قابلًا للفراغ، وتستخدم `scale_by_two` العملية `wrapping_mul(2)` لتجنّب فيضان الضرب مع حمل الحرف `_ch` بنوع `c_char` المحمول، فيطبع `cb=42`.
+1. يطابق `NullableCb` مؤشّر دالة C قابلًا للفراغ عبر NPO (`NULL` ↔ `None`)، وتستخدم `scale_by_two` العملية `wrapping_mul(2)` لتجنّب فيضان الضرب.
+2. يحافظ النوع `c_char` على التوافق بين `x86_64` و`aarch64`، ويطبع الاستدعاء `cb=42`.
 
 ### 2. توليد الروابط آليًا (`bindgen` و`cbindgen`)
 

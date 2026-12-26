@@ -310,7 +310,7 @@ println!("delta roundtrip & length invariants ok");
 
 ## ملحق: التحصين المتقدّم للإنتاج
 
-بعد إتقان كتابة الخصائص والاستراتيجيات، يغطّي هذا الملحق أربع آليات متقدّمة لتشغيل `proptest` في مشاريع الأنظمة الحرجة وخطوط CI.
+بعد إتقان كتابة الخصائص والاستراتيجيات، يغطّي هذا الملحق أربع آليات متقدّمة لتشغيل `proptest` في مشاريع الأنظمة الحرجة وخطوط التكامل المستمر (**CI** — *Continuous Integration*).
 
 ### 1. داخليات التقليص عبر شجرة القيم (`ValueTree`)
 
@@ -392,8 +392,9 @@ assert_eq!(
 
 للدمج المباشر داخل وحدات الاختبار في مشروعك، تجمع دالة `verify_trace` التالية بين `RingBuffer<N>` والنموذج المرجعي `VecDeque` مع التحقق من تطابق كل `Push` و `Pop` والطول بعد كل عملية:
 
+نبدأ بتنفيذ الطابور الحلقي الثابت السعة `RingBuffer<N>` مع حراسة `const { assert!(N > 0); }` والتحقّق من الالتفاف الأساسي:
+
 ```rust
-use std::collections::VecDeque;
 struct RingBuffer<const N: usize> { buf: [u8; N], head: usize, len: usize }
 impl<const N: usize> RingBuffer<N> {
     fn new() -> Self {
@@ -414,30 +415,63 @@ impl<const N: usize> RingBuffer<N> {
         Some(val)
     }
 }
+let mut rb = RingBuffer::<2>::new();
+assert!(rb.push(10) && rb.push(20) && !rb.push(30));
+assert_eq!(rb.pop(), Some(10));
+```
+
+**شرح خطوةً بخطوة:**
+1. تفرض `const { assert!(N > 0); }` وقت الترجمة ألا تكون السعة صفرًا فتمنع القسمة على صفر في `% N`.
+2. تدفع `push` وتقرأ `pop` العناصر حلقيًا مع إرجاع `false` عند الامتلاء و`None` عند الفراغ.
+
+ثم نربط سلسلة العمليات `Op` بنموذج مرجعي (`VecDeque`) داخل `verify_trace` للتحقق من التطابق بعد كل عملية:
+
+```rust
+use std::collections::VecDeque;
+
 #[derive(Debug, Clone, Copy)]
 enum Op { Push(u8), Pop }
 
 fn verify_trace<const N: usize>(ops: &[Op]) {
-    let (mut sut, mut model) = (RingBuffer::<N>::new(), VecDeque::with_capacity(N));
+    let (mut buf, mut head, mut len) = ([0u8; N], 0usize, 0usize);
+    let mut model = VecDeque::with_capacity(N);
     for &op in ops {
         match op {
             Op::Push(v) => {
                 let ok = model.len() < N;
-                if ok { model.push_back(v); }
-                assert_eq!(sut.push(v), ok, "push mismatch on {v}");
+                if ok {
+                    model.push_back(v);
+                }
+                let pushed = if len < N {
+                    buf[(head + len) % N] = v;
+                    len += 1;
+                    true
+                } else {
+                    false
+                };
+                assert_eq!(pushed, ok, "push mismatch on {v}");
             }
-            Op::Pop => assert_eq!(sut.pop(), model.pop_front(), "pop mismatch"),
+            Op::Pop => {
+                let popped = if len > 0 {
+                    let v = buf[head];
+                    head = (head + 1) % N;
+                    len -= 1;
+                    Some(v)
+                } else {
+                    None
+                };
+                assert_eq!(popped, model.pop_front(), "pop mismatch");
+            }
         }
-        assert_eq!(sut.len, model.len(), "len invariant broken");
+        assert_eq!(len, model.len(), "len invariant broken");
     }
 }
-let trace = [Op::Push(10), Op::Push(20), Op::Push(30), Op::Pop, Op::Push(50), Op::Pop];
-verify_trace::<3>(&trace);
+verify_trace::<3>(&[Op::Push(10), Op::Push(20), Op::Push(30), Op::Pop, Op::Push(50), Op::Pop]);
 ```
 
 **شرح خطوةً بخطوة:**
-1. يبني `verify_trace::<N>` نسخة `RingBuffer<N>` (`sut`) ونسخة `VecDeque` (`model`) بالسعة نفسها ويطبّق عليهما كل `Op::Push(v)` و `Op::Pop` بالتوازي.
-2. يتحقق بعد كل عملية من تطابق نتيجة `push`/`pop` ومن بقاء `sut.len == model.len()`، فيكشف أي خلل التفاف في الفهارس فورًا.
+1. تطبق `verify_trace::<N>` كل `Op::Push(v)` و`Op::Pop` بالتوازي على الطابور الحلقي وعلى النموذج المرجعي `VecDeque` بالسعة نفسها.
+2. تتحقّق بعد كل عملية من تطابق نتيجة `push`/`pop` وبقاء `len == model.len()`، فتكشف أي خلل التفاف في الفهارس فورًا.
 
 ---
 

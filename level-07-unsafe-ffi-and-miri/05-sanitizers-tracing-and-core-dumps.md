@@ -49,7 +49,7 @@ fn main() -> std::process::ExitCode {
 
 ### أ. Miri — الترادف والذاكرة في Rust النقي
 
-رأينا في [7.2](02-aliasing-and-stacked-borrows.md) الحلقة الكاملة لـ **`cargo +nightly miri run`** (الكتابة المباشرة `x = 20;` بعد اشتقاق `p: *mut i32` تطرد الوسم `<519>`، فيصدر Miri تقرير `attempting a write access using <519> at alloc212[0x0]` مع سطري الإنشاء والإبطال، ثم يختفي الخطأ بعد ترتيب الوصول). تذكّر حدّ Miri الجوهري: **لا ينفّذ دوال C الخارجية**؛ وهنا ننتقل إلى معقّمات LLVM.
+رأينا في [7.2](02-aliasing-and-stacked-borrows.md) الحلقة الكاملة لـ **`cargo +nightly miri run`** (الكتابة المباشرة `x = 20;` بعد اشتقاق `p: *mut i32` تطرد الوسم `<519>`، فيصدر Miri تقرير `attempting a write access using <519> at alloc212[0x0]` مع سطري الإنشاء والإبطال، ثم يختفي الخطأ بعد ترتيب الوصول). تذكّر حدّ Miri الجوهري: **لا ينفّذ دوال C الخارجية**؛ وهنا ننتقل إلى معقّمات محرّك التحسين **LLVM**.
 
 ---
 
