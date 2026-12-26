@@ -6,6 +6,7 @@
 //! - [`fuzz_elf64`]: التحليل التفاضلي المشترك ومخازن `HeaderParseScratch` وطفرات `ELF64` المهيكَلة.
 //! - [`fuzz_vm`]: تعليمات آلة البايت كود المهيكَلة وأهداف تشغيلها ([`VmInsn`]، [`fuzz_vm_structured`]، [`fuzz_run_vm`]).
 
+mod elf64_builder;
 pub mod fuzz_elf64;
 pub mod fuzz_vm;
 mod oracles_elf64;
