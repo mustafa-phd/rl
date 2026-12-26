@@ -138,19 +138,19 @@ impl MacVerifier for StubHmac { fn sign(&self, f: &[u8]) -> String { format!("{f
 struct CsrfGuard<'a, M: MacVerifier> { allowed_origin: &'a str, mac: M }
 impl<'a, M: MacVerifier> CsrfGuard<'a, M> {
     fn issue(&self, s: &str, nonce: &str) -> Result<String, &'static str> {
-        if nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
+        if s.is_empty() || nonce.is_empty() || nonce.contains('.') { return Err("bad"); }
         let (a, b) = ((s.len() as u64).to_be_bytes(), (nonce.len() as u64).to_be_bytes());
         let tag = self.mac.sign(&[&a[..], s.as_bytes(), &b[..], nonce.as_bytes()].concat());
         Ok(format!("{nonce}.{tag}"))
-    }
-}
+    } }
 let g = CsrfGuard { allowed_origin: "https://app.example.com", mac: StubHmac };
-assert!(!g.allowed_origin.is_empty() && g.issue("a|b", "c") != g.issue("a", "b|c"));
+assert!(!g.allowed_origin.is_empty() && g.issue("", "n1").is_err());
+assert!(g.issue("a|b", "c") != g.issue("a", "b|c"));
 ```
 
-**ما يحدث خطوة خطوة:** يرفض `issue` أي `nonce` فارغ أو يحتوي `.`، ويوقّع على الحمولة المسبوقة بالطول `framed` فيستحيل تصادم `("a|b", "c")` مع `("a", "b|c")`.
+**ما يحدث خطوة خطوة:** يرفض `issue` أي معرّف جلسة `session_id` فارغ أو `nonce` فارغ أو يحتوي `.` بفشل مغلق، ثم يوقّع على الحمولة المسبوقة بالطول `framed` فيستحيل تصادم `("a|b", "c")` مع `("a", "b|c")`.
 
-ثالثًا، التحقق في `verify_csrf` بمقارنة ثابتة الزمن بين الكوكي والترويسة ثم مطابقة وسم `MAC` للجلسة نفسها:
+ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة الكوكي والترويسة بزمن ثابت ومطابقة وسم `MAC` للجلسة نفسها:
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -158,16 +158,17 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && std::hint::black_box(d) == 0
 }
 fn verify_csrf(sid: &str, ck: &str, hdr: &str, sign: fn(&str, &str) -> String) -> bool {
-    if !ct_eq(ck.as_bytes(), hdr.as_bytes()) { return false; }
+    if sid.is_empty() || !ct_eq(ck.as_bytes(), hdr.as_bytes()) { return false; }
     let Some((nonce, tag)) = hdr.split_once('.') else { return false };
     !nonce.is_empty() && ct_eq(sign(sid, nonce).as_bytes(), tag.as_bytes())
 }
 let sign = |sid: &str, n: &str| format!("{}:{sid}:{}:{n}", sid.len(), n.len());
-let tok = format!("n1.{}", sign("s1", "n1"));
+let (tok, bad) = (format!("n1.{}", sign("s1", "n1")), format!("n1.{}", sign("", "n1")));
 assert!(verify_csrf("s1", &tok, &tok, sign) && !verify_csrf("s2", &tok, &tok, sign));
+assert!(!verify_csrf("", &bad, &bad, sign));
 ```
 
-**ما يحدث خطوة خطوة:** حتى لو زرع نطاق فرعي كوكي وترويسة متطابقين، يفشل توقيع `MAC`؛ كما يفشل إعادة استخدام رمز جلسة أخرى.
+**ما يحدث خطوة خطوة:** يفشل `verify_csrf` مغلقًا عند تمرير `session_id` فارغ (`""`) فلا يُقبل رمز مرتبط بجلسة مجهولة، وحتى لو زرع نطاق فرعي كوكي وترويسة متطابقين، يفشل توقيع `MAC` كما يفشل إعادة استخدام رمز جلسة أخرى.
 
 ---
 

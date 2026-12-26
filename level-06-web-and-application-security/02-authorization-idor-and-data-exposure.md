@@ -102,9 +102,9 @@ mod auth {
                 "m" => Ok(Self { tid: 1, uid: 10, role: Role::Member }),
                 _ => Err("invalid token"),
             }
-        }
-    } }
-assert!(auth::Actor::verify("a").is_ok() && auth::Actor::verify("x").is_err());
+        } } }
+assert!(auth::Actor::verify("a").is_ok_and(|a| a.ids() == (1, 1, auth::Role::Admin)));
+assert!(auth::Actor::verify("x").is_err());
 ```
 
 **ما يحدث خطوة خطوة:** لا توجد دالة بناء عامة لـ `Actor`، وتستخدم الدالة `const fn ids(&self)` لقراءة `(tenant_id, user_id, role)` بأمان.
@@ -279,11 +279,11 @@ println!("{cfg:?}");
 
 ## 5. كشف حقن صيغ الجداول (`CSV`/`TSV Formula Injection`)
 
-**المشكلة في جملة:** تصدير حقل مستخدم يبدأ بـ `=` أو `+` أو `-` أو `@` — أو يسبقه بمحرف خفي مثل `BOM` (`\u{FEFF}`) أو `ZWSP` (`\u{200B}`) — يجعل Excel أو LibreOffice ينفّذ الصيغة عند فتح الملف.
+**المشكلة في جملة:** تصدير حقل مستخدم يبدأ بـ `=` أو `+` أو `-` أو `@` — أو يسبقه بمحرف خفي مثل `BOM` (`\u{FEFF}`) أو `ZWSP` (`\u{200B}`)، أو يحقن `\t` أو `\r` أو `\n` في **منتصف** الخلية (`"ok\t=CMD|..."`) لكسر حدود العمود أو الصف — يجعل Excel أو LibreOffice ينفّذ الصيغة عند فتح الملف.
 
-**تشبيه حسي واضح:** المحارف الخفية مثل `BOM` تشبه كتابة صيغة خبيثة بحبر شفاف قبل علامة `=`؛ الفاحص الساذج ينظر لأول حرف فقط فيظن الخلية آمنة، بينما يتجاهل Excel الحبر الشفاف وينفّذ الصيغة. **حدّ التشبيه:** في الإنتاج نضيف بادئة `'` ونترك اقتباس `RFC 4180` لمكتبة `csv`.
+**تشبيه حسي واضح:** المحرف الخفي قبل `=` يشبه كتابة صيغة بحبر شفاف في بداية الخانة، بينما حقن `\t` أو `\n` في وسط الخلية يشبه تمزيق جدار الخانة لفتح خانة جديدة تبدأ بصيغة خبيثة؛ الفاحص الذي ينظر لأول حرف فقط يرى `"ok"` الآمنة ويغفل عن الخلية المحقونة بعدها. **حدّ التشبيه:** في الإنتاج نرفض أو نُعقّم فواصل التحكم أولًا ثم نضيف بادئة `'` ونترك اقتباس `RFC 4180` لمكتبة `csv`.
 
-**كود قصير:** نزيل البادئات غير المرئية عبر `trim_start_matches` قبل فحص الحرف الفعلي الأول في `classify_tsv_cell`:
+**كود قصير:** نمسح السلسلة كاملةً بحثًا عن `\t` و`\r` و`\n` أولًا لمنع كسر الخلية من المنتصف، ثم نزيل البادئات غير المرئية عبر `trim_start_matches` قبل فحص الحرف الفعلي الأول في `classify_tsv_cell`:
 
 ```rust
 #[derive(Debug, PartialEq, Eq)]
@@ -293,17 +293,17 @@ fn is_invis(c: char) -> bool {
         || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}')
 }
 fn classify_tsv_cell(raw: &str) -> CellRisk {
-    if let Some(c @ ('\t' | '\r' | '\n')) = raw.chars().next() { return CellRisk::Control(c); }
+    if let Some(c) = raw.chars().find(|&c| matches!(c, '\t' | '\r' | '\n')) {
+        return CellRisk::Control(c);
+    }
     match raw.trim_start_matches(is_invis).chars().next() {
         Some(t @ ('=' | '+' | '-' | '@')) => CellRisk::Formula(t),
-        _ => CellRisk::Safe,
-    }
-}
+        _ => CellRisk::Safe, } }
+assert_eq!(classify_tsv_cell("ok\t=CMD|x"), CellRisk::Control('\t'));
 assert_eq!(classify_tsv_cell("\u{FEFF}=1+1"), CellRisk::Formula('='));
-assert_eq!(classify_tsv_cell("\u{200F}مرحبا"), CellRisk::Safe);
 ```
 
-**ما يحدث خطوة خطوة:** يلتقط الفحص `\u{FEFF}=1+1` كـ `CellRisk::Formula('=')` بينما تبقى النصوص العربية البريئة `CellRisk::Safe`.
+**ما يحدث خطوة خطوة:** يفحص `raw.chars().find(...)` كامل النص لالتقاط أي كسر خلية في المنتصف مثل `"ok\t=CMD|x"` كـ `CellRisk::Control('\t')`، ثم يلتقط `"\u{FEFF}=1+1"` كـ `CellRisk::Formula('=')` بينما تبقى النصوص العربية البريئة `CellRisk::Safe`.
 
 ---
 

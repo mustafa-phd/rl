@@ -268,21 +268,21 @@ assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay
 mod order_flow {
     pub struct PendingOrder { id: u64, cents: u64 }
     pub struct PaidOrder { id: u64, receipt: String }
-    pub struct ShippedOrder(pub u64, pub String);
+    pub struct ShippedOrder(u64, String);
     impl PendingOrder {
         pub fn new(id: u64, cents: u64) -> Self { Self { id, cents } }
         pub fn pay(self, r: &str) -> Option<PaidOrder> {
             (self.cents > 0 && !r.trim().is_empty())
                 .then(|| PaidOrder { id: self.id, receipt: r.into() })
-        }
-    }
+        } }
     impl PaidOrder { pub fn ship(self) -> ShippedOrder { ShippedOrder(self.id, self.receipt) } }
-}
+    impl ShippedOrder {
+        pub fn info(&self) -> (u64, &str) { (self.0, &self.1) } } }
 let s = order_flow::PendingOrder::new(42, 2500).pay("r1").unwrap().ship();
-assert_eq!((s.0, s.1.as_str()), (42, "r1"));
+assert_eq!(s.info(), (42, "r1"));
 ```
 
-**ما يحدث خطوة خطوة:** استهلاك `self` في `pay(self)` و`ship(self)` يجعل استدعاء `ship` على طلب غير مدفوع أو شحنه مرتين خطأ ترجمة لا ثغرة وقت تشغيل.
+**ما يحدث خطوة خطوة:** إبقاء حقول `ShippedOrder` خاصةً مع دالة قراءة فقط (`info`) يمنع أي شيفرة خارج `mod order_flow` من تزوير طلب مشحون مباشرةً، واستهلاك `self` في `pay(self)` و`ship(self)` يجعل شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
 
 ---
 
@@ -466,32 +466,31 @@ assert!(check_cache_deception("/accountant/logo.css").is_ok());
 
 بعد التحقق من المسار، نطبّع سلسلة الاستعلام عبر قائمة سماح صريحة للمفاتيح (`allow`).
 يرفض الحارس فواصل `;` و`#` وبايتات التحكم، كما يرفض أي مفتاح مكرر (`HPP`) فورًا.
-ويفكّ الترميز النسبي مرة واحدة (`decode_once`) قبل إعادة الترميز (`encode_component`) فتبقى `lang=a%20b` دون تحوّل إلى `lang=a%2520b` (مطابقًا لـ `examples/level-06-web-security/src/protocol/cache.rs`):
+ويفكّ الترميز النسبي مرة واحدة (`decode_once`) ويرفض أي ترميز مزدوج (مثل `lang=a%2520b`، اتساقًا مع القسم 3) قبل إعادة الترميز (`encode_component`) فتبقى `lang=a%20b` دون تحوّل إلى `lang=a%2520b`:
 
 ```rust
 use std::collections::BTreeMap;
 fn decode_once(s: &str) -> Result<String, &'static str> {
     let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
     while i < b.len() {
-        if b[i] == b'%' {
+        let (byte, step) = if b[i] == b'%' {
             let p = s.get(i + 1..i + 3).ok_or("truncated %")?;
             if !p.bytes().all(|c| c.is_ascii_hexdigit()) { return Err("bad hex"); }
-            out.push(u8::from_str_radix(p, 16).map_err(|_| "bad hex")?);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
+            (u8::from_str_radix(p, 16).map_err(|_| "bad hex")?, 3)
+        } else { (b[i], 1) };
+        out.push(byte);
+        i += step;
     }
-    String::from_utf8(out).map_err(|_| "bad utf-8")
-}
+    String::from_utf8(out).map_err(|_| "bad utf-8") }
+fn decode_strict(s: &str) -> Result<String, &'static str> {
+    let d = decode_once(s)?;
+    if d.contains('%') && decode_once(&d).is_ok_and(|y| y != d) { return Err("double encoding"); }
+    Ok(d) }
 fn encode_component(s: &str) -> String {
     s.bytes().fold(String::with_capacity(s.len()), |mut out, b| {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { out.push(char::from(b)); }
         else { out.push_str(&format!("%{b:02X}")); }
-        out
-    })
-}
+        out }) }
 fn canonicalize_query_full(
     path: &str, q: Option<&str>, allow: &[&str],
 ) -> Result<String, &'static str> {
@@ -501,21 +500,21 @@ fn canonicalize_query_full(
             return Err("Parameter Cloaking rejected");
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let (dk, dv) = (decode_once(k)?, decode_once(v)?);
+        let (dk, dv) = (decode_strict(k)?, decode_strict(v)?);
         if allow.contains(&dk.as_str()) && kept.insert(dk, dv).is_some() {
             return Err("duplicate HPP param rejected");
         }
     }
     let qs: Vec<_> = kept.into_iter()
-        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v)))
-        .collect();
+        .map(|(k, v)| format!("{}={}", encode_component(&k), encode_component(&v))).collect();
     Ok(if qs.is_empty() { path.into() } else { format!("{path}?{}", qs.join("&")) })
 }
 let norm = canonicalize_query_full("/docs", Some("lang=a%20b&utm=1"), &["lang"]);
 assert_eq!(norm, Ok("/docs?lang=a%20b".into()));
+assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يمرّ `canonicalize_query_full` على أزواج الاستعلام فيرفض `;` و`#` والمفاتيح المكررة، ثم يفكّ الترميز مرة واحدة ويعيد ترميز القيم المسموحة فقط داخل `BTreeMap` مرتَّب فتُحذف `utm=1` وتبقى `lang=a%20b` بلا ترميز مزدوج.
+**ما يحدث خطوة خطوة:** يمرّ `canonicalize_query_full` على أزواج الاستعلام فيرفض `;` و`#` والمفاتيح المكررة وأي قيمة ذات ترميز مزدوج (`%2520`) عبر `decode_strict`، ثم يعيد ترميز القيم المسموحة فقط داخل `BTreeMap` مرتَّب فتُحذف `utm=1` وتبقى `lang=a%20b` بلا ترميز مزدوج.
 
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 

@@ -267,20 +267,20 @@ fn preflight_depth(q: &str, max_bytes: usize, max_depth: usize) -> Result<usize,
     if q.len() > max_bytes { return Err("too large"); }
     let (mut d, mut peak, mut s, mut esc, mut cmt) = (0usize, 0usize, false, false, false);
     for b in q.bytes() {
-        if cmt { cmt = b != b'\n'; }
+        if cmt { cmt = !matches!(b, b'\n' | b'\r'); }
         else if s { (s, esc) = (esc || b != b'"', !esc && b == b'\\'); }
         else if b == b'#' { cmt = true; }
         else if b == b'"' { s = true; }
-        else if b == b'{' && d < max_depth { d += 1; }
-        else if b == b'{' { return Err("depth"); }
+        else if b == b'{' { if d == max_depth { return Err("depth"); } d += 1; }
         else if b == b'}' { d = d.checked_sub(1).ok_or("unbalanced")?; }
         peak = peak.max(d);
     }
     if s || d != 0 { Err("malformed") } else { Ok(peak) } }
-assert!(preflight_depth(r#"query { u(n: "{a}") { id } }"#, 256, 3) == Ok(2));
+assert_eq!(preflight_depth(r#"query { u(n: "{a}") { id } }"#, 256, 3), Ok(2));
+assert!(preflight_depth("#x\r{a{b}}\n", 256, 1).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يتخطى الحارس تعليقات `# ... \n` ويعالج الهروب `\"` و`\\` داخل السلاسل النصية حتى لا تنقلب حالة الاقتباس، فيحسب العمق الفعلي `2` فقط ويرفض الاستعلام العميق فور تجاوز `max_depth`؛ وتجد الماسح الكامل للسلاسل الكتلية و`__schema` في الملحق.
+**ما يحدث خطوة خطوة:** ينهي الحارس تعليقات `#` عند كلٍّ من `\n` و`\r` (وفق مواصفة `GraphQL §2.1.3–2.1.4` حتى لا يُخفي المهاجم عمقًا إضافيًا بعد `\r` منفردة) ويعالج الهروب `\"` و`\\` داخل السلاسل النصية، فيحسب العمق الفعلي `2` فقط ويرفض الاستعلام العميق فور تجاوز `max_depth`؛ وتجد الماسح الكامل للسلاسل الكتلية و`__schema` في الملحق.
 
 ```graphql
 # 1) استعلام شرعي (عمق 2، 0 أسماء مستعارة، نص يحوي قوسًا لا يُحسب عمقًا):
@@ -540,9 +540,9 @@ assert_eq!(g.verify_webhook(1026, 1000, "evt_2", b"{}", &s2), Err(WebhookReject:
 
 ### 3. ماسح `GraphQL` الواعي بالرموز (تخطي السلاسل وتعليقات `#`)
 
-يتخطى `scan_graphql_budget` تعليقات `# ... \n` والسلاسل الكتلية `"""..."""` (مع هروب `\"""`) والسلاسل المقتبسة `"..."` مع معالجة الهروب `\"` و`\\`.
-بفضل هذا الوعي بالرموز لا تنخدع حدود العمق أو فحص `__schema`/`__type` بمحتوى النصوص أو السلاسل الكتلية أو التعليقات.
-كما يتتبّع عمق الأقواس عبر `paren_depth` فيميّز بين النقطتين `:` داخل وسائط الحقل (`user(id: 7)`) وبين الاسم المستعار (`a1: user`):
+يتخطى `scan_graphql_budget` تعليقات `#` المنتهية بـ `\n` أو `\r` (وفق مواصفة `GraphQL §2.1.3–2.1.4`) والسلاسل الكتلية `"""..."""` (مع هروب `\"""`) والسلاسل المقتبسة `"..."` مع معالجة الهروب `\"` و`\\`.
+
+بفضل هذا الوعي بالرموز لا تنخدع حدود العمق أو فحص `__schema`/`__type` بمحتوى النصوص أو التعليقات المنتهية بـ `\r` منفردة، كما يميّز `paren_depth` بين `:` داخل الوسائط (`user(id: 7)`) وبين الاسم المستعار (`a1: user`):
 
 ```rust
 fn scan_graphql_budget(d: &str, md: usize, ma: usize) -> Result<(usize, usize), &'static str> {
@@ -550,7 +550,7 @@ fn scan_graphql_budget(d: &str, md: usize, ma: usize) -> Result<(usize, usize), 
     while i < b.len() {
         match b[i] {
             b' ' | b'\t' | b'\r' | b'\n' | b',' => i += 1,
-            b'#' => while i < b.len() && b[i] != b'\n' { i += 1; },
+            b'#' => while i < b.len() && !matches!(b[i], b'\n' | b'\r') { i += 1; },
             b'"' if b[i..].starts_with(b"\"\"\"") => {
                 i += 3;
                 while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
@@ -587,12 +587,12 @@ fn scan_graphql_budget(d: &str, md: usize, ma: usize) -> Result<(usize, usize), 
     }
     if dep != 0 || par != 0 { return Err("Malformed"); }
     if peak > md || ali > ma { return Err("BudgetExceeded"); }
-    Ok((peak, ali))
-}
+    Ok((peak, ali)) }
 assert!(scan_graphql_budget("query { x(b: \"\"\"a \\\"\"\"\"\"\") { __schema } }", 3, 2).is_err());
+assert!(scan_graphql_budget("query { #x\r a1: __schema { types { name } }\n }", 3, 2).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يتجاوز الماسح التعليقات والسلاسل العادية والكتلية مع معالجة الهروب، ثم يفحص المعرّفات لرفض `__schema`/`__type` ويحسب العمق والأسماء المستعارة خارج الأقواس، فيُرجع خطأً فور تجاوز السقف أو كشف استعلام غير متزن.
+**ما يحدث خطوة خطوة:** يتجاوز الماسح التعليقات المنتهية بـ `\n` أو `\r` والسلاسل العادية والكتلية مع معالجة الهروب، ثم يفحص المعرّفات لرفض `__schema`/`__type` ويحسب العمق والأسماء المستعارة خارج الأقواس، فيُرجع خطأً فور تجاوز السقف أو كشف استعلام غير متزن.
 
 ### 4. كشف المقاطع الدائرية وقنابل المقاطع الماسية بزمن خطي
 
