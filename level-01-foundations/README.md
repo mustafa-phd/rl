@@ -1,23 +1,23 @@
-# المستوى 1: الأساسيات الموحّدة ونموذج الذاكرة في Rust (كورس مستقل بذاته)
+# المستوى 1: الأساسيات ونموذج الذاكرة في Rust (كورس مستقل بذاته)
 
-**يبني هذا الكورس المستقل النموذج الذهني الدقيق لإدارة الذاكرة بلا جامع قمامة (GC) في Rust: الملكية (`Ownership`)، الاستعارة (`Borrowing`)، مدد الصلاحية (`Lifetimes`)، التباين (`Variance`)، نصوص `UTF-8` ومسارات نظام التشغيل، وأدوات التنقيح اليومية.**
+**يبني هذا المستوى النموذج الذهني الدقيق للغة Rust وإدارة الذاكرة بلا جامع قمامة (`GC`): من أول برنامج قابل للتشغيل والمتغيرات والدوال، مرورًا بالملكية (`Ownership`) والاستعارة (`Borrowing`) ومدد الصلاحية (`Lifetimes`)، وصولًا إلى نصوص `UTF-8` ومسارات نظام التشغيل وأدوات التنقيح والتباين (`Variance`).**
 
-> **كورس مستقل بذاته:** يمكنك إتمام هذا المستوى بالكامل من الصفر كدورة مكتفية بذاتها تقودك من المتغيرات والأنواع الأساسية خطوةً بخطوة إلى فهم قواعد مدقّق الاستعارة (`Borrow Checker`) والتعايش العملي معه بمعيار **مهندس نظم وأمن رئيسي (Chief / Principal Systems & Security Engineer)**.
+> **كورس مستقل بذاته:** يمكنك إتمام هذا المستوى بالكامل من الصفر كدورة مكتفية بذاتها تقودك خطوةً بخطوة من تشغيل أول `cargo run` حتى فهم قواعد مدقّق الاستعارة (`Borrow Checker`) والتعامل الواثق معها في البرامج الحقيقية.
 
-## الكفاءات الهندسية المكتسبة بعد الإتمام
+## ما الذي ستتقنه بعد إتمام هذا المستوى؟
 
-- التمييز الحتمي بين المكدّس (`Stack`) والكومة (`Heap`)، ونقل الملكية (`Move`) مقابل النسخ (`Copy`/`Clone`) والتدمير الحتمي (`Drop`/RAII).
-- صياغة استعارات آمنة (`&T` و `&mut T`) دون تعارضات ترادف (`Aliasing`)، وفهم الاستعارات غير المعجمية (`NLL`) وتقسيم الشرائح (`split_at_mut`).
-- قراءة وكتابة مدد الصلاحية (`'a`)، قواعد الإخفاء (`Lifetime Elision`)، المعنى الدقيق لـ `T: 'static`، وقواعد التباين (`Covariant`/`Contravariant`/`Invariant`) ولماذا `&'a mut T` ثابت في `T`.
-- معالجة السلاسل النصية (`UTF-8`) دون انهيار عند حدود المحارف متعددة البايتات، والتحقق من مسارات نظام التشغيل (`OsStr`/`Path`/`Path::components()`) لمنع اجتياز المسار (`Path Traversal`).
-- تشخيص الأخطاء بفعالية عبر رسائل `rustc`، و `clippy -D warnings`، و `rustfmt`، و `dbg!`، و `RUST_BACKTRACE`، و `lldb`/`gdb`.
+- كتابة برامج Rust واضحة باستخدام المتغيرات، الأنواع البدائية والمركّبة، الدوال، مطابقة الأنماط (`match`)، ومعالجة الغياب والأخطاء بـ `Option`/`Result` وعامل `?`.
+- التمييز الدقيق بين المكدّس (`Stack`) والكومة (`Heap`) — بما في ذلك فصل ترويسة `String`/`Vec` على المكدّس عن مخزنها المملوك على الكومة — ونقل الملكية (`Move`) مقابل النسخ (`Copy`/`Clone`) والتحرير التلقائي (`Drop`).
+- كتابة استعارات آمنة (`&T` و `&mut T`) دون تعارضات، وفهم انتهاء عمر الاستعارة (`NLL`) وتقسيم الشرائح (`split_at_mut`).
+- قراءة وكتابة مدد الصلاحية (`'a`)، قواعد الإخفاء (`Lifetime Elision`)، المعنى الدقيق لـ `T: 'static`، وقواعد التباين (`Covariant`/`Contravariant`/`Invariant`).
+- معالجة نصوص `UTF-8` بأمان عند حدود الحروف، وفحص مسارات نظام التشغيل بـ `Path::components()` لمنع اجتياز المسار (`Path Traversal`)، وتشخيص الأخطاء بـ `rustc` و`clippy` و`rustfmt` و`dbg!`.
 
 ---
 
-## الدخول المستقل والمتطلبات المسبقة
+## لمن هذا المستوى وما متطلباته؟
 
-- **لمن هذا الكورس؟** لمهندسي البرمجيات أو النظم أو الأمن (بأي خلفية لغة برمجة سابقة مثل C/C++/Python/Go) الراغبين في تأسيس صلب في نموذج ذاكرة Rust دون حشو.
-- **المتطلبات المسبقة:** صفر معرفة مسبقة بلغة Rust؛ يكفي تثبيت `rustc` و `cargo` (إصدار مستقر حديث).
+- **لمن هذا المستوى؟** لأي مبرمج يبدأ مع Rust من الصفر (سواء كانت خلفيتك C/C++ أو Python/Go/JavaScript أو برمجة عامة) ويريد تأسيسًا عمليًا صلبًا دون قفزات.
+- **المتطلبات المسبقة:** صفر معرفة مسبقة بلغة Rust؛ يكفي تثبيت `rustc` و `cargo` (إصدار `1.100.1+`).
 - **تثبيت بيئة Rust (`rustup`):** على Linux نفّذ أمر التثبيت الرسمي، ثم حدّث سلسلة الأدوات وتحقّق من الإصدارات:
 
 ```bash
@@ -27,39 +27,39 @@ rustc --version
 cargo --version
 ```
 
-## كيف تدرس هذا المستوى (خريطة التعلّم ومسارات الدخول)
+## كيف تدرس هذا المستوى (خريطة التعلّم)
 
-اختر نقطة التركيز المناسبة لخلفيتك، ثم طبّق القاعدة الذهنية لكل درس عمليًا عبر `exercises/` أولًا قبل مراجعة `examples/`:
+ابدأ بالدروس بالترتيب، ثم تدرّب عمليًا في مختبر البداية [`exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) (بدءًا من التدريبات القصيرة في `drills/` ثم الدوال في `src/lib.rs`)، ولا تفتح الحزم المرجعية في `examples/` إلا بعد المحاولة بنفسك للمقارنة:
 
-| خلفيتك البرمجية | أين تضع تركيزك الأكبر؟ | الترتيب الموصى به |
+| خلفيتك البرمجية | أين تضع تركيزك الأكبر؟ | المسار الموصى به |
 | --- | --- | --- |
-| **مطوّرو C / C++** | استبدال `malloc`/`free` و`restrict` اليدوي بـ `Move`/`Drop` (`1.3`)، و`Aliasing XOR Mutability` و`noalias` (`1.4`)، و`Variance`/`dropck` (`1.8`) | مسح سريع لـ `1.1–1.2`، ثم تعمّق كامل في **`1.3 ← 1.8`** مع التركيز على `drills/` |
-| **مطوّرو Python / Go / لغات GC** | الانتقال من GC إلى `Stack` مقابل `Heap` والملكية (`1.3`)، الاستعارة (`1.4`)، `Result`+`?` (`1.2` و`1.6`)، وفصل بايتات `UTF-8` عن الحروف (`1.6`) | التتابع الكامل **`1.1 ← 1.8`** دون قفز؛ لا تستخدم `.clone()` لإسكات المترجم |
-| **الداخلون الجدد إلى Rust** | بناء النموذج الذهني من الصفر بلا أي صياغة غير مشروحة، مع التدرّج من المتغيرات والدوال إلى الملكية والاستعارة ومدد الصلاحية والتباين | التتابع الخطّي **`1.1 ← 1.8`**؛ اقرأ القاعدة، قارن `// ❌`، أجب عن **توقّع النتيجة** و**التحقق الذاتي**، ثم حلّ التحدي |
+| **مطوّرو C / C++** | استبدال الإدارة اليدوية للذاكرة بـ `Move`/`Drop` (`1.3`)، قواعد الاستعارة (`1.4`)، والتباين (`1.8`) | مرور سريع على `1.1–1.2`، ثم تعمّق كامل في **`1.3 ← 1.8`** مع تدريبات `drills/` |
+| **مطوّرو Python / Go / لغات GC** | الفارق بين `Stack` و`Heap` والملكية (`1.3`)، الاستعارة (`1.4`)، `Result`+`?` (`1.2` و`1.6`)، وبايتات `UTF-8` (`1.6`) | التتابع الكامل **`1.1 ← 1.8`** دون تخطّي؛ وتجنّب `.clone()` كحل تلقائي |
+| **الداخلون الجدد إلى Rust** | بناء الفهم تدريجيًا من أول `cargo run` حتى الاستعارة ومدد الصلاحية دون قفز مفاهيمي | التتابع الخطّي **`1.1 ← 1.8`**؛ جرّب المقاطع، حلّ **توقّع النتيجة** و**التحدي**، ثم انتقل إلى `drills/` |
 
-### ربط الدروس بالتطبيق العملي (`exercises/` ← `examples/`)
+### ربط الدروس بمختبر البداية والتطبيقات المرجعية
 
-| الدروس | مختبر البداية (`exercises/ex-01-ownership/`) | المرجع للمقارنة بعد الحل (`examples/`) |
+| الدروس | التدريب التدريجي (`exercises/ex-01-ownership/`) | مرجع للمقارنة بعد الحل (`examples/` — مستوى تطبيقي موسّع) |
 | --- | --- | --- |
-| **`1.1 – 1.3`** | `append_without_cloning` + `drills/01_move_and_borrow.rs` | `examples/level-01-log-scanner/` |
-| **`1.4`** | `split_key_value`, `parse_kv_records`, `split_borrow_add` + `drills/02_split_borrow.rs` | `examples/level-01-borrow-lab/` (`parser.rs`) |
-| **`1.5`** | `longest_slice`, `take_field`, `measure_transformed_local`, `push_indexed_node`, `collect_index_chain` + `drills/03_write_lifetimes.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
-| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record`, `redact_lines_into` + مشروع المرحلة `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
-| **`1.8`** | `push_ref`, `reborrow_and_append` + `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` | `examples/level-01-borrow-lab/` (`session.rs`) |
+| **`1.1 – 1.3`** | `drills/01_move_and_borrow.rs` (14 سطرًا) + `append_without_cloning` | `examples/level-01-log-scanner/` |
+| **`1.4`** | `drills/02_split_borrow.rs` (19 سطرًا) + `split_key_value`, `parse_kv_records`, `split_borrow_add` | `examples/level-01-borrow-lab/` (`parser.rs`) |
+| **`1.5`** | `drills/03_write_lifetimes.rs` (21 سطرًا) + `longest_slice`, `take_field`, `measure_transformed_local` | `examples/level-01-borrow-lab/` (`session.rs`) |
+| **`1.6 – 1.7`** | `safe_utf8_prefix`, `safe_join`, `redact_secret_cow`, `parse_and_redact_record` + `src/milestone.rs` | `examples/level-01-log-scanner/` + `normalize.rs` |
+| **`1.8`** | `drills/04_reborrow_and_nll.rs` و`05_variance_and_hrtb.rs` + `push_ref`, `reborrow_and_append` | `examples/level-01-borrow-lab/` (`session.rs`) |
 
 ---
 
 ## المنهج المرتّب (8 دروس)
 
-| # | الدرس | الخلاصة الهندسية |
+| # | الدرس | الخلاصة |
 | --- | --- | --- |
-| 1.1 | [المتغيرات، الثبات، والأنواع الأساسية](./01-cargo-variables-and-types.md) | الثبات الافتراضي (`let`/`mut`/Shadowing/`const`/`static`)، الأعداد الصحيحة والعشرية، المصفوفات والصفوف، التحويل الصريح بـ `as`، والحجم والمحاذاة. |
-| 1.2 | [الدوال، التعبيرات، والتحكم في المسار](./02-functions-and-control-flow.md) | الفرق البنيوي بين Expressions و Statements، تدفق التحكم بـ `if`/`match`/`Option`/`Result`/`?`، الحلقات والكتل المُسمّاة، والنوع المتباعد `!`. |
-| 1.3 | [نموذج الذاكرة والملكية](./03-memory-model-and-ownership.md) | تخطيط `Stack` مقابل `Heap`، دلالات `Move`/`Copy`/`Clone`، المجموعات الأساسية (`Vec`/`String`/`HashMap`)، وتحرير الموارد الحتمي عبر `Drop` (RAII). |
+| 1.1 | [المتغيرات، الثبات، والأنواع الأساسية](./01-cargo-variables-and-types.md) | أول برنامج قابل للتشغيل بـ `cargo run`، الثبات الافتراضي (`let`/`mut`/التظليل/`const`/`static`)، الأنواع البدائية، المصفوفات والصفوف، خريطة `Stack`/`Heap`، والتحويل بـ `as`. |
+| 1.2 | [الدوال، التعبيرات، والتحكم في المسار](./02-functions-and-control-flow.md) | التعبيرات مقابل العبارات، `if`/`match`/`Option`/`Result`/`?`، أنماط الفكّ المختصرة، الحلقات والكتل المُسمّاة، والنوع المتباعد `!`. |
+| 1.3 | [نموذج الذاكرة والملكية](./03-memory-model-and-ownership.md) | تخطيط `Stack` مقابل `Heap`، دلالات `Move`/`Copy`/`Clone`، المجموعات الأساسية (`Vec`/`String`/`HashMap`)، والتحرير الحتمي عبر `Drop` (RAII). |
 | 1.4 | [الاستعارة والشرائح والسلاسل](./04-borrowing-and-slices.md) | قاعدة «مراجع مشتركة متعددة أو مرجع متغيّر واحد»، التكرار بـ `&`/`&mut` وفكّ المرجع `*p`، الاستعارات غير المعجمية (`NLL`)، `split_at_mut`، والشرائح `&str`/`&[u8]`. |
 | 1.5 | [مدد الصلاحية (`Lifetimes`)](./05-lifetimes.md) | ربط عمر المراجع عبر `'a`، قواعد `Elision` الثلاث، وتصحيح اللبس الشائع حول `T: 'static`. |
 | 1.6 | [السلاسل النصية (`UTF-8`) ومسارات نظام التشغيل (`OsStr`, `Path`)](./06-utf8-strings-and-os-paths.md) | `bytes()` مقابل `chars()`، حدود `is_char_boundary`، `Cow<'a, str>`، حماية المسارات بـ `Path::components()`، وتمرير أخطاء القراءة بـ `Result` و`?`. |
-| 1.7 | [أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](./07-day-one-tooling-and-debugging.md) | تنظيم الوحدات والاختبارات (`mod`/`pub`/`#[cfg(test)]`/`#[test]`)، قراءة تشخيصات `rustc`، فرض النظافة بـ `clippy`/`rustfmt`، وتتبع التنفيذ بـ `dbg!` و`lldb`/`gdb`. |
+| 1.7 | [أدوات اليوم الأول والتنقيح (`clippy`, `rustfmt`, `dbg!`, `lldb`/`gdb`)](./07-day-one-tooling-and-debugging.md) | تنظيم الوحدات والاختبارات (`mod`/`pub`/`#[cfg(test)]`/`#[test]`)، قراءة تشخيصات `rustc`، `clippy`/`rustfmt`، وتتبع التنفيذ بـ `dbg!` و`lldb`/`gdb`. |
 | 1.8 | [التباين والتوريث الفرعي لمدد الصلاحية (`Lifetime Subtyping & Variance`)](./08-lifetime-variance.md) | قواعد `Covariant` و `Contravariant` و `Invariant`، ولماذا يمنع `&'a mut T` التباين في `T` لحفظ السلامة. |
 
 ---
@@ -68,14 +68,25 @@ cargo --version
 
 > تُنفَّذ الأوامر التالية مباشرةً من جذر المستودع (المجلد الذي يحتوي على `README.md` الرئيسي ومجلدَي `examples/` و `exercises/`).
 
-### الحزم المرجعية القابلة للتشغيل (`examples` — للمقارنة بعد الحل فقط)
+### مختبر البداية العملي والتدريبات المتدرّجة (`exercises/ex-01-ownership` — 14 اختبارًا فاشلًا عمدًا — ابدأ من هنا)
 
-> **تنبيه منهجي:** الحزم التالية **حزم مرجعية للمقارنة بعد الحل، لا بديلًا عن التنفيذ**؛ ابدأ دائمًا بتنفيذ مختبر البداية `ex-01-ownership` ومشروع المرحلة بنفسك قبل مراجعتها.
+- **الحزمة:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 اختبارًا فاشلًا عمدًا** تنتظر حلّك، مرتّبةً من الأسهل إلى الأصعب:
+  1. **5 تدريبات قصيرة لإصلاح أخطاء المترجم** في `drills/` (14–26 سطرًا لكل ملف — مثالية مباشرةً بعد الدروس `1.3`–`1.8`).
+  2. **11 اختبارًا مركّزًا** في `src/lib.rs` (تغطي 16 دالة تمرين في الملكية، الاستعارة، مدد الصلاحية، قصّ `UTF-8`، `safe_join`، وحجب الأسرار بـ `Cow<'a, str>`).
+  3. **مشروع نهاية المستوى** في `src/milestone.rs` لجمع مهارات المستوى في ماسح سجلات عملي.
 
-- بدائية قراءة الأسطر المقيَّدة الحجم والآمنة لـ `CRLF` بصفر تبعيات (`bounded-io-primitives` — مرجع مقارنة): [`../examples/bounded-io-primitives/`](../examples/bounded-io-primitives/)
-- بدائيات حجب الأسرار وتحليل السجلات المشتركة بصفر تبعيات (`redact-primitives` — مرجع مقارنة): [`../examples/redact-primitives/`](../examples/redact-primitives/)
-- ماسح السجلات الصفري التبعيات (مرجع مقارنة): [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
-- مختبر مدقّق الاستعارة المتعدد الوحدات (`Cow` لحجب الأسرار، تقسيم الشرائح المتغيرة، السلاسل الفهرسية، ومدد الصلاحية — مرجع مقارنة): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
+```bash
+cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
+```
+
+### الحزم المرجعية الموسّعة (`examples` — للمقارنة بعد الحل، لا ككود بداية للمبتدئ)
+
+> **توضيح صادق للنطاق:** الحزم التالية **مشاريع مرجعية متعددة الملفات ومئات الأسطر** تُظهر كيف تتوسّع قواعد ذاكرة المستوى 1 داخل بنية حزم حقيقية (وتستخدم أيضًا `struct` و`enum` و`impl` وتقسيم الحزم التي ندرسها بعمق في المستويَين 2 و3). لا تبدأ بقراءتها في اليوم الأول؛ ارجع إليها بعد إتمام `ex-01-ownership` للمقارنة فقط.
+
+- بدائيات القراءة المقيَّدة الحجم (`bounded-io-primitives`): [`../examples/bounded-io-primitives/`](../examples/bounded-io-primitives/)
+- بدائيات حجب الأسرار وتحليل السجلات (`redact-primitives`): [`../examples/redact-primitives/`](../examples/redact-primitives/)
+- ماسح السجلات المرجعي (`level-01-log-scanner`): [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/)
+- مختبر الاستعارة ومدد الصلاحية متعدد الوحدات (`level-01-borrow-lab`): [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/)
 
 ```bash
 cargo test --manifest-path examples/Cargo.toml -p bounded-io-primitives
@@ -86,43 +97,23 @@ cargo run --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 cargo test --manifest-path examples/Cargo.toml -p level-01-borrow-lab
 ```
 
-### مختبر البداية العملي ومشروع المرحلة (`exercises` — 14 اختبارًا فاشلًا عمدًا)
-
-- **الحزمة:** [`../exercises/ex-01-ownership/`](../exercises/ex-01-ownership/) وتضم **14 اختبارًا فاشلًا عمدًا بالإجمال** (11 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs` لـ **5 تمارين تشخيص أخطاء المترجم** في `drills/`).
-- **التغطية (16 تمرينًا أساسيًا بصياغة المستوى الأول فقط):** الملكية، الاستعارة، قصّ `UTF-8`، `safe_join`، `take_field`، `redact_secret_cow`، `parse_and_redact_record`، `redact_lines_into`، `reborrow_and_append`، `for<'a> fn(...)`، و`push_indexed_node`/`collect_index_chain`.
-
-```bash
-cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership
-```
-
 ---
 
-## مشروع المرحلة وقائمة التحقق من الإتقان
+## معيار الإنجاز وقائمة التحقق قبل الانتقال للمستوى 2
 
-- **المخرج العملي (Standalone Milestone):**
-  - نفّذ ماسح السجلات غير المحلول في `exercises/ex-01-ownership/src/milestone.rs`: تحليل `LEVEL|SERVICE|MESSAGE` مع التعافي من السطور التالفة، حجب معجمي صفري النسخ للأسرار (يدعم `AWS_SECRET_ACCESS_KEY`/`SECRET_KEY`/`secrets`/`secret=ab,cd`/`Authorization: Bearer` ويحفظ صلاحية JSON)، تجميع إحصاءات `counts_by_level` و`counts_by_service` بـ `HashMap`، معاينات `UTF-8` آمنة بـ `is_char_boundary()`، وبناء مسارات آمنة بـ `Path::components()`.
-  - أكمل التمارين الـ 16 وأصلح **5 ملفات تشخيص لأخطاء المترجم** في `exercises/ex-01-ownership/drills/`، ثم قارن حلّك بـ [`../examples/level-01-log-scanner/`](../examples/level-01-log-scanner/) و [`../examples/level-01-borrow-lab/`](../examples/level-01-borrow-lab/).
-- **أمر معيار الإنجاز (يفشل على المستودع النظيف حتى تُكمل الحل بالكامل):**
+عندما تُكمل تدريبات `drills/` وتمارين `src/lib.rs` ومشروع `src/milestone.rs` داخل `exercises/ex-01-ownership/`، يجب أن يمرّ الأمر التالي بالكامل دون أي تحذيرات (يفشل على المستودع النظيف حتى تُكمل الحل):
 
 ```bash
 cargo test --manifest-path exercises/Cargo.toml -p ex-01-ownership \
   && cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings
 ```
 
-### تحدي التصميم المعماري والمفاضلات (Principal Design Challenge — مفتوح النهاية)
-
-قبل الانتقال إلى المستوى 2، صمّم من الصفر — **دون أي تواقيع دوال جاهزة وببدائيات المستوى الأول فقط** — وحدة مكتبة مستقلة لمعالجة وحجب سجلات متعددة الصيغ (`LEVEL|SERVICE|MESSAGE`، وأزواج `key=value`، وكائنات JSON، وترويسات `Authorization: Bearer`) تحت `#![forbid(unsafe_code)]` وبصفر تبعيات خارجية:
-
-- **تصميم العقود وحدود الملكية:** حدّد بنفسك تواقيع الدوال والصفوف (`tuples`) ومدد الصلاحية (`'a`)، وأين تستعير `&'a str` مقابل امتلاك `String` أو استخدام `Cow<'a, str>`؛ واختر نموذج معالجة الأخطاء عبر `Option` و`Result<..., std::io::Error>` (هل يتعافى المحلّل من السطور التالفة ويُسجّل أرقامها أم يفشل فورًا؟).
-- **الدفاع عن المفاضلات المعمارية:** وثّق في تعليق أعلى الوحدة متى تتفوّق `Cow<'a, str>` على `String` المملوك، ومتى يُفضَّل إعادة استخدام مخزن نصي `&mut String` عبر الكتابة الموضعية على تخصيص سلسلة جديدة لكل سطر، وما كلفة التجزئة والتخصيص في `HashMap` مقارنةً بفرز شرائح مستعارة.
-- **التحقق السلوكي والخصائصي:** اكتب اختبارات `#[test]` تُثبت: صفر تخصيص على الأسطر النظيفة (`Cow::Borrowed`)، إخراج JSON صالح بعد الحجب حتى مع `\"` و`\\`، عدم تسريب أي جزء بعد الفواصل (`secret=ab,cd`) أو مفاتيح مركّبة (`AWS_SECRET_ACCESS_KEY`)، سلامة الاقتطاع عند حدود `UTF-8`، ورفض أي مسار يحاول `Path Traversal`.
-
 ### قائمة الإتقان الذاتي
 
 - [ ] تجتاز جميع الاختبارات الـ 14 في `ex-01-ownership` (11 في `src/lib.rs`، و2 في `src/milestone.rs`، واختبار التكامل `drills_compile_and_pass` في `tests/drills.rs`) بلا تعديل على تأكيدات الاختبار.
 - [ ] تصلح جميع ملفات تشخيص أخطاء المترجم الـ 5 في `exercises/ex-01-ownership/drills/` وتفهم سبب كل خطأ (`E0382`/`E0499`/`E0502`/`E0597`).
-- [ ] تستطيع شرح لماذا يرفض المترجم `&mut` مزدوجًا، ولماذا `&'a mut T` ثابت (`Invariant`) في `T`.
-- [ ] تكتب ماسحًا معجميًا يحجب الأسرار دون إفساد JSON أو تسريب القيم، ويقصّ `UTF-8` ويفحص المسارات دون `panic!` أو `Path Traversal`.
+- [ ] تستطيع التمييز بوضوح بين ترويسة `String`/`Vec` على المكدّس ومخزنها على الكومة، وشرح سبب منع `&mut` المزدوج وسبب ثبات `&'a mut T` في `T`.
+- [ ] تكتب دوال قصّ `UTF-8` وفحص مسارات بـ `Path::components()` دون `panic!` أو `Path Traversal`.
 - [ ] يمر مشروعك بـ `cargo clippy --manifest-path exercises/Cargo.toml -p ex-01-ownership --all-targets -- -D warnings` بصفر تحذيرات.
 
 ---
