@@ -2453,8 +2453,8 @@ fn level_06_hardening_regression_guards() {
     use std::net::{IpAddr, Ipv4Addr};
     use std::path::Path;
 
-    let level_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../level-06-web-and-application-security");
+    let level_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../level-06-web-and-application-security");
 
     // 1) Lesson 6.4: JPEG SOF scanner negative regressions (0xFF fill EOF, standalone markers, SOS/EOI, all SOF)
     fn scan_jpeg_sof(b: &[u8]) -> Result<(u32, u32), &'static str> {
@@ -2491,7 +2491,10 @@ fn level_06_hardening_regression_guards() {
         }
         Err("no SOF")
     }
-    assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xFF]), Err("eof"));
+    assert_eq!(
+        scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xFF, 0xFF, 0xFF]),
+        Err("eof")
+    );
     assert_eq!(scan_jpeg_sof(&[0xFF, 0xD8, 0xFF, 0xFF, 0xE0]), Err("eof"));
     let with_standalone = [
         0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xD0, 0xFF, 0xC2, 0x00, 0x07, 0x08, 0x00, 0x09, 0x00, 0x0B,
@@ -2592,7 +2595,10 @@ fn level_06_hardening_regression_guards() {
         Ok(())
     }
     let pub_ip: IpAddr = "93.184.216.34".parse().unwrap();
-    assert_eq!(validate_pinned_target("[::1]", pub_ip, "https://[::1]/hook"), Err("ssrf"));
+    assert_eq!(
+        validate_pinned_target("[::1]", pub_ip, "https://[::1]/hook"),
+        Err("ssrf")
+    );
     assert_eq!(
         validate_pinned_target("0x7f000001", pub_ip, "https://0x7f000001/hook"),
         Err("ssrf")
@@ -2606,7 +2612,11 @@ fn level_06_hardening_regression_guards() {
         Err("url")
     );
     assert_eq!(
-        validate_pinned_target("api.example.com", "2001:db8::1".parse().unwrap(), "https://api.example.com/hook"),
+        validate_pinned_target(
+            "api.example.com",
+            "2001:db8::1".parse().unwrap(),
+            "https://api.example.com/hook"
+        ),
         Err("ssrf")
     );
     assert_eq!(
@@ -2616,9 +2626,7 @@ fn level_06_hardening_regression_guards() {
 
     // 3) Lesson 6.5: HTTP/2 downgrade tchar + OWS validation
     fn is_tchar(b: u8) -> bool {
-        b.is_ascii_lowercase()
-            || b.is_ascii_digit()
-            || b"!#$%&'*+-.^_`|~".contains(&b)
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$%&'*+-.^_`|~".contains(&b)
     }
     fn validate_h2_final(hdrs: &[(&str, &str)]) -> Result<(), &'static str> {
         let mut reg = false;
@@ -2646,15 +2654,29 @@ fn level_06_hardening_regression_guards() {
         }
         Ok(())
     }
-    assert_eq!(validate_h2_final(&[(":method", "GET"), ("host:evil.com", "x")]), Err("h2"));
-    assert_eq!(validate_h2_final(&[(":method", "GET"), ("x-bad-\u{00e9}", "1")]), Err("h2"));
-    assert_eq!(validate_h2_final(&[(":method", "GET"), ("x-ok", " lead")]), Err("ctl"));
-    assert_eq!(validate_h2_final(&[(":method", "GET"), ("x-ok", "trail\t")]), Err("ctl"));
-    assert_eq!(validate_h2_final(&[(":method", "GET"), ("x-ok", "value")]), Ok(()));
+    assert_eq!(
+        validate_h2_final(&[(":method", "GET"), ("host:evil.com", "x")]),
+        Err("h2")
+    );
+    assert_eq!(
+        validate_h2_final(&[(":method", "GET"), ("x-bad-\u{00e9}", "1")]),
+        Err("h2")
+    );
+    assert_eq!(
+        validate_h2_final(&[(":method", "GET"), ("x-ok", " lead")]),
+        Err("ctl")
+    );
+    assert_eq!(
+        validate_h2_final(&[(":method", "GET"), ("x-ok", "trail\t")]),
+        Err("ctl")
+    );
+    assert_eq!(
+        validate_h2_final(&[(":method", "GET"), ("x-ok", "value")]),
+        Ok(())
+    );
 
-    let l65 =
-        std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
-            .expect("Lesson 6.5 must exist");
+    let l65 = std::fs::read_to_string(level_dir.join("05-protocol-ssrf-and-request-smuggling.md"))
+        .expect("Lesson 6.5 must exist");
     assert!(
         l65.contains("192, 88, 99")
             && l65.contains("0x2002")
@@ -2671,7 +2693,11 @@ fn level_06_hardening_regression_guards() {
             if b[i..].starts_with(b"\"\"\"") {
                 i += 3;
                 while i < b.len() && !b[i..].starts_with(b"\"\"\"") {
-                    i += if b[i..].starts_with(b"\\\"\"\"") { 4 } else { 1 };
+                    i += if b[i..].starts_with(b"\\\"\"\"") {
+                        4
+                    } else {
+                        1
+                    };
                 }
                 i = (i + 3).min(b.len());
                 continue;
@@ -2733,7 +2759,8 @@ fn level_06_hardening_regression_guards() {
         let (b, mut out, mut i) = (raw.as_bytes(), String::with_capacity(raw.len()), 0);
         while i < b.len() {
             if b[i] == b'%' {
-                let s = std::str::from_utf8(b.get(i + 1..i + 3).ok_or("pct")?).map_err(|_| "utf8")?;
+                let s =
+                    std::str::from_utf8(b.get(i + 1..i + 3).ok_or("pct")?).map_err(|_| "utf8")?;
                 let c = u8::from_str_radix(s, 16).map_err(|_| "hex")?;
                 if c <= 0x20 || matches!(c, b'%' | b'\\' | b'/' | b'#') {
                     return Err("bad");
@@ -2784,4 +2811,3 @@ fn level_06_hardening_regression_guards() {
         "Lesson 6.6 must pair LoadShedLayer with HandleErrorLayer + ConcurrencyLimitLayer and harden classify_route"
     );
 }
-

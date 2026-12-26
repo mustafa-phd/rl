@@ -18,9 +18,7 @@ use syn::{
     TypePtr,
 };
 
-use super::cfg::{
-    attrs_is_false_in_prod, attrs_is_test_only, expr_attrs, item_attrs, stmt_attrs,
-};
+use super::cfg::{attrs_is_false_in_prod, attrs_is_test_only, expr_attrs, item_attrs, stmt_attrs};
 use super::macros::{
     MAX_MACRO_RECURSION_DEPTH, MacroTokenItem, MacroWalkOptions, is_non_executing_builtin_macro,
     parse_macro_rules_arms_from_stream, try_parse_fallback_as_cast, walk_macro_tokens_from_depth,

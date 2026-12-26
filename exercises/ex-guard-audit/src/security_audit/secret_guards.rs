@@ -10,8 +10,8 @@ use syn::{
     Visibility,
 };
 
-use super::async_blocking::attrs_have_cfg_test;
 use super::SecurityAuditFinding;
+use super::async_blocking::attrs_have_cfg_test;
 use ex_guard_kit::ast::{
     ItemWalkOptions, ParsedSource, alias_resolves_to, attrs_may_have_derive_with_aliases,
     collect_alias_candidates, walk_expanded_items,

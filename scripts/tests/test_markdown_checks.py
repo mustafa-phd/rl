@@ -1502,7 +1502,7 @@ class TestIndexAndManifestParity(unittest.TestCase):
             self.assertTrue(any("ex-02-missing" in e and "exercises/README.md" in e for e in errors))
             self.assertTrue(any("declared crate count (99)" in e for e in errors))
 
-    def test_index_parity_excludes_internal_verifier_harness_crates(self) -> None:
+    def test_index_parity_enforces_rl_snippet_externs_in_examples_readme(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             self._create_valid_repo(root)
@@ -1515,26 +1515,32 @@ class TestIndexAndManifestParity(unittest.TestCase):
                 '[workspace]\nmembers = [\n    "demo-crate",\n    "rl-snippet-externs",\n]\n',
                 encoding="utf-8",
             )
-            # examples/README.md lists only the 1 learner-facing crate (`demo-crate`).
+            # Omitting `rl-snippet-externs` from examples/README.md must fail parity & count checks.
             (root / "examples" / "README.md").write_text(
                 "## محتوى مساحة العمل (1 حزمة)\n\n| **`demo-crate`** |\n",
                 encoding="utf-8",
             )
-            errors: list[str] = []
-            verify_course.verify_index_and_manifest_parity(root, errors)
-            self.assertEqual(errors, [])
+            missing_errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, missing_errors)
+            self.assertTrue(
+                any("rl-snippet-externs" in e and "examples/README.md" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("declared crate count (1)" in e and "(2)" in e for e in missing_errors),
+                missing_errors,
+            )
 
-            # Wrong declared count (e.g. counting the internal harness crate) is still flagged.
+            # Listing all members including `rl-snippet-externs` with count 2 passes cleanly.
             (root / "examples" / "README.md").write_text(
-                "## محتوى مساحة العمل (2 حزمة)\n\n| **`demo-crate`** |\n",
+                "## محتوى مساحة العمل (2 حزمة)\n\n"
+                "| **`demo-crate`** |\n"
+                "| **`rl-snippet-externs`** |\n",
                 encoding="utf-8",
             )
-            count_errors: list[str] = []
-            verify_course.verify_index_and_manifest_parity(root, count_errors)
-            self.assertTrue(
-                any("declared crate count (2)" in e and "(1)" in e for e in count_errors),
-                count_errors,
-            )
+            ok_errors: list[str] = []
+            verify_course.verify_index_and_manifest_parity(root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
     def test_valid_sources_txt_header_and_level_headings_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

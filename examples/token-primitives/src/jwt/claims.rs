@@ -405,17 +405,32 @@ impl JwtTemporalPolicy {
         if matches!(max_token_age_secs, Some(0)) {
             return Err(JwtError::InvalidMaxTokenAge);
         }
-        Ok(Self { now_unix, exp_nbf_leeway_secs, iat_leeway_secs, max_token_age_secs })
+        Ok(Self {
+            now_unix,
+            exp_nbf_leeway_secs,
+            iat_leeway_secs,
+            max_token_age_secs,
+        })
     }
 
     /// سياسة زمنية بهامش انحراف ساعة موحّد (`<= 30s`) لكل من `exp`/`nbf` و`iat` مع سقف عمر افتراضي (`3_600s`).
     pub fn with_uniform_leeway(now_unix: u64, leeway_secs: u64) -> Result<Self, JwtError> {
-        Self::new(now_unix, leeway_secs, leeway_secs, Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS))
+        Self::new(
+            now_unix,
+            leeway_secs,
+            leeway_secs,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        )
     }
 
     /// سياسة زمنية صارمة بهامش صفري لـ `exp`/`nbf` وهامش مخصّص (`<= 30s`) لـ `iat` فقط مع سقف عمر افتراضي (`3_600s`).
     pub fn strict_exp_nbf(now_unix: u64, iat_leeway_secs: u64) -> Result<Self, JwtError> {
-        Self::new(now_unix, 0, iat_leeway_secs, Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS))
+        Self::new(
+            now_unix,
+            0,
+            iat_leeway_secs,
+            Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
+        )
     }
 
     /// يضبط السقف الأقصى لعمر الرمز (`max_token_age_secs`) ويرفض `Some(0)` بفشل مغلق.
@@ -428,16 +443,24 @@ impl JwtTemporalPolicy {
     }
 
     /// يعيد لحظة التحقق الحالية بالثواني منذ `UNIX_EPOCH`.
-    pub const fn now_unix(&self) -> u64 { self.now_unix }
+    pub const fn now_unix(&self) -> u64 {
+        self.now_unix
+    }
 
     /// يعيد هامش انحراف الساعة المضبوط لكل من `exp` و`nbf`.
-    pub const fn exp_nbf_leeway_secs(&self) -> u64 { self.exp_nbf_leeway_secs }
+    pub const fn exp_nbf_leeway_secs(&self) -> u64 {
+        self.exp_nbf_leeway_secs
+    }
 
     /// يعيد هامش انحراف الساعة المضبوط لـ `iat`.
-    pub const fn iat_leeway_secs(&self) -> u64 { self.iat_leeway_secs }
+    pub const fn iat_leeway_secs(&self) -> u64 {
+        self.iat_leeway_secs
+    }
 
     /// يعيد السقف الأقصى لعمر الرمز بالثواني إن كان مفعّلًا.
-    pub const fn max_token_age_secs(&self) -> Option<u64> { self.max_token_age_secs }
+    pub const fn max_token_age_secs(&self) -> Option<u64> {
+        self.max_token_age_secs
+    }
 }
 
 /// يتحقق بفشل مغلق من جميع الثوابت الزمنية لرمز `JWT` (`exp`، `nbf`، `iat`) بحسابات مشبعة:
@@ -491,29 +514,19 @@ pub fn validate_jwt_temporal_claims(
     }
 
     if let Some(max_age) = policy.max_token_age_secs {
+        let check_max = |lifetime_secs: u64| {
+            (lifetime_secs <= max_age)
+                .then_some(())
+                .ok_or(JwtError::TokenLifetimeExceeded {
+                    lifetime_secs,
+                    max_token_age_secs: max_age,
+                })
+        };
         if let Some(iat) = claims.iat {
-            let ttl_secs = claims.exp.saturating_sub(iat);
-            if ttl_secs > max_age {
-                return Err(JwtError::TokenLifetimeExceeded {
-                    lifetime_secs: ttl_secs,
-                    max_token_age_secs: max_age,
-                });
-            }
-            let age_secs = policy.now_unix.saturating_sub(iat);
-            if age_secs > max_age {
-                return Err(JwtError::TokenLifetimeExceeded {
-                    lifetime_secs: age_secs,
-                    max_token_age_secs: max_age,
-                });
-            }
+            check_max(claims.exp.saturating_sub(iat))?;
+            check_max(policy.now_unix.saturating_sub(iat))?;
         } else {
-            let remaining_secs = claims.exp.saturating_sub(policy.now_unix);
-            if remaining_secs > max_age {
-                return Err(JwtError::TokenLifetimeExceeded {
-                    lifetime_secs: remaining_secs,
-                    max_token_age_secs: max_age,
-                });
-            }
+            check_max(claims.exp.saturating_sub(policy.now_unix))?;
         }
     }
 

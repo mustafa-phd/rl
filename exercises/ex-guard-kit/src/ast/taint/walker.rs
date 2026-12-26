@@ -441,7 +441,9 @@ pub(super) fn walk_expr<P: ScopedExprPolicy>(
     match expr {
         Expr::Block(eb) => walk_scoped_block(policy, env, &eb.block),
         Expr::Unsafe(eu) => policy.on_unsafe_block(env, &eu.block),
-        Expr::Async(ea) => !policy.skip_unpolled_async() && walk_scoped_block(policy, env, &ea.block),
+        Expr::Async(ea) => {
+            !policy.skip_unpolled_async() && walk_scoped_block(policy, env, &ea.block)
+        }
         Expr::Await(ea) => {
             if policy.skip_unpolled_async()
                 && let Expr::Async(async_expr) = unwrap_transparent_expr(&ea.base)

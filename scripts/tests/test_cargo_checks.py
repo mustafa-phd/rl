@@ -344,6 +344,184 @@ class TestWorkspaceManifestHygiene(unittest.TestCase):
             self.assertTrue(any("RUST_DOCKER_IMAGE override" in e for e in errors))
             self.assertTrue(any("Docker image pin mismatch" in e for e in errors))
 
+    def test_rejects_duplicate_non_workspace_dependencies_and_allows_centralized(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._create_compliant_workspaces(root)
+            (root / "examples" / "second-crate").mkdir(parents=True)
+            (root / "examples" / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'resolver = "3"\n'
+                'members = ["sec-crate", "second-crate"]\n\n'
+                '[workspace.package]\n'
+                'edition = "2024"\n'
+                'rust-version = "1.100.1"\n\n'
+                '[workspace.dependencies]\n'
+                'hmac = { version = "0.13", features = ["zeroize"] }\n'
+                'sha2 = { version = "0.11", features = ["zeroize"] }\n'
+                'serde = "1.0"\n'
+                'cc = "1.0"\n'
+                'libc = "0.2"\n\n'
+                '[workspace.lints.rust]\n'
+                'unsafe_op_in_unsafe_fn = "deny"\n\n'
+                '[workspace.lints.clippy]\n'
+                'undocumented_unsafe_blocks = "deny"\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "sec-crate"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n'
+                'rust-version.workspace = true\n\n'
+                '[dependencies]\n'
+                'hmac = { workspace = true }\n'
+                'sha2 = { workspace = true }\n'
+                'serde = "1.0"\n'
+                'only-here = "0.1"\n\n'
+                '[build-dependencies]\n'
+                'cc = "1.0"\n\n'
+                "[target.'cfg(unix)'.dependencies]\n"
+                'libc = "0.2"\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "second-crate" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "second-crate"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n'
+                'rust-version.workspace = true\n\n'
+                '[dev-dependencies]\n'
+                'serde = { workspace = true }\n\n'
+                '[build-dependencies]\n'
+                'cc = "1.0"\n\n'
+                "[target.'cfg(unix)'.dev-dependencies]\n"
+                'libc = "0.2"\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            (root / "exercises" / "ex-02").mkdir(parents=True)
+            (root / "exercises" / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'resolver = "3"\n'
+                'members = ["ex-01", "ex-02"]\n\n'
+                '[workspace.package]\n'
+                'edition = "2024"\n'
+                'rust-version = "1.100.1"\n\n'
+                '[workspace.dependencies]\n'
+                'proptest = "1.5"\n\n'
+                '[workspace.lints.rust]\n'
+                'unsafe_op_in_unsafe_fn = "deny"\n\n'
+                '[workspace.lints.clippy]\n'
+                'undocumented_unsafe_blocks = "deny"\n',
+                encoding="utf-8",
+            )
+            for ex_name in ("ex-01", "ex-02"):
+                (root / "exercises" / ex_name / "Cargo.toml").write_text(
+                    '[package]\n'
+                    f'name = "{ex_name}"\n'
+                    'version = "0.1.0"\n'
+                    'edition.workspace = true\n'
+                    'rust-version.workspace = true\n\n'
+                    '[dev-dependencies]\n'
+                    'proptest = "1.5"\n\n'
+                    '[lints]\n'
+                    'workspace = true\n',
+                    encoding="utf-8",
+                )
+
+            errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, errors)
+            self.assertTrue(
+                any("examples/sec-crate/Cargo.toml" in e and "'serde'" in e and "workspace = true" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(
+                any("examples/second-crate/Cargo.toml" in e and "'serde'" in e for e in errors),
+                errors,
+            )
+            self.assertFalse(any("'only-here'" in e for e in errors), errors)
+            self.assertTrue(
+                any("examples/sec-crate/Cargo.toml" in e and "[build-dependencies] 'cc'" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("examples/second-crate/Cargo.toml" in e and "[build-dependencies] 'cc'" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("examples/sec-crate/Cargo.toml" in e and "'libc'" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("examples/second-crate/Cargo.toml" in e and "'libc'" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-01/Cargo.toml" in e and "'proptest'" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("exercises/ex-02/Cargo.toml" in e and "'proptest'" in e for e in errors),
+                errors,
+            )
+
+            # Centralize all shared dependencies via `workspace = true` -> zero errors.
+            (root / "examples" / "sec-crate" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "sec-crate"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n'
+                'rust-version.workspace = true\n\n'
+                '[dependencies]\n'
+                'hmac = { workspace = true }\n'
+                'sha2 = { workspace = true }\n'
+                'serde = { workspace = true }\n'
+                'only-here = "0.1"\n\n'
+                '[build-dependencies]\n'
+                'cc = { workspace = true }\n\n'
+                "[target.'cfg(unix)'.dependencies]\n"
+                'libc = { workspace = true }\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            (root / "examples" / "second-crate" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "second-crate"\n'
+                'version = "0.1.0"\n'
+                'edition.workspace = true\n'
+                'rust-version.workspace = true\n\n'
+                '[dev-dependencies]\n'
+                'serde = { workspace = true }\n\n'
+                '[build-dependencies]\n'
+                'cc = { workspace = true }\n\n'
+                "[target.'cfg(unix)'.dev-dependencies]\n"
+                'libc = { workspace = true }\n\n'
+                '[lints]\n'
+                'workspace = true\n',
+                encoding="utf-8",
+            )
+            for ex_name in ("ex-01", "ex-02"):
+                (root / "exercises" / ex_name / "Cargo.toml").write_text(
+                    '[package]\n'
+                    f'name = "{ex_name}"\n'
+                    'version = "0.1.0"\n'
+                    'edition.workspace = true\n'
+                    'rust-version.workspace = true\n\n'
+                    '[dev-dependencies]\n'
+                    'proptest = { workspace = true }\n\n'
+                    '[lints]\n'
+                    'workspace = true\n',
+                    encoding="utf-8",
+                )
+            ok_errors: list[str] = []
+            verify_course.verify_workspace_manifest_hygiene(root, ok_errors)
+            self.assertEqual(ok_errors, [])
+
 
 
 class TestMarkdownEditionAndMiriDefaults(unittest.TestCase):
@@ -3932,7 +4110,7 @@ class TestExternalCrateCompilation(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(stats.external_ok, 3)
 
-    def test_examples_readme_inventory_ignores_internal_verifier_harness(self) -> None:
+    def test_examples_readme_inventory_enforces_rl_snippet_externs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "examples").mkdir(parents=True)
@@ -3941,15 +4119,34 @@ class TestExternalCrateCompilation(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "examples" / "README.md").write_text(
-                "# Examples (1 crate)\n\n"
+                "## محتوى مساحة العمل (1 حزمة)\n\n"
                 "| الحزمة | المستوى | الوصف |\n"
                 "| --- | --- | --- |\n"
                 "| `demo-crate` | 1 | Demo |\n",
                 encoding="utf-8",
             )
-            errors: list[str] = []
-            verify_course.verify_examples_readme_inventory(root, errors)
-            self.assertEqual(errors, [])
+            missing_errors: list[str] = []
+            verify_course.verify_examples_readme_inventory(root, missing_errors)
+            self.assertTrue(
+                any("rl-snippet-externs" in e and "missing from the inventory table" in e for e in missing_errors),
+                missing_errors,
+            )
+            self.assertTrue(
+                any("claims 1 example crates" in e and "declares 2 workspace member(s)" in e for e in missing_errors),
+                missing_errors,
+            )
+
+            (root / "examples" / "README.md").write_text(
+                "## محتوى مساحة العمل (2 حزمة)\n\n"
+                "| الحزمة | المستوى | الوصف |\n"
+                "| --- | --- | --- |\n"
+                "| `demo-crate` | 1 | Demo |\n"
+                "| `rl-snippet-externs` | internal | Harness |\n",
+                encoding="utf-8",
+            )
+            ok_errors: list[str] = []
+            verify_course.verify_examples_readme_inventory(root, ok_errors)
+            self.assertEqual(ok_errors, [])
 
 
 class TestWave2B1ExternalExecutionAndCompileFail(unittest.TestCase):

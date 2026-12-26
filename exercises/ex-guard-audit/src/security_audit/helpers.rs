@@ -341,7 +341,9 @@ pub(super) fn audit_session_and_actor_impl(
     if matches!(trait_kind, Some(None)) {
         return;
     }
-    let Some(raw_self_name) = ex_guard_kit::shared::last_type_ident(&imp.self_ty).map(ToString::to_string) else {
+    let Some(raw_self_name) =
+        ex_guard_kit::shared::last_type_ident(&imp.self_ty).map(ToString::to_string)
+    else {
         return;
     };
     let is_session =

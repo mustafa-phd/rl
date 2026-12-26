@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 import re
 import tomllib
-from typing import Dict, List, Optional, Sequence, Set
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from verifier.core import (
     ALLOWED_UNDOCUMENTED_UNSAFE_LINT_LEVELS, ALLOWED_UNSAFE_OP_LINT_LEVELS,
     BLOCKQUOTE_PREFIX_RE, INLINE_CODE_RE, MIN_LEVEL12_DOCKER_RUST_VERSION,
@@ -163,6 +163,61 @@ def _verify_level12_docker_pin_hygiene(
             )
 
 
+def _iter_member_dep_tables(
+    mdata: Dict[str, object],
+) -> Iterable[Tuple[str, Dict[str, object]]]:
+    """Yield `(section_name, dep_table)` pairs from a member `Cargo.toml` dict."""
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        tbl = mdata.get(key)
+        if isinstance(tbl, dict):
+            yield key, tbl
+    targets = mdata.get("target")
+    if isinstance(targets, dict):
+        for target_cfg, target_tbl in targets.items():
+            if not isinstance(target_tbl, dict):
+                continue
+            for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                tbl = target_tbl.get(key)
+                if isinstance(tbl, dict):
+                    yield f"target.{target_cfg}.{key}", tbl
+
+
+def _verify_centralized_workspace_dependencies(
+    parsed_members: Sequence[Tuple[str, Dict[str, object]]],
+    ws_deps: Dict[str, object],
+    errors: List[str],
+) -> None:
+    """Flag any dependency declared in >= 2 workspace members without `workspace = true`."""
+    members_by_dep: Dict[str, Set[str]] = {}
+    non_ws_decls: Dict[str, List[Tuple[str, str]]] = {}
+
+    for member_rel, mdata in parsed_members:
+        for section, dep_tbl in _iter_member_dep_tables(mdata):
+            for dep_key, dep_spec in dep_tbl.items():
+                is_ws = isinstance(dep_spec, dict) and dep_spec.get("workspace") is True
+                pkg_name = dep_key
+                if isinstance(dep_spec, dict) and isinstance(dep_spec.get("package"), str):
+                    pkg_name = dep_spec["package"]
+                elif is_ws:
+                    ws_spec = ws_deps.get(dep_key)
+                    if isinstance(ws_spec, dict) and isinstance(ws_spec.get("package"), str):
+                        pkg_name = ws_spec["package"]
+                members_by_dep.setdefault(pkg_name, set()).add(member_rel)
+                if not is_ws:
+                    non_ws_decls.setdefault(pkg_name, []).append((member_rel, section))
+
+    for dep_name in sorted(members_by_dep):
+        member_count = len(members_by_dep[dep_name])
+        if member_count < 2:
+            continue
+        for member_rel, section in non_ws_decls.get(dep_name, ()):
+            errors.append(
+                f"{member_rel}: manifest-hygiene lint: [{section}] '{dep_name}' is declared in "
+                f"{member_count} workspace members and must inherit from [workspace.dependencies] "
+                "via `workspace = true`"
+            )
+
+
 def _verify_workspace_member_manifest_hygiene(
     ws_name: str,
     ws_dir: pathlib.Path,
@@ -171,7 +226,8 @@ def _verify_workspace_member_manifest_hygiene(
     checked_manifests: Set[pathlib.Path],
     errors: List[str],
 ) -> None:
-    """Validate edition, rust-version, workspace lints, and crypto zeroize features on members."""
+    """Validate edition, rust-version, workspace lints, crypto zeroize, and centralized deps."""
+    parsed_members: List[Tuple[str, Dict[str, object]]] = []
     for member in members:
         if not isinstance(member, str):
             continue
@@ -185,6 +241,7 @@ def _verify_workspace_member_manifest_hygiene(
         except tomllib.TOMLDecodeError as exc:
             errors.append(f"{member_rel}: manifest-hygiene lint: invalid TOML: {exc}")
             continue
+        parsed_members.append((member_rel, mdata))
 
         mpkg = mdata.get("package")
         medition = mpkg.get("edition") if isinstance(mpkg, dict) else None
@@ -216,6 +273,8 @@ def _verify_workspace_member_manifest_hygiene(
                         f"{member_rel}: manifest-hygiene lint: [{dep_section}] '{crypto_crate}' "
                         "must enable the 'zeroize' feature (directly or via [workspace.dependencies])"
                     )
+
+    _verify_centralized_workspace_dependencies(parsed_members, ws_deps, errors)
 
 
 def verify_workspace_manifest_hygiene(
