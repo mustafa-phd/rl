@@ -1,0 +1,282 @@
+"""Submodule `no_hardcoded_past` for `verifier.security_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List
+from verifier.core import CodeBlock, extract_fenced_blocks, strip_line_comments
+from verifier.snapshot import snapshot_read_text, snapshot_rel_posix
+
+from .shared_primitive_deduplication import (
+    _AUTH_TOKEN_CONTEXT_RE, _DETERMINISTIC_CLOCK_ALLOW_RE, _HARDCODED_2023_TIMESTAMP_RE,
+    _UNIT_TEST_ATTR_RE,
+)
+
+
+def verify_no_hardcoded_past_clock_timestamps(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag hardcoded 2023/past-clock Unix timestamps (`1_700_000_...` / `1700000...`)
+    as current time in `level-*/*.md` auth/token code blocks outside deterministic tests.
+    """
+    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_parts = rel_posix.split("/")
+    rel_name = rel_parts[-1]
+    if not rel_parts or not rel_parts[0].startswith("level-") or rel_name == "README.md":
+        return
+
+    tokens = block.info_tokens
+    if "compile_fail" in tokens or "// ❌" in block.body:
+        return
+    if _DETERMINISTIC_CLOCK_ALLOW_RE.search(block.body):
+        return
+
+    code_no_comments = strip_line_comments(block.body)
+    if not code_no_comments.strip():
+        return
+    if _UNIT_TEST_ATTR_RE.search(code_no_comments) or "#[cfg(test)]" in code_no_comments:
+        return
+
+    is_auth_file = any(
+        kw in rel_name.lower() for kw in ("auth", "token", "jwt", "paseto", "oauth", "api-key")
+    )
+    if not is_auth_file and not _AUTH_TOKEN_CONTEXT_RE.search(code_no_comments):
+        return
+
+    match = _HARDCODED_2023_TIMESTAMP_RE.search(code_no_comments)
+    if match is not None:
+        loc = f"{rel_posix}:{block.line_no}"
+        errors.append(
+            f"{loc}: hardcoded-past-clock lint: hardcoded 2023 Unix timestamp "
+            f"`{match.group(0)}` found in auth/token lesson block; use "
+            "`SystemTime::now()` for runtime clocks (or isolate fixed clocks inside "
+            "`#[test]` / `// deterministic-clock-test`)"
+        )
+
+
+_CONCURRENCY_LIMIT_LAYER_RE = re.compile(r"\bConcurrencyLimitLayer\b")
+
+
+_ROUTER_NEW_RE = re.compile(r"\bRouter::new\s*\(")
+
+
+_ROUTER_ROUTE_CALL_RE = re.compile(r"\.\s*route\s*\(")
+
+
+_ROUTER_LAYER_CONCURRENCY_RE = re.compile(
+    r"\.\s*layer\s*\([^;]*\bConcurrencyLimitLayer\b", re.S
+)
+
+
+_SERVER_WIDE_SERVICE_BUILDER_RE = re.compile(
+    r"\bServiceBuilder::new\s*\([^;]*\bConcurrencyLimitLayer\b[^;]*\.\s*service\s*\(",
+    re.S,
+)
+
+
+_PER_ROUTE_CONTRAST_COMMENT_RE = re.compile(
+    r"(?:per-route|لكل\s+مسار|anti-pattern|خادع|server-wide|على\s+مستوى\s+الخادم)",
+    re.I,
+)
+
+
+def verify_concurrency_limit_per_route_guardrail(
+    block: CodeBlock,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)`
+    in non-near-miss lesson blocks unless explicitly contrasting per-route vs server-wide behavior.
+    """
+    rel_posix = snapshot_rel_posix(block.file_path, repo_root)
+    rel_parts = rel_posix.split("/")
+    if not rel_parts or not rel_parts[0].startswith("level-") or rel_parts[-1] == "README.md":
+        return
+
+    tokens = block.info_tokens
+    if "compile_fail" in tokens or "ignore" in tokens or "// ❌" in block.body:
+        return
+    if _PER_ROUTE_CONTRAST_COMMENT_RE.search(block.body):
+        return
+
+    code_no_comments = strip_line_comments(block.body)
+    if not _CONCURRENCY_LIMIT_LAYER_RE.search(code_no_comments):
+        return
+    if _SERVER_WIDE_SERVICE_BUILDER_RE.search(code_no_comments):
+        return
+
+    for stmt in code_no_comments.split(";"):
+        if not _ROUTER_NEW_RE.search(stmt):
+            continue
+        if len(_ROUTER_ROUTE_CALL_RE.findall(stmt)) < 2:
+            continue
+        if _ROUTER_LAYER_CONCURRENCY_RE.search(stmt):
+            loc = f"{rel_posix}:{block.line_no}"
+            errors.append(
+                f"{loc}: concurrency-limit-per-route lint: multi-route `Router::new().route(...).route(...).layer(...ConcurrencyLimitLayer...)` "
+                "applies concurrency limits per-route rather than server-wide in Axum; wrap the entire `Router` "
+                "externally with `ServiceBuilder::new().layer(ConcurrencyLimitLayer::new(...)).service(router)`"
+            )
+            return
+
+
+_L05_FN_MAIN_RE = re.compile(r"\bfn\s+main\s*\(")
+
+
+_L05_AXUM_RE = re.compile(r"\baxum::")
+
+
+_L05_REQWEST_RE = re.compile(r"\breqwest::")
+
+
+_L05_PROTO3_RE = re.compile(r'syntax\s*=\s*"proto3"')
+
+
+_L05_TOWER_LAYER_RE = re.compile(r"\btower::Layer\b")
+
+
+_L05_PREFIX_LAYER_RE = re.compile(r"\bPrefixLayer\b")
+
+
+_L05_GRAPHQL_FRAGMENT_RE = re.compile(r"\bfragment\s+[A-Za-z_]\w*\s+on\s+[A-Za-z_]\w*")
+
+
+_L05_GRAPHQL_CIRCULAR_RE = re.compile(r"(?:Circular\s+Fragments|المقاطع\s+الدائرية)", re.I)
+
+
+_L05_SQL_JOIN_RE = re.compile(r"\bJOIN\b")
+
+
+_L05_EXPLAIN_QUERY_PLAN_RE = re.compile(r"\bEXPLAIN\s+QUERY\s+PLAN\b")
+
+
+_L05_READ_COMMITTED_RE = re.compile(r"\bRead\s+Committed\b")
+
+
+_L05_SERIALIZABLE_RE = re.compile(r"\bSerializable\b")
+
+
+_L05_SYSTEM_TIME_NOW_RE = re.compile(r"\bSystemTime::now\s*\(")
+
+
+_L05_TYPESTATE_SEALED_RE = re.compile(r"\bmod\s+sealed\b")
+
+
+_L05_TYPESTATE_ENVELOPE_RE = re.compile(r"\b(?:TokenEnvelope|SignedAuthToken|Envelope)\b")
+
+
+_L05_TYPESTATE_VERIFY_RE = re.compile(r"\bfn\s+verify\b")
+
+
+def verify_level05_pedagogical_security_parity(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Verify Level 5 lessons maintain their rebuilt pedagogical and security foundations."""
+    l5_dir = repo_root / "level-05-web-and-databases"
+    if not l5_dir.is_dir():
+        return
+
+    # 5.1: complete fn main Axum server AND reqwest HTTP client call
+    p51 = l5_dir / "01-web-apis-axum-hyper-reqwest.md"
+    if p51.is_file():
+        text = snapshot_read_text(p51)
+        rel = p51.relative_to(repo_root)
+        rust_blocks = [
+            b
+            for b in extract_fenced_blocks(p51, text)
+            if b.info_tokens and b.info_tokens[0] == "rust"
+        ]
+        has_axum_main = any(
+            _L05_FN_MAIN_RE.search(b.body) and _L05_AXUM_RE.search(b.body)
+            for b in rust_blocks
+        )
+        if not has_axum_main:
+            errors.append(
+                f"{rel}: level05-parity lint: must contain a complete `fn main` Axum server block"
+            )
+        if not _L05_REQWEST_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must contain a `reqwest` HTTP client call"
+            )
+
+    # 5.1b: proto3 definition, real tower::Layer / PrefixLayer, and server-wide ConcurrencyLimitLayer
+    p51b = l5_dir / "01b-grpc-tonic-and-tower-middleware.md"
+    if p51b.is_file():
+        text = snapshot_read_text(p51b)
+        rel = p51b.relative_to(repo_root)
+        if not _L05_PROTO3_RE.search(text):
+            errors.append(
+                f'{rel}: level05-parity lint: must contain a `syntax = "proto3"` .proto definition'
+            )
+        if not (_L05_TOWER_LAYER_RE.search(text) and _L05_PREFIX_LAYER_RE.search(text)):
+            errors.append(
+                f"{rel}: level05-parity lint: must teach real `tower::Layer` / `PrefixLayer`"
+            )
+        if not _SERVER_WIDE_SERVICE_BUILDER_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must include server-wide `ServiceBuilder::new()...ConcurrencyLimitLayer...service(...)` guidance"
+            )
+
+    # 5.1c: GraphQL fragment syntax including circular fragments
+    p51c = l5_dir / "01c-graphql-in-rust-and-security.md"
+    if p51c.is_file():
+        text = snapshot_read_text(p51c)
+        rel = p51c.relative_to(repo_root)
+        if not _L05_GRAPHQL_FRAGMENT_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must teach GraphQL `fragment <Name> on <Type>` syntax"
+            )
+        if not _L05_GRAPHQL_CIRCULAR_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must teach circular GraphQL fragments (`Circular Fragments`)"
+            )
+
+    # 5.2: JOIN, EXPLAIN QUERY PLAN, and SQL isolation levels (Read Committed, Serializable)
+    p52 = l5_dir / "02-databases-sqlx-libsql-diesel.md"
+    if p52.is_file():
+        text = snapshot_read_text(p52)
+        rel = p52.relative_to(repo_root)
+        if not _L05_SQL_JOIN_RE.search(text):
+            errors.append(f"{rel}: level05-parity lint: must teach SQL `JOIN`")
+        if not _L05_EXPLAIN_QUERY_PLAN_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must teach `EXPLAIN QUERY PLAN`"
+            )
+        if not (_L05_READ_COMMITTED_RE.search(text) and _L05_SERIALIZABLE_RE.search(text)):
+            errors.append(
+                f"{rel}: level05-parity lint: must teach SQL isolation levels (`Read Committed` and `Serializable`)"
+            )
+
+    # 5.3: SystemTime::now() (zero hardcoded 2023 clock) and bound full-claim typestate verification
+    p53 = l5_dir / "03-auth-oauth2-oidc-jwt-paseto.md"
+    if p53.is_file():
+        text = snapshot_read_text(p53)
+        rel = p53.relative_to(repo_root)
+        if not _L05_SYSTEM_TIME_NOW_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must use `SystemTime::now()` for live clock verification"
+            )
+        if _HARDCODED_2023_TIMESTAMP_RE.search(text):
+            errors.append(
+                f"{rel}: level05-parity lint: must have zero hardcoded 2023 (`1_700_000_...`) timestamps"
+            )
+        if not (
+            _L05_TYPESTATE_SEALED_RE.search(text)
+            and _L05_TYPESTATE_ENVELOPE_RE.search(text)
+            and _L05_TYPESTATE_VERIFY_RE.search(text)
+        ):
+            errors.append(
+                f"{rel}: level05-parity lint: must teach bound full-claim typestate verification (`mod sealed`, `TokenEnvelope`, `fn verify`)"
+            )
+
+
+_BFT_HARDCODED_SAFETY_FIELD_RE = re.compile(r"\bsafety_preserved\s*:\s*true\b")
+
+
+_BFT_HARDCODED_SAFETY_LET_RE = re.compile(
+    r"\blet\s+safety_preserved(?:\s*:\s*bool)?\s*=\s*true\s*;"
+)

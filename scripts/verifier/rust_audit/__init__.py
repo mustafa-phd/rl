@@ -1,0 +1,46 @@
+"""Compiled Rust `ex-guard-audit` bridge, batch runner, and RepoSnapshot cache.
+
+Centralizes invocation of the `ex-guard-audit` Rust 2024 binary (`syn` 2 AST +
+`lex_rust2024`) with per-`RepoSnapshot` batching and `lru_cache` memoization for
+standalone snippets so Python verifier modules contain zero hand-rolled Rust lexers.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+from verifier.snapshot import RepoSnapshot, get_active_snapshot, register_snapshot_close_hook
+
+from .rust_comment_span import (
+    RustCommentSpan, RustConstSymbol, RustCrateAttrs, RustEnumSymbol, RustFnSymbol,
+    RustImplSymbol, RustLexResult, RustMacroSymbol, RustModSymbol, RustStructField,
+    RustStructSymbol, RustSymbolIndex, RustTraitSymbol, RustTypeAliasSymbol, RustUseSymbol,
+    _DEFAULT_REPO_ROOT, _EMPTY_SYMBOL_INDEX, _EX_GUARD_AUDIT_BIN_CACHE,
+    _EX_GUARD_AUDIT_BIN_ENV, _REAL_SUBPROCESS_POPEN, _REAL_SUBPROCESS_RUN,
+    _SNAPSHOT_AUDIT_BIN_CACHE, _find_exercises_workspace_for_audit, _is_ex_guard_audit_fresh,
+    compute_line_ranges, resolve_ex_guard_audit_bin,
+)
+from .close_snapshot_audit import (
+    _AuditWorker, _LIVE_WORKERS, _SNAPSHOT_WORKERS, _WORKERS_LOCK, _decode_crate_attrs,
+    _decode_fn_symbols, _decode_lex_result, _decode_struct_symbols,
+    _decode_type_and_trait_symbols, _get_snapshot_worker, _iter_dict_list, _opt_str,
+    _should_use_persistent_worker, _str_tuple, close_all_audit_workers,
+    close_snapshot_audit_worker, run_ex_guard_audit_batch,
+)
+from .crate_id_for import (
+    _RS_BATCH_CHECKS, _SNAPSHOT_AST_FINDINGS_CACHE, _SNAPSHOT_CRATE_ID_CACHE,
+    _SNAPSHOT_EXERCISE_CACHE, _SNAPSHOT_LEX_CACHE, _SNAPSHOT_SYMBOL_INDEX_CACHE,
+    _SNIPPET_SECURITY_CHECKS, _adapt_lex_result, _canonical_cache_key, _decode_item_symbols,
+    _decode_symbol_index, _ensure_snapshot_rs_batch, _lex_rust2024_standalone,
+    _make_masked_self_lex, crate_id_for_rs_path, prewarm_snapshot_snippets,
+)
+from .lex_rust2024_via import (
+    _audit_ast_checks_standalone, _filter_cached_findings, _inspect_exercise_standalone,
+    _symbol_index_standalone, audit_ast_checks_via_audit,
+    count_inline_cfg_test_lines_via_audit, get_cfg_test_spans_via_audit, get_rust_crate_attrs,
+    get_rust_symbol_index, inspect_exercise_via_audit, lex_rust2024_via_audit,
+    strip_cfg_test_via_audit, symbol_index_via_audit,
+)
+from .run_ex_guard import run_ex_guard_audit_files

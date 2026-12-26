@@ -1,0 +1,275 @@
+"""Submodule `token_issuer_secret` for `verifier.security_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List
+from verifier.core import (
+    _find_matching_paren_end, _mask_rust_strings_and_comments, classify_block,
+    collect_markdown_files, extract_fenced_blocks,
+)
+from verifier.rust_audit import audit_ast_checks_via_audit, get_cfg_test_spans_via_audit
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+from .exercise_security_parity import _PUB_FN_START_RE
+
+
+def verify_token_issuer_secret_string_returns(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Reject public token, cookie, and CSRF issuer signatures in `examples/*/src/**/*.rs`
+    that return raw `String` instead of `SecretString` (or an explicit `SecretString` newtype)."""
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        src_dir = crate_dir / "src"
+        if not src_dir.is_dir():
+            continue
+        for rs_file in snapshot_iter_rs_files(src_dir):
+            rel_path = rs_file.relative_to(repo_root)
+            if any(part in (".git", "target") for part in rel_path.parts):
+                continue
+            rel_posix = rel_path.as_posix()
+            raw = snapshot_read_text(rs_file)
+            if "String" not in raw or "pub" not in raw:
+                continue
+            for finding in audit_ast_checks_via_audit(
+                raw,
+                ["token_issuer_secret"],
+                skip_cfg_test=True,
+            ):
+                detail = str(finding.get("detail", ""))
+                if detail:
+                    line_no = int(finding.get("line", 1))
+                    errors.append(f"{rel_posix}:{line_no}: {detail}")
+
+
+_TTL_STORE_TRY_NEW_CALL_RE = re.compile(
+    r"\b(KeyedTtlStore|KeyBlinder)(?:::<[^>]*>)?::try_new\s*\("
+)
+
+
+_TTL_STORE_PANIC_CHAIN_RE = re.compile(r"^\s*\.(expect|unwrap)\s*\(")
+
+
+_TTL_STORE_CONSUMER_MARKER_RE = re.compile(
+    r"\b(?:KeyedTtlStore|KeyBlinder)\b|ttl_store::keyed\b"
+)
+
+
+_MANUAL_EMPTY_ZEROIZE_ON_DROP_RE = re.compile(
+    r"\bimpl\b[^{};]*\bZeroizeOnDrop\s+for\s+([A-Za-z_][A-Za-z0-9_]*)[^{};]*\{\s*\}"
+)
+
+
+_MANUAL_DROP_IMPL_RE = re.compile(
+    r"\bimpl\b[^{};]*\bDrop\s+for\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+_HASHED_KEY_INTO_STRING_PARAM_RE = re.compile(
+    r"\b(key|state|selector|cred_id|credential_id|challenge|jti|nonce|idempotency_key|"
+    r"client_ip|account|token_id|raw_token)\s*:\s*impl\s+"
+    r"(?:[A-Za-z0-9_]+::)*Into\s*<\s*(?:[A-Za-z0-9_]+::)*String\s*>"
+)
+
+
+def verify_ttl_store_consumer_hygiene(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce anti-regression invariants on `ttl-store` keyed consumers under `examples/`:
+    1. Non-test code must not call `.expect(...)` / `.unwrap()` on `KeyedTtlStore::try_new`
+       or `KeyBlinder::try_new` (propagate `RngUnavailable` instead).
+    2. Consumer modules using `KeyedTtlStore` / `KeyBlinder` must not add empty manual
+       `impl ZeroizeOnDrop for <Type> {}` without a matching `impl Drop for <Type>`
+       (use `#[derive(ZeroizeOnDrop)]` instead).
+    3. Public methods in `KeyedTtlStore` / `KeyBlinder` consumer modules must not accept
+       `impl Into<String>` for hashed key parameters (borrow `&str` / `impl AsRef<str>` instead).
+    """
+    examples_dir = repo_root / "examples"
+    if not examples_dir.is_dir():
+        return
+    for crate_dir in sorted(p for p in examples_dir.iterdir() if p.is_dir()):
+        if crate_dir.name == "ttl-store":
+            continue
+        scan_dirs = [d for d in (crate_dir / "src", crate_dir / "examples") if d.is_dir()]
+        for scan_dir in scan_dirs:
+            for rs_file in snapshot_iter_rs_files(scan_dir):
+                rel_path = rs_file.relative_to(repo_root)
+                if any(part in (".git", "target") for part in rel_path.parts):
+                    continue
+                rel_posix = rel_path.as_posix()
+                raw = snapshot_read_text(rs_file)
+                masked = _mask_rust_strings_and_comments(raw)
+                cfg_test_spans = list(get_cfg_test_spans_via_audit(raw))
+
+                def _in_cfg_test(pos: int) -> bool:
+                    return any(start <= pos < end for start, end in cfg_test_spans)
+
+                # 1. Reject `.expect(...)` / `.unwrap()` on KeyedTtlStore::try_new / KeyBlinder::try_new
+                for match in _TTL_STORE_TRY_NEW_CALL_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    close_end = _find_matching_paren_end(masked, match.end() - 1)
+                    if close_end is None:
+                        continue
+                    chain = _TTL_STORE_PANIC_CHAIN_RE.match(masked[close_end:])
+                    if chain:
+                        line_no = raw.count("\n", 0, pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
+                            f"non-test code calls `.{chain.group(1)}(...)` on "
+                            f"`{match.group(1)}::try_new(...)`; propagate `RngUnavailable` "
+                            "via a fallible constructor instead"
+                        )
+
+                if not _TTL_STORE_CONSUMER_MARKER_RE.search(masked):
+                    continue
+
+                # 2. Reject empty manual `impl ZeroizeOnDrop for <Type> {}` without `impl Drop`
+                manual_drop_types = {
+                    m.group(1)
+                    for m in _MANUAL_DROP_IMPL_RE.finditer(masked)
+                    if not _in_cfg_test(m.start())
+                }
+                for match in _MANUAL_EMPTY_ZEROIZE_ON_DROP_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    type_name = match.group(1)
+                    if type_name not in manual_drop_types:
+                        line_no = raw.count("\n", 0, pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
+                            f"empty manual `impl ZeroizeOnDrop for {type_name} {{}}` without "
+                            f"`impl Drop for {type_name}`; use `#[derive(ZeroizeOnDrop)]` instead"
+                        )
+
+                # 3. Reject `impl Into<String>` for hashed key parameters on public methods
+                for match in _PUB_FN_START_RE.finditer(masked):
+                    pos = match.start()
+                    if _in_cfg_test(pos):
+                        continue
+                    fn_name = match.group(1)
+                    # Skip optional generic parameter list `<...>` before `(`
+                    i = match.end()
+                    n = len(masked)
+                    while i < n and masked[i].isspace():
+                        i += 1
+                    if i < n and masked[i] == "<":
+                        angle = 0
+                        while i < n:
+                            if masked[i] == "<":
+                                angle += 1
+                            elif masked[i] == ">":
+                                angle -= 1
+                                if angle == 0:
+                                    i += 1
+                                    break
+                            i += 1
+                        while i < n and masked[i].isspace():
+                            i += 1
+                    if i >= n or masked[i] != "(":
+                        continue
+                    params_end = _find_matching_paren_end(masked, i)
+                    if params_end is None:
+                        continue
+                    params_text = masked[i + 1 : params_end - 1]
+                    for param_match in _HASHED_KEY_INTO_STRING_PARAM_RE.finditer(params_text):
+                        param_pos = i + 1 + param_match.start()
+                        line_no = raw.count("\n", 0, param_pos) + 1
+                        errors.append(
+                            f"{rel_posix}:{line_no}: ttl-store-hygiene lint: "
+                            f"public function `{fn_name}` takes hashed key parameter "
+                            f"`{param_match.group(1)}: impl Into<String>`; accept `&str` "
+                            "(or `impl AsRef<str>`) to avoid unnecessary key heap allocations"
+                        )
+
+
+def verify_invariant_secret_zeroize_guard(
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Enforce that invariant-bearing secret/nonce/verifier types under `examples/` and positive
+    fenced Rust blocks across `level-*/*.md` lessons do not expose live-mutation `Zeroize`
+    (`impl Zeroize` or `#[derive(Zeroize)]`), which would allow callers to zeroize a live value
+    and violate construction invariants (such as nonce uniqueness, minimum secret length, CSPRNG
+    blinder keys, or non-empty verifier/token material).
+    Protected types must scrub memory via `Drop` and `ZeroizeOnDrop` instead.
+    """
+    scan_roots = [
+        (repo_root / "examples", ("src", "examples")),
+        (repo_root / "exercises", ("src",)),
+    ]
+    for workspace_dir, subdirs in scan_roots:
+        if not workspace_dir.is_dir():
+            continue
+        for crate_dir in sorted(p for p in workspace_dir.iterdir() if p.is_dir()):
+            scan_dirs = [d for d in (crate_dir / s for s in subdirs) if d.is_dir()]
+            for scan_dir in scan_dirs:
+                for rs_file in snapshot_iter_rs_files(scan_dir):
+                    rel_path = rs_file.relative_to(repo_root)
+                    if any(part in (".git", "target") for part in rel_path.parts):
+                        continue
+                    rel_posix = rel_path.as_posix()
+                    raw = snapshot_read_text(rs_file)
+                    if "Zeroize" not in raw:
+                        continue
+                    for finding in audit_ast_checks_via_audit(
+                        raw,
+                        ["invariant_zeroize_guard"],
+                        skip_cfg_test=True,
+                    ):
+                        detail = str(finding.get("detail", ""))
+                        if detail:
+                            line_no = int(finding.get("line", 1))
+                            errors.append(f"{rel_posix}:{line_no}: {detail}")
+
+    _, lesson_files = collect_markdown_files(repo_root)
+    for md_file in lesson_files:
+        if not md_file.is_file():
+            continue
+        rel_posix = md_file.relative_to(repo_root).as_posix()
+        text = snapshot_read_text(md_file)
+        for block in extract_fenced_blocks(md_file, text):
+            tokens = block.info_tokens
+            if not tokens or tokens[0] != "rust":
+                continue
+            if (
+                ("// ❌" in block.body)
+                or ("compile_fail" in tokens)
+                or (classify_block(block)[0] == "compile_fail")
+            ):
+                continue
+            if "Zeroize" not in block.body:
+                continue
+            for finding in audit_ast_checks_via_audit(
+                block.body,
+                ["invariant_zeroize_guard"],
+                skip_cfg_test=False,
+            ):
+                detail = str(finding.get("detail", ""))
+                if detail:
+                    line_no = block.line_no + int(finding.get("line", 1))
+                    errors.append(f"{rel_posix}:{line_no}: {detail}")
+
+
+_UNQUOTED_JSON_REDACTED_RE = re.compile(r'(?:\\"|")\s*:\s*\[REDACTED\]')
+
+
+_UNREDACTED_SENSITIVE_OBJ_DESCENT_RE = re.compile(
+    r"bytes\s*\[\s*val_start\s*\]\s*==\s*b'\{'[\s\S]{0,120}?idx\s*=\s*val_start\s*\+\s*1\s*;"
+)
+
+
+_AUTH_SCHEME_QUOTE_REJECT_RE = re.compile(
+    r"fn\s+match_auth_scheme\b[\s\S]{0,700}?matches!\s*\(\s*next_ch\s*,[^)]*(?:'\"'|'\\'')",
+)
+
+
+_DUPLICATED_REDACT_HELPER_RE = re.compile(r"\bfn\s+(?:is_sensitive_key|match_auth_scheme)\s*\(")

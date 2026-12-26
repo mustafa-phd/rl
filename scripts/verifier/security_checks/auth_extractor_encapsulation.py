@@ -1,0 +1,410 @@
+"""Submodule `auth_extractor_encapsulation` for `verifier.security_checks`."""
+
+from __future__ import annotations
+
+import re
+from typing import List, Optional, Set, Tuple
+from verifier.core import _extract_brace_body
+from verifier.rust_audit import (
+    audit_ast_checks_via_audit, lex_rust2024_via_audit, strip_cfg_test_via_audit,
+    symbol_index_via_audit,
+)
+
+from .typestate_compliance import _extract_paren_args
+from .constant_time_helper import (
+    _EXTRA_AUTH_BOOL_BYPASS_FNS, _EXTRA_SECURITY_STRUCT_NAMES, _find_async_fn_body_open_brace,
+    _mask_cfg_test_using_audit,
+)
+
+
+def verify_auth_extractor_encapsulation_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `pub` fields on `FromRequestParts` extractors and all public security-prefixed structs
+    (`Authenticated*`, `Verified*`, `Validated*`, `Authorized*`) plus security-critical domain structs."""
+    already_reported: Set[str] = set()
+    for finding in audit_ast_checks_via_audit(code, ["auth_extractor"]):
+        detail = str(finding.get("detail", ""))
+        item_name = str(finding.get("item_name", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
+            if item_name:
+                already_reported.add(item_name)
+
+    sym_idx = symbol_index_via_audit(code)
+    if sym_idx.parse_ok:
+        for st in sym_idx.structs:
+            if (
+                st.in_cfg_test
+                or st.name in already_reported
+                or st.name not in _EXTRA_SECURITY_STRUCT_NAMES
+            ):
+                continue
+            if any(f.visibility != "private" for f in st.fields):
+                errors.append(
+                    f"{loc}: security-drift lint: public security struct `{st.name}` must not "
+                    "expose `pub` fields; keep inner fields private to prevent external forgery"
+                )
+
+
+def verify_session_auth_security_drift_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Detect raw-bool auth/MFA/password transitions, caller-supplied expected secrets, unauthenticated caller-supplied Role arguments
+    on Session constructors, and ephemeral `RefCell<Vec<String>>` audit log fields inside Session."""
+    already_reported_bool_fns: Set[str] = set()
+    for finding in audit_ast_checks_via_audit(code, ["session_auth"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
+            if finding.get("kind") == "auth_raw_bool_transition":
+                already_reported_bool_fns.add(str(finding.get("item_name", "")))
+
+    sym_idx = symbol_index_via_audit(code)
+    if sym_idx.parse_ok:
+        targets = [
+            fn
+            for fn in sym_idx.functions
+            if not fn.in_cfg_test
+            and fn.name not in already_reported_bool_fns
+            and (
+                fn.name in _EXTRA_AUTH_BOOL_BYPASS_FNS
+                or fn.name.startswith("verify_password_")
+            )
+        ]
+        if targets:
+            lex = lex_rust2024_via_audit(code)
+            masked = lex.masked_code
+            line_ranges = lex.line_ranges
+            for fn in targets:
+                start_off = (
+                    line_ranges[fn.start_line - 1][0]
+                    if 1 <= fn.start_line <= len(line_ranges)
+                    else 0
+                )
+                fn_match = re.search(rf"\bfn\s+{re.escape(fn.name)}\b", masked[start_off:])
+                if fn_match is None:
+                    continue
+                open_paren = _find_masked_params_open_paren(
+                    masked, start_off + fn_match.end()
+                )
+                if open_paren is None:
+                    continue
+                params = _extract_paren_args(masked, open_paren)
+                if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                    errors.append(
+                        f"{loc}: security-drift lint: auth/MFA transition `{fn.name}` must not "
+                        "accept raw `bool` parameter; require a sealed cryptographic verifier "
+                        "or capability token instead"
+                    )
+
+
+def verify_no_self_attesting_provenance_structs(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `#[derive(..., Deserialize, ...)]` structs in `examples/` defining `trusted_builder`.
+
+    Embedding the expected trusted builder identity inside an attacker-deserializable
+    provenance struct allows self-attesting forgery; trusted roots must live on a
+    server-pinned, non-`Deserialize` policy type (e.g., `TrustedRootPolicy`).
+    """
+    for finding in audit_ast_checks_via_audit(code, ["provenance"]):
+        detail = str(finding.get("detail", ""))
+        if detail:
+            errors.append(f"{loc}: {detail}")
+
+
+_APP_STATE_STRUCT_RE = re.compile(r"\bstruct\s+AppState\b")
+
+
+_PUB_AUTH_KEY_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+auth_key\s*:")
+
+
+_FORMAT_ORDER_BY_RE = re.compile(
+    r'\bformat!\s*\(\s*(?:r#*)?"\s*ORDER\s+BY\b',
+    re.IGNORECASE,
+)
+
+
+def verify_app_state_and_order_by_guardrails(
+    filtered_raw: str,
+    masked_code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject `pub auth_key` fields on `AppState` structs and `format!(\"ORDER BY ...\")`
+    allocations in security modules outside `#[cfg(test)]`."""
+    masked_no_test = _mask_cfg_test_using_audit(filtered_raw, masked_code)
+
+    for struct_match in _APP_STATE_STRUCT_RE.finditer(masked_no_test):
+        open_brace = _find_async_fn_body_open_brace(masked_no_test, struct_match.end())
+        if open_brace is None:
+            continue
+        body = _extract_brace_body(masked_no_test, open_brace)
+        if body is None:
+            continue
+        if _PUB_AUTH_KEY_FIELD_RE.search(body):
+            errors.append(
+                f"{loc}: security-drift lint: `struct AppState` exposes `pub auth_key` directly; "
+                "keep signing keys private on `AppState` and expose only non-secret read-only accessors"
+            )
+
+    is_security_module = (
+        loc.startswith(
+            (
+                "examples/level-06-web-security/src/",
+                "exercises/ex-06-web-security/src/",
+            )
+        )
+        or "injection" in loc
+        or "OrderByClause" in masked_no_test
+    )
+    if is_security_module:
+        for fmt_match in _FORMAT_ORDER_BY_RE.finditer(filtered_raw):
+            start = fmt_match.start()
+            if masked_no_test[start : start + 7] == "format!":
+                errors.append(
+                    f"{loc}: security-drift lint: avoid heap-allocating `format!(\"ORDER BY ...\")` "
+                    "in security modules; return `&'static str` from a `const fn` allowlist match instead"
+                )
+                break
+
+
+_PRIMITIVE_RAW_BOOL_RE = re.compile(r":\s*bool\b")
+
+
+_TOKEN_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+JwtHeaderPolicy\b")
+
+
+_TOKEN_SPLIT_FN_RE = re.compile(r"\bfn\s+split_jwt_parts\b")
+
+
+_CORS_CRED_FN_RE = re.compile(
+    r"\bfn\s+(validate_with_credentials|parse_with_credentials)\b"
+)
+
+
+_HTTPS_ISSUER_IMPL_RE = re.compile(
+    r"\bimpl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_]\w*::)*HttpsIssuer\b"
+)
+
+
+_EXPECT_CALL_RE = re.compile(r"\.\s*expect\s*\(")
+
+
+_GRAPHQL_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+GraphQlGuardPolicy\b")
+
+
+_GRAPHQL_SANITIZE_FN_RE = re.compile(r"\bfn\s+sanitize_graphql_error\b")
+
+
+def _find_masked_params_open_paren(masked: str, start_idx: int) -> Optional[int]:
+    """Scan past optional `<...>` generics in masked Rust source and return the `(` index."""
+    n = len(masked)
+    pos = start_idx
+    angle_depth = 0
+    while pos < n:
+        ch = masked[pos]
+        if ch == "<":
+            angle_depth += 1
+        elif ch == ">" and angle_depth > 0:
+            angle_depth -= 1
+        elif angle_depth == 0:
+            if ch == "(":
+                return pos
+            if ch in "{;":
+                return None
+        pos += 1
+    return None
+
+
+_CACHE_KEY_POLICY_STRUCT_RE = re.compile(r"\bstruct\s+CacheKeyPolicy\b")
+
+
+def verify_primitive_security_policy_enums_and_issuer_guardrails(
+    code: str,
+    loc: str,
+    errors: List[str],
+) -> None:
+    """Reject raw `bool` policy fields/params on the targeted primitive and Level 6 policy APIs and `.expect(` in `HttpsIssuer`."""
+    is_token_src = loc.startswith("examples/token-primitives/src/")
+    is_authority_src = loc.startswith("examples/authority-primitives/src/")
+    is_graphql_src = loc.startswith("examples/graphql-guard-primitives/src/")
+    is_level06_src = loc.startswith("examples/level-06-web-security/src/")
+    is_ex06_src = loc.startswith("exercises/ex-06-web-security/src/")
+    if not (
+        is_token_src
+        or is_authority_src
+        or is_graphql_src
+        or is_level06_src
+        or is_ex06_src
+    ):
+        return
+
+    non_test = strip_cfg_test_via_audit(code)
+
+    if is_level06_src or is_ex06_src:
+        for m in _CACHE_KEY_POLICY_STRUCT_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct CacheKeyPolicy` must not declare raw "
+                    "`bool` policy fields; use explicit `ProxyTrust` enum instead"
+                )
+
+    if is_token_src:
+        for m in _TOKEN_POLICY_STRUCT_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct JwtHeaderPolicy` must not declare raw "
+                    "`bool` policy fields; use explicit `KidValidationMode` enum instead"
+                )
+        for m in _TOKEN_SPLIT_FN_RE.finditer(non_test):
+            open_paren = _find_masked_params_open_paren(non_test, m.end())
+            if open_paren is None:
+                continue
+            params = _extract_paren_args(non_test, open_paren)
+            if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: `fn split_jwt_parts` must not accept raw `bool` "
+                    "parameters; use explicit `SignatureRequirement` enum instead"
+                )
+
+    if is_authority_src:
+        for m in _CORS_CRED_FN_RE.finditer(non_test):
+            fn_name = m.group(1)
+            open_paren = _find_masked_params_open_paren(non_test, m.end())
+            if open_paren is None:
+                continue
+            params = _extract_paren_args(non_test, open_paren)
+            if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: `CorsAllowOrigin::{fn_name}` must not accept "
+                    "raw `bool` parameters; use explicit `CorsCredentialsMode` enum instead"
+                )
+        for m in _HTTPS_ISSUER_IMPL_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _EXPECT_CALL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `impl HttpsIssuer` must not call `.expect(` "
+                    "inside accessors; slice pre-validated cached offsets instead"
+                )
+
+    if is_graphql_src or is_ex06_src:
+        for m in _GRAPHQL_POLICY_STRUCT_RE.finditer(non_test):
+            open_brace = _find_async_fn_body_open_brace(non_test, m.end())
+            if open_brace is None:
+                continue
+            body = _extract_brace_body(non_test, open_brace)
+            if body is not None and _PRIMITIVE_RAW_BOOL_RE.search(body):
+                errors.append(
+                    f"{loc}: security-drift lint: `struct GraphQlGuardPolicy` must not declare "
+                    "raw `bool` policy fields; use explicit `IntrospectionPolicy` and "
+                    "`FieldSuggestionPolicy` enums instead"
+                )
+        for m in _GRAPHQL_SANITIZE_FN_RE.finditer(non_test):
+            open_paren = _find_masked_params_open_paren(non_test, m.end())
+            if open_paren is None:
+                continue
+            params = _extract_paren_args(non_test, open_paren)
+            if params is not None and _PRIMITIVE_RAW_BOOL_RE.search(params):
+                errors.append(
+                    f"{loc}: security-drift lint: `fn sanitize_graphql_error` must not accept raw "
+                    "`bool` parameters; use explicit `FieldSuggestionPolicy` enum instead"
+                )
+
+
+_PREAUTH_ZERO_ALLOC_ERROR_CRATE_PREFIXES: Tuple[str, ...] = (
+    "examples/token-primitives/src/",
+    "examples/graphql-guard-primitives/src/",
+    "examples/level-05-web-db/src/",
+    "examples/level-06-web-security/src/",
+    "examples/authority-primitives/src/",
+    "examples/ttl-store/src/",
+    "examples/secret-primitives/src/",
+    "exercises/ex-06-web-security/src/",
+)
+
+
+_POST_AUTH_STORAGE_ERROR_ENUMS: FrozenSet[Tuple[str, str]] = frozenset(
+    {
+        ("examples/level-05-web-db/src/kv_store.rs", "KvError"),
+    }
+)
+
+
+_PREAUTH_ERROR_ENUM_SUFFIXES: Tuple[str, ...] = ("Error", "Rejection", "Violation")
+
+
+_PREAUTH_HEAP_PAYLOAD_TYPES: FrozenSet[str] = frozenset(
+    {
+        "String",
+        "Cow",
+        "Box",
+        "Vec",
+        "Arc",
+        "Rc",
+        "CString",
+        "OsString",
+        "PathBuf",
+        "HashMap",
+        "BTreeMap",
+    }
+)
+
+
+_PREAUTH_GENERIC_HEAP_TYPES: FrozenSet[str] = frozenset(
+    {"Box", "Vec", "Arc", "Rc", "HashMap", "BTreeMap"}
+)
+
+
+_SECURITY_POLICY_STRUCT_CRATE_PREFIXES: Tuple[str, ...] = (
+    "examples/token-primitives/src/",
+    "examples/authority-primitives/src/",
+    "examples/graphql-guard-primitives/src/",
+    "examples/level-06-web-security/src/",
+    "exercises/ex-06-web-security/src/",
+)
+
+
+_SECURITY_POLICY_STRUCT_SUFFIXES: Tuple[str, ...] = ("Policy", "Limits")
+
+
+_STRUCT_PUB_FIELD_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+[a-z_][a-z0-9_]*\s*:")
+
+
+def _match_generic_arg(enum_code: str, start_idx: int, expected_arg: str) -> bool:
+    """Return True if `enum_code[start_idx:]` begins with `< expected_arg >` (ignoring whitespace)."""
+    n = len(enum_code)
+    k = start_idx
+    while k < n and enum_code[k].isspace():
+        k += 1
+    if k >= n or enum_code[k] != "<":
+        return False
+    k += 1
+    while k < n and enum_code[k].isspace():
+        k += 1
+    if not enum_code.startswith(expected_arg, k):
+        return False
+    k += len(expected_arg)
+    if k < n and (enum_code[k].isalnum() or enum_code[k] == "_"):
+        return False
+    while k < n and enum_code[k].isspace():
+        k += 1
+    return k < n and enum_code[k] == ">"

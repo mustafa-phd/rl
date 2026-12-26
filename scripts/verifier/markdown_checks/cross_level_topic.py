@@ -1,0 +1,308 @@
+"""Submodule `cross_level_topic` for `verifier.markdown_checks`."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import sys
+import unicodedata
+import urllib.parse
+from typing import Dict, List, Optional, Sequence, Set, Tuple
+from verifier.core import (
+    BASIC_SYNTAX_RETEACH_RULES, CROSS_LEVEL_TOPIC_OWNERS, CrossLevelTopicOwnershipRule,
+    INLINE_CODE_RE, LEVEL_DIR_NUM_RE, LINK_RE, Stats, collect_markdown_files,
+    strip_fenced_blocks_for_links,
+)
+from verifier.snapshot import snapshot_read_text
+
+from .lesson_readme_backlink import (
+    _check_basic_syntax_reteach, _format_topic_owners, _line_links_to_any_owner,
+    _split_non_fenced_sections,
+)
+
+
+def _check_domain_topic_ownership(
+    rel: str,
+    level_num: int,
+    sections: Sequence[Tuple[int, int, str, List[Tuple[int, str]]]],
+    rule: CrossLevelTopicOwnershipRule,
+    errors: List[str],
+) -> None:
+    if (
+        level_num < rule.min_enforced_level
+        or rel in rule.canonical_owners
+        or rel in rule.allowed_bridge_files
+    ):
+        return
+
+    owners_desc = _format_topic_owners(rule.canonical_owners, rule.owner_labels)
+    for heading_line, heading_level, heading_text, body_lines in sections:
+        if heading_level >= 2 and rule.heading_pattern.search(heading_text):
+            allowed_heading = any(
+                ex_rel == rel and ex_sub in heading_text
+                for ex_rel, ex_sub in rule.allowed_heading_substrings
+            )
+            if not allowed_heading:
+                errors.append(
+                    f"{rel}:{heading_line}: cross-level-topic-ownership lint: unauthorized "
+                    f"'{rule.display_name}' ({rule.domain}) subsection heading in non-owner "
+                    f"lesson; canonical owner is {owners_desc}"
+                )
+            continue
+
+        signal_lines: List[int] = []
+        for ln, raw_line in body_lines:
+            stripped = raw_line.strip()
+            if (
+                not stripped
+                or stripped.startswith("|")
+                or "**خريطة الدرس:**" in stripped
+                or "**المصادر:**" in stripped
+                or _line_links_to_any_owner(stripped, rule.canonical_owners)
+            ):
+                continue
+            if rule.prose_signal_pattern.search(stripped):
+                signal_lines.append(ln)
+
+        if len(signal_lines) >= rule.max_non_owner_section_signal_lines:
+            errors.append(
+                f"{rel}:{signal_lines[0]}: cross-level-topic-ownership lint: excessive "
+                f"non-owner prose for '{rule.display_name}' ({rule.domain}: {len(signal_lines)} "
+                f"signal lines >= {rule.max_non_owner_section_signal_lines} in one section); "
+                f"keep only a concise bridge summary linking to canonical owner {owners_desc}"
+            )
+
+
+def verify_cross_level_topic_ownership(
+    repo_root: pathlib.Path,
+    errors: List[str],
+    lesson_files: Optional[Sequence[pathlib.Path]] = None,
+) -> None:
+    """Enforce single-owner topic boundaries and forbid late-level basic syntax re-teaching.
+
+    Checks Levels 5–12 against `BASIC_SYNTAX_RETEACH_RULES` (e.g. `Turbofish` / `::<T>`) and
+    `CROSS_LEVEL_TOPIC_OWNERS` (GraphQL, Supply Chain/SBOM/SLSA, Linux Isolation, Tokens & Auth,
+    Sealed Traits, and Hardware Keys / Secure Transport), allowing concise one-line contextual
+    reminders, bridge links, and summary index tables.
+    """
+    if lesson_files is None:
+        _, resolved_lessons = collect_markdown_files(repo_root)
+    else:
+        resolved_lessons = list(lesson_files)
+
+    for md_file in resolved_lessons:
+        if not md_file.is_file():
+            continue
+        rel_path = md_file.relative_to(repo_root)
+        if len(rel_path.parts) != 2 or rel_path.name == "README.md":
+            continue
+        lvl_m = LEVEL_DIR_NUM_RE.match(rel_path.parts[0])
+        if not lvl_m:
+            continue
+        level_num = int(lvl_m.group(1))
+        rel = rel_path.as_posix()
+        text = snapshot_read_text(md_file)
+        non_fenced = strip_fenced_blocks_for_links(text)
+        sections = _split_non_fenced_sections(non_fenced)
+
+        for syntax_rule in BASIC_SYNTAX_RETEACH_RULES:
+            _check_basic_syntax_reteach(rel, level_num, sections, syntax_rule, errors)
+
+        mc_pkg = sys.modules.get("verifier.markdown_checks")
+        topic_owners = (
+            getattr(mc_pkg, "CROSS_LEVEL_TOPIC_OWNERS", CROSS_LEVEL_TOPIC_OWNERS)
+            if mc_pkg is not None
+            else CROSS_LEVEL_TOPIC_OWNERS
+        )
+        for domain_rule in topic_owners:
+            _check_domain_topic_ownership(rel, level_num, sections, domain_rule, errors)
+
+
+_HASH_DOS_LOOKUP_O_N2_RE = re.compile(
+    r"(?:البحث|lookup)[^\n]{0,60}O\(\s*1\s*\)[^\n]{0,30}(?:إلى|to|->|→)[^\n]{0,20}O\(\s*n\s*(?:²|\^2)\s*\)",
+    re.I,
+)
+
+
+_HASH_DOS_SINGLE_LOOKUP_ON_RE = re.compile(r"O\(\s*n\s*\)", re.I)
+
+
+_NESTED_NICHE_HARDCODED_RE = re.compile(
+    r"Option\s*<\s*Option\s*<\s*bool\s*>\s*>[^\n]*(?:(?:`?2`?[^\n]{0,40}`?3`?)|(?:discriminant[^\n]{0,25}\b[23]\b))",
+    re.I,
+)
+
+
+_NICHE_UNSPECIFIED_DISCLAIMER_RE = re.compile(
+    r"(?:unspecified|not\s+guaranteed|layout\s+guarantee|غير\s+مضمون|غير\s+محد[ّ]?د|لا\s+يضمن|دون\s+ضمان)",
+    re.I,
+)
+
+
+def verify_scientific_claims(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+    exempt_files: Optional[frozenset[str]] = None,
+) -> None:
+    """Reject scientifically inaccurate complexity and Rust layout claims in Markdown prose:
+    1. HashDoS single-lookup O(n²) phrasing without distinguishing O(n) per lookup vs O(n²) total.
+    2. Unverified hardcoded nested niche discriminant claims for `Option<Option<bool>>` without
+       stating that exact niche discriminants are unspecified by Rust layout guarantees."""
+    rel = file_path.relative_to(repo_root).as_posix()
+    if exempt_files and rel in exempt_files:
+        return
+
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        if _HASH_DOS_LOOKUP_O_N2_RE.search(line) and not _HASH_DOS_SINGLE_LOOKUP_ON_RE.search(line):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: inaccurate HashDoS complexity "
+                "phrasing claims lookup degrades from O(1) to O(n²); distinguish O(n) per "
+                "single lookup vs O(n²) total cost for n colliding keys"
+            )
+        if _NESTED_NICHE_HARDCODED_RE.search(line) and not _NICHE_UNSPECIFIED_DISCLAIMER_RE.search(
+            line
+        ):
+            errors.append(
+                f"{rel}:{line_no}: scientific-accuracy lint: unverified hardcoded nested niche "
+                "discriminant claim for Option<Option<bool>>; state that exact niche "
+                "discriminants are unspecified by Rust layout guarantees"
+            )
+
+
+HEADING_RE = re.compile(r"^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$")
+
+
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def slugify_heading(heading_text: str) -> str:
+    """Convert a Markdown heading to a GitHub-compatible anchor slug.
+
+    Preserves Unicode letters (including Arabic), digits, combining marks,
+    hyphens, and underscores; converts spaces to hyphens and strips other
+    punctuation/symbols.
+    """
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading_text)
+    cleaned = HTML_TAG_RE.sub("", cleaned).strip().lower()
+    out: List[str] = []
+    for ch in cleaned:
+        if ch in (" ", "\t"):
+            out.append("-")
+            continue
+        if ch in ("-", "_"):
+            out.append(ch)
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in ("L", "M", "N"):
+            out.append(ch)
+    return "".join(out)
+
+
+def extract_markdown_heading_slugs(text: str) -> Set[str]:
+    """Extract GitHub-compatible heading slugs outside fenced code blocks."""
+    slugs: Set[str] = set()
+    counts: Dict[str, int] = {}
+    for _, line in strip_fenced_blocks_for_links(text):
+        m = HEADING_RE.match(line)
+        if not m:
+            continue
+        base = slugify_heading(m.group(1))
+        if not base:
+            continue
+        if base not in counts:
+            counts[base] = 0
+            slug = base
+        else:
+            counts[base] += 1
+            slug = f"{base}-{counts[base]}"
+        while slug in slugs:
+            counts[base] += 1
+            slug = f"{base}-{counts[base]}"
+        slugs.add(slug)
+    return slugs
+
+
+def _get_cached_heading_slugs(
+    md_path: pathlib.Path,
+    heading_cache: Dict[pathlib.Path, Set[str]],
+    text: Optional[str] = None,
+) -> Set[str]:
+    resolved = md_path.resolve()
+    cached = heading_cache.get(resolved)
+    if cached is not None:
+        return cached
+    content = text if text is not None else snapshot_read_text(resolved)
+    slugs = extract_markdown_heading_slugs(content)
+    heading_cache[resolved] = slugs
+    return slugs
+
+
+def verify_relative_links(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    stats: Stats,
+    errors: List[str],
+    heading_cache: Optional[Dict[pathlib.Path, Set[str]]] = None,
+) -> None:
+    rel = file_path.relative_to(repo_root)
+    cache = heading_cache if heading_cache is not None else {}
+    for line_no, line in strip_fenced_blocks_for_links(text):
+        cleaned = INLINE_CODE_RE.sub("", line)
+        for m in LINK_RE.finditer(cleaned):
+            raw_target = m.group(1).strip()
+            if not raw_target:
+                continue
+            # Strip optional Markdown link title: (path "title")
+            target = raw_target.split()[0].strip("<>")
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if "#" in target:
+                raw_path, raw_fragment = target.split("#", 1)
+            else:
+                raw_path, raw_fragment = target, None
+            target_path = urllib.parse.unquote(raw_path)
+            fragment = urllib.parse.unquote(raw_fragment) if raw_fragment is not None else None
+
+            if not target_path:
+                if fragment is None:
+                    continue
+                stats.links_checked += 1
+                slugs = _get_cached_heading_slugs(file_path, cache, text=text)
+                if not fragment or fragment.lower() not in slugs:
+                    errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")
+                continue
+
+            stats.links_checked += 1
+            resolved = (file_path.parent / target_path).resolve()
+            if not resolved.exists():
+                errors.append(f"{rel}:{line_no}: broken relative link '{target}'")
+                continue
+            if fragment is not None and resolved.is_file() and resolved.suffix.lower() == ".md":
+                target_slugs = _get_cached_heading_slugs(resolved, cache)
+                if not fragment or fragment.lower() not in target_slugs:
+                    errors.append(f"{rel}:{line_no}: broken anchor link '{target}'")
+
+
+def format_level_label(dir_name: str) -> str:
+    m = LEVEL_DIR_NUM_RE.match(dir_name)
+    if m:
+        return f"Level {int(m.group(1))}"
+    return dir_name
+
+
+def parse_source_url_levels(raw: str) -> Set[str]:
+    levels: Set[str] = set()
+    for part in raw.split(","):
+        tok = part.strip().lower()
+        if not tok:
+            continue
+        if tok.isdigit():
+            levels.add(f"level-{int(tok):02d}")
+        elif tok.startswith("level-"):
+            levels.add(tok)
+        else:
+            levels.add(tok)
+    return levels

@@ -105,17 +105,19 @@ class TestRepoSnapshot(unittest.TestCase):
 
     def test_check_modules_do_not_call_rglob_or_read_text_directly(self) -> None:
         verifier_dir = SCRIPTS_DIR / "verifier"
-        for mod_name in (
-            "core.py",
-            "markdown_checks.py",
-            "cargo_checks.py",
-            "security_checks.py",
-            "exercise_checks.py",
-            "cli.py",
+        for pkg_name in (
+            "core",
+            "markdown_checks",
+            "cargo_checks",
+            "security_checks",
+            "exercise_checks",
+            "cli",
         ):
-            text = (verifier_dir / mod_name).read_text(encoding="utf-8")
-            self.assertNotIn(".rglob(", text, f"{mod_name} should use RepoSnapshot helpers")
-            self.assertNotIn(".read_text(", text, f"{mod_name} should use snapshot_read_text")
+            for py_file in sorted((verifier_dir / pkg_name).rglob("*.py")):
+                rel_name = py_file.relative_to(verifier_dir).as_posix()
+                text = py_file.read_text(encoding="utf-8")
+                self.assertNotIn(".rglob(", text, f"{rel_name} should use RepoSnapshot helpers")
+                self.assertNotIn(".read_text(", text, f"{rel_name} should use snapshot_read_text")
 
     def test_under_queries_skip_relative_to_on_cached_entries_and_avoid_double_rel_posix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
