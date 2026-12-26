@@ -333,7 +333,9 @@ fn precheck_envelope(kek: &KekHandle, env_slot: u32, env_ver: u32, wrapped_len: 
 
 let handle = KekHandle { slot_id: 2, key_version: 5 };
 assert!(precheck_envelope(&handle, 2, 5, 48));
-assert!(!precheck_envelope(&handle, 9, 5, 48)); // رفض تبديل الفتحة قبل نداء KMS
+assert!(!precheck_envelope(&handle, 9, 5, 48));   // رفض تبديل الفتحة قبل نداء KMS
+assert!(!precheck_envelope(&handle, 2, 5, 0));    // رفض wrapped_dek الفارغ
+assert!(!precheck_envelope(&handle, 2, 5, 1025)); // رفض تجاوز سقف 1024 بايتًا
 println!("precheck_ok={}", precheck_envelope(&handle, 2, 5, 48));
 // precheck_ok=true
 ```
@@ -620,7 +622,7 @@ pub fn open_record(
 | الخوارزمية | الخطر العملي الصامت عند الاستدعاء الافتراضي | الضابط الهندسي الإلزامي |
 | --- | --- | --- |
 | **`Argon2id` (`RFC 9106`)** | معاملات ذاكرة ضعيفة تتيح كسر كلمات المرور على `GPU`/`ASIC` | حدّد `(m, t, p)` صراحةً وفق `OWASP` مع ملح `16 B` من `OsRng` |
-| **`Ed25519` (`ed25519-dalek`)** | التحقق غير الصارم يقبل نقاط زمر فرعية صغيرة (`Small-Order`) | استخدم **`VerifyingKey::verify_strict`** دائمًا للتحقق من $S < L$ |
+| **`Ed25519` (`ed25519-dalek`)** | `verify()` تفحص $S < L$ لكنها تقبل نقاط رتبة صغيرة (`Small-Order`) لـ $A$ و $R$ | استخدم **`VerifyingKey::verify_strict`** للتحقق بلا عامل مرافق (`Cofactorless`) ورفض $A$/$R$ الضعيفة |
 | **`X25519` (`x25519-dalek`)** | نقطة عامة من رتبة صغيرة تُنتج سرًّا مشتركًا صفريًا `[0u8; 32]` | تحقّق صراحةً من **`shared_secret.was_contributory()`** قبل `HKDF` |
 
 ---

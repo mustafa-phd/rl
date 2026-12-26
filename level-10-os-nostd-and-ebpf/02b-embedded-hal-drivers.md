@@ -6,7 +6,7 @@
 
 ## مثال عملي: مشغّل دبوس محمول يعمل بلا عتاد فعلي
 
-المشكلة في جملة واحدة: كيف تكتب دالة تتحكّم في دبوس إنذار رقمي وتختبرها على حاسوبك دون ربطها بشريحة محددة؟
+**المشكلة في جملة واحدة:** كيف تكتب دالة تتحكّم في دبوس إنذار رقمي وتختبرها على حاسوبك دون ربطها بشريحة محددة؟
 
 **تشبيه ملموس وحدوده:** تعمل سمة `OutputPin` كزرّ تشغيل قياسي: لا يهم المشغّل إن كان الزر متصلاً بمصباح حقيقي أو بمحاكٍ برمجي في الاختبار. **أين ينكسر التشبيه؟** عند الترجمة يذيب المترجم السمة عبر **التخصيص الساكن (`Monomorphization`)** فتتولّد تعليمات عتاد مباشرة بصفر كلفة.
 
@@ -39,7 +39,7 @@ println!("alarm_pin_high={}", pin.0);
 
 ## 1. المعمارية رباعية الطبقات لـ Embedded Rust
 
-المشكلة في جملة واحدة: كيف يمنع نظام Embedded Rust إعادة كتابة مشغّل كل مستشعر من الصفر عند الانتقال من شريحة إلى أخرى؟
+**المشكلة في جملة واحدة:** كيف يمنع نظام Embedded Rust إعادة كتابة مشغّل كل مستشعر من الصفر عند الانتقال من شريحة إلى أخرى؟
 
 **تشبيه ملموس وحدوده:** تعمل `embedded-hal` كـ **مقبس كهربائي قياسي**: صانع الجهاز (`Driver`) يصمّم القابس على المعيار فقط، ومزوّد الكهرباء (`HAL`) يطبّق المقبس سواء كان من بطارية متحكم (`nrf-hal`) أو حاسوب Linux (`rppal`). **أين ينكسر التشبيه؟** في Rust لا توجد «قطعة تحويل مادية» وقت التشغيل؛ فالمترجم يذيب المقبس عبر `Monomorphization` ويُدمج تعليمات سجل العتاد مباشرةً داخل دالة المشغّل!
 
@@ -72,7 +72,7 @@ println!("alarm_pin_high={}", pin.0);
 
 ## 2. النوع المرتبط (`type Error`) والوصول إلى النوع المرتبط (`P::Error`)
 
-المشكلة في جملة واحدة: تختلف أنواع أعطال العتاد من شريحة لأخرى، ولا نملك `Box<dyn Error>` في `#![no_std]`؛ فكيف تمرّر الدالة العامة خطأ الشريحة الدقيق بلا `Heap`؟
+**المشكلة في جملة واحدة:** تختلف أنواع أعطال العتاد من شريحة لأخرى، ولا نملك `Box<dyn Error>` في `#![no_std]`؛ فكيف تمرّر الدالة العامة خطأ الشريحة الدقيق بلا `Heap`؟
 
 **تشبيه ملموس وحدوده:** تخيّل عقد شحن ينصّ على أن «لكل شركة نقل نموذج إشعار عطل خاص بها» (`type Error`)، فيعيد الوسيط إشعار الشركة نفسها (`P::Error`) دون استبداله بنموذج عام مفرّغ. **أين ينكسر التشبيه؟** يُعرَف نوع الخطأ `P::Error` تمامًا وقت الترجمة فلا توجد أي كلفة فحص ديناميكي.
 
@@ -104,7 +104,7 @@ println!("pin enabled={}", enable_pin(&mut p).is_ok() && p.0);
 
 ## 3. مشغّل `PressureGauge<SPI, PIN>` واختباره بـ `Mock`
 
-المشكلة في جملة واحدة: كيف تبني مشغّلًا يجمع طرفيتين (`SPI` لقراءة الضغط و`PIN` لفتح صمّام الأمان) وتختبر مسارات الأعطال حتميًا قبل لمس أي عتاد؟
+**المشكلة في جملة واحدة:** كيف تبني مشغّلًا يجمع طرفيتين (`SPI` لقراءة الضغط و`PIN` لفتح صمّام الأمان) وتختبر مسارات الأعطال حتميًا قبل لمس أي عتاد؟
 
 **تشبيه ملموس وحدوده:** تخيّل جهاز محاكاة طيران يضخّ أعطال محرك ومستشعر مصطنعة داخل قمرة القيادة نفسها لاختبار استجابة الطيّار الآلي دون المخاطرة بطائرة حقيقية. **أين ينكسر التشبيه؟** محاكي الاختبار هنا يطبّق السمات نفسها في `#![no_std]` فلا يتغيّر سطر واحد في شيفرة المشغّل الحقيقية.
 
@@ -139,26 +139,26 @@ impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
 نبني محاكيَين فعليَين (`MockSpi` يطبّق `SpiDevice::transfer` و`MockValve` يطبّق `OutputPin::set_high` من القسم 3.أ) لاختبار `PressureGauge::sample_and_flag` وحقن عطل الناقل (`GaugeError::Spi`) وعطل الصمّام (`GaugeError::Pin`) حتميًا على المضيف دون أي عتاد:
 
 ```rust
-trait OutputPin { fn set_high(&mut self) -> Result<(), u8>; }
-trait SpiDevice { fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), u8>; }
+trait OutputPin { type Error;
+  fn set_high(&mut self) -> Result<(), Self::Error>; } trait SpiDevice { type Error;
+  fn transfer(&mut self, r: &mut [u8], w: &[u8]) -> Result<(), Self::Error>; }
 #[derive(Debug, PartialEq, Eq)] enum GaugeError<S, P> { Spi(S), Pin(P) }
-struct PressureGauge<S, P>(S, P);
-impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
-  fn sample_and_flag(&mut self, m: u8) -> Result<u8, GaugeError<u8, u8>> {
-    let mut b = [0; 2];
-    self.0.transfer(&mut b, &[4, 0]).map_err(GaugeError::Spi)?;
-    if b[1] <= m { Ok(b[1]) } else { self.1.set_high().map_err(GaugeError::Pin).map(|_| b[1]) } } }
-struct MockSpi(Result<u8, u8>);
-impl SpiDevice for MockSpi {
-  fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), u8> { self.0.map(|v| r[1] = v) } }
-struct MockValve(Result<(), u8>);
-impl OutputPin for MockValve { fn set_high(&mut self) -> Result<(), u8> { self.0 } }
-assert_eq!(PressureGauge(MockSpi(Ok(95)), MockValve(Ok(()))).sample_and_flag(80), Ok(95));
+struct PressureGauge<S, P> { s:S, v:P } impl<S: SpiDevice, P: OutputPin> PressureGauge<S, P> {
+  fn sample_and_flag(&mut self, m: u8) -> Result<u8, GaugeError<S::Error, P::Error>> {
+    match [0; 2] { mut b => { self.s.transfer(&mut b, &[4, 0]).map_err(GaugeError::Spi)?;
+    if b[1] <= m { Ok(b[1]) } else { self.v.set_high().map_err(GaugeError::Pin).map(|_| b[1]) }}}}}
+struct MockSpi { o: Result<u8, u8> } impl SpiDevice for MockSpi { type Error = u8;
+  fn transfer(&mut self, r: &mut [u8], _: &[u8]) -> Result<(), u8> { self.o.map(|v| r[1] = v) } }
+struct MockValve { o: Result<(), u8> } impl OutputPin for MockValve { type Error = u8;
+  fn set_high(&mut self) -> Result<(), u8> { self.o } }
+let g = |s, v| PressureGauge { s: MockSpi { o: s }, v: MockValve { o: v } }.sample_and_flag(80);
+assert_eq!((g(Ok(95), Ok(())), g(Err(1), Ok(()))), (Ok(95), Err(GaugeError::Spi(1))));
+assert_eq!(g(Ok(95), Err(2)), Err(GaugeError::Pin(2)));
 ```
 
 **شرح خطوة بخطوة:**
-1. يطبّق `MockSpi` سمة `SpiDevice::transfer` (بملء بايت القراءة `r[1]` أو إرجاع رمز خطأ الناقل `u8`) ويطبّق `MockValve` سمة `OutputPin::set_high` بالواجهة نفسها من القسم 3.أ.
-2. تستدعي الحالة الاختبارية `PressureGauge::sample_and_flag(80)` مع قراءة `95 > 80` فتفتح الصمّام وتعيد `Ok(95)`، وعند تمرير `Err(1)` للناقل أو `Err(2)` للصمّام تعيد `GaugeError::Spi(1)` أو `GaugeError::Pin(2)` بدقة.
+1. يحافظ `MockSpi` و`MockValve` على النوع المرتبط `type Error;` نفسه من القسم 3.أ (`type Error = u8`)، فيعمل `PressureGauge::sample_and_flag` دون أي تعديل على واجهته العامة.
+2. تُنفِّذ التأكيدات الثلاثة مسار النجاح `Ok(95)` ومسارَي حقن الأعطال الفعليَّين: عطل الناقل `Err(GaugeError::Spi(1))` وعطل الصمّام `Err(GaugeError::Pin(2))`.
 
 > **تطبيق عملي قابل للتشغيل:** افحص النسخة المرجعية الكاملة في `#![no_std]` (`OutputPin` و`SpiDevice` و`TempSensor` و`DriverError<SpiE, PinE>` و`pulse_reset`) في [`examples/level-10-nostd/src/hal.rs`](../examples/level-10-nostd/src/hal.rs) عبر `cargo test --manifest-path examples/Cargo.toml -p level-10-nostd`.
 
@@ -168,7 +168,7 @@ assert_eq!(PressureGauge(MockSpi(Ok(95)), MockValve(Ok(()))).sample_and_flag(80)
 
 ## 4. الاستخدام الحقيقي مع حزمة `embedded-hal` (الإصدار 1.0)
 
-المشكلة في جملة واحدة: كيف تكتب دالة مشغّل حقيقية تستورد `embedded-hal` 1.0 مع الحفاظ على فئة العطل المعيارية (`Error::kind()`) للتعافي المحمول؟
+**المشكلة في جملة واحدة:** كيف تكتب دالة مشغّل حقيقية تستورد `embedded-hal` 1.0 مع الحفاظ على فئة العطل المعيارية (`Error::kind()`) للتعافي المحمول؟
 
 **تشبيه ملموس وحدوده:** تخيّل رمز عطل سيارة موحّد (OBD-II) يعرض الفئة القياسية («خلل إشعال») مع الإبقاء على الرمز التفصيلي الخاص بالمصنّع. **أين ينكسر التشبيه؟** في Rust يحتفظ التعداد `ReadIdError<P::Error, S::Error>` بالخطأ الأصلي كاملًا دون تخصيص ديناميكي.
 
@@ -217,7 +217,7 @@ fn activate<P>(pin: &mut P) {
 
 ## 5. سمة `SpiDevice` مقابل `SpiBus` ومعاملة `transaction`
 
-المشكلة في جملة واحدة: عندما تتشارك عدة مستشعرات خطوط `SPI` الأربعة (`SCLK` و`MOSI` و`MISO` وخط اختيار الشريحة **`CS`**)، كيف تمنع تداخل بايتات مشغّل مع آخر؟
+**المشكلة في جملة واحدة:** عندما تتشارك عدة مستشعرات خطوط `SPI` الأربعة — ساعة التزامن (**`SCLK`**)، وخط الإرسال من السيّد للتابع (**`MOSI`**)، وخط الاستقبال من التابع للسيّد (**`MISO`**)، وخط اختيار الشريحة (**`CS`**) — كيف تمنع تداخل بايتات مشغّل مع آخر؟
 
 **تشبيه ملموس وحدوده:** تخيّل خط هاتف مشتركًا بين مكتبين: **`SpiBus`** هو السلك العاري بلا مفتاح تحويل، أما **`SpiDevice`** فهو جهاز يحجز الخط (`cs_low`) طوال المكالمة (`transaction`) ويغلقه تلقائيًا (`cs_high`) عند الانتهاء أو وقوع خطأ. **أين ينكسر التشبيه؟** تتيح `transaction` دمج خطوات `Write` و`DelayNs` و`Read` في معاملة ذرّية واحدة دون تحرير `CS` بينها.
 
@@ -279,7 +279,7 @@ println!("spi tx={:?} rx={rx:?}", run_tx(&mut ops, [0x12, 0x34]));
 
 ## 6. ناقل `I2c`: عنونة 7-بت والبدء المتكرر (`write_read`)
 
-المشكلة في جملة واحدة: إذا قرأت سجل مستشعر `I2C` باستدعاء `write()` ثم `read()` منفصلتين، تصدر `write()` إشارة `STOP` فتحرّر الناقل وقد يصفّر المستشعر مؤشّر السجل أو يتدخّل سيّد آخر؛ فكيف نبدّل الاتجاه ذرّيًا؟
+**المشكلة في جملة واحدة:** إذا قرأت سجل مستشعر `I2C` باستدعاء `write()` ثم `read()` منفصلتين، تصدر `write()` إشارة `STOP` فتحرّر الناقل وقد يصفّر المستشعر مؤشّر السجل أو يتدخّل سيّد آخر؛ فكيف نبدّل الاتجاه ذرّيًا؟
 
 **تشبيه ملموس وحدوده:** تخيّل طلب رقم ملف من أمين الأرشيف ثم انتظار تسليمه دون مغادرة الشباك؛ إغلاق النافذة (`STOP`) يسمح لعميل آخر بأخذ الدور. **أين ينكسر التشبيه؟** في `I2C` يرفض المستشعر العنوان الخطأ بإشارة عدم إقرار (**`NACK`** — Not Acknowledge)، بينما تحافظ **`write_read`** على الناقل بإشارة **بدء متكرر (`Repeated Start`)**.
 
@@ -334,7 +334,7 @@ println!("i2c write_read ok: {events:?}");
 
 ## 7. سمة `DelayNs`: التأخيرات المحمولة بلا حلقات انتظار
 
-المشكلة في جملة واحدة: كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها `LLVM`؛ كيف ننتظر استقرار **محوّل التناظري إلى رقمي (`ADC`)** بدقة محمولة؟
+**المشكلة في جملة واحدة:** كتابة حلقة انتظار يدوية `for _ in 0..10_000 {}` تتغيّر سرعتها بتردد المعالج وقد يحذفها `LLVM`؛ كيف ننتظر استقرار **محوّل التناظري إلى رقمي (`ADC`)** بدقة محمولة؟
 
 **تشبيه ملموس وحدوده:** بدل العدّ في ذهنك («واحد، اثنان...») الذي يختلف من شخص لآخر، تطلب من ساعة توقيت معيارية (`DelayNs`) الانتظار `2ms` و`500us`. **أين ينكسر التشبيه؟** في الاختبار الآلي (`MockDelay`) نسجّل الزمن المطلوب في عدّاد رقمي فقط فتنتهي الاختبارات في ميكروثانية بدل النوم الفعلي.
 
