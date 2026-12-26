@@ -83,7 +83,7 @@ impl ConstBoolScope {
         self.entries.get_mut().push((name, value));
     }
 
-    fn bind_shared(&self, name: String, value: Option<bool>) {
+    pub(super) fn bind_shared(&self, name: String, value: Option<bool>) {
         self.entries.borrow_mut().push((name, value));
     }
 
@@ -114,6 +114,33 @@ impl ConstBoolScope {
             }
         }
         None
+    }
+}
+
+/// عرض قرائي متسلسل لنطاق الثوابت المنطقية دون استنساخ عند دخول الكتل المتداخلة.
+#[derive(Clone, Copy)]
+pub enum ConstBoolLookup<'a> {
+    Root(&'a ConstBoolScope),
+    Child {
+        parent: &'a ConstBoolLookup<'a>,
+        locals: &'a ConstBoolScope,
+    },
+}
+
+impl ConstBoolLookup<'_> {
+    #[must_use]
+    pub fn lookup(&self, ident: &proc_macro2::Ident) -> Option<Option<bool>> {
+        match self {
+            Self::Root(scope) => scope.lookup(ident),
+            Self::Child { parent, locals } => locals.lookup(ident).or_else(|| parent.lookup(ident)),
+        }
+    }
+
+    fn active_scope(&self) -> &ConstBoolScope {
+        match self {
+            Self::Root(scope) => scope,
+            Self::Child { locals, .. } => locals,
+        }
     }
 }
 
@@ -201,105 +228,52 @@ fn pat_single_ident(mut pat: &Pat) -> Option<(&syn::Ident, bool)> {
     }
 }
 
-fn bind_local_const_bool_shared(env: &ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
+fn bind_local_const_bool_shared(env: &ConstBoolLookup<'_>, pat: &Pat, init_expr: Option<&Expr>) {
+    let active = env.active_scope();
     if let Some((ident, is_mut)) = pat_single_ident(pat) {
         let name = ident.to_string();
-        let val = if is_mut && !env.is_unmutated_binding(&name) {
+        let val = if is_mut && !active.is_unmutated_binding(&name) {
             None
         } else {
-            init_expr.and_then(|e| expr_const_bool_in(e, env))
+            init_expr.and_then(|e| expr_const_bool_in_lookup(e, env))
         };
-        env.bind_shared(name, val);
+        active.bind_shared(name, val);
     } else {
         let mut names = Vec::new();
         collect_pat_idents(pat, &mut names);
         for name in names {
-            env.bind_shared(name, None);
+            active.bind_shared(name, None);
         }
     }
 }
 
 pub fn bind_local_const_bool(env: &mut ConstBoolScope, pat: &Pat, init_expr: Option<&Expr>) {
+    bind_local_const_bool_shared(&ConstBoolLookup::Root(env), pat, init_expr);
+}
+
+pub(super) fn bind_local_const_bool_in_lookup(
+    env: &ConstBoolLookup<'_>,
+    pat: &Pat,
+    init_expr: Option<&Expr>,
+) {
     bind_local_const_bool_shared(env, pat, init_expr);
 }
 
-fn bind_const_item_bool_shared(env: &ConstBoolScope, item: &syn::ItemConst) {
-    let val = expr_const_bool_in(&item.expr, env);
-    env.bind_shared(item.ident.to_string(), val);
+fn bind_const_item_bool_shared(env: &ConstBoolLookup<'_>, item: &syn::ItemConst) {
+    let val = expr_const_bool_in_lookup(&item.expr, env);
+    env.active_scope().bind_shared(item.ident.to_string(), val);
 }
 
 pub fn bind_const_item_bool(env: &mut ConstBoolScope, item: &syn::ItemConst) {
+    bind_const_item_bool_shared(&ConstBoolLookup::Root(env), item);
+}
+
+pub(super) fn bind_const_item_bool_in_lookup(env: &ConstBoolLookup<'_>, item: &syn::ItemConst) {
     bind_const_item_bool_shared(env, item);
 }
 
-fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &ConstVal) {
-    match pat {
-        Pat::Paren(p) => bind_pat_const_val_shared(env, &p.pat, val),
-        Pat::Reference(r) => bind_pat_const_val_shared(env, &r.pat, val),
-        Pat::Type(pt) => bind_pat_const_val_shared(env, &pt.pat, val),
-        Pat::Ident(pi) => {
-            if !(pi.ident == "None" && pi.by_ref.is_none() && pi.mutability.is_none()) {
-                let name = pi.ident.to_string();
-                let is_mut = pi.mutability.is_some();
-                let bool_val = if is_mut && !env.is_unmutated_binding(&name) {
-                    None
-                } else if let ConstVal::Bool(b) = val {
-                    Some(*b)
-                } else {
-                    None
-                };
-                env.bind_shared(name, bool_val);
-            }
-            if let Some((_, subpat)) = &pi.subpat {
-                bind_pat_const_val_shared(env, subpat, val);
-            }
-        }
-        Pat::TupleStruct(ts) if ts.elems.len() == 1 => {
-            match (
-                ts.path
-                    .segments
-                    .last()
-                    .map(|s| s.ident.to_string())
-                    .as_deref(),
-                val,
-            ) {
-                (Some("Some"), ConstVal::Some(inner))
-                | (Some("Ok"), ConstVal::Ok(inner))
-                | (Some("Err"), ConstVal::Err(inner)) => {
-                    bind_pat_const_val_shared(env, &ts.elems[0], inner);
-                }
-                _ => {
-                    let mut names = Vec::new();
-                    collect_pat_idents(&ts.elems[0], &mut names);
-                    for name in names {
-                        env.bind_shared(name, None);
-                    }
-                }
-            }
-        }
-        Pat::Tuple(pt) => {
-            if let ConstVal::Tuple(vals) = val
-                && pt.elems.len() == vals.len()
-            {
-                for (p, v) in pt.elems.iter().zip(vals.iter()) {
-                    bind_pat_const_val_shared(env, p, v);
-                }
-            } else {
-                let mut names = Vec::new();
-                collect_pat_idents(pat, &mut names);
-                for name in names {
-                    env.bind_shared(name, None);
-                }
-            }
-        }
-        _ => {
-            let mut names = Vec::new();
-            collect_pat_idents(pat, &mut names);
-            for name in names {
-                env.bind_shared(name, None);
-            }
-        }
-    }
+pub(super) fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &ConstVal) {
+    super::const_pat::bind_pat_const_val_shared(env, pat, val);
 }
 
 #[must_use]
@@ -332,13 +306,13 @@ impl Parse for MatchesMacroArgs {
     }
 }
 
-fn eval_block_const_bool(block: &Block, env: &ConstBoolScope) -> Option<bool> {
+fn eval_block_const_bool(block: &Block, env: &ConstBoolLookup<'_>) -> Option<bool> {
     if block.stmts.len() == 1
         && let Some(Stmt::Expr(tail, None)) = block.stmts.first()
     {
-        return expr_const_bool_in(tail, env);
+        return expr_const_bool_in_lookup(tail, env);
     }
-    let _guard = env.scoped();
+    let _guard = env.active_scope().scoped();
     let last_idx = block.stmts.len().checked_sub(1)?;
     for (idx, stmt) in block.stmts.iter().enumerate() {
         match stmt {
@@ -353,7 +327,7 @@ fn eval_block_const_bool(block: &Block, env: &ConstBoolScope) -> Option<bool> {
                 bind_const_item_bool_shared(env, ic);
             }
             Stmt::Expr(e, None) if idx == last_idx => {
-                return expr_const_bool_in(e, env);
+                return expr_const_bool_in_lookup(e, env);
             }
             Stmt::Expr(e, _) => {
                 if expr_is_unconditional_terminator_shared(e, env) {
@@ -368,6 +342,11 @@ fn eval_block_const_bool(block: &Block, env: &ConstBoolScope) -> Option<bool> {
 
 #[must_use]
 pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
+    expr_const_bool_in_lookup(expr, &ConstBoolLookup::Root(env))
+}
+
+#[must_use]
+pub fn expr_const_bool_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Option<bool> {
     match unwrap_transparent_expr(expr) {
         Expr::Lit(el) => match &el.lit {
             syn::Lit::Bool(lb) => Some(lb.value),
@@ -377,18 +356,18 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
             ep.path.get_ident().and_then(|id| env.lookup(id).flatten())
         }
         Expr::Block(eb) => eval_block_const_bool(&eb.block, env),
-        Expr::If(eif) => match expr_const_bool_in(&eif.cond, env) {
+        Expr::If(eif) => match expr_const_bool_in_lookup(&eif.cond, env) {
             Some(true) => eval_block_const_bool(&eif.then_branch, env),
             Some(false) => eif
                 .else_branch
                 .as_ref()
-                .and_then(|(_, eb)| expr_const_bool_in(eb, env)),
+                .and_then(|(_, eb)| expr_const_bool_in_lookup(eb, env)),
             None => {
                 let t = eval_block_const_bool(&eif.then_branch, env)?;
                 let e = eif
                     .else_branch
                     .as_ref()
-                    .and_then(|(_, eb)| expr_const_bool_in(eb, env))?;
+                    .and_then(|(_, eb)| expr_const_bool_in_lookup(eb, env))?;
                 (t == e).then_some(t)
             }
         },
@@ -401,34 +380,35 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
                 .is_some_and(|s| s.ident == "matches") =>
         {
             let args: MatchesMacroArgs = em.mac.parse_body().ok()?;
-            let val = super::const_pat::expr_const_val_in(&args.expr, env)?;
+            let val = super::const_pat::expr_const_val_in_lookup(&args.expr, env)?;
             match super::const_pat::pat_matches_const_val(&args.pat, &val)? {
                 false => Some(false),
                 true => match args.guard {
                     None => Some(true),
                     Some(guard) => {
-                        let _guard = env.scoped();
-                        bind_pat_const_val_shared(env, &args.pat, &val);
-                        expr_const_bool_in(&guard, env)
+                        let active = env.active_scope();
+                        let _guard = active.scoped();
+                        bind_pat_const_val_shared(active, &args.pat, &val);
+                        expr_const_bool_in_lookup(&guard, env)
                     }
                 },
             }
         }
         Expr::Unary(eu) if matches!(eu.op, syn::UnOp::Not(_)) => {
-            expr_const_bool_in(&eu.expr, env).map(|b| !b)
+            expr_const_bool_in_lookup(&eu.expr, env).map(|b| !b)
         }
         Expr::Binary(eb) => match eb.op {
             BinOp::And(_) => match (
-                expr_const_bool_in(&eb.left, env),
-                expr_const_bool_in(&eb.right, env),
+                expr_const_bool_in_lookup(&eb.left, env),
+                expr_const_bool_in_lookup(&eb.right, env),
             ) {
                 (Some(false), _) | (_, Some(false)) => Some(false),
                 (Some(true), Some(true)) => Some(true),
                 _ => None,
             },
             BinOp::Or(_) => match (
-                expr_const_bool_in(&eb.left, env),
-                expr_const_bool_in(&eb.right, env),
+                expr_const_bool_in_lookup(&eb.left, env),
+                expr_const_bool_in_lookup(&eb.right, env),
             ) {
                 (Some(true), _) | (_, Some(true)) => Some(true),
                 (Some(false), Some(false)) => Some(false),
@@ -438,8 +418,8 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
                 if let (Some(l), Some(r)) = (expr_const_int(&eb.left), expr_const_int(&eb.right)) {
                     Some(l == r)
                 } else if let (Some(l), Some(r)) = (
-                    expr_const_bool_in(&eb.left, env),
-                    expr_const_bool_in(&eb.right, env),
+                    expr_const_bool_in_lookup(&eb.left, env),
+                    expr_const_bool_in_lookup(&eb.right, env),
                 ) {
                     Some(l == r)
                 } else {
@@ -450,8 +430,8 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
                 if let (Some(l), Some(r)) = (expr_const_int(&eb.left), expr_const_int(&eb.right)) {
                     Some(l != r)
                 } else if let (Some(l), Some(r)) = (
-                    expr_const_bool_in(&eb.left, env),
-                    expr_const_bool_in(&eb.right, env),
+                    expr_const_bool_in_lookup(&eb.left, env),
+                    expr_const_bool_in_lookup(&eb.right, env),
                 ) {
                     Some(l != r)
                 } else {
@@ -465,15 +445,15 @@ pub fn expr_const_bool_in(expr: &Expr, env: &ConstBoolScope) -> Option<bool> {
             _ => None,
         },
         Expr::Let(el) => {
-            let val = super::const_pat::expr_const_val_in(&el.expr, env)?;
+            let val = super::const_pat::expr_const_val_in_lookup(&el.expr, env)?;
             super::const_pat::pat_matches_const_val(&el.pat, &val)
         }
         _ => None,
     }
 }
 
-fn block_is_unconditional_terminator_shared(block: &Block, env: &ConstBoolScope) -> bool {
-    let _guard = env.scoped();
+fn block_is_unconditional_terminator_shared(block: &Block, env: &ConstBoolLookup<'_>) -> bool {
+    let _guard = env.active_scope().scoped();
     for stmt in &block.stmts {
         match stmt {
             Stmt::Local(local) => {
@@ -499,19 +479,19 @@ fn block_is_unconditional_terminator_shared(block: &Block, env: &ConstBoolScope)
 
 pub(super) fn expr_is_unconditional_terminator(expr: &Expr) -> bool {
     let scope = ConstBoolScope::for_expr(expr);
-    expr_is_unconditional_terminator_shared(expr, &scope)
+    expr_is_unconditional_terminator_shared(expr, &ConstBoolLookup::Root(&scope))
 }
 
 pub(super) fn expr_is_unconditional_terminator_in(expr: &Expr, env: &mut ConstBoolScope) -> bool {
-    expr_is_unconditional_terminator_shared(expr, env)
+    expr_is_unconditional_terminator_shared(expr, &ConstBoolLookup::Root(env))
 }
 
-fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolScope) -> bool {
+fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolLookup<'_>) -> bool {
     match unwrap_transparent_expr(expr) {
         Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
         Expr::Block(eb) => block_is_unconditional_terminator_shared(&eb.block, env),
         Expr::Unsafe(eu) => block_is_unconditional_terminator_shared(&eu.block, env),
-        Expr::If(eif) => match expr_const_bool_in(&eif.cond, env) {
+        Expr::If(eif) => match expr_const_bool_in_lookup(&eif.cond, env) {
             Some(true) => block_is_unconditional_terminator_shared(&eif.then_branch, env),
             Some(false) => eif
                 .else_branch
@@ -529,7 +509,7 @@ fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolScope) ->
             if expr_is_unconditional_terminator_shared(&em.expr, env) {
                 return true;
             }
-            let scrutinee_val = super::const_pat::expr_const_val_in(&em.expr, env);
+            let scrutinee_val = super::const_pat::expr_const_val_in_lookup(&em.expr, env);
             let mut any_reachable = false;
             for arm in &em.arms {
                 if let Some(ref sv) = scrutinee_val
@@ -537,14 +517,15 @@ fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolScope) ->
                 {
                     continue;
                 }
-                let arm_guard = env.scoped();
+                let active = env.active_scope();
+                let arm_guard = active.scoped();
                 if let Some(ref sv) = scrutinee_val {
-                    bind_pat_const_val_shared(env, &arm.pat, sv);
+                    bind_pat_const_val_shared(active, &arm.pat, sv);
                 } else {
                     let mut bound_names = Vec::new();
                     collect_pat_idents(&arm.pat, &mut bound_names);
                     for name in bound_names {
-                        env.bind_shared(name, None);
+                        active.bind_shared(name, None);
                     }
                 }
                 if let Some((_, guard)) = &arm.guard {
@@ -553,7 +534,7 @@ fn expr_is_unconditional_terminator_shared(expr: &Expr, env: &ConstBoolScope) ->
                         drop(arm_guard);
                         continue;
                     }
-                    if expr_const_bool_in(guard, env) == Some(false) {
+                    if expr_const_bool_in_lookup(guard, env) == Some(false) {
                         drop(arm_guard);
                         continue;
                     }

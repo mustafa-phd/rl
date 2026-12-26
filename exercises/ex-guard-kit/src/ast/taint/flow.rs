@@ -67,13 +67,22 @@ fn loop_body_has_buf_bound_exit(
 }
 
 impl SecretArgFlowAnalyzer<'_> {
-    fn expr_is_secret(&self, expr: &Expr, secret_locals: &TaintScope) -> bool {
+    fn expr_is_secret(
+        &self,
+        expr: &Expr,
+        secret_locals: &TaintScope,
+        const_bools: &ConstBoolScope,
+    ) -> bool {
         if expr_is_len_call(expr) {
             return false;
         }
         if self.strict_pointer_provenance {
-            return expr_referenced_taint_strict_ptr(expr, secret_locals, self.seed_idents)
-                == Some(TaintKind::SecretSlice);
+            return expr_referenced_taint_strict_ptr(
+                expr,
+                secret_locals,
+                self.seed_idents,
+                const_bools,
+            ) == Some(TaintKind::SecretSlice);
         }
         expr_referenced_taint_must(
             expr,
@@ -81,6 +90,7 @@ impl SecretArgFlowAnalyzer<'_> {
             self.source_calls,
             self.source_fields,
             &[],
+            const_bools,
         ) == Some(TaintKind::SecretSlice)
     }
 
@@ -130,7 +140,18 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     }
 
     fn classify_taint(&self, expr: &Expr, taint: &TaintScope) -> Option<TaintKind> {
-        self.expr_is_secret(expr, taint)
+        let empty = ConstBoolScope::default();
+        self.expr_is_secret(expr, taint, &empty)
+            .then_some(TaintKind::SecretSlice)
+    }
+
+    fn classify_taint_in(
+        &self,
+        expr: &Expr,
+        taint: &TaintScope,
+        const_bools: &ConstBoolScope,
+    ) -> Option<TaintKind> {
+        self.expr_is_secret(expr, taint, const_bools)
             .then_some(TaintKind::SecretSlice)
     }
 
@@ -198,6 +219,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
     }
 
     fn on_binary_post(&self, bin: &ExprBinary, taint: &mut TaintScope, _loop_depth: usize) {
+        let empty = ConstBoolScope::default();
         if matches!(
             bin.op,
             BinOp::BitOrAssign(_)
@@ -205,7 +227,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 | BinOp::BitAndAssign(_)
                 | BinOp::AddAssign(_)
                 | BinOp::SubAssign(_)
-        ) && self.expr_is_secret(&bin.right, taint)
+        ) && self.expr_is_secret(&bin.right, taint, &empty)
         {
             apply_assign_lhs_taint(taint, &bin.left, Some(TaintKind::SecretSlice));
         }
@@ -221,13 +243,13 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                     if ec
                         .args
                         .first()
-                        .is_some_and(|arg| self.expr_is_secret(arg, env.taint))
+                        .is_some_and(|arg| self.expr_is_secret(arg, env.taint, env.const_bools))
                     {
                         slots.push(0);
                     }
                 } else {
                     for (idx, arg) in ec.args.iter().enumerate() {
-                        if self.expr_is_secret(arg, env.taint) {
+                        if self.expr_is_secret(arg, env.taint, env.const_bools) {
                             slots.push(idx);
                         }
                     }
@@ -241,11 +263,11 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 let arg_hit = if self.first_arg_or_receiver_only {
                     ec.args
                         .first()
-                        .is_some_and(|arg| self.expr_is_secret(arg, env.taint))
+                        .is_some_and(|arg| self.expr_is_secret(arg, env.taint, env.const_bools))
                 } else {
                     ec.args
                         .iter()
-                        .any(|arg| self.expr_is_secret(arg, env.taint))
+                        .any(|arg| self.expr_is_secret(arg, env.taint, env.const_bools))
                 };
                 if arg_hit {
                     return true;
@@ -263,7 +285,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 .map(|(idx, _)| {
                     ec.args
                         .get(idx)
-                        .and_then(|arg| self.classify_taint(arg, env.taint))
+                        .and_then(|arg| self.classify_taint_in(arg, env.taint, env.const_bools))
                 })
                 .collect();
             return env.with_child_scope(env.loop_depth, |closure_env| {
@@ -282,12 +304,12 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
         if loop_ok && unsafe_ok && self.target_calls.iter().any(|&c| mc.method == c) {
             if self.matched_call_slots.is_some() {
                 let mut slots = Vec::new();
-                if self.expr_is_secret(&mc.receiver, env.taint) {
+                if self.expr_is_secret(&mc.receiver, env.taint, env.const_bools) {
                     slots.push(0);
                 }
                 if !self.first_arg_or_receiver_only {
                     for (idx, arg) in mc.args.iter().enumerate() {
-                        if self.expr_is_secret(arg, env.taint) {
+                        if self.expr_is_secret(arg, env.taint, env.const_bools) {
                             slots.push(idx + 1);
                         }
                     }
@@ -299,13 +321,13 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 }
             } else {
                 let hit = if self.first_arg_or_receiver_only {
-                    self.expr_is_secret(&mc.receiver, env.taint)
+                    self.expr_is_secret(&mc.receiver, env.taint, env.const_bools)
                 } else {
-                    self.expr_is_secret(&mc.receiver, env.taint)
+                    self.expr_is_secret(&mc.receiver, env.taint, env.const_bools)
                         || mc
                             .args
                             .iter()
-                            .any(|arg| self.expr_is_secret(arg, env.taint))
+                            .any(|arg| self.expr_is_secret(arg, env.taint, env.const_bools))
                 };
                 if hit {
                     return true;
@@ -315,7 +337,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
         if mc.method == "for_each"
             && mc.args.len() == 1
             && !expr_is_statically_empty_range(&mc.receiver)
-            && (self.expr_is_secret(&mc.receiver, env.taint)
+            && (self.expr_is_secret(&mc.receiver, env.taint, env.const_bools)
                 || (self.require_buf_bound_loop
                     && expr_references_buf_or_len(&mc.receiver, env.taint, env.aux)))
             && let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0])
@@ -324,7 +346,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 return true;
             }
             let param_taint = self
-                .expr_is_secret(&mc.receiver, env.taint)
+                .expr_is_secret(&mc.receiver, env.taint, env.const_bools)
                 .then_some(TaintKind::SecretSlice);
             return env.with_child_scope(env.loop_depth + 1, |closure_env| {
                 for pat in &closure.inputs {
@@ -349,7 +371,7 @@ impl ScopedExprPolicy for SecretArgFlowAnalyzer<'_> {
                 return true;
             }
             let param_taint = (mc.method == "and_then")
-                .then(|| self.classify_taint(&mc.receiver, env.taint))
+                .then(|| self.classify_taint_in(&mc.receiver, env.taint, env.const_bools))
                 .flatten();
             return env.with_child_scope(env.loop_depth, |closure_env| {
                 for pat in &closure.inputs {

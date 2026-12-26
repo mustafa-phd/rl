@@ -2,7 +2,7 @@
 
 use syn::{Expr, Lit, Pat, UnOp};
 
-use super::const_eval::{ConstBoolScope, expr_const_bool_in};
+use super::const_eval::{ConstBoolLookup, ConstBoolScope, expr_const_bool_in_lookup};
 
 /// قيمة ثابتة قابلة للتقييم الساكن لمطابقة الأنماط في `match` و`if let` و`while let`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,24 +26,29 @@ fn eval_int_lit(lit: &syn::LitInt) -> Option<i128> {
 
 #[must_use]
 pub fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<ConstVal> {
+    expr_const_val_in_lookup(expr, &ConstBoolLookup::Root(env))
+}
+
+#[must_use]
+pub fn expr_const_val_in_lookup(expr: &Expr, env: &ConstBoolLookup<'_>) -> Option<ConstVal> {
     match expr {
-        Expr::Paren(p) => expr_const_val_in(&p.expr, env),
-        Expr::Group(g) => expr_const_val_in(&g.expr, env),
+        Expr::Paren(p) => expr_const_val_in_lookup(&p.expr, env),
+        Expr::Group(g) => expr_const_val_in_lookup(&g.expr, env),
         Expr::Lit(el) => match &el.lit {
             Lit::Bool(b) => Some(ConstVal::Bool(b.value)),
             Lit::Int(li) => eval_int_lit(li).map(ConstVal::Int),
             _ => None,
         },
         Expr::Unary(u) => match u.op {
-            UnOp::Not(_) => expr_const_bool_in(expr, env).map(ConstVal::Bool),
-            UnOp::Neg(_) => match expr_const_val_in(&u.expr, env) {
+            UnOp::Not(_) => expr_const_bool_in_lookup(expr, env).map(ConstVal::Bool),
+            UnOp::Neg(_) => match expr_const_val_in_lookup(&u.expr, env) {
                 Some(ConstVal::Int(v)) => v.checked_neg().map(ConstVal::Int),
                 _ => None,
             },
             _ => None,
         },
         Expr::Path(ep) => {
-            if let Some(b) = expr_const_bool_in(expr, env) {
+            if let Some(b) = expr_const_bool_in_lookup(expr, env) {
                 return Some(ConstVal::Bool(b));
             }
             if ep.qself.is_none()
@@ -68,7 +73,7 @@ pub fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<ConstVal> 
             if ep.qself.is_some() || ec.args.len() != 1 {
                 return None;
             }
-            let inner = expr_const_val_in(&ec.args[0], env)?;
+            let inner = expr_const_val_in_lookup(&ec.args[0], env)?;
             match path_last_ident(&ep.path).as_deref() {
                 Some("Some") => Some(ConstVal::Some(Box::new(inner))),
                 Some("Ok") => Some(ConstVal::Ok(Box::new(inner))),
@@ -79,11 +84,11 @@ pub fn expr_const_val_in(expr: &Expr, env: &ConstBoolScope) -> Option<ConstVal> 
         Expr::Tuple(et) => {
             let mut elems = Vec::with_capacity(et.elems.len());
             for elem in &et.elems {
-                elems.push(expr_const_val_in(elem, env)?);
+                elems.push(expr_const_val_in_lookup(elem, env)?);
             }
             Some(ConstVal::Tuple(elems))
         }
-        _ => expr_const_bool_in(expr, env)
+        _ => expr_const_bool_in_lookup(expr, env)
             .map(ConstVal::Bool)
             .or_else(|| super::const_eval::expr_const_int(expr).map(ConstVal::Int)),
     }
@@ -187,10 +192,14 @@ pub fn pat_matches_const_val(pat: &Pat, val: &ConstVal) -> Option<bool> {
 /// يربط المعرّفات داخل نمط (`Pat`) بقيمها المنطقية الثابتة المعروفة في `ConstBoolScope`
 /// (أو `None` لتظليل المعرّفات الخارجية) حتى تُقيَّم حرّاس `match` بدقة.
 pub fn bind_pat_const_val_in(env: &mut ConstBoolScope, pat: &Pat, val: &ConstVal) {
+    bind_pat_const_val_shared(env, pat, val);
+}
+
+pub(super) fn bind_pat_const_val_shared(env: &ConstBoolScope, pat: &Pat, val: &ConstVal) {
     match pat {
-        Pat::Paren(p) => bind_pat_const_val_in(env, &p.pat, val),
-        Pat::Reference(r) => bind_pat_const_val_in(env, &r.pat, val),
-        Pat::Type(pt) => bind_pat_const_val_in(env, &pt.pat, val),
+        Pat::Paren(p) => bind_pat_const_val_shared(env, &p.pat, val),
+        Pat::Reference(r) => bind_pat_const_val_shared(env, &r.pat, val),
+        Pat::Type(pt) => bind_pat_const_val_shared(env, &pt.pat, val),
         Pat::Ident(pi) => {
             if !(pi.ident == "None" && pi.by_ref.is_none() && pi.mutability.is_none()) {
                 let name = pi.ident.to_string();
@@ -202,10 +211,10 @@ pub fn bind_pat_const_val_in(env: &mut ConstBoolScope, pat: &Pat, val: &ConstVal
                 } else {
                     None
                 };
-                env.bind(name, bool_val);
+                env.bind_shared(name, bool_val);
             }
             if let Some((_, subpat)) = &pi.subpat {
-                bind_pat_const_val_in(env, subpat, val);
+                bind_pat_const_val_shared(env, subpat, val);
             }
         }
         Pat::TupleStruct(ts) if ts.elems.len() == 1 => {
@@ -213,13 +222,13 @@ pub fn bind_pat_const_val_in(env: &mut ConstBoolScope, pat: &Pat, val: &ConstVal
                 (Some("Some"), ConstVal::Some(inner))
                 | (Some("Ok"), ConstVal::Ok(inner))
                 | (Some("Err"), ConstVal::Err(inner)) => {
-                    bind_pat_const_val_in(env, &ts.elems[0], inner);
+                    bind_pat_const_val_shared(env, &ts.elems[0], inner);
                 }
                 _ => {
                     let mut names = Vec::new();
                     super::super::collect_pat_idents(&ts.elems[0], &mut names);
                     for name in names {
-                        env.bind(name, None);
+                        env.bind_shared(name, None);
                     }
                 }
             }
@@ -229,13 +238,13 @@ pub fn bind_pat_const_val_in(env: &mut ConstBoolScope, pat: &Pat, val: &ConstVal
                 && pt.elems.len() == vals.len()
             {
                 for (p, v) in pt.elems.iter().zip(vals.iter()) {
-                    bind_pat_const_val_in(env, p, v);
+                    bind_pat_const_val_shared(env, p, v);
                 }
             } else {
                 let mut names = Vec::new();
                 super::super::collect_pat_idents(pat, &mut names);
                 for name in names {
-                    env.bind(name, None);
+                    env.bind_shared(name, None);
                 }
             }
         }
@@ -243,7 +252,7 @@ pub fn bind_pat_const_val_in(env: &mut ConstBoolScope, pat: &Pat, val: &ConstVal
             let mut names = Vec::new();
             super::super::collect_pat_idents(pat, &mut names);
             for name in names {
-                env.bind(name, None);
+                env.bind_shared(name, None);
             }
         }
     }

@@ -29,11 +29,12 @@ pub use ffi_audit::{
 pub use lex_export::{ExportedCommentSpan, RustLexExport, lex_rust2024_for_export};
 pub use security_audit::{
     CrateStringAliasContext, SecurityAuditFinding, audit_app_state_and_order_by,
-    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_constant_time_helpers,
-    audit_from_request_parts_raw_headers, audit_invariant_zeroize_guard, audit_jwt_claims,
-    audit_mac_verifier_ct, audit_newtype_privacy, audit_primitive_policy_enums, audit_prod_panics,
-    audit_provenance_structs, audit_session_auth_drift, audit_stack_buf_zeroize,
-    audit_token_issuer_secret, audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
+    audit_auth_extractor_encapsulation, audit_blocking_in_async, audit_canonical_ed25519_key,
+    audit_constant_time_helpers, audit_from_request_parts_raw_headers,
+    audit_invariant_zeroize_guard, audit_jwt_claims, audit_mac_verifier_ct, audit_newtype_privacy,
+    audit_primitive_policy_enums, audit_prod_panics, audit_provenance_structs,
+    audit_session_auth_drift, audit_stack_buf_zeroize, audit_token_issuer_secret,
+    audit_token_issuer_secret_with_context, audit_ttl_store_hygiene,
     audit_typestate_builder_option,
 };
 pub use symbol_index::{

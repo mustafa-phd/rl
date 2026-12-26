@@ -39,6 +39,7 @@ def lex_rust2024_via_audit(code: str) -> RustLexResult:
         and "//" not in code
         and "/*" not in code
         and "#[" not in code
+        and "#![" not in code
     ):
         return RustLexResult(
             source=code,
@@ -224,6 +225,7 @@ def _filter_cached_findings(
             "ttl_store_hygiene",
             "prod_panics",
             "stack_buf_zeroize",
+            "canonical_ed25519_key",
         ):
             want_audits.add(c)
     return [
@@ -249,7 +251,7 @@ def audit_ast_checks_via_audit(
         return []
     canon = _canonical_cache_key(code)
     snap = get_active_snapshot(repo_root)
-    if snap is not None:
+    if snap is not None and set(checks).issubset(_SNIPPET_SECURITY_CHECKS):
         _ensure_snapshot_rs_batch(snap)
         sec_cache = _SNAPSHOT_AST_FINDINGS_CACHE.get(snap)
         if sec_cache is not None:

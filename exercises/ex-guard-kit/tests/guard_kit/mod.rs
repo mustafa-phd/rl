@@ -13,6 +13,7 @@ mod wave3a_regressions;
 mod wave6a_regressions;
 mod wave8b_regressions;
 mod wave9c_regressions;
+mod wave9d_regressions;
 
 pub fn run_all() {
     ast_basic::run();
@@ -28,6 +29,7 @@ pub fn run_all() {
     wave6a_regressions::run();
     wave8b_regressions::run();
     wave9c_regressions::run();
+    wave9d_regressions::run();
     contracts_and_drills::run();
     hygiene::run();
 }

@@ -106,9 +106,10 @@ fn macro_is_diverging(mac: &syn::Macro) -> bool {
     })
 }
 
-fn expr_is_secret(expr: &Expr, taint: &TaintScope) -> bool {
+fn expr_is_secret(expr: &Expr, taint: &TaintScope, const_bools: &ConstBoolScope) -> bool {
     !expr_is_len_call(expr)
-        && expr_referenced_taint_must(expr, taint, &[], &[], &[]) == Some(TaintKind::SecretSlice)
+        && expr_referenced_taint_must(expr, taint, &[], &[], &[], const_bools)
+            == Some(TaintKind::SecretSlice)
 }
 
 fn expr_references_buf_or_len(expr: &Expr, env: &WalkEnv<'_>) -> bool {
@@ -152,14 +153,14 @@ fn expr_is_zero_val(expr: &Expr, const_bools: &ConstBoolScope) -> bool {
 fn call_is_volatile_zero_write(ec: &ExprCall, env: &WalkEnv<'_>) -> bool {
     expr_call_last_ident_in(ec, &["write_volatile"])
         && ec.args.len() == 2
-        && expr_is_secret(&ec.args[0], env.taint)
+        && expr_is_secret(&ec.args[0], env.taint, env.const_bools)
         && expr_is_zero_val(&ec.args[1], env.const_bools)
 }
 
 fn method_call_is_volatile_zero_write(mc: &ExprMethodCall, env: &WalkEnv<'_>) -> bool {
     mc.method == "write_volatile"
         && mc.args.len() == 1
-        && expr_is_secret(&mc.receiver, env.taint)
+        && expr_is_secret(&mc.receiver, env.taint, env.const_bools)
         && expr_is_zero_val(&mc.args[0], env.const_bools)
 }
 
@@ -176,7 +177,8 @@ fn analyze_zeroize_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
                 let arg_taints: Vec<_> = (0..closure.inputs.len())
                     .map(|idx| {
                         ec.args.get(idx).and_then(|a| {
-                            expr_is_secret(a, env.taint).then_some(TaintKind::SecretSlice)
+                            expr_is_secret(a, env.taint, env.const_bools)
+                                .then_some(TaintKind::SecretSlice)
                         })
                     })
                     .collect();
@@ -213,15 +215,16 @@ fn analyze_zeroize_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
         Expr::Match(em) => analyze_zeroize_match(em, env),
         Expr::Let(el) => {
             let out = analyze_zeroize_expr(&el.expr, env);
-            let kind = expr_is_secret(&el.expr, env.taint).then_some(TaintKind::SecretSlice);
+            let kind = expr_is_secret(&el.expr, env.taint, env.const_bools)
+                .then_some(TaintKind::SecretSlice);
             bind_pat_taint(env.taint, &el.pat, kind, &[]);
             out
         }
         Expr::Assign(assign) => {
             let out = analyze_zeroize_expr(&assign.left, env)
                 .seq(analyze_zeroize_expr(&assign.right, env));
-            let rhs_kind =
-                expr_is_secret(&assign.right, env.taint).then_some(TaintKind::SecretSlice);
+            let rhs_kind = expr_is_secret(&assign.right, env.taint, env.const_bools)
+                .then_some(TaintKind::SecretSlice);
             apply_assign_lhs_taint(env.taint, &assign.left, rhs_kind);
             out
         }
@@ -257,7 +260,8 @@ fn analyze_zeroize_if(eif: &syn::ExprIf, env: &mut WalkEnv<'_>) -> ZeroizeOutcom
 
 fn analyze_zeroize_match(em: &syn::ExprMatch, env: &mut WalkEnv<'_>) -> ZeroizeOutcome {
     let scrut_out = analyze_zeroize_expr(&em.expr, env);
-    let scrut_kind = expr_is_secret(&em.expr, env.taint).then_some(TaintKind::SecretSlice);
+    let scrut_kind =
+        expr_is_secret(&em.expr, env.taint, env.const_bools).then_some(TaintKind::SecretSlice);
     let scrut_val = expr_const_val_in(&em.expr, env.const_bools);
     let mut arms_out = ZeroizeOutcome::exits();
     for arm in &em.arms {
@@ -321,7 +325,8 @@ fn analyze_zeroize_block(block: &Block, env: &mut WalkEnv<'_>) -> ZeroizeOutcome
                             }
                         });
                     let kind = local.init.as_ref().and_then(|init| {
-                        expr_is_secret(&init.expr, inner.taint).then_some(TaintKind::SecretSlice)
+                        expr_is_secret(&init.expr, inner.taint, inner.const_bools)
+                            .then_some(TaintKind::SecretSlice)
                     });
                     bind_pat_taint(inner.taint, &local.pat, kind, &[]);
                     bind_local_const_bool(
@@ -376,7 +381,8 @@ fn find_loop_in_block(block: &Block, env: &mut WalkEnv<'_>) -> bool {
                         return true;
                     }
                     let kind = local.init.as_ref().and_then(|init| {
-                        expr_is_secret(&init.expr, inner.taint).then_some(TaintKind::SecretSlice)
+                        expr_is_secret(&init.expr, inner.taint, inner.const_bools)
+                            .then_some(TaintKind::SecretSlice)
                     });
                     let aux_val = local
                         .init
@@ -428,7 +434,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             if find_loop_in_expr(&em.expr, env) {
                 return true;
             }
-            let scrut_kind = expr_is_secret(&em.expr, env.taint).then_some(TaintKind::SecretSlice);
+            let scrut_kind = expr_is_secret(&em.expr, env.taint, env.const_bools)
+                .then_some(TaintKind::SecretSlice);
             let scrut_val = expr_const_val_in(&em.expr, env.const_bools);
             for arm in &em.arms {
                 if let Some(ref sv) = scrut_val
@@ -462,7 +469,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             if expr_is_statically_empty_range(&ef.expr) {
                 return false;
             }
-            let iter_kind = expr_is_secret(&ef.expr, env.taint).then_some(TaintKind::SecretSlice);
+            let iter_kind = expr_is_secret(&ef.expr, env.taint, env.const_bools)
+                .then_some(TaintKind::SecretSlice);
             let buf_bound = expr_references_buf_or_len(&ef.expr, env);
             env.with_child_scope(env.loop_depth + 1, |body_env| {
                 bind_pat_taint(body_env.taint, &ef.pat, iter_kind, &[]);
@@ -476,8 +484,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             let buf_bound = expr_references_buf_or_len(&ew.cond, env);
             env.with_child_scope(env.loop_depth + 1, |body_env| {
                 if let Expr::Let(el) = unwrap_transparent_expr(&ew.cond) {
-                    let kind =
-                        expr_is_secret(&el.expr, body_env.taint).then_some(TaintKind::SecretSlice);
+                    let kind = expr_is_secret(&el.expr, body_env.taint, body_env.const_bools)
+                        .then_some(TaintKind::SecretSlice);
                     bind_pat_taint(body_env.taint, &el.pat, kind, &[]);
                 }
                 check_loop_body(&ew.body, buf_bound, body_env)
@@ -496,8 +504,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
                 && expr_references_buf_or_len(&mc.receiver, env) =>
         {
             if let Expr::Closure(closure) = unwrap_expr_and_single_tail_block(&mc.args[0]) {
-                let param_kind =
-                    expr_is_secret(&mc.receiver, env.taint).then_some(TaintKind::SecretSlice);
+                let param_kind = expr_is_secret(&mc.receiver, env.taint, env.const_bools)
+                    .then_some(TaintKind::SecretSlice);
                 return env.with_child_scope(env.loop_depth + 1, |closure_env| {
                     for pat in &closure.inputs {
                         bind_pat_taint(closure_env.taint, pat, param_kind, &[]);
@@ -508,8 +516,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             false
         }
         Expr::Assign(assign) => {
-            let rhs_kind =
-                expr_is_secret(&assign.right, env.taint).then_some(TaintKind::SecretSlice);
+            let rhs_kind = expr_is_secret(&assign.right, env.taint, env.const_bools)
+                .then_some(TaintKind::SecretSlice);
             let aux_val = expr_references_buf_or_len(&assign.right, env);
             apply_assign_lhs_taint(env.taint, &assign.left, rhs_kind);
             let mut lhs_names = Vec::new();
@@ -520,7 +528,8 @@ fn find_loop_in_expr(expr: &Expr, env: &mut WalkEnv<'_>) -> bool {
             false
         }
         Expr::Let(el) => {
-            let kind = expr_is_secret(&el.expr, env.taint).then_some(TaintKind::SecretSlice);
+            let kind = expr_is_secret(&el.expr, env.taint, env.const_bools)
+                .then_some(TaintKind::SecretSlice);
             let aux_val = expr_references_buf_or_len(&el.expr, env);
             bind_pat_taint(env.taint, &el.pat, kind, &[]);
             bind_pat_aux(env.aux, &el.pat, aux_val);

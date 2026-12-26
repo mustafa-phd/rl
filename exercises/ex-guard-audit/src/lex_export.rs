@@ -106,12 +106,14 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
             continue;
         }
 
-        // 3. Outer attribute `#[` tracking (inner `#![` is not an outer attr)
-        if attr_start_byte.is_none() && i + 1 < len && b[i] == b'#' && b[i + 1] == b'[' {
+        // 3. Outer (`#[`) and inner (`#![`) attribute tracking
+        if attr_start_byte.is_none()
+            && let Some(prefix) = try_start_attr(b, i)
+        {
             attr_start_byte = Some(i);
             attr_bracket_depth = 1;
-            masked.push_str("#[");
-            i += 2;
+            masked.push_str(prefix);
+            i += prefix.len();
             continue;
         }
         if attr_start_byte.is_some() {
@@ -172,6 +174,19 @@ pub fn lex_rust2024_for_export(src: &str) -> RustLexExport {
         literal_spans,
         attr_spans,
     }
+}
+
+fn try_start_attr(b: &[u8], i: usize) -> Option<&'static str> {
+    if b.get(i) != Some(&b'#') {
+        return None;
+    }
+    if b.get(i + 1) == Some(&b'[') {
+        return Some("#[");
+    }
+    if b.get(i + 1) == Some(&b'!') && b.get(i + 2) == Some(&b'[') {
+        return Some("#![");
+    }
+    None
 }
 
 fn push_masked_segment(out: &mut String, seg: &str) {
