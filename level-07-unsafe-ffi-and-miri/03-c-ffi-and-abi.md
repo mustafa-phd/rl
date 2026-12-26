@@ -243,7 +243,7 @@ println!("bad={bad}");
 **شرح خطوةً بخطوة:**
 1. نفحص `out.is_null()` أولًا (لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا)، ثم نفحص `!out.is_aligned()` لنعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا دون أي كتابة.
 2. نغلّف الحساب والكتابة داخل `catch_unwind` ونستخدم `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة غير مهيّأة ولحجز أي ذعر بـ `FFI_ERR_PANIC`.
-3. نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` لإنتاج `*mut c_int` غير محاذٍ بطريقة نظيفة تحت **Miri**، فتعيد الدالة `-4` بأمان. *(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
+3. نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` لإنتاج `*mut c_int` غير محاذٍ بطريقة نظيفة تحت مُفسّر **Miri**، فتعيد الدالة `-4` بأمان. *(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
 
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 

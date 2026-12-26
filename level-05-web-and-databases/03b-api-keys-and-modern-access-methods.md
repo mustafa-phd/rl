@@ -4,7 +4,7 @@
 
 لكن تخزين مفتاح عشوائي كنص خام داخل الشيفرة أو قاعدة البيانات قنبلة أمنية؛ فالتصميم الحديث (كما في Stripe و GitHub) يقسّم المفتاح إلى ثلاث قطع واضحة (`sk_live_<key_id>_<secret>`)، ولا يحفظ في الخادم سوى بصمته التشفيرية، ويتحقق من البصمة أولًا قبل كشف أي معلومة عن حالة المفتاح.
 
-**خريطة الدرس:** تشغيل خادم `Axum` محمي بترويسة `X-API-Key` ← بنية المفتاح ثلاثية الأجزاء (`EnvPrefix`) ← تخزين البصمة بـ `HMAC-SHA256` و `Pepper` بدل `Argon2id` ← التحقق بترتيب `MAC-First` ومنع `State Oracle` ← مقارنة أساليب الوصول السبعة ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل خادم `Axum` محمي بترويسة `X-API-Key` ← بنية المفتاح ثلاثية الأجزاء (`EnvPrefix`) ← تخزين البصمة بوسم مصادقة الرسالة `HMAC-SHA256` و `Pepper` بدل خوارزمية تجزئة كلمات المرور `Argon2id` ← التحقق بترتيب `MAC-First` ومنع `State Oracle` ← مقارنة أساليب الوصول السبعة ← ملحق التحصين الإنتاجي.
 
 ## خادمك الأول المحمي بمفتاح API في `Axum`
 
@@ -229,7 +229,7 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 
 قبل قراءة الجدول، إليك تعريفًا سريعًا بالأساليب الإضافية التي ستظهر فيه:
 - **توقيع الطلبات (`HMAC Request Signing`):** بدل إرسال السرّ نفسه، يوقّع العميل تفاصيل الطلب (المسار والجسم والوقت) بالسرّ المشترك ويرسل التوقيع فقط (كما في `AWS SigV4`).
-- **الربط بالمُرسِل عبر إثبات حيازة المفتاح (`DPoP` — Demonstrating Proof-of-Possession، `RFC 9449`):** يربط رمز `OAuth` بمفتاح خاص موجود لدى العميل، فلا يعمل الرمز إذا سُرق لجهاز آخر.
+- **الربط بالمُرسِل عبر إثبات حيازة المفتاح (`DPoP` — Demonstrating Proof-of-Possession، `RFC 9449`):** يربط رمز التفويض `OAuth` بمفتاح خاص موجود لدى العميل، فلا يعمل الرمز إذا سُرق لجهاز آخر.
 - **أمان طبقة النقل المتبادل (`mTLS`) وإطار هوية أعباء العمل (`SPIFFE`/`SPIRE`):** مصادقة متبادلة بشهادات رقمية قياسية (`X.509`) يثبت فيها الخادم والعميل هويتهما على مستوى طبقة النقل `TLS` نفسها.
 - **مفاتيح المرور (`Passkeys` / `WebAuthn`):** تسجيل دخول بشري بلا كلمات مرور باستخدام مفتاح عتادي مربوط بنطاق الموقع، فيمنع التصيّد (`Phishing`).
 - **تواقيع `Webhooks`:** بصمة `HMAC` يرفقها مزوّد خارجي (مثل Stripe أو GitHub) مع الإشعارات الواردة ليتأكد خادمك أنها أصلية ولم يُعَد إرسالها (`Replay`).
@@ -239,12 +239,12 @@ let _forged = keys::ApiKeyRecord { digest: [0u8; 32], active: true };
 | أسلوب الوصول / المصادقة | الآلية الجوهرية | الحالة (`Stateful`/`Stateless`) | مقاومة السرقة و `Replay` | الأنسب لـ | حزمة / نمط Rust | أخطر مطب شائع |
 | --- | --- | --- | --- | --- | --- | --- |
 | **1. API Keys** | `sk_live_<id>_<secret>` + `HMAC-SHA256(pepper)` | Stateful (`KeyedTtlStore`) | ضعيفة عند تسريب السرّ (رمز حامل) | تكاملات M2M ومطوّرين | `KeyedTtlStore` + `ApiKeyRecord` (`examples/level-05-web-db/src/api_keys.rs`) | تخزين السرّ خامًا أو `HashMap` بلا سقف |
-| **2. HMAC Request Signing** | توقيع الطلب `(method, path, body_hash, ts, nonce)` | هجين (كاش `nonce` قصير) | **عالية جدًا** (يربط بالحمولة والوقت) | APIs حساسة (AWS SigV4) | `hmac` + `sha2` + `subtle` | نسيان توقيع Query/Body أو غياب نافذة زمنية |
+| **2. HMAC Request Signing** | توقيع الطلب `(method, path, body_hash, ts, nonce)` | هجين (تخزين مؤقت لـ `nonce`) | **عالية جدًا** (يربط بالحمولة والوقت) | APIs حساسة (AWS SigV4) | `hmac` + `sha2` + `subtle` | نسيان توقيع Query/Body أو غياب نافذة زمنية |
 | **3. `JWT` مقابل `PASETO v4`** | رمز موقَّع/مشفّر يحمل المطالبات (`exp`/`aud`/`jti`) | Stateless (مع `jti` اختياري) | متوسطة (قابل للاستخدام حتى `exp`) | `OIDC` (`JWT`) أو داخلي (`PASETO`) | `jsonwebtoken` / `pasetors` / `token-primitives` | قبول `alg: none` أو خلط `EdDSA → HS256` |
 | **4. `OAuth 2.0`/`OIDC` + `DPoP`** | `Auth Code + PKCE S256` + ربط المفتاح (`RFC 9449`) | هجين (`Refresh` خادمي) | **عالية جدًا مع `DPoP`** | الويب (SPA/SSR) والجوال | `oauth2` + `openidconnect` + `FromRequestParts` | تعطيل `PKCE` أو حفظ `Refresh` في `localStorage` |
-| **5. Mutual TLS (`mTLS`/`SPIFFE`)** | مصادقة متبادلة بشهادات X.509 (`RFC 8705`) | Stateless في النقل | **قصوى** (المفتاح الخاص لا يغادر العميل) | خدمات مصغّرة (`gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير أو فحص الاسم البديل (`SAN`) |
+| **5. Mutual TLS (`mTLS`/`SPIFFE`)** | مصادقة متبادلة بشهادات X.509 (`RFC 8705`) | Stateless في النقل | **قصوى** (المفتاح الخاص لا يغادر العميل) | خدمات مصغّرة (استدعاء بعيد `gRPC`/Mesh) | `rustls` + `tonic` TLS + `SPIFFE/SPIRE` | شهادات طويلة العمر بلا تدوير أو فحص الاسم البديل (`SAN`) |
 | **6. Passkeys / `WebAuthn`** | توقيع تحدّي بمفتاح مربوط بمعرّف الطرف المعتمِد (`RP ID` / `FIDO2`) | Stateful (`challenge` + عدّاد) | **مقاومة للتصيّد (`Phishing-Resistant`)** | تسجيل دخول البشر | `webauthn-rs` | إغفال فحص `origin`/`rpId` أو إعادة `challenge` |
-| **7. Webhook Signatures** | `HMAC-SHA256` مسبوق الطول `(ts, nonce, raw_body)` | Stateless + كاش `nonce` | عالية ضد التزوير و `Replay` | أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` + `hmac` + `subtle` | نسيان ربط `nonce` أو تحليل JSON قبل التحقق |
+| **7. Webhook Signatures** | `HMAC-SHA256` مسبوق الطول `(ts, nonce, raw_body)` | Stateless + تخزين مؤقت لـ `nonce` | عالية ضد التزوير و `Replay` | أحداث غير متزامنة (Stripe/GitHub) | مستخرج `Bytes` + `hmac` + `subtle` | نسيان ربط `nonce` أو تحليل JSON قبل التحقق |
 
 ---
 

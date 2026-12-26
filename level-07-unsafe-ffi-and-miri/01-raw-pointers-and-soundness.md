@@ -212,7 +212,7 @@ println!("prefix={}", std::str::from_utf8(initialized).unwrap());
 2. نعيد شريحة `&'a [u8]` بطول `n` فقط عبر `from_raw_parts` مع ربط عمرها بعمر `buf` وترك الذيل `n..` غير ملموس.
 3. نختبر الدالة على مصفوفة مكدّس مبنية بـ `[const { MaybeUninit::uninit() }; 16]` فتطبع `prefix=rust-uninit` بلا UB.
 
-> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت Miri في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
+> **تطبيق عملي قابل للتشغيل:** جرّب `split_at_mut_raw` و`NonNull<T>` و`MaybeUninit<T>` تحت مُفسّر كشف السلوك غير المعرّف **Miri** في [`cell.rs`](../examples/level-07-unsafe-miri/src/cell.rs) و[`raw_box.rs`](../examples/level-07-unsafe-miri/src/raw_box.rs) و[`uninit.rs`](../examples/level-07-unsafe-miri/src/uninit.rs):
 > `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri`
 
 ### خطأ قريب (Near-Miss): تفكيك مؤشّر خام خارج `unsafe`

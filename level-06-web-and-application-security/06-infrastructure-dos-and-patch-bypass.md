@@ -93,7 +93,7 @@ curl -i -H "X-Route-Path: /health" http://127.0.0.1:3000/gate
 
 **المشكلة في جملة:** ترك سجل `CNAME` يشير إلى مورد سحابي محذوف (مثل صفحة `GitHub Pages` أو `Azure`) يسمح للمهاجم بحجز الاسم السحابي واستضافة محتوى خبيث على نطاقك الرسمي.
 
-**تشبيه حسي واضح:** السجل المعلّق يشبه لافتة رسمية لشركتك ما زالت تشير إلى مكتب أخليته؛ فيستأجر غريب المكتب نفسه ويستقبل عملاءك باسمك. **حدّ التشبيه:** احذف سجل `DNS` قبل حذف المورد السحابي في `Terraform`/`OpenTofu`، واستخدم بادئة `__Host-` للكوكيز الحساسة.
+**تشبيه حسي واضح:** السجل المعلّق يشبه لافتة رسمية لشركتك ما زالت تشير إلى مكتب أخليته؛ فيستأجر غريب المكتب نفسه ويستقبل عملاءك باسمك. **حدّ التشبيه:** احذف سجل `DNS` قبل حذف المورد السحابي في `Terraform`/`OpenTofu`، واستخدم بادئة `__Host-` لملفات تعريف الارتباط الحساسة.
 
 **كود قصير:** كشف سجل `CNAME` معلّق يشير إلى نطاق سحابي غير موجود في قائمة الموارد الحية:
 
@@ -481,7 +481,7 @@ assert!(!is_ca_authorized("letsencrypt.org", &bad));
 - **صدّ `HTTP/1.1 Slowloris`:** فعّل **`http1_header_read_timeout(Duration::from_secs(5))`** وسقف الترويسات **`http1_max_buf_size`**.
 - **صدّ `HTTP/2 Rapid Reset` (`CVE-2023-44487`) و`CONTINUATION Flood` في حزمة Rust `h2` (`CVE-2024-28182` / `RUSTSEC-2024-0332`):** حافظ على أحدث إصدار من `h2`/`hyper` وقيّد `max_concurrent_streams` (`100–256`) و`max_header_list_size` (`16–32 KiB`) و`http2_keep_alive_timeout`.
 - **تقليص امتيازات الحاوية وحماية الذاكرة:** `runAsNonRoot: true`، `allowPrivilegeEscalation: false`، `capabilities.drop: ["ALL"]`، `readOnlyRootFilesystem: true`، وتعطيل `Core Dumps` (`RLIMIT_CORE=0` و`PR_SET_DUMPABLE=0`).
-- **`Nginx`/`Envoy` والاتصالات طويلة العمر:** طابق `/` بين `location` و`alias`، وغلّف `Router` كاملًا بـ `ConcurrencyLimitLayer` من الخارج، وقيّد إطارات `WS`/`SSE`/`gRPC` بقنوات محدودة `mpsc::channel(N)`.
+- **`Nginx`/`Envoy` والاتصالات طويلة العمر:** طابق `/` بين `location` و`alias`، وغلّف `Router` كاملًا بـ `ConcurrencyLimitLayer` من الخارج، وقيّد إطارات `WS`/`SSE` وخدمات الاستدعاء البعيد `gRPC` بقنوات محدودة `mpsc::channel(N)`.
 
 ---
 

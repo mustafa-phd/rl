@@ -264,7 +264,7 @@ MIRIFLAGS="-Zmiri-preemption-rate=0.5" \
 
 - **`PhantomData<T>` مقابل `PhantomData<*mut T>`:** المؤشّر `NonNull<T>` لا يخبر مدقّق الإسقاط (**`dropck`**) بأن هيكلك يملك `T` وسيُسقطه؛ بدون `_marker: PhantomData<T>` قد يحمل `T` مرجعًا ينتهي عمره قبل `Drop::drop` (ثغرة **استخدام بعد التحرير — `UAF`**). بينما يفرض `PhantomData<*mut T>` عدم التغاير دون إعلان ملكية `dropck`.
 - **استعادة `Send`/`Sync` على `RawBox<T>`:** يظل `NonNull<T>` غير `Send` وغير `Sync`؛ فنعيد `unsafe impl<T: Send> Send for RawBox<T>` (فقط لأن الملكية حصرية وبشرط `T: Send` كي لا يُنقل `Rc<u32>`) و`unsafe impl<T: Sync> Sync for RawBox<T>` (لأن `&RawBox<T>` يمنح `&T` فقط).
-- **مثال كامل يجمع محاذاة خط الكاش (`64` بايت) وحماية `ZST` وحارس `DeallocGuard` و`PhantomData<T>`:**
+- **مثال كامل يجمع محاذاة سطر التخزين المؤقت (`64` بايت) وحماية `ZST` وحارس `DeallocGuard` و`PhantomData<T>`:**
 
 ```rust
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};

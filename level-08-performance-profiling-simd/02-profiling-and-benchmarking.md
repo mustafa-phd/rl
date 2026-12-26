@@ -8,7 +8,7 @@
 
 **المشكلة:** عند قياس دالة على مدخلات ثابتة في وضع `--release`، قد يحسبها محسّن LLVM وقت الترجمة (**Constant Folding**) أو يحذفها تمامًا (**Dead-Code Elimination**) فتقرأ زمنًا وهميًا يقارب الصفر.
 
-**التشبيه:** فكّر في `std::hint::black_box` كـ **ستار معتم أمام المترجم**: يراه المترجم صندوقًا مجهول المدخلات والمخرجات فيضطر لتنفيذ الحساب كاملًا في كل تشغيل، ويتوقف التشبيه عند العتاد لأن `black_box` حاجز للمترجم فقط وليس `Memory Fence` ولا يفرّغ الكاش.
+**التشبيه:** فكّر في `std::hint::black_box` كـ **ستار معتم أمام المترجم**: يراه المترجم صندوقًا مجهول المدخلات والمخرجات فيضطر لتنفيذ الحساب كاملًا في كل تشغيل، ويتوقف التشبيه عند العتاد لأن `black_box` حاجز للمترجم فقط وليس `Memory Fence` ولا يفرّغ الذاكرة المخبأة.
 
 <!-- verify: nondeterministic-stdout -->
 ```rust
@@ -46,7 +46,7 @@ println!("result={result}, elapsed={elapsed:?}");
 | **1. Retiring** | عمليات دقيقة (`uOps`) نُفّذت وأُغلقت بنجاح | `IPC` مرتفع (`> 2.5`) مع قلة الإخفاقات | الهدف الأعلى؛ إن ظل الكود بطيئًا فقلّل عدد التعليمات بـ **المعالجة المتجهية (`SIMD`)** أو خوارزمية أفضل |
 | **2. Bad Speculation** | خانات أُهدرت بسبب تنبؤ تفرّع خاطئ أو مسح خط الأنابيب (`Machine Clear`) | ارتفاع `branch-misses` (`> 2–5%`) | استبدال التفرّع بكود بلا تفرّع (`Branchless` / `CMOV` / LUT / Bitmasks) أو فرز المدخلات |
 | **3. Frontend Bound** | الواجهة الأمامية عاجزة عن تزويد الواجهة الخلفية بالتعليمات | إخفاقات `L1-icache-load-misses` و `iTLB-load-misses` | وسم مسارات الأخطاء بـ `#[cold]`، تجنّب الإفراط في `#[inline(always)]`، واستخدام **التحسين الموجَّه بالملف الشخصي (`PGO`)** |
-| **4. Backend Bound** | الواجهة الخلفية مسدودة: **Memory Bound** (انتظار الكاش أو الذاكرة `DRAM` أو **مخزن ترجمة العناوين `TLB`**) أو **Core Bound** | `IPC` منخفض (`< 1.0`) + ارتفاع إخفاقات **آخر مستوى كاش (`LLC`)** أو `dTLB` | لـ **Memory Bound**: هيكل المصفوفات (`SoA`) وتقليص الهياكل؛ لـ **Core Bound**: مجمّعات متعددة (`ILP`) |
+| **4. Backend Bound** | الواجهة الخلفية مسدودة: **Memory Bound** (انتظار الذاكرة المخبأة أو `DRAM` أو **مخزن ترجمة العناوين `TLB`**) أو **Core Bound** | `IPC` منخفض (`< 1.0`) + ارتفاع إخفاقات **آخر مستوى تخزين مؤقت (`LLC`)** أو `dTLB` | لـ **Memory Bound**: هيكل المصفوفات (`SoA`) وتقليص الهياكل؛ لـ **Core Bound**: مجمّعات متعددة (`ILP`) |
 
 تفرز الشجرة التالية كل خانة في خط أنابيب المعالج إلى فئات `Top-Down TMA` الأربع، ثم تُبيّن أين يقف حاجز `std::hint::black_box`:
 
@@ -86,7 +86,7 @@ println!("result={result}, elapsed={elapsed:?}");
 
 ## مثال عملي: قياس مضبوط الضوضاء بالوسيط (`Median`) والتسخين (`Warmup`)
 
-**المشكلة:** قياس تشغيل واحد بـ `Instant` قد يخدعك بسبب برودة الكاش وتبدّل تردد المعالج ومقاطعات النظام؛ فكيف نضبط القياس إحصائيًا بصفر تبعيات؟
+**المشكلة:** قياس تشغيل واحد بـ `Instant` قد يخدعك بسبب برودة الذاكرة المخبأة وتبدّل تردد المعالج ومقاطعات النظام؛ فكيف نضبط القياس إحصائيًا بصفر تبعيات؟
 
 **التشبيه:** فكّر في **تسجيل زمن عدّاء في مضمار**: الجولات الأولى للإحماء (**`Warmup`**) لا تُحسب، ثم نأخذ 15 جولة ونعتمد **الوسيط (`Median`)** بدل المتوسط الحسابي كي لا تشوّه عثرة واحدة (مقاطعة نظام) النتيجة؛ ويتوقف التشبيه عند قياسات الإنتاج الدقيقة حيث نحتاج `criterion` واختبارات التوزيع الإحصائي.
 
@@ -109,7 +109,7 @@ assert!(med < 10_000_000);
 ```
 
 **شرح خطوةً بخطوة:**
-1. تقبل `median_ns<F: FnMut()>` الإغلاق بتعميم ساكن (دون `vtable`) وتنفّذه `warmup` مرة لتسخين الكاش ومتنبّئ التفرّعات.
+1. تقبل `median_ns<F: FnMut()>` الإغلاق بتعميم ساكن (دون `vtable`) وتنفّذه `warmup` مرة لتسخين الذاكرة المخبأة ومتنبّئ التفرّعات.
 2. تجمع `samples` عينة زمنية بالنانوثانية وتفرزها بـ `sort_unstable()` ثم تعيد الوسيط `times[times.len() / 2]`.
 3. يحمي `black_box` كلًا من المدخل `&data` والمجموع الناتج من الحذف أو التبسيط وقت الترجمة.
 
@@ -185,8 +185,8 @@ record(145);
 قبل اعتماد أي نتيجة `criterion` بفارق ±5%، ثبّت بيئة Linux بأربع خطوات:
 
 1. **تثبيت التردد ومنع Turbo Boost:** اضبط الحاكم على `performance` وعطّل Turbo Boost مؤقتًا (`cpupower frequency-set -g performance` و `echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo`).
-2. **تثبيت النواة (`Core Pinning`) وعزل تعدد الخيوط المتزامن (`SMT`):** ثبّت العملية على نواة فيزيائية محددة عبر **`taskset -c 2 cargo bench ...`** لمنع ترحيل الخيط بين الأنوية وفقدان الكاش الساخن.
-3. **التسخين (`Warmup`) والوسيط (`Median`) والمدى الربيعي (`IQR`):** تجاهل الدورات الأولى قبل استقرار الكاش ومتنبّئ التفرّعات، وتجنّب المتوسط الحسابي الذي تشوّهه مقاطعات النظام.
+2. **تثبيت النواة (`Core Pinning`) وعزل تعدد الخيوط المتزامن (`SMT`):** ثبّت العملية على نواة فيزيائية محددة عبر **`taskset -c 2 cargo bench ...`** لمنع ترحيل الخيط بين الأنوية وفقدان الذاكرة المخبأة الساخنة.
+3. **التسخين (`Warmup`) والوسيط (`Median`) والمدى الربيعي (`IQR`):** تجاهل الدورات الأولى قبل استقرار الذاكرة المخبأة ومتنبّئ التفرّعات، وتجنّب المتوسط الحسابي الذي تشوّهه مقاطعات النظام.
 4. **فحص التجميع لا الزمن وحده:** تغيير بسيط في تخطيط الكود قد يزيح محاذاة حلقة (`32B Loop Alignment`) فيغيّر السرعة بـ 5% دون تحسين خوارزمي؛ تحقّق دائمًا بـ `cargo-show-asm` و `perf stat`.
 
 | الأداة / الميزة (Linux) | نوع الاختناق الذي تكشفه | كيف تفسّر نتيجتها؟ |
@@ -312,7 +312,7 @@ sudo perf sched latency
 
 ### 3. الإسناد الدقيق للتعليمات: `perf record` و `perf annotate` مع `PEBS` و `LBR`
 
-في أخذ العينات العادي يتأخر إشعار المقاطعة عدة تعليمات بعد التعليمة التي سبّبت الإخفاق (**Instruction Skid**)، فيُنسَب إخفاق الكاش للسطر التالي خطأً. فعّل **PEBS** (`:pp` أو `:ppp`) و **LBR** (`--call-graph lbr`) لإسناد الإخفاقات بدقة التعليمة:
+في أخذ العينات العادي يتأخر إشعار المقاطعة عدة تعليمات بعد التعليمة التي سبّبت الإخفاق (**Instruction Skid**)، فيُنسَب إخفاق الذاكرة المخبأة للسطر التالي خطأً. فعّل **PEBS** (`:pp` أو `:ppp`) و **LBR** (`--call-graph lbr`) لإسناد الإخفاقات بدقة التعليمة:
 
 ```bash
 # تسجيل عينات دقيقة (PEBS :ppp) مع سجل الفروع الأخير (LBR):
@@ -380,7 +380,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 نفس الانضباط الإحصائي الذي نطبّقه لعزل ضوضاء القياس في `criterion` هو الأساس الذي تبني عليه أداة **`dudect`** (وحزمة `dudect-bencher` في Rust) لاختبار ما إذا كانت دالة تشفيرية **ثابتة الزمن (`Constant-Time`)** فعلًا على العتاد الحقيقي:
 
 - **الآلية:** تُمرّر فئتَين من المدخلات بترتيب عشوائي متداخل (مفتاح ثابت مقابل مفاتيح عشوائية) وتقيس دورات التنفيذ عبر `rdtsc`/`cntvct_el0`، ثم تحسب إحصائية **اختبار Welch's t-test** بين التوزيعَين.
-- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (`p < 0.001%`) وجود تسرّب توقيت يعتمد على السر بسبب تفرّع خفي أو إخفاق كاش أو تحويل LLVM لقناع إلى فرع. راجع [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
+- **حكم النتيجة:** تجاوز **`|t| > 4.5`** يثبت إحصائيًا (`p < 0.001%`) وجود تسرّب توقيت يعتمد على السر بسبب تفرّع خفي أو إخفاق ذاكرة مخبأة أو تحويل LLVM لقناع إلى فرع. راجع [9.2](../level-09-networking-crypto-and-pqc/02-classical-crypto-constant-time-and-zeroize.md) و [11.2](../level-11-reverse-engineering-and-hardening/02-memory-mitigations-and-side-channels.md).
 
 ### 8. جدول مرجعي توضيحي لقياسات المستوى 8 (Linux / AMD Zen 4)
 
@@ -390,7 +390,7 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 | --- | --- | --- | --- |
 | `layout_and_hot_path` | `particle_layout_16k` (`aos_update` مقابل `soa_update`) | `~14–22 µs` ← **`~5–8 µs`** | **~2.5×–3.5×** بفضل استبعاد `mass` من سطور L1d وتمكين Auto-Vectorization |
 | `layout_and_hot_path` | `hot_path_formatting_1k` (`format_alloc_each_iter` مقابل `string_clear_reuse`) | `~28–45 µs` ← **`~11–16 µs`** | **~2.5×–3.0×** بإزالة 1,000 استدعاء `malloc`/`free` من الحلقة |
-| `layout_and_hot_path` | `false_sharing_atomics` (`unpadded_atomics` مقابل `cache_padded_atomics`) | `~700–1,400 µs` ← **`~180–260 µs`** | **~4×–6×** بالقضاء على ارتداد سطر الكاش (`MESI Bouncing`) عبر `align(128)` |
+| `layout_and_hot_path` | `false_sharing_atomics` (`unpadded_atomics` مقابل `cache_padded_atomics`) | `~700–1,400 µs` ← **`~180–260 µs`** | **~4×–6×** بالقضاء على ارتداد سطر الذاكرة المخبأة (`MESI Bouncing`) عبر `align(128)` |
 | `scanner_benchmarks` | `structural_scanner_tape` (`naive` ← `swar_u64` ← `simd_64b`) | `~0.45 GiB/s` ← `~1.1 GiB/s` ← **`~2.5–3.8 GiB/s`** | **~5×–8×** بتحويل الفروع البايتية إلى أقنعة `u64` و `PCLMULQDQ` |
 | `scanner_benchmarks` | `gigatoken_pretokenizer` (`naive` مقابل `simd_64b`) | `~0.35 GiB/s` ← **`~1.6–2.4 GiB/s`** | **~4.5×–6.5×** عبر تصنيف 64 بايت بجدولَي Nibble وقناع استمرار UTF-8 |
 | `scanner_benchmarks` | `simdxml_flat_tape` (`naive` مقابل `simd_64b`) | `~0.40 GiB/s` ← **`~1.8–2.8 GiB/s`** | **~4.5×–7×** عبر أقنعة الوسوم والمحدّدات المزاحة وشريط `Flat Tape` |
@@ -403,4 +403,4 @@ llvm-bolt ./target/release/my-service -o ./target/release/my-service.bolt \
 - طبّق **Top-Down (`TMA`)** عبر `perf stat` لتمييز **Bad Speculation** و **Frontend Bound** و **Backend (Memory/Core) Bound** بدل التخمين.
 - افهم حدود التقاط **`FnMut`** لتجنب تعارض الاستعارة أو التخصيص داخل حلقات القياس، واستخدم **`std::hint::black_box`** كحاجز تحسين لا كحاجز ذاكرة عتادي.
 
-**المصادر:** [Brendan Gregg — *Systems Performance (2nd ed.)*](https://www.brendangregg.com/systems-performance-2nd-edition-book.html)، [Ahmad Yasin — *A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014)*](https://ieeexplore.ieee.org/document/6844459)، [*The Rust Performance Book (Profiling & Benchmarking)*](https://nnethercote.github.io/perf-book/)، توثيق [`criterion`](https://bheisler.github.io/criterion.rs/book/) و [`cargo-flamegraph`](https://github.com/flamegraph-rs/flamegraph) | **السابق:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](01-memory-layout-and-cache-locality.md) | **التالي:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [Brendan Gregg — *Systems Performance (2nd ed.)*](https://www.brendangregg.com/systems-performance-2nd-edition-book.html)، [Ahmad Yasin — *A Top-Down Method for Performance Analysis and Counters Architecture (ISPASS 2014)*](https://ieeexplore.ieee.org/document/6844459)، [*The Rust Performance Book (Profiling & Benchmarking)*](https://nnethercote.github.io/perf-book/)، توثيق [`criterion`](https://bheisler.github.io/criterion.rs/book/) و [`cargo-flamegraph`](https://github.com/flamegraph-rs/flamegraph) | **السابق:** [8.1 تخطيط الذاكرة، محلية الذاكرة المخبأة، التشارك الزائف، و `SoA` مقابل `AoS`](01-memory-layout-and-cache-locality.md) | **التالي:** [8.3 التحسين الصفري التخصيص والمسارات الساخنة](03-zero-allocation-and-hot-paths.md) | **الدليل:** [دليل المستوى](./README.md)

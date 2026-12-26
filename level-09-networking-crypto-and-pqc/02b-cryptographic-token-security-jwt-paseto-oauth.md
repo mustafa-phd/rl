@@ -4,7 +4,7 @@
 
 كما يعتمد على **المقارنة ثابتة الزمن** لبصمات **مفتاح إثبات لتبادل الشيفرة (`PKCE S256` — Proof Key for Code Exchange)** والتوقيعات، والتحقق الإلزامي من المطالبات الزمنية (`exp` للانتهاء، `nbf` لبداية الصلاحية، و `iat` لوقت الإصدار).
 
-**خريطة الدرس:** تشغيل مثال `PASETO v4.local` (رموز أمنية مستقلة عن المنصة) ← صيغة النقل لـ `JOSE` وتثبيت الخوارزمية ← عزل المفاتيح وصدّ حقن `kid` ← تأطير `PAE` ومقارنة `PASETO` بـ `JWT` ← `PKCE S256` وبصمات `OIDC` ← الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS`) وملف `at+jwt` ← ملحق التحصين الإنتاجي.
+**خريطة الدرس:** تشغيل مثال `PASETO v4.local` (رموز أمنية مستقلة عن المنصة) ← صيغة النقل لـ `JOSE` وتثبيت الخوارزمية ← عزل المفاتيح وصدّ حقن `kid` ← تأطير `PAE` ومقارنة `PASETO` برموز الويب `JWT` ← `PKCE S256` وبصمات `OIDC` ← الرموز المقيَّدة بالمرسل (`DPoP` و `mTLS`) وملف `at+jwt` ← ملحق التحصين الإنتاجي.
 
 ## برنامجك الأول: ختم رمز `PASETO v4.local` وفتحه ورفض التلاعب
 
@@ -37,8 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 3. فور محاولة الفتح بسياق مختلف (`b"evil"`)، يُرفَض الرمز فورًا وتُطبع `tampered_rejected=true`.
 
 **حدود الملكية والمختبر العملي المرافق:**
-- **نطاق `9.2ب`:** يمتلك صيغة النقل الشبكية للرموز التشفيرية وتأطير `PAE` (`JOSE`/`JWS`/`JWE`، `PASETO v4`، و `PKCE S256`/`DPoP`/`mTLS`).
-- **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب وتدوير **مجموعة مفاتيح ويب JSON (`JWKS` — JSON Web Key Set)** و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، ويمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) مصفوفة هجمات `JWT`/`OAuth`.
+- **نطاق `9.2ب`:** يمتلك صيغة النقل الشبكية للرموز التشفيرية وتأطير `PAE` (رموز JSON الموقّعة `JWS` والمشفّرة `JWE` ضمن `JOSE`، و`PASETO v4`، و`PKCE S256`/`DPoP`/`mTLS`).
+- **الدروس المكملة:** يمتلك [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) تدفقات الويب وتدوير **مجموعة مفاتيح ويب JSON (`JWKS` — JSON Web Key Set)** و[5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) مفاتيح `API`، ويمتلك [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md) مصفوفة هجمات `JWT` وبروتوكول التفويض `OAuth`.
 - **التنفيذ والمختبر:** استكشف التنفيذ الكامل في [`src/tokens.rs`](../examples/level-09-crypto-pqc/src/tokens.rs) (المُعيد تصدير [`token-primitives`](../examples/token-primitives/))، وطبّق تمارين البداية في [`ex-09-constant-time/src/tokens.rs`](../exercises/ex-09-constant-time/src/tokens.rs).
 
 ---
@@ -77,7 +77,7 @@ println!("pinned algorithm guard verified");
 
 ### خطأ قريب (Near-Miss): منع خلط مفاتيح `RS256 -> HS256` وقت الترجمة
 
-تغليف المفاتيح بـ `Newtype` يجعل تمرير مفتاح `RSA` عام إلى مُحقِّق `HMAC` خطأ ترجمة مستحيل الوقوع:
+تغليف المفاتيح بـ `Newtype` يجعل تمرير مفتاح `RSA` عام إلى مُحقِّق التوقيع المتماثل `HMAC` خطأ ترجمة مستحيل الوقوع:
 
 ```rust
 // ❌ تمرير مفتاح RSA عام إلى مُحقِّق HMAC-SHA256 يفشل وقت الترجمة بفضل Newtype!

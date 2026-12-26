@@ -17,6 +17,9 @@
 | **RAII / `Drop`** | ربط تحرير الموارد (ذاكرة، ملفات، أقفال) بنهاية عمر الكائن تلقائيًا عبر سمة `Drop`. | [المستوى 1](level-01-foundations/README.md) |
 | **ADT (`struct` / `enum`)** | الأنواع الجبرية لتمثيل بيانات النطاق بدقة وجعل الحالات غير الصالحة مستحيلة التمثيل. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
 | **Trait** (السمة) | عقد سلوكي مشترك يمكن تطبيقه على عدة أنواع لتحقيق تعدد الأشكال الساكن أو الديناميكي. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
+| **`HRTB` (`for<'a>`)** | قيود سمات عليا تضمن صلاحية الدالة أو الإغلاق لأي مدة صلاحية `'a` عند الاستدعاء. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
+| **`PhantomData<T>`** | علامة صفرية الحجم (`ZST`) تُعلم المترجم بملكية أو تباين أو مدة صلاحية `T` دون تخزينه فعليًا. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
+| **`Cow<'a, B>`** | مؤشّر ذكي (النسخ عند الكتابة) يحتفظ بمرجع مستعار دون نسخ، ولا يُخصّص نسخة مملوكة إلا عند التعديل. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
 | **`dyn Trait` / `vtable`** | استدعاء ديناميكي وقت التشغيل عبر جدول دوال (`vtable`) بدل توليد نسخة لكل نوع وقت الترجمة. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
 | **Newtype Pattern** | تغليف نوع بدائي داخل `struct Id(u64)` لمنع الخلط العرضي بين قيم متشابهة التمثيل. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
 | **Typestate Pattern** | ترميز حالة الكائن داخل نوعه (مثل `Token<Verified>`) بحيث يرفض المترجم الانتقالات غير المشروعة. | [المستوى 2](level-02-domain-and-abstractions/README.md) |
@@ -26,6 +29,8 @@
 | **Soundness** (السلامة المنطقية) | ضمان أن أي كود آمن (`safe`) يستدعي واجهتك لا يمكنه أبدًا إحداث سلوك غير معرَّف (`UB`). | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 | **Undefined Behavior (`UB`)** | انتهاك لافتراضات المترجم (مثل مرجع متدلٍ أو سباق بيانات) يجعل سلوك البرنامج غير قابل للتنبؤ. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 | **Provenance** (أصل المؤشر) | الصلاحية المنطقية للمؤشر في الوصول إلى نطاق ذاكرة معيّن، وليس مجرد عنوانه الرقمي. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
+| **Strict Provenance** | واجهة قياسية في Rust 2024 تفصل عمليات العناوين عن أصل المؤشر (`addr`/`with_addr`) لمنع `UB`. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
+| **Tree Borrows** | نموذج الترادف الحديث في `Miri` لضبط صلاحيات القراءة والكتابة للمؤشرات المتفرّعة كبديل أدق لـ `Stacked Borrows`. | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 | **Miri** | مفسّر رسمي لكود Rust يكشف السلوك غير المعرَّف وانتهاكات الترادف (`Stacked`/`Tree Borrows`). | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
 | **`#![no_std]`** | البرمجة بالاكتفاء بالمكتبة الأساسية `core` دون نظام تشغيل، للأنظمة المدمجة والنواة. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
 
@@ -37,9 +42,9 @@
 | --- | --- | --- |
 | **Stack vs Heap** | المكدّس سريع ومحدود الحجم ومرتبط بعمر الدالة؛ الكومة مرنة الحجم وتتطلب تخصيصًا ديناميكيًا. | [المستوى 1](level-01-foundations/README.md) |
 | **FFI & ABI** | واجهة الاستدعاء الثنائية (`extern "C"`) لربط Rust بمكتبات C وضبط تخطيط الذاكرة (`#[repr(C)]`). | [المستوى 7](level-07-unsafe-ffi-and-miri/README.md) |
-| **Cache Locality** | ترتيب البيانات المتجاورة في الذاكرة لتقليل إخفاقات الكاش (`Cache Misses`) وتسريع المعالجة. | [المستوى 8](level-08-performance-profiling-simd/README.md) |
-| **False Sharing** | تباطؤ حاد عندما يعدّل خيطان متغيرين مستقلين يقعان بالصدفة داخل نفس سطر الكاش (`64B`). | [المستوى 8](level-08-performance-profiling-simd/README.md) |
-| **SoA vs AoS** | تخزين الحقول في مصفوفات منفصلة (`SoA`) بدل مصفوفة هياكل (`AoS`) لتحسين الكاش والمتجهات. | [المستوى 8](level-08-performance-profiling-simd/README.md) |
+| **Cache Locality** | ترتيب البيانات المتجاورة في الذاكرة لتقليل إخفاقات ذاكرة التخزين المؤقت (`Cache Misses`) وتسريع المعالجة. | [المستوى 8](level-08-performance-profiling-simd/README.md) |
+| **False Sharing** | تباطؤ حاد عندما يعدّل خيطان متغيرين مستقلين يقعان بالصدفة داخل نفس سطر التخزين المؤقت (`64B`). | [المستوى 8](level-08-performance-profiling-simd/README.md) |
+| **SoA vs AoS** | تخزين الحقول في مصفوفات منفصلة (`SoA`) بدل مصفوفة هياكل (`AoS`) لتحسين ذاكرة التخزين المؤقت والمتجهات. | [المستوى 8](level-08-performance-profiling-simd/README.md) |
 | **SIMD / SWAR** | تنفيذ العملية نفسها على عدة بيانات معًا في تعليمة عتاد واحدة (`AVX2`/`NEON`) أو داخل `u64`. | [المستوى 8](level-08-performance-profiling-simd/README.md) |
 | **Zero-Copy Parsing** | تحليل البيانات بالإشارة إلى شرائح `&[u8]` من المخزن الأصلي دون نسخها إلى كائنات جديدة. | [المستوى 9](level-09-networking-crypto-and-pqc/README.md) |
 | **MMIO** | التخاطب مع أجهزة العتاد بقراءة وكتابة عناوين ذاكرة خاصة عبر `read_volatile`/`write_volatile`. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
@@ -47,6 +52,9 @@
 | **eBPF** | برامج محقَّقة أمنيًا تعمل داخل نواة Linux لمراقبة الشبكة والنظام دون تعديل شيفرة النواة. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
 | **`io_uring`** | واجهة إدخال/إخراج غير متزامنة عالية الإنتاجية في Linux عبر طوابير حلقية مشتركة مع النواة. | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
 | **Namespaces & Cgroups v2** | آليتا Linux لعزل رؤية الموارد (`Namespaces`) وتقييد استهلاك CPU والذاكرة (`Cgroups`). | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
+| **`CET` / `PAC`** | حمايات عتادية لسلامة تدفّق التحكّم (`Intel CET` بالمكدّس الظلي، و`ARM PAC` بتوقيع المؤشرات تشفيريًا). | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
+| **`Noise` / `XDP`** | بروتوكول تشفير نقل خفيف (`Noise`) ومعالجة حزم فائقة السرعة عند بطاقة الشبكة (`XDP`) قبل النواة. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) / [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
+| **`OTLP`** | بروتوكول القياس المفتوح (`OpenTelemetry`) لتصدير التتبّعات والمقاييس والسجلات المنظّمة لمنصات المراقبة. | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
 
 ---
 
@@ -60,6 +68,7 @@
 | **ABA Problem** | خداع عملية `CAS` عندما تتغير قيمة من `A` إلى `B` ثم تعود إلى `A` دون أن يلاحظ الخيط. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **`Future` & `Pin`** | حوسبة غير متزامنة تُستطلع تدريجيًا (`Poll`)، ويضمن `Pin` عدم نقلها في الذاكرة إن كانت ذاتية الإشارة. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **Executor & Reactor** | المنفّذ (`Executor`) يجدول المهام الجاهزة، و`Reactor` يوقظها عند جهوزية الإدخال/الإخراج. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
+| **Cancel Safety** (أمان الإلغاء) | ضمان ألا يفقد `Future` بيانات أو يترك حالة فاسدة إذا أُلغي أثناء انتظاره داخل `tokio::select!`. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **Backpressure** (الضغط العكسي) | إبطاء المُنتِج أو رفض الطلبات الزائدة عندما يمتلئ طابور المستهلك لمنع استنزاف الذاكرة. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **Transactional Outbox** | كتابة الحدث في جدول محلي ضمن نفس معاملة قاعدة البيانات ثم إرساله لاحقًا لضمان عدم ضياعه. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **WAL (Write-Ahead Log)** | كتابة التعديلات في سجل متسلسل قبل تطبيقها على الصفحات لضمان المتانة والتعافي بعد الانقطاع. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
@@ -77,7 +86,9 @@
 | **gRPC & Protobuf** | بروتوكول RPC ثنائي سريع فوق `HTTP/2` يعتمد على مخططات `.proto` صارمة الأنواع. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **GraphQL & DataLoader** | لغة استعلام للعميل مع تجميع طلبات (`DataLoader`) لمنع تضخم استعلامات `N+1`. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **ACID & MVCC** | ضمانات المعاملات (الذرّية، الاتساق، العزل، المتانة) وعزل القراءات والكتابات بتعدد النسخ. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **`libsql`** | محرك قواعد بيانات متوافق مع `SQLite` بواجهة Rust غير متزامنة ونسخ مدمج وتوسّع سحابي. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **OAuth 2.0 + PKCE (`S256`)** | بروتوكول تفويض يربط رمز التصريح بمُتحقِّق سري لمنع سرقة الرمز في التطبيقات العامة. | [المستوى 5](level-05-web-and-databases/README.md) |
+| **`DPoP` (`RFC 9449`)** | إثبات حيازة المفتاح لربط رمز الوصول بمفتاح خاص لدى العميل ومنع إعادة استخدامه عند السرقة. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **OIDC & JWKS** | طبقة هوية فوق `OAuth 2.0` تصدر `ID Token` يُتحقق من توقيعه عبر مفاتيح `JWKS` العامة. | [المستوى 5](level-05-web-and-databases/README.md) |
 | **JWT vs PASETO** | صيغتان للرموز الموقّعة/المشفّرة؛ يفرض `PASETO` خوارزميات آمنة افتراضيًا بدل مرونة `JWT` الخطرة. | [المستوى 5](level-05-web-and-databases/README.md) |
 
@@ -88,6 +99,8 @@
 | المصطلح الإنجليزي | المعنى العملي بالعربية | المستوى |
 | --- | --- | --- |
 | **RBAC / ABAC** | التحكم بالوصول حسب الدور (`RBAC`) أو حسب سمات المورد والمستخدم مثل المالك والمستأجر (`ABAC`). | [المستوى 6](level-06-web-and-application-security/README.md) |
+| **`WebAuthn` / `Passkeys`** | معيار مصادقة ويب مقاوم للتصيّد يعتمد على مفاتيح تشفير عتادية مربوطة بنطاق الموقع. | [المستوى 6](level-06-web-and-application-security/README.md) |
+| **`Argon2id`** | خوارزمية تجزئة كلمات مرور مكثّفة الذاكرة مقاومة لهجمات بطاقات الرسوميات (`GPU`) والقنوات الجانبية. | [المستوى 6](level-06-web-and-application-security/README.md) |
 | **IDOR / BOLA** | ثغرة تفويض تسمح للمستخدم بالوصول لمورد غيره بمجرد تغيير المعرّف (`id`) في الطلب. | [المستوى 6](level-06-web-and-application-security/README.md) |
 | **CSRF & CSWSH** | استغلال متصفح الضحية لإرسال طلب مصادَق عليه دون علمه عبر HTTP (`CSRF`) أو WebSocket (`CSWSH`). | [المستوى 6](level-06-web-and-application-security/README.md) |
 | **XSS & SSTI** | حقن شيفرة خبيثة في المتصفح (`XSS`) أو داخل محرك قوالب الخادم (`SSTI`). | [المستوى 6](level-06-web-and-application-security/README.md) |
@@ -98,6 +111,7 @@
 | **Fuzzing (`cargo-fuzz`)** | تغذية الدالة بملايين المدخلات العشوائية الموجَّهة بالتغطية لاكتشاف الانهيارات والذعر. | [المستوى 9](level-09-networking-crypto-and-pqc/README.md) |
 | **Sandboxing (`seccomp`/`Landlock`)** | تقييد استدعاءات النظام ومسارات الملفات المسموحة للعملية لتقليص أثر أي اختراق. | [المستوى 10](level-10-os-nostd-and-ebpf/README.md) |
 | **SBOM & SLSA** | قائمة مكونات البرمجيات (`SBOM`) وإثبات مصدر البناء (`SLSA`) لتحصين سلسلة التوريد. | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
+| **`HSM` / `TPM`** | وحدات أمن عتادية معزولة (`HSM` للخوادم، `TPM` للأجهزة) تحبس المفاتيح وتوقّع دون تصديرها للذاكرة. | [المستوى 11](level-11-reverse-engineering-and-hardening/README.md) |
 | **Property-Based Testing** | التحقق من خصائص عامة على آلاف الحالات المولَّدة آليًا (`proptest`) بدل حالات يدوية محدودة. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |
 | **Bounded Model Checking (Kani)** | فحص رياضي شامل لكل المسارات الممكنة ضمن حدود معيّنة لإثبات غياب الذعر والفيضان والـ `UB`. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |
 | **Deductive Verification** | إثبات عقود رياضية (`requires`/`ensures`) على كل المدخلات عبر `Verus` أو `Creusot`. | [المستوى 12](level-12-formal-verification-and-capstone/README.md) |

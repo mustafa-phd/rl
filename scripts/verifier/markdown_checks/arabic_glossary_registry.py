@@ -1,0 +1,275 @@
+"""Single-source Arabic terminology, acronym glossing, and calque registry."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Tuple
+
+
+@dataclass(frozen=True)
+class GlossaryTermSpec:
+    """Specification for a tracked English technical acronym requiring first-use Arabic glossing."""
+
+    term: str
+    pattern: re.Pattern[str]
+    canonical_gloss: str
+    gloss_stems: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ContextAwareCalqueRule:
+    """A banned Arabic calque or loanword pattern with optional safe-context allowlist."""
+
+    name: str
+    pattern: re.Pattern[str]
+    guidance: str
+    allow_context: re.Pattern[str] | None = None
+
+
+# Explicit anti-pattern / advisory quote markers where quoting a banned term is acceptable.
+ARABIC_TERM_QUOTE_ALLOW_RE = re.compile(
+    r"(?://\s*❌|#\s*❌|بدلًا?\s+من|ممنوع\s+استخدام|لا\s+تقل|لا\s+تكتب)"
+)
+
+
+# Word-bounded transliterated cache and cookie loanwords (preserves valid roots like `كاشف`/`الكاشفة`).
+CACHE_LOANWORD_RE = re.compile(
+    r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?كاش(?:ه|ها|ات)?(?=$|[^\u0621-\u064A])"
+)
+
+COOKIE_LOANWORD_RE = re.compile(
+    r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?كوكي(?:ز|ه|ها|ات)?(?=$|[^\u0621-\u064A])"
+)
+
+
+# Context-aware calque rules for poisoning, execution threads, software wrappers, and compiler drift.
+CONTEXT_AWARE_CALQUE_RULES: Tuple[ContextAwareCalqueRule, ...] = (
+    ContextAwareCalqueRule(
+        name="cache-loanword",
+        pattern=CACHE_LOANWORD_RE,
+        guidance=(
+            "transliterated loanword `كاش`; use natural Arabic "
+            "`ذاكرة التخزين المؤقت` / `التخزين المؤقت` (`Cache`)"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+    ),
+    ContextAwareCalqueRule(
+        name="cookie-loanword",
+        pattern=COOKIE_LOANWORD_RE,
+        guidance=(
+            "transliterated loanword `كوكي`/`كوكيز`; use natural Arabic "
+            "`ملف تعريف الارتباط` / `ملفات تعريف الارتباط` (`Cookie`)"
+        ),
+        allow_context=ARABIC_TERM_QUOTE_ALLOW_RE,
+    ),
+    ContextAwareCalqueRule(
+        name="poisoning-calque",
+        pattern=re.compile(r"تسميم"),
+        guidance=(
+            "awkward calque `تسميم` outside established security-attack contexts; "
+            "use `تلف القفل` / `حالة غير متسقة` / `إفساد الحالة` instead"
+        ),
+        allow_context=re.compile(
+            r"(?:التخزين\s+المؤقت|Cache\s+Poisoning|Host|X-Forwarded-Host|ترويس|البريد|"
+            r"الأدوات|Tool\s+Poisoning|بيانات\s+التدريب|Data\s*&\s*Model\s+Poisoning|"
+            r"Memory\s*&\s*Context\s+Poisoning|الذاكرة\s+والسياق|DNS|ARP|النافذة|"
+            r"الحالة|Smuggling|تهريب|TOTP|التصيّد|هجوم|ثغر|مهاجم|أمن)"
+        ),
+    ),
+    ContextAwareCalqueRule(
+        name="thread-wire-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?"
+            r"(?:سلك|أسلاك|اسلاك)\s+(?:التنفيذ|تنفيذ|العمل|عمل|المعالج|معالجة|مستقل|متعددة|واحد|رئيسي|فرعي)"
+        ),
+        guidance=(
+            "awkward calque `سلك`/`أسلاك` for execution threads; "
+            "use `خيط` / `خيوط` (`Thread`/`Threads`)"
+        ),
+        allow_context=re.compile(r"(?:SPI|I2C|GPIO|MMIO|كهربا|نحاس|دبوس|عتاد|هاتف)"),
+    ),
+    ContextAwareCalqueRule(
+        name="wrapper-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?"
+            r"(?:غلاف|مغلف|مغلّف)\s+(?:برمجي|آمن|غير\s+آمن|إرسال|استدعاء|الدالة|النوع)"
+        ),
+        guidance=(
+            "awkward calque `غلاف`/`مغلف` for software wrappers; "
+            "use `طبقة تغليف` / `واجهة تغليف` / `نوع مُغلِّف` (`Wrapper`)"
+        ),
+        allow_context=re.compile(
+            r"(?:الطرد|بريد|مفتاح\s+تشغيل|Imperative\s+Shell|التنفيذي|التشفير\s+المغل)"
+        ),
+    ),
+    ContextAwareCalqueRule(
+        name="compiler-calque",
+        pattern=re.compile(
+            r"(?:^|[^\u0621-\u064A])(?:[وفبك]?ال|لل|[وفبكل])?مُ?صَ?رّ?ِ?ف(?=$|[^\u0621-\u064A])"
+        ),
+        guidance=(
+            "inconsistent compiler term `مصرف`; use `المترجم` or `المُجمّع` (`Compiler`) consistently"
+        ),
+        allow_context=re.compile(r"(?:مفتوح\s+المصرف|Open-Drain|بنك|مالي|حساب\s+مصرفي)"),
+    ),
+)
+
+
+def _term_re(pattern: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![A-Za-z0-9_-])(?:{pattern})(?![A-Za-z0-9_-])")
+
+
+# Single-source registry of technical acronyms requiring an inline Arabic gloss on first prose use.
+TRACKED_GLOSSARY_TERMS: Tuple[GlossaryTermSpec, ...] = (
+    GlossaryTermSpec(
+        term="LLVM",
+        pattern=_term_re(r"LLVM"),
+        canonical_gloss="بنية التحسين وتوليد الشيفرة الخلفية (`LLVM`)",
+        gloss_stems=("مُجمّع", "مجمّع", "مترجم", "محسّن", "مُحسِّن", "محسِّن", "محرّك التحسين", "توليد الشيفرة", "خلفية الترجمة", "بنية الترجمة"),
+    ),
+    GlossaryTermSpec(
+        term="Miri",
+        pattern=_term_re(r"Miri"),
+        canonical_gloss="مُفسّر Rust الرسمي لكشف السلوك غير المعرّف (`Miri`)",
+        gloss_stems=("مفسّر", "مُفسّر", "مفسر", "أداة فحص", "فاحص", "بالتفسير", "التنفيذ التفسيري", "محاكي", "مُحاكي"),
+    ),
+    GlossaryTermSpec(
+        term="Ed25519",
+        pattern=_term_re(r"Ed25519"),
+        canonical_gloss="خوارزمية التوقيع الرقمي بالمنحنى الإهليلجي (`Ed25519`)",
+        gloss_stems=("توقيع", "تواقيع", "منحن", "إهليلج", "خوارزمية التوقيع", "المفتاح العام"),
+    ),
+    GlossaryTermSpec(
+        term="OAuth",
+        pattern=_term_re(r"OAuth(?:\s*2(?:\.0)?)?"),
+        canonical_gloss="بروتوكول التفويض القياسي (`OAuth 2.0`)",
+        gloss_stems=("تفويض", "التفويض", "مزوّد هوية", "مزوّدي التفويض", "مصادقة"),
+    ),
+    GlossaryTermSpec(
+        term="WebAuthn",
+        pattern=_term_re(r"WebAuthn"),
+        canonical_gloss="معيار مصادقة الويب المقاوم للتصيّد (`WebAuthn`)",
+        gloss_stems=("مصادقة الويب", "المقاومة للتصيّد", "مقاوم للتصيّد", "مفاتيح المرور", "معيار المصادقة", "مصادقة عتادية"),
+    ),
+    GlossaryTermSpec(
+        term="FFI",
+        pattern=_term_re(r"FFI"),
+        canonical_gloss="واجهة استدعاء الدوال الأجنبية (`FFI`)",
+        gloss_stems=("واجهة استدعاء", "الدوال الأجنبية", "دوال أجنبية", "اللغات الأجنبية", "الاستدعاء الثنائي", "الاستدعاء الخارجي", "حدود C", "ربط Rust", "مكتبات C", "التخاطب مع C"),
+    ),
+    GlossaryTermSpec(
+        term="gRPC",
+        pattern=_term_re(r"gRPC"),
+        canonical_gloss="بروتوكول استدعاء الإجراء البعيد الثنائي (`gRPC`)",
+        gloss_stems=("استدعاء الإجراء البعيد", "الاستدعاء البعيد", "الإجراءات البعيدة", "بروتوكول استدعاء", "استدعاء بعيد", "إجراء بعيد"),
+    ),
+    GlossaryTermSpec(
+        term="CSPRNG",
+        pattern=_term_re(r"CSPRNG"),
+        canonical_gloss="مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)",
+        gloss_stems=("مولّد أرقام عشوائية", "مولّد عشوائي", "عشوائي تشفيري", "عشوائية آمنة", "توليد عشوائي"),
+    ),
+    GlossaryTermSpec(
+        term="HMAC",
+        pattern=_term_re(r"HMAC(?:-[A-Za-z0-9]+)?"),
+        canonical_gloss="رمز مصادقة الرسالة المعتمد على التجزئة (`HMAC`)",
+        gloss_stems=("مصادقة الرسالة", "مصادقة الرسائل", "وسم المصادقة", "وسم مصادقة", "رمز المصادقة", "توقيع متماثل", "التوقيع المتماثل"),
+    ),
+    GlossaryTermSpec(
+        term="JWS",
+        pattern=_term_re(r"JWS"),
+        canonical_gloss="صيغة توقيع الويب المعتمد على JSON (`JWS`)",
+        gloss_stems=("توقيع", "موقّع", "الموقّعة", "التوقيع الرقمي", "رموز JSON الموق"),
+    ),
+    GlossaryTermSpec(
+        term="JWE",
+        pattern=_term_re(r"JWE"),
+        canonical_gloss="صيغة تشفير الويب المعتمد على JSON (`JWE`)",
+        gloss_stems=("تشفير", "مشفّر", "المشفّرة", "رموز JSON المشف"),
+    ),
+    GlossaryTermSpec(
+        term="PASETO",
+        pattern=_term_re(r"PASETO"),
+        canonical_gloss="رموز أمنية مستقلة عن المنصة (`PASETO`)",
+        gloss_stems=("رموز أمنية", "الرموز الأمنية", "رموز آمنة", "مستقلة عن المنصة", "صيغة رموز", "رمز موق", "رموز منصة", "بديل آمن"),
+    ),
+    GlossaryTermSpec(
+        term="HKDF",
+        pattern=_term_re(r"HKDF"),
+        canonical_gloss="دالة اشتقاق المفاتيح المعتمدة على HMAC (`HKDF`)",
+        gloss_stems=("اشتقاق المفاتيح", "اشتقاق مفتاح", "دالة اشتقاق"),
+    ),
+    GlossaryTermSpec(
+        term="TPM",
+        pattern=_term_re(r"TPM(?:\s*2\.0)?"),
+        canonical_gloss="وحدة المنصة الموثوقة العتادية (`TPM`)",
+        gloss_stems=("وحدة النظام الأساسي الموثوق", "وحدة المنصة الموثوقة", "شريحة الأمان", "شريحة الثقة", "الوحدة الموثوقة", "شريحة عتادية"),
+    ),
+    GlossaryTermSpec(
+        term="AAD",
+        pattern=_term_re(r"AAD"),
+        canonical_gloss="البيانات المرتبطة المصادَقة دون تشفير (`AAD`)",
+        gloss_stems=("بيانات مرتبطة", "البيانات المرتبطة", "بيانات مصادَقة", "بيانات إضافية", "سياق مصادَق"),
+    ),
+    GlossaryTermSpec(
+        term="DEK",
+        pattern=_term_re(r"DEK"),
+        canonical_gloss="مفتاح تشفير البيانات (`DEK`)",
+        gloss_stems=("مفتاح تشفير البيانات", "مفتاح بيانات", "مفتاح البيانات"),
+    ),
+    GlossaryTermSpec(
+        term="KMS",
+        pattern=_term_re(r"KMS"),
+        canonical_gloss="نظام إدارة المفاتيح (`KMS`)",
+        gloss_stems=("إدارة المفاتيح", "خدمة المفاتيح", "خادم المفاتيح"),
+    ),
+    GlossaryTermSpec(
+        term="ML-DSA",
+        pattern=_term_re(r"ML-DSA(?:-\d+)?"),
+        canonical_gloss="خوارزمية التوقيع الرقمي الشبكي ما بعد الكمّي (`ML-DSA`)",
+        gloss_stems=("التوقيع الرقمي الشبكي", "توقيع رقمي", "توقيع شبكي", "توقيعات ما بعد الكم", "توقيعات", "خوارزمية توقيع"),
+    ),
+    GlossaryTermSpec(
+        term="SLH-DSA",
+        pattern=_term_re(r"SLH-DSA(?:-[A-Za-z0-9]+)?"),
+        canonical_gloss="خوارزمية التوقيع بالتجزئة عديم الحالة (`SLH-DSA`)",
+        gloss_stems=("التوقيع بالتجزئة", "توقيع بالتجزئة", "توقيع عديم الحالة", "توقيعات التجزئة"),
+    ),
+    GlossaryTermSpec(
+        term="FIPS",
+        pattern=_term_re(r"FIPS(?:\s+\d+)?"),
+        canonical_gloss="معيار المعالجة الفيدرالي للمعايير (`NIST FIPS`)",
+        gloss_stems=("معيار", "معايير", "المعايير الفيدرالية", "المعهد الوطني"),
+    ),
+    GlossaryTermSpec(
+        term="ML-KEM",
+        pattern=_term_re(r"ML-KEM(?:-\d+)?"),
+        canonical_gloss="آلية تغليف وتبادل المفاتيح الشبكية (`ML-KEM`)",
+        gloss_stems=("تغليف المفاتيح", "تبادل المفاتيح", "آلية تغليف", "تبادل مفاتيح"),
+    ),
+    GlossaryTermSpec(
+        term="JWT",
+        pattern=_term_re(r"JWT"),
+        canonical_gloss="رمز الويب بصيغة JSON (`JWT`)",
+        gloss_stems=("رمز ويب", "رموز الويب", "رمز JSON", "رموز JSON", "رمز موق", "رموز المصادقة", "رمز مصادقة", "الرموز الموق"),
+    ),
+    GlossaryTermSpec(
+        term="ECDSA",
+        pattern=_term_re(r"ECDSA"),
+        canonical_gloss="خوارزمية التوقيع بالمنحنى الإهليلجي (`ECDSA`)",
+        gloss_stems=("توقيع المنحنى الإهليلجي", "التوقيع الإهليلجي", "منحنيات إهليلجية", "توقيعات", "التوقيعات", "توقيع رقمي"),
+    ),
+    GlossaryTermSpec(
+        term="Argon2id",
+        pattern=_term_re(r"Argon2id"),
+        canonical_gloss="خوارزمية تجزئة كلمات المرور مكثّفة الذاكرة (`Argon2id`)",
+        gloss_stems=("تجزئة كلمات المرور", "اشتقاق مفاتيح كلمات المرور", "اشتقاق كلمات المرور", "خوارزمية تجزئة", "تجزئة بطيئة", "مكثّفة الذاكرة"),
+    ),
+    GlossaryTermSpec(
+        term="SSRF",
+        pattern=_term_re(r"SSRF"),
+        canonical_gloss="تزوير الطلبات من جهة الخادم (`SSRF`)",
+        gloss_stems=("تزوير الطلبات", "تزوير الطلب", "تزوير طلبات", "إجبار الخادم", "جهة الخادم"),
+    ),
+)

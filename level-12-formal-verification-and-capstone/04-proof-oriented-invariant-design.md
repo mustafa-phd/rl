@@ -419,7 +419,7 @@ println!("verifier-gated sealed typestate verified (0B overhead)");
 | **1. كل الكود** | `Newtype`، `Sealed Typestate`، `#![forbid(unsafe_code)]` | نجاح `cargo clippy -- -D warnings` | منخفضة جدًا |
 | **2. المنطق والواجهات** | `cargo test` + `proptest` + `cargo-audit`/`cargo-deny` | تقرير اختبارات + `proptest-regressions/` | منخفضة |
 | **3. محلّلات الشبكة** | `cargo-fuzz` (libFuzzer) | سجل تغطية + كوربس بلا أعطال | متوسطة |
-| **4. كتل `unsafe` وواجهة `FFI`** | **Miri** (`cargo +nightly miri test`) | صفر UB وخلوّ من أخطاء الـ Aliasing | متوسطة |
+| **4. كتل `unsafe` وواجهة الدوال الأجنبية `FFI`** | مُفسّر Rust الرسمي **Miri** (`cargo +nightly miri test`) | صفر UB وخلوّ من أخطاء الـ Aliasing | متوسطة |
 | **5. النواة الحرجة (`TCB`)** | **Kani** (محدود) ← **Verus / Creusot** (استنتاجي) | تقرير `verify_formal.sh --strict` | عالية (محصورة في النواة) |
 
 ---

@@ -4,7 +4,7 @@
 
 **خريطة الدرس:** هجوم استهلاك رابط الاسترداد على `GET` وإغلاقه بخطوتين في `Axum` ← فصل أغراض الرموز بـ `ActionTicket<K>` ← إبطال التذكرة السابقة (`Supersede`) ← استهلاك `MfaReset` ورفع `epoch` الجلسة ← ثغرات الاسترداد وتسميم `Host` و`CVE-2026-55075` ← نمط `Selector + Hashed Validator` لرموز «تذكّرني» ← ملحق التحصين المتقدّم للهوية المؤسسية و`M2M`.
 
-- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: `WebAuthn` و`Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
+- **الدروس المرتبطة:** يُكمِّل هذا الدرس [الدرس 6.1ب: مصادقة الويب `WebAuthn` وتجزئة كلمات المرور `Argon2id` ومزالق `MFA`](01b-passkeys-argon2id-and-mfa-hardening.md)، ويتكامل مع [الدرس 5.3](../level-05-web-and-databases/03-auth-oauth2-oidc-jwt-paseto.md) و[الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md) و[الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md).
 - **الحزمة المرجعية:** راجع `ScopedToken<S>` و`RecoveryService` ([`recovery.rs`](../examples/level-06-web-security/src/modern_auth/recovery.rs)) و`RememberMeStore` ([`remember_me.rs`](../examples/level-06-web-security/src/modern_auth/remember_me.rs)) و`OAuthMixUpGuard` ([`oauth_mixup.rs`](../examples/level-06-web-security/src/modern_auth/oauth_mixup.rs)).
 - **المختبر والأسرار:** راجع [`secret-primitives`](../examples/secret-primitives/src/lib.rs)، وطبّق تمارين المختبر في [`scoped_token.rs`](../exercises/ex-06-web-security/src/modern_auth/scoped_token.rs) و[`session_oauth.rs`](../exercises/ex-06-web-security/src/modern_auth/session_oauth.rs).
 
@@ -210,7 +210,7 @@ assert!(consumed.contains(&old) && live.get(&7) == Some(&cur));
 
 **المشكلة في جملة:** إذا غيّر الضحية كلمة مروره أو أعاد تعيين `MFA` بعد اختراق وبقيت جلسات المهاجم القديمة صالحة، يظل المهاجم داخل الحساب.
 
-**تشبيه حسي واضح:** رفع `epoch` يشبه تغيير قفل الباب الرئيسي بعد فقدان مفتاح: كل نسخة قديمة تتوقف عن الفتح في اللحظة نفسها دون تعقّب مكانها. **حدّ التشبيه:** مع `JWT` عديم الحالة، يجب فحص `epoch` في كاش مركزي سريع وإلا بقيت الرموز صالحة حتى انتهاء `exp`.
+**تشبيه حسي واضح:** رفع `epoch` يشبه تغيير قفل الباب الرئيسي بعد فقدان مفتاح: كل نسخة قديمة تتوقف عن الفتح في اللحظة نفسها دون تعقّب مكانها. **حدّ التشبيه:** مع رموز الويب `JWT` عديمة الحالة، يجب فحص `epoch` في ذاكرة تخزين مؤقت مركزية سريعة وإلا بقيت الرموز صالحة حتى انتهاء `exp`.
 
 **كود قصير:** عند استهلاك التذكرة الحية، ننقلها إلى `consumed` ثم نرفع `epoch` عبر **`saturating_add(1)`** لتسقط كل الجلسات القديمة فورًا:
 
@@ -270,9 +270,9 @@ assert!(build_recovery_url("rec/../../evil").is_err());
 
 **المشكلة في جملة:** تخزين رمز «تذكّرني» كنص خام في قاعدة البيانات والبحث عنه مباشرةً في SQL يعرّضه لقناة توقيت وللسرقة الكاملة عند تسرّب نسخة احتياطية.
 
-**تشبيه حسي واضح:** الأمر يشبه بطاقة استلام المعطف: رقم العلّاقة (`selector`) يحدّد المكان بسرعة، والرمز السري خلف البطاقة (`validator`) يُثبت الملكية؛ فإذا تطابق الرقم وفشل الرمز السري نعلم فورًا أن البطاقة سُرقت ونُبطل جميع بطاقات المالك (`Theft Detection`). **حدّ التشبيه:** نقيّد محارف الجزأين بقائمة سماح `RFC 6265 §4.1.1` (`cookie-octet`) دون `:` لمنع حقن الكوكي.
+**تشبيه حسي واضح:** الأمر يشبه بطاقة استلام المعطف: رقم العلّاقة (`selector`) يحدّد المكان بسرعة، والرمز السري خلف البطاقة (`validator`) يُثبت الملكية؛ فإذا تطابق الرقم وفشل الرمز السري نعلم فورًا أن البطاقة سُرقت ونُبطل جميع بطاقات المالك (`Theft Detection`). **حدّ التشبيه:** نقيّد محارف الجزأين بقائمة سماح `RFC 6265 §4.1.1` (`cookie-octet`) دون `:` لمنع حقن ملف تعريف الارتباط.
 
-**كود قصير:** تحليل كوكي `selector:validator` بقائمة سماح `cookie-octet` الصارمة:
+**كود قصير:** تحليل ملف تعريف الارتباط `selector:validator` بقائمة سماح `cookie-octet` الصارمة:
 
 ```rust
 fn ok_part(part: &str) -> bool {
@@ -333,7 +333,7 @@ println!(
 
 ## تحدي
 
-ابنِ هيكل `DeviceTokenVault` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين الكوكي:
+ابنِ هيكل `DeviceTokenVault` في Rust يطبّق نمط **`Selector + Hashed Validator`** مع **كشف السرقة (`Theft Detection`)** وتحصين ملف تعريف الارتباط:
 1. يتحقق من أن `selector` و`validator` و`next_validator` غير فارغة وضمن قائمة سماح `cookie-octet` وفق `RFC 6265 §4.1.1` باستثناء `:`.
 2. يرفض في `register_device` أي مكون فارغ أو مخالف أو `selector` مكرّر، ويخزّن بصمة `validator` لا النص الخام.
 3. في `rotate_or_revoke`: يرفض المدخلات غير الصالحة (بما فيها `next_validator` الفارغ `""`)، ويرفض التدوير الذاتي (`ValidatorReused`)، ويدوّر البصمة عند النجاح، وعند فشل `validator` يُبطل جميع جلسات المستخدم ويعيد `TheftDetected(user_id)`.
@@ -448,7 +448,7 @@ assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(4
 - **مفاتيح `API Keys`:** اعتمد بادئة ثلاثية (`sk_live_<key_id>_<secret>`) بإنتروبيا `256-bit`، وخزّن **`HMAC-SHA256(pepper, PAE(...))`** داخل `Zeroizing<Vec<u8>>` مع تحقق **`MAC-First`** قبل فحص `revoked` أو `expires_at` (راجع [الدرس 5.3ب](../level-05-web-and-databases/03b-api-keys-and-modern-access-methods.md)).
 - **`mTLS` (`RFC 8705`) و`DPoP` (`RFC 9449`):** اربط رموز `M2M` ببصمة شهادة العميل (`cnf.x5t#S256`) أو بإثبات حيازة مفتاح خاص (`cnf.jkt`) فلا ينفع الرمز المسروق من جهاز آخر (راجع [الدرس 9.2ب](../level-09-networking-crypto-and-pqc/02b-cryptographic-token-security-jwt-paseto-oauth.md)).
 
-### 3. خلط مزوّدي `OAuth` (`RFC 9207`) وآلية «تذكّرني» (`Remember-Me`)
+### 3. خلط مزوّدي التفويض `OAuth` (`RFC 9207`) وآلية «تذكّرني» (`Remember-Me`)
 
 - **`OAuth Mix-Up` و`Login CSRF`:** اربط `state` الفريد بـ `session_id` وبمُصدِر موثَّق (`HttpsIssuer` في `authority-primitives`)، واستهلك `state` ذرّيًا حتى عند الفشل، وقارن `session_id` بزمن ثابت وطابق `iss` حرفيًا (`RFC 9207`).
 - **`Remember-Me` (`Selector + Hashed Validator`):** ابحث بـ `selector` (`128-bit`) وقارن `SHA-256(validator)` (`256-bit`) بزمن ثابت ودوّره فورًا؛ وإذا طابق `selector` وفشل `validator` فأبطل كل جلسات المستخدم.
