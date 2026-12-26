@@ -30,7 +30,7 @@ println!("input={raw_input}, clamped={clamped}");
 
 ---
 
-## 1. حدود FFI والرابط: `unsafe extern "C"`، `#[unsafe(...)]`، وحرفيات `c"..."`
+## 1. حدود واجهة الدوال الأجنبية (`FFI`) والرابط: `unsafe extern "C"`، `#[unsafe(...)]`، وحرفيات `c"..."`
 
 - **سمات الرابط `#[unsafe(...)]`:** سمات مثل **`#[unsafe(no_mangle)]`** و **`#[unsafe(export_name = "...")]`** و **`#[unsafe(link_section = "...")]`** قد تسبّب تصادم رموز الرابط (قاعدة التعريف الواحد — `ODR`) أو وضع بيانات في قسم غير متوافق (**UB صامت**)، لذا أصبحت تتطلب غلاف `unsafe(...)`.
 - **`unsafe extern "C"` والتمييز بين `safe fn` و`unsafe fn`:** إعلان كتلة `extern` نفسها يتطلب `unsafe` لأن خطأ توقيع الواجهة الثنائية للتطبيق (`ABI`) يسبّب UB؛ داخلها نُعلّم الدوال الكلّية الخالية من الشروط المسبقة بـ **`safe fn`** (فتُستدعى بلا `unsafe`) بينما تبقى الدوال المشروطة مثل `libc::abs` و`strlen` بصيغة **`unsafe fn`**.
@@ -150,11 +150,11 @@ let _ = unsafe { abs(-1) };
 let _r: &mut u32 = unsafe { &mut GLOBAL_STATE };
 ```
 
-**لماذا يفشل؟** يلزم Rust 2024 بكتابة `#[unsafe(no_mangle)]` و`unsafe extern "C"`، ويحظر `static_mut_refs` لأن `&mut GLOBAL_STATE` يَعد LLVM بتفرد عالمي (`noalias`) يسهل خرقه عبر الخيوط أو الاستدعاء المتكرّر.
+**لماذا يفشل؟** يلزم Rust 2024 بكتابة `#[unsafe(no_mangle)]` و`unsafe extern "C"`، ويحظر `static_mut_refs` لأن `&mut GLOBAL_STATE` يَعد محسّن المترجم **LLVM** بتفرد عالمي (`noalias`) يسهل خرقه عبر الخيوط أو الاستدعاء المتكرّر.
 
 ### خطأ قريب 2: استدعاء `std::env::set_var` بلا `unsafe` (`E0133`)
 
-على أنظمة POSIX يقرأ كل من `getenv` (في C/FFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل؛ لذلك أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn` في Rust 2024:
+على أنظمة **POSIX** (مثل Linux وUnix) يقرأ كل من `getenv` (في C/FFI) و`std::env::var` مؤشّر **`environ`** العام دون قفل؛ لذلك أصبحت `std::env::set_var` و`remove_var` دوال `unsafe fn` في Rust 2024:
 
 ```rust
 // ❌ في Rust 2024 أصبحت std::env::set_var و std::env::remove_var دوال unsafe fn
@@ -236,7 +236,7 @@ println!("updated={updated:#06b}, observed={observed:#06b}");
 
 ### 1. بوابات التدقيق الست ومخطط مساحة التدقيق
 
-تفرض كل بوابة في **Rust 2024** وسم `unsafe` صريحًا في نقطة الخطر نفسها — بدءًا من حدود `C ABI` وأقسام **Linux ELF** لدى الرابط، وحتى سباقات `environ` في POSIX وارتداد النوع `Never` (`!`) — كما يلخّص الجدول التالي:
+تفرض كل بوابة في **Rust 2024** وسم `unsafe` صريحًا في نقطة الخطر نفسها — بدءًا من حدود `C ABI` وأقسام الملفات التنفيذية **Linux ELF** لدى الرابط، وحتى سباقات `environ` في POSIX وارتداد النوع `Never` (`!`) — كما يلخّص الجدول التالي:
 
 | البوابة في Rust 2024 | الصيغة الإلزامية | ما الذي يُرفَض؟ | الخطر الأمني المُغلَق |
 | --- | --- | --- | --- |
@@ -296,4 +296,4 @@ println!("port={port}, label={label}, zeroed={zeroed_u32}");
 - التزم بكتل `unsafe { ... }` داخل كل `unsafe fn` (`unsafe_op_in_unsafe_fn`)، واستبدل مراجع `static mut` بـ `Atomic*`/`Mutex`/`OnceLock` أو **`&raw const`/`&raw mut`**.
 - تعامل مع **`std::env::set_var`/`remove_var`** كدوال `unsafe` بسبب سباق `environ` في POSIX، وثبّت معاملات النوع صراحةً في كود `unsafe` المعمّم أمام ارتداد النوع **`Never` (`!`)**.
 
-**المصادر:** [The Rust 2024 Edition Guide (`unsafe extern`, Unsafe Attributes, `static_mut_refs`, `unsafe_op_in_unsafe_fn`, `set_var`, Never Type Fallback)](https://doc.rust-lang.org/edition-guide/rust-2024/)، [The Rust Reference (External Blocks & Attributes)](https://doc.rust-lang.org/reference/items/external-blocks.html)، [`std::env::set_var` Docs](https://doc.rust-lang.org/std/env/fn.set_var.html) | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ النواة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](../level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md) | **الدليل:** [دليل المستوى](./README.md)
+**المصادر:** [The Rust 2024 Edition Guide (`unsafe extern`, Unsafe Attributes, `static_mut_refs`, `unsafe_op_in_unsafe_fn`, `set_var`, Never Type Fallback)](https://doc.rust-lang.org/edition-guide/rust-2024/)، [The Rust Reference (External Blocks & Attributes)](https://doc.rust-lang.org/reference/items/external-blocks.html)، [`std::env::set_var` Docs](https://doc.rust-lang.org/std/env/fn.set_var.html) | **السابق:** [7.5 المعقّمات والتتبع المهيكَل وتفريغ الذاكرة](05-sanitizers-tracing-and-core-dumps.md) | **التالي:** [8.1 تخطيط الذاكرة، محلية الكاش، التشارك الزائف، و `SoA` مقابل `AoS`](../level-08-performance-profiling-simd/01-memory-layout-and-cache-locality.md) | **الدليل:** [دليل المستوى](./README.md)

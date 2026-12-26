@@ -376,6 +376,10 @@ println!("nonnull: num={num}, s={s}, empty={}", empty.len());
 // nonnull: num=50, s=principal-rust, empty=0
 ```
 
+**شرح خطوةً بخطوة:**
+1. يؤكّد السطران الأولان أن `Option<NonNull<u64>>` يطابق حجم مؤشّر واحد بفضل **NPO** بينما يكبر `Option<*mut u64>` عنه، وأن `NonNull::new(null_mut())` يعيد `None` بأمان.
+2. تُظهر `shrink_nonnull` التغاير المشترك (`Covariant`) لـ `NonNull<&'static str>` إلى `NonNull<&'a str>`، بينما يثبت `NonNull::dangling()` صلاحية الشرائح الفارغة والأنواع الصفرية الحجم (`ZST`) بلا تخصيص.
+
 وعند محاولة تقليص العمر في `*mut T` يرفض المترجم الشيفرة فورًا لكون `*mut T` غير متغاير (`Invariant`):
 
 <!-- verify: uncoded-compile-fail -->
@@ -388,6 +392,8 @@ fn shrink_raw_mut<'a>(p: *mut &'static str) -> *mut &'a str {
 let mut s: &'static str = "static";
 let _p = shrink_raw_mut(&raw mut s);
 ```
+
+**لماذا يفشل؟** لو سمح المترجم بتقليص `*mut &'static str` إلى `*mut &'a str`، لأمكن الكتابة عبر المؤشّر بمرجع محلي قصير العمر داخل المتغيّر الساكن `s`، مما يولّد **استخدامًا بعد التحرير (`UAF`)** فور خروج المرجع المحلي من النطاق.
 
 ### 3. مخطط الفجوة الصفرية (`NPO`) ودورة حياة `MaybeUninit<T>`
 

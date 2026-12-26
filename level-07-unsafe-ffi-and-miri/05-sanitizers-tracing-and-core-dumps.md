@@ -1,18 +1,18 @@
-# 7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ النواة (`Core Dumps`)
+# 7.5 المعقّمات (`ASan`/`TSan`/`MSan`)، التتبع المهيكَل (`tracing`)، وتفريغ الذاكرة (`Core Dumps`)
 
-بينما يفحص **Miri** كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات LLVM (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **عبر حدود واجهة الدوال الأجنبية (`FFI`)**؛ وفي الإنتاج يوفّر **`tracing`** تتبّعًا مهيكَلًا للمهام المتزامنة، وتكشف **تفريغات النواة (`Core Dumps`)** حالة الذاكرة لحظة الانهيار.
+بينما يفحص **Miri** كود Rust النقي بالتفسير البطيء ولا يعبر حدود C، تكمل **معقّمات البنية الخلفية للمترجم `LLVM` (`ASan`, `TSan`, `MSan`, `LSan`, `HWASan`, `UBSan`)** الدائرة بفحص الكود المترجَم بسرعة شبه أصلية **عبر حدود واجهة الدوال الأجنبية (`FFI`)**؛ وفي الإنتاج يوفّر **`tracing`** تتبّعًا مهيكَلًا للمهام المتزامنة، وتكشف **ملفات تفريغ الذاكرة (`Core Dumps`)** حالة الذاكرة لحظة الانهيار.
 
-> **حدود الملكية:** هذا الدرس (**7.5**) هو المرجع الأساسي لحلقات `ASan`/`TSan`/`Miri` عبر FFI، وتأسيس `tracing` (`Span`/`Event`)، وتحليل تفريغات النواة. لدمج المعقّمات مع `cargo-fuzz`/`AFL++` راجع [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير `tracing` عبر `OpenTelemetry`/`OTLP` راجع [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
+> **حدود الملكية:** هذا الدرس (**7.5**) مرجع حلقات `ASan`/`TSan`/`Miri` عبر FFI، وتأسيس `tracing`، وتحليل تفريغ الذاكرة (`Core Dumps`). لدمج المعقّمات مع `cargo-fuzz`/`AFL++` راجع [9.4](../level-09-networking-crypto-and-pqc/04-fuzzing-and-supply-chain-hardening.md)، ولتصدير `tracing` عبر القياس المفتوح (`OTLP`) راجع [11.5](../level-11-reverse-engineering-and-hardening/05-supply-chain-sbom-slsa-and-observability.md).
 
 **خريطة الدرس:** برنامج `tracing` كامل قابل للتشغيل ← حلقة `Miri` (الترادف في Rust النقي) ← حلقة `ASan` الكاملة (فيضان الكومة ← التقرير الحقيقي ← الإصلاح) ← حلقة `TSan` الكاملة (سباق البيانات ← التقرير الحقيقي ← الإصلاح) ← مثال عملي لفحص حدود FFI بلا فيضان وخطأ قريب (`RefCell`) ← إشارات الانهيار ← ملحق المعقّمات و`Core Dumps`.
 
 ## برنامجك الأول: تتبّع مهيكَل حقيقي بـ `tracing` و`tracing-subscriber`
 
-في خدمات `async` تتداخل مئات المهام على نفس الخيوط؛ السطر النصي المجرد لا يربط الحدث بمعرّف الطلب، وقد يُسرّب طباعة الوسائط أسرارًا حساسة. شغّل هذا البرنامج باستخدام حزمتَي **`tracing`** و **`tracing-subscriber`** بصيغة JSON مع حجب `secret_key` عبر `skip(...)`:
+في خدمات `async` تتداخل مئات المهام على نفس الخيوط؛ السطر النصي المجرد لا يربط الحدث بمعرّف الطلب، وقد يُسرّب طباعة الوسائط أسرارًا حساسة أو يغرق السجلات ببايتات الحمولة الخام. شغّل هذا البرنامج باستخدام حزمتَي **`tracing`** و **`tracing-subscriber`** بصيغة JSON مع حجب `secret_key` و`payload` عبر `skip(...)`:
 
 ```rust
 // [خارجي: يتطلب tracing = "0.1" و tracing-subscriber بخصائص env-filter و json]
-#[tracing::instrument(skip(secret_key), fields(req_id = %id))]
+#[tracing::instrument(skip(secret_key, payload), fields(req_id = %id))]
 fn handle_request(id: u64, payload: &[u8], secret_key: &[u8]) {
     tracing::info!(
         bytes = payload.len(),
@@ -28,7 +28,7 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-عند تشغيله يخرج سجل JSON مهيكَل حقيقي يربط الحدث بالـ `Span` دون تسريب بايت واحد من `secret_key`:
+عند تشغيله يخرج سجل JSON مهيكَل حقيقي يربط الحدث بالـ `Span` دون تسريب بايت واحد من `secret_key` أو إغراق السجل بحمولة `payload`:
 
 ```text
 {"timestamp":"...Z","level":"INFO","fields":{"message":"request verified","bytes":4,"secret_len":14},
@@ -36,7 +36,7 @@ fn main() -> std::process::ExitCode {
 ```
 
 **شرح خطوةً بخطوة:**
-1. يولّد **`#[tracing::instrument(skip(secret_key), fields(req_id = %id))]`** مدى زمنيًا (`Span`) يحمل `req_id` عبر `Display` (`%`) ويحجب `secret_key` تمامًا.
+1. يولّد **`#[tracing::instrument(skip(secret_key, payload), fields(req_id = %id))]`** مدى زمنيًا (`Span`) يحمل `req_id` عبر `Display` (`%`) ويحجب كلًّا من `secret_key` و`payload` تمامًا عن السجل.
 2. يُسجّل `tracing::info!` حقولًا مهيكَلة (`bytes` و`secret_len`) قابلة للفرز والفهرسة بدل نص مبعثر.
 3. يهيّئ `tracing_subscriber::fmt().json()` مخرج JSON، وللمثال الكامل القابل للتشغيل مع `fn main()` راجع [`tracing_spans.rs`](../examples/level-07-unsafe-miri/examples/tracing_spans.rs):
    `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example tracing_spans`
@@ -122,11 +122,11 @@ println!("{buf:?}");
 
 ### ج. TSan (`-Zsanitizer=thread`) — كشف سباق البيانات (`data race`)
 
-**المشكلة:** إذا شاركتَ مؤشّرًا خامًا `*mut u64` بين خيطين عبر `unsafe impl Send` دون قفل أو ذرّية، يقع **سباق بيانات (`Data Race = UB`)** وتُفقَد تحديثات عشوائيًا دون أي خطأ ترجمة.
+**المشكلة:** إذا شاركتَ مؤشّرًا خامًا `*mut u64` بين خيطين عبر `unsafe impl Send` دون قفل أو ذرّية، يقع **سباق بيانات (`Data Race` — سلوك غير معرّف `UB`)** وتُفقَد تحديثات عشوائيًا دون أي خطأ ترجمة.
 
 **التشبيه:** يعمل **ThreadSanitizer (`TSan`)** كـ **مراقب حركة طيران يسجّل لكل موقع ذاكرة آخر خيط قرأه أو كتبه ورتبته الزمنية (`Happens-Before`)**؛ بمجرد وصول خيطين لنفس العنوان مع وجود كتابة بلا مزامنة، يرفع إنذار `data race` بمكدّسي الخيطين معًا، ويتوقف التشبيه عند الأداء لأن TSan يبطّئ البرنامج `5×–15×` ويتطلب `-Zbuild-std`.
 
-#### 1) كود معطوب (كتابة متزامنة غير متزامنة عبر خيطين)
+#### 1) كود معطوب (كتابة متنافسة بلا مزامنة عبر خيطين)
 
 في المقتطف التالي نمرّر نفس المؤشّر الخام `*mut u64` إلى خيطين يجمعان فيه `10_000` مرة بلا أي قفل أو عملية ذرّية:
 
@@ -136,12 +136,10 @@ println!("{buf:?}");
 struct RawCounter(*mut u64);
 // SAFETY: (غير متحقق عمدًا — سباق بيانات متعمّد لتجربة TSan)
 unsafe impl Send for RawCounter {}
-
 fn bump(p: RawCounter) {
-    // SAFETY: (غير متحقق عمدًا — كتابة متزامنة بلا مزامنة لتجربة TSan)
+    // SAFETY: (غير متحقق عمدًا — كتابة متنافسة بلا مزامنة لتجربة TSan)
     unsafe { for _ in 0..10_000 { *p.0 += 1; } }
 }
-
 let mut val = Box::new(0u64);
 let p = RawCounter(&raw mut *val);
 let (t1, t2) = (std::thread::spawn(move || bump(p)), std::thread::spawn(move || bump(p)));
@@ -164,20 +162,22 @@ RUSTFLAGS="-Zsanitizer=thread" cargo +nightly run -Zbuild-std --target x86_64-un
 ==================
 WARNING: ThreadSanitizer: data race (pid=6391)
   Read of size 8 at 0x720400000000 by thread T2:
-    #0 demo::main::{closure#1} src/main.rs:20 (demo+0x19d648)
+    #0 demo::bump src/main.rs:8 (demo+0x19d648)
+    #1 demo::main::{closure#1} src/main.rs:12 (demo+0x19d690)
   Previous write of size 8 at 0x720400000000 by thread T1:
-    #0 demo::main::{closure#0} src/main.rs:14 (demo+0x19d54c)
+    #0 demo::bump src/main.rs:8 (demo+0x19d54c)
+    #1 demo::main::{closure#0} src/main.rs:12 (demo+0x19d594)
   Location is heap block of size 8 at 0x720400000000 allocated by main thread:
     #0 malloc ??:? (demo+0x10e950)
-    #9 main src/main.rs:9 (demo+0x1a2190)
-SUMMARY: ThreadSanitizer: data race src/main.rs:20 in demo::main::{closure#1}
+    #9 demo::main src/main.rs:10 (demo+0x1a2190)
+SUMMARY: ThreadSanitizer: data race src/main.rs:8 in demo::bump
 ==================
 ```
 
 **كيف تقرأ تقرير TSan في 3 سطور؟**
-- **الوصول المتعارض الأول (`Read of size 8 ... by thread T2`):** الخيط `T2` يقرأ 8 بايتات عند السطر `20` من نفس العنوان `0x720400000000`.
-- **الوصول المتعارض السابق (`Previous write of size 8 ... by thread T1`):** الخيط `T1` كتب في نفس العنوان عند السطر `14` دون أي علاقة `Happens-Before` (لا قفل ولا ذرّية).
-- **مصدر التخصيص (`Location is heap block of size 8 ... allocated by main thread`):** يربط العنوان المتنازَع عليه مباشرةً بـ `Box::new(0u64)` في السطر `9`.
+- **الوصول المتعارض الأول (`Read of size 8 ... by thread T2`):** الخيط `T2` يقرأ 8 بايتات عند السطر `8` (`*p.0 += 1` داخل `bump` المستدعاة من السطر `12`) من نفس العنوان `0x720400000000`.
+- **الوصول المتعارض السابق (`Previous write of size 8 ... by thread T1`):** الخيط `T1` كتب في نفس العنوان عند السطر `8` (`*p.0 += 1` داخل `bump` المستدعاة من السطر `12`) دون أي علاقة `Happens-Before` (لا قفل ولا ذرّية).
+- **مصدر التخصيص (`Location is heap block of size 8 ... allocated by main thread`):** يربط العنوان المتنازَع عليه مباشرةً بـ `Box::new(0u64)` في السطر `10`.
 
 #### 3) الإصلاح السليم (يجتاز TSan بصفر تحذيرات ويطبع `val=20000`)
 
@@ -248,7 +248,7 @@ thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` is not `Sync`
 
 ---
 
-## 3. فرز إشارات الانهيار (`SIGSEGV` / `SIGBUS` / `SIGABRT`) وخط التشخيص الرباعي
+## 2. فرز إشارات الانهيار (`SIGSEGV` / `SIGBUS` / `SIGABRT`) وخط التشخيص الرباعي
 
 عندما تنهار خدمة إنتاجية بسبب كود `unsafe` أو مكتبة C، تحدّد إشارة النظام نقطة البدء في التشخيص:
 
@@ -277,7 +277,7 @@ thread::spawn(move || { // خطأ ترجمة E0277: `RefCell<u32>` is not `Sync`
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا `tracing` بدل `log` في `async`؟** لأن `Span` ينتقل مع المهمة عبر `.instrument(span)` مهما تنقّلت بين الخيوط، بينما تفقد السجلات النصية البسيطة سياق الطلب.
-- **حدود المعقّمات:** لا يمكن تفعيل `ASan` و`TSan` معًا في بناء واحد؛ شغّل لكل معقّم وظيفة CI مستقلة. ويمرَّر `--target` لعزل `RUSTFLAGS` عن `build.rs` والماكرو الإجرائية، بينما يتطلب `MSan` و`TSan` إعادة بناء `std` عبر `-Zbuild-std` وتثبيت `rust-src`.
+- **حدود المعقّمات:** لا يمكن تفعيل `ASan` و`TSan` معًا في بناء واحد؛ شغّل لكل معقّم وظيفة تكامل مستمر (**CI**) مستقلة. ويمرَّر `--target` لعزل `RUSTFLAGS` عن `build.rs` والماكرو الإجرائية، بينما يتطلب `MSan` و`TSan` إعادة بناء `std` عبر `-Zbuild-std` وتثبيت `rust-src`.
 - **حماية الأسرار في السجلات والتفريغات:** وجّه سجلات `tracing` بصيغة JSON إلى `stdout` مع `skip(...)` للأسرار، ولا ترفع ملفات `Core Dump` غير منقّحة إلى تخزين مشترك لأنها تكشف الذاكرة الخام والمفاتيح العابرة.
 
 ## خطأ شائع
@@ -337,7 +337,7 @@ println!("ok={:?}, oob={:?}", checked_slice(&pkt, 1, 2), checked_slice(&pkt, usi
 | **Miri** | كل سلوك غير معرّف (`UB`) في Rust (الترادف، Uninit، تسريب) | **لا** | بطيء (10×–100×) — لاختبارات الوحدة |
 | **ASan** (`AddressSanitizer`) | Use-after-free، Buffer overflow، تسريب | **نعم** | ~2× — ممتاز لـ `unsafe` وFFI وFuzzing |
 | **LSan** (`LeakSanitizer`) | تسريب الذاكرة دون تتبّع كل قراءة/كتابة | **نعم** | شبه صفري — يفحص عند خروج العملية |
-| **HWASan** (`HWAddressSanitizer`) | UAF وOverflow بوسوم عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل من ASan |
+| **HWASan** (`HWAddressSanitizer`) | الاستخدام بعد التحرير (`UAF`) وOverflow بوسوم عتادية على ARM64 Linux | **نعم** | ~1.3×–1.5× وبذاكرة أقل من ASan |
 | **TSan** (`ThreadSanitizer`) | سباقات البيانات في الخيوط والذرّيات وFFI | **نعم** | ~5×–15× — لاختبارات التزامن |
 | **MSan** (`MemorySanitizer`) | قراءة ذاكرة غير مهيّأة | **نعم** | ~3× — يتطلب إعادة بناء `std` والتبعيات |
 | **UBSan** (`UndefinedBehaviorSanitizer`) | UB لغة C (فيضان بإشارة، `NULL`/محاذاة، إزاحة) | **نعم** | ~1.2×–1.5× — مع `-fno-sanitize-recover=all` |
@@ -368,6 +368,8 @@ CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all" \
   cargo +nightly test --target x86_64-unknown-linux-gnu
 ```
 
+يمرّر الخيار `--target` أعلام المعقّم إلى الهدف وحده دون إفساد `build.rs` أو الماكرو الإجرائية، بينما يعيد `-Z build-std` بناء المكتبة القياسية لتغطية `TSan` و`MSan`.
+
 ### 3. سياسة `split-debuginfo` و`Core Dumps` في الإنتاج
 
 - **فصل رموز التنقيح:** تجنّب شحن `debuginfo=2` داخل ثنائي الإنتاج المنشور؛ افصل الرموز عبر **`split-debuginfo=packed`** أو **`objcopy --only-keep-debug`** واحفظ ملف الرموز في مخزن خاص لتحليل `Core Dump` لاحقًا.
@@ -387,6 +389,8 @@ rust-lldb target/release/my_app -c core.12345  # داخل lldb: bt all
 # تعطيل Core Dumps في الخدمات الحساسة للأسرار:
 ulimit -c 0                                    # وبرمجيًا: prctl(PR_SET_DUMPABLE, 0)
 ```
+
+بفصل رموز التنقيح خارج الثنائي المنشور (`split-debuginfo=packed`) تحافظ على صغر حجم الإصدار الإنتاجي دون فقدان القدرة على تحليل مكدّسات الخيوط عند الانهيار، بينما تمنع `ulimit -c 0` و`prctl` تسريب المفاتيح العابرة في الخدمات الحساسة.
 
 ---
 

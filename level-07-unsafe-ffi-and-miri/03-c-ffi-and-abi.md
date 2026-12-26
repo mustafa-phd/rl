@@ -77,6 +77,7 @@ fn main() {
         .file("csrc/ffi_demo.c")
         .include("csrc")
         .warnings(true)
+        .warnings_into_errors(true)
         .compile("ffi_demo");
 }
 ```
@@ -180,7 +181,7 @@ println!("digits={digits}");
 **شرح خطوةً بخطوة:**
 1. نحفظ الاسم الثنائي بـ `#[unsafe(no_mangle)]` ونلتزم باتفاقية `pub unsafe extern "C" fn` مع عقد `# Safety`.
 2. نتحقق أولًا من `ptr.is_null()` ونعيد `-1` فورًا قبل أي تفكيك.
-3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام ASCII فيطبع `digits=5`.
+3. نقرأ البايتات عبر `CStr::from_ptr` ونعدّ الأرقام العشرية بترميز **ASCII** فيطبع `digits=5`.
 
 ### ب. حجز الذعر (`panic!`) على حدود FFI بـ `catch_unwind`
 
@@ -214,7 +215,7 @@ println!("ok={}, caught={}", rust_safe_div(42, 6), rust_safe_div(42, 0));
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
 - **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
-- **مثال حدود C FFI المعزول (`libc::abs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary`.
+- **مثال حدود C FFI المعزول (`libc::abs` وجسر C المُترجَم `csrc/ffi_demo.c` و`src/c_bridge.rs`):** شغّل [`examples/c_ffi_boundary.rs`](../examples/level-07-unsafe-miri/examples/c_ffi_boundary.rs) عبر `cargo run --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --example c_ffi_boundary` (ولردود النداء الإنتاجية استخدم `checked_mul` أو `wrapping_mul` لتجنّب فيضان الضرب داخل `extern "C"`).
 
 ### خطأ قريب (Near-Miss): استدعاء دالة `extern "C"` بلا `unsafe`
 
@@ -351,9 +352,13 @@ println!("flag={}", 2u8 != 0);
 // flag=true
 ```
 
-3. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
-4. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`):** تطابق مؤشّر دالة C قابل للفراغ عبر **NPO** (`NULL` ↔ `None`).
-5. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
+**شرح خطوةً بخطوة:**
+1. يحوّل `CodecMode::try_from` أي رقم `c_int` قادم من C بأمان ويرفض القيم غير المعرّفة بدل قبول `enum` مباشرةً.
+2. تفحص `with_c_u16_samples` حالة `(NULL, 0)` أولًا ثم `is_null()` والمحاذاة وفيضان `checked_mul`، وتُمرّر الشريحة لإغلاق `for<'a>` كي لا تتسرّب خارج عمرها.
+
+4. **المقابض المعتمة (`Opaque Handles`) بـ `#[repr(transparent)]` وتحسين الفجوة الصفرية (`NPO`) و`ManuallyDrop`:** عرّف هيكل C المعتم بـ `PhantomData<(*mut u8, PhantomPinned)>` لإلغاء `Send`/`Sync`/`Unpin` فقط (Auto-Trait Opt-Out)، وغلّفه بـ **`#[repr(transparent)] struct TimerGuard(NonNull<OpaqueTimer>)`** (حقل واحد غير صفري وإلا خطأ `E0690`) فيحصل `Option<TimerGuard>` على **NPO**، ولنقل الملكية للخارج دون `Drop` استخدم `ManuallyDrop::new(self)`.
+5. **ردود النداء القابلة للفراغ (`Option<extern "C" fn(...)>`):** تطابق مؤشّر دالة C قابل للفراغ عبر **NPO** (`NULL` ↔ `None`).
+6. **إشارة `c_char` المحمولة:** استخدم `c_char` دائمًا للتوافق بين `x86_64` و`aarch64`.
 
 ```rust
 use std::{ffi::{c_char, c_int}, marker::{PhantomData, PhantomPinned}, mem::size_of};
@@ -403,6 +408,10 @@ println!("cb={}", cb.map_or(-1, |f| f(21)));
 // cb=42
 ```
 
+**شرح خطوةً بخطوة:**
+1. يمنع `OpaqueTimer` النسخ والمشاركة والنقل (`PhantomData<(*mut u8, PhantomPinned)>`)، بينما يغلّفه `TimerGuard(NonNull<OpaqueTimer>)` بسمة `#[repr(transparent)]` ليطابق `Option<TimerGuard>` حجم مؤشّر واحد (NPO) ويُغلق تلقائيًا عبر `Drop`.
+2. يطابق النوع `NullableCb = Option<extern "C" fn(c_int) -> c_int>` مؤشّر دالة C قابلًا للفراغ؛ وتستخدم `scale_by_two` العملية `wrapping_mul(2)` لتجنّب فيضان الضرب، فيطبع `cb=42`.
+
 ### 2. توليد الروابط آليًا (`bindgen` و`cbindgen`)
 
 كتابة تواقيع C يدويًا تسبّب انحراف ABI صامتًا (UB)؛ استخدم **`bindgen`** لتوليد Rust من `.h` داخل `build.rs`، و **`cbindgen`** لتوليد `.h` من Rust:
@@ -410,7 +419,7 @@ println!("cb={}", cb.map_or(-1, |f| f(21)));
 | الاتجاه | الأداة | المدخل ← المخرج | نقطة التشغيل |
 | --- | --- | --- | --- |
 | **`C → Rust`** | **`bindgen`** | `wrapper.h` → `$OUT_DIR/bindings.rs` | داخل `build.rs` ثم `include!` في `src/lib.rs` |
-| **`Rust → C`** | **`cbindgen`** | `src/lib.rs` → `include/my_ffi.h` | أمر CLI أو خطوة CI (`git diff --exit-code`) |
+| **`Rust → C`** | **`cbindgen`** | `src/lib.rs` → `include/my_ffi.h` | أمر سطر الأوامر (**CLI**) أو خطوة التكامل المستمر (**CI**) (`git diff --exit-code`) |
 
 ```rust
 // [خارجي: يتطلب bindgen في [build-dependencies] وlibclang — يُستدعى من build.rs]
@@ -440,6 +449,8 @@ fn generate_bindings() {
 cargo install --locked cbindgen
 cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
 ```
+
+يولّد هذا الأمر ترويسة C محدَّثة من شيفرة Rust، وبتشغيل `git diff --exit-code` في التكامل المستمر تضمن عدم انحراف واجهة C عن التعديلات الجديدة.
 
 ### 3. خمسة أفخاخ كلاسيكية عند حدود C FFI
 
