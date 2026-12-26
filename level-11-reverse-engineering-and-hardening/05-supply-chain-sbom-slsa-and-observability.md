@@ -6,7 +6,9 @@
 
 ## برنامجك الأول: التحقق التشفيري قبل تحليل الحمولة (`Verify-Before-Parse`)
 
-عند استلام إثبات مصدر موقَّع من الشبكة، القاعدة الذهبية هي: **افحص سقف الحجم والتوقيع التشفيري قبل أن يلمس المحلّل أي بايت من الحمولة!** لنشغّل دالة قصيرة ترفض الحمولة الفاسدة `[0xff, 0xfe]` بخطأ التوقيع قبل محاولة فك `UTF-8` أصلًا:
+**المشكلة:** تحليل إثبات مصدر (`SLSA`) أو ملف `JSON` غير موثوق قبل التحقق من حجمه وتوقيعه التشفيري يعرّض المحلّل لهجمات استنفاد الذاكرة وثغرات التحليل.
+
+**التشبيه:** قاعدة `Verify-Before-Parse` تشبه **فحص وزن الظرف وختم الشمع الرسمي عند البوابة قبل فتحه وقراءة ما بداخله**: أي ظرف مكسور الختم يُرفض مغلقًا فورًا؛ ويتوقف التشبيه لأن التوقيع السليم يثبت هوية المُصدِر فقط ولا يغني عن فحص حدود الحقول بعد فكّ الترميز.
 
 ```rust
 const MAX_PAYLOAD: usize = 64 * 1024;
@@ -26,7 +28,9 @@ println!("ok={:?}", verify_and_decode(b"builder=gha-slsa3", true));
 // ok=Ok("builder=gha-slsa3")
 ```
 
-تأمّل كيف أُوقفت البايتات الفاسدة عند بوابة التوقيع قبل وصولها لمحلّل النصوص.
+**شرح خطوةً بخطوة:**
+1. تفحص الدالة سقف الحجم (`MAX_PAYLOAD`) ثم صلاحية التوقيع (`sig_ok`) أولًا، فتُرفض البايتات الفاسدة `[0xff, 0xfe]` بخطأ التوقيع قبل وصولها أصلًا إلى `from_utf8`.
+2. بعد اجتياز بوابة التوقيع فقط، تفكّ `UTF-8` وتتحقق من سقف طول الحقل (`MAX_FIELD_LEN`) قبل إرجاع النص الصالح `Ok("builder=gha-slsa3")`.
 
 **حدود الملكية والترابط المنهجي:**
 
@@ -142,12 +146,12 @@ println!("OTLP child span={} parent={:?}", child.span_id, child.parent_id);
 3. في الإنتاج نربط `tracing` بمصدّر `OTLP` مع `skip(secret)` لحجب الأسرار (ينسّق `%` عبر `Display` و`?` عبر `Debug`):
 
 ```rust
-// [خارجي: tracing, tracing-subscriber, tracing-opentelemetry, opentelemetry_sdk]
+// [خارجي: tracing, tracing-subscriber, tracing-opentelemetry]
 use tracing::instrument;
 use tracing_subscriber::prelude::*;
 
-fn init_telemetry(tracer: opentelemetry_sdk::trace::Tracer) {
-    let layer = tracing_opentelemetry::layer().with_tracer(tracer);
+fn init_telemetry() {
+    let layer = tracing_opentelemetry::layer();
     tracing_subscriber::registry().with(layer).init();
 }
 

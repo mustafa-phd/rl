@@ -1,4 +1,5 @@
 [workspace]
+members = [".", "aya-ebpf", "aya-ebpf-macros"]
 resolver = "3"
 
 [package]
@@ -16,6 +17,7 @@ publish = false
 [dependencies]
 # Level 10 host-compilable external crates
 aya = "0.13"
+aya-ebpf = { path = "aya-ebpf" }
 cap-std = "3"
 critical-section = "1"
 embedded-hal = "1.0"

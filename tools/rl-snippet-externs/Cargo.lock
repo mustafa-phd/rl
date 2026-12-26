@@ -369,6 +369,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aya-ebpf"
+version = "0.1.0"
+dependencies = [
+ "aya-ebpf-macros",
+]
+
+[[package]]
+name = "aya-ebpf-macros"
+version = "0.1.0"
+
+[[package]]
 name = "aya-obj"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3178,6 +3189,7 @@ dependencies = [
  "async-graphql-axum",
  "axum 0.8.9",
  "aya",
+ "aya-ebpf",
  "bindgen",
  "cap-std",
  "color-eyre",

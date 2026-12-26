@@ -14,6 +14,7 @@ use async_graphql as _;
 use async_graphql_axum as _;
 use axum as _;
 use aya as _;
+use aya_ebpf as _;
 use bindgen as _;
 use cap_std as _;
 use color_eyre as _;

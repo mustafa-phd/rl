@@ -2,7 +2,7 @@
 
 برامج الأنظمة الحقيقية تتفاعل مع البيئة عبر 5 ركائز: قراءة الوسيطات والمتغيرات (**`std::env`** و **`clap`**)، الإدخال/الإخراج المخزَّن مؤقتًا (**`BufReader`/`BufWriter`**)، نظام الملفات (**`std::fs`**)، تشغيل العمليات الفرعية (**`std::process::Command`**)، والتسلسل الآمن للبيانات (**`serde`** لصيغ التبادل النصية مثل JSON و TOML وصيغة Postcard وبدائل ثنائية مُصانة مثل `rkyv`/`borsh`).
 
-**خريطة الدرس:** نبدأ بالتدفقات المخزَّنة (`BufRead` و `Write`)، ثم القراءة الصفرية التخصيص بـ `read_line` + `buf.clear()`، ثم تشغيل العمليات الفرعية بـ `Command` ونظافة مخرجات `stdout`/`stderr`، ونختم بـ `clap` و `serde` وقسم متقدم اختياري لتفادي `Deadlock` في الأنابيب والكتابة الذرّية.
+**خريطة الدرس:** نبدأ بالتدفقات المخزَّنة (`BufRead` و `Write`)، ثم القراءة الصفرية التخصيص بـ `read_line` + `buf.clear()` وبدائية القراءة المقيّدة المشتركة (`bounded-io-primitives`)، ثم تشغيل العمليات الفرعية بـ `Command` ونظافة مخرجات `stdout`/`stderr`، ونختم بـ `clap` و `serde` وقسم متقدم اختياري لتفادي `Deadlock` في الأنابيب والكتابة الذرّية.
 
 ---
 
@@ -113,6 +113,36 @@ assert_eq!(matched, 1, "نسيان buf.clear() جعل السطر INFO يطابق
 ```
 
 **لماذا يفشل وقت التشغيل؟** لأن `read_line` يُلحق كل سطر جديد بنهاية `buf` دون مسح السطر السابق، فتبقى كلمة `"ERROR"` عالقة في الذاكرة وتطابق السطر الثاني خطأً.
+
+### حزمة مساحة العمل المشتركة: القراءة المقيّدة (`bounded-io-primitives`)
+
+**المشكلة في جملة:** تكرار حلقة `take(max + 2).read_until` وتجريد `\r\n` يدويًا في كل حزمة يضاعف أخطاء حدود البايتات ويترك ثغرات استنزاف الذاكرة (`OOM DoS`) عند نسيان فحص السقف.
+
+**تشبيه حسي واضح:** حزمة [`bounded-io-primitives`](../examples/bounded-io-primitives/src/lib.rs) تشبه **بوابة قياس موحّدة عند مدخل المستودع**: تمرّر كل سطر داخل السقف المعتمد وتُعيد فورًا رفضًا صريحًا (`InvalidData`) لأي شحنة تتجاوزه دون تحميلها في الذاكرة؛ ويتوقف التشبيه عند ترميز النصوص، لأن البدائية تعمل على شرائح بايتات خام (`&[u8]`) لتتفادى فرض `UTF-8` قبل التحقق.
+
+**كود قصير:**
+
+```rust
+// [خارجي: يتطلب bounded-io-primitives] قراءة الأسطر والتدفقات بسقف بايتات صارم
+use bounded_io_primitives::{for_each_bounded_line, read_to_end_bounded};
+use std::io::BufReader;
+
+#[test]
+fn bounded_io_primitives_demo() {
+    let mut lines = Vec::new();
+    for_each_bounded_line(BufReader::new(&b"ok\r\nerr\n"[..]), 8, |line| {
+        lines.push(line.to_vec());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(lines, vec![b"ok".to_vec(), b"err".to_vec()]);
+    assert!(read_to_end_bounded(&b"123456"[..], 4).is_err());
+}
+```
+
+**ما يحدث خطوة خطوة:**
+1. تقرأ **`for_each_bounded_line`** كل سطر بسقف `max_line_bytes` وتجرّد `\n` و `\r\n` فقط دون إسقاط `\r` العاري عند `EOF`.
+2. تقرأ **`read_to_end_bounded`** تدفق `Read` حتى `max_bytes + 1` بايت على الأكثر ثم تفشل بإغلاق آمن (`InvalidData`) فور تجاوز السقف، وتُعاد استخدامها عبر `level-03-core-lib` و `level-04-tokio`.
 
 ---
 
