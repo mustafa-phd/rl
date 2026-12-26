@@ -2,7 +2,7 @@
 
 حتى لو خلا كود التطبيق من ثغرات الحقن، يمكن إسقاط المنظومة عبر **سجل `DNS` معلّق (`Subdomain Takeover`)** أو غياب قيود **`DNS CAA`** أو تعداد أسماء **`IIS Tilde (~1)`**، أو **طلب واحد غير مصادَق عليه يُطلق `panic!` أو `Zip Bomb`**، أو **ترقيع مسار سطحي يُكسر بـ `/health/.%2e/metrics` أو `/%6detrics` أو `/ｍｅｔｒｉｃｓ` (`Patch Bypass`)**.
 
-**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` وتعداد `IIS Tilde (~1)` و`DNS CAA` (`RFC 8659`) ← هجمات التوافر (`DoS`) ومحلّل `TLV` بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار المحصَّن ضد `/%6detrics` و`Unicode` ← طبقات حماية التوافر في `Axum`/`tower_http` ← ملحق التحصين المتقدّم (`classify_route` و`CAA` و`h2` `CVE-2024-28182` والحاويات).
+**خريطة الدرس:** مختبر هجوم ودفاع تجاوز الترقيع في `Axum` ← `Subdomain Takeover` ← تعداد `IIS Tilde (~1)` ← سجلات `DNS CAA` (`RFC 8659`) ← التوافر (`DoS`) ومحلّل `TLV` بلا `panic!` ← حارس `Zip Bomb` (`StreamingInflationGuard`) ← طيّ `Fullwidth` وتصنيف المسار ضد `/%6detrics` و`Unicode` ← طبقات حماية `Axum`/`tower_http` ← ملحق التحصين المتقدّم (`classify_route` و`CAA` و`h2` والحاويات).
 
 - **التطبيق المرجعي المرافق:** راجع ضوابط البروتوكول والترميز بلا `panic!` في [`src/protocol/smuggling.rs`](../examples/level-06-web-security/src/protocol/smuggling.rs) و[`src/protocol/cache.rs`](../examples/level-06-web-security/src/protocol/cache.rs) و[`src/protocol/encoding.rs`](../examples/level-06-web-security/src/protocol/encoding.rs).
 - **مختبر البداية (`Starter Lab`):** طبّق التمارين 5–8 (`parse_bounded_header`، `check_decompression_budget`، `is_admin_path`، `detect_dangling_cname`) في [`src/protocol_dos/parsing_cache.rs`](../exercises/ex-06-web-security/src/protocol_dos/parsing_cache.rs).
@@ -77,15 +77,60 @@ curl -i -H "X-Route-Path: /health" http://127.0.0.1:3000/gate
 
 ---
 
-## 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`) وتعداد `IIS Tilde (~1)` وسجلات `DNS CAA`
+## 1. الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`)
 
-**المشكلة في جملة:** ترك سجل `CNAME` معلّقًا بعد حذف مورد سحابي يفتح **`Subdomain Takeover`**، وترك أسماء التوافق القصيرة `8.3` في خوادم Microsoft IIS يكشف الملفات المخفية عبر **تعداد `IIS Tilde (~1)`** (مثل `BACKUP~1.ZIP`)، وغياب **`DNS CAA` (`RFC 8659`)** يسمح لأي جهة إصدار شهادات بإصدار شهادة `TLS` لنطاقك.
+**المشكلة في جملة:** ترك سجل `CNAME` يشير إلى مورد سحابي محذوف (مثل صفحة `GitHub Pages` أو `Azure`) يسمح للمهاجم بحجز الاسم السحابي واستضافة محتوى خبيث على نطاقك الرسمي.
 
-- **الاستيلاء على النطاقات الفرعية (`Subdomain Takeover`):** احذف سجل `DNS` قبل حذف المورد السحابي في `Terraform`/`OpenTofu`، واستخدم بادئة `__Host-` للكوكيز الحساسة.
-- **تعداد `IIS Tilde (~1)`:** في خوادم Microsoft IIS ذات توافق أسماء `8.3` القصيرة (`BACKUP~1.ZIP`)، يكتشف المهاجم أول 6 أحرف من الملفات والمجلدات المخفية عبر طلبات `~1`. **الدفاع:** تعطيل توليد أسماء `8.3` ورفض المحرف `~` عند الوكيل العكسي، أو تشغيل خدمات Rust (`Axum`/`hyper`) على Linux.
-- **سجلات `DNS CAA` (`RFC 8659`):** تقصر إصدار الشهادات بوسوم `issue` و`issuewild` و`iodef`؛ و`issue ";"` تمنع جميع الجهات صراحةً، وإذا كان **بتّ الأهمية الحرجة (`flags & 0x80 != 0`)** مضبوطًا على وسم غير معروف يجب الرفض المغلق فورًا (`Fail-Closed`).
+**تشبيه حسي واضح:** السجل المعلّق يشبه لافتة رسمية لشركتك ما زالت تشير إلى مكتب أخليته؛ فيستأجر غريب المكتب نفسه ويستقبل عملاءك باسمك. **حدّ التشبيه:** احذف سجل `DNS` قبل حذف المورد السحابي في `Terraform`/`OpenTofu`، واستخدم بادئة `__Host-` للكوكيز الحساسة.
 
-**تشبيه حسي واضح:** سجل `CAA` يشبه توكيلًا رسميًا معلّقًا على باب الشركة يحدد أسماء كُتّاب العدل المخوّلين بإصدار ختم الشركة؛ وأي شرط مختوم بعلامة «حرج» لا يفهمه الموظف يوقف المعاملة فورًا. **حدّ التشبيه:** غياب أي سجل `issue` يعني السماح الافتراضي لكل الجهات.
+**كود قصير:** كشف سجل `CNAME` معلّق يشير إلى نطاق سحابي غير موجود في قائمة الموارد الحية:
+
+```rust
+fn is_dangling_cname(target: &str, live_resources: &[&str]) -> bool {
+    let t = target.trim_end_matches('.').to_ascii_lowercase();
+    let cloud = t.ends_with(".github.io") || t.ends_with(".azurewebsites.net");
+    cloud && !live_resources.iter().any(|r| r.eq_ignore_ascii_case(&t))
+}
+let live = ["docs.github.io"];
+assert!(is_dangling_cname("old-app.github.io.", &live));
+assert!(!is_dangling_cname("docs.github.io", &live));
+assert!(!is_dangling_cname("cdn.example.com", &live));
+```
+
+**ما يحدث خطوة خطوة:** يطبّع الحارس النقطة الختامية وحالة الأحرف ثم يطلق إنذارًا لـ `old-app.github.io.` لأنه هدف سحابي غائب عن قائمة الموارد الحية.
+
+---
+
+## 2. تعداد أسماء ملفات `Microsoft IIS` القصيرة (`IIS Tilde ~1`)
+
+**المشكلة في جملة:** تفعيل أسماء التوافق القصيرة `8.3` في خوادم `Microsoft IIS` يتيح للمهاجم اكتشاف أول 6 أحرف من الملفات والمجلدات المخفية (مثل `BACKUP~1.ZIP`) عبر طلبات استطلاع تحتوي `~1`.
+
+**تشبيه حسي واضح:** أسماء `8.3` القصيرة تشبه ترك فهرس مختصر على باب الأرشيف يخبر المتطفل ببداية اسم كل ملف سري حتى قبل فتحه. **حدّ التشبيه:** الدفاع الجذري هو تعطيل توليد أسماء `8.3` أو تشغيل خدمات Rust (`Axum`/`hyper`) على Linux مع رفض `~` عند الوكيل العكسي.
+
+**كود قصير:** رفض أي مسار يحوي `~` أو ترميزه النسبي `%7e` على بوابة الوكيل العكسي:
+
+```rust
+fn reject_iis_tilde(path: &str) -> Result<&str, &'static str> {
+    let low = path.to_ascii_lowercase();
+    if low.contains('~') || low.contains("%7e") {
+        return Err("IIS tilde short-name probe rejected");
+    }
+    Ok(path)
+}
+assert_eq!(reject_iis_tilde("/static/app.js"), Ok("/static/app.js"));
+assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
+assert!(reject_iis_tilde("/secret%7e1/").is_err());
+```
+
+**ما يحدث خطوة خطوة:** يمرّ المسار العادي `/static/app.js`، بينما تُرفَض محاولات الاستطلاع سواء كُتبت بـ `~` الخام أو بترميز `%7e`.
+
+---
+
+## 3. سجلات `DNS CAA` (`RFC 8659`) وبتّ الأهمية الحرجة
+
+**المشكلة في جملة:** غياب سجلات **`DNS CAA`** يسمح لأي جهة إصدار شهادات بإصدار شهادة `TLS` لنطاقك، كما أن تجاهل وسم غير معروف يحمل **بتّ الأهمية الحرجة (`0x80`)** يكسر قاعدة الفشل المغلق (`Fail-Closed`).
+
+**تشبيه حسي واضح:** سجل `CAA` يشبه توكيلًا رسميًا معلّقًا على باب الشركة يحدد أسماء كُتّاب العدل المخوّلين بإصدار ختم الشركة (`issue` و`issuewild` و`iodef`، و`issue ";"` لمنع الجميع)؛ وأي شرط مختوم بعلامة «حرج» لا يفهمه الموظف يوقف المعاملة فورًا. **حدّ التشبيه:** غياب أي سجل `issue` يعني السماح الافتراضي لكل الجهات.
 
 **كود قصير:** كشف الوسوم المجهولة التي تحمل بتّ الأهمية الحرجة `0x80` في سجلات `CAA`:
 
@@ -109,7 +154,7 @@ assert_eq!(safe[0].value, "hint=1");
 
 ---
 
-## 2. هجمات حجب الخدمة (`DoS`) ومحلّل `TLV` بلا `panic!`
+## 4. هجمات حجب الخدمة (`DoS`) ومحلّل `TLV` بلا `panic!`
 
 **المشكلة في جملة:** فهرسة شريحة قادمة من الشبكة مباشرة (`frame[..n]`) أو استخدام `unwrap()` يحوّل إطارًا مبتورًا من 4 بايتات إلى `panic!` يُسقط الخدمة بالكامل.
 
@@ -159,7 +204,7 @@ let _ = parse_unsafe(&[0x03, 0xE8, b'A', b'B']);
 
 ---
 
-## 3. حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
+## 5. حارس قنبلة فك الضغط المتدفق (`StreamingInflationGuard`)
 
 **المشكلة في جملة:** فك ضغط جسم طلب مضغوط بالكامل في الذاكرة يتيح لملف `10 KiB` أن يتمدد إلى `10 GiB` ويُسقط الحاوية بـ `OOMKilled` (**قنبلة فك الضغط `Zip Bomb`**).
 
@@ -189,7 +234,7 @@ assert_eq!(g.record(2_048, 20_000), Err(InflErr::ByteCeiling));
 
 ---
 
-## 4. مثال عملي: هزيمة `Patch Bypass` برفض `Unicode` وطيّ `Fullwidth` وفك الترميز الكامل
+## 6. مثال عملي: هزيمة `Patch Bypass` برفض `Unicode` وطيّ `Fullwidth` وفك الترميز الكامل
 
 **المشكلة في جملة:** حظر `"/metrics"` أو `"%2e%2e"` نصيًا يتجاوزه المهاجم بالترميز الجزئي (`/health/.%2e/metrics`) أو ترميز أحرف عادية (`/%6detrics`) أو محارف `Unicode Fullwidth` (`/ｍｅｔｒｉｃｓ`) قبل **التطبيع التوافقي لـ Unicode (`NFKC` — Normalization Form KC)**.
 
@@ -215,7 +260,7 @@ assert!(fold_fullwidth_ascii("/ok\r\n").is_err());
 
 ---
 
-## 5. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
+## 7. طبقات حماية التوافر في `Axum` / `tower_http` مع `HandleErrorLayer`
 
 **المشكلة في جملة:** ترك نقطة رفع ملفات بلا سقف لحجم الجسم أو مهلة زمنية أو حدّ للتزامن يجعل خادم `Axum` عرضة لاستنزاف الذاكرة والمقابس بطلبات بطيئة أو متزامنة.
 

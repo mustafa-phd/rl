@@ -112,26 +112,26 @@ assert_eq!((size_of::<kinds::InviteAccept>(), size_of::<kinds::MfaReset>()), (0,
 
 **ما يحدث خطوة خطوة:** الحجم الصفري (`0` بايت) يثبت أن النوعين لا يستهلكان أي ذاكرة وقت التشغيل، بينما يمنع الحقل الخاص `()` إنشاءهما من خارج الوحدة.
 
-ثانيًا، نربط **`ActionTicket<K>`** بالغرض عبر **`PhantomData<fn() -> K>`** ونُصدر التذكرة من دالة موثَّقة داخل الوحدة:
+ثانيًا، نربط **`ActionTicket<K: TicketKind>`** بسمة غرض مختومة داخل `mod sealed` عبر **`PhantomData<fn() -> K>`** ونُصدر التذكرة من دالة موثَّقة داخل الوحدة فقط:
 
 ```rust
 mod ticket_auth {
     use std::marker::PhantomData;
+    mod sealed { pub trait Sealed {} }
+    pub trait TicketKind: sealed::Sealed {}
     pub struct InviteAccept(());
-    pub struct ActionTicket<K> { account_id: u64, _kind: PhantomData<fn() -> K> }
-    impl<K> ActionTicket<K> {
-        pub fn account_id(&self) -> u64 { self.account_id }
-    }
-    pub fn issue_invite(account_id: u64) -> ActionTicket<InviteAccept> {
-        ActionTicket { account_id, _kind: PhantomData }
-    }
+    impl sealed::Sealed for InviteAccept {}
+    impl TicketKind for InviteAccept {}
+    pub struct ActionTicket<K: TicketKind>(u64, PhantomData<fn() -> K>);
+    impl<K: TicketKind> ActionTicket<K> { pub fn account_id(&self) -> u64 { self.0 } }
+    pub fn issue_invite(id: u64) -> ActionTicket<InviteAccept> { ActionTicket(id, PhantomData) }
 }
 let invite = ticket_auth::issue_invite(7);
 println!("sealed ActionTicket issued for account {}", invite.account_id());
 // sealed ActionTicket issued for account 7
 ```
 
-**ما يحدث خطوة خطوة:** لا توجد أي طريقة لبناء `ActionTicket<MfaReset>` من دالة `issue_invite`، وبذلك ينفصل كل غرض عن الآخر على مستوى الأنواع.
+**ما يحدث خطوة خطوة:** قيد السمة المختومة `K: TicketKind` يمنع أي وحدة خارجية من اختراع نوع غرض مزوّر، كما تمنع الحقول الخاصة إنشاء `ActionTicket` خارج دوال الإصدار الموثَّقة مثل `issue_invite`.
 
 ### خطأ قريب (`Near-Miss`): تمرير تذكرة دعوة إلى مسار إعادة تعيين `MFA`
 
@@ -202,12 +202,12 @@ fn redeem_mfa(
     if live.get(&uid) != Some(&id) { return Err("revoked"); }
     live.remove(&uid);
     if !consumed.insert(id) { return Err("already redeemed"); }
-    let e = epoch.entry(uid).or_insert(1);
-    *e = e.saturating_add(1);
+    let e = epoch.entry(uid).and_modify(|v| *v = v.saturating_add(1)).or_insert(2);
     Ok(*e)
 }
 let mut live = HashMap::from([(7, "t2".into())]);
 let (mut consumed, mut epoch) = (HashSet::new(), HashMap::new());
+assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "t1".into()), Err("revoked"));
 assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "t2".into()), Ok(2));
 ```
 
@@ -329,24 +329,24 @@ let (rs, mut m) = (RandomState::new(), HashMap::new());
 assert!(reg(&rs, &mut m, 42, "s1", "v1") && !reg(&rs, &mut m, 42, "s1", "v2"));
 ```
 
-ولإثبات رفض `next_validator` الفارغ وتكرار البصمة وكشف السرقة (وتجد `DeviceTokenVault` الموحَّد الكامل في الملحق أدناه):
+ولإثبات رفض `next_validator` الفارغ وتكرار البصمة (`Reused`) وكشف السرقة (`Theft`) عبر معاملات `&str` (وتجد `DeviceTokenVault` الموحَّد الكامل في الملحق أدناه):
 
 ```rust
-use std::collections::HashMap;
-#[derive(Debug, PartialEq, Eq)]
-enum Res { Auth(u64), Reused, Theft(u64), Invalid }
-fn rotate(m: &mut HashMap<&'static str, (u64, u64)>, s: &'static str, v: u64, n: u64) -> Res {
-    let Some(&(uid, st)) = m.get(s) else { return Res::Invalid };
-    if n == 0 { return Res::Invalid; }
-    if std::hint::black_box(st ^ v) != 0 {
-        m.retain(|_, (u, _)| *u != uid);
-        return Res::Theft(uid);
-    }
-    if std::hint::black_box(st ^ n) == 0 { return Res::Reused; }
-    m.insert(s, (uid, n));
-    Res::Auth(uid)
-}
-assert_eq!(rotate(&mut HashMap::from([("s1", (42, 11))]), "s1", 11, 22), Res::Auth(42));
+use std::{collections::HashMap, hash::BuildHasher};
+fn rot(m: &mut HashMap<&str, (u64, u64)>, s: &str, v: &str, n: &str) -> Result<u64, &'static str> {
+    if v.is_empty() || n.is_empty() { return Err("bad"); }
+    let Some(&(u, st)) = m.get(s) else { return Err("bad") };
+    if std::hint::black_box(st ^ m.hasher().hash_one(v)) != 0 {
+        m.retain(|_, (id, _)| *id != u);
+        return Err("theft"); }
+    let nh = m.hasher().hash_one(n);
+    if std::hint::black_box(st ^ nh) == 0 { return Err("dup"); }
+    if let Some(e) = m.get_mut(s) { e.1 = nh; }
+    Ok(u) }
+let mut m = HashMap::new();
+m.insert("s", (42, m.hasher().hash_one("v1")));
+assert_eq!((rot(&mut m, "s", "v1", ""), rot(&mut m, "s", "v1", "v1")), (Err("bad"), Err("dup")));
+assert_eq!((rot(&mut m, "s", "v1", "v2"), rot(&mut m, "s", "v1", "v3")), (Ok(42), Err("theft")));
 ```
 
 </details>

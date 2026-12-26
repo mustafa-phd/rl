@@ -4,7 +4,7 @@
 
 لذلك نعتمد على **مكدّس دفاع متعدد الطبقات**: ترويسة `Sec-Fetch-Site` بقائمة سماح مغلقة + مطابقة `Origin` + رمز `CSRF` مربوط بالجلسة وموقّع بـ `HMAC` + سمة `SameSite` + سياسة **`CORS` (`Cross-Origin Resource Sharing`)** صارمة + حظر التأطير (**`Clickjacking`**).
 
-**خريطة الدرس:** هجوم `CSRF` عمليًا على خادم `Axum` وإغلاقه ← بوابة `Fetch Metadata` المغلقة ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول ← التوقيع الإنتاجي بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة ← تشريح أنماط `CSRF` و`CSWSH` ← أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** هجوم `CSRF` عمليًا على خادم `Axum` وإغلاقه ← بوابة `Fetch Metadata` المغلقة ← حارس `CsrfGuard<'a, M>` بالتأطير المسبوق بالطول ← التوقيع الإنتاجي بـ `Hmac<Sha256>` و`subtle` ← طبقة `CorsLayer` الصارمة ← أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` ← ملحق التحصين المتقدّم (بما فيه تشريح أنماط `CSRF` و`CSWSH`).
 
 - **الحزمة المرجعية والمختبر:** راجع `CsrfTokenManager` وسياسة `Fetch Metadata` و`CORS` في [`src/csrf.rs`](../examples/level-06-web-security/src/csrf.rs) و[`authority-primitives`](../examples/authority-primitives/)، وطبّق التمرينين 1–2 (`verify_fetch_metadata` و`validate_cors_policy`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -150,7 +150,7 @@ assert!(!g.allowed_origin.is_empty() && g.issue("a|b", "c") != g.issue("a", "b|c
 
 **ما يحدث خطوة خطوة:** يرفض `issue` أي `nonce` فارغ أو يحتوي `.`، ويوقّع على الحمولة المسبوقة بالطول `framed` فيستحيل تصادم `("a|b", "c")` مع `("a", "b|c")`.
 
-ثالثًا، التحقق في `verify_csrf_mac` بمقارنة ثابتة الزمن بين الكوكي والترويسة ثم مطابقة وسم `MAC` للجلسة نفسها:
+ثالثًا، التحقق في `verify_csrf` بمقارنة ثابتة الزمن بين الكوكي والترويسة ثم مطابقة وسم `MAC` للجلسة نفسها:
 
 ```rust
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -247,21 +247,7 @@ accept_sse_stream(raw_origin_header); // E0308: expected `TrustedSseOrigin`, fou
 
 ---
 
-## 5. تشريح أنماط هجوم `CSRF` السبعة و`CSWSH`
-
-| نمط الهجوم | كيف ينفّذه المهاجم؟ | الدفاع الحاسم |
-| --- | --- | --- |
-| **1. `Form CSRF`** | نموذج HTML مخفي (`POST`) يُرسل تلقائيًا مع الكوكيز بلا `CORS Preflight` | رمز `CSRF` موقّع + `SameSite=Lax/Strict` + `Sec-Fetch-Site` |
-| **2. `JSON CSRF`** | نموذج `enctype="text/plain"` يرسل جسمًا يشبه JSON دون `Preflight` | اشتراط `Content-Type: application/json` (يرفض `Json<T>` في Axum `text/plain` بـ `415`) |
-| **3. `Login CSRF`** | إجبار الضحية على الدخول بحساب المهاجم لتتبّع نشاطه أو التقاط بطاقته | حماية `/login` برمز `CSRF` قبل المصادقة وتدويره فور الدخول |
-| **4. `Clickjacking`** | تضمين الصفحة داخل `<iframe>` شفاف فوق زر خادع فيضغط الضحية زرًا يحمل رمز `CSRF` صالحًا | `Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY` |
-| **5. `Stored XSS via CSRF`** | إجبار المشرف عبر `CSRF` على حفظ سيرة ذاتية تحوي `<script>` | دمج حماية `CSRF` مع ترميز `HTML` السياقي و`CSP` صارم |
-| **6. `CSRF → ATO`** | إجبار الضحية عبر `CSRF` على تغيير بريده أو ربط حساب `OAuth` للمهاجم | رمز `CSRF` + إعادة مصادقة (`Password`/`WebAuthn`) للعمليات الحساسة |
-| **7. `CSWSH` (`WebSocket`)** | تفتح `evil.com` اتصال `wss://app.example.com/ws` فيرفق المتصفح الكوكيز مع `Upgrade` | فحص `Origin` بصرامة قبل `Upgrade` + تذكرة مصادقة لمرة واحدة (`One-Time Ticket`) |
-
----
-
-## 6. أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` الصريح
+## 5. أنماط رموز `CSRF` وتعداد `CorsCredentialsMode` الصريح
 
 **المشكلة في جملة:** اختيار نمط `CSRF` غير موقّع يسقط أمام النطاقات الفرعية، كما أن تمرير `bool` غامض لخيار اعتماد `CORS` (`allow_credentials`) يسهّل الجمع الكارثي بين البدل `*` والاعتماد.
 
@@ -361,18 +347,30 @@ assert!(validate_request(a, s, Some("text/plain"), EndpointKind::JsonApi).is_err
 
 بعد إتقان مكدّس `CSRF` و`CORS` أعلاه، يجمع هذا الملحق تفاصيل تخزين الرموز وأربع فئات متقدمة تستغل حدود العزل داخل المتصفح:
 
-### 1. مفاضلات تخزين الرموز وتفاصيل `SameSite`
+### 1. تشريح أنماط هجوم `CSRF` السبعة و`CSWSH`
+
+| نمط الهجوم | كيف ينفّذه المهاجم؟ | الدفاع الحاسم |
+| --- | --- | --- |
+| **1. `Form CSRF`** | نموذج HTML مخفي (`POST`) يُرسل تلقائيًا مع الكوكيز بلا `CORS Preflight` | رمز `CSRF` موقّع + `SameSite=Lax/Strict` + `Sec-Fetch-Site` |
+| **2. `JSON CSRF`** | نموذج `enctype="text/plain"` يرسل جسمًا يشبه JSON دون `Preflight` | اشتراط `Content-Type: application/json` (يرفض `Json<T>` في Axum `text/plain` بـ `415`) |
+| **3. `Login CSRF`** | إجبار الضحية على الدخول بحساب المهاجم لتتبّع نشاطه أو التقاط بطاقته | حماية `/login` برمز `CSRF` قبل المصادقة وتدويره فور الدخول |
+| **4. `Clickjacking`** | تضمين الصفحة داخل `<iframe>` شفاف فوق زر خادع فيضغط الضحية زرًا يحمل رمز `CSRF` صالحًا | `Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY` |
+| **5. `Stored XSS via CSRF`** | إجبار المشرف عبر `CSRF` على حفظ سيرة ذاتية تحوي `<script>` | دمج حماية `CSRF` مع ترميز `HTML` السياقي و`CSP` صارم |
+| **6. `CSRF → ATO`** | إجبار الضحية عبر `CSRF` على تغيير بريده أو ربط حساب `OAuth` للمهاجم | رمز `CSRF` + إعادة مصادقة (`Password`/`WebAuthn`) للعمليات الحساسة |
+| **7. `CSWSH` (`WebSocket`)** | تفتح `evil.com` اتصال `wss://app.example.com/ws` فيرفق المتصفح الكوكيز مع `Upgrade` | فحص `Origin` بصرامة قبل `Upgrade` + تذكرة مصادقة لمرة واحدة (`One-Time Ticket`) |
+
+### 2. مفاضلات تخزين الرموز وتفاصيل `SameSite`
 
 - **التخزين الآمن:** استخدم `HttpOnly; Secure; SameSite=Lax/Strict` لكوكي الجلسة (محمي من `XSS` عبر `document.cookie`)، وتجنّب `localStorage` و`sessionStorage` للأسرار طويلة الأمد لأنهما مقروءان مباشرة من JavaScript عند أي ثغرة `XSS`.
 - **تحفّظات `SameSite=Lax`:** يُرسل الكوكي في تنقلات `GET` العلوية، لذا لا تغيّر الحالة عبر `GET` أبدًا، وتذكّر أن `evil.example.com` و`app.example.com` هما `same-site`.
 
-### 2. `XS-Leaks` و`postMessage` و`Reverse Tabnabbing` وهجمات `localhost`
+### 3. `XS-Leaks` و`postMessage` و`Reverse Tabnabbing` وهجمات `localhost`
 
 - **`XS-Leaks` وترويسات العزل:** فعّل ثلاثية **`Cross-Origin-Opener-Policy: same-origin` (`COOP`)**، و **`Cross-Origin-Resource-Policy: same-origin` (`CORP`)**، و **`Cross-Origin-Embedder-Policy: require-corp` (`COEP`)** لمنع تسريب المعلومات عبر القنوات الجانبية.
 - **`postMessage` و`Reverse Tabnabbing`:** مرّر أصلًا صريحًا في `targetOrigin` وافحص `event.origin` حرفيًا في أول سطر؛ وأضف `rel="noopener noreferrer"` على كل رابط `target="_blank"` مع `COOP: same-origin`.
 - **مهاجمة `localhost` (`DNS Rebinding` و`CSWSH`):** لا تثق بالاستماع على `127.0.0.1` وحده؛ فأي صفحة ويب يزورها المستخدم تستطيع فتح اتصال `WebSocket` نحو `ws://127.0.0.1`. افرض فحص `Origin` و`Host` الصارم مع رمز مصادقة، أو انقل الخدمات المحلية إلى **Unix Domain Socket** بصلاحية `0600`.
 
-### 3. أنماط الفشل الإنتاجية في `CORS` و`SameSite` وترويسات العزل
+### 4. أنماط الفشل الإنتاجية في `CORS` و`SameSite` وترويسات العزل
 
 | نمط الفشل في الإنتاج | آلية الكسر الأمني | الثابت الهندسي المعتمد |
 | --- | --- | --- |

@@ -4,7 +4,7 @@
 
 والحل الجذري في Rust هو فصل البيانات عن البنية بالأنواع الصارمة: استعلامات معلَّمة (`Parameterized SQL`)، وقوائم سماح مغلقة (`enum`)، وتمرير وسائط العمليات كمصفوفة (`Command::arg`)، وترميز سياقي وتعقيم (`ammonia`)، وفحص **البايتات السحرية (`Magic Bytes`)** وحدود الأبعاد للصور المرفوعة.
 
-**خريطة الدرس:** هجوم `SQLi` ورفع `SVG` في `Axum` ← الاستعلامات المعلَّمة (`libsql`) ← قوائم سماح `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal`/`Zip Slip`) ← ترميز `HTML` (`XSS`) ← ترميز سلاسل `JavaScript` ← منع حقن الأوامر ← تعقيم `HTML` بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص `Magic Bytes` و`PNG IHDR` ← قراءة أبعاد `JPEG` من `SOF` ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** هجوم `SQLi` ورفع `SVG` في `Axum` ← الاستعلامات المعلَّمة (`libsql`) ← قوائم سماح `enum` لـ `ORDER BY` ← احتواء المسارات (`Path Traversal`/`Zip Slip`) ← ترميز `HTML` (`XSS`) ← ترميز سلاسل `JavaScript` ← منع حقن الأوامر ← تعقيم `HTML` بـ `ammonia` ← هزيمة `ReDoS` بـ `regex` ← فحص `Magic Bytes` و`PNG IHDR` ← قراءة أبعاد `JPEG` من `SOF` ← منع `SSTI` بقوالب `Askama` المترجَمة وقت البناء ← ملحق التحصين المتقدّم.
 
 - **الحزمة المرجعية والمختبر:** راجع قوائم سماح `ORDER BY` وحلّ المسارات الآمن وترميز `HTML` وفحص `Magic Bytes` في [`src/injection.rs`](../examples/level-06-web-security/src/injection.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 3–6 (`safe_join_relative_path`، `SortColumn`/`OrderByClause`، `escape_html`، `validate_image_magic_bytes`) في [`src/injection_csrf.rs`](../exercises/ex-06-web-security/src/injection_csrf.rs).
 
@@ -410,6 +410,32 @@ assert_eq!(jpeg_sof_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 7, 8, 0, 4, 0, 6]), Ok((6,
 
 ---
 
+## 11. منع حقن قوالب الخادم (`SSTI`) بقوالب `Askama` المترجَمة وقت البناء
+
+**المشكلة في جملة:** تمرير مدخل المستخدم مباشرةً إلى محرك قوالب وقت التشغيل (مثل `render_str(user_input)`) يسمح للمهاجم بحقن تعبيرات مثل `{{ 7*7 }}` وتنفيذ شيفرة على الخادم (**حقن قوالب الخادم `SSTI` — Server-Side Template Injection**).
+
+**تشبيه حسي واضح:** القالب المترجَم وقت البناء في **`Askama`** (`#[derive(askama::Template)]`) يشبه قالب صبّ حديدي يُصنع في المصنع قبل التشغيل؛ مدخل المستخدم يُسكب كبيانات داخل خانة محجوزة ومُرمَّزة تلقائيًا ولا يُقرأ أبدًا كتعليمات قالب. **حدّ التشبيه:** حتى مع `Askama`، تجنّب مرشّح `|safe` على أي نص غير موثوق لأنه يعطّل الترميز التلقائي ويفتح `XSS`.
+
+**كود قصير:** نموذج مكتوب بالأنواع يحاكي تمامًا الشيفرة التي يولّدها `Askama` وقت الترجمة — بنية القالب ثابتة، ومدخل المستخدم يُرمَّز كبيانات خالصة فلا تُقيَّم `{{ 7*7 }}` أبدًا:
+
+```rust
+struct WelcomeTemplate<'a> { username: &'a str }
+impl WelcomeTemplate<'_> {
+    fn render(&self) -> String {
+        let esc = self.username
+            .replace('&', "&amp;").replace('<', "&lt;")
+            .replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+        format!("<p>Hello, {esc}</p>")
+    }
+}
+let html = WelcomeTemplate { username: "{{ 7*7 }}<b>x</b>" }.render();
+assert_eq!(html, "<p>Hello, {{ 7*7 }}&lt;b&gt;x&lt;/b&gt;</p>");
+```
+
+**ما يحدث خطوة خطوة:** بنية `<p>Hello, ... </p>` ثابتة في الشيفرة المترجَمة (تمامًا كما يولّدها ماكرو `#[derive(askama::Template)]` في الإنتاج)، لذلك تُعامل `{{ 7*7 }}` كنص حرفي دون تقييم ويُرمَّز `<b>` تلقائيًا ضد `XSS`.
+
+---
+
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **لماذا تتفوّق `ammonia` على تعقيم `Regex`؟** لأن `HTML` ليس لغة منتظمة؛ أي `Regex` يمكن خداعه بـ **البرمجة النصية المتحوّرة عبر المواقع (`mXSS` — Mutation XSS)** أو وسوم غير مغلقة، بينما تحلّل `ammonia` المستند بمحلّل `HTML5` حقيقي (`html5ever`) وتعيد تسلسل شجرة `DOM` النظيفة فقط.
@@ -533,7 +559,7 @@ assert!(validate_upload("p.jpg", &jpg, 4096, 25_000_000).is_ok());
 ### 2. تصنيفات `SQLi` و`NoSQL` و`SSTI` و`XXE` و`XSS` المتقدّمة
 
 - **أنواع `SQLi`:** تشمل `Union-based` و`Error-based` و`Boolean/Time-based Blind` و **`Second-Order SQLi`** (حيث تُقرأ قيمة من قاعدتك نفسها وتُدمج في استعلام لاحق غير معلَّم!). اجعل **كل** استعلام معلَّمًا (`sqlx::query!`/`libsql::params!`)، وفي `NoSQL` فكّ التسلسل إلى DTO صارم لرفض كائنات `$ne`/`$gt`.
-- **حقن قوالب الخادم (`SSTI` — Server-Side Template Injection) وكيانات XML الخارجية (`XXE`):** لا تمرّر مدخل المستخدم كسلسلة قالب خادم أبدًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية و`DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
+- **حقن قوالب الخادم (`SSTI`) وكيانات XML الخارجية (`XXE`):** استخدم قوالب `Askama` المترجَمة وقت البناء (القسم 11) بدل تقييم القوالب ديناميكيًا؛ وفي `XML` استخدم **`quick-xml`** أو **`roxmltree`** (تعطّل الكيانات الخارجية و`DTD` افتراضيًا لمنع `XXE` و`Billion Laughs`).
 - **`XSS` المتقدّم:** استخدم **`Strict CSP`** مبنيًا على `nonce` عشوائي مولّد عبر **مولّد أرقام عشوائية آمن تشفيريًا (`CSPRNG`)** و`'strict-dynamic'` و`object-src 'none'` بلا `'unsafe-inline'`، وافرض **`SRI`** (`integrity="sha384-..."`) للموارد الخارجية، وجرّد سمات `id`/`name` في `ammonia` ضد **`DOM Clobbering`**، واحظر أي `CSS` غير موثوق.
 
 ### 3. خطوط معالجة الوسائط (`PDF`/`FFmpeg`/`ImageMagick`/`LaTeX`) وتوافق `JSON`

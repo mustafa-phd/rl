@@ -2,7 +2,7 @@
 
 تصدّرت ثغرات **التحكم المعطوب بالوصول (`BAC` — Broken Access Control / `OWASP A01`)** القائمة لأنها لا تنبع من خطأ لغوي بل من نسيان **ربط الملكية وعزل المستأجر (`tenant_id`)** بكل استعلام ومورد. المصادقة تجيب عن «من أنت؟»، بينما التفويض يجيب على كل كائن عن «هل تملك صلاحية فعل هذا على هذا المورد بالتحديد؟».
 
-**خريطة الدرس:** هجوم `IDOR`/`BOLA` عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← خريطة `BOLA`/`BFLA` ← بنية `JPEG` وتجريد `EXIF`/`GPS` ← ملحق التحصين المتقدّم.
+**خريطة الدرس:** هجوم `IDOR`/`BOLA` عمليًا على خادم `Axum` وإغلاقه بـ `404` ← رمز القدرة المختوم `Actor` ومُصدِر `AuthIssuer::try_new()` ← غلاف `TenantScoped<T>` ومدة الحياة `'a` ← منع `Mass Assignment` ← مستخرج `FromRequestParts` ← كشف حقن صيغ `CSV`/`TSV` ← بنية `JPEG` وتجريد `EXIF`/`GPS` ← ملحق التحصين المتقدّم (بما فيه خريطة `BOLA`/`BFLA`).
 
 - **الحزمة المرجعية والمختبر:** راجع `TenantScoped<T>` و`Actor` و`AuthIssuer` وتعقيم `CSV` في [`src/access.rs`](../examples/level-06-web-security/src/access.rs) ضمن [`level-06-web-security`](../examples/level-06-web-security/)، وطبّق التمارين 4–6 (`authorize_tenant_resource`، `Secret<T>`، `sanitize_csv_cell`) في [`src/auth_access.rs`](../exercises/ex-06-web-security/src/auth_access.rs).
 
@@ -177,9 +177,9 @@ mod vault {
 assert!(vault::TenantScoped::new(1, 9).get(&vault::AuthIssuer.verify("a")) == Some(&9));
 ```
 
-**ما يحدث خطوة خطوة:** حقول `Actor` و`TenantScoped<T>` خاصة داخل `mod vault`، ولا يُكشف `&T` إلا عبر `get_for(&actor)` بعد التحقق من تطابق المستأجر.
+**ما يحدث خطوة خطوة:** حقول `Actor` و`TenantScoped<T>` خاصة داخل `mod vault`، ولا يُكشف `&T` إلا عبر `get(&actor)` بعد التحقق من تطابق المستأجر ودور `Role::Admin`.
 
-الآن نمرّر شريحة **`&'a [TenantScoped<Invoice>]`** إلى **`fetch_invoice`** بحيث يمرّ كل سجل إلزاميًا عبر `scoped.get_for(actor)` ثم يفحص المالك أو `actor.is_admin()`:
+الآن نمرّر شريحة **`&'a [TenantScoped<Invoice>]`** إلى **`fetch_invoice`** بحيث يمرّ كل سجل إلزاميًا عبر `s.access(actor)` ثم يفحص المالك `inv.owner_id == actor.user_id()` أو `actor.role() == Role::Admin`:
 
 ```rust
 // [خارجي: يتطلب level_06_web_security]
@@ -196,7 +196,7 @@ fn fetch_invoice<'a>(
 }
 ```
 
-**ما يحدث خطوة خطوة:** تُسقط `filter_map(|s| s.get_for(actor))` أي فاتورة تنتمي لمستأجر آخر قبل حتى قراءة `inv.id` أو `inv.owner_id`؛ فحتى `Role::Admin` في المستأجر `#1` لا يرى فواتير المستأجر `#2` أبدًا!
+**ما يحدث خطوة خطوة:** تُسقط `filter_map(|s| s.access(actor).ok())` أي فاتورة تنتمي لمستأجر آخر قبل حتى قراءة `inv.id` أو `inv.owner_id`؛ فحتى `Role::Admin` في المستأجر `#1` لا يرى فواتير المستأجر `#2` أبدًا!
 
 ---
 
@@ -307,19 +307,7 @@ assert_eq!(classify_tsv_cell("\u{200F}مرحبا"), CellRisk::Safe);
 
 ---
 
-## 6. خريطة ثغرات التفويض (`IDOR`, `BOLA`, `BFLA` ومنطق العمل)
-
-| الفئة | آلية الهجوم | الدفاع المعماري في Rust |
-| --- | --- | --- |
-| **`IDOR` / `BOLA`** | تعديل معرّف المورد (`/invoices/102`) للوصول لبيانات غيرك أو الاستيلاء على حساب (`IDOR → ATO`) | استخراج `Actor` عبر `Actor::authenticate_at` وتقييد الاستعلام بـ `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
-| **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7`) | فرض **`RBAC`/`ABAC`** عبر مستخرج نوعي (`AdminPrincipal`) أو `tower::Layer` برفض افتراضي (**Deny-by-Default**) |
-| **ترتيب الوسطاء (`Middleware`)** | الوصول لـ `/admin` بسبب إضافة طبقة المصادقة قبل المسارات الإدارية | تجميع المسارات في `Router::new().nest("/admin", admin_routes.layer(require_admin))` لأن `layer` تغطي المسارات السابقة لها فقط |
-| **عزل المستأجرين (`Multi-Tenant`)** | تسريب بيانات منظمة أخرى عند نسيان فلتر `tenant_id` | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` + `TenantScoped<T>` + إرجاع `404 Not Found` خارجيًا |
-| **منطق العمل (`Business Logic`)** | تمرير كمية سالبة (`qty = -5`) أو تكرار قسيمة خصم | استخدام أنواع نطاق مقيدة (`NonZeroU64`, `PositiveAmount::try_from`) ترفض الصفر والسالب والفيضان |
-
----
-
-## 7. بنية `JPEG` الثنائية وتجريد بيانات `EXIF`/`GPS` قبل النشر
+## 6. بنية `JPEG` الثنائية وتجريد بيانات `EXIF`/`GPS` قبل النشر
 
 **المشكلة في جملة:** صور الهواتف الذكية تحمل إحداثيات `GPS` داخل مقطع `APP1/EXIF` (`0xFF 0xE1`)، وإزالتها بسذاجة تفسد بيانات المسح بعد `SOS` (`0xFF 0xDA`) حيث تُهرَّب كل `0xFF` بـ `0xFF 0x00` وتظهر علامات `RST0..=RST7`.
 
@@ -419,47 +407,53 @@ println!("PageLimit verified");
 
 بعد إتقان عزل `Actor`/`TenantScoped<T>` وDTO الصارم أعلاه، يجمع هذا الملحق البنية الموحدة لـ `fetch_invoice` ومستخرج `FromRequestParts` وضوابط حماية الملفات والتصديرات في الإنتاج:
 
-### 1. التنفيذ الموحد لـ `TenantScoped<Invoice>` مع `Actor` مختوم وتعداد `Role`
+### 1. التنفيذ الموحد لـ `TenantScoped<Invoice>` مع `SessionVerifier` المختوم وتعداد `Role`
 
-يُظهر هذا المثال المرجعي كيف يستهلك `fetch_invoice` الشريحة `&'a [TenantScoped<Invoice>]` باستخدام `Actor` ذي حقول خاصة وتعداد `Role` صريح (بلا `admin: bool` خام):
+يُظهر هذا المثال المرجعي كيف يختم `mod vault` سمة **`SessionVerifier: sealed::Sealed`** ويُصدر `Actor` بحقول خاصة وتعداد `Role` صريح (بلا `admin: bool` خام) لتمريره إلى `fetch_invoice`:
 
 ```rust
 mod vault {
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Role { Member, Admin }
+    mod sealed { pub trait Sealed {} }
+    pub trait SessionVerifier: sealed::Sealed { fn verify(&self, tok: &str) -> Option<Actor>; }
+    #[derive(Clone, Copy, PartialEq, Eq)] pub enum Role { Member, Admin }
     pub struct Actor { tenant_id: u64, user_id: u64, role: Role }
-    impl Actor {
-        pub fn verify(tok: &str) -> Option<Self> {
+    pub struct StaticIssuer;
+    impl sealed::Sealed for StaticIssuer {}
+    impl SessionVerifier for StaticIssuer {
+        fn verify(&self, tok: &str) -> Option<Actor> {
             match tok {
-                "tok-t1-u10" => Some(Self { tenant_id: 1, user_id: 10, role: Role::Member }),
-                "tok-t1-adm" => Some(Self { tenant_id: 1, user_id: 1, role: Role::Admin }),
+                "tok-t1-u10" => Some(Actor { tenant_id: 1, user_id: 10, role: Role::Member }),
+                "tok-t1-adm" => Some(Actor { tenant_id: 1, user_id: 1, role: Role::Admin }),
                 _ => None,
             }
         }
-        pub fn user_id(&self) -> u64 { self.user_id }
+    }
+    impl Actor {
+        pub const fn user_id(&self) -> u64 { self.user_id }
         pub fn is_admin(&self) -> bool { self.role == Role::Admin }
     }
     pub struct TenantScoped<T> { tenant_id: u64, inner: T }
     impl<T> TenantScoped<T> {
         pub fn new(tenant_id: u64, inner: T) -> Self { Self { tenant_id, inner } }
-        pub fn get_for(&self, a: &Actor) -> Option<&T> {
+        pub fn access(&self, a: &Actor) -> Option<&T> {
             (self.tenant_id == a.tenant_id).then_some(&self.inner)
         }
     }
 }
+use vault::{SessionVerifier, StaticIssuer, TenantScoped};
 struct Invoice { id: u64, owner_id: u64, memo: &'static str }
 fn fetch_invoice<'a>(
-    db: &'a [vault::TenantScoped<Invoice>], a: &vault::Actor, id: u64,
+    db: &'a [TenantScoped<Invoice>], a: &vault::Actor, id: u64,
 ) -> Option<&'a Invoice> {
-    db.iter().filter_map(|s| s.get_for(a)).find(|inv| {
+    db.iter().filter_map(|s| s.access(a)).find(|inv| {
         inv.id == id && (inv.owner_id == a.user_id() || a.is_admin())
     })
 }
-let member = vault::Actor::verify("tok-t1-u10").unwrap();
-let admin = vault::Actor::verify("tok-t1-adm").unwrap();
+let member = StaticIssuer.verify("tok-t1-u10").unwrap();
+let admin = StaticIssuer.verify("tok-t1-adm").unwrap();
 let db = [
-    vault::TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
-    vault::TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
+    TenantScoped::new(1, Invoice { id: 101, owner_id: 10, memo: "Q4" }),
+    TenantScoped::new(2, Invoice { id: 102, owner_id: 20, memo: "Private" }),
 ];
 assert!(fetch_invoice(&db, &member, 102).is_none() && fetch_invoice(&db, &admin, 102).is_none());
 assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
@@ -544,7 +538,17 @@ assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
 assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 ```
 
-### 4. أنماط الفشل الإنتاجية في عزل المستأجرين (`PostgreSQL RLS` ومجمّعات الاتصالات)
+### 4. خريطة ثغرات التفويض (`IDOR`, `BOLA`, `BFLA` ومنطق العمل)
+
+| الفئة | آلية الهجوم | الدفاع المعماري في Rust |
+| --- | --- | --- |
+| **`IDOR` / `BOLA`** | تعديل معرّف المورد (`/invoices/102`) للوصول لبيانات غيرك أو الاستيلاء على حساب (`IDOR → ATO`) | استخراج `Actor` عبر `Actor::authenticate_at` وتقييد الاستعلام بـ `WHERE id = $1 AND tenant_id = $2 AND owner_id = $3` |
+| **`BFLA`** (تفويض مستوى الدالة) | استدعاء مستخدم عادي لوظيفة إدارية (`DELETE /api/admin/users/7`) | فرض **`RBAC`/`ABAC`** عبر مستخرج نوعي (`AdminPrincipal`) أو `tower::Layer` برفض افتراضي (**Deny-by-Default**) |
+| **ترتيب الوسطاء (`Middleware`)** | الوصول لـ `/admin` بسبب إضافة طبقة المصادقة قبل المسارات الإدارية | تجميع المسارات في `Router::new().nest("/admin", admin_routes.layer(require_admin))` لأن `layer` تغطي المسارات السابقة لها فقط |
+| **عزل المستأجرين (`Multi-Tenant`)** | تسريب بيانات منظمة أخرى عند نسيان فلتر `tenant_id` | تفعيل **PostgreSQL `RLS`** مع `SET LOCAL app.tenant_id` + `TenantScoped<T>` + إرجاع `404 Not Found` خارجيًا |
+| **منطق العمل (`Business Logic`)** | تمرير كمية سالبة (`qty = -5`) أو تكرار قسيمة خصم | استخدام أنواع نطاق مقيدة (`NonZeroU64`, `PositiveAmount::try_from`) ترفض الصفر والسالب والفيضان |
+
+### 5. أنماط الفشل الإنتاجية في عزل المستأجرين (`PostgreSQL RLS` ومجمّعات الاتصالات)
 
 | نمط الفشل في الإنتاج | سبب تسرّب البيانات بين المستأجرين | الثابت الهندسي المعتمد |
 | --- | --- | --- |
