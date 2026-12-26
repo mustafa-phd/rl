@@ -330,8 +330,8 @@ mod tests {
             Some(DEFAULT_JWT_MAX_TOKEN_AGE_SECS),
         );
         assert_eq!(
-            verify_jwt_eddsa(token.as_str(), &verifying_key, &policy),
-            Ok(claims.clone())
+            verify_jwt_eddsa(token.as_str(), &verifying_key, &policy).unwrap(),
+            claims
         );
 
         let parts = split_jwt_parts(token.as_str(), SignatureRequirement::Required).unwrap();
@@ -346,8 +346,8 @@ mod tests {
         let token_with_kid = sign_jwt_eddsa_with_kid(&key, "kid-eddsa-1", &claims).unwrap();
         let pinned_policy = policy.with_pinned_kid("kid-eddsa-1");
         assert_eq!(
-            verify_jwt_eddsa(token_with_kid.as_str(), &verifying_key, &pinned_policy),
-            Ok(claims.clone())
+            verify_jwt_eddsa(token_with_kid.as_str(), &verifying_key, &pinned_policy).unwrap(),
+            claims
         );
         let parts_kid =
             split_jwt_parts(token_with_kid.as_str(), SignatureRequirement::Required).unwrap();
