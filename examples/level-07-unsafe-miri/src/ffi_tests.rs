@@ -109,11 +109,45 @@ fn ffi_guarded_div_contains_panics_across_c_abi() {
 }
 
 #[test]
+fn ffi_add_checked_and_guarded_div_reject_unaligned_out_pointers() {
+    #[repr(align(8))]
+    struct AlignedBuf([u8; 8]);
+
+    let mut buf = AlignedBuf([0xAA; 8]);
+    // SAFETY: الإزاحة +1 بايت تقع داخل تخصيص `buf`، فتنتج مؤشرًا غير محاذٍ لـ `c_int`.
+    let unaligned_out = unsafe { buf.0.as_mut_ptr().add(1) }.cast::<c_int>();
+    assert!(!unaligned_out.is_aligned());
+
+    assert_eq!(
+        // SAFETY: المؤشر غير المحاذى يُرفض قبل أي كتابة ويعيد `FFI_ERR_UNALIGNED`.
+        unsafe { ffi_add_checked(10, 32, unaligned_out) },
+        FFI_ERR_UNALIGNED
+    );
+    assert_eq!(
+        // SAFETY: رفض عدم المحاذاة يسبق حتى فحص فيضان الجمع.
+        unsafe { ffi_add_checked(c_int::MAX, 1, unaligned_out) },
+        FFI_ERR_UNALIGNED
+    );
+    assert_eq!(
+        // SAFETY: المؤشر غير المحاذى يُرفض قبل أي كتابة ويعيد `FFI_ERR_UNALIGNED`.
+        unsafe { ffi_guarded_div(84, 2, unaligned_out) },
+        FFI_ERR_UNALIGNED
+    );
+    assert_eq!(
+        // SAFETY: رفض عدم المحاذاة يسبق حتى القسمة على صفر.
+        unsafe { ffi_guarded_div(84, 0, unaligned_out) },
+        FFI_ERR_UNALIGNED
+    );
+    assert_eq!(buf.0, [0xAA; 8]);
+}
+
+#[test]
 fn ffi_status_try_from_and_bool_decoding_reject_invalid_discriminants() {
     assert_eq!(FFI_OK, 0);
     assert_eq!(FFI_ERR_NULL, -1);
     assert_eq!(FFI_ERR_PANIC, -2);
     assert_eq!(FFI_ERR_OVERFLOW, -3);
+    assert_eq!(FFI_ERR_UNALIGNED, -4);
 
     let all_variants = [
         (0, FfiStatus::Ok),
@@ -122,6 +156,7 @@ fn ffi_status_try_from_and_bool_decoding_reject_invalid_discriminants() {
         (-1, FfiStatus::ErrNull),
         (-2, FfiStatus::ErrPanic),
         (-3, FfiStatus::ErrOverflow),
+        (-4, FfiStatus::ErrUnaligned),
     ];
     for (raw, expected) in all_variants {
         assert_eq!(expected.as_c_int(), raw);
@@ -129,7 +164,7 @@ fn ffi_status_try_from_and_bool_decoding_reject_invalid_discriminants() {
         assert_eq!(FfiStatus::try_from(expected.as_c_int()), Ok(expected));
     }
 
-    assert_eq!(FfiStatus::try_from(-4), Err(-4));
+    assert_eq!(FfiStatus::try_from(-5), Err(-5));
     assert_eq!(FfiStatus::try_from(3), Err(3));
     assert_eq!(FfiStatus::try_from(42), Err(42));
 

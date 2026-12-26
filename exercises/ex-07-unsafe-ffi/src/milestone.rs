@@ -10,6 +10,7 @@
 
 use std::ffi::c_int;
 use std::marker::{PhantomData, PhantomPinned};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -35,7 +36,8 @@ static CHANNEL_CLOSE_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 /// محاكاة آمنة تحت Miri لفتح قناة C معتمة مملوكة.
 pub extern "C" fn channel_open() -> *mut RawChannel {
-    Box::into_raw(Box::new(0x55AA_u64)).cast::<RawChannel>()
+    catch_unwind(|| Box::into_raw(Box::new(0x55AA_u64)).cast::<RawChannel>())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// محاكاة آمنة تحت Miri لإغلاق قناة C أُنشئت عبر [`channel_open`].
@@ -44,13 +46,15 @@ pub extern "C" fn channel_open() -> *mut RawChannel {
 /// إذا لم يكن `raw` صفريًا، يجب أن يكون مؤشرًا مملوكًا وحصريًا أُنشئ عبر [`channel_open`]
 /// ولم يُحرَّر من قبل.
 pub unsafe extern "C" fn channel_close(raw: *mut RawChannel) {
-    if !raw.is_null() {
-        CHANNEL_CLOSE_CALLS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0x55AA_u64))` في `channel_open`.
-        unsafe {
-            drop(Box::from_raw(raw.cast::<u64>()));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !raw.is_null() {
+            CHANNEL_CLOSE_CALLS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0x55AA_u64))` في `channel_open`.
+            unsafe {
+                drop(Box::from_raw(raw.cast::<u64>()));
+            }
         }
-    }
+    }));
 }
 
 /// إرجاع العدد التراكمي لمرات الإغلاق عبر [`channel_close`].
@@ -190,7 +194,6 @@ pub unsafe extern "C" fn rl_l7_milestone_gateway_decode(
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
     static CHANNEL_CLOSE_TEST_LOCK: Mutex<()> = Mutex::new(());

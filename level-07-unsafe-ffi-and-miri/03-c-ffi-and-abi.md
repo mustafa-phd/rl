@@ -152,7 +152,7 @@ println!("abs={positive}");
 2. نُثبت في تعليق `// SAFETY:` أن `-7 != c_int::MIN` قبل استدعائها داخل `unsafe`.
 3. تعود النتيجة `7` دون أي تحويل نوع يدوي خطِر.
 
-## مثال عملي: حدود C FFI محمية بفحص `null` و`catch_unwind`
+## مثال عملي: حدود C FFI محمية بفحص `null` والمحاذاة و`catch_unwind`
 
 ### أ. تصدير دالة C محمية بفحص `ptr.is_null()`
 
@@ -212,6 +212,34 @@ println!("ok={}, panic={}", ffi_invoke_callback(Some(double_ok), 21),
 2. تبقى الدالة المصدَّرة `ffi_invoke_callback` بواجهة **`extern "C"`** وتغلّف استدعاء `func(value)` داخل `catch_unwind(AssertUnwindSafe(|| ...))` لتحويل أي ذعر قادم من `panic_cb` إلى `FFI_ERR_PANIC` (`-2`) قبل العودة إلى C.
 3. ينجح المسار السليم عبر `double_ok` (`42`) ويُحتوى ذعر `panic_cb` بأمان (`-2`)؛ مع تذكّر أن خيار **`panic = "abort"`** يعطّل التفريغ كليًا. *(راجع التنفيذ الكامل واختباراته في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs)).*
 
+### ج. التحقق من محاذاة مؤشّر المخرج عبر `pointer::is_aligned()` و`FFI_ERR_UNALIGNED`
+
+**المشكلة:** قد يمرّر كود C مؤشّر مخرج `out: *mut c_int` غير صفري، لكنه مأخوذ من حقل داخل هيكل مضغوط (`packed`) فلا يقع على مضاعفات محاذاة `c_int` (`4` بايتات). تنفيذ `out.write(val)` على مؤشّر غير محاذٍ يُعدّ **سلوكًا غير معرّف (`UB`) فوريًا** حتى لو لم يكن `null`!
+
+**التشبيه:** يتحقّق `out.is_null()` من أن العنوان ليس فارغًا، بينما يتحقّق **`pointer::is_aligned()`** (`out.is_aligned()`) من أن العنوان يقف على مضاعفات محاذاة النوع (`align_of::<c_int>()`) قبل الكتابة؛ وعند الإخلال نعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا. **ويتوقف التشبيه** هنا لأن المحاذاة لا تضمن حياة الذاكرة، لذا يبقى عقد `# Safety` إلزاميًا.
+
+```rust
+use std::{ffi::c_int, panic::{AssertUnwindSafe, catch_unwind}};
+const FFI_ERR_UNALIGNED: c_int = -4;
+/// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
+pub unsafe extern "C" fn guarded_add(a: c_int, b: c_int, out: *mut c_int) -> c_int {
+    if out.is_null() { return -1; }
+    if !out.is_aligned() { return FFI_ERR_UNALIGNED; }
+    // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته للكتابة.
+    catch_unwind(AssertUnwindSafe(|| unsafe { out.write(a + b) })).map_or(-2, |()| 0)
+}
+let mut buf = [0u64; 1];
+// SAFETY: `+1` داخل `buf` غير محاذٍ لـ `c_int` فترفضه الدالة قبل أي كتابة.
+let bad = unsafe { guarded_add(1, 2, buf.as_mut_ptr().cast::<u8>().add(1).cast()) };
+println!("bad={bad}");
+// bad=-4
+```
+
+**شرح خطوةً بخطوة:**
+1. نفحص `out.is_null()` أولًا (لأن العنوان الصفري `0` يُعدّ محاذًى حسابيًا)، ثم نفحص `!out.is_aligned()` لنعيد **`FFI_ERR_UNALIGNED`** (`-4`) فورًا دون أي كتابة.
+2. نغلّف الحساب والكتابة داخل `catch_unwind` ونستخدم `out.write(...)` لتفادي تشغيل `Drop` على ذاكرة غير مهيّأة ولحجز أي ذعر بـ `FFI_ERR_PANIC`.
+3. نزيح المؤشّر بايتًا واحدًا داخل تخصيص `buf` لإنتاج `*mut c_int` غير محاذٍ بطريقة نظيفة تحت **Miri**، فتعيد الدالة `-4` بأمان. *(في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) نجمّع فحصي `is_null()` و`is_aligned()` في مساعد حدود مشترك تستدعيه `ffi_add_checked` و`ffi_guarded_div`).*
+
 > **تطبيق عملي قابل للتشغيل (`level-07-unsafe-miri`):**
 
 - **اختبارات Miri لمساعدات سلامة FFI:** تحقّق من `PacketStat` و`ffi_inspect_cstr` و`ffi_add_checked` و`ffi_guarded_div` و`checked_ffi_slice` و`FfiStatus` و`ffi_bool_from_u8` و`is_valid_ffi_slice_len` و`with_ffi_bytes` و`OpaqueCContext`/`OpaqueHandle` و`ffi_invoke_callback` في [`src/ffi.rs`](../examples/level-07-unsafe-miri/src/ffi.rs) عبر `cargo +nightly miri test --manifest-path examples/Cargo.toml -p level-07-unsafe-miri --lib`.
@@ -240,7 +268,7 @@ println!("{v}");
 ## لماذا يعمل هكذا ومتى يتوقف؟
 
 - **تطابق المخصّص (`Allocator Mismatch`):** ما خُصّص في Rust (`Box::into_raw` / `CString::into_raw`) يجب أن يُحرَّر في Rust (`Box::from_raw` / `CString::from_raw`)، وما خُصّص بـ `malloc` في C يُحرَّر بـ `free`؛ الخلط بينهما يتلف الكومة فورًا.
-- **مؤشّر المخرج غير المهيّأ:** استخدم `out.write(val)` بدل `*out = val` عند الكتابة في مؤشّر مخرج قادم من C لتفادي تشغيل `Drop` على ذاكرة غير مهيّأة.
+- **مؤشّر المخرج غير المهيّأ أو غير المحاذى:** تحقق دائمًا من `!out.is_null()` و`out.is_aligned()` (مع إرجاع `FFI_ERR_NULL` أو `FFI_ERR_UNALIGNED`) ثم استخدم `out.write(val)` بدل `*out = val` عند الكتابة في مؤشّر مخرج قادم من C لتفادي تشغيل `Drop` على ذاكرة غير مهيّأة أو الكتابة على عنوان غير محاذٍ.
 - **إشارة `c_char` المحمولة:** `c_char` يساوي `i8` على `x86_64` Linux لكنه `u8` على `aarch64` Linux؛ استخدم `std::ffi::c_char` دائمًا بدل `i8`/`u8`.
 
 ## خطأ شائع
@@ -266,24 +294,25 @@ println!("{:?}", CString::new("abc\0def").is_err());
 
 ## تحدي
 
-اكتب دالة `pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int` مع `# Safety` تتحقق من `!out.is_null()` ومن عدم فيضان `a.checked_add(b)`، وتكتب النتيجة بـ `out.write(sum)` وتعيد `0` أو `-1`.
+اكتب دالة `pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int` مع `# Safety` تتحقق من `!out.is_null()` (`-1`) و`out.is_aligned()` (`-4`) ومن عدم فيضان `a.checked_add(b)` (`-3`)، وتكتب النتيجة بـ `out.write(sum)` وتعيد `0` عند النجاح.
 
 <details>
 <summary>الحل المقترح</summary>
 
 ```rust
 use std::ffi::c_int;
-/// # Safety: إن لم يكن `out` صفريًا، يجب أن يكون محاذًى وصالحًا للكتابة لـ `c_int`.
+/// # Safety: إن كان `out` غير صفري ومحاذًى، يجب أن يكون صالحًا للكتابة لـ `c_int`.
 // SAFETY: اسم الرمز `rust_add_checked` فريد ولا يتصادم مع رموز الرابط.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_add_checked(a: c_int, b: c_int, out: *mut c_int) -> c_int {
-    let (false, Some(sum)) = (out.is_null(), a.checked_add(b)) else { return -1; };
-    // SAFETY: `out` غير صفري وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
+    if out.is_null() || !out.is_aligned() { return if out.is_null() { -1 } else { -4 }; }
+    let Some(sum) = a.checked_add(b) else { return -3; };
+    // SAFETY: `out` غير صفري ومحاذٍ وعقد `# Safety` يضمن صلاحيته؛ `write` تتفادى `Drop`.
     unsafe { out.write(sum) };
     0
 }
 let mut res: c_int = 0;
-// SAFETY: `&raw mut res` مؤشّر صالح ومحاذًى لـ `c_int` حيّ.
+// SAFETY: `&raw mut res` مؤشّر صالح ومحاذٍ لـ `c_int` حيّ.
 let ok = unsafe { rust_add_checked(10, 32, &raw mut res) };
 println!("ok={ok}, res={res}");
 // ok=0, res=42
@@ -471,7 +500,7 @@ cbindgen --config cbindgen.toml --crate my_ffi_crate --output include/my_ffi.h
 
 ---
 
-- واجهة FFI السليمة تجمع: `#[repr(C)]` + `unsafe extern "C"` مع `# Safety` + `CStr`/`CString` + فحص `null` و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + احتواء الذعر بـ `catch_unwind` و`extern "C-unwind"` لردود النداء.
+- واجهة FFI السليمة تجمع: `#[repr(C)]` + `unsafe extern "C"` مع `# Safety` + `CStr`/`CString` + فحص `null` و`pointer::is_aligned()` (`FFI_ERR_UNALIGNED`) و`(NULL, 0)` + `TryFrom`/`u8 != 0` + `out.write(...)` + احتواء الذعر بـ `catch_unwind` و`extern "C-unwind"` لردود النداء.
 - أغلق مدد الصلاحية غير المقيّدة بإغلاق الرتبة العليا **`for<'a> FnOnce(&'a [u8]) -> R`**، وغلّف المقابض المعتمة بـ **`#[repr(transparent)]`** حول `NonNull` مع `Drop` وNPO.
 - حرّر كل ذاكرة في الجهة التي خصّصتها، ولا تُنشئ `CString::new(...).as_ptr()` كقيمة مؤقتة، وولّد التواقيع آليًا بـ `bindgen`/`cbindgen`.
 

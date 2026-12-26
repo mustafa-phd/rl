@@ -4,6 +4,7 @@
 
 use std::ffi::{c_char, c_int};
 use std::marker::{PhantomData, PhantomPinned};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -177,7 +178,8 @@ static SIM_CTX_DESTROY_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 /// محاكاة آمنة تحت Miri لدالة C تنشئ سياقًا معتمًا مملوكًا.
 pub extern "C" fn sim_ctx_create() -> *mut OpaqueCContext {
-    Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>()
+    catch_unwind(|| Box::into_raw(Box::new(0u64)).cast::<OpaqueCContext>())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// محاكاة آمنة تحت Miri لدالة C تحرّر سياقًا معتمًا أُنشئ عبر [`sim_ctx_create`].
@@ -186,13 +188,15 @@ pub extern "C" fn sim_ctx_create() -> *mut OpaqueCContext {
 /// إذا لم يكن `raw` صفريًا، يجب أن يكون مؤشرًا مملوكًا وحصريًا أُنشئ عبر [`sim_ctx_create`]
 /// ولم يُحرَّر من قبل.
 pub unsafe extern "C" fn sim_ctx_destroy(raw: *mut OpaqueCContext) {
-    if !raw.is_null() {
-        SIM_CTX_DESTROY_CALLS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0u64))` في `sim_ctx_create`.
-        unsafe {
-            drop(Box::from_raw(raw.cast::<u64>()));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !raw.is_null() {
+            SIM_CTX_DESTROY_CALLS.fetch_add(1, Ordering::Relaxed);
+            // SAFETY: `raw` أُنشئ عبر `Box::into_raw(Box::new(0u64))` في `sim_ctx_create`.
+            unsafe {
+                drop(Box::from_raw(raw.cast::<u64>()));
+            }
         }
-    }
+    }));
 }
 
 /// إرجاع العدد التراكمي لمرات التحرير عبر [`sim_ctx_destroy`].
