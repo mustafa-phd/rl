@@ -59,7 +59,7 @@
 | **CAS (`compare_exchange`)** | تحديث ذرّي مشروط: بدّل القيمة فقط إذا كانت لا تزال تساوي القيمة المتوقعة. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **ABA Problem** | خداع عملية `CAS` عندما تتغير قيمة من `A` إلى `B` ثم تعود إلى `A` دون أن يلاحظ الخيط. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **`Future` & `Pin`** | حوسبة غير متزامنة تُستطلع تدريجيًا (`Poll`)، ويضمن `Pin` عدم نقلها في الذاكرة إن كانت ذاتية الإشارة. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
-| **Executor & Reactor** | المنفّذ (`Executor`) يجدول المهام الجاهزة، والمفاعل (`Reactor`) يوقظها عند جهوزية الإدخال/الإخراج. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
+| **Executor & Reactor** | المنفّذ (`Executor`) يجدول المهام الجاهزة، و`Reactor` يوقظها عند جهوزية الإدخال/الإخراج. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **Backpressure** (الضغط العكسي) | إبطاء المُنتِج أو رفض الطلبات الزائدة عندما يمتلئ طابور المستهلك لمنع استنزاف الذاكرة. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **Transactional Outbox** | كتابة الحدث في جدول محلي ضمن نفس معاملة قاعدة البيانات ثم إرساله لاحقًا لضمان عدم ضياعه. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
 | **WAL (Write-Ahead Log)** | كتابة التعديلات في سجل متسلسل قبل تطبيقها على الصفحات لضمان المتانة والتعافي بعد الانقطاع. | [المستوى 4](level-04-concurrency-and-tokio/README.md) |
