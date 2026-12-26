@@ -10,6 +10,8 @@
 
 ## 0. الهجوم أولًا: تنفيذ `CSRF` عابر للمواقع ثم إغلاقه في `Axum`
 
+**التشبيه:** قبول تحويل مالي لمجرد وجود كوكي الجلسة يشبه بنكًا ينفّذ أي أمر تحويل يصل بالبريد ما دام الظرف يحمل اسم العميل، دون التأكد أن العميل نفسه أرسله من داخل البنك؛ **حدّ التشبيه** أن فحص `Sec-Fetch-Site` و`Origin` يحمي على حدود المتصفح، لكنه يسقط أمام `XSS` على الأصل نفسه.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 تخيّل خادم **`Axum`** ينفّذ تحويلًا ماليًا على `POST /transfer` اعتمادًا على وجود كوكي الجلسة فقط، دون فحص ترويسة `Sec-Fetch-Site` أو `Origin`:
@@ -28,6 +30,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يستقبل معالج `transfer` جميع ترويسات الطلب في `HeaderMap` على المسار `POST /transfer`.
+2. يتحقق فقط من وجود ترويسة `cookie` عبر `h.get("cookie").is_some()` ويعيد `StatusCode::OK` فورًا عند وجودها.
+3. يهمل المعالج فحص مصدر الطلب وترويسات الأصل، فيُنفّذ أي طلب عابر للمواقع يرفق المتصفح معه كوكي الضحية تلقائيًا.
 
 ### الخطوة 2 — الاستغلال الفعلي (`curl`)
 
@@ -62,6 +69,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يرفض المعالج أي طلب بلا كوكي جلسة عبر `StatusCode::UNAUTHORIZED` قبل فحص المصدر.
+2. يقرأ `sec-fetch-site` و`origin` عبر الإغلاق المساعد `g` ويطبّق قائمة سماح مغلقة بـ `matches!`.
+3. لا يمرّر إلا `same-origin` (مع أصل مطابق إن وُجد) أو `none`/`None` مع `Origin` مطابق حرفيًا، ويرفض `cross-site` و`same-site` بـ `StatusCode::FORBIDDEN`.
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
@@ -106,7 +118,10 @@ assert!(!allow_mutating_fetch(Some("none"), None, app));
 assert!(allow_mutating_fetch(Some("none"), Some(app), app));
 ```
 
-**ما يحدث خطوة خطوة:** ترفض الدالة `same-site` و`cross-site` وغياب `Origin` عند `none`، فلا يعبر إلا طلب موثّق الأصل.
+**ما يحدث خطوة خطوة:**
+1. يقبل الذراع `Some("same-origin")` الطلب بشرط تطابق `origin` مع `allowed` عند وجوده عبر `is_none_or`.
+2. يُلزم الذراع `Some("none") | None` بوجود `origin == Some(allowed)` حرفيًا حتى لا يتسلل طلب بلا مصدر.
+3. يُغلق الذراع `_ => false` الباب أمام `same-site` و`cross-site` وأي قيمة مجهولة بفشل مغلق.
 
 ---
 
@@ -127,7 +142,10 @@ fn frame_csrf_payload(session_id: &str, nonce: &str) -> Vec<u8> {
 assert_ne!(frame_csrf_payload("a|b", "c"), frame_csrf_payload("a", "b|c"));
 ```
 
-**ما يحدث خطوة خطوة:** إسباق كل حقل بطوله الدقيق يزيل أي التباس عند دمج السلسلتين قبل حساب `HMAC`.
+**ما يحدث خطوة خطوة:**
+1. تحوّل `frame_csrf_payload` طول `session_id` وطول `nonce` إلى `8` بايت بترتيب Big-Endian عبر `u64::to_be_bytes()`.
+2. تجمع `[sid_len, session_id, nonce_len, nonce]` في مصفوفة بايتات واحدة عبر `concat()`.
+3. يثبت `assert_ne!` أن `("a|b", "c")` و`("a", "b|c")` ينتجان بايتات مختلفة تمامًا فلا تتصادم حدود الحقول.
 
 ثانيًا، حارس **`CsrfGuard<'a, M: MacVerifier>`** (بمدة الحياة `'a` للأصل المستعار دون نسخ، ومعامل `M` لفصل محرك التوقيع) يستخدم **التأطير المسبوق بالطول نفسه** داخل `issue` لا فاصل `|`:
 
@@ -148,7 +166,10 @@ assert!(!g.allowed_origin.is_empty() && g.issue("", "n1").is_err());
 assert!(g.issue("a|b", "c") != g.issue("a", "b|c"));
 ```
 
-**ما يحدث خطوة خطوة:** يرفض `issue` أي معرّف جلسة `session_id` فارغ أو `nonce` فارغ أو يحتوي `.` بفشل مغلق، ثم يوقّع على الحمولة المسبوقة بالطول `framed` فيستحيل تصادم `("a|b", "c")` مع `("a", "b|c")`.
+**ما يحدث خطوة خطوة:**
+1. يفصل `CsrfGuard<'a, M: MacVerifier>` محرك التوقيع كسمة عامة ويستعير `allowed_origin` دون نسخ عبر `'a`.
+2. ترفض `issue` أي معرّف جلسة فارغ أو `nonce` فارغ أو يحوي `.` بـ `Err("bad")` قبل التوقيع.
+3. تؤطّر الدالة `s` و`nonce` بطوليهما ثم تستدعي `self.mac.sign(...)` وتعيد الصيغة `"{nonce}.{tag}"` بلا تصادم حدود.
 
 ثالثًا، التحقق في `verify_csrf` برفض `session_id` الفارغ أولًا ثم مقارنة الكوكي والترويسة بزمن ثابت ومطابقة وسم `MAC` للجلسة نفسها:
 
@@ -168,7 +189,10 @@ assert!(verify_csrf("s1", &tok, &tok, sign) && !verify_csrf("s2", &tok, &tok, si
 assert!(!verify_csrf("", &bad, &bad, sign));
 ```
 
-**ما يحدث خطوة خطوة:** يفشل `verify_csrf` مغلقًا عند تمرير `session_id` فارغ (`""`) فلا يُقبل رمز مرتبط بجلسة مجهولة، وحتى لو زرع نطاق فرعي كوكي وترويسة متطابقين، يفشل توقيع `MAC` كما يفشل إعادة استخدام رمز جلسة أخرى.
+**ما يحدث خطوة خطوة:**
+1. ترفض `verify_csrf` أي `sid` فارغ وتقارن الكوكي `ck` مع الترويسة `hdr` بزمن ثابت عبر `ct_eq`.
+2. تفصل `hdr.split_once('.')` الرمز إلى `(nonce, tag)` وتتحقق أن `nonce` غير فارغ.
+3. تعيد حساب التوقيع `sign(sid, nonce)` وتقارنه مع `tag` عبر `ct_eq`، فتسقط محاولات تزوير النطاق الفرعي وإعادة استخدام رمز جلسة أخرى.
 
 ---
 
@@ -197,7 +221,10 @@ fn sign_csrf_token(secret: &[u8], session_id: &str, nonce: &str) -> Vec<u8> {
 fn verify_hmac_ct(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && bool::from(a.ct_eq(b)) }
 ```
 
-**ما يحدث خطوة خطوة:** يسبق كل جزء بطوله كـ `u64` Big-Endian قبل تحديث `Hmac::<Sha256>`، ثم تقارن `verify_hmac_ct` الوسم بزمن ثابت.
+**ما يحدث خطوة خطوة:**
+1. تهيّئ `sign_csrf_token` محرك `Hmac::<Sha256>` بالمفتاح السري `secret`.
+2. تمرّ على `session_id` و`nonce` وتحدّث التوقيع بطول كل جزء (`u64::to_be_bytes`) ثم بايتاته لمنع تصادم الحدود.
+3. تقارن `verify_hmac_ct` الطولين وتستخدم `a.ct_eq(b)` من حزمة `subtle` للتحقق بزمن ثابت دون تسريب توقيت.
 
 ---
 
@@ -228,7 +255,10 @@ fn strict_cors_layer() -> CorsLayer {
 }
 ```
 
-**ما يحدث خطوة خطوة:** يقبل الخادم أصلًا واحدًا صريحًا ويقيّد الطرق والترويسات المسموحة مع إضافة `Vary: Origin` تلقائيًا.
+**ما يحدث خطوة خطوة:**
+1. تثبّت `strict_cors_layer` أصلًا صريحًا واحدًا عبر `allow_origin` بعد تحويله بـ `parse::<HeaderValue>()`.
+2. تحصر الطرق في `GET`/`POST`/`PUT`/`DELETE` والترويسات في `CONTENT_TYPE` و`x-csrf-token` فقط.
+3. تفعّل `allow_credentials(true)` بأمان مع إضافة `tower-http` لترويسة `Vary: Origin` تلقائيًا.
 
 ### خطأ قريب (`Near-Miss`): تمرير ترويسة `Origin` خام قبل التحقق منها
 
@@ -275,7 +305,10 @@ println!("CorsCredentialsMode policy verified");
 // CorsCredentialsMode policy verified
 ```
 
-**ما يحدث خطوة خطوة:** يوضح التعداد نية المستدعي في كل استدعاء ويحظر `*` فورًا عند `AllowCredentials`.
+**ما يحدث خطوة خطوة:**
+1. يستبدل التعداد `CorsCredentialsMode` أي `bool` غامض بخيارين صريحين: `DisallowCredentials` و`AllowCredentials`.
+2. تسمح `allow_wildcard` بالبدل `*` فقط عند `CorsCredentialsMode::DisallowCredentials`.
+3. تؤكد التأكيدات منع البدل `*` فورًا متى طُلبت الاعتمادات (`AllowCredentials`).
 
 ---
 

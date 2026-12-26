@@ -9,6 +9,8 @@
 
 ## 0. الهجوم أولًا: كسر ترقيع مسار سطحي (`Patch Bypass`) وإغلاقه في `Axum` (4 خطوات)
 
+**التشبيه:** حظر `".."` النصية فقط والسماح بكل ما يبدأ بـ `"/health"` يشبه قفل باب المخزن بلافتة «ممنوع دخول من يكتب كلمتي عودة للخلف» بينما يدخل المتسلل بالرمز المرمَّز `%2e`؛ **حدّ التشبيه** أن مطابقة `"/health"` حرفيًا تغلق هذه البوابة، بينما يتطلب الإنتاج فكّ ترميز `ASCII` كاملًا وتطبيعًا قانونيًا لكل مسار.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 لنشغّل خادم **`Axum`** يحظر `".."` النصية فقط ويسمح بأي مسار يبدأ بـ `"/health"` — وهو نمط الترقيع السطحي الذي يُكسر بـ `%2e`:
@@ -27,6 +29,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يقرأ `vuln_gate` ترويسة `x-route-path` ويرفض النص فقط إذا احتوى `".."` الحرفية عبر `raw.contains("..")`.
+2. يفحص بعدها `raw.starts_with("/health")` دون فكّ الترميز النِّسبي أو توحيد مقاطع المسار.
+3. ينزلق المسار `/health/.%2e/metrics` عبر الفحصين ويعود بـ `200 OK` متجاوزًا الترقيع نحو `/metrics`.
 
 ### الخطوة 2 — تنفيذ الهجوم (`curl`)
 
@@ -59,6 +66,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يحوّل `safe_gate` المسار إلى أحرف صغيرة `low` ويرفض أي نص غير `ASCII` أو يحوي `%2e` أو `..` أو `%2f` بـ `StatusCode::BAD_REQUEST`.
+2. يستبدل فحص البادئة الفضفاض بمطابقة حرفية تامة `low == "/health"`.
+3. يُعيد `"healthy"` لمسار الصحة الصريح فقط، ويرفض أي مسار آخر بـ `StatusCode::FORBIDDEN`.
 
 ### الخطوة 4 — إعادة الهجوم نفسه (`curl`)
 
@@ -97,7 +109,10 @@ assert!(!is_dangling_cname("docs.github.io", &live));
 assert!(!is_dangling_cname("cdn.example.com", &live));
 ```
 
-**ما يحدث خطوة خطوة:** يطبّع الحارس النقطة الختامية وحالة الأحرف ثم يطلق إنذارًا لـ `old-app.github.io.` لأنه هدف سحابي غائب عن قائمة الموارد الحية.
+**ما يحدث خطوة خطوة:**
+1. تزيل `is_dangling_cname` النقطة الختامية (`trim_end_matches('.')`) وتطبّع حالة الأحرف إلى صغيرة.
+2. تتحقق إن كان الهدف ضمن نطاقات السحابة المعرّضة للاستيلاء (`.github.io` أو `.azurewebsites.net`).
+3. تعيد `true` لـ `old-app.github.io.` عند غيابه عن قائمة `live_resources`، و`false` للموارد الحية أو غير السحابية.
 
 ---
 
@@ -122,7 +137,10 @@ assert!(reject_iis_tilde("/BACKUP~1.ZIP").is_err());
 assert!(reject_iis_tilde("/secret%7e1/").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يمرّ المسار العادي `/static/app.js`، بينما تُرفَض محاولات الاستطلاع سواء كُتبت بـ `~` الخام أو بترميز `%7e`.
+**ما يحدث خطوة خطوة:**
+1. تحوّل `reject_iis_tilde` المسار إلى أحرف صغيرة عبر `to_ascii_lowercase()`.
+2. تفحص وجود `~` الخام أو ترميزها النسبي `%7e` وتعيد خطأً فوريًا عند العثور على أيٍّ منهما.
+3. تمرّر المسارات الطبيعية مثل `/static/app.js` وترفض `/BACKUP~1.ZIP` و`/secret%7e1/`.
 
 ---
 
@@ -150,7 +168,10 @@ assert!(!has_critical_unknown_tag(&safe) && has_critical_unknown_tag(&crit));
 assert_eq!(safe[0].value, "hint=1");
 ```
 
-**ما يحدث خطوة خطوة:** تتجاهل الدالة الوسم المجهول إذا كان `flags == 0x00`، وتطلق إنذار الإغلاق إذا كان البتّ `0x80` مضبوطًا (وتجد `is_ca_authorized` الكاملة في الملحق).
+**ما يحدث خطوة خطوة:**
+1. تمرّ `has_critical_unknown_tag` على جميع سجلات `CaaRecord` وتتحقق إن كان الوسم معروفًا (`issue` أو `issuewild` أو `iodef`).
+2. تفحص للوسوم المجهولة بتّ الأهمية الحرجة `r.flags & 0x80 != 0`.
+3. تتجاهل `futureext` عند `flags == 0x00` وتعيد `true` فورًا عند `0x80` لتفعيل الفشل المغلق (وتجد `is_ca_authorized` في الملحق).
 
 ---
 
@@ -185,7 +206,10 @@ let r = parse_tlv(&[0x2A, 0x03, 0, 2, b'O', b'K'], 64).unwrap();
 assert_eq!((r.tag, r.flags, r.value), (0x2A, 0x03, b"OK".as_slice()));
 ```
 
-**ما يحدث خطوة خطوة:** أي إطار أقصر من 4 بايتات أو يعلن طولًا أكبر من `max_val` أو من بقية الشريحة يُرفض بـ `Err` دون أي `panic!`.
+**ما يحدث خطوة خطوة:**
+1. تفصل `parse_tlv` أول `4` بايتات للترويسة عبر `split_at_checked(4)` وترفض الإطار المبتور بـ `Err("truncated header")` بلا `panic!`.
+2. تقرأ الطول `len` من `hdr[2..4]` بترتيب Big-Endian وترفض تجاوز السقف `max_val`.
+3. تقتطع الحمولة بصفر نسخ عبر `rest.get(..len)` فتُرجع `TlvRecord` آمنًا أو `Err("length exceeds frame")` دون انهيار.
 
 ### خطأ قريب (`Near-Miss`): فهرسة غير مفحوصة تُسقط الخادم عند Runtime
 
@@ -230,7 +254,10 @@ assert!(g.record(512, 4_096).is_ok() && g.record(16, 10_000) == Err(InflErr::Rat
 assert_eq!(g.record(2_048, 20_000), Err(InflErr::ByteCeiling));
 ```
 
-**ما يحدث خطوة خطوة:** عند تجاوز النسبة أو السقف يُعاد `Err` قبل تحديث `self.comp` و`self.exp`، فتبقى الحالة متسقة.
+**ما يحدث خطوة خطوة:**
+1. تحسب `InflationGuard::record` المجموعين الجديدين `ne` و`nc` عبر `saturating_add` لمنع فيضان `u64`.
+2. تتحقق من سقف البايتات `ne > self.max_bytes` ثم من نسبة التمدد `ne > nc.max(1).saturating_mul(self.max_ratio)`.
+3. تُعيد `Err` قبل تعديل `self.comp` و`self.exp`، فتبقى قراءة العداد متسقة حتى بعد رفض محاولة قنبلة فك الضغط.
 
 ---
 
@@ -256,7 +283,10 @@ assert_eq!(fold_fullwidth_ascii("/ｍｅｔｒｉｃｓ"), Ok("/metrics".into())
 assert!(fold_fullwidth_ascii("/ok\r\n").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تتحوّل `/ｍｅｔｒｉｃｓ` إلى `/metrics` وتُرفض محارف التحكم `\r\n`؛ وتجد دالة **`classify_route`** الكاملة المحصَّنة ضد `/%6detrics` و`/ｍｅｔｒｉｃｓ` و`/%2e` في الملحق.
+**ما يحدث خطوة خطوة:**
+1. تمرّ `fold_fullwidth_ascii` على كل محرف وتطوي نطاق `Fullwidth ASCII` (`U+FF01..=U+FF5E`) بطرح `0xFEE0` إلى `ASCII` قياسي.
+2. تقبل فقط محارف `ASCII` القابلة للطباعة (`>= 0x20` و`!= 0x7f`) وترفض أي تحكم أو `Unicode` مضلّل.
+3. تحوّل `/ｍｅｔｒｉｃｓ` إلى `/metrics` وترفض `/ok\r\n` (وتجد `classify_route` الكاملة في الملحق).
 
 ---
 
@@ -286,7 +316,10 @@ fn hardened_router() -> Router {
 }
 ```
 
-**ما يحدث خطوة خطوة:** عند بلوغ `256` طلبًا متزامنًا، يُرجع `ConcurrencyLimitLayer` حالة امتلاء فتُسقط `LoadShedLayer` الطلب الزائد فورًا ويحوّله `HandleErrorLayer` إلى `503 Service Unavailable`، مع حدّ `1 MiB` للجسم ومهلة `10s`.
+**ما يحدث خطوة خطوة:**
+1. يبني `hardened_router` مسار `/api/upload` ويغلّفه بمكدس `ServiceBuilder` يبدأ بـ `HandleErrorLayer` و`LoadShedLayer`.
+2. يحدّ `ConcurrencyLimitLayer::new(256)` الطلبات المتزامنة، وعند الامتلاء تُسقط `LoadShedLayer` الزائد ويحوّله `HandleErrorLayer` إلى `503 Service Unavailable`.
+3. تفرض الطبقتان الداخليتان `RequestBodyLimitLayer` (`1 MiB`) و`TimeoutLayer` (`10s` بـ `408 Request Timeout`) حدود الحجم والوقت.
 
 ---
 
@@ -395,7 +428,10 @@ assert_eq!(decode_ascii_path("/ｍｅｔｒｉｃｓ"), Err(RejectReason::NonAsc
 assert_eq!(decode_ascii_path("/health/.%2e/metrics"), Err(RejectReason::EncodedDelimiter));
 ```
 
-**ما يحدث خطوة خطوة:** ترفض `decode_ascii_path` أي محرف غير `ASCII` أو تحكم وفواصل `%2e`/`%2f`/`%5c`/`%25` أولًا، ثم تفكّ بقية الرموز الست‌عشرية فتحوّل `/%6detrics` إلى `/metrics` وتعيد خطأً صريحًا على `/ｍｅｔｒｉｃｓ` و`/%2e`.
+**ما يحدث خطوة خطوة:**
+1. ترفض `decode_ascii_path` أي محرف غير `ASCII` (مثل `/ｍｅｔｒｉｃｓ`) أو بايت تحكم (`<= 0x20`, `0x7f`)، ثم ترفض الفواصل المرمَّزة (`%25`, `%00`, `%3f`, `%23`, `%2e`, `%2f`, `%5c`, `%3b`).
+2. تفكّ بقية الرموز الست‌عشرية بعد التحقق من `is_ascii_hexdigit()` وترفض أي بايت ناتج `<= 0x20` أو `>= 0x7f`.
+3. تحوّل `/%6detrics` إلى `/metrics` وتعيد خطأً صريحًا على `/ｍｅｔｒｉｃｓ` و`/health/.%2e/metrics`.
 
 بعد فك الترميز ورفض المسافات (`<= 0x20` بما في ذلك `%20`)، تجرّد `classify_route` الاستعلام (`?`) والجزء المرجعي (`#`) ثم تقسّم المسار على `/` و`\` وتجرّد معاملات `;` وترفض `..` بفشل مغلق (`TraversalSegment`).
 تأكّد من تصنيف `/%6detrics` و`/metrics?a=1` كـ `Internal` ورفض `/metrics%20` كـ `NonAsciiOrControl`:
@@ -448,7 +484,10 @@ assert_eq!(classify_route("/metrics?a=1"), RouteDecision::Internal);
 assert_eq!(classify_route("/metrics%20"), RouteDecision::Rejected(RejectReason::NonAsciiOrControl));
 ```
 
-**ما يحدث خطوة خطوة:** تفكّ `classify_route` المسار عبر `decode_ascii_path` ثم تجرّد `?` و`#` ومعاملات `;` وترفض أي مقطع `..`، فتصنّف `/metrics?a=1` كمسار داخلي `Internal` وترفض `/metrics%20` بسبب المسافة المرمَّزة.
+**ما يحدث خطوة خطوة:**
+1. تفكّ `classify_route` المسار وتطبّعه عبر `decode_ascii_path`، وتعيد `RouteDecision::Rejected(reason)` فور أي خلل.
+2. تجرّد الاستعلام `?` والمرجع `#` ومعاملات `;`، وتقسّم على `/` و`\` مع رفض أي مقطع `..` بـ `TraversalSegment`.
+3. تفحص أول مقطع لتصنيف `/metrics?a=1` كـ `RouteDecision::Internal` ورفض `/metrics%20` بسبب المسافة المرمَّزة.
 
 ### 2. مدقّق `DNS CAA` الكامل (`is_ca_authorized` — `RFC 8659`)
 
@@ -486,7 +525,10 @@ let crit = [caa(0, "issue", "letsencrypt.org"), caa(0x80, "x", "1")];
 assert!(!is_ca_authorized("letsencrypt.org", &crit));
 ```
 
-**ما يحدث خطوة خطوة:** تفحص `is_ca_authorized` جميع سجلات `CAA` وترفض فورًا أي وسم مجهول يحمل بتّ الأهمية الحرجة `0x80`، وعند وجود سجل `issue` تجرّد معاملات `;` ولا تسمح إلا للجهة المطابقة بينما يمنع `issue ";"` الإصدار كليًا.
+**ما يحدث خطوة خطوة:**
+1. ترفض `is_ca_authorized` اسم جهة فارغًا، ثم تمرّ على كل سجل `CAA` وترفض فورًا أي وسم مجهول يحمل بتّ الأهمية الحرجة `0x80`.
+2. عند وجود سجلات `issue` ترفع العلم `has_issue_policy` وتجرّد معاملات `;` وتقارن اسم المُصدِر دون حساسية لحالة الأحرف.
+3. تسمح افتراضيًا عند غياب `issue`، وترفض `issue ";"` كليًا، ولا تسمح إلا للجهة المطابقة عند وجود سياسة.
 
 ### 3. ضبط مكدّس `hyper` / `h2` والحاويات في الإنتاج
 

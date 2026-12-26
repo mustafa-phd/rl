@@ -11,6 +11,8 @@
 
 ## 0. الهجوم أولًا: تسميم وخداع الكاش وإغلاقهما في `Axum` (4 خطوات)
 
+**التشبيه:** عكس ترويسة `X-Forwarded-Host` دون إدراجها في مفتاح الكاش يشبه موظف استقبال يكتب اسم الموقع الذي أملاه أول زائر على لوحة الإعلانات العامة؛ **حدّ التشبيه** أن رفض الترويسات المسمّمة وإرسال `Cache-Control: no-store, private` يحمي الخادم، لكن يجب أيضًا ضبط قواعد الـ `CDN` نفسها.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 لنشغّل خادم **`Axum`** يعكس ترويسة `X-Forwarded-Host` القادمة من الطلب ويعيد صفحة حساب خاصة دون إرسال `Cache-Control: no-store, private`:
@@ -28,6 +30,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يقرأ `vuln_account` ترويسة `x-forwarded-host` غير المفهرَسة من `HeaderMap` دون تحقق، ويستخدم `"app.example"` كقيمة افتراضية.
+2. يدمج `host` مباشرةً داخل وسم `<script src='https://{host}/app.js'>` مع بيانات الحساب الخاصة.
+3. يُعيد الاستجابة بـ `200 OK` دون ترويسة `Cache-Control: no-store, private`، فيخزّنها الـ `CDN` ويوزّع الشيفرة المسمّمة على بقية الزوار.
 
 ### الخطوة 2 — تنفيذ الهجوم (`curl`)
 
@@ -60,6 +67,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يفحص `safe_account` وجود ترويستَي التسميم `x-forwarded-host` و`x-original-url` ويرفض الطلب فورًا بـ `StatusCode::BAD_REQUEST`.
+2. يبني `HeaderMap` للاستجابة ويُدرج فيها `header::CACHE_CONTROL` بالقيمة `"no-store, private"`.
+3. يعيد بيانات الحساب الخاصة ثابتةً دون عكس أي ترويسة غير موثوقة في الردّ.
 
 ### الخطوة 4 — إعادة الهجوم نفسه (`curl`)
 
@@ -105,7 +117,10 @@ assert!(check_cache_entry("GET", 0, &[]).is_ok() && check_cache_entry("GET", 12,
 assert!(check_cache_entry("GET", 0, &[("X-Forwarded-Host", "evil.com")]).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** ترفض الدالة الطلب قبل بناء مفتاح التخزين إذا كان يحمل جسمًا في `GET` أو أي ترويسة توجيه غير موثوقة.
+**ما يحدث خطوة خطوة:**
+1. ترفض `check_cache_entry` أي طريقة خارج `GET` و`HEAD` بعد التطبيع عبر `to_ascii_uppercase()`.
+2. ترفض أي جسم مرفق بطلب `GET`/`HEAD` (`body_len > 0`) لسدّ ثغرة `Fat GET`.
+3. تمسح `hdrs` وترفض أي ترويسة توجيه غير مفهرَسة (`forwarded`, `x-forwarded-host`, `x-original-url`, `x-host`) قبل بناء مفتاح الكاش.
 
 ---
 
@@ -135,7 +150,10 @@ fn percent_decode_once(s: &str) -> Result<(String, bool), &'static str> {
 assert!(percent_decode_once("user%2fprofile").is_ok() && percent_decode_once("%+a").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تعيد الدالة `(decoded, changed)`؛ فإذا أعاد استدعاؤها على `decoded` القيمة `changed == true` نعلم فورًا بوجود ترميز مزدوج ونرفض المسار (وتجد حارس `check_cache_deception` الكامل في الملحق).
+**ما يحدث خطوة خطوة:**
+1. تمرّ `percent_decode_once` على بايتات النص، وعند مصادفة `%` تقتطع الحرفين التاليين وتتحقق أنهما `is_ascii_hexdigit()` لرفض `%+a`.
+2. تحوّل الزوج عبر `u8::from_str_radix(p, 16)` وتضبط العلم `ch = true` لتسجيل حدوث فك ترميز.
+3. تعيد `(decoded, changed)`؛ فإذا أعاد استدعاؤها ثانيةً `changed == true` كُشف الترميز المزدوج ورُفض المسار (وتجد `check_cache_deception` في الملحق).
 
 ---
 
@@ -165,7 +183,10 @@ fn canonicalize_query(
 assert_eq!(canonicalize_query("/d", Some("a=1"), &["a"], |s| Ok(s.into())), Ok("/d?a=1".into()));
 ```
 
-**ما يحدث خطوة خطوة:** تفكّ الدالة ترميز `k` و`v` مرة واحدة عبر `dec` وترفض أي مفتاح مكرر (`HPP`) أو فاصل `;` قبل بناء سلسلة الاستعلام المطبّعة.
+**ما يحدث خطوة خطوة:**
+1. تقسم `canonicalize_query` سلسلة الاستعلام على `&` وترفض أي زوج يحوي `;` أو `#` أو بايت تحكم لسدّ `Parameter Cloaking`.
+2. تفكّ ترميز المفتاح `k` والقيمة `v` عبر `dec`، وتُدرج المفاتيح المسموحة فقط في `BTreeMap` مرتّب مع رفض أي مفتاح مكرر (`HPP`).
+3. تجمع الأزواج المطبّعة في صيغة ثابتة `{path}?{qs}` تضمن مفتاح كاش موحّدًا (وتجد `canonicalize_query_full` في الملحق).
 
 ### خطأ قريب (`Near-Miss`): تهريب توجيهات `Cache-Control` عبر `split(',')` الساذج (`RFC 9111 §5.2`)
 
@@ -223,7 +244,10 @@ assert_eq!(try_atomic_debit(&bal, 30), Ok(70));
 assert!(try_atomic_debit(&bal, 80).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** إذا تغيّر الرصيد بين القراءة والتبديل تعود الحلقة تلقائيًا إلى `Err(obs)` وتعيد حساب `checked_sub` على القيمة الأحدث؛ وتجد اختبار إطلاق 8 خيوط متزامنة عبر `Barrier` في فقرة «توقّع النتيجة» و«تحدي» أدناه.
+**ما يحدث خطوة خطوة:**
+1. تقرأ `try_atomic_debit` الرصيد الحالي بترتيب `Ordering::Acquire` وتطرح `amount` عبر `checked_sub` لرفض السحب الزائد.
+2. تحاول تبديل الرصيد ذرّيًا بـ `compare_exchange_weak(cur, next, AcqRel, Acquire)`.
+3. إذا غيّر خيط آخر الرصيد في الأثناء تعود الحلقة عبر `Err(obs)` وتعيد الحساب على القيمة الأحدث (وتجد اختبار 8 خيوط عبر `Barrier` في «توقّع النتيجة»).
 
 ---
 
@@ -252,7 +276,10 @@ assert!(l.redeem("").is_err() && l.redeem("   ").is_err());
 assert_eq!((l.redeem("req-1"), l.redeem("req-1")), (Ok(0), Err("duplicate replay")));
 ```
 
-**ما يحدث خطوة خطوة:** ترفض `redeem` المفتاح الفارغ `""` ومسافات `"   "` أولًا، ثم تمنع إعادة استهلاك `"req-1"`.
+**ما يحدث خطوة خطوة:**
+1. تزيل `CouponLedger::redeem` المسافات عبر `trim()` وترفض المفتاح الفارغ `""` أو `"   "` بـ `Err("empty idempotency key")`.
+2. تُدرج المفتاح في `self.used_keys` وترفض أي إعادة إرسال (`"req-1"`) فورًا بـ `Err("duplicate replay")`.
+3. تخصم `1` من `self.remaining` عبر `checked_sub(1)` وتعيد الرصيد المتبقي أو `"exhausted"` عند النفاد.
 
 ---
 
@@ -282,7 +309,10 @@ let s = order_flow::PendingOrder::new(42, 2500).pay("r1").unwrap().ship();
 assert_eq!(s.info(), (42, "r1"));
 ```
 
-**ما يحدث خطوة خطوة:** إبقاء حقول `ShippedOrder` خاصةً مع دالة قراءة فقط (`info`) يمنع أي شيفرة خارج `mod order_flow` من تزوير طلب مشحون مباشرةً، واستهلاك `self` في `pay(self)` و`ship(self)` يجعل شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
+**ما يحدث خطوة خطوة:**
+1. تُبقي وحدة `mod order_flow` حقول `PendingOrder` و`PaidOrder` و`ShippedOrder` خاصةً فلا يمكن تزوير طلب مشحون من الخارج.
+2. تستهلك `pay(self, r)` الطلب المعلّق ولا تُنتج `PaidOrder` إلا لمبلغ موجب وإيصال غير فارغ.
+3. تستهلك `ship(self)` الطلب المدفوع وتُنتج `ShippedOrder` بقراءة فقط عبر `info()`, فيغدو شحن طلب غير مدفوع أو شحنه مرتين خطأ ترجمة.
 
 ---
 
@@ -310,7 +340,10 @@ assert_eq!(quote(it, q, Currency::Usd), Ok(Money { cents: 4500, currency: Curren
 assert!(quote(it, q, Currency::Eur).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تمنع `NonZeroU32` الكمية الصفرية، ويمنع `checked_mul` فيضان السعر، ويمنع `Currency` خلط `Usd` مع `Eur`.
+**ما يحدث خطوة خطوة:**
+1. تفرض `quote` تطابق عملة المنتج `unit.currency` مع العملة المتوقعة `exp` وترفض أي خلط بين `Usd` و`Eur`.
+2. يضمن النوع `NonZeroU32` استحالة تمرير كمية صفرية أو سالبة قبل دخول الدالة.
+3. تحسب `unit.cents.checked_mul(u64::from(qty.get()))` الإجمالي مع رفض الفيضان بـ `Err("overflow")`.
 
 ---
 
@@ -340,7 +373,10 @@ assert!(c.apply(AppliedDiscount::Pct(20)).is_ok() && c.payable() == 8_000);
 assert!(c.apply(AppliedDiscount::LoyaltyCents(500)).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يقبل `Checkout` خصمًا حصريًا واحدًا فقط بسقف `50%` ويحسب الصافي دون فيضان أو طرح سالب.
+**ما يحدث خطوة خطوة:**
+1. يمثّل `Checkout::disc` الخصم بـ `Option<AppliedDiscount>`، فترفض `apply` أي قسيمة ثانية بـ `Err("stacking")` متى كان `is_some()`.
+2. تفرض `apply` سقف `50%` على `AppliedDiscount::Pct(p)` لرفض نسب الخصم المفرطة.
+3. تحسب `payable` الصافي بـ `checked_mul` للنسبة و`saturating_sub` لمبلغ الولاء دون فيضان أو رصيد سالب.
 
 ---
 
@@ -460,7 +496,10 @@ assert!(check_cache_deception("/account/x.css").is_err());
 assert!(check_cache_deception("/accountant/logo.css").is_ok());
 ```
 
-**ما يحدث خطوة خطوة:** يفكّ الحارس ترميز كل مقطع مرة واحدة فقط ويرفض الترميز المزدوج و`.` و`..`، ثم يحافظ على `%2F` داخل المقطع ويفحص بدقة حدود المسار `/account` حتى لا يختلط بـ `/accountant`، فيرفض `/account/x.css` ويقبل `/accountant/logo.css`.
+**ما يحدث خطوة خطوة:**
+1. تفكّ `check_cache_deception` ترميز كل مقطع مرة واحدة بـ `percent_decode_once` وترفض الترميز المزدوج وبايتات التحكم و`\` و`.` و`..`.
+2. تحافظ على الشرطات المائلة المرمَّزة داخل المقطع بـ `dec.replace('/', "%2F")` وتبني المسار المعياري `canonical`.
+3. تفحص بدقة حدود المسار `/account` (`b'/' | b'.' | b';' | b'%'`) فترفض `/account/x.css` وتقبل `/accountant/logo.css`.
 
 ### 2. تطبيع الاستعلام بلا ترميز مزدوج (`canonicalize_query_full`)
 
@@ -514,7 +553,10 @@ assert_eq!(norm, Ok("/docs?lang=a%20b".into()));
 assert!(canonicalize_query_full("/docs", Some("lang=a%2520b"), &["lang"]).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يمرّ `canonicalize_query_full` على أزواج الاستعلام فيرفض `;` و`#` والمفاتيح المكررة وأي قيمة ذات ترميز مزدوج (`%2520`) عبر `decode_strict`، ثم يعيد ترميز القيم المسموحة فقط داخل `BTreeMap` مرتَّب فتُحذف `utm=1` وتبقى `lang=a%20b` بلا ترميز مزدوج.
+**ما يحدث خطوة خطوة:**
+1. تمرّ `canonicalize_query_full` على كل زوج في الاستعلام وترفض `;` و`#` وبايتات التحكم، ثم تفكّ الترميز عبر `decode_strict` التي ترفض الترميز المزدوج مثل `%2520`.
+2. تحتفظ فقط بالمفاتيح الموجودة في `allow` داخل `BTreeMap` مرتّب وترفض أي مفتاح مكرر (`HPP`).
+3. تعيد ترميز المفاتيح والقيم عبر `encode_component` فتُحذف `utm=1` وتبقى `lang=a%20b` بلا تضاعف للترميز.
 
 ### 3. تحليل التوجيهات المقتبسة (`Quoted-String`) في `Cache-Control` و`Vary`
 
@@ -560,7 +602,10 @@ assert_eq!(parts.len(), 2);
 assert!(split_quoted_csv("no-store, ").is_err() && split_quoted_csv("no-store, café").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يتتبّع `split_quoted_csv` حالتَي الاقتباس `in_q` والهروب `esc` فلا يقسم عند الفواصل داخل السلسلة المقتبسة، ويرفض البايتات غير القياسية والفاصلة الختامية والاقتباسات غير المغلقة، فيفصل التوجيه إلى عنصرين سليمين فقط.
+**ما يحدث خطوة خطوة:**
+1. ترفض `split_quoted_csv` أي بايت غير ASCII أو بايت تحكم قبل معالجة كل محرف.
+2. تتتبّع حالتَي الاقتباس `in_q` والهروب `esc` فلا تقسم عند الفواصل الموجودة داخل `"..."`.
+3. ترفض الاقتباس غير المغلق والهروب المعلّق والعناصر الفارغة والفاصلة الختامية، فتعيد عنصرين سليمين فقط للترويسة المقتبسة.
 
 ### 4. تدافع الكاش (`Cache Stampede`) والتكافؤ الموزّع
 
