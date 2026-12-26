@@ -26,6 +26,45 @@ pub trait SpiDevice {
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error>;
 }
 
+/// سمة جهاز `I2C` محمولة على غرار `embedded_hal::i2c::I2c` (معاملة `write_read` ببدء متكرر).
+pub trait I2c {
+    type Error;
+
+    /// يكتب `write` إلى الجهاز ذي العنوان `address` ثم يقرأ `read` ضمن معاملة واحدة ببدء متكرر (`Repeated Start`).
+    fn write_read(&mut self, address: u8, write: &[u8], read: &mut [u8])
+    -> Result<(), Self::Error>;
+}
+
+/// سمة تأخير محمولة على غرار `embedded_hal::delay::DelayNs`.
+///
+/// تقسّم الدالتان الافتراضيتان [`DelayNs::delay_us`] و[`DelayNs::delay_ms`] المدد الطويلة
+/// إلى دفعات لا تتجاوز `4_000_000_000` نانوثانية لكل دفعة (أقل من `u32::MAX = 4_294_967_295`)
+/// لتفادي فيضان `u32` أو بتر `saturating_mul` عند مدد مثل `delay_ms(10_000)`.
+pub trait DelayNs {
+    /// يؤخّر التنفيذ لمدة لا تقل عن `ns` نانوثانية.
+    fn delay_ns(&mut self, ns: u32);
+
+    /// يؤخّر التنفيذ لمدة لا تقل عن `us` ميكروثانية بحلقة مقسّمة إلى دفعات آمنة.
+    #[inline]
+    fn delay_us(&mut self, mut us: u32) {
+        while us > 4_000_000 {
+            self.delay_ns(4_000_000_000);
+            us -= 4_000_000;
+        }
+        self.delay_ns(us * 1_000);
+    }
+
+    /// يؤخّر التنفيذ لمدة لا تقل عن `ms` ملّي ثانية بحلقة مقسّمة إلى دفعات آمنة.
+    #[inline]
+    fn delay_ms(&mut self, mut ms: u32) {
+        while ms > 4_000 {
+            self.delay_ns(4_000_000_000);
+            ms -= 4_000;
+        }
+        self.delay_ns(ms * 1_000_000);
+    }
+}
+
 /// أخطاء مشغّل المستشعر المحمول مفصولة حسب المصدر العتادي (`SPI` مقابل دبوس الإخراج)
 /// مع الاحتفاظ الكامل بقيمة الخطأ الأصلية لكل طرفية دون فقدانها.
 #[non_exhaustive]
@@ -93,10 +132,46 @@ impl<SPI: SpiDevice, LED: OutputPin> TempSensor<SPI, LED> {
     }
 }
 
+/// مشغّل مستشعر حرارة محمول عبر `I2C` وتأخير `DelayNs` (بصفر `unsafe` وبلا تبعية شريحة).
+pub struct I2cTempSensor<I2C, D> {
+    pub bus: I2C,
+    pub addr: u8,
+    pub delay: D,
+}
+
+impl<I2C: I2c, D: DelayNs> I2cTempSensor<I2C, D> {
+    /// ينشئ مشغّل المستشعر المحمول من ناقل `I2C` وعنوانه 7-بت ومؤقّت `DelayNs`.
+    pub const fn new(bus: I2C, addr: u8, delay: D) -> Self {
+        Self { bus, addr, delay }
+    }
+
+    /// ينتظر مدة الاستقرار `settle_ms` عبر [`DelayNs::delay_ms`] ثم يقرأ سجل الحرارة (`0x00`)
+    /// ببايتين بترتيب Big-Endian عبر معاملة [`I2c::write_read`] ذات بدء متكرر.
+    pub fn read_raw_temp(&mut self, settle_ms: u32) -> Result<u16, I2C::Error> {
+        self.delay.delay_ms(settle_ms);
+        let mut rx = [0u8; 2];
+        self.bus.write_read(self.addr, &[0x00], &mut rx)?;
+        Ok(u16::from_be_bytes(rx))
+    }
+}
+
 /// يرسل نبضة إعادة ضبط (`Reset Pulse`) على دبوس إخراج: `set_low()` ثم `set_high()`.
 ///
 /// يتوقف التنفيذ فورًا عبر `?` إذا فشل `set_low()` دون محاولة رفع الدبوس.
 pub fn pulse_reset<P: OutputPin>(pin: &mut P) -> Result<(), P::Error> {
     pin.set_low()?;
+    pin.set_high()
+}
+
+/// يرسل نبضة إعادة ضبط زمنية: `set_low()` ثم انتظار `hold_ms` عبر [`DelayNs::delay_ms`] ثم `set_high()`.
+///
+/// إذا فشل `set_low()` يتوقف فورًا عبر `?` دون تأخير أو رفع الدبوس.
+pub fn pulse_reset_with_delay<P: OutputPin, D: DelayNs>(
+    pin: &mut P,
+    delay: &mut D,
+    hold_ms: u32,
+) -> Result<(), P::Error> {
+    pin.set_low()?;
+    delay.delay_ms(hold_ms);
     pin.set_high()
 }

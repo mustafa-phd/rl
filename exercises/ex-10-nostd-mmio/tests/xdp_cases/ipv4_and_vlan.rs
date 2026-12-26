@@ -1,10 +1,35 @@
 use ex_10_nostd_mmio::{
-    ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_IPV4, IPPROTO_AH, IPPROTO_ESP, IPPROTO_ICMPV6,
-    IPPROTO_TCP, IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_HLEN, L4_PORTS_LEN, TCP_MIN_HLEN, UDP_MIN_HLEN,
-    VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
+    ARP_MIN_HLEN, ETH_HLEN, ETH_P_8021AD, ETH_P_8021Q, ETH_P_ARP, ETH_P_IPV4, IPPROTO_AH,
+    IPPROTO_ESP, IPPROTO_ICMP, IPPROTO_ICMPV6, IPPROTO_TCP, IPPROTO_UDP, IPV4_MIN_HLEN, IPV6_HLEN,
+    L4_PORTS_LEN, TCP_MIN_HLEN, UDP_MIN_HLEN, VLAN_TAG_LEN, XdpAction, xdp_filter_packet,
 };
 
 use super::super::{build_ipv4_packet, build_ipv6_packet};
+
+#[test]
+fn xdp_filter_passes_benign_arp_ipv6_and_icmp_traffic() {
+    // 1) ARP (0x0806) — مباشرةً على Ethernet وخلف وسم 802.1Q VLAN — تمرّ بـ XdpAction::Pass
+    let mut arp = [0u8; ETH_HLEN + ARP_MIN_HLEN];
+    arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
+
+    let mut vlan_arp = [0u8; ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN];
+    vlan_arp[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    vlan_arp[16..18].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(xdp_filter_packet(&vlan_arp), XdpAction::Pass);
+
+    // 2) IPv6 (0x86DD) — حركة HTTPS وDNS وICMPv6 السليمة تمرّ بـ XdpAction::Pass
+    let (v6_https, len_h) = build_ipv6_packet(&[], IPPROTO_TCP, 49152, 443);
+    let (v6_dns, len_d) = build_ipv6_packet(&[], IPPROTO_UDP, 49153, 53);
+    let (v6_icmp, len_i6) = build_ipv6_packet(&[], IPPROTO_ICMPV6, 0, 23);
+    assert_eq!(xdp_filter_packet(&v6_https[..len_h]), XdpAction::Pass);
+    assert_eq!(xdp_filter_packet(&v6_dns[..len_d]), XdpAction::Pass);
+    assert_eq!(xdp_filter_packet(&v6_icmp[..len_i6]), XdpAction::Pass);
+
+    // 3) ICMPv4 (IPPROTO_ICMP = 1) — تمرّ بـ XdpAction::Pass
+    let (v4_icmp, len_i4) = build_ipv4_packet(&[], 5, IPPROTO_ICMP, 0, 23);
+    assert_eq!(xdp_filter_packet(&v4_icmp[..len_i4]), XdpAction::Pass);
+}
 
 #[test]
 fn xdp_filter_drops_blocked_tcp_udp_and_supports_ipv4_options_and_single_vlan() {

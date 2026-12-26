@@ -46,7 +46,10 @@ pub mod sandbox;
 pub mod xdp;
 
 pub use fixed_buf::{BufFull, FixedBuf, FixedStr};
-pub use hal::{DriverError, OutputPin, SpiDevice, TempSensor, pulse_reset};
+pub use hal::{
+    DelayNs, DriverError, I2c, I2cTempSensor, OutputPin, SpiDevice, TempSensor, pulse_reset,
+    pulse_reset_with_delay,
+};
 pub use milestone::{Confined, GateError, TelemetryGate, Unrestricted};
 pub use mmio::{
     AccessMode, MmioWord, ReadOnly, ReadWrite, Readable, VolatileReg, Writable, WriteOnly,

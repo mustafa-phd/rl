@@ -1454,6 +1454,35 @@ fn assert_core_error<E: Error>(err: &E) {
 }
 
 #[test]
+fn fail_open_passes_benign_arp_ipv6_and_icmp_traffic() {
+    // 1) ARP (0x0806) — سواء مباشرةً على Ethernet أو خلف وسم 802.1Q VLAN — تمرّ بـ XdpAction::Pass
+    let mut arp = [0u8; ETH_HLEN + ARP_MIN_HLEN];
+    arp[12..14].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(parse_xdp_packet(&arp), Ok(None));
+    assert_eq!(xdp_filter_packet(&arp), XdpAction::Pass);
+
+    let mut vlan_arp = [0u8; ETH_HLEN + VLAN_TAG_LEN + ARP_MIN_HLEN];
+    vlan_arp[12..14].copy_from_slice(&ETH_P_8021Q.to_be_bytes());
+    vlan_arp[16..18].copy_from_slice(&ETH_P_ARP.to_be_bytes());
+    assert_eq!(parse_xdp_packet(&vlan_arp), Ok(None));
+    assert_eq!(xdp_filter_packet(&vlan_arp), XdpAction::Pass);
+
+    // 2) IPv6 (0x86DD) — حركة HTTPS وDNS وICMPv6 السليمة تمرّ بـ XdpAction::Pass
+    let src = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let dst = [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+    let (v6_https, len_h) = build_ipv6_frame(&[], IPPROTO_TCP, src, dst, 49152, 443);
+    let (v6_dns, len_d) = build_ipv6_frame(&[], IPPROTO_UDP, src, dst, 49153, 53);
+    let (v6_icmp, len_i6) = build_ipv6_frame(&[], IPPROTO_ICMPV6, src, dst, 0, 23);
+    assert_eq!(xdp_filter_packet(&v6_https[..len_h]), XdpAction::Pass);
+    assert_eq!(xdp_filter_packet(&v6_dns[..len_d]), XdpAction::Pass);
+    assert_eq!(xdp_filter_packet(&v6_icmp[..len_i6]), XdpAction::Pass);
+
+    // 3) ICMPv4 (IPPROTO_ICMP = 1) — تمرّ بـ XdpAction::Pass حتى لو وُجدت قيمة منفذ محظور في بايتات الترويسة
+    let (v4_icmp, len_i4) = build_ipv4_frame(&[], 5, IPPROTO_ICMP, 0, 23);
+    assert_eq!(xdp_filter_packet(&v4_icmp[..len_i4]), XdpAction::Pass);
+}
+
+#[test]
 fn parse_error_implements_display_and_core_error_in_nostd() {
     let variants = [
         ParseError::TruncatedEthernet,
