@@ -1,0 +1,279 @@
+"""Walkthrough-identifier parity check across all lesson step-by-step walkthroughs."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import List, Set, Tuple
+from verifier.core import INLINE_CODE_RE, extract_fenced_blocks
+from verifier.parsers import is_rust_fence_info
+from verifier.snapshot import snapshot_iter_rs_files, snapshot_read_text
+
+
+_WALKTHROUGH_HEADING_RE = re.compile(
+    r"^\*\*(?:شرح\s+(?:الكود\s+)?خطوةً?\s+بخطوة|ما\s+يحدث\s+خطوةً?\s+خطوة)\s*:\*\*"
+)
+
+
+_STEP_LIST_ITEM_RE = re.compile(r"^\s*\d+\.\s+")
+
+
+_IDENT_TOKEN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
+
+
+_COMPANION_PATH_RE = re.compile(
+    r"(?:\.\./)?((?:examples|exercises)/[A-Za-z0-9_./-]+)"
+)
+
+
+_BACKTICK_CRATE_NAME_RE = re.compile(r"`([a-z][a-z0-9-]+)`")
+
+
+_QUALIFIED_PATH_SPAN_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\([^)]*\))?$"
+)
+
+
+_SNAKE_IDENT_SPAN_RE = re.compile(
+    r"^[a-z][a-z0-9]*_[a-z0-9_]+(?:\([^)]*\))?$"
+)
+
+
+_ERROR_CODE_RE = re.compile(r"^E\d{4}$")
+
+
+_FILE_EXT_RE = re.compile(
+    r"\.(?:rs|toml|c|h|md|sh|yml|yaml|json|txt|py|sql|html|css|js|ts|so|a|o)$",
+    re.IGNORECASE,
+)
+
+
+_STD_OR_EXTERNAL_PATH_ROOTS: frozenset[str] = frozenset(
+    {
+        "std", "core", "alloc", "proc_macro", "ptr", "fmt", "mem", "ops", "cmp",
+        "sync", "thread", "time", "io", "fs", "net", "env", "ffi", "os", "pin",
+        "marker", "cell", "hint", "slice", "str", "iter", "convert", "future",
+        "task", "Option", "Result", "Vec", "String", "Box", "Arc", "Rc", "Cell",
+        "RefCell", "Mutex", "RwLock", "OnceLock", "LazyLock", "Pin", "Poll",
+        "ManuallyDrop", "MaybeUninit", "UnsafeCell", "NonNull", "Error", "Cow",
+        "Duration", "Instant", "SystemTime", "HashMap", "HashSet", "BTreeMap",
+        "BTreeSet", "VecDeque", "Ordering", "AtomicBool", "AtomicU8", "AtomicU16",
+        "AtomicU32", "AtomicU64", "AtomicUsize",
+        "u8", "u16", "u32", "u64", "u128", "usize",
+        "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64", "bool", "char",
+        "tokio", "bytes", "subtle", "kani", "verus", "creusot", "loom", "proptest",
+        "axum", "tower", "tower_http", "hyper", "reqwest", "sqlx", "diesel",
+        "tonic", "prost", "rayon", "crossbeam", "parking_lot", "futures",
+        "tracing", "anyhow", "thiserror", "clap", "rand", "sha2", "hmac", "argon2",
+        "serde", "zeroize", "heapless", "critical_section", "embedded_hal",
+        "aya", "aya_ebpf", "seccompiler", "landlock", "cap_std", "rustix",
+    }
+)
+
+
+_IGNORED_WALKTHROUGH_IDENTS: frozenset[str] = frozenset(
+    {
+        # Rust keywords, primitive types, prelude & stdlib items
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
+        "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop",
+        "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static",
+        "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while",
+        "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64", "u128",
+        "i8", "i16", "i32", "i64", "i128", "f32", "f64",
+        "Option", "Result", "Some", "None", "Ok", "Err", "String", "Vec", "Box",
+        "Arc", "Rc", "Cell", "RefCell", "Mutex", "RwLock", "OnceLock", "LazyLock",
+        "Pin", "PhantomData", "NonNull", "NonZero", "NonZeroU8", "NonZeroU16",
+        "NonZeroU32", "NonZeroU64", "NonZeroUsize", "Drop", "Copy", "Clone",
+        "Default", "Debug", "Display", "From", "Into", "TryFrom", "TryInto",
+        "FromStr", "AsRef", "AsMut", "Deref", "DerefMut", "Ord", "PartialOrd",
+        "Eq", "PartialEq", "Hash", "Send", "Sync", "Unpin", "Sized", "Fn", "FnMut",
+        "FnOnce", "Iterator", "IntoIterator", "Future", "Read", "Write", "Error",
+        # Common stdlib methods, lints, compiler features & OS/arch/protocol terms
+        "drop", "clone", "unwrap", "expect", "unwrap_or_default", "is_some", "is_none",
+        "is_ok", "is_err", "to_string", "into_iter", "iter", "iter_mut", "as_ref",
+        "as_bytes", "as_str", "as_slice", "as_ptr", "as_mut_ptr", "from_utf8",
+        "from_be_bytes", "from_le_bytes", "from_ne_bytes", "to_be_bytes", "to_le_bytes",
+        "wrapping_add", "wrapping_sub", "checked_add", "checked_sub", "saturating_add",
+        "saturating_sub", "black_box", "read_volatile", "write_volatile",
+        "is_power_of_two", "spawn_blocking", "trim_end_matches", "compare_exchange",
+        "catch_unwind", "align_offset", "compiler_fence", "size_of", "align_of",
+        "size_of_val", "align_of_val", "panic_hook", "c_char", "x86_64", "aarch64",
+        "no_std", "no_mangle", "no_main", "dead_code", "non_exhaustive", "must_use",
+        "generic_const_exprs", "unexpected_cfgs", "unsafe_op_in_unsafe_fn",
+        "static_mut_refs", "prop_assert_eq", "rt_sigreturn", "handled_access_fs",
+        "e_machine", "at_hash", "c_hash", "commit_index",
+        "dma_wmb", "dma_rmb", "dma_alloc_coherent", "panic_bounds_check",
+        # Conceptual / security / HTTP / OAuth snake_case terms
+        "cargo_test", "cargo_run", "cargo_clippy", "cargo_miri", "cargo_asm",
+        "snake_case", "camel_case", "zero_copy", "use_after_free", "double_free",
+        "out_of_bounds", "null_ptr", "data_race", "race_condition", "stack_overflow",
+        "heap_overflow", "buffer_overflow", "integer_overflow", "time_of_check",
+        "time_of_use", "constant_time", "side_channel", "timing_attack", "sql_injection",
+        "command_injection", "path_traversal", "open_redirect", "rate_limit",
+        "access_token", "refresh_token", "id_token", "client_id", "client_secret",
+        "redirect_uri", "grant_type", "response_type", "code_verifier", "code_challenge",
+        "user_id", "tenant_id", "session_id", "request_id", "trace_id", "span_id",
+        "api_key", "key_id", "content_type", "content_length", "transfer_encoding",
+        "set_cookie", "cache_control", "strict_transport_security", "max_age",
+        "http_only", "same_site", "run_as_non_root", "read_only_root_filesystem",
+    }
+)
+
+
+def _extract_walkthrough_identifiers(span: str) -> List[str]:
+    """Extract concrete Rust identifiers (qualified paths and snake_case symbols) from
+    an inline backtick span in a step-by-step walkthrough."""
+    s = span.strip()
+    if not s or any(ch in s for ch in ('"', "'", "/", "?", "=", "-", " ", "\n", "{", "}", "[", "]")):
+        return []
+    if _FILE_EXT_RE.search(s):
+        return []
+    cleaned = re.sub(r"<[^>]*>", "", s.rstrip("?!;,."))
+    is_qualified = bool(_QUALIFIED_PATH_SPAN_RE.match(cleaned))
+    if not (is_qualified or _SNAKE_IDENT_SPAN_RE.match(cleaned)):
+        return []
+    no_args = re.sub(r"\([^)]*\)", "", cleaned)
+    tokens = _IDENT_TOKEN_RE.findall(no_args)
+    if is_qualified and tokens and tokens[0] in _STD_OR_EXTERNAL_PATH_ROOTS:
+        return []
+    out: List[str] = []
+    for ident in tokens:
+        if (
+            len(ident) <= 1
+            or ident in _IGNORED_WALKTHROUGH_IDENTS
+            or _ERROR_CODE_RE.match(ident)
+        ):
+            continue
+        if ident not in out:
+            out.append(ident)
+    return out
+
+
+def _collect_lesson_companion_idents(
+    text: str,
+    repo_root: pathlib.Path,
+) -> Set[str]:
+    """Collect identifiers from companion `.rs` files or crate directories referenced in `text`."""
+    idents: Set[str] = set()
+    seen_targets: Set[pathlib.Path] = set()
+    candidate_targets: List[pathlib.Path] = []
+    for m in _COMPANION_PATH_RE.finditer(text):
+        rel_str = m.group(1).rstrip(").,;:`'\"")
+        candidate_targets.append(repo_root / rel_str)
+    for m in _BACKTICK_CRATE_NAME_RE.finditer(text):
+        crate_dir = repo_root / "examples" / m.group(1)
+        if crate_dir.is_dir():
+            candidate_targets.append(crate_dir)
+    for target in candidate_targets:
+        if target in seen_targets:
+            continue
+        seen_targets.add(target)
+        if target.is_file() and target.suffix == ".rs":
+            try:
+                idents.update(_IDENT_TOKEN_RE.findall(snapshot_read_text(target)))
+            except OSError:
+                continue
+        elif target.is_dir():
+            for rs_file in snapshot_iter_rs_files(target):
+                try:
+                    idents.update(_IDENT_TOKEN_RE.findall(snapshot_read_text(rs_file)))
+                except OSError:
+                    continue
+    return idents
+
+
+def _find_walkthrough_ranges(lines: List[str]) -> List[Tuple[int, int]]:
+    """Return `(header_line_no, end_line_no_exclusive)` 1-indexed ranges for step-by-step walkthroughs."""
+    ranges: List[Tuple[int, int]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if _WALKTHROUGH_HEADING_RE.match(lines[i].strip()):
+            start_ln = i + 1
+            j = i + 1
+            while j < n:
+                raw = lines[j]
+                if not raw.strip():
+                    j += 1
+                    continue
+                if _STEP_LIST_ITEM_RE.match(raw):
+                    j += 1
+                    continue
+                break
+            if j > i + 1:
+                ranges.append((start_ln, j + 1))
+            i = j
+        else:
+            i += 1
+    return ranges
+
+
+def verify_walkthrough_identifier_parity(
+    file_path: pathlib.Path,
+    text: str,
+    repo_root: pathlib.Path,
+    errors: List[str],
+) -> None:
+    """Flag backticked code identifiers in step-by-step walkthroughs absent from the
+    preceding Rust snippet(s), lesson code blocks, or referenced companion `.rs` files."""
+    rel = file_path.relative_to(repo_root)
+    if (
+        len(rel.parts) != 2
+        or not rel.parts[0].startswith("level-")
+        or rel.name == "README.md"
+        or rel.suffix != ".md"
+    ):
+        return
+
+    rel_posix = rel.as_posix()
+    lines = text.splitlines()
+    blocks = extract_fenced_blocks(file_path, text)
+    rust_blocks = [b for b in blocks if is_rust_fence_info(b.info)]
+    if not rust_blocks:
+        return
+
+    wt_ranges = _find_walkthrough_ranges(lines)
+    if not wt_ranges:
+        return
+
+    lesson_code_idents: Set[str] = set()
+    for blk in blocks:
+        lesson_code_idents.update(_IDENT_TOKEN_RE.findall(blk.body))
+    lesson_code_idents.update(_collect_lesson_companion_idents(text, repo_root))
+
+    for wt_header_ln, wt_end_ln in wt_ranges:
+        sec_start_ln = 1
+        h2_start_ln = 1
+        for ln_no in range(wt_header_ln - 1, 0, -1):
+            stripped = lines[ln_no - 1].lstrip()
+            if stripped.startswith("### ") and sec_start_ln == 1:
+                sec_start_ln = ln_no
+            elif stripped.startswith("## "):
+                h2_start_ln = ln_no
+                if sec_start_ln == 1:
+                    sec_start_ln = ln_no
+                break
+
+        preceding_rust = [
+            b for b in rust_blocks if sec_start_ln <= b.line_no < wt_header_ln
+        ]
+        if not preceding_rust:
+            preceding_rust = [
+                b for b in rust_blocks if h2_start_ln <= b.line_no < wt_header_ln
+            ]
+        if not preceding_rust:
+            continue
+
+        for ln_no in range(wt_header_ln + 1, wt_end_ln):
+            raw = lines[ln_no - 1]
+            if not _STEP_LIST_ITEM_RE.match(raw):
+                continue
+            for m in INLINE_CODE_RE.finditer(raw):
+                span = m.group(0).strip("`")
+                for sym in _extract_walkthrough_identifiers(span):
+                    if sym not in lesson_code_idents:
+                        errors.append(
+                            f"{rel_posix}:{ln_no}: walkthrough-identifier-parity lint: "
+                            f"walkthrough references `{sym}` (from `{span}`) which is absent "
+                            "from the preceding Rust snippet and referenced companion files"
+                        )

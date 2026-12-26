@@ -22,6 +22,7 @@ from .rust_block import (
     _EXAMPLES_EXTERNS_CACHE, _EXAMPLES_EXTERNS_CACHE_LOCK, _EXT_FN_MAIN_RE, _EXT_IDENT_RE,
     _EXT_NIGHTLY_FEATURE_RE, _EXT_PKG_VER_RE, _EXT_PROC_MACRO_RE, _EXT_TOP_LEVEL_ITEM_RE,
     _extract_crate_root_refs, _has_unavailable_external_crate, _snippet_sha256_prefix,
+    verify_captured_stdout,
 )
 
 
@@ -521,6 +522,10 @@ def _compile_one_external_block(
             if run_res.returncode != 0:
                 detail = first_diagnostic_line(run_res.stderr or run_res.stdout)
                 return 0, f"{loc}: external-crate {exec_kind} execution failed: {detail}", None
+            if run_bin_binary:
+                stdout_err = verify_captured_stdout(block, run_res.stdout, loc)
+                if stdout_err is not None:
+                    return 0, stdout_err, None
         note = f"  [OK external:{crate_type}] {loc}" if verbose else None
         return 1, None, note
 

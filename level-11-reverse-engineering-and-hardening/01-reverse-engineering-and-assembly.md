@@ -172,6 +172,7 @@ println!("niche sizes: &u64={}B, NonZero={}B, bool={}B",
 
 **التشبيه:** يشبه ذلك **بصمة طرود مشحونة**: حتى لو نزعت اسم الموظف (`strip`)، تبقى أبعاد الصندوق (`16B`) وملصق المحتوى (`.rodata`) واضحَين على جهاز الفحص.
 
+<!-- verify: nondeterministic-stdout -->
 ```rust
 use std::{any::type_name, mem::size_of};
 

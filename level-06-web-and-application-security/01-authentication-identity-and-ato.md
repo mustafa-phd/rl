@@ -592,7 +592,7 @@ assert!(auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap()
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تقفل `auth_machine` الحالات (`Primary` و`StepUp`) والمدقّقين (`PrimaryVerifier` و`StepUpVerifier`) خلف `mod sealed`، وتُوحّد `eq_b` المقارنة ثابتة الزمن عبر `black_box` فلا يمكن لأي وحدة خارجية تزوير مدقّق أو تمرير `bool` خام.
+1. تقفل `auth_machine` الحالات (`Primary` و`StepUp`) والمدقّقين (`PrimaryVerifier` و`StepUpVerifier`) خلف `mod sealed`، وتنفّذ `eq_b` طيًّا تراكميًا بالـ `XOR` (`x ^ y`) عبر `fold` و`black_box` تستدعيه كلٌّ من `verify_pw` و`verify_otp` بدل أي مقارنة مبكّرة.
 2. تُصدر `login` الجلسة `Session<Primary>` فقط بعد نجاح `PrimaryVerifier::verify_pw` وتدوير المعرّف، ثم تستهلك `Session<Primary>::step_up` الجلسة القديمة بالملكية (`self`) وتتحقق من `OTP` عبر `StepUpVerifier::verify_otp`.
 3. تفرض `rotate` شرط `next != old`، فتُرفض إعادة `"sess-1"` (`is_none()`) وتنجح الترقية إلى `Session<StepUp>` مع المعرّف الجديد `"sess-2"` فقط.
 

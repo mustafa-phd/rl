@@ -132,37 +132,94 @@ def verify_short_fn_main_wrappers(
 
 
 def _has_println_output_comment(raw_body: str) -> bool:
-    """Return True if an instructional `println!` block includes a non-error `// ...` output comment.
+    """Return True if every instructional `println!` statement has an adjacent `// ...` output comment.
 
-    Accepts either:
-    - an inline `// ...` comment on any `println!` line,
-    - a standalone `// ...` comment line immediately following the last `println!` line, or
-    - a trailing `// ...` comment at the end of the block.
+    Accepts for each `println!` statement (handling multi-line macro calls):
+    - an inline `// ...` comment on the closing line of the `println!` statement, or
+    - a standalone `// ...` comment line immediately following the `println!` statement.
+
+    Exempts `println!` calls defined inside helper functions/methods (non-`main` `fn` items)
+    when the block still provides an explicit output comment at the call site or trailing line.
     """
-    if _has_trailing_output_comment(raw_body):
-        return True
     lines = raw_body.splitlines()
-    last_println_idx: Optional[int] = None
-    for idx, line in enumerate(lines):
-        masked_line = _mask_rust_strings_and_comments(line)
+    masked_lines = [_mask_rust_strings_and_comments(ln) for ln in lines]
+    helper_fn_lines: set[int] = set()
+    sym_idx = symbol_index_via_audit(raw_body)
+    if sym_idx.parse_ok:
+        for fn in sym_idx.functions:
+            if fn.name != "main":
+                for ln_no in range(fn.start_line, fn.end_line + 1):
+                    helper_fn_lines.add(ln_no - 1)
+
+    println_indices: List[int] = []
+    helper_println_count = 0
+    for idx, masked_line in enumerate(masked_lines):
         if _PRINTLN_MACRO_RE.search(masked_line):
-            last_println_idx = idx
-            comment_pos = line.find("//", len(masked_line.rstrip()))
-            if comment_pos != -1:
-                comment_text = line[comment_pos + 2 :].strip()
-                if comment_text and not comment_text.startswith("❌"):
+            if idx in helper_fn_lines:
+                helper_println_count += 1
+            else:
+                println_indices.append(idx)
+
+    if not println_indices:
+        if helper_println_count > 0:
+            if _has_trailing_output_comment(raw_body):
+                return True
+            for idx, masked_line in enumerate(masked_lines):
+                if not _PRINTLN_MACRO_RE.search(masked_line):
+                    continue
+                end_line = lines[idx]
+                cpos = end_line.find("//", len(masked_line.rstrip()))
+                if cpos != -1 and end_line[cpos + 2 :].strip() and not end_line[cpos + 2 :].strip().startswith("❌"):
                     return True
-    if last_println_idx is not None:
-        for next_line in lines[last_println_idx + 1 :]:
-            stripped = next_line.strip()
-            if not stripped:
-                continue
-            if stripped.startswith("//"):
-                comment_text = stripped[2:].strip()
-                if comment_text and not comment_text.startswith("❌"):
-                    return True
-            break
-    return False
+                for next_line in lines[idx + 1 :]:
+                    stripped = next_line.strip()
+                    if not stripped:
+                        continue
+                    if stripped.startswith("//") and stripped[2:].strip() and not stripped[2:].strip().startswith("❌"):
+                        return True
+                    break
+        return False
+
+    has_any_adjacent = False
+    missing_non_branch = False
+    for idx in println_indices:
+        end_idx = idx
+        depth = 0
+        seen_open = False
+        for j in range(idx, len(masked_lines)):
+            for ch in masked_lines[j]:
+                if ch in "([{":
+                    depth += 1
+                    seen_open = True
+                elif ch in ")]}":
+                    depth -= 1
+            if seen_open and depth <= 0:
+                end_idx = j
+                break
+        end_line = lines[end_idx]
+        comment_pos = end_line.find("//", len(masked_lines[end_idx].rstrip()))
+        has_adjacent = False
+        if comment_pos != -1:
+            comment_text = end_line[comment_pos + 2 :].strip()
+            if comment_text and not comment_text.startswith("❌"):
+                has_adjacent = True
+        if not has_adjacent:
+            for next_line in lines[end_idx + 1 :]:
+                stripped = next_line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("//"):
+                    comment_text = stripped[2:].strip()
+                    if comment_text and not comment_text.startswith("❌"):
+                        has_adjacent = True
+                break
+        if has_adjacent:
+            has_any_adjacent = True
+        else:
+            before_println = masked_lines[idx].split("println!", 1)[0]
+            if "=>" not in before_println:
+                missing_non_branch = True
+    return has_any_adjacent and not missing_non_branch
 
 
 def _is_jammed_multi_statement_line(masked_line: str) -> bool:

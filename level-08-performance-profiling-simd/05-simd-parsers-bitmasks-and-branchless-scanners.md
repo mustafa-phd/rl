@@ -204,7 +204,7 @@ fn classify_struct_32_avx2(src: &[u8; 32]) -> u32 {
 **شرح خطوةً بخطوة:**
 1. نحمّل 32 بايت عبر `_mm256_loadu_si256` ونستخرج النصف السفلي (`v & 0x0F`) والعلوي (`(v >> 4) & 0x0F`).
 2. نبحث في `lo_t` و`hi_t` بتعليمتَي `_mm256_shuffle_epi8` ثم نقاطعهما بـ `AND`؛ أي بايت غير صفري يعني تطابقًا هيكليًا.
-3. نضغط النتيجة بـ `_mm256_movemask_epi8` مع تحويل `as u32` ثم نعكسها بـ `!` لنحصل على قناع 32-بت. *(ودمج النصفين إلى `classify_struct_64_avx2` موجود في الملحق).*
+3. نضغط النتيجة بـ `_mm256_movemask_epi8` مع تحويل `as u32` ثم نعكسها بـ `!` لنحصل على قناع 32-بت للرموز الهيكلية.
 
 للتأكد من تطابق التصنيف عبر جميع المعماريات، نبني المسار المحمول `classify_struct_64_portable` كمرجع دقيق (وتجد نظير `ARM64 NEON` عبر `vqtbl1q_u8` و `vpaddq_u8` في [`examples/level-08-performance/src/scanner.rs`](../examples/level-08-performance/src/scanner.rs)):
 
