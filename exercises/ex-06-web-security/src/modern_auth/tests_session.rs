@@ -337,104 +337,7 @@ fn assert_verify_callback_constant_time(parsed: &ex_guard_kit::ParsedSource) -> 
     Ok(())
 }
 
-pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {
-    // Valid implementations: use lab_ct_eq on secrets while allowing ==/!= on origin and expected_issuer
-    let valid_src = r#"
-    impl WebAuthnVerifier {
-        pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-            if input.origin != self.expected_origin {
-                return Err(ModernAuthError::OriginMismatch);
-            }
-            if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
-                return Err(ModernAuthError::RpIdHashMismatch);
-            }
-            Ok(())
-        }
-    }
-    impl RememberMeStore {
-        pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
-            let candidate = lab_hash_validator(cookie);
-            let record = self.records.get(cookie).unwrap();
-            if !lab_ct_eq(&candidate, &record.validator_hash) {
-                return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
-            }
-            Ok((record.user_id, new_validator.to_string()))
-        }
-    }
-    impl OAuthMixUpGuard {
-        pub fn verify_callback(&mut self, state: &str, session_id: &str, received_iss: Option<&str>) -> Result<String, ModernAuthError> {
-            let pending = self.pending_states.remove(state).unwrap();
-            if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
-                return Err(ModernAuthError::OAuthSessionMismatch);
-            }
-            let iss = received_iss.unwrap();
-            if iss != pending.expected_issuer {
-                return Err(ModernAuthError::IssuerMismatch { expected: InlineLabel::from_str_trunc(&pending.expected_issuer), received: InlineLabel::from_str_trunc(iss) });
-            }
-            Ok(pending.expected_issuer)
-        }
-    }
-    "#;
-    let valid_parsed = ex_guard_kit::ParsedSource::parse(valid_src).expect("valid_src parses");
-    assert_verify_assertion_constant_time(&valid_parsed)
-        .expect("valid verify_assertion with origin != must pass");
-    assert_verify_and_rotate_constant_time(&valid_parsed)
-        .expect("valid verify_and_rotate must pass");
-    assert_verify_callback_constant_time(&valid_parsed)
-        .expect("valid verify_callback with expected_issuer != must pass");
-
-    // Negative cases: short-circuit ==/!= on secret fields must be rejected even with decoy lab_ct_eq
-    let bad_webauthn = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl WebAuthnVerifier {
-            pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                if input.rp_id_hash != self.expected_rp_id_hash {
-                    return Err(ModernAuthError::RpIdHashMismatch);
-                }
-                Ok(())
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_assertion_constant_time(&bad_webauthn).is_err());
-
-    let bad_remember = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl RememberMeStore {
-            pub fn verify_and_rotate(&mut self, cookie: &str, _new_validator: &str) -> Result<(u64, String), ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                let h = lab_hash_validator(cookie);
-                let rec = self.records.get(cookie).unwrap();
-                if h != rec.validator_hash {
-                    return Err(ModernAuthError::RememberMeTheftDetected { user_id: rec.user_id });
-                }
-                Ok((rec.user_id, String::new()))
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_and_rotate_constant_time(&bad_remember).is_err());
-
-    let bad_oauth = ex_guard_kit::ParsedSource::parse(
-        r#"
-        impl OAuthMixUpGuard {
-            pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
-                let _ = lab_ct_eq(b"a", b"a");
-                let pending = self.pending_states.remove(state).unwrap();
-                if pending.session_id != session_id {
-                    return Err(ModernAuthError::OAuthSessionMismatch);
-                }
-                Ok(pending.expected_issuer)
-            }
-        }
-        "#,
-    )
-    .unwrap();
-    assert!(assert_verify_callback_constant_time(&bad_oauth).is_err());
-
+fn assert_webauthn_negative_ast_guard_cases() {
     // Decoy lab_ct_eq without passing the secret must be rejected even without ==
     let decoy_webauthn = ex_guard_kit::ParsedSource::parse(
         r#"
@@ -490,4 +393,104 @@ pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {
     )
     .unwrap();
     assert!(assert_verify_assertion_constant_time(&helper_webauthn).is_err());
+}
+
+pub(super) fn assert_modern_auth_constant_time_ast_guard_self_tests() {
+    // Valid implementations: use lab_ct_eq on secrets while allowing ==/!= on origin and expected_issuer
+    let valid_src = r#"
+    impl WebAuthnVerifier {
+        pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+            if input.origin != self.expected_origin {
+                return Err(ModernAuthError::OriginMismatch);
+            }
+            if !lab_ct_eq(&input.rp_id_hash, &self.expected_rp_id_hash) {
+                return Err(ModernAuthError::RpIdHashMismatch);
+            }
+            Ok(())
+        }
+    }
+    impl RememberMeStore {
+        pub fn verify_and_rotate(&mut self, cookie: &str, new_validator: &str) -> Result<(u64, String), ModernAuthError> {
+            let candidate = lab_hash_validator(cookie);
+            let record = self.records.get(cookie).unwrap();
+            if !lab_ct_eq(&candidate, &record.validator_hash) {
+                return Err(ModernAuthError::RememberMeTheftDetected { user_id: record.user_id });
+            }
+            Ok((record.user_id, new_validator.to_string()))
+        }
+    }
+    impl OAuthMixUpGuard {
+        pub fn verify_callback(&mut self, state: &str, session_id: &str, received_iss: Option<&str>) -> Result<String, ModernAuthError> {
+            let pending = self.pending_states.remove(state).unwrap();
+            if !lab_ct_eq(pending.session_id.as_bytes(), session_id.as_bytes()) {
+                return Err(ModernAuthError::OAuthSessionMismatch);
+            }
+            let iss = received_iss.unwrap();
+            if iss != pending.expected_issuer {
+                return Err(ModernAuthError::IssuerMismatch { expected: InlineLabel::from_str_trunc(&pending.expected_issuer), received: InlineLabel::from_str_trunc(iss) });
+            }
+            Ok(pending.expected_issuer)
+        }
+    }
+    "#;
+    let valid_parsed = ex_guard_kit::ParsedSource::parse(valid_src).expect("valid_src parses");
+    assert_verify_assertion_constant_time(&valid_parsed)
+        .expect("valid verify_assertion with origin != must pass");
+    assert_verify_and_rotate_constant_time(&valid_parsed)
+        .expect("valid verify_and_rotate must pass");
+    assert_verify_callback_constant_time(&valid_parsed)
+        .expect("valid verify_callback with expected_issuer != must pass");
+
+    let bad_webauthn = ex_guard_kit::ParsedSource::parse(
+        r#"
+        impl WebAuthnVerifier {
+            pub fn verify_assertion(&mut self, input: &AssertionInput<'_>) -> Result<(), ModernAuthError> {
+                let _ = lab_ct_eq(b"a", b"a");
+                if input.rp_id_hash != self.expected_rp_id_hash {
+                    return Err(ModernAuthError::RpIdHashMismatch);
+                }
+                Ok(())
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(assert_verify_assertion_constant_time(&bad_webauthn).is_err());
+
+    let bad_remember = ex_guard_kit::ParsedSource::parse(
+        r#"
+        impl RememberMeStore {
+            pub fn verify_and_rotate(&mut self, cookie: &str, _new_validator: &str) -> Result<(u64, String), ModernAuthError> {
+                let _ = lab_ct_eq(b"a", b"a");
+                let h = lab_hash_validator(cookie);
+                let rec = self.records.get(cookie).unwrap();
+                if h != rec.validator_hash {
+                    return Err(ModernAuthError::RememberMeTheftDetected { user_id: rec.user_id });
+                }
+                Ok((rec.user_id, String::new()))
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(assert_verify_and_rotate_constant_time(&bad_remember).is_err());
+
+    let bad_oauth = ex_guard_kit::ParsedSource::parse(
+        r#"
+        impl OAuthMixUpGuard {
+            pub fn verify_callback(&mut self, state: &str, session_id: &str, _received_iss: Option<&str>) -> Result<String, ModernAuthError> {
+                let _ = lab_ct_eq(b"a", b"a");
+                let pending = self.pending_states.remove(state).unwrap();
+                if pending.session_id != session_id {
+                    return Err(ModernAuthError::OAuthSessionMismatch);
+                }
+                Ok(pending.expected_issuer)
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    assert!(assert_verify_callback_constant_time(&bad_oauth).is_err());
+
+    assert_webauthn_negative_ast_guard_cases();
 }

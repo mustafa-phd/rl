@@ -1,0 +1,322 @@
+#[allow(unused_imports)]
+use ex_guard_kit::{
+    DrillContract, DrillSuite, ParsedBlock, ParsedSource, VerifierAuditKind,
+    assert_guard_rejects_bypasses, audit_parsed_verifiers, audit_verifier_sealing,
+    check_safety_comments_for_unsafe_blocks, check_verifier_sealing,
+};
+
+fn test_rust2024_literals_comments_and_lifetimes() {
+    let src = r##"
+// decoy_ident in line comment
+/* outer /* nested_decoy */ tail_decoy */
+pub fn alpha<'a>(buf: &'a [u8], tag: &'_ str) -> &'static str {
+    let _s1 = "decoy_ident";
+    let _s2 = r#"nested_decoy"#;
+    let _s3 = b"byte_decoy";
+    let _s4 = br#"raw_byte_decoy"#;
+    let _s5 = c"c_str_decoy";
+    let _s6 = cr#"raw_c_str_decoy"#;
+    let _c1 = 'ع';
+    let _c2 = '🦀';
+    let _c3 = '\u{22}';
+    let _c4 = '"';
+    let _c5 = b'"';
+    let _c6 = '{';
+    let _c7 = '}';
+    let _ = (buf, tag);
+    "ok"
+}
+
+#[cfg(test)]
+mod tests {
+    fn hidden_in_tests() {
+        let _ = decoy_ident();
+    }
+}
+"##;
+
+    let parsed = ParsedSource::parse(src).expect("must parse Rust 2024 edge-case source");
+
+    for decoy in [
+        "decoy_ident",
+        "nested_decoy",
+        "tail_decoy",
+        "byte_decoy",
+        "raw_byte_decoy",
+        "c_str_decoy",
+        "raw_c_str_decoy",
+        "hidden_in_tests",
+    ] {
+        assert!(
+            !parsed.contains_ident(decoy),
+            "AST must not report decoy `{decoy}` from comments, literals, or #[cfg(test)]"
+        );
+    }
+
+    assert!(parsed.has_static_or_static_lifetime());
+    assert!(!parsed.has_string_literal("c_str_decoy"));
+    assert!(parsed.has_string_literal("ok"));
+
+    let body = parsed
+        .unique_fn_body("edge.rs", "alpha")
+        .expect("must extract unique fn alpha");
+    assert_eq!(body.param_names(), vec!["buf", "tag"]);
+    assert!(!body.contains_ident("decoy_ident"));
+    assert!(body.contains_ident("buf"));
+}
+
+fn test_unsafe_attrs_and_extern_fn() {
+    let valid_src = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn exported_symbol(flag: bool) -> u32 {
+    u32::from(flag)
+}
+"#;
+    let parsed = ParsedSource::parse(valid_src).expect("valid Rust 2024 attrs");
+    assert!(parsed.has_unsafe_attr("no_mangle", None));
+    assert!(parsed.has_unsafe_attr("link_section", Some(".text")));
+    assert!(!parsed.has_unsafe_attr("link_section", Some(".data")));
+    assert!(parsed.has_extern_fn("C", "exported_symbol", true));
+    assert!(!parsed.has_extern_fn("Rust", "exported_symbol", true));
+
+    let spoofed_src = r##"
+pub fn fake() {
+    let _ = r#"#[unsafe(no_mangle)] #[unsafe(link_section = ".text")] pub extern "C" fn exported_symbol"#;
+}
+"##;
+    let spoofed = ParsedSource::parse(spoofed_src).expect("spoofed source parses");
+    assert!(!spoofed.has_unsafe_attr("no_mangle", None));
+    assert!(!spoofed.has_unsafe_attr("link_section", Some(".text")));
+    assert!(!spoofed.has_extern_fn("C", "exported_symbol", true));
+}
+
+fn test_wildcard_match_arms_and_control_flow() {
+    let exhaustive = r#"
+enum Color { Red, Blue }
+fn check(c: Color) -> bool {
+    match c {
+        Color::Red => true,
+        Color::Blue => false,
+    }
+}
+"#;
+    let p_ex = ParsedSource::parse(exhaustive).unwrap();
+    let b_ex = p_ex.fn_body("check").unwrap();
+    assert!(b_ex.has_match_on_ident("c"));
+    assert!(!b_ex.has_wildcard_match_arm());
+
+    let with_wild = r#"
+enum Color { Red, Blue }
+fn check(c: Color) -> bool {
+    match c {
+        Color::Red => true,
+        _ => false,
+    }
+}
+"#;
+    let p_w = ParsedSource::parse(with_wild).unwrap();
+    assert!(p_w.fn_body("check").unwrap().has_wildcard_match_arm());
+
+    let with_catchall_ident = r#"
+enum Color { Red, Blue }
+fn check(c: Color) -> bool {
+    match c {
+        Color::Red => true,
+        other => { let _ = other; false }
+    }
+}
+"#;
+    let p_id = ParsedSource::parse(with_catchall_ident).unwrap();
+    assert!(p_id.fn_body("check").unwrap().has_wildcard_match_arm());
+
+    let loop_early_block = ParsedBlock::parse(
+        r#"
+        if a.len() != b.len() { return false; }
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            if x != y { return false; }
+        }
+        true
+        "#,
+    )
+    .unwrap();
+    let loop_early = loop_early_block.as_body();
+    assert!(loop_early.has_loop_early_exit());
+
+    let loop_ct_block = ParsedBlock::parse(
+        r#"
+        if a.len() != b.len() { return false; }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        std::hint::black_box(diff) == 0
+        "#,
+    )
+    .unwrap();
+    let loop_ct = loop_ct_block.as_body();
+    assert!(!loop_ct.has_loop_early_exit());
+    assert!(loop_ct.has_bitwise_op("^"));
+    assert!(loop_ct.has_bitwise_op("|="));
+    assert!(!loop_ct.has_bitwise_op("&"));
+}
+
+fn test_calls_drop_and_strict_provenance() {
+    let src = r#"
+struct Handle(*mut u8);
+impl Handle {
+    fn tag_addr(&self) -> usize { self.0.addr() }
+    fn with_tag(&self, tag: usize) -> *mut u8 { self.0.map_addr(|a| a | tag) }
+}
+impl Drop for Handle {
+    fn drop(&mut self) {
+        zeroize_mem(self.0);
+    }
+}
+fn bare_ref() {
+    let _ = core::ptr::read_volatile::<u32>;
+}
+"#;
+    let parsed = ParsedSource::parse(src).unwrap();
+    parsed.assert_strict_provenance("Handle");
+    assert!(!parsed.has_custom_drop_excluding("Handle"));
+    assert!(parsed.has_custom_drop_excluding("OtherType"));
+
+    let drop_body = parsed.drop_impl_body("Handle").expect("Handle::drop");
+    assert!(drop_body.contains_call("zeroize_mem"));
+
+    let bare = parsed.fn_body("bare_ref").unwrap();
+    assert!(
+        !bare.contains_call("read_volatile"),
+        "bare function item path must not count as a call expression"
+    );
+}
+
+fn test_macro_nested_calls_and_literals() {
+    let src = r##"
+fn main() {
+    let items = vec!["audit:first", "audit:second"];
+    let raw = vec![b"hdr:", b"  HDR: payload  "];
+    assert_eq!(sum_all(&items), 2);
+    assert_eq!(c.formatted_with("ops"), "req=30ops");
+    assert_eq!(g.formatted_with('%'), "cpu=70%");
+    assert!(inspect_local_frame(raw[0]));
+    assert!(matches!(inspect_local_frame(raw[1]), true));
+    let _s = format!("v={}", helper_fn());
+    let _c = vec![c"c_only_lit"];
+    let _rep = vec![repeated_call(); 3];
+}
+"##;
+    let parsed = ParsedSource::parse(src).expect("must parse macro-nested source");
+    let main_body = parsed.fn_body("main").expect("main body");
+
+    assert!(main_body.contains_call("sum_all"));
+    assert_eq!(main_body.count_calls("formatted_with"), 2);
+    assert_eq!(main_body.count_calls("inspect_local_frame"), 2);
+    assert!(main_body.contains_call("helper_fn"));
+    assert!(main_body.contains_call("repeated_call"));
+    assert!(!main_body.contains_call("nonexistent_call"));
+
+    assert!(parsed.has_string_literal("audit:first"));
+    assert!(parsed.has_string_literal("audit:second"));
+    assert!(parsed.has_string_literal("req=30ops"));
+    assert!(parsed.has_string_literal("cpu=70%"));
+    assert!(!parsed.has_string_literal("c_only_lit"));
+    assert!(!parsed.has_string_literal("missing"));
+}
+
+fn test_trait_default_method_collection() {
+    let src = r#"
+use core::fmt::Display;
+trait Metric {
+    fn value(&self) -> u64;
+    fn formatted_with<T: Display>(&self, unit: T) -> usize
+    where
+        Self: Sized,
+    {
+        let _ = unit;
+        self.value() as usize
+    }
+}
+"#;
+    let parsed = ParsedSource::parse(src).expect("must parse trait default method");
+    assert!(
+        parsed.fn_body("value").is_none(),
+        "bodyless trait method declaration must not be collected as FnBody"
+    );
+    let fmt_fn = parsed
+        .fn_body("formatted_with")
+        .expect("default trait method must be collected by FnCollector");
+    assert!(fmt_fn.sig_contains_ident("Display"));
+    assert!(fmt_fn.sig_compact().contains("Self:Sized"));
+    assert!(fmt_fn.contains_call("value"));
+}
+
+fn test_use_or_path_prefix_and_item_scoped_fn_helpers() {
+    for valid in [
+        "use core::fmt::{self, Write};",
+        "use core::fmt;",
+        "use core::fmt as cfmt;",
+        "use core::fmt::*;",
+        "use core::{fmt::Write, ptr};",
+        "fn f() -> core::fmt::Result { Ok(()) }",
+        "fn f() -> ::core::fmt::Result { Ok(()) }",
+    ] {
+        let p = ParsedSource::parse(valid).expect("valid use/path sample");
+        assert!(
+            p.contains_use_or_path_prefix(&["core", "fmt"]),
+            "expected contains_use_or_path_prefix(&[\"core\", \"fmt\"]) to match: {valid}"
+        );
+    }
+
+    for invalid in [
+        "use std::fmt::{self, Write};",
+        "use my_core::fmt;",
+        "// use core::fmt;\nfn f() { let _ = \"core::fmt\"; }",
+    ] {
+        let p = ParsedSource::parse(invalid).expect("negative sample");
+        assert!(
+            !p.contains_use_or_path_prefix(&["core", "fmt"]),
+            "expected contains_use_or_path_prefix(&[\"core\", \"fmt\"]) to reject: {invalid}"
+        );
+    }
+
+    let scoped_src = r#"
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".text")]
+pub extern "C" fn target_export() -> u32 { 1 }
+
+#[must_use = "reason"]
+fn internal_helper() -> u32 { 2 }
+"#;
+    let parsed = ParsedSource::parse(scoped_src).expect("scoped helpers source");
+    let target = parsed
+        .unique_fn_body("scoped.rs", "target_export")
+        .expect("target_export");
+    assert!(target.is_pub());
+    assert!(target.has_extern_abi("C"));
+    assert!(!target.has_extern_abi("Rust"));
+    assert!(target.has_unsafe_attr("no_mangle", None));
+    assert!(target.has_unsafe_attr("link_section", Some(".text")));
+    assert!(!target.has_unsafe_attr("link_section", Some(".data")));
+    assert!(!target.has_attr_ident("must_use"));
+
+    let helper = parsed
+        .unique_fn_body("scoped.rs", "internal_helper")
+        .expect("internal_helper");
+    assert!(!helper.is_pub());
+    assert!(!helper.has_extern_abi("C"));
+    assert!(!helper.has_unsafe_attr("no_mangle", None));
+    assert!(helper.has_attr_ident("must_use"));
+    assert!(!helper.has_attr_ident("inline"));
+}
+
+pub(super) fn run() {
+    test_rust2024_literals_comments_and_lifetimes();
+    test_unsafe_attrs_and_extern_fn();
+    test_wildcard_match_arms_and_control_flow();
+    test_calls_drop_and_strict_provenance();
+    test_macro_nested_calls_and_literals();
+    test_trait_default_method_collection();
+    test_use_or_path_prefix_and_item_scoped_fn_helpers();
+}
