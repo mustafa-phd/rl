@@ -185,10 +185,10 @@ impl<'a> FnBody<'a> {
         is_branchless_select_block(self.block, Some(source))
     }
 
-    /// يتحقق من وجود استدعاء `write_volatile` داخل حلقة مرتبطة بالمخزن `buf_param`
-    /// وتستقبل مؤشرًا مشتقًا منه.
+    /// يتحقق من وجود استدعاء `write_volatile` بقيمة صفرية على مسار غير مشروط داخل حلقة
+    /// مرتبطة بالمخزن `buf_param` وتستقبل مؤشرًا مشتقًا منه.
     pub fn has_volatile_zeroize_in_loop(&self, buf_param: &str) -> bool {
-        block_has_loop_ptr_call_with_tainted_arg(self.block, &["write_volatile"], &[buf_param])
+        block_has_unconditional_volatile_zeroize_in_loop(self.block, buf_param)
     }
 
     /// يتحقق مما إذا كان جسم الدالة ينفّذ كتابة غير متطايرة إلى المخزن `buf_param`.
@@ -196,14 +196,24 @@ impl<'a> FnBody<'a> {
         block_has_non_volatile_write_to_buf(self.block, buf_param)
     }
 
-    /// يتحقق من وجود استدعاء `compiler_fence(Ordering::SeqCst)` داخل جسم الدالة.
+    /// نسخة واعية بفهرس الماكروهات (`MacroIndex`) من [`Self::has_non_volatile_write_to_buf`].
+    pub fn has_non_volatile_write_to_buf_in_source(
+        &self,
+        source: &ParsedSource,
+        buf_param: &str,
+    ) -> bool {
+        block_has_non_volatile_write_to_buf_in_source(Some(source), self.block, buf_param)
+    }
+
+    /// يتحقق من وجود استدعاء قابل للوصول لـ `compiler_fence(Ordering::SeqCst)` داخل جسم الدالة
+    /// (بعد تشذيب الفروع الميتة ساكنًا مثل `if false`).
     pub fn has_compiler_fence_seq_cst(&self) -> bool {
-        any_in_block(self.block, |ev| {
-            let AstEvent::ExprCall(call) = ev else {
-                return false;
+        walk_reachable_block(self.block, 0, |ev, _| {
+            let ReachableEvent::Expr(Expr::Call(call)) = ev else {
+                return WalkAction::Continue;
             };
             let Expr::Path(ep) = unwrap_parens_and_groups(&call.func) else {
-                return false;
+                return WalkAction::Continue;
             };
             if !ep
                 .path
@@ -211,17 +221,22 @@ impl<'a> FnBody<'a> {
                 .last()
                 .is_some_and(|seg| seg.ident == "compiler_fence")
             {
-                return false;
+                return WalkAction::Continue;
             }
             if call.args.len() != 1 {
-                return false;
+                return WalkAction::Continue;
             }
             let Expr::Path(arg_ep) = unwrap_parens_and_groups(&call.args[0]) else {
-                return false;
+                return WalkAction::Continue;
             };
-            arg_ep.qself.is_none()
+            if arg_ep.qself.is_none()
                 && (path_ends_with(&arg_ep.path, &["Ordering", "SeqCst"])
                     || path_ends_with(&arg_ep.path, &["SeqCst"]))
+            {
+                WalkAction::Break
+            } else {
+                WalkAction::Continue
+            }
         })
     }
 

@@ -165,7 +165,9 @@ impl SpinOutcome {
     }
 
     pub(super) const fn is_unconditional_on_continue(self) -> bool {
-        (self.fallthrough_with_spin || self.continue_with_spin) && !self.fallthrough_no_spin
+        (self.fallthrough_with_spin || self.continue_with_spin)
+            && !self.fallthrough_no_spin
+            && !self.continue_no_spin
     }
 }
 

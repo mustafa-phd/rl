@@ -573,5 +573,13 @@ pub fn block_has_non_volatile_zero_write_to_locals_in_source_ignoring_fields(
 }
 
 pub(in crate::ast) fn block_has_non_volatile_write_to_buf(block: &Block, buf_param: &str) -> bool {
-    run_non_volatile_write_check(None, block, &[buf_param], &[], &[], false)
+    block_has_non_volatile_write_to_buf_in_source(None, block, buf_param)
+}
+
+pub(in crate::ast) fn block_has_non_volatile_write_to_buf_in_source(
+    file_source: Option<&ParsedSource>,
+    block: &Block,
+    buf_param: &str,
+) -> bool {
+    run_non_volatile_write_check(file_source, block, &[buf_param], &[], &[], false)
 }

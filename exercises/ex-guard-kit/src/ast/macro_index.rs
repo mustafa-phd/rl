@@ -219,10 +219,39 @@ impl MacroIndex {
     }
 }
 
-/// يستخرج أسماء المعاملات البسيطة (`$x:expr`, `$n:ident`, ...) من نمط ذراع `macro_rules!`.
-fn extract_simple_param_names(matcher: &TokenStream) -> Option<(Vec<String>, char)> {
-    let mut params = Vec::new();
-    let mut sep: Option<char> = None;
+enum MatcherElem {
+    MetaVar { name: String, frag: String },
+    Literal(TokenTree),
+}
+
+fn token_streams_equal(a: TokenStream, b: TokenStream) -> bool {
+    let mut ia = a.into_iter();
+    let mut ib = b.into_iter();
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return true,
+            (Some(ta), Some(tb)) if token_trees_equal(&ta, &tb) => {}
+            _ => return false,
+        }
+    }
+}
+
+fn token_trees_equal(a: &TokenTree, b: &TokenTree) -> bool {
+    match (a, b) {
+        (TokenTree::Ident(ia), TokenTree::Ident(ib)) => ia == ib,
+        (TokenTree::Punct(pa), TokenTree::Punct(pb)) => pa.as_char() == pb.as_char(),
+        (TokenTree::Literal(la), TokenTree::Literal(lb)) => la.to_string() == lb.to_string(),
+        (TokenTree::Group(ga), TokenTree::Group(gb)) => {
+            ga.delimiter() == gb.delimiter() && token_streams_equal(ga.stream(), gb.stream())
+        }
+        _ => false,
+    }
+}
+
+/// يستخرج عناصر النمط (معاملات `$name:frag` والرموز الحرفية البادئة أو الفاصلة) من ذراع `macro_rules!`.
+fn parse_matcher_elems(matcher: &TokenStream) -> Option<Vec<MatcherElem>> {
+    let mut elems = Vec::new();
+    let mut has_metavar = false;
     let mut iter = matcher.clone().into_iter().peekable();
     while let Some(tt) = iter.next() {
         match tt {
@@ -236,69 +265,143 @@ fn extract_simple_param_names(matcher: &TokenStream) -> Option<(Vec<String>, cha
                 if colon.as_char() != ':' {
                     return None;
                 }
-                let Some(TokenTree::Ident(_frag)) = iter.next() else {
+                let Some(TokenTree::Ident(frag)) = iter.next() else {
                     return None;
                 };
-                params.push(name.to_string());
-                if let Some(TokenTree::Punct(next_p)) = iter.peek() {
-                    let ch = next_p.as_char();
-                    if ch == ',' || ch == ';' {
-                        if let Some(prev) = sep
-                            && prev != ch
-                        {
+                has_metavar = true;
+                elems.push(MatcherElem::MetaVar {
+                    name: name.to_string(),
+                    frag: frag.to_string(),
+                });
+            }
+            other => elems.push(MatcherElem::Literal(other)),
+        }
+    }
+    has_metavar.then_some(elems)
+}
+
+fn slice_starts_with_literals(call_tokens: &[TokenTree], lits: &[&TokenTree]) -> bool {
+    call_tokens.len() >= lits.len()
+        && call_tokens
+            .iter()
+            .zip(lits.iter())
+            .all(|(ct, lt)| token_trees_equal(ct, lt))
+}
+
+fn match_arm_tokens(
+    elems: &[MatcherElem],
+    call_tokens: &[TokenTree],
+) -> Option<HashMap<String, TokenStream>> {
+    let mut bindings: HashMap<String, TokenStream> = HashMap::new();
+    let mut pat_idx = 0usize;
+    let mut call_idx = 0usize;
+
+    while pat_idx < elems.len() {
+        match &elems[pat_idx] {
+            MatcherElem::Literal(lit) => {
+                let ct = call_tokens.get(call_idx)?;
+                if !token_trees_equal(lit, ct) {
+                    return None;
+                }
+                pat_idx += 1;
+                call_idx += 1;
+            }
+            MatcherElem::MetaVar { name, frag } => {
+                let start = call_idx;
+                let next_pat = elems.get(pat_idx + 1);
+                let end = match frag.as_str() {
+                    "ident" => {
+                        if !matches!(call_tokens.get(call_idx), Some(TokenTree::Ident(_))) {
                             return None;
                         }
-                        sep = Some(ch);
-                        iter.next();
+                        call_idx + 1
                     }
-                }
+                    "block" => {
+                        if !matches!(
+                            call_tokens.get(call_idx),
+                            Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Brace
+                        ) {
+                            return None;
+                        }
+                        call_idx + 1
+                    }
+                    "tt" => {
+                        call_tokens.get(call_idx)?;
+                        call_idx + 1
+                    }
+                    "literal" => match call_tokens.get(call_idx) {
+                        Some(TokenTree::Literal(_)) => call_idx + 1,
+                        Some(TokenTree::Punct(p))
+                            if p.as_char() == '-'
+                                && matches!(
+                                    call_tokens.get(call_idx + 1),
+                                    Some(TokenTree::Literal(_))
+                                ) =>
+                        {
+                            call_idx + 2
+                        }
+                        _ => return None,
+                    },
+                    _ => match next_pat {
+                        None => {
+                            if call_idx >= call_tokens.len() {
+                                return None;
+                            }
+                            call_tokens.len()
+                        }
+                        Some(MatcherElem::Literal(_)) => {
+                            let mut lits = Vec::new();
+                            let mut j = pat_idx + 1;
+                            while let Some(MatcherElem::Literal(lt)) = elems.get(j) {
+                                lits.push(lt);
+                                j += 1;
+                            }
+                            let mut pos = call_idx + 1;
+                            let mut found = None;
+                            while pos + lits.len() <= call_tokens.len() {
+                                if slice_starts_with_literals(&call_tokens[pos..], &lits) {
+                                    found = Some(pos);
+                                    break;
+                                }
+                                pos += 1;
+                            }
+                            found?
+                        }
+                        Some(MatcherElem::MetaVar { .. }) => {
+                            call_tokens.get(call_idx)?;
+                            call_idx + 1
+                        }
+                    },
+                };
+                let captured: TokenStream = call_tokens[start..end].iter().cloned().collect();
+                bindings.insert(name.clone(), captured);
+                call_idx = end;
+                pat_idx += 1;
             }
-            _ => return None,
         }
     }
-    Some((params, sep.unwrap_or(',')))
+
+    if call_idx != call_tokens.len() {
+        return None;
+    }
+    Some(bindings)
 }
 
-/// يقسّم تيار رموز الاستدعاء على الفاصل العلوي المحدّد (`','` أو `';'`).
-fn split_top_level_args(tokens: &TokenStream, sep: char) -> Vec<TokenStream> {
-    let mut args = Vec::new();
-    let mut current: Vec<TokenTree> = Vec::new();
-    for tt in tokens.clone() {
-        if let TokenTree::Punct(p) = &tt
-            && p.as_char() == sep
-        {
-            args.push(current.into_iter().collect());
-            current = Vec::new();
-            continue;
-        }
-        current.push(tt);
-    }
-    if !current.is_empty() {
-        args.push(current.into_iter().collect());
-    }
-    args
-}
-
-/// يستبدل المتغيرات `$name` داخل جسم التحويل بقيم الوسائط المقابلة عند تطابق عددها.
+/// يستبدل المتغيرات `$name` داخل جسم التحويل بقيم الوسائط المقابلة عند تطابق النمط (بما في ذلك البوادئ والفواصل الحرفية).
 pub(crate) fn substitute_arm_tokens(
     matcher: &TokenStream,
     transcriber: &TokenStream,
     call_tokens: &TokenStream,
 ) -> TokenStream {
     let owned = transcriber.clone();
-    let Some((params, sep)) = extract_simple_param_names(matcher).filter(|(p, _)| !p.is_empty())
-    else {
+    let Some(elems) = parse_matcher_elems(matcher) else {
         return owned;
     };
-    let args = split_top_level_args(call_tokens, sep);
-    if args.len() != params.len() {
+    let call_vec: Vec<TokenTree> = call_tokens.clone().into_iter().collect();
+    let Some(bindings) = match_arm_tokens(&elems, &call_vec) else {
         return owned;
-    }
-    let map: HashMap<&str, &TokenStream> = params
-        .iter()
-        .zip(args.iter())
-        .map(|(k, v)| (k.as_str(), v))
-        .collect();
+    };
+    let map: HashMap<&str, &TokenStream> = bindings.iter().map(|(k, v)| (k.as_str(), v)).collect();
     replace_metavars_in_stream(owned, &map)
 }
 
