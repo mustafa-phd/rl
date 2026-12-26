@@ -10,6 +10,8 @@
 
 ## 0. الهجوم أولًا: حرق رمز الاسترداد عبر `GET` وإغلاقه بخطوتين في `Axum`
 
+**التشبيه:** استهلاك رمز استرداد داخل `GET` يشبه **مغلفًا ينفجر ويُتلف المفتاح بداخله بمجرّد أن يفحصه موظف البريد بالأشعة** قبل أن يصل إلى يدك؛ بينما الفصل إلى `GET` للعرض و`POST` للاستهلاك يضمن بقاء المفتاح سليمًا حتى يؤكّد صاحبه الطلب؛ ويتوقف التشبيه لأن `GET` يسرّب الرمز أيضًا في سجلات الوكيل العكسي وتاريخ المتصفح.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 **صياغة Rust قبل استخدامها — `Arc<Mutex<T>>`:** في خادم `Axum` المتزامن، نشارك جدول الرموز بين الطلبات عبر **`Arc<Mutex<T>>`** (`Arc` للمشاركة الآمنة بين المهام، و`Mutex` لقفل التعديل لحظيًا).
@@ -32,6 +34,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يربط `Router` المسار `/recover/{token}` بفعل `get(bad_recover)` فيمرّر الرمز السري مباشرةً داخل رابط `URL` قابل للتسجيل في السجلات.
+2. يستخرج `bad_recover` الرمز عبر `Path(tok)` ويحذفه فورًا من `State<Tokens>` عبر `remove(&tok)` عند أول طلب `GET`.
+3. أي زيارة تلقائية من ماسح البريد تستهلك `"rec-7f3a"` وتُعيد `200 OK`، فيصل المستخدم الشرعي لاحقًا ليجد الرمز محروقًا.
 
 ### الخطوة 2 — الاستغلال / الأعطال الفعلية (`curl`)
 
@@ -64,6 +71,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يفصل `Router` مسار `/recover` إلى فعلين: `get(confirm)` يعرض رسالة التأكيد فقط دون تعديل أي حالة أو استهلاك أي رمز.
+2. يقرأ `post(redeem)` الرمز من ترويسة `"x-recovery-token"` داخل `HeaderMap` بدل وضعه في مسار `URL`.
+3. يحرق `redeem` الرمز ذرّيًا عبر `remove(tok)` ليعيد `200 OK` مرة واحدة فقط ثم `401 Unauthorized` لأي إعادة محاولة.
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
@@ -110,7 +122,10 @@ accept_kind::<kinds::MfaReset>();
 assert_eq!((size_of::<kinds::InviteAccept>(), size_of::<kinds::MfaReset>()), (0, 0));
 ```
 
-**ما يحدث خطوة خطوة:** الحجم الصفري (`0` بايت) يثبت أن النوعين لا يستهلكان أي ذاكرة وقت التشغيل، بينما يمنع الحقل الخاص `()` إنشاءهما من خارج الوحدة.
+**ما يحدث خطوة خطوة:**
+1. تقفل `mod kinds` السمة `TicketKind: sealed::Sealed` وتخفي الحقل `()` داخل `InviteAccept(())` و`MfaReset(())` لمنع إنشائهما من الخارج.
+2. تقبل `accept_kind::<K: kinds::TicketKind>()` نوعَي الغرض المختومين فقط عبر صيغة `::<T>`.
+3. يثبت التوكيد `size_of::<kinds::InviteAccept>() == 0` أن العلامات صفرية الحجم ولا تستهلك أي ذاكرة وقت التشغيل.
 
 ثانيًا، نربط **`ActionTicket<K: TicketKind>`** بسمة غرض مختومة داخل `mod sealed` عبر **`PhantomData<fn() -> K>`** ونُصدر التذكرة من دالة موثَّقة داخل الوحدة فقط:
 
@@ -131,7 +146,10 @@ println!("sealed ActionTicket issued for account {}", invite.account_id());
 // sealed ActionTicket issued for account 7
 ```
 
-**ما يحدث خطوة خطوة:** قيد السمة المختومة `K: TicketKind` يمنع أي وحدة خارجية من اختراع نوع غرض مزوّر، كما تمنع الحقول الخاصة إنشاء `ActionTicket` خارج دوال الإصدار الموثَّقة مثل `issue_invite`.
+**ما يحدث خطوة خطوة:**
+1. يربط `ActionTicket<K: TicketKind>` معرّف الحساب `u64` بنوع الغرض عبر علامة صفرية الحجم `PhantomData<fn() -> K>` مع إبقاء الحقول خاصة.
+2. تمنع السمة المختومة `TicketKind: sealed::Sealed` أي وحدة خارجية من اختراع نوع غرض مزوّر.
+3. لا تُصدر التذكرة إلا عبر دالة موثَّقة مثل `issue_invite(7)`، وتُقرأ الهوية بأمان عبر `invite.account_id()`.
 
 ### خطأ قريب (`Near-Miss`): تمرير تذكرة دعوة إلى مسار إعادة تعيين `MFA`
 
@@ -181,7 +199,10 @@ let cur = mint_ticket(&mut live, &mut consumed, 7, "mfa-2").unwrap();
 assert!(consumed.contains(&old) && live.get(&7) == Some(&cur));
 ```
 
-**ما يحدث خطوة خطوة:** `live.insert(...)` تعيد التذكرة النشطة السابقة للحساب `7` (`old`) فتُنقل فورًا إلى `consumed` وتُبطَل نهائيًا.
+**ما يحدث خطوة خطوة:**
+1. ترفض `mint_ticket` أي `nonce` فارغ بعد `trim()` ثم تبني المعرّف `id = format!("mfa:{uid}:{clean}")`.
+2. تفحص `consumed.contains(&id) || live.get(&uid) == Some(&id)` لمنع إعادة إصدار تذكرة مستهلَكة أو نشطة حاليًا (`Err("replayed")`).
+3. تستبدل `live.insert(uid, id.clone())` التذكرة السابقة `old` وتنقلها فورًا إلى `consumed` لإبطالها نهائيًا (`Supersede`).
 
 ---
 
@@ -211,7 +232,10 @@ assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "t1".into()), Err
 assert_eq!(redeem_mfa(&mut live, &mut consumed, &mut epoch, 7, "t2".into()), Ok(2));
 ```
 
-**ما يحدث خطوة خطوة:** تُرفض التذكرة الملغاة `t1`، وتُحرق `t2` داخل `consumed` ثم يرتفع `epoch` من `1` إلى `2` بجمع مشبَع يمنع الفيضان.
+**ما يحدث خطوة خطوة:**
+1. تتحقق `redeem_mfa` أولًا أن `live.get(&uid) == Some(&id)` فترفض التذكرة الملغاة `"t1"` بـ `Err("revoked")`.
+2. تزيل التذكرة الحية `"t2"` من `live` وتضيفها إلى `consumed` فتمنع أي استهلاك ثانٍ (`Err("already redeemed")`).
+3. ترفع `epoch` للحساب `7` عبر `saturating_add(1)` (أو تبدأ من `2`) فتُسقط جميع الجلسات القديمة فورًا دون فيضان حسابي.
 
 ---
 
@@ -235,7 +259,10 @@ assert_eq!(build_recovery_url("rec7f3a").unwrap(), "https://auth.example.com/rec
 assert!(build_recovery_url("rec/../../evil").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** لا يدخل `Host` أو `X-Forwarded-Host` في الدالة أصلًا، كما تُرفض أي محارف غير أبجدية رقمية في `selector`. وللدعوات (`Invite Hijacking`)، اربط الدعوة بـ `CanonicalSubjectId` و`tenant_id` داخل معاملة مقفلة (`SELECT ... FOR UPDATE`).
+**ما يحدث خطوة خطوة:**
+1. تفحص `build_recovery_url` أن `selector` غير فارغ وجميع بايتاته `is_ascii_alphanumeric()` فترفض `"rec/../../evil"` بـ `Err("bad selector")`.
+2. تبني الرابط من الثابت `CANONICAL_PUBLIC_ORIGIN` وحده دون قراءة ترويسة `Host` أو `X-Forwarded-Host` القابلة للتسميم.
+3. للدعوات (`Invite Hijacking`)، اربط الدعوة بـ `CanonicalSubjectId` و`tenant_id` داخل معاملة مقفلة (`SELECT ... FOR UPDATE`).
 
 ---
 
@@ -262,7 +289,10 @@ assert_eq!(parse_remember_cookie("sel 1:val9"), None);
 assert_eq!(parse_remember_cookie("sel1:val;9"), None);
 ```
 
-**ما يحدث خطوة خطوة:** تقبل `ok_part` بايتات `cookie-octet` الصالحة فقط وترفض المسافات و`;` و`:` وأحرف التحكم قبل تمرير `selector` و`validator` إلى المخزن.
+**ما يحدث خطوة خطوة:**
+1. تقسّم `parse_remember_cookie` النص الخام عند أول `:` عبر `raw.split_once(':')?` إلى `(selector, validator)`.
+2. تتحقق `ok_part` من أن كل جزء غير فارغ وبايتاته ضمن قائمة سماح `cookie-octet` (`RFC 6265 §4.1.1`) دون `:` أو `;` أو مسافات.
+3. تمرّ `"sel1:val9"` وحدها وتُرفَض `"sel 1:val9"` و`"sel1:val;9"` بـ `None` قبل لمس المخزن.
 
 ---
 
@@ -408,7 +438,10 @@ assert_eq!(v.rotate_or_revoke("s1", "v1", "v2"), RotateResult::Authenticated(42)
 assert_eq!(v.rotate_or_revoke("s1", "v1", "evil"), RotateResult::TheftDetected(42));
 ```
 
-**ما يحدث خطوة خطوة:** تتحقق `register_device` من سلامة المحارف وعدم تكرار `selector` وتخزّن بصمة `validator` فقط، ثم تقارن `rotate_or_revoke` البصمة وتدوّرها عند التطابق، وإذا أُعيد تقديم `v1` القديم بعد التدوير إلى `v2` تكتشف السرقة وتلغي جميع جلسات المستخدم `42`.
+**ما يحدث خطوة خطوة:**
+1. تتحقق `register_device` من سلامة `sel` و`val` عبر `ok_part` وعدم تكرار `sel` في `self.entries`، ثم تخزّن `(uid, self.digest(val))` لا السرّ الخام.
+2. تتحقق `rotate_or_revoke` من سلامة المدخلات الثلاثة (`sel`, `val`, `next`) فترفض `""` بـ `RotateResult::Invalid` وتمنع إعادة استخدام البصمة نفسها (`ValidatorReused`).
+3. عند فشل مقارنة البصمة (إعادة تقديم `"v1"` بعد تدويره إلى `"v2"`)، تمسح `self.entries.retain` جميع جلسات المستخدم `42` وتُعيد `RotateResult::TheftDetected(42)`.
 
 ### 2. مفاتيح `API Keys` والرموز المقترنة بالمُرسِل (بروتوكول `TLS` المتبادل `mTLS` وإثبات الحيازة `DPoP`)
 

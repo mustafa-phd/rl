@@ -8,6 +8,8 @@
 
 ## 0. الهجوم أولًا: استغلال المرجع المباشر غير الآمن للكائنات (`IDOR`) عبر المستأجرين ثم إغلاقه في `Axum`
 
+**التشبيه:** التحقق من الجلسة دون ربط `tenant_id` يشبه حارس عمارة يتأكد أنك تسكن في المبنى ثم يعطيك مفتاح أي شقة تطلب رقمها؛ العزل السليم يتطلب مطابقة رقم الطابق والشقة معًا، مع تذكّر أن **حدّ التشبيه** هو وجوب إرجاع `404` لا `403` كي لا يكشف الحارس أرقام الشقق المشغولة.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 تخيّل خادم **`Axum`** يسترجع فاتورة على `GET /invoices/{id}`. يتحقق الخادم من وجود جلسة صالحة (`401` عند غيابها)، لكنه **ينسى التحقق من أن `tenant_id` الخاص بالجلسة يطابق مالك الفاتورة `#101`**:
@@ -28,6 +30,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يستخرج `get_invoice` رقم الفاتورة عبر `Path(id)` ويقرأ ترويسة `x-session` من `HeaderMap`.
+2. يفحص `matches!(sess, Some("sess-tenant-1" | "sess-tenant-2"))` وجود جلسة صالحة فقط ويعيد `StatusCode::UNAUTHORIZED` عند غيابها، دون حفظ هوية المستأجر.
+3. يقارن `if id == 101` بمعزل عن صاحب الجلسة، فيُرجع فاتورة المستأجر `#1` للمستأجر `#2` دون تفويض.
 
 ### الخطوة 2 — الاستغلال الفعلي (`curl`)
 
@@ -61,6 +68,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يشتق المعالج هوية المستأجر `tid` مباشرةً من ترويسة `x-session` (`1` أو `2`) ويعيد `StatusCode::UNAUTHORIZED` لأي جلسة غير معروفة.
+2. يربط شرط الاسترجاع بزوج `(id, tid) == (101, 1)` فلا تمرّ أي فاتورة إلا لمستأجرها الفعلي.
+3. عند اختلاف `tid` أو عدم وجود الرقم يُرجع `StatusCode::NOT_FOUND` موحّدًا لمنع كاشف الوجود (`Existence Oracle`).
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
@@ -107,7 +119,10 @@ assert!(auth::Actor::verify("a").is_ok_and(|a| a.ids() == (1, 1, auth::Role::Adm
 assert!(auth::Actor::verify("x").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** لا توجد دالة بناء عامة لـ `Actor`، وتستخدم الدالة `const fn ids(&self)` لقراءة `(tenant_id, user_id, role)` بأمان.
+**ما يحدث خطوة خطوة:**
+1. تُبقي وحدة `mod auth` حقول `Actor` (`tid`, `uid`, `role`) خاصة وتستبدل أي `bool` خام بتعداد `Role::{Member, Admin}`.
+2. يقتصر بناء `Actor` على `Actor::verify(t)` التي تُرجع `Err("invalid token")` لأي رمز غير مسجّل.
+3. تتيح `const fn ids(&self)` قراءة `(tid, uid, role)` بأمان دون السماح بتعديلها من الخارج.
 
 ثانيًا، ننفّذ **`AuthIssuer::try_new`** بحيث يرفض الجلسات المنتهية (`now_unix >= exp`) بفشل مغلق:
 
@@ -129,7 +144,10 @@ issuer.register("tok-u10", 1, 10, 1_060);
 assert_eq!(issuer.verify_at("tok-u10", 1_060), Err("session expired"));
 ```
 
-**ما يحدث خطوة خطوة:** تنجح المصادقة عند `now < exp` وتفشل فورًا عند `1_060`، كما يُرفض أي رمز غير مسجَّل.
+**ما يحدث خطوة خطوة:**
+1. يُنشئ `AuthIssuer::try_new()` مخزن الجلسات القابل للفشل، وتسجّل `register` الرمز مع `(tid, uid, exp)`.
+2. تبحث `verify_at` عن الرمز في `HashMap` وترفض المجهول فورًا عبر `ok_or("unknown")?`.
+3. يتحقق `(now < exp).then_some(...)` من الصلاحية بفشل مغلق، فتُرفض الجلسة تمامًا عند `now == 1_060`.
 
 ### خطأ قريب (`Near-Miss`): محاولة تزوير `Actor` بحقوله مباشرة من خارج الوحدة
 
@@ -177,7 +195,10 @@ let (i, s) = (vault::AuthIssuer, vault::TenantScoped::new(1, 9));
 assert!(s.get(&i.verify("a").unwrap()) == Some(&9) && i.verify("x").is_none());
 ```
 
-**ما يحدث خطوة خطوة:** حقول `Actor` و`TenantScoped<T>` خاصة داخل `mod vault`، ولا يُكشف `&T` إلا عبر `get(&actor)` بعد التحقق من تطابق المستأجر ودور `Role::Admin`.
+**ما يحدث خطوة خطوة:**
+1. يُغلق `mod vault` حقول `Actor` و`TenantScoped<T>` بحيث لا تُبنى الهوية إلا عبر `AuthIssuer::verify`.
+2. يفحص `TenantScoped::get(&self, a)` تطابق المستأجر `self.0 == a.tid` مع دور `Role::Admin` قبل إرجاع `Some(&self.1)`.
+3. تؤكد التأكيدات أن الرمز `"a"` يصل للقيمة `9` بينما يُرفض الرمز المجهول `"x"` بـ `None`.
 
 الآن نمرّر شريحة **`&'a [TenantScoped<Invoice>]`** إلى **`fetch_invoice`** بحيث يمرّ كل سجل إلزاميًا عبر `s.access(actor)` ثم يفحص المالك `inv.owner_id == actor.user_id()` أو `actor.role() == Role::Admin`:
 
@@ -196,7 +217,10 @@ fn fetch_invoice<'a>(
 }
 ```
 
-**ما يحدث خطوة خطوة:** تُسقط `filter_map(|s| s.access(actor).ok())` أي فاتورة تنتمي لمستأجر آخر قبل حتى قراءة `inv.id` أو `inv.owner_id`؛ فحتى `Role::Admin` في المستأجر `#1` لا يرى فواتير المستأجر `#2` أبدًا!
+**ما يحدث خطوة خطوة:**
+1. يمرّ `db.iter().filter_map(|s| s.access(actor).ok())` على كل `TenantScoped<Invoice>` ويُسقط سجلات المستأجرين الآخرين قبل فحص محتواها.
+2. تبحث `find` بعد العزل عن الفاتورة المطابقة لـ `id` بشرط ملكية المستخدم (`inv.owner_id == actor.user_id()`) أو `actor.role() == Role::Admin`.
+3. يضمن معامل مدة الحياة `'a` بقاء المرجع المعاد `Option<&'a Invoice>` مرتبطًا بـ `db` دون نسخ، مع منع حتى المدير من رؤية مستأجر آخر.
 
 ---
 
@@ -226,7 +250,10 @@ async fn update_profile(Json(req): Json<UpdateProfileRequest>) -> StatusCode {
 }
 ```
 
-**ما يحدث خطوة خطوة:** أي حقل غير `display_name` و`bio` (مثل `role`) يُرفض تلقائيًا وقت فك `JSON` قبل دخول المعالج.
+**ما يحدث خطوة خطوة:**
+1. يقيّد هيكل `UpdateProfileRequest` الحقول المسموحة بـ `display_name` و`bio` فقط دون أي حقل صلاحيات.
+2. يفرض `#[serde(deny_unknown_fields)]` رفض أي حقل دخيل مثل `role` أو `tenant_id` تلقائيًا أثناء فك `JSON`.
+3. يستقبل المعالج `update_profile` الحمولة النظيفة عبر `Json<UpdateProfileRequest>` ويعيد `StatusCode::NO_CONTENT`.
 
 ---
 
@@ -255,7 +282,10 @@ fn extract_actor(headers: &HeaderMap, issuer: &AuthIssuer) -> Result<Actor, Stat
 }
 ```
 
-**ما يحدث خطوة خطوة:** يُستخرج رمز `Bearer` وتوقيت الخادم ويُصادَق عبر `Actor::authenticate_at`؛ أي خلل يُعيد `401 Unauthorized` قبل وصول الطلب إلى منطق العمل.
+**ما يحدث خطوة خطوة:**
+1. تقرأ `extract_actor` ترويسة `header::AUTHORIZATION` وتزيل بادئة `"Bearer "` أو تعيد `StatusCode::UNAUTHORIZED`.
+2. تحسب الوقت الحالي عبر `SystemTime::now().duration_since(UNIX_EPOCH)` وتفشل مغلقًا عند أي خلل في ساعة النظام.
+3. تصادق الرمز عبر `Actor::authenticate_at(tok, issuer, now)` وتحوّل أي خطأ إلى `401 Unauthorized` قبل دخول منطق العمل.
 
 ### خطأ قريب (`Near-Miss`): كشف الأسرار تلقائيًا عبر `#[derive(Debug)]`
 
@@ -303,7 +333,10 @@ assert_eq!(classify_tsv_cell("ok\t=CMD|x"), CellRisk::Control('\t'));
 assert_eq!(classify_tsv_cell("\u{FEFF}=1+1"), CellRisk::Formula('='));
 ```
 
-**ما يحدث خطوة خطوة:** يفحص `raw.chars().find(...)` كامل النص لالتقاط أي كسر خلية في المنتصف مثل `"ok\t=CMD|x"` كـ `CellRisk::Control('\t')`، ثم يلتقط `"\u{FEFF}=1+1"` كـ `CellRisk::Formula('=')` بينما تبقى النصوص العربية البريئة `CellRisk::Safe`.
+**ما يحدث خطوة خطوة:**
+1. تمسح `raw.chars().find(...)` الخلية كاملةً أولًا، فتلتقط أي فاصل تحكم مثل `\t` في `"ok\t=CMD|x"` وتعيد `CellRisk::Control('\t')`.
+2. تُزيل `trim_start_matches(is_invis)` المحارف الخفية والبادئات مثل `BOM` (`\u{FEFF}`) و`ZWSP` قبل فحص أول حرف ظاهر.
+3. يصنّف `match` الحرف الفعلي الأول: إذا كان `=` أو `+` أو `-` أو `@` أعاد `CellRisk::Formula(t)`، وإلا أعاد `CellRisk::Safe`.
 
 ---
 
@@ -331,7 +364,10 @@ fn scan_jpeg_entropy(data: &[u8], mut i: usize) -> Result<usize, &'static str> {
 assert_eq!(scan_jpeg_entropy(&[0x12, 0xFF, 0x00, 0x34, 0xFF, 0xD0, 0x56, 0xFF, 0xD9], 0), Ok(7));
 ```
 
-**ما يحدث خطوة خطوة:** يتخطى الماسح الزوج `0xFF 0x00` وعلامة `0xFF 0xD0` داخل بيانات المسح ولا يتوقف إلا عند `0xFF 0xD9` (`EOI`) في الفهرس `7`.
+**ما يحدث خطوة خطوة:**
+1. تمرّ `scan_jpeg_entropy` على بايتات المسح بعد `SOS` حتى تصادف البايت `0xFF` وتحفظ موضعه في `start`.
+2. تتخطى أي بايتات حشو متتالية من `0xFF` وتقرأ البايت التالي `next` مع رفض الاقتطاع بـ `Err("truncated")`.
+3. تتجاهل حشو البايت `0x00` وعلامات الاستعادة `0xD0..=0xD7`، ولا تتوقف إلا عند العلامة الحقيقية التالية مثل `0xFF 0xD9` في الفهرس `7`.
 
 ---
 
@@ -459,7 +495,10 @@ assert!(fetch_invoice(&db, &member, 102).is_none() && fetch_invoice(&db, &admin,
 assert_eq!(fetch_invoice(&db, &admin, 101).unwrap().memo, "Q4");
 ```
 
-**ما يحدث خطوة خطوة:** يُصدر `StaticIssuer` هوية `Actor` فقط للرموز المسجّلة ويرفض غيرها بـ `None`، ثم تصفي `fetch_invoice` السجلات عبر `s.access(a)` لعزل المستأجر قبل فحص الملكية أو دور المدير، فلا يرى حتى `admin` فاتورة مستأجر آخر.
+**ما يحدث خطوة خطوة:**
+1. يختم `mod vault` سمة `SessionVerifier: sealed::Sealed` فلا يمكن لأي وحدة خارجية تنفيذها أو تزوير `Actor`.
+2. تُصدر `StaticIssuer::verify` كائن `Actor` بتعداد `Role` صريح وترفض الرموز المجهولة بـ `None`.
+3. تعزل `fetch_invoice` السجلات عبر `s.access(a)` أولًا ثم تفحص `owner_id` أو `is_admin()`، فيُحجب سجل المستأجر `#2` حتى عن `admin` في المستأجر `#1`.
 
 ### 2. مستخرج `FromRequestParts<Arc<AuthIssuer>>` الكامل في `Axum`
 
@@ -493,7 +532,10 @@ impl FromRequestParts<Arc<AuthIssuer>> for AuthenticatedUser {
 }
 ```
 
-**ما يحدث خطوة خطوة:** يقرأ المستخرج رمز `Bearer` من `Authorization` ويحسب الوقت الحالي بفشل مغلق، ثم يمرّره إلى `Actor::authenticate_at`؛ وأي نقص أو انتهاء صلاحية يُرجع `401 Unauthorized` قبل وصول الطلب إلى المعالج.
+**ما يحدث خطوة خطوة:**
+1. يستخرج `FromRequestParts::from_request_parts` رمز `Bearer` من `parts.headers` ويعيد `StatusCode::UNAUTHORIZED` عند غيابه.
+2. يقرأ `now_unix` من `SystemTime::now()` بفشل مغلق لرفض أي ساعة نظام غير صالحة.
+3. يمرّر الرمز إلى `Actor::authenticate_at(token, state.as_ref(), now_unix)` ويبني `AuthenticatedUser { actor }` فقط عند نجاح التحقق.
 
 ### 3. منع تسريب الأسرار والملفات الاحتياطية وبيانات `EXIF` الجغرافية
 
@@ -542,7 +584,10 @@ assert_eq!(strip_jpeg_app1_segments(&jpg).unwrap(), [0xFF, 0xD8, 0xFF, 0xD9]);
 assert!(strip_jpeg_app1_segments(&[0xFF, 0xD8, 0xFF, 0xD9, b'X']).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تتحقق الدالة من ترويسة `JPEG` (`0xFF 0xD8`) وتتنقّل بين المقاطع بحدود طول آمنة، فتسقط مقاطع `APP1` (`0xE1` الحاملة لـ `EXIF`/`GPS`) وتجتاز بيانات الصورة عبر `scan_jpeg_entropy` وترفض أي بايتات زائدة بعد `EOI` (`0xFF 0xD9`).
+**ما يحدث خطوة خطوة:**
+1. تتحقق `strip_jpeg_app1_segments` من ترويسة `SOI` (`0xFF 0xD8`) وتتنقّل بين العلامات مع رفض `0x00` و`0xD8` وأي بايتات زائدة بعد `EOI` (`0xD9`).
+2. تقرأ طول كل مقطع متغير عبر `checked_add(len)` وتجتاز بيانات المسح بعد `SOS` (`0xDA`) باستخدام `scan_jpeg_entropy`.
+3. تنسخ جميع المقاطع إلى `out` باستثناء `APP1` (`0xE1` الحامل لـ `EXIF`/`GPS`) وتعيد الصورة المجرّدة عند الوصول إلى `0xD9`.
 
 ### 4. خريطة ثغرات التفويض (`IDOR`، تفويض مستوى الكائن المعطوب `BOLA`، و`BFLA` ومنطق العمل)
 

@@ -305,8 +305,9 @@ println!("dataloader_db_queries={queries}");
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تستبعد `collect_missing` المعرّفات المخزّنة مسبقًا والمكرّرة لتكوّن دفعة `WHERE id IN (1, 3)` واحدة.
-2. في الشريحة الثانية، ينفّذ النداء الأول استعلامًا واحدًا (`queries = 1`) ويملأ `cache`، ثم يُخدَم النداء الثاني من الذاكرة بصفر استعلامات إضافية.
+1. ترشّح `collect_missing` مصفوفة `keys` وتستبعد المعرّفات الموجودة في `cached` والمكرّرة عبر `seen.insert(*k)` لتكوين دفعة `WHERE id IN (1, 3)` واحدة.
+2. في الشريحة الثانية، تحسب `load_batch` المعرّفات الغائبة في `miss` ولا تزيد `queries` إلا إذا كانت `miss` غير فارغة، ثم تنسخ القيم من `db` إلى `cache`.
+3. يخدم النداء الثاني المفتاح `1` مباشرةً من `cache` فيبقى `dataloader_db_queries=1`.
 
 في خادم `async-graphql` الحقيقي فوق `Axum`، انتبه إلى قاعدة أمنية ومعمارية حاسمة: **أنشئ مثيل `DataLoader` جديدًا داخل معالج كل طلب** ومرّره في سياق الطلب (`req.data(loader)`) ولا تضعه في `Arc<AppState>` أبدًا.
 
@@ -332,8 +333,9 @@ async fn graphql_handler(State(schema): State<AppSchema>, req: GraphQLRequest) -
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يُنشئ `graphql_handler` مثيل `DataLoader::new(AuthorLoader, tokio::spawn)` جديدًا عند كل طلب `HTTP` وارد.
-2. يُحقن المثيل داخل سياق الاستعلام عبر `req.into_inner().data(loader)` فيستفيد منه كل المحلّلات أثناء هذا الطلب فقط، ثم يُسقط تلقائيًا عند انتهاء الرد.
+1. يستخرج `graphql_handler` المخطط المشترك عبر `State(schema): State<AppSchema>` ويستقبل طلب العميل في `GraphQLRequest`.
+2. يُنشئ المعالج مثيلًا جديدًا `DataLoader::new(AuthorLoader, tokio::spawn)` معزولًا لعمر هذا الطلب وحده بدل مشاركته في `AppState`.
+3. يحقن المثيل في سياق التنفيذ عبر `req.into_inner().data(loader)` ثم ينفّذ `schema.execute(...).await` فيُسقط الكاش تلقائيًا فور إرجاع `GraphQLResponse`.
 
 ### خطأ قريب (Near-Miss): مشاركة كاش `DataLoader` واحد عبر جميع الطلبات (تسريب بين المستأجرين!)
 

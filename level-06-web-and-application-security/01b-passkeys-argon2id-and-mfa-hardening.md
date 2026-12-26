@@ -9,6 +9,8 @@
 
 ## 0. الهجوم أولًا: إعادة إرسال تحدّي `WebAuthn` وتصيّد الأصل في `Axum`
 
+**التشبيه:** فكّر في **تذكرة دخول حفل مرقّمة مختومة باسم القاعة**: إذا فحص الحارس رقم التذكرة دون تمزيقها (`contains` بدل `remove`) وتجاهل اسم القاعة (`Origin`)، استطاع محتال نسخها واستخدامها مرارًا من بوابة مزوّرة؛ ويتوقف التشبيه لأن `WebAuthn` في الإنتاج يضيف توقيعًا تشفيريًا يغطي التحدّي والأصل معًا.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 **صياغة Rust قبل استخدامها — `Arc<Mutex<T>>`:** في خادم `Axum` المتزامن، تخدم عدة مهام الطلبات في الوقت نفسه؛ لذلك نغلّف الحالة المشتركة بـ **`Arc<T>`** (عدّاد مراجع ذرّي يتيح مشاركة الملكية بين المهام) حول **`Mutex<T>`** (قفل متبادل يضمن تعديل البيانات بواسطة مهمة واحدة في كل لحظة).
@@ -31,6 +33,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يقرأ المعالج `finish` ترويسة `"x-challenge"` من `HeaderMap` ويقفل مجموعة التحدّيات المشتركة `State<Arc<Mutex<HashSet<&str>>>>`.
+2. يستدعي `contains(ch)` فقط للتحقق من وجود `"ch-9a2f"` دون حذفه، فيبقى التحدّي صالحًا لإعادة الإرسال مرات غير محدودة.
+3. يتجاهل ترويسة `"origin"` تمامًا ويُعيد `StatusCode::OK` حتى لو وصل الطلب من أصل تصيّد مزوَّر مثل `https://evil.example`.
 
 ### الخطوة 2 — الاستغلال الفعلي (`curl`)
 
@@ -74,6 +81,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يستخرج `finish` التحدّي `ch` ويحرقه ذرّيًا **أولًا** عبر `s.lock()...remove(ch)` (`Burn-First`) فتُعيد `burned = true` للطلب الأول فقط.
+2. يطابق ترويسة `"origin"` حرفيًا مع `Some("https://auth.example")` لإحباط وكلاء التصيّد العكسيين.
+3. لا يُعيد `StatusCode::OK` إلا عند تحقق `burned && ok_origin` معًا، وإلا يردّ بـ `StatusCode::UNAUTHORIZED` (`401`).
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
@@ -123,7 +135,10 @@ println!("challenge burned on first use");
 // challenge burned on first use
 ```
 
-**ما يحدث خطوة خطوة:** `pending.remove(ch)` تبحث وتحذف في خطوة واحدة؛ أول استدعاء يعيد `true` والثاني يعيد `false` فورًا فيُرفض الإرسال المكرر.
+**ما يحدث خطوة خطوة:**
+1. تستدعي `burn_challenge` الدالة الذرّية `pending.remove(ch)` للبحث عن التحدّي وحذفه في عملية واحدة.
+2. يُعيد الاستدعاء الأول لـ `"ch-1"` القيمة `Ok(())` بعد إزالة التحدّي من `pending`.
+3. يُعيد الاستدعاء الثاني للتحدّي نفسه `Err("unknown or replayed challenge")` فورًا ما يمنع إعادة التشغيل.
 
 ---
 
@@ -146,7 +161,10 @@ fn ct_eq_32(expected: &[u8; 32], actual: &[u8; 32]) -> bool {
 assert!(ct_eq_32(&[0xAB; 32], &[0xAB; 32]) && !ct_eq_32(&[0xAB; 32], &[0xAC; 32]));
 ```
 
-**ما يحدث خطوة خطوة:** تُجري الحلقة `XOR` على كل البايتات الـ 32 دون توقف مبكر وتجمع الفروق في `diff`.
+**ما يحدث خطوة خطوة:**
+1. تهيّئ `ct_eq_32` المتغيّر `diff = 0u8` وتمرّ عبر `expected.iter().zip(actual.iter())` على جميع البايتات الـ 32 دون توقف مبكر.
+2. تراكم `diff |= std::hint::black_box(exp_byte ^ act_byte)` أي اختلاف بتي مع منع المترجم من اختصار الحلقة.
+3. تُعيد `std::hint::black_box(diff) == 0` القيمة `true` عند التطابق التام و`false` عند اختلاف أي بايت (`0xAB` مقابل `0xAC`).
 
 ثانيًا، نربط مطابقة `origin` الحرفية مع فحص `rpIdHash` بزمن ثابت في بوابة واحدة:
 
@@ -168,7 +186,10 @@ println!("origin and rpIdHash verified");
 // origin and rpIdHash verified
 ```
 
-**ما يحدث خطوة خطوة:** أي اختلاف في `origin` يرفض الطلب فورًا، ثم يُفحص تطابق `rpIdHash` كاملًا بزمن ثابت.
+**ما يحدث خطوة خطوة:**
+1. تفحص `check_origin_and_rp` تطابق `origin == expected_origin` حرفيًا أولًا وتعيد `Err("origin mismatch")` عند أي انحراف (مثل `https://evil.example`).
+2. تقارن `rp_hash` و`expected_rp` على جميع البايتات الـ 32 عبر `zip` و`fold` داخل `std::hint::black_box`.
+3. تُعيد `Ok(())` فقط عندما يكون `diff == 0`، وإلا تفشل بـ `Err("rpIdHash mismatch")`.
 
 ---
 
@@ -195,7 +216,10 @@ assert_eq!(verify_flags_owner(FLAG_UP, UvReq::Required, 7, 7), Err("UV required"
 assert_eq!(verify_flags_owner(FLAG_UP, UvReq::Optional, 7, 7), Ok(()));
 ```
 
-**ما يحدث خطوة خطوة:** نفحص بت `UP` أولًا بقناع `&`، ثم نلزم بت `UV` عندما تكون السياسة `Required`، وأخيرًا نطابق `uid == exp_uid`.
+**ما يحدث خطوة خطوة:**
+1. تفحص `verify_flags_owner` وجود بت `FLAG_UP` (`0x01`) بقناع `&` وتعيد `Err("UP missing")` إن غاب.
+2. عندما تكون السياسة `UvReq::Required`، تُلزم بوجود بت `FLAG_UV` (`0x04`) وإلا ترفض بـ `Err("UV required")`.
+3. أخيرًا تطابق `uid == exp_uid` لمنع ربط المفتاح بحساب آخر (`Err("owner mismatch")`).
 
 ### خطأ قريب (`Near-Miss`): الاكتفاء بعلم `UP` وإغفال `UV` في عملية حساسة
 
@@ -242,7 +266,10 @@ fn register_hw_passkey(
 }
 ```
 
-**ما يحدث خطوة خطوة:** يتحقق `StoredPasskey::try_new` من صحة نقطة `Ed25519` واتساق `signCount` مع `PasskeySyncState` قبل قبول المفتاح في `WebAuthnVerifier`.
+**ما يحدث خطوة خطوة:**
+1. يستدعي `register_hw_passkey` الباني القابل للفشل `StoredPasskey::try_new(7, pub_key, 10, PasskeySyncState::DeviceBound)?` لأن حقول `StoredPasskey` خاصة.
+2. يتحقق `try_new` من صحة نقطة `Ed25519` ومن اتساق `signCount` مع `PasskeySyncState` قبل إنشاء القيمة.
+3. يسجّل `v.register_credential("cred-hw-1", passkey)` المفتاح الموثَّق داخل `WebAuthnVerifier` أو يعيد `WebAuthnError`.
 
 ثانيًا، تفحص دالة **`check_counter`** تقدّم العدّاد وتجمّد المفتاح العتادي نهائيًا عند أول تراجع أو ثبات (`incoming <= last`) مع السماح بحالة `0 -> 0` للمتزامن فقط (وتجد `CounterGuard` الكامل في الملحق):
 
@@ -264,7 +291,10 @@ let mut st = PasskeyStatus::Active;
 assert!(check_counter(&mut 10, &mut st, SyncState::DeviceBound, 10).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** عند تراجع العدّاد أو ثباته (`10 -> 10`) على مفتاح عتادي، تتحوّل الحالة إلى `PasskeyStatus::Frozen` فيُرفض أي طلب لاحق حتى يراجع المالك حسابه.
+**ما يحدث خطوة خطوة:**
+1. ترفض `check_counter` فورًا أي مفتاح حالته `PasskeyStatus::Frozen` بخطأ `Err(1)`، وتستثني حالة `0 -> 0` لمفاتيح `SyncState::Synced` فقط.
+2. لمفتاح عتادي `SyncState::DeviceBound`، إذا كان `inc <= *last` (مثل `10 -> 10`) تقلب الحالة إلى `PasskeyStatus::Frozen` وتُعيد `Err(2)`.
+3. عند تقدّم العدّاد بنجاح، تحدّث `*last = inc` وتُعيد `Ok(())`.
 
 ---
 
@@ -293,7 +323,10 @@ assert_eq!(record_totp(&mut hw, "d", 100, 100, 1), Ok(()));
 assert_eq!(record_totp(&mut hw, "d", 100, 100, 1), Err("TOTP replay"));
 ```
 
-**ما يحدث خطوة خطوة:** نرفض الخطوات خارج نافذة الانحراف قبل لمس `hw` فلا يتسمّم الحدّ الأعلى، ونرفض تكرار الخطوة `100` فورًا.
+**ما يحدث خطوة خطوة:**
+1. تحصر `record_totp` الخطوة `slot` داخل النافذة `[now.saturating_sub(skew), now.saturating_add(skew)]` فتعيد `Err("outside skew")` قبل لمس `hw`.
+2. تفحص `hw.get(dev).is_some_and(|&prev| slot <= prev)` لرفض إعادة استخدام الخطوة `100` فورًا بـ `Err("TOTP replay")`.
+3. عند قبول الخطوة الجديدة، تحدّث `hw.insert(dev, slot)` وتعيد `Ok(())`.
 
 ---
 
@@ -323,7 +356,10 @@ fn hash_password_argon2id(password: &str, pepper_key: &[u8], salt: &SaltString) 
 }
 ```
 
-**ما يحدث خطوة خطوة:** يُدمج `pepper_key` مع كلمة المرور عبر `HMAC-SHA256` أولًا ثم يمرّ الناتج إلى `Argon2id` مع `SaltString` فريد لكل مستخدم وتُخرَج سلسلة `PHC` قياسية.
+**ما يحدث خطوة خطوة:**
+1. تحسب `hash_password_argon2id` أولًا بصمة `HMAC-SHA256` لكلمة المرور باستخدام `pepper_key` المخزَّن خارج قاعدة البيانات.
+2. تُنشئ معاملات `Argon2id` (`m = 19_456 KiB` و`t = 2` و`p = 1`) بإصدار `Version::V0x13`.
+3. تمرّر `peppered` و`salt` الفريد إلى `hash_password` لتُعيد سلسلة `PHC` قياسية قابلة للتخزين والتحقق لاحقًا.
 
 ---
 
@@ -351,7 +387,10 @@ fn verify_login_equalized(stored: Option<&str>, dummy: &str, cand: &str, pepper:
 }
 ```
 
-**ما يحدث خطوة خطوة:** حتى عند `stored == None`، تُشغَّل عملية `Argon2id` الكاملة على `dummy` قبل إرجاع `false` عبر `stored.is_some() && ok`. وبعد نجاح الدخول و`MFA`، دوّر معرّف الجلسة عبر **مولّد أرقام عشوائية آمن تشفيريًا (`256-bit CSPRNG`)** كما في [الدرس 6.1](01-authentication-identity-and-ato.md).
+**ما يحدث خطوة خطوة:**
+1. تختار `verify_login_equalized` السلسلة المخزَّنة أو `dummy` عبر `stored.unwrap_or(dummy)` لتحليلها بـ `PasswordHash::new`.
+2. تحسب `HMAC-SHA256(pepper, cand)` ثم تشغّل `Argon2::default().verify_password(&peppered, &parsed)` دائمًا حتى عند غياب الحساب لتوحيد الزمن.
+3. تُعيد `stored.is_some() && ok` فتفشل دائمًا لـ `None` دون تسريب وجود الحساب؛ وبعد نجاح الدخول و`MFA` دوّر الجلسة بـ `256-bit CSPRNG` كما في [الدرس 6.1](01-authentication-identity-and-ato.md).
 
 ---
 
@@ -475,7 +514,10 @@ assert_eq!(
 );
 ```
 
-**ما يحدث خطوة خطوة:** ترفض `try_new` مفتاحًا متزامنًا (`Synced`) بعدّاد ابتدائي غير صفري، ثم يتحقق `check_counter` من تزايد العدّاد لمفتاح عتادي (`DeviceBound`) ويجمّد المفتاح نهائيًا عند أول ثبات أو تراجع (`11` ثم `11`) فيُرفَض حتى `12` لاحقًا.
+**ما يحدث خطوة خطوة:**
+1. ترفض `CounterGuard::try_new` إنشاء مفتاح `PasskeySyncState::Synced` بعدّاد ابتدائي غير صفري (`5`) قبل تخزينه.
+2. تقبل `check_counter` تقدّم المفتاح العتادي `hw` من `10` إلى `11`، ثم عند ثباته (`11` مرة أخرى) تضبط `self.status = PasskeyStatus::Frozen` وتُعيد `Err("cloned suspected")`.
+3. يظل المفتاح مجمدًا بعدها فيُرفَض حتى `hw.check_counter(12)` بـ `Err("frozen")` لحماية الحساب.
 
 ### 2. فحص الكلمات المسرَّبة عبر قاعدة البيانات (`HIBP k-Anonymity`) ورشّ كلمات المرور
 

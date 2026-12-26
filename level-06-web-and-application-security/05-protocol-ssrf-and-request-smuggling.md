@@ -11,6 +11,8 @@
 
 ## 0. الهجوم أولًا: استغلال `SSRF` وإغلاقه في `Axum` (4 خطوات)
 
+**التشبيه:** تمرير عنوان `X-Target-Ip` خام إلى طلب صادر يشبه موظف استقبال يرسل ساعي البريد إلى أي غرفة يكتبها زائر على ورقة دون التحقق إن كانت الغرفة داخلية سرية؛ **حدّ التشبيه** أن فحص `IpAddr` يمنع العناوين الخاصة المباشرة، لكن الإنتاج يتطلب أيضًا تثبيت الـ `SocketAddr` بعد حلّ `DNS` مرة واحدة ضد `DNS Rebinding`.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 لنشغّل خادم **`Axum`** يقرأ هدف خطّاف الويب (`Webhook`) من ترويسة `X-Target-Ip` ويتحقق فقط من أنه غير فارغ دون فحص النطاقات الداخلية أو خدمة بيانات السحابة (`169.254.169.254`):
@@ -29,6 +31,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يقرأ `vuln_webhook` ترويسة `x-target-ip` كنص خام من `HeaderMap` ويرفضها فقط إذا كانت فارغة بـ `StatusCode::BAD_REQUEST`.
+2. لا يحلّل المعالج العنوان إلى نوع عنوان شبكة ولا يرفض النطاقات الداخلية أو `169.254.169.254`.
+3. يُدمج العنوان مباشرةً في رابط بيانات السحابة `http://{target}/latest/meta-data/` ويعيده بـ `200 OK`.
 
 ### الخطوة 2 — تنفيذ الهجوم (`curl`)
 
@@ -61,6 +68,11 @@ async fn safe_webhook(h: HeaderMap) -> Result<&'static str, StatusCode> {
     let l = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     axum::serve(l, Router::new().route("/webhook-check", get(safe_webhook))).await }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يحلّل `safe_webhook` قيمة `x-target-ip` إلى `std::net::IpAddr` عبر `s.parse().ok()` ويرفض أي نص غير صالح.
+2. تفحص `is_pub_ip` عناوين `IPv4` عبر `is_pub_v4` (رافضةً الخاصة والـ `Link-Local` و`Multicast` و`CGNAT`) وتفكّ تغليف `to_ipv4_mapped()` لعناوين `IPv6` مع رفض أنفاق `6to4` و`Teredo`.
+3. يُمرّر `filter(|&a| is_pub_ip(a))` العناوين العامة الصالحة فقط ويعيد `StatusCode::FORBIDDEN` لأي عنوان داخلي أو محجوز.
 
 ### الخطوة 4 — إعادة الهجوم نفسه (`curl`)
 
@@ -105,7 +117,9 @@ fn is_public_ip(ip: IpAddr) -> bool { match ip {
 assert!(!is_public_ip("224.0.0.1".parse().unwrap()) && !is_public_ip("3fff::1".parse().unwrap()));
 ```
 
-**ما يحدث خطوة خطوة:** تفكّ الدالة تغليف `::ffff:100.64.0.1` وتعيد فحصه كـ `IPv4` فترفضه، كما ترفض `224.0.0.1` (`is_multicast()`) ونفق `6to4` (`2002::1`) ونفق `Teredo` (`2001::1`)، وتقبل `2606:4700:4700::1111` (وتجد التحقق الكامل في الملحق).
+**ما يحدث خطوة خطوة:**
+1. تستبعد `is_public_ipv4` النطاقات الخاصة والحلقة المحلية و`Link-Local` والبث المتعدد (`224.0.0.1` عبر `is_multicast()`) ونطاق `CGNAT` (`100.64.0.0/10`) ونطاقات التوثيق.
+2. تفكّ `is_public_ip` تغليف `::ffff:100.64.0.1` عبر `v6.to_ipv4_mapped()` فترفضه، وترفض نفق `6to4` (`2002::1`) ونفق `Teredo` (`2001::1`) و`3fff::/20` وتقبل `2606:4700:4700::1111` (وتجد التحقق الكامل في الملحق).
 
 ---
 
@@ -133,7 +147,10 @@ let e = PinnedPublicEndpoint::new("[::1]", "[::1]:443".parse().unwrap(), |_| tru
 assert_eq!((e.host.as_str(), e.addr.port()), ("[::1]", 443));
 ```
 
-**ما يحدث خطوة خطوة:** لا يُبنى `PinnedPublicEndpoint` إلا بعد اجتياز صيغة المضيف وفحص عمومية `addr.ip()`؛ لاحظ تمرير `ok` كمؤشر دالة صريح `fn(IpAddr) -> bool`.
+**ما يحدث خطوة خطوة:**
+1. تتحقق `valid_host` من عناوين `IPv6` المحاطة بـ `[...]` عبر `Ipv6Addr`، وترفض لأسماء النطاقات أي بايت تحكم أو `@` أو `\` أو `?` أو `#`.
+2. لا يُنشئ `PinnedPublicEndpoint::new` المثيل إلا عند نجاح `valid_host(h)` ومؤشر دالة الفحص `ok(a.ip())`.
+3. يثبت التأكيد قبول `"[::1]"` مع المنفذ `443` وتخزين العنوان المثبّت داخل `PinnedPublicEndpoint`.
 
 ### خطأ قريب (`Near-Miss`): تمرير رابط نصي خام بدل `PinnedPublicEndpoint`
 
@@ -176,7 +193,10 @@ fn verify_pinned_url(h: &str, pin: SocketAddr, p: &str, ok: fn(IpAddr) -> bool)
 }
 ```
 
-**ما يحدث خطوة خطوة:** تفحص الدالة `ok(pin.ip())` أولًا، وتتحقق من المسار والمخطط (`https`) وتطابق منفذ الرابط `port_or_known_default()` مع `pin.port()`، وترفض أي عنوان `IP` حرفي يخالف `pin.ip()`.
+**ما يحدث خطوة خطوة:**
+1. ترفض `verify_pinned_url` أولًا أي `pin.ip()` غير عام أو مسار لا يبدأ بـ `/` أو يحوي `//` أو `@` أو `\`.
+2. تحلّل الرابط بـ `Url::parse` وتطابق المخطط `https` واسم المضيف `u.host_str()` والمنفذ `u.port_or_known_default() == Some(pin.port())`.
+3. تستخرج أي عنوان `Host::Ipv4` أو `Host::Ipv6` حرفي وتتحقق من مطابقته لـ `pin.ip()` وعموميته لإغلاق تجاوز `.resolve`.
 
 ثانيًا، تمرير `Url` الموثّق إلى عميل `reqwest` مع `.resolve(host, pin)` والتحقق من المنفذ وتعطيل إعادة التوجيه (`Policy::none()`):
 
@@ -198,7 +218,10 @@ async fn send_pinned(host: &str, pin: SocketAddr, url: Url, pub_ip: fn(IpAddr) -
     Ok(c.get(url).timeout(std::time::Duration::from_secs(5)).send().await?.text().await?) }
 ```
 
-**ما يحدث خطوة خطوة:** يضمن التحقق من `url.port_or_known_default() == Some(pin.port())` مع تعطيل إعادة التوجيه ومهلة `5s` وتثبيت المضيف أن الطلب لا يقفز أبدًا إلى منفذ مختلف أو شبكة داخلية (وتجد برهان `std` الكامل في الملحق).
+**ما يحدث خطوة خطوة:**
+1. ترفض `send_pinned` أي مضيف رقمي أو `IPv6` أو ست‌عشري (`0x...`) وتتحقق من تطابق المخطط `https` والمضيف والمنفذ `pin.port()` وعمومية `pin.ip()`.
+2. تبني عميل `reqwest` مع `.resolve(host, pin)` لتثبيت العنوان وتعطّل إعادة التوجيه عبر `.redirect(Policy::none())`.
+3. ترسل الطلب بمهلة زمنية صارمة `5` ثوانٍ فلا يقفز الاتصال إلى منفذ مختلف أو شبكة داخلية (وتجد برهان `std` الكامل في الملحق).
 
 ---
 
@@ -248,7 +271,10 @@ fn check_h1_framing(headers: &[(&str, &str)]) -> Result<(), &'static str> {
 assert!(check_h1_framing(&[("Content-Length", "6"), ("Transfer-Encoding ", "chunked")]).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تفحص `check_h1_framing` أولًا أن كل اسم ترويسة غير فارغ ومكوّن حصريًا من `tchar` وفق `RFC 9110` فتفشل مغلقًا عند `"Transfer-Encoding "`، ثم تتحقق من أرقام `Content-Length` بصرامة وترفض اجتماع `CL` مع `TE`.
+**ما يحدث خطوة خطوة:**
+1. تتحقق `check_h1_framing` أن كل اسم ترويسة غير فارغ ومكوّن حصريًا من بايتات `tchar` وفق `RFC 9110`، فترفض `"Transfer-Encoding "` بمسافة قبل `:`.
+2. تفرض أن تكون `Content-Length` وحيدة ومكوّنة من أرقام `ASCII` فقط، وأن تكون `Transfer-Encoding` وحيدة بقيمة `chunked` فقط.
+3. ترفض اجتماع `cl && te` بخطأ `"CL.TE rejected"` لقطع التهريب بين الوكيل والخادم الخلفي.
 
 ---
 
@@ -283,7 +309,10 @@ assert!(is_safe_h2_pair(":path", "/orders") && !is_safe_h2_pair("x\r\ny", "1"));
 assert!(!is_safe_h2_pair("proxy-connection", "keep-alive") && !is_safe_h2_pair("keep-alive", "5"));
 ```
 
-**ما يحدث خطوة خطوة:** ترفض `is_safe_h2_pair` ترويسة `transfer-encoding` وبايت `0x85` غير القياسي في `:path` قبل أن يصل إلى طبقة التحويل إلى `HTTP/1.1` (وتجد التحقق الكامل لـ `:method` و`:authority` في `validate_h2_final` بالملحق).
+**ما يحدث خطوة خطوة:**
+1. تتحقق `is_safe_h2_pair` من صلاحية اسم الترويسة بأحرف صغيرة فقط (`is_tchar`) وترفض `\r` و`\n` وبايتات التحكم داخل القيمة.
+2. تحظر ترويسات `hop-by-hop` مثل `transfer-encoding` و`connection` و`keep-alive` و`proxy-connection` و`upgrade`.
+3. ترفض في `:path` أي قيمة فارغة أو `#` أو بايت `<= 0x20` أو غير ASCII (`>= 0x7f`) قبل التحويل إلى `HTTP/1.1` (وتجد التحقق الكامل في `validate_h2_final` بالملحق).
 
 ---
 
@@ -313,7 +342,10 @@ fn classify_host(h: &str) -> Option<AuthorityHost<'_>> {
 assert_eq!(classify_host("127.0.0.1"), Some(AuthorityHost::Ipv4(Ipv4Addr::LOCALHOST)));
 ```
 
-**ما يحدث خطوة خطوة:** يفرز `classify_host` عناوين `IPv6` و`IPv4` الحرفية أولًا، ويرفض التمثيل العشري أو الست‌عشري (`0x7f000001`) فلا يُعامل أبدًا كاسم نطاق.
+**ما يحدث خطوة خطوة:**
+1. تحاول `classify_host` تحليل المضيف أولًا كعنوان `IPv6` بين `[...]` ثم كعنوان `IPv4` حرفي وتُرجعه في المتغير المناسب من `AuthorityHost`.
+2. تفحص المقطع الأخير `last` لرفض التمثيل الرقمي الخالص أو الست‌عشري (`0x7f000001`) فلا يُمرَّر كاسم نطاق.
+3. لا تُعيد `AuthorityHost::DnsName(h)` إلا عند خلو الاسم من المحارف الشاذة ومطابقته لأحرف `ASCII` والشرطة والنقطة.
 
 ---
 
@@ -439,7 +471,9 @@ assert!(validate_webhook_target("https://u@127.0.0.1/x", pin).is_err());
 assert!(!is_valid_dns("sub.localhost") && !is_public_pin("198.18.0.1".parse().unwrap()));
 ```
 
-**ما يحدث خطوة خطوة:** يتحقق `validate_webhook_target` من عمومية `pin.ip()` ونظافة الرابط، ثم يستخرج السلطة ويرفض `userinfo@` والمنافذ الشاذة وأسماء `*.localhost` والتمثيل الست‌عشري، وأخيرًا يطابق المنفذ والـ `IP` ضد `pin`.
+**ما يحدث خطوة خطوة:**
+1. تفحص `validate_webhook_target` عمومية `pin.ip()` عبر `is_public_pin` وترفض أي بايت تحكم أو `\` أو `userinfo@` أو `*.localhost` أو تمثيل ست‌عشري عبر `is_valid_dns`.
+2. تطابق المنفذ والـ `IP` الحرفي ضد `pin` قبل السماح بالإرسال.
 
 ### 2. محلّل السلطة الموحَّد (`parse_authority` — `RFC 9110`)
 
@@ -491,7 +525,9 @@ assert_eq!(parse_authority("API.Ex.com:443"), parse_authority("api.ex.com:443"))
 assert!(parse_authority("0x7f000001").is_none());
 ```
 
-**ما يحدث خطوة خطوة:** يرفض `parse_authority` البايتات غير القياسية والرموز الخاصة، ثم يفرز عناوين `IPv6` بين القوسين و`IPv4` وأسماء `DNS` بصيغة موحّدة تُقارَن دون حساسية لحالة الأحرف عبر `ValidatedDnsName`.
+**ما يحدث خطوة خطوة:**
+1. ترفض `parse_authority` أي نص فارغ أو غير ASCII أو `userinfo@` أو منفذًا يبدأ بصفر، وتفرز `IPv6` المربّعة و`IPv4` وأسماء `DNS` مع رفض `0x7f000001`.
+2. تغلّف اسم النطاق في `ValidatedDnsName` الذي يقارن بـ `eq_ignore_ascii_case` فتتطابق `API.Ex.com:443` مع `api.ex.com:443`.
 
 ### 3. مدقّق تأطير `HTTP/1.1` (`validate_framing_headers` — `RFC 9112`)
 
@@ -535,7 +571,9 @@ assert!(validate_framing_headers(&["Content-Length: +5"]).is_err());
 assert!(validate_framing_headers(&["Content-Length: 6", "Transfer-Encoding: chunked"]).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يمرّ المدقّق على كل سطر ترويسة لرفض `obs-fold` والأسماء غير الصالحة وأحرف التحكم، ثم يتحقق من صرامة `Content-Length` و`Transfer-Encoding` ويرفض اجتماعهما فورًا.
+**ما يحدث خطوة خطوة:**
+1. ترفض `validate_framing_headers` أسطر `obs-fold` وأسماء الترويسات خارج `is_http_token` وبايتات التحكم، وتفرض أرقام `ASCII` فقط في `Content-Length` (`+5` مرفوض) وقيمة `chunked` في `Transfer-Encoding`.
+2. يعيد `match (has_cl, has_te)` خطأ `"CL.TE rejected"` عند اجتماعهما ويحدّد نمط التأطير بدقة عند السلامة.
 
 ### 4. بثّ جسم `Transfer-Encoding: chunked` بصفر نسخ (`ChunkedBodyIter<'a>`)
 
@@ -591,7 +629,9 @@ assert_eq!(ChunkedBodyIter::new(b"4\r\nRust\r\n0\r\n\r\n", l).next(), Some(Ok(&b
 assert!(ChunkedBodyIter::new(b"4\r\nRust\r\n", l).collect::<Result<Vec<_>, _>>().is_err());
 ```
 
-**ما يحدث خطوة خطوة:** يقرأ المكرّر سطر الحجم الست‌عشري المنتهي بـ `\r\n` ويقتطع الحمولة بصفر نسخ مع فحص سقوف `ChunkedLimits`، وعند القطعة الصفرية يرفض أي بايتات ذيل بعد `0\r\n\r\n` ويعيد خطأً صريحًا عند البتر.
+**ما يحدث خطوة خطوة:**
+1. يقرأ `ChunkedBodyIter::next` سطر الحجم الست‌عشري ويعيد `Err("truncated chunked")` عند البتر، وعند `sz == 0` يرفض أي بايتات ذيل بعد `0\r\n\r\n`.
+2. للقطع غير الصفرية يفرض سقوف `ChunkedLimits` عبر `checked_add` ويقتطع الحمولة بصفر نسخ بـ `split_at_checked(sz)`.
 
 ### 5. آلة الحالة المغلقة لتخفيض `HTTP/2` إلى `HTTP/1.1` (`RFC 9113`)
 
@@ -647,7 +687,9 @@ let ok = [(":method", "GET"), (":scheme", "https"), (":path", "/"), (":authority
 assert!(validate_h2_final(&ok, 0).is_ok() && validate_h2_final(&[(":method", "GET")], 0).is_err());
 ```
 
-**ما يحدث خطوة خطوة:** تتحقق `parse_auth` من عناوين `IPv6` المربّعة و`IPv4` وقواعد `DNS` رافضةً `.` و`-evil.com` و`0x7f000001`، ثم تفرض `validate_h2_final` ترتيب الترويسات الزائفة وحظر `proxy-connection` وإلزام `:port` في طلب `CONNECT` ومطابقة `:authority` مع `host` و`content-length` مع طول الجسم.
+**ما يحدث خطوة خطوة:**
+1. تتحقق `parse_auth` من `IPv6`/`IPv4`/`DNS` رافضةً `userinfo@` و`-evil.com` و`0x7f000001`، وتفرض `validate_h2_final` ترتيب الترويسات الزائفة وحظر `hop-by-hop` (عدا `te: trailers`).
+2. تُلزم `CONNECT` بمنفذ صريح وغياب `:scheme`/`:path` والجسم، وتطابق `:authority` مع `host` و`content-length` مع `body_len`.
 
 ---
 

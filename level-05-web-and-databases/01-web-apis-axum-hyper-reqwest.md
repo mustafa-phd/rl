@@ -132,8 +132,9 @@ fn user_by_id_router() -> Router {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يطابق `Router` المسار `/users/42` ويقتطع النص `"42"` للمعامل `{id}`.
-2. يحوّل المستخرج `Path<u64>` النص إلى رقم `u64`؛ فإن نجح دخل `id = 42` إلى `get_user`، وإن أرسل العميل `/users/abc` ردّ `Axum` فورًا بـ `400 Bad Request`.
+1. يربط `user_by_id_router` المسار `/users/{id}` بمعالج `get_user` عبر صياغة الأقواس المعقوفة في `Axum 0.8`.
+2. يقتطع المستخرج `Path<u64>` المقطع `"42"` ويحوّله إلى عدد `u64` قبل استدعاء `get_user`، أو يردّ فورًا بـ `400 Bad Request` لمسار مثل `/users/abc`.
+3. تُنسّق `get_user` القيمة `id` داخل `format!("user #{id}")` وتُعيدها كاستجابة `200 OK` بنوع `text/plain`.
 
 ثانيًا، لاستخراج معاملات الاستعلام الاختيارية بعد `?` (مثل `/users?page=2&limit=10`)، نعرّف هيكلًا بحقول `Option<u32>` مع `#[derive(Deserialize)]` ونستلمه عبر **`Query<Pagination>`**:
 
@@ -155,8 +156,9 @@ fn users_query_router() -> Router {
 ```
 
 **ما يحدث خطوة خطوة:**
-1. عند زيارة `GET /users?page=2&limit=10`، يملأ `Query<Pagination>` الحقلين `q.page = Some(2)` و `q.limit = Some(10)`.
-2. عند زيارة `GET /users` دون معاملات، يعيد `unwrap_or` القيم الافتراضية الآمنة (`page=1, limit=20`) دون أي خطأ.
+1. يفكّ المستخرج `Query<Pagination>` معاملات الرابط بعد `?` عبر `#[derive(Deserialize)]` ويملأ حقلَي `q.page` و`q.limit` كـ `Option<u32>`.
+2. عند غياب أي معامل (مثل `GET /users`)، تُعيد `unwrap_or(1)` و`unwrap_or(20)` القيم الافتراضية الآمنة دون خطأ.
+3. يربط `users_query_router` المسار `/users` بمعالج `list_users`؛ وإذا أرسل العميل قيمة غير رقمية مثل `?page=abc` يرفض `Axum` الطلب تلقائيًا بـ `400 Bad Request`.
 
 العناوين والاستعلامات مثالية للأرقام والمرشّحات القصيرة، لكن ماذا لو أراد العميل إنشاء عنصر جديد يحمل عنوانًا ووصفًا وعشرات الحقول؟ لا نضع بيانات كبيرة أو حساسة داخل الرابط؛ بل نرسلها في **جسم الطلب** بصيغة **`JSON`**.
 
@@ -391,8 +393,9 @@ println!("{}", record_visit(&hits, "Tariq"));
 ```
 
 **ما يحدث خطوة خطوة:**
-1. تفحص `route_path` زوج `(method, path)` أولًا؛ فإن طابق `/health` أعادت `200`، وإن بدأ بـ `/hello/` استخرجت الاسم بعد البادئة، وإلا أعادت `404`.
-2. في الشريحة الثانية، تزيد `fetch_add(1, Ordering::Relaxed)` العدّاد داخل `Arc<AtomicU64>` ذرّيًا مع كل زيارة، مما يحاكي بدقة ما يفعله `State<Arc<VisitCounter>>` في `Axum`.
+1. تطابق `route_path` الزوج `(method, path)`: فتعيد `(200, "ok")` للمسار `/health`، وتستخرج الاسم بعد `/hello/` عبر `strip_prefix` مع رفض الاسم الفارغ بـ `filter(|s| !s.is_empty())`.
+2. أي مسار أو فعل غير مسجّل يسقط في الذراع `_` ويُعيد `(404, "not found")`.
+3. في الشريحة الثانية، تزيد `record_visit` العدّاد المشترك `hits` داخل `Arc<AtomicU64>` ذرّيًا عبر `fetch_add(1, Ordering::Relaxed)`، مما يحاكي `State<Arc<VisitCounter>>` في `Axum`.
 
 > **حزمة عملية:** راجع تطبيق `Axum` الكامل مع الاختبارات في [`examples/level-05-web-db/src/web.rs`](../examples/level-05-web-db/src/web.rs) ووحدة أنماط `REST` في [`examples/level-05-web-db/src/rest_patterns.rs`](../examples/level-05-web-db/src/rest_patterns.rs).
 

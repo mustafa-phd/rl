@@ -11,6 +11,8 @@
 
 ## 0. الهجوم أولًا: تجاوز `MFA` عمليًا ثم إغلاقه في `Axum`
 
+**التشبيه:** تخيّل **خزنة بنك ذات بابين متتاليين** — باب أول يُفتح ببطاقة الموظف (`Primary`) وباب داخلي لا يُفتح إلا ببصمته (`StepUp`)؛ معاملة الجلستين كحالة واحدة تشبه منح حامل البطاقة مفتاح الخزنة الداخلية مباشرةً؛ ويتوقف التشبيه لأن خادم الويب يتحقّق من الترويسة مع كل طلب `HTTP` مستقل.
+
 ### الخطوة 1 — الخادم المصاب (`Vulnerable Server`)
 
 تخيّل خادم **`Axum`** يحمي المسار الحساس `GET /admin/keys` بترويسة `x-session`. اكتفى المطوّر بفحص وجود جلسة تبدأ بـ `primary-` أو `stepup-` ونسي اشتراط إتمام **`MFA`** قبل تدوير مفاتيح التوقيع:
@@ -32,6 +34,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يستخرج المعالج `rotate_keys` قيمة ترويسة `"x-session"` من `HeaderMap` ويحوّلها إلى `&str` عبر `.and_then(|v| v.to_str().ok()).unwrap_or("")`.
+2. يقبل الشرط `tok.starts_with("primary-") || tok.starts_with("stepup-")` الجلسة الأولية والمرقّاة معًا، فيُنفّذ تدوير المفاتيح ويعيد `Ok("signing key rotated")` (`200 OK`) بلا `MFA`.
+3. لا يُعيد `Err(StatusCode::UNAUTHORIZED)` إلا عند غياب البادئتين، ما يفتح ثغرة تجاوز `MFA` على مسار `/admin/keys`.
 
 ### الخطوة 2 — الاستغلال الفعلي (`curl`)
 
@@ -64,6 +71,11 @@ async fn main() -> std::io::Result<()> {
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await
 }
 ```
+
+**ما يحدث خطوة خطوة:**
+1. يطابق `rotate_keys` قيمة ترويسة `"x-session"` ضد ثلاث حالات منفصلة عبر `match` بدل فحص بادئة عامة.
+2. لا يُعيد `Ok("signing key rotated")` (`200 OK`) إلا لجلسة `Some("stepup-9f2a")` التي أتمّت ترقية `MFA`.
+3. تُرفض الجلسة الأولية `Some("primary-4c1b")` بـ `StatusCode::FORBIDDEN` (`403`)، وتُرفض أي قيمة أخرى أو غائبة في الذراع `_` بـ `StatusCode::UNAUTHORIZED` (`401`).
 
 ### الخطوة 4 — إثبات الصدّ بالطلب نفسه (`curl`)
 
@@ -108,7 +120,10 @@ assert_eq!((issuer.as_str(), subject.as_str()), ("idp.corp.example", "usr_9A2f")
 assert!(split_canonical_identity("idp.example#usr\u{200B}1").is_err());
 ```
 
-**ما يحدث خطوة خطوة:** نزيل المسافات الطرفية بـ `trim()`، ثم نرفض أي محرف غير `ASCII` أو حرف تحكم، ثم نقسم عند `#` ونحوّل `issuer` وحده إلى أحرف صغيرة.
+**ما يحدث خطوة خطوة:**
+1. تزيل `split_canonical_identity` المسافات الطرفية بـ `raw.trim()` وترفض النص الفارغ أو أي محرف غير `ASCII` أو محرف تحكم/مسافة عبر `has_bad`.
+2. تقسم `trimmed.split_once('#')` النص إلى `raw_issuer` و`subject`، وتُعيد `Err("missing #")` إذا غاب الفاصل.
+3. تزيل الشرطات الطرفية وتوحّد حالة الأحرف للمُصدِر فقط عبر `trim_end_matches('/').to_ascii_lowercase()` مع إبقاء `subject` حساسًا لحالة الأحرف (`"usr_9A2f"`).
 
 ثانيًا، نفرض حدود الطول (`1..=128` للمُصدِر و`1..=192` للموضوع) ونرفض `..` داخل المُصدِر قبل تغليف المعرّف في **`CanonicalSubjectId`**:
 
@@ -129,7 +144,10 @@ println!("CanonicalSubjectId verified: {}", id.0);
 // CanonicalSubjectId verified: idp.corp.example#usr_9A2f-41
 ```
 
-**ما يحدث خطوة خطوة:** تقصر `from_parts` محارف المُصدِر والموضوع على القائمة المسموحة وترفض `..`، فلا يخرج `CanonicalSubjectId` إلا بصيغة موثّقة واحدة.
+**ما يحدث خطوة خطوة:**
+1. تفحص `CanonicalSubjectId::from_parts` طول `iss` ضمن `1..=128` وتمنع تتابع `..` وتقصر بايتاته على الأبجدية الرقمية و`.-_/:`.
+2. تفحص طول `sub` ضمن `1..=192` وتقصر بايتاته على `is_ascii_graphic()` دون `#` أو `/`.
+3. لا تبني الغلاف `Self(format!("{iss}#{sub}"))` إلا عند تحقق `ok_i && ok_s` معًا، وإلا ترفض بـ `Err("malformed")`.
 
 بعد أن ضمنا سلامة معرّف الهوية، ننتقل إلى مقارنة الأسرار ورموز التحقق دون تسريب معلومات عبر زمن التنفيذ.
 
@@ -159,7 +177,10 @@ println!("constant-time check => ok={ok} bad={bad}");
 // constant-time check => ok=true bad=false
 ```
 
-**ما يحدث خطوة خطوة:** بعد التحقق من تساوي الطول، يمرّ `fold` على كل زوج بايتات دون توقف مبكر ويجمع الاختلافات بـ `OR` (`|`)؛ إذا تطابقت جميع البايتات يظل `diff == 0`.
+**ما يحدث خطوة خطوة:**
+1. تتحقق `ct_eq_tag` أولًا من تساوي طولَي `expected` و`provided` وتعيد `false` فورًا عند اختلافهما.
+2. تمرّ `expected.iter().zip(provided).fold(0u8, ...)` على كل زوج بايتات دون توقف مبكر وتراكم فروق `a ^ b` داخل `std::hint::black_box`.
+3. تفحص `std::hint::black_box(diff) == 0` في النهاية لتعيد `true` لـ `"otp-930174"` و`false` عند اختلاف آخر بايت (`"otp-930175"`).
 
 وفي شيفرة الإنتاج، نعتمد على حزمة **`subtle`** وسمة **`ConstantTimeEq`** المختبرة ضد تحسينات المترجم بدل الحلقة اليدوية:
 
@@ -206,7 +227,10 @@ let api_token = Redacted::wrap("sk_live_secret_token");
 assert_eq!(*api_token.reveal(), "sk_live_secret_token");
 ```
 
-**ما يحدث خطوة خطوة:** الحقل الداخلي `0` خاص داخل الوحدة؛ فلا تصل الشيفرة الخارجية إلى السر إلا باستدعاء `reveal()` الواضح في مراجعة الكود.
+**ما يحدث خطوة خطوة:**
+1. يغلّف `Redacted::wrap` القيمة السرية داخل حقل صفّي خاص `0` فلا تصل إليها أي شيفرة خارجية مباشرةً.
+2. لا يُستخرج مرجع السرّ `&T` إلا باستدعاء الدالة الصريحة `reveal(&self)`، ما يجعل كل نقطة كشف واضحة في مراجعة الكود.
+3. يثبت التوكيد `assert_eq!(*api_token.reveal(), "sk_live_secret_token")` أن القيمة الأصلية محفوظة بدقة خلف البوابة الصريحة.
 
 ثانيًا، نطبّق سمتي **`fmt::Debug`** و **`fmt::Display`** يدويًا لطباعة `"[REDACTED]"` دائمًا بدل القيمة الخام:
 
@@ -225,7 +249,10 @@ println!("logged token={tok}");
 // logged token=[REDACTED]
 ```
 
-**ما يحدث خطوة خطوة:** سواء استُخدمت صيغة `{:?}` في سجلات التشخيص أو `{}` في الرسائل النصية، يُطبع `"[REDACTED]"` فقط ولا تتسرب القيمة الحقيقية.
+**ما يحدث خطوة خطوة:**
+1. يطبّق `fmt::Debug` و`fmt::Display` على `Redacted<T>` كتابة النص الثابت `"[REDACTED]"` عبر `f.write_str` بدل طباعة الحقل `self.0`.
+2. يثبت `assert_eq!` أن كلا التنسيقين `format!("{tok:?}")` و`format!("{tok}")` يعيدان `"[REDACTED]"`.
+3. عند تمرير `tok` إلى `println!` أو سجلات `tracing`، يُطبع `logged token=[REDACTED]` دون تسريب السرّ الخام.
 
 > **ملاحظة إنتاجية:** في [`src/auth/session.rs`](../examples/level-06-web-security/src/auth/session.rs) نُقرن حجب `Debug` بسمة **`ZeroizeOnDrop`** لمسح بايتات السرّ من الذاكرة تلقائيًا عند تحرير المتغيّر، وبنوعين يرفضان القيم الفارغة عند البناء (`SessionId` و`NonEmptySecret`).
 
@@ -257,7 +284,10 @@ require_tier::<tiers::Primary>();
 require_tier::<tiers::StepUp>();
 ```
 
-**ما يحدث خطوة خطوة:** الحقل `()` داخل `Primary(())` و`StepUp(())` خاص فيمنع إنشاء القيمة من خارج `mod tiers`، كما تمنع وراثة `TrustTier: sealed::Sealed` أي وحدة خارجية من اختراع مستوى ثقة جديد.
+**ما يحدث خطوة خطوة:**
+1. تُعلن الوحدة الخاصة `mod sealed` السمة `pub trait Sealed {}` وتجعلها سمةً فائقة لـ `TrustTier: sealed::Sealed` فتمنع أي وحدة خارجية من تنفيذها.
+2. يحمل كلٌ من `Primary(())` و`StepUp(())` حقلًا صفريًا خاصًا `()` يمنع إنشاءهما من خارج `mod tiers`.
+3. تقيّد `require_tier::<T: tiers::TrustTier>()` معاملها بالمستويات المختومة فقط، فتمرّ `tiers::Primary` و`tiers::StepUp` بصفر كلفة تشغيلية.
 
 بالمثل، نختم مدقّق العامل الثاني (**`StepUpVerifier`**) بحقل خاص (`OtpCheck`) ومقارنة ثابتة الزمن داخل وحدة خاصة بحيث يُسترجع من المخزن الداخلي فقط (تجد النسخة الكاملة مع `PrimaryVerifier` في الملحق):
 
@@ -278,7 +308,10 @@ let check = verifiers::lookup_verifiers("alice").unwrap();
 assert!(verifiers::StepUpVerifier::verify(&check, b"482910"));
 ```
 
-**ما يحدث خطوة خطوة:** لا يستطيع مستدعٍ خارجي كتابة `OtpCheck(...)` أو تنفيذ `StepUpVerifier` لمدقّق وهمي، كما تُجري `verify` مقارنة ثابتة الزمن دون توقف مبكر.
+**ما يحدث خطوة خطوة:**
+1. يختم `mod verifiers` سمة `StepUpVerifier: sealed::Sealed` ويُخفي مصفوفة الرمز `[u8; 6]` داخل حقل `OtpCheck` الخاص، فلا يُبنى إلا عبر `lookup_verifiers`.
+2. تنفّذ `OtpCheck::verify` مقارنة ثابتة الزمن على جميع البايتات عبر `zip` و`fold` و`std::hint::black_box` مع فحص `c.len() == 6`.
+3. يسترجع الاختبار `check` للمستخدم `"alice"` ويتحقق من الرمز `b"482910"` دون كشف الرمز المخزَّن أبدًا.
 
 ---
 
@@ -308,7 +341,10 @@ mod sess {
 assert!(sess::issue_primary("sess-1".into()).is_some());
 ```
 
-**ما يحدث خطوة خطوة:** لاحظ أن `rotate` دالة **خاصة** داخل `mod sess` (ليست `pub`)، ولا توجد دالة `token(&self)` تكشف المعرّف الخام؛ فيستحيل على أي مستدعٍ خارجي تزوير `Session<StepUp>` مباشرةً.
+**ما يحدث خطوة خطوة:**
+1. تحفظ `Session<T: Tier>` حالة الثقة في علامة صفرية الحجم `PhantomData<fn() -> T>` وتُبقي `_token` خاصًا دون أي دالة `token(&self)` تكشفه.
+2. تبقى الدالة `rotate` **خاصة** داخل `mod sess` وترفض المعرّف الفارغ أو المكرر (`!n.trim().is_empty() && n != old`).
+3. لا تتيح الوحدة للخارج سوى `issue_primary` لإصدار `Session<Primary>`، ما يمنع تزوير `Session<StepUp>` مباشرةً.
 
 الآن نضيف خطوة التحقق من رمز `OTP` بمقارنة ثابتة الزمن مع اشتراط تدوير المعرّف (`next != old`) عبر `verify_and_rotate` — وتجد النسخة الموحدة الكاملة التي تربط `PrimaryVerifier` و`StepUpVerifier` بالانتقال من `Session<Primary>` إلى `Session<StepUp>` في الملحق:
 
@@ -323,7 +359,10 @@ assert!(verify_and_rotate("sess-1", b"482910", b"000000", "sess-2").is_none());
 assert_eq!(verify_and_rotate("sess-1", b"482910", b"482910", "sess-2").as_deref(), Some("sess-2"));
 ```
 
-**ما يحدث خطوة خطوة:** ترفض البوابة إعادة استخدام `"sess-1"` (تثبيت الجلسة) وترفض رمز `OTP` الخاطئ بمقارنة ثابتة الزمن، ولا تصدر المعرّف الجديد (المولَّد في الإنتاج عبر **مولّد أرقام عشوائية آمن تشفيريًا `256-bit CSPRNG`** في `src/auth/session.rs`) إلا عند تحقق الشرطين معًا.
+**ما يحدث خطوة خطوة:**
+1. تفحص `verify_and_rotate` رمز `OTP` بمقارنة ثابتة الزمن عبر `zip` و`fold` و`black_box` وتتحقق من الطول `code.len() == 6`.
+2. تشترط `(ok && !next.trim().is_empty() && next != old)` لرفض إعادة استخدام المعرّف `"sess-1"` (منع تثبيت الجلسة) أو تمرير رمز `OTP` خاطئ (`b"000000"`).
+3. لا تصدر المعرّف الجديد `"sess-2"` (المولَّد في الإنتاج عبر `256-bit CSPRNG` في `src/auth/session.rs`) إلا عند اجتياز الفحصين معًا.
 
 ### خطأ قريب (`Near-Miss`): تمرير جلسة `Primary` إلى مسار يشترط `StepUp`
 
@@ -372,7 +411,10 @@ fn rejects_extra_role_field() {
 }
 ```
 
-**ما يحدث خطوة خطوة:** السمة `#[serde(deny_unknown_fields)]` تجعل `serde_json` يرفض فورًا أي حقل غير معرَّف في `RegisterReq`، فلا يتسلل `role: "admin"` إلى منطق الإنشاء أبدًا.
+**ما يحدث خطوة خطوة:**
+1. يشتق الهيكل `RegisterReq` سمة `Deserialize` ويقيّدها بـ `#[serde(deny_unknown_fields)]` لقبول حقل `email` وحده.
+2. ينجح فك التسلسل `serde_json::from_str::<RegisterReq>` عند ورود `{"email":"a@b.c"}` فقط.
+3. يُرفَض الطلب فورًا بـ `Err` عند حقن أي حقل إضافي مثل `"role":"admin"` قبل وصوله إلى منطق إنشاء الحساب.
 
 ---
 
@@ -395,7 +437,10 @@ assert!(!is_registered_redirect("https://app.example.com/callback.evil.com", &al
 assert!(!is_registered_redirect("https://app.example.com/callback/../open", &allow));
 ```
 
-**ما يحدث خطوة خطوة:** تقارن `registered.contains(&uri)` العنوان حرفًا بحرف، فترفض أي لاحقة أو اجتياز مسار (`..`) يحاول سرقة رمز `OAuth`.
+**ما يحدث خطوة خطوة:**
+1. تفحص `is_registered_redirect` تطابق `uri` حرفيًا عبر `registered.contains(&uri)` ضد القائمة الموثّقة `allow`.
+2. يُقبَل العنوان المطابق تمامًا `"https://app.example.com/callback"` وحده.
+3. يُرفَض كل من اللاحقة الخبيثة `callback.evil.com` واجتياز المسار `/callback/../open` فورًا قبل إصدار رمز `OAuth`.
 
 ---
 
@@ -422,7 +467,10 @@ assert_eq!(backoff_secs(3), 8);
 assert_eq!(backoff_secs(20), 120);
 ```
 
-**ما يحدث خطوة خطوة:** يبدأ التأخير من `2` ثانية ويتضاعف أسيًا ثم يتوقف عند سقف `120` ثانية بفضل `.min(6)` و`.min(120)` دون فيضان حسابي أو قفل دائم.
+**ما يحدث خطوة خطوة:**
+1. تُعيد `backoff_secs(0)` القيمة `0` فورًا عند غياب أي محاولات فاشلة.
+2. تحسب `shift = failures.saturating_sub(1).min(6)` فتضاعف التأخير أسيًا عبر `2u64 << shift` (`2` ثم `4` ثم `8` ثوانٍ) دون فيضان إزاحة.
+3. يقيّد `.min(120)` السقف الأعلى عند `120` ثانية (كما في `backoff_secs(20) == 120`) لمنع شلل الحساب الدائم (`Login Denial`).
 
 ---
 
@@ -543,7 +591,10 @@ let s2 = auth_machine::login(&pw, b"s3cr3t", "sess-1".into()).unwrap();
 assert!(s2.step_up(&otp, b"482910", "sess-2".into()).is_some());
 ```
 
-**ما يحدث خطوة خطوة:** تُبنى الجلسة الأولية `Session<Primary>` فقط بعد اجتياز `PrimaryVerifier` بمقارنة ثابتة الزمن، ثم تستهلك `step_up` الجلسة القديمة وتفرض تدوير المعرّف (`next != old`) قبل ترقيتها إلى `Session<StepUp>`، فلا تنجح إعادة استخدام المعرّف `"sess-1"`.
+**ما يحدث خطوة خطوة:**
+1. تقفل `auth_machine` الحالات والمدقّقات خلف `mod sealed`، وتُصدر `login` الجلسة `Session<Primary>` فقط بعد نجاح `PrimaryVerifier::verify_pw` وتدوير المعرّف.
+2. تستهلك `Session<Primary>::step_up` الجلسة القديمة بالملكية (`self`)، وتتحقق من `OTP` عبر `StepUpVerifier::verify_otp` بزمن ثابت.
+3. تفرض `rotate` شرط `next != old`، فتُرفض إعادة `"sess-1"` (`is_none()`) وتنجح الترقية إلى `Session<StepUp>` مع المعرّف الجديد `"sess-2"` فقط.
 
 ### 2. المصفوفة القياسية لهجمات `JWT` والدفاع في `token-primitives`
 
@@ -553,7 +604,7 @@ assert!(s2.step_up(&otp, b"482910", "sess-2".into()).is_some());
 
 | هجوم `JWT` | كيف يحدث الاستغلال؟ | الكشف في التدقيق | الدفاع الصارم في Rust (`token-primitives`) |
 | --- | --- | --- | --- |
-| **`alg: none`** | يغيّر المهاجم الترويسة إلى `{"alg":"none"}` ويحذف التوقيع، فتقبل المكتبة الرمز بلا تحقق | إرسال رمز بـ `alg: none` وتوقيع فارغ | تثبيت خوارزمية واحدة في `Validation::new(Algorithm::EdDSA)` أو `JwtHeaderPolicy`، وفي `HS256` التحقق بأولوية المصادقة (`MAC-First`) عبر `verify_jwt_hs256` |
+| **`alg: none`** | يغيّر المهاجم الترويسة إلى `{"alg":"none"}` ويحذف التوقيع، فتقبل المكتبة الرمز بلا تحقق | إرسال رمز بـ `alg: none` وتوقيع فارغ | تثبيت الخوارزمية عبر `SafeJwtHeader::eddsa()` وإثبات `ValidatedJwtHeader::validate_eddsa` أحادي التحليل، وفي `HS256` التحقق بأولوية المصادقة (`MAC-First`) عبر `verify_jwt_hs256` |
 | **خلط `RS256 → HS256`** | يغيّر المهاجم `alg` إلى `HS256` ويوقّع الرمز بالمفتاح **العام** كسرّ `HMAC` | استخراج `JWKS` العام وتوقيع رمز `HS256` به | فصل أنواع المفاتيح (`DecodingKey::from_rsa_pem` مع `Algorithm::RS256` فقط) ومنع خلط المتماثل وغير المتماثل |
 | **حقن `jku` / `x5u`** | توجيه `jku` أو `x5u` نحو خادم المهاجم لجلب مفاتيح توقيع خبيثة | فحص قبول `jku`/`x5u` خارجي أو منفذ صفري | رفض `jku`/`x5u` والحقول المجهولة عبر `#[serde(deny_unknown_fields)]`، أو فرض قائمة مضيفين عبر `is_allowed_https_url_with_ports` |
 | **حقن `kid`** | حقن `kid: "."` أو `../../dev/null` أو حقن SQL لاختيار مفتاح يتحكم به المهاجم | فحص قبول `kid == "."` أو رموز مسار/SQL | رفض `kid == "."` ورموز المسار/SQL والبحث عن `kid` حصرًا داخل `HashMap` محلية ثابتة |
@@ -575,7 +626,9 @@ assert!(s2.step_up(&otp, b"482910", "sess-2".into()).is_some());
 
 ### 5. حدود `jsonwebtoken::Validation::new` الافتراضية
 
-يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر. لذلك تفرض سياسة الإنتاج في [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى `token-primitives`) فحص `leeway <= 30s` و`nbf < exp` و`iat < exp` وسقف عمر `3_600s` وتطبيع `typ` (`at+jwt`).
+يثبّت `Validation::new(alg)` الخوارزمية ويفحص `exp` فقط (بمهلة `leeway = 60s`)، لكنه **لا يُلزم** `iat` أو `nbf` ولا يفحص `nbf < exp` أو سقف العمر.
+
+لذلك تفرض سياسة الإنتاج في [`src/auth/jwt.rs`](../examples/level-06-web-security/src/auth/jwt.rs) (المفوَّضة إلى `token-primitives`) بناء الترويسات عبر **`SafeJwtHeader::eddsa()`** والتحقق منها عبر إثبات **`ValidatedJwtHeader`** أحادي التحليل على المكدس بصفر تخصيص، مع فرض `leeway <= 30s` و`nbf < exp` و`iat < exp` وسقف عمر `3_600s` وتطبيع `typ` (`at+jwt`).
 
 ### 6. أنماط الفشل الإنتاجية في `OAuth/OIDC` وإبطال الجلسات الموزّعة
 

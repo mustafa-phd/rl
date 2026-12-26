@@ -47,8 +47,9 @@ curl -i -H "X-API-Key: sk_live_k01_wrong_secret" http://127.0.0.1:3000/orders
 ```
 
 **ما يحدث خطوة خطوة:**
-1. يقرأ المعالج `orders` الترويسة `x-api-key` من `HeaderMap` ويحوّلها إلى `&str` بأمان.
-2. عند تطابق المفتاح يُعيد `Ok("orders: [101, 102]")` (`200 OK`)، وعند غيابه أو خطئه يُعيد `Err(StatusCode::UNAUTHORIZED)` (`401`).
+1. يقرأ المعالج `orders` ترويسة `"x-api-key"` من `HeaderMap` ويحوّلها بأمان إلى `Option<&str>` عبر `.and_then(|v| v.to_str().ok())`.
+2. يقارن القيمة بـ `Some(EXPECTED_KEY)`؛ فإن تطابقت أعاد `Ok("orders: [101, 102]")` (`200 OK`)، وإلا أعاد `Err(StatusCode::UNAUTHORIZED)` (`401`).
+3. يربط `main` المسار `/orders` بالمعالج `orders` ويشغّل الخادم على `127.0.0.1:3000` عبر `axum::serve`.
 
 هذا الخادم يعمل فورًا ويوضح نقطة الدخول الحقيقية، لكن فيه مشكلتين خطيرتين: فهو يحفظ المفتاح كنص خام داخل الشيفرة، وإذا تسرّب مفتاح عميل من قاعدة البيانات أو السجلات فلن تستطيع حتى تمييز أي بيئة يخصّها أو البحث عنه بسرعة دون كشف السرّ! لنحلّ ذلك خطوةً بخطوة.
 
@@ -173,8 +174,9 @@ println!("expired={:?}", check_state(false, 1300, 1300, "orders:read", "orders:r
 ```
 
 **ما يحدث خطوة خطوة:**
-1. ترفض `verify_mac` أي سرّ خاطئ بـ `InvalidKey` دون لمس `revoked` أو `exp`، ما يُغلق ثغرة `State Oracle`.
-2. لا تصل `check_state` للتنفيذ إلا بعد إثبات ملكية السرّ، فتعيد خطأ `Copy` بصفر تخصيص عند الإلغاء أو الانتهاء أو نقص النطاق.
+1. تتحقق `KeyStore::verify_mac` من بادئة `"sk_live_"` وتفصل `(id, secret)` بـ `split_once('_')`، وإلا تعيد `MacErr::BadFormat`.
+2. تطابق `id` و`secret` مع `self.id` و`self.digest` أولًا وتعيد `MacErr::InvalidKey` المعتم دون لمس أي حقل حالة، ما يغلق ثغرة `State Oracle`.
+3. بعد نجاح البصمة فقط، تفحص `check_state` الشروط بالترتيب الصارم (`revoked` ثم `now >= exp` ثم `scope != req`) وتعيد خطأ `StateErr` من نوع `Copy` بصفر تخصيص.
 
 ### خطأ قريب (Near-Miss): فحص `Revoked`/`Expired` قبل التحقق من `MAC` (كاشف حالة `State Oracle`)
 
