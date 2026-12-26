@@ -234,7 +234,7 @@ println!("snap_to_step properties verified");
 
 ## ملحق: التحصين المتقدّم للإنتاج
 
-بعد إتقان حزم البرهان الأساسية، يغطّي هذا الملحق خط أنابيب Kani الداخلي، وتجريد الدوال الثقيلة، وعقود الدوال التركيبية، وتشخيص انفجار الحالات في CI.
+بعد إتقان حزم البرهان الأساسية، يغطّي هذا الملحق خط أنابيب Kani الداخلي، وتجريد الدوال الثقيلة، وعقود الدوال التركيبية، وتشخيص انفجار الحالات في خطوط التكامل المستمر (**CI** — *Continuous Integration*).
 
 ### 1. خط أنابيب `MIR -> GotoC -> CBMC` وقراءة حالات التقرير
 
@@ -291,6 +291,8 @@ fn prove_nonce_framing() {
 
 أما لتقسيم البرهان دون أي افتراضات غير مبرهَنة (**Modular Verification**)، فاستخدم **عقود الدوال (`Function Contracts`)**: تبرهن الدالة الفرعية مرة واحدة بـ `#[kani::proof_for_contract(callee)]` ثم تستبدلها بعقدها في الدالة الكبرى بـ **`#[kani::stub_verified(callee)]`**:
 
+نعرّف أولًا عقد الدالة الفرعية `saturate_add_capped` ونبرهنه مرةً واحدةً عبر `#[kani::proof_for_contract]`:
+
 ```rust
 // [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
 #[cfg_attr(kani, kani::requires(a <= cap))]
@@ -311,7 +313,16 @@ fn saturate_add_capped(a: u32, b: u32, cap: u32) -> u32 {
 fn verify_saturate_add_contract() {
     let _ = saturate_add_capped(kani::any(), kani::any(), kani::any());
 }
+```
 
+**شرح خطوةً بخطوة:**
+1. يُعلن `kani::requires(a <= cap)` الشرط المسبق، ويُثبت `kani::ensures` أن الناتج محصور في `[a..=cap]` ويطابق الجمع المقيّد دون فيضان.
+2. تُبرهن حزمة `verify_saturate_add_contract` هذا العقد مرةً واحدةً لكل قيم `u32` الممكنة.
+
+ثم تستبدل الدالة الكبرى جسم `saturate_add_capped` بعقدها المُبرهَن عبر `#[kani::stub_verified]`:
+
+```rust
+// [أداة: يتطلب cargo-kani — شغّله عبر `cargo kani -Z function-contracts -Z stubbing`]
 #[cfg(kani)]
 #[kani::proof]
 // يستخدم العقد المثبَت بدل فكّ جسم saturate_add_capped
@@ -320,13 +331,17 @@ fn verify_caller_using_contract() {
     let delta: u32 = kani::any();
     let total = saturate_add_capped(10, delta, 100);
     assert!(total >= 10 && total <= 100);
-    if delta <= 90 { assert_eq!(total, 10 + delta); } else { assert_eq!(total, 100); }
+    if delta <= 90 {
+        assert_eq!(total, 10 + delta);
+    } else {
+        assert_eq!(total, 100);
+    }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. تُثبت حزمة `verify_saturate_add_contract` مرةً واحدةً أن `saturate_add_capped` تحقق شرطها اللاحق `kani::ensures` لكل المدخلات التي تستوفي `a <= cap`.
-2. تستبدل حزمة `verify_caller_using_contract` جسم الدالة الفرعية بعقدها المُبرهَن عبر `#[kani::stub_verified(saturate_add_capped)]`، فتسرّع التحقق من الدوال الكبرى دون أي افتراضات غير مبرهَنة.
+1. يستبدل `#[kani::stub_verified(saturate_add_capped)]` جسم الدالة الفرعية بعقدها المُبرهَن في المقطع السابق.
+2. يسرّع ذلك التحقق من الدوال الكبرى دون إدخال أي افتراضات غير مبرهَنة.
 
 ### 3. ضبط محرّك SAT، فكّ الحلقات (`--default-unwind`)، وتشخيص انفجار الحالات
 

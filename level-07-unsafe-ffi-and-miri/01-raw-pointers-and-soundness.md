@@ -343,13 +343,11 @@ println!("verified: {}", std::str::from_utf8(out).unwrap());
   - إذا كان هيكلك **يملك `T`** وسيُسقطه عند التحرير (مثل `RawBox<T>`)، أضف **`PhantomData<T>`** لإبلاغ مدقّق الإسقاط (**`dropck`**) بذلك مع بقاء التغاير مشتركًا (راجع تفاصيل `dropck` في [7.4](04-custom-allocators-and-miri.md)).
   - إذا كان هيكلك يغلّف `NonNull<T>` ويسمح بالكتابة عبر مقبض مشترك، أضف **`PhantomData<*mut T>`** لفرض عدم التغاير صراحةً ومنع ثغرة التغاير.
 
+نبدأ بالتحقّق من **تحسين الفجوة الصفرية (`NPO` — *Niche Pointer Optimization*)** وتعديل قيمة عبر `NonNull::from`:
+
 ```rust
 use std::mem::size_of;
 use std::ptr::{self, NonNull};
-
-fn shrink_nonnull<'a>(p: NonNull<&'static str>) -> NonNull<&'a str> {
-    p
-}
 
 assert_eq!(size_of::<Option<NonNull<u64>>>(), size_of::<*mut u64>());
 assert!(size_of::<Option<*mut u64>>() > size_of::<*mut u64>());
@@ -359,6 +357,22 @@ let mut num = 42u64;
 let mut nn: NonNull<u64> = NonNull::from(&mut num);
 // SAFETY: `nn` مشتق من `&mut num` الحيّ والمحاذى دون تداخل.
 unsafe { *nn.as_mut() += 8 };
+println!("nonnull_num={num}");
+// nonnull_num=50
+```
+
+**شرح خطوةً بخطوة:**
+1. يؤكّد السطران الأولان أن `Option<NonNull<u64>>` يطابق حجم مؤشّر واحد بفضل **تحسين الفجوة الصفرية (`NPO`)** بينما يكبر `Option<*mut u64>` عنه، وأن `NonNull::new(ptr::null_mut())` يعيد `None` بأمان.
+2. يشتق `NonNull::from(&mut num)` مؤشّرًا غير صفري `nn` ثم يعدّل `num` عبر `*nn.as_mut() += 8` لتصبح `50`.
+
+ونتحقّق في المقطع التالي من التغاير المشترك (`Covariant`) لـ `NonNull<T>` واستخدام `NonNull::dangling()` للشرائح الفارغة والأنواع صفرية الحجم (`ZST`):
+
+```rust
+use std::ptr::NonNull;
+
+fn shrink_nonnull<'a>(p: NonNull<&'static str>) -> NonNull<&'a str> {
+    p
+}
 
 let static_ref: &'static str = "principal-rust";
 let nn_static: NonNull<&'static str> = NonNull::from(&static_ref);
@@ -372,14 +386,13 @@ let empty: &[u32] = unsafe { std::slice::from_raw_parts(empty_ptr.as_ptr(), 0) }
 let zst_ptr: NonNull<()> = NonNull::dangling();
 // SAFETY: `()` نوع صفري الحجم `ZST` والقراءة الصفرية صالحة.
 let () = unsafe { zst_ptr.as_ptr().read() };
-println!("nonnull: num={num}, s={s}, empty={}", empty.len());
-// nonnull: num=50, s=principal-rust, empty=0
+println!("s={s}, empty={}", empty.len());
+// s=principal-rust, empty=0
 ```
 
 **شرح خطوةً بخطوة:**
-1. يؤكّد السطران الأولان أن `Option<NonNull<u64>>` يطابق حجم مؤشّر واحد بفضل **NPO** بينما يكبر `Option<*mut u64>` عنه، وأن `NonNull::new(ptr::null_mut())` يعيد `None` بأمان.
-2. يشتق `NonNull::from(&mut num)` مؤشّرًا غير صفري `nn` ثم يعدّل `num` عبر `*nn.as_mut() += 8` لتصبح `50`.
-3. تُظهر `shrink_nonnull` التغاير المشترك (`Covariant`) بتقليص `nn_static` (`NonNull<&'static str>`) إلى `local_view` وقراءة `s` عبر `*local_view.as_ref()`، بينما يثبت `empty_ptr` و`zst_ptr` (`NonNull::dangling()`) صلاحية الشريحة الفارغة `empty` وقراءة النوع صفري الحجم `()` بـ `read()` بلا تخصيص.
+1. تُظهر `shrink_nonnull` التغاير المشترك (`Covariant`) بتقليص `nn_static` (`NonNull<&'static str>`) إلى `local_view` وقراءة `s` عبر `*local_view.as_ref()`.
+2. يثبت `empty_ptr` و`zst_ptr` (`NonNull::dangling()`) صلاحية الشريحة الفارغة `empty` وقراءة النوع صفري الحجم `()` عبر `read()` بلا تخصيص على الكومة.
 
 وعند محاولة تقليص العمر في `*mut T` يرفض المترجم الشيفرة فورًا لكون `*mut T` غير متغاير (`Invariant`):
 

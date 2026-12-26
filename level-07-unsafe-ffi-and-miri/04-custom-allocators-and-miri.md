@@ -262,43 +262,71 @@ MIRIFLAGS="-Zmiri-preemption-rate=0.5" \
 - **مثال كامل يجمع محاذاة خط الكاش (`64` بايت) وحماية `ZST` وحارس `DeallocGuard` و`PhantomData<T>`:**
 
 ```rust
-use std::{alloc::{Layout, alloc, dealloc, handle_alloc_error}, marker::PhantomData};
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::ptr::NonNull;
+
+fn alloc_aligned64<T>() -> NonNull<T> {
+    if size_of::<T>() == 0 {
+        return NonNull::dangling();
+    }
+    let align = align_of::<T>().max(64);
+    let layout = Layout::from_size_align(size_of::<T>(), align).unwrap();
+    // SAFETY: `size_of::<T>() > 0` والمحاذاة 64 بايت قوة للعدد 2.
+    let raw = unsafe { alloc(layout).cast::<T>() };
+    NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout))
+}
+
+let p = alloc_aligned64::<u64>();
+let layout = Layout::from_size_align(size_of::<u64>(), 64).unwrap();
+// SAFETY: خُصّص `p` عبر `alloc_aligned64` بنفس التخطيط `layout`.
+unsafe { dealloc(p.as_ptr().cast::<u8>(), layout) };
+assert_eq!(alloc_aligned64::<()>(), NonNull::dangling());
+```
+
+**شرح خطوةً بخطوة:**
+1. تعيد `alloc_aligned64` المؤشّر `NonNull::dangling()` للأنواع صفرية الحجم (`ZST`) لتجنّب تمرير حجم صفري إلى `alloc`.
+2. لغيرها ترفع المحاذاة إلى 64 بايت وتستدعي `handle_alloc_error` عند فشل التخصيص، ثم نحرّر الكتلة بنفس التخطيط `layout`.
+
+ونجمع الآن التخطيط مع حارس التحرير **`DeallocGuard`** وعلامة ملكية **`PhantomData<T>`** داخل `SafeSlot<T>`:
+
+```rust
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
 
-struct DeallocGuard<T>(NonNull<T>);
+struct DeallocGuard<T>(NonNull<T>, Layout);
 impl<T> Drop for DeallocGuard<T> {
     fn drop(&mut self) {
-        if size_of::<T>() > 0 {
-            let align = align_of::<T>().max(64);
-            let layout = Layout::from_size_align(size_of::<T>(), align).unwrap();
-            // SAFETY: خُصّص بنفس `layout` وأُسقطت القيمة قبل تشغيل الحارس.
-            unsafe { dealloc(self.0.as_ptr().cast::<u8>(), layout) };
+        if self.1.size() > 0 {
+            // SAFETY: خُصّص `self.0` بنفس `self.1` وأُسقطت القيمة قبل الحارس.
+            unsafe { dealloc(self.0.as_ptr().cast(), self.1) };
         }
     }
 }
 struct SafeSlot<T> {
     ptr: NonNull<T>,
+    layout: Layout,
     _marker: PhantomData<T>,
 }
 impl<T> SafeSlot<T> {
     fn new(v: T) -> Self {
-        let ptr = if size_of::<T>() == 0 {
+        let align = align_of::<T>().max(64);
+        let layout = Layout::from_size_align(size_of::<T>(), align).unwrap();
+        let ptr = if layout.size() == 0 {
             NonNull::dangling()
         } else {
-            let align = align_of::<T>().max(64);
-            let layout = Layout::from_size_align(size_of::<T>(), align).unwrap();
-            // SAFETY: `size_of::<T>() > 0` والمحاذاة 64 بايت صالحة.
+            // SAFETY: `layout.size() > 0` والمحاذاة 64 بايت صالحة.
             let raw = unsafe { alloc(layout).cast::<T>() };
             NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout))
         };
         // SAFETY: `ptr` محاذٍ وصالح للكتابة لـ `T` (بما في ذلك ZST).
         unsafe { ptr.as_ptr().write(v) };
-        Self { ptr, _marker: PhantomData }
+        Self { ptr, layout, _marker: PhantomData }
     }
 }
 impl<T> Drop for SafeSlot<T> {
     fn drop(&mut self) {
-        let _guard = DeallocGuard(self.ptr);
+        let _guard = DeallocGuard(self.ptr, self.layout);
         // SAFETY: `_guard` يضمن `dealloc` حتى لو أطلق `T::drop` ذعرًا.
         unsafe { ptr::drop_in_place(self.ptr.as_ptr()) };
     }
@@ -308,9 +336,8 @@ drop(SafeSlot::new(42u64));
 ```
 
 **شرح خطوةً بخطوة:**
-1. يحرّر `DeallocGuard<T>` الكتلة المخصّصة عبر `dealloc` بالمحاذاة `align_of::<T>().max(64)` فقط عندما يكون `size_of::<T>() > 0`، بينما يضيف `SafeSlot<T>` الحقل `_marker: PhantomData<T>` لإبلاغ `dropck` بملكية `T`.
-2. تعيد `SafeSlot::new` المؤشّر `NonNull::dangling()` للأنواع صفرية الحجم (`ZST`) وإلا تخصّص عبر `alloc` مع `handle_alloc_error` عند الفشل وتكتب القيمة عبر `ptr.as_ptr().write(v)`.
-3. في `SafeSlot::drop` نُنشئ `_guard = DeallocGuard(self.ptr)` قبل `ptr::drop_in_place` لضمان التحرير حتى عند الذعر، ثم نختبر إسقاط `SafeSlot::new(())` و`SafeSlot::new(42u64)`.
+1. يحمل `SafeSlot<T>` المؤشّر والتخطيط وعلامة `_marker: PhantomData<T>` لإبلاغ `dropck` بملكية `T`، ويكتب القيمة عبر `ptr.as_ptr().write(v)`.
+2. في `SafeSlot::drop` نُنشئ `_guard = DeallocGuard(self.ptr, self.layout)` قبل `ptr::drop_in_place` لضمان التحرير حتى عند الذعر، ثم نختبر إسقاط `()` و`42u64`.
 
 وعندما يُطلق `T::drop` ذعرًا متعمّدًا أثناء التفكيك، يعمل التفكيك العكسي للمتغيرات المحلية (`LIFO`) لصالحنا:
 - يُنشأ الحارس `_guard` قبل استدعاء `ptr::drop_in_place` فيُدفَع في مكدّس التفكيك أولًا.
@@ -323,38 +350,31 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 
-struct DeallocGuard<T>(NonNull<T>);
-impl<T> Drop for DeallocGuard<T> {
+struct DeallocGuard(NonNull<u8>, Layout);
+impl Drop for DeallocGuard {
     fn drop(&mut self) {
-        if size_of::<T>() > 0 {
-            let align = align_of::<T>().max(64);
-            let layout = Layout::from_size_align(size_of::<T>(), align).unwrap();
-            // SAFETY: خُصّص بنفس `layout` وأُسقطت القيمة قبل الحارس.
-            unsafe { dealloc(self.0.as_ptr().cast::<u8>(), layout) };
-        }
+        // SAFETY: خُصّص `self.0` بنفس `self.1` وأُسقطت القيمة قبل الحارس.
+        unsafe { dealloc(self.0.as_ptr(), self.1) };
     }
 }
-
 struct PanicOnDrop<'a>(&'a Cell<usize>);
 impl Drop for PanicOnDrop<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get() + 1);
-        panic!("ذعر متعمد داخل Drop");
+        panic!("ذعر متعمد");
     }
 }
 
 let drops = Cell::new(0usize);
 let res = catch_unwind(AssertUnwindSafe(|| {
-    let align = align_of::<PanicOnDrop<'_>>().max(64);
-    let layout = Layout::from_size_align(size_of::<PanicOnDrop<'_>>(), align).unwrap();
-    // SAFETY: `size_of::<PanicOnDrop>() > 0` والمحاذاة 64 بايت صالحة.
-    let raw = unsafe { alloc(layout).cast::<PanicOnDrop<'_>>() };
-    let ptr = NonNull::new(raw).unwrap_or_else(|| handle_alloc_error(layout));
-    // SAFETY: `ptr` مخصّص ومحاذٍ؛ `_guard` يحرّر الكومة حتى عند ذعر `drop_in_place`.
+    let layout = Layout::from_size_align(size_of::<PanicOnDrop<'_>>(), 64).unwrap();
+    // SAFETY: `size > 0` والمحاذاة 64 بايت صالحة؛ `_guard` يحرّر الكومة عند الذعر.
     unsafe {
-        ptr.as_ptr().write(PanicOnDrop(&drops));
-        let _guard = DeallocGuard(ptr);
-        ptr::drop_in_place(ptr.as_ptr());
+        let ptr = NonNull::new(alloc(layout)).unwrap_or_else(|| handle_alloc_error(layout));
+        let typed = ptr.as_ptr().cast::<PanicOnDrop<'_>>();
+        typed.write(PanicOnDrop(&drops));
+        let _guard = DeallocGuard(ptr, layout);
+        ptr::drop_in_place(typed);
     }
 }));
 assert!(res.is_err() && drops.get() == 1);
@@ -395,7 +415,9 @@ fn init_pair<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
 }
 struct DropCount<'a>(&'a Cell<usize>);
 impl Drop for DropCount<'_> {
-    fn drop(&mut self) { self.0.set(self.0.get() + 1); }
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
 }
 
 let drops = Cell::new(0usize);

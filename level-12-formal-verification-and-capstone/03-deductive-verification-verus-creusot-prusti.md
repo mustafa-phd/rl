@@ -232,6 +232,8 @@ println!("max={m} contract verified");
 
 في [`formal/verus_ring_buffer.rs`](../examples/level-12-verification/formal/verus_ring_buffer.rs)، يحوّل المعامل **`@`** مخزن `Vec<u64>` إلى تسلسل `Seq<u64>`، وتُخفي دوال **`pub closed spec fn`** الحقول الخاصة خلف التغليف:
 
+نبدأ بتعريف بنية `BoundedRingBuffer` المقرونة بنموذج `Ghost<Seq<u64>>` وسلطة الإذن الخطّي `Tracked<GhostVarAuth<()>>`:
+
 ```rust
 // [أداة: يتطلب Verus — الملف الكامل في examples/level-12-verification/formal/verus_ring_buffer.rs]
 pub mod ring_buffer {
@@ -243,39 +245,46 @@ pub mod ring_buffer {
     impl WritePermit {
         pub closed spec fn id(&self) -> Loc { self.token.id() }
     }
-
     pub struct BoundedRingBuffer {
         buf: Vec<u64>, cap: usize, head: usize, len: usize, next_seq: u64,
         model: Ghost<Seq<u64>>,          // نموذج FIFO مجرد يُمحى قبل كود الآلة
         auth: Tracked<GhostVarAuth<()>>, // سلطة الهوية الفريدة المقترنة بإذن الكتابة
-    }
-
-    impl BoundedRingBuffer {
-        pub closed spec fn slot_index(&self, offset: int) -> int {
-            (self.head as int + offset) % (self.cap as int)
-        }
-        pub closed spec fn well_formed(&self) -> bool {
-            &&& self.cap > 0
-            &&& self.buf@.len() == self.cap as int
-            &&& self.head < self.cap
-            &&& self.len <= self.cap
-            &&& self.model@.len() == self.len as int
-            &&& forall|i: int| 0 <= i < self.len as int ==>
-                #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
-        }
-        pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
-        pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
-        pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
-        pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
     }
     }
 }
 ```
 
 **شرح خطوةً بخطوة:**
-1. يقرن الهيكل `BoundedRingBuffer` الحقول التنفيذية (`buf`, `cap`, `head`, `len`, `next_seq`) بالنموذج الرياضي `model: Ghost<Seq<u64>>` وسلطة الإذن الخطّي `auth: Tracked<GhostVarAuth<()>>`.
-2. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + offset) % (self.cap as int)`، وتربط `well_formed` كل عنصر حي في `self.model@[i]` بخانته المقابلة في `self.buf@`.
-3. تخفي دوال `pub closed spec fn` (`view`, `cap_spec`, `id_spec`, `next_seq_spec`, و`WritePermit::id`) الحقول الخاصة خلف التغليف البرهاني.
+1. يقرن الهيكل `BoundedRingBuffer` الحقول التنفيذية (`buf`, `cap`, `head`, `len`, `next_seq`) بالنموذج الرياضي `Ghost<Seq<u64>>` وسلطة الإذن الخطّي `Tracked<GhostVarAuth<()>>`.
+2. تخفي `WritePermit::id` الحقل الخاص `token` خلف دالة مواصفات مغلقة `pub closed spec fn`.
+
+ثم نعرّف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة التي تربط `model@` بخانات `buf@`:
+
+```rust
+// [أداة: يتطلب Verus — تكملة المواصفات في formal/verus_ring_buffer.rs]
+verus! {
+impl BoundedRingBuffer {
+    pub closed spec fn slot_index(&self, offset: int) -> int {
+        (self.head as int + offset) % (self.cap as int)
+    }
+    pub closed spec fn well_formed(&self) -> bool {
+        &&& self.cap > 0 && self.buf@.len() == self.cap as int
+        &&& self.head < self.cap && self.len <= self.cap
+        &&& self.model@.len() == self.len as int
+        &&& forall|i: int| 0 <= i < self.len as int ==>
+            #[trigger] self.model@[i] == self.buf@[self.slot_index(i)]
+    }
+    pub closed spec fn view(&self) -> Seq<u64> { self.model@ }
+    pub closed spec fn cap_spec(&self) -> nat { self.cap as nat }
+    pub closed spec fn id_spec(&self) -> Loc { self.auth@.id() }
+    pub closed spec fn next_seq_spec(&self) -> nat { self.next_seq as nat }
+}
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. تحسب `slot_index` موضع كل عنصر حلقيًا عبر `(self.head as int + offset) % (self.cap as int)`، وتربط `well_formed` كل عنصر حي في `self.model@[i]` بخانته في `self.buf@`.
+2. تخفي دوال `pub closed spec fn` (`view`, `cap_spec`, `id_spec`, `next_seq_spec`) الحقول الخاصة خلف التغليف البرهاني.
 
 بعد تعريف الثابت التمثيلي `well_formed` ودوال المواصفات المغلقة أعلاه، ننتقل إلى تأسيس هذا الثابت عند البناء.
 
@@ -292,12 +301,10 @@ impl BoundedRingBuffer {
         ensures
             res.0.well_formed(),
             res.0.view() == Seq::<u64>::empty(),
-            res.0.cap_spec() == cap as nat,
-            res.0.next_seq_spec() == 0,
+            res.0.cap_spec() == cap as nat && res.0.next_seq_spec() == 0,
             res.1@.id() == res.0.id_spec(),
     {
-        let mut buf: Vec<u64> = Vec::new();
-        let mut i: usize = 0;
+        let (mut buf, mut i): (Vec<u64>, usize) = (Vec::new(), 0);
         while i < cap
             invariant i <= cap, buf@.len() == i as int,
             decreases cap - i,
@@ -306,7 +313,7 @@ impl BoundedRingBuffer {
             i += 1;
         }
         let tracked (auth, permit_token) = GhostVarAuth::new(());
-        let rb = BoundedRingBuffer {
+        let rb = Self {
             buf, cap, head: 0, len: 0, next_seq: 0,
             model: Ghost(Seq::empty()), auth: Tracked(auth),
         };
@@ -332,12 +339,8 @@ impl BoundedRingBuffer {
 verus! {
 impl BoundedRingBuffer {
     proof fn lemma_tail_distinct_from_live_slots(&self, i: int)
-        requires
-            self.well_formed(),
-            self.len < self.cap,
-            0 <= i < self.len as int,
-        ensures
-            self.slot_index(i) != self.slot_index(self.len as int),
+        requires self.well_formed(), self.len < self.cap, 0 <= i < self.len as int,
+        ensures self.slot_index(i) != self.slot_index(self.len as int),
     {
         let (h, c, l) = (self.head as int, self.cap as int, self.len as int);
         assert(0 < l - i < c);
@@ -373,28 +376,22 @@ impl BoundedRingBuffer {
 verus! {
 impl BoundedRingBuffer {
     pub fn allocate_seq(&mut self, Tracked(permit): Tracked<&WritePermit>) -> (res: Option<u64>)
-        requires
-            old(self).well_formed(),
-            permit.id() == old(self).id_spec(),
+        requires old(self).well_formed(), permit.id() == old(self).id_spec(),
         ensures
-            final(self).well_formed(),
+            final(self).well_formed() && final(self).view() == old(self).view(),
             final(self).cap_spec() == old(self).cap_spec(),
             final(self).id_spec() == old(self).id_spec(),
-            final(self).view() == old(self).view(),
             match res {
                 Some(seq) => seq as nat == old(self).next_seq_spec()
-                          && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
-                None      => old(self).next_seq_spec() == u64::MAX as nat
-                          && final(self).next_seq_spec() == old(self).next_seq_spec(),
+                    && final(self).next_seq_spec() == old(self).next_seq_spec() + 1,
+                None => old(self).next_seq_spec() == u64::MAX as nat
+                    && final(self).next_seq_spec() == old(self).next_seq_spec(),
             },
     {
-        if self.next_seq == u64::MAX {
-            None
-        } else {
-            let current = self.next_seq;
-            self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
-            Some(current)
-        }
+        if self.next_seq == u64::MAX { return None; }
+        let current = self.next_seq;
+        self.next_seq = current + 1; // يثبت Z3 عدم الفيضان لأن current < u64::MAX
+        Some(current)
     }
 }
 }
@@ -536,7 +533,7 @@ pub fn double_checked(n: u32) -> u32 {
 | **المحرك** | محرّك **`CBMC`** (`SAT`/`SMT`) | **Z3** + `Ghost`/`Tracked` | **Why3** + **Prophecy (`^x`)** | **Viper / Silicon** |
 | **نطاق الحلقات** | محدود بـ `unwind(N)` | **غير محدود** (استقراء) | **غير محدود** (استقراء) | **غير محدود** (استقراء) |
 | **الأتمتة** | الأعلى (Harness فقط) | يتطلب `invariant`/`#[trigger]` | عقود Pearlite و `#[invariant]` | عقود قريبة من Rust الآمن |
-| **الأمثل لـ** | محلّلات بروتوكول و CI اليومي | نوى OS، التزامن، أذونات خطّية | خوارزميات `&mut` والسمات | مكتبات Rust آمنة صغيرة |
+| **الأمثل لـ** | محلّلات بروتوكول والتكامل المستمر (**CI**) اليومي | نوى OS، التزامن، أذونات خطّية | خوارزميات `&mut` والسمات | مكتبات Rust آمنة صغيرة |
 
 ```bash
 # السكربت الموحّد في المستودع (يكتشف ويشغّل kani/verus/creusot تلقائيًا):

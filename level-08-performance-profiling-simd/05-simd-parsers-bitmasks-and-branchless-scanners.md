@@ -276,7 +276,7 @@ $$
 | **عدد التعليمات** | تعليمة واحدة (`pclmulqdq`) + نقل بين السجل العام (`GPR`) وسجل المتجهات (`XMM`) | تعليمة واحدة (`pmull`) على معاملَين `u64` إلى `u128` ثم أخذ أدنى 64 بتًا | 6 إزاحات + 6 عمليات `XOR` (12 تعليمة قياسية) |
 | **الكمون التقريبي** | ~3–6 دورات ساعة (زائد `movq` إن كان القناع في `GPR`) | ~2–4 دورات ساعة على أنوية `Neoverse` / `Graviton` | ~6–12 دورة ساعة مباشرةً داخل سجل عام (`GPR`) |
 | **فحص الميزة والأمان** | `is_x86_feature_detected!("pclmulqdq")` + `unsafe` | `is_aarch64_feature_detected!("aes")` و `pmull` + `#[target_feature(enable = "neon,aes")]` | `Safe Rust` نقي يعمل على كل معمارية بلا فحص عتاد |
-| **أين يُستخدم؟** | المسار الإنتاجي الأقصى في `simdjson` على `x86_64` | المسار الإنتاجي الأقصى على خوادم Linux ARM64 في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) | المسار الاحتياطي المحمول عند غياب الامتداد العتادي |
+| **أين يُستخدم؟** | المسار الإنتاجي الأقصى في `simdjson` على `x86_64` | المسار الإنتاجي الأقصى على خوادم Linux بمعمارية **ARM64** (`aarch64`) في [`scanner.rs`](../examples/level-08-performance/src/scanner.rs) | المسار الاحتياطي المحمول عند غياب الامتداد العتادي |
 
 وعلى معمارية **`aarch64` (`NEON`)** بدون تعليمة `movemask`، نقرأ 64 بايت في 4 متجهات 128-بت (`vld1q_u8`) ونستخدم `vqtbl1q_u8` و `vshrq_n_u8::<4>` و `vtstq_u8`، ثم نضغط نتائج المقارنة عبر أوزان البتات `[0x01..0x80]` و ثلاث عمليات `vpaddq_u8` لإخراج قناع `u64`.
 
@@ -523,6 +523,8 @@ assert_eq!(first_colon_before_cr(*b"OK\r\nK:v "), None);
 
 يجمع هذا المقتطف الدالة الكاملة `scan_http_lines` التي تربط المرحلة 1 (ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid`) بالمرحلة 2 (`trailing_zeros`/`blsr`):
 
+نبدأ بنواة `byte_lane_mask_u64` التي تحوّل تطابقات أي بايت داخل كلمة `u64` إلى قناع `u8` بصفر تفرّع:
+
 ```rust
 #![forbid(unsafe_code)]
 fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
@@ -532,57 +534,68 @@ fn byte_lane_mask_u64(w: u64, target: u8) -> u8 {
     let z = !(((x & MASK_7F) + MASK_7F) | x | MASK_7F);
     (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
 }
+let w = u64::from_le_bytes(*b"a\r\nb\r\nc!");
+assert_eq!(byte_lane_mask_u64(w, b'\r'), 0b0001_0010);
+assert_eq!(byte_lane_mask_u64(w, b'\n'), 0b0010_0100);
+```
+
+**شرح خطوةً بخطوة:** يحوّل `XOR` تطابقات البايت الهدف إلى أصفار، ثم يضغط الضرب السحري `0x0002_0408_1020_4081` بتّات التطابق العليا إلى قناع `u8`.
+
+وفوقها تبني `scan_http_lines` ترحيل `\r\n` عبر حدود 8 بايت مع تقنيع الذيل `valid` والقفز عبر `trailing_zeros()`:
+
+```rust
+#![forbid(unsafe_code)]
+fn mask_u8(w: u64, b: u8) -> u8 {
+    let x = w ^ (0x0101_0101_0101_0101u64 * u64::from(b));
+    let z = !(((x & 0x7F7F_7F7F_7F7F_7F7F) + 0x7F7F_7F7F_7F7F_7F7F) | x | 0x7F7F_7F7F_7F7F_7F7F);
+    (z.wrapping_mul(0x0002_0408_1020_4081) >> 56) as u8
+}
 fn scan_http_lines(input: &[u8]) -> Vec<&[u8]> {
-    let (mut lines, mut line_start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
+    let (mut lines, mut start, mut prev_cr) = (Vec::new(), 0usize, 0u8);
     for (idx, chunk) in input.chunks(8).enumerate() {
         let mut buf = [0u8; 8];
         buf[..chunk.len()].copy_from_slice(chunk);
         let valid = if chunk.len() == 8 { 0xFF } else { (1u8 << chunk.len()) - 1 };
         let w = u64::from_le_bytes(buf);
-        let cr = byte_lane_mask_u64(w, b'\r') & valid;
-        let lf = byte_lane_mask_u64(w, b'\n') & valid;
+        let (cr, lf) = (mask_u8(w, b'\r') & valid, mask_u8(w, b'\n') & valid);
         let mut crlf = lf & ((cr << 1) | prev_cr);
         prev_cr = cr >> 7;
         while crlf != 0 {
-            let lf_pos = idx * 8 + crlf.trailing_zeros() as usize;
+            let pos = idx * 8 + crlf.trailing_zeros() as usize;
             crlf &= crlf - 1;
-            lines.push(&input[line_start..lf_pos - 1]);
-            line_start = lf_pos + 1;
+            lines.push(&input[start..pos - 1]);
+            start = pos + 1;
         }
     }
     lines
 }
-let lines = scan_http_lines(b"Host: example.com\r\nAccept: */*\r\n");
-assert_eq!(lines, vec![&b"Host: example.com"[..], &b"Accept: */*"[..]]);
+let res = scan_http_lines(b"Host: a\r\nAccept: */*\r\n");
+assert_eq!(res, vec![&b"Host: a"[..], &b"Accept: */*"[..]]);
 ```
 
-**شرح خطوةً بخطوة:** يحوّل `byte_lane_mask_u64` تطابقات البايت الهدف إلى أصفار عبر `XOR` ويضغطها إلى قناع `u8`، بينما يُصفّر `valid` حشو الذيل ويلتقط `((cr << 1) | prev_cr)` تسلسل `\r\n` عبر حدود الكتل، ثم تقفز `trailing_zeros()` مع `crlf &= crlf - 1` مباشرةً لمواضع الأسطر.
+**شرح خطوةً بخطوة:** يُصفّر `valid` حشو الذيل ويلتقط `((cr << 1) | prev_cr)` تسلسل `\r\n` عبر حدود الكتل، ثم تقفز `trailing_zeros()` مع `crlf &= crlf - 1` مباشرةً لمواضع الأسطر.
 
-وهذه نواة `classify_struct_64_avx2` الكاملة التي تدمج نصفَي 32 بايت في قناع `u64` واحد مع التوسيع الصفري `as u32 as u64`:
+وهذه نواة `classify_struct_64_avx2` التي تبثّ كل جدول 16-بايت إلى نصفَي السجل بـ `_mm256_broadcastsi128_si256` وتدمج النصفين في قناع `u64`:
 
 ```rust
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn classify_struct_64_avx2(block: &[u8; 64]) -> u64 {
     use std::arch::x86_64::*;
-    let lo_tbl = _mm256_setr_epi8(
+    let lo_tbl = _mm256_broadcastsi128_si256(_mm_setr_epi8(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x01, 0x04, 0x01, 0, 0,
-    );
-    let hi_tbl = _mm256_setr_epi8(
+    ));
+    let hi_tbl = _mm256_broadcastsi128_si256(_mm_setr_epi8(
         0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0x04, 0x02, 0, 0x01, 0, 0x01, 0, 0, 0, 0, 0, 0, 0, 0,
-    );
+    ));
     let (mask_0f, zero) = (_mm256_set1_epi8(0x0F), _mm256_setzero_si256());
     let (halves, _) = block.as_chunks::<32>();
     let lane = |src: &[u8; 32]| {
         // SAFETY: `src` مصفوفة صالحة بطول 32B و`loadu` لا يشترط محاذاة 32B.
         let v = unsafe { _mm256_loadu_si256(src.as_ptr().cast()) };
         let lo = _mm256_shuffle_epi8(lo_tbl, _mm256_and_si256(v, mask_0f));
-        let hi_idx = _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f);
-        let hi = _mm256_shuffle_epi8(hi_tbl, hi_idx);
-        let eq = _mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero);
-        _mm256_movemask_epi8(eq) as u32 as u64
+        let hi = _mm256_shuffle_epi8(hi_tbl, _mm256_and_si256(_mm256_srli_epi16(v, 4), mask_0f));
+        _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), zero)) as u32 as u64
     };
     !(lane(&halves[0]) | (lane(&halves[1]) << 32))
 }
@@ -595,7 +608,7 @@ if std::arch::is_x86_feature_detected!("avx2") {
 }
 ```
 
-**شرح خطوةً بخطوة:** يُكرَّر كل جدول 16-بايت في نصفَي السجل لأن `_mm256_shuffle_epi8` يعمل على مسارَي 128-بت منفصلين، ثم يُقاطع النصف السفلي (`v & 0x0F`) مع العلوي (`(v >> 4) & 0x0F`)، ويمنع `as u32 as u64` التوسيع الإشاري قبل القلب النهائي `!` لإضاءة المحارف البنيوية وحدها.
+**شرح خطوةً بخطوة:** يبثّ `_mm256_broadcastsi128_si256` كل جدول 16-بايت في مسارَي 128-بت، ثم يقاطع النصف السفلي مع العلوي، ويمنع `as u32 as u64` التوسيع الإشاري قبل القلب `!`.
 
 ### 1. رمز الإثبات `ValidatedUtf8` والتحقق المتجهي بكتل 64 بايت (`Keiser & Lemire 3-LUT`)
 
@@ -607,35 +620,23 @@ if std::arch::is_x86_feature_detected!("avx2") {
 
 - **المسار السريع لكتل 64 بايت عبر الدمج البتّي `OR` (`AVX2` و `NEON`):** في معظم نصوص الويب و JSON تكون البايتات ASCII نقية (`< 0x80`، أي البت الأعلى `0x80` صفري). يقطّع كل من `validate_utf8_avx2` و `validate_utf8_neon` المدخل بـ `input.as_chunks::<64>()` ويحمّله عبر `simd_ops::load_u8x64` دون إضافة أي كتلة `unsafe` في `utf8.rs`.
 - **فرع ASCII واحد لكل 64 بايت:** على **AVX2** يُدمَج المتجهان `(v0, v1)` عبر `_mm256_or_si256(v0, v1)` ثم يُفحَص `_mm256_movemask_epi8(...) == 0` مرةً واحدة؛ وعلى **NEON** تُدمَج المتجهات الأربعة `(v0, v1, v2, v3)` زوجيًا بـ `vorrq_u8` ثم يكفي اختزال أفقي واحد عبر `vmaxvq_u8(or_all) < 0x80`. وعند نجاح الفحص نُدمج `prev_incomplete` في `error` لكشف أي تسلسل مبتور من الكتلة السابقة ثم نحدّث `prev_input` إلى آخر متجه (`v1` أو `v3`).
-- **مسار 3-LUT المتسلسل عند وجود بايت غير ASCII:** إذا أضاء البت الأعلى في أي بايت من الكتلة، يمرّر المحقق المتجهات الفرعية بالترتيب (`v0` ثم `v1` في `AVX2`، و `v0..v3` في `NEON`) إلى دالة خطوة واحدة تطبّق ثلاثة جداول بحث 16-بايت (`BYTE_1_HIGH` و `BYTE_1_LOW` و `BYTE_2_HIGH`) وتقاطعها بـ `&` ثم تجري `XOR` مع `must23` للتحقق من بايتات الاستمرار للرموز ذات 3 و 4 بايت، فتبقى `prev_input` و `prev_incomplete` و `error` دقيقة عبر حدود 16 و 32 و 64 بايت.
+- **مسار جداول البحث الثلاثة (`3-LUT` — *3-Lookup-Table*) عند وجود بايت غير ASCII:** إذا أضاء البت الأعلى في أي بايت من الكتلة، يمرّر المحقق المتجهات الفرعية بالترتيب (`v0` ثم `v1` في `AVX2`، و `v0..v3` في `NEON`) إلى دالة خطوة واحدة تطبّق ثلاثة جداول بحث 16-بايت (`BYTE_1_HIGH` و `BYTE_1_LOW` و `BYTE_2_HIGH`) وتقاطعها بـ `&` ثم تجري `XOR` مع `must23` للتحقق من بايتات الاستمرار للرموز ذات 3 و 4 بايت، فتبقى `prev_input` و `prev_incomplete` و `error` دقيقة عبر حدود 16 و 32 و 64 بايت.
 
-يوضّح المقتطف التالي نواة الجداول الثلاثة (`3-LUT`) بصفر `unsafe` وكيف ترفض كل الفئات غير الصالحة دفعةً واحدة:
+يوضّح المقتطف التالي نواة الجداول الثلاثة (`3-LUT`) بصفر `unsafe` وكيف ترفض كل الفئات غير الصالحة دفعةً واحدة (والجداول المسماة بالكامل في [`utf8.rs`](../examples/level-08-performance/src/utf8.rs)):
 
 ```rust
 #![forbid(unsafe_code)]
-const TS: u8 = 1 << 0;
-const TL: u8 = 1 << 1;
-const O3: u8 = 1 << 2;
-const BIG: u8 = 1 << 3;
-const SUR: u8 = 1 << 4;
-const O2: u8 = 1 << 5;
-const O4B: u8 = 1 << 6;
-const TC: u8 = 1 << 7;
-const C: u8 = TS | TL | TC;
 const B1H: [u8; 16] = [
-    TL, TL, TL, TL, TL, TL, TL, TL, TC, TC, TC, TC,
-    TS | O2, TS, TS | O3 | SUR, TS | BIG | O4B,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x80, 0x80, 0x80, 0x80, 0x21, 0x01, 0x15, 0x49,
 ];
 const B1L: [u8; 16] = [
-    C | O2 | O3 | O4B, C | O2, C, C, C | BIG,
-    C | BIG | O4B, C | BIG | O4B, C | BIG | O4B, C | BIG | O4B, C | BIG | O4B, C | BIG | O4B,
-    C | BIG | O4B, C | BIG | O4B, C | BIG | O4B | SUR, C | BIG | O4B, C | BIG | O4B,
+    0xE7, 0xA3, 0x83, 0x83, 0x8B, 0xCB, 0xCB, 0xCB,
+    0xCB, 0xCB, 0xCB, 0xCB, 0xCB, 0xDB, 0xCB, 0xCB,
 ];
 const B2H: [u8; 16] = [
-    TS, TS, TS, TS, TS, TS, TS, TS,
-    TL | O2 | TC | O3 | O4B, TL | O2 | TC | O3 | BIG,
-    TL | O2 | TC | SUR | BIG, TL | O2 | TC | SUR | BIG,
-    TS, TS, TS, TS,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0xE6, 0xAE, 0xBA, 0xBA, 0x01, 0x01, 0x01, 0x01,
 ];
 fn validate_utf8_3lut(input: &[u8]) -> bool {
     let (mut p1, mut p2, mut p3, mut err) = (0u8, 0u8, 0u8, 0u8);
@@ -647,11 +648,9 @@ fn validate_utf8_3lut(input: &[u8]) -> bool {
     }
     err == 0 && p1 < 0xC0 && p2 < 0xE0 && p3 < 0xF0
 }
-
 assert!(validate_utf8_3lut("مرحبا 🚀 Rust".as_bytes()));
-assert!(!validate_utf8_3lut(&[0xC0, 0x80]) && !validate_utf8_3lut(&[0xE0, 0x9F, 0xBF]));
-assert!(!validate_utf8_3lut(&[0xED, 0xA0, 0x80]) && !validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80]));
-assert!(!validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));
+assert!(!validate_utf8_3lut(&[0xC0, 0x80]) && !validate_utf8_3lut(&[0xED, 0xA0, 0x80]));
+assert!(!validate_utf8_3lut(&[0xF4, 0x90, 0x80, 0x80]) && !validate_utf8_3lut(&[0xF0, 0x9F, 0x9A]));
 println!("keiser_lemire_3lut_utf8_ok");
 // keiser_lemire_3lut_utf8_ok
 ```

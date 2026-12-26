@@ -8,7 +8,7 @@
 
 ## نظرة أولى عملية: جمع 8 عناصر دفعةً واحدة بنمط SIMD الآمن
 
-قبل الغوص في سجلات العتاد، شاهد كيف نكتب حلقة جمع آمنة تمامًا تحت `#![forbid(unsafe_code)]` تمنح محسّن LLVM إشارةً واضحة لتوليد تعليمات SIMD. الدالة **`as_chunks::<8>()`** (المستقرة منذ Rust 1.88) تقسم الشريحة إلى كتل ثابتة الطول `&[[i32; 8]]` زائد ذيل `&[i32]` للعناصر المتبقية، فتجمع الحلقة الداخلية 8 عناصر معًا بلا فحوصات حدود متكررة ثم تعالج الذيل:
+قبل الغوص في سجلات العتاد، شاهد كيف نكتب حلقة جمع آمنة تمامًا تحت `#![forbid(unsafe_code)]` تمنح محسّن محرّك الترجمة **LLVM** إشارةً واضحة لتوليد تعليمات SIMD. الدالة **`as_chunks::<8>()`** (المستقرة منذ Rust 1.88) تقسم الشريحة إلى كتل ثابتة الطول `&[[i32; 8]]` زائد ذيل `&[i32]` للعناصر المتبقية، فتجمع الحلقة الداخلية 8 عناصر معًا بلا فحوصات حدود متكررة ثم تعالج الذيل:
 
 ```rust
 #![forbid(unsafe_code)]
@@ -290,10 +290,12 @@ println!("xor 19 bytes ok");
 
 يجمع هذا المقتطف النواة الكاملة التي تجمع 8 عناصر `i32` دفعة واحدة مع تقليم الشرائح الثلاث والذيل القياسي دون أي كتلة `unsafe` داخل جسم `add_avx2` (مطابقًا لـ [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs) و[`lib.rs`](../examples/level-08-performance/src/lib.rs)):
 
+نبدأ ببناء رمز القدرة **`Avx2Token`** وعزل بدائيات التحميل والتخزين الآمنة (`load`/`store`) على مصفوفة ثابتة الطول `&[i32; 8]`:
+
 ```rust
 #[cfg(target_arch = "x86_64")]
-mod avx2_ops {
-    use std::arch::x86_64::{__m256i, _mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
+mod avx2_io {
+    use std::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_storeu_si256};
     #[derive(Clone, Copy)]
     pub struct Avx2Token(());
     impl Avx2Token {
@@ -302,44 +304,70 @@ mod avx2_ops {
         }
     }
     #[target_feature(enable = "avx2")]
-    fn load(src: &[i32; 8]) -> __m256i {
+    pub fn load(_t: Avx2Token, src: &[i32; 8]) -> __m256i {
         // SAFETY: `src` مصفوفة صالحة (32B) و`loadu` لا يشترط محاذاة 32B.
         unsafe { _mm256_loadu_si256(src.as_ptr().cast()) }
     }
     #[target_feature(enable = "avx2")]
-    fn store(dst: &mut [i32; 8], v: __m256i) {
+    pub fn store(_t: Avx2Token, dst: &mut [i32; 8], v: __m256i) {
         // SAFETY: `dst` مرجع حصري صالح (32B) و`storeu` لا يشترط محاذاة 32B.
         unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), v) };
     }
-    #[target_feature(enable = "avx2")]
-    pub fn add_avx2(_tok: Avx2Token, a: &[i32], b: &[i32], out: &mut [i32]) {
-        let n = a.len().min(b.len()).min(out.len());
-        let (a, b, out) = (&a[..n], &b[..n], &mut out[..n]);
-        let ((ac, ar), (bc, br), (oc, or)) =
-            (a.as_chunks::<8>(), b.as_chunks::<8>(), out.as_chunks_mut::<8>());
-        for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
-            store(dst, _mm256_add_epi32(load(x), load(y)));
+}
+#[cfg(target_arch = "x86_64")]
+if let Some(tok) = avx2_io::Avx2Token::summon() {
+    let mut dst = [0i32; 8];
+    // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
+    unsafe { avx2_io::store(tok, &mut dst, avx2_io::load(tok, &[7; 8])) };
+    assert_eq!(dst, [7; 8]);
+}
+```
+
+**شرح خطوةً بخطوة:**
+1. يتحقق `Avx2Token::summon()` من دعم `avx2` وقت التشغيل عبر `is_x86_feature_detected!("avx2")`؛ وبما أن الحقل الداخلي خاص، يستحيل تزوير الرمز من خارج الوحدة.
+2. تحصر `load` و`store` كتلة `unsafe` على مراجع مصفوفة ثابتة الطول `&[i32; 8]` (32 بايتًا)، مما يضمن سلامة النطاق قبل `_mm256_loadu_si256` و`_mm256_storeu_si256`.
+
+ثم نبني فوق هذه البدائيات حلقة الجمع المتجهي `add_avx2` مع تقليم الشرائح والذيل القياسي `wrapping_add` (مطابقًا لـ [`simd_ops.rs`](../examples/level-08-performance/src/simd_ops.rs)):
+
+```rust
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn add_avx2(a: &[i32], b: &[i32], out: &mut [i32]) {
+    use std::arch::x86_64::{_mm256_add_epi32, _mm256_loadu_si256, _mm256_storeu_si256};
+    let n = a.len().min(b.len()).min(out.len());
+    let ((ac, ar), (bc, br), (oc, or)) = (
+        a[..n].as_chunks::<8>(),
+        b[..n].as_chunks::<8>(),
+        out[..n].as_chunks_mut::<8>(),
+    );
+    for ((x, y), dst) in ac.iter().zip(bc).zip(oc) {
+        // SAFETY: `x`, `y`, `dst` مصفوفات صالحة بطول 8 عناصر `i32` (32B).
+        unsafe {
+            let sum = _mm256_add_epi32(_mm256_loadu_si256(x.as_ptr().cast()),
+                                       _mm256_loadu_si256(y.as_ptr().cast()));
+            _mm256_storeu_si256(dst.as_mut_ptr().cast(), sum);
         }
-        for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {
-            *dst = x.wrapping_add(y);
-        }
+    }
+    for ((&x, &y), dst) in ar.iter().zip(br).zip(or) {
+        *dst = x.wrapping_add(y);
     }
 }
 #[cfg(target_arch = "x86_64")]
-if let Some(tok) = avx2_ops::Avx2Token::summon() {
+if std::arch::is_x86_feature_detected!("avx2") {
     let mut out = [-1i32; 16];
-    // SAFETY: `tok: Avx2Token` يثبت دعم `avx2` وقت التشغيل.
-    unsafe { avx2_ops::add_avx2(tok, &[1; 10], &[2; 16], &mut out) };
+    // SAFETY: تحقّقنا من دعم `avx2` وقت التشغيل قبل الاستدعاء.
+    unsafe { add_avx2(&[1; 10], &[2; 16], &mut out) };
     assert_eq!((&out[..10], &out[10..]), (&[3; 10][..], &[-1; 6][..]));
 }
 ```
 
 **شرح خطوةً بخطوة:**
-- **`Avx2Token::summon()`:** يتحقق من دعم `avx2` وقت التشغيل عبر `is_x86_feature_detected!("avx2")` ولا يمنح الرمز إلا عند توفره؛ وبما أن الحقل الداخلي خاص، يستحيل تزويره من خارج الوحدة.
-- **عزل `unsafe` في `load`/`store`:** تأخذ الدالتان مراجع لمصفوفة ثابتة الطول `&[i32; 8]` (32 بايتًا)، فتضمنان صلاحية النطاق بالكامل قبل استدعاء `_mm256_loadu_si256` و`_mm256_storeu_si256` وتُبقيان جسم `add_avx2` خاليًا من `unsafe`.
-- **التقليم والحلقة المتجهية والذيل:** يوحّد `n = a.len().min(b.len()).min(out.len())` طول الشرائح الثلاث، وتجمع حلقة `as_chunks::<8>()` كل 8 عناصر بتعليمة `_mm256_add_epi32`، ثم تعالج الحلقة الثانية الباقي عبر `wrapping_add` بمطابقة تامة للجمع المتجهي دون المساس بالعناصر بعد `n`.
+1. يوحّد `n = a.len().min(b.len()).min(out.len())` طول الشرائح الثلاث قبل التقسيم بـ `as_chunks::<8>()`.
+2. تجمع الحلقة الأولى كل 8 عناصر بتعليمة `_mm256_add_epi32`، وتعالج الحلقة الثانية الذيل عبر `wrapping_add` دون المساس بالعناصر بعد `n`.
 
 ### 1. مقارنة معمارية شاملة: `AVX2` مقابل `AVX-512` مقابل `NEON` مقابل `SVE/SVE2`
+
+يقارن الجدول التالي امتدادات المتجهات المتقدمة على `x86_64` (**AVX2** و**AVX-512** — *Advanced Vector Extensions*) بامتدادات معمارية `aarch64` (**NEON** وامتدادات المتجهات القابلة للتوسع **SVE / SVE2** — *Scalable Vector Extension*):
 
 | البُعد المعماري | `x86_64` **AVX2** | `x86_64` **AVX-512** | `aarch64` **NEON** | `aarch64` **SVE / SVE2** |
 | --- | --- | --- | --- | --- |
