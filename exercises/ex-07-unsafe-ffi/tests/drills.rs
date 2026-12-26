@@ -504,6 +504,103 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         !errors.is_empty(),
         "يجب أن يرفض السائق الخارجي تنفيذ `add_and_read` المزيّف الذي لا يحدّث `*ptr`"
     );
+
+    assert_drill05_clone_probe_self_checks();
+}
+
+fn assert_drill05_clone_probe_self_checks() {
+    let solved_drill05 = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "pub mod ffi_boundary {\n",
+        "    use std::marker::{PhantomData, PhantomPinned};\n",
+        "    use std::ptr::NonNull;\n",
+        "    use std::sync::atomic::{AtomicUsize, Ordering};\n",
+        "    #[repr(C)]\n",
+        "    pub struct RawCtx { _data: [u8; 0], _marker: PhantomData<(*mut u8, PhantomPinned)> }\n",
+        "    static DROPS: AtomicUsize = AtomicUsize::new(0);\n",
+        "    pub fn create_raw() -> *mut RawCtx { Box::into_raw(Box::new(0u64)).cast::<RawCtx>() }\n",
+        "    pub fn drop_count() -> usize { DROPS.load(Ordering::Relaxed) }\n",
+        "    #[repr(transparent)]\n",
+        "    pub struct OpaqueHandle { ptr: NonNull<RawCtx> }\n",
+        "    impl OpaqueHandle {\n",
+        "        pub unsafe fn from_raw(raw: *mut RawCtx) -> Option<Self> { NonNull::new(raw).map(|ptr| Self { ptr }) }\n",
+        "        pub const fn as_raw(&self) -> *mut RawCtx { self.ptr.as_ptr() }\n",
+        "    }\n",
+        "    impl Drop for OpaqueHandle {\n",
+        "        fn drop(&mut self) {\n",
+        "            DROPS.fetch_add(1, Ordering::Relaxed);\n",
+        "            // SAFETY: `self.ptr` أُنشئ عبر `create_raw` ويُحرّر هنا مرة واحدة فقط.\n",
+        "            unsafe { drop(Box::from_raw(self.ptr.as_ptr().cast::<u64>())); }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn create_checked_handle() -> (*mut ffi_boundary::RawCtx, ffi_boundary::OpaqueHandle) {\n",
+        "    let raw = ffi_boundary::create_raw();\n",
+        "    // SAFETY: `raw` مؤشر مملوك وحصري من `create_raw`.\n",
+        "    let handle = unsafe { ffi_boundary::OpaqueHandle::from_raw(raw) }.expect(\"non-null\");\n",
+        "    (raw, handle)\n",
+        "}\n",
+    );
+    let clone_weakened_drill05 = solved_drill05.replace(
+        "#[repr(transparent)]\n    pub struct OpaqueHandle",
+        "#[derive(Clone)]\n    #[repr(transparent)]\n    pub struct OpaqueHandle",
+    );
+
+    let temp = ex_guard_kit::drills::TempDirGuard::new("ex07_drill05_clone_probe_self_check");
+    std::fs::write(
+        temp.path().join("05_sealed_opaque_handle.rs"),
+        solved_drill05,
+    )
+    .expect("write solved drill05");
+    let ok_errors = DrillSuite::new("ex_07_clone_ok", env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(temp.path())
+        .add_lib_with_driver(
+            "05_sealed_opaque_handle.rs",
+            "ex07_drill_05",
+            false,
+            DRILL05_DRIVER,
+        )
+        .forbid_trait_compile_fail(
+            "05_sealed_opaque_handle.rs",
+            "ffi_boundary::OpaqueHandle",
+            "Clone",
+        )
+        .expect_external_compile_fail(
+            "05_sealed_opaque_handle.rs",
+            "E0451",
+            "ptr",
+            DRILL05_PRIVATE_FIELD_PROBE,
+            "انتهاك خصوصية الحقول: تمكّن السائق الخارجي من بناء `OpaqueHandle` مباشرة بحقل `ptr`.",
+        )
+        .run_collecting_errors();
+    assert!(
+        ok_errors.is_empty(),
+        "self-check: solved drill05 must pass !Clone and E0451 probes: {ok_errors:?}"
+    );
+
+    std::fs::write(
+        temp.path().join("05_sealed_opaque_handle.rs"),
+        &clone_weakened_drill05,
+    )
+    .expect("write clone-weakened drill05");
+    let bad_errors = DrillSuite::new("ex_07_clone_bad", env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(temp.path())
+        .add_lib_with_driver(
+            "05_sealed_opaque_handle.rs",
+            "ex07_drill_05",
+            false,
+            DRILL05_DRIVER,
+        )
+        .forbid_trait_compile_fail(
+            "05_sealed_opaque_handle.rs",
+            "ffi_boundary::OpaqueHandle",
+            "Clone",
+        )
+        .run_collecting_errors();
+    assert!(
+        !bad_errors.is_empty(),
+        "self-check: OpaqueHandle deriving Clone must fail forbid_trait_compile_fail"
+    );
 }
 
 fn drill04_guard_rejects_static_return_and_mut_marker_bypasses() {
@@ -623,7 +720,7 @@ fn drill04_guard_accepts_covariant_phantom_markers() {
         "        todo!()\n",
         "    }\n",
         "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
+        "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
     );
     assert_eq!(
         contract.verify(covariant_const_ptr_fragment),
@@ -641,7 +738,7 @@ fn drill04_guard_accepts_covariant_phantom_markers() {
         "        todo!()\n",
         "    }\n",
         "}\n",
-        "pub fn shrink_slot<'lt>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { todo!() }\n",
+        "pub fn shrink_slot<'lt>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'lt str> { let _ = slot; todo!() }\n",
     );
     assert_eq!(
         contract.verify(covariant_t_custom_lt_fragment),
@@ -676,7 +773,7 @@ fn drill04_guard_accepts_covariant_phantom_markers() {
         "        todo!()\n",
         "    }\n",
         "}\n",
-        "pub fn shrink_slot<'a>(_slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { todo!() }\n",
+        "pub fn shrink_slot<'a>(slot: ReadOnlySlot<&'static str>) -> ReadOnlySlot<&'a str> { let _ = slot; todo!() }\n",
     );
     assert_eq!(
         contract.verify(decoy_str_with_covariant),
@@ -748,6 +845,11 @@ fn drills_compile_and_pass() {
             DRILL05_DRIVER,
         )
         .forbid_trait_compile_fail("03_pin_unpin_bound.rs", "PinnedRecord", "Unpin")
+        .forbid_trait_compile_fail(
+            "05_sealed_opaque_handle.rs",
+            "ffi_boundary::OpaqueHandle",
+            "Clone",
+        )
         .expect_external_compile_fail(
             "05_sealed_opaque_handle.rs",
             "E0451",

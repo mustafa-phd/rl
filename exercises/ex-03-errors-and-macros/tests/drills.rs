@@ -231,6 +231,14 @@ fn main() {
 }
 "#;
 
+const DRILL05_PRIVATE_CONSTRUCTOR_PROBE: &str = r#"
+extern crate ex03_drill_05;
+
+fn main() {
+    let _forged = ex03_drill_05::vault::RawKey(0x1234);
+}
+"#;
+
 fn assert_drill_contract_self_checks(suite: &DrillSuite) {
     suite.assert_contract_self_checks(&[
         (
@@ -386,6 +394,75 @@ fn assert_drill_contract_self_checks(suite: &DrillSuite) {
         !errors.is_empty(),
         "self-check: external driver must reject hardcoded fingerprint stub"
     );
+
+    assert_drill05_probe_self_checks();
+}
+
+fn assert_drill05_probe_self_checks() {
+    let solved_drill05 = concat!(
+        "#![crate_type = \"lib\"]\n",
+        "#![deny(private_interfaces)]\n",
+        "pub mod vault {\n",
+        "    pub struct RawKey(u64);\n",
+        "    pub fn issue_key(seed: u64) -> RawKey { RawKey(seed ^ 0xA5A5) }\n",
+        "    pub fn fingerprint(key: &RawKey) -> u64 { key.0 }\n",
+        "}\n",
+    );
+    let weakened_drill05 =
+        solved_drill05.replace("pub struct RawKey(u64);", "pub struct RawKey(pub u64);");
+
+    let temp = ex_guard_kit::drills::TempDirGuard::new("ex03_drill05_probe_self_check");
+    std::fs::write(
+        temp.path().join("05_visibility_and_cfg_hygiene.rs"),
+        solved_drill05,
+    )
+    .expect("write solved drill05");
+    let ok_errors = DrillSuite::new("ex_03_probe_ok", env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(temp.path())
+        .add_lib_with_driver(
+            "05_visibility_and_cfg_hygiene.rs",
+            "ex03_drill_05",
+            true,
+            DRILL05_DRIVER,
+        )
+        .expect_external_compile_fail(
+            "05_visibility_and_cfg_hygiene.rs",
+            "E0603",
+            "RawKey",
+            DRILL05_PRIVATE_CONSTRUCTOR_PROBE,
+            "انتهاك خصوصية الباني: تمكّن السائق الخارجي من بناء `vault::RawKey` مباشرةً.",
+        )
+        .run_collecting_errors();
+    assert!(
+        ok_errors.is_empty(),
+        "self-check: solved drill05 must pass E0603 RawKey probe: {ok_errors:?}"
+    );
+
+    std::fs::write(
+        temp.path().join("05_visibility_and_cfg_hygiene.rs"),
+        &weakened_drill05,
+    )
+    .expect("write weakened drill05");
+    let bad_errors = DrillSuite::new("ex_03_probe_bad", env!("CARGO_MANIFEST_DIR"))
+        .with_drills_dir(temp.path())
+        .add_lib_with_driver(
+            "05_visibility_and_cfg_hygiene.rs",
+            "ex03_drill_05",
+            true,
+            DRILL05_DRIVER,
+        )
+        .expect_external_compile_fail(
+            "05_visibility_and_cfg_hygiene.rs",
+            "E0603",
+            "RawKey",
+            DRILL05_PRIVATE_CONSTRUCTOR_PROBE,
+            "انتهاك خصوصية الباني: تمكّن السائق الخارجي من بناء `vault::RawKey` مباشرةً.",
+        )
+        .run_collecting_errors();
+    assert!(
+        !bad_errors.is_empty(),
+        "self-check: weakened pub RawKey(pub u64) must fail E0603 probe"
+    );
 }
 
 #[test]
@@ -427,6 +504,13 @@ fn drills_compile_and_pass() {
             "PortError",
             DRILL03_NON_EXHAUSTIVE_PROBE,
             "انتهاك `#[non_exhaustive]`: نجحت المطابقة الشاملة خارجيًا على `PortError` بدون ذراع `_ =>`.",
+        )
+        .expect_external_compile_fail(
+            "05_visibility_and_cfg_hygiene.rs",
+            "E0603",
+            "RawKey",
+            DRILL05_PRIVATE_CONSTRUCTOR_PROBE,
+            "انتهاك خصوصية الباني: تمكّن السائق الخارجي من بناء `vault::RawKey` مباشرةً.",
         )
         .with_source_guard(ex_guard_kit::contract_backed_source_guard);
 
