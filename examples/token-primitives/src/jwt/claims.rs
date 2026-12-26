@@ -323,21 +323,7 @@ impl<'a> JwtValidationPolicy<'a> {
     }
 }
 
-fn validate_expected_iss_aud(expected_iss: &str, expected_aud: &str) -> Result<(), JwtError> {
-    if expected_iss.is_empty() {
-        return Err(JwtError::InvalidIssuer {
-            expected: InlineLabel::from_str_trunc("non-empty issuer"),
-            actual: InlineLabel::from_str_trunc(expected_iss),
-        });
-    }
-    if expected_aud.is_empty() {
-        return Err(JwtError::InvalidAudience {
-            expected: InlineLabel::from_str_trunc("non-empty audience"),
-            actual: InlineLabel::from_str_trunc(expected_aud),
-        });
-    }
-    Ok(())
-}
+use super::claims_ref::validate_expected_iss_aud;
 fn validate_max_token_age(max_token_age_secs: Option<u64>) -> Result<(), JwtError> {
     match max_token_age_secs {
         Some(0) => Err(JwtError::InvalidMaxTokenAge),

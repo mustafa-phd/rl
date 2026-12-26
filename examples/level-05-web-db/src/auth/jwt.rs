@@ -2,8 +2,9 @@
 
 use ed25519_dalek::SigningKey;
 use token_primitives::{
-    CanonicalEd25519Key, Hs256Key, JwtClaims, JwtError, JwtTemporalClaims, JwtTemporalPolicy,
-    JwtValidationPolicy, SafeJwtHeader, SecretString, SplitJwtParts, ValidatedJwtHeader,
+    CanonicalEd25519Key, Hs256Key, JwtClaims, JwtClaimsRef, JwtError, JwtTemporalClaims,
+    JwtTemporalPolicy, JwtValidationPolicy, SafeJwtHeader, SecretString, SplitJwtParts,
+    ValidatedJwtHeader,
 };
 
 use super::AuthError;
@@ -71,17 +72,23 @@ pub fn sign_jwt_eddsa_with_header(
     token_primitives::sign_jwt_eddsa_with_header(key, header, claims)
 }
 
-pub(super) fn verify_eddsa_signature_and_claims(
+pub(super) fn verify_eddsa_signature_and_claims_with_hook<E, F>(
     parts: SplitJwtParts<'_>,
     validated_header: ValidatedJwtHeader<'_>,
     verifying_key: &CanonicalEd25519Key,
     policy: &JwtValidationPolicy<'_>,
-) -> Result<JwtClaims, JwtError> {
-    token_primitives::verify_eddsa_signature_and_claims(
+    on_validated_claims: F,
+) -> Result<JwtClaims, E>
+where
+    E: From<JwtError>,
+    F: FnOnce(&JwtClaimsRef<'_>) -> Result<(), E>,
+{
+    token_primitives::verify_eddsa_signature_and_claims_with_hook(
         parts,
         validated_header,
         verifying_key,
         policy,
+        on_validated_claims,
     )
 }
 
@@ -94,23 +101,25 @@ pub fn verify_jwt_hs256(
     token_primitives::verify_jwt_hs256(token, key, policy)
 }
 
-/// يتحقق من رمز `JWT HS256` مع فرض فحص إلغاء `jti` بفشل مغلق (`Fail-Closed`):
-/// يرفض أي `jti` فارغ أو ملغًى حتى لو كان التوقيع والمطالبات الزمنية صحيحة، مع إزاحة الفحص للخلف
-/// بمقدار `policy.exp_nbf_leeway_secs` حتى لا يُبعَث رمز ملغًى أثناء نافذة هامش انحراف الساعة.
+/// يتحقق من رمز `JWT HS256` مع فرض فحص إلغاء `jti` بفشل مغلق (`Fail-Closed`) على المطالبات المستعارة
+/// **قبل** تخصيص سلاسل [`JwtClaims`] المملوكة على الكومة:
+/// يرفض أي `jti` فارغ أو ملغًى بصفر تخصيصات كومة حتى لو كان التوقيع والمطالبات الزمنية صحيحة، مع إزاحة
+/// الفحص للخلف بمقدار `policy.exp_nbf_leeway_secs` حتى لا يُبعَث رمز ملغًى أثناء نافذة هامش انحراف الساعة.
 pub fn verify_jwt_hs256_with_revocation(
     token: &str,
     key: &Hs256Key,
     policy: &JwtValidationPolicy<'_>,
     revocations: &dyn RevocationStore,
 ) -> Result<JwtClaims, AuthError> {
-    let claims = verify_jwt_hs256(token, key, policy)?;
-    enforce_jti_revocation(
-        claims.jti.as_deref().unwrap_or(""),
-        policy.now_unix(),
-        policy.exp_nbf_leeway_secs(),
-        revocations,
-    )?;
-    Ok(claims)
+    token_primitives::verify_jwt_hs256_with_claims_hook(token, key, policy, |claims| {
+        enforce_jti_revocation(
+            claims.jti().unwrap_or(""),
+            policy.now_unix(),
+            policy.exp_nbf_leeway_secs(),
+            revocations,
+        )?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

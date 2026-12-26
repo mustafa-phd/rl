@@ -256,6 +256,37 @@ auth::delete_user(&raw); // E0308: expected &TokenEnvelope<Checked>, found &Toke
 
 **الحل الإلزامي:** ثبّت الخوارزمية المسموحة صراحةً في إعدادات الخادم (مثل **خوارزمية التوقيع الرقمي بمنحنى إدواردز `Algorithm::EdDSA`**) وتجاهل ما يطلبه العميل، وتحقق دائمًا من `iss` و `aud` و `exp` و `nbf`. للمصفوفة الكاملة لهجمات `JWT`/`OAuth`/`ATO` راجع [الدرس 6.1](../level-06-web-and-application-security/01-authentication-identity-and-ato.md).
 
+### إلغاء رموز `JWT` بصفر تخصيصات (`Borrowed-Claim Revocation`)
+
+**المشكلة:** إذا خصّص الخادم سلاسل المطالبات (`sub` و `iss` و `aud` و `jti`) على الكومة (`Heap`) قبل فحص قائمة إلغاء `jti`، يستطيع مهاجم إغراقه برموز ملغاة لإرهاق مخصّص الذاكرة.
+
+**التشبيه:** الفحص المستعار يشبه **حارس بوابة يقرأ رقم البطاقة من غلافها الشفاف مباشرةً** ويقارنه بقائمة الممنوعين قبل نسخ بيانات الزائر في دفتر السجل؛ ويتوقف التشبيه لأن الخادم يتحقق أولًا من التوقيع التشفيري للرمز قبل قراءة أي مطالبة داخل الحمولة.
+
+بعد التحقق من التوقيع، نفكّ المطالبات كشرائح مستعارة (`&str`) على المكدّس ونفحص `jti` أولًا، ولا نخصّص سلاسل `String` المملوكة إلا إذا نجح الرمز في فحص الإلغاء:
+
+```rust
+struct ClaimsRef<'a> { sub: &'a str, jti: &'a str }
+struct Claims { sub: String, jti: String }
+
+fn check_revoked(c: ClaimsRef<'_>, denied: &str) -> Result<Claims, &'static str> {
+    if c.jti == denied {
+        return Err("revoked");
+    }
+    Ok(Claims { sub: c.sub.to_owned(), jti: c.jti.to_owned() })
+}
+
+let c = ClaimsRef { sub: "usr_42", jti: "jti-9" };
+assert!(check_revoked(c, "jti-9").is_err());
+let ok = check_revoked(ClaimsRef { sub: "usr_42", jti: "jti-10" }, "jti-9").unwrap();
+println!("{} {}", ok.sub, ok.jti);
+// usr_42 jti-10
+```
+
+**ما يحدث خطوة خطوة:**
+1. يحمل الهيكل `ClaimsRef<'a>` شرائح `&'a str` مستعارة مباشرةً من مخزن فك الترميز على المكدّس دون أي تخصيص كومة.
+2. تفحص `check_revoked` معرّف `c.jti` أمام القائمة المرفوضة وتُعيد `Err("revoked")` فورًا بصفر تخصيصات عند التطابق.
+3. لا يُستدعى `.to_owned()` لبناء `Claims` المملوك إلا بعد اجتياز فحص الإلغاء (كما في `verify_jwt_hs256_with_claims_hook` و `verify_eddsa_signature_and_claims_with_hook` داخل `token-primitives`).
+
 هذا يقودنا لسؤال منطقي: **أليس هناك صيغة رموز حديثة تُغلق باب ثغرات `alg` من الأساس بدل أن تطلب من كل مطوّر أن يتذكر تثبيتها؟**
 
 ---
@@ -437,7 +468,7 @@ println!("scope guard ok");
 للإبقاء على هذا الدرس مركّزًا على تدفقات المصادقة والتفويض وبوابة `Typestate` التشفيرية، نُقلت تفاصيل التحصين الإنتاجي إلى [دليل التحصين المتقدّم للمستوى 5](./advanced-hardening.md)، وتشمل:
 - المقارنة ثابتة الزمن (`subtle::ConstantTimeEq` / `black_box`) والتأطير الثنائي `PAE`.
 - إثبات الترويسة المختوم أحادي التحليل (`ValidatedJwtHeader`) و`SafeJwtHeader::eddsa()` وتدوير `JWKS` بـ `Pre-Lookup Gate` و`Single-Flight` و`Cancel-Safety`.
-- إلغاء `jti` حتى `exp + leeway` وأخطاء الرفض الصفرية التخصيص (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل (`DPoP`/`mTLS`).
+- إلغاء `jti` حتى `exp + leeway` عبر خطّاف المطالبات المستعارة (`JwtClaimsRef`) بصفر تخصيصات كومة وأخطاء الرفض (`InlineLabel`) وعرض الجمهور عبر `Cow<'_, str>` والربط بالمُرسِل (`DPoP`/`mTLS`).
 - التنفيذ المرجعي في [`examples/level-05-web-db/src/auth.rs`](../examples/level-05-web-db/src/auth.rs) وتمارين [`pkce_oidc.rs`](../exercises/ex-05-web-db/src/pkce_oidc.rs) و[`auth_tokens.rs`](../exercises/ex-05-web-db/src/auth_tokens.rs).
 
 ---
